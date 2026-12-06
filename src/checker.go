@@ -617,6 +617,29 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		return vi.ty, nil
 
 	case *IndexExpr:
+		if ex.BaseExpr != nil {
+			bty, err := c.checkExpr(ex.BaseExpr)
+			if err != nil {
+				return TypeRef{}, err
+			}
+			if _, err := c.checkExpr(ex.Index); err != nil {
+				return TypeRef{}, err
+			}
+			if bty.Name == "str" {
+				return TypeRef{Name: "i64", Span: ex.Span}, nil
+			}
+			if bty.Name == "Slice" {
+				if bty.DType == "u8" || bty.DType == "i32" {
+					return TypeRef{Name: "i64", Span: ex.Span}, nil
+				}
+				if strings.HasPrefix(bty.DType, "Ref:") {
+					return TypeRef{Name: "Ref", DType: strings.TrimPrefix(bty.DType, "Ref:"), Span: ex.Span}, nil
+				}
+				return TypeRef{Name: bty.DType, Span: ex.Span}, nil
+			}
+			return TypeRef{}, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("cannot index value of type %s", bty.Name)}
+		}
 		vi, err := c.indexableVar(ex.Base, ex.Span, false)
 		if err != nil {
 			return TypeRef{}, err
@@ -1220,7 +1243,7 @@ func (c *Checker) mutBoundary(fn *FnDecl, args []CallArg) *Diagnostic {
 				SuggestedEdit: "pass the argument as `mut <var>`"}
 		}
 		var vi *varInfo
-		if id, ok := a.Expr.(*IdentExpr); ok {
+		if id := rootIdent(a.Expr); id != nil {
 			vi = c.vars[id.Name]
 		}
 		if vi == nil || !vi.mutable {

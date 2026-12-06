@@ -96,8 +96,8 @@ static int64_t aion_str_to_i64(AionStr s) {
 
 // Dynamic RC-owned slices: header is aion_rc_alloc'd, backing array is freed on rc==0.
 #define AION_DEFINE_SLICE(NAME, T, ZERO_EXPR, INC_ELEM, DEC_ELEM) \
-typedef struct { int64_t len; int64_t cap; T* data; } NAME##Body; \
-typedef NAME##Body* NAME; \
+typedef struct NAME##Body { int64_t len; int64_t cap; T* data; } NAME##Body; \
+typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(int64_t n) { \
     if (n < 0) aion_fail("slice length must be >= 0"); \
     NAME s = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \

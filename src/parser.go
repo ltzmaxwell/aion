@@ -1301,9 +1301,14 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			}
 			expr = &CallExpr{Callee: callee, Args: args, Span: calleeSpan}
 		case TokLBracket:
-			id, ok := expr.(*IdentExpr)
-			if !ok {
-				return expr, nil
+			id, isIdent := expr.(*IdentExpr)
+			baseName := ""
+			var baseExpr Expr
+			baseSpan := expr.exprSpan()
+			if isIdent {
+				baseName = id.Name
+			} else {
+				baseExpr = expr
 			}
 			p.next()
 			prev := p.noStructLit
@@ -1323,7 +1328,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = &SliceExpr{Base: id.Name, Lo: nil, Hi: hi, Span: id.Span}
+				expr = &SliceExpr{Base: baseName, Lo: nil, Hi: hi, Span: baseSpan}
 				continue
 			}
 			idx, err := p.parseExpr()
@@ -1345,7 +1350,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = &SliceExpr{Base: id.Name, Lo: idx, Hi: hi, Span: id.Span}
+				expr = &SliceExpr{Base: baseName, Lo: idx, Hi: hi, Span: baseSpan}
 				continue
 			}
 			var rest []Expr
@@ -1362,7 +1367,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 				return nil, err
 			}
-			expr = &IndexExpr{Base: id.Name, Index: idx, Rest: rest, Span: id.Span}
+			expr = &IndexExpr{Base: baseName, BaseExpr: baseExpr, Index: idx, Rest: rest, Span: baseSpan}
 		case TokLBrace:
 			if p.noStructLit {
 				return expr, nil

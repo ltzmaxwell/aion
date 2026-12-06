@@ -1,0 +1,123 @@
+package main
+
+import "std/crypto"
+import "std/avl"
+import "../../packages/tm2"
+import "../../packages/aionvm"
+
+// Bridge AionVM to TM2's structural ABCIApp interface (exact Gno/TM2 architecture!).
+type AionLandApp struct {
+    vm Ref[Machine]
+}
+
+func (a mut AionLandApp) deliver_tx(tx Tx, caller str, gas_limit i64) TxResult {
+    txh := sha256_hex(tx.sig_hex + "|" + tx.pkg_path + "|" + tx.func_name + "|" + tx.args)
+    if tx.func_name == "__deploy__" {
+        gas, err := aionvm.deploy_realm(mut a.vm, tx.pkg_path, tx.args, caller, gas_limit)
+        if len(err) > 0 {
+            return TxResult{ok: 0, gas_used: gas, output: "", err: err, tx_hash: txh}
+        }
+        return TxResult{ok: 1, gas_used: gas, output: "deployed:" + tx.pkg_path, err: "", tx_hash: txh}
+    }
+    out, gas, err := aionvm.call_realm(mut a.vm, tx.pkg_path, tx.func_name, tx.args, caller, gas_limit)
+    if len(err) > 0 {
+        return TxResult{ok: 0, gas_used: gas, output: "", err: err, tx_hash: txh}
+    }
+    return TxResult{ok: 1, gas_used: gas, output: out, err: "", tx_hash: txh}
+}
+
+func (a AionLandApp) app_hash() str {
+    return aionvm.state_root(a.vm)
+}
+
+func main() i64 {
+    val_seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    user_seed := "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+
+    var chain Ref[Chain] = tm2.new_chain("aion-test-1", val_seed)
+    var app Ref[AionLandApp] = new(AionLandApp{vm: aionvm.new_machine()})
+
+    // Dynamic realm code deployed at runtime via an Ed25519-signed transaction!
+    realm_src := "realm r/counter\nstate count = 0\nstate last_by = \"none\"\nfunc Inc(delta) {\n    count = count + delta\n    last_by = caller()\n    return count\n}\nfunc BurnLoop(n) {\n    let i = 0\n    for i < n {\n        count = count + 1\n        i = i + 1\n    }\n    return count\n}\nfunc SetNote(k, v) {\n    sset(k, v)\n    return sget(k)\n}\nfunc Render(path) {\n    return \"count=\" + str(count) + \";kv=\" + sget(\"greeting\") + \";by=\" + last_by\n}\n"
+
+    // Block 1: Deploy r/counter via signed tx (nonce 1)
+    tx1 := tm2.sign_tx(user_seed, "aion-test-1", "r/counter", "__deploy__", realm_src, 1, 5000, 10)
+    err1 := tm2.submit_tx(mut chain, tx1)
+    if len(err1) > 0 {
+        print_str("submit1_err=" + err1 + "\n")
+        return 1
+    }
+    b1, res1 := tm2.commit_block(mut chain, app)
+    var g1_gt0 i64 = 0
+    if res1[0].gas_used > 0 {
+        g1_gt0 = 1
+    }
+    print_str("block1_ok=" + i64_to_str(res1[0].ok) + " deploy_gas_gt0=" + i64_to_str(g1_gt0) + "\n")
+
+    // Block 2: Call Inc(15), Inc(25), SetNote("greeting","hello-aion")
+    tx2 := tm2.sign_tx(user_seed, "aion-test-1", "r/counter", "Inc", "15", 2, 5000, 10)
+    tx3 := tm2.sign_tx(user_seed, "aion-test-1", "r/counter", "Inc", "25", 3, 5000, 10)
+    tx4 := tm2.sign_tx(user_seed, "aion-test-1", "r/counter", "SetNote", "greeting,hello-aion", 4, 5000, 10)
+    tm2.submit_tx(mut chain, tx2)
+    tm2.submit_tx(mut chain, tx3)
+    tm2.submit_tx(mut chain, tx4)
+    b2, res2 := tm2.commit_block(mut chain, app)
+    print_str("block2_res=" + res2[0].output + "|" + res2[1].output + "|count=" + res2[1].output + "\n")
+
+    // Security checks: replay nonce & tampered signature must be rejected in CheckTx!
+    replay_err := tm2.submit_tx(mut chain, tx2)
+    bad_tx := Tx{
+        chain_id: tx2.chain_id,
+        nonce: 5,
+        gas_wanted: 5000,
+        gas_fee: 10,
+        pkg_path: "r/counter",
+        func_name: "Inc",
+        args: "9999",
+        pub_hex: tx2.pub_hex,
+        sig_hex: tx2.sig_hex,
+    }
+    badsig_err := tm2.submit_tx(mut chain, bad_tx)
+    var rep_rej i64 = 0
+    var sig_rej i64 = 0
+    if len(replay_err) > 0 {
+        rep_rej = 1
+    }
+    if len(badsig_err) > 0 {
+        sig_rej = 1
+    }
+    print_str("replay_rejected=" + i64_to_str(rep_rej) + " badsig_rejected=" + i64_to_str(sig_rej) + "\n")
+
+    // Block 3: Out-of-gas transaction (BurnLoop(500) with gas_limit=25) MUST fail & roll back AVL state!
+    pre_hash := b2.header.app_hash
+    tx5 := tm2.sign_tx(user_seed, "aion-test-1", "r/counter", "BurnLoop", "500", 5, 25, 10)
+    tm2.submit_tx(mut chain, tx5)
+    b3, res3 := tm2.commit_block(mut chain, app)
+    var rolled_back i64 = 0
+    if b3.header.app_hash == pre_hash && b3.header.app_hash != b1.header.app_hash {
+        rolled_back = 1
+    }
+    print_str("oog_ok=" + i64_to_str(res3[0].ok) + " oog_rolled_back=" + i64_to_str(rolled_back) + "\n")
+
+    // Read-only Render(path) query
+    rendered, rerr := aionvm.query_render(mut app.vm, "r/counter", "/")
+    if len(rerr) > 0 {
+        print_str("render_err=" + rerr + "\n")
+        return 2
+    }
+    // Truncate bech32 address to "aion1" prefix for stable reference check
+    by_pos := str_find(rendered, ";by=")
+    print_str("render=" + rendered[0:by_pos + 9] + "\n")
+
+    // Cryptographic Merkle AVL inclusion proof against Block 3's committed app_hash!
+    steps, pok := aionvm.prove_key(app.vm, "r/counter/count")
+    var pvalid i64 = 0
+    if pok == 1 {
+        pvalid = avl.verify_proof(b3.header.app_hash, "r/counter/count", "40", steps)
+    }
+
+    // Independent BFT2 chain verification (heights, prev_hash, block_hash, validator Ed25519 commit sigs)
+    cvalid := tm2.verify_chain(chain.blocks, chain.val_pub)
+    print_str("avl_proof=" + i64_to_str(pvalid) + " chain_valid=" + i64_to_str(cvalid) + " height=" + i64_to_str(chain.height) + "\n")
+    return 0
+}

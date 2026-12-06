@@ -665,14 +665,16 @@ func genC(f *File, metal bool) (string, error) {
 	out.WriteString(aionCSysRuntime)
 	out.WriteString(aionCNetRuntime)
 	out.WriteString(aionCCryptoRuntime)
-	// Emit interface vtable & fat-pointer typedefs early so structs/slices can reference them.
+	// Emit interface fat-pointer typedefs early (with forward-declared vtables) so structs/slices can hold interfaces,
+	// while full vtable definitions come after structs/enums so interface methods can take/return structs by value.
 	for _, id := range f.Interfaces {
-		g.emitIfaceType(&out, id)
+		g.emitIfaceFwd(&out, id)
 	}
 	// Forward declare all structs, Ref[S] RC helpers, and []Ref[S] slices first so
 	// recursive structs (Ref[Node], []Ref[Node]) compile cleanly in C11.
 	for _, sd := range f.Structs {
 		fmt.Fprintf(&out, "typedef struct AionStruct_%s AionStruct_%s;\n", sd.Name, sd.Name)
+		fmt.Fprintf(&out, "typedef struct AionSlice_%sBody* AionSlice_%s;\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static inline void aion_ref_%s_inc(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static void aion_ref_%s_dec(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "AION_DEFINE_SLICE(AionSlice_Ref_%s, AionStruct_%s*, NULL, aion_ref_%s_inc(_e), aion_ref_%s_dec(_e))\n", sd.Name, sd.Name, sd.Name, sd.Name)
@@ -689,6 +691,9 @@ func genC(f *File, metal bool) (string, error) {
 	}
 	for _, ed := range f.Enums {
 		g.emitEnumType(&out, ed)
+	}
+	for _, id := range f.Interfaces {
+		g.emitIfaceVTable(&out, id)
 	}
 	for _, fn := range f.Funcs {
 		if reach[fn.Name] && len(fn.RetTypes) > 1 {
@@ -845,6 +850,9 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 		case *UnaryExpr:
 			expr(ex.X)
 		case *IndexExpr:
+			if ex.BaseExpr != nil {
+				expr(ex.BaseExpr)
+			}
 			expr(ex.Index)
 			for _, r := range ex.Rest {
 				expr(r)
@@ -1100,8 +1108,16 @@ func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 	return true
 }
 
-func (g *cgen) emitIfaceType(out *bytes.Buffer, id *InterfaceDecl) {
-	fmt.Fprintf(out, "typedef struct {\n    void (*inc)(void*);\n    void (*dec)(void*);\n")
+func (g *cgen) emitIfaceFwd(out *bytes.Buffer, id *InterfaceDecl) {
+	fmt.Fprintf(out, "typedef struct AionVTable_%s AionVTable_%s;\n", id.Name, id.Name)
+	fmt.Fprintf(out, "typedef struct {\n    void* self;\n    const AionVTable_%s* vt;\n} AionIface_%s;\n", id.Name, id.Name)
+	fmt.Fprintf(out, "static inline void aion_iface_%s_inc(AionIface_%s x);\n", id.Name, id.Name)
+	fmt.Fprintf(out, "static inline void aion_iface_%s_dec(AionIface_%s x);\n", id.Name, id.Name)
+	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionIface_%s, ((AionIface_%s){0}), aion_iface_%s_inc(_e), aion_iface_%s_dec(_e))\n\n", id.Name, id.Name, id.Name, id.Name, id.Name)
+}
+
+func (g *cgen) emitIfaceVTable(out *bytes.Buffer, id *InterfaceDecl) {
+	fmt.Fprintf(out, "struct AionVTable_%s {\n    void (*inc)(void*);\n    void (*dec)(void*);\n", id.Name)
 	for _, m := range id.Methods {
 		ps := []string{"void*"}
 		for _, p := range m.Params {
@@ -1109,11 +1125,9 @@ func (g *cgen) emitIfaceType(out *bytes.Buffer, id *InterfaceDecl) {
 		}
 		fmt.Fprintf(out, "    %s (*m_%s)(%s);\n", cType(g.valTy(m.RetType)), m.Name, strings.Join(ps, ", "))
 	}
-	fmt.Fprintf(out, "} AionVTable_%s;\n", id.Name)
-	fmt.Fprintf(out, "typedef struct {\n    void* self;\n    const AionVTable_%s* vt;\n} AionIface_%s;\n", id.Name, id.Name)
+	fmt.Fprintf(out, "};\n")
 	fmt.Fprintf(out, "static inline void aion_iface_%s_inc(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->inc(x.self);\n}\n", id.Name, id.Name)
-	fmt.Fprintf(out, "static inline void aion_iface_%s_dec(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->dec(x.self);\n}\n", id.Name, id.Name)
-	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionIface_%s, ((AionIface_%s){0}), aion_iface_%s_inc(_e), aion_iface_%s_dec(_e))\n\n", id.Name, id.Name, id.Name, id.Name, id.Name)
+	fmt.Fprintf(out, "static inline void aion_iface_%s_dec(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->dec(x.self);\n}\n\n", id.Name, id.Name)
 }
 
 func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDecl, reach map[string]bool) {
@@ -2275,18 +2289,24 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		return fmt.Sprintf("(AionStruct_%s){%s}", ex.TypeName, strings.Join(inits, ", ")), "struct:" + ex.TypeName
 	case *IndexExpr:
-		bt := g.lookup(ex.Base, ex.Span)
+		var bc, bt string
+		if ex.BaseExpr != nil {
+			bc, bt = g.expr(ex.BaseExpr)
+		} else {
+			bc = ex.Base
+			bt = g.lookup(ex.Base, ex.Span)
+		}
 		if bt == "str" {
 			ic, it := g.expr(ex.Index)
-			return fmt.Sprintf("aion_str_byte(%s, %s)", ex.Base, g.val(ic, it, "i64")), "i64"
+			return fmt.Sprintf("aion_str_byte(%s, %s)", bc, g.val(ic, it, "i64")), "i64"
 		}
 		if strings.HasPrefix(bt, "slice:") {
 			ic, it := g.expr(ex.Index)
 			idx := g.val(ic, it, "i64")
 			if bt == "slice:u8" {
-				return fmt.Sprintf("((int64_t)AionSliceU8_get(%s, %s))", ex.Base, idx), "i64"
+				return fmt.Sprintf("((int64_t)AionSliceU8_get(%s, %s))", bc, idx), "i64"
 			}
-			return fmt.Sprintf("%s_get(%s, %s)", cType(bt), ex.Base, idx), g.sliceElemValTy(bt)
+			return fmt.Sprintf("%s_get(%s, %s)", cType(bt), bc, idx), g.sliceElemValTy(bt)
 		}
 		v := fmt.Sprintf("%s.data[%s]", ex.Base, g.flatIndex(ex.Base, ex.Index, ex.Rest))
 		if bt == "tensor:i32" {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M28 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M29 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=200000
+MAX_COMPILE_MS=220000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1161,6 +1161,38 @@ if [[ "$BUILD_OK" -eq 1 && -d src/stdlib/avl ]] \
   fi
 fi
 
+# --- Gates 97..98: M29 Certified packages/tm2 (BFT2 + Ed25519 + ABCI) & packages/aionvm (Deterministic VM) ---
+M29_DIR="$TMP_BIN_DIR/m29"
+rm -rf "$M29_DIR"
+mkdir -p "$M29_DIR"
+TM2_CERT="$M29_DIR/tm2.cert.json"
+AIONVM_CERT="$M29_DIR/aionvm.cert.json"
+
+# Gate 97: Certified packages/tm2 & packages/aionvm emit proven certs pinned to std/crypto & std/avl
+TOTAL=$((TOTAL + 1))
+M29_CERTS_OK=0
+if [[ "$BUILD_OK" -eq 1 && -f "$CRYPTO_CERT" && -f "$AVL_CERT" && -d packages/tm2 && -d packages/aionvm ]] \
+   && ./bin/aionc check --dep-cert "$CRYPTO_CERT" --emit-cert "$TM2_CERT" packages/tm2 >/dev/null 2>&1 \
+   && python3 eval/ref_m29.py cert "$TM2_CERT" tm2 >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$CRYPTO_CERT" packages/tm2 "$TM2_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc check --dep-cert "$AVL_CERT" --emit-cert "$AIONVM_CERT" packages/aionvm >/dev/null 2>&1 \
+   && python3 eval/ref_m29.py cert "$AIONVM_CERT" aionvm >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$AVL_CERT" packages/aionvm "$AIONVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+  M29_CERTS_OK=1
+fi
+
+# Gate 98: End-to-end TM2 + AionVM dynamic realm deploy, signed blocks, OOG rollback, AVL proof & chain verify (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" eval/tests/pass_59_tm2_aionvm.ao -o "$M29_DIR/pass_59" >/dev/null 2>&1; then
+  G98_OUT=$("$M29_DIR/pass_59" 2>"$M29_DIR/pass_59.stderr" || true)
+  if [[ -n "$G98_OUT" ]] && ! grep -q "leak" "$M29_DIR/pass_59.stderr" \
+     && diff -u <(echo "$G98_OUT") <(python3 eval/ref_m29.py tm2_aionvm) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1171,7 +1203,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 96 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 98 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

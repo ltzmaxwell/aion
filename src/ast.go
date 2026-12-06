@@ -231,12 +231,13 @@ type UnaryExpr struct {
 
 func (e *UnaryExpr) exprSpan() Span { return e.Span }
 
-// IndexExpr is t[i] or t[i, j, ...]; Rest holds indices after the first (rank-N, row-major).
+// IndexExpr is t[i] or expr[i] or t[i, j, ...]; Rest holds indices after the first (rank-N, row-major).
 type IndexExpr struct {
-	Base  string
-	Index Expr
-	Rest  []Expr
-	Span  Span
+	Base     string
+	BaseExpr Expr
+	Index    Expr
+	Rest     []Expr
+	Span     Span
 }
 
 func (e *IndexExpr) exprSpan() Span { return e.Span }
