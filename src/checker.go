@@ -1343,7 +1343,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
 		case "make_slice_f32", "slice_f32":
 			return TypeRef{Name: "Slice", DType: "f32", Span: ex.Span}, nil
-		case "make_slice_str", "slice_str":
+		case "make_slice_str", "slice_str", "dir_list":
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "append":
 			if len(argTypes) >= 2 {

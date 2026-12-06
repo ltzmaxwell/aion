@@ -1,0 +1,143 @@
+package main
+
+import "../../packages/gnovm"
+
+func has_sub(s str, sub str) i64 {
+    if str_find(s, sub) >= 0 {
+        return 1
+    }
+    return 0
+}
+
+func main() i64 {
+    // Shared victim realm `gno.land/r/tests/victim` + library `gno.land/p/tests/bind`
+    victim_src := "// PKGPATH: gno.land/r/tests/victim\npackage victim\n" +
+        "type Box struct { N int }\n" +
+        "func (b *Box) Inc() { b.N++ }\n" +
+        "var Count = 0\n" +
+        "var Saved = &Box{N: 1}\n" +
+        "func Bump() { Count++ }\n" +
+        "func Add(cur realm, n int) { Count += n; Saved.Inc() }\n" +
+        "func NewBox(n int) *Box { return &Box{N: n} }\n" +
+        "func RenderTmp() int { b := NewBox(4); b.Inc(); return b.N }\n" +
+        "func ForEach(cur realm, f func(int)) { f(1) }\n" +
+        "func ForEachX(cur realm, f func(cur realm, n int)) { f(cross(cur), 1) }\n" +
+        "func Run(cur realm, f func()) { f() }\n" +
+        "func Boom() { panic(\"ro-boom\") }\n" +
+        "func CrossBoom(cur realm) { panic(\"cross-boom\") }\n" +
+        "func GetVal() Box { return *Saved }\n" +
+        "func GetAny() any { return Saved }\n"
+
+    bind_src := "// PKGPATH: gno.land/p/tests/bind\npackage bind\n" +
+        "func Wrap(f func()) func() { return func() { f() } }\n"
+
+    // 1a. R1: Uncrossed write refused with canonical refusal text
+    var m1 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m1, victim_src)
+    e_uncross := gnovm.run_file(mut m1, "// PKGPATH: gno.land/r/atk1\npackage atk1\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { victim.Bump() }\n")
+    r1_uncross := has_sub(e_uncross, "gno.land/r/tests/victim's code was entered without crossing and is read-only")
+
+    // 1b. R1: Crossing call writes cleanly & increments CrossingStamp
+    var m2 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m2, victim_src)
+    stamp0 := m2.store.global_stamp
+    e_cross := gnovm.run_file(mut m2, "// PKGPATH: gno.land/r/caller2\npackage caller2\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { victim.Add(cross(cur), 5); println(victim.Count, victim.Saved.N) }\n")
+    stamp1 := m2.store.global_stamp
+    var r1_cross i64 = 0
+    if len(e_cross) == 0 && m2.stdout == "5 2\n" {
+        r1_cross = 1
+    }
+    var stamp_inc i64 = 0
+    if stamp1 > stamp0 {
+        stamp_inc = 1
+    }
+
+    // 1c. R1: RenderTmp mutates fresh RO temporary cleanly
+    var m3 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m3, victim_src)
+    e_tmp := gnovm.run_file(mut m3, "// PKGPATH: gno.land/r/caller3\npackage caller3\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { println(victim.RenderTmp()) }\n")
+    var r1_tmp i64 = 0
+    if len(e_tmp) == 0 && m3.stdout == "5\n" {
+        r1_tmp = 1
+    }
+
+    // 1d. R1: Returned object from non-crossing constructor cannot be mutated later
+    var m4 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m4, victim_src)
+    e_ctor := gnovm.run_file(mut m4, "// PKGPATH: gno.land/r/caller4\npackage caller4\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { b := victim.NewBox(5); b.Inc() }\n")
+    r1_ctor := has_sub(e_ctor, "was entered without crossing and is read-only")
+
+    print_str("r1_uncrossed_refused=" + i64_to_str(r1_uncross) +
+        " r1_cross_ok=" + i64_to_str(r1_cross) +
+        " r1_render_tmp_ok=" + i64_to_str(r1_tmp) +
+        " r1_ctor_ro_refused=" + i64_to_str(r1_ctor) + "\n")
+
+    // 2a. R2: Plain callback from victim's crossing ForEach runs RO and cannot write caller's state
+    var m5 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m5, victim_src)
+    e_cb := gnovm.run_file(mut m5, "// PKGPATH: gno.land/r/cb1\npackage cb1\nimport \"gno.land/r/tests/victim\"\nvar sum = 0\nfunc main(cur realm) { victim.ForEach(cross(cur), func(n int) { sum += n }) }\n")
+    r2_plain := has_sub(e_cb, "gno.land/r/cb1's code was entered without crossing and is read-only")
+
+    // 2b. R2: Crossing callback called with cross(cur) writes cleanly
+    var m6 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m6, victim_src)
+    e_cbx := gnovm.run_file(mut m6, "// PKGPATH: gno.land/r/cb2\npackage cb2\nimport \"gno.land/r/tests/victim\"\nvar sum = 0\nfunc main(cur realm) { victim.ForEachX(cross(cur), func(cur realm, n int) { sum += n }); println(sum) }\n")
+    var r2_cross i64 = 0
+    if len(e_cbx) == 0 && m6.stdout == "1\n" {
+        r2_cross = 1
+    }
+
+    // 2c. R2: Library-bound setter handed to victim's crossing Run stays read-only (zrealm_ctw_boundsetter)
+    var m7 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m7, bind_src)
+    _ = gnovm.deploy_package(mut m7, victim_src)
+    e_bs := gnovm.run_file(mut m7, "// PKGPATH: gno.land/r/cbatk\npackage cbatk\nimport \"gno.land/p/tests/bind\"\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { victim.Run(cross(cur), bind.Wrap(victim.Bump)) }\n")
+    r2_bs := has_sub(e_bs, "gno.land/r/tests/victim's code was entered without crossing and is read-only")
+
+    print_str("r2_plain_cb_refused=" + i64_to_str(r2_plain) +
+        " r2_cross_cb_ok=" + i64_to_str(r2_cross) +
+        " r2_bound_setter_refused=" + i64_to_str(r2_bs) + "\n")
+
+    // 3a. R4 Panic/Recover: RO panic in foreign realm IS recovered by caller
+    var m8 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m8, victim_src)
+    e_rec := gnovm.run_file(mut m8, "// PKGPATH: gno.land/r/rec1\npackage rec1\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) {\n\tfunc() {\n\t\tdefer func() { println(recover()) }()\n\t\tvictim.Boom()\n\t}()\n}\n")
+    var r4_ro_rec i64 = 0
+    if len(e_rec) == 0 && m8.stdout == "ro-boom\n" {
+        r4_ro_rec = 1
+    }
+
+    // 3b. R4 Panic/Recover: Panic inside crossing call CANNOT be recovered by outer caller!
+    var m9 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m9, victim_src)
+    e_crec := gnovm.run_file(mut m9, "// PKGPATH: gno.land/r/rec2\npackage rec2\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) {\n\tfunc() {\n\t\tdefer func() { _ = recover() }()\n\t\tvictim.CrossBoom(cross(cur))\n\t}()\n}\n")
+    r4_cross_uncaught := has_sub(e_crec, "cross-boom")
+
+    print_str("r4_ro_recover_ok=" + i64_to_str(r4_ro_rec) +
+        " r4_cross_panic_uncaught=" + i64_to_str(r4_cross_uncaught) + "\n")
+
+    // 4a. #6580 R3: Copying foreign realm struct value outside its realm refused
+    var m10 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m10, victim_src)
+    e_r3 := gnovm.run_file(mut m10, "// PKGPATH: gno.land/r/v3r3\n// GNO: 0.10\npackage v3r3\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { v := victim.GetVal(); println(v.N) }\n")
+    v3_r3 := has_sub(e_r3, "cannot copy")
+
+    // 4b. #6580 Bucket B: v.(mut *Box) refused when owned by foreign realm, succeeds when owned by active realm
+    var m11 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package(mut m11, victim_src)
+    e_bb_bad := gnovm.run_file(mut m11, "// PKGPATH: gno.land/r/v3bb1\n// GNO: 0.10\npackage v3bb1\nimport \"gno.land/r/tests/victim\"\nfunc main(cur realm) { x := victim.GetAny(); _ = x.(mut *victim.Box) }\n")
+    v3_bb_bad := has_sub(e_bb_bad, "interrealm v3")
+
+    var m12 Ref[GnoMachine] = gnovm.new_machine(500000)
+    e_bb_ok := gnovm.run_file(mut m12, "// PKGPATH: gno.land/r/v3bb2\n// GNO: 0.10\npackage v3bb2\ntype Box struct { N int }\nvar own = &Box{N: 7}\nfunc main(cur realm) { var x mut any = own; b := x.(mut *Box); b.N = 42; println(own.N) }\n")
+    var v3_bb_ok i64 = 0
+    if len(e_bb_ok) == 0 && m12.stdout == "42\n" {
+        v3_bb_ok = 1
+    }
+
+    print_str("v3_r3_copy_refused=" + i64_to_str(v3_r3) +
+        " v3_bucket_b_owner_refused=" + i64_to_str(v3_bb_bad) +
+        " v3_bucket_b_own_ok=" + i64_to_str(v3_bb_ok) +
+        " v3_stamp_inc=" + i64_to_str(stamp_inc) + "\n")
+    return 0
+}

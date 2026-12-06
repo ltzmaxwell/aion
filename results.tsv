@@ -57,3 +57,5 @@ m31	104	104	1.0000	47919	keep	M31 #6344 two-sided conformance ledger (64 upstrea
 m32	106	106	1.0000	78105	keep	M32 certified packages/gnovm frontend in pure Aion (lexer, recursive-descent parser, #6344 metered accumulate-mode preprocessor + #6580 static mut/scoped/B1/B2/R3 checker + real upstream .gno parsing + _ discard + fwd Map/Slice RC decls, 106/106, 0 leaks, MILESTONE_MET=true)
 
 m33	109	109	1.0000	57406	keep	M33 certified pure-Aion gnovm core machine & persistent Merkle AVL object store (O(1) OOG/panic rollback, cycle-free flat-heap RC, defer/panic/recover/revive, transitive certified deps in src/pkg.go, 20/20 upstream gnolang/gno core_run tests flipped to Clean, 109/109, 0 leaks, MILESTONE_MET=true)
+
+m34	112	112	1.0000	57995	keep	M34 certified pure-Aion gnovm Interrealm Engine (PR #6495 R1-R4 refusals/callstart/panic_cross_depth + PR #6580 0.10 R3/Bucket-B/Crossing-Stamp + dir_list multi-package loader, 46/64 real upstream gnolang/gno tests flipped to Clean, 112/112, 0 leaks, MILESTONE_MET=true)

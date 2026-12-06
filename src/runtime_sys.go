@@ -443,4 +443,31 @@ static int64_t aion_file_append_line(AionStr path, AionStr line) {
     fclose(f);
     return 0;
 }
+
+#include <dirent.h>
+static AionSliceStr aion_dir_list(AionStr path) {
+    AionSliceStr out = AionSliceStr_new(0);
+    DIR* d = opendir(path.data);
+    if (!d) return out;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        int64_t n = (int64_t)strlen(ent->d_name);
+        AionStr s = aion_str_alloc(n);
+        memcpy((char*)s.data, ent->d_name, (size_t)n);
+        AionSliceStr_push(out, s);
+        aion_str_dec(s);
+    }
+    closedir(d);
+    for (int64_t i = 0; i < out->len; i++) {
+        for (int64_t j = i + 1; j < out->len; j++) {
+            if (aion_str_cmp(out->data[j], out->data[i]) < 0) {
+                AionStr tmp = out->data[i];
+                out->data[i] = out->data[j];
+                out->data[j] = tmp;
+            }
+        }
+    }
+    return out;
+}
 `

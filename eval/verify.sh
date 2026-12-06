@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M33 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M34 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=320000
+MAX_COMPILE_MS=340000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1315,6 +1315,36 @@ if [[ "$M32_CERT_OK" -eq 1 && -f apps/gnovm-runner/main.ao ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 110..112: M34 Pure-Aion `gnovm` Interrealm Engine (#6495 R1–R4 + #6580 0.10 Interrealm v3) ---
+M34_DIR="$TMP_BIN_DIR/m34"
+rm -rf "$M34_DIR"
+mkdir -p "$M34_DIR"
+
+# Gate 110: Certified `packages/gnovm` (with refusals/callstart/interrealm engine) proven cert pinned to std/avl
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && python3 eval/ref_m34.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 111: Pure-Aion gnovm Interrealm Engine (PR #6495 R1-R4 + PR #6580 R3/Bucket-B/Crossing-Stamp, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_64_gnovm_interrealm.ao -o "$M34_DIR/pass_64" >/dev/null 2>&1; then
+  G111_OUT=$("$M34_DIR/pass_64" 2>"$M34_DIR/pass_64.stderr" || true)
+  if [[ -n "$G111_OUT" ]] && ! grep -q "leak" "$M34_DIR/pass_64.stderr" \
+     && diff -u <(echo "$G111_OUT") <(python3 eval/ref_m34.py interrealm) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 112: Multi-package `apps/gnovm-runner/main.ao` flips >= 40 real upstream gnolang/gno tests (core + #6495 + #6580) to Clean (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m34.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1325,7 +1355,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 109 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 112 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

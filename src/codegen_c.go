@@ -2830,6 +2830,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "file_exists":
 		c, _ := unary()
 		return fmt.Sprintf("aion_file_exists(%s)", c), "i64"
+	case "dir_list":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_dir_list(%s)", c), "slice:str"), "slice:str"
 	case "file_read_text":
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_file_read_text(%s)", c), "str"), "str"
