@@ -325,6 +325,41 @@ static int64_t aion_print_tensor_f32(AionTensorF32 t) {
     return 0;
 }
 
+// CLI args, string compare, byte file IO, and clean stdout printing.
+static int aion_argc = 0;
+static char** aion_argv = NULL;
+
+static int64_t aion_args_len(void) { return (int64_t)aion_argc; }
+static const char* aion_args_get(int64_t i) {
+    if (i < 0 || i >= (int64_t)aion_argc) aion_fail("args_get: index out of bounds");
+    return aion_argv[i];
+}
+static int64_t aion_str_eq(const char* a, const char* b) { return strcmp(a, b) == 0 ? 1 : 0; }
+static int64_t aion_print_str(const char* s) { fputs(s, stdout); return 0; }
+static int64_t aion_print_i64(int64_t x) { printf("%lld", (long long)x); return 0; }
+static int64_t aion_print_f32(float x) { printf("%.6f", (double)x); return 0; }
+static int64_t aion_print_byte(int64_t b) { putchar((int)(b & 0xFF)); return 0; }
+
+static int64_t aion_file_len(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f || fseek(f, 0, SEEK_END) != 0) aion_fail("file_len: open failed");
+    int64_t n = (int64_t)ftell(f);
+    fclose(f);
+    return n;
+}
+
+static AionTensorI32 aion_file_read_bytes(const char* path, int64_t off, int64_t count) {
+    FILE* f = fopen(path, "rb");
+    if (!f || fseek(f, (long)off, SEEK_SET) != 0) aion_fail("file_read_bytes: open/seek failed");
+    AionTensorI32 t = aion_tensor_zeros_i32_s(1, &count);
+    uint8_t* raw = (uint8_t*)malloc((size_t)count + 1);
+    if (fread(raw, 1, (size_t)count, f) != (size_t)count) aion_fail("file_read_bytes: short read");
+    for (int64_t i = 0; i < count; i++) t.data[i] = (int32_t)raw[i];
+    free(raw);
+    fclose(f);
+    return t;
+}
+
 // Reverse-mode AD tape (Wengert list): each f32 value of a @pure fn is a node.
 enum { AION_T_CONST, AION_T_ADD, AION_T_SUB, AION_T_MUL, AION_T_DIV, AION_T_NEG, AION_T_SQRT, AION_T_RSQRT, AION_T_EXP, AION_T_LOG, AION_T_COS, AION_T_SIN, AION_T_POW, AION_T_MM };
 
@@ -647,7 +682,9 @@ func genC(f *File, metal bool) (string, error) {
 		return "", g.err
 	}
 
-	out.WriteString(`int main(void) {
+	out.WriteString(`int main(int argc, char** argv) {
+    aion_argc = argc;
+    aion_argv = argv;
     int64_t code = aion_main();
     if (aion_live_allocs != 0) {
         fprintf(stderr, "aion leak detected: %lld live allocs\n", (long long)aion_live_allocs);
@@ -839,6 +876,8 @@ func cType(ty string) string {
 		return "double"
 	case "bool":
 		return "int"
+	case "str":
+		return "const char*"
 	case "tensor:f32":
 		return "AionTensorF32"
 	case "tensor:bf16":
@@ -1518,6 +1557,43 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return fmt.Sprintf("aion_print_tensor_i32(%s)", c), "i64"
 		}
 		return fmt.Sprintf("aion_print_tensor_f32(%s)", c), "i64"
+	case "args_len":
+		return "aion_args_len()", "i64"
+	case "args_get":
+		c, t := unary()
+		return fmt.Sprintf("aion_args_get(%s)", g.val(c, t, "i64")), "str"
+	case "str_eq":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "str_eq expects 2 arguments")
+			return "0", "i64"
+		}
+		ac, _ := argv(0)
+		bc, _ := argv(1)
+		return fmt.Sprintf("aion_str_eq(%s, %s)", ac, bc), "i64"
+	case "print_str":
+		c, _ := unary()
+		return fmt.Sprintf("aion_print_str(%s)", c), "i64"
+	case "print_i64":
+		c, t := unary()
+		return fmt.Sprintf("aion_print_i64(%s)", g.val(c, t, "i64")), "i64"
+	case "print_f32":
+		c, t := unary()
+		return fmt.Sprintf("aion_print_f32(%s)", g.val(c, t, "f32")), "i64"
+	case "print_byte":
+		c, t := unary()
+		return fmt.Sprintf("aion_print_byte(%s)", g.val(c, t, "i64")), "i64"
+	case "file_len":
+		c, _ := unary()
+		return fmt.Sprintf("aion_file_len(%s)", c), "i64"
+	case "file_read_bytes":
+		if len(ex.Args) != 3 {
+			g.fail(ex.Span, "file_read_bytes expects (path, offset, count)")
+			return "0", "tensor:i32"
+		}
+		p, _ := argv(0)
+		oc, ot := argv(1)
+		nc, nt := argv(2)
+		return fmt.Sprintf("aion_file_read_bytes(%s, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
 	case "tensor_zeros_i32":
 		var dims []string
 		for i := range ex.Args {

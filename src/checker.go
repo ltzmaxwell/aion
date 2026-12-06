@@ -498,7 +498,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return fn.RetType, nil
 		}
 		switch ex.Callee {
-		case "tensor_zeros_i32", "shard_load_u16":
+		case "args_get":
+			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "tensor_zeros_i32", "shard_load_u16", "file_read_bytes":
 			return TypeRef{Name: "Tensor", DType: "i32", Span: ex.Span}, nil
 		case "tensor_f32", "tensor_zeros_f32", "tensor_load_f32", "tensor_to_f32", "safetensors_load_f32":
 			return TypeRef{Name: "Tensor", DType: "f32", Span: ex.Span}, nil

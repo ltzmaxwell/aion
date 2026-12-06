@@ -138,14 +138,33 @@ func lex(src string) []Token {
 			continue
 		}
 
-		// String literal
+		// String literal (supports \n, \r, \t, \", \\ escapes)
 		if ch == '"' {
 			advance()
-			start := i
+			var sb []byte
 			for i < n && src[i] != '"' && src[i] != '\n' {
-				advance()
+				if src[i] == '\\' && i+1 < n {
+					advance()
+					esc := advance()
+					switch esc {
+					case 'n':
+						sb = append(sb, '\n')
+					case 'r':
+						sb = append(sb, '\r')
+					case 't':
+						sb = append(sb, '\t')
+					case '"':
+						sb = append(sb, '"')
+					case '\\':
+						sb = append(sb, '\\')
+					default:
+						sb = append(sb, '\\', esc)
+					}
+					continue
+				}
+				sb = append(sb, advance())
 			}
-			text := src[start:i]
+			text := string(sb)
 			if i < n && src[i] == '"' {
 				advance()
 			}

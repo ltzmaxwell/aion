@@ -1,0 +1,438 @@
+package main
+
+import "std/ml"
+import "../../packages/nn"
+
+// Pure-Aion v0.2 Language Model CLI (`aion-llm`):
+//   aion_llm train <corpus.txt> <out.safetensors>
+//   aion_llm generate <ckpt.safetensors> <corpus.txt>
+//
+// Trains a GQA + QK-Norm + RoPE + SwiGLU Transformer (from certified `packages/nn`)
+// on real English text, exports HuggingFace BF16 `.safetensors`, and decodes
+// readable text autoregressively via O(T) KV cache (`nn.kv_step`) with 0 RC leaks.
+
+// Compact printable-ASCII codec (V = 28):
+//   0 = ' ' (32), 1..26 = 'a'..'z' (97..122), 27 = '.' (46).
+func encode_char(b i64) i64
+    ensures result >= 0 && result <= 27
+{
+    if b >= 97 && b <= 122 {
+        return b - 96
+    }
+    if b >= 65 && b <= 90 {
+        return b - 64
+    }
+    if b == 32 {
+        return 0
+    }
+    if b == 10 {
+        return 0
+    }
+    return 27
+}
+
+func decode_char(tok i64) i64
+    ensures result >= 32 && result <= 122
+{
+    if tok == 0 {
+        return 32
+    }
+    if tok >= 1 && tok <= 26 {
+        return tok + 96
+    }
+    return 46
+}
+
+// Deterministic pseudo-random Xavier-like init (zero external RNG deps).
+func init_1d[N dim](mut w Tensor[f32, N], val f32) i64 {
+    var i i64 = 0
+    for i < N {
+        w[i] = val
+        i++
+    }
+    return 0
+}
+
+func init_2d[R, C dim](mut w Tensor[f32, R, C], seed i64, scale f32) i64 {
+    var s i64 = seed
+    var r i64 = 0
+    for r < R {
+        var c i64 = 0
+        for c < C {
+            s = (s * 1103515245 + 12345) % 2147483647
+            if s < 0 {
+                s = -s
+            }
+            u := f32(s % 20001) / 10000.0 - 1.0
+            w[r, c] = u * scale
+            c++
+        }
+        r++
+    }
+    return 0
+}
+
+func argmax_v[V dim](logits Tensor[f32, V]) i64 {
+    var best_i i64 = 0
+    var best_v f32 = logits[0]
+    var i i64 = 1
+    for i < V {
+        if logits[i] > best_v {
+            best_v = logits[i]
+            best_i = i
+        }
+        i++
+    }
+    return best_i
+}
+
+func run_train(corpus_path str, ckpt_path str) i64 {
+    V := 28
+    D := 32
+    KV := 16
+    FF := 64
+    T := 32
+    H_q := 4
+    H_kv := 2
+    N_STEPS := 100
+    WARMUP := 8
+    MICRO := 4
+
+    flen := file_len(corpus_path)
+    if flen < 200 {
+        print_str("error: corpus too small\n")
+        return 1
+    }
+    raw := file_read_bytes(corpus_path, 0, flen)
+
+    // Held-out validation window near the end of the corpus.
+    val_off := flen - T - 2
+    var vx = tensor_zeros_i32(T)
+    var vy = tensor_zeros_i32(T)
+    var vi i64 = 0
+    for vi < T {
+        vx[vi] = encode_char(raw[val_off + vi])
+        vy[vi] = encode_char(raw[val_off + vi + 1])
+        vi++
+    }
+
+    // Allocate and initialize all 12 model tensors.
+    var wte = tensor_zeros_f32(V, D)
+    var ln1_g = tensor_zeros_f32(D)
+    var wq = tensor_zeros_f32(D, D)
+    var wk = tensor_zeros_f32(D, KV)
+    var wv = tensor_zeros_f32(D, KV)
+    var wo = tensor_zeros_f32(D, D)
+    var ln2_g = tensor_zeros_f32(D)
+    var w_gate = tensor_zeros_f32(D, FF)
+    var w_up = tensor_zeros_f32(D, FF)
+    var w_down = tensor_zeros_f32(FF, D)
+    var lnf_g = tensor_zeros_f32(D)
+    var lm_head = tensor_zeros_f32(D, V)
+
+    init_2d(mut wte, 101, 0.12)
+    init_1d(mut ln1_g, 1.0)
+    init_2d(mut wq, 202, 0.12)
+    init_2d(mut wk, 303, 0.12)
+    init_2d(mut wv, 404, 0.12)
+    init_2d(mut wo, 505, 0.10)
+    init_1d(mut ln2_g, 1.0)
+    init_2d(mut w_gate, 606, 0.10)
+    init_2d(mut w_up, 707, 0.10)
+    init_2d(mut w_down, 808, 0.08)
+    init_1d(mut lnf_g, 1.0)
+    init_2d(mut lm_head, 909, 0.10)
+
+    // AdamW first & second moment buffers.
+    var m_wte = tensor_zeros_f32(V, D)
+    var v_wte = tensor_zeros_f32(V, D)
+    var m_ln1 = tensor_zeros_f32(D)
+    var v_ln1 = tensor_zeros_f32(D)
+    var m_wq = tensor_zeros_f32(D, D)
+    var v_wq = tensor_zeros_f32(D, D)
+    var m_wk = tensor_zeros_f32(D, KV)
+    var v_wk = tensor_zeros_f32(D, KV)
+    var m_wv = tensor_zeros_f32(D, KV)
+    var v_wv = tensor_zeros_f32(D, KV)
+    var m_wo = tensor_zeros_f32(D, D)
+    var v_wo = tensor_zeros_f32(D, D)
+    var m_ln2 = tensor_zeros_f32(D)
+    var v_ln2 = tensor_zeros_f32(D)
+    var m_wg = tensor_zeros_f32(D, FF)
+    var v_wg = tensor_zeros_f32(D, FF)
+    var m_wu = tensor_zeros_f32(D, FF)
+    var v_wu = tensor_zeros_f32(D, FF)
+    var m_wd = tensor_zeros_f32(FF, D)
+    var v_wd = tensor_zeros_f32(FF, D)
+    var m_lnf = tensor_zeros_f32(D)
+    var v_lnf = tensor_zeros_f32(D)
+    var m_lmh = tensor_zeros_f32(D, V)
+    var v_lmh = tensor_zeros_f32(D, V)
+
+    // Cosine warmup LR schedule from certified `std/ml`.
+    var lrs = tensor_zeros_f32(N_STEPS)
+    ml.cosine_lr_schedule(WARMUP, N_STEPS, 0.045, 0.004, mut lrs)
+
+    init_val := nn.lm_loss(wte, ln1_g, wq, wk, wv, wo, ln2_g, w_gate, w_up, w_down, lnf_g, lm_head, vx, vy, H_q, H_kv)
+
+    var init_train f32 = 0.0
+    var final_train f32 = 0.0
+    inv_micro := 1.0 / f32(MICRO)
+    var step i64 = 0
+    for step < N_STEPS
+        invariant step >= 0 && step <= N_STEPS
+    {
+        region train_step {
+            var a_wte = tensor_zeros_f32(V, D)
+            var a_ln1 = tensor_zeros_f32(D)
+            var a_wq = tensor_zeros_f32(D, D)
+            var a_wk = tensor_zeros_f32(D, KV)
+            var a_wv = tensor_zeros_f32(D, KV)
+            var a_wo = tensor_zeros_f32(D, D)
+            var a_ln2 = tensor_zeros_f32(D)
+            var a_wg = tensor_zeros_f32(D, FF)
+            var a_wu = tensor_zeros_f32(D, FF)
+            var a_wd = tensor_zeros_f32(FF, D)
+            var a_lnf = tensor_zeros_f32(D)
+            var a_lmh = tensor_zeros_f32(D, V)
+
+            var step_loss f32 = 0.0
+            var mb i64 = 0
+            for mb < MICRO {
+                // Overlapping stride-18 windows over bytes 0..518 (disjoint from held-out val window at flen-34).
+                idx := (step * MICRO + mb) % 28
+                off := idx * 18
+                var bx = tensor_zeros_i32(T)
+                var by = tensor_zeros_i32(T)
+                var k i64 = 0
+                for k < T {
+                    bx[k] = encode_char(raw[off + k])
+                    by[k] = encode_char(raw[off + k + 1])
+                    k++
+                }
+
+                var g_wte = tensor_zeros_f32(V, D)
+                var g_ln1 = tensor_zeros_f32(D)
+                var g_wq = tensor_zeros_f32(D, D)
+                var g_wk = tensor_zeros_f32(D, KV)
+                var g_wv = tensor_zeros_f32(D, KV)
+                var g_wo = tensor_zeros_f32(D, D)
+                var g_ln2 = tensor_zeros_f32(D)
+                var g_wg = tensor_zeros_f32(D, FF)
+                var g_wu = tensor_zeros_f32(D, FF)
+                var g_wd = tensor_zeros_f32(FF, D)
+                var g_lnf = tensor_zeros_f32(D)
+                var g_lmh = tensor_zeros_f32(D, V)
+
+                loss := value_and_grads(nn.lm_loss, 12,
+                    wte, ln1_g, wq, wk, wv, wo, ln2_g, w_gate, w_up, w_down, lnf_g, lm_head,
+                    bx, by, H_q, H_kv,
+                    mut g_wte, mut g_ln1, mut g_wq, mut g_wk, mut g_wv, mut g_wo,
+                    mut g_ln2, mut g_wg, mut g_wu, mut g_wd, mut g_lnf, mut g_lmh)
+
+                step_loss += loss * inv_micro
+                nn.grad_accum_2d(mut a_wte, g_wte, inv_micro)
+                nn.grad_accum_1d(mut a_ln1, g_ln1, inv_micro)
+                nn.grad_accum_2d(mut a_wq, g_wq, inv_micro)
+                nn.grad_accum_2d(mut a_wk, g_wk, inv_micro)
+                nn.grad_accum_2d(mut a_wv, g_wv, inv_micro)
+                nn.grad_accum_2d(mut a_wo, g_wo, inv_micro)
+                nn.grad_accum_1d(mut a_ln2, g_ln2, inv_micro)
+                nn.grad_accum_2d(mut a_wg, g_wg, inv_micro)
+                nn.grad_accum_2d(mut a_wu, g_wu, inv_micro)
+                nn.grad_accum_2d(mut a_wd, g_wd, inv_micro)
+                nn.grad_accum_1d(mut a_lnf, g_lnf, inv_micro)
+                nn.grad_accum_2d(mut a_lmh, g_lmh, inv_micro)
+                mb++
+            }
+
+            if step == 0 {
+                init_train = step_loss
+            }
+            final_train = step_loss
+
+            // Global L2 gradient clipping at norm 1.0.
+            gn2 := nn.grad_l2_sq_2d(a_wte) + nn.grad_l2_sq_1d(a_ln1) +
+                nn.grad_l2_sq_2d(a_wq) + nn.grad_l2_sq_2d(a_wk) +
+                nn.grad_l2_sq_2d(a_wv) + nn.grad_l2_sq_2d(a_wo) +
+                nn.grad_l2_sq_1d(a_ln2) + nn.grad_l2_sq_2d(a_wg) +
+                nn.grad_l2_sq_2d(a_wu) + nn.grad_l2_sq_2d(a_wd) +
+                nn.grad_l2_sq_1d(a_lnf) + nn.grad_l2_sq_2d(a_lmh)
+            gn := sqrt(gn2)
+            if gn > 1.0 {
+                sc := 1.0 / gn
+                nn.scale_grad_2d(mut a_wte, sc)
+                nn.scale_grad_1d(mut a_ln1, sc)
+                nn.scale_grad_2d(mut a_wq, sc)
+                nn.scale_grad_2d(mut a_wk, sc)
+                nn.scale_grad_2d(mut a_wv, sc)
+                nn.scale_grad_2d(mut a_wo, sc)
+                nn.scale_grad_1d(mut a_ln2, sc)
+                nn.scale_grad_2d(mut a_wg, sc)
+                nn.scale_grad_2d(mut a_wu, sc)
+                nn.scale_grad_2d(mut a_wd, sc)
+                nn.scale_grad_1d(mut a_lnf, sc)
+                nn.scale_grad_2d(mut a_lmh, sc)
+            }
+
+            lr := lrs[step]
+            st1 := step + 1
+            nn.adamw_update_2d(mut wte, a_wte, mut m_wte, mut v_wte, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_1d(mut ln1_g, a_ln1, mut m_ln1, mut v_ln1, lr, 0.9, 0.999, 0.00000001, 0.0, st1)
+            nn.adamw_update_2d(mut wq, a_wq, mut m_wq, mut v_wq, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_2d(mut wk, a_wk, mut m_wk, mut v_wk, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_2d(mut wv, a_wv, mut m_wv, mut v_wv, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_2d(mut wo, a_wo, mut m_wo, mut v_wo, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_1d(mut ln2_g, a_ln2, mut m_ln2, mut v_ln2, lr, 0.9, 0.999, 0.00000001, 0.0, st1)
+            nn.adamw_update_2d(mut w_gate, a_wg, mut m_wg, mut v_wg, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_2d(mut w_up, a_wu, mut m_wu, mut v_wu, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_2d(mut w_down, a_wd, mut m_wd, mut v_wd, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            nn.adamw_update_1d(mut lnf_g, a_lnf, mut m_lnf, mut v_lnf, lr, 0.9, 0.999, 0.00000001, 0.0, st1)
+            nn.adamw_update_2d(mut lm_head, a_lmh, mut m_lmh, mut v_lmh, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+        }
+        step++
+    }
+
+    final_val := nn.lm_loss(wte, ln1_g, wq, wk, wv, wo, ln2_g, w_gate, w_up, w_down, lnf_g, lm_head, vx, vy, H_q, H_kv)
+
+    // Quantize to BF16 and export HuggingFace `.safetensors`.
+    b_wte := tensor_to_bf16(wte)
+    b_ln1 := tensor_to_bf16(ln1_g)
+    b_wq := tensor_to_bf16(wq)
+    b_wk := tensor_to_bf16(wk)
+    b_wv := tensor_to_bf16(wv)
+    b_wo := tensor_to_bf16(wo)
+    b_ln2 := tensor_to_bf16(ln2_g)
+    b_wg := tensor_to_bf16(w_gate)
+    b_wu := tensor_to_bf16(w_up)
+    b_wd := tensor_to_bf16(w_down)
+    b_lnf := tensor_to_bf16(lnf_g)
+    b_lmh := tensor_to_bf16(lm_head)
+
+    safetensors_save(ckpt_path,
+        "wte", b_wte, "ln1_g", b_ln1, "wq", b_wq, "wk", b_wk, "wv", b_wv, "wo", b_wo,
+        "ln2_g", b_ln2, "w_gate", b_wg, "w_up", b_wu, "w_down", b_wd, "lnf_g", b_lnf, "lm_head", b_lmh)
+
+    // Evaluate dequantized BF16 val loss to verify reload parity.
+    f_wte := tensor_to_f32(b_wte)
+    f_ln1 := tensor_to_f32(b_ln1)
+    f_wq := tensor_to_f32(b_wq)
+    f_wk := tensor_to_f32(b_wk)
+    f_wv := tensor_to_f32(b_wv)
+    f_wo := tensor_to_f32(b_wo)
+    f_ln2 := tensor_to_f32(b_ln2)
+    f_wg := tensor_to_f32(b_wg)
+    f_wu := tensor_to_f32(b_wu)
+    f_wd := tensor_to_f32(b_wd)
+    f_lnf := tensor_to_f32(b_lnf)
+    f_lmh := tensor_to_f32(b_lmh)
+    bf16_val := nn.lm_loss(f_wte, f_ln1, f_wq, f_wk, f_wv, f_wo, f_ln2, f_wg, f_wu, f_wd, f_lnf, f_lmh, vx, vy, H_q, H_kv)
+
+    print_str("init_train_loss=")
+    print_f32(init_train)
+    print_str("\nfinal_train_loss=")
+    print_f32(final_train)
+    print_str("\ninit_val_loss=")
+    print_f32(init_val)
+    print_str("\nfinal_val_loss=")
+    print_f32(final_val)
+    print_str("\nbf16_val_loss=")
+    print_f32(bf16_val)
+    print_str("\n")
+    return 0
+}
+
+func run_generate(ckpt_path str, corpus_path str) i64 {
+    V := 28
+    D := 32
+    KV := 16
+    T := 32
+    H_q := 4
+    H_kv := 2
+    PROMPT_LEN := 16
+    GEN_LEN := 48
+    MAX_T := 64
+
+    wte := safetensors_load_f32(ckpt_path, "wte")
+    ln1_g := safetensors_load_f32(ckpt_path, "ln1_g")
+    wq := safetensors_load_f32(ckpt_path, "wq")
+    wk := safetensors_load_f32(ckpt_path, "wk")
+    wv := safetensors_load_f32(ckpt_path, "wv")
+    wo := safetensors_load_f32(ckpt_path, "wo")
+    ln2_g := safetensors_load_f32(ckpt_path, "ln2_g")
+    w_gate := safetensors_load_f32(ckpt_path, "w_gate")
+    w_up := safetensors_load_f32(ckpt_path, "w_up")
+    w_down := safetensors_load_f32(ckpt_path, "w_down")
+    lnf_g := safetensors_load_f32(ckpt_path, "lnf_g")
+    lm_head := safetensors_load_f32(ckpt_path, "lm_head")
+
+    flen := file_len(corpus_path)
+    raw := file_read_bytes(corpus_path, 0, flen)
+
+    // Verify reloaded BF16 validation loss matches training.
+    val_off := flen - T - 2
+    var vx = tensor_zeros_i32(T)
+    var vy = tensor_zeros_i32(T)
+    var vi i64 = 0
+    for vi < T {
+        vx[vi] = encode_char(raw[val_off + vi])
+        vy[vi] = encode_char(raw[val_off + vi + 1])
+        vi++
+    }
+    reload_val := nn.lm_loss(wte, ln1_g, wq, wk, wv, wo, ln2_g, w_gate, w_up, w_down, lnf_g, lm_head, vx, vy, H_q, H_kv)
+
+    print_str("reload_val_loss=")
+    print_f32(reload_val)
+    print_str("\ngenerated=")
+
+    // O(T) KV-cache prefill + autoregressive text generation.
+    var k_cache = tensor_zeros_f32(MAX_T, KV)
+    var v_cache = tensor_zeros_f32(MAX_T, KV)
+    var x_t = tensor_zeros_f32(D)
+    var h_t = tensor_zeros_f32(D)
+    var hn_t = tensor_zeros_f32(D)
+    var logits = tensor_zeros_f32(V)
+
+    var cur_tok i64 = 0
+    var pos i64 = 0
+    for pos < PROMPT_LEN + GEN_LEN
+        invariant pos >= 0 && pos <= PROMPT_LEN + GEN_LEN
+    {
+        if pos < PROMPT_LEN {
+            cur_tok = encode_char(raw[pos])
+            print_byte(decode_char(cur_tok))
+        } else {
+            print_byte(decode_char(cur_tok))
+        }
+        var d i64 = 0
+        for d < D {
+            x_t[d] = wte[cur_tok, d]
+            d++
+        }
+        nn.kv_step(x_t, ln1_g, wq, wk, wv, wo, ln2_g, w_gate, w_up, w_down, mut k_cache, mut v_cache, pos, H_q, H_kv, mut h_t)
+        nn.rmsnorm_1d(h_t, lnf_g, 0.00001, mut hn_t)
+        nn.matvec_f32(hn_t, lm_head, mut logits)
+        if pos >= PROMPT_LEN - 1 {
+            cur_tok = argmax_v(logits)
+        }
+        pos++
+    }
+    print_str("\n")
+    return 0
+}
+
+func main() i64 {
+    if args_len() < 4 {
+        print_str("usage:\n  aion_llm train <corpus.txt> <out.safetensors>\n  aion_llm generate <ckpt.safetensors> <corpus.txt>\n")
+        return 1
+    }
+    cmd := args_get(1)
+    if str_eq(cmd, "train") == 1 {
+        return run_train(args_get(2), args_get(3))
+    }
+    if str_eq(cmd, "generate") == 1 {
+        return run_generate(args_get(2), args_get(3))
+    }
+    print_str("unknown command\n")
+    return 1
+}

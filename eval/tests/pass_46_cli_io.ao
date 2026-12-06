@@ -1,0 +1,33 @@
+package main
+
+// M19 Gate 67: CLI args (`args_len`, `args_get`), `str_eq`, byte file IO
+// (`file_len`, `file_read_bytes`), string escapes (`\n`), and clean print builtins.
+func main() i64 {
+    n := args_len()
+    if n < 3 {
+        print_str("usage: pass_46 <mode> <path>\n")
+        return 1
+    }
+    mode := args_get(1)
+    path := args_get(2)
+    is_train := str_eq(mode, "train")
+    flen := file_len(path)
+    head := file_read_bytes(path, 0, 12)
+
+    print_str("argc=")
+    print_i64(n)
+    print_str(" is_train=")
+    print_i64(is_train)
+    print_str(" len=")
+    print_i64(flen)
+    print_str(" pi=")
+    print_f32(3.25)
+    print_str(" head=")
+    var i i64 = 0
+    for i < 12 {
+        print_byte(head[i])
+        i++
+    }
+    print_str("\n")
+    return 0
+}

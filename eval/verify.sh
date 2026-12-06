@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M18 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M19 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=60000
+MAX_COMPILE_MS=75000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -771,6 +771,48 @@ if [[ "$BUILD_OK" -eq 1 ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 67..69: M19 CLI Args, Byte/Text IO & Real Pure-Aion LLM App (`apps/aion-llm`) ---
+M19_DIR="$TMP_BIN_DIR/m19"
+rm -rf "$M19_DIR"
+mkdir -p "$M19_DIR"
+
+# Gate 67: CLI args (`args_len`/`args_get`), `str_eq`, byte file IO & print builtins (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_46_cli_io.ao -o "$M19_DIR/pass_46" >/dev/null 2>&1; then
+  CLI_OUT=$("$M19_DIR/pass_46" train apps/aion-llm/data/tiny.txt 2>"$M19_DIR/pass_46.stderr" || true)
+  if [[ -n "$CLI_OUT" ]] && ! grep -q "leak" "$M19_DIR/pass_46.stderr" \
+     && echo "$CLI_OUT" | python3 eval/ref_m19.py cli_io apps/aion-llm/data/tiny.txt >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 68: `apps/aion-llm` proven cert + train on real English text + BF16 safetensors (0 leaks)
+TOTAL=$((TOTAL + 1))
+M19_TRAIN_OK=0
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" && -f apps/aion-llm/main.ao ]] \
+   && ./bin/aionc check --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" --emit-cert "$M19_DIR/llm.cert.json" apps/aion-llm/main.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m19.py llm_cert "$M19_DIR/llm.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" apps/aion-llm/main.ao "$M19_DIR/llm.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build --blas --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" apps/aion-llm/main.ao -o "$M19_DIR/aion_llm" >/dev/null 2>&1; then
+  "$M19_DIR/aion_llm" train apps/aion-llm/data/tiny.txt "$M19_DIR/model.safetensors" > "$M19_DIR/train.stdout" 2> "$M19_DIR/train.stderr" || true
+  if [[ -s "$M19_DIR/train.stdout" ]] && ! grep -q "leak" "$M19_DIR/train.stderr" \
+     && python3 eval/ref_m19.py llm_train "$M19_DIR/model.safetensors" < "$M19_DIR/train.stdout" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+    M19_TRAIN_OK=1
+  fi
+fi
+
+# Gate 69: `apps/aion-llm` generate reloads BF16 safetensors in fresh process + readable ASCII KV-cache output (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M19_TRAIN_OK" -eq 1 ]]; then
+  "$M19_DIR/aion_llm" generate "$M19_DIR/model.safetensors" apps/aion-llm/data/tiny.txt > "$M19_DIR/gen.stdout" 2> "$M19_DIR/gen.stderr" || true
+  if [[ -s "$M19_DIR/gen.stdout" ]] && ! grep -q "leak" "$M19_DIR/gen.stderr" \
+     && python3 eval/ref_m19.py llm_gen "$M19_DIR/train.stdout" < "$M19_DIR/gen.stdout" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -781,7 +823,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 66 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 69 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

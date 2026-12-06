@@ -33,7 +33,7 @@
 ## Phase 6 (Real-World Validation — Order: 3 → 2 → 1 Vertical Slice, Unattended M19–M24)
 **Phase 6 North Star:** Prove Aion on three real applications built in pure Aion — (3) a real text-trained LLM (`apps/aion-llm`), (2) a zero-GC HTTP/1.1 webserver (`apps/aion-http`), and (1) an `aion.land` vertical slice mirroring `gno.land` (`apps/aion-land`) with verified realms, deterministic state, proof certs, and `gnoprove` export. Stop and write `NORTH_STAR_REACHED` on its own line in `LEARNINGS.md` only after **M24** passes.
 
-- **M19 (Track 3: Real LLM App) — CLI Args, Text/Byte IO & `apps/aion-llm` End-to-End Training + Text Generation:**
+- **M19 (`main`, 69/69 green — Track 3: Real LLM App) — CLI Args, Text/Byte IO & `apps/aion-llm` End-to-End Training + Text Generation:**
   - Add `args_len()`, `args_get(i)`, `file_read_bytes(path)` / `file_len(path)`, `print_i64`, `print_f32`, `print_str`, `print_byte` to `aionc` (`checker.go` + `codegen_c.go`).
   - Build `apps/aion-llm/` (pure Aion v0.2 + certified `std/ml` + `packages/nn`) with a bundled real English excerpt (`apps/aion-llm/data/tiny.txt`): supports `train` (trains multi-layer Transformer on real text, drops train & held-out val loss significantly, exports `bf16` `.safetensors`) and `generate` (reloads `.safetensors` and decodes readable ASCII text via `O(T)` KV cache), `0` Perceus RC leaks, proven cert.
 - **M20 (Systems Foundation I) — Slices (`[]T`), `string` Ops & Exhaustive Tagged `enum`/`match`:**
