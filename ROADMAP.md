@@ -43,7 +43,7 @@
 - **M21 (`main`, 75/75 green — Systems Foundation II) — Deterministic `Map[K, V]` & `std/encoding` (JSON + SHA-256):**
   - Deterministic insertion/key-ordered `Map[str, i64]` and `Map[str, str]` (zero GC via Perceus RC, `0` leaks, `map_new`, `map_set`, `map_get`, `map_has`, `map_del`, `map_len`, deterministic `map_keys`).
   - Certified `src/stdlib/encoding/` with deterministic JSON serialization/escaping and pure-Aion (or zero-dep C runtime) SHA-256 hashing (`sha256_hex`) for content-addressed state roots.
-- **M22 (Track 2: Zero-GC Webserver) — `std/net` POSIX TCP Sockets & `apps/aion-http` HTTP/1.1 Server:**
+- **M22 (`main`, 77/77 green — Track 2: Zero-GC Webserver) — `std/net` POSIX TCP Sockets & `apps/aion-http` HTTP/1.1 Server:**
   - Thin `extern "C"` POSIX TCP runtime (`tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close`, `tcp_port`) wrapped in `src/stdlib/net/`.
   - Pure-Aion HTTP/1.1 server (`apps/aion-http/`): request line & header parsing into deterministic `Map[str, str]`, routing (`GET /health`, `GET /echo`, `POST /kv`, `404`), each request scoped in `region req_arena { ... }`.
   - Gate spins up `aion-http` on ephemeral `127.0.0.1` port, serves 100+ HTTP/1.1 requests, shuts down cleanly, and verifies exact HTTP responses + **`0` Perceus RC leaks**.

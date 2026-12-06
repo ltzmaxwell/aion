@@ -1,24 +1,22 @@
-# Active Milestone: M21 — Deterministic `Map[K, V]` & Certified `std/encoding` (JSON + SHA-256)
+# Active Milestone: M22 — POSIX TCP Sockets, Certified `std/http` & Zero-GC HTTP/1.1 Webserver (`apps/aion-http`)
 
-**Status:** DONE (`75/75` green, `COMPILE_MS=40455`)
+**Status:** DONE (`77/77` green, `COMPILE_MS=43828`)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Build **Systems Foundation II** for Aion (powering HTTP headers in `apps/aion-http` and deterministic state roots in `apps/aion-land`):
-1. **Deterministic Ordered Zero-GC `Map[str, i64]` & `Map[str, str]`:**
-   - Type syntax `Map[str, i64]`, `Map[str, str]`, construction via `make(Map[str, i64])` / `make(Map[str, str])`.
-   - Lexicographically sorted key storage so `map_keys(m)` is 100% deterministic regardless of insertion order.
-   - Operations: `map_set(mut m, k, v)`, `map_get(m, k)`, `map_has(m, k)`, `map_del(mut m, k)`, `len(m)`, `map_keys(m)`.
-   - Scoped borrow safety (`E103_IMMUTABLE_MUT` on `map_set`/`map_del` of read-only map) and Perceus RC cleanup (`0` leaks).
-2. **Built-in SHA-256 (`sha256_hex`) & Certified `src/stdlib/encoding/` (`import "std/encoding"`):**
-   - Zero-dependency FIPS 180-4 `sha256_hex(s str) str` matching Python `hashlib.sha256`.
-   - Certified `src/stdlib/encoding/` (`json_escape`, `json_map_i64`, `json_map_str`, `state_root_i64`, `state_root_str`).
+Ship **Track 2** of Phase 6 — a real zero-GC HTTP/1.1 webserver written in pure Aion v0.2:
+1. **Minimal POSIX TCP Socket Runtime (`src/runtime_net.go`):**
+   - Builtins: `tcp_listen(port i64) i64`, `tcp_port(fd i64) i64`, `tcp_accept(fd i64) i64`, `tcp_read(fd, max_bytes i64) str`, `tcp_write(fd i64, data str) i64`, `tcp_close(fd i64) i64`, `flush_stdout() i64`.
+2. **Certified `src/stdlib/http/` (`import "std/http"`):**
+   - Pure-Aion v0.2 HTTP/1.1 request parser (`parse_method`, `parse_target`, `parse_path`, `parse_query`, `parse_headers`, `parse_body`) and response formatter (`response`) using deterministic `Map[str, str]`.
+3. **Real Pure-Aion HTTP/1.1 Server (`apps/aion-http/main.ao`):**
+   - Binds real `127.0.0.1` TCP socket, serves `GET /health`, `GET /echo?msg=...`, `POST /kv?key=...`, `GET /kv`, `404`, and `POST /shutdown` with each request scoped in `region req_arena { ... }`.
+   - Handles 100+ live TCP HTTP/1.1 requests and exits cleanly with **`0` Perceus RC leaks**.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 72 M1–M20 gates remain green.
-3. **M21 gates (`PASSED == TOTAL`, `TOTAL >= 75`):**
-   - **Gate 73:** `eval/tests/pass_49_deterministic_map.ao` verifies deterministic `Map[str, i64]` / `Map[str, str]` + `sha256_hex` against `eval/ref_m21.py map_sha` with `0` RC leaks.
-   - **Gate 74:** `src/stdlib/encoding` emits a `"proven"` cert, and `eval/tests/pass_50_encoding_json.ao` (importing `"std/encoding"` via `--dep-cert`) matches `eval/ref_m21.py encoding` with `0` RC leaks.
-   - **Gate 75:** `eval/tests/fail_19_map_immut_set.ao` fails `aionc check --json` with `E103_IMMUTABLE_MUT` at line 6.
-4. Full evaluation completes in `<= 90000 ms` (`COMPILE_MS <= 90000`).
+2. **Zero regressions:** all 75 M1–M21 gates remain green.
+3. **M22 gates (`PASSED == TOTAL`, `TOTAL >= 77`):**
+   - **Gate 76:** `src/stdlib/http` emits a `"proven"` cert and `eval/tests/pass_51_http_parse.ao` matches `eval/ref_m22.py http_parse` with `0` RC leaks.
+   - **Gate 77:** `apps/aion-http/main.ao` emits a `"proven"` cert pinned to `std/http` + `std/encoding`, builds cleanly, and passes `eval/ref_m22.py live_http` (105+ live HTTP/1.1 requests over `127.0.0.1` TCP, exact JSON/status/SHA-256 checks, clean shutdown, **`0` Perceus RC leaks**).
+4. Full evaluation completes in `<= 95000 ms` (`COMPILE_MS <= 95000`).

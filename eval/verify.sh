@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M21 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M22 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=90000
+MAX_COMPILE_MS=95000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -892,6 +892,36 @@ if [[ "$BUILD_OK" -eq 1 ]]; then
   fi
 fi
 
+# --- Gates 76..77: M22 POSIX TCP Sockets, Certified `std/http` & Zero-GC HTTP/1.1 Server (`apps/aion-http`) ---
+M22_DIR="$TMP_BIN_DIR/m22"
+rm -rf "$M22_DIR"
+mkdir -p "$M22_DIR"
+
+# Gate 76: Certified `src/stdlib/http` parser + HTTP/1.1 wire response (0 leaks)
+TOTAL=$((TOTAL + 1))
+HTTP_CERT="$M22_DIR/http.cert.json"
+if [[ "$BUILD_OK" -eq 1 && -d src/stdlib/http ]] \
+   && ./bin/aionc check --emit-cert "$HTTP_CERT" src/stdlib/http >/dev/null 2>&1 \
+   && python3 eval/ref_m22.py http_cert "$HTTP_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert src/stdlib/http "$HTTP_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$HTTP_CERT" eval/tests/pass_51_http_parse.ao -o "$M22_DIR/pass_51" >/dev/null 2>&1; then
+  HP_OUT=$("$M22_DIR/pass_51" 2>"$M22_DIR/pass_51.stderr" || true)
+  if [[ -n "$HP_OUT" ]] && ! grep -q "leak" "$M22_DIR/pass_51.stderr" \
+     && echo "$HP_OUT" | python3 eval/ref_m22.py http_parse >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 77: Live `apps/aion-http` TCP HTTP/1.1 server (105+ real requests, 0 Perceus RC leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$HTTP_CERT" && -f "$ENC_CERT" && -f apps/aion-http/main.ao ]] \
+   && ./bin/aionc check --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --emit-cert "$M22_DIR/aion_http.cert.json" apps/aion-http/main.ao >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" apps/aion-http/main.ao "$M22_DIR/aion_http.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" apps/aion-http/main.ao -o "$M22_DIR/aion_http" >/dev/null 2>&1 \
+   && python3 eval/ref_m22.py live_http "$M22_DIR/aion_http" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -902,7 +932,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 75 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 77 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

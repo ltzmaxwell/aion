@@ -1,0 +1,102 @@
+package main
+
+import "std/http"
+import "std/encoding"
+
+// Pure-Aion v0.2 Zero-GC HTTP/1.1 Webserver (`apps/aion-http`):
+//   aion_http <port>   (pass 0 for ephemeral OS-assigned port)
+//
+// Every request executes inside `region req_arena { ... }` with deterministic
+// Perceus RC teardown (`aion_live_allocs == 0` verified at process exit).
+
+func main() i64 {
+    var pipe_mode i64 = 0
+    var port i64 = 8080
+    if args_len() >= 2 {
+        if str_eq(args_get(1), "--pipe") == 1 {
+            pipe_mode = 1
+        } else {
+            port = str_to_i64(args_get(1))
+        }
+    }
+
+    var lfd i64 = -1
+    if pipe_mode == 0 {
+        lfd = tcp_listen(port)
+        if lfd < 0 {
+            print_str("error: failed to bind TCP port\n")
+            return 1
+        }
+        bound_port := tcp_port(lfd)
+        print_str("listening=127.0.0.1:")
+        print_i64(bound_port)
+        print_str("\n")
+        flush_stdout()
+    }
+
+    var kv = make(Map[str, str])
+    var req_count i64 = 0
+    var running i64 = 1
+
+    for running == 1 {
+        var rfd i64 = 0
+        var wfd i64 = 1
+        if pipe_mode == 0 {
+            cfd := tcp_accept(lfd)
+            if cfd < 0 {
+                running = 0
+            }
+            rfd = cfd
+            wfd = cfd
+        }
+        if running == 1 {
+            region req_arena {
+                raw := tcp_read(rfd, 65536)
+                if len(raw) == 0 {
+                    running = 0
+                } else {
+                    req_count++
+                    method := http.parse_method(raw)
+                    target := http.parse_target(raw)
+                    path := http.parse_path(target)
+                    query := http.parse_query(target)
+                    body := http.parse_body(raw)
+
+                    var resp str = ""
+                    if method == "GET" && path == "/health" {
+                        jb := "{\"status\":\"ok\",\"requests\":" + i64_to_str(req_count) + "}"
+                        resp = http.response(200, "application/json", jb)
+                    } else if method == "GET" && path == "/echo" {
+                        msg := map_get(query, "msg")
+                        jb := "{\"echo\":\"" + encoding.json_escape(msg) + "\"}"
+                        resp = http.response(200, "application/json", jb)
+                    } else if method == "POST" && path == "/kv" {
+                        key := map_get(query, "key")
+                        map_set(mut kv, key, body)
+                        root := encoding.state_root_str(kv)
+                        jb := "{\"ok\":true,\"state_root\":\"" + root + "\"}"
+                        resp = http.response(200, "application/json", jb)
+                    } else if method == "GET" && path == "/kv" {
+                        jb := encoding.json_map_str(kv)
+                        resp = http.response(200, "application/json", jb)
+                    } else if method == "POST" && path == "/shutdown" {
+                        resp = http.response(200, "application/json", "{\"status\":\"bye\"}")
+                        running = 0
+                    } else {
+                        resp = http.response(404, "application/json", "{\"error\":\"not_found\"}")
+                    }
+
+                    tcp_write(wfd, resp)
+                }
+                if pipe_mode == 0 {
+                    tcp_close(rfd)
+                }
+            }
+        }
+    }
+
+    if pipe_mode == 0 {
+        tcp_close(lfd)
+    }
+    return 0
+}

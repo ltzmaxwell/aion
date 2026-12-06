@@ -654,6 +654,7 @@ func genC(f *File, metal bool) (string, error) {
 	var out bytes.Buffer
 	out.WriteString(aionCRuntimeHeader)
 	out.WriteString(aionCSysRuntime)
+	out.WriteString(aionCNetRuntime)
 	for _, sd := range f.Structs {
 		fmt.Fprintf(&out, "typedef struct {\n")
 		for _, fld := range sd.Fields {
@@ -2053,6 +2054,36 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "map_keys":
 		mc, mt := unary()
 		return g.hoistTemp(fmt.Sprintf("%s_keys(%s)", cType(mt), mc), "slice:str"), "slice:str"
+	case "flush_stdout":
+		return "aion_flush_stdout()", "i64"
+	case "tcp_listen":
+		c, t := unary()
+		return fmt.Sprintf("aion_tcp_listen(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_port":
+		c, t := unary()
+		return fmt.Sprintf("aion_tcp_port(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_accept":
+		c, t := unary()
+		return fmt.Sprintf("aion_tcp_accept(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_read":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "tcp_read expects (fd, max_bytes)")
+			return "aion_str_lit(\"\")", "str"
+		}
+		fc, ft := argv(0)
+		mc, mt := argv(1)
+		return g.hoistTemp(fmt.Sprintf("aion_tcp_read(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "str"), "str"
+	case "tcp_write":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "tcp_write expects (fd, data)")
+			return "0LL", "i64"
+		}
+		fc, ft := argv(0)
+		dc, _ := argv(1)
+		return fmt.Sprintf("aion_tcp_write(%s, %s)", g.val(fc, ft, "i64"), dc), "i64"
+	case "tcp_close":
+		c, t := unary()
+		return fmt.Sprintf("aion_tcp_close(%s)", g.val(c, t, "i64")), "i64"
 	case "make_slice_u8":
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("AionSliceU8_new(%s)", g.val(c, t, "i64")), "slice:u8"), "slice:u8"

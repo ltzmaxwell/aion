@@ -1,0 +1,126 @@
+package http
+
+// Certified std/http: zero-GC HTTP/1.1 request parser & wire response builder.
+
+func parse_method(raw str) str {
+    sp := str_find(raw, " ")
+    if sp <= 0 {
+        return ""
+    }
+    return str_slice(raw, 0, sp)
+}
+
+func parse_target(raw str) str {
+    sp1 := str_find(raw, " ")
+    if sp1 < 0 {
+        return "/"
+    }
+    rest := str_slice(raw, sp1 + 1, len(raw))
+    sp2 := str_find(rest, " ")
+    if sp2 < 0 {
+        return rest
+    }
+    return str_slice(rest, 0, sp2)
+}
+
+func parse_path(target str) str {
+    q := str_find(target, "?")
+    if q < 0 {
+        return target
+    }
+    return str_slice(target, 0, q)
+}
+
+func parse_query(target str) Map[str, str] {
+    var out = make(Map[str, str])
+    q := str_find(target, "?")
+    if q < 0 {
+        return out
+    }
+    var rem str = str_slice(target, q + 1, len(target))
+    for len(rem) > 0 {
+        amp := str_find(rem, "&")
+        var pair str = rem
+        if amp < 0 {
+            rem = ""
+        } else {
+            pair = str_slice(rem, 0, amp)
+            rem = str_slice(rem, amp + 1, len(rem))
+        }
+        eq := str_find(pair, "=")
+        if eq > 0 {
+            k := str_slice(pair, 0, eq)
+            v := str_slice(pair, eq + 1, len(pair))
+            map_set(mut out, k, v)
+        }
+    }
+    return out
+}
+
+func parse_headers(raw str) Map[str, str] {
+    var out = make(Map[str, str])
+    nl := str_find(raw, "\r\n")
+    if nl < 0 {
+        return out
+    }
+    var end i64 = str_find(raw, "\r\n\r\n")
+    if end < 0 {
+        end = len(raw)
+    }
+    if nl + 2 >= end {
+        return out
+    }
+    var rem str = str_slice(raw, nl + 2, end)
+    for len(rem) > 0 {
+        next_nl := str_find(rem, "\r\n")
+        var line str = rem
+        if next_nl < 0 {
+            rem = ""
+        } else {
+            line = str_slice(rem, 0, next_nl)
+            rem = str_slice(rem, next_nl + 2, len(rem))
+        }
+        col := str_find(line, ":")
+        if col > 0 {
+            k := str_slice(line, 0, col)
+            var vstart i64 = col + 1
+            if vstart < len(line) && str_byte(line, vstart) == 32 {
+                vstart++
+            }
+            v := str_slice(line, vstart, len(line))
+            map_set(mut out, k, v)
+        }
+    }
+    return out
+}
+
+func parse_body(raw str) str {
+    sep := str_find(raw, "\r\n\r\n")
+    if sep < 0 {
+        return ""
+    }
+    return str_slice(raw, sep + 4, len(raw))
+}
+
+func status_text(code i64) str {
+    if code == 200 {
+        return "200 OK"
+    }
+    if code == 400 {
+        return "400 Bad Request"
+    }
+    if code == 404 {
+        return "404 Not Found"
+    }
+    if code == 405 {
+        return "405 Method Not Allowed"
+    }
+    return "500 Internal Server Error"
+}
+
+func response(status i64, content_type str, body str) str {
+    return "HTTP/1.1 " + status_text(status) +
+        "\r\nContent-Type: " + content_type +
+        "\r\nContent-Length: " + i64_to_str(len(body)) +
+        "\r\nConnection: close\r\n\r\n" + body
+}

@@ -39,3 +39,5 @@ m19	69	69	1.0000	40635	keep	M19 CLI args, byte/text IO, string escapes, print bu
 m20	72	72	1.0000	23937	keep	M20 RC slices ([]u8/[]i64/[]f32/[]str), AionStr ops + Perceus temp cleanup, exhaustive tagged enum/match (E208), len(s) prover + if interval-join (72/72, 0 leaks, MILESTONE_MET=true)
 
 m21	75	75	1.0000	40455	keep	M21 deterministic sorted Map[str,i64]/Map[str,str] (E103), FIPS 180-4 sha256_hex & certified std/encoding JSON + state roots (75/75, 0 leaks, MILESTONE_MET=true)
+
+m22	77	77	1.0000	43828	keep	M22 POSIX TCP runtime, certified std/http & apps/aion-http HTTP/1.1 server (105+ live TCP requests, region req_arena, 77/77, 0 leaks, MILESTONE_MET=true)
