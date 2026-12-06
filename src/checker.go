@@ -409,6 +409,10 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *AssignStmt:
+		if s.Name == "_" {
+			_, err := c.checkExpr(s.Value)
+			return err
+		}
 		vi, ok := c.vars[s.Name]
 		if !ok {
 			return &Diagnostic{

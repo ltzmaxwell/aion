@@ -671,6 +671,8 @@ func genC(f *File, metal bool) (string, error) {
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_inc(%s m);\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_dec(%s m);\n", cname, cname)
 	}
 	// Emit interface fat-pointer typedefs early (with forward-declared vtables) so structs/slices can hold interfaces,
 	// while full vtable definitions come after structs/enums so interface methods can take/return structs by value.
@@ -682,6 +684,8 @@ func genC(f *File, metal bool) (string, error) {
 	for _, sd := range f.Structs {
 		fmt.Fprintf(&out, "typedef struct AionStruct_%s AionStruct_%s;\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "typedef struct AionSlice_%sBody* AionSlice_%s;\n", sd.Name, sd.Name)
+		fmt.Fprintf(&out, "static inline void AionSlice_%s_inc(AionSlice_%s s);\n", sd.Name, sd.Name)
+		fmt.Fprintf(&out, "static inline void AionSlice_%s_dec(AionSlice_%s s);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static inline void aion_ref_%s_inc(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static void aion_ref_%s_dec(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "AION_DEFINE_SLICE(AionSlice_Ref_%s, AionStruct_%s*, NULL, aion_ref_%s_inc(_e), aion_ref_%s_dec(_e))\n", sd.Name, sd.Name, sd.Name, sd.Name)
@@ -1744,6 +1748,15 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			g.flushTemps(indent)
 		case *AssignStmt:
+			if s.Name == "_" {
+				c, _ := g.expr(s.Value)
+				g.flushPre(indent)
+				if c != "" {
+					fmt.Fprintf(buf, "%s(void)(%s);\n", indent, c)
+				}
+				g.flushTemps(indent)
+				continue
+			}
 			ty := g.lookup(s.Name, s.Span)
 			c, t := g.expr(s.Value)
 			cv := g.coerce(c, t, ty)

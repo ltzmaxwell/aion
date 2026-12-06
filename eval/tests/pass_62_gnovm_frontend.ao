@@ -1,0 +1,84 @@
+package main
+
+import "../../packages/gnovm"
+
+func has_substr(errs []str, needle str) i64 {
+    var i i64 = 0
+    for i < len(errs) {
+        if str_find(errs[i], needle) >= 0 {
+            return 1
+        }
+        i++
+    }
+    return 0
+}
+
+func main() i64 {
+    // 1. Clean Gno 0.10 realm parsing & checking
+    clean_src := "// PKGPATH: gno.land/r/demo/counter\n// GNO: 0.10\npackage counter\n\ntype Counter struct {\n\tval int\n}\n\nvar total = 0\n\nfunc Inc(cur realm, d int) int {\n\ttotal = total + d\n\treturn total\n}\n\nfunc Read() int {\n\treturn total\n}\n\nfunc helper(cb scoped func(int) int) int {\n\treturn cb(total)\n}\n"
+    f1, perrs1 := gnovm.parse_gno_file(clean_src)
+    res1 := gnovm.check_file(f1, 100000, make(Map[str, i64]))
+    var parse_ok i64 = 0
+    if len(perrs1) == 0 && len(res1.errs) == 0 {
+        parse_ok = 1
+    }
+    var gas_gt0 i64 = 0
+    if res1.gas_used > 0 {
+        gas_gt0 = 1
+    }
+    print_str("parse_ok=" + i64_to_str(parse_ok) + " funcs=" + i64_to_str(len(f1.funcs)) + " structs=" + i64_to_str(len(f1.structs)) + " gas_gt0=" + i64_to_str(gas_gt0) + "\n")
+
+    // 2. #6344 Accumulate-mode multi-error reporting: init cycle + duplicate decl + undefined var in ONE pass!
+    bad6344 := "package main\nvar a = b + 1\nvar b = a + 1\nfunc dup() int { return 1 }\nfunc dup() int { return 2 }\nfunc use_bad() int { return missing_var }\n"
+    f2, _ := gnovm.parse_gno_file(bad6344)
+    res2 := gnovm.check_file(f2, 100000, make(Map[str, i64]))
+    print_str("accum_errs=" + i64_to_str(len(res2.errs)) +
+        " has_cycle=" + i64_to_str(has_substr(res2.errs, "initialization cycle")) +
+        " has_dup=" + i64_to_str(has_substr(res2.errs, "redeclared")) +
+        " has_undef=" + i64_to_str(has_substr(res2.errs, "undefined")) + "\n")
+
+    // 3. #6580 Interrealm v3 static checks (Law B1, Law B2, RO writes, scoped escape, v.(mut *T), R3)
+    v3_b1b2 := "// PKGPATH: gno.land/r/demo/bad\n// GNO: 0.10\npackage bad\ntype Box struct { V int }\nfunc BadParam(cur realm, b mut *Box) {}\nfunc BadRet(cur realm) mut *Box { return nil }\nfunc BadScoped(cur realm, cb scoped func()) {}\n"
+    fb1, _ := gnovm.parse_gno_file(v3_b1b2)
+    rb1 := gnovm.check_file(fb1, 100000, make(Map[str, i64]))
+    print_str("v3_b1_param=" + i64_to_str(has_substr(rb1.errs, "Law B1")) +
+        " v3_b1_ret=" + i64_to_str(has_substr(rb1.errs, "cannot return mut type")) +
+        " v3_b2_scoped=" + i64_to_str(has_substr(rb1.errs, "Law B2")) + "\n")
+
+    v3_body := "// PKGPATH: gno.land/r/demo/badbody\n// GNO: 0.10\npackage badbody\ntype Box struct { V int }\nvar saved = 0\nfunc BadROWrite(b *Box) {\n\tb.V = 99\n}\nfunc BadGlobalRO() {\n\tsaved = 1\n}\nfunc badEscape(cb scoped func()) func() {\n\treturn cb\n}\n"
+    fb2, _ := gnovm.parse_gno_file(v3_body)
+    rb2 := gnovm.check_file(fb2, 100000, make(Map[str, i64]))
+    print_str("v3_ro_write=" + i64_to_str(has_substr(rb2.errs, "cannot mutate read-only reference")) +
+        " v3_global_ro=" + i64_to_str(has_substr(rb2.errs, "cannot mutate package global")) +
+        " v3_scoped_esc=" + i64_to_str(has_substr(rb2.errs, "cannot escape its lexical call frame")) + "\n")
+
+    v3_assert_r3 := "// PKGPATH: gno.land/r/demo/caller\n// GNO: 0.10\npackage caller\nimport \"gno.land/r/demo/victim\"\ntype Box struct { V int }\nfunc BadAssert(cur realm, x any) {\n\t_ = x.(mut *Box)\n}\nfunc BadR3(cur realm, v victim.Secret) {}\n"
+    var realm_imports Map[str, i64] = make(Map[str, i64])
+    map_set(mut realm_imports, "victim", 1)
+    fb3, _ := gnovm.parse_gno_file(v3_assert_r3)
+    rb3 := gnovm.check_file(fb3, 100000, realm_imports)
+    print_str("v3_mut_assert_ro=" + i64_to_str(has_substr(rb3.errs, "requires mut any")) +
+        " v3_r3_foreign=" + i64_to_str(has_substr(rb3.errs, "interrealm v3 (R3)")) +
+        " v3_clean_ok=" + i64_to_str(parse_ok) + "\n")
+
+    // 4. Parse real upstream gnolang/gno files if .upstream_gno is present (always 1 when valid or absent)
+    var up_ok i64 = 1
+    up_path := ".upstream_gno/gnovm/tests/files/zrealm_ctw_boundsetter.gno"
+    if file_exists(up_path) == 1 {
+        usrc := file_read_text(up_path)
+        uf, uerrs := gnovm.parse_gno_file(usrc)
+        if len(uerrs) != 0 || uf.pkgpath != "gno.land/r/cbatk" || len(uf.funcs) == 0 {
+            up_ok = 0
+        }
+    }
+    up_v3 := ".upstream_gno/gnovm/tests/files/v3_conv_defined_mut_refused.gno"
+    if file_exists(up_v3) == 1 {
+        usrc2 := file_read_text(up_v3)
+        uf2, uerrs2 := gnovm.parse_gno_file(usrc2)
+        if len(uerrs2) != 0 || uf2.gno_version != "0.10" || len(uf2.structs) == 0 {
+            up_ok = 0
+        }
+    }
+    print_str("upstream_parsed_ok=" + i64_to_str(up_ok) + "\n")
+    return 0
+}

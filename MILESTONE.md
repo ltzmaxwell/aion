@@ -1,27 +1,24 @@
-# Active Milestone: M31 — #6344 Conformance Ledger + `aionc` Upgrade 1 (`switch`, Generic `Map[K, V]`, `scoped func` & Closures)
+# Active Milestone: M32 — Certified `packages/gnovm` Frontend in Pure Aion (#6344 Metered Accumulate-Mode Preprocessor + #6580 Static `mut`/`scoped` Checker)
 
-**Status:** DONE
+**Status:** DONE (106/106, 0 leaks, 78105 ms)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Establish the Phase 8 production `gnovm` + `tm2` verification infrastructure (modeled on `gnolang/gno` Issue #6344, PR #6495, and PR #6580) and land the first wave of Aion language primitives needed to write production `gnovm` & `tm2` in pure Aion:
-1. **#6344 Two-Sided Conformance Ledger (`eval/ledger.py` + `eval/ledger_manifest.json`):**
-   - Tracks curated upstream `gnolang/gno` `gnovm/tests/files/` (including `#6495` `zrealm_ctw_*`/`zrealm_lend_*`/`recover_fv_*` and `#6580` `0.10` `mut`/`scoped` tests) plus 6 self-test canaries.
-   - Enforces two-sided verdicts (`Clean`, `Unsupported`, `KnownIssue`, `KnownDivergence`): fails if any `Clean` test regresses OR if any `KnownIssue` silently passes without updating its verdict.
-2. **`switch` / `case` / `default` Statements:**
-   - Value `switch expr { case a, b: ... default: ... }` (on `i64`, `str`, `bool`) and tagless `switch { case cond: ... default: ... }` with RC-safe per-case scopes and `break` (`0` leaks).
-3. **Generic `Map[K, V]` (`K ∈ {str, i64}`, ANY `V`):**
-   - Deterministic sorted Perceus-RC maps for ANY value type `V` (`i64`, `str`, `Struct`, `Enum`, `Ref[T]`, `Interface`, `[]T`) with `make(Map[K, V])`, `map_set`, `map_get`, `map_has`, `map_del`, `map_keys`, `len` (`0` leaks).
-4. **First-Class Closures & PR #6580-Style `scoped func` (`E105_SCOPED_ESCAPE`):**
-   - Escaping Perceus-RC closures (`func(T) R`, capturing outer values including RC strings/refs cleanly with `0` leaks) and top-level function values.
-   - Stack-allocated non-escaping `scoped func(T) R` callbacks (capturing outer `var` mutably with zero heap allocation), statically prevented from escaping via `E105_SCOPED_ESCAPE`.
+Build the production Go/Gno compiler frontend of `gnovm` in pure zero-GC Aion (`packages/gnovm/`), directly implementing the architecture of `gnolang/gno` Issue #6344 and PR #6580:
+1. **Full Go/Gno Lexer (`packages/gnovm/lexer.ao`):**
+   - All Go/Gno tokens, auto-semicolon insertion (matching `go/scanner`), raw & interpreted strings, rune literals, comments, `// PKGPATH:` & `// GNO:` directives, and `0.10` `mut`/`scoped` keywords.
+2. **Full Go/Gno AST & Parser (`packages/gnovm/ast.ao`, `packages/gnovm/parser.ao`):**
+   - `package`, single/grouped `import`, `const`/`var`/`type` (`struct`, `interface`, `*T`, `[]T`, `[N]T`, `map[K]V`, `func`, `mut`, `scoped`), `func` with receivers & `cur realm`, `if` (with init), `for` (C-style/while/range), `switch`/`case`/`default`, `defer`, `return` (multi-value), composite literals, closures, `cross(cur)`, type assertions `v.(T)` & `v.(mut *T)`.
+3. **Metered Accumulate-Mode Preprocessor & #6580 Interrealm v3 Static Checker (`packages/gnovm/preprocess.ao`):**
+   - Accumulates ALL diagnostics in a single pass with `OpCPUSlopeCheckNode` gas metering.
+   - Detects init cycles (#6347), duplicate decls & undefined names (#6348), and arg count mismatches (#6362).
+   - Enforces PR #6580 static checks on `// GNO: 0.10` packages: Boundary Laws **B1/B2**, deep read-only vs `mut` writes, `scoped` escape (**R2/R4**), `v.(mut *T)` on read-only `any` / in `RO` mode, and **R3** foreign realm value prohibition — matching upstream refusal texts.
+4. **Upstream Stress-Test:** Parses real upstream `.upstream_gno/gnovm/tests/files/` fixtures (including `#6495` and `#6580` tests) cleanly with `0` Perceus RC leaks.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 100 M1–M30 gates remain green.
-3. **M31 gates (`PASSED == TOTAL`, `TOTAL >= 104`):**
-   - **Gate 101:** `eval/tests/pass_60_switch_generic_map.ao` matches `eval/ref_m31.py switch_generic_map` with `0` RC leaks.
-   - **Gate 102:** `eval/tests/pass_61_closures_scoped.ao` matches `eval/ref_m31.py closures_scoped` with `0` RC leaks.
-   - **Gate 103 (negative):** `eval/tests/fail_24_scoped_escape.ao` fails `aionc check --json` with `E105_SCOPED_ESCAPE` at line 5.
-   - **Gate 104:** `python3 eval/ledger.py --self-test --verify` passes all 6 two-sided drift canaries and verifies the conformance ledger manifest cleanly.
-4. Full evaluation completes in `<= 280000 ms` (`COMPILE_MS <= 280000`).
+2. **Zero regressions:** all 104 M1–M31 gates remain green.
+3. **M32 gates (`PASSED == TOTAL`, `TOTAL >= 106`):**
+   - **Gate 105:** `packages/gnovm` emits a `"proven"` certificate and passes `verify-cert`.
+   - **Gate 106:** `eval/tests/pass_62_gnovm_frontend.ao` builds and passes `eval/ref_m32.py frontend` (verifying full Go/Gno parsing, #6344 accumulate-mode multi-error reporting + init-cycle detection + gas metering, #6580 B1/B2/RO-write/scoped-escape/v.(mut *T)/R3 checks, AND parsing real upstream `.gno` files with `0` Perceus RC leaks).
+4. Full evaluation completes in `<= 300000 ms` (`COMPILE_MS <= 300000`).

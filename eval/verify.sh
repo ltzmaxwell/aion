@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M31 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M32 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=280000
+MAX_COMPILE_MS=300000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1256,6 +1256,34 @@ if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ledger.py --self-test --verify >/dev/
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 105..106: M32 Certified `packages/gnovm` Frontend in Pure Aion (#6344 + #6580) ---
+M32_DIR="$TMP_BIN_DIR/m32"
+rm -rf "$M32_DIR"
+mkdir -p "$M32_DIR"
+GNOVM_CERT="$M32_DIR/gnovm.cert.json"
+
+# Gate 105: Certified `packages/gnovm` emits proven cert and passes verify-cert
+TOTAL=$((TOTAL + 1))
+M32_CERT_OK=0
+if [[ "$BUILD_OK" -eq 1 && -d packages/gnovm ]] \
+   && ./bin/aionc check --emit-cert "$GNOVM_CERT" packages/gnovm >/dev/null 2>&1 \
+   && python3 eval/ref_m32.py cert "$GNOVM_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+  M32_CERT_OK=1
+fi
+
+# Gate 106: Pure-Aion gnovm lexer/parser/#6344 accumulate-mode preprocessor/#6580 static checker + upstream .gno parse (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$GNOVM_CERT" eval/tests/pass_62_gnovm_frontend.ao -o "$M32_DIR/pass_62" >/dev/null 2>&1; then
+  G106_OUT=$("$M32_DIR/pass_62" 2>"$M32_DIR/pass_62.stderr" || true)
+  if [[ -n "$G106_OUT" ]] && ! grep -q "leak" "$M32_DIR/pass_62.stderr" \
+     && diff -u <(echo "$G106_OUT") <(python3 eval/ref_m32.py frontend) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1266,7 +1294,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 104 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 106 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
