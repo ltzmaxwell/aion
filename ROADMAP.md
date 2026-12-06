@@ -36,7 +36,7 @@
 - **M19 (`main`, 69/69 green — Track 3: Real LLM App) — CLI Args, Text/Byte IO & `apps/aion-llm` End-to-End Training + Text Generation:**
   - Add `args_len()`, `args_get(i)`, `file_read_bytes(path)` / `file_len(path)`, `print_i64`, `print_f32`, `print_str`, `print_byte` to `aionc` (`checker.go` + `codegen_c.go`).
   - Build `apps/aion-llm/` (pure Aion v0.2 + certified `std/ml` + `packages/nn`) with a bundled real English excerpt (`apps/aion-llm/data/tiny.txt`): supports `train` (trains multi-layer Transformer on real text, drops train & held-out val loss significantly, exports `bf16` `.safetensors`) and `generate` (reloads `.safetensors` and decodes readable ASCII text via `O(T)` KV cache), `0` Perceus RC leaks, proven cert.
-- **M20 (Systems Foundation I) — Slices (`[]T`), `string` Ops & Exhaustive Tagged `enum`/`match`:**
+- **M20 (`main`, 72/72 green — Systems Foundation I) — Slices (`[]T`), `string` Ops & Exhaustive Tagged `enum`/`match`:**
   - First-class RC-owned slices `[]u8`, `[]i64`, `[]f32`, `[]str` (`slice_new`, `len`, `append`, slicing `s[lo:hi]`, indexing `s[i]`, Perceus RC cleanup with `0` leaks, bounds checking + prover `len(s)` tracking).
   - Real `str` operations (`len`, `str_slice`, `str_concat`, `str_eq`, `str_find`, `i64_to_str`, `str_to_i64`, `str_to_bytes`, `bytes_to_str`).
   - Tagged `enum Name { Variant(T), ... }` + exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).

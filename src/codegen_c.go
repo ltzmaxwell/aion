@@ -549,24 +549,34 @@ func mangleIdent(name string) string { return strings.ReplaceAll(name, ".", "__"
 
 func vjpFuncName(k vjpKey) string { return fmt.Sprintf("aion_vjp_%s_%d", mangleIdent(k.fn), k.nWrt) }
 
+type rcTemp struct {
+	name string
+	ty   string
+}
+
 type cscope struct {
-	vars  map[string]string // name -> Aion value type ("i64", "f32", "tensor:f32", ...)
-	owned []string          // tensors this scope must release at exit
+	vars    map[string]string // name -> Aion value type ("i64", "f32", "tensor:f32", ...)
+	owned   []string          // tensors this scope must release at exit
+	ownedRC []rcTemp          // managed RC locals (str, slice:*, enum:*) released at exit
 }
 
 // cgen lowers checked Aion to C11. In tape mode (grad_x bodies) every f32
 // value is an int64 node index on the AD tape instead of a float.
 type cgen struct {
-	structs map[string]*StructDecl
-	funcs   map[string]*FnDecl
-	buf     *bytes.Buffer
-	fn      *FnDecl
-	scopes  []*cscope
-	tape    bool // emitting an aion_tp_ (tape) variant: f32 values are node ids
-	tapeFn  map[string]bool
-	usePre  bool
-	err     error
-	kernels map[string]int // --target=metal: @kernel fn -> pipeline slot
+	structs   map[string]*StructDecl
+	enums     map[string]*EnumDecl
+	funcs     map[string]*FnDecl
+	buf       *bytes.Buffer
+	fn        *FnDecl
+	scopes    []*cscope
+	tape      bool // emitting an aion_tp_ (tape) variant: f32 values are node ids
+	tapeFn    map[string]bool
+	usePre    bool
+	err       error
+	kernels   map[string]int // --target=metal: @kernel fn -> pipeline slot
+	stmtPre   bytes.Buffer
+	stmtTemps []rcTemp
+	tempSeq   int
 }
 
 func buildNative(f *File, outBin string, cSources []string, blas bool, target string) error {
@@ -616,10 +626,14 @@ func buildNative(f *File, outBin string, cSources []string, blas bool, target st
 func genC(f *File, metal bool) (string, error) {
 	g := &cgen{
 		structs: make(map[string]*StructDecl),
+		enums:   make(map[string]*EnumDecl),
 		funcs:   make(map[string]*FnDecl),
 	}
 	for _, sd := range f.Structs {
 		g.structs[sd.Name] = sd
+	}
+	for _, ed := range f.Enums {
+		g.enums[ed.Name] = ed
 	}
 	for _, fn := range f.Funcs {
 		g.funcs[fn.Name] = fn
@@ -639,12 +653,16 @@ func genC(f *File, metal bool) (string, error) {
 
 	var out bytes.Buffer
 	out.WriteString(aionCRuntimeHeader)
+	out.WriteString(aionCSysRuntime)
 	for _, sd := range f.Structs {
 		fmt.Fprintf(&out, "typedef struct {\n")
 		for _, fld := range sd.Fields {
 			fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), fld.Name)
 		}
 		fmt.Fprintf(&out, "} AionStruct_%s;\n\n", sd.Name)
+	}
+	for _, ed := range f.Enums {
+		g.emitEnumType(&out, ed)
 	}
 	for _, fn := range f.Funcs {
 		if fn.ExternABI == "C" {
@@ -780,6 +798,13 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			}
 		case *FieldExpr:
 			expr(ex.X)
+		case *SliceExpr:
+			if ex.Lo != nil {
+				expr(ex.Lo)
+			}
+			if ex.Hi != nil {
+				expr(ex.Hi)
+			}
 		case *StructLitExpr:
 			for _, fld := range ex.Fields {
 				expr(fld.Value)
@@ -808,6 +833,11 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			expr(s.Cond)
 			walkCalls(s.Then, f)
 			walkCalls(s.Else, f)
+		case *MatchStmt:
+			expr(s.Expr)
+			for _, arm := range s.Arms {
+				walkCalls(arm.Body, f)
+			}
 		case *WhileStmt:
 			expr(s.Cond)
 			walkCalls(s.Body, f)
@@ -835,12 +865,116 @@ func valTy(t TypeRef) string {
 }
 
 func (g *cgen) valTy(t TypeRef) string {
+	if t.Name == "Slice" {
+		return "slice:" + t.DType
+	}
 	if t.Name != "" {
 		if _, ok := g.structs[t.Name]; ok {
 			return "struct:" + t.Name
 		}
+		if _, ok := g.enums[t.Name]; ok {
+			return "enum:" + t.Name
+		}
 	}
 	return valTy(t)
+}
+
+func (g *cgen) isManagedRC(ty string) bool {
+	return ty == "str" || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "enum:")
+}
+
+func (g *cgen) rcInc(expr, ty string) string {
+	switch {
+	case ty == "str":
+		return fmt.Sprintf("aion_str_inc(%s)", expr)
+	case strings.HasPrefix(ty, "slice:"):
+		return fmt.Sprintf("%s_inc(%s)", cType(ty), expr)
+	case strings.HasPrefix(ty, "enum:"):
+		return fmt.Sprintf("aion_enum_%s_inc(%s)", strings.TrimPrefix(ty, "enum:"), expr)
+	}
+	return "(void)0"
+}
+
+func (g *cgen) rcDec(expr, ty string) string {
+	switch {
+	case ty == "str":
+		return fmt.Sprintf("aion_str_dec(%s)", expr)
+	case strings.HasPrefix(ty, "slice:"):
+		return fmt.Sprintf("%s_dec(%s)", cType(ty), expr)
+	case strings.HasPrefix(ty, "enum:"):
+		return fmt.Sprintf("aion_enum_%s_dec(%s)", strings.TrimPrefix(ty, "enum:"), expr)
+	}
+	return "(void)0"
+}
+
+func (g *cgen) hoistTemp(expr, ty string) string {
+	g.tempSeq++
+	name := fmt.Sprintf("_t_%d", g.tempSeq)
+	fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(ty), name, expr)
+	g.stmtTemps = append(g.stmtTemps, rcTemp{name: name, ty: ty})
+	return name
+}
+
+func (g *cgen) flushPre(indent string) {
+	if g.stmtPre.Len() == 0 {
+		return
+	}
+	for _, ln := range strings.Split(strings.TrimSuffix(g.stmtPre.String(), "\n"), "\n") {
+		fmt.Fprintf(g.buf, "%s%s\n", indent, ln)
+	}
+	g.stmtPre.Reset()
+}
+
+func (g *cgen) flushTemps(indent string) {
+	for i := len(g.stmtTemps) - 1; i >= 0; i-- {
+		t := g.stmtTemps[i]
+		fmt.Fprintf(g.buf, "%s%s;\n", indent, g.rcDec(t.name, t.ty))
+	}
+	g.stmtTemps = nil
+}
+
+func (g *cgen) emitEnumType(out *bytes.Buffer, ed *EnumDecl) {
+	fmt.Fprintf(out, "typedef struct {\n    int32_t tag;\n    union {\n        int64_t _dummy;\n")
+	for _, v := range ed.Variants {
+		if v.HasType {
+			fmt.Fprintf(out, "        %s v_%s;\n", cType(g.valTy(v.Type)), v.Name)
+		}
+	}
+	fmt.Fprintf(out, "    } u;\n} AionEnum_%s;\n", ed.Name)
+
+	fmt.Fprintf(out, "static inline void aion_enum_%s_inc(AionEnum_%s x) {\n    switch (x.tag) {\n", ed.Name, ed.Name)
+	for i, v := range ed.Variants {
+		if v.HasType {
+			vt := g.valTy(v.Type)
+			if g.isManagedRC(vt) {
+				fmt.Fprintf(out, "    case %d: %s; break;\n", i, g.rcInc("x.u.v_"+v.Name, vt))
+			}
+		}
+	}
+	fmt.Fprintf(out, "    default: break;\n    }\n}\n")
+
+	fmt.Fprintf(out, "static inline void aion_enum_%s_dec(AionEnum_%s x) {\n    switch (x.tag) {\n", ed.Name, ed.Name)
+	for i, v := range ed.Variants {
+		if v.HasType {
+			vt := g.valTy(v.Type)
+			if g.isManagedRC(vt) {
+				fmt.Fprintf(out, "    case %d: %s; break;\n", i, g.rcDec("x.u.v_"+v.Name, vt))
+			}
+		}
+	}
+	fmt.Fprintf(out, "    default: break;\n    }\n}\n")
+
+	for i, v := range ed.Variants {
+		if v.HasType {
+			vt := g.valTy(v.Type)
+			fmt.Fprintf(out, "static inline AionEnum_%s aion_enum_%s_make_%s(%s val) {\n", ed.Name, ed.Name, v.Name, cType(vt))
+			if g.isManagedRC(vt) {
+				fmt.Fprintf(out, "    %s;\n", g.rcInc("val", vt))
+			}
+			fmt.Fprintf(out, "    AionEnum_%s r = {0}; r.tag = %d; r.u.v_%s = val; return r;\n}\n", ed.Name, i, v.Name)
+		}
+	}
+	out.WriteString("\n")
 }
 
 func (g *cgen) paramValTy(p Param) string {
@@ -869,6 +1003,9 @@ func cType(ty string) string {
 	if strings.HasPrefix(ty, "struct:") {
 		return "AionStruct_" + strings.TrimPrefix(ty, "struct:")
 	}
+	if strings.HasPrefix(ty, "enum:") {
+		return "AionEnum_" + strings.TrimPrefix(ty, "enum:")
+	}
 	switch ty {
 	case "f32":
 		return "float"
@@ -877,7 +1014,15 @@ func cType(ty string) string {
 	case "bool":
 		return "int"
 	case "str":
-		return "const char*"
+		return "AionStr"
+	case "slice:u8":
+		return "AionSliceU8"
+	case "slice:i64":
+		return "AionSliceI64"
+	case "slice:f32":
+		return "AionSliceF32"
+	case "slice:str":
+		return "AionSliceStr"
 	case "tensor:f32":
 		return "AionTensorF32"
 	case "tensor:bf16":
@@ -1023,7 +1168,13 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 	for _, t := range g.scopes[0].owned {
 		fmt.Fprintf(&buf, "    aion_rc_dec(%s.data);\n", t)
 	}
-	if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") {
+	for i := len(g.scopes[0].ownedRC) - 1; i >= 0; i-- {
+		rc := g.scopes[0].ownedRC[i]
+		fmt.Fprintf(&buf, "    %s;\n", g.rcDec(rc.name, rc.ty))
+	}
+	if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") {
+		buf.WriteString("    return NULL;\n")
+	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || rt == "str" {
 		if tape {
 			rt = tapeTy(rt)
 		}
@@ -1115,6 +1266,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			c, t := g.expr(s.Init)
+			g.flushPre(indent)
 			ty := t
 			if s.Type != nil {
 				ty = g.valTy(*s.Type)
@@ -1127,15 +1279,22 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					sc := g.scopes[len(g.scopes)-1]
 					sc.owned = append(sc.owned, s.Name)
 				}
+			} else if g.isManagedRC(ty) {
+				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, c)
+				fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(s.Name, ty))
+				sc := g.scopes[len(g.scopes)-1]
+				sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
 			} else if g.tape && ty == "f32" {
 				fmt.Fprintf(buf, "%sint64_t %s = %s;\n", indent, s.Name, g.node(c, t))
 			} else {
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, g.val(c, t, ty))
 			}
+			g.flushTemps(indent)
 			g.declare(s.Name, ty)
 		case *AssignStmt:
 			ty := g.lookup(s.Name, s.Span)
 			c, t := g.expr(s.Value)
+			g.flushPre(indent)
 			switch {
 			case strings.HasPrefix(ty, "tensor:"):
 				if g.isOwned(s.Name) {
@@ -1143,14 +1302,18 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				} else {
 					fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, c)
 				}
+			case g.isManagedRC(ty):
+				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ty), c, g.rcInc("_new", ty), g.rcDec(s.Name, ty), s.Name)
 			case g.tape && ty == "f32":
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, g.node(c, t))
 			default:
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, g.val(c, t, ty))
 			}
+			g.flushTemps(indent)
 		case *FieldAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
 			vc, vt := g.expr(s.Value)
+			g.flushPre(indent)
 			if strings.HasPrefix(bt, "structptr:") {
 				sn := strings.TrimPrefix(bt, "structptr:")
 				ft := g.fieldValTy(sn, s.Field)
@@ -1162,10 +1325,30 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				g.fail(s.Span, "field assignment on non-struct %q (%s)", s.Base, bt)
 			}
+			g.flushTemps(indent)
 		case *IndexAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
+			if strings.HasPrefix(bt, "slice:") {
+				ic, it := g.expr(s.Index)
+				vc, vt := g.expr(s.Value)
+				g.flushPre(indent)
+				idx := g.val(ic, it, "i64")
+				switch bt {
+				case "slice:u8":
+					fmt.Fprintf(buf, "%sAionSliceU8_set(%s, %s, (uint8_t)%s);\n", indent, s.Base, idx, g.val(vc, vt, "i64"))
+				case "slice:i64":
+					fmt.Fprintf(buf, "%sAionSliceI64_set(%s, %s, %s);\n", indent, s.Base, idx, g.val(vc, vt, "i64"))
+				case "slice:f32":
+					fmt.Fprintf(buf, "%sAionSliceF32_set(%s, %s, %s);\n", indent, s.Base, idx, g.val(vc, vt, "f32"))
+				case "slice:str":
+					fmt.Fprintf(buf, "%sAionSliceStr_set(%s, %s, %s);\n", indent, s.Base, idx, vc)
+				}
+				g.flushTemps(indent)
+				break
+			}
 			idx := g.flatIndex(s.Base, s.Index, s.Rest)
 			vc, vt := g.expr(s.Value)
+			g.flushPre(indent)
 			switch {
 			case g.tape && bt != "tensor:node":
 				g.fail(s.Span, "grad_x supports element stores only into f32 tensor locals")
@@ -1178,31 +1361,57 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			default:
 				fmt.Fprintf(buf, "%s%s.data[%s] = %s;\n", indent, s.Base, idx, g.val(vc, vt, "f32"))
 			}
+			g.flushTemps(indent)
 		case *ReturnStmt:
 			g.ret(s, indent, arena)
 		case *IfStmt:
 			c, t := g.expr(s.Cond)
-			fmt.Fprintf(buf, "%sif (%s) {\n", indent, g.val(c, t, t))
+			if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
+				g.flushPre(indent)
+				g.tempSeq++
+				cv := fmt.Sprintf("_cond_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%sint %s = (%s) ? 1 : 0;\n", indent, cv, g.val(c, t, t))
+				g.flushTemps(indent)
+				fmt.Fprintf(buf, "%sif (%s) {\n", indent, cv)
+			} else {
+				fmt.Fprintf(buf, "%sif (%s) {\n", indent, g.val(c, t, t))
+			}
 			g.block(s.Then, indent+"    ", arena, true)
 			if len(s.Else) > 0 {
 				fmt.Fprintf(buf, "%s} else {\n", indent)
 				g.block(s.Else, indent+"    ", arena, true)
 			}
 			fmt.Fprintf(buf, "%s}\n", indent)
+		case *MatchStmt:
+			g.emitMatch(s, indent, arena)
 		case *WhileStmt:
 			if !g.tape {
 				for _, inv := range s.Invariants {
 					ic, it := g.expr(inv.Expr)
+					g.flushPre(indent)
 					fmt.Fprintf(buf, "%sif (!(%s)) aion_fail(\"loop invariant failed at entry (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
+					g.flushTemps(indent)
 				}
 			}
 			c, t := g.expr(s.Cond)
-			fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
+			if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
+				fmt.Fprintf(buf, "%swhile (1) {\n", indent)
+				g.flushPre(indent + "    ")
+				g.tempSeq++
+				cv := fmt.Sprintf("_wcond_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", indent, cv, g.val(c, t, t))
+				g.flushTemps(indent + "    ")
+				fmt.Fprintf(buf, "%s    if (!%s) break;\n", indent, cv)
+			} else {
+				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
+			}
 			g.block(s.Body, indent+"    ", arena, true)
 			if !g.tape {
 				for _, inv := range s.Invariants {
 					ic, it := g.expr(inv.Expr)
+					g.flushPre(indent + "    ")
 					fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"loop invariant failed in body (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
+					g.flushTemps(indent + "    ")
 				}
 			}
 			fmt.Fprintf(buf, "%s}\n", indent)
@@ -1215,15 +1424,95 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			fmt.Fprintf(buf, "%s}\n", indent)
 		case *ExprStmt:
 			c, _ := g.expr(s.Expr)
+			g.flushPre(indent)
 			fmt.Fprintf(buf, "%s(void)(%s);\n", indent, c)
+			g.flushTemps(indent)
 		}
 	}
 	if scoped {
-		for _, t := range g.scopes[len(g.scopes)-1].owned {
+		sc := g.scopes[len(g.scopes)-1]
+		for _, t := range sc.owned {
 			fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, t)
+		}
+		for i := len(sc.ownedRC) - 1; i >= 0; i-- {
+			rc := sc.ownedRC[i]
+			fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
 		}
 		g.scopes = g.scopes[:len(g.scopes)-1]
 	}
+}
+
+func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
+	buf := g.buf
+	sc, st := g.expr(s.Expr)
+	if !strings.HasPrefix(st, "enum:") {
+		g.fail(s.Span, "match on non-enum type %q", st)
+		return
+	}
+	en := strings.TrimPrefix(st, "enum:")
+	ed := g.enums[en]
+	g.tempSeq++
+	mv := fmt.Sprintf("_m_%d", g.tempSeq)
+	fmt.Fprintf(buf, "%s{\n", indent)
+	g.push()
+	g.flushPre(indent + "    ")
+	fmt.Fprintf(buf, "%s    %s %s = %s;\n", indent, cType(st), mv, sc)
+	fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc(mv, st))
+	g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
+	g.flushTemps(indent + "    ")
+
+	fmt.Fprintf(buf, "%s    switch (%s.tag) {\n", indent, mv)
+	for _, arm := range s.Arms {
+		if arm.Wildcard {
+			fmt.Fprintf(buf, "%s    default: {\n", indent)
+			g.block(arm.Body, indent+"        ", arena, true)
+			fmt.Fprintf(buf, "%s        break;\n%s    }\n", indent, indent)
+			continue
+		}
+		tagIdx := -1
+		var vDecl EnumVariant
+		for i, v := range ed.Variants {
+			if v.Name == arm.Variant {
+				tagIdx = i
+				vDecl = v
+				break
+			}
+		}
+		if tagIdx < 0 {
+			g.fail(arm.Span, "unknown variant %q of enum %q", arm.Variant, en)
+			continue
+		}
+		fmt.Fprintf(buf, "%s    case %d: {\n", indent, tagIdx)
+		g.push()
+		if arm.Binding != "" && vDecl.HasType {
+			bt := g.valTy(vDecl.Type)
+			fmt.Fprintf(buf, "%s        %s %s = %s.u.v_%s;\n", indent, cType(bt), arm.Binding, mv, vDecl.Name)
+			g.declare(arm.Binding, bt)
+			if g.isManagedRC(bt) {
+				fmt.Fprintf(buf, "%s        %s;\n", indent, g.rcInc(arm.Binding, bt))
+				g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: arm.Binding, ty: bt})
+			}
+		}
+		g.block(arm.Body, indent+"        ", arena, false)
+		armScope := g.scopes[len(g.scopes)-1]
+		for _, t := range armScope.owned {
+			fmt.Fprintf(buf, "%s        aion_rc_dec(%s.data);\n", indent, t)
+		}
+		for i := len(armScope.ownedRC) - 1; i >= 0; i-- {
+			rc := armScope.ownedRC[i]
+			fmt.Fprintf(buf, "%s        %s;\n", indent, g.rcDec(rc.name, rc.ty))
+		}
+		g.scopes = g.scopes[:len(g.scopes)-1]
+		fmt.Fprintf(buf, "%s        break;\n%s    }\n", indent, indent)
+	}
+	fmt.Fprintf(buf, "%s    }\n", indent)
+	mScope := g.scopes[len(g.scopes)-1]
+	for i := len(mScope.ownedRC) - 1; i >= 0; i-- {
+		rc := mScope.ownedRC[i]
+		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
+	}
+	g.scopes = g.scopes[:len(g.scopes)-1]
+	fmt.Fprintf(buf, "%s}\n", indent)
 }
 
 func (g *cgen) isOwned(name string) bool {
@@ -1250,6 +1539,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		retTy = tapeTy(retTy)
 	}
 	fmt.Fprintf(buf, "%s{\n", indent)
+	g.flushPre(indent + "    ")
 	if g.tape && retTy == "f32" {
 		fmt.Fprintf(buf, "%s    int64_t _ret = %s;\n", indent, g.node(c, t))
 	} else if strings.HasPrefix(retTy, "tensor:") {
@@ -1257,9 +1547,13 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			g.fail(s.Span, "returning %s from a fn declared %s", t, retTy)
 		}
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), c)
+	} else if g.isManagedRC(retTy) {
+		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), c)
+		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc("_ret", retTy))
 	} else {
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), g.val(c, t, retTy))
 	}
+	g.flushTemps(indent + "    ")
 	keep := ""
 	if id, ok := s.Value.(*IdentExpr); ok {
 		keep = id.Name
@@ -1269,6 +1563,10 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			if o != keep {
 				fmt.Fprintf(buf, "%s    aion_rc_dec(%s.data);\n", indent, o)
 			}
+		}
+		for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
+			rc := g.scopes[i].ownedRC[j]
+			fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
 		}
 	}
 	if arena != "" {
@@ -1342,7 +1640,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 	case *FloatLitExpr:
 		return ex.Text, "flit"
 	case *StrLitExpr:
-		return strconv.Quote(ex.Val), "str"
+		return fmt.Sprintf("aion_str_lit(%s)", strconv.Quote(ex.Val)), "str"
 	case *IdentExpr:
 		ty := g.lookup(ex.Name, ex.Span)
 		if g.usePre {
@@ -1359,6 +1657,15 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		return fmt.Sprintf("(-%s)", c), t
 	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok {
+			if ed, ok2 := g.enums[id.Name]; ok2 {
+				for i, v := range ed.Variants {
+					if v.Name == ex.Field {
+						return fmt.Sprintf("((AionEnum_%s){.tag = %d})", ed.Name, i), "enum:" + ed.Name
+					}
+				}
+			}
+		}
 		xc, xt := g.expr(ex.X)
 		if strings.HasPrefix(xt, "structptr:") {
 			sn := strings.TrimPrefix(xt, "structptr:")
@@ -1369,6 +1676,30 @@ func (g *cgen) expr(e Expr) (string, string) {
 			return fmt.Sprintf("(%s.%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
 		}
 		g.fail(ex.Span, "field access %q on non-struct type %q", ex.Field, xt)
+		return "0", "i64"
+	case *SliceExpr:
+		bt := g.lookup(ex.Base, ex.Span)
+		lo := "0LL"
+		if ex.Lo != nil {
+			lc, lt := g.expr(ex.Lo)
+			lo = g.val(lc, lt, "i64")
+		}
+		hi := ""
+		if ex.Hi != nil {
+			hc, ht := g.expr(ex.Hi)
+			hi = g.val(hc, ht, "i64")
+		} else if bt == "str" {
+			hi = fmt.Sprintf("(%s.len)", ex.Base)
+		} else {
+			hi = fmt.Sprintf("(%s->len)", ex.Base)
+		}
+		if bt == "str" {
+			return g.hoistTemp(fmt.Sprintf("aion_str_slice(%s, %s, %s)", ex.Base, lo, hi), "str"), "str"
+		}
+		if strings.HasPrefix(bt, "slice:") {
+			return g.hoistTemp(fmt.Sprintf("%s_subslice(%s, %s, %s)", cType(bt), ex.Base, lo, hi), bt), bt
+		}
+		g.fail(ex.Span, "cannot slice %q of type %q", ex.Base, bt)
 		return "0", "i64"
 	case *StructLitExpr:
 		sd, ok := g.structs[ex.TypeName]
@@ -1392,6 +1723,24 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return fmt.Sprintf("(AionStruct_%s){%s}", ex.TypeName, strings.Join(inits, ", ")), "struct:" + ex.TypeName
 	case *IndexExpr:
 		bt := g.lookup(ex.Base, ex.Span)
+		if bt == "str" {
+			ic, it := g.expr(ex.Index)
+			return fmt.Sprintf("aion_str_byte(%s, %s)", ex.Base, g.val(ic, it, "i64")), "i64"
+		}
+		if strings.HasPrefix(bt, "slice:") {
+			ic, it := g.expr(ex.Index)
+			idx := g.val(ic, it, "i64")
+			switch bt {
+			case "slice:u8":
+				return fmt.Sprintf("((int64_t)AionSliceU8_get(%s, %s))", ex.Base, idx), "i64"
+			case "slice:i64":
+				return fmt.Sprintf("AionSliceI64_get(%s, %s)", ex.Base, idx), "i64"
+			case "slice:f32":
+				return fmt.Sprintf("AionSliceF32_get(%s, %s)", ex.Base, idx), "f32"
+			case "slice:str":
+				return fmt.Sprintf("AionSliceStr_get(%s, %s)", ex.Base, idx), "str"
+			}
+		}
 		v := fmt.Sprintf("%s.data[%s]", ex.Base, g.flatIndex(ex.Base, ex.Index, ex.Rest))
 		if bt == "tensor:i32" {
 			return fmt.Sprintf("((int64_t)%s)", v), "i64"
@@ -1406,6 +1755,16 @@ func (g *cgen) expr(e Expr) (string, string) {
 	case *BinaryExpr:
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
+		if lt == "str" && rt == "str" {
+			switch ex.Op {
+			case "+":
+				return g.hoistTemp(fmt.Sprintf("aion_str_concat(%s, %s)", lc, rc), "str"), "str"
+			case "==":
+				return fmt.Sprintf("(aion_str_eq_s(%s, %s) != 0)", lc, rc), "bool"
+			case "!=":
+				return fmt.Sprintf("(aion_str_eq_s(%s, %s) == 0)", lc, rc), "bool"
+			}
+		}
 		ty := unify(lt, rt)
 		switch ex.Op {
 		case "+", "-", "*", "/", "%":
@@ -1537,9 +1896,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		p, _ := argv(0)
 		c, t := argv(1)
 		if ex.Callee == "tensor_save_f32" {
-			return fmt.Sprintf("aion_tensor_save_f32(%s, %s)", p, c), "i64"
+			return fmt.Sprintf("aion_tensor_save_f32((%s).data, %s)", p, c), "i64"
 		}
-		return fmt.Sprintf("aion_tensor_load_f32(%s, %s)", p, g.val(c, t, "i64")), "tensor:f32"
+		return fmt.Sprintf("aion_tensor_load_f32((%s).data, %s)", p, g.val(c, t, "i64")), "tensor:f32"
 	case "tensor_to_bf16", "tensor_to_f32":
 		c, _ := unary()
 		return fmt.Sprintf("aion_%s(%s)", ex.Callee, c), "tensor:" + strings.TrimPrefix(ex.Callee, "tensor_to_")
@@ -1550,7 +1909,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		p, _ := argv(0)
 		c, _ := argv(1)
-		return fmt.Sprintf("aion_tensor_save_bf16(%s, %s)", p, c), "i64"
+		return fmt.Sprintf("aion_tensor_save_bf16((%s).data, %s)", p, c), "i64"
 	case "print_tensor":
 		c, t := unary()
 		if t == "tensor:i32" {
@@ -1561,7 +1920,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return "aion_args_len()", "i64"
 	case "args_get":
 		c, t := unary()
-		return fmt.Sprintf("aion_args_get(%s)", g.val(c, t, "i64")), "str"
+		return fmt.Sprintf("aion_str_lit(aion_args_get(%s))", g.val(c, t, "i64")), "str"
 	case "str_eq":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "str_eq expects 2 arguments")
@@ -1569,10 +1928,120 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		ac, _ := argv(0)
 		bc, _ := argv(1)
-		return fmt.Sprintf("aion_str_eq(%s, %s)", ac, bc), "i64"
+		return fmt.Sprintf("aion_str_eq_s(%s, %s)", ac, bc), "i64"
+	case "str_concat":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "str_concat expects 2 arguments")
+			return "aion_str_lit(\"\")", "str"
+		}
+		ac, _ := argv(0)
+		bc, _ := argv(1)
+		return g.hoistTemp(fmt.Sprintf("aion_str_concat(%s, %s)", ac, bc), "str"), "str"
+	case "str_slice":
+		if len(ex.Args) != 3 {
+			g.fail(ex.Span, "str_slice expects (s, lo, hi)")
+			return "aion_str_lit(\"\")", "str"
+		}
+		sc, _ := argv(0)
+		lc, lt := argv(1)
+		hc, ht := argv(2)
+		return g.hoistTemp(fmt.Sprintf("aion_str_slice(%s, %s, %s)", sc, g.val(lc, lt, "i64"), g.val(hc, ht, "i64")), "str"), "str"
+	case "str_find":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "str_find expects (s, sub)")
+			return "-1LL", "i64"
+		}
+		sc, _ := argv(0)
+		subc, _ := argv(1)
+		return fmt.Sprintf("aion_str_find(%s, %s)", sc, subc), "i64"
+	case "str_byte":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "str_byte expects (s, i)")
+			return "0LL", "i64"
+		}
+		sc, _ := argv(0)
+		ic, it := argv(1)
+		return fmt.Sprintf("aion_str_byte(%s, %s)", sc, g.val(ic, it, "i64")), "i64"
+	case "i64_to_str":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_i64_to_str(%s)", g.val(c, t, "i64")), "str"), "str"
+	case "str_to_i64":
+		c, _ := unary()
+		return fmt.Sprintf("aion_str_to_i64(%s)", c), "i64"
+	case "str_to_bytes":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_str_to_bytes(%s)", c), "slice:u8"), "slice:u8"
+	case "bytes_to_str":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_bytes_to_str(%s)", c), "str"), "str"
+	case "len":
+		c, t := unary()
+		switch {
+		case t == "str":
+			return fmt.Sprintf("(%s).len", c), "i64"
+		case strings.HasPrefix(t, "slice:"):
+			return fmt.Sprintf("(%s)->len", c), "i64"
+		case strings.HasPrefix(t, "tensor:"):
+			return fmt.Sprintf("(%s).len", c), "i64"
+		default:
+			g.fail(ex.Span, "len() unsupported on type %q", t)
+			return "0LL", "i64"
+		}
+	case "make_slice_u8":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("AionSliceU8_new(%s)", g.val(c, t, "i64")), "slice:u8"), "slice:u8"
+	case "make_slice_i64":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("AionSliceI64_new(%s)", g.val(c, t, "i64")), "slice:i64"), "slice:i64"
+	case "make_slice_f32":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("AionSliceF32_new(%s)", g.val(c, t, "i64")), "slice:f32"), "slice:f32"
+	case "make_slice_str":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("AionSliceStr_new(%s)", g.val(c, t, "i64")), "slice:str"), "slice:str"
+	case "push":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "push expects (mut slice, val)")
+			return "0LL", "i64"
+		}
+		sc, st := argv(0)
+		vc, vt := argv(1)
+		switch st {
+		case "slice:u8":
+			return fmt.Sprintf("AionSliceU8_push(%s, (uint8_t)%s)", sc, g.val(vc, vt, "i64")), "i64"
+		case "slice:i64":
+			return fmt.Sprintf("AionSliceI64_push(%s, %s)", sc, g.val(vc, vt, "i64")), "i64"
+		case "slice:f32":
+			return fmt.Sprintf("AionSliceF32_push(%s, %s)", sc, g.val(vc, vt, "f32")), "i64"
+		case "slice:str":
+			return fmt.Sprintf("AionSliceStr_push(%s, %s)", sc, vc), "i64"
+		default:
+			g.fail(ex.Span, "push expects a slice, got %q", st)
+			return "0LL", "i64"
+		}
+	case "append":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "append expects (slice, val)")
+			return "NULL", "slice:i64"
+		}
+		sc, st := argv(0)
+		vc, vt := argv(1)
+		switch st {
+		case "slice:u8":
+			return g.hoistTemp(fmt.Sprintf("AionSliceU8_append(%s, (uint8_t)%s)", sc, g.val(vc, vt, "i64")), st), st
+		case "slice:i64":
+			return g.hoistTemp(fmt.Sprintf("AionSliceI64_append(%s, %s)", sc, g.val(vc, vt, "i64")), st), st
+		case "slice:f32":
+			return g.hoistTemp(fmt.Sprintf("AionSliceF32_append(%s, %s)", sc, g.val(vc, vt, "f32")), st), st
+		case "slice:str":
+			return g.hoistTemp(fmt.Sprintf("AionSliceStr_append(%s, %s)", sc, vc), st), st
+		default:
+			g.fail(ex.Span, "append expects a slice, got %q", st)
+			return "NULL", "slice:i64"
+		}
 	case "print_str":
 		c, _ := unary()
-		return fmt.Sprintf("aion_print_str(%s)", c), "i64"
+		return fmt.Sprintf("aion_print_str((%s).data)", c), "i64"
 	case "print_i64":
 		c, t := unary()
 		return fmt.Sprintf("aion_print_i64(%s)", g.val(c, t, "i64")), "i64"
@@ -1584,7 +2053,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("aion_print_byte(%s)", g.val(c, t, "i64")), "i64"
 	case "file_len":
 		c, _ := unary()
-		return fmt.Sprintf("aion_file_len(%s)", c), "i64"
+		return fmt.Sprintf("aion_file_len((%s).data)", c), "i64"
 	case "file_read_bytes":
 		if len(ex.Args) != 3 {
 			g.fail(ex.Span, "file_read_bytes expects (path, offset, count)")
@@ -1593,7 +2062,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		p, _ := argv(0)
 		oc, ot := argv(1)
 		nc, nt := argv(2)
-		return fmt.Sprintf("aion_file_read_bytes(%s, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
+		return fmt.Sprintf("aion_file_read_bytes((%s).data, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
 	case "tensor_zeros_i32":
 		var dims []string
 		for i := range ex.Args {
@@ -1603,7 +2072,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("aion_tensor_zeros_i32_s(%d, (const int64_t[]){%s})", len(dims), strings.Join(dims, ", ")), "tensor:i32"
 	case "shard_len_u16":
 		c, _ := unary()
-		return fmt.Sprintf("aion_shard_len_u16(%s)", c), "i64"
+		return fmt.Sprintf("aion_shard_len_u16((%s).data)", c), "i64"
 	case "shard_load_u16":
 		if len(ex.Args) != 3 {
 			g.fail(ex.Span, "shard_load_u16 expects (path, offset, count)")
@@ -1612,7 +2081,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		p, _ := argv(0)
 		oc, ot := argv(1)
 		nc, nt := argv(2)
-		return fmt.Sprintf("aion_shard_load_u16(%s, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
+		return fmt.Sprintf("aion_shard_load_u16((%s).data, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
 	case "safetensors_load_f32":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "safetensors_load_f32 expects (path, name)")
@@ -1620,7 +2089,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		p, _ := argv(0)
 		n, _ := argv(1)
-		return fmt.Sprintf("aion_safetensors_load_f32(%s, %s)", p, n), "tensor:f32"
+		return fmt.Sprintf("aion_safetensors_load_f32((%s).data, (%s).data)", p, n), "tensor:f32"
 	case "safetensors_save":
 		if len(ex.Args) < 3 || len(ex.Args)%2 == 0 {
 			g.fail(ex.Span, "safetensors_save expects (path, name0, t0, name1, t1, ...)")
@@ -1638,9 +2107,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			if t == "tensor:bf16" {
 				bf = 1
 			}
-			ents = append(ents, fmt.Sprintf("{%s, %d, %s.data, %s.len, %s.rank, %s.shape}", n, bf, c, c, c, c))
+			ents = append(ents, fmt.Sprintf("{(%s).data, %d, %s.data, %s.len, %s.rank, %s.shape}", n, bf, c, c, c, c))
 		}
-		return fmt.Sprintf("aion_safetensors_save(%s, %d, (const AionStEntry[]){%s})", p, len(ents), strings.Join(ents, ", ")), "i64"
+		return fmt.Sprintf("aion_safetensors_save((%s).data, %d, (const AionStEntry[]){%s})", p, len(ents), strings.Join(ents, ", ")), "i64"
 	case "grad_x":
 		target := g.funcs[ex.Args[0].Expr.(*IdentExpr).Name]
 		return fmt.Sprintf("aion_grad_x_%s(%s)", mangleIdent(target.Name), g.args(target, ex.Args[1:])), valTy(target.Params[0].Type)
@@ -1661,6 +2130,20 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			all = strings.Join(gArgs, ", ")
 		}
 		return fmt.Sprintf("%s(%s)", vjpFuncName(vjpKey{fn: target.Name, nWrt: nWrt}), all), "f32"
+	}
+	if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
+		if ed, ok := g.enums[ex.Callee[:idx]]; ok {
+			vName := ex.Callee[idx+1:]
+			for _, v := range ed.Variants {
+				if v.Name == vName && v.HasType {
+					vc, vt := argv(0)
+					pt := g.valTy(v.Type)
+					et := "enum:" + ed.Name
+					callExpr := fmt.Sprintf("aion_enum_%s_make_%s(%s)", ed.Name, v.Name, g.val(vc, vt, pt))
+					return g.hoistTemp(callExpr, et), et
+				}
+			}
+		}
 	}
 	fn, ok := g.funcs[ex.Callee]
 	if !ok {
@@ -1693,7 +2176,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	if fn.ExternABI == "C" {
 		name = fn.Name
 	}
-	return fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args)), g.valTy(fn.RetType)
+	retTy := g.valTy(fn.RetType)
+	callStr := fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args))
+	if g.isManagedRC(retTy) {
+		return g.hoistTemp(callStr, retTy), retTy
+	}
+	return callStr, retTy
 }
 
 // flatIndex renders the row-major flat offset of base[first, rest...].

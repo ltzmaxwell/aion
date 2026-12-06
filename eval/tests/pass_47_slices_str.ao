@@ -1,0 +1,78 @@
+package main
+
+// M20 Gate 70: RC-owned slices (`[]u8`, `[]i64`, `[]str`), `str` ops,
+// `len(s)` prover loop invariants, and 0 Perceus RC leaks.
+func sum_slice(xs []i64) i64
+    requires len(xs) >= 0
+    ensures  result >= 0
+{
+    var i i64 = 0
+    var acc i64 = 0
+    for i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+        invariant acc >= 0
+    {
+        v := xs[i]
+        if v >= 0 {
+            acc += v
+        }
+        i++
+    }
+    return acc
+}
+
+func make_greeting(name str) str {
+    return "hello, " + name + "!"
+}
+
+func main() i64 {
+    // 1. Dynamic []i64 slice with push, append, and sub-slice.
+    var nums = make([]i64, 0)
+    push(mut nums, 10)
+    push(mut nums, 20)
+    push(mut nums, 30)
+    nums = append(nums, 40)
+    nums[1] = 25
+    sub := nums[1:3]
+    total := sum_slice(nums)
+    sub_total := sum_slice(sub)
+
+    // 2. String operations (concat, slice, find, eq, i64_to_str, str_to_i64, bytes roundtrip).
+    g := make_greeting("aion")
+    pos := str_find(g, "aion")
+    part := g[7:11]
+    var eq i64 = 0
+    if part == "aion" {
+        eq = 1
+    }
+    num_s := i64_to_str(total)
+    parsed := str_to_i64("1234")
+    var bs = str_to_bytes("HTTP")
+    bs[3] = 83 // 'S' -> "HTTS"
+    back := bytes_to_str(bs)
+
+    // 3. Nested []str slice (verifies deep RC cleanup -> 0 leaks).
+    var words = make([]str, 0)
+    push(mut words, g)
+    push(mut words, num_s)
+    push(mut words, back)
+
+    print_str("total=")
+    print_i64(total)
+    print_str(" sub=")
+    print_i64(sub_total)
+    print_str(" pos=")
+    print_i64(pos)
+    print_str(" eq=")
+    print_i64(eq)
+    print_str(" parsed=")
+    print_i64(parsed)
+    print_str(" g=")
+    print_str(words[0])
+    print_str(" back=")
+    print_str(words[2])
+    print_str(" nwords=")
+    print_i64(len(words))
+    print_str("\n")
+    return 0
+}

@@ -1,0 +1,24 @@
+package main
+
+// M20 Gate 72 (negative): non-exhaustive match missing `Blue` -> E208_NON_EXHAUSTIVE_MATCH at line 11.
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+func code(c Color) i64 {
+    match c {
+        Red => {
+            return 1
+        }
+        Green => {
+            return 2
+        }
+    }
+    return 0
+}
+
+func main() i64 {
+    return code(Color.Red)
+}

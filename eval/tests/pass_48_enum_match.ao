@@ -1,0 +1,80 @@
+package main
+
+// M20 Gate 71: Tagged `enum` (unit + i64/str/[]u8 payloads) + exhaustive `match` (0 RC leaks).
+enum ParseResult {
+    Ok(i64)
+    Err(str)
+    Empty
+}
+
+enum Method {
+    Get
+    Post
+    Other(str)
+}
+
+func parse_positive(s str) ParseResult {
+    if len(s) == 0 {
+        return ParseResult.Empty
+    }
+    v := str_to_i64(s)
+    if v <= 0 {
+        return ParseResult.Err("non-positive: " + s)
+    }
+    return ParseResult.Ok(v)
+}
+
+func eval_result(r ParseResult) i64 {
+    match r {
+        Ok(v) => {
+            return v * 2
+        }
+        Err(msg) => {
+            print_str("err=")
+            print_str(msg)
+            print_str(" ")
+            return -1
+        }
+        Empty => {
+            return 0
+        }
+    }
+    return 0
+}
+
+func method_code(m Method) i64 {
+    match m {
+        Get => {
+            return 1
+        }
+        Post => {
+            return 2
+        }
+        _ => {
+            return 9
+        }
+    }
+    return 0
+}
+
+func main() i64 {
+    r1 := eval_result(parse_positive("21"))
+    r2 := eval_result(parse_positive("-5"))
+    r3 := eval_result(parse_positive(""))
+    m1 := method_code(Method.Get)
+    m2 := method_code(Method.Post)
+    m3 := method_code(Method.Other("PUT"))
+
+    print_str("r1=")
+    print_i64(r1)
+    print_str(" r2=")
+    print_i64(r2)
+    print_str(" r3=")
+    print_i64(r3)
+    print_str(" m=")
+    print_i64(m1)
+    print_i64(m2)
+    print_i64(m3)
+    print_str("\n")
+    return 0
+}

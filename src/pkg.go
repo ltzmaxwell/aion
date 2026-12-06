@@ -57,6 +57,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		}
 		pkg.Imports = append(pkg.Imports, f.Imports...)
 		pkg.Structs = append(pkg.Structs, f.Structs...)
+		pkg.Enums = append(pkg.Enums, f.Enums...)
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
@@ -137,6 +138,7 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		}
 		qualify(dep, imp.Name)
 		u.File.Structs = append(u.File.Structs, dep.Structs...)
+		u.File.Enums = append(u.File.Enums, dep.Enums...)
 		u.File.Funcs = append(u.File.Funcs, dep.Funcs...)
 		u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
 	}

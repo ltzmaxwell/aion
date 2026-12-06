@@ -35,3 +35,5 @@ df358c6	61	63	0.9683	32375	keep	M17 baseline gate locked (4-layer Transformer E2
 7d9b918	63	63	1.0000	28741	keep	M17 North Star Finale: 4-layer Transformer LM (39-param value_and_grads, train 3.54->1.50, val 3.29->1.54, bf16 reload, 4-layer KV decode, 24593 tok/s, Metal GPU dispatches=2 gemms=21, 9.5e-8 stdlib audit, 0 leaks, NORTH_STAR_REACHED)
 v0.2.0	66	66	1.0000	24234	keep	M18 Aion v0.2: Go/Gno-evolved syntax, composite struct types with field proofs & borrow safety, and aionc emit-gno (gofmt-clean gnoprove bridge) (66/66, 0 leaks, MILESTONE_MET=true)
 m19	69	69	1.0000	40635	keep	M19 CLI args, byte/text IO, string escapes, print builtins & apps/aion-llm (train 3.44->1.66, val 3.37->1.58, BF16 safetensors reload parity, O(T) KV ASCII generation, 69/69, 0 leaks, MILESTONE_MET=true)
+
+m20	72	72	1.0000	23937	keep	M20 RC slices ([]u8/[]i64/[]f32/[]str), AionStr ops + Perceus temp cleanup, exhaustive tagged enum/match (E208), len(s) prover + if interval-join (72/72, 0 leaks, MILESTONE_MET=true)

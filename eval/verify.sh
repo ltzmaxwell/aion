@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M19 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M20 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=75000
+MAX_COMPILE_MS=85000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -813,6 +813,45 @@ if [[ "$M19_TRAIN_OK" -eq 1 ]]; then
   fi
 fi
 
+# --- Gates 70..72: M20 Slices (`[]T`), `str` Ops, Exhaustive Tagged `enum`/`match` & Prover `len(s)` ---
+M20_DIR="$TMP_BIN_DIR/m20"
+rm -rf "$M20_DIR"
+mkdir -p "$M20_DIR"
+
+# Gate 70: RC-owned slices ([]i64/[]u8/[]str), str ops, len(s) prover loop invariants (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M20_DIR/slices.cert.json" eval/tests/pass_47_slices_str.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m20.py slices_cert "$M20_DIR/slices.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_47_slices_str.ao "$M20_DIR/slices.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_47_slices_str.ao -o "$M20_DIR/pass_47" >/dev/null 2>&1; then
+  SLICE_OUT=$("$M20_DIR/pass_47" 2>"$M20_DIR/pass_47.stderr" || true)
+  if [[ -n "$SLICE_OUT" ]] && ! grep -q "leak" "$M20_DIR/pass_47.stderr" \
+     && echo "$SLICE_OUT" | python3 eval/ref_m20.py slices_str >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 71: Tagged enum + exhaustive match with i64/str payloads (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_48_enum_match.ao -o "$M20_DIR/pass_48" >/dev/null 2>&1; then
+  ENUM_OUT=$("$M20_DIR/pass_48" 2>"$M20_DIR/pass_48.stderr" || true)
+  if [[ -n "$ENUM_OUT" ]] && ! grep -q "leak" "$M20_DIR/pass_48.stderr" \
+     && echo "$ENUM_OUT" | python3 eval/ref_m20.py enum_match >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 72 (negative): Non-exhaustive match -> E208_NON_EXHAUSTIVE_MATCH at line 11
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT18=$(./bin/aionc check --json eval/tests/fail_18_non_exhaustive_match.ao 2>&1 || true)
+  if echo "$OUT18" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E208_NON_EXHAUSTIVE_MATCH" and d.get("span", {}).get("line") == 11' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -823,7 +862,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 69 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 72 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

@@ -14,7 +14,23 @@ type File struct {
 	Package string
 	Imports []Import
 	Structs []*StructDecl
+	Enums   []*EnumDecl
 	Funcs   []*FnDecl
+}
+
+type EnumVariant struct {
+	Name    string
+	HasType bool
+	Type    TypeRef
+	Span    Span
+}
+
+type EnumDecl struct {
+	Name     string
+	Variants []EnumVariant
+	Span     Span
+	Pkg      string
+	Imported bool
 }
 
 type StructField struct {
@@ -245,3 +261,28 @@ type StructLitExpr struct {
 }
 
 func (e *StructLitExpr) exprSpan() Span { return e.Span }
+
+type SliceExpr struct {
+	Base string
+	Lo   Expr // nil means 0
+	Hi   Expr // nil means len(Base)
+	Span Span
+}
+
+func (e *SliceExpr) exprSpan() Span { return e.Span }
+
+type MatchArm struct {
+	Wildcard bool
+	Variant  string
+	Binding  string
+	Body     []Stmt
+	Span     Span
+}
+
+type MatchStmt struct {
+	Expr Expr
+	Arms []MatchArm
+	Span Span
+}
+
+func (s *MatchStmt) stmtSpan() Span { return s.Span }

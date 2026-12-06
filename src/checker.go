@@ -15,6 +15,7 @@ type varInfo struct {
 type Checker struct {
 	file    string
 	structs map[string]*StructDecl
+	enums   map[string]*EnumDecl
 	funcs   map[string]*FnDecl
 	vars    map[string]*varInfo
 	cur     *FnDecl
@@ -24,10 +25,14 @@ func checkFile(f *File) *Diagnostic {
 	c := &Checker{
 		file:    f.Path,
 		structs: make(map[string]*StructDecl),
+		enums:   make(map[string]*EnumDecl),
 		funcs:   make(map[string]*FnDecl),
 	}
 	for _, sd := range f.Structs {
 		c.structs[sd.Name] = sd
+	}
+	for _, ed := range f.Enums {
+		c.enums[ed.Name] = ed
 	}
 	for _, fn := range f.Funcs {
 		c.funcs[fn.Name] = fn
@@ -163,7 +168,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return err
 
 	case *IndexAssignStmt:
-		vi, err := c.tensorVar(s.Base, s.Span)
+		vi, err := c.indexableVar(s.Base, s.Span, true)
 		if err != nil {
 			return err
 		}
@@ -172,15 +177,98 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				ErrorCode:     "E103_IMMUTABLE_MUT",
 				File:          c.file,
 				Span:          s.Span,
-				Message:       fmt.Sprintf("cannot store into elements of immutable tensor %q", s.Base),
+				Message:       fmt.Sprintf("cannot store into elements of immutable binding %q", s.Base),
 				SuggestedEdit: fmt.Sprintf("pass `mut %s` or declare it with `var`", s.Base),
 			}
 		}
-		if err := c.checkIndices(vi, s.Index, s.Rest, s.Span); err != nil {
-			return err
+		if vi.ty.Name == "Tensor" {
+			if err := c.checkIndices(vi, s.Index, s.Rest, s.Span); err != nil {
+				return err
+			}
+		} else {
+			if _, err := c.checkExpr(s.Index); err != nil {
+				return err
+			}
 		}
 		_, err = c.checkExpr(s.Value)
 		return err
+
+	case *MatchStmt:
+		sty, err := c.checkExpr(s.Expr)
+		if err != nil {
+			return err
+		}
+		ed, ok := c.enums[sty.Name]
+		if !ok {
+			return &Diagnostic{
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      s.Span,
+				Message:   fmt.Sprintf("match scrutinee has non-enum type %q", sty.Name),
+			}
+		}
+		variants := make(map[string]EnumVariant, len(ed.Variants))
+		for _, v := range ed.Variants {
+			variants[v.Name] = v
+		}
+		covered := make(map[string]bool)
+		hasWild := false
+		for _, arm := range s.Arms {
+			saved := make(map[string]*varInfo, len(c.vars))
+			for k, v := range c.vars {
+				saved[k] = v
+			}
+			if arm.Wildcard {
+				hasWild = true
+			} else {
+				v, ok := variants[arm.Variant]
+				if !ok {
+					return &Diagnostic{
+						ErrorCode: "E200_TYPE_ERROR",
+						File:      c.file,
+						Span:      arm.Span,
+						Message:   fmt.Sprintf("enum %q has no variant %q", ed.Name, arm.Variant),
+					}
+				}
+				covered[arm.Variant] = true
+				if arm.Binding != "" {
+					if !v.HasType {
+						return &Diagnostic{
+							ErrorCode: "E200_TYPE_ERROR",
+							File:      c.file,
+							Span:      arm.Span,
+							Message:   fmt.Sprintf("unit variant %s.%s has no payload to bind", ed.Name, v.Name),
+						}
+					}
+					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false}
+				}
+			}
+			for _, b := range arm.Body {
+				if err := c.checkStmt(b); err != nil {
+					c.vars = saved
+					return err
+				}
+			}
+			c.vars = saved
+		}
+		if !hasWild {
+			var missing []string
+			for _, v := range ed.Variants {
+				if !covered[v.Name] {
+					missing = append(missing, v.Name)
+				}
+			}
+			if len(missing) > 0 {
+				return &Diagnostic{
+					ErrorCode:     "E208_NON_EXHAUSTIVE_MATCH",
+					File:          c.file,
+					Span:          s.Span,
+					Message:       fmt.Sprintf("non-exhaustive match on enum %q: missing variant(s) %s", ed.Name, strings.Join(missing, ", ")),
+					SuggestedEdit: fmt.Sprintf("add arm(s) for %s or a `_ => { ... }` wildcard", strings.Join(missing, ", ")),
+				}
+			}
+		}
+		return nil
 
 	case *ReturnStmt:
 		_, err := c.checkExpr(s.Value)
@@ -248,6 +336,29 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		return c.checkExpr(ex.X)
 
 	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok {
+			if ed, ok2 := c.enums[id.Name]; ok2 {
+				for _, v := range ed.Variants {
+					if v.Name == ex.Field {
+						if v.HasType {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode: "E200_TYPE_ERROR",
+								File:      c.file,
+								Span:      ex.Span,
+								Message:   fmt.Sprintf("enum variant %s.%s requires a payload argument", ed.Name, v.Name),
+							}
+						}
+						return TypeRef{Name: ed.Name, Span: ex.Span}, nil
+					}
+				}
+				return TypeRef{}, &Diagnostic{
+					ErrorCode: "E200_TYPE_ERROR",
+					File:      c.file,
+					Span:      ex.Span,
+					Message:   fmt.Sprintf("enum %q has no variant %q", ed.Name, ex.Field),
+				}
+			}
+		}
 		ty, err := c.checkExpr(ex.X)
 		if err != nil {
 			return TypeRef{}, err
@@ -311,18 +422,56 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}, nil
 
+	case *SliceExpr:
+		vi, ok := c.vars[ex.Base]
+		if !ok {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("undefined variable %q", ex.Base)}
+		}
+		if vi.moved {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("use of moved variable %q", ex.Base)}
+		}
+		if vi.ty.Name != "Slice" && vi.ty.Name != "str" {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("cannot slice %q of type %s", ex.Base, vi.ty.Name)}
+		}
+		if ex.Lo != nil {
+			if _, err := c.checkExpr(ex.Lo); err != nil {
+				return TypeRef{}, err
+			}
+		}
+		if ex.Hi != nil {
+			if _, err := c.checkExpr(ex.Hi); err != nil {
+				return TypeRef{}, err
+			}
+		}
+		return vi.ty, nil
+
 	case *IndexExpr:
-		vi, err := c.tensorVar(ex.Base, ex.Span)
+		vi, err := c.indexableVar(ex.Base, ex.Span, false)
 		if err != nil {
 			return TypeRef{}, err
 		}
-		if err := c.checkIndices(vi, ex.Index, ex.Rest, ex.Span); err != nil {
+		if vi.ty.Name == "Tensor" {
+			if err := c.checkIndices(vi, ex.Index, ex.Rest, ex.Span); err != nil {
+				return TypeRef{}, err
+			}
+			if vi.ty.DType == "bf16" { // autocast: bf16 storage reads as f32
+				return TypeRef{Name: "f32", Span: ex.Span}, nil
+			}
+			if vi.ty.DType == "i32" { // integer token ids read as i64 (usable as indices)
+				return TypeRef{Name: "i64", Span: ex.Span}, nil
+			}
+			return TypeRef{Name: vi.ty.DType, Span: ex.Span}, nil
+		}
+		if _, err := c.checkExpr(ex.Index); err != nil {
 			return TypeRef{}, err
 		}
-		if vi.ty.DType == "bf16" { // autocast: bf16 storage reads as f32
-			return TypeRef{Name: "f32", Span: ex.Span}, nil
+		if vi.ty.Name == "str" {
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
-		if vi.ty.DType == "i32" { // integer token ids read as i64 (usable as indices)
+		if vi.ty.DType == "u8" || vi.ty.DType == "i32" {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
 		return TypeRef{Name: vi.ty.DType, Span: ex.Span}, nil
@@ -480,6 +629,26 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return TypeRef{Name: "f32", Span: ex.Span}, nil
 		}
+		if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
+			if ed, ok := c.enums[ex.Callee[:idx]]; ok {
+				vName := ex.Callee[idx+1:]
+				for _, v := range ed.Variants {
+					if v.Name == vName {
+						if !v.HasType {
+							return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+								Message: fmt.Sprintf("unit variant %s.%s takes no arguments", ed.Name, v.Name)}
+						}
+						if len(args) != 1 {
+							return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+								Message: fmt.Sprintf("enum variant %s.%s expects 1 payload argument, got %d", ed.Name, v.Name, len(args))}
+						}
+						return TypeRef{Name: ed.Name, Span: ex.Span}, nil
+					}
+				}
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: fmt.Sprintf("enum %q has no variant %q", ed.Name, vName)}
+			}
+		}
 		if fn, ok := c.funcs[ex.Callee]; ok {
 			if err := c.mutBoundary(fn, args); err != nil {
 				return TypeRef{}, err
@@ -498,8 +667,31 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return fn.RetType, nil
 		}
 		switch ex.Callee {
-		case "args_get":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "make_slice_u8", "slice_u8", "str_to_bytes":
+			return TypeRef{Name: "Slice", DType: "u8", Span: ex.Span}, nil
+		case "make_slice_i64", "slice_i64":
+			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
+		case "make_slice_f32", "slice_f32":
+			return TypeRef{Name: "Slice", DType: "f32", Span: ex.Span}, nil
+		case "make_slice_str", "slice_str":
+			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
+		case "append":
+			if len(argTypes) >= 1 {
+				return argTypes[0], nil
+			}
+			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
+		case "push":
+			if len(args) >= 1 {
+				if id, ok := args[0].Expr.(*IdentExpr); ok {
+					if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
+						return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
+							Message: fmt.Sprintf("cannot push into immutable slice %q", id.Name)}
+					}
+				}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "tensor_zeros_i32", "shard_load_u16", "file_read_bytes":
 			return TypeRef{Name: "Tensor", DType: "i32", Span: ex.Span}, nil
 		case "tensor_f32", "tensor_zeros_f32", "tensor_load_f32", "tensor_to_f32", "safetensors_load_f32":
@@ -528,6 +720,24 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 	}
 	return TypeRef{}, nil
+}
+
+// indexableVar resolves a live Tensor, Slice, or (for reads) str binding used with x[i].
+func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Diagnostic) {
+	vi, ok := c.vars[name]
+	if !ok {
+		return nil, &Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: sp,
+			Message: fmt.Sprintf("undefined variable %q", name)}
+	}
+	if vi.moved {
+		return nil, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: sp,
+			Message: fmt.Sprintf("use of moved variable %q (moved at line %d)", name, vi.movedAt.Line)}
+	}
+	if vi.ty.Name == "Tensor" || vi.ty.Name == "Slice" || (!write && vi.ty.Name == "str") {
+		return vi, nil
+	}
+	return nil, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("cannot index %q of type %s", name, vi.ty.Name)}
 }
 
 // tensorVar resolves a live (not moved) Tensor binding used with t[i].

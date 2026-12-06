@@ -80,7 +80,16 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 			return l, ok
 		}
 		return lin{}, false
-	case *CallExpr: // result atom of a composed (certified) call, if any
+	case *CallExpr: // result atom of a composed (certified) call, or len(x)
+		if x.Callee == "len" && len(x.Args) == 1 {
+			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
+				k := "len(" + id.Name + ")"
+				if l, ok2 := env[k]; ok2 {
+					return l, true
+				}
+				return linVar(k), true
+			}
+		}
 		l, ok := env[callKey(x)]
 		return l, ok
 	case *UnaryExpr:
@@ -462,6 +471,10 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 	}
 	for _, prm := range fn.Params {
 		env[prm.Name] = linVar(prm.Name)
+		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+			k := "len(" + prm.Name + ")"
+			env[k] = linVar(k)
+		}
 		if sd, ok := p.structs[prm.Type.Name]; ok {
 			for _, fld := range sd.Fields {
 				if fld.Type.Name == "i64" {
@@ -479,6 +492,11 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 	bx := box{}
 	var facts []cons
 	env := p.paramEnv(fn)
+	for _, prm := range fn.Params {
+		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+			addFact(bx, &facts, cons{linVar("len(" + prm.Name + ")"), ">="})
+		}
+	}
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "requires" {
 			continue
@@ -763,6 +781,13 @@ func (p *prover) walk(stmts []Stmt) bool {
 			if p.walkIf(s) {
 				return true
 			}
+		case *MatchStmt:
+			p.calls(s.Expr)
+			var blocks [][]Stmt
+			for _, arm := range s.Arms {
+				blocks = append(blocks, arm.Body)
+			}
+			p.branch(blocks...)
 		case *WhileStmt:
 			if len(s.Invariants) > 0 {
 				p.walkWhileInv(s)
@@ -791,6 +816,7 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	if p.diag != nil {
 		return true
 	}
+	thenBx, thenEnv := p.bx, p.env
 
 	// Else branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
@@ -806,6 +832,7 @@ func (p *prover) walkIf(s *IfStmt) bool {
 			return true
 		}
 	}
+	elseBx, elseEnv := p.bx, p.env
 
 	if thenRet && elseRet {
 		return true
@@ -827,8 +854,47 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 		return false
 	}
-	p.havoc(s.Then)
-	p.havoc(s.Else)
+	// Sound interval join for variables assigned in either branch.
+	mod := map[string]bool{}
+	collectAssigned(s.Then, mod)
+	collectAssigned(s.Else, mod)
+	modNames := make([]string, 0, len(mod))
+	for v := range mod {
+		modNames = append(modNames, v)
+	}
+	sort.Strings(modNames)
+	for _, v := range modNames {
+		atom := p.opaque()
+		p.env[v] = atom
+		lt, okT := thenEnv[v]
+		le, okE := elseEnv[v]
+		if okT && okE {
+			lo1, hi1, li1, hiInf1 := thenBx.rng(lt)
+			lo2, hi2, li2, hiInf2 := elseBx.rng(le)
+			var atomName string
+			for k := range atom.c {
+				atomName = k
+			}
+			iv := unbounded
+			if !li1 && !li2 {
+				lo := lo1
+				if lo2 < lo {
+					lo = lo2
+				}
+				iv.lo, iv.loInf = lo, false
+			}
+			if !hiInf1 && !hiInf2 {
+				hi := hi1
+				if hi2 > hi {
+					hi = hi2
+				}
+				iv.hi, iv.hiInf = hi, false
+			}
+			if !iv.loInf || !iv.hiInf {
+				p.bx[atomName] = iv
+			}
+		}
+	}
 	return false
 }
 
@@ -848,6 +914,10 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 			collectAssigned(s.Body, out)
 		case *RegionStmt:
 			collectAssigned(s.Body, out)
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				collectAssigned(arm.Body, out)
+			}
 		}
 	}
 }
@@ -974,6 +1044,10 @@ func (p *prover) havoc(stmts []Stmt) {
 			p.havoc(s.Body)
 		case *RegionStmt:
 			p.havoc(s.Body)
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				p.havoc(arm.Body)
+			}
 		}
 	}
 }
@@ -993,6 +1067,13 @@ func (p *prover) calls(e Expr) {
 		}
 	case *FieldExpr:
 		p.calls(x.X)
+	case *SliceExpr:
+		if x.Lo != nil {
+			p.calls(x.Lo)
+		}
+		if x.Hi != nil {
+			p.calls(x.Hi)
+		}
 	case *StructLitExpr:
 		for _, f := range x.Fields {
 			p.calls(f.Value)
@@ -1105,6 +1186,17 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 				}
 			}
 			continue
+		}
+		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+			if id, ok := x.Args[i].Expr.(*IdentExpr); ok {
+				k := "len(" + id.Name + ")"
+				addFact(p.bx, &p.facts, cons{linVar(k), ">="})
+				sub["len("+prm.Name+")"] = linVar(k)
+			} else {
+				v := p.opaque()
+				addFact(p.bx, &p.facts, cons{v, ">="})
+				sub["len("+prm.Name+")"] = v
+			}
 		}
 		if l, ok := linearize(x.Args[i].Expr, p.env); ok {
 			sub[prm.Name] = l
