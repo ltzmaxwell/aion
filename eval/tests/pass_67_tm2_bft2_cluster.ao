@@ -1,0 +1,259 @@
+package main
+
+import "../../packages/tm2"
+
+// Live 4-validator multi-threaded Tendermint2 BFT2 cluster test:
+// 1. 4 real POSIX validator threads with distinct Ed25519 keys & independent disk WAL IavlStores
+// 2. Blocks 1..2: all 4 validators run Propose -> Prevote (+2/3 lock) -> Precommit (+2/3 commit) over P2P channels
+// 3. Validator 4 is KILLED (crashes at height 2); Blocks 3..4 commit with 3/4 (+2/3) Ed25519 quorum across V1..V3
+// 4. Validator 4 cold-restarts from its binary WAL (height 2), runs verified block-sync catch-up (heights 3..4),
+//    reaches height 4 with BIT-IDENTICAL Merkle app_hash, and serves Tendermint JSON-RPC (status, abci_query, block).
+
+func run_bft_round(
+    mut nodes []Ref[BftNode],
+    p2p_ch []i64,
+    vs ValidatorSet,
+    chain_id str,
+    height i64,
+    tx_payload str
+) BftCommit {
+    prop_v := tm2.valset_proposer(vs, height, 0)
+    var pidx i64 = 0
+    var i i64 = 0
+    for i < len(nodes) {
+        if nodes[i].val_id == prop_v.id && nodes[i].alive == 1 {
+            pidx = i
+            break
+        }
+        i++
+    }
+    if nodes[pidx].alive == 0 {
+        // Fallback to next round proposer if primary proposer is killed!
+        var k i64 = 0
+        for k < len(nodes) {
+            if nodes[k].alive == 1 {
+                pidx = k
+                break
+            }
+            k++
+        }
+    }
+
+    // Phase 1: Proposer builds and gossips signed BftProposal
+    var prop_node Ref[BftNode] = nodes[pidx]
+    prop := tm2.bft_node_propose(mut prop_node, height, 0, tx_payload)
+    wire_prop := tm2.p2p_encode_proposal(prop)
+    var b i64 = 0
+    for b < len(nodes) {
+        if nodes[b].alive == 1 {
+            chan_send_str(p2p_ch[b], wire_prop)
+        }
+        b++
+    }
+
+    // Phase 2: All alive validators receive proposal in parallel OS threads & broadcast signed Prevotes!
+    pv_ch := chan_new(16)
+    var tids []i64 = make([]i64, 0)
+    var w i64 = 0
+    for w < len(nodes) {
+        if nodes[w].alive == 1 {
+            var nd Ref[BftNode] = nodes[w]
+            in_ch := p2p_ch[w]
+            tid := thread_spawn(func() i64 {
+                raw := chan_recv_str(in_ch)
+                p, ok := tm2.p2p_decode_proposal(raw)
+                if ok == 1 && tm2.bft_verify_proposal(vs, chain_id, p) == 1 {
+                    v := tm2.bft_sign_vote(nd.val_id, nd.seed_hex, chain_id, 1, p.height, p.round, p.block_hash)
+                    chan_send_str(pv_ch, tm2.p2p_encode_vote(v))
+                    return 1
+                }
+                return 0
+            })
+            push(mut tids, tid)
+        }
+        w++
+    }
+    var j i64 = 0
+    for j < len(tids) {
+        _ = thread_join(tids[j])
+        j++
+    }
+
+    // Tally +2/3 Prevotes (Byzantine lock!)
+    var pv_power i64 = 0
+    var pv_seen Map[str, i64] = make(Map[str, i64])
+    var alive_cnt i64 = len(tids)
+    var pvi i64 = 0
+    for pvi < alive_cnt {
+        vraw := chan_recv_str(pv_ch)
+        v, ok := tm2.p2p_decode_vote(vraw)
+        if ok == 1 && v.vote_type == 1 && v.block_hash == prop.block_hash && map_has(pv_seen, v.val_id) == 0 {
+            if tm2.bft_verify_vote(vs, chain_id, v) == 1 {
+                map_set(mut pv_seen, v.val_id, 1)
+                pv_power = pv_power + tm2.valset_power_of(vs, v.val_id)
+            }
+        }
+        pvi++
+    }
+    chan_close(pv_ch)
+    chan_free(pv_ch)
+
+    // Phase 3: Once +2/3 Prevote lock is reached, all alive validators sign Precommits in parallel OS threads!
+    var precommits []BftVote = make([]BftVote, 0)
+    if tm2.valset_has_quorum(vs, pv_power) == 1 {
+        pc_ch := chan_new(16)
+        var tids2 []i64 = make([]i64, 0)
+        var w2 i64 = 0
+        for w2 < len(nodes) {
+            if nodes[w2].alive == 1 {
+                var nd Ref[BftNode] = nodes[w2]
+                bh := prop.block_hash
+                ht := prop.height
+                rd := prop.round
+                tid := thread_spawn(func() i64 {
+                    v := tm2.bft_sign_vote(nd.val_id, nd.seed_hex, chain_id, 2, ht, rd, bh)
+                    chan_send_str(pc_ch, tm2.p2p_encode_vote(v))
+                    return 1
+                })
+                push(mut tids2, tid)
+            }
+            w2++
+        }
+        var j2 i64 = 0
+        for j2 < len(tids2) {
+            _ = thread_join(tids2[j2])
+            j2++
+        }
+        var pci i64 = 0
+        for pci < len(tids2) {
+            vraw := chan_recv_str(pc_ch)
+            v, ok := tm2.p2p_decode_vote(vraw)
+            if ok == 1 && v.vote_type == 2 && tm2.bft_verify_vote(vs, chain_id, v) == 1 {
+                push(mut precommits, v)
+            }
+            pci++
+        }
+        chan_close(pc_ch)
+        chan_free(pc_ch)
+    }
+
+    commit := tm2.bft_build_commit(vs, chain_id, prop, precommits)
+
+    // Phase 4: Every alive validator verifies the +2/3 BftCommit and commits to its own WAL IavlStore!
+    var c i64 = 0
+    for c < len(nodes) {
+        if nodes[c].alive == 1 {
+            var nd Ref[BftNode] = nodes[c]
+            _ = tm2.bft_node_apply_commit(mut nd, commit)
+        }
+        c++
+    }
+    return commit
+}
+
+func main() i64 {
+    chain_id := "aion-testnet-1"
+    s1 := "1111111111111111111111111111111111111111111111111111111111111111"
+    s2 := "2222222222222222222222222222222222222222222222222222222222222222"
+    s3 := "3333333333333333333333333333333333333333333333333333333333333333"
+    s4 := "4444444444444444444444444444444444444444444444444444444444444444"
+
+    var vals []Validator = make([]Validator, 0)
+    push(mut vals, tm2.new_validator("val1", ed25519_pubkey(s1), 10))
+    push(mut vals, tm2.new_validator("val2", ed25519_pubkey(s2), 10))
+    push(mut vals, tm2.new_validator("val3", ed25519_pubkey(s3), 10))
+    push(mut vals, tm2.new_validator("val4", ed25519_pubkey(s4), 10))
+    vs := tm2.new_validator_set(vals)
+
+    var nodes []Ref[BftNode] = make([]Ref[BftNode], 0)
+    push(mut nodes, tm2.bft_node_open("val1", s1, chain_id, vs, "/tmp/aion_m36_v1.wal", 1))
+    push(mut nodes, tm2.bft_node_open("val2", s2, chain_id, vs, "/tmp/aion_m36_v2.wal", 1))
+    push(mut nodes, tm2.bft_node_open("val3", s3, chain_id, vs, "/tmp/aion_m36_v3.wal", 1))
+    push(mut nodes, tm2.bft_node_open("val4", s4, chain_id, vs, "/tmp/aion_m36_v4.wal", 1))
+
+    var p2p_ch []i64 = make([]i64, 0)
+    push(mut p2p_ch, chan_new(8))
+    push(mut p2p_ch, chan_new(8))
+    push(mut p2p_ch, chan_new(8))
+    push(mut p2p_ch, chan_new(8))
+
+    // Commit blocks 1 & 2 with all 4 validators online (4/4 precommits)
+    _ = run_bft_round(mut nodes, p2p_ch, vs, chain_id, 1, "set:alice=1000;set:bob=500")
+    c2 := run_bft_round(mut nodes, p2p_ch, vs, chain_id, 2, "set:alice=900;set:bob=600")
+
+    h2_0 := tm2.iavl_root_hash(nodes[0].store)
+    h2_1 := tm2.iavl_root_hash(nodes[1].store)
+    h2_2 := tm2.iavl_root_hash(nodes[2].store)
+    h2_3 := tm2.iavl_root_hash(nodes[3].store)
+    var all4_ok i64 = 0
+    if h2_0 == h2_1 && h2_1 == h2_2 && h2_2 == h2_3 && len(h2_0) == 64 && nodes[3].height == 2 {
+        all4_ok = 1
+    }
+    print_str("h2_all4_agree=" + i64_to_str(all4_ok) + " h2_precommits=" + i64_to_str(len(c2.precommits)) + "\n")
+
+    // KILL Validator 4 (simulate crash + close WAL!)
+    var n4 Ref[BftNode] = nodes[3]
+    n4.alive = 0
+    tm2.iavl_close(mut n4.store)
+
+    // Commit blocks 3 & 4 with only Validators 1..3 online (3/4 = 30/40 > 2/3 Byzantine quorum!)
+    _ = run_bft_round(mut nodes, p2p_ch, vs, chain_id, 3, "set:charlie=300;set:alice=600")
+    c4 := run_bft_round(mut nodes, p2p_ch, vs, chain_id, 4, "set:dave=250;set:bob=350")
+
+    h4_0 := tm2.iavl_root_hash(nodes[0].store)
+    h4_1 := tm2.iavl_root_hash(nodes[1].store)
+    h4_2 := tm2.iavl_root_hash(nodes[2].store)
+    var survive_ok i64 = 0
+    if h4_0 == h4_1 && h4_1 == h4_2 && h4_0 != h2_0 && nodes[0].height == 4 {
+        survive_ok = 1
+    }
+    print_str("h4_survive_kill_ok=" + i64_to_str(survive_ok) + " h4_precommits=" + i64_to_str(len(c4.precommits)) + "\n")
+
+    // RESTART Validator 4 cold from its disk WAL (must reload height 2!), then block-sync catch-up from Validator 1!
+    var v4_reborn Ref[BftNode] = tm2.bft_node_open("val4", s4, chain_id, vs, "/tmp/aion_m36_v4.wal", 0)
+    wal_h := v4_reborn.height
+    sync_ok := tm2.bft_node_sync_from(mut v4_reborn, nodes[0].commits)
+    h4_reborn := tm2.iavl_root_hash(v4_reborn.store)
+    var hash_match i64 = 0
+    if h4_reborn == h4_0 {
+        hash_match = 1
+    }
+    print_str("v4_wal_reload_h=" + i64_to_str(wal_h) +
+        " v4_catchup_h=" + i64_to_str(v4_reborn.height) +
+        " v4_hash_match=" + i64_to_str(hash_match) +
+        " v4_commit_verified=" + i64_to_str(sync_ok) + "\n")
+
+    // Tendermint JSON-RPC checks on caught-up Validator 4!
+    st_json := tm2.rpc_handle_json(v4_reborn, "status", "")
+    q_json := tm2.rpc_handle_json(v4_reborn, "abci_query", "dave")
+    blk_json := tm2.rpc_handle_json(v4_reborn, "block", "4")
+    var r_st i64 = 0
+    if str_find(st_json, "\"latest_block_height\":4") >= 0 && str_find(st_json, h4_0) >= 0 {
+        r_st = 1
+    }
+    var r_q i64 = 0
+    if str_find(q_json, "\"value\":\"250\"") >= 0 && str_find(q_json, "\"proof_ok\":1") >= 0 {
+        r_q = 1
+    }
+    var r_b i64 = 0
+    if str_find(blk_json, "\"height\":4") >= 0 && str_find(blk_json, "\"precommits\":3") >= 0 {
+        r_b = 1
+    }
+    print_str("rpc_status_ok=" + i64_to_str(r_st) + " rpc_query_ok=" + i64_to_str(r_q) + " rpc_block_ok=" + i64_to_str(r_b) + "\n")
+
+    // Cleanly close all WAL fds & channels (0 leaks!)
+    var ci i64 = 0
+    for ci < 3 {
+        var nd Ref[BftNode] = nodes[ci]
+        tm2.iavl_close(mut nd.store)
+        ci++
+    }
+    tm2.iavl_close(mut v4_reborn.store)
+    var ki i64 = 0
+    for ki < len(p2p_ch) {
+        chan_close(p2p_ch[ki])
+        chan_free(p2p_ch[ki])
+        ki++
+    }
+    return 0
+}

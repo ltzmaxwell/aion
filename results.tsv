@@ -61,3 +61,5 @@ m33	109	109	1.0000	57406	keep	M33 certified pure-Aion gnovm core machine & persi
 m34	112	112	1.0000	57995	keep	M34 certified pure-Aion gnovm Interrealm Engine (PR #6495 R1-R4 refusals/callstart/panic_cross_depth + PR #6580 0.10 R3/Bucket-B/Crossing-Stamp + dir_list multi-package loader, 46/64 real upstream gnolang/gno tests flipped to Clean, 112/112, 0 leaks, MILESTONE_MET=true)
 
 m35	115	115	1.0000	91941	keep	M35 Runtime Upgrade 2 (atomic Perceus RC, POSIX threads/mutexes/RC channels/timers, tcp_connect/tcp_accept_timeout, pread/pwrite/fsync) + certified production packages/tm2 Storage & Wire (Go tm2 Amino 1624de64 + tmhash + PR #6504 small-order + crash-safe WAL + multi-version Merkle IavlStore cold restart, 115/115, 0 leaks, MILESTONE_MET=true)
+
+m36	117	117	1.0000	83979	keep	M36 certified production tm2 BFT2 Consensus, P2P framing & Tendermint JSON-RPC (live 4-validator multi-threaded cluster with +2/3 Ed25519 quorum, validator kill survival, WAL reload + verified block-sync catch-up to identical Merkle app_hash, 117/117, 0 leaks, MILESTONE_MET=true)

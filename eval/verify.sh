@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M35 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M36 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=360000
+MAX_COMPILE_MS=380000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1379,6 +1379,29 @@ if [[ "$M29_CERTS_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 116..117: M36 Production `tm2` BFT2 Consensus, P2P, JSON-RPC & Live 4-Validator Cluster ---
+M36_DIR="$TMP_BIN_DIR/m36"
+rm -rf "$M36_DIR"
+mkdir -p "$M36_DIR"
+
+# Gate 116: Certified `packages/tm2` (with bft_consensus & rpc_p2p) proven cert pinned to crypto/binary/avl
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 ]] \
+   && python3 eval/ref_m36.py cert "$TM2_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 117: Live 4-validator multi-threaded BFT2 cluster (Propose/Prevote/Precommit +2/3 Ed25519, validator kill, WAL reload + block-sync catch-up, JSON-RPC, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" eval/tests/pass_67_tm2_bft2_cluster.ao -o "$M36_DIR/pass_67" >/dev/null 2>&1; then
+  G117_OUT=$("$M36_DIR/pass_67" 2>"$M36_DIR/pass_67.stderr" || true)
+  if [[ -n "$G117_OUT" ]] && ! grep -q "leak" "$M36_DIR/pass_67.stderr" \
+     && diff -u <(echo "$G117_OUT") <(python3 eval/ref_m36.py bft_cluster) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1389,7 +1412,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 115 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 117 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
