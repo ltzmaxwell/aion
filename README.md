@@ -8,6 +8,9 @@ An AI-native, zero-GC, proof-carrying programming language for systems and ML tr
 
 ## Files
 
+- `apps/aion-llm/` — Pure-Aion v0.2 Transformer LLM CLI (trains on real text, exports BF16 `.safetensors`, generates text via `O(T)` KV cache).
+- `apps/aion-http/` — Pure-Aion v0.2 zero-GC HTTP/1.1 webserver (`std/http` + `region req_arena`, `0` Perceus RC leaks).
+- `apps/aion-land/` — Pure-Aion v0.2 `aion.land` vertical slice (`aionweb` + verified realms `r/bank`, `r/boards`, `r/vault`, `r/ai` + deterministic SHA-256 state root replay + `gnoprove` export).
 - `docs/index.html` + `examples/` — **Aion by Example** (14 runnable, live-verified `.ao` lessons modeled after Go by Example; GitHub Pages ready).
 - `HOW_IT_WORKS.md` — Architecture walkthrough, all 5 backends, and real code snippets + compiler outputs.
 - `SYNTAX.md` — Complete one-page Aion v0.2 syntax (Go/Gno-evolved), `struct` types, proofs, `emit-gno` (`gnoprove`), builtins & CLI reference.

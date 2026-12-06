@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M23 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M24 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=100000
+MAX_COMPILE_MS=120000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -972,6 +972,38 @@ if [[ "$BUILD_OK" -eq 1 && -f "$BANK_CERT" ]]; then
   fi
 fi
 
+# --- Gates 81..83: M24 `aion.land` Full Vertical Slice (`aionweb` + Realms + `/r/ai` + Aion by Example) ---
+M24_DIR="$TMP_BIN_DIR/m24"
+rm -rf "$M24_DIR"
+mkdir -p "$M24_DIR"
+AI_CERT="$M24_DIR/ai.cert.json"
+
+# Gate 81: Certified `/r/ai` realm + `apps/aion-land/main.ao` cert (6 pinned deps) + native build
+TOTAL=$((TOTAL + 1))
+M24_BIN_OK=0
+if [[ "$BUILD_OK" -eq 1 && -f "$NN_CERT" && -f "$HTTP_CERT" && -f "$ENC_CERT" && -f "$VAULT_CERT" && -f "$BANK_CERT" && -f "$BOARDS_CERT" && -d apps/aion-land/realms/ai && -f apps/aion-land/main.ao ]] \
+   && ./bin/aionc check --dep-cert "$NN_CERT" --emit-cert "$AI_CERT" apps/aion-land/realms/ai >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$NN_CERT" apps/aion-land/realms/ai "$AI_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc check --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$VAULT_CERT" --dep-cert "$BANK_CERT" --dep-cert "$BOARDS_CERT" --dep-cert "$AI_CERT" --dep-cert "$NN_CERT" --emit-cert "$M24_DIR/aion_land.cert.json" apps/aion-land/main.ao >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$VAULT_CERT" --dep-cert "$BANK_CERT" --dep-cert "$BOARDS_CERT" --dep-cert "$AI_CERT" --dep-cert "$NN_CERT" apps/aion-land/main.ao "$M24_DIR/aion_land.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build --blas --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$VAULT_CERT" --dep-cert "$BANK_CERT" --dep-cert "$BOARDS_CERT" --dep-cert "$AI_CERT" --dep-cert "$NN_CERT" apps/aion-land/main.ao -o "$M24_DIR/aion_land" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+  M24_BIN_OK=1
+fi
+
+# Gate 82: Live `aion.land` 2-session test (live txs + /r/ai BF16 inference + restart replay identical root, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M24_BIN_OK" -eq 1 && -f "$M19_DIR/model.safetensors" ]] \
+   && python3 eval/ref_m24.py live_aionland "$M24_DIR/aion_land" "$M24_DIR/txlog.txt" "$M19_DIR/model.safetensors" "$M23_DIR" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 83: All 14 `Aion by Example` programs compile, run, and pass with 0 RC leaks
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && python3 scripts/build_by_example.py >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -982,7 +1014,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 80 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 83 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

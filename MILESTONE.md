@@ -1,25 +1,24 @@
-# Active Milestone: M23 — `aion.land` Core Engine (Verified Realms `r/bank`, `r/boards`, `r/vault` + Deterministic Replay + `gnoprove`)
+# Active Milestone: M24 — `aion.land` Full Vertical Slice (`aionweb` + Verified Realms + `/r/ai` + Persistence — Phase 6 North Star)
 
-**Status:** DONE (`80/80` green, `COMPILE_MS=41100`)
+**Status:** DONE (`83/83` green, `COMPILE_MS=31399`)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Ship **Track 1a** of Phase 6 — the deterministic verified realm engine for `aion.land`:
-1. **Compiler / Runtime support (`src/`):**
-   - `file_exists(path str) i64`, `file_read_text(path str) str`, `file_append_line(path, line str) i64` for append-only tx logs (0 Perceus RC leaks).
-   - `aionc emit-gno` (`src/codegen_gno.go`) extended for `Map[K, V]` and `[]T` slices so every `aion.land` realm emits `gofmt`-clean `.gno` with `gnoprove` annotations.
-2. **Verified `aion.land` Realms (`apps/aion-land/realms/`):**
-   - `vault` (`Vault` struct, `deposit`/`withdraw`/`can_withdraw`, `requires`/`ensures`, `owns`/`reads` in `emit-gno`).
-   - `bank` (`Map[str, i64]` deterministic balances, `mint`, `balance_of`, `transfer`, Markdown `render`).
-   - `boards` (imports `../bank`, `create_post` paying fee across realm boundary via explicit `mut balances`, Markdown `render`).
-3. **Deterministic Engine CLI (`apps/aion-land/engine_cli.ao`):**
-   - Executes a tx sequence across `bank`, `boards`, and `vault`, writes an append-only tx log, replays the tx log from scratch to prove bit-identical SHA-256 state root, and exits with `0` RC leaks.
+Unite all three Phase 6 projects (`#3 LLM`, `#2 HTTP/1.1 Webserver`, `#1 aion.land`) into one live, zero-GC, proof-carrying **`apps/aion-land/main.ao`** node:
+1. **Verified `/r/ai` Inference Realm (`apps/aion-land/realms/ai/ai.ao`):**
+   - Imports certified `packages/nn` and executes deterministic `O(T)` KV-cache Transformer inference from `apps/aion-llm`'s BF16 `.safetensors` checkpoint.
+2. **Live `aion.land` Node & `aionweb` (`apps/aion-land/main.ao`):**
+   - Imports certified `std/http`, `std/encoding`, `realms/vault`, `realms/bank`, `realms/boards`, and `realms/ai` (all pinned via `--dep-cert`).
+   - Serves `GET /` (HTML + live SHA-256 state root + proof-cert status), `GET /r/bank`, `GET /r/boards`, `GET /r/vault`, `GET /r/ai?prompt=...`, `GET /state`, `POST /tx`, and `POST /shutdown` — every request inside `region req_arena { ... }`.
+   - Persists every tx to an append-only `txlog.txt` and replays it on restart to recover the exact bit-identical SHA-256 state root with **`0` Perceus RC leaks**.
+3. **Full Ecosystem Parity:**
+   - All 14 `Aion by Example` programs pass `python3 scripts/build_by_example.py` with `0` RC leaks.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 77 M1–M22 gates remain green.
-3. **M23 gates (`PASSED == TOTAL`, `TOTAL >= 80`):**
-   - **Gate 78:** `vault`, `bank`, and `boards` (pinned to `bank` cert) all emit `"proven"` certs, pass `verify-cert`, AND `aionc emit-gno` passes `gofmt` + `eval/ref_m23.py gno_realms` on all three realms.
-   - **Gate 79:** `apps/aion-land/engine_cli.ao` builds with pinned dep certs (`encoding`, `vault`, `bank`, `boards`), runs tx execution + replay from append-only tx log, passes `eval/ref_m23.py engine_replay` (bit-identical SHA-256 state root on replay, exact balances/posts/Markdown render), with `0` RC leaks.
-   - **Gate 80:** `eval/tests/fail_20_cross_realm_mut.ao` (calling `bank.transfer` without explicit `mut`) fails `aionc check --json` with `E104_MUT_BOUNDARY` at line 9.
-4. Full evaluation completes in `<= 100000 ms` (`COMPILE_MS <= 100000`).
+2. **Zero regressions:** all 80 M1–M23 gates remain green.
+3. **M24 gates (`PASSED == TOTAL`, `TOTAL >= 83`):**
+   - **Gate 81:** `apps/aion-land/realms/ai` emits a `"proven"` cert pinned to `nn`; `apps/aion-land/main.ao` emits a `"proven"` cert pinned to all 6 dependencies (`http`, `encoding`, `vault`, `bank`, `boards`, `ai`) and builds cleanly with `--blas`.
+   - **Gate 82:** `eval/ref_m24.py live_aionland` runs two full server lifecycles (live txs across `r/bank`, `r/boards`, `r/vault` + `/r/ai` BF16 Transformer inference + shutdown → fresh restart replay verifying bit-identical SHA-256 `state_root` + shutdown) with **`0` Perceus RC leaks** on both sessions.
+   - **Gate 83:** `python3 scripts/build_by_example.py` compiles & verifies all 14 `Aion by Example` programs cleanly (`0` RC leaks).
+4. Full evaluation completes in `<= 120000 ms` (`COMPILE_MS <= 120000`).

@@ -50,7 +50,7 @@
 - **M23 (`main`, 80/80 green — Track 1a: `aion.land` Core Engine) — Deterministic Verified Realms (`r/bank`, `r/boards`, `r/vault`) + Replayable State Root + `gnoprove`:**
   - Build `apps/aion-land/realms/` (`bank`, `boards`, `vault`) in Aion v0.2 with deterministic `Map` state, explicit `E104_MUT_BOUNDARY` cross-realm transfers (`boards` -> `bank`), gas/step metering, append-only tx log, and SHA-256 state root commitment.
   - Gate verifies: (a) deterministic replay produces bit-identical SHA-256 state roots, (b) every realm emits a `"proven"` `--emit-cert` and passes `--dep-cert` cross-realm verification, (c) `aionc emit-gno` passes `gofmt` with `owns`/`reads`/`requires`/`ensures` on every realm, (d) `0` RC leaks.
-- **M24 (Track 1b: `aion.land` Full Vertical Slice — Phase 6 North Star) — `aionweb` Live Server + Verified Realms + AI Realm:**
+- **M24 (`v0.3.0`, 83/83 green — PHASE 6 NORTH STAR REACHED) — `aionweb` Live Server + Verified Realms + AI Realm:**
   - Wire `apps/aion-http` (`aionweb`) + `apps/aion-land` deterministic realm engine + `apps/aion-llm` inference realm (`/r/ai`) into one runnable `aion.land` binary.
   - Serves HTML/Markdown pages for `/r/bank`, `/r/boards`, `/r/vault`, `/r/ai` with live SHA-256 proof-cert badges & `gnoprove` source view, executes `POST /tx` state transitions with append-only persistence, restarts and verifies identical state root, `0` RC leaks, and all `examples/` (`Aion by Example`) pass `python3 scripts/build_by_example.py`.
   - Upon M24 passing all gates, write `NORTH_STAR_REACHED` on its own line in `LEARNINGS.md`.
