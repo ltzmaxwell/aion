@@ -35,6 +35,7 @@ make playground
 
 ## Files
 
+- `DESIGN.md` — Aion Design Charter: why Aion exists, the 5 non-negotiable design laws, target compiler pipeline (C11 + MLIR/LLVM + `emit-gno`), and honest maturity boundaries.
 - `packages/gnovm/` + `packages/gnovm/tests/` — Pure zero-GC Aion GnoVM (`master` + `#6344` + `#6495` + `#6580` + embedded `gnoprove` prover, `449` proven obligations) with all **2,284 vendored corpus tests** (`files/`, `examples/`, `gocorpus/`, `gnoprove/`).
 - `packages/tm2/` + `packages/aionland/` — Pure-Aion Tendermint2 BFT2 consensus, Amino/Ed25519/WAL/Merkle IAVL, and `aion.land` chain SDK.
 - `apps/gnovm-runner/` — Standalone `./bin/gnovm` CLI (`run`, `check`, `prove`).
