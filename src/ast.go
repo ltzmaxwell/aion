@@ -83,6 +83,7 @@ type FnDecl struct {
 	DimParams []string
 	Params    []Param
 	RetType   TypeRef
+	RetTypes  []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)
 	Contracts []Contract
 	Body      []Stmt
 	Span      Span
@@ -112,8 +113,9 @@ type AssignStmt struct {
 func (s *AssignStmt) stmtSpan() Span { return s.Span }
 
 type ReturnStmt struct {
-	Value Expr
-	Span  Span
+	Value  Expr
+	Values []Expr // non-empty for multi-return: return a, b
+	Span   Span
 }
 
 func (s *ReturnStmt) stmtSpan() Span { return s.Span }
@@ -313,3 +315,26 @@ type DeferStmt struct {
 }
 
 func (s *DeferStmt) stmtSpan() Span { return s.Span }
+
+type MultiVarDeclStmt struct {
+	Mutable bool
+	Names   []string
+	Init    Expr
+	Span    Span
+}
+
+func (s *MultiVarDeclStmt) stmtSpan() Span { return s.Span }
+
+type MultiAssignStmt struct {
+	Names []string
+	Init  Expr
+	Span  Span
+}
+
+func (s *MultiAssignStmt) stmtSpan() Span { return s.Span }
+
+type NilLitExpr struct {
+	Span Span
+}
+
+func (e *NilLitExpr) exprSpan() Span { return e.Span }

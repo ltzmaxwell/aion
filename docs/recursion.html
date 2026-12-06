@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Recursion &amp; Contracts</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>8. Recursion &amp; Contracts</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Aion supports direct recursion with inline <code>requires</code> preconditions checked statically at call sites.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> fact(n <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> n &gt;= <span class="nm">0</span>
+{
+    <span class="kw">if</span> n == <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
+    <span class="kw">return</span> n * fact(n - <span class="nm">1</span>)
+}
+
+<span class="kw">func</span> fib(n <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> n &gt;= <span class="nm">0</span>
+{
+    <span class="kw">if</span> n &lt; <span class="nm">2</span> {
+        <span class="kw">return</span> n
+    }
+    <span class="kw">return</span> fib(n - <span class="nm">1</span>) + fib(n - <span class="nm">2</span>)
+}
+
+<span class="kw">func</span> bsearch(xs []<span class="ty">i64</span>, target, lo, hi <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> lo &gt;= <span class="nm">0</span>
+{
+    <span class="kw">if</span> lo &gt;= hi {
+        <span class="kw">return</span> -<span class="nm">1</span>
+    }
+    mid := lo + (hi - lo) / <span class="nm">2</span>
+    v := xs[mid]
+    <span class="kw">if</span> v == target {
+        <span class="kw">return</span> mid
+    }
+    <span class="kw">if</span> v &lt; target {
+        <span class="kw">return</span> bsearch(xs, target, mid + <span class="nm">1</span>, hi)
+    }
+    <span class="kw">return</span> bsearch(xs, target, lo, mid)
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    print_str(<span class="st">&quot;fact(7)=&quot;</span> + i64_to_str(fact(<span class="nm">7</span>)) + <span class="st">&quot; fib(10)=&quot;</span> + i64_to_str(fib(<span class="nm">10</span>)) + <span class="st">&quot;\n&quot;</span>)
+
+    <span class="kw">var</span> xs []<span class="ty">i64</span> = make([]<span class="ty">i64</span>, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> xs, <span class="nm">2</span>)
+    push(<span class="kw">mut</span> xs, <span class="nm">5</span>)
+    push(<span class="kw">mut</span> xs, <span class="nm">9</span>)
+    push(<span class="kw">mut</span> xs, <span class="nm">14</span>)
+    push(<span class="kw">mut</span> xs, <span class="nm">21</span>)
+    push(<span class="kw">mut</span> xs, <span class="nm">34</span>)
+    idx14 := bsearch(xs, <span class="nm">14</span>, <span class="nm">0</span>, len(xs))
+    idx10 := bsearch(xs, <span class="nm">10</span>, <span class="nm">0</span>, len(xs))
+    print_str(<span class="st">&quot;bsearch(14)=&quot;</span> + i64_to_str(idx14) + <span class="st">&quot; bsearch(10)=&quot;</span> + i64_to_str(idx10) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/30_recursion.ao -o app &amp;&amp; ./app</span>
+fact(7)=5040 fib(10)=55
+bsearch(14)=3 bsearch(10)=-1</pre></div>
+
+  <div class="pager">
+    <div><a href="multiple-return-values.html">&larr; Multiple Return Values</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="structs.html">Structs &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/30_recursion.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Aion supports direct recursion with inline `requires`\n// preconditions checked statically at call sites.\npackage main\n\nfunc fact(n i64) i64\n    requires n >= 0\n{\n    if n == 0 {\n        return 1\n    }\n    return n * fact(n - 1)\n}\n\nfunc fib(n i64) i64\n    requires n >= 0\n{\n    if n < 2 {\n        return n\n    }\n    return fib(n - 1) + fib(n - 2)\n}\n\nfunc bsearch(xs []i64, target, lo, hi i64) i64\n    requires lo >= 0\n{\n    if lo >= hi {\n        return -1\n    }\n    mid := lo + (hi - lo) / 2\n    v := xs[mid]\n    if v == target {\n        return mid\n    }\n    if v < target {\n        return bsearch(xs, target, mid + 1, hi)\n    }\n    return bsearch(xs, target, lo, mid)\n}\n\nfunc main() i64 {\n    print_str(\"fact(7)=\" + i64_to_str(fact(7)) + \" fib(10)=\" + i64_to_str(fib(10)) + \"\\n\")\n\n    var xs []i64 = make([]i64, 0)\n    push(mut xs, 2)\n    push(mut xs, 5)\n    push(mut xs, 9)\n    push(mut xs, 14)\n    push(mut xs, 21)\n    push(mut xs, 34)\n    idx14 := bsearch(xs, 14, 0, len(xs))\n    idx10 := bsearch(xs, 10, 0, len(xs))\n    print_str(\"bsearch(14)=\" + i64_to_str(idx14) + \" bsearch(10)=\" + i64_to_str(idx10) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

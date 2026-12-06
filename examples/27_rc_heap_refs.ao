@@ -1,0 +1,75 @@
+// Recursive data structures such as Merkle AVL trees and VM ASTs
+// use `Ref[T]`, a Perceus reference-counted heap pointer with `nil`
+// and `is_nil(...)`. When the last reference drops, the entire tree
+// is recursively freed with zero GC pauses.
+package main
+
+type TreeNode struct {
+    key   str
+    val   i64
+    left  Ref[TreeNode]
+    right Ref[TreeNode]
+}
+
+// Persistent insertion: allocates new nodes along the path with
+// `new(TreeNode{...})` and shares unchanged subtrees safely via RC.
+func insert(n Ref[TreeNode], k str, v i64) Ref[TreeNode] {
+    if is_nil(n) {
+        return new(TreeNode{key: k, val: v, left: nil, right: nil})
+    }
+    cmp := str_cmp(k, n.key)
+    if cmp < 0 {
+        nl := insert(n.left, k, v)
+        return new(TreeNode{key: n.key, val: n.val, left: nl, right: n.right})
+    }
+    if cmp > 0 {
+        nr := insert(n.right, k, v)
+        return new(TreeNode{key: n.key, val: n.val, left: n.left, right: nr})
+    }
+    return new(TreeNode{key: k, val: v, left: n.left, right: n.right})
+}
+
+func lookup(n Ref[TreeNode], k str) i64 {
+    if n == nil {
+        return -1
+    }
+    cmp := str_cmp(k, n.key)
+    if cmp == 0 {
+        return n.val
+    }
+    if cmp < 0 {
+        return lookup(n.left, k)
+    }
+    return lookup(n.right, k)
+}
+
+func collect(n Ref[TreeNode], mut out []str) i64 {
+    if n == nil {
+        return 0
+    }
+    collect(n.left, mut out)
+    push(mut out, n.key + ":" + i64_to_str(n.val))
+    collect(n.right, mut out)
+    return len(out)
+}
+
+func main() i64 {
+    // Version 1 of the tree
+    var v1 Ref[TreeNode] = nil
+    v1 = insert(v1, "charlie", 30)
+    v1 = insert(v1, "alice", 10)
+    v1 = insert(v1, "bob", 20)
+
+    // Version 2 shares the `alice` subtree with `v1` without copying!
+    v2 := insert(v1, "dave", 40)
+
+    var s1 []str = make([]str, 0)
+    var s2 []str = make([]str, 0)
+    collect(v1, mut s1)
+    collect(v2, mut s2)
+
+    print_str("v1_count=" + i64_to_str(len(s1)) + " v2_count=" + i64_to_str(len(s2)) + "\n")
+    print_str("v1_dave=" + i64_to_str(lookup(v1, "dave")) + " v2_dave=" + i64_to_str(lookup(v2, "dave")) + "\n")
+    print_str("sorted_v2=" + s2[0] + "," + s2[1] + "," + s2[2] + "," + s2[3] + "\n")
+    return 0
+}

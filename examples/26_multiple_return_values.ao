@@ -1,0 +1,45 @@
+// Aion supports Go-style multiple return values `(T1, T2, ...)`,
+// the idiomatic way to return both a result and an error string
+// without exceptions or heap-allocated error wrappers.
+package main
+
+// The `(i64, str)` signature returns both a parsed value and
+// an error message (empty string means success).
+func parse_port(raw str) (i64, str) {
+    p := str_to_i64(raw)
+    if p <= 0 || p > 65535 {
+        return 0, "invalid port: " + raw
+    }
+    return p, ""
+}
+
+// Functions can return three or more values, including RC strings.
+func split_pair(s str) (str, str, i64) {
+    idx := str_find(s, ":")
+    if idx < 0 {
+        return "", "", 0
+    }
+    return s[0:idx], s[idx + 1:], 1
+}
+
+func main() i64 {
+    // Destructure multiple returns with `:=`.
+    port, err := parse_port("8080")
+    print_str("ok:   port=" + i64_to_str(port) + " err_len=" + i64_to_str(len(err)) + "\n")
+
+    // Reassign existing mutable variables with `=`.
+    var p2 i64 = 0
+    var e2 str = ""
+    p2, e2 = parse_port("99999")
+    print_str("fail: port=" + i64_to_str(p2) + " err=" + e2 + "\n")
+
+    // The blank identifier `_` discards unwanted values — and still
+    // releases any discarded RC strings immediately (0 leaks).
+    only_port, _ := parse_port("443")
+    _, _ = parse_port("-1")
+    print_str("discard: port=" + i64_to_str(only_port) + "\n")
+
+    host, path, ok := split_pair("aion.land:/r/bank")
+    print_str("pair: host=" + host + " path=" + path + " ok=" + i64_to_str(ok) + "\n")
+    return 0
+}

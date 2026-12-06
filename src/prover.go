@@ -762,12 +762,31 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.calls(s.Value)
 		case *ExprStmt:
 			p.calls(s.Expr)
+		case *MultiVarDeclStmt:
+			p.calls(s.Init)
+			for _, nm := range s.Names {
+				if nm != "_" {
+					delete(p.env, nm)
+				}
+			}
+		case *MultiAssignStmt:
+			p.calls(s.Init)
+			for _, nm := range s.Names {
+				if nm != "_" {
+					delete(p.env, nm)
+				}
+			}
 		case *DeferStmt:
 			p.walk([]Stmt{s.Stmt})
 		case *BreakStmt, *ContinueStmt:
 			// control jump inside loop
 		case *ReturnStmt:
-			if s.Value != nil {
+			if len(s.Values) > 0 {
+				for _, v := range s.Values {
+					p.calls(v)
+				}
+				p.hasUnknownRet = true
+			} else if s.Value != nil {
 				p.calls(s.Value)
 				if l, ok := linearize(s.Value, p.env); ok {
 					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: cloneEnv(p.env)})

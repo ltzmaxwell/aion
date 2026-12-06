@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Generic Slices ([]Struct &amp; []Enum)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>13. Generic Slices ([]Struct &amp; []Enum)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Generic RC slices work over any user-defined <code>struct</code>, tagged <code>enum</code>, or heap <code>Ref[T]</code> — with zero garbage collector and automatic Perceus RC cleanup.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Structs may contain managed RC fields like <code>str</code>. Aion generates <code>aion<em>struct</em>Account_{inc,dec}</code> automatically.</p></td><td class="code"><pre><span class="kw">type</span> Account <span class="kw">struct</span> {
+    owner   <span class="ty">str</span>
+    balance <span class="ty">i64</span>
+}</pre></td></tr><tr><td class="docs"><p>Slices of tagged <code>enum</code> values work identically.</p></td><td class="code"><pre><span class="kw">enum</span> TxEvent {
+    Mint(<span class="ty">i64</span>)
+    Transfer(<span class="ty">str</span>)
+}
+
+<span class="kw">func</span> format_accounts(xs []Account) <span class="ty">str</span> {
+    <span class="kw">var</span> out <span class="ty">str</span> = <span class="st">&quot;&quot;</span>
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(xs) {
+        <span class="kw">if</span> i &gt; <span class="nm">0</span> {
+            out = out + <span class="st">&quot;, &quot;</span>
+        }
+        a := xs[i]
+        out = out + a.owner + <span class="st">&quot;=&quot;</span> + i64_to_str(a.balance)
+        i++
+    }
+    <span class="kw">return</span> out
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Allocate an empty <code>[]Account</code> and grow it in place with <code>push</code>, or copy-on-write with <code>append</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> ledger []Account = make([]Account, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> ledger, Account{owner: <span class="st">&quot;alice&quot;</span>, balance: <span class="nm">500</span>})
+    push(<span class="kw">mut</span> ledger, Account{owner: <span class="st">&quot;bob&quot;</span>, balance: <span class="nm">250</span>})
+    ledger = append(ledger, Account{owner: <span class="st">&quot;carol&quot;</span>, balance: <span class="nm">100</span>})</pre></td></tr><tr><td class="docs"><p>Sub-slicing <code>ledger[1:3]</code> returns a new RC slice retaining each copied struct&#x27;s string fields cleanly.</p></td><td class="code"><pre>    tail := ledger[<span class="nm">1</span>:<span class="nm">3</span>]
+    print_str(<span class="st">&quot;ledger: &quot;</span> + format_accounts(ledger) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;tail:   &quot;</span> + format_accounts(tail) + <span class="st">&quot;\n&quot;</span>)</pre></td></tr><tr><td class="docs"><p>Slices of tagged enums pair with exhaustive <code>match</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> log []TxEvent = make([]TxEvent, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> log, TxEvent.Mint(<span class="nm">500</span>))
+    push(<span class="kw">mut</span> log, TxEvent.Transfer(<span class="st">&quot;alice-&gt;bob&quot;</span>))
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(log) {
+        ev := log[i]
+        <span class="kw">match</span> ev {
+            TxEvent.Mint(v) =&gt; {
+                print_str(<span class="st">&quot;event: mint &quot;</span> + i64_to_str(v) + <span class="st">&quot;\n&quot;</span>)
+            }
+            TxEvent.Transfer(desc) =&gt; {
+                print_str(<span class="st">&quot;event: transfer &quot;</span> + desc + <span class="st">&quot;\n&quot;</span>)
+            }
+        }
+        i++
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/25_generic_slices.ao -o app &amp;&amp; ./app</span>
+ledger: alice=500, bob=250, carol=100
+tail:   bob=250, carol=100
+event: mint 500
+event: transfer alice-&gt;bob</pre></div>
+
+  <div class="pager">
+    <div><a href="slices.html">&larr; Slices ([]T)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="sorting.html">Sorting (Zero-GC In-Place) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/25_generic_slices.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Generic RC slices work over any user-defined `struct`,\n// tagged `enum`, or heap `Ref[T]` \u2014 with zero garbage\n// collector and automatic Perceus RC cleanup.\npackage main\n\n// Structs may contain managed RC fields like `str`.\n// Aion generates `aion_struct_Account_{inc,dec}` automatically.\ntype Account struct {\n    owner   str\n    balance i64\n}\n\n// Slices of tagged `enum` values work identically.\nenum TxEvent {\n    Mint(i64)\n    Transfer(str)\n}\n\nfunc format_accounts(xs []Account) str {\n    var out str = \"\"\n    var i i64 = 0\n    for i < len(xs) {\n        if i > 0 {\n            out = out + \", \"\n        }\n        a := xs[i]\n        out = out + a.owner + \"=\" + i64_to_str(a.balance)\n        i++\n    }\n    return out\n}\n\nfunc main() i64 {\n    // Allocate an empty `[]Account` and grow it in place with `push`,\n    // or copy-on-write with `append`.\n    var ledger []Account = make([]Account, 0)\n    push(mut ledger, Account{owner: \"alice\", balance: 500})\n    push(mut ledger, Account{owner: \"bob\", balance: 250})\n    ledger = append(ledger, Account{owner: \"carol\", balance: 100})\n\n    // Sub-slicing `ledger[1:3]` returns a new RC slice retaining\n    // each copied struct's string fields cleanly.\n    tail := ledger[1:3]\n    print_str(\"ledger: \" + format_accounts(ledger) + \"\\n\")\n    print_str(\"tail:   \" + format_accounts(tail) + \"\\n\")\n\n    // Slices of tagged enums pair with exhaustive `match`.\n    var log []TxEvent = make([]TxEvent, 0)\n    push(mut log, TxEvent.Mint(500))\n    push(mut log, TxEvent.Transfer(\"alice->bob\"))\n    var i i64 = 0\n    for i < len(log) {\n        ev := log[i]\n        match ev {\n            TxEvent.Mint(v) => {\n                print_str(\"event: mint \" + i64_to_str(v) + \"\\n\")\n            }\n            TxEvent.Transfer(desc) => {\n                print_str(\"event: transfer \" + desc + \"\\n\")\n            }\n        }\n        i++\n    }\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

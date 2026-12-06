@@ -1,0 +1,98 @@
+package main
+
+type TreeNode struct {
+    key   str
+    val   i64
+    left  Ref[TreeNode]
+    right Ref[TreeNode]
+    tags  []str
+}
+
+func make_node(k str, v i64) Ref[TreeNode] {
+    var ts []str = make([]str, 0)
+    push(mut ts, "node:" + k)
+    push(mut ts, "leaf")
+    return new(TreeNode{key: k, val: v, left: nil, right: nil, tags: ts})
+}
+
+func insert(node Ref[TreeNode], k str, v i64) Ref[TreeNode] {
+    if is_nil(node) {
+        return make_node(k, v)
+    }
+    c := str_cmp(k, node.key)
+    if c < 0 {
+        nl := insert(node.left, k, v)
+        return new(TreeNode{key: node.key, val: node.val, left: nl, right: node.right, tags: node.tags})
+    }
+    if c > 0 {
+        nr := insert(node.right, k, v)
+        return new(TreeNode{key: node.key, val: node.val, left: node.left, right: nr, tags: node.tags})
+    }
+    return new(TreeNode{key: k, val: v, left: node.left, right: node.right, tags: node.tags})
+}
+
+func lookup(node Ref[TreeNode], k str) i64 {
+    if node == nil {
+        return -1
+    }
+    c := str_cmp(k, node.key)
+    if c == 0 {
+        return node.val
+    }
+    if c < 0 {
+        return lookup(node.left, k)
+    }
+    return lookup(node.right, k)
+}
+
+func inorder(node Ref[TreeNode], mut acc []str) i64 {
+    if node == nil {
+        return 0
+    }
+    inorder(node.left, mut acc)
+    push(mut acc, node.key + ":" + i64_to_str(node.val))
+    inorder(node.right, mut acc)
+    return len(acc)
+}
+
+func bump(mut node Ref[TreeNode], delta i64) i64 {
+    if node != nil {
+        node.val = node.val + delta
+        return node.val
+    }
+    return 0
+}
+
+func main() i64 {
+    var root Ref[TreeNode] = nil
+    root = insert(root, "delta", 40)
+    root = insert(root, "beta", 20)
+    root = insert(root, "gamma", 30)
+    root = insert(root, "alpha", 10)
+
+    var items []str = make([]str, 0)
+    inorder(root, mut items)
+    var out str = ""
+    var i i64 = 0
+    for i < len(items) {
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + items[i]
+        i++
+    }
+    print_str("inorder=" + out + "\n")
+    print_str("lookup_gamma=" + i64_to_str(lookup(root, "gamma")) + " lookup_missing=" + i64_to_str(lookup(root, "omega")) + "\n")
+
+    var mut_node Ref[TreeNode] = make_node("beta", 200)
+    updated := bump(mut mut_node, 50)
+    print_str("updated_beta=" + i64_to_str(updated) + "\n")
+
+    var refs []Ref[TreeNode] = make([]Ref[TreeNode], 0)
+    push(mut refs, root.left.left)
+    push(mut refs, root.left)
+    push(mut refs, root)
+    first := refs[0]
+    print_str("refs_len=" + i64_to_str(len(refs)) + " first=" + first.key + " tags=" + i64_to_str(len(first.tags)) + "\n")
+    return 0
+}

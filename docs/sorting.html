@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Sorting (Zero-GC In-Place)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>14. Sorting (Zero-GC In-Place)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>In-place sorting over zero-GC slices (<code>[]i64</code> and <code>[]str</code>) uses <code>mut</code> slice parameters and <code>str_cmp</code> for lexicographical ordering — deterministic across platforms for consensus code.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> sort_i64(<span class="kw">mut</span> xs []<span class="ty">i64</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">1</span>
+    <span class="kw">for</span> i &lt; len(xs) {
+        key := xs[i]
+        <span class="kw">var</span> j <span class="ty">i64</span> = i - <span class="nm">1</span>
+        <span class="kw">for</span> j &gt;= <span class="nm">0</span> &amp;&amp; xs[j] &gt; key {
+            xs[j + <span class="nm">1</span>] = xs[j]
+            j--
+        }
+        xs[j + <span class="nm">1</span>] = key
+        i++
+    }
+    <span class="kw">return</span> len(xs)
+}
+
+<span class="kw">func</span> sort_str(<span class="kw">mut</span> xs []<span class="ty">str</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">1</span>
+    <span class="kw">for</span> i &lt; len(xs) {
+        key := xs[i]
+        <span class="kw">var</span> j <span class="ty">i64</span> = i - <span class="nm">1</span>
+        <span class="kw">for</span> j &gt;= <span class="nm">0</span> &amp;&amp; str_cmp(xs[j], key) &gt; <span class="nm">0</span> {
+            xs[j + <span class="nm">1</span>] = xs[j]
+            j--
+        }
+        xs[j + <span class="nm">1</span>] = key
+        i++
+    }
+    <span class="kw">return</span> len(xs)
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> nums []<span class="ty">i64</span> = make([]<span class="ty">i64</span>, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">42</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">7</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">19</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">3</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">25</span>)
+    sort_i64(<span class="kw">mut</span> nums)
+
+    <span class="kw">var</span> ns <span class="ty">str</span> = <span class="st">&quot;&quot;</span>
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(nums) {
+        <span class="kw">if</span> i &gt; <span class="nm">0</span> {
+            ns = ns + <span class="st">&quot;,&quot;</span>
+        }
+        ns = ns + i64_to_str(nums[i])
+        i++
+    }
+    print_str(<span class="st">&quot;nums=&quot;</span> + ns + <span class="st">&quot;\n&quot;</span>)
+
+    <span class="kw">var</span> words []<span class="ty">str</span> = make([]<span class="ty">str</span>, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> words, <span class="st">&quot;zebra&quot;</span>)
+    push(<span class="kw">mut</span> words, <span class="st">&quot;aion&quot;</span>)
+    push(<span class="kw">mut</span> words, <span class="st">&quot;gno&quot;</span>)
+    push(<span class="kw">mut</span> words, <span class="st">&quot;avl&quot;</span>)
+    sort_str(<span class="kw">mut</span> words)
+
+    print_str(<span class="st">&quot;words=&quot;</span> + words[<span class="nm">0</span>] + <span class="st">&quot;,&quot;</span> + words[<span class="nm">1</span>] + <span class="st">&quot;,&quot;</span> + words[<span class="nm">2</span>] + <span class="st">&quot;,&quot;</span> + words[<span class="nm">3</span>] + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/29_sorting.ao -o app &amp;&amp; ./app</span>
+nums=3,7,19,25,42
+words=aion,avl,gno,zebra</pre></div>
+
+  <div class="pager">
+    <div><a href="generic-slices.html">&larr; Generic Slices ([]Struct &amp; []Enum)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="strings.html">Strings &amp; Byte Conversions &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/29_sorting.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// In-place sorting over zero-GC slices (`[]i64` and `[]str`)\n// uses `mut` slice parameters and `str_cmp` for lexicographical\n// ordering \u2014 deterministic across platforms for consensus code.\npackage main\n\nfunc sort_i64(mut xs []i64) i64 {\n    var i i64 = 1\n    for i < len(xs) {\n        key := xs[i]\n        var j i64 = i - 1\n        for j >= 0 && xs[j] > key {\n            xs[j + 1] = xs[j]\n            j--\n        }\n        xs[j + 1] = key\n        i++\n    }\n    return len(xs)\n}\n\nfunc sort_str(mut xs []str) i64 {\n    var i i64 = 1\n    for i < len(xs) {\n        key := xs[i]\n        var j i64 = i - 1\n        for j >= 0 && str_cmp(xs[j], key) > 0 {\n            xs[j + 1] = xs[j]\n            j--\n        }\n        xs[j + 1] = key\n        i++\n    }\n    return len(xs)\n}\n\nfunc main() i64 {\n    var nums []i64 = make([]i64, 0)\n    push(mut nums, 42)\n    push(mut nums, 7)\n    push(mut nums, 19)\n    push(mut nums, 3)\n    push(mut nums, 25)\n    sort_i64(mut nums)\n\n    var ns str = \"\"\n    var i i64 = 0\n    for i < len(nums) {\n        if i > 0 {\n            ns = ns + \",\"\n        }\n        ns = ns + i64_to_str(nums[i])\n        i++\n    }\n    print_str(\"nums=\" + ns + \"\\n\")\n\n    var words []str = make([]str, 0)\n    push(mut words, \"zebra\")\n    push(mut words, \"aion\")\n    push(mut words, \"gno\")\n    push(mut words, \"avl\")\n    sort_str(mut words)\n\n    print_str(\"words=\" + words[0] + \",\" + words[1] + \",\" + words[2] + \",\" + words[3] + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

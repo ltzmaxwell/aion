@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M25 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M26 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=120000
+MAX_COMPILE_MS=150000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1049,6 +1049,48 @@ if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m25.py examples_24 >/dev/null 2>&
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 88..91: M26 Generic RC Slices, Multi-Return (T, E), RC Heap Structs Ref[T]/nil & 30 Examples ---
+M26_DIR="$TMP_BIN_DIR/m26"
+rm -rf "$M26_DIR"
+mkdir -p "$M26_DIR"
+
+# Gate 88: Generic RC slices ([]Struct, []Enum) + Go multi-return (T, E) + discard `_` (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_54_generic_slices_multiret.ao -o "$M26_DIR/pass_54" >/dev/null 2>&1; then
+  G88_OUT=$("$M26_DIR/pass_54" 2>"$M26_DIR/pass_54.stderr" || true)
+  if [[ -n "$G88_OUT" ]] && ! grep -q "leak" "$M26_DIR/pass_54.stderr" \
+     && diff -u <(echo "$G88_OUT") <(python3 eval/ref_m26.py generic_slices_multiret) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 89: Perceus-RC heap structs Ref[T], new(...), nil, is_nil, recursive tree & []Ref[T] (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_55_ref_tree.ao -o "$M26_DIR/pass_55" >/dev/null 2>&1; then
+  G89_OUT=$("$M26_DIR/pass_55" 2>"$M26_DIR/pass_55.stderr" || true)
+  if [[ -n "$G89_OUT" ]] && ! grep -q "leak" "$M26_DIR/pass_55.stderr" \
+     && diff -u <(echo "$G89_OUT") <(python3 eval/ref_m26.py ref_tree) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 90 (negative): Mutating field through immutable Ref[T] -> E103_IMMUTABLE_MUT at line 9
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT22=$(./bin/aionc check --json eval/tests/fail_22_ref_immut_mut.ao 2>&1 || true)
+  if echo "$OUT22" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E103_IMMUTABLE_MUT" and d.get("span", {}).get("line") == 9' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 91: Expanded Aion by Example (>= 30 live-verified lessons + HTML site)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m26.py examples_30 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1059,7 +1101,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 87 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 91 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

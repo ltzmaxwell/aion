@@ -75,6 +75,8 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 		return "bool"
 	case "str":
 		return "string"
+	case "Ref":
+		return "*" + t.DType
 	case "Slice":
 		switch t.DType {
 		case "u8":
@@ -86,6 +88,9 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 		case "str":
 			return "[]string"
 		default:
+			if strings.HasPrefix(t.DType, "Ref:") {
+				return "[]*" + strings.TrimPrefix(t.DType, "Ref:")
+			}
 			return "[]" + t.DType
 		}
 	case "Map":
@@ -158,6 +163,13 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		params = append(params, fmt.Sprintf("%s %s", p.Name, g.gnoType(p.Type, true)))
 	}
 	ret := g.gnoType(fn.RetType, false)
+	if len(fn.RetTypes) > 1 {
+		var rts []string
+		for _, rt := range fn.RetTypes {
+			rts = append(rts, g.gnoType(rt, false))
+		}
+		ret = "(" + strings.Join(rts, ", ") + ")"
+	}
 	if ret != "" {
 		fmt.Fprintf(buf, "func %s%s(%s) %s {\n", recvStr, fnName, strings.Join(params, ", "), ret)
 	} else {
@@ -190,6 +202,10 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			} else {
 				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, g.expr(s.Init))
 			}
+		case *MultiVarDeclStmt:
+			fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
+		case *MultiAssignStmt:
+			fmt.Fprintf(buf, "%s%s = %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
 		case *AssignStmt:
 			fmt.Fprintf(buf, "%s%s = %s\n", ind, s.Name, g.expr(s.Value))
 		case *FieldAssignStmt:
@@ -197,7 +213,15 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 		case *IndexAssignStmt:
 			fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, s.Base, g.expr(s.Index), g.expr(s.Value))
 		case *ReturnStmt:
-			fmt.Fprintf(buf, "%sreturn %s\n", ind, g.expr(s.Value))
+			if len(s.Values) > 0 {
+				var vs []string
+				for _, v := range s.Values {
+					vs = append(vs, g.expr(v))
+				}
+				fmt.Fprintf(buf, "%sreturn %s\n", ind, strings.Join(vs, ", "))
+			} else {
+				fmt.Fprintf(buf, "%sreturn %s\n", ind, g.expr(s.Value))
+			}
 		case *IfStmt:
 			fmt.Fprintf(buf, "%sif %s {\n", ind, g.expr(s.Cond))
 			g.block(buf, s.Then, ind+"\t")
@@ -246,6 +270,8 @@ func (g *gnogen) expr(e Expr) string {
 			return "true"
 		}
 		return "false"
+	case *NilLitExpr:
+		return "nil"
 	case *StrLitExpr:
 		return fmt.Sprintf("%q", ex.Val)
 	case *IdentExpr:

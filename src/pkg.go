@@ -137,9 +137,38 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status)), nil
 		}
 		qualify(dep, imp.Name)
-		u.File.Structs = append(u.File.Structs, dep.Structs...)
-		u.File.Enums = append(u.File.Enums, dep.Enums...)
-		u.File.Funcs = append(u.File.Funcs, dep.Funcs...)
+		seenS := map[string]bool{}
+		for _, sd := range u.File.Structs {
+			seenS[sd.Name] = true
+		}
+		for _, sd := range dep.Structs {
+			sd.Imported = true
+			if !seenS[sd.Name] {
+				seenS[sd.Name] = true
+				u.File.Structs = append(u.File.Structs, sd)
+			}
+		}
+		seenE := map[string]bool{}
+		for _, ed := range u.File.Enums {
+			seenE[ed.Name] = true
+		}
+		for _, ed := range dep.Enums {
+			ed.Imported = true
+			if !seenE[ed.Name] {
+				seenE[ed.Name] = true
+				u.File.Enums = append(u.File.Enums, ed)
+			}
+		}
+		seenF := map[string]bool{}
+		for _, fn := range u.File.Funcs {
+			seenF[fn.Name] = true
+		}
+		for _, fn := range dep.Funcs {
+			if !seenF[fn.Name] {
+				seenF[fn.Name] = true
+				u.File.Funcs = append(u.File.Funcs, fn)
+			}
+		}
 		u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
 	}
 	return u, nil, nil
@@ -176,10 +205,15 @@ func resolveImportDir(base, impPath string) string {
 func qualify(dep *File, pkg string) {
 	own := map[string]bool{}
 	for _, fn := range dep.Funcs {
-		own[fn.Name] = true
+		if fn.Recv == nil {
+			own[fn.Name] = true
+		}
 	}
 	for _, fn := range dep.Funcs {
-		fn.Name, fn.Imported = pkg+"."+fn.Name, true
+		if fn.Recv == nil {
+			fn.Name = pkg + "." + fn.Name
+		}
+		fn.Imported = true
 		walkCalls(fn.Body, func(c *CallExpr) {
 			if own[c.Callee] {
 				c.Callee = pkg + "." + c.Callee

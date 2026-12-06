@@ -1,0 +1,65 @@
+// Generic RC slices work over any user-defined `struct`,
+// tagged `enum`, or heap `Ref[T]` — with zero garbage
+// collector and automatic Perceus RC cleanup.
+package main
+
+// Structs may contain managed RC fields like `str`.
+// Aion generates `aion_struct_Account_{inc,dec}` automatically.
+type Account struct {
+    owner   str
+    balance i64
+}
+
+// Slices of tagged `enum` values work identically.
+enum TxEvent {
+    Mint(i64)
+    Transfer(str)
+}
+
+func format_accounts(xs []Account) str {
+    var out str = ""
+    var i i64 = 0
+    for i < len(xs) {
+        if i > 0 {
+            out = out + ", "
+        }
+        a := xs[i]
+        out = out + a.owner + "=" + i64_to_str(a.balance)
+        i++
+    }
+    return out
+}
+
+func main() i64 {
+    // Allocate an empty `[]Account` and grow it in place with `push`,
+    // or copy-on-write with `append`.
+    var ledger []Account = make([]Account, 0)
+    push(mut ledger, Account{owner: "alice", balance: 500})
+    push(mut ledger, Account{owner: "bob", balance: 250})
+    ledger = append(ledger, Account{owner: "carol", balance: 100})
+
+    // Sub-slicing `ledger[1:3]` returns a new RC slice retaining
+    // each copied struct's string fields cleanly.
+    tail := ledger[1:3]
+    print_str("ledger: " + format_accounts(ledger) + "\n")
+    print_str("tail:   " + format_accounts(tail) + "\n")
+
+    // Slices of tagged enums pair with exhaustive `match`.
+    var log []TxEvent = make([]TxEvent, 0)
+    push(mut log, TxEvent.Mint(500))
+    push(mut log, TxEvent.Transfer("alice->bob"))
+    var i i64 = 0
+    for i < len(log) {
+        ev := log[i]
+        match ev {
+            TxEvent.Mint(v) => {
+                print_str("event: mint " + i64_to_str(v) + "\n")
+            }
+            TxEvent.Transfer(desc) => {
+                print_str("event: transfer " + desc + "\n")
+            }
+        }
+        i++
+    }
+    return 0
+}

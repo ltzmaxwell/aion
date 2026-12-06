@@ -1,0 +1,65 @@
+// In-place sorting over zero-GC slices (`[]i64` and `[]str`)
+// uses `mut` slice parameters and `str_cmp` for lexicographical
+// ordering — deterministic across platforms for consensus code.
+package main
+
+func sort_i64(mut xs []i64) i64 {
+    var i i64 = 1
+    for i < len(xs) {
+        key := xs[i]
+        var j i64 = i - 1
+        for j >= 0 && xs[j] > key {
+            xs[j + 1] = xs[j]
+            j--
+        }
+        xs[j + 1] = key
+        i++
+    }
+    return len(xs)
+}
+
+func sort_str(mut xs []str) i64 {
+    var i i64 = 1
+    for i < len(xs) {
+        key := xs[i]
+        var j i64 = i - 1
+        for j >= 0 && str_cmp(xs[j], key) > 0 {
+            xs[j + 1] = xs[j]
+            j--
+        }
+        xs[j + 1] = key
+        i++
+    }
+    return len(xs)
+}
+
+func main() i64 {
+    var nums []i64 = make([]i64, 0)
+    push(mut nums, 42)
+    push(mut nums, 7)
+    push(mut nums, 19)
+    push(mut nums, 3)
+    push(mut nums, 25)
+    sort_i64(mut nums)
+
+    var ns str = ""
+    var i i64 = 0
+    for i < len(nums) {
+        if i > 0 {
+            ns = ns + ","
+        }
+        ns = ns + i64_to_str(nums[i])
+        i++
+    }
+    print_str("nums=" + ns + "\n")
+
+    var words []str = make([]str, 0)
+    push(mut words, "zebra")
+    push(mut words, "aion")
+    push(mut words, "gno")
+    push(mut words, "avl")
+    sort_str(mut words)
+
+    print_str("words=" + words[0] + "," + words[1] + "," + words[2] + "," + words[3] + "\n")
+    return 0
+}

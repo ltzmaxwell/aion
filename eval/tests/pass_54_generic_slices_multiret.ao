@@ -1,0 +1,97 @@
+package main
+
+type Account struct {
+    owner   str
+    balance i64
+}
+
+enum Event {
+    Mint(i64)
+    Burn(i64)
+    Note(str)
+}
+
+func parse_amount(raw str) (i64, str) {
+    v := str_to_i64(raw)
+    if v < 0 {
+        return 0, "negative amount: " + raw
+    }
+    return v, ""
+}
+
+func split_kv(line str) (str, str, i64) {
+    pos := str_find(line, "=")
+    if pos < 0 {
+        return "", "", 0
+    }
+    return line[0:pos], line[pos + 1:], 1
+}
+
+func fmt_accounts(xs []Account) str {
+    var out str = ""
+    var i i64 = 0
+    for i < len(xs) {
+        if i > 0 {
+            out = out + ","
+        }
+        a := xs[i]
+        out = out + a.owner + ":" + i64_to_str(a.balance)
+        i++
+    }
+    return out
+}
+
+func main() i64 {
+    var accts []Account = make([]Account, 0)
+    push(mut accts, Account{owner: "al" + "ice", balance: 150})
+    push(mut accts, Account{owner: "bob", balance: 80})
+    accts = append(accts, Account{owner: "carol", balance: 220})
+
+    sub := accts[1:3]
+    print_str("accts=" + fmt_accounts(accts) + "\n")
+    print_str("sub=" + fmt_accounts(sub) + "\n")
+
+    var evs []Event = make([]Event, 0)
+    push(mut evs, Event.Mint(50))
+    push(mut evs, Event.Burn(20))
+    push(mut evs, Event.Note("gen" + "esis"))
+    var ev_out str = ""
+    var i i64 = 0
+    for i < len(evs) {
+        if i > 0 {
+            ev_out = ev_out + "|"
+        }
+        e := evs[i]
+        match e {
+            Event.Mint(v) => {
+                ev_out = ev_out + "mint:" + i64_to_str(v)
+            }
+            Event.Burn(v) => {
+                ev_out = ev_out + "burn:" + i64_to_str(v)
+            }
+            Event.Note(s) => {
+                ev_out = ev_out + "note:" + s
+            }
+        }
+        i++
+    }
+    print_str("events=" + ev_out + "\n")
+
+    var amt i64 = 0
+    var err str = ""
+    amt, err = parse_amount("420")
+    if len(err) == 0 {
+        print_str("parse_ok=" + i64_to_str(amt) + " err=none\n")
+    }
+    amt, err = parse_amount("-15")
+    print_str("parse_bad=" + i64_to_str(amt) + " err=" + err + "\n")
+
+    // Discard RC error string with `_` (must still release with 0 leaks).
+    amt2, _ := parse_amount("99")
+    _, _ = parse_amount("-77")
+    print_str("discard_ok=" + i64_to_str(amt2) + "\n")
+
+    k, v, ok := split_kv("host=aion.land")
+    print_str("kv=" + k + "=" + v + " ok=" + i64_to_str(ok) + "\n")
+    return 0
+}

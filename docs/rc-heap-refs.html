@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: RC Heap References (Ref[T] &amp; Trees)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>17. RC Heap References (Ref[T] &amp; Trees)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Recursive data structures such as Merkle AVL trees and VM ASTs use <code>Ref[T]</code>, a Perceus reference-counted heap pointer with <code>nil</code> and <code>is_nil(...)</code>. When the last reference drops, the entire tree is recursively freed with zero GC pauses.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> TreeNode <span class="kw">struct</span> {
+    key   <span class="ty">str</span>
+    val   <span class="ty">i64</span>
+    left  <span class="ty">Ref</span>[TreeNode]
+    right <span class="ty">Ref</span>[TreeNode]
+}</pre></td></tr><tr><td class="docs"><p>Persistent insertion: allocates new nodes along the path with <code>new(TreeNode{...})</code> and shares unchanged subtrees safely via RC.</p></td><td class="code"><pre><span class="kw">func</span> insert(n <span class="ty">Ref</span>[TreeNode], k <span class="ty">str</span>, v <span class="ty">i64</span>) <span class="ty">Ref</span>[TreeNode] {
+    <span class="kw">if</span> is_nil(n) {
+        <span class="kw">return</span> <span class="kw">new</span>(TreeNode{key: k, val: v, left: <span class="kw">nil</span>, right: <span class="kw">nil</span>})
+    }
+    cmp := str_cmp(k, n.key)
+    <span class="kw">if</span> cmp &lt; <span class="nm">0</span> {
+        nl := insert(n.left, k, v)
+        <span class="kw">return</span> <span class="kw">new</span>(TreeNode{key: n.key, val: n.val, left: nl, right: n.right})
+    }
+    <span class="kw">if</span> cmp &gt; <span class="nm">0</span> {
+        nr := insert(n.right, k, v)
+        <span class="kw">return</span> <span class="kw">new</span>(TreeNode{key: n.key, val: n.val, left: n.left, right: nr})
+    }
+    <span class="kw">return</span> <span class="kw">new</span>(TreeNode{key: k, val: v, left: n.left, right: n.right})
+}
+
+<span class="kw">func</span> lookup(n <span class="ty">Ref</span>[TreeNode], k <span class="ty">str</span>) <span class="ty">i64</span> {
+    <span class="kw">if</span> n == <span class="kw">nil</span> {
+        <span class="kw">return</span> -<span class="nm">1</span>
+    }
+    cmp := str_cmp(k, n.key)
+    <span class="kw">if</span> cmp == <span class="nm">0</span> {
+        <span class="kw">return</span> n.val
+    }
+    <span class="kw">if</span> cmp &lt; <span class="nm">0</span> {
+        <span class="kw">return</span> lookup(n.left, k)
+    }
+    <span class="kw">return</span> lookup(n.right, k)
+}
+
+<span class="kw">func</span> collect(n <span class="ty">Ref</span>[TreeNode], <span class="kw">mut</span> out []<span class="ty">str</span>) <span class="ty">i64</span> {
+    <span class="kw">if</span> n == <span class="kw">nil</span> {
+        <span class="kw">return</span> <span class="nm">0</span>
+    }
+    collect(n.left, <span class="kw">mut</span> out)
+    push(<span class="kw">mut</span> out, n.key + <span class="st">&quot;:&quot;</span> + i64_to_str(n.val))
+    collect(n.right, <span class="kw">mut</span> out)
+    <span class="kw">return</span> len(out)
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Version 1 of the tree</p></td><td class="code"><pre>    <span class="kw">var</span> v1 <span class="ty">Ref</span>[TreeNode] = <span class="kw">nil</span>
+    v1 = insert(v1, <span class="st">&quot;charlie&quot;</span>, <span class="nm">30</span>)
+    v1 = insert(v1, <span class="st">&quot;alice&quot;</span>, <span class="nm">10</span>)
+    v1 = insert(v1, <span class="st">&quot;bob&quot;</span>, <span class="nm">20</span>)</pre></td></tr><tr><td class="docs"><p>Version 2 shares the <code>alice</code> subtree with <code>v1</code> without copying!</p></td><td class="code"><pre>    v2 := insert(v1, <span class="st">&quot;dave&quot;</span>, <span class="nm">40</span>)
+
+    <span class="kw">var</span> s1 []<span class="ty">str</span> = make([]<span class="ty">str</span>, <span class="nm">0</span>)
+    <span class="kw">var</span> s2 []<span class="ty">str</span> = make([]<span class="ty">str</span>, <span class="nm">0</span>)
+    collect(v1, <span class="kw">mut</span> s1)
+    collect(v2, <span class="kw">mut</span> s2)
+
+    print_str(<span class="st">&quot;v1_count=&quot;</span> + i64_to_str(len(s1)) + <span class="st">&quot; v2_count=&quot;</span> + i64_to_str(len(s2)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;v1_dave=&quot;</span> + i64_to_str(lookup(v1, <span class="st">&quot;dave&quot;</span>)) + <span class="st">&quot; v2_dave=&quot;</span> + i64_to_str(lookup(v2, <span class="st">&quot;dave&quot;</span>)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;sorted_v2=&quot;</span> + s2[<span class="nm">0</span>] + <span class="st">&quot;,&quot;</span> + s2[<span class="nm">1</span>] + <span class="st">&quot;,&quot;</span> + s2[<span class="nm">2</span>] + <span class="st">&quot;,&quot;</span> + s2[<span class="nm">3</span>] + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/27_rc_heap_refs.ao -o app &amp;&amp; ./app</span>
+v1_count=3 v2_count=4
+v1_dave=-1 v2_dave=40
+sorted_v2=alice:10,bob:20,charlie:30,dave:40</pre></div>
+
+  <div class="pager">
+    <div><a href="enums-and-match.html">&larr; Tagged Enums &amp; Exhaustive Match</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="maps-and-sha256.html">Deterministic Maps &amp; SHA-256 &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/27_rc_heap_refs.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Recursive data structures such as Merkle AVL trees and VM ASTs\n// use `Ref[T]`, a Perceus reference-counted heap pointer with `nil`\n// and `is_nil(...)`. When the last reference drops, the entire tree\n// is recursively freed with zero GC pauses.\npackage main\n\ntype TreeNode struct {\n    key   str\n    val   i64\n    left  Ref[TreeNode]\n    right Ref[TreeNode]\n}\n\n// Persistent insertion: allocates new nodes along the path with\n// `new(TreeNode{...})` and shares unchanged subtrees safely via RC.\nfunc insert(n Ref[TreeNode], k str, v i64) Ref[TreeNode] {\n    if is_nil(n) {\n        return new(TreeNode{key: k, val: v, left: nil, right: nil})\n    }\n    cmp := str_cmp(k, n.key)\n    if cmp < 0 {\n        nl := insert(n.left, k, v)\n        return new(TreeNode{key: n.key, val: n.val, left: nl, right: n.right})\n    }\n    if cmp > 0 {\n        nr := insert(n.right, k, v)\n        return new(TreeNode{key: n.key, val: n.val, left: n.left, right: nr})\n    }\n    return new(TreeNode{key: k, val: v, left: n.left, right: n.right})\n}\n\nfunc lookup(n Ref[TreeNode], k str) i64 {\n    if n == nil {\n        return -1\n    }\n    cmp := str_cmp(k, n.key)\n    if cmp == 0 {\n        return n.val\n    }\n    if cmp < 0 {\n        return lookup(n.left, k)\n    }\n    return lookup(n.right, k)\n}\n\nfunc collect(n Ref[TreeNode], mut out []str) i64 {\n    if n == nil {\n        return 0\n    }\n    collect(n.left, mut out)\n    push(mut out, n.key + \":\" + i64_to_str(n.val))\n    collect(n.right, mut out)\n    return len(out)\n}\n\nfunc main() i64 {\n    // Version 1 of the tree\n    var v1 Ref[TreeNode] = nil\n    v1 = insert(v1, \"charlie\", 30)\n    v1 = insert(v1, \"alice\", 10)\n    v1 = insert(v1, \"bob\", 20)\n\n    // Version 2 shares the `alice` subtree with `v1` without copying!\n    v2 := insert(v1, \"dave\", 40)\n\n    var s1 []str = make([]str, 0)\n    var s2 []str = make([]str, 0)\n    collect(v1, mut s1)\n    collect(v2, mut s2)\n\n    print_str(\"v1_count=\" + i64_to_str(len(s1)) + \" v2_count=\" + i64_to_str(len(s2)) + \"\\n\")\n    print_str(\"v1_dave=\" + i64_to_str(lookup(v1, \"dave\")) + \" v2_dave=\" + i64_to_str(lookup(v2, \"dave\")) + \"\\n\")\n    print_str(\"sorted_v2=\" + s2[0] + \",\" + s2[1] + \",\" + s2[2] + \",\" + s2[3] + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

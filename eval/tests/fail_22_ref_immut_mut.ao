@@ -1,0 +1,16 @@
+package main
+
+type Box struct {
+    val i64
+}
+
+func bad_mutate(b Ref[Box]) i64 {
+    // Immutable Ref[Box] cannot be mutated through field assignment -> E103_IMMUTABLE_MUT
+    b.val = 99
+    return b.val
+}
+
+func main() i64 {
+    b := new(Box{val: 1})
+    return bad_mutate(b)
+}

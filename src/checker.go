@@ -78,7 +78,65 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if s.Type != nil {
 			ty = *s.Type
 		}
-		c.vars[s.Name] = &varInfo{ty: ty, mutable: s.Mutable}
+		if s.Name != "_" {
+			c.vars[s.Name] = &varInfo{ty: ty, mutable: s.Mutable}
+		}
+		return nil
+
+	case *MultiVarDeclStmt:
+		if _, err := c.checkExpr(s.Init); err != nil {
+			return err
+		}
+		ce, ok := s.Init.(*CallExpr)
+		if !ok {
+			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
+				Message: "multi-value declaration requires a function call"}
+		}
+		fn, ok := c.funcs[ce.Callee]
+		if !ok || len(fn.RetTypes) != len(s.Names) {
+			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
+				Message: fmt.Sprintf("assignment count mismatch: %d variables for %q", len(s.Names), ce.Callee)}
+		}
+		for i, nm := range s.Names {
+			if nm != "_" {
+				c.vars[nm] = &varInfo{ty: fn.RetTypes[i], mutable: s.Mutable}
+			}
+		}
+		return nil
+
+	case *MultiAssignStmt:
+		if _, err := c.checkExpr(s.Init); err != nil {
+			return err
+		}
+		ce, ok := s.Init.(*CallExpr)
+		if !ok {
+			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
+				Message: "multi-value assignment requires a function call"}
+		}
+		fn, ok := c.funcs[ce.Callee]
+		if !ok || len(fn.RetTypes) != len(s.Names) {
+			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
+				Message: fmt.Sprintf("assignment count mismatch: %d targets for %q", len(s.Names), ce.Callee)}
+		}
+		for _, nm := range s.Names {
+			if nm == "_" {
+				continue
+			}
+			vi, exists := c.vars[nm]
+			if !exists {
+				return &Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: s.Span,
+					Message: fmt.Sprintf("undefined variable %q", nm)}
+			}
+			if vi.moved {
+				return &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: s.Span,
+					Message: fmt.Sprintf("variable %q was moved at line %d and cannot be assigned", nm, vi.movedAt.Line)}
+			}
+			if !vi.mutable {
+				return &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: s.Span,
+					Message:       fmt.Sprintf("cannot assign to immutable binding %q", nm),
+					SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", nm)}
+			}
+		}
 		return nil
 
 	case *AssignStmt:
@@ -140,7 +198,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("pass `mut %s` or declare it with `var`", s.Base),
 			}
 		}
-		sd, ok := c.structs[vi.ty.Name]
+		structName := vi.ty.Name
+		if vi.ty.Name == "Ref" {
+			structName = vi.ty.DType
+		}
+		sd, ok := c.structs[structName]
 		if !ok {
 			return &Diagnostic{
 				ErrorCode: "E200_TYPE_ERROR",
@@ -271,6 +333,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *ReturnStmt:
+		if len(s.Values) > 0 {
+			for _, v := range s.Values {
+				if _, err := c.checkExpr(v); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		_, err := c.checkExpr(s.Value)
 		return err
 
@@ -338,6 +408,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	case *BoolLitExpr:
 		return TypeRef{Name: "bool", Span: ex.Span}, nil
 
+	case *NilLitExpr:
+		return TypeRef{Name: "nil", Span: ex.Span}, nil
+
 	case *StrLitExpr:
 		return TypeRef{Name: "str", Span: ex.Span}, nil
 
@@ -379,7 +452,11 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		sd, ok := c.structs[ty.Name]
+		sn := ty.Name
+		if ty.Name == "Ref" {
+			sn = ty.DType
+		}
+		sd, ok := c.structs[sn]
 		if !ok {
 			return TypeRef{}, &Diagnostic{
 				ErrorCode: "E200_TYPE_ERROR",
@@ -490,6 +567,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if vi.ty.DType == "u8" || vi.ty.DType == "i32" {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
+		if strings.HasPrefix(vi.ty.DType, "Ref:") {
+			return TypeRef{Name: "Ref", DType: strings.TrimPrefix(vi.ty.DType, "Ref:"), Span: ex.Span}, nil
+		}
 		return TypeRef{Name: vi.ty.DType, Span: ex.Span}, nil
 
 	case *IdentExpr:
@@ -540,7 +620,14 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 							}
 						}
 						targetName := vi.ty.Name + "." + methName
+						if vi.ty.Name == "Ref" {
+							targetName = "Ref_" + vi.ty.DType + "." + methName
+						}
 						mfn, ok2 := c.funcs[targetName]
+						if !ok2 && vi.ty.Name == "Ref" {
+							targetName = vi.ty.DType + "." + methName
+							mfn, ok2 = c.funcs[targetName]
+						}
 						if !ok2 {
 							// Also search package-qualified imported methods `<pkg>.<Type>.<method>`.
 							suffix := "." + targetName
@@ -739,7 +826,20 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return fn.RetType, nil
 		}
+		if strings.HasPrefix(ex.Callee, "make_slice_") {
+			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}, nil
+		}
 		switch ex.Callee {
+		case "new":
+			if len(argTypes) != 1 {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "new(...) expects 1 struct literal argument"}
+			}
+			return TypeRef{Name: "Ref", DType: argTypes[0].Name, Span: ex.Span}, nil
+		case "is_nil":
+			return TypeRef{Name: "bool", Span: ex.Span}, nil
+		case "str_cmp":
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "tcp_read", "file_read_text":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "make_map_str_i64":

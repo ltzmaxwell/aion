@@ -24,16 +24,22 @@ EXAMPLES = [
     ("15_booleans_bitwise.ao", "booleans-and-bitwise", "Booleans & Bitwise Operators", {}),
     ("16_break_continue.ao", "break-and-continue", "Break & Continue (Zero-GC)", {}),
     ("04_functions.ao", "functions", "Functions & Grouped Params", {}),
+    ("26_multiple_return_values.ao", "multiple-return-values", "Multiple Return Values", {}),
+    ("30_recursion.ao", "recursion", "Recursion & Contracts", {}),
     ("05_structs.ao", "structs", "Structs", {}),
     ("20_methods.ao", "methods", "Struct Methods", {"cert": True}),
     ("21_defer.ao", "defer", "Defer (LIFO Cleanup)", {}),
     ("17_slices.ao", "slices", "Slices ([]T)", {"cert": True}),
+    ("25_generic_slices.ao", "generic-slices", "Generic Slices ([]Struct & []Enum)", {}),
+    ("29_sorting.ao", "sorting", "Sorting (Zero-GC In-Place)", {}),
     ("18_strings.ao", "strings", "Strings & Byte Conversions", {}),
     ("19_enums_match.ao", "enums-and-match", "Tagged Enums & Exhaustive Match", {}),
+    ("27_rc_heap_refs.ao", "rc-heap-refs", "RC Heap References (Ref[T] & Trees)", {}),
     ("22_maps_sha256.ao", "maps-and-sha256", "Deterministic Maps & SHA-256", {}),
     ("06_borrowing.ao", "borrowing-and-regions", "Borrowing, Mut, Move & Regions", {}),
     ("07_contracts.ao", "inline-contracts", "Inline Proofs (requires / ensures)", {"cert": True}),
     ("08_loop_invariants.ao", "loop-invariants", "Inductive Loop Invariants", {"cert": True}),
+    ("28_cli_args.ao", "command-line-arguments", "Command-Line Arguments", {"args": ["--mode=fast", "--verbose", "aion.land"]}),
     ("23_json_encoding.ao", "json-encoding", "Certified JSON & State Roots (std/encoding)", {"deps": ["encoding"]}),
     ("24_http_and_files.ao", "http-and-files", "HTTP/1.1 Parsing & Responses (std/http)", {"deps": ["http"]}),
     ("09_tensors.ao", "tensors", "Tensors, Shapes & bf16", {}),
@@ -47,10 +53,10 @@ EXAMPLES = [
 KEYWORDS = {
     "package", "import", "type", "struct", "enum", "match", "func", "fn", "pure", "kernel", "extern",
     "var", "let", "if", "else", "for", "while", "break", "continue", "defer", "return", "region",
-    "mut", "move", "borrow", "sink", "dim", "true", "false",
+    "mut", "move", "borrow", "sink", "dim", "true", "false", "nil", "new",
 }
 CONTRACTS = {"requires", "ensures", "invariant"}
-TYPES = {"i64", "i32", "u8", "f32", "f64", "bool", "str", "Tensor", "Map", "bf16"}
+TYPES = {"i64", "i32", "u8", "f32", "f64", "bool", "str", "Tensor", "Map", "Ref", "bf16"}
 
 TOKEN_RE = re.compile(
     r'(?P<comment>//[^\n]*)'
@@ -159,18 +165,20 @@ def execute_example(filename: str, opts: dict, tmpdir: str, dep_certs: dict):
     build_cmd += [rel, "-o", bin_path]
     run_cmd(build_cmd)
 
-    stdout, stderr = run_cmd([bin_path])
+    run_args = opts.get("args", [])
+    stdout, stderr = run_cmd([bin_path] + run_args)
     if "leak" in stderr.lower():
         raise RuntimeError(f"RC leak in {rel}: {stderr}")
 
     blocks = []
+    arg_disp = (" " + " ".join(run_args)) if run_args else ""
     if "c_src" in opts:
-        cmd_disp = f"$ aionc build --c-src {opts['c_src']} {rel} -o app && ./app"
+        cmd_disp = f"$ aionc build --c-src {opts['c_src']} {rel} -o app && ./app{arg_disp}"
     elif opts.get("deps"):
         dstr = " ".join(f"--dep-cert {d}.cert.json" for d in opts["deps"])
-        cmd_disp = f"$ aionc build {dstr} {rel} -o app && ./app"
+        cmd_disp = f"$ aionc build {dstr} {rel} -o app && ./app{arg_disp}"
     else:
-        cmd_disp = f"$ aionc build {rel} -o app && ./app"
+        cmd_disp = f"$ aionc build {rel} -o app && ./app{arg_disp}"
     blocks.append((cmd_disp, stdout.strip()))
 
     if opts.get("cert"):

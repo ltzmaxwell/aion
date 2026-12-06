@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Multiple Return Values</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>7. Multiple Return Values</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Aion supports Go-style multiple return values <code>(T1, T2, ...)</code>, the idiomatic way to return both a result and an error string without exceptions or heap-allocated error wrappers.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>The <code>(i64, str)</code> signature returns both a parsed value and an error message (empty string means success).</p></td><td class="code"><pre><span class="kw">func</span> parse_port(raw <span class="ty">str</span>) (<span class="ty">i64</span>, <span class="ty">str</span>) {
+    p := str_to_i64(raw)
+    <span class="kw">if</span> p &lt;= <span class="nm">0</span> || p &gt; <span class="nm">65535</span> {
+        <span class="kw">return</span> <span class="nm">0</span>, <span class="st">&quot;invalid port: &quot;</span> + raw
+    }
+    <span class="kw">return</span> p, <span class="st">&quot;&quot;</span>
+}</pre></td></tr><tr><td class="docs"><p>Functions can return three or more values, including RC strings.</p></td><td class="code"><pre><span class="kw">func</span> split_pair(s <span class="ty">str</span>) (<span class="ty">str</span>, <span class="ty">str</span>, <span class="ty">i64</span>) {
+    idx := str_find(s, <span class="st">&quot;:&quot;</span>)
+    <span class="kw">if</span> idx &lt; <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="st">&quot;&quot;</span>, <span class="st">&quot;&quot;</span>, <span class="nm">0</span>
+    }
+    <span class="kw">return</span> s[<span class="nm">0</span>:idx], s[idx + <span class="nm">1</span>:], <span class="nm">1</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Destructure multiple returns with <code>:=</code>.</p></td><td class="code"><pre>    port, err := parse_port(<span class="st">&quot;8080&quot;</span>)
+    print_str(<span class="st">&quot;ok:   port=&quot;</span> + i64_to_str(port) + <span class="st">&quot; err_len=&quot;</span> + i64_to_str(len(err)) + <span class="st">&quot;\n&quot;</span>)</pre></td></tr><tr><td class="docs"><p>Reassign existing mutable variables with <code>=</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> p2 <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">var</span> e2 <span class="ty">str</span> = <span class="st">&quot;&quot;</span>
+    p2, e2 = parse_port(<span class="st">&quot;99999&quot;</span>)
+    print_str(<span class="st">&quot;fail: port=&quot;</span> + i64_to_str(p2) + <span class="st">&quot; err=&quot;</span> + e2 + <span class="st">&quot;\n&quot;</span>)</pre></td></tr><tr><td class="docs"><p>The blank identifier <code>_</code> discards unwanted values — and still releases any discarded RC strings immediately (0 leaks).</p></td><td class="code"><pre>    only_port, _ := parse_port(<span class="st">&quot;443&quot;</span>)
+    _, _ = parse_port(<span class="st">&quot;-1&quot;</span>)
+    print_str(<span class="st">&quot;discard: port=&quot;</span> + i64_to_str(only_port) + <span class="st">&quot;\n&quot;</span>)
+
+    host, path, ok := split_pair(<span class="st">&quot;aion.land:/r/bank&quot;</span>)
+    print_str(<span class="st">&quot;pair: host=&quot;</span> + host + <span class="st">&quot; path=&quot;</span> + path + <span class="st">&quot; ok=&quot;</span> + i64_to_str(ok) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/26_multiple_return_values.ao -o app &amp;&amp; ./app</span>
+ok:   port=8080 err_len=0
+fail: port=0 err=invalid port: 99999
+discard: port=443
+pair: host=aion.land path=/r/bank ok=1</pre></div>
+
+  <div class="pager">
+    <div><a href="functions.html">&larr; Functions &amp; Grouped Params</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="recursion.html">Recursion &amp; Contracts &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/26_multiple_return_values.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Aion supports Go-style multiple return values `(T1, T2, ...)`,\n// the idiomatic way to return both a result and an error string\n// without exceptions or heap-allocated error wrappers.\npackage main\n\n// The `(i64, str)` signature returns both a parsed value and\n// an error message (empty string means success).\nfunc parse_port(raw str) (i64, str) {\n    p := str_to_i64(raw)\n    if p <= 0 || p > 65535 {\n        return 0, \"invalid port: \" + raw\n    }\n    return p, \"\"\n}\n\n// Functions can return three or more values, including RC strings.\nfunc split_pair(s str) (str, str, i64) {\n    idx := str_find(s, \":\")\n    if idx < 0 {\n        return \"\", \"\", 0\n    }\n    return s[0:idx], s[idx + 1:], 1\n}\n\nfunc main() i64 {\n    // Destructure multiple returns with `:=`.\n    port, err := parse_port(\"8080\")\n    print_str(\"ok:   port=\" + i64_to_str(port) + \" err_len=\" + i64_to_str(len(err)) + \"\\n\")\n\n    // Reassign existing mutable variables with `=`.\n    var p2 i64 = 0\n    var e2 str = \"\"\n    p2, e2 = parse_port(\"99999\")\n    print_str(\"fail: port=\" + i64_to_str(p2) + \" err=\" + e2 + \"\\n\")\n\n    // The blank identifier `_` discards unwanted values \u2014 and still\n    // releases any discarded RC strings immediately (0 leaks).\n    only_port, _ := parse_port(\"443\")\n    _, _ = parse_port(\"-1\")\n    print_str(\"discard: port=\" + i64_to_str(only_port) + \"\\n\")\n\n    host, path, ok := split_pair(\"aion.land:/r/bank\")\n    print_str(\"pair: host=\" + host + \" path=\" + path + \" ok=\" + i64_to_str(ok) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

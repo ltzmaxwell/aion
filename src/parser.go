@@ -289,7 +289,11 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		return nil, err
 	}
 	if fn.Recv != nil {
-		fn.Name = fn.Recv.Type.Name + "." + nameTok.Text
+		if fn.Recv.Type.Name == "Ref" {
+			fn.Name = "Ref_" + fn.Recv.Type.DType + "." + nameTok.Text
+		} else {
+			fn.Name = fn.Recv.Type.Name + "." + nameTok.Text
+		}
 	} else {
 		fn.Name = nameTok.Text
 	}
@@ -396,11 +400,51 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 
 	if p.peek().Kind == TokArrow {
 		p.next()
-		ty, err := p.parseType()
-		if err != nil {
+		if p.peek().Kind == TokLParen {
+			p.next()
+			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+				rt, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				fn.RetTypes = append(fn.RetTypes, rt)
+				if p.peek().Kind == TokComma {
+					p.next()
+				}
+			}
+			if _, err := p.expectKind(TokRParen, ")"); err != nil {
+				return nil, err
+			}
+			if len(fn.RetTypes) == 1 {
+				fn.RetType = fn.RetTypes[0]
+				fn.RetTypes = nil
+			}
+		} else {
+			ty, err := p.parseType()
+			if err != nil {
+				return nil, err
+			}
+			fn.RetType = ty
+		}
+	} else if p.peek().Kind == TokLParen {
+		p.next()
+		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+			rt, err := p.parseType()
+			if err != nil {
+				return nil, err
+			}
+			fn.RetTypes = append(fn.RetTypes, rt)
+			if p.peek().Kind == TokComma {
+				p.next()
+			}
+		}
+		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
-		fn.RetType = ty
+		if len(fn.RetTypes) == 1 {
+			fn.RetType = fn.RetTypes[0]
+			fn.RetTypes = nil
+		}
 	} else if p.peek().Kind == TokAt || p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text)) {
 		ty, err := p.parseType()
 		if err != nil {
@@ -450,13 +494,29 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		return TypeRef{Name: "Slice", DType: elem.Name, Mem: mem, Span: lb.Span}, nil
+		dt := elem.Name
+		if elem.Name == "Ref" && elem.DType != "" {
+			dt = "Ref:" + elem.DType
+		}
+		return TypeRef{Name: "Slice", DType: dt, Mem: mem, Span: lb.Span}, nil
 	}
 	t, err := p.expectIdent()
 	if err != nil {
 		return TypeRef{}, err
 	}
 	ref := TypeRef{Name: t.Text, Mem: mem, Span: t.Span}
+	if t.Text == "Ref" && p.peek().Kind == TokLBracket {
+		p.next()
+		inner, err := p.parseType()
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
+			return TypeRef{}, err
+		}
+		ref.DType = inner.Name
+		return ref, nil
+	}
 	if t.Text == "Map" && p.peek().Kind == TokLBracket {
 		p.next()
 		kt, err := p.parseType()
@@ -581,6 +641,18 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			val, err := p.parseExpr()
 			if err != nil {
 				return nil, err
+			}
+			if p.peek().Kind == TokComma {
+				vals := []Expr{val}
+				for p.peek().Kind == TokComma {
+					p.next()
+					v2, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					vals = append(vals, v2)
+				}
+				return &ReturnStmt{Values: vals, Span: t.Span}, nil
 			}
 			return &ReturnStmt{Value: val, Span: t.Span}, nil
 
@@ -728,6 +800,45 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				return nil, err
 			}
 			return &RegionStmt{Name: rname.Text, Body: body, Span: t.Span}, nil
+		}
+	}
+
+	// Multi-return destructuring: `a, b := expr` or `a, b = expr`
+	if t.Kind == TokIdent && p.peekAt(1).Kind == TokComma {
+		k := 0
+		okMulti := true
+		for {
+			if p.peekAt(k).Kind != TokIdent {
+				okMulti = false
+				break
+			}
+			k++
+			if p.peekAt(k).Kind == TokComma {
+				k++
+				continue
+			}
+			break
+		}
+		if okMulti && (p.peekAt(k).Kind == TokColonAssign || p.peekAt(k).Kind == TokAssign) {
+			var names []string
+			for {
+				id := p.next()
+				names = append(names, id.Text)
+				if p.peek().Kind == TokComma {
+					p.next()
+					continue
+				}
+				break
+			}
+			op := p.next()
+			val, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			if op.Kind == TokColonAssign {
+				return &MultiVarDeclStmt{Mutable: false, Names: names, Init: val, Span: t.Span}, nil
+			}
+			return &MultiAssignStmt{Names: names, Init: val, Span: t.Span}, nil
 		}
 	}
 
@@ -970,6 +1081,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		p.next()
 		if t.Text == "true" || t.Text == "false" {
 			return &BoolLitExpr{Val: t.Text == "true", Span: t.Span}, nil
+		}
+		if t.Text == "nil" {
+			return &NilLitExpr{Span: t.Span}, nil
 		}
 		expr = &IdentExpr{Name: t.Text, Span: t.Span}
 	case TokLParen:

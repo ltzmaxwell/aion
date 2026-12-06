@@ -1,0 +1,54 @@
+// Aion supports direct recursion with inline `requires`
+// preconditions checked statically at call sites.
+package main
+
+func fact(n i64) i64
+    requires n >= 0
+{
+    if n == 0 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+
+func fib(n i64) i64
+    requires n >= 0
+{
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+func bsearch(xs []i64, target, lo, hi i64) i64
+    requires lo >= 0
+{
+    if lo >= hi {
+        return -1
+    }
+    mid := lo + (hi - lo) / 2
+    v := xs[mid]
+    if v == target {
+        return mid
+    }
+    if v < target {
+        return bsearch(xs, target, mid + 1, hi)
+    }
+    return bsearch(xs, target, lo, mid)
+}
+
+func main() i64 {
+    print_str("fact(7)=" + i64_to_str(fact(7)) + " fib(10)=" + i64_to_str(fib(10)) + "\n")
+
+    var xs []i64 = make([]i64, 0)
+    push(mut xs, 2)
+    push(mut xs, 5)
+    push(mut xs, 9)
+    push(mut xs, 14)
+    push(mut xs, 21)
+    push(mut xs, 34)
+    idx14 := bsearch(xs, 14, 0, len(xs))
+    idx10 := bsearch(xs, 10, 0, len(xs))
+    print_str("bsearch(14)=" + i64_to_str(idx14) + " bsearch(10)=" + i64_to_str(idx10) + "\n")
+    return 0
+}

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Command-Line Arguments</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>22. Command-Line Arguments</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Command-line arguments are exposed directly via <code>args<em>len()</code> and <code>args</em>get(i)</code> as zero-copy <code>str</code> values (<code>owned=0</code>), making CLI tools fast and leak-free.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> parse_flag(arg <span class="ty">str</span>) (<span class="ty">str</span>, <span class="ty">str</span>, <span class="ty">i64</span>) {
+    <span class="kw">if</span> len(arg) &lt; <span class="nm">2</span> || arg[<span class="nm">0</span>] != <span class="nm">45</span> || arg[<span class="nm">1</span>] != <span class="nm">45</span> {
+        <span class="kw">return</span> <span class="st">&quot;&quot;</span>, <span class="st">&quot;&quot;</span>, <span class="nm">0</span>
+    }
+    rest := arg[<span class="nm">2</span>:]
+    eq := str_find(rest, <span class="st">&quot;=&quot;</span>)
+    <span class="kw">if</span> eq &lt; <span class="nm">0</span> {
+        <span class="kw">return</span> rest, <span class="st">&quot;true&quot;</span>, <span class="nm">1</span>
+    }
+    <span class="kw">return</span> rest[<span class="nm">0</span>:eq], rest[eq + <span class="nm">1</span>:], <span class="nm">1</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    n := args_len()
+    print_str(<span class="st">&quot;argc=&quot;</span> + i64_to_str(n) + <span class="st">&quot;\n&quot;</span>)
+
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">1</span>
+    <span class="kw">for</span> i &lt; n {
+        arg := args_get(i)
+        k, v, is_flag := parse_flag(arg)
+        <span class="kw">if</span> is_flag == <span class="nm">1</span> {
+            print_str(<span class="st">&quot;flag: &quot;</span> + k + <span class="st">&quot; = &quot;</span> + v + <span class="st">&quot;\n&quot;</span>)
+        } <span class="kw">else</span> {
+            print_str(<span class="st">&quot;pos:  &quot;</span> + arg + <span class="st">&quot;\n&quot;</span>)
+        }
+        i++
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/28_cli_args.ao -o app &amp;&amp; ./app --mode=fast --verbose aion.land</span>
+argc=4
+flag: mode = fast
+flag: verbose = true
+pos:  aion.land</pre></div>
+
+  <div class="pager">
+    <div><a href="loop-invariants.html">&larr; Inductive Loop Invariants</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="json-encoding.html">Certified JSON &amp; State Roots (std/encoding) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/28_cli_args.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Command-line arguments are exposed directly via `args_len()`\n// and `args_get(i)` as zero-copy `str` values (`owned=0`), making\n// CLI tools fast and leak-free.\npackage main\n\nfunc parse_flag(arg str) (str, str, i64) {\n    if len(arg) < 2 || arg[0] != 45 || arg[1] != 45 {\n        return \"\", \"\", 0\n    }\n    rest := arg[2:]\n    eq := str_find(rest, \"=\")\n    if eq < 0 {\n        return rest, \"true\", 1\n    }\n    return rest[0:eq], rest[eq + 1:], 1\n}\n\nfunc main() i64 {\n    n := args_len()\n    print_str(\"argc=\" + i64_to_str(n) + \"\\n\")\n\n    var i i64 = 1\n    for i < n {\n        arg := args_get(i)\n        k, v, is_flag := parse_flag(arg)\n        if is_flag == 1 {\n            print_str(\"flag: \" + k + \" = \" + v + \"\\n\")\n        } else {\n            print_str(\"pos:  \" + arg + \"\\n\")\n        }\n        i++\n    }\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

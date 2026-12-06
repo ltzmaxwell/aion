@@ -1,24 +1,26 @@
-# Active Milestone: M25 — Bitwise Ops, `true`/`false`, `!`, `break`/`continue`, Struct Methods, `defer` & 24-Lesson "Aion by Example"
+# Active Milestone: M26 — Generic RC Slices (`[]Struct`/`[]Enum`/`[]Ref[T]`), Multi-Return `(T, E)`, RC Heap Structs (`Ref[T]` / `nil`) & 30-Lesson "Aion by Example"
 
 **Status:** DONE
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Close the first major set of Go/Gno language ergonomics gaps needed for `tm2` / `aionvm` / `aion.land` and expand **Aion by Example** toward Go-by-Example's depth:
-1. **Bitwise & Boolean Operators:** `&`, `|`, `^`, `<<`, `>>`, unary `!`, `true`/`false` literals.
-2. **RC-Safe `break` & `continue`:** Exit or continue `for`/`while` loops cleanly while releasing all Perceus RC-owned locals (`str`, `[]T`, `Map`, `enum`, `Tensor`) declared inside the loop body (`0` leaks).
-3. **Go/Gno-Style Struct Methods:**
-   - Receiver syntax: `func (v mut Vault) deposit(amt i64) i64` (mutable receiver) and `func (v Vault) can_withdraw(amt i64) i64` (read-only receiver).
-   - Method calls `a.deposit(150)` / `a.can_withdraw(200)` with borrow/mutability enforcement (`E103_IMMUTABLE_MUT` when calling a `mut` method on an immutable receiver) and inline proof checking (`requires`/`ensures`).
-4. **Go-Style `defer`:** LIFO execution of deferred statements at function exit AND every early `return` (after return value is evaluated, before RC locals are freed).
-5. **Expanded "Aion by Example" (`examples/` + `docs/`):** Grow from 14 → **24 live-verified, categorized lessons** covering all v0.3 + M25 features (zero leaks).
+Close the next core set of Go/Gno systems data-structure gaps required for `std/avl`, `packages/tm2`, and `packages/aionvm`, and expand **Aion by Example** from 24 → 30 live-verified lessons:
+1. **RC-Managed Structs & Generic RC Slices (`[]Struct`, `[]Enum`, `[]Ref[T]`):**
+   - Structs may contain managed RC fields (`str`, `[]T`, `Map[K, V]`, `enum`, `Ref[T]`, nested structs) with automatic `aion_struct_<S>_{inc,dec}` lifecycle (`0` leaks).
+   - `make([]T, n)`, `push(mut s, v)`, `append(s, v)`, `s[i]`, `s[i] = v`, `s[lo:hi]`, `len(s)` work for ANY struct `T`, enum `T`, or `Ref[T]`.
+2. **Go-Style Multi-Return `(T1, T2, ...)`:**
+   - Function signatures `func f(...) (T1, T2)` / `return a, b`.
+   - Destructuring bindings `x, err := f(...)`, discard `_` (`x, _ := f(...)`), and multi-assignment `x, err = f(...)` with exact Perceus RC ownership and `0` leaks (even for discarded RC values).
+3. **Perceus-RC Heap Structs (`Ref[T]` / `nil` / `is_nil`):**
+   - Recursive heap types (`type TreeNode struct { key str; left Ref[TreeNode]; right Ref[TreeNode] }`), `new(TreeNode{...})`, `nil`, `is_nil(n)`, `n == nil` / `n != nil`, `n.field`, `n.field = v` (guarded by `E103_IMMUTABLE_MUT` on immutable `Ref[T]`), and `[]Ref[T]`, with recursive `aion_ref_<T>_dec` freeing entire trees with `0` RC leaks.
+4. **Expanded "Aion by Example" (`examples/` + `docs/`):** Grow from 24 → **30 live-verified lessons** (zero leaks).
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 83 M1–M24 gates remain green.
-3. **M25 gates (`PASSED == TOTAL`, `TOTAL >= 87`):**
-   - **Gate 84:** `eval/tests/pass_52_bitwise_ctrl.ao` matches `eval/ref_m25.py bitwise_ctrl` with `0` RC leaks.
-   - **Gate 85:** `eval/tests/pass_53_methods_defer.ao` emits a `"proven"` cert, passes `verify-cert`, builds & executes matching `eval/ref_m25.py methods_defer` with `0` RC leaks.
-   - **Gate 86:** `eval/tests/fail_21_method_immut_recv.ao` fails `aionc check --json` with `E103_IMMUTABLE_MUT` at line 16.
-   - **Gate 87:** `python3 scripts/build_by_example.py` verifies `>= 24` live lessons in `examples/` and generates `docs/index.html` + all lesson pages with `0` RC leaks.
-4. Full evaluation completes in `<= 120000 ms` (`COMPILE_MS <= 120000`).
+2. **Zero regressions:** all 87 M1–M25 gates remain green.
+3. **M26 gates (`PASSED == TOTAL`, `TOTAL >= 91`):**
+   - **Gate 88:** `eval/tests/pass_54_generic_slices_multiret.ao` matches `eval/ref_m26.py generic_slices_multiret` with `0` RC leaks.
+   - **Gate 89:** `eval/tests/pass_55_ref_tree.ao` matches `eval/ref_m26.py ref_tree` with `0` RC leaks.
+   - **Gate 90:** `eval/tests/fail_22_ref_immut_mut.ao` fails `aionc check --json` with `E103_IMMUTABLE_MUT` at line 9.
+   - **Gate 91:** `python3 scripts/build_by_example.py` verifies `>= 30` live lessons in `examples/` and generates `docs/index.html` + all lesson pages with `0` RC leaks.
+4. Full evaluation completes in `<= 150000 ms` (`COMPILE_MS <= 150000`).
