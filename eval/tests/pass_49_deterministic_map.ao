@@ -1,0 +1,74 @@
+package main
+
+// M21 Gate 73: Deterministic ordered Map[str, i64] & Map[str, str] + sha256_hex (0 leaks).
+func main() i64 {
+    var m1 = make(Map[str, i64])
+    map_set(mut m1, "charlie", 30)
+    map_set(mut m1, "alice", 100)
+    map_set(mut m1, "bob", 50)
+    map_set(mut m1, "alice", 120) // update existing key
+    map_set(mut m1, "temp", 999)
+    deleted := map_del(mut m1, "temp")
+
+    // Insert the same final entries in reverse order into m2.
+    var m2 = make(Map[str, i64])
+    map_set(mut m2, "bob", 50)
+    map_set(mut m2, "charlie", 30)
+    map_set(mut m2, "alice", 120)
+
+    ks1 := map_keys(m1)
+    ks2 := map_keys(m2)
+    var s1 str = ""
+    var i i64 = 0
+    for i < len(ks1) {
+        if i > 0 {
+            s1 = s1 + ","
+        }
+        k := ks1[i]
+        s1 = s1 + k + "=" + i64_to_str(map_get(m1, k))
+        i++
+    }
+    var s2 str = ""
+    i = 0
+    for i < len(ks2) {
+        if i > 0 {
+            s2 = s2 + ","
+        }
+        k := ks2[i]
+        s2 = s2 + k + "=" + i64_to_str(map_get(m2, k))
+        i++
+    }
+
+    var hdrs = make(Map[str, str])
+    map_set(mut hdrs, "host", "aion.land")
+    map_set(mut hdrs, "content-type", "application/json")
+
+    h1 := sha256_hex(s1)
+    h2 := sha256_hex(s2)
+    var same i64 = 0
+    if h1 == h2 {
+        same = 1
+    }
+    has_bob := map_has(m1, "bob")
+    has_tmp := map_has(m1, "temp")
+
+    print_str("s1=")
+    print_str(s1)
+    print_str("\nh1=")
+    print_str(h1)
+    print_str("\nsame=")
+    print_i64(same)
+    print_str(" del=")
+    print_i64(deleted)
+    print_str(" len=")
+    print_i64(len(m1))
+    print_str(" has=")
+    print_i64(has_bob)
+    print_i64(has_tmp)
+    print_str(" host=")
+    print_str(map_get(hdrs, "host"))
+    print_str(" ct=")
+    print_str(map_get(hdrs, "content-type"))
+    print_str("\n")
+    return 0
+}

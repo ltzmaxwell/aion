@@ -40,7 +40,7 @@
   - First-class RC-owned slices `[]u8`, `[]i64`, `[]f32`, `[]str` (`slice_new`, `len`, `append`, slicing `s[lo:hi]`, indexing `s[i]`, Perceus RC cleanup with `0` leaks, bounds checking + prover `len(s)` tracking).
   - Real `str` operations (`len`, `str_slice`, `str_concat`, `str_eq`, `str_find`, `i64_to_str`, `str_to_i64`, `str_to_bytes`, `bytes_to_str`).
   - Tagged `enum Name { Variant(T), ... }` + exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
-- **M21 (Systems Foundation II) — Deterministic `Map[K, V]` & `std/encoding` (JSON + SHA-256):**
+- **M21 (`main`, 75/75 green — Systems Foundation II) — Deterministic `Map[K, V]` & `std/encoding` (JSON + SHA-256):**
   - Deterministic insertion/key-ordered `Map[str, i64]` and `Map[str, str]` (zero GC via Perceus RC, `0` leaks, `map_new`, `map_set`, `map_get`, `map_has`, `map_del`, `map_len`, deterministic `map_keys`).
   - Certified `src/stdlib/encoding/` with deterministic JSON serialization/escaping and pure-Aion (or zero-dep C runtime) SHA-256 hashing (`sha256_hex`) for content-addressed state roots.
 - **M22 (Track 2: Zero-GC Webserver) — `std/net` POSIX TCP Sockets & `apps/aion-http` HTTP/1.1 Server:**

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M20 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M21 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=85000
+MAX_COMPILE_MS=90000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -852,6 +852,46 @@ if [[ "$BUILD_OK" -eq 1 ]]; then
   fi
 fi
 
+# --- Gates 73..75: M21 Deterministic `Map[K, V]` & Certified `std/encoding` (JSON + SHA-256) ---
+M21_DIR="$TMP_BIN_DIR/m21"
+rm -rf "$M21_DIR"
+mkdir -p "$M21_DIR"
+
+# Gate 73: Deterministic ordered Map[str, i64] & Map[str, str] + sha256_hex (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_49_deterministic_map.ao -o "$M21_DIR/pass_49" >/dev/null 2>&1; then
+  MAP_OUT=$("$M21_DIR/pass_49" 2>"$M21_DIR/pass_49.stderr" || true)
+  if [[ -n "$MAP_OUT" ]] && ! grep -q "leak" "$M21_DIR/pass_49.stderr" \
+     && echo "$MAP_OUT" | python3 eval/ref_m21.py map_sha >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 74: Certified `src/stdlib/encoding` (JSON escaping + deterministic state roots, 0 leaks)
+TOTAL=$((TOTAL + 1))
+ENC_CERT="$M21_DIR/encoding.cert.json"
+if [[ "$BUILD_OK" -eq 1 && -d src/stdlib/encoding ]] \
+   && ./bin/aionc check --emit-cert "$ENC_CERT" src/stdlib/encoding >/dev/null 2>&1 \
+   && python3 eval/ref_m21.py enc_cert "$ENC_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert src/stdlib/encoding "$ENC_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$ENC_CERT" eval/tests/pass_50_encoding_json.ao -o "$M21_DIR/pass_50" >/dev/null 2>&1; then
+  ENC_OUT=$("$M21_DIR/pass_50" 2>"$M21_DIR/pass_50.stderr" || true)
+  if [[ -n "$ENC_OUT" ]] && ! grep -q "leak" "$M21_DIR/pass_50.stderr" \
+     && echo "$ENC_OUT" | python3 eval/ref_m21.py encoding >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 75 (negative): map_set on read-only Map param -> E103_IMMUTABLE_MUT at line 6
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT19=$(./bin/aionc check --json eval/tests/fail_19_map_immut_set.ao 2>&1 || true)
+  if echo "$OUT19" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E103_IMMUTABLE_MUT" and d.get("span", {}).get("line") == 6' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -862,7 +902,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 72 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 75 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

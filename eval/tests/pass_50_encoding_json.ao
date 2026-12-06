@@ -1,0 +1,43 @@
+package main
+
+import "std/encoding"
+
+// M21 Gate 74: Certified `std/encoding` deterministic JSON + SHA-256 state root (0 leaks).
+func main() i64 {
+    var m1 = make(Map[str, i64])
+    map_set(mut m1, "z", 3)
+    map_set(mut m1, "a", 1)
+    map_set(mut m1, "m", 2)
+
+    var m2 = make(Map[str, i64])
+    map_set(mut m2, "a", 1)
+    map_set(mut m2, "m", 2)
+    map_set(mut m2, "z", 3)
+
+    j1 := encoding.json_map_i64(m1)
+    r1 := encoding.state_root_i64(m1)
+    r2 := encoding.state_root_i64(m2)
+
+    var meta = make(Map[str, str])
+    map_set(mut meta, "quote", "hi \"aion\"\nline2")
+    map_set(mut meta, "app", "aion.land")
+    jmeta := encoding.json_map_str(meta)
+    rmeta := encoding.state_root_str(meta)
+
+    var same i64 = 0
+    if r1 == r2 {
+        same = 1
+    }
+    print_str("j1=")
+    print_str(j1)
+    print_str("\nr1=")
+    print_str(r1)
+    print_str("\nsame=")
+    print_i64(same)
+    print_str("\njmeta=")
+    print_str(jmeta)
+    print_str("\nrmeta=")
+    print_str(rmeta)
+    print_str("\n")
+    return 0
+}

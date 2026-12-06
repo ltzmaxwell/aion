@@ -37,3 +37,5 @@ v0.2.0	66	66	1.0000	24234	keep	M18 Aion v0.2: Go/Gno-evolved syntax, composite s
 m19	69	69	1.0000	40635	keep	M19 CLI args, byte/text IO, string escapes, print builtins & apps/aion-llm (train 3.44->1.66, val 3.37->1.58, BF16 safetensors reload parity, O(T) KV ASCII generation, 69/69, 0 leaks, MILESTONE_MET=true)
 
 m20	72	72	1.0000	23937	keep	M20 RC slices ([]u8/[]i64/[]f32/[]str), AionStr ops + Perceus temp cleanup, exhaustive tagged enum/match (E208), len(s) prover + if interval-join (72/72, 0 leaks, MILESTONE_MET=true)
+
+m21	75	75	1.0000	40455	keep	M21 deterministic sorted Map[str,i64]/Map[str,str] (E103), FIPS 180-4 sha256_hex & certified std/encoding JSON + state roots (75/75, 0 leaks, MILESTONE_MET=true)

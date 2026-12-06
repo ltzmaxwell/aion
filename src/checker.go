@@ -667,8 +667,31 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return fn.RetType, nil
 		}
 		switch ex.Callee {
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "make_map_str_i64":
+			return TypeRef{Name: "Map", DType: "str:i64", Span: ex.Span}, nil
+		case "make_map_str_str":
+			return TypeRef{Name: "Map", DType: "str:str", Span: ex.Span}, nil
+		case "map_set", "map_del":
+			if len(args) >= 1 {
+				if id, ok := args[0].Expr.(*IdentExpr); ok {
+					if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
+						return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
+							Message: fmt.Sprintf("cannot mutate immutable map %q", id.Name)}
+					}
+				}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "map_get":
+			if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasSuffix(argTypes[0].DType, ":str") {
+				return TypeRef{Name: "str", Span: ex.Span}, nil
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "map_keys":
+			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
+		case "map_has":
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "make_slice_u8", "slice_u8", "str_to_bytes":
 			return TypeRef{Name: "Slice", DType: "u8", Span: ex.Span}, nil
 		case "make_slice_i64", "slice_i64":

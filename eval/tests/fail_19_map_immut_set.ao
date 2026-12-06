@@ -1,0 +1,13 @@
+package main
+
+// M21 Gate 75 (negative): mutating a read-only Map param via `map_set`
+// -> E103_IMMUTABLE_MUT at line 6.
+func bad_write(m Map[str, i64]) i64 {
+    map_set(m, "a", 1)
+    return len(m)
+}
+
+func main() i64 {
+    var m = make(Map[str, i64])
+    return bad_write(m)
+}

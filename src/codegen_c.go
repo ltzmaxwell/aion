@@ -868,6 +868,9 @@ func (g *cgen) valTy(t TypeRef) string {
 	if t.Name == "Slice" {
 		return "slice:" + t.DType
 	}
+	if t.Name == "Map" {
+		return "map:" + t.DType
+	}
 	if t.Name != "" {
 		if _, ok := g.structs[t.Name]; ok {
 			return "struct:" + t.Name
@@ -880,14 +883,14 @@ func (g *cgen) valTy(t TypeRef) string {
 }
 
 func (g *cgen) isManagedRC(ty string) bool {
-	return ty == "str" || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "enum:")
+	return ty == "str" || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "enum:")
 }
 
 func (g *cgen) rcInc(expr, ty string) string {
 	switch {
 	case ty == "str":
 		return fmt.Sprintf("aion_str_inc(%s)", expr)
-	case strings.HasPrefix(ty, "slice:"):
+	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"):
 		return fmt.Sprintf("%s_inc(%s)", cType(ty), expr)
 	case strings.HasPrefix(ty, "enum:"):
 		return fmt.Sprintf("aion_enum_%s_inc(%s)", strings.TrimPrefix(ty, "enum:"), expr)
@@ -899,7 +902,7 @@ func (g *cgen) rcDec(expr, ty string) string {
 	switch {
 	case ty == "str":
 		return fmt.Sprintf("aion_str_dec(%s)", expr)
-	case strings.HasPrefix(ty, "slice:"):
+	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"):
 		return fmt.Sprintf("%s_dec(%s)", cType(ty), expr)
 	case strings.HasPrefix(ty, "enum:"):
 		return fmt.Sprintf("aion_enum_%s_dec(%s)", strings.TrimPrefix(ty, "enum:"), expr)
@@ -1023,6 +1026,10 @@ func cType(ty string) string {
 		return "AionSliceF32"
 	case "slice:str":
 		return "AionSliceStr"
+	case "map:str:i64":
+		return "AionMapStrI64"
+	case "map:str:str":
+		return "AionMapStrStr"
 	case "tensor:f32":
 		return "AionTensorF32"
 	case "tensor:bf16":
@@ -1172,7 +1179,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 		rc := g.scopes[0].ownedRC[i]
 		fmt.Fprintf(&buf, "    %s;\n", g.rcDec(rc.name, rc.ty))
 	}
-	if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") {
+	if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || rt == "str" {
 		if tape {
@@ -1979,7 +1986,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		switch {
 		case t == "str":
 			return fmt.Sprintf("(%s).len", c), "i64"
-		case strings.HasPrefix(t, "slice:"):
+		case strings.HasPrefix(t, "slice:"), strings.HasPrefix(t, "map:"):
 			return fmt.Sprintf("(%s)->len", c), "i64"
 		case strings.HasPrefix(t, "tensor:"):
 			return fmt.Sprintf("(%s).len", c), "i64"
@@ -1987,6 +1994,65 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			g.fail(ex.Span, "len() unsupported on type %q", t)
 			return "0LL", "i64"
 		}
+	case "sha256_hex":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_sha256_hex(%s)", c), "str"), "str"
+	case "make_map_str_i64":
+		return g.hoistTemp("AionMapStrI64_new()", "map:str:i64"), "map:str:i64"
+	case "make_map_str_str":
+		return g.hoistTemp("AionMapStrStr_new()", "map:str:str"), "map:str:str"
+	case "map_set":
+		if len(ex.Args) != 3 {
+			g.fail(ex.Span, "map_set expects (mut map, key, val)")
+			return "0LL", "i64"
+		}
+		mc, mt := argv(0)
+		kc, _ := argv(1)
+		vc, vt := argv(2)
+		switch mt {
+		case "map:str:i64":
+			return fmt.Sprintf("AionMapStrI64_set(%s, %s, %s)", mc, kc, g.val(vc, vt, "i64")), "i64"
+		case "map:str:str":
+			return fmt.Sprintf("AionMapStrStr_set(%s, %s, %s)", mc, kc, vc), "i64"
+		default:
+			g.fail(ex.Span, "map_set unsupported on %q", mt)
+			return "0LL", "i64"
+		}
+	case "map_get":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "map_get expects (map, key)")
+			return "0LL", "i64"
+		}
+		mc, mt := argv(0)
+		kc, _ := argv(1)
+		switch mt {
+		case "map:str:i64":
+			return fmt.Sprintf("AionMapStrI64_get(%s, %s)", mc, kc), "i64"
+		case "map:str:str":
+			return fmt.Sprintf("AionMapStrStr_get(%s, %s)", mc, kc), "str"
+		default:
+			g.fail(ex.Span, "map_get unsupported on %q", mt)
+			return "0LL", "i64"
+		}
+	case "map_has":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "map_has expects (map, key)")
+			return "0LL", "i64"
+		}
+		mc, mt := argv(0)
+		kc, _ := argv(1)
+		return fmt.Sprintf("%s_has(%s, %s)", cType(mt), mc, kc), "i64"
+	case "map_del":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "map_del expects (mut map, key)")
+			return "0LL", "i64"
+		}
+		mc, mt := argv(0)
+		kc, _ := argv(1)
+		return fmt.Sprintf("%s_del(%s, %s)", cType(mt), mc, kc), "i64"
+	case "map_keys":
+		mc, mt := unary()
+		return g.hoistTemp(fmt.Sprintf("%s_keys(%s)", cType(mt), mc), "slice:str"), "slice:str"
 	case "make_slice_u8":
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("AionSliceU8_new(%s)", g.val(c, t, "i64")), "slice:u8"), "slice:u8"

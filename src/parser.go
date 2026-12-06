@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 type Parser struct {
@@ -421,6 +422,25 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		return TypeRef{}, err
 	}
 	ref := TypeRef{Name: t.Text, Mem: mem, Span: t.Span}
+	if t.Text == "Map" && p.peek().Kind == TokLBracket {
+		p.next()
+		kt, err := p.parseType()
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if _, err := p.expectKind(TokComma, ","); err != nil {
+			return TypeRef{}, err
+		}
+		vt, err := p.parseType()
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
+			return TypeRef{}, err
+		}
+		ref.DType = kt.Name + ":" + vt.Name
+		return ref, nil
+	}
 	if t.Text == "Tensor" && p.peek().Kind == TokLBracket {
 		p.next()
 		dt, err := p.expectIdent()
@@ -876,14 +896,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			p.next()
 			prev := p.noStructLit
 			p.noStructLit = false
-			// Go-style `make([]T, n)` -> `make_slice_<T>(n)`
-			if callee == "make" && p.peek().Kind == TokLBracket {
+			// Go-style `make([]T, n)` -> `make_slice_<T>(n)` and `make(Map[K, V])` -> `make_map_<K>_<V>()`
+			if callee == "make" && (p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && p.peek().Text == "Map")) {
 				ty, err := p.parseType()
 				if err != nil {
 					p.noStructLit = prev
 					return nil, err
 				}
-				callee = "make_slice_" + ty.DType
+				if ty.Name == "Map" {
+					callee = "make_map_" + strings.ReplaceAll(ty.DType, ":", "_")
+				} else {
+					callee = "make_slice_" + ty.DType
+				}
 				if p.peek().Kind == TokComma {
 					p.next()
 				}

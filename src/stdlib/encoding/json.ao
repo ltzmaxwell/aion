@@ -1,0 +1,72 @@
+package encoding
+
+// Certified std/encoding: deterministic JSON escaping, canonical sorted-key
+// JSON map serialization, and SHA-256 state root commitments (zero GC, 0 leaks).
+
+func json_escape(s str) str {
+    var out str = ""
+    var i i64 = 0
+    n := len(s)
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        b := str_byte(s, i)
+        if b == 34 {
+            out = out + "\\\""
+        } else if b == 92 {
+            out = out + "\\\\"
+        } else if b == 10 {
+            out = out + "\\n"
+        } else if b == 13 {
+            out = out + "\\r"
+        } else if b == 9 {
+            out = out + "\\t"
+        } else {
+            out = out + str_slice(s, i, i + 1)
+        }
+        i++
+    }
+    return out
+}
+
+func json_map_i64(m Map[str, i64]) str {
+    ks := map_keys(m)
+    var out str = "{"
+    var i i64 = 0
+    for i < len(ks)
+        invariant i >= 0 && i <= len(ks)
+    {
+        if i > 0 {
+            out = out + ","
+        }
+        k := ks[i]
+        out = out + "\"" + json_escape(k) + "\":" + i64_to_str(map_get(m, k))
+        i++
+    }
+    return out + "}"
+}
+
+func json_map_str(m Map[str, str]) str {
+    ks := map_keys(m)
+    var out str = "{"
+    var i i64 = 0
+    for i < len(ks)
+        invariant i >= 0 && i <= len(ks)
+    {
+        if i > 0 {
+            out = out + ","
+        }
+        k := ks[i]
+        out = out + "\"" + json_escape(k) + "\":\"" + json_escape(map_get(m, k)) + "\""
+        i++
+    }
+    return out + "}"
+}
+
+func state_root_i64(m Map[str, i64]) str {
+    return sha256_hex(json_map_i64(m))
+}
+
+func state_root_str(m Map[str, str]) str {
+    return sha256_hex(json_map_str(m))
+}

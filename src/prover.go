@@ -924,6 +924,18 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 
 // walkWhileInv verifies loop invariants by induction (base + step) and assumes invariant && !cond after the loop.
 func (p *prover) walkWhileInv(s *WhileStmt) {
+	// Any len(...) atom is inherently non-negative.
+	for _, inv := range s.Invariants {
+		if cs, ok := constraints(inv.Expr, p.env); ok {
+			for _, c := range cs {
+				for v := range c.L.c {
+					if strings.HasPrefix(v, "len(") {
+						addFact(p.bx, &p.facts, cons{linVar(v), ">="})
+					}
+				}
+			}
+		}
+	}
 	// 1. Base case: invariants must hold at loop entry.
 	for _, inv := range s.Invariants {
 		cs, ok := constraints(inv.Expr, p.env)
