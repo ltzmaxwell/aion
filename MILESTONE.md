@@ -1,23 +1,24 @@
-# Active Milestone: M39 — Phase 9: Complete `#6495` R2 Lend & Single-Binding Alias Engine + `#6580` v3 Parity (64/64 Clean)
+# Active Milestone: M40 — Phase 9: Full 226-Test `#6495` + `#6580` Upstream Corpus & Multi-File Package Engine
 
-**Status:** DONE (127/127, 0 leaks, 117787 ms, 64/64 upstream Clean, 107 gnovm proven obligations)
+**Status:** DONE (130/130, 0 leaks, 124282 ms, 212/246 upstream Clean, 182 gnovm proven obligations)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Drive `packages/gnovm` to full 1:1 parity on the entire 64-file upstream `gnolang/gno` conformance ledger (core_run + PR `#6495` ctw/lend/recover + PR `#6580` 0.10 Interrealm v3) with built-in non-vacuous formal proofs (`--min-obligations 50`):
-1. **Certified `packages/gnovm/lend.ao`:**
-   - Mirrors upstream `lend.go` (`markNonEscParams`, `lendArgs`, `dropFrameLends`, `dropLend`, `lendLiveAs`), `birthrule.go` (`markLocalHelpers`, `declFunc`, single-binding aliases & local helpers), and `crossingfn.go` (`calledByValue`).
-   - Built-in formal theorems (`>= 50` proven obligations across `packages/gnovm`) proving loan liveness soundness, frame-pop & crossing-boundary termination, non-escaping loan grant discipline, single-binding alias soundness, and `#6580` `mut -> ro` subtyping/conversion invariants.
-2. **Parser, Static `#6580` Checker & Machine Upgrades:**
-   - Labels & `goto`, full `switch g := x.(type)` type switches with type-list cases, `[]T{...}` in `for`/`if`/`switch` headers, embedded struct field promotion, interface satisfaction, method expressions (`(*pkg.T).M`, `pkg.T.M`), method-value R3 checks, defined-type slice/rune aliasing conversions (`[]byte(b)`, `[]rune(s)`, `Bytes("abc")`), `#6580` inner `mut` qualifier conversion checks, `sort.Ints`, and `/p/` post-init receiver immutability.
-3. **64 / 64 Upstream Conformance Ledger (`eval/ledger_manifest.json`):**
-   - Flip ALL 18 remaining `KnownIssue` entries to `Clean` (`20/20 core_run`, `14/14 ctw`, `10/10 lend`, `5/5 recover`, `15/15 v3`, `0` Perceus RC leaks).
+Expand `packages/gnovm` to cover ALL **226** `#6495` + `#6580` real upstream `gnolang/gno` interrealm filetests (`14` `zrealm_ctw_*`, `135` `zrealm_lend_*`, `31` `recover_fv_*`, `46` `v3_*`) plus `20` `core_run` (`246` total) with built-in non-vacuous formal proofs (`--min-obligations 120`):
+1. **Multi-File Package Deployment & Live `gno.land/p/nt/avl/v0`:**
+   - `deploy_package_files(mut m, pkgpath, srcs)` loads multi-file `/p/` packages (including `gno.land/p/nt/avl/v0` and `filetests/extern/`), preserving typed nil pointers (`&Tree{node: nil}`), embedded struct/pointer field & method promotion, and variadic spread slice aliasing.
+2. **Complete `#6495` RO-Taint + `/p/`-Owned Receiver Borrow + `#6580` Static/Runtime Checks:**
+   - `ro_tainted` object tainting (`attach_to_global_storage`), `/p/`-owned direct receiver borrow (`callstart.go:157`) with post-init immutability refusal, Law B1 on exported non-crossing realm methods with `mut` receiver / variadic `mut ...T`, `interface { ... }` method parsing + non-mut interface satisfaction checks, contravariant `scoped func(...)`, `cur realm` scoped non-escape, and comma-ok / type-switch `mut *T` assertions.
+3. **Built-In Formal Proofs (`packages/gnovm --min-obligations 120`):**
+   - 5 new formally proven theorem families in `packages/gnovm/lend.ao` (`ro_tainted_store_allowed`, `ro_tainted_never_stored`, `v3_b1_method_recv_allowed`, `v3_b1_exported_method_mut_recv_forbidden`, `v3_nonmut_iface_method_ok`, `v3_nonmut_iface_rejects_mut_method`, `v3_scoped_escape_allowed`, `v3_scoped_cur_never_escapes`, `p_owned_borrow_decision`), bringing `packages/gnovm` to `182` proven obligations.
+4. **246-File Conformance Ledger (`eval/ledger_manifest.json`):**
+   - `20/20 core_run`, `14/14 zrealm_ctw_*` (100%), `31/31 recover_fv_*` (100%), `110/135 zrealm_lend_*`, `37/46 v3_*` = **212 / 246 `Clean`** + `34` tracked `KnownIssue` (`0` Perceus RC leaks, `64/64` M39 tier preserved).
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 124 M1–M38 gates remain green.
-3. **M39 gates (`PASSED == TOTAL`, `TOTAL >= 127`):**
-   - **Gate 125:** `packages/gnovm` passes `verify-cert --min-obligations 50` + `eval/ref_m39.py cert`.
-   - **Gate 126:** `eval/tests/pass_69_gnovm_lend_v3.ao` executes cleanly with `0` leaks and matches `eval/ref_m39.py lend_v3`.
-   - **Gate 127:** `eval/ref_m39.py ledger` passes `eval/ledger.py --self-test --verify --runner` with `64/64 Clean` (`0 KnownIssue`, `0` leaks).
+2. **Zero regressions:** all 127 M1–M39 gates remain green (including all 64 M39-tier ledger entries `Clean`).
+3. **M40 gates (`PASSED == TOTAL`, `TOTAL >= 130`):**
+   - **Gate 128:** `packages/gnovm` passes `verify-cert --min-obligations 120` + `eval/ref_m40.py cert`.
+   - **Gate 129:** `eval/tests/pass_70_gnovm_m40.ao` executes cleanly with `0` leaks and matches `eval/ref_m40.py m40`.
+   - **Gate 130:** `eval/ref_m40.py ledger` passes `eval/ledger.py --self-test --verify --runner` with `total >= 246` and `clean >= 210` (`0` leaks).
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

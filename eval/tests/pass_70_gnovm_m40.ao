@@ -1,0 +1,73 @@
+package main
+
+import "../../packages/gnovm"
+
+func main() i64 {
+    // 1. Formally verified M40 theorems (RO-taint, Law B1, non-mut interface, scoped cur, /p/-borrow)
+    t1 := gnovm.ro_tainted_store_allowed(1, 1)
+    t2 := gnovm.ro_tainted_never_stored(1, 1)
+    t3 := gnovm.v3_b1_method_recv_allowed(1, 1, 0, 1)
+    t4 := gnovm.v3_b1_exported_method_mut_recv_forbidden(1, 1, 0, 1)
+    t5 := gnovm.v3_nonmut_iface_method_ok(0, 1)
+    t6 := gnovm.v3_nonmut_iface_rejects_mut_method(0, 1)
+    t7 := gnovm.v3_scoped_escape_allowed(1, 1)
+    t8 := gnovm.v3_scoped_cur_never_escapes(1, 1)
+    t9 := gnovm.p_owned_borrow_decision(1, 0, 0)
+    print_str("m40_theorems=" + i64_to_str(t1) + "," + i64_to_str(t2) + "," + i64_to_str(t3) + "," +
+              i64_to_str(t4) + "," + i64_to_str(t5) + "," + i64_to_str(t6) + "," + i64_to_str(t7) + "," +
+              i64_to_str(t8) + "," + i64_to_str(t9) + "\n")
+
+    // 2. Multi-file /p/ package deployment + realm execution + /p/-borrow immutability check
+    var m Ref[GnoMachine] = gnovm.new_machine(500000)
+    f_types := "package multifile\n" +
+        "type Box struct { N int }\n" +
+        "var Shared = &Box{N: 7}\n" +
+        "func (b *Box) Bump() { b.N++ }\n"
+    f_ops := "package multifile\n" +
+        "func NewBox(v int) *Box { return &Box{N: v} }\n" +
+        "func (b *Box) Read() int { return b.N }\n"
+    var srcs []str = make([]str, 0)
+    srcs = append(srcs, f_types)
+    srcs = append(srcs, f_ops)
+    e_mf := gnovm.deploy_package_files(mut m, "gno.land/p/demo/multifile", srcs)
+    print_str("multifile_deploy_ok=" + i64_to_str(len(e_mf) == 0) + "\n")
+
+    realm_ok := "// PKGPATH: gno.land/r/demo/m40ok\n" +
+        "package m40ok\n" +
+        "import \"gno.land/p/demo/multifile\"\n" +
+        "var myBox = multifile.NewBox(41)\n" +
+        "func main(cur realm) {\n" +
+        "    myBox.Bump()\n" +
+        "    println(myBox.Read(), multifile.Shared.Read())\n" +
+        "}\n"
+    e_ok := gnovm.run_file(mut m, realm_ok)
+    print_str("multifile_run_ok=" + i64_to_str(len(e_ok) == 0) + "\n")
+    print_str("multifile_out=" + m.stdout)
+
+    // 3. Direct mutation of /p/-owned package variable must be refused post-init
+    var m2 Ref[GnoMachine] = gnovm.new_machine(500000)
+    _ = gnovm.deploy_package_files(mut m2, "gno.land/p/demo/multifile", srcs)
+    realm_bad_p := "// PKGPATH: gno.land/r/demo/m40badp\n" +
+        "package m40badp\n" +
+        "import \"gno.land/p/demo/multifile\"\n" +
+        "func main(cur realm) { multifile.Shared.Bump() }\n"
+    e_bad_p := gnovm.run_file(mut m2, realm_bad_p)
+    print_str("p_immutable_blocked=" + i64_to_str(len(e_bad_p) > 0) + "\n")
+
+    // 4. Static #6580 Law B1 + non-mut interface + cur realm scoped non-escape
+    src_b1 := "// PKGPATH: gno.land/r/demo/m40b1\n// GNO: 0.10\npackage m40b1\ntype B struct { V int }\nfunc (b mut *B) Bad() { b.V++ }\n"
+    p_b1, _ := gnovm.parse_gno_file(src_b1)
+    c_b1 := gnovm.check_file(p_b1, 100000, make(Map[str, i64]))
+    print_str("b1_method_blocked=" + i64_to_str(len(c_b1.errs) > 0) + "\n")
+
+    src_if := "// PKGPATH: gno.land/r/demo/m40if\n// GNO: 0.10\npackage m40if\ntype Setter interface { Set(v int) }\ntype B struct { V int }\nfunc (b mut *B) Set(v int) { b.V = v }\nfunc main(cur realm) { var s Setter = &B{}; _ = s }\n"
+    p_if, _ := gnovm.parse_gno_file(src_if)
+    c_if := gnovm.check_file(p_if, 100000, make(Map[str, i64]))
+    print_str("nonmut_iface_blocked=" + i64_to_str(len(c_if.errs) > 0) + "\n")
+
+    src_cur := "// PKGPATH: gno.land/r/demo/m40cur\n// GNO: 0.10\npackage m40cur\nvar saved realm\nfunc Foo(cur realm) { saved = cur }\n"
+    p_cur, _ := gnovm.parse_gno_file(src_cur)
+    c_cur := gnovm.check_file(p_cur, 100000, make(Map[str, i64]))
+    print_str("scoped_cur_blocked=" + i64_to_str(len(c_cur.errs) > 0) + "\n")
+    return 0
+}

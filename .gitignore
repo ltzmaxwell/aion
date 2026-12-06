@@ -1,6 +1,7 @@
 bin/
 .autoresearch_logs/
 .upstream_gno/
+.upstream_gno_6344/
 run.log
 __pycache__/
 *.pyc

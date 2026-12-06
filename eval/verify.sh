@@ -1511,6 +1511,37 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 128..130: M40 Phase 9 — Full 226-Test #6495 + #6580 Upstream Corpus & Multi-File Package Engine ---
+M40_DIR="$TMP_BIN_DIR/m40"
+rm -rf "$M40_DIR"
+mkdir -p "$M40_DIR"
+
+# Gate 128: Non-vacuous formal verification of `packages/gnovm` (>= 120 proven obligations incl. M40 RO-taint/Law B1/non-mut-iface/scoped/p-borrow theorems)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 120 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m40.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 129: Pure-Aion gnovm M40 multi-file deployment + RO-taint + /p/-borrow immutability + #6580 Law B1/non-mut-iface/scoped suite (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_70_gnovm_m40.ao -o "$M40_DIR/pass_70" >/dev/null 2>&1; then
+  G129_OUT=$("$M40_DIR/pass_70" 2>"$M40_DIR/pass_70.stderr" || true)
+  if [[ -n "$G129_OUT" ]] && ! grep -q "leak" "$M40_DIR/pass_70.stderr" \
+     && diff -u <(echo "$G129_OUT") <(python3 eval/ref_m40.py m40) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 130: Full 246-file upstream conformance ledger (20 core_run + ALL 226 #6495 + #6580 files, >= 210 Clean, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m40.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1521,7 +1552,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 127 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 130 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
