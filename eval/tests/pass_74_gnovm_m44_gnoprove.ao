@@ -1,0 +1,137 @@
+package main
+
+import "../../packages/aionland"
+import "../../packages/gnovm"
+import "../../packages/tm2"
+import "std/avl"
+import "std/crypto"
+
+func main() i64 {
+    // 1. Meta-verified interval-prover & deploy-gate soundness theorems
+    t1 := gnovm.iv_add_lo_sound(10, 20, 15, 25)
+    t2 := gnovm.iv_add_hi_sound(50, 60, 15, 25)
+    t3 := gnovm.iv_sub_lo_sound(100, 30, 100, 20)
+    t4 := gnovm.iv_sub_hi_sound(100, 10, 80, 20)
+    t5 := gnovm.iv_join_lo_sound(5, 12)
+    t6 := gnovm.iv_join_hi_sound(5, 12)
+    t7 := gnovm.iv_ge_check_sound(50, 40, 60, 30)
+    t8 := gnovm.iv_gt_check_sound(50, 40, 60, 30)
+    t9 := gnovm.iv_le_check_sound(40, 50, 30, 60)
+    t10 := gnovm.cert_deploy_gate_allowed(1, 1, 0)
+    t11 := gnovm.unproven_contract_never_deployed(0)
+    t12 := gnovm.tampered_cert_never_accepted(1, 1)
+    print_str("m44_theorems=" + i64_to_str(t1) + "," + i64_to_str(t2) + "," + i64_to_str(t3) + "," +
+              i64_to_str(t4) + "," + i64_to_str(t5) + "," + i64_to_str(t6) + "," + i64_to_str(t7) + "," +
+              i64_to_str(t8) + "," + i64_to_str(t9) + "," + i64_to_str(t10) + "," + i64_to_str(t11) + "," +
+              i64_to_str(t12) + "\n")
+
+    // 2. Direct gnoprove certificate emission & 1-byte tamper detection
+    good_vault := "// PKGPATH: gno.land/r/demo/pvault\n" +
+        "// GNO: 0.10\n" +
+        "package pvault\n" +
+        "var bal = 100\n" +
+        "// @requires cur_bal >= amt\n" +
+        "// @requires amt >= 1\n" +
+        "// @ensures result >= 0\n" +
+        "// @ensures result == cur_bal - amt\n" +
+        "func SafeSub(cur_bal int, amt int) int {\n" +
+        "    next := cur_bal - amt\n" +
+        "    return next\n" +
+        "}\n" +
+        "// @ requires x >= 0\n" +
+        "// @ ensures result >= 0\n" +
+        "func ClampNonNeg(x int) int {\n" +
+        "    if x < 0 {\n" +
+        "        return 0\n" +
+        "    }\n" +
+        "    return x\n" +
+        "}\n" +
+        "func Withdraw(cur realm, amt int) int {\n" +
+        "    if bal >= amt && amt > 0 {\n" +
+        "        bal = SafeSub(bal, amt)\n" +
+        "    }\n" +
+        "    return bal\n" +
+        "}\n" +
+        "func Render(path string) string {\n" +
+        "    return \"# Verified Vault\\n- ready\"\n" +
+        "}\n"
+
+    fg, _ := gnovm.parse_gno_file(good_vault)
+    cert := gnovm.prove_gno_contract(fg, good_vault)
+    v_ok := gnovm.verify_gno_proof_cert(cert, good_vault)
+    v_tamper := gnovm.verify_gno_proof_cert(cert, good_vault + " ")
+    print_str("cert_status=" + cert.status + " proven=" + i64_to_str(cert.proven_count) + " verify=" + i64_to_str(v_ok) + " tamper_rej=" + i64_to_str(v_tamper == 0) + "\n")
+
+    // 3. Full End-to-End 4-Validator tm2 BFT2 + aion.land Deploy-Time Proof Gate
+    chain_id := "aion-land-m44"
+    s_alice := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    addr_alice := crypto.pubkey_to_addr(ed25519_pubkey(s_alice))
+
+    v1 := "1111111111111111111111111111111111111111111111111111111111111111"
+    v2 := "2222222222222222222222222222222222222222222222222222222222222222"
+    v3 := "3333333333333333333333333333333333333333333333333333333333333333"
+    v4 := "4444444444444444444444444444444444444444444444444444444444444444"
+    var vals []Validator = make([]Validator, 0)
+    push(mut vals, tm2.new_validator("val1", ed25519_pubkey(v1), 10))
+    push(mut vals, tm2.new_validator("val2", ed25519_pubkey(v2), 10))
+    push(mut vals, tm2.new_validator("val3", ed25519_pubkey(v3), 10))
+    push(mut vals, tm2.new_validator("val4", ed25519_pubkey(v4), 10))
+    vs := tm2.new_validator_set(vals)
+
+    var app Ref[AionLandApp] = aionland.app_new(chain_id, vs, "/tmp/aion_m44_gnoprove.wal", 1)
+    aionland.bank_mint(mut app, addr_alice, 10000)
+
+    // 3a. Deploy verified pvault -> ACCEPTED + cert pinned in Merkle IavlStore
+    tx1 := aionland.sdk_sign_tx(s_alice, chain_id, 1, 500000, 10, "MsgAddPackage", "gno.land/r/demo/pvault", good_vault)
+    r1 := aionland.sdk_deliver_tx(mut app, tx1)
+
+    // 3b. Deploy buggy vault violating `// @ensures result >= 0` -> REJECTED at MsgAddPackage deploy time!
+    bad_vault := "// PKGPATH: gno.land/r/demo/badvault\n" +
+        "// GNO: 0.10\n" +
+        "package badvault\n" +
+        "// @requires cur_bal >= 0\n" +
+        "// @requires amt >= 1\n" +
+        "// @ensures result >= 0\n" +
+        "func BuggySub(cur_bal int, amt int) int {\n" +
+        "    return cur_bal - amt\n" +
+        "}\n"
+    tx2 := aionland.sdk_sign_tx(s_alice, chain_id, 2, 500000, 10, "MsgAddPackage", "gno.land/r/demo/badvault", bad_vault)
+    r2 := aionland.sdk_deliver_tx(mut app, tx2)
+    var bad_rejected i64 = 0
+    if r2.ok == 0 && str_find(r2.err, "gnoprove failed") >= 0 {
+        bad_rejected = 1
+    }
+
+    // 3c. Execute live MsgCall Withdraw(30) on deployed verified pvault -> returns 70
+    tx3 := aionland.sdk_sign_tx(s_alice, chain_id, 3, 500000, 10, "MsgCall", "gno.land/r/demo/pvault", "Withdraw|30")
+    r3 := aionland.sdk_deliver_tx(mut app, tx3)
+
+    // 3d. Commit 4-validator BFT2 block & verify Merkle inclusion proof of `vm/cert/gno.land/r/demo/pvault`
+    var vseeds []str = make([]str, 0)
+    push(mut vseeds, v1)
+    push(mut vseeds, v2)
+    push(mut vseeds, v3)
+    push(mut vseeds, v4)
+    bft_ok := aionland.app_commit_bft_block(mut app, vseeds)
+
+    rh := tm2.iavl_root_hash(app.store)
+    ckey := "vm/cert/gno.land/r/demo/pvault"
+    cval, cok := tm2.iavl_get(app.store, ckey)
+    steps, pok := tm2.iavl_prove(app.store, ckey)
+    var merkle_cert_ok i64 = 0
+    if cok == 1 && pok == 1 && cval == cert.cert_hash && avl.verify_proof(rh, ckey, cval, steps) == 1 {
+        merkle_cert_ok = 1
+    }
+
+    html := aionland.web_render(mut app, "/r/demo/pvault")
+    var badge_ok i64 = 0
+    if str_find(html, "data-gnoprove-cert=\"" + cert.cert_hash + "\"") >= 0 {
+        badge_ok = 1
+    }
+
+    tm2.iavl_close(mut app.store)
+    print_str("deploy_good=" + i64_to_str(r1.ok) + " reject_bad=" + i64_to_str(bad_rejected) +
+              " call_out=" + r3.output + " bft_ok=" + i64_to_str(bft_ok) +
+              " merkle_cert_ok=" + i64_to_str(merkle_cert_ok) + " web_badge_ok=" + i64_to_str(badge_ok) + "\n")
+    return 0
+}

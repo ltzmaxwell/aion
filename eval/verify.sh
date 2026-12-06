@@ -1628,6 +1628,30 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 139..140: M44 Phase 9 Finale — Native Proof-Carrying Gno Smart Contracts (`gnoprove`) & Full aion.land BFT2 Integration ---
+M44_DIR="$TMP_BIN_DIR/m44"
+rm -rf "$M44_DIR"
+mkdir -p "$M44_DIR"
+
+# Gate 139: Non-vacuous formal verification of `packages/gnovm` (>= 430 proven obligations incl. meta-verified gnoprove.ao interval-prover theorems)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 430 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m44.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 140: End-to-end proof-carrying Gno realm deployment, buggy contract rejection, 4-validator BFT2 finality, Merkle cert proof & aionweb badge (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" --dep-cert "$AIONLAND_CERT" eval/tests/pass_74_gnovm_m44_gnoprove.ao -o "$M44_DIR/pass_74" >/dev/null 2>&1; then
+  G140_OUT=$("$M44_DIR/pass_74" 2>"$M44_DIR/pass_74.stderr" || true)
+  if [[ -n "$G140_OUT" ]] && ! grep -q "leak" "$M44_DIR/pass_74.stderr" \
+     && diff -u <(echo "$G140_OUT") <(python3 eval/ref_m44.py m44) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1638,7 +1662,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 138 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 140 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
