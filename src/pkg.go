@@ -115,27 +115,39 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 	if st, _ := os.Stat(path); !st.IsDir() {
 		base = filepath.Dir(path)
 	}
-	for _, imp := range u.File.Imports {
+	loaded := map[string]bool{}
+	var loadDep func(impBase string, imp Import, direct bool) *Diagnostic
+	loadDep = func(impBase string, imp Import, direct bool) *Diagnostic {
+		if loaded[imp.Name] {
+			return nil
+		}
 		c, ok := certs[imp.Name]
 		if !ok {
-			return nil, diagAt(u.File.Path, imp.Span, "E306_DEP_CERT_MISSING",
-				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name)), nil
+			return diagAt(u.File.Path, imp.Span, "E306_DEP_CERT_MISSING",
+				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name))
 		}
-		dep, hash, d := loadPackage(resolveImportDir(base, imp.Path))
+		depDir := resolveImportDir(impBase, imp.Path)
+		dep, hash, d := loadPackage(depDir)
 		if d != nil {
-			return nil, d, nil
+			return d
 		}
 		if hash != c.FileHash {
-			return nil, diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
-				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash)), nil
+			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
+				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash))
 		}
 		if buildCert(c.FileHash, c.Package, c.Deps, c.Obligations).CertHash != c.CertHash {
-			return nil, diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
-				fmt.Sprintf("certificate of %q fails its own cert_hash", imp.Name)), nil
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("certificate of %q fails its own cert_hash", imp.Name))
 		}
 		if c.Status != "proven" {
-			return nil, diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
-				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status)), nil
+			return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
+				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status))
+		}
+		loaded[imp.Name] = true
+		for _, subImp := range dep.Imports {
+			if sd := loadDep(depDir, subImp, false); sd != nil {
+				return sd
+			}
 		}
 		qualify(dep, imp.Name)
 		seenS := map[string]bool{}
@@ -181,7 +193,15 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				u.File.Funcs = append(u.File.Funcs, fn)
 			}
 		}
-		u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
+		if direct {
+			u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
+		}
+		return nil
+	}
+	for _, imp := range u.File.Imports {
+		if d := loadDep(base, imp, true); d != nil {
+			return nil, d, nil
+		}
 	}
 	return u, nil, nil
 }

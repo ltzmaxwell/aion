@@ -55,3 +55,5 @@ v0.4.0	100	100	1.0000	73426	keep	M30 Phase 7 North Star: full aion.land mirror (
 m31	104	104	1.0000	47919	keep	M31 #6344 two-sided conformance ledger (64 upstream gno files + 6 canaries), switch/case, generic Map[str|i64,V], Perceus-RC escaping closures & zero-alloc stack scoped func (E105_SCOPED_ESCAPE) (104/104, 0 leaks, MILESTONE_MET=true)
 
 m32	106	106	1.0000	78105	keep	M32 certified packages/gnovm frontend in pure Aion (lexer, recursive-descent parser, #6344 metered accumulate-mode preprocessor + #6580 static mut/scoped/B1/B2/R3 checker + real upstream .gno parsing + _ discard + fwd Map/Slice RC decls, 106/106, 0 leaks, MILESTONE_MET=true)
+
+m33	109	109	1.0000	57406	keep	M33 certified pure-Aion gnovm core machine & persistent Merkle AVL object store (O(1) OOG/panic rollback, cycle-free flat-heap RC, defer/panic/recover/revive, transitive certified deps in src/pkg.go, 20/20 upstream gnolang/gno core_run tests flipped to Clean, 109/109, 0 leaks, MILESTONE_MET=true)

@@ -71,3 +71,4 @@ Read at the start of every cycle and updated after every kept win or reusable de
 - **Phase 6 complete (`v0.3.0`, M19–M24, 83/83 green).**
 - **Phase 7 complete (`v0.4.0`, M25–M30, 100/100 green).**
 - **M31–M32 complete (106/106 green):** Co-evolved `aionc` with `_ = expr` discard statements and forward-declared `AionMap_*_{inc,dec}` + `AionSlice_*_{inc,dec}` helpers so arbitrary structs containing generic `Map[str|i64, Ref[T]]` fields compile cleanly in C11 with `0` Perceus RC leaks.
+- **M33 complete (109/109 green):** Co-evolved `aionc` `src/pkg.go` with recursive transitive certified-dependency loading (`loadDep`), built a cycle-free flat-heap Perceus-RC VM (`m.heap []Ref[GnoVal]` + `m.envs []Ref[GnoEnv]`) with Go-spec `defer_panicking` unwinding and `std/avl` `O(1)` rollback, flipping 20/20 upstream `gnolang/gno` `core_run` tests to `Clean` with `0` RC leaks.

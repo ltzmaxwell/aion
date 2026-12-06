@@ -1,0 +1,120 @@
+package main
+
+import "../../packages/gnovm"
+
+func main() i64 {
+    // 1. Full core language execution test (structs, pointers, slices, maps, closures, defer, panic/recover/revive)
+    core_src := "package main\n" +
+        "import \"fmt\"\n" +
+        "type Counter struct { n int }\n" +
+        "func (c *Counter) Add(x int) { c.n += x }\n" +
+        "var deferLog = \"\"\n" +
+        "func runDefer() {\n" +
+        "\tdefer func() { deferLog = deferLog + \"A\" }()\n" +
+        "\tdefer func() { deferLog = deferLog + \"B\" }()\n" +
+        "\tdefer func() { deferLog = deferLog + \"C\" }()\n" +
+        "}\n" +
+        "func runRecover() (res string) {\n" +
+        "\tdefer func() {\n" +
+        "\t\tif r := recover(); r != nil {\n" +
+        "\t\t\tres = fmt.Sprintf(\"%v\", r)\n" +
+        "\t\t}\n" +
+        "\t}()\n" +
+        "\tpanic(\"boom\")\n" +
+        "}\n" +
+        "func makeAdder(base int) func(int) int {\n" +
+        "\tx := base\n" +
+        "\treturn func(d int) int {\n" +
+        "\t\tx = x + d\n" +
+        "\t\treturn x\n" +
+        "\t}\n" +
+        "}\n" +
+        "func main() {\n" +
+        "\ts := []int{1, 2, 3, 4, 5}\n" +
+        "\tsum := 0\n" +
+        "\tfor _, v := range s { sum += v }\n" +
+        "\tc := Counter{n: 0}\n" +
+        "\tc.Add(1)\n" +
+        "\tc.Add(1)\n" +
+        "\tm := make(map[string]int)\n" +
+        "\tm[\"k\"] = 7\n" +
+        "\t_, ok1 := m[\"k\"]\n" +
+        "\tdelete(m, \"k\")\n" +
+        "\t_, ok2 := m[\"k\"]\n" +
+        "\tadd := makeAdder(10)\n" +
+        "\t_ = add(1)\n" +
+        "\tcl := add(2)\n" +
+        "\trunDefer()\n" +
+        "\trec := runRecover()\n" +
+        "\trev := revive(func() { panic(\"caught\") })\n" +
+        "\tok1i := 0\n" +
+        "\tif ok1 { ok1i = 1 }\n" +
+        "\tok2i := 0\n" +
+        "\tif ok2 { ok2i = 1 }\n" +
+        "\tfmt.Printf(\"sum=%d|cnt=%d|map_ok=%d|map_del=%d|clos=%d|defer=%s|rec=%s|rev=%v\", sum, c.n, ok1i, ok2i, cl, deferLog, rec, rev)\n" +
+        "}\n"
+
+    var m Ref[GnoMachine] = gnovm.new_machine(500000)
+    err1 := gnovm.run_file(mut m, core_src)
+    var core_ok i64 = 0
+    if len(err1) == 0 {
+        core_ok = 1
+    }
+    print_str("core_exec_ok=" + i64_to_str(core_ok) + "\n")
+    print_str("out=" + m.stdout + "\n")
+
+    // 2. Orthogonal Persistent Object Store (std/avl) + Atomic O(1) Rollback on OOG & Panic
+    realm_src := "// PKGPATH: gno.land/r/demo/vault\npackage vault\nvar Balance = 100\nfunc Deposit(n int) int {\n\tBalance = Balance + n\n\treturn Balance\n}\nfunc LoopBurn() {\n\tBalance = 9999\n\tfor i := 0; i < 10000; i++ {\n\t\tBalance = Balance + 1\n\t}\n}\nfunc FailPanic() {\n\tBalance = 7777\n\tpanic(\"abort\")\n}\n"
+    var vm Ref[GnoMachine] = gnovm.new_machine(500000)
+    dep_err := gnovm.deploy_package(mut vm, realm_src)
+    root0 := gnovm.store_root_hash(vm.store)
+
+    // Successful tx: Deposit(50) -> Balance = 150
+    var args50 []str = make([]str, 0)
+    push(mut args50, "50")
+    v1, e1 := gnovm.call_pkg_tx(mut vm, "gno.land/r/demo/vault", "Deposit", args50, 500000)
+    root1 := gnovm.store_root_hash(vm.store)
+
+    // OOG tx: LoopBurn with tiny gas limit -> must fail & roll back Balance to 150 and root to root1!
+    _, e_oog := gnovm.call_pkg_tx(mut vm, "gno.land/r/demo/vault", "LoopBurn", make([]str, 0), 200)
+    root_after_oog := gnovm.store_root_hash(vm.store)
+
+    // Panic tx: FailPanic -> must fail & roll back Balance to 150 and root to root1!
+    _, e_pan := gnovm.call_pkg_tx(mut vm, "gno.land/r/demo/vault", "FailPanic", make([]str, 0), 500000)
+    root_after_pan := gnovm.store_root_hash(vm.store)
+
+    // Confirm Balance is still 150 by depositing 5 -> 155
+    var args5 []str = make([]str, 0)
+    push(mut args5, "5")
+    v2, e2 := gnovm.call_pkg_tx(mut vm, "gno.land/r/demo/vault", "Deposit", args5, 500000)
+
+    var persist_ok i64 = 0
+    if len(dep_err) == 0 && len(e1) == 0 && v1 == "150" && len(e2) == 0 && v2 == "155" {
+        persist_ok = 1
+    }
+    var oog_ok i64 = 0
+    if len(e_oog) > 0 && root_after_oog == root1 {
+        oog_ok = 1
+    }
+    var pan_ok i64 = 0
+    if len(e_pan) > 0 && root_after_pan == root1 {
+        pan_ok = 1
+    }
+    var root_diff i64 = 0
+    if root0 != root1 {
+        root_diff = 1
+    }
+    print_str("store_persist_ok=" + i64_to_str(persist_ok) +
+        " rollback_oog_ok=" + i64_to_str(oog_ok) +
+        " rollback_panic_ok=" + i64_to_str(pan_ok) +
+        " root_diff=" + i64_to_str(root_diff) + "\n")
+
+    // 3. Object metadata check (ObjectID, OwnerID, CrossingStamp)
+    oid, owner, stamp := gnovm.store_pkg_meta(vm.store, "gno.land/r/demo/vault")
+    var meta_ok i64 = 0
+    if len(oid) > 0 && owner == "gno.land/r/demo/vault" && stamp >= 1 {
+        meta_ok = 1
+    }
+    print_str("meta_ok=" + i64_to_str(meta_ok) + "\n")
+    return 0
+}

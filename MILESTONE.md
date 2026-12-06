@@ -1,24 +1,26 @@
-# Active Milestone: M32 — Certified `packages/gnovm` Frontend in Pure Aion (#6344 Metered Accumulate-Mode Preprocessor + #6580 Static `mut`/`scoped` Checker)
+# Active Milestone: M33 — `gnovm` Core Machine, Orthogonal Persistent Object Store (`std/avl`) & Upstream `gnovm/tests/files/` Execution
 
-**Status:** DONE (106/106, 0 leaks, 78105 ms)
+**Status:** DONE (109/109, 0 leaks, 57406 ms)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Build the production Go/Gno compiler frontend of `gnovm` in pure zero-GC Aion (`packages/gnovm/`), directly implementing the architecture of `gnolang/gno` Issue #6344 and PR #6580:
-1. **Full Go/Gno Lexer (`packages/gnovm/lexer.ao`):**
-   - All Go/Gno tokens, auto-semicolon insertion (matching `go/scanner`), raw & interpreted strings, rune literals, comments, `// PKGPATH:` & `// GNO:` directives, and `0.10` `mut`/`scoped` keywords.
-2. **Full Go/Gno AST & Parser (`packages/gnovm/ast.ao`, `packages/gnovm/parser.ao`):**
-   - `package`, single/grouped `import`, `const`/`var`/`type` (`struct`, `interface`, `*T`, `[]T`, `[N]T`, `map[K]V`, `func`, `mut`, `scoped`), `func` with receivers & `cur realm`, `if` (with init), `for` (C-style/while/range), `switch`/`case`/`default`, `defer`, `return` (multi-value), composite literals, closures, `cross(cur)`, type assertions `v.(T)` & `v.(mut *T)`.
-3. **Metered Accumulate-Mode Preprocessor & #6580 Interrealm v3 Static Checker (`packages/gnovm/preprocess.ao`):**
-   - Accumulates ALL diagnostics in a single pass with `OpCPUSlopeCheckNode` gas metering.
-   - Detects init cycles (#6347), duplicate decls & undefined names (#6348), and arg count mismatches (#6362).
-   - Enforces PR #6580 static checks on `// GNO: 0.10` packages: Boundary Laws **B1/B2**, deep read-only vs `mut` writes, `scoped` escape (**R2/R4**), `v.(mut *T)` on read-only `any` / in `RO` mode, and **R3** foreign realm value prohibition — matching upstream refusal texts.
-4. **Upstream Stress-Test:** Parses real upstream `.upstream_gno/gnovm/tests/files/` fixtures (including `#6495` and `#6580` tests) cleanly with `0` Perceus RC leaks.
+Build the production core execution engine and orthogonal persistent object store of `gnovm` in pure zero-GC Aion (`packages/gnovm/{store.ao,values.ao,machine.ao}` + `apps/gnovm-runner/main.ao`), and flip ALL 20 real upstream `core_run` `gnolang/gno` filetests (`a1.gno`–`a27.gno`) in `eval/ledger_manifest.json` from `KnownIssue` -> `Clean`:
+1. **Orthogonal Persistent Object Store (`packages/gnovm/store.ao`):**
+   - Backed by certified persistent Merkle `std/avl`.
+   - `ObjectID` (`PkgID` + `ObjectSeq`), `OwnerID`, `IsReadonly`, `IsDirty`, `CrossingStamp` (ready for M34 #6495 & #6580).
+   - `O(1)` persistent AVL snapshot & atomic rollback on unhandled `panic` or Out-Of-Gas (`gas_limit` exceeded), plus deterministic cryptographic `MerkleRoot()`.
+2. **Full Go/Gno Runtime Values & Core Machine (`packages/gnovm/values.ao`, `packages/gnovm/machine.ao`):**
+   - Full `TypedValue` (`int`/`int64`/`uint8`/`byte`/`rune`/`string`/`bool`/`nil`/array/slice with `len`+`cap`/map/struct/pointer/closure/interface/type-val/multi-val).
+   - Pointer & value receivers (including addressable auto-addressing `a.Add(4)` on `func (h *IntArray) Add`), structs (named & positional), fixed arrays (`[N]T`, `[const]T`, `[...]T`, `==`), slices (`make([]T, len, cap)`, `append`, slicing `a[lo:hi]`, `[]byte(str)`), maps (`v, ok := m[k]`, `delete`, `range`), lexical closures with mutable reference cells, LIFO `defer` (executing on both normal return and `panic`), `panic`/`recover`/`revive`, `switch`/`case`/`default`, opcode gas metering.
+   - Core VM stdlib (`println`, `print`, `len`, `cap`, `append`, `copy`, `delete`, `make`, `new`, `panic`, `recover`, `revive`, `fmt.Println`/`Printf`/`Sprintf`, `strings`, `strconv`, `errors`).
+3. **Pure-Aion Filetest Runner & Upstream Ledger Flip (`apps/gnovm-runner/main.ao`):**
+   - Runs real upstream `.gno` files directly and passes `eval/ledger.py --self-test --verify --runner` with **20/20 `core_run` entries `Clean`** and `0` Perceus RC leaks.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 104 M1–M31 gates remain green.
-3. **M32 gates (`PASSED == TOTAL`, `TOTAL >= 106`):**
-   - **Gate 105:** `packages/gnovm` emits a `"proven"` certificate and passes `verify-cert`.
-   - **Gate 106:** `eval/tests/pass_62_gnovm_frontend.ao` builds and passes `eval/ref_m32.py frontend` (verifying full Go/Gno parsing, #6344 accumulate-mode multi-error reporting + init-cycle detection + gas metering, #6580 B1/B2/RO-write/scoped-escape/v.(mut *T)/R3 checks, AND parsing real upstream `.gno` files with `0` Perceus RC leaks).
-4. Full evaluation completes in `<= 300000 ms` (`COMPILE_MS <= 300000`).
+2. **Zero regressions:** all 106 M1–M32 gates remain green.
+3. **M33 gates (`PASSED == TOTAL`, `TOTAL >= 109`):**
+   - **Gate 107:** `packages/gnovm` (pinned to `$AVL_CERT`) emits a `"proven"` certificate and passes `verify-cert`.
+   - **Gate 108:** `eval/tests/pass_63_gnovm_core.ao` builds and passes `eval/ref_m33.py core` (structs, pointers, slices, maps, closures, `defer`, `panic`/`recover`/`revive`, persistent Merkle AVL store, and `O(1)` rollback on OOG & panic, `0` Perceus RC leaks).
+   - **Gate 109:** `apps/gnovm-runner/main.ao` builds and passes `python3 eval/ledger.py --self-test --verify --runner` with `clean >= 20` real upstream `gnolang/gno` `core_run` tests passing with `0` Perceus RC leaks.
+4. Full evaluation completes in `<= 320000 ms` (`COMPILE_MS <= 320000`).

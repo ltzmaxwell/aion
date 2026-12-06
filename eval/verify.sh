@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M32 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M33 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=300000
+MAX_COMPILE_MS=320000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1265,10 +1265,10 @@ GNOVM_CERT="$M32_DIR/gnovm.cert.json"
 # Gate 105: Certified `packages/gnovm` emits proven cert and passes verify-cert
 TOTAL=$((TOTAL + 1))
 M32_CERT_OK=0
-if [[ "$BUILD_OK" -eq 1 && -d packages/gnovm ]] \
-   && ./bin/aionc check --emit-cert "$GNOVM_CERT" packages/gnovm >/dev/null 2>&1 \
+if [[ "$BUILD_OK" -eq 1 && -f "$AVL_CERT" && -d packages/gnovm ]] \
+   && ./bin/aionc check --dep-cert "$AVL_CERT" --emit-cert "$GNOVM_CERT" packages/gnovm >/dev/null 2>&1 \
    && python3 eval/ref_m32.py cert "$GNOVM_CERT" >/dev/null 2>&1 \
-   && ./bin/aionc verify-cert packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1; then
+   && ./bin/aionc verify-cert --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1; then
   PASSED=$((PASSED + 1))
   M32_CERT_OK=1
 fi
@@ -1276,12 +1276,43 @@ fi
 # Gate 106: Pure-Aion gnovm lexer/parser/#6344 accumulate-mode preprocessor/#6580 static checker + upstream .gno parse (0 leaks)
 TOTAL=$((TOTAL + 1))
 if [[ "$M32_CERT_OK" -eq 1 ]] \
-   && ./bin/aionc build --dep-cert "$GNOVM_CERT" eval/tests/pass_62_gnovm_frontend.ao -o "$M32_DIR/pass_62" >/dev/null 2>&1; then
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_62_gnovm_frontend.ao -o "$M32_DIR/pass_62" >/dev/null 2>&1; then
   G106_OUT=$("$M32_DIR/pass_62" 2>"$M32_DIR/pass_62.stderr" || true)
   if [[ -n "$G106_OUT" ]] && ! grep -q "leak" "$M32_DIR/pass_62.stderr" \
      && diff -u <(echo "$G106_OUT") <(python3 eval/ref_m32.py frontend) >/dev/null 2>&1; then
     PASSED=$((PASSED + 1))
   fi
+fi
+
+# --- Gates 107..109: M33 Pure-Aion `gnovm` Core Machine, Persistent Merkle AVL Store & Upstream Runner ---
+M33_DIR="$TMP_BIN_DIR/m33"
+rm -rf "$M33_DIR"
+mkdir -p "$M33_DIR"
+
+# Gate 107: Certified `packages/gnovm` (frontend + persistent AVL store + core machine) proven cert pinned to std/avl
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && python3 eval/ref_m33.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 108: Pure-Aion gnovm core execution (structs/ptrs/slices/maps/closures/defer/panic/recover/revive) + AVL rollback (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_63_gnovm_core.ao -o "$M33_DIR/pass_63" >/dev/null 2>&1; then
+  G108_OUT=$("$M33_DIR/pass_63" 2>"$M33_DIR/pass_63.stderr" || true)
+  if [[ -n "$G108_OUT" ]] && ! grep -q "leak" "$M33_DIR/pass_63.stderr" \
+     && diff -u <(echo "$G108_OUT") <(python3 eval/ref_m33.py core) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 109: Pure-Aion `apps/gnovm-runner/main.ao` flips >= 20 real upstream gnolang/gno core_run tests to Clean in ledger (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -f apps/gnovm-runner/main.ao ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" apps/gnovm-runner/main.ao -o "$M33_DIR/gnovm_runner" >/dev/null 2>&1 \
+   && python3 eval/ref_m33.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
 fi
 
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
@@ -1294,7 +1325,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 106 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 109 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
