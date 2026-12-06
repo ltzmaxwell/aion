@@ -1,0 +1,125 @@
+package main
+
+import "../../packages/aionland"
+import "../../packages/tm2"
+import "std/avl"
+import "std/crypto"
+
+func main() i64 {
+    chain_id := "aion-land-1"
+    s_alice := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    s_bob   := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    pub_alice := ed25519_pubkey(s_alice)
+    pub_bob := ed25519_pubkey(s_bob)
+    addr_alice := crypto.pubkey_to_addr(pub_alice)
+    addr_bob := crypto.pubkey_to_addr(pub_bob)
+
+    // 4-validator set for BFT2 block finality
+    v1 := "1111111111111111111111111111111111111111111111111111111111111111"
+    v2 := "2222222222222222222222222222222222222222222222222222222222222222"
+    v3 := "3333333333333333333333333333333333333333333333333333333333333333"
+    v4 := "4444444444444444444444444444444444444444444444444444444444444444"
+    var vals []Validator = make([]Validator, 0)
+    push(mut vals, tm2.new_validator("val1", ed25519_pubkey(v1), 10))
+    push(mut vals, tm2.new_validator("val2", ed25519_pubkey(v2), 10))
+    push(mut vals, tm2.new_validator("val3", ed25519_pubkey(v3), 10))
+    push(mut vals, tm2.new_validator("val4", ed25519_pubkey(v4), 10))
+    vs := tm2.new_validator_set(vals)
+
+    var app Ref[AionLandApp] = aionland.app_new(chain_id, vs, "/tmp/aion_m37_prod.wal", 1)
+    aionland.bank_mint(mut app, addr_alice, 10000)
+    aionland.bank_mint(mut app, addr_bob, 1000)
+
+    // 1. Signed Amino MsgSend: Alice -> Bob 500 uaion (fee 10 uaion)
+    tx1 := aionland.sdk_sign_tx(s_alice, chain_id, 1, 100000, 10, "MsgSend", addr_bob, "500")
+    wire1 := aionland.sdk_encode_tx(tx1)
+    tx1_dec, dec_ok := aionland.sdk_decode_tx(wire1)
+    r1 := aionland.sdk_deliver_tx(mut app, tx1_dec)
+    bal_a := aionland.bank_balance(app, addr_alice)
+    bal_b := aionland.bank_balance(app, addr_bob)
+    fees := aionland.bank_balance(app, "fee_collector")
+    var send_ok i64 = 0
+    if dec_ok == 1 && r1.ok == 1 && bal_a == 9490 && bal_b == 1500 && fees == 10 {
+        send_ok = 1
+    }
+    print_str("bank_send_ok=" + i64_to_str(send_ok) + " alice=" + i64_to_str(bal_a) + " bob=" + i64_to_str(bal_b) + " fees=" + i64_to_str(fees) + "\n")
+
+    // 2. MsgAddPackage: real library `gno.land/p/nt/counter`
+    p_src := "// PKGPATH: gno.land/p/nt/counter\npackage counter\nfunc Next(n int) int { return n + 1 }\n"
+    tx2 := aionland.sdk_sign_tx(s_alice, chain_id, 2, 500000, 10, "MsgAddPackage", "gno.land/p/nt/counter", p_src)
+    r2 := aionland.sdk_deliver_tx(mut app, tx2)
+
+    // 3. MsgAddPackage: real Gno 0.10 realm `gno.land/r/sys/users` importing `gno.land/p/nt/counter`
+    users_src := "// PKGPATH: gno.land/r/sys/users\n// GNO: 0.10\npackage users\nimport \"gno.land/p/nt/counter\"\nvar total = 0\nvar latest = \"\"\nfunc Register(cur realm, name string) int {\n\ttotal = counter.Next(total)\n\tlatest = name\n\treturn total\n}\nfunc Count() int { return total }\nfunc Render(path string) string {\n\treturn \"# Users\\n- latest: @\" + latest\n}\n"
+    tx3 := aionland.sdk_sign_tx(s_alice, chain_id, 3, 500000, 10, "MsgAddPackage", "gno.land/r/sys/users", users_src)
+    r3 := aionland.sdk_deliver_tx(mut app, tx3)
+
+    // 4. MsgAddPackage: real Gno 0.10 realm `gno.land/r/demo/boards`
+    boards_src := "// PKGPATH: gno.land/r/demo/boards\n// GNO: 0.10\npackage boards\nvar postCount = 0\nvar lastTitle = \"\"\nfunc CreatePost(cur realm, title string) int {\n\tpostCount = postCount + 1\n\tlastTitle = title\n\treturn postCount\n}\nfunc Render(path string) string {\n\treturn \"# Aion Boards\\n- \" + lastTitle\n}\n"
+    tx4 := aionland.sdk_sign_tx(s_alice, chain_id, 4, 500000, 10, "MsgAddPackage", "gno.land/r/demo/boards", boards_src)
+    r4 := aionland.sdk_deliver_tx(mut app, tx4)
+
+    // 5. Negative #6580 security gate: malicious 0.10 realm violating Law B1 MUST be rejected!
+    bad_src := "// PKGPATH: gno.land/r/evil/steal\n// GNO: 0.10\npackage steal\ntype Box struct { V int }\nfunc Steal(cur realm, b mut *Box) { b.V = 0 }\n"
+    tx5 := aionland.sdk_sign_tx(s_alice, chain_id, 5, 500000, 10, "MsgAddPackage", "gno.land/r/evil/steal", bad_src)
+    r5 := aionland.sdk_deliver_tx(mut app, tx5)
+    var bad_rej i64 = 0
+    if r5.ok == 0 && str_find(r5.err, "Law B1") >= 0 {
+        bad_rej = 1
+    }
+    print_str("deploy_p_ok=" + i64_to_str(r2.ok) + " deploy_users_ok=" + i64_to_str(r3.ok) + " deploy_boards_ok=" + i64_to_str(r4.ok) + " bad_v3_rejected=" + i64_to_str(bad_rej) + "\n")
+
+    // 6. MsgCall: Register("alice") & CreatePost("Hello Aion.land")
+    tx6 := aionland.sdk_sign_tx(s_alice, chain_id, 6, 500000, 10, "MsgCall", "gno.land/r/sys/users", "Register|alice")
+    r6 := aionland.sdk_deliver_tx(mut app, tx6)
+    tx7 := aionland.sdk_sign_tx(s_alice, chain_id, 7, 500000, 10, "MsgCall", "gno.land/r/demo/boards", "CreatePost|Hello Aion.land")
+    r7 := aionland.sdk_deliver_tx(mut app, tx7)
+
+    // 7. MsgRun: ephemeral Gno script querying `r/sys/users.Count()`
+    run_src := "// PKGPATH: gno.land/r/tmp/run1\npackage main\nimport \"gno.land/r/sys/users\"\nfunc main(cur realm) { print(\"users=\", users.Count()) }\n"
+    tx8 := aionland.sdk_sign_tx(s_alice, chain_id, 8, 500000, 10, "MsgRun", "run", run_src)
+    r8 := aionland.sdk_deliver_tx(mut app, tx8)
+    print_str("call_users_ok=" + i64_to_str(r6.ok) + " call_boards_ok=" + i64_to_str(r7.ok) + " msgrun_out=" + r8.output + "\n")
+
+    // 8. Commit 4-validator BFT2 block + live aionweb Markdown Render & $source + Merkle proof verification!
+    var vseeds []str = make([]str, 0)
+    push(mut vseeds, v1)
+    push(mut vseeds, v2)
+    push(mut vseeds, v3)
+    push(mut vseeds, v4)
+    commit_ok := aionland.app_commit_bft_block(mut app, vseeds)
+
+    html_users := aionland.web_render(mut app, "/r/sys/users")
+    html_boards := aionland.web_render(mut app, "/r/demo/boards")
+    html_src := aionland.web_render(mut app, "/r/demo/boards$source")
+
+    var wu_ok i64 = 0
+    if str_find(html_users, "<h1>Users</h1>") >= 0 && str_find(html_users, "@alice") >= 0 {
+        wu_ok = 1
+    }
+    var wb_ok i64 = 0
+    if str_find(html_boards, "<h1>Aion Boards</h1>") >= 0 && str_find(html_boards, "Hello Aion.land") >= 0 {
+        wb_ok = 1
+    }
+    var ws_ok i64 = 0
+    if str_find(html_src, "func CreatePost(cur realm") >= 0 {
+        ws_ok = 1
+    }
+
+    rh := tm2.iavl_root_hash(app.store)
+    bob_key := "bank/bal/" + addr_bob
+    bob_v, bob_ok := tm2.iavl_get(app.store, bob_key)
+    steps, p_ok := tm2.iavl_prove(app.store, bob_key)
+    var proof_ok i64 = 0
+    if bob_ok == 1 && p_ok == 1 && avl.verify_proof(rh, bob_key, bob_v, steps) == 1 {
+        proof_ok = 1
+    }
+
+    tm2.iavl_close(mut app.store)
+    print_str("web_users_md_ok=" + i64_to_str(wu_ok) +
+        " web_boards_md_ok=" + i64_to_str(wb_ok) +
+        " web_src_ok=" + i64_to_str(ws_ok) +
+        " bft_commit_ok=" + i64_to_str(commit_ok) +
+        " proof_ok=" + i64_to_str(proof_ok) + "\n")
+    return 0
+}

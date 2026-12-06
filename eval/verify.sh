@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M36 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M37 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=380000
+MAX_COMPILE_MS=400000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1402,6 +1402,42 @@ if [[ "$M29_CERTS_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 118..120: M37 Phase 8 North Star — Full Production `aion.land` (`auth`/`bank`/`vm` SDK + `aionkey` CLI + `gnovm` + `tm2` + `aionweb`) ---
+M37_DIR="$TMP_BIN_DIR/m37"
+rm -rf "$M37_DIR"
+mkdir -p "$M37_DIR"
+AIONLAND_CERT="$M37_DIR/aionland.cert.json"
+
+# Gate 118: Certified `packages/aionland` emits proven cert pinned to crypto/binary/avl/tm2/gnovm and passes verify-cert
+TOTAL=$((TOTAL + 1))
+M37_CERT_OK=0
+if [[ "$M29_CERTS_OK" -eq 1 && "$M32_CERT_OK" -eq 1 && -d packages/aionland ]] \
+   && ./bin/aionc check --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" --emit-cert "$AIONLAND_CERT" packages/aionland >/dev/null 2>&1 \
+   && python3 eval/ref_m37.py cert "$AIONLAND_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" packages/aionland "$AIONLAND_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+  M37_CERT_OK=1
+fi
+
+# Gate 119: Pure-Aion `apps/aionkey/main.ao` CLI wallet & Amino tx signer (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 && -f apps/aionkey/main.ao ]] \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" --dep-cert "$AIONLAND_CERT" apps/aionkey/main.ao -o "$M37_DIR/aionkey" >/dev/null 2>&1 \
+   && python3 eval/ref_m37.py aionkey "$M37_DIR/aionkey" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 120: End-to-end Production `aion.land` (auth/bank/vm SDK, Amino MsgSend/MsgAddPackage/MsgCall/MsgRun, real p/* & r/* realms in gnovm, #6580 Law B1 rejection, 4-val BFT2 commit, Markdown aionweb & $source, Merkle proof, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" --dep-cert "$AIONLAND_CERT" eval/tests/pass_68_aionland_prod.ao -o "$M37_DIR/pass_68" >/dev/null 2>&1; then
+  G120_OUT=$("$M37_DIR/pass_68" 2>"$M37_DIR/pass_68.stderr" || true)
+  if [[ -n "$G120_OUT" ]] && ! grep -q "leak" "$M37_DIR/pass_68.stderr" \
+     && diff -u <(echo "$G120_OUT") <(python3 eval/ref_m37.py aionland_prod) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1412,7 +1448,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 117 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 120 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
