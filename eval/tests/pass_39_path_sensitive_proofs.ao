@@ -1,0 +1,47 @@
+package main
+
+// M16 Gate 59: path-sensitive `if` proving (early return + if/else branch join).
+fn clamp(x: i64, lo: i64, hi: i64) -> i64
+    requires lo <= hi
+    ensures  result >= lo && result <= hi
+{
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+fn abs_i64(x: i64) -> i64
+    ensures result >= 0
+{
+    if x < 0 {
+        return -x
+    } else {
+        return x
+    }
+}
+
+fn max_i64(a: i64, b: i64) -> i64
+    ensures result >= a && result >= b
+{
+    if a >= b {
+        return a
+    } else {
+        return b
+    }
+}
+
+fn main() -> i64 {
+    let c1 = clamp(-5, 0, 10)
+    let c2 = clamp(25, 0, 10)
+    let c3 = clamp(7, 0, 10)
+    let a1 = abs_i64(-42)
+    let m1 = max_i64(3, 9)
+    if c1 == 0 && c2 == 10 && c3 == 7 && a1 == 42 && m1 == 9 {
+        return 0
+    }
+    return 1
+}

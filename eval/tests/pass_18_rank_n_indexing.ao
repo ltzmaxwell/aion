@@ -1,0 +1,88 @@
+package main
+
+// M8 Gate: rank-2/rank-3 tensors with multi-index x[b, t, d] (row-major), rank-N tensor_zeros_f32,
+// and grad_x w.r.t. a rank-2 weight through a nested @pure call.
+// Expected stdout: y[2,3,2] (12 floats) then dL/dW[4,2] (8 floats), L = 0.5 * sum(y^2),
+// matching eval/ref_m8.py rank_n (tol=1e-5).
+@pure
+fn proj[B: dim, T: dim, D: dim, N: dim](
+    borrow x: Tensor[f32, B, T, D],
+    borrow w: Tensor[f32, D, N],
+) -> Tensor[f32, B, T, N] {
+    var y = tensor_zeros_f32(B, T, N)
+    var b: i64 = 0
+    while b < B {
+        var t: i64 = 0
+        while t < T {
+            var n: i64 = 0
+            while n < N {
+                var acc: f32 = 0.0
+                var d: i64 = 0
+                while d < D {
+                    acc = acc + x[b, t, d] * w[d, n]
+                    d = d + 1
+                }
+                y[b, t, n] = acc
+                n = n + 1
+            }
+            t = t + 1
+        }
+        b = b + 1
+    }
+    return y
+}
+
+@pure
+fn proj_loss[D: dim, N: dim, B: dim, T: dim](
+    borrow w: Tensor[f32, D, N],
+    borrow x: Tensor[f32, B, T, D],
+) -> f32 {
+    let y = proj(borrow x, borrow w)
+    var s: f32 = 0.0
+    var b: i64 = 0
+    while b < B {
+        var t: i64 = 0
+        while t < T {
+            var n: i64 = 0
+            while n < N {
+                s = s + 0.5 * y[b, t, n] * y[b, t, n]
+                n = n + 1
+            }
+            t = t + 1
+        }
+        b = b + 1
+    }
+    return s
+}
+
+fn main() -> i64 {
+    var x = tensor_zeros_f32(2, 3, 4)
+    var b: i64 = 0
+    while b < 2 {
+        var t: i64 = 0
+        while t < 3 {
+            var d: i64 = 0
+            while d < 4 {
+                x[b, t, d] = f32(b * 12 + t * 4 + d) * 0.1 - 1.0
+                d = d + 1
+            }
+            t = t + 1
+        }
+        b = b + 1
+    }
+    var w = tensor_zeros_f32(4, 2)
+    var d: i64 = 0
+    while d < 4 {
+        var n: i64 = 0
+        while n < 2 {
+            w[d, n] = f32(d * 2 + n) * 0.25 - 0.5
+            n = n + 1
+        }
+        d = d + 1
+    }
+    let y = proj(borrow x, borrow w)
+    print_tensor(borrow y)
+    let dw = grad_x(proj_loss, borrow w, borrow x)
+    print_tensor(borrow dw)
+    return 0
+}

@@ -1,0 +1,9 @@
+package main
+
+import "pkg/mathx"
+
+// Must fail with E301_CONTRACT_VIOLATION at line 7: the imported `requires x >= 1` is violated by 0.
+fn main() -> i64 {
+    let y = mathx.inc_pos(0)
+    return y
+}

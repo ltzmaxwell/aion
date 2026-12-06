@@ -1,0 +1,78 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+// Cert binds the prover's obligations to the exact source bytes (sha256).
+type Cert struct {
+	Prover      string       `json:"prover"`
+	Package     string       `json:"package,omitempty"`
+	FileHash    string       `json:"file_hash"`
+	Deps        []Dep        `json:"deps,omitempty"`
+	Status      string       `json:"status"`
+	Obligations []Obligation `json:"obligations"`
+	CertHash    string       `json:"cert_hash"`
+}
+
+const proverID = "aion-lia-interval-v1"
+
+func buildCert(fileHash, pkg string, deps []Dep, obs []Obligation) Cert {
+	c := Cert{Prover: proverID, Package: pkg, FileHash: fileHash, Deps: deps, Status: "proven", Obligations: obs}
+	if c.Obligations == nil {
+		c.Obligations = []Obligation{}
+	}
+	for _, o := range obs {
+		if o.Status != "proven" {
+			c.Status = "partial"
+		}
+	}
+	body, _ := json.Marshal(c)
+	ch := sha256.Sum256(body)
+	c.CertHash = "sha256:" + hex.EncodeToString(ch[:])
+	return c
+}
+
+// certFor builds u's cert; single-file `main` packages stay unnamed (M5 format).
+func certFor(u *Unit, obs []Obligation) Cert {
+	pkg := u.File.Package
+	if pkg == "main" {
+		pkg = ""
+	}
+	return buildCert(u.FileHash, pkg, u.Deps, obs)
+}
+
+func makeCert(u *Unit, obs []Obligation) []byte {
+	b, _ := json.MarshalIndent(certFor(u, obs), "", "  ")
+	return append(b, '\n')
+}
+
+// verifyCert re-proves the file and requires an identical, fully proven cert.
+func verifyCert(u *Unit, obs []Obligation, path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var got Cert
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return fmt.Errorf("E304_CERT_INVALID: %v", err)
+	}
+	want := certFor(u, obs)
+	if got.FileHash != want.FileHash {
+		return fmt.Errorf("E303_CERT_STALE: source hash %s does not match certificate %s", want.FileHash, got.FileHash)
+	}
+	a, _ := json.Marshal(got)
+	b, _ := json.Marshal(want)
+	if !bytes.Equal(a, b) {
+		return fmt.Errorf("E304_CERT_INVALID: certificate does not match re-checked obligations")
+	}
+	if got.Status != "proven" {
+		return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
+	}
+	return nil
+}

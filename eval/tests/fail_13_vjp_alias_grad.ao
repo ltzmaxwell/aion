@@ -1,0 +1,16 @@
+package main
+
+// M13 Gate 49b (negative): passing the same `mut g` twice as two gradient outputs
+// in value_and_grads violates Aion's borrow aliasing rule -> E102_MUT_ALIAS at line 14.
+@pure
+fn two_loss[D: dim](borrow a: Tensor[f32, D], borrow b: Tensor[f32, D]) -> f32 {
+    return a[0] * b[0] + a[1] * b[1]
+}
+
+fn main() -> i64 {
+    let a = tensor_f32(1.0, 2.0)
+    let b = tensor_f32(3.0, 4.0)
+    var g = tensor_zeros_f32(2)
+    let loss = value_and_grads(two_loss, 2, borrow a, borrow b, mut g, mut g)
+    return 0
+}

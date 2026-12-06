@@ -1,0 +1,964 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Decidable core: contracts are linearized over i64 params and checked
+// against the box (interval) implied by the fn's own `requires`. Products of
+// two non-constant forms become opaque atoms; anything else is "unknown".
+
+type lin struct {
+	c map[string]int64
+	k int64
+}
+
+func linConst(k int64) lin  { return lin{c: map[string]int64{}, k: k} }
+func linVar(n string) lin   { return lin{c: map[string]int64{n: 1}} }
+func (a lin) isConst() bool { return len(a.c) == 0 }
+func (a lin) scale(s int64) lin {
+	r := linConst(a.k * s)
+	if s != 0 {
+		for v, x := range a.c {
+			r.c[v] = x * s
+		}
+	}
+	return r
+}
+func (a lin) add(b lin) lin {
+	r := linConst(a.k + b.k)
+	for v, x := range a.c {
+		r.c[v] = x
+	}
+	for v, x := range b.c {
+		if r.c[v] += x; r.c[v] == 0 {
+			delete(r.c, v)
+		}
+	}
+	return r
+}
+
+func (a lin) String() string {
+	keys := make([]string, 0, len(a.c))
+	for v := range a.c {
+		keys = append(keys, v)
+	}
+	sort.Strings(keys)
+	parts := []string{}
+	for _, v := range keys {
+		parts = append(parts, fmt.Sprintf("%d*%s", a.c[v], v))
+	}
+	parts = append(parts, fmt.Sprint(a.k))
+	return strings.Join(parts, " + ")
+}
+
+// linearize maps an expression to a linear form; ok=false when out of the core.
+func linearize(e Expr, env map[string]lin) (lin, bool) {
+	switch x := e.(type) {
+	case *IntLitExpr:
+		return linConst(x.Val), true
+	case *IdentExpr:
+		l, ok := env[x.Name]
+		return l, ok
+	case *CallExpr: // result atom of a composed (certified) call, if any
+		l, ok := env[callKey(x)]
+		return l, ok
+	case *UnaryExpr:
+		if x.Op != "-" {
+			return lin{}, false
+		}
+		l, ok := linearize(x.X, env)
+		return l.scale(-1), ok
+	case *BinaryExpr:
+		if x.Op != "+" && x.Op != "-" && x.Op != "*" {
+			return lin{}, false
+		}
+		a, ok1 := linearize(x.Left, env)
+		b, ok2 := linearize(x.Right, env)
+		if !ok1 || !ok2 {
+			return lin{}, false
+		}
+		switch {
+		case x.Op == "+":
+			return a.add(b), true
+		case x.Op == "-":
+			return a.add(b.scale(-1)), true
+		case b.isConst():
+			return a.scale(b.k), true
+		case a.isConst():
+			return b.scale(a.k), true
+		}
+		s := []string{a.String(), b.String()}
+		sort.Strings(s)
+		return linVar("(" + s[0] + ")*(" + s[1] + ")"), true
+	}
+	return lin{}, false
+}
+
+// cons is `L >= 0`, `L == 0` or `L != 0`.
+type cons struct {
+	L  lin
+	op string
+}
+
+// constraints splits a contract on `&&` into linear constraints.
+func constraints(e Expr, env map[string]lin) ([]cons, bool) {
+	b, ok := e.(*BinaryExpr)
+	if !ok {
+		return nil, false
+	}
+	if b.Op == "&&" {
+		l, ok1 := constraints(b.Left, env)
+		r, ok2 := constraints(b.Right, env)
+		return append(l, r...), ok1 && ok2
+	}
+	a, ok1 := linearize(b.Left, env)
+	c, ok2 := linearize(b.Right, env)
+	if !ok1 || !ok2 {
+		return nil, false
+	}
+	d := a.add(c.scale(-1))
+	switch b.Op {
+	case ">=":
+		return []cons{{d, ">="}}, true
+	case ">":
+		return []cons{{d.add(linConst(-1)), ">="}}, true
+	case "<=":
+		return []cons{{d.scale(-1), ">="}}, true
+	case "<":
+		return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true
+	case "==":
+		return []cons{{d, "=="}}, true
+	case "!=":
+		return []cons{{d, "!="}}, true
+	}
+	return nil, false
+}
+
+// negConstraints returns the integer negation of a single comparison expression.
+func negConstraints(e Expr, env map[string]lin) ([]cons, bool) {
+	b, ok := e.(*BinaryExpr)
+	if !ok {
+		return nil, false
+	}
+	a, ok1 := linearize(b.Left, env)
+	c, ok2 := linearize(b.Right, env)
+	if !ok1 || !ok2 {
+		return nil, false
+	}
+	d := a.add(c.scale(-1))
+	switch b.Op {
+	case ">=":
+		return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true // a < b
+	case ">":
+		return []cons{{d.scale(-1), ">="}}, true // a <= b
+	case "<=":
+		return []cons{{d.add(linConst(-1)), ">="}}, true // a > b
+	case "<":
+		return []cons{{d, ">="}}, true // a >= b
+	case "==":
+		return []cons{{d, "!="}}, true
+	case "!=":
+		return []cons{{d, "=="}}, true
+	}
+	return nil, false
+}
+
+func cloneBox(b box) box {
+	r := make(box, len(b))
+	for k, v := range b {
+		r[k] = v
+	}
+	return r
+}
+
+func cloneFacts(fs []cons) []cons {
+	if len(fs) == 0 {
+		return nil
+	}
+	r := make([]cons, len(fs))
+	copy(r, fs)
+	return r
+}
+
+func cloneEnv(e map[string]lin) map[string]lin {
+	r := make(map[string]lin, len(e))
+	for k, v := range e {
+		r[k] = v
+	}
+	return r
+}
+
+func addFact(bx box, facts *[]cons, c cons) {
+	bx.tighten(c)
+	if c.op == "==" {
+		*facts = append(*facts, cons{c.L, ">="}, cons{c.L.scale(-1), ">="}, c)
+	} else {
+		*facts = append(*facts, c)
+	}
+	propagateBox(bx, *facts)
+}
+
+// propagateBox tightens single-variable interval bounds using multi-variable facts (e.g. a >= b && b >= 1 => a >= 1).
+func propagateBox(bx box, facts []cons) {
+	for pass := 0; pass < 3; pass++ {
+		changed := false
+		for _, f := range facts {
+			if f.op != ">=" || len(f.L.c) < 2 {
+				continue
+			}
+			for v, a := range f.L.c {
+				if a != 1 && a != -1 {
+					continue
+				}
+				// a*v + rest >= 0  =>  a*v + max(rest) >= 0
+				rest := lin{c: map[string]int64{}, k: f.L.k}
+				for u, cu := range f.L.c {
+					if u != v {
+						rest.c[u] = cu
+					}
+				}
+				_, hi, _, hiInf := bx.rng(rest)
+				if hiInf {
+					continue
+				}
+				iv := bx.get(v)
+				bound := -hi * a
+				if a == 1 && (iv.loInf || bound > iv.lo) {
+					iv.lo, iv.loInf = bound, false
+					bx[v] = iv
+					changed = true
+				}
+				if a == -1 && (iv.hiInf || bound < iv.hi) {
+					iv.hi, iv.hiInf = bound, false
+					bx[v] = iv
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+// provesRel soundly checks whether bx + linear facts imply c.
+func provesRel(bx box, facts []cons, c cons) bool {
+	if bx.proves(c) {
+		return true
+	}
+	switch c.op {
+	case "==":
+		return provesRel(bx, facts, cons{c.L, ">="}) && provesRel(bx, facts, cons{c.L.scale(-1), ">="})
+	case ">=":
+		for i, f := range facts {
+			if f.op != ">=" {
+				continue
+			}
+			rem := c.L.add(f.L.scale(-1))
+			if bx.proves(cons{rem, ">="}) {
+				return true
+			}
+			for j := i; j < len(facts); j++ {
+				g := facts[j]
+				if g.op != ">=" {
+					continue
+				}
+				if bx.proves(cons{rem.add(g.L.scale(-1)), ">="}) {
+					return true
+				}
+			}
+		}
+	case "!=":
+		return provesRel(bx, facts, cons{c.L.add(linConst(-1)), ">="}) || provesRel(bx, facts, cons{c.L.scale(-1).add(linConst(-1)), ">="})
+	}
+	return false
+}
+
+// refutesRel checks whether bx + linear facts imply c is always false.
+func refutesRel(bx box, facts []cons, c cons) bool {
+	if bx.refutes(c) {
+		return true
+	}
+	switch c.op {
+	case ">=":
+		return provesRel(bx, facts, cons{c.L.scale(-1).add(linConst(-1)), ">="})
+	case "==":
+		return provesRel(bx, facts, cons{c.L, "!="})
+	case "!=":
+		return provesRel(bx, facts, cons{c.L, "=="})
+	}
+	return false
+}
+
+type ival struct {
+	lo, hi       int64
+	loInf, hiInf bool
+}
+
+var unbounded = ival{loInf: true, hiInf: true}
+
+type box map[string]ival
+
+func (bx box) get(v string) ival {
+	if iv, ok := bx[v]; ok {
+		return iv
+	}
+	return unbounded
+}
+
+// rng returns the exact min/max of L over the box.
+func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
+	lo, hi = L.k, L.k
+	for v, a := range L.c {
+		iv := bx.get(v)
+		l, h, li, hi2 := iv.lo, iv.hi, iv.loInf, iv.hiInf
+		if a < 0 {
+			l, h, li, hi2 = h, l, hi2, li
+		}
+		loInf = loInf || li
+		hiInf = hiInf || hi2
+		lo += a * l
+		hi += a * h
+	}
+	return
+}
+
+func (bx box) proves(c cons) bool {
+	lo, hi, li, hinf := bx.rng(c.L)
+	switch c.op {
+	case ">=":
+		return !li && lo >= 0
+	case "==":
+		return !li && !hinf && lo == 0 && hi == 0
+	}
+	return (!li && lo > 0) || (!hinf && hi < 0)
+}
+
+func (bx box) refutes(c cons) bool {
+	lo, hi, li, hinf := bx.rng(c.L)
+	switch c.op {
+	case ">=":
+		return !hinf && hi < 0
+	case "==":
+		return (!li && lo > 0) || (!hinf && hi < 0)
+	}
+	return !li && !hinf && lo == 0 && hi == 0
+}
+
+func (bx box) tighten(c cons) {
+	if len(c.L.c) != 1 || c.op == "!=" {
+		return
+	}
+	for v, a := range c.L.c {
+		if a != 1 && a != -1 {
+			return
+		}
+		iv := bx.get(v)
+		bound := -c.L.k * a // a*v + k >= 0  =>  v >= -k (a=1) or v <= k (a=-1)
+		if (a == 1 || c.op == "==") && (iv.loInf || bound > iv.lo) {
+			iv.lo, iv.loInf = bound, false
+		}
+		if (a == -1 || c.op == "==") && (iv.hiInf || bound < iv.hi) {
+			iv.hi, iv.hiInf = bound, false
+		}
+		bx[v] = iv
+	}
+}
+
+type Obligation struct {
+	Fn      string `json:"fn"`
+	Kind    string `json:"kind"`
+	Callee  string `json:"callee,omitempty"`
+	Line    int    `json:"line"`
+	Col     int    `json:"col"`
+	Formula string `json:"formula"`
+	Status  string `json:"status"`
+}
+
+type retPath struct {
+	bx    box
+	facts []cons
+	ret   lin
+}
+
+type prover struct {
+	file          string
+	funcs         map[string]*FnDecl
+	fn            *FnDecl
+	bx            box
+	facts         []cons
+	env           map[string]lin
+	fresh         int
+	obs           []Obligation
+	diag          *Diagnostic
+	returns       []retPath
+	hasUnknownRet bool
+}
+
+func proveFile(f *File) ([]Obligation, *Diagnostic) {
+	p := &prover{file: f.Path, funcs: map[string]*FnDecl{}}
+	for _, fn := range f.Funcs {
+		p.funcs[fn.Name] = fn
+	}
+	for _, fn := range f.Funcs {
+		if fn.ExternABI != "" || fn.Imported {
+			continue
+		}
+		p.proveFn(fn)
+		if p.diag != nil {
+			return nil, p.diag
+		}
+	}
+	return p.obs, nil
+}
+
+func paramEnv(fn *FnDecl) map[string]lin {
+	env := map[string]lin{}
+	for _, d := range fn.DimParams {
+		env[d] = linVar(d)
+	}
+	for _, prm := range fn.Params {
+		env[prm.Name] = linVar(prm.Name)
+	}
+	return env
+}
+
+// requiresState is the interval box + relational facts implied by fn's own linear `requires`.
+func requiresState(fn *FnDecl) (box, []cons) {
+	bx := box{}
+	var facts []cons
+	env := paramEnv(fn)
+	for _, ct := range fn.Contracts {
+		if ct.Kind != "requires" {
+			continue
+		}
+		cs, _ := constraints(ct.Expr, env)
+		for _, c := range cs {
+			addFact(bx, &facts, c)
+		}
+	}
+	return bx, facts
+}
+
+func (p *prover) proveFn(fn *FnDecl) {
+	p.fn = fn
+	p.bx, p.facts = requiresState(fn)
+	p.env = paramEnv(fn)
+	p.returns = nil
+	p.hasUnknownRet = false
+	p.walk(fn.Body)
+	if p.diag != nil {
+		return
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind != "ensures" {
+			continue
+		}
+		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
+		if fn.RetType.Name == "i64" && !p.hasUnknownRet && len(p.returns) > 0 {
+			allProven := true
+			var formula string
+			for _, rp := range p.returns {
+				env := paramEnv(fn)
+				env["result"] = rp.ret
+				cs, ok := constraints(ct.Expr, env)
+				if !ok {
+					allProven = false
+					break
+				}
+				fStr, st := p.judgeAt(cs, ct.Span, fn, rp.bx, rp.facts)
+				if p.diag != nil {
+					return
+				}
+				if formula == "" {
+					formula = fStr
+				}
+				if st != "proven" {
+					allProven = false
+				}
+			}
+			ob.Formula = formula
+			if allProven {
+				ob.Status = "proven"
+			}
+		}
+		if p.diag != nil {
+			return
+		}
+		p.obs = append(p.obs, ob)
+	}
+}
+
+// judgeAt proves every constraint under (bx, facts), or reports E302 with a concrete counterexample.
+func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (string, string) {
+	status, parts := "proven", []string{}
+	for _, c := range cs {
+		parts = append(parts, c.L.String()+" "+c.op+" 0")
+		if provesRel(bx, facts, c) {
+			continue
+		}
+		status = "unknown"
+		if cex := p.counterexample(c, fn, bx); cex != nil {
+			p.diag = &Diagnostic{
+				ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
+				File:           p.file,
+				Span:           sp,
+				Message:        fmt.Sprintf("postcondition of %q is false for some inputs satisfying its requires (%s %s 0)", fn.Name, c.L.String(), c.op),
+				Counterexample: cex,
+			}
+		}
+	}
+	return strings.Join(parts, " && "), status
+}
+
+// counterexample searches box vertices (pushed outward on unbounded sides)
+// for a point that satisfies all `requires` but violates c.
+func (p *prover) counterexample(c cons, fn *FnDecl, bx box) map[string]any {
+	env := paramEnv(fn)
+	for v := range c.L.c {
+		if _, ok := env[v]; !ok {
+			return nil // opaque atom: no concrete witness
+		}
+	}
+	for _, dir := range []int64{-1, 1} {
+		for _, K := range []int64{0, 1, 10, 1000, 1000000} {
+			pt := map[string]int64{}
+			for v := range env {
+				want := dir * c.L.c[v] // dir=-1 minimizes L, dir=1 maximizes it
+				iv := bx.get(v)
+				switch {
+				case want < 0 && !iv.loInf:
+					pt[v] = iv.lo
+				case want < 0 && !iv.hiInf:
+					pt[v] = iv.hi - K
+				case want < 0:
+					pt[v] = -K
+				case !iv.hiInf:
+					pt[v] = iv.hi
+				case !iv.loInf:
+					pt[v] = iv.lo + K
+				default:
+					pt[v] = K
+				}
+			}
+			if !evalCons(c, pt) && p.requiresHold(fn, pt) {
+				cex := map[string]any{}
+				for _, prm := range fn.Params {
+					cex[prm.Name] = pt[prm.Name]
+				}
+				return cex
+			}
+		}
+	}
+	return nil
+}
+
+func evalCons(c cons, pt map[string]int64) bool {
+	v := c.L.k
+	for n, a := range c.L.c {
+		v += a * pt[n]
+	}
+	switch c.op {
+	case ">=":
+		return v >= 0
+	case "==":
+		return v == 0
+	}
+	return v != 0
+}
+
+func (p *prover) requiresHold(fn *FnDecl, pt map[string]int64) bool {
+	env := paramEnv(fn)
+	for _, ct := range fn.Contracts {
+		if ct.Kind != "requires" {
+			continue
+		}
+		cs, ok := constraints(ct.Expr, env)
+		if !ok {
+			return false
+		}
+		for _, c := range cs {
+			if !evalCons(c, pt) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *prover) opaque() lin {
+	p.fresh++
+	return linVar(fmt.Sprintf("$%d", p.fresh))
+}
+
+func (p *prover) bind(name string, e Expr) {
+	if l, ok := linearize(e, p.env); ok {
+		p.env[name] = l
+	} else {
+		p.env[name] = p.opaque()
+	}
+}
+
+// walk symbolically executes stmts; returns true once a return is reached.
+func (p *prover) walk(stmts []Stmt) bool {
+	for _, st := range stmts {
+		if p.diag != nil {
+			return true
+		}
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			p.calls(s.Init)
+			p.bind(s.Name, s.Init)
+		case *AssignStmt:
+			p.calls(s.Value)
+			p.bind(s.Name, s.Value)
+		case *IndexAssignStmt:
+			p.calls(s.Index)
+			for _, e := range s.Rest {
+				p.calls(e)
+			}
+			p.calls(s.Value)
+		case *ExprStmt:
+			p.calls(s.Expr)
+		case *ReturnStmt:
+			if s.Value != nil {
+				p.calls(s.Value)
+				if l, ok := linearize(s.Value, p.env); ok {
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l})
+				} else {
+					p.hasUnknownRet = true
+				}
+			}
+			return true
+		case *RegionStmt:
+			if p.walk(s.Body) {
+				return true
+			}
+		case *IfStmt:
+			p.calls(s.Cond)
+			if p.walkIf(s) {
+				return true
+			}
+		case *WhileStmt:
+			if len(s.Invariants) > 0 {
+				p.walkWhileInv(s)
+			} else {
+				p.havoc(s.Body)
+				p.calls(s.Cond)
+				p.branch(s.Body)
+			}
+		}
+	}
+	return false
+}
+
+// walkIf proves both branches path-sensitively under cond / !cond and propagates !cond past early returns.
+func (p *prover) walkIf(s *IfStmt) bool {
+	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+
+	// Then branch
+	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	if cs, ok := constraints(s.Cond, origEnv); ok {
+		for _, c := range cs {
+			addFact(p.bx, &p.facts, c)
+		}
+	}
+	thenRet := p.walk(s.Then)
+	if p.diag != nil {
+		return true
+	}
+
+	// Else branch
+	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	if cs, ok := negConstraints(s.Cond, origEnv); ok {
+		for _, c := range cs {
+			addFact(p.bx, &p.facts, c)
+		}
+	}
+	elseRet := false
+	if len(s.Else) > 0 {
+		elseRet = p.walk(s.Else)
+		if p.diag != nil {
+			return true
+		}
+	}
+
+	if thenRet && elseRet {
+		return true
+	}
+	p.bx, p.facts, p.env = origBx, origFacts, origEnv
+	if thenRet && !elseRet {
+		if cs, ok := negConstraints(s.Cond, p.env); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
+		}
+		return false
+	}
+	if !thenRet && elseRet {
+		if cs, ok := constraints(s.Cond, p.env); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
+		}
+		return false
+	}
+	p.havoc(s.Then)
+	p.havoc(s.Else)
+	return false
+}
+
+func collectAssigned(stmts []Stmt, out map[string]bool) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *AssignStmt:
+			out[s.Name] = true
+		case *VarDeclStmt:
+			out[s.Name] = true
+		case *IfStmt:
+			collectAssigned(s.Then, out)
+			collectAssigned(s.Else, out)
+		case *WhileStmt:
+			collectAssigned(s.Body, out)
+		case *RegionStmt:
+			collectAssigned(s.Body, out)
+		}
+	}
+}
+
+// walkWhileInv verifies loop invariants by induction (base + step) and assumes invariant && !cond after the loop.
+func (p *prover) walkWhileInv(s *WhileStmt) {
+	// 1. Base case: invariants must hold at loop entry.
+	for _, inv := range s.Invariants {
+		cs, ok := constraints(inv.Expr, p.env)
+		if !ok {
+			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+				Message: "loop invariant is outside the linear prover core at loop entry"}
+			return
+		}
+		parts := []string{}
+		for _, c := range cs {
+			parts = append(parts, c.L.String()+" "+c.op+" 0")
+			if !provesRel(p.bx, p.facts, c) {
+				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+					Message: fmt.Sprintf("loop invariant cannot be proved at loop entry (%s %s 0)", c.L.String(), c.op)}
+				return
+			}
+		}
+		p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
+			Formula: strings.Join(parts, " && "), Status: "proven"})
+	}
+
+	// 2. Inductive step: havoc loop-modified vars, assume invariants && cond, walk body, re-check invariants.
+	mod := map[string]bool{}
+	collectAssigned(s.Body, mod)
+	modNames := make([]string, 0, len(mod))
+	for v := range mod {
+		modNames = append(modNames, v)
+	}
+	sort.Strings(modNames)
+
+	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	for _, v := range modNames {
+		p.env[v] = p.opaque()
+	}
+	if cs, ok := constraints(s.Cond, p.env); ok {
+		for _, c := range cs {
+			addFact(p.bx, &p.facts, c)
+		}
+	}
+	for _, inv := range s.Invariants {
+		if cs, ok := constraints(inv.Expr, p.env); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
+		}
+	}
+	p.calls(s.Cond)
+	p.walk(s.Body)
+	if p.diag != nil {
+		return
+	}
+	for _, inv := range s.Invariants {
+		cs, ok := constraints(inv.Expr, p.env)
+		if !ok {
+			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+				Message: "loop invariant is outside the linear prover core after loop body"}
+			return
+		}
+		parts := []string{}
+		for _, c := range cs {
+			parts = append(parts, c.L.String()+" "+c.op+" 0")
+			if !provesRel(p.bx, p.facts, c) {
+				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+					Message: fmt.Sprintf("loop invariant is not preserved by loop body (%s %s 0)", c.L.String(), c.op)}
+				return
+			}
+		}
+		p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
+			Formula: strings.Join(parts, " && "), Status: "proven"})
+	}
+
+	// 3. Post-loop state: fresh symbolic values for modified vars satisfying invariants && !cond.
+	p.bx, p.facts, p.env = origBx, origFacts, origEnv
+	for _, v := range modNames {
+		p.env[v] = p.opaque()
+	}
+	for _, inv := range s.Invariants {
+		if cs, ok := constraints(inv.Expr, p.env); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
+		}
+	}
+	if cs, ok := negConstraints(s.Cond, p.env); ok {
+		for _, c := range cs {
+			addFact(p.bx, &p.facts, c)
+		}
+	}
+}
+
+// branch walks each block from the current env, then forgets anything assigned.
+func (p *prover) branch(blocks ...[]Stmt) {
+	savedBx, savedFacts, savedEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+	for _, b := range blocks {
+		p.bx, p.facts, p.env = cloneBox(savedBx), cloneFacts(savedFacts), cloneEnv(savedEnv)
+		p.walk(b)
+	}
+	p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
+	for _, b := range blocks {
+		p.havoc(b)
+	}
+}
+
+func (p *prover) havoc(stmts []Stmt) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *AssignStmt:
+			p.env[s.Name] = p.opaque()
+		case *VarDeclStmt:
+			p.env[s.Name] = p.opaque()
+		case *IfStmt:
+			p.havoc(s.Then)
+			p.havoc(s.Else)
+		case *WhileStmt:
+			p.havoc(s.Body)
+		case *RegionStmt:
+			p.havoc(s.Body)
+		}
+	}
+}
+
+// calls checks the `requires` of every callee in e against its arguments.
+func (p *prover) calls(e Expr) {
+	switch x := e.(type) {
+	case *BinaryExpr:
+		p.calls(x.Left)
+		p.calls(x.Right)
+	case *UnaryExpr:
+		p.calls(x.X)
+	case *IndexExpr:
+		p.calls(x.Index)
+		for _, e := range x.Rest {
+			p.calls(e)
+		}
+	case *CallExpr:
+		for _, a := range x.Args {
+			p.calls(a.Expr)
+		}
+		if x.Callee == "value_and_grads" && len(x.Args) >= 2 && p.diag == nil {
+			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
+				if callee, ok := p.funcs[id.Name]; ok && len(x.Args) >= 2+len(callee.Params) {
+					syn := &CallExpr{Callee: callee.Name, Args: x.Args[2 : 2+len(callee.Params)], Span: x.Span}
+					p.checkCall(syn, callee)
+				}
+			}
+		} else if callee, ok := p.funcs[x.Callee]; ok && p.diag == nil {
+			p.checkCall(x, callee)
+			if callee.Imported {
+				p.compose(x, callee)
+			}
+		}
+		for _, a := range x.Args {
+			if id, ok := a.Expr.(*IdentExpr); ok && a.Mode == ModeMut {
+				p.env[id.Name] = p.opaque()
+			}
+		}
+	}
+}
+
+func (p *prover) checkCall(x *CallExpr, callee *FnDecl) {
+	if len(x.Args) != len(callee.Params) {
+		return
+	}
+	sub := p.argSub(x, callee)
+	for _, ct := range callee.Contracts {
+		if ct.Kind != "requires" {
+			continue
+		}
+		cs, ok := constraints(ct.Expr, sub)
+		if !ok {
+			continue // mentions dims/floats: left to the runtime check
+		}
+		ob := Obligation{Fn: p.fn.Name, Kind: "requires", Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Status: "proven"}
+		parts := []string{}
+		for _, c := range cs {
+			parts = append(parts, c.L.String()+" "+c.op+" 0")
+			if refutesRel(p.bx, p.facts, c) {
+				p.diag = &Diagnostic{
+					ErrorCode:     "E301_CONTRACT_VIOLATION",
+					File:          p.file,
+					Span:          x.Span,
+					Message:       fmt.Sprintf("call to %q always violates its precondition (%s %s 0)", callee.Name, c.L.String(), c.op),
+					SuggestedEdit: fmt.Sprintf("pass arguments satisfying the `requires` of %q", callee.Name),
+				}
+				return
+			}
+			if !provesRel(p.bx, p.facts, c) {
+				ob.Status = "unknown"
+			}
+		}
+		ob.Formula = strings.Join(parts, " && ")
+		p.obs = append(p.obs, ob)
+	}
+}
+
+func callKey(x *CallExpr) string { return fmt.Sprintf("call@%p", x) }
+
+// argSub maps callee params to the linearized call args (opaque if non-linear).
+func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
+	sub := map[string]lin{}
+	for i, prm := range callee.Params {
+		if l, ok := linearize(x.Args[i].Expr, p.env); ok {
+			sub[prm.Name] = l
+		} else {
+			sub[prm.Name] = p.opaque()
+		}
+	}
+	return sub
+}
+
+// compose names the result of a certified call and assumes the callee's
+// `ensures` (args substituted, pre-state) about it.
+func (p *prover) compose(x *CallExpr, callee *FnDecl) {
+	if len(x.Args) != len(callee.Params) || callee.RetType.Name != "i64" {
+		return
+	}
+	sub := p.argSub(x, callee)
+	r := p.opaque()
+	sub["result"] = r
+	for _, ct := range callee.Contracts {
+		if ct.Kind != "ensures" {
+			continue
+		}
+		cs, _ := constraints(ct.Expr, sub)
+		for _, c := range cs {
+			addFact(p.bx, &p.facts, c)
+		}
+	}
+	p.env[callKey(x)] = r
+}

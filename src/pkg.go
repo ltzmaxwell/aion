@@ -1,0 +1,185 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Dep pins an imported package to the cert its proofs are trusted from.
+type Dep struct {
+	Package  string `json:"package"`
+	CertHash string `json:"cert_hash"`
+}
+
+// Unit is what check/build/verify-cert work on: a file or a package dir,
+// plus its certified dependencies merged in under qualified names.
+type Unit struct {
+	File     *File
+	FileHash string
+	Deps     []Dep
+}
+
+func diagAt(file string, sp Span, code, msg string) *Diagnostic {
+	return &Diagnostic{ErrorCode: code, File: file, Span: sp, Message: msg}
+}
+
+// loadPackage parses every .ao file in dir into one File; the hash covers
+// names relative to dir plus bytes, so a relocated copy hashes the same.
+func loadPackage(dir string) (*File, string, *Diagnostic) {
+	paths, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
+	sort.Strings(paths)
+	if len(paths) == 0 {
+		return nil, "", diagAt(dir, Span{}, "E307_PKG_INVALID", "package directory has no .ao files")
+	}
+	name := filepath.Base(filepath.Clean(dir))
+	pkg := &File{Path: dir, Package: name}
+	h := sha256.New()
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, "", diagAt(p, Span{}, "E307_PKG_INVALID", err.Error())
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", filepath.Base(p), len(raw))
+		h.Write(raw)
+		f, d := parseFile(p, string(raw))
+		if d != nil {
+			return nil, "", d
+		}
+		if f.Package != name {
+			return nil, "", diagAt(p, Span{Line: 1, Col: 1}, "E307_PKG_INVALID",
+				fmt.Sprintf("file declares package %q, expected %q (its directory)", f.Package, name))
+		}
+		pkg.Imports = append(pkg.Imports, f.Imports...)
+		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
+	}
+	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func loadCerts(paths []string) (map[string]Cert, error) {
+	certs := map[string]Cert{}
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return nil, err
+		}
+		var c Cert
+		if err := json.Unmarshal(raw, &c); err != nil {
+			return nil, fmt.Errorf("E304_CERT_INVALID: %s: %v", p, err)
+		}
+		certs[c.Package] = c
+	}
+	return certs, nil
+}
+
+// loadUnit loads path (file or package dir) and each import, trusting the
+// import's dep cert once its hash matches the dependency sources.
+func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
+	u := &Unit{}
+	if st, err := os.Stat(path); err != nil {
+		return nil, nil, err
+	} else if st.IsDir() {
+		f, hash, d := loadPackage(path)
+		if d != nil {
+			return nil, d, nil
+		}
+		u.File, u.FileHash = f, hash
+	} else {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		f, d := parseFile(path, string(raw))
+		if d != nil {
+			return nil, d, nil
+		}
+		h := sha256.Sum256(raw)
+		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
+	}
+	if len(u.File.Imports) == 0 {
+		return u, nil, nil
+	}
+	certs, err := loadCerts(depCerts)
+	if err != nil {
+		return nil, nil, err
+	}
+	base := path
+	if st, _ := os.Stat(path); !st.IsDir() {
+		base = filepath.Dir(path)
+	}
+	for _, imp := range u.File.Imports {
+		c, ok := certs[imp.Name]
+		if !ok {
+			return nil, diagAt(u.File.Path, imp.Span, "E306_DEP_CERT_MISSING",
+				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name)), nil
+		}
+		dep, hash, d := loadPackage(resolveImportDir(base, imp.Path))
+		if d != nil {
+			return nil, d, nil
+		}
+		if hash != c.FileHash {
+			return nil, diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
+				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash)), nil
+		}
+		if buildCert(c.FileHash, c.Package, c.Deps, c.Obligations).CertHash != c.CertHash {
+			return nil, diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("certificate of %q fails its own cert_hash", imp.Name)), nil
+		}
+		if c.Status != "proven" {
+			return nil, diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
+				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status)), nil
+		}
+		qualify(dep, imp.Name)
+		u.File.Funcs = append(u.File.Funcs, dep.Funcs...)
+		u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
+	}
+	return u, nil, nil
+}
+
+// resolveImportDir resolves "std/<pkg>" via AION_STDLIB, ./src/stdlib, or <exe>/../src/stdlib;
+// all other imports resolve relative to the importing file's directory.
+func resolveImportDir(base, impPath string) string {
+	if strings.HasPrefix(impPath, "std/") {
+		rel := strings.TrimPrefix(impPath, "std/")
+		var candidates []string
+		if env := os.Getenv("AION_STDLIB"); env != "" {
+			candidates = append(candidates, filepath.Join(env, rel))
+		}
+		candidates = append(candidates, filepath.Join("src", "stdlib", rel))
+		if exe, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exe)
+			candidates = append(candidates,
+				filepath.Join(exeDir, "..", "src", "stdlib", rel),
+				filepath.Join(exeDir, "stdlib", rel),
+			)
+		}
+		for _, c := range candidates {
+			if st, err := os.Stat(c); err == nil && st.IsDir() {
+				return c
+			}
+		}
+		return filepath.Join("src", "stdlib", rel)
+	}
+	return filepath.Join(base, impPath)
+}
+
+// qualify renames a dependency's fns (and its internal calls) to pkg.fn.
+func qualify(dep *File, pkg string) {
+	own := map[string]bool{}
+	for _, fn := range dep.Funcs {
+		own[fn.Name] = true
+	}
+	for _, fn := range dep.Funcs {
+		fn.Name, fn.Imported = pkg+"."+fn.Name, true
+		walkCalls(fn.Body, func(c *CallExpr) {
+			if own[c.Callee] {
+				c.Callee = pkg + "." + c.Callee
+			}
+		})
+	}
+}

@@ -1,0 +1,37 @@
+package main
+
+// M3 Gate: Reverse-mode AD (grad of sum(rms_norm(x, w, eps)) w.r.t. x).
+// Expected stdout: 4 space-separated floats matching eval/ref_m3.py grad_rmsnorm (tol=1e-5).
+@pure
+fn rms_norm_loss[D: dim](
+    borrow x: Tensor[f32, D],
+    borrow w: Tensor[f32, D],
+    eps: f32,
+) -> f32
+    requires D > 0
+    requires eps > 0.0
+{
+    var sum_sq: f32 = 0.0
+    var i: i64 = 0
+    while i < D {
+        let v = x[i]
+        sum_sq = sum_sq + v * v
+        i = i + 1
+    }
+    let inv_rms = rsqrt(sum_sq / f32(D) + eps)
+    var loss: f32 = 0.0
+    i = 0
+    while i < D {
+        loss = loss + x[i] * inv_rms * w[i]
+        i = i + 1
+    }
+    return loss
+}
+
+fn main() -> i64 {
+    let x = tensor_f32(1.0, -2.0, 3.0, -4.0)
+    let w = tensor_f32(1.0, 1.5, 0.5, 2.0)
+    let dx = grad_x(rms_norm_loss, borrow x, borrow w, 0.000001)
+    print_tensor(borrow dx)
+    return 0
+}

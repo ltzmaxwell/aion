@@ -1,0 +1,17 @@
+package main
+
+// Valid statically provable contract + Truss-style proof certificate test.
+fn inc_pos(x: i64) -> i64
+    requires x >= 1
+    ensures  result >= 2
+{
+    return x + 1
+}
+
+fn main() -> i64 {
+    let r = inc_pos(5)
+    if r == 6 {
+        return 0
+    }
+    return 1
+}

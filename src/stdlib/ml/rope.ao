@@ -1,0 +1,29 @@
+package ml
+
+// M12 certified stdlib: half-split Rotary Position Embeddings (RoPE).
+fn rope_apply[T: dim, D: dim](
+    borrow x: Tensor[f32, T, D],
+    base: f32,
+    mut out: Tensor[f32, T, D],
+) -> i64
+    requires T >= 1 && D >= 2
+{
+    let half = D / 2
+    var t: i64 = 0
+    while t < T {
+        var i: i64 = 0
+        while i < half {
+            let freq = 1.0 / pow(base, f32(2 * i) / f32(D))
+            let angle = f32(t) * freq
+            let c = cos(angle)
+            let s = sin(angle)
+            let x0 = x[t, i]
+            let x1 = x[t, i + half]
+            out[t, i] = x0 * c - x1 * s
+            out[t, i + half] = x0 * s + x1 * c
+            i = i + 1
+        }
+        t = t + 1
+    }
+    return 0
+}

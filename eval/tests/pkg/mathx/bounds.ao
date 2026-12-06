@@ -1,0 +1,17 @@
+package mathx
+
+// M11 dependency package `mathx` (file 1 of 2). Certified once with
+// `aionc check --emit-cert mathx.cert.json eval/tests/pkg/mathx`.
+fn inc_pos(x: i64) -> i64
+    requires x >= 1
+    ensures  result >= 2
+{
+    return x + 1
+}
+
+fn add_margin(x: i64, m: i64) -> i64
+    requires m >= 0
+    ensures  result >= x
+{
+    return x + m
+}

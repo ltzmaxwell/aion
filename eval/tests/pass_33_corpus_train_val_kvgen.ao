@@ -1,0 +1,334 @@
+package main
+
+import "std/ml"
+import "../../packages/nn"
+
+// M14 Gate 53: Certified std/ml BPE encoder + multi-batch grad-accum training on train shard
+// + held-out validation loss drop + bf16 .safetensors reload + O(T) KV-cached generation.
+fn fill_mat[R: dim, C: dim](mut m: Tensor[f32, R, C], seed: i64, scale: f32) -> i64 {
+    var s: i64 = seed
+    var r: i64 = 0
+    while r < R {
+        var c: i64 = 0
+        while c < C {
+            s = (s * 1103515245 + 12345) % 2147483648
+            let u = (f32(s) / 2147483648.0) * 2.0 - 1.0
+            m[r, c] = u * scale
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return 0
+}
+
+fn fill_ones[N: dim](mut x: Tensor[f32, N]) -> i64 {
+    var i: i64 = 0
+    while i < N {
+        x[i] = 1.0
+        i = i + 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    // 1. Certified std/ml BPE encode check
+    var raw = tensor_zeros_i32(12)
+    raw[0] = 1
+    raw[1] = 2
+    raw[2] = 3
+    raw[3] = 1
+    raw[4] = 2
+    raw[5] = 4
+    raw[6] = 1
+    raw[7] = 2
+    raw[8] = 3
+    raw[9] = 2
+    raw[10] = 4
+    raw[11] = 1
+    var ma = tensor_zeros_i32(3)
+    var mb = tensor_zeros_i32(3)
+    var mo = tensor_zeros_i32(3)
+    ma[0] = 1
+    mb[0] = 2
+    mo[0] = 10
+    ma[1] = 10
+    mb[1] = 3
+    mo[1] = 11
+    ma[2] = 2
+    mb[2] = 4
+    mo[2] = 12
+    var enc_buf = tensor_zeros_i32(12)
+    let enc_len = ml.bpe_encode(borrow raw, 12, borrow ma, borrow mb, borrow mo, 3, mut enc_buf)
+    var enc_out = tensor_zeros_i32(6)
+    var ei: i64 = 0
+    while ei < 6 {
+        enc_out[ei] = enc_buf[ei]
+        ei = ei + 1
+    }
+
+    // 2. Multi-batch Transformer training with 2 micro-batches/step on train/val shards
+    let V: i64 = 32
+    let T: i64 = 8
+    let D: i64 = 8
+    let KV: i64 = 4
+    let FF: i64 = 12
+
+    let val_x = shard_load_u16("/tmp/aion_m14_val.bin", 0, T)
+    let val_y = shard_load_u16("/tmp/aion_m14_val.bin", 1, T)
+
+    var wte = tensor_zeros_f32(V, D)
+    var ln1 = tensor_zeros_f32(D)
+    var wq = tensor_zeros_f32(D, D)
+    var wk = tensor_zeros_f32(D, KV)
+    var wv = tensor_zeros_f32(D, KV)
+    var wo = tensor_zeros_f32(D, D)
+    var ln2 = tensor_zeros_f32(D)
+    var wg = tensor_zeros_f32(D, FF)
+    var wu = tensor_zeros_f32(D, FF)
+    var wd = tensor_zeros_f32(FF, D)
+    var lnf = tensor_zeros_f32(D)
+    var head = tensor_zeros_f32(D, V)
+
+    let i0 = fill_mat(mut wte, 11, 0.25)
+    let i1 = fill_ones(mut ln1)
+    let i2 = fill_mat(mut wq, 22, 0.25)
+    let i3 = fill_mat(mut wk, 33, 0.25)
+    let i4 = fill_mat(mut wv, 44, 0.25)
+    let i5 = fill_mat(mut wo, 55, 0.25)
+    let i6 = fill_ones(mut ln2)
+    let i7 = fill_mat(mut wg, 66, 0.25)
+    let i8 = fill_mat(mut wu, 77, 0.25)
+    let i9 = fill_mat(mut wd, 88, 0.25)
+    let i10 = fill_ones(mut lnf)
+    let i11 = fill_mat(mut head, 99, 0.25)
+
+    let val_before = nn.lm_loss(
+        borrow wte, borrow ln1, borrow wq, borrow wk, borrow wv, borrow wo,
+        borrow ln2, borrow wg, borrow wu, borrow wd, borrow lnf, borrow head,
+        borrow val_x, borrow val_y, 2, 1
+    )
+
+    var mwte = tensor_zeros_f32(V, D)
+    var vwte = tensor_zeros_f32(V, D)
+    var mln1 = tensor_zeros_f32(D)
+    var vln1 = tensor_zeros_f32(D)
+    var mwq = tensor_zeros_f32(D, D)
+    var vwq = tensor_zeros_f32(D, D)
+    var mwk = tensor_zeros_f32(D, KV)
+    var vwk = tensor_zeros_f32(D, KV)
+    var mwv = tensor_zeros_f32(D, KV)
+    var vwv = tensor_zeros_f32(D, KV)
+    var mwo = tensor_zeros_f32(D, D)
+    var vwo = tensor_zeros_f32(D, D)
+    var mln2 = tensor_zeros_f32(D)
+    var vln2 = tensor_zeros_f32(D)
+    var mwg = tensor_zeros_f32(D, FF)
+    var vwg = tensor_zeros_f32(D, FF)
+    var mwu = tensor_zeros_f32(D, FF)
+    var vwu = tensor_zeros_f32(D, FF)
+    var mwd = tensor_zeros_f32(FF, D)
+    var vwd = tensor_zeros_f32(FF, D)
+    var mlnf = tensor_zeros_f32(D)
+    var vlnf = tensor_zeros_f32(D)
+    var mhead = tensor_zeros_f32(D, V)
+    var vhead = tensor_zeros_f32(D, V)
+
+    var lrs = tensor_zeros_f32(6)
+    let rl = ml.cosine_lr_schedule(1, 6, 0.10, 0.02, mut lrs)
+    var train_losses = tensor_zeros_f32(6)
+
+    var step: i64 = 0
+    while step < 6 {
+        region step_arena {
+            var awte = tensor_zeros_f32(V, D)
+            var aln1 = tensor_zeros_f32(D)
+            var awq = tensor_zeros_f32(D, D)
+            var awk = tensor_zeros_f32(D, KV)
+            var awv = tensor_zeros_f32(D, KV)
+            var awo = tensor_zeros_f32(D, D)
+            var aln2 = tensor_zeros_f32(D)
+            var awg = tensor_zeros_f32(D, FF)
+            var awu = tensor_zeros_f32(D, FF)
+            var awd = tensor_zeros_f32(FF, D)
+            var alnf = tensor_zeros_f32(D)
+            var ahead = tensor_zeros_f32(D, V)
+            var step_loss: f32 = 0.0
+
+            var mb_i: i64 = 0
+            while mb_i < 2 {
+                let off = (step * 2 + mb_i) * 2
+                let bx = shard_load_u16("/tmp/aion_m14_train.bin", off, T)
+                let by = shard_load_u16("/tmp/aion_m14_train.bin", off + 1, T)
+                var gwte = tensor_zeros_f32(V, D)
+                var gln1 = tensor_zeros_f32(D)
+                var gwq = tensor_zeros_f32(D, D)
+                var gwk = tensor_zeros_f32(D, KV)
+                var gwv = tensor_zeros_f32(D, KV)
+                var gwo = tensor_zeros_f32(D, D)
+                var gln2 = tensor_zeros_f32(D)
+                var gwg = tensor_zeros_f32(D, FF)
+                var gwu = tensor_zeros_f32(D, FF)
+                var gwd = tensor_zeros_f32(FF, D)
+                var glnf = tensor_zeros_f32(D)
+                var ghead = tensor_zeros_f32(D, V)
+                let loss = value_and_grads(
+                    nn.lm_loss, 12,
+                    borrow wte, borrow ln1, borrow wq, borrow wk, borrow wv, borrow wo,
+                    borrow ln2, borrow wg, borrow wu, borrow wd, borrow lnf, borrow head,
+                    borrow bx, borrow by, 2, 1,
+                    mut gwte, mut gln1, mut gwq, mut gwk, mut gwv, mut gwo,
+                    mut gln2, mut gwg, mut gwu, mut gwd, mut glnf, mut ghead
+                )
+                step_loss = step_loss + 0.5 * loss
+                let a0 = nn.grad_accum_2d(mut awte, borrow gwte, 0.5)
+                let a1 = nn.grad_accum_1d(mut aln1, borrow gln1, 0.5)
+                let a2 = nn.grad_accum_2d(mut awq, borrow gwq, 0.5)
+                let a3 = nn.grad_accum_2d(mut awk, borrow gwk, 0.5)
+                let a4 = nn.grad_accum_2d(mut awv, borrow gwv, 0.5)
+                let a5 = nn.grad_accum_2d(mut awo, borrow gwo, 0.5)
+                let a6 = nn.grad_accum_1d(mut aln2, borrow gln2, 0.5)
+                let a7 = nn.grad_accum_2d(mut awg, borrow gwg, 0.5)
+                let a8 = nn.grad_accum_2d(mut awu, borrow gwu, 0.5)
+                let a9 = nn.grad_accum_2d(mut awd, borrow gwd, 0.5)
+                let a10 = nn.grad_accum_1d(mut alnf, borrow glnf, 0.5)
+                let a11 = nn.grad_accum_2d(mut ahead, borrow ghead, 0.5)
+                mb_i = mb_i + 1
+            }
+            train_losses[step] = step_loss
+
+            var gsq: f32 = nn.grad_l2_sq_2d(borrow awte)
+            gsq = gsq + nn.grad_l2_sq_1d(borrow aln1)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awq)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awk)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awv)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awo)
+            gsq = gsq + nn.grad_l2_sq_1d(borrow aln2)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awg)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awu)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow awd)
+            gsq = gsq + nn.grad_l2_sq_1d(borrow alnf)
+            gsq = gsq + nn.grad_l2_sq_2d(borrow ahead)
+            let gnorm = sqrt(gsq)
+            if gnorm > 1.0 {
+                let sc = 1.0 / gnorm
+                let s0 = nn.scale_grad_2d(mut awte, sc)
+                let s1 = nn.scale_grad_1d(mut aln1, sc)
+                let s2 = nn.scale_grad_2d(mut awq, sc)
+                let s3 = nn.scale_grad_2d(mut awk, sc)
+                let s4 = nn.scale_grad_2d(mut awv, sc)
+                let s5 = nn.scale_grad_2d(mut awo, sc)
+                let s6 = nn.scale_grad_1d(mut aln2, sc)
+                let s7 = nn.scale_grad_2d(mut awg, sc)
+                let s8 = nn.scale_grad_2d(mut awu, sc)
+                let s9 = nn.scale_grad_2d(mut awd, sc)
+                let s10 = nn.scale_grad_1d(mut alnf, sc)
+                let s11 = nn.scale_grad_2d(mut ahead, sc)
+            }
+
+            let lr = lrs[step]
+            let st1 = step + 1
+            let u0 = nn.adamw_update_2d(mut wte, borrow awte, mut mwte, mut vwte, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u1 = nn.adamw_update_1d(mut ln1, borrow aln1, mut mln1, mut vln1, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u2 = nn.adamw_update_2d(mut wq, borrow awq, mut mwq, mut vwq, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u3 = nn.adamw_update_2d(mut wk, borrow awk, mut mwk, mut vwk, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u4 = nn.adamw_update_2d(mut wv, borrow awv, mut mwv, mut vwv, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u5 = nn.adamw_update_2d(mut wo, borrow awo, mut mwo, mut vwo, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u6 = nn.adamw_update_1d(mut ln2, borrow aln2, mut mln2, mut vln2, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u7 = nn.adamw_update_2d(mut wg, borrow awg, mut mwg, mut vwg, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u8 = nn.adamw_update_2d(mut wu, borrow awu, mut mwu, mut vwu, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u9 = nn.adamw_update_2d(mut wd, borrow awd, mut mwd, mut vwd, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u10 = nn.adamw_update_1d(mut lnf, borrow alnf, mut mlnf, mut vlnf, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+            let u11 = nn.adamw_update_2d(mut head, borrow ahead, mut mhead, mut vhead, lr, 0.9, 0.999, 0.00000001, 0.01, st1)
+        }
+        step = step + 1
+    }
+
+    let wq_bf = tensor_to_bf16(borrow wq)
+    let wk_bf = tensor_to_bf16(borrow wk)
+    let wv_bf = tensor_to_bf16(borrow wv)
+    let wo_bf = tensor_to_bf16(borrow wo)
+    let wg_bf = tensor_to_bf16(borrow wg)
+    let wu_bf = tensor_to_bf16(borrow wu)
+    let wd_bf = tensor_to_bf16(borrow wd)
+    let sv = safetensors_save(
+        "/tmp/aion_m14_ckpt.safetensors",
+        "wte", borrow wte, "ln1", borrow ln1, "wq", borrow wq_bf, "wk", borrow wk_bf,
+        "wv", borrow wv_bf, "wo", borrow wo_bf, "ln2", borrow ln2, "wg", borrow wg_bf,
+        "wu", borrow wu_bf, "wd", borrow wd_bf, "lnf", borrow lnf, "head", borrow head
+    )
+
+    let r_wte = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wte")
+    let r_ln1 = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "ln1")
+    let r_wq = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wq")
+    let r_wk = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wk")
+    let r_wv = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wv")
+    let r_wo = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wo")
+    let r_ln2 = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "ln2")
+    let r_wg = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wg")
+    let r_wu = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wu")
+    let r_wd = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "wd")
+    let r_lnf = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "lnf")
+    let r_head = safetensors_load_f32("/tmp/aion_m14_ckpt.safetensors", "head")
+
+    let val_after = nn.lm_loss(
+        borrow r_wte, borrow r_ln1, borrow r_wq, borrow r_wk, borrow r_wv, borrow r_wo,
+        borrow r_ln2, borrow r_wg, borrow r_wu, borrow r_wd, borrow r_lnf, borrow r_head,
+        borrow val_x, borrow val_y, 2, 1
+    )
+
+    // 3. O(T) KV-cache autoregressive decode: 4 prompt tokens + 8 generated tokens
+    var prompt = tensor_zeros_i32(4)
+    prompt[0] = 2
+    prompt[1] = 5
+    prompt[2] = 9
+    prompt[3] = 14
+    var kc = tensor_zeros_f32(12, KV)
+    var vc = tensor_zeros_f32(12, KV)
+    var xt = tensor_zeros_f32(D)
+    var ht = tensor_zeros_f32(D)
+    var hn = tensor_zeros_f32(D)
+    var lg = tensor_zeros_f32(V)
+    var gen = tensor_zeros_i32(8)
+    var cur_tok: i64 = prompt[0]
+    var gen_i: i64 = 0
+    var pos: i64 = 0
+    while pos < 12 {
+        if pos < 4 {
+            cur_tok = prompt[pos]
+        }
+        var d: i64 = 0
+        while d < D {
+            xt[d] = r_wte[cur_tok, d]
+            d = d + 1
+        }
+        let rk = nn.kv_step(borrow xt, borrow r_ln1, borrow r_wq, borrow r_wk, borrow r_wv, borrow r_wo, borrow r_ln2, borrow r_wg, borrow r_wu, borrow r_wd, mut kc, mut vc, pos, 2, 1, mut ht)
+        if pos >= 3 && gen_i < 8 {
+            let rn = nn.rmsnorm_1d(borrow ht, borrow r_lnf, 0.00001, mut hn)
+            let rm = nn.matvec_f32(borrow hn, borrow r_head, mut lg)
+            var best: i64 = 0
+            var v: i64 = 1
+            while v < V {
+                if lg[v] > lg[best] {
+                    best = v
+                }
+                v = v + 1
+            }
+            gen[gen_i] = best
+            gen_i = gen_i + 1
+            cur_tok = best
+        }
+        pos = pos + 1
+    }
+
+    let vb_t = tensor_f32(val_before)
+    let va_t = tensor_f32(val_after)
+    print_tensor(borrow enc_out)
+    print_tensor(borrow vb_t)
+    print_tensor(borrow train_losses)
+    print_tensor(borrow va_t)
+    print_tensor(borrow gen)
+    if enc_len == 6 && rl == 0 && sv == 0 {
+        return i0 + i1 + i2 + i3 + i4 + i5 + i6 + i7 + i8 + i9 + i10 + i11
+    }
+    return 1
+}

@@ -1,0 +1,25 @@
+package main
+
+import "pkg/mathx"
+
+// M11: multi-file package import + proof composition through a certified dependency.
+// `result >= 3` is provable only from mathx.inc_pos's certified `ensures result >= 2`.
+fn step2(x: i64) -> i64
+    requires x >= 1
+    ensures  result >= 3
+{
+    return mathx.inc_pos(x) + 1
+}
+
+fn main() -> i64 {
+    var total: i64 = 10
+    total = mathx.bump(mut total, 5)
+    let a = step2(4)
+    let b = mathx.add_margin(a, 2)
+    let out = tensor_f32(f32(total), f32(a), f32(b))
+    print_tensor(borrow out)
+    if total == 15 && a == 6 && b == 8 {
+        return 0
+    }
+    return 1
+}

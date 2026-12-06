@@ -1,0 +1,35 @@
+package main
+
+import "std/ml"
+
+// M12 Gate 45: exact integer differential parity for certified std/ml
+// bucket_batch_order & topk_sample via `aionc port-eval --tol 0`.
+fn main() -> i64 {
+    var lengths = tensor_zeros_i32(12)
+    lengths[0] = 17
+    lengths[1] = 5
+    lengths[2] = 12
+    lengths[3] = 3
+    lengths[4] = 19
+    lengths[5] = 8
+    lengths[6] = 5
+    lengths[7] = 15
+    lengths[8] = 1
+    lengths[9] = 12
+    lengths[10] = 9
+    lengths[11] = 4
+
+    var order = tensor_zeros_i32(12)
+    let r1 = ml.bucket_batch_order(borrow lengths, 4, mut order)
+
+    let logits = tensor_f32(0.4, -1.2, 2.3, 0.8, 1.9, -0.5, 2.3, 0.1, -0.9, 1.4)
+    var draws = tensor_zeros_i32(16)
+    let r2 = ml.topk_sample(borrow logits, 4, 0.7, 1337, 16, mut draws)
+
+    print_tensor(borrow order)
+    print_tensor(borrow draws)
+    if r1 == 0 && r2 == 0 {
+        return 0
+    }
+    return 1
+}

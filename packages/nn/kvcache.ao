@@ -1,0 +1,227 @@
+package nn
+
+// Certified packages/nn: O(T) incremental KV-cache decoding for Transformer layers.
+fn rmsnorm_1d[D: dim](
+    borrow x: Tensor[f32, D],
+    borrow g: Tensor[f32, D],
+    eps: f32,
+    mut out: Tensor[f32, D],
+) -> i64 {
+    var ss: f32 = 0.0
+    var d: i64 = 0
+    while d < D {
+        let v = x[d]
+        ss = ss + v * v
+        d = d + 1
+    }
+    let r = rsqrt(ss / f32(D) + eps)
+    d = 0
+    while d < D {
+        out[d] = x[d] * r * g[d]
+        d = d + 1
+    }
+    return 0
+}
+
+fn matvec_f32[R: dim, C: dim](
+    borrow x: Tensor[f32, R],
+    borrow w: Tensor[f32, R, C],
+    mut out: Tensor[f32, C],
+) -> i64 {
+    var c: i64 = 0
+    while c < C {
+        out[c] = 0.0
+        c = c + 1
+    }
+    var r: i64 = 0
+    while r < R {
+        let xv = x[r]
+        c = 0
+        while c < C {
+            out[c] = out[c] + xv * w[r, c]
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return 0
+}
+
+fn kv_step[D: dim, KV: dim, FF: dim, MaxT: dim](
+    borrow x_t: Tensor[f32, D],
+    borrow ln1_g: Tensor[f32, D],
+    borrow wq: Tensor[f32, D, D],
+    borrow wk: Tensor[f32, D, KV],
+    borrow wv: Tensor[f32, D, KV],
+    borrow wo: Tensor[f32, D, D],
+    borrow ln2_g: Tensor[f32, D],
+    borrow w_gate: Tensor[f32, D, FF],
+    borrow w_up: Tensor[f32, D, FF],
+    borrow w_down: Tensor[f32, FF, D],
+    mut k_cache: Tensor[f32, MaxT, KV],
+    mut v_cache: Tensor[f32, MaxT, KV],
+    pos: i64,
+    n_q: i64,
+    n_kv: i64,
+    mut out_t: Tensor[f32, D],
+) -> i64
+    requires n_q >= 1 && n_kv >= 1
+{
+    let inv_s2: f32 = 0.7071067811865476
+    let eps: f32 = 0.00001
+    let dh = D / n_q
+    let grp = n_q / n_kv
+    let half = dh / 2
+    let inv_dh: f32 = 1.0 / f32(dh)
+    let scale: f32 = rsqrt(f32(dh))
+
+    var x1 = tensor_zeros_f32(D)
+    let r0 = rmsnorm_1d(borrow x_t, borrow ln1_g, eps, mut x1)
+
+    var ql = tensor_zeros_f32(D)
+    var kl = tensor_zeros_f32(KV)
+    var vl = tensor_zeros_f32(KV)
+    let r1 = matvec_f32(borrow x1, borrow wq, mut ql)
+    let r2 = matvec_f32(borrow x1, borrow wk, mut kl)
+    let r3 = matvec_f32(borrow x1, borrow wv, mut vl)
+
+    var freqs = tensor_zeros_f32(half)
+    var i: i64 = 0
+    while i < half {
+        freqs[i] = 1.0 / pow(10000.0, f32(2 * i) / f32(dh))
+        i = i + 1
+    }
+
+    // QK-Norm + RoPE on q_t
+    var q_rot = tensor_zeros_f32(D)
+    var h: i64 = 0
+    while h < n_q {
+        let bo = h * dh
+        var ss: f32 = 0.0
+        var d: i64 = 0
+        while d < dh {
+            let v = ql[bo + d]
+            ss = ss + v * v
+            d = d + 1
+        }
+        let r = rsqrt(ss * inv_dh + eps)
+        i = 0
+        while i < half {
+            let ang = f32(pos) * freqs[i]
+            let c = cos(ang)
+            let s = sin(ang)
+            let q0 = ql[bo + i] * r
+            let q1 = ql[bo + i + half] * r
+            q_rot[bo + i] = q0 * c - q1 * s
+            q_rot[bo + i + half] = q0 * s + q1 * c
+            i = i + 1
+        }
+        h = h + 1
+    }
+
+    // QK-Norm + RoPE on k_t, append into k_cache[pos, :] and v_cache[pos, :]
+    h = 0
+    while h < n_kv {
+        let bo = h * dh
+        var ss: f32 = 0.0
+        var d: i64 = 0
+        while d < dh {
+            let v = kl[bo + d]
+            ss = ss + v * v
+            d = d + 1
+        }
+        let r = rsqrt(ss * inv_dh + eps)
+        i = 0
+        while i < half {
+            let ang = f32(pos) * freqs[i]
+            let c = cos(ang)
+            let s = sin(ang)
+            let k0 = kl[bo + i] * r
+            let k1 = kl[bo + i + half] * r
+            k_cache[pos, bo + i] = k0 * c - k1 * s
+            k_cache[pos, bo + i + half] = k0 * s + k1 * c
+            i = i + 1
+        }
+        h = h + 1
+    }
+    var kd: i64 = 0
+    while kd < KV {
+        v_cache[pos, kd] = vl[kd]
+        kd = kd + 1
+    }
+
+    // Attend over 0..pos (O(T) per decode step)
+    var attn_cat = tensor_zeros_f32(D)
+    var scores = tensor_zeros_f32(pos + 1)
+    var ws = tensor_zeros_f32(pos + 1)
+    h = 0
+    while h < n_q {
+        let kvh = h / grp
+        var max_s: f32 = -1000000000.0
+        var j: i64 = 0
+        while j <= pos {
+            var dot: f32 = 0.0
+            var d: i64 = 0
+            while d < dh {
+                dot = dot + q_rot[h * dh + d] * k_cache[j, kvh * dh + d]
+                d = d + 1
+            }
+            let sc = dot * scale
+            scores[j] = sc
+            if j == 0 || sc > max_s {
+                max_s = sc
+            }
+            j = j + 1
+        }
+        var wsum: f32 = 0.0
+        j = 0
+        while j <= pos {
+            let w = exp(scores[j] - max_s)
+            ws[j] = w
+            wsum = wsum + w
+            j = j + 1
+        }
+        var d: i64 = 0
+        while d < dh {
+            var acc: f32 = 0.0
+            j = 0
+            while j <= pos {
+                acc = acc + (ws[j] / wsum) * v_cache[j, kvh * dh + d]
+                j = j + 1
+            }
+            attn_cat[h * dh + d] = acc
+            d = d + 1
+        }
+        h = h + 1
+    }
+
+    var ao = tensor_zeros_f32(D)
+    let r4 = matvec_f32(borrow attn_cat, borrow wo, mut ao)
+    var h1 = tensor_zeros_f32(D)
+    var d: i64 = 0
+    while d < D {
+        h1[d] = (x_t[d] + ao[d]) * inv_s2
+        d = d + 1
+    }
+
+    var x2 = tensor_zeros_f32(D)
+    let r5 = rmsnorm_1d(borrow h1, borrow ln2_g, eps, mut x2)
+    var g1 = tensor_zeros_f32(FF)
+    var u1 = tensor_zeros_f32(FF)
+    let r6 = matvec_f32(borrow x2, borrow w_gate, mut g1)
+    let r7 = matvec_f32(borrow x2, borrow w_up, mut u1)
+    var hid = tensor_zeros_f32(FF)
+    var f: i64 = 0
+    while f < FF {
+        let gv = g1[f]
+        hid[f] = (gv / (1.0 + exp(-gv))) * u1[f]
+        f = f + 1
+    }
+    var mo = tensor_zeros_f32(D)
+    let r8 = matvec_f32(borrow hid, borrow w_down, mut mo)
+    d = 0
+    while d < D {
+        out_t[d] = (h1[d] + mo[d]) * inv_s2
+        d = d + 1
+    }
+    return r0 + r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8
+}

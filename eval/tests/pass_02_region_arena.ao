@@ -1,0 +1,24 @@
+package main
+
+// Valid lexical region arena: temporary buffers die cleanly at scope exit.
+fn sum_in_region(n: i64) -> i64
+    requires n >= 0
+    ensures  result >= 0
+{
+    region step_arena {
+        var acc: i64 = 0
+        var i: i64 = 0
+        while i < n {
+            acc = acc + i
+            i = i + 1
+        }
+        return acc
+    }
+}
+
+fn main() -> i64 {
+    if sum_in_region(5) == 10 {
+        return 0
+    }
+    return 1
+}

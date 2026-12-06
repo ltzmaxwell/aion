@@ -1,0 +1,55 @@
+package main
+
+// M15 Gate 55: @kernel RMSNorm with parallel threadgroup tree-sum reduction on Metal GPU.
+@kernel
+fn rms_norm_tree[D: dim](
+    @local borrow x: Tensor[f32, D],
+    @local borrow w: Tensor[f32, D],
+    @local mut y: Tensor[f32, D],
+    eps: f32,
+)
+    requires D > 0
+{
+    var ss: f32 = 0.0
+    var i: i64 = 0
+    while i < D {
+        ss = ss + x[i] * x[i]
+        i = i + 1
+    }
+    let scale = rsqrt(ss / f32(D) + eps)
+    i = 0
+    while i < D {
+        y[i] = x[i] * scale * w[i]
+        i = i + 1
+    }
+}
+
+fn main() -> i64 {
+    let D: i64 = 256
+    var x = tensor_zeros_f32(D)
+    var w = tensor_zeros_f32(D)
+    var y = tensor_zeros_f32(D)
+    var out = tensor_zeros_f32(16)
+    var i: i64 = 0
+    while i < D {
+        w[i] = 0.75 + 0.5 * (f32(i % 7) / 6.0)
+        i = i + 1
+    }
+    var row: i64 = 0
+    while row < 4 {
+        i = 0
+        while i < D {
+            x[i] = sin(f32(row * 37 + i + 1) * 0.13)
+            i = i + 1
+        }
+        rms_norm_tree(borrow x, borrow w, mut y, 0.00001)
+        var k: i64 = 0
+        while k < 4 {
+            out[row * 4 + k] = y[k]
+            k = k + 1
+        }
+        row = row + 1
+    }
+    print_tensor(borrow out)
+    return 0
+}

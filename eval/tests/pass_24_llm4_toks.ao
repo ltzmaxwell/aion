@@ -1,0 +1,312 @@
+package main
+
+// M10 Gate: 4-layer Transformer (V=64, T=32, D=64, H=4, Dh=16, MLP F=128) whose projections, MLP and LM head
+// are matmul_f32 calls inside the @pure loss, trained 5 AdamW steps with grad_x under --blas.
+// Pre-RMSNorm, QK-Norm (gains), causal SDPA, SiLU MLP, residual scale 1/sqrt(2L), mean cross-entropy.
+// Layout (flat P = 139456): emb[V,D] | 4 x {wq,wk,wv,wo [D,D] (in,out), q_g[Dh], k_g[Dh], w1[D,F], w2[F,D]}
+// | final_g[D] @135296 | lm_head[D,V] @135360. Tokens tok[t] = (5t^2 + 3t + 1) % 64, t = 0..32.
+// Expected stdout: 6 losses (eval/ref_m10.py llm4); verify.sh also times the run (tok/s ratchet).
+@pure
+fn llm4_loss[P: dim](borrow params: Tensor[f32, P]) -> f32
+    requires P == 139456
+{
+    let V: i64 = 64
+    let T: i64 = 32
+    let D: i64 = 64
+    let H: i64 = 4
+    let DH: i64 = 16
+    let F: i64 = 128
+    let eps: f32 = 0.000001
+    let rs = rsqrt(8.0)
+    let isd = rsqrt(f32(DH))
+
+    var x = tensor_zeros_f32(2048)
+    var t: i64 = 0
+    while t < T {
+        let tok = (t * t * 5 + t * 3 + 1) % V
+        var d: i64 = 0
+        while d < D {
+            x[t * D + d] = params[tok * D + d]
+            d = d + 1
+        }
+        t = t + 1
+    }
+
+    var layer: i64 = 0
+    while layer < 4 {
+        let b = 4096 + layer * 32800
+        var wq = tensor_zeros_f32(4096)
+        var wk = tensor_zeros_f32(4096)
+        var wv = tensor_zeros_f32(4096)
+        var wo = tensor_zeros_f32(4096)
+        var w1 = tensor_zeros_f32(8192)
+        var w2 = tensor_zeros_f32(8192)
+        var i: i64 = 0
+        while i < 4096 {
+            wq[i] = params[b + i]
+            wk[i] = params[b + 4096 + i]
+            wv[i] = params[b + 8192 + i]
+            wo[i] = params[b + 12288 + i]
+            i = i + 1
+        }
+        i = 0
+        while i < 8192 {
+            w1[i] = params[b + 16416 + i]
+            w2[i] = params[b + 24608 + i]
+            i = i + 1
+        }
+
+        // Attention block: pre-RMSNorm, QKV projections, per-head QK-Norm, causal SDPA, output projection.
+        var xn = tensor_zeros_f32(2048)
+        t = 0
+        while t < T {
+            var ss: f32 = 0.0
+            var d: i64 = 0
+            while d < D {
+                ss = ss + x[t * D + d] * x[t * D + d]
+                d = d + 1
+            }
+            let inv = rsqrt(ss / f32(D) + eps)
+            d = 0
+            while d < D {
+                xn[t * D + d] = x[t * D + d] * inv
+                d = d + 1
+            }
+            t = t + 1
+        }
+        let q = matmul_f32(borrow xn, borrow wq, T, D, D)
+        let k = matmul_f32(borrow xn, borrow wk, T, D, D)
+        let vv = matmul_f32(borrow xn, borrow wv, T, D, D)
+        var qn = tensor_zeros_f32(2048)
+        var kn = tensor_zeros_f32(2048)
+        t = 0
+        while t < T {
+            var h: i64 = 0
+            while h < H {
+                let s = t * D + h * DH
+                var qsq: f32 = 0.0
+                var ksq: f32 = 0.0
+                var d: i64 = 0
+                while d < DH {
+                    qsq = qsq + q[s + d] * q[s + d]
+                    ksq = ksq + k[s + d] * k[s + d]
+                    d = d + 1
+                }
+                let iq = rsqrt(qsq / f32(DH) + eps)
+                let ik = rsqrt(ksq / f32(DH) + eps)
+                d = 0
+                while d < DH {
+                    qn[s + d] = q[s + d] * iq * params[b + 16384 + d]
+                    kn[s + d] = k[s + d] * ik * params[b + 16400 + d]
+                    d = d + 1
+                }
+                h = h + 1
+            }
+            t = t + 1
+        }
+        var attn = tensor_zeros_f32(2048)
+        var h: i64 = 0
+        while h < H {
+            let s = h * DH
+            t = 0
+            while t < T {
+                var scores = tensor_zeros_f32(32)
+                var max_s: f32 = -1000000.0
+                var j: i64 = 0
+                while j <= t {
+                    var dot: f32 = 0.0
+                    var d: i64 = 0
+                    while d < DH {
+                        dot = dot + qn[t * D + s + d] * kn[j * D + s + d]
+                        d = d + 1
+                    }
+                    let sc = dot * isd
+                    scores[j] = sc
+                    if sc > max_s {
+                        max_s = sc
+                    }
+                    j = j + 1
+                }
+                var denom: f32 = 0.0
+                j = 0
+                while j <= t {
+                    let e = exp(scores[j] - max_s)
+                    scores[j] = e
+                    denom = denom + e
+                    j = j + 1
+                }
+                var d: i64 = 0
+                while d < DH {
+                    var acc: f32 = 0.0
+                    j = 0
+                    while j <= t {
+                        acc = acc + (scores[j] / denom) * vv[j * D + s + d]
+                        j = j + 1
+                    }
+                    attn[t * D + s + d] = acc
+                    d = d + 1
+                }
+                t = t + 1
+            }
+            h = h + 1
+        }
+        let o = matmul_f32(borrow attn, borrow wo, T, D, D)
+        i = 0
+        while i < 2048 {
+            x[i] = x[i] + rs * o[i]
+            i = i + 1
+        }
+
+        // MLP block: pre-RMSNorm, SiLU(xn2 @ w1) @ w2.
+        var xn2 = tensor_zeros_f32(2048)
+        t = 0
+        while t < T {
+            var ss: f32 = 0.0
+            var d: i64 = 0
+            while d < D {
+                ss = ss + x[t * D + d] * x[t * D + d]
+                d = d + 1
+            }
+            let inv = rsqrt(ss / f32(D) + eps)
+            d = 0
+            while d < D {
+                xn2[t * D + d] = x[t * D + d] * inv
+                d = d + 1
+            }
+            t = t + 1
+        }
+        let hid = matmul_f32(borrow xn2, borrow w1, T, D, F)
+        var act = tensor_zeros_f32(4096)
+        i = 0
+        while i < 4096 {
+            let u = hid[i]
+            act[i] = u / (1.0 + exp(0.0 - u))
+            i = i + 1
+        }
+        let m = matmul_f32(borrow act, borrow w2, T, F, D)
+        i = 0
+        while i < 2048 {
+            x[i] = x[i] + rs * m[i]
+            i = i + 1
+        }
+        layer = layer + 1
+    }
+
+    // Final RMSNorm (gain) + LM head + mean cross-entropy against tok[t + 1].
+    var hn = tensor_zeros_f32(2048)
+    t = 0
+    while t < T {
+        var ss: f32 = 0.0
+        var d: i64 = 0
+        while d < D {
+            ss = ss + x[t * D + d] * x[t * D + d]
+            d = d + 1
+        }
+        let inv = rsqrt(ss / f32(D) + eps)
+        d = 0
+        while d < D {
+            hn[t * D + d] = x[t * D + d] * inv * params[135296 + d]
+            d = d + 1
+        }
+        t = t + 1
+    }
+    var wl = tensor_zeros_f32(4096)
+    var i: i64 = 0
+    while i < 4096 {
+        wl[i] = params[135360 + i]
+        i = i + 1
+    }
+    let logits = matmul_f32(borrow hn, borrow wl, T, D, V)
+    var total: f32 = 0.0
+    t = 0
+    while t < T {
+        var max_l: f32 = -1000000.0
+        var c: i64 = 0
+        while c < V {
+            if logits[t * V + c] > max_l {
+                max_l = logits[t * V + c]
+            }
+            c = c + 1
+        }
+        var sum_e: f32 = 0.0
+        c = 0
+        while c < V {
+            sum_e = sum_e + exp(logits[t * V + c] - max_l)
+            c = c + 1
+        }
+        let t1 = t + 1
+        let target = (t1 * t1 * 5 + t1 * 3 + 1) % V
+        total = total + (max_l + log(sum_e) - logits[t * V + target])
+        t = t + 1
+    }
+    return total / f32(T)
+}
+
+fn fill_det[N: dim](mut dst: Tensor[f32, N], seed: i64, scale: f32) -> i64 {
+    var s: i64 = seed
+    var i: i64 = 0
+    while i < N {
+        s = (1103515245 * s + 12345) % 2147483648
+        let frac = f32(s % 1000) / 1000.0
+        dst[i] = (frac - 0.5) * scale
+        i = i + 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    var params = tensor_zeros_f32(139456)
+    fill_det(mut params, 77, 0.4)
+    var layer: i64 = 0
+    while layer < 4 {
+        let g = 4096 + layer * 32800 + 16384
+        var i: i64 = 0
+        while i < 32 {
+            params[g + i] = 1.0
+            i = i + 1
+        }
+        layer = layer + 1
+    }
+    var d: i64 = 0
+    while d < 64 {
+        params[135296 + d] = 1.0
+        d = d + 1
+    }
+
+    var m = tensor_zeros_f32(139456)
+    var v = tensor_zeros_f32(139456)
+    var out = tensor_zeros_f32(6)
+    let lr: f32 = 0.01
+    let beta1: f32 = 0.9
+    let beta2: f32 = 0.95
+    let wd: f32 = 0.1
+    let eps: f32 = 0.00000001
+    var b1_pow: f32 = 1.0
+    var b2_pow: f32 = 1.0
+    var step: i64 = 0
+    while step < 6 {
+        b1_pow = b1_pow * beta1
+        b2_pow = b2_pow * beta2
+        region step_arena {
+            out[step] = llm4_loss(borrow params)
+            if step < 5 {
+                let grads = grad_x(llm4_loss, borrow params)
+                let b1_corr = 1.0 - b1_pow
+                let b2_corr = 1.0 - b2_pow
+                var idx: i64 = 0
+                while idx < 139456 {
+                    let g = grads[idx]
+                    let m1 = beta1 * m[idx] + (1.0 - beta1) * g
+                    let v1 = beta2 * v[idx] + (1.0 - beta2) * (g * g)
+                    m[idx] = m1
+                    v[idx] = v1
+                    params[idx] = params[idx] - lr * wd * params[idx] - lr * (m1 / b1_corr) / (sqrt(v1 / b2_corr) + eps)
+                    idx = idx + 1
+                }
+            }
+        }
+        step = step + 1
+    }
+    print_tensor(borrow out)
+    return 0
+}

@@ -1,0 +1,40 @@
+package main
+
+// M16 Gate 58a: inductive loop invariants prove post-loop `ensures` statically.
+fn sum_to(n: i64) -> i64
+    requires n >= 0
+    ensures  result >= 0
+{
+    var i: i64 = 0
+    var acc: i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        invariant acc >= 0
+    {
+        acc = acc + i
+        i = i + 1
+    }
+    return acc
+}
+
+fn count_to(n: i64) -> i64
+    requires n >= 0
+    ensures  result == n
+{
+    var i: i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        i = i + 1
+    }
+    return i
+}
+
+fn main() -> i64 {
+    let s = sum_to(10)
+    let c = count_to(10)
+    if s == 45 && c == 10 {
+        return 0
+    }
+    return 1
+}

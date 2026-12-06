@@ -1,0 +1,160 @@
+package main
+
+import "../../packages/nn"
+
+// M14 Gate 52: O(T) KV-cache incremental step parity vs full transformer_block
+// + 4 micro-batch gradient accumulation parity via `aionc port-eval --blas --tol 1e-4`.
+fn fill_mat[R: dim, C: dim](mut m: Tensor[f32, R, C], seed: i64, scale: f32) -> i64 {
+    var s: i64 = seed
+    var r: i64 = 0
+    while r < R {
+        var c: i64 = 0
+        while c < C {
+            s = (s * 1103515245 + 12345) % 2147483648
+            let u = (f32(s) / 2147483648.0) * 2.0 - 1.0
+            m[r, c] = u * scale
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    let T: i64 = 8
+    let D: i64 = 8
+    let KV: i64 = 4
+    let FF: i64 = 12
+
+    var wq = tensor_zeros_f32(D, D)
+    var wk = tensor_zeros_f32(D, KV)
+    var wv = tensor_zeros_f32(D, KV)
+    var wo = tensor_zeros_f32(D, D)
+    var wg = tensor_zeros_f32(D, FF)
+    var wu = tensor_zeros_f32(D, FF)
+    var wd = tensor_zeros_f32(FF, D)
+    let f1 = fill_mat(mut wq, 101, 0.30)
+    let f2 = fill_mat(mut wk, 202, 0.30)
+    let f3 = fill_mat(mut wv, 303, 0.30)
+    let f4 = fill_mat(mut wo, 404, 0.30)
+    let f5 = fill_mat(mut wg, 505, 0.30)
+    let f6 = fill_mat(mut wu, 606, 0.30)
+    let f7 = fill_mat(mut wd, 707, 0.30)
+
+    var ln1 = tensor_zeros_f32(D)
+    var ln2 = tensor_zeros_f32(D)
+    var d: i64 = 0
+    while d < D {
+        ln1[d] = 1.0 + 0.05 * f32(d)
+        ln2[d] = 1.0 - 0.04 * f32(d)
+        d = d + 1
+    }
+
+    var x = tensor_zeros_f32(T, D)
+    var t: i64 = 0
+    while t < T {
+        d = 0
+        while d < D {
+            x[t, d] = f32(t * D + d) * 0.06 - 0.7
+            d = d + 1
+        }
+        t = t + 1
+    }
+
+    // Part A: compare O(T) KV-cache incremental steps vs full parallel transformer_block
+    let full = nn.transformer_block(borrow x, borrow ln1, borrow wq, borrow wk, borrow wv, borrow wo, borrow ln2, borrow wg, borrow wu, borrow wd, 2, 1)
+    var kc = tensor_zeros_f32(T, KV)
+    var vc = tensor_zeros_f32(T, KV)
+    var xt = tensor_zeros_f32(D)
+    var out_t = tensor_zeros_f32(D)
+    var max_diff: f32 = 0.0
+    var pos: i64 = 0
+    while pos < T {
+        d = 0
+        while d < D {
+            xt[d] = x[pos, d]
+            d = d + 1
+        }
+        let rk = nn.kv_step(borrow xt, borrow ln1, borrow wq, borrow wk, borrow wv, borrow wo, borrow ln2, borrow wg, borrow wu, borrow wd, mut kc, mut vc, pos, 2, 1, mut out_t)
+        d = 0
+        while d < D {
+            var diff = out_t[d] - full[pos, d]
+            if diff < 0.0 {
+                diff = -diff
+            }
+            if diff > max_diff {
+                max_diff = diff
+            }
+            d = d + 1
+        }
+        pos = pos + 1
+    }
+
+    // Part B: 4 micro-batch gradient accumulation on lm_loss (V=16, Tm=4)
+    let V: i64 = 16
+    let Tm: i64 = 4
+    var wte = tensor_zeros_f32(V, D)
+    var lnf = tensor_zeros_f32(D)
+    var head = tensor_zeros_f32(D, V)
+    let f8 = fill_mat(mut wte, 11, 0.25)
+    let f9 = fill_mat(mut head, 99, 0.25)
+    d = 0
+    while d < D {
+        lnf[d] = 1.0
+        d = d + 1
+    }
+
+    var acc_wq = tensor_zeros_f32(D, D)
+    var acc_wd = tensor_zeros_f32(FF, D)
+    var mb: i64 = 0
+    while mb < 4 {
+        region mb_arena {
+            var x_tok = tensor_zeros_i32(Tm)
+            var y_tok = tensor_zeros_i32(Tm)
+            var i: i64 = 0
+            while i < Tm {
+                x_tok[i] = (mb * 3 + i * 2 + 1) % V
+                y_tok[i] = (mb * 3 + (i + 1) * 2 + 1) % V
+                i = i + 1
+            }
+            var gwte = tensor_zeros_f32(V, D)
+            var gln1 = tensor_zeros_f32(D)
+            var gwq = tensor_zeros_f32(D, D)
+            var gwk = tensor_zeros_f32(D, KV)
+            var gwv = tensor_zeros_f32(D, KV)
+            var gwo = tensor_zeros_f32(D, D)
+            var gln2 = tensor_zeros_f32(D)
+            var gwg = tensor_zeros_f32(D, FF)
+            var gwu = tensor_zeros_f32(D, FF)
+            var gwd = tensor_zeros_f32(FF, D)
+            var glnf = tensor_zeros_f32(D)
+            var ghead = tensor_zeros_f32(D, V)
+            let loss = value_and_grads(
+                nn.lm_loss, 12,
+                borrow wte, borrow ln1, borrow wq, borrow wk, borrow wv, borrow wo,
+                borrow ln2, borrow wg, borrow wu, borrow wd, borrow lnf, borrow head,
+                borrow x_tok, borrow y_tok, 2, 1,
+                mut gwte, mut gln1, mut gwq, mut gwk, mut gwv, mut gwo,
+                mut gln2, mut gwg, mut gwu, mut gwd, mut glnf, mut ghead
+            )
+            let a1 = nn.grad_accum_2d(mut acc_wq, borrow gwq, 0.25)
+            let a2 = nn.grad_accum_2d(mut acc_wd, borrow gwd, 0.25)
+        }
+        mb = mb + 1
+    }
+
+    var wq_head = tensor_zeros_f32(8)
+    var wd_head = tensor_zeros_f32(8)
+    var k: i64 = 0
+    while k < 8 {
+        wq_head[k] = acc_wq[0, k]
+        wd_head[k] = acc_wd[0, k]
+        k = k + 1
+    }
+    let md = tensor_f32(max_diff)
+    print_tensor(borrow md)
+    print_tensor(borrow out_t)
+    print_tensor(borrow wq_head)
+    print_tensor(borrow wd_head)
+    return f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9
+}

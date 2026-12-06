@@ -1,0 +1,52 @@
+package main
+
+// M8 Gate: real bf16 storage (2 bytes/elem, round-to-nearest-even) + autocast with f32 master weights.
+// tensor_to_bf16 rounds f32 -> bf16; reading wb[i] of a Tensor[bf16, N] upcasts to f32;
+// tensor_save_bf16 writes raw little-endian bf16 bits (12 bytes for 6 elems).
+// Expected stdout (18 floats): bf16 roundtrip(6, exact), losses(4), f32 master(4), bf16(master)(4, exact)
+// matching eval/ref_m8.py bf16, plus /tmp/aion_m8_bf16.bin byte-exact.
+@pure
+fn dot_bf16[N: dim](borrow w: Tensor[bf16, N], borrow x: Tensor[f32, N]) -> f32 {
+    var acc: f32 = 0.0
+    var i: i64 = 0
+    while i < N {
+        acc = acc + w[i] * x[i]
+        i = i + 1
+    }
+    return acc
+}
+
+fn main() -> i64 {
+    let w = tensor_f32(1.00390625, 1.01171875, 3.14159265, -0.1, 300.5, 0.001)
+    let wb = tensor_to_bf16(borrow w)
+    tensor_save_bf16("/tmp/aion_m8_bf16.bin", borrow wb)
+    let wback = tensor_to_f32(borrow wb)
+    print_tensor(borrow wback)
+
+    var p = tensor_f32(1.0, -0.5, 0.25, 2.0)
+    let x = tensor_f32(0.3, -0.7, 1.1, 0.9)
+    let target: f32 = 0.5
+    let lr: f32 = 0.001
+    var losses = tensor_zeros_f32(4)
+    var step: i64 = 0
+    while step < 4 {
+        region step_arena {
+            let pb = tensor_to_bf16(borrow p)
+            let pred = dot_bf16(borrow pb, borrow x)
+            let err = pred - target
+            losses[step] = 0.5 * err * err
+            var i: i64 = 0
+            while i < 4 {
+                p[i] = p[i] - lr * err * x[i]
+                i = i + 1
+            }
+        }
+        step = step + 1
+    }
+    print_tensor(borrow losses)
+    print_tensor(borrow p)
+    let pb_final = tensor_to_bf16(borrow p)
+    let pback = tensor_to_f32(borrow pb_final)
+    print_tensor(borrow pback)
+    return 0
+}

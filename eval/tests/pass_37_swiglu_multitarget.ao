@@ -1,0 +1,36 @@
+package main
+
+// M15 Gate 57: Single-source @kernel SwiGLU lowering to MLIR linalg.generic,
+// Apple Metal MSL (with real GPU execution), and Huawei Ascend BiShengIR HIVM.
+@kernel
+fn swiglu_kernel[D: dim](
+    @local borrow gate: Tensor[f32, D],
+    @local borrow up: Tensor[f32, D],
+    @local mut out: Tensor[f32, D],
+)
+    requires D > 0
+{
+    var i: i64 = 0
+    while i < D {
+        let g = gate[i]
+        let silu = g / (1.0 + exp(-g))
+        out[i] = silu * up[i]
+        i = i + 1
+    }
+}
+
+fn main() -> i64 {
+    let D: i64 = 16
+    var gate = tensor_zeros_f32(D)
+    var up = tensor_zeros_f32(D)
+    var out = tensor_zeros_f32(D)
+    var i: i64 = 0
+    while i < D {
+        gate[i] = f32(i - 7) * 0.35
+        up[i] = 0.5 + f32(i % 5) * 0.25
+        i = i + 1
+    }
+    swiglu_kernel(borrow gate, borrow up, mut out)
+    print_tensor(borrow out)
+    return 0
+}

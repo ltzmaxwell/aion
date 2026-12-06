@@ -1,0 +1,161 @@
+package main
+
+// M9 Gate: autoregressive generation from safetensors weights (written by `eval/ref_m9.py prep`).
+// Model: h = mean(wte[tok]) over the last <= 4 context tokens, RMSNorm with bf16 gain ln_g (autocast),
+// logits = h @ lm_head. Greedy: argmax (lowest index on ties). Top-k: k=4, temperature 0.7, LCG
+// s = (s*1103515245 + 12345) % 2^31 seeded 1234, u = f32(s) / 2^31, inverse-CDF over the top-k weights.
+// Expected stdout: greedy ids(8), sampled ids(8), first-step logits(16) matching eval/ref_m9.py gen.
+fn forward[V: dim, D: dim, C: dim](
+    borrow wte: Tensor[f32, V, D],
+    borrow head: Tensor[f32, D, V],
+    borrow g: Tensor[f32, D],
+    borrow ctx: Tensor[i32, C],
+    len: i64,
+    mut logits: Tensor[f32, V],
+) -> i64 {
+    var start: i64 = 0
+    if len > 4 {
+        start = len - 4
+    }
+    let n: f32 = f32(len - start)
+    var h = tensor_zeros_f32(D)
+    var d: i64 = 0
+    while d < D {
+        var acc: f32 = 0.0
+        var j: i64 = start
+        while j < len {
+            acc = acc + wte[ctx[j], d]
+            j = j + 1
+        }
+        h[d] = acc / n
+        d = d + 1
+    }
+    var ss: f32 = 0.0
+    d = 0
+    while d < D {
+        ss = ss + h[d] * h[d]
+        d = d + 1
+    }
+    let r = rsqrt(ss / f32(D) + 0.00001)
+    var v: i64 = 0
+    while v < V {
+        var acc2: f32 = 0.0
+        d = 0
+        while d < D {
+            acc2 = acc2 + h[d] * r * g[d] * head[d, v]
+            d = d + 1
+        }
+        logits[v] = acc2
+        v = v + 1
+    }
+    return 0
+}
+
+fn argmax_masked[V: dim](borrow lg: Tensor[f32, V], borrow taken: Tensor[i32, V]) -> i64 {
+    var best: i64 = -1
+    var v: i64 = 0
+    while v < V {
+        if taken[v] == 0 {
+            if best < 0 {
+                best = v
+            } else {
+                if lg[v] > lg[best] {
+                    best = v
+                }
+            }
+        }
+        v = v + 1
+    }
+    return best
+}
+
+fn main() -> i64 {
+    let wte = safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "wte")
+    let head = safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "lm_head")
+    let g = safetensors_load_f32("/tmp/aion_m9_gen.safetensors", "ln_g")
+    let V: i64 = 16
+    let K: i64 = 4
+    let temp: f32 = 0.7
+    var logits = tensor_zeros_f32(V)
+    var first = tensor_zeros_f32(V)
+    var gout = tensor_zeros_i32(8)
+    var sout = tensor_zeros_i32(8)
+
+    var ctx = tensor_zeros_i32(11)
+    ctx[0] = 1
+    ctx[1] = 5
+    ctx[2] = 9
+    var len: i64 = 3
+    var step: i64 = 0
+    while step < 8 {
+        region greedy_arena {
+            let r = forward(borrow wte, borrow head, borrow g, borrow ctx, len, mut logits)
+            if step == 0 {
+                var i: i64 = 0
+                while i < V {
+                    first[i] = logits[i]
+                    i = i + 1
+                }
+            }
+            let none = tensor_zeros_i32(V)
+            let tok = argmax_masked(borrow logits, borrow none)
+            gout[step] = tok
+            ctx[len] = tok
+        }
+        len = len + 1
+        step = step + 1
+    }
+
+    ctx[0] = 1
+    ctx[1] = 5
+    ctx[2] = 9
+    len = 3
+    var s: i64 = 1234
+    step = 0
+    while step < 8 {
+        region sample_arena {
+            let r = forward(borrow wte, borrow head, borrow g, borrow ctx, len, mut logits)
+            var taken = tensor_zeros_i32(V)
+            var idx = tensor_zeros_i32(K)
+            var w = tensor_zeros_f32(K)
+            var i: i64 = 0
+            while i < K {
+                let j = argmax_masked(borrow logits, borrow taken)
+                idx[i] = j
+                taken[j] = 1
+                i = i + 1
+            }
+            let m = logits[idx[0]]
+            var total: f32 = 0.0
+            i = 0
+            while i < K {
+                w[i] = exp((logits[idx[i]] - m) / temp)
+                total = total + w[i]
+                i = i + 1
+            }
+            s = (s * 1103515245 + 12345) % 2147483648
+            let u = f32(s) / 2147483648.0
+            let target = u * total
+            var pick: i64 = idx[K - 1]
+            var found: i64 = 0
+            var cum: f32 = 0.0
+            i = 0
+            while i < K {
+                cum = cum + w[i]
+                if found == 0 && target < cum {
+                    pick = idx[i]
+                    found = 1
+                }
+                i = i + 1
+            }
+            sout[step] = pick
+            ctx[len] = pick
+        }
+        len = len + 1
+        step = step + 1
+    }
+    print_tensor(borrow gout)
+    print_tensor(borrow sout)
+    print_tensor(borrow first)
+    return 0
+}

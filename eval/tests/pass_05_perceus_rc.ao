@@ -1,0 +1,21 @@
+package main
+
+// Deterministic region arena + Perceus static RC teardown (zero leaks).
+fn compute_in_arena(n: i64) -> i64
+    requires n > 0
+    ensures  result == n * 2
+{
+    region step_arena {
+        var x: i64 = n
+        x = x + n
+        return x
+    }
+}
+
+fn main() -> i64 {
+    let r = compute_in_arena(21)
+    if r == 42 {
+        return 0
+    }
+    return 1
+}

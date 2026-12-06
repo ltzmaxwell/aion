@@ -1,0 +1,30 @@
+package main
+
+import "std/ml"
+
+// M12 Gate 44: differential parity for certified std/ml cosine_lr_schedule & rope_apply.
+// Compared against `eval/ref_m12.py sched_rope` via `aionc port-eval --tol 1e-5`.
+fn main() -> i64 {
+    var lrs = tensor_zeros_f32(16)
+    let r1 = ml.cosine_lr_schedule(4, 14, 0.003, 0.0003, mut lrs)
+
+    var x = tensor_zeros_f32(8, 8)
+    var t: i64 = 0
+    while t < 8 {
+        var d: i64 = 0
+        while d < 8 {
+            x[t, d] = f32(t * 8 + d) * 0.125 - 1.5
+            d = d + 1
+        }
+        t = t + 1
+    }
+    var y = tensor_zeros_f32(8, 8)
+    let r2 = ml.rope_apply(borrow x, 10000.0, mut y)
+
+    print_tensor(borrow lrs)
+    print_tensor(borrow y)
+    if r1 == 0 && r2 == 0 {
+        return 0
+    }
+    return 1
+}

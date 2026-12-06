@@ -1,0 +1,14 @@
+package main
+
+// Must fail at compile time with JSON diagnostic (aliasing mut borrows).
+fn swap_add(mut a: i64, mut b: i64) -> i64 {
+    a = a + 1
+    b = b + 2
+    return a + b
+}
+
+fn main() -> i64 {
+    var x: i64 = 10
+    // Invalid: passing `mut x` twice violates disjointness
+    return swap_add(mut x, mut x)
+}

@@ -1,0 +1,71 @@
+package ml
+
+// M12 certified stdlib: deterministic top-k temperature sampling.
+fn topk_sample[V: dim, M: dim](
+    borrow logits: Tensor[f32, V],
+    k: i64,
+    temp: f32,
+    seed: i64,
+    n_draws: i64,
+    mut out: Tensor[i32, M],
+) -> i64
+    requires V >= 1
+    requires k >= 1 && n_draws >= 1
+{
+    var taken = tensor_zeros_i32(V)
+    var idx = tensor_zeros_i32(k)
+    var w = tensor_zeros_f32(k)
+
+    var i: i64 = 0
+    while i < k {
+        var best: i64 = -1
+        var v: i64 = 0
+        while v < V {
+            if taken[v] == 0 {
+                if best < 0 {
+                    best = v
+                } else {
+                    if logits[v] > logits[best] {
+                        best = v
+                    }
+                }
+            }
+            v = v + 1
+        }
+        idx[i] = best
+        taken[best] = 1
+        i = i + 1
+    }
+
+    let m = logits[idx[0]]
+    var total: f32 = 0.0
+    i = 0
+    while i < k {
+        w[i] = exp((logits[idx[i]] - m) / temp)
+        total = total + w[i]
+        i = i + 1
+    }
+
+    var s: i64 = seed
+    var d: i64 = 0
+    while d < n_draws {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let u = f32(s) / 2147483648.0
+        let target = u * total
+        var pick: i64 = idx[k - 1]
+        var found: i64 = 0
+        var cum: f32 = 0.0
+        i = 0
+        while i < k {
+            cum = cum + w[i]
+            if found == 0 && target < cum {
+                pick = idx[i]
+                found = 1
+            }
+            i = i + 1
+        }
+        out[d] = pick
+        d = d + 1
+    }
+    return 0
+}

@@ -1,0 +1,55 @@
+package ml
+
+// M14 certified stdlib: byte-level BPE encoder applying ordered pair merges.
+fn bpe_encode[N: dim, M: dim](
+    borrow raw: Tensor[i32, N],
+    raw_len: i64,
+    borrow ma: Tensor[i32, M],
+    borrow mb: Tensor[i32, M],
+    borrow mout: Tensor[i32, M],
+    n_merges: i64,
+    mut out: Tensor[i32, N],
+) -> i64
+    requires raw_len >= 0 && n_merges >= 0
+{
+    var cur = tensor_zeros_i32(N)
+    var nxt = tensor_zeros_i32(N)
+    var len: i64 = raw_len
+    var i: i64 = 0
+    while i < len {
+        cur[i] = raw[i]
+        i = i + 1
+    }
+    var m: i64 = 0
+    while m < n_merges {
+        let a = ma[m]
+        let b = mb[m]
+        let rep = mout[m]
+        var nlen: i64 = 0
+        i = 0
+        while i < len {
+            if i + 1 < len && cur[i] == a && cur[i + 1] == b {
+                nxt[nlen] = rep
+                nlen = nlen + 1
+                i = i + 2
+            } else {
+                nxt[nlen] = cur[i]
+                nlen = nlen + 1
+                i = i + 1
+            }
+        }
+        i = 0
+        while i < nlen {
+            cur[i] = nxt[i]
+            i = i + 1
+        }
+        len = nlen
+        m = m + 1
+    }
+    i = 0
+    while i < len {
+        out[i] = cur[i]
+        i = i + 1
+    }
+    return len
+}

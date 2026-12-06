@@ -1,0 +1,68 @@
+package main
+
+// M10 Gate: grad_x differentiates through matmul_f32 (built with --blas). The tape records each
+// matmul as one node whose backward is dA = dC @ B^T and dB = A^T @ dC, both operands traced.
+// Loss: mean((silu(x @ w1) @ w2 - x)^2), x[16,32] constant, w1[32,64] = params[0..2048),
+// w2[64,32] = params[2048..4096). Expected stdout: loss, then 4096 grads (eval/ref_m10.py gradmm).
+@pure
+fn mlp_loss[P: dim](borrow params: Tensor[f32, P]) -> f32
+    requires P == 4096
+{
+    let M: i64 = 16
+    let D: i64 = 32
+    let F: i64 = 64
+    var x = tensor_zeros_f32(512)
+    var i: i64 = 0
+    while i < 512 {
+        x[i] = f32((i * 37) % 17 - 8) * 0.0625
+        i = i + 1
+    }
+    var w1 = tensor_zeros_f32(2048)
+    var w2 = tensor_zeros_f32(2048)
+    i = 0
+    while i < 2048 {
+        w1[i] = params[i]
+        w2[i] = params[2048 + i]
+        i = i + 1
+    }
+    let h = matmul_f32(borrow x, borrow w1, M, D, F)
+    var a = tensor_zeros_f32(1024)
+    i = 0
+    while i < 1024 {
+        let v = h[i]
+        a[i] = v / (1.0 + exp(0.0 - v))
+        i = i + 1
+    }
+    let y = matmul_f32(borrow a, borrow w2, M, F, D)
+    var loss: f32 = 0.0
+    i = 0
+    while i < 512 {
+        let e = y[i] - x[i]
+        loss = loss + e * e
+        i = i + 1
+    }
+    return loss / 512.0
+}
+
+fn fill_det[N: dim](mut dst: Tensor[f32, N], seed: i64, scale: f32) -> i64 {
+    var s: i64 = seed
+    var i: i64 = 0
+    while i < N {
+        s = (1103515245 * s + 12345) % 2147483648
+        let frac = f32(s % 1000) / 1000.0
+        dst[i] = (frac - 0.5) * scale
+        i = i + 1
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    var params = tensor_zeros_f32(4096)
+    fill_det(mut params, 99, 0.4)
+    var out = tensor_zeros_f32(1)
+    out[0] = mlp_loss(borrow params)
+    print_tensor(borrow out)
+    let grads = grad_x(mlp_loss, borrow params)
+    print_tensor(borrow grads)
+    return 0
+}

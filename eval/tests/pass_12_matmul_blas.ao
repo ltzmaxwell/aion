@@ -1,0 +1,37 @@
+package main
+
+// M6 Gate: Hardware-accelerated 64x64x64 matmul via `aionc build --blas` (-framework Accelerate cblas_sgemm).
+// Prints 6-float fingerprint: [C[0], C[1], C[2], C[3], C[4095], sum(C)] matching eval/ref_m6.py matmul64.
+fn det_init(n: i64, seed: i64) -> Tensor[f32, n] {
+    var out = tensor_zeros_f32(n)
+    var s: i64 = seed
+    var i: i64 = 0
+    while i < n {
+        s = (1103515245 * s + 12345) % 2147483648
+        let frac = f32(s % 1000) / 1000.0
+        out[i] = (frac - 0.5) * 0.5
+        i = i + 1
+    }
+    return out
+}
+
+fn main() -> i64 {
+    let a = det_init(4096, 101)
+    let b = det_init(4096, 202)
+    let c = matmul_f32(borrow a, borrow b, 64, 64, 64)
+    var sum: f32 = 0.0
+    var i: i64 = 0
+    while i < 4096 {
+        sum = sum + c[i]
+        i = i + 1
+    }
+    var summary = tensor_zeros_f32(6)
+    summary[0] = c[0]
+    summary[1] = c[1]
+    summary[2] = c[2]
+    summary[3] = c[3]
+    summary[4] = c[4095]
+    summary[5] = sum
+    print_tensor(borrow summary)
+    return 0
+}

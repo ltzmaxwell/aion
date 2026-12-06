@@ -1,0 +1,13 @@
+package main
+
+// M13 Gate 49a (negative): value_and_grads target must be @pure -> E300_AD_TARGET at line 11.
+fn impure_loss[D: dim](borrow x: Tensor[f32, D]) -> f32 {
+    return x[0] * x[0]
+}
+
+fn main() -> i64 {
+    let x = tensor_f32(1.0, 2.0)
+    var gx = tensor_zeros_f32(2)
+    let loss = value_and_grads(impure_loss, 1, borrow x, mut gx)
+    return 0
+}

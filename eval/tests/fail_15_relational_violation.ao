@@ -1,0 +1,14 @@
+package main
+
+// M16 Gate 60b (negative): relational precondition `total >= warmup + 1` violated -> E301_CONTRACT_VIOLATION at line 12.
+fn decay_steps(warmup: i64, total: i64) -> i64
+    requires warmup >= 0 && total >= warmup + 1
+    ensures  result >= 1
+{
+    return total - warmup
+}
+
+fn main() -> i64 {
+    let d = decay_steps(10, 5)
+    return d
+}

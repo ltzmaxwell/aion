@@ -1,0 +1,165 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+func main() {
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|emit-mlir|emit-metal|verify-cert|port-eval> [--json] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [ref.py]")
+		os.Exit(2)
+	}
+	cmd := os.Args[1]
+	asJSON := false
+	filePath := ""
+	outBin := "a.out"
+	var cSources []string
+	certOut := ""
+	var depCerts []string
+	var pyArgs []string
+	tol := 1e-5
+	var pos []string
+	blas := false
+	target := ""
+
+	args := os.Args[2:]
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			asJSON = true
+		case "-o":
+			if i+1 < len(args) {
+				i++
+				outBin = args[i]
+			}
+		case "--c-src":
+			if i+1 < len(args) {
+				i++
+				cSources = append(cSources, args[i])
+			}
+		case "--target=ascend":
+			target = "ascend"
+		case "--target=metal":
+			target = "metal"
+		case "--blas":
+			blas = true
+		case "--dep-cert":
+			if i+1 < len(args) {
+				i++
+				depCerts = append(depCerts, args[i])
+			}
+		case "--emit-cert":
+			if i+1 < len(args) {
+				i++
+				certOut = args[i]
+			}
+		case "--tol":
+			if i+1 < len(args) {
+				i++
+				v, err := strconv.ParseFloat(args[i], 64)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "invalid --tol %q: %v\n", args[i], err)
+					os.Exit(2)
+				}
+				tol = v
+			}
+		case "--py-arg":
+			if i+1 < len(args) {
+				i++
+				pyArgs = append(pyArgs, args[i])
+			}
+		default:
+			pos = append(pos, args[i])
+		}
+	}
+	if len(pos) > 0 {
+		filePath = pos[0]
+	}
+	if filePath == "" {
+		fmt.Fprintln(os.Stderr, "missing input .ao file")
+		os.Exit(2)
+	}
+
+	u, diag, err := loadUnit(filePath, depCerts)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if diag != nil {
+		printDiagnostic(*diag, asJSON)
+		os.Exit(1)
+	}
+
+	f := u.File
+	if diag := checkFile(f); diag != nil {
+		printDiagnostic(*diag, asJSON)
+		os.Exit(1)
+	}
+
+	obs, diag := proveFile(f)
+	if diag != nil {
+		printDiagnostic(*diag, asJSON)
+		os.Exit(1)
+	}
+
+	switch cmd {
+	case "check":
+		if certOut != "" {
+			if err := os.WriteFile(certOut, makeCert(u, obs), 0o644); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		os.Exit(0)
+	case "verify-cert":
+		if len(pos) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert <file.ao> <cert.json>")
+			os.Exit(2)
+		}
+		if err := verifyCert(u, obs, pos[1]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case "run":
+		code, err := evalFile(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(int(code))
+	case "build":
+		if err := buildNative(f, outBin, cSources, blas, target); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	case "emit-metal":
+		out, err := emitMetal(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
+		os.Exit(0)
+	case "emit-mlir":
+		out, err := emitMLIR(f, target)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
+		os.Exit(0)
+	case "port-eval":
+		if len(pos) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: aionc port-eval [--tol 1e-5] [--dep-cert c.json] [--json] [--py-arg arg] <file.ao> <ref.py>")
+			os.Exit(2)
+		}
+		os.Exit(runPortEval(f, pos[1], pyArgs, tol, cSources, blas, target, asJSON))
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
+		os.Exit(2)
+	}
+}

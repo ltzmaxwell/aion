@@ -1,0 +1,15 @@
+package main
+
+// Must fail at compile time with JSON diagnostic (symbolic shape mismatch).
+@pure
+fn bad_matmul[B: dim, T: dim, D: dim](
+    borrow a: Tensor[bf16, B, T, D],
+    borrow b: Tensor[bf16, B, T, D],
+) -> Tensor[bf16, B, T, D] {
+    // Invalid: inner dims do not match (D vs T) without transpose
+    return matmul(a, b)
+}
+
+fn main() -> i64 {
+    return 0
+}

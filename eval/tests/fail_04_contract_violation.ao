@@ -1,0 +1,15 @@
+package main
+
+// Must fail at compile time with E301_CONTRACT_VIOLATION (requires scale > 0 violated by 0).
+fn scale_val(x: i64, scale: i64) -> i64
+    requires scale > 0
+    ensures  result >= 0
+{
+    return x * scale
+}
+
+fn main() -> i64 {
+    // Compile-time violation: scale=0 violates `requires scale > 0`
+    let y = scale_val(10, 0)
+    return y
+}

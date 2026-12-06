@@ -1,0 +1,201 @@
+package main
+
+type PassMode string
+
+const (
+	ModeValue  PassMode = "value"
+	ModeBorrow PassMode = "borrow"
+	ModeMut    PassMode = "mut"
+	ModeSink   PassMode = "sink"
+)
+
+type File struct {
+	Path    string
+	Package string
+	Imports []Import
+	Funcs   []*FnDecl
+}
+
+// Import is `import "<path>"`; Name is the path's last segment (the call qualifier).
+type Import struct {
+	Path string
+	Name string
+	Span Span
+}
+
+type TypeRef struct {
+	Name  string   // e.g. "i64", "f32", "Tensor"
+	DType string   // for Tensor: "bf16", "f32", etc.
+	Dims  []string // symbolic dim names for Tensor
+	Mem   string   // "local" for @local on-chip tile memory
+	Span  Span
+}
+
+type Param struct {
+	Mode PassMode
+	Name string
+	Type TypeRef
+	Span Span
+}
+
+type Contract struct {
+	Kind string // "requires" or "ensures"
+	Expr Expr
+	Span Span
+}
+
+type FnDecl struct {
+	Attr      string // "", "pure", "kernel"
+	ExternABI string // e.g. "C" for extern "C" declarations
+	Name      string
+	DimParams []string
+	Params    []Param
+	RetType   TypeRef
+	Contracts []Contract
+	Body      []Stmt
+	Span      Span
+	Pkg       string // owning package
+	Imported  bool   // from a certified dependency: trusted, not re-checked or re-proved
+}
+
+type Stmt interface{ stmtSpan() Span }
+type Expr interface{ exprSpan() Span }
+
+type VarDeclStmt struct {
+	Mutable bool // true for var, false for let
+	Name    string
+	Type    *TypeRef
+	Init    Expr
+	Span    Span
+}
+
+func (s *VarDeclStmt) stmtSpan() Span { return s.Span }
+
+type AssignStmt struct {
+	Name  string
+	Value Expr
+	Span  Span
+}
+
+func (s *AssignStmt) stmtSpan() Span { return s.Span }
+
+type ReturnStmt struct {
+	Value Expr
+	Span  Span
+}
+
+func (s *ReturnStmt) stmtSpan() Span { return s.Span }
+
+type IfStmt struct {
+	Cond Expr
+	Then []Stmt
+	Else []Stmt
+	Span Span
+}
+
+func (s *IfStmt) stmtSpan() Span { return s.Span }
+
+type WhileStmt struct {
+	Cond       Expr
+	Invariants []Contract
+	Body       []Stmt
+	Span       Span
+}
+
+func (s *WhileStmt) stmtSpan() Span { return s.Span }
+
+type RegionStmt struct {
+	Name string
+	Body []Stmt
+	Span Span
+}
+
+func (s *RegionStmt) stmtSpan() Span { return s.Span }
+
+type ExprStmt struct {
+	Expr Expr
+	Span Span
+}
+
+func (s *ExprStmt) stmtSpan() Span { return s.Span }
+
+type IntLitExpr struct {
+	Val  int64
+	Span Span
+}
+
+func (e *IntLitExpr) exprSpan() Span { return e.Span }
+
+type IdentExpr struct {
+	Name string
+	Span Span
+}
+
+func (e *IdentExpr) exprSpan() Span { return e.Span }
+
+type BinaryExpr struct {
+	Op    string
+	Left  Expr
+	Right Expr
+	Span  Span
+}
+
+func (e *BinaryExpr) exprSpan() Span { return e.Span }
+
+type CallArg struct {
+	Mode PassMode
+	Expr Expr
+	Span Span
+}
+
+type CallExpr struct {
+	Callee string
+	Args   []CallArg
+	Span   Span
+}
+
+func (e *CallExpr) exprSpan() Span { return e.Span }
+
+type FloatLitExpr struct {
+	Val  float64
+	Text string // source spelling, reused verbatim by the C backend
+	Span Span
+}
+
+func (e *FloatLitExpr) exprSpan() Span { return e.Span }
+
+// StrLitExpr is a "..." literal (file paths for checkpoint IO).
+type StrLitExpr struct {
+	Val  string
+	Span Span
+}
+
+func (e *StrLitExpr) exprSpan() Span { return e.Span }
+
+type UnaryExpr struct {
+	Op   string
+	X    Expr
+	Span Span
+}
+
+func (e *UnaryExpr) exprSpan() Span { return e.Span }
+
+// IndexExpr is t[i] or t[i, j, ...]; Rest holds indices after the first (rank-N, row-major).
+type IndexExpr struct {
+	Base  string
+	Index Expr
+	Rest  []Expr
+	Span  Span
+}
+
+func (e *IndexExpr) exprSpan() Span { return e.Span }
+
+type IndexAssignStmt struct {
+	Base  string
+	Index Expr
+	Rest  []Expr
+	Value Expr
+	Span  Span
+}
+
+func (s *IndexAssignStmt) stmtSpan() Span { return s.Span }

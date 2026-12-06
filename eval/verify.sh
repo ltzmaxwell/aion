@@ -1,0 +1,753 @@
+#!/usr/bin/env bash
+# Immutable Multi-Gate Evaluation Oracle for Aion M17 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Usage:
+#   ./eval/verify.sh              # Run full evaluation and print key=value summary
+#   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
+
+set -u
+
+MILESTONE_ONLY=0
+if [[ "${1:-}" == "--milestone" ]]; then
+  MILESTONE_ONLY=1
+fi
+
+MAX_COMPILE_MS=55000
+START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+
+PASSED=0
+TOTAL=0
+BUILD_OK=0
+FFI_NS_PER_CALL="999.0"
+TOK_PER_SEC="0.0"
+LLM4_TOK_PER_SEC="0.0"
+LLM_FULL_TOK_PER_SEC="0.0"
+KV_DECODE_TOK_PER_SEC="0.0"
+LLM_NS_TOK_PER_SEC="0.0"
+
+# --- Gate 1: Build aionc ---
+if [[ -f "./src/Makefile" ]]; then
+  if make -C src build >/dev/null 2>&1 && [[ -x "./bin/aionc" ]]; then
+    BUILD_OK=1
+  fi
+elif [[ -x "./bin/aionc" ]]; then
+  BUILD_OK=1
+fi
+
+TMP_BIN_DIR="/tmp/aion_m7_bins"
+mkdir -p "$TMP_BIN_DIR"
+
+# --- Gate 2: M1+M2 Positive tests (pass_01..pass_05) ---
+shopt -s nullglob
+for t in eval/tests/pass_0[1-5]_*.ao; do
+  TOTAL=$((TOTAL + 1))
+  base=$(basename "$t" .ao)
+  out_bin="$TMP_BIN_DIR/$base"
+  if [[ "$BUILD_OK" -eq 1 ]]; then
+    if [[ "$base" == *"extern_c_ffi"* ]]; then
+      if ./bin/aionc build "$t" --c-src eval/tests/ffi_helper.c -o "$out_bin" >/dev/null 2>&1; then
+        "$out_bin" >/dev/null 2>&1 || true
+        FFI_NS_PER_CALL=$(python3 -c "import subprocess, time; t0=time.perf_counter_ns(); subprocess.run(['$out_bin'], check=True); t1=time.perf_counter_ns(); print(f'{(t1-t0)/1e6:.2f}')" 2>/dev/null || echo "999.0")
+        if [[ "$FFI_NS_PER_CALL" != "999.0" ]]; then
+          PASSED=$((PASSED + 1))
+        fi
+      fi
+    else
+      if ./bin/aionc run "$t" >/dev/null 2>&1 && ./bin/aionc build "$t" -o "$out_bin" >/dev/null 2>&1 && "$out_bin" >/dev/null 2>&1; then
+        PASSED=$((PASSED + 1))
+      fi
+    fi
+  fi
+done
+
+# --- Gate 3: M1 Negative tests (fail_01..fail_03) ---
+for t in eval/tests/fail_0[1-3]_*.ao; do
+  TOTAL=$((TOTAL + 1))
+  if [[ "$BUILD_OK" -eq 1 ]]; then
+    OUT=$(./bin/aionc check --json "$t" 2>&1 || true)
+    if echo "$OUT" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert "error_code" in d and "span" in d and "message" in d' >/dev/null 2>&1; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+done
+shopt -u nullglob
+
+# --- Gate 4: M2 MLIR emission + C FFI < 10 ns/call ---
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  MLIR_OUT=$(./bin/aionc emit-mlir eval/tests/pass_01_borrow_mut.ao 2>&1 || true)
+  if echo "$MLIR_OUT" | grep -q "module {" && echo "$MLIR_OUT" | grep -q "func.func @main"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+TOTAL=$((TOTAL + 1))
+if python3 -c "import sys; sys.exit(0 if float('$FFI_NS_PER_CALL') < 10.0 else 1)" 2>/dev/null; then
+  PASSED=$((PASSED + 1))
+fi
+
+# --- Parity helper ---
+run_parity() {
+  local ao_file="$1"
+  local ref_script="$2"
+  local ref_mode="$3"
+  local extra_flag="${4:-}"
+  local out_bin="$TMP_BIN_DIR/$(basename "$ao_file" .ao)"
+  TOTAL=$((TOTAL + 1))
+  if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc build $extra_flag "$ao_file" -o "$out_bin" >/dev/null 2>&1; then
+    local out_vals
+    out_vals=$("$out_bin" 2>/dev/null || true)
+    if [[ -n "$out_vals" ]] && echo "$out_vals" | python3 "$ref_script" "$ref_mode" >/dev/null 2>&1; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+}
+
+# --- Gates 5..9: M3 + M4 ---
+run_parity eval/tests/pass_06_rmsnorm_kernel.ao eval/ref_m3.py rmsnorm
+run_parity eval/tests/pass_07_autograd_rmsnorm.ao eval/ref_m3.py grad_rmsnorm
+run_parity eval/tests/pass_08_adamw_step.ao eval/ref_m3.py adamw
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  K_MLIR=$(./bin/aionc emit-mlir eval/tests/pass_06_rmsnorm_kernel.ao 2>&1 || true)
+  if echo "$K_MLIR" | grep -q "func.func @rms_norm" && echo "$K_MLIR" | grep -Eq "(linalg\.|gpu\.)" && ! echo "$K_MLIR" | grep -q "warp_"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+run_parity eval/tests/pass_09_qknorm_attn.ao eval/ref_m4.py qknorm_attn
+run_parity eval/tests/pass_10_llm_train.ao eval/ref_m4.py llm_train
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  A_MLIR=$(./bin/aionc emit-mlir eval/tests/pass_09_qknorm_attn.ao 2>&1 || true)
+  if echo "$A_MLIR" | grep -q "func.func @qk_norm_attn" && echo "$A_MLIR" | grep -q "linalg\."; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 10..13: M5 Static Prover & Proof Certificates ---
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT=$(./bin/aionc check --json eval/tests/fail_04_contract_violation.ao 2>&1 || true)
+  if echo "$OUT" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E301_CONTRACT_VIOLATION" and "span" in d' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT=$(./bin/aionc check --json eval/tests/fail_05_postcondition_false.ao 2>&1 || true)
+  if echo "$OUT" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E302_POSTCONDITION_UNPROVEN" and d.get("counterexample", {}).get("x") == 0' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+CERT_FILE="$TMP_BIN_DIR/pass_11.cert.json"
+rm -f "$CERT_FILE"
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc check --emit-cert "$CERT_FILE" eval/tests/pass_11_static_proof_cert.ao >/dev/null 2>&1; then
+  if python3 -c "import json; d=json.load(open('$CERT_FILE')); assert d.get('status') == 'proven' and 'file_hash' in d and len(d.get('obligations', [])) >= 1" >/dev/null 2>&1 \
+     && ./bin/aionc verify-cert eval/tests/pass_11_static_proof_cert.ao "$CERT_FILE" >/dev/null 2>&1 \
+     && ./bin/aionc build eval/tests/pass_11_static_proof_cert.ao -o "$TMP_BIN_DIR/pass_11" >/dev/null 2>&1 \
+     && "$TMP_BIN_DIR/pass_11" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$CERT_FILE" ]]; then
+  TAMPERED="$TMP_BIN_DIR/pass_11_tampered.ao"
+  sed 's/return x + 1/return x + 0/' eval/tests/pass_11_static_proof_cert.ao > "$TAMPERED"
+  if ! ./bin/aionc verify-cert "$TAMPERED" "$CERT_FILE" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 14..17: M6 Multi-Target Accelerators ---
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  A_MLIR=$(./bin/aionc emit-mlir eval/tests/pass_09_qknorm_attn.ao 2>&1 || true)
+  if echo "$A_MLIR" | grep -q "func.func @qk_norm_attn" && echo "$A_MLIR" | grep -Eq "(linalg\.matmul|linalg\.generic)"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  MSL_OUT=$(./bin/aionc emit-metal eval/tests/pass_06_rmsnorm_kernel.ao 2>&1 || true)
+  if echo "$MSL_OUT" | grep -q "#include <metal_stdlib>" && echo "$MSL_OUT" | grep -q "kernel void rms_norm" && echo "$MSL_OUT" | grep -q "threadgroup"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  ASC_OUT=$(./bin/aionc emit-mlir --target=ascend eval/tests/pass_06_rmsnorm_kernel.ao 2>&1 || true)
+  if echo "$ASC_OUT" | grep -q "func.func @rms_norm" && echo "$ASC_OUT" | grep -q "hivm\.hir\." && ! echo "$ASC_OUT" | grep -q "warp_"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+run_parity eval/tests/pass_12_matmul_blas.ao eval/ref_m6.py matmul64 --blas
+
+# --- Gates 18..20: M7 BPE Tokenizer, Checkpoint IO, 2-Layer Transformer + tok/s ---
+run_parity eval/tests/pass_13_bpe_tokenizer.ao eval/ref_m7.py bpe
+run_parity eval/tests/pass_14_checkpoint_io.ao eval/ref_m7.py ckpt
+
+TOTAL=$((TOTAL + 1))
+LLM2_BIN="$TMP_BIN_DIR/pass_15_llm_2layer_ckpt_toks"
+if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc build --blas eval/tests/pass_15_llm_2layer_ckpt_toks.ao -o "$LLM2_BIN" >/dev/null 2>&1; then
+  # Warm up Mach-O once, then time 5 steps * 8 tokens = 40 tokens
+  OUT_L2=$("$LLM2_BIN" 2>/dev/null || true)
+  TOK_PER_SEC=$(python3 -c "import subprocess, time; t0=time.perf_counter(); subprocess.run(['$LLM2_BIN'], stdout=subprocess.DEVNULL, check=True); dt=max(time.perf_counter()-t0, 1e-6); print(f'{40.0/dt:.1f}')" 2>/dev/null || echo "0.0")
+  if [[ -n "$OUT_L2" ]] && echo "$OUT_L2" | python3 eval/ref_m7.py llm2 >/dev/null 2>&1 \
+     && python3 -c "import sys; sys.exit(0 if float('$TOK_PER_SEC') >= 100.0 else 1)" 2>/dev/null; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 29..32: M8 Modular AD, bf16 Autocast, Rank-N Tensors ---
+run_parity eval/tests/pass_16_grad_nested_pure.ao eval/ref_m8.py grad_nested
+rm -f /tmp/aion_m8_bf16.bin
+run_parity eval/tests/pass_17_bf16_autocast.ao eval/ref_m8.py bf16
+run_parity eval/tests/pass_18_rank_n_indexing.ao eval/ref_m8.py rank_n
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT=$(./bin/aionc check --json eval/tests/fail_06_rank_index_mismatch.ao 2>&1 || true)
+  if echo "$OUT" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E206_RANK_MISMATCH" and d.get("span", {}).get("line") == 8' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 33..36: M9 safetensors IO, Token-Shard Loader, Generation, Token dtype check ---
+# Leak-checked parity: stdout must match the oracle and stderr must report no RC leak.
+run_parity_noleak() {
+  local ao_file="$1"
+  local ref_script="$2"
+  local ref_mode="$3"
+  local out_bin="$TMP_BIN_DIR/$(basename "$ao_file" .ao)"
+  TOTAL=$((TOTAL + 1))
+  if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc build "$ao_file" -o "$out_bin" >/dev/null 2>&1; then
+    local out_vals err_file="$TMP_BIN_DIR/$(basename "$ao_file" .ao).stderr"
+    out_vals=$("$out_bin" 2>"$err_file" || true)
+    if [[ -n "$out_vals" ]] && ! grep -q "leak" "$err_file" \
+       && echo "$out_vals" | python3 "$ref_script" "$ref_mode" >/dev/null 2>&1; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+}
+
+rm -f /tmp/aion_m9_*.safetensors /tmp/aion_m9_shard_*.bin
+python3 eval/ref_m9.py prep >/dev/null 2>&1 || true
+run_parity_noleak eval/tests/pass_19_safetensors_io.ao eval/ref_m9.py st
+run_parity_noleak eval/tests/pass_20_shard_loader.ao eval/ref_m9.py shard
+run_parity_noleak eval/tests/pass_21_generate_topk.ao eval/ref_m9.py gen
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT=$(./bin/aionc check --json eval/tests/fail_07_token_dtype_mismatch.ao 2>&1 || true)
+  if echo "$OUT" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E207_DTYPE_MISMATCH" and d.get("span", {}).get("line") == 18' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 37..39: M10 Metal runtime dispatch, differentiable matmul_f32, 4-layer Transformer tok/s ratchet ---
+# Probe for a Metal device once: GPU hosts must dispatch on the GPU, headless hosts must fall back cleanly.
+METAL_DEV=0
+PROBE_M="$TMP_BIN_DIR/metal_probe.m"
+cat > "$PROBE_M" <<'PROBE'
+#import <Metal/Metal.h>
+#include <stdio.h>
+int main(void) { @autoreleasepool { printf("%d\n", MTLCreateSystemDefaultDevice() != nil); } return 0; }
+PROBE
+if /usr/bin/clang -fobjc-arc "$PROBE_M" -framework Metal -framework Foundation -o "$TMP_BIN_DIR/metal_probe" >/dev/null 2>&1 \
+   && [[ "$("$TMP_BIN_DIR/metal_probe" 2>/dev/null)" == "1" ]]; then
+  METAL_DEV=1
+fi
+
+TOTAL=$((TOTAL + 1))
+MTL_BIN="$TMP_BIN_DIR/pass_22_metal_dispatch"
+rm -f "$MTL_BIN"
+if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc build --target=metal eval/tests/pass_22_metal_dispatch.ao -o "$MTL_BIN" >/dev/null 2>&1 \
+   && otool -L "$MTL_BIN" 2>/dev/null | grep -q "Metal.framework"; then
+  GPU_OUT=$("$MTL_BIN" 2>"$MTL_BIN.gpu.stderr" || true)
+  CPU_OUT=$(AION_METAL_DISABLE=1 "$MTL_BIN" 2>"$MTL_BIN.cpu.stderr" || true)
+  if [[ "$METAL_DEV" -eq 1 ]]; then
+    WANT_LINE='^aion-metal: gpu dispatches=16$'
+  else
+    WANT_LINE='^aion-metal: cpu-fallback$'
+  fi
+  if [[ -n "$GPU_OUT" && -n "$CPU_OUT" ]] \
+     && echo "$GPU_OUT" | python3 eval/ref_m10.py metal >/dev/null 2>&1 \
+     && echo "$CPU_OUT" | python3 eval/ref_m10.py metal >/dev/null 2>&1 \
+     && grep -Eq "$WANT_LINE" "$MTL_BIN.gpu.stderr" \
+     && grep -Eq '^aion-metal: cpu-fallback$' "$MTL_BIN.cpu.stderr" \
+     && ! grep -q "leak" "$MTL_BIN.gpu.stderr" && ! grep -q "leak" "$MTL_BIN.cpu.stderr"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Leak-checked parity with an extra build flag.
+run_parity_noleak_flag() {
+  local ao_file="$1"
+  local ref_script="$2"
+  local ref_mode="$3"
+  local extra_flag="$4"
+  local out_bin="$TMP_BIN_DIR/$(basename "$ao_file" .ao)"
+  TOTAL=$((TOTAL + 1))
+  if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc build $extra_flag "$ao_file" -o "$out_bin" >/dev/null 2>&1; then
+    local out_vals err_file="$TMP_BIN_DIR/$(basename "$ao_file" .ao).stderr"
+    out_vals=$("$out_bin" 2>"$err_file" || true)
+    if [[ -n "$out_vals" ]] && ! grep -q "leak" "$err_file" \
+       && echo "$out_vals" | python3 "$ref_script" "$ref_mode" >/dev/null 2>&1; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+}
+
+run_parity_noleak_flag eval/tests/pass_23_grad_matmul.ao eval/ref_m10.py gradmm --blas
+
+# 4-layer Transformer: 6 forward losses + 5 grad_x steps of T=32 tokens; tok/s = 6*32 / wall time (2nd run).
+TOTAL=$((TOTAL + 1))
+LLM4_BIN="$TMP_BIN_DIR/pass_24_llm4_toks"
+rm -f "$LLM4_BIN"
+if [[ "$BUILD_OK" -eq 1 ]] && ./bin/aionc build --blas eval/tests/pass_24_llm4_toks.ao -o "$LLM4_BIN" >/dev/null 2>&1; then
+  OUT_L4=$("$LLM4_BIN" 2>"$LLM4_BIN.stderr" || true)
+  LLM4_TOK_PER_SEC=$(python3 -c "import subprocess, time; t0=time.perf_counter(); subprocess.run(['$LLM4_BIN'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True); dt=max(time.perf_counter()-t0, 1e-6); print(f'{192.0/dt:.1f}')" 2>/dev/null || echo "0.0")
+  if [[ -n "$OUT_L4" ]] && ! grep -q "leak" "$LLM4_BIN.stderr" \
+     && echo "$OUT_L4" | python3 eval/ref_m10.py llm4 >/dev/null 2>&1 \
+     && python3 -c "import sys; sys.exit(0 if float('$LLM4_TOK_PER_SEC') >= 1000.0 else 1)" 2>/dev/null; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 40..43: M11 packages, dependency proof certificates, cross-package mut boundaries ---
+# `import "pkg/mathx"` resolves relative to the importing file; a package is every .ao file in its dir.
+# Callers trust a dependency's `--dep-cert` (hash-pinned) instead of re-proving it.
+M11_DIR="$TMP_BIN_DIR/m11"
+rm -rf "$M11_DIR"
+mkdir -p "$M11_DIR"
+PKG_CERT="$M11_DIR/mathx.cert.json"
+MAIN_CERT="$M11_DIR/pass_25.cert.json"
+M11_BIN="$M11_DIR/pass_25_import_cert"
+
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$PKG_CERT" eval/tests/pkg/mathx >/dev/null 2>&1 \
+   && python3 eval/ref_m11.py pkgcert "$PKG_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pkg/mathx "$PKG_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc check --dep-cert "$PKG_CERT" --emit-cert "$MAIN_CERT" eval/tests/pass_25_import_cert.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m11.py maincert "$MAIN_CERT" "$PKG_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$PKG_CERT" eval/tests/pass_25_import_cert.ao -o "$M11_BIN" >/dev/null 2>&1; then
+  M11_OUT=$("$M11_BIN" 2>"$M11_BIN.stderr")
+  M11_RC=$?
+  if [[ "$M11_RC" -eq 0 && -n "$M11_OUT" ]] && ! grep -q "leak" "$M11_BIN.stderr" \
+     && echo "$M11_OUT" | python3 eval/ref_m11.py imports >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Missing dep cert -> E306 at the import line; relocated copy still verifies; edited dependency -> E303.
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$PKG_CERT" ]]; then
+  OUT_MISS=$(./bin/aionc check --json eval/tests/pass_25_import_cert.ao 2>&1 || true)
+  mkdir -p "$M11_DIR/copy" "$M11_DIR/stale"
+  cp eval/tests/pass_25_import_cert.ao "$M11_DIR/copy/" && cp -R eval/tests/pkg "$M11_DIR/copy/"
+  cp eval/tests/pass_25_import_cert.ao "$M11_DIR/stale/" && cp -R eval/tests/pkg "$M11_DIR/stale/"
+  sed 's/return x + 1/return x + 2/' eval/tests/pkg/mathx/bounds.ao > "$M11_DIR/stale/pkg/mathx/bounds.ao"
+  OUT_STALE=$(./bin/aionc check --json --dep-cert "$PKG_CERT" "$M11_DIR/stale/pass_25_import_cert.ao" 2>&1 || true)
+  if echo "$OUT_MISS" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E306_DEP_CERT_MISSING" and d.get("span", {}).get("line") == 3' >/dev/null 2>&1 \
+     && ! ./bin/aionc build eval/tests/pass_25_import_cert.ao -o "$M11_DIR/nocert" >/dev/null 2>&1 \
+     && ./bin/aionc check --dep-cert "$PKG_CERT" "$M11_DIR/copy/pass_25_import_cert.ao" >/dev/null 2>&1 \
+     && ./bin/aionc verify-cert "$M11_DIR/copy/pkg/mathx" "$PKG_CERT" >/dev/null 2>&1 \
+     && echo "$OUT_STALE" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E303_CERT_STALE"' >/dev/null 2>&1 \
+     && ! ./bin/aionc verify-cert "$M11_DIR/stale/pkg/mathx" "$PKG_CERT" >/dev/null 2>&1 \
+     && ! ./bin/aionc build --dep-cert "$PKG_CERT" "$M11_DIR/stale/pass_25_import_cert.ao" -o "$M11_DIR/stalebin" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Caller-side proof against the imported (certified) `requires`.
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$PKG_CERT" ]]; then
+  OUT=$(./bin/aionc check --json --dep-cert "$PKG_CERT" eval/tests/fail_08_cross_pkg_contract.ao 2>&1 || true)
+  if echo "$OUT" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E301_CONTRACT_VIOLATION" and d.get("span", {}).get("line") == 7' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gno #6495/#6580 explicit state boundary: cross-package `mut` must be explicit and backed by a mutable binding.
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$PKG_CERT" ]]; then
+  OUT9=$(./bin/aionc check --json --dep-cert "$PKG_CERT" eval/tests/fail_09_mut_boundary.ao 2>&1 || true)
+  OUT10=$(./bin/aionc check --json --dep-cert "$PKG_CERT" eval/tests/fail_10_mut_escalation.ao 2>&1 || true)
+  if echo "$OUT9" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E104_MUT_BOUNDARY" and d.get("span", {}).get("line") == 9' >/dev/null 2>&1 \
+     && echo "$OUT10" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E104_MUT_BOUNDARY" and d.get("span", {}).get("line") == 8' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 44..47: M12 Python-to-Aion Porting Harness (`aionc port-eval`) & Certified `std/ml` ---
+M12_DIR="$TMP_BIN_DIR/m12"
+rm -rf "$M12_DIR"
+mkdir -p "$M12_DIR"
+ML_CERT="$M12_DIR/ml.cert.json"
+E2E_CERT="$M12_DIR/pass_28.cert.json"
+
+# Gate 44: certify src/stdlib/ml + port-eval cosine LR warmup & RoPE (tol=1e-5, 80 floats, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -d "src/stdlib/ml" ]] \
+   && ./bin/aionc check --emit-cert "$ML_CERT" src/stdlib/ml >/dev/null 2>&1 \
+   && python3 eval/ref_m12.py mlcert "$ML_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert src/stdlib/ml "$ML_CERT" >/dev/null 2>&1; then
+  PORT44=$(./bin/aionc port-eval --json --tol 1e-5 --dep-cert "$ML_CERT" eval/tests/pass_26_port_sched_rope.ao eval/ref_m12.py --py-arg sched_rope 2>/dev/null)
+  PORT44_RC=$?
+  if [[ "$PORT44_RC" -eq 0 ]] && echo "$PORT44" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==80 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-5' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 45: port-eval length-bucketed batching & top-k sampling (exact tol=0, 28 ints, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" ]]; then
+  PORT45=$(./bin/aionc port-eval --json --tol 0 --dep-cert "$ML_CERT" eval/tests/pass_27_port_batch_sample.ao eval/ref_m12.py --py-arg batch_sample 2>/dev/null)
+  PORT45_RC=$?
+  if [[ "$PORT45_RC" -eq 0 ]] && echo "$PORT45" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==28 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) == 0.0' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 46: negative differential gate — port-eval must detect E401_PORT_MISMATCH at index 2
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  PORT46=$(./bin/aionc port-eval --json --tol 1e-5 eval/tests/fail_11_port_mismatch.ao eval/ref_m12.py --py-arg mismatch_ref 2>&1)
+  PORT46_RC=$?
+  if [[ "$PORT46_RC" -ne 0 ]] && echo "$PORT46" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="fail" and d.get("error_code")=="E401_PORT_MISMATCH" and d.get("mismatch_index")==2 and float(d.get("max_abs_diff", 0.0)) > 0.05' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 47: E2E Transformer loop using certified std/ml + differentiable cos/sin grad_x + port-eval
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" ]] \
+   && ./bin/aionc check --dep-cert "$ML_CERT" --emit-cert "$E2E_CERT" eval/tests/pass_28_ml_stdlib_e2e.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m12.py e2ecert "$E2E_CERT" "$ML_CERT" >/dev/null 2>&1; then
+  PORT47=$(./bin/aionc port-eval --json --tol 1e-4 --dep-cert "$ML_CERT" eval/tests/pass_28_ml_stdlib_e2e.ao eval/ref_m12.py --py-arg ml_e2e 2>/dev/null)
+  PORT47_RC=$?
+  if [[ "$PORT47_RC" -eq 0 ]] && echo "$PORT47" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==26 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-4' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 48..51: M13 Full Transformer-Class Transformer Stack (`packages/nn`) & Single-Pass `value_and_grads` ---
+M13_DIR="$TMP_BIN_DIR/m13"
+rm -rf "$M13_DIR" /tmp/aion_m13_shard.bin /tmp/aion_m13_ckpt.safetensors
+mkdir -p "$M13_DIR"
+NN_CERT="$M13_DIR/nn.cert.json"
+TRAIN_CERT="$M13_DIR/pass_30.cert.json"
+
+# Gate 48: certify packages/nn + 7-weight single-pass value_and_grads parity on causal GQA + SwiGLU
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -d "packages/nn" ]] \
+   && ./bin/aionc check --emit-cert "$NN_CERT" packages/nn >/dev/null 2>&1 \
+   && python3 eval/ref_m13.py nncert "$NN_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert packages/nn "$NN_CERT" >/dev/null 2>&1; then
+  PORT48=$(./bin/aionc port-eval --json --blas --tol 1e-4 --dep-cert "$NN_CERT" eval/tests/pass_29_nn_gqa_swiglu_vjp.ao eval/ref_m13.py --py-arg gqa_swiglu_vjp 2>/dev/null)
+  PORT48_RC=$?
+  if [[ "$PORT48_RC" -eq 0 ]] && echo "$PORT48" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==481 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-4' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 49: negative AD safety gates on value_and_grads (E300_AD_TARGET + E102_MUT_ALIAS)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT12=$(./bin/aionc check --json eval/tests/fail_12_vjp_bad_target.ao 2>&1 || true)
+  OUT13=$(./bin/aionc check --json eval/tests/fail_13_vjp_alias_grad.ao 2>&1 || true)
+  if echo "$OUT12" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E300_AD_TARGET" and d.get("span", {}).get("line") == 11' >/dev/null 2>&1 \
+     && echo "$OUT13" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E102_MUT_ALIAS" and d.get("span", {}).get("line") == 14' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 50: full Transformer E2E training (u16 shard + std/ml cosine LR + packages/nn GQA/SwiGLU + value_and_grads + clip + AdamW + bf16 safetensors + top-k gen)
+TOTAL=$((TOTAL + 1))
+python3 eval/ref_m13.py prep >/dev/null 2>&1 || true
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" ]] \
+   && ./bin/aionc check --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" --emit-cert "$TRAIN_CERT" eval/tests/pass_30_nn_full_train_gen.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m13.py traincert "$TRAIN_CERT" "$ML_CERT" "$NN_CERT" >/dev/null 2>&1; then
+  PORT50=$(./bin/aionc port-eval --json --blas --tol 1e-3 --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" eval/tests/pass_30_nn_full_train_gen.ao eval/ref_m13.py --py-arg train_gen 2>/dev/null)
+  PORT50_RC=$?
+  if [[ "$PORT50_RC" -eq 0 ]] && echo "$PORT50" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==13 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-3' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 51: 2-layer full Transformer throughput ratchet (T=32, D=32, H_q=4, H_kv=2, FF=64, 5 steps = 160 tokens, >= 1500 tok/s)
+TOTAL=$((TOTAL + 1))
+LLM_FULL_BIN="$M13_DIR/pass_31_nn_full_bench"
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" ]] \
+   && ./bin/aionc build --blas --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" eval/tests/pass_31_nn_full_bench.ao -o "$LLM_FULL_BIN" >/dev/null 2>&1; then
+  OUT_LF=$("$LLM_FULL_BIN" 2>"$LLM_FULL_BIN.stderr" || true)
+  LLM_FULL_TOK_PER_SEC=$(python3 -c "import subprocess, time; t0=time.perf_counter(); subprocess.run(['$LLM_FULL_BIN'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True); dt=max(time.perf_counter()-t0, 1e-6); print(f'{160.0/dt:.1f}')" 2>/dev/null || echo "0.0")
+  if [[ -n "$OUT_LF" ]] && ! grep -q "leak" "$LLM_FULL_BIN.stderr" \
+     && echo "$OUT_LF" | python3 eval/ref_m13.py bench >/dev/null 2>&1 \
+     && python3 -c "import sys; sys.exit(0 if float('$LLM_FULL_TOK_PER_SEC') >= 1500.0 else 1)" 2>/dev/null; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 52..54: M14 O(T) KV-Cache Decode, Micro-Batch Grad Accumulation & Corpus Train/Val ---
+M14_DIR="$TMP_BIN_DIR/m14"
+rm -rf "$M14_DIR" /tmp/aion_m14_train.bin /tmp/aion_m14_val.bin /tmp/aion_m14_ckpt.safetensors
+mkdir -p "$M14_DIR"
+M14_CERT="$M14_DIR/pass_33.cert.json"
+
+# Gate 52: KV-cache incremental step parity + 4 micro-batch grad_accum parity (tol=1e-4, 25 floats)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$NN_CERT" ]]; then
+  PORT52=$(./bin/aionc port-eval --json --blas --tol 1e-4 --dep-cert "$NN_CERT" eval/tests/pass_32_kv_and_accum.ao eval/ref_m14.py --py-arg kv_accum 2>/dev/null)
+  PORT52_RC=$?
+  if [[ "$PORT52_RC" -eq 0 ]] && echo "$PORT52" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==25 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-4' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 53: certified std/ml BPE + multi-batch train/val drop + bf16 reload + KV-cached generation
+TOTAL=$((TOTAL + 1))
+python3 eval/ref_m14.py prep >/dev/null 2>&1 || true
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" ]] \
+   && ./bin/aionc check --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" --emit-cert "$M14_CERT" eval/tests/pass_33_corpus_train_val_kvgen.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m14.py m14cert "$M14_CERT" "$ML_CERT" "$NN_CERT" >/dev/null 2>&1; then
+  PORT53=$(./bin/aionc port-eval --json --blas --tol 1e-3 --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" eval/tests/pass_33_corpus_train_val_kvgen.ao eval/ref_m14.py --py-arg corpus_e2e 2>/dev/null)
+  PORT53_RC=$?
+  if [[ "$PORT53_RC" -eq 0 ]] && echo "$PORT53" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==22 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-3' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 54: 2-layer Transformer O(T) KV-cache decode benchmark (64 tokens, >= 4000 tok/s, exact parity)
+TOTAL=$((TOTAL + 1))
+KV_BIN="$M14_DIR/pass_34_kv_decode_bench"
+if [[ "$BUILD_OK" -eq 1 && -f "$NN_CERT" ]] \
+   && ./bin/aionc build --blas --dep-cert "$NN_CERT" eval/tests/pass_34_kv_decode_bench.ao -o "$KV_BIN" >/dev/null 2>&1; then
+  OUT_KV=$("$KV_BIN" 2>"$KV_BIN.stderr" || true)
+  KV_DECODE_TOK_PER_SEC=$(python3 -c "import subprocess, time; t0=time.perf_counter(); subprocess.run(['$KV_BIN'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True); dt=max(time.perf_counter()-t0, 1e-6); print(f'{64.0/dt:.1f}')" 2>/dev/null || echo "0.0")
+  if [[ -n "$OUT_KV" ]] && ! grep -q "leak" "$KV_BIN.stderr" \
+     && echo "$OUT_KV" | python3 eval/ref_m14.py kv_bench >/dev/null 2>&1 \
+     && python3 -c "import sys; sys.exit(0 if float('$KV_DECODE_TOK_PER_SEC') >= 4000.0 else 1)" 2>/dev/null; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 55..57: M15 Metal GPU GEMM, Tree-Sum Reductions & Multi-Target SwiGLU @kernel ---
+M15_DIR="$TMP_BIN_DIR/m15"
+rm -rf "$M15_DIR"
+mkdir -p "$M15_DIR"
+
+# Gate 55: Metal tree-sum reduction MSL codegen + real GPU execution parity
+TOTAL=$((TOTAL + 1))
+M15_TREE_BIN="$M15_DIR/pass_35_metal_tree_reduce"
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  TREE_MSL=$(./bin/aionc emit-metal eval/tests/pass_06_rmsnorm_kernel.ao 2>&1 || true)
+  if echo "$TREE_MSL" | grep -q "threadgroup float _aion_red" \
+     && echo "$TREE_MSL" | grep -q "_s >>= 1" \
+     && ./bin/aionc build --target=metal eval/tests/pass_35_metal_tree_reduce.ao -o "$M15_TREE_BIN" >/dev/null 2>&1; then
+    T_GPU=$("$M15_TREE_BIN" 2>"$M15_TREE_BIN.gpu.stderr" || true)
+    T_CPU=$(AION_METAL_DISABLE=1 "$M15_TREE_BIN" 2>"$M15_TREE_BIN.cpu.stderr" || true)
+    if [[ "$METAL_DEV" -eq 1 ]]; then
+      WANT_T='^aion-metal: gpu dispatches=4$'
+    else
+      WANT_T='^aion-metal: cpu-fallback$'
+    fi
+    if [[ -n "$T_GPU" && -n "$T_CPU" ]] \
+       && echo "$T_GPU" | python3 eval/ref_m15.py tree_rmsnorm >/dev/null 2>&1 \
+       && echo "$T_CPU" | python3 eval/ref_m15.py tree_rmsnorm >/dev/null 2>&1 \
+       && grep -Eq "$WANT_T" "$M15_TREE_BIN.gpu.stderr" \
+       && grep -Eq '^aion-metal: cpu-fallback$' "$M15_TREE_BIN.cpu.stderr" \
+       && ! grep -q "leak" "$M15_TREE_BIN.gpu.stderr" && ! grep -q "leak" "$M15_TREE_BIN.cpu.stderr"; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+fi
+
+# Gate 56: Metal GPU GEMM forward+backward for full packages/nn block training (value_and_grads)
+TOTAL=$((TOTAL + 1))
+M15_NN_BIN="$M15_DIR/pass_36_metal_gemm_nn"
+if [[ "$BUILD_OK" -eq 1 && -f "$NN_CERT" ]] \
+   && ./bin/aionc build --target=metal --dep-cert "$NN_CERT" eval/tests/pass_36_metal_gemm_nn.ao -o "$M15_NN_BIN" >/dev/null 2>&1; then
+  L_GPU=$("$M15_NN_BIN" 2>"$M15_NN_BIN.gpu.stderr" || true)
+  L_CPU=$(AION_METAL_DISABLE=1 "$M15_NN_BIN" 2>"$M15_NN_BIN.cpu.stderr" || true)
+  GEMM_OK=0
+  if [[ "$METAL_DEV" -eq 1 ]]; then
+    if python3 -c "import re; s=open('$M15_NN_BIN.gpu.stderr').read(); m=re.search(r'aion-metal: gpu dispatches=\d+ gemms=(\d+)', s); assert m and int(m.group(1)) >= 60" >/dev/null 2>&1; then
+      GEMM_OK=1
+    fi
+  else
+    if grep -Eq '^aion-metal: cpu-fallback$' "$M15_NN_BIN.gpu.stderr"; then
+      GEMM_OK=1
+    fi
+  fi
+  if [[ "$GEMM_OK" -eq 1 && -n "$L_GPU" && -n "$L_CPU" ]] \
+     && echo "$L_GPU" | python3 eval/ref_m15.py metal_nn >/dev/null 2>&1 \
+     && echo "$L_CPU" | python3 eval/ref_m15.py metal_nn >/dev/null 2>&1 \
+     && grep -Eq '^aion-metal: cpu-fallback$' "$M15_NN_BIN.cpu.stderr" \
+     && ! grep -q "leak" "$M15_NN_BIN.gpu.stderr" && ! grep -q "leak" "$M15_NN_BIN.cpu.stderr"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 57: Single-source @kernel SwiGLU -> MLIR linalg.generic + Metal MSL + Ascend HIVM + GPU exec
+TOTAL=$((TOTAL + 1))
+M15_SWIGLU_BIN="$M15_DIR/pass_37_swiglu_multitarget"
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  SW_MLIR=$(./bin/aionc emit-mlir eval/tests/pass_37_swiglu_multitarget.ao 2>&1 || true)
+  SW_MSL=$(./bin/aionc emit-metal eval/tests/pass_37_swiglu_multitarget.ao 2>&1 || true)
+  SW_ASC=$(./bin/aionc emit-mlir --target=ascend eval/tests/pass_37_swiglu_multitarget.ao 2>&1 || true)
+  if echo "$SW_MLIR" | grep -q "func.func @swiglu_kernel" && echo "$SW_MLIR" | grep -q "linalg\.generic" && echo "$SW_MLIR" | grep -q "math\.exp" \
+     && echo "$SW_MSL" | grep -q "kernel void swiglu_kernel" && echo "$SW_MSL" | grep -q "threadgroup" \
+     && echo "$SW_ASC" | grep -q "func.func @swiglu_kernel" && echo "$SW_ASC" | grep -q "hivm\.hir\.vexp" && echo "$SW_ASC" | grep -q "hivm\.hir\.vdiv" && echo "$SW_ASC" | grep -q "hivm\.hir\.vmul" && echo "$SW_ASC" | grep -q "hivm\.hir\.store" \
+     && ./bin/aionc build --target=metal eval/tests/pass_37_swiglu_multitarget.ao -o "$M15_SWIGLU_BIN" >/dev/null 2>&1; then
+    S_GPU=$("$M15_SWIGLU_BIN" 2>"$M15_SWIGLU_BIN.gpu.stderr" || true)
+    S_CPU=$(AION_METAL_DISABLE=1 "$M15_SWIGLU_BIN" 2>"$M15_SWIGLU_BIN.cpu.stderr" || true)
+    if [[ -n "$S_GPU" && -n "$S_CPU" ]] \
+       && echo "$S_GPU" | python3 eval/ref_m15.py swiglu >/dev/null 2>&1 \
+       && echo "$S_CPU" | python3 eval/ref_m15.py swiglu >/dev/null 2>&1 \
+       && ! grep -q "leak" "$M15_SWIGLU_BIN.gpu.stderr" && ! grep -q "leak" "$M15_SWIGLU_BIN.cpu.stderr"; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+fi
+
+# --- Gates 58..60: M16 Deeper Inline Proofs (Loop Invariants, Path-Sensitive If, Relational Contracts) ---
+M16_DIR="$TMP_BIN_DIR/m16"
+rm -rf "$M16_DIR"
+mkdir -p "$M16_DIR"
+
+# Gate 58: loop invariant inductive proof + cert + E308 negative gate
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M16_DIR/inv.cert.json" eval/tests/pass_38_loop_invariant_proof.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m16.py invcert "$M16_DIR/inv.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_38_loop_invariant_proof.ao "$M16_DIR/inv.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_38_loop_invariant_proof.ao -o "$M16_DIR/pass_38" >/dev/null 2>&1 \
+   && "$M16_DIR/pass_38" 2>"$M16_DIR/pass_38.stderr" && ! grep -q "leak" "$M16_DIR/pass_38.stderr"; then
+  OUT14=$(./bin/aionc check --json eval/tests/fail_14_invariant_broken.ao 2>&1 || true)
+  if echo "$OUT14" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E308_INVARIANT_UNPROVEN" and d.get("span", {}).get("line") == 11' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 59: path-sensitive `if` proof (clamp, abs_i64, max_i64) + cert + native exec
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M16_DIR/path.cert.json" eval/tests/pass_39_path_sensitive_proofs.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m16.py pathcert "$M16_DIR/path.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_39_path_sensitive_proofs.ao "$M16_DIR/path.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_39_path_sensitive_proofs.ao -o "$M16_DIR/pass_39" >/dev/null 2>&1 \
+   && "$M16_DIR/pass_39" 2>"$M16_DIR/pass_39.stderr" && ! grep -q "leak" "$M16_DIR/pass_39.stderr"; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 60: relational linear contracts + cert + E301 negative gate
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M16_DIR/rel.cert.json" eval/tests/pass_40_relational_contracts.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m16.py relcert "$M16_DIR/rel.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_40_relational_contracts.ao "$M16_DIR/rel.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_40_relational_contracts.ao -o "$M16_DIR/pass_40" >/dev/null 2>&1 \
+   && "$M16_DIR/pass_40" 2>"$M16_DIR/pass_40.stderr" && ! grep -q "leak" "$M16_DIR/pass_40.stderr"; then
+  OUT15=$(./bin/aionc check --json eval/tests/fail_15_relational_violation.ao 2>&1 || true)
+  if echo "$OUT15" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E301_CONTRACT_VIOLATION" and d.get("span", {}).get("line") == 12' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# --- Gates 61..63: M17 North Star Finale (4-Layer Transformer E2E, All-Targets, Certified Stdlib Audit) ---
+M17_DIR="$TMP_BIN_DIR/m17"
+rm -rf "$M17_DIR" /tmp/aion_m17_train.bin /tmp/aion_m17_val.bin /tmp/aion_m17_llm4.safetensors
+mkdir -p "$M17_DIR"
+NS_CERT="$M17_DIR/pass_41.cert.json"
+
+# Gate 61: Full 4-layer Transformer LM E2E (39-param value_and_grads + train/val drop + bf16 safetensors + 4-layer KV gen + cert + tok/s)
+TOTAL=$((TOTAL + 1))
+python3 eval/ref_m17.py prep >/dev/null 2>&1 || true
+NS_BIN="$M17_DIR/pass_41_north_star_llm4_e2e"
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" ]] \
+   && ./bin/aionc check --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" --emit-cert "$NS_CERT" eval/tests/pass_41_north_star_llm4_e2e.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m17.py nscert "$NS_CERT" "$ML_CERT" "$NN_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc build --blas --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" eval/tests/pass_41_north_star_llm4_e2e.ao -o "$NS_BIN" >/dev/null 2>&1; then
+  NS_OUT=$("$NS_BIN" 2>"$NS_BIN.stderr" || true)
+  LLM_NS_TOK_PER_SEC=$(python3 -c "import subprocess, time; t0=time.perf_counter(); subprocess.run(['$NS_BIN'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True); dt=max(time.perf_counter()-t0, 1e-6); print(f'{240.0/dt:.1f}')" 2>/dev/null || echo "0.0")
+  if [[ -n "$NS_OUT" ]] && ! grep -q "leak" "$NS_BIN.stderr" \
+     && echo "$NS_OUT" | python3 eval/ref_m17.py northstar >/dev/null 2>&1 \
+     && python3 -c "import sys; sys.exit(0 if float('$LLM_NS_TOK_PER_SEC') >= 2000.0 else 1)" 2>/dev/null; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 62: Single-source multi-target Transformer kernels (MLIR + Metal tree-sum + Ascend HIVM + Metal GPU GEMM)
+TOTAL=$((TOTAL + 1))
+AT_BIN="$M17_DIR/pass_42_nn_all_targets"
+if [[ "$BUILD_OK" -eq 1 && -f "$NN_CERT" ]]; then
+  AT_MLIR=$(./bin/aionc emit-mlir --dep-cert "$NN_CERT" eval/tests/pass_42_nn_all_targets.ao 2>&1 || true)
+  AT_MSL=$(./bin/aionc emit-metal --dep-cert "$NN_CERT" eval/tests/pass_42_nn_all_targets.ao 2>&1 || true)
+  AT_ASC=$(./bin/aionc emit-mlir --target=ascend --dep-cert "$NN_CERT" eval/tests/pass_42_nn_all_targets.ao 2>&1 || true)
+  if echo "$AT_MLIR" | grep -q "linalg\.generic" && echo "$AT_MLIR" | grep -q "math\.rsqrt" && echo "$AT_MLIR" | grep -q "math\.exp" \
+     && echo "$AT_MSL" | grep -q "kernel void rms_norm_k" && echo "$AT_MSL" | grep -q "_s >>= 1" && echo "$AT_MSL" | grep -q "kernel void swiglu_k" \
+     && echo "$AT_ASC" | grep -q "hivm\.hir\.vreduce" && echo "$AT_ASC" | grep -q "hivm\.hir\.vexp" && echo "$AT_ASC" | grep -q "hivm\.hir\.store" \
+     && ./bin/aionc build --target=metal --dep-cert "$NN_CERT" eval/tests/pass_42_nn_all_targets.ao -o "$AT_BIN" >/dev/null 2>&1; then
+    AT_GPU=$("$AT_BIN" 2>"$AT_BIN.gpu.stderr" || true)
+    AT_CPU=$(AION_METAL_DISABLE=1 "$AT_BIN" 2>"$AT_BIN.cpu.stderr" || true)
+    if [[ -n "$AT_GPU" && -n "$AT_CPU" ]] \
+       && echo "$AT_GPU" | python3 eval/ref_m17.py alltargets >/dev/null 2>&1 \
+       && echo "$AT_CPU" | python3 eval/ref_m17.py alltargets >/dev/null 2>&1 \
+       && ! grep -q "leak" "$AT_BIN.gpu.stderr" && ! grep -q "leak" "$AT_BIN.cpu.stderr"; then
+      PASSED=$((PASSED + 1))
+    fi
+  fi
+fi
+
+# Gate 63: Certified std/ml + packages/nn relational certs + full port-eval differential audit
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" ]] \
+   && python3 eval/ref_m17.py stdlibcerts "$ML_CERT" "$NN_CERT" >/dev/null 2>&1; then
+  PORT63=$(./bin/aionc port-eval --json --blas --tol 1e-4 --dep-cert "$ML_CERT" --dep-cert "$NN_CERT" eval/tests/pass_43_stdlib_audit.ao eval/ref_m17.py --py-arg audit 2>/dev/null)
+  PORT63_RC=$?
+  if [[ "$PORT63_RC" -eq 0 ]] && echo "$PORT63" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("status")=="pass" and d.get("count")==27 and d.get("rc_leaks")==0 and float(d.get("max_abs_diff", 1.0)) <= 1e-4' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
+COMPILE_MS=$((END_MS - START_MS))
+
+if [[ "$TOTAL" -gt 0 ]]; then
+  METRIC=$(python3 -c "print(f'{$PASSED / $TOTAL:.4f}')")
+else
+  METRIC="0.0000"
+fi
+
+MILESTONE_MET="false"
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 63 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+  MILESTONE_MET="true"
+fi
+
+if [[ "$MILESTONE_ONLY" -eq 1 ]]; then
+  [[ "$MILESTONE_MET" == "true" ]] && exit 0 || exit 1
+fi
+
+echo "BUILD_OK=$BUILD_OK"
+echo "PASSED=$PASSED"
+echo "TOTAL=$TOTAL"
+echo "METRIC=$METRIC"
+echo "FFI_NS_PER_CALL=$FFI_NS_PER_CALL"
+echo "TOK_PER_SEC=$TOK_PER_SEC"
+echo "LLM4_TOK_PER_SEC=$LLM4_TOK_PER_SEC"
+echo "LLM_FULL_TOK_PER_SEC=$LLM_FULL_TOK_PER_SEC"
+echo "KV_DECODE_TOK_PER_SEC=$KV_DECODE_TOK_PER_SEC"
+echo "LLM_NS_TOK_PER_SEC=$LLM_NS_TOK_PER_SEC"
+echo "COMPILE_MS=$COMPILE_MS"
+echo "MILESTONE_MET=$MILESTONE_MET"

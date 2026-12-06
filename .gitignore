@@ -1,0 +1,6 @@
+bin/
+.autoresearch_logs/
+run.log
+__pycache__/
+*.pyc
+.DS_Store
