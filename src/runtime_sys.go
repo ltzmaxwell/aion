@@ -4,8 +4,8 @@ package main
 const aionCSysRuntime = `
 static inline int aion_rc_dec_check(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
-    if (--h->rc == 0) {
-        aion_live_allocs--;
+    if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
+        __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
         return 1;
     }
     return 0;
@@ -469,5 +469,49 @@ static AionSliceStr aion_dir_list(AionStr path) {
         }
     }
     return out;
+}
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int64_t aion_file_open(AionStr path, int64_t mode) {
+    int flags = O_RDONLY;
+    if (mode == 1) flags = O_RDWR | O_CREAT;
+    else if (mode == 2) flags = O_RDWR | O_CREAT | O_TRUNC;
+    int fd = open(path.data, flags, 0644);
+    return (int64_t)fd;
+}
+
+static AionSliceU8 aion_file_pread(int64_t fd, int64_t off, int64_t n) {
+    if (fd < 0 || n <= 0) return AionSliceU8_new(0);
+    AionSliceU8 out = AionSliceU8_new(n);
+    ssize_t got = pread((int)fd, out->data, (size_t)n, (off_t)off);
+    if (got < 0) got = 0;
+    out->len = (int64_t)got;
+    return out;
+}
+
+static int64_t aion_file_pwrite(int64_t fd, int64_t off, AionSliceU8 data) {
+    if (fd < 0 || data == NULL || data->len <= 0) return 0;
+    ssize_t w = pwrite((int)fd, data->data, (size_t)data->len, (off_t)off);
+    return (int64_t)w;
+}
+
+static int64_t aion_file_fsync(int64_t fd) {
+    if (fd < 0) return -1;
+    return (int64_t)fsync((int)fd);
+}
+
+static int64_t aion_file_size(int64_t fd) {
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat((int)fd, &st) != 0) return -1;
+    return (int64_t)st.st_size;
+}
+
+static int64_t aion_file_close(int64_t fd) {
+    if (fd >= 0) close((int)fd);
+    return 0;
 }
 `

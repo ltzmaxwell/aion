@@ -29,24 +29,24 @@ static inline void* aion_rc_alloc(int64_t bytes) {
     AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
     h->rc = 1;
     h->size = bytes;
-    aion_live_allocs++;
+    __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
     return (void*)(h + 1);
 }
 
 static inline int aion_rc_is_unique(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
-    return h->rc == 1;
+    return __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) == 1;
 }
 
 static inline void aion_rc_inc(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
-    h->rc++;
+    __atomic_add_fetch(&h->rc, 1, __ATOMIC_RELAXED);
 }
 
 static inline void aion_rc_dec(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
-    if (--h->rc == 0) {
-        aion_live_allocs--;
+    if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
+        __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
         free(h);
     }
 }
@@ -668,6 +668,7 @@ func genC(f *File, metal bool) (string, error) {
 	out.WriteString(aionCSysRuntime)
 	out.WriteString(aionCNetRuntime)
 	out.WriteString(aionCCryptoRuntime)
+	out.WriteString(aionCThreadsRuntime)
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
@@ -2827,6 +2828,82 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "tcp_close":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_close(%s)", g.val(c, t, "i64")), "i64"
+	case "tcp_connect":
+		hc, _ := argv(0)
+		pc, pt := argv(1)
+		return fmt.Sprintf("aion_tcp_connect(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
+	case "tcp_set_timeout":
+		fc, ft := argv(0)
+		mc, mt := argv(1)
+		return fmt.Sprintf("aion_tcp_set_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
+	case "tcp_accept_timeout":
+		fc, ft := argv(0)
+		mc, mt := argv(1)
+		return fmt.Sprintf("aion_tcp_accept_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
+	case "time_ms":
+		return "aion_time_ms()", "i64"
+	case "sleep_ms":
+		c, t := unary()
+		return fmt.Sprintf("aion_sleep_ms(%s)", g.val(c, t, "i64")), "i64"
+	case "mutex_new":
+		return "aion_mutex_new()", "i64"
+	case "mutex_lock":
+		c, t := unary()
+		return fmt.Sprintf("aion_mutex_lock(%s)", g.val(c, t, "i64")), "i64"
+	case "mutex_unlock":
+		c, t := unary()
+		return fmt.Sprintf("aion_mutex_unlock(%s)", g.val(c, t, "i64")), "i64"
+	case "mutex_free":
+		c, t := unary()
+		return fmt.Sprintf("aion_mutex_free(%s)", g.val(c, t, "i64")), "i64"
+	case "chan_new":
+		c, t := unary()
+		return fmt.Sprintf("aion_chan_new(%s)", g.val(c, t, "i64")), "i64"
+	case "chan_send_str":
+		cc, ct := argv(0)
+		mc, _ := argv(1)
+		return fmt.Sprintf("aion_chan_send_str(%s, %s)", g.val(cc, ct, "i64"), mc), "i64"
+	case "chan_recv_str":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_chan_recv_str(%s)", g.val(c, t, "i64")), "str"), "str"
+	case "chan_close":
+		c, t := unary()
+		return fmt.Sprintf("aion_chan_close(%s)", g.val(c, t, "i64")), "i64"
+	case "chan_free":
+		c, t := unary()
+		return fmt.Sprintf("aion_chan_free(%s)", g.val(c, t, "i64")), "i64"
+	case "thread_spawn":
+		fc, ft := argv(0)
+		g.tempSeq++
+		tmp := fmt.Sprintf("_thr_%d", g.tempSeq)
+		fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(ft), tmp, fc)
+		return fmt.Sprintf("aion_thread_spawn(%s.fn, %s.env, %s.inc, %s.dec)", tmp, tmp, tmp, tmp), "i64"
+	case "thread_join":
+		c, t := unary()
+		return fmt.Sprintf("aion_thread_join(%s)", g.val(c, t, "i64")), "i64"
+	case "file_open":
+		pc, _ := argv(0)
+		mc, mt := argv(1)
+		return fmt.Sprintf("aion_file_open(%s, %s)", pc, g.val(mc, mt, "i64")), "i64"
+	case "file_pread":
+		fc, ft := argv(0)
+		oc, ot := argv(1)
+		nc, nt := argv(2)
+		return g.hoistTemp(fmt.Sprintf("aion_file_pread(%s, %s, %s)", g.val(fc, ft, "i64"), g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+	case "file_pwrite":
+		fc, ft := argv(0)
+		oc, ot := argv(1)
+		dc, _ := argv(2)
+		return fmt.Sprintf("aion_file_pwrite(%s, %s, %s)", g.val(fc, ft, "i64"), g.val(oc, ot, "i64"), dc), "i64"
+	case "file_fsync":
+		c, t := unary()
+		return fmt.Sprintf("aion_file_fsync(%s)", g.val(c, t, "i64")), "i64"
+	case "file_size":
+		c, t := unary()
+		return fmt.Sprintf("aion_file_size(%s)", g.val(c, t, "i64")), "i64"
+	case "file_close":
+		c, t := unary()
+		return fmt.Sprintf("aion_file_close(%s)", g.val(c, t, "i64")), "i64"
 	case "file_exists":
 		c, _ := unary()
 		return fmt.Sprintf("aion_file_exists(%s)", c), "i64"

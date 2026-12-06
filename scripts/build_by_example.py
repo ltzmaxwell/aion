@@ -171,9 +171,22 @@ def run_cmd(args, cwd=ROOT):
 
 
 PKG_DEPS = {
-    "tm2": ("packages/tm2", ["crypto"]),
+    "tm2": ("packages/tm2", ["crypto", "binary", "avl"]),
     "aionvm": ("packages/aionvm", ["avl"]),
+    "gnovm": ("packages/gnovm", ["avl"]),
 }
+
+
+def collect_all_deps(deps, seen=None):
+    if seen is None:
+        seen = []
+    for d in deps:
+        if d in seen:
+            continue
+        _, subdeps = PKG_DEPS.get(d, (f"src/stdlib/{d}", []))
+        collect_all_deps(subdeps, seen)
+        seen.append(d)
+    return seen
 
 
 def ensure_dep_cert(dep: str, tmpdir: str, dep_certs: dict) -> str:
@@ -194,7 +207,7 @@ def execute_example(filename: str, opts: dict, tmpdir: str, dep_certs: dict):
     bin_path = os.path.join(tmpdir, filename.replace(".ao", ""))
     build_cmd = [AIONC, "build"]
     dep_flags = []
-    for dep in opts.get("deps", []):
+    for dep in collect_all_deps(opts.get("deps", [])):
         dep_flags += ["--dep-cert", ensure_dep_cert(dep, tmpdir, dep_certs)]
     build_cmd += dep_flags
     if "c_src" in opts:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M34 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M35 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=340000
+MAX_COMPILE_MS=360000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1168,13 +1168,13 @@ mkdir -p "$M29_DIR"
 TM2_CERT="$M29_DIR/tm2.cert.json"
 AIONVM_CERT="$M29_DIR/aionvm.cert.json"
 
-# Gate 97: Certified packages/tm2 & packages/aionvm emit proven certs pinned to std/crypto & std/avl
+# Gate 97: Certified packages/tm2 & packages/aionvm emit proven certs pinned to std/crypto, std/binary & std/avl
 TOTAL=$((TOTAL + 1))
 M29_CERTS_OK=0
-if [[ "$BUILD_OK" -eq 1 && -f "$CRYPTO_CERT" && -f "$AVL_CERT" && -d packages/tm2 && -d packages/aionvm ]] \
-   && ./bin/aionc check --dep-cert "$CRYPTO_CERT" --emit-cert "$TM2_CERT" packages/tm2 >/dev/null 2>&1 \
+if [[ "$BUILD_OK" -eq 1 && -f "$CRYPTO_CERT" && -f "$BINARY_CERT" && -f "$AVL_CERT" && -d packages/tm2 && -d packages/aionvm ]] \
+   && ./bin/aionc check --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --emit-cert "$TM2_CERT" packages/tm2 >/dev/null 2>&1 \
    && python3 eval/ref_m29.py cert "$TM2_CERT" tm2 >/dev/null 2>&1 \
-   && ./bin/aionc verify-cert --dep-cert "$CRYPTO_CERT" packages/tm2 "$TM2_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" packages/tm2 "$TM2_CERT" >/dev/null 2>&1 \
    && ./bin/aionc check --dep-cert "$AVL_CERT" --emit-cert "$AIONVM_CERT" packages/aionvm >/dev/null 2>&1 \
    && python3 eval/ref_m29.py cert "$AIONVM_CERT" aionvm >/dev/null 2>&1 \
    && ./bin/aionc verify-cert --dep-cert "$AVL_CERT" packages/aionvm "$AIONVM_CERT" >/dev/null 2>&1; then
@@ -1185,7 +1185,7 @@ fi
 # Gate 98: End-to-end TM2 + AionVM dynamic realm deploy, signed blocks, OOG rollback, AVL proof & chain verify (0 leaks)
 TOTAL=$((TOTAL + 1))
 if [[ "$M29_CERTS_OK" -eq 1 ]] \
-   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" eval/tests/pass_59_tm2_aionvm.ao -o "$M29_DIR/pass_59" >/dev/null 2>&1; then
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" eval/tests/pass_59_tm2_aionvm.ao -o "$M29_DIR/pass_59" >/dev/null 2>&1; then
   G98_OUT=$("$M29_DIR/pass_59" 2>"$M29_DIR/pass_59.stderr" || true)
   if [[ -n "$G98_OUT" ]] && ! grep -q "leak" "$M29_DIR/pass_59.stderr" \
      && diff -u <(echo "$G98_OUT") <(python3 eval/ref_m29.py tm2_aionvm) >/dev/null 2>&1; then
@@ -1201,9 +1201,9 @@ mkdir -p "$M30_DIR"
 # Gate 99: Full `apps/aion-land/node.ao` (tm2 + aionvm + aionweb + dynamic realm deploy + AVL proof + restart replay, 0 leaks)
 TOTAL=$((TOTAL + 1))
 if [[ "$M29_CERTS_OK" -eq 1 && -f "$HTTP_CERT" && -f "$ENC_CERT" && -f apps/aion-land/node.ao ]] \
-   && ./bin/aionc check --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" --emit-cert "$M30_DIR/node.cert.json" apps/aion-land/node.ao >/dev/null 2>&1 \
-   && ./bin/aionc verify-cert --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" apps/aion-land/node.ao "$M30_DIR/node.cert.json" >/dev/null 2>&1 \
-   && ./bin/aionc build --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" apps/aion-land/node.ao -o "$M30_DIR/aion_land_node" >/dev/null 2>&1 \
+   && ./bin/aionc check --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" --emit-cert "$M30_DIR/node.cert.json" apps/aion-land/node.ao >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" apps/aion-land/node.ao "$M30_DIR/node.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" apps/aion-land/node.ao -o "$M30_DIR/aion_land_node" >/dev/null 2>&1 \
    && python3 eval/ref_m30.py full_node "$M30_DIR/aion_land_node" >/dev/null 2>&1; then
   PASSED=$((PASSED + 1))
 fi
@@ -1345,6 +1345,40 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 113..115: M35 Runtime Upgrade 2 (Threads/Channels/Mutexes/Timers/TCP-Client/Binary-IO) + Production TM2 Storage & Wire ---
+M35_DIR="$TMP_BIN_DIR/m35"
+rm -rf "$M35_DIR"
+mkdir -p "$M35_DIR"
+
+# Gate 113: Runtime Upgrade 2 (4 POSIX threads + mutex + channel + live loopback tcp_connect + pread/pwrite/fsync, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_65_runtime_threads_io.ao -o "$M35_DIR/pass_65" >/dev/null 2>&1; then
+  G113_OUT=$("$M35_DIR/pass_65" 2>"$M35_DIR/pass_65.stderr" || true)
+  if [[ -n "$G113_OUT" ]] && ! grep -q "leak" "$M35_DIR/pass_65.stderr" \
+     && diff -u <(echo "$G113_OUT") <(python3 eval/ref_m35.py runtime) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 114: Certified production `packages/tm2` (amino_wire, crypto_tm2, wal_db, iavl_store) proven cert pinned to crypto/binary/avl
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 ]] \
+   && python3 eval/ref_m35.py cert "$TM2_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 115: Production TM2 Storage & Wire (Go tm2 Amino 1624de64 + tmhash + PR #6504 small-order + WAL crash recovery + IavlStore cold restart, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" eval/tests/pass_66_tm2_storage_wire.ao -o "$M35_DIR/pass_66" >/dev/null 2>&1; then
+  G115_OUT=$("$M35_DIR/pass_66" 2>"$M35_DIR/pass_66.stderr" || true)
+  if [[ -n "$G115_OUT" ]] && ! grep -q "leak" "$M35_DIR/pass_66.stderr" \
+     && diff -u <(echo "$G115_OUT") <(python3 eval/ref_m35.py tm2_wire) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1355,7 +1389,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 112 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 115 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

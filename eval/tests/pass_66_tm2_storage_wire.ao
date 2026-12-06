@@ -1,0 +1,87 @@
+package main
+
+import "../../packages/tm2"
+import "std/avl"
+import "std/crypto"
+
+func main() i64 {
+    // 1. Upstream Go tm2 Amino prefix & PubKeyEd25519 wire golden vector
+    pref := tm2.amino_disamb_prefix_hex("tendermint/PubKeyEd25519")
+    seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    pub := ed25519_pubkey(seed)
+    pub_wire := tm2.amino_marshal_pubkey_ed25519(pub)
+    print_str("amino_prefix=" + pref + " amino_pub_len=" + i64_to_str(len(pub_wire)) + "\n")
+
+    // 2. TM2 tmhash.SumTruncated 20-byte address + PR #6504 small-order pubkey rejection + strict RFC 8032 verify
+    addr20 := tm2.ed25519_tm2_address_hex(pub)
+    // Identity point (order 1, small order!) in Ed25519 compressed encoding: 010000...00
+    small_pub := "0100000000000000000000000000000000000000000000000000000000000000"
+    var small_rej i64 = 0
+    if tm2.ed25519_is_small_order(small_pub) == 1 && tm2.ed25519_verify_strict(small_pub, "msg", "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000") == 0 {
+        small_rej = 1
+    }
+    sig := ed25519_sign(seed, "tm2-block-header")
+    strict_ok := tm2.ed25519_verify_strict(pub, "tm2-block-header", sig)
+    print_str("tm2_addr=" + addr20 + " small_order_rejected=" + i64_to_str(small_rej) + " strict_sig_ok=" + i64_to_str(strict_ok) + "\n")
+
+    // 3. Crash-safe binary WAL (fsync + truncated tail recovery) + Multi-version Persistent Merkle IavlStore
+    wal_path := "/tmp/aion_m35_iavl.wal"
+    var st Ref[IavlStore] = tm2.iavl_open(wal_path, 1)
+    tm2.iavl_set(mut st, "acct/alice", "1000")
+    tm2.iavl_set(mut st, "acct/bob", "500")
+    v1, h1 := tm2.iavl_save_version(mut st)
+
+    tm2.iavl_set(mut st, "acct/alice", "850")
+    tm2.iavl_set(mut st, "acct/bob", "650")
+    tm2.iavl_set(mut st, "acct/charlie", "200")
+    v2, h2 := tm2.iavl_save_version(mut st)
+
+    // Historical query at version 1 vs version 2
+    a_v1, ok_v1 := tm2.iavl_get_versioned(st, "acct/alice", v1)
+    a_v2, ok_v2 := tm2.iavl_get_versioned(st, "acct/alice", v2)
+    var iavl_v1_ok i64 = 0
+    if v1 == 1 && ok_v1 == 1 && a_v1 == "1000" {
+        iavl_v1_ok = 1
+    }
+    var iavl_v2_ok i64 = 0
+    if v2 == 2 && ok_v2 == 1 && a_v2 == "850" && h1 != h2 {
+        iavl_v2_ok = 1
+    }
+    tm2.iavl_close(mut st)
+
+    // Simulate a sudden crash by appending 5 garbage truncated bytes to the WAL file!
+    fd := file_open(wal_path, 1)
+    sz := file_size(fd)
+    _ = file_pwrite(fd, sz, str_to_bytes("CRASH"))
+    _ = file_fsync(fd)
+    _ = file_close(fd)
+
+    // Cold restart from WAL file: must ignore truncated tail, recover all keys, and match exact Merkle root `h2`!
+    var st2 Ref[IavlStore] = tm2.iavl_open(wal_path, 0)
+    h_rec := tm2.iavl_root_hash(st2)
+    c_val, c_ok := tm2.iavl_get(st2, "acct/charlie")
+    b_val, b_ok := tm2.iavl_get(st2, "acct/bob")
+    steps, p_ok := tm2.iavl_prove(st2, "acct/bob")
+    p_ver := avl.verify_proof(h_rec, "acct/bob", b_val, steps)
+    tm2.iavl_close(mut st2)
+
+    var crash_ok i64 = 0
+    if c_ok == 1 && c_val == "200" && b_ok == 1 && b_val == "650" {
+        crash_ok = 1
+    }
+    var cold_ok i64 = 0
+    if h_rec == h2 && len(h_rec) == 64 {
+        cold_ok = 1
+    }
+    var proof_ok i64 = 0
+    if p_ok == 1 && p_ver == 1 {
+        proof_ok = 1
+    }
+    _ = crypto.hex_to_bytes("00")
+    print_str("wal_crash_recover_ok=" + i64_to_str(crash_ok) +
+        " iavl_v1_ok=" + i64_to_str(iavl_v1_ok) +
+        " iavl_v2_ok=" + i64_to_str(iavl_v2_ok) +
+        " iavl_cold_restart_ok=" + i64_to_str(cold_ok) +
+        " proof_ok=" + i64_to_str(proof_ok) + "\n")
+    return 0
+}

@@ -1302,8 +1302,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text", "chan_recv_str":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "thread_spawn":
+			if len(argTypes) >= 1 {
+				if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, "thread_spawn"); err != nil {
+					return TypeRef{}, err
+				}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "ed25519_verify":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "make_map_str_i64":
@@ -1337,7 +1344,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "map_has":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "make_slice_u8", "slice_u8", "str_to_bytes":
+		case "make_slice_u8", "slice_u8", "str_to_bytes", "file_pread":
 			return TypeRef{Name: "Slice", DType: "u8", Span: ex.Span}, nil
 		case "make_slice_i64", "slice_i64":
 			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
