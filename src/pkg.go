@@ -56,6 +56,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 				fmt.Sprintf("file declares package %q, expected %q (its directory)", f.Package, name))
 		}
 		pkg.Imports = append(pkg.Imports, f.Imports...)
+		pkg.Structs = append(pkg.Structs, f.Structs...)
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
@@ -135,6 +136,7 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status)), nil
 		}
 		qualify(dep, imp.Name)
+		u.File.Structs = append(u.File.Structs, dep.Structs...)
 		u.File.Funcs = append(u.File.Funcs, dep.Funcs...)
 		u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
 	}

@@ -8,7 +8,7 @@ import (
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|emit-mlir|emit-metal|verify-cert|port-eval> [--json] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [ref.py]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|emit-mlir|emit-metal|emit-gno|verify-cert|port-eval> [--json] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [ref.py]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -146,6 +146,14 @@ func main() {
 		os.Exit(0)
 	case "emit-mlir":
 		out, err := emitMLIR(f, target)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
+		os.Exit(0)
+	case "emit-gno":
+		out, err := emitGno(f)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

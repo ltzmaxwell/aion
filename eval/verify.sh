@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M17 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M18 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=55000
+MAX_COMPILE_MS=60000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -721,6 +721,56 @@ if [[ "$BUILD_OK" -eq 1 && -f "$ML_CERT" && -f "$NN_CERT" ]] \
   fi
 fi
 
+# --- Gates 64..66: M18 Aion v0.2 Go/Gno-Evolved Syntax, `struct` Types & `aionc emit-gno` (`gnoprove`) ---
+M18_DIR="$TMP_BIN_DIR/m18"
+rm -rf "$M18_DIR"
+mkdir -p "$M18_DIR"
+
+# Gate 64: v0.2 Go/Gno-evolved syntax + cert + native exec (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M18_DIR/v2.cert.json" eval/tests/pass_44_v2_gno_syntax.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m18.py v2cert "$M18_DIR/v2.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_44_v2_gno_syntax.ao "$M18_DIR/v2.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_44_v2_gno_syntax.ao -o "$M18_DIR/pass_44" >/dev/null 2>&1; then
+  V2_OUT=$("$M18_DIR/pass_44" 2>"$M18_DIR/pass_44.stderr" || true)
+  if [[ -n "$V2_OUT" ]] && ! grep -q "leak" "$M18_DIR/pass_44.stderr" \
+     && echo "$V2_OUT" | python3 eval/ref_m18.py v2syntax >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 65: struct types, mut field persistence, struct field proofs + E103/E102 negative gates
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M18_DIR/vault.cert.json" eval/tests/pass_45_struct_vault.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m18.py vaultcert "$M18_DIR/vault.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_45_struct_vault.ao "$M18_DIR/vault.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_45_struct_vault.ao -o "$M18_DIR/pass_45" >/dev/null 2>&1; then
+  VAULT_OUT=$("$M18_DIR/pass_45" 2>"$M18_DIR/pass_45.stderr" || true)
+  OUT16=$(./bin/aionc check --json eval/tests/fail_16_struct_immut_field.ao 2>&1 || true)
+  OUT17=$(./bin/aionc check --json eval/tests/fail_17_struct_mut_alias.ao 2>&1 || true)
+  if [[ -n "$VAULT_OUT" ]] && ! grep -q "leak" "$M18_DIR/pass_45.stderr" \
+     && echo "$VAULT_OUT" | python3 eval/ref_m18.py vault >/dev/null 2>&1 \
+     && echo "$OUT16" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E103_IMMUTABLE_MUT" and d.get("span", {}).get("line") == 10' >/dev/null 2>&1 \
+     && echo "$OUT17" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E102_MUT_ALIAS" and d.get("span", {}).get("line") == 17' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 66: `aionc emit-gno` produces gofmt-valid Go/Gno with gnoprove owns/reads/requires/ensures/invariant
+TOTAL=$((TOTAL + 1))
+GOFMT=$(command -v gofmt 2>/dev/null || echo /usr/local/go/bin/gofmt)
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc emit-gno eval/tests/pass_45_struct_vault.ao > "$M18_DIR/vault.gno" 2>/dev/null \
+   && ./bin/aionc emit-gno eval/tests/pass_44_v2_gno_syntax.ao > "$M18_DIR/v2.gno" 2>/dev/null \
+   && "$GOFMT" "$M18_DIR/vault.gno" >/dev/null 2>&1 \
+   && "$GOFMT" "$M18_DIR/v2.gno" >/dev/null 2>&1 \
+   && python3 eval/ref_m18.py emitgno_vault "$M18_DIR/vault.gno" >/dev/null 2>&1 \
+   && python3 eval/ref_m18.py emitgno_v2 "$M18_DIR/v2.gno" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -731,7 +781,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 63 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 66 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

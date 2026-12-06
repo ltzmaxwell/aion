@@ -13,7 +13,22 @@ type File struct {
 	Path    string
 	Package string
 	Imports []Import
+	Structs []*StructDecl
 	Funcs   []*FnDecl
+}
+
+type StructField struct {
+	Name string
+	Type TypeRef
+	Span Span
+}
+
+type StructDecl struct {
+	Name     string
+	Fields   []StructField
+	Span     Span
+	Pkg      string
+	Imported bool
 }
 
 // Import is `import "<path>"`; Name is the path's last segment (the call qualifier).
@@ -199,3 +214,34 @@ type IndexAssignStmt struct {
 }
 
 func (s *IndexAssignStmt) stmtSpan() Span { return s.Span }
+
+type FieldExpr struct {
+	X     Expr
+	Field string
+	Span  Span
+}
+
+func (e *FieldExpr) exprSpan() Span { return e.Span }
+
+type FieldAssignStmt struct {
+	Base  string
+	Field string
+	Value Expr
+	Span  Span
+}
+
+func (s *FieldAssignStmt) stmtSpan() Span { return s.Span }
+
+type StructLitField struct {
+	Name  string // empty for positional field
+	Value Expr
+	Span  Span
+}
+
+type StructLitExpr struct {
+	TypeName string
+	Fields   []StructLitField
+	Span     Span
+}
+
+func (e *StructLitExpr) exprSpan() Span { return e.Span }

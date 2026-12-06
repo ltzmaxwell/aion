@@ -21,11 +21,17 @@ const (
 	TokRBracket
 	TokComma
 	TokColon
+	TokColonAssign // :=
+	TokDot         // .
 	TokSemi
-	TokArrow    // ->
-	TokFatArrow // =>
+	TokArrow      // ->
+	TokFatArrow   // =>
 	TokPlus
+	TokPlusPlus   // ++
+	TokPlusAssign // +=
 	TokMinus
+	TokMinusMinus  // --
+	TokMinusAssign // -=
 	TokStar
 	TokSlash
 	TokPercent
@@ -84,8 +90,7 @@ func lex(src string) []Token {
 		// Identifier / keyword
 		if unicode.IsLetter(rune(ch)) || ch == '_' {
 			start := i
-			for i < n && (unicode.IsLetter(rune(src[i])) || unicode.IsDigit(rune(src[i])) || src[i] == '_' ||
-				(src[i] == '.' && i+1 < n && unicode.IsLetter(rune(src[i+1])))) { // pkg.fn is one qualified name
+			for i < n && (unicode.IsLetter(rune(src[i])) || unicode.IsDigit(rune(src[i])) || src[i] == '_') {
 				advance()
 			}
 			toks = append(toks, Token{
@@ -158,6 +163,16 @@ func lex(src string) []Token {
 			var kind TokenKind
 			matched := true
 			switch two {
+			case ":=":
+				kind = TokColonAssign
+			case "++":
+				kind = TokPlusPlus
+			case "--":
+				kind = TokMinusMinus
+			case "+=":
+				kind = TokPlusAssign
+			case "-=":
+				kind = TokMinusAssign
 			case "->":
 				kind = TokArrow
 			case "=>":
@@ -211,6 +226,8 @@ func lex(src string) []Token {
 			kind = TokComma
 		case ':':
 			kind = TokColon
+		case '.':
+			kind = TokDot
 		case ';':
 			kind = TokSemi
 		case '+':

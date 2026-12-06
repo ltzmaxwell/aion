@@ -1,0 +1,69 @@
+package main
+
+// M18 Gate 64: Aion v0.2 Go/Gno-evolved syntax:
+// `func`, grouped params `x, lo, hi i64`, no `->`, `:=` immutable, `var x i64 = 0`,
+// `for` with `invariant`, `i++`, `+=`, default read-only borrow, `pure func`, `kernel func`.
+func clamp(x, lo, hi i64) i64
+    requires lo <= hi
+    ensures  result >= lo && result <= hi
+{
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+func sum_to(n i64) i64
+    requires n >= 0
+    ensures  result >= 0
+{
+    var i i64 = 0
+    var acc i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant acc >= 0
+    {
+        acc += i
+        i++
+    }
+    return acc
+}
+
+pure func quad_loss[D dim](x Tensor[f32, D]) f32 {
+    var acc f32 = 0.0
+    var i i64 = 0
+    for i < D {
+        acc += 0.5 * x[i] * x[i]
+        i++
+    }
+    return acc
+}
+
+kernel func scale2[D dim](x Tensor[f32, D], mut y Tensor[f32, D]) {
+    var i i64 = 0
+    for i < D {
+        y[i] = x[i] * 2.0
+        i++
+    }
+}
+
+func main() i64 {
+    c1 := clamp(-3, 0, 10)
+    c2 := clamp(7, 0, 10)
+    s := sum_to(10)
+
+    x := tensor_f32(1.0, -2.0, 3.0, 4.0)
+    dx := grad_x(quad_loss, x)
+
+    var y = tensor_zeros_f32(4)
+    scale2(x, mut y)
+
+    hdr := tensor_f32(f32(c1), f32(c2), f32(s))
+    print_tensor(hdr)
+    print_tensor(dx)
+    print_tensor(y)
+    return 0
+}

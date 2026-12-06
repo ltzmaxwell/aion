@@ -522,6 +522,7 @@ type cscope struct {
 // cgen lowers checked Aion to C11. In tape mode (grad_x bodies) every f32
 // value is an int64 node index on the AD tape instead of a float.
 type cgen struct {
+	structs map[string]*StructDecl
 	funcs   map[string]*FnDecl
 	buf     *bytes.Buffer
 	fn      *FnDecl
@@ -578,7 +579,13 @@ func buildNative(f *File, outBin string, cSources []string, blas bool, target st
 }
 
 func genC(f *File, metal bool) (string, error) {
-	g := &cgen{funcs: make(map[string]*FnDecl)}
+	g := &cgen{
+		structs: make(map[string]*StructDecl),
+		funcs:   make(map[string]*FnDecl),
+	}
+	for _, sd := range f.Structs {
+		g.structs[sd.Name] = sd
+	}
 	for _, fn := range f.Funcs {
 		g.funcs[fn.Name] = fn
 		if metal && fn.Attr == "kernel" {
@@ -597,6 +604,13 @@ func genC(f *File, metal bool) (string, error) {
 
 	var out bytes.Buffer
 	out.WriteString(aionCRuntimeHeader)
+	for _, sd := range f.Structs {
+		fmt.Fprintf(&out, "typedef struct {\n")
+		for _, fld := range sd.Fields {
+			fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), fld.Name)
+		}
+		fmt.Fprintf(&out, "} AionStruct_%s;\n\n", sd.Name)
+	}
 	for _, fn := range f.Funcs {
 		if fn.ExternABI == "C" {
 			fmt.Fprintf(&out, "extern %s;\n", g.sig(fn, fn.Name, ""))
@@ -727,6 +741,12 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			for _, r := range ex.Rest {
 				expr(r)
 			}
+		case *FieldExpr:
+			expr(ex.X)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				expr(fld.Value)
+			}
 		}
 	}
 	for _, st := range stmts {
@@ -734,6 +754,8 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 		case *VarDeclStmt:
 			expr(s.Init)
 		case *AssignStmt:
+			expr(s.Value)
+		case *FieldAssignStmt:
 			expr(s.Value)
 		case *IndexAssignStmt:
 			expr(s.Index)
@@ -775,7 +797,41 @@ func valTy(t TypeRef) string {
 	return t.Name
 }
 
+func (g *cgen) valTy(t TypeRef) string {
+	if t.Name != "" {
+		if _, ok := g.structs[t.Name]; ok {
+			return "struct:" + t.Name
+		}
+	}
+	return valTy(t)
+}
+
+func (g *cgen) paramValTy(p Param) string {
+	ty := g.valTy(p.Type)
+	if p.Mode == ModeMut && strings.HasPrefix(ty, "struct:") {
+		return "structptr:" + strings.TrimPrefix(ty, "struct:")
+	}
+	return ty
+}
+
+func (g *cgen) fieldValTy(structName, field string) string {
+	if sd, ok := g.structs[structName]; ok {
+		for _, fld := range sd.Fields {
+			if fld.Name == field {
+				return g.valTy(fld.Type)
+			}
+		}
+	}
+	return "i64"
+}
+
 func cType(ty string) string {
+	if strings.HasPrefix(ty, "structptr:") {
+		return "AionStruct_" + strings.TrimPrefix(ty, "structptr:") + "*"
+	}
+	if strings.HasPrefix(ty, "struct:") {
+		return "AionStruct_" + strings.TrimPrefix(ty, "struct:")
+	}
 	switch ty {
 	case "f32":
 		return "float"
@@ -805,14 +861,14 @@ func (g *cgen) fail(sp Span, format string, a ...any) {
 func (g *cgen) sig(fn *FnDecl, cname, prefix string) string {
 	var params []string
 	for _, p := range fn.Params {
-		params = append(params, cType(valTy(p.Type))+" "+prefix+p.Name)
+		params = append(params, cType(g.paramValTy(p))+" "+prefix+p.Name)
 	}
 	if len(params) == 0 {
 		params = append(params, "void")
 	}
-	ret := cType(valTy(fn.RetType))
+	ret := cType(g.valTy(fn.RetType))
 	if prefix != "" {
-		ret = cType(valTy(fn.Params[0].Type))
+		ret = cType(g.valTy(fn.Params[0].Type))
 	}
 	return fmt.Sprintf("%s %s(%s)", ret, cname, strings.Join(params, ", "))
 }
@@ -856,7 +912,7 @@ func (g *cgen) lookup(name string, sp Span) string {
 func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 	g.push()
 	for _, p := range fn.Params {
-		ty := valTy(p.Type)
+		ty := g.paramValTy(p)
 		if g.tape {
 			ty = tapeTy(ty)
 		}
@@ -912,7 +968,14 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 	for _, ct := range fn.Contracts {
 		if ct.Kind == "ensures" && !tape {
 			for _, p := range fn.Params {
-				fmt.Fprintf(&buf, "    %s _pre_%s = %s;\n", cType(valTy(p.Type)), p.Name, p.Name)
+				pt := g.paramValTy(p)
+				if strings.HasPrefix(pt, "structptr:") {
+					baseTy := "struct:" + strings.TrimPrefix(pt, "structptr:")
+					fmt.Fprintf(&buf, "    %s _pre_%s_val = *%s;\n", cType(baseTy), p.Name, p.Name)
+					fmt.Fprintf(&buf, "    %s _pre_%s = &_pre_%s_val;\n", cType(pt), p.Name, p.Name)
+				} else {
+					fmt.Fprintf(&buf, "    %s _pre_%s = %s;\n", cType(pt), p.Name, p.Name)
+				}
 			}
 			break
 		}
@@ -921,7 +984,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 	for _, t := range g.scopes[0].owned {
 		fmt.Fprintf(&buf, "    aion_rc_dec(%s.data);\n", t)
 	}
-	if rt := valTy(fn.RetType); strings.HasPrefix(rt, "tensor:") {
+	if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") {
 		if tape {
 			rt = tapeTy(rt)
 		}
@@ -1015,7 +1078,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			c, t := g.expr(s.Init)
 			ty := t
 			if s.Type != nil {
-				ty = valTy(*s.Type)
+				ty = g.valTy(*s.Type)
 			} else if ty == "flit" {
 				ty = "f32"
 			}
@@ -1045,6 +1108,20 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, g.node(c, t))
 			default:
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, g.val(c, t, ty))
+			}
+		case *FieldAssignStmt:
+			bt := g.lookup(s.Base, s.Span)
+			vc, vt := g.expr(s.Value)
+			if strings.HasPrefix(bt, "structptr:") {
+				sn := strings.TrimPrefix(bt, "structptr:")
+				ft := g.fieldValTy(sn, s.Field)
+				fmt.Fprintf(buf, "%s%s->%s = %s;\n", indent, s.Base, s.Field, g.val(vc, vt, ft))
+			} else if strings.HasPrefix(bt, "struct:") {
+				sn := strings.TrimPrefix(bt, "struct:")
+				ft := g.fieldValTy(sn, s.Field)
+				fmt.Fprintf(buf, "%s%s.%s = %s;\n", indent, s.Base, s.Field, g.val(vc, vt, ft))
+			} else {
+				g.fail(s.Span, "field assignment on non-struct %q (%s)", s.Base, bt)
 			}
 		case *IndexAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
@@ -1129,7 +1206,7 @@ func (g *cgen) isOwned(name string) bool {
 func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	buf := g.buf
 	c, t := g.expr(s.Value)
-	retTy := valTy(g.fn.RetType)
+	retTy := g.valTy(g.fn.RetType)
 	if g.tape {
 		retTy = tapeTy(retTy)
 	}
@@ -1242,6 +1319,38 @@ func (g *cgen) expr(e Expr) (string, string) {
 			return fmt.Sprintf("aion_t_neg(_T, %s)", c), "f32"
 		}
 		return fmt.Sprintf("(-%s)", c), t
+	case *FieldExpr:
+		xc, xt := g.expr(ex.X)
+		if strings.HasPrefix(xt, "structptr:") {
+			sn := strings.TrimPrefix(xt, "structptr:")
+			return fmt.Sprintf("(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
+		}
+		if strings.HasPrefix(xt, "struct:") {
+			sn := strings.TrimPrefix(xt, "struct:")
+			return fmt.Sprintf("(%s.%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
+		}
+		g.fail(ex.Span, "field access %q on non-struct type %q", ex.Field, xt)
+		return "0", "i64"
+	case *StructLitExpr:
+		sd, ok := g.structs[ex.TypeName]
+		if !ok {
+			g.fail(ex.Span, "unknown struct type %q", ex.TypeName)
+			return "0", "i64"
+		}
+		var inits []string
+		for i, fld := range ex.Fields {
+			fname := fld.Name
+			if fname == "" && i < len(sd.Fields) {
+				fname = sd.Fields[i].Name
+			}
+			vc, vt := g.expr(fld.Value)
+			ft := g.fieldValTy(ex.TypeName, fname)
+			inits = append(inits, fmt.Sprintf(".%s = %s", fname, g.val(vc, vt, ft)))
+		}
+		if len(inits) == 0 {
+			return fmt.Sprintf("(AionStruct_%s){0}", ex.TypeName), "struct:" + ex.TypeName
+		}
+		return fmt.Sprintf("(AionStruct_%s){%s}", ex.TypeName, strings.Join(inits, ", ")), "struct:" + ex.TypeName
 	case *IndexExpr:
 		bt := g.lookup(ex.Base, ex.Span)
 		v := fmt.Sprintf("%s.data[%s]", ex.Base, g.flatIndex(ex.Base, ex.Index, ex.Rest))
@@ -1508,7 +1617,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	if fn.ExternABI == "C" {
 		name = fn.Name
 	}
-	return fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args)), valTy(fn.RetType)
+	return fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args)), g.valTy(fn.RetType)
 }
 
 // flatIndex renders the row-major flat offset of base[first, rest...].
@@ -1530,10 +1639,23 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 	var out []string
 	for i, a := range args {
 		c, t := g.expr(a.Expr)
-		pt := valTy(fn.Params[i].Type)
-		if strings.HasPrefix(pt, "tensor:") {
+		pt := g.paramValTy(fn.Params[i])
+		switch {
+		case strings.HasPrefix(pt, "tensor:"):
 			out = append(out, c)
-		} else {
+		case strings.HasPrefix(pt, "structptr:"):
+			if strings.HasPrefix(t, "structptr:") {
+				out = append(out, c)
+			} else {
+				out = append(out, "&"+c)
+			}
+		case strings.HasPrefix(pt, "struct:"):
+			if strings.HasPrefix(t, "structptr:") {
+				out = append(out, "(*"+c+")")
+			} else {
+				out = append(out, c)
+			}
+		default:
 			out = append(out, g.val(c, t, pt))
 		}
 	}

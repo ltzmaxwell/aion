@@ -13,16 +13,21 @@ type varInfo struct {
 }
 
 type Checker struct {
-	file  string
-	funcs map[string]*FnDecl
-	vars  map[string]*varInfo
-	cur   *FnDecl
+	file    string
+	structs map[string]*StructDecl
+	funcs   map[string]*FnDecl
+	vars    map[string]*varInfo
+	cur     *FnDecl
 }
 
 func checkFile(f *File) *Diagnostic {
 	c := &Checker{
-		file:  f.Path,
-		funcs: make(map[string]*FnDecl),
+		file:    f.Path,
+		structs: make(map[string]*StructDecl),
+		funcs:   make(map[string]*FnDecl),
+	}
+	for _, sd := range f.Structs {
+		c.structs[sd.Name] = sd
 	}
 	for _, fn := range f.Funcs {
 		c.funcs[fn.Name] = fn
@@ -97,6 +102,61 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Span:          s.Span,
 				Message:       fmt.Sprintf("cannot assign to immutable binding %q", s.Name),
 				SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", s.Name),
+			}
+		}
+		_, err := c.checkExpr(s.Value)
+		return err
+
+	case *FieldAssignStmt:
+		vi, ok := c.vars[s.Base]
+		if !ok {
+			return &Diagnostic{
+				ErrorCode: "E100_UNBOUND_VAR",
+				File:      c.file,
+				Span:      s.Span,
+				Message:   fmt.Sprintf("undefined variable %q", s.Base),
+			}
+		}
+		if vi.moved {
+			return &Diagnostic{
+				ErrorCode:     "E101_USE_AFTER_MOVE",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("variable %q was moved at line %d and cannot be mutated", s.Base, vi.movedAt.Line),
+				SuggestedEdit: fmt.Sprintf("borrow %s instead of moving it", s.Base),
+			}
+		}
+		if !vi.mutable {
+			return &Diagnostic{
+				ErrorCode:     "E103_IMMUTABLE_MUT",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("cannot assign field %q on immutable binding %q", s.Field, s.Base),
+				SuggestedEdit: fmt.Sprintf("pass `mut %s` or declare it with `var`", s.Base),
+			}
+		}
+		sd, ok := c.structs[vi.ty.Name]
+		if !ok {
+			return &Diagnostic{
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      s.Span,
+				Message:   fmt.Sprintf("type %q is not a struct", vi.ty.Name),
+			}
+		}
+		found := false
+		for _, fld := range sd.Fields {
+			if fld.Name == s.Field {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return &Diagnostic{
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      s.Span,
+				Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, s.Field),
 			}
 		}
 		_, err := c.checkExpr(s.Value)
@@ -186,6 +246,70 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 
 	case *UnaryExpr:
 		return c.checkExpr(ex.X)
+
+	case *FieldExpr:
+		ty, err := c.checkExpr(ex.X)
+		if err != nil {
+			return TypeRef{}, err
+		}
+		sd, ok := c.structs[ty.Name]
+		if !ok {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      ex.Span,
+				Message:   fmt.Sprintf("cannot access field %q on non-struct type %q", ex.Field, ty.Name),
+			}
+		}
+		for _, fld := range sd.Fields {
+			if fld.Name == ex.Field {
+				return fld.Type, nil
+			}
+		}
+		return TypeRef{}, &Diagnostic{
+			ErrorCode: "E200_TYPE_ERROR",
+			File:      c.file,
+			Span:      ex.Span,
+			Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, ex.Field),
+		}
+
+	case *StructLitExpr:
+		sd, ok := c.structs[ex.TypeName]
+		if !ok {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      ex.Span,
+				Message:   fmt.Sprintf("unknown struct type %q", ex.TypeName),
+			}
+		}
+		fieldSet := make(map[string]bool, len(sd.Fields))
+		for _, fld := range sd.Fields {
+			fieldSet[fld.Name] = true
+		}
+		for i, fld := range ex.Fields {
+			if fld.Name != "" {
+				if !fieldSet[fld.Name] {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode: "E200_TYPE_ERROR",
+						File:      c.file,
+						Span:      fld.Span,
+						Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, fld.Name),
+					}
+				}
+			} else if i >= len(sd.Fields) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode: "E200_TYPE_ERROR",
+					File:      c.file,
+					Span:      fld.Span,
+					Message:   fmt.Sprintf("too many positional fields for struct %q", sd.Name),
+				}
+			}
+			if _, err := c.checkExpr(fld.Value); err != nil {
+				return TypeRef{}, err
+			}
+		}
+		return TypeRef{Name: ex.TypeName, Span: ex.Span}, nil
 
 	case *IndexExpr:
 		vi, err := c.tensorVar(ex.Base, ex.Span)
@@ -284,7 +408,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					}
 					mutBorrowed[id.Name] = arg.Span
 					anyBorrowed[id.Name] = arg.Span
-				} else if arg.Mode == ModeBorrow {
+				} else if arg.Mode == ModeBorrow || arg.Mode == ModeValue {
 					if prev, exists := mutBorrowed[id.Name]; exists {
 						return TypeRef{}, &Diagnostic{
 							ErrorCode: "E102_MUT_ALIAS",

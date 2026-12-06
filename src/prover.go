@@ -54,6 +54,18 @@ func (a lin) String() string {
 	return strings.Join(parts, " + ")
 }
 
+func substLin(L lin, sub map[string]lin) (lin, bool) {
+	r := linConst(L.k)
+	for v, a := range L.c {
+		sv, ok := sub[v]
+		if !ok {
+			return lin{}, false
+		}
+		r = r.add(sv.scale(a))
+	}
+	return r, true
+}
+
 // linearize maps an expression to a linear form; ok=false when out of the core.
 func linearize(e Expr, env map[string]lin) (lin, bool) {
 	switch x := e.(type) {
@@ -62,6 +74,12 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 	case *IdentExpr:
 		l, ok := env[x.Name]
 		return l, ok
+	case *FieldExpr:
+		if id, ok := x.X.(*IdentExpr); ok {
+			l, ok := env[id.Name+"."+x.Field]
+			return l, ok
+		}
+		return lin{}, false
 	case *CallExpr: // result atom of a composed (certified) call, if any
 		l, ok := env[callKey(x)]
 		return l, ok
@@ -382,29 +400,45 @@ type retPath struct {
 	bx    box
 	facts []cons
 	ret   lin
+	env   map[string]lin
 }
 
 type prover struct {
-	file          string
-	funcs         map[string]*FnDecl
-	fn            *FnDecl
-	bx            box
-	facts         []cons
-	env           map[string]lin
-	fresh         int
-	obs           []Obligation
-	diag          *Diagnostic
-	returns       []retPath
-	hasUnknownRet bool
+	file           string
+	structs        map[string]*StructDecl
+	funcs          map[string]*FnDecl
+	fieldSummaries map[string]map[string]lin
+	fn             *FnDecl
+	bx             box
+	facts          []cons
+	env            map[string]lin
+	fresh          int
+	obs            []Obligation
+	diag           *Diagnostic
+	returns        []retPath
+	hasUnknownRet  bool
 }
 
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
-	p := &prover{file: f.Path, funcs: map[string]*FnDecl{}}
+	p := &prover{
+		file:           f.Path,
+		structs:        map[string]*StructDecl{},
+		funcs:          map[string]*FnDecl{},
+		fieldSummaries: map[string]map[string]lin{},
+	}
+	for _, sd := range f.Structs {
+		p.structs[sd.Name] = sd
+	}
 	for _, fn := range f.Funcs {
 		p.funcs[fn.Name] = fn
 	}
+	var mainFn *FnDecl
 	for _, fn := range f.Funcs {
 		if fn.ExternABI != "" || fn.Imported {
+			continue
+		}
+		if fn.Name == "main" {
+			mainFn = fn
 			continue
 		}
 		p.proveFn(fn)
@@ -412,25 +446,39 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			return nil, p.diag
 		}
 	}
+	if mainFn != nil {
+		p.proveFn(mainFn)
+		if p.diag != nil {
+			return nil, p.diag
+		}
+	}
 	return p.obs, nil
 }
 
-func paramEnv(fn *FnDecl) map[string]lin {
+func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 	env := map[string]lin{}
 	for _, d := range fn.DimParams {
 		env[d] = linVar(d)
 	}
 	for _, prm := range fn.Params {
 		env[prm.Name] = linVar(prm.Name)
+		if sd, ok := p.structs[prm.Type.Name]; ok {
+			for _, fld := range sd.Fields {
+				if fld.Type.Name == "i64" {
+					k := prm.Name + "." + fld.Name
+					env[k] = linVar(k)
+				}
+			}
+		}
 	}
 	return env
 }
 
 // requiresState is the interval box + relational facts implied by fn's own linear `requires`.
-func requiresState(fn *FnDecl) (box, []cons) {
+func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 	bx := box{}
 	var facts []cons
-	env := paramEnv(fn)
+	env := p.paramEnv(fn)
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "requires" {
 			continue
@@ -445,13 +493,49 @@ func requiresState(fn *FnDecl) (box, []cons) {
 
 func (p *prover) proveFn(fn *FnDecl) {
 	p.fn = fn
-	p.bx, p.facts = requiresState(fn)
-	p.env = paramEnv(fn)
+	p.bx, p.facts = p.requiresState(fn)
+	p.env = p.paramEnv(fn)
 	p.returns = nil
 	p.hasUnknownRet = false
 	p.walk(fn.Body)
 	if p.diag != nil {
 		return
+	}
+	// Record exact linear post-state summary for mut struct fields when unambiguous.
+	if len(p.returns) == 1 && !p.hasUnknownRet {
+		baseEnv := p.paramEnv(fn)
+		retEnv := p.returns[0].env
+		sum := map[string]lin{}
+		for _, prm := range fn.Params {
+			if prm.Mode != ModeMut {
+				continue
+			}
+			sd, ok := p.structs[prm.Type.Name]
+			if !ok {
+				continue
+			}
+			for _, fld := range sd.Fields {
+				if fld.Type.Name != "i64" {
+					continue
+				}
+				k := prm.Name + "." + fld.Name
+				if l, ok := retEnv[k]; ok {
+					pure := true
+					for v := range l.c {
+						if _, ok := baseEnv[v]; !ok {
+							pure = false
+							break
+						}
+					}
+					if pure {
+						sum[k] = l
+					}
+				}
+			}
+		}
+		if len(sum) > 0 {
+			p.fieldSummaries[fn.Name] = sum
+		}
 	}
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "ensures" {
@@ -462,7 +546,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 			allProven := true
 			var formula string
 			for _, rp := range p.returns {
-				env := paramEnv(fn)
+				env := p.paramEnv(fn)
 				env["result"] = rp.ret
 				cs, ok := constraints(ct.Expr, env)
 				if !ok {
@@ -517,7 +601,7 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 // counterexample searches box vertices (pushed outward on unbounded sides)
 // for a point that satisfies all `requires` but violates c.
 func (p *prover) counterexample(c cons, fn *FnDecl, bx box) map[string]any {
-	env := paramEnv(fn)
+	env := p.paramEnv(fn)
 	for v := range c.L.c {
 		if _, ok := env[v]; !ok {
 			return nil // opaque atom: no concrete witness
@@ -547,7 +631,16 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box) map[string]any {
 			if !evalCons(c, pt) && p.requiresHold(fn, pt) {
 				cex := map[string]any{}
 				for _, prm := range fn.Params {
-					cex[prm.Name] = pt[prm.Name]
+					if sd, ok := p.structs[prm.Type.Name]; ok {
+						for _, fld := range sd.Fields {
+							if fld.Type.Name == "i64" {
+								k := prm.Name + "." + fld.Name
+								cex[k] = pt[k]
+							}
+						}
+					} else {
+						cex[prm.Name] = pt[prm.Name]
+					}
 				}
 				return cex
 			}
@@ -571,7 +664,7 @@ func evalCons(c cons, pt map[string]int64) bool {
 }
 
 func (p *prover) requiresHold(fn *FnDecl, pt map[string]int64) bool {
-	env := paramEnv(fn)
+	env := p.paramEnv(fn)
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "requires" {
 			continue
@@ -612,9 +705,37 @@ func (p *prover) walk(stmts []Stmt) bool {
 		case *VarDeclStmt:
 			p.calls(s.Init)
 			p.bind(s.Name, s.Init)
+			if sl, ok := s.Init.(*StructLitExpr); ok {
+				if sd, ok := p.structs[sl.TypeName]; ok {
+					for _, fld := range sd.Fields {
+						if fld.Type.Name == "i64" {
+							p.env[s.Name+"."+fld.Name] = linConst(0)
+						}
+					}
+					for i, fld := range sl.Fields {
+						fname := fld.Name
+						if fname == "" && i < len(sd.Fields) {
+							fname = sd.Fields[i].Name
+						}
+						if fname != "" {
+							p.bind(s.Name+"."+fname, fld.Value)
+						}
+					}
+				}
+			} else if id, ok := s.Init.(*IdentExpr); ok {
+				prefix := id.Name + "."
+				for k, v := range cloneEnv(p.env) {
+					if strings.HasPrefix(k, prefix) {
+						p.env[s.Name+"."+strings.TrimPrefix(k, prefix)] = v
+					}
+				}
+			}
 		case *AssignStmt:
 			p.calls(s.Value)
 			p.bind(s.Name, s.Value)
+		case *FieldAssignStmt:
+			p.calls(s.Value)
+			p.bind(s.Base+"."+s.Field, s.Value)
 		case *IndexAssignStmt:
 			p.calls(s.Index)
 			for _, e := range s.Rest {
@@ -627,7 +748,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 			if s.Value != nil {
 				p.calls(s.Value)
 				if l, ok := linearize(s.Value, p.env); ok {
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l})
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: cloneEnv(p.env)})
 				} else {
 					p.hasUnknownRet = true
 				}
@@ -716,6 +837,8 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 		switch s := st.(type) {
 		case *AssignStmt:
 			out[s.Name] = true
+		case *FieldAssignStmt:
+			out[s.Base+"."+s.Field] = true
 		case *VarDeclStmt:
 			out[s.Name] = true
 		case *IfStmt:
@@ -840,6 +963,8 @@ func (p *prover) havoc(stmts []Stmt) {
 		switch s := st.(type) {
 		case *AssignStmt:
 			p.env[s.Name] = p.opaque()
+		case *FieldAssignStmt:
+			p.env[s.Base+"."+s.Field] = p.opaque()
 		case *VarDeclStmt:
 			p.env[s.Name] = p.opaque()
 		case *IfStmt:
@@ -866,26 +991,59 @@ func (p *prover) calls(e Expr) {
 		for _, e := range x.Rest {
 			p.calls(e)
 		}
+	case *FieldExpr:
+		p.calls(x.X)
+	case *StructLitExpr:
+		for _, f := range x.Fields {
+			p.calls(f.Value)
+		}
 	case *CallExpr:
 		for _, a := range x.Args {
 			p.calls(a.Expr)
 		}
+		var callee *FnDecl
+		var sub map[string]lin
 		if x.Callee == "value_and_grads" && len(x.Args) >= 2 && p.diag == nil {
 			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
-				if callee, ok := p.funcs[id.Name]; ok && len(x.Args) >= 2+len(callee.Params) {
-					syn := &CallExpr{Callee: callee.Name, Args: x.Args[2 : 2+len(callee.Params)], Span: x.Span}
-					p.checkCall(syn, callee)
+				if fn, ok := p.funcs[id.Name]; ok && len(x.Args) >= 2+len(fn.Params) {
+					syn := &CallExpr{Callee: fn.Name, Args: x.Args[2 : 2+len(fn.Params)], Span: x.Span}
+					p.checkCall(syn, fn)
 				}
 			}
-		} else if callee, ok := p.funcs[x.Callee]; ok && p.diag == nil {
+		} else if fn, ok := p.funcs[x.Callee]; ok && p.diag == nil {
+			callee = fn
+			if len(x.Args) == len(callee.Params) {
+				sub = p.argSub(x, callee)
+			}
 			p.checkCall(x, callee)
 			if callee.Imported {
 				p.compose(x, callee)
 			}
 		}
-		for _, a := range x.Args {
+		for i, a := range x.Args {
 			if id, ok := a.Expr.(*IdentExpr); ok && a.Mode == ModeMut {
 				p.env[id.Name] = p.opaque()
+				if callee != nil && i < len(callee.Params) {
+					if sd, ok := p.structs[callee.Params[i].Type.Name]; ok {
+						fsum := p.fieldSummaries[callee.Name]
+						for _, fld := range sd.Fields {
+							if fld.Type.Name != "i64" {
+								continue
+							}
+							cKey := id.Name + "." + fld.Name
+							sKey := callee.Params[i].Name + "." + fld.Name
+							if fsum != nil && sub != nil {
+								if postL, ok := fsum[sKey]; ok {
+									if resolved, ok := substLin(postL, sub); ok {
+										p.env[cKey] = resolved
+										continue
+									}
+								}
+							}
+							p.env[cKey] = p.opaque()
+						}
+					}
+				}
 			}
 		}
 	}
@@ -933,6 +1091,21 @@ func callKey(x *CallExpr) string { return fmt.Sprintf("call@%p", x) }
 func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 	sub := map[string]lin{}
 	for i, prm := range callee.Params {
+		if sd, ok := p.structs[prm.Type.Name]; ok {
+			if id, ok := x.Args[i].Expr.(*IdentExpr); ok {
+				for _, fld := range sd.Fields {
+					if fld.Type.Name != "i64" {
+						continue
+					}
+					if l, ok := p.env[id.Name+"."+fld.Name]; ok {
+						sub[prm.Name+"."+fld.Name] = l
+					} else {
+						sub[prm.Name+"."+fld.Name] = p.opaque()
+					}
+				}
+			}
+			continue
+		}
 		if l, ok := linearize(x.Args[i].Expr, p.env); ok {
 			sub[prm.Name] = l
 		} else {

@@ -8,7 +8,8 @@ An AI-native, zero-GC, proof-carrying programming language for systems and ML tr
 
 ## Files
 
-- `ROADMAP.md` — The 4 milestones leading to the North Star.
+- `SYNTAX.md` — Complete one-page Aion v0.2 syntax (Go/Gno-evolved), `struct` types, proofs, `emit-gno` (`gnoprove`), builtins & CLI reference.
+- `ROADMAP.md` — Milestones leading to the North Star.
 - `SPEC.md` — Locked v0.1 language axioms.
 - `MILESTONE.md` — Immutable exit criteria for the currently active milestone.
 - `LEARNINGS.md` — Persistent distilled memory (`What Worked`, `Dead Ends`, `Next Hypotheses`).

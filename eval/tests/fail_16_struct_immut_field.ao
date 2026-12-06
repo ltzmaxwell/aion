@@ -1,0 +1,17 @@
+package main
+
+// M18 Gate 65b (negative): mutating a field on a default read-only borrowed struct
+// param -> E103_IMMUTABLE_MUT at line 10.
+type Vault struct {
+    balance i64
+}
+
+func bad_reset(v Vault) i64 {
+    v.balance = 0
+    return v.balance
+}
+
+func main() i64 {
+    var a = Vault{balance: 10}
+    return bad_reset(a)
+}

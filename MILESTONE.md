@@ -1,21 +1,27 @@
-# Active Milestone: M17 — North Star Finale: Full End-to-End 4-Layer Transformer Language Model in Pure Aion
+# Active Milestone: M18 — Aion v0.2 Go/Gno-Evolved Syntax, `struct` Types & `gnoprove` Bridge (`aionc emit-gno`)
 
-**Status:** COMPLETED (63/63 Green — North Star Reached)
+**Status:** DONE (`66/66` green, `COMPILE_MS=24234`)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Fulfill the Aion North Star end-to-end: train a 4-layer Transformer-class decoder-only Transformer in pure Aion with zero GC, inline verified contracts (including relational contracts & loop invariants), pinned package proof certificates (`std/ml` + `packages/nn`), single-pass 39-parameter reverse-mode AD, bf16 `.safetensors` checkpointing, `O(T)` KV-cached autoregressive decoding, and single-source lowering across CPU/BLAS, Apple Metal GPU, MLIR `linalg`, and Huawei Ascend BiShengIR HIVM.
-
-## New Surface
-- `src/stdlib/ml/sched.ao`: add relational `decay_steps(warmup_steps: i64, total_steps: i64) -> i64 requires warmup_steps >= 0 && total_steps >= warmup_steps + 1 ensures result >= 1`.
-- `packages/nn/arch.ao`: add relational `gqa_head_slack(n_q: i64, n_kv: i64) -> i64 requires n_q >= n_kv && n_kv >= 1 ensures result >= 0`.
-- `packages/nn/model.ao`: add `@pure fn lm4_loss` — reusable 4-layer Transformer-class decoder-only Transformer (39 trainable tensors: `wte`, 4× GQA+QK-Norm+RoPE+SwiGLU+`1/√2` residual blocks, `lnf`, `lm_head`) with `requires n_q >= n_kv && n_kv >= 1`.
+Evolve Aion toward a concise, Go/Gno-inspired systems & ML syntax with composite `struct` types and direct lowering to `ltzmaxwell/gnoprove` (Viper/Silicon + Z3):
+1. **Go/Gno-evolved surface syntax (additive alongside v0.1):**
+   - `func` (plus `pure func`, `kernel func`, `extern "C" func`), grouped params `x, lo, hi i64`, Go-style return type without `->`, `[T, D dim]` dim params.
+   - `x := expr` (immutable short declaration), `var x i64 = 0` (mutable declaration without `:`).
+   - `for cond [invariant ...] { ... }`, `i++`, `i--`, `x += e`, `x -= e`.
+   - Default read-only borrow on parameters & call args (no noisy `borrow` needed), explicit `mut` only when mutating, `move` as clear alias for `sink`.
+2. **`type T struct { ... }` composite types:**
+   - Struct declarations, named/positional struct literals `Vault{balance: 100, limit: 500}`, field reads `v.balance`, field writes `v.balance = ...`.
+   - Scoped borrow & aliasing checks on struct fields (`E103_IMMUTABLE_MUT` on read-only struct field write, `E102_MUT_ALIAS` on aliased `mut` struct args, pointer passing in C so `mut` mutations persist in caller).
+   - Inline prover tracks `i64` struct fields (`v.balance`, `v.limit`) in `requires`/`ensures`/`invariant`.
+3. **`aionc emit-gno` (`gnoprove` Tier-2 bridge):**
+   - Lowers Aion packages to valid `gofmt`-clean `.gno` with auto-generated `// @ preserves owns(v.f)` from `mut` params, `// @ preserves reads(v.f)` from default read-only params, `// @ pure`, `// @ requires`, `// @ ensures`, and loop `// @ invariant` clauses directly compatible with `ltzmaxwell/gnoprove`.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 60 M1–M16 gates remain green.
-3. **M17 North Star gates (`PASSED == TOTAL`, `TOTAL >= 63`):**
-   - **Gate 61:** `pass_41_north_star_llm4_e2e.ao` emits a `"proven"` cert pinning both `ml` and `nn` with verified loop `invariant` (`eval/ref_m17.py nscert`), trains the 4-layer Transformer LM for 12 steps on `/tmp/aion_m17_train.bin` using 39-param `value_and_grads` + AdamW in `region step_arena`, drops both train & held-out val loss by >45%, saves/reloads bf16 `.safetensors`, generates 12 tokens via 4-layer `O(T)` KV cache (`eval/ref_m17.py northstar`), has 0 RC leaks, and achieves `LLM_NS_TOK_PER_SEC >= 2000.0`.
-   - **Gate 62:** `pass_42_nn_all_targets.ao` lowers single-source to MLIR (`linalg.generic` + `math.rsqrt` + `math.exp`), Metal MSL (parallel tree-sum reduction + SwiGLU), and Ascend HIVM (`hivm.hir.load`/`vreduce`/`vexp`/`store`), and executes both `@kernel`s and `packages/nn` GEMMs under `--target=metal` (GPU + CPU fallback) matching `eval/ref_m17.py alltargets` with 0 RC leaks.
-   - **Gate 63:** Upgraded `src/stdlib/ml` and `packages/nn` emit `"proven"` certs with relational `ensures` (`eval/ref_m17.py stdlibcerts`), and `pass_43_stdlib_audit.ao` passes `aionc port-eval --json --blas --tol 1e-4` against `eval/ref_m17.py audit` (`count==27`, `rc_leaks==0`).
-4. Full evaluation completes in `<= 55000 ms` (`COMPILE_MS <= 55000`).
+2. **Zero regressions:** all 63 M1–M17 gates remain green.
+3. **M18 gates (`PASSED == TOTAL`, `TOTAL >= 66`):**
+   - **Gate 64:** `pass_44_v2_gno_syntax.ao` emits a `"proven"` cert (`eval/ref_m18.py v2cert`), passes `verify-cert`, builds & executes matching `eval/ref_m18.py v2syntax` with 0 RC leaks.
+   - **Gate 65:** `pass_45_struct_vault.ao` emits a `"proven"` cert (`eval/ref_m18.py vaultcert`), passes `verify-cert`, builds & executes matching `eval/ref_m18.py vault` with 0 RC leaks; `fail_16_struct_immut_field.ao` reports `E103_IMMUTABLE_MUT` at line 10; `fail_17_struct_mut_alias.ao` reports `E102_MUT_ALIAS` at line 17.
+   - **Gate 66:** `aionc emit-gno` on both `pass_45_struct_vault.ao` and `pass_44_v2_gno_syntax.ao` passes `gofmt` cleanly AND passes `eval/ref_m18.py emitgno_vault` and `eval/ref_m18.py emitgno_v2`.
+4. Full evaluation completes in `<= 60000 ms` (`COMPILE_MS <= 60000`).

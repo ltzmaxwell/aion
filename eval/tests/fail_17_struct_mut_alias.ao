@@ -1,0 +1,18 @@
+package main
+
+// M18 Gate 65c (negative): aliasing the same `mut` struct twice in one call
+// -> E102_MUT_ALIAS at line 17.
+type Vault struct {
+    balance i64
+}
+
+func transfer(mut from Vault, mut to Vault, amt i64) i64 {
+    from.balance = from.balance - amt
+    to.balance = to.balance + amt
+    return from.balance
+}
+
+func main() i64 {
+    var a = Vault{balance: 100}
+    return transfer(mut a, mut a, 10)
+}
