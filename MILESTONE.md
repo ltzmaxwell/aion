@@ -1,22 +1,27 @@
-# Active Milestone: M44 — Phase 9 Finale: Native Proof-Carrying Gno Smart Contracts (`gnoprove.ao`) & Full `aion.land` BFT2 Integration
+# Active Milestone: M45 — 95%+ Interrealm Parity (`218/226 = 96.5%`) & 2,284-File Dual-Corpus Conformance Ledger
 
-**Status:** DONE (140/140, `v0.6.0`, 0 leaks, 141612 ms, 640/1,111 upstream Clean, 449 gnovm proven obligations, 557 chain-stack proven obligations)
+**Status:** DONE (`142/142`, `0` leaks, `177300 ms`, `1,273/2,284` upstream `Clean`, `218/226 = 96.5%` `#6495`+`#6580` `Clean`, `64/64` M39-tier `Clean`, `449` `packages/gnovm` proven obligations, `557` chain-stack proven obligations)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Embed a meta-verified Linear + Interval Theorem Prover (`packages/gnovm/gnoprove.ao`) directly inside Aion's pure zero-GC GnoVM so proof-carrying Gno smart contracts (`// @requires`, `// @ensures`, plus `aionc emit-gno`'s `// @ requires` / `// @ ensures`) are verified at `MsgAddPackage` deploy time on `aion.land` with SHA-256 certificates pinned into the Merkle `IavlStore` and committed by a 4-validator `packages/tm2` BFT2 quorum:
-1. **Certified `packages/gnovm/gnoprove.ao` (`449` total proven obligations in `packages/gnovm`):**
-   - 12 meta-verified soundness theorems proving interval addition/subtraction/join, relational `>=`/`>`/`<=` decision soundness, and deploy-gate rejection of unproven contracts and tampered certificates (`--min-obligations 430`).
-   - Full `GnoLin` + `GnoBox` path-sensitive static verifier (`prove_gno_contract`) emitting SHA-256 `GnoProofCert` certificates with 1-byte tamper detection (`verify_gno_proof_cert`).
-2. **Deploy-Time Proof Gate in `packages/aionland/sdk.ao` (`MsgAddPackage` & `aionweb`):**
-   - Rejects contracts with failing `// @ensures` before deployment (`gnoprove failed`), pins proven certificates at `vm/cert/<pkgpath>` in Merkle `IavlStore`, and renders `<footer data-gnoprove-cert="...">` badges in `aionweb`.
-3. **End-to-End 4-Validator BFT2 Verification (`eval/tests/pass_74_gnovm_m44_gnoprove.ao`):**
-   - Deploys verified `gno.land/r/demo/pvault`, rejects buggy `gno.land/r/demo/badvault`, runs live `MsgCall Withdraw(30) -> 70`, commits with 4-validator Ed25519 BFT2 quorum, verifies cryptographic Merkle inclusion proof of `vm/cert/gno.land/r/demo/pvault`, with `0` Perceus RC leaks.
+Drive Aion's pure zero-GC `packages/gnovm` to **>= 95.0% `Clean`** across all 226 upstream `#6495` + `#6580` interrealm filetests and expand the two-sided `#6344` dual-corpus conformance ledger (`eval/ledger_manifest.json`) past **2,000 real upstream `gnolang/gno` + `#6344` `gocorpus` files** with **0 Perceus RC leaks** and **0 regressions**:
+1. **`#6495` + `#6580` Interrealm Parity (`218 / 226 = 96.5%` `Clean`):**
+   - `interrealm_6495_ctw`: `14 / 14` (`100.0%`)
+   - `interrealm_6495_recover`: `31 / 31` (`100.0%`)
+   - `interrealm_6495_lend`: `130 / 135` (`96.3%`)
+   - `interrealm_6580_v3`: `43 / 46` (`93.5%`)
+   - `64 / 64` M39-tier entries remain `Clean` (`0` regressions).
+   - Fixed block-depth parameter shadowing (`NonEscCtx.cur_depth`), `"any"` builtin recognition, `:=` var reuse & `range` `=` reassignment in `lend.ao`; crossing function-value same-realm `startKeep`, `frame_ro_mode != 2` `startView` guard, post-init stored `/p/` immutability, transitive `pkg_imports_transitive` (`foreignLib`), `cur_pkg` prefix in `check_v3_mut_assert`, and `#6580` Rule D1 `m.v3_ro` in `callstart.ao`/`values.ao`; `mut *p` refusal & embedded `mut *Base` struct fields in `parser.ao`; escaping closure `mut`-capture RO downgrade in `preprocess.ao`; compound-assign `ro_tainted` preservation, imported named type conversion `pkg.Type(x)` (`def_pkg`), `iota` in `deploy_package_files`, `testing`/`runtime` stdlibs, and interface call non-named dispatch in `machine.ao`.
+2. **2,284-File Parallel Two-Sided Dual-Corpus Ledger (`eval/ledger.py` + `eval/ledger_manifest.json`):**
+   - Parallelized `verify_manifest` with `ThreadPoolExecutor(max_workers=8)` + runner warm-up (`~2.6s` per 2,284-file run).
+   - **2,284 real upstream files** verified with SHA-256 hashes (`1,273 Clean`, `0` Perceus RC leaks): `20/20` `core_run`, `218/226` `#6495`+`#6580`, `346/814` broader upstream GnoVM, and `689/1,224` `#6344` `gocorpus` (`316/363` compile, `278/423` run, `95/438` errorcheck).
+3. **Formal Verification Preserved (`packages/gnovm`):**
+   - `449` non-vacuous proven obligations (`status == "proven"`, enforced at `--min-obligations 440`).
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 138 M1–M43 gates remain green.
-3. **M44 gates (`PASSED == TOTAL`, `TOTAL >= 140`):**
-   - **Gate 139:** `packages/gnovm` passes `verify-cert --min-obligations 430` + `eval/ref_m44.py cert`.
-   - **Gate 140:** `eval/tests/pass_74_gnovm_m44_gnoprove.ao` executes cleanly with `0` leaks and matches `eval/ref_m44.py m44`.
+2. **Zero regressions:** all 140 M1–M44 gates remain green.
+3. **M45 gates (`PASSED == TOTAL`, `TOTAL >= 142`):**
+   - **Gate 141:** `packages/gnovm` passes `verify-cert --min-obligations 440` + `eval/ref_m45.py cert`.
+   - **Gate 142:** `eval/ref_m45.py ledger` passes with `total >= 2000`, `clean >= 1200`, `interrealm >= 215/226 (95%+)`, `gocorpus >= 1200 (>= 650 Clean)`, `64/64` M39-tier `Clean`, and `0` Perceus RC leaks.
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

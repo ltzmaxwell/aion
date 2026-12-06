@@ -1652,6 +1652,22 @@ if [[ "$M37_CERT_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 141..142: M45 — 95%+ Interrealm Parity (218/226 = 96.5% Clean) & 2,284-File Dual-Corpus Ledger ---
+# Gate 141: Non-vacuous formal verification of `packages/gnovm` (>= 440 proven obligations)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 440 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m45.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 142: 2,284-file dual-corpus upstream conformance ledger (>= 2,000 files, >= 1,200 Clean, >= 215/226 [95%+] #6495+#6580 Clean, 64/64 M39-tier, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m45.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1662,7 +1678,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 140 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 142 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
