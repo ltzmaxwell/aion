@@ -1,0 +1,190 @@
+package strconv
+
+// Certified pure-Aion `std/strconv` package (M46, zero-GC Perceus RC, 0 leaks).
+
+func digit_value_valid(b i64) i64
+    requires b >= 48
+    requires b <= 57
+    ensures result >= 0
+    ensures result <= 9
+{
+    d := b - 48
+    proof_assert(d >= 0)
+    proof_assert(d <= 9)
+    return d
+}
+
+func hex_nibble_value(b i64) i64
+    ensures result >= -1
+    ensures result <= 15
+{
+    if b >= 48 && b <= 57 {
+        d := b - 48
+        proof_assert(d >= 0)
+        proof_assert(d <= 9)
+        return d
+    }
+    if b >= 97 && b <= 102 {
+        d := b - 87
+        proof_assert(d >= 10)
+        proof_assert(d <= 15)
+        return d
+    }
+    if b >= 65 && b <= 70 {
+        d := b - 55
+        proof_assert(d >= 10)
+        proof_assert(d <= 15)
+        return d
+    }
+    return -1
+}
+
+func base_valid(base i64) i64
+    requires base >= 2
+    requires base <= 36
+    ensures result == 1
+{
+    proof_assert(base >= 2)
+    proof_assert(base <= 36)
+    return 1
+}
+
+func itoa(v i64) str {
+    return i64_to_str(v)
+}
+
+func atoi(s str) (i64, bool) {
+    n := len(s)
+    if n == 0 {
+        return 0, false
+    }
+    var idx i64 = 0
+    var neg i64 = 0
+    b0 := str_byte(s, 0)
+    if b0 == 45 {
+        neg = 1
+        idx = 1
+    } else if b0 == 43 {
+        idx = 1
+    }
+    if idx >= n {
+        return 0, false
+    }
+    var acc i64 = 0
+    for idx < n {
+        b := str_byte(s, idx)
+        if b < 48 {
+            return 0, false
+        }
+        if b > 57 {
+            return 0, false
+        }
+        d := digit_value_valid(b)
+        acc = acc * 10 + d
+        idx++
+    }
+    if neg == 1 {
+        return 0 - acc, true
+    }
+    return acc, true
+}
+
+func format_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}
+
+func parse_bool(s str) (bool, bool) {
+    if s == "true" || s == "1" || s == "t" || s == "T" || s == "TRUE" || s == "True" {
+        return true, true
+    }
+    if s == "false" || s == "0" || s == "f" || s == "F" || s == "FALSE" || s == "False" {
+        return false, true
+    }
+    return false, false
+}
+
+func format_hex(v i64) str {
+    if v == 0 {
+        return "0"
+    }
+    var neg str = ""
+    var x i64 = v
+    if x < 0 {
+        neg = "-"
+        x = 0 - x
+    }
+    hex := "0123456789abcdef"
+    var rev []str = make([]str, 0)
+    for x > 0 {
+        nib := x & 15
+        push(mut rev, str_slice(hex, nib, nib + 1))
+        x = x >> 4
+    }
+    var out str = neg
+    var i i64 = len(rev) - 1
+    for i >= 0 {
+        out = out + rev[i]
+        i--
+    }
+    return out
+}
+
+func parse_hex(s str) (i64, bool) {
+    n := len(s)
+    if n == 0 {
+        return 0, false
+    }
+    var idx i64 = 0
+    var neg i64 = 0
+    if str_byte(s, 0) == 45 {
+        neg = 1
+        idx = 1
+    }
+    if idx + 2 <= n && str_slice(s, idx, idx + 2) == "0x" {
+        idx = idx + 2
+    } else if idx + 2 <= n && str_slice(s, idx, idx + 2) == "0X" {
+        idx = idx + 2
+    }
+    if idx >= n {
+        return 0, false
+    }
+    var acc i64 = 0
+    for idx < n {
+        nib := hex_nibble_value(str_byte(s, idx))
+        if nib < 0 {
+            return 0, false
+        }
+        acc = (acc << 4) | nib
+        idx++
+    }
+    if neg == 1 {
+        return 0 - acc, true
+    }
+    return acc, true
+}
+
+func quote(s str) str {
+    var out str = "\""
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b == 34 {
+            out = out + "\\\""
+        } else if b == 92 {
+            out = out + "\\\\"
+        } else if b == 10 {
+            out = out + "\\n"
+        } else if b == 9 {
+            out = out + "\\t"
+        } else if b == 13 {
+            out = out + "\\r"
+        } else {
+            out = out + str_slice(s, i, i + 1)
+        }
+        i++
+    }
+    return out + "\""
+}

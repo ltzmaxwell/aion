@@ -211,8 +211,8 @@ def handle_gnovm_action(action: str, code: str) -> dict:
                 want = L.normalize_go_ast_debug(meta["expected_error"].splitlines()[0])
                 expected_match = (proc.returncode != 0) and (not leaked) and (want in (proc.stdout + proc.stderr))
             elif meta["expected_output"] is not None:
-                want_lines = "\n".join(L.normalize_go_ast_debug(l) for l in meta["expected_output"].strip().splitlines())
-                got_lines = "\n".join(l.rstrip() for l in proc.stdout.strip().splitlines())
+                want_lines = L.normalize_output_block(meta["expected_output"])
+                got_lines = L.normalize_output_block(proc.stdout)
                 expected_match = (proc.returncode == 0) and (not leaked) and (got_lines == want_lines)
 
         ok = (expected_match if expected_match is not None else (proc.returncode == 0)) and (not leaked)

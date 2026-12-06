@@ -1668,6 +1668,50 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 143..145: M46 — 100% #6495+#6580 Interrealm Parity (226/226 Clean) & Certified Core Stdlibs (std/{strings,strconv,fmt,sort}) ---
+M46_DIR="$TMP_BIN_DIR/m46"
+rm -rf "$M46_DIR"
+mkdir -p "$M46_DIR"
+STRINGS_CERT="$M46_DIR/strings.cert.json"
+STRCONV_CERT="$M46_DIR/strconv.cert.json"
+FMT_CERT="$M46_DIR/fmt.cert.json"
+SORT_CERT="$M46_DIR/sort.cert.json"
+M46_CERTS_OK=0
+
+# Gate 143: Certified std/{strings,strconv,fmt,sort} (>= 45 combined proven obligations, all status=proven)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$STRINGS_CERT" src/stdlib/strings >/dev/null 2>&1 \
+   && ./bin/aionc check --emit-cert "$STRCONV_CERT" src/stdlib/strconv >/dev/null 2>&1 \
+   && ./bin/aionc check --emit-cert "$FMT_CERT" src/stdlib/fmt >/dev/null 2>&1 \
+   && ./bin/aionc check --emit-cert "$SORT_CERT" src/stdlib/sort >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --min-obligations 8 src/stdlib/strings "$STRINGS_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --min-obligations 15 src/stdlib/strconv "$STRCONV_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --min-obligations 10 src/stdlib/fmt "$FMT_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --min-obligations 10 src/stdlib/sort "$SORT_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m46.py certs "$STRINGS_CERT" "$STRCONV_CERT" "$FMT_CERT" "$SORT_CERT" >/dev/null 2>&1; then
+  M46_CERTS_OK=1
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 144: End-to-end std/{strings,strconv,fmt,sort} execution suite (0 Perceus RC leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M46_CERTS_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$STRINGS_CERT" --dep-cert "$STRCONV_CERT" --dep-cert "$FMT_CERT" --dep-cert "$SORT_CERT" eval/tests/pass_75_m46_stdlib_core.ao -o "$M46_DIR/pass_75" >/dev/null 2>&1; then
+  G144_OUT=$("$M46_DIR/pass_75" 2>"$M46_DIR/pass_75.stderr" || true)
+  if [[ -n "$G144_OUT" ]] && ! grep -q "leak" "$M46_DIR/pass_75.stderr" \
+     && diff -u <(echo "$G144_OUT") <(python3 eval/ref_m46.py stdlib) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 145: 100.0% #6495+#6580 Interrealm Parity (226/226 Clean) across 2,284-file vendored dual-corpus ledger (>= 1,280 Clean, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m46.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1678,7 +1722,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 142 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 145 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

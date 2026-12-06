@@ -1,27 +1,26 @@
-# Active Milestone: M45 — 95%+ Interrealm Parity (`218/226 = 96.5%`) & 2,284-File Dual-Corpus Conformance Ledger
+# Active Milestone: M46 — 100% `#6495` + `#6580` Interrealm Parity (`226/226`) & Certified Core Stdlibs (`std/{strings,strconv,fmt,sort}`)
 
-**Status:** DONE (`142/142`, `0` leaks, `177300 ms`, `1,273/2,284` upstream `Clean`, `218/226 = 96.5%` `#6495`+`#6580` `Clean`, `64/64` M39-tier `Clean`, `449` `packages/gnovm` proven obligations, `557` chain-stack proven obligations)
+**Status:** DONE (`145/145`, `0` leaks, `112316 ms`, `226/226 = 100.0%` `#6495`+`#6580` `Clean`, `1,283/2,284` upstream `Clean`, `49` new stdlib proven obligations, `449` `packages/gnovm` proven obligations)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Drive Aion's pure zero-GC `packages/gnovm` to **>= 95.0% `Clean`** across all 226 upstream `#6495` + `#6580` interrealm filetests and expand the two-sided `#6344` dual-corpus conformance ledger (`eval/ledger_manifest.json`) past **2,000 real upstream `gnolang/gno` + `#6344` `gocorpus` files** with **0 Perceus RC leaks** and **0 regressions**:
-1. **`#6495` + `#6580` Interrealm Parity (`218 / 226 = 96.5%` `Clean`):**
+Close the final 8/226 `#6495` + `#6580` interrealm tests to achieve **100.0% Clean parity (`226 / 226`)** and establish Aion's certified Go-style core standard library (`src/stdlib/{strings,strconv,fmt,sort}`):
+1. **100.0% `#6495` + `#6580` Interrealm Parity (`226 / 226` `Clean`, `0` regressions, `0` leaks):**
    - `interrealm_6495_ctw`: `14 / 14` (`100.0%`)
    - `interrealm_6495_recover`: `31 / 31` (`100.0%`)
-   - `interrealm_6495_lend`: `130 / 135` (`96.3%`)
-   - `interrealm_6580_v3`: `43 / 46` (`93.5%`)
-   - `64 / 64` M39-tier entries remain `Clean` (`0` regressions).
-   - Fixed block-depth parameter shadowing (`NonEscCtx.cur_depth`), `"any"` builtin recognition, `:=` var reuse & `range` `=` reassignment in `lend.ao`; crossing function-value same-realm `startKeep`, `frame_ro_mode != 2` `startView` guard, post-init stored `/p/` immutability, transitive `pkg_imports_transitive` (`foreignLib`), `cur_pkg` prefix in `check_v3_mut_assert`, and `#6580` Rule D1 `m.v3_ro` in `callstart.ao`/`values.ao`; `mut *p` refusal & embedded `mut *Base` struct fields in `parser.ao`; escaping closure `mut`-capture RO downgrade in `preprocess.ao`; compound-assign `ro_tainted` preservation, imported named type conversion `pkg.Type(x)` (`def_pkg`), `iota` in `deploy_package_files`, `testing`/`runtime` stdlibs, and interface call non-named dispatch in `machine.ao`.
-2. **2,284-File Parallel Two-Sided Dual-Corpus Ledger (`eval/ledger.py` + `eval/ledger_manifest.json`):**
-   - Parallelized `verify_manifest` with `ThreadPoolExecutor(max_workers=8)` + runner warm-up (`~2.6s` per 2,284-file run).
-   - **2,284 real upstream files** verified with SHA-256 hashes (`1,273 Clean`, `0` Perceus RC leaks): `20/20` `core_run`, `218/226` `#6495`+`#6580`, `346/814` broader upstream GnoVM, and `689/1,224` `#6344` `gocorpus` (`316/363` compile, `278/423` run, `95/438` errorcheck).
-3. **Formal Verification Preserved (`packages/gnovm`):**
-   - `449` non-vacuous proven obligations (`status == "proven"`, enforced at `--min-obligations 440`).
+   - `interrealm_6495_lend`: `135 / 135` (`100.0%`)
+   - `interrealm_6580_v3`: `46 / 46` (`100.0%`)
+   - Also flipped `goto9.gno` and `heap_alloc_forloop9_1.gno` → **`1,283 / 2,284` Clean** overall (`0` drift).
+   - Fixed stored global `/p/` handle `startView` inside `/p/` libraries (`keepadder`, `keepstored`), realm-init `ro_tainted` storage check (`reg_pkgself`), `mark_local_helpers` finalize pass on package-level `var` initializers (`spot_pkg`), `alloc_owner_pkg` during realm `init()` + unreal post-init `/p/` object detection with exact `PkgID` bit-flag hash (`reg_unreal`, `recover_fv_realm`), `testing.RunExampleTest` (`testingpkg`), imported return-type & local method return-type inference in `preprocess.ao` (`check_file_with_pkgs` for `keep_stranger_boundlib_refused`, `keep_stranger_iface_refused`), and runtime interface parameter `mut`/`scoped` qualifier mismatch (`v3_mut_iface_param_mismatch`).
+2. **Certified Core Stdlib Packages (`src/stdlib/{strings,strconv,fmt,sort}` — `49` proven obligations, all `"status": "proven"`):**
+   - `std/strings` (`10` proven), `std/strconv` (`17` proven), `std/fmt` (`11` proven), `std/sort` (`11` proven).
+   - Verified end-to-end in `eval/tests/pass_75_m46_stdlib_core.ao` with `0` Perceus RC leaks.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 140 M1–M44 gates remain green.
-3. **M45 gates (`PASSED == TOTAL`, `TOTAL >= 142`):**
-   - **Gate 141:** `packages/gnovm` passes `verify-cert --min-obligations 440` + `eval/ref_m45.py cert`.
-   - **Gate 142:** `eval/ref_m45.py ledger` passes with `total >= 2000`, `clean >= 1200`, `interrealm >= 215/226 (95%+)`, `gocorpus >= 1200 (>= 650 Clean)`, `64/64` M39-tier `Clean`, and `0` Perceus RC leaks.
+2. **Zero regressions:** all 142 M1–M45 gates remain green.
+3. **M46 gates (`PASSED == TOTAL`, `TOTAL >= 145`):**
+   - **Gate 143:** `std/{strings,strconv,fmt,sort}` all emit `"status": "proven"` certs (`>= 45` combined proven obligations) and pass `verify-cert --min-obligations`.
+   - **Gate 144:** `eval/tests/pass_75_m46_stdlib_core.ao` runs cleanly with `0` leaks and matches `eval/ref_m46.py stdlib`.
+   - **Gate 145:** `eval/ref_m46.py ledger` passes with **`226 / 226` (`100.0%`) `#6495`+`#6580` Clean**, `total >= 2284`, `clean >= 1280`, and `0` leaks.
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

@@ -1,0 +1,118 @@
+package fmt
+
+// Certified pure-Aion `std/fmt` package (M46, zero-GC Perceus RC, 0 leaks).
+
+func arg_slot_in_bounds(idx i64, nargs i64) i64
+    requires idx >= 0
+    requires nargs >= 0
+    ensures result >= 0
+    ensures result <= 1
+{
+    if idx < nargs {
+        proof_assert(idx < nargs)
+        return 1
+    }
+    return 0
+}
+
+func next_arg_index(idx i64) i64
+    requires idx >= 0
+    ensures result == idx + 1
+    ensures result >= 1
+{
+    n := idx + 1
+    proof_assert(n > idx)
+    return n
+}
+
+func sprint_i64(v i64) str {
+    return i64_to_str(v)
+}
+
+func sprint_bool(b bool) str {
+    if b {
+        return "true"
+    }
+    return "false"
+}
+
+func sprint_kv(k str, v str) str {
+    return k + "=" + v
+}
+
+func sprintf(tmpl str, args []str) str {
+    var out str = ""
+    n := len(tmpl)
+    nargs := len(args)
+    var i i64 = 0
+    var ai i64 = 0
+    for i < n {
+        if str_byte(tmpl, i) == 37 && i + 1 < n {
+            spec := str_byte(tmpl, i + 1)
+            if spec == 37 {
+                out = out + "%"
+                i = i + 2
+                continue
+            }
+            if spec == 115 || spec == 118 || spec == 100 || spec == 113 {
+                var emitted i64 = 0
+                if ai >= 0 {
+                    if nargs >= 0 {
+                        if arg_slot_in_bounds(ai, nargs) == 1 {
+                            if spec == 113 {
+                                out = out + "\"" + args[ai] + "\""
+                            } else {
+                                out = out + args[ai]
+                            }
+                            ai = next_arg_index(ai)
+                            emitted = 1
+                        }
+                    }
+                }
+                if emitted == 0 {
+                    out = out + "%!(MISSING)"
+                }
+                i = i + 2
+                continue
+            }
+        }
+        out = out + str_slice(tmpl, i, i + 1)
+        i++
+    }
+    return out
+}
+
+func sprintf1(tmpl str, a0 str) str {
+    var args []str = make([]str, 0)
+    push(mut args, a0)
+    return sprintf(tmpl, args)
+}
+
+func sprintf2(tmpl str, a0 str, a1 str) str {
+    var args []str = make([]str, 0)
+    push(mut args, a0)
+    push(mut args, a1)
+    return sprintf(tmpl, args)
+}
+
+func sprintf3(tmpl str, a0 str, a1 str, a2 str) str {
+    var args []str = make([]str, 0)
+    push(mut args, a0)
+    push(mut args, a1)
+    push(mut args, a2)
+    return sprintf(tmpl, args)
+}
+
+func println(s str) i64
+    ensures result == 0
+{
+    print_str(s + "\n")
+    return 0
+}
+
+func printf(tmpl str, args []str) i64
+    ensures result == 0
+{
+    print_str(sprintf(tmpl, args))
+    return 0
+}

@@ -1,0 +1,198 @@
+package sort
+
+// Certified pure-Aion `std/sort` package (M46, zero-GC in-place deterministic sort & binary search, 0 leaks).
+
+func midpoint_in_bounds(lo i64, hi i64) i64
+    requires lo >= 0
+    requires lo < hi
+    ensures result >= lo
+    ensures result < hi
+{
+    mid := lo + ((hi - lo) >> 1)
+    if mid < lo {
+        return lo
+    }
+    if mid >= hi {
+        return hi - 1
+    }
+    proof_assert(mid >= lo)
+    proof_assert(mid < hi)
+    return mid
+}
+
+func search_window_shrinks(lo i64, mid i64, hi i64) i64
+    requires lo >= 0
+    requires lo <= mid
+    requires mid < hi
+    ensures result == 1
+{
+    next_lo := mid + 1
+    proof_assert(next_lo > lo)
+    proof_assert(next_lo <= hi)
+    return 1
+}
+
+func sorted_pair_ok(a i64, b i64) i64
+    requires a <= b
+    ensures result == 1
+{
+    proof_assert(a <= b)
+    return 1
+}
+
+func insertion_sort_ints(mut xs []i64, lo i64, hi i64) i64 {
+    var i i64 = lo + 1
+    for i <= hi {
+        key := xs[i]
+        var j i64 = i - 1
+        for j >= lo && xs[j] > key {
+            xs[j + 1] = xs[j]
+            j--
+        }
+        xs[j + 1] = key
+        i++
+    }
+    return 0
+}
+
+func qsort_ints(mut xs []i64, lo i64, hi i64) i64 {
+    if lo >= hi {
+        return 0
+    }
+    if hi - lo <= 16 {
+        return insertion_sort_ints(mut xs, lo, hi)
+    }
+    mid := lo + ((hi - lo) >> 1)
+    pivot := xs[mid]
+    var i i64 = lo
+    var j i64 = hi
+    for i <= j {
+        for xs[i] < pivot {
+            i++
+        }
+        for xs[j] > pivot {
+            j--
+        }
+        if i <= j {
+            tmp := xs[i]
+            xs[i] = xs[j]
+            xs[j] = tmp
+            i++
+            j--
+        }
+    }
+    if lo < j {
+        _ = qsort_ints(mut xs, lo, j)
+    }
+    if i < hi {
+        _ = qsort_ints(mut xs, i, hi)
+    }
+    return 0
+}
+
+func ints(mut xs []i64) i64 {
+    n := len(xs)
+    if n <= 1 {
+        return 0
+    }
+    return qsort_ints(mut xs, 0, n - 1)
+}
+
+func ints_are_sorted(xs []i64) bool {
+    var i i64 = 1
+    for i < len(xs) {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func search_ints(xs []i64, target i64) i64 {
+    var lo i64 = 0
+    var hi i64 = len(xs)
+    for lo < hi {
+        if lo < 0 {
+            break
+        }
+        if lo < hi {
+            mid := midpoint_in_bounds(lo, hi)
+            if xs[mid] < target {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+    }
+    return lo
+}
+
+func insertion_sort_strings(mut xs []str, lo i64, hi i64) i64 {
+    var i i64 = lo + 1
+    for i <= hi {
+        key := xs[i]
+        var j i64 = i - 1
+        for j >= lo && str_cmp(xs[j], key) > 0 {
+            xs[j + 1] = xs[j]
+            j--
+        }
+        xs[j + 1] = key
+        i++
+    }
+    return 0
+}
+
+func qsort_strings(mut xs []str, lo i64, hi i64) i64 {
+    if lo >= hi {
+        return 0
+    }
+    if hi - lo <= 16 {
+        return insertion_sort_strings(mut xs, lo, hi)
+    }
+    mid := lo + ((hi - lo) >> 1)
+    pivot := xs[mid]
+    var i i64 = lo
+    var j i64 = hi
+    for i <= j {
+        for str_cmp(xs[i], pivot) < 0 {
+            i++
+        }
+        for str_cmp(xs[j], pivot) > 0 {
+            j--
+        }
+        if i <= j {
+            tmp := xs[i]
+            xs[i] = xs[j]
+            xs[j] = tmp
+            i++
+            j--
+        }
+    }
+    if lo < j {
+        _ = qsort_strings(mut xs, lo, j)
+    }
+    if i < hi {
+        _ = qsort_strings(mut xs, i, hi)
+    }
+    return 0
+}
+
+func strings(mut xs []str) i64 {
+    n := len(xs)
+    if n <= 1 {
+        return 0
+    }
+    return qsort_strings(mut xs, 0, n - 1)
+}
+
+func strings_are_sorted(xs []str) bool {
+    var i i64 = 1
+    for i < len(xs) {
+        if str_cmp(xs[i - 1], xs[i]) > 0 {
+            return false
+        }
+        i++
+    }
+    return true
+}

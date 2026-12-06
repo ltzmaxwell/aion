@@ -1,0 +1,64 @@
+package main
+
+import "std/strings"
+import "std/strconv"
+import "std/fmt"
+import "std/sort"
+
+func main() i64 {
+    // 1. std/strings
+    s := strings.trim_space("  Hello, Aion World!  ")
+    low := strings.to_lower(s)
+    up := strings.to_upper("gnovm")
+    rep := strings.replace_all("a-b-c", "-", "::")
+    parts := strings.split("alpha,beta,gamma", ",")
+    joined := strings.join(parts, "|")
+    cnt := strings.count("banana", "an")
+    hp := strings.has_prefix(s, "Hello")
+    hs := strings.has_suffix(s, "World!")
+    r3 := strings.repeat("ab", 3)
+
+    // 2. std/strconv
+    n1, ok1 := strconv.atoi("-4209")
+    _, ok2 := strconv.atoi("12x4")
+    hx := strconv.format_hex(255)
+    hv, okh := strconv.parse_hex("0x1aF")
+    b1, okb := strconv.parse_bool("true")
+    qt := strconv.quote("a\"b\nc")
+
+    // 3. std/fmt
+    msg := fmt.sprintf3("user=%s score=%d ok=%v %%", "alice", strconv.itoa(n1), strconv.format_bool(b1))
+
+    // 4. std/sort
+    var nums []i64 = make([]i64, 0)
+    push(mut nums, 42)
+    push(mut nums, -7)
+    push(mut nums, 19)
+    push(mut nums, 0)
+    push(mut nums, 19)
+    push(mut nums, 3)
+    _ = sort.ints(mut nums)
+    sorted_i := sort.ints_are_sorted(nums)
+    idx19 := sort.search_ints(nums, 19)
+    idx100 := sort.search_ints(nums, 100)
+
+    var words []str = make([]str, 0)
+    push(mut words, "zebra")
+    push(mut words, "apple")
+    push(mut words, "mango")
+    push(mut words, "banana")
+    _ = sort.strings(mut words)
+    sorted_s := sort.strings_are_sorted(words)
+
+    _ = fmt.println(fmt.sprintf3("strings=%s|%s|%s", low, up, rep))
+    _ = fmt.println(fmt.sprintf3("parts=%s cnt=%d r3=%s", joined, strconv.itoa(cnt), r3))
+    _ = fmt.println(fmt.sprintf2("flags=%s,%s", strconv.format_bool(hp), strconv.format_bool(hs)))
+    _ = fmt.println(fmt.sprintf3("strconv=%d,%s,%s", strconv.itoa(n1), strconv.format_bool(ok1), strconv.format_bool(ok2)))
+    _ = fmt.println(fmt.sprintf3("hex=%s,%d,%s", hx, strconv.itoa(hv), strconv.format_bool(okh)))
+    _ = fmt.println(fmt.sprintf2("bool_q=%s %s", strconv.format_bool(okb), qt))
+    _ = fmt.println(msg)
+    _ = fmt.println(fmt.sprintf3("ints_sorted=%s first=%d last=%d", strconv.format_bool(sorted_i), strconv.itoa(nums[0]), strconv.itoa(nums[5])))
+    _ = fmt.println(fmt.sprintf2("search=%d,%d", strconv.itoa(idx19), strconv.itoa(idx100)))
+    _ = fmt.println(fmt.sprintf2("words_sorted=%s list=%s", strconv.format_bool(sorted_s), strings.join(words, ",")))
+    return 0
+}
