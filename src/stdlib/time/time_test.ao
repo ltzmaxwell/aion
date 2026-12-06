@@ -1,0 +1,14 @@
+package time
+
+func test_time_durations() {
+    assert(from_seconds(3) == 3000000000, "from_seconds")
+    assert(from_millis(250) == 250000000, "from_millis")
+    assert(elapsed_nonneg(100, 350) == 250, "elapsed")
+    assert(clamp_nonneg(-50) == 0 && clamp_nonneg(42) == 42, "clamp_nonneg")
+    assert(format_duration(0) == "0s", "fmt 0")
+    assert(format_duration(500) == "500ns", "fmt ns")
+    assert(format_duration(25000) == "25us", "fmt us")
+    assert(format_duration(42000000) == "42ms", "fmt ms")
+    assert(format_duration(5000000000) == "5s", "fmt s")
+    assert(format_duration(-2000000) == "-2ms", "fmt neg")
+}

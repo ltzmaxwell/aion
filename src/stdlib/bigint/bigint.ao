@@ -1,0 +1,368 @@
+package bigint
+
+// Certified arbitrary-precision signed integer in base 1_000_000_000 (little-endian limbs).
+// Contracts are placed directly on live limb-normalization and sign helpers used in arithmetic.
+
+type BigInt struct {
+    neg   i64
+    limbs []i64
+}
+
+func limb_add_lo(total i64) i64
+    requires total >= 0 && total < 2000000000
+    ensures result >= 0 && result < 1000000000
+{
+    if total >= 1000000000 {
+        return total - 1000000000
+    }
+    return total
+}
+
+func limb_add_carry(total i64) i64
+    requires total >= 0 && total < 2000000000
+    ensures result >= 0 && result <= 1
+{
+    if total >= 1000000000 {
+        return 1
+    }
+    return 0
+}
+
+func limb_sub_lo(diff i64) i64
+    requires diff >= -1000000000 && diff < 1000000000
+    ensures result >= 0 && result < 1000000000
+{
+    if diff < 0 {
+        return diff + 1000000000
+    }
+    return diff
+}
+
+func limb_sub_borrow_bit(diff i64) i64
+    requires diff >= -1000000000 && diff < 1000000000
+    ensures result >= 0 && result <= 1
+{
+    if diff < 0 {
+        return 1
+    }
+    return 0
+}
+
+func norm_sign(neg i64, nlimbs i64) i64
+    requires neg >= 0 && neg <= 1 && nlimbs >= 0
+    ensures result >= 0 && result <= 1
+{
+    if nlimbs == 0 {
+        return 0
+    }
+    return neg
+}
+
+func digit_char_val(b u8) i64
+    ensures result >= -1 && result <= 9
+{
+    var x i64 = i64(b)
+    if x >= 48 && x <= 57 {
+        return x - 48
+    }
+    return -1
+}
+
+func normalize(mut a BigInt) BigInt {
+    var n i64 = len(a.limbs)
+    for n > 0 && a.limbs[n - 1] == 0 {
+        n--
+    }
+    var trimmed []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < n {
+        push(mut trimmed, a.limbs[i])
+        i++
+    }
+    var raw_neg i64 = 0
+    if a.neg != 0 {
+        raw_neg = 1
+    }
+    var ng i64 = 0
+    var tn i64 = len(trimmed)
+    if tn >= 0 {
+        ng = norm_sign(raw_neg, tn)
+    }
+    return BigInt{neg: ng, limbs: trimmed}
+}
+
+func zero() BigInt {
+    return BigInt{neg: 0, limbs: make([]i64, 0)}
+}
+
+func is_zero(a BigInt) bool {
+    return len(a.limbs) == 0
+}
+
+func from_i64(v i64) BigInt {
+    if v == 0 {
+        return zero()
+    }
+    var neg i64 = 0
+    var mag i64 = v
+    if v < 0 {
+        neg = 1
+        mag = 0 - v
+    }
+    var limbs []i64 = make([]i64, 0)
+    for mag > 0 {
+        push(mut limbs, mag % 1000000000)
+        mag = mag / 1000000000
+    }
+    return BigInt{neg: neg, limbs: limbs}
+}
+
+func neg(a BigInt) BigInt {
+    if len(a.limbs) == 0 {
+        return zero()
+    }
+    var ng i64 = 1
+    if a.neg == 1 {
+        ng = 0
+    }
+    var cp []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < len(a.limbs) {
+        push(mut cp, a.limbs[i])
+        i++
+    }
+    return BigInt{neg: ng, limbs: cp}
+}
+
+func cmp_abs(a BigInt, b BigInt) i64 {
+    if len(a.limbs) < len(b.limbs) {
+        return -1
+    }
+    if len(a.limbs) > len(b.limbs) {
+        return 1
+    }
+    var i i64 = len(a.limbs) - 1
+    for i >= 0 {
+        if a.limbs[i] < b.limbs[i] {
+            return -1
+        }
+        if a.limbs[i] > b.limbs[i] {
+            return 1
+        }
+        i--
+    }
+    return 0
+}
+
+func cmp(a BigInt, b BigInt) i64 {
+    if len(a.limbs) == 0 && len(b.limbs) == 0 {
+        return 0
+    }
+    if a.neg != b.neg {
+        if a.neg == 1 {
+            return -1
+        }
+        return 1
+    }
+    var c i64 = cmp_abs(a, b)
+    if a.neg == 1 {
+        return 0 - c
+    }
+    return c
+}
+
+func add_abs(a BigInt, b BigInt, ng i64) BigInt {
+    var maxn i64 = len(a.limbs)
+    if len(b.limbs) > maxn {
+        maxn = len(b.limbs)
+    }
+    var out []i64 = make([]i64, 0)
+    var carry i64 = 0
+    var i i64 = 0
+    for i < maxn || carry > 0 {
+        var av i64 = 0
+        if i < len(a.limbs) {
+            av = a.limbs[i]
+        }
+        var bv i64 = 0
+        if i < len(b.limbs) {
+            bv = b.limbs[i]
+        }
+        var tot i64 = av + bv + carry
+        if tot >= 0 && tot < 2000000000 {
+            push(mut out, limb_add_lo(tot))
+            carry = limb_add_carry(tot)
+        } else {
+            push(mut out, tot % 1000000000)
+            carry = tot / 1000000000
+        }
+        i++
+    }
+    var r BigInt = BigInt{neg: ng, limbs: out}
+    return normalize(mut r)
+}
+
+func sub_abs(a BigInt, b BigInt, ng i64) BigInt {
+    // Assumes |a| >= |b|
+    var out []i64 = make([]i64, 0)
+    var borrow i64 = 0
+    var i i64 = 0
+    for i < len(a.limbs) {
+        var av i64 = a.limbs[i]
+        var bv i64 = 0
+        if i < len(b.limbs) {
+            bv = b.limbs[i]
+        }
+        var diff i64 = av - bv - borrow
+        if diff >= -1000000000 && diff < 1000000000 {
+            push(mut out, limb_sub_lo(diff))
+            borrow = limb_sub_borrow_bit(diff)
+        } else {
+            push(mut out, 0)
+            borrow = 0
+        }
+        i++
+    }
+    var r BigInt = BigInt{neg: ng, limbs: out}
+    return normalize(mut r)
+}
+
+func add(a BigInt, b BigInt) BigInt {
+    if a.neg == b.neg {
+        return add_abs(a, b, a.neg)
+    }
+    var c i64 = cmp_abs(a, b)
+    if c == 0 {
+        return zero()
+    }
+    if c > 0 {
+        return sub_abs(a, b, a.neg)
+    }
+    return sub_abs(b, a, b.neg)
+}
+
+func sub(a BigInt, b BigInt) BigInt {
+    return add(a, neg(b))
+}
+
+func mul_small(a BigInt, k i64) BigInt {
+    if len(a.limbs) == 0 || k == 0 {
+        return zero()
+    }
+    var ng i64 = a.neg
+    var mk i64 = k
+    if mk < 0 {
+        mk = 0 - mk
+        if ng == 0 { ng = 1 } else { ng = 0 }
+    }
+    var out []i64 = make([]i64, 0)
+    var carry i64 = 0
+    var i i64 = 0
+    for i < len(a.limbs) {
+        var prod i64 = a.limbs[i] * mk + carry
+        push(mut out, prod % 1000000000)
+        carry = prod / 1000000000
+        i++
+    }
+    for carry > 0 {
+        push(mut out, carry % 1000000000)
+        carry = carry / 1000000000
+    }
+    var r BigInt = BigInt{neg: ng, limbs: out}
+    return normalize(mut r)
+}
+
+func mul(a BigInt, b BigInt) BigInt {
+    if len(a.limbs) == 0 || len(b.limbs) == 0 {
+        return zero()
+    }
+    var n i64 = len(a.limbs) + len(b.limbs)
+    var out []i64 = make([]i64, 0)
+    var z i64 = 0
+    for z < n {
+        push(mut out, 0)
+        z++
+    }
+    var i i64 = 0
+    for i < len(a.limbs) {
+        var carry i64 = 0
+        var j i64 = 0
+        for j < len(b.limbs) {
+            var cur i64 = out[i + j] + a.limbs[i] * b.limbs[j] + carry
+            out[i + j] = cur % 1000000000
+            carry = cur / 1000000000
+            j++
+        }
+        var k i64 = i + len(b.limbs)
+        for carry > 0 {
+            var cur i64 = out[k] + carry
+            out[k] = cur % 1000000000
+            carry = cur / 1000000000
+            k++
+        }
+        i++
+    }
+    var ng i64 = 0
+    if a.neg != b.neg {
+        ng = 1
+    }
+    var r BigInt = BigInt{neg: ng, limbs: out}
+    return normalize(mut r)
+}
+
+func from_str(s str) (BigInt, bool) {
+    var n i64 = len(s)
+    if n == 0 {
+        return zero(), false
+    }
+    var i i64 = 0
+    var ng i64 = 0
+    if str_byte(s, 0) == 45 {
+        ng = 1
+        i = 1
+    } else if str_byte(s, 0) == 43 {
+        i = 1
+    }
+    if i >= n {
+        return zero(), false
+    }
+    var acc BigInt = zero()
+    for i < n {
+        var d i64 = digit_char_val(u8(str_byte(s, i)))
+        if d < 0 {
+            return zero(), false
+        }
+        acc = add(mul_small(acc, 10), from_i64(d))
+        i++
+    }
+    if len(acc.limbs) > 0 {
+        acc.neg = ng
+    }
+    return acc, true
+}
+
+func pad9(v i64) str {
+    var s str = i64_to_str(v)
+    for len(s) < 9 {
+        s = "0" + s
+    }
+    return s
+}
+
+func to_str(a BigInt) str {
+    if len(a.limbs) == 0 {
+        return "0"
+    }
+    var out str = ""
+    if a.neg == 1 {
+        out = "-"
+    }
+    var i i64 = len(a.limbs) - 1
+    out = out + i64_to_str(a.limbs[i])
+    i--
+    for i >= 0 {
+        out = out + pad9(a.limbs[i])
+        i--
+    }
+    return out
+}

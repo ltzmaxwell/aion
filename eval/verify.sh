@@ -1778,6 +1778,28 @@ if [[ "$BUILD_OK" -eq 1 ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 155..157: M50 (`v0.7.0`) — Certified `std/{bigint,hex,base64,time}`, #6344 Lift & Honest Reports ---
+# Gate 155: `std/{bigint,hex,base64,time}` all emit status=proven certs (>= 35 obs) and 8/8 stdlib test suites pass (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m50.py 155 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 156: Full 2,284-file GnoVM ledger passes with >= 1,350 Clean (1,354/2,284), 226/226 interrealm, 0 drift, 0 leaks
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m50.py 156 "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 157: DESIGN.md, CONFORMANCE.md, and BENCHMARKS.md verified consistent with live ledger & certs
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m50.py 157 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1788,7 +1810,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 154 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 157 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

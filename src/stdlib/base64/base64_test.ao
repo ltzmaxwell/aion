@@ -1,0 +1,22 @@
+package base64
+
+func test_base64_rfc4648_vectors() {
+    // Official RFC 4648 Section 10 test vectors
+    assert(encode(str_to_bytes("")) == "", "empty")
+    assert(encode(str_to_bytes("f")) == "Zg==", "f")
+    assert(encode(str_to_bytes("fo")) == "Zm8=", "fo")
+    assert(encode(str_to_bytes("foo")) == "Zm9v", "foo")
+    assert(encode(str_to_bytes("foob")) == "Zm9vYg==", "foob")
+    assert(encode(str_to_bytes("fooba")) == "Zm9vYmE=", "fooba")
+    assert(encode(str_to_bytes("foobar")) == "Zm9vYmFy", "foobar")
+    assert(encoded_len(6) == 8 && encoded_len(1) == 4, "encoded_len")
+
+    d1, ok1 := decode("Zm9vYmFy")
+    assert(ok1 && bytes_to_str(d1) == "foobar", "decode foobar")
+    d2, ok2 := decode("Zg==")
+    assert(ok2 && bytes_to_str(d2) == "f", "decode f")
+    d3, ok3 := decode("Zm8=")
+    assert(ok3 && bytes_to_str(d3) == "fo", "decode fo")
+    _, bad := decode("abc")
+    assert(!bad, "bad len")
+}

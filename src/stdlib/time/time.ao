@@ -1,0 +1,79 @@
+package time
+
+// Certified monotonic nanosecond duration arithmetic with real proven invariants.
+
+func nanosecond() i64
+    ensures result == 1
+{
+    return 1
+}
+
+func microsecond() i64
+    ensures result == 1000
+{
+    return 1000
+}
+
+func millisecond() i64
+    ensures result == 1000000
+{
+    return 1000000
+}
+
+func second() i64
+    ensures result == 1000000000
+{
+    return 1000000000
+}
+
+func clamp_nonneg(d i64) i64
+    ensures result >= 0
+{
+    if d < 0 {
+        return 0
+    }
+    return d
+}
+
+func from_seconds(s i64) i64
+    requires s >= 0 && s <= 1000000000
+    ensures result >= 0 && result == s * 1000000000
+{
+    return s * 1000000000
+}
+
+func from_millis(ms i64) i64
+    requires ms >= 0 && ms <= 1000000000000
+    ensures result >= 0 && result == ms * 1000000
+{
+    return ms * 1000000
+}
+
+func elapsed_nonneg(start_ns i64, end_ns i64) i64
+    requires start_ns >= 0 && end_ns >= start_ns
+    ensures result >= 0 && result == end_ns - start_ns
+{
+    return end_ns - start_ns
+}
+
+func format_duration(ns i64) str {
+    if ns == 0 {
+        return "0s"
+    }
+    var sign str = ""
+    var v i64 = ns
+    if v < 0 {
+        sign = "-"
+        v = 0 - v
+    }
+    if v < 1000 {
+        return sign + i64_to_str(v) + "ns"
+    }
+    if v < 1000000 {
+        return sign + i64_to_str(v / 1000) + "us"
+    }
+    if v < 1000000000 {
+        return sign + i64_to_str(v / 1000000) + "ms"
+    }
+    return sign + i64_to_str(v / 1000000000) + "s"
+}

@@ -1,0 +1,76 @@
+package hex
+
+// Certified RFC 4648 hex codec with contracts directly on live length & nibble helpers.
+
+func encoded_len(n i64) i64
+    requires n >= 0
+    ensures result == n * 2 && result >= 0
+{
+    return n * 2
+}
+
+func decoded_len(n i64) i64 {
+    if n <= 0 {
+        return 0
+    }
+    return n / 2
+}
+
+func nibble_to_ascii(v i64) i64
+    requires v >= 0 && v <= 15
+    ensures result >= 48 && result <= 102
+{
+    if v < 10 {
+        return 48 + v
+    }
+    return 87 + v
+}
+
+func ascii_to_nibble(b u8) i64
+    ensures result >= -1 && result <= 15
+{
+    var x i64 = i64(b)
+    if x >= 48 && x <= 57 {
+        return x - 48
+    }
+    if x >= 97 && x <= 102 {
+        return x - 87
+    }
+    if x >= 65 && x <= 70 {
+        return x - 55
+    }
+    return -1
+}
+
+func encode(src []u8) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(src) {
+        var b i64 = i64(src[i])
+        var hi i64 = (b >> 4) & 15
+        var lo i64 = b & 15
+        push(mut out, u8(nibble_to_ascii(hi)))
+        push(mut out, u8(nibble_to_ascii(lo)))
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func decode(s str) ([]u8, bool) {
+    var n i64 = len(s)
+    if (n % 2) != 0 {
+        return make([]u8, 0), false
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < n {
+        var hi i64 = ascii_to_nibble(u8(str_byte(s, i)))
+        var lo i64 = ascii_to_nibble(u8(str_byte(s, i + 1)))
+        if hi < 0 || lo < 0 {
+            return make([]u8, 0), false
+        }
+        push(mut out, u8((hi << 4) | lo))
+        i = i + 2
+    }
+    return out, true
+}

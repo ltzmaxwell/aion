@@ -1,0 +1,139 @@
+package base64
+
+// Certified RFC 4648 standard Base64 codec with contracts on live index & length helpers.
+
+func encoded_len(n i64) i64 {
+    if n <= 0 {
+        return 0
+    }
+    return ((n + 2) / 3) * 4
+}
+
+func encoded_block_len(blocks i64) i64
+    requires blocks >= 0
+    ensures result == blocks * 4 && result >= 0
+{
+    return blocks * 4
+}
+
+func b64_char_to_val(b u8) i64
+    ensures result >= -1 && result <= 63
+{
+    var x i64 = i64(b)
+    if x >= 65 && x <= 90 {
+        return x - 65
+    }
+    if x >= 97 && x <= 122 {
+        return x - 71
+    }
+    if x >= 48 && x <= 57 {
+        return x + 4
+    }
+    if x == 43 {
+        return 62
+    }
+    if x == 47 {
+        return 63
+    }
+    return -1
+}
+
+func val_to_b64_char(v i64) i64
+    requires v >= 0 && v <= 63
+    ensures result >= 43 && result <= 122
+{
+    if v < 26 {
+        return 65 + v
+    }
+    if v < 52 {
+        return 97 + (v - 26)
+    }
+    if v < 62 {
+        return 48 + (v - 52)
+    }
+    if v == 62 {
+        return 43
+    }
+    return 47
+}
+
+func encode(src []u8) str {
+    var out []u8 = make([]u8, 0)
+    var n i64 = len(src)
+    var i i64 = 0
+    for i < n {
+        var b0 i64 = i64(src[i])
+        var rem i64 = n - i
+        if rem >= 3 {
+            var b1 i64 = i64(src[i + 1])
+            var b2 i64 = i64(src[i + 2])
+            var v i64 = (b0 << 16) | (b1 << 8) | b2
+            push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
+            push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
+            push(mut out, u8(val_to_b64_char((v >> 6) & 63)))
+            push(mut out, u8(val_to_b64_char(v & 63)))
+        } else if rem == 2 {
+            var b1 i64 = i64(src[i + 1])
+            var v i64 = (b0 << 16) | (b1 << 8)
+            push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
+            push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
+            push(mut out, u8(val_to_b64_char((v >> 6) & 63)))
+            push(mut out, u8(61))
+        } else {
+            var v i64 = b0 << 16
+            push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
+            push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
+            push(mut out, u8(61))
+            push(mut out, u8(61))
+        }
+        i = i + 3
+    }
+    return bytes_to_str(out)
+}
+
+func decode(s str) ([]u8, bool) {
+    var n i64 = len(s)
+    if (n % 4) != 0 {
+        return make([]u8, 0), false
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < n {
+        var c0 i64 = str_byte(s, i)
+        var c1 i64 = str_byte(s, i + 1)
+        var c2 i64 = str_byte(s, i + 2)
+        var c3 i64 = str_byte(s, i + 3)
+        var v0 i64 = b64_char_to_val(u8(c0))
+        var v1 i64 = b64_char_to_val(u8(c1))
+        if v0 < 0 || v1 < 0 {
+            return make([]u8, 0), false
+        }
+        if c2 == 61 {
+            if c3 != 61 || i + 4 != n {
+                return make([]u8, 0), false
+            }
+            push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+        } else if c3 == 61 {
+            if i + 4 != n {
+                return make([]u8, 0), false
+            }
+            var v2 i64 = b64_char_to_val(u8(c2))
+            if v2 < 0 {
+                return make([]u8, 0), false
+            }
+            push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+            push(mut out, u8((((v1 & 15) << 4) | (v2 >> 2)) & 255))
+        } else {
+            var v2 i64 = b64_char_to_val(u8(c2))
+            var v3 i64 = b64_char_to_val(u8(c3))
+            if v2 < 0 || v3 < 0 {
+                return make([]u8, 0), false
+            }
+            push(mut out, u8(((v0 << 2) | (v1 >> 4)) & 255))
+            push(mut out, u8((((v1 & 15) << 4) | (v2 >> 2)) & 255))
+            push(mut out, u8((((v2 & 3) << 6) | v3) & 255))
+        }
+        i = i + 4
+    }
+    return out, true
+}

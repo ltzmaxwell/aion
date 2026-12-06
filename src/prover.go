@@ -1049,8 +1049,24 @@ func (p *prover) bind(name string, e Expr) {
 	if l, ok := linearize(e, p.env); ok {
 		p.env[name] = l
 	} else {
-		p.env[name] = p.opaque()
+		p.env[name] = p.opaqueExpr(e)
 	}
+}
+
+// opaqueExpr returns a fresh opaque atom for a non-linear expression, seeding
+// exact mathematically sound bounds for bitwise masking (x & K -> [0, K] for K >= 0).
+func (p *prover) opaqueExpr(e Expr) lin {
+	v := p.opaque()
+	if b, ok := e.(*BinaryExpr); ok && b.Op == "&" {
+		if lit, ok := b.Right.(*IntLitExpr); ok && lit.Val >= 0 {
+			addFact(p.bx, &p.facts, cons{v, ">="})
+			addFact(p.bx, &p.facts, cons{v.scale(-1).add(linConst(lit.Val)), ">="})
+		} else if lit, ok := b.Left.(*IntLitExpr); ok && lit.Val >= 0 {
+			addFact(p.bx, &p.facts, cons{v, ">="})
+			addFact(p.bx, &p.facts, cons{v.scale(-1).add(linConst(lit.Val)), ">="})
+		}
+	}
+	return v
 }
 
 // walk symbolically executes stmts; returns true once a return is reached.
@@ -1662,7 +1678,7 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 		if l, ok := linearize(x.Args[i].Expr, p.env); ok {
 			sub[prm.Name] = l
 		} else {
-			sub[prm.Name] = p.opaque()
+			sub[prm.Name] = p.opaqueExpr(x.Args[i].Expr)
 		}
 	}
 	return sub

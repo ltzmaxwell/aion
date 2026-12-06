@@ -1,0 +1,29 @@
+package bigint
+
+func test_bigint_basic_and_huge() {
+    a, ok1 := from_str("123456789012345678901234567890")
+    b, ok2 := from_str("987654321098765432109876543210")
+    assert(ok1 && ok2, "parse huge ints")
+    s := add(a, b)
+    assert(to_str(s) == "1111111110111111111011111111100", "huge add")
+
+    d := sub(a, b)
+    assert(to_str(d) == "-864197532086419753208641975320", "huge sub negative")
+
+    // 2^128 = 340282366920938463463374607431768211456
+    var p BigInt = from_i64(1)
+    var i i64 = 0
+    for i < 128 {
+        p = mul_small(p, 2)
+        i++
+    }
+    assert(to_str(p) == "340282366920938463463374607431768211456", "2^128 exact")
+
+    // Exact multiplication across multiple base-1e9 limbs
+    x, _ := from_str("999999999999999999")
+    y, _ := from_str("-1000000000000000001")
+    prod := mul(x, y)
+    assert(to_str(prod) == "-999999999999999999999999999999999999", "huge mul")
+    assert(cmp(a, b) == -1 && cmp(b, a) == 1 && cmp(a, a) == 0, "cmp")
+    assert(is_zero(sub(a, a)), "a - a == 0")
+}
