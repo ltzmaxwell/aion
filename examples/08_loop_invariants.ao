@@ -1,0 +1,44 @@
+// Loops can carry inline `invariant` clauses verified by induction:
+// Aion proves each invariant holds at loop entry (`invariant_base`),
+// is preserved by the loop body (`invariant_step`), and combines
+// `invariant && !cond` after the loop to discharge `ensures`.
+package main
+
+func sum_to(n i64) i64
+    requires n >= 0
+    ensures  result >= 0
+{
+    var i i64 = 0
+    var acc i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant acc >= 0
+    {
+        acc += i
+        i++
+    }
+    return acc
+}
+
+// Here `invariant i <= n` combined with loop exit `!(i < n)` proves
+// `result == n` statically!
+func count_to(n i64) i64
+    requires n >= 0
+    ensures  result == n
+{
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        i++
+    }
+    return i
+}
+
+func main() i64 {
+    s := sum_to(10)
+    c := count_to(7)
+    out := tensor_f32(f32(s), f32(c))
+    print_tensor(out)
+    return 0
+}

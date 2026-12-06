@@ -1,0 +1,46 @@
+// Aion guarantees memory safety with **zero GC** and **no `'a` lifetimes**
+// using three simple rules:
+// 1. Parameters are read-only borrows by default (cannot mutate -> `E103`).
+// 2. `mut` grants exclusive mutable access (aliasing in one call -> `E102`).
+// 3. `move` transfers ownership (use after move -> `E101`).
+// 4. `region name { ... }` scopes temporary allocations for O(1) teardown.
+package main
+
+type Counter struct {
+    value i64
+}
+
+// Read-only borrow by default: writing `c.value = 0` is rejected (`E103`).
+func read_counter(c Counter) i64 {
+    return c.value
+}
+
+// Exclusive mutable borrow: calling `swap_add(mut a, mut a)` is rejected (`E102`).
+func add_to(mut dst Counter, src Counter) i64 {
+    dst.value += src.value
+    return dst.value
+}
+
+// `move` consumes the tensor argument so the caller cannot use it afterward.
+func consume_first[D dim](move t Tensor[f32, D]) f32 {
+    return t[0]
+}
+
+func main() i64 {
+    var a = Counter{value: 10}
+    b := Counter{value: 5}
+    add_to(mut a, b)
+
+    // Lexical arena: all temporary tensors allocated inside `region`
+    // are released deterministically when the block exits.
+    var captured f32 = 0.0
+    region scratch {
+        tmp := tensor_f32(42.0, 99.0)
+        captured = consume_first(move tmp)
+        // Using `tmp` here would fail at compile time with `E101_USE_AFTER_MOVE`.
+    }
+
+    out := tensor_f32(f32(read_counter(a)), captured)
+    print_tensor(out)
+    return 0
+}

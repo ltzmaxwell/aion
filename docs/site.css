@@ -1,0 +1,159 @@
+/* Aion by Example — inspired by Go by Example */
+:root {
+  --bg: #ffffff;
+  --fg: #222222;
+  --muted: #5c6370;
+  --code-bg: #f6f8fa;
+  --border: #e5e7eb;
+  --accent: #0f766e;
+  --term-bg: #181c24;
+  --term-fg: #e6edf3;
+  --term-cmd: #7ee787;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 28px 20px 64px;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 16px;
+  line-height: 1.55;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 960px; margin: 0 auto; }
+header.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  margin-bottom: 24px;
+}
+header.top h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+}
+header.top h1 a { color: var(--fg); }
+header.top nav {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  display: flex;
+  gap: 16px;
+}
+.intro { max-width: 680px; margin-bottom: 24px; }
+.intro code {
+  background: var(--code-bg);
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 14px;
+}
+ol.toc {
+  columns: 2;
+  column-gap: 36px;
+  padding-left: 22px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 15px;
+}
+ol.toc li {
+  margin-bottom: 9px;
+  break-inside: avoid;
+}
+.example-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.example-header h2 { margin: 0; font-size: 24px; }
+.btn {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--code-bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+table.annotated {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 24px;
+}
+table.annotated td {
+  vertical-align: top;
+  padding: 6px 0;
+}
+table.annotated td.docs {
+  width: 39%;
+  padding-right: 22px;
+  color: var(--fg);
+}
+table.annotated td.docs p { margin: 0 0 8px; }
+table.annotated td.docs p:last-child { margin-bottom: 0; }
+table.annotated td.docs code {
+  background: var(--code-bg);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13.5px;
+}
+table.annotated td.code {
+  width: 61%;
+  background: var(--code-bg);
+  padding: 6px 14px;
+  border-left: 2px solid var(--border);
+}
+table.annotated tr:first-child td.code { padding-top: 12px; border-top-left-radius: 4px; border-top-right-radius: 4px; }
+table.annotated tr:last-child td.code { padding-bottom: 12px; border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; }
+table.annotated td.code pre {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+.kw { color: #0550ae; font-weight: 600; }
+.ct { color: #0f766e; font-weight: 700; }
+.ty { color: #8250df; }
+.nm { color: #953800; }
+.st { color: #0a3069; }
+.cm { color: #6e7781; font-style: italic; }
+.terminal {
+  background: var(--term-bg);
+  color: var(--term-fg);
+  border-radius: 6px;
+  padding: 14px 16px;
+  margin: 14px 0;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.terminal .cmd { color: var(--term-cmd); font-weight: 600; }
+.terminal pre { margin: 0; white-space: pre; }
+.pager {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 28px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+}
+footer {
+  margin-top: 32px;
+  color: var(--muted);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  ol.toc { columns: 1; }
+  table.annotated, table.annotated tbody, table.annotated tr, table.annotated td { display: block; width: 100% !important; }
+  table.annotated td.docs { padding-right: 0; padding-bottom: 4px; }
+  table.annotated td.code { border-left: none; border-top: 2px solid var(--border); margin-bottom: 10px; }
+}

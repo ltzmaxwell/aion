@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Zero-Overhead C FFI</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>13. Zero-Overhead C FFI</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Aion interoperates directly with C libraries via <code>extern &quot;C&quot; func</code> with zero marshaling overhead (~2.4 ns/call). Link C files with <code>aionc build --c-src examples/c_helper.c</code>.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Declares <code>int64<em>t c</em>mul<em>add(int64</em>t a, int64<em>t b, int64</em>t c)</code> from <code>c_helper.c</code>.</p></td><td class="code"><pre><span class="kw">extern</span> <span class="st">&quot;C&quot;</span> <span class="kw">func</span> c_mul_add(a, b, c <span class="ty">i64</span>) <span class="ty">i64</span>
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    r1 := c_mul_add(<span class="nm">6</span>, <span class="nm">7</span>, <span class="nm">0</span>)
+    r2 := c_mul_add(<span class="nm">10</span>, <span class="nm">10</span>, <span class="nm">23</span>)
+    out := tensor_f32(<span class="ty">f32</span>(r1), <span class="ty">f32</span>(r2))
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build --c-src examples/c_helper.c examples/13_c_ffi.ao -o app &amp;&amp; ./app</span>
+42 123</pre></div>
+
+  <div class="pager">
+    <div><a href="safetensors.html">&larr; Checkpoints (.safetensors)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="gnoprove-bridge.html">Gno / gnoprove Bridge (emit-gno) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/13_c_ffi.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Aion interoperates directly with C libraries via `extern \"C\" func`\n// with zero marshaling overhead (~2.4 ns/call).\n// Link C files with `aionc build --c-src examples/c_helper.c`.\npackage main\n\n// Declares `int64_t c_mul_add(int64_t a, int64_t b, int64_t c)` from `c_helper.c`.\nextern \"C\" func c_mul_add(a, b, c i64) i64\n\nfunc main() i64 {\n    r1 := c_mul_add(6, 7, 0)\n    r2 := c_mul_add(10, 10, 23)\n    out := tensor_f32(f32(r1), f32(r2))\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

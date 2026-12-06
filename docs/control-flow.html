@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: If / Else &amp; For Loops</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>3. If / Else &amp; For Loops</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Control flow in Aion follows Go closely: <code>if</code> / <code>else if</code> / <code>else</code> and <code>for</code> loops without parentheses around conditions, plus <code>++</code>, <code>--</code>, <code>+=</code>, and <code>-=</code> shorthand.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> classify(x <span class="ty">i64</span>) <span class="ty">i64</span> {
+    <span class="kw">if</span> x &lt; <span class="nm">0</span> {
+        <span class="kw">return</span> -<span class="nm">1</span>
+    } <span class="kw">else</span> <span class="kw">if</span> x == <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="nm">0</span>
+    } <span class="kw">else</span> {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Sum the squares of 1..5 using a <code>for</code> loop.</p></td><td class="code"><pre>    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">1</span>
+    <span class="kw">var</span> sum <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt;= <span class="nm">5</span> {
+        sum += i * i
+        i++
+    }</pre></td></tr><tr><td class="docs"><p>Count down with <code>--</code> and <code>-=</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> rem <span class="ty">i64</span> = <span class="nm">10</span>
+    <span class="kw">for</span> rem &gt; <span class="nm">3</span> {
+        rem -= <span class="nm">2</span>
+    }
+
+    out := tensor_f32(
+        <span class="ty">f32</span>(classify(-<span class="nm">9</span>)),
+        <span class="ty">f32</span>(classify(<span class="nm">0</span>)),
+        <span class="ty">f32</span>(classify(<span class="nm">7</span>)),
+        <span class="ty">f32</span>(sum),
+        <span class="ty">f32</span>(rem),
+    )
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/03_control_flow.ao -o app &amp;&amp; ./app</span>
+-1 0 1 55 2</pre></div>
+
+  <div class="pager">
+    <div><a href="values-and-variables.html">&larr; Values &amp; Variables</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="functions.html">Functions &amp; Grouped Params &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/03_control_flow.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Control flow in Aion follows Go closely: `if` / `else if` / `else`\n// and `for` loops without parentheses around conditions, plus `++`,\n// `--`, `+=`, and `-=` shorthand.\npackage main\n\nfunc classify(x i64) i64 {\n    if x < 0 {\n        return -1\n    } else if x == 0 {\n        return 0\n    } else {\n        return 1\n    }\n}\n\nfunc main() i64 {\n    // Sum the squares of 1..5 using a `for` loop.\n    var i i64 = 1\n    var sum i64 = 0\n    for i <= 5 {\n        sum += i * i\n        i++\n    }\n\n    // Count down with `--` and `-=`.\n    var rem i64 = 10\n    for rem > 3 {\n        rem -= 2\n    }\n\n    out := tensor_f32(\n        f32(classify(-9)),\n        f32(classify(0)),\n        f32(classify(7)),\n        f32(sum),\n        f32(rem),\n    )\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

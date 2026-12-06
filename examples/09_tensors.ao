@@ -1,0 +1,54 @@
+// Tensors are first-class RC-owned values with symbolic dimensions
+// (`[M, K, N dim]`), native `f32`/`bf16`/`i32` dtypes, rank-N indexing,
+// and BLAS/Metal-accelerated `matmul_f32`.
+package main
+
+// Symbolic dim parameters (`[D dim]`) bind to tensor shapes automatically
+// and check shape agreement across arguments.
+func dot[D dim](a, b Tensor[f32, D]) f32 {
+    var acc f32 = 0.0
+    var i i64 = 0
+    for i < D {
+        acc += a[i] * b[i]
+        i++
+    }
+    return acc
+}
+
+// Rank-2 tensor indexing (`x[r, c]`) flattens row-major automatically.
+func trace_2d[N dim](m Tensor[f32, N, N]) f32 {
+    var acc f32 = 0.0
+    var i i64 = 0
+    for i < N {
+        acc += m[i, i]
+        i++
+    }
+    return acc
+}
+
+func main() i64 {
+    // 1-D vector dot product
+    u := tensor_f32(1.0, 2.0, 3.0)
+    v := tensor_f32(4.0, 5.0, 6.0)
+    d := dot(u, v)
+
+    // 2x2 matrix multiply: A[2,2] x B[2,2] (compile with `--blas` or `--target=metal`!)
+    a := tensor_f32(1.0, 2.0, 3.0, 4.0)
+    b := tensor_f32(2.0, 0.0, 1.0, 2.0)
+    c := matmul_f32(a, b, 2, 2, 2)
+
+    // Round-trip `bf16` storage (RNE rounding, auto-widens to `f32` on read).
+    c_bf16 := tensor_to_bf16(c)
+    c_back := tensor_to_f32(c_bf16)
+
+    // Rank-2 tensor constructed with `tensor_zeros_f32(rows, cols)`.
+    var eye = tensor_zeros_f32(2, 2)
+    eye[0, 0] = 3.0
+    eye[1, 1] = 5.0
+    tr := trace_2d(eye)
+
+    hdr := tensor_f32(d, tr)
+    print_tensor(hdr)
+    print_tensor(c_back)
+    return 0
+}

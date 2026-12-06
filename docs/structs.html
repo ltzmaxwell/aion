@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Structs</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>5. Structs</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Composite data types use Go&#x27;s <code>type Name struct { ... }</code> syntax. Structs are zero-GC value types stored on the stack and passed by pointer only when marked <code>mut</code>.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Point <span class="kw">struct</span> {
+    x <span class="ty">i64</span>
+    y <span class="ty">i64</span>
+}</pre></td></tr><tr><td class="docs"><p>Read-only struct parameter: <code>p</code> cannot be mutated inside <code>manhattan</code>.</p></td><td class="code"><pre><span class="kw">func</span> manhattan(p Point) <span class="ty">i64</span> {
+    <span class="kw">var</span> dx <span class="ty">i64</span> = p.x
+    <span class="kw">if</span> dx &lt; <span class="nm">0</span> {
+        dx = -dx
+    }
+    <span class="kw">var</span> dy <span class="ty">i64</span> = p.y
+    <span class="kw">if</span> dy &lt; <span class="nm">0</span> {
+        dy = -dy
+    }
+    <span class="kw">return</span> dx + dy
+}</pre></td></tr><tr><td class="docs"><p><code>mut p Point</code> passes a pointer under the hood so mutations persist in the caller.</p></td><td class="code"><pre><span class="kw">func</span> translate(<span class="kw">mut</span> p Point, dx, dy <span class="ty">i64</span>) <span class="ty">i64</span> {
+    p.x += dx
+    p.y += dy
+    <span class="kw">return</span> p.x + p.y
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Named struct literal (positional <code>Point{3, -4}</code> also works).</p></td><td class="code"><pre>    <span class="kw">var</span> p = Point{x: <span class="nm">3</span>, y: -<span class="nm">4</span>}
+    d1 := manhattan(p)
+
+    translate(<span class="kw">mut</span> p, <span class="nm">7</span>, <span class="nm">10</span>)
+    d2 := manhattan(p)
+
+    out := tensor_f32(<span class="ty">f32</span>(d1), <span class="ty">f32</span>(p.x), <span class="ty">f32</span>(p.y), <span class="ty">f32</span>(d2))
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/05_structs.ao -o app &amp;&amp; ./app</span>
+7 10 6 16</pre></div>
+
+  <div class="pager">
+    <div><a href="functions.html">&larr; Functions &amp; Grouped Params</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="borrowing-and-regions.html">Borrowing, Mut, Move &amp; Regions &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/05_structs.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Composite data types use Go's `type Name struct { ... }` syntax.\n// Structs are zero-GC value types stored on the stack and passed by\n// pointer only when marked `mut`.\npackage main\n\ntype Point struct {\n    x i64\n    y i64\n}\n\n// Read-only struct parameter: `p` cannot be mutated inside `manhattan`.\nfunc manhattan(p Point) i64 {\n    var dx i64 = p.x\n    if dx < 0 {\n        dx = -dx\n    }\n    var dy i64 = p.y\n    if dy < 0 {\n        dy = -dy\n    }\n    return dx + dy\n}\n\n// `mut p Point` passes a pointer under the hood so mutations persist\n// in the caller.\nfunc translate(mut p Point, dx, dy i64) i64 {\n    p.x += dx\n    p.y += dy\n    return p.x + p.y\n}\n\nfunc main() i64 {\n    // Named struct literal (positional `Point{3, -4}` also works).\n    var p = Point{x: 3, y: -4}\n    d1 := manhattan(p)\n\n    translate(mut p, 7, 10)\n    d2 := manhattan(p)\n\n    out := tensor_f32(f32(d1), f32(p.x), f32(p.y), f32(d2))\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

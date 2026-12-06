@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Gno / gnoprove Bridge (emit-gno)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>14. Gno / gnoprove Bridge (emit-gno)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p><code>aionc emit-gno</code> bridges Aion to <code>ltzmaxwell/gnoprove</code> (Viper/Silicon + Z3). Because Aion tracks <code>mut</code> vs read-only borrows in its type system, it auto-generates <code>// @ preserves owns(...)</code> and <code>// @ preserves reads(...)</code> annotations alongside <code>requires</code> and <code>ensures</code> in <code>gofmt</code>-clean <code>.gno</code>!</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Vault <span class="kw">struct</span> {
+    balance <span class="ty">i64</span>
+    limit   <span class="ty">i64</span>
+}</pre></td></tr><tr><td class="docs"><p><code>mut v Vault</code> -&gt; <code>v *Vault</code> + <code>// @ preserves owns(v.balance) &amp;&amp; owns(v.limit)</code></p></td><td class="code"><pre><span class="kw">func</span> deposit(<span class="kw">mut</span> v Vault, amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> v.balance &gt;= <span class="nm">0</span> &amp;&amp; amt &gt;= <span class="nm">0</span> &amp;&amp; v.balance + amt &lt;= v.limit
+    <span class="ct">ensures</span>  result &gt;= <span class="nm">0</span> &amp;&amp; result &lt;= v.limit
+{
+    v.balance = v.balance + amt
+    <span class="kw">return</span> v.balance
+}</pre></td></tr><tr><td class="docs"><p>Read-only <code>v Vault</code> -&gt; <code>v *Vault</code> + <code>// @ preserves reads(v.balance) &amp;&amp; reads(v.limit)</code></p></td><td class="code"><pre><span class="kw">func</span> can_withdraw(v Vault, amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> v.balance &gt;= <span class="nm">0</span> &amp;&amp; amt &gt;= <span class="nm">0</span>
+{
+    <span class="kw">if</span> v.balance &gt;= amt {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> a = Vault{balance: <span class="nm">100</span>, limit: <span class="nm">500</span>}
+    bal := deposit(<span class="kw">mut</span> a, <span class="nm">150</span>)
+    ok := can_withdraw(a, <span class="nm">200</span>)
+    out := tensor_f32(<span class="ty">f32</span>(bal), <span class="ty">f32</span>(ok), <span class="ty">f32</span>(a.balance))
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/14_gnoprove.ao -o app &amp;&amp; ./app</span>
+250 1 250</pre></div><div class="terminal"><pre><span class="cmd">$ aionc emit-gno examples/14_gnoprove.ao</span>
+package main
+
+type Vault struct {
+	balance int64
+	limit   int64
+}
+
+// @ preserves owns(v.balance) &amp;&amp; owns(v.limit)
+// @ requires v.balance &gt;= 0 &amp;&amp; amt &gt;= 0 &amp;&amp; v.balance + amt &lt;= v.limit
+// @ ensures result &gt;= 0 &amp;&amp; result &lt;= v.limit
+func deposit(v *Vault, amt int64) int64 {
+	v.balance = v.balance + amt
+	return v.balance
+}
+
+// @ preserves reads(v.balance) &amp;&amp; reads(v.limit)
+// @ requires v.balance &gt;= 0 &amp;&amp; amt &gt;= 0
+func can_withdraw(v *Vault, amt int64) int64 {
+	if v.balance &gt;= amt {
+		return 1
+	}
+	return 0
+}
+
+func main() int64 {
+	a := Vault{balance: 100, limit: 500}
+	bal := deposit(&amp;a, 150)
+	ok := can_withdraw(&amp;a, 200)
+	out := []float32{float32(bal), float32(ok), float32(a.balance)}
+	print_tensor(out)
+	return 0
+}</pre></div>
+
+  <div class="pager">
+    <div><a href="c-ffi.html">&larr; Zero-Overhead C FFI</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/14_gnoprove.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// `aionc emit-gno` bridges Aion to `ltzmaxwell/gnoprove` (Viper/Silicon + Z3).\n// Because Aion tracks `mut` vs read-only borrows in its type system, it\n// auto-generates `// @ preserves owns(...)` and `// @ preserves reads(...)`\n// annotations alongside `requires` and `ensures` in `gofmt`-clean `.gno`!\npackage main\n\ntype Vault struct {\n    balance i64\n    limit   i64\n}\n\n// `mut v Vault` -> `v *Vault` + `// @ preserves owns(v.balance) && owns(v.limit)`\nfunc deposit(mut v Vault, amt i64) i64\n    requires v.balance >= 0 && amt >= 0 && v.balance + amt <= v.limit\n    ensures  result >= 0 && result <= v.limit\n{\n    v.balance = v.balance + amt\n    return v.balance\n}\n\n// Read-only `v Vault` -> `v *Vault` + `// @ preserves reads(v.balance) && reads(v.limit)`\nfunc can_withdraw(v Vault, amt i64) i64\n    requires v.balance >= 0 && amt >= 0\n{\n    if v.balance >= amt {\n        return 1\n    }\n    return 0\n}\n\nfunc main() i64 {\n    var a = Vault{balance: 100, limit: 500}\n    bal := deposit(mut a, 150)\n    ok := can_withdraw(a, 200)\n    out := tensor_f32(f32(bal), f32(ok), f32(a.balance))\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

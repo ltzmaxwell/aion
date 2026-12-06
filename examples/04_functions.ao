@@ -1,0 +1,31 @@
+// Functions use Go's clean `func` syntax with grouped parameter
+// types (`x, lo, hi i64`) and no `->` arrow before the return type.
+package main
+
+// Consecutive parameters sharing a type can be grouped together.
+func clamp(x, lo, hi i64) i64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+// Functions can call each other freely; Aion compiles them directly
+// to static C11 functions optimized with Clang `-O2`.
+func lerp(a, b, t f32) f32 {
+    return a + (b - a) * t
+}
+
+func main() i64 {
+    c1 := clamp(-5, 0, 10)
+    c2 := clamp(4, 0, 10)
+    c3 := clamp(99, 0, 10)
+    mid := lerp(10.0, 20.0, 0.25)
+
+    out := tensor_f32(f32(c1), f32(c2), f32(c3), mid)
+    print_tensor(out)
+    return 0
+}

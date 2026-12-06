@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Reverse-Mode Autodiff</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>10. Reverse-Mode Autodiff</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Mark a function <code>pure func</code> to enable compiler-generated reverse-mode automatic differentiation via <code>grad<em>x</code> (single input) or <code>value</em>and_grads</code> (single-pass multi-parameter VJP into <code>mut</code> buffers).</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Differentiable quadratic loss: L(x) = 0.5 * sum(x[i]^2), so dL/dx = x.</p></td><td class="code"><pre><span class="kw">pure</span> <span class="kw">func</span> quad_loss[D <span class="kw">dim</span>](x <span class="ty">Tensor</span>[<span class="ty">f32</span>, D]) <span class="ty">f32</span> {
+    <span class="kw">var</span> acc <span class="ty">f32</span> = <span class="nm">0.0</span>
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; D {
+        acc += <span class="nm">0.5</span> * x[i] * x[i]
+        i++
+    }
+    <span class="kw">return</span> acc
+}</pre></td></tr><tr><td class="docs"><p>Multi-parameter linear regression loss: L(w, b) = 0.5 * sum((w*x + b - y)^2).</p></td><td class="code"><pre><span class="kw">pure</span> <span class="kw">func</span> mse_loss[D <span class="kw">dim</span>](w, b, x, y <span class="ty">Tensor</span>[<span class="ty">f32</span>, D]) <span class="ty">f32</span> {
+    <span class="kw">var</span> acc <span class="ty">f32</span> = <span class="nm">0.0</span>
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; D {
+        err := w[i] * x[i] + b[i] - y[i]
+        acc += <span class="nm">0.5</span> * err * err
+        i++
+    }
+    <span class="kw">return</span> acc
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>1. Single-parameter gradient via <code>grad_x</code>.</p></td><td class="code"><pre>    x := tensor_f32(<span class="nm">1.0</span>, -<span class="nm">2.0</span>, <span class="nm">3.0</span>, <span class="nm">4.0</span>)
+    dx := grad_x(quad_loss, x)
+    print_tensor(dx)</pre></td></tr><tr><td class="docs"><p>2. Single-pass multi-parameter gradients via <code>value<em>and</em>grads</code>: differentiates with respect to the first <code>2</code> params (<code>w</code>, <code>b</code>) in one sweep!</p></td><td class="code"><pre>    w := tensor_f32(<span class="nm">2.0</span>, <span class="nm">2.0</span>)
+    b := tensor_f32(<span class="nm">0.5</span>, <span class="nm">0.5</span>)
+    inp := tensor_f32(<span class="nm">1.0</span>, <span class="nm">3.0</span>)
+    tgt := tensor_f32(<span class="nm">3.5</span>, <span class="nm">5.5</span>)
+    <span class="kw">var</span> gw = tensor_zeros_f32(<span class="nm">2</span>)
+    <span class="kw">var</span> gb = tensor_zeros_f32(<span class="nm">2</span>)
+
+    loss := value_and_grads(mse_loss, <span class="nm">2</span>, w, b, inp, tgt, <span class="kw">mut</span> gw, <span class="kw">mut</span> gb)
+    loss_t := tensor_f32(loss)
+    print_tensor(loss_t)
+    print_tensor(gw)
+    print_tensor(gb)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/10_autodiff.ao -o app &amp;&amp; ./app</span>
+1 -2 3 4
+1
+-1 3
+-1 1</pre></div>
+
+  <div class="pager">
+    <div><a href="tensors.html">&larr; Tensors, Shapes &amp; bf16</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="gpu-npu-kernels.html">Single-Source GPU &amp; NPU Kernels &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/10_autodiff.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Mark a function `pure func` to enable compiler-generated reverse-mode\n// automatic differentiation via `grad_x` (single input) or\n// `value_and_grads` (single-pass multi-parameter VJP into `mut` buffers).\npackage main\n\n// Differentiable quadratic loss: L(x) = 0.5 * sum(x[i]^2), so dL/dx = x.\npure func quad_loss[D dim](x Tensor[f32, D]) f32 {\n    var acc f32 = 0.0\n    var i i64 = 0\n    for i < D {\n        acc += 0.5 * x[i] * x[i]\n        i++\n    }\n    return acc\n}\n\n// Multi-parameter linear regression loss: L(w, b) = 0.5 * sum((w*x + b - y)^2).\npure func mse_loss[D dim](w, b, x, y Tensor[f32, D]) f32 {\n    var acc f32 = 0.0\n    var i i64 = 0\n    for i < D {\n        err := w[i] * x[i] + b[i] - y[i]\n        acc += 0.5 * err * err\n        i++\n    }\n    return acc\n}\n\nfunc main() i64 {\n    // 1. Single-parameter gradient via `grad_x`.\n    x := tensor_f32(1.0, -2.0, 3.0, 4.0)\n    dx := grad_x(quad_loss, x)\n    print_tensor(dx)\n\n    // 2. Single-pass multi-parameter gradients via `value_and_grads`:\n    // differentiates with respect to the first `2` params (`w`, `b`) in one sweep!\n    w := tensor_f32(2.0, 2.0)\n    b := tensor_f32(0.5, 0.5)\n    inp := tensor_f32(1.0, 3.0)\n    tgt := tensor_f32(3.5, 5.5)\n    var gw = tensor_zeros_f32(2)\n    var gb = tensor_zeros_f32(2)\n\n    loss := value_and_grads(mse_loss, 2, w, b, inp, tgt, mut gw, mut gb)\n    loss_t := tensor_f32(loss)\n    print_tensor(loss_t)\n    print_tensor(gw)\n    print_tensor(gb)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

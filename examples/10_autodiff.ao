@@ -1,0 +1,50 @@
+// Mark a function `pure func` to enable compiler-generated reverse-mode
+// automatic differentiation via `grad_x` (single input) or
+// `value_and_grads` (single-pass multi-parameter VJP into `mut` buffers).
+package main
+
+// Differentiable quadratic loss: L(x) = 0.5 * sum(x[i]^2), so dL/dx = x.
+pure func quad_loss[D dim](x Tensor[f32, D]) f32 {
+    var acc f32 = 0.0
+    var i i64 = 0
+    for i < D {
+        acc += 0.5 * x[i] * x[i]
+        i++
+    }
+    return acc
+}
+
+// Multi-parameter linear regression loss: L(w, b) = 0.5 * sum((w*x + b - y)^2).
+pure func mse_loss[D dim](w, b, x, y Tensor[f32, D]) f32 {
+    var acc f32 = 0.0
+    var i i64 = 0
+    for i < D {
+        err := w[i] * x[i] + b[i] - y[i]
+        acc += 0.5 * err * err
+        i++
+    }
+    return acc
+}
+
+func main() i64 {
+    // 1. Single-parameter gradient via `grad_x`.
+    x := tensor_f32(1.0, -2.0, 3.0, 4.0)
+    dx := grad_x(quad_loss, x)
+    print_tensor(dx)
+
+    // 2. Single-pass multi-parameter gradients via `value_and_grads`:
+    // differentiates with respect to the first `2` params (`w`, `b`) in one sweep!
+    w := tensor_f32(2.0, 2.0)
+    b := tensor_f32(0.5, 0.5)
+    inp := tensor_f32(1.0, 3.0)
+    tgt := tensor_f32(3.5, 5.5)
+    var gw = tensor_zeros_f32(2)
+    var gb = tensor_zeros_f32(2)
+
+    loss := value_and_grads(mse_loss, 2, w, b, inp, tgt, mut gw, mut gb)
+    loss_t := tensor_f32(loss)
+    print_tensor(loss_t)
+    print_tensor(gw)
+    print_tensor(gb)
+    return 0
+}

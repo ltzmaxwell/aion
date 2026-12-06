@@ -1,0 +1,24 @@
+// Aion has concise Go-style value declarations with explicit
+// immutability: `:=` binds an immutable value, while `var` binds
+// a mutable variable that can be reassigned.
+package main
+
+func main() i64 {
+    // Immutable bindings (`:=`): reassigning `a` is a compile error
+    // (`E103_IMMUTABLE_MUT`).
+    a := 40
+    b := 2
+
+    // Mutable variables (`var`) support explicit types (`i64`, `f32`, `f64`)
+    // or type inference.
+    var total i64 = a + b
+    total = total + 8
+
+    var pi f32 = 3.14159
+    half := pi * 0.5
+
+    // Cast between numeric types with `f32(...)`, `f64(...)`, and `i64(...)`.
+    out := tensor_f32(f32(total), half, f32(i64(pi)))
+    print_tensor(out)
+    return 0
+}

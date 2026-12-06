@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Functions &amp; Grouped Params</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>4. Functions &amp; Grouped Params</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Functions use Go&#x27;s clean <code>func</code> syntax with grouped parameter types (<code>x, lo, hi i64</code>) and no <code>-&gt;</code> arrow before the return type.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Consecutive parameters sharing a type can be grouped together.</p></td><td class="code"><pre><span class="kw">func</span> clamp(x, lo, hi <span class="ty">i64</span>) <span class="ty">i64</span> {
+    <span class="kw">if</span> x &lt; lo {
+        <span class="kw">return</span> lo
+    }
+    <span class="kw">if</span> x &gt; hi {
+        <span class="kw">return</span> hi
+    }
+    <span class="kw">return</span> x
+}</pre></td></tr><tr><td class="docs"><p>Functions can call each other freely; Aion compiles them directly to static C11 functions optimized with Clang <code>-O2</code>.</p></td><td class="code"><pre><span class="kw">func</span> lerp(a, b, t <span class="ty">f32</span>) <span class="ty">f32</span> {
+    <span class="kw">return</span> a + (b - a) * t
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    c1 := clamp(-<span class="nm">5</span>, <span class="nm">0</span>, <span class="nm">10</span>)
+    c2 := clamp(<span class="nm">4</span>, <span class="nm">0</span>, <span class="nm">10</span>)
+    c3 := clamp(<span class="nm">99</span>, <span class="nm">0</span>, <span class="nm">10</span>)
+    mid := lerp(<span class="nm">10.0</span>, <span class="nm">20.0</span>, <span class="nm">0.25</span>)
+
+    out := tensor_f32(<span class="ty">f32</span>(c1), <span class="ty">f32</span>(c2), <span class="ty">f32</span>(c3), mid)
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/04_functions.ao -o app &amp;&amp; ./app</span>
+0 4 10 12.5</pre></div>
+
+  <div class="pager">
+    <div><a href="control-flow.html">&larr; If / Else &amp; For Loops</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="structs.html">Structs &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/04_functions.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Functions use Go's clean `func` syntax with grouped parameter\n// types (`x, lo, hi i64`) and no `->` arrow before the return type.\npackage main\n\n// Consecutive parameters sharing a type can be grouped together.\nfunc clamp(x, lo, hi i64) i64 {\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\n\n// Functions can call each other freely; Aion compiles them directly\n// to static C11 functions optimized with Clang `-O2`.\nfunc lerp(a, b, t f32) f32 {\n    return a + (b - a) * t\n}\n\nfunc main() i64 {\n    c1 := clamp(-5, 0, 10)\n    c2 := clamp(4, 0, 10)\n    c3 := clamp(99, 0, 10)\n    mid := lerp(10.0, 20.0, 0.25)\n\n    out := tensor_f32(f32(c1), f32(c2), f32(c3), mid)\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

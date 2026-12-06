@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Borrowing, Mut, Move &amp; Regions</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>6. Borrowing, Mut, Move &amp; Regions</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Aion guarantees memory safety with <strong>zero GC</strong> and <strong>no <code>&#x27;a</code> lifetimes</strong> using three simple rules: 1. Parameters are read-only borrows by default (cannot mutate -&gt; <code>E103</code>). 2. <code>mut</code> grants exclusive mutable access (aliasing in one call -&gt; <code>E102</code>). 3. <code>move</code> transfers ownership (use after move -&gt; <code>E101</code>). 4. <code>region name { ... }</code> scopes temporary allocations for O(1) teardown.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Counter <span class="kw">struct</span> {
+    value <span class="ty">i64</span>
+}</pre></td></tr><tr><td class="docs"><p>Read-only borrow by default: writing <code>c.value = 0</code> is rejected (<code>E103</code>).</p></td><td class="code"><pre><span class="kw">func</span> read_counter(c Counter) <span class="ty">i64</span> {
+    <span class="kw">return</span> c.value
+}</pre></td></tr><tr><td class="docs"><p>Exclusive mutable borrow: calling <code>swap_add(mut a, mut a)</code> is rejected (<code>E102</code>).</p></td><td class="code"><pre><span class="kw">func</span> add_to(<span class="kw">mut</span> dst Counter, src Counter) <span class="ty">i64</span> {
+    dst.value += src.value
+    <span class="kw">return</span> dst.value
+}</pre></td></tr><tr><td class="docs"><p><code>move</code> consumes the tensor argument so the caller cannot use it afterward.</p></td><td class="code"><pre><span class="kw">func</span> consume_first[D <span class="kw">dim</span>](<span class="kw">move</span> t <span class="ty">Tensor</span>[<span class="ty">f32</span>, D]) <span class="ty">f32</span> {
+    <span class="kw">return</span> t[<span class="nm">0</span>]
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> a = Counter{value: <span class="nm">10</span>}
+    b := Counter{value: <span class="nm">5</span>}
+    add_to(<span class="kw">mut</span> a, b)</pre></td></tr><tr><td class="docs"><p>Lexical arena: all temporary tensors allocated inside <code>region</code> are released deterministically when the block exits.</p></td><td class="code"><pre>    <span class="kw">var</span> captured <span class="ty">f32</span> = <span class="nm">0.0</span>
+    <span class="kw">region</span> scratch {
+        tmp := tensor_f32(<span class="nm">42.0</span>, <span class="nm">99.0</span>)
+        captured = consume_first(<span class="kw">move</span> tmp)</pre></td></tr><tr><td class="docs"><p>Using <code>tmp</code> here would fail at compile time with <code>E101<em>USE</em>AFTER_MOVE</code>.</p></td><td class="code"><pre>    }
+
+    out := tensor_f32(<span class="ty">f32</span>(read_counter(a)), captured)
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/06_borrowing.ao -o app &amp;&amp; ./app</span>
+15 42</pre></div>
+
+  <div class="pager">
+    <div><a href="structs.html">&larr; Structs</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="inline-contracts.html">Inline Proofs (requires / ensures) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/06_borrowing.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Aion guarantees memory safety with **zero GC** and **no `'a` lifetimes**\n// using three simple rules:\n// 1. Parameters are read-only borrows by default (cannot mutate -> `E103`).\n// 2. `mut` grants exclusive mutable access (aliasing in one call -> `E102`).\n// 3. `move` transfers ownership (use after move -> `E101`).\n// 4. `region name { ... }` scopes temporary allocations for O(1) teardown.\npackage main\n\ntype Counter struct {\n    value i64\n}\n\n// Read-only borrow by default: writing `c.value = 0` is rejected (`E103`).\nfunc read_counter(c Counter) i64 {\n    return c.value\n}\n\n// Exclusive mutable borrow: calling `swap_add(mut a, mut a)` is rejected (`E102`).\nfunc add_to(mut dst Counter, src Counter) i64 {\n    dst.value += src.value\n    return dst.value\n}\n\n// `move` consumes the tensor argument so the caller cannot use it afterward.\nfunc consume_first[D dim](move t Tensor[f32, D]) f32 {\n    return t[0]\n}\n\nfunc main() i64 {\n    var a = Counter{value: 10}\n    b := Counter{value: 5}\n    add_to(mut a, b)\n\n    // Lexical arena: all temporary tensors allocated inside `region`\n    // are released deterministically when the block exits.\n    var captured f32 = 0.0\n    region scratch {\n        tmp := tensor_f32(42.0, 99.0)\n        captured = consume_first(move tmp)\n        // Using `tmp` here would fail at compile time with `E101_USE_AFTER_MOVE`.\n    }\n\n    out := tensor_f32(f32(read_counter(a)), captured)\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

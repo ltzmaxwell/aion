@@ -1,0 +1,43 @@
+// Composite data types use Go's `type Name struct { ... }` syntax.
+// Structs are zero-GC value types stored on the stack and passed by
+// pointer only when marked `mut`.
+package main
+
+type Point struct {
+    x i64
+    y i64
+}
+
+// Read-only struct parameter: `p` cannot be mutated inside `manhattan`.
+func manhattan(p Point) i64 {
+    var dx i64 = p.x
+    if dx < 0 {
+        dx = -dx
+    }
+    var dy i64 = p.y
+    if dy < 0 {
+        dy = -dy
+    }
+    return dx + dy
+}
+
+// `mut p Point` passes a pointer under the hood so mutations persist
+// in the caller.
+func translate(mut p Point, dx, dy i64) i64 {
+    p.x += dx
+    p.y += dy
+    return p.x + p.y
+}
+
+func main() i64 {
+    // Named struct literal (positional `Point{3, -4}` also works).
+    var p = Point{x: 3, y: -4}
+    d1 := manhattan(p)
+
+    translate(mut p, 7, 10)
+    d2 := manhattan(p)
+
+    out := tensor_f32(f32(d1), f32(p.x), f32(p.y), f32(d2))
+    print_tensor(out)
+    return 0
+}

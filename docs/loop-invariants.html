@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Inductive Loop Invariants</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>8. Inductive Loop Invariants</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Loops can carry inline <code>invariant</code> clauses verified by induction: Aion proves each invariant holds at loop entry (<code>invariant<em>base</code>), is preserved by the loop body (<code>invariant</em>step</code>), and combines <code>invariant &amp;&amp; !cond</code> after the loop to discharge <code>ensures</code>.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> sum_to(n <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> n &gt;= <span class="nm">0</span>
+    <span class="ct">ensures</span>  result &gt;= <span class="nm">0</span>
+{
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">var</span> acc <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; n
+        <span class="ct">invariant</span> i &gt;= <span class="nm">0</span> &amp;&amp; i &lt;= n
+        <span class="ct">invariant</span> acc &gt;= <span class="nm">0</span>
+    {
+        acc += i
+        i++
+    }
+    <span class="kw">return</span> acc
+}</pre></td></tr><tr><td class="docs"><p>Here <code>invariant i &lt;= n</code> combined with loop exit <code>!(i &lt; n)</code> proves <code>result == n</code> statically!</p></td><td class="code"><pre><span class="kw">func</span> count_to(n <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> n &gt;= <span class="nm">0</span>
+    <span class="ct">ensures</span>  result == n
+{
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; n
+        <span class="ct">invariant</span> i &gt;= <span class="nm">0</span> &amp;&amp; i &lt;= n
+    {
+        i++
+    }
+    <span class="kw">return</span> i
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    s := sum_to(<span class="nm">10</span>)
+    c := count_to(<span class="nm">7</span>)
+    out := tensor_f32(<span class="ty">f32</span>(s), <span class="ty">f32</span>(c))
+    print_tensor(out)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/08_loop_invariants.ao -o app &amp;&amp; ./app</span>
+45 7</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/08_loop_invariants.ao</span>
+status: &quot;proven&quot;  (10 obligations proven, 0 unknown)
+  [proven] sum_to:14 (invariant_base)
+  [proven] sum_to:15 (invariant_base)
+  [proven] sum_to:14 (invariant_step)
+  [proven] sum_to:15 (invariant_step)
+  [proven] sum_to:9 (ensures)
+  [proven] count_to:31 (invariant_base)
+  [proven] count_to:31 (invariant_step)
+  [proven] count_to:27 (ensures)
+  [proven] main:39 (requires -&gt; sum_to)
+  [proven] main:40 (requires -&gt; count_to)</pre></div>
+
+  <div class="pager">
+    <div><a href="inline-contracts.html">&larr; Inline Proofs (requires / ensures)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="tensors.html">Tensors, Shapes &amp; bf16 &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/08_loop_invariants.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Loops can carry inline `invariant` clauses verified by induction:\n// Aion proves each invariant holds at loop entry (`invariant_base`),\n// is preserved by the loop body (`invariant_step`), and combines\n// `invariant && !cond` after the loop to discharge `ensures`.\npackage main\n\nfunc sum_to(n i64) i64\n    requires n >= 0\n    ensures  result >= 0\n{\n    var i i64 = 0\n    var acc i64 = 0\n    for i < n\n        invariant i >= 0 && i <= n\n        invariant acc >= 0\n    {\n        acc += i\n        i++\n    }\n    return acc\n}\n\n// Here `invariant i <= n` combined with loop exit `!(i < n)` proves\n// `result == n` statically!\nfunc count_to(n i64) i64\n    requires n >= 0\n    ensures  result == n\n{\n    var i i64 = 0\n    for i < n\n        invariant i >= 0 && i <= n\n    {\n        i++\n    }\n    return i\n}\n\nfunc main() i64 {\n    s := sum_to(10)\n    c := count_to(7)\n    out := tensor_f32(f32(s), f32(c))\n    print_tensor(out)\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+// Aion includes a fast Tier-1 compile-time prover (`aionc check`) for
+// inline `requires` and `ensures` contracts — with path-sensitive `if`
+// reasoning, relational inequalities, concrete counterexamples (`E302`),
+// and SHA-256 proof certificates (`--emit-cert`).
+package main
+
+// The prover verifies every return path satisfies `ensures` under `requires`.
+func clamp_proven(x, lo, hi i64) i64
+    requires lo <= hi
+    ensures  result >= lo && result <= hi
+{
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+// Relational contract: `total >= warmup + 1` guarantees strictly positive
+// decay steps at compile time.
+func decay_steps(total, warmup i64) i64
+    requires warmup >= 0 && total >= warmup + 1
+    ensures  result >= 1
+{
+    return total - warmup
+}
+
+func main() i64 {
+    // Call sites are statically verified against each callee's `requires`.
+    // Passing `decay_steps(10, 10)` fails at compile time with `E301_CONTRACT_VIOLATION`.
+    c := clamp_proven(-3, 0, 10)
+    steps := decay_steps(100, 10)
+
+    out := tensor_f32(f32(c), f32(steps))
+    print_tensor(out)
+    return 0
+}
