@@ -1,0 +1,80 @@
+package main
+
+import "../../packages/gnovm"
+
+func main() i64 {
+    // 1. Formally verified #6344 & PR #6371 specification theorems
+    t1 := gnovm.check_gas_charge_monotone(100, 100)
+    t2 := gnovm.check_gas_exceeds_triggers_oog(950, 1000, 100)
+    t3 := gnovm.int8_representable_ok(127)
+    t4 := gnovm.int8_above_max_rejected(128)
+    t5 := gnovm.int8_below_min_rejected(-129)
+    t6 := gnovm.uint8_representable_ok(255)
+    t7 := gnovm.uint8_negative_rejected(-1)
+    t8 := gnovm.uint8_above_max_rejected(256)
+    t9 := gnovm.const_shift_count_ok(1074)
+    t10 := gnovm.const_shift_negative_rejected(-1)
+    t11 := gnovm.const_shift_exceeds_max_rejected(1075)
+    t12 := gnovm.const_div_by_zero_rejected(0)
+    t13 := gnovm.operand_is_assignable_lhs(5, 0, 0)
+    t14 := gnovm.const_never_assignable_lhs(0, 0)
+    t15 := gnovm.in_map_field_never_assignable_lhs(5, 0)
+    t16 := gnovm.str_elem_never_assignable_lhs(5, 0)
+    t17 := gnovm.type_expr_never_value_expr(3)
+    t18 := gnovm.slice_never_map_key()
+    t19 := gnovm.map_never_map_key()
+    t20 := gnovm.func_never_map_key()
+    print_str("m41_theorems=" + i64_to_str(t1) + "," + i64_to_str(t2) + "," + i64_to_str(t3) + "," +
+              i64_to_str(t4) + "," + i64_to_str(t5) + "," + i64_to_str(t6) + "," + i64_to_str(t7) + "," +
+              i64_to_str(t8) + "," + i64_to_str(t9) + "," + i64_to_str(t10) + "," + i64_to_str(t11) + "," +
+              i64_to_str(t12) + "," + i64_to_str(t13) + "," + i64_to_str(t14) + "," + i64_to_str(t15) + "," +
+              i64_to_str(t16) + "," + i64_to_str(t17) + "," + i64_to_str(t18) + "," + i64_to_str(t19) + "," +
+              i64_to_str(t20) + "\n")
+
+    // 2. Live #6344 accumulate-mode multi-chapter check (consts, overflow, div-by-zero, init sig, type cycle, map key, cannotassign, dup case, unused var)
+    bad_src := "package main\n" +
+        "import \"/abs/path\"\n" +
+        "type Rec struct { self Rec }\n" +
+        "type BadMap map[[]int]int\n" +
+        "const big int8 = 200\n" +
+        "const dz = 1 / 0\n" +
+        "func init(x int) int { return x }\n" +
+        "func main() {\n" +
+        "    var s string = \"hi\"\n" +
+        "    s[0] = 65\n" +
+        "    var m map[int]struct{ n int }\n" +
+        "    m[0].n = 7\n" +
+        "    var unused int = 1\n" +
+        "    switch 1 {\n" +
+        "    case 1:\n" +
+        "    case 1:\n" +
+        "    }\n" +
+        "}\n"
+    f_bad, perrs := gnovm.parse_gno_file(bad_src)
+    res_bad := gnovm.check_file_6344(f_bad, 1000000, 1)
+    print_str("parse_ok=" + i64_to_str(len(perrs) == 0) + "\n")
+    print_str("accum_err_count_ge_8=" + i64_to_str(len(res_bad.errs) >= 8) + "\n")
+    print_str("gas_metered=" + i64_to_str(res_bad.gas_used > 0) + "\n")
+
+    // 3. Gas OOG test during #6344 preprocessing
+    res_oog := gnovm.check_file_6344(f_bad, 250, 1)
+    print_str("preprocess_oog=" + i64_to_str(res_oog.oog) + "\n")
+
+    // 4. Clean Go program passes #6344 strict check with 0 errors
+    good_src := "package main\n" +
+        "type Node struct { next *Node; val int }\n" +
+        "const (\n" +
+        "    A = iota\n" +
+        "    B\n" +
+        "    C = 1 << 4\n" +
+        ")\n" +
+        "func init() {}\n" +
+        "func main() {\n" +
+        "    n := &Node{val: A + B + C}\n" +
+        "    println(n.val)\n" +
+        "}\n"
+    f_good, perrs2 := gnovm.parse_gno_file(good_src)
+    res_good := gnovm.check_file_6344(f_good, 1000000, 1)
+    print_str("good_check_ok=" + i64_to_str(len(perrs2) == 0 && len(res_good.errs) == 0) + "\n")
+    return 0
+}

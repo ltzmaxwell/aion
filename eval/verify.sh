@@ -1542,6 +1542,37 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 131..133: M41 Phase 9 — Full #6344 Metered Type Checker & Dual-Corpus Conformance Ledger (561 Files) ---
+M41_DIR="$TMP_BIN_DIR/m41"
+rm -rf "$M41_DIR"
+mkdir -p "$M41_DIR"
+
+# Gate 131: Non-vacuous formal verification of `packages/gnovm` (>= 200 proven obligations incl. #6344 types.ao & PR #6371 operand theorems)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 200 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m41.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 132: Pure-Aion gnovm #6344 metered accumulate-mode chapter checker & PR #6371 operand theorem suite (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_71_gnovm_m41_6344.ao -o "$M41_DIR/pass_71" >/dev/null 2>&1; then
+  G132_OUT=$("$M41_DIR/pass_71" 2>"$M41_DIR/pass_71.stderr" || true)
+  if [[ -n "$G132_OUT" ]] && ! grep -q "leak" "$M41_DIR/pass_71.stderr" \
+     && diff -u <(echo "$G132_OUT") <(python3 eval/ref_m41.py m41) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 133: Dual-corpus conformance ledger (561 real upstream files: existing GnoVM + #6495 + #6580 + #6344 gocorpus, >= 330 Clean, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m41.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1552,7 +1583,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 130 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 133 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
