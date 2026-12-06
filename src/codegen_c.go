@@ -29,26 +29,45 @@ static inline void* aion_rc_alloc(int64_t bytes) {
     AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
     h->rc = 1;
     h->size = bytes;
+#ifdef AION_SINGLE_THREADED
+    aion_live_allocs++;
+#else
     __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+#endif
     return (void*)(h + 1);
 }
 
 static inline int aion_rc_is_unique(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    return h->rc == 1;
+#else
     return __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE) == 1;
+#endif
 }
 
 static inline void aion_rc_inc(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    h->rc++;
+#else
     __atomic_add_fetch(&h->rc, 1, __ATOMIC_RELAXED);
+#endif
 }
 
 static inline void aion_rc_dec(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (--h->rc == 0) {
+        aion_live_allocs--;
+        free(h);
+    }
+#else
     if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
         __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
         free(h);
     }
+#endif
 }
 
 typedef struct {
@@ -630,6 +649,27 @@ func buildNative(f *File, outBin string, cSources []string, blas bool, target st
 	return nil
 }
 
+var forceAtomicRC bool
+
+func usesConcurrency(f *File, reach map[string]bool) bool {
+	found := false
+	for _, fn := range f.Funcs {
+		if !reach[fn.Name] {
+			continue
+		}
+		walkCalls(fn.Body, func(c *CallExpr) {
+			switch c.Callee {
+			case "thread_spawn", "chan_new", "mutex_new", "waitgroup_new":
+				found = true
+			}
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
 func genC(f *File, metal bool) (string, error) {
 	g := &cgen{
 		structs: make(map[string]*StructDecl),
@@ -664,6 +704,9 @@ func genC(f *File, metal bool) (string, error) {
 	sort.Strings(tapeNames)
 
 	var out bytes.Buffer
+	if !forceAtomicRC && !usesConcurrency(f, reach) {
+		out.WriteString("#define AION_SINGLE_THREADED 1\n")
+	}
 	out.WriteString(aionCRuntimeHeader)
 	out.WriteString(aionCSysRuntime)
 	out.WriteString(aionCNetRuntime)
@@ -3011,6 +3054,18 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		et := g.sliceElemValTy(st)
 		return g.hoistTemp(fmt.Sprintf("%s_append(%s, %s)", cType(st), sc, g.coerce(vc, vt, et)), st), st
+	case "assert":
+		if len(ex.Args) == 1 {
+			cc, _ := g.expr(ex.Args[0].Expr)
+			return fmt.Sprintf("((%s) ? 0LL : (aion_fail(\"assertion failed at line %d\"), 0LL))", cc, ex.Span.Line), "i64"
+		}
+		if len(ex.Args) == 2 {
+			cc, _ := g.expr(ex.Args[0].Expr)
+			mc, _ := g.expr(ex.Args[1].Expr)
+			return fmt.Sprintf("((%s) ? 0LL : (aion_fail((%s).data), 0LL))", cc, mc), "i64"
+		}
+		g.fail(ex.Span, "assert expects 1 or 2 arguments")
+		return "0", "i64"
 	case "print_str":
 		c, _ := unary()
 		return fmt.Sprintf("aion_print_str((%s).data)", c), "i64"

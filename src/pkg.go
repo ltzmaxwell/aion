@@ -29,10 +29,17 @@ func diagAt(file string, sp Span, code, msg string) *Diagnostic {
 	return &Diagnostic{ErrorCode: code, File: file, Span: sp, Message: msg}
 }
 
-// loadPackage parses every .ao file in dir into one File; the hash covers
+// loadPackage parses every non-test .ao file in dir into one File; the hash covers
 // names relative to dir plus bytes, so a relocated copy hashes the same.
 func loadPackage(dir string) (*File, string, *Diagnostic) {
-	paths, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
+	allPaths, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
+	var paths []string
+	for _, p := range allPaths {
+		if strings.HasSuffix(filepath.Base(p), "_test.ao") {
+			continue
+		}
+		paths = append(paths, p)
+	}
 	sort.Strings(paths)
 	if len(paths) == 0 {
 		return nil, "", diagAt(dir, Span{}, "E307_PKG_INVALID", "package directory has no .ao files")
@@ -40,6 +47,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 	name := filepath.Base(filepath.Clean(dir))
 	pkg := &File{Path: dir, Package: name}
 	h := sha256.New()
+	seenImp := map[string]bool{}
 	for _, p := range paths {
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -55,7 +63,12 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 			return nil, "", diagAt(p, Span{Line: 1, Col: 1}, "E307_PKG_INVALID",
 				fmt.Sprintf("file declares package %q, expected %q (its directory)", f.Package, name))
 		}
-		pkg.Imports = append(pkg.Imports, f.Imports...)
+		for _, imp := range f.Imports {
+			if !seenImp[imp.Path] {
+				seenImp[imp.Path] = true
+				pkg.Imports = append(pkg.Imports, imp)
+			}
+		}
 		pkg.Structs = append(pkg.Structs, f.Structs...)
 		pkg.Enums = append(pkg.Enums, f.Enums...)
 		pkg.Interfaces = append(pkg.Interfaces, f.Interfaces...)
@@ -206,9 +219,61 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 	return u, nil, nil
 }
 
-// autoProveDeps recursively proves any imported packages not already supplied in existingCerts
-// into a temporary directory (used by `aionc run` for one-command execution like `go run`).
+// AionMod represents a project-root `aion.mod` manifest.
+type AionMod struct {
+	Root      string
+	Module    string
+	AionVer   string
+	AutoCerts bool
+}
+
+// findAionMod walks upward from targetPath looking for `aion.mod`.
+func findAionMod(targetPath string) (*AionMod, bool) {
+	abs, err := filepath.Abs(targetPath)
+	if err != nil {
+		return nil, false
+	}
+	dir := abs
+	if st, err := os.Stat(abs); err == nil && !st.IsDir() {
+		dir = filepath.Dir(abs)
+	}
+	for {
+		cand := filepath.Join(dir, "aion.mod")
+		if raw, err := os.ReadFile(cand); err == nil {
+			m := &AionMod{Root: dir, AutoCerts: true}
+			for _, line := range strings.Split(string(raw), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "#") {
+					continue
+				}
+				fields := strings.Fields(line)
+				if len(fields) >= 2 {
+					switch fields[0] {
+					case "module":
+						m.Module = fields[1]
+					case "aion":
+						m.AionVer = fields[1]
+					case "certs":
+						m.AutoCerts = (fields[1] != "manual")
+					}
+				}
+			}
+			return m, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return nil, false
+}
+
 func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsWithCache(path, existingCerts, "")
+}
+
+func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string) ([]string, func(), *Diagnostic, error) {
 	noop := func() {}
 	var rootImports []Import
 	var base string
@@ -238,19 +303,30 @@ func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diag
 	}
 
 	have := map[string]bool{}
+	haveCertHash := map[string]string{}
 	if len(existingCerts) > 0 {
 		if certs, err := loadCerts(existingCerts); err == nil {
-			for k := range certs {
+			for k, c := range certs {
 				have[k] = true
+				haveCertHash[k] = c.CertHash
 			}
 		}
 	}
 
-	tmpDir, err := os.MkdirTemp("", "aion_run_certs_*")
-	if err != nil {
-		return existingCerts, noop, nil, err
+	outDir := cacheDir
+	cleanup := noop
+	if outDir != "" {
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			return existingCerts, noop, nil, err
+		}
+	} else {
+		tmpDir, err := os.MkdirTemp("", "aion_run_certs_*")
+		if err != nil {
+			return existingCerts, noop, nil, err
+		}
+		outDir = tmpDir
+		cleanup = func() { _ = os.RemoveAll(tmpDir) }
 	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 
 	allCerts := append([]string{}, existingCerts...)
 	visiting := map[string]bool{}
@@ -261,13 +337,37 @@ func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diag
 		}
 		visiting[imp.Name] = true
 		depDir := resolveImportDir(impBase, imp.Path)
-		depFile, _, d := loadPackage(depDir)
+		depFile, depHash, d := loadPackage(depDir)
 		if d != nil {
 			return d, nil
 		}
 		for _, sub := range depFile.Imports {
 			if sd, err := ensureDep(depDir, sub); sd != nil || err != nil {
 				return sd, err
+			}
+		}
+		shortHash := strings.TrimPrefix(depHash, "sha256:")
+		if len(shortHash) > 16 {
+			shortHash = shortHash[:16]
+		}
+		certPath := filepath.Join(outDir, imp.Name+"_"+shortHash+".cert.json")
+		if cacheDir != "" {
+			if cached, err := loadCerts([]string{certPath}); err == nil {
+				if c, ok := cached[imp.Name]; ok && c.FileHash == depHash && c.Status == "proven" {
+					depsMatch := true
+					for _, dep := range c.Deps {
+						if haveCertHash[dep.Package] != dep.CertHash {
+							depsMatch = false
+							break
+						}
+					}
+					if depsMatch {
+						allCerts = append(allCerts, certPath)
+						have[imp.Name] = true
+						haveCertHash[imp.Name] = c.CertHash
+						return nil, nil
+					}
+				}
 			}
 		}
 		du, dd, err := loadUnit(depDir, allCerts)
@@ -281,12 +381,15 @@ func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diag
 		if pd != nil {
 			return pd, nil
 		}
-		certPath := filepath.Join(tmpDir, imp.Name+".cert.json")
-		if err := os.WriteFile(certPath, makeCert(du, obs), 0o644); err != nil {
+		certBytes := makeCert(du, obs)
+		if err := os.WriteFile(certPath, certBytes, 0o644); err != nil {
 			return nil, err
 		}
+		var written Cert
+		_ = json.Unmarshal(certBytes, &written)
 		allCerts = append(allCerts, certPath)
 		have[imp.Name] = true
+		haveCertHash[imp.Name] = written.CertHash
 		return nil, nil
 	}
 
@@ -300,7 +403,7 @@ func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diag
 }
 
 // resolveImportDir resolves "std/<pkg>" via AION_STDLIB, ./src/stdlib, or <exe>/../src/stdlib;
-// all other imports resolve relative to the importing file's directory.
+// module-prefixed paths via nearest aion.mod; all other imports relative to base.
 func resolveImportDir(base, impPath string) string {
 	if strings.HasPrefix(impPath, "std/") {
 		rel := strings.TrimPrefix(impPath, "std/")
@@ -322,6 +425,13 @@ func resolveImportDir(base, impPath string) string {
 			}
 		}
 		return filepath.Join("src", "stdlib", rel)
+	}
+	if filepath.IsAbs(impPath) {
+		return impPath
+	}
+	if mod, ok := findAionMod(base); ok && mod.Module != "" && strings.HasPrefix(impPath, mod.Module+"/") {
+		rel := strings.TrimPrefix(impPath, mod.Module+"/")
+		return filepath.Join(mod.Root, filepath.FromSlash(rel))
 	}
 	return filepath.Join(base, impPath)
 }

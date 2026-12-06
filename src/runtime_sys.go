@@ -4,11 +4,19 @@ package main
 const aionCSysRuntime = `
 static inline int aion_rc_dec_check(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (--h->rc == 0) {
+        aion_live_allocs--;
+        return 1;
+    }
+    return 0;
+#else
     if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
         __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
         return 1;
     }
     return 0;
+#endif
 }
 
 static inline void aion_rc_free_header(void* ptr) {
@@ -43,15 +51,23 @@ static inline void aion_str_dec(AionStr s) {
 
 static int64_t aion_str_eq_s(AionStr a, AionStr b) {
     if (a.len != b.len) return 0;
-    if (a.len == 0) return 1;
+    if (a.len == 0 || a.data == b.data) return 1;
     return memcmp(a.data, b.data, (size_t)a.len) == 0 ? 1 : 0;
 }
 
 static AionStr aion_str_concat(AionStr a, AionStr b) {
+    if (a.len == 0) {
+        aion_str_inc(b);
+        return b;
+    }
+    if (b.len == 0) {
+        aion_str_inc(a);
+        return a;
+    }
     AionStr r = aion_str_alloc(a.len + b.len);
     char* p = (char*)r.data;
-    if (a.len > 0) memcpy(p, a.data, (size_t)a.len);
-    if (b.len > 0) memcpy(p + a.len, b.data, (size_t)b.len);
+    memcpy(p, a.data, (size_t)a.len);
+    memcpy(p + a.len, b.data, (size_t)b.len);
     p[a.len + b.len] = '\0';
     return r;
 }
@@ -59,10 +75,14 @@ static AionStr aion_str_concat(AionStr a, AionStr b) {
 static AionStr aion_str_slice(AionStr s, int64_t lo, int64_t hi) {
     if (lo < 0) lo = 0;
     if (hi > s.len) hi = s.len;
-    if (lo > hi) lo = hi;
+    if (lo >= hi) return aion_str_lit("");
+    if (lo == 0 && hi == s.len) {
+        aion_str_inc(s);
+        return s;
+    }
     int64_t n = hi - lo;
     AionStr r = aion_str_alloc(n);
-    if (n > 0) memcpy((char*)r.data, s.data + lo, (size_t)n);
+    memcpy((char*)r.data, s.data + lo, (size_t)n);
     ((char*)r.data)[n] = '\0';
     return r;
 }

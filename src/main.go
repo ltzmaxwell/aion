@@ -9,12 +9,17 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|emit-mlir|emit-metal|emit-gno|verify-cert|port-eval> [--json] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-mlir|emit-metal|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
+	if cmd != "test" && len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-mlir|emit-metal|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		os.Exit(2)
+	}
 	asJSON := false
+	verbose := false
 	filePath := ""
 	outBin := "a.out"
 	var cSources []string
@@ -37,6 +42,10 @@ func main() {
 		switch args[i] {
 		case "--json":
 			asJSON = true
+		case "-v", "--verbose":
+			verbose = true
+		case "--atomic-rc":
+			forceAtomicRC = true
 		case "-o":
 			if i+1 < len(args) {
 				i++
@@ -92,6 +101,9 @@ func main() {
 			pos = append(pos, args[i])
 		}
 	}
+	if cmd == "test" {
+		os.Exit(runTests(pos, depCerts, cSources, blas, target, verbose, asJSON))
+	}
 	if len(pos) > 0 {
 		filePath = pos[0]
 	}
@@ -102,7 +114,11 @@ func main() {
 
 	cleanupDeps := func() {}
 	if cmd == "run" {
-		autoCerts, clean, d, err := autoProveDeps(filePath, depCerts)
+		cacheDir := ""
+		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
+			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
+		}
+		autoCerts, clean, d, err := autoProveDepsWithCache(filePath, depCerts, cacheDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -113,6 +129,21 @@ func main() {
 		}
 		depCerts = autoCerts
 		cleanupDeps = clean
+	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt") && len(depCerts) == 0 {
+		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
+			cacheDir := filepath.Join(mod.Root, ".aion", "certs")
+			autoCerts, clean, d, err := autoProveDepsWithCache(filePath, depCerts, cacheDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			if d != nil {
+				printDiagnostic(*d, asJSON)
+				os.Exit(1)
+			}
+			depCerts = autoCerts
+			cleanupDeps = clean
+		}
 	}
 	defer cleanupDeps()
 

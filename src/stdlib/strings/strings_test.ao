@@ -1,0 +1,28 @@
+package strings
+
+func test_prefix_suffix() {
+    assert(has_prefix("aion-native", "aion"), "has_prefix true")
+    assert(!has_prefix("aion-native", "rust"), "has_prefix false")
+    assert(has_suffix("aion-native", "native"), "has_suffix true")
+    assert(!has_suffix("aion-native", "wasm"), "has_suffix false")
+    assert(trim_prefix("aion-native", "aion-") == "native", "trim_prefix")
+    assert(trim_suffix("aion-native", "-native") == "aion", "trim_suffix")
+}
+
+func test_case_and_trim() {
+    assert(trim_space("  \t aion \n ") == "aion", "trim_space")
+    assert(to_lower("AiOn-0.7") == "aion-0.7", "to_lower")
+    assert(to_upper("AiOn-0.7") == "AION-0.7", "to_upper")
+    assert(repeat("ab", 3) == "ababab", "repeat")
+    assert(repeat("ab", 0) == "", "repeat zero")
+}
+
+func test_split_join_replace() {
+    parts := split("a,b,c", ",")
+    assert(len(parts) == 3, "split len")
+    assert(join(parts, ":") == "a:b:c", "join")
+    assert(count("banana", "an") == 2, "count")
+    assert(replace_all("foo-bar-foo", "foo", "baz") == "baz-bar-baz", "replace_all")
+    assert(contains("hello world", "world"), "contains")
+    assert(index("hello world", "world") == 6, "index")
+}

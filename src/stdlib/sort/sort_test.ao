@@ -1,0 +1,27 @@
+package sort
+
+func test_sort_and_search_ints() {
+    var xs []i64 = make([]i64, 0)
+    push(mut xs, 42)
+    push(mut xs, -5)
+    push(mut xs, 17)
+    push(mut xs, 0)
+    push(mut xs, 17)
+    assert(!ints_are_sorted(xs), "unsorted before")
+    _ = ints(mut xs)
+    assert(ints_are_sorted(xs), "sorted after")
+    assert(xs[0] == -5 && xs[1] == 0 && xs[2] == 17 && xs[3] == 17 && xs[4] == 42, "exact order")
+    assert(search_ints(xs, 17) == 2, "search_ints found")
+    assert(search_ints(xs, 99) == 5, "search_ints insert end")
+}
+
+func test_sort_strings() {
+    var ss []str = make([]str, 0)
+    push(mut ss, "zeta")
+    push(mut ss, "alpha")
+    push(mut ss, "mid")
+    assert(!strings_are_sorted(ss), "strings unsorted")
+    _ = strings(mut ss)
+    assert(strings_are_sorted(ss), "strings sorted")
+    assert(ss[0] == "alpha" && ss[1] == "mid" && ss[2] == "zeta", "exact string order")
+}

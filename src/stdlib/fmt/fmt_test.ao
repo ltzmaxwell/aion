@@ -1,0 +1,11 @@
+package fmt
+
+func test_sprint_and_sprintf() {
+    assert(sprint_i64(-7) == "-7", "sprint_i64")
+    assert(sprint_bool(true) == "true", "sprint_bool true")
+    assert(sprint_bool(false) == "false", "sprint_bool false")
+    assert(sprint_kv("k", "v") == "k=v", "sprint_kv")
+    assert(sprintf1("hello %s!", "aion") == "hello aion!", "sprintf1")
+    assert(sprintf2("%s=%s", "ver", "0.7") == "ver=0.7", "sprintf2")
+    assert(sprintf3("%s:%s:%s", "a", "b", "c") == "a:b:c", "sprintf3")
+}

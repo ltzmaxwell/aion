@@ -1,0 +1,31 @@
+package strconv
+
+func test_itoa_atoi() {
+    assert(itoa(0) == "0", "itoa 0")
+    assert(itoa(-42) == "-42", "itoa -42")
+    assert(itoa(123456) == "123456", "itoa 123456")
+
+    v1, ok1 := atoi("987")
+    assert(ok1 && v1 == 987, "atoi 987")
+    v2, ok2 := atoi("-19")
+    assert(ok2 && v2 == -19, "atoi -19")
+    _, ok3 := atoi("12x")
+    assert(!ok3, "atoi invalid")
+}
+
+func test_bool_and_hex() {
+    assert(format_bool(true) == "true", "format_bool true")
+    assert(format_bool(false) == "false", "format_bool false")
+
+    b1, ok1 := parse_bool("true")
+    assert(ok1 && b1, "parse_bool true")
+    b2, ok2 := parse_bool("false")
+    assert(ok2 && !b2, "parse_bool false")
+    _, ok3 := parse_bool("maybe")
+    assert(!ok3, "parse_bool invalid")
+
+    assert(format_hex(255) == "ff", "format_hex 255")
+    hx, hok := parse_hex("1a2b")
+    assert(hok && hx == 6699, "parse_hex 1a2b")
+    assert(quote("hi") == "\"hi\"", "quote")
+}

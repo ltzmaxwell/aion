@@ -1756,6 +1756,28 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 152..154: M49 — Fast Non-Atomic Perceus RC + `aion.mod` Cert Cache + `aionc test` ---
+# Gate 152: Single-threaded non-atomic Perceus RC achieves >= 1.25x speedup over --atomic-rc (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m49.py 152 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 153: `aion.mod` module imports + zero-flag check/build/test + `.aion/certs/` hash cache & invalidation
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m49.py 153 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 154: `aionc test` passes all stdlib `*_test.ao` suites (0 leaks) and fails on broken assertions
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m49.py 154 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1766,7 +1788,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 151 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 154 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
