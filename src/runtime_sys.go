@@ -514,4 +514,48 @@ static int64_t aion_file_close(int64_t fd) {
     if (fd >= 0) close((int)fd);
     return 0;
 }
+
+// IEEE-754 f64 runtime helpers (M48).
+static int64_t aion_f64_to_bits(double x) {
+    int64_t b = 0;
+    memcpy(&b, &x, sizeof(double));
+    return b;
+}
+
+static double aion_f64_from_bits(int64_t b) {
+    double x = 0.0;
+    memcpy(&x, &b, sizeof(double));
+    return x;
+}
+
+static int aion_f64_is_nan(double x) { return isnan(x) ? 1 : 0; }
+static int aion_f64_is_inf(double x) { return isinf(x) ? 1 : 0; }
+static double aion_f64_nan(void) { return NAN; }
+static double aion_f64_inf(int64_t sign) { return sign < 0 ? -INFINITY : INFINITY; }
+
+static AionStr aion_f64_to_str(double x) {
+    char buf[64];
+    if (isnan(x)) {
+        snprintf(buf, sizeof(buf), "NaN");
+    } else if (isinf(x)) {
+        snprintf(buf, sizeof(buf), "%s", signbit(x) ? "-Inf" : "+Inf");
+    } else {
+        snprintf(buf, sizeof(buf), "%.15g", x);
+        if (strtod(buf, NULL) != x) {
+            snprintf(buf, sizeof(buf), "%.16g", x);
+            if (strtod(buf, NULL) != x) {
+                snprintf(buf, sizeof(buf), "%.17g", x);
+            }
+        }
+    }
+    int64_t n = (int64_t)strlen(buf);
+    AionStr out = aion_str_alloc(n);
+    if (n > 0) memcpy((char*)out.data, buf, (size_t)n);
+    return out;
+}
+
+static double aion_str_to_f64(AionStr s) {
+    if (!s.data || s.len <= 0) return 0.0;
+    return strtod(s.data, NULL);
+}
 `

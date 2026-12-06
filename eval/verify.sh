@@ -1734,6 +1734,28 @@ if [[ "$M37_CERT_OK" -eq 1 ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 149..151: M48 — Native Fixed-Width Integers (i8..u64), IEEE-754 f64 & GnoVM Numerics/Slicing/Math Parity ---
+# Gate 149: Native fixed-width integers (i8..u64), proven bit-width contracts, IEEE-754 f64 ops, 0 Perceus leaks
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m48.py 149 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 150: Prover catches invalid fixed-width u8+u8 <= 509 contract with exact counterexample {a:255, b:255}
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m48.py 150 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 151: Full 2,284-file GnoVM ledger verified with >= 1,340 Clean (+62 net since M46), 226/226 interrealm, 0 drift
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m48.py 151 "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1744,7 +1766,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 148 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 151 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

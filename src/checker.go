@@ -1409,8 +1409,16 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				return argTypes[0], nil
 			}
 			return TypeRef{Name: "f32", Span: ex.Span}, nil
-		case "f32", "f64":
+		case "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
 			return TypeRef{Name: ex.Callee, Span: ex.Span}, nil
+		case "f64_from_bits", "str_to_f64", "f64_nan", "f64_inf":
+			return TypeRef{Name: "f64", Span: ex.Span}, nil
+		case "f64_to_str":
+			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "f64_is_nan", "f64_is_inf":
+			return TypeRef{Name: "bool", Span: ex.Span}, nil
+		case "f64_to_bits", "print_f64":
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 	}

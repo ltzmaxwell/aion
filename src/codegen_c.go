@@ -1334,6 +1334,22 @@ func cType(ty string) string {
 		return "AionSlice_Ref_" + strings.TrimPrefix(ty, "slice:ref:")
 	}
 	switch ty {
+	case "i8":
+		return "int8_t"
+	case "i16":
+		return "int16_t"
+	case "i32":
+		return "int32_t"
+	case "i64":
+		return "int64_t"
+	case "u8":
+		return "uint8_t"
+	case "u16":
+		return "uint16_t"
+	case "u32":
+		return "uint32_t"
+	case "u64":
+		return "uint64_t"
 	case "f32":
 		return "float"
 	case "f64":
@@ -2245,6 +2261,8 @@ func unify(a, b string) string {
 		return "flit"
 	case a == "flit" || b == "flit":
 		return "f32"
+	case a == b && (a == "i8" || a == "i16" || a == "i32" || a == "u8" || a == "u16" || a == "u32" || a == "u64"):
+		return a
 	}
 	return "i64"
 }
@@ -2578,9 +2596,35 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return g.node(c, t), "f32"
 		}
 		return g.val(c, t, "f32"), "f32"
-	case "f64", "i64":
+	case "f64", "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64":
 		c, t := unary()
 		return g.val(c, t, ex.Callee), ex.Callee
+	case "f64_to_bits":
+		c, t := unary()
+		return fmt.Sprintf("aion_f64_to_bits(%s)", g.val(c, t, "f64")), "i64"
+	case "f64_from_bits":
+		c, t := unary()
+		return fmt.Sprintf("aion_f64_from_bits(%s)", g.val(c, t, "i64")), "f64"
+	case "f64_to_str":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_f64_to_str(%s)", g.val(c, t, "f64")), "str"), "str"
+	case "str_to_f64":
+		c, t := unary()
+		return fmt.Sprintf("aion_str_to_f64(%s)", g.val(c, t, "str")), "f64"
+	case "f64_is_nan":
+		c, t := unary()
+		return fmt.Sprintf("aion_f64_is_nan(%s)", g.val(c, t, "f64")), "bool"
+	case "f64_is_inf":
+		c, t := unary()
+		return fmt.Sprintf("aion_f64_is_inf(%s)", g.val(c, t, "f64")), "bool"
+	case "f64_nan":
+		return "aion_f64_nan()", "f64"
+	case "f64_inf":
+		c, t := unary()
+		return fmt.Sprintf("aion_f64_inf(%s)", g.val(c, t, "i64")), "f64"
+	case "print_f64":
+		c, t := unary()
+		return fmt.Sprintf("(printf(\"%%.17g\", %s), 0LL)", g.val(c, t, "f64")), "i64"
 	case "tensor_f32":
 		var vals []string
 		for i := range ex.Args {

@@ -1,0 +1,71 @@
+package main
+
+// M48: Native fixed-width integers (i8..u64), bit-width SMT bounds, and IEEE-754 f64.
+
+func safe_byte_sum(a u8, b u8) i64
+    ensures result >= 0 && result <= 510
+{
+    return i64(a) + i64(b)
+}
+
+func signed_byte_delta(a i8, b i8) i64
+    ensures result >= -255 && result <= 255
+{
+    return i64(a) - i64(b)
+}
+
+func u16_headroom(x u16) i64
+    ensures result >= 0 && result <= 65535
+{
+    return 65535 - i64(x)
+}
+
+func emit_i64(v i64) {
+    print_i64(v)
+    print_str("\n")
+}
+
+func emit_str(s str) {
+    print_str(s)
+    print_str("\n")
+}
+
+func main() {
+    // 1. Fixed-width wraparound & explicit conversions
+    var b u8 = u8(255)
+    var bwrap u8 = u8(257)
+    var s8 i8 = i8(-128)
+    var s16 i16 = i16(32767)
+    var u16v u16 = u16(65535)
+    var s32 i32 = i32(-2147483648)
+    var u32v u32 = u32(4294967295)
+    var u64v u64 = u64(42)
+
+    emit_i64(safe_byte_sum(b, u8(255)))
+    emit_i64(i64(bwrap))
+    emit_i64(signed_byte_delta(i8(127), s8))
+    emit_i64(u16_headroom(u16(535)))
+    emit_i64(i64(s16))
+    emit_i64(i64(u16v))
+    emit_i64(i64(s32))
+    emit_i64(i64(u32v))
+    emit_i64(i64(u64v))
+
+    // 2. IEEE-754 f64 exact bit manipulation, NaN, Inf, and hex float parsing
+    var half f64 = 0.5
+    var bits i64 = f64_to_bits(half)
+    var back f64 = f64_from_bits(bits)
+    emit_i64(bits)
+    emit_str(f64_to_str(back))
+
+    var nanv f64 = f64_nan()
+    var pinf f64 = f64_inf(1)
+    var ninf f64 = f64_inf(-1)
+    emit_i64(f64_is_nan(nanv))
+    emit_i64(f64_is_nan(half))
+    emit_i64(f64_is_inf(pinf))
+    emit_i64(f64_is_inf(ninf))
+
+    var eps f64 = str_to_f64("0x1p-52")
+    emit_str(f64_to_str(eps))
+}

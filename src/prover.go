@@ -100,6 +100,9 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 				return linVar(id.Name), true
 			}
 		}
+		if isIntType(x.Callee) && len(x.Args) == 1 {
+			return linearize(x.Args[0].Expr, env)
+		}
 		if x.Callee == "len" && len(x.Args) == 1 {
 			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
 				k := "len(" + id.Name + ")"
@@ -590,6 +593,39 @@ func (p *prover) structDeclOf(t TypeRef) (*StructDecl, bool) {
 	return sd, ok
 }
 
+func isIntType(name string) bool {
+	switch name {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+		return true
+	}
+	return false
+}
+
+func addIntTypeBounds(bx box, facts *[]cons, varName, tyName string) {
+	switch tyName {
+	case "i8":
+		addFact(bx, facts, cons{linVar(varName).add(linConst(128)), ">="})
+		addFact(bx, facts, cons{linVar(varName).scale(-1).add(linConst(127)), ">="})
+	case "u8":
+		addFact(bx, facts, cons{linVar(varName), ">="})
+		addFact(bx, facts, cons{linVar(varName).scale(-1).add(linConst(255)), ">="})
+	case "i16":
+		addFact(bx, facts, cons{linVar(varName).add(linConst(32768)), ">="})
+		addFact(bx, facts, cons{linVar(varName).scale(-1).add(linConst(32767)), ">="})
+	case "u16":
+		addFact(bx, facts, cons{linVar(varName), ">="})
+		addFact(bx, facts, cons{linVar(varName).scale(-1).add(linConst(65535)), ">="})
+	case "i32":
+		addFact(bx, facts, cons{linVar(varName).add(linConst(2147483648)), ">="})
+		addFact(bx, facts, cons{linVar(varName).scale(-1).add(linConst(2147483647)), ">="})
+	case "u32":
+		addFact(bx, facts, cons{linVar(varName), ">="})
+		addFact(bx, facts, cons{linVar(varName).scale(-1).add(linConst(4294967295)), ">="})
+	case "u64":
+		addFact(bx, facts, cons{linVar(varName), ">="})
+	}
+}
+
 func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 	env := map[string]lin{}
 	for _, d := range fn.DimParams {
@@ -603,7 +639,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 		}
 		if sd, ok := p.structDeclOf(prm.Type); ok {
 			for _, fld := range sd.Fields {
-				if fld.Type.Name == "i64" || fld.Type.Name == "bool" {
+				if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
 					k := prm.Name + "." + fld.Name
 					env[k] = linVar(k)
 				}
@@ -622,14 +658,20 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
 			addFact(bx, &facts, cons{linVar("len(" + prm.Name + ")"), ">="})
 		}
+		if isIntType(prm.Type.Name) {
+			addIntTypeBounds(bx, &facts, prm.Name, prm.Type.Name)
+		}
 		if prm.Type.Name == "bool" {
 			addFact(bx, &facts, cons{linVar(prm.Name), ">="})
 			addFact(bx, &facts, cons{linVar(prm.Name).scale(-1).add(linConst(1)), ">="})
 		}
 		if sd, ok := p.structDeclOf(prm.Type); ok {
 			for _, fld := range sd.Fields {
+				k := prm.Name + "." + fld.Name
+				if isIntType(fld.Type.Name) {
+					addIntTypeBounds(bx, &facts, k, fld.Type.Name)
+				}
 				if fld.Type.Name == "bool" {
-					k := prm.Name + "." + fld.Name
 					addFact(bx, &facts, cons{linVar(k), ">="})
 					addFact(bx, &facts, cons{linVar(k).scale(-1).add(linConst(1)), ">="})
 				}
@@ -699,7 +741,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 			continue
 		}
 		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
-		canCheck := (fn.RetType.Name == "i64" || fn.RetType.Name == "bool" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
+		canCheck := (isIntType(fn.RetType.Name) || fn.RetType.Name == "bool" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
 		if canCheck {
 			allProven := true
 			var formula string
