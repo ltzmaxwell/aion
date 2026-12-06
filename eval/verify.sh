@@ -1597,6 +1597,37 @@ if [[ "$M32_CERT_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 136..138: M43 Phase 9 — Orthogonal Persistence, chain/ufmt Stdlibs & 1,111-File Dual-Corpus Ledger ---
+M43_DIR="$TMP_BIN_DIR/m43"
+rm -rf "$M43_DIR"
+mkdir -p "$M43_DIR"
+
+# Gate 136: Non-vacuous formal verification of `packages/gnovm` (>= 370 proven obligations incl. persist.ao PkgID/HIV/DidUpdate/Banker theorems)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 370 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m43.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 137: Orthogonal Persistence (DidUpdate/FinalizeRealmTransaction/StorageDiffs) + chain/runtime/banker/ufmt stdlibs suite (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_73_gnovm_m43_persist.ao -o "$M43_DIR/pass_73" >/dev/null 2>&1; then
+  G137_OUT=$("$M43_DIR/pass_73" 2>"$M43_DIR/pass_73.stderr" || true)
+  if [[ -n "$G137_OUT" ]] && ! grep -q "leak" "$M43_DIR/pass_73.stderr" \
+     && diff -u <(echo "$G137_OUT") <(python3 eval/ref_m43.py m43) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 138: Expanded 1,111-file dual-corpus upstream conformance ledger (>= 630 Clean, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m43.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1607,7 +1638,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 135 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 138 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

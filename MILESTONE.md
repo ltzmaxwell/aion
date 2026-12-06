@@ -1,20 +1,23 @@
-# Active Milestone: M42 — Phase 9: Bytecode Stack/Op Machine (`opmachine.ao`) & Exact `GasConfig` CPU + Storage Metering
+# Active Milestone: M43 — Phase 9: Orthogonal Persistence (`persist.ao`), `chain`/`ufmt` Stdlibs & 1,111-File Dual-Corpus Ledger
 
-**Status:** DONE (135/135, 0 leaks, 130297 ms, 332 gnovm proven obligations)
+**Status:** DONE (138/138, 0 leaks, 134423 ms, 640/1,111 upstream Clean, 407 gnovm proven obligations)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Implement an explicit compiled bytecode stack/frame virtual machine (`packages/gnovm/opmachine.ao`) with upstream GnoVM's calibrated `OpCPU*` gas table (1 gas = 1 ns on Xeon 8168 reference HW) and exact storage byte-delta conservation, backed by built-in formal proofs (`packages/gnovm --min-obligations 300`):
-1. **Certified `packages/gnovm/opmachine.ao` (`332` total proven obligations in `packages/gnovm`):**
-   - 18 new formally verified theorems proving stack depth conservation (`op_stack_push_depth`, `op_stack_pop_depth`, `op_stack_binop_net`, `op_stack_underflow_blocked`, `op_stack_overflow_blocked`), call-frame & base-pointer discipline (`op_frame_enter_depth`, `op_frame_leave_depth`, `op_frame_bp_restored`, `op_local_slot_in_bounds`), calibrated `OpCPU*` gas positivity & call-param linearity (`op_cpu_cost_exact`, `op_gas_consume_exact`, `op_gas_oog_sound`, `op_call_gas_linear`), and storage byte-delta telescoping conservation & zero-shrink-charge (`op_storage_byte_delta`, `op_storage_charge_nonneg`, `op_storage_shrink_zero_charge`, `op_storage_delta_additive`, `op_total_gas_conservation`).
-2. **AST -> Bytecode Compiler & Differential Parity:**
-   - `compile_gno_to_bytecode(GnoFile)` lowers package vars, functions, params, locals, `if`/`else`, `for` loops, arithmetic/comparisons, recursion, `return`, and `println` into flat `[]GnoInstr` bytecode with backpatched jumps.
-   - `run_bytecode` executes with exact `OpCPU*` + storage byte-delta metering, matching `machine.ao` stdout bit-for-bit (`parity_exact=1`), enforcing deterministic OOG (`bc_oog=1`), with `0` Perceus RC leaks.
+Implement GnoVM's Orthogonal Persistence (`ObjectInfo`/`DidUpdate`/`FinalizeRealmTransaction`/`StorageDiffs`/`PkgID` flags/HIV non-persistability) and complete `chain`, `chain/runtime`, `chain/banker`, and `ufmt` stdlibs in pure zero-GC Aion (`packages/gnovm/persist.ao` + `machine.ao`) with built-in formal proofs (`packages/gnovm --min-obligations 370`), and expand the dual-corpus upstream conformance ledger to **1,111 real upstream files**:
+1. **Certified `packages/gnovm/persist.ao` (`407` total proven obligations in `packages/gnovm`):**
+   - 19 new formally verified theorems covering `PkgID` immutability flags (`realm.go:88-119`), HIV (`cur realm`, `BankerTypeOriginSend`) & RO-tainted non-persistability, `DidUpdate` owner/immutability isolation, persistent object ref-count lifecycle, and `chain/banker` write permissions, `OriginSend` envelope bounds, & coin conservation.
+   - Live `persist_did_update` / `persist_release_object` / `persist_finalize_realm_tx` flushing dirty realm objects to persistent Merkle `std/avl` with exact telescoping `StorageDiffs` byte deltas.
+2. **Complete `chain`, `chain/runtime`, `chain/banker` & `ufmt` Stdlibs:**
+   - Wired directly into `packages/gnovm/machine.ao` (`eval_pkg_stdlib_call`) and `apps/gnovm-runner/main.ao`.
+3. **1,111-File Dual-Corpus Conformance Ledger (`eval/ledger_manifest.json`):**
+   - **566** files from `.upstream_gno/gnovm/tests/files/` (`master` + `#6495` + `#6580`: `20` `core_run`, ALL `226` `#6495`+`#6580`, `320` broader existing GnoVM) + **545** files from `.upstream_gno_6344/gnovm/tests/files/gocorpus/testdata/` (`refs/pull/6416/head`: `errorcheck`, `compile`, `run`, `goconst`, `ken`, `interface`, `gotypes`, root, `350` `fixedbugs`) = **1,111 total real upstream files** (**640 `Clean`**, `471` two-sided tracked `KnownIssue`, `0` Perceus RC leaks).
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 133 M1–M41 gates remain green.
-3. **M42 gates (`PASSED == TOTAL`, `TOTAL >= 135`):**
-   - **Gate 134:** `packages/gnovm` passes `verify-cert --min-obligations 300` + `eval/ref_m42.py cert`.
-   - **Gate 135:** `eval/tests/pass_72_gnovm_m42_opmachine.ao` executes cleanly with `0` leaks and matches `eval/ref_m42.py m42`.
+2. **Zero regressions:** all 135 M1–M42 gates remain green.
+3. **M43 gates (`PASSED == TOTAL`, `TOTAL >= 138`):**
+   - **Gate 136:** `packages/gnovm` passes `verify-cert --min-obligations 370` + `eval/ref_m43.py cert`.
+   - **Gate 137:** `eval/tests/pass_73_gnovm_m43_persist.ao` executes cleanly with `0` leaks and matches `eval/ref_m43.py m43`.
+   - **Gate 138:** `eval/ref_m43.py ledger` passes `eval/ledger.py --self-test --verify --runner` with `total >= 1100` and `clean >= 630` (`0` leaks).
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

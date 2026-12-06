@@ -1,0 +1,83 @@
+package main
+
+import "../../packages/gnovm"
+
+func main() i64 {
+    // 1. Formally verified M43 Orthogonal Persistence, PkgID & Banker theorems
+    t1 := gnovm.pkgid_flags_encode(1, 0, 0)
+    t2 := gnovm.stdlib_always_immutable(0, 1)
+    t3 := gnovm.p_pkg_always_immutable(0)
+    t4 := gnovm.realm_pkg_mutable()
+    t5 := gnovm.persist_object_allowed(0, 0)
+    t6 := gnovm.hiv_never_persisted(0)
+    t7 := gnovm.ro_tainted_never_persisted(0)
+    t8 := gnovm.did_update_owner_allowed(1, 1, 0)
+    t9 := gnovm.immutable_pkg_update_rejected(1, 1)
+    t10 := gnovm.cross_owner_update_rejected()
+    t11 := gnovm.obj_refcount_inc(0)
+    t12 := gnovm.obj_refcount_dec(1)
+    t13 := gnovm.obj_can_delete(0)
+    t14 := gnovm.nonzero_refcount_never_deleted(1)
+    t15 := gnovm.banker_write_allowed(2)
+    t16 := gnovm.readonly_banker_never_writes()
+    t17 := gnovm.origin_send_within_envelope(50, 100)
+    t18 := gnovm.origin_send_over_envelope_rejected(150, 100)
+    b0, b1 := gnovm.banker_send_conservation(1000, 250, 300)
+    print_str("m43_theorems=" + i64_to_str(t1) + "," + i64_to_str(t2) + "," + i64_to_str(t3) + "," +
+              i64_to_str(t4) + "," + i64_to_str(t5) + "," + i64_to_str(t6) + "," + i64_to_str(t7) + "," +
+              i64_to_str(t8) + "," + i64_to_str(t9) + "," + i64_to_str(t10) + "," + i64_to_str(t11) + "," +
+              i64_to_str(t12) + "," + i64_to_str(t13) + "," + i64_to_str(t14) + "," + i64_to_str(t15) + "," +
+              i64_to_str(t16) + "," + i64_to_str(t17) + "," + i64_to_str(t18) + "," + i64_to_str(b0) + "," +
+              i64_to_str(b1) + "\n")
+
+    // 2. Live Orthogonal Persistence: DidUpdate, HIV/RO-taint/immutable refusals, FinalizeRealmTransaction & StorageDiffs
+    st := gnovm.new_store()
+    var pctx Ref[RealmPersistCtx] = gnovm.new_persist_ctx(st, "aionland-1", "gno.land", 42, "g1origin", 500)
+    e_hiv := gnovm.persist_did_update(mut pctx, "gno.land/r/demo/vault", "bad_hiv", "cur", 1, 0)
+    e_rot := gnovm.persist_did_update(mut pctx, "gno.land/r/demo/vault", "bad_ro", "x", 0, 1)
+    e_imm := gnovm.persist_did_update(mut pctx, "gno.land/p/demo/lib", "bad_p", "x", 0, 0)
+    e_ok1 := gnovm.persist_did_update(mut pctx, "gno.land/r/demo/vault", "counter", "100", 0, 0)
+    h1, d1 := gnovm.persist_finalize_realm_tx(mut pctx, "gno.land/r/demo/vault")
+    e_ok2 := gnovm.persist_did_update(mut pctx, "gno.land/r/demo/vault", "counter", "100000", 0, 0)
+    h2, d2 := gnovm.persist_finalize_realm_tx(mut pctx, "gno.land/r/demo/vault")
+    _ = gnovm.persist_release_object(mut pctx, "gno.land/r/demo/vault", "counter")
+    h3, d3 := gnovm.persist_finalize_realm_tx(mut pctx, "gno.land/r/demo/vault")
+    print_str("persist_guards=" + i64_to_str(len(e_hiv) > 0) + "," + i64_to_str(len(e_rot) > 0) + "," +
+              i64_to_str(len(e_imm) > 0) + "," + i64_to_str(len(e_ok1) == 0 && len(e_ok2) == 0) + "\n")
+    print_str("persist_deltas=" + i64_to_str(d1 > 0) + "," + i64_to_str(d2 == 3) + "," +
+              i64_to_str(d1 + d2 + d3 == 0) + "," + i64_to_str(h1 != h2 && h2 != h3) + "\n")
+
+    // 3. Live chain/banker capability & envelope enforcement
+    e_iss_bad := gnovm.persist_bank_issue(mut pctx, 0, "g1alice", "ugnot", 1000)
+    e_iss_ok := gnovm.persist_bank_issue(mut pctx, 3, "g1alice", "ugnot", 1000)
+    e_ro_send := gnovm.persist_bank_send(mut pctx, 0, "g1alice", "g1bob", "ugnot", 100)
+    e_env_over := gnovm.persist_bank_send(mut pctx, 1, "g1alice", "g1bob", "ugnot", 600)
+    e_env_ok := gnovm.persist_bank_send(mut pctx, 1, "g1alice", "g1bob", "ugnot", 400)
+    ba := gnovm.persist_bank_get(pctx, "g1alice", "ugnot")
+    bb := gnovm.persist_bank_get(pctx, "g1bob", "ugnot")
+    print_str("banker_ok=" + i64_to_str(len(e_iss_bad) > 0 && len(e_iss_ok) == 0 && len(e_ro_send) > 0 && len(e_env_over) > 0 && len(e_env_ok) == 0) + "\n")
+    print_str("banker_bals=" + i64_to_str(ba) + "," + i64_to_str(bb) + "," + i64_to_str(pctx.origin_send) + "\n")
+
+    // 4. Live Gno realm executing chain, chain/runtime & ufmt stdlibs inside GnoMachine
+    var m Ref[GnoMachine] = gnovm.new_machine(500000)
+    realm_src := "// PKGPATH: gno.land/r/demo/stdtest\n" +
+        "package stdtest\n" +
+        "import (\n" +
+        "    \"chain\"\n" +
+        "    \"chain/runtime\"\n" +
+        "    \"gno.land/p/nt/ufmt/v0\"\n" +
+        ")\n" +
+        "func main(cur realm) {\n" +
+        "    runtime.AssertOriginCall()\n" +
+        "    chain.Emit(\"Ping\", \"k\", \"v\")\n" +
+        "    addr := chain.PackageAddress(\"gno.land/r/demo/stdtest\")\n" +
+        "    msg := ufmt.Sprintf(\"%s:%s:%d:%d\", runtime.ChainID(), runtime.ChainDomain(), runtime.ChainHeight(), len(addr))\n" +
+        "    println(msg)\n" +
+        "}\n"
+    rerr := gnovm.run_file(mut m, realm_src)
+    print_str("stdlib_run_ok=" + i64_to_str(len(rerr) == 0) + "\n")
+    print_str("stdlib_out=" + m.stdout)
+    ev, ev_ok := gnovm.store_get(m.store, "event/gno.land/r/demo/stdtest/Ping")
+    print_str("event_stored=" + i64_to_str(ev_ok) + ":" + ev + "\n")
+    return 0
+}
