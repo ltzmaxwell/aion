@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Defer (LIFO Cleanup)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>9. Defer (LIFO Cleanup)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p><code>defer</code> schedules a cleanup statement to run in LIFO (last-in, first-out) order when the enclosing function returns — whether on normal completion or on any early <code>return</code>, just like Go.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> work(fail_early <span class="ty">bool</span>) <span class="ty">i64</span> {
+    <span class="kw">defer</span> print_str(<span class="st">&quot;[close-db] &quot;</span>)
+    <span class="kw">defer</span> print_str(<span class="st">&quot;[unlock] &quot;</span>)
+
+    <span class="kw">if</span> fail_early {
+        print_str(<span class="st">&quot;abort -&gt; &quot;</span>)
+        <span class="kw">return</span> -<span class="nm">1</span>
+    }
+    print_str(<span class="st">&quot;commit -&gt; &quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    work(<span class="kw">true</span>)
+    work(<span class="kw">false</span>)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/21_defer.ao -o app &amp;&amp; ./app</span>
+abort -&gt; [unlock] [close-db] commit -&gt; [unlock] [close-db]</pre></div>
+
+  <div class="pager">
+    <div><a href="methods.html">&larr; Struct Methods</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="slices.html">Slices ([]T) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/21_defer.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// `defer` schedules a cleanup statement to run in LIFO (last-in, first-out)\n// order when the enclosing function returns \u2014 whether on normal completion\n// or on any early `return`, just like Go.\npackage main\n\nfunc work(fail_early bool) i64 {\n    defer print_str(\"[close-db] \")\n    defer print_str(\"[unlock] \")\n\n    if fail_early {\n        print_str(\"abort -> \")\n        return -1\n    }\n    print_str(\"commit -> \")\n    return 0\n}\n\nfunc main() i64 {\n    work(true)\n    work(false)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+// Certified `std/http` parses HTTP/1.1 requests (method, path, query map,
+// headers, body) and builds HTTP/1.1 wire responses — powering zero-GC
+// servers like `apps/aion-http` and `apps/aion-land` (`aionweb`).
+package main
+
+import "std/http"
+
+func main() i64 {
+    raw := "GET /r/bank?addr=alice&format=json HTTP/1.1\r\nHost: aion.land\r\n\r\n"
+    method := http.parse_method(raw)
+    target := http.parse_target(raw)
+    path := http.parse_path(target)
+    q := http.parse_query(target)
+    hdrs := http.parse_headers(raw)
+
+    body := "{\"addr\":\"" + map_get(q, "addr") + "\",\"balance\":825}"
+    resp := http.response(200, "application/json", body)
+
+    print_str(method)
+    print_str(" ")
+    print_str(path)
+    print_str(" host=")
+    print_str(map_get(hdrs, "Host"))
+    print_str("\n")
+    print_str(resp)
+    print_str("\n")
+    return 0
+}

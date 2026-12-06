@@ -1,0 +1,17 @@
+package main
+
+// M25 Gate 86 (negative): calling a `mut` receiver method on an immutable struct
+// -> E103_IMMUTABLE_MUT at line 16.
+type Vault struct {
+    balance i64
+}
+
+func (v mut Vault) deposit(amt i64) i64 {
+    v.balance += amt
+    return v.balance
+}
+
+func main() i64 {
+    a := Vault{balance: 100}
+    return a.deposit(50)
+}

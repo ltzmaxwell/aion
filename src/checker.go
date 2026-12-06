@@ -306,6 +306,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		return nil
 
+	case *BreakStmt, *ContinueStmt:
+		return nil
+
+	case *DeferStmt:
+		return c.checkStmt(s.Stmt)
+
 	case *RegionStmt:
 		for _, b := range s.Body {
 			if err := c.checkStmt(b); err != nil {
@@ -329,11 +335,21 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	case *FloatLitExpr:
 		return TypeRef{Name: "f32", Span: ex.Span}, nil
 
+	case *BoolLitExpr:
+		return TypeRef{Name: "bool", Span: ex.Span}, nil
+
 	case *StrLitExpr:
 		return TypeRef{Name: "str", Span: ex.Span}, nil
 
 	case *UnaryExpr:
-		return c.checkExpr(ex.X)
+		ty, err := c.checkExpr(ex.X)
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if ex.Op == "!" {
+			return TypeRef{Name: "bool", Span: ex.Span}, nil
+		}
+		return ty, nil
 
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
@@ -508,6 +524,63 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		return lt, nil
 
 	case *CallExpr:
+		// Resolve Go/Gno-style struct method calls: `a.deposit(150)` -> `Vault.deposit(mut a, 150)`.
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			if _, isFn := c.funcs[ex.Callee]; !isFn {
+				recvName := ex.Callee[:dot]
+				methName := ex.Callee[dot+1:]
+				if _, isEnum := c.enums[recvName]; !isEnum {
+					if vi, ok := c.vars[recvName]; ok {
+						if vi.moved {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode: "E101_USE_AFTER_MOVE",
+								File:      c.file,
+								Span:      ex.Span,
+								Message:   fmt.Sprintf("use of moved variable %q in method call %s", recvName, methName),
+							}
+						}
+						targetName := vi.ty.Name + "." + methName
+						mfn, ok2 := c.funcs[targetName]
+						if !ok2 {
+							// Also search package-qualified imported methods `<pkg>.<Type>.<method>`.
+							suffix := "." + targetName
+							for fnName, cand := range c.funcs {
+								if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
+									mfn = cand
+									targetName = fnName
+									ok2 = true
+									break
+								}
+							}
+						}
+						if !ok2 {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode: "E200_TYPE_ERROR",
+								File:      c.file,
+								Span:      ex.Span,
+								Message:   fmt.Sprintf("type %q has no method %q", vi.ty.Name, methName),
+							}
+						}
+						if mfn.Params[0].Mode == ModeMut && !vi.mutable {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode:     "E103_IMMUTABLE_MUT",
+								File:          c.file,
+								Span:          ex.Span,
+								Message:       fmt.Sprintf("cannot call mut method %q on immutable binding %q", methName, recvName),
+								SuggestedEdit: fmt.Sprintf("declare %q with `var` or pass `mut %s`", recvName, recvName),
+							}
+						}
+						ex.Callee = targetName
+						ex.Args = append([]CallArg{{
+							Mode: mfn.Params[0].Mode,
+							Expr: &IdentExpr{Name: recvName, Span: ex.Span},
+							Span: ex.Span,
+						}}, ex.Args...)
+					}
+				}
+			}
+		}
+
 		// Check aliasing across arguments in the same call
 		mutBorrowed := make(map[string]Span)
 		anyBorrowed := make(map[string]Span)

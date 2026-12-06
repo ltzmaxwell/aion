@@ -1,0 +1,54 @@
+package main
+
+// M25 Gate 84: Bitwise ops (&, |, ^, <<, >>), unary !, true/false,
+// and RC-safe break/continue inside loops (0 Perceus RC leaks).
+func main() i64 {
+    a := (1 << 5) | (1 << 2) // 36
+    b := a & 12              // 4
+    c := a ^ 15              // 43
+    d := c >> 1              // 21
+
+    var flag bool = true
+    var inv i64 = 0
+    if !flag == false && (!false == true) {
+        inv = 1
+    }
+
+    // Exercise continue & break while allocating owned strings in loop scope (0 leaks!).
+    var sum i64 = 0
+    var log str = ""
+    var i i64 = 0
+    for i < 20 {
+        tag := "v" + i64_to_str(i)
+        if i == 2 || i == 4 {
+            i++
+            continue
+        }
+        if i == 7 {
+            break
+        }
+        sum += i
+        if len(log) > 0 {
+            log = log + ","
+        }
+        log = log + tag
+        i++
+    }
+
+    print_str("bits=")
+    print_i64(a)
+    print_str(",")
+    print_i64(b)
+    print_str(",")
+    print_i64(c)
+    print_str(",")
+    print_i64(d)
+    print_str(" inv=")
+    print_i64(inv)
+    print_str(" sum=")
+    print_i64(sum)
+    print_str(" log=")
+    print_str(log)
+    print_str("\n")
+    return 0
+}

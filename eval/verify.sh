@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M24 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M25 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -1004,6 +1004,51 @@ if [[ "$BUILD_OK" -eq 1 ]] && python3 scripts/build_by_example.py >/dev/null 2>&
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 84..87: M25 Bitwise Ops, !, true/false, break/continue, Struct Methods, defer & 24 Examples ---
+M25_DIR="$TMP_BIN_DIR/m25"
+rm -rf "$M25_DIR"
+mkdir -p "$M25_DIR"
+
+# Gate 84: Bitwise ops (&, |, ^, <<, >>), !, true/false, RC-safe break/continue (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_52_bitwise_ctrl.ao -o "$M25_DIR/pass_52" >/dev/null 2>&1; then
+  BWC_OUT=$("$M25_DIR/pass_52" 2>"$M25_DIR/pass_52.stderr" || true)
+  if [[ -n "$BWC_OUT" ]] && ! grep -q "leak" "$M25_DIR/pass_52.stderr" \
+     && echo "$BWC_OUT" | python3 eval/ref_m25.py bitwise_ctrl >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 85: Struct methods + inline proofs + LIFO defer (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc check --emit-cert "$M25_DIR/methods.cert.json" eval/tests/pass_53_methods_defer.ao >/dev/null 2>&1 \
+   && python3 eval/ref_m25.py methods_cert "$M25_DIR/methods.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert eval/tests/pass_53_methods_defer.ao "$M25_DIR/methods.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build eval/tests/pass_53_methods_defer.ao -o "$M25_DIR/pass_53" >/dev/null 2>&1; then
+  MD_OUT=$("$M25_DIR/pass_53" 2>"$M25_DIR/pass_53.stderr" || true)
+  if [[ -n "$MD_OUT" ]] && ! grep -q "leak" "$M25_DIR/pass_53.stderr" \
+     && echo "$MD_OUT" | python3 eval/ref_m25.py methods_defer >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 86 (negative): Calling mut receiver method on immutable struct -> E103_IMMUTABLE_MUT at line 16
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT21=$(./bin/aionc check --json eval/tests/fail_21_method_immut_recv.ao 2>&1 || true)
+  if echo "$OUT21" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E103_IMMUTABLE_MUT" and d.get("span", {}).get("line") == 16' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 87: Expanded Aion by Example (>= 24 live-verified lessons + HTML site)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m25.py examples_24 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1014,7 +1059,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 83 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 87 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

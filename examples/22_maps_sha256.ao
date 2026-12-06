@@ -1,0 +1,35 @@
+// Unlike Go's randomized maps, Aion's `Map[K, V]` keeps keys sorted
+// lexicographically so `map_keys(m)` is 100% deterministic regardless
+// of insertion order — critical for verifiable state machines and realms.
+package main
+
+func main() i64 {
+    // Insert keys in unsorted order.
+    var ledger = make(Map[str, i64])
+    map_set(mut ledger, "charlie", 30)
+    map_set(mut ledger, "alice", 100)
+    map_set(mut ledger, "bob", 50)
+    map_set(mut ledger, "alice", 125)
+
+    // `map_keys` always iterates in canonical sorted order: alice, bob, charlie.
+    ks := map_keys(ledger)
+    var summary str = ""
+    var i i64 = 0
+    for i < len(ks) {
+        if i > 0 {
+            summary = summary + ","
+        }
+        k := ks[i]
+        summary = summary + k + "=" + i64_to_str(map_get(ledger, k))
+        i++
+    }
+
+    // Built-in zero-dependency FIPS 180-4 SHA-256 hash.
+    digest := sha256_hex(summary)
+    print_str("summary=")
+    print_str(summary)
+    print_str("\nsha256=")
+    print_str(digest)
+    print_str("\n")
+    return 0
+}

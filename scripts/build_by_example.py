@@ -21,11 +21,21 @@ EXAMPLES = [
     ("01_hello.ao", "hello-world", "Hello World", {}),
     ("02_values_vars.ao", "values-and-variables", "Values & Variables", {}),
     ("03_control_flow.ao", "control-flow", "If / Else & For Loops", {}),
+    ("15_booleans_bitwise.ao", "booleans-and-bitwise", "Booleans & Bitwise Operators", {}),
+    ("16_break_continue.ao", "break-and-continue", "Break & Continue (Zero-GC)", {}),
     ("04_functions.ao", "functions", "Functions & Grouped Params", {}),
     ("05_structs.ao", "structs", "Structs", {}),
+    ("20_methods.ao", "methods", "Struct Methods", {"cert": True}),
+    ("21_defer.ao", "defer", "Defer (LIFO Cleanup)", {}),
+    ("17_slices.ao", "slices", "Slices ([]T)", {"cert": True}),
+    ("18_strings.ao", "strings", "Strings & Byte Conversions", {}),
+    ("19_enums_match.ao", "enums-and-match", "Tagged Enums & Exhaustive Match", {}),
+    ("22_maps_sha256.ao", "maps-and-sha256", "Deterministic Maps & SHA-256", {}),
     ("06_borrowing.ao", "borrowing-and-regions", "Borrowing, Mut, Move & Regions", {}),
     ("07_contracts.ao", "inline-contracts", "Inline Proofs (requires / ensures)", {"cert": True}),
     ("08_loop_invariants.ao", "loop-invariants", "Inductive Loop Invariants", {"cert": True}),
+    ("23_json_encoding.ao", "json-encoding", "Certified JSON & State Roots (std/encoding)", {"deps": ["encoding"]}),
+    ("24_http_and_files.ao", "http-and-files", "HTTP/1.1 Parsing & Responses (std/http)", {"deps": ["http"]}),
     ("09_tensors.ao", "tensors", "Tensors, Shapes & bf16", {}),
     ("10_autodiff.ao", "autodiff", "Reverse-Mode Autodiff", {}),
     ("11_kernels.ao", "gpu-npu-kernels", "Single-Source GPU & NPU Kernels", {"kernels": True}),
@@ -35,12 +45,12 @@ EXAMPLES = [
 ]
 
 KEYWORDS = {
-    "package", "import", "type", "struct", "func", "fn", "pure", "kernel", "extern",
-    "var", "let", "if", "else", "for", "while", "return", "region",
-    "mut", "move", "borrow", "sink", "dim",
+    "package", "import", "type", "struct", "enum", "match", "func", "fn", "pure", "kernel", "extern",
+    "var", "let", "if", "else", "for", "while", "break", "continue", "defer", "return", "region",
+    "mut", "move", "borrow", "sink", "dim", "true", "false",
 }
 CONTRACTS = {"requires", "ensures", "invariant"}
-TYPES = {"i64", "i32", "f32", "f64", "bool", "str", "Tensor", "bf16"}
+TYPES = {"i64", "i32", "u8", "f32", "f64", "bool", "str", "Tensor", "Map", "bf16"}
 
 TOKEN_RE = re.compile(
     r'(?P<comment>//[^\n]*)'
@@ -132,10 +142,18 @@ def run_cmd(args, cwd=ROOT):
     return r.stdout, r.stderr
 
 
-def execute_example(filename: str, opts: dict, tmpdir: str):
+def execute_example(filename: str, opts: dict, tmpdir: str, dep_certs: dict):
     rel = f"examples/{filename}"
     bin_path = os.path.join(tmpdir, filename.replace(".ao", ""))
     build_cmd = [AIONC, "build"]
+    dep_flags = []
+    for dep in opts.get("deps", []):
+        if dep not in dep_certs:
+            cpath = os.path.join(tmpdir, f"std_{dep}.cert.json")
+            run_cmd([AIONC, "check", "--emit-cert", cpath, f"src/stdlib/{dep}"])
+            dep_certs[dep] = cpath
+        dep_flags += ["--dep-cert", dep_certs[dep]]
+    build_cmd += dep_flags
     if "c_src" in opts:
         build_cmd += ["--c-src", opts["c_src"]]
     build_cmd += [rel, "-o", bin_path]
@@ -148,14 +166,17 @@ def execute_example(filename: str, opts: dict, tmpdir: str):
     blocks = []
     if "c_src" in opts:
         cmd_disp = f"$ aionc build --c-src {opts['c_src']} {rel} -o app && ./app"
+    elif opts.get("deps"):
+        dstr = " ".join(f"--dep-cert {d}.cert.json" for d in opts["deps"])
+        cmd_disp = f"$ aionc build {dstr} {rel} -o app && ./app"
     else:
         cmd_disp = f"$ aionc build {rel} -o app && ./app"
     blocks.append((cmd_disp, stdout.strip()))
 
     if opts.get("cert"):
         cert_path = os.path.join(tmpdir, filename + ".cert.json")
-        run_cmd([AIONC, "check", "--emit-cert", cert_path, rel])
-        run_cmd([AIONC, "verify-cert", rel, cert_path])
+        run_cmd([AIONC, "check"] + dep_flags + ["--emit-cert", cert_path, rel])
+        run_cmd([AIONC, "verify-cert"] + dep_flags + [rel, cert_path])
         with open(cert_path) as f:
             cert = json.load(f)
         summary = [f'status: "{cert["status"]}"  ({len(cert["obligations"])} obligations proven, 0 unknown)']
@@ -508,11 +529,12 @@ def main():
     ]
 
     with tempfile.TemporaryDirectory(prefix="aion_by_example_") as tmpdir:
+        dep_certs = {}
         for idx, (filename, slug, title, opts) in enumerate(EXAMPLES):
             src_path = os.path.join(EXAMPLES_DIR, filename)
             with open(src_path) as f:
                 src = f.read()
-            blocks = execute_example(filename, opts, tmpdir)
+            blocks = execute_example(filename, opts, tmpdir, dep_certs)
             page_html = render_example_page(idx, filename, slug, title, src, blocks)
             with open(os.path.join(DOCS_DIR, f"{slug}.html"), "w") as f:
                 f.write(page_html)

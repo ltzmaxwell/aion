@@ -1,0 +1,23 @@
+// `defer` schedules a cleanup statement to run in LIFO (last-in, first-out)
+// order when the enclosing function returns — whether on normal completion
+// or on any early `return`, just like Go.
+package main
+
+func work(fail_early bool) i64 {
+    defer print_str("[close-db] ")
+    defer print_str("[unlock] ")
+
+    if fail_early {
+        print_str("abort -> ")
+        return -1
+    }
+    print_str("commit -> ")
+    return 0
+}
+
+func main() i64 {
+    work(true)
+    work(false)
+    print_str("\n")
+    return 0
+}

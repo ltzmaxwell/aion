@@ -24,7 +24,7 @@
 
   <table class="annotated">
     <tbody>
-      <tr><td class="docs"><p><em>Aion by Example</em> is a hands-on introduction to Aion v0.2 using annotated, runnable programs — inspired by Go by Example.</p><p>Every Aion program belongs to a <code>package</code> and starts in <code>main()</code>. Today Aion prints numeric outputs via <code>print_tensor</code>, and every compiled native binary checks for zero memory leaks on exit.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p><code>func main() i64</code> returns the process exit code (<code>0</code> = success).</p></td><td class="code"><pre><span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p><code>:=</code> creates an immutable binding with inferred type. <code>tensor_f32(...)</code> allocates an RC-owned <code>Tensor[f32]</code> that is automatically freed at scope exit — no garbage collector needed.</p></td><td class="code"><pre>    v := tensor_f32(<span class="nm">1.0</span>, <span class="nm">2.0</span>, <span class="nm">3.0</span>)
+      <tr><td class="docs"><p><em>Aion by Example</em> is a hands-on introduction to Aion using annotated, runnable programs — modeled after Go by Example.</p><p>Every Aion program belongs to a <code>package</code> and starts in <code>main()</code>. Every compiled native binary checks <code>aion<em>live</em>allocs == 0</code> on exit to guarantee zero memory leaks without a garbage collector.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p><code>func main() i64</code> returns the process exit code (<code>0</code> = success).</p></td><td class="code"><pre><span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p><code>print_str</code> writes UTF-8/ASCII text directly to stdout.</p></td><td class="code"><pre>    print_str(<span class="st">&quot;hello world\n&quot;</span>)</pre></td></tr><tr><td class="docs"><p><code>:=</code> creates an immutable binding with inferred type. <code>tensor_f32(...)</code> allocates an RC-owned <code>Tensor[f32]</code> freed automatically at scope exit.</p></td><td class="code"><pre>    v := tensor_f32(<span class="nm">1.0</span>, <span class="nm">2.0</span>, <span class="nm">3.0</span>)
     print_tensor(v)
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
@@ -32,6 +32,7 @@
   </table>
 
   <div class="terminal"><pre><span class="cmd">$ aionc build examples/01_hello.ao -o app &amp;&amp; ./app</span>
+hello world
 1 2 3</pre></div>
 
   <div class="pager">
@@ -45,7 +46,7 @@
   </footer>
 </div>
 <script>
-const RAW_CODE = "// _Aion by Example_ is a hands-on introduction to Aion v0.2\n// using annotated, runnable programs \u2014 inspired by Go by Example.\n//\n// Every Aion program belongs to a `package` and starts in `main()`.\n// Today Aion prints numeric outputs via `print_tensor`, and every\n// compiled native binary checks for zero memory leaks on exit.\npackage main\n\n// `func main() i64` returns the process exit code (`0` = success).\nfunc main() i64 {\n    // `:=` creates an immutable binding with inferred type.\n    // `tensor_f32(...)` allocates an RC-owned `Tensor[f32]` that is\n    // automatically freed at scope exit \u2014 no garbage collector needed.\n    v := tensor_f32(1.0, 2.0, 3.0)\n    print_tensor(v)\n    return 0\n}\n";
+const RAW_CODE = "// _Aion by Example_ is a hands-on introduction to Aion using\n// annotated, runnable programs \u2014 modeled after Go by Example.\n//\n// Every Aion program belongs to a `package` and starts in `main()`.\n// Every compiled native binary checks `aion_live_allocs == 0` on exit\n// to guarantee zero memory leaks without a garbage collector.\npackage main\n\n// `func main() i64` returns the process exit code (`0` = success).\nfunc main() i64 {\n    // `print_str` writes UTF-8/ASCII text directly to stdout.\n    print_str(\"hello world\\n\")\n\n    // `:=` creates an immutable binding with inferred type.\n    // `tensor_f32(...)` allocates an RC-owned `Tensor[f32]` freed automatically at scope exit.\n    v := tensor_f32(1.0, 2.0, 3.0)\n    print_tensor(v)\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

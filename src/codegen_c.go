@@ -574,9 +574,13 @@ type cgen struct {
 	usePre    bool
 	err       error
 	kernels   map[string]int // --target=metal: @kernel fn -> pipeline slot
-	stmtPre   bytes.Buffer
-	stmtTemps []rcTemp
-	tempSeq   int
+	stmtPre    bytes.Buffer
+	stmtTemps  []rcTemp
+	tempSeq    int
+	loopScopes []int
+	defers     []Stmt
+	deferSeq   int
+	inDefer    bool
 }
 
 func buildNative(f *File, outBin string, cSources []string, blas bool, target string) error {
@@ -844,6 +848,8 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			walkCalls(s.Body, f)
 		case *RegionStmt:
 			walkCalls(s.Body, f)
+		case *DeferStmt:
+			walkCalls([]Stmt{s.Stmt}, f)
 		}
 	}
 }
@@ -1143,9 +1149,43 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 	}
 }
 
+func collectDefers(stmts []Stmt, out *[]Stmt) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *DeferStmt:
+			*out = append(*out, s.Stmt)
+		case *IfStmt:
+			collectDefers(s.Then, out)
+			collectDefers(s.Else, out)
+		case *WhileStmt:
+			collectDefers(s.Body, out)
+		case *RegionStmt:
+			collectDefers(s.Body, out)
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				collectDefers(arm.Body, out)
+			}
+		}
+	}
+}
+
+func (g *cgen) emitDefers(indent string) {
+	if g.inDefer || len(g.defers) == 0 {
+		return
+	}
+	g.inDefer = true
+	for i := len(g.defers) - 1; i >= 0; i-- {
+		fmt.Fprintf(g.buf, "%sif (_def_%d) {\n", indent, i)
+		g.block([]Stmt{g.defers[i]}, indent+"    ", "", true)
+		fmt.Fprintf(g.buf, "%s}\n", indent)
+	}
+	g.inDefer = false
+}
+
 // emitFn emits fn as plain C, or (tape) as aion_tp_<fn> replayed on the AD tape.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
-	g.fn, g.tape, g.scopes = fn, tape, nil
+	g.fn, g.tape, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, tape, nil, nil, nil, 0, false
+	collectDefers(fn.Body, &g.defers)
 	var buf bytes.Buffer
 	g.buf = &buf
 	if tape {
@@ -1154,6 +1194,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 		fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name), ""))
 	}
 	g.prologue(&buf, fn)
+	for i := range g.defers {
+		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
+	}
 	if k, ok := g.kernels[fn.Name]; ok && !tape {
 		buf.WriteString(g.metalDispatch(fn, k))
 	}
@@ -1173,6 +1216,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 		}
 	}
 	g.block(fn.Body, "    ", "", false)
+	g.emitDefers("    ")
 	for _, t := range g.scopes[0].owned {
 		fmt.Fprintf(&buf, "    aion_rc_dec(%s.data);\n", t)
 	}
@@ -1413,7 +1457,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
 			}
+			g.loopScopes = append(g.loopScopes, len(g.scopes))
 			g.block(s.Body, indent+"    ", arena, true)
+			g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
 			if !g.tape {
 				for _, inv := range s.Invariants {
 					ic, it := g.expr(inv.Expr)
@@ -1423,6 +1469,38 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 			}
 			fmt.Fprintf(buf, "%s}\n", indent)
+		case *BreakStmt:
+			if len(g.loopScopes) > 0 {
+				baseIdx := g.loopScopes[len(g.loopScopes)-1]
+				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
+					for _, t := range g.scopes[i].owned {
+						fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, t)
+					}
+					for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
+						rc := g.scopes[i].ownedRC[j]
+						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
+					}
+				}
+			}
+			fmt.Fprintf(buf, "%sbreak;\n", indent)
+		case *ContinueStmt:
+			if len(g.loopScopes) > 0 {
+				baseIdx := g.loopScopes[len(g.loopScopes)-1]
+				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
+					for _, t := range g.scopes[i].owned {
+						fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, t)
+					}
+					for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
+						rc := g.scopes[i].ownedRC[j]
+						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
+					}
+				}
+			}
+			fmt.Fprintf(buf, "%scontinue;\n", indent)
+		case *DeferStmt:
+			idx := g.deferSeq
+			g.deferSeq++
+			fmt.Fprintf(buf, "%s_def_%d = 1;\n", indent, idx)
 		case *RegionStmt:
 			arenaVar := "_arena_" + s.Name
 			fmt.Fprintf(buf, "%s{\n", indent)
@@ -1562,6 +1640,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), g.val(c, t, retTy))
 	}
 	g.flushTemps(indent + "    ")
+	g.emitDefers(indent + "    ")
 	keep := ""
 	if id, ok := s.Value.(*IdentExpr); ok {
 		keep = id.Name
@@ -1647,6 +1726,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return fmt.Sprintf("%dLL", ex.Val), "i64"
 	case *FloatLitExpr:
 		return ex.Text, "flit"
+	case *BoolLitExpr:
+		if ex.Val {
+			return "1", "bool"
+		}
+		return "0", "bool"
 	case *StrLitExpr:
 		return fmt.Sprintf("aion_str_lit(%s)", strconv.Quote(ex.Val)), "str"
 	case *IdentExpr:
@@ -1660,6 +1744,9 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return ex.Name, ty
 	case *UnaryExpr:
 		c, t := g.expr(ex.X)
+		if ex.Op == "!" {
+			return fmt.Sprintf("(!(%s))", g.val(c, t, t)), "bool"
+		}
 		if g.tape && t == "f32" {
 			return fmt.Sprintf("aion_t_neg(_T, %s)", c), "f32"
 		}
@@ -1787,6 +1874,8 @@ func (g *cgen) expr(e Expr) (string, string) {
 				return fmt.Sprintf("(%s %s %s)", lc, ex.Op, rc), "flit"
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
+		case "&", "|", "^", "<<", ">>":
+			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "i64"), ex.Op, g.val(rc, rt, "i64")), "i64"
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"
 		default:

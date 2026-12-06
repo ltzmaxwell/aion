@@ -1,0 +1,51 @@
+// Tagged `enum` types and exhaustive `match` statements provide algebraic
+// data types (like `Result`/`Option`) without null pointer exceptions.
+// Missing a variant without a `_ =>` wildcard is a compile error (`E208_NON_EXHAUSTIVE_MATCH`).
+package main
+
+enum ParseResult {
+    Ok(i64)
+    Err(str)
+    Empty
+}
+
+func parse_port(s str) ParseResult {
+    if len(s) == 0 {
+        return ParseResult.Empty
+    }
+    p := str_to_i64(s)
+    if p <= 0 || p > 65535 {
+        return ParseResult.Err("invalid port: " + s)
+    }
+    return ParseResult.Ok(p)
+}
+
+func show(r ParseResult) i64 {
+    match r {
+        Ok(port) => {
+            print_str("ok:")
+            print_i64(port)
+            print_str(" ")
+            return port
+        }
+        Err(msg) => {
+            print_str("err:")
+            print_str(msg)
+            print_str(" ")
+            return -1
+        }
+        Empty => {
+            print_str("empty ")
+            return 0
+        }
+    }
+    return 0
+}
+
+func main() i64 {
+    show(parse_port("8888"))
+    show(parse_port("-1"))
+    show(parse_port(""))
+    print_str("\n")
+    return 0
+}

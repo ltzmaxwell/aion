@@ -78,6 +78,7 @@ type Contract struct {
 type FnDecl struct {
 	Attr      string // "", "pure", "kernel"
 	ExternABI string // e.g. "C" for extern "C" declarations
+	Recv      *Param // optional method receiver: func (v mut Vault) deposit(...)
 	Name      string
 	DimParams []string
 	Params    []Param
@@ -286,3 +287,29 @@ type MatchStmt struct {
 }
 
 func (s *MatchStmt) stmtSpan() Span { return s.Span }
+
+type BoolLitExpr struct {
+	Val  bool
+	Span Span
+}
+
+func (e *BoolLitExpr) exprSpan() Span { return e.Span }
+
+type BreakStmt struct {
+	Span Span
+}
+
+func (s *BreakStmt) stmtSpan() Span { return s.Span }
+
+type ContinueStmt struct {
+	Span Span
+}
+
+func (s *ContinueStmt) stmtSpan() Span { return s.Span }
+
+type DeferStmt struct {
+	Stmt Stmt
+	Span Span
+}
+
+func (s *DeferStmt) stmtSpan() Span { return s.Span }

@@ -1,16 +1,18 @@
-// _Aion by Example_ is a hands-on introduction to Aion v0.2
-// using annotated, runnable programs — inspired by Go by Example.
+// _Aion by Example_ is a hands-on introduction to Aion using
+// annotated, runnable programs — modeled after Go by Example.
 //
 // Every Aion program belongs to a `package` and starts in `main()`.
-// Today Aion prints numeric outputs via `print_tensor`, and every
-// compiled native binary checks for zero memory leaks on exit.
+// Every compiled native binary checks `aion_live_allocs == 0` on exit
+// to guarantee zero memory leaks without a garbage collector.
 package main
 
 // `func main() i64` returns the process exit code (`0` = success).
 func main() i64 {
+    // `print_str` writes UTF-8/ASCII text directly to stdout.
+    print_str("hello world\n")
+
     // `:=` creates an immutable binding with inferred type.
-    // `tensor_f32(...)` allocates an RC-owned `Tensor[f32]` that is
-    // automatically freed at scope exit — no garbage collector needed.
+    // `tensor_f32(...)` allocates an RC-owned `Tensor[f32]` freed automatically at scope exit.
     v := tensor_f32(1.0, 2.0, 3.0)
     print_tensor(v)
     return 0

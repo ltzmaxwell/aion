@@ -44,6 +44,12 @@ const (
 	TokGe     // >=
 	TokAnd    // &&
 	TokOr     // ||
+	TokBang   // !
+	TokBitAnd // &
+	TokBitOr  // |
+	TokBitXor // ^
+	TokShl    // <<
+	TokShr    // >>
 )
 
 type Token struct {
@@ -208,6 +214,10 @@ func lex(src string) []Token {
 				kind = TokAnd
 			case "||":
 				kind = TokOr
+			case "<<":
+				kind = TokShl
+			case ">>":
+				kind = TokShr
 			default:
 				matched = false
 			}
@@ -265,6 +275,14 @@ func lex(src string) []Token {
 			kind = TokLt
 		case '>':
 			kind = TokGt
+		case '!':
+			kind = TokBang
+		case '&':
+			kind = TokBitAnd
+		case '|':
+			kind = TokBitOr
+		case '^':
+			kind = TokBitXor
 		default:
 			continue
 		}

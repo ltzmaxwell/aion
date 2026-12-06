@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Deterministic Maps &amp; SHA-256</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>13. Deterministic Maps &amp; SHA-256</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Unlike Go&#x27;s randomized maps, Aion&#x27;s <code>Map[K, V]</code> keeps keys sorted lexicographically so <code>map_keys(m)</code> is 100% deterministic regardless of insertion order — critical for verifiable state machines and realms.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Insert keys in unsorted order.</p></td><td class="code"><pre>    <span class="kw">var</span> ledger = make(<span class="ty">Map</span>[<span class="ty">str</span>, <span class="ty">i64</span>])
+    map_set(<span class="kw">mut</span> ledger, <span class="st">&quot;charlie&quot;</span>, <span class="nm">30</span>)
+    map_set(<span class="kw">mut</span> ledger, <span class="st">&quot;alice&quot;</span>, <span class="nm">100</span>)
+    map_set(<span class="kw">mut</span> ledger, <span class="st">&quot;bob&quot;</span>, <span class="nm">50</span>)
+    map_set(<span class="kw">mut</span> ledger, <span class="st">&quot;alice&quot;</span>, <span class="nm">125</span>)</pre></td></tr><tr><td class="docs"><p><code>map_keys</code> always iterates in canonical sorted order: alice, bob, charlie.</p></td><td class="code"><pre>    ks := map_keys(ledger)
+    <span class="kw">var</span> summary <span class="ty">str</span> = <span class="st">&quot;&quot;</span>
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(ks) {
+        <span class="kw">if</span> i &gt; <span class="nm">0</span> {
+            summary = summary + <span class="st">&quot;,&quot;</span>
+        }
+        k := ks[i]
+        summary = summary + k + <span class="st">&quot;=&quot;</span> + i64_to_str(map_get(ledger, k))
+        i++
+    }</pre></td></tr><tr><td class="docs"><p>Built-in zero-dependency FIPS 180-4 SHA-256 hash.</p></td><td class="code"><pre>    digest := sha256_hex(summary)
+    print_str(<span class="st">&quot;summary=&quot;</span>)
+    print_str(summary)
+    print_str(<span class="st">&quot;\nsha256=&quot;</span>)
+    print_str(digest)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/22_maps_sha256.ao -o app &amp;&amp; ./app</span>
+summary=alice=125,bob=50,charlie=30
+sha256=aba8576f22a33705510c5845b3ffd6c3787fde28c34bf605fb479ce293fb1072</pre></div>
+
+  <div class="pager">
+    <div><a href="enums-and-match.html">&larr; Tagged Enums &amp; Exhaustive Match</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="borrowing-and-regions.html">Borrowing, Mut, Move &amp; Regions &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/22_maps_sha256.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Unlike Go's randomized maps, Aion's `Map[K, V]` keeps keys sorted\n// lexicographically so `map_keys(m)` is 100% deterministic regardless\n// of insertion order \u2014 critical for verifiable state machines and realms.\npackage main\n\nfunc main() i64 {\n    // Insert keys in unsorted order.\n    var ledger = make(Map[str, i64])\n    map_set(mut ledger, \"charlie\", 30)\n    map_set(mut ledger, \"alice\", 100)\n    map_set(mut ledger, \"bob\", 50)\n    map_set(mut ledger, \"alice\", 125)\n\n    // `map_keys` always iterates in canonical sorted order: alice, bob, charlie.\n    ks := map_keys(ledger)\n    var summary str = \"\"\n    var i i64 = 0\n    for i < len(ks) {\n        if i > 0 {\n            summary = summary + \",\"\n        }\n        k := ks[i]\n        summary = summary + k + \"=\" + i64_to_str(map_get(ledger, k))\n        i++\n    }\n\n    // Built-in zero-dependency FIPS 180-4 SHA-256 hash.\n    digest := sha256_hex(summary)\n    print_str(\"summary=\")\n    print_str(summary)\n    print_str(\"\\nsha256=\")\n    print_str(digest)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

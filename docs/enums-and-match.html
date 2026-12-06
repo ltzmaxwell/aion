@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Tagged Enums &amp; Exhaustive Match</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>12. Tagged Enums &amp; Exhaustive Match</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Tagged <code>enum</code> types and exhaustive <code>match</code> statements provide algebraic data types (like <code>Result</code>/<code>Option</code>) without null pointer exceptions. Missing a variant without a <code><em> =&gt;</code> wildcard is a compile error (<code>E208</em>NON<em>EXHAUSTIVE</em>MATCH</code>).</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">enum</span> ParseResult {
+    Ok(<span class="ty">i64</span>)
+    Err(<span class="ty">str</span>)
+    Empty
+}
+
+<span class="kw">func</span> parse_port(s <span class="ty">str</span>) ParseResult {
+    <span class="kw">if</span> len(s) == <span class="nm">0</span> {
+        <span class="kw">return</span> ParseResult.Empty
+    }
+    p := str_to_i64(s)
+    <span class="kw">if</span> p &lt;= <span class="nm">0</span> || p &gt; <span class="nm">65535</span> {
+        <span class="kw">return</span> ParseResult.Err(<span class="st">&quot;invalid port: &quot;</span> + s)
+    }
+    <span class="kw">return</span> ParseResult.Ok(p)
+}
+
+<span class="kw">func</span> show(r ParseResult) <span class="ty">i64</span> {
+    <span class="kw">match</span> r {
+        Ok(port) =&gt; {
+            print_str(<span class="st">&quot;ok:&quot;</span>)
+            print_i64(port)
+            print_str(<span class="st">&quot; &quot;</span>)
+            <span class="kw">return</span> port
+        }
+        Err(msg) =&gt; {
+            print_str(<span class="st">&quot;err:&quot;</span>)
+            print_str(msg)
+            print_str(<span class="st">&quot; &quot;</span>)
+            <span class="kw">return</span> -<span class="nm">1</span>
+        }
+        Empty =&gt; {
+            print_str(<span class="st">&quot;empty &quot;</span>)
+            <span class="kw">return</span> <span class="nm">0</span>
+        }
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    show(parse_port(<span class="st">&quot;8888&quot;</span>))
+    show(parse_port(<span class="st">&quot;-1&quot;</span>))
+    show(parse_port(<span class="st">&quot;&quot;</span>))
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/19_enums_match.ao -o app &amp;&amp; ./app</span>
+ok:8888 err:invalid port: -1 empty</pre></div>
+
+  <div class="pager">
+    <div><a href="strings.html">&larr; Strings &amp; Byte Conversions</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="maps-and-sha256.html">Deterministic Maps &amp; SHA-256 &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/19_enums_match.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Tagged `enum` types and exhaustive `match` statements provide algebraic\n// data types (like `Result`/`Option`) without null pointer exceptions.\n// Missing a variant without a `_ =>` wildcard is a compile error (`E208_NON_EXHAUSTIVE_MATCH`).\npackage main\n\nenum ParseResult {\n    Ok(i64)\n    Err(str)\n    Empty\n}\n\nfunc parse_port(s str) ParseResult {\n    if len(s) == 0 {\n        return ParseResult.Empty\n    }\n    p := str_to_i64(s)\n    if p <= 0 || p > 65535 {\n        return ParseResult.Err(\"invalid port: \" + s)\n    }\n    return ParseResult.Ok(p)\n}\n\nfunc show(r ParseResult) i64 {\n    match r {\n        Ok(port) => {\n            print_str(\"ok:\")\n            print_i64(port)\n            print_str(\" \")\n            return port\n        }\n        Err(msg) => {\n            print_str(\"err:\")\n            print_str(msg)\n            print_str(\" \")\n            return -1\n        }\n        Empty => {\n            print_str(\"empty \")\n            return 0\n        }\n    }\n    return 0\n}\n\nfunc main() i64 {\n    show(parse_port(\"8888\"))\n    show(parse_port(\"-1\"))\n    show(parse_port(\"\"))\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

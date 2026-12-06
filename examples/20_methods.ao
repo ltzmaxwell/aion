@@ -1,0 +1,39 @@
+// Structs support Go/Gno-style methods with explicit mutability on the
+// receiver: `(v mut Vault)` can mutate fields, while `(v Vault)` is a
+// read-only borrow (`E103_IMMUTABLE_MUT` if mutated or called on an immutable value).
+package main
+
+type Vault struct {
+    balance i64
+    limit   i64
+}
+
+// Mutable receiver method with inline proof contracts!
+func (v mut Vault) deposit(amt i64) i64
+    requires v.balance >= 0 && amt >= 0 && v.balance + amt <= v.limit
+    ensures  result >= 0 && result <= v.limit
+{
+    v.balance += amt
+    return v.balance
+}
+
+// Read-only receiver method: cannot mutate `v`.
+func (v Vault) available() i64
+    requires v.balance >= 0 && v.limit >= v.balance
+    ensures  result >= 0
+{
+    return v.limit - v.balance
+}
+
+func main() i64 {
+    var v = Vault{balance: 100, limit: 500}
+    v.deposit(175)
+    rem := v.available()
+
+    print_str("balance=")
+    print_i64(v.balance)
+    print_str(" available=")
+    print_i64(rem)
+    print_str("\n")
+    return 0
+}

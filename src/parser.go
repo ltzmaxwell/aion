@@ -253,11 +253,46 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	} else {
 		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected \"func\" or \"fn\", got %q", p.peek().Text))
 	}
+	// Optional Go/Gno-style method receiver: func (v mut Vault) name(...) or func (mut v Vault) name(...) or func (v Vault) name(...)
+	if p.peek().Kind == TokLParen {
+		p.next()
+		rsp := p.peek().Span
+		rmode := ModeValue
+		if p.peek().Kind == TokIdent && p.peek().Text == "mut" {
+			rmode = ModeMut
+			p.next()
+		}
+		rname, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		if p.peek().Kind == TokIdent && p.peek().Text == "mut" {
+			rmode = ModeMut
+			p.next()
+		}
+		if p.peek().Kind == TokColon {
+			p.next()
+		}
+		rty, err := p.parseType()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(TokRParen, ")"); err != nil {
+			return nil, err
+		}
+		recv := Param{Mode: rmode, Name: rname.Text, Type: rty, Span: rsp}
+		fn.Recv = &recv
+		fn.Params = append(fn.Params, recv)
+	}
 	nameTok, err := p.expectIdent()
 	if err != nil {
 		return nil, err
 	}
-	fn.Name = nameTok.Text
+	if fn.Recv != nil {
+		fn.Name = fn.Recv.Type.Name + "." + nameTok.Text
+	} else {
+		fn.Name = nameTok.Text
+	}
 
 	// Optional symbolic dim parameters: [B: dim, T: dim] or [B, T dim] or [D dim]
 	if p.peek().Kind == TokLBracket {
@@ -666,6 +701,22 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			}
 			return &MatchStmt{Expr: scrut, Arms: arms, Span: t.Span}, nil
 
+		case "break":
+			p.next()
+			return &BreakStmt{Span: t.Span}, nil
+
+		case "continue":
+			p.next()
+			return &ContinueStmt{Span: t.Span}, nil
+
+		case "defer":
+			p.next()
+			sub, err := p.parseStmt()
+			if err != nil {
+				return nil, err
+			}
+			return &DeferStmt{Stmt: sub, Span: t.Span}, nil
+
 		case "region":
 			p.next()
 			rname, err := p.expectIdent()
@@ -762,7 +813,7 @@ func (p *Parser) parseAnd() (Expr, *Diagnostic) {
 }
 
 func (p *Parser) parseCmp() (Expr, *Diagnostic) {
-	left, err := p.parseAdd()
+	left, err := p.parseBitOr()
 	if err != nil {
 		return nil, err
 	}
@@ -771,6 +822,70 @@ func (p *Parser) parseCmp() (Expr, *Diagnostic) {
 		if k != TokEq && k != TokNeq && k != TokLt && k != TokLe && k != TokGt && k != TokGe {
 			break
 		}
+		op := p.next()
+		right, err := p.parseBitOr()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}
+	}
+	return left, nil
+}
+
+func (p *Parser) parseBitOr() (Expr, *Diagnostic) {
+	left, err := p.parseBitXor()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().Kind == TokBitOr {
+		op := p.next()
+		right, err := p.parseBitXor()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}
+	}
+	return left, nil
+}
+
+func (p *Parser) parseBitXor() (Expr, *Diagnostic) {
+	left, err := p.parseBitAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().Kind == TokBitXor {
+		op := p.next()
+		right, err := p.parseBitAnd()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}
+	}
+	return left, nil
+}
+
+func (p *Parser) parseBitAnd() (Expr, *Diagnostic) {
+	left, err := p.parseShift()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().Kind == TokBitAnd {
+		op := p.next()
+		right, err := p.parseShift()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}
+	}
+	return left, nil
+}
+
+func (p *Parser) parseShift() (Expr, *Diagnostic) {
+	left, err := p.parseAdd()
+	if err != nil {
+		return nil, err
+	}
+	for p.peek().Kind == TokShl || p.peek().Kind == TokShr {
 		op := p.next()
 		right, err := p.parseAdd()
 		if err != nil {
@@ -844,8 +959,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			return lit, nil
 		}
 		return &UnaryExpr{Op: "-", X: x, Span: t.Span}, nil
+	case TokBang:
+		p.next()
+		x, err := p.parsePrimary()
+		if err != nil {
+			return nil, err
+		}
+		return &UnaryExpr{Op: "!", X: x, Span: t.Span}, nil
 	case TokIdent:
 		p.next()
+		if t.Text == "true" || t.Text == "false" {
+			return &BoolLitExpr{Val: t.Text == "true", Span: t.Span}, nil
+		}
 		expr = &IdentExpr{Name: t.Text, Span: t.Span}
 	case TokLParen:
 		p.next()

@@ -1,0 +1,32 @@
+// Aion supports `bool` literals (`true`, `false`), logical `!`, `&&`, `||`,
+// and full 64-bit bitwise arithmetic (`&`, `|`, `^`, `<<`, `>>`) — essential
+// for cryptography, binary codecs, and deterministic VM gas accounting.
+package main
+
+func main() i64 {
+    // Bitwise shifts, OR, AND, and XOR.
+    flags := (1 << 5) | (1 << 2) // 32 | 4 = 36
+    masked := flags & 12         // 4
+    flipped := flags ^ 15        // 43
+    shifted := flipped >> 1      // 21
+
+    // Boolean negation `!` and `true`/`false` literals.
+    ready := true
+    var ok i64 = 0
+    if ready && !false {
+        ok = 1
+    }
+
+    print_str("flags=")
+    print_i64(flags)
+    print_str(" masked=")
+    print_i64(masked)
+    print_str(" flipped=")
+    print_i64(flipped)
+    print_str(" shifted=")
+    print_i64(shifted)
+    print_str(" ok=")
+    print_i64(ok)
+    print_str("\n")
+    return 0
+}

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Booleans &amp; Bitwise Operators</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>4. Booleans &amp; Bitwise Operators</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Aion supports <code>bool</code> literals (<code>true</code>, <code>false</code>), logical <code>!</code>, <code>&amp;&amp;</code>, <code>||</code>, and full 64-bit bitwise arithmetic (<code>&amp;</code>, <code>|</code>, <code>^</code>, <code>&lt;&lt;</code>, <code>&gt;&gt;</code>) — essential for cryptography, binary codecs, and deterministic VM gas accounting.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Bitwise shifts, OR, AND, and XOR.</p></td><td class="code"><pre>    flags := (<span class="nm">1</span> &lt;&lt; <span class="nm">5</span>) | (<span class="nm">1</span> &lt;&lt; <span class="nm">2</span>) <span class="cm">// 32 | 4 = 36</span>
+    masked := flags &amp; <span class="nm">12</span>         <span class="cm">// 4</span>
+    flipped := flags ^ <span class="nm">15</span>        <span class="cm">// 43</span>
+    shifted := flipped &gt;&gt; <span class="nm">1</span>      <span class="cm">// 21</span></pre></td></tr><tr><td class="docs"><p>Boolean negation <code>!</code> and <code>true</code>/<code>false</code> literals.</p></td><td class="code"><pre>    ready := <span class="kw">true</span>
+    <span class="kw">var</span> ok <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">if</span> ready &amp;&amp; !<span class="kw">false</span> {
+        ok = <span class="nm">1</span>
+    }
+
+    print_str(<span class="st">&quot;flags=&quot;</span>)
+    print_i64(flags)
+    print_str(<span class="st">&quot; masked=&quot;</span>)
+    print_i64(masked)
+    print_str(<span class="st">&quot; flipped=&quot;</span>)
+    print_i64(flipped)
+    print_str(<span class="st">&quot; shifted=&quot;</span>)
+    print_i64(shifted)
+    print_str(<span class="st">&quot; ok=&quot;</span>)
+    print_i64(ok)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/15_booleans_bitwise.ao -o app &amp;&amp; ./app</span>
+flags=36 masked=4 flipped=43 shifted=21 ok=1</pre></div>
+
+  <div class="pager">
+    <div><a href="control-flow.html">&larr; If / Else &amp; For Loops</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="break-and-continue.html">Break &amp; Continue (Zero-GC) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/15_booleans_bitwise.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Aion supports `bool` literals (`true`, `false`), logical `!`, `&&`, `||`,\n// and full 64-bit bitwise arithmetic (`&`, `|`, `^`, `<<`, `>>`) \u2014 essential\n// for cryptography, binary codecs, and deterministic VM gas accounting.\npackage main\n\nfunc main() i64 {\n    // Bitwise shifts, OR, AND, and XOR.\n    flags := (1 << 5) | (1 << 2) // 32 | 4 = 36\n    masked := flags & 12         // 4\n    flipped := flags ^ 15        // 43\n    shifted := flipped >> 1      // 21\n\n    // Boolean negation `!` and `true`/`false` literals.\n    ready := true\n    var ok i64 = 0\n    if ready && !false {\n        ok = 1\n    }\n\n    print_str(\"flags=\")\n    print_i64(flags)\n    print_str(\" masked=\")\n    print_i64(masked)\n    print_str(\" flipped=\")\n    print_i64(flipped)\n    print_str(\" shifted=\")\n    print_i64(shifted)\n    print_str(\" ok=\")\n    print_i64(ok)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

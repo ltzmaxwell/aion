@@ -1,0 +1,52 @@
+// Dynamic slices (`[]i64`, `[]u8`, `[]f32`, `[]str`) are Perceus RC-managed
+// with zero garbage collection, bounds-checked indexing, sub-slicing (`s[lo:hi]`),
+// in-place `push(mut s, v)`, and copy-on-write `append(s, v)`.
+package main
+
+// The built-in prover tracks `len(xs)` in `requires`, `ensures`, and `invariant`!
+func sum_nonneg(xs []i64) i64
+    requires len(xs) >= 0
+    ensures  result >= 0
+{
+    var i i64 = 0
+    var acc i64 = 0
+    for i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+        invariant acc >= 0
+    {
+        v := xs[i]
+        if v >= 0 {
+            acc += v
+        }
+        i++
+    }
+    return acc
+}
+
+func main() i64 {
+    var nums = make([]i64, 0)
+    push(mut nums, 10)
+    push(mut nums, 20)
+    push(mut nums, 30)
+    nums = append(nums, 40)
+    nums[1] = 25
+
+    // Sub-slice copies elements [1, 3) into a fresh RC-owned slice.
+    mid := nums[1:3]
+
+    // Nested `[]str` slices free every element cleanly on scope exit (0 leaks).
+    var tags = make([]str, 0)
+    push(mut tags, "zero-gc")
+    push(mut tags, "verified")
+
+    print_str("total=")
+    print_i64(sum_nonneg(nums))
+    print_str(" mid=")
+    print_i64(sum_nonneg(mid))
+    print_str(" tags=")
+    print_str(tags[0])
+    print_str(",")
+    print_str(tags[1])
+    print_str("\n")
+    return 0
+}

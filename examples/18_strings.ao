@@ -1,0 +1,32 @@
+// Strings (`str`) are immutable, length-tracked UTF-8/ASCII values.
+// String literals incur zero heap allocations; dynamic strings produced by
+// `+`, `s[lo:hi]`, `i64_to_str`, or `bytes_to_str` are freed deterministically
+// by Perceus RC (including intermediate temporaries in `a + b + c`).
+package main
+
+func main() i64 {
+    greeting := "hello, " + "aion" + "!"
+    pos := str_find(greeting, "aion")
+    lang := greeting[7:11]
+
+    // Convert between integers, strings, and mutable `[]u8` byte slices.
+    n := str_to_i64("2026")
+    ns := i64_to_str(n + 1)
+
+    var raw = str_to_bytes("http")
+    raw[0] = 72 // 'H'
+    fixed := bytes_to_str(raw)
+
+    print_str("greeting=")
+    print_str(greeting)
+    print_str(" pos=")
+    print_i64(pos)
+    print_str(" lang=")
+    print_str(lang)
+    print_str(" next_year=")
+    print_str(ns)
+    print_str(" fixed=")
+    print_str(fixed)
+    print_str("\n")
+    return 0
+}

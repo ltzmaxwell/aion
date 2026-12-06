@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: HTTP/1.1 Parsing &amp; Responses (std/http)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>18. HTTP/1.1 Parsing &amp; Responses (std/http)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Certified <code>std/http</code> parses HTTP/1.1 requests (method, path, query map, headers, body) and builds HTTP/1.1 wire responses — powering zero-GC servers like <code>apps/aion-http</code> and <code>apps/aion-land</code> (<code>aionweb</code>).</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">import</span> <span class="st">&quot;std/http&quot;</span>
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    raw := <span class="st">&quot;GET /r/bank?addr=alice&amp;format=json HTTP/1.1\r\nHost: aion.land\r\n\r\n&quot;</span>
+    method := http.parse_method(raw)
+    target := http.parse_target(raw)
+    path := http.parse_path(target)
+    q := http.parse_query(target)
+    hdrs := http.parse_headers(raw)
+
+    body := <span class="st">&quot;{\&quot;addr\&quot;:\&quot;&quot;</span> + map_get(q, <span class="st">&quot;addr&quot;</span>) + <span class="st">&quot;\&quot;,\&quot;balance\&quot;:825}&quot;</span>
+    resp := http.response(<span class="nm">200</span>, <span class="st">&quot;application/json&quot;</span>, body)
+
+    print_str(method)
+    print_str(<span class="st">&quot; &quot;</span>)
+    print_str(path)
+    print_str(<span class="st">&quot; host=&quot;</span>)
+    print_str(map_get(hdrs, <span class="st">&quot;Host&quot;</span>))
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    print_str(resp)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build --dep-cert http.cert.json examples/24_http_and_files.ao -o app &amp;&amp; ./app</span>
+GET /r/bank host=aion.land
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 30
+Connection: close
+
+{&quot;addr&quot;:&quot;alice&quot;,&quot;balance&quot;:825}</pre></div>
+
+  <div class="pager">
+    <div><a href="json-encoding.html">&larr; Certified JSON &amp; State Roots (std/encoding)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="tensors.html">Tensors, Shapes &amp; bf16 &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/24_http_and_files.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Certified `std/http` parses HTTP/1.1 requests (method, path, query map,\n// headers, body) and builds HTTP/1.1 wire responses \u2014 powering zero-GC\n// servers like `apps/aion-http` and `apps/aion-land` (`aionweb`).\npackage main\n\nimport \"std/http\"\n\nfunc main() i64 {\n    raw := \"GET /r/bank?addr=alice&format=json HTTP/1.1\\r\\nHost: aion.land\\r\\n\\r\\n\"\n    method := http.parse_method(raw)\n    target := http.parse_target(raw)\n    path := http.parse_path(target)\n    q := http.parse_query(target)\n    hdrs := http.parse_headers(raw)\n\n    body := \"{\\\"addr\\\":\\\"\" + map_get(q, \"addr\") + \"\\\",\\\"balance\\\":825}\"\n    resp := http.response(200, \"application/json\", body)\n\n    print_str(method)\n    print_str(\" \")\n    print_str(path)\n    print_str(\" host=\")\n    print_str(map_get(hdrs, \"Host\"))\n    print_str(\"\\n\")\n    print_str(resp)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

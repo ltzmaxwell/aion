@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Certified JSON &amp; State Roots (std/encoding)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>17. Certified JSON &amp; State Roots (std/encoding)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Certified <code>std/encoding</code> provides deterministic JSON escaping, canonical sorted-key JSON serialization, and SHA-256 state root commitments — pinned via <code>--dep-cert</code> so callers trust proofs in O(1).</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">import</span> <span class="st">&quot;std/encoding&quot;</span>
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> state = make(<span class="ty">Map</span>[<span class="ty">str</span>, <span class="ty">i64</span>])
+    map_set(<span class="kw">mut</span> state, <span class="st">&quot;treasury&quot;</span>, <span class="nm">50</span>)
+    map_set(<span class="kw">mut</span> state, <span class="st">&quot;alice&quot;</span>, <span class="nm">825</span>)
+    map_set(<span class="kw">mut</span> state, <span class="st">&quot;bob&quot;</span>, <span class="nm">325</span>)
+
+    json_str := encoding.json_map_i64(state)
+    root := encoding.state_root_i64(state)
+
+    print_str(<span class="st">&quot;json=&quot;</span>)
+    print_str(json_str)
+    print_str(<span class="st">&quot;\nroot=&quot;</span>)
+    print_str(root)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build --dep-cert encoding.cert.json examples/23_json_encoding.ao -o app &amp;&amp; ./app</span>
+json={&quot;alice&quot;:825,&quot;bob&quot;:325,&quot;treasury&quot;:50}
+root=a14ce2aa04c474d58a59e3b2aea6a5fe8b432aeef8b7611dcf16498d05120a9f</pre></div>
+
+  <div class="pager">
+    <div><a href="loop-invariants.html">&larr; Inductive Loop Invariants</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="http-and-files.html">HTTP/1.1 Parsing &amp; Responses (std/http) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/23_json_encoding.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Certified `std/encoding` provides deterministic JSON escaping,\n// canonical sorted-key JSON serialization, and SHA-256 state root\n// commitments \u2014 pinned via `--dep-cert` so callers trust proofs in O(1).\npackage main\n\nimport \"std/encoding\"\n\nfunc main() i64 {\n    var state = make(Map[str, i64])\n    map_set(mut state, \"treasury\", 50)\n    map_set(mut state, \"alice\", 825)\n    map_set(mut state, \"bob\", 325)\n\n    json_str := encoding.json_map_i64(state)\n    root := encoding.state_root_i64(state)\n\n    print_str(\"json=\")\n    print_str(json_str)\n    print_str(\"\\nroot=\")\n    print_str(root)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

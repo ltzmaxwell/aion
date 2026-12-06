@@ -1,0 +1,23 @@
+// Certified `std/encoding` provides deterministic JSON escaping,
+// canonical sorted-key JSON serialization, and SHA-256 state root
+// commitments — pinned via `--dep-cert` so callers trust proofs in O(1).
+package main
+
+import "std/encoding"
+
+func main() i64 {
+    var state = make(Map[str, i64])
+    map_set(mut state, "treasury", 50)
+    map_set(mut state, "alice", 825)
+    map_set(mut state, "bob", 325)
+
+    json_str := encoding.json_map_i64(state)
+    root := encoding.state_root_i64(state)
+
+    print_str("json=")
+    print_str(json_str)
+    print_str("\nroot=")
+    print_str(root)
+    print_str("\n")
+    return 0
+}

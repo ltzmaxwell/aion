@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Struct Methods</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>8. Struct Methods</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Structs support Go/Gno-style methods with explicit mutability on the receiver: <code>(v mut Vault)</code> can mutate fields, while <code>(v Vault)</code> is a read-only borrow (<code>E103<em>IMMUTABLE</em>MUT</code> if mutated or called on an immutable value).</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Vault <span class="kw">struct</span> {
+    balance <span class="ty">i64</span>
+    limit   <span class="ty">i64</span>
+}</pre></td></tr><tr><td class="docs"><p>Mutable receiver method with inline proof contracts!</p></td><td class="code"><pre><span class="kw">func</span> (v <span class="kw">mut</span> Vault) deposit(amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> v.balance &gt;= <span class="nm">0</span> &amp;&amp; amt &gt;= <span class="nm">0</span> &amp;&amp; v.balance + amt &lt;= v.limit
+    <span class="ct">ensures</span>  result &gt;= <span class="nm">0</span> &amp;&amp; result &lt;= v.limit
+{
+    v.balance += amt
+    <span class="kw">return</span> v.balance
+}</pre></td></tr><tr><td class="docs"><p>Read-only receiver method: cannot mutate <code>v</code>.</p></td><td class="code"><pre><span class="kw">func</span> (v Vault) available() <span class="ty">i64</span>
+    <span class="ct">requires</span> v.balance &gt;= <span class="nm">0</span> &amp;&amp; v.limit &gt;= v.balance
+    <span class="ct">ensures</span>  result &gt;= <span class="nm">0</span>
+{
+    <span class="kw">return</span> v.limit - v.balance
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> v = Vault{balance: <span class="nm">100</span>, limit: <span class="nm">500</span>}
+    v.deposit(<span class="nm">175</span>)
+    rem := v.available()
+
+    print_str(<span class="st">&quot;balance=&quot;</span>)
+    print_i64(v.balance)
+    print_str(<span class="st">&quot; available=&quot;</span>)
+    print_i64(rem)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/20_methods.ao -o app &amp;&amp; ./app</span>
+balance=275 available=225</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/20_methods.ao</span>
+status: &quot;proven&quot;  (4 obligations proven, 0 unknown)
+  [proven] Vault.deposit:14 (ensures)
+  [proven] Vault.available:23 (ensures)
+  [proven] main:30 (requires -&gt; Vault.deposit)
+  [proven] main:31 (requires -&gt; Vault.available)</pre></div>
+
+  <div class="pager">
+    <div><a href="structs.html">&larr; Structs</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="defer.html">Defer (LIFO Cleanup) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/20_methods.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Structs support Go/Gno-style methods with explicit mutability on the\n// receiver: `(v mut Vault)` can mutate fields, while `(v Vault)` is a\n// read-only borrow (`E103_IMMUTABLE_MUT` if mutated or called on an immutable value).\npackage main\n\ntype Vault struct {\n    balance i64\n    limit   i64\n}\n\n// Mutable receiver method with inline proof contracts!\nfunc (v mut Vault) deposit(amt i64) i64\n    requires v.balance >= 0 && amt >= 0 && v.balance + amt <= v.limit\n    ensures  result >= 0 && result <= v.limit\n{\n    v.balance += amt\n    return v.balance\n}\n\n// Read-only receiver method: cannot mutate `v`.\nfunc (v Vault) available() i64\n    requires v.balance >= 0 && v.limit >= v.balance\n    ensures  result >= 0\n{\n    return v.limit - v.balance\n}\n\nfunc main() i64 {\n    var v = Vault{balance: 100, limit: 500}\n    v.deposit(175)\n    rem := v.available()\n\n    print_str(\"balance=\")\n    print_i64(v.balance)\n    print_str(\" available=\")\n    print_i64(rem)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

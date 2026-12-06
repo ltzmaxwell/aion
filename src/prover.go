@@ -762,6 +762,10 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.calls(s.Value)
 		case *ExprStmt:
 			p.calls(s.Expr)
+		case *DeferStmt:
+			p.walk([]Stmt{s.Stmt})
+		case *BreakStmt, *ContinueStmt:
+			// control jump inside loop
 		case *ReturnStmt:
 			if s.Value != nil {
 				p.calls(s.Value)

@@ -1,0 +1,59 @@
+package main
+
+// M25 Gate 85: Go/Gno-style struct methods (`func (v mut Vault) ...` and read-only
+// `func (v Vault) ...`), inline proofs on methods, and LIFO `defer` (0 RC leaks).
+type Vault struct {
+    balance i64
+    limit   i64
+}
+
+func (v mut Vault) deposit(amt i64) i64
+    requires v.balance >= 0 && amt >= 0 && v.balance + amt <= v.limit
+    ensures  result >= 0 && result <= v.limit
+{
+    v.balance += amt
+    return v.balance
+}
+
+func (v Vault) can_withdraw(amt i64) i64
+    requires v.balance >= 0 && amt >= 0
+{
+    if v.balance >= amt {
+        return 1
+    }
+    return 0
+}
+
+func run_with_defer(early bool) i64 {
+    defer print_str("D1 ")
+    defer print_str("D2 ")
+    if early {
+        print_str("EARLY ")
+        return 7
+    }
+    print_str("NORMAL ")
+    return 9
+}
+
+func main() i64 {
+    var a = Vault{balance: 100, limit: 500}
+    b1 := a.deposit(150)
+    ok1 := a.can_withdraw(200)
+    ok2 := a.can_withdraw(300)
+
+    r1 := run_with_defer(true)
+    r2 := run_with_defer(false)
+
+    print_str("bal=")
+    print_i64(b1)
+    print_str(" a=")
+    print_i64(a.balance)
+    print_str(" ok=")
+    print_i64(ok1)
+    print_i64(ok2)
+    print_str(" r=")
+    print_i64(r1)
+    print_i64(r2)
+    print_str("\n")
+    return 0
+}

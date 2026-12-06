@@ -45,3 +45,5 @@ m22	77	77	1.0000	43828	keep	M22 POSIX TCP runtime, certified std/http & apps/aio
 m23	80	80	1.0000	41100	keep	M23 aion.land core engine: verified r/vault, r/bank, r/boards (E104 cross-realm mut + gofmt emit-gno) + append-only log replay identical SHA-256 state root (80/80, 0 leaks, MILESTONE_MET=true)
 
 v0.3.0	83	83	1.0000	31399	keep	M24 Phase 6 North Star: aion.land full vertical slice (aionweb + r/bank + r/boards + r/vault + r/ai BF16 inference + persistent restart replay + 14 Aion-by-Example builds, 83/83, 0 leaks, MILESTONE_MET=true)
+
+m25	87	87	1.0000	43758	keep	M25 bitwise ops (& | ^ << >>), !, true/false, RC-safe break/continue, Go/Gno struct methods (E103 + proofs + emit-gno), LIFO defer, and 24 live-verified Aion-by-Example lessons (87/87, 0 leaks, MILESTONE_MET=true)

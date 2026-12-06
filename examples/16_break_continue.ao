@@ -1,0 +1,40 @@
+// Loops support Go-style `break` and `continue`.
+// The compiler automatically releases any Perceus RC-owned locals
+// (such as strings or slices) allocated inside the loop before jumping,
+// guaranteeing zero memory leaks on early exits.
+package main
+
+func main() i64 {
+    var total i64 = 0
+    var kept str = ""
+    var i i64 = 0
+
+    for i < 20 {
+        // Allocated fresh on every iteration — automatically freed on `continue` and `break`!
+        label := "#" + i64_to_str(i)
+
+        // Skip even numbers with `continue`.
+        if i % 2 == 0 {
+            i++
+            continue
+        }
+        // Stop once we pass 9 with `break`.
+        if i > 9 {
+            break
+        }
+
+        total += i
+        if len(kept) > 0 {
+            kept = kept + " "
+        }
+        kept = kept + label
+        i++
+    }
+
+    print_str("odd_sum=")
+    print_i64(total)
+    print_str(" kept=")
+    print_str(kept)
+    print_str("\n")
+    return 0
+}

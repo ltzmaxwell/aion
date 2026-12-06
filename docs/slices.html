@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Slices ([]T)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>10. Slices ([]T)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Dynamic slices (<code>[]i64</code>, <code>[]u8</code>, <code>[]f32</code>, <code>[]str</code>) are Perceus RC-managed with zero garbage collection, bounds-checked indexing, sub-slicing (<code>s[lo:hi]</code>), in-place <code>push(mut s, v)</code>, and copy-on-write <code>append(s, v)</code>.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>The built-in prover tracks <code>len(xs)</code> in <code>requires</code>, <code>ensures</code>, and <code>invariant</code>!</p></td><td class="code"><pre><span class="kw">func</span> sum_nonneg(xs []<span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> len(xs) &gt;= <span class="nm">0</span>
+    <span class="ct">ensures</span>  result &gt;= <span class="nm">0</span>
+{
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">var</span> acc <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(xs)
+        <span class="ct">invariant</span> i &gt;= <span class="nm">0</span> &amp;&amp; i &lt;= len(xs)
+        <span class="ct">invariant</span> acc &gt;= <span class="nm">0</span>
+    {
+        v := xs[i]
+        <span class="kw">if</span> v &gt;= <span class="nm">0</span> {
+            acc += v
+        }
+        i++
+    }
+    <span class="kw">return</span> acc
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> nums = make([]<span class="ty">i64</span>, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">10</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">20</span>)
+    push(<span class="kw">mut</span> nums, <span class="nm">30</span>)
+    nums = append(nums, <span class="nm">40</span>)
+    nums[<span class="nm">1</span>] = <span class="nm">25</span></pre></td></tr><tr><td class="docs"><p>Sub-slice copies elements [1, 3) into a fresh RC-owned slice.</p></td><td class="code"><pre>    mid := nums[<span class="nm">1</span>:<span class="nm">3</span>]</pre></td></tr><tr><td class="docs"><p>Nested <code>[]str</code> slices free every element cleanly on scope exit (0 leaks).</p></td><td class="code"><pre>    <span class="kw">var</span> tags = make([]<span class="ty">str</span>, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> tags, <span class="st">&quot;zero-gc&quot;</span>)
+    push(<span class="kw">mut</span> tags, <span class="st">&quot;verified&quot;</span>)
+
+    print_str(<span class="st">&quot;total=&quot;</span>)
+    print_i64(sum_nonneg(nums))
+    print_str(<span class="st">&quot; mid=&quot;</span>)
+    print_i64(sum_nonneg(mid))
+    print_str(<span class="st">&quot; tags=&quot;</span>)
+    print_str(tags[<span class="nm">0</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_str(tags[<span class="nm">1</span>])
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/17_slices.ao -o app &amp;&amp; ./app</span>
+total=105 mid=55 tags=zero-gc,verified</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/17_slices.ao</span>
+status: &quot;proven&quot;  (7 obligations proven, 0 unknown)
+  [proven] sum_nonneg:14 (invariant_base)
+  [proven] sum_nonneg:15 (invariant_base)
+  [proven] sum_nonneg:14 (invariant_step)
+  [proven] sum_nonneg:15 (invariant_step)
+  [proven] sum_nonneg:9 (ensures)
+  [proven] main:43 (requires -&gt; sum_nonneg)
+  [proven] main:45 (requires -&gt; sum_nonneg)</pre></div>
+
+  <div class="pager">
+    <div><a href="defer.html">&larr; Defer (LIFO Cleanup)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="strings.html">Strings &amp; Byte Conversions &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/17_slices.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Dynamic slices (`[]i64`, `[]u8`, `[]f32`, `[]str`) are Perceus RC-managed\n// with zero garbage collection, bounds-checked indexing, sub-slicing (`s[lo:hi]`),\n// in-place `push(mut s, v)`, and copy-on-write `append(s, v)`.\npackage main\n\n// The built-in prover tracks `len(xs)` in `requires`, `ensures`, and `invariant`!\nfunc sum_nonneg(xs []i64) i64\n    requires len(xs) >= 0\n    ensures  result >= 0\n{\n    var i i64 = 0\n    var acc i64 = 0\n    for i < len(xs)\n        invariant i >= 0 && i <= len(xs)\n        invariant acc >= 0\n    {\n        v := xs[i]\n        if v >= 0 {\n            acc += v\n        }\n        i++\n    }\n    return acc\n}\n\nfunc main() i64 {\n    var nums = make([]i64, 0)\n    push(mut nums, 10)\n    push(mut nums, 20)\n    push(mut nums, 30)\n    nums = append(nums, 40)\n    nums[1] = 25\n\n    // Sub-slice copies elements [1, 3) into a fresh RC-owned slice.\n    mid := nums[1:3]\n\n    // Nested `[]str` slices free every element cleanly on scope exit (0 leaks).\n    var tags = make([]str, 0)\n    push(mut tags, \"zero-gc\")\n    push(mut tags, \"verified\")\n\n    print_str(\"total=\")\n    print_i64(sum_nonneg(nums))\n    print_str(\" mid=\")\n    print_i64(sum_nonneg(mid))\n    print_str(\" tags=\")\n    print_str(tags[0])\n    print_str(\",\")\n    print_str(tags[1])\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>
