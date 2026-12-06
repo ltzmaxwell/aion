@@ -1,0 +1,376 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+var (
+	z3PathOnce sync.Once
+	z3PathVal  string
+)
+
+func findZ3Binary() string {
+	z3PathOnce.Do(func() {
+		for _, cand := range []string{"z3", "/opt/homebrew/bin/z3", "/usr/local/bin/z3"} {
+			if p, err := exec.LookPath(cand); err == nil {
+				z3PathVal = p
+				return
+			}
+		}
+	})
+	return z3PathVal
+}
+
+func smtIdent(v string) string {
+	if regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(v) {
+		return v
+	}
+	// SMT-LIB2 quoted symbol |...|
+	clean := strings.ReplaceAll(v, "|", "_")
+	return "|" + clean + "|"
+}
+
+func smtInt(k int64) string {
+	if k < 0 {
+		return fmt.Sprintf("(- %d)", -k)
+	}
+	return strconv.FormatInt(k, 10)
+}
+
+func smtLin(L lin) string {
+	keys := make([]string, 0, len(L.c))
+	for v := range L.c {
+		keys = append(keys, v)
+	}
+	sort.Strings(keys)
+	var terms []string
+	for _, v := range keys {
+		a := L.c[v]
+		sv := smtIdent(v)
+		switch a {
+		case 1:
+			terms = append(terms, sv)
+		case -1:
+			terms = append(terms, fmt.Sprintf("(- %s)", sv))
+		default:
+			terms = append(terms, fmt.Sprintf("(* %s %s)", smtInt(a), sv))
+		}
+	}
+	if L.k != 0 || len(terms) == 0 {
+		terms = append(terms, smtInt(L.k))
+	}
+	if len(terms) == 1 {
+		return terms[0]
+	}
+	return "(+ " + strings.Join(terms, " ") + ")"
+}
+
+func smtCons(c cons) string {
+	lhs := smtLin(c.L)
+	switch c.op {
+	case ">=":
+		return fmt.Sprintf("(>= %s 0)", lhs)
+	case "==":
+		return fmt.Sprintf("(= %s 0)", lhs)
+	case "!=":
+		return fmt.Sprintf("(not (= %s 0))", lhs)
+	default:
+		return "true"
+	}
+}
+
+func collectVarsFromCons(bx box, facts []cons, target cons) []string {
+	seen := map[string]bool{}
+	for v := range bx {
+		seen[v] = true
+	}
+	for _, f := range facts {
+		for v := range f.L.c {
+			seen[v] = true
+		}
+	}
+	for v := range target.L.c {
+		seen[v] = true
+	}
+	out := make([]string, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func buildSMTQuery(bx box, facts []cons, target cons) string {
+	var b strings.Builder
+	b.WriteString("(set-logic QF_LIA)\n")
+	vars := collectVarsFromCons(bx, facts, target)
+	for _, v := range vars {
+		fmt.Fprintf(&b, "(declare-const %s Int)\n", smtIdent(v))
+	}
+	// Box bounds
+	bxKeys := make([]string, 0, len(bx))
+	for v := range bx {
+		bxKeys = append(bxKeys, v)
+	}
+	sort.Strings(bxKeys)
+	for _, v := range bxKeys {
+		iv := bx[v]
+		sv := smtIdent(v)
+		if !iv.loInf {
+			fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
+		}
+		if !iv.hiInf {
+			fmt.Fprintf(&b, "(assert (<= %s %s))\n", sv, smtInt(iv.hi))
+		}
+	}
+	// Relational facts
+	for _, f := range facts {
+		fmt.Fprintf(&b, "(assert %s)\n", smtCons(f))
+	}
+	// Negated goal: unsat => proven, sat => counterexample
+	fmt.Fprintf(&b, "(assert (not %s))\n", smtCons(target))
+	b.WriteString("(check-sat)\n")
+	b.WriteString("(get-model)\n")
+	return b.String()
+}
+
+// tryZ3Check invokes Z3 on (bx, facts) |= target if z3 is installed on the host.
+func tryZ3Check(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool) {
+	z3 := findZ3Binary()
+	if z3 == "" {
+		return false, false, nil, false
+	}
+	query := buildSMTQuery(bx, facts, target)
+	cmd := exec.Command(z3, "-smt2", "-T:2", "-in")
+	cmd.Stdin = strings.NewReader(query)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	_ = cmd.Run()
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) == 0 {
+		return false, false, nil, false
+	}
+	first := strings.TrimSpace(lines[0])
+	switch first {
+	case "unsat":
+		return true, false, nil, true
+	case "sat":
+		model := parseZ3Model(out.String())
+		return false, true, model, true
+	default:
+		return false, false, nil, false
+	}
+}
+
+var z3DefRe = regexp.MustCompile(`\(define-fun\s+([^\s()]+)\s+\(\)\s+Int\s+(\(-\s+\d+\)|\d+)\)`)
+
+func parseZ3Model(s string) map[string]any {
+	m := map[string]any{}
+	for _, sub := range z3DefRe.FindAllStringSubmatch(s, -1) {
+		name := strings.Trim(sub[1], "|")
+		rawVal := strings.TrimSpace(sub[2])
+		if strings.HasPrefix(rawVal, "(- ") && strings.HasSuffix(rawVal, ")") {
+			if n, err := strconv.ParseInt(strings.TrimSpace(rawVal[3:len(rawVal)-1]), 10, 64); err == nil {
+				m[name] = -n
+			}
+		} else if n, err := strconv.ParseInt(rawVal, 10, 64); err == nil {
+			m[name] = n
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func smtExprFromAST(e Expr) string {
+	switch x := e.(type) {
+	case *IntLitExpr:
+		return smtInt(x.Val)
+	case *BoolLitExpr:
+		if x.Val {
+			return "true"
+		}
+		return "false"
+	case *IdentExpr:
+		return smtIdent(x.Name)
+	case *FieldExpr:
+		if id, ok := x.X.(*IdentExpr); ok {
+			return smtIdent(id.Name + "." + x.Field)
+		}
+		return "0"
+	case *UnaryExpr:
+		if x.Op == "-" {
+			return fmt.Sprintf("(- %s)", smtExprFromAST(x.X))
+		}
+		if x.Op == "!" {
+			return fmt.Sprintf("(not %s)", smtExprFromAST(x.X))
+		}
+		return smtExprFromAST(x.X)
+	case *BinaryExpr:
+		l := smtExprFromAST(x.Left)
+		r := smtExprFromAST(x.Right)
+		switch x.Op {
+		case "&&":
+			return fmt.Sprintf("(and %s %s)", l, r)
+		case "||":
+			return fmt.Sprintf("(or %s %s)", l, r)
+		case "==":
+			return fmt.Sprintf("(= %s %s)", l, r)
+		case "!=":
+			return fmt.Sprintf("(not (= %s %s))", l, r)
+		case "+", "-", "*", ">=", ">", "<=", "<":
+			return fmt.Sprintf("(%s %s %s)", x.Op, l, r)
+		}
+	}
+	return "true"
+}
+
+// emitSMT renders standard SMT-LIB2 verification scripts for all contracted functions in f.
+func emitSMT(f *File) string {
+	var b strings.Builder
+	b.WriteString("; Aion SMT-LIB2 Verification Obligations (QF_LIA)\n")
+	b.WriteString("(set-logic QF_LIA)\n\n")
+	p := &prover{
+		file:           f.Path,
+		funcs:          map[string]*FnDecl{},
+		structs:        map[string]*StructDecl{},
+		fieldSummaries: map[string]map[string]lin{},
+	}
+	for _, sd := range f.Structs {
+		p.structs[sd.Name] = sd
+	}
+	for _, fn := range f.Funcs {
+		p.funcs[fn.Name] = fn
+	}
+	for _, fn := range f.Funcs {
+		if fn.Imported || fn.ExternABI != "" || len(fn.Contracts) == 0 {
+			continue
+		}
+		hasEnsures := false
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "ensures" {
+				hasEnsures = true
+				break
+			}
+		}
+		if !hasEnsures {
+			continue
+		}
+		p.fn = fn
+		p.bx, p.facts = p.requiresState(fn)
+		p.env = p.paramEnv(fn)
+		p.returns = nil
+		p.hasUnknownRet = false
+		p.walk(fn.Body)
+
+		fmt.Fprintf(&b, "; === Function: %s ===\n", fn.Name)
+		for pi, rp := range p.returns {
+			for ei, ct := range fn.Contracts {
+				if ct.Kind != "ensures" {
+					continue
+				}
+				env := p.paramEnv(fn)
+				if len(rp.rets) > 0 {
+					for i, rl := range rp.rets {
+						env[fmt.Sprintf("r%d", i)] = rl
+					}
+				} else {
+					env["result"] = rp.ret
+				}
+				fmt.Fprintf(&b, "(push 1) ; path %d, ensures #%d (line %d)\n", pi, ei+1, ct.Span.Line)
+				clauses := collectSMTVarsAndAsserts(fn, rp, ct.Expr, env)
+				b.WriteString(clauses)
+				b.WriteString("(check-sat)\n(pop 1)\n\n")
+			}
+		}
+	}
+	return b.String()
+}
+
+func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[string]lin) string {
+	var b strings.Builder
+	seen := map[string]bool{}
+	for v := range rp.bx {
+		seen[v] = true
+	}
+	for _, f := range rp.facts {
+		for v := range f.L.c {
+			seen[v] = true
+		}
+	}
+	for _, prm := range fn.Params {
+		if prm.Type.Name == "i64" || prm.Type.Name == "bool" {
+			seen[prm.Name] = true
+		}
+	}
+	vars := make([]string, 0, len(seen))
+	for v := range seen {
+		vars = append(vars, v)
+	}
+	sort.Strings(vars)
+	for _, v := range vars {
+		fmt.Fprintf(&b, "(declare-const %s Int)\n", smtIdent(v))
+	}
+	for _, v := range vars {
+		if iv, ok := rp.bx[v]; ok {
+			sv := smtIdent(v)
+			if !iv.loInf {
+				fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
+			}
+			if !iv.hiInf {
+				fmt.Fprintf(&b, "(assert (<= %s %s))\n", sv, smtInt(iv.hi))
+			}
+		}
+	}
+	for _, f := range rp.facts {
+		fmt.Fprintf(&b, "(assert %s)\n", smtCons(f))
+	}
+	if cs, ok := constraints(ensuresExpr, env); ok && len(cs) > 0 {
+		if len(cs) == 1 {
+			fmt.Fprintf(&b, "(assert (not %s))\n", smtCons(cs[0]))
+		} else {
+			parts := make([]string, len(cs))
+			for i, c := range cs {
+				parts[i] = smtCons(c)
+			}
+			fmt.Fprintf(&b, "(assert (not (and %s)))\n", strings.Join(parts, " "))
+		}
+	} else {
+		// Disjunctive / boolean contract
+		fmt.Fprintf(&b, "(assert (not %s))\n", smtBoolContract(ensuresExpr, env))
+	}
+	return b.String()
+}
+
+func smtBoolContract(e Expr, env map[string]lin) string {
+	if b, ok := e.(*BinaryExpr); ok {
+		if b.Op == "&&" {
+			return fmt.Sprintf("(and %s %s)", smtBoolContract(b.Left, env), smtBoolContract(b.Right, env))
+		}
+		if b.Op == "||" {
+			return fmt.Sprintf("(or %s %s)", smtBoolContract(b.Left, env), smtBoolContract(b.Right, env))
+		}
+	}
+	if u, ok := e.(*UnaryExpr); ok && u.Op == "!" {
+		return fmt.Sprintf("(not %s)", smtBoolContract(u.X, env))
+	}
+	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
+		if len(cs) == 1 {
+			return smtCons(cs[0])
+		}
+		parts := make([]string, len(cs))
+		for i, c := range cs {
+			parts[i] = smtCons(c)
+		}
+		return "(and " + strings.Join(parts, " ") + ")"
+	}
+	return smtExprFromAST(e)
+}

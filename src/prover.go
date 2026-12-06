@@ -71,6 +71,11 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 	switch x := e.(type) {
 	case *IntLitExpr:
 		return linConst(x.Val), true
+	case *BoolLitExpr:
+		if x.Val {
+			return linConst(1), true
+		}
+		return linConst(0), true
 	case *IdentExpr:
 		l, ok := env[x.Name]
 		return l, ok
@@ -107,11 +112,18 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 		l, ok := env[callKey(x)]
 		return l, ok
 	case *UnaryExpr:
-		if x.Op != "-" {
-			return lin{}, false
+		if x.Op == "-" {
+			l, ok := linearize(x.X, env)
+			return l.scale(-1), ok
 		}
-		l, ok := linearize(x.X, env)
-		return l.scale(-1), ok
+		if x.Op == "!" {
+			l, ok := linearize(x.X, env)
+			if !ok {
+				return lin{}, false
+			}
+			return linConst(1).add(l.scale(-1)), true
+		}
+		return lin{}, false
 	case *BinaryExpr:
 		if x.Op != "+" && x.Op != "-" && x.Op != "*" {
 			return lin{}, false
@@ -144,67 +156,149 @@ type cons struct {
 	op string
 }
 
-// constraints splits a contract on `&&` into linear constraints.
+// constraints splits a contract on `&&` into linear constraints (supporting native bool & !expr).
 func constraints(e Expr, env map[string]lin) ([]cons, bool) {
-	b, ok := e.(*BinaryExpr)
-	if !ok {
+	switch x := e.(type) {
+	case *BoolLitExpr:
+		if x.Val {
+			return []cons{{linConst(0), ">="}}, true
+		}
+		return []cons{{linConst(-1), ">="}}, true
+	case *IdentExpr, *FieldExpr:
+		l, ok := linearize(x, env)
+		if !ok {
+			return nil, false
+		}
+		// Bool variable `b` means `b == 1`
+		return []cons{{l.add(linConst(-1)), "=="}}, true
+	case *UnaryExpr:
+		if x.Op == "!" {
+			return negConstraints(x.X, env)
+		}
 		return nil, false
-	}
-	if b.Op == "&&" {
-		l, ok1 := constraints(b.Left, env)
-		r, ok2 := constraints(b.Right, env)
-		return append(l, r...), ok1 && ok2
-	}
-	a, ok1 := linearize(b.Left, env)
-	c, ok2 := linearize(b.Right, env)
-	if !ok1 || !ok2 {
-		return nil, false
-	}
-	d := a.add(c.scale(-1))
-	switch b.Op {
-	case ">=":
-		return []cons{{d, ">="}}, true
-	case ">":
-		return []cons{{d.add(linConst(-1)), ">="}}, true
-	case "<=":
-		return []cons{{d.scale(-1), ">="}}, true
-	case "<":
-		return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true
-	case "==":
-		return []cons{{d, "=="}}, true
-	case "!=":
-		return []cons{{d, "!="}}, true
+	case *BinaryExpr:
+		if x.Op == "&&" {
+			l, ok1 := constraints(x.Left, env)
+			r, ok2 := constraints(x.Right, env)
+			return append(l, r...), ok1 && ok2
+		}
+		a, ok1 := linearize(x.Left, env)
+		c, ok2 := linearize(x.Right, env)
+		if !ok1 || !ok2 {
+			return nil, false
+		}
+		d := a.add(c.scale(-1))
+		switch x.Op {
+		case ">=":
+			return []cons{{d, ">="}}, true
+		case ">":
+			return []cons{{d.add(linConst(-1)), ">="}}, true
+		case "<=":
+			return []cons{{d.scale(-1), ">="}}, true
+		case "<":
+			return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true
+		case "==":
+			return []cons{{d, "=="}}, true
+		case "!=":
+			return []cons{{d, "!="}}, true
+		}
 	}
 	return nil, false
 }
 
-// negConstraints returns the integer negation of a single comparison expression.
+// negConstraints returns the logical negation of a boolean/comparison expression.
 func negConstraints(e Expr, env map[string]lin) ([]cons, bool) {
-	b, ok := e.(*BinaryExpr)
-	if !ok {
+	switch x := e.(type) {
+	case *BoolLitExpr:
+		if x.Val {
+			return []cons{{linConst(-1), ">="}}, true
+		}
+		return []cons{{linConst(0), ">="}}, true
+	case *IdentExpr, *FieldExpr:
+		l, ok := linearize(x, env)
+		if !ok {
+			return nil, false
+		}
+		// `!b` means `b == 0`
+		return []cons{{l, "=="}}, true
+	case *UnaryExpr:
+		if x.Op == "!" {
+			return constraints(x.X, env)
+		}
 		return nil, false
-	}
-	a, ok1 := linearize(b.Left, env)
-	c, ok2 := linearize(b.Right, env)
-	if !ok1 || !ok2 {
-		return nil, false
-	}
-	d := a.add(c.scale(-1))
-	switch b.Op {
-	case ">=":
-		return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true // a < b
-	case ">":
-		return []cons{{d.scale(-1), ">="}}, true // a <= b
-	case "<=":
-		return []cons{{d.add(linConst(-1)), ">="}}, true // a > b
-	case "<":
-		return []cons{{d, ">="}}, true // a >= b
-	case "==":
-		return []cons{{d, "!="}}, true
-	case "!=":
-		return []cons{{d, "=="}}, true
+	case *BinaryExpr:
+		if x.Op == "||" {
+			// De Morgan: !(A || B) == (!A && !B)
+			l, ok1 := negConstraints(x.Left, env)
+			r, ok2 := negConstraints(x.Right, env)
+			return append(l, r...), ok1 && ok2
+		}
+		a, ok1 := linearize(x.Left, env)
+		c, ok2 := linearize(x.Right, env)
+		if !ok1 || !ok2 {
+			return nil, false
+		}
+		d := a.add(c.scale(-1))
+		switch x.Op {
+		case ">=":
+			return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true // a < b
+		case ">":
+			return []cons{{d.scale(-1), ">="}}, true // a <= b
+		case "<=":
+			return []cons{{d.add(linConst(-1)), ">="}}, true // a > b
+		case "<":
+			return []cons{{d, ">="}}, true // a >= b
+		case "==":
+			return []cons{{d, "!="}}, true
+		case "!=":
+			return []cons{{d, "=="}}, true
+		}
 	}
 	return nil, false
+}
+
+// boxInfeasible reports whether (bx, facts) is statically contradictory (unreachable branch).
+func boxInfeasible(bx box, facts []cons) bool {
+	for _, iv := range bx {
+		if !iv.loInf && !iv.hiInf && iv.lo > iv.hi {
+			return true
+		}
+	}
+	for _, f := range facts {
+		if f.L.isConst() {
+			switch f.op {
+			case ">=":
+				if f.L.k < 0 {
+					return true
+				}
+			case "==":
+				if f.L.k != 0 {
+					return true
+				}
+			case "!=":
+				if f.L.k == 0 {
+					return true
+				}
+			}
+		} else {
+			lo, hi, li, hiInf := bx.rng(f.L)
+			switch f.op {
+			case ">=":
+				if !hiInf && hi < 0 {
+					return true
+				}
+			case "==":
+				if (!li && lo > 0) || (!hiInf && hi < 0) {
+					return true
+				}
+			case "!=":
+				if !li && !hiInf && lo == 0 && hi == 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func cloneBox(b box) box {
@@ -424,6 +518,7 @@ type Obligation struct {
 	Col     int    `json:"col"`
 	Formula string `json:"formula"`
 	Status  string `json:"status"`
+	Solver  string `json:"solver,omitempty"`
 }
 
 type retPath struct {
@@ -508,7 +603,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 		}
 		if sd, ok := p.structDeclOf(prm.Type); ok {
 			for _, fld := range sd.Fields {
-				if fld.Type.Name == "i64" {
+				if fld.Type.Name == "i64" || fld.Type.Name == "bool" {
 					k := prm.Name + "." + fld.Name
 					env[k] = linVar(k)
 				}
@@ -526,6 +621,19 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 	for _, prm := range fn.Params {
 		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
 			addFact(bx, &facts, cons{linVar("len(" + prm.Name + ")"), ">="})
+		}
+		if prm.Type.Name == "bool" {
+			addFact(bx, &facts, cons{linVar(prm.Name), ">="})
+			addFact(bx, &facts, cons{linVar(prm.Name).scale(-1).add(linConst(1)), ">="})
+		}
+		if sd, ok := p.structDeclOf(prm.Type); ok {
+			for _, fld := range sd.Fields {
+				if fld.Type.Name == "bool" {
+					k := prm.Name + "." + fld.Name
+					addFact(bx, &facts, cons{linVar(k), ">="})
+					addFact(bx, &facts, cons{linVar(k).scale(-1).add(linConst(1)), ">="})
+				}
+			}
 		}
 	}
 	for _, ct := range fn.Contracts {
@@ -591,11 +699,15 @@ func (p *prover) proveFn(fn *FnDecl) {
 			continue
 		}
 		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
-		canCheck := (fn.RetType.Name == "i64" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
+		canCheck := (fn.RetType.Name == "i64" || fn.RetType.Name == "bool" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
 		if canCheck {
 			allProven := true
 			var formula string
+			usedZ3 := false
 			for _, rp := range p.returns {
+				if boxInfeasible(rp.bx, rp.facts) {
+					continue
+				}
 				env := p.paramEnv(fn)
 				if len(rp.rets) > 0 {
 					for i, rl := range rp.rets {
@@ -604,17 +716,15 @@ func (p *prover) proveFn(fn *FnDecl) {
 				} else {
 					env["result"] = rp.ret
 				}
-				cs, ok := constraints(ct.Expr, env)
-				if !ok {
-					allProven = false
-					break
-				}
-				fStr, st := p.judgeAt(cs, ct.Span, fn, rp.bx, rp.facts)
+				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts)
 				if p.diag != nil {
 					return
 				}
-				if formula == "" {
+				if formula == "" && fStr != "" {
 					formula = fStr
+				}
+				if z3 {
+					usedZ3 = true
 				}
 				if st != "proven" {
 					allProven = false
@@ -623,6 +733,9 @@ func (p *prover) proveFn(fn *FnDecl) {
 			ob.Formula = formula
 			if allProven {
 				ob.Status = "proven"
+				if usedZ3 {
+					ob.Solver = "z3-smt2"
+				}
 			}
 		}
 		if p.diag != nil {
@@ -632,16 +745,84 @@ func (p *prover) proveFn(fn *FnDecl) {
 	}
 }
 
-// judgeAt proves every constraint under (bx, facts), or reports E302 with a concrete counterexample.
-func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (string, string) {
-	status, parts := "proven", []string{}
+// judgeContractExpr checks a conjunctive or disjunctive (implication `A || B`) postcondition
+// under (bx, facts). Disjunction `A || B` holds iff A holds, B holds, or (bx, facts, !A) |= B.
+func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDecl, bx box, facts []cons) (string, string, bool) {
+	if cs, ok := constraints(e, env); ok {
+		return p.judgeAt(cs, sp, fn, bx, facts)
+	}
+	if b, ok := e.(*BinaryExpr); ok && b.Op == "||" {
+		// Split A || B: assume !A and check B!
+		negA, okNegA := negConstraints(b.Left, env)
+		if okNegA {
+			subBx := cloneBox(bx)
+			subFacts := cloneFacts(facts)
+			for _, c := range negA {
+				addFact(subBx, &subFacts, c)
+			}
+			if boxInfeasible(subBx, subFacts) {
+				// !A is impossible => A is always true => A || B holds!
+				return smtBoolContract(e, env), "proven", false
+			}
+			fStr, st, z3 := p.judgeContractExpr(b.Right, env, sp, fn, subBx, subFacts)
+			if p.diag != nil {
+				return fStr, "unknown", z3
+			}
+			if st == "proven" {
+				return smtBoolContract(e, env), "proven", z3
+			}
+		}
+		// Symmetric: assume !B and check A
+		negB, okNegB := negConstraints(b.Right, env)
+		if okNegB {
+			subBx := cloneBox(bx)
+			subFacts := cloneFacts(facts)
+			for _, c := range negB {
+				addFact(subBx, &subFacts, c)
+			}
+			if boxInfeasible(subBx, subFacts) {
+				return smtBoolContract(e, env), "proven", false
+			}
+			fStr, st, z3 := p.judgeContractExpr(b.Left, env, sp, fn, subBx, subFacts)
+			if p.diag != nil {
+				return fStr, "unknown", z3
+			}
+			if st == "proven" {
+				return smtBoolContract(e, env), "proven", z3
+			}
+		}
+		return smtBoolContract(e, env), "unknown", false
+	}
+	return "", "unknown", false
+}
+
+// judgeAt proves every constraint under (bx, facts) (Tier 1: built-in LIA/interval, Tier 2: Z3 SMT-LIB2 if installed),
+// or reports E302 with a concrete counterexample.
+func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (string, string, bool) {
+	status, parts, usedZ3 := "proven", []string{}, false
 	for _, c := range cs {
 		parts = append(parts, c.L.String()+" "+c.op+" 0")
 		if provesRel(bx, facts, c) {
 			continue
 		}
+		if z3Proven, z3Refuted, z3Cex, z3Ran := tryZ3Check(bx, facts, c); z3Ran {
+			if z3Proven {
+				usedZ3 = true
+				continue
+			}
+			if z3Refuted && z3Cex != nil {
+				p.diag = &Diagnostic{
+					ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
+					File:           p.file,
+					Span:           sp,
+					Message:        fmt.Sprintf("postcondition of %q is false for some inputs satisfying its requires (%s %s 0)", fn.Name, c.L.String(), c.op),
+					Counterexample: z3Cex,
+				}
+				return strings.Join(parts, " && "), "unknown", true
+			}
+		}
 		status = "unknown"
-		if cex := p.counterexample(c, fn, bx); cex != nil {
+		if cex := p.counterexample(c, fn, bx, facts); cex != nil {
 			p.diag = &Diagnostic{
 				ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
 				File:           p.file,
@@ -651,12 +832,51 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 			}
 		}
 	}
-	return strings.Join(parts, " && "), status
+	return strings.Join(parts, " && "), status, usedZ3
 }
 
-// counterexample searches box vertices (pushed outward on unbounded sides)
-// for a point that satisfies all `requires` but violates c.
-func (p *prover) counterexample(c cons, fn *FnDecl, bx box) map[string]any {
+func pathFactsHold(facts []cons, env map[string]lin, pt map[string]int64) bool {
+	for _, f := range facts {
+		allKnown := true
+		for v := range f.L.c {
+			if _, ok := env[v]; !ok {
+				allKnown = false
+				break
+			}
+		}
+		if allKnown && !evalCons(f, pt) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *prover) formatCex(fn *FnDecl, pt map[string]int64) map[string]any {
+	cex := map[string]any{}
+	for _, prm := range fn.Params {
+		if sd, ok := p.structDeclOf(prm.Type); ok {
+			for _, fld := range sd.Fields {
+				if fld.Type.Name == "i64" || fld.Type.Name == "bool" {
+					k := prm.Name + "." + fld.Name
+					if fld.Type.Name == "bool" {
+						cex[k] = pt[k] != 0
+					} else {
+						cex[k] = pt[k]
+					}
+				}
+			}
+		} else if prm.Type.Name == "bool" {
+			cex[prm.Name] = pt[prm.Name] != 0
+		} else {
+			cex[prm.Name] = pt[prm.Name]
+		}
+	}
+	return cex
+}
+
+// counterexample searches box vertices and a small bounded lattice for a point
+// that satisfies all `requires` AND path branch `facts`, while violating c.
+func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[string]any {
 	env := p.paramEnv(fn)
 	for v := range c.L.c {
 		if _, ok := env[v]; !ok {
@@ -684,22 +904,62 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box) map[string]any {
 					pt[v] = K
 				}
 			}
-			if !evalCons(c, pt) && p.requiresHold(fn, pt) {
-				cex := map[string]any{}
-				for _, prm := range fn.Params {
-					if sd, ok := p.structs[prm.Type.Name]; ok {
-						for _, fld := range sd.Fields {
-							if fld.Type.Name == "i64" {
-								k := prm.Name + "." + fld.Name
-								cex[k] = pt[k]
-							}
-						}
-					} else {
-						cex[prm.Name] = pt[prm.Name]
-					}
-				}
-				return cex
+			if !evalCons(c, pt) && p.requiresHold(fn, pt) && pathFactsHold(facts, env, pt) {
+				return p.formatCex(fn, pt)
 			}
+		}
+	}
+	// Small bounded search for 1-3 variable relational counterexamples (e.g. signed_pwr=2, total=3).
+	vars := make([]string, 0, len(c.L.c))
+	for v := range c.L.c {
+		vars = append(vars, v)
+	}
+	sort.Strings(vars)
+	if len(vars) >= 1 && len(vars) <= 3 {
+		base := map[string]int64{}
+		for v := range env {
+			iv := bx.get(v)
+			if !iv.loInf {
+				base[v] = iv.lo
+			} else if !iv.hiInf {
+				base[v] = iv.hi
+			}
+		}
+		valsFor := func(v string) []int64 {
+			iv := bx.get(v)
+			lo := int64(-2)
+			hi := int64(8)
+			if !iv.loInf && iv.lo > lo {
+				lo = iv.lo
+			}
+			if !iv.hiInf && iv.hi < hi {
+				hi = iv.hi
+			}
+			if hi-lo > 12 {
+				hi = lo + 12
+			}
+			var out []int64
+			for x := lo; x <= hi; x++ {
+				out = append(out, x)
+			}
+			return out
+		}
+		var dfs func(idx int) bool
+		dfs = func(idx int) bool {
+			if idx == len(vars) {
+				return !evalCons(c, base) && p.requiresHold(fn, base) && pathFactsHold(facts, env, base)
+			}
+			v := vars[idx]
+			for _, x := range valsFor(v) {
+				base[v] = x
+				if dfs(idx + 1) {
+					return true
+				}
+			}
+			return false
+		}
+		if dfs(0) {
+			return p.formatCex(fn, base)
 		}
 	}
 	return nil
@@ -840,6 +1100,28 @@ func (p *prover) walk(stmts []Stmt) bool {
 				p.calls(s.Value)
 				if l, ok := linearize(s.Value, p.env); ok {
 					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: cloneEnv(p.env)})
+				} else if p.fn != nil && p.fn.RetType.Name == "bool" {
+					// Split boolean condition return `return cond` into (cond => true) and (!cond => false)
+					tcs, okT := constraints(s.Value, p.env)
+					fcs, okF := negConstraints(s.Value, p.env)
+					if okT && okF {
+						tbx, tfacts := cloneBox(p.bx), cloneFacts(p.facts)
+						for _, c := range tcs {
+							addFact(tbx, &tfacts, c)
+						}
+						if !boxInfeasible(tbx, tfacts) {
+							p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(p.env)})
+						}
+						fbx, ffacts := cloneBox(p.bx), cloneFacts(p.facts)
+						for _, c := range fcs {
+							addFact(fbx, &ffacts, c)
+						}
+						if !boxInfeasible(fbx, ffacts) {
+							p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(p.env)})
+						}
+					} else {
+						p.hasUnknownRet = true
+					}
 				} else {
 					p.hasUnknownRet = true
 				}
@@ -897,9 +1179,12 @@ func (p *prover) walkIf(s *IfStmt) bool {
 			addFact(p.bx, &p.facts, c)
 		}
 	}
-	thenRet := p.walk(s.Then)
-	if p.diag != nil {
-		return true
+	thenRet := true
+	if !boxInfeasible(p.bx, p.facts) {
+		thenRet = p.walk(s.Then)
+		if p.diag != nil {
+			return true
+		}
 	}
 	thenBx, thenEnv := p.bx, p.env
 
@@ -911,7 +1196,9 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 	}
 	elseRet := false
-	if len(s.Else) > 0 {
+	if boxInfeasible(p.bx, p.facts) {
+		elseRet = true
+	} else if len(s.Else) > 0 {
 		elseRet = p.walk(s.Else)
 		if p.diag != nil {
 			return true

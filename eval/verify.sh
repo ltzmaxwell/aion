@@ -1712,6 +1712,28 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 146..148: M47 — Native bool/implication + SMT-LIB2/Z3 Verifier, TrustSummary & 5/5 Anti-Fraud Mutation Testing ---
+# Gate 146: Certs carry `aion-lia-smt-v2` + transparent `trust_summary` with real native-bool production guards proven
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 ]] \
+   && python3 eval/ref_m47.py certs "$GNOVM_CERT" "$TM2_CERT" "$AIONLAND_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 147: `aionc emit-smt` emits valid balanced SMT-LIB2 (QF_LIA) queries across gnovm + tm2 + aionland
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 ]] \
+   && python3 eval/ref_m47.py smt "$AVL_CERT" "$CRYPTO_CERT" "$BINARY_CERT" "$TM2_CERT" "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 148: Anti-fraud mutation testing kills 5/5 real security bugs injected into live gnovm/tm2/aionland code with sound counterexamples
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 ]] \
+   && python3 eval/ref_m47.py mutations "$AVL_CERT" "$CRYPTO_CERT" "$BINARY_CERT" "$TM2_CERT" "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1722,7 +1744,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 145 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 148 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

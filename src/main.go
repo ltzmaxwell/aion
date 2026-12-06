@@ -243,6 +243,9 @@ func main() {
 		}
 		fmt.Print(out)
 		os.Exit(0)
+	case "emit-smt":
+		fmt.Print(emitSMT(f))
+		os.Exit(0)
 	case "port-eval":
 		if len(pos) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: aionc port-eval [--tol 1e-5] [--dep-cert c.json] [--json] [--py-arg arg] <file.ao> <ref.py>")

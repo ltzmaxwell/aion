@@ -9,18 +9,26 @@ import (
 	"os"
 )
 
-// Cert binds the prover's obligations to the exact source bytes (sha256).
-type Cert struct {
-	Prover      string       `json:"prover"`
-	Package     string       `json:"package,omitempty"`
-	FileHash    string       `json:"file_hash"`
-	Deps        []Dep        `json:"deps,omitempty"`
-	Status      string       `json:"status"`
-	Obligations []Obligation `json:"obligations"`
-	CertHash    string       `json:"cert_hash"`
+// TrustSummary transparently classifies every function in the unit (DESIGN.md Law 5).
+type TrustSummary struct {
+	ProvenFns         []string `json:"proven_fns"`
+	RuntimeCheckedFns []string `json:"runtime_checked_fns"`
+	UnsafeFns         []string `json:"unsafe_fns"`
 }
 
-const proverID = "aion-lia-interval-v1"
+// Cert binds the prover's obligations to the exact source bytes (sha256).
+type Cert struct {
+	Prover       string        `json:"prover"`
+	Package      string        `json:"package,omitempty"`
+	FileHash     string        `json:"file_hash"`
+	Deps         []Dep         `json:"deps,omitempty"`
+	Status       string        `json:"status"`
+	Obligations  []Obligation  `json:"obligations"`
+	TrustSummary *TrustSummary `json:"trust_summary,omitempty"`
+	CertHash     string        `json:"cert_hash"`
+}
+
+const proverID = "aion-lia-smt-v2"
 
 func buildCert(fileHash, pkg string, deps []Dep, obs []Obligation) Cert {
 	c := Cert{Prover: proverID, Package: pkg, FileHash: fileHash, Deps: deps, Status: "proven", Obligations: obs}
@@ -38,13 +46,48 @@ func buildCert(fileHash, pkg string, deps []Dep, obs []Obligation) Cert {
 	return c
 }
 
+func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
+	if f == nil {
+		return nil
+	}
+	provenByFn := map[string]int{}
+	nonProvenByFn := map[string]int{}
+	for _, o := range obs {
+		if o.Status == "proven" {
+			provenByFn[o.Fn]++
+		} else {
+			nonProvenByFn[o.Fn]++
+		}
+	}
+	ts := &TrustSummary{
+		ProvenFns:         []string{},
+		RuntimeCheckedFns: []string{},
+		UnsafeFns:         []string{},
+	}
+	for _, fn := range f.Funcs {
+		if fn.Imported {
+			continue
+		}
+		if fn.ExternABI != "" {
+			ts.UnsafeFns = append(ts.UnsafeFns, fn.Name)
+		} else if provenByFn[fn.Name] > 0 && nonProvenByFn[fn.Name] == 0 {
+			ts.ProvenFns = append(ts.ProvenFns, fn.Name)
+		} else {
+			ts.RuntimeCheckedFns = append(ts.RuntimeCheckedFns, fn.Name)
+		}
+	}
+	return ts
+}
+
 // certFor builds u's cert; single-file `main` packages stay unnamed (M5 format).
 func certFor(u *Unit, obs []Obligation) Cert {
 	pkg := u.File.Package
 	if pkg == "main" {
 		pkg = ""
 	}
-	return buildCert(u.FileHash, pkg, u.Deps, obs)
+	c := buildCert(u.FileHash, pkg, u.Deps, obs)
+	c.TrustSummary = computeTrustSummary(u.File, obs)
+	return c
 }
 
 func makeCert(u *Unit, obs []Obligation) []byte {
