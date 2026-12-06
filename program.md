@@ -10,8 +10,8 @@ You are an autonomous compiler and language researcher building **Aion** (`.ao` 
 - `results.tsv` — Experiment history (read the last 25 rows).
 
 ## Rules
-- **Editable:** Source files under `src/` (plus `LEARNINGS.md` and `results.tsv` for logging).
-- **Read-Only (NEVER MODIFY):** `eval/`, `MILESTONE.md`, `SPEC.md`, `ROADMAP.md`, `scripts/autoresearch.sh`.
+- **Editable:** Source files under `src/`, `packages/`, `apps/`, and `examples/` (plus `LEARNINGS.md` and `results.tsv` for logging).
+- **Read-Only (NEVER MODIFY):** `eval/`, `MILESTONE.md`, `SPEC.md`, `ROADMAP.md`, `scripts/autoresearch.sh`, `scripts/overnight.sh`.
 - **Goal:** Achieve `MILESTONE_MET=true` while keeping `aionc` simple and `COMPILE_MS` low.
 - **Simplicity Criterion:** Reject complex hacks for negligible gains; keep simplifications that preserve or improve the score.
 - **NEVER STOP:** Do not pause to ask the human for input or confirmation. Only stop when `MILESTONE_MET=true` (or if you hit a hard blocker requiring a spec pivot, in which case record `PAUSE_NEEDED: <reason>` in `LEARNINGS.md`).
@@ -20,7 +20,7 @@ You are an autonomous compiler and language researcher building **Aion** (`.ao` 
 
 1. Check `git status`, `MILESTONE.md`, `LEARNINGS.md`, and the last 25 lines of `results.tsv`.
 2. Choose **one** focused hypothesis (never retry a listed dead end).
-3. Implement the change cleanly in `src/` and commit: `git add src && git commit -m "<short description>"`.
+3. Implement the change cleanly in `src/` (and `packages/` / `apps/` as required by `MILESTONE.md`) and commit: `git add src packages apps examples LEARNINGS.md results.tsv 2>/dev/null || true; git commit -m "<short description>"`.
 4. Run the immutable oracle with redirected output:
    ```bash
    ./eval/verify.sh > run.log 2>&1

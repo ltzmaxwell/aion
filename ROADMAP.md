@@ -28,5 +28,29 @@
 - **M17 (`main`, 63/63 green — NORTH STAR REACHED) — North Star Finale:** Full 4-layer decoder-only Transformer (`lm4_loss`, 39 trainable tensors, single-pass `value_and_grads`, GQA+QK-Norm+RoPE+SwiGLU+`1/√2` residual, relational & loop `invariant` proofs, pinned `std/ml` + `packages/nn` certs, train loss `3.54 -> 1.50`, held-out val `3.29 -> 1.54`, bf16 `.safetensors` reload, 4-layer `O(T)` KV-cache generation at `24,593 tok/s`, zero GC/RC leaks, single-source MLIR/Metal GPU `dispatches=2 gemms=21`/Ascend HIVM).
 
 ## Phase 5 (Aion v0.2 — Go/Gno-Evolved Systems Language & `gnoprove` Integration)
-- **M18 (`main`, 66/66 green — v0.2) — Go/Gno-Evolved Syntax, `struct` Types & `aionc emit-gno` (`gnoprove` Bridge):** `func`, grouped params, `:=` / `var`, `for`, `++`/`+=`, default read-only borrow + explicit `mut`/`move`, `type T struct { ... }` with field-level proofs & borrow safety, and `aionc emit-gno` generating `gofmt`-clean `ltzmaxwell/gnoprove` contracts (`owns`/`reads`/`requires`/`ensures`/`invariant`).
-- **M19 — Tagged `enum`/`match`, Slices (`[]T`) & Deterministic `Map[K, V]`** (foundation for GnoVM-class deterministic VMs and structured ML configs).
+- **M18 (`v0.2.0`, 66/66 green) — Go/Gno-Evolved Syntax, `struct` Types & `aionc emit-gno` (`gnoprove` Bridge):** `func`, grouped params, `:=` / `var`, `for`, `++`/`+=`, default read-only borrow + explicit `mut`/`move`, `type T struct { ... }` with field-level proofs & borrow safety, and `aionc emit-gno` generating `gofmt`-clean `ltzmaxwell/gnoprove` contracts (`owns`/`reads`/`requires`/`ensures`/`invariant`).
+
+## Phase 6 (Real-World Validation — Order: 3 → 2 → 1 Vertical Slice, Unattended M19–M24)
+**Phase 6 North Star:** Prove Aion on three real applications built in pure Aion — (3) a real text-trained LLM (`apps/aion-llm`), (2) a zero-GC HTTP/1.1 webserver (`apps/aion-http`), and (1) an `aion.land` vertical slice mirroring `gno.land` (`apps/aion-land`) with verified realms, deterministic state, proof certs, and `gnoprove` export. Stop and write `NORTH_STAR_REACHED` on its own line in `LEARNINGS.md` only after **M24** passes.
+
+- **M19 (Track 3: Real LLM App) — CLI Args, Text/Byte IO & `apps/aion-llm` End-to-End Training + Text Generation:**
+  - Add `args_len()`, `args_get(i)`, `file_read_bytes(path)` / `file_len(path)`, `print_i64`, `print_f32`, `print_str`, `print_byte` to `aionc` (`checker.go` + `codegen_c.go`).
+  - Build `apps/aion-llm/` (pure Aion v0.2 + certified `std/ml` + `packages/nn`) with a bundled real English excerpt (`apps/aion-llm/data/tiny.txt`): supports `train` (trains multi-layer Transformer on real text, drops train & held-out val loss significantly, exports `bf16` `.safetensors`) and `generate` (reloads `.safetensors` and decodes readable ASCII text via `O(T)` KV cache), `0` Perceus RC leaks, proven cert.
+- **M20 (Systems Foundation I) — Slices (`[]T`), `string` Ops & Exhaustive Tagged `enum`/`match`:**
+  - First-class RC-owned slices `[]u8`, `[]i64`, `[]f32`, `[]str` (`slice_new`, `len`, `append`, slicing `s[lo:hi]`, indexing `s[i]`, Perceus RC cleanup with `0` leaks, bounds checking + prover `len(s)` tracking).
+  - Real `str` operations (`len`, `str_slice`, `str_concat`, `str_eq`, `str_find`, `i64_to_str`, `str_to_i64`, `str_to_bytes`, `bytes_to_str`).
+  - Tagged `enum Name { Variant(T), ... }` + exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
+- **M21 (Systems Foundation II) — Deterministic `Map[K, V]` & `std/encoding` (JSON + SHA-256):**
+  - Deterministic insertion/key-ordered `Map[str, i64]` and `Map[str, str]` (zero GC via Perceus RC, `0` leaks, `map_new`, `map_set`, `map_get`, `map_has`, `map_del`, `map_len`, deterministic `map_keys`).
+  - Certified `src/stdlib/encoding/` with deterministic JSON serialization/escaping and pure-Aion (or zero-dep C runtime) SHA-256 hashing (`sha256_hex`) for content-addressed state roots.
+- **M22 (Track 2: Zero-GC Webserver) — `std/net` POSIX TCP Sockets & `apps/aion-http` HTTP/1.1 Server:**
+  - Thin `extern "C"` POSIX TCP runtime (`tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close`, `tcp_port`) wrapped in `src/stdlib/net/`.
+  - Pure-Aion HTTP/1.1 server (`apps/aion-http/`): request line & header parsing into deterministic `Map[str, str]`, routing (`GET /health`, `GET /echo`, `POST /kv`, `404`), each request scoped in `region req_arena { ... }`.
+  - Gate spins up `aion-http` on ephemeral `127.0.0.1` port, serves 100+ HTTP/1.1 requests, shuts down cleanly, and verifies exact HTTP responses + **`0` Perceus RC leaks**.
+- **M23 (Track 1a: `aion.land` Core Engine) — Deterministic Verified Realms (`r/bank`, `r/boards`, `r/vault`) + Replayable State Root + `gnoprove`:**
+  - Build `apps/aion-land/realms/` (`bank`, `boards`, `vault`) in Aion v0.2 with deterministic `Map` state, explicit `E104_MUT_BOUNDARY` cross-realm transfers (`boards` -> `bank`), gas/step metering, append-only tx log, and SHA-256 state root commitment.
+  - Gate verifies: (a) deterministic replay produces bit-identical SHA-256 state roots, (b) every realm emits a `"proven"` `--emit-cert` and passes `--dep-cert` cross-realm verification, (c) `aionc emit-gno` passes `gofmt` with `owns`/`reads`/`requires`/`ensures` on every realm, (d) `0` RC leaks.
+- **M24 (Track 1b: `aion.land` Full Vertical Slice — Phase 6 North Star) — `aionweb` Live Server + Verified Realms + AI Realm:**
+  - Wire `apps/aion-http` (`aionweb`) + `apps/aion-land` deterministic realm engine + `apps/aion-llm` inference realm (`/r/ai`) into one runnable `aion.land` binary.
+  - Serves HTML/Markdown pages for `/r/bank`, `/r/boards`, `/r/vault`, `/r/ai` with live SHA-256 proof-cert badges & `gnoprove` source view, executes `POST /tx` state transitions with append-only persistence, restarts and verifies identical state root, `0` RC leaks, and all `examples/` (`Aion by Example`) pass `python3 scripts/build_by_example.py`.
+  - Upon M24 passing all gates, write `NORTH_STAR_REACHED` on its own line in `LEARNINGS.md`.

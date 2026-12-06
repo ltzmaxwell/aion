@@ -13,7 +13,7 @@
 #   - Optional MAX_HOURS / MAX_MILESTONES (both default to 0 = unlimited)
 #
 # Usage:
-#   caffeinate -i env AGENT_CMD='claude -p --dangerously-skip-permissions' ./scripts/autopilot.sh
+#   caffeinate -i env AGENT_CMD='claude -p --dangerously-skip-permissions' ./scripts/overnight.sh
 
 set -euo pipefail
 
@@ -54,7 +54,7 @@ check_limits_and_signals() {
     exit 2
   fi
 
-  if grep -q "NORTH_STAR_REACHED" LEARNINGS.md 2>/dev/null; then
+  if grep -Eq "^NORTH_STAR_REACHED$" LEARNINGS.md 2>/dev/null; then
     echo "[autopilot] NORTH STAR REACHED! Stopping cleanly."
     echo "- $(date '+%Y-%m-%d %H:%M:%S'): NORTH_STAR_REACHED ($COMPLETED_COUNT milestones completed)." >> "$REPORT_FILE"
     notify_mac "Aion North Star Reached" "All milestones completed!"
