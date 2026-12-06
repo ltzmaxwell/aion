@@ -1,0 +1,72 @@
+package main
+
+import "../../packages/gnovm"
+
+func main() i64 {
+    // 1. Formally verified M42 Stack/Frame/GasConfig/Storage theorems
+    t1 := gnovm.op_stack_push_depth(3, 16)
+    t2 := gnovm.op_stack_pop_depth(4)
+    t3 := gnovm.op_stack_binop_net(5)
+    t4 := gnovm.op_stack_underflow_blocked(1, 2)
+    t5 := gnovm.op_stack_overflow_blocked(16, 16)
+    t6 := gnovm.op_frame_enter_depth(2, 256)
+    t7 := gnovm.op_frame_leave_depth(3)
+    t8 := gnovm.op_frame_bp_restored(4, 10)
+    t9 := gnovm.op_local_slot_in_bounds(4, 2, 16)
+    t10 := gnovm.op_cpu_cost_exact(6)
+    t11 := gnovm.op_gas_consume_exact(100, 81, 500)
+    t12 := gnovm.op_gas_oog_sound(450, 81, 500)
+    t13 := gnovm.op_call_gas_linear(218, 2)
+    t14 := gnovm.op_storage_byte_delta(20, 25)
+    t15 := gnovm.op_storage_charge_nonneg(5)
+    t16 := gnovm.op_storage_shrink_zero_charge(-3)
+    t17 := gnovm.op_storage_delta_additive(10, 25, 18)
+    t18 := gnovm.op_total_gas_conservation(1000, 500)
+    print_str("m42_theorems=" + i64_to_str(t1) + "," + i64_to_str(t2) + "," + i64_to_str(t3) + "," +
+              i64_to_str(t4) + "," + i64_to_str(t5) + "," + i64_to_str(t6) + "," + i64_to_str(t7) + "," +
+              i64_to_str(t8) + "," + i64_to_str(t9) + "," + i64_to_str(t10) + "," + i64_to_str(t11) + "," +
+              i64_to_str(t12) + "," + i64_to_str(t13) + "," + i64_to_str(t14) + "," + i64_to_str(t15) + "," +
+              i64_to_str(t16) + "," + i64_to_str(t17) + "," + i64_to_str(t18) + "\n")
+
+    // 2. Differential parity: compile & execute Gno program on BOTH AST machine and Bytecode Stack OpMachine
+    src := "package main\n" +
+        "var acc int = 1\n" +
+        "func fib(n int) int {\n" +
+        "    if n <= 1 {\n" +
+        "        return n\n" +
+        "    }\n" +
+        "    return fib(n - 1) + fib(n - 2)\n" +
+        "}\n" +
+        "func main() {\n" +
+        "    f := fib(10)\n" +
+        "    s := 0\n" +
+        "    for i := 1; i <= 10; i++ {\n" +
+        "        s += i\n" +
+        "    }\n" +
+        "    acc = f * 1000 + s\n" +
+        "    println(f, s, acc)\n" +
+        "    acc = 7\n" +
+        "    println(acc)\n" +
+        "}\n"
+
+    // Run on AST machine.ao
+    var m Ref[GnoMachine] = gnovm.new_machine(500000)
+    ast_err := gnovm.run_file(mut m, src)
+    print_str("ast_ok=" + i64_to_str(len(ast_err) == 0) + "\n")
+
+    // Compile to bytecode & run on OpMachine
+    gf, perrs := gnovm.parse_gno_file(src)
+    bc := gnovm.compile_gno_to_bytecode(gf)
+    res := gnovm.run_bytecode(bc, 500000, 100)
+    print_str("bc_ok=" + i64_to_str(len(perrs) == 0 && len(bc.err) == 0 && len(res.err) == 0) + "\n")
+    print_str("parity_exact=" + i64_to_str(res.stdout == m.stdout) + "\n")
+    print_str("bc_out=" + res.stdout)
+    print_str("gas_conserved=" + i64_to_str(res.total_gas_used == res.cpu_gas_used + res.storage_gas_used && res.cpu_gas_used > 10000 && res.storage_gas_used > 0) + "\n")
+    // Storage byte delta: acc=1 (20B), acc=55055 (24B, +4B), acc=7 (20B, -4B) => net delta = 20B
+    print_str("storage_delta=" + i64_to_str(res.storage_bytes_delta) + "\n")
+
+    // 3. Deterministic OOG enforcement on tight gas budget
+    res_oog := gnovm.run_bytecode(bc, 2500, 100)
+    print_str("bc_oog=" + i64_to_str(res_oog.oog) + "\n")
+    return 0
+}

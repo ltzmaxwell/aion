@@ -1573,6 +1573,30 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 134..135: M42 Phase 9 — Bytecode Stack/Op Machine & Exact GasConfig CPU + Storage Metering ---
+M42_DIR="$TMP_BIN_DIR/m42"
+rm -rf "$M42_DIR"
+mkdir -p "$M42_DIR"
+
+# Gate 134: Non-vacuous formal verification of `packages/gnovm` (>= 300 proven obligations incl. opmachine.ao stack/frame/gas/storage theorems)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 300 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m42.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 135: Bytecode Stack/Op Machine differential parity vs AST machine + exact GasConfig CPU/storage conservation + OOG (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_72_gnovm_m42_opmachine.ao -o "$M42_DIR/pass_72" >/dev/null 2>&1; then
+  G135_OUT=$("$M42_DIR/pass_72" 2>"$M42_DIR/pass_72.stderr" || true)
+  if [[ -n "$G135_OUT" ]] && ! grep -q "leak" "$M42_DIR/pass_72.stderr" \
+     && diff -u <(echo "$G135_OUT") <(python3 eval/ref_m42.py m42) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1583,7 +1607,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 133 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 135 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
