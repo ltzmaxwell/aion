@@ -1,0 +1,10 @@
+package main
+
+// Returning a `scoped func` violates non-escaping semantics -> E105_SCOPED_ESCAPE!
+func bad_escape(cb scoped func(i64) i64) func(i64) i64 {
+    return cb
+}
+
+func main() i64 {
+    return 0
+}

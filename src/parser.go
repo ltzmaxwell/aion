@@ -562,7 +562,10 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			fn.RetType = fn.RetTypes[0]
 			fn.RetTypes = nil
 		}
-	} else if p.peek().Kind == TokAt || p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text)) {
+	} else if p.peek().Kind == TokAt || p.peek().Kind == TokLBracket ||
+		(p.peek().Kind == TokIdent && (!isReturnStopKeyword(p.peek().Text) ||
+			(p.peek().Text == "func" && p.peekAt(1).Kind == TokLParen) ||
+			(p.peek().Text == "scoped" && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "func"))) {
 		ty, err := p.parseType()
 		if err != nil {
 			return nil, err
@@ -621,6 +624,47 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 	if err != nil {
 		return TypeRef{}, err
 	}
+	// Function type: `func(T1, T2) R` or PR #6580-style `scoped func(T1, T2) R`
+	if (t.Text == "scoped" && p.peek().Kind == TokIdent && p.peek().Text == "func") || (t.Text == "func" && p.peek().Kind == TokLParen) {
+		scoped := false
+		if t.Text == "scoped" {
+			scoped = true
+			p.next() // consume `func`
+		}
+		if _, err := p.expectKind(TokLParen, "("); err != nil {
+			return TypeRef{}, err
+		}
+		var fnParams []TypeRef
+		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+			pt, err := p.parseType()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			fnParams = append(fnParams, pt)
+			if p.peek().Kind == TokComma {
+				p.next()
+			}
+		}
+		if _, err := p.expectKind(TokRParen, ")"); err != nil {
+			return TypeRef{}, err
+		}
+		var fnRet *TypeRef
+		if p.peek().Kind == TokArrow {
+			p.next()
+			rt, err := p.parseType()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			fnRet = &rt
+		} else if p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures") {
+			rt, err := p.parseType()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			fnRet = &rt
+		}
+		return TypeRef{Name: "Func", Scoped: scoped, FnParams: fnParams, FnRet: fnRet, Mem: mem, Span: t.Span}, nil
+	}
 	ref := TypeRef{Name: t.Text, Mem: mem, Span: t.Span}
 	if t.Text == "Ref" && p.peek().Kind == TokLBracket {
 		p.next()
@@ -650,7 +694,13 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 			return TypeRef{}, err
 		}
-		ref.DType = kt.Name + ":" + vt.Name
+		vkey := vt.Name
+		if vt.Name == "Ref" && vt.DType != "" {
+			vkey = "Ref:" + vt.DType
+		} else if vt.Name == "Slice" && vt.DType != "" {
+			vkey = "Slice:" + vt.DType
+		}
+		ref.DType = kt.Name + ":" + vkey
 		return ref, nil
 	}
 	if t.Text == "Tensor" && p.peek().Kind == TokLBracket {
@@ -821,6 +871,74 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				return nil, err
 			}
 			return &WhileStmt{Cond: cond, Invariants: invs, Body: body, Span: t.Span}, nil
+
+		case "switch":
+			p.next()
+			var scrut Expr
+			if p.peek().Kind != TokLBrace {
+				var err *Diagnostic
+				scrut, err = p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+			}
+			if _, err := p.expectKind(TokLBrace, "{"); err != nil {
+				return nil, err
+			}
+			var cases []SwitchCase
+			for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+				csp := p.peek().Span
+				if p.peek().Kind == TokIdent && p.peek().Text == "case" {
+					p.next()
+					var vals []Expr
+					for {
+						v, err := p.parseExpr()
+						if err != nil {
+							return nil, err
+						}
+						vals = append(vals, v)
+						if p.peek().Kind == TokComma {
+							p.next()
+							continue
+						}
+						break
+					}
+					if _, err := p.expectKind(TokColon, ":"); err != nil {
+						return nil, err
+					}
+					var body []Stmt
+					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
+						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
+						st, err := p.parseStmt()
+						if err != nil {
+							return nil, err
+						}
+						body = append(body, st)
+					}
+					cases = append(cases, SwitchCase{Values: vals, Body: body, Span: csp})
+				} else if p.peek().Kind == TokIdent && p.peek().Text == "default" {
+					p.next()
+					if _, err := p.expectKind(TokColon, ":"); err != nil {
+						return nil, err
+					}
+					var body []Stmt
+					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
+						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
+						st, err := p.parseStmt()
+						if err != nil {
+							return nil, err
+						}
+						body = append(body, st)
+					}
+					cases = append(cases, SwitchCase{Default: true, Body: body, Span: csp})
+				} else {
+					return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected 'case' or 'default' in switch, got %q", p.peek().Text))
+				}
+			}
+			if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+				return nil, err
+			}
+			return &SwitchStmt{Expr: scrut, Cases: cases, Span: t.Span}, nil
 
 		case "match":
 			p.next()
@@ -1196,6 +1314,62 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		return &UnaryExpr{Op: "!", X: x, Span: t.Span}, nil
 	case TokIdent:
 		p.next()
+		if t.Text == "func" && p.peek().Kind == TokLParen {
+			p.next()
+			var params []Param
+			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+				psp := p.peek().Span
+				pm := ModeValue
+				if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink") {
+					switch p.next().Text {
+					case "mut":
+						pm = ModeMut
+					case "borrow":
+						pm = ModeBorrow
+					case "sink":
+						pm = ModeSink
+					}
+				}
+				nm, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				if p.peek().Kind == TokColon {
+					p.next()
+				}
+				pty, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				params = append(params, Param{Mode: pm, Name: nm.Text, Type: pty, Span: psp})
+				if p.peek().Kind == TokComma {
+					p.next()
+				}
+			}
+			if _, err := p.expectKind(TokRParen, ")"); err != nil {
+				return nil, err
+			}
+			var rty TypeRef
+			if p.peek().Kind == TokArrow {
+				p.next()
+				var err *Diagnostic
+				rty, err = p.parseType()
+				if err != nil {
+					return nil, err
+				}
+			} else if p.peek().Kind != TokLBrace {
+				var err *Diagnostic
+				rty, err = p.parseType()
+				if err != nil {
+					return nil, err
+				}
+			}
+			body, err := p.parseBlock()
+			if err != nil {
+				return nil, err
+			}
+			return &FnLitExpr{Params: params, RetType: rty, Body: body, Span: t.Span}, nil
+		}
 		if t.Text == "true" || t.Text == "false" {
 			return &BoolLitExpr{Val: t.Text == "true", Span: t.Span}, nil
 		}
@@ -1260,7 +1434,11 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 				if ty.Name == "Map" {
-					callee = "make_map_" + strings.ReplaceAll(ty.DType, ":", "_")
+					if ty.DType == "str:i64" || ty.DType == "str:str" {
+						callee = "make_map_" + strings.ReplaceAll(ty.DType, ":", "_")
+					} else {
+						callee = "make_map:" + ty.DType
+					}
 				} else {
 					callee = "make_slice_" + ty.DType
 				}

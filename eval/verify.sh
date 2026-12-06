@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M30 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M31 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=260000
+MAX_COMPILE_MS=280000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1214,6 +1214,48 @@ if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m30.py examples_40 >/dev/null 2>&
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 101..104: M31 #6344 Conformance Ledger + switch + Generic Map[K,V] + Closures & scoped func ---
+M31_DIR="$TMP_BIN_DIR/m31"
+rm -rf "$M31_DIR"
+mkdir -p "$M31_DIR"
+
+# Gate 101: switch/case (int, str, tagless) + Generic Map[str, Ref[T]], Map[i64, str], Map[str, Struct] (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_60_switch_generic_map.ao -o "$M31_DIR/pass_60" >/dev/null 2>&1; then
+  G101_OUT=$("$M31_DIR/pass_60" 2>"$M31_DIR/pass_60.stderr" || true)
+  if [[ -n "$G101_OUT" ]] && ! grep -q "leak" "$M31_DIR/pass_60.stderr" \
+     && diff -u <(echo "$G101_OUT") <(python3 eval/ref_m31.py switch_generic_map) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 102: Perceus-RC escaping closures + top-level fn refs + zero-alloc stack scoped func callbacks (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_61_closures_scoped.ao -o "$M31_DIR/pass_61" >/dev/null 2>&1; then
+  G102_OUT=$("$M31_DIR/pass_61" 2>"$M31_DIR/pass_61.stderr" || true)
+  if [[ -n "$G102_OUT" ]] && ! grep -q "leak" "$M31_DIR/pass_61.stderr" \
+     && diff -u <(echo "$G102_OUT") <(python3 eval/ref_m31.py closures_scoped) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 103 (negative): Escaping a `scoped func` via return -> E105_SCOPED_ESCAPE at line 5
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT24=$(./bin/aionc check --json eval/tests/fail_24_scoped_escape.ao 2>&1 || true)
+  if echo "$OUT24" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E105_SCOPED_ESCAPE" and d.get("span", {}).get("line") == 5' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 104: #6344 two-sided conformance ledger canaries + upstream manifest verification
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ledger.py --self-test --verify >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1224,7 +1266,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 100 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 104 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

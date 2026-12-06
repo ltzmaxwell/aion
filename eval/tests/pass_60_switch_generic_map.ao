@@ -1,0 +1,100 @@
+package main
+
+type Obj struct {
+    id   i64
+    name str
+    val  i64
+}
+
+type TxInfo struct {
+    gas    i64
+    status str
+}
+
+func classify_int(x i64) str {
+    var out str = ""
+    switch x {
+    case 1, 2:
+        out = "lo" + "w"
+    case 3, 4:
+        out = "mid"
+    case 5:
+        out = "hi"
+    default:
+        out = "other"
+    }
+    return out
+}
+
+func classify_op(op str) str {
+    switch op {
+    case "add", "sub":
+        return "add"
+    case "call":
+        return "call"
+    default:
+        return "unknown"
+    }
+    return ""
+}
+
+func sign_label(x i64) str {
+    switch {
+    case x < 0:
+        return "neg"
+    case x == 0:
+        return "zero"
+    default:
+        return "pos"
+    }
+    return ""
+}
+
+func main() i64 {
+    print_str("sw_int=" + classify_int(2) + "|" + classify_int(3) + "|" + classify_int(5) + "|" + classify_int(99) + "\n")
+    print_str("sw_str=" + classify_op("sub") + "|" + classify_op("call") + "|" + classify_op("nop") + "\n")
+    print_str("sw_tagless=" + sign_label(-5) + "|" + sign_label(0) + "|" + sign_label(7) + "\n")
+
+    // Generic Map[str, Ref[Obj]] (exact pattern needed for gnovm Package/Object store!)
+    var objs Map[str, Ref[Obj]] = make(Map[str, Ref[Obj]])
+    map_set(mut objs, "bob", new(Obj{id: 2, name: "bob", val: 250}))
+    map_set(mut objs, "alice", new(Obj{id: 1, name: "al" + "ice", val: 100}))
+    keys := map_keys(objs)
+    var r_out str = ""
+    var i i64 = 0
+    for i < len(keys) {
+        if i > 0 {
+            r_out = r_out + ","
+        }
+        o := map_get(objs, keys[i])
+        r_out = r_out + o.name + ":" + i64_to_str(o.val)
+        i++
+    }
+    print_str("map_ref=" + r_out + " count=" + i64_to_str(len(objs)) + "\n")
+
+    // Generic Map[i64, str] (exact pattern needed for tm2 height -> Block & gnovm ObjectID -> Object!)
+    var blks Map[i64, str] = make(Map[i64, str])
+    map_set(mut blks, 30, "blk30")
+    map_set(mut blks, 10, "blk10")
+    map_set(mut blks, 20, "blk20")
+    bkeys := map_keys(blks)
+    var b_out str = ""
+    i = 0
+    for i < len(bkeys) {
+        if i > 0 {
+            b_out = b_out + ","
+        }
+        k := bkeys[i]
+        b_out = b_out + i64_to_str(k) + ":" + map_get(blks, k)
+        i++
+    }
+    map_del(mut blks, 20)
+    print_str("map_i64=" + b_out + " del20=" + i64_to_str(map_has(blks, 20)) + "\n")
+
+    // Generic Map[str, Struct] (value struct containing RC str field!)
+    var txs Map[str, TxInfo] = make(Map[str, TxInfo])
+    map_set(mut txs, "tx1", TxInfo{gas: 42, status: "o" + "k"})
+    ti := map_get(txs, "tx1")
+    print_str("map_struct=tx1:" + i64_to_str(ti.gas) + ":" + ti.status + "\n")
+    return 0
+}

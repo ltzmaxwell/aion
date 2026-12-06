@@ -811,6 +811,18 @@ func (p *prover) walk(stmts []Stmt) bool {
 				blocks = append(blocks, arm.Body)
 			}
 			p.branch(blocks...)
+		case *SwitchStmt:
+			if s.Expr != nil {
+				p.calls(s.Expr)
+			}
+			var blocks [][]Stmt
+			for _, sc := range s.Cases {
+				for _, v := range sc.Values {
+					p.calls(v)
+				}
+				blocks = append(blocks, sc.Body)
+			}
+			p.branch(blocks...)
 		case *WhileStmt:
 			if len(s.Invariants) > 0 {
 				p.walkWhileInv(s)

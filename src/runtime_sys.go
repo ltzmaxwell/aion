@@ -191,8 +191,8 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 
 #define AION_DEFINE_MAP(NAME, VT, ZERO_V, INC_V, DEC_V) \
 typedef struct { AionStr k; VT v; } NAME##Entry; \
-typedef struct { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
-typedef NAME##Body* NAME; \
+typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
+typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(void) { \
     NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     m->len = 0; m->cap = 8; \
@@ -269,6 +269,83 @@ static AionSliceStr NAME##_keys(NAME m) { \
         aion_str_inc(m->data[i].k); \
         ks->data[i] = m->data[i].k; \
     } \
+    return ks; \
+}
+
+#define AION_DEFINE_MAP_I64(NAME, VT, ZERO_V, INC_V, DEC_V) \
+typedef struct { int64_t k; VT v; } NAME##Entry; \
+typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
+typedef struct NAME##Body* NAME; \
+static NAME NAME##_new(void) { \
+    NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
+    m->len = 0; m->cap = 8; \
+    m->data = (NAME##Entry*)malloc((size_t)m->cap * sizeof(NAME##Entry)); \
+    return m; \
+} \
+static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
+static inline void NAME##_dec(NAME m) { \
+    if (m != NULL && aion_rc_dec_check(m)) { \
+        for (int64_t i = 0; i < m->len; i++) { \
+            { VT _v = m->data[i].v; (void)_v; DEC_V; } \
+        } \
+        free(m->data); \
+        aion_rc_free_header(m); \
+    } \
+} \
+static int64_t NAME##_find(NAME m, int64_t k, int* found) { \
+    int64_t lo = 0, hi = m->len; \
+    while (lo < hi) { \
+        int64_t mid = lo + (hi - lo) / 2; \
+        int64_t mk = m->data[mid].k; \
+        if (mk == k) { *found = 1; return mid; } \
+        if (mk < k) lo = mid + 1; else hi = mid; \
+    } \
+    *found = 0; \
+    return lo; \
+} \
+static int64_t NAME##_set(NAME m, int64_t k, VT v) { \
+    int found = 0; \
+    int64_t idx = NAME##_find(m, k, &found); \
+    if (found) { \
+        { VT _v = v; (void)_v; INC_V; } \
+        { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
+        m->data[idx].v = v; \
+        return m->len; \
+    } \
+    if (m->len >= m->cap) { \
+        m->cap = m->cap > 0 ? m->cap * 2 : 8; \
+        m->data = (NAME##Entry*)realloc(m->data, (size_t)m->cap * sizeof(NAME##Entry)); \
+    } \
+    if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
+    { VT _v = v; (void)_v; INC_V; } \
+    m->data[idx].k = k; \
+    m->data[idx].v = v; \
+    m->len++; \
+    return m->len; \
+} \
+static int64_t NAME##_has(NAME m, int64_t k) { \
+    int found = 0; \
+    NAME##_find(m, k, &found); \
+    return found ? 1 : 0; \
+} \
+static VT NAME##_get(NAME m, int64_t k) { \
+    int found = 0; \
+    int64_t idx = NAME##_find(m, k, &found); \
+    if (!found) return (ZERO_V); \
+    return m->data[idx].v; \
+} \
+static int64_t NAME##_del(NAME m, int64_t k) { \
+    int found = 0; \
+    int64_t idx = NAME##_find(m, k, &found); \
+    if (!found) return 0; \
+    { VT _v = m->data[idx].v; (void)_v; DEC_V; } \
+    if (idx + 1 < m->len) memmove(&m->data[idx], &m->data[idx + 1], (size_t)(m->len - idx - 1) * sizeof(NAME##Entry)); \
+    m->len--; \
+    return 1; \
+} \
+static AionSliceI64 NAME##_keys(NAME m) { \
+    AionSliceI64 ks = AionSliceI64_new(m->len); \
+    for (int64_t i = 0; i < m->len; i++) ks->data[i] = m->data[i].k; \
     return ks; \
 }
 

@@ -1,23 +1,27 @@
-# Active Milestone: M30 — Full `aion.land` Mirror (`tm2` + `aionvm` + `aionweb`), 40-Lesson "Aion by Example" & Phase 7 Release (`v0.4.0`)
+# Active Milestone: M31 — #6344 Conformance Ledger + `aionc` Upgrade 1 (`switch`, Generic `Map[K, V]`, `scoped func` & Closures)
 
 **Status:** DONE
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Deliver the complete Phase 7 North Star:
-1. **Full `aion.land` Mirror (`apps/aion-land/node.ao`):**
-   - Unifies certified `std/http`, `std/encoding`, `std/crypto`, `std/avl`, `packages/tm2`, and `packages/aionvm`.
-   - Pre-deploys genesis realms (`r/demo/bank`, `r/demo/boards`) in `aionvm` on Block 1.
-   - Serves `GET /`, `GET /r/<pkg>` (live `aionvm` `Render(path)`), `POST /tx/deploy` (Ed25519-signed dynamic realm deployment), `POST /tx/call` (Ed25519-signed gas-metered realm execution), `GET /proof?key=...` (cryptographic Merkle AVL inclusion proof), and `GET /blocks` (full BFT2 chain verification).
-   - Persists signed transactions to an append-only log and replays across restarts to recover the bit-identical Merkle AVL `app_hash` and BFT2 `block_hash` with `0` Perceus RC leaks.
-2. **40-Lesson Categorized "Aion by Example" (`examples/` + `docs/`):**
-   - Expand from 36 → **40 live-verified lessons** by adding `std/crypto` (Ed25519 + Bech32), `std/binary` (Varint/Amino), `std/avl` (Merkle AVL proofs), and `packages/tm2` + `packages/aionvm` (signed BFT2 + dynamic realm VM).
-3. **Updated Documentation (`SYNTAX.md`, `HOW_IT_WORKS.md`) & `NORTH_STAR_REACHED`.**
+Establish the Phase 8 production `gnovm` + `tm2` verification infrastructure (modeled on `gnolang/gno` Issue #6344, PR #6495, and PR #6580) and land the first wave of Aion language primitives needed to write production `gnovm` & `tm2` in pure Aion:
+1. **#6344 Two-Sided Conformance Ledger (`eval/ledger.py` + `eval/ledger_manifest.json`):**
+   - Tracks curated upstream `gnolang/gno` `gnovm/tests/files/` (including `#6495` `zrealm_ctw_*`/`zrealm_lend_*`/`recover_fv_*` and `#6580` `0.10` `mut`/`scoped` tests) plus 6 self-test canaries.
+   - Enforces two-sided verdicts (`Clean`, `Unsupported`, `KnownIssue`, `KnownDivergence`): fails if any `Clean` test regresses OR if any `KnownIssue` silently passes without updating its verdict.
+2. **`switch` / `case` / `default` Statements:**
+   - Value `switch expr { case a, b: ... default: ... }` (on `i64`, `str`, `bool`) and tagless `switch { case cond: ... default: ... }` with RC-safe per-case scopes and `break` (`0` leaks).
+3. **Generic `Map[K, V]` (`K ∈ {str, i64}`, ANY `V`):**
+   - Deterministic sorted Perceus-RC maps for ANY value type `V` (`i64`, `str`, `Struct`, `Enum`, `Ref[T]`, `Interface`, `[]T`) with `make(Map[K, V])`, `map_set`, `map_get`, `map_has`, `map_del`, `map_keys`, `len` (`0` leaks).
+4. **First-Class Closures & PR #6580-Style `scoped func` (`E105_SCOPED_ESCAPE`):**
+   - Escaping Perceus-RC closures (`func(T) R`, capturing outer values including RC strings/refs cleanly with `0` leaks) and top-level function values.
+   - Stack-allocated non-escaping `scoped func(T) R` callbacks (capturing outer `var` mutably with zero heap allocation), statically prevented from escaping via `E105_SCOPED_ESCAPE`.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 98 M1–M29 gates remain green.
-3. **M30 gates (`PASSED == TOTAL`, `TOTAL >= 100`):**
-   - **Gate 99:** `apps/aion-land/node.ao` builds against all 6 certified deps (`http`, `encoding`, `crypto`, `avl`, `tm2`, `aionvm`), deploys a brand-new dynamic realm `/r/user/vault` via Ed25519-signed `POST /tx/deploy`, executes signed `POST /tx/call` transactions, rejects tampered signatures, serves live `/r/user/vault` `Render`, verifies a cryptographic Merkle AVL inclusion proof via `GET /proof`, restarts in a fresh process replaying the tx log to the bit-identical `app_hash` & `block_hash` (`chain_valid == 1`), with `0` Perceus RC leaks (`eval/ref_m30.py full_node`).
-   - **Gate 100:** `python3 scripts/build_by_example.py` builds and live-verifies `>= 40` lessons in `examples/` + categorized `docs/index.html` with `0` RC leaks (`eval/ref_m30.py examples_40`).
-4. Full evaluation completes in `<= 260000 ms` (`COMPILE_MS <= 260000`).
+2. **Zero regressions:** all 100 M1–M30 gates remain green.
+3. **M31 gates (`PASSED == TOTAL`, `TOTAL >= 104`):**
+   - **Gate 101:** `eval/tests/pass_60_switch_generic_map.ao` matches `eval/ref_m31.py switch_generic_map` with `0` RC leaks.
+   - **Gate 102:** `eval/tests/pass_61_closures_scoped.ao` matches `eval/ref_m31.py closures_scoped` with `0` RC leaks.
+   - **Gate 103 (negative):** `eval/tests/fail_24_scoped_escape.ao` fails `aionc check --json` with `E105_SCOPED_ESCAPE` at line 5.
+   - **Gate 104:** `python3 eval/ledger.py --self-test --verify` passes all 6 two-sided drift canaries and verifies the conformance ledger manifest cleanly.
+4. Full evaluation completes in `<= 280000 ms` (`COMPILE_MS <= 280000`).

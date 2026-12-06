@@ -123,6 +123,217 @@ func rootIdent(e Expr) *IdentExpr {
 	}
 }
 
+func (c *Checker) checkNotScopedEscape(ty TypeRef, sp Span, where string) *Diagnostic {
+	if ty.Scoped {
+		return &Diagnostic{
+			ErrorCode:     "E105_SCOPED_ESCAPE",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("scoped function value cannot escape via %s", where),
+			SuggestedEdit: "use a non-capturing/read-only `func(...)` or keep the callback within its call frame",
+		}
+	}
+	return nil
+}
+
+func (c *Checker) mapValType(mapDType string, sp Span) TypeRef {
+	colon := strings.IndexByte(mapDType, ':')
+	if colon < 0 {
+		return TypeRef{Name: "i64", Span: sp}
+	}
+	v := mapDType[colon+1:]
+	if strings.HasPrefix(v, "Ref:") {
+		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(v, "Ref:"), Span: sp}
+	}
+	if strings.HasPrefix(v, "Slice:") {
+		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(v, "Slice:"), Span: sp}
+	}
+	return TypeRef{Name: v, Span: sp}
+}
+
+func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInfo) []CaptureInfo {
+	local := map[string]bool{}
+	for _, p := range fl.Params {
+		local[p.Name] = true
+	}
+	used := map[string]bool{}
+	mutated := map[string]bool{}
+
+	var scanExpr func(e Expr)
+	var scanStmts func(stmts []Stmt)
+	scanExpr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *IdentExpr:
+			if !local[ex.Name] {
+				if _, ok := outer[ex.Name]; ok {
+					used[ex.Name] = true
+				}
+			}
+		case *BinaryExpr:
+			scanExpr(ex.Left)
+			scanExpr(ex.Right)
+		case *UnaryExpr:
+			scanExpr(ex.X)
+		case *FieldExpr:
+			scanExpr(ex.X)
+		case *IndexExpr:
+			if ex.BaseExpr != nil {
+				scanExpr(ex.BaseExpr)
+			} else if ex.Base != "" && !local[ex.Base] {
+				if _, ok := outer[ex.Base]; ok {
+					used[ex.Base] = true
+				}
+			}
+			scanExpr(ex.Index)
+			for _, r := range ex.Rest {
+				scanExpr(r)
+			}
+		case *SliceExpr:
+			if ex.Base != "" && !local[ex.Base] {
+				if _, ok := outer[ex.Base]; ok {
+					used[ex.Base] = true
+				}
+			}
+			scanExpr(ex.Lo)
+			scanExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, f := range ex.Fields {
+				scanExpr(f.Value)
+			}
+		case *CallExpr:
+			if !local[ex.Callee] {
+				if _, ok := outer[ex.Callee]; ok {
+					used[ex.Callee] = true
+				}
+			}
+			for _, a := range ex.Args {
+				if a.Mode == ModeMut {
+					if id := rootIdent(a.Expr); id != nil && !local[id.Name] {
+						if _, ok := outer[id.Name]; ok {
+							used[id.Name] = true
+							mutated[id.Name] = true
+						}
+					}
+				}
+				scanExpr(a.Expr)
+			}
+		case *FnLitExpr:
+			for _, capInfo := range c.collectClosureCaptures(ex, outer) {
+				if !local[capInfo.Name] {
+					used[capInfo.Name] = true
+					if capInfo.ByRef {
+						mutated[capInfo.Name] = true
+					}
+				}
+			}
+		}
+	}
+	scanStmts = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				scanExpr(s.Init)
+				local[s.Name] = true
+			case *MultiVarDeclStmt:
+				scanExpr(s.Init)
+				for _, nm := range s.Names {
+					local[nm] = true
+				}
+			case *AssignStmt:
+				scanExpr(s.Value)
+				if !local[s.Name] {
+					if _, ok := outer[s.Name]; ok {
+						used[s.Name] = true
+						mutated[s.Name] = true
+					}
+				}
+			case *MultiAssignStmt:
+				scanExpr(s.Init)
+				for _, nm := range s.Names {
+					if nm != "_" && !local[nm] {
+						if _, ok := outer[nm]; ok {
+							used[nm] = true
+							mutated[nm] = true
+						}
+					}
+				}
+			case *FieldAssignStmt:
+				scanExpr(s.Value)
+				if !local[s.Base] {
+					if _, ok := outer[s.Base]; ok {
+						used[s.Base] = true
+						mutated[s.Base] = true
+					}
+				}
+			case *IndexAssignStmt:
+				scanExpr(s.Index)
+				scanExpr(s.Value)
+				if !local[s.Base] {
+					if _, ok := outer[s.Base]; ok {
+						used[s.Base] = true
+						mutated[s.Base] = true
+					}
+				}
+			case *ReturnStmt:
+				if len(s.Values) > 0 {
+					for _, v := range s.Values {
+						scanExpr(v)
+					}
+				} else {
+					scanExpr(s.Value)
+				}
+			case *ExprStmt:
+				scanExpr(s.Expr)
+			case *IfStmt:
+				scanExpr(s.Cond)
+				scanStmts(s.Then)
+				scanStmts(s.Else)
+			case *WhileStmt:
+				scanExpr(s.Cond)
+				scanStmts(s.Body)
+			case *SwitchStmt:
+				scanExpr(s.Expr)
+				for _, sc := range s.Cases {
+					for _, v := range sc.Values {
+						scanExpr(v)
+					}
+					scanStmts(sc.Body)
+				}
+			case *MatchStmt:
+				scanExpr(s.Expr)
+				for _, arm := range s.Arms {
+					scanStmts(arm.Body)
+				}
+			case *RegionStmt:
+				scanStmts(s.Body)
+			case *DeferStmt:
+				scanStmts([]Stmt{s.Stmt})
+			}
+		}
+	}
+	scanStmts(fl.Body)
+	var names []string
+	for nm := range used {
+		names = append(names, nm)
+	}
+	// Deterministic sorted order
+	for i := 0; i < len(names); i++ {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+	var caps []CaptureInfo
+	for _, nm := range names {
+		caps = append(caps, CaptureInfo{Name: nm, Ty: outer[nm].ty, ByRef: mutated[nm]})
+	}
+	return caps
+}
+
 func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	switch s := st.(type) {
 	case *VarDeclStmt:
@@ -293,6 +504,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
+		if err := c.checkNotScopedEscape(vty, s.Span, "field assignment"); err != nil {
+			return err
+		}
 		return c.checkIfaceSatisfied(vty, fldType.Name, s.Span)
 
 	case *IndexAssignStmt:
@@ -405,6 +619,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err != nil {
 					return err
 				}
+				if err := c.checkNotScopedEscape(vty, s.Span, "return"); err != nil {
+					return err
+				}
 				if i < len(c.cur.RetTypes) {
 					if err := c.checkIfaceSatisfied(vty, c.cur.RetTypes[i].Name, s.Span); err != nil {
 						return err
@@ -417,7 +634,36 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
+		if err := c.checkNotScopedEscape(vty, s.Span, "return"); err != nil {
+			return err
+		}
 		return c.checkIfaceSatisfied(vty, c.cur.RetType.Name, s.Span)
+
+	case *SwitchStmt:
+		if s.Expr != nil {
+			if _, err := c.checkExpr(s.Expr); err != nil {
+				return err
+			}
+		}
+		for _, sc := range s.Cases {
+			for _, v := range sc.Values {
+				if _, err := c.checkExpr(v); err != nil {
+					return err
+				}
+			}
+			saved := make(map[string]*varInfo, len(c.vars))
+			for k, v := range c.vars {
+				saved[k] = v
+			}
+			for _, b := range sc.Body {
+				if err := c.checkStmt(b); err != nil {
+					c.vars = saved
+					return err
+				}
+			}
+			c.vars = saved
+		}
+		return nil
 
 	case *IfStmt:
 		if _, err := c.checkExpr(s.Cond); err != nil {
@@ -584,11 +830,48 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					Message:   fmt.Sprintf("too many positional fields for struct %q", sd.Name),
 				}
 			}
-			if _, err := c.checkExpr(fld.Value); err != nil {
+			ft, err := c.checkExpr(fld.Value)
+			if err != nil {
+				return TypeRef{}, err
+			}
+			if err := c.checkNotScopedEscape(ft, fld.Span, "struct literal"); err != nil {
 				return TypeRef{}, err
 			}
 		}
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}, nil
+
+	case *FnLitExpr:
+		caps := c.collectClosureCaptures(ex, c.vars)
+		ex.Captures = caps
+		for _, capInfo := range caps {
+			if capInfo.ByRef || capInfo.Ty.Scoped {
+				ex.Scoped = true
+			}
+		}
+		savedVars := c.vars
+		savedCur := c.cur
+		innerVars := make(map[string]*varInfo)
+		for _, capInfo := range caps {
+			innerVars[capInfo.Name] = &varInfo{ty: capInfo.Ty, mutable: capInfo.ByRef}
+		}
+		var ptypes []TypeRef
+		for _, p := range ex.Params {
+			innerVars[p.Name] = &varInfo{ty: p.Type, mutable: p.Mode == ModeMut}
+			ptypes = append(ptypes, p.Type)
+		}
+		c.vars = innerVars
+		c.cur = &FnDecl{Name: "<closure>", Params: ex.Params, RetType: ex.RetType, Pkg: savedCur.Pkg}
+		for _, st := range ex.Body {
+			if err := c.checkStmt(st); err != nil {
+				c.vars = savedVars
+				c.cur = savedCur
+				return TypeRef{}, err
+			}
+		}
+		c.vars = savedVars
+		c.cur = savedCur
+		rt := ex.RetType
+		return TypeRef{Name: "Func", Scoped: ex.Scoped, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 
 	case *SliceExpr:
 		vi, ok := c.vars[ex.Base]
@@ -673,6 +956,14 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	case *IdentExpr:
 		vi, ok := c.vars[ex.Name]
 		if !ok {
+			if fn, ok2 := c.funcs[ex.Name]; ok2 {
+				var ptypes []TypeRef
+				for _, p := range fn.Params {
+					ptypes = append(ptypes, p.Type)
+				}
+				rt := fn.RetType
+				return TypeRef{Name: "Func", Scoped: false, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
+			}
 			return TypeRef{}, &Diagnostic{
 				ErrorCode: "E100_UNBOUND_VAR",
 				File:      c.file,
@@ -959,11 +1250,42 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				if err := c.checkIfaceSatisfied(at, pt.Name, args[i].Span); err != nil {
 					return TypeRef{}, err
 				}
+				if at.Scoped && !pt.Scoped {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E105_SCOPED_ESCAPE",
+						File:          c.file,
+						Span:          args[i].Span,
+						Message:       fmt.Sprintf("cannot pass scoped function value to non-scoped parameter %q of %s", fn.Params[i].Name, fn.Name),
+						SuggestedEdit: fmt.Sprintf("declare parameter %q as `scoped func(...)`", fn.Params[i].Name),
+					}
+				}
 			}
 			return fn.RetType, nil
 		}
+		if vi, ok := c.vars[ex.Callee]; ok && vi.ty.Name == "Func" {
+			if len(argTypes) != len(vi.ty.FnParams) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode: "E200_TYPE_ERROR",
+					File:      c.file,
+					Span:      ex.Span,
+					Message:   fmt.Sprintf("function value %q expects %d arguments, got %d", ex.Callee, len(vi.ty.FnParams), len(argTypes)),
+				}
+			}
+			for i, at := range argTypes {
+				if at.Scoped && !vi.ty.FnParams[i].Scoped {
+					return TypeRef{}, c.checkNotScopedEscape(at, args[i].Span, "non-scoped function call")
+				}
+			}
+			if vi.ty.FnRet != nil {
+				return *vi.ty.FnRet, nil
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}, nil
+		}
+		if strings.HasPrefix(ex.Callee, "make_map:") {
+			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}, nil
 		}
 		switch ex.Callee {
 		case "new":
@@ -993,13 +1315,21 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					}
 				}
 			}
+			if ex.Callee == "map_set" && len(argTypes) >= 3 {
+				if err := c.checkNotScopedEscape(argTypes[2], args[2].Span, "map_set"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "map_get":
-			if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasSuffix(argTypes[0].DType, ":str") {
-				return TypeRef{Name: "str", Span: ex.Span}, nil
+			if len(argTypes) >= 1 && argTypes[0].Name == "Map" {
+				return c.mapValType(argTypes[0].DType, ex.Span), nil
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "map_keys":
+			if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasPrefix(argTypes[0].DType, "i64:") {
+				return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
+			}
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "map_has":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -1012,6 +1342,11 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		case "make_slice_str", "slice_str":
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "append":
+			if len(argTypes) >= 2 {
+				if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, "append"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {
 				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
 					return TypeRef{}, err
@@ -1028,6 +1363,11 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 						return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
 							Message: fmt.Sprintf("cannot push into immutable slice %q", id.Name)}
 					}
+				}
+			}
+			if len(argTypes) >= 2 {
+				if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, "push"); err != nil {
+					return TypeRef{}, err
 				}
 			}
 			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {

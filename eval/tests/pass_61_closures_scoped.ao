@@ -1,0 +1,73 @@
+package main
+
+func make_adder(base i64) func(i64) i64 {
+    return func(x i64) i64 {
+        return x + base
+    }
+}
+
+func make_greeter(prefix str) func(str) str {
+    return func(name str) str {
+        return prefix + ", " + name + "!"
+    }
+}
+
+func triple(x i64) i64 {
+    return x * 3
+}
+
+func apply_fn(f func(i64) i64, v i64) i64 {
+    return f(v)
+}
+
+// PR #6580-style `scoped func`: non-escaping callback that can mutate caller locals directly with 0 heap allocs!
+func each_i64(xs []i64, cb scoped func(i64) i64) i64 {
+    var i i64 = 0
+    for i < len(xs) {
+        cb(xs[i])
+        i++
+    }
+    return len(xs)
+}
+
+// Loan preservation down a chain of scoped func parameters!
+func each_wrapper(xs []i64, cb scoped func(i64) i64) i64 {
+    return each_i64(xs, cb)
+}
+
+func main() i64 {
+    add10 := make_adder(10)
+    add30 := make_adder(30)
+    print_str("adder=" + i64_to_str(add10(5)) + "|" + i64_to_str(add30(12)) + "\n")
+
+    // Escaping closure capturing RC string (must free cleanly at exit with 0 leaks!)
+    greet := make_greeter("hel" + "lo")
+    print_str("greeting=" + greet("aion") + "\n")
+
+    // Top-level function passed as function value
+    print_str("fn_ref=" + i64_to_str(apply_fn(add10, 10)) + "|" + i64_to_str(apply_fn(triple, 20)) + "\n")
+
+    // Stack-allocated scoped func mutating outer `var` locals directly (0 heap allocs!)
+    var nums []i64 = make([]i64, 0)
+    push(mut nums, 10)
+    push(mut nums, 20)
+    push(mut nums, 30)
+    push(mut nums, 40)
+    push(mut nums, 50)
+    var total i64 = 0
+    var seen i64 = 0
+    each_i64(nums, func(v i64) i64 {
+        total = total + v
+        seen = seen + 1
+        return 0
+    })
+    print_str("scoped_sum=" + i64_to_str(total) + " count=" + i64_to_str(seen) + "\n")
+
+    var sub_sum i64 = 0
+    each_wrapper(nums[0:3], func(v i64) i64 {
+        sub_sum = sub_sum + v
+        return 0
+    })
+    print_str("chained_sum=" + i64_to_str(sub_sum) + "\n")
+    return 0
+}

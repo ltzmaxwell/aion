@@ -72,11 +72,14 @@ type Import struct {
 }
 
 type TypeRef struct {
-	Name  string   // e.g. "i64", "f32", "Tensor"
-	DType string   // for Tensor: "bf16", "f32", etc.
-	Dims  []string // symbolic dim names for Tensor
-	Mem   string   // "local" for @local on-chip tile memory
-	Span  Span
+	Name     string    // e.g. "i64", "f32", "Tensor", "Slice", "Map", "Ref", "Func"
+	DType    string    // for Tensor/Slice/Map/Ref
+	Dims     []string  // symbolic dim names for Tensor
+	Mem      string    // "local" for @local on-chip tile memory
+	Scoped   bool      // true for PR #6580-style non-escaping `scoped func(...)`
+	FnParams []TypeRef // parameter types when Name == "Func"
+	FnRet    *TypeRef  // return type when Name == "Func"
+	Span     Span
 }
 
 type Param struct {
@@ -356,3 +359,35 @@ type NilLitExpr struct {
 }
 
 func (e *NilLitExpr) exprSpan() Span { return e.Span }
+
+type SwitchCase struct {
+	Values  []Expr
+	Default bool
+	Body    []Stmt
+	Span    Span
+}
+
+type SwitchStmt struct {
+	Expr  Expr // nil for tagless `switch { ... }`
+	Cases []SwitchCase
+	Span  Span
+}
+
+func (s *SwitchStmt) stmtSpan() Span { return s.Span }
+
+type CaptureInfo struct {
+	Name  string
+	Ty    TypeRef
+	ByRef bool // true for mutating capture in `scoped func` (stack address, zero heap alloc)
+}
+
+type FnLitExpr struct {
+	Params   []Param
+	RetType  TypeRef
+	Body     []Stmt
+	Scoped   bool          // true if captures any outer var by ref (mutated) or captures a scoped binding
+	Captures []CaptureInfo // populated by checker
+	Span     Span
+}
+
+func (e *FnLitExpr) exprSpan() Span { return e.Span }
