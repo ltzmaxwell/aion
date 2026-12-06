@@ -1,27 +1,23 @@
-# Active Milestone: M38 — Formal Verification Hardening (Prover Upgrade + Non-Vacuous Certified Invariants for `gnovm`, `tm2` & `aionland`)
+# Active Milestone: M39 — Phase 9: Complete `#6495` R2 Lend & Single-Binding Alias Engine + `#6580` v3 Parity (64/64 Clean)
 
-**Status:** DONE (124/124, 0 leaks, 90718 ms, v0.5.1)
+**Status:** DONE (127/127, 0 leaks, 117787 ms, 64/64 upstream Clean, 107 gnovm proven obligations)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Upgrade Aion's static prover (`aion-lia-interval-v1`) and eliminate vacuous certificates across our production blockchain & VM stack (`packages/gnovm`, `packages/tm2`, `packages/aionland`):
-1. **Prover & Certifier Upgrades (`src/prover.go`, `src/checker.go`, `src/codegen_c.go`, `src/main.go`):**
-   - **Multi-return `ensures` (`r0`, `r1`, `r2`)** for proving relational conservation laws on multi-value returns (e.g., `ensures r0 >= 0 && r1 >= 0 && r0 + r1 == from_bal + to_bal`).
-   - **`Ref[T]` struct field tracking & `old(x.f)`** in `requires`/`ensures` for stateful VM/consensus objects.
-   - **Zero-cost inline `proof_assert(cond)`** statically discharged by the prover into the SHA-256 certificate (`E301_CONTRACT_VIOLATION` if unprovable).
-   - **Non-vacuous certificate audit (`aionc verify-cert --min-obligations N`)** failing with `E308_CERT_VACUOUS` if fewer than `N` real obligations are proven.
-2. **Non-Vacuous Formally Verified Critical Core:**
-   - **`packages/gnovm` (`>= 12` proven obligations):** Gas charging monotonicity & OOG soundness, `#6495` crossing panic-recover boundary (`panic_cross_depth > frame_cross_depth => cannot recover`), R1 uncrossed foreign realm RO policy, monotonic `next_alloc_gen` & `CrossingStamp`, heap bounds.
-   - **`packages/tm2` (`>= 25` proven obligations):** BFT2 Byzantine Quorum Intersection Theorem (`3*p1 > 2*total && 3*p2 > 2*total => 3*(p1 + p2 - total) > total`), proposer index bounds, WAL frame bounds (`13 + klen + vlen + 8 <= buf_len`), IAVL version monotonicity, Amino wire bounds.
-   - **`packages/aionland` (`>= 20` proven obligations):** Bank coin conservation law (`r0 + r1 == from_bal + to_bal`, `r0 >= 0`, `r1 >= 0`), fee conservation, strict sequence increment (`result == seq + 1`), Amino wire bounds.
-3. **Negative Proof Gates (`fail_25`, `fail_26`, `fail_27`):** Prove the compiler statically rejects bugs that break coin conservation, quorum intersection, or crossing panic recovery boundaries!
+Drive `packages/gnovm` to full 1:1 parity on the entire 64-file upstream `gnolang/gno` conformance ledger (core_run + PR `#6495` ctw/lend/recover + PR `#6580` 0.10 Interrealm v3) with built-in non-vacuous formal proofs (`--min-obligations 50`):
+1. **Certified `packages/gnovm/lend.ao`:**
+   - Mirrors upstream `lend.go` (`markNonEscParams`, `lendArgs`, `dropFrameLends`, `dropLend`, `lendLiveAs`), `birthrule.go` (`markLocalHelpers`, `declFunc`, single-binding aliases & local helpers), and `crossingfn.go` (`calledByValue`).
+   - Built-in formal theorems (`>= 50` proven obligations across `packages/gnovm`) proving loan liveness soundness, frame-pop & crossing-boundary termination, non-escaping loan grant discipline, single-binding alias soundness, and `#6580` `mut -> ro` subtyping/conversion invariants.
+2. **Parser, Static `#6580` Checker & Machine Upgrades:**
+   - Labels & `goto`, full `switch g := x.(type)` type switches with type-list cases, `[]T{...}` in `for`/`if`/`switch` headers, embedded struct field promotion, interface satisfaction, method expressions (`(*pkg.T).M`, `pkg.T.M`), method-value R3 checks, defined-type slice/rune aliasing conversions (`[]byte(b)`, `[]rune(s)`, `Bytes("abc")`), `#6580` inner `mut` qualifier conversion checks, `sort.Ints`, and `/p/` post-init receiver immutability.
+3. **64 / 64 Upstream Conformance Ledger (`eval/ledger_manifest.json`):**
+   - Flip ALL 18 remaining `KnownIssue` entries to `Clean` (`20/20 core_run`, `14/14 ctw`, `10/10 lend`, `5/5 recover`, `15/15 v3`, `0` Perceus RC leaks).
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 120 M1–M37 gates remain green.
-3. **M38 gates (`PASSED == TOTAL`, `TOTAL >= 124`):**
-   - **Gate 121 (negative):** `fail_25_coin_conservation.ao` (`E302_POSTCONDITION_UNPROVEN`), `fail_26_quorum_violation.ao` (`E301_CONTRACT_VIOLATION`), `fail_27_cross_recover_violation.ao` (`E302_POSTCONDITION_UNPROVEN`).
-   - **Gate 122:** `packages/gnovm` passes `verify-cert --min-obligations 12`.
-   - **Gate 123:** `packages/tm2` passes `verify-cert --min-obligations 25`.
-   - **Gate 124:** `packages/aionland` passes `verify-cert --min-obligations 20` AND rejects `--min-obligations 999` with `E308_CERT_VACUOUS`.
+2. **Zero regressions:** all 124 M1–M38 gates remain green.
+3. **M39 gates (`PASSED == TOTAL`, `TOTAL >= 127`):**
+   - **Gate 125:** `packages/gnovm` passes `verify-cert --min-obligations 50` + `eval/ref_m39.py cert`.
+   - **Gate 126:** `eval/tests/pass_69_gnovm_lend_v3.ao` executes cleanly with `0` leaks and matches `eval/ref_m39.py lend_v3`.
+   - **Gate 127:** `eval/ref_m39.py ledger` passes `eval/ledger.py --self-test --verify --runner` with `64/64 Clean` (`0 KnownIssue`, `0` leaks).
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

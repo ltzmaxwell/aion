@@ -1480,6 +1480,37 @@ if [[ "$M37_CERT_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 125..127: M39 Phase 9 — Complete #6495 R2 Lend & Single-Binding Alias Engine + #6580 v3 Parity (64/64 Clean) ---
+M39_DIR="$TMP_BIN_DIR/m39"
+rm -rf "$M39_DIR"
+mkdir -p "$M39_DIR"
+
+# Gate 125: Non-vacuous formal verification of `packages/gnovm` (>= 50 proven obligations incl. lend.ao theorems)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 50 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m39.py cert "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 126: Pure-Aion gnovm #6495 R2 Lend/Alias + Type-Switch/Goto + #6580 v3 Mut/Conversion unit & theorem suite (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_69_gnovm_lend_v3.ao -o "$M39_DIR/pass_69" >/dev/null 2>&1; then
+  G126_OUT=$("$M39_DIR/pass_69" 2>"$M39_DIR/pass_69.stderr" || true)
+  if [[ -n "$G126_OUT" ]] && ! grep -q "leak" "$M39_DIR/pass_69.stderr" \
+     && diff -u <(echo "$G126_OUT") <(python3 eval/ref_m39.py lend_v3) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 127: Upstream gnolang/gno conformance ledger reaches 64/64 Clean (0 KnownIssue, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m39.py ledger "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1490,7 +1521,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 124 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 127 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
