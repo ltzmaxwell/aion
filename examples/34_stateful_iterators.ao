@@ -1,0 +1,70 @@
+// Combine `Ref[T]` with structural `interface` types to build
+// reusable stateful iterators, stores, and VM plugins — with
+// deterministic Perceus RC deallocation instead of a GC.
+package main
+
+type Stream interface {
+    has_next() i64
+    next() i64
+}
+
+type RangeIter struct {
+    cur  i64
+    stop i64
+    step i64
+}
+
+func (r RangeIter) has_next() i64 {
+    if r.cur < r.stop {
+        return 1
+    }
+    return 0
+}
+
+func (r mut RangeIter) next() i64 {
+    v := r.cur
+    r.cur = r.cur + r.step
+    return v
+}
+
+type FibIter struct {
+    a   i64
+    b   i64
+    rem i64
+}
+
+func (f FibIter) has_next() i64 {
+    if f.rem > 0 {
+        return 1
+    }
+    return 0
+}
+
+func (f mut FibIter) next() i64 {
+    v := f.a
+    nxt := f.a + f.b
+    f.a = f.b
+    f.b = nxt
+    f.rem = f.rem - 1
+    return v
+}
+
+func drain_sum(st Stream) i64 {
+    var total i64 = 0
+    for st.has_next() == 1 {
+        total += st.next()
+    }
+    return total
+}
+
+func main() i64 {
+    var r Ref[RangeIter] = new(RangeIter{cur: 0, stop: 10, step: 2})
+    var f Ref[FibIter] = new(FibIter{a: 0, b: 1, rem: 8})
+
+    // Passing `Ref[T]` into `Stream` mutates the heap object in place
+    // via vtable dispatch and releases it cleanly when done.
+    s_range := drain_sum(r)
+    s_fib := drain_sum(f)
+    print_str("range_sum=" + i64_to_str(s_range) + " fib_sum=" + i64_to_str(s_fib) + "\n")
+    return 0
+}

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Verified State Machines (aion.land)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>26. Verified State Machines (aion.land)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Bringing together structs, methods, inline proof contracts, deterministic sorted maps, and SHA-256 state roots: the exact pattern used by <code>aion.land</code> realms and <code>aionc emit-gno</code>.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Ledger <span class="kw">struct</span> {
+    height <span class="ty">i64</span>
+    supply <span class="ty">i64</span>
+    bals   <span class="ty">Map</span>[<span class="ty">str</span>, <span class="ty">i64</span>]
+}
+
+<span class="kw">func</span> (l <span class="kw">mut</span> Ledger) mint(acct <span class="ty">str</span>, amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> amt &gt; <span class="nm">0</span>
+    <span class="ct">requires</span> l.supply &gt;= <span class="nm">0</span>
+    <span class="ct">ensures</span> result == l.supply + amt
+{
+    prev := map_get(l.bals, acct)
+    map_set(<span class="kw">mut</span> l.bals, acct, prev + amt)
+    l.supply = l.supply + amt
+    l.height = l.height + <span class="nm">1</span>
+    <span class="kw">return</span> l.supply
+}
+
+<span class="kw">func</span> (l Ledger) state_root() <span class="ty">str</span> {
+    keys := map_keys(l.bals)
+    <span class="kw">var</span> canonical <span class="ty">str</span> = <span class="st">&quot;h=&quot;</span> + i64_to_str(l.height) + <span class="st">&quot;;s=&quot;</span> + i64_to_str(l.supply)
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(keys) {
+        k := keys[i]
+        canonical = canonical + <span class="st">&quot;;&quot;</span> + k + <span class="st">&quot;=&quot;</span> + i64_to_str(map_get(l.bals, k))
+        i++
+    }
+    <span class="kw">return</span> sha256_hex(canonical)
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> l Ledger = Ledger{height: <span class="nm">0</span>, supply: <span class="nm">0</span>, bals: make(<span class="ty">Map</span>[<span class="ty">str</span>, <span class="ty">i64</span>])}
+    l.mint(<span class="st">&quot;alice&quot;</span>, <span class="nm">1000</span>)
+    l.mint(<span class="st">&quot;bob&quot;</span>, <span class="nm">400</span>)
+    l.mint(<span class="st">&quot;alice&quot;</span>, <span class="nm">250</span>)
+
+    print_str(<span class="st">&quot;height=&quot;</span> + i64_to_str(l.height) + <span class="st">&quot; supply=&quot;</span> + i64_to_str(l.supply) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;alice=&quot;</span> + i64_to_str(map_get(l.bals, <span class="st">&quot;alice&quot;</span>)) + <span class="st">&quot; bob=&quot;</span> + i64_to_str(map_get(l.bals, <span class="st">&quot;bob&quot;</span>)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;root=&quot;</span> + l.state_root() + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/36_realm_state_machine.ao -o app &amp;&amp; ./app</span>
+height=3 supply=1650
+alice=1250 bob=400
+root=6892c76449f30137a05fd711ad8ad6e8d0c5b0627ef0952fda49bd608dee6ab6</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/36_realm_state_machine.ao</span>
+status: &quot;proven&quot;  (7 obligations proven, 0 unknown)
+  [proven] Ledger.mint:15 (ensures)
+  [proven] main:38 (requires -&gt; Ledger.mint)
+  [proven] main:38 (requires -&gt; Ledger.mint)
+  [proven] main:39 (requires -&gt; Ledger.mint)
+  [proven] main:39 (requires -&gt; Ledger.mint)
+  [proven] main:40 (requires -&gt; Ledger.mint)
+  [proven] main:40 (requires -&gt; Ledger.mint)</pre></div>
+
+  <div class="pager">
+    <div><a href="loop-invariants.html">&larr; Inductive Loop Invariants</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="gnoprove-bridge.html">Gno / gnoprove Bridge (emit-gno) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/36_realm_state_machine.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Bringing together structs, methods, inline proof contracts,\n// deterministic sorted maps, and SHA-256 state roots: the exact\n// pattern used by `aion.land` realms and `aionc emit-gno`.\npackage main\n\ntype Ledger struct {\n    height i64\n    supply i64\n    bals   Map[str, i64]\n}\n\nfunc (l mut Ledger) mint(acct str, amt i64) i64\n    requires amt > 0\n    requires l.supply >= 0\n    ensures result == l.supply + amt\n{\n    prev := map_get(l.bals, acct)\n    map_set(mut l.bals, acct, prev + amt)\n    l.supply = l.supply + amt\n    l.height = l.height + 1\n    return l.supply\n}\n\nfunc (l Ledger) state_root() str {\n    keys := map_keys(l.bals)\n    var canonical str = \"h=\" + i64_to_str(l.height) + \";s=\" + i64_to_str(l.supply)\n    var i i64 = 0\n    for i < len(keys) {\n        k := keys[i]\n        canonical = canonical + \";\" + k + \"=\" + i64_to_str(map_get(l.bals, k))\n        i++\n    }\n    return sha256_hex(canonical)\n}\n\nfunc main() i64 {\n    var l Ledger = Ledger{height: 0, supply: 0, bals: make(Map[str, i64])}\n    l.mint(\"alice\", 1000)\n    l.mint(\"bob\", 400)\n    l.mint(\"alice\", 250)\n\n    print_str(\"height=\" + i64_to_str(l.height) + \" supply=\" + i64_to_str(l.supply) + \"\\n\")\n    print_str(\"alice=\" + i64_to_str(map_get(l.bals, \"alice\")) + \" bob=\" + i64_to_str(map_get(l.bals, \"bob\")) + \"\\n\")\n    print_str(\"root=\" + l.state_root() + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

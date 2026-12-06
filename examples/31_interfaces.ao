@@ -1,0 +1,72 @@
+// Aion interfaces are structural (like Go and Gno): any `struct`
+// or `Ref[T]` that defines the required methods satisfies the
+// interface automatically — no `implements` keyword needed.
+// Under the hood, interfaces are Perceus-RC fat pointers `{self, vtable}`
+// with zero garbage collection.
+package main
+
+type Geometry interface {
+    area() f64
+    perim() f64
+    label() str
+}
+
+type Rect struct {
+    width  f64
+    height f64
+}
+
+func (r Rect) area() f64 {
+    return r.width * r.height
+}
+
+func (r Rect) perim() f64 {
+    return 2.0 * (r.width + r.height)
+}
+
+func (r Rect) label() str {
+    return "rect"
+}
+
+type Circle struct {
+    radius f64
+}
+
+func (c Circle) area() f64 {
+    return 3.14159 * c.radius * c.radius
+}
+
+func (c Circle) perim() f64 {
+    return 2.0 * 3.14159 * c.radius
+}
+
+func (c Circle) label() str {
+    return "circle"
+}
+
+func measure(g Geometry) i64 {
+    print_str(g.label() + " area=")
+    print_f32(f32(g.area()))
+    print_str(" perim=")
+    print_f32(f32(g.perim()))
+    print_str("\n")
+    return 0
+}
+
+func main() i64 {
+    // Both `Rect` and `Circle` satisfy `Geometry` structurally.
+    r := Rect{width: 3.0, height: 4.0}
+    c := Circle{radius: 5.0}
+
+    // Store heterogeneous implementations in a zero-GC `[]Geometry` slice.
+    var shapes []Geometry = make([]Geometry, 0)
+    push(mut shapes, r)
+    push(mut shapes, c)
+
+    var i i64 = 0
+    for i < len(shapes) {
+        measure(shapes[i])
+        i++
+    }
+    return 0
+}

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Stateful Iterators (Ref[T] + Interface)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>13. Stateful Iterators (Ref[T] + Interface)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Combine <code>Ref[T]</code> with structural <code>interface</code> types to build reusable stateful iterators, stores, and VM plugins — with deterministic Perceus RC deallocation instead of a GC.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Stream <span class="kw">interface</span> {
+    has_next() <span class="ty">i64</span>
+    next() <span class="ty">i64</span>
+}
+
+<span class="kw">type</span> RangeIter <span class="kw">struct</span> {
+    cur  <span class="ty">i64</span>
+    stop <span class="ty">i64</span>
+    step <span class="ty">i64</span>
+}
+
+<span class="kw">func</span> (r RangeIter) has_next() <span class="ty">i64</span> {
+    <span class="kw">if</span> r.cur &lt; r.stop {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> (r <span class="kw">mut</span> RangeIter) next() <span class="ty">i64</span> {
+    v := r.cur
+    r.cur = r.cur + r.step
+    <span class="kw">return</span> v
+}
+
+<span class="kw">type</span> FibIter <span class="kw">struct</span> {
+    a   <span class="ty">i64</span>
+    b   <span class="ty">i64</span>
+    rem <span class="ty">i64</span>
+}
+
+<span class="kw">func</span> (f FibIter) has_next() <span class="ty">i64</span> {
+    <span class="kw">if</span> f.rem &gt; <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="nm">1</span>
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> (f <span class="kw">mut</span> FibIter) next() <span class="ty">i64</span> {
+    v := f.a
+    nxt := f.a + f.b
+    f.a = f.b
+    f.b = nxt
+    f.rem = f.rem - <span class="nm">1</span>
+    <span class="kw">return</span> v
+}
+
+<span class="kw">func</span> drain_sum(st Stream) <span class="ty">i64</span> {
+    <span class="kw">var</span> total <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> st.has_next() == <span class="nm">1</span> {
+        total += st.next()
+    }
+    <span class="kw">return</span> total
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> r <span class="ty">Ref</span>[RangeIter] = <span class="kw">new</span>(RangeIter{cur: <span class="nm">0</span>, stop: <span class="nm">10</span>, step: <span class="nm">2</span>})
+    <span class="kw">var</span> f <span class="ty">Ref</span>[FibIter] = <span class="kw">new</span>(FibIter{a: <span class="nm">0</span>, b: <span class="nm">1</span>, rem: <span class="nm">8</span>})</pre></td></tr><tr><td class="docs"><p>Passing <code>Ref[T]</code> into <code>Stream</code> mutates the heap object in place via vtable dispatch and releases it cleanly when done.</p></td><td class="code"><pre>    s_range := drain_sum(r)
+    s_fib := drain_sum(f)
+    print_str(<span class="st">&quot;range_sum=&quot;</span> + i64_to_str(s_range) + <span class="st">&quot; fib_sum=&quot;</span> + i64_to_str(s_fib) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/34_stateful_iterators.ao -o app &amp;&amp; ./app</span>
+range_sum=20 fib_sum=33</pre></div>
+
+  <div class="pager">
+    <div><a href="interfaces.html">&larr; Interfaces (Structural Dispatch)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="slices.html">Slices ([]T) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/34_stateful_iterators.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Combine `Ref[T]` with structural `interface` types to build\n// reusable stateful iterators, stores, and VM plugins \u2014 with\n// deterministic Perceus RC deallocation instead of a GC.\npackage main\n\ntype Stream interface {\n    has_next() i64\n    next() i64\n}\n\ntype RangeIter struct {\n    cur  i64\n    stop i64\n    step i64\n}\n\nfunc (r RangeIter) has_next() i64 {\n    if r.cur < r.stop {\n        return 1\n    }\n    return 0\n}\n\nfunc (r mut RangeIter) next() i64 {\n    v := r.cur\n    r.cur = r.cur + r.step\n    return v\n}\n\ntype FibIter struct {\n    a   i64\n    b   i64\n    rem i64\n}\n\nfunc (f FibIter) has_next() i64 {\n    if f.rem > 0 {\n        return 1\n    }\n    return 0\n}\n\nfunc (f mut FibIter) next() i64 {\n    v := f.a\n    nxt := f.a + f.b\n    f.a = f.b\n    f.b = nxt\n    f.rem = f.rem - 1\n    return v\n}\n\nfunc drain_sum(st Stream) i64 {\n    var total i64 = 0\n    for st.has_next() == 1 {\n        total += st.next()\n    }\n    return total\n}\n\nfunc main() i64 {\n    var r Ref[RangeIter] = new(RangeIter{cur: 0, stop: 10, step: 2})\n    var f Ref[FibIter] = new(FibIter{a: 0, b: 1, rem: 8})\n\n    // Passing `Ref[T]` into `Stream` mutates the heap object in place\n    // via vtable dispatch and releases it cleanly when done.\n    s_range := drain_sum(r)\n    s_fib := drain_sum(f)\n    print_str(\"range_sum=\" + i64_to_str(s_range) + \" fib_sum=\" + i64_to_str(s_fib) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: String Formatting, Hex &amp; CSV</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>18. String Formatting, Hex &amp; CSV</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Build deterministic formatted strings, hex encodings, and structured key-value parsers using pure Aion string slices and bitwise operations.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">func</span> to_hex_u8(b <span class="ty">i64</span>) <span class="ty">str</span> {
+    digits := <span class="st">&quot;0123456789abcdef&quot;</span>
+    hi := (b &gt;&gt; <span class="nm">4</span>) &amp; <span class="nm">15</span>
+    lo := b &amp; <span class="nm">15</span>
+    <span class="kw">return</span> digits[hi:hi + <span class="nm">1</span>] + digits[lo:lo + <span class="nm">1</span>]
+}
+
+<span class="kw">func</span> bytes_to_hex(bs []<span class="ty">u8</span>) <span class="ty">str</span> {
+    <span class="kw">var</span> out <span class="ty">str</span> = <span class="st">&quot;&quot;</span>
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(bs) {
+        out = out + to_hex_u8(bs[i])
+        i++
+    }
+    <span class="kw">return</span> out
+}
+
+<span class="kw">func</span> pad_left(s <span class="ty">str</span>, width <span class="ty">i64</span>, pad <span class="ty">str</span>) <span class="ty">str</span> {
+    <span class="kw">var</span> out <span class="ty">str</span> = s
+    <span class="kw">for</span> len(out) &lt; width {
+        out = pad + out
+    }
+    <span class="kw">return</span> out
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    raw := str_to_bytes(<span class="st">&quot;Aion&quot;</span>)
+    print_str(<span class="st">&quot;hex(Aion)=&quot;</span> + bytes_to_hex(raw) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;padded=&quot;</span> + pad_left(i64_to_str(<span class="nm">42</span>), <span class="nm">6</span>, <span class="st">&quot;0&quot;</span>) + <span class="st">&quot;\n&quot;</span>)</pre></td></tr><tr><td class="docs"><p>Deterministic CSV parsing</p></td><td class="code"><pre>    csv := <span class="st">&quot;tm2,aionvm,aion.land&quot;</span>
+    <span class="kw">var</span> parts []<span class="ty">str</span> = make([]<span class="ty">str</span>, <span class="nm">0</span>)
+    <span class="kw">var</span> cur <span class="ty">str</span> = csv
+    <span class="kw">for</span> len(cur) &gt; <span class="nm">0</span> {
+        comma := str_find(cur, <span class="st">&quot;,&quot;</span>)
+        <span class="kw">if</span> comma &lt; <span class="nm">0</span> {
+            push(<span class="kw">mut</span> parts, cur)
+            <span class="kw">break</span>
+        }
+        push(<span class="kw">mut</span> parts, cur[<span class="nm">0</span>:comma])
+        cur = cur[comma + <span class="nm">1</span>:]
+    }
+    print_str(<span class="st">&quot;csv_count=&quot;</span> + i64_to_str(len(parts)) + <span class="st">&quot; joined=&quot;</span> + parts[<span class="nm">0</span>] + <span class="st">&quot;|&quot;</span> + parts[<span class="nm">1</span>] + <span class="st">&quot;|&quot;</span> + parts[<span class="nm">2</span>] + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/33_string_formatting.ao -o app &amp;&amp; ./app</span>
+hex(Aion)=41696f6e
+padded=000042
+csv_count=3 joined=tm2|aionvm|aion.land</pre></div>
+
+  <div class="pager">
+    <div><a href="strings.html">&larr; Strings &amp; Byte Conversions</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="enums-and-match.html">Tagged Enums &amp; Exhaustive Match &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/33_string_formatting.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Build deterministic formatted strings, hex encodings, and\n// structured key-value parsers using pure Aion string slices\n// and bitwise operations.\npackage main\n\nfunc to_hex_u8(b i64) str {\n    digits := \"0123456789abcdef\"\n    hi := (b >> 4) & 15\n    lo := b & 15\n    return digits[hi:hi + 1] + digits[lo:lo + 1]\n}\n\nfunc bytes_to_hex(bs []u8) str {\n    var out str = \"\"\n    var i i64 = 0\n    for i < len(bs) {\n        out = out + to_hex_u8(bs[i])\n        i++\n    }\n    return out\n}\n\nfunc pad_left(s str, width i64, pad str) str {\n    var out str = s\n    for len(out) < width {\n        out = pad + out\n    }\n    return out\n}\n\nfunc main() i64 {\n    raw := str_to_bytes(\"Aion\")\n    print_str(\"hex(Aion)=\" + bytes_to_hex(raw) + \"\\n\")\n    print_str(\"padded=\" + pad_left(i64_to_str(42), 6, \"0\") + \"\\n\")\n\n    // Deterministic CSV parsing\n    csv := \"tm2,aionvm,aion.land\"\n    var parts []str = make([]str, 0)\n    var cur str = csv\n    for len(cur) > 0 {\n        comma := str_find(cur, \",\")\n        if comma < 0 {\n            push(mut parts, cur)\n            break\n        }\n        push(mut parts, cur[0:comma])\n        cur = cur[comma + 1:]\n    }\n    print_str(\"csv_count=\" + i64_to_str(len(parts)) + \" joined=\" + parts[0] + \"|\" + parts[1] + \"|\" + parts[2] + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

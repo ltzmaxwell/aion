@@ -1,0 +1,103 @@
+package main
+
+type Shape interface {
+    area() i64
+    label() str
+}
+
+type Rect struct {
+    tag str
+    w   i64
+    h   i64
+}
+
+func (r Rect) area() i64 {
+    return r.w * r.h
+}
+
+func (r Rect) label() str {
+    return r.tag + "(" + i64_to_str(r.w) + "x" + i64_to_str(r.h) + ")"
+}
+
+type Circle struct {
+    tag str
+    r   i64
+}
+
+func (c Circle) area() i64 {
+    // integer approx 3 * r^2 for exact cross-platform test
+    return 3 * c.r * c.r
+}
+
+func (c Circle) label() str {
+    return c.tag + "(r=" + i64_to_str(c.r) + ")"
+}
+
+func describe(s Shape) str {
+    return s.label() + ":area=" + i64_to_str(s.area())
+}
+
+func make_big_rect() Shape {
+    return Rect{tag: "rect", w: 10, h: 10}
+}
+
+// Mutable Ref[T] behind a Store interface (like TM2 DB / GnoVM Store!)
+type KVStore interface {
+    put(k str, v i64) i64
+    get(k str) i64
+    count() i64
+}
+
+type MemKV struct {
+    data Map[str, i64]
+}
+
+func (m mut MemKV) put(k str, v i64) i64 {
+    return map_set(mut m.data, k, v)
+}
+
+func (m MemKV) get(k str) i64 {
+    return map_get(m.data, k)
+}
+
+func (m MemKV) count() i64 {
+    return len(m.data)
+}
+
+func populate(db KVStore) i64 {
+    db.put("alice", 500)
+    db.put("bob", 250)
+    return db.count()
+}
+
+func main() i64 {
+    r := Rect{tag: "re" + "ct", w: 3, h: 4}
+    c := Circle{tag: "cir" + "cle", r: 5}
+    print_str("describe=" + describe(r) + "\n")
+    print_str("describe=" + describe(c) + "\n")
+
+    var shapes []Shape = make([]Shape, 0)
+    push(mut shapes, r)
+    push(mut shapes, c)
+    push(mut shapes, make_big_rect())
+
+    var total i64 = 0
+    var labels str = ""
+    var i i64 = 0
+    for i < len(shapes) {
+        sh := shapes[i]
+        total += sh.area()
+        if i > 0 {
+            labels = labels + "|"
+        }
+        labels = labels + sh.label()
+        i++
+    }
+    print_str("sum_area=" + i64_to_str(total) + "\n")
+    print_str("labels=" + labels + "\n")
+
+    var mem Ref[MemKV] = new(MemKV{data: make(Map[str, i64])})
+    n := populate(mem)
+    print_str("store_alice=" + i64_to_str(mem.get("alice")) + " store_bob=" + i64_to_str(mem.get("bob")) + " count=" + i64_to_str(n) + "\n")
+    return 0
+}

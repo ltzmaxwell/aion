@@ -563,9 +563,10 @@ type cscope struct {
 // cgen lowers checked Aion to C11. In tape mode (grad_x bodies) every f32
 // value is an int64 node index on the AD tape instead of a float.
 type cgen struct {
-	structs   map[string]*StructDecl
-	enums     map[string]*EnumDecl
-	funcs     map[string]*FnDecl
+	structs    map[string]*StructDecl
+	enums      map[string]*EnumDecl
+	ifaces     map[string]*InterfaceDecl
+	funcs      map[string]*FnDecl
 	buf       *bytes.Buffer
 	fn        *FnDecl
 	scopes    []*cscope
@@ -631,6 +632,7 @@ func genC(f *File, metal bool) (string, error) {
 	g := &cgen{
 		structs: make(map[string]*StructDecl),
 		enums:   make(map[string]*EnumDecl),
+		ifaces:  make(map[string]*InterfaceDecl),
 		funcs:   make(map[string]*FnDecl),
 	}
 	for _, sd := range f.Structs {
@@ -638,6 +640,9 @@ func genC(f *File, metal bool) (string, error) {
 	}
 	for _, ed := range f.Enums {
 		g.enums[ed.Name] = ed
+	}
+	for _, id := range f.Interfaces {
+		g.ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		g.funcs[fn.Name] = fn
@@ -659,6 +664,10 @@ func genC(f *File, metal bool) (string, error) {
 	out.WriteString(aionCRuntimeHeader)
 	out.WriteString(aionCSysRuntime)
 	out.WriteString(aionCNetRuntime)
+	// Emit interface vtable & fat-pointer typedefs early so structs/slices can reference them.
+	for _, id := range f.Interfaces {
+		g.emitIfaceType(&out, id)
+	}
 	// Forward declare all structs, Ref[S] RC helpers, and []Ref[S] slices first so
 	// recursive structs (Ref[Node], []Ref[Node]) compile cleanly in C11.
 	for _, sd := range f.Structs {
@@ -706,6 +715,12 @@ func genC(f *File, metal bool) (string, error) {
 		fmt.Fprintf(&out, "static %s;\n", g.vjpSig(g.funcs[k.fn], k.nWrt))
 	}
 	out.WriteString("\n")
+	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
+	for _, id := range f.Interfaces {
+		for _, sd := range f.Structs {
+			g.emitIfaceImpl(&out, id, sd, reach)
+		}
+	}
 
 	for _, fn := range f.Funcs {
 		if fn.ExternABI == "" && reach[fn.Name] {
@@ -784,6 +799,18 @@ func (g *cgen) reachable() (map[string]bool, []string, []vjpKey) {
 		})
 	}
 	visit("main")
+	// Mark all methods of concrete structs that structurally implement any interface as reachable.
+	for _, id := range g.ifaces {
+		for _, sd := range g.structs {
+			if g.implementsIface(sd.Name, id) {
+				for _, m := range id.Methods {
+					if mfn := g.findIfaceMethod(sd.Name, m.Name); mfn != nil {
+						visit(mfn.Name)
+					}
+				}
+			}
+		}
+	}
 	var grads []string
 	for n := range gradSet {
 		grads = append(grads, n)
@@ -921,6 +948,9 @@ func (g *cgen) valTy(t TypeRef) string {
 		if _, ok := g.enums[t.Name]; ok {
 			return "enum:" + t.Name
 		}
+		if _, ok := g.ifaces[t.Name]; ok {
+			return "iface:" + t.Name
+		}
 	}
 	return valTy(t)
 }
@@ -936,7 +966,7 @@ func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	}
 	for _, fld := range sd.Fields {
 		ft := g.valTy(fld.Type)
-		if ft == "str" || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") {
+		if ft == "str" || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") {
 			return true
 		}
 		if strings.HasPrefix(ft, "struct:") {
@@ -953,7 +983,7 @@ func (g *cgen) structHasRC(name string) bool {
 }
 
 func (g *cgen) isManagedRC(ty string) bool {
-	if ty == "str" || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") {
+	if ty == "str" || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") {
 		return true
 	}
 	if strings.HasPrefix(ty, "struct:") {
@@ -981,6 +1011,9 @@ func (g *cgen) sliceElemValTy(sliceTy string) string {
 	if _, ok := g.enums[dt]; ok {
 		return "enum:" + dt
 	}
+	if _, ok := g.ifaces[dt]; ok {
+		return "iface:" + dt
+	}
 	return dt
 }
 
@@ -994,6 +1027,8 @@ func (g *cgen) rcInc(expr, ty string) string {
 		return fmt.Sprintf("aion_enum_%s_inc(%s)", strings.TrimPrefix(ty, "enum:"), expr)
 	case strings.HasPrefix(ty, "ref:"):
 		return fmt.Sprintf("aion_ref_%s_inc(%s)", strings.TrimPrefix(ty, "ref:"), expr)
+	case strings.HasPrefix(ty, "iface:"):
+		return fmt.Sprintf("aion_iface_%s_inc(%s)", strings.TrimPrefix(ty, "iface:"), expr)
 	case strings.HasPrefix(ty, "struct:"):
 		return fmt.Sprintf("aion_struct_%s_inc(%s)", strings.TrimPrefix(ty, "struct:"), expr)
 	}
@@ -1010,6 +1045,8 @@ func (g *cgen) rcDec(expr, ty string) string {
 		return fmt.Sprintf("aion_enum_%s_dec(%s)", strings.TrimPrefix(ty, "enum:"), expr)
 	case strings.HasPrefix(ty, "ref:"):
 		return fmt.Sprintf("aion_ref_%s_dec(%s)", strings.TrimPrefix(ty, "ref:"), expr)
+	case strings.HasPrefix(ty, "iface:"):
+		return fmt.Sprintf("aion_iface_%s_dec(%s)", strings.TrimPrefix(ty, "iface:"), expr)
 	case strings.HasPrefix(ty, "struct:"):
 		return fmt.Sprintf("aion_struct_%s_dec(%s)", strings.TrimPrefix(ty, "struct:"), expr)
 	}
@@ -1040,6 +1077,80 @@ func (g *cgen) flushTemps(indent string) {
 		fmt.Fprintf(g.buf, "%s%s;\n", indent, g.rcDec(t.name, t.ty))
 	}
 	g.stmtTemps = nil
+}
+
+func (g *cgen) findIfaceMethod(structName, methName string) *FnDecl {
+	if fn, ok := g.funcs[structName+"."+methName]; ok {
+		return fn
+	}
+	if fn, ok := g.funcs["Ref_"+structName+"."+methName]; ok {
+		return fn
+	}
+	return nil
+}
+
+func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
+	for _, m := range id.Methods {
+		mfn := g.findIfaceMethod(structName, m.Name)
+		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *cgen) emitIfaceType(out *bytes.Buffer, id *InterfaceDecl) {
+	fmt.Fprintf(out, "typedef struct {\n    void (*inc)(void*);\n    void (*dec)(void*);\n")
+	for _, m := range id.Methods {
+		ps := []string{"void*"}
+		for _, p := range m.Params {
+			ps = append(ps, cType(g.valTy(p.Type)))
+		}
+		fmt.Fprintf(out, "    %s (*m_%s)(%s);\n", cType(g.valTy(m.RetType)), m.Name, strings.Join(ps, ", "))
+	}
+	fmt.Fprintf(out, "} AionVTable_%s;\n", id.Name)
+	fmt.Fprintf(out, "typedef struct {\n    void* self;\n    const AionVTable_%s* vt;\n} AionIface_%s;\n", id.Name, id.Name)
+	fmt.Fprintf(out, "static inline void aion_iface_%s_inc(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->inc(x.self);\n}\n", id.Name, id.Name)
+	fmt.Fprintf(out, "static inline void aion_iface_%s_dec(AionIface_%s x) {\n    if (x.self != NULL && x.vt != NULL) x.vt->dec(x.self);\n}\n", id.Name, id.Name)
+	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionIface_%s, ((AionIface_%s){0}), aion_iface_%s_inc(_e), aion_iface_%s_dec(_e))\n\n", id.Name, id.Name, id.Name, id.Name, id.Name)
+}
+
+func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDecl, reach map[string]bool) {
+	if !g.implementsIface(sd.Name, id) {
+		return
+	}
+	for _, m := range id.Methods {
+		mfn := g.findIfaceMethod(sd.Name, m.Name)
+		if mfn == nil || !reach[mfn.Name] {
+			return
+		}
+	}
+	fmt.Fprintf(out, "static void aion_tramp_%s_%s_inc(void* _p) { aion_ref_%s_inc((AionStruct_%s*)_p); }\n", id.Name, sd.Name, sd.Name, sd.Name)
+	fmt.Fprintf(out, "static void aion_tramp_%s_%s_dec(void* _p) { aion_ref_%s_dec((AionStruct_%s*)_p); }\n", id.Name, sd.Name, sd.Name, sd.Name)
+	var entries []string
+	entries = append(entries, fmt.Sprintf("aion_tramp_%s_%s_inc", id.Name, sd.Name), fmt.Sprintf("aion_tramp_%s_%s_dec", id.Name, sd.Name))
+	for _, m := range id.Methods {
+		mfn := g.findIfaceMethod(sd.Name, m.Name)
+		ps := []string{"void* _p"}
+		var callArgs []string
+		recvTy := g.paramValTy(mfn.Params[0])
+		if strings.HasPrefix(recvTy, "structptr:") || strings.HasPrefix(recvTy, "ref:") {
+			callArgs = append(callArgs, fmt.Sprintf("(AionStruct_%s*)_p", sd.Name))
+		} else {
+			callArgs = append(callArgs, fmt.Sprintf("(*(AionStruct_%s*)_p)", sd.Name))
+		}
+		for i, p := range m.Params {
+			pn := fmt.Sprintf("_a%d", i)
+			ps = append(ps, cType(g.valTy(p.Type))+" "+pn)
+			callArgs = append(callArgs, pn)
+		}
+		tname := fmt.Sprintf("aion_tramp_%s_%s_%s", id.Name, sd.Name, m.Name)
+		fmt.Fprintf(out, "static %s %s(%s) { return %s(%s); }\n", cType(g.valTy(m.RetType)), tname, strings.Join(ps, ", "), cFuncName(mfn.Name), strings.Join(callArgs, ", "))
+		entries = append(entries, tname)
+	}
+	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
+	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
+	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_Ref_%s(AionStruct_%s* p) { aion_ref_%s_inc(p); return (AionIface_%s){ (void*)p, &aion_vt_%s_%s }; }\n\n", id.Name, id.Name, sd.Name, sd.Name, sd.Name, id.Name, id.Name, sd.Name)
 }
 
 func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
@@ -1143,6 +1254,9 @@ func cType(ty string) string {
 	}
 	if strings.HasPrefix(ty, "enum:") {
 		return "AionEnum_" + strings.TrimPrefix(ty, "enum:")
+	}
+	if strings.HasPrefix(ty, "iface:") {
+		return "AionIface_" + strings.TrimPrefix(ty, "iface:")
 	}
 	if strings.HasPrefix(ty, "slice:ref:") {
 		return "AionSlice_Ref_" + strings.TrimPrefix(ty, "slice:ref:")
@@ -1365,7 +1479,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
 	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "ref:") {
 		buf.WriteString("    return NULL;\n")
-	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || rt == "str" {
+	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || rt == "str" {
 		if tape {
 			rt = tapeTy(rt)
 		}
@@ -1457,8 +1571,8 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			c, t := g.expr(s.Init)
-			g.flushPre(indent)
 			if s.Name == "_" {
+				g.flushPre(indent)
 				fmt.Fprintf(buf, "%s(void)(%s);\n", indent, c)
 				g.flushTemps(indent)
 				break
@@ -1469,6 +1583,8 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else if ty == "flit" {
 				ty = "f32"
 			}
+			cv := g.coerce(c, t, ty)
+			g.flushPre(indent)
 			if strings.HasPrefix(ty, "tensor:") {
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, c)
 				if _, fresh := s.Init.(*CallExpr); fresh {
@@ -1476,14 +1592,14 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					sc.owned = append(sc.owned, s.Name)
 				}
 			} else if g.isManagedRC(ty) {
-				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, g.val(c, t, ty))
+				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, cv)
 				fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(s.Name, ty))
 				sc := g.scopes[len(g.scopes)-1]
 				sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
 			} else if g.tape && ty == "f32" {
 				fmt.Fprintf(buf, "%sint64_t %s = %s;\n", indent, s.Name, g.node(c, t))
 			} else {
-				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, g.val(c, t, ty))
+				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, cv)
 			}
 			g.flushTemps(indent)
 			g.declare(s.Name, ty)
@@ -1563,6 +1679,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		case *AssignStmt:
 			ty := g.lookup(s.Name, s.Span)
 			c, t := g.expr(s.Value)
+			cv := g.coerce(c, t, ty)
 			g.flushPre(indent)
 			switch {
 			case strings.HasPrefix(ty, "tensor:"):
@@ -1572,17 +1689,16 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, c)
 				}
 			case g.isManagedRC(ty):
-				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ty), g.val(c, t, ty), g.rcInc("_new", ty), g.rcDec(s.Name, ty), s.Name)
+				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ty), cv, g.rcInc("_new", ty), g.rcDec(s.Name, ty), s.Name)
 			case g.tape && ty == "f32":
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, g.node(c, t))
 			default:
-				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, g.val(c, t, ty))
+				fmt.Fprintf(buf, "%s%s = %s;\n", indent, s.Name, cv)
 			}
 			g.flushTemps(indent)
 		case *FieldAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
 			vc, vt := g.expr(s.Value)
-			g.flushPre(indent)
 			var sn, target string
 			if strings.HasPrefix(bt, "structptr:") {
 				sn = strings.TrimPrefix(bt, "structptr:")
@@ -1594,15 +1710,18 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				sn = strings.TrimPrefix(bt, "struct:")
 				target = fmt.Sprintf("%s.%s", s.Base, s.Field)
 			} else {
+				g.flushPre(indent)
 				g.fail(s.Span, "field assignment on non-struct %q (%s)", s.Base, bt)
 				g.flushTemps(indent)
 				break
 			}
 			ft := g.fieldValTy(sn, s.Field)
+			vcv := g.coerce(vc, vt, ft)
+			g.flushPre(indent)
 			if g.isManagedRC(ft) {
-				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ft), g.val(vc, vt, ft), g.rcInc("_new", ft), g.rcDec(target, ft), target)
+				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ft), vcv, g.rcInc("_new", ft), g.rcDec(target, ft), target)
 			} else {
-				fmt.Fprintf(buf, "%s%s = %s;\n", indent, target, g.val(vc, vt, ft))
+				fmt.Fprintf(buf, "%s%s = %s;\n", indent, target, vcv)
 			}
 			g.flushTemps(indent)
 		case *IndexAssignStmt:
@@ -1610,13 +1729,15 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			if strings.HasPrefix(bt, "slice:") {
 				ic, it := g.expr(s.Index)
 				vc, vt := g.expr(s.Value)
-				g.flushPre(indent)
 				idx := g.val(ic, it, "i64")
 				if bt == "slice:u8" {
+					g.flushPre(indent)
 					fmt.Fprintf(buf, "%sAionSliceU8_set(%s, %s, (uint8_t)%s);\n", indent, s.Base, idx, g.val(vc, vt, "i64"))
 				} else {
 					et := g.sliceElemValTy(bt)
-					fmt.Fprintf(buf, "%s%s_set(%s, %s, %s);\n", indent, cType(bt), s.Base, idx, g.val(vc, vt, et))
+					vcv := g.coerce(vc, vt, et)
+					g.flushPre(indent)
+					fmt.Fprintf(buf, "%s%s_set(%s, %s, %s);\n", indent, cType(bt), s.Base, idx, vcv)
 				}
 				g.flushTemps(indent)
 				break
@@ -1844,9 +1965,9 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	buf := g.buf
 	if len(g.fn.RetTypes) > 1 {
 		vcs := make([]string, len(s.Values))
-		vts := make([]string, len(s.Values))
 		for i, v := range s.Values {
-			vcs[i], vts[i] = g.expr(v)
+			c, t := g.expr(v)
+			vcs[i] = g.coerce(c, t, g.valTy(g.fn.RetTypes[i]))
 		}
 		fmt.Fprintf(buf, "%s{\n", indent)
 		g.flushPre(indent + "    ")
@@ -1857,7 +1978,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			if id, ok := s.Values[i].(*IdentExpr); ok {
 				keep[id.Name] = true
 			}
-			fmt.Fprintf(buf, "%s    _ret.r%d = %s;\n", indent, i, g.val(vcs[i], vts[i], ti))
+			fmt.Fprintf(buf, "%s    _ret.r%d = %s;\n", indent, i, vcs[i])
 			if g.isManagedRC(ti) {
 				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc(fmt.Sprintf("_ret.r%d", i), ti))
 			}
@@ -1886,6 +2007,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	if g.tape {
 		retTy = tapeTy(retTy)
 	}
+	cv := g.coerce(c, t, retTy)
 	fmt.Fprintf(buf, "%s{\n", indent)
 	g.flushPre(indent + "    ")
 	if g.tape && retTy == "f32" {
@@ -1896,10 +2018,10 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		}
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), c)
 	} else if g.isManagedRC(retTy) {
-		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), g.val(c, t, retTy))
+		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), cv)
 		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc("_ret", retTy))
 	} else {
-		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), g.val(c, t, retTy))
+		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), cv)
 	}
 	g.flushTemps(indent + "    ")
 	g.emitDefers(indent + "    ")
@@ -1937,6 +2059,27 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	g.scopes = g.scopes[:len(g.scopes)-1]
 	g.usePre = false
 	fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
+}
+
+// coerce converts an expression of type t to want, hoisting an RC fat pointer when boxing to an interface.
+func (g *cgen) coerce(c, t, want string) string {
+	if strings.HasPrefix(want, "iface:") && t != want {
+		iname := strings.TrimPrefix(want, "iface:")
+		switch {
+		case t == "nil":
+			return fmt.Sprintf("((AionIface_%s){0})", iname)
+		case strings.HasPrefix(t, "struct:"):
+			sn := strings.TrimPrefix(t, "struct:")
+			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(%s)", iname, sn, c), want)
+		case strings.HasPrefix(t, "structptr:"):
+			sn := strings.TrimPrefix(t, "structptr:")
+			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_%s(*%s)", iname, sn, c), want)
+		case strings.HasPrefix(t, "ref:"):
+			sn := strings.TrimPrefix(t, "ref:")
+			return g.hoistTemp(fmt.Sprintf("aion_iface_%s_from_Ref_%s(%s)", iname, sn, c), want)
+		}
+	}
+	return g.val(c, t, want)
 }
 
 // val converts an expression of type t to a plain C value of type want.
@@ -2083,7 +2226,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 			provided[fname] = true
 			vc, vt := g.expr(fld.Value)
 			ft := g.fieldValTy(ex.TypeName, fname)
-			inits = append(inits, fmt.Sprintf(".%s = %s", fname, g.val(vc, vt, ft)))
+			inits = append(inits, fmt.Sprintf(".%s = %s", fname, g.coerce(vc, vt, ft)))
 		}
 		for _, fld := range sd.Fields {
 			if !provided[fld.Name] && g.valTy(fld.Type) == "str" {
@@ -2517,7 +2660,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return fmt.Sprintf("AionSliceU8_push(%s, (uint8_t)%s)", sc, g.val(vc, vt, "i64")), "i64"
 		}
 		et := g.sliceElemValTy(st)
-		return fmt.Sprintf("%s_push(%s, %s)", cType(st), sc, g.val(vc, vt, et)), "i64"
+		return fmt.Sprintf("%s_push(%s, %s)", cType(st), sc, g.coerce(vc, vt, et)), "i64"
 	case "append":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "append expects (slice, val)")
@@ -2533,7 +2676,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return g.hoistTemp(fmt.Sprintf("AionSliceU8_append(%s, (uint8_t)%s)", sc, g.val(vc, vt, "i64")), st), st
 		}
 		et := g.sliceElemValTy(st)
-		return g.hoistTemp(fmt.Sprintf("%s_append(%s, %s)", cType(st), sc, g.val(vc, vt, et)), st), st
+		return g.hoistTemp(fmt.Sprintf("%s_append(%s, %s)", cType(st), sc, g.coerce(vc, vt, et)), st), st
 	case "print_str":
 		c, _ := unary()
 		return fmt.Sprintf("aion_print_str((%s).data)", c), "i64"
@@ -2627,15 +2770,44 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("%s(%s)", vjpFuncName(vjpKey{fn: target.Name, nWrt: nWrt}), all), "f32"
 	}
 	if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
-		if ed, ok := g.enums[ex.Callee[:idx]]; ok {
-			vName := ex.Callee[idx+1:]
+		recvName := ex.Callee[:idx]
+		methName := ex.Callee[idx+1:]
+		if ed, ok := g.enums[recvName]; ok {
 			for _, v := range ed.Variants {
-				if v.Name == vName && v.HasType {
+				if v.Name == methName && v.HasType {
 					vc, vt := argv(0)
 					pt := g.valTy(v.Type)
 					et := "enum:" + ed.Name
-					callExpr := fmt.Sprintf("aion_enum_%s_make_%s(%s)", ed.Name, v.Name, g.val(vc, vt, pt))
+					callExpr := fmt.Sprintf("aion_enum_%s_make_%s(%s)", ed.Name, v.Name, g.coerce(vc, vt, pt))
 					return g.hoistTemp(callExpr, et), et
+				}
+			}
+		}
+		// Dynamic dispatch on structural interface variable `s.method(args...)`
+		if _, isFn := g.funcs[ex.Callee]; !isFn {
+			for si := len(g.scopes) - 1; si >= 0; si-- {
+				if ty, ok := g.scopes[si].vars[recvName]; ok {
+					if strings.HasPrefix(ty, "iface:") {
+						iname := strings.TrimPrefix(ty, "iface:")
+						if iface, ok2 := g.ifaces[iname]; ok2 {
+							for _, im := range iface.Methods {
+								if im.Name == methName {
+									margs := []string{recvName + ".self"}
+									for ai, a := range ex.Args {
+										ac, at := g.expr(a.Expr)
+										margs = append(margs, g.coerce(ac, at, g.valTy(im.Params[ai].Type)))
+									}
+									retTy := g.valTy(im.RetType)
+									callStr := fmt.Sprintf("%s.vt->m_%s(%s)", recvName, methName, strings.Join(margs, ", "))
+									if g.isManagedRC(retTy) {
+										return g.hoistTemp(callStr, retTy), retTy
+									}
+									return callStr, retTy
+								}
+							}
+						}
+					}
+					break
 				}
 			}
 		}
@@ -2715,7 +2887,7 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 				out = append(out, c)
 			}
 		default:
-			out = append(out, g.val(c, t, pt))
+			out = append(out, g.coerce(c, t, pt))
 		}
 	}
 	return strings.Join(out, ", ")

@@ -10,12 +10,29 @@ const (
 )
 
 type File struct {
-	Path    string
-	Package string
-	Imports []Import
-	Structs []*StructDecl
-	Enums   []*EnumDecl
-	Funcs   []*FnDecl
+	Path       string
+	Package    string
+	Imports    []Import
+	Structs    []*StructDecl
+	Enums      []*EnumDecl
+	Interfaces []*InterfaceDecl
+	Funcs      []*FnDecl
+}
+
+type IfaceMethod struct {
+	Name     string
+	Params   []Param
+	RetType  TypeRef
+	RetTypes []TypeRef
+	Span     Span
+}
+
+type InterfaceDecl struct {
+	Name     string
+	Methods  []IfaceMethod
+	Span     Span
+	Pkg      string
+	Imported bool
 }
 
 type EnumVariant struct {

@@ -58,6 +58,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		pkg.Imports = append(pkg.Imports, f.Imports...)
 		pkg.Structs = append(pkg.Structs, f.Structs...)
 		pkg.Enums = append(pkg.Enums, f.Enums...)
+		pkg.Interfaces = append(pkg.Interfaces, f.Interfaces...)
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
@@ -157,6 +158,17 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 			if !seenE[ed.Name] {
 				seenE[ed.Name] = true
 				u.File.Enums = append(u.File.Enums, ed)
+			}
+		}
+		seenI := map[string]bool{}
+		for _, id := range u.File.Interfaces {
+			seenI[id.Name] = true
+		}
+		for _, id := range dep.Interfaces {
+			id.Imported = true
+			if !seenI[id.Name] {
+				seenI[id.Name] = true
+				u.File.Interfaces = append(u.File.Interfaces, id)
 			}
 		}
 		seenF := map[string]bool{}

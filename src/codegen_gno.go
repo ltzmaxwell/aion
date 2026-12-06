@@ -39,6 +39,33 @@ func emitGno(f *File) (string, error) {
 		buf.WriteString("}\n\n")
 	}
 
+	for _, id := range f.Interfaces {
+		if id.Imported {
+			continue
+		}
+		fmt.Fprintf(&buf, "type %s interface {\n", id.Name)
+		for _, m := range id.Methods {
+			var ps []string
+			for _, p := range m.Params {
+				ps = append(ps, fmt.Sprintf("%s %s", p.Name, g.gnoType(p.Type, true)))
+			}
+			rt := g.gnoType(m.RetType, false)
+			if len(m.RetTypes) > 1 {
+				var rts []string
+				for _, r := range m.RetTypes {
+					rts = append(rts, g.gnoType(r, false))
+				}
+				rt = "(" + strings.Join(rts, ", ") + ")"
+			}
+			if rt != "" {
+				fmt.Fprintf(&buf, "\t%s(%s) %s\n", m.Name, strings.Join(ps, ", "), rt)
+			} else {
+				fmt.Fprintf(&buf, "\t%s(%s)\n", m.Name, strings.Join(ps, ", "))
+			}
+		}
+		buf.WriteString("}\n\n")
+	}
+
 	for _, fn := range f.Funcs {
 		if fn.Imported || fn.ExternABI != "" {
 			continue

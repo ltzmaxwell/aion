@@ -17,41 +17,59 @@ AIONC = os.path.join(ROOT, "bin", "aionc")
 EXAMPLES_DIR = os.path.join(ROOT, "examples")
 DOCS_DIR = os.path.join(ROOT, "docs")
 
-EXAMPLES = [
-    ("01_hello.ao", "hello-world", "Hello World", {}),
-    ("02_values_vars.ao", "values-and-variables", "Values & Variables", {}),
-    ("03_control_flow.ao", "control-flow", "If / Else & For Loops", {}),
-    ("15_booleans_bitwise.ao", "booleans-and-bitwise", "Booleans & Bitwise Operators", {}),
-    ("16_break_continue.ao", "break-and-continue", "Break & Continue (Zero-GC)", {}),
-    ("04_functions.ao", "functions", "Functions & Grouped Params", {}),
-    ("26_multiple_return_values.ao", "multiple-return-values", "Multiple Return Values", {}),
-    ("30_recursion.ao", "recursion", "Recursion & Contracts", {}),
-    ("05_structs.ao", "structs", "Structs", {}),
-    ("20_methods.ao", "methods", "Struct Methods", {"cert": True}),
-    ("21_defer.ao", "defer", "Defer (LIFO Cleanup)", {}),
-    ("17_slices.ao", "slices", "Slices ([]T)", {"cert": True}),
-    ("25_generic_slices.ao", "generic-slices", "Generic Slices ([]Struct & []Enum)", {}),
-    ("29_sorting.ao", "sorting", "Sorting (Zero-GC In-Place)", {}),
-    ("18_strings.ao", "strings", "Strings & Byte Conversions", {}),
-    ("19_enums_match.ao", "enums-and-match", "Tagged Enums & Exhaustive Match", {}),
-    ("27_rc_heap_refs.ao", "rc-heap-refs", "RC Heap References (Ref[T] & Trees)", {}),
-    ("22_maps_sha256.ao", "maps-and-sha256", "Deterministic Maps & SHA-256", {}),
-    ("06_borrowing.ao", "borrowing-and-regions", "Borrowing, Mut, Move & Regions", {}),
-    ("07_contracts.ao", "inline-contracts", "Inline Proofs (requires / ensures)", {"cert": True}),
-    ("08_loop_invariants.ao", "loop-invariants", "Inductive Loop Invariants", {"cert": True}),
-    ("28_cli_args.ao", "command-line-arguments", "Command-Line Arguments", {"args": ["--mode=fast", "--verbose", "aion.land"]}),
-    ("23_json_encoding.ao", "json-encoding", "Certified JSON & State Roots (std/encoding)", {"deps": ["encoding"]}),
-    ("24_http_and_files.ao", "http-and-files", "HTTP/1.1 Parsing & Responses (std/http)", {"deps": ["http"]}),
-    ("09_tensors.ao", "tensors", "Tensors, Shapes & bf16", {}),
-    ("10_autodiff.ao", "autodiff", "Reverse-Mode Autodiff", {}),
-    ("11_kernels.ao", "gpu-npu-kernels", "Single-Source GPU & NPU Kernels", {"kernels": True}),
-    ("12_safetensors.ao", "safetensors", "Checkpoints (.safetensors)", {}),
-    ("13_c_ffi.ao", "c-ffi", "Zero-Overhead C FFI", {"c_src": "examples/c_helper.c"}),
-    ("14_gnoprove.ao", "gnoprove-bridge", "Gno / gnoprove Bridge (emit-gno)", {"emit_gno": True}),
+SECTIONS = [
+    ("Fundamentals", [
+        ("01_hello.ao", "hello-world", "Hello World", {}),
+        ("02_values_vars.ao", "values-and-variables", "Values & Variables", {}),
+        ("03_control_flow.ao", "control-flow", "If / Else & For Loops", {}),
+        ("15_booleans_bitwise.ao", "booleans-and-bitwise", "Booleans & Bitwise Operators", {}),
+        ("16_break_continue.ao", "break-and-continue", "Break & Continue (Zero-GC)", {}),
+        ("04_functions.ao", "functions", "Functions & Grouped Params", {}),
+        ("26_multiple_return_values.ao", "multiple-return-values", "Multiple Return Values", {}),
+        ("30_recursion.ao", "recursion", "Recursion & Contracts", {}),
+        ("21_defer.ao", "defer", "Defer (LIFO Cleanup)", {}),
+    ]),
+    ("Data Structures & Types", [
+        ("05_structs.ao", "structs", "Structs", {}),
+        ("20_methods.ao", "methods", "Struct Methods", {"cert": True}),
+        ("31_interfaces.ao", "interfaces", "Interfaces (Structural Dispatch)", {}),
+        ("34_stateful_iterators.ao", "stateful-iterators", "Stateful Iterators (Ref[T] + Interface)", {}),
+        ("17_slices.ao", "slices", "Slices ([]T)", {"cert": True}),
+        ("25_generic_slices.ao", "generic-slices", "Generic Slices ([]Struct & []Enum)", {}),
+        ("29_sorting.ao", "sorting", "Sorting (Zero-GC In-Place)", {}),
+        ("18_strings.ao", "strings", "Strings & Byte Conversions", {}),
+        ("33_string_formatting.ao", "string-formatting", "String Formatting, Hex & CSV", {}),
+        ("19_enums_match.ao", "enums-and-match", "Tagged Enums & Exhaustive Match", {}),
+        ("32_error_handling.ao", "errors", "Error Handling", {}),
+        ("27_rc_heap_refs.ao", "rc-heap-refs", "RC Heap References (Ref[T] & Trees)", {}),
+        ("22_maps_sha256.ao", "maps-and-sha256", "Deterministic Maps & SHA-256", {}),
+    ]),
+    ("Safety & Formal Verification", [
+        ("06_borrowing.ao", "borrowing-and-regions", "Borrowing, Mut, Move & Regions", {}),
+        ("07_contracts.ao", "inline-contracts", "Inline Proofs (requires / ensures)", {"cert": True}),
+        ("08_loop_invariants.ao", "loop-invariants", "Inductive Loop Invariants", {"cert": True}),
+        ("36_realm_state_machine.ao", "verified-state-machines", "Verified State Machines (aion.land)", {"cert": True}),
+        ("14_gnoprove.ao", "gnoprove-bridge", "Gno / gnoprove Bridge (emit-gno)", {"emit_gno": True}),
+    ]),
+    ("Systems, Files & Networking", [
+        ("28_cli_args.ao", "command-line-arguments", "Command-Line Arguments", {"args": ["--mode=fast", "--verbose", "aion.land"]}),
+        ("35_file_io.ao", "reading-and-writing-files", "Reading & Writing Files", {}),
+        ("23_json_encoding.ao", "json-encoding", "Certified JSON & State Roots (std/encoding)", {"deps": ["encoding"]}),
+        ("24_http_and_files.ao", "http-and-files", "HTTP/1.1 Parsing & Responses (std/http)", {"deps": ["http"]}),
+        ("13_c_ffi.ao", "c-ffi", "Zero-Overhead C FFI", {"c_src": "examples/c_helper.c"}),
+    ]),
+    ("Tensors, Autodiff & Accelerators", [
+        ("09_tensors.ao", "tensors", "Tensors, Shapes & bf16", {}),
+        ("10_autodiff.ao", "autodiff", "Reverse-Mode Autodiff", {}),
+        ("11_kernels.ao", "gpu-npu-kernels", "Single-Source GPU & NPU Kernels", {"kernels": True}),
+        ("12_safetensors.ao", "safetensors", "Checkpoints (.safetensors)", {}),
+    ]),
 ]
 
+EXAMPLES = [item for _, items in SECTIONS for item in items]
+
 KEYWORDS = {
-    "package", "import", "type", "struct", "enum", "match", "func", "fn", "pure", "kernel", "extern",
+    "package", "import", "type", "struct", "interface", "enum", "match", "func", "fn", "pure", "kernel", "extern",
     "var", "let", "if", "else", "for", "while", "break", "continue", "defer", "return", "region",
     "mut", "move", "borrow", "sink", "dim", "true", "false", "nil", "new",
 }
@@ -471,9 +489,17 @@ document.getElementById("copy-btn").addEventListener("click", function() {{
 
 
 def render_index_page():
-    items = []
-    for _, slug, title, _ in EXAMPLES:
-        items.append(f'<li><a href="{slug}.html">{html.escape(title)}</a></li>')
+    sections_html = []
+    num = 1
+    for sec_title, items in SECTIONS:
+        lis = []
+        for _, slug, title, _ in items:
+            lis.append(f'<li value="{num}"><a href="{slug}.html">{html.escape(title)}</a></li>')
+            num += 1
+        sections_html.append(
+            f'<h2 style="margin:26px 0 10px;font-size:19px;border-bottom:1px solid var(--border);padding-bottom:6px;">{html.escape(sec_title)}</h2>\n'
+            f'<ol class="toc">{"".join(lis)}</ol>'
+        )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -500,14 +526,12 @@ def render_index_page():
     </p>
     <p>
       <em>Aion by Example</em> is a hands-on introduction modeled after
-      <a href="https://gobyexample.com/">Go by Example</a>. Every program below is compiled and verified live
-      by <code>aionc</code> with zero memory leaks.
+      <a href="https://gobyexample.com/">Go by Example</a>. Every one of the {len(EXAMPLES)} programs below is compiled and verified live
+      by <code>aionc</code> with zero Perceus RC memory leaks.
     </p>
   </div>
 
-  <ol class="toc">
-    {"".join(items)}
-  </ol>
+  {"".join(sections_html)}
 
   <footer>
     Rebuild &amp; verify all {len(EXAMPLES)} examples: <code>python3 scripts/build_by_example.py</code>

@@ -1,0 +1,46 @@
+// Bringing together structs, methods, inline proof contracts,
+// deterministic sorted maps, and SHA-256 state roots: the exact
+// pattern used by `aion.land` realms and `aionc emit-gno`.
+package main
+
+type Ledger struct {
+    height i64
+    supply i64
+    bals   Map[str, i64]
+}
+
+func (l mut Ledger) mint(acct str, amt i64) i64
+    requires amt > 0
+    requires l.supply >= 0
+    ensures result == l.supply + amt
+{
+    prev := map_get(l.bals, acct)
+    map_set(mut l.bals, acct, prev + amt)
+    l.supply = l.supply + amt
+    l.height = l.height + 1
+    return l.supply
+}
+
+func (l Ledger) state_root() str {
+    keys := map_keys(l.bals)
+    var canonical str = "h=" + i64_to_str(l.height) + ";s=" + i64_to_str(l.supply)
+    var i i64 = 0
+    for i < len(keys) {
+        k := keys[i]
+        canonical = canonical + ";" + k + "=" + i64_to_str(map_get(l.bals, k))
+        i++
+    }
+    return sha256_hex(canonical)
+}
+
+func main() i64 {
+    var l Ledger = Ledger{height: 0, supply: 0, bals: make(Map[str, i64])}
+    l.mint("alice", 1000)
+    l.mint("bob", 400)
+    l.mint("alice", 250)
+
+    print_str("height=" + i64_to_str(l.height) + " supply=" + i64_to_str(l.supply) + "\n")
+    print_str("alice=" + i64_to_str(map_get(l.bals, "alice")) + " bob=" + i64_to_str(map_get(l.bals, "bob")) + "\n")
+    print_str("root=" + l.state_root() + "\n")
+    return 0
+}

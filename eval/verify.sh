@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M26 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M27 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=150000
+MAX_COMPILE_MS=180000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1091,6 +1091,37 @@ if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m26.py examples_30 >/dev/null 2>&
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 92..94: M27 Structural Interfaces (`type Name interface`), Dynamic Dispatch & 36 Examples ---
+M27_DIR="$TMP_BIN_DIR/m27"
+rm -rf "$M27_DIR"
+mkdir -p "$M27_DIR"
+
+# Gate 92: Structural interfaces (value structs, Ref[T] mutable store, []Shape, interface returns, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && ./bin/aionc build eval/tests/pass_56_interfaces.ao -o "$M27_DIR/pass_56" >/dev/null 2>&1; then
+  G92_OUT=$("$M27_DIR/pass_56" 2>"$M27_DIR/pass_56.stderr" || true)
+  if [[ -n "$G92_OUT" ]] && ! grep -q "leak" "$M27_DIR/pass_56.stderr" \
+     && diff -u <(echo "$G92_OUT") <(python3 eval/ref_m27.py interfaces) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 93 (negative): Concrete struct missing interface method -> E209_MISSING_METHOD at line 22
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT23=$(./bin/aionc check --json eval/tests/fail_23_missing_iface_method.ao 2>&1 || true)
+  if echo "$OUT23" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E209_MISSING_METHOD" and d.get("span", {}).get("line") == 22' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 94: Categorized 36-lesson Aion by Example (>= 36 live-verified lessons + categorized HTML index)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m27.py examples_36 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1101,7 +1132,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 91 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 94 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

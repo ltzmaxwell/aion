@@ -1,0 +1,56 @@
+// In Aion (as in Go), errors are ordinary return values rather than
+// exceptions. Combine multi-return `(val, err)` with tagged `enum`
+// results for structured, exhaustive error handling.
+package main
+
+enum ValidationErr {
+    None
+    Negative(i64)
+    TooLarge(i64)
+}
+
+func divide(a, b i64) (i64, str) {
+    if b == 0 {
+        return 0, "division by zero"
+    }
+    return a / b, ""
+}
+
+func check_fee(bps i64) ValidationErr {
+    if bps < 0 {
+        return ValidationErr.Negative(bps)
+    }
+    if bps > 10000 {
+        return ValidationErr.TooLarge(bps)
+    }
+    return ValidationErr.None
+}
+
+func describe_err(e ValidationErr) str {
+    match e {
+        ValidationErr.None => {
+            return "ok"
+        }
+        ValidationErr.Negative(v) => {
+            return "negative bps: " + i64_to_str(v)
+        }
+        ValidationErr.TooLarge(v) => {
+            return "exceeds 10000 bps: " + i64_to_str(v)
+        }
+    }
+    return ""
+}
+
+func main() i64 {
+    q, err := divide(100, 4)
+    if len(err) == 0 {
+        print_str("100/4=" + i64_to_str(q) + "\n")
+    }
+    _, err2 := divide(100, 0)
+    print_str("100/0 err=" + err2 + "\n")
+
+    print_str("fee(250)=" + describe_err(check_fee(250)) + "\n")
+    print_str("fee(-5)=" + describe_err(check_fee(-5)) + "\n")
+    print_str("fee(12000)=" + describe_err(check_fee(12000)) + "\n")
+    return 0
+}

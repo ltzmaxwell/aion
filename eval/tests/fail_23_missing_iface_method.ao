@@ -1,0 +1,23 @@
+package main
+
+type Shape interface {
+    area() i64
+    label() str
+}
+
+type Broken struct {
+    x i64
+}
+
+func (b Broken) label() str {
+    return "broken"
+}
+
+func show(s Shape) i64 {
+    return s.area()
+}
+
+func main() i64 {
+    b := Broken{x: 7}
+    return show(b)
+}

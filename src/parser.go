@@ -59,6 +59,15 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 				f.Enums = append(f.Enums, ed)
 				continue
 			}
+			if p.peekAt(2).Kind == TokIdent && p.peekAt(2).Text == "interface" {
+				id, err := p.parseInterface()
+				if err != nil {
+					return nil, err
+				}
+				id.Pkg = f.Package
+				f.Interfaces = append(f.Interfaces, id)
+				continue
+			}
 			sd, err := p.parseStruct()
 			if err != nil {
 				return nil, err
@@ -226,6 +235,114 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 		return nil, err
 	}
 	return sd, nil
+}
+
+func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
+	kw, err := p.expectKeyword("type")
+	if err != nil {
+		return nil, err
+	}
+	nameTok, err := p.expectIdent()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expectKeyword("interface"); err != nil {
+		return nil, err
+	}
+	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
+		return nil, err
+	}
+	id := &InterfaceDecl{Name: nameTok.Text, Span: kw.Span}
+	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+		mName, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(TokLParen, "("); err != nil {
+			return nil, err
+		}
+		var params []Param
+		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+			psp := p.peek().Span
+			pm := ModeValue
+			if p.peek().Kind == TokIdent && (p.peek().Text == "mut" || p.peek().Text == "borrow" || p.peek().Text == "sink") {
+				switch p.next().Text {
+				case "mut":
+					pm = ModeMut
+				case "borrow":
+					pm = ModeBorrow
+				case "sink":
+					pm = ModeSink
+				}
+			}
+			// Either `name Type` or unnamed `Type`
+			var pname string
+			var pty TypeRef
+			if p.peek().Kind == TokIdent && p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && p.peekAt(1).Kind != TokLBracket {
+				nm := p.next()
+				pname = nm.Text
+				if p.peek().Kind == TokColon {
+					p.next()
+				}
+				pty, err = p.parseType()
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				pname = fmt.Sprintf("p%d", len(params))
+				pty, err = p.parseType()
+				if err != nil {
+					return nil, err
+				}
+			}
+			params = append(params, Param{Mode: pm, Name: pname, Type: pty, Span: psp})
+			if p.peek().Kind == TokComma {
+				p.next()
+			}
+		}
+		if _, err := p.expectKind(TokRParen, ")"); err != nil {
+			return nil, err
+		}
+		m := IfaceMethod{Name: mName.Text, Params: params, Span: mName.Span}
+		// Optional return type(s) on same line before next method or '}'
+		if p.peek().Kind == TokArrow {
+			p.next()
+		}
+		if p.peek().Kind == TokLParen {
+			p.next()
+			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+				rt, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				m.RetTypes = append(m.RetTypes, rt)
+				if p.peek().Kind == TokComma {
+					p.next()
+				}
+			}
+			if _, err := p.expectKind(TokRParen, ")"); err != nil {
+				return nil, err
+			}
+			if len(m.RetTypes) == 1 {
+				m.RetType = m.RetTypes[0]
+				m.RetTypes = nil
+			}
+		} else if p.peek().Kind != TokRBrace && p.peek().Kind != TokSemi && p.peek().Span.Line == mName.Span.Line {
+			rt, err := p.parseType()
+			if err != nil {
+				return nil, err
+			}
+			m.RetType = rt
+		}
+		id.Methods = append(id.Methods, m)
+		if p.peek().Kind == TokSemi {
+			p.next()
+		}
+	}
+	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+		return nil, err
+	}
+	return id, nil
 }
 
 func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {

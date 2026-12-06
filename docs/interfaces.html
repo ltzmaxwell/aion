@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Interfaces (Structural Dispatch)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>12. Interfaces (Structural Dispatch)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Aion interfaces are structural (like Go and Gno): any <code>struct</code> or <code>Ref[T]</code> that defines the required methods satisfies the interface automatically — no <code>implements</code> keyword needed. Under the hood, interfaces are Perceus-RC fat pointers <code>{self, vtable}</code> with zero garbage collection.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Geometry <span class="kw">interface</span> {
+    area() <span class="ty">f64</span>
+    perim() <span class="ty">f64</span>
+    label() <span class="ty">str</span>
+}
+
+<span class="kw">type</span> Rect <span class="kw">struct</span> {
+    width  <span class="ty">f64</span>
+    height <span class="ty">f64</span>
+}
+
+<span class="kw">func</span> (r Rect) area() <span class="ty">f64</span> {
+    <span class="kw">return</span> r.width * r.height
+}
+
+<span class="kw">func</span> (r Rect) perim() <span class="ty">f64</span> {
+    <span class="kw">return</span> <span class="nm">2.0</span> * (r.width + r.height)
+}
+
+<span class="kw">func</span> (r Rect) label() <span class="ty">str</span> {
+    <span class="kw">return</span> <span class="st">&quot;rect&quot;</span>
+}
+
+<span class="kw">type</span> Circle <span class="kw">struct</span> {
+    radius <span class="ty">f64</span>
+}
+
+<span class="kw">func</span> (c Circle) area() <span class="ty">f64</span> {
+    <span class="kw">return</span> <span class="nm">3.14159</span> * c.radius * c.radius
+}
+
+<span class="kw">func</span> (c Circle) perim() <span class="ty">f64</span> {
+    <span class="kw">return</span> <span class="nm">2.0</span> * <span class="nm">3.14159</span> * c.radius
+}
+
+<span class="kw">func</span> (c Circle) label() <span class="ty">str</span> {
+    <span class="kw">return</span> <span class="st">&quot;circle&quot;</span>
+}
+
+<span class="kw">func</span> measure(g Geometry) <span class="ty">i64</span> {
+    print_str(g.label() + <span class="st">&quot; area=&quot;</span>)
+    print_f32(<span class="ty">f32</span>(g.area()))
+    print_str(<span class="st">&quot; perim=&quot;</span>)
+    print_f32(<span class="ty">f32</span>(g.perim()))
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Both <code>Rect</code> and <code>Circle</code> satisfy <code>Geometry</code> structurally.</p></td><td class="code"><pre>    r := Rect{width: <span class="nm">3.0</span>, height: <span class="nm">4.0</span>}
+    c := Circle{radius: <span class="nm">5.0</span>}</pre></td></tr><tr><td class="docs"><p>Store heterogeneous implementations in a zero-GC <code>[]Geometry</code> slice.</p></td><td class="code"><pre>    <span class="kw">var</span> shapes []Geometry = make([]Geometry, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> shapes, r)
+    push(<span class="kw">mut</span> shapes, c)
+
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
+    <span class="kw">for</span> i &lt; len(shapes) {
+        measure(shapes[i])
+        i++
+    }
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/31_interfaces.ao -o app &amp;&amp; ./app</span>
+rect area=12.000000 perim=14.000000
+circle area=78.539749 perim=31.415899</pre></div>
+
+  <div class="pager">
+    <div><a href="methods.html">&larr; Struct Methods</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="stateful-iterators.html">Stateful Iterators (Ref[T] + Interface) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/31_interfaces.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Aion interfaces are structural (like Go and Gno): any `struct`\n// or `Ref[T]` that defines the required methods satisfies the\n// interface automatically \u2014 no `implements` keyword needed.\n// Under the hood, interfaces are Perceus-RC fat pointers `{self, vtable}`\n// with zero garbage collection.\npackage main\n\ntype Geometry interface {\n    area() f64\n    perim() f64\n    label() str\n}\n\ntype Rect struct {\n    width  f64\n    height f64\n}\n\nfunc (r Rect) area() f64 {\n    return r.width * r.height\n}\n\nfunc (r Rect) perim() f64 {\n    return 2.0 * (r.width + r.height)\n}\n\nfunc (r Rect) label() str {\n    return \"rect\"\n}\n\ntype Circle struct {\n    radius f64\n}\n\nfunc (c Circle) area() f64 {\n    return 3.14159 * c.radius * c.radius\n}\n\nfunc (c Circle) perim() f64 {\n    return 2.0 * 3.14159 * c.radius\n}\n\nfunc (c Circle) label() str {\n    return \"circle\"\n}\n\nfunc measure(g Geometry) i64 {\n    print_str(g.label() + \" area=\")\n    print_f32(f32(g.area()))\n    print_str(\" perim=\")\n    print_f32(f32(g.perim()))\n    print_str(\"\\n\")\n    return 0\n}\n\nfunc main() i64 {\n    // Both `Rect` and `Circle` satisfy `Geometry` structurally.\n    r := Rect{width: 3.0, height: 4.0}\n    c := Circle{radius: 5.0}\n\n    // Store heterogeneous implementations in a zero-GC `[]Geometry` slice.\n    var shapes []Geometry = make([]Geometry, 0)\n    push(mut shapes, r)\n    push(mut shapes, c)\n\n    var i i64 = 0\n    for i < len(shapes) {\n        measure(shapes[i])\n        i++\n    }\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

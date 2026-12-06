@@ -16,6 +16,7 @@ type Checker struct {
 	file    string
 	structs map[string]*StructDecl
 	enums   map[string]*EnumDecl
+	ifaces  map[string]*InterfaceDecl
 	funcs   map[string]*FnDecl
 	vars    map[string]*varInfo
 	cur     *FnDecl
@@ -26,6 +27,7 @@ func checkFile(f *File) *Diagnostic {
 		file:    f.Path,
 		structs: make(map[string]*StructDecl),
 		enums:   make(map[string]*EnumDecl),
+		ifaces:  make(map[string]*InterfaceDecl),
 		funcs:   make(map[string]*FnDecl),
 	}
 	for _, sd := range f.Structs {
@@ -33,6 +35,9 @@ func checkFile(f *File) *Diagnostic {
 	}
 	for _, ed := range f.Enums {
 		c.enums[ed.Name] = ed
+	}
+	for _, id := range f.Interfaces {
+		c.ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
 		c.funcs[fn.Name] = fn
@@ -68,6 +73,56 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	return nil
 }
 
+func (c *Checker) findMethod(structName, methName string) *FnDecl {
+	if fn, ok := c.funcs[structName+"."+methName]; ok {
+		return fn
+	}
+	if fn, ok := c.funcs["Ref_"+structName+"."+methName]; ok {
+		return fn
+	}
+	return nil
+}
+
+func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Span) *Diagnostic {
+	id, ok := c.ifaces[ifaceName]
+	if !ok {
+		return nil
+	}
+	if concrete.Name == ifaceName || concrete.Name == "nil" {
+		return nil
+	}
+	sn := concrete.Name
+	if concrete.Name == "Ref" {
+		sn = concrete.DType
+	}
+	for _, m := range id.Methods {
+		mfn := c.findMethod(sn, m.Name)
+		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
+			return &Diagnostic{
+				ErrorCode:     "E209_MISSING_METHOD",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type %q does not implement interface %q: missing method %q", sn, ifaceName, m.Name),
+				SuggestedEdit: fmt.Sprintf("implement `func (x %s) %s(...)`", sn, m.Name),
+			}
+		}
+	}
+	return nil
+}
+
+func rootIdent(e Expr) *IdentExpr {
+	for {
+		switch x := e.(type) {
+		case *IdentExpr:
+			return x
+		case *FieldExpr:
+			e = x.X
+		default:
+			return nil
+		}
+	}
+}
+
 func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	switch s := st.(type) {
 	case *VarDeclStmt:
@@ -76,6 +131,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		if s.Type != nil {
+			if err := c.checkIfaceSatisfied(ty, s.Type.Name, s.Span); err != nil {
+				return err
+			}
 			ty = *s.Type
 		}
 		if s.Name != "_" {
@@ -167,8 +225,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", s.Name),
 			}
 		}
-		_, err := c.checkExpr(s.Value)
-		return err
+		vty, err := c.checkExpr(s.Value)
+		if err != nil {
+			return err
+		}
+		return c.checkIfaceSatisfied(vty, vi.ty.Name, s.Span)
 
 	case *FieldAssignStmt:
 		vi, ok := c.vars[s.Base]
@@ -212,9 +273,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 		}
 		found := false
+		var fldType TypeRef
 		for _, fld := range sd.Fields {
 			if fld.Name == s.Field {
 				found = true
+				fldType = fld.Type
 				break
 			}
 		}
@@ -226,8 +289,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, s.Field),
 			}
 		}
-		_, err := c.checkExpr(s.Value)
-		return err
+		vty, err := c.checkExpr(s.Value)
+		if err != nil {
+			return err
+		}
+		return c.checkIfaceSatisfied(vty, fldType.Name, s.Span)
 
 	case *IndexAssignStmt:
 		vi, err := c.indexableVar(s.Base, s.Span, true)
@@ -334,15 +400,24 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 
 	case *ReturnStmt:
 		if len(s.Values) > 0 {
-			for _, v := range s.Values {
-				if _, err := c.checkExpr(v); err != nil {
+			for i, v := range s.Values {
+				vty, err := c.checkExpr(v)
+				if err != nil {
 					return err
+				}
+				if i < len(c.cur.RetTypes) {
+					if err := c.checkIfaceSatisfied(vty, c.cur.RetTypes[i].Name, s.Span); err != nil {
+						return err
+					}
 				}
 			}
 			return nil
 		}
-		_, err := c.checkExpr(s.Value)
-		return err
+		vty, err := c.checkExpr(s.Value)
+		if err != nil {
+			return err
+		}
+		return c.checkIfaceSatisfied(vty, c.cur.RetType.Name, s.Span)
 
 	case *IfStmt:
 		if _, err := c.checkExpr(s.Cond); err != nil {
@@ -619,6 +694,41 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 								Message:   fmt.Sprintf("use of moved variable %q in method call %s", recvName, methName),
 							}
 						}
+						if iface, isIface := c.ifaces[vi.ty.Name]; isIface {
+							var im *IfaceMethod
+							for idx := range iface.Methods {
+								if iface.Methods[idx].Name == methName {
+									im = &iface.Methods[idx]
+									break
+								}
+							}
+							if im == nil {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode: "E200_TYPE_ERROR",
+									File:      c.file,
+									Span:      ex.Span,
+									Message:   fmt.Sprintf("interface %q has no method %q", iface.Name, methName),
+								}
+							}
+							if len(ex.Args) != len(im.Params) {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode: "E200_TYPE_ERROR",
+									File:      c.file,
+									Span:      ex.Span,
+									Message:   fmt.Sprintf("method %s.%s expects %d arguments, got %d", iface.Name, methName, len(im.Params), len(ex.Args)),
+								}
+							}
+							for ai, a := range ex.Args {
+								aty, err := c.checkExpr(a.Expr)
+								if err != nil {
+									return TypeRef{}, err
+								}
+								if err := c.checkIfaceSatisfied(aty, im.Params[ai].Type.Name, a.Span); err != nil {
+									return TypeRef{}, err
+								}
+							}
+							return im.RetType, nil
+						}
 						targetName := vi.ty.Name + "." + methName
 						if vi.ty.Name == "Ref" {
 							targetName = "Ref_" + vi.ty.DType + "." + methName
@@ -823,6 +933,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 						Message:       fmt.Sprintf("argument %d of %s is Tensor[%s, ...] but parameter %q expects Tensor[%s, ...]", i+1, fn.Name, at.DType, fn.Params[i].Name, pt.DType),
 						SuggestedEdit: fmt.Sprintf("convert the tensor to %s first or change the parameter dtype", pt.DType)}
 				}
+				if err := c.checkIfaceSatisfied(at, pt.Name, args[i].Span); err != nil {
+					return TypeRef{}, err
+				}
 			}
 			return fn.RetType, nil
 		}
@@ -848,7 +961,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "Map", DType: "str:str", Span: ex.Span}, nil
 		case "map_set", "map_del":
 			if len(args) >= 1 {
-				if id, ok := args[0].Expr.(*IdentExpr); ok {
+				if id := rootIdent(args[0].Expr); id != nil {
 					if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
 						return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
 							Message: fmt.Sprintf("cannot mutate immutable map %q", id.Name)}
@@ -874,17 +987,27 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		case "make_slice_str", "slice_str":
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "append":
+			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {
+				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if len(argTypes) >= 1 {
 				return argTypes[0], nil
 			}
 			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
 		case "push":
 			if len(args) >= 1 {
-				if id, ok := args[0].Expr.(*IdentExpr); ok {
+				if id := rootIdent(args[0].Expr); id != nil {
 					if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
 						return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
 							Message: fmt.Sprintf("cannot push into immutable slice %q", id.Name)}
 					}
+				}
+			}
+			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {
+				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
+					return TypeRef{}, err
 				}
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil

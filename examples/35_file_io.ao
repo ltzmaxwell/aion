@@ -1,0 +1,35 @@
+// Aion's zero-dependency file IO builtins support append-only
+// transaction logs (`file_append_line`), text reads (`file_read_text`),
+// existence checks (`file_exists`), and raw byte reads (`file_len`).
+package main
+
+func count_lines(text str) i64 {
+    var count i64 = 0
+    var i i64 = 0
+    for i < len(text) {
+        if text[i] == 10 {
+            count++
+        }
+        i++
+    }
+    return count
+}
+
+func main() i64 {
+    // Use a deterministic scratch log path; append two entries and inspect it.
+    path := "/tmp/aion_example_35_log.txt"
+    if file_exists(path) == 0 {
+        file_append_line(path, "tx:1:mint:alice:500")
+        file_append_line(path, "tx:2:send:alice:bob:125")
+    }
+
+    exists := file_exists(path)
+    nbytes := file_len(path)
+    content := file_read_text(path)
+    first_nl := str_find(content, "\n")
+    first_line := content[0:first_nl]
+
+    print_str("exists=" + i64_to_str(exists) + " bytes=" + i64_to_str(nbytes) + " lines=" + i64_to_str(count_lines(content)) + "\n")
+    print_str("first=" + first_line + "\n")
+    return 0
+}

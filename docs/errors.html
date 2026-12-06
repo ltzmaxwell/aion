@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Error Handling</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>20. Error Handling</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>In Aion (as in Go), errors are ordinary return values rather than exceptions. Combine multi-return <code>(val, err)</code> with tagged <code>enum</code> results for structured, exhaustive error handling.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">enum</span> ValidationErr {
+    None
+    Negative(<span class="ty">i64</span>)
+    TooLarge(<span class="ty">i64</span>)
+}
+
+<span class="kw">func</span> divide(a, b <span class="ty">i64</span>) (<span class="ty">i64</span>, <span class="ty">str</span>) {
+    <span class="kw">if</span> b == <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="nm">0</span>, <span class="st">&quot;division by zero&quot;</span>
+    }
+    <span class="kw">return</span> a / b, <span class="st">&quot;&quot;</span>
+}
+
+<span class="kw">func</span> check_fee(bps <span class="ty">i64</span>) ValidationErr {
+    <span class="kw">if</span> bps &lt; <span class="nm">0</span> {
+        <span class="kw">return</span> ValidationErr.Negative(bps)
+    }
+    <span class="kw">if</span> bps &gt; <span class="nm">10000</span> {
+        <span class="kw">return</span> ValidationErr.TooLarge(bps)
+    }
+    <span class="kw">return</span> ValidationErr.None
+}
+
+<span class="kw">func</span> describe_err(e ValidationErr) <span class="ty">str</span> {
+    <span class="kw">match</span> e {
+        ValidationErr.None =&gt; {
+            <span class="kw">return</span> <span class="st">&quot;ok&quot;</span>
+        }
+        ValidationErr.Negative(v) =&gt; {
+            <span class="kw">return</span> <span class="st">&quot;negative bps: &quot;</span> + i64_to_str(v)
+        }
+        ValidationErr.TooLarge(v) =&gt; {
+            <span class="kw">return</span> <span class="st">&quot;exceeds 10000 bps: &quot;</span> + i64_to_str(v)
+        }
+    }
+    <span class="kw">return</span> <span class="st">&quot;&quot;</span>
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    q, err := divide(<span class="nm">100</span>, <span class="nm">4</span>)
+    <span class="kw">if</span> len(err) == <span class="nm">0</span> {
+        print_str(<span class="st">&quot;100/4=&quot;</span> + i64_to_str(q) + <span class="st">&quot;\n&quot;</span>)
+    }
+    _, err2 := divide(<span class="nm">100</span>, <span class="nm">0</span>)
+    print_str(<span class="st">&quot;100/0 err=&quot;</span> + err2 + <span class="st">&quot;\n&quot;</span>)
+
+    print_str(<span class="st">&quot;fee(250)=&quot;</span> + describe_err(check_fee(<span class="nm">250</span>)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;fee(-5)=&quot;</span> + describe_err(check_fee(-<span class="nm">5</span>)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;fee(12000)=&quot;</span> + describe_err(check_fee(<span class="nm">12000</span>)) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/32_error_handling.ao -o app &amp;&amp; ./app</span>
+100/4=25
+100/0 err=division by zero
+fee(250)=ok
+fee(-5)=negative bps: -5
+fee(12000)=exceeds 10000 bps: 12000</pre></div>
+
+  <div class="pager">
+    <div><a href="enums-and-match.html">&larr; Tagged Enums &amp; Exhaustive Match</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="rc-heap-refs.html">RC Heap References (Ref[T] &amp; Trees) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/32_error_handling.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// In Aion (as in Go), errors are ordinary return values rather than\n// exceptions. Combine multi-return `(val, err)` with tagged `enum`\n// results for structured, exhaustive error handling.\npackage main\n\nenum ValidationErr {\n    None\n    Negative(i64)\n    TooLarge(i64)\n}\n\nfunc divide(a, b i64) (i64, str) {\n    if b == 0 {\n        return 0, \"division by zero\"\n    }\n    return a / b, \"\"\n}\n\nfunc check_fee(bps i64) ValidationErr {\n    if bps < 0 {\n        return ValidationErr.Negative(bps)\n    }\n    if bps > 10000 {\n        return ValidationErr.TooLarge(bps)\n    }\n    return ValidationErr.None\n}\n\nfunc describe_err(e ValidationErr) str {\n    match e {\n        ValidationErr.None => {\n            return \"ok\"\n        }\n        ValidationErr.Negative(v) => {\n            return \"negative bps: \" + i64_to_str(v)\n        }\n        ValidationErr.TooLarge(v) => {\n            return \"exceeds 10000 bps: \" + i64_to_str(v)\n        }\n    }\n    return \"\"\n}\n\nfunc main() i64 {\n    q, err := divide(100, 4)\n    if len(err) == 0 {\n        print_str(\"100/4=\" + i64_to_str(q) + \"\\n\")\n    }\n    _, err2 := divide(100, 0)\n    print_str(\"100/0 err=\" + err2 + \"\\n\")\n\n    print_str(\"fee(250)=\" + describe_err(check_fee(250)) + \"\\n\")\n    print_str(\"fee(-5)=\" + describe_err(check_fee(-5)) + \"\\n\")\n    print_str(\"fee(12000)=\" + describe_err(check_fee(12000)) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>
