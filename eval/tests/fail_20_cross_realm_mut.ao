@@ -1,0 +1,14 @@
+package main
+
+import "../../apps/aion-land/realms/bank"
+
+// M23 Gate 80 (negative): cross-realm mutation without explicit `mut`
+// -> E104_MUT_BOUNDARY at line 9.
+func bad_realm_call(balances Map[str, i64]) i64 {
+    return bank.transfer(balances, "alice", "bob", 10)
+}
+
+func main() i64 {
+    var b = make(Map[str, i64])
+    return bad_realm_call(b)
+}

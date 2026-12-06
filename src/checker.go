@@ -667,7 +667,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return fn.RetType, nil
 		}
 		switch ex.Callee {
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "tcp_read":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "tcp_read", "file_read_text":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "make_map_str_i64":
 			return TypeRef{Name: "Map", DType: "str:i64", Span: ex.Span}, nil

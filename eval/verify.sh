@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M22 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M23 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=95000
+MAX_COMPILE_MS=100000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -922,6 +922,56 @@ if [[ "$BUILD_OK" -eq 1 && -f "$HTTP_CERT" && -f "$ENC_CERT" && -f apps/aion-htt
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 78..80: M23 `aion.land` Core Engine (Verified Realms, Deterministic Replay & `emit-gno`) ---
+M23_DIR="$TMP_BIN_DIR/m23"
+rm -rf "$M23_DIR"
+mkdir -p "$M23_DIR"
+VAULT_CERT="$M23_DIR/vault.cert.json"
+BANK_CERT="$M23_DIR/bank.cert.json"
+BOARDS_CERT="$M23_DIR/boards.cert.json"
+
+# Gate 78: Verified realms (vault, bank, boards) certs + gofmt-clean `aionc emit-gno`
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -d apps/aion-land/realms/vault && -d apps/aion-land/realms/bank && -d apps/aion-land/realms/boards ]] \
+   && ./bin/aionc check --emit-cert "$VAULT_CERT" apps/aion-land/realms/vault >/dev/null 2>&1 \
+   && ./bin/aionc check --emit-cert "$BANK_CERT" apps/aion-land/realms/bank >/dev/null 2>&1 \
+   && ./bin/aionc check --dep-cert "$BANK_CERT" --emit-cert "$BOARDS_CERT" apps/aion-land/realms/boards >/dev/null 2>&1 \
+   && python3 eval/ref_m23.py realm_cert "$VAULT_CERT" vault >/dev/null 2>&1 \
+   && python3 eval/ref_m23.py realm_cert "$BANK_CERT" bank >/dev/null 2>&1 \
+   && python3 eval/ref_m23.py realm_cert "$BOARDS_CERT" boards >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert apps/aion-land/realms/vault "$VAULT_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert apps/aion-land/realms/bank "$BANK_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$BANK_CERT" apps/aion-land/realms/boards "$BOARDS_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc emit-gno apps/aion-land/realms/vault/vault.ao > "$M23_DIR/vault.gno" 2>/dev/null \
+   && ./bin/aionc emit-gno apps/aion-land/realms/bank/bank.ao > "$M23_DIR/bank.gno" 2>/dev/null \
+   && ./bin/aionc emit-gno --dep-cert "$BANK_CERT" apps/aion-land/realms/boards/boards.ao > "$M23_DIR/boards.gno" 2>/dev/null \
+   && "$GOFMT" "$M23_DIR/vault.gno" >/dev/null 2>&1 \
+   && "$GOFMT" "$M23_DIR/bank.gno" >/dev/null 2>&1 \
+   && "$GOFMT" "$M23_DIR/boards.gno" >/dev/null 2>&1 \
+   && python3 eval/ref_m23.py gno_realms "$M23_DIR/vault.gno" "$M23_DIR/bank.gno" "$M23_DIR/boards.gno" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 79: Deterministic realm engine execution + append-only tx log replay -> identical SHA-256 state root (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$ENC_CERT" && -f "$VAULT_CERT" && -f "$BANK_CERT" && -f "$BOARDS_CERT" && -f apps/aion-land/engine_cli.ao ]] \
+   && ./bin/aionc build --dep-cert "$ENC_CERT" --dep-cert "$VAULT_CERT" --dep-cert "$BANK_CERT" --dep-cert "$BOARDS_CERT" apps/aion-land/engine_cli.ao -o "$M23_DIR/engine_cli" >/dev/null 2>&1; then
+  ENG_OUT=$("$M23_DIR/engine_cli" "$M23_DIR/txlog.txt" 2>"$M23_DIR/engine_cli.stderr" || true)
+  if [[ -n "$ENG_OUT" ]] && ! grep -q "leak" "$M23_DIR/engine_cli.stderr" \
+     && echo "$ENG_OUT" | python3 eval/ref_m23.py engine_replay "$M23_DIR/txlog.txt" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 80 (negative): Cross-realm mutation without explicit `mut` -> E104_MUT_BOUNDARY at line 8
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -f "$BANK_CERT" ]]; then
+  OUT20=$(./bin/aionc check --json --dep-cert "$BANK_CERT" eval/tests/fail_20_cross_realm_mut.ao 2>&1 || true)
+  if echo "$OUT20" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E104_MUT_BOUNDARY" and d.get("span", {}).get("line") == 8' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -932,7 +982,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 77 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 80 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

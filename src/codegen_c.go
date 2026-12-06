@@ -2084,6 +2084,20 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "tcp_close":
 		c, t := unary()
 		return fmt.Sprintf("aion_tcp_close(%s)", g.val(c, t, "i64")), "i64"
+	case "file_exists":
+		c, _ := unary()
+		return fmt.Sprintf("aion_file_exists(%s)", c), "i64"
+	case "file_read_text":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_file_read_text(%s)", c), "str"), "str"
+	case "file_append_line":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "file_append_line expects (path, line)")
+			return "0LL", "i64"
+		}
+		pc, _ := argv(0)
+		lc, _ := argv(1)
+		return fmt.Sprintf("aion_file_append_line(%s, %s)", pc, lc), "i64"
 	case "make_slice_u8":
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("AionSliceU8_new(%s)", g.val(c, t, "i64")), "slice:u8"), "slice:u8"

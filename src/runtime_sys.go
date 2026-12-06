@@ -334,4 +334,36 @@ static AionStr aion_sha256_hex(AionStr s) {
     }
     return out;
 }
+
+// Text file helpers for append-only tx logs & persistence (zero GC, 0 leaks).
+static int64_t aion_file_exists(AionStr path) {
+    FILE* f = fopen(path.data, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static AionStr aion_file_read_text(AionStr path) {
+    FILE* f = fopen(path.data, "rb");
+    if (!f) return aion_str_lit("");
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz <= 0) { fclose(f); return aion_str_lit(""); }
+    fseek(f, 0, SEEK_SET);
+    AionStr out = aion_str_alloc((int64_t)sz);
+    size_t got = fread((char*)out.data, 1, (size_t)sz, f);
+    ((char*)out.data)[got] = '\0';
+    out.len = (int64_t)got;
+    fclose(f);
+    return out;
+}
+
+static int64_t aion_file_append_line(AionStr path, AionStr line) {
+    FILE* f = fopen(path.data, "ab");
+    if (!f) aion_fail("file_append_line: open failed");
+    if (line.len > 0) fwrite(line.data, 1, (size_t)line.len, f);
+    fputc('\n', f);
+    fclose(f);
+    return 0;
+}
 `

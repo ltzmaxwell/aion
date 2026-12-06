@@ -47,7 +47,7 @@
   - Thin `extern "C"` POSIX TCP runtime (`tcp_listen`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close`, `tcp_port`) wrapped in `src/stdlib/net/`.
   - Pure-Aion HTTP/1.1 server (`apps/aion-http/`): request line & header parsing into deterministic `Map[str, str]`, routing (`GET /health`, `GET /echo`, `POST /kv`, `404`), each request scoped in `region req_arena { ... }`.
   - Gate spins up `aion-http` on ephemeral `127.0.0.1` port, serves 100+ HTTP/1.1 requests, shuts down cleanly, and verifies exact HTTP responses + **`0` Perceus RC leaks**.
-- **M23 (Track 1a: `aion.land` Core Engine) — Deterministic Verified Realms (`r/bank`, `r/boards`, `r/vault`) + Replayable State Root + `gnoprove`:**
+- **M23 (`main`, 80/80 green — Track 1a: `aion.land` Core Engine) — Deterministic Verified Realms (`r/bank`, `r/boards`, `r/vault`) + Replayable State Root + `gnoprove`:**
   - Build `apps/aion-land/realms/` (`bank`, `boards`, `vault`) in Aion v0.2 with deterministic `Map` state, explicit `E104_MUT_BOUNDARY` cross-realm transfers (`boards` -> `bank`), gas/step metering, append-only tx log, and SHA-256 state root commitment.
   - Gate verifies: (a) deterministic replay produces bit-identical SHA-256 state roots, (b) every realm emits a `"proven"` `--emit-cert` and passes `--dep-cert` cross-realm verification, (c) `aionc emit-gno` passes `gofmt` with `owns`/`reads`/`requires`/`ensures` on every realm, (d) `0` RC leaks.
 - **M24 (Track 1b: `aion.land` Full Vertical Slice — Phase 6 North Star) — `aionweb` Live Server + Verified Realms + AI Realm:**

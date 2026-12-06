@@ -75,6 +75,24 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 		return "bool"
 	case "str":
 		return "string"
+	case "Slice":
+		switch t.DType {
+		case "u8":
+			return "[]byte"
+		case "i64":
+			return "[]int64"
+		case "f32":
+			return "[]float32"
+		case "str":
+			return "[]string"
+		default:
+			return "[]" + t.DType
+		}
+	case "Map":
+		if t.DType == "str:str" {
+			return "map[string]string"
+		}
+		return "map[string]int64"
 	case "Tensor":
 		switch t.DType {
 		case "i32":
@@ -209,6 +227,15 @@ func (g *gnogen) expr(e Expr) string {
 		return fmt.Sprintf("%s.%s", g.expr(ex.X), ex.Field)
 	case *IndexExpr:
 		return fmt.Sprintf("%s[%s]", ex.Base, g.expr(ex.Index))
+	case *SliceExpr:
+		lo, hi := "", ""
+		if ex.Lo != nil {
+			lo = g.expr(ex.Lo)
+		}
+		if ex.Hi != nil {
+			hi = g.expr(ex.Hi)
+		}
+		return fmt.Sprintf("%s[%s:%s]", ex.Base, lo, hi)
 	case *StructLitExpr:
 		var parts []string
 		for _, fld := range ex.Fields {
@@ -275,6 +302,14 @@ func (g *gnogen) call(ex *CallExpr) string {
 	case "tensor_zeros_i32":
 		if len(ex.Args) == 1 {
 			return fmt.Sprintf("make([]int32, %s)", g.expr(ex.Args[0].Expr))
+		}
+	case "make_map_str_i64":
+		return "make(map[string]int64)"
+	case "make_map_str_str":
+		return "make(map[string]string)"
+	case "map_get":
+		if len(ex.Args) == 2 {
+			return fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.expr(ex.Args[1].Expr))
 		}
 	}
 
