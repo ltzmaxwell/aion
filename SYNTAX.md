@@ -187,10 +187,24 @@ The built-in prover ([src/prover.go](src/prover.go)) supports interval bounds, r
 | Category | Builtins |
 | :--- | :--- |
 | **Math & casts** | `sqrt(x)`, `rsqrt(x)`, `exp(x)`, `log(x)`, `cos(x)`, `sin(x)`, `pow(a, b)`, `f32(x)`, `f64(x)`, `i64(x)` |
+| **Strings & slices** | `len(x)`, `make([]T, n)`, `push(mut s, v)`, `append(s, v)`, `str_eq`, `str_cmp`, `str_concat`, `str_slice`, `str_find`, `str_byte`, `i64_to_str`, `str_to_i64`, `str_to_bytes`, `bytes_to_str` |
+| **Maps & RC refs** | `make(Map[str, i64])`, `make(Map[str, str])`, `map_set`, `map_get`, `map_has`, `map_del`, `map_keys`, `new(T{...})`, `nil`, `is_nil(r)` |
+| **Crypto, IO & TCP** | `sha256_hex(s)`, `ed25519_pubkey(seed_hex)`, `ed25519_sign(seed_hex, msg)`, `ed25519_verify(pub, msg, sig)`, `args_len()`, `args_get(i)`, `file_exists`, `file_read_text`, `file_append_line`, `file_len`, `file_read_bytes`, `tcp_listen`, `tcp_port`, `tcp_accept`, `tcp_read`, `tcp_write`, `tcp_close`, `print_str`, `print_i64`, `print_f32`, `print_byte` |
 | **Tensors** | `tensor_f32(v0, ...)`, `tensor_zeros_f32(d0, ...)`, `tensor_zeros_i32(d0, ...)`, `tensor_to_bf16(t)`, `tensor_to_f32(t)`, `print_tensor(t)` |
 | **Linear algebra** | `matmul(a, b)` *(compile-time symbolic shape check `E204`)*, `matmul_f32(a, b, M, K, N)` *(Accelerate BLAS / Metal GPU / differentiable)* |
 | **Autodiff** | `grad_x(fn, args...) Tensor[f32, ...]`, `value_and_grads(fn, n_wrt, args..., mut g0, ..., mut g_{n_wrt-1}) f32` |
 | **Checkpoints & data** | `tensor_save_f32(path, t)`, `tensor_load_f32(path, n)`, `tensor_save_bf16(path, t)`, `safetensors_save(path, k0, t0, ...)`, `safetensors_load_f32(path, key)`, `shard_len_u16(path)`, `shard_load_u16(path, off, count)` |
+
+---
+
+## 7b. Go/Gno Systems Extensions (v0.4 — M25–M30)
+
+- **Bitwise & booleans:** `&`, `|`, `^`, `<<`, `>>`, unary `!`, `true`, `false`, RC-safe `break` and `continue`.
+- **Struct methods & `defer`:** `func (v mut Vault) deposit(amt i64) i64` / `a.deposit(150)` (borrow-checked with `E103_IMMUTABLE_MUT` + inline contracts + `emit-gno` method emission) and dynamic LIFO `defer`.
+- **Generic RC slices & multi-return:** `[]MyStruct`, `[]MyEnum`, `[]Ref[Node]` with automatic `aion_struct_<S>_{inc,dec}`; multi-return `func parse(s str) (i64, str)`, destructuring `v, err := ...`, blank discard `_` (releasing discarded RC values).
+- **Perceus-RC heap structs:** `Ref[T]` with `new(T{...})`, `nil`, `is_nil(x)`, `x == nil`, recursive tree deallocation (`0` leaks), and `E103_IMMUTABLE_MUT` on immutable `Ref[T]` field mutation.
+- **Structural interfaces:** `type Store interface { get(k str) i64; put(k str, v i64) i64 }` lowered to Perceus-RC fat pointers `{void* self, const AionVTable* vt}` with static `E209_MISSING_METHOD` verification and `0` leaks.
+- **Certified stdlib & blockchain stack:** `std/encoding`, `std/http`, `std/crypto` (RFC 8032 Ed25519 + BIP-173 Bech32 `aion1...`), `std/binary` (LEB128/ZigZag/Amino), `std/avl` (persistent Merkle AVL tree + inclusion proofs), `packages/tm2` (BFT2 + signed txs + `ABCIApp`), `packages/aionvm` (gas-metered pure-Aion VM with `O(1)` AVL rollback), and `apps/aion-land/node.ao`.
 
 ---
 
@@ -209,6 +223,8 @@ The built-in prover ([src/prover.go](src/prover.go)) supports interval bounds, r
 | `E205_NOT_A_TENSOR` | Indexing a non-tensor value |
 | `E206_RANK_MISMATCH` | Index count disagrees with declared tensor rank |
 | `E207_DTYPE_MISMATCH` | Tensor dtype mismatch (e.g. `i32` vs `f32`) |
+| `E208_NON_EXHAUSTIVE_MATCH` | `match` omits one or more `enum` variants without `_` wildcard |
+| `E209_MISSING_METHOD` | Concrete type does not structurally implement an `interface` method |
 | `E300_AD_TARGET` | Invalid `grad_x` / `value_and_grads` target or args |
 | `E301_CONTRACT_VIOLATION` | Call always violates callee's `requires` |
 | `E302_POSTCONDITION_UNPROVEN` | `ensures` refuted with concrete counterexample |

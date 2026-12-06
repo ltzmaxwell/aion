@@ -36,11 +36,15 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 | 29 | [Reading & Writing Files](../docs/reading-and-writing-files.html) | [35_file_io.ao](35_file_io.ao) | `exists=1 bytes=44 lines=2 · first=tx:1:mint:alice:500` |
 | 30 | [Certified JSON & State Roots (std/encoding)](../docs/json-encoding.html) | [23_json_encoding.ao](23_json_encoding.ao) | `json={"alice":825,"bob":325,"treasury":50} · root=a14ce2aa04c474d58a59e3b2aea6a5fe8b432aeef8b7611dcf16498d05120a9f` |
 | 31 | [HTTP/1.1 Parsing & Responses (std/http)](../docs/http-and-files.html) | [24_http_and_files.ao](24_http_and_files.ao) | `GET /r/bank host=aion.land · HTTP/1.1 200 OK · Content-Type: application/json · Content-Length: 30 · Connection: close ·  · {"addr":"alice","balance":825}` |
-| 32 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
-| 33 | [Tensors, Shapes & bf16](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `32 8 · 4 4 10 8` |
-| 34 | [Reverse-Mode Autodiff](../docs/autodiff.html) | [10_autodiff.ao](10_autodiff.ao) | `1 -2 3 4 · 1 · -1 3 · -1 1` |
-| 35 | [Single-Source GPU & NPU Kernels](../docs/gpu-npu-kernels.html) | [11_kernels.ao](11_kernels.ao) | `2.5 4.5 6.5 8.5` |
-| 36 | [Checkpoints (.safetensors)](../docs/safetensors.html) | [12_safetensors.ao](12_safetensors.ao) | `1 -2.5 3.25 0.5 · 1 -2.5 3.25 0.5` |
+| 32 | [Ed25519 Signatures & Bech32 (std/crypto)](../docs/ed25519-and-bech32.html) | [37_ed25519_bech32.ao](37_ed25519_bech32.ao) | `addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20 · valid=1 tampered=0` |
+| 33 | [Binary Varint & Amino Codec (std/binary)](../docs/binary-encoding.html) | [38_binary_codec.ao](38_binary_codec.ao) | `wire_bytes=19 u=300 s=-42 · field1=r/demo/bank field2=1000` |
+| 34 | [Persistent Merkle AVL Tree & Proofs (std/avl)](../docs/merkle-avl-tree.html) | [39_merkle_avl.ao](39_merkle_avl.ao) | `v1=1000 v2=1250 size=4 · proof_ok=1 forged=0 steps=2` |
+| 35 | [TM2 Consensus & AionVM Smart Contracts](../docs/tm2-and-aionvm.html) | [40_tm2_aionvm.ao](40_tm2_aionvm.ao) | `out=hello aion (#1) height=2 · proof_ok=1 chain_ok=1` |
+| 36 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
+| 37 | [Tensors, Shapes & bf16](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `32 8 · 4 4 10 8` |
+| 38 | [Reverse-Mode Autodiff](../docs/autodiff.html) | [10_autodiff.ao](10_autodiff.ao) | `1 -2 3 4 · 1 · -1 3 · -1 1` |
+| 39 | [Single-Source GPU & NPU Kernels](../docs/gpu-npu-kernels.html) | [11_kernels.ao](11_kernels.ao) | `2.5 4.5 6.5 8.5` |
+| 40 | [Checkpoints (.safetensors)](../docs/safetensors.html) | [12_safetensors.ao](12_safetensors.ao) | `1 -2.5 3.25 0.5 · 1 -2.5 3.25 0.5` |
 
 ## Rebuild & Verify All Examples
 

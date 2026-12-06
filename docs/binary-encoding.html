@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Binary Varint &amp; Amino Codec (std/binary)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>33. Binary Varint &amp; Amino Codec (std/binary)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Certified <code>std/binary</code> provides canonical LEB128 Uvarint, ZigZag signed Varint, and Amino-style tagged wire fields — deterministic across CPUs with zero GC allocations.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">import</span> <span class="st">&quot;std/binary&quot;</span>
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Encode unsigned and signed integers into a <code>[]u8</code> byte buffer.</p></td><td class="code"><pre>    <span class="kw">var</span> buf []<span class="ty">u8</span> = make([]<span class="ty">u8</span>, <span class="nm">0</span>)
+    binary.append_uvarint(<span class="kw">mut</span> buf, <span class="nm">300</span>)
+    binary.append_varint(<span class="kw">mut</span> buf, -<span class="nm">42</span>)
+    binary.append_str_field(<span class="kw">mut</span> buf, <span class="nm">1</span>, <span class="st">&quot;r/demo/bank&quot;</span>)
+    binary.append_uvarint_field(<span class="kw">mut</span> buf, <span class="nm">2</span>, <span class="nm">1000</span>)</pre></td></tr><tr><td class="docs"><p>Decode every field back in exact wire order.</p></td><td class="code"><pre>    u, p1 := binary.read_uvarint(buf, <span class="nm">0</span>)
+    s, p2 := binary.read_varint(buf, p1)
+    f1, pkg, p3 := binary.read_str_field(buf, p2)
+    f2, amt, _ := binary.read_uvarint_field(buf, p3)
+
+    print_str(<span class="st">&quot;wire_bytes=&quot;</span> + i64_to_str(len(buf)) + <span class="st">&quot; u=&quot;</span> + i64_to_str(u) + <span class="st">&quot; s=&quot;</span> + i64_to_str(s) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;field&quot;</span> + i64_to_str(f1) + <span class="st">&quot;=&quot;</span> + pkg + <span class="st">&quot; field&quot;</span> + i64_to_str(f2) + <span class="st">&quot;=&quot;</span> + i64_to_str(amt) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build --dep-cert binary.cert.json examples/38_binary_codec.ao -o app &amp;&amp; ./app</span>
+wire_bytes=19 u=300 s=-42
+field1=r/demo/bank field2=1000</pre></div>
+
+  <div class="pager">
+    <div><a href="ed25519-and-bech32.html">&larr; Ed25519 Signatures &amp; Bech32 (std/crypto)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="merkle-avl-tree.html">Persistent Merkle AVL Tree &amp; Proofs (std/avl) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/38_binary_codec.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Certified `std/binary` provides canonical LEB128 Uvarint,\n// ZigZag signed Varint, and Amino-style tagged wire fields \u2014\n// deterministic across CPUs with zero GC allocations.\npackage main\n\nimport \"std/binary\"\n\nfunc main() i64 {\n    // Encode unsigned and signed integers into a `[]u8` byte buffer.\n    var buf []u8 = make([]u8, 0)\n    binary.append_uvarint(mut buf, 300)\n    binary.append_varint(mut buf, -42)\n    binary.append_str_field(mut buf, 1, \"r/demo/bank\")\n    binary.append_uvarint_field(mut buf, 2, 1000)\n\n    // Decode every field back in exact wire order.\n    u, p1 := binary.read_uvarint(buf, 0)\n    s, p2 := binary.read_varint(buf, p1)\n    f1, pkg, p3 := binary.read_str_field(buf, p2)\n    f2, amt, _ := binary.read_uvarint_field(buf, p3)\n\n    print_str(\"wire_bytes=\" + i64_to_str(len(buf)) + \" u=\" + i64_to_str(u) + \" s=\" + i64_to_str(s) + \"\\n\")\n    print_str(\"field\" + i64_to_str(f1) + \"=\" + pkg + \" field\" + i64_to_str(f2) + \"=\" + i64_to_str(amt) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

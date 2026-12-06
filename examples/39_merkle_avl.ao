@@ -1,0 +1,32 @@
+// Certified `std/avl` implements a persistent self-balancing
+// Merkle AVL tree on Perceus-RC `Ref[AvlNode]`. Every update
+// shares unchanged subtrees, computes a SHA-256 root hash,
+// and generates verifiable cryptographic inclusion proofs.
+package main
+
+import "std/avl"
+
+func main() i64 {
+    var root Ref[AvlNode] = nil
+    root = avl.set(root, "r/bank/alice", "1000")
+    root = avl.set(root, "r/bank/bob", "450")
+    root = avl.set(root, "r/bank/carol", "250")
+    root = avl.set(root, "r/boards/posts", "7")
+
+    // Persistent snapshot `v1` stays intact when `v2` updates Alice's balance.
+    v1 := root
+    v2 := avl.set(v1, "r/bank/alice", "1250")
+
+    old_a, _ := avl.get(v1, "r/bank/alice")
+    new_a, _ := avl.get(v2, "r/bank/alice")
+
+    // Generate & verify a cryptographic Merkle inclusion proof against v2's root.
+    rhash := avl.tree_hash(v2)
+    steps, _ := avl.prove(v2, "r/bank/alice")
+    ok := avl.verify_proof(rhash, "r/bank/alice", "1250", steps)
+    forged := avl.verify_proof(rhash, "r/bank/alice", "9999", steps)
+
+    print_str("v1=" + old_a + " v2=" + new_a + " size=" + i64_to_str(avl.tree_size(v2)) + "\n")
+    print_str("proof_ok=" + i64_to_str(ok) + " forged=" + i64_to_str(forged) + " steps=" + i64_to_str(len(steps)) + "\n")
+    return 0
+}

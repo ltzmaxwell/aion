@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Ed25519 Signatures &amp; Bech32 (std/crypto)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>32. Ed25519 Signatures &amp; Bech32 (std/crypto)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Certified <code>std/crypto</code> provides zero-dependency RFC 8032 Ed25519 signatures and BIP-173 Bech32 <code>aion1...</code> addresses — the exact cryptographic foundation used by TM2 and <code>aion.land</code>.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">import</span> <span class="st">&quot;std/crypto&quot;</span>
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Derive an Ed25519 public key and Bech32 <code>aion1...</code> address from a 32-byte (64 hex char) seed.</p></td><td class="code"><pre>    seed := <span class="st">&quot;9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60&quot;</span>
+    pub := crypto.derive_pubkey(seed)
+    addr := crypto.pubkey_to_addr(pub)</pre></td></tr><tr><td class="docs"><p>Sign a transaction message and verify both valid and tampered payloads.</p></td><td class="code"><pre>    msg := <span class="st">&quot;send:alice-&gt;bob:250&quot;</span>
+    sig := crypto.sign_msg(seed, msg)
+    valid := crypto.verify_sig(pub, msg, sig)
+    tampered := crypto.verify_sig(pub, <span class="st">&quot;send:alice-&gt;bob:999&quot;</span>, sig)</pre></td></tr><tr><td class="docs"><p>Round-trip decode the Bech32 address back into its HRP and 20-byte payload.</p></td><td class="code"><pre>    hrp, raw, _ := crypto.bech32_decode(addr)
+
+    print_str(<span class="st">&quot;addr=&quot;</span> + addr + <span class="st">&quot; hrp=&quot;</span> + hrp + <span class="st">&quot; bytes=&quot;</span> + i64_to_str(len(raw)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;valid=&quot;</span> + i64_to_str(valid) + <span class="st">&quot; tampered=&quot;</span> + i64_to_str(tampered) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build --dep-cert crypto.cert.json examples/37_ed25519_bech32.ao -o app &amp;&amp; ./app</span>
+addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20
+valid=1 tampered=0</pre></div>
+
+  <div class="pager">
+    <div><a href="http-and-files.html">&larr; HTTP/1.1 Parsing &amp; Responses (std/http)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="binary-encoding.html">Binary Varint &amp; Amino Codec (std/binary) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/37_ed25519_bech32.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Certified `std/crypto` provides zero-dependency RFC 8032 Ed25519\n// signatures and BIP-173 Bech32 `aion1...` addresses \u2014 the exact\n// cryptographic foundation used by TM2 and `aion.land`.\npackage main\n\nimport \"std/crypto\"\n\nfunc main() i64 {\n    // Derive an Ed25519 public key and Bech32 `aion1...` address\n    // from a 32-byte (64 hex char) seed.\n    seed := \"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\"\n    pub := crypto.derive_pubkey(seed)\n    addr := crypto.pubkey_to_addr(pub)\n\n    // Sign a transaction message and verify both valid and tampered payloads.\n    msg := \"send:alice->bob:250\"\n    sig := crypto.sign_msg(seed, msg)\n    valid := crypto.verify_sig(pub, msg, sig)\n    tampered := crypto.verify_sig(pub, \"send:alice->bob:999\", sig)\n\n    // Round-trip decode the Bech32 address back into its HRP and 20-byte payload.\n    hrp, raw, _ := crypto.bech32_decode(addr)\n\n    print_str(\"addr=\" + addr + \" hrp=\" + hrp + \" bytes=\" + i64_to_str(len(raw)) + \"\\n\")\n    print_str(\"valid=\" + i64_to_str(valid) + \" tampered=\" + i64_to_str(tampered) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

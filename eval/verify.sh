@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M29 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M30 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=220000
+MAX_COMPILE_MS=260000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1193,6 +1193,27 @@ if [[ "$M29_CERTS_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 99..100: M30 Full `aion.land` Mirror (`tm2` + `aionvm` + `aionweb`) & 40-Lesson `Aion by Example` ---
+M30_DIR="$TMP_BIN_DIR/m30"
+rm -rf "$M30_DIR"
+mkdir -p "$M30_DIR"
+
+# Gate 99: Full `apps/aion-land/node.ao` (tm2 + aionvm + aionweb + dynamic realm deploy + AVL proof + restart replay, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 && -f "$HTTP_CERT" && -f "$ENC_CERT" && -f apps/aion-land/node.ao ]] \
+   && ./bin/aionc check --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" --emit-cert "$M30_DIR/node.cert.json" apps/aion-land/node.ao >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" apps/aion-land/node.ao "$M30_DIR/node.cert.json" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$HTTP_CERT" --dep-cert "$ENC_CERT" --dep-cert "$CRYPTO_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$AIONVM_CERT" apps/aion-land/node.ao -o "$M30_DIR/aion_land_node" >/dev/null 2>&1 \
+   && python3 eval/ref_m30.py full_node "$M30_DIR/aion_land_node" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 100: 40-lesson categorized `Aion by Example` (all 40 live-verified with 0 RC leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m30.py examples_40 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1203,7 +1224,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 98 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 100 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

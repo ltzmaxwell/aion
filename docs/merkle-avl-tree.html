@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Persistent Merkle AVL Tree &amp; Proofs (std/avl)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>34. Persistent Merkle AVL Tree &amp; Proofs (std/avl)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Certified <code>std/avl</code> implements a persistent self-balancing Merkle AVL tree on Perceus-RC <code>Ref[AvlNode]</code>. Every update shares unchanged subtrees, computes a SHA-256 root hash, and generates verifiable cryptographic inclusion proofs.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">import</span> <span class="st">&quot;std/avl&quot;</span>
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> root <span class="ty">Ref</span>[AvlNode] = <span class="kw">nil</span>
+    root = avl.set(root, <span class="st">&quot;r/bank/alice&quot;</span>, <span class="st">&quot;1000&quot;</span>)
+    root = avl.set(root, <span class="st">&quot;r/bank/bob&quot;</span>, <span class="st">&quot;450&quot;</span>)
+    root = avl.set(root, <span class="st">&quot;r/bank/carol&quot;</span>, <span class="st">&quot;250&quot;</span>)
+    root = avl.set(root, <span class="st">&quot;r/boards/posts&quot;</span>, <span class="st">&quot;7&quot;</span>)</pre></td></tr><tr><td class="docs"><p>Persistent snapshot <code>v1</code> stays intact when <code>v2</code> updates Alice&#x27;s balance.</p></td><td class="code"><pre>    v1 := root
+    v2 := avl.set(v1, <span class="st">&quot;r/bank/alice&quot;</span>, <span class="st">&quot;1250&quot;</span>)
+
+    old_a, _ := avl.get(v1, <span class="st">&quot;r/bank/alice&quot;</span>)
+    new_a, _ := avl.get(v2, <span class="st">&quot;r/bank/alice&quot;</span>)</pre></td></tr><tr><td class="docs"><p>Generate &amp; verify a cryptographic Merkle inclusion proof against v2&#x27;s root.</p></td><td class="code"><pre>    rhash := avl.tree_hash(v2)
+    steps, _ := avl.prove(v2, <span class="st">&quot;r/bank/alice&quot;</span>)
+    ok := avl.verify_proof(rhash, <span class="st">&quot;r/bank/alice&quot;</span>, <span class="st">&quot;1250&quot;</span>, steps)
+    forged := avl.verify_proof(rhash, <span class="st">&quot;r/bank/alice&quot;</span>, <span class="st">&quot;9999&quot;</span>, steps)
+
+    print_str(<span class="st">&quot;v1=&quot;</span> + old_a + <span class="st">&quot; v2=&quot;</span> + new_a + <span class="st">&quot; size=&quot;</span> + i64_to_str(avl.tree_size(v2)) + <span class="st">&quot;\n&quot;</span>)
+    print_str(<span class="st">&quot;proof_ok=&quot;</span> + i64_to_str(ok) + <span class="st">&quot; forged=&quot;</span> + i64_to_str(forged) + <span class="st">&quot; steps=&quot;</span> + i64_to_str(len(steps)) + <span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build --dep-cert avl.cert.json examples/39_merkle_avl.ao -o app &amp;&amp; ./app</span>
+v1=1000 v2=1250 size=4
+proof_ok=1 forged=0 steps=2</pre></div>
+
+  <div class="pager">
+    <div><a href="binary-encoding.html">&larr; Binary Varint &amp; Amino Codec (std/binary)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="tm2-and-aionvm.html">TM2 Consensus &amp; AionVM Smart Contracts &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/39_merkle_avl.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Certified `std/avl` implements a persistent self-balancing\n// Merkle AVL tree on Perceus-RC `Ref[AvlNode]`. Every update\n// shares unchanged subtrees, computes a SHA-256 root hash,\n// and generates verifiable cryptographic inclusion proofs.\npackage main\n\nimport \"std/avl\"\n\nfunc main() i64 {\n    var root Ref[AvlNode] = nil\n    root = avl.set(root, \"r/bank/alice\", \"1000\")\n    root = avl.set(root, \"r/bank/bob\", \"450\")\n    root = avl.set(root, \"r/bank/carol\", \"250\")\n    root = avl.set(root, \"r/boards/posts\", \"7\")\n\n    // Persistent snapshot `v1` stays intact when `v2` updates Alice's balance.\n    v1 := root\n    v2 := avl.set(v1, \"r/bank/alice\", \"1250\")\n\n    old_a, _ := avl.get(v1, \"r/bank/alice\")\n    new_a, _ := avl.get(v2, \"r/bank/alice\")\n\n    // Generate & verify a cryptographic Merkle inclusion proof against v2's root.\n    rhash := avl.tree_hash(v2)\n    steps, _ := avl.prove(v2, \"r/bank/alice\")\n    ok := avl.verify_proof(rhash, \"r/bank/alice\", \"1250\", steps)\n    forged := avl.verify_proof(rhash, \"r/bank/alice\", \"9999\", steps)\n\n    print_str(\"v1=\" + old_a + \" v2=\" + new_a + \" size=\" + i64_to_str(avl.tree_size(v2)) + \"\\n\")\n    print_str(\"proof_ok=\" + i64_to_str(ok) + \" forged=\" + i64_to_str(forged) + \" steps=\" + i64_to_str(len(steps)) + \"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

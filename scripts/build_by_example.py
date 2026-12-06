@@ -51,11 +51,15 @@ SECTIONS = [
         ("36_realm_state_machine.ao", "verified-state-machines", "Verified State Machines (aion.land)", {"cert": True}),
         ("14_gnoprove.ao", "gnoprove-bridge", "Gno / gnoprove Bridge (emit-gno)", {"emit_gno": True}),
     ]),
-    ("Systems, Files & Networking", [
+    ("Systems, Crypto, Blockchain & Networking", [
         ("28_cli_args.ao", "command-line-arguments", "Command-Line Arguments", {"args": ["--mode=fast", "--verbose", "aion.land"]}),
         ("35_file_io.ao", "reading-and-writing-files", "Reading & Writing Files", {}),
         ("23_json_encoding.ao", "json-encoding", "Certified JSON & State Roots (std/encoding)", {"deps": ["encoding"]}),
         ("24_http_and_files.ao", "http-and-files", "HTTP/1.1 Parsing & Responses (std/http)", {"deps": ["http"]}),
+        ("37_ed25519_bech32.ao", "ed25519-and-bech32", "Ed25519 Signatures & Bech32 (std/crypto)", {"deps": ["crypto"]}),
+        ("38_binary_codec.ao", "binary-encoding", "Binary Varint & Amino Codec (std/binary)", {"deps": ["binary"]}),
+        ("39_merkle_avl.ao", "merkle-avl-tree", "Persistent Merkle AVL Tree & Proofs (std/avl)", {"deps": ["avl"]}),
+        ("40_tm2_aionvm.ao", "tm2-and-aionvm", "TM2 Consensus & AionVM Smart Contracts", {"deps": ["crypto", "avl", "tm2", "aionvm"]}),
         ("13_c_ffi.ao", "c-ffi", "Zero-Overhead C FFI", {"c_src": "examples/c_helper.c"}),
     ]),
     ("Tensors, Autodiff & Accelerators", [
@@ -166,17 +170,32 @@ def run_cmd(args, cwd=ROOT):
     return r.stdout, r.stderr
 
 
+PKG_DEPS = {
+    "tm2": ("packages/tm2", ["crypto"]),
+    "aionvm": ("packages/aionvm", ["avl"]),
+}
+
+
+def ensure_dep_cert(dep: str, tmpdir: str, dep_certs: dict) -> str:
+    if dep in dep_certs:
+        return dep_certs[dep]
+    pkg_dir, subdeps = PKG_DEPS.get(dep, (f"src/stdlib/{dep}", []))
+    flags = []
+    for sd in subdeps:
+        flags += ["--dep-cert", ensure_dep_cert(sd, tmpdir, dep_certs)]
+    cpath = os.path.join(tmpdir, f"dep_{dep}.cert.json")
+    run_cmd([AIONC, "check"] + flags + ["--emit-cert", cpath, pkg_dir])
+    dep_certs[dep] = cpath
+    return cpath
+
+
 def execute_example(filename: str, opts: dict, tmpdir: str, dep_certs: dict):
     rel = f"examples/{filename}"
     bin_path = os.path.join(tmpdir, filename.replace(".ao", ""))
     build_cmd = [AIONC, "build"]
     dep_flags = []
     for dep in opts.get("deps", []):
-        if dep not in dep_certs:
-            cpath = os.path.join(tmpdir, f"std_{dep}.cert.json")
-            run_cmd([AIONC, "check", "--emit-cert", cpath, f"src/stdlib/{dep}"])
-            dep_certs[dep] = cpath
-        dep_flags += ["--dep-cert", dep_certs[dep]]
+        dep_flags += ["--dep-cert", ensure_dep_cert(dep, tmpdir, dep_certs)]
     build_cmd += dep_flags
     if "c_src" in opts:
         build_cmd += ["--c-src", opts["c_src"]]

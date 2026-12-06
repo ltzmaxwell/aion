@@ -1,0 +1,27 @@
+// Certified `std/crypto` provides zero-dependency RFC 8032 Ed25519
+// signatures and BIP-173 Bech32 `aion1...` addresses — the exact
+// cryptographic foundation used by TM2 and `aion.land`.
+package main
+
+import "std/crypto"
+
+func main() i64 {
+    // Derive an Ed25519 public key and Bech32 `aion1...` address
+    // from a 32-byte (64 hex char) seed.
+    seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    pub := crypto.derive_pubkey(seed)
+    addr := crypto.pubkey_to_addr(pub)
+
+    // Sign a transaction message and verify both valid and tampered payloads.
+    msg := "send:alice->bob:250"
+    sig := crypto.sign_msg(seed, msg)
+    valid := crypto.verify_sig(pub, msg, sig)
+    tampered := crypto.verify_sig(pub, "send:alice->bob:999", sig)
+
+    // Round-trip decode the Bech32 address back into its HRP and 20-byte payload.
+    hrp, raw, _ := crypto.bech32_decode(addr)
+
+    print_str("addr=" + addr + " hrp=" + hrp + " bytes=" + i64_to_str(len(raw)) + "\n")
+    print_str("valid=" + i64_to_str(valid) + " tampered=" + i64_to_str(tampered) + "\n")
+    return 0
+}
