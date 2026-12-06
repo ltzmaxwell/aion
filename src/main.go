@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 )
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|emit-mlir|emit-metal|emit-gno|verify-cert|port-eval> [--json] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [ref.py]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|emit-mlir|emit-metal|emit-gno|verify-cert|port-eval> [--json] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
@@ -20,6 +22,7 @@ func main() {
 	minObligations := 0
 	var depCerts []string
 	var pyArgs []string
+	var runArgs []string
 	tol := 1e-5
 	var pos []string
 	blas := false
@@ -27,6 +30,10 @@ func main() {
 
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			runArgs = append(runArgs, args[i+1:]...)
+			break
+		}
 		switch args[i] {
 		case "--json":
 			asJSON = true
@@ -93,6 +100,22 @@ func main() {
 		os.Exit(2)
 	}
 
+	cleanupDeps := func() {}
+	if cmd == "run" {
+		autoCerts, clean, d, err := autoProveDeps(filePath, depCerts)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if d != nil {
+			printDiagnostic(*d, asJSON)
+			os.Exit(1)
+		}
+		depCerts = autoCerts
+		cleanupDeps = clean
+	}
+	defer cleanupDeps()
+
 	u, diag, err := loadUnit(filePath, depCerts)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -147,12 +170,49 @@ func main() {
 		}
 		os.Exit(0)
 	case "run":
-		code, err := evalFile(f)
+		hasExtern := false
+		for _, fn := range f.Funcs {
+			if fn.ExternABI != "" {
+				hasExtern = true
+				break
+			}
+		}
+		if hasExtern && len(cSources) == 0 {
+			code, err := evalFile(f)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(int(code))
+		}
+		tmpDir, err := os.MkdirTemp("", "aion_run_*")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		os.Exit(int(code))
+		tmpBin := filepath.Join(tmpDir, "prog")
+		if err := buildNative(f, tmpBin, cSources, blas, target); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		execArgs := append([]string{}, pos[1:]...)
+		execArgs = append(execArgs, runArgs...)
+		c := exec.Command(tmpBin, execArgs...)
+		c.Stdin = os.Stdin
+		c.Stdout = os.Stdout
+		c.Stderr = os.Stderr
+		runErr := c.Run()
+		_ = os.RemoveAll(tmpDir)
+		cleanupDeps()
+		if runErr != nil {
+			if ee, ok := runErr.(*exec.ExitError); ok {
+				os.Exit(ee.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, runErr)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "build":
 		if err := buildNative(f, outBin, cSources, blas, target); err != nil {
 			fmt.Fprintln(os.Stderr, err)

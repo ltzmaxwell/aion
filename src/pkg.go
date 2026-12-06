@@ -206,6 +206,99 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 	return u, nil, nil
 }
 
+// autoProveDeps recursively proves any imported packages not already supplied in existingCerts
+// into a temporary directory (used by `aionc run` for one-command execution like `go run`).
+func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diagnostic, error) {
+	noop := func() {}
+	var rootImports []Import
+	var base string
+	if st, err := os.Stat(path); err != nil {
+		return existingCerts, noop, nil, err
+	} else if st.IsDir() {
+		f, _, d := loadPackage(path)
+		if d != nil {
+			return existingCerts, noop, d, nil
+		}
+		rootImports = f.Imports
+		base = path
+	} else {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return existingCerts, noop, nil, err
+		}
+		f, d := parseFile(path, string(raw))
+		if d != nil {
+			return existingCerts, noop, d, nil
+		}
+		rootImports = f.Imports
+		base = filepath.Dir(path)
+	}
+	if len(rootImports) == 0 {
+		return existingCerts, noop, nil, nil
+	}
+
+	have := map[string]bool{}
+	if len(existingCerts) > 0 {
+		if certs, err := loadCerts(existingCerts); err == nil {
+			for k := range certs {
+				have[k] = true
+			}
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "aion_run_certs_*")
+	if err != nil {
+		return existingCerts, noop, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+
+	allCerts := append([]string{}, existingCerts...)
+	visiting := map[string]bool{}
+	var ensureDep func(impBase string, imp Import) (*Diagnostic, error)
+	ensureDep = func(impBase string, imp Import) (*Diagnostic, error) {
+		if have[imp.Name] || visiting[imp.Name] {
+			return nil, nil
+		}
+		visiting[imp.Name] = true
+		depDir := resolveImportDir(impBase, imp.Path)
+		depFile, _, d := loadPackage(depDir)
+		if d != nil {
+			return d, nil
+		}
+		for _, sub := range depFile.Imports {
+			if sd, err := ensureDep(depDir, sub); sd != nil || err != nil {
+				return sd, err
+			}
+		}
+		du, dd, err := loadUnit(depDir, allCerts)
+		if err != nil || dd != nil {
+			return dd, err
+		}
+		if cd := checkFile(du.File); cd != nil {
+			return cd, nil
+		}
+		obs, pd := proveFile(du.File)
+		if pd != nil {
+			return pd, nil
+		}
+		certPath := filepath.Join(tmpDir, imp.Name+".cert.json")
+		if err := os.WriteFile(certPath, makeCert(du, obs), 0o644); err != nil {
+			return nil, err
+		}
+		allCerts = append(allCerts, certPath)
+		have[imp.Name] = true
+		return nil, nil
+	}
+
+	for _, imp := range rootImports {
+		if d, err := ensureDep(base, imp); d != nil || err != nil {
+			cleanup()
+			return nil, noop, d, err
+		}
+	}
+	return allCerts, cleanup, nil, nil
+}
+
 // resolveImportDir resolves "std/<pkg>" via AION_STDLIB, ./src/stdlib, or <exe>/../src/stdlib;
 // all other imports resolve relative to the importing file's directory.
 func resolveImportDir(base, impPath string) string {
