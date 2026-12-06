@@ -8,6 +8,7 @@ An AI-native, zero-GC, proof-carrying programming language for systems and ML tr
 
 ## Files
 
+- `HOW_IT_WORKS.md` — Architecture walkthrough, all 5 backends, and real code snippets + compiler outputs.
 - `SYNTAX.md` — Complete one-page Aion v0.2 syntax (Go/Gno-evolved), `struct` types, proofs, `emit-gno` (`gnoprove`), builtins & CLI reference.
 - `ROADMAP.md` — Milestones leading to the North Star.
 - `SPEC.md` — Locked v0.1 language axioms.
