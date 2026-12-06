@@ -766,14 +766,14 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.calls(s.Init)
 			for _, nm := range s.Names {
 				if nm != "_" {
-					delete(p.env, nm)
+					p.env[nm] = p.opaque()
 				}
 			}
 		case *MultiAssignStmt:
 			p.calls(s.Init)
 			for _, nm := range s.Names {
 				if nm != "_" {
-					delete(p.env, nm)
+					p.env[nm] = p.opaque()
 				}
 			}
 		case *DeferStmt:

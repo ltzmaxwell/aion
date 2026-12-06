@@ -953,8 +953,10 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "tcp_read", "file_read_text":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "ed25519_verify":
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "make_map_str_i64":
 			return TypeRef{Name: "Map", DType: "str:i64", Span: ex.Span}, nil
 		case "make_map_str_str":

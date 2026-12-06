@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M27 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M28 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=180000
+MAX_COMPILE_MS=200000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1122,6 +1122,45 @@ if [[ "$BUILD_OK" -eq 1 ]] && python3 eval/ref_m27.py examples_36 >/dev/null 2>&
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 95..96: M28 Certified std/crypto (RFC 8032 Ed25519 + Bech32), std/binary & std/avl (Merkle AVL) ---
+M28_DIR="$TMP_BIN_DIR/m28"
+rm -rf "$M28_DIR"
+mkdir -p "$M28_DIR"
+CRYPTO_CERT="$M28_DIR/crypto.cert.json"
+BINARY_CERT="$M28_DIR/binary.cert.json"
+AVL_CERT="$M28_DIR/avl.cert.json"
+
+# Gate 95: Certified std/crypto (RFC 8032 Ed25519 + Bech32 aion1...) & std/binary (Varint/Amino) (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -d src/stdlib/crypto && -d src/stdlib/binary ]] \
+   && ./bin/aionc check --emit-cert "$CRYPTO_CERT" src/stdlib/crypto >/dev/null 2>&1 \
+   && python3 eval/ref_m28.py cert "$CRYPTO_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert src/stdlib/crypto "$CRYPTO_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc check --emit-cert "$BINARY_CERT" src/stdlib/binary >/dev/null 2>&1 \
+   && python3 eval/ref_m28.py cert "$BINARY_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert src/stdlib/binary "$BINARY_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" eval/tests/pass_57_crypto_binary.ao -o "$M28_DIR/pass_57" >/dev/null 2>&1; then
+  G95_OUT=$("$M28_DIR/pass_57" 2>"$M28_DIR/pass_57.stderr" || true)
+  if [[ -n "$G95_OUT" ]] && ! grep -q "leak" "$M28_DIR/pass_57.stderr" \
+     && diff -u <(echo "$G95_OUT") <(python3 eval/ref_m28.py crypto_binary) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 96: Certified std/avl persistent self-balancing Merkle AVL tree + inclusion proofs (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 && -d src/stdlib/avl ]] \
+   && ./bin/aionc check --emit-cert "$AVL_CERT" src/stdlib/avl >/dev/null 2>&1 \
+   && python3 eval/ref_m28.py cert "$AVL_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc verify-cert src/stdlib/avl "$AVL_CERT" >/dev/null 2>&1 \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" eval/tests/pass_58_merkle_avl.ao -o "$M28_DIR/pass_58" >/dev/null 2>&1; then
+  G96_OUT=$("$M28_DIR/pass_58" 2>"$M28_DIR/pass_58.stderr" || true)
+  if [[ -n "$G96_OUT" ]] && ! grep -q "leak" "$M28_DIR/pass_58.stderr" \
+     && diff -u <(echo "$G96_OUT") <(python3 eval/ref_m28.py merkle_avl) >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1132,7 +1171,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 94 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 96 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

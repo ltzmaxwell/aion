@@ -1,0 +1,77 @@
+package main
+
+import "std/avl"
+
+func key_name(i i64) str {
+    if i < 10 {
+        return "k0" + i64_to_str(i)
+    }
+    return "k" + i64_to_str(i)
+}
+
+func main() i64 {
+    // Insert 25 keys in a scrambled order triggering LL, RR, LR, RL rotations.
+    var root Ref[AvlNode] = nil
+    var i i64 = 0
+    for i < 25 {
+        idx := (i * 11 + 3) % 25
+        k := key_name(idx)
+        root = avl.set(root, k, "val_" + i64_to_str(idx))
+        i++
+    }
+
+    sz := avl.tree_size(root)
+    ht := avl.tree_height(root)
+    var balanced i64 = 0
+    if ht <= 6 && avl.is_balanced(root) == 1 {
+        balanced = 1
+    }
+
+    keys := avl.keys_inorder(root)
+    var sorted i64 = 1
+    i = 1
+    for i < len(keys) {
+        if str_cmp(keys[i - 1], keys[i]) >= 0 {
+            sorted = 0
+        }
+        i++
+    }
+    print_str("size=" + i64_to_str(sz) + " balanced=" + i64_to_str(balanced) + " sorted=" + i64_to_str(sorted) + "\n")
+
+    // Persistent multi-version isolation: updating v2 must not mutate v1!
+    v1 := root
+    v2 := avl.set(v1, "k10", "val_10_updated")
+    val1, _ := avl.get(v1, "k10")
+    val2, _ := avl.get(v2, "k10")
+    var iso i64 = 0
+    if avl.tree_hash(v1) != avl.tree_hash(v2) && val1 == "val_10" && val2 == "val_10_updated" {
+        iso = 1
+    }
+    print_str("v1_k10=" + val1 + " v2_k10=" + val2 + " v1_isolated=" + i64_to_str(iso) + "\n")
+
+    // Merkle inclusion proofs + tamper rejection
+    rhash := avl.tree_hash(v2)
+    p7, ok7 := avl.prove(v2, "k07")
+    p22, ok22 := avl.prove(v2, "k22")
+    ver7 := avl.verify_proof(rhash, "k07", "val_7", p7)
+    ver22 := avl.verify_proof(rhash, "k22", "val_22", p22)
+    bad_val := avl.verify_proof(rhash, "k07", "val_7_forged", p7)
+    bad_root := avl.verify_proof(avl.tree_hash(v1), "k10", "val_10_updated", p7)
+    if ok7 != 1 || ok22 != 1 {
+        return 2
+    }
+    print_str("proof_k07=" + i64_to_str(ver7) + " proof_k22=" + i64_to_str(ver22) + " proof_tamper_val=" + i64_to_str(bad_val) + " proof_tamper_root=" + i64_to_str(bad_root) + "\n")
+
+    // Deletion preserving AVL balance & Merkle proofs
+    var v3 Ref[AvlNode] = avl.remove(v2, "k00")
+    v3 = avl.remove(v3, "k12")
+    v3 = avl.remove(v3, "k24")
+    _, found12 := avl.get(v3, "k12")
+    p15, ok15 := avl.prove(v3, "k15")
+    ver15 := avl.verify_proof(avl.tree_hash(v3), "k15", "val_15", p15)
+    if ok15 != 1 || avl.is_balanced(v3) != 1 {
+        return 3
+    }
+    print_str("after_del_size=" + i64_to_str(avl.tree_size(v3)) + " del_missing=" + i64_to_str(found12) + " remaining_proof=" + i64_to_str(ver15) + "\n")
+    return 0
+}

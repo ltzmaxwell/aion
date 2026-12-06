@@ -1,0 +1,224 @@
+package crypto
+
+// Certified cryptographic primitives for Aion / tm2 / aion.land:
+// - RFC 8032 Ed25519 key derivation, signing, and verification
+// - BIP-173 Bech32 codec & `aion1...` address derivation
+// - SHA-256 hex digest
+
+func derive_pubkey(seed_hex str) str {
+    return ed25519_pubkey(seed_hex)
+}
+
+func sign_msg(seed_hex str, msg str) str {
+    return ed25519_sign(seed_hex, msg)
+}
+
+func verify_sig(pub_hex str, msg str, sig_hex str) i64 {
+    return ed25519_verify(pub_hex, msg, sig_hex)
+}
+
+func hash_hex(msg str) str {
+    return sha256_hex(msg)
+}
+
+func hex_nibble(ch i64) i64 {
+    if ch >= 48 && ch <= 57 {
+        return ch - 48
+    }
+    if ch >= 97 && ch <= 102 {
+        return ch - 97 + 10
+    }
+    if ch >= 65 && ch <= 70 {
+        return ch - 65 + 10
+    }
+    return -1
+}
+
+func hex_to_bytes(hex str) []u8 {
+    n := len(hex) / 2
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < n {
+        hi := hex_nibble(hex[2 * i])
+        lo := hex_nibble(hex[2 * i + 1])
+        if hi < 0 || lo < 0 {
+            return make([]u8, 0)
+        }
+        push(mut out, (hi << 4) | lo)
+        i++
+    }
+    return out
+}
+
+func bech32_polymod(values []i64) i64 {
+    var chk i64 = 1
+    var i i64 = 0
+    for i < len(values) {
+        b := chk >> 25
+        chk = ((chk & 33554431) << 5) ^ values[i]
+        if (b & 1) != 0 {
+            chk = chk ^ 996825010
+        }
+        if (b & 2) != 0 {
+            chk = chk ^ 642813549
+        }
+        if (b & 4) != 0 {
+            chk = chk ^ 513874426
+        }
+        if (b & 8) != 0 {
+            chk = chk ^ 1027748829
+        }
+        if (b & 16) != 0 {
+            chk = chk ^ 705979059
+        }
+        i++
+    }
+    return chk
+}
+
+func bech32_hrp_expand(hrp str) []i64 {
+    var out []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < len(hrp) {
+        push(mut out, hrp[i] >> 5)
+        i++
+    }
+    push(mut out, 0)
+    i = 0
+    for i < len(hrp) {
+        push(mut out, hrp[i] & 31)
+        i++
+    }
+    return out
+}
+
+func convert_bits(data []i64, from_bits, to_bits, pad i64) ([]i64, i64)
+    requires from_bits > 0
+    requires to_bits > 0
+{
+    var acc i64 = 0
+    var bits i64 = 0
+    var out []i64 = make([]i64, 0)
+    maxv := (1 << to_bits) - 1
+    var i i64 = 0
+    for i < len(data) {
+        v := data[i]
+        if v < 0 || (v >> from_bits) != 0 {
+            return make([]i64, 0), 0
+        }
+        acc = (acc << from_bits) | v
+        bits = bits + from_bits
+        for bits >= to_bits {
+            bits = bits - to_bits
+            push(mut out, (acc >> bits) & maxv)
+        }
+        i++
+    }
+    if pad == 1 {
+        if bits > 0 {
+            push(mut out, (acc << (to_bits - bits)) & maxv)
+        }
+    } else {
+        if bits >= from_bits || ((acc << (to_bits - bits)) & maxv) != 0 {
+            return make([]i64, 0), 0
+        }
+    }
+    return out, 1
+}
+
+func bech32_encode(hrp str, raw []u8) str {
+    charset := "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    var bytes_i64 []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < len(raw) {
+        push(mut bytes_i64, raw[i])
+        i++
+    }
+    data5, ok := convert_bits(bytes_i64, 8, 5, 1)
+    if ok == 0 {
+        return ""
+    }
+    var vals []i64 = bech32_hrp_expand(hrp)
+    i = 0
+    for i < len(data5) {
+        push(mut vals, data5[i])
+        i++
+    }
+    var j i64 = 0
+    for j < 6 {
+        push(mut vals, 0)
+        j++
+    }
+    pm := bech32_polymod(vals) ^ 1
+    var out str = hrp + "1"
+    i = 0
+    for i < len(data5) {
+        d := data5[i]
+        out = out + charset[d:d + 1]
+        i++
+    }
+    j = 0
+    for j < 6 {
+        d := (pm >> (5 * (5 - j))) & 31
+        out = out + charset[d:d + 1]
+        j++
+    }
+    return out
+}
+
+func bech32_decode(addr str) (str, []u8, str) {
+    charset := "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+    var sep i64 = -1
+    var i i64 = len(addr) - 1
+    for i >= 0 {
+        if addr[i] == 49 {
+            sep = i
+            break
+        }
+        i--
+    }
+    if sep < 1 || sep + 7 > len(addr) {
+        return "", make([]u8, 0), "invalid bech32 separator"
+    }
+    hrp := addr[0:sep]
+    var data5 []i64 = make([]i64, 0)
+    i = sep + 1
+    for i < len(addr) {
+        ch := addr[i:i + 1]
+        idx := str_find(charset, ch)
+        if idx < 0 {
+            return "", make([]u8, 0), "invalid bech32 character"
+        }
+        push(mut data5, idx)
+        i++
+    }
+    var vals []i64 = bech32_hrp_expand(hrp)
+    i = 0
+    for i < len(data5) {
+        push(mut vals, data5[i])
+        i++
+    }
+    if bech32_polymod(vals) != 1 {
+        return "", make([]u8, 0), "invalid bech32 checksum"
+    }
+    payload5 := data5[0:len(data5) - 6]
+    bytes_i64, ok := convert_bits(payload5, 5, 8, 0)
+    if ok == 0 {
+        return "", make([]u8, 0), "invalid bech32 padding"
+    }
+    var out []u8 = make([]u8, 0)
+    i = 0
+    for i < len(bytes_i64) {
+        push(mut out, bytes_i64[i])
+        i++
+    }
+    return hrp, out, ""
+}
+
+// TM2 / Gno-style address derivation: bech32("aion", sha256(pubkey_bytes)[0:20])
+func pubkey_to_addr(pub_hex str) str {
+    pk_bytes := hex_to_bytes(pub_hex)
+    digest_hex := sha256_hex(bytes_to_str(pk_bytes))
+    addr20 := hex_to_bytes(digest_hex[0:40])
+    return bech32_encode("aion", addr20)
+}

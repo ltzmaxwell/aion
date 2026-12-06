@@ -1,0 +1,93 @@
+package main
+
+import "std/crypto"
+import "std/binary"
+
+func main() i64 {
+    // RFC 8032 Section 7.1 Test Vector 1 (empty message)
+    seed1 := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    pub1 := crypto.derive_pubkey(seed1)
+    sig1 := crypto.sign_msg(seed1, "")
+    ok1 := crypto.verify_sig(pub1, "", sig1)
+    bad1 := crypto.verify_sig(pub1, "tampered", sig1)
+    print_str("v1_pub=" + pub1 + "\n")
+    print_str("v1_sig=" + sig1 + "\n")
+    print_str("v1_ok=" + i64_to_str(ok1) + " v1_tamper=" + i64_to_str(bad1) + "\n")
+
+    // RFC 8032 Section 7.1 Test Vector 2 (1-byte message 0x72 = "r")
+    seed2 := "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+    pub2 := crypto.derive_pubkey(seed2)
+    sig2 := crypto.sign_msg(seed2, "r")
+    ok2 := crypto.verify_sig(pub2, "r", sig2)
+    print_str("v2_pub=" + pub2 + "\n")
+    print_str("v2_sig=" + sig2 + "\n")
+    print_str("v2_ok=" + i64_to_str(ok2) + "\n")
+
+    // Bech32 `aion1...` address derivation & decode round-trip
+    addr := crypto.pubkey_to_addr(pub1)
+    hrp, raw, err := crypto.bech32_decode(addr)
+    if len(err) > 0 {
+        print_str("bech32_err=" + err + "\n")
+        return 1
+    }
+    print_str("addr=" + addr + " dec_hrp=" + hrp + " dec_len=" + i64_to_str(len(raw)) + "\n")
+
+    // Uvarint round-trip
+    var ubuf []u8 = make([]u8, 0)
+    binary.append_uvarint(mut ubuf, 0)
+    binary.append_uvarint(mut ubuf, 127)
+    binary.append_uvarint(mut ubuf, 128)
+    binary.append_uvarint(mut ubuf, 300)
+    binary.append_uvarint(mut ubuf, 16384)
+    binary.append_uvarint(mut ubuf, 1000000)
+    var pos i64 = 0
+    var uout str = ""
+    var i i64 = 0
+    for i < 6 {
+        v, npos := binary.read_uvarint(ubuf, pos)
+        pos = npos
+        if i > 0 {
+            uout = uout + ","
+        }
+        uout = uout + i64_to_str(v)
+        i++
+    }
+    print_str("uvarint=" + uout + "\n")
+
+    // Signed ZigZag varint round-trip
+    var sbuf []u8 = make([]u8, 0)
+    binary.append_varint(mut sbuf, 0)
+    binary.append_varint(mut sbuf, -1)
+    binary.append_varint(mut sbuf, 1)
+    binary.append_varint(mut sbuf, -2)
+    binary.append_varint(mut sbuf, 42)
+    binary.append_varint(mut sbuf, -123456)
+    pos = 0
+    var sout str = ""
+    i = 0
+    for i < 6 {
+        v, npos := binary.read_varint(sbuf, pos)
+        pos = npos
+        if i > 0 {
+            sout = sout + ","
+        }
+        sout = sout + i64_to_str(v)
+        i++
+    }
+    print_str("varint=" + sout + "\n")
+
+    // Canonical Amino-style length-prefixed record round-trip
+    var abuf []u8 = make([]u8, 0)
+    binary.append_str_field(mut abuf, 1, "alice")
+    binary.append_str_field(mut abuf, 2, "r/bank")
+    binary.append_uvarint_field(mut abuf, 3, 500)
+    var apos i64 = 0
+    t1, s1, p1 := binary.read_str_field(abuf, apos)
+    t2, s2, p2 := binary.read_str_field(abuf, p1)
+    t3, n3, _ := binary.read_uvarint_field(abuf, p2)
+    if t1 != 1 || t2 != 2 || t3 != 3 {
+        return 2
+    }
+    print_str("amino=" + s1 + "|" + s2 + "|" + i64_to_str(n3) + "\n")
+    return 0
+}

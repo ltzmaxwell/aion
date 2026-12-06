@@ -664,6 +664,7 @@ func genC(f *File, metal bool) (string, error) {
 	out.WriteString(aionCRuntimeHeader)
 	out.WriteString(aionCSysRuntime)
 	out.WriteString(aionCNetRuntime)
+	out.WriteString(aionCCryptoRuntime)
 	// Emit interface vtable & fat-pointer typedefs early so structs/slices can reference them.
 	for _, id := range f.Interfaces {
 		g.emitIfaceType(&out, id)
@@ -1964,6 +1965,42 @@ func (g *cgen) isOwned(name string) bool {
 func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	buf := g.buf
 	if len(g.fn.RetTypes) > 1 {
+		if len(s.Values) == 0 && s.Value != nil {
+			ce, ok := s.Value.(*CallExpr)
+			if !ok {
+				g.fail(s.Span, "multi-return forwarding requires a function call")
+				return
+			}
+			callee, ok := g.funcs[ce.Callee]
+			if !ok || len(callee.RetTypes) != len(g.fn.RetTypes) {
+				g.fail(s.Span, "multi-return forwarding callee mismatch: %q", ce.Callee)
+				return
+			}
+			argStr := g.args(callee, ce.Args)
+			fmt.Fprintf(buf, "%s{\n", indent)
+			g.flushPre(indent + "    ")
+			fmt.Fprintf(buf, "%s    AionRet_%s _fwd = %s(%s);\n", indent, mangleIdent(callee.Name), cFuncName(callee.Name), argStr)
+			fmt.Fprintf(buf, "%s    AionRet_%s _ret;\n", indent, mangleIdent(g.fn.Name))
+			for i := range g.fn.RetTypes {
+				fmt.Fprintf(buf, "%s    _ret.r%d = _fwd.r%d;\n", indent, i, i)
+			}
+			g.flushTemps(indent + "    ")
+			g.emitDefers(indent + "    ")
+			for i := len(g.scopes) - 1; i >= 0; i-- {
+				for _, o := range g.scopes[i].owned {
+					fmt.Fprintf(buf, "%s    aion_rc_dec(%s.data);\n", indent, o)
+				}
+				for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
+					rc := g.scopes[i].ownedRC[j]
+					fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
+				}
+			}
+			if arena != "" {
+				fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
+			}
+			fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
+			return
+		}
 		vcs := make([]string, len(s.Values))
 		for i, v := range s.Values {
 			c, t := g.expr(v)
@@ -2533,6 +2570,26 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "sha256_hex":
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_sha256_hex(%s)", c), "str"), "str"
+	case "ed25519_pubkey":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_ed25519_pubkey(%s)", c), "str"), "str"
+	case "ed25519_sign":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "ed25519_sign expects (seed_hex, msg)")
+			return "aion_str_lit(\"\")", "str"
+		}
+		sc, _ := argv(0)
+		mc, _ := argv(1)
+		return g.hoistTemp(fmt.Sprintf("aion_ed25519_sign(%s, %s)", sc, mc), "str"), "str"
+	case "ed25519_verify":
+		if len(ex.Args) != 3 {
+			g.fail(ex.Span, "ed25519_verify expects (pub_hex, msg, sig_hex)")
+			return "0LL", "i64"
+		}
+		pc, _ := argv(0)
+		mc, _ := argv(1)
+		sigc, _ := argv(2)
+		return fmt.Sprintf("aion_ed25519_verify(%s, %s, %s)", pc, mc, sigc), "i64"
 	case "make_map_str_i64":
 		return g.hoistTemp("AionMapStrI64_new()", "map:str:i64"), "map:str:i64"
 	case "make_map_str_str":

@@ -1,23 +1,24 @@
-# Active Milestone: M27 — Structural Interfaces (`type Name interface { ... }`), Dynamic Dispatch & 36-Lesson Categorized "Aion by Example"
+# Active Milestone: M28 — `std/crypto` (RFC 8032 Ed25519 + Bech32 `aion1...`), `std/binary` (Varint/Amino Codec) & `std/avl` (Persistent Merkle AVL Tree)
 
 **Status:** DONE
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Add Go/Gno-style structural interfaces with zero-GC Perceus RC fat-pointer dynamic dispatch (enabling `aionvm` `Expr`/`Value`/`Store` and `tm2` `App`/`DB` abstractions), and expand **Aion by Example** to **36 categorized, live-verified lessons** matching Go by Example's breadth:
-1. **Structural Interfaces (`type Name interface { ... }`):**
-   - Go/Gno structural satisfaction (no `implements` keyword): any `struct T` or `Ref[T]` that defines all required methods satisfies `Name`.
-   - Fat-pointer representation `{ void* self; const AionVTable_<I>* vt; }` with `inc`/`dec` in the vtable (`0` Perceus RC leaks across value structs, `Ref[T]`, `[]Iface`, struct fields, function params, and returns).
-   - Static verification emitting `E209_MISSING_METHOD` when a concrete type is missing any required interface method.
-   - `aionc emit-gno` emits Go `type Name interface { ... }` cleanly.
-2. **Categorized 36-Lesson "Aion by Example" (`examples/` + `docs/`):**
-   - Grow from 30 → **36 live-verified lessons** organized into 5 clear sections in `docs/index.html` and `examples/README.md`, every single one compiled and executed with `0` RC leaks.
+Build the three cryptographic, serialization, and authenticated-storage pillars required by `packages/tm2`, `packages/aionvm`, and full `aion.land`:
+1. **`src/runtime_crypto.go` + Certified `src/stdlib/crypto/` (`std/crypto`):**
+   - Zero-dependency RFC 8032 Ed25519 (`ed25519_pubkey`, `ed25519_sign`, `ed25519_verify`) matching official IETF RFC 8032 test vectors bit-for-bit.
+   - Pure-Aion BIP-173 Bech32 codec (`bech32_encode`, `bech32_decode`) and TM2/Gno-style `aion1...` address derivation (`pubkey_to_addr`).
+   - Emits a `"proven"` certificate.
+2. **Certified `src/stdlib/binary/` (`std/binary`):**
+   - Pure-Aion LEB128 Uvarint, ZigZag Varint, hex codec, and Amino-style length-prefixed field encoding/decoding with round-trip verification and `"proven"` certificate.
+3. **Certified `src/stdlib/avl/` (`std/avl`):**
+   - Pure-Aion persistent self-balancing Merkle AVL tree built on `Ref[AvlNode]` (LL/RR/LR/RL rotations, `|balance| <= 1`, SHA-256 node hashes, multi-version structural sharing, `set`/`get`/`remove`/`keys_inorder`, cryptographic inclusion proof generation `prove` + standalone `verify_proof` rejecting tampered proofs).
+   - Emits a `"proven"` certificate and executes with `0` Perceus RC leaks.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 91 M1–M26 gates remain green.
-3. **M27 gates (`PASSED == TOTAL`, `TOTAL >= 94`):**
-   - **Gate 92:** `eval/tests/pass_56_interfaces.ao` builds and executes matching `eval/ref_m27.py interfaces` with `0` RC leaks (covering value structs, `Ref[T]` mutable state via interface, heterogeneous `[]Shape`, and interface return values).
-   - **Gate 93:** `eval/tests/fail_23_missing_iface_method.ao` fails `aionc check --json` with `E209_MISSING_METHOD` at line 22.
-   - **Gate 94:** `python3 scripts/build_by_example.py` verifies `>= 36` live lessons in `examples/` and generates categorized `docs/index.html` + all 36 lesson pages with `0` RC leaks.
-4. Full evaluation completes in `<= 180000 ms` (`COMPILE_MS <= 180000`).
+2. **Zero regressions:** all 94 M1–M27 gates remain green.
+3. **M28 gates (`PASSED == TOTAL`, `TOTAL >= 96`):**
+   - **Gate 95:** `src/stdlib/crypto` and `src/stdlib/binary` both emit `"proven"` certs, pass `verify-cert`, and `eval/tests/pass_57_crypto_binary.ao` verifies RFC 8032 Ed25519 test vectors, tamper rejection, Bech32 `aion1...` round-trip, and Varint/Amino binary round-trip matching `eval/ref_m28.py crypto_binary` with `0` RC leaks.
+   - **Gate 96:** `src/stdlib/avl` emits a `"proven"` cert, passes `verify-cert`, and `eval/tests/pass_58_merkle_avl.ao` inserts 25 keys (triggering all 4 rotation types), verifies balanced height `<= 6`, sorted traversal, multi-version structural sharing, deletion, valid Merkle inclusion proofs, and tampered-proof rejection matching `eval/ref_m28.py merkle_avl` with `0` RC leaks.
+4. Full evaluation completes in `<= 200000 ms` (`COMPILE_MS <= 200000`).

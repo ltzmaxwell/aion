@@ -1,0 +1,128 @@
+package binary
+
+// Certified canonical binary codec (LEB128 Uvarint, ZigZag Varint,
+// Amino-style tagged wire fields) for TM2 transactions, blocks & state.
+
+func append_uvarint(mut buf []u8, v i64) i64
+    requires v >= 0
+{
+    var x i64 = v
+    for x >= 128 {
+        push(mut buf, (x & 127) | 128)
+        x = x >> 7
+    }
+    push(mut buf, x & 127)
+    return len(buf)
+}
+
+func read_uvarint(buf []u8, pos i64) (i64, i64)
+    requires pos >= 0
+{
+    var val i64 = 0
+    var shift i64 = 0
+    var i i64 = pos
+    for i < len(buf) {
+        b := buf[i]
+        val = val | ((b & 127) << shift)
+        i++
+        if (b & 128) == 0 {
+            return val, i
+        }
+        shift = shift + 7
+        if shift > 56 {
+            return 0, i
+        }
+    }
+    return val, i
+}
+
+func zigzag_encode(v i64) i64
+    ensures result >= 0
+{
+    if v >= 0 {
+        return 2 * v
+    }
+    return (-2) * v - 1
+}
+
+func zigzag_decode(u i64) i64
+    requires u >= 0
+{
+    if (u & 1) == 0 {
+        return u >> 1
+    }
+    return -((u >> 1) + 1)
+}
+
+func append_varint(mut buf []u8, v i64) i64 {
+    z := zigzag_encode(v)
+    if z < 0 {
+        return len(buf)
+    }
+    return append_uvarint(mut buf, z)
+}
+
+func read_varint(buf []u8, pos i64) (i64, i64)
+    requires pos >= 0
+{
+    u, next := read_uvarint(buf, pos)
+    if u < 0 {
+        return 0, next
+    }
+    return zigzag_decode(u), next
+}
+
+// Amino-style wire encoding: tag = (field_num * 8) + wire_type
+// wire_type 0 = varint, wire_type 2 = length-delimited bytes/string
+func append_uvarint_field(mut buf []u8, field_num, val i64) i64
+    requires field_num > 0
+    requires val >= 0
+{
+    append_uvarint(mut buf, field_num * 8)
+    return append_uvarint(mut buf, val)
+}
+
+func read_uvarint_field(buf []u8, pos i64) (i64, i64, i64)
+    requires pos >= 0
+{
+    tag, p1 := read_uvarint(buf, pos)
+    field_num := tag >> 3
+    if p1 < 0 {
+        return field_num, 0, pos
+    }
+    val, p2 := read_uvarint(buf, p1)
+    return field_num, val, p2
+}
+
+func append_str_field(mut buf []u8, field_num i64, s str) i64
+    requires field_num > 0
+{
+    append_uvarint(mut buf, field_num * 8 + 2)
+    bs := str_to_bytes(s)
+    n := len(bs)
+    if n >= 0 {
+        append_uvarint(mut buf, n)
+    }
+    var i i64 = 0
+    for i < len(bs) {
+        push(mut buf, bs[i])
+        i++
+    }
+    return len(buf)
+}
+
+func read_str_field(buf []u8, pos i64) (i64, str, i64)
+    requires pos >= 0
+{
+    tag, p1 := read_uvarint(buf, pos)
+    field_num := tag >> 3
+    if p1 < 0 {
+        return field_num, "", pos
+    }
+    slen, p2 := read_uvarint(buf, p1)
+    if slen <= 0 || p2 + slen > len(buf) {
+        return field_num, "", p2
+    }
+    sub := buf[p2:p2 + slen]
+    return field_num, bytes_to_str(sub), p2 + slen
+}
