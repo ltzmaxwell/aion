@@ -2840,6 +2840,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		fc, ft := argv(0)
 		mc, mt := argv(1)
 		return fmt.Sprintf("aion_tcp_accept_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
+	case "proof_assert":
+		return "0LL", "i64"
 	case "time_ms":
 		return "aion_time_ms()", "i64"
 	case "sleep_ms":

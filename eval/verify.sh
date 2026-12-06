@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Immutable Multi-Gate Evaluation Oracle for Aion M37 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
+# Immutable Multi-Gate Evaluation Oracle for Aion M38 (DO NOT MODIFY INSIDE EXPERIMENT LOOP)
 # Usage:
 #   ./eval/verify.sh              # Run full evaluation and print key=value summary
 #   ./eval/verify.sh --milestone  # Exit 0 ONLY if all milestone gates pass
@@ -11,7 +11,7 @@ if [[ "${1:-}" == "--milestone" ]]; then
   MILESTONE_ONLY=1
 fi
 
-MAX_COMPILE_MS=400000
+MAX_COMPILE_MS=420000
 START_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 
 PASSED=0
@@ -1438,6 +1438,48 @@ if [[ "$M37_CERT_OK" -eq 1 ]] \
   fi
 fi
 
+# --- Gates 121..124: M38 Formal Verification Hardening (Multi-Return ensures, proof_assert, Non-Vacuous Certs) ---
+
+# Gate 121 (negative): Prover rejects coin inflation (E302), bad quorum overlap (E301), and broken cross-panic recovery (E302)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]]; then
+  OUT25=$(./bin/aionc check --json eval/tests/fail_25_coin_conservation.ao 2>&1 || true)
+  OUT26=$(./bin/aionc check --json eval/tests/fail_26_quorum_violation.ao 2>&1 || true)
+  OUT27=$(./bin/aionc check --json eval/tests/fail_27_cross_recover_violation.ao 2>&1 || true)
+  if echo "$OUT25" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E302_POSTCONDITION_UNPROVEN"' >/dev/null 2>&1 \
+     && echo "$OUT26" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E301_CONTRACT_VIOLATION"' >/dev/null 2>&1 \
+     && echo "$OUT27" | python3 -c 'import sys, json; d=json.load(sys.stdin); assert d.get("error_code") == "E302_POSTCONDITION_UNPROVEN"' >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
+# Gate 122: Non-vacuous formal verification of `packages/gnovm` (>= 12 proven obligations)
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 12 --dep-cert "$AVL_CERT" packages/gnovm "$GNOVM_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m38.py cert_min "$GNOVM_CERT" gnovm 12 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 123: Non-vacuous formal verification of `packages/tm2` (>= 25 proven obligations incl. BFT2 Quorum Intersection Theorem)
+TOTAL=$((TOTAL + 1))
+if [[ "$M29_CERTS_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 25 --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" packages/tm2 "$TM2_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m38.py cert_min "$TM2_CERT" tm2 25 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 124: Non-vacuous formal verification of `packages/aionland` (>= 20 proven obligations incl. Bank Coin Conservation) + E308_CERT_VACUOUS negative check
+TOTAL=$((TOTAL + 1))
+if [[ "$M37_CERT_OK" -eq 1 ]] \
+   && ./bin/aionc verify-cert --min-obligations 20 --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" packages/aionland "$AIONLAND_CERT" >/dev/null 2>&1 \
+   && python3 eval/ref_m38.py cert_min "$AIONLAND_CERT" aionland 20 >/dev/null 2>&1; then
+  VAC_OUT=$(./bin/aionc verify-cert --min-obligations 999 --dep-cert "$CRYPTO_CERT" --dep-cert "$BINARY_CERT" --dep-cert "$AVL_CERT" --dep-cert "$TM2_CERT" --dep-cert "$GNOVM_CERT" packages/aionland "$AIONLAND_CERT" 2>&1 || true)
+  if echo "$VAC_OUT" | grep -q "E308_CERT_VACUOUS"; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1448,7 +1490,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 120 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 124 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

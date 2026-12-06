@@ -1,0 +1,17 @@
+package main
+
+// Negative M38 gate: buggy panic recovery allows recovering across a deeper cross(cur) boundary -> E302_POSTCONDITION_UNPROVEN
+func bad_can_recover(panic_depth i64, frame_depth i64) i64
+    requires panic_depth > frame_depth
+    requires frame_depth >= 0
+    ensures result == 0
+{
+    if panic_depth <= frame_depth + 1 {
+        return 1
+    }
+    return 0
+}
+
+func main() i64 {
+    return bad_can_recover(2, 1)
+}

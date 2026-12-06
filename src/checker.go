@@ -1311,7 +1311,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "ed25519_verify":
+		case "ed25519_verify", "proof_assert":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "make_map_str_i64":
 			return TypeRef{Name: "Map", DType: "str:i64", Span: ex.Span}, nil

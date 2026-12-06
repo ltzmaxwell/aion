@@ -17,6 +17,7 @@ func main() {
 	outBin := "a.out"
 	var cSources []string
 	certOut := ""
+	minObligations := 0
 	var depCerts []string
 	var pyArgs []string
 	tol := 1e-5
@@ -54,6 +55,16 @@ func main() {
 			if i+1 < len(args) {
 				i++
 				certOut = args[i]
+			}
+		case "--min-obligations":
+			if i+1 < len(args) {
+				i++
+				v, err := strconv.Atoi(args[i])
+				if err != nil || v < 0 {
+					fmt.Fprintf(os.Stderr, "invalid --min-obligations %q\n", args[i])
+					os.Exit(2)
+				}
+				minObligations = v
 			}
 		case "--tol":
 			if i+1 < len(args) {
@@ -115,12 +126,24 @@ func main() {
 		os.Exit(0)
 	case "verify-cert":
 		if len(pos) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert <file.ao> <cert.json>")
+			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert [--min-obligations N] <file.ao> <cert.json>")
 			os.Exit(2)
 		}
 		if err := verifyCert(u, obs, pos[1]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		if minObligations > 0 {
+			provenCnt := 0
+			for _, o := range obs {
+				if o.Status == "proven" {
+					provenCnt++
+				}
+			}
+			if provenCnt < minObligations {
+				fmt.Fprintf(os.Stderr, "E308_CERT_VACUOUS: certificate has only %d proven obligations, require >= %d\n", provenCnt, minObligations)
+				os.Exit(1)
+			}
 		}
 		os.Exit(0)
 	case "run":

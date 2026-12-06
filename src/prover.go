@@ -80,7 +80,21 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 			return l, ok
 		}
 		return lin{}, false
-	case *CallExpr: // result atom of a composed (certified) call, or len(x)
+	case *CallExpr: // result atom of a composed (certified) call, or len(x), or old(x)
+		if x.Callee == "old" && len(x.Args) == 1 {
+			if fe, ok := x.Args[0].Expr.(*FieldExpr); ok {
+				if id, ok := fe.X.(*IdentExpr); ok {
+					k := "old:" + id.Name + "." + fe.Field
+					if l, ok2 := env[k]; ok2 {
+						return l, true
+					}
+					return linVar(id.Name + "." + fe.Field), true
+				}
+			}
+			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
+				return linVar(id.Name), true
+			}
+		}
 		if x.Callee == "len" && len(x.Args) == 1 {
 			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
 				k := "len(" + id.Name + ")"
@@ -280,21 +294,28 @@ func provesRel(bx box, facts []cons, c cons) bool {
 	case "==":
 		return provesRel(bx, facts, cons{c.L, ">="}) && provesRel(bx, facts, cons{c.L.scale(-1), ">="})
 	case ">=":
-		for i, f := range facts {
-			if f.op != ">=" {
-				continue
-			}
-			rem := c.L.add(f.L.scale(-1))
-			if bx.proves(cons{rem, ">="}) {
+		// Sound integer rounding cut (Chvatal-Gomory): for integer L, k*L + (k-1) >= 0 <=> L >= 0.
+		for _, scale := range []int64{1, 2, 3, 4} {
+			target := c.L.scale(scale).add(linConst(scale - 1))
+			if scale > 1 && bx.proves(cons{target, ">="}) {
 				return true
 			}
-			for j := i; j < len(facts); j++ {
-				g := facts[j]
-				if g.op != ">=" {
+			for i, f := range facts {
+				if f.op != ">=" {
 					continue
 				}
-				if bx.proves(cons{rem.add(g.L.scale(-1)), ">="}) {
+				rem := target.add(f.L.scale(-1))
+				if bx.proves(cons{rem, ">="}) {
 					return true
+				}
+				for j := i; j < len(facts); j++ {
+					g := facts[j]
+					if g.op != ">=" {
+						continue
+					}
+					if bx.proves(cons{rem.add(g.L.scale(-1)), ">="}) {
+						return true
+					}
 				}
 			}
 		}
@@ -409,6 +430,7 @@ type retPath struct {
 	bx    box
 	facts []cons
 	ret   lin
+	rets  []lin
 	env   map[string]lin
 }
 
@@ -464,6 +486,15 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 	return p.obs, nil
 }
 
+func (p *prover) structDeclOf(t TypeRef) (*StructDecl, bool) {
+	if t.Name == "Ref" && t.DType != "" {
+		sd, ok := p.structs[t.DType]
+		return sd, ok
+	}
+	sd, ok := p.structs[t.Name]
+	return sd, ok
+}
+
 func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 	env := map[string]lin{}
 	for _, d := range fn.DimParams {
@@ -475,7 +506,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 			k := "len(" + prm.Name + ")"
 			env[k] = linVar(k)
 		}
-		if sd, ok := p.structs[prm.Type.Name]; ok {
+		if sd, ok := p.structDeclOf(prm.Type); ok {
 			for _, fld := range sd.Fields {
 				if fld.Type.Name == "i64" {
 					k := prm.Name + "." + fld.Name
@@ -528,7 +559,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 			if prm.Mode != ModeMut {
 				continue
 			}
-			sd, ok := p.structs[prm.Type.Name]
+			sd, ok := p.structDeclOf(prm.Type)
 			if !ok {
 				continue
 			}
@@ -560,12 +591,19 @@ func (p *prover) proveFn(fn *FnDecl) {
 			continue
 		}
 		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
-		if fn.RetType.Name == "i64" && !p.hasUnknownRet && len(p.returns) > 0 {
+		canCheck := (fn.RetType.Name == "i64" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
+		if canCheck {
 			allProven := true
 			var formula string
 			for _, rp := range p.returns {
 				env := p.paramEnv(fn)
-				env["result"] = rp.ret
+				if len(rp.rets) > 0 {
+					for i, rl := range rp.rets {
+						env[fmt.Sprintf("r%d", i)] = rl
+					}
+				} else {
+					env["result"] = rp.ret
+				}
 				cs, ok := constraints(ct.Expr, env)
 				if !ok {
 					allProven = false
@@ -779,13 +817,25 @@ func (p *prover) walk(stmts []Stmt) bool {
 		case *DeferStmt:
 			p.walk([]Stmt{s.Stmt})
 		case *BreakStmt, *ContinueStmt:
-			// control jump inside loop
+			// control jump terminates fallthrough of the enclosing branch so walkIf propagates !cond
+			return true
 		case *ReturnStmt:
 			if len(s.Values) > 0 {
+				var rl []lin
+				allOK := true
 				for _, v := range s.Values {
 					p.calls(v)
+					if l, ok := linearize(v, p.env); ok {
+						rl = append(rl, l)
+					} else {
+						allOK = false
+					}
 				}
-				p.hasUnknownRet = true
+				if allOK {
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), rets: rl, env: cloneEnv(p.env)})
+				} else {
+					p.hasUnknownRet = true
+				}
 			} else if s.Value != nil {
 				p.calls(s.Value)
 				if l, ok := linearize(s.Value, p.env); ok {
@@ -1131,7 +1181,42 @@ func (p *prover) calls(e Expr) {
 		}
 		var callee *FnDecl
 		var sub map[string]lin
-		if x.Callee == "value_and_grads" && len(x.Args) >= 2 && p.diag == nil {
+		if x.Callee == "proof_assert" && len(x.Args) == 1 && p.diag == nil {
+			cs, ok := constraints(x.Args[0].Expr, p.env)
+			ob := Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+			if ok {
+				parts := []string{}
+				allP := true
+				for _, c := range cs {
+					parts = append(parts, c.L.String()+" "+c.op+" 0")
+					if !provesRel(p.bx, p.facts, c) {
+						allP = false
+					}
+				}
+				ob.Formula = strings.Join(parts, " && ")
+				if allP {
+					ob.Status = "proven"
+					for _, c := range cs {
+						addFact(p.bx, &p.facts, c)
+					}
+				} else {
+					p.diag = &Diagnostic{
+						ErrorCode: "E301_CONTRACT_VIOLATION",
+						File:      p.file,
+						Span:      x.Span,
+						Message:   fmt.Sprintf("proof_assert failed in %q: cannot prove (%s)", p.fn.Name, ob.Formula),
+					}
+				}
+			} else {
+				p.diag = &Diagnostic{
+					ErrorCode: "E301_CONTRACT_VIOLATION",
+					File:      p.file,
+					Span:      x.Span,
+					Message:   fmt.Sprintf("proof_assert failed in %q: condition outside decidable linear core", p.fn.Name),
+				}
+			}
+			p.obs = append(p.obs, ob)
+		} else if x.Callee == "value_and_grads" && len(x.Args) >= 2 && p.diag == nil {
 			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
 				if fn, ok := p.funcs[id.Name]; ok && len(x.Args) >= 2+len(fn.Params) {
 					syn := &CallExpr{Callee: fn.Name, Args: x.Args[2 : 2+len(fn.Params)], Span: x.Span}
@@ -1152,7 +1237,7 @@ func (p *prover) calls(e Expr) {
 			if id, ok := a.Expr.(*IdentExpr); ok && a.Mode == ModeMut {
 				p.env[id.Name] = p.opaque()
 				if callee != nil && i < len(callee.Params) {
-					if sd, ok := p.structs[callee.Params[i].Type.Name]; ok {
+					if sd, ok := p.structDeclOf(callee.Params[i].Type); ok {
 						fsum := p.fieldSummaries[callee.Name]
 						for _, fld := range sd.Fields {
 							if fld.Type.Name != "i64" {

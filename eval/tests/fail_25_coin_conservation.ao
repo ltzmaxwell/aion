@@ -1,0 +1,18 @@
+package main
+
+// Negative M38 gate: buggy bank transfer creates 1 extra coin out of thin air -> E302_POSTCONDITION_UNPROVEN
+func bad_transfer(from_bal i64, to_bal i64, amount i64) (i64, i64)
+    requires from_bal >= amount
+    requires amount > 0
+    requires to_bal >= 0
+    ensures r0 >= 0
+    ensures r1 >= 0
+    ensures r0 + r1 == from_bal + to_bal
+{
+    return from_bal - amount, to_bal + amount + 1
+}
+
+func main() i64 {
+    a, b := bad_transfer(100, 50, 20)
+    return a + b
+}
