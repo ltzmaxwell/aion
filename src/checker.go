@@ -15,23 +15,105 @@ type varInfo struct {
 	scopedProj bool
 }
 
+var strictCapsFlag bool
+
 type Checker struct {
-	file    string
-	structs map[string]*StructDecl
-	enums   map[string]*EnumDecl
-	ifaces  map[string]*InterfaceDecl
-	funcs   map[string]*FnDecl
-	vars    map[string]*varInfo
-	cur     *FnDecl
+	file       string
+	structs    map[string]*StructDecl
+	enums      map[string]*EnumDecl
+	ifaces     map[string]*InterfaceDecl
+	funcs      map[string]*FnDecl
+	vars       map[string]*varInfo
+	cur        *FnDecl
+	strictCaps bool
+}
+
+func hasOSMain(f *File) bool {
+	for _, fn := range f.Funcs {
+		if fn.Name == "main" && !fn.Imported && len(fn.Params) == 1 && fn.Params[0].Type.Name == "OS" {
+			return true
+		}
+	}
+	return false
+}
+
+// isImpureBuiltin returns true for ambient side-effecting builtins forbidden inside @pure
+// functions and strict-capability modules.
+func isImpureBuiltin(name string) bool {
+	if strings.HasPrefix(name, "file_") || strings.HasPrefix(name, "dir_") ||
+		strings.HasPrefix(name, "tcp_") || strings.HasPrefix(name, "time_") ||
+		strings.HasPrefix(name, "sleep_") || strings.HasPrefix(name, "thread_") ||
+		strings.HasPrefix(name, "mutex_") || strings.HasPrefix(name, "chan_") ||
+		strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "args_") ||
+		strings.HasPrefix(name, "tensor_save_") || strings.HasPrefix(name, "tensor_load_") ||
+		strings.HasPrefix(name, "safetensors_") || strings.HasPrefix(name, "shard_") {
+		return true
+	}
+	return false
+}
+
+// checkPureTransitive verifies that a @pure function does not directly or transitively
+// invoke any impure ambient builtin or extern "C" function.
+func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
+	visited := map[string]bool{}
+	var walk func(fn *FnDecl, originSpan Span) *Diagnostic
+	walk = func(fn *FnDecl, originSpan Span) *Diagnostic {
+		if visited[fn.Name] {
+			return nil
+		}
+		visited[fn.Name] = true
+		var found *Diagnostic
+		walkCalls(fn.Body, func(ce *CallExpr) {
+			if found != nil {
+				return
+			}
+			sp := ce.Span
+			if fn != root && originSpan.Line > 0 {
+				sp = originSpan
+			}
+			if isImpureBuiltin(ce.Callee) {
+				found = &Diagnostic{
+					ErrorCode:     "E106_IMPURE_EFFECT",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("@pure function %q cannot perform side effect via %q", root.Name, ce.Callee),
+					SuggestedEdit: "remove the side-effecting call or drop `@pure` from the function signature",
+				}
+				return
+			}
+			if callee, ok := c.funcs[ce.Callee]; ok {
+				if callee.ExternABI != "" {
+					found = &Diagnostic{
+						ErrorCode:     "E106_IMPURE_EFFECT",
+						File:          c.file,
+						Span:          sp,
+						Message:       fmt.Sprintf("@pure function %q cannot call extern %q function %q", root.Name, callee.ExternABI, callee.Name),
+						SuggestedEdit: "move FFI calls out of `@pure` functions",
+					}
+					return
+				}
+				if d := walk(callee, sp); d != nil {
+					found = d
+				}
+			}
+		})
+		return found
+	}
+	return walk(root, root.Span)
 }
 
 func checkFile(f *File) *Diagnostic {
+	return checkFileEx(f, strictCapsFlag || hasOSMain(f))
+}
+
+func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	c := &Checker{
-		file:    f.Path,
-		structs: make(map[string]*StructDecl),
-		enums:   make(map[string]*EnumDecl),
-		ifaces:  make(map[string]*InterfaceDecl),
-		funcs:   make(map[string]*FnDecl),
+		file:       f.Path,
+		structs:    make(map[string]*StructDecl),
+		enums:      make(map[string]*EnumDecl),
+		ifaces:     make(map[string]*InterfaceDecl),
+		funcs:      make(map[string]*FnDecl),
+		strictCaps: strictCaps,
 	}
 	for _, sd := range f.Structs {
 		c.structs[sd.Name] = sd
@@ -48,6 +130,58 @@ func checkFile(f *File) *Diagnostic {
 	for _, fn := range f.Funcs {
 		if err := c.checkFn(fn); err != nil {
 			return err
+		}
+		if fn.Attr == "pure" && !fn.Imported && fn.ExternABI == "" {
+			for _, p := range fn.Params {
+				if isCapType(p.Type.Name) {
+					return &Diagnostic{
+						ErrorCode:     "E106_IMPURE_EFFECT",
+						File:          c.file,
+						Span:          p.Span,
+						Message:       fmt.Sprintf("@pure function %q cannot accept capability ticket %q", fn.Name, p.Type.Name),
+						SuggestedEdit: "remove the capability parameter or drop `@pure`",
+					}
+				}
+			}
+			if err := c.checkPureTransitive(fn); err != nil {
+				return err
+			}
+		}
+	}
+	if c.strictCaps {
+		for _, fn := range f.Funcs {
+			if !fn.Imported || fn.ExternABI != "" {
+				continue
+			}
+			var found *Diagnostic
+			walkCalls(fn.Body, func(ce *CallExpr) {
+				if found != nil {
+					return
+				}
+				if isImpureBuiltin(ce.Callee) {
+					ticket := capTicketForBuiltin(ce.Callee)
+					found = &Diagnostic{
+						ErrorCode:     "E107_CAPABILITY_MISSING",
+						File:          c.file,
+						Span:          ce.Span,
+						Message:       fmt.Sprintf("imported function %q calls ambient side-effect builtin %q without a %s capability ticket", fn.Name, ce.Callee, ticket),
+						SuggestedEdit: fmt.Sprintf("update %q to accept a %s capability ticket instead of calling %q", fn.Name, ticket, ce.Callee),
+					}
+					return
+				}
+				if callee, ok := c.funcs[ce.Callee]; ok && callee.ExternABI != "" {
+					found = &Diagnostic{
+						ErrorCode:     "E107_CAPABILITY_MISSING",
+						File:          c.file,
+						Span:          ce.Span,
+						Message:       fmt.Sprintf("imported function %q calls extern %q function %q in strict capability mode", fn.Name, callee.ExternABI, callee.Name),
+						SuggestedEdit: "remove ambient FFI calls from strict-capability packages",
+					}
+				}
+			})
+			if found != nil {
+				return found
+			}
 		}
 	}
 	return nil
@@ -357,6 +491,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		if s.Type != nil {
+			if isCapType(s.Type.Name) && ty.Name != s.Type.Name {
+				return &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_FORGE",
+					File:          c.file,
+					Span:          s.Span,
+					Message:       fmt.Sprintf("cannot forge capability %q from value of type %q", s.Type.Name, ty.Name),
+					SuggestedEdit: fmt.Sprintf("obtain %q from `main(os OS)` or a caller parameter", s.Type.Name),
+				}
+			}
 			if err := c.checkIfaceSatisfied(ty, s.Type.Name, s.Span); err != nil {
 				return err
 			}
@@ -938,6 +1081,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 
 	case *StructLitExpr:
+		if isCapType(ex.TypeName) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E107_CAPABILITY_FORGE",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("cannot forge capability ticket %q via struct literal", ex.TypeName),
+				SuggestedEdit: fmt.Sprintf("accept %q as a parameter derived from `main(os OS)`", ex.TypeName),
+			}
+		}
 		sd, ok := c.structs[ex.TypeName]
 		if !ok {
 			return TypeRef{}, &Diagnostic{
@@ -947,13 +1099,17 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				Message:   fmt.Sprintf("unknown struct type %q", ex.TypeName),
 			}
 		}
-		fieldSet := make(map[string]bool, len(sd.Fields))
-		for _, fld := range sd.Fields {
-			fieldSet[fld.Name] = true
+		fieldSet := make(map[string]*StructField, len(sd.Fields))
+		for idx := range sd.Fields {
+			fieldSet[sd.Fields[idx].Name] = &sd.Fields[idx]
 		}
+		provided := make(map[string]bool, len(ex.Fields))
 		for i, fld := range ex.Fields {
+			var df *StructField
 			if fld.Name != "" {
-				if !fieldSet[fld.Name] {
+				var exists bool
+				df, exists = fieldSet[fld.Name]
+				if !exists {
 					return TypeRef{}, &Diagnostic{
 						ErrorCode: "E200_TYPE_ERROR",
 						File:      c.file,
@@ -968,13 +1124,36 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					Span:      fld.Span,
 					Message:   fmt.Sprintf("too many positional fields for struct %q", sd.Name),
 				}
+			} else {
+				df = &sd.Fields[i]
 			}
+			provided[df.Name] = true
 			ft, err := c.checkExpr(fld.Value)
 			if err != nil {
 				return TypeRef{}, err
 			}
+			if isCapType(df.Type.Name) && ft.Name != df.Type.Name {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_FORGE",
+					File:          c.file,
+					Span:          fld.Span,
+					Message:       fmt.Sprintf("cannot initialize capability field %s.%s (%s) from %q", sd.Name, df.Name, df.Type.Name, ft.Name),
+					SuggestedEdit: fmt.Sprintf("pass a valid %s capability ticket", df.Type.Name),
+				}
+			}
 			if err := c.checkNotScopedEscape(ft, fld.Span, "struct literal"); err != nil {
 				return TypeRef{}, err
+			}
+		}
+		for _, df := range sd.Fields {
+			if isCapType(df.Type.Name) && !provided[df.Name] {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_FORGE",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot omit capability field %s.%s (%s) in struct literal (zero-init forging is forbidden)", sd.Name, df.Name, df.Type.Name),
+					SuggestedEdit: fmt.Sprintf("provide an explicit %s capability ticket for field %q", df.Type.Name, df.Name),
+				}
 			}
 		}
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}, nil
@@ -1176,6 +1355,46 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 								Span:      ex.Span,
 								Message:   fmt.Sprintf("use of moved variable %q in method call %s", recvName, methName),
 							}
+						}
+						if isCapType(vi.ty.Name) {
+							if c.cur != nil && c.cur.Attr == "pure" {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode:     "E106_IMPURE_EFFECT",
+									File:          c.file,
+									Span:          ex.Span,
+									Message:       fmt.Sprintf("@pure function %q cannot invoke capability method %s.%s", c.cur.Name, vi.ty.Name, methName),
+									SuggestedEdit: "remove the capability call or drop `@pure`",
+								}
+							}
+							spec, okCap := capMethodLookup(vi.ty.Name, methName, ex.Span)
+							if !okCap {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode: "E200_TYPE_ERROR",
+									File:      c.file,
+									Span:      ex.Span,
+									Message:   fmt.Sprintf("capability %q has no method %q", vi.ty.Name, methName),
+								}
+							}
+							if len(ex.Args) != spec.nArgs {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode: "E200_TYPE_ERROR",
+									File:      c.file,
+									Span:      ex.Span,
+									Message:   fmt.Sprintf("capability method %s.%s expects %d argument(s), got %d", vi.ty.Name, methName, spec.nArgs, len(ex.Args)),
+								}
+							}
+							for _, a := range ex.Args {
+								aty, err := c.checkExpr(a.Expr)
+								if err != nil {
+									return TypeRef{}, err
+								}
+								if vi.ty.Name == "Spawn" && methName == "run" {
+									if err := c.checkNotScopedEscape(aty, a.Span, "Spawn.run"); err != nil {
+										return TypeRef{}, err
+									}
+								}
+							}
+							return spec.ret, nil
 						}
 						if iface, isIface := c.ifaces[vi.ty.Name]; isIface {
 							var im *IfaceMethod
@@ -1412,6 +1631,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		if fn, ok := c.funcs[ex.Callee]; ok {
+			if c.strictCaps && fn.ExternABI != "" {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_MISSING",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("ambient extern %q call %q is forbidden in strict capability mode", fn.ExternABI, fn.Name),
+					SuggestedEdit: "use capability tickets instead of ambient FFI in strict capability mode",
+				}
+			}
 			if err := c.mutBoundary(fn, args); err != nil {
 				return TypeRef{}, err
 			}
@@ -1420,6 +1648,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					break
 				}
 				pt := fn.Params[i].Type
+				if isCapType(pt.Name) && at.Name != pt.Name {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E107_CAPABILITY_FORGE",
+						File:          c.file,
+						Span:          args[i].Span,
+						Message:       fmt.Sprintf("argument %d of %s requires capability ticket %q, got %q", i+1, fn.Name, pt.Name, at.Name),
+						SuggestedEdit: fmt.Sprintf("pass a valid %q capability ticket derived from `main(os OS)`", pt.Name),
+					}
+				}
 				if at.Name == "Tensor" && pt.Name == "Tensor" && at.DType != "" && pt.DType != "" && at.DType != pt.DType {
 					return TypeRef{}, &Diagnostic{ErrorCode: "E207_DTYPE_MISMATCH", File: c.file, Span: args[i].Span,
 						Message:       fmt.Sprintf("argument %d of %s is Tensor[%s, ...] but parameter %q expects Tensor[%s, ...]", i+1, fn.Name, at.DType, fn.Params[i].Name, pt.DType),
@@ -1464,6 +1701,20 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 		if strings.HasPrefix(ex.Callee, "make_map:") {
 			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}, nil
+		}
+		if c.strictCaps && isImpureBuiltin(ex.Callee) {
+			ticket := capTicketForBuiltin(ex.Callee)
+			fnName := "this function"
+			if c.cur != nil && c.cur.Name != "" {
+				fnName = c.cur.Name
+			}
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E107_CAPABILITY_MISSING",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("ambient side-effect builtin %q is forbidden in strict capability mode (requires %s ticket)", ex.Callee, ticket),
+				SuggestedEdit: fmt.Sprintf("accept a %s capability parameter in %s instead of calling ambient %q", ticket, fnName, ex.Callee),
+			}
 		}
 		switch ex.Callee {
 		case "new":
@@ -1591,7 +1842,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "f64_is_nan", "f64_is_inf":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
-		case "f64_to_bits", "print_f64":
+		case "f64_to_bits", "print_f64", "wrap_add", "wrap_sub", "wrap_mul":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil

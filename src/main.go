@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ func main() {
 	}
 	asJSON := false
 	verbose := false
+	reportProver := false
 	filePath := ""
 	outBin := "a.out"
 	var cSources []string
@@ -42,10 +44,14 @@ func main() {
 		switch args[i] {
 		case "--json":
 			asJSON = true
+		case "--report":
+			reportProver = true
 		case "-v", "--verbose":
 			verbose = true
 		case "--atomic-rc":
 			forceAtomicRC = true
+		case "--strict-caps":
+			strictCapsFlag = true
 		case "-o":
 			if i+1 < len(args) {
 				i++
@@ -111,6 +117,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "missing input .ao file")
 		os.Exit(2)
 	}
+	if mod, ok := findAionMod(filePath); ok && mod.StrictCaps {
+		strictCapsFlag = true
+	}
 
 	cleanupDeps := func() {}
 	if cmd == "run" {
@@ -175,6 +184,25 @@ func main() {
 			if err := os.WriteFile(certOut, makeCert(u, obs), 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
+			}
+		}
+		if reportProver {
+			c := certFor(u, obs)
+			if asJSON {
+				b, _ := json.MarshalIndent(map[string]any{
+					"status":        c.Status,
+					"prover_info":   c.ProverInfo,
+					"trust_summary": c.TrustSummary,
+				}, "", "  ")
+				fmt.Println(string(b))
+			} else {
+				pi := c.ProverInfo
+				z3State := "missing (not installed in PATH)"
+				if pi.Z3Available {
+					z3State = "available (" + pi.Z3Path + ")"
+				}
+				fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
+					pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
 			}
 		}
 		os.Exit(0)

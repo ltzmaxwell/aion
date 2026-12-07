@@ -1,0 +1,96 @@
+// M53 Gate 164: Capability tickets (OS, Dir, Net, Clock, Rand, Spawn, IO) & Determinism by Default
+
+func score(xs []i64) i64 {
+    var acc i64 = 0
+    var i i64 = 0
+    while i < len(xs) {
+        acc = acc + xs[i]
+        i = i + 1
+    }
+    return acc
+}
+
+func save_and_read(d Dir, name str, body str) str {
+    var rc i64 = d.write_str(name, body)
+    assert(rc == 0)
+    return d.read_str(name)
+}
+
+func sample_rand(r Rand) i64 {
+    var a i64 = r.next_i64()
+    var b i64 = r.range(10, 100)
+    return a % 100000 + b
+}
+
+func touch_clock(c Clock) i64 {
+    var t0 i64 = c.now_ms()
+    c.sleep_ms(1)
+    var t1 i64 = c.now_ms()
+    if t1 >= t0 {
+        return 1
+    }
+    return 0
+}
+
+func run_worker(sp Spawn) i64 {
+    var h i64 = sp.run(func() i64 {
+        return 42
+    })
+    return sp.join(h)
+}
+
+func check_net_sig(net Net) i64 {
+    return 7
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+    var root str = "/tmp"
+    if io.args_len() > 1 {
+        root = io.args_get(1)
+    }
+
+    // 1. Pure deterministic function (no tickets)
+    var xs []i64 = make_slice_i64(0)
+    push(mut xs, 10)
+    push(mut xs, 20)
+    push(mut xs, 30)
+    var sc i64 = score(xs)
+    assert(sc == 60)
+
+    // 2. Scoped Dir capability + sub-directory delegation + list
+    var d Dir = os.dir(root)
+    var got str = save_and_read(d, "hello.txt", "aion-cap-ok")
+    assert(got == "aion-cap-ok")
+    var entries []str = d.list()
+    assert(len(entries) >= 1)
+    var sub Dir = d.sub("nested")
+    var sub_got str = save_and_read(sub, "sub.txt", "nested-ok")
+    assert(sub_got == "nested-ok")
+
+    // 3. Deterministic seeded Rand capability
+    var r1 Rand = os.rand_seeded(42)
+    var r2 Rand = os.rand_seeded(42)
+    var v1 i64 = sample_rand(r1)
+    var v2 i64 = sample_rand(r2)
+    assert(v1 == v2)
+
+    // 4. Explicit Clock capability
+    var clk Clock = os.clock()
+    assert(touch_clock(clk) == 1)
+
+    // 5. Explicit Spawn capability (keeps atomic RC automatically)
+    var sp Spawn = os.spawn()
+    var w i64 = run_worker(sp)
+    assert(w == 42)
+
+    // 6. Explicit Net capability signature
+    var net Net = os.net()
+    assert(check_net_sig(net) == 7)
+
+    io.println("SCORE=" + i64_to_str(sc))
+    io.println("RAND=" + i64_to_str(v1))
+    io.println("WORKER=" + i64_to_str(w))
+    io.println("DIR=" + got + ":" + sub_got)
+    return 0
+}

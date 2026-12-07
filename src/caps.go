@@ -1,0 +1,387 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// First-class non-forgeable capability tickets (DESIGN.md Pillars 1 & 3):
+// OS, Dir, Net, Clock, Rand, Spawn, IO.
+
+func isCapType(name string) bool {
+	switch name {
+	case "OS", "Dir", "Net", "Clock", "Rand", "Spawn", "IO":
+		return true
+	}
+	return false
+}
+
+func isCapManagedRC(ty string) bool {
+	return ty == "cap:Dir" || ty == "cap:Rand"
+}
+
+func capCType(ty string) string {
+	switch ty {
+	case "cap:OS":
+		return "AionCapOS"
+	case "cap:Dir":
+		return "AionCapDir"
+	case "cap:Net":
+		return "AionCapNet"
+	case "cap:Clock":
+		return "AionCapClock"
+	case "cap:Rand":
+		return "AionCapRand"
+	case "cap:Spawn":
+		return "AionCapSpawn"
+	case "cap:IO":
+		return "AionCapIO"
+	}
+	return "AionCapOS"
+}
+
+type capMethodSpec struct {
+	nArgs int
+	ret   TypeRef
+}
+
+func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
+	switch capName {
+	case "OS":
+		switch method {
+		case "dir":
+			return capMethodSpec{1, TypeRef{Name: "Dir", Span: sp}}, true
+		case "net":
+			return capMethodSpec{0, TypeRef{Name: "Net", Span: sp}}, true
+		case "clock":
+			return capMethodSpec{0, TypeRef{Name: "Clock", Span: sp}}, true
+		case "rand":
+			return capMethodSpec{0, TypeRef{Name: "Rand", Span: sp}}, true
+		case "rand_seeded":
+			return capMethodSpec{1, TypeRef{Name: "Rand", Span: sp}}, true
+		case "spawn":
+			return capMethodSpec{0, TypeRef{Name: "Spawn", Span: sp}}, true
+		case "io":
+			return capMethodSpec{0, TypeRef{Name: "IO", Span: sp}}, true
+		}
+	case "Dir":
+		switch method {
+		case "read_str":
+			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
+		case "write_str":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "sub":
+			return capMethodSpec{1, TypeRef{Name: "Dir", Span: sp}}, true
+		case "list":
+			return capMethodSpec{0, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		}
+	case "Net":
+		switch method {
+		case "listen":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "connect":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "accept_timeout":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "read":
+			return capMethodSpec{2, TypeRef{Name: "str", Span: sp}}, true
+		case "write":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "close":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "port":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		}
+	case "Clock":
+		switch method {
+		case "now_ms":
+			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
+		case "sleep_ms":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		}
+	case "Rand":
+		switch method {
+		case "next_i64":
+			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
+		case "range":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		}
+	case "Spawn":
+		switch method {
+		case "run":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "join":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		}
+	case "IO":
+		switch method {
+		case "println", "print":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "args_len":
+			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
+		case "args_get":
+			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
+		}
+	}
+	return capMethodSpec{}, false
+}
+
+func capTicketForBuiltin(name string) string {
+	switch {
+	case strings.HasPrefix(name, "file_"), strings.HasPrefix(name, "dir_"),
+		strings.HasPrefix(name, "tensor_save_"), strings.HasPrefix(name, "tensor_load_"),
+		strings.HasPrefix(name, "safetensors_"), strings.HasPrefix(name, "shard_"):
+		return "Dir"
+	case strings.HasPrefix(name, "tcp_"):
+		return "Net"
+	case strings.HasPrefix(name, "time_"), strings.HasPrefix(name, "sleep_"):
+		return "Clock"
+	case strings.HasPrefix(name, "thread_"), strings.HasPrefix(name, "mutex_"), strings.HasPrefix(name, "chan_"):
+		return "Spawn"
+	case strings.HasPrefix(name, "print_"), strings.HasPrefix(name, "args_"):
+		return "IO"
+	}
+	return "OS"
+}
+
+func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp Span) (string, string) {
+	capName := strings.TrimPrefix(capTy, "cap:")
+	recvC := g.varRef(recvName)
+	argv := func(i int) (string, string) { return g.expr(args[i].Expr) }
+	switch capName {
+	case "OS":
+		switch methName {
+		case "dir":
+			p, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_os_dir(%s, %s)", recvC, p), "cap:Dir"), "cap:Dir"
+		case "net":
+			return fmt.Sprintf("aion_cap_os_net(%s)", recvC), "cap:Net"
+		case "clock":
+			return fmt.Sprintf("aion_cap_os_clock(%s)", recvC), "cap:Clock"
+		case "rand":
+			return g.hoistTemp(fmt.Sprintf("aion_cap_os_rand(%s)", recvC), "cap:Rand"), "cap:Rand"
+		case "rand_seeded":
+			sc, st := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_os_rand_seeded(%s, %s)", recvC, g.val(sc, st, "i64")), "cap:Rand"), "cap:Rand"
+		case "spawn":
+			return fmt.Sprintf("aion_cap_os_spawn(%s)", recvC), "cap:Spawn"
+		case "io":
+			return fmt.Sprintf("aion_cap_os_io(%s)", recvC), "cap:IO"
+		}
+	case "Dir":
+		switch methName {
+		case "read_str":
+			p, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_read_str(%s, %s)", recvC, p), "str"), "str"
+		case "write_str":
+			p, _ := argv(0)
+			d, _ := argv(1)
+			return fmt.Sprintf("aion_cap_dir_write_str(%s, %s, %s)", recvC, p, d), "i64"
+		case "sub":
+			p, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_sub(%s, %s)", recvC, p), "cap:Dir"), "cap:Dir"
+		case "list":
+			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_list(%s)", recvC), "slice:str"), "slice:str"
+		}
+	case "Net":
+		switch methName {
+		case "listen":
+			pc, pt := argv(0)
+			return fmt.Sprintf("aion_tcp_listen(%s)", g.val(pc, pt, "i64")), "i64"
+		case "connect":
+			hc, _ := argv(0)
+			pc, pt := argv(1)
+			return fmt.Sprintf("aion_tcp_connect(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
+		case "accept_timeout":
+			fc, ft := argv(0)
+			mc, mt := argv(1)
+			return fmt.Sprintf("aion_tcp_accept_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
+		case "read":
+			fc, ft := argv(0)
+			nc, nt := argv(1)
+			return g.hoistTemp(fmt.Sprintf("aion_tcp_read(%s, %s)", g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "str"), "str"
+		case "write":
+			fc, ft := argv(0)
+			sc, _ := argv(1)
+			return fmt.Sprintf("aion_tcp_write(%s, %s)", g.val(fc, ft, "i64"), sc), "i64"
+		case "close":
+			fc, ft := argv(0)
+			return fmt.Sprintf("aion_tcp_close(%s)", g.val(fc, ft, "i64")), "i64"
+		case "port":
+			fc, ft := argv(0)
+			return fmt.Sprintf("aion_tcp_port(%s)", g.val(fc, ft, "i64")), "i64"
+		}
+	case "Clock":
+		switch methName {
+		case "now_ms":
+			return "aion_time_ms()", "i64"
+		case "sleep_ms":
+			mc, mt := argv(0)
+			return fmt.Sprintf("aion_sleep_ms(%s)", g.val(mc, mt, "i64")), "i64"
+		}
+	case "Rand":
+		switch methName {
+		case "next_i64":
+			return fmt.Sprintf("aion_cap_rand_next(%s)", recvC), "i64"
+		case "range":
+			lc, lt := argv(0)
+			hc, ht := argv(1)
+			return fmt.Sprintf("aion_cap_rand_range(%s, %s, %s)", recvC, g.val(lc, lt, "i64"), g.val(hc, ht, "i64")), "i64"
+		}
+	case "Spawn":
+		switch methName {
+		case "run":
+			fc, ft := argv(0)
+			g.tempSeq++
+			tmp := fmt.Sprintf("_thr_%d", g.tempSeq)
+			fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(ft), tmp, fc)
+			return fmt.Sprintf("aion_thread_spawn(%s.fn, %s.env, %s.inc, %s.dec)", tmp, tmp, tmp, tmp), "i64"
+		case "join":
+			hc, ht := argv(0)
+			return fmt.Sprintf("aion_thread_join(%s)", g.val(hc, ht, "i64")), "i64"
+		}
+	case "IO":
+		switch methName {
+		case "println":
+			sc, _ := argv(0)
+			return fmt.Sprintf("aion_cap_io_println(%s)", sc), "i64"
+		case "print":
+			sc, _ := argv(0)
+			return fmt.Sprintf("aion_print_str((%s).data)", sc), "i64"
+		case "args_len":
+			return "aion_args_len()", "i64"
+		case "args_get":
+			ic, it := argv(0)
+			return fmt.Sprintf("aion_str_lit(aion_args_get(%s))", g.val(ic, it, "i64")), "str"
+		}
+	}
+	g.fail(sp, "unknown capability method %s.%s", capName, methName)
+	return "0LL", "i64"
+}
+
+const aionCCapsRuntime = `
+// First-class non-forgeable capability tickets (DESIGN.md Pillars 1 & 3)
+typedef struct { int64_t _token; } AionCapOS;
+typedef struct { AionStr root; } AionCapDir;
+typedef struct { int64_t _token; } AionCapNet;
+typedef struct { int64_t _token; } AionCapClock;
+typedef struct { uint64_t state; } AionCapRandBody;
+typedef AionCapRandBody* AionCapRand;
+typedef struct { int64_t _token; } AionCapSpawn;
+typedef struct { int64_t _token; } AionCapIO;
+
+static inline void aion_cap_dir_inc(AionCapDir d) { aion_str_inc(d.root); }
+static inline void aion_cap_dir_dec(AionCapDir d) { aion_str_dec(d.root); }
+
+static inline void aion_cap_rand_inc(AionCapRand r) { if (r != NULL) aion_rc_inc(r); }
+static inline void aion_cap_rand_dec(AionCapRand r) {
+    if (r != NULL && aion_rc_dec_check(r)) {
+        aion_rc_free_header(r);
+    }
+}
+
+static inline void aion_cap_check_token(int64_t tok, const char* name) {
+    if (tok != 1) aion_fail(name);
+}
+
+static inline AionCapDir aion_cap_os_dir(AionCapOS os, AionStr root) {
+    aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
+    aion_str_inc(root);
+    return (AionCapDir){ root };
+}
+static inline AionCapNet   aion_cap_os_net(AionCapOS os)   { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapNet){1}; }
+static inline AionCapClock aion_cap_os_clock(AionCapOS os) { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapClock){1}; }
+static inline AionCapSpawn aion_cap_os_spawn(AionCapOS os) { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapSpawn){1}; }
+static inline AionCapIO    aion_cap_os_io(AionCapOS os)    { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapIO){1}; }
+
+static inline AionCapRand aion_cap_os_rand_seeded(AionCapOS os, int64_t seed) {
+    aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
+    AionCapRand r = (AionCapRand)aion_rc_alloc((int64_t)sizeof(AionCapRandBody));
+    uint64_t s = (uint64_t)seed;
+    if (s == 0) s = 0x9e3779b97f4a7c15ULL;
+    r->state = s;
+    return r;
+}
+
+static inline AionCapRand aion_cap_os_rand(AionCapOS os) {
+    return aion_cap_os_rand_seeded(os, aion_time_ms() ^ 0x517cc1b727220a95LL);
+}
+
+static inline int64_t aion_cap_rand_next(AionCapRand r) {
+    if (r == NULL) aion_fail("nil Rand capability");
+    // Deterministic SplitMix64 step
+    uint64_t z = (r->state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    z = z ^ (z >> 31);
+    return (int64_t)(z & 0x7fffffffffffffffULL);
+}
+
+static inline int64_t aion_cap_rand_range(AionCapRand r, int64_t lo, int64_t hi) {
+    if (hi <= lo) aion_fail("Rand.range requires hi > lo");
+    uint64_t span = (uint64_t)(hi - lo);
+    uint64_t v = (uint64_t)aion_cap_rand_next(r);
+    return lo + (int64_t)(v % span);
+}
+
+static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
+    if (rel.len <= 0) aion_fail("capability violation: empty relative path");
+    if (rel.data[0] == '/' || rel.data[0] == '\\') {
+        aion_fail("capability violation: absolute path escapes Dir root");
+    }
+    for (int64_t i = 0; i < rel.len; i++) {
+        if (rel.data[i] == '\0') aion_fail("capability violation: NUL byte in path");
+        if (rel.data[i] == '.' && i + 1 < rel.len && rel.data[i + 1] == '.') {
+            int left_ok = (i == 0 || rel.data[i - 1] == '/' || rel.data[i - 1] == '\\');
+            int right_ok = (i + 2 == rel.len || rel.data[i + 2] == '/' || rel.data[i + 2] == '\\');
+            if (left_ok && right_ok) {
+                aion_fail("capability violation: '..' path escapes Dir root");
+            }
+        }
+    }
+    AionStr slash = aion_str_lit("/");
+    AionStr p1 = aion_str_concat(d.root, slash);
+    AionStr full = aion_str_concat(p1, rel);
+    aion_str_dec(p1);
+    return full;
+}
+
+static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
+    AionStr full = aion_cap_dir_join_safe(d, rel);
+    AionStr out = aion_file_read_text(full);
+    aion_str_dec(full);
+    return out;
+}
+
+static int64_t aion_cap_dir_write_str(AionCapDir d, AionStr rel, AionStr data) {
+    AionStr full = aion_cap_dir_join_safe(d, rel);
+    FILE* fp = fopen(full.data, "wb");
+    if (!fp) {
+        aion_str_dec(full);
+        return -1;
+    }
+    int64_t rc = 0;
+    if (data.len > 0) {
+        size_t nw = fwrite(data.data, 1, (size_t)data.len, fp);
+        if ((int64_t)nw != data.len) rc = -1;
+    }
+    if (fclose(fp) != 0) rc = -1;
+    aion_str_dec(full);
+    return rc;
+}
+
+static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel) {
+    AionStr full = aion_cap_dir_join_safe(d, rel);
+    return (AionCapDir){ full };
+}
+
+static AionSliceStr aion_cap_dir_list(AionCapDir d) {
+    return aion_dir_list(d.root);
+}
+
+static inline int64_t aion_cap_io_println(AionStr s) {
+    aion_print_str(s.data);
+    aion_print_str("\n");
+    return 0;
+}
+`

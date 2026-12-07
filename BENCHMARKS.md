@@ -14,9 +14,9 @@ Workload: `8,000,000` iterations copying and dropping a heap-allocated `Ref[Box]
 
 | Mode | Median Runtime | Throughput | Perceus Leaks |
 | :--- | ---: | ---: | ---: |
-| **Default (`AION_SINGLE_THREADED`)** | **6.94 ms** | **1152.6M RC pairs/s** | `0` |
-| `--atomic-rc` (forced C11 atomics) | 35.96 ms | 222.5M RC pairs/s | `0` |
-| **Measured Speedup** | **5.18x** | — | `0` |
+| **Default (`AION_SINGLE_THREADED`)** | **13.01 ms** | **615.1M RC pairs/s** | `0` |
+| `--atomic-rc` (forced C11 atomics) | 35.28 ms | 226.8M RC pairs/s | `0` |
+| **Measured Speedup** | **2.71x** | — | `0` |
 
 *(Concurrent programs calling `thread_spawn`/`chan_new`/`mutex_new`/`waitgroup_new` automatically retain full C11 `__atomic_*` RC.)*
 
@@ -24,25 +24,25 @@ Workload: `8,000,000` iterations copying and dropping a heap-allocated `Ref[Box]
 
 | Benchmark | Measured | Notes |
 | :--- | ---: | :--- |
-| Rebuild `aionc` from Go source (`make aionc`) | `198 ms` | Zero external Go dependencies |
-| `aionc test src/stdlib/...` (8 certified packages) | `4.63 s` | Compiles, proves, runs & verifies `0` leaks |
-| Full 2,284-file GnoVM upstream ledger (`./bin/gnovm`, 8 workers) | `3.62 s` | `631 files/s`, SHA-256 verified, `0` leaks |
+| Rebuild `aionc` from Go source (`make aionc`) | `193 ms` | Zero external Go dependencies |
+| `aionc test src/stdlib/...` (8 certified packages) | `4.37 s` | Compiles, proves, runs & verifies `0` leaks |
+| Full 2,284-file GnoVM upstream ledger (`./bin/gnovm`, 8 workers) | `4.08 s` | `560 files/s`, SHA-256 verified, `0` leaks |
 
 ## 3. Per-Package Proof & Check Latency (`aionc check --emit-cert`)
 
 | Package | Check + Prove Time | Obligations | SMT-LIB2 Queries |
 | :--- | ---: | ---: | ---: |
-| `std/strings` | 15.5 ms | 10/10 | 8 |
-| `std/strconv` | 3.2 ms | 17/17 | 11 |
-| `std/fmt` | 3.3 ms | 11/11 | 8 |
-| `std/sort` | 3.1 ms | 11/11 | 8 |
-| `std/bigint` | 3.3 ms | 11/11 | 12 |
-| `std/hex` | 2.9 ms | 5/5 | 7 |
-| `std/base64` | 4.2 ms | 12/12 | 12 |
-| `std/time` | 3.0 ms | 8/8 | 9 |
-| `std/binary` | 3.3 ms | 12/12 | 2 |
-| `std/crypto` | 3.3 ms | 4/4 | 0 |
-| `std/avl` | 3.2 ms | 2/2 | 4 |
-| `packages/gnovm` | 46.7 ms | 447/447 | 319 |
-| `packages/tm2` | 12.7 ms | 49/49 | 19 |
-| `packages/aionland` | 21.7 ms | 45/45 | 15 |
+| `std/strings` | 3.3 ms | 10/10 | 8 |
+| `std/strconv` | 3.0 ms | 17/17 | 11 |
+| `std/fmt` | 2.9 ms | 11/11 | 8 |
+| `std/sort` | 2.8 ms | 11/11 | 8 |
+| `std/bigint` | 2.9 ms | 11/11 | 12 |
+| `std/hex` | 2.7 ms | 5/5 | 7 |
+| `std/base64` | 2.8 ms | 12/12 | 12 |
+| `std/time` | 2.6 ms | 8/8 | 9 |
+| `std/binary` | 3.0 ms | 12/12 | 2 |
+| `std/crypto` | 2.9 ms | 4/4 | 0 |
+| `std/avl` | 2.9 ms | 2/2 | 4 |
+| `packages/gnovm` | 41.1 ms | 447/447 | 319 |
+| `packages/tm2` | 6.9 ms | 49/49 | 19 |
+| `packages/aionland` | 17.0 ms | 45/45 | 15 |

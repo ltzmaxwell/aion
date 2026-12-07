@@ -176,6 +176,36 @@ static inline void* aion_ref_rd(void* ptr) {
     return ptr;
 }
 
+// Checked trapping integer arithmetic (prevents C signed overflow UB, silent wraparound
+// violating Z-integer proofs, and silent ARM64 hardware sdiv-by-zero == 0).
+#define AION_DEFINE_CHECKED_SINT(SUF, CT, MINV) \
+static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_neg_##SUF(CT a) { if (a == (MINV)) aion_fail("integer overflow"); return (CT)(-a); } \
+static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); if (a == (MINV) && b == -1) aion_fail("integer overflow"); return (CT)(a / b); } \
+static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); if (a == (MINV) && b == -1) return 0; return (CT)(a % b); }
+
+#define AION_DEFINE_CHECKED_UINT(SUF, CT) \
+static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); return (CT)(a / b); } \
+static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); return (CT)(a % b); }
+
+AION_DEFINE_CHECKED_SINT(i8,  int8_t,  INT8_MIN)
+AION_DEFINE_CHECKED_SINT(i16, int16_t, INT16_MIN)
+AION_DEFINE_CHECKED_SINT(i32, int32_t, INT32_MIN)
+AION_DEFINE_CHECKED_SINT(i64, int64_t, INT64_MIN)
+AION_DEFINE_CHECKED_UINT(u8,  uint8_t)
+AION_DEFINE_CHECKED_UINT(u16, uint16_t)
+AION_DEFINE_CHECKED_UINT(u32, uint32_t)
+AION_DEFINE_CHECKED_UINT(u64, uint64_t)
+
+static inline int64_t aion_wrap_add_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+static inline int64_t aion_wrap_sub_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+static inline int64_t aion_wrap_mul_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
+
 typedef struct {
     void* buf;
 } AionArena;
@@ -766,9 +796,17 @@ func usesConcurrency(f *File, reach map[string]bool) bool {
 		if !reach[fn.Name] {
 			continue
 		}
+		for _, p := range fn.Params {
+			if p.Type.Name == "Spawn" {
+				return true
+			}
+		}
 		walkCalls(fn.Body, func(c *CallExpr) {
 			switch c.Callee {
 			case "thread_spawn", "chan_new", "mutex_new", "waitgroup_new":
+				found = true
+			}
+			if strings.HasSuffix(c.Callee, ".spawn") {
 				found = true
 			}
 		})
@@ -821,6 +859,7 @@ func genC(f *File, metal bool) (string, error) {
 	out.WriteString(aionCNetRuntime)
 	out.WriteString(aionCCryptoRuntime)
 	out.WriteString(aionCThreadsRuntime)
+	out.WriteString(aionCCapsRuntime)
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
@@ -922,17 +961,21 @@ func genC(f *File, metal bool) (string, error) {
 		return "", g.err
 	}
 
-	out.WriteString(`int main(int argc, char** argv) {
+	mainCall := "aion_main()"
+	if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
+		mainCall = "aion_main((AionCapOS){1})"
+	}
+	fmt.Fprintf(&out, `int main(int argc, char** argv) {
     aion_argc = argc;
     aion_argv = argv;
-    int64_t code = aion_main();
+    int64_t code = %s;
     if (aion_live_allocs != 0) {
-        fprintf(stderr, "aion leak detected: %lld live allocs\n", (long long)aion_live_allocs);
+        fprintf(stderr, "aion leak detected: %%lld live allocs\n", (long long)aion_live_allocs);
         return 99;
     }
     return (int)code;
 }
-`)
+`, mainCall)
 	return out.String(), nil
 }
 
@@ -1137,6 +1180,9 @@ func valTy(t TypeRef) string {
 }
 
 func (g *cgen) valTy(t TypeRef) string {
+	if isCapType(t.Name) {
+		return "cap:" + t.Name
+	}
 	if t.Name == "Func" {
 		return g.fnValTyOf(t)
 	}
@@ -1177,7 +1223,7 @@ func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	}
 	for _, fld := range sd.Fields {
 		ft := g.valTy(fld.Type)
-		if ft == "str" || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
+		if ft == "str" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
 			return true
 		}
 		if strings.HasPrefix(ft, "struct:") {
@@ -1194,7 +1240,7 @@ func (g *cgen) structHasRC(name string) bool {
 }
 
 func (g *cgen) isManagedRC(ty string) bool {
-	if ty == "str" || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
+	if ty == "str" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
 		return true
 	}
 	if strings.HasPrefix(ty, "struct:") {
@@ -1232,6 +1278,10 @@ func (g *cgen) rcInc(expr, ty string) string {
 	switch {
 	case ty == "str":
 		return fmt.Sprintf("aion_str_inc(%s)", expr)
+	case ty == "cap:Dir":
+		return fmt.Sprintf("aion_cap_dir_inc(%s)", expr)
+	case ty == "cap:Rand":
+		return fmt.Sprintf("aion_cap_rand_inc(%s)", expr)
 	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"):
 		return fmt.Sprintf("%s_inc(%s)", cType(ty), expr)
 	case strings.HasPrefix(ty, "enum:"):
@@ -1252,6 +1302,10 @@ func (g *cgen) rcDec(expr, ty string) string {
 	switch {
 	case ty == "str":
 		return fmt.Sprintf("aion_str_dec(%s)", expr)
+	case ty == "cap:Dir":
+		return fmt.Sprintf("aion_cap_dir_dec(%s)", expr)
+	case ty == "cap:Rand":
+		return fmt.Sprintf("aion_cap_rand_dec(%s)", expr)
 	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"):
 		return fmt.Sprintf("%s_dec(%s)", cType(ty), expr)
 	case strings.HasPrefix(ty, "enum:"):
@@ -1464,6 +1518,9 @@ func (g *cgen) fieldValTy(structName, field string) string {
 }
 
 func cType(ty string) string {
+	if strings.HasPrefix(ty, "cap:") {
+		return capCType(ty)
+	}
 	if strings.HasPrefix(ty, "structptr:") {
 		return "AionStruct_" + strings.TrimPrefix(ty, "structptr:") + "*"
 	}
@@ -1740,9 +1797,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 	}
 	if len(fn.RetTypes) > 1 {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
-	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "ref:") {
+	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" {
 		buf.WriteString("    return NULL;\n")
-	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || rt == "str" {
+	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		if tape {
 			rt = tapeTy(rt)
 		}
@@ -2626,6 +2683,10 @@ func (g *cgen) expr(e Expr) (string, string) {
 		if g.tape && t == "f32" {
 			return fmt.Sprintf("aion_t_neg(_T, %s)", c), "f32"
 		}
+		switch t {
+		case "i8", "i16", "i32", "i64":
+			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
+		}
 		return fmt.Sprintf("(-%s)", c), t
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
@@ -2766,6 +2827,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 			}
 			if ty == "flit" {
 				return fmt.Sprintf("(%s %s %s)", lc, ex.Op, rc), "flit"
+			}
+			switch ty {
+			case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+				opName := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[ex.Op]
+				return fmt.Sprintf("aion_%s_%s(%s, %s)", opName, ty, g.val(lc, lt, ty), g.val(rc, rt, ty)), ty
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
 		case "&", "|", "^", "<<", ">>":
@@ -3303,6 +3369,14 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		et := g.sliceElemValTy(st)
 		return g.hoistTemp(fmt.Sprintf("%s_append(%s, %s)", cType(st), sc, g.coerce(vc, vt, et)), st), st
+	case "wrap_add", "wrap_sub", "wrap_mul":
+		if len(ex.Args) != 2 {
+			g.fail(ex.Span, "%s expects 2 arguments", ex.Callee)
+			return "0LL", "i64"
+		}
+		ac, at := argv(0)
+		bc, bt := argv(1)
+		return fmt.Sprintf("aion_%s_i64(%s, %s)", ex.Callee, g.val(ac, at, "i64"), g.val(bc, bt, "i64")), "i64"
 	case "assert":
 		if len(ex.Args) == 1 {
 			cc, _ := g.expr(ex.Args[0].Expr)
@@ -3425,6 +3499,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		if _, isFn := g.funcs[ex.Callee]; !isFn {
 			for si := len(g.scopes) - 1; si >= 0; si-- {
 				if ty, ok := g.scopes[si].vars[recvName]; ok {
+					if strings.HasPrefix(ty, "cap:") {
+						return g.emitCapCall(recvName, ty, methName, ex.Args, ex.Span)
+					}
 					if strings.HasPrefix(ty, "iface:") {
 						iname := strings.TrimPrefix(ty, "iface:")
 						if iface, ok2 := g.ifaces[iname]; ok2 {

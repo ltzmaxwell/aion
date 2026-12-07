@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -382,6 +383,68 @@ func propagateBox(bx box, facts []cons) {
 	}
 }
 
+func safeAdd64(a, b int64) (int64, bool) {
+	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func safeMul64(a, b int64) (int64, bool) {
+	if a == 0 || b == 0 {
+		return 0, true
+	}
+	if a == math.MinInt64 && b == -1 || b == math.MinInt64 && a == -1 {
+		return 0, false
+	}
+	r := a * b
+	if r/b != a {
+		return 0, false
+	}
+	return r, true
+}
+
+func (a lin) safeScale(s int64) (lin, bool) {
+	k, ok := safeMul64(a.k, s)
+	if !ok {
+		return lin{}, false
+	}
+	r := linConst(k)
+	if s != 0 {
+		for v, c := range a.c {
+			sc, ok := safeMul64(c, s)
+			if !ok {
+				return lin{}, false
+			}
+			r.c[v] = sc
+		}
+	}
+	return r, true
+}
+
+func (a lin) safeAdd(b lin) (lin, bool) {
+	k, ok := safeAdd64(a.k, b.k)
+	if !ok {
+		return lin{}, false
+	}
+	r := linConst(k)
+	for v, c := range a.c {
+		r.c[v] = c
+	}
+	for v, c := range b.c {
+		nv, ok := safeAdd64(r.c[v], c)
+		if !ok {
+			return lin{}, false
+		}
+		if nv == 0 {
+			delete(r.c, v)
+		} else {
+			r.c[v] = nv
+		}
+	}
+	return r, true
+}
+
 // provesRel soundly checks whether bx + linear facts imply c.
 func provesRel(bx box, facts []cons, c cons) bool {
 	if bx.proves(c) {
@@ -389,11 +452,19 @@ func provesRel(bx box, facts []cons, c cons) bool {
 	}
 	switch c.op {
 	case "==":
-		return provesRel(bx, facts, cons{c.L, ">="}) && provesRel(bx, facts, cons{c.L.scale(-1), ">="})
+		neg, ok := c.L.safeScale(-1)
+		return ok && provesRel(bx, facts, cons{c.L, ">="}) && provesRel(bx, facts, cons{neg, ">="})
 	case ">=":
 		// Sound integer rounding cut (Chvatal-Gomory): for integer L, k*L + (k-1) >= 0 <=> L >= 0.
 		for _, scale := range []int64{1, 2, 3, 4} {
-			target := c.L.scale(scale).add(linConst(scale - 1))
+			sc, ok1 := c.L.safeScale(scale)
+			if !ok1 {
+				continue
+			}
+			target, ok2 := sc.safeAdd(linConst(scale - 1))
+			if !ok2 {
+				continue
+			}
 			if scale > 1 && bx.proves(cons{target, ">="}) {
 				return true
 			}
@@ -401,7 +472,14 @@ func provesRel(bx box, facts []cons, c cons) bool {
 				if f.op != ">=" {
 					continue
 				}
-				rem := target.add(f.L.scale(-1))
+				negF, ok3 := f.L.safeScale(-1)
+				if !ok3 {
+					continue
+				}
+				rem, ok4 := target.safeAdd(negF)
+				if !ok4 {
+					continue
+				}
 				if bx.proves(cons{rem, ">="}) {
 					return true
 				}
@@ -410,26 +488,45 @@ func provesRel(bx box, facts []cons, c cons) bool {
 					if g.op != ">=" {
 						continue
 					}
-					if bx.proves(cons{rem.add(g.L.scale(-1)), ">="}) {
+					negG, ok5 := g.L.safeScale(-1)
+					if !ok5 {
+						continue
+					}
+					rem2, ok6 := rem.safeAdd(negG)
+					if ok6 && bx.proves(cons{rem2, ">="}) {
 						return true
 					}
 				}
 			}
 		}
 	case "!=":
-		return provesRel(bx, facts, cons{c.L.add(linConst(-1)), ">="}) || provesRel(bx, facts, cons{c.L.scale(-1).add(linConst(-1)), ">="})
+		if l1, ok := c.L.safeAdd(linConst(-1)); ok && provesRel(bx, facts, cons{l1, ">="}) {
+			return true
+		}
+		if neg, ok := c.L.safeScale(-1); ok {
+			if l2, ok2 := neg.safeAdd(linConst(-1)); ok2 && provesRel(bx, facts, cons{l2, ">="}) {
+				return true
+			}
+		}
 	}
 	return false
 }
 
 // refutesRel checks whether bx + linear facts imply c is always false.
 func refutesRel(bx box, facts []cons, c cons) bool {
+	if bx.proves(c) {
+		return false
+	}
 	if bx.refutes(c) {
 		return true
 	}
 	switch c.op {
 	case ">=":
-		return provesRel(bx, facts, cons{c.L.scale(-1).add(linConst(-1)), ">="})
+		if neg, ok := c.L.safeScale(-1); ok {
+			if l, ok2 := neg.safeAdd(linConst(-1)); ok2 {
+				return provesRel(bx, facts, cons{l, ">="})
+			}
+		}
 	case "==":
 		return provesRel(bx, facts, cons{c.L, "!="})
 	case "!=":
@@ -454,7 +551,7 @@ func (bx box) get(v string) ival {
 	return unbounded
 }
 
-// rng returns the exact min/max of L over the box.
+// rng returns the exact min/max of L over the box (soundly widening to Inf on int64 overflow).
 func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
 	lo, hi = L.k, L.k
 	for v, a := range L.c {
@@ -465,8 +562,24 @@ func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
 		}
 		loInf = loInf || li
 		hiInf = hiInf || hi2
-		lo += a * l
-		hi += a * h
+		if !loInf {
+			p, ok1 := safeMul64(a, l)
+			s, ok2 := safeAdd64(lo, p)
+			if !ok1 || !ok2 {
+				loInf = true
+			} else {
+				lo = s
+			}
+		}
+		if !hiInf {
+			p, ok1 := safeMul64(a, h)
+			s, ok2 := safeAdd64(hi, p)
+			if !ok1 || !ok2 {
+				hiInf = true
+			} else {
+				hi = s
+			}
+		}
 	}
 	return
 }
@@ -579,6 +692,15 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		p.proveFn(mainFn)
 		if p.diag != nil {
 			return nil, p.diag
+		}
+	}
+	for i := range p.obs {
+		if p.obs[i].Status != "proven" {
+			p.obs[i].Solver = "runtime"
+		} else if p.obs[i].Solver == "z3-smt2" || p.obs[i].Solver == "z3" {
+			p.obs[i].Solver = "z3"
+		} else {
+			p.obs[i].Solver = "builtin"
 		}
 	}
 	return p.obs, nil
@@ -1508,6 +1630,19 @@ func (p *prover) calls(e Expr) {
 	case *BinaryExpr:
 		p.calls(x.Left)
 		p.calls(x.Right)
+		if (x.Op == "/" || x.Op == "%") && p.diag == nil {
+			if r, ok := linearize(x.Right, p.env); ok {
+				if provesRel(p.bx, p.facts, cons{r, "=="}) {
+					p.diag = &Diagnostic{
+						ErrorCode:     "E301_CONTRACT_VIOLATION",
+						File:          p.file,
+						Span:          x.Span,
+						Message:       fmt.Sprintf("division/modulo by zero in %q: divisor (%s) is provably 0", p.fn.Name, r.String()),
+						SuggestedEdit: "guard the divisor with `if d != 0` or add a `requires d != 0` contract",
+					}
+				}
+			}
+		}
 	case *UnaryExpr:
 		p.calls(x.X)
 	case *IndexExpr:

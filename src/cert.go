@@ -16,6 +16,16 @@ type TrustSummary struct {
 	UnsafeFns         []string `json:"unsafe_fns"`
 }
 
+// ProverInfo reports exact per-tier solver usage and Z3 availability (no silent fallback).
+type ProverInfo struct {
+	Builtin            string `json:"builtin"`
+	Z3Available        bool   `json:"z3_available"`
+	Z3Path             string `json:"z3_path,omitempty"`
+	ObligationsBuiltin int    `json:"obligations_builtin"`
+	ObligationsZ3      int    `json:"obligations_z3"`
+	ObligationsUnknown int    `json:"obligations_unknown"`
+}
+
 // Cert binds the prover's obligations to the exact source bytes (sha256).
 type Cert struct {
 	Prover       string        `json:"prover"`
@@ -25,6 +35,7 @@ type Cert struct {
 	Status       string        `json:"status"`
 	Obligations  []Obligation  `json:"obligations"`
 	TrustSummary *TrustSummary `json:"trust_summary,omitempty"`
+	ProverInfo   *ProverInfo   `json:"prover_info,omitempty"`
 	CertHash     string        `json:"cert_hash"`
 }
 
@@ -79,6 +90,25 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 	return ts
 }
 
+func computeProverInfo(obs []Obligation) *ProverInfo {
+	z3 := findZ3Binary()
+	pi := &ProverInfo{
+		Builtin:     proverID,
+		Z3Available: z3 != "",
+		Z3Path:      z3,
+	}
+	for _, o := range obs {
+		if o.Status != "proven" {
+			pi.ObligationsUnknown++
+		} else if o.Solver == "z3" {
+			pi.ObligationsZ3++
+		} else {
+			pi.ObligationsBuiltin++
+		}
+	}
+	return pi
+}
+
 // certFor builds u's cert; single-file `main` packages stay unnamed (M5 format).
 func certFor(u *Unit, obs []Obligation) Cert {
 	pkg := u.File.Package
@@ -87,6 +117,7 @@ func certFor(u *Unit, obs []Obligation) Cert {
 	}
 	c := buildCert(u.FileHash, pkg, u.Deps, obs)
 	c.TrustSummary = computeTrustSummary(u.File, obs)
+	c.ProverInfo = computeProverInfo(obs)
 	return c
 }
 

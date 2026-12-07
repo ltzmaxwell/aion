@@ -1,27 +1,30 @@
-# Active Milestone: M51 — `Ref[T]` Runtime Exclusivity + CoW Value Semantics (`[]T`, `Map[K, V]`) + Scoped Projections (`with [mut]`)
+# Active Milestone: M52 + M53 — Sound Checked Arithmetic, Prover-Tier Honesty, Capability Tickets & Determinism by Default
 
-**Status:** DONE (`160/160`, `0` leaks, `152770 ms`, `1,354/2,284` GnoVM Clean, `226/226 = 100.0%` interrealm, `0` drift)
+**Status:** DONE (`166/166`, `0` leaks, `192423 ms`, `1,354/2,284` GnoVM Clean, `226/226 = 100.0%` interrealm, `0` drift)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Close the remaining memory-model soundness and ergonomics gaps in Aion's mutable value semantics (no `'a` lifetimes) and document the memory-model comparison cleanly in [`DESIGN.md`](DESIGN.md):
-1. **Runtime Exclusivity on `Ref[T]` (`src/codegen_c.go`, `src/codegen_closures.go`):**
-   - Added `borrow_state` (`0` = unlocked, `-1` = active `mut`, `>0` = downgrade read) to `AionRcHeader` (non-atomic in single-threaded mode, atomic CAS in concurrent mode).
-   - Enforces single-writer / multi-reader exclusivity across aliased `Ref[T]` handles: allows sequential reborrows, read-downgrade reborrows, and multi-reader aliases while trapping all 4 alias violations (`mut+mut`, `mut+read`, re-entrant closure write, re-entrant closure read) with `"exclusivity violation"`.
-2. **True Copy-on-Write (CoW) Value Semantics for `[]T` Slices & `Map[K, V]` (`src/runtime_sys.go`, `src/codegen_c.go`):**
-   - Added `NAME##_cow(NAME*)` to `AION_DEFINE_SLICE`, `AION_DEFINE_MAP`, and `AION_DEFINE_MAP_I64` (`aion_rc_is_unique` -> zero-copy in-place mutation when `rc == 1`; automatic clone-on-write when `rc > 1`).
-   - Passed `mut []T` and `mut Map[K, V]` parameters by handle pointer (`T*`) so CoW detaches inside callees write back to the caller, and updated `push`, `s[i] = v`, `map_set`, and `map_del` to call `_cow`.
-   - Updated `eval/tests/pass_65_runtime_threads_io.ao` to use `Ref[SharedCounter]` for cross-thread shared mutable state (since `[]i64` now has true value semantics).
-3. **Scoped Projections (`with [mut] name := target { body }`) (`src/{ast,parser,checker,prover,codegen_c,codegen_closures,codegen_gno}.go`):**
-   - Contextual `with [mut] v := target { ... }` binds a direct zero-copy slot pointer (`T*`) for the lexical scope of the block (detaching CoW once on `with mut v := items[i]`).
-   - Statically locks the projected owner (`E102_MUT_ALIAS` on accessing a `with mut`-locked owner or mutating a read-`with`-locked owner), rejects `with mut` on immutable bindings (`E103_IMMUTABLE_MUT`), and rejects escaping closure capture of a scoped projection (`E105_SCOPED_ESCAPE`).
-   - Adopted directly in `packages/gnovm/values.ao` (`heap_set`) and `packages/gnovm/opmachine.ao` (`bc_patch`).
+Complete the 5-pillar language design checkpoint documented in [`DESIGN.md`](DESIGN.md) before resuming VM/stdlib expansion:
+1. **M52 — Soundness & Prover-Tier Honesty (`src/{codegen_c,checker,prover,cert,main}.go`, `packages/gnovm/{lexer,machine,types}.ao`):**
+   - **Checked trapping integer arithmetic (`i8..u64`):** `+`, `-`, `*`, unary `-`, `/`, and `%` trap cleanly on overflow, division/modulo by zero (closing ARM64 `sdiv` silent `0`), and `MIN / -1`, so `QF_LIA` proofs over $\mathbb{Z}$ can never be invalidated by silent wraparound or UB.
+   - **Explicit wrapping ops:** Added `wrap_add`, `wrap_sub`, `wrap_mul` for intentional Go wraparound inside `packages/gnovm`.
+   - **Static div/mod-by-zero + overflow-safe prover:** `prover.go` rejects statically provable `x / 0` and `x % 0` (`E301_CONTRACT_VIOLATION`) and uses `safeAdd64`/`safeMul64` internally so near-`INT64_MAX` scaling can never overflow inside the prover itself.
+   - **Transitive `@pure` enforcement:** Direct or transitive calls to ambient side-effecting builtins, `extern "C"`, or capability tickets inside `@pure` functions fail compile-time checking (`E106_IMPURE_EFFECT`).
+   - **Prover-tier honesty:** Every cert obligation records `"solver": "builtin" | "z3" | "runtime"`, certs include `prover_info` (`z3_available`, `obligations_builtin`, `obligations_z3`, `obligations_unknown`), and `aionc check --report [--json]` explicitly reports whether Z3 is installed or missing.
+2. **M53 — Capability Tickets & Determinism by Default (`src/{caps,checker,codegen_c,pkg,main}.go`):**
+   - **First-class non-forgeable capability tickets:** `OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, and `IO` rooted in `func main(os OS)` (automatically activating strict capability mode, also selectable via `--strict-caps` or `caps strict` in `aion.mod`).
+   - **Anti-forging enforcement (`E107_CAPABILITY_FORGE`):** Forbids struct-literal forging (`Dir{}`), wrong-type initialization (`var d Dir = 0`), omitted capability fields in structs (`Sneaky{}`), and runtime uninitialized tokens.
+   - **Static ambient-effect & supply-chain defense (`E107_CAPABILITY_MISSING`):** Refuses ambient side-effect builtins (`file_*`, `dir_*`, `tcp_*`, `time_*`, `sleep_*`, `thread_*`, `mutex_*`, `chan_*`, `print_*`, `args_*`) and `extern "C"` both in the main unit and across imported packages (even when a dependency cert was pre-generated outside strict mode).
+   - **Runtime `Dir` sandbox & replayable determinism:** `Dir` rejects absolute paths, `..` traversal, and NUL bytes (`capability violation`); `os.rand_seeded(seed)` provides a deterministic SplitMix64 PRNG; `Spawn` automatically keeps atomic C11 Perceus RC.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all 157 M1–M50 gates remain green.
-3. **M51 gates (`PASSED == TOTAL`, `TOTAL >= 160`):**
-   - **Gate 158:** `Ref[T]` runtime exclusivity passes valid reborrow/downgrade/multi-reader patterns (`0` leaks) and traps 4/4 alias violations (`mut+mut`, `mut+read`, re-entrant closure write/read).
-   - **Gate 159:** CoW value semantics on `[]T` and `Map[K, V]` verified (`push`, `s[i]=`, `map_set`, `map_del`, `mut` params, `0` leaks).
-   - **Gate 160:** `with [mut]` scoped projections pass in-place + CoW tests (`0` leaks) and statically reject 3/3 alias/escape errors (`E102_MUT_ALIAS`, `E105_SCOPED_ESCAPE`).
+2. **Zero regressions:** all 160 M1–M51 gates remain green (`0` Perceus RC leaks).
+3. **M52 + M53 gates (`PASSED == TOTAL`, `TOTAL >= 166`):**
+   - **Gate 161:** Checked integer arithmetic traps 7/7 runtime overflow & div/mod-by-zero cases + static `10 / 0` (`E301_CONTRACT_VIOLATION`).
+   - **Gate 162:** `@pure` blocks 4/4 direct & transitive side-effecting calls (`E106_IMPURE_EFFECT`).
+   - **Gate 163:** Certs & `aionc check --report [--json]` expose per-obligation solver tier & explicit Z3 status.
+   - **Gate 164:** First-class capability tickets (`pass_78_m53_capabilities.ao`), replayable `os.rand_seeded(42)`, `Spawn` thread join, `0` RC leaks, and `Dir` sandbox traps (`..` and `/etc/passwd`).
+   - **Gate 165:** Static capability enforcement rejects 6/6 ambient effect & forging patterns (`E107_CAPABILITY_MISSING` / `E107_CAPABILITY_FORGE`).
+   - **Gate 166:** `aion.mod` (`caps strict`) blocks ambient I/O in imported packages — including bypass attempts via pre-built non-strict `--dep-cert`.
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

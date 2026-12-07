@@ -221,10 +221,11 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 
 // AionMod represents a project-root `aion.mod` manifest.
 type AionMod struct {
-	Root      string
-	Module    string
-	AionVer   string
-	AutoCerts bool
+	Root       string
+	Module     string
+	AionVer    string
+	AutoCerts  bool
+	StrictCaps bool
 }
 
 // findAionMod walks upward from targetPath looking for `aion.mod`.
@@ -255,6 +256,8 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 						m.AionVer = fields[1]
 					case "certs":
 						m.AutoCerts = (fields[1] != "manual")
+					case "caps":
+						m.StrictCaps = (fields[1] == "strict")
 					}
 				}
 			}
@@ -374,7 +377,7 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 		if err != nil || dd != nil {
 			return dd, err
 		}
-		if cd := checkFile(du.File); cd != nil {
+		if cd := checkFileEx(du.File, strictCapsFlag); cd != nil {
 			return cd, nil
 		}
 		obs, pd := proveFile(du.File)

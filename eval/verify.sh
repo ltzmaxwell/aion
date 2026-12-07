@@ -1822,6 +1822,50 @@ if [[ "$BUILD_OK" -eq 1 ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 161..163: M52 — Checked Trapping Arithmetic, Transitive @pure & Prover-Tier Honesty ---
+# Gate 161: Checked integer arithmetic traps overflow & div/mod-by-zero (7/7 runtime traps + static 10/0 E301)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m52.py 161 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 162: @pure transitive side-effect enforcement (4/4 direct & transitive E106_IMPURE_EFFECT rejections)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m52.py 162 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 163: Prover-tier honesty — per-obligation solver field, prover_info in certs & `aionc check --report`
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m52.py 163 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# --- Gates 164..166: M53 — Capability Tickets & Determinism by Default ---
+# Gate 164: First-class capability tickets (OS, Dir, Net, Clock, Rand, Spawn, IO), replayable Rand & Dir sandbox traps (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m53.py 164 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 165: Static capability enforcement (6/6 ambient effect & forge rejections with E107_CAPABILITY_MISSING/FORGE)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m53.py 165 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 166: Supply-chain defense — `aion.mod` (`caps strict`) blocks ambient I/O in imported packages (even with pre-built certs)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m53.py 166 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1832,7 +1876,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 160 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 166 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
