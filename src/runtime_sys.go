@@ -211,6 +211,18 @@ static AionStr aion_bytes_to_str(AionSliceU8 b) {
     return s;
 }
 
+static AionSliceI64 aion_file_read_bytes(const char* path, int64_t off, int64_t count) {
+    FILE* f = fopen(path, "rb");
+    if (!f || fseek(f, (long)off, SEEK_SET) != 0) aion_fail("file_read_bytes: open/seek failed");
+    AionSliceI64 s = AionSliceI64_new(count);
+    uint8_t* raw = (uint8_t*)malloc((size_t)count + 1);
+    if (fread(raw, 1, (size_t)count, f) != (size_t)count) aion_fail("file_read_bytes: short read");
+    for (int64_t i = 0; i < count; i++) s->data[i] = (int64_t)raw[i];
+    free(raw);
+    fclose(f);
+    return s;
+}
+
 // Deterministic lexicographically sorted maps (zero GC via Perceus RC).
 static int aion_str_cmp(AionStr a, AionStr b) {
     int64_t m = a.len < b.len ? a.len : b.len;

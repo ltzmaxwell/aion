@@ -132,9 +132,7 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 
 func capTicketForBuiltin(name string) string {
 	switch {
-	case strings.HasPrefix(name, "file_"), strings.HasPrefix(name, "dir_"),
-		strings.HasPrefix(name, "tensor_save_"), strings.HasPrefix(name, "tensor_load_"),
-		strings.HasPrefix(name, "safetensors_"), strings.HasPrefix(name, "shard_"):
+	case strings.HasPrefix(name, "file_"), strings.HasPrefix(name, "dir_"):
 		return "Dir"
 	case strings.HasPrefix(name, "tcp_"):
 		return "Net"

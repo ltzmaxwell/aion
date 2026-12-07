@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -228,258 +227,6 @@ static void aion_fail(const char* msg) {
     exit(1);
 }
 
-// Rank-N tensor: RC-owned buffer, flat length, row-major shape (rank <= 4).
-#define AION_TENSOR(NAME, T) typedef struct { T* data; int64_t len; int64_t rank; int64_t shape[4]; } NAME;
-AION_TENSOR(AionTensorF32, float)
-AION_TENSOR(AionTensorBF16, uint16_t)
-
-static int64_t aion_shape_init(int64_t* len, int64_t* rank, int64_t* shape, int64_t r, const int64_t* dims) {
-    if (r < 1 || r > 4) aion_fail("tensor rank must be 1..4");
-    *rank = r;
-    *len = 1;
-    for (int64_t i = 0; i < r; i++) { shape[i] = dims[i]; *len *= dims[i]; }
-    return *len;
-}
-
-static AionTensorF32 aion_tensor_zeros_f32_s(int64_t r, const int64_t* dims) {
-    AionTensorF32 t = {0};
-    int64_t n = aion_shape_init(&t.len, &t.rank, t.shape, r, dims);
-    t.data = (float*)aion_rc_alloc(n * (int64_t)sizeof(float));
-    memset(t.data, 0, (size_t)n * sizeof(float));
-    return t;
-}
-
-static AionTensorF32 aion_tensor_zeros_f32(int64_t n) { return aion_tensor_zeros_f32_s(1, &n); }
-
-// bf16 = top 16 bits of f32, rounded to nearest even; reads widen back exactly.
-static inline uint16_t aion_f32_to_bf16(float f) {
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    return (uint16_t)((u + 0x7FFFu + ((u >> 16) & 1u)) >> 16);
-}
-
-static inline float aion_bf16_to_f32(uint16_t b) {
-    uint32_t u = (uint32_t)b << 16;
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
-}
-
-static AionTensorBF16 aion_tensor_to_bf16(AionTensorF32 t) {
-    AionTensorBF16 r = {0};
-    int64_t n = aion_shape_init(&r.len, &r.rank, r.shape, t.rank, t.shape);
-    r.data = (uint16_t*)aion_rc_alloc(n * 2);
-    for (int64_t i = 0; i < n; i++) r.data[i] = aion_f32_to_bf16(t.data[i]);
-    return r;
-}
-
-static AionTensorF32 aion_tensor_to_f32(AionTensorBF16 t) {
-    AionTensorF32 r = aion_tensor_zeros_f32_s(t.rank, t.shape);
-    for (int64_t i = 0; i < r.len; i++) r.data[i] = aion_bf16_to_f32(t.data[i]);
-    return r;
-}
-
-// Integer token tensor: element reads widen to i64 (usable as indices).
-AION_TENSOR(AionTensorI32, int32_t)
-
-static AionTensorI32 aion_tensor_zeros_i32_s(int64_t r, const int64_t* dims) {
-    AionTensorI32 t = {0};
-    int64_t n = aion_shape_init(&t.len, &t.rank, t.shape, r, dims);
-    t.data = (int32_t*)aion_rc_alloc(n * 4);
-    memset(t.data, 0, (size_t)n * 4);
-    return t;
-}
-
-static int64_t aion_print_tensor_i32(AionTensorI32 t) {
-    for (int64_t i = 0; i < t.len; i++) printf(i ? " %d" : "%d", (int)t.data[i]);
-    printf("\n");
-    return 0;
-}
-
-// Token shards: raw little-endian u16 ids; load reads only [off, off+count).
-static int64_t aion_shard_len_u16(const char* path) {
-    FILE* f = fopen(path, "rb");
-    if (!f || fseek(f, 0, SEEK_END) != 0) aion_fail("shard_len_u16: open failed");
-    int64_t n = (int64_t)ftell(f);
-    fclose(f);
-    return n / 2;
-}
-
-static AionTensorI32 aion_shard_load_u16(const char* path, int64_t off, int64_t count) {
-    FILE* f = fopen(path, "rb");
-    if (!f || fseek(f, (long)(off * 2), SEEK_SET) != 0) aion_fail("shard_load_u16: open/seek failed");
-    AionTensorI32 t = aion_tensor_zeros_i32_s(1, &count);
-    uint8_t* raw = (uint8_t*)malloc((size_t)count * 2 + 1);
-    if (fread(raw, 2, (size_t)count, f) != (size_t)count) aion_fail("shard_load_u16: short read");
-    for (int64_t i = 0; i < count; i++) t.data[i] = (int32_t)(raw[2 * i] | (raw[2 * i + 1] << 8));
-    free(raw);
-    fclose(f);
-    return t;
-}
-
-// safetensors: u64 LE header length, JSON header, raw LE data located by data_offsets.
-static const char* aion_json_key(const char* s, const char* end, const char* key) {
-    size_t kl = strlen(key);
-    for (const char* p = s; p + kl + 2 <= end; p++) {
-        if (*p != '"' || memcmp(p + 1, key, kl) != 0 || p[kl + 1] != '"') continue;
-        const char* q = p + kl + 2;
-        while (q < end && (*q == ' ' || *q == '\n' || *q == '\t' || *q == '\r')) q++;
-        if (q < end && *q == ':') return q + 1;
-    }
-    return NULL;
-}
-
-static int64_t aion_json_ints(const char* p, const char* end, int64_t* out, int64_t max) {
-    if (!p) aion_fail("safetensors: missing field");
-    while (p < end && *p != '[') p++;
-    int64_t n = 0;
-    for (p++; p < end && *p != ']'; ) {
-        char* q;
-        long long v = strtoll(p, &q, 10);
-        if (q == p) { p++; continue; }
-        if (n == max) aion_fail("safetensors: too many dims");
-        out[n++] = (int64_t)v;
-        p = q;
-    }
-    return n;
-}
-
-static AionTensorF32 aion_safetensors_load_f32(const char* path, const char* name) {
-    FILE* f = fopen(path, "rb");
-    uint8_t lb[8];
-    if (!f || fread(lb, 1, 8, f) != 8) aion_fail("safetensors_load_f32: open failed");
-    uint64_t hn = 0;
-    for (int i = 0; i < 8; i++) hn |= (uint64_t)lb[i] << (8 * i);
-    char* h = (char*)malloc((size_t)hn + 1);
-    if (fread(h, 1, (size_t)hn, f) != (size_t)hn) aion_fail("safetensors_load_f32: short header");
-    h[hn] = 0;
-    const char* e = aion_json_key(h, h + hn, name);
-    if (!e) aion_fail("safetensors_load_f32: tensor not found");
-    const char* oe = strchr(e, '}');
-    if (!oe) aion_fail("safetensors_load_f32: bad header");
-    const char* dt = aion_json_key(e, oe, "dtype");
-    if (!dt) aion_fail("safetensors_load_f32: missing dtype");
-    while (*dt != '"') dt++;
-    int bf16 = strncmp(dt, "\"BF16\"", 6) == 0;
-    if (!bf16 && strncmp(dt, "\"F32\"", 5) != 0) aion_fail("safetensors_load_f32: dtype must be F32 or BF16");
-    int64_t shape[4], offs[2];
-    int64_t rank = aion_json_ints(aion_json_key(e, oe, "shape"), oe, shape, 4);
-    if (aion_json_ints(aion_json_key(e, oe, "data_offsets"), oe, offs, 2) != 2) aion_fail("safetensors_load_f32: bad data_offsets");
-    AionTensorF32 t = aion_tensor_zeros_f32_s(rank, shape);
-    int64_t esz = bf16 ? 2 : 4;
-    if (offs[1] - offs[0] != t.len * esz) aion_fail("safetensors_load_f32: offsets do not match shape");
-    uint8_t* raw = (uint8_t*)malloc((size_t)(t.len * esz) + 1);
-    if (fseek(f, (long)(8 + hn + (uint64_t)offs[0]), SEEK_SET) != 0 || fread(raw, 1, (size_t)(t.len * esz), f) != (size_t)(t.len * esz))
-        aion_fail("safetensors_load_f32: short data");
-    for (int64_t i = 0; i < t.len; i++) {
-        if (bf16) {
-            t.data[i] = aion_bf16_to_f32((uint16_t)(raw[2 * i] | (raw[2 * i + 1] << 8)));
-        } else {
-            uint32_t u = (uint32_t)raw[4 * i] | (uint32_t)raw[4 * i + 1] << 8 | (uint32_t)raw[4 * i + 2] << 16 | (uint32_t)raw[4 * i + 3] << 24;
-            memcpy(&t.data[i], &u, 4);
-        }
-    }
-    free(raw);
-    free(h);
-    fclose(f);
-    return t;
-}
-
-typedef struct { const char* name; int bf16; const void* data; int64_t len, rank; const int64_t* shape; } AionStEntry;
-
-// Writes entries in argument order; header padded with spaces to a multiple of 8 (host is little-endian).
-static int64_t aion_safetensors_save(const char* path, int64_t n, const AionStEntry* e) {
-    size_t cap = 64;
-    for (int64_t i = 0; i < n; i++) cap += strlen(e[i].name) + 160;
-    char* h = (char*)malloc(cap);
-    int hl = sprintf(h, "{");
-    int64_t off = 0;
-    for (int64_t i = 0; i < n; i++) {
-        int64_t nb = e[i].len * (e[i].bf16 ? 2 : 4);
-        hl += sprintf(h + hl, "%s\"%s\":{\"dtype\":\"%s\",\"shape\":[", i ? "," : "", e[i].name, e[i].bf16 ? "BF16" : "F32");
-        for (int64_t k = 0; k < e[i].rank; k++) hl += sprintf(h + hl, k ? ",%lld" : "%lld", (long long)e[i].shape[k]);
-        hl += sprintf(h + hl, "],\"data_offsets\":[%lld,%lld]}", (long long)off, (long long)(off + nb));
-        off += nb;
-    }
-    hl += sprintf(h + hl, "}");
-    while (hl % 8) h[hl++] = ' ';
-    uint8_t lb[8];
-    for (int i = 0; i < 8; i++) lb[i] = (uint8_t)((uint64_t)hl >> (8 * i));
-    FILE* f = fopen(path, "wb");
-    if (!f || fwrite(lb, 1, 8, f) != 8 || fwrite(h, 1, (size_t)hl, f) != (size_t)hl) aion_fail("safetensors_save: write failed");
-    for (int64_t i = 0; i < n; i++) {
-        size_t esz = e[i].bf16 ? 2 : 4;
-        if (fwrite(e[i].data, esz, (size_t)e[i].len, f) != (size_t)e[i].len) aion_fail("safetensors_save: write failed");
-    }
-    fclose(f);
-    free(h);
-    return 0;
-}
-
-// Raw bf16 bits, 2 bytes/elem in host (little-endian) order, no header.
-static int64_t aion_tensor_save_bf16(const char* path, AionTensorBF16 t) {
-    FILE* f = fopen(path, "wb");
-    if (!f || fwrite(t.data, 2, (size_t)t.len, f) != (size_t)t.len) aion_fail("tensor_save_bf16: write failed");
-    fclose(f);
-    return 0;
-}
-
-static AionTensorF32 aion_tensor_from_f32(int64_t n, const float* src) {
-    AionTensorF32 t = aion_tensor_zeros_f32(n);
-    memcpy(t.data, src, (size_t)n * sizeof(float));
-    return t;
-}
-
-// Row-major C[m,n] = op(A)[m,k] * op(B)[k,n] (ta/tb transpose); Metal GPU / Accelerate BLAS / scalar fallback.
-static void aion_sgemm(int ta, int tb, int64_t m, int64_t n, int64_t k, const float* a, const float* b, float* c) {
-#ifdef AION_METAL
-    if (aion_metal_sgemm(ta, tb, m, n, k, a, b, c)) return;
-#endif
-#ifdef AION_BLAS
-    cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans, (int)m, (int)n, (int)k,
-                1.0f, a, (int)(ta ? m : k), b, (int)(tb ? k : n), 0.0f, c, (int)n);
-#else
-    memset(c, 0, (size_t)(m * n) * sizeof(float));
-    for (int64_t i = 0; i < m; i++)
-        for (int64_t p = 0; p < k; p++) {
-            float aip = ta ? a[p * m + i] : a[i * k + p];
-            for (int64_t j = 0; j < n; j++) c[i * n + j] += aip * (tb ? b[j * k + p] : b[p * n + j]);
-        }
-#endif
-}
-
-static AionTensorF32 aion_matmul_f32(AionTensorF32 a, AionTensorF32 b, int64_t m, int64_t k, int64_t n) {
-    if (a.len != m * k || b.len != k * n) aion_fail("matmul_f32: shape mismatch");
-    AionTensorF32 c = aion_tensor_zeros_f32(m * n);
-    aion_sgemm(0, 0, m, n, k, a.data, b.data, c.data);
-    return c;
-}
-
-// Checkpoint: raw little-endian f32 bytes, no header; load demands exactly n floats.
-static int64_t aion_tensor_save_f32(const char* path, AionTensorF32 t) {
-    FILE* f = fopen(path, "wb");
-    if (!f || fwrite(t.data, sizeof(float), (size_t)t.len, f) != (size_t)t.len) aion_fail("tensor_save_f32: write failed");
-    fclose(f);
-    return 0;
-}
-
-static AionTensorF32 aion_tensor_load_f32(const char* path, int64_t n) {
-    FILE* f = fopen(path, "rb");
-    if (!f) aion_fail("tensor_load_f32: open failed");
-    AionTensorF32 t = aion_tensor_zeros_f32(n);
-    if (fread(t.data, sizeof(float), (size_t)n, f) != (size_t)n) aion_fail("tensor_load_f32: short read");
-    fclose(f);
-    return t;
-}
-
-static int64_t aion_print_tensor_f32(AionTensorF32 t) {
-    for (int64_t i = 0; i < t.len; i++) {
-        printf(i ? " %.17g" : "%.17g", (double)t.data[i]);  // exact for every f32
-    }
-    printf("\n");
-    return 0;
-}
-
 // CLI args, string compare, byte file IO, and clean stdout printing.
 static int aion_argc = 0;
 static char** aion_argv = NULL;
@@ -503,206 +250,9 @@ static int64_t aion_file_len(const char* path) {
     return n;
 }
 
-static AionTensorI32 aion_file_read_bytes(const char* path, int64_t off, int64_t count) {
-    FILE* f = fopen(path, "rb");
-    if (!f || fseek(f, (long)off, SEEK_SET) != 0) aion_fail("file_read_bytes: open/seek failed");
-    AionTensorI32 t = aion_tensor_zeros_i32_s(1, &count);
-    uint8_t* raw = (uint8_t*)malloc((size_t)count + 1);
-    if (fread(raw, 1, (size_t)count, f) != (size_t)count) aion_fail("file_read_bytes: short read");
-    for (int64_t i = 0; i < count; i++) t.data[i] = (int32_t)raw[i];
-    free(raw);
-    fclose(f);
-    return t;
-}
-
-// Reverse-mode AD tape (Wengert list): each f32 value of a @pure fn is a node.
-enum { AION_T_CONST, AION_T_ADD, AION_T_SUB, AION_T_MUL, AION_T_DIV, AION_T_NEG, AION_T_SQRT, AION_T_RSQRT, AION_T_EXP, AION_T_LOG, AION_T_COS, AION_T_SIN, AION_T_POW, AION_T_MM };
-
-typedef struct {
-    int32_t op;
-    int64_t a, b;
-    float val, adj;
-} AionNode;
-
-// One matmul on the tape: operand node ids and values; outputs are nodes [base, base+m*n).
-typedef struct {
-    int64_t *a, *b;
-    float *av, *bv;
-    int64_t m, k, n, base;
-} AionMM;
-
-typedef struct {
-    AionNode* n;
-    int64_t len, cap;
-    AionMM* mm;
-    int64_t mm_len, mm_cap;
-} AionTape;
-
-static void aion_tape_init(AionTape* t) {
-    t->cap = 256;
-    t->len = 0;
-    t->n = (AionNode*)malloc((size_t)t->cap * sizeof(AionNode));
-    t->mm = NULL;
-    t->mm_len = t->mm_cap = 0;
-}
-
-static void aion_tape_free(AionTape* t) {
-    for (int64_t i = 0; i < t->mm_len; i++) { free(t->mm[i].a); free(t->mm[i].b); free(t->mm[i].av); free(t->mm[i].bv); }
-    free(t->mm);
-    free(t->n);
-    t->n = NULL;
-}
-
-static int64_t aion_t_push(AionTape* t, int32_t op, int64_t a, int64_t b, float val) {
-    if (t->len == t->cap) {
-        t->cap *= 2;
-        t->n = (AionNode*)realloc(t->n, (size_t)t->cap * sizeof(AionNode));
-    }
-    AionNode* nd = &t->n[t->len];
-    nd->op = op; nd->a = a; nd->b = b; nd->val = val; nd->adj = 0.0f;
-    return t->len++;
-}
-
-static inline float aion_t_val(AionTape* t, int64_t i) { return t->n[i].val; }
-static inline int64_t aion_t_const(AionTape* t, float v) { return aion_t_push(t, AION_T_CONST, -1, -1, v); }
-static inline int64_t aion_t_add(AionTape* t, int64_t a, int64_t b) { return aion_t_push(t, AION_T_ADD, a, b, t->n[a].val + t->n[b].val); }
-static inline int64_t aion_t_sub(AionTape* t, int64_t a, int64_t b) { return aion_t_push(t, AION_T_SUB, a, b, t->n[a].val - t->n[b].val); }
-static inline int64_t aion_t_mul(AionTape* t, int64_t a, int64_t b) { return aion_t_push(t, AION_T_MUL, a, b, t->n[a].val * t->n[b].val); }
-static inline int64_t aion_t_div(AionTape* t, int64_t a, int64_t b) { return aion_t_push(t, AION_T_DIV, a, b, t->n[a].val / t->n[b].val); }
-static inline int64_t aion_t_neg(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_NEG, a, -1, -t->n[a].val); }
-static inline int64_t aion_t_sqrt(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_SQRT, a, -1, sqrtf(t->n[a].val)); }
-static inline int64_t aion_t_rsqrt(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_RSQRT, a, -1, 1.0f / sqrtf(t->n[a].val)); }
-
-static inline int64_t aion_t_exp(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_EXP, a, -1, expf(t->n[a].val)); }
-static inline int64_t aion_t_log(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_LOG, a, -1, logf(t->n[a].val)); }
-static inline int64_t aion_t_cos(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_COS, a, -1, cosf(t->n[a].val)); }
-static inline int64_t aion_t_sin(AionTape* t, int64_t a) { return aion_t_push(t, AION_T_SIN, a, -1, sinf(t->n[a].val)); }
-static inline int64_t aion_t_pow(AionTape* t, int64_t a, int64_t b) { return aion_t_push(t, AION_T_POW, a, b, powf(t->n[a].val, t->n[b].val)); }
-
-// f32 tensor of a @pure fn replayed on the tape: one node index per element.
-AION_TENSOR(AionTensorN, int64_t)
-
-static AionTensorN aion_tensor_zeros_node_s(AionTape* t, int64_t r, const int64_t* dims) {
-    AionTensorN x = {0};
-    int64_t n = aion_shape_init(&x.len, &x.rank, x.shape, r, dims);
-    x.data = (int64_t*)aion_rc_alloc(n * (int64_t)sizeof(int64_t));
-    int64_t z = aion_t_const(t, 0.0f);
-    for (int64_t i = 0; i < n; i++) x.data[i] = z;
-    return x;
-}
-
-// Lift a plain tensor onto the tape: each element becomes a fresh leaf node.
-static AionTensorN aion_tensor_node_of(AionTape* t, AionTensorF32 src) {
-    AionTensorN x = {0};
-    int64_t n = aion_shape_init(&x.len, &x.rank, x.shape, src.rank, src.shape);
-    x.data = (int64_t*)aion_rc_alloc(n * (int64_t)sizeof(int64_t));
-    for (int64_t i = 0; i < n; i++) x.data[i] = aion_t_const(t, src.data[i]);
-    return x;
-}
-
-// Tape matmul: values via one GEMM, one AION_T_MM node per output element.
-static AionTensorN aion_t_matmul(AionTape* t, AionTensorN a, AionTensorN b, int64_t m, int64_t k, int64_t n) {
-    if (a.len != m * k || b.len != k * n) aion_fail("matmul_f32: shape mismatch");
-    if (t->mm_len == t->mm_cap) {
-        t->mm_cap = t->mm_cap ? 2 * t->mm_cap : 16;
-        t->mm = (AionMM*)realloc(t->mm, (size_t)t->mm_cap * sizeof(AionMM));
-    }
-    AionMM* r = &t->mm[t->mm_len];
-    r->m = m; r->k = k; r->n = n;
-    r->a = (int64_t*)malloc((size_t)a.len * 8); r->b = (int64_t*)malloc((size_t)b.len * 8);
-    r->av = (float*)malloc((size_t)a.len * 4); r->bv = (float*)malloc((size_t)b.len * 4);
-    memcpy(r->a, a.data, (size_t)a.len * 8); memcpy(r->b, b.data, (size_t)b.len * 8);
-    for (int64_t i = 0; i < a.len; i++) r->av[i] = t->n[a.data[i]].val;
-    for (int64_t i = 0; i < b.len; i++) r->bv[i] = t->n[b.data[i]].val;
-    float* c = (float*)malloc((size_t)(m * n) * 4);
-    aion_sgemm(0, 0, m, n, k, r->av, r->bv, c);
-    while (t->len + m * n > t->cap) t->cap *= 2;
-    t->n = (AionNode*)realloc(t->n, (size_t)t->cap * sizeof(AionNode));
-    r->base = t->len;
-    int64_t mn = m * n;
-    AionTensorN out = {0};
-    aion_shape_init(&out.len, &out.rank, out.shape, 1, &mn);
-    out.data = (int64_t*)aion_rc_alloc(m * n * 8);
-    for (int64_t i = 0; i < m * n; i++) {
-        AionNode* nd = &t->n[t->len];
-        nd->op = AION_T_MM; nd->a = t->mm_len; nd->b = -1; nd->val = c[i]; nd->adj = 0.0f;
-        out.data[i] = t->len++;
-    }
-    t->mm_len++;
-    free(c);
-    return out;
-}
-
-// dA = dC @ B^T, dB = A^T @ dC, scattered into the operand nodes.
-static void aion_t_matmul_back(AionTape* t, AionMM* r) {
-    int64_t m = r->m, k = r->k, n = r->n;
-    float* dc = (float*)malloc((size_t)(m * n) * 4);
-    float* da = (float*)malloc((size_t)(m * k) * 4);
-    float* db = (float*)malloc((size_t)(k * n) * 4);
-    for (int64_t i = 0; i < m * n; i++) dc[i] = t->n[r->base + i].adj;
-    aion_sgemm(0, 1, m, k, n, dc, r->bv, da);
-    aion_sgemm(1, 0, k, n, m, r->av, dc, db);
-    for (int64_t i = 0; i < m * k; i++) t->n[r->a[i]].adj += da[i];
-    for (int64_t i = 0; i < k * n; i++) t->n[r->b[i]].adj += db[i];
-    free(dc); free(da); free(db);
-}
-
-// Seed d(out)=1 and sweep the tape backwards.
-static void aion_tape_backward(AionTape* t, int64_t out) {
-    t->n[out].adj = 1.0f;
-    for (int64_t i = out; i >= 0; i--) {
-        AionNode* nd = &t->n[i];
-        if (nd->op == AION_T_MM) {  // all outputs' adjoints are final once the sweep reaches the first one
-            if (i == t->mm[nd->a].base) aion_t_matmul_back(t, &t->mm[nd->a]);
-            continue;
-        }
-        float g = nd->adj;
-        if (g == 0.0f) continue;
-        switch (nd->op) {
-        case AION_T_ADD: t->n[nd->a].adj += g; t->n[nd->b].adj += g; break;
-        case AION_T_SUB: t->n[nd->a].adj += g; t->n[nd->b].adj -= g; break;
-        case AION_T_MUL: t->n[nd->a].adj += g * t->n[nd->b].val; t->n[nd->b].adj += g * t->n[nd->a].val; break;
-        case AION_T_DIV: t->n[nd->a].adj += g / t->n[nd->b].val; t->n[nd->b].adj -= g * nd->val / t->n[nd->b].val; break;
-        case AION_T_NEG: t->n[nd->a].adj -= g; break;
-        case AION_T_SQRT: t->n[nd->a].adj += g * 0.5f / nd->val; break;
-        case AION_T_RSQRT: t->n[nd->a].adj += g * -0.5f * nd->val * nd->val * nd->val; break;
-        case AION_T_EXP: t->n[nd->a].adj += g * nd->val; break;
-        case AION_T_LOG: t->n[nd->a].adj += g / t->n[nd->a].val; break;
-        case AION_T_COS: t->n[nd->a].adj += g * (-sinf(t->n[nd->a].val)); break;
-        case AION_T_SIN: t->n[nd->a].adj += g * cosf(t->n[nd->a].val); break;
-        case AION_T_POW: {
-            float av = t->n[nd->a].val, bv = t->n[nd->b].val;
-            t->n[nd->a].adj += g * bv * powf(av, bv - 1.0f);
-            if (av > 0.0f) t->n[nd->b].adj += g * nd->val * logf(av);
-            break;
-        }
-        default: break;
-        }
-    }
-}
-
-static AionTensorF32 aion_tape_grad(AionTape* t, int64_t out, AionTensorN wrt) {
-    aion_tape_backward(t, out);
-    AionTensorF32 out_t = aion_tensor_zeros_f32_s(wrt.rank, wrt.shape);
-    for (int64_t i = 0; i < out_t.len; i++) out_t.data[i] = t->n[wrt.data[i]].adj;
-    return out_t;
-}
-
-static void aion_tape_copy_grad(AionTape* t, AionTensorN wrt, AionTensorF32 dst) {
-    if (dst.len != wrt.len) aion_fail("value_and_grads: gradient output shape mismatch");
-    for (int64_t i = 0; i < wrt.len; i++) dst.data[i] = t->n[wrt.data[i]].adj;
-}
-
 `
 
-type vjpKey struct {
-	fn   string
-	nWrt int
-}
-
 func mangleIdent(name string) string { return strings.ReplaceAll(name, ".", "__") }
-
-func vjpFuncName(k vjpKey) string { return fmt.Sprintf("aion_vjp_%s_%d", mangleIdent(k.fn), k.nWrt) }
 
 type rcTemp struct {
 	name string
@@ -710,33 +260,28 @@ type rcTemp struct {
 }
 
 type cscope struct {
-	vars    map[string]string // name -> Aion value type ("i64", "f32", "tensor:f32", ...)
-	owned   []string          // tensors this scope must release at exit
-	ownedRC []rcTemp          // managed RC locals (str, slice:*, enum:*) released at exit
+	vars    map[string]string // name -> Aion value type ("i64", "f32", "str", "slice:*", ...)
+	ownedRC []rcTemp          // managed RC locals (str, slice:*, map:*, enum:*, ref:*, iface:*, fn:*) released at exit
 }
 
-// cgen lowers checked Aion to C11. In tape mode (grad_x bodies) every f32
-// value is an int64 node index on the AD tape instead of a float.
+// cgen lowers checked Aion to C11.
 type cgen struct {
-	structs    map[string]*StructDecl
-	enums      map[string]*EnumDecl
-	ifaces     map[string]*InterfaceDecl
-	funcs      map[string]*FnDecl
-	buf       *bytes.Buffer
-	fn        *FnDecl
-	scopes    []*cscope
-	tape      bool // emitting an aion_tp_ (tape) variant: f32 values are node ids
-	tapeFn    map[string]bool
-	usePre    bool
-	err       error
-	kernels   map[string]int // --target=metal: @kernel fn -> pipeline slot
-	stmtPre    bytes.Buffer
-	stmtTemps  []rcTemp
-	tempSeq    int
-	loopScopes []int
-	defers     []Stmt
-	deferSeq   int
-	inDefer    bool
+	structs         map[string]*StructDecl
+	enums           map[string]*EnumDecl
+	ifaces          map[string]*InterfaceDecl
+	funcs           map[string]*FnDecl
+	buf             *bytes.Buffer
+	fn              *FnDecl
+	scopes          []*cscope
+	usePre          bool
+	err             error
+	stmtPre         bytes.Buffer
+	stmtTemps       []rcTemp
+	tempSeq         int
+	loopScopes      []int
+	defers          []Stmt
+	deferSeq        int
+	inDefer         bool
 	closID          map[*FnLitExpr]int
 	byRefVars       map[string]bool
 	curMutRefParams map[string]bool
@@ -744,19 +289,8 @@ type cgen struct {
 	projPtrVars     map[string]bool
 }
 
-func buildNative(f *File, outBin string, cSources []string, blas bool, target string) error {
-	metal := target == "metal"
-	src, err := genC(f, metal)
-	if err == nil && metal {
-		var msl string
-		if msl, err = emitMetal(f); err == nil {
-			msl += aionMetalGemmMSL
-			src = aionMetalDecls + src + "const char* aion_msl_src = " + strconv.Quote(msl) + ";\n"
-		}
-	}
-	if blas {
-		src = "#define AION_BLAS 1\n#include <Accelerate/Accelerate.h>\n" + src
-	}
+func buildNative(f *File, outBin string, cSources []string) error {
+	src, err := genC(f)
 	if err != nil {
 		return err
 	}
@@ -767,18 +301,7 @@ func buildNative(f *File, outBin string, cSources []string, blas bool, target st
 	defer os.Remove(tmpC)
 
 	args := []string{"-O2", "-std=c11", tmpC}
-	if metal {
-		tmpM := filepath.Join(os.TempDir(), fmt.Sprintf("aion_%d_metal.m", os.Getpid()))
-		if err := os.WriteFile(tmpM, []byte(aionMetalRuntime), 0644); err != nil {
-			return err
-		}
-		defer os.Remove(tmpM)
-		args = append(args, "-fobjc-arc", tmpM, "-framework", "Metal", "-framework", "Foundation")
-	}
 	args = append(args, cSources...)
-	if blas {
-		args = append(args, "-framework", "Accelerate")
-	}
 	args = append(args, "-o", outBin)
 
 	out, err := exec.Command("/usr/bin/clang", args...).CombinedOutput()
@@ -817,7 +340,7 @@ func usesConcurrency(f *File, reach map[string]bool) bool {
 	return false
 }
 
-func genC(f *File, metal bool) (string, error) {
+func genC(f *File) (string, error) {
 	g := &cgen{
 		structs: make(map[string]*StructDecl),
 		enums:   make(map[string]*EnumDecl),
@@ -835,20 +358,9 @@ func genC(f *File, metal bool) (string, error) {
 	}
 	for _, fn := range f.Funcs {
 		g.funcs[fn.Name] = fn
-		if metal && fn.Attr == "kernel" {
-			if g.kernels == nil {
-				g.kernels = map[string]int{}
-			}
-			g.kernels[fn.Name] = len(g.kernels)
-		}
 	}
-	reach, grads, vjps := g.reachable()
+	reach := g.reachable()
 	customMaps, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
-	var tapeNames []string
-	for n := range g.tapeFn {
-		tapeNames = append(tapeNames, n)
-	}
-	sort.Strings(tapeNames)
 
 	var out bytes.Buffer
 	if !forceAtomicRC && !usesConcurrency(f, reach) {
@@ -915,19 +427,10 @@ func genC(f *File, metal bool) (string, error) {
 	}
 	for _, fn := range f.Funcs {
 		if fn.ExternABI == "C" {
-			fmt.Fprintf(&out, "extern %s;\n", g.sig(fn, fn.Name, ""))
+			fmt.Fprintf(&out, "extern %s;\n", g.sig(fn, fn.Name))
 		} else if reach[fn.Name] {
-			fmt.Fprintf(&out, "static %s;\n", g.sig(fn, cFuncName(fn.Name), ""))
+			fmt.Fprintf(&out, "static %s;\n", g.sig(fn, cFuncName(fn.Name)))
 		}
-	}
-	for _, name := range tapeNames {
-		fmt.Fprintf(&out, "static %s;\n", g.tapeSig(g.funcs[name]))
-	}
-	for _, name := range grads {
-		fmt.Fprintf(&out, "static %s;\n", g.sig(g.funcs[name], "aion_grad_x_"+mangleIdent(name), "_p_"))
-	}
-	for _, k := range vjps {
-		fmt.Fprintf(&out, "static %s;\n", g.vjpSig(g.funcs[k.fn], k.nWrt))
 	}
 	out.WriteString("\n")
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
@@ -945,17 +448,8 @@ func genC(f *File, metal bool) (string, error) {
 
 	for _, fn := range f.Funcs {
 		if fn.ExternABI == "" && reach[fn.Name] {
-			g.emitFn(&out, fn, false)
+			g.emitFn(&out, fn)
 		}
-	}
-	for _, name := range tapeNames {
-		g.emitFn(&out, g.funcs[name], true)
-	}
-	for _, name := range grads {
-		g.emitGradFn(&out, g.funcs[name])
-	}
-	for _, k := range vjps {
-		g.emitVjpFn(&out, g.funcs[k.fn], k.nWrt)
 	}
 	if g.err != nil {
 		return "", g.err
@@ -979,23 +473,9 @@ func genC(f *File, metal bool) (string, error) {
 	return out.String(), nil
 }
 
-// reachable returns the functions called transitively from main and the
-// sorted grad_x targets, and fills g.tapeFn with every fn a grad_x target
-// (transitively) calls; unreachable fns (e.g. shape-only proofs) are not emitted.
-func (g *cgen) reachable() (map[string]bool, []string, []vjpKey) {
+// reachable returns the functions called transitively from main; unreachable fns are not emitted.
+func (g *cgen) reachable() map[string]bool {
 	reach := map[string]bool{}
-	gradSet := map[string]bool{}
-	vjpSet := map[vjpKey]bool{}
-	g.tapeFn = map[string]bool{}
-	var visitTape func(name string)
-	visitTape = func(name string) {
-		fn, ok := g.funcs[name]
-		if !ok || g.tapeFn[name] || fn.ExternABI != "" {
-			return
-		}
-		g.tapeFn[name] = true
-		walkCalls(fn.Body, func(c *CallExpr) { visitTape(c.Callee) })
-	}
 	var visit func(name string)
 	visit = func(name string) {
 		fn, ok := g.funcs[name]
@@ -1004,22 +484,6 @@ func (g *cgen) reachable() (map[string]bool, []string, []vjpKey) {
 		}
 		reach[name] = true
 		walkCalls(fn.Body, func(c *CallExpr) {
-			if c.Callee == "grad_x" && len(c.Args) > 0 {
-				if id, ok := c.Args[0].Expr.(*IdentExpr); ok {
-					gradSet[id.Name] = true
-					visitTape(id.Name)
-				}
-				return
-			}
-			if c.Callee == "value_and_grads" && len(c.Args) >= 2 {
-				if id, ok := c.Args[0].Expr.(*IdentExpr); ok {
-					if lit, ok2 := c.Args[1].Expr.(*IntLitExpr); ok2 {
-						vjpSet[vjpKey{fn: id.Name, nWrt: int(lit.Val)}] = true
-						visitTape(id.Name)
-					}
-				}
-				return
-			}
 			visit(c.Callee)
 			// Also mark any top-level function passed as a first-class value argument reachable!
 			for _, a := range c.Args {
@@ -1044,22 +508,7 @@ func (g *cgen) reachable() (map[string]bool, []string, []vjpKey) {
 			}
 		}
 	}
-	var grads []string
-	for n := range gradSet {
-		grads = append(grads, n)
-	}
-	sort.Strings(grads)
-	var vjps []vjpKey
-	for k := range vjpSet {
-		vjps = append(vjps, k)
-	}
-	sort.Slice(vjps, func(i, j int) bool {
-		if vjps[i].fn != vjps[j].fn {
-			return vjps[i].fn < vjps[j].fn
-		}
-		return vjps[i].nWrt < vjps[j].nWrt
-	})
-	return reach, grads, vjps
+	return reach
 }
 
 func walkCalls(stmts []Stmt, f func(*CallExpr)) {
@@ -1170,11 +619,8 @@ func cFuncName(name string) string {
 }
 
 func valTy(t TypeRef) string {
-	switch t.Name {
-	case "":
+	if t.Name == "" {
 		return "i64"
-	case "Tensor":
-		return "tensor:" + t.DType
 	}
 	return t.Name
 }
@@ -1582,14 +1028,6 @@ func cType(ty string) string {
 		return "AionMapStrI64"
 	case "map:str:str":
 		return "AionMapStrStr"
-	case "tensor:f32":
-		return "AionTensorF32"
-	case "tensor:bf16":
-		return "AionTensorBF16"
-	case "tensor:i32":
-		return "AionTensorI32"
-	case "tensor:node":
-		return "AionTensorN"
 	}
 	if strings.HasPrefix(ty, "slice:") {
 		return "AionSlice_" + strings.TrimPrefix(ty, "slice:")
@@ -1603,12 +1041,11 @@ func (g *cgen) fail(sp Span, format string, a ...any) {
 	}
 }
 
-// sig renders a C signature; grad_x variants prefix params and return the gradient tensor.
 func isMutHandleParam(p Param, ty string) bool {
 	return p.Mode == ModeMut && (strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:"))
 }
 
-func (g *cgen) sig(fn *FnDecl, cname, prefix string) string {
+func (g *cgen) sig(fn *FnDecl, cname string) string {
 	var params []string
 	for _, p := range fn.Params {
 		pt := g.paramValTy(p)
@@ -1616,7 +1053,7 @@ func (g *cgen) sig(fn *FnDecl, cname, prefix string) string {
 		if isMutHandleParam(p, pt) {
 			ct += "*"
 		}
-		params = append(params, ct+" "+prefix+p.Name)
+		params = append(params, ct+" "+p.Name)
 	}
 	if len(params) == 0 {
 		params = append(params, "void")
@@ -1625,31 +1062,7 @@ func (g *cgen) sig(fn *FnDecl, cname, prefix string) string {
 	if len(fn.RetTypes) > 1 {
 		ret = "AionRet_" + mangleIdent(fn.Name)
 	}
-	if prefix != "" {
-		ret = cType(g.valTy(fn.Params[0].Type))
-	}
 	return fmt.Sprintf("%s %s(%s)", ret, cname, strings.Join(params, ", "))
-}
-
-// tapeTy maps a value type to its tape-mode type: f32 tensors hold node ids.
-func tapeTy(ty string) string {
-	if ty == "tensor:f32" {
-		return "tensor:node"
-	}
-	return ty
-}
-
-// tapeSig renders aion_tp_<fn>: fn replayed on the AD tape _T (f32 -> node id).
-func (g *cgen) tapeSig(fn *FnDecl) string {
-	params := []string{"AionTape* _T"}
-	for _, p := range fn.Params {
-		params = append(params, cType(tapeTy(valTy(p.Type)))+" "+p.Name)
-	}
-	ret := tapeTy(valTy(fn.RetType))
-	if ret == "f32" {
-		ret = "i64"
-	}
-	return fmt.Sprintf("%s aion_tp_%s(%s)", cType(ret), strings.ReplaceAll(fn.Name, ".", "__"), strings.Join(params, ", "))
 }
 
 func (g *cgen) push() { g.scopes = append(g.scopes, &cscope{vars: map[string]string{}}) }
@@ -1666,7 +1079,7 @@ func (g *cgen) lookup(name string, sp Span) string {
 	return "i64"
 }
 
-// prologue binds dim params to tensor lengths, checks shapes and requires.
+// prologue binds parameters and emits runtime precondition checks.
 func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 	g.push()
 	g.curMutRefParams = map[string]bool{}
@@ -1674,9 +1087,6 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 	g.projPtrVars = map[string]bool{}
 	for _, p := range fn.Params {
 		ty := g.paramValTy(p)
-		if g.tape {
-			ty = tapeTy(ty)
-		}
 		g.declare(p.Name, ty)
 		if p.Mode == ModeMut && strings.HasPrefix(ty, "ref:") {
 			g.curMutRefParams[p.Name] = true
@@ -1684,31 +1094,6 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 		if isMutHandleParam(p, ty) {
 			g.mutHandleParams[p.Name] = true
 		}
-		if p.Type.Name == "Tensor" && p.Type.DType != "f32" && p.Type.DType != "bf16" && p.Type.DType != "i32" {
-			g.fail(p.Span, "native backend supports Tensor[f32|bf16|i32, ...] only, got %s", p.Type.DType)
-		}
-	}
-	bound := map[string]string{}
-	for _, p := range fn.Params {
-		if p.Type.Name != "Tensor" {
-			continue
-		}
-		r := len(p.Type.Dims)
-		fmt.Fprintf(buf, "    if (%s.rank != %d) aion_fail(\"rank mismatch: %s expects rank %d\");\n", p.Name, r, p.Name, r)
-		for k, d := range p.Type.Dims {
-			if src, ok := bound[d]; ok {
-				fmt.Fprintf(buf, "    if (%s.shape[%d] != %s) aion_fail(\"shape mismatch: %s dim %d != %s (%s)\");\n", p.Name, k, d, p.Name, k, d, src)
-			} else {
-				bound[d] = p.Name
-				fmt.Fprintf(buf, "    const int64_t %s = %s.shape[%d];\n", d, p.Name, k)
-			}
-		}
-	}
-	for _, d := range fn.DimParams {
-		if _, ok := bound[d]; !ok {
-			g.fail(fn.Span, "dim %q of %s is not bound by any tensor parameter", d, fn.Name)
-		}
-		g.declare(d, "i64")
 	}
 	for _, ct := range fn.Contracts {
 		if ct.Kind == "requires" {
@@ -1751,26 +1136,19 @@ func (g *cgen) emitDefers(indent string) {
 	g.inDefer = false
 }
 
-// emitFn emits fn as plain C, or (tape) as aion_tp_<fn> replayed on the AD tape.
-func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
-	g.fn, g.tape, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, tape, nil, nil, nil, 0, false
+// emitFn emits fn as C11.
+func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
+	g.fn, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, 0, false
 	collectDefers(fn.Body, &g.defers)
 	var buf bytes.Buffer
 	g.buf = &buf
-	if tape {
-		fmt.Fprintf(&buf, "static %s {\n", g.tapeSig(fn))
-	} else {
-		fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name), ""))
-	}
+	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
 	g.prologue(&buf, fn)
 	for i := range g.defers {
 		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
 	}
-	if k, ok := g.kernels[fn.Name]; ok && !tape {
-		buf.WriteString(g.metalDispatch(fn, k))
-	}
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" && !tape {
+		if ct.Kind == "ensures" {
 			for _, p := range fn.Params {
 				pt := g.paramValTy(p)
 				if strings.HasPrefix(pt, "structptr:") {
@@ -1788,9 +1166,6 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 	}
 	g.block(fn.Body, "    ", "", false)
 	g.emitDefers("    ")
-	for _, t := range g.scopes[0].owned {
-		fmt.Fprintf(&buf, "    aion_rc_dec(%s.data);\n", t)
-	}
 	for i := len(g.scopes[0].ownedRC) - 1; i >= 0; i-- {
 		rc := g.scopes[0].ownedRC[i]
 		fmt.Fprintf(&buf, "    %s;\n", g.rcDec(rc.name, rc.ty))
@@ -1799,86 +1174,12 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
 	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" {
 		buf.WriteString("    return NULL;\n")
-	} else if strings.HasPrefix(rt, "tensor:") || strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
-		if tape {
-			rt = tapeTy(rt)
-		}
+	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
 	} else {
 		buf.WriteString("    return 0;\n")
 	}
 	buf.WriteString("}\n\n")
-	out.Write(buf.Bytes())
-}
-
-// emitGradFn emits aion_grad_x_<fn>: lift the args onto a fresh tape, run
-// aion_tp_<fn>, then sweep backwards to return d(result)/d(param0).
-func (g *cgen) emitGradFn(out *bytes.Buffer, fn *FnDecl) {
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, "aion_grad_x_"+mangleIdent(fn.Name), "_p_"))
-	buf.WriteString("    AionTape _tape;\n    AionTape* _T = &_tape;\n    aion_tape_init(_T);\n")
-	var args, lifted []string
-	for _, p := range fn.Params {
-		switch valTy(p.Type) {
-		case "f32":
-			fmt.Fprintf(&buf, "    int64_t %s = aion_t_const(_T, _p_%s);\n", p.Name, p.Name)
-		case "tensor:f32":
-			fmt.Fprintf(&buf, "    AionTensorN %s = aion_tensor_node_of(_T, _p_%s);\n", p.Name, p.Name)
-			lifted = append(lifted, p.Name)
-		default:
-			fmt.Fprintf(&buf, "    %s %s = _p_%s;\n", cType(valTy(p.Type)), p.Name, p.Name)
-		}
-		args = append(args, p.Name)
-	}
-	fmt.Fprintf(&buf, "    int64_t _out = aion_tp_%s(_T, %s);\n", mangleIdent(fn.Name), strings.Join(args, ", "))
-	fmt.Fprintf(&buf, "    AionTensorF32 _g = aion_tape_grad(_T, _out, %s);\n", fn.Params[0].Name)
-	for _, n := range lifted {
-		fmt.Fprintf(&buf, "    aion_rc_dec(%s.data);\n", n)
-	}
-	buf.WriteString("    aion_tape_free(_T);\n    return _g;\n}\n\n")
-	out.Write(buf.Bytes())
-}
-
-func (g *cgen) vjpSig(fn *FnDecl, nWrt int) string {
-	var params []string
-	for _, p := range fn.Params {
-		params = append(params, cType(valTy(p.Type))+" _p_"+p.Name)
-	}
-	for i := 0; i < nWrt; i++ {
-		params = append(params, fmt.Sprintf("AionTensorF32 _g_%d", i))
-	}
-	return fmt.Sprintf("float %s(%s)", vjpFuncName(vjpKey{fn: fn.Name, nWrt: nWrt}), strings.Join(params, ", "))
-}
-
-// emitVjpFn emits aion_vjp_<fn>_<nWrt>: one forward+backward pass returning f32 loss
-// and writing gradients for params[0..nWrt-1] into _g_0.._g_{nWrt-1}.
-func (g *cgen) emitVjpFn(out *bytes.Buffer, fn *FnDecl, nWrt int) {
-	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "static %s {\n", g.vjpSig(fn, nWrt))
-	buf.WriteString("    AionTape _tape;\n    AionTape* _T = &_tape;\n    aion_tape_init(_T);\n")
-	var args, lifted []string
-	for _, p := range fn.Params {
-		switch valTy(p.Type) {
-		case "f32":
-			fmt.Fprintf(&buf, "    int64_t %s = aion_t_const(_T, _p_%s);\n", p.Name, p.Name)
-		case "tensor:f32":
-			fmt.Fprintf(&buf, "    AionTensorN %s = aion_tensor_node_of(_T, _p_%s);\n", p.Name, p.Name)
-			lifted = append(lifted, p.Name)
-		default:
-			fmt.Fprintf(&buf, "    %s %s = _p_%s;\n", cType(valTy(p.Type)), p.Name, p.Name)
-		}
-		args = append(args, p.Name)
-	}
-	fmt.Fprintf(&buf, "    int64_t _out = aion_tp_%s(_T, %s);\n", mangleIdent(fn.Name), strings.Join(args, ", "))
-	buf.WriteString("    float _loss = _T->n[_out].val;\n")
-	buf.WriteString("    aion_tape_backward(_T, _out);\n")
-	for i := 0; i < nWrt; i++ {
-		fmt.Fprintf(&buf, "    aion_tape_copy_grad(_T, %s, _g_%d);\n", fn.Params[i].Name, i)
-	}
-	for _, n := range lifted {
-		fmt.Fprintf(&buf, "    aion_rc_dec(%s.data);\n", n)
-	}
-	buf.WriteString("    aion_tape_free(_T);\n    return _loss;\n}\n\n")
 	out.Write(buf.Bytes())
 }
 
@@ -1905,19 +1206,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			cv := g.coerce(c, t, ty)
 			g.flushPre(indent)
-			if strings.HasPrefix(ty, "tensor:") {
-				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, c)
-				if _, fresh := s.Init.(*CallExpr); fresh {
-					sc := g.scopes[len(g.scopes)-1]
-					sc.owned = append(sc.owned, s.Name)
-				}
-			} else if g.isManagedRC(ty) {
+			if g.isManagedRC(ty) {
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, cv)
 				fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(s.Name, ty))
 				sc := g.scopes[len(g.scopes)-1]
 				sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
-			} else if g.tape && ty == "f32" {
-				fmt.Fprintf(buf, "%sint64_t %s = %s;\n", indent, s.Name, g.node(c, t))
 			} else {
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, cv)
 			}
@@ -1946,16 +1239,12 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				if nm == "_" {
 					if g.isManagedRC(ti) {
 						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
-					} else if strings.HasPrefix(ti, "tensor:") {
-						fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, fld)
 					}
 					continue
 				}
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ti), nm, fld)
 				if g.isManagedRC(ti) {
 					sc.ownedRC = append(sc.ownedRC, rcTemp{name: nm, ty: ti})
-				} else if strings.HasPrefix(ti, "tensor:") {
-					sc.owned = append(sc.owned, nm)
 				}
 				g.declare(nm, ti)
 			}
@@ -1982,15 +1271,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				if nm == "_" {
 					if g.isManagedRC(ti) {
 						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
-					} else if strings.HasPrefix(ti, "tensor:") {
-						fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, fld)
 					}
 					continue
 				}
 				if g.isManagedRC(ti) {
 					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(nm, ti), nm)
-				} else if strings.HasPrefix(ti, "tensor:") && g.isOwned(nm) {
-					fmt.Fprintf(buf, "%s{ %s _tmp = %s; aion_rc_dec(%s.data); %s = _tmp; }\n", indent, cType(ti), fld, nm, nm)
 				} else {
 					fmt.Fprintf(buf, "%s%s = %s;\n", indent, nm, fld)
 				}
@@ -2016,18 +1301,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else if g.mutHandleParams[s.Name] || g.projPtrVars[s.Name] {
 				lhs = fmt.Sprintf("(*%s)", s.Name)
 			}
-			switch {
-			case strings.HasPrefix(ty, "tensor:"):
-				if g.isOwned(s.Name) {
-					fmt.Fprintf(buf, "%s{ %s _tmp = %s; aion_rc_dec(%s.data); %s = _tmp; }\n", indent, cType(ty), c, lhs, lhs)
-				} else {
-					fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, c)
-				}
-			case g.isManagedRC(ty):
+			if g.isManagedRC(ty) {
 				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ty), cv, g.rcInc("_new", ty), g.rcDec(lhs, ty), lhs)
-			case g.tape && ty == "f32":
-				fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, g.node(c, t))
-			default:
+			} else {
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, cv)
 			}
 			g.flushTemps(indent)
@@ -2091,22 +1367,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.flushTemps(indent)
 				break
 			}
-			idx := g.flatIndex(s.Base, s.Index, s.Rest)
-			vc, vt := g.expr(s.Value)
-			g.flushPre(indent)
-			switch {
-			case g.tape && bt != "tensor:node":
-				g.fail(s.Span, "grad_x supports element stores only into f32 tensor locals")
-			case g.tape:
-				fmt.Fprintf(buf, "%s%s.data[%s] = %s;\n", indent, s.Base, idx, g.node(vc, vt))
-			case bt == "tensor:i32":
-				fmt.Fprintf(buf, "%s%s.data[%s] = (int32_t)%s;\n", indent, s.Base, idx, g.val(vc, vt, "i64"))
-			case bt == "tensor:bf16":
-				fmt.Fprintf(buf, "%s%s.data[%s] = aion_f32_to_bf16(%s);\n", indent, s.Base, idx, g.val(vc, vt, "f32"))
-			default:
-				fmt.Fprintf(buf, "%s%s.data[%s] = %s;\n", indent, s.Base, idx, g.val(vc, vt, "f32"))
-			}
-			g.flushTemps(indent)
+			g.fail(s.Span, "index assignment on non-slice %q (%s)", s.Base, bt)
 		case *ReturnStmt:
 			g.ret(s, indent, arena)
 		case *IfStmt:
@@ -2132,13 +1393,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		case *SwitchStmt:
 			g.emitSwitch(s, indent, arena)
 		case *WhileStmt:
-			if !g.tape {
-				for _, inv := range s.Invariants {
-					ic, it := g.expr(inv.Expr)
-					g.flushPre(indent)
-					fmt.Fprintf(buf, "%sif (!(%s)) aion_fail(\"loop invariant failed at entry (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
-					g.flushTemps(indent)
-				}
+			for _, inv := range s.Invariants {
+				ic, it := g.expr(inv.Expr)
+				g.flushPre(indent)
+				fmt.Fprintf(buf, "%sif (!(%s)) aion_fail(\"loop invariant failed at entry (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
+				g.flushTemps(indent)
 			}
 			c, t := g.expr(s.Cond)
 			if len(g.stmtTemps) > 0 || g.stmtPre.Len() > 0 {
@@ -2155,22 +1414,17 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.loopScopes = append(g.loopScopes, len(g.scopes))
 			g.block(s.Body, indent+"    ", arena, true)
 			g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
-			if !g.tape {
-				for _, inv := range s.Invariants {
-					ic, it := g.expr(inv.Expr)
-					g.flushPre(indent + "    ")
-					fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"loop invariant failed in body (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
-					g.flushTemps(indent + "    ")
-				}
+			for _, inv := range s.Invariants {
+				ic, it := g.expr(inv.Expr)
+				g.flushPre(indent + "    ")
+				fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"loop invariant failed in body (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
+				g.flushTemps(indent + "    ")
 			}
 			fmt.Fprintf(buf, "%s}\n", indent)
 		case *BreakStmt:
 			if len(g.loopScopes) > 0 {
 				baseIdx := g.loopScopes[len(g.loopScopes)-1]
 				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
-					for _, t := range g.scopes[i].owned {
-						fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, t)
-					}
 					for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
 						rc := g.scopes[i].ownedRC[j]
 						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2182,9 +1436,6 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			if len(g.loopScopes) > 0 {
 				baseIdx := g.loopScopes[len(g.loopScopes)-1]
 				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
-					for _, t := range g.scopes[i].owned {
-						fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, t)
-					}
 					for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
 						rc := g.scopes[i].ownedRC[j]
 						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2265,9 +1516,6 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			g.block(s.Body, inner, arena, false)
 			sc := g.scopes[len(g.scopes)-1]
-			for _, t := range sc.owned {
-				fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", inner, t)
-			}
 			for i := len(sc.ownedRC) - 1; i >= 0; i-- {
 				rc := sc.ownedRC[i]
 				fmt.Fprintf(buf, "%s%s;\n", inner, g.rcDec(rc.name, rc.ty))
@@ -2288,9 +1536,6 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 	}
 	if scoped {
 		sc := g.scopes[len(g.scopes)-1]
-		for _, t := range sc.owned {
-			fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", indent, t)
-		}
 		for i := len(sc.ownedRC) - 1; i >= 0; i-- {
 			rc := sc.ownedRC[i]
 			fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2352,9 +1597,6 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 		}
 		g.block(arm.Body, indent+"        ", arena, false)
 		armScope := g.scopes[len(g.scopes)-1]
-		for _, t := range armScope.owned {
-			fmt.Fprintf(buf, "%s        aion_rc_dec(%s.data);\n", indent, t)
-		}
 		for i := len(armScope.ownedRC) - 1; i >= 0; i-- {
 			rc := armScope.ownedRC[i]
 			fmt.Fprintf(buf, "%s        %s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2372,22 +1614,8 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	fmt.Fprintf(buf, "%s}\n", indent)
 }
 
-func (g *cgen) isOwned(name string) bool {
-	for i := len(g.scopes) - 1; i >= 0; i-- {
-		if _, ok := g.scopes[i].vars[name]; ok {
-			for _, o := range g.scopes[i].owned {
-				if o == name {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return false
-}
-
-// ret releases every owned tensor in open scopes (except a returned one),
-// exits the active arena, and checks ensures against pre-state snapshots.
+// ret releases managed RC locals in open scopes, exits the active arena,
+// and checks ensures against pre-state snapshots.
 func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	buf := g.buf
 	if len(g.fn.RetTypes) > 1 {
@@ -2413,9 +1641,6 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			g.flushTemps(indent + "    ")
 			g.emitDefers(indent + "    ")
 			for i := len(g.scopes) - 1; i >= 0; i-- {
-				for _, o := range g.scopes[i].owned {
-					fmt.Fprintf(buf, "%s    aion_rc_dec(%s.data);\n", indent, o)
-				}
 				for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
 					rc := g.scopes[i].ownedRC[j]
 					fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2435,12 +1660,8 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		fmt.Fprintf(buf, "%s{\n", indent)
 		g.flushPre(indent + "    ")
 		fmt.Fprintf(buf, "%s    AionRet_%s _ret;\n", indent, mangleIdent(g.fn.Name))
-		keep := map[string]bool{}
 		for i, rt := range g.fn.RetTypes {
 			ti := g.valTy(rt)
-			if id, ok := s.Values[i].(*IdentExpr); ok {
-				keep[id.Name] = true
-			}
 			fmt.Fprintf(buf, "%s    _ret.r%d = %s;\n", indent, i, vcs[i])
 			if g.isManagedRC(ti) {
 				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc(fmt.Sprintf("_ret.r%d", i), ti))
@@ -2449,11 +1670,6 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		g.flushTemps(indent + "    ")
 		g.emitDefers(indent + "    ")
 		for i := len(g.scopes) - 1; i >= 0; i-- {
-			for _, o := range g.scopes[i].owned {
-				if !keep[o] {
-					fmt.Fprintf(buf, "%s    aion_rc_dec(%s.data);\n", indent, o)
-				}
-			}
 			for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
 				rc := g.scopes[i].ownedRC[j]
 				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2467,20 +1683,10 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	}
 	c, t := g.expr(s.Value)
 	retTy := g.valTy(g.fn.RetType)
-	if g.tape {
-		retTy = tapeTy(retTy)
-	}
 	cv := g.coerce(c, t, retTy)
 	fmt.Fprintf(buf, "%s{\n", indent)
 	g.flushPre(indent + "    ")
-	if g.tape && retTy == "f32" {
-		fmt.Fprintf(buf, "%s    int64_t _ret = %s;\n", indent, g.node(c, t))
-	} else if strings.HasPrefix(retTy, "tensor:") {
-		if t != retTy {
-			g.fail(s.Span, "returning %s from a fn declared %s", t, retTy)
-		}
-		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), c)
-	} else if g.isManagedRC(retTy) {
+	if g.isManagedRC(retTy) {
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), cv)
 		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc("_ret", retTy))
 	} else {
@@ -2488,16 +1694,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	}
 	g.flushTemps(indent + "    ")
 	g.emitDefers(indent + "    ")
-	keep := ""
-	if id, ok := s.Value.(*IdentExpr); ok {
-		keep = id.Name
-	}
 	for i := len(g.scopes) - 1; i >= 0; i-- {
-		for _, o := range g.scopes[i].owned {
-			if o != keep {
-				fmt.Fprintf(buf, "%s    aion_rc_dec(%s.data);\n", indent, o)
-			}
-		}
 		for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
 			rc := g.scopes[i].ownedRC[j]
 			fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
@@ -2505,10 +1702,6 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	}
 	if arena != "" {
 		fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
-	}
-	if g.tape {
-		fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
-		return
 	}
 	g.usePre = true
 	g.push()
@@ -2547,9 +1740,6 @@ func (g *cgen) coerce(c, t, want string) string {
 
 // val converts an expression of type t to a plain C value of type want.
 func (g *cgen) val(c, t, want string) string {
-	if g.tape && t == "f32" {
-		c = fmt.Sprintf("aion_t_val(_T, %s)", c)
-	}
 	if t == "nil" {
 		return "NULL"
 	}
@@ -2567,14 +1757,6 @@ func (g *cgen) val(c, t, want string) string {
 	return fmt.Sprintf("((%s)%s)", cType(want), c)
 }
 
-// node converts a value of type t to an AD tape node index (tape mode only).
-func (g *cgen) node(c, t string) string {
-	if t == "f32" {
-		return c
-	}
-	return fmt.Sprintf("aion_t_const(_T, %s)", g.val(c, t, "f32"))
-}
-
 func unify(a, b string) string {
 	switch {
 	case a == "f64" || b == "f64":
@@ -2590,8 +1772,6 @@ func unify(a, b string) string {
 	}
 	return "i64"
 }
-
-var tapeOps = map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div"}
 
 func (g *cgen) expr(e Expr) (string, string) {
 	switch ex := e.(type) {
@@ -2679,9 +1859,6 @@ func (g *cgen) expr(e Expr) (string, string) {
 		c, t := g.expr(ex.X)
 		if ex.Op == "!" {
 			return fmt.Sprintf("(!(%s))", g.val(c, t, t)), "bool"
-		}
-		if g.tape && t == "f32" {
-			return fmt.Sprintf("aion_t_neg(_T, %s)", c), "f32"
 		}
 		switch t {
 		case "i8", "i16", "i32", "i64":
@@ -2788,17 +1965,8 @@ func (g *cgen) expr(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("%s_get(%s, %s)", cType(bt), bc, idx), g.sliceElemValTy(bt)
 		}
-		v := fmt.Sprintf("%s.data[%s]", ex.Base, g.flatIndex(ex.Base, ex.Index, ex.Rest))
-		if bt == "tensor:i32" {
-			return fmt.Sprintf("((int64_t)%s)", v), "i64"
-		}
-		if bt == "tensor:bf16" {
-			v = fmt.Sprintf("aion_bf16_to_f32(%s)", v)
-		}
-		if g.tape && bt != "tensor:node" {
-			return fmt.Sprintf("aion_t_const(_T, %s)", v), "f32"
-		}
-		return v, "f32"
+		g.fail(ex.Span, "cannot index expression of type %q", bt)
+		return "0", "i64"
 	case *BinaryExpr:
 		if ex.Op == "&&" || ex.Op == "||" {
 			lc, _ := g.expr(ex.Left)
@@ -2845,13 +2013,6 @@ func (g *cgen) expr(e Expr) (string, string) {
 		ty := unify(lt, rt)
 		switch ex.Op {
 		case "+", "-", "*", "/", "%":
-			if g.tape && ty == "f32" {
-				op, ok := tapeOps[ex.Op]
-				if !ok {
-					g.fail(ex.Span, "operator %s is not differentiable", ex.Op)
-				}
-				return fmt.Sprintf("aion_t_%s(_T, %s, %s)", op, g.node(lc, lt), g.node(rc, rt)), "f32"
-			}
 			if ty == "flit" {
 				return fmt.Sprintf("(%s %s %s)", lc, ex.Op, rc), "flit"
 			}
@@ -2921,9 +2082,6 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("((int64_t)aion_str_cmp(%s, %s))", ac, bc), "i64"
 	case "rsqrt", "sqrt":
 		c, t := unary()
-		if g.tape {
-			return fmt.Sprintf("aion_t_%s(_T, %s)", ex.Callee, g.node(c, t)), "f32"
-		}
 		if t == "f64" {
 			if ex.Callee == "rsqrt" {
 				return fmt.Sprintf("(1.0 / sqrt(%s))", c), "f64"
@@ -2936,9 +2094,6 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("sqrtf(%s)", g.val(c, t, "f32")), "f32"
 	case "exp", "log", "cos", "sin":
 		c, t := unary()
-		if g.tape {
-			return fmt.Sprintf("aion_t_%s(_T, %s)", ex.Callee, g.node(c, t)), "f32"
-		}
 		if t == "f64" {
 			return fmt.Sprintf("%s(%s)", ex.Callee, c), "f64"
 		}
@@ -2950,18 +2105,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		ac, at := argv(0)
 		bc, bt := argv(1)
-		if g.tape {
-			return fmt.Sprintf("aion_t_pow(_T, %s, %s)", g.node(ac, at), g.node(bc, bt)), "f32"
-		}
 		if at == "f64" || bt == "f64" {
 			return fmt.Sprintf("pow(%s, %s)", g.val(ac, at, "f64"), g.val(bc, bt, "f64")), "f64"
 		}
 		return fmt.Sprintf("powf(%s, %s)", g.val(ac, at, "f32"), g.val(bc, bt, "f32")), "f32"
 	case "f32":
 		c, t := unary()
-		if g.tape {
-			return g.node(c, t), "f32"
-		}
 		return g.val(c, t, "f32"), "f32"
 	case "f64", "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64":
 		c, t := unary()
@@ -2992,72 +2141,6 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "print_f64":
 		c, t := unary()
 		return fmt.Sprintf("(printf(\"%%.17g\", %s), 0LL)", g.val(c, t, "f64")), "i64"
-	case "tensor_f32":
-		var vals []string
-		for i := range ex.Args {
-			c, t := argv(i)
-			vals = append(vals, g.val(c, t, "f32"))
-		}
-		return fmt.Sprintf("aion_tensor_from_f32(%d, (const float[]){%s})", len(vals), strings.Join(vals, ", ")), "tensor:f32"
-	case "tensor_zeros_f32":
-		var dims []string
-		for i := range ex.Args {
-			c, t := argv(i)
-			dims = append(dims, g.val(c, t, "i64"))
-		}
-		shape := fmt.Sprintf("%d, (const int64_t[]){%s}", len(dims), strings.Join(dims, ", "))
-		if g.tape {
-			return fmt.Sprintf("aion_tensor_zeros_node_s(_T, %s)", shape), "tensor:node"
-		}
-		return fmt.Sprintf("aion_tensor_zeros_f32_s(%s)", shape), "tensor:f32"
-	case "matmul_f32":
-		if len(ex.Args) != 5 {
-			g.fail(ex.Span, "matmul_f32 expects 5 arguments")
-			return "0", "tensor:f32"
-		}
-		var av []string
-		for i := range ex.Args {
-			c, t := argv(i)
-			if i >= 2 {
-				c = g.val(c, t, "i64")
-			}
-			if g.tape && i < 2 && t != "tensor:node" {
-				g.fail(ex.Span, "grad_x: matmul_f32 operands must be f32 tensors")
-			}
-			av = append(av, c)
-		}
-		if g.tape {
-			return fmt.Sprintf("aion_t_matmul(_T, %s)", strings.Join(av, ", ")), "tensor:node"
-		}
-		return fmt.Sprintf("aion_matmul_f32(%s)", strings.Join(av, ", ")), "tensor:f32"
-	case "tensor_save_f32", "tensor_load_f32":
-		if len(ex.Args) != 2 {
-			g.fail(ex.Span, "%s expects (path, tensor|len)", ex.Callee)
-			return "0", "i64"
-		}
-		p, _ := argv(0)
-		c, t := argv(1)
-		if ex.Callee == "tensor_save_f32" {
-			return fmt.Sprintf("aion_tensor_save_f32((%s).data, %s)", p, c), "i64"
-		}
-		return fmt.Sprintf("aion_tensor_load_f32((%s).data, %s)", p, g.val(c, t, "i64")), "tensor:f32"
-	case "tensor_to_bf16", "tensor_to_f32":
-		c, _ := unary()
-		return fmt.Sprintf("aion_%s(%s)", ex.Callee, c), "tensor:" + strings.TrimPrefix(ex.Callee, "tensor_to_")
-	case "tensor_save_bf16":
-		if len(ex.Args) != 2 {
-			g.fail(ex.Span, "tensor_save_bf16 expects (path, tensor)")
-			return "0", "i64"
-		}
-		p, _ := argv(0)
-		c, _ := argv(1)
-		return fmt.Sprintf("aion_tensor_save_bf16((%s).data, %s)", p, c), "i64"
-	case "print_tensor":
-		c, t := unary()
-		if t == "tensor:i32" {
-			return fmt.Sprintf("aion_print_tensor_i32(%s)", c), "i64"
-		}
-		return fmt.Sprintf("aion_print_tensor_f32(%s)", c), "i64"
 	case "args_len":
 		return "aion_args_len()", "i64"
 	case "args_get":
@@ -3123,8 +2206,6 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return fmt.Sprintf("(%s).len", c), "i64"
 		case strings.HasPrefix(t, "slice:"), strings.HasPrefix(t, "map:"):
 			return fmt.Sprintf("(%s)->len", c), "i64"
-		case strings.HasPrefix(t, "tensor:"):
-			return fmt.Sprintf("(%s).len", c), "i64"
 		default:
 			g.fail(ex.Span, "len() unsupported on type %q", t)
 			return "0LL", "i64"
@@ -3434,79 +2515,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "file_read_bytes":
 		if len(ex.Args) != 3 {
 			g.fail(ex.Span, "file_read_bytes expects (path, offset, count)")
-			return "0", "tensor:i32"
+			return "NULL", "slice:i64"
 		}
 		p, _ := argv(0)
 		oc, ot := argv(1)
 		nc, nt := argv(2)
-		return fmt.Sprintf("aion_file_read_bytes((%s).data, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
-	case "tensor_zeros_i32":
-		var dims []string
-		for i := range ex.Args {
-			c, t := argv(i)
-			dims = append(dims, g.val(c, t, "i64"))
-		}
-		return fmt.Sprintf("aion_tensor_zeros_i32_s(%d, (const int64_t[]){%s})", len(dims), strings.Join(dims, ", ")), "tensor:i32"
-	case "shard_len_u16":
-		c, _ := unary()
-		return fmt.Sprintf("aion_shard_len_u16((%s).data)", c), "i64"
-	case "shard_load_u16":
-		if len(ex.Args) != 3 {
-			g.fail(ex.Span, "shard_load_u16 expects (path, offset, count)")
-			return "0", "tensor:i32"
-		}
-		p, _ := argv(0)
-		oc, ot := argv(1)
-		nc, nt := argv(2)
-		return fmt.Sprintf("aion_shard_load_u16((%s).data, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "tensor:i32"
-	case "safetensors_load_f32":
-		if len(ex.Args) != 2 {
-			g.fail(ex.Span, "safetensors_load_f32 expects (path, name)")
-			return "0", "tensor:f32"
-		}
-		p, _ := argv(0)
-		n, _ := argv(1)
-		return fmt.Sprintf("aion_safetensors_load_f32((%s).data, (%s).data)", p, n), "tensor:f32"
-	case "safetensors_save":
-		if len(ex.Args) < 3 || len(ex.Args)%2 == 0 {
-			g.fail(ex.Span, "safetensors_save expects (path, name0, t0, name1, t1, ...)")
-			return "0", "i64"
-		}
-		p, _ := argv(0)
-		var ents []string
-		for i := 1; i < len(ex.Args); i += 2 {
-			n, _ := argv(i)
-			c, t := argv(i + 1)
-			if t != "tensor:f32" && t != "tensor:bf16" {
-				g.fail(ex.Args[i+1].Span, "safetensors_save: %s is not an f32/bf16 tensor", t)
-			}
-			bf := 0
-			if t == "tensor:bf16" {
-				bf = 1
-			}
-			ents = append(ents, fmt.Sprintf("{(%s).data, %d, %s.data, %s.len, %s.rank, %s.shape}", n, bf, c, c, c, c))
-		}
-		return fmt.Sprintf("aion_safetensors_save((%s).data, %d, (const AionStEntry[]){%s})", p, len(ents), strings.Join(ents, ", ")), "i64"
-	case "grad_x":
-		target := g.funcs[ex.Args[0].Expr.(*IdentExpr).Name]
-		return fmt.Sprintf("aion_grad_x_%s(%s)", mangleIdent(target.Name), g.args(target, ex.Args[1:])), valTy(target.Params[0].Type)
-	case "value_and_grads":
-		target := g.funcs[ex.Args[0].Expr.(*IdentExpr).Name]
-		nWrt := int(ex.Args[1].Expr.(*IntLitExpr).Val)
-		nP := len(target.Params)
-		inArgs := g.args(target, ex.Args[2:2+nP])
-		var gArgs []string
-		for i := 0; i < nWrt; i++ {
-			gc, _ := g.expr(ex.Args[2+nP+i].Expr)
-			gArgs = append(gArgs, gc)
-		}
-		all := inArgs
-		if all != "" && len(gArgs) > 0 {
-			all += ", " + strings.Join(gArgs, ", ")
-		} else if len(gArgs) > 0 {
-			all = strings.Join(gArgs, ", ")
-		}
-		return fmt.Sprintf("%s(%s)", vjpFuncName(vjpKey{fn: target.Name, nWrt: nWrt}), all), "f32"
+		return g.hoistTemp(fmt.Sprintf("aion_file_read_bytes((%s).data, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "slice:i64"), "slice:i64"
 	}
 	if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
 		recvName := ex.Callee[:idx]
@@ -3582,28 +2596,6 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 		g.fail(ex.Span, "unknown function %q", ex.Callee)
 		return "0", "i64"
-	}
-	if g.tape {
-		if fn.ExternABI != "" {
-			g.fail(ex.Span, "grad_x cannot differentiate through extern fn %q", ex.Callee)
-		}
-		var av []string
-		for i, a := range ex.Args {
-			c, t := g.expr(a.Expr)
-			switch pt := tapeTy(valTy(fn.Params[i].Type)); {
-			case pt == "f32":
-				av = append(av, g.node(c, t))
-			case strings.HasPrefix(pt, "tensor:"):
-				if t != pt {
-					g.fail(a.Span, "grad_x: %s argument to %s must be a %s", t, fn.Name, pt)
-				}
-				av = append(av, c)
-			default:
-				av = append(av, g.val(c, t, pt))
-			}
-		}
-		rt := tapeTy(valTy(fn.RetType))
-		return fmt.Sprintf("aion_tp_%s(_T, %s)", strings.ReplaceAll(fn.Name, ".", "__"), strings.Join(av, ", ")), rt
 	}
 	name := cFuncName(fn.Name)
 	if fn.ExternABI == "C" {
@@ -3729,17 +2721,6 @@ func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, r
 	return exprStr, retTy
 }
 
-// flatIndex renders the row-major flat offset of base[first, rest...].
-func (g *cgen) flatIndex(base string, first Expr, rest []Expr) string {
-	c, t := g.expr(first)
-	idx := g.val(c, t, "i64")
-	for k, e := range rest {
-		c, t := g.expr(e)
-		idx = fmt.Sprintf("(%s * %s.shape[%d] + %s)", idx, base, k+1, g.val(c, t, "i64"))
-	}
-	return idx
-}
-
 func (g *cgen) varRef(name string) string {
 	if g.byRefVars[name] {
 		return fmt.Sprintf("(*_e->%s)", name)
@@ -3788,8 +2769,6 @@ func (g *cgen) lvalueAddr(e Expr) (string, string, bool) {
 
 func (g *cgen) argOne(p Param, c, t, pt string) string {
 	switch {
-	case strings.HasPrefix(pt, "tensor:"):
-		return c
 	case strings.HasPrefix(pt, "structptr:"):
 		if strings.HasPrefix(t, "structptr:") || strings.HasPrefix(t, "ref:") {
 			return c

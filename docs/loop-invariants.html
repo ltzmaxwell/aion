@@ -53,18 +53,18 @@
     <span class="kw">return</span> i
 }
 
-<span class="kw">func</span> main() <span class="ty">i64</span> {
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()
     s := sum_to(<span class="nm">10</span>)
     c := count_to(<span class="nm">7</span>)
-    out := tensor_f32(<span class="ty">f32</span>(s), <span class="ty">f32</span>(c))
-    print_tensor(out)
+    _ = io.println(<span class="st">&quot;sum_to(10)=&quot;</span> + i64_to_str(s) + <span class="st">&quot; count_to(7)=&quot;</span> + i64_to_str(c))
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
   </table>
 
   <div class="terminal"><pre><span class="cmd">$ aionc build examples/08_loop_invariants.ao -o app &amp;&amp; ./app</span>
-45 7</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/08_loop_invariants.ao</span>
+sum_to(10)=45 count_to(7)=7</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/08_loop_invariants.ao</span>
 status: &quot;proven&quot;  (10 obligations proven, 0 unknown)
   [proven] sum_to:14 (invariant_base)
   [proven] sum_to:15 (invariant_base)
@@ -74,8 +74,8 @@ status: &quot;proven&quot;  (10 obligations proven, 0 unknown)
   [proven] count_to:31 (invariant_base)
   [proven] count_to:31 (invariant_step)
   [proven] count_to:27 (ensures)
-  [proven] main:39 (requires -&gt; sum_to)
-  [proven] main:40 (requires -&gt; count_to)</pre></div>
+  [proven] main:40 (requires -&gt; sum_to)
+  [proven] main:41 (requires -&gt; count_to)</pre></div>
 
   <div class="pager">
     <div><a href="inline-contracts.html">&larr; Inline Proofs (requires / ensures)</a></div>
@@ -88,7 +88,7 @@ status: &quot;proven&quot;  (10 obligations proven, 0 unknown)
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Loops can carry inline `invariant` clauses verified by induction:\n// Aion proves each invariant holds at loop entry (`invariant_base`),\n// is preserved by the loop body (`invariant_step`), and combines\n// `invariant && !cond` after the loop to discharge `ensures`.\npackage main\n\nfunc sum_to(n i64) i64\n    requires n >= 0\n    ensures  result >= 0\n{\n    var i i64 = 0\n    var acc i64 = 0\n    for i < n\n        invariant i >= 0 && i <= n\n        invariant acc >= 0\n    {\n        acc += i\n        i++\n    }\n    return acc\n}\n\n// Here `invariant i <= n` combined with loop exit `!(i < n)` proves\n// `result == n` statically!\nfunc count_to(n i64) i64\n    requires n >= 0\n    ensures  result == n\n{\n    var i i64 = 0\n    for i < n\n        invariant i >= 0 && i <= n\n    {\n        i++\n    }\n    return i\n}\n\nfunc main() i64 {\n    s := sum_to(10)\n    c := count_to(7)\n    out := tensor_f32(f32(s), f32(c))\n    print_tensor(out)\n    return 0\n}\n";
+const RAW_CODE = "// Loops can carry inline `invariant` clauses verified by induction:\n// Aion proves each invariant holds at loop entry (`invariant_base`),\n// is preserved by the loop body (`invariant_step`), and combines\n// `invariant && !cond` after the loop to discharge `ensures`.\npackage main\n\nfunc sum_to(n i64) i64\n    requires n >= 0\n    ensures  result >= 0\n{\n    var i i64 = 0\n    var acc i64 = 0\n    for i < n\n        invariant i >= 0 && i <= n\n        invariant acc >= 0\n    {\n        acc += i\n        i++\n    }\n    return acc\n}\n\n// Here `invariant i <= n` combined with loop exit `!(i < n)` proves\n// `result == n` statically!\nfunc count_to(n i64) i64\n    requires n >= 0\n    ensures  result == n\n{\n    var i i64 = 0\n    for i < n\n        invariant i >= 0 && i <= n\n    {\n        i++\n    }\n    return i\n}\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n    s := sum_to(10)\n    c := count_to(7)\n    _ = io.println(\"sum_to(10)=\" + i64_to_str(s) + \" count_to(7)=\" + i64_to_str(c))\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

@@ -125,15 +125,6 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 			return "map[string]string"
 		}
 		return "map[string]int64"
-	case "Tensor":
-		switch t.DType {
-		case "i32":
-			return "[]int32"
-		case "f64":
-			return "[]float64"
-		default:
-			return "[]float32"
-		}
 	}
 	if _, ok := g.structs[t.Name]; ok && asParam {
 		return "*" + t.Name
@@ -201,19 +192,6 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(buf, "func %s%s(%s) %s {\n", recvStr, fnName, strings.Join(params, ", "), ret)
 	} else {
 		fmt.Fprintf(buf, "func %s%s(%s) {\n", recvStr, fnName, strings.Join(params, ", "))
-	}
-
-	// Bind symbolic dim parameters to slice lengths
-	bound := map[string]bool{}
-	for _, p := range fn.Params {
-		if p.Type.Name != "Tensor" || len(p.Type.Dims) == 0 {
-			continue
-		}
-		d := p.Type.Dims[0]
-		if !bound[d] {
-			bound[d] = true
-			fmt.Fprintf(buf, "\t%s := int64(len(%s))\n", d, p.Name)
-		}
 	}
 
 	g.block(buf, fn.Body, "\t")
@@ -376,20 +354,6 @@ func (g *gnogen) call(ex *CallExpr) string {
 	case "i64":
 		if len(ex.Args) == 1 {
 			return fmt.Sprintf("int64(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "tensor_f32":
-		var vals []string
-		for _, a := range ex.Args {
-			vals = append(vals, g.expr(a.Expr))
-		}
-		return fmt.Sprintf("[]float32{%s}", strings.Join(vals, ", "))
-	case "tensor_zeros_f32":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("make([]float32, %s)", g.expr(ex.Args[0].Expr))
-		}
-	case "tensor_zeros_i32":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("make([]int32, %s)", g.expr(ex.Args[0].Expr))
 		}
 	case "make_map_str_i64":
 		return "make(map[string]int64)"

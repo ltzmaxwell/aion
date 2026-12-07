@@ -1,19 +1,25 @@
 // _Aion by Example_ is a hands-on introduction to Aion using
 // annotated, runnable programs — modeled after Go by Example.
 //
-// Every Aion program belongs to a `package` and starts in `main()`.
+// Every Aion program belongs to a `package` and receives its OS
+// capabilities explicitly through `main(os OS)`.
 // Every compiled native binary checks `aion_live_allocs == 0` on exit
 // to guarantee zero memory leaks without a garbage collector.
 package main
 
-// `func main() i64` returns the process exit code (`0` = success).
-func main() i64 {
-    // `print_str` writes UTF-8/ASCII text directly to stdout.
-    print_str("hello world\n")
+// `func main(os OS) i64` runs cleanly under `--strict-caps` and returns
+// the process exit code (`0` = success).
+func main(os OS) i64 {
+    // Obtain the console `IO` capability ticket from `os`.
+    var io IO = os.io()
+    _ = io.println("hello world")
 
     // `:=` creates an immutable binding with inferred type.
-    // `tensor_f32(...)` allocates an RC-owned `Tensor[f32]` freed automatically at scope exit.
-    v := tensor_f32(1.0, 2.0, 3.0)
-    print_tensor(v)
+    // Slices (`[]i64`) are RC-owned value types freed automatically at scope exit.
+    var nums []i64 = make([]i64, 0)
+    push(mut nums, 1)
+    push(mut nums, 2)
+    push(mut nums, 3)
+    _ = io.println("len=" + i64_to_str(len(nums)) + " sum=" + i64_to_str(nums[0] + nums[1] + nums[2]))
     return 0
 }

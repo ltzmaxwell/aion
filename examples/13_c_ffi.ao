@@ -1,6 +1,7 @@
 // Aion interoperates directly with C libraries via `extern "C" func`
 // with zero marshaling overhead (~2.4 ns/call).
 // Link C files with `aionc build --c-src examples/c_helper.c`.
+// Note: ambient `extern "C"` calls are explicitly refused under `--strict-caps`.
 package main
 
 // Declares `int64_t c_mul_add(int64_t a, int64_t b, int64_t c)` from `c_helper.c`.
@@ -9,7 +10,9 @@ extern "C" func c_mul_add(a, b, c i64) i64
 func main() i64 {
     r1 := c_mul_add(6, 7, 0)
     r2 := c_mul_add(10, 10, 23)
-    out := tensor_f32(f32(r1), f32(r2))
-    print_tensor(out)
+    print_i64(r1)
+    print_str(" ")
+    print_i64(r2)
+    print_str("\n")
     return 0
 }

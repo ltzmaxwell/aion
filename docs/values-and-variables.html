@@ -26,20 +26,20 @@
     <tbody>
       <tr><td class="docs"><p>Aion has concise Go-style value declarations with explicit immutability: <code>:=</code> binds an immutable value, while <code>var</code> binds a mutable variable that can be reassigned.</p></td><td class="code"><pre><span class="kw">package</span> main
 
-<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Immutable bindings (<code>:=</code>): reassigning <code>a</code> is a compile error (<code>E103<em>IMMUTABLE</em>MUT</code>).</p></td><td class="code"><pre>    a := <span class="nm">40</span>
-    b := <span class="nm">2</span></pre></td></tr><tr><td class="docs"><p>Mutable variables (<code>var</code>) support explicit types (<code>i64</code>, <code>f32</code>, <code>f64</code>) or type inference.</p></td><td class="code"><pre>    <span class="kw">var</span> total <span class="ty">i64</span> = a + b
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>Immutable bindings (<code>:=</code>): reassigning <code>a</code> is a compile error (<code>E103<em>IMMUTABLE</em>MUT</code>).</p></td><td class="code"><pre>    a := <span class="nm">40</span>
+    b := <span class="nm">2</span></pre></td></tr><tr><td class="docs"><p>Mutable variables (<code>var</code>) support explicit types (<code>i8..u64</code>, <code>f32</code>, <code>f64</code>, <code>bool</code>, <code>str</code>) or type inference.</p></td><td class="code"><pre>    <span class="kw">var</span> total <span class="ty">i64</span> = a + b
     total = total + <span class="nm">8</span>
 
-    <span class="kw">var</span> pi <span class="ty">f32</span> = <span class="nm">3.14159</span>
-    half := pi * <span class="nm">0.5</span></pre></td></tr><tr><td class="docs"><p>Cast between numeric types with <code>f32(...)</code>, <code>f64(...)</code>, and <code>i64(...)</code>.</p></td><td class="code"><pre>    out := tensor_f32(<span class="ty">f32</span>(total), half, <span class="ty">f32</span>(<span class="ty">i64</span>(pi)))
-    print_tensor(out)
+    <span class="kw">var</span> pi <span class="ty">f64</span> = <span class="nm">3.14159</span>
+    half := pi * <span class="nm">0.5</span></pre></td></tr><tr><td class="docs"><p>Cast between numeric types explicitly with <code>i64(...)</code>, <code>f64(...)</code>, <code>u8(...)</code>, etc.</p></td><td class="code"><pre>    _ = io.println(<span class="st">&quot;total=&quot;</span> + i64_to_str(total) + <span class="st">&quot; half=&quot;</span> + f64_to_str(half) + <span class="st">&quot; trunc=&quot;</span> + i64_to_str(<span class="ty">i64</span>(pi)))
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
   </table>
 
   <div class="terminal"><pre><span class="cmd">$ aionc build examples/02_values_vars.ao -o app &amp;&amp; ./app</span>
-50 1.5707950592041016 3</pre></div>
+total=50 half=1.570795 trunc=3</pre></div>
 
   <div class="pager">
     <div><a href="hello-world.html">&larr; Hello World</a></div>
@@ -52,7 +52,7 @@
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Aion has concise Go-style value declarations with explicit\n// immutability: `:=` binds an immutable value, while `var` binds\n// a mutable variable that can be reassigned.\npackage main\n\nfunc main() i64 {\n    // Immutable bindings (`:=`): reassigning `a` is a compile error\n    // (`E103_IMMUTABLE_MUT`).\n    a := 40\n    b := 2\n\n    // Mutable variables (`var`) support explicit types (`i64`, `f32`, `f64`)\n    // or type inference.\n    var total i64 = a + b\n    total = total + 8\n\n    var pi f32 = 3.14159\n    half := pi * 0.5\n\n    // Cast between numeric types with `f32(...)`, `f64(...)`, and `i64(...)`.\n    out := tensor_f32(f32(total), half, f32(i64(pi)))\n    print_tensor(out)\n    return 0\n}\n";
+const RAW_CODE = "// Aion has concise Go-style value declarations with explicit\n// immutability: `:=` binds an immutable value, while `var` binds\n// a mutable variable that can be reassigned.\npackage main\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // Immutable bindings (`:=`): reassigning `a` is a compile error\n    // (`E103_IMMUTABLE_MUT`).\n    a := 40\n    b := 2\n\n    // Mutable variables (`var`) support explicit types (`i8..u64`, `f32`, `f64`, `bool`, `str`)\n    // or type inference.\n    var total i64 = a + b\n    total = total + 8\n\n    var pi f64 = 3.14159\n    half := pi * 0.5\n\n    // Cast between numeric types explicitly with `i64(...)`, `f64(...)`, `u8(...)`, etc.\n    _ = io.println(\"total=\" + i64_to_str(total) + \" half=\" + f64_to_str(half) + \" trunc=\" + i64_to_str(i64(pi)))\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

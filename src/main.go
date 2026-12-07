@@ -11,12 +11,12 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-mlir|emit-metal|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
 	if cmd != "test" && len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-mlir|emit-metal|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	asJSON := false
@@ -32,8 +32,6 @@ func main() {
 	var runArgs []string
 	tol := 1e-5
 	var pos []string
-	blas := false
-	target := ""
 
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
@@ -62,12 +60,6 @@ func main() {
 				i++
 				cSources = append(cSources, args[i])
 			}
-		case "--target=ascend":
-			target = "ascend"
-		case "--target=metal":
-			target = "metal"
-		case "--blas":
-			blas = true
 		case "--dep-cert":
 			if i+1 < len(args) {
 				i++
@@ -108,7 +100,7 @@ func main() {
 		}
 	}
 	if cmd == "test" {
-		os.Exit(runTests(pos, depCerts, cSources, blas, target, verbose, asJSON))
+		os.Exit(runTests(pos, depCerts, cSources, verbose, asJSON))
 	}
 	if len(pos) > 0 {
 		filePath = pos[0]
@@ -250,7 +242,7 @@ func main() {
 			os.Exit(1)
 		}
 		tmpBin := filepath.Join(tmpDir, "prog")
-		if err := buildNative(f, tmpBin, cSources, blas, target); err != nil {
+		if err := buildNative(f, tmpBin, cSources); err != nil {
 			_ = os.RemoveAll(tmpDir)
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -273,26 +265,10 @@ func main() {
 		}
 		os.Exit(0)
 	case "build":
-		if err := buildNative(f, outBin, cSources, blas, target); err != nil {
+		if err := buildNative(f, outBin, cSources); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		os.Exit(0)
-	case "emit-metal":
-		out, err := emitMetal(f)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Print(out)
-		os.Exit(0)
-	case "emit-mlir":
-		out, err := emitMLIR(f, target)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		fmt.Print(out)
 		os.Exit(0)
 	case "emit-gno":
 		out, err := emitGno(f)
@@ -310,7 +286,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "usage: aionc port-eval [--tol 1e-5] [--dep-cert c.json] [--json] [--py-arg arg] <file.ao> <ref.py>")
 			os.Exit(2)
 		}
-		os.Exit(runPortEval(f, pos[1], pyArgs, tol, cSources, blas, target, asJSON))
+		os.Exit(runPortEval(f, pos[1], pyArgs, tol, cSources, asJSON))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		os.Exit(2)

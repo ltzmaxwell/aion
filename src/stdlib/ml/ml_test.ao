@@ -1,0 +1,48 @@
+package ml
+
+func test_tensor_matmul_and_ops() {
+    // 2x3 * 3x2 = 2x2
+    var a Tensor = zeros(2, 3)
+    set(mut a, 0, 0, 1.0)
+    set(mut a, 0, 1, 2.0)
+    set(mut a, 0, 2, 3.0)
+    set(mut a, 1, 0, 4.0)
+    set(mut a, 1, 1, 5.0)
+    set(mut a, 1, 2, 6.0)
+
+    var b Tensor = zeros(3, 2)
+    set(mut b, 0, 0, 7.0)
+    set(mut b, 0, 1, 8.0)
+    set(mut b, 1, 0, 9.0)
+    set(mut b, 1, 1, 10.0)
+    set(mut b, 2, 0, 11.0)
+    set(mut b, 2, 1, 12.0)
+
+    c := matmul(a, b)
+    assert(c.rows == 2 && c.cols == 2)
+    assert(get(c, 0, 0) == 58.0)
+    assert(get(c, 0, 1) == 64.0)
+    assert(get(c, 1, 0) == 139.0)
+    assert(get(c, 1, 1) == 154.0)
+
+    // Value semantics (CoW): copying & mutating a copy doesn't mutate original
+    var a2 Tensor = a
+    set(mut a2, 0, 0, -5.0)
+    assert(get(a, 0, 0) == 1.0)
+    assert(get(a2, 0, 0) == -5.0)
+
+    r := relu(a2)
+    assert(get(r, 0, 0) == 0.0)
+    assert(get(r, 0, 1) == 2.0)
+}
+
+func test_softmax_and_argmax() {
+    var logits Tensor = zeros(1, 3)
+    set(mut logits, 0, 0, 1.0)
+    set(mut logits, 0, 1, 3.0)
+    set(mut logits, 0, 2, 2.0)
+    probs := softmax_row(logits, 0)
+    assert(len(probs) == 3)
+    assert(argmax(probs) == 1)
+    assert(probs[1] > probs[2] && probs[2] > probs[0])
+}

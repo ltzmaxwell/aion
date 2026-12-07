@@ -13,7 +13,9 @@ func classify(x i64) i64 {
     }
 }
 
-func main() i64 {
+func main(os OS) i64 {
+    var io IO = os.io()
+
     // Sum the squares of 1..5 using a `for` loop.
     var i i64 = 1
     var sum i64 = 0
@@ -28,13 +30,11 @@ func main() i64 {
         rem -= 2
     }
 
-    out := tensor_f32(
-        f32(classify(-9)),
-        f32(classify(0)),
-        f32(classify(7)),
-        f32(sum),
-        f32(rem),
+    _ = io.println(
+        i64_to_str(classify(-9)) + " " +
+        i64_to_str(classify(0)) + " " +
+        i64_to_str(classify(7)) + " sum=" +
+        i64_to_str(sum) + " rem=" + i64_to_str(rem),
     )
-    print_tensor(out)
     return 0
 }

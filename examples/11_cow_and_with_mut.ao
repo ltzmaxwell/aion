@@ -1,0 +1,39 @@
+// Slices (`[]T`) and Maps (`Map[K,V]`) in Aion have true Copy-on-Write
+// value semantics: copying a slice is O(1), and mutating a shared copy
+// detaches automatically (`rc == 1` mutates in place; `rc > 1` clones).
+// Use `with mut v := target { ... }` for zero-copy in-place projection.
+package main
+
+type Account struct {
+    balance i64
+}
+
+func credit(mut a Account, amt i64) i64
+    requires amt > 0
+    ensures  result == a.balance + amt
+{
+    a.balance = a.balance + amt
+    return a.balance
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+
+    // 1. Copy-on-Write slice value semantics: mutating `b` never alters `a`!
+    var a []i64 = make([]i64, 0)
+    push(mut a, 10)
+    push(mut a, 20)
+    var b []i64 = a
+    push(mut b, 99)
+    _ = io.println("len(a)=" + i64_to_str(len(a)) + " len(b)=" + i64_to_str(len(b)))
+
+    // 2. Scoped `with mut` zero-copy projection inside a slice of structs:
+    //    `accts` is locked for the block so aliasing `accts` is refused (`E102`).
+    var accts []Account = make([]Account, 0)
+    push(mut accts, Account{balance: 100})
+    with mut acc := accts[0] {
+        _ = credit(mut acc, 50)
+    }
+    _ = io.println("accts[0].balance=" + i64_to_str(accts[0].balance))
+    return 0
+}

@@ -5,16 +5,16 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 
 | # | Topic | Source | Live Verified Output |
 | :-: | :--- | :--- | :--- |
-| 1 | [Hello World](../docs/hello-world.html) | [01_hello.ao](01_hello.ao) | `hello world · 1 2 3` |
-| 2 | [Values & Variables](../docs/values-and-variables.html) | [02_values_vars.ao](02_values_vars.ao) | `50 1.5707950592041016 3` |
-| 3 | [If / Else & For Loops](../docs/control-flow.html) | [03_control_flow.ao](03_control_flow.ao) | `-1 0 1 55 2` |
+| 1 | [Hello World](../docs/hello-world.html) | [01_hello.ao](01_hello.ao) | `hello world · len=3 sum=6` |
+| 2 | [Values & Variables](../docs/values-and-variables.html) | [02_values_vars.ao](02_values_vars.ao) | `total=50 half=1.570795 trunc=3` |
+| 3 | [If / Else & For Loops](../docs/control-flow.html) | [03_control_flow.ao](03_control_flow.ao) | `-1 0 1 sum=55 rem=2` |
 | 4 | [Booleans & Bitwise Operators](../docs/booleans-and-bitwise.html) | [15_booleans_bitwise.ao](15_booleans_bitwise.ao) | `flags=36 masked=4 flipped=43 shifted=21 ok=1` |
 | 5 | [Break & Continue (Zero-GC)](../docs/break-and-continue.html) | [16_break_continue.ao](16_break_continue.ao) | `odd_sum=25 kept=#1 #3 #5 #7 #9` |
-| 6 | [Functions & Grouped Params](../docs/functions.html) | [04_functions.ao](04_functions.ao) | `0 4 10 12.5` |
+| 6 | [Functions & Grouped Params](../docs/functions.html) | [04_functions.ao](04_functions.ao) | `0 4 10 mid=12.5` |
 | 7 | [Multiple Return Values](../docs/multiple-return-values.html) | [26_multiple_return_values.ao](26_multiple_return_values.ao) | `ok:   port=8080 err_len=0 · fail: port=0 err=invalid port: 99999 · discard: port=443 · pair: host=aion.land path=/r/bank ok=1` |
 | 8 | [Recursion & Contracts](../docs/recursion.html) | [30_recursion.ao](30_recursion.ao) | `fact(7)=5040 fib(10)=55 · bsearch(14)=3 bsearch(10)=-1` |
 | 9 | [Defer (LIFO Cleanup)](../docs/defer.html) | [21_defer.ao](21_defer.ao) | `abort -> [unlock] [close-db] commit -> [unlock] [close-db]` |
-| 10 | [Structs](../docs/structs.html) | [05_structs.ao](05_structs.ao) | `7 10 6 16` |
+| 10 | [Structs](../docs/structs.html) | [05_structs.ao](05_structs.ao) | `d1=7 p=(10,6) d2=16` |
 | 11 | [Struct Methods](../docs/methods.html) | [20_methods.ao](20_methods.ao) | `balance=275 available=225` |
 | 12 | [Interfaces (Structural Dispatch)](../docs/interfaces.html) | [31_interfaces.ao](31_interfaces.ao) | `rect area=12.000000 perim=14.000000 · circle area=78.539749 perim=31.415899` |
 | 13 | [Stateful Iterators (Ref[T] + Interface)](../docs/stateful-iterators.html) | [34_stateful_iterators.ao](34_stateful_iterators.ao) | `range_sum=20 fib_sum=33` |
@@ -27,9 +27,9 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 | 20 | [Error Handling](../docs/errors.html) | [32_error_handling.ao](32_error_handling.ao) | `100/4=25 · 100/0 err=division by zero · fee(250)=ok · fee(-5)=negative bps: -5 · fee(12000)=exceeds 10000 bps: 12000` |
 | 21 | [RC Heap References (Ref[T] & Trees)](../docs/rc-heap-refs.html) | [27_rc_heap_refs.ao](27_rc_heap_refs.ao) | `v1_count=3 v2_count=4 · v1_dave=-1 v2_dave=40 · sorted_v2=alice:10,bob:20,charlie:30,dave:40` |
 | 22 | [Deterministic Maps & SHA-256](../docs/maps-and-sha256.html) | [22_maps_sha256.ao](22_maps_sha256.ao) | `summary=alice=125,bob=50,charlie=30 · sha256=aba8576f22a33705510c5845b3ffd6c3787fde28c34bf605fb479ce293fb1072` |
-| 23 | [Borrowing, Mut, Move & Regions](../docs/borrowing-and-regions.html) | [06_borrowing.ao](06_borrowing.ao) | `15 42` |
-| 24 | [Inline Proofs (requires / ensures)](../docs/inline-contracts.html) | [07_contracts.ao](07_contracts.ao) | `0 90` |
-| 25 | [Inductive Loop Invariants](../docs/loop-invariants.html) | [08_loop_invariants.ao](08_loop_invariants.ao) | `45 7` |
+| 23 | [Borrowing, Mut, Move & Regions](../docs/borrowing-and-regions.html) | [06_borrowing.ao](06_borrowing.ao) | `counter=15 captured=42` |
+| 24 | [Inline Proofs (requires / ensures)](../docs/inline-contracts.html) | [07_contracts.ao](07_contracts.ao) | `clamp=0 steps=90` |
+| 25 | [Inductive Loop Invariants](../docs/loop-invariants.html) | [08_loop_invariants.ao](08_loop_invariants.ao) | `sum_to(10)=45 count_to(7)=7` |
 | 26 | [Verified State Machines (aion.land)](../docs/verified-state-machines.html) | [36_realm_state_machine.ao](36_realm_state_machine.ao) | `height=3 supply=1650 · alice=1250 bob=400 · root=6892c76449f30137a05fd711ad8ad6e8d0c5b0627ef0952fda49bd608dee6ab6` |
 | 27 | [Gno / gnoprove Bridge (emit-gno)](../docs/gnoprove-bridge.html) | [14_gnoprove.ao](14_gnoprove.ao) | `250 1 250` |
 | 28 | [Command-Line Arguments](../docs/command-line-arguments.html) | [28_cli_args.ao](28_cli_args.ao) | `argc=4 · flag: mode = fast · flag: verbose = true · pos:  aion.land` |
@@ -41,10 +41,10 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 | 34 | [Persistent Merkle AVL Tree & Proofs (std/avl)](../docs/merkle-avl-tree.html) | [39_merkle_avl.ao](39_merkle_avl.ao) | `v1=1000 v2=1250 size=4 · proof_ok=1 forged=0 steps=2` |
 | 35 | [TM2 Consensus & AionVM Smart Contracts](../docs/tm2-and-aionvm.html) | [40_tm2_aionvm.ao](40_tm2_aionvm.ao) | `out=hello aion (#1) height=2 · proof_ok=1 chain_ok=1` |
 | 36 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
-| 37 | [Tensors, Shapes & bf16](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `32 8 · 4 4 10 8` |
-| 38 | [Reverse-Mode Autodiff](../docs/autodiff.html) | [10_autodiff.ao](10_autodiff.ao) | `1 -2 3 4 · 1 · -1 3 · -1 1` |
-| 39 | [Single-Source GPU & NPU Kernels](../docs/gpu-npu-kernels.html) | [11_kernels.ao](11_kernels.ao) | `2.5 4.5 6.5 8.5` |
-| 40 | [Checkpoints (.safetensors)](../docs/safetensors.html) | [12_safetensors.ao](12_safetensors.ao) | `1 -2.5 3.25 0.5 · 1 -2.5 3.25 0.5` |
+| 37 | [Capability Tickets & Sandbox (OS / IO / Dir / Rand)](../docs/capabilities.html) | [10_capabilities.ao](10_capabilities.ao) | `seeded roll_sum(42) = 8 · 01_hello.ao exists = 1` |
+| 38 | [CoW Value Semantics & Scoped with mut](../docs/cow-and-with-mut.html) | [11_cow_and_with_mut.ao](11_cow_and_with_mut.ao) | `len(a)=2 len(b)=3 · accts[0].balance=150` |
+| 39 | [Checked Arithmetic, i8..u64, f64 & wrap_add](../docs/checked-math.html) | [12_checked_math.ao](12_checked_math.ao) | `widen_sum(200, 55) = 255 · wrap_add(INT64_MAX, 1) = -9223372036854775808 · f64(0.1+0.2) = 0.30000000000000004` |
+| 40 | [Pure-Aion Tensors (std/ml)](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `c[0,0]=4 c[1,1]=8 argmax_row1=0` |
 
 ## Rebuild & Verify All Examples
 

@@ -90,7 +90,7 @@ func discoverTestGroups(targets []string) ([][]string, error) {
 	return groups, nil
 }
 
-func runTests(targets []string, depCerts []string, cSources []string, blas bool, target string, verbose bool, asJSON bool) int {
+func runTests(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool) int {
 	if len(targets) == 0 {
 		targets = []string{"./..."}
 	}
@@ -247,7 +247,7 @@ func runTests(targets []string, depCerts []string, cSources []string, blas bool,
 		}
 
 		testBin := filepath.Join(tmpParent, "test_bin")
-		if err := buildNative(u.File, testBin, cSources, blas, target); err != nil {
+		if err := buildNative(u.File, testBin, cSources); err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, err)
 			cleanCerts()
 			_ = os.RemoveAll(tmpParent)

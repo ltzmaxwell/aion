@@ -3,22 +3,23 @@
 // a mutable variable that can be reassigned.
 package main
 
-func main() i64 {
+func main(os OS) i64 {
+    var io IO = os.io()
+
     // Immutable bindings (`:=`): reassigning `a` is a compile error
     // (`E103_IMMUTABLE_MUT`).
     a := 40
     b := 2
 
-    // Mutable variables (`var`) support explicit types (`i64`, `f32`, `f64`)
+    // Mutable variables (`var`) support explicit types (`i8..u64`, `f32`, `f64`, `bool`, `str`)
     // or type inference.
     var total i64 = a + b
     total = total + 8
 
-    var pi f32 = 3.14159
+    var pi f64 = 3.14159
     half := pi * 0.5
 
-    // Cast between numeric types with `f32(...)`, `f64(...)`, and `i64(...)`.
-    out := tensor_f32(f32(total), half, f32(i64(pi)))
-    print_tensor(out)
+    // Cast between numeric types explicitly with `i64(...)`, `f64(...)`, `u8(...)`, etc.
+    _ = io.println("total=" + i64_to_str(total) + " half=" + f64_to_str(half) + " trunc=" + i64_to_str(i64(pi)))
     return 0
 }

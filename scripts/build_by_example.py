@@ -62,23 +62,23 @@ SECTIONS = [
         ("40_tm2_aionvm.ao", "tm2-and-aionvm", "TM2 Consensus & AionVM Smart Contracts", {"deps": ["crypto", "avl", "tm2", "aionvm"]}),
         ("13_c_ffi.ao", "c-ffi", "Zero-Overhead C FFI", {"c_src": "examples/c_helper.c"}),
     ]),
-    ("Tensors, Autodiff & Accelerators", [
-        ("09_tensors.ao", "tensors", "Tensors, Shapes & bf16", {}),
-        ("10_autodiff.ao", "autodiff", "Reverse-Mode Autodiff", {}),
-        ("11_kernels.ao", "gpu-npu-kernels", "Single-Source GPU & NPU Kernels", {"kernels": True}),
-        ("12_safetensors.ao", "safetensors", "Checkpoints (.safetensors)", {}),
+    ("Boundaries, Determinism & Pure Stdlib", [
+        ("10_capabilities.ao", "capabilities", "Capability Tickets & Sandbox (OS / IO / Dir / Rand)", {}),
+        ("11_cow_and_with_mut.ao", "cow-and-with-mut", "CoW Value Semantics & Scoped with mut", {"cert": True}),
+        ("12_checked_math.ao", "checked-math", "Checked Arithmetic, i8..u64, f64 & wrap_add", {"cert": True}),
+        ("09_tensors.ao", "tensors", "Pure-Aion Tensors (std/ml)", {"deps": ["ml"]}),
     ]),
 ]
 
 EXAMPLES = [item for _, items in SECTIONS for item in items]
 
 KEYWORDS = {
-    "package", "import", "type", "struct", "interface", "enum", "match", "func", "fn", "pure", "kernel", "extern",
-    "var", "let", "if", "else", "for", "while", "break", "continue", "defer", "return", "region",
-    "mut", "move", "borrow", "sink", "dim", "true", "false", "nil", "new",
+    "package", "import", "type", "struct", "interface", "enum", "match", "func", "fn", "pure", "extern",
+    "var", "let", "if", "else", "for", "while", "break", "continue", "defer", "return", "region", "with",
+    "mut", "move", "borrow", "sink", "scoped", "true", "false", "nil", "new",
 }
 CONTRACTS = {"requires", "ensures", "invariant"}
-TYPES = {"i64", "i32", "u8", "f32", "f64", "bool", "str", "Tensor", "Map", "Ref", "bf16"}
+TYPES = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str", "Map", "Ref", "OS", "IO", "Dir", "Net", "Clock", "Rand", "Spawn"}
 
 TOKEN_RE = re.compile(
     r'(?P<comment>//[^\n]*)'
@@ -242,14 +242,6 @@ def execute_example(filename: str, opts: dict, tmpdir: str, dep_certs: dict):
             callee = f" -> {ob['callee']}" if ob.get("callee") else ""
             summary.append(f"  [proven] {ob['fn']}:{ob['line']} ({ob['kind']}{callee})")
         blocks.append((f"$ aionc check --emit-cert out.cert.json {rel}", "\n".join(summary)))
-
-    if opts.get("kernels"):
-        msl, _ = run_cmd([AIONC, "emit-metal", rel])
-        blocks.append((f"$ aionc emit-metal {rel}", msl.strip()))
-        hivm, _ = run_cmd([AIONC, "emit-mlir", "--target=ascend", rel])
-        # Extract the @scale_bias kernel from the MLIR module
-        m = re.search(r"  func\.func @scale_bias.*?  \}", hivm, re.S)
-        blocks.append((f"$ aionc emit-mlir --target=ascend {rel}", m.group(0) if m else hivm.strip()))
 
     if opts.get("emit_gno"):
         gno, _ = run_cmd([AIONC, "emit-gno", rel])

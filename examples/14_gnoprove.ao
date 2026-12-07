@@ -32,7 +32,11 @@ func main() i64 {
     var a = Vault{balance: 100, limit: 500}
     bal := deposit(mut a, 150)
     ok := can_withdraw(a, 200)
-    out := tensor_f32(f32(bal), f32(ok), f32(a.balance))
-    print_tensor(out)
+    print_i64(bal)
+    print_str(" ")
+    print_i64(ok)
+    print_str(" ")
+    print_i64(a.balance)
+    print_str("\n")
     return 0
 }

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Checked Arithmetic, i8..u64, f64 &amp; wrap_add</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>39. Checked Arithmetic, i8..u64, f64 &amp; wrap_add</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Integer arithmetic (<code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>%</code>) in Aion traps cleanly on overflow and division-by-zero by default so every SMT proof over Z is sound on real hardware. Use <code>wrap<em>add</code> / <code>wrap</em>sub</code> / <code>wrap_mul</code> when modular wraparound (e.g. hashing or VM emulation) is intentional.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Fixed-width <code>u8</code> carries automatic bit-width bounds (<code>0 &lt;= x &lt;= 255</code>) in the prover!</p></td><td class="code"><pre><span class="kw">func</span> widen_sum(a <span class="ty">u8</span>, b <span class="ty">u8</span>) <span class="ty">i64</span>
+    <span class="ct">ensures</span> result &gt;= <span class="nm">0</span> &amp;&amp; result &lt;= <span class="nm">510</span>
+{
+    <span class="kw">return</span> <span class="ty">i64</span>(a) + <span class="ty">i64</span>(b)
+}
+
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()
+    <span class="kw">var</span> x <span class="ty">u8</span> = <span class="ty">u8</span>(<span class="nm">200</span>)
+    <span class="kw">var</span> y <span class="ty">u8</span> = <span class="ty">u8</span>(<span class="nm">55</span>)
+    _ = io.println(<span class="st">&quot;widen_sum(200, 55) = &quot;</span> + i64_to_str(widen_sum(x, y)))</pre></td></tr><tr><td class="docs"><p>Explicit wrapping arithmetic (no trap):</p></td><td class="code"><pre>    w := wrap_add(<span class="nm">9223372036854775807</span>, <span class="nm">1</span>)
+    _ = io.println(<span class="st">&quot;wrap_add(INT64_MAX, 1) = &quot;</span> + i64_to_str(w))</pre></td></tr><tr><td class="docs"><p>Exact IEEE-754 f64 with shortest-round-trip formatting:</p></td><td class="code"><pre>    <span class="kw">var</span> f <span class="ty">f64</span> = <span class="nm">0.1</span> + <span class="nm">0.2</span>
+    _ = io.println(<span class="st">&quot;f64(0.1+0.2) = &quot;</span> + f64_to_str(f))
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/12_checked_math.ao -o app &amp;&amp; ./app</span>
+widen_sum(200, 55) = 255
+wrap_add(INT64_MAX, 1) = -9223372036854775808
+f64(0.1+0.2) = 0.30000000000000004</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/12_checked_math.ao</span>
+status: &quot;proven&quot;  (1 obligations proven, 0 unknown)
+  [proven] widen_sum:9 (ensures)</pre></div>
+
+  <div class="pager">
+    <div><a href="cow-and-with-mut.html">&larr; CoW Value Semantics &amp; Scoped with mut</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="tensors.html">Pure-Aion Tensors (std/ml) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/12_checked_math.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Integer arithmetic (`+`, `-`, `*`, `/`, `%`) in Aion traps cleanly on\n// overflow and division-by-zero by default so every SMT proof over Z is\n// sound on real hardware. Use `wrap_add` / `wrap_sub` / `wrap_mul` when\n// modular wraparound (e.g. hashing or VM emulation) is intentional.\npackage main\n\n// Fixed-width `u8` carries automatic bit-width bounds (`0 <= x <= 255`) in the prover!\nfunc widen_sum(a u8, b u8) i64\n    ensures result >= 0 && result <= 510\n{\n    return i64(a) + i64(b)\n}\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n    var x u8 = u8(200)\n    var y u8 = u8(55)\n    _ = io.println(\"widen_sum(200, 55) = \" + i64_to_str(widen_sum(x, y)))\n\n    // Explicit wrapping arithmetic (no trap):\n    w := wrap_add(9223372036854775807, 1)\n    _ = io.println(\"wrap_add(INT64_MAX, 1) = \" + i64_to_str(w))\n\n    // Exact IEEE-754 f64 with shortest-round-trip formatting:\n    var f f64 = 0.1 + 0.2\n    _ = io.println(\"f64(0.1+0.2) = \" + f64_to_str(f))\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

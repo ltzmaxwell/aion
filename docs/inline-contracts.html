@@ -24,7 +24,7 @@
 
   <table class="annotated">
     <tbody>
-      <tr><td class="docs"><p>Aion includes a fast Tier-1 compile-time prover (<code>aionc check</code>) for inline <code>requires</code> and <code>ensures</code> contracts — with path-sensitive <code>if</code> reasoning, relational inequalities, concrete counterexamples (<code>E302</code>), and SHA-256 proof certificates (<code>--emit-cert</code>).</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>The prover verifies every return path satisfies <code>ensures</code> under <code>requires</code>.</p></td><td class="code"><pre><span class="kw">func</span> clamp_proven(x, lo, hi <span class="ty">i64</span>) <span class="ty">i64</span>
+      <tr><td class="docs"><p>Aion includes a built-in compile-time prover (<code>aionc check</code>) for inline <code>requires</code> and <code>ensures</code> contracts — with path-sensitive <code>if</code> reasoning, relational inequalities, concrete counterexamples (<code>E302</code>), and SHA-256 proof certificates (<code>--emit-cert</code>).</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>The prover verifies every return path satisfies <code>ensures</code> under <code>requires</code>.</p></td><td class="code"><pre><span class="kw">func</span> clamp_proven(x, lo, hi <span class="ty">i64</span>) <span class="ty">i64</span>
     <span class="ct">requires</span> lo &lt;= hi
     <span class="ct">ensures</span>  result &gt;= lo &amp;&amp; result &lt;= hi
 {
@@ -42,23 +42,23 @@
     <span class="kw">return</span> total - warmup
 }
 
-<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Call sites are statically verified against each callee&#x27;s <code>requires</code>. Passing <code>decay<em>steps(10, 10)</code> fails at compile time with <code>E301</em>CONTRACT_VIOLATION</code>.</p></td><td class="code"><pre>    c := clamp_proven(-<span class="nm">3</span>, <span class="nm">0</span>, <span class="nm">10</span>)
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>Call sites are statically verified against each callee&#x27;s <code>requires</code>. Passing <code>decay<em>steps(10, 10)</code> fails at compile time with <code>E301</em>CONTRACT_VIOLATION</code>.</p></td><td class="code"><pre>    c := clamp_proven(-<span class="nm">3</span>, <span class="nm">0</span>, <span class="nm">10</span>)
     steps := decay_steps(<span class="nm">100</span>, <span class="nm">10</span>)
 
-    out := tensor_f32(<span class="ty">f32</span>(c), <span class="ty">f32</span>(steps))
-    print_tensor(out)
+    _ = io.println(<span class="st">&quot;clamp=&quot;</span> + i64_to_str(c) + <span class="st">&quot; steps=&quot;</span> + i64_to_str(steps))
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
   </table>
 
   <div class="terminal"><pre><span class="cmd">$ aionc build examples/07_contracts.ao -o app &amp;&amp; ./app</span>
-0 90</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/07_contracts.ao</span>
+clamp=0 steps=90</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/07_contracts.ao</span>
 status: &quot;proven&quot;  (4 obligations proven, 0 unknown)
   [proven] clamp_proven:10 (ensures)
   [proven] decay_steps:25 (ensures)
-  [proven] main:33 (requires -&gt; clamp_proven)
-  [proven] main:34 (requires -&gt; decay_steps)</pre></div>
+  [proven] main:35 (requires -&gt; clamp_proven)
+  [proven] main:36 (requires -&gt; decay_steps)</pre></div>
 
   <div class="pager">
     <div><a href="borrowing-and-regions.html">&larr; Borrowing, Mut, Move &amp; Regions</a></div>
@@ -71,7 +71,7 @@ status: &quot;proven&quot;  (4 obligations proven, 0 unknown)
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Aion includes a fast Tier-1 compile-time prover (`aionc check`) for\n// inline `requires` and `ensures` contracts \u2014 with path-sensitive `if`\n// reasoning, relational inequalities, concrete counterexamples (`E302`),\n// and SHA-256 proof certificates (`--emit-cert`).\npackage main\n\n// The prover verifies every return path satisfies `ensures` under `requires`.\nfunc clamp_proven(x, lo, hi i64) i64\n    requires lo <= hi\n    ensures  result >= lo && result <= hi\n{\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\n\n// Relational contract: `total >= warmup + 1` guarantees strictly positive\n// decay steps at compile time.\nfunc decay_steps(total, warmup i64) i64\n    requires warmup >= 0 && total >= warmup + 1\n    ensures  result >= 1\n{\n    return total - warmup\n}\n\nfunc main() i64 {\n    // Call sites are statically verified against each callee's `requires`.\n    // Passing `decay_steps(10, 10)` fails at compile time with `E301_CONTRACT_VIOLATION`.\n    c := clamp_proven(-3, 0, 10)\n    steps := decay_steps(100, 10)\n\n    out := tensor_f32(f32(c), f32(steps))\n    print_tensor(out)\n    return 0\n}\n";
+const RAW_CODE = "// Aion includes a built-in compile-time prover (`aionc check`) for\n// inline `requires` and `ensures` contracts \u2014 with path-sensitive `if`\n// reasoning, relational inequalities, concrete counterexamples (`E302`),\n// and SHA-256 proof certificates (`--emit-cert`).\npackage main\n\n// The prover verifies every return path satisfies `ensures` under `requires`.\nfunc clamp_proven(x, lo, hi i64) i64\n    requires lo <= hi\n    ensures  result >= lo && result <= hi\n{\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\n\n// Relational contract: `total >= warmup + 1` guarantees strictly positive\n// decay steps at compile time.\nfunc decay_steps(total, warmup i64) i64\n    requires warmup >= 0 && total >= warmup + 1\n    ensures  result >= 1\n{\n    return total - warmup\n}\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // Call sites are statically verified against each callee's `requires`.\n    // Passing `decay_steps(10, 10)` fails at compile time with `E301_CONTRACT_VIOLATION`.\n    c := clamp_proven(-3, 0, 10)\n    steps := decay_steps(100, 10)\n\n    _ = io.println(\"clamp=\" + i64_to_str(c) + \" steps=\" + i64_to_str(steps))\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

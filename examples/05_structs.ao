@@ -29,7 +29,9 @@ func translate(mut p Point, dx, dy i64) i64 {
     return p.x + p.y
 }
 
-func main() i64 {
+func main(os OS) i64 {
+    var io IO = os.io()
+
     // Named struct literal (positional `Point{3, -4}` also works).
     var p = Point{x: 3, y: -4}
     d1 := manhattan(p)
@@ -37,7 +39,8 @@ func main() i64 {
     translate(mut p, 7, 10)
     d2 := manhattan(p)
 
-    out := tensor_f32(f32(d1), f32(p.x), f32(p.y), f32(d2))
-    print_tensor(out)
+    _ = io.println(
+        "d1=" + i64_to_str(d1) + " p=(" + i64_to_str(p.x) + "," + i64_to_str(p.y) + ") d2=" + i64_to_str(d2),
+    )
     return 0
 }

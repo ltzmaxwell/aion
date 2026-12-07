@@ -48,8 +48,12 @@
     <span class="kw">var</span> a = Vault{balance: <span class="nm">100</span>, limit: <span class="nm">500</span>}
     bal := deposit(<span class="kw">mut</span> a, <span class="nm">150</span>)
     ok := can_withdraw(a, <span class="nm">200</span>)
-    out := tensor_f32(<span class="ty">f32</span>(bal), <span class="ty">f32</span>(ok), <span class="ty">f32</span>(a.balance))
-    print_tensor(out)
+    print_i64(bal)
+    print_str(<span class="st">&quot; &quot;</span>)
+    print_i64(ok)
+    print_str(<span class="st">&quot; &quot;</span>)
+    print_i64(a.balance)
+    print_str(<span class="st">&quot;\n&quot;</span>)
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
@@ -85,8 +89,12 @@ func main() int64 {
 	a := Vault{balance: 100, limit: 500}
 	bal := deposit(&amp;a, 150)
 	ok := can_withdraw(&amp;a, 200)
-	out := []float32{float32(bal), float32(ok), float32(a.balance)}
-	print_tensor(out)
+	print_i64(bal)
+	print_str(&quot; &quot;)
+	print_i64(ok)
+	print_str(&quot; &quot;)
+	print_i64(a.balance)
+	print_str(&quot;\n&quot;)
 	return 0
 }</pre></div>
 
@@ -101,7 +109,7 @@ func main() int64 {
   </footer>
 </div>
 <script>
-const RAW_CODE = "// `aionc emit-gno` bridges Aion to `ltzmaxwell/gnoprove` (Viper/Silicon + Z3).\n// Because Aion tracks `mut` vs read-only borrows in its type system, it\n// auto-generates `// @ preserves owns(...)` and `// @ preserves reads(...)`\n// annotations alongside `requires` and `ensures` in `gofmt`-clean `.gno`!\npackage main\n\ntype Vault struct {\n    balance i64\n    limit   i64\n}\n\n// `mut v Vault` -> `v *Vault` + `// @ preserves owns(v.balance) && owns(v.limit)`\nfunc deposit(mut v Vault, amt i64) i64\n    requires v.balance >= 0 && amt >= 0 && v.balance + amt <= v.limit\n    ensures  result >= 0 && result <= v.limit\n{\n    v.balance = v.balance + amt\n    return v.balance\n}\n\n// Read-only `v Vault` -> `v *Vault` + `// @ preserves reads(v.balance) && reads(v.limit)`\nfunc can_withdraw(v Vault, amt i64) i64\n    requires v.balance >= 0 && amt >= 0\n{\n    if v.balance >= amt {\n        return 1\n    }\n    return 0\n}\n\nfunc main() i64 {\n    var a = Vault{balance: 100, limit: 500}\n    bal := deposit(mut a, 150)\n    ok := can_withdraw(a, 200)\n    out := tensor_f32(f32(bal), f32(ok), f32(a.balance))\n    print_tensor(out)\n    return 0\n}\n";
+const RAW_CODE = "// `aionc emit-gno` bridges Aion to `ltzmaxwell/gnoprove` (Viper/Silicon + Z3).\n// Because Aion tracks `mut` vs read-only borrows in its type system, it\n// auto-generates `// @ preserves owns(...)` and `// @ preserves reads(...)`\n// annotations alongside `requires` and `ensures` in `gofmt`-clean `.gno`!\npackage main\n\ntype Vault struct {\n    balance i64\n    limit   i64\n}\n\n// `mut v Vault` -> `v *Vault` + `// @ preserves owns(v.balance) && owns(v.limit)`\nfunc deposit(mut v Vault, amt i64) i64\n    requires v.balance >= 0 && amt >= 0 && v.balance + amt <= v.limit\n    ensures  result >= 0 && result <= v.limit\n{\n    v.balance = v.balance + amt\n    return v.balance\n}\n\n// Read-only `v Vault` -> `v *Vault` + `// @ preserves reads(v.balance) && reads(v.limit)`\nfunc can_withdraw(v Vault, amt i64) i64\n    requires v.balance >= 0 && amt >= 0\n{\n    if v.balance >= amt {\n        return 1\n    }\n    return 0\n}\n\nfunc main() i64 {\n    var a = Vault{balance: 100, limit: 500}\n    bal := deposit(mut a, 150)\n    ok := can_withdraw(a, 200)\n    print_i64(bal)\n    print_str(\" \")\n    print_i64(ok)\n    print_str(\" \")\n    print_i64(a.balance)\n    print_str(\"\\n\")\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

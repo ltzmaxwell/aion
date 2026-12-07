@@ -42,8 +42,16 @@ func main() i64 {
     ok2 := can_withdraw(a, 300)
     rem := transfer(mut a, mut b, 80)
 
-    out := tensor_f32(f32(bal1), f32(ok1), f32(ok2), f32(a.balance), f32(b.balance))
-    print_tensor(out)
+    print_i64(bal1)
+    print_str(" ")
+    print_i64(ok1)
+    print_str(" ")
+    print_i64(ok2)
+    print_str(" ")
+    print_i64(a.balance)
+    print_str(" ")
+    print_i64(b.balance)
+    print_str("\n")
     if rem == 170 && a.balance == 170 && b.balance == 130 {
         return 0
     }

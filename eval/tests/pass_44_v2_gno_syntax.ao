@@ -1,8 +1,8 @@
 package main
 
-// M18 Gate 64: Aion v0.2 Go/Gno-evolved syntax:
+// M18 Gate 64: Aion Go/Gno-evolved syntax:
 // `func`, grouped params `x, lo, hi i64`, no `->`, `:=` immutable, `var x i64 = 0`,
-// `for` with `invariant`, `i++`, `+=`, default read-only borrow, `pure func`, `kernel func`.
+// `for` with `invariant`, `i++`, `+=`, default read-only borrow, `pure func`.
 func clamp(x, lo, hi i64) i64
     requires lo <= hi
     ensures  result >= lo && result <= hi
@@ -32,19 +32,13 @@ func sum_to(n i64) i64
     return acc
 }
 
-pure func quad_loss[D dim](x Tensor[f32, D]) f32 {
-    var acc f32 = 0.0
+pure func scale2(x []f32, mut y []f32)
+    requires len(x) == len(y)
+{
     var i i64 = 0
-    for i < D {
-        acc += 0.5 * x[i] * x[i]
-        i++
-    }
-    return acc
-}
-
-kernel func scale2[D dim](x Tensor[f32, D], mut y Tensor[f32, D]) {
-    var i i64 = 0
-    for i < D {
+    for i < len(x)
+        invariant i >= 0 && i <= len(x)
+    {
         y[i] = x[i] * 2.0
         i++
     }
@@ -55,15 +49,40 @@ func main() i64 {
     c2 := clamp(7, 0, 10)
     s := sum_to(10)
 
-    x := tensor_f32(1.0, -2.0, 3.0, 4.0)
-    dx := grad_x(quad_loss, x)
+    var x []f32 = make([]f32, 4)
+    x[0] = 1.0
+    x[1] = -2.0
+    x[2] = 3.0
+    x[3] = 4.0
 
-    var y = tensor_zeros_f32(4)
-    scale2(x, mut y)
+    var y []f32 = make([]f32, 4)
+    if len(x) == len(y) {
+        scale2(x, mut y)
+    }
 
-    hdr := tensor_f32(f32(c1), f32(c2), f32(s))
-    print_tensor(hdr)
-    print_tensor(dx)
-    print_tensor(y)
+    print_i64(c1)
+    print_str(" ")
+    print_i64(c2)
+    print_str(" ")
+    print_i64(s)
+    print_str("\n")
+    var i i64 = 0
+    for i < 4 {
+        if i > 0 {
+            print_str(" ")
+        }
+        print_f32(x[i])
+        i++
+    }
+    print_str("\n")
+    i = 0
+    for i < 4 {
+        if i > 0 {
+            print_str(" ")
+        }
+        print_f32(y[i])
+        i++
+    }
+    print_str("\n")
     return 0
 }

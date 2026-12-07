@@ -135,7 +135,7 @@ func (p *Parser) expectKeyword(kw string) (Token, *Diagnostic) {
 
 func isReturnStopKeyword(s string) bool {
 	switch s {
-	case "requires", "ensures", "fn", "func", "pure", "kernel", "extern", "type", "enum":
+	case "requires", "ensures", "fn", "func", "pure", "extern", "type", "enum":
 		return true
 	}
 	return false
@@ -354,7 +354,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			return nil, err
 		}
 		fn.Attr = attr.Text
-	} else if p.peek().Kind == TokIdent && (p.peek().Text == "pure" || p.peek().Text == "kernel") {
+	} else if p.peek().Kind == TokIdent && p.peek().Text == "pure" {
 		fn.Attr = p.next().Text
 	}
 	if p.peek().Kind == TokIdent && p.peek().Text == "extern" {
@@ -415,54 +415,12 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		fn.Name = nameTok.Text
 	}
 
-	// Optional symbolic dim parameters: [B: dim, T: dim] or [B, T dim] or [D dim]
-	if p.peek().Kind == TokLBracket {
-		p.next()
-		for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
-			var group []string
-			for {
-				dTok, err := p.expectIdent()
-				if err != nil {
-					return nil, err
-				}
-				group = append(group, dTok.Text)
-				if p.peek().Kind == TokComma {
-					p.next()
-					continue
-				}
-				break
-			}
-			if p.peek().Kind == TokColon {
-				p.next()
-			}
-			if _, err := p.expectKeyword("dim"); err != nil {
-				return nil, err
-			}
-			fn.DimParams = append(fn.DimParams, group...)
-			if p.peek().Kind == TokComma {
-				p.next()
-			}
-		}
-		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
-			return nil, err
-		}
-	}
-
 	if _, err := p.expectKind(TokLParen, "("); err != nil {
 		return nil, err
 	}
 	for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 		pm := ModeValue
-		mem := ""
 		sp := p.peek().Span
-		if p.peek().Kind == TokAt {
-			p.next()
-			attr, err := p.expectIdent()
-			if err != nil {
-				return nil, err
-			}
-			mem = attr.Text
-		}
 		if p.peek().Kind == TokIdent {
 			switch p.peek().Text {
 			case "borrow":
@@ -496,9 +454,6 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		ty, err := p.parseType()
 		if err != nil {
 			return nil, err
-		}
-		if ty.Mem == "" && mem != "" {
-			ty.Mem = mem
 		}
 		for i, nm := range names {
 			psp := nm.Span
@@ -596,15 +551,6 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 }
 
 func (p *Parser) parseType() (TypeRef, *Diagnostic) {
-	mem := ""
-	if p.peek().Kind == TokAt {
-		p.next()
-		m, err := p.expectIdent()
-		if err != nil {
-			return TypeRef{}, err
-		}
-		mem = m.Text
-	}
 	if p.peek().Kind == TokLBracket {
 		lb := p.next()
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
@@ -618,7 +564,7 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if elem.Name == "Ref" && elem.DType != "" {
 			dt = "Ref:" + elem.DType
 		}
-		return TypeRef{Name: "Slice", DType: dt, Mem: mem, Span: lb.Span}, nil
+		return TypeRef{Name: "Slice", DType: dt, Span: lb.Span}, nil
 	}
 	t, err := p.expectIdent()
 	if err != nil {
@@ -663,9 +609,9 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			}
 			fnRet = &rt
 		}
-		return TypeRef{Name: "Func", Scoped: scoped, FnParams: fnParams, FnRet: fnRet, Mem: mem, Span: t.Span}, nil
+		return TypeRef{Name: "Func", Scoped: scoped, FnParams: fnParams, FnRet: fnRet, Span: t.Span}, nil
 	}
-	ref := TypeRef{Name: t.Text, Mem: mem, Span: t.Span}
+	ref := TypeRef{Name: t.Text, Span: t.Span}
 	if t.Text == "Ref" && p.peek().Kind == TokLBracket {
 		p.next()
 		inner, err := p.parseType()
@@ -702,25 +648,6 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		}
 		ref.DType = kt.Name + ":" + vkey
 		return ref, nil
-	}
-	if t.Text == "Tensor" && p.peek().Kind == TokLBracket {
-		p.next()
-		dt, err := p.expectIdent()
-		if err != nil {
-			return TypeRef{}, err
-		}
-		ref.DType = dt.Text
-		for p.peek().Kind == TokComma {
-			p.next()
-			dimTok, err := p.expectIdent()
-			if err != nil {
-				return TypeRef{}, err
-			}
-			ref.Dims = append(ref.Dims, dimTok.Text)
-		}
-		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
-			return TypeRef{}, err
-		}
 	}
 	return ref, nil
 }

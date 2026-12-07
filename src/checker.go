@@ -44,9 +44,7 @@ func isImpureBuiltin(name string) bool {
 		strings.HasPrefix(name, "tcp_") || strings.HasPrefix(name, "time_") ||
 		strings.HasPrefix(name, "sleep_") || strings.HasPrefix(name, "thread_") ||
 		strings.HasPrefix(name, "mutex_") || strings.HasPrefix(name, "chan_") ||
-		strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "args_") ||
-		strings.HasPrefix(name, "tensor_save_") || strings.HasPrefix(name, "tensor_load_") ||
-		strings.HasPrefix(name, "safetensors_") || strings.HasPrefix(name, "shard_") {
+		strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "args_") {
 		return true
 	}
 	return false
@@ -193,9 +191,6 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	}
 	c.cur = fn
 	c.vars = make(map[string]*varInfo)
-	for _, d := range fn.DimParams {
-		c.vars[d] = &varInfo{ty: TypeRef{Name: "i64"}}
-	}
 	for _, p := range fn.Params {
 		c.vars[p.Name] = &varInfo{
 			ty:      p.Type,
@@ -721,14 +716,8 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("pass `mut %s` or declare it with `var`", s.Base),
 			}
 		}
-		if vi.ty.Name == "Tensor" {
-			if err := c.checkIndices(vi, s.Index, s.Rest, s.Span); err != nil {
-				return err
-			}
-		} else {
-			if _, err := c.checkExpr(s.Index); err != nil {
-				return err
-			}
+		if _, err := c.checkExpr(s.Index); err != nil {
+			return err
 		}
 		_, err = c.checkExpr(s.Value)
 		return err
@@ -1266,18 +1255,6 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		if vi.ty.Name == "Tensor" {
-			if err := c.checkIndices(vi, ex.Index, ex.Rest, ex.Span); err != nil {
-				return TypeRef{}, err
-			}
-			if vi.ty.DType == "bf16" { // autocast: bf16 storage reads as f32
-				return TypeRef{Name: "f32", Span: ex.Span}, nil
-			}
-			if vi.ty.DType == "i32" { // integer token ids read as i64 (usable as indices)
-				return TypeRef{Name: "i64", Span: ex.Span}, nil
-			}
-			return TypeRef{Name: vi.ty.DType, Span: ex.Span}, nil
-		}
 		if _, err := c.checkExpr(ex.Index); err != nil {
 			return TypeRef{}, err
 		}
@@ -1486,25 +1463,6 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		argTypes := make([]TypeRef, 0, len(ex.Args))
 
 		args := ex.Args
-		var gradTarget *FnDecl
-		var vjpTarget *FnDecl
-		vjpNWrt := 0
-		if ex.Callee == "grad_x" {
-			fn, err := c.gradTarget(ex)
-			if err != nil {
-				return TypeRef{}, err
-			}
-			gradTarget = fn
-			args = args[1:]
-		} else if ex.Callee == "value_and_grads" {
-			fn, nWrt, err := c.vjpTarget(ex)
-			if err != nil {
-				return TypeRef{}, err
-			}
-			vjpTarget = fn
-			vjpNWrt = nWrt
-			args = args[2:]
-		}
 
 		for _, arg := range args {
 			if id, ok := arg.Expr.(*IdentExpr); ok {
@@ -1568,48 +1526,6 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 
-		// Builtin compile-time tensor shape check for matmul(a, b)
-		if ex.Callee == "matmul" {
-			return c.checkMatmul(ex.Span, argTypes)
-		}
-
-		if gradTarget != nil {
-			return gradTarget.Params[0].Type, nil
-		}
-		if vjpTarget != nil {
-			nP := len(vjpTarget.Params)
-			for i := 0; i < nP; i++ {
-				at := argTypes[i]
-				pt := vjpTarget.Params[i].Type
-				if at.Name == "Tensor" && pt.Name == "Tensor" && at.DType != "" && pt.DType != "" && at.DType != pt.DType {
-					return TypeRef{}, &Diagnostic{ErrorCode: "E207_DTYPE_MISMATCH", File: c.file, Span: args[i].Span,
-						Message: fmt.Sprintf("argument %d of %s is Tensor[%s, ...] but parameter %q expects Tensor[%s, ...]", i+1, vjpTarget.Name, at.DType, vjpTarget.Params[i].Name, pt.DType)}
-				}
-			}
-			for i := 0; i < vjpNWrt; i++ {
-				ga := args[nP+i]
-				gt := argTypes[nP+i]
-				if ga.Mode != ModeMut {
-					return TypeRef{}, &Diagnostic{ErrorCode: "E300_AD_TARGET", File: c.file, Span: ga.Span,
-						Message: fmt.Sprintf("value_and_grads gradient output %d must be passed with `mut`", i+1)}
-				}
-				if id, ok := ga.Expr.(*IdentExpr); ok {
-					if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
-						return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: ga.Span,
-							Message: fmt.Sprintf("cannot write gradient into immutable binding %q", id.Name)}
-					}
-				}
-				if gt.Name != "Tensor" {
-					return TypeRef{}, &Diagnostic{ErrorCode: "E300_AD_TARGET", File: c.file, Span: ga.Span,
-						Message: fmt.Sprintf("value_and_grads gradient output %d must be Tensor[f32, ...]", i+1)}
-				}
-				if gt.DType != "" && gt.DType != "f32" {
-					return TypeRef{}, &Diagnostic{ErrorCode: "E207_DTYPE_MISMATCH", File: c.file, Span: ga.Span,
-						Message: fmt.Sprintf("value_and_grads gradient output %d is Tensor[%s, ...], expected Tensor[f32, ...]", i+1, gt.DType)}
-				}
-			}
-			return TypeRef{Name: "f32", Span: ex.Span}, nil
-		}
 		if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
 			if ed, ok := c.enums[ex.Callee[:idx]]; ok {
 				vName := ex.Callee[idx+1:]
@@ -1656,11 +1572,6 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 						Message:       fmt.Sprintf("argument %d of %s requires capability ticket %q, got %q", i+1, fn.Name, pt.Name, at.Name),
 						SuggestedEdit: fmt.Sprintf("pass a valid %q capability ticket derived from `main(os OS)`", pt.Name),
 					}
-				}
-				if at.Name == "Tensor" && pt.Name == "Tensor" && at.DType != "" && pt.DType != "" && at.DType != pt.DType {
-					return TypeRef{}, &Diagnostic{ErrorCode: "E207_DTYPE_MISMATCH", File: c.file, Span: args[i].Span,
-						Message:       fmt.Sprintf("argument %d of %s is Tensor[%s, ...] but parameter %q expects Tensor[%s, ...]", i+1, fn.Name, at.DType, fn.Params[i].Name, pt.DType),
-						SuggestedEdit: fmt.Sprintf("convert the tensor to %s first or change the parameter dtype", pt.DType)}
 				}
 				if err := c.checkIfaceSatisfied(at, pt.Name, args[i].Span); err != nil {
 					return TypeRef{}, err
@@ -1812,18 +1723,8 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "tensor_zeros_i32", "shard_load_u16", "file_read_bytes":
-			return TypeRef{Name: "Tensor", DType: "i32", Span: ex.Span}, nil
-		case "tensor_f32", "tensor_zeros_f32", "tensor_load_f32", "tensor_to_f32", "safetensors_load_f32":
-			return TypeRef{Name: "Tensor", DType: "f32", Span: ex.Span}, nil
-		case "tensor_to_bf16":
-			return TypeRef{Name: "Tensor", DType: "bf16", Span: ex.Span}, nil
-		case "matmul_f32": // (borrow a, borrow b, M, K, N): row-major [M,K] x [K,N]
-			if len(argTypes) != 5 || argTypes[0].Name != "Tensor" || argTypes[1].Name != "Tensor" {
-				return TypeRef{}, &Diagnostic{ErrorCode: "E204_SHAPE_MISMATCH", File: c.file, Span: ex.Span,
-					Message: "matmul_f32 expects (Tensor, Tensor, M, K, N)"}
-			}
-			return TypeRef{Name: "Tensor", DType: "f32", Span: ex.Span}, nil
+		case "file_read_bytes":
+			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
 		case "rsqrt", "sqrt", "exp", "log", "cos", "sin":
 			if len(argTypes) == 1 {
 				return argTypes[0], nil
@@ -1850,7 +1751,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	return TypeRef{}, nil
 }
 
-// indexableVar resolves a live Tensor, Slice, or (for reads) str binding used with x[i].
+// indexableVar resolves a live Slice or (for reads) str binding used with x[i].
 func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Diagnostic) {
 	vi, ok := c.vars[name]
 	if !ok {
@@ -1861,153 +1762,11 @@ func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Dia
 		return nil, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: sp,
 			Message: fmt.Sprintf("use of moved variable %q (moved at line %d)", name, vi.movedAt.Line)}
 	}
-	if vi.ty.Name == "Tensor" || vi.ty.Name == "Slice" || (!write && vi.ty.Name == "str") {
+	if vi.ty.Name == "Slice" || (!write && vi.ty.Name == "str") {
 		return vi, nil
 	}
-	return nil, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: sp,
+	return nil, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
 		Message: fmt.Sprintf("cannot index %q of type %s", name, vi.ty.Name)}
-}
-
-// tensorVar resolves a live (not moved) Tensor binding used with t[i].
-func (c *Checker) tensorVar(name string, sp Span) (*varInfo, *Diagnostic) {
-	vi, ok := c.vars[name]
-	if !ok {
-		return nil, &Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: sp,
-			Message: fmt.Sprintf("undefined variable %q", name)}
-	}
-	if vi.moved {
-		return nil, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: sp,
-			Message: fmt.Sprintf("use of moved tensor %q (moved by `sink` at line %d)", name, vi.movedAt.Line)}
-	}
-	if vi.ty.Name != "Tensor" {
-		return nil, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: sp,
-			Message: fmt.Sprintf("cannot index %q of type %s", name, vi.ty.Name)}
-	}
-	return vi, nil
-}
-
-// checkIndices checks index exprs and, for tensors of known rank, the index count.
-func (c *Checker) checkIndices(vi *varInfo, first Expr, rest []Expr, sp Span) *Diagnostic {
-	for _, e := range append([]Expr{first}, rest...) {
-		if _, err := c.checkExpr(e); err != nil {
-			return err
-		}
-	}
-	if r := len(vi.ty.Dims); r > 0 && r != 1+len(rest) {
-		return &Diagnostic{ErrorCode: "E206_RANK_MISMATCH", File: c.file, Span: sp,
-			Message: fmt.Sprintf("tensor of rank %d indexed with %d indices", r, 1+len(rest))}
-	}
-	return nil
-}
-
-// gradTarget validates grad_x(f, ...): f must be a @pure fn returning a scalar
-// whose first parameter is the Tensor being differentiated.
-func (c *Checker) gradTarget(ex *CallExpr) (*FnDecl, *Diagnostic) {
-	fail := func(msg string) (*FnDecl, *Diagnostic) {
-		return nil, &Diagnostic{ErrorCode: "E300_AD_TARGET", File: c.file, Span: ex.Span, Message: msg}
-	}
-	if len(ex.Args) == 0 {
-		return fail("grad_x expects a function as its first argument")
-	}
-	id, ok := ex.Args[0].Expr.(*IdentExpr)
-	if !ok {
-		return fail("grad_x expects a function name as its first argument")
-	}
-	fn, ok := c.funcs[id.Name]
-	if !ok {
-		return fail(fmt.Sprintf("unknown function %q", id.Name))
-	}
-	if fn.Attr != "pure" {
-		return fail(fmt.Sprintf("grad_x target %q must be @pure", fn.Name))
-	}
-	if len(fn.Params) == 0 || fn.Params[0].Type.Name != "Tensor" || fn.RetType.Name == "Tensor" {
-		return fail(fmt.Sprintf("grad_x target %q must map a Tensor first parameter to a scalar", fn.Name))
-	}
-	if len(ex.Args)-1 != len(fn.Params) {
-		return fail(fmt.Sprintf("grad_x(%s, ...) expects %d arguments, got %d", fn.Name, len(fn.Params), len(ex.Args)-1))
-	}
-	return fn, nil
-}
-
-// vjpTarget validates value_and_grads(f, n_wrt, args..., mut g0, ..., mut g_{n_wrt-1}).
-func (c *Checker) vjpTarget(ex *CallExpr) (*FnDecl, int, *Diagnostic) {
-	fail := func(msg string) (*FnDecl, int, *Diagnostic) {
-		return nil, 0, &Diagnostic{ErrorCode: "E300_AD_TARGET", File: c.file, Span: ex.Span, Message: msg}
-	}
-	if len(ex.Args) < 2 {
-		return fail("value_and_grads expects (fn, n_wrt, args..., mut grads...)")
-	}
-	id, ok := ex.Args[0].Expr.(*IdentExpr)
-	if !ok {
-		return fail("value_and_grads expects a function name as its first argument")
-	}
-	fn, ok := c.funcs[id.Name]
-	if !ok {
-		return fail(fmt.Sprintf("unknown function %q", id.Name))
-	}
-	if fn.Attr != "pure" {
-		return fail(fmt.Sprintf("value_and_grads target %q must be @pure", fn.Name))
-	}
-	if fn.RetType.Name != "f32" {
-		return fail(fmt.Sprintf("value_and_grads target %q must return f32", fn.Name))
-	}
-	lit, ok := ex.Args[1].Expr.(*IntLitExpr)
-	if !ok || lit.Val < 1 || int(lit.Val) > len(fn.Params) {
-		return fail(fmt.Sprintf("value_and_grads n_wrt must be an integer literal in 1..%d", len(fn.Params)))
-	}
-	nWrt := int(lit.Val)
-	for i := 0; i < nWrt; i++ {
-		pt := fn.Params[i].Type
-		if pt.Name != "Tensor" || pt.DType != "f32" {
-			return fail(fmt.Sprintf("value_and_grads parameter %d (%q) of %q must be Tensor[f32, ...]", i+1, fn.Params[i].Name, fn.Name))
-		}
-	}
-	wantArgs := len(fn.Params) + nWrt
-	if len(ex.Args)-2 != wantArgs {
-		return fail(fmt.Sprintf("value_and_grads(%s, %d, ...) expects %d arguments (%d inputs + %d mut grads), got %d",
-			fn.Name, nWrt, wantArgs, len(fn.Params), nWrt, len(ex.Args)-2))
-	}
-	return fn, nWrt, nil
-}
-
-func (c *Checker) checkMatmul(sp Span, args []TypeRef) (TypeRef, *Diagnostic) {
-	if len(args) != 2 || args[0].Name != "Tensor" || args[1].Name != "Tensor" {
-		return TypeRef{}, &Diagnostic{
-			ErrorCode: "E204_SHAPE_MISMATCH",
-			File:      c.file,
-			Span:      sp,
-			Message:   "matmul expects two Tensor arguments",
-		}
-	}
-	a, b := args[0], args[1]
-	if len(a.Dims) < 2 || len(b.Dims) < 2 {
-		return TypeRef{}, &Diagnostic{
-			ErrorCode: "E204_SHAPE_MISMATCH",
-			File:      c.file,
-			Span:      sp,
-			Message:   "matmul requires tensors of rank >= 2",
-		}
-	}
-	aInner := a.Dims[len(a.Dims)-1]
-	bInner := b.Dims[len(b.Dims)-2]
-	if aInner != bInner {
-		return TypeRef{}, &Diagnostic{
-			ErrorCode: "E204_SHAPE_MISMATCH",
-			File:      c.file,
-			Span:      sp,
-			Message: fmt.Sprintf(
-				"matmul inner dimension mismatch: Tensor[%s, %s] x Tensor[%s, %s] (%s != %s)",
-				a.DType, strings.Join(a.Dims, ", "),
-				b.DType, strings.Join(b.Dims, ", "),
-				aInner, bInner,
-			),
-			Counterexample: map[string]any{aInner: 64, bInner: 16},
-			SuggestedEdit:  "transpose(b, -2, -1)",
-		}
-	}
-	outDims := append([]string{}, a.Dims[:len(a.Dims)-1]...)
-	outDims = append(outDims, b.Dims[len(b.Dims)-1])
-	return TypeRef{Name: "Tensor", DType: a.DType, Dims: outDims, Span: sp}, nil
 }
 
 // mutBoundary: a `mut` param of another package's fn needs an explicit

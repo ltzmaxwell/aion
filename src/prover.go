@@ -112,6 +112,15 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 				}
 				return linVar(k), true
 			}
+			if fe, ok := x.Args[0].Expr.(*FieldExpr); ok {
+				if base, ok2 := fe.X.(*IdentExpr); ok2 {
+					k := "len(" + base.Name + "." + fe.Field + ")"
+					if l, ok3 := env[k]; ok3 {
+						return l, true
+					}
+					return linVar(k), true
+				}
+			}
 		}
 		l, ok := env[callKey(x)]
 		return l, ok
@@ -750,9 +759,6 @@ func addIntTypeBounds(bx box, facts *[]cons, varName, tyName string) {
 
 func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 	env := map[string]lin{}
-	for _, d := range fn.DimParams {
-		env[d] = linVar(d)
-	}
 	for _, prm := range fn.Params {
 		env[prm.Name] = linVar(prm.Name)
 		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
@@ -763,6 +769,10 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 			for _, fld := range sd.Fields {
 				if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
 					k := prm.Name + "." + fld.Name
+					env[k] = linVar(k)
+				}
+				if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
+					k := "len(" + prm.Name + "." + fld.Name + ")"
 					env[k] = linVar(k)
 				}
 			}
@@ -796,6 +806,9 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 				if fld.Type.Name == "bool" {
 					addFact(bx, &facts, cons{linVar(k), ">="})
 					addFact(bx, &facts, cons{linVar(k).scale(-1).add(linConst(1)), ">="})
+				}
+				if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
+					addFact(bx, &facts, cons{linVar("len(" + k + ")"), ">="})
 				}
 			}
 		}
@@ -1704,13 +1717,6 @@ func (p *prover) calls(e Expr) {
 				}
 			}
 			p.obs = append(p.obs, ob)
-		} else if x.Callee == "value_and_grads" && len(x.Args) >= 2 && p.diag == nil {
-			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
-				if fn, ok := p.funcs[id.Name]; ok && len(x.Args) >= 2+len(fn.Params) {
-					syn := &CallExpr{Callee: fn.Name, Args: x.Args[2 : 2+len(fn.Params)], Span: x.Span}
-					p.checkCall(syn, fn)
-				}
-			}
 		} else if fn, ok := p.funcs[x.Callee]; ok && p.diag == nil {
 			callee = fn
 			if len(x.Args) == len(callee.Params) {

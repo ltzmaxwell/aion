@@ -72,10 +72,8 @@ type Import struct {
 }
 
 type TypeRef struct {
-	Name     string    // e.g. "i64", "f32", "Tensor", "Slice", "Map", "Ref", "Func"
-	DType    string    // for Tensor/Slice/Map/Ref
-	Dims     []string  // symbolic dim names for Tensor
-	Mem      string    // "local" for @local on-chip tile memory
+	Name     string    // e.g. "i64", "f32", "Slice", "Map", "Ref", "Func"
+	DType    string    // element/value type for Slice/Map/Ref
 	Scoped   bool      // true for PR #6580-style non-escaping `scoped func(...)`
 	FnParams []TypeRef // parameter types when Name == "Func"
 	FnRet    *TypeRef  // return type when Name == "Func"
@@ -96,11 +94,10 @@ type Contract struct {
 }
 
 type FnDecl struct {
-	Attr      string // "", "pure", "kernel"
+	Attr      string // "", "pure"
 	ExternABI string // e.g. "C" for extern "C" declarations
 	Recv      *Param // optional method receiver: func (v mut Vault) deposit(...)
 	Name      string
-	DimParams []string
 	Params    []Param
 	RetType   TypeRef
 	RetTypes  []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aion by Example: Tensors, Shapes &amp; bf16</title>
+  <title>Aion by Example: Pure-Aion Tensors (std/ml)</title>
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -18,56 +18,50 @@
   </header>
 
   <div class="example-header">
-    <h2>37. Tensors, Shapes &amp; bf16</h2>
+    <h2>40. Pure-Aion Tensors (std/ml)</h2>
     <button class="btn" id="copy-btn">Copy code</button>
   </div>
 
   <table class="annotated">
     <tbody>
-      <tr><td class="docs"><p>Tensors are first-class RC-owned values with symbolic dimensions (<code>[M, K, N dim]</code>), native <code>f32</code>/<code>bf16</code>/<code>i32</code> dtypes, rank-N indexing, and BLAS/Metal-accelerated <code>matmul_f32</code>.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Symbolic dim parameters (<code>[D dim]</code>) bind to tensor shapes automatically and check shape agreement across arguments.</p></td><td class="code"><pre><span class="kw">func</span> dot[D <span class="kw">dim</span>](a, b <span class="ty">Tensor</span>[<span class="ty">f32</span>, D]) <span class="ty">f32</span> {
-    <span class="kw">var</span> acc <span class="ty">f32</span> = <span class="nm">0.0</span>
-    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
-    <span class="kw">for</span> i &lt; D {
-        acc += a[i] * b[i]
-        i++
-    }
-    <span class="kw">return</span> acc
-}</pre></td></tr><tr><td class="docs"><p>Rank-2 tensor indexing (<code>x[r, c]</code>) flattens row-major automatically.</p></td><td class="code"><pre><span class="kw">func</span> trace_2d[N <span class="kw">dim</span>](m <span class="ty">Tensor</span>[<span class="ty">f32</span>, N, N]) <span class="ty">f32</span> {
-    <span class="kw">var</span> acc <span class="ty">f32</span> = <span class="nm">0.0</span>
-    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">0</span>
-    <span class="kw">for</span> i &lt; N {
-        acc += m[i, i]
-        i++
-    }
-    <span class="kw">return</span> acc
-}
+      <tr><td class="docs"><p>ML &amp; Tensors live in the pure-Aion <code>std/ml</code> library — NOT in core compiler syntax! <code>ml.Tensor</code> is an ordinary value struct wrapping <code>[]f32</code> with proven shape/index contracts and CoW value semantics.</p></td><td class="code"><pre><span class="kw">package</span> main
 
-<span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>1-D vector dot product</p></td><td class="code"><pre>    u := tensor_f32(<span class="nm">1.0</span>, <span class="nm">2.0</span>, <span class="nm">3.0</span>)
-    v := tensor_f32(<span class="nm">4.0</span>, <span class="nm">5.0</span>, <span class="nm">6.0</span>)
-    d := dot(u, v)</pre></td></tr><tr><td class="docs"><p>2x2 matrix multiply: A[2,2] x B[2,2] (compile with <code>--blas</code> or <code>--target=metal</code>!)</p></td><td class="code"><pre>    a := tensor_f32(<span class="nm">1.0</span>, <span class="nm">2.0</span>, <span class="nm">3.0</span>, <span class="nm">4.0</span>)
-    b := tensor_f32(<span class="nm">2.0</span>, <span class="nm">0.0</span>, <span class="nm">1.0</span>, <span class="nm">2.0</span>)
-    c := matmul_f32(a, b, <span class="nm">2</span>, <span class="nm">2</span>, <span class="nm">2</span>)</pre></td></tr><tr><td class="docs"><p>Round-trip <code>bf16</code> storage (RNE rounding, auto-widens to <code>f32</code> on read).</p></td><td class="code"><pre>    c_bf16 := tensor_to_bf16(c)
-    c_back := tensor_to_f32(c_bf16)</pre></td></tr><tr><td class="docs"><p>Rank-2 tensor constructed with <code>tensor<em>zeros</em>f32(rows, cols)</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> eye = tensor_zeros_f32(<span class="nm">2</span>, <span class="nm">2</span>)
-    eye[<span class="nm">0</span>, <span class="nm">0</span>] = <span class="nm">3.0</span>
-    eye[<span class="nm">1</span>, <span class="nm">1</span>] = <span class="nm">5.0</span>
-    tr := trace_2d(eye)
+<span class="kw">import</span> <span class="st">&quot;std/ml&quot;</span>
 
-    hdr := tensor_f32(d, tr)
-    print_tensor(hdr)
-    print_tensor(c_back)
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>2x2 matrix multiplication using certified pure-Aion <code>std/ml</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> a Tensor = ml.zeros(<span class="nm">2</span>, <span class="nm">2</span>)
+    ml.set(<span class="kw">mut</span> a, <span class="nm">0</span>, <span class="nm">0</span>, <span class="nm">1.0</span>)
+    ml.set(<span class="kw">mut</span> a, <span class="nm">0</span>, <span class="nm">1</span>, <span class="nm">2.0</span>)
+    ml.set(<span class="kw">mut</span> a, <span class="nm">1</span>, <span class="nm">0</span>, <span class="nm">3.0</span>)
+    ml.set(<span class="kw">mut</span> a, <span class="nm">1</span>, <span class="nm">1</span>, <span class="nm">4.0</span>)
+
+    <span class="kw">var</span> b Tensor = ml.zeros(<span class="nm">2</span>, <span class="nm">2</span>)
+    ml.set(<span class="kw">mut</span> b, <span class="nm">0</span>, <span class="nm">0</span>, <span class="nm">2.0</span>)
+    ml.set(<span class="kw">mut</span> b, <span class="nm">0</span>, <span class="nm">1</span>, <span class="nm">0.0</span>)
+    ml.set(<span class="kw">mut</span> b, <span class="nm">1</span>, <span class="nm">0</span>, <span class="nm">1.0</span>)
+    ml.set(<span class="kw">mut</span> b, <span class="nm">1</span>, <span class="nm">1</span>, <span class="nm">2.0</span>)
+
+    c := ml.matmul(a, b)
+    probs := ml.softmax_row(c, <span class="nm">1</span>)
+    top := ml.argmax(probs)
+
+    _ = io.println(
+        <span class="st">&quot;c[0,0]=&quot;</span> + i64_to_str(<span class="ty">i64</span>(ml.get(c, <span class="nm">0</span>, <span class="nm">0</span>))) +
+        <span class="st">&quot; c[1,1]=&quot;</span> + i64_to_str(<span class="ty">i64</span>(ml.get(c, <span class="nm">1</span>, <span class="nm">1</span>))) +
+        <span class="st">&quot; argmax_row1=&quot;</span> + i64_to_str(top),
+    )
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
   </table>
 
-  <div class="terminal"><pre><span class="cmd">$ aionc build examples/09_tensors.ao -o app &amp;&amp; ./app</span>
-32 8
-4 4 10 8</pre></div>
+  <div class="terminal"><pre><span class="cmd">$ aionc build --dep-cert ml.cert.json examples/09_tensors.ao -o app &amp;&amp; ./app</span>
+c[0,0]=4 c[1,1]=8 argmax_row1=0</pre></div>
 
   <div class="pager">
-    <div><a href="c-ffi.html">&larr; Zero-Overhead C FFI</a></div>
+    <div><a href="checked-math.html">&larr; Checked Arithmetic, i8..u64, f64 &amp; wrap_add</a></div>
     <div><a href="index.html">Index</a></div>
-    <div><a href="autodiff.html">Reverse-Mode Autodiff &rarr;</a></div>
+    <div></div>
   </div>
 
   <footer>
@@ -75,7 +69,7 @@
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Tensors are first-class RC-owned values with symbolic dimensions\n// (`[M, K, N dim]`), native `f32`/`bf16`/`i32` dtypes, rank-N indexing,\n// and BLAS/Metal-accelerated `matmul_f32`.\npackage main\n\n// Symbolic dim parameters (`[D dim]`) bind to tensor shapes automatically\n// and check shape agreement across arguments.\nfunc dot[D dim](a, b Tensor[f32, D]) f32 {\n    var acc f32 = 0.0\n    var i i64 = 0\n    for i < D {\n        acc += a[i] * b[i]\n        i++\n    }\n    return acc\n}\n\n// Rank-2 tensor indexing (`x[r, c]`) flattens row-major automatically.\nfunc trace_2d[N dim](m Tensor[f32, N, N]) f32 {\n    var acc f32 = 0.0\n    var i i64 = 0\n    for i < N {\n        acc += m[i, i]\n        i++\n    }\n    return acc\n}\n\nfunc main() i64 {\n    // 1-D vector dot product\n    u := tensor_f32(1.0, 2.0, 3.0)\n    v := tensor_f32(4.0, 5.0, 6.0)\n    d := dot(u, v)\n\n    // 2x2 matrix multiply: A[2,2] x B[2,2] (compile with `--blas` or `--target=metal`!)\n    a := tensor_f32(1.0, 2.0, 3.0, 4.0)\n    b := tensor_f32(2.0, 0.0, 1.0, 2.0)\n    c := matmul_f32(a, b, 2, 2, 2)\n\n    // Round-trip `bf16` storage (RNE rounding, auto-widens to `f32` on read).\n    c_bf16 := tensor_to_bf16(c)\n    c_back := tensor_to_f32(c_bf16)\n\n    // Rank-2 tensor constructed with `tensor_zeros_f32(rows, cols)`.\n    var eye = tensor_zeros_f32(2, 2)\n    eye[0, 0] = 3.0\n    eye[1, 1] = 5.0\n    tr := trace_2d(eye)\n\n    hdr := tensor_f32(d, tr)\n    print_tensor(hdr)\n    print_tensor(c_back)\n    return 0\n}\n";
+const RAW_CODE = "// ML & Tensors live in the pure-Aion `std/ml` library \u2014 NOT in core\n// compiler syntax! `ml.Tensor` is an ordinary value struct wrapping `[]f32`\n// with proven shape/index contracts and CoW value semantics.\npackage main\n\nimport \"std/ml\"\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // 2x2 matrix multiplication using certified pure-Aion `std/ml`.\n    var a Tensor = ml.zeros(2, 2)\n    ml.set(mut a, 0, 0, 1.0)\n    ml.set(mut a, 0, 1, 2.0)\n    ml.set(mut a, 1, 0, 3.0)\n    ml.set(mut a, 1, 1, 4.0)\n\n    var b Tensor = ml.zeros(2, 2)\n    ml.set(mut b, 0, 0, 2.0)\n    ml.set(mut b, 0, 1, 0.0)\n    ml.set(mut b, 1, 0, 1.0)\n    ml.set(mut b, 1, 1, 2.0)\n\n    c := ml.matmul(a, b)\n    probs := ml.softmax_row(c, 1)\n    top := ml.argmax(probs)\n\n    _ = io.println(\n        \"c[0,0]=\" + i64_to_str(i64(ml.get(c, 0, 0))) +\n        \" c[1,1]=\" + i64_to_str(i64(ml.get(c, 1, 1))) +\n        \" argmax_row1=\" + i64_to_str(top),\n    )\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

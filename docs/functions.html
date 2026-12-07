@@ -32,25 +32,27 @@
         <span class="kw">return</span> hi
     }
     <span class="kw">return</span> x
-}</pre></td></tr><tr><td class="docs"><p>Functions can call each other freely; Aion compiles them directly to static C11 functions optimized with Clang <code>-O2</code>.</p></td><td class="code"><pre><span class="kw">func</span> lerp(a, b, t <span class="ty">f32</span>) <span class="ty">f32</span> {
+}</pre></td></tr><tr><td class="docs"><p>Functions compile directly to static C11 functions optimized with Clang <code>-O2</code>.</p></td><td class="code"><pre><span class="kw">func</span> lerp(a, b, t <span class="ty">f64</span>) <span class="ty">f64</span> {
     <span class="kw">return</span> a + (b - a) * t
 }
 
-<span class="kw">func</span> main() <span class="ty">i64</span> {
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()
     c1 := clamp(-<span class="nm">5</span>, <span class="nm">0</span>, <span class="nm">10</span>)
     c2 := clamp(<span class="nm">4</span>, <span class="nm">0</span>, <span class="nm">10</span>)
     c3 := clamp(<span class="nm">99</span>, <span class="nm">0</span>, <span class="nm">10</span>)
     mid := lerp(<span class="nm">10.0</span>, <span class="nm">20.0</span>, <span class="nm">0.25</span>)
 
-    out := tensor_f32(<span class="ty">f32</span>(c1), <span class="ty">f32</span>(c2), <span class="ty">f32</span>(c3), mid)
-    print_tensor(out)
+    _ = io.println(
+        i64_to_str(c1) + <span class="st">&quot; &quot;</span> + i64_to_str(c2) + <span class="st">&quot; &quot;</span> + i64_to_str(c3) + <span class="st">&quot; mid=&quot;</span> + f64_to_str(mid),
+    )
     <span class="kw">return</span> <span class="nm">0</span>
 }</pre></td></tr>
     </tbody>
   </table>
 
   <div class="terminal"><pre><span class="cmd">$ aionc build examples/04_functions.ao -o app &amp;&amp; ./app</span>
-0 4 10 12.5</pre></div>
+0 4 10 mid=12.5</pre></div>
 
   <div class="pager">
     <div><a href="break-and-continue.html">&larr; Break &amp; Continue (Zero-GC)</a></div>
@@ -63,7 +65,7 @@
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Functions use Go's clean `func` syntax with grouped parameter\n// types (`x, lo, hi i64`) and no `->` arrow before the return type.\npackage main\n\n// Consecutive parameters sharing a type can be grouped together.\nfunc clamp(x, lo, hi i64) i64 {\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\n\n// Functions can call each other freely; Aion compiles them directly\n// to static C11 functions optimized with Clang `-O2`.\nfunc lerp(a, b, t f32) f32 {\n    return a + (b - a) * t\n}\n\nfunc main() i64 {\n    c1 := clamp(-5, 0, 10)\n    c2 := clamp(4, 0, 10)\n    c3 := clamp(99, 0, 10)\n    mid := lerp(10.0, 20.0, 0.25)\n\n    out := tensor_f32(f32(c1), f32(c2), f32(c3), mid)\n    print_tensor(out)\n    return 0\n}\n";
+const RAW_CODE = "// Functions use Go's clean `func` syntax with grouped parameter\n// types (`x, lo, hi i64`) and no `->` arrow before the return type.\npackage main\n\n// Consecutive parameters sharing a type can be grouped together.\nfunc clamp(x, lo, hi i64) i64 {\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\n\n// Functions compile directly to static C11 functions optimized with Clang `-O2`.\nfunc lerp(a, b, t f64) f64 {\n    return a + (b - a) * t\n}\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n    c1 := clamp(-5, 0, 10)\n    c2 := clamp(4, 0, 10)\n    c3 := clamp(99, 0, 10)\n    mid := lerp(10.0, 20.0, 0.25)\n\n    _ = io.println(\n        i64_to_str(c1) + \" \" + i64_to_str(c2) + \" \" + i64_to_str(c3) + \" mid=\" + f64_to_str(mid),\n    )\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

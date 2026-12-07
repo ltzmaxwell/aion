@@ -1,0 +1,28 @@
+// Integer arithmetic (`+`, `-`, `*`, `/`, `%`) in Aion traps cleanly on
+// overflow and division-by-zero by default so every SMT proof over Z is
+// sound on real hardware. Use `wrap_add` / `wrap_sub` / `wrap_mul` when
+// modular wraparound (e.g. hashing or VM emulation) is intentional.
+package main
+
+// Fixed-width `u8` carries automatic bit-width bounds (`0 <= x <= 255`) in the prover!
+func widen_sum(a u8, b u8) i64
+    ensures result >= 0 && result <= 510
+{
+    return i64(a) + i64(b)
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+    var x u8 = u8(200)
+    var y u8 = u8(55)
+    _ = io.println("widen_sum(200, 55) = " + i64_to_str(widen_sum(x, y)))
+
+    // Explicit wrapping arithmetic (no trap):
+    w := wrap_add(9223372036854775807, 1)
+    _ = io.println("wrap_add(INT64_MAX, 1) = " + i64_to_str(w))
+
+    // Exact IEEE-754 f64 with shortest-round-trip formatting:
+    var f f64 = 0.1 + 0.2
+    _ = io.println("f64(0.1+0.2) = " + f64_to_str(f))
+    return 0
+}

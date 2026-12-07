@@ -59,7 +59,7 @@ func parseNums(out string) ([]float64, error) {
 
 // runPortEval compiles and executes an Aion program alongside a Python reference
 // script, checking numeric parity within tol and zero Perceus RC leaks.
-func runPortEval(f *File, pyScript string, pyArgs []string, tol float64, cSources []string, blas bool, target string, asJSON bool) int {
+func runPortEval(f *File, pyScript string, pyArgs []string, tol float64, cSources []string, asJSON bool) int {
 	tmpDir, err := os.MkdirTemp("", "aion_port_eval_*")
 	if err != nil {
 		emitPortReport(portReport{Status: "fail", ErrorCode: "E400_PORT_INTERNAL", Message: err.Error(), Tol: tol}, asJSON)
@@ -68,7 +68,7 @@ func runPortEval(f *File, pyScript string, pyArgs []string, tol float64, cSource
 	defer os.RemoveAll(tmpDir)
 
 	binPath := filepath.Join(tmpDir, "aion_port_bin")
-	if err := buildNative(f, binPath, cSources, blas, target); err != nil {
+	if err := buildNative(f, binPath, cSources); err != nil {
 		emitPortReport(portReport{Status: "fail", ErrorCode: "E400_PORT_BUILD", Message: err.Error(), Tol: tol}, asJSON)
 		return 1
 	}

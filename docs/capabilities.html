@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>37. Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Capability Tickets enforce side-effect boundaries in function signatures: a function can only reach files (<code>Dir</code>), console (<code>IO</code>), network (<code>Net</code>), clock (<code>Clock</code>), randomness (<code>Rand</code>), or threads (<code>Spawn</code>) if a non-forgeable ticket rooted in <code>main(os OS)</code> is explicitly passed to it.</p></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Reading this signature tells you everything <code>roll_sum</code> can touch: ONLY <code>Rand</code>. It cannot read files, open sockets, or read wall-clock time.</p></td><td class="code"><pre><span class="kw">func</span> roll_sum(r <span class="ty">Rand</span>) <span class="ty">i64</span> {
+    a := r.range(<span class="nm">1</span>, <span class="nm">7</span>)
+    b := r.range(<span class="nm">1</span>, <span class="nm">7</span>)
+    <span class="kw">return</span> a + b
+}
+
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>Determinism by default: seeded <code>Rand</code> replays bit-for-bit identically.</p></td><td class="code"><pre>    <span class="kw">var</span> r <span class="ty">Rand</span> = os.rand_seeded(<span class="nm">42</span>)
+    _ = io.println(<span class="st">&quot;seeded roll_sum(42) = &quot;</span> + i64_to_str(roll_sum(r)))</pre></td></tr><tr><td class="docs"><p>Sandboxed directory ticket: kernel <code>openat(..., O_NOFOLLOW)</code> prevents <code>../</code> traversal and symlink escapes outside <code>&quot;examples&quot;</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> d <span class="ty">Dir</span> = os.dir(<span class="st">&quot;examples&quot;</span>)
+    _ = io.println(<span class="st">&quot;01_hello.ao exists = &quot;</span> + i64_to_str(d.exists(<span class="st">&quot;01_hello.ao&quot;</span>)))
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/10_capabilities.ao -o app &amp;&amp; ./app</span>
+seeded roll_sum(42) = 8
+01_hello.ao exists = 1</pre></div>
+
+  <div class="pager">
+    <div><a href="c-ffi.html">&larr; Zero-Overhead C FFI</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="cow-and-with-mut.html">CoW Value Semantics &amp; Scoped with mut &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/10_capabilities.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Capability Tickets enforce side-effect boundaries in function signatures:\n// a function can only reach files (`Dir`), console (`IO`), network (`Net`),\n// clock (`Clock`), randomness (`Rand`), or threads (`Spawn`) if a non-forgeable\n// ticket rooted in `main(os OS)` is explicitly passed to it.\npackage main\n\n// Reading this signature tells you everything `roll_sum` can touch: ONLY `Rand`.\n// It cannot read files, open sockets, or read wall-clock time.\nfunc roll_sum(r Rand) i64 {\n    a := r.range(1, 7)\n    b := r.range(1, 7)\n    return a + b\n}\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // Determinism by default: seeded `Rand` replays bit-for-bit identically.\n    var r Rand = os.rand_seeded(42)\n    _ = io.println(\"seeded roll_sum(42) = \" + i64_to_str(roll_sum(r)))\n\n    // Sandboxed directory ticket: kernel `openat(..., O_NOFOLLOW)` prevents\n    // `../` traversal and symlink escapes outside `\"examples\"`.\n    var d Dir = os.dir(\"examples\")\n    _ = io.println(\"01_hello.ao exists = \" + i64_to_str(d.exists(\"01_hello.ao\")))\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

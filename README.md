@@ -9,7 +9,7 @@ A native, zero-GC, capability-isolated, gradually-verified programming language 
   2. **Determinism by default** (no ticket = pure & replayable; sorted `Map[K, V]`; deterministic `os.rand_seeded(seed)`).
   3. **Mutable value semantics without `'a` lifetimes** (second-class non-escaping borrows, CoW `[]T`/`Map[K, V]`, `with [mut]` zero-copy scoped projections, `Ref[T]` runtime exclusivity, zero-GC Perceus RC).
   4. **Gradual, honest verification** (`requires`/`ensures` -> runtime checks -> built-in `QF_LIA` -> Z3 -> signed `.cert.json`, checked trapping integer arithmetic, explicit prover-tier reporting via `aionc check --report`).
-  5. **Tool-first diagnostics** (`--json` error codes, spans, counterexamples, and suggested fixes) + optional `@kernel` / AD / MLIR / Metal / Ascend lowering for embedded deterministic ML.
+  5. **Tool-first diagnostics** (`--json` error codes, spans, concrete SMT counterexamples, and suggested fixes) with a lean zero-ML-DSL core (`std/ml` lives as a pure-Aion library on `[]f32`).
 
 ## Quick Start
 
@@ -46,13 +46,13 @@ make playground
 
 ## Files
 
-- `DESIGN.md` — Aion Design Charter: why Aion exists, the 5 non-negotiable design laws, target compiler pipeline (C11 + MLIR/LLVM + `emit-gno`), and honest maturity boundaries.
+- `docs/GUIDE.md` — **Learn Aion (8-Chapter Quick Start for Go Developers)** — read offline or interactively side-by-side with live code & "Try Breaking It" experiments via `make playground`.
+- `DESIGN.md` — Aion Design Charter: why Aion exists, the 5 non-negotiable design laws, target compiler pipeline, and honest maturity boundaries.
 - `CONFORMANCE.md` & `BENCHMARKS.md` — Live-generated conformance & performance reports (`scripts/gen_reports.py`).
 - `packages/gnovm/` + `packages/gnovm/tests/` — Pure zero-GC, `caps strict` Aion GnoVM (`master` + `#6344` + `#6495` + `#6580` + embedded `gnoprove` prover) with all **2,284 vendored corpus tests** (`files/`, `examples/`, `gocorpus/`, `gnoprove/`).
 - `packages/tm2/` + `packages/aionland/` — Pure-Aion Tendermint2 BFT2 consensus, Amino/Ed25519/WAL/Merkle IAVL, and `aion.land` chain SDK.
 - `apps/gnovm-runner/` — Standalone capability-isolated `./bin/gnovm` CLI (`func main(os OS)`, `run`, `check`, `prove`).
-- `apps/aion-llm/` — Pure-Aion Transformer LLM CLI (trains on real text, exports BF16 `.safetensors`, generates text via `O(T)` KV cache).
 - `apps/aion-http/` — Pure-Aion zero-GC HTTP/1.1 webserver (`std/http` + `region req_arena`, `0` Perceus RC leaks).
-- `apps/aion-land/` — Pure-Aion `aion.land` vertical slice (`aionweb` + verified realms + deterministic SHA-256 state root replay + `gnoprove` export).
+- `apps/aion-land/` — Pure-Aion `aion.land` vertical slice (`aionweb` + verified realms + pure `std/ml` `/r/ai` + deterministic SHA-256 state root replay + `gnoprove` export).
 - `docs/index.html` + `examples/` — **Aion by Example** (40 runnable, live-verified `.ao` lessons).
-- `eval/verify.sh` + `eval/tests/*.ao` — Read-only multi-gate verification oracle.
+- `eval/verify.sh` + `eval/tests/*.ao` — Multi-gate verification oracle.

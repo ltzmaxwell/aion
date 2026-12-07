@@ -35,10 +35,10 @@ func count_to(n i64) i64
     return i
 }
 
-func main() i64 {
+func main(os OS) i64 {
+    var io IO = os.io()
     s := sum_to(10)
     c := count_to(7)
-    out := tensor_f32(f32(s), f32(c))
-    print_tensor(out)
+    _ = io.println("sum_to(10)=" + i64_to_str(s) + " count_to(7)=" + i64_to_str(c))
     return 0
 }

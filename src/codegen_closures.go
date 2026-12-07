@@ -202,11 +202,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 					mapSet["map:"+dt] = true
 				}
 			}
-			startArg := 0
-			if ex.Callee == "grad_x" || ex.Callee == "value_and_grads" {
-				startArg = 1
-			}
-			for _, a := range ex.Args[startArg:] {
+			for _, a := range ex.Args {
 				scanExpr(a.Expr, locals)
 			}
 		case *FnLitExpr:
@@ -445,9 +441,6 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 	g.block(fl.Body, "    ", "", false)
 	g.emitDefers("    ")
-	for _, o := range g.scopes[0].owned {
-		fmt.Fprintf(&bodyBuf, "    aion_rc_dec(%s.data);\n", o)
-	}
 	for i := len(g.scopes[0].ownedRC) - 1; i >= 0; i-- {
 		rc := g.scopes[0].ownedRC[i]
 		fmt.Fprintf(&bodyBuf, "    %s;\n", g.rcDec(rc.name, rc.ty))
@@ -582,9 +575,6 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 
 	g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
 	top := g.scopes[len(g.scopes)-1]
-	for _, o := range top.owned {
-		fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", innerInd, o)
-	}
 	for i := len(top.ownedRC) - 1; i >= 0; i-- {
 		rc := top.ownedRC[i]
 		fmt.Fprintf(buf, "%s%s;\n", innerInd, g.rcDec(rc.name, rc.ty))

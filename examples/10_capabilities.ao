@@ -1,0 +1,27 @@
+// Capability Tickets enforce side-effect boundaries in function signatures:
+// a function can only reach files (`Dir`), console (`IO`), network (`Net`),
+// clock (`Clock`), randomness (`Rand`), or threads (`Spawn`) if a non-forgeable
+// ticket rooted in `main(os OS)` is explicitly passed to it.
+package main
+
+// Reading this signature tells you everything `roll_sum` can touch: ONLY `Rand`.
+// It cannot read files, open sockets, or read wall-clock time.
+func roll_sum(r Rand) i64 {
+    a := r.range(1, 7)
+    b := r.range(1, 7)
+    return a + b
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+
+    // Determinism by default: seeded `Rand` replays bit-for-bit identically.
+    var r Rand = os.rand_seeded(42)
+    _ = io.println("seeded roll_sum(42) = " + i64_to_str(roll_sum(r)))
+
+    // Sandboxed directory ticket: kernel `openat(..., O_NOFOLLOW)` prevents
+    // `../` traversal and symlink escapes outside `"examples"`.
+    var d Dir = os.dir("examples")
+    _ = io.println("01_hello.ao exists = " + i64_to_str(d.exists("01_hello.ao")))
+    return 0
+}

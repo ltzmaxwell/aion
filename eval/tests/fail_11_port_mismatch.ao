@@ -1,9 +1,0 @@
-package main
-
-// M12 Gate 46 (negative): intentionally perturbed element at index 2 (3.1 vs 3.0)
-// to verify `aionc port-eval --json --tol 1e-5` reports E401_PORT_MISMATCH at index 2.
-fn main() -> i64 {
-    let out = tensor_f32(1.0, 2.0, 3.1, 4.0)
-    print_tensor(borrow out)
-    return 0
-}

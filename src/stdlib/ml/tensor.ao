@@ -1,0 +1,216 @@
+package ml
+
+// std/ml: Pure-Aion 2D Tensor & Linear Algebra library built on `[]f32` + `struct` + contracts.
+// Zero compiler ML syntax required — compiles cleanly under `--strict-caps` with 0 RC leaks.
+
+type Tensor struct {
+    rows i64
+    cols i64
+    data []f32
+}
+
+func flat_index(r i64, c i64, cols i64) i64
+    requires r >= 0 && c >= 0 && cols > 0 && c < cols
+{
+    return r * cols + c
+}
+
+func zeros(rows i64, cols i64) Tensor
+    requires rows > 0 && cols > 0
+{
+    n := rows * cols
+    var d []f32 = make([]f32, n)
+    return Tensor{rows: rows, cols: cols, data: d}
+}
+
+func from_slice(rows i64, cols i64, data []f32) Tensor
+    requires rows > 0 && cols > 0 && len(data) == rows * cols
+{
+    return Tensor{rows: rows, cols: cols, data: data}
+}
+
+func numel(t Tensor) i64
+    requires len(t.data) >= 0
+    ensures  result >= 0
+{
+    return len(t.data)
+}
+
+func get(t Tensor, r i64, c i64) f32
+    requires r >= 0 && c >= 0
+{
+    if r >= t.rows || c >= t.cols {
+        return 0.0
+    }
+    return t.data[r * t.cols + c]
+}
+
+func set(mut t Tensor, r i64, c i64, v f32)
+    requires r >= 0 && c >= 0
+{
+    if r < t.rows && c < t.cols {
+        idx := r * t.cols + c
+        with mut d := t.data {
+            d[idx] = v
+        }
+    }
+}
+
+func add(a Tensor, b Tensor) Tensor
+    requires a.rows > 0 && a.cols > 0 && a.rows == b.rows && a.cols == b.cols && len(a.data) >= 0 && len(a.data) == len(b.data)
+{
+    n := len(a.data)
+    var out []f32 = make([]f32, n)
+    var i i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        out[i] = a.data[i] + b.data[i]
+        i = i + 1
+    }
+    return Tensor{rows: a.rows, cols: a.cols, data: out}
+}
+
+func scale(a Tensor, factor f32) Tensor
+    requires a.rows > 0 && a.cols > 0 && len(a.data) >= 0
+{
+    n := len(a.data)
+    var out []f32 = make([]f32, n)
+    var i i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        out[i] = a.data[i] * factor
+        i = i + 1
+    }
+    return Tensor{rows: a.rows, cols: a.cols, data: out}
+}
+
+func relu(a Tensor) Tensor
+    requires a.rows > 0 && a.cols > 0 && len(a.data) >= 0
+{
+    n := len(a.data)
+    var out []f32 = make([]f32, n)
+    var i i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        v := a.data[i]
+        if v > 0.0 {
+            out[i] = v
+        } else {
+            out[i] = 0.0
+        }
+        i = i + 1
+    }
+    return Tensor{rows: a.rows, cols: a.cols, data: out}
+}
+
+func dot(a []f32, b []f32) f32
+    requires len(a) == len(b)
+{
+    n := len(a)
+    var acc f32 = 0.0
+    var i i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        acc = acc + a[i] * b[i]
+        i = i + 1
+    }
+    return acc
+}
+
+func matmul(a Tensor, b Tensor) Tensor {
+    m := a.rows
+    k := a.cols
+    n := b.cols
+    if m <= 0 || k <= 0 || n <= 0 || k != b.rows {
+        return zeros(1, 1)
+    }
+    var out []f32 = make([]f32, m * n)
+    var i i64 = 0
+    while i < m
+        invariant i >= 0 && i <= m
+    {
+        var j i64 = 0
+        while j < n
+            invariant j >= 0 && j <= n
+        {
+            var acc f32 = 0.0
+            var p i64 = 0
+            while p < k
+                invariant p >= 0 && p <= k
+            {
+                acc = acc + a.data[i * k + p] * b.data[p * n + j]
+                p = p + 1
+            }
+            out[i * n + j] = acc
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return Tensor{rows: m, cols: n, data: out}
+}
+
+func softmax_row(t Tensor, r i64) []f32
+    requires r >= 0
+{
+    n := t.cols
+    if r >= t.rows || n <= 0 {
+        return make([]f32, 0)
+    }
+    base := r * n
+    var max_v f32 = t.data[base]
+    var i i64 = 1
+    while i < n
+        invariant i >= 1 && i <= n
+    {
+        if t.data[base + i] > max_v {
+            max_v = t.data[base + i]
+        }
+        i = i + 1
+    }
+    var out []f32 = make([]f32, n)
+    var sum f32 = 0.0
+    i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        e := exp(t.data[base + i] - max_v)
+        out[i] = e
+        sum = sum + e
+        i = i + 1
+    }
+    i = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        out[i] = out[i] / sum
+        i = i + 1
+    }
+    return out
+}
+
+func argmax(v []f32) i64
+    requires len(v) > 0
+    ensures  result >= 0 && result < len(v)
+{
+    n := len(v)
+    var best_i i64 = 0
+    var best_v f32 = v[0]
+    var i i64 = 1
+    while i < n
+        invariant i >= 1 && i <= n
+    {
+        if v[i] > best_v {
+            best_v = v[i]
+            best_i = i
+        }
+        i = i + 1
+    }
+    if best_i < 0 || best_i >= n {
+        return 0
+    }
+    return best_i
+}

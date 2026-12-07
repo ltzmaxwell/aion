@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: CoW Value Semantics &amp; Scoped with mut</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>38. CoW Value Semantics &amp; Scoped with mut</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Slices (<code>[]T</code>) and Maps (<code>Map[K,V]</code>) in Aion have true Copy-on-Write value semantics: copying a slice is O(1), and mutating a shared copy detaches automatically (<code>rc == 1</code> mutates in place; <code>rc &gt; 1</code> clones). Use <code>with mut v := target { ... }</code> for zero-copy in-place projection.</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Account <span class="kw">struct</span> {
+    balance <span class="ty">i64</span>
+}
+
+<span class="kw">func</span> credit(<span class="kw">mut</span> a Account, amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> amt &gt; <span class="nm">0</span>
+    <span class="ct">ensures</span>  result == a.balance + amt
+{
+    a.balance = a.balance + amt
+    <span class="kw">return</span> a.balance
+}
+
+<span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>1. Copy-on-Write slice value semantics: mutating <code>b</code> never alters <code>a</code>!</p></td><td class="code"><pre>    <span class="kw">var</span> a []<span class="ty">i64</span> = make([]<span class="ty">i64</span>, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> a, <span class="nm">10</span>)
+    push(<span class="kw">mut</span> a, <span class="nm">20</span>)
+    <span class="kw">var</span> b []<span class="ty">i64</span> = a
+    push(<span class="kw">mut</span> b, <span class="nm">99</span>)
+    _ = io.println(<span class="st">&quot;len(a)=&quot;</span> + i64_to_str(len(a)) + <span class="st">&quot; len(b)=&quot;</span> + i64_to_str(len(b)))</pre></td></tr><tr><td class="docs"><p>2. Scoped <code>with mut</code> zero-copy projection inside a slice of structs: <code>accts</code> is locked for the block so aliasing <code>accts</code> is refused (<code>E102</code>).</p></td><td class="code"><pre>    <span class="kw">var</span> accts []Account = make([]Account, <span class="nm">0</span>)
+    push(<span class="kw">mut</span> accts, Account{balance: <span class="nm">100</span>})
+    <span class="kw">with</span> <span class="kw">mut</span> acc := accts[<span class="nm">0</span>] {
+        _ = credit(<span class="kw">mut</span> acc, <span class="nm">50</span>)
+    }
+    _ = io.println(<span class="st">&quot;accts[0].balance=&quot;</span> + i64_to_str(accts[<span class="nm">0</span>].balance))
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/11_cow_and_with_mut.ao -o app &amp;&amp; ./app</span>
+len(a)=2 len(b)=3
+accts[0].balance=150</pre></div><div class="terminal"><pre><span class="cmd">$ aionc check --emit-cert out.cert.json examples/11_cow_and_with_mut.ao</span>
+status: &quot;proven&quot;  (2 obligations proven, 0 unknown)
+  [proven] credit:13 (ensures)
+  [proven] main:35 (requires -&gt; credit)</pre></div>
+
+  <div class="pager">
+    <div><a href="capabilities.html">&larr; Capability Tickets &amp; Sandbox (OS / IO / Dir / Rand)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="checked-math.html">Checked Arithmetic, i8..u64, f64 &amp; wrap_add &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/11_cow_and_with_mut.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Slices (`[]T`) and Maps (`Map[K,V]`) in Aion have true Copy-on-Write\n// value semantics: copying a slice is O(1), and mutating a shared copy\n// detaches automatically (`rc == 1` mutates in place; `rc > 1` clones).\n// Use `with mut v := target { ... }` for zero-copy in-place projection.\npackage main\n\ntype Account struct {\n    balance i64\n}\n\nfunc credit(mut a Account, amt i64) i64\n    requires amt > 0\n    ensures  result == a.balance + amt\n{\n    a.balance = a.balance + amt\n    return a.balance\n}\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // 1. Copy-on-Write slice value semantics: mutating `b` never alters `a`!\n    var a []i64 = make([]i64, 0)\n    push(mut a, 10)\n    push(mut a, 20)\n    var b []i64 = a\n    push(mut b, 99)\n    _ = io.println(\"len(a)=\" + i64_to_str(len(a)) + \" len(b)=\" + i64_to_str(len(b)))\n\n    // 2. Scoped `with mut` zero-copy projection inside a slice of structs:\n    //    `accts` is locked for the block so aliasing `accts` is refused (`E102`).\n    var accts []Account = make([]Account, 0)\n    push(mut accts, Account{balance: 100})\n    with mut acc := accts[0] {\n        _ = credit(mut acc, 50)\n    }\n    _ = io.println(\"accts[0].balance=\" + i64_to_str(accts[0].balance))\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

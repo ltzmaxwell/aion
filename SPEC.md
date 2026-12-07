@@ -1,36 +1,40 @@
-# Aion Language Spec v0.1 (Working Draft)
+# Aion Language Spec v0.7 (Working Draft)
 
 - **File extension:** `.ao`
 - **Compiler binary:** `aionc`
+- **Quick Start & Interactive Guide:** [docs/GUIDE.md](docs/GUIDE.md) (or `make playground` -> `http://127.0.0.1:8080/`)
 
-Aion is an AI-native, zero-GC systems and ML programming language combining:
-- Go / MoonBit flat, unambiguous syntax and mandatory top-level signatures
-- Gno PR #6495 / #6580 explicit mutation and state-boundary rules
-- Deterministic memory safety without Rust `'a` lifetime annotations (second-class scoped borrows + lexical arenas + Perceus static RC)
-- Truss / `gnoprove` first-class inline proofs (`requires` / `ensures` / `invariant`)
-- Single-source MLIR lowering to CPU (LLVM), NVIDIA GPU (NVVM), Apple Metal, and Huawei Ascend NPU (`AscendNPU-IR` / `BiShengIR`)
+Aion is a native, zero-GC, capability-isolated, gradually-verified systems language combining:
+- Go-familiar flat syntax with mandatory top-level signatures (`:=` immutable, `var` mutable)
+- Explicit mutation boundaries (`borrow` default, exclusive `mut`, `move`, cross-package `mut`, zero-copy `with [mut]` projections, non-escaping `scoped func`)
+- Explicit side-effect boundaries via non-forgeable capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`) and determinism by default
+- Zero-GC memory safety without `'a` lifetime annotations (Perceus RC + CoW `[]T`/`Map[K,V]` + `Ref[T]` runtime exclusivity + lexical `region` arenas)
+- Checked trapping integer arithmetic (`i8..u64`, `wrap_add`/`wrap_sub`/`wrap_mul`) and exact IEEE-754 `f64`
+- First-class inline contracts (`requires` / `ensures` / `invariant` / `proof_assert`) backed by `aion-lia-smt-v2` + SMT-LIB2/Z3 and hash-pinned `.cert.json` certificates
+- Pure-library stdlib (`std/{strings,strconv,fmt,sort,bigint,hex,base64,time,binary,crypto,encoding,http,avl,ml}`) — zero ML-DSL syntax in the core compiler
 
 ## 1. Core Axioms
 
-| Pillar | Mechanism | Compile-Time Guarantee |
+| Pillar | Mechanism | Compile-Time / Runtime Guarantee |
 | :--- | :--- | :--- |
-| Flat Syntax | Mandatory top-level types, no macros or hidden globals | Local reasoning in 1 file for AI agents |
-| Memory (Zero GC) | `borrow`, `mut`, `sink` params + lexical `region` arenas + Perceus RC | No `'a` lifetimes; O(1) step teardown; in-place reuse when `rc == 1` |
-| Inline Proofs | First-class `requires` / `ensures` / `invariant` clauses | Decidable core checked per build; SMT proofs cached as package certificates |
-| Tensor Shapes | Symbolic dimensions `Tensor[dtype, B, T, D]` | Zero runtime shape, broadcast, or alignment mismatches |
-| Hardware-Agnostic Kernels | `@kernel` with tile loops and `@local` on-chip memory | Same kernel lowers via MLIR to CPU, CUDA, Metal, or Ascend BiShengIR |
-| Effects & FFI | `@pure` for compiler AD; explicit `extern "C"` FFI | Deterministic AD + zero-overhead C/cuBLAS/CANN escape hatch |
+| Flat Syntax | Go-like types (`i8..u64`, `f32`, `f64`, `bool`, `str`, `[]T`, `Map[K,V]`, `struct`, `enum`, `interface`, `Ref[T]`), no macros | Local reasoning in 1 file for humans & AI agents |
+| Memory (Zero GC) | Perceus RC (non-atomic when single-threaded) + CoW `[]T`/`Map` + `Ref[T]` exclusivity + `region` arenas | No `'a` lifetimes, no GC pauses, `aion_live_allocs == 0` verified on exit |
+| Mutation Boundaries | Default read-only `borrow`, exclusive `mut` (`E102`), `move` (`E101`), cross-pkg `mut` (`E104`), `with [mut]`, `scoped func` (`E105`) | Reading a signature tells you everything a function can mutate |
+| Side-Effect Boundaries | Capability tickets rooted in `main(os OS)` + `--strict-caps` / `aion.mod` `caps strict` (`E107`), kernel `openat(O_NOFOLLOW)` `Dir`, `@pure` (`E106`) | No ambient I/O or FFI exfiltration; deterministic & replayable by default |
+| Safe Numerics | Trapping overflow & div/mod-by-0 (`+`, `-`, `*`, `/`, `%`, unary `-`), explicit `wrap_*`, exact IEEE-754 `f64` | Every `QF_LIA` proof over Z is sound on real hardware |
+| Gradual Proofs | Inline `requires`, `ensures`, `invariant`, `proof_assert` -> `aion-lia-smt-v2` + `emit-smt`/Z3 + `.cert.json` | Sound counterexamples (`E301`/`E302`/`E308`) + honest `trust_summary` & `prover_info` |
+| Backends & Interop | C11 (`clang -O2`), `emit-gno` (`gnoprove` bridge), `emit-smt` (SMT-LIB2), `extern "C"` (refused under `--strict-caps`) | Direct native speed (~2.5 ns/C FFI call) and Gno verification export |
 
-## 2. Diagnostic Contract (AI-First)
+## 2. Diagnostic Contract (Tool-First)
 
 All compiler and prover failures emit machine-readable JSON when `--json` is passed:
 ```json
 {
-  "error_code": "E204_SHAPE_MISMATCH",
-  "file": "nn.ao",
-  "span": { "line": 42, "col": 12, "end_col": 28 },
-  "message": "expected Tensor[bf16, B, T, D], got Tensor[bf16, B, T, 3*D]",
-  "counterexample": { "B": 1, "T": 16, "D": 64 },
-  "suggested_edit": "split3(qkv, axis: -1)"
+  "error_code": "E302_POSTCONDITION_UNPROVEN",
+  "file": "vault.ao",
+  "span": { "line": 7, "col": 5, "end_col": 44 },
+  "message": "postcondition unproven in \"buggy_transfer\"",
+  "counterexample": { "from": 1, "to": 0, "amt": 1 },
+  "suggested_edit": "strengthen requires or fix the return expression"
 }
 ```
