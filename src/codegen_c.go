@@ -2023,6 +2023,9 @@ func (g *cgen) expr(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
 		case "&", "|", "^", "<<", ">>":
+			if lt == "u64" {
+				return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "u64"), ex.Op, g.val(rc, rt, "u64")), "u64"
+			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "i64"), ex.Op, g.val(rc, rt, "i64")), "i64"
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"

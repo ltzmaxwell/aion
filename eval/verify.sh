@@ -1387,6 +1387,13 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gate 171: M57 — GnoVM 1:1 Parity Wave (>= 1,850 / 2,284 Clean, 91.5% gocorpus run, 79% gnovm) ---
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m57.py 171 "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
