@@ -1418,6 +1418,23 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gate 175: M61 — GnoBC Default Engine + Certified std/avl Orthogonal Persistence & Atomic Multi-Tx Rollback ---
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && ./bin/aionc build --dep-cert "$AVL_CERT" --dep-cert "$GNOVM_CERT" eval/tests/pass_79_gnovm_bc_persist.ao -o "$M33_DIR/pass_79" >/dev/null 2>&1; then
+  G175_OUT=$(AION_CHECK_LEAKS=1 "$M33_DIR/pass_79" 2>"$M33_DIR/pass_79.stderr" || true)
+  if ! grep -q "leak" "$M33_DIR/pass_79.stderr" \
+     && echo "$G175_OUT" | grep -q "m61_theorems=690,0,0,838" \
+     && echo "$G175_OUT" | grep -q "tx1_commit=1," \
+     && echo "$G175_OUT" | grep -q "tx2_panic_rb=1" \
+     && echo "$G175_OUT" | grep -q "tx3_alloc_rb=1" \
+     && echo "$G175_OUT" | grep -q "tx4_oog_rb=1" \
+     && echo "$G175_OUT" | grep -q "tx5_verify_commit=1" \
+     && python3 eval/ref_m61.py 175 "$M33_DIR/gnovm_runner" "$GNOVM_CERT" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1))
+  fi
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 

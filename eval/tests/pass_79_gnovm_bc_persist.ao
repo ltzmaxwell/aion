@@ -1,0 +1,93 @@
+package main
+
+import "../../packages/gnovm"
+
+func main() i64 {
+    // 1. Formally verified M61 GnoBC persistence & storage-gas theorems
+    c1 := gnovm.bc_tx_storage_charge(69)
+    c2 := gnovm.bc_tx_shrink_zero_charge(-40)
+    c3 := gnovm.bc_tx_rollback_zero_delta(1, 999)
+    c4 := gnovm.bc_tx_total_gas(148, 690)
+    print_str("m61_theorems=" + i64_to_str(c1) + "," + i64_to_str(c2) + "," + i64_to_str(c3) + "," + i64_to_str(c4) + "\n")
+
+    // 2. Deploy a stateful realm ONCE and execute 5 sequential GnoBC transactions
+    var m Ref[GnoMachine] = gnovm.new_machine(500000)
+    realm_src := "// PKGPATH: gno.land/r/demo/vault\n" +
+        "package vault\n" +
+        "var counter int = 0\n" +
+        "var balances map[string]int = map[string]int{}\n" +
+        "func Deposit(cur realm) {\n" +
+        "    counter += 42\n" +
+        "    balances[\"alice\"] = 100\n" +
+        "    balances[\"bob\"] = 25\n" +
+        "}\n" +
+        "func BadPanic(cur realm) {\n" +
+        "    counter = 9999\n" +
+        "    balances[\"alice\"] = 0\n" +
+        "    balances[\"mallory\"] = 99999\n" +
+        "    panic(\"boom\")\n" +
+        "}\n" +
+        "func BadAlloc(cur realm) {\n" +
+        "    counter = 7777\n" +
+        "    s := make([]int, 1000)\n" +
+        "    _ = len(s)\n" +
+        "}\n" +
+        "func BadOOG(cur realm) {\n" +
+        "    counter = 8888\n" +
+        "    s := 0\n" +
+        "    for i := 0; i < 5000; i++ { s += i }\n" +
+        "    _ = s\n" +
+        "}\n" +
+        "func VerifyAndBump(cur realm) {\n" +
+        "    println(counter, balances[\"alice\"], balances[\"bob\"], balances[\"mallory\"])\n" +
+        "    counter += 8\n" +
+        "}\n"
+
+    derr := gnovm.deploy_package(mut m, realm_src)
+    if len(derr) > 0 {
+        print_str("DEPLOY_FAIL=" + derr + "\n")
+        return 1
+    }
+    prog := gnovm.compile_machine_to_bc(m, "gno.land/r/demo/vault", "vault.gno")
+    if len(prog.err) > 0 {
+        print_str("COMPILE_FAIL=" + prog.err + "\n")
+        return 1
+    }
+    var no_args []Ref[GnoVal] = make([]Ref[GnoVal], 0)
+
+    // Tx 1: Commit (positive storage delta, storage gas == delta * 10, Merkle state root)
+    e1, s1 := gnovm.bc_exec_tx(mut m, prog, "gno.land/r/demo/vault", "Deposit", no_args, 0)
+    root1 := s1.state_root
+    v_cnt1, ok_cnt1 := gnovm.store_get(m.store, "r/gno.land/r/demo/vault/counter")
+    tx1_ok := len(e1) == 0 && s1.committed == 1 && s1.rolled_back == 0 && s1.storage_bytes_delta > 0 && s1.storage_gas == s1.storage_bytes_delta * 10 && len(root1) == 64 && ok_cnt1 == 1 && v_cnt1 == "int(42)"
+    print_str("tx1_commit=" + i64_to_str(tx1_ok) + ",delta=" + i64_to_str(s1.storage_bytes_delta) + ",sgas=" + i64_to_str(s1.storage_gas) + "\n")
+
+    // Tx 2: Panic Rollback (must restore globals + std/avl root bit-for-bit!)
+    e2, s2 := gnovm.bc_exec_tx(mut m, prog, "gno.land/r/demo/vault", "BadPanic", no_args, 0)
+    tx2_ok := len(e2) > 0 && s2.committed == 0 && s2.rolled_back == 1 && s2.storage_bytes_delta == 0 && s2.storage_gas == 0 && s2.state_root == root1
+    print_str("tx2_panic_rb=" + i64_to_str(tx2_ok) + "\n")
+
+    // Tx 3: MAXALLOC Rollback (must restore globals + std/avl root bit-for-bit!)
+    e3, s3 := gnovm.bc_exec_tx(mut m, prog, "gno.land/r/demo/vault", "BadAlloc", no_args, 512)
+    tx3_ok := str_find(e3, "allocation limit exceeded") >= 0 && s3.committed == 0 && s3.rolled_back == 1 && s3.storage_bytes_delta == 0 && s3.storage_gas == 0 && s3.state_root == root1
+    print_str("tx3_alloc_rb=" + i64_to_str(tx3_ok) + "\n")
+
+    // Tx 4: OOG Rollback (must restore globals + std/avl root bit-for-bit!)
+    m.gas_limit = 300
+    e4, s4 := gnovm.bc_exec_tx(mut m, prog, "gno.land/r/demo/vault", "BadOOG", no_args, 0)
+    m.gas_limit = 500000
+    tx4_ok := str_find(e4, "out of gas") >= 0 && s4.committed == 0 && s4.rolled_back == 1 && s4.storage_bytes_delta == 0 && s4.storage_gas == 0 && s4.state_root == root1
+    print_str("tx4_oog_rb=" + i64_to_str(tx4_ok) + "\n")
+
+    // Tx 5: Verify zero state leakage from Tx 2/3/4 and commit new mutation
+    m.stdout = ""
+    e5, s5 := gnovm.bc_exec_tx(mut m, prog, "gno.land/r/demo/vault", "VerifyAndBump", no_args, 0)
+    v_cnt5, ok_cnt5 := gnovm.store_get(m.store, "r/gno.land/r/demo/vault/counter")
+    tx5_ok := len(e5) == 0 && s5.committed == 1 && s5.rolled_back == 0 && m.stdout == "42 100 25 0\n" && ok_cnt5 == 1 && v_cnt5 == "int(50)" && s5.state_root != root1 && len(s5.state_root) == 64
+    print_str("tx5_verify_commit=" + i64_to_str(tx5_ok) + "\n")
+
+    if tx1_ok && tx2_ok && tx3_ok && tx4_ok && tx5_ok {
+        return 0
+    }
+    return 1
+}
