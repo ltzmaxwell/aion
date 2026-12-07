@@ -116,3 +116,17 @@ func printf(tmpl str, args []str) i64
     print_str(sprintf(tmpl, args))
     return 0
 }
+
+func fprintln(io IO, s str) i64
+    ensures result == 0
+{
+    _ = io.println(s)
+    return 0
+}
+
+func fprintf(io IO, tmpl str, args []str) i64
+    ensures result == 0
+{
+    _ = io.print(sprintf(tmpl, args))
+    return 0
+}

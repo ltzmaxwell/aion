@@ -1,21 +1,32 @@
 # Aion
 
-An AI-native, zero-GC, proof-carrying programming language for systems and ML training, built with an autonomous, non-stopping research harness.
+A native, zero-GC, capability-isolated, gradually-verified programming language — built so a function's signature tells you (and the compiler enforces) **what it can touch**, **how it mutates memory**, and **what it proves**.
 
 - **Extension:** `.ao`
 - **Compiler CLI:** `aionc`
-- **North Star:** Train a decoder-only Transformer LLM end-to-end in pure Aion—zero GC, compile-time tensor shape & inline contract proofs, single-source MLIR lowering across CPU, CUDA, Metal, and Ascend NPU (`BiShengIR`).
+- **Core Design ([`DESIGN.md`](DESIGN.md)):**
+  1. **Capability tickets for side effects** (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO` rooted in `func main(os OS)` / `caps strict` in `aion.mod`, kernel-enforced `openat(O_NOFOLLOW)` `Dir` sandboxing, supply-chain defense across imported packages).
+  2. **Determinism by default** (no ticket = pure & replayable; sorted `Map[K, V]`; deterministic `os.rand_seeded(seed)`).
+  3. **Mutable value semantics without `'a` lifetimes** (second-class non-escaping borrows, CoW `[]T`/`Map[K, V]`, `with [mut]` zero-copy scoped projections, `Ref[T]` runtime exclusivity, zero-GC Perceus RC).
+  4. **Gradual, honest verification** (`requires`/`ensures` -> runtime checks -> built-in `QF_LIA` -> Z3 -> signed `.cert.json`, checked trapping integer arithmetic, explicit prover-tier reporting via `aionc check --report`).
+  5. **Tool-first diagnostics** (`--json` error codes, spans, counterexamples, and suggested fixes) + optional `@kernel` / AD / MLIR / Metal / Ascend lowering for embedded deterministic ML.
 
 ## Quick Start
 
 ```bash
-# Build ./bin/aionc and ./bin/gnovm (certified pure-Aion GnoVM)
+# Build ./bin/aionc and ./bin/gnovm (strict-caps certified pure-Aion GnoVM)
 make build
 
 # Run any Aion example directly (auto-proves imported std/* and packages/*)
 ./bin/aionc run examples/01_hello.ao
 ./bin/aionc run examples/39_merkle_avl.ao
 ./bin/aionc run examples/40_tm2_aionvm.ao
+
+# Inspect verification status & solver tiers (builtin vs Z3 vs runtime)
+./bin/aionc check --report packages/gnovm --dep-cert bin/.certs/avl.cert.json
+
+# Run stdlib unit tests (0 Perceus RC leaks enforced)
+./bin/aionc test src/stdlib/...
 
 # Run, typecheck (#6344), or formally prove (gnoprove) any Gno file on pure-Aion GnoVM
 ./bin/gnovm run   packages/gnovm/tests/gnoprove/verified_vault.gno
@@ -36,33 +47,12 @@ make playground
 ## Files
 
 - `DESIGN.md` — Aion Design Charter: why Aion exists, the 5 non-negotiable design laws, target compiler pipeline (C11 + MLIR/LLVM + `emit-gno`), and honest maturity boundaries.
-- `packages/gnovm/` + `packages/gnovm/tests/` — Pure zero-GC Aion GnoVM (`master` + `#6344` + `#6495` + `#6580` + embedded `gnoprove` prover, `449` proven obligations) with all **2,284 vendored corpus tests** (`files/`, `examples/`, `gocorpus/`, `gnoprove/`).
+- `CONFORMANCE.md` & `BENCHMARKS.md` — Live-generated conformance & performance reports (`scripts/gen_reports.py`).
+- `packages/gnovm/` + `packages/gnovm/tests/` — Pure zero-GC, `caps strict` Aion GnoVM (`master` + `#6344` + `#6495` + `#6580` + embedded `gnoprove` prover) with all **2,284 vendored corpus tests** (`files/`, `examples/`, `gocorpus/`, `gnoprove/`).
 - `packages/tm2/` + `packages/aionland/` — Pure-Aion Tendermint2 BFT2 consensus, Amino/Ed25519/WAL/Merkle IAVL, and `aion.land` chain SDK.
-- `apps/gnovm-runner/` — Standalone `./bin/gnovm` CLI (`run`, `check`, `prove`).
-- `apps/aion-llm/` — Pure-Aion v0.2 Transformer LLM CLI (trains on real text, exports BF16 `.safetensors`, generates text via `O(T)` KV cache).
-- `apps/aion-http/` — Pure-Aion v0.2 zero-GC HTTP/1.1 webserver (`std/http` + `region req_arena`, `0` Perceus RC leaks).
-- `apps/aion-land/` — Pure-Aion v0.2 `aion.land` vertical slice (`aionweb` + verified realms + deterministic SHA-256 state root replay + `gnoprove` export).
-- `docs/index.html` + `examples/` — **Aion by Example** (40 runnable, live-verified `.ao` lessons modeled after Go by Example; GitHub Pages ready).
-- `scripts/playground.py` + `scripts/gnovm_test.py` — Local interactive web playground and Go-style GnoVM filetest runner.
-- `HOW_IT_WORKS.md` — Architecture walkthrough, all 5 backends, and real code snippets + compiler outputs.
-- `SYNTAX.md` — Complete one-page Aion v0.2 syntax (Go/Gno-evolved), `struct` types, proofs, `emit-gno` (`gnoprove`), builtins & CLI reference.
-- `ROADMAP.md` — Milestones leading to the North Star.
-- `SPEC.md` — Locked v0.1 language axioms.
-- `MILESTONE.md` — Immutable exit criteria for the currently active milestone.
-- `LEARNINGS.md` — Persistent distilled memory (`What Worked`, `Dead Ends`, `Next Hypotheses`).
-- `program.md` — Non-stopping `LOOP FOREVER` protocol for the coding agent.
-- `eval/verify.sh` + `eval/tests/*.ao` — Read-only multi-gate oracle.
-- `scripts/autoresearch.sh` — Outer watchdog runner with configurable `AGENT_CMD`.
-
-## Launch the Non-Stopping Loop
-
-```bash
-# Claude Code
-AGENT_CMD='claude -p --dangerously-skip-permissions' ./scripts/autoresearch.sh
-
-# Codex CLI
-AGENT_CMD='codex exec --full-auto' ./scripts/autoresearch.sh
-
-# Gemini CLI
-AGENT_CMD='gemini -p --yolo' ./scripts/autoresearch.sh
-```
+- `apps/gnovm-runner/` — Standalone capability-isolated `./bin/gnovm` CLI (`func main(os OS)`, `run`, `check`, `prove`).
+- `apps/aion-llm/` — Pure-Aion Transformer LLM CLI (trains on real text, exports BF16 `.safetensors`, generates text via `O(T)` KV cache).
+- `apps/aion-http/` — Pure-Aion zero-GC HTTP/1.1 webserver (`std/http` + `region req_arena`, `0` Perceus RC leaks).
+- `apps/aion-land/` — Pure-Aion `aion.land` vertical slice (`aionweb` + verified realms + deterministic SHA-256 state root replay + `gnoprove` export).
+- `docs/index.html` + `examples/` — **Aion by Example** (40 runnable, live-verified `.ao` lessons).
+- `eval/verify.sh` + `eval/tests/*.ao` — Read-only multi-gate verification oracle.

@@ -70,10 +70,14 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
 		case "write_str":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "exists":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		case "sub":
 			return capMethodSpec{1, TypeRef{Name: "Dir", Span: sp}}, true
 		case "list":
 			return capMethodSpec{0, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "list_dir":
+			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		}
 	case "Net":
 		switch method {
@@ -177,11 +181,17 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			p, _ := argv(0)
 			d, _ := argv(1)
 			return fmt.Sprintf("aion_cap_dir_write_str(%s, %s, %s)", recvC, p, d), "i64"
+		case "exists":
+			p, _ := argv(0)
+			return fmt.Sprintf("aion_cap_dir_exists(%s, %s)", recvC, p), "i64"
 		case "sub":
 			p, _ := argv(0)
 			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_sub(%s, %s)", recvC, p), "cap:Dir"), "cap:Dir"
 		case "list":
 			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_list(%s)", recvC), "slice:str"), "slice:str"
+		case "list_dir":
+			p, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_list_dir(%s, %s)", recvC, p), "slice:str"), "slice:str"
 		}
 	case "Net":
 		switch methName {
@@ -324,21 +334,28 @@ static inline int64_t aion_cap_rand_range(AionCapRand r, int64_t lo, int64_t hi)
     return lo + (int64_t)(v % span);
 }
 
-static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
+#include <errno.h>
+
+static void aion_cap_dir_validate_rel(AionStr rel) {
     if (rel.len <= 0) aion_fail("capability violation: empty relative path");
     if (rel.data[0] == '/' || rel.data[0] == '\\') {
         aion_fail("capability violation: absolute path escapes Dir root");
     }
     for (int64_t i = 0; i < rel.len; i++) {
         if (rel.data[i] == '\0') aion_fail("capability violation: NUL byte in path");
+        if (rel.data[i] == '\\') aion_fail("capability violation: backslash in relative path");
         if (rel.data[i] == '.' && i + 1 < rel.len && rel.data[i + 1] == '.') {
-            int left_ok = (i == 0 || rel.data[i - 1] == '/' || rel.data[i - 1] == '\\');
-            int right_ok = (i + 2 == rel.len || rel.data[i + 2] == '/' || rel.data[i + 2] == '\\');
+            int left_ok = (i == 0 || rel.data[i - 1] == '/');
+            int right_ok = (i + 2 == rel.len || rel.data[i + 2] == '/');
             if (left_ok && right_ok) {
                 aion_fail("capability violation: '..' path escapes Dir root");
             }
         }
     }
+}
+
+static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
+    aion_cap_dir_validate_rel(rel);
     AionStr slash = aion_str_lit("/");
     AionStr p1 = aion_str_concat(d.root, slash);
     AionStr full = aion_str_concat(p1, rel);
@@ -346,37 +363,189 @@ static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
     return full;
 }
 
+// Walk all intermediate components under d.root using openat(..., O_DIRECTORY | O_NOFOLLOW)
+// and return an open fd to the parent directory plus the final leaf component name.
+// Returns -1 if an intermediate directory does not exist (and never follows symlinks).
+static int aion_cap_dir_open_parent(AionCapDir d, AionStr rel, char* leaf_out, size_t leaf_cap) {
+    aion_cap_dir_validate_rel(rel);
+    int cur = open(d.root.data, O_RDONLY | O_DIRECTORY);
+    if (cur < 0) return -1;
+    int64_t pos = 0;
+    while (pos < rel.len && rel.data[pos] == '/') pos++;
+    while (pos < rel.len) {
+        int64_t start = pos;
+        while (pos < rel.len && rel.data[pos] != '/') pos++;
+        int64_t clen = pos - start;
+        int64_t next_pos = pos;
+        while (next_pos < rel.len && rel.data[next_pos] == '/') next_pos++;
+        int is_last = (next_pos >= rel.len);
+        if (clen == 1 && rel.data[start] == '.') {
+            if (is_last) {
+                if (leaf_cap < 2) { close(cur); aion_fail("capability violation: path too long"); }
+                leaf_out[0] = '.';
+                leaf_out[1] = '\0';
+                return cur;
+            }
+            pos = next_pos;
+            continue;
+        }
+        if ((size_t)clen + 1 > leaf_cap) {
+            close(cur);
+            aion_fail("capability violation: path component too long");
+        }
+        char comp[1024];
+        if ((size_t)clen + 1 > sizeof(comp)) {
+            close(cur);
+            aion_fail("capability violation: path component too long");
+        }
+        memcpy(comp, rel.data + start, (size_t)clen);
+        comp[clen] = '\0';
+        if (is_last) {
+            memcpy(leaf_out, comp, (size_t)clen + 1);
+            return cur;
+        }
+        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int saved = errno;
+        close(cur);
+        if (next_fd < 0) {
+            if (saved == ELOOP || saved == ENOTDIR) {
+                aion_fail("capability violation: symlink escapes Dir root");
+            }
+            return -1;
+        }
+        cur = next_fd;
+        pos = next_pos;
+    }
+    close(cur);
+    aion_fail("capability violation: empty relative path");
+    return -1;
+}
+
 static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
-    AionStr full = aion_cap_dir_join_safe(d, rel);
-    AionStr out = aion_file_read_text(full);
-    aion_str_dec(full);
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return aion_str_lit("");
+    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW);
+    int saved = errno;
+    close(pfd);
+    if (fd < 0) {
+        if (saved == ELOOP) aion_fail("capability violation: symlink escapes Dir root");
+        return aion_str_lit("");
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        close(fd);
+        return aion_str_lit("");
+    }
+    int64_t sz = (int64_t)st.st_size;
+    AionStr out = aion_str_alloc(sz);
+    int64_t off = 0;
+    while (off < sz) {
+        ssize_t n = read(fd, (char*)out.data + off, (size_t)(sz - off));
+        if (n <= 0) break;
+        off += (int64_t)n;
+    }
+    ((char*)out.data)[off] = '\0';
+    out.len = off;
+    close(fd);
     return out;
 }
 
 static int64_t aion_cap_dir_write_str(AionCapDir d, AionStr rel, AionStr data) {
-    AionStr full = aion_cap_dir_join_safe(d, rel);
-    FILE* fp = fopen(full.data, "wb");
-    if (!fp) {
-        aion_str_dec(full);
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    int fd = openat(pfd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    int saved = errno;
+    close(pfd);
+    if (fd < 0) {
+        if (saved == ELOOP) aion_fail("capability violation: symlink escapes Dir root");
         return -1;
     }
-    int64_t rc = 0;
-    if (data.len > 0) {
-        size_t nw = fwrite(data.data, 1, (size_t)data.len, fp);
-        if ((int64_t)nw != data.len) rc = -1;
+    int64_t off = 0;
+    while (off < data.len) {
+        ssize_t n = write(fd, data.data + off, (size_t)(data.len - off));
+        if (n <= 0) { close(fd); return -1; }
+        off += (int64_t)n;
     }
-    if (fclose(fp) != 0) rc = -1;
-    aion_str_dec(full);
-    return rc;
+    if (close(fd) != 0) return -1;
+    return 0;
+}
+
+static int64_t aion_cap_dir_exists(AionCapDir d, AionStr rel) {
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return 0;
+    struct stat st;
+    int rc = fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW);
+    close(pfd);
+    if (rc != 0) return 0;
+    if (S_ISLNK(st.st_mode)) aion_fail("capability violation: symlink escapes Dir root");
+    return 1;
 }
 
 static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel) {
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd >= 0) {
+        int sfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int saved = errno;
+        close(pfd);
+        if (sfd < 0 && (saved == ELOOP || saved == ENOTDIR)) {
+            aion_fail("capability violation: symlink escapes Dir root");
+        }
+        if (sfd >= 0) close(sfd);
+    }
     AionStr full = aion_cap_dir_join_safe(d, rel);
     return (AionCapDir){ full };
 }
 
+static AionSliceStr aion_cap_dir_list_fd(int dirfd) {
+    AionSliceStr out = AionSliceStr_new(0);
+    if (dirfd < 0) return out;
+    DIR* dp = fdopendir(dirfd);
+    if (!dp) { close(dirfd); return out; }
+    struct dirent* ent;
+    while ((ent = readdir(dp)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        int64_t n = (int64_t)strlen(ent->d_name);
+        AionStr s = aion_str_alloc(n);
+        memcpy((char*)s.data, ent->d_name, (size_t)n);
+        AionSliceStr_push(out, s);
+        aion_str_dec(s);
+    }
+    closedir(dp);
+    for (int64_t i = 0; i < out->len; i++) {
+        for (int64_t j = i + 1; j < out->len; j++) {
+            if (aion_str_cmp(out->data[j], out->data[i]) < 0) {
+                AionStr tmp = out->data[i];
+                out->data[i] = out->data[j];
+                out->data[j] = tmp;
+            }
+        }
+    }
+    return out;
+}
+
 static AionSliceStr aion_cap_dir_list(AionCapDir d) {
-    return aion_dir_list(d.root);
+    int fd = open(d.root.data, O_RDONLY | O_DIRECTORY);
+    return aion_cap_dir_list_fd(fd);
+}
+
+static AionSliceStr aion_cap_dir_list_dir(AionCapDir d, AionStr rel) {
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return AionSliceStr_new(0);
+    int sfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int saved = errno;
+    close(pfd);
+    if (sfd < 0) {
+        if (saved == ELOOP || saved == ENOTDIR) {
+            aion_fail("capability violation: symlink escapes Dir root");
+        }
+        return AionSliceStr_new(0);
+    }
+    return aion_cap_dir_list_fd(sfd);
 }
 
 static inline int64_t aion_cap_io_println(AionStr s) {

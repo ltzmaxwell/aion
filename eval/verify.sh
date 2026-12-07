@@ -1866,6 +1866,21 @@ if [[ "$BUILD_OK" -eq 1 ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 167..168: M54 — Kernel-Enforced Dir O_NOFOLLOW Symlink Sandbox & Strict-Caps gnovm/stdlib ---
+# Gate 167: Dir rejects 5/5 symlink-escape attacks via openat(O_NOFOLLOW) and passes valid ops (0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m54.py 167 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 168: Strict-caps locked on packages/gnovm, apps/gnovm-runner (main(os OS)), and all 13 pure stdlib packages
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m54.py 168 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1876,7 +1891,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 166 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 168 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 
