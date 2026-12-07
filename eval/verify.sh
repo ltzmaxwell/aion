@@ -1435,6 +1435,13 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   fi
 fi
 
+# --- Gate 176: M62 — Go/Gno Static Type Checker (#6344 + go/types + Gno Deploy Gate) & Pre-Execution Gate (>= 3,085/4,480) ---
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m62.py 176 "$M33_DIR/gnovm_runner" "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
