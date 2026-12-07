@@ -2800,6 +2800,33 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		return v, "f32"
 	case *BinaryExpr:
+		if ex.Op == "&&" || ex.Op == "||" {
+			lc, _ := g.expr(ex.Left)
+			savedPre := g.stmtPre.String()
+			g.stmtPre.Reset()
+			savedTemps := g.stmtTemps
+			g.stmtTemps = nil
+			rc, _ := g.expr(ex.Right)
+			rhsPre := g.stmtPre.String()
+			rhsTemps := g.stmtTemps
+			g.stmtPre.Reset()
+			g.stmtPre.WriteString(savedPre)
+			g.stmtTemps = savedTemps
+			if rhsPre != "" || len(rhsTemps) > 0 {
+				var sb strings.Builder
+				sb.WriteString("({ ")
+				sb.WriteString(rhsPre)
+				g.tempSeq++
+				rv := fmt.Sprintf("_sc_%d", g.tempSeq)
+				fmt.Fprintf(&sb, "int %s = ((%s) != 0); ", rv, rc)
+				for i := len(rhsTemps) - 1; i >= 0; i-- {
+					fmt.Fprintf(&sb, "%s; ", g.rcDec(rhsTemps[i].name, rhsTemps[i].ty))
+				}
+				fmt.Fprintf(&sb, "%s; })", rv)
+				rc = sb.String()
+			}
+			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
+		}
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
