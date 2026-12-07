@@ -35,6 +35,9 @@ fi
 
 TMP_BIN_DIR="/tmp/aion_m7_bins"
 mkdir -p "$TMP_BIN_DIR"
+rm -rf "$TMP_BIN_DIR/ledger_cache"
+mkdir -p "$TMP_BIN_DIR/ledger_cache"
+export AION_LEDGER_CACHE_DIR="$TMP_BIN_DIR/ledger_cache"
 
 # --- Gate 2: M1+M2 Positive tests (pass_01..pass_05) ---
 shopt -s nullglob
@@ -1391,6 +1394,13 @@ fi
 TOTAL=$((TOTAL + 1))
 if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
    && python3 eval/ref_m57.py 171 "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# --- Gate 172: M58 — Additive `aionc` Upgrades (`const`/`iota`/char/zero-struct) + Honest 4,480-File Strict Ledger ---
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m58.py 172 "$M33_DIR/gnovm_runner" >/dev/null 2>&1; then
   PASSED=$((PASSED + 1))
 fi
 

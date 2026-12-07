@@ -1,0 +1,73 @@
+package main
+
+const Version = "v0.10"
+const MaxGas = 0x100 + 44
+const ForwardSum = BaseVal + 12
+const BaseVal = 30
+
+const (
+	OpHalt = iota
+	OpEval
+	OpBinary
+	OpCall
+)
+
+const (
+	FlagRead = 1 << iota
+	FlagWrite
+	FlagExec
+)
+
+type Inner struct {
+	tag   str
+	items []i64
+}
+
+type Node struct {
+	kind  i64
+	name  str
+	elems []i64
+	meta  Map[str, i64]
+	inner Inner
+	next  Ref[Node]
+}
+
+func bounded_op(op i64) i64
+	requires op >= OpHalt
+	requires op <= OpCall
+	ensures result >= 0
+	ensures result <= 3
+{
+	return op
+}
+
+func is_quote(b i64) i64 {
+	switch b {
+	case '"', '\'', '\\', '\n', '\x7f':
+		return 1
+	default:
+		return 0
+	}
+}
+
+func main(os OS) i64 {
+	io := os.io()
+	const LocalOff = 7
+	// Omitted struct fields: name (str), elems ([]i64), meta (Map[str, i64]), inner (nested struct), next (Ref[Node])
+	var n Ref[Node] = new(Node{kind: OpCall})
+	push(mut n.elems, 10)
+	push(mut n.elems, 20)
+	map_set(mut n.meta, "k", 99)
+	push(mut n.inner.items, 5)
+
+	// Local shadowing of package const
+	OpEval := 77
+
+	_ = io.println(Version)
+	_ = io.println(i64_to_str(MaxGas) + " " + i64_to_str(ForwardSum) + " " + i64_to_str(LocalOff))
+	_ = io.println(i64_to_str(OpHalt) + " " + i64_to_str(OpEval) + " " + i64_to_str(OpBinary) + " " + i64_to_str(OpCall))
+	_ = io.println(i64_to_str(FlagRead) + " " + i64_to_str(FlagWrite) + " " + i64_to_str(FlagExec))
+	_ = io.println(i64_to_str('A') + " " + i64_to_str('\n') + " " + i64_to_str(is_quote('"')) + " " + i64_to_str(is_quote('x')) + " " + i64_to_str(bounded_op(OpBinary)))
+	_ = io.println(i64_to_str(n.kind) + " " + i64_to_str(len(n.name)) + " " + i64_to_str(len(n.elems)) + " " + i64_to_str(map_get(n.meta, "k")) + " " + i64_to_str(len(n.inner.items)) + " " + i64_to_str(len(n.inner.tag)))
+	return 0
+}

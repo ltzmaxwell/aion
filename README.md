@@ -47,6 +47,7 @@ make playground
 ## Files
 
 - `docs/GUIDE.md` — **Learn Aion (8-Chapter Quick Start for Go Developers)** — read offline or interactively side-by-side with live code & "Try Breaking It" experiments via `make playground`.
+- `docs/MEMORY_MODEL.md` — **Memory Models (Basics → Go, Rust, and Aion)** — one-page guide covering stack/heap layout, memory hazards, value vs. pointer semantics, and Go vs. Rust vs. Aion memory management.
 - `DESIGN.md` — Aion Design Charter: why Aion exists, the 5 non-negotiable design laws, target compiler pipeline, and honest maturity boundaries.
 - `CONFORMANCE.md` & `BENCHMARKS.md` — Live-generated conformance & performance reports (`scripts/gen_reports.py`).
 - `packages/gnovm/` + `packages/gnovm/tests/` — Pure zero-GC, `caps strict` Aion GnoVM (`master` + `#6344` + `#6495` + `#6580` + embedded `gnoprove` prover) with all **2,284 vendored corpus tests** (`files/`, `examples/`, `gocorpus/`, `gnoprove/`).

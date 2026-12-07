@@ -39,6 +39,17 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 	}
 
 	for p.peek().Kind != TokEOF {
+		if p.peek().Kind == TokIdent && p.peek().Text == "const" {
+			cds, err := p.parseConstDecls()
+			if err != nil {
+				return nil, err
+			}
+			for _, cd := range cds {
+				cd.Pkg = f.Package
+				f.Consts = append(f.Consts, cd)
+			}
+			continue
+		}
 		if p.peek().Kind == TokIdent && p.peek().Text == "enum" {
 			ed, err := p.parseEnum()
 			if err != nil {
@@ -139,6 +150,89 @@ func isReturnStopKeyword(s string) bool {
 		return true
 	}
 	return false
+}
+
+func (p *Parser) parseConstSpec(iotaVal int64, lastType *TypeRef, lastInit Expr) (*ConstDecl, *TypeRef, Expr, *Diagnostic) {
+	nm, err := p.expectIdent()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	nameLine := nm.Span.Line
+	var ty *TypeRef
+	var initExpr Expr
+	if p.peek().Kind == TokAssign {
+		p.next()
+		initExpr, err = p.parseExpr()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		lastType = nil
+		lastInit = initExpr
+	} else if p.peek().Span.Line == nameLine && p.peek().Kind != TokRParen && p.peek().Kind != TokSemi && p.peek().Kind != TokEOF {
+		tr, terr := p.parseType()
+		if terr != nil {
+			return nil, nil, nil, terr
+		}
+		ty = &tr
+		if p.peek().Kind == TokAssign {
+			p.next()
+			initExpr, err = p.parseExpr()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			lastType = ty
+			lastInit = initExpr
+		} else {
+			if lastInit == nil {
+				return nil, nil, nil, p.fail(nm.Span, "E001_PARSE_ERROR", fmt.Sprintf("missing value in const declaration %q", nm.Text))
+			}
+			initExpr = lastInit
+		}
+	} else {
+		if lastInit == nil {
+			return nil, nil, nil, p.fail(nm.Span, "E001_PARSE_ERROR", fmt.Sprintf("missing value in const declaration %q", nm.Text))
+		}
+		ty = lastType
+		initExpr = lastInit
+	}
+	if p.peek().Kind == TokSemi {
+		p.next()
+	}
+	return &ConstDecl{Name: nm.Text, Type: ty, Init: initExpr, Iota: iotaVal, Span: nm.Span}, lastType, lastInit, nil
+}
+
+func (p *Parser) parseConstDecls() ([]*ConstDecl, *Diagnostic) {
+	p.next() // 'const'
+	var out []*ConstDecl
+	if p.peek().Kind == TokLParen {
+		p.next() // '('
+		var iotaVal int64
+		var lastType *TypeRef
+		var lastInit Expr
+		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+			if p.peek().Kind == TokSemi {
+				p.next()
+				continue
+			}
+			cd, lt, li, err := p.parseConstSpec(iotaVal, lastType, lastInit)
+			if err != nil {
+				return nil, err
+			}
+			lastType = lt
+			lastInit = li
+			out = append(out, cd)
+			iotaVal++
+		}
+		if _, err := p.expectKind(TokRParen, ")"); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	cd, _, _, err := p.parseConstSpec(0, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return []*ConstDecl{cd}, nil
 }
 
 func (p *Parser) parseEnum() (*EnumDecl, *Diagnostic) {
@@ -799,6 +893,13 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			}
 			return &WhileStmt{Cond: cond, Invariants: invs, Body: body, Span: t.Span}, nil
 
+		case "const":
+			cds, err := p.parseConstDecls()
+			if err != nil {
+				return nil, err
+			}
+			return &ConstDeclStmt{Decls: cds, Span: t.Span}, nil
+
 		case "switch":
 			p.next()
 			var scrut Expr
@@ -1241,7 +1342,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 	switch t.Kind {
 	case TokInt:
 		p.next()
-		v, _ := strconv.ParseInt(t.Text, 10, 64)
+		v, _ := strconv.ParseInt(t.Text, 0, 64)
 		return &IntLitExpr{Val: v, Span: t.Span}, nil
 	case TokFloat:
 		p.next()

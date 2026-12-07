@@ -1,23 +1,29 @@
-# Active Milestone: M57 — GnoVM 1:1 Runtime, Static Guards & `#6344` Parity Lift (`1,853 / 2,284` Clean, `92.0%` Go Run)
+# Active Milestone: M58 — Additive `aionc` Upgrades (`const`/`iota`/char/zero-struct) & Honest 4,480-File Strict Conformance Ledger
 
-**Status:** DONE (`125/125`, `0` leaks, `1,853/2,284` Clean `+146`, `363/363 = 100.0%` compile, `389/423 = 92.0%` gocorpus run, `837/1060 = 79.0%` gnovm, `264/438 = 60.3%` errorcheck, `226/226 = 100.0%` interrealm, `0` drift)
+**Status:** DONE (`126/126`, `METRIC=1.0000`, `0` leaks, `2,708 / 4,480` strict Clean across all 6 upstream oracles, `13/13` anti-cheating canaries, `0` drift)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Advance pure-Aion, strict-caps `packages/gnovm` (`caps strict`, `0` Perceus RC leaks) aggressively toward 1:1 parity with upstream `gnolang/gno` (`master` + `#6344` + `#6495` + `#6580`), verified honestly against all 2,284 SHA-256-pinned upstream files under the hardened `eval/ledger.py` grader:
-1. **Wave 1A + 1B — Core Runtime & Aion `u64` Codegen (`gocorpus_6344_run`: `339 -> 389 / 423 = 92.0%`, `+50`):**
-   - Fixed Aion `src/codegen_c.go` bitwise/shift (`<<`, `>>`, `&`, `|`, `^`) on `u64` to stay in `uint64_t` rather than casting to signed `int64_t`.
-   - Implemented full Go `fmt` flags/widths/verbs (`%08x`, `%#x`, `%+d`, `%q`, `%T`, `%p`, `%c`, `%b`, `%o`), `fmt.Sprint`/`Print` non-string spacing, `fmt.Fprintf`/`Fprint`/`Fprintln`, `io.WriteString`, `bytes.NewBufferString`, IEEE-754 exact `math.Float32bits`/`Float32frombits`, `math.Pow`/`Sqrt`/`Exp`/`Log`/`Sin`/`Cos`/`Mod`, and `|x| >= 2^52` exact guards in `math.Trunc`/`Floor`/`Ceil`.
-   - Fixed Go-spec integer/unsigned arithmetic (`binary_int_type`, `&^`, unsigned 64-bit `/` `%` `>>` `<` `<=` `>` `>=`, `INT64_MIN / -1`, shifts `>= 64`), float compound assignments (`+=`, `-=`, `*=`, `/=`) & bitwise/shift compound assignments (`&=`, `|=`, `^=`, `&^=`, `<<=`, `>>=`), constant `-0.0` -> `+0.0` vs runtime `-0.0` (`is_const`), and lexer leading/trailing-dot float literals (`0.`, `.0`, `1.e-10`).
-   - Fixed Go-spec `AssignStmt` LHS-before-write with deferred write-step panic preservation (`i, m[i] = 1, 2`, `arr, arr[len(arr)-1] = ...`, `s[0], s[9] = 1, 2`, `m[2], *p = 42, 2`), named returns with `_` slots, multi-var package declarations (`var a, b = foo()`), transitive func/method init dependency ordering, interface `iface_slot` & typed-nil != `nil`, interface method expressions (`error.Error`, `I.m`), BFS shallowest-depth embedded method/field promotion, nil-`*T` value-receiver panics at execution time (respecting `defer`), uncomparable `==`/`!=` & unhashable non-nil map key panics, nil-map `delete` no-op, and arbitrary LHS lvalues in `for ... = range`.
-2. **Wave 2 — GnoVM Pre-Run & Runtime Guards (`gnovm_upstream_general`: `515 -> 591 / 814 = 72.6%`, `+76`):**
-   - Added `validate_file_static` (`break`/`continue`/`fallthrough` out-of-place, return arity mismatch, `defer` discarding `len`/`cap`/`make`/`new`/`append`), constant conversion overflow & typed/untyped float-to-int / float64-to-float32 / bigint-to-float32 guards, `make` constant arg validation, ellipsis-array negative/`MaxInt64`/overflow key guards, duplicate string keys in map literals, `copy` readonly-tainted slice guard (`n > 0`), `if`/`for` typed-bool condition guard, `len`/`cap` invalid type formatting (`struct{A int; B int}`), builtin-as-value rejection, import cycle detection (`import6.gno`), pure-package-cannot-import-realm (`import11.gno`), and `internal/` boundary (`import12.gno`).
-3. **Wave 3 — `#6344` Typechecker & Lexer Parity (`gocorpus_6344_errorcheck`: `244 -> 264 / 438 = 60.3%`, `+20`):**
-   - Undefined/non-type checking on function receivers, params & returns (`tc_check_type_ref`), multi-value calls in multi-RHS assignments, single-call return arity & return assignability, `FuncLit` & `*A` array-pointer index type inference, local/package typed constant tracking (`const_types`), type-switch unused variable check, composite literal basic-type & duplicate slice index checks, calling package/constant rejection, invalid import path check, and `"\'"` / `'''` escape/rune literal checks.
+1. **Step 1 (M58A — 100% Backwards-Compatible `aionc` Ergonomics for Large Systems Codebases):**
+   - Top-level and local `const` declarations (including grouped `const ( ... iota ... )`, repeated RHS, forward references, compile-time int/float/str/bool constant folding, SMT contract inlining, local shadowing, and certified cross-package `pkg.Const` exports).
+   - Character/byte literals (`'a'`, `'\n'`, `'\r'`, `'\t'`, `'\\'`, `'\''`, `'"'`, `'\0'`, `'\xHH'`, `'\uHHHH'`, UTF-8 runes) and `0x`/`0X` hex integer literals.
+   - Zero-defaulted omitted fields in struct literals (`str`, `[]T`, `Map[K, V]`, nested `struct`, `Ref[T]` — with `0` Perceus RC leaks; capability fields remain strictly forbidden to omit under `E107`).
+2. **Step 2 (M58B — Honest Full-Denominator Strict Conformance Ledger Overhaul):**
+   - Expand `eval/ledger_manifest.json` from the partial 2,284-file subset to ALL **`4,480`** upstream SHA-256-pinned files:
+     - All `3,251` non-extern upstream `.gno` filetests (`gnovm/tests/files/`, including all `609` `zrealm_*` general realm tests, `483` `types/`, `94` `assign_unnamed/`, `48` `gas/`, `12` `storage/`, `9` `recover/`).
+     - All `1,229` upstream-Clean `#6344` Go corpus `.go` files (out of `2,500` upstream total; the remaining `1,271` are upstream-marked `Unsupported`/`KnownIssue`/`KnownDivergence`).
+   - Upgrade `eval/ledger.py` to strictly grade ALL 6 upstream inline oracle sections with `13/13` anti-cheating canaries:
+     - `// Output:` (exact trimmed match)
+     - `// Error:` (full multi-line match, not first-line substring)
+     - `// TypeCheckError:` (static `--check-only` exact line + message check)
+     - `// Realm:` (exact Amino storage diff via `--print-realm`)
+     - `// Gas:` (exact OpCode gas match via `--print-gas`)
+     - `// Stacktrace:` (panic stacktrace frames match)
+   - Honest baseline on the full 4,480-file strict ledger: **`2,708 / 4,480` (`60.4%`) Clean**, `0` drift, `0` leaks.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
 1. `aionc` builds cleanly into `./bin/aionc`.
-2. **Zero regressions:** all M1–M56 gates remain green (`0` Perceus RC leaks).
-3. **M57 gate (`PASSED == TOTAL`, `TOTAL >= 125`):**
-   - **Gate 171 (`eval/ref_m57.py`):** Verifies M57 runtime/static/checker invariants (`0` leaks, `0` OOG) + GnoVM achieves `>= 1,853 / 2,284` Clean (`81.1%`), `363 / 363` (`100.0%`) compile, `>= 389 / 423` (`92.0%`) gocorpus run, `>= 837 / 1,060` (`79.0%`) gnovm, `>= 264 / 438` (`60.3%`) errorcheck, `0` drift.
+2. **Zero regressions:** all M1–M57 gates remain green (`0` Perceus RC leaks).
+3. **M58 gate (`PASSED == TOTAL`, `TOTAL >= 126`):**
+   - **Gate 172 (`eval/ref_m58.py`):** Verifies `pass_58_const_char_zero_struct.ao` under `--strict-caps` (`0` leaks), negative `E107` capability omission rejection, certified cross-package `const`/`iota` import, `13/13` ledger anti-cheating canaries, full `4,480`-entry `aion-conformance-ledger-v2-strict` manifest (`>= 2,708` Clean across all 6 strict oracles), and `--print-gas` / `--print-realm` runner flags.
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).

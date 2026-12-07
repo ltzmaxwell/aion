@@ -69,6 +69,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 				pkg.Imports = append(pkg.Imports, imp)
 			}
 		}
+		pkg.Consts = append(pkg.Consts, f.Consts...)
 		pkg.Structs = append(pkg.Structs, f.Structs...)
 		pkg.Enums = append(pkg.Enums, f.Enums...)
 		pkg.Interfaces = append(pkg.Interfaces, f.Interfaces...)
@@ -118,6 +119,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
 	}
 	if len(u.File.Imports) == 0 {
+		if cd := resolveConsts(u.File); cd != nil {
+			return nil, cd, nil
+		}
 		return u, nil, nil
 	}
 	certs, err := loadCerts(depCerts)
@@ -162,7 +166,29 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				return sd
 			}
 		}
+		if cd := resolveConsts(dep); cd != nil {
+			return cd
+		}
 		qualify(dep, imp.Name)
+		seenC := map[string]bool{}
+		for _, cd := range u.File.Consts {
+			seenC[cd.Name] = true
+		}
+		for _, cd := range dep.Consts {
+			qname := imp.Name + "." + cd.Name
+			if !seenC[qname] {
+				seenC[qname] = true
+				u.File.Consts = append(u.File.Consts, &ConstDecl{
+					Name:     qname,
+					Type:     cd.Type,
+					Init:     cd.Init,
+					Iota:     cd.Iota,
+					Span:     cd.Span,
+					Pkg:      cd.Pkg,
+					Imported: true,
+				})
+			}
+		}
 		seenS := map[string]bool{}
 		for _, sd := range u.File.Structs {
 			seenS[sd.Name] = true
@@ -215,6 +241,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if d := loadDep(base, imp, true); d != nil {
 			return nil, d, nil
 		}
+	}
+	if cd := resolveConsts(u.File); cd != nil {
+		return nil, cd, nil
 	}
 	return u, nil, nil
 }

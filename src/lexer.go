@@ -1,7 +1,9 @@
 package main
 
 import (
+	"strconv"
 	"unicode"
+	"unicode/utf8"
 )
 
 type TokenKind int
@@ -107,10 +109,23 @@ func lex(src string) []Token {
 			continue
 		}
 
-		// Integer or float literal (1, 1.0, 1e-6, 2.5e3)
+		// Integer or float literal (1, 0xff, 1.0, 1e-6, 2.5e3)
 		if unicode.IsDigit(rune(ch)) {
 			start := i
 			kind := TokInt
+			if ch == '0' && i+1 < n && (src[i+1] == 'x' || src[i+1] == 'X') {
+				advance()
+				advance()
+				for i < n && (unicode.IsDigit(rune(src[i])) || (src[i] >= 'a' && src[i] <= 'f') || (src[i] >= 'A' && src[i] <= 'F')) {
+					advance()
+				}
+				toks = append(toks, Token{
+					Kind: TokInt,
+					Text: src[start:i],
+					Span: Span{Line: startLine, Col: startCol, EndCol: col},
+				})
+				continue
+			}
 			for i < n && unicode.IsDigit(rune(src[i])) {
 				advance()
 			}
@@ -177,6 +192,76 @@ func lex(src string) []Token {
 			toks = append(toks, Token{
 				Kind: TokString,
 				Text: text,
+				Span: Span{Line: startLine, Col: startCol, EndCol: col},
+			})
+			continue
+		}
+
+		// Character / byte literal ('a', '\n', '\\', '\'', '\0', '\xHH', '\uHHHH', UTF-8 rune) -> TokInt
+		if ch == '\'' {
+			advance() // opening '
+			var val int64
+			if i < n && src[i] == '\\' && i+1 < n {
+				advance()
+				esc := advance()
+				switch esc {
+				case 'a':
+					val = '\a'
+				case 'b':
+					val = '\b'
+				case 'f':
+					val = '\f'
+				case 'n':
+					val = '\n'
+				case 'r':
+					val = '\r'
+				case 't':
+					val = '\t'
+				case 'v':
+					val = '\v'
+				case '\\':
+					val = '\\'
+				case '\'':
+					val = '\''
+				case '"':
+					val = '"'
+				case '0':
+					val = 0
+				case 'x':
+					if i+2 <= n {
+						hexStr := src[i : i+2]
+						advance()
+						advance()
+						if hv, err := strconv.ParseInt(hexStr, 16, 64); err == nil {
+							val = hv
+						}
+					}
+				case 'u':
+					if i+4 <= n {
+						hexStr := src[i : i+4]
+						for k := 0; k < 4; k++ {
+							advance()
+						}
+						if hv, err := strconv.ParseInt(hexStr, 16, 64); err == nil {
+							val = hv
+						}
+					}
+				default:
+					val = int64(esc)
+				}
+			} else if i < n && src[i] != '\'' && src[i] != '\n' {
+				r, sz := utf8.DecodeRuneInString(src[i:])
+				val = int64(r)
+				for k := 0; k < sz && i < n; k++ {
+					advance()
+				}
+			}
+			if i < n && src[i] == '\'' {
+				advance()
+			}
+			toks = append(toks, Token{
+				Kind: TokInt,
+				Text: strconv.FormatInt(val, 10),
 				Span: Span{Line: startLine, Col: startCol, EndCol: col},
 			})
 			continue

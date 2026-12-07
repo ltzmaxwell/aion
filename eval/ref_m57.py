@@ -134,7 +134,7 @@ func H() (int, int) { return G() }
     err_clean = sum(1 for e in entries if e.get("corpus") == "gocorpus" and e.get("mode") == "errorcheck" and e["verdict"].startswith("Clean"))
     gno_clean = sum(1 for e in entries if e.get("corpus", "gnovm") == "gnovm" and e["verdict"].startswith("Clean"))
 
-    assert len(entries) == 2284, f"expected 2284 ledger entries, got {len(entries)}"
+    assert len(entries) >= 2284, f"expected >= 2284 ledger entries, got {len(entries)}"
     assert clean_total >= 1853, f"expected >= 1853 Clean, got {clean_total}"
     assert comp_clean == 363, f"expected 363/363 compile Clean, got {comp_clean}"
     assert run_clean >= 389, f"expected >= 389 gocorpus_run Clean, got {run_clean}"

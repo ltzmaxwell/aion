@@ -776,6 +776,34 @@ func (g *cgen) hoistTemp(expr, ty string) string {
 	return name
 }
 
+func (g *cgen) zeroInitFieldExpr(ft string) string {
+	switch {
+	case ft == "str":
+		return `aion_str_lit("")`
+	case strings.HasPrefix(ft, "slice:"):
+		return g.hoistTemp(fmt.Sprintf("%s_new(0)", cType(ft)), ft)
+	case strings.HasPrefix(ft, "map:"):
+		return g.hoistTemp(fmt.Sprintf("%s_new()", cType(ft)), ft)
+	case strings.HasPrefix(ft, "struct:"):
+		sn := strings.TrimPrefix(ft, "struct:")
+		sd, ok := g.structs[sn]
+		if !ok {
+			return ""
+		}
+		var subInits []string
+		for _, sf := range sd.Fields {
+			if z := g.zeroInitFieldExpr(g.valTy(sf.Type)); z != "" {
+				subInits = append(subInits, fmt.Sprintf(".%s = %s", sf.Name, z))
+			}
+		}
+		if len(subInits) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("(AionStruct_%s){%s}", sn, strings.Join(subInits, ", "))
+	}
+	return ""
+}
+
 func (g *cgen) flushPre(indent string) {
 	if g.stmtPre.Len() == 0 {
 		return
@@ -1937,8 +1965,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 			inits = append(inits, fmt.Sprintf(".%s = %s", fname, g.coerce(vc, vt, ft)))
 		}
 		for _, fld := range sd.Fields {
-			if !provided[fld.Name] && g.valTy(fld.Type) == "str" {
-				inits = append(inits, fmt.Sprintf(".%s = aion_str_lit(\"\")", fld.Name))
+			if !provided[fld.Name] {
+				ft := g.valTy(fld.Type)
+				if z := g.zeroInitFieldExpr(ft); z != "" {
+					inits = append(inits, fmt.Sprintf(".%s = %s", fld.Name, z))
+				}
 			}
 		}
 		if len(inits) == 0 {

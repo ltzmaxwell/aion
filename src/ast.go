@@ -13,10 +13,21 @@ type File struct {
 	Path       string
 	Package    string
 	Imports    []Import
+	Consts     []*ConstDecl
 	Structs    []*StructDecl
 	Enums      []*EnumDecl
 	Interfaces []*InterfaceDecl
 	Funcs      []*FnDecl
+}
+
+type ConstDecl struct {
+	Name     string
+	Type     *TypeRef // optional explicit type (e.g. `const X u8 = 1`)
+	Init     Expr
+	Iota     int64
+	Span     Span
+	Pkg      string
+	Imported bool
 }
 
 type IfaceMethod struct {
@@ -120,6 +131,13 @@ type VarDeclStmt struct {
 }
 
 func (s *VarDeclStmt) stmtSpan() Span { return s.Span }
+
+type ConstDeclStmt struct {
+	Decls []*ConstDecl
+	Span  Span
+}
+
+func (s *ConstDeclStmt) stmtSpan() Span { return s.Span }
 
 type AssignStmt struct {
 	Name  string
