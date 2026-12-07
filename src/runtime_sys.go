@@ -135,6 +135,18 @@ static inline void NAME##_dec(NAME s) { \
         aion_rc_free_header(s); \
     } \
 } \
+static inline NAME NAME##_cow(NAME* sp) { \
+    NAME s = *sp; \
+    if (s == NULL || aion_rc_is_unique(s)) return s; \
+    NAME r = NAME##_new(s->len); \
+    for (int64_t i = 0; i < s->len; i++) { \
+        T _e = s->data[i]; (void)_e; INC_ELEM; \
+        r->data[i] = _e; \
+    } \
+    NAME##_dec(s); \
+    *sp = r; \
+    return r; \
+} \
 static int64_t NAME##_push(NAME s, T val) { \
     if (s->len >= s->cap) { \
         s->cap = s->cap > 0 ? s->cap * 2 : 4; \
@@ -230,6 +242,22 @@ static inline void NAME##_dec(NAME m) { \
         aion_rc_free_header(m); \
     } \
 } \
+static inline NAME NAME##_cow(NAME* mp) { \
+    NAME m = *mp; \
+    if (m == NULL || aion_rc_is_unique(m)) return m; \
+    NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
+    r->len = m->len; \
+    r->cap = m->cap > 8 ? m->cap : 8; \
+    r->data = (NAME##Entry*)malloc((size_t)r->cap * sizeof(NAME##Entry)); \
+    for (int64_t i = 0; i < m->len; i++) { \
+        aion_str_inc(m->data[i].k); \
+        { VT _v = m->data[i].v; (void)_v; INC_V; } \
+        r->data[i] = m->data[i]; \
+    } \
+    NAME##_dec(m); \
+    *mp = r; \
+    return r; \
+} \
 static int64_t NAME##_find(NAME m, AionStr k, int* found) { \
     int64_t lo = 0, hi = m->len; \
     while (lo < hi) { \
@@ -311,6 +339,21 @@ static inline void NAME##_dec(NAME m) { \
         free(m->data); \
         aion_rc_free_header(m); \
     } \
+} \
+static inline NAME NAME##_cow(NAME* mp) { \
+    NAME m = *mp; \
+    if (m == NULL || aion_rc_is_unique(m)) return m; \
+    NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
+    r->len = m->len; \
+    r->cap = m->cap > 8 ? m->cap : 8; \
+    r->data = (NAME##Entry*)malloc((size_t)r->cap * sizeof(NAME##Entry)); \
+    for (int64_t i = 0; i < m->len; i++) { \
+        { VT _v = m->data[i].v; (void)_v; INC_V; } \
+        r->data[i] = m->data[i]; \
+    } \
+    NAME##_dec(m); \
+    *mp = r; \
+    return r; \
 } \
 static int64_t NAME##_find(NAME m, int64_t k, int* found) { \
     int64_t lo = 0, hi = m->len; \

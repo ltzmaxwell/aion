@@ -6,10 +6,13 @@ import (
 )
 
 type varInfo struct {
-	ty      TypeRef
-	mutable bool
-	moved   bool
-	movedAt Span
+	ty         TypeRef
+	mutable    bool
+	moved      bool
+	movedAt    Span
+	lockedMut  bool
+	lockedRead bool
+	scopedProj bool
 }
 
 type Checker struct {
@@ -117,6 +120,14 @@ func rootIdent(e Expr) *IdentExpr {
 			return x
 		case *FieldExpr:
 			e = x.X
+		case *IndexExpr:
+			if x.BaseExpr != nil {
+				e = x.BaseExpr
+			} else if x.Base != "" {
+				return &IdentExpr{Name: x.Base, Span: x.Span}
+			} else {
+				return nil
+			}
 		default:
 			return nil
 		}
@@ -311,6 +322,10 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 				scanStmts(s.Body)
 			case *DeferStmt:
 				scanStmts([]Stmt{s.Stmt})
+			case *WithStmt:
+				scanExpr(s.Target)
+				local[s.Name] = true
+				scanStmts(s.Body)
 			}
 		}
 	}
@@ -400,6 +415,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: s.Span,
 					Message: fmt.Sprintf("variable %q was moved at line %d and cannot be assigned", nm, vi.movedAt.Line)}
 			}
+			if vi.lockedMut || vi.lockedRead {
+				return &Diagnostic{
+					ErrorCode:     "E102_MUT_ALIAS",
+					File:          c.file,
+					Span:          s.Span,
+					Message:       fmt.Sprintf("cannot assign to %q while projected by an active `with` block", nm),
+					SuggestedEdit: "mutate through the `with mut` projection variable or wait until the `with` block ends",
+				}
+			}
 			if !vi.mutable {
 				return &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: s.Span,
 					Message:       fmt.Sprintf("cannot assign to immutable binding %q", nm),
@@ -429,6 +453,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Span:          s.Span,
 				Message:       fmt.Sprintf("variable %q was moved at line %d and cannot be assigned", s.Name, vi.movedAt.Line),
 				SuggestedEdit: fmt.Sprintf("pass `borrow %s` instead of `sink %s`", s.Name, s.Name),
+			}
+		}
+		if vi.lockedMut || vi.lockedRead {
+			return &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("cannot assign to %q while projected by an active `with` block", s.Name),
+				SuggestedEdit: "mutate through the `with mut` projection variable or wait until the `with` block ends",
 			}
 		}
 		if !vi.mutable {
@@ -463,6 +496,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Span:          s.Span,
 				Message:       fmt.Sprintf("variable %q was moved at line %d and cannot be mutated", s.Base, vi.movedAt.Line),
 				SuggestedEdit: fmt.Sprintf("borrow %s instead of moving it", s.Base),
+			}
+		}
+		if vi.lockedMut || vi.lockedRead {
+			return &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("cannot mutate field %q of %q while projected by an active `with` block", s.Field, s.Base),
+				SuggestedEdit: "mutate through the `with mut` projection variable or wait until the `with` block ends",
 			}
 		}
 		if !vi.mutable {
@@ -517,6 +559,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		vi, err := c.indexableVar(s.Base, s.Span, true)
 		if err != nil {
 			return err
+		}
+		if vi.lockedMut || vi.lockedRead {
+			return &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("cannot mutate elements of %q while projected by an active `with` block", s.Base),
+				SuggestedEdit: "mutate through the `with mut` projection variable or wait until the `with` block ends",
+			}
 		}
 		if !vi.mutable {
 			return &Diagnostic{
@@ -715,6 +766,90 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		return nil
 
+	case *WithStmt:
+		targetTy, err := c.checkExpr(s.Target)
+		if err != nil {
+			return err
+		}
+		root := ""
+		if rid := rootIdent(s.Target); rid != nil {
+			root = rid.Name
+		}
+		var rootVar *varInfo
+		if root != "" {
+			rootVar = c.vars[root]
+		}
+		if s.IsMut {
+			switch s.Target.(type) {
+			case *IdentExpr, *FieldExpr, *IndexExpr:
+			default:
+				return &Diagnostic{
+					ErrorCode:     "E103_IMMUTABLE_MUT",
+					File:          c.file,
+					Span:          s.Span,
+					Message:       fmt.Sprintf("`with mut %s` requires an addressable lvalue target (variable, field, or slice element)", s.Name),
+					SuggestedEdit: "project a mutable variable, struct field, or slice element `items[i]`",
+				}
+			}
+			if rootVar == nil || !rootVar.mutable {
+				return &Diagnostic{
+					ErrorCode:     "E103_IMMUTABLE_MUT",
+					File:          c.file,
+					Span:          s.Span,
+					Message:       fmt.Sprintf("cannot create mutable projection `with mut %s` from immutable binding %q", s.Name, root),
+					SuggestedEdit: fmt.Sprintf("declare %q with `var` or pass it as `mut`", root),
+				}
+			}
+		}
+		prevLockedMut := false
+		prevLockedRead := false
+		if rootVar != nil {
+			prevLockedMut = rootVar.lockedMut
+			prevLockedRead = rootVar.lockedRead
+			if s.IsMut {
+				if rootVar.lockedMut || rootVar.lockedRead {
+					return &Diagnostic{
+						ErrorCode:     "E102_MUT_ALIAS",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("cannot mutably project %q while already projected by an outer `with` block", root),
+						SuggestedEdit: "finish the outer `with` block before taking another mutable projection",
+					}
+				}
+				rootVar.lockedMut = true
+			} else {
+				if rootVar.lockedMut {
+					return &Diagnostic{
+						ErrorCode:     "E102_MUT_ALIAS",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("cannot project %q while mutably projected by an outer `with mut` block", root),
+						SuggestedEdit: "read through the active `with mut` projection instead",
+					}
+				}
+				rootVar.lockedRead = true
+			}
+		}
+		prevBinding, hadPrev := c.vars[s.Name]
+		c.vars[s.Name] = &varInfo{ty: targetTy, mutable: s.IsMut, scopedProj: true}
+		var bodyErr *Diagnostic
+		for _, b := range s.Body {
+			if err := c.checkStmt(b); err != nil {
+				bodyErr = err
+				break
+			}
+		}
+		if hadPrev {
+			c.vars[s.Name] = prevBinding
+		} else {
+			delete(c.vars, s.Name)
+		}
+		if rootVar != nil {
+			rootVar.lockedMut = prevLockedMut
+			rootVar.lockedRead = prevLockedRead
+		}
+		return bodyErr
+
 	case *ExprStmt:
 		_, err := c.checkExpr(s.Expr)
 		return err
@@ -848,6 +983,18 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		caps := c.collectClosureCaptures(ex, c.vars)
 		ex.Captures = caps
 		for _, capInfo := range caps {
+			if outerVi, ok := c.vars[capInfo.Name]; ok && outerVi.scopedProj {
+				if !ex.Scoped {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E105_SCOPED_ESCAPE",
+						File:          c.file,
+						Span:          ex.Span,
+						Message:       fmt.Sprintf("scoped projection %q cannot be captured by an escaping closure", capInfo.Name),
+						SuggestedEdit: "copy the value out of the projection or use a `scoped func`",
+					}
+				}
+				ex.Scoped = true
+			}
 			if capInfo.ByRef || capInfo.Ty.Scoped {
 				ex.Scoped = true
 			}
@@ -899,6 +1046,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if ex.Hi != nil {
 			if _, err := c.checkExpr(ex.Hi); err != nil {
 				return TypeRef{}, err
+			}
+		}
+		if vi.lockedMut {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("cannot slice %q while mutably projected by an active `with mut` block", ex.Base),
+				SuggestedEdit: "access it through the `with mut` projection variable instead",
 			}
 		}
 		return vi.ty, nil
@@ -982,6 +1138,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				Span:          ex.Span,
 				Message:       fmt.Sprintf("use of moved variable %q (moved by `sink` at line %d)", ex.Name, vi.movedAt.Line),
 				SuggestedEdit: fmt.Sprintf("use `borrow %s` instead of `sink %s`", ex.Name, ex.Name),
+			}
+		}
+		if vi.lockedMut {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("cannot access %q while mutably projected by an active `with mut` block", ex.Name),
+				SuggestedEdit: "access it through the `with mut` projection variable instead",
 			}
 		}
 		return vi.ty, nil
@@ -1132,6 +1297,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 							Span:          arg.Span,
 							Message:       fmt.Sprintf("cannot pass `mut %s` twice in the same call (first mutable borrow at col %d)", id.Name, prev.Col),
 							SuggestedEdit: fmt.Sprintf("pass distinct variables or use `borrow %s`", id.Name),
+						}
+					}
+					if vi, ok := c.vars[id.Name]; ok && (vi.lockedMut || vi.lockedRead) {
+						return TypeRef{}, &Diagnostic{
+							ErrorCode:     "E102_MUT_ALIAS",
+							File:          c.file,
+							Span:          arg.Span,
+							Message:       fmt.Sprintf("cannot mutably borrow %q while projected by an active `with` block", id.Name),
+							SuggestedEdit: "mutate through the `with mut` projection variable or wait until the `with` block ends",
 						}
 					}
 					if prev, exists := anyBorrowed[id.Name]; exists {

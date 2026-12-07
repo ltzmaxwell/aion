@@ -1,0 +1,123 @@
+package main
+
+// M51: Runtime Exclusivity on Ref[T], CoW Value Semantics on []T & Map[K,V],
+// and Scoped Projections (`with [mut] v := target { ... }`).
+
+type Vault struct {
+    balance i64
+    tag     str
+}
+
+type Item struct {
+    name  str
+    count i64
+}
+
+type Holder struct {
+    items []Item
+}
+
+func deposit(mut v Ref[Vault], amt i64) i64 {
+    v.balance = v.balance + amt
+    return v.balance
+}
+
+func read_vault(v Ref[Vault]) i64 {
+    return v.balance
+}
+
+func outer_reborrow(mut v Ref[Vault], amt i64) i64 {
+    _ = deposit(mut v, amt)       // sequential mutable reborrow
+    return read_vault(v)          // downgrade read reborrow
+}
+
+func sum_two_readers(a Ref[Vault], b Ref[Vault]) i64 {
+    return a.balance + b.balance
+}
+
+func mutate_slice_param(mut xs []i64) i64 {
+    push(mut xs, 40)
+    xs[1] = 88
+    return len(xs)
+}
+
+func mutate_map_param(mut m Map[str, i64]) i64 {
+    map_set(mut m, "z", 99)
+    _ = map_del(mut m, "a")
+    return len(m)
+}
+
+func biggest_idx(items []Item) i64 {
+    var best i64 = 0
+    var i i64 = 1
+    for i < len(items) {
+        if items[i].count > items[best].count {
+            best = i
+        }
+        i++
+    }
+    return best
+}
+
+func main() {
+    // 1. Ref[T] valid exclusivity patterns: sequential, reborrow, downgrade, multi-reader
+    var v Ref[Vault] = new(Vault{balance: 100, tag: "main"})
+    var v_alias Ref[Vault] = v
+    _ = outer_reborrow(mut v, 25)
+    assert(v.balance == 125, "reborrow + downgrade")
+    assert(sum_two_readers(v, v_alias) == 250, "multi-reader allowed")
+
+    // 2. CoW value semantics for []T slices
+    var s1 []i64 = make([]i64, 0)
+    push(mut s1, 10)
+    push(mut s1, 20)
+    var s2 []i64 = s1
+    s2[0] = 99
+    push(mut s2, 30)
+    assert(len(s1) == 2 && s1[0] == 10 && s1[1] == 20, "s1 unchanged after s2 CoW write")
+    assert(len(s2) == 3 && s2[0] == 99 && s2[1] == 20 && s2[2] == 30, "s2 updated")
+    var s3 []i64 = s2
+    _ = mutate_slice_param(mut s3)
+    assert(len(s2) == 3 && s2[1] == 20, "s2 unchanged after mut param CoW")
+    assert(len(s3) == 4 && s3[1] == 88 && s3[3] == 40, "s3 updated via mut param")
+
+    // 3. CoW value semantics for Map[K, V]
+    var m1 Map[str, i64] = make(Map[str, i64])
+    map_set(mut m1, "a", 1)
+    map_set(mut m1, "b", 2)
+    var m2 Map[str, i64] = m1
+    _ = mutate_map_param(mut m2)
+    assert(len(m1) == 2 && map_has(m1, "a") == 1 && map_has(m1, "z") == 0, "m1 unchanged after m2 CoW")
+    assert(len(m2) == 2 && map_has(m2, "a") == 0 && map_get(m2, "z") == 99, "m2 updated")
+
+    // 4. Scoped projections: `with mut` and read-only `with` (zero-copy in-place + CoW-safe)
+    var items []Item = make([]Item, 0)
+    push(mut items, Item{name: "apple", count: 3})
+    push(mut items, Item{name: "banana", count: 7})
+    with mut top := items[biggest_idx(items)] {
+        top.count = top.count + 5
+    }
+    assert(items[1].count == 12, "with mut edited slice element in place")
+
+    var items_copy []Item = items
+    with mut first := items_copy[0] {
+        first.count = 777
+    }
+    assert(items[0].count == 3, "original items unchanged by CoW with mut")
+    assert(items_copy[0].count == 777, "copy updated by with mut")
+
+    var h Ref[Holder] = new(Holder{items: items})
+    with mut hs := h.items {
+        with mut it := hs[0] {
+            it.count = it.count + 10
+        }
+    }
+    assert(h.items[0].count == 13, "nested with mut field+index projection")
+    assert(items[0].count == 3, "detached from original slice via CoW")
+
+    with view := items[1] {
+        assert(view.count == 12 && len(items) == 2, "read-only with allows reading owner")
+    }
+
+    print_str("M51_MEM_MODEL_OK\n")
+}

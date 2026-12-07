@@ -1134,6 +1134,14 @@ func (p *prover) walk(stmts []Stmt) bool {
 			}
 		case *DeferStmt:
 			p.walk([]Stmt{s.Stmt})
+		case *WithStmt:
+			p.calls(s.Target)
+			p.walk(s.Body)
+			if s.IsMut {
+				if rid := rootIdent(s.Target); rid != nil {
+					p.env[rid.Name] = p.opaque()
+				}
+			}
 		case *BreakStmt, *ContinueStmt:
 			// control jump terminates fallthrough of the enclosing branch so walkIf propagates !cond
 			return true

@@ -287,6 +287,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanStmts(s.Body, locals)
 			case *DeferStmt:
 				scanStmts([]Stmt{s.Stmt}, locals)
+			case *WithStmt:
+				scanExpr(s.Target, locals)
+				scanStmts(s.Body, locals)
 			}
 		}
 	}
@@ -403,6 +406,12 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	savedFn := g.fn
 	savedBuf := g.buf
 	savedScopes := g.scopes
+	savedMutRefs := g.curMutRefParams
+	savedMutHandles := g.mutHandleParams
+	savedProjPtrs := g.projPtrVars
+	g.curMutRefParams = map[string]bool{}
+	g.mutHandleParams = map[string]bool{}
+	g.projPtrVars = map[string]bool{}
 	savedLoops := g.loopScopes
 	savedDefers := g.defers
 	savedDeferSeq := g.deferSeq
@@ -449,6 +458,9 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.fn = savedFn
 	g.buf = savedBuf
 	g.scopes = savedScopes
+	g.curMutRefParams = savedMutRefs
+	g.mutHandleParams = savedMutHandles
+	g.projPtrVars = savedProjPtrs
 	g.loopScopes = savedLoops
 	g.defers = savedDefers
 	g.deferSeq = savedDeferSeq

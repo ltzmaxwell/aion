@@ -27,12 +27,26 @@
 
 2. **Mutable Value Semantics & Explicit State Boundaries (No `'a` Lifetimes)**
    - Parameters default to **read-only `borrow`**; mutation requires explicit `mut`; ownership transfer requires explicit `move`; callbacks that must not escape use stack-allocated `scoped func`.
+   - Borrows **cannot escape a call or be stored in structs**, eliminating `'a` lifetime annotations and keeping values directly tractable for the SMT prover.
+   - **Scoped projections (`with [mut] v := target { ... }`):** lend a direct non-escaping view into a container element or field for the lexical scope of a block, locking the owner statically (`E102_MUT_ALIAS`) and refusing closure escape (`E105_SCOPED_ESCAPE`).
+   - **Exclusivity everywhere:** plain values enforce single-writer exclusivity statically (`E102_MUT_ALIAS`); heap-shared `Ref[T]` values enforce single-writer / multi-reader exclusivity at runtime (`borrow_state` in `AionRcHeader`).
    - Cross-package mutation must be explicit at the call site (`mut` boundary law). Reading a function's signature must tell you everything it can mutate.
 
 3. **Deterministic Zero-GC Native Memory Model**
-   - **Perceus Reference Counting + Borrow Elision:** deterministic teardown, zero stop-the-world GC pauses, borrow-elided RC on read-only parameters, non-atomic RC for thread-local values (atomic only for cross-thread shared values).
+   - **Perceus Reference Counting + Copy-on-Write (`[]T`, `Map[K, V]`):** deterministic teardown, zero stop-the-world GC pauses, non-atomic RC for single-threaded programs (atomic automatically when concurrency primitives are reachable), and Copy-on-Write detach on shared containers (`rc == 1` mutates in place; `rc > 1` clones on write so slices and maps preserve value semantics).
    - **Lexical `region` Arenas:** $O(1)$ bulk deallocation for per-request, per-transaction, and per-block lifetimes.
    - **Direct Native C ABI (`extern "C"`):** nanosecond-class C FFI with an explicit `unsafe` trust boundary.
+
+### Memory-Model Comparison
+
+| Property | Rust | Swift | Go | Aion |
+| :--- | :--- | :--- | :--- | :--- |
+| Value mutation in place | `&mut T` | `inout` | `*T` pointer | `mut` (non-escaping) |
+| Lifetime annotations | `'a` (borrows can escape) | none | none (GC) | none (borrows die at call/block end) |
+| Shared heap object | `Rc<RefCell<T>>` (runtime check) | `class` (ARC + runtime exclusivity) | GC pointer | `Ref[T]` (Perceus RC + runtime exclusivity) |
+| Large containers (`[]T`, `Map`) | owned `Vec`/`HashMap` | CoW value semantics | aliased reference | CoW value semantics (`aion_rc_is_unique`) |
+| Scoped in-place view | `&'a mut` / iterators | `_read`/`_modify` | pointer/index | `with [mut] v := target { ... }` |
+| Built-in modular proofs | external (Verus/Kani) | none | none | `requires`/`ensures`/`invariant` + SMT-LIB2 |
 
 4. **Real Verification on Real Code (Never Toy Wrappers)**
    - Specifications (`requires`, `ensures`, `invariant`, `proof_assert`) must live directly on **actual production functions** — never decoupled copy-pasted `i64`-flag wrapper "theorems."
@@ -65,7 +79,7 @@ Aion Source (.ao) + aion.mod
 
 Building real, complex deterministic systems in Aion — starting with 1:1 `packages/gnovm` (`master` + `#6344` + `#6495` + `#6580`), `packages/tm2` (BFT2 consensus + WAL + Merkle IAVL), and `packages/aionland` — is Aion's **reality test**:
 - Every missing language feature, prover weakness, or performance bottleneck exposed by real GnoVM/TM2 workloads is fixed in Aion itself rather than worked around.
-- **Current honest stage (`v0.6.x`):** Working early-stage native prototype compiler (`~14K` LoC Go → C11) with zero-leak Perceus RC, borrow/scoped checks, `226/226` `#6495`+`#6580` GnoVM interrealm tests Clean, and `1,283/2,284` vendored corpus tests Clean.
+- **Current honest stage (`v0.7.x`):** Native zero-GC Go → C11 compiler (`aionc`) with `aion-lia-smt-v2` + SMT-LIB2/Z3 backend, fixed-width `i8..u64` & IEEE-754 `f64`, single-threaded non-atomic Perceus RC (`5.18x` speedup), `aion.mod` + `aionc test`, `Ref[T]` runtime exclusivity, CoW slices/maps, scoped `with` projections, `226/226` `#6495`+`#6580` GnoVM interrealm parity, and `1,354/2,284` (`59.3%`) vendored upstream corpus Clean (see [CONFORMANCE.md](CONFORMANCE.md) and [BENCHMARKS.md](BENCHMARKS.md)).
 - **Immediate engineering priorities to fulfill this charter:**
   1. Upgrade the verifier to real **SMT-LIB2/Z3** over native `bool`/`struct`/bitvector/state semantics and move proofs onto real runtime functions (retiring toy `i64` wrappers).
   2. Complete the core native type system (`i8..u64`, `f64`, overflow checks, true generics) and non-atomic-by-default Perceus RC with borrow elision.

@@ -337,6 +337,16 @@ type DeferStmt struct {
 
 func (s *DeferStmt) stmtSpan() Span { return s.Span }
 
+type WithStmt struct {
+	Name   string
+	IsMut  bool
+	Target Expr
+	Body   []Stmt
+	Span   Span
+}
+
+func (s *WithStmt) stmtSpan() Span { return s.Span }
+
 type MultiVarDeclStmt struct {
 	Mutable bool
 	Names   []string

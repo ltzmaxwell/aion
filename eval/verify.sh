@@ -1800,6 +1800,28 @@ if [[ "$BUILD_OK" -eq 1 ]] \
   PASSED=$((PASSED + 1))
 fi
 
+# --- Gates 158..160: M51 — Ref[T] Runtime Exclusivity, CoW Slices/Maps & `with [mut]` Scoped Projections ---
+# Gate 158: Ref[T] runtime exclusivity passes valid reborrow/downgrade/multi-reader patterns (0 leaks) & traps 4/4 alias violations
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m51.py 158 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 159: True CoW value semantics on []T slices & Map[K,V] (push, index-assign, map_set, map_del, mut params, 0 leaks)
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m51.py 159 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# Gate 160: Scoped projections (`with [mut] v := target { ... }`) pass in-place + CoW & reject 3/3 static alias/escape errors
+TOTAL=$((TOTAL + 1))
+if [[ "$BUILD_OK" -eq 1 ]] \
+   && python3 eval/ref_m51.py 160 >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
 END_MS=$(python3 -c 'import time; print(int(time.time()*1000))')
 COMPILE_MS=$((END_MS - START_MS))
 
@@ -1810,7 +1832,7 @@ else
 fi
 
 MILESTONE_MET="false"
-if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 157 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
+if [[ "$BUILD_OK" -eq 1 && "$TOTAL" -ge 160 && "$PASSED" -eq "$TOTAL" && "$COMPILE_MS" -le "$MAX_COMPILE_MS" ]]; then
   MILESTONE_MET="true"
 fi
 

@@ -280,6 +280,10 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.block(buf, []Stmt{s.Stmt}, ind+"\t")
 				fmt.Fprintf(buf, "%s}()\n", ind)
 			}
+		case *WithStmt:
+			fmt.Fprintf(buf, "%s{\n%s\t%s := %s\n", ind, ind, s.Name, g.expr(s.Target))
+			g.block(buf, s.Body, ind+"\t")
+			fmt.Fprintf(buf, "%s}\n", ind)
 		case *ExprStmt:
 			fmt.Fprintf(buf, "%s%s\n", ind, g.expr(s.Expr))
 		}

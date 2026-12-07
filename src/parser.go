@@ -1035,6 +1035,40 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				return nil, err
 			}
 			return &RegionStmt{Name: rname.Text, Body: body, Span: t.Span}, nil
+
+		case "with":
+			// Scoped projection: `with [mut] name := target { body }`
+			// Only parse as `with` statement when followed by `mut ident :=` or `ident :=`.
+			isWith := false
+			if p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "mut" && p.peekAt(2).Kind == TokIdent && p.peekAt(3).Kind == TokColonAssign {
+				isWith = true
+			} else if p.peekAt(1).Kind == TokIdent && p.peekAt(2).Kind == TokColonAssign {
+				isWith = true
+			}
+			if isWith {
+				p.next() // consume `with`
+				isMut := false
+				if p.peek().Kind == TokIdent && p.peek().Text == "mut" && p.peekAt(1).Kind == TokIdent && p.peekAt(2).Kind == TokColonAssign {
+					isMut = true
+					p.next()
+				}
+				vname, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := p.expectKind(TokColonAssign, "':='"); err != nil {
+					return nil, err
+				}
+				target, err := p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+				body, err := p.parseBlock()
+				if err != nil {
+					return nil, err
+				}
+				return &WithStmt{Name: vname.Text, IsMut: isMut, Target: target, Body: body, Span: t.Span}, nil
+			}
 		}
 	}
 

@@ -21,14 +21,18 @@ const aionCRuntimeHeader = `#include <stdint.h>
 typedef struct {
     int64_t rc;
     int64_t size;
+    int64_t borrow_state; // 0 = unlocked, -1 = mut exclusive, >0 = active read borrows
 } AionRcHeader;
 
 static int64_t aion_live_allocs = 0;
+
+static void aion_fail(const char* msg);
 
 static inline void* aion_rc_alloc(int64_t bytes) {
     AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
     h->rc = 1;
     h->size = bytes;
+    h->borrow_state = 0;
 #ifdef AION_SINGLE_THREADED
     aion_live_allocs++;
 #else
@@ -68,6 +72,108 @@ static inline void aion_rc_dec(void* ptr) {
         free(h);
     }
 #endif
+}
+
+// Runtime Law of Exclusivity for heap-shared Ref[T] objects:
+// prevents simultaneous mutable+mutable or mutable+read aliasing across variables and closures.
+static inline void aion_ref_borrow_mut(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->borrow_state != 0) aion_fail("exclusivity violation: Ref[T] is already borrowed");
+    h->borrow_state = -1;
+#else
+    int64_t expected = 0;
+    if (!__atomic_compare_exchange_n(&h->borrow_state, &expected, -1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        aion_fail("exclusivity violation: Ref[T] is already borrowed");
+    }
+#endif
+}
+
+static inline void aion_ref_release_mut(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    h->borrow_state = 0;
+#else
+    __atomic_store_n(&h->borrow_state, 0, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline void aion_ref_borrow_read(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->borrow_state < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+    h->borrow_state++;
+#else
+    int64_t cur = __atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (cur < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+        if (__atomic_compare_exchange_n(&h->borrow_state, &cur, cur + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+    }
+#endif
+}
+
+static inline void aion_ref_release_read(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    h->borrow_state--;
+#else
+    __atomic_sub_fetch(&h->borrow_state, 1, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline int aion_ref_downgrade_or_read(void* ptr) {
+    if (ptr == NULL) return 0;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->borrow_state == -1) { h->borrow_state = 1; return 1; }
+    h->borrow_state++;
+    return 0;
+#else
+    int64_t cur = __atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE);
+    if (cur == -1) {
+        if (__atomic_compare_exchange_n(&h->borrow_state, &cur, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+    }
+    aion_ref_borrow_read(ptr);
+    return 0;
+#endif
+}
+
+static inline void aion_ref_undowngrade_or_release(void* ptr, int was_mut) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (was_mut) h->borrow_state = -1;
+    else h->borrow_state--;
+#else
+    if (was_mut) __atomic_store_n(&h->borrow_state, -1, __ATOMIC_RELEASE);
+    else __atomic_sub_fetch(&h->borrow_state, 1, __ATOMIC_RELEASE);
+#endif
+}
+
+static inline void aion_ref_check_writable(void* ptr) {
+    if (ptr == NULL) return;
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+    if (h->borrow_state != 0) aion_fail("exclusivity violation: cannot mutate borrowed Ref[T]");
+#else
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) != 0) aion_fail("exclusivity violation: cannot mutate borrowed Ref[T]");
+#endif
+}
+
+static inline void* aion_ref_rd(void* ptr) {
+    if (ptr != NULL) {
+        AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+#ifdef AION_SINGLE_THREADED
+        if (h->borrow_state < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+#else
+        if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+#endif
+    }
+    return ptr;
 }
 
 typedef struct {
@@ -601,8 +707,11 @@ type cgen struct {
 	defers     []Stmt
 	deferSeq   int
 	inDefer    bool
-	closID     map[*FnLitExpr]int
-	byRefVars  map[string]bool
+	closID          map[*FnLitExpr]int
+	byRefVars       map[string]bool
+	curMutRefParams map[string]bool
+	mutHandleParams map[string]bool
+	projPtrVars     map[string]bool
 }
 
 func buildNative(f *File, outBin string, cSources []string, blas bool, target string) error {
@@ -1003,6 +1112,9 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			walkCalls(s.Body, f)
 		case *DeferStmt:
 			walkCalls([]Stmt{s.Stmt}, f)
+		case *WithStmt:
+			expr(s.Target)
+			walkCalls(s.Body, f)
 		}
 	}
 }
@@ -1435,10 +1547,19 @@ func (g *cgen) fail(sp Span, format string, a ...any) {
 }
 
 // sig renders a C signature; grad_x variants prefix params and return the gradient tensor.
+func isMutHandleParam(p Param, ty string) bool {
+	return p.Mode == ModeMut && (strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:"))
+}
+
 func (g *cgen) sig(fn *FnDecl, cname, prefix string) string {
 	var params []string
 	for _, p := range fn.Params {
-		params = append(params, cType(g.paramValTy(p))+" "+prefix+p.Name)
+		pt := g.paramValTy(p)
+		ct := cType(pt)
+		if isMutHandleParam(p, pt) {
+			ct += "*"
+		}
+		params = append(params, ct+" "+prefix+p.Name)
 	}
 	if len(params) == 0 {
 		params = append(params, "void")
@@ -1491,12 +1612,21 @@ func (g *cgen) lookup(name string, sp Span) string {
 // prologue binds dim params to tensor lengths, checks shapes and requires.
 func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 	g.push()
+	g.curMutRefParams = map[string]bool{}
+	g.mutHandleParams = map[string]bool{}
+	g.projPtrVars = map[string]bool{}
 	for _, p := range fn.Params {
 		ty := g.paramValTy(p)
 		if g.tape {
 			ty = tapeTy(ty)
 		}
 		g.declare(p.Name, ty)
+		if p.Mode == ModeMut && strings.HasPrefix(ty, "ref:") {
+			g.curMutRefParams[p.Name] = true
+		}
+		if isMutHandleParam(p, ty) {
+			g.mutHandleParams[p.Name] = true
+		}
 		if p.Type.Name == "Tensor" && p.Type.DType != "f32" && p.Type.DType != "bf16" && p.Type.DType != "i32" {
 			g.fail(p.Span, "native backend supports Tensor[f32|bf16|i32, ...] only, got %s", p.Type.DType)
 		}
@@ -1590,6 +1720,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl, tape bool) {
 					baseTy := "struct:" + strings.TrimPrefix(pt, "structptr:")
 					fmt.Fprintf(&buf, "    %s _pre_%s_val = *%s;\n", cType(baseTy), p.Name, p.Name)
 					fmt.Fprintf(&buf, "    %s _pre_%s = &_pre_%s_val;\n", cType(pt), p.Name, p.Name)
+				} else if isMutHandleParam(p, pt) {
+					fmt.Fprintf(&buf, "    %s _pre_%s = *%s;\n", cType(pt), p.Name, p.Name)
 				} else {
 					fmt.Fprintf(&buf, "    %s _pre_%s = %s;\n", cType(pt), p.Name, p.Name)
 				}
@@ -1824,6 +1956,8 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			lhs := s.Name
 			if g.byRefVars[s.Name] {
 				lhs = fmt.Sprintf("(*_e->%s)", s.Name)
+			} else if g.mutHandleParams[s.Name] || g.projPtrVars[s.Name] {
+				lhs = fmt.Sprintf("(*%s)", s.Name)
 			}
 			switch {
 			case strings.HasPrefix(ty, "tensor:"):
@@ -1842,17 +1976,22 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.flushTemps(indent)
 		case *FieldAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
+			bref := g.varRef(s.Base)
 			vc, vt := g.expr(s.Value)
 			var sn, target string
 			if strings.HasPrefix(bt, "structptr:") {
 				sn = strings.TrimPrefix(bt, "structptr:")
-				target = fmt.Sprintf("%s->%s", s.Base, s.Field)
+				target = fmt.Sprintf("(%s)->%s", bref, s.Field)
 			} else if strings.HasPrefix(bt, "ref:") {
 				sn = strings.TrimPrefix(bt, "ref:")
-				target = fmt.Sprintf("%s->%s", s.Base, s.Field)
+				target = fmt.Sprintf("(%s)->%s", bref, s.Field)
 			} else if strings.HasPrefix(bt, "struct:") {
 				sn = strings.TrimPrefix(bt, "struct:")
-				target = fmt.Sprintf("%s.%s", s.Base, s.Field)
+				if g.projPtrVars[s.Base] {
+					target = fmt.Sprintf("%s->%s", s.Base, s.Field)
+				} else {
+					target = fmt.Sprintf("(%s).%s", bref, s.Field)
+				}
 			} else {
 				g.flushPre(indent)
 				g.fail(s.Span, "field assignment on non-struct %q (%s)", s.Base, bt)
@@ -1862,6 +2001,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			ft := g.fieldValTy(sn, s.Field)
 			vcv := g.coerce(vc, vt, ft)
 			g.flushPre(indent)
+			if strings.HasPrefix(bt, "ref:") && !g.curMutRefParams[s.Base] {
+				fmt.Fprintf(buf, "%saion_ref_check_writable(%s);\n", indent, bref)
+			}
 			if g.isManagedRC(ft) {
 				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ft), vcv, g.rcInc("_new", ft), g.rcDec(target, ft), target)
 			} else {
@@ -1874,14 +2016,20 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				ic, it := g.expr(s.Index)
 				vc, vt := g.expr(s.Value)
 				idx := g.val(ic, it, "i64")
+				addr := "&" + s.Base
+				if g.mutHandleParams[s.Base] || g.projPtrVars[s.Base] {
+					addr = s.Base
+				} else if g.byRefVars[s.Base] {
+					addr = "_e->" + s.Base
+				}
 				if bt == "slice:u8" {
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%sAionSliceU8_set(%s, %s, (uint8_t)%s);\n", indent, s.Base, idx, g.val(vc, vt, "i64"))
+					fmt.Fprintf(buf, "%sAionSliceU8_set(AionSliceU8_cow(%s), %s, (uint8_t)%s);\n", indent, addr, idx, g.val(vc, vt, "i64"))
 				} else {
 					et := g.sliceElemValTy(bt)
 					vcv := g.coerce(vc, vt, et)
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s%s_set(%s, %s, %s);\n", indent, cType(bt), s.Base, idx, vcv)
+					fmt.Fprintf(buf, "%s%s_set(%s_cow(%s), %s, %s);\n", indent, cType(bt), cType(bt), addr, idx, vcv)
 				}
 				g.flushTemps(indent)
 				break
@@ -1997,6 +2145,82 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			fmt.Fprintf(buf, "%s    AionArena %s = aion_arena_enter();\n", indent, arenaVar)
 			g.block(s.Body, indent+"    ", arenaVar, true)
 			fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arenaVar)
+			fmt.Fprintf(buf, "%s}\n", indent)
+		case *WithStmt:
+			fmt.Fprintf(buf, "%s{\n", indent)
+			g.push()
+			inner := indent + "    "
+			prevProj := g.projPtrVars[s.Name]
+			isPtr := false
+			var elemTy string
+			if ie, ok := s.Target.(*IndexExpr); ok && ie.BaseExpr == nil {
+				bt := g.lookup(ie.Base, ie.Span)
+				if strings.HasPrefix(bt, "slice:") {
+					ic, it := g.expr(ie.Index)
+					idx := g.val(ic, it, "i64")
+					addr := "&" + ie.Base
+					if g.mutHandleParams[ie.Base] || g.projPtrVars[ie.Base] {
+						addr = ie.Base
+					} else if g.byRefVars[ie.Base] {
+						addr = "_e->" + ie.Base
+					}
+					g.flushPre(inner)
+					ws := fmt.Sprintf("_ws_%d", g.tempSeq)
+					wi := fmt.Sprintf("_wi_%d", g.tempSeq)
+					g.tempSeq++
+					if s.IsMut {
+						fmt.Fprintf(buf, "%s%s %s = %s_cow(%s);\n", inner, cType(bt), ws, cType(bt), addr)
+					} else {
+						fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(bt), ws, addr)
+					}
+					fmt.Fprintf(buf, "%sint64_t %s = %s;\n", inner, wi, idx)
+					fmt.Fprintf(buf, "%sif (%s < 0 || %s >= %s->len) aion_fail(\"slice index out of bounds\");\n", inner, wi, wi, ws)
+					elemTy = g.sliceElemValTy(bt)
+					fmt.Fprintf(buf, "%s%s* %s = &%s->data[%s];\n", inner, cType(elemTy), s.Name, ws, wi)
+					g.flushTemps(inner)
+					g.declare(s.Name, elemTy)
+					g.projPtrVars[s.Name] = true
+					isPtr = true
+				}
+			}
+			if !isPtr {
+				if addr, ty, ok := g.lvalueAddr(s.Target); ok {
+					g.flushPre(inner)
+					fmt.Fprintf(buf, "%s%s* %s = %s;\n", inner, cType(ty), s.Name, addr)
+					g.flushTemps(inner)
+					g.declare(s.Name, ty)
+					g.projPtrVars[s.Name] = true
+					isPtr = true
+				}
+			}
+			if !isPtr {
+				tc, ty := g.expr(s.Target)
+				g.flushPre(inner)
+				fmt.Fprintf(buf, "%s%s %s = %s;\n", inner, cType(ty), s.Name, tc)
+				if g.isManagedRC(ty) {
+					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(s.Name, ty))
+					sc := g.scopes[len(g.scopes)-1]
+					sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
+				}
+				g.flushTemps(inner)
+				g.declare(s.Name, ty)
+				g.projPtrVars[s.Name] = false
+			}
+			g.block(s.Body, inner, arena, false)
+			sc := g.scopes[len(g.scopes)-1]
+			for _, t := range sc.owned {
+				fmt.Fprintf(buf, "%saion_rc_dec(%s.data);\n", inner, t)
+			}
+			for i := len(sc.ownedRC) - 1; i >= 0; i-- {
+				rc := sc.ownedRC[i]
+				fmt.Fprintf(buf, "%s%s;\n", inner, g.rcDec(rc.name, rc.ty))
+			}
+			g.scopes = g.scopes[:len(g.scopes)-1]
+			if prevProj {
+				g.projPtrVars[s.Name] = true
+			} else {
+				delete(g.projPtrVars, s.Name)
+			}
 			fmt.Fprintf(buf, "%s}\n", indent)
 		case *ExprStmt:
 			c, _ := g.expr(s.Expr)
@@ -2339,6 +2563,9 @@ func (g *cgen) expr(e Expr) (string, string) {
 				if g.byRefVars[ex.Name] {
 					return fmt.Sprintf("(*_e->%s)", ex.Name), ty
 				}
+				if g.mutHandleParams[ex.Name] || g.projPtrVars[ex.Name] {
+					return fmt.Sprintf("(*%s)", ex.Name), ty
+				}
 				return ex.Name, ty
 			}
 		}
@@ -2417,7 +2644,10 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		if strings.HasPrefix(xt, "ref:") {
 			sn := strings.TrimPrefix(xt, "ref:")
-			return fmt.Sprintf("(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
+			if id, ok := ex.X.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
+				return fmt.Sprintf("(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
+			}
+			return fmt.Sprintf("(((AionStruct_%s*)aion_ref_rd(%s))->%s)", sn, xc, ex.Field), g.fieldValTy(sn, ex.Field)
 		}
 		if strings.HasPrefix(xt, "struct:") {
 			sn := strings.TrimPrefix(xt, "struct:")
@@ -2427,6 +2657,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return "0", "i64"
 	case *SliceExpr:
 		bt := g.lookup(ex.Base, ex.Span)
+		bref := g.varRef(ex.Base)
 		lo := "0LL"
 		if ex.Lo != nil {
 			lc, lt := g.expr(ex.Lo)
@@ -2437,15 +2668,15 @@ func (g *cgen) expr(e Expr) (string, string) {
 			hc, ht := g.expr(ex.Hi)
 			hi = g.val(hc, ht, "i64")
 		} else if bt == "str" {
-			hi = fmt.Sprintf("(%s.len)", ex.Base)
+			hi = fmt.Sprintf("((%s).len)", bref)
 		} else {
-			hi = fmt.Sprintf("(%s->len)", ex.Base)
+			hi = fmt.Sprintf("((%s)->len)", bref)
 		}
 		if bt == "str" {
-			return g.hoistTemp(fmt.Sprintf("aion_str_slice(%s, %s, %s)", ex.Base, lo, hi), "str"), "str"
+			return g.hoistTemp(fmt.Sprintf("aion_str_slice(%s, %s, %s)", bref, lo, hi), "str"), "str"
 		}
 		if strings.HasPrefix(bt, "slice:") {
-			return g.hoistTemp(fmt.Sprintf("%s_subslice(%s, %s, %s)", cType(bt), ex.Base, lo, hi), bt), bt
+			return g.hoistTemp(fmt.Sprintf("%s_subslice(%s, %s, %s)", cType(bt), bref, lo, hi), bt), bt
 		}
 		g.fail(ex.Span, "cannot slice %q of type %q", ex.Base, bt)
 		return "0", "i64"
@@ -2481,7 +2712,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 		if ex.BaseExpr != nil {
 			bc, bt = g.expr(ex.BaseExpr)
 		} else {
-			bc = ex.Base
+			bc = g.varRef(ex.Base)
 			bt = g.lookup(ex.Base, ex.Span)
 		}
 		if bt == "str" {
@@ -2837,7 +3068,13 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			g.fail(ex.Span, "map_set expects (mut map, key, val)")
 			return "0LL", "i64"
 		}
-		mc, mt := argv(0)
+		var mc, mt string
+		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && strings.HasPrefix(ty, "map:") {
+			mt = ty
+			mc = fmt.Sprintf("%s_cow(%s)", cType(mt), addr)
+		} else {
+			mc, mt = argv(0)
+		}
 		kc, kct := argv(1)
 		vc, vct := argv(2)
 		if !strings.HasPrefix(mt, "map:") {
@@ -2873,7 +3110,13 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			g.fail(ex.Span, "map_del expects (mut map, key)")
 			return "0LL", "i64"
 		}
-		mc, mt := argv(0)
+		var mc, mt string
+		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && strings.HasPrefix(ty, "map:") {
+			mt = ty
+			mc = fmt.Sprintf("%s_cow(%s)", cType(mt), addr)
+		} else {
+			mc, mt = argv(0)
+		}
 		kc, kct := argv(1)
 		kt, _ := g.mapKeyValTy(mt)
 		return fmt.Sprintf("%s_del(%s, %s)", cType(mt), mc, g.val(kc, kct, kt)), "i64"
@@ -3027,7 +3270,13 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			g.fail(ex.Span, "push expects (mut slice, val)")
 			return "0LL", "i64"
 		}
-		sc, st := argv(0)
+		var sc, st string
+		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && strings.HasPrefix(ty, "slice:") {
+			st = ty
+			sc = fmt.Sprintf("%s_cow(%s)", cType(st), addr)
+		} else {
+			sc, st = argv(0)
+		}
 		vc, vt := argv(1)
 		if !strings.HasPrefix(st, "slice:") {
 			g.fail(ex.Span, "push expects a slice, got %q", st)
@@ -3257,11 +3506,123 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		name = fn.Name
 	}
 	retTy := g.valTy(fn.RetType)
+	if fn.ExternABI == "" && len(ex.Args) == len(fn.Params) {
+		hasRef := false
+		for _, p := range fn.Params {
+			if strings.HasPrefix(g.paramValTy(p), "ref:") {
+				hasRef = true
+				break
+			}
+		}
+		if hasRef {
+			return g.callWithRefExclusivity(fn, name, ex.Args, retTy)
+		}
+	}
 	callStr := fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args))
 	if g.isManagedRC(retTy) {
 		return g.hoistTemp(callStr, retTy), retTy
 	}
 	return callStr, retTy
+}
+
+// callWithRefExclusivity enforces runtime exclusivity on Ref[T] arguments
+// using a self-contained statement expression so short-circuit `&&`/`||` and loop conditions are preserved.
+func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, retTy string) (string, string) {
+	type refArgInfo struct {
+		tmpVar     string
+		isMut      bool
+		isReborrow bool
+		downgraded string
+	}
+	var body bytes.Buffer
+	body.WriteString("({ ")
+	var cargs []string
+	var refs []refArgInfo
+	for i, a := range args {
+		pt := g.paramValTy(fn.Params[i])
+		if isMutHandleParam(fn.Params[i], pt) {
+			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
+				cargs = append(cargs, addr)
+				continue
+			}
+		}
+		c, t := g.expr(a.Expr)
+		if strings.HasPrefix(pt, "ref:") {
+			tv := fmt.Sprintf("_rb%d", g.tempSeq)
+			g.tempSeq++
+			val := g.coerce(c, t, pt)
+			fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), tv, val)
+			isMut := fn.Params[i].Mode == ModeMut
+			isReb := false
+			if id, ok := a.Expr.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
+				isReb = true
+			}
+			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb})
+			cargs = append(cargs, tv)
+		} else {
+			cargs = append(cargs, g.argOne(fn.Params[i], c, t, pt))
+		}
+	}
+	// 1. Pairwise check: any mut Ref[T] arg must not alias any other Ref[T] arg in the same call.
+	for i := 0; i < len(refs); i++ {
+		if !refs[i].isMut {
+			continue
+		}
+		for j := 0; j < len(refs); j++ {
+			if i == j {
+				continue
+			}
+			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) aion_fail(\"exclusivity violation: aliased Ref[T] in call to %s\"); ",
+				refs[i].tmpVar, refs[i].tmpVar, refs[j].tmpVar, fn.Name)
+		}
+	}
+	// 2. Acquire borrow_state locks before call (supports reborrow & downgrade reborrow).
+	for i := range refs {
+		r := &refs[i]
+		if r.isMut {
+			if !r.isReborrow {
+				fmt.Fprintf(&body, "aion_ref_borrow_mut(%s); ", r.tmpVar)
+			}
+		} else if r.isReborrow {
+			dw := fmt.Sprintf("_rdw%d", g.tempSeq)
+			g.tempSeq++
+			r.downgraded = dw
+			fmt.Fprintf(&body, "int %s = aion_ref_downgrade_or_read(%s); ", dw, r.tmpVar)
+		} else {
+			fmt.Fprintf(&body, "(void)aion_ref_rd(%s); ", r.tmpVar)
+		}
+	}
+	// 3. Invoke callee and capture result before releasing locks immediately on return.
+	callExpr := fmt.Sprintf("%s(%s)", name, strings.Join(cargs, ", "))
+	resVar := ""
+	if retTy != "void" && retTy != "" {
+		resVar = fmt.Sprintf("_rr%d", g.tempSeq)
+		g.tempSeq++
+		fmt.Fprintf(&body, "%s %s = %s; ", cType(retTy), resVar, callExpr)
+	} else {
+		fmt.Fprintf(&body, "%s; ", callExpr)
+	}
+	// 4. Release borrow_state locks in reverse order immediately after the call returns.
+	for i := len(refs) - 1; i >= 0; i-- {
+		r := refs[i]
+		if r.isMut {
+			if !r.isReborrow {
+				fmt.Fprintf(&body, "aion_ref_release_mut(%s); ", r.tmpVar)
+			}
+		} else if r.isReborrow {
+			fmt.Fprintf(&body, "aion_ref_undowngrade_or_release(%s, %s); ", r.tmpVar, r.downgraded)
+		}
+	}
+	if resVar == "" {
+		body.WriteString("0LL; })")
+		return body.String(), "i64"
+	}
+	fmt.Fprintf(&body, "%s; })", resVar)
+	exprStr := body.String()
+	if g.isManagedRC(retTy) {
+		return g.hoistTemp(exprStr, retTy), retTy
+	}
+	return exprStr, retTy
 }
 
 // flatIndex renders the row-major flat offset of base[first, rest...].
@@ -3275,6 +3636,71 @@ func (g *cgen) flatIndex(base string, first Expr, rest []Expr) string {
 	return idx
 }
 
+func (g *cgen) varRef(name string) string {
+	if g.byRefVars[name] {
+		return fmt.Sprintf("(*_e->%s)", name)
+	}
+	if g.mutHandleParams[name] || g.projPtrVars[name] {
+		return fmt.Sprintf("(*%s)", name)
+	}
+	return name
+}
+
+// lvalueAddr returns the C pointer address (`T*`) of an addressable variable or field
+// for CoW slice/map mutation or `mut` parameter forwarding.
+func (g *cgen) lvalueAddr(e Expr) (string, string, bool) {
+	switch ex := e.(type) {
+	case *IdentExpr:
+		for i := len(g.scopes) - 1; i >= 0; i-- {
+			if ty, ok := g.scopes[i].vars[ex.Name]; ok {
+				if g.mutHandleParams[ex.Name] || g.projPtrVars[ex.Name] {
+					return ex.Name, ty, true
+				}
+				if g.byRefVars[ex.Name] {
+					return "_e->" + ex.Name, ty, true
+				}
+				return "&" + ex.Name, ty, true
+			}
+		}
+	case *FieldExpr:
+		xc, xt := g.expr(ex.X)
+		switch {
+		case strings.HasPrefix(xt, "structptr:"):
+			sn := strings.TrimPrefix(xt, "structptr:")
+			return fmt.Sprintf("&(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field), true
+		case strings.HasPrefix(xt, "ref:"):
+			sn := strings.TrimPrefix(xt, "ref:")
+			if id, ok := ex.X.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
+				return fmt.Sprintf("&(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field), true
+			}
+			return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_rd(%s))->%s)", sn, xc, ex.Field), g.fieldValTy(sn, ex.Field), true
+		case strings.HasPrefix(xt, "struct:"):
+			sn := strings.TrimPrefix(xt, "struct:")
+			return fmt.Sprintf("&(%s.%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field), true
+		}
+	}
+	return "", "", false
+}
+
+func (g *cgen) argOne(p Param, c, t, pt string) string {
+	switch {
+	case strings.HasPrefix(pt, "tensor:"):
+		return c
+	case strings.HasPrefix(pt, "structptr:"):
+		if strings.HasPrefix(t, "structptr:") || strings.HasPrefix(t, "ref:") {
+			return c
+		}
+		return "&" + c
+	case strings.HasPrefix(pt, "struct:"):
+		if strings.HasPrefix(t, "structptr:") || strings.HasPrefix(t, "ref:") {
+			return "(*" + c + ")"
+		}
+		return c
+	default:
+		return g.coerce(c, t, pt)
+	}
+}
+
 func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 	if len(args) != len(fn.Params) {
 		g.fail(fn.Span, "%s expects %d arguments, got %d", fn.Name, len(fn.Params), len(args))
@@ -3282,26 +3708,15 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 	}
 	var out []string
 	for i, a := range args {
-		c, t := g.expr(a.Expr)
 		pt := g.paramValTy(fn.Params[i])
-		switch {
-		case strings.HasPrefix(pt, "tensor:"):
-			out = append(out, c)
-		case strings.HasPrefix(pt, "structptr:"):
-			if strings.HasPrefix(t, "structptr:") || strings.HasPrefix(t, "ref:") {
-				out = append(out, c)
-			} else {
-				out = append(out, "&"+c)
+		if isMutHandleParam(fn.Params[i], pt) {
+			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
+				out = append(out, addr)
+				continue
 			}
-		case strings.HasPrefix(pt, "struct:"):
-			if strings.HasPrefix(t, "structptr:") || strings.HasPrefix(t, "ref:") {
-				out = append(out, "(*"+c+")")
-			} else {
-				out = append(out, c)
-			}
-		default:
-			out = append(out, g.coerce(c, t, pt))
 		}
+		c, t := g.expr(a.Expr)
+		out = append(out, g.argOne(fn.Params[i], c, t, pt))
 	}
 	return strings.Join(out, ", ")
 }
