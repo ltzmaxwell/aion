@@ -288,19 +288,43 @@ func (c *Checker) checkNotScopedEscape(ty TypeRef, sp Span, where string) *Diagn
 	return nil
 }
 
+func (c *Checker) elemTypeFromKey(key string, sp Span) TypeRef {
+	if strings.HasPrefix(key, "Ref:") {
+		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(key, "Ref:"), Span: sp}
+	}
+	if strings.HasPrefix(key, "Slice:") {
+		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(key, "Slice:"), Span: sp}
+	}
+	if strings.HasPrefix(key, "Map:") {
+		return TypeRef{Name: "Map", DType: strings.TrimPrefix(key, "Map:"), Span: sp}
+	}
+	if strings.HasPrefix(key, "Chan:") {
+		return TypeRef{Name: "Chan", DType: strings.TrimPrefix(key, "Chan:"), Span: sp}
+	}
+	if strings.HasPrefix(key, "Mutex:") {
+		return TypeRef{Name: "Mutex", DType: strings.TrimPrefix(key, "Mutex:"), Span: sp}
+	}
+	return TypeRef{Name: key, Span: sp}
+}
+
 func (c *Checker) mapValType(mapDType string, sp Span) TypeRef {
 	colon := strings.IndexByte(mapDType, ':')
 	if colon < 0 {
 		return TypeRef{Name: "i64", Span: sp}
 	}
-	v := mapDType[colon+1:]
-	if strings.HasPrefix(v, "Ref:") {
-		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(v, "Ref:"), Span: sp}
+	return c.elemTypeFromKey(mapDType[colon+1:], sp)
+}
+
+func (c *Checker) builtinMultiRetTypes(ce *CallExpr) ([]TypeRef, bool) {
+	switch ce.Callee {
+	case "chan_recv", "chan_try_recv", "chan_recv_timeout":
+		if len(ce.Args) >= 1 {
+			if chTy, err := c.checkExpr(ce.Args[0].Expr); err == nil && chTy.Name == "Chan" {
+				return []TypeRef{c.elemTypeFromKey(chTy.DType, ce.Span), {Name: "bool", Span: ce.Span}}, true
+			}
+		}
 	}
-	if strings.HasPrefix(v, "Slice:") {
-		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(v, "Slice:"), Span: sp}
-	}
-	return TypeRef{Name: v, Span: sp}
+	return nil, false
 }
 
 func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInfo) []CaptureInfo {
@@ -534,14 +558,19 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
 				Message: "multi-value declaration requires a function call"}
 		}
-		fn, ok := c.funcs[ce.Callee]
-		if !ok || len(fn.RetTypes) != len(s.Names) {
+		var retTypes []TypeRef
+		if bRets, bok := c.builtinMultiRetTypes(ce); bok {
+			retTypes = bRets
+		} else if fn, fok := c.funcs[ce.Callee]; fok {
+			retTypes = fn.RetTypes
+		}
+		if len(retTypes) != len(s.Names) {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
 				Message: fmt.Sprintf("assignment count mismatch: %d variables for %q", len(s.Names), ce.Callee)}
 		}
 		for i, nm := range s.Names {
 			if nm != "_" {
-				c.vars[nm] = &varInfo{ty: fn.RetTypes[i], mutable: s.Mutable}
+				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable}
 			}
 		}
 		return nil
@@ -555,8 +584,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
 				Message: "multi-value assignment requires a function call"}
 		}
-		fn, ok := c.funcs[ce.Callee]
-		if !ok || len(fn.RetTypes) != len(s.Names) {
+		var retTypes []TypeRef
+		if bRets, bok := c.builtinMultiRetTypes(ce); bok {
+			retTypes = bRets
+		} else if fn, fok := c.funcs[ce.Callee]; fok {
+			retTypes = fn.RetTypes
+		}
+		if len(retTypes) != len(s.Names) {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
 				Message: fmt.Sprintf("assignment count mismatch: %d targets for %q", len(s.Names), ce.Callee)}
 		}
@@ -928,6 +962,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
+		isMutex := targetTy.Name == "Mutex"
+		boundTy := targetTy
+		if isMutex {
+			boundTy = c.elemTypeFromKey(targetTy.DType, s.Span)
+		}
 		root := ""
 		if rid := rootIdent(s.Target); rid != nil {
 			root = rid.Name
@@ -936,7 +975,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if root != "" {
 			rootVar = c.vars[root]
 		}
-		if s.IsMut {
+		if s.IsMut && !isMutex {
 			switch s.Target.(type) {
 			case *IdentExpr, *FieldExpr, *IndexExpr:
 			default:
@@ -963,14 +1002,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if rootVar != nil {
 			prevLockedMut = rootVar.lockedMut
 			prevLockedRead = rootVar.lockedRead
-			if s.IsMut {
+			if s.IsMut || isMutex {
 				if rootVar.lockedMut || rootVar.lockedRead {
 					return &Diagnostic{
 						ErrorCode:     "E102_MUT_ALIAS",
 						File:          c.file,
 						Span:          s.Span,
-						Message:       fmt.Sprintf("cannot mutably project %q while already projected by an outer `with` block", root),
-						SuggestedEdit: "finish the outer `with` block before taking another mutable projection",
+						Message:       fmt.Sprintf("cannot project/lock %q while already locked by an outer `with` block", root),
+						SuggestedEdit: "finish the outer `with` block before re-acquiring",
 					}
 				}
 				rootVar.lockedMut = true
@@ -988,7 +1027,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 		}
 		prevBinding, hadPrev := c.vars[s.Name]
-		c.vars[s.Name] = &varInfo{ty: targetTy, mutable: s.IsMut, scopedProj: true}
+		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true}
 		var bodyErr *Diagnostic
 		for _, b := range s.Body {
 			if err := c.checkStmt(b); err != nil {
@@ -1695,6 +1734,12 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_map:") {
 			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}, nil
 		}
+		if strings.HasPrefix(ex.Callee, "make_chan:") {
+			return TypeRef{Name: "Chan", DType: strings.TrimPrefix(ex.Callee, "make_chan:"), Span: ex.Span}, nil
+		}
+		if strings.HasPrefix(ex.Callee, "make_mutex:") {
+			return TypeRef{Name: "Mutex", DType: strings.TrimPrefix(ex.Callee, "make_mutex:"), Span: ex.Span}, nil
+		}
 		if c.strictCaps && isImpureBuiltin(ex.Callee) {
 			ticket := capTicketForBuiltin(ex.Callee)
 			fnName := "this function"
@@ -1724,9 +1769,76 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "thread_spawn":
 			if len(argTypes) >= 1 {
+				if fl, ok := args[0].Expr.(*FnLitExpr); ok {
+					for _, capInfo := range fl.Captures {
+						if capInfo.ByRef {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+								File:          c.file,
+								Span:          args[0].Span,
+								Message:       fmt.Sprintf("thread_spawn closure cannot capture mutable stack variable %q by reference across threads", capInfo.Name),
+								SuggestedEdit: fmt.Sprintf("wrap shared mutable state in `Mutex[T]` or pass messages through `Chan[T]` instead of mutating %q directly", capInfo.Name),
+							}
+						}
+					}
+				}
 				if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, "thread_spawn"); err != nil {
 					return TypeRef{}, err
 				}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "chan_send", "chan_try_send":
+			if len(argTypes) != 2 || argTypes[0].Name != "Chan" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: fmt.Sprintf("%s expects (Chan[T], T)", ex.Callee)}
+			}
+			if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, ex.Callee); err != nil {
+				return TypeRef{}, err
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "chan_recv", "chan_try_recv":
+			if len(argTypes) != 1 || argTypes[0].Name != "Chan" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: fmt.Sprintf("%s expects (Chan[T])", ex.Callee)}
+			}
+			return c.elemTypeFromKey(argTypes[0].DType, ex.Span), nil
+		case "chan_recv_timeout":
+			if len(argTypes) != 2 || argTypes[0].Name != "Chan" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "chan_recv_timeout expects (Chan[T], timeout_ms i64)"}
+			}
+			return c.elemTypeFromKey(argTypes[0].DType, ex.Span), nil
+		case "chan_len":
+			if len(argTypes) != 1 || argTypes[0].Name != "Chan" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "chan_len expects (Chan[T])"}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "chan_select":
+			if len(argTypes) < 2 {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "chan_select expects (timeout_ms i64, ch0 Chan[T0], ...)"}
+			}
+			for i := 1; i < len(argTypes); i++ {
+				if argTypes[i].Name != "Chan" {
+					return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+						Message: fmt.Sprintf("chan_select argument %d must be Chan[T], got %s", i, argTypes[i].Name)}
+				}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "mutex_get":
+			if len(argTypes) != 1 || argTypes[0].Name != "Mutex" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "mutex_get expects (Mutex[T])"}
+			}
+			return c.elemTypeFromKey(argTypes[0].DType, ex.Span), nil
+		case "mutex_set":
+			if len(argTypes) != 2 || argTypes[0].Name != "Mutex" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "mutex_set expects (Mutex[T], T)"}
+			}
+			if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, "mutex_set"); err != nil {
+				return TypeRef{}, err
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "ed25519_verify", "proof_assert":

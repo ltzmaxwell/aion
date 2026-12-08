@@ -44,34 +44,59 @@ func mapCType(ty string) string {
 	return "AionMap_" + sanitizeCIdent(strings.TrimPrefix(ty, "map:"))
 }
 
+func chanCType(ty string) string {
+	return "AionChan_" + sanitizeCIdent(strings.TrimPrefix(ty, "chan:"))
+}
+
+func mutexCType(ty string) string {
+	return "AionMutex_" + sanitizeCIdent(strings.TrimPrefix(ty, "mutex:"))
+}
+
+func (g *cgen) elemValTyFromKey(v string) string {
+	if strings.HasPrefix(v, "Ref:") {
+		return "ref:" + strings.TrimPrefix(v, "Ref:")
+	}
+	if strings.HasPrefix(v, "Slice:") {
+		inner := strings.TrimPrefix(v, "Slice:")
+		if strings.HasPrefix(inner, "Ref:") {
+			return "slice:ref:" + strings.TrimPrefix(inner, "Ref:")
+		}
+		if strings.HasPrefix(inner, "Chan:") {
+			return "slice:chan:" + strings.TrimPrefix(inner, "Chan:")
+		}
+		if strings.HasPrefix(inner, "Mutex:") {
+			return "slice:mutex:" + strings.TrimPrefix(inner, "Mutex:")
+		}
+		return "slice:" + inner
+	}
+	if strings.HasPrefix(v, "Map:") {
+		return "map:" + strings.TrimPrefix(v, "Map:")
+	}
+	if strings.HasPrefix(v, "Chan:") {
+		return "chan:" + strings.TrimPrefix(v, "Chan:")
+	}
+	if strings.HasPrefix(v, "Mutex:") {
+		return "mutex:" + strings.TrimPrefix(v, "Mutex:")
+	}
+	if _, ok := g.structs[v]; ok {
+		return "struct:" + v
+	}
+	if _, ok := g.enums[v]; ok {
+		return "enum:" + v
+	}
+	if _, ok := g.ifaces[v]; ok {
+		return "iface:" + v
+	}
+	return v
+}
+
 func (g *cgen) mapKeyValTy(mapTy string) (string, string) {
 	body := strings.TrimPrefix(mapTy, "map:")
 	colon := strings.IndexByte(body, ':')
 	if colon < 0 {
 		return "str", "i64"
 	}
-	kt := body[:colon]
-	v := body[colon+1:]
-	if strings.HasPrefix(v, "Ref:") {
-		return kt, "ref:" + strings.TrimPrefix(v, "Ref:")
-	}
-	if strings.HasPrefix(v, "Slice:") {
-		inner := strings.TrimPrefix(v, "Slice:")
-		if strings.HasPrefix(inner, "Ref:") {
-			return kt, "slice:ref:" + strings.TrimPrefix(inner, "Ref:")
-		}
-		return kt, "slice:" + inner
-	}
-	if _, ok := g.structs[v]; ok {
-		return kt, "struct:" + v
-	}
-	if _, ok := g.enums[v]; ok {
-		return kt, "enum:" + v
-	}
-	if _, ok := g.ifaces[v]; ok {
-		return kt, "iface:" + v
-	}
-	return kt, v
+	return body[:colon], g.elemValTyFromKey(body[colon+1:])
 }
 
 func (g *cgen) zeroExprFor(ty string) string {
@@ -84,7 +109,7 @@ func (g *cgen) zeroExprFor(ty string) string {
 		return "0.0"
 	case ty == "str":
 		return `aion_str_lit("")`
-	case strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:"):
+	case strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:"):
 		return "NULL"
 	default:
 		return fmt.Sprintf("((%s){0})", cType(ty))
@@ -121,19 +146,39 @@ func (g *cgen) fnValTyOfLit(fl *FnLitExpr) string {
 
 // collectMapsAndClosures discovers every custom Map[K,V], every distinct fn: signature,
 // every FnLitExpr, and every top-level function referenced as a first-class value.
-func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string, []string, []*FnLitExpr, []string) {
+func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string, []string, []string, []string, []*FnLitExpr, []string) {
 	mapSet := map[string]bool{}
+	chanSet := map[string]bool{}
+	mutexSet := map[string]bool{}
 	sigSet := map[string]bool{}
 	wrapSet := map[string]bool{}
 	var lits []*FnLitExpr
 	g.closID = map[*FnLitExpr]int{}
 
-	addType := func(t TypeRef) {
+	var addType func(t TypeRef)
+	addType = func(t TypeRef) {
 		if t.Name == "Map" && t.DType != "" && t.DType != "str:i64" && t.DType != "str:str" {
 			mapSet["map:"+t.DType] = true
 		}
+		if t.Name == "Chan" && t.DType != "" {
+			chanSet["chan:"+t.DType] = true
+		}
+		if t.Name == "Mutex" && t.DType != "" {
+			mutexSet["mutex:"+t.DType] = true
+		}
 		if t.Name == "Func" {
 			sigSet[g.fnValTyOf(t)] = true
+			for _, fp := range t.FnParams {
+				addType(fp)
+			}
+			if t.FnRet != nil {
+				addType(*t.FnRet)
+			}
+		}
+		for _, in := range t.Inner {
+			if in != nil {
+				addType(*in)
+			}
 		}
 	}
 
@@ -201,6 +246,15 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				if dt != "str:i64" && dt != "str:str" {
 					mapSet["map:"+dt] = true
 				}
+			}
+			if strings.HasPrefix(ex.Callee, "make_chan:") {
+				chanSet["chan:"+strings.TrimPrefix(ex.Callee, "make_chan:")] = true
+			}
+			if strings.HasPrefix(ex.Callee, "make_mutex:") {
+				mutexSet["mutex:"+strings.TrimPrefix(ex.Callee, "make_mutex:")] = true
+			}
+			if ex.MakeType != nil {
+				addType(*ex.MakeType)
 			}
 			for _, a := range ex.Args {
 				scanExpr(a.Expr, locals)
@@ -306,9 +360,15 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		scanStmts(fn.Body, locals)
 	}
 
-	var maps, sigs, wraps []string
+	var maps, chans, mutexes, sigs, wraps []string
 	for m := range mapSet {
 		maps = append(maps, m)
+	}
+	for ch := range chanSet {
+		chans = append(chans, ch)
+	}
+	for mu := range mutexSet {
+		mutexes = append(mutexes, mu)
 	}
 	for s := range sigSet {
 		sigs = append(sigs, s)
@@ -317,9 +377,262 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		wraps = append(wraps, w)
 	}
 	sort.Strings(maps)
+	sort.Strings(chans)
+	sort.Strings(mutexes)
 	sort.Strings(sigs)
 	sort.Strings(wraps)
-	return maps, sigs, lits, wraps
+	return maps, chans, mutexes, sigs, lits, wraps
+}
+
+func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
+	et := g.elemValTyFromKey(strings.TrimPrefix(chanTy, "chan:"))
+	cname := chanCType(chanTy)
+	ct := cType(et)
+	z := g.zeroExprFor(et)
+	inc := "(void)0"
+	dec := "(void)0"
+	if g.isManagedRC(et) {
+		inc = g.rcInc("_v", et)
+		dec = g.rcDec("_v", et)
+	}
+	fmt.Fprintf(out, `struct %sBody {
+    AionChanHeader hdr;
+    %s* buf;
+};
+typedef struct { %s r0; int r1; } %s_RecvRes;
+static %s %s_new(int64_t cap) {
+    if (cap <= 0) cap = 1;
+    %s c = (%s)aion_rc_alloc((int64_t)sizeof(struct %sBody));
+    aion_chan_hdr_init(&c->hdr, cap);
+    c->buf = (%s*)malloc((size_t)cap * sizeof(%s));
+    return c;
+}
+static inline void %s_inc(%s c) { if (c != NULL) aion_rc_inc(c); }
+static void %s_dec(%s c) {
+    if (c != NULL && aion_rc_dec_check(c)) {
+        pthread_mutex_lock(&c->hdr.mu);
+        while (c->hdr.count > 0) {
+            %s _v = c->buf[c->hdr.head];
+            (void)_v;
+            %s;
+            c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
+            c->hdr.count--;
+        }
+        pthread_mutex_unlock(&c->hdr.mu);
+        free(c->buf);
+        aion_chan_hdr_destroy(&c->hdr);
+        aion_rc_free_header(c);
+    }
+}
+static int64_t %s_send(%s c, %s val) {
+    if (!c) return -1;
+    pthread_mutex_lock(&c->hdr.mu);
+    while (c->hdr.count == c->hdr.cap && !c->hdr.closed) {
+        pthread_cond_wait(&c->hdr.not_full, &c->hdr.mu);
+    }
+    if (c->hdr.closed) {
+        pthread_mutex_unlock(&c->hdr.mu);
+        return -1;
+    }
+    %s _v = val; (void)_v; %s;
+    c->buf[c->hdr.tail] = val;
+    c->hdr.tail = (c->hdr.tail + 1) %% c->hdr.cap;
+    c->hdr.count++;
+    pthread_cond_signal(&c->hdr.not_empty);
+    aion_chan_notify_waiters_locked(&c->hdr);
+    pthread_mutex_unlock(&c->hdr.mu);
+    return 0;
+}
+static int64_t %s_try_send(%s c, %s val) {
+    if (!c) return -1;
+    pthread_mutex_lock(&c->hdr.mu);
+    if (c->hdr.closed) {
+        pthread_mutex_unlock(&c->hdr.mu);
+        return -1;
+    }
+    if (c->hdr.count == c->hdr.cap) {
+        pthread_mutex_unlock(&c->hdr.mu);
+        return 0;
+    }
+    %s _v = val; (void)_v; %s;
+    c->buf[c->hdr.tail] = val;
+    c->hdr.tail = (c->hdr.tail + 1) %% c->hdr.cap;
+    c->hdr.count++;
+    pthread_cond_signal(&c->hdr.not_empty);
+    aion_chan_notify_waiters_locked(&c->hdr);
+    pthread_mutex_unlock(&c->hdr.mu);
+    return 1;
+}
+static %s_RecvRes %s_recv(%s c) {
+    if (!c) return (%s_RecvRes){ %s, 0 };
+    pthread_mutex_lock(&c->hdr.mu);
+    while (c->hdr.count == 0 && !c->hdr.closed) {
+        pthread_cond_wait(&c->hdr.not_empty, &c->hdr.mu);
+    }
+    if (c->hdr.count == 0) {
+        pthread_mutex_unlock(&c->hdr.mu);
+        return (%s_RecvRes){ %s, 0 };
+    }
+    %s val = c->buf[c->hdr.head];
+    c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
+    c->hdr.count--;
+    pthread_cond_signal(&c->hdr.not_full);
+    pthread_mutex_unlock(&c->hdr.mu);
+    return (%s_RecvRes){ val, 1 };
+}
+static %s_RecvRes %s_try_recv(%s c) {
+    if (!c) return (%s_RecvRes){ %s, 0 };
+    pthread_mutex_lock(&c->hdr.mu);
+    if (c->hdr.count == 0) {
+        pthread_mutex_unlock(&c->hdr.mu);
+        return (%s_RecvRes){ %s, 0 };
+    }
+    %s val = c->buf[c->hdr.head];
+    c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
+    c->hdr.count--;
+    pthread_cond_signal(&c->hdr.not_full);
+    pthread_mutex_unlock(&c->hdr.mu);
+    return (%s_RecvRes){ val, 1 };
+}
+static %s_RecvRes %s_recv_timeout(%s c, int64_t timeout_ms) {
+    if (!c) return (%s_RecvRes){ %s, 0 };
+    if (timeout_ms == 0) return %s_try_recv(c);
+    if (timeout_ms < 0) return %s_recv(c);
+    struct timespec dl = aion_deadline_from_ms(timeout_ms);
+    pthread_mutex_lock(&c->hdr.mu);
+    while (c->hdr.count == 0 && !c->hdr.closed) {
+        int rc = pthread_cond_timedwait(&c->hdr.not_empty, &c->hdr.mu, &dl);
+        if (rc == ETIMEDOUT) break;
+    }
+    if (c->hdr.count == 0) {
+        pthread_mutex_unlock(&c->hdr.mu);
+        return (%s_RecvRes){ %s, 0 };
+    }
+    %s val = c->buf[c->hdr.head];
+    c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
+    c->hdr.count--;
+    pthread_cond_signal(&c->hdr.not_full);
+    pthread_mutex_unlock(&c->hdr.mu);
+    return (%s_RecvRes){ val, 1 };
+}
+static int64_t %s_close(%s c) {
+    if (!c) return 0;
+    pthread_mutex_lock(&c->hdr.mu);
+    c->hdr.closed = 1;
+    pthread_cond_broadcast(&c->hdr.not_empty);
+    pthread_cond_broadcast(&c->hdr.not_full);
+    aion_chan_notify_waiters_locked(&c->hdr);
+    pthread_mutex_unlock(&c->hdr.mu);
+    return 0;
+}
+static int64_t %s_len(%s c) {
+    if (!c) return 0;
+    pthread_mutex_lock(&c->hdr.mu);
+    int64_t n = c->hdr.count;
+    pthread_mutex_unlock(&c->hdr.mu);
+    return n;
+}
+AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
+`,
+		cname, ct,
+		ct, cname,
+		cname, cname,
+		cname, cname, cname,
+		ct, ct,
+		cname, cname,
+		cname, cname,
+		ct, dec,
+		cname, cname, ct,
+		ct, inc,
+		cname, cname, ct,
+		ct, inc,
+		cname, cname, cname,
+		cname, z,
+		cname, z,
+		ct,
+		cname,
+		cname, cname, cname,
+		cname, z,
+		cname, z,
+		ct,
+		cname,
+		cname, cname, cname,
+		cname, z,
+		cname, cname,
+		cname, z,
+		ct,
+		cname,
+		cname, cname,
+		cname, cname,
+		cname, cname, cname, cname,
+	)
+}
+
+func (g *cgen) emitMutexDef(out *bytes.Buffer, mutexTy string) {
+	et := g.elemValTyFromKey(strings.TrimPrefix(mutexTy, "mutex:"))
+	cname := mutexCType(mutexTy)
+	ct := cType(et)
+	z := g.zeroExprFor(et)
+	inc := "(void)0"
+	dec := "(void)0"
+	if g.isManagedRC(et) {
+		inc = g.rcInc("_v", et)
+		dec = g.rcDec("_v", et)
+	}
+	fmt.Fprintf(out, `struct %sBody {
+    pthread_mutex_t mu;
+    %s val;
+};
+static %s %s_new(%s init) {
+    %s m = (%s)aion_rc_alloc((int64_t)sizeof(struct %sBody));
+    pthread_mutex_init(&m->mu, NULL);
+    %s _v = init; (void)_v; %s;
+    m->val = init;
+    return m;
+}
+static inline void %s_inc(%s m) { if (m != NULL) aion_rc_inc(m); }
+static void %s_dec(%s m) {
+    if (m != NULL && aion_rc_dec_check(m)) {
+        %s _v = m->val; (void)_v; %s;
+        pthread_mutex_destroy(&m->mu);
+        aion_rc_free_header(m);
+    }
+}
+static %s %s_get(%s m) {
+    if (!m) return %s;
+    pthread_mutex_lock(&m->mu);
+    %s _v = m->val;
+    (void)_v;
+    %s;
+    pthread_mutex_unlock(&m->mu);
+    return _v;
+}
+static int64_t %s_set(%s m, %s val) {
+    if (!m) return -1;
+    pthread_mutex_lock(&m->mu);
+    %s _nv = val; (void)_nv;
+    { %s _v = _nv; (void)_v; %s; }
+    { %s _v = m->val; (void)_v; %s; }
+    m->val = _nv;
+    pthread_mutex_unlock(&m->mu);
+    return 0;
+}
+AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
+`,
+		cname, ct,
+		cname, cname, ct,
+		cname, cname, cname,
+		ct, inc,
+		cname, cname,
+		cname, cname,
+		ct, dec,
+		ct, cname, cname, z,
+		ct, inc,
+		cname, cname, ct,
+		ct, ct, inc,
+		ct, dec,
+		cname, cname, cname, cname,
+	)
 }
 
 func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
@@ -413,8 +726,15 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	savedDeferSeq := g.deferSeq
 	savedInDefer := g.inDefer
 	savedByRef := g.byRefVars
+	savedTrace := g.traceActive
 
-	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType}
+	closFile := "<closure>"
+	if savedFn != nil && savedFn.File != "" {
+		closFile = savedFn.File
+	}
+	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, File: closFile, Span: fl.Span}
+	g.traceActive = true
+	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), fmt.Sprintf("%q", closFile), fl.Span.Line)
 	g.buf = &bodyBuf
 	g.scopes = nil
 	g.loopScopes = nil
@@ -441,9 +761,9 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 	g.block(fl.Body, "    ", "", false)
 	g.emitDefers("    ")
-	for i := len(g.scopes[0].ownedRC) - 1; i >= 0; i-- {
-		rc := g.scopes[0].ownedRC[i]
-		fmt.Fprintf(&bodyBuf, "    %s;\n", g.rcDec(rc.name, rc.ty))
+	g.emitScopeCleanup(&bodyBuf, "    ", g.scopes[0])
+	if g.traceActive {
+		bodyBuf.WriteString("    aion_trace_pop();\n")
 	}
 	fmt.Fprintf(&bodyBuf, "    return %s;\n}\n", g.zeroExprFor(rt))
 	out.Write(bodyBuf.Bytes())
@@ -459,6 +779,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.deferSeq = savedDeferSeq
 	g.inDefer = savedInDefer
 	g.byRefVars = savedByRef
+	g.traceActive = savedTrace
 
 	if len(fl.Captures) > 0 && !hasByRef {
 		fmt.Fprintf(out, "static void aion_clos_env_%d_inc(void* _p) { if (_p != NULL) aion_rc_inc(_p); }\n", cid)

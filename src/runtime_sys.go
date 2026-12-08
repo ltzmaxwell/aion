@@ -97,7 +97,7 @@ static int64_t aion_str_find(AionStr s, AionStr sub) {
 }
 
 static int64_t aion_str_byte(AionStr s, int64_t i) {
-    if (i < 0 || i >= s.len) aion_fail("str index out of bounds");
+    if (i < 0 || i >= s.len) aion_fail_oob("str", i, s.len);
     return (int64_t)(uint8_t)s.data[i];
 }
 
@@ -183,11 +183,11 @@ static NAME NAME##_subslice(NAME s, int64_t lo, int64_t hi) { \
     return r; \
 } \
 static inline T NAME##_get(NAME s, int64_t i) { \
-    if (i < 0 || i >= s->len) aion_fail("slice index out of bounds"); \
+    if (i < 0 || i >= s->len) aion_fail_oob("slice", i, s->len); \
     return s->data[i]; \
 } \
 static inline void NAME##_set(NAME s, int64_t i, T val) { \
-    if (i < 0 || i >= s->len) aion_fail("slice index out of bounds"); \
+    if (i < 0 || i >= s->len) aion_fail_oob("slice", i, s->len); \
     { T _e = val; (void)_e; INC_ELEM; } \
     { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
     s->data[i] = val; \

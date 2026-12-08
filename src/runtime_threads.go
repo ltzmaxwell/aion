@@ -4,6 +4,184 @@ package main
 const aionCThreadsRuntime = `
 #include <pthread.h>
 #include <time.h>
+#include <errno.h>
+
+typedef struct AionSelectWaiter {
+    pthread_mutex_t* sel_mu;
+    pthread_cond_t* sel_cv;
+    int* signaled;
+    struct AionSelectWaiter* next;
+} AionSelectWaiter;
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+    int64_t cap;
+    int64_t head;
+    int64_t tail;
+    int64_t count;
+    int closed;
+    AionSelectWaiter* waiters;
+} AionChanHeader;
+
+static inline void aion_chan_hdr_init(AionChanHeader* h, int64_t cap) {
+    pthread_mutex_init(&h->mu, NULL);
+    pthread_cond_init(&h->not_empty, NULL);
+    pthread_cond_init(&h->not_full, NULL);
+    h->cap = cap > 0 ? cap : 1;
+    h->head = 0;
+    h->tail = 0;
+    h->count = 0;
+    h->closed = 0;
+    h->waiters = NULL;
+}
+
+static inline void aion_chan_hdr_destroy(AionChanHeader* h) {
+    pthread_cond_destroy(&h->not_empty);
+    pthread_cond_destroy(&h->not_full);
+    pthread_mutex_destroy(&h->mu);
+}
+
+static inline void aion_chan_notify_waiters_locked(AionChanHeader* h) {
+    for (AionSelectWaiter* w = h->waiters; w != NULL; w = w->next) {
+        pthread_mutex_lock(w->sel_mu);
+        *(w->signaled) = 1;
+        pthread_cond_signal(w->sel_cv);
+        pthread_mutex_unlock(w->sel_mu);
+    }
+}
+
+static inline struct timespec aion_deadline_from_ms(int64_t timeout_ms) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += (time_t)(timeout_ms / 1000LL);
+    long nsec = ts.tv_nsec + (long)((timeout_ms % 1000LL) * 1000000LL);
+    if (nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        nsec -= 1000000000L;
+    }
+    ts.tv_nsec = nsec;
+    return ts;
+}
+
+static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHeader** chs) {
+    if (n <= 0) return -1;
+    static _Thread_local int64_t rr_cursor = 0;
+    int64_t start = (rr_cursor++) % n;
+    if (start < 0) start += n;
+
+    // 1. Fast non-blocking fair round-robin probe.
+    for (int64_t i = 0; i < n; i++) {
+        int64_t idx = (start + i) % n;
+        AionChanHeader* h = chs[idx];
+        if (!h) continue;
+        pthread_mutex_lock(&h->mu);
+        int ready = (h->count > 0 || h->closed);
+        pthread_mutex_unlock(&h->mu);
+        if (ready) return idx;
+    }
+    if (timeout_ms == 0) return -1;
+
+    struct timespec deadline;
+    if (timeout_ms > 0) {
+        deadline = aion_deadline_from_ms(timeout_ms);
+    }
+
+    AionSelectWaiter stack_nodes[64];
+    AionSelectWaiter* nodes = (n <= 64) ? stack_nodes : (AionSelectWaiter*)malloc((size_t)n * sizeof(AionSelectWaiter));
+
+    for (;;) {
+        pthread_mutex_t sel_mu;
+        pthread_cond_t sel_cv;
+        int signaled = 0;
+        pthread_mutex_init(&sel_mu, NULL);
+        pthread_cond_init(&sel_cv, NULL);
+
+        int64_t ready_idx = -1;
+        int64_t registered = 0;
+        for (int64_t i = 0; i < n; i++) {
+            int64_t idx = (start + i) % n;
+            AionChanHeader* h = chs[idx];
+            if (!h) continue;
+            pthread_mutex_lock(&h->mu);
+            if (h->count > 0 || h->closed) {
+                ready_idx = idx;
+                pthread_mutex_unlock(&h->mu);
+                break;
+            }
+            nodes[registered].sel_mu = &sel_mu;
+            nodes[registered].sel_cv = &sel_cv;
+            nodes[registered].signaled = &signaled;
+            nodes[registered].next = h->waiters;
+            h->waiters = &nodes[registered];
+            registered++;
+            pthread_mutex_unlock(&h->mu);
+        }
+
+        int timed_out = 0;
+        if (ready_idx < 0) {
+            pthread_mutex_lock(&sel_mu);
+            while (!signaled) {
+                if (timeout_ms > 0) {
+                    int rc = pthread_cond_timedwait(&sel_cv, &sel_mu, &deadline);
+                    if (rc == ETIMEDOUT) {
+                        timed_out = 1;
+                        break;
+                    }
+                } else {
+                    pthread_cond_wait(&sel_cv, &sel_mu);
+                }
+            }
+            pthread_mutex_unlock(&sel_mu);
+        }
+
+        // Unregister all waiters cleanly (strict lock order: ch->mu only).
+        int64_t reg_pos = 0;
+        for (int64_t i = 0; i < n && reg_pos < registered; i++) {
+            int64_t idx = (start + i) % n;
+            AionChanHeader* h = chs[idx];
+            if (!h) continue;
+            AionSelectWaiter* target = &nodes[reg_pos++];
+            pthread_mutex_lock(&h->mu);
+            AionSelectWaiter** pp = &h->waiters;
+            while (*pp != NULL) {
+                if (*pp == target) {
+                    *pp = target->next;
+                    break;
+                }
+                pp = &((*pp)->next);
+            }
+            pthread_mutex_unlock(&h->mu);
+        }
+
+        pthread_cond_destroy(&sel_cv);
+        pthread_mutex_destroy(&sel_mu);
+
+        if (ready_idx >= 0) {
+            if (nodes != stack_nodes) free(nodes);
+            return ready_idx;
+        }
+
+        // Re-probe fairly after wakeup or timeout.
+        for (int64_t i = 0; i < n; i++) {
+            int64_t idx = (start + i) % n;
+            AionChanHeader* h = chs[idx];
+            if (!h) continue;
+            pthread_mutex_lock(&h->mu);
+            int ready = (h->count > 0 || h->closed);
+            pthread_mutex_unlock(&h->mu);
+            if (ready) {
+                if (nodes != stack_nodes) free(nodes);
+                return idx;
+            }
+        }
+        if (timed_out) {
+            if (nodes != stack_nodes) free(nodes);
+            return -1;
+        }
+    }
+}
 
 static int64_t aion_time_ms(void) {
     struct timespec ts;

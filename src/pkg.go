@@ -270,6 +270,7 @@ type AionMod struct {
 	AionVer    string
 	AutoCerts  bool
 	StrictCaps bool
+	Replaces   map[string]string // import prefix -> absolute local directory
 }
 
 // findAionMod walks upward from targetPath looking for `aion.mod`.
@@ -285,7 +286,7 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 	for {
 		cand := filepath.Join(dir, "aion.mod")
 		if raw, err := os.ReadFile(cand); err == nil {
-			m := &AionMod{Root: dir, AutoCerts: true}
+			m := &AionMod{Root: dir, AutoCerts: true, Replaces: map[string]string{}}
 			for _, line := range strings.Split(string(raw), "\n") {
 				line = strings.TrimSpace(line)
 				if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "#") {
@@ -302,6 +303,21 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 						m.AutoCerts = (fields[1] != "manual")
 					case "caps":
 						m.StrictCaps = (fields[1] == "strict")
+					case "replace":
+						// Syntax: replace <prefix> => <path>  OR  replace <prefix> <path>
+						if len(fields) >= 4 && fields[2] == "=>" {
+							target := fields[3]
+							if !filepath.IsAbs(target) {
+								target = filepath.Join(dir, filepath.FromSlash(target))
+							}
+							m.Replaces[fields[1]] = filepath.Clean(target)
+						} else if len(fields) >= 3 {
+							target := fields[2]
+							if !filepath.IsAbs(target) {
+								target = filepath.Join(dir, filepath.FromSlash(target))
+							}
+							m.Replaces[fields[1]] = filepath.Clean(target)
+						}
 					}
 				}
 			}
@@ -379,10 +395,15 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 	visiting := map[string]bool{}
 	var ensureDep func(impBase string, imp Import) (*Diagnostic, error)
 	ensureDep = func(impBase string, imp Import) (*Diagnostic, error) {
-		if have[imp.Name] || visiting[imp.Name] {
+		if have[imp.Name] {
 			return nil, nil
 		}
+		if visiting[imp.Name] {
+			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
+				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
+		}
 		visiting[imp.Name] = true
+		defer delete(visiting, imp.Name)
 		depDir := resolveImportDir(impBase, imp.Path)
 		depFile, depHash, d := loadPackage(depDir)
 		if d != nil {
@@ -476,11 +497,105 @@ func resolveImportDir(base, impPath string) string {
 	if filepath.IsAbs(impPath) {
 		return impPath
 	}
-	if mod, ok := findAionMod(base); ok && mod.Module != "" && strings.HasPrefix(impPath, mod.Module+"/") {
-		rel := strings.TrimPrefix(impPath, mod.Module+"/")
-		return filepath.Join(mod.Root, filepath.FromSlash(rel))
+	if mod, ok := findAionMod(base); ok {
+		// Longest matching `replace` prefix wins.
+		bestPref := ""
+		bestDir := ""
+		for pref, dir := range mod.Replaces {
+			if impPath == pref || strings.HasPrefix(impPath, pref+"/") {
+				if len(pref) > len(bestPref) {
+					bestPref = pref
+					bestDir = dir
+				}
+			}
+		}
+		if bestPref != "" {
+			if impPath == bestPref {
+				return bestDir
+			}
+			rel := strings.TrimPrefix(impPath, bestPref+"/")
+			return filepath.Join(bestDir, filepath.FromSlash(rel))
+		}
+		if mod.Module != "" && strings.HasPrefix(impPath, mod.Module+"/") {
+			rel := strings.TrimPrefix(impPath, mod.Module+"/")
+			return filepath.Join(mod.Root, filepath.FromSlash(rel))
+		}
 	}
 	return filepath.Join(base, impPath)
+}
+
+// printModGraph walks and prints the resolved package DAG for `aionc mod graph <path>`.
+func printModGraph(targetPath string) int {
+	var rootImports []Import
+	var base, rootName string
+	if st, err := os.Stat(targetPath); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	} else if st.IsDir() {
+		f, _, d := loadPackage(targetPath)
+		if d != nil {
+			printDiagnostic(*d, false)
+			return 1
+		}
+		rootImports = f.Imports
+		base = targetPath
+		rootName = f.Package
+	} else {
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		f, d := parseFile(targetPath, string(raw))
+		if d != nil {
+			printDiagnostic(*d, false)
+			return 1
+		}
+		rootImports = f.Imports
+		base = filepath.Dir(targetPath)
+		rootName = filepath.Base(targetPath)
+	}
+	modRoot := ""
+	if mod, ok := findAionMod(targetPath); ok {
+		modRoot = mod.Root
+		fmt.Printf("module %s (root: %s)\n", mod.Module, mod.Root)
+	}
+	seen := map[string]bool{}
+	var walk func(fromName, fromBase string, imps []Import, depth int) int
+	walk = func(fromName, fromBase string, imps []Import, depth int) int {
+		for _, imp := range imps {
+			depDir := resolveImportDir(fromBase, imp.Path)
+			depFile, depHash, d := loadPackage(depDir)
+			if d != nil {
+				printDiagnostic(*d, false)
+				return 1
+			}
+			short := strings.TrimPrefix(depHash, "sha256:")
+			if len(short) > 12 {
+				short = short[:12]
+			}
+			cacheTag := "uncached"
+			if modRoot != "" {
+				fullShort := strings.TrimPrefix(depHash, "sha256:")
+				if len(fullShort) > 16 {
+					fullShort = fullShort[:16]
+				}
+				cp := filepath.Join(modRoot, ".aion", "certs", imp.Name+"_"+fullShort+".cert.json")
+				if _, err := os.Stat(cp); err == nil {
+					cacheTag = "cert-cached"
+				}
+			}
+			fmt.Printf("%s%s -> %s (%s, %s, %s)\n", strings.Repeat("  ", depth), fromName, imp.Path, depDir, short, cacheTag)
+			if !seen[depDir] {
+				seen[depDir] = true
+				if rc := walk(imp.Name, depDir, depFile.Imports, depth+1); rc != 0 {
+					return rc
+				}
+			}
+		}
+		return 0
+	}
+	return walk(rootName, base, rootImports, 0)
 }
 
 // qualify renames a dependency's fns (and its internal calls) to pkg.fn.

@@ -28,6 +28,27 @@ func main() {
 		}
 		os.Exit(runGnoproveDoctor(bin))
 	}
+	if cmd == "mod" {
+		if len(os.Args) >= 4 && os.Args[2] == "graph" {
+			os.Exit(printModGraph(os.Args[3]))
+		}
+		fmt.Fprintln(os.Stderr, "usage: aionc mod graph <file.ao|pkgdir>")
+		os.Exit(2)
+	}
+	if cmd == "clean" {
+		target := "."
+		if len(os.Args) >= 3 {
+			target = os.Args[2]
+		}
+		if mod, ok := findAionMod(target); ok {
+			cacheDir := filepath.Join(mod.Root, ".aion")
+			_ = os.RemoveAll(cacheDir)
+			fmt.Printf("cleaned %s\n", cacheDir)
+			os.Exit(0)
+		}
+		fmt.Fprintln(os.Stderr, "aionc clean: no aion.mod found")
+		os.Exit(1)
+	}
 	if cmd != "test" && len(os.Args) < 3 {
 		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
@@ -53,6 +74,7 @@ func main() {
 	}
 	var pos []string
 
+	noAutoCerts := false
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" {
@@ -70,6 +92,12 @@ func main() {
 			forceAtomicRC = true
 		case "--strict-caps":
 			strictCapsFlag = true
+		case "-g", "--debug":
+			debugInfoFlag = true
+		case "--no-cache":
+			noCacheFlag = true
+		case "--no-auto-certs":
+			noAutoCerts = true
 		case "-o":
 			if i+1 < len(args) {
 				i++
@@ -215,7 +243,7 @@ func main() {
 		}
 		depCerts = autoCerts
 		cleanupDeps = clean
-	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt") && len(depCerts) == 0 {
+	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno") && !noAutoCerts {
 		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
 			cacheDir := filepath.Join(mod.Root, ".aion", "certs")
 			autoCerts, clean, d, err := autoProveDepsWithCache(filePath, depCerts, cacheDir)
