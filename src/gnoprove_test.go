@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -183,4 +184,147 @@ func main() i64 {
 	if !strings.Contains(csrc, "st->depth") {
 		t.Fatalf("expected post-state st->depth check in C codegen:\n%s", csrc)
 	}
+}
+
+func TestGnoSourceMapClauseAndStmtResolution(t *testing.T) {
+	// Line numbers are explicit and checked below:
+	src := `package vault
+
+func helper_pos(x i64) i64
+	requires x > 0
+	ensures result == x
+{
+	return x
+}
+
+func withdraw_demo(a i64, b i64, n i64) i64
+	requires a >= 0
+	requires b >= 0
+	requires n >= 0
+	ensures result >= 0
+	ensures result == a + b
+{
+	var i i64 = 0
+	for i < n
+		invariant i >= 0
+		invariant i <= n
+	{
+		i = i + 1
+	}
+	proof_assert(i == n)
+	sum := a + b
+	checked := helper_pos(sum)
+	return checked
+}
+`
+	f, diag := parseFile("packages/demo/vault.ao", src)
+	if diag != nil {
+		t.Fatalf("parseFile failed: %s", diag.Message)
+	}
+	if diag := checkFile(f); diag != nil {
+		t.Fatalf("checkFile failed: %s", diag.Message)
+	}
+	emitted, err := emitGnoWithSourceMap(f, GnoEmitOptions{ForVerify: true})
+	if err != nil {
+		t.Fatalf("emitGnoWithSourceMap failed: %v", err)
+	}
+	sm := emitted.SourceMap
+	if sm == nil {
+		t.Fatalf("expected non-nil source map")
+	}
+	hdr := sm.FnHeader["withdraw_demo"]
+	if hdr.File != "packages/demo/vault.ao" || hdr.Line != 10 {
+		t.Fatalf("expected withdraw_demo header at vault.ao:10, got %+v", hdr)
+	}
+
+	// 1. Postcondition failure pins to exact second `ensures` line (line 15), NOT line 10!
+	locPost := sm.ResolveDiagnostic(gnoproveJSONDiag{
+		Kind:    "verification_failure",
+		Func:    "withdraw_demo",
+		Line:    hdr.GnoLine,
+		Message: "Postcondition of withdraw_demo might not hold. Assertion result == a + b might not hold.",
+	}, f.Path)
+	if locPost.File != "packages/demo/vault.ao" || locPost.Line != 15 {
+		t.Fatalf("expected postcondition mapped to vault.ao:15, got %+v", locPost)
+	}
+
+	// 2. Loop invariant failure pins to exact second `invariant` line (line 20).
+	locInv := sm.ResolveDiagnostic(gnoproveJSONDiag{
+		Kind:    "verification_failure",
+		Func:    "withdraw_demo",
+		Line:    hdr.GnoLine,
+		Message: "Loop invariant i <= n might not be preserved.",
+	}, f.Path)
+	if locInv.Line != 20 {
+		t.Fatalf("expected loop invariant mapped to line 20, got %+v", locInv)
+	}
+
+	// 3. Explicit proof_assert failure pins to exact proof_assert line (line 24).
+	locAssert := sm.ResolveDiagnostic(gnoproveJSONDiag{
+		Kind:    "verification_failure",
+		Func:    "withdraw_demo",
+		Line:    hdr.GnoLine,
+		Message: "Assert might fail. Assertion i == n might not hold.",
+	}, f.Path)
+	if locAssert.Line != 24 {
+		t.Fatalf("expected proof_assert mapped to line 24, got %+v", locAssert)
+	}
+
+	// 4. Overflow failure pins to exact `sum := a + b` statement (line 25).
+	locOvf := sm.ResolveDiagnostic(gnoproveJSONDiag{
+		Kind:      "verification_failure",
+		Func:      "withdraw_demo",
+		Line:      hdr.GnoLine,
+		Message:   "Assert might fail. Assertion -9223372036854775808 <= a + b && a + b <= 9223372036854775807 might not hold.",
+		Generated: "assert -9223372036854775808 <= a + b && a + b <= 9223372036854775807 // overflow",
+	}, f.Path)
+	if locOvf.Line != 25 {
+		t.Fatalf("expected overflow mapped to line 25, got %+v", locOvf)
+	}
+
+	// 5. Callee precondition failure pins to exact `helper_pos(sum)` call-site (line 26).
+	locCall := sm.ResolveDiagnostic(gnoproveJSONDiag{
+		Kind:    "verification_failure",
+		Func:    "withdraw_demo",
+		Line:    hdr.GnoLine,
+		Message: "Precondition of helper_pos might not hold.",
+	}, f.Path)
+	if locCall.Line != 26 {
+		t.Fatalf("expected callee precond mapped to line 26, got %+v", locCall)
+	}
+
+	// 6. Counterexample parsing + Aion hint adaptation.
+	cex := parseGnoproveCounterexample("a = 9223372036854775807, b = 1, ok = false")
+	if cex["a"] != int64(9223372036854775807) || cex["b"] != int64(1) || cex["ok"] != false {
+		t.Fatalf("unexpected parsed counterexample: %#v", cex)
+	}
+	hint := adaptHintToAion("Strengthen `//@ requires` or add `//@ invariant`.")
+	if strings.Contains(hint, "//@") || !strings.Contains(hint, "`requires`") || !strings.Contains(hint, "`invariant`") {
+		t.Fatalf("unexpected adapted hint: %q", hint)
+	}
+
+	// 7. SARIF 2.1.0 remapping from temp unit.gno -> packages/demo/vault.ao:15.
+	rawSarif := `{"version":"2.1.0","runs":[{"results":[{"ruleId":"gnoprove/verification-failure","message":{"text":"withdraw_demo: Postcondition of withdraw_demo might not hold. Assertion result == a + b might not hold. hint: strengthen ` + "`//@ requires`" + `"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/tmp/aion-gnoprove-123/unit.gno"},"region":{"startLine":` + jsonLineStr(hdr.GnoLine) + `}}}]}]}]}`
+	remapped := remapSARIFToAion([]byte(rawSarif), sm, f.Path)
+	var doc map[string]any
+	if err := json.Unmarshal(remapped, &doc); err != nil {
+		t.Fatalf("invalid remapped SARIF JSON: %v", err)
+	}
+	runs := doc["runs"].([]any)
+	res0 := runs[0].(map[string]any)["results"].([]any)[0].(map[string]any)
+	phys := res0["locations"].([]any)[0].(map[string]any)["physicalLocation"].(map[string]any)
+	uri := phys["artifactLocation"].(map[string]any)["uri"].(string)
+	startLine := int(phys["region"].(map[string]any)["startLine"].(float64))
+	if uri != "packages/demo/vault.ao" || startLine != 15 {
+		t.Fatalf("expected SARIF remapped to packages/demo/vault.ao:15, got %s:%d\n%s", uri, startLine, string(remapped))
+	}
+	msgTxt := res0["message"].(map[string]any)["text"].(string)
+	if strings.Contains(msgTxt, "//@") {
+		t.Fatalf("expected SARIF message hint adapted to Aion syntax, got: %s", msgTxt)
+	}
+}
+
+func jsonLineStr(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
 }

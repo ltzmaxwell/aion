@@ -26,7 +26,19 @@ func emitGno(f *File) (string, error) {
 }
 
 func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
+	res, err := emitGnoWithSourceMap(f, opts)
+	if err != nil {
+		if res != nil {
+			return res.Source, err
+		}
+		return "", err
+	}
+	return res.Source, nil
+}
+
+func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) {
 	g := &gnogen{
+		rootFile:    f.Path,
 		structs:     map[string]*StructDecl{},
 		enums:       map[string]*EnumDecl{},
 		funcs:       map[string]*FnDecl{},
@@ -223,8 +235,10 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 			g.inSpec = true
 			invStr := g.expr(inv.Expr)
 			g.inSpec = false
+			g.markLine(&buf, "hdr", sd.File, inv.Span, "struct_inv", sd.Name)
 			fmt.Fprintf(&buf, "// @ invariant %s(%s): %s\n", sd.Name, inv.Binder, invStr)
 		}
+		g.markLine(&buf, "hdr", sd.File, sd.Span, "struct", sd.Name)
 		fmt.Fprintf(&buf, "type %s struct {\n", sd.Name)
 		for _, fld := range sd.Fields {
 			fmt.Fprintf(&buf, "\t%s %s\n", fld.Name, g.gnoType(fld.Type, false))
@@ -281,16 +295,21 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) int64 {\n", hName, kTy, vTy, kTy)
 		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\tif ok {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\n")
 	}
+	hdrSrc := buf.String()
+	fnSrc := fnBuf.String()
 	buf.Write(fnBuf.Bytes())
 
 	formatted, err := format.Source(buf.Bytes())
 	if err != nil {
-		return buf.String(), fmt.Errorf("emit-gno formatting failed: %v\n%s", err, buf.String())
+		return &GnoEmitResult{Source: buf.String()}, fmt.Errorf("emit-gno formatting failed: %v\n%s", err, buf.String())
 	}
-	return string(formatted), nil
+	fmtStr := string(formatted)
+	sm := alignSourceMapAfterGofmt(hdrSrc, fnSrc, fmtStr, g.rawLocs)
+	return &GnoEmitResult{Source: fmtStr, SourceMap: sm}, nil
 }
 
 type gnogen struct {
+	rootFile      string
 	structs       map[string]*StructDecl
 	enums         map[string]*EnumDecl
 	funcs         map[string]*FnDecl
@@ -305,6 +324,33 @@ type gnogen struct {
 	needMapHas    map[string]bool
 	varMapTypes   map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
 	quantSubst    map[string]string // quantifier element binder -> `view(s)[k]`
+	rawLocs       []rawGnoLocEntry
+}
+
+func (g *gnogen) markLine(buf *bytes.Buffer, section, file string, sp Span, kind, fnName string) {
+	if sp.Line <= 0 {
+		return
+	}
+	if file == "" {
+		file = g.rootFile
+	}
+	col := sp.Col
+	if col <= 0 {
+		col = 1
+	}
+	rawLine := bytes.Count(buf.Bytes(), []byte{'\n'}) + 1
+	g.rawLocs = append(g.rawLocs, rawGnoLocEntry{
+		section: section,
+		rawLine: rawLine,
+		loc: AionSourceLoc{
+			File:   file,
+			Line:   sp.Line,
+			Col:    col,
+			EndCol: sp.EndCol,
+			Kind:   kind,
+			Func:   fnName,
+		},
+	})
 }
 
 func (g *gnogen) enumHasPayload(ed *EnumDecl) bool {
@@ -578,9 +624,6 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.curFn = fn
 	g.curFramePerms = nil
 	g.varMapTypes = map[string]string{}
-	if g.opts.ForVerify && fn.File != "" {
-		fmt.Fprintf(buf, "// aion-loc: %s:%d\n", fn.File, fn.Span.Line)
-	}
 	if fn.Attr == "pure" {
 		buf.WriteString("// @ pure\n")
 	}
@@ -707,14 +750,20 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		}
 	}
 
+	fnFile := fn.File
+	if fnFile == "" {
+		fnFile = g.rootFile
+	}
 	for _, ct := range fn.Contracts {
 		switch ct.Kind {
 		case "nopanic":
+			g.markLine(buf, "fn", fnFile, ct.Span, "nopanic", fn.Name)
 			buf.WriteString("// @ nopanic\n")
 		case "nopanic_if":
 			g.inSpec = true
 			exprStr := g.expr(ct.Expr)
 			g.inSpec = false
+			g.markLine(buf, "fn", fnFile, ct.Span, "nopanic_if", fn.Name)
 			fmt.Fprintf(buf, "// @ nopanic if %s\n", exprStr)
 		case "requires", "ensures", "preserves", "decreases":
 			g.inSpec = true
@@ -722,6 +771,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 			exprStr := g.expr(ct.Expr)
 			g.inSpec = false
 			g.inEnsures = false
+			g.markLine(buf, "fn", fnFile, ct.Span, ct.Kind, fn.Name)
 			fmt.Fprintf(buf, "// @ %s %s\n", ct.Kind, exprStr)
 		}
 	}
@@ -756,6 +806,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		}
 		ret = "(" + strings.Join(rts, ", ") + ")"
 	}
+	g.markLine(buf, "fn", fnFile, fn.Span, "fn", fn.Name)
 	if ret != "" {
 		fmt.Fprintf(buf, "func %s%s(%s) %s {\n", recvStr, fnName, strings.Join(params, ", "), ret)
 	} else {
@@ -769,7 +820,52 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 }
 
 func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
+	fnFile := g.rootFile
+	fnName := ""
+	if g.curFn != nil {
+		if g.curFn.File != "" {
+			fnFile = g.curFn.File
+		}
+		fnName = g.curFn.Name
+	}
 	for _, st := range stmts {
+		switch s := st.(type) {
+		case *WhileStmt:
+			// gnoprove expects `// @ invariant ...` and `// @ decreases ...` immediately ABOVE `for ... {`
+			// and needs heap/slice/map parameter permissions carried across loop iterations.
+			for _, perm := range g.curFramePerms {
+				fmt.Fprintf(buf, "%s// @ invariant %s\n", ind, perm)
+			}
+			for _, inv := range s.Invariants {
+				g.inSpec = true
+				invStr := g.expr(inv.Expr)
+				g.inSpec = false
+				g.markLine(buf, "fn", fnFile, inv.Span, "invariant", fnName)
+				fmt.Fprintf(buf, "%s// @ invariant %s\n", ind, invStr)
+			}
+			for _, dec := range s.Decreases {
+				g.inSpec = true
+				decStr := g.expr(dec.Expr)
+				g.inSpec = false
+				g.markLine(buf, "fn", fnFile, dec.Span, "decreases", fnName)
+				fmt.Fprintf(buf, "%s// @ decreases %s\n", ind, decStr)
+			}
+			g.markLine(buf, "fn", fnFile, s.Span, "stmt", fnName)
+			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.expr(s.Cond))
+			g.block(buf, s.Body, ind+"\t")
+			fmt.Fprintf(buf, "%s}\n", ind)
+			continue
+		case *ExprStmt:
+			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "proof_assert" && len(cx.Args) == 1 {
+				g.inSpec = true
+				as := g.expr(cx.Args[0].Expr)
+				g.inSpec = false
+				g.markLine(buf, "fn", fnFile, s.Span, "proof_assert", fnName)
+				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
+				continue
+			}
+		}
+		g.markLine(buf, "fn", fnFile, st.stmtSpan(), "stmt", fnName)
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			if s.Type != nil {
