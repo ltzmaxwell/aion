@@ -897,6 +897,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
+		for _, dec := range s.Decreases {
+			if _, err := c.checkExpr(dec.Expr); err != nil {
+				return err
+			}
+		}
 		for _, b := range s.Body {
 			if err := c.checkStmt(b); err != nil {
 				return err
@@ -1327,6 +1332,60 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 		return vi.ty, nil
 
+	case *QuantExpr:
+		// Typecheck quantifier binders in a nested lexical scope.
+		savedKey, hadKey := c.vars[ex.KeyVar]
+		var savedVal *varInfo
+		hadVal := false
+		if ex.ValVar != "" {
+			savedVal, hadVal = c.vars[ex.ValVar]
+		}
+		if ex.Collection != nil {
+			colTy, err := c.checkExpr(ex.Collection)
+			if err != nil {
+				return TypeRef{}, err
+			}
+			elemTy := TypeRef{Name: "i64", Span: ex.Span}
+			if colTy.Name == "Slice" {
+				if len(colTy.Inner) > 0 && colTy.Inner[0] != nil {
+					elemTy = *colTy.Inner[0]
+				} else if colTy.DType != "" {
+					elemTy = TypeRef{Name: colTy.DType, Span: ex.Span}
+				}
+			}
+			if ex.ValVar != "" {
+				c.vars[ex.KeyVar] = &varInfo{ty: TypeRef{Name: "i64", Span: ex.Span}}
+				c.vars[ex.ValVar] = &varInfo{ty: elemTy}
+			} else {
+				c.vars[ex.KeyVar] = &varInfo{ty: elemTy}
+			}
+		} else if ex.VarType != nil {
+			c.vars[ex.KeyVar] = &varInfo{ty: *ex.VarType}
+		} else {
+			c.vars[ex.KeyVar] = &varInfo{ty: TypeRef{Name: "i64", Span: ex.Span}}
+		}
+		if ex.Where != nil {
+			if _, err := c.checkExpr(ex.Where); err != nil {
+				return TypeRef{}, err
+			}
+		}
+		if _, err := c.checkExpr(ex.Body); err != nil {
+			return TypeRef{}, err
+		}
+		if hadKey {
+			c.vars[ex.KeyVar] = savedKey
+		} else {
+			delete(c.vars, ex.KeyVar)
+		}
+		if ex.ValVar != "" {
+			if hadVal {
+				c.vars[ex.ValVar] = savedVal
+			} else {
+				delete(c.vars, ex.ValVar)
+			}
+		}
+		return TypeRef{Name: "bool", Span: ex.Span}, nil
+
 	case *BinaryExpr:
 		lt, err := c.checkExpr(ex.Left)
 		if err != nil {
@@ -1334,6 +1393,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 		if _, err := c.checkExpr(ex.Right); err != nil {
 			return TypeRef{}, err
+		}
+		if ex.Op == "==>" {
+			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		}
 		return lt, nil
 
@@ -1668,6 +1730,18 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "ed25519_verify", "proof_assert":
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "unchanged", "has", "owns", "reads", "ownsAll", "readsAll":
+			return TypeRef{Name: "bool", Span: ex.Span}, nil
+		case "ite":
+			if len(argTypes) >= 2 {
+				return argTypes[1], nil
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "old":
+			if len(argTypes) >= 1 {
+				return argTypes[0], nil
+			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "make_map_str_i64":
 			return TypeRef{Name: "Map", DType: "str:i64", Span: ex.Span}, nil

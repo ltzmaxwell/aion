@@ -395,6 +395,9 @@ func inlineConstStmts(filePath string, stmts []Stmt, env map[string]constVal, sh
 			for i := range s.Invariants {
 				s.Invariants[i].Expr = inlineConstExpr(s.Invariants[i].Expr, env, shadow)
 			}
+			for i := range s.Decreases {
+				s.Decreases[i].Expr = inlineConstExpr(s.Decreases[i].Expr, env, shadow)
+			}
 			var err *Diagnostic
 			s.Body, err = inlineConstStmts(filePath, s.Body, cloneConstEnv(env), cloneShadow(shadow))
 			if err != nil {
@@ -505,6 +508,16 @@ func inlineConstExpr(e Expr, env map[string]constVal, shadow map[string]bool) Ex
 		for i := range ex.Fields {
 			ex.Fields[i].Value = inlineConstExpr(ex.Fields[i].Value, env, shadow)
 		}
+		return ex
+	case *QuantExpr:
+		ex.Collection = inlineConstExpr(ex.Collection, env, shadow)
+		sh := cloneShadow(shadow)
+		sh[ex.KeyVar] = true
+		if ex.ValVar != "" {
+			sh[ex.ValVar] = true
+		}
+		ex.Where = inlineConstExpr(ex.Where, env, sh)
+		ex.Body = inlineConstExpr(ex.Body, env, sh)
 		return ex
 	case *FnLitExpr:
 		sh := cloneShadow(shadow)

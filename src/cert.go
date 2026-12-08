@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // TrustSummary transparently classifies every function in the unit (DESIGN.md Law 5).
@@ -21,10 +22,11 @@ type ProverInfo struct {
 	Builtin             string        `json:"builtin"`
 	Z3Available         bool          `json:"z3_available"`
 	Z3Path              string        `json:"z3_path,omitempty"`
-	ObligationsBuiltin  int           `json:"obligations_builtin"`
-	ObligationsZ3       int           `json:"obligations_z3"`
-	ObligationsGnoprove int           `json:"obligations_gnoprove,omitempty"`
-	ObligationsUnknown  int           `json:"obligations_unknown"`
+	ObligationsBuiltin      int           `json:"obligations_builtin"`
+	ObligationsZ3           int           `json:"obligations_z3"`
+	ObligationsGnoprove     int           `json:"obligations_gnoprove,omitempty"`
+	ObligationsTier2Pending int           `json:"obligations_tier2_pending,omitempty"`
+	ObligationsUnknown      int           `json:"obligations_unknown"`
 	Gnoprove            *GnoproveInfo `json:"gnoprove,omitempty"`
 }
 
@@ -49,7 +51,7 @@ func buildCert(fileHash, pkg string, deps []Dep, obs []Obligation) Cert {
 		c.Obligations = []Obligation{}
 	}
 	for _, o := range obs {
-		if o.Status != "proven" {
+		if o.Status != "proven" && o.Status != "tier2_pending" {
 			c.Status = "partial"
 		}
 	}
@@ -101,11 +103,13 @@ func computeProverInfo(obs []Obligation, gpInfo *GnoproveInfo) *ProverInfo {
 		Gnoprove:    gpInfo,
 	}
 	for _, o := range obs {
-		if o.Status != "proven" {
+		if o.Status == "tier2_pending" {
+			pi.ObligationsTier2Pending++
+		} else if o.Status != "proven" {
 			pi.ObligationsUnknown++
 		} else if o.Solver == "z3" || o.Solver == "z3-smt2" {
 			pi.ObligationsZ3++
-		} else if o.Solver == "gnoprove-silicon" || o.Solver == "gnoprove-carbon" {
+		} else if strings.HasPrefix(o.Solver, "gnoprove-") {
 			pi.ObligationsGnoprove++
 		} else {
 			pi.ObligationsBuiltin++

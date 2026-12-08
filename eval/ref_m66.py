@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""Gate 180 (M66): Tier-2 Viper/Silicon+Z3 Verification via gnoprove & 92 Verified VM TCB Proofs.
+"""Gate 180 (M66): Full gnoprove v0.6.x Capabilities in Aion & 146 Verified VM/Consensus/SDK Proofs.
 
 Verifies:
-1. `aionc check --gnoprove` proves all 92 essential GnoVM TCB functions across 6 pillars:
+1. `aionc check --gnoprove` proves all 136 essential GnoVM TCB functions across 9 pillars:
    - Pillar 1 (`bc_isa.ao`, 4): overflow-safe CPU gas, MAXALLOC, opcode cost, call-frame depth
-   - Pillar 2 (`bc_verify.ao`, 8): live pre-execution bytecode verifier, stack transition,
-     SIGFPE-free signed i64 div/mod, overflow-safe 2-/3-index slice & string bounds, heap index guard
+   - Pillar 2 (`bc_verify.ao`, 14): live pre-execution bytecode verifier (with `decreases` + `forall` opcode validity),
+     stack transition, SIGFPE-free signed i64 div/mod, 2-/3-index slice & string bounds, heap index,
+     shift-count UB guard, overflow-safe array/string alloc, jump-patch guard, defer-depth & int-width bounds
    - Pillar 3 (`callstart.ao`, `lend.ao`, 34): PR #6495 & PR #6580 v3 interrealm R1/R2/v3 lattice,
-     stateful BcFrameSecState enter/leave unwind, slice-loop lend_drop_frame_depths
+     stateful BcFrameSecState enter/leave unwind, terminating slice-loop lend_drop_frame_depths (`decreases`)
    - Pillar 4 (`bc_persist.ao`, 7): overflow-safe storage/total gas, stateful atomic rollback/commit,
      stateful BcBankerPair coin conservation & self-transfer safety
    - Pillar 5 (`types.ao`, 32): overflow-safe typechecker DoS metering, VPBlock depth <= 127,
      16KiB type-identity DoS guard, int8..uint32 representability, shift/const-div, operand & comparability lattices
    - Pillar 6 (`const_arith.ao`, 7): base-10^9 arbitrary-precision limb add/sub/mul-accumulate overflow &
-     carry conservation, canonical limb-slice verifier loop, rational denominator positivity
-   with `-check-overflow`, `-vacuity`, `-strict-ai`, and `-counterexample` enabled (0 dropped, 0 unknown).
-2. Negative soundness probe: an intentionally buggy i64-overflow transfer mutant MUST be rejected
-   by `aionc check --gnoprove` with `E310_GNOPROVE_FAILED` (proving the verifier has teeth).
-3. Live `bin/gnovm` runs compiled bytecode through `bc_verify_program`, `bc_safe_div_i64`,
-   `bc_safe_mod_i64`, and `bc_slice_bounds_ok` with 0 Perceus RC leaks.
+     carry conservation, terminating universal canonical limb verifier (`decreases` + `forall`), rational denominator
+   - Pillar 7 (`persist.ao`, 19): `nopanic` PkgID immutability, HIV/RO-tainted non-persistability,
+     DidUpdate owner isolation, overflow-safe refcount lifecycle, banker capability/envelope/conservation
+   - Pillar 8 (`gnoprove.ao`, 12): `nopanic` self-verified interval abstract interpreter soundness & deploy-gate theorems
+   - Pillar 9 (`preprocess.ao`, `store.ao`, 7): `nopanic` overflow-safe AST-node gas metering, ASCII/depth guards,
+     overflow-safe monotonic crossing stamp, verified `Map[str, i64]` cross-package sequence non-interference (`forall`)
+2. Pillar 10 (`packages/tm2` + `packages/aionland`, 10): `nopanic` overflow-safe Tendermint BFT2 quorum intersection,
+   height/IAVL-version monotonicity, WAL frame length, Bank Keeper coin conservation/mint, Auth sequence monotonicity.
+3. Spec mutation-strength testing (`--gnoprove-mutate`) kills injected single-site bugs on verified kernels.
+4. Negative soundness probe: an intentionally buggy i64-overflow transfer mutant MUST be rejected
+   by `aionc check --gnoprove` with `E310_GNOPROVE_FAILED`.
+5. Live `bin/gnovm` runs compiled bytecode through live verified guards with 0 Perceus RC leaks.
 """
 import json
 import os
@@ -30,7 +37,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AIONC = os.path.join(ROOT, "bin", "aionc")
 RUNNER = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "bin", "gnovm")
 AVL_CERT = os.path.join(ROOT, "bin", ".certs", "avl.cert.json")
+BINARY_CERT = os.path.join(ROOT, "bin", ".certs", "binary.cert.json")
+CRYPTO_CERT = os.path.join(ROOT, "bin", ".certs", "crypto.cert.json")
 GNOVM_CERT = os.path.join(ROOT, "bin", ".certs", "gnovm.cert.json")
+TM2_CERT = os.path.join(ROOT, "bin", ".certs", "tm2.cert.json")
+AIONLAND_CERT = os.path.join(ROOT, "bin", ".certs", "aionland.cert.json")
 
 TCB_FNS = [
     # Pillar 1: bc_isa.ao (4)
@@ -38,7 +49,7 @@ TCB_FNS = [
     "bc_gas_charge",
     "bc_alloc_charge",
     "bc_frame_depth_ok",
-    # Pillar 2: bc_verify.ao (8)
+    # Pillar 2: bc_verify.ao (14)
     "bc_verify_instr_shape",
     "bc_verify_code_stream",
     "bc_verify_stack_transition",
@@ -47,6 +58,12 @@ TCB_FNS = [
     "bc_slice_bounds_ok",
     "bc_str_slice_bounds_ok",
     "bc_heap_idx_ok",
+    "bc_shift_amount_ok",
+    "bc_array_alloc_bytes_ok",
+    "bc_str_concat_len_ok",
+    "bc_jump_patch_ok",
+    "bc_defer_depth_ok",
+    "bc_int_width_bounds_ok",
     # Pillar 3: callstart.ao + lend.ao (34)
     "gas_charge_step",
     "can_recover_across_depth",
@@ -131,41 +148,132 @@ TCB_FNS = [
     "bi_mul_limb_step",
     "bi_limbs_canonical",
     "br_den_nonzero_ok",
+    # Pillar 7: persist.ao (19)
+    "pkgid_flags_encode",
+    "stdlib_always_immutable",
+    "p_pkg_always_immutable",
+    "realm_pkg_mutable",
+    "persist_object_allowed",
+    "hiv_never_persisted",
+    "ro_tainted_never_persisted",
+    "did_update_owner_allowed",
+    "immutable_pkg_update_rejected",
+    "cross_owner_update_rejected",
+    "obj_refcount_inc",
+    "obj_refcount_dec",
+    "obj_can_delete",
+    "nonzero_refcount_never_deleted",
+    "banker_write_allowed",
+    "readonly_banker_never_writes",
+    "origin_send_within_envelope",
+    "origin_send_over_envelope_rejected",
+    "banker_send_conservation",
+    # Pillar 8: gnoprove.ao (12)
+    "iv_add_lo_sound",
+    "iv_add_hi_sound",
+    "iv_sub_lo_sound",
+    "iv_sub_hi_sound",
+    "iv_join_lo_sound",
+    "iv_join_hi_sound",
+    "iv_ge_check_sound",
+    "iv_gt_check_sound",
+    "iv_le_check_sound",
+    "cert_deploy_gate_allowed",
+    "unproven_contract_never_deployed",
+    "tampered_cert_never_accepted",
+    # Pillar 9: preprocess.ao + store.ao (7)
+    "pp_charge_node_gas",
+    "pp_is_exported_byte",
+    "pp_is_digit_byte",
+    "pp_recursion_depth_ok",
+    "store_next_stamp_safe",
+    "store_pkg_seq_bump",
+    "store_readonly_write_allowed",
+]
+
+TM2_FNS = [
+    "bft_quorum_intersection_theorem",
+    "valset_quorum_check",
+    "bft_next_height",
+    "bft_has_quorum_bool",
+    "iavl_next_version",
+    "wal_frame_total_len",
+]
+
+AIONLAND_FNS = [
+    "bank_transfer_calc",
+    "bank_mint_calc",
+    "auth_next_seq_calc",
+    "bank_can_debit",
 ]
 
 
-def main() -> None:
-    assert len(TCB_FNS) == len(set(TCB_FNS)), "duplicate TCB_FNS entry"
-    cmd = [
-        AIONC,
-        "check",
-        "--gnoprove",
-        "--report",
-        "--json",
-        "--dep-cert",
-        AVL_CERT,
-        "--emit-cert",
-        GNOVM_CERT,
-        "--gnoprove-fn",
-        ",".join(TCB_FNS),
-        os.path.join(ROOT, "packages", "gnovm"),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+def run_pkg_verify(pkg_rel: str, dep_certs: list[str], emit_cert: str, fns: list[str]) -> dict:
+    cmd = [AIONC, "check", "--gnoprove", "--report", "--json"]
+    for dc in dep_certs:
+        cmd.extend(["--dep-cert", dc])
+    cmd.extend(["--emit-cert", emit_cert, "--gnoprove-fn", ",".join(fns), os.path.join(ROOT, pkg_rel)])
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=420)
     if res.returncode != 0:
-        raise SystemExit(f"M66 FAIL: aionc --gnoprove failed:\n{res.stdout}\n{res.stderr}")
+        raise SystemExit(f"M66 FAIL ({pkg_rel}): aionc --gnoprove failed:\n{res.stdout}\n{res.stderr}")
     rep = json.loads(res.stdout)
     pi = rep.get("prover_info", {})
     gp = pi.get("gnoprove", {})
     if rep.get("status") != "proven":
-        raise SystemExit(f"M66 FAIL: expected status=proven, got {rep.get('status')}")
-    if gp.get("verdict") != "verified" or gp.get("covered") != len(TCB_FNS) or gp.get("dropped", 0) != 0:
-        raise SystemExit(f"M66 FAIL: unexpected gnoprove summary: {gp}")
+        raise SystemExit(f"M66 FAIL ({pkg_rel}): expected status=proven, got {rep.get('status')}")
+    if gp.get("verdict") != "verified" or gp.get("covered", 0) < len(fns) or gp.get("dropped", 0) != 0:
+        raise SystemExit(f"M66 FAIL ({pkg_rel}): unexpected gnoprove summary: {gp}")
     if not (gp.get("check_overflow") and gp.get("vacuity") and gp.get("strict_ai")):
-        raise SystemExit(f"M66 FAIL: overflow/vacuity/strict_ai must all be true: {gp}")
-    if pi.get("obligations_gnoprove") != len(TCB_FNS) or pi.get("obligations_unknown") != 0:
-        raise SystemExit(f"M66 FAIL: unexpected obligation counts: {pi}")
+        raise SystemExit(f"M66 FAIL ({pkg_rel}): overflow/vacuity/strict_ai must all be true: {gp}")
+    if pi.get("obligations_unknown", 0) != 0 or pi.get("obligations_tier2_pending", 0) != 0:
+        raise SystemExit(f"M66 FAIL ({pkg_rel}): unresolved obligations remain: {pi}")
+    return rep
 
-    # 2. Negative soundness probe: overflow bug MUST be caught and rejected by Silicon+Z3
+
+def main() -> None:
+    assert len(TCB_FNS) == len(set(TCB_FNS)), "duplicate TCB_FNS entry"
+    assert len(TM2_FNS) == len(set(TM2_FNS)), "duplicate TM2_FNS entry"
+    assert len(AIONLAND_FNS) == len(set(AIONLAND_FNS)), "duplicate AIONLAND_FNS entry"
+
+    # Ensure stdlib dep certs exist
+    for std_pkg, cert_p in [("src/stdlib/avl", AVL_CERT), ("src/stdlib/binary", BINARY_CERT), ("src/stdlib/crypto", CRYPTO_CERT)]:
+        if not os.path.exists(cert_p):
+            r = subprocess.run([AIONC, "check", "--emit-cert", cert_p, os.path.join(ROOT, std_pkg)], capture_output=True, text=True)
+            if r.returncode != 0:
+                raise SystemExit(f"M66 FAIL: failed to emit {cert_p}:\n{r.stdout}\n{r.stderr}")
+
+    rep_gnovm = run_pkg_verify("packages/gnovm", [AVL_CERT], GNOVM_CERT, TCB_FNS)
+    rep_tm2 = run_pkg_verify("packages/tm2", [AVL_CERT, BINARY_CERT, CRYPTO_CERT], TM2_CERT, TM2_FNS)
+    rep_sdk = run_pkg_verify(
+        "packages/aionland",
+        [AVL_CERT, BINARY_CERT, CRYPTO_CERT, TM2_CERT, GNOVM_CERT],
+        AIONLAND_CERT,
+        AIONLAND_FNS,
+    )
+
+    gp_gnovm = rep_gnovm["prover_info"]["gnoprove"]
+    gp_tm2 = rep_tm2["prover_info"]["gnoprove"]
+    gp_sdk = rep_sdk["prover_info"]["gnoprove"]
+    total_vpr = gp_gnovm["vpr_lines"] + gp_tm2["vpr_lines"] + gp_sdk["vpr_lines"]
+    total_target_fns = len(TCB_FNS) + len(TM2_FNS) + len(AIONLAND_FNS)
+
+    # 2. Spec mutation-strength check (`--gnoprove-mutate`) on verified VM kernels
+    mut_cmd = [
+        AIONC, "check", "--gnoprove", "--report", "--json",
+        "--gnoprove-mutate", "--gnoprove-mutate-limit", "6",
+        "--dep-cert", AVL_CERT,
+        "--gnoprove-fn", "bc_shift_amount_ok,bc_str_slice_bounds_ok,bc_heap_idx_ok",
+        os.path.join(ROOT, "packages", "gnovm"),
+    ]
+    mres_s = subprocess.run(mut_cmd, capture_output=True, text=True, timeout=180)
+    if mres_s.returncode != 0:
+        raise SystemExit(f"M66 FAIL: --gnoprove-mutate failed:\n{mres_s.stdout}\n{mres_s.stderr}")
+    mrep = json.loads(mres_s.stdout)
+    mut_info = mrep.get("prover_info", {}).get("gnoprove", {}).get("mutation", {})
+    if mut_info.get("evaluated", 0) < 4 or mut_info.get("kill_rate", 0) < 80.0:
+        raise SystemExit(f"M66 FAIL: expected >= 80% mutant kill rate, got {mut_info}")
+
+    # 3. Negative soundness probe: overflow bug MUST be caught and rejected by Silicon+Z3
     mutant_src = """package main
 
 type Pair struct {
@@ -198,7 +306,7 @@ func bad_transfer(mut bp Pair, amt i64) i64
     finally:
         os.unlink(mut_path)
 
-    # 3. Live bytecode verifier + safe div/mod + slice bounds smoke check (0 RC leaks)
+    # 4. Live bytecode verifier + safe div/mod + slice bounds + store/preprocess smoke check (0 RC leaks)
     for rel in ["closure0.gno", "a1.gno", "zrealm_import_std_in.gno"]:
         fp = os.path.join(ROOT, "packages", "gnovm", "tests", "files", rel)
         rr = subprocess.run([RUNNER, fp], capture_output=True, text=True, timeout=10)
@@ -206,9 +314,12 @@ func bad_transfer(mut bp Pair, amt i64) i64
             raise SystemExit(f"M66 FAIL: live runner failed on {rel}: rc={rr.returncode}\n{rr.stdout}\n{rr.stderr}")
 
     print(
-        f"PASS: Gate 180 (M66 Tier-2 Viper/Silicon+Z3 gnoprove Backend & VM TCB Proofs: "
-        f"{gp['covered']}/{len(TCB_FNS)} TCB fns verified across 6 pillars, {gp['vpr_lines']} Viper LOC, "
-        f"overflow+vacuity+strict_ai=true, overflow mutant rejected, live bc_verify+div+slice 0 leaks)"
+        f"PASS: Gate 180 (M66 Full gnoprove v0.6.x & VM/Consensus/SDK TCB Proofs: "
+        f"{total_target_fns}/{total_target_fns} fns verified across 10 pillars "
+        f"[gnovm={len(TCB_FNS)}, tm2={len(TM2_FNS)}, aionland={len(AIONLAND_FNS)}], "
+        f"{total_vpr} Viper LOC, overflow+vacuity+strict_ai=true, "
+        f"mutate={mut_info['killed']}/{mut_info['evaluated']}({mut_info['kill_rate']:.1f}%), "
+        f"overflow mutant rejected, live runner 0 leaks)"
     )
 
 

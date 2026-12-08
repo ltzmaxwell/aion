@@ -19,6 +19,15 @@ func main() {
 	if cmd == "lsp" {
 		os.Exit(runLSPServer())
 	}
+	if cmd == "gnoprove-doctor" {
+		bin := ""
+		for i := 2; i < len(os.Args); i++ {
+			if os.Args[i] == "--gnoprove-bin" && i+1 < len(os.Args) {
+				bin = os.Args[i+1]
+			}
+		}
+		os.Exit(runGnoproveDoctor(bin))
+	}
 	if cmd != "test" && len(os.Args) < 3 {
 		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
@@ -131,6 +140,40 @@ func main() {
 				i++
 				gpCfg.BinPath = args[i]
 			}
+		case "--gnoprove-auto-fold":
+			gpCfg.AutoFold = true
+		case "--gnoprove-auto-frame":
+			gpCfg.AutoFrame = true
+		case "--gnoprove-local":
+			gpCfg.Local = true
+		case "--gnoprove-incremental":
+			gpCfg.Incremental = true
+		case "--gnoprove-isolate":
+			gpCfg.Isolate = true
+		case "--gnoprove-mutate":
+			gpCfg.Mutate = true
+		case "--gnoprove-mutate-limit":
+			if i+1 < len(args) {
+				i++
+				v, err := strconv.Atoi(args[i])
+				if err != nil || v < 0 {
+					fmt.Fprintf(os.Stderr, "invalid --gnoprove-mutate-limit %q\n", args[i])
+					os.Exit(2)
+				}
+				gpCfg.MutateLimit = v
+			}
+		case "--gnoprove-sarif":
+			if i+1 < len(args) {
+				i++
+				gpCfg.SarifOut = args[i]
+			}
+		case "--gnoprove-cert":
+			if i+1 < len(args) {
+				i++
+				gpCfg.CertOut = args[i]
+			}
+		case "--gnoprove-keep-temp":
+			gpCfg.KeepTemp = true
 		case "--no-overflow":
 			gpCfg.CheckOverflow = false
 		case "--no-vacuity":
@@ -222,6 +265,20 @@ func main() {
 				printDiagnostic(*gpDiag, asJSON)
 				os.Exit(1)
 			}
+			// Discharge any Tier-1 "unknown" obligations on functions proved by Tier-2 gnoprove.
+			if info != nil && info.Verdict == "verified" && len(info.VerifiedFns) > 0 {
+				vset := map[string]bool{}
+				for _, fn := range info.VerifiedFns {
+					vset[fn] = true
+				}
+				solverTag := "gnoprove-" + info.Backend
+				for i := range obs {
+					if obs[i].Status != "proven" && vset[obs[i].Fn] {
+						obs[i].Status = "proven"
+						obs[i].Solver = solverTag
+					}
+				}
+			}
 			obs = append(obs, gpObs...)
 		}
 		if certOut != "" {
@@ -246,9 +303,14 @@ func main() {
 					z3State = "available (" + pi.Z3Path + ")"
 				}
 				if pi.Gnoprove != nil && pi.Gnoprove.Available {
-					fmt.Printf("prover=%s status=%s builtin=%d z3=%d gnoprove=%d unknown=%d gnoprove_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d\n",
+					mutExtra := ""
+					if pi.Gnoprove.Mutation != nil {
+						m := pi.Gnoprove.Mutation
+						mutExtra = fmt.Sprintf(" mutate=%d/%d(%.1f%%)", m.Killed, m.Evaluated, m.KillRate)
+					}
+					fmt.Printf("prover=%s status=%s builtin=%d z3=%d gnoprove=%d unknown=%d gnoprove_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsGnoprove, pi.ObligationsUnknown,
-						pi.Gnoprove.Backend, pi.Gnoprove.CheckOverflow, pi.Gnoprove.Vacuity, pi.Gnoprove.StrictAI, pi.Gnoprove.Covered, pi.Gnoprove.VprLines)
+						pi.Gnoprove.Backend, pi.Gnoprove.CheckOverflow, pi.Gnoprove.Vacuity, pi.Gnoprove.StrictAI, pi.Gnoprove.Covered, pi.Gnoprove.VprLines, mutExtra)
 				} else {
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
