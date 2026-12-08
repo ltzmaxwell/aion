@@ -892,6 +892,19 @@ func (p *prover) proveFn(fn *FnDecl) {
 					continue
 				}
 				env := p.paramEnv(fn)
+				for _, prm := range fn.Params {
+					if prm.Mode != ModeMut {
+						continue
+					}
+					if sd, ok := p.structDeclOf(prm.Type); ok {
+						for _, fld := range sd.Fields {
+							k := prm.Name + "." + fld.Name
+							if l, ok2 := rp.env[k]; ok2 {
+								env[k] = l
+							}
+						}
+					}
+				}
 				if len(rp.rets) > 0 {
 					for i, rl := range rp.rets {
 						env[fmt.Sprintf("r%d", i)] = rl

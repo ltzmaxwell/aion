@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 func main() {
@@ -34,6 +35,13 @@ func main() {
 	var pyArgs []string
 	var runArgs []string
 	tol := 1e-5
+	gpCfg := GnoproveConfig{
+		Backend:       "silicon",
+		CheckOverflow: true,
+		Vacuity:       true,
+		StrictAI:      true,
+		Warm:          true,
+	}
 	var pos []string
 
 	args := os.Args[2:]
@@ -98,6 +106,37 @@ func main() {
 				i++
 				pyArgs = append(pyArgs, args[i])
 			}
+		case "--gnoprove":
+			gpCfg.Enabled = true
+		case "--gnoprove-fn":
+			if i+1 < len(args) {
+				i++
+				if gpCfg.OnlyFns == nil {
+					gpCfg.OnlyFns = map[string]bool{}
+				}
+				for _, part := range strings.Split(args[i], ",") {
+					p := strings.TrimSpace(part)
+					if p != "" {
+						gpCfg.OnlyFns[p] = true
+					}
+				}
+			}
+		case "--gnoprove-backend":
+			if i+1 < len(args) {
+				i++
+				gpCfg.Backend = args[i]
+			}
+		case "--gnoprove-bin":
+			if i+1 < len(args) {
+				i++
+				gpCfg.BinPath = args[i]
+			}
+		case "--no-overflow":
+			gpCfg.CheckOverflow = false
+		case "--no-vacuity":
+			gpCfg.Vacuity = false
+		case "--no-warm":
+			gpCfg.Warm = false
 		default:
 			pos = append(pos, args[i])
 		}
@@ -175,14 +214,24 @@ func main() {
 
 	switch cmd {
 	case "check":
+		var gpInfo *GnoproveInfo
+		if gpCfg.Enabled {
+			gpObs, info, gpDiag := runGnoproveVerify(f, gpCfg)
+			gpInfo = info
+			if gpDiag != nil {
+				printDiagnostic(*gpDiag, asJSON)
+				os.Exit(1)
+			}
+			obs = append(obs, gpObs...)
+		}
 		if certOut != "" {
-			if err := os.WriteFile(certOut, makeCert(u, obs), 0o644); err != nil {
+			if err := os.WriteFile(certOut, makeCertWithGnoprove(u, obs, gpInfo), 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 		}
 		if reportProver {
-			c := certFor(u, obs)
+			c := certForWithGnoprove(u, obs, gpInfo)
 			if asJSON {
 				b, _ := json.MarshalIndent(map[string]any{
 					"status":        c.Status,
@@ -196,8 +245,14 @@ func main() {
 				if pi.Z3Available {
 					z3State = "available (" + pi.Z3Path + ")"
 				}
-				fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
-					pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
+				if pi.Gnoprove != nil && pi.Gnoprove.Available {
+					fmt.Printf("prover=%s status=%s builtin=%d z3=%d gnoprove=%d unknown=%d gnoprove_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d\n",
+						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsGnoprove, pi.ObligationsUnknown,
+						pi.Gnoprove.Backend, pi.Gnoprove.CheckOverflow, pi.Gnoprove.Vacuity, pi.Gnoprove.StrictAI, pi.Gnoprove.Covered, pi.Gnoprove.VprLines)
+				} else {
+					fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
+						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
+				}
 			}
 		}
 		os.Exit(0)
@@ -274,7 +329,10 @@ func main() {
 		}
 		os.Exit(0)
 	case "emit-gno":
-		out, err := emitGno(f)
+		out, err := emitGnoWithOptions(f, GnoEmitOptions{
+			OnlyFns:   gpCfg.OnlyFns,
+			ForVerify: len(gpCfg.OnlyFns) > 0,
+		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
