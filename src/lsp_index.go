@@ -1,0 +1,2316 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Symbol kinds inside the LSP semantic index.
+type SymKind int
+
+const (
+	SymFunc SymKind = iota + 1
+	SymMethod
+	SymStruct
+	SymField
+	SymEnum
+	SymVariant
+	SymInterface
+	SymIfaceMethod
+	SymConst
+	SymLocal
+	SymImport
+	SymBuiltin
+	SymCapType
+	SymCapMethod
+)
+
+// SymDef describes the canonical definition of a symbol.
+type SymDef struct {
+	ID         string
+	Kind       SymKind
+	Name       string
+	Detail     string // short signature or type
+	Container  string // struct/enum/iface/package name
+	PkgDir     string
+	PkgName    string
+	File       string
+	Span       Span // full declaration start
+	NameSpan   Span // exact symbol name span (SelectionRange)
+	EndSpan    Span // declaration end span (for TargetRange)
+	Doc        string
+	Type       TypeRef
+	Mutable    bool
+	PassMode   PassMode
+	FnDecl     *FnDecl
+	StructDecl *StructDecl
+	EnumDecl   *EnumDecl
+	IfaceDecl  *InterfaceDecl
+	IfaceMeth  *IfaceMethod
+	ConstDecl  *ConstDecl
+	ImportDir  string
+}
+
+// SymOcc is a single reference or declaration site of a symbol in a file.
+type SymOcc struct {
+	Span     Span
+	SymID    string
+	Name     string // source identifier text at this span
+	IsDecl   bool
+	IsWrite  bool
+	IsCall   bool
+	InFnID   string // enclosing function/method SymID (for call hierarchy)
+	Type     TypeRef
+	Resolved bool
+}
+
+// InlayHintInfo records an inferred type hint for `x := expr` bindings.
+type InlayHintInfo struct {
+	Span Span
+	Type TypeRef
+}
+
+// LocalScopeSpan records the line range of a function/block for completion lookups.
+type LocalVarRecord struct {
+	SymID    string
+	Name     string
+	Type     TypeRef
+	Mutable  bool
+	PassMode PassMode
+	DeclLine int
+	FnStart  int
+	FnEnd    int
+}
+
+// FileAnalysis holds all semantic info computed for one `.ao` file.
+type FileAnalysis struct {
+	File      string
+	PkgKey    string
+	Occs      []SymOcc
+	LocalDefs map[string]*SymDef
+	Inlays    []InlayHintInfo
+	Locals    []LocalVarRecord
+}
+
+// LSPDoc represents a single `.ao` source file (either open in editor or loaded from disk).
+type LSPDoc struct {
+	Path      string
+	URI       string
+	Text      string
+	Lines     []string
+	Open      bool
+	Version   int
+	ModTime   int64
+	AST       *File
+	LastGood  *File
+	ParseDiag *Diagnostic
+	DocMap    map[int]string // 1-based decl line -> doc comment above it
+	Analysis  *FileAnalysis
+}
+
+// LSPPackage groups all `.ao` files belonging to one Aion package (or standalone main file).
+type LSPPackage struct {
+	Key           string // dir path for multi-file packages, or file path for standalone main files
+	Dir           string
+	Name          string
+	Files         map[string]*LSPDoc
+	Imports       []Import
+	ImportsByName map[string]*LSPPackage
+	ImportDirs    map[string]string
+	Defs          map[string]*SymDef // SymID -> SymDef
+	Funcs         map[string]*SymDef // fn.Name -> SymDef (includes methods as "Type.m" / "Ref_Type.m")
+	Structs       map[string]*SymDef // struct name -> SymDef
+	Fields        map[string]*SymDef // "Struct.field" -> SymDef
+	Enums         map[string]*SymDef // enum name -> SymDef
+	Variants      map[string]*SymDef // "Enum.Variant" -> SymDef
+	Interfaces    map[string]*SymDef // iface name -> SymDef
+	IfaceMethods  map[string]*SymDef // "Iface.Method" -> SymDef
+	Consts        map[string]*SymDef // const name -> SymDef
+	MethodsByType map[string][]*SymDef
+	Generation    int64
+}
+
+// LSPWorkspace is the semantic index across the whole workspace + stdlib.
+type LSPWorkspace struct {
+	mu       sync.RWMutex
+	rootDir  string
+	docs     map[string]*LSPDoc     // clean abs path -> LSPDoc
+	pkgs     map[string]*LSPPackage // pkgKey -> LSPPackage
+	filePkg  map[string]string      // clean abs path -> pkgKey
+	gen      int64
+	builtins map[string]*SymDef
+	capTypes map[string]*SymDef
+	capMeths map[string]*SymDef
+}
+
+func newLSPWorkspace(rootDir string) *LSPWorkspace {
+	if rootDir != "" {
+		if abs, err := filepath.Abs(rootDir); err == nil {
+			rootDir = abs
+		}
+	}
+	ws := &LSPWorkspace{
+		rootDir:  rootDir,
+		docs:     make(map[string]*LSPDoc),
+		pkgs:     make(map[string]*LSPPackage),
+		filePkg:  make(map[string]string),
+		builtins: make(map[string]*SymDef),
+		capTypes: make(map[string]*SymDef),
+		capMeths: make(map[string]*SymDef),
+	}
+	ws.initBuiltins()
+	return ws
+}
+
+func (ws *LSPWorkspace) initBuiltins() {
+	addBuiltin := func(name, sig, doc string, ret TypeRef) {
+		id := "builtin:" + name
+		ws.builtins[name] = &SymDef{
+			ID:     id,
+			Kind:   SymBuiltin,
+			Name:   name,
+			Detail: sig,
+			Doc:    doc,
+			Type:   ret,
+		}
+	}
+	addBuiltin("len", "func len(x []T | str | Map[K, V]) i64", "Returns the length of a slice, string, or map.", TypeRef{Name: "i64"})
+	addBuiltin("cap", "func cap(x []T) i64", "Returns the capacity of a slice.", TypeRef{Name: "i64"})
+	addBuiltin("make", "func make([]T, n i64) []T | func make(Map[K, V]) Map[K, V]", "Allocates a new slice or sorted map.", TypeRef{Name: "Slice"})
+	addBuiltin("new", "func new(v T) Ref[T]", "Allocates a reference-counted heap `Ref[T]` initialized with value `v`.", TypeRef{Name: "Ref"})
+	addBuiltin("is_nil", "func is_nil(r Ref[T]) bool", "Returns `true` if the `Ref[T]` is `nil`.", TypeRef{Name: "bool"})
+	addBuiltin("append", "func append(s []T, elem T) []T", "Returns a slice with `elem` appended (Copy-on-Write if aliased).", TypeRef{Name: "Slice"})
+	addBuiltin("push", "func push(mut s []T, elem T) i64", "Appends `elem` in-place to a mutable slice.", TypeRef{Name: "i64"})
+	addBuiltin("map_get", "func map_get(m Map[K, V], key K) V", "Returns the value associated with `key` in sorted map `m` (zero value if absent).", TypeRef{Name: "i64"})
+	addBuiltin("map_set", "func map_set(mut m Map[K, V], key K, val V) i64", "Sets `m[key] = val` on a mutable map.", TypeRef{Name: "i64"})
+	addBuiltin("map_has", "func map_has(m Map[K, V], key K) i64", "Returns `1` if `key` is present in map `m`, otherwise `0`.", TypeRef{Name: "i64"})
+	addBuiltin("map_del", "func map_del(mut m Map[K, V], key K) i64", "Deletes `key` from mutable map `m`.", TypeRef{Name: "i64"})
+	addBuiltin("map_keys", "func map_keys(m Map[K, V]) []K", "Returns the keys of `m` in deterministic sorted order.", TypeRef{Name: "Slice", DType: "str"})
+	addBuiltin("str_concat", "func str_concat(a str, b str) str", "Concatenates two strings.", TypeRef{Name: "str"})
+	addBuiltin("str_slice", "func str_slice(s str, lo i64, hi i64) str", "Returns the substring `s[lo:hi]`.", TypeRef{Name: "str"})
+	addBuiltin("str_cmp", "func str_cmp(a str, b str) i64", "Lexicographically compares strings `a` and `b` (`-1`, `0`, `1`).", TypeRef{Name: "i64"})
+	addBuiltin("str_to_bytes", "func str_to_bytes(s str) []u8", "Converts string `s` to a byte slice `[]u8`.", TypeRef{Name: "Slice", DType: "u8"})
+	addBuiltin("bytes_to_str", "func bytes_to_str(b []u8) str", "Converts a byte slice `[]u8` to a `str`.", TypeRef{Name: "str"})
+	addBuiltin("i64_to_str", "func i64_to_str(n i64) str", "Formats an `i64` as a base-10 string.", TypeRef{Name: "str"})
+	addBuiltin("f64_to_str", "func f64_to_str(x f64) str", "Formats an `f64` as a string.", TypeRef{Name: "str"})
+	addBuiltin("str_to_f64", "func str_to_f64(s str) f64", "Parses a string as an `f64`.", TypeRef{Name: "f64"})
+	addBuiltin("f64_from_bits", "func f64_from_bits(bits i64) f64", "Reinterprets IEEE-754 64-bit integer bits as `f64`.", TypeRef{Name: "f64"})
+	addBuiltin("f64_to_bits", "func f64_to_bits(x f64) i64", "Returns IEEE-754 64-bit integer bits of `f64`.", TypeRef{Name: "i64"})
+	addBuiltin("f64_is_nan", "func f64_is_nan(x f64) bool", "Returns `true` if `x` is IEEE-754 NaN.", TypeRef{Name: "bool"})
+	addBuiltin("f64_is_inf", "func f64_is_inf(x f64) bool", "Returns `true` if `x` is +/-Inf.", TypeRef{Name: "bool"})
+	addBuiltin("f64_nan", "func f64_nan() f64", "Returns IEEE-754 quiet NaN.", TypeRef{Name: "f64"})
+	addBuiltin("f64_inf", "func f64_inf(sign i64) f64", "Returns positive or negative IEEE-754 infinity.", TypeRef{Name: "f64"})
+	addBuiltin("sha256_hex", "func sha256_hex(s str) str", "Computes lowercase hex SHA-256 digest of `s`.", TypeRef{Name: "str"})
+	addBuiltin("ed25519_pubkey", "func ed25519_pubkey(seed_hex str) str", "Derives Ed25519 public key hex from a 32-byte seed hex.", TypeRef{Name: "str"})
+	addBuiltin("ed25519_sign", "func ed25519_sign(seed_hex str, msg str) str", "Signs `msg` with Ed25519 seed hex.", TypeRef{Name: "str"})
+	addBuiltin("ed25519_verify", "func ed25519_verify(pub_hex str, msg str, sig_hex str) i64", "Verifies an Ed25519 signature (`1` = valid, `0` = invalid).", TypeRef{Name: "i64"})
+	addBuiltin("proof_assert", "func proof_assert(cond bool) i64", "Verification assertion checked by the compiler prover (and at runtime if unproved).", TypeRef{Name: "i64"})
+	addBuiltin("wrap_add", "func wrap_add(a i64, b i64) i64", "Two's-complement wrapping 64-bit addition (does not trap on overflow).", TypeRef{Name: "i64"})
+	addBuiltin("wrap_sub", "func wrap_sub(a i64, b i64) i64", "Two's-complement wrapping 64-bit subtraction.", TypeRef{Name: "i64"})
+	addBuiltin("wrap_mul", "func wrap_mul(a i64, b i64) i64", "Two's-complement wrapping 64-bit multiplication.", TypeRef{Name: "i64"})
+	addBuiltin("sqrt", "func sqrt(x f32 | f64) f32 | f64", "Square root.", TypeRef{Name: "f32"})
+	addBuiltin("rsqrt", "func rsqrt(x f32 | f64) f32 | f64", "Reciprocal square root.", TypeRef{Name: "f32"})
+	addBuiltin("exp", "func exp(x f32 | f64) f32 | f64", "Exponential function e^x.", TypeRef{Name: "f32"})
+	addBuiltin("log", "func log(x f32 | f64) f32 | f64", "Natural logarithm.", TypeRef{Name: "f32"})
+	addBuiltin("sin", "func sin(x f32 | f64) f32 | f64", "Sine.", TypeRef{Name: "f32"})
+	addBuiltin("cos", "func cos(x f32 | f64) f32 | f64", "Cosine.", TypeRef{Name: "f32"})
+	addBuiltin("pow", "func pow(x f32 | f64, y f32 | f64) f32 | f64", "Raises `x` to power `y`.", TypeRef{Name: "f32"})
+	addBuiltin("print_i64", "func print_i64(n i64) i64", "Prints an `i64` to stdout (ambient IO).", TypeRef{Name: "i64"})
+	addBuiltin("print_f64", "func print_f64(x f64) i64", "Prints an `f64` to stdout (ambient IO).", TypeRef{Name: "i64"})
+	addBuiltin("print_str", "func print_str(s str) i64", "Prints a string to stdout (ambient IO).", TypeRef{Name: "i64"})
+	addBuiltin("println", "func println(s str) i64", "Prints a string followed by a newline.", TypeRef{Name: "i64"})
+	addBuiltin("args_len", "func args_len() i64", "Returns number of CLI arguments.", TypeRef{Name: "i64"})
+	addBuiltin("args_get", "func args_get(i i64) str", "Returns CLI argument at index `i`.", TypeRef{Name: "str"})
+	for _, numTy := range []string{"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str"} {
+		addBuiltin(numTy, fmt.Sprintf("type %s (builtin primitive / conversion)", numTy), fmt.Sprintf("Built-in primitive type `%s`.", numTy), TypeRef{Name: numTy})
+	}
+
+	capDocs := map[string]string{
+		"OS":    "Root capability ticket passed to `func main(os OS)`. Attenuates into `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, and `IO`.",
+		"Dir":   "Kernel-enforced sandboxed directory capability (`openat` with `O_NOFOLLOW`, path-traversal resistant).",
+		"Net":   "Network capability ticket for TCP listen/connect/read/write.",
+		"Clock": "Clock capability ticket for wall-clock/monotonic time and sleeping.",
+		"Rand":  "Randomness capability ticket (`os.rand()` or deterministic `os.rand_seeded(seed)`).",
+		"Spawn": "Concurrency capability ticket for spawning non-scoped tasks.",
+		"IO":    "Standard I/O capability ticket (`println`, `print`, `args_len`, `args_get`, `exit`).",
+	}
+	for name, doc := range capDocs {
+		ws.capTypes[name] = &SymDef{
+			ID:     "cap:" + name,
+			Kind:   SymCapType,
+			Name:   name,
+			Detail: "capability " + name,
+			Doc:    doc,
+			Type:   TypeRef{Name: name},
+		}
+	}
+	type capM struct {
+		capName, meth, sig, doc string
+		ret                     TypeRef
+	}
+	capMethods := []capM{
+		{"OS", "dir", "func (OS) dir(path str) Dir", "Opens a sandboxed `Dir` capability rooted at `path`.", TypeRef{Name: "Dir"}},
+		{"OS", "net", "func (OS) net() Net", "Derives a `Net` networking capability.", TypeRef{Name: "Net"}},
+		{"OS", "clock", "func (OS) clock() Clock", "Derives a `Clock` capability.", TypeRef{Name: "Clock"}},
+		{"OS", "rand", "func (OS) rand() Rand", "Derives a `Rand` capability.", TypeRef{Name: "Rand"}},
+		{"OS", "rand_seeded", "func (OS) rand_seeded(seed i64) Rand", "Derives a deterministic seeded `Rand` capability.", TypeRef{Name: "Rand"}},
+		{"OS", "spawn", "func (OS) spawn() Spawn", "Derives a `Spawn` concurrency capability.", TypeRef{Name: "Spawn"}},
+		{"OS", "io", "func (OS) io() IO", "Derives an `IO` capability for stdout/args.", TypeRef{Name: "IO"}},
+		{"Dir", "read_str", "func (Dir) read_str(rel_path str) str", "Reads a file relative to the sandboxed directory.", TypeRef{Name: "str"}},
+		{"Dir", "write_str", "func (Dir) write_str(rel_path str, content str) i64", "Writes a file relative to the sandboxed directory.", TypeRef{Name: "i64"}},
+		{"Dir", "exists", "func (Dir) exists(rel_path str) i64", "Returns `1` if `rel_path` exists in the sandboxed directory.", TypeRef{Name: "i64"}},
+		{"Dir", "sub", "func (Dir) sub(rel_dir str) Dir", "Attenuates into a subdirectory capability.", TypeRef{Name: "Dir"}},
+		{"Dir", "list", "func (Dir) list() []str", "Lists entries in the sandboxed directory.", TypeRef{Name: "Slice", DType: "str"}},
+		{"Dir", "list_dir", "func (Dir) list_dir(rel_dir str) []str", "Lists entries in a subdirectory.", TypeRef{Name: "Slice", DType: "str"}},
+		{"Net", "listen", "func (Net) listen(port i64) i64", "Binds a TCP listener on `port` and returns a handle.", TypeRef{Name: "i64"}},
+		{"Net", "connect", "func (Net) connect(host str, port i64) i64", "Connects to a TCP endpoint.", TypeRef{Name: "i64"}},
+		{"Net", "accept_timeout", "func (Net) accept_timeout(fd i64, ms i64) i64", "Accepts a TCP connection with timeout.", TypeRef{Name: "i64"}},
+		{"Net", "read", "func (Net) read(fd i64, max_bytes i64) str", "Reads bytes from a TCP socket.", TypeRef{Name: "str"}},
+		{"Net", "write", "func (Net) write(fd i64, data str) i64", "Writes bytes to a TCP socket.", TypeRef{Name: "i64"}},
+		{"Net", "close", "func (Net) close(fd i64) i64", "Closes a TCP socket.", TypeRef{Name: "i64"}},
+		{"Net", "port", "func (Net) port(fd i64) i64", "Returns bound port of listener `fd`.", TypeRef{Name: "i64"}},
+		{"Clock", "now_ms", "func (Clock) now_ms() i64", "Returns current timestamp in milliseconds.", TypeRef{Name: "i64"}},
+		{"Clock", "now_ns", "func (Clock) now_ns() i64", "Returns current timestamp in nanoseconds.", TypeRef{Name: "i64"}},
+		{"Clock", "sleep_ms", "func (Clock) sleep_ms(ms i64) i64", "Sleeps for `ms` milliseconds.", TypeRef{Name: "i64"}},
+		{"Rand", "i64", "func (Rand) i64() i64", "Returns next pseudo-random `i64`.", TypeRef{Name: "i64"}},
+		{"Rand", "range", "func (Rand) range(n i64) i64", "Returns random integer in `[0, n)`.", TypeRef{Name: "i64"}},
+		{"Spawn", "run", "func (Spawn) run(fn func() i64) i64", "Spawns a thread executing `fn`.", TypeRef{Name: "i64"}},
+		{"Spawn", "join", "func (Spawn) join(tid i64) i64", "Joins a spawned thread and returns its result.", TypeRef{Name: "i64"}},
+		{"IO", "println", "func (IO) println(s str) i64", "Writes `s` + newline to stdout.", TypeRef{Name: "i64"}},
+		{"IO", "print", "func (IO) print(s str) i64", "Writes `s` to stdout.", TypeRef{Name: "i64"}},
+		{"IO", "print_i64", "func (IO) print_i64(n i64) i64", "Writes `n` to stdout.", TypeRef{Name: "i64"}},
+		{"IO", "args_len", "func (IO) args_len() i64", "Returns CLI argument count.", TypeRef{Name: "i64"}},
+		{"IO", "args_get", "func (IO) args_get(i i64) str", "Returns CLI argument `i`.", TypeRef{Name: "str"}},
+		{"IO", "eprintln", "func (IO) eprintln(s str) i64", "Writes `s` + newline to stderr.", TypeRef{Name: "i64"}},
+	}
+	for _, cm := range capMethods {
+		key := cm.capName + "." + cm.meth
+		ws.capMeths[key] = &SymDef{
+			ID:        "capmethod:" + key,
+			Kind:      SymCapMethod,
+			Name:      cm.meth,
+			Container: cm.capName,
+			Detail:    cm.sig,
+			Doc:       cm.doc,
+			Type:      cm.ret,
+		}
+	}
+}
+
+// resolveImportDirWS resolves an import path using both the compiler's logic and the workspace root.
+func (ws *LSPWorkspace) resolveImportDirWS(baseDir, impPath string) string {
+	if strings.HasPrefix(impPath, "std/") {
+		rel := strings.TrimPrefix(impPath, "std/")
+		if ws.rootDir != "" {
+			cand := filepath.Join(ws.rootDir, "src", "stdlib", rel)
+			if st, err := os.Stat(cand); err == nil && st.IsDir() {
+				return cand
+			}
+		}
+	}
+	dir := resolveImportDir(baseDir, impPath)
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return filepath.Clean(dir)
+}
+
+// IndexWorkspace walks the workspace root and indexes all `.ao` files (excluding vendor/upstream/git).
+func (ws *LSPWorkspace) IndexWorkspace() {
+	if ws.rootDir == "" {
+		return
+	}
+	var aoFiles []string
+	_ = filepath.WalkDir(ws.rootDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if name == ".git" || name == "node_modules" || name == "bin" ||
+				strings.HasPrefix(name, ".upstream_") || strings.HasPrefix(name, ".autoresearch") ||
+				name == ".aion" || name == "tests" {
+				// Skip vendored GnoVM test corpora & build outputs; keep packages/apps/stdlib/examples.
+				if name == "tests" && strings.Contains(filepath.ToSlash(p), "packages/gnovm/tests") {
+					return filepath.SkipDir
+				}
+				if name != "tests" {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if strings.HasSuffix(name, ".ao") {
+			if abs, err := filepath.Abs(p); err == nil {
+				aoFiles = append(aoFiles, abs)
+			}
+		}
+		return nil
+	})
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	for _, f := range aoFiles {
+		ws.loadDocFromDiskLocked(f)
+	}
+	ws.rebuildAllPackagesLocked()
+}
+
+func extractDocComments(lines []string) map[int]string {
+	docs := make(map[int]string)
+	var buf []string
+	for idx, raw := range lines {
+		trim := strings.TrimSpace(raw)
+		if strings.HasPrefix(trim, "//") {
+			comment := strings.TrimPrefix(trim, "//")
+			comment = strings.TrimPrefix(comment, " ")
+			buf = append(buf, comment)
+			continue
+		}
+		if trim == "" {
+			buf = nil
+			continue
+		}
+		if len(buf) > 0 {
+			docs[idx+1] = strings.Join(buf, "\n")
+			buf = nil
+		}
+	}
+	return docs
+}
+
+func (ws *LSPWorkspace) parseAndUpdateDocLocked(doc *LSPDoc, text string) {
+	doc.Text = text
+	doc.Lines = strings.Split(text, "\n")
+	doc.DocMap = extractDocComments(doc.Lines)
+	f, d := parseFile(doc.Path, text)
+	doc.ParseDiag = d
+	if d == nil && f != nil {
+		doc.AST = f
+		doc.LastGood = f
+	} else {
+		doc.AST = nil
+	}
+}
+
+func (ws *LSPWorkspace) loadDocFromDiskLocked(absPath string) *LSPDoc {
+	absPath = filepath.Clean(absPath)
+	st, err := os.Stat(absPath)
+	if err != nil || st.IsDir() {
+		return nil
+	}
+	mtime := st.ModTime().UnixNano()
+	if existing, ok := ws.docs[absPath]; ok {
+		if existing.Open || existing.ModTime == mtime {
+			return existing
+		}
+	}
+	raw, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil
+	}
+	doc := &LSPDoc{
+		Path:    absPath,
+		URI:     pathToURI(absPath),
+		ModTime: mtime,
+	}
+	ws.parseAndUpdateDocLocked(doc, string(raw))
+	ws.docs[absPath] = doc
+	return doc
+}
+
+func (ws *LSPWorkspace) OpenOrUpdateDoc(path, text string, version int, open bool) *LSPDoc {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		absPath = filepath.Clean(path)
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	doc, ok := ws.docs[absPath]
+	if !ok {
+		doc = &LSPDoc{
+			Path: absPath,
+			URI:  pathToURI(absPath),
+		}
+		ws.docs[absPath] = doc
+	}
+	doc.Open = open
+	doc.Version = version
+	ws.parseAndUpdateDocLocked(doc, text)
+	// Ensure sibling files in the same directory are loaded too
+	ws.loadDirSiblingsLocked(filepath.Dir(absPath))
+	ws.rebuildPackageForFileLocked(absPath)
+	return doc
+}
+
+func (ws *LSPWorkspace) CloseDoc(path string) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		absPath = filepath.Clean(path)
+	}
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if doc, ok := ws.docs[absPath]; ok {
+		doc.Open = false
+		doc.ModTime = 0 // reload from disk next time
+		ws.loadDocFromDiskLocked(absPath)
+		ws.rebuildPackageForFileLocked(absPath)
+	}
+}
+
+func (ws *LSPWorkspace) loadDirSiblingsLocked(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".ao") {
+			ws.loadDocFromDiskLocked(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// pkgKeyForDoc decides whether a `.ao` file is a standalone `package main` file
+// or part of a multi-file directory package.
+func pkgKeyForDoc(doc *LSPDoc) (key, pkgName string) {
+	dir := filepath.Dir(doc.Path)
+	ast := doc.effectiveAST()
+	if ast != nil && ast.Package != "" {
+		pkgName = ast.Package
+	} else {
+		pkgName = filepath.Base(dir)
+	}
+	if pkgName == "main" && filepath.Base(dir) != "main" {
+		return doc.Path, "main"
+	}
+	if strings.HasSuffix(filepath.Base(doc.Path), "_test.ao") {
+		return doc.Path, pkgName
+	}
+	return dir, pkgName
+}
+
+func (d *LSPDoc) effectiveAST() *File {
+	if d == nil {
+		return nil
+	}
+	if d.AST != nil {
+		return d.AST
+	}
+	return d.LastGood
+}
+
+func (ws *LSPWorkspace) rebuildAllPackagesLocked() {
+	ws.gen++
+	ws.pkgs = make(map[string]*LSPPackage)
+	ws.filePkg = make(map[string]string)
+
+	// Group docs by package key
+	groups := make(map[string][]*LSPDoc)
+	for _, doc := range ws.docs {
+		key, _ := pkgKeyForDoc(doc)
+		groups[key] = append(groups[key], doc)
+	}
+	for key, docs := range groups {
+		ws.buildPackageStructLocked(key, docs)
+	}
+	// Resolve imports for every package
+	for _, pkg := range ws.pkgs {
+		ws.linkPackageImportsLocked(pkg)
+	}
+	// Analyze every file
+	for _, pkg := range ws.pkgs {
+		for _, doc := range pkg.Files {
+			doc.Analysis = ws.analyzeDocLocked(doc, pkg)
+		}
+	}
+}
+
+func (ws *LSPWorkspace) rebuildPackageForFileLocked(absPath string) {
+	ws.gen++
+	doc := ws.docs[absPath]
+	if doc == nil {
+		return
+	}
+	key, _ := pkgKeyForDoc(doc)
+	dir := filepath.Dir(absPath)
+
+	var docs []*LSPDoc
+	if key == absPath {
+		docs = []*LSPDoc{doc}
+		// If this is a `_test.ao` file, also include sibling non-test files from the same package
+		if strings.HasSuffix(filepath.Base(absPath), "_test.ao") {
+			for _, other := range ws.docs {
+				if filepath.Dir(other.Path) == dir && !strings.HasSuffix(filepath.Base(other.Path), "_test.ao") {
+					docs = append(docs, other)
+				}
+			}
+		}
+	} else {
+		for _, other := range ws.docs {
+			if okKey, _ := pkgKeyForDoc(other); okKey == key {
+				docs = append(docs, other)
+			}
+		}
+	}
+
+	pkg := ws.buildPackageStructLocked(key, docs)
+	ws.linkPackageImportsLocked(pkg)
+	// Re-analyze files in this package
+	for _, d := range pkg.Files {
+		d.Analysis = ws.analyzeDocLocked(d, pkg)
+	}
+	// Also refresh any packages that import this package
+	for _, otherPkg := range ws.pkgs {
+		if otherPkg == pkg {
+			continue
+		}
+		for impName, impDir := range otherPkg.ImportDirs {
+			if impDir == pkg.Dir {
+				otherPkg.ImportsByName[impName] = pkg
+				for _, d := range otherPkg.Files {
+					d.Analysis = ws.analyzeDocLocked(d, otherPkg)
+				}
+				break
+			}
+		}
+	}
+}
+
+func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LSPPackage {
+	sort.Slice(docs, func(i, j int) bool { return docs[i].Path < docs[j].Path })
+	dir := key
+	if len(docs) > 0 {
+		dir = filepath.Dir(docs[0].Path)
+	}
+	pkgName := filepath.Base(dir)
+	if len(docs) > 0 {
+		if ast := docs[0].effectiveAST(); ast != nil && ast.Package != "" {
+			pkgName = ast.Package
+		}
+	}
+	pkg := &LSPPackage{
+		Key:           key,
+		Dir:           dir,
+		Name:          pkgName,
+		Files:         make(map[string]*LSPDoc, len(docs)),
+		ImportsByName: make(map[string]*LSPPackage),
+		ImportDirs:    make(map[string]string),
+		Defs:          make(map[string]*SymDef),
+		Funcs:         make(map[string]*SymDef),
+		Structs:       make(map[string]*SymDef),
+		Fields:        make(map[string]*SymDef),
+		Enums:         make(map[string]*SymDef),
+		Variants:      make(map[string]*SymDef),
+		Interfaces:    make(map[string]*SymDef),
+		IfaceMethods:  make(map[string]*SymDef),
+		Consts:        make(map[string]*SymDef),
+		MethodsByType: make(map[string][]*SymDef),
+		Generation:    ws.gen,
+	}
+
+	seenImp := map[string]bool{}
+	constEnv := make(map[string]constVal)
+	for _, doc := range docs {
+		pkg.Files[doc.Path] = doc
+		// Only set filePkg to non-test package unless this is the test file itself
+		if key == doc.Path || !strings.HasSuffix(filepath.Base(doc.Path), "_test.ao") {
+			ws.filePkg[doc.Path] = key
+		}
+		ast := doc.effectiveAST()
+		if ast == nil {
+			continue
+		}
+		for _, imp := range ast.Imports {
+			if !seenImp[imp.Path] {
+				seenImp[imp.Path] = true
+				pkg.Imports = append(pkg.Imports, imp)
+			}
+		}
+		// Index top-level declarations
+		for _, cd := range ast.Consts {
+			id := fmt.Sprintf("pkg:%s#const:%s", pkg.Key, cd.Name)
+			sig := formatConstSig(cd)
+			ty := TypeRef{Name: "i64"}
+			if cd.Type != nil {
+				ty = *cd.Type
+			}
+			if cv, ok, _ := evalConstExpr(cd.Init, constEnv, cd.Iota, true); ok {
+				constEnv[cd.Name] = cv
+				sig = formatConstValSig(cd, cv)
+				if cd.Type == nil {
+					switch cv.kind {
+					case ckInt:
+						ty = TypeRef{Name: "i64"}
+					case ckFloat:
+						ty = TypeRef{Name: "f64"}
+					case ckStr:
+						ty = TypeRef{Name: "str"}
+					case ckBool:
+						ty = TypeRef{Name: "bool"}
+					}
+				}
+			}
+			def := &SymDef{
+				ID:        id,
+				Kind:      SymConst,
+				Name:      cd.Name,
+				Detail:    sig,
+				Container: pkg.Name,
+				PkgDir:    pkg.Dir,
+				PkgName:   pkg.Name,
+				File:      doc.Path,
+				Span:      cd.Span,
+				NameSpan:  cd.Span,
+				EndSpan:   cd.Span,
+				Doc:       doc.DocMap[cd.Span.Line],
+				Type:      ty,
+				ConstDecl: cd,
+			}
+			pkg.Defs[id] = def
+			pkg.Consts[cd.Name] = def
+		}
+		for _, sd := range ast.Structs {
+			id := fmt.Sprintf("pkg:%s#struct:%s", pkg.Key, sd.Name)
+			nameSp := sd.NameSpan
+			if nameSp.Line == 0 {
+				nameSp = sd.Span
+			}
+			def := &SymDef{
+				ID:         id,
+				Kind:       SymStruct,
+				Name:       sd.Name,
+				Detail:     formatStructHeader(sd),
+				Container:  pkg.Name,
+				PkgDir:     pkg.Dir,
+				PkgName:    pkg.Name,
+				File:       doc.Path,
+				Span:       sd.Span,
+				NameSpan:   nameSp,
+				EndSpan:    sd.EndSpan,
+				Doc:        doc.DocMap[sd.Span.Line],
+				Type:       TypeRef{Name: sd.Name},
+				StructDecl: sd,
+			}
+			pkg.Defs[id] = def
+			pkg.Structs[sd.Name] = def
+			for _, fld := range sd.Fields {
+				fid := fmt.Sprintf("pkg:%s#field:%s.%s", pkg.Key, sd.Name, fld.Name)
+				fdef := &SymDef{
+					ID:        fid,
+					Kind:      SymField,
+					Name:      fld.Name,
+					Detail:    fmt.Sprintf("field %s.%s %s", sd.Name, fld.Name, formatTypeRef(fld.Type)),
+					Container: sd.Name,
+					PkgDir:    pkg.Dir,
+					PkgName:   pkg.Name,
+					File:      doc.Path,
+					Span:      fld.Span,
+					NameSpan:  fld.Span,
+					EndSpan:   fld.Span,
+					Doc:       doc.DocMap[fld.Span.Line],
+					Type:      fld.Type,
+				}
+				pkg.Defs[fid] = fdef
+				pkg.Fields[sd.Name+"."+fld.Name] = fdef
+			}
+		}
+		for _, ed := range ast.Enums {
+			id := fmt.Sprintf("pkg:%s#enum:%s", pkg.Key, ed.Name)
+			nameSp := ed.NameSpan
+			if nameSp.Line == 0 {
+				nameSp = ed.Span
+			}
+			def := &SymDef{
+				ID:        id,
+				Kind:      SymEnum,
+				Name:      ed.Name,
+				Detail:    formatEnumHeader(ed),
+				Container: pkg.Name,
+				PkgDir:    pkg.Dir,
+				PkgName:   pkg.Name,
+				File:      doc.Path,
+				Span:      ed.Span,
+				NameSpan:  nameSp,
+				EndSpan:   ed.EndSpan,
+				Doc:       doc.DocMap[ed.Span.Line],
+				Type:      TypeRef{Name: ed.Name},
+				EnumDecl:  ed,
+			}
+			pkg.Defs[id] = def
+			pkg.Enums[ed.Name] = def
+			for _, v := range ed.Variants {
+				vid := fmt.Sprintf("pkg:%s#variant:%s.%s", pkg.Key, ed.Name, v.Name)
+				vdetail := fmt.Sprintf("%s.%s", ed.Name, v.Name)
+				if v.HasType {
+					vdetail = fmt.Sprintf("%s.%s(%s)", ed.Name, v.Name, formatTypeRef(v.Type))
+				}
+				vdef := &SymDef{
+					ID:        vid,
+					Kind:      SymVariant,
+					Name:      v.Name,
+					Detail:    vdetail,
+					Container: ed.Name,
+					PkgDir:    pkg.Dir,
+					PkgName:   pkg.Name,
+					File:      doc.Path,
+					Span:      v.Span,
+					NameSpan:  v.Span,
+					EndSpan:   v.Span,
+					Doc:       doc.DocMap[v.Span.Line],
+					Type:      TypeRef{Name: ed.Name},
+				}
+				pkg.Defs[vid] = vdef
+				pkg.Variants[ed.Name+"."+v.Name] = vdef
+			}
+		}
+		for _, iface := range ast.Interfaces {
+			id := fmt.Sprintf("pkg:%s#iface:%s", pkg.Key, iface.Name)
+			nameSp := iface.NameSpan
+			if nameSp.Line == 0 {
+				nameSp = iface.Span
+			}
+			def := &SymDef{
+				ID:        id,
+				Kind:      SymInterface,
+				Name:      iface.Name,
+				Detail:    formatInterfaceHeader(iface),
+				Container: pkg.Name,
+				PkgDir:    pkg.Dir,
+				PkgName:   pkg.Name,
+				File:      doc.Path,
+				Span:      iface.Span,
+				NameSpan:  nameSp,
+				EndSpan:   iface.EndSpan,
+				Doc:       doc.DocMap[iface.Span.Line],
+				Type:      TypeRef{Name: iface.Name},
+				IfaceDecl: iface,
+			}
+			pkg.Defs[id] = def
+			pkg.Interfaces[iface.Name] = def
+			for idx := range iface.Methods {
+				m := &iface.Methods[idx]
+				mid := fmt.Sprintf("pkg:%s#imethod:%s.%s", pkg.Key, iface.Name, m.Name)
+				mdef := &SymDef{
+					ID:        mid,
+					Kind:      SymIfaceMethod,
+					Name:      m.Name,
+					Detail:    formatIfaceMethodSig(iface.Name, m),
+					Container: iface.Name,
+					PkgDir:    pkg.Dir,
+					PkgName:   pkg.Name,
+					File:      doc.Path,
+					Span:      m.Span,
+					NameSpan:  m.Span,
+					EndSpan:   m.Span,
+					Doc:       doc.DocMap[m.Span.Line],
+					Type:      m.RetType,
+					IfaceDecl: iface,
+					IfaceMeth: m,
+				}
+				pkg.Defs[mid] = mdef
+				pkg.IfaceMethods[iface.Name+"."+m.Name] = mdef
+			}
+		}
+		for _, fn := range ast.Funcs {
+			kind := SymFunc
+			displayName := fn.Name
+			container := pkg.Name
+			recvBase := ""
+			if fn.Recv != nil {
+				kind = SymMethod
+				if dot := strings.LastIndexByte(fn.Name, '.'); dot >= 0 {
+					displayName = fn.Name[dot+1:]
+				}
+				recvBase = unwrapRefTypeName(fn.Recv.Type)
+				container = recvBase
+			}
+			id := fmt.Sprintf("pkg:%s#func:%s", pkg.Key, fn.Name)
+			nameSp := fn.NameSpan
+			if nameSp.Line == 0 {
+				nameSp = fn.Span
+			}
+			def := &SymDef{
+				ID:        id,
+				Kind:      kind,
+				Name:      displayName,
+				Detail:    formatFnSig(fn),
+				Container: container,
+				PkgDir:    pkg.Dir,
+				PkgName:   pkg.Name,
+				File:      doc.Path,
+				Span:      fn.Span,
+				NameSpan:  nameSp,
+				EndSpan:   fn.EndSpan,
+				Doc:       doc.DocMap[fn.Span.Line],
+				Type:      fn.RetType,
+				FnDecl:    fn,
+			}
+			pkg.Defs[id] = def
+			pkg.Funcs[fn.Name] = def
+			if recvBase != "" {
+				pkg.MethodsByType[recvBase] = append(pkg.MethodsByType[recvBase], def)
+			}
+		}
+	}
+
+	ws.pkgs[key] = pkg
+	return pkg
+}
+
+func (ws *LSPWorkspace) linkPackageImportsLocked(pkg *LSPPackage) {
+	for _, imp := range pkg.Imports {
+		depDir := ws.resolveImportDirWS(pkg.Dir, imp.Path)
+		pkg.ImportDirs[imp.Name] = depDir
+		depPkg, ok := ws.pkgs[depDir]
+		if !ok {
+			// Lazily load imported package from disk (e.g. stdlib outside workspace root)
+			ws.loadDirSiblingsLocked(depDir)
+			var depDocs []*LSPDoc
+			for _, d := range ws.docs {
+				if okKey, _ := pkgKeyForDoc(d); okKey == depDir {
+					depDocs = append(depDocs, d)
+				}
+			}
+			if len(depDocs) > 0 {
+				depPkg = ws.buildPackageStructLocked(depDir, depDocs)
+				ws.linkPackageImportsLocked(depPkg)
+				for _, d := range depPkg.Files {
+					d.Analysis = ws.analyzeDocLocked(d, depPkg)
+				}
+			}
+		}
+		if depPkg != nil {
+			pkg.ImportsByName[imp.Name] = depPkg
+		}
+	}
+}
+
+// Package lookup helpers (current package + direct & transitive imports)
+
+func (pkg *LSPPackage) lookupStruct(name string) *SymDef {
+	if sd, ok := pkg.Structs[name]; ok {
+		return sd
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if sd, ok := dep.Structs[name]; ok {
+				return sd
+			}
+			if sd := walk(dep); sd != nil {
+				return sd
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupField(structName, fieldName string) *SymDef {
+	if fd, ok := pkg.Fields[structName+"."+fieldName]; ok {
+		return fd
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if fd, ok := dep.Fields[structName+"."+fieldName]; ok {
+				return fd
+			}
+			if fd := walk(dep); fd != nil {
+				return fd
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupEnum(name string) *SymDef {
+	if ed, ok := pkg.Enums[name]; ok {
+		return ed
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if ed, ok := dep.Enums[name]; ok {
+				return ed
+			}
+			if ed := walk(dep); ed != nil {
+				return ed
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupVariant(enumName, varName string) *SymDef {
+	if vd, ok := pkg.Variants[enumName+"."+varName]; ok {
+		return vd
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if vd, ok := dep.Variants[enumName+"."+varName]; ok {
+				return vd
+			}
+			if vd := walk(dep); vd != nil {
+				return vd
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupInterface(name string) *SymDef {
+	if id, ok := pkg.Interfaces[name]; ok {
+		return id
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if id, ok := dep.Interfaces[name]; ok {
+				return id
+			}
+			if id := walk(dep); id != nil {
+				return id
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupIfaceMethod(ifaceName, methName string) *SymDef {
+	if md, ok := pkg.IfaceMethods[ifaceName+"."+methName]; ok {
+		return md
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if md, ok := dep.IfaceMethods[ifaceName+"."+methName]; ok {
+				return md
+			}
+			if md := walk(dep); md != nil {
+				return md
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupMethod(typeName, methName string) *SymDef {
+	tryPkg := func(p *LSPPackage) *SymDef {
+		if fn, ok := p.Funcs[typeName+"."+methName]; ok {
+			return fn
+		}
+		if fn, ok := p.Funcs["Ref_"+typeName+"."+methName]; ok {
+			return fn
+		}
+		return nil
+	}
+	if fn := tryPkg(pkg); fn != nil {
+		return fn
+	}
+	visited := map[string]bool{pkg.Key: true}
+	var walk func(p *LSPPackage) *SymDef
+	walk = func(p *LSPPackage) *SymDef {
+		for _, dep := range p.ImportsByName {
+			if visited[dep.Key] {
+				continue
+			}
+			visited[dep.Key] = true
+			if fn := tryPkg(dep); fn != nil {
+				return fn
+			}
+			if fn := walk(dep); fn != nil {
+				return fn
+			}
+		}
+		return nil
+	}
+	return walk(pkg)
+}
+
+func (pkg *LSPPackage) methodsForType(typeName string) []*SymDef {
+	var out []*SymDef
+	seen := map[string]bool{}
+	collect := func(p *LSPPackage) {
+		for _, m := range p.MethodsByType[typeName] {
+			if !seen[m.Name] {
+				seen[m.Name] = true
+				out = append(out, m)
+			}
+		}
+	}
+	collect(pkg)
+	for _, dep := range pkg.ImportsByName {
+		collect(dep)
+	}
+	return out
+}
+
+// Per-file AST semantic analyzer
+
+type localBinding struct {
+	def *SymDef
+}
+
+type fileAnalyzer struct {
+	ws      *LSPWorkspace
+	doc     *LSPDoc
+	pkg     *LSPPackage
+	res     *FileAnalysis
+	scopes  []map[string]*localBinding
+	curFnID string
+	curFn   *FnDecl
+}
+
+func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnalysis {
+	ast := doc.effectiveAST()
+	res := &FileAnalysis{
+		File:      doc.Path,
+		PkgKey:    pkg.Key,
+		LocalDefs: make(map[string]*SymDef),
+	}
+	if ast == nil {
+		return res
+	}
+	a := &fileAnalyzer{
+		ws:  ws,
+		doc: doc,
+		pkg: pkg,
+		res: res,
+	}
+
+	// Imports
+	for _, imp := range ast.Imports {
+		depDir := ws.resolveImportDirWS(pkg.Dir, imp.Path)
+		impID := "import:" + depDir
+		sp := imp.PathSpan
+		if sp.Line == 0 {
+			sp = imp.Span
+		}
+		a.addOcc(SymOcc{
+			Span:     sp,
+			SymID:    impID,
+			Name:     imp.Name,
+			Resolved: true,
+		})
+	}
+
+	// Consts
+	for _, cd := range ast.Consts {
+		id := fmt.Sprintf("pkg:%s#const:%s", pkg.Key, cd.Name)
+		a.addOcc(SymOcc{Span: cd.Span, SymID: id, Name: cd.Name, IsDecl: true, IsWrite: true, Resolved: true})
+		if cd.Type != nil {
+			a.walkTypeRef(*cd.Type)
+		}
+		if cd.Init != nil {
+			ty := a.walkExpr(cd.Init)
+			if cd.Type == nil && ty.Name != "" {
+				if def, ok := pkg.Consts[cd.Name]; ok {
+					def.Type = ty
+				}
+			}
+		}
+	}
+
+	// Structs
+	for _, sd := range ast.Structs {
+		id := fmt.Sprintf("pkg:%s#struct:%s", pkg.Key, sd.Name)
+		sp := sd.NameSpan
+		if sp.Line == 0 {
+			sp = sd.Span
+		}
+		a.addOcc(SymOcc{Span: sp, SymID: id, Name: sd.Name, IsDecl: true, IsWrite: true, Type: TypeRef{Name: sd.Name}, Resolved: true})
+		for _, fld := range sd.Fields {
+			fid := fmt.Sprintf("pkg:%s#field:%s.%s", pkg.Key, sd.Name, fld.Name)
+			a.addOcc(SymOcc{Span: fld.Span, SymID: fid, Name: fld.Name, IsDecl: true, IsWrite: true, Type: fld.Type, Resolved: true})
+			a.walkTypeRef(fld.Type)
+		}
+	}
+
+	// Enums
+	for _, ed := range ast.Enums {
+		id := fmt.Sprintf("pkg:%s#enum:%s", pkg.Key, ed.Name)
+		sp := ed.NameSpan
+		if sp.Line == 0 {
+			sp = ed.Span
+		}
+		a.addOcc(SymOcc{Span: sp, SymID: id, Name: ed.Name, IsDecl: true, IsWrite: true, Type: TypeRef{Name: ed.Name}, Resolved: true})
+		for _, v := range ed.Variants {
+			vid := fmt.Sprintf("pkg:%s#variant:%s.%s", pkg.Key, ed.Name, v.Name)
+			a.addOcc(SymOcc{Span: v.Span, SymID: vid, Name: v.Name, IsDecl: true, IsWrite: true, Type: TypeRef{Name: ed.Name}, Resolved: true})
+			if v.HasType {
+				a.walkTypeRef(v.Type)
+			}
+		}
+	}
+
+	// Interfaces
+	for _, iface := range ast.Interfaces {
+		id := fmt.Sprintf("pkg:%s#iface:%s", pkg.Key, iface.Name)
+		sp := iface.NameSpan
+		if sp.Line == 0 {
+			sp = iface.Span
+		}
+		a.addOcc(SymOcc{Span: sp, SymID: id, Name: iface.Name, IsDecl: true, IsWrite: true, Type: TypeRef{Name: iface.Name}, Resolved: true})
+		for _, m := range iface.Methods {
+			mid := fmt.Sprintf("pkg:%s#imethod:%s.%s", pkg.Key, iface.Name, m.Name)
+			a.addOcc(SymOcc{Span: m.Span, SymID: mid, Name: m.Name, IsDecl: true, IsWrite: true, Type: m.RetType, Resolved: true})
+			for _, p := range m.Params {
+				a.walkTypeRef(p.Type)
+			}
+			if m.RetType.Name != "" {
+				a.walkTypeRef(m.RetType)
+			}
+			for _, rt := range m.RetTypes {
+				a.walkTypeRef(rt)
+			}
+		}
+	}
+
+	// Functions & methods
+	for _, fn := range ast.Funcs {
+		a.analyzeFn(fn)
+	}
+
+	return res
+}
+
+func (a *fileAnalyzer) addOcc(occ SymOcc) {
+	if occ.Span.Line <= 0 {
+		return
+	}
+	if occ.InFnID == "" {
+		occ.InFnID = a.curFnID
+	}
+	a.res.Occs = append(a.res.Occs, occ)
+}
+
+func (a *fileAnalyzer) pushScope() {
+	a.scopes = append(a.scopes, make(map[string]*localBinding))
+}
+
+func (a *fileAnalyzer) popScope() {
+	if len(a.scopes) > 0 {
+		a.scopes = a.scopes[:len(a.scopes)-1]
+	}
+}
+
+func (a *fileAnalyzer) defineLocal(name string, sp Span, ty TypeRef, mutable bool, mode PassMode) *SymDef {
+	if name == "" || name == "_" || sp.Line <= 0 {
+		return nil
+	}
+	fnName := ""
+	fnStart, fnEnd := 0, 0
+	if a.curFn != nil {
+		fnName = a.curFn.Name
+		fnStart = a.curFn.Span.Line
+		fnEnd = a.curFn.EndSpan.Line
+	}
+	id := fmt.Sprintf("local:%s#%s#%d:%d:%s", a.doc.Path, fnName, sp.Line, sp.Col, name)
+	kindLabel := "var"
+	if !mutable {
+		kindLabel = "val"
+	}
+	if mode != "" && mode != ModeValue {
+		kindLabel = string(mode) + " param"
+	}
+	tyStr := formatTypeRef(ty)
+	if tyStr == "" {
+		tyStr = "inferred"
+	}
+	def := &SymDef{
+		ID:        id,
+		Kind:      SymLocal,
+		Name:      name,
+		Detail:    fmt.Sprintf("(%s) %s %s", kindLabel, name, tyStr),
+		Container: fnName,
+		PkgDir:    a.pkg.Dir,
+		PkgName:   a.pkg.Name,
+		File:      a.doc.Path,
+		Span:      sp,
+		NameSpan:  sp,
+		EndSpan:   sp,
+		Type:      ty,
+		Mutable:   mutable,
+		PassMode:  mode,
+	}
+	a.res.LocalDefs[id] = def
+	if len(a.scopes) > 0 {
+		a.scopes[len(a.scopes)-1][name] = &localBinding{def: def}
+	}
+	a.res.Locals = append(a.res.Locals, LocalVarRecord{
+		SymID:    id,
+		Name:     name,
+		Type:     ty,
+		Mutable:  mutable,
+		PassMode: mode,
+		DeclLine: sp.Line,
+		FnStart:  fnStart,
+		FnEnd:    fnEnd,
+	})
+	a.addOcc(SymOcc{
+		Span:     sp,
+		SymID:    id,
+		Name:     name,
+		IsDecl:   true,
+		IsWrite:  true,
+		Type:     ty,
+		Resolved: true,
+	})
+	return def
+}
+
+func (a *fileAnalyzer) lookupLocal(name string) *SymDef {
+	for i := len(a.scopes) - 1; i >= 0; i-- {
+		if b, ok := a.scopes[i][name]; ok {
+			return b.def
+		}
+	}
+	return nil
+}
+
+func (a *fileAnalyzer) analyzeFn(fn *FnDecl) {
+	fnID := fmt.Sprintf("pkg:%s#func:%s", a.pkg.Key, fn.Name)
+	a.curFnID = fnID
+	a.curFn = fn
+	defer func() {
+		a.curFnID = ""
+		a.curFn = nil
+	}()
+
+	nameSp := fn.NameSpan
+	if nameSp.Line == 0 {
+		nameSp = fn.Span
+	}
+	dispName := fn.Name
+	if fn.Recv != nil {
+		if dot := strings.LastIndexByte(fn.Name, '.'); dot >= 0 {
+			dispName = fn.Name[dot+1:]
+		}
+	}
+	a.addOcc(SymOcc{
+		Span:     nameSp,
+		SymID:    fnID,
+		Name:     dispName,
+		IsDecl:   true,
+		IsWrite:  true,
+		Type:     fn.RetType,
+		Resolved: true,
+	})
+
+	a.pushScope()
+	defer a.popScope()
+
+	for _, p := range fn.Params {
+		a.walkTypeRef(p.Type)
+		psp := p.NameSpan
+		if psp.Line == 0 {
+			psp = p.Span
+		}
+		a.defineLocal(p.Name, psp, p.Type, p.Mode == ModeMut, p.Mode)
+	}
+	if fn.RetType.Name != "" {
+		a.walkTypeRef(fn.RetType)
+	}
+	for _, rt := range fn.RetTypes {
+		a.walkTypeRef(rt)
+	}
+
+	// Contracts (`requires`/`ensures`) may reference `result`
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "ensures" && fn.RetType.Name != "" {
+			a.pushScope()
+			a.scopes[len(a.scopes)-1]["result"] = &localBinding{
+				def: &SymDef{
+					ID:     fmt.Sprintf("local:%s#%s#result", a.doc.Path, fn.Name),
+					Kind:   SymLocal,
+					Name:   "result",
+					Detail: fmt.Sprintf("(return value) result %s", formatTypeRef(fn.RetType)),
+					File:   a.doc.Path,
+					Span:   nameSp,
+					Type:   fn.RetType,
+				},
+			}
+			a.walkExpr(ct.Expr)
+			a.popScope()
+		} else {
+			a.walkExpr(ct.Expr)
+		}
+	}
+
+	a.walkStmts(fn.Body)
+}
+
+func (a *fileAnalyzer) walkTypeRef(tr TypeRef) {
+	if tr.Name == "" {
+		return
+	}
+	if len(tr.Inner) > 0 {
+		for _, sub := range tr.Inner {
+			if sub != nil {
+				a.walkTypeRef(*sub)
+			}
+		}
+	}
+	if tr.Name == "Func" {
+		for _, pt := range tr.FnParams {
+			a.walkTypeRef(pt)
+		}
+		if tr.FnRet != nil {
+			a.walkTypeRef(*tr.FnRet)
+		}
+		return
+	}
+	if tr.Span.Line <= 0 || tr.Name == "Slice" || tr.Name == "Map" || tr.Name == "Ref" {
+		return
+	}
+	if isCapType(tr.Name) {
+		a.addOcc(SymOcc{Span: tr.Span, SymID: "cap:" + tr.Name, Name: tr.Name, Type: tr, Resolved: true})
+		return
+	}
+	if sd := a.pkg.lookupStruct(tr.Name); sd != nil {
+		a.addOcc(SymOcc{Span: tr.Span, SymID: sd.ID, Name: tr.Name, Type: TypeRef{Name: sd.Name}, Resolved: true})
+		return
+	}
+	if ed := a.pkg.lookupEnum(tr.Name); ed != nil {
+		a.addOcc(SymOcc{Span: tr.Span, SymID: ed.ID, Name: tr.Name, Type: TypeRef{Name: ed.Name}, Resolved: true})
+		return
+	}
+	if id := a.pkg.lookupInterface(tr.Name); id != nil {
+		a.addOcc(SymOcc{Span: tr.Span, SymID: id.ID, Name: tr.Name, Type: TypeRef{Name: id.Name}, Resolved: true})
+		return
+	}
+	if b, ok := a.ws.builtins[tr.Name]; ok {
+		a.addOcc(SymOcc{Span: tr.Span, SymID: b.ID, Name: tr.Name, Type: tr, Resolved: true})
+	}
+}
+
+func (a *fileAnalyzer) walkStmts(stmts []Stmt) {
+	for _, st := range stmts {
+		a.walkStmt(st)
+	}
+}
+
+func (a *fileAnalyzer) walkStmt(st Stmt) {
+	if st == nil {
+		return
+	}
+	switch s := st.(type) {
+	case *VarDeclStmt:
+		var ty TypeRef
+		if s.Type != nil {
+			a.walkTypeRef(*s.Type)
+			ty = *s.Type
+		}
+		initTy := a.walkExpr(s.Init)
+		if ty.Name == "" {
+			ty = initTy
+		}
+		nsp := s.NameSpan
+		if nsp.Line == 0 {
+			nsp = s.Span
+		}
+		a.defineLocal(s.Name, nsp, ty, s.Mutable, ModeValue)
+		if s.Type == nil && ty.Name != "" && ty.Name != "nil" && s.Name != "_" {
+			a.res.Inlays = append(a.res.Inlays, InlayHintInfo{Span: nsp, Type: ty})
+		}
+
+	case *MultiVarDeclStmt:
+		retTypes := a.inferMultiReturn(s.Init)
+		_ = a.walkExpr(s.Init)
+		for i, nm := range s.Names {
+			var sp Span
+			if i < len(s.NameSpans) {
+				sp = s.NameSpans[i]
+			}
+			var ty TypeRef
+			if i < len(retTypes) {
+				ty = retTypes[i]
+			}
+			a.defineLocal(nm, sp, ty, s.Mutable, ModeValue)
+			if ty.Name != "" && ty.Name != "nil" && nm != "_" && sp.Line > 0 {
+				a.res.Inlays = append(a.res.Inlays, InlayHintInfo{Span: sp, Type: ty})
+			}
+		}
+
+	case *MultiAssignStmt:
+		_ = a.walkExpr(s.Init)
+		for i, nm := range s.Names {
+			if nm == "_" || i >= len(s.NameSpans) {
+				continue
+			}
+			if def := a.lookupLocal(nm); def != nil {
+				a.addOcc(SymOcc{Span: s.NameSpans[i], SymID: def.ID, Name: nm, IsWrite: true, Type: def.Type, Resolved: true})
+			}
+		}
+
+	case *ConstDeclStmt:
+		for _, cd := range s.Decls {
+			var ty TypeRef
+			if cd.Type != nil {
+				a.walkTypeRef(*cd.Type)
+				ty = *cd.Type
+			}
+			initTy := a.walkExpr(cd.Init)
+			if ty.Name == "" {
+				ty = initTy
+			}
+			a.defineLocal(cd.Name, cd.Span, ty, false, ModeValue)
+		}
+
+	case *AssignStmt:
+		_ = a.walkExpr(s.Value)
+		if def := a.lookupLocal(s.Name); def != nil {
+			a.addOcc(SymOcc{Span: s.Span, SymID: def.ID, Name: s.Name, IsWrite: true, Type: def.Type, Resolved: true})
+		}
+
+	case *FieldAssignStmt:
+		_ = a.walkExpr(s.Value)
+		if def := a.lookupLocal(s.Base); def != nil {
+			a.addOcc(SymOcc{Span: s.Span, SymID: def.ID, Name: s.Base, Type: def.Type, Resolved: true})
+			sn := unwrapRefTypeName(def.Type)
+			if fd := a.pkg.lookupField(sn, s.Field); fd != nil && s.FieldSpan.Line > 0 {
+				a.addOcc(SymOcc{Span: s.FieldSpan, SymID: fd.ID, Name: s.Field, IsWrite: true, Type: fd.Type, Resolved: true})
+			}
+		}
+
+	case *IndexAssignStmt:
+		if def := a.lookupLocal(s.Base); def != nil {
+			a.addOcc(SymOcc{Span: s.Span, SymID: def.ID, Name: s.Base, IsWrite: true, Type: def.Type, Resolved: true})
+		}
+		a.walkExpr(s.Index)
+		for _, r := range s.Rest {
+			a.walkExpr(r)
+		}
+		a.walkExpr(s.Value)
+
+	case *ReturnStmt:
+		if s.Value != nil {
+			a.walkExpr(s.Value)
+		}
+		for _, v := range s.Values {
+			a.walkExpr(v)
+		}
+
+	case *IfStmt:
+		a.walkExpr(s.Cond)
+		a.pushScope()
+		a.walkStmts(s.Then)
+		a.popScope()
+		if len(s.Else) > 0 {
+			a.pushScope()
+			a.walkStmts(s.Else)
+			a.popScope()
+		}
+
+	case *WhileStmt:
+		a.walkExpr(s.Cond)
+		for _, inv := range s.Invariants {
+			a.walkExpr(inv.Expr)
+		}
+		a.pushScope()
+		a.walkStmts(s.Body)
+		a.popScope()
+
+	case *SwitchStmt:
+		if s.Expr != nil {
+			a.walkExpr(s.Expr)
+		}
+		for _, c := range s.Cases {
+			for _, v := range c.Values {
+				a.walkExpr(v)
+			}
+			a.pushScope()
+			a.walkStmts(c.Body)
+			a.popScope()
+		}
+
+	case *MatchStmt:
+		scrutTy := a.walkExpr(s.Expr)
+		ed := a.pkg.lookupEnum(scrutTy.Name)
+		for _, arm := range s.Arms {
+			armEd := ed
+			if arm.EnumName != "" {
+				if e2 := a.pkg.lookupEnum(arm.EnumName); e2 != nil {
+					armEd = e2
+					if arm.EnumSpan.Line > 0 {
+						a.addOcc(SymOcc{Span: arm.EnumSpan, SymID: e2.ID, Name: arm.EnumName, Type: TypeRef{Name: e2.Name}, Resolved: true})
+					}
+				}
+			}
+			var payloadTy TypeRef
+			if armEd != nil && !arm.Wildcard && arm.Variant != "" {
+				if vd := a.pkg.lookupVariant(armEd.Name, arm.Variant); vd != nil && arm.VariantSpan.Line > 0 {
+					a.addOcc(SymOcc{Span: arm.VariantSpan, SymID: vd.ID, Name: arm.Variant, Type: TypeRef{Name: armEd.Name}, Resolved: true})
+				}
+				if armEd.EnumDecl != nil {
+					for _, v := range armEd.EnumDecl.Variants {
+						if v.Name == arm.Variant && v.HasType {
+							payloadTy = v.Type
+							break
+						}
+					}
+				}
+			}
+			a.pushScope()
+			if arm.Binding != "" && arm.BindingSpan.Line > 0 {
+				a.defineLocal(arm.Binding, arm.BindingSpan, payloadTy, false, ModeValue)
+			}
+			a.walkStmts(arm.Body)
+			a.popScope()
+		}
+
+	case *WithStmt:
+		targetTy := a.walkExpr(s.Target)
+		a.pushScope()
+		nsp := s.NameSpan
+		if nsp.Line == 0 {
+			nsp = s.Span
+		}
+		a.defineLocal(s.Name, nsp, targetTy, s.IsMut, ModeValue)
+		a.walkStmts(s.Body)
+		a.popScope()
+
+	case *RegionStmt:
+		a.pushScope()
+		a.walkStmts(s.Body)
+		a.popScope()
+
+	case *DeferStmt:
+		a.walkStmt(s.Stmt)
+
+	case *ExprStmt:
+		a.walkExpr(s.Expr)
+	}
+}
+
+func (a *fileAnalyzer) inferMultiReturn(e Expr) []TypeRef {
+	ce, ok := e.(*CallExpr)
+	if !ok {
+		return nil
+	}
+	fnDef, im := a.resolveCalleeTarget(ce)
+	if fnDef != nil && fnDef.FnDecl != nil {
+		if len(fnDef.FnDecl.RetTypes) > 0 {
+			return fnDef.FnDecl.RetTypes
+		}
+		if fnDef.FnDecl.RetType.Name != "" {
+			return []TypeRef{fnDef.FnDecl.RetType}
+		}
+	}
+	if im != nil {
+		if len(im.RetTypes) > 0 {
+			return im.RetTypes
+		}
+		if im.RetType.Name != "" {
+			return []TypeRef{im.RetType}
+		}
+	}
+	return nil
+}
+
+func (a *fileAnalyzer) resolveCalleeTarget(ce *CallExpr) (*SymDef, *IfaceMethod) {
+	if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
+		lhs := ce.Callee[:dot]
+		rhs := ce.Callee[dot+1:]
+		if dep, ok := a.pkg.ImportsByName[lhs]; ok {
+			if fn, ok2 := dep.Funcs[rhs]; ok2 {
+				return fn, nil
+			}
+		}
+		if vi := a.lookupLocal(lhs); vi != nil {
+			if iface := a.pkg.lookupInterface(vi.Type.Name); iface != nil && iface.IfaceDecl != nil {
+				for idx := range iface.IfaceDecl.Methods {
+					if iface.IfaceDecl.Methods[idx].Name == rhs {
+						return nil, &iface.IfaceDecl.Methods[idx]
+					}
+				}
+			}
+			sn := unwrapRefTypeName(vi.Type)
+			if mfn := a.pkg.lookupMethod(sn, rhs); mfn != nil {
+				return mfn, nil
+			}
+		}
+	}
+	if fn, ok := a.pkg.Funcs[ce.Callee]; ok {
+		return fn, nil
+	}
+	return nil, nil
+}
+
+func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
+	if e == nil {
+		return TypeRef{}
+	}
+	switch ex := e.(type) {
+	case *IntLitExpr:
+		return TypeRef{Name: "i64", Span: ex.Span}
+	case *FloatLitExpr:
+		return TypeRef{Name: "f64", Span: ex.Span}
+	case *StrLitExpr:
+		return TypeRef{Name: "str", Span: ex.Span}
+	case *BoolLitExpr:
+		return TypeRef{Name: "bool", Span: ex.Span}
+	case *NilLitExpr:
+		return TypeRef{Name: "nil", Span: ex.Span}
+
+	case *UnaryExpr:
+		ty := a.walkExpr(ex.X)
+		if ex.Op == "!" {
+			return TypeRef{Name: "bool", Span: ex.Span}
+		}
+		return ty
+
+	case *BinaryExpr:
+		lt := a.walkExpr(ex.Left)
+		_ = a.walkExpr(ex.Right)
+		switch ex.Op {
+		case "==", "!=", "<", "<=", ">", ">=", "&&", "||":
+			return TypeRef{Name: "bool", Span: ex.Span}
+		}
+		return lt
+
+	case *IdentExpr:
+		if dot := strings.IndexByte(ex.Name, '.'); dot > 0 {
+			lhs := ex.Name[:dot]
+			rhs := ex.Name[dot+1:]
+			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
+				msp := ex.MemberSpan
+				if msp.Line == 0 {
+					msp = ex.Span
+				}
+				if cd, ok2 := dep.Consts[rhs]; ok2 {
+					a.addOcc(SymOcc{Span: msp, SymID: cd.ID, Name: rhs, Type: cd.Type, Resolved: true})
+					return cd.Type
+				}
+				if fn, ok2 := dep.Funcs[rhs]; ok2 {
+					a.addOcc(SymOcc{Span: msp, SymID: fn.ID, Name: rhs, Type: fn.Type, Resolved: true})
+					return fn.Type
+				}
+				if sd, ok2 := dep.Structs[rhs]; ok2 {
+					a.addOcc(SymOcc{Span: msp, SymID: sd.ID, Name: rhs, Type: sd.Type, Resolved: true})
+					return sd.Type
+				}
+				if ed, ok2 := dep.Enums[rhs]; ok2 {
+					a.addOcc(SymOcc{Span: msp, SymID: ed.ID, Name: rhs, Type: ed.Type, Resolved: true})
+					return ed.Type
+				}
+				return TypeRef{}
+			}
+		}
+		if def := a.lookupLocal(ex.Name); def != nil {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: ex.Name, Type: def.Type, Resolved: true})
+			return def.Type
+		}
+		if cd, ok := a.pkg.Consts[ex.Name]; ok {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: cd.ID, Name: ex.Name, Type: cd.Type, Resolved: true})
+			return cd.Type
+		}
+		if fn, ok := a.pkg.Funcs[ex.Name]; ok {
+			var ptypes []TypeRef
+			if fn.FnDecl != nil {
+				for _, p := range fn.FnDecl.Params {
+					ptypes = append(ptypes, p.Type)
+				}
+			}
+			rt := fn.Type
+			fty := TypeRef{Name: "Func", FnParams: ptypes, FnRet: &rt, Span: ex.Span}
+			a.addOcc(SymOcc{Span: ex.Span, SymID: fn.ID, Name: ex.Name, Type: fty, Resolved: true})
+			return fty
+		}
+		if ed := a.pkg.lookupEnum(ex.Name); ed != nil {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: ed.ID, Name: ex.Name, Type: ed.Type, Resolved: true})
+			return ed.Type
+		}
+		if sd := a.pkg.lookupStruct(ex.Name); sd != nil {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: sd.ID, Name: ex.Name, Type: sd.Type, Resolved: true})
+			return sd.Type
+		}
+		if dep, ok := a.pkg.ImportsByName[ex.Name]; ok {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: ex.Name, Resolved: true})
+			return TypeRef{}
+		}
+		return TypeRef{}
+
+	case *FieldExpr:
+		// Check if X is an imported package (multi-file package where another file holds the import)
+		if id, ok := ex.X.(*IdentExpr); ok {
+			if dep, ok2 := a.pkg.ImportsByName[id.Name]; ok2 {
+				a.addOcc(SymOcc{Span: id.Span, SymID: "import:" + dep.Dir, Name: id.Name, Resolved: true})
+				if cd, ok3 := dep.Consts[ex.Field]; ok3 {
+					a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: cd.ID, Name: ex.Field, Type: cd.Type, Resolved: true})
+					return cd.Type
+				}
+				if fn, ok3 := dep.Funcs[ex.Field]; ok3 {
+					a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: fn.ID, Name: ex.Field, Type: fn.Type, Resolved: true})
+					return fn.Type
+				}
+				if sd, ok3 := dep.Structs[ex.Field]; ok3 {
+					a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: sd.ID, Name: ex.Field, Type: sd.Type, Resolved: true})
+					return sd.Type
+				}
+				if ed, ok3 := dep.Enums[ex.Field]; ok3 {
+					a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: ed.ID, Name: ex.Field, Type: ed.Type, Resolved: true})
+					return ed.Type
+				}
+				return TypeRef{}
+			}
+			// Check if X is an Enum (`MyEnum.Variant`)
+			if ed := a.pkg.lookupEnum(id.Name); ed != nil {
+				a.addOcc(SymOcc{Span: id.Span, SymID: ed.ID, Name: id.Name, Type: ed.Type, Resolved: true})
+				if vd := a.pkg.lookupVariant(ed.Name, ex.Field); vd != nil {
+					a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: vd.ID, Name: ex.Field, Type: ed.Type, Resolved: true})
+				}
+				return ed.Type
+			}
+		}
+		xt := a.walkExpr(ex.X)
+		sn := unwrapRefTypeName(xt)
+		if sn != "" {
+			if fd := a.pkg.lookupField(sn, ex.Field); fd != nil {
+				a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: fd.ID, Name: ex.Field, Type: fd.Type, Resolved: true})
+				return fd.Type
+			}
+		}
+		return TypeRef{}
+
+	case *StructLitExpr:
+		var sd *SymDef
+		if dot := strings.IndexByte(ex.TypeName, '.'); dot > 0 {
+			lhs, rhs := ex.TypeName[:dot], ex.TypeName[dot+1:]
+			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
+				sd = dep.Structs[rhs]
+				if sd != nil {
+					msp := ex.MemberSpan
+					if msp.Line == 0 {
+						msp = ex.Span
+					}
+					a.addOcc(SymOcc{Span: msp, SymID: sd.ID, Name: rhs, Type: sd.Type, Resolved: true})
+				}
+			}
+		} else {
+			sd = a.pkg.lookupStruct(ex.TypeName)
+			if sd != nil {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: sd.ID, Name: ex.TypeName, Type: sd.Type, Resolved: true})
+			}
+		}
+		for _, fld := range ex.Fields {
+			if sd != nil && fld.Name != "" && fld.NameSpan.Line > 0 {
+				if fd := a.pkg.lookupField(sd.Name, fld.Name); fd != nil {
+					a.addOcc(SymOcc{Span: fld.NameSpan, SymID: fd.ID, Name: fld.Name, IsWrite: true, Type: fd.Type, Resolved: true})
+				}
+			}
+			a.walkExpr(fld.Value)
+		}
+		if sd != nil {
+			return TypeRef{Name: sd.Name, Span: ex.Span}
+		}
+		return TypeRef{Name: ex.TypeName, Span: ex.Span}
+
+	case *IndexExpr:
+		var bt TypeRef
+		if ex.BaseExpr != nil {
+			bt = a.walkExpr(ex.BaseExpr)
+		} else if ex.Base != "" {
+			if def := a.lookupLocal(ex.Base); def != nil {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: ex.Base, Type: def.Type, Resolved: true})
+				bt = def.Type
+			}
+		}
+		a.walkExpr(ex.Index)
+		for _, r := range ex.Rest {
+			a.walkExpr(r)
+		}
+		return elemTypeOfIndexable(bt)
+
+	case *SliceExpr:
+		var bt TypeRef
+		if def := a.lookupLocal(ex.Base); def != nil {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: ex.Base, Type: def.Type, Resolved: true})
+			bt = def.Type
+		}
+		if ex.Lo != nil {
+			a.walkExpr(ex.Lo)
+		}
+		if ex.Hi != nil {
+			a.walkExpr(ex.Hi)
+		}
+		return bt
+
+	case *FnLitExpr:
+		a.pushScope()
+		var ptypes []TypeRef
+		for _, p := range ex.Params {
+			a.walkTypeRef(p.Type)
+			psp := p.NameSpan
+			if psp.Line == 0 {
+				psp = p.Span
+			}
+			a.defineLocal(p.Name, psp, p.Type, p.Mode == ModeMut, p.Mode)
+			ptypes = append(ptypes, p.Type)
+		}
+		if ex.RetType.Name != "" {
+			a.walkTypeRef(ex.RetType)
+		}
+		a.walkStmts(ex.Body)
+		a.popScope()
+		rt := ex.RetType
+		return TypeRef{Name: "Func", Scoped: ex.Scoped, FnParams: ptypes, FnRet: &rt, Span: ex.Span}
+
+	case *CallExpr:
+		if ex.MakeType != nil {
+			a.walkTypeRef(*ex.MakeType)
+		}
+		var argTypes []TypeRef
+		for _, arg := range ex.Args {
+			argTypes = append(argTypes, a.walkExpr(arg.Expr))
+		}
+		if strings.HasPrefix(ex.Callee, "make_slice_") {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})
+			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}
+		}
+		if strings.HasPrefix(ex.Callee, "make_map:") {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})
+			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}
+		}
+		if ex.Callee == "make_map_str_i64" {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})
+			return TypeRef{Name: "Map", DType: "str:i64", Span: ex.Span}
+		}
+		if ex.Callee == "make_map_str_str" {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: "builtin:make", Name: "make", Resolved: true})
+			return TypeRef{Name: "Map", DType: "str:str", Span: ex.Span}
+		}
+
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			lhs := ex.Callee[:dot]
+			rhs := ex.Callee[dot+1:]
+			msp := ex.MemberSpan
+			if msp.Line == 0 {
+				msp = ex.Span
+			}
+			// 1. Imported package call: `avl.set(...)`
+			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
+				if fn, ok2 := dep.Funcs[rhs]; ok2 {
+					a.addOcc(SymOcc{Span: msp, SymID: fn.ID, Name: rhs, IsCall: true, Type: fn.Type, Resolved: true})
+					return fn.Type
+				}
+				return TypeRef{}
+			}
+			// 2. Enum variant constructor: `Result.Ok(val)`
+			if ed := a.pkg.lookupEnum(lhs); ed != nil {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: ed.ID, Name: lhs, Type: ed.Type, Resolved: true})
+				if vd := a.pkg.lookupVariant(ed.Name, rhs); vd != nil {
+					a.addOcc(SymOcc{Span: msp, SymID: vd.ID, Name: rhs, Type: ed.Type, Resolved: true})
+				}
+				return ed.Type
+			}
+			// 3. Method call on variable: `v.deposit(10)` / `os.dir(".")`
+			if def := a.lookupLocal(lhs); def != nil {
+				a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: lhs, Type: def.Type, Resolved: true})
+				if isCapType(def.Type.Name) {
+					key := def.Type.Name + "." + rhs
+					if cm, ok := a.ws.capMeths[key]; ok {
+						a.addOcc(SymOcc{Span: msp, SymID: cm.ID, Name: rhs, IsCall: true, Type: cm.Type, Resolved: true})
+						return cm.Type
+					}
+					if spec, ok := capMethodLookup(def.Type.Name, rhs, ex.Span); ok {
+						return spec.ret
+					}
+					return TypeRef{}
+				}
+				if iface := a.pkg.lookupInterface(def.Type.Name); iface != nil {
+					if im := a.pkg.lookupIfaceMethod(iface.Name, rhs); im != nil {
+						a.addOcc(SymOcc{Span: msp, SymID: im.ID, Name: rhs, IsCall: true, Type: im.Type, Resolved: true})
+						return im.Type
+					}
+				}
+				sn := unwrapRefTypeName(def.Type)
+				if mfn := a.pkg.lookupMethod(sn, rhs); mfn != nil {
+					a.addOcc(SymOcc{Span: msp, SymID: mfn.ID, Name: rhs, IsCall: true, Type: mfn.Type, Resolved: true})
+					return mfn.Type
+				}
+			}
+			return TypeRef{}
+		}
+
+		// Unqualified call: local Func var, package func, or builtin
+		if def := a.lookupLocal(ex.Callee); def != nil && def.Type.Name == "Func" {
+			var rt TypeRef
+			if def.Type.FnRet != nil {
+				rt = *def.Type.FnRet
+			}
+			a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: ex.Callee, IsCall: true, Type: rt, Resolved: true})
+			return rt
+		}
+		if fn, ok := a.pkg.Funcs[ex.Callee]; ok {
+			a.addOcc(SymOcc{Span: ex.Span, SymID: fn.ID, Name: ex.Callee, IsCall: true, Type: fn.Type, Resolved: true})
+			return fn.Type
+		}
+		if b, ok := a.ws.builtins[ex.Callee]; ok {
+			ret := b.Type
+			switch ex.Callee {
+			case "new":
+				if len(argTypes) >= 1 && argTypes[0].Name != "" {
+					ret = TypeRef{Name: "Ref", DType: argTypes[0].Name, Span: ex.Span}
+				}
+			case "append":
+				if len(argTypes) >= 1 && argTypes[0].Name != "" {
+					ret = argTypes[0]
+				}
+			case "map_get":
+				if len(argTypes) >= 1 && argTypes[0].Name == "Map" {
+					ret = mapValTypeFromDType(argTypes[0].DType)
+				}
+			case "map_keys":
+				if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasPrefix(argTypes[0].DType, "i64:") {
+					ret = TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}
+				}
+			case "sqrt", "rsqrt", "exp", "log", "sin", "cos", "pow":
+				if len(argTypes) >= 1 && argTypes[0].Name != "" {
+					ret = argTypes[0]
+				}
+			}
+			a.addOcc(SymOcc{Span: ex.Span, SymID: b.ID, Name: ex.Callee, IsCall: true, Type: ret, Resolved: true})
+			return ret
+		}
+		return TypeRef{}
+	}
+	return TypeRef{}
+}
+
+// Type formatting & helper utilities
+
+func unwrapRefTypeName(ty TypeRef) string {
+	if ty.Name == "Ref" && ty.DType != "" {
+		return ty.DType
+	}
+	return ty.Name
+}
+
+func elemTypeOfIndexable(bt TypeRef) TypeRef {
+	if bt.Name == "str" {
+		return TypeRef{Name: "i64"}
+	}
+	if bt.Name == "Slice" {
+		if strings.HasPrefix(bt.DType, "Ref:") {
+			return TypeRef{Name: "Ref", DType: strings.TrimPrefix(bt.DType, "Ref:")}
+		}
+		if bt.DType == "u8" || bt.DType == "i32" {
+			return TypeRef{Name: "i64"}
+		}
+		return TypeRef{Name: bt.DType}
+	}
+	return TypeRef{}
+}
+
+func mapValTypeFromDType(mapDType string) TypeRef {
+	idx := strings.IndexByte(mapDType, ':')
+	if idx < 0 {
+		return TypeRef{Name: "i64"}
+	}
+	valSpec := mapDType[idx+1:]
+	if strings.HasPrefix(valSpec, "Ref:") {
+		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(valSpec, "Ref:")}
+	}
+	if strings.HasPrefix(valSpec, "Slice:") {
+		return TypeRef{Name: "Slice", DType: strings.TrimPrefix(valSpec, "Slice:")}
+	}
+	return TypeRef{Name: valSpec}
+}
+
+func formatTypeRef(ty TypeRef) string {
+	if ty.Name == "" {
+		return ""
+	}
+	switch ty.Name {
+	case "Slice":
+		if strings.HasPrefix(ty.DType, "Ref:") {
+			return "[]Ref[" + strings.TrimPrefix(ty.DType, "Ref:") + "]"
+		}
+		return "[]" + ty.DType
+	case "Ref":
+		return "Ref[" + ty.DType + "]"
+	case "Map":
+		if idx := strings.IndexByte(ty.DType, ':'); idx >= 0 {
+			kt := ty.DType[:idx]
+			vt := formatTypeRef(mapValTypeFromDType(ty.DType))
+			return fmt.Sprintf("Map[%s, %s]", kt, vt)
+		}
+		return "Map[" + ty.DType + "]"
+	case "Func":
+		var ps []string
+		for _, p := range ty.FnParams {
+			ps = append(ps, formatTypeRef(p))
+		}
+		prefix := "func"
+		if ty.Scoped {
+			prefix = "scoped func"
+		}
+		ret := ""
+		if ty.FnRet != nil && ty.FnRet.Name != "" {
+			ret = " " + formatTypeRef(*ty.FnRet)
+		}
+		return fmt.Sprintf("%s(%s)%s", prefix, strings.Join(ps, ", "), ret)
+	default:
+		return ty.Name
+	}
+}
+
+func formatParam(p Param) string {
+	var parts []string
+	if p.Mode != "" && p.Mode != ModeValue {
+		if p.Mode == ModeSink {
+			parts = append(parts, "move")
+		} else {
+			parts = append(parts, string(p.Mode))
+		}
+	}
+	if p.Name != "" {
+		parts = append(parts, p.Name)
+	}
+	parts = append(parts, formatTypeRef(p.Type))
+	return strings.Join(parts, " ")
+}
+
+func formatFnSig(fn *FnDecl) string {
+	var sb strings.Builder
+	if fn.Attr != "" {
+		sb.WriteString("@" + fn.Attr + " ")
+	}
+	if fn.ExternABI != "" {
+		fmt.Fprintf(&sb, "extern %q ", fn.ExternABI)
+	}
+	sb.WriteString("func ")
+	startIdx := 0
+	name := fn.Name
+	if fn.Recv != nil {
+		fmt.Fprintf(&sb, "(%s) ", formatParam(*fn.Recv))
+		startIdx = 1
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			name = name[dot+1:]
+		}
+	}
+	sb.WriteString(name)
+	sb.WriteByte('(')
+	for i := startIdx; i < len(fn.Params); i++ {
+		if i > startIdx {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(formatParam(fn.Params[i]))
+	}
+	sb.WriteByte(')')
+	if len(fn.RetTypes) > 0 {
+		var rs []string
+		for _, r := range fn.RetTypes {
+			rs = append(rs, formatTypeRef(r))
+		}
+		fmt.Fprintf(&sb, " (%s)", strings.Join(rs, ", "))
+	} else if fn.RetType.Name != "" {
+		sb.WriteByte(' ')
+		sb.WriteString(formatTypeRef(fn.RetType))
+	}
+	return sb.String()
+}
+
+func formatIfaceMethodSig(ifaceName string, m *IfaceMethod) string {
+	var ps []string
+	for _, p := range m.Params {
+		ps = append(ps, formatParam(p))
+	}
+	ret := ""
+	if len(m.RetTypes) > 0 {
+		var rs []string
+		for _, r := range m.RetTypes {
+			rs = append(rs, formatTypeRef(r))
+		}
+		ret = fmt.Sprintf(" (%s)", strings.Join(rs, ", "))
+	} else if m.RetType.Name != "" {
+		ret = " " + formatTypeRef(m.RetType)
+	}
+	return fmt.Sprintf("func (%s) %s(%s)%s", ifaceName, m.Name, strings.Join(ps, ", "), ret)
+}
+
+func formatStructHeader(sd *StructDecl) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "type %s struct {", sd.Name)
+	maxFields := len(sd.Fields)
+	if maxFields > 20 {
+		maxFields = 20
+	}
+	if maxFields > 0 {
+		sb.WriteByte('\n')
+		for i := 0; i < maxFields; i++ {
+			f := sd.Fields[i]
+			fmt.Fprintf(&sb, "    %s %s\n", f.Name, formatTypeRef(f.Type))
+		}
+		if len(sd.Fields) > maxFields {
+			fmt.Fprintf(&sb, "    // ... +%d more fields\n", len(sd.Fields)-maxFields)
+		}
+	}
+	sb.WriteByte('}')
+	return sb.String()
+}
+
+func formatEnumHeader(ed *EnumDecl) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "type %s enum {\n", ed.Name)
+	for _, v := range ed.Variants {
+		if v.HasType {
+			fmt.Fprintf(&sb, "    %s(%s)\n", v.Name, formatTypeRef(v.Type))
+		} else {
+			fmt.Fprintf(&sb, "    %s\n", v.Name)
+		}
+	}
+	sb.WriteByte('}')
+	return sb.String()
+}
+
+func formatInterfaceHeader(iface *InterfaceDecl) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "type %s interface {\n", iface.Name)
+	for idx := range iface.Methods {
+		m := &iface.Methods[idx]
+		var ps []string
+		for _, p := range m.Params {
+			ps = append(ps, formatParam(p))
+		}
+		ret := ""
+		if len(m.RetTypes) > 0 {
+			var rs []string
+			for _, r := range m.RetTypes {
+				rs = append(rs, formatTypeRef(r))
+			}
+			ret = fmt.Sprintf(" (%s)", strings.Join(rs, ", "))
+		} else if m.RetType.Name != "" {
+			ret = " " + formatTypeRef(m.RetType)
+		}
+		fmt.Fprintf(&sb, "    %s(%s)%s\n", m.Name, strings.Join(ps, ", "), ret)
+	}
+	sb.WriteByte('}')
+	return sb.String()
+}
+
+func formatConstValSig(cd *ConstDecl, cv constVal) string {
+	ty := ""
+	if cd.Type != nil {
+		ty = " " + formatTypeRef(*cd.Type)
+	}
+	var val string
+	switch cv.kind {
+	case ckInt:
+		val = fmt.Sprintf(" = %d", cv.ival)
+	case ckFloat:
+		if cv.ftext != "" {
+			val = " = " + cv.ftext
+		} else {
+			val = fmt.Sprintf(" = %g", cv.fval)
+		}
+	case ckStr:
+		val = fmt.Sprintf(" = %q", cv.sval)
+	case ckBool:
+		val = fmt.Sprintf(" = %v", cv.bval)
+	}
+	return fmt.Sprintf("const %s%s%s", cd.Name, ty, val)
+}
+
+func formatConstSig(cd *ConstDecl) string {
+	ty := ""
+	if cd.Type != nil {
+		ty = " " + formatTypeRef(*cd.Type)
+	}
+	val := ""
+	switch ex := cd.Init.(type) {
+	case *IntLitExpr:
+		val = fmt.Sprintf(" = %d", ex.Val)
+	case *StrLitExpr:
+		val = fmt.Sprintf(" = %q", ex.Val)
+	case *BoolLitExpr:
+		val = fmt.Sprintf(" = %v", ex.Val)
+	case *FloatLitExpr:
+		val = " = " + ex.Text
+	}
+	return fmt.Sprintf("const %s%s%s", cd.Name, ty, val)
+}
+
+func formatExprShort(e Expr) string {
+	if e == nil {
+		return ""
+	}
+	switch x := e.(type) {
+	case *IntLitExpr:
+		return fmt.Sprintf("%d", x.Val)
+	case *FloatLitExpr:
+		return x.Text
+	case *StrLitExpr:
+		return fmt.Sprintf("%q", x.Val)
+	case *BoolLitExpr:
+		return fmt.Sprintf("%v", x.Val)
+	case *NilLitExpr:
+		return "nil"
+	case *IdentExpr:
+		return x.Name
+	case *UnaryExpr:
+		return x.Op + formatExprShort(x.X)
+	case *BinaryExpr:
+		return fmt.Sprintf("%s %s %s", formatExprShort(x.Left), x.Op, formatExprShort(x.Right))
+	case *FieldExpr:
+		return formatExprShort(x.X) + "." + x.Field
+	case *CallExpr:
+		var args []string
+		for _, a := range x.Args {
+			args = append(args, formatExprShort(a.Expr))
+		}
+		return fmt.Sprintf("%s(%s)", x.Callee, strings.Join(args, ", "))
+	case *IndexExpr:
+		base := x.Base
+		if x.BaseExpr != nil {
+			base = formatExprShort(x.BaseExpr)
+		}
+		return fmt.Sprintf("%s[%s]", base, formatExprShort(x.Index))
+	default:
+		return "..."
+	}
+}

@@ -11,12 +11,15 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
+	if cmd == "lsp" {
+		os.Exit(runLSPServer())
+	}
 	if cmd != "test" && len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	asJSON := false

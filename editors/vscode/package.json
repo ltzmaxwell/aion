@@ -1,0 +1,98 @@
+{
+  "name": "aion",
+  "displayName": "Aion Language Support",
+  "description": "Full Go-like IDE experience for Aion (.ao): syntax highlighting, Go to Definition, Find References, Call Hierarchy, Go to Implementation, Hover, Outline, Workspace Symbols, Inlay Hints, Completion, Rename, and live diagnostics via `aionc lsp`.",
+  "version": "0.1.0",
+  "publisher": "aion-lang",
+  "license": "SEE LICENSE IN ../../LICENSE.md",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:aion",
+    "onLanguage:aion-mod",
+    "workspaceContains:**/*.ao"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "aion",
+        "aliases": [
+          "Aion",
+          "aion"
+        ],
+        "extensions": [
+          ".ao"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "aion-mod",
+        "aliases": [
+          "Aion Module",
+          "aion.mod"
+        ],
+        "filenames": [
+          "aion.mod"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "aion",
+        "scopeName": "source.aion",
+        "path": "./syntaxes/aion.tmLanguage.json"
+      },
+      {
+        "language": "aion-mod",
+        "scopeName": "source.aion-mod",
+        "path": "./syntaxes/aion-mod.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "aion.restartServer",
+        "title": "Aion: Restart Language Server"
+      },
+      {
+        "command": "aion.showOutput",
+        "title": "Aion: Show Language Server Output"
+      }
+    ],
+    "configuration": {
+      "title": "Aion",
+      "properties": {
+        "aion.aioncPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the `aionc` compiler binary. When empty, searches `<workspace>/bin/aionc` and `PATH`."
+        },
+        "aion.inlayHints.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred type inlay hints for `:=` bindings."
+        },
+        "aion.diagnostics.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show live parse and type/borrow/capability diagnostics from `aionc lsp`."
+        },
+        "aion.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log LSP messages to the Aion Language Server output channel."
+        }
+      }
+    }
+  }
+}
