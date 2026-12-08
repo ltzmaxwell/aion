@@ -1,0 +1,403 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type lspTestHarness struct {
+	t      *testing.T
+	client *lspTransport
+	msgs   chan *rpcMessage
+	done   chan int
+	nextID int
+}
+
+func startTestLSP(t *testing.T, rootDir string) *lspTestHarness {
+	t.Helper()
+	c2sR, c2sW := io.Pipe()
+	s2cR, s2cW := io.Pipe()
+
+	srv := &LSPServer{
+		tr:     newLSPTransport(c2sR, s2cW),
+		ws:     newLSPWorkspace(""),
+		diagOn: true,
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- srv.Serve()
+		_ = s2cW.Close()
+	}()
+
+	clientTr := newLSPTransport(s2cR, c2sW)
+	msgs := make(chan *rpcMessage, 256)
+	go func() {
+		defer close(msgs)
+		for {
+			m, err := clientTr.ReadMessage()
+			if err != nil {
+				return
+			}
+			msgs <- m
+		}
+	}()
+
+	h := &lspTestHarness{
+		t:      t,
+		client: clientTr,
+		msgs:   msgs,
+		done:   done,
+	}
+	h.t.Cleanup(func() {
+		_ = h.call("shutdown", nil)
+		_ = h.notify("exit", nil)
+		_ = c2sW.Close()
+		<-done
+	})
+
+	initRes := h.call("initialize", map[string]any{
+		"rootUri": pathToURI(rootDir),
+	})
+	if initRes == nil {
+		t.Fatal("initialize returned nil")
+	}
+	h.notify("initialized", map[string]any{})
+	return h
+}
+
+func (h *lspTestHarness) notify(method string, params any) error {
+	return h.client.WriteNotification(method, params)
+}
+
+func (h *lspTestHarness) call(method string, params any) json.RawMessage {
+	h.t.Helper()
+	h.nextID++
+	idRaw := json.RawMessage(fmt.Sprintf("%d", h.nextID))
+	req := struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  any             `json:"params,omitempty"`
+	}{
+		JSONRPC: "2.0",
+		ID:      idRaw,
+		Method:  method,
+		Params:  params,
+	}
+	if err := h.client.writePayload(req); err != nil {
+		h.t.Fatalf("write %s failed: %v", method, err)
+	}
+	for msg := range h.msgs {
+		if len(msg.ID) == 0 {
+			// Skip server notifications like publishDiagnostics
+			continue
+		}
+		if bytes.Equal(msg.ID, idRaw) {
+			if msg.Error != nil {
+				h.t.Fatalf("LSP error on %s: %d %s", method, msg.Error.Code, msg.Error.Message)
+			}
+			b, _ := json.Marshal(msg.Result)
+			return b
+		}
+	}
+	h.t.Fatalf("server closed before responding to %s", method)
+	return nil
+}
+
+func findPosInText(t *testing.T, text, needle string) LSPPosition {
+	t.Helper()
+	idx := strings.Index(text, needle)
+	if idx < 0 {
+		t.Fatalf("needle %q not found in text", needle)
+	}
+	lines := strings.Split(text[:idx], "\n")
+	return LSPPosition{Line: len(lines) - 1, Character: len(lines[len(lines)-1])}
+}
+
+func TestLSPFullGoExperienceOnRealRepo(t *testing.T) {
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot, "packages", "gnovm", "machine.ao")); err != nil {
+		t.Skip("skipping real repo test: packages/gnovm/machine.ao not found")
+	}
+
+	t0 := time.Now()
+	h := startTestLSP(t, repoRoot)
+
+	// Open packages/gnovm/store.ao and test cross-package jump into std/avl!
+	storePath := filepath.Join(repoRoot, "packages", "gnovm", "store.ao")
+	storeRaw, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeText := string(storeRaw)
+	storeURI := pathToURI(storePath)
+	h.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{
+			"uri":        storeURI,
+			"languageId": "aion",
+			"version":    1,
+			"text":       storeText,
+		},
+	})
+
+	// 1. Cross-package Go-to-Definition: `avl.set` -> `src/stdlib/avl/avl.ao`
+	posAvlSet := findPosInText(t, storeText, "avl.set")
+	posAvlSet.Character += 4 // on `set`
+	var links []LSPLocationLink
+	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": storeURI},
+		"position":     posAvlSet,
+	}), &links)
+	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/src/stdlib/avl/avl.ao") {
+		t.Fatalf("expected avl.set to jump to src/stdlib/avl/avl.ao, got %+v", links)
+	}
+
+	// 2. Imported type in generic Ref[AvlNode] -> jumps to AvlNode in src/stdlib/avl/avl.ao!
+	posAvlNode := findPosInText(t, storeText, "Ref[AvlNode]")
+	posAvlNode.Character += 4 // on `AvlNode`
+	links = nil
+	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": storeURI},
+		"position":     posAvlNode,
+	}), &links)
+	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/src/stdlib/avl/avl.ao") {
+		t.Fatalf("expected AvlNode in Ref[AvlNode] to jump to std/avl, got %+v", links)
+	}
+
+	// 3. Cross-file Go-to-Definition within multi-file `package gnovm`:
+	//    `new_store()` inside machine.ao -> jumps to store.ao!
+	machinePath := filepath.Join(repoRoot, "packages", "gnovm", "machine.ao")
+	machineRaw, err := os.ReadFile(machinePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	machineText := string(machineRaw)
+	machineURI := pathToURI(machinePath)
+	posNewStore := findPosInText(t, machineText, "new_store()")
+	links = nil
+	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": machineURI},
+		"position":     posNewStore,
+	}), &links)
+	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/packages/gnovm/store.ao") {
+		t.Fatalf("expected new_store() in machine.ao to jump to store.ao, got %+v", links)
+	}
+
+	// 4. Field Go-to-Definition on Ref[GnoMachine]: `m.gas_limit` -> GnoMachine struct field!
+	posGasLimit := findPosInText(t, machineText, "m.gas_limit")
+	posGasLimit.Character += 2 // on `gas_limit`
+	links = nil
+	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": machineURI},
+		"position":     posGasLimit,
+	}), &links)
+	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, ".ao") {
+		t.Fatalf("expected m.gas_limit to jump to struct field definition, got %+v", links)
+	}
+
+	// 5. Go-to-Type-Definition on `m` -> GnoMachine struct!
+	posM := findPosInText(t, machineText, "m.gas_limit")
+	links = nil
+	_ = json.Unmarshal(h.call("textDocument/typeDefinition", map[string]any{
+		"textDocument": map[string]any{"uri": machineURI},
+		"position":     posM,
+	}), &links)
+	if len(links) == 0 {
+		t.Fatalf("expected typeDefinition on m to jump to GnoMachine struct, got empty")
+	}
+
+	// 6. Find All References ("jump back"!): references to `new_store` across package gnovm
+	posNewStoreDecl := findPosInText(t, storeText, "func new_store()")
+	posNewStoreDecl.Character += 5 // on `new_store`
+	var refs []LSPLocation
+	_ = json.Unmarshal(h.call("textDocument/references", map[string]any{
+		"textDocument": map[string]any{"uri": storeURI},
+		"position":     posNewStoreDecl,
+		"context":      map[string]any{"includeDeclaration": false},
+	}), &refs)
+	if len(refs) == 0 {
+		t.Fatalf("expected references to new_store across package gnovm, got 0")
+	}
+
+	// 7. Call Hierarchy incomingCalls on `new_store` -> shows `new_machine` in machine.ao!
+	var chItems []LSPCallHierarchyItem
+	_ = json.Unmarshal(h.call("textDocument/prepareCallHierarchy", map[string]any{
+		"textDocument": map[string]any{"uri": storeURI},
+		"position":     posNewStoreDecl,
+	}), &chItems)
+	if len(chItems) != 1 || chItems[0].Name != "new_store" {
+		t.Fatalf("expected call hierarchy item new_store, got %+v", chItems)
+	}
+	var incoming []LSPCallHierarchyIncomingCall
+	_ = json.Unmarshal(h.call("callHierarchy/incomingCalls", map[string]any{
+		"item": chItems[0],
+	}), &incoming)
+	foundNewMachine := false
+	for _, ic := range incoming {
+		if ic.From.Name == "new_machine" {
+			foundNewMachine = true
+		}
+	}
+	if !foundNewMachine {
+		t.Fatalf("expected new_machine in incomingCalls of new_store, got %+v", incoming)
+	}
+
+	// 8. Hover on `avl.set` shows signature + package avl
+	var hov *LSPHover
+	_ = json.Unmarshal(h.call("textDocument/hover", map[string]any{
+		"textDocument": map[string]any{"uri": storeURI},
+		"position":     posAvlSet,
+	}), &hov)
+	if hov == nil || !strings.Contains(hov.Contents.Value, "func set(") || !strings.Contains(hov.Contents.Value, "package `avl`") {
+		t.Fatalf("unexpected hover on avl.set: %+v", hov)
+	}
+
+	// 9. Document Symbols & Workspace Symbols
+	var docSyms []LSPDocumentSymbol
+	_ = json.Unmarshal(h.call("textDocument/documentSymbol", map[string]any{
+		"textDocument": map[string]any{"uri": storeURI},
+	}), &docSyms)
+	if len(docSyms) < 5 {
+		t.Fatalf("expected >=5 document symbols in store.ao, got %d", len(docSyms))
+	}
+	var wsSyms []LSPSymbolInformation
+	_ = json.Unmarshal(h.call("workspace/symbol", map[string]any{
+		"query": "GnoMachine",
+	}), &wsSyms)
+	if len(wsSyms) == 0 || wsSyms[0].Name != "GnoMachine" {
+		t.Fatalf("expected workspace/symbol to find GnoMachine, got %+v", wsSyms)
+	}
+
+	t.Logf("Indexed & queried full Aion repo (including 8,605-line machine.ao) in %v", time.Since(t0))
+}
+
+func TestLSPInterfacesCompletionInlayRename(t *testing.T) {
+	dir := t.TempDir()
+	code := `package demo
+
+// Speaker produces a greeting.
+type Speaker interface {
+    speak() str
+}
+
+type Dog struct {
+    name str
+}
+
+// Bark returns the dog's greeting.
+func (d Dog) speak() str {
+    return d.name
+}
+
+func greet(s Speaker) str {
+    msg := s.speak()
+    return msg
+}
+
+func run() str {
+    d := Dog{name: "rex"}
+    return greet(d)
+}
+`
+	filePath := filepath.Join(dir, "demo.ao")
+	if err := os.WriteFile(filePath, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := startTestLSP(t, dir)
+	uri := pathToURI(filePath)
+	h.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{
+			"uri":        uri,
+			"languageId": "aion",
+			"version":    1,
+			"text":       code,
+		},
+	})
+
+	// Go to Implementation on `Speaker` -> finds `Dog`
+	posSpeaker := findPosInText(t, code, "Speaker interface")
+	var impls []LSPLocation
+	_ = json.Unmarshal(h.call("textDocument/implementation", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     posSpeaker,
+	}), &impls)
+	if len(impls) != 1 {
+		t.Fatalf("expected 1 implementation (Dog) of Speaker, got %+v", impls)
+	}
+
+	// Go to Implementation on `Dog` -> finds `Speaker`
+	posDog := findPosInText(t, code, "Dog struct")
+	impls = nil
+	_ = json.Unmarshal(h.call("textDocument/implementation", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     posDog,
+	}), &impls)
+	if len(impls) != 1 {
+		t.Fatalf("expected 1 interface (Speaker) for Dog, got %+v", impls)
+	}
+
+	// Inlay hints: `msg := s.speak()` -> `: str`, `d := Dog{...}` -> `: Dog`
+	var hints []LSPInlayHint
+	_ = json.Unmarshal(h.call("textDocument/inlayHint", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"range": LSPRange{
+			Start: LSPPosition{Line: 0, Character: 0},
+			End:   LSPPosition{Line: 30, Character: 0},
+		},
+	}), &hints)
+	if len(hints) < 2 {
+		t.Fatalf("expected >=2 inlay hints, got %+v", hints)
+	}
+
+	// Dot completion on `d.` even mid-edit (when file has parse error!)
+	edited := strings.Replace(code, "return greet(d)", "d.\n    return greet(d)", 1)
+	h.notify("textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": uri, "version": 2},
+		"contentChanges": []map[string]any{{"text": edited}},
+	})
+	posDot := findPosInText(t, edited, "d.\n")
+	posDot.Character += 2
+	var comp LSPCompletionList
+	_ = json.Unmarshal(h.call("textDocument/completion", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     posDot,
+	}), &comp)
+	hasName, hasSpeak := false, false
+	for _, it := range comp.Items {
+		if it.Label == "name" {
+			hasName = true
+		}
+		if it.Label == "speak" {
+			hasSpeak = true
+		}
+	}
+	if !hasName || !hasSpeak {
+		t.Fatalf("expected dot-completion on d. to include field 'name' and method 'speak', got %+v", comp.Items)
+	}
+
+	// Rename local variable `msg` -> `greeting`
+	h.notify("textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": uri, "version": 3},
+		"contentChanges": []map[string]any{{"text": code}},
+	})
+	posMsg := findPosInText(t, code, "msg := s.speak()")
+	var edit *LSPWorkspaceEdit
+	_ = json.Unmarshal(h.call("textDocument/rename", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     posMsg,
+		"newName":      "greeting",
+	}), &edit)
+	if edit == nil || len(edit.Changes[uri]) != 2 {
+		t.Fatalf("expected 2 rename edits for msg, got %+v", edit)
+	}
+}

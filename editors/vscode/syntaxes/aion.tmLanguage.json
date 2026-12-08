@@ -1,0 +1,211 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Aion",
+  "scopeName": "source.aion",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#annotations" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#capabilities" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#calls" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.aion",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.aion",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.aion",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.aion",
+      "begin": "'",
+      "end": "'",
+      "patterns": [
+        {
+          "name": "constant.character.escape.aion",
+          "match": "\\\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)"
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "entity.name.tag.aion",
+          "match": "@[a-zA-Z_][a-zA-Z0-9_]*"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(package)\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.package.aion" },
+            "2": { "name": "entity.name.namespace.aion" }
+          }
+        },
+        {
+          "match": "\\b(type)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s+(struct|enum|interface)\\b",
+          "captures": {
+            "1": { "name": "keyword.type.aion" },
+            "2": { "name": "entity.name.type.aion" },
+            "3": { "name": "keyword.$3.aion storage.type.aion" }
+          }
+        },
+        {
+          "match": "\\b(enum)\\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.aion" },
+            "2": { "name": "entity.name.type.enum.aion" }
+          }
+        },
+        {
+          "match": "\\b(func|fn)\\s+(?:\\([^)]*\\)\\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\(|\\[)",
+          "captures": {
+            "1": { "name": "keyword.function.aion" },
+            "2": { "name": "entity.name.function.aion" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.aion",
+          "match": "\\b(if|else|for|while|switch|case|default|match|return|break|continue|defer)\\b"
+        },
+        {
+          "name": "keyword.control.contract.aion",
+          "match": "\\b(requires|ensures|invariant)\\b"
+        },
+        {
+          "name": "storage.type.modifier.aion",
+          "match": "\\b(mut|move|borrow|sink|scoped|pure|extern|region|with)\\b"
+        },
+        {
+          "name": "keyword.package.aion",
+          "match": "\\b(package|import)\\b"
+        },
+        {
+          "name": "keyword.function.aion",
+          "match": "\\b(func|fn)\\b"
+        },
+        {
+          "name": "keyword.const.aion",
+          "match": "\\bconst\\b"
+        },
+        {
+          "name": "keyword.var.aion",
+          "match": "\\b(var|let)\\b"
+        },
+        {
+          "name": "keyword.type.aion",
+          "match": "\\b(type|dim)\\b"
+        },
+        {
+          "name": "keyword.struct.aion",
+          "match": "\\b(struct|enum)\\b"
+        },
+        {
+          "name": "keyword.interface.aion",
+          "match": "\\binterface\\b"
+        }
+      ]
+    },
+    "capabilities": {
+      "patterns": [
+        {
+          "name": "support.class.capability.aion",
+          "match": "\\b(OS|Dir|Net|Clock|Rand|Spawn|IO)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.aion",
+          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bf16|bool|str)\\b"
+        },
+        {
+          "name": "support.type.generic.aion",
+          "match": "\\b(Ref|Map|Tensor)\\b"
+        },
+        {
+          "name": "entity.name.type.aion",
+          "match": "\\b[A-Z][a-zA-Z0-9_]*\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.aion",
+          "match": "\\b(true|false|nil|iota|result)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.aion",
+          "match": "\\b(len|cap|make|new|is_nil|append|push|map_get|map_set|map_has|map_del|map_keys|str_concat|str_slice|str_cmp|str_to_bytes|bytes_to_str|i64_to_str|f64_to_str|str_to_f64|f64_from_bits|f64_to_bits|f64_is_nan|f64_is_inf|f64_nan|f64_inf|sha256_hex|ed25519_pubkey|ed25519_sign|ed25519_verify|proof_assert|wrap_add|wrap_sub|wrap_mul|sqrt|rsqrt|exp|log|sin|cos|pow|print_i64|print_f64|print_str|println|args_len|args_get)\\b(?=\\s*\\()"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.aion",
+          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.aion",
+          "match": "\\b[0-9]+\\.[0-9]+([eE][+-]?[0-9]+)?\\b|\\b[0-9]+[eE][+-]?[0-9]+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.aion",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.call.aion" }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.aion",
+          "match": ":=|=>|->|\\+\\+|--|\\+=|-=|==|!=|<=|>=|&&|\\|\\||<<|>>|[+\\-*/%=<>!&|^]"
+        }
+      ]
+    }
+  }
+}

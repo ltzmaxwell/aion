@@ -1,4 +1,4 @@
-.PHONY: build aionc gnovm gnovm-test run examples playground docs verify clean
+.PHONY: build aionc gnovm gnovm-test lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 GNOVM := ./bin/gnovm
@@ -39,6 +39,24 @@ docs: aionc
 
 verify:
 	@bash eval/verify.sh
+
+lsp-test: aionc
+	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -v -run TestLSP .
+
+vscode-vsix: aionc
+	@python3 scripts/package_vsix.py
+
+vscode-install: vscode-vsix
+	@CODE_BIN=$$(command -v code 2>/dev/null || echo "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"); \
+	if [ -x "$$CODE_BIN" ]; then \
+		"$$CODE_BIN" --install-extension bin/aion-0.1.0.vsix --force; \
+	else \
+		mkdir -p "$(HOME)/.vscode/extensions"; \
+		rm -rf "$(HOME)/.vscode/extensions/aion-lang.aion-0.1.0"; \
+		cp -R editors/vscode "$(HOME)/.vscode/extensions/aion-lang.aion-0.1.0"; \
+	fi
+	@echo "Installed Aion VS Code extension. Reload VS Code (Cmd+Shift+P -> Developer: Reload Window) to activate."
 
 clean:
 	@rm -rf bin/

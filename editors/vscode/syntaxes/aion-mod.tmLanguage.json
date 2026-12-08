@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Aion Module",
+  "scopeName": "source.aion-mod",
+  "patterns": [
+    {
+      "name": "comment.line.aion-mod",
+      "match": "(//|#).*$"
+    },
+    {
+      "name": "keyword.other.aion-mod",
+      "match": "^\\s*(module|aion|certs|caps)\\b"
+    },
+    {
+      "name": "constant.language.aion-mod",
+      "match": "\\b(strict|auto|manual)\\b"
+    },
+    {
+      "name": "constant.numeric.version.aion-mod",
+      "match": "\\b[0-9]+\\.[0-9]+(\\.[0-9]+)?\\b"
+    }
+  ]
+}
