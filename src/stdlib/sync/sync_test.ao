@@ -1,0 +1,61 @@
+package sync
+
+func test_waitgroup_once_atomic_and_event() {
+    // 1. WaitGroup + AtomicI64 across 4 worker threads
+    wg := wg_new()
+    counter := atomic_i64_new(0)
+    once := once_new()
+    once_runs := atomic_i64_new(0)
+
+    assert(wg_add(wg, 4), "wg_add 4")
+    t1 := thread_spawn(func() i64 {
+        _ = once_do(once, func() i64 {
+            _ = atomic_add(once_runs, 1)
+            return 0
+        })
+        _ = atomic_add(counter, 10)
+        _ = wg_done(wg)
+        return 0
+    })
+    t2 := thread_spawn(func() i64 {
+        _ = once_do(once, func() i64 {
+            _ = atomic_add(once_runs, 1)
+            return 0
+        })
+        _ = atomic_add(counter, 20)
+        _ = wg_done(wg)
+        return 0
+    })
+    t3 := thread_spawn(func() i64 {
+        _ = atomic_add(counter, 30)
+        _ = wg_done(wg)
+        return 0
+    })
+    t4 := thread_spawn(func() i64 {
+        _ = atomic_add(counter, 40)
+        _ = wg_done(wg)
+        return 0
+    })
+
+    assert(wg_wait_timeout(wg, 2000), "wg_wait_timeout succeeds")
+    assert(thread_join(t1) == 0 && thread_join(t2) == 0 && thread_join(t3) == 0 && thread_join(t4) == 0, "join workers")
+    assert(atomic_load(counter) == 100, "atomic counter == 100")
+    assert(atomic_load(once_runs) == 1, "once ran exactly once")
+    assert(atomic_cas(counter, 100, 250), "cas 100->250")
+    assert(!atomic_cas(counter, 100, 300), "cas stale rejected")
+    assert(atomic_load(counter) == 250, "atomic counter == 250")
+
+    // 2. Event latch works with chan_select and event_wait
+    ev := event_new()
+    assert(!event_is_set(ev), "event initially unset")
+    assert(!event_wait(ev, 10), "event_wait times out when unset")
+    setter := thread_spawn(func() i64 {
+        _ = sleep_ms(10)
+        _ = event_set(ev)
+        return 0
+    })
+    ch_other := make(Chan[i64], 1)
+    idx := chan_select(2000, event_chan(ev), ch_other)
+    assert(idx == 0 && event_is_set(ev), "chan_select woke on event")
+    assert(thread_join(setter) == 0, "join setter")
+}

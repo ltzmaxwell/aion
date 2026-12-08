@@ -1,0 +1,325 @@
+package crypto
+
+// RFC 8439 Poly1305 & ChaCha20-Poly1305 AEAD in pure zero-GC Aion.
+// Uses constant-time 5x26-bit limb Poly1305 (max partial product ~5*2^52 << 2^63-1).
+
+func aead_valid_params(key_len i64, nonce_len i64) bool
+    nopanic
+    requires key_len >= 0 && nonce_len >= 0
+    ensures !result || (key_len == 32 && nonce_len == 12)
+    ensures result || key_len != 32 || nonce_len != 12
+{
+    if key_len != 32 {
+        return false
+    }
+    if nonce_len != 12 {
+        return false
+    }
+    return true
+}
+
+func aead_sealed_len(pt_len i64) i64
+    nopanic
+    requires pt_len >= 0 && pt_len <= 1073741824
+    ensures result == pt_len + 16
+    ensures result >= 16
+{
+    return pt_len + 16
+}
+
+func aead_pad16_len(n i64) i64
+    nopanic
+    requires n >= 0 && n <= 1073741824
+    ensures result >= 0 && result <= 15
+{
+    rem := n % 16
+    if rem >= 1 && rem <= 15 {
+        return 16 - rem
+    }
+    return 0
+}
+
+func push_le64(mut out []u8, v i64) {
+    var x u64 = u64(v)
+    var i i64 = 0
+    for i < 8 {
+        push(mut out, u8(i64(x & u64(0xFF))))
+        x = x >> u64(8)
+        i++
+    }
+}
+
+func poly_load_le32_i64(b []u8, off i64) i64 {
+    return i64(b[off]) | (i64(b[off + 1]) << 8) | (i64(b[off + 2]) << 16) | (i64(b[off + 3]) << 24)
+}
+
+func poly1305_mac(key []u8, msg []u8) ([]u8, bool) {
+    if len(key) != 32 {
+        return make([]u8, 0), false
+    }
+    // Clamp r (first 16 bytes of key) per RFC 8439 Section 2.5.
+    var rb []u8 = make([]u8, 16)
+    var i i64 = 0
+    for i < 16 {
+        rb[i] = key[i]
+        i++
+    }
+    rb[3] = u8(i64(rb[3]) & 15)
+    rb[7] = u8(i64(rb[7]) & 15)
+    rb[11] = u8(i64(rb[11]) & 15)
+    rb[15] = u8(i64(rb[15]) & 15)
+    rb[4] = u8(i64(rb[4]) & 252)
+    rb[8] = u8(i64(rb[8]) & 252)
+    rb[12] = u8(i64(rb[12]) & 252)
+
+    // Unpack clamped r into 5 radix-2^26 limbs.
+    r0 := poly_load_le32_i64(rb, 0) & 0x03ffffff
+    r1 := (poly_load_le32_i64(rb, 3) >> 2) & 0x03ffffff
+    r2 := (poly_load_le32_i64(rb, 6) >> 4) & 0x03ffffff
+    r3 := (poly_load_le32_i64(rb, 9) >> 6) & 0x03ffffff
+    r4 := (poly_load_le32_i64(rb, 12) >> 8) & 0x03ffffff
+
+    s1 := r1 * 5
+    s2 := r2 * 5
+    s3 := r3 * 5
+    s4 := r4 * 5
+
+    var h0 i64 = 0
+    var h1 i64 = 0
+    var h2 i64 = 0
+    var h3 i64 = 0
+    var h4 i64 = 0
+
+    var mlen i64 = len(msg)
+    var off i64 = 0
+    for off < mlen {
+        var blen i64 = mlen - off
+        if blen > 16 {
+            blen = 16
+        }
+        var blk []u8 = make([]u8, 17)
+        var j i64 = 0
+        for j < blen {
+            blk[j] = msg[off + j]
+            j++
+        }
+        blk[blen] = u8(1)
+
+        // Add block (5 radix-2^26 limbs) into accumulator h.
+        t0 := poly_load_le32_i64(blk, 0) & 0x03ffffff
+        t1 := (poly_load_le32_i64(blk, 3) >> 2) & 0x03ffffff
+        t2 := (poly_load_le32_i64(blk, 6) >> 4) & 0x03ffffff
+        t3 := (poly_load_le32_i64(blk, 9) >> 6) & 0x03ffffff
+        t4 := (poly_load_le32_i64(blk, 12) >> 8) | (i64(blk[16]) << 24)
+
+        h0 = h0 + t0
+        h1 = h1 + t1
+        h2 = h2 + t2
+        h3 = h3 + t3
+        h4 = h4 + t4
+
+        // Multiply h * r mod (2^130 - 5).
+        var d0 i64 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        var d1 i64 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        var d2 i64 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        var d3 i64 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        var d4 i64 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+        // Partial reduction mod 2^130 - 5.
+        var c i64 = d0 >> 26
+        h0 = d0 & 0x03ffffff
+        d1 = d1 + c
+        c = d1 >> 26
+        h1 = d1 & 0x03ffffff
+        d2 = d2 + c
+        c = d2 >> 26
+        h2 = d2 & 0x03ffffff
+        d3 = d3 + c
+        c = d3 >> 26
+        h3 = d3 & 0x03ffffff
+        d4 = d4 + c
+        c = d4 >> 26
+        h4 = d4 & 0x03ffffff
+        h0 = h0 + c * 5
+        c = h0 >> 26
+        h0 = h0 & 0x03ffffff
+        h1 = h1 + c
+
+        off = off + blen
+    }
+
+    // Full carry propagation.
+    var c i64 = h1 >> 26
+    h1 = h1 & 0x03ffffff
+    h2 = h2 + c
+    c = h2 >> 26
+    h2 = h2 & 0x03ffffff
+    h3 = h3 + c
+    c = h3 >> 26
+    h3 = h3 & 0x03ffffff
+    h4 = h4 + c
+    c = h4 >> 26
+    h4 = h4 & 0x03ffffff
+    h0 = h0 + c * 5
+    c = h0 >> 26
+    h0 = h0 & 0x03ffffff
+    h1 = h1 + c
+
+    // Constant-time compute g = h + 5 - 2^130 and select g if h >= 2^130 - 5.
+    var g0 i64 = h0 + 5
+    c = g0 >> 26
+    g0 = g0 & 0x03ffffff
+    var g1 i64 = h1 + c
+    c = g1 >> 26
+    g1 = g1 & 0x03ffffff
+    var g2 i64 = h2 + c
+    c = g2 >> 26
+    g2 = g2 & 0x03ffffff
+    var g3 i64 = h3 + c
+    c = g3 >> 26
+    g3 = g3 & 0x03ffffff
+    var g4 i64 = h4 + c - (1 << 26)
+
+    // use_g == 1 iff g4 >= 0 (i.e. h >= 2^130 - 5); branchless constant-time mask.
+    var use_g i64 = 1 - ((g4 >> 63) & 1)
+    var mask i64 = 0 - use_g
+    h0 = h0 ^ (mask & (h0 ^ g0))
+    h1 = h1 ^ (mask & (h1 ^ g1))
+    h2 = h2 ^ (mask & (h2 ^ g2))
+    h3 = h3 ^ (mask & (h3 ^ g3))
+    h4 = h4 ^ (mask & (h4 ^ g4))
+
+    // Pack h into four 32-bit little-endian words and add pad s = key[16..31].
+    w0 := (h0 | (h1 << 26)) & 0xffffffff
+    w1 := ((h1 >> 6) | (h2 << 20)) & 0xffffffff
+    w2 := ((h2 >> 12) | (h3 << 14)) & 0xffffffff
+    w3 := ((h3 >> 18) | (h4 << 8)) & 0xffffffff
+
+    f0 := w0 + poly_load_le32_i64(key, 16)
+    f1 := w1 + poly_load_le32_i64(key, 20) + (f0 >> 32)
+    f2 := w2 + poly_load_le32_i64(key, 24) + (f1 >> 32)
+    f3 := w3 + poly_load_le32_i64(key, 28) + (f2 >> 32)
+
+    var tag []u8 = make([]u8, 0)
+    push_le32(mut tag, u64(f0 & 0xffffffff))
+    push_le32(mut tag, u64(f1 & 0xffffffff))
+    push_le32(mut tag, u64(f2 & 0xffffffff))
+    push_le32(mut tag, u64(f3 & 0xffffffff))
+    return tag, true
+}
+
+func poly1305_verify(key []u8, msg []u8, tag []u8) bool {
+    if len(tag) != 16 {
+        return false
+    }
+    calc, ok := poly1305_mac(key, msg)
+    if !ok {
+        return false
+    }
+    return constant_time_eq(calc, tag)
+}
+
+func aead_build_mac_data(aad []u8, ct []u8) []u8 {
+    var mac_in []u8 = make([]u8, 0)
+    var alen i64 = len(aad)
+    if alen < 0 || alen > 1073741824 {
+        return mac_in
+    }
+    var clen i64 = len(ct)
+    if clen < 0 || clen > 1073741824 {
+        return mac_in
+    }
+    var i i64 = 0
+    for i < alen {
+        push(mut mac_in, aad[i])
+        i++
+    }
+    ap := aead_pad16_len(alen)
+    i = 0
+    for i < ap {
+        push(mut mac_in, u8(0))
+        i++
+    }
+    i = 0
+    for i < clen {
+        push(mut mac_in, ct[i])
+        i++
+    }
+    cp := aead_pad16_len(clen)
+    i = 0
+    for i < cp {
+        push(mut mac_in, u8(0))
+        i++
+    }
+    push_le64(mut mac_in, alen)
+    push_le64(mut mac_in, clen)
+    return mac_in
+}
+
+func chacha20poly1305_otk(key []u8, nonce []u8) []u8 {
+    blk0 := chacha20_block(key, u64(0), nonce)
+    var otk []u8 = make([]u8, 32)
+    var i i64 = 0
+    for i < 32 {
+        otk[i] = blk0[i]
+        i++
+    }
+    return otk
+}
+
+// chacha20poly1305_seal encrypts `plaintext` with `aad` under 32-byte `key` and 12-byte `nonce`,
+// returning `ciphertext || 16-byte tag` per RFC 8439 Section 2.8.
+func chacha20poly1305_seal(key []u8, nonce []u8, plaintext []u8, aad []u8) ([]u8, bool) {
+    if !aead_valid_params(len(key), len(nonce)) {
+        return make([]u8, 0), false
+    }
+    otk := chacha20poly1305_otk(key, nonce)
+    ct, cok := chacha20_xor(key, nonce, u32(1), plaintext)
+    if !cok {
+        return make([]u8, 0), false
+    }
+    mac_in := aead_build_mac_data(aad, ct)
+    tag, tok := poly1305_mac(otk, mac_in)
+    if !tok {
+        return make([]u8, 0), false
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(ct) {
+        push(mut out, ct[i])
+        i++
+    }
+    i = 0
+    for i < 16 {
+        push(mut out, tag[i])
+        i++
+    }
+    return out, true
+}
+
+// chacha20poly1305_open authenticates and decrypts `sealed` (`ciphertext || 16-byte tag`)
+// in constant time before exposing any plaintext bytes.
+func chacha20poly1305_open(key []u8, nonce []u8, sealed []u8, aad []u8) ([]u8, bool) {
+    if !aead_valid_params(len(key), len(nonce)) || len(sealed) < 16 {
+        return make([]u8, 0), false
+    }
+    ct_len := len(sealed) - 16
+    var ct []u8 = make([]u8, ct_len)
+    var i i64 = 0
+    for i < ct_len {
+        ct[i] = sealed[i]
+        i++
+    }
+    var got_tag []u8 = make([]u8, 16)
+    i = 0
+    for i < 16 {
+        got_tag[i] = sealed[ct_len + i]
+        i++
+    }
+    otk := chacha20poly1305_otk(key, nonce)
+    mac_in := aead_build_mac_data(aad, ct)
+    if !poly1305_verify(otk, mac_in, got_tag) {
+        return make([]u8, 0), false
+    }
+    return chacha20_xor(key, nonce, u32(1), ct)
+}

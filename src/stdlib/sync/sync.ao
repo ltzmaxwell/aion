@@ -1,0 +1,212 @@
+package sync
+
+// Zero-GC thread-safe concurrency primitives built on Aion's typed Mutex[T] & Chan[T]:
+// WaitGroup, Once, AtomicI64, and Event (select-compatible one-shot latch).
+
+const SYNC_MAX_COUNT i64 = 1000000000
+
+// Verified WaitGroup counter transition: guarantees non-negative count and no overflow.
+func wg_next_count(cur i64, delta i64) (i64, bool)
+    nopanic
+    requires cur >= 0 && cur <= SYNC_MAX_COUNT
+    requires delta >= -SYNC_MAX_COUNT && delta <= SYNC_MAX_COUNT
+    ensures r0 >= 0 && r0 <= SYNC_MAX_COUNT
+    ensures r1 ==> (cur + delta >= 0 && cur + delta <= SYNC_MAX_COUNT && r0 == cur + delta)
+    ensures !r1 ==> r0 == cur
+{
+    if delta < 0 {
+        need := 0 - delta
+        if cur < need {
+            return cur, false
+        }
+        return cur - need, true
+    }
+    if delta > SYNC_MAX_COUNT - cur {
+        return cur, false
+    }
+    return cur + delta, true
+}
+
+type WgState struct {
+    count  i64
+    closed i64
+}
+
+type WaitGroup struct {
+    mu      Mutex[WgState]
+    done_ch Chan[i64]
+}
+
+func wg_new() WaitGroup {
+    return WaitGroup{
+        mu: make(Mutex[WgState], WgState{count: 0, closed: 0}),
+        done_ch: make(Chan[i64], 1),
+    }
+}
+
+func wg_add(wg WaitGroup, delta i64) bool {
+    if delta < -SYNC_MAX_COUNT || delta > SYNC_MAX_COUNT {
+        return false
+    }
+    var should_close i64 = 0
+    var ok_out bool = false
+    with mut st := wg.mu {
+        cur := st.count
+        if st.closed == 0 {
+            if cur >= 0 {
+                if cur <= SYNC_MAX_COUNT {
+                    next, ok := wg_next_count(cur, delta)
+                    if ok {
+                        st.count = next
+                        ok_out = true
+                        if next == 0 && delta < 0 {
+                            st.closed = 1
+                            should_close = 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if should_close == 1 {
+        _ = chan_close(wg.done_ch)
+    }
+    return ok_out
+}
+
+func wg_done(wg WaitGroup) bool {
+    return wg_add(wg, -1)
+}
+
+func wg_count(wg WaitGroup) i64 {
+    st := mutex_get(wg.mu)
+    return st.count
+}
+
+func wg_wait(wg WaitGroup) i64 {
+    st := mutex_get(wg.mu)
+    if st.count == 0 {
+        return 0
+    }
+    _, _ = chan_recv(wg.done_ch)
+    return 0
+}
+
+func wg_wait_timeout(wg WaitGroup, timeout_ms i64) bool {
+    st := mutex_get(wg.mu)
+    if st.count == 0 {
+        return true
+    }
+    _, _ = chan_recv_timeout(wg.done_ch, timeout_ms)
+    st2 := mutex_get(wg.mu)
+    return st2.count == 0
+}
+
+type Once struct {
+    mu Mutex[i64]
+}
+
+func once_new() Once {
+    return Once{mu: make(Mutex[i64], 0)}
+}
+
+func once_claim(o Once) bool {
+    var won bool = false
+    with mut done := o.mu {
+        if done == 0 {
+            done = 1
+            won = true
+        }
+    }
+    return won
+}
+
+func once_do(o Once, fn func() i64) bool {
+    var ran bool = false
+    with mut done := o.mu {
+        if done == 0 {
+            _ = fn()
+            done = 1
+            ran = true
+        }
+    }
+    return ran
+}
+
+type AtomicI64 struct {
+    mu Mutex[i64]
+}
+
+func atomic_i64_new(init i64) AtomicI64 {
+    return AtomicI64{mu: make(Mutex[i64], init)}
+}
+
+func atomic_load(a AtomicI64) i64 {
+    return mutex_get(a.mu)
+}
+
+func atomic_store(a AtomicI64, val i64) i64 {
+    return mutex_set(a.mu, val)
+}
+
+func atomic_add(a AtomicI64, delta i64) i64 {
+    var out i64 = 0
+    with mut v := a.mu {
+        v = v + delta
+        out = v
+    }
+    return out
+}
+
+func atomic_cas(a AtomicI64, expected i64, desired i64) bool {
+    var swapped bool = false
+    with mut v := a.mu {
+        if v == expected {
+            v = desired
+            swapped = true
+        }
+    }
+    return swapped
+}
+
+type Event struct {
+    mu Mutex[i64]
+    ch Chan[i64]
+}
+
+func event_new() Event {
+    return Event{
+        mu: make(Mutex[i64], 0),
+        ch: make(Chan[i64], 1),
+    }
+}
+
+func event_set(e Event) bool {
+    var changed bool = false
+    with mut flag := e.mu {
+        if flag == 0 {
+            flag = 1
+            changed = true
+        }
+    }
+    if changed {
+        _ = chan_close(e.ch)
+    }
+    return changed
+}
+
+func event_is_set(e Event) bool {
+    return mutex_get(e.mu) == 1
+}
+
+func event_chan(e Event) Chan[i64] {
+    return e.ch
+}
+
+func event_wait(e Event, timeout_ms i64) bool {
+    if event_is_set(e) {
+        return true
+    }
+    _, _ = chan_recv_timeout(e.ch, timeout_ms)
+    return event_is_set(e)
+}

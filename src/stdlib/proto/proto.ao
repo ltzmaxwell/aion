@@ -1,0 +1,347 @@
+package proto
+
+// Protobuf3 / TM2-compatible binary wire codec with formally verified framing & bounds kernels.
+// Supports varints, zigzag sint64, fixed32/fixed64, bytes/strings, nested submessages,
+// packed repeated varints, and forward-compatible unknown-field skipping.
+
+const WIRE_VARINT i64 = 0
+const WIRE_FIXED64 i64 = 1
+const WIRE_BYTES i64 = 2
+const WIRE_FIXED32 i64 = 5
+
+const MAX_FIELD_NUM i64 = 536870911
+const MAX_WIRE_LEN i64 = 1073741824
+
+// Verified Protobuf wire tag encoder: `(field_num << 3) | wire_type`, overflow-free.
+func tag_encode(field_num i64, wire_type i64) i64
+    nopanic
+    requires field_num >= 1 && field_num <= MAX_FIELD_NUM
+    requires wire_type >= 0 && wire_type <= 7
+    ensures result == field_num * 8 + wire_type
+    ensures result >= 8
+{
+    return field_num * 8 + wire_type
+}
+
+// Verified fixed-width read guard (`fixed32` = 4 bytes, `fixed64` = 8 bytes).
+func fixed_slice_ok(pos i64, width i64, total i64) bool
+    nopanic
+    requires pos >= 0 && total >= 0 && width >= 0 && width <= 64
+    ensures !result || (pos <= total && width <= total - pos)
+    ensures result || pos > total || width > total - pos
+{
+    if pos > total {
+        return false
+    }
+    if width > total - pos {
+        return false
+    }
+    return true
+}
+
+// Verified length-delimited payload guard (overflow-free: `n <= total - pos`).
+func len_delim_ok(pos i64, n i64, total i64) bool
+    nopanic
+    requires pos >= 0 && total >= 0 && total <= MAX_WIRE_LEN
+    ensures !result || (n >= 0 && pos <= total && n <= total - pos)
+    ensures result || n < 0 || pos > total || n > total - pos
+{
+    if n < 0 {
+        return false
+    }
+    if pos > total {
+        return false
+    }
+    if n > total - pos {
+        return false
+    }
+    return true
+}
+
+func zigzag_encode(v i64) i64 {
+    if v >= 0 {
+        return v * 2
+    }
+    return (0 - v) * 2 - 1
+}
+
+func zigzag_decode(u i64) i64 {
+    if (u & 1) == 0 {
+        return u >> 1
+    }
+    return 0 - ((u >> 1) + 1)
+}
+
+// --- Encoder ---
+
+func append_uvarint(mut buf []u8, v i64) i64 {
+    var x u64 = u64(v)
+    var written i64 = 0
+    for x >= u64(128) {
+        push(mut buf, u8(i64((x & u64(127)) | u64(128))))
+        x = x >> u64(7)
+        written = written + 1
+    }
+    push(mut buf, u8(i64(x)))
+    return written + 1
+}
+
+func append_tag(mut buf []u8, field_num i64, wire_type i64) bool {
+    if field_num < 1 || field_num > MAX_FIELD_NUM {
+        return false
+    }
+    if wire_type < 0 || wire_type > 7 {
+        return false
+    }
+    tag := tag_encode(field_num, wire_type)
+    _ = append_uvarint(mut buf, tag)
+    return true
+}
+
+func append_varint_field(mut buf []u8, field_num i64, v i64) bool {
+    if !append_tag(mut buf, field_num, WIRE_VARINT) {
+        return false
+    }
+    _ = append_uvarint(mut buf, v)
+    return true
+}
+
+func append_sint64_field(mut buf []u8, field_num i64, v i64) bool {
+    return append_varint_field(mut buf, field_num, zigzag_encode(v))
+}
+
+func append_bool_field(mut buf []u8, field_num i64, b bool) bool {
+    var iv i64 = 0
+    if b {
+        iv = 1
+    }
+    return append_varint_field(mut buf, field_num, iv)
+}
+
+func append_fixed32_field(mut buf []u8, field_num i64, v i64) bool {
+    if !append_tag(mut buf, field_num, WIRE_FIXED32) {
+        return false
+    }
+    var x u64 = u64(v)
+    var i i64 = 0
+    for i < 4 {
+        push(mut buf, u8(i64(x & u64(255))))
+        x = x >> u64(8)
+        i++
+    }
+    return true
+}
+
+func append_fixed64_field(mut buf []u8, field_num i64, v i64) bool {
+    if !append_tag(mut buf, field_num, WIRE_FIXED64) {
+        return false
+    }
+    var x u64 = u64(v)
+    var i i64 = 0
+    for i < 8 {
+        push(mut buf, u8(i64(x & u64(255))))
+        x = x >> u64(8)
+        i++
+    }
+    return true
+}
+
+func append_bytes_field(mut buf []u8, field_num i64, data []u8) bool {
+    if !append_tag(mut buf, field_num, WIRE_BYTES) {
+        return false
+    }
+    _ = append_uvarint(mut buf, len(data))
+    var i i64 = 0
+    for i < len(data) {
+        push(mut buf, data[i])
+        i++
+    }
+    return true
+}
+
+func append_string_field(mut buf []u8, field_num i64, s str) bool {
+    return append_bytes_field(mut buf, field_num, str_to_bytes(s))
+}
+
+func append_message_field(mut buf []u8, field_num i64, sub []u8) bool {
+    return append_bytes_field(mut buf, field_num, sub)
+}
+
+func append_packed_varints(mut buf []u8, field_num i64, vals []i64) bool {
+    var inner []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(vals) {
+        _ = append_uvarint(mut inner, vals[i])
+        i++
+    }
+    return append_bytes_field(mut buf, field_num, inner)
+}
+
+// --- Decoder ---
+
+type Reader struct {
+    data []u8
+    pos  i64
+}
+
+func reader_new(data []u8) Reader {
+    return Reader{data: data, pos: 0}
+}
+
+func reader_eof(r Reader) bool {
+    return r.pos >= len(r.data)
+}
+
+func reader_remaining(r Reader) i64 {
+    if r.pos >= len(r.data) {
+        return 0
+    }
+    return len(r.data) - r.pos
+}
+
+func read_uvarint(mut r Reader) (i64, bool) {
+    var res u64 = u64(0)
+    var shift u64 = u64(0)
+    var n i64 = len(r.data)
+    var steps i64 = 0
+    for r.pos < n && steps < 10 {
+        b := u64(r.data[r.pos])
+        r.pos = r.pos + 1
+        res = res | ((b & u64(127)) << shift)
+        if b < u64(128) {
+            return i64(res), true
+        }
+        shift = shift + u64(7)
+        steps = steps + 1
+    }
+    return 0, false
+}
+
+func read_tag(mut r Reader) (i64, i64, bool) {
+    tag, ok := read_uvarint(mut r)
+    if !ok || tag < 8 {
+        return 0, 0, false
+    }
+    wtype := tag & 7
+    fnum := tag >> 3
+    if fnum < 1 || fnum > MAX_FIELD_NUM {
+        return 0, 0, false
+    }
+    return fnum, wtype, true
+}
+
+func read_sint64(mut r Reader) (i64, bool) {
+    u, ok := read_uvarint(mut r)
+    if !ok {
+        return 0, false
+    }
+    return zigzag_decode(u), true
+}
+
+func read_bool(mut r Reader) (bool, bool) {
+    u, ok := read_uvarint(mut r)
+    if !ok {
+        return false, false
+    }
+    return u != 0, true
+}
+
+func read_fixed32(mut r Reader) (i64, bool) {
+    p := r.pos
+    tot := len(r.data)
+    if p < 0 || tot < 0 {
+        return 0, false
+    }
+    if !fixed_slice_ok(p, 4, tot) {
+        return 0, false
+    }
+    v := i64(r.data[p]) | (i64(r.data[p + 1]) << 8) | (i64(r.data[p + 2]) << 16) | (i64(r.data[p + 3]) << 24)
+    r.pos = p + 4
+    return v, true
+}
+
+func read_fixed64(mut r Reader) (i64, bool) {
+    p := r.pos
+    tot := len(r.data)
+    if p < 0 || tot < 0 {
+        return 0, false
+    }
+    if !fixed_slice_ok(p, 8, tot) {
+        return 0, false
+    }
+    var acc u64 = u64(0)
+    var i i64 = 0
+    for i < 8 {
+        acc = acc | (u64(r.data[p + i]) << u64(i * 8))
+        i++
+    }
+    r.pos = p + 8
+    return i64(acc), true
+}
+
+func read_bytes(mut r Reader) ([]u8, bool) {
+    n, ok := read_uvarint(mut r)
+    if !ok {
+        return make([]u8, 0), false
+    }
+    p := r.pos
+    tot := len(r.data)
+    if p < 0 || tot < 0 || tot > MAX_WIRE_LEN {
+        return make([]u8, 0), false
+    }
+    if !len_delim_ok(p, n, tot) {
+        return make([]u8, 0), false
+    }
+    var out []u8 = make([]u8, n)
+    var i i64 = 0
+    for i < n {
+        out[i] = r.data[p + i]
+        i++
+    }
+    r.pos = p + n
+    return out, true
+}
+
+func read_string(mut r Reader) (str, bool) {
+    bs, ok := read_bytes(mut r)
+    if !ok {
+        return "", false
+    }
+    return bytes_to_str(bs), true
+}
+
+func read_packed_varints(mut r Reader) ([]i64, bool) {
+    bs, ok := read_bytes(mut r)
+    if !ok {
+        return make([]i64, 0), false
+    }
+    var sub Reader = reader_new(bs)
+    var out []i64 = make([]i64, 0)
+    for !reader_eof(sub) {
+        v, vok := read_uvarint(mut sub)
+        if !vok {
+            return make([]i64, 0), false
+        }
+        push(mut out, v)
+    }
+    return out, true
+}
+
+func skip_field(mut r Reader, wire_type i64) bool {
+    switch wire_type {
+    case WIRE_VARINT:
+        _, ok := read_uvarint(mut r)
+        return ok
+    case WIRE_FIXED64:
+        _, ok := read_fixed64(mut r)
+        return ok
+    case WIRE_BYTES:
+        _, ok := read_bytes(mut r)
+        return ok
+    case WIRE_FIXED32:
+        _, ok := read_fixed32(mut r)
+        return ok
+    default:
+        return false
+    }
+}

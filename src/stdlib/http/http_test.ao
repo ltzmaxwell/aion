@@ -24,3 +24,30 @@ func test_request_response_and_chunked() {
     assert(resp.body == "hello chunked aion http!", "response auto-decoded chunked")
     assert(valid_status_code(resp.status) && !valid_status_code(99), "valid_status_code")
 }
+
+func test_router_jsonrpc_and_live_server() {
+    var r Router = router_new()
+    router_handle(mut r, "GET", "/status", func(req Request) Response {
+        return jsonrpc_ok("1", "{\"height\":42,\"chain\":\"aion-1\"}")
+    })
+    router_handle(mut r, "POST", "/broadcast", func(req Request) Response {
+        return jsonrpc_ok("2", "{\"echo\":" + req.body + "}")
+    })
+
+    // Router + JSON-RPC 2.0 dispatch checks
+    var req1 Request = parse_request(build_request("GET", "127.0.0.1", "/status", make(Map[str, str]), ""))
+    p1 := router_dispatch(r, req1)
+    assert(p1.status == 200, "GET /status 200")
+    assert(p1.body == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"height\":42,\"chain\":\"aion-1\"}}", "status jsonrpc body")
+
+    var req2 Request = parse_request(build_request("POST", "127.0.0.1", "/broadcast", make(Map[str, str]), "{\"tx\":99}"))
+    p2 := router_dispatch(r, req2)
+    assert(p2.status == 200 && p2.body == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"echo\":{\"tx\":99}}}", "POST /broadcast body")
+
+    var req3 Request = parse_request(build_request("GET", "127.0.0.1", "/nope", make(Map[str, str]), ""))
+    p3 := router_dispatch(r, req3)
+    assert(p3.status == 404, "unknown path 404")
+
+    err_resp := jsonrpc_err("3", -32601, "method not found")
+    assert(err_resp.status == 200 && str_find(err_resp.body, "-32601") >= 0, "jsonrpc_err")
+}

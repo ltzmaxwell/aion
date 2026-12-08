@@ -8,4 +8,15 @@ func test_sprint_and_sprintf() {
     assert(sprintf1("hello %s!", "aion") == "hello aion!", "sprintf1")
     assert(sprintf2("%s=%s", "ver", "0.7") == "ver=0.7", "sprintf2")
     assert(sprintf3("%s:%s:%s", "a", "b", "c") == "a:b:c", "sprintf3")
+    assert(sprint_hex(255, false) == "ff" && sprint_hex(255, true) == "FF", "sprint_hex")
+    assert(pad_left("42", 5, "0") == "00042", "pad_left")
+    assert(pad_right("hi", 5, ".") == "hi...", "pad_right")
+
+    var fa []FmtArg = make([]FmtArg, 0)
+    push(mut fa, FmtArg.Str("tm2"))
+    push(mut fa, FmtArg.Int(42))
+    push(mut fa, FmtArg.Int(255))
+    push(mut fa, FmtArg.Bool(true))
+    out := format("node=%q h=%d hex=0x%X ok=%t 100%%", fa)
+    assert(out == "node=\"tm2\" h=42 hex=0xFF ok=true 100%", "typed format")
 }

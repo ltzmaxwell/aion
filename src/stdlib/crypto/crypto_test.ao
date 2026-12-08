@@ -63,3 +63,92 @@ func test_hmac_hkdf_and_chacha20_rfcs() {
     dec, dok := chacha20_xor(key, nonce, u32(1), ct)
     assert(dok && constant_time_eq(dec, pt), "chacha20 decrypt roundtrip")
 }
+
+func test_poly1305_and_aead_rfc8439() {
+    // RFC 8439 Section 2.5.2 Poly1305 Test Vector
+    pkey := hex_to_bytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+    pmsg := str_to_bytes("Cryptographic Forum Research Group")
+    tag, ok := poly1305_mac(pkey, pmsg)
+    assert(ok, "poly1305 ok")
+    assert(bytes_to_hex(tag) == "a8061dc1305136c6c22b8baf0c0127a9", "RFC 8439 Poly1305 vector")
+    assert(poly1305_verify(pkey, pmsg, tag), "poly1305 verify true")
+    var bad_tag []u8 = hex_to_bytes("a8061dc1305136c6c22b8baf0c0127a8")
+    assert(!poly1305_verify(pkey, pmsg, bad_tag), "poly1305 verify tampered")
+
+    // RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD Test Vector
+    akey := hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    anonce := hex_to_bytes("070000004041424344454647")
+    aad := hex_to_bytes("50515253c0c1c2c3c4c5c6c7")
+    pt := str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    sealed, sok := chacha20poly1305_seal(akey, anonce, pt, aad)
+    assert(sok && len(sealed) == aead_sealed_len(len(pt)), "aead seal ok")
+
+    want_ct := "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
+    want_tag := "1ae10b594f09e26a7e902ecbd0600691"
+    assert(bytes_to_hex(sealed) == want_ct + want_tag, "RFC 8439 Section 2.8.2 AEAD vector")
+
+    opened, ook := chacha20poly1305_open(akey, anonce, sealed, aad)
+    assert(ook && constant_time_eq(opened, pt), "aead open roundtrip")
+
+    // Tamper ciphertext & tamper AAD must both fail authentication
+    var bad_sealed []u8 = make([]u8, len(sealed))
+    var i i64 = 0
+    for i < len(sealed) {
+        bad_sealed[i] = sealed[i]
+        i++
+    }
+    bad_sealed[0] = u8(i64(bad_sealed[0]) ^ 1)
+    _, bad_ct_ok := chacha20poly1305_open(akey, anonce, bad_sealed, aad)
+    assert(!bad_ct_ok, "aead rejects tampered ciphertext")
+
+    bad_aad := hex_to_bytes("50515253c0c1c2c3c4c5c6c8")
+    _, bad_aad_ok := chacha20poly1305_open(akey, anonce, sealed, bad_aad)
+    assert(!bad_aad_ok, "aead rejects tampered AAD")
+}
+
+func test_x25519_rfc7748_and_csprng() {
+    // RFC 7748 Section 5.2 Test Vector 1
+    s1 := hex_to_bytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+    u1 := hex_to_bytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+    out1, ok1 := x25519_scalar_mult(s1, u1)
+    assert(ok1 && bytes_to_hex(out1) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", "RFC 7748 5.2 TV1")
+
+    // RFC 7748 Section 5.2 Test Vector 2
+    s2 := hex_to_bytes("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d")
+    u2 := hex_to_bytes("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")
+    out2, ok2 := x25519_scalar_mult(s2, u2)
+    assert(ok2 && bytes_to_hex(out2) == "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957", "RFC 7748 5.2 TV2")
+
+    // RFC 7748 Section 6.1 Diffie-Hellman Test Vector (Alice & Bob)
+    a_priv := hex_to_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    b_priv := hex_to_bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    a_pub, aok := x25519_pubkey(a_priv)
+    b_pub, bok := x25519_pubkey(b_priv)
+    assert(aok && bytes_to_hex(a_pub) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "RFC 7748 Alice pub")
+    assert(bok && bytes_to_hex(b_pub) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "RFC 7748 Bob pub")
+
+    ab, abok := x25519_dh(a_priv, b_pub)
+    ba, baok := x25519_dh(b_priv, a_pub)
+    want_ss := "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
+    assert(abok && baok && bytes_to_hex(ab) == want_ss && constant_time_eq(ab, ba), "RFC 7748 6.1 shared secret")
+
+    // Reject all-zero low-order peer point
+    zero32 := make([]u8, 32)
+    _, zok := x25519_dh(a_priv, zero32)
+    assert(!zok, "x25519_dh rejects all-zero low-order point")
+
+    // Live OS CSPRNG ephemeral keypair agreement + AEAD roundtrip (TM2 SecretConnection pattern!)
+    ep1_priv, ep1_pub, ep1_ok := x25519_keypair_from_seed(csprng_bytes(32))
+    ep2_priv, ep2_pub, ep2_ok := x25519_keypair_from_seed(csprng_bytes(32))
+    assert(ep1_ok && ep2_ok && !constant_time_eq(ep1_priv, ep2_priv), "CSPRNG generates distinct keys")
+    ss1, ok_s1 := x25519_dh(ep1_priv, ep2_pub)
+    ss2, ok_s2 := x25519_dh(ep2_priv, ep1_pub)
+    assert(ok_s1 && ok_s2 && constant_time_eq(ss1, ss2), "ephemeral X25519 DH agreement")
+
+    nonce := csprng_bytes(12)
+    msg := str_to_bytes("tm2-secret-connection-frame")
+    frame, fok := chacha20poly1305_seal(ss1, nonce, msg, str_to_bytes("p2p-v1"))
+    assert(fok, "ephemeral AEAD seal")
+    plain, pok := chacha20poly1305_open(ss2, nonce, frame, str_to_bytes("p2p-v1"))
+    assert(pok && constant_time_eq(plain, msg), "ephemeral AEAD open")
+}

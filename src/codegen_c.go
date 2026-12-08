@@ -531,6 +531,12 @@ func genC(f *File) (string, error) {
 		fmt.Fprintf(&out, "static void aion_ref_%s_dec(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "AION_DEFINE_SLICE(AionSlice_Ref_%s, AionStruct_%s*, NULL, aion_ref_%s_inc(_e), aion_ref_%s_dec(_e))\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	}
+	for _, ed := range concreteEnums {
+		fmt.Fprintf(&out, "typedef struct AionEnum_%s AionEnum_%s;\n", ed.Name, ed.Name)
+	}
+	for _, st := range fnSigs {
+		g.emitFnSigType(&out, st)
+	}
 	orderedStructs := topoSortStructs(concreteStructs)
 	for _, sd := range orderedStructs {
 		fmt.Fprintf(&out, "struct AionStruct_%s {\n", sd.Name)
@@ -556,9 +562,6 @@ func genC(f *File) (string, error) {
 	}
 	for _, mut := range customMutexes {
 		g.emitMutexDef(&out, mut)
-	}
-	for _, st := range fnSigs {
-		g.emitFnSigType(&out, st)
 	}
 	for _, fn := range f.Funcs {
 		if reach[fn.Name] && len(fn.RetTypes) > 1 {
@@ -586,8 +589,8 @@ func genC(f *File) (string, error) {
 	for _, wn := range fnWraps {
 		g.emitFnWrap(&out, wn)
 	}
-	for cid, fl := range closures {
-		g.emitClosure(&out, fl, cid)
+	for cid := len(closures) - 1; cid >= 0; cid-- {
+		g.emitClosure(&out, closures[cid], cid)
 	}
 
 	for _, fn := range f.Funcs {
@@ -1150,13 +1153,13 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 }
 
 func (g *cgen) emitEnumType(out *bytes.Buffer, ed *EnumDecl) {
-	fmt.Fprintf(out, "typedef struct {\n    int32_t tag;\n    union {\n        int64_t _dummy;\n")
+	fmt.Fprintf(out, "struct AionEnum_%s {\n    int32_t tag;\n    union {\n        int64_t _dummy;\n", ed.Name)
 	for _, v := range ed.Variants {
 		if v.HasType {
 			fmt.Fprintf(out, "        %s v_%s;\n", cType(g.valTy(v.Type)), v.Name)
 		}
 	}
-	fmt.Fprintf(out, "    } u;\n} AionEnum_%s;\n", ed.Name)
+	fmt.Fprintf(out, "    } u;\n};\n")
 
 	fmt.Fprintf(out, "static inline void aion_enum_%s_inc(AionEnum_%s x) {\n    switch (x.tag) {\n", ed.Name, ed.Name)
 	for i, v := range ed.Variants {
@@ -2930,6 +2933,29 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "file_exists":
 		c, _ := unary()
 		return fmt.Sprintf("aion_file_exists(%s)", c), "i64"
+	case "file_rename":
+		a, _ := argv(0)
+		b, _ := argv(1)
+		return fmt.Sprintf("aion_file_rename(%s, %s)", a, b), "i64"
+	case "file_remove":
+		c, _ := unary()
+		return fmt.Sprintf("aion_file_remove(%s)", c), "i64"
+	case "dir_mkdir_all":
+		c, _ := unary()
+		return fmt.Sprintf("aion_dir_mkdir_all(%s)", c), "i64"
+	case "env_get":
+		c, _ := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_env_get(%s)", c), "str"), "str"
+	case "env_has":
+		c, _ := unary()
+		return fmt.Sprintf("aion_env_has(%s)", c), "bool"
+	case "sig_trap_shutdown":
+		return "aion_sig_trap_shutdown()", "i64"
+	case "sig_shutdown_requested":
+		return "aion_sig_shutdown_requested()", "i64"
+	case "csprng_bytes":
+		c, t := unary()
+		return g.hoistTemp(fmt.Sprintf("aion_csprng_bytes(%s)", g.val(c, t, "i64")), "slice:u8"), "slice:u8"
 	case "dir_list":
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_dir_list(%s)", c), "slice:str"), "slice:str"

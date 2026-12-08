@@ -63,6 +63,14 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{0, TypeRef{Name: "Spawn", Span: sp}}, true
 		case "io":
 			return capMethodSpec{0, TypeRef{Name: "IO", Span: sp}}, true
+		case "env":
+			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
+		case "csprng_bytes":
+			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "trap_shutdown":
+			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
+		case "shutdown_requested":
+			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	case "Dir":
 		switch method {
@@ -169,6 +177,16 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			return fmt.Sprintf("aion_cap_os_spawn(%s)", recvC), "cap:Spawn"
 		case "io":
 			return fmt.Sprintf("aion_cap_os_io(%s)", recvC), "cap:IO"
+		case "env":
+			k, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_env_get(%s)", k), "str"), "str"
+		case "csprng_bytes":
+			nc, nt := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_csprng_bytes(%s)", g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+		case "trap_shutdown":
+			return "aion_sig_trap_shutdown()", "i64"
+		case "shutdown_requested":
+			return "aion_sig_shutdown_requested()", "i64"
 		}
 	case "Dir":
 		switch methName {
