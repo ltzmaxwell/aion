@@ -114,18 +114,30 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		strictCaps: strictCaps,
 	}
 	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
 		c.structs[sd.Name] = sd
 	}
 	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
 		c.enums[ed.Name] = ed
 	}
 	for _, id := range f.Interfaces {
 		c.ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
 		c.funcs[fn.Name] = fn
 	}
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
 		if err := c.checkFn(fn); err != nil {
 			return err
 		}
@@ -347,6 +359,14 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 			if !local[ex.Callee] {
 				if _, ok := outer[ex.Callee]; ok {
 					used[ex.Callee] = true
+				}
+			}
+			if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
+				recv := ex.Callee[:idx]
+				if !local[recv] {
+					if _, ok := outer[recv]; ok {
+						used[recv] = true
+					}
 				}
 			}
 			for _, a := range ex.Args {

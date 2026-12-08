@@ -347,16 +347,29 @@ func genC(f *File) (string, error) {
 		ifaces:  make(map[string]*InterfaceDecl),
 		funcs:   make(map[string]*FnDecl),
 	}
+	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
+		concreteStructs = append(concreteStructs, sd)
 		g.structs[sd.Name] = sd
 	}
+	var concreteEnums []*EnumDecl
 	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
+		concreteEnums = append(concreteEnums, ed)
 		g.enums[ed.Name] = ed
 	}
 	for _, id := range f.Interfaces {
 		g.ifaces[id.Name] = id
 	}
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
 		g.funcs[fn.Name] = fn
 	}
 	reach := g.reachable()
@@ -385,7 +398,7 @@ func genC(f *File) (string, error) {
 	}
 	// Forward declare all structs, Ref[S] RC helpers, and []Ref[S] slices first so
 	// recursive structs (Ref[Node], []Ref[Node]) compile cleanly in C11.
-	for _, sd := range f.Structs {
+	for _, sd := range concreteStructs {
 		fmt.Fprintf(&out, "typedef struct AionStruct_%s AionStruct_%s;\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "typedef struct AionSlice_%sBody* AionSlice_%s;\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static inline void AionSlice_%s_inc(AionSlice_%s s);\n", sd.Name, sd.Name)
@@ -394,17 +407,18 @@ func genC(f *File) (string, error) {
 		fmt.Fprintf(&out, "static void aion_ref_%s_dec(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "AION_DEFINE_SLICE(AionSlice_Ref_%s, AionStruct_%s*, NULL, aion_ref_%s_inc(_e), aion_ref_%s_dec(_e))\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	}
-	for _, sd := range f.Structs {
+	orderedStructs := topoSortStructs(concreteStructs)
+	for _, sd := range orderedStructs {
 		fmt.Fprintf(&out, "struct AionStruct_%s {\n", sd.Name)
 		for _, fld := range sd.Fields {
 			fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), fld.Name)
 		}
 		fmt.Fprintf(&out, "};\n\n")
 	}
-	for _, sd := range f.Structs {
+	for _, sd := range orderedStructs {
 		g.emitStructHelpers(&out, sd)
 	}
-	for _, ed := range f.Enums {
+	for _, ed := range concreteEnums {
 		g.emitEnumType(&out, ed)
 	}
 	for _, id := range f.Interfaces {
@@ -435,7 +449,7 @@ func genC(f *File) (string, error) {
 	out.WriteString("\n")
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
 	for _, id := range f.Interfaces {
-		for _, sd := range f.Structs {
+		for _, sd := range concreteStructs {
 			g.emitIfaceImpl(&out, id, sd, reach)
 		}
 	}
@@ -484,7 +498,18 @@ func (g *cgen) reachable() map[string]bool {
 		}
 		reach[name] = true
 		walkCalls(fn.Body, func(c *CallExpr) {
-			visit(c.Callee)
+			if _, ok := g.funcs[c.Callee]; ok {
+				visit(c.Callee)
+			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
+				// Imported functions skip checker desugaring, so `recv.meth(...)`
+				// may still appear un-rewritten; mark matching methods reachable.
+				suffix := c.Callee[dot:]
+				for fname, cand := range g.funcs {
+					if cand.Recv != nil && strings.HasSuffix(fname, suffix) {
+						visit(fname)
+					}
+				}
+			}
 			// Also mark any top-level function passed as a first-class value argument reachable!
 			for _, a := range c.Args {
 				if id, ok := a.Expr.(*IdentExpr); ok {
@@ -822,6 +847,33 @@ func (g *cgen) flushTemps(indent string) {
 	g.stmtTemps = nil
 }
 
+func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
+	if fn, ok := g.funcs[ce.Callee]; ok {
+		return fn, ce.Args, true
+	}
+	if idx := strings.IndexByte(ce.Callee, '.'); idx > 0 {
+		recvName := ce.Callee[:idx]
+		methName := ce.Callee[idx+1:]
+		for si := len(g.scopes) - 1; si >= 0; si-- {
+			if ty, ok := g.scopes[si].vars[recvName]; ok {
+				if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") {
+					sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
+					if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
+						args := append([]CallArg{{
+							Mode: mfn.Params[0].Mode,
+							Expr: &IdentExpr{Name: recvName, Span: ce.Span},
+							Span: ce.Span,
+						}}, ce.Args...)
+						return mfn, args, true
+					}
+				}
+				break
+			}
+		}
+	}
+	return nil, nil, false
+}
+
 func (g *cgen) findIfaceMethod(structName, methName string) *FnDecl {
 	if fn, ok := g.funcs[structName+"."+methName]; ok {
 		return fn
@@ -900,6 +952,33 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
 	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_%s(AionStruct_%s v) { return (AionIface_%s){ (void*)aion_ref_%s_new(v), &aion_vt_%s_%s }; }\n", id.Name, id.Name, sd.Name, sd.Name, id.Name, sd.Name, id.Name, sd.Name)
 	fmt.Fprintf(out, "static inline AionIface_%s aion_iface_%s_from_Ref_%s(AionStruct_%s* p) { aion_ref_%s_inc(p); return (AionIface_%s){ (void*)p, &aion_vt_%s_%s }; }\n\n", id.Name, id.Name, sd.Name, sd.Name, sd.Name, id.Name, id.Name, sd.Name)
+}
+
+func topoSortStructs(structs []*StructDecl) []*StructDecl {
+	byName := make(map[string]*StructDecl, len(structs))
+	for _, sd := range structs {
+		byName[sd.Name] = sd
+	}
+	visited := make(map[string]int, len(structs))
+	out := make([]*StructDecl, 0, len(structs))
+	var visit func(sd *StructDecl)
+	visit = func(sd *StructDecl) {
+		if visited[sd.Name] != 0 {
+			return
+		}
+		visited[sd.Name] = 1
+		for _, fld := range sd.Fields {
+			if dep, ok := byName[fld.Type.Name]; ok {
+				visit(dep)
+			}
+		}
+		visited[sd.Name] = 2
+		out = append(out, sd)
+	}
+	for _, sd := range structs {
+		visit(sd)
+	}
+	return out
 }
 
 func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
@@ -1250,12 +1329,12 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value declaration requires a function call")
 				break
 			}
-			fn, ok := g.funcs[ce.Callee]
+			fn, callArgs, ok := g.resolveCall(ce)
 			if !ok || len(fn.RetTypes) != len(s.Names) {
 				g.fail(s.Span, "multi-value declaration callee mismatch: %q", ce.Callee)
 				break
 			}
-			argStr := g.args(fn, ce.Args)
+			argStr := g.args(fn, callArgs)
 			g.flushPre(indent)
 			g.tempSeq++
 			mr := fmt.Sprintf("_mr_%d", g.tempSeq)
@@ -1283,12 +1362,12 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value assignment requires a function call")
 				break
 			}
-			fn, ok := g.funcs[ce.Callee]
+			fn, callArgs, ok := g.resolveCall(ce)
 			if !ok || len(fn.RetTypes) != len(s.Names) {
 				g.fail(s.Span, "multi-value assignment callee mismatch: %q", ce.Callee)
 				break
 			}
-			argStr := g.args(fn, ce.Args)
+			argStr := g.args(fn, callArgs)
 			g.flushPre(indent)
 			g.tempSeq++
 			mr := fmt.Sprintf("_mr_%d", g.tempSeq)
@@ -1653,12 +1732,12 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 				g.fail(s.Span, "multi-return forwarding requires a function call")
 				return
 			}
-			callee, ok := g.funcs[ce.Callee]
+			callee, callArgs, ok := g.resolveCall(ce)
 			if !ok || len(callee.RetTypes) != len(g.fn.RetTypes) {
 				g.fail(s.Span, "multi-return forwarding callee mismatch: %q", ce.Callee)
 				return
 			}
-			argStr := g.args(callee, ce.Args)
+			argStr := g.args(callee, callArgs)
 			fmt.Fprintf(buf, "%s{\n", indent)
 			g.flushPre(indent + "    ")
 			fmt.Fprintf(buf, "%s    AionRet_%s _fwd = %s(%s);\n", indent, mangleIdent(callee.Name), cFuncName(callee.Name), argStr)
@@ -2595,6 +2674,19 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 									return callStr, retTy
 								}
 							}
+						}
+					}
+					if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") {
+						sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
+						if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
+							desugared := *ex
+							desugared.Callee = mfn.Name
+							desugared.Args = append([]CallArg{{
+								Mode: mfn.Params[0].Mode,
+								Expr: &IdentExpr{Name: recvName, Span: ex.Span},
+								Span: ex.Span,
+							}}, ex.Args...)
+							return g.call(&desugared)
 						}
 					}
 					break

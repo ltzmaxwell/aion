@@ -1,0 +1,277 @@
+package bits
+
+// Certified zero-GC `std/math/bits`: bit counting, manipulation, rotation,
+// reversal, and carry-preserving arithmetic matching Go's `math/bits` (0 leaks).
+
+func leading_zeros64(x u64) i64
+    ensures result >= 0
+    ensures result <= 64
+{
+    if x == u64(0) {
+        return 64
+    }
+    var n i64 = 0
+    var v u64 = x
+    if (v >> u64(32)) == u64(0) {
+        n = n + 32
+        v = v << u64(32)
+    }
+    if (v >> u64(48)) == u64(0) {
+        n = n + 16
+        v = v << u64(16)
+    }
+    if (v >> u64(56)) == u64(0) {
+        n = n + 8
+        v = v << u64(8)
+    }
+    if (v >> u64(60)) == u64(0) {
+        n = n + 4
+        v = v << u64(4)
+    }
+    if (v >> u64(62)) == u64(0) {
+        n = n + 2
+        v = v << u64(2)
+    }
+    if (v >> u64(63)) == u64(0) {
+        n = n + 1
+    }
+    return n
+}
+
+func trailing_zeros64(x u64) i64
+    ensures result >= 0
+    ensures result <= 64
+{
+    if x == u64(0) {
+        return 64
+    }
+    var n i64 = 0
+    var v u64 = x
+    if (v & u64(0xFFFFFFFF)) == u64(0) {
+        n = n + 32
+        v = v >> u64(32)
+    }
+    if (v & u64(0xFFFF)) == u64(0) {
+        n = n + 16
+        v = v >> u64(16)
+    }
+    if (v & u64(0xFF)) == u64(0) {
+        n = n + 8
+        v = v >> u64(8)
+    }
+    if (v & u64(0xF)) == u64(0) {
+        n = n + 4
+        v = v >> u64(4)
+    }
+    if (v & u64(0x3)) == u64(0) {
+        n = n + 2
+        v = v >> u64(2)
+    }
+    if (v & u64(0x1)) == u64(0) {
+        n = n + 1
+    }
+    return n
+}
+
+func ones_count64(x u64) i64
+    ensures result >= 0
+    ensures result <= 64
+{
+    var v u64 = x
+    var cnt i64 = 0
+    var i i64 = 0
+    for i < 64
+        invariant i >= 0
+        invariant i <= 64
+        invariant cnt >= 0
+        invariant cnt <= i
+    {
+        var bit i64 = i64(v) & 1
+        cnt = cnt + bit
+        v = v >> u64(1)
+        i = i + 1
+    }
+    return cnt
+}
+
+func len64(x u64) i64
+    ensures result >= 0
+    ensures result <= 64
+{
+    var r i64 = 64 - leading_zeros64(x)
+    if r < 0 {
+        return 0
+    }
+    if r > 64 {
+        return 64
+    }
+    return r
+}
+
+func rotate_left64(x u64, k i64) u64 {
+    var s i64 = k & 63
+    if s == 0 {
+        return x
+    }
+    return (x << u64(s)) | (x >> u64(64 - s))
+}
+
+func reverse_bytes64(x u64) u64 {
+    var b0 u64 = (x & u64(0xFF)) << u64(56)
+    var b1 u64 = ((x >> u64(8)) & u64(0xFF)) << u64(48)
+    var b2 u64 = ((x >> u64(16)) & u64(0xFF)) << u64(40)
+    var b3 u64 = ((x >> u64(24)) & u64(0xFF)) << u64(32)
+    var b4 u64 = ((x >> u64(32)) & u64(0xFF)) << u64(24)
+    var b5 u64 = ((x >> u64(40)) & u64(0xFF)) << u64(16)
+    var b6 u64 = ((x >> u64(48)) & u64(0xFF)) << u64(8)
+    var b7 u64 = (x >> u64(56)) & u64(0xFF)
+    return b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
+}
+
+func reverse64(x u64) u64 {
+    var v u64 = x
+    var out u64 = u64(0)
+    var i i64 = 0
+    for i < 64 {
+        out = (out << u64(1)) | (v & u64(1))
+        v = v >> u64(1)
+        i = i + 1
+    }
+    return out
+}
+
+func leading_zeros32(x u32) i64
+    ensures result >= 0
+    ensures result <= 32
+{
+    var z i64 = leading_zeros64(u64(x)) - 32
+    if z < 0 {
+        return 0
+    }
+    if z > 32 {
+        return 32
+    }
+    return z
+}
+
+func trailing_zeros32(x u32) i64
+    ensures result >= 0
+    ensures result <= 32
+{
+    if x == u32(0) {
+        return 32
+    }
+    var z i64 = trailing_zeros64(u64(x))
+    if z < 0 {
+        return 0
+    }
+    if z > 32 {
+        return 32
+    }
+    return z
+}
+
+func ones_count32(x u32) i64
+    ensures result >= 0
+    ensures result <= 32
+{
+    var c i64 = ones_count64(u64(x))
+    if c < 0 {
+        return 0
+    }
+    if c > 32 {
+        return 32
+    }
+    return c
+}
+
+func len32(x u32) i64
+    ensures result >= 0
+    ensures result <= 32
+{
+    var r i64 = 32 - leading_zeros32(x)
+    if r < 0 {
+        return 0
+    }
+    if r > 32 {
+        return 32
+    }
+    return r
+}
+
+func rotate_left32(x u32, k i64) u32 {
+    var s i64 = k & 31
+    if s == 0 {
+        return x
+    }
+    var v u64 = u64(x)
+    var r u64 = ((v << u64(s)) | (v >> u64(32 - s))) & u64(0xFFFFFFFF)
+    return u32(r)
+}
+
+func reverse_bytes32(x u32) u32 {
+    var v u64 = u64(x)
+    var b0 u64 = (v & u64(0xFF)) << u64(24)
+    var b1 u64 = ((v >> u64(8)) & u64(0xFF)) << u64(16)
+    var b2 u64 = ((v >> u64(16)) & u64(0xFF)) << u64(8)
+    var b3 u64 = (v >> u64(24)) & u64(0xFF)
+    return u32(b0 | b1 | b2 | b3)
+}
+
+func ones_count8(x u8) i64
+    ensures result >= 0
+    ensures result <= 8
+{
+    var c i64 = ones_count64(u64(x))
+    if c < 0 {
+        return 0
+    }
+    if c > 8 {
+        return 8
+    }
+    return c
+}
+
+func reverse8(x u8) u8 {
+    var v u64 = u64(x)
+    var out u64 = u64(0)
+    var i i64 = 0
+    for i < 8 {
+        out = (out << u64(1)) | (v & u64(1))
+        v = v >> u64(1)
+        i = i + 1
+    }
+    return u8(out)
+}
+
+// add64 returns the sum with carry of x, y and carry: sum = x + y + carry.
+// The carry input must be 0 or 1.
+func add64(x u64, y u64, carry u64) (u64, u64) {
+    var s1 u64 = u64(wrap_add(i64(x), i64(y)))
+    var c1 u64 = u64(0)
+    if s1 < x {
+        c1 = u64(1)
+    }
+    var sum u64 = u64(wrap_add(i64(s1), i64(carry)))
+    var c2 u64 = u64(0)
+    if sum < s1 {
+        c2 = u64(1)
+    }
+    return sum, c1 | c2
+}
+
+// sub64 returns the difference of x, y and borrow b: diff = x - y - b.
+// The borrow input b must be 0 or 1.
+func sub64(x u64, y u64, b u64) (u64, u64) {
+    var d1 u64 = u64(wrap_sub(i64(x), i64(y)))
+    var b1 u64 = u64(0)
+    if x < y {
+        b1 = u64(1)
+    }
+    var diff u64 = u64(wrap_sub(i64(d1), i64(b)))
+    var b2 u64 = u64(0)
+    if d1 < b {
+        b2 = u64(1)
+    }
+    return diff, b1 | b2
+}

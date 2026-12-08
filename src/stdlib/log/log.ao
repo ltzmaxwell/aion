@@ -1,0 +1,138 @@
+package log
+
+// Certified zero-GC, capability-isolated `std/log`: structured logfmt logger
+// taking an explicit `IO` ticket (and optional `Clock`), zero globals, 0 leaks.
+
+const (
+    LEVEL_DEBUG = 0
+    LEVEL_INFO  = 1
+    LEVEL_WARN  = 2
+    LEVEL_ERROR = 3
+)
+
+func clamp_level(lvl i64) i64
+    ensures result >= 0
+    ensures result <= 3
+{
+    if lvl < LEVEL_DEBUG {
+        return LEVEL_DEBUG
+    }
+    if lvl > LEVEL_ERROR {
+        return LEVEL_ERROR
+    }
+    return lvl
+}
+
+func should_log(min_lvl i64, lvl i64) bool
+    ensures !result || lvl >= min_lvl
+{
+    if lvl >= min_lvl {
+        return true
+    }
+    return false
+}
+
+func level_name(lvl i64) str {
+    switch lvl {
+    case LEVEL_DEBUG: return "DEBUG"
+    case LEVEL_INFO:  return "INFO"
+    case LEVEL_WARN:  return "WARN"
+    default:          return "ERROR"
+    }
+}
+
+func format_value(v str) str {
+    var needs_quote bool = len(v) == 0
+    var i i64 = 0
+    for i < len(v) {
+        var b i64 = str_byte(v, i)
+        if b == 32 || b == 61 || b == 34 || b == 10 || b == 9 {
+            needs_quote = true
+            break
+        }
+        i++
+    }
+    if !needs_quote {
+        return v
+    }
+    var out str = "\""
+    i = 0
+    for i < len(v) {
+        var b i64 = str_byte(v, i)
+        if b == 34 {
+            out = out + "\\\""
+        } else if b == 92 {
+            out = out + "\\\\"
+        } else if b == 10 {
+            out = out + "\\n"
+        } else {
+            out = out + str_slice(v, i, i + 1)
+        }
+        i++
+    }
+    return out + "\""
+}
+
+// format_line produces a deterministic sorted-key logfmt line.
+func format_line(level i64, prefix str, msg str, fields Map[str, str]) str {
+    var out str = "level=" + level_name(clamp_level(level))
+    if len(prefix) > 0 {
+        out = out + " component=" + format_value(prefix)
+    }
+    out = out + " msg=" + format_value(msg)
+    ks := map_keys(fields)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        out = out + " " + k + "=" + format_value(map_get(fields, k))
+        i++
+    }
+    return out
+}
+
+// --- Capability-Gated Logger (explicit IO ticket, optional Clock) ---
+
+type Logger struct {
+    out       IO
+    min_level i64
+    prefix    str
+}
+
+func new_logger(out IO, min_level i64, prefix str) Logger {
+    return Logger{out: out, min_level: clamp_level(min_level), prefix: prefix}
+}
+
+func (l Logger) emit(level i64, msg str, fields Map[str, str]) i64 {
+    if !should_log(l.min_level, level) {
+        return 0
+    }
+    io_cap := l.out
+    _ = io_cap.println(format_line(level, l.prefix, msg, fields))
+    return 1
+}
+
+func (l Logger) debug(msg str) i64 {
+    return l.emit(LEVEL_DEBUG, msg, make(Map[str, str]))
+}
+
+func (l Logger) info(msg str) i64 {
+    return l.emit(LEVEL_INFO, msg, make(Map[str, str]))
+}
+
+func (l Logger) warn(msg str) i64 {
+    return l.emit(LEVEL_WARN, msg, make(Map[str, str]))
+}
+
+func (l Logger) error(msg str) i64 {
+    return l.emit(LEVEL_ERROR, msg, make(Map[str, str]))
+}
+
+func (l Logger) info_fields(msg str, fields Map[str, str]) i64 {
+    return l.emit(LEVEL_INFO, msg, fields)
+}
+
+func (l Logger) info_timed(clk Clock, msg str) i64 {
+    var f = make(Map[str, str])
+    map_set(mut f, "ts_ms", i64_to_str(clk.now_ms()))
+    return l.emit(LEVEL_INFO, msg, f)
+}

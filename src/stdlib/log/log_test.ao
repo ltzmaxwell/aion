@@ -1,0 +1,15 @@
+package log
+
+func test_levels_and_logfmt() {
+    assert(clamp_level(-5) == LEVEL_DEBUG, "clamp low")
+    assert(clamp_level(99) == LEVEL_ERROR, "clamp high")
+    assert(should_log(LEVEL_INFO, LEVEL_WARN), "warn >= info")
+    assert(!should_log(LEVEL_INFO, LEVEL_DEBUG), "debug < info")
+
+    var fields = make(Map[str, str])
+    map_set(mut fields, "port", "8080")
+    map_set(mut fields, "addr", "127.0.0.1")
+    map_set(mut fields, "note", "hello world")
+    line := format_line(LEVEL_INFO, "http", "server started", fields)
+    assert(line == "level=INFO component=http msg=\"server started\" addr=127.0.0.1 note=\"hello world\" port=8080", "deterministic sorted logfmt")
+}

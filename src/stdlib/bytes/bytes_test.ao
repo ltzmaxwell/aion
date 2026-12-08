@@ -1,0 +1,67 @@
+package bytes
+
+import "std/errors"
+import "std/io"
+
+func test_compare_search_and_trim() {
+    a := str_to_bytes("hello")
+    b := str_to_bytes("world")
+    assert(equal(a, str_to_bytes("hello")), "equal true")
+    assert(!equal(a, b), "equal false")
+    assert(compare(a, b) == -1, "compare lt")
+    assert(compare(b, a) == 1, "compare gt")
+    assert(compare(a, str_to_bytes("hello")) == 0, "compare eq")
+
+    s := str_to_bytes("  foo-bar-foo \t\n")
+    trimmed := trim_space(s)
+    assert(bytes_to_str(trimmed) == "foo-bar-foo", "trim_space")
+    assert(has_prefix(trimmed, str_to_bytes("foo")), "has_prefix")
+    assert(has_suffix(trimmed, str_to_bytes("foo")), "has_suffix")
+    assert(index_byte(trimmed, u8('-')) == 3, "index_byte")
+    assert(last_index_byte(trimmed, u8('-')) == 7, "last_index_byte")
+    assert(index(trimmed, str_to_bytes("bar")) == 4, "index")
+    assert(contains(trimmed, str_to_bytes("bar")), "contains")
+    assert(count(trimmed, str_to_bytes("foo")) == 2, "count")
+
+    assert(bytes_to_str(trim_prefix(trimmed, str_to_bytes("foo-"))) == "bar-foo", "trim_prefix")
+    assert(bytes_to_str(trim_suffix(trimmed, str_to_bytes("-foo"))) == "foo-bar", "trim_suffix")
+    assert(bytes_to_str(to_upper(str_to_bytes("Abc1"))) == "ABC1", "to_upper")
+    assert(bytes_to_str(to_lower(str_to_bytes("Abc1"))) == "abc1", "to_lower")
+    assert(bytes_to_str(repeat(str_to_bytes("xy"), 3)) == "xyxyxy", "repeat")
+}
+
+func test_split_join_and_replace() {
+    raw := str_to_bytes("a::b::c")
+    parts := split(raw, str_to_bytes("::"))
+    assert(len(parts) == 3, "split len")
+    assert(bytes_to_str(parts[0].data) == "a", "part 0")
+    assert(bytes_to_str(parts[1].data) == "b", "part 1")
+    assert(bytes_to_str(parts[2].data) == "c", "part 2")
+    joined := join(parts, str_to_bytes("/"))
+    assert(bytes_to_str(joined) == "a/b/c", "join")
+
+    rep := replace_all(raw, str_to_bytes("::"), str_to_bytes("-"))
+    assert(bytes_to_str(rep) == "a-b-c", "replace_all")
+}
+
+func test_buffer_as_io_reader_and_writer() {
+    var buf = new_buffer_string("aion")
+    _ = buf.write_byte(u8(' '))
+    wr := buf.write_string("bytes")
+    assert(errors.is_ok(wr.err) && wr.n == 5, "write_string")
+    assert(buf.unread_len() == 10, "unread_len")
+    assert(buf.to_str() == "aion bytes", "to_str")
+
+    c0, e0 := buf.read_byte()
+    assert(errors.is_ok(e0) && c0 == u8('a'), "read_byte")
+
+    // Use Buffer polymorphically through std/io.copy as both Reader and Writer!
+    var dst = new_buffer(make([]u8, 0))
+    copied, cerr := io.copy(dst, buf)
+    assert(errors.is_ok(cerr) && copied == 9, "io.copy between Buffers")
+    assert(dst.to_str() == "ion bytes", "dst contents")
+    assert(buf.unread_len() == 0, "src drained")
+
+    _, eof_err := buf.read_byte()
+    assert(errors.is_eof(eof_err), "read_byte eof")
+}

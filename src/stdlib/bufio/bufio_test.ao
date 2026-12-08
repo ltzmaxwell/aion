@@ -1,0 +1,56 @@
+package bufio
+
+import "std/errors"
+import "std/io"
+import "std/bytes"
+
+func test_buf_reader_and_writer() {
+    src := io.new_string_reader("alpha\nbeta\ngamma")
+    var br = new_reader_size(src, 16)
+
+    pk, pkerr := br.peek(5)
+    assert(errors.is_ok(pkerr) && bytes_to_str(pk) == "alpha", "peek 5")
+    assert(br.buffered() >= 5, "buffered after peek")
+
+    l1, e1 := br.read_string(u8(10))
+    assert(errors.is_ok(e1) && l1 == "alpha\n", "read_string line 1")
+    l2, e2 := br.read_string(u8(10))
+    assert(errors.is_ok(e2) && l2 == "beta\n", "read_string line 2")
+    l3, e3 := br.read_string(u8(10))
+    assert(errors.is_eof(e3) && l3 == "gamma", "read_string tail EOF")
+
+    // Buffered writer flushing to bytes.Buffer
+    var dst = bytes.new_buffer(make([]u8, 0))
+    var bw = new_writer_size(dst, 16)
+    _ = bw.write_string("hello ")
+    assert(bw.buffered() == 6, "buffered before flush")
+    assert(dst.unread_len() == 0, "dst still empty before flush")
+    _ = bw.write_string("buffered world!!")
+    // Total 22 bytes >= 16 triggers auto-flush of first 16 bytes
+    assert(dst.unread_len() == 16, "auto-flushed 16 bytes")
+    assert(bw.buffered() == 6, "remaining 6 bytes buffered")
+    ferr := bw.flush()
+    assert(errors.is_ok(ferr), "flush ok")
+    assert(dst.to_str() == "hello buffered world!!", "full flushed content")
+}
+
+func test_scanner_lines_and_words() {
+    var sc = new_scanner(io.new_string_reader("one\r\ntwo\nthree"))
+    var lines []str = make([]str, 0)
+    for sc.scan() {
+        push(mut lines, sc.text())
+    }
+    assert(errors.is_ok(sc.scan_err()), "scan lines ok")
+    assert(len(lines) == 3, "3 lines")
+    assert(lines[0] == "one" && lines[1] == "two" && lines[2] == "three", "CRLF stripped")
+
+    var wsc = new_scanner(io.new_string_reader("  aion\tzero  gc\nstdlib "))
+    wsc.set_mode(SCAN_WORDS)
+    var words []str = make([]str, 0)
+    for wsc.scan() {
+        push(mut words, wsc.text())
+    }
+    assert(errors.is_ok(wsc.scan_err()), "scan words ok")
+    assert(len(words) == 4, "4 words")
+    assert(words[0] == "aion" && words[1] == "zero" && words[2] == "gc" && words[3] == "stdlib", "words match")
+}

@@ -1,0 +1,41 @@
+package errors
+
+func format_errorer(e Errorer) str {
+    return "err=" + e.error()
+}
+
+func test_ok_and_sentinels() {
+    o := ok()
+    assert(o.is_ok(), "ok is_ok")
+    assert(!o.is_err(), "ok not is_err")
+    assert(!o.is_eof(), "ok not is_eof")
+    assert(is_ok(o), "is_ok helper")
+    assert(o.error() == "", "ok empty msg")
+
+    e := eof()
+    assert(e.is_err(), "eof is_err")
+    assert(e.is_eof(), "eof is_eof")
+    assert(is_code(e, ERR_EOF), "eof code")
+    assert(e.error() == "EOF", "eof text")
+
+    nf := not_found("config.json")
+    assert(is_code(nf, ERR_NOT_FOUND), "not_found code")
+    assert(nf.error() == "config.json", "not_found msg")
+    assert(format_errorer(nf) == "err=config.json", "Errorer interface")
+}
+
+func test_wrap_preserves_code_and_cause() {
+    o := wrap(ok(), "ignored")
+    assert(o.is_ok(), "wrap(ok) stays ok")
+
+    base := invalid("bad port")
+    w1 := wrap(base, "parse config")
+    assert(is_code(w1, ERR_INVALID), "wrap preserves code")
+    assert(w1.error() == "parse config: bad port", "wrap formats msg")
+    assert(w1.root_cause() == "bad port", "wrap preserves root cause")
+
+    w2 := wrap(w1, "boot server")
+    assert(is_code(w2, ERR_INVALID), "nested wrap preserves code")
+    assert(w2.error() == "boot server: parse config: bad port", "nested wrap msg")
+    assert(w2.root_cause() == "bad port", "nested wrap keeps original root cause")
+}

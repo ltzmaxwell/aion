@@ -1,0 +1,316 @@
+package path
+
+import "std/errors"
+
+// Certified zero-GC `std/path`: slash-separated POSIX/URL path operations
+// (`clean`, `join`, `dir`, `base`, `ext`, `split`, `is_abs`, `match`)
+// matching Go's `path` package semantics (0 Perceus RC leaks).
+
+func is_slash(b i64) bool
+    ensures !result || b == 47
+{
+    if b == 47 {
+        return true
+    }
+    return false
+}
+
+func is_abs(p str) bool {
+    return len(p) > 0 && is_slash(str_byte(p, 0))
+}
+
+func clean(p str) str {
+    var n i64 = len(p)
+    if n == 0 {
+        return "."
+    }
+    var rooted bool = is_slash(str_byte(p, 0))
+    var parts []str = make([]str, 0)
+    var i i64 = 0
+    for i < n {
+        for i < n && is_slash(str_byte(p, i)) {
+            i++
+        }
+        if i >= n {
+            break
+        }
+        var start i64 = i
+        for i < n && !is_slash(str_byte(p, i)) {
+            i++
+        }
+        seg := str_slice(p, start, i)
+        if seg == "." {
+            continue
+        }
+        if seg == ".." {
+            var m i64 = len(parts)
+            if m > 0 && parts[m - 1] != ".." {
+                var next []str = make([]str, 0)
+                var j i64 = 0
+                for j < m - 1 {
+                    push(mut next, parts[j])
+                    j++
+                }
+                parts = next
+            } else if !rooted {
+                push(mut parts, "..")
+            }
+            continue
+        }
+        push(mut parts, seg)
+    }
+    if len(parts) == 0 {
+        if rooted {
+            return "/"
+        }
+        return "."
+    }
+    var out str = ""
+    if rooted {
+        out = "/"
+    }
+    var k i64 = 0
+    for k < len(parts) {
+        if k > 0 {
+            out = out + "/"
+        }
+        out = out + parts[k]
+        k++
+    }
+    return out
+}
+
+func join(elems []str) str {
+    var raw str = ""
+    var has_any bool = false
+    var i i64 = 0
+    for i < len(elems) {
+        if len(elems[i]) > 0 {
+            if has_any {
+                raw = raw + "/" + elems[i]
+            } else {
+                raw = elems[i]
+                has_any = true
+            }
+        }
+        i++
+    }
+    if !has_any {
+        return ""
+    }
+    return clean(raw)
+}
+
+func join2(a str, b str) str {
+    var xs []str = make([]str, 0)
+    push(mut xs, a)
+    push(mut xs, b)
+    return join(xs)
+}
+
+func join3(a str, b str, c str) str {
+    var xs []str = make([]str, 0)
+    push(mut xs, a)
+    push(mut xs, b)
+    push(mut xs, c)
+    return join(xs)
+}
+
+func last_slash(p str) i64
+    ensures result >= -1
+{
+    var i i64 = len(p) - 1
+    for i >= 0
+        invariant i >= -1
+    {
+        if is_slash(str_byte(p, i)) {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+// split splits path immediately following the final slash, separating it into a
+// directory and file name component.
+func split(p str) (str, str) {
+    var idx i64 = last_slash(p)
+    if idx < 0 {
+        return "", p
+    }
+    return str_slice(p, 0, idx + 1), str_slice(p, idx + 1, len(p))
+}
+
+func dir(p str) str {
+    d, _ := split(p)
+    return clean(d)
+}
+
+func base(p str) str {
+    if len(p) == 0 {
+        return "."
+    }
+    var end i64 = len(p)
+    for end > 0 && is_slash(str_byte(p, end - 1)) {
+        end = end - 1
+    }
+    if end == 0 {
+        return "/"
+    }
+    var trimmed str = str_slice(p, 0, end)
+    var idx i64 = last_slash(trimmed)
+    if idx >= 0 {
+        return str_slice(trimmed, idx + 1, end)
+    }
+    return trimmed
+}
+
+func ext(p str) str {
+    var i i64 = len(p) - 1
+    for i >= 0 && !is_slash(str_byte(p, i)) {
+        if str_byte(p, i) == 46 {
+            return str_slice(p, i, len(p))
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+// --- Shell-style glob matching (Go `path.Match`) ---
+
+func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
+    var n i64 = len(pat)
+    var i i64 = pi + 1
+    if i >= n {
+        return false, i, errors.invalid("syntax error in pattern")
+    }
+    var negated bool = false
+    if str_byte(pat, i) == 94 {
+        negated = true
+        i++
+    }
+    var matched bool = false
+    var nrange i64 = 0
+    for true {
+        if i >= n {
+            return false, i, errors.invalid("syntax error in pattern")
+        }
+        if str_byte(pat, i) == 93 && nrange > 0 {
+            i++
+            if negated {
+                return !matched, i, errors.ok()
+            }
+            return matched, i, errors.ok()
+        }
+        var lo i64 = str_byte(pat, i)
+        if lo == 92 {
+            i++
+            if i >= n {
+                return false, i, errors.invalid("syntax error in pattern")
+            }
+            lo = str_byte(pat, i)
+        }
+        i++
+        var hi i64 = lo
+        if i < n && str_byte(pat, i) == 45 {
+            i++
+            if i >= n {
+                return false, i, errors.invalid("syntax error in pattern")
+            }
+            hi = str_byte(pat, i)
+            if hi == 92 {
+                i++
+                if i >= n {
+                    return false, i, errors.invalid("syntax error in pattern")
+                }
+                hi = str_byte(pat, i)
+            }
+            if hi < lo {
+                return false, i, errors.invalid("syntax error in pattern")
+            }
+            i++
+        }
+        if ch >= lo && ch <= hi {
+            matched = true
+        }
+        nrange++
+    }
+    return false, i, errors.invalid("syntax error in pattern")
+}
+
+func match_rec(pat str, pi i64, name str, ni i64) (bool, Error) {
+    var pn i64 = len(pat)
+    var nn i64 = len(name)
+    var p i64 = pi
+    var s i64 = ni
+    for p < pn {
+        var pc i64 = str_byte(pat, p)
+        if pc == 42 {
+            // Collapse consecutive '*'
+            for p < pn && str_byte(pat, p) == 42 {
+                p++
+            }
+            // '*' matches any sequence of non-'/' characters
+            var try_s i64 = s
+            for true {
+                ok, err := match_rec(pat, p, name, try_s)
+                if errors.is_err(err) {
+                    return false, err
+                }
+                if ok {
+                    return true, errors.ok()
+                }
+                if try_s >= nn || is_slash(str_byte(name, try_s)) {
+                    break
+                }
+                try_s++
+            }
+            return false, errors.ok()
+        }
+        if pc == 63 {
+            if s >= nn || is_slash(str_byte(name, s)) {
+                return false, errors.ok()
+            }
+            p++
+            s++
+            continue
+        }
+        if pc == 91 {
+            if s >= nn || is_slash(str_byte(name, s)) {
+                // Still validate pattern syntax
+                _, _, verr := match_char_class(pat, p, 0)
+                if errors.is_err(verr) {
+                    return false, verr
+                }
+                return false, errors.ok()
+            }
+            ok, next_p, cerr := match_char_class(pat, p, str_byte(name, s))
+            if errors.is_err(cerr) {
+                return false, cerr
+            }
+            if !ok {
+                return false, errors.ok()
+            }
+            p = next_p
+            s++
+            continue
+        }
+        if pc == 92 {
+            p++
+            if p >= pn {
+                return false, errors.invalid("syntax error in pattern")
+            }
+            pc = str_byte(pat, p)
+        }
+        if s >= nn || str_byte(name, s) != pc {
+            return false, errors.ok()
+        }
+        p++
+        s++
+    }
+    return s == nn, errors.ok()
+}
+
+func match(pattern str, name str) (bool, Error) {
+    return match_rec(pattern, 0, name, 0)
+}

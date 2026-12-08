@@ -1,0 +1,274 @@
+package http
+
+// M69 `std/http` v2: structured Request/Response types, RFC 9112 chunked
+// transfer codec, HTTP/1.1 wire request/response builders, and capability-gated
+// HTTP/1.1 client (`get`/`post`/`do_request`) over an explicit `Net` ticket.
+// Self-contained (zero imports) to preserve Gate 76 standalone certification.
+
+type Request struct {
+    method  str
+    target  str
+    path    str
+    query   Map[str, str]
+    headers Map[str, str]
+    body    str
+}
+
+type Response struct {
+    status  i64
+    reason  str
+    headers Map[str, str]
+    body    str
+}
+
+func valid_status_code(code i64) bool
+    ensures !result || (code >= 100 && code <= 599)
+{
+    if code >= 100 && code <= 599 {
+        return true
+    }
+    return false
+}
+
+func parse_request(raw str) Request {
+    tgt := parse_target(raw)
+    return Request{
+        method: parse_method(raw),
+        target: tgt,
+        path: parse_path(tgt),
+        query: parse_query(tgt),
+        headers: parse_headers(raw),
+        body: parse_body(raw),
+    }
+}
+
+func parse_status_code(raw str) i64 {
+    sp1 := str_find(raw, " ")
+    if sp1 < 0 || sp1 + 4 > len(raw) {
+        return 0
+    }
+    var acc i64 = 0
+    var i i64 = 0
+    for i < 3 {
+        var b i64 = str_byte(raw, sp1 + 1 + i)
+        if b < 48 || b > 57 {
+            return 0
+        }
+        acc = acc * 10 + (b - 48)
+        i++
+    }
+    return acc
+}
+
+func parse_reason(raw str) str {
+    nl := str_find(raw, "\r\n")
+    var line str = raw
+    if nl >= 0 {
+        line = str_slice(raw, 0, nl)
+    }
+    sp1 := str_find(line, " ")
+    if sp1 < 0 {
+        return ""
+    }
+    rest := str_slice(line, sp1 + 1, len(line))
+    sp2 := str_find(rest, " ")
+    if sp2 < 0 {
+        return ""
+    }
+    return str_slice(rest, sp2 + 1, len(rest))
+}
+
+func hex_nibble_http(b i64) i64
+    ensures result >= -1
+    ensures result <= 15
+{
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    return -1
+}
+
+func hex_encode_i64(v i64) str {
+    if v <= 0 {
+        return "0"
+    }
+    digits := "0123456789abcdef"
+    var x i64 = v
+    var rev []u8 = make([]u8, 0)
+    for x > 0 {
+        push(mut rev, u8(str_byte(digits, x & 15)))
+        x = x >> 4
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = len(rev) - 1
+    for i >= 0 {
+        push(mut out, rev[i])
+        i = i - 1
+    }
+    return bytes_to_str(out)
+}
+
+// encode_chunked encodes body using RFC 9112 chunked transfer coding.
+func encode_chunked(body str, chunk_size i64) str {
+    var cs i64 = chunk_size
+    if cs <= 0 {
+        cs = 1024
+    }
+    var out str = ""
+    var n i64 = len(body)
+    var pos i64 = 0
+    for pos < n {
+        var end i64 = pos + cs
+        if end > n {
+            end = n
+        }
+        var sz i64 = end - pos
+        out = out + hex_encode_i64(sz) + "\r\n" + str_slice(body, pos, end) + "\r\n"
+        pos = end
+    }
+    return out + "0\r\n\r\n"
+}
+
+// decode_chunked decodes an RFC 9112 chunked HTTP body.
+func decode_chunked(raw str) (str, bool) {
+    var out str = ""
+    var n i64 = len(raw)
+    var pos i64 = 0
+    for pos < n {
+        var rem str = str_slice(raw, pos, n)
+        var crlf i64 = str_find(rem, "\r\n")
+        if crlf <= 0 {
+            return "", false
+        }
+        var size_line str = str_slice(rem, 0, crlf)
+        // Strip optional chunk extensions (;...)
+        var semi i64 = str_find(size_line, ";")
+        if semi >= 0 {
+            size_line = str_slice(size_line, 0, semi)
+        }
+        var sz i64 = 0
+        var i i64 = 0
+        if len(size_line) == 0 {
+            return "", false
+        }
+        for i < len(size_line) {
+            var d i64 = hex_nibble_http(str_byte(size_line, i))
+            if d < 0 {
+                return "", false
+            }
+            sz = (sz << 4) | d
+            i++
+        }
+        pos = pos + crlf + 2
+        if sz == 0 {
+            return out, true
+        }
+        if pos + sz + 2 > n {
+            return "", false
+        }
+        out = out + str_slice(raw, pos, pos + sz)
+        if str_slice(raw, pos + sz, pos + sz + 2) != "\r\n" {
+            return "", false
+        }
+        pos = pos + sz + 2
+    }
+    return "", false
+}
+
+func parse_response(raw str) Response {
+    hdrs := parse_headers(raw)
+    var body str = parse_body(raw)
+    if map_has(hdrs, "Transfer-Encoding") == 1 && map_get(hdrs, "Transfer-Encoding") == "chunked" {
+        dec, ok := decode_chunked(body)
+        if ok {
+            body = dec
+        }
+    }
+    return Response{
+        status: parse_status_code(raw),
+        reason: parse_reason(raw),
+        headers: hdrs,
+        body: body,
+    }
+}
+
+func build_request(method str, host str, target str, headers Map[str, str], body str) str {
+    var tgt str = target
+    if len(tgt) == 0 {
+        tgt = "/"
+    }
+    var out str = method + " " + tgt + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n"
+    if len(body) > 0 {
+        out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
+    }
+    ks := map_keys(headers)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        out = out + k + ": " + map_get(headers, k) + "\r\n"
+        i++
+    }
+    return out + "\r\n" + body
+}
+
+func build_response(status i64, headers Map[str, str], body str) str {
+    var out str = "HTTP/1.1 " + status_text(status) + "\r\n"
+    if map_has(headers, "Content-Length") == 0 && map_has(headers, "Transfer-Encoding") == 0 {
+        out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
+    }
+    if map_has(headers, "Connection") == 0 {
+        out = out + "Connection: close\r\n"
+    }
+    ks := map_keys(headers)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        out = out + k + ": " + map_get(headers, k) + "\r\n"
+        i++
+    }
+    return out + "\r\n" + body
+}
+
+// --- Capability-Gated HTTP/1.1 Client (explicit `Net` ticket) ---
+
+func do_request(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
+    var fd i64 = n.connect(host, port)
+    if fd < 0 {
+        return Response{}, false
+    }
+    wire := build_request(method, host + ":" + i64_to_str(port), target, headers, body)
+    var wn i64 = n.write(fd, wire)
+    if wn < 0 {
+        _ = n.close(fd)
+        return Response{}, false
+    }
+    var raw str = ""
+    for true {
+        chunk := n.read(fd, 4096)
+        if len(chunk) == 0 {
+            break
+        }
+        raw = raw + chunk
+    }
+    _ = n.close(fd)
+    if len(raw) == 0 {
+        return Response{}, false
+    }
+    return parse_response(raw), true
+}
+
+func get(n Net, host str, port i64, target str) (Response, bool) {
+    return do_request(n, host, port, "GET", target, make(Map[str, str]), "")
+}
+
+func post(n Net, host str, port i64, target str, content_type str, body str) (Response, bool) {
+    var h = make(Map[str, str])
+    map_set(mut h, "Content-Type", content_type)
+    return do_request(n, host, port, "POST", target, h, body)
+}

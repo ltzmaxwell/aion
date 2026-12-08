@@ -1,0 +1,481 @@
+package bytes
+
+import "std/errors"
+import "std/io"
+
+// Certified zero-GC `std/bytes`: CoW byte-slice utilities and `Buffer`
+// implementing `io.Reader` and `io.Writer` (0 Perceus RC leaks).
+
+type ByteChunk struct {
+    data []u8
+}
+
+func clamp_index(pos i64, n i64) i64
+    requires n >= 0
+    ensures result >= 0
+    ensures result <= n
+{
+    if pos < 0 {
+        return 0
+    }
+    if pos > n {
+        return n
+    }
+    return pos
+}
+
+func compare_bytes(a u8, b u8) i64
+    ensures result >= -1
+    ensures result <= 1
+{
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+func compare_lens(a i64, b i64) i64
+    ensures result >= -1
+    ensures result <= 1
+{
+    if a < b {
+        return -1
+    }
+    if a > b {
+        return 1
+    }
+    return 0
+}
+
+func is_ascii_space(b u8) bool
+    ensures !result || b <= 32
+{
+    if b == 32 {
+        return true
+    }
+    if b >= 9 && b <= 13 {
+        return true
+    }
+    return false
+}
+
+func to_lower_byte(b u8) u8
+    ensures result >= 0
+    ensures result <= 255
+{
+    if b >= 65 && b <= 90 {
+        return u8(i64(b) + 32)
+    }
+    return b
+}
+
+func to_upper_byte(b u8) u8
+    ensures result >= 0
+    ensures result <= 255
+{
+    if b >= 97 && b <= 122 {
+        return u8(i64(b) - 32)
+    }
+    return b
+}
+
+func equal(a []u8, b []u8) bool {
+    var na i64 = len(a)
+    if na != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < na {
+        if a[i] != b[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func compare(a []u8, b []u8) i64
+    ensures result >= -1
+    ensures result <= 1
+{
+    var na i64 = len(a)
+    var nb i64 = len(b)
+    var n i64 = na
+    if nb < n {
+        n = nb
+    }
+    var i i64 = 0
+    for i < n {
+        if a[i] < b[i] {
+            return -1
+        }
+        if a[i] > b[i] {
+            return 1
+        }
+        i++
+    }
+    if na < nb {
+        return -1
+    }
+    if na > nb {
+        return 1
+    }
+    return 0
+}
+
+func clone(b []u8) []u8 {
+    var n i64 = len(b)
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < n {
+        push(mut out, b[i])
+        i++
+    }
+    return out
+}
+
+func slice_range(b []u8, lo i64, hi i64) []u8 {
+    var n i64 = len(b)
+    if n <= 0 {
+        return make([]u8, 0)
+    }
+    var s i64 = clamp_index(lo, n)
+    var e i64 = clamp_index(hi, n)
+    var out []u8 = make([]u8, 0)
+    var i i64 = s
+    for i < e {
+        push(mut out, b[i])
+        i++
+    }
+    return out
+}
+
+func has_prefix(s []u8, prefix []u8) bool {
+    var np i64 = len(prefix)
+    if len(s) < np {
+        return false
+    }
+    var i i64 = 0
+    for i < np {
+        if s[i] != prefix[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func has_suffix(s []u8, suffix []u8) bool {
+    var ns i64 = len(s)
+    var np i64 = len(suffix)
+    if ns < np {
+        return false
+    }
+    var off i64 = ns - np
+    var i i64 = 0
+    for i < np {
+        if s[off + i] != suffix[i] {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func index_byte(s []u8, c u8) i64 {
+    var n i64 = len(s)
+    var i i64 = 0
+    for i < n {
+        if s[i] == c {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+func last_index_byte(s []u8, c u8) i64 {
+    var i i64 = len(s) - 1
+    for i >= 0 {
+        if s[i] == c {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+func index_from(s []u8, sep []u8, start i64) i64 {
+    var ns i64 = len(s)
+    var nsep i64 = len(sep)
+    var pos i64 = start
+    if pos < 0 {
+        pos = 0
+    }
+    if nsep == 0 {
+        if pos <= ns {
+            return pos
+        }
+        return -1
+    }
+    if nsep > ns {
+        return -1
+    }
+    var limit i64 = ns - nsep
+    var i i64 = pos
+    for i <= limit {
+        var j i64 = 0
+        var matched bool = true
+        for j < nsep {
+            if s[i + j] != sep[j] {
+                matched = false
+                break
+            }
+            j++
+        }
+        if matched {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+func index(s []u8, sep []u8) i64 {
+    return index_from(s, sep, 0)
+}
+
+func contains(s []u8, sub []u8) bool {
+    return index(s, sub) >= 0
+}
+
+func count(s []u8, sep []u8) i64 {
+    var ns i64 = len(s)
+    var nsep i64 = len(sep)
+    if nsep == 0 {
+        return ns + 1
+    }
+    var total i64 = 0
+    var pos i64 = 0
+    for pos <= ns {
+        var idx i64 = index_from(s, sep, pos)
+        if idx < 0 {
+            break
+        }
+        total++
+        pos = idx + nsep
+    }
+    return total
+}
+
+func repeat(b []u8, n i64) []u8 {
+    var out []u8 = make([]u8, 0)
+    if n <= 0 || len(b) == 0 {
+        return out
+    }
+    var k i64 = 0
+    for k < n {
+        var i i64 = 0
+        for i < len(b) {
+            push(mut out, b[i])
+            i++
+        }
+        k++
+    }
+    return out
+}
+
+func trim_prefix(s []u8, prefix []u8) []u8 {
+    if has_prefix(s, prefix) {
+        return slice_range(s, len(prefix), len(s))
+    }
+    return clone(s)
+}
+
+func trim_suffix(s []u8, suffix []u8) []u8 {
+    if has_suffix(s, suffix) {
+        return slice_range(s, 0, len(s) - len(suffix))
+    }
+    return clone(s)
+}
+
+func trim_space(s []u8) []u8 {
+    var lo i64 = 0
+    var hi i64 = len(s)
+    for lo < hi && is_ascii_space(s[lo]) {
+        lo++
+    }
+    for hi > lo && is_ascii_space(s[hi - 1]) {
+        hi = hi - 1
+    }
+    return slice_range(s, lo, hi)
+}
+
+func to_lower(s []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        push(mut out, to_lower_byte(s[i]))
+        i++
+    }
+    return out
+}
+
+func to_upper(s []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        push(mut out, to_upper_byte(s[i]))
+        i++
+    }
+    return out
+}
+
+func split(s []u8, sep []u8) []ByteChunk {
+    var out []ByteChunk = make([]ByteChunk, 0)
+    var ns i64 = len(s)
+    var nsep i64 = len(sep)
+    if nsep == 0 {
+        var i i64 = 0
+        for i < ns {
+            var ch []u8 = make([]u8, 0)
+            push(mut ch, s[i])
+            push(mut out, ByteChunk{data: ch})
+            i++
+        }
+        return out
+    }
+    var pos i64 = 0
+    for true {
+        var idx i64 = index_from(s, sep, pos)
+        if idx < 0 {
+            push(mut out, ByteChunk{data: slice_range(s, pos, ns)})
+            break
+        }
+        push(mut out, ByteChunk{data: slice_range(s, pos, idx)})
+        pos = idx + nsep
+    }
+    return out
+}
+
+func join(parts []ByteChunk, sep []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(parts) {
+        if i > 0 {
+            var k i64 = 0
+            for k < len(sep) {
+                push(mut out, sep[k])
+                k++
+            }
+        }
+        part := parts[i].data
+        var j i64 = 0
+        for j < len(part) {
+            push(mut out, part[j])
+            j++
+        }
+        i++
+    }
+    return out
+}
+
+func replace_all(s []u8, old []u8, rep []u8) []u8 {
+    if len(old) == 0 {
+        return clone(s)
+    }
+    parts := split(s, old)
+    return join(parts, rep)
+}
+
+// Buffer is a variable-sized buffer of bytes implementing io.Reader and io.Writer.
+type Buffer struct {
+    data []u8
+    off  i64
+}
+
+func new_buffer(init []u8) Ref[Buffer] {
+    return new(Buffer{data: clone(init), off: 0})
+}
+
+func new_buffer_string(s str) Ref[Buffer] {
+    return new(Buffer{data: str_to_bytes(s), off: 0})
+}
+
+func (b Buffer) unread_len() i64 {
+    var rem i64 = len(b.data) - b.off
+    if rem < 0 {
+        return 0
+    }
+    return rem
+}
+
+func (b Buffer) bytes() []u8 {
+    return slice_range(b.data, b.off, len(b.data))
+}
+
+func (b Buffer) to_str() str {
+    return bytes_to_str(slice_range(b.data, b.off, len(b.data)))
+}
+
+func (b mut Buffer) reset() {
+    b.data = make([]u8, 0)
+    b.off = 0
+}
+
+func (b mut Buffer) write(p []u8) WriteResult {
+    var n i64 = len(p)
+    var i i64 = 0
+    for i < n {
+        push(mut b.data, p[i])
+        i++
+    }
+    return WriteResult{n: n, err: errors.ok()}
+}
+
+func (b mut Buffer) write_byte(c u8) Error {
+    push(mut b.data, c)
+    return errors.ok()
+}
+
+func (b mut Buffer) write_string(s str) WriteResult {
+    return b.write(str_to_bytes(s))
+}
+
+func (b mut Buffer) read(max_bytes i64) ReadResult {
+    var total i64 = len(b.data)
+    if b.off >= total {
+        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+    }
+    if max_bytes <= 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+    }
+    var avail i64 = total - b.off
+    if avail <= 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+    }
+    var take i64 = io.clamp_read_len(avail, max_bytes)
+    var chunk []u8 = slice_range(b.data, b.off, b.off + take)
+    b.off = b.off + take
+    if b.off >= total {
+        b.data = make([]u8, 0)
+        b.off = 0
+    }
+    return ReadResult{data: chunk, err: errors.ok()}
+}
+
+func (b mut Buffer) read_byte() (u8, Error) {
+    if b.off >= len(b.data) {
+        return u8(0), errors.eof()
+    }
+    var c u8 = b.data[b.off]
+    b.off = b.off + 1
+    if b.off >= len(b.data) {
+        b.data = make([]u8, 0)
+        b.off = 0
+    }
+    return c, errors.ok()
+}

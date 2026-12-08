@@ -1,0 +1,96 @@
+package maps
+
+// Certified zero-GC `std/maps`: monomorphized generic deterministic Map[K, V]
+// operations (`clone`, `keys`, `values`, `copy_into`, `delete_func`, `equal_by`,
+// `has_all`) with sorted-key determinism and 0 Perceus RC leaks.
+
+func count_nonneg(n i64) i64
+    requires n >= 0
+    ensures result == n
+    ensures result >= 0
+{
+    return n
+}
+
+func keys[K, V](m Map[K, V]) []K {
+    return map_keys(m)
+}
+
+func values[K, V](m Map[K, V]) []V {
+    ks := map_keys(m)
+    var out []V = make([]V, 0)
+    var i i64 = 0
+    for i < len(ks) {
+        push(mut out, map_get(m, ks[i]))
+        i++
+    }
+    return out
+}
+
+func clone[K, V](m Map[K, V]) Map[K, V] {
+    var out = make(Map[K, V])
+    ks := map_keys(m)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        map_set(mut out, k, map_get(m, k))
+        i++
+    }
+    return out
+}
+
+func copy_into[K, V](mut dst Map[K, V], src Map[K, V]) {
+    ks := map_keys(src)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        map_set(mut dst, k, map_get(src, k))
+        i++
+    }
+}
+
+func delete_func[K, V](mut m Map[K, V], del func(K, V) bool) i64 {
+    ks := map_keys(m)
+    var removed i64 = 0
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        v := map_get(m, k)
+        if del(k, v) {
+            map_del(mut m, k)
+            removed++
+        }
+        i++
+    }
+    return removed
+}
+
+func equal_by[K, V](a Map[K, V], b Map[K, V], eq func(V, V) bool) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    ks := map_keys(a)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        if map_has(b, k) == 0 {
+            return false
+        }
+        if !eq(map_get(a, k), map_get(b, k)) {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func has_all[K, V](m Map[K, V], ks []K) bool {
+    var i i64 = 0
+    for i < len(ks) {
+        if map_has(m, ks[i]) == 0 {
+            return false
+        }
+        i++
+    }
+    return true
+}

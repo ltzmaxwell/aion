@@ -1,0 +1,90 @@
+package main
+
+import "std/result"
+import "std/slices"
+import "std/maps"
+
+type Pair[A, B] struct {
+    first  A
+    second B
+}
+
+func (p Pair[A, B]) swap() Pair[B, A] {
+    return Pair[B, A]{first: p.second, second: p.first}
+}
+
+type Stack[T] struct {
+    items []T
+}
+
+func (s mut Stack[T]) push_item(v T) {
+    push(mut s.items, v)
+}
+
+func (s mut Stack[T]) pop_item() Option[T] {
+    var n i64 = len(s.items)
+    if n == 0 {
+        return Option[T].None
+    }
+    var last T = s.items[n - 1]
+    var next []T = make([]T, 0)
+    var i i64 = 0
+    for i < n - 1 {
+        push(mut next, s.items[i])
+        i++
+    }
+    s.items = next
+    return Option[T].Some(last)
+}
+
+func (s Stack[T]) size() i64 {
+    return len(s.items)
+}
+
+func main(os OS) i64 {
+    out := os.io()
+
+    // 1. Generic struct + generic method swapping type params Pair[str, i64] -> Pair[i64, str]
+    p := Pair[str, i64]{first: "aion", second: 70}
+    sw := p.swap()
+    assert(sw.first == 70 && sw.second == "aion", "Pair.swap generic method")
+
+    // 2. Generic struct Stack[Pair[str, i64]] returning imported generic Option[Pair[str, i64]]
+    var st = Stack[Pair[str, i64]]{items: make([]Pair[str, i64], 0)}
+    st.push_item(Pair[str, i64]{first: "alpha", second: 1})
+    st.push_item(Pair[str, i64]{first: "beta", second: 2})
+    assert(st.size() == 2, "stack size 2")
+    top := st.pop_item()
+    var top_name str = ""
+    match top {
+        Some(item) => { top_name = item.first }
+        None => { top_name = "empty" }
+    }
+    assert(top_name == "beta" && st.size() == 1, "stack pop generic Option[Pair]")
+
+    // 3. Cross-package std/slices with call-site type inference on []Pair[str, i64]
+    var pairs []Pair[str, i64] = make([]Pair[str, i64], 0)
+    push(mut pairs, Pair[str, i64]{first: "c", second: 30})
+    push(mut pairs, Pair[str, i64]{first: "a", second: 10})
+    push(mut pairs, Pair[str, i64]{first: "b", second: 20})
+    slices.sort_by(mut pairs, func(x Pair[str, i64], y Pair[str, i64]) bool { return x.second < y.second })
+    names := slices.map_to(pairs, func(x Pair[str, i64]) str { return x.first })
+    sum := slices.fold(pairs, 0, func(acc i64, x Pair[str, i64]) i64 { return acc + x.second })
+    assert(names[0] == "a" && names[1] == "b" && names[2] == "c" && sum == 60, "std/slices over Pair")
+
+    // 4. Cross-package std/maps + std/result
+    var scores = make(Map[str, i64])
+    map_set(mut scores, "alice", 90)
+    map_set(mut scores, "bob", 40)
+    var cloned = maps.clone(scores)
+    removed := maps.delete_func(mut cloned, func(k str, v i64) bool { return v < 50 })
+    assert(removed == 1 && len(cloned) == 1, "std/maps clone + delete_func")
+
+    res := result.ok[i64, str](sum)
+    mapped := result.map_result(res, func(v i64) str { return "sum=" + i64_to_str(v) })
+    label := result.unwrap_result_or(mapped, "err")
+    assert(label == "sum=60", "std/result map_result")
+
+    _ = out.println("M70_GENERICS_OK:" + top_name + ":" + label)
+    return 0
+}

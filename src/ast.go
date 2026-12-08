@@ -26,6 +26,7 @@ type ConstDecl struct {
 	Init     Expr
 	Iota     int64
 	Span     Span
+	File     string
 	Pkg      string
 	Imported bool
 }
@@ -42,6 +43,9 @@ type InterfaceDecl struct {
 	Name     string
 	Methods  []IfaceMethod
 	Span     Span
+	NameSpan Span
+	EndSpan  Span
+	File     string
 	Pkg      string
 	Imported bool
 }
@@ -54,11 +58,15 @@ type EnumVariant struct {
 }
 
 type EnumDecl struct {
-	Name     string
-	Variants []EnumVariant
-	Span     Span
-	Pkg      string
-	Imported bool
+	Name       string
+	TypeParams []string
+	Variants   []EnumVariant
+	Span       Span
+	NameSpan   Span
+	EndSpan    Span
+	File       string
+	Pkg        string
+	Imported   bool
 }
 
 type StructField struct {
@@ -68,34 +76,42 @@ type StructField struct {
 }
 
 type StructDecl struct {
-	Name     string
-	Fields   []StructField
-	Span     Span
-	Pkg      string
-	Imported bool
+	Name       string
+	TypeParams []string
+	Fields     []StructField
+	Span       Span
+	NameSpan   Span
+	EndSpan    Span
+	File       string
+	Pkg        string
+	Imported   bool
 }
 
 // Import is `import "<path>"`; Name is the path's last segment (the call qualifier).
 type Import struct {
-	Path string
-	Name string
-	Span Span
+	Path     string
+	Name     string
+	Span     Span
+	PathSpan Span
 }
 
 type TypeRef struct {
-	Name     string    // e.g. "i64", "f32", "Slice", "Map", "Ref", "Func"
-	DType    string    // element/value type for Slice/Map/Ref
-	Scoped   bool      // true for PR #6580-style non-escaping `scoped func(...)`
-	FnParams []TypeRef // parameter types when Name == "Func"
-	FnRet    *TypeRef  // return type when Name == "Func"
+	Name     string     // e.g. "i64", "f32", "Slice", "Map", "Ref", "Func"
+	DType    string     // element/value type for Slice/Map/Ref
+	Scoped   bool       // true for PR #6580-style non-escaping `scoped func(...)`
+	FnParams []TypeRef  // parameter types when Name == "Func"
+	FnRet    *TypeRef   // return type when Name == "Func"
+	TypeArgs []TypeRef  // generic type arguments e.g. Pair[str, i64], Option[i64]
+	Inner    []*TypeRef // child TypeRefs with exact spans (e.g. []T -> [T], Ref[T] -> [T], Map[K,V] -> [K,V])
 	Span     Span
 }
 
 type Param struct {
-	Mode PassMode
-	Name string
-	Type TypeRef
-	Span Span
+	Mode     PassMode
+	Name     string
+	Type     TypeRef
+	Span     Span
+	NameSpan Span
 }
 
 type Contract struct {
@@ -105,29 +121,34 @@ type Contract struct {
 }
 
 type FnDecl struct {
-	Attr      string // "", "pure"
-	ExternABI string // e.g. "C" for extern "C" declarations
-	Recv      *Param // optional method receiver: func (v mut Vault) deposit(...)
-	Name      string
-	Params    []Param
-	RetType   TypeRef
-	RetTypes  []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)
-	Contracts []Contract
-	Body      []Stmt
-	Span      Span
-	Pkg       string // owning package
-	Imported  bool   // from a certified dependency: trusted, not re-checked or re-proved
+	Attr       string   // "", "pure"
+	ExternABI  string   // e.g. "C" for extern "C" declarations
+	Recv       *Param   // optional method receiver: func (v mut Vault) deposit(...)
+	Name       string
+	TypeParams []string // generic type parameters e.g. [T, U]
+	Params     []Param
+	RetType    TypeRef
+	RetTypes   []TypeRef // non-empty for Go-style multi-return: func f() (T1, T2)
+	Contracts  []Contract
+	Body       []Stmt
+	Span       Span
+	NameSpan   Span
+	EndSpan    Span
+	File       string
+	Pkg        string // owning package
+	Imported   bool   // from a certified dependency: trusted, not re-checked or re-proved
 }
 
 type Stmt interface{ stmtSpan() Span }
 type Expr interface{ exprSpan() Span }
 
 type VarDeclStmt struct {
-	Mutable bool // true for var, false for let
-	Name    string
-	Type    *TypeRef
-	Init    Expr
-	Span    Span
+	Mutable  bool // true for var, false for let
+	Name     string
+	Type     *TypeRef
+	Init     Expr
+	Span     Span
+	NameSpan Span
 }
 
 func (s *VarDeclStmt) stmtSpan() Span { return s.Span }
@@ -196,8 +217,10 @@ type IntLitExpr struct {
 func (e *IntLitExpr) exprSpan() Span { return e.Span }
 
 type IdentExpr struct {
-	Name string
-	Span Span
+	Name       string
+	TypeArgs   []TypeRef // non-empty for generic enum/type ref e.g. Option[i64]
+	Span       Span
+	MemberSpan Span // non-zero for qualified `pkg.Sym`: Span is `pkg`, MemberSpan is `Sym`
 }
 
 func (e *IdentExpr) exprSpan() Span { return e.Span }
@@ -218,9 +241,13 @@ type CallArg struct {
 }
 
 type CallExpr struct {
-	Callee string
-	Args   []CallArg
-	Span   Span
+	Callee     string
+	TypeArgs   []TypeRef // explicit generic type arguments e.g. sort_by[i64](...) or Option[i64].Some(x)
+	Args       []CallArg
+	Span       Span
+	MemberSpan Span     // non-zero for `x.m(...)` or `pkg.fn(...)`: Span is `x`/`pkg`, MemberSpan is `m`/`fn`
+	EndSpan    Span
+	MakeType   *TypeRef // non-nil for `make([]T, n)` / `make(Map[K, V])`
 }
 
 func (e *CallExpr) exprSpan() Span { return e.Span }
@@ -271,32 +298,37 @@ type IndexAssignStmt struct {
 func (s *IndexAssignStmt) stmtSpan() Span { return s.Span }
 
 type FieldExpr struct {
-	X     Expr
-	Field string
-	Span  Span
+	X         Expr
+	Field     string
+	Span      Span
+	FieldSpan Span
 }
 
 func (e *FieldExpr) exprSpan() Span { return e.Span }
 
 type FieldAssignStmt struct {
-	Base  string
-	Field string
-	Value Expr
-	Span  Span
+	Base      string
+	Field     string
+	Value     Expr
+	Span      Span
+	FieldSpan Span
 }
 
 func (s *FieldAssignStmt) stmtSpan() Span { return s.Span }
 
 type StructLitField struct {
-	Name  string // empty for positional field
-	Value Expr
-	Span  Span
+	Name     string // empty for positional field
+	Value    Expr
+	Span     Span
+	NameSpan Span
 }
 
 type StructLitExpr struct {
-	TypeName string
-	Fields   []StructLitField
-	Span     Span
+	TypeName   string
+	TypeArgs   []TypeRef // explicit generic type args e.g. Pair[str, i64]{...}
+	Fields     []StructLitField
+	Span       Span
+	MemberSpan Span
 }
 
 func (e *StructLitExpr) exprSpan() Span { return e.Span }
@@ -311,11 +343,16 @@ type SliceExpr struct {
 func (e *SliceExpr) exprSpan() Span { return e.Span }
 
 type MatchArm struct {
-	Wildcard bool
-	Variant  string
-	Binding  string
-	Body     []Stmt
-	Span     Span
+	Wildcard     bool
+	EnumName     string
+	EnumTypeArgs []TypeRef
+	Variant      string
+	Binding      string
+	Body         []Stmt
+	Span         Span
+	EnumSpan     Span
+	VariantSpan  Span
+	BindingSpan  Span
 }
 
 type MatchStmt struct {
@@ -353,28 +390,31 @@ type DeferStmt struct {
 func (s *DeferStmt) stmtSpan() Span { return s.Span }
 
 type WithStmt struct {
-	Name   string
-	IsMut  bool
-	Target Expr
-	Body   []Stmt
-	Span   Span
+	Name     string
+	IsMut    bool
+	Target   Expr
+	Body     []Stmt
+	Span     Span
+	NameSpan Span
 }
 
 func (s *WithStmt) stmtSpan() Span { return s.Span }
 
 type MultiVarDeclStmt struct {
-	Mutable bool
-	Names   []string
-	Init    Expr
-	Span    Span
+	Mutable   bool
+	Names     []string
+	NameSpans []Span
+	Init      Expr
+	Span      Span
 }
 
 func (s *MultiVarDeclStmt) stmtSpan() Span { return s.Span }
 
 type MultiAssignStmt struct {
-	Names []string
-	Init  Expr
-	Span  Span
+	Names     []string
+	NameSpans []Span
+	Init      Expr
+	Span      Span
 }
 
 func (s *MultiAssignStmt) stmtSpan() Span { return s.Span }

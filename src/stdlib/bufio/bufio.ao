@@ -1,0 +1,439 @@
+package bufio
+
+import "std/errors"
+import "std/io"
+import "std/bytes"
+
+// Certified zero-GC `std/bufio`: buffered Reader, buffered Writer, and
+// line/word/byte Scanner over `std/io.{Reader,Writer}` (0 Perceus RC leaks).
+
+const (
+    DEFAULT_BUF_SIZE = 4096
+    SCAN_LINES       = 0
+    SCAN_WORDS       = 1
+    SCAN_BYTES       = 2
+)
+
+func normalize_buf_size(size i64) i64
+    ensures result >= 16
+{
+    if size < 16 {
+        return DEFAULT_BUF_SIZE
+    }
+    return size
+}
+
+func clamp_peek(avail i64, n i64) i64
+    requires avail >= 0
+    ensures result >= 0
+    ensures result <= avail
+{
+    if n <= 0 {
+        return 0
+    }
+    if n < avail {
+        return n
+    }
+    return avail
+}
+
+func is_space_byte(b u8) bool
+    ensures !result || b <= 32
+{
+    if b == 32 {
+        return true
+    }
+    if b >= 9 && b <= 13 {
+        return true
+    }
+    return false
+}
+
+// --- Buffered Reader ---
+
+type BufReader struct {
+    rd       Reader
+    buf      []u8
+    r        i64
+    buf_size i64
+    eof      bool
+    last_err Error
+}
+
+func new_reader_size(rd Reader, size i64) Ref[BufReader] {
+    return new(BufReader{
+        rd: rd,
+        buf: make([]u8, 0),
+        r: 0,
+        buf_size: normalize_buf_size(size),
+        eof: false,
+        last_err: errors.ok(),
+    })
+}
+
+func new_reader(rd Reader) Ref[BufReader] {
+    return new_reader_size(rd, DEFAULT_BUF_SIZE)
+}
+
+func (b BufReader) buffered() i64 {
+    var rem i64 = len(b.buf) - b.r
+    if rem < 0 {
+        return 0
+    }
+    return rem
+}
+
+func (b mut BufReader) compact() {
+    if b.r > 0 {
+        if b.r >= len(b.buf) {
+            b.buf = make([]u8, 0)
+            b.r = 0
+        } else {
+            b.buf = bytes.slice_range(b.buf, b.r, len(b.buf))
+            b.r = 0
+        }
+    }
+}
+
+func (b mut BufReader) fill() Error {
+    if b.eof {
+        return errors.eof()
+    }
+    if errors.is_err(b.last_err) {
+        return b.last_err
+    }
+    if b.r > 0 && b.r >= len(b.buf) {
+        b.buf = make([]u8, 0)
+        b.r = 0
+    }
+    rd := b.rd
+    res := rd.read(b.buf_size)
+    var i i64 = 0
+    for i < len(res.data) {
+        push(mut b.buf, res.data[i])
+        i++
+    }
+    if errors.is_eof(res.err) {
+        b.eof = true
+        return errors.eof()
+    }
+    if errors.is_err(res.err) {
+        b.last_err = res.err
+        return res.err
+    }
+    if len(res.data) == 0 {
+        b.eof = true
+        return errors.eof()
+    }
+    return errors.ok()
+}
+
+func (b mut BufReader) read(max_bytes i64) ReadResult {
+    if max_bytes <= 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+    }
+    if b.r >= len(b.buf) {
+        ferr := b.fill()
+        if b.r >= len(b.buf) {
+            return ReadResult{data: make([]u8, 0), err: ferr}
+        }
+    }
+    var avail i64 = len(b.buf) - b.r
+    if avail <= 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+    }
+    var take i64 = io.clamp_read_len(avail, max_bytes)
+    var out []u8 = bytes.slice_range(b.buf, b.r, b.r + take)
+    b.r = b.r + take
+    if b.r >= len(b.buf) {
+        b.buf = make([]u8, 0)
+        b.r = 0
+    }
+    return ReadResult{data: out, err: errors.ok()}
+}
+
+func (b mut BufReader) read_byte() (u8, Error) {
+    if b.r >= len(b.buf) {
+        ferr := b.fill()
+        if b.r >= len(b.buf) {
+            return u8(0), ferr
+        }
+    }
+    var c u8 = b.buf[b.r]
+    b.r = b.r + 1
+    if b.r >= len(b.buf) {
+        b.buf = make([]u8, 0)
+        b.r = 0
+    }
+    return c, errors.ok()
+}
+
+func (b mut BufReader) peek(n i64) ([]u8, Error) {
+    if n <= 0 {
+        return make([]u8, 0), errors.ok()
+    }
+    for len(b.buf) - b.r < n {
+        ferr := b.fill()
+        if errors.is_err(ferr) {
+            var avail i64 = len(b.buf) - b.r
+            if avail <= 0 {
+                return make([]u8, 0), ferr
+            }
+            var take i64 = clamp_peek(avail, n)
+            return bytes.slice_range(b.buf, b.r, b.r + take), ferr
+        }
+    }
+    return bytes.slice_range(b.buf, b.r, b.r + n), errors.ok()
+}
+
+func (b mut BufReader) read_bytes(delim u8) ([]u8, Error) {
+    var out []u8 = make([]u8, 0)
+    for true {
+        if b.r >= len(b.buf) {
+            ferr := b.fill()
+            if b.r >= len(b.buf) {
+                return out, ferr
+            }
+        }
+        var found i64 = -1
+        var i i64 = b.r
+        for i < len(b.buf) {
+            if b.buf[i] == delim {
+                found = i
+                break
+            }
+            i++
+        }
+        if found >= 0 {
+            var j i64 = b.r
+            for j <= found {
+                push(mut out, b.buf[j])
+                j++
+            }
+            b.r = found + 1
+            if b.r >= len(b.buf) {
+                b.buf = make([]u8, 0)
+                b.r = 0
+            }
+            return out, errors.ok()
+        }
+        var j i64 = b.r
+        for j < len(b.buf) {
+            push(mut out, b.buf[j])
+            j++
+        }
+        b.buf = make([]u8, 0)
+        b.r = 0
+    }
+    return out, errors.ok()
+}
+
+func (b mut BufReader) read_string(delim u8) (str, Error) {
+    raw, err := b.read_bytes(delim)
+    return bytes_to_str(raw), err
+}
+
+// --- Buffered Writer ---
+
+type BufWriter struct {
+    wr       Writer
+    buf      []u8
+    buf_size i64
+    err      Error
+}
+
+func new_writer_size(wr Writer, size i64) Ref[BufWriter] {
+    return new(BufWriter{
+        wr: wr,
+        buf: make([]u8, 0),
+        buf_size: normalize_buf_size(size),
+        err: errors.ok(),
+    })
+}
+
+func new_writer(wr Writer) Ref[BufWriter] {
+    return new_writer_size(wr, DEFAULT_BUF_SIZE)
+}
+
+func (w BufWriter) buffered() i64 {
+    return len(w.buf)
+}
+
+func (w mut BufWriter) flush() Error {
+    if errors.is_err(w.err) {
+        return w.err
+    }
+    if len(w.buf) == 0 {
+        return errors.ok()
+    }
+    dst := w.wr
+    res := dst.write(w.buf)
+    if errors.is_err(res.err) {
+        w.err = res.err
+        return res.err
+    }
+    if res.n < len(w.buf) {
+        w.buf = bytes.slice_range(w.buf, res.n, len(w.buf))
+        w.err = errors.short_write()
+        return w.err
+    }
+    w.buf = make([]u8, 0)
+    return errors.ok()
+}
+
+func (w mut BufWriter) write(p []u8) WriteResult {
+    if errors.is_err(w.err) {
+        return WriteResult{n: 0, err: w.err}
+    }
+    var n i64 = len(p)
+    var i i64 = 0
+    for i < n {
+        push(mut w.buf, p[i])
+        i++
+        if len(w.buf) >= w.buf_size {
+            ferr := w.flush()
+            if errors.is_err(ferr) {
+                return WriteResult{n: i, err: ferr}
+            }
+        }
+    }
+    return WriteResult{n: n, err: errors.ok()}
+}
+
+func (w mut BufWriter) write_string(s str) WriteResult {
+    return w.write(str_to_bytes(s))
+}
+
+func (w mut BufWriter) write_byte(c u8) Error {
+    var one []u8 = make([]u8, 0)
+    push(mut one, c)
+    wr := w.write(one)
+    return wr.err
+}
+
+// --- Scanner (lines / words / bytes) ---
+
+type Scanner struct {
+    rd    Ref[BufReader]
+    mode  i64
+    tok   []u8
+    err   Error
+    done  bool
+}
+
+func new_scanner(r Reader) Ref[Scanner] {
+    return new(Scanner{
+        rd: new_reader(r),
+        mode: SCAN_LINES,
+        tok: make([]u8, 0),
+        err: errors.ok(),
+        done: false,
+    })
+}
+
+func (s mut Scanner) set_mode(mode i64) {
+    s.mode = mode
+}
+
+func (s Scanner) text() str {
+    return bytes_to_str(s.tok)
+}
+
+func (s Scanner) token_bytes() []u8 {
+    return bytes.clone(s.tok)
+}
+
+func (s Scanner) scan_err() Error {
+    return s.err
+}
+
+func (s mut Scanner) scan() bool {
+    if s.done {
+        return false
+    }
+    var rd = s.rd
+    if s.mode == SCAN_BYTES {
+        c, err := rd.read_byte()
+        if errors.is_eof(err) {
+            s.done = true
+            s.tok = make([]u8, 0)
+            return false
+        }
+        if errors.is_err(err) {
+            s.done = true
+            s.err = err
+            s.tok = make([]u8, 0)
+            return false
+        }
+        var one []u8 = make([]u8, 0)
+        push(mut one, c)
+        s.tok = one
+        return true
+    }
+    if s.mode == SCAN_WORDS {
+        var out []u8 = make([]u8, 0)
+        // Skip leading whitespace
+        for true {
+            c, err := rd.read_byte()
+            if errors.is_eof(err) {
+                s.done = true
+                s.tok = make([]u8, 0)
+                return false
+            }
+            if errors.is_err(err) {
+                s.done = true
+                s.err = err
+                s.tok = make([]u8, 0)
+                return false
+            }
+            if !is_space_byte(c) {
+                push(mut out, c)
+                break
+            }
+        }
+        for true {
+            c, err := rd.read_byte()
+            if errors.is_eof(err) {
+                s.done = true
+                s.tok = out
+                return true
+            }
+            if errors.is_err(err) {
+                s.done = true
+                s.err = err
+                s.tok = out
+                return true
+            }
+            if is_space_byte(c) {
+                s.tok = out
+                return true
+            }
+            push(mut out, c)
+        }
+    }
+    // SCAN_LINES (default): strips trailing \n and optional \r\n
+    raw, err := rd.read_bytes(u8(10))
+    if len(raw) == 0 {
+        s.done = true
+        if !errors.is_eof(err) && errors.is_err(err) {
+            s.err = err
+        }
+        s.tok = make([]u8, 0)
+        return false
+    }
+    var end i64 = len(raw)
+    if end > 0 && raw[end - 1] == u8(10) {
+        end = end - 1
+        if end > 0 && raw[end - 1] == u8(13) {
+            end = end - 1
+        }
+    }
+    s.tok = bytes.slice_range(raw, 0, end)
+    if errors.is_eof(err) {
+        s.done = true
+    } else if errors.is_err(err) {
+        s.err = err
+        s.done = true
+    }
+    return true
+}

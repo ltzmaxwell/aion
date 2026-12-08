@@ -1,0 +1,653 @@
+package crypto
+
+// Certified pure-Aion cryptographic primitives (M68):
+// - Constant-time `subtle` operations
+// - Binary-safe SHA-256 & SHA-512 (FIPS 180-4)
+// - HMAC-SHA256 & HMAC-SHA512 (RFC 4231)
+// - HKDF-SHA256 Extract & Expand (RFC 5869)
+// - ChaCha20 stream cipher (RFC 8439)
+// Zero GC, zero ambient state, 0 Perceus RC leaks.
+
+// --- Constant-time (`subtle`) primitives ---
+
+func constant_time_byte_eq(x u8, y u8) i64
+    ensures result >= 0
+    ensures result <= 1
+{
+    var z i64 = (i64(x) ^ i64(y)) & 255
+    // (z - 1) >> 8 has bit 0 set iff z == 0 (for 0 <= z <= 255)
+    var eq i64 = ((z - 1) >> 8) & 1
+    return eq
+}
+
+func constant_time_select(v i64, x i64, y i64) i64
+    requires v >= 0
+    requires v <= 1
+{
+    var mask i64 = 0 - v
+    return (x & mask) | (y & (mask ^ -1))
+}
+
+func constant_time_eq(a []u8, b []u8) bool {
+    var na i64 = len(a)
+    if na != len(b) {
+        return false
+    }
+    var diff i64 = 0
+    var i i64 = 0
+    for i < na {
+        diff = diff | (i64(a[i]) ^ i64(b[i]))
+        i++
+    }
+    return diff == 0
+}
+
+// --- Shared helpers ---
+
+func bytes_to_hex(data []u8) str {
+    hex := "0123456789abcdef"
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(data) {
+        var b i64 = i64(data[i])
+        push(mut out, u8(str_byte(hex, (b >> 4) & 15)))
+        push(mut out, u8(str_byte(hex, b & 15)))
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func rotr32(x u64, n u64) u64 {
+    var v u64 = x & u64(0xFFFFFFFF)
+    return ((v >> n) | (v << (u64(32) - n))) & u64(0xFFFFFFFF)
+}
+
+func rotl32(x u64, n u64) u64 {
+    var v u64 = x & u64(0xFFFFFFFF)
+    return ((v << n) | (v >> (u64(32) - n))) & u64(0xFFFFFFFF)
+}
+
+func rotr64(x u64, n u64) u64 {
+    return (x >> n) | (x << (u64(64) - n))
+}
+
+func add32(a u64, b u64) u64 {
+    return u64(wrap_add(i64(a), i64(b))) & u64(0xFFFFFFFF)
+}
+
+func add64u(a u64, b u64) u64 {
+    return u64(wrap_add(i64(a), i64(b)))
+}
+
+func u64_hl(hi i64, lo i64) u64 {
+    return ((u64(hi) & u64(0xFFFFFFFF)) << u64(32)) | (u64(lo) & u64(0xFFFFFFFF))
+}
+
+func load_be32(b []u8, off i64) u64 {
+    return (u64(b[off]) << u64(24)) | (u64(b[off + 1]) << u64(16)) | (u64(b[off + 2]) << u64(8)) | u64(b[off + 3])
+}
+
+func load_le32(b []u8, off i64) u64 {
+    return u64(b[off]) | (u64(b[off + 1]) << u64(8)) | (u64(b[off + 2]) << u64(16)) | (u64(b[off + 3]) << u64(24))
+}
+
+func load_be64(b []u8, off i64) u64 {
+    return (load_be32(b, off) << u64(32)) | load_be32(b, off + 4)
+}
+
+func push_be32(mut out []u8, v u64) {
+    push(mut out, u8((v >> u64(24)) & u64(0xFF)))
+    push(mut out, u8((v >> u64(16)) & u64(0xFF)))
+    push(mut out, u8((v >> u64(8)) & u64(0xFF)))
+    push(mut out, u8(v & u64(0xFF)))
+}
+
+func push_le32(mut out []u8, v u64) {
+    push(mut out, u8(v & u64(0xFF)))
+    push(mut out, u8((v >> u64(8)) & u64(0xFF)))
+    push(mut out, u8((v >> u64(16)) & u64(0xFF)))
+    push(mut out, u8((v >> u64(24)) & u64(0xFF)))
+}
+
+func push_be64(mut out []u8, v u64) {
+    push_be32(mut out, v >> u64(32))
+    push_be32(mut out, v & u64(0xFFFFFFFF))
+}
+
+// --- Pure-Aion SHA-256 (FIPS 180-4, binary-safe on arbitrary []u8) ---
+
+func sha256_k(i i64) u64 {
+    switch i {
+    case 0: return u64(0x428a2f98)
+    case 1: return u64(0x71374491)
+    case 2: return u64(0xb5c0fbcf)
+    case 3: return u64(0xe9b5dba5)
+    case 4: return u64(0x3956c25b)
+    case 5: return u64(0x59f111f1)
+    case 6: return u64(0x923f82a4)
+    case 7: return u64(0xab1c5ed5)
+    case 8: return u64(0xd807aa98)
+    case 9: return u64(0x12835b01)
+    case 10: return u64(0x243185be)
+    case 11: return u64(0x550c7dc3)
+    case 12: return u64(0x72be5d74)
+    case 13: return u64(0x80deb1fe)
+    case 14: return u64(0x9bdc06a7)
+    case 15: return u64(0xc19bf174)
+    case 16: return u64(0xe49b69c1)
+    case 17: return u64(0xefbe4786)
+    case 18: return u64(0x0fc19dc6)
+    case 19: return u64(0x240ca1cc)
+    case 20: return u64(0x2de92c6f)
+    case 21: return u64(0x4a7484aa)
+    case 22: return u64(0x5cb0a9dc)
+    case 23: return u64(0x76f988da)
+    case 24: return u64(0x983e5152)
+    case 25: return u64(0xa831c66d)
+    case 26: return u64(0xb00327c8)
+    case 27: return u64(0xbf597fc7)
+    case 28: return u64(0xc6e00bf3)
+    case 29: return u64(0xd5a79147)
+    case 30: return u64(0x06ca6351)
+    case 31: return u64(0x14292967)
+    case 32: return u64(0x27b70a85)
+    case 33: return u64(0x2e1b2138)
+    case 34: return u64(0x4d2c6dfc)
+    case 35: return u64(0x53380d13)
+    case 36: return u64(0x650a7354)
+    case 37: return u64(0x766a0abb)
+    case 38: return u64(0x81c2c92e)
+    case 39: return u64(0x92722c85)
+    case 40: return u64(0xa2bfe8a1)
+    case 41: return u64(0xa81a664b)
+    case 42: return u64(0xc24b8b70)
+    case 43: return u64(0xc76c51a3)
+    case 44: return u64(0xd192e819)
+    case 45: return u64(0xd6990624)
+    case 46: return u64(0xf40e3585)
+    case 47: return u64(0x106aa070)
+    case 48: return u64(0x19a4c116)
+    case 49: return u64(0x1e376c08)
+    case 50: return u64(0x2748774c)
+    case 51: return u64(0x34b0bcb5)
+    case 52: return u64(0x391c0cb3)
+    case 53: return u64(0x4ed8aa4a)
+    case 54: return u64(0x5b9cca4f)
+    case 55: return u64(0x682e6ff3)
+    case 56: return u64(0x748f82ee)
+    case 57: return u64(0x78a5636f)
+    case 58: return u64(0x84c87814)
+    case 59: return u64(0x8cc70208)
+    case 60: return u64(0x90befffa)
+    case 61: return u64(0xa4506ceb)
+    case 62: return u64(0xbef9a3f7)
+    default: return u64(0xc67178f2)
+    }
+}
+
+func sha256_sum(data []u8) []u8 {
+    var msg []u8 = make([]u8, 0)
+    var n i64 = len(data)
+    var i i64 = 0
+    for i < n {
+        push(mut msg, data[i])
+        i++
+    }
+    push(mut msg, u8(0x80))
+    for (len(msg) % 64) != 56 {
+        push(mut msg, u8(0))
+    }
+    push_be64(mut msg, u64(n) << u64(3))
+
+    var h0 u64 = u64(0x6a09e667)
+    var h1 u64 = u64(0xbb67ae85)
+    var h2 u64 = u64(0x3c6ef372)
+    var h3 u64 = u64(0xa54ff53a)
+    var h4 u64 = u64(0x510e527f)
+    var h5 u64 = u64(0x9b05688c)
+    var h6 u64 = u64(0x1f83d9ab)
+    var h7 u64 = u64(0x5be0cd19)
+
+    var w []i64 = make([]i64, 64)
+    var off i64 = 0
+    for off < len(msg) {
+        var t i64 = 0
+        for t < 16 {
+            w[t] = i64(load_be32(msg, off + t * 4))
+            t++
+        }
+        for t < 64 {
+            var w15 u64 = u64(w[t - 15])
+            var w2 u64 = u64(w[t - 2])
+            var s0 u64 = rotr32(w15, u64(7)) ^ rotr32(w15, u64(18)) ^ ((w15 & u64(0xFFFFFFFF)) >> u64(3))
+            var s1 u64 = rotr32(w2, u64(17)) ^ rotr32(w2, u64(19)) ^ ((w2 & u64(0xFFFFFFFF)) >> u64(10))
+            w[t] = i64(add32(add32(u64(w[t - 16]), s0), add32(u64(w[t - 7]), s1)))
+            t++
+        }
+        var a u64 = h0
+        var b u64 = h1
+        var c u64 = h2
+        var d u64 = h3
+        var e u64 = h4
+        var f u64 = h5
+        var g u64 = h6
+        var h u64 = h7
+        t = 0
+        for t < 64 {
+            var S1 u64 = rotr32(e, u64(6)) ^ rotr32(e, u64(11)) ^ rotr32(e, u64(25))
+            var ch u64 = (e & f) ^ ((e ^ u64(0xFFFFFFFF)) & g)
+            var temp1 u64 = add32(add32(h, S1), add32(ch, add32(sha256_k(t), u64(w[t]))))
+            var S0 u64 = rotr32(a, u64(2)) ^ rotr32(a, u64(13)) ^ rotr32(a, u64(22))
+            var maj u64 = (a & b) ^ (a & c) ^ (b & c)
+            var temp2 u64 = add32(S0, maj)
+            h = g
+            g = f
+            f = e
+            e = add32(d, temp1)
+            d = c
+            c = b
+            b = a
+            a = add32(temp1, temp2)
+            t++
+        }
+        h0 = add32(h0, a)
+        h1 = add32(h1, b)
+        h2 = add32(h2, c)
+        h3 = add32(h3, d)
+        h4 = add32(h4, e)
+        h5 = add32(h5, f)
+        h6 = add32(h6, g)
+        h7 = add32(h7, h)
+        off = off + 64
+    }
+
+    var out []u8 = make([]u8, 0)
+    push_be32(mut out, h0)
+    push_be32(mut out, h1)
+    push_be32(mut out, h2)
+    push_be32(mut out, h3)
+    push_be32(mut out, h4)
+    push_be32(mut out, h5)
+    push_be32(mut out, h6)
+    push_be32(mut out, h7)
+    return out
+}
+
+func sha256_sum_hex(data []u8) str {
+    return bytes_to_hex(sha256_sum(data))
+}
+
+// --- Pure-Aion SHA-512 (FIPS 180-4) ---
+
+func sha512_k(i i64) u64 {
+    switch i {
+    case 0: return u64_hl(0x428a2f98, 0xd728ae22)
+    case 1: return u64_hl(0x71374491, 0x23ef65cd)
+    case 2: return u64_hl(0xb5c0fbcf, 0xec4d3b2f)
+    case 3: return u64_hl(0xe9b5dba5, 0x8189dbbc)
+    case 4: return u64_hl(0x3956c25b, 0xf348b538)
+    case 5: return u64_hl(0x59f111f1, 0xb605d019)
+    case 6: return u64_hl(0x923f82a4, 0xaf194f9b)
+    case 7: return u64_hl(0xab1c5ed5, 0xda6d8118)
+    case 8: return u64_hl(0xd807aa98, 0xa3030242)
+    case 9: return u64_hl(0x12835b01, 0x45706fbe)
+    case 10: return u64_hl(0x243185be, 0x4ee4b28c)
+    case 11: return u64_hl(0x550c7dc3, 0xd5ffb4e2)
+    case 12: return u64_hl(0x72be5d74, 0xf27b896f)
+    case 13: return u64_hl(0x80deb1fe, 0x3b1696b1)
+    case 14: return u64_hl(0x9bdc06a7, 0x25c71235)
+    case 15: return u64_hl(0xc19bf174, 0xcf692694)
+    case 16: return u64_hl(0xe49b69c1, 0x9ef14ad2)
+    case 17: return u64_hl(0xefbe4786, 0x384f25e3)
+    case 18: return u64_hl(0x0fc19dc6, 0x8b8cd5b5)
+    case 19: return u64_hl(0x240ca1cc, 0x77ac9c65)
+    case 20: return u64_hl(0x2de92c6f, 0x592b0275)
+    case 21: return u64_hl(0x4a7484aa, 0x6ea6e483)
+    case 22: return u64_hl(0x5cb0a9dc, 0xbd41fbd4)
+    case 23: return u64_hl(0x76f988da, 0x831153b5)
+    case 24: return u64_hl(0x983e5152, 0xee66dfab)
+    case 25: return u64_hl(0xa831c66d, 0x2db43210)
+    case 26: return u64_hl(0xb00327c8, 0x98fb213f)
+    case 27: return u64_hl(0xbf597fc7, 0xbeef0ee4)
+    case 28: return u64_hl(0xc6e00bf3, 0x3da88fc2)
+    case 29: return u64_hl(0xd5a79147, 0x930aa725)
+    case 30: return u64_hl(0x06ca6351, 0xe003826f)
+    case 31: return u64_hl(0x14292967, 0x0a0e6e70)
+    case 32: return u64_hl(0x27b70a85, 0x46d22ffc)
+    case 33: return u64_hl(0x2e1b2138, 0x5c26c926)
+    case 34: return u64_hl(0x4d2c6dfc, 0x5ac42aed)
+    case 35: return u64_hl(0x53380d13, 0x9d95b3df)
+    case 36: return u64_hl(0x650a7354, 0x8baf63de)
+    case 37: return u64_hl(0x766a0abb, 0x3c77b2a8)
+    case 38: return u64_hl(0x81c2c92e, 0x47edaee6)
+    case 39: return u64_hl(0x92722c85, 0x1482353b)
+    case 40: return u64_hl(0xa2bfe8a1, 0x4cf10364)
+    case 41: return u64_hl(0xa81a664b, 0xbc423001)
+    case 42: return u64_hl(0xc24b8b70, 0xd0f89791)
+    case 43: return u64_hl(0xc76c51a3, 0x0654be30)
+    case 44: return u64_hl(0xd192e819, 0xd6ef5218)
+    case 45: return u64_hl(0xd6990624, 0x5565a910)
+    case 46: return u64_hl(0xf40e3585, 0x5771202a)
+    case 47: return u64_hl(0x106aa070, 0x32bbd1b8)
+    case 48: return u64_hl(0x19a4c116, 0xb8d2d0c8)
+    case 49: return u64_hl(0x1e376c08, 0x5141ab53)
+    case 50: return u64_hl(0x2748774c, 0xdf8eeb99)
+    case 51: return u64_hl(0x34b0bcb5, 0xe19b48a8)
+    case 52: return u64_hl(0x391c0cb3, 0xc5c95a63)
+    case 53: return u64_hl(0x4ed8aa4a, 0xe3418acb)
+    case 54: return u64_hl(0x5b9cca4f, 0x7763e373)
+    case 55: return u64_hl(0x682e6ff3, 0xd6b2b8a3)
+    case 56: return u64_hl(0x748f82ee, 0x5defb2fc)
+    case 57: return u64_hl(0x78a5636f, 0x43172f60)
+    case 58: return u64_hl(0x84c87814, 0xa1f0ab72)
+    case 59: return u64_hl(0x8cc70208, 0x1a6439ec)
+    case 60: return u64_hl(0x90befffa, 0x23631e28)
+    case 61: return u64_hl(0xa4506ceb, 0xde82bde9)
+    case 62: return u64_hl(0xbef9a3f7, 0xb2c67915)
+    case 63: return u64_hl(0xc67178f2, 0xe372532b)
+    case 64: return u64_hl(0xca273ece, 0xea26619c)
+    case 65: return u64_hl(0xd186b8c7, 0x21c0c207)
+    case 66: return u64_hl(0xeada7dd6, 0xcde0eb1e)
+    case 67: return u64_hl(0xf57d4f7f, 0xee6ed178)
+    case 68: return u64_hl(0x06f067aa, 0x72176fba)
+    case 69: return u64_hl(0x0a637dc5, 0xa2c898a6)
+    case 70: return u64_hl(0x113f9804, 0xbef90dae)
+    case 71: return u64_hl(0x1b710b35, 0x131c471b)
+    case 72: return u64_hl(0x28db77f5, 0x23047d84)
+    case 73: return u64_hl(0x32caab7b, 0x40c72493)
+    case 74: return u64_hl(0x3c9ebe0a, 0x15c9bebc)
+    case 75: return u64_hl(0x431d67c4, 0x9c100d4c)
+    case 76: return u64_hl(0x4cc5d4be, 0xcb3e42b6)
+    case 77: return u64_hl(0x597f299c, 0xfc657e2a)
+    case 78: return u64_hl(0x5fcb6fab, 0x3ad6faec)
+    default: return u64_hl(0x6c44198c, 0x4a475817)
+    }
+}
+
+func sha512_sum(data []u8) []u8 {
+    var msg []u8 = make([]u8, 0)
+    var n i64 = len(data)
+    var i i64 = 0
+    for i < n {
+        push(mut msg, data[i])
+        i++
+    }
+    push(mut msg, u8(0x80))
+    for (len(msg) % 128) != 112 {
+        push(mut msg, u8(0))
+    }
+    push_be64(mut msg, u64(0))
+    push_be64(mut msg, u64(n) << u64(3))
+
+    var h0 u64 = u64_hl(0x6a09e667, 0xf3bcc908)
+    var h1 u64 = u64_hl(0xbb67ae85, 0x84caa73b)
+    var h2 u64 = u64_hl(0x3c6ef372, 0xfe94f82b)
+    var h3 u64 = u64_hl(0xa54ff53a, 0x5f1d36f1)
+    var h4 u64 = u64_hl(0x510e527f, 0xade682d1)
+    var h5 u64 = u64_hl(0x9b05688c, 0x2b3e6c1f)
+    var h6 u64 = u64_hl(0x1f83d9ab, 0xfb41bd6b)
+    var h7 u64 = u64_hl(0x5be0cd19, 0x137e2179)
+
+    var all_ones u64 = u64(wrap_sub(0, 1))
+    var w []i64 = make([]i64, 80)
+    var off i64 = 0
+    for off < len(msg) {
+        var t i64 = 0
+        for t < 16 {
+            w[t] = i64(load_be64(msg, off + t * 8))
+            t++
+        }
+        for t < 80 {
+            var w15 u64 = u64(w[t - 15])
+            var w2 u64 = u64(w[t - 2])
+            var s0 u64 = rotr64(w15, u64(1)) ^ rotr64(w15, u64(8)) ^ (w15 >> u64(7))
+            var s1 u64 = rotr64(w2, u64(19)) ^ rotr64(w2, u64(61)) ^ (w2 >> u64(6))
+            w[t] = i64(add64u(add64u(u64(w[t - 16]), s0), add64u(u64(w[t - 7]), s1)))
+            t++
+        }
+        var a u64 = h0
+        var b u64 = h1
+        var c u64 = h2
+        var d u64 = h3
+        var e u64 = h4
+        var f u64 = h5
+        var g u64 = h6
+        var h u64 = h7
+        t = 0
+        for t < 80 {
+            var S1 u64 = rotr64(e, u64(14)) ^ rotr64(e, u64(18)) ^ rotr64(e, u64(41))
+            var ch u64 = (e & f) ^ ((e ^ all_ones) & g)
+            var temp1 u64 = add64u(add64u(h, S1), add64u(ch, add64u(sha512_k(t), u64(w[t]))))
+            var S0 u64 = rotr64(a, u64(28)) ^ rotr64(a, u64(34)) ^ rotr64(a, u64(39))
+            var maj u64 = (a & b) ^ (a & c) ^ (b & c)
+            var temp2 u64 = add64u(S0, maj)
+            h = g
+            g = f
+            f = e
+            e = add64u(d, temp1)
+            d = c
+            c = b
+            b = a
+            a = add64u(temp1, temp2)
+            t++
+        }
+        h0 = add64u(h0, a)
+        h1 = add64u(h1, b)
+        h2 = add64u(h2, c)
+        h3 = add64u(h3, d)
+        h4 = add64u(h4, e)
+        h5 = add64u(h5, f)
+        h6 = add64u(h6, g)
+        h7 = add64u(h7, h)
+        off = off + 128
+    }
+
+    var out []u8 = make([]u8, 0)
+    push_be64(mut out, h0)
+    push_be64(mut out, h1)
+    push_be64(mut out, h2)
+    push_be64(mut out, h3)
+    push_be64(mut out, h4)
+    push_be64(mut out, h5)
+    push_be64(mut out, h6)
+    push_be64(mut out, h7)
+    return out
+}
+
+func sha512_sum_hex(data []u8) str {
+    return bytes_to_hex(sha512_sum(data))
+}
+
+// --- HMAC-SHA256 & HMAC-SHA512 (RFC 2104 / RFC 4231) ---
+
+func hmac_sha256(key []u8, msg []u8) []u8 {
+    var k []u8 = key
+    if len(k) > 64 {
+        k = sha256_sum(k)
+    }
+    var inner []u8 = make([]u8, 0)
+    var outer []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 64 {
+        var kb i64 = 0
+        if i < len(k) {
+            kb = i64(k[i])
+        }
+        push(mut inner, u8(kb ^ 0x36))
+        push(mut outer, u8(kb ^ 0x5c))
+        i++
+    }
+    i = 0
+    for i < len(msg) {
+        push(mut inner, msg[i])
+        i++
+    }
+    in_hash := sha256_sum(inner)
+    i = 0
+    for i < len(in_hash) {
+        push(mut outer, in_hash[i])
+        i++
+    }
+    return sha256_sum(outer)
+}
+
+func hmac_sha512(key []u8, msg []u8) []u8 {
+    var k []u8 = key
+    if len(k) > 128 {
+        k = sha512_sum(k)
+    }
+    var inner []u8 = make([]u8, 0)
+    var outer []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 128 {
+        var kb i64 = 0
+        if i < len(k) {
+            kb = i64(k[i])
+        }
+        push(mut inner, u8(kb ^ 0x36))
+        push(mut outer, u8(kb ^ 0x5c))
+        i++
+    }
+    i = 0
+    for i < len(msg) {
+        push(mut inner, msg[i])
+        i++
+    }
+    in_hash := sha512_sum(inner)
+    i = 0
+    for i < len(in_hash) {
+        push(mut outer, in_hash[i])
+        i++
+    }
+    return sha512_sum(outer)
+}
+
+// --- HKDF-SHA256 (RFC 5869) ---
+
+func hkdf_extract_sha256(salt []u8, ikm []u8) []u8 {
+    var s []u8 = salt
+    if len(s) == 0 {
+        s = make([]u8, 32)
+    }
+    return hmac_sha256(s, ikm)
+}
+
+func hkdf_expand_sha256(prk []u8, info []u8, length i64) ([]u8, bool) {
+    if length < 0 || length > 255 * 32 {
+        return make([]u8, 0), false
+    }
+    var okm []u8 = make([]u8, 0)
+    var prev []u8 = make([]u8, 0)
+    var counter i64 = 1
+    for len(okm) < length {
+        var inp []u8 = make([]u8, 0)
+        var i i64 = 0
+        for i < len(prev) {
+            push(mut inp, prev[i])
+            i++
+        }
+        i = 0
+        for i < len(info) {
+            push(mut inp, info[i])
+            i++
+        }
+        push(mut inp, u8(counter))
+        prev = hmac_sha256(prk, inp)
+        i = 0
+        for i < len(prev) && len(okm) < length {
+            push(mut okm, prev[i])
+            i++
+        }
+        counter++
+    }
+    return okm, true
+}
+
+// --- ChaCha20 Stream Cipher (RFC 8439) ---
+
+func chacha_qround(mut st []i64, a i64, b i64, c i64, d i64) {
+    var va u64 = u64(st[a])
+    var vb u64 = u64(st[b])
+    var vc u64 = u64(st[c])
+    var vd u64 = u64(st[d])
+
+    va = add32(va, vb)
+    vd = rotl32(vd ^ va, u64(16))
+    vc = add32(vc, vd)
+    vb = rotl32(vb ^ vc, u64(12))
+    va = add32(va, vb)
+    vd = rotl32(vd ^ va, u64(8))
+    vc = add32(vc, vd)
+    vb = rotl32(vb ^ vc, u64(7))
+
+    st[a] = i64(va)
+    st[b] = i64(vb)
+    st[c] = i64(vc)
+    st[d] = i64(vd)
+}
+
+func chacha20_block(key []u8, counter u64, nonce []u8) []u8 {
+    var init []i64 = make([]i64, 16)
+    init[0] = 0x61707865
+    init[1] = 0x3320646e
+    init[2] = 0x79622d32
+    init[3] = 0x6b206574
+    var i i64 = 0
+    for i < 8 {
+        init[4 + i] = i64(load_le32(key, i * 4))
+        i++
+    }
+    init[12] = i64(counter & u64(0xFFFFFFFF))
+    init[13] = i64(load_le32(nonce, 0))
+    init[14] = i64(load_le32(nonce, 4))
+    init[15] = i64(load_le32(nonce, 8))
+
+    var w []i64 = make([]i64, 16)
+    i = 0
+    for i < 16 {
+        w[i] = init[i]
+        i++
+    }
+    var r i64 = 0
+    for r < 10 {
+        // Column rounds
+        chacha_qround(mut w, 0, 4, 8, 12)
+        chacha_qround(mut w, 1, 5, 9, 13)
+        chacha_qround(mut w, 2, 6, 10, 14)
+        chacha_qround(mut w, 3, 7, 11, 15)
+        // Diagonal rounds
+        chacha_qround(mut w, 0, 5, 10, 15)
+        chacha_qround(mut w, 1, 6, 11, 12)
+        chacha_qround(mut w, 2, 7, 8, 13)
+        chacha_qround(mut w, 3, 4, 9, 14)
+        r++
+    }
+    var out []u8 = make([]u8, 0)
+    i = 0
+    for i < 16 {
+        push_le32(mut out, add32(u64(w[i]), u64(init[i])))
+        i++
+    }
+    return out
+}
+
+func chacha20_xor(key []u8, nonce []u8, counter u32, plaintext []u8) ([]u8, bool) {
+    if len(key) != 32 || len(nonce) != 12 {
+        return make([]u8, 0), false
+    }
+    var out []u8 = make([]u8, 0)
+    var n i64 = len(plaintext)
+    var blk u64 = u64(counter)
+    var off i64 = 0
+    for off < n {
+        ks := chacha20_block(key, blk, nonce)
+        var j i64 = 0
+        for j < 64 && off + j < n {
+            push(mut out, u8(i64(plaintext[off + j]) ^ i64(ks[j])))
+            j++
+        }
+        off = off + 64
+        blk = add32(blk, u64(1))
+    }
+    return out, true
+}

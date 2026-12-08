@@ -1,0 +1,38 @@
+package regexp
+
+import "std/errors"
+
+func test_compile_match_find_and_replace() {
+    ok1, e1 := match_str("^[a-z]+_[0-9]{2,4}$", "aion_2026")
+    assert(errors.is_ok(e1) && ok1, "anchored class + bounded repeat")
+
+    ok2, e2 := match_str("^[a-z]+_[0-9]{2,4}$", "aion_1")
+    assert(errors.is_ok(e2) && !ok2, "too few digits rejected")
+
+    re_num, rerr := compile("\\d+")
+    assert(errors.is_ok(rerr), "compile \\d+")
+    nums := re_num.find_all_str("ports: 80, 443, 8080!")
+    assert(len(nums) == 3 && nums[0] == "80" && nums[1] == "443" && nums[2] == "8080", "find_all_str")
+    assert(re_num.replace_all("v1.2.3", "X") == "vX.X.X", "replace_all")
+
+    re_sep, serr := compile("[,;\\s]+")
+    assert(errors.is_ok(serr), "compile sep")
+    parts := re_sep.split("a, b;  c\td")
+    assert(len(parts) == 4 && parts[0] == "a" && parts[1] == "b" && parts[2] == "c" && parts[3] == "d", "split")
+
+    re_alt, aerr := compile("(cat|dog|aion)s?")
+    assert(errors.is_ok(aerr), "compile alt")
+    assert(re_alt.find_str("I love dogs!") == "dogs", "alternation + ?")
+
+    _, bad := compile("[unclosed")
+    assert(errors.is_code(bad, errors.ERR_INVALID), "invalid regex rejected")
+}
+
+func test_linear_time_no_catastrophic_backtracking() {
+    // Classic exponential-backtracking killer: (a?){25}a{25} against 25 'a's
+    // Backtracking engines take 2^25 steps; Thompson NFA finishes in microseconds!
+    re, err := compile("^(a?){25}a{25}$")
+    assert(errors.is_ok(err), "compile pathological regex")
+    assert(re.match("aaaaaaaaaaaaaaaaaaaaaaaaa"), "matches 25 a's in linear time")
+    assert(!re.match("aaaaaaaaaaaaaaaaaaaaaaaa"), "rejects 24 a's in linear time")
+}

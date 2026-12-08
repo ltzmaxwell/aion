@@ -207,3 +207,172 @@ func replace_all(s str, old str, rep str) str {
     parts := split(s, old)
     return join(parts, rep)
 }
+
+// --- M67 Go `strings` parity additions ---
+
+func compare(a str, b str) i64
+    ensures result >= -1
+    ensures result <= 1
+{
+    var c i64 = str_cmp(a, b)
+    if c < 0 {
+        return -1
+    }
+    if c > 0 {
+        return 1
+    }
+    return 0
+}
+
+func index_byte(s str, c u8) i64
+    ensures result >= -1
+{
+    var n i64 = len(s)
+    var i i64 = 0
+    for i < n
+        invariant i >= 0
+    {
+        if str_byte(s, i) == i64(c) {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+func last_index_byte(s str, c u8) i64
+    ensures result >= -1
+{
+    var i i64 = len(s) - 1
+    for i >= 0
+        invariant i >= -1
+    {
+        if str_byte(s, i) == i64(c) {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+func last_index(s str, sub str) i64 {
+    var ns i64 = len(s)
+    var nsub i64 = len(sub)
+    if nsub == 0 {
+        return ns
+    }
+    if nsub > ns {
+        return -1
+    }
+    var i i64 = ns - nsub
+    for i >= 0 {
+        if str_slice(s, i, i + nsub) == sub {
+            return i
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+func index_any(s str, chars str) i64 {
+    var n i64 = len(s)
+    var nc i64 = len(chars)
+    if nc == 0 {
+        return -1
+    }
+    var i i64 = 0
+    for i < n {
+        var b i64 = str_byte(s, i)
+        var j i64 = 0
+        for j < nc {
+            if str_byte(chars, j) == b {
+                return i
+            }
+            j++
+        }
+        i++
+    }
+    return -1
+}
+
+func cut(s str, sep str) (str, str, bool) {
+    var idx i64 = str_find(s, sep)
+    if idx < 0 {
+        return s, "", false
+    }
+    return str_slice(s, 0, idx), str_slice(s, idx + len(sep), len(s)), true
+}
+
+func cut_prefix(s str, prefix str) (str, bool) {
+    if !has_prefix(s, prefix) {
+        return s, false
+    }
+    return str_slice(s, len(prefix), len(s)), true
+}
+
+func cut_suffix(s str, suffix str) (str, bool) {
+    if !has_suffix(s, suffix) {
+        return s, false
+    }
+    return str_slice(s, 0, len(s) - len(suffix)), true
+}
+
+func trim_left_space(s str) str {
+    var lo i64 = 0
+    var n i64 = len(s)
+    for lo < n && is_ascii_space(str_byte(s, lo)) {
+        lo++
+    }
+    return str_slice(s, lo, n)
+}
+
+func trim_right_space(s str) str {
+    var hi i64 = len(s)
+    for hi > 0 && is_ascii_space(str_byte(s, hi - 1)) {
+        hi = hi - 1
+    }
+    return str_slice(s, 0, hi)
+}
+
+func fields(s str) []str {
+    var out []str = make([]str, 0)
+    var n i64 = len(s)
+    var i i64 = 0
+    for i < n {
+        for i < n && is_ascii_space(str_byte(s, i)) {
+            i++
+        }
+        if i >= n {
+            break
+        }
+        var start i64 = i
+        for i < n && !is_ascii_space(str_byte(s, i)) {
+            i++
+        }
+        push(mut out, str_slice(s, start, i))
+    }
+    return out
+}
+
+func equal_fold(a str, b str) bool {
+    var na i64 = len(a)
+    if na != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < na {
+        var ca i64 = str_byte(a, i)
+        var cb i64 = str_byte(b, i)
+        if ca >= 65 && ca <= 90 {
+            ca = ca + 32
+        }
+        if cb >= 65 && cb <= 90 {
+            cb = cb + 32
+        }
+        if ca != cb {
+            return false
+        }
+        i++
+    }
+    return true
+}

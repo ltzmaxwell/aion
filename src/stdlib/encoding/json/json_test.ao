@@ -1,0 +1,55 @@
+package json
+
+import "std/errors"
+
+func test_parse_nested_and_roundtrip() {
+    raw := "{\"z\": true, \"a\": [1, -2.5, null, \"hi\\n\\u4E16\\uD83D\\uDE00\"], \"obj\": {\"k\": 42}}"
+    v, err := parse(raw)
+    assert(errors.is_ok(err), "parse ok")
+    assert(v.is_object(), "root object")
+    assert(v.count() == 3, "3 keys")
+
+    zv, zok := v.get("z")
+    assert(zok, "has z")
+    zb, zbok := zv.as_bool()
+    assert(zbok && zb, "z is true")
+
+    av, aok := v.get("a")
+    assert(aok && av.is_array() && av.count() == 4, "a array len 4")
+    e0, _ := av.at(0)
+    i0, i0ok := e0.as_i64()
+    assert(i0ok && i0 == 1, "a[0] == 1")
+    e1, _ := av.at(1)
+    f1, f1ok := e1.as_f64()
+    assert(f1ok && f1 == -2.5, "a[1] == -2.5")
+    e2, _ := av.at(2)
+    assert(e2.is_null(), "a[2] is null")
+    e3, _ := av.at(3)
+    s3, s3ok := e3.as_str()
+    assert(s3ok && s3 == "hi\n世😀", "surrogate pair + bmp decode")
+
+    // Canonical deterministic sorted-key serialization (a, obj, z)
+    canon := stringify(v)
+    assert(canon == "{\"a\":[1,-2.5,null,\"hi\\n世😀\"],\"obj\":{\"k\":42},\"z\":true}", "canonical sorted JSON")
+
+    // Pretty print round-trips identically
+    pretty := stringify_indent(v, "  ")
+    v2, err2 := parse(pretty)
+    assert(errors.is_ok(err2), "parse pretty ok")
+    assert(stringify(v2) == canon, "pretty roundtrip exact")
+}
+
+func test_rfc8259_rejections() {
+    assert(!valid(""), "empty invalid")
+    assert(!valid("{bad:1}"), "unquoted key invalid")
+    assert(!valid("[1, 2,]"), "trailing comma invalid")
+    assert(!valid("01"), "leading zero invalid")
+    assert(!valid("1."), "trailing dot invalid")
+    assert(!valid("1e+"), "incomplete exponent invalid")
+    assert(!valid("\"unterminated"), "unterminated string invalid")
+    assert(!valid("{\"a\":1} extra"), "trailing tokens invalid")
+    assert(!valid("\"raw\nnewline\""), "unescaped control char invalid")
+    assert(valid("  -0.25e+2  "), "scientific notation valid")
+    assert(valid("{}"), "empty object valid")
+    assert(valid("[]"), "empty array valid")
+}

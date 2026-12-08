@@ -1,0 +1,324 @@
+package utf8
+
+// Certified zero-GC `std/utf8`: RFC 3629 strict UTF-8 decoder, encoder, and
+// validator matching Go's `unicode/utf8` semantics (0 Perceus RC leaks).
+
+const (
+    RUNE_ERROR = 65533   // U+FFFD replacement character
+    RUNE_SELF  = 128     // ASCII < RUNE_SELF is single-byte
+    MAX_RUNE   = 1114111 // 0x10FFFF maximum Unicode code point
+    UTF_MAX    = 4       // maximum UTF-8 encoded byte length
+)
+
+const (
+    SURROGATE_MIN = 55296 // 0xD800
+    SURROGATE_MAX = 57343 // 0xDFFF
+)
+
+func is_continuation(b u8) bool
+    ensures !result || (b >= 128 && b <= 191)
+{
+    if b >= 128 && b <= 191 {
+        return true
+    }
+    return false
+}
+
+func rune_start(b u8) bool
+    ensures !result || b < 128 || b >= 192
+{
+    if b < 128 {
+        return true
+    }
+    if b >= 192 {
+        return true
+    }
+    return false
+}
+
+func valid_rune(r i64) bool
+    ensures !result || (r >= 0 && r <= 1114111)
+{
+    if r < 0 || r > MAX_RUNE {
+        return false
+    }
+    if r >= SURROGATE_MIN && r <= SURROGATE_MAX {
+        return false
+    }
+    return true
+}
+
+func rune_len(r i64) i64
+    ensures result >= -1
+    ensures result <= 4
+{
+    if r < 0 {
+        return -1
+    }
+    if r <= 127 {
+        return 1
+    }
+    if r <= 2047 {
+        return 2
+    }
+    if r >= SURROGATE_MIN && r <= SURROGATE_MAX {
+        return -1
+    }
+    if r <= 65535 {
+        return 3
+    }
+    if r <= MAX_RUNE {
+        return 4
+    }
+    return -1
+}
+
+// first_byte_width classifies the expected UTF-8 sequence length from its lead byte
+// (returns 0 for invalid/continuation lead bytes).
+func first_byte_width(b u8) i64
+    ensures result >= 0
+    ensures result <= 4
+{
+    var x i64 = i64(b)
+    if x < 128 {
+        return 1
+    }
+    if x >= 194 && x <= 223 {
+        return 2
+    }
+    if x >= 224 && x <= 239 {
+        return 3
+    }
+    if x >= 240 && x <= 244 {
+        return 4
+    }
+    return 0
+}
+
+func decode_rune_at(p []u8, pos i64) (i64, i64) {
+    var n i64 = len(p)
+    if pos < 0 || pos >= n {
+        return RUNE_ERROR, 0
+    }
+    var b0 i64 = i64(p[pos])
+    if b0 < 128 {
+        return b0, 1
+    }
+    var sz i64 = first_byte_width(p[pos])
+    if sz == 0 || pos + sz > n {
+        return RUNE_ERROR, 1
+    }
+    var b1 i64 = i64(p[pos + 1])
+    if sz == 2 {
+        if b1 < 128 || b1 > 191 {
+            return RUNE_ERROR, 1
+        }
+        return ((b0 & 31) << 6) | (b1 & 63), 2
+    }
+    var b2 i64 = i64(p[pos + 2])
+    if sz == 3 {
+        // Strict RFC 3629 range checks for b1 (no overlongs, no UTF-16 surrogates)
+        if b0 == 224 {
+            if b1 < 160 || b1 > 191 {
+                return RUNE_ERROR, 1
+            }
+        } else if b0 == 237 {
+            if b1 < 128 || b1 > 159 {
+                return RUNE_ERROR, 1
+            }
+        } else {
+            if b1 < 128 || b1 > 191 {
+                return RUNE_ERROR, 1
+            }
+        }
+        if b2 < 128 || b2 > 191 {
+            return RUNE_ERROR, 1
+        }
+        return ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63), 3
+    }
+    // sz == 4
+    var b3 i64 = i64(p[pos + 3])
+    if b0 == 240 {
+        if b1 < 144 || b1 > 191 {
+            return RUNE_ERROR, 1
+        }
+    } else if b0 == 244 {
+        if b1 < 128 || b1 > 143 {
+            return RUNE_ERROR, 1
+        }
+    } else {
+        if b1 < 128 || b1 > 191 {
+            return RUNE_ERROR, 1
+        }
+    }
+    if b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 {
+        return RUNE_ERROR, 1
+    }
+    return ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63), 4
+}
+
+func decode_rune(p []u8) (i64, i64) {
+    return decode_rune_at(p, 0)
+}
+
+func decode_rune_in_string_at(s str, pos i64) (i64, i64) {
+    return decode_rune_at(str_to_bytes(s), pos)
+}
+
+func decode_rune_in_string(s str) (i64, i64) {
+    return decode_rune_at(str_to_bytes(s), 0)
+}
+
+func decode_last_rune(p []u8) (i64, i64) {
+    var end i64 = len(p)
+    if end == 0 {
+        return RUNE_ERROR, 0
+    }
+    var start i64 = end - 1
+    var last i64 = i64(p[start])
+    if last < 128 {
+        return last, 1
+    }
+    var lim i64 = end - UTF_MAX
+    if lim < 0 {
+        lim = 0
+    }
+    for start > lim && !rune_start(p[start]) {
+        start = start - 1
+    }
+    r, size := decode_rune_at(p, start)
+    if start + size != end {
+        return RUNE_ERROR, 1
+    }
+    return r, size
+}
+
+func append_rune(mut dst []u8, r i64) i64 {
+    var cp i64 = r
+    if !valid_rune(cp) {
+        cp = RUNE_ERROR
+    }
+    if cp <= 127 {
+        push(mut dst, u8(cp))
+        return 1
+    }
+    if cp <= 2047 {
+        push(mut dst, u8(192 | (cp >> 6)))
+        push(mut dst, u8(128 | (cp & 63)))
+        return 2
+    }
+    if cp <= 65535 {
+        push(mut dst, u8(224 | (cp >> 12)))
+        push(mut dst, u8(128 | ((cp >> 6) & 63)))
+        push(mut dst, u8(128 | (cp & 63)))
+        return 3
+    }
+    push(mut dst, u8(240 | (cp >> 18)))
+    push(mut dst, u8(128 | ((cp >> 12) & 63)))
+    push(mut dst, u8(128 | ((cp >> 6) & 63)))
+    push(mut dst, u8(128 | (cp & 63)))
+    return 4
+}
+
+func encode_rune(r i64) []u8 {
+    var out []u8 = make([]u8, 0)
+    _ = append_rune(mut out, r)
+    return out
+}
+
+func full_rune(p []u8) bool {
+    var n i64 = len(p)
+    if n == 0 {
+        return false
+    }
+    var sz i64 = first_byte_width(p[0])
+    if sz == 0 {
+        return true
+    }
+    if n >= sz {
+        return true
+    }
+    // Check if an already-present prefix byte is invalid (Go returns true immediately)
+    var b0 i64 = i64(p[0])
+    if n >= 2 {
+        var b1 i64 = i64(p[1])
+        if sz == 2 {
+            return b1 < 128 || b1 > 191
+        }
+        if sz == 3 {
+            if b0 == 224 && (b1 < 160 || b1 > 191) {
+                return true
+            }
+            if b0 == 237 && (b1 < 128 || b1 > 159) {
+                return true
+            }
+            if b0 != 224 && b0 != 237 && (b1 < 128 || b1 > 191) {
+                return true
+            }
+        }
+        if sz == 4 {
+            if b0 == 240 && (b1 < 144 || b1 > 191) {
+                return true
+            }
+            if b0 == 244 && (b1 < 128 || b1 > 143) {
+                return true
+            }
+            if b0 != 240 && b0 != 244 && (b1 < 128 || b1 > 191) {
+                return true
+            }
+        }
+    }
+    if n >= 3 {
+        var b2 i64 = i64(p[2])
+        if b2 < 128 || b2 > 191 {
+            return true
+        }
+    }
+    return false
+}
+
+func valid(p []u8) bool {
+    var n i64 = len(p)
+    var i i64 = 0
+    for i < n {
+        var b0 i64 = i64(p[i])
+        if b0 < 128 {
+            i++
+            continue
+        }
+        r, sz := decode_rune_at(p, i)
+        if r == RUNE_ERROR && sz == 1 {
+            return false
+        }
+        i = i + sz
+    }
+    return true
+}
+
+func valid_string(s str) bool {
+    return valid(str_to_bytes(s))
+}
+
+func rune_count(p []u8) i64 {
+    var n i64 = len(p)
+    var i i64 = 0
+    var cnt i64 = 0
+    for i < n {
+        if i64(p[i]) < 128 {
+            i++
+            cnt++
+            continue
+        }
+        _, sz := decode_rune_at(p, i)
+        if sz <= 0 {
+            break
+        }
+        i = i + sz
+        cnt++
+    }
+    return cnt
+}
+
+func rune_count_in_string(s str) i64 {
+    return rune_count(str_to_bytes(s))
+}

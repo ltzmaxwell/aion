@@ -1,0 +1,14 @@
+package fs
+
+func test_safe_rel_path_guards() {
+    assert(is_safe_rel_path("config.json"), "simple file ok")
+    assert(is_safe_rel_path("a/b/c.ao"), "nested rel path ok")
+    assert(is_safe_rel_path("a/b/../c.ao"), "normalized inside root ok")
+    assert(!is_safe_rel_path(""), "empty rejected")
+    assert(!is_safe_rel_path("/etc/passwd"), "absolute rejected")
+    assert(!is_safe_rel_path(".."), "parent rejected")
+    assert(!is_safe_rel_path("../secret"), "parent traversal rejected")
+    assert(!is_safe_rel_path("a/../../secret"), "nested escape rejected")
+    assert(!is_safe_rel_path("a\\b"), "backslash rejected")
+    assert(path_depth_nonneg("a/b/c.ao") == 2, "path depth 2")
+}

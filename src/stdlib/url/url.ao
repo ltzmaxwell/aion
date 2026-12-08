@@ -1,0 +1,324 @@
+package url
+
+import "std/errors"
+
+// Certified zero-GC `std/url`: RFC 3986 URL parser, percent-encoding/decoding,
+// and deterministic sorted-key query encoding (0 Perceus RC leaks).
+
+type URL struct {
+    scheme    str
+    user      str
+    host      str
+    port      str
+    path      str
+    raw_query str
+    fragment  str
+}
+
+func hex_val(b i64) i64
+    ensures result >= -1
+    ensures result <= 15
+{
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    return -1
+}
+
+func upper_hex(v i64) u8
+    requires v >= 0
+    requires v <= 15
+{
+    if v < 10 {
+        return u8(48 + v)
+    }
+    return u8(55 + v)
+}
+
+func is_unreserved(b i64) bool {
+    if b >= 65 && b <= 90 {
+        return true
+    }
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    return b == 45 || b == 95 || b == 46 || b == 126
+}
+
+func is_scheme_char(b i64, first bool) bool {
+    if b >= 65 && b <= 90 {
+        return true
+    }
+    if b >= 97 && b <= 122 {
+        return true
+    }
+    if first {
+        return false
+    }
+    if b >= 48 && b <= 57 {
+        return true
+    }
+    return b == 43 || b == 45 || b == 46
+}
+
+func ascii_lower(s str) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        var b i64 = str_byte(s, i)
+        if b >= 65 && b <= 90 {
+            push(mut out, u8(b + 32))
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func escape_mode(s str, is_query bool) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    var n i64 = len(s)
+    for i < n {
+        var b i64 = str_byte(s, i)
+        if is_unreserved(b) {
+            push(mut out, u8(b))
+        } else if is_query && b == 32 {
+            push(mut out, u8(43))
+        } else if !is_query && (b == 47 || b == 58 || b == 64 || b == 36 || b == 38 || b == 43 || b == 44 || b == 59 || b == 61) {
+            push(mut out, u8(b))
+        } else {
+            push(mut out, u8(37))
+            push(mut out, upper_hex((b >> 4) & 15))
+            push(mut out, upper_hex(b & 15))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func unescape_mode(s str, is_query bool) (str, Error) {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    var n i64 = len(s)
+    for i < n {
+        var b i64 = str_byte(s, i)
+        if b == 37 {
+            if i + 2 >= n {
+                return "", errors.invalid("invalid percent-encoding")
+            }
+            hi := hex_val(str_byte(s, i + 1))
+            lo := hex_val(str_byte(s, i + 2))
+            if hi < 0 || lo < 0 {
+                return "", errors.invalid("invalid hex escape in URL")
+            }
+            push(mut out, u8((hi << 4) | lo))
+            i = i + 3
+            continue
+        }
+        if is_query && b == 43 {
+            push(mut out, u8(32))
+            i++
+            continue
+        }
+        push(mut out, u8(b))
+        i++
+    }
+    return bytes_to_str(out), errors.ok()
+}
+
+func query_escape(s str) str {
+    return escape_mode(s, true)
+}
+
+func query_unescape(s str) (str, Error) {
+    return unescape_mode(s, true)
+}
+
+func path_escape(s str) str {
+    return escape_mode(s, false)
+}
+
+func path_unescape(s str) (str, Error) {
+    return unescape_mode(s, false)
+}
+
+func parse_query(raw str) (Map[str, str], Error) {
+    var out = make(Map[str, str])
+    var rem str = raw
+    for len(rem) > 0 {
+        var amp i64 = str_find(rem, "&")
+        var pair str = rem
+        if amp < 0 {
+            rem = ""
+        } else {
+            pair = str_slice(rem, 0, amp)
+            rem = str_slice(rem, amp + 1, len(rem))
+        }
+        if len(pair) == 0 {
+            continue
+        }
+        var eq i64 = str_find(pair, "=")
+        var raw_k str = pair
+        var raw_v str = ""
+        if eq >= 0 {
+            raw_k = str_slice(pair, 0, eq)
+            raw_v = str_slice(pair, eq + 1, len(pair))
+        }
+        k, kerr := query_unescape(raw_k)
+        if errors.is_err(kerr) {
+            return out, kerr
+        }
+        v, verr := query_unescape(raw_v)
+        if errors.is_err(verr) {
+            return out, verr
+        }
+        map_set(mut out, k, v)
+    }
+    return out, errors.ok()
+}
+
+func encode_query(m Map[str, str]) str {
+    ks := map_keys(m)
+    var out str = ""
+    var i i64 = 0
+    for i < len(ks) {
+        if i > 0 {
+            out = out + "&"
+        }
+        k := ks[i]
+        out = out + query_escape(k) + "=" + query_escape(map_get(m, k))
+        i++
+    }
+    return out
+}
+
+func split_host_port(hostport str) (str, str) {
+    var n i64 = len(hostport)
+    if n == 0 {
+        return "", ""
+    }
+    // IPv6 literal [::1]:8080
+    if str_byte(hostport, 0) == 91 {
+        var close i64 = str_find(hostport, "]")
+        if close > 0 {
+            var h str = str_slice(hostport, 1, close)
+            if close + 2 <= n && str_byte(hostport, close + 1) == 58 {
+                return h, str_slice(hostport, close + 2, n)
+            }
+            return h, ""
+        }
+    }
+    var col i64 = str_find(hostport, ":")
+    if col < 0 {
+        return hostport, ""
+    }
+    return str_slice(hostport, 0, col), str_slice(hostport, col + 1, n)
+}
+
+func parse(raw str) (URL, Error) {
+    var u URL = URL{}
+    var rest str = raw
+    // 1. Fragment (#...)
+    var hash i64 = str_find(rest, "#")
+    if hash >= 0 {
+        u.fragment = str_slice(rest, hash + 1, len(rest))
+        rest = str_slice(rest, 0, hash)
+    }
+    // 2. Query (?...)
+    var q i64 = str_find(rest, "?")
+    if q >= 0 {
+        u.raw_query = str_slice(rest, q + 1, len(rest))
+        rest = str_slice(rest, 0, q)
+    }
+    // 3. Scheme (scheme:...)
+    var col i64 = str_find(rest, ":")
+    if col > 0 {
+        var valid_scheme bool = true
+        var i i64 = 0
+        for i < col {
+            if !is_scheme_char(str_byte(rest, i), i == 0) {
+                valid_scheme = false
+                break
+            }
+            i++
+        }
+        if valid_scheme {
+            u.scheme = ascii_lower(str_slice(rest, 0, col))
+            rest = str_slice(rest, col + 1, len(rest))
+        }
+    }
+    // 4. Authority (//[user@]host[:port])
+    if len(rest) >= 2 && str_slice(rest, 0, 2) == "//" {
+        rest = str_slice(rest, 2, len(rest))
+        var slash i64 = str_find(rest, "/")
+        var auth str = rest
+        if slash >= 0 {
+            auth = str_slice(rest, 0, slash)
+            rest = str_slice(rest, slash, len(rest))
+        } else {
+            rest = ""
+        }
+        var at i64 = str_find(auth, "@")
+        if at >= 0 {
+            u.user = str_slice(auth, 0, at)
+            auth = str_slice(auth, at + 1, len(auth))
+        }
+        h, p := split_host_port(auth)
+        u.host = h
+        u.port = p
+    }
+    // 5. Path
+    if len(rest) > 0 {
+        p_unesc, perr := path_unescape(rest)
+        if errors.is_err(perr) {
+            return URL{}, perr
+        }
+        u.path = p_unesc
+    }
+    return u, errors.ok()
+}
+
+func (u URL) host_port() str {
+    if len(u.port) == 0 {
+        return u.host
+    }
+    if str_find(u.host, ":") >= 0 {
+        return "[" + u.host + "]:" + u.port
+    }
+    return u.host + ":" + u.port
+}
+
+func (u URL) to_str() str {
+    var out str = ""
+    if len(u.scheme) > 0 {
+        out = out + u.scheme + ":"
+    }
+    if len(u.host) > 0 || len(u.user) > 0 {
+        out = out + "//"
+        if len(u.user) > 0 {
+            out = out + u.user + "@"
+        }
+        out = out + u.host_port()
+    }
+    if len(u.path) > 0 {
+        out = out + path_escape(u.path)
+    }
+    if len(u.raw_query) > 0 {
+        out = out + "?" + u.raw_query
+    }
+    if len(u.fragment) > 0 {
+        out = out + "#" + u.fragment
+    }
+    return out
+}

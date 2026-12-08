@@ -29,3 +29,30 @@ func test_bool_and_hex() {
     assert(hok && hx == 6699, "parse_hex 1a2b")
     assert(quote("hi") == "\"hi\"", "quote")
 }
+
+func test_m67_base_float_and_unquote() {
+    assert(format_int(255, 16) == "ff", "format_int hex")
+    assert(format_int(42, 2) == "101010", "format_int bin")
+    assert(format_int(-35, 36) == "-z", "format_int base36")
+    assert(format_uint(u64(1024), 8) == "2000", "format_uint oct")
+
+    v1, ok1 := parse_int("0xff", 0)
+    assert(ok1 && v1 == 255, "parse_int auto 0x")
+    v2, ok2 := parse_int("-0b1010", 0)
+    assert(ok2 && v2 == -10, "parse_int auto 0b")
+    v3, ok3 := parse_int("zz", 36)
+    assert(ok3 && v3 == 1295, "parse_int base36")
+    _, bad_i := parse_int("129", 8)
+    assert(!bad_i, "parse_int rejects invalid digit")
+
+    fv, fok := parse_float("-3.25e2")
+    assert(fok && fv == -325.0, "parse_float sci")
+    assert(format_float(1.5) == "1.5", "format_float")
+    _, bad_f := parse_float("12.3x")
+    assert(!bad_f, "parse_float rejects trailing")
+
+    uq, uok := unquote(quote("hi\t\"aion\"\n\\"))
+    assert(uok && uq == "hi\t\"aion\"\n\\", "quote/unquote roundtrip")
+    _, bad_q := unquote("noquotes")
+    assert(!bad_q, "unquote rejects bare")
+}

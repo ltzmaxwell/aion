@@ -1,0 +1,239 @@
+package hash
+
+// Certified zero-GC `std/hash`: streaming Hash32/Hash64 interfaces, CRC-32
+// (IEEE 802.3 & Castagnoli), Adler-32 (RFC 1950), and FNV-1a (32 & 64-bit)
+// with proven bounds and 0 Perceus RC leaks.
+
+const (
+    CRC32_IEEE       = 0xEDB88320
+    CRC32_CASTAGNOLI = 0x82F63B78
+    ADLER32_MOD      = 65521
+    FNV32_OFFSET     = 0x811C9DC5
+    FNV32_PRIME      = 0x01000193
+)
+
+type Hash32 interface {
+    write(data []u8) i64
+    sum32() u32
+    reset() i64
+}
+
+type Hash64 interface {
+    write(data []u8) i64
+    sum64() u64
+    reset() i64
+}
+
+func adler_mod(v i64) i64
+    ensures result >= 0
+    ensures result < 65521
+{
+    var r i64 = v % ADLER32_MOD
+    if r < 0 {
+        return 0
+    }
+    if r >= ADLER32_MOD {
+        return ADLER32_MOD - 1
+    }
+    return r
+}
+
+func crc_byte_step(crc u64, b u8, poly u64) u64 {
+    var c u64 = (crc ^ u64(b)) & u64(0xFFFFFFFF)
+    var k i64 = 0
+    for k < 8
+        invariant k >= 0
+        invariant k <= 8
+    {
+        if (c & u64(1)) != u64(0) {
+            c = (c >> u64(1)) ^ poly
+        } else {
+            c = c >> u64(1)
+        }
+        k++
+    }
+    return c & u64(0xFFFFFFFF)
+}
+
+// --- CRC-32 (IEEE & Castagnoli) ---
+
+type Crc32 struct {
+    poly  u64
+    state u64
+}
+
+func new_crc32_ieee() Ref[Crc32] {
+    return new(Crc32{poly: u64(CRC32_IEEE), state: u64(0xFFFFFFFF)})
+}
+
+func new_crc32_castagnoli() Ref[Crc32] {
+    return new(Crc32{poly: u64(CRC32_CASTAGNOLI), state: u64(0xFFFFFFFF)})
+}
+
+func (c mut Crc32) write(data []u8) i64 {
+    var n i64 = len(data)
+    var st u64 = c.state
+    var poly u64 = c.poly
+    var i i64 = 0
+    for i < n {
+        st = crc_byte_step(st, data[i], poly)
+        i++
+    }
+    c.state = st
+    return n
+}
+
+func (c Crc32) sum32() u32 {
+    return u32((c.state ^ u64(0xFFFFFFFF)) & u64(0xFFFFFFFF))
+}
+
+func (c mut Crc32) reset() i64 {
+    c.state = u64(0xFFFFFFFF)
+    return 0
+}
+
+func crc32_ieee(data []u8) u32 {
+    var h = new_crc32_ieee()
+    _ = h.write(data)
+    return h.sum32()
+}
+
+func crc32_castagnoli(data []u8) u32 {
+    var h = new_crc32_castagnoli()
+    _ = h.write(data)
+    return h.sum32()
+}
+
+// --- Adler-32 (RFC 1950) ---
+
+type Adler32 struct {
+    s1 i64
+    s2 i64
+}
+
+func new_adler32() Ref[Adler32] {
+    return new(Adler32{s1: 1, s2: 0})
+}
+
+func (a mut Adler32) write(data []u8) i64 {
+    var n i64 = len(data)
+    var s1 i64 = a.s1
+    var s2 i64 = a.s2
+    if s1 < 0 {
+        s1 = 0
+    }
+    if s2 < 0 {
+        s2 = 0
+    }
+    var i i64 = 0
+    for i < n {
+        var b i64 = i64(data[i])
+        s1 = adler_mod(s1 + b)
+        s2 = adler_mod(s2 + s1)
+        i++
+    }
+    a.s1 = s1
+    a.s2 = s2
+    return n
+}
+
+func (a Adler32) sum32() u32 {
+    return u32(((u64(a.s2) << u64(16)) | u64(a.s1)) & u64(0xFFFFFFFF))
+}
+
+func (a mut Adler32) reset() i64 {
+    a.s1 = 1
+    a.s2 = 0
+    return 0
+}
+
+func adler32(data []u8) u32 {
+    var h = new_adler32()
+    _ = h.write(data)
+    return h.sum32()
+}
+
+// --- FNV-1a 32-bit & 64-bit ---
+
+type Fnv32a struct {
+    h u64
+}
+
+func new_fnv32a() Ref[Fnv32a] {
+    return new(Fnv32a{h: u64(FNV32_OFFSET)})
+}
+
+func (f mut Fnv32a) write(data []u8) i64 {
+    var n i64 = len(data)
+    var h u64 = f.h
+    var i i64 = 0
+    for i < n {
+        h = h ^ u64(data[i])
+        h = u64(wrap_mul(i64(h), FNV32_PRIME)) & u64(0xFFFFFFFF)
+        i++
+    }
+    f.h = h
+    return n
+}
+
+func (f Fnv32a) sum32() u32 {
+    return u32(f.h & u64(0xFFFFFFFF))
+}
+
+func (f mut Fnv32a) reset() i64 {
+    f.h = u64(FNV32_OFFSET)
+    return 0
+}
+
+func fnv1a_32(data []u8) u32 {
+    var h = new_fnv32a()
+    _ = h.write(data)
+    return h.sum32()
+}
+
+func fnv64_offset_basis() u64 {
+    // 0xcbf29ce484222325
+    return (u64(0xCBF29CE4) << u64(32)) | u64(0x84222325)
+}
+
+func fnv64_prime() u64 {
+    // 0x00000100000001b3
+    return (u64(0x100) << u64(32)) | u64(0x1B3)
+}
+
+type Fnv64a struct {
+    h u64
+}
+
+func new_fnv64a() Ref[Fnv64a] {
+    return new(Fnv64a{h: fnv64_offset_basis()})
+}
+
+func (f mut Fnv64a) write(data []u8) i64 {
+    var n i64 = len(data)
+    var h u64 = f.h
+    var p i64 = i64(fnv64_prime())
+    var i i64 = 0
+    for i < n {
+        h = h ^ u64(data[i])
+        h = u64(wrap_mul(i64(h), p))
+        i++
+    }
+    f.h = h
+    return n
+}
+
+func (f Fnv64a) sum64() u64 {
+    return f.h
+}
+
+func (f mut Fnv64a) reset() i64 {
+    f.h = fnv64_offset_basis()
+    return 0
+}
+
+func fnv1a_64(data []u8) u64 {
+    var h = new_fnv64a()
+    _ = h.write(data)
+    return h.sum64()
+}

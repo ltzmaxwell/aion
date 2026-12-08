@@ -1,0 +1,33 @@
+package result
+
+func test_option_generic() {
+    a := some(42)
+    b := none[i64]()
+    assert(is_some(a), "is_some")
+    assert(!is_none(a), "not is_none")
+    assert(is_none(b), "is_none")
+    assert(unwrap_or(a, 0) == 42, "unwrap_or some")
+    assert(unwrap_or(b, 99) == 99, "unwrap_or none")
+
+    s_opt := map_option(a, func(x i64) str { return "val=" + i64_to_str(x) })
+    assert(unwrap_or(s_opt, "") == "val=42", "map_option i64 -> str")
+
+    s_none := map_option(b, func(x i64) str { return i64_to_str(x) })
+    assert(is_none(s_none), "map_option none stays none")
+}
+
+func test_result_generic() {
+    r1 := ok[i64, str](100)
+    r2 := err[i64, str]("boom")
+    assert(is_ok(r1) && !is_err(r1), "is_ok")
+    assert(is_err(r2) && !is_ok(r2), "is_err")
+    assert(unwrap_result_or(r1, -1) == 100, "unwrap ok")
+    assert(unwrap_result_or(r2, -1) == -1, "unwrap err fallback")
+
+    var msg str = ""
+    match r2 {
+        Ok(_) => { msg = "ok" }
+        Err(e) => { msg = "got:" + e }
+    }
+    assert(msg == "got:boom", "match generic Result")
+}

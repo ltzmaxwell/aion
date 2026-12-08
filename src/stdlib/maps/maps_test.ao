@@ -1,0 +1,30 @@
+package maps
+
+func test_generic_maps_ops() {
+    var m1 = make(Map[str, i64])
+    map_set(mut m1, "b", 20)
+    map_set(mut m1, "a", 10)
+    map_set(mut m1, "c", 30)
+
+    ks := keys(m1)
+    vs := values(m1)
+    assert(len(ks) == 3 && ks[0] == "a" && ks[1] == "b" && ks[2] == "c", "sorted keys")
+    assert(len(vs) == 3 && vs[0] == 10 && vs[1] == 20 && vs[2] == 30, "values in key order")
+
+    var m2 = clone(m1)
+    assert(equal_by(m1, m2, func(a i64, b i64) bool { return a == b }), "equal_by clone")
+
+    removed := delete_func(mut m2, func(k str, v i64) bool { return v < 25 })
+    assert(removed == 2 && len(m2) == 1 && map_get(m2, "c") == 30, "delete_func")
+
+    var m3 = make(Map[str, i64])
+    map_set(mut m3, "z", 99)
+    copy_into(mut m3, m2)
+    assert(len(m3) == 2 && map_get(m3, "c") == 30 && map_get(m3, "z") == 99, "copy_into")
+
+    // Also test Map[str, str] instantiation
+    var s = make(Map[str, str])
+    map_set(mut s, "lang", "aion")
+    var sc = clone(s)
+    assert(equal_by(s, sc, func(a str, b str) bool { return a == b }), "Map[str, str] clone+equal")
+}

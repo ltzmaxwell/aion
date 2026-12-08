@@ -1,0 +1,65 @@
+package crypto
+
+func test_subtle_and_sha_vectors() {
+    assert(constant_time_byte_eq(u8(42), u8(42)) == 1, "ct byte eq true")
+    assert(constant_time_byte_eq(u8(42), u8(43)) == 0, "ct byte eq false")
+    assert(constant_time_byte_eq(u8(0), u8(255)) == 0, "ct byte eq 0 vs 255")
+    assert(constant_time_select(1, 100, 200) == 100, "ct select 1")
+    assert(constant_time_select(0, 100, 200) == 200, "ct select 0")
+    assert(constant_time_eq(str_to_bytes("secret"), str_to_bytes("secret")), "ct eq true")
+    assert(!constant_time_eq(str_to_bytes("secret"), str_to_bytes("secrex")), "ct eq false")
+
+    // FIPS 180-4 SHA-256 & SHA-512
+    assert(sha256_sum_hex(str_to_bytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 abc")
+    assert(sha512_sum_hex(make([]u8, 0)) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", "SHA-512 empty")
+    assert(sha512_sum_hex(str_to_bytes("abc")) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512 abc")
+}
+
+func test_hmac_hkdf_and_chacha20_rfcs() {
+    // RFC 4231 Test Case 2 (HMAC-SHA256 & HMAC-SHA512)
+    h256 := bytes_to_hex(hmac_sha256(str_to_bytes("Jefe"), str_to_bytes("what do ya want for nothing?")))
+    assert(h256 == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "RFC 4231 HMAC-SHA256 TC2")
+
+    h512 := bytes_to_hex(hmac_sha512(str_to_bytes("Jefe"), str_to_bytes("what do ya want for nothing?")))
+    assert(h512 == "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737", "RFC 4231 HMAC-SHA512 TC2")
+
+    // RFC 5869 Test Case 1 (HKDF-SHA256)
+    var ikm []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 22 {
+        push(mut ikm, u8(0x0b))
+        i++
+    }
+    var salt []u8 = make([]u8, 0)
+    i = 0
+    for i < 13 {
+        push(mut salt, u8(i))
+        i++
+    }
+    var info []u8 = make([]u8, 0)
+    i = 0
+    for i < 10 {
+        push(mut info, u8(0xf0 + i))
+        i++
+    }
+    prk := hkdf_extract_sha256(salt, ikm)
+    assert(bytes_to_hex(prk) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5", "RFC 5869 PRK")
+    okm, ok := hkdf_expand_sha256(prk, info, 42)
+    assert(ok && bytes_to_hex(okm) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "RFC 5869 OKM")
+
+    // RFC 8439 Section 2.4.2 ChaCha20 vector
+    var key []u8 = make([]u8, 0)
+    i = 0
+    for i < 32 {
+        push(mut key, u8(i))
+        i++
+    }
+    nonce := hex_to_bytes("000000000000004a00000000")
+    pt := str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+    ct, cok := chacha20_xor(key, nonce, u32(1), pt)
+    assert(cok, "chacha20 encrypt ok")
+    want_prefix := "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
+    assert(str_slice(bytes_to_hex(ct), 0, 128) == want_prefix, "RFC 8439 ChaCha20 vector")
+    dec, dok := chacha20_xor(key, nonce, u32(1), ct)
+    assert(dok && constant_time_eq(dec, pt), "chacha20 decrypt roundtrip")
+}

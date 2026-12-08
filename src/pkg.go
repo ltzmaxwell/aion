@@ -122,6 +122,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if cd := resolveConsts(u.File); cd != nil {
 			return nil, cd, nil
 		}
+		if md := monomorphizeFile(u.File); md != nil {
+			return nil, md, nil
+		}
 		return u, nil, nil
 	}
 	certs, err := loadCerts(depCerts)
@@ -166,9 +169,18 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				return sd
 			}
 		}
+		origConsts := dep.Consts
+		var withSubConsts []*ConstDecl
+		for _, cd := range u.File.Consts {
+			if strings.Contains(cd.Name, ".") {
+				withSubConsts = append(withSubConsts, cd)
+			}
+		}
+		dep.Consts = append(withSubConsts, origConsts...)
 		if cd := resolveConsts(dep); cd != nil {
 			return cd
 		}
+		dep.Consts = origConsts
 		qualify(dep, imp.Name)
 		seenC := map[string]bool{}
 		for _, cd := range u.File.Consts {
@@ -244,6 +256,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 	}
 	if cd := resolveConsts(u.File); cd != nil {
 		return nil, cd, nil
+	}
+	if md := monomorphizeFile(u.File); md != nil {
+		return nil, md, nil
 	}
 	return u, nil, nil
 }

@@ -1,0 +1,38 @@
+package main
+
+import "std/errors"
+import "std/io"
+import "std/bytes"
+import "std/utf8"
+import "std/math"
+import "std/math/bits"
+
+func main(os OS) i64 {
+    out := os.io()
+
+    // 1. std/errors + std/io + std/bytes composition
+    var src = io.new_string_reader("Hello 世 😀!")
+    var buf = bytes.new_buffer(make([]u8, 0))
+    copied, err := io.copy(buf, src)
+    assert(errors.is_ok(err), "io.copy ok")
+    assert(copied == 15, "copied 15 UTF-8 bytes")
+
+    // 2. std/utf8 over std/bytes output
+    raw := buf.bytes()
+    assert(utf8.valid(raw), "utf8 valid")
+    assert(utf8.rune_count(raw) == 10, "10 runes in Hello 世 😀!")
+
+    // 3. std/math + std/math/bits
+    h := math.hypot(3.0, 4.0)
+    assert(math.abs(h - 5.0) < 1e-12, "hypot 3-4-5")
+    assert(math.gcd(84, 36) == 12, "gcd")
+    assert(bits.ones_count64(math.float64_bits(1.0)) == 10, "IEEE-754 1.0 has 10 set bits (0x3FF0...)")
+    assert(bits.leading_zeros64(u64(0x00FF)) == 56, "lz64")
+    assert(bits.reverse_bytes32(u32(0x12345678)) == u32(0x78563412), "rev32")
+
+    // 4. Error wrapping across packages
+    e := errors.wrap(errors.not_found("missing.ao"), "loader")
+    assert(errors.is_code(e, errors.ERR_NOT_FOUND), "wrapped code")
+    _ = out.println("M66_OK:" + e.error())
+    return 0
+}

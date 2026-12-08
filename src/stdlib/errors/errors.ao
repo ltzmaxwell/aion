@@ -1,0 +1,154 @@
+package errors
+
+// Certified zero-GC `std/errors`: structured value-type Error codes, context
+// wrapping, and sentinel inspection (no GC, no reflection, 0 Perceus RC leaks).
+
+const (
+    ERR_OK          = 0
+    ERR_GENERIC     = 1
+    ERR_EOF         = 2
+    ERR_INVALID     = 3
+    ERR_NOT_FOUND   = 4
+    ERR_PERMISSION  = 5
+    ERR_CLOSED      = 6
+    ERR_SHORT_WRITE = 7
+    ERR_OVERFLOW    = 8
+    ERR_TIMEOUT     = 9
+)
+
+type Error struct {
+    code  i64
+    msg   str
+    cause str
+}
+
+type Errorer interface {
+    error() str
+}
+
+func normalize_code(code i64) i64
+    ensures result >= 0
+{
+    if code < 0 {
+        return ERR_GENERIC
+    }
+    return code
+}
+
+func ok() Error {
+    return Error{code: ERR_OK, msg: "", cause: ""}
+}
+
+func err(message str) Error {
+    return Error{code: ERR_GENERIC, msg: message, cause: ""}
+}
+
+func coded(code i64, message str) Error {
+    return Error{code: normalize_code(code), msg: message, cause: ""}
+}
+
+func eof() Error {
+    return Error{code: ERR_EOF, msg: "EOF", cause: ""}
+}
+
+func invalid(message str) Error {
+    return Error{code: ERR_INVALID, msg: message, cause: ""}
+}
+
+func not_found(message str) Error {
+    return Error{code: ERR_NOT_FOUND, msg: message, cause: ""}
+}
+
+func permission(message str) Error {
+    return Error{code: ERR_PERMISSION, msg: message, cause: ""}
+}
+
+func closed() Error {
+    return Error{code: ERR_CLOSED, msg: "use of closed resource", cause: ""}
+}
+
+func short_write() Error {
+    return Error{code: ERR_SHORT_WRITE, msg: "short write", cause: ""}
+}
+
+func overflow(message str) Error {
+    return Error{code: ERR_OVERFLOW, msg: message, cause: ""}
+}
+
+func timeout(message str) Error {
+    return Error{code: ERR_TIMEOUT, msg: message, cause: ""}
+}
+
+func wrap(e Error, ctx str) Error {
+    if e.code == ERR_OK {
+        return Error{code: ERR_OK, msg: "", cause: ""}
+    }
+    var orig str = e.cause
+    if len(orig) == 0 {
+        orig = e.msg
+    }
+    var combined str = ctx + ": " + e.msg
+    if len(ctx) == 0 {
+        combined = e.msg
+    }
+    return Error{code: e.code, msg: combined, cause: orig}
+}
+
+func is_ok(e Error) bool
+    ensures !result || e.code == 0
+    ensures result || e.code != 0
+{
+    return e.code == ERR_OK
+}
+
+func is_err(e Error) bool
+    ensures !result || e.code != 0
+    ensures result || e.code == 0
+{
+    return e.code != ERR_OK
+}
+
+func is_eof(e Error) bool
+    ensures !result || e.code == 2
+    ensures result || e.code != 2
+{
+    return e.code == ERR_EOF
+}
+
+func is_code(e Error, code i64) bool
+    ensures !result || e.code == code
+{
+    return e.code == code
+}
+
+func (e Error) is_ok() bool
+    ensures !result || e.code == 0
+    ensures result || e.code != 0
+{
+    return e.code == ERR_OK
+}
+
+func (e Error) is_err() bool
+    ensures !result || e.code != 0
+    ensures result || e.code == 0
+{
+    return e.code != ERR_OK
+}
+
+func (e Error) is_eof() bool
+    ensures !result || e.code == 2
+    ensures result || e.code != 2
+{
+    return e.code == ERR_EOF
+}
+
+func (e Error) error() str {
+    return e.msg
+}
+
+func (e Error) root_cause() str {
+    if len(e.cause) > 0 {
+        return e.cause
+    }
+    return e.msg
+}

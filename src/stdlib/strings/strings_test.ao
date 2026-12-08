@@ -26,3 +26,27 @@ func test_split_join_replace() {
     assert(contains("hello world", "world"), "contains")
     assert(index("hello world", "world") == 6, "index")
 }
+
+func test_m67_parity_ops() {
+    assert(compare("abc", "abd") == -1, "compare lt")
+    assert(compare("abc", "abc") == 0, "compare eq")
+    assert(compare("abd", "abc") == 1, "compare gt")
+
+    assert(index_byte("abacad", u8('a')) == 0, "index_byte")
+    assert(last_index_byte("abacad", u8('a')) == 4, "last_index_byte")
+    assert(last_index("foo-bar-foo", "foo") == 8, "last_index")
+    assert(index_any("hello:world", ":,;") == 5, "index_any")
+
+    bef, aft, found := cut("key=val=2", "=")
+    assert(found && bef == "key" && aft == "val=2", "cut")
+    tp, okp := cut_prefix("std/io", "std/")
+    assert(okp && tp == "io", "cut_prefix")
+    ts, oks := cut_suffix("main.ao", ".ao")
+    assert(oks && ts == "main", "cut_suffix")
+
+    assert(trim_left_space("  hi ") == "hi ", "trim_left_space")
+    assert(trim_right_space(" hi  ") == " hi", "trim_right_space")
+    fs := fields("  one\t two\nthree  ")
+    assert(len(fs) == 3 && fs[0] == "one" && fs[1] == "two" && fs[2] == "three", "fields")
+    assert(equal_fold("AiOn", "aion") && !equal_fold("aion", "aiox"), "equal_fold")
+}

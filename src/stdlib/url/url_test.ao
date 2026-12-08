@@ -1,0 +1,38 @@
+package url
+
+import "std/errors"
+
+func test_parse_and_format_url() {
+    u, err := parse("HTTPS://alice:pw@aion.land:8443/r/demo/hello%20world?b=2&a=hello+aion#sec1")
+    assert(errors.is_ok(err), "parse ok")
+    assert(u.scheme == "https", "scheme lowercased")
+    assert(u.user == "alice:pw", "user")
+    assert(u.host == "aion.land", "host")
+    assert(u.port == "8443", "port")
+    assert(u.host_port() == "aion.land:8443", "host_port")
+    assert(u.path == "/r/demo/hello world", "path unescaped")
+    assert(u.raw_query == "b=2&a=hello+aion", "raw_query")
+    assert(u.fragment == "sec1", "fragment")
+    assert(u.to_str() == "https://alice:pw@aion.land:8443/r/demo/hello%20world?b=2&a=hello+aion#sec1", "to_str roundtrip")
+
+    u6, err6 := parse("http://[::1]:8080/health")
+    assert(errors.is_ok(err6), "ipv6 parse ok")
+    assert(u6.host == "::1" && u6.port == "8080", "ipv6 host & port")
+    assert(u6.host_port() == "[::1]:8080", "ipv6 host_port")
+}
+
+func test_query_escape_and_sorted_encode() {
+    assert(query_escape("a b&c=d") == "a+b%26c%3Dd", "query_escape")
+    dec, err := query_unescape("a+b%26c%3Dd")
+    assert(errors.is_ok(err) && dec == "a b&c=d", "query_unescape")
+
+    _, bad := query_unescape("bad%ZZ")
+    assert(errors.is_code(bad, errors.ERR_INVALID), "invalid escape rejected")
+
+    m, qerr := parse_query("z=last&a=hello+world&m=1%2F2")
+    assert(errors.is_ok(qerr), "parse_query ok")
+    assert(map_get(m, "a") == "hello world", "decoded a")
+    assert(map_get(m, "m") == "1/2", "decoded m")
+    assert(map_get(m, "z") == "last", "decoded z")
+    assert(encode_query(m) == "a=hello+world&m=1%2F2&z=last", "deterministic sorted query")
+}

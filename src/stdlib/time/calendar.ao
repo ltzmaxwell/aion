@@ -1,0 +1,291 @@
+package time
+
+// M69 `std/time` v2: pure Gregorian civil calendar (`DateTime`, leap years,
+// Unix epoch conversion, weekday, RFC 3339 parse/format) cleanly separated
+// from capability-gated wall-clock reads (`Clock` ticket).
+
+const (
+    SECONDS_PER_MINUTE = 60
+    SECONDS_PER_HOUR   = 3600
+    SECONDS_PER_DAY    = 86400
+)
+
+type DateTime struct {
+    year    i64
+    month   i64
+    day     i64
+    hour    i64
+    minute  i64
+    second  i64
+    nanosec i64
+}
+
+func is_leap_year(y i64) bool {
+    if (y % 400) == 0 {
+        return true
+    }
+    if (y % 100) == 0 {
+        return false
+    }
+    return (y % 4) == 0
+}
+
+func days_in_month(y i64, m i64) i64
+    ensures result >= 0
+    ensures result <= 31
+{
+    if m < 1 || m > 12 {
+        return 0
+    }
+    if m == 2 {
+        if is_leap_year(y) {
+            return 29
+        }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 {
+        return 30
+    }
+    return 31
+}
+
+// floor_div returns floor(a / b) for b > 0 (Euclidean/floor division even for a < 0).
+func floor_div(a i64, b i64) i64
+    requires b > 0
+{
+    var q i64 = a / b
+    var r i64 = a % b
+    if r < 0 {
+        q = q - 1
+    }
+    return q
+}
+
+func floor_mod(a i64, b i64) i64
+    requires b > 0
+    ensures result >= 0
+{
+    var r i64 = a % b
+    if r < 0 {
+        r = r + b
+    }
+    if r < 0 {
+        return 0
+    }
+    return r
+}
+
+// days_from_civil converts (y, m, d) to days since 1970-01-01 (Howard Hinnant algorithm).
+func days_from_civil(y i64, m i64, d i64) i64 {
+    var yr i64 = y
+    if m <= 2 {
+        yr = yr - 1
+    }
+    var era i64 = floor_div(yr, 400)
+    var yoe i64 = yr - era * 400
+    var mp i64 = m - 3
+    if m <= 2 {
+        mp = m + 9
+    }
+    var doy i64 = (153 * mp + 2) / 5 + d - 1
+    var doe i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// civil_from_days converts days since 1970-01-01 to (year, month, day).
+func civil_from_days(z i64) (i64, i64, i64) {
+    var zz i64 = z + 719468
+    var era i64 = floor_div(zz, 146097)
+    var doe i64 = zz - era * 146097
+    var yoe i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var y i64 = yoe + era * 400
+    var doy i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    var mp i64 = (5 * doy + 2) / 153
+    var d i64 = doy - (153 * mp + 2) / 5 + 1
+    var m i64 = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return y, m, d
+}
+
+func from_unix(sec i64, nsec i64) DateTime {
+    var days i64 = floor_div(sec, SECONDS_PER_DAY)
+    var sod i64 = floor_mod(sec, SECONDS_PER_DAY)
+    y, m, d := civil_from_days(days)
+    var h i64 = sod / SECONDS_PER_HOUR
+    var rem i64 = sod % SECONDS_PER_HOUR
+    var min i64 = rem / SECONDS_PER_MINUTE
+    var s i64 = rem % SECONDS_PER_MINUTE
+    return DateTime{year: y, month: m, day: d, hour: h, minute: min, second: s, nanosec: nsec}
+}
+
+func (dt DateTime) unix() i64 {
+    var days i64 = days_from_civil(dt.year, dt.month, dt.day)
+    return days * SECONDS_PER_DAY + dt.hour * SECONDS_PER_HOUR + dt.minute * SECONDS_PER_MINUTE + dt.second
+}
+
+func (dt DateTime) unix_millis() i64 {
+    return dt.unix() * 1000 + dt.nanosec / 1000000
+}
+
+// weekday returns 0=Sunday, 1=Monday, ..., 6=Saturday (1970-01-01 was Thursday = 4).
+func (dt DateTime) weekday() i64
+    ensures result >= 0
+    ensures result <= 6
+{
+    var days i64 = days_from_civil(dt.year, dt.month, dt.day)
+    var w i64 = floor_mod(days + 4, 7)
+    if w < 0 {
+        return 0
+    }
+    if w > 6 {
+        return 6
+    }
+    return w
+}
+
+func (dt DateTime) add_seconds(delta i64) DateTime {
+    return from_unix(dt.unix() + delta, dt.nanosec)
+}
+
+func pad2(v i64) str {
+    var s str = i64_to_str(v)
+    if len(s) == 1 {
+        return "0" + s
+    }
+    return s
+}
+
+func pad4(v i64) str {
+    var s str = i64_to_str(v)
+    for len(s) < 4 {
+        s = "0" + s
+    }
+    return s
+}
+
+func (dt DateTime) format_rfc3339() str {
+    return pad4(dt.year) + "-" + pad2(dt.month) + "-" + pad2(dt.day) +
+        "T" + pad2(dt.hour) + ":" + pad2(dt.minute) + ":" + pad2(dt.second) + "Z"
+}
+
+func parse_digits(s str, off i64, width i64) (i64, bool) {
+    if off < 0 || width <= 0 || off + width > len(s) {
+        return 0, false
+    }
+    var acc i64 = 0
+    var i i64 = 0
+    for i < width {
+        var b i64 = str_byte(s, off + i)
+        if b < 48 || b > 57 {
+            return 0, false
+        }
+        acc = acc * 10 + (b - 48)
+        i++
+    }
+    return acc, true
+}
+
+// parse_rfc3339 parses "YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DDTHH:MM:SS±HH:MM" into UTC DateTime.
+func parse_rfc3339(s str) (DateTime, bool) {
+    var n i64 = len(s)
+    if n < 20 {
+        return DateTime{}, false
+    }
+    if str_byte(s, 4) != 45 || str_byte(s, 7) != 45 {
+        return DateTime{}, false
+    }
+    var sep i64 = str_byte(s, 10)
+    if sep != 84 && sep != 116 && sep != 32 {
+        return DateTime{}, false
+    }
+    if str_byte(s, 13) != 58 || str_byte(s, 16) != 58 {
+        return DateTime{}, false
+    }
+    y, ok1 := parse_digits(s, 0, 4)
+    m, ok2 := parse_digits(s, 5, 2)
+    d, ok3 := parse_digits(s, 8, 2)
+    h, ok4 := parse_digits(s, 11, 2)
+    min, ok5 := parse_digits(s, 14, 2)
+    sec, ok6 := parse_digits(s, 17, 2)
+    if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+        return DateTime{}, false
+    }
+    if m < 1 || m > 12 || d < 1 || d > days_in_month(y, m) || h > 23 || min > 59 || sec > 59 {
+        return DateTime{}, false
+    }
+    var pos i64 = 19
+    var nsec i64 = 0
+    // Optional fractional seconds (.123456789)
+    if pos < n && str_byte(s, pos) == 46 {
+        pos++
+        var scale i64 = 100000000
+        var fdigs i64 = 0
+        for pos < n && str_byte(s, pos) >= 48 && str_byte(s, pos) <= 57 {
+            if scale > 0 {
+                nsec = nsec + (str_byte(s, pos) - 48) * scale
+                scale = scale / 10
+            }
+            fdigs++
+            pos++
+        }
+        if fdigs == 0 {
+            return DateTime{}, false
+        }
+    }
+    if pos >= n {
+        return DateTime{}, false
+    }
+    var tz i64 = str_byte(s, pos)
+    var tz_off i64 = 0
+    if tz == 90 || tz == 122 { // 'Z' or 'z'
+        if pos + 1 != n {
+            return DateTime{}, false
+        }
+    } else if tz == 43 || tz == 45 { // '+' or '-'
+        if pos + 6 != n || str_byte(s, pos + 3) != 58 {
+            return DateTime{}, false
+        }
+        oh, okh := parse_digits(s, pos + 1, 2)
+        om, okm := parse_digits(s, pos + 4, 2)
+        if !okh || !okm || oh > 23 || om > 59 {
+            return DateTime{}, false
+        }
+        tz_off = oh * SECONDS_PER_HOUR + om * SECONDS_PER_MINUTE
+        if tz == 45 {
+            tz_off = 0 - tz_off
+        }
+    } else {
+        return DateTime{}, false
+    }
+    var base DateTime = DateTime{year: y, month: m, day: d, hour: h, minute: min, second: sec, nanosec: nsec}
+    if tz_off != 0 {
+        return from_unix(base.unix() - tz_off, nsec), true
+    }
+    return base, true
+}
+
+// --- Capability-Gated Wall-Clock Operations (`Clock` ticket) ---
+
+func now_ms(clk Clock) i64 {
+    return clk.now_ms()
+}
+
+func sleep_ms(clk Clock, ms i64) i64 {
+    if ms <= 0 {
+        return 0
+    }
+    return clk.sleep_ms(ms)
+}
+
+func since_ms(clk Clock, start_ms i64) i64 {
+    var now i64 = clk.now_ms()
+    if now < start_ms {
+        return 0
+    }
+    return now - start_ms
+}

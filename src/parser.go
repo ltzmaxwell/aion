@@ -35,7 +35,7 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 		}
 		impName := filepath.Base(pathTok.Text)
 		p.imports[impName] = true
-		f.Imports = append(f.Imports, Import{Path: pathTok.Text, Name: impName, Span: kw.Span})
+		f.Imports = append(f.Imports, Import{Path: pathTok.Text, Name: impName, Span: kw.Span, PathSpan: pathTok.Span})
 	}
 
 	for p.peek().Kind != TokEOF {
@@ -46,6 +46,7 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 			}
 			for _, cd := range cds {
 				cd.Pkg = f.Package
+				cd.File = p.file
 				f.Consts = append(f.Consts, cd)
 			}
 			continue
@@ -56,26 +57,30 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 				return nil, err
 			}
 			ed.Pkg = f.Package
+			ed.File = p.file
 			f.Enums = append(f.Enums, ed)
 			continue
 		}
 		if p.peek().Kind == TokIdent && p.peek().Text == "type" {
-			if p.peekAt(2).Kind == TokIdent && p.peekAt(2).Text == "enum" {
+			kindKw := p.peekTypeDeclKind()
+			if kindKw == "enum" {
 				p.next() // type
 				ed, err := p.parseEnumAfterType()
 				if err != nil {
 					return nil, err
 				}
 				ed.Pkg = f.Package
+				ed.File = p.file
 				f.Enums = append(f.Enums, ed)
 				continue
 			}
-			if p.peekAt(2).Kind == TokIdent && p.peekAt(2).Text == "interface" {
+			if kindKw == "interface" {
 				id, err := p.parseInterface()
 				if err != nil {
 					return nil, err
 				}
 				id.Pkg = f.Package
+				id.File = p.file
 				f.Interfaces = append(f.Interfaces, id)
 				continue
 			}
@@ -84,6 +89,7 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 				return nil, err
 			}
 			sd.Pkg = f.Package
+			sd.File = p.file
 			f.Structs = append(f.Structs, sd)
 			continue
 		}
@@ -92,6 +98,7 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 			return nil, err
 		}
 		fn.Pkg = f.Package
+		fn.File = p.file
 		f.Funcs = append(f.Funcs, fn)
 	}
 	return f, nil
@@ -235,6 +242,55 @@ func (p *Parser) parseConstDecls() ([]*ConstDecl, *Diagnostic) {
 	return []*ConstDecl{cd}, nil
 }
 
+func (p *Parser) peekTypeDeclKind() string {
+	// Handles `type Name struct`, `type Name[T, U] struct`, `type Name[T] enum`, etc.
+	off := 2
+	if p.peekAt(off).Kind == TokLBracket {
+		depth := 0
+		for p.peekAt(off).Kind != TokEOF {
+			if p.peekAt(off).Kind == TokLBracket {
+				depth++
+			} else if p.peekAt(off).Kind == TokRBracket {
+				depth--
+				if depth == 0 {
+					off++
+					break
+				}
+			}
+			off++
+		}
+	}
+	if p.peekAt(off).Kind == TokIdent {
+		return p.peekAt(off).Text
+	}
+	return ""
+}
+
+func (p *Parser) parseTypeParams() ([]string, *Diagnostic) {
+	if _, err := p.expectKind(TokLBracket, "["); err != nil {
+		return nil, err
+	}
+	var params []string
+	for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
+		tp, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		params = append(params, tp.Text)
+		// Allow optional Go-style constraint `T any` or `T comparable`
+		if p.peek().Kind == TokIdent && (p.peek().Text == "any" || p.peek().Text == "comparable") {
+			p.next()
+		}
+		if p.peek().Kind == TokComma {
+			p.next()
+		}
+	}
+	if _, err := p.expectKind(TokRBracket, "]"); err != nil {
+		return nil, err
+	}
+	return params, nil
+}
+
 func (p *Parser) parseEnum() (*EnumDecl, *Diagnostic) {
 	kw, err := p.expectKeyword("enum")
 	if err != nil {
@@ -244,7 +300,14 @@ func (p *Parser) parseEnum() (*EnumDecl, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
-	return p.parseEnumBody(nameTok.Text, kw.Span)
+	var tparams []string
+	if p.peek().Kind == TokLBracket {
+		tparams, err = p.parseTypeParams()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return p.parseEnumBody(nameTok.Text, tparams, kw.Span, nameTok.Span)
 }
 
 func (p *Parser) parseEnumAfterType() (*EnumDecl, *Diagnostic) {
@@ -252,17 +315,24 @@ func (p *Parser) parseEnumAfterType() (*EnumDecl, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
+	var tparams []string
+	if p.peek().Kind == TokLBracket {
+		tparams, err = p.parseTypeParams()
+		if err != nil {
+			return nil, err
+		}
+	}
 	if _, err := p.expectKeyword("enum"); err != nil {
 		return nil, err
 	}
-	return p.parseEnumBody(nameTok.Text, nameTok.Span)
+	return p.parseEnumBody(nameTok.Text, tparams, nameTok.Span, nameTok.Span)
 }
 
-func (p *Parser) parseEnumBody(name string, sp Span) (*EnumDecl, *Diagnostic) {
+func (p *Parser) parseEnumBody(name string, tparams []string, sp, nameSpan Span) (*EnumDecl, *Diagnostic) {
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
-	ed := &EnumDecl{Name: name, Span: sp}
+	ed := &EnumDecl{Name: name, TypeParams: tparams, Span: sp, NameSpan: nameSpan}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		vTok, err := p.expectIdent()
 		if err != nil {
@@ -286,9 +356,11 @@ func (p *Parser) parseEnumBody(name string, sp Span) (*EnumDecl, *Diagnostic) {
 			p.next()
 		}
 	}
-	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+	rb, err := p.expectKind(TokRBrace, "}")
+	if err != nil {
 		return nil, err
 	}
+	ed.EndSpan = rb.Span
 	return ed, nil
 }
 
@@ -301,13 +373,20 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
+	var tparams []string
+	if p.peek().Kind == TokLBracket {
+		tparams, err = p.parseTypeParams()
+		if err != nil {
+			return nil, err
+		}
+	}
 	if _, err := p.expectKeyword("struct"); err != nil {
 		return nil, err
 	}
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
-	sd := &StructDecl{Name: nameTok.Text, Span: kw.Span}
+	sd := &StructDecl{Name: nameTok.Text, TypeParams: tparams, Span: kw.Span, NameSpan: nameTok.Span}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		fName, err := p.expectIdent()
 		if err != nil {
@@ -325,9 +404,11 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 			p.next()
 		}
 	}
-	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+	rb, err := p.expectKind(TokRBrace, "}")
+	if err != nil {
 		return nil, err
 	}
+	sd.EndSpan = rb.Span
 	return sd, nil
 }
 
@@ -346,7 +427,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
-	id := &InterfaceDecl{Name: nameTok.Text, Span: kw.Span}
+	id := &InterfaceDecl{Name: nameTok.Text, Span: kw.Span, NameSpan: nameTok.Span}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		mName, err := p.expectIdent()
 		if err != nil {
@@ -371,10 +452,13 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			}
 			// Either `name Type` or unnamed `Type`
 			var pname string
+			var pNameSpan Span
 			var pty TypeRef
-			if p.peek().Kind == TokIdent && p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && p.peekAt(1).Kind != TokLBracket {
+			isGenericTypeStart := p.peekAt(1).Kind == TokLBracket && p.peekAt(2).Kind != TokRBracket
+			if p.peek().Kind == TokIdent && p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && !isGenericTypeStart {
 				nm := p.next()
 				pname = nm.Text
+				pNameSpan = nm.Span
 				if p.peek().Kind == TokColon {
 					p.next()
 				}
@@ -389,7 +473,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 					return nil, err
 				}
 			}
-			params = append(params, Param{Mode: pm, Name: pname, Type: pty, Span: psp})
+			params = append(params, Param{Mode: pm, Name: pname, Type: pty, Span: psp, NameSpan: pNameSpan})
 			if p.peek().Kind == TokComma {
 				p.next()
 			}
@@ -433,9 +517,11 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			p.next()
 		}
 	}
-	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
+	rb, err := p.expectKind(TokRBrace, "}")
+	if err != nil {
 		return nil, err
 	}
+	id.EndSpan = rb.Span
 	return id, nil
 }
 
@@ -491,7 +577,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
-		recv := Param{Mode: rmode, Name: rname.Text, Type: rty, Span: rsp}
+		recv := Param{Mode: rmode, Name: rname.Text, Type: rty, Span: rsp, NameSpan: rname.Span}
 		fn.Recv = &recv
 		fn.Params = append(fn.Params, recv)
 	}
@@ -499,14 +585,30 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	if err != nil {
 		return nil, err
 	}
+	fn.NameSpan = nameTok.Span
 	if fn.Recv != nil {
 		if fn.Recv.Type.Name == "Ref" {
 			fn.Name = "Ref_" + fn.Recv.Type.DType + "." + nameTok.Text
+			if len(fn.Recv.Type.Inner) == 1 {
+				for _, ta := range fn.Recv.Type.Inner[0].TypeArgs {
+					fn.TypeParams = append(fn.TypeParams, ta.Name)
+				}
+			}
 		} else {
 			fn.Name = fn.Recv.Type.Name + "." + nameTok.Text
+			for _, ta := range fn.Recv.Type.TypeArgs {
+				fn.TypeParams = append(fn.TypeParams, ta.Name)
+			}
 		}
 	} else {
 		fn.Name = nameTok.Text
+	}
+	if p.peek().Kind == TokLBracket {
+		tparams, err := p.parseTypeParams()
+		if err != nil {
+			return nil, err
+		}
+		fn.TypeParams = append(fn.TypeParams, tparams...)
 	}
 
 	if _, err := p.expectKind(TokLParen, "("); err != nil {
@@ -554,13 +656,14 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			if i == 0 {
 				psp = sp
 			}
-			fn.Params = append(fn.Params, Param{Mode: pm, Name: nm.Text, Type: ty, Span: psp})
+			fn.Params = append(fn.Params, Param{Mode: pm, Name: nm.Text, Type: ty, Span: psp, NameSpan: nm.Span})
 		}
 		if p.peek().Kind == TokComma {
 			p.next()
 		}
 	}
-	if _, err := p.expectKind(TokRParen, ")"); err != nil {
+	rpTok, err := p.expectKind(TokRParen, ")")
+	if err != nil {
 		return nil, err
 	}
 
@@ -633,6 +736,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	}
 
 	if fn.ExternABI != "" {
+		fn.EndSpan = rpTok.Span
 		return fn, nil
 	}
 
@@ -641,6 +745,9 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		return nil, err
 	}
 	fn.Body = body
+	if p.pos > 0 {
+		fn.EndSpan = p.toks[p.pos-1].Span
+	}
 	return fn, nil
 }
 
@@ -658,7 +765,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if elem.Name == "Ref" && elem.DType != "" {
 			dt = "Ref:" + elem.DType
 		}
-		return TypeRef{Name: "Slice", DType: dt, Span: lb.Span}, nil
+		elemCopy := elem
+		return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&elemCopy}, Span: lb.Span}, nil
 	}
 	t, err := p.expectIdent()
 	if err != nil {
@@ -716,6 +824,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			return TypeRef{}, err
 		}
 		ref.DType = inner.Name
+		innerCopy := inner
+		ref.Inner = []*TypeRef{&innerCopy}
 		return ref, nil
 	}
 	if t.Text == "Map" && p.peek().Kind == TokLBracket {
@@ -741,7 +851,25 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			vkey = "Slice:" + vt.DType
 		}
 		ref.DType = kt.Name + ":" + vkey
+		ktCopy, vtCopy := kt, vt
+		ref.Inner = []*TypeRef{&ktCopy, &vtCopy}
 		return ref, nil
+	}
+	if p.peek().Kind == TokLBracket && p.peekAt(1).Kind != TokRBracket {
+		p.next()
+		for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
+			ta, err := p.parseType()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			ref.TypeArgs = append(ref.TypeArgs, ta)
+			if p.peek().Kind == TokComma {
+				p.next()
+			}
+		}
+		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
+			return TypeRef{}, err
+		}
 	}
 	return ref, nil
 }
@@ -783,7 +911,7 @@ func (p *Parser) makeAssign(lhs Expr, val Expr, sp Span) (Stmt, *Diagnostic) {
 		if !ok {
 			return nil, p.fail(sp, "E001_PARSE_ERROR", "nested struct field assignment is not supported yet")
 		}
-		return &FieldAssignStmt{Base: id.Name, Field: x.Field, Value: val, Span: x.Span}, nil
+		return &FieldAssignStmt{Base: id.Name, Field: x.Field, Value: val, Span: x.Span, FieldSpan: x.FieldSpan}, nil
 	default:
 		return nil, p.fail(sp, "E001_PARSE_ERROR", "invalid assignment target")
 	}
@@ -822,7 +950,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
-			return &VarDeclStmt{Mutable: mut, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span}, nil
+			return &VarDeclStmt{Mutable: mut, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
 
 		case "return":
 			p.next()
@@ -989,13 +1117,22 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					arm.Wildcard = true
 				} else {
 					vName := vTok.Text
+					arm.VariantSpan = vTok.Span
+					if p.peek().Kind == TokLBracket {
+						if targs, ok := p.tryParseTypeArgs(); ok && p.peek().Kind == TokDot {
+							arm.EnumTypeArgs = targs
+						}
+					}
 					if p.peek().Kind == TokDot {
 						p.next()
 						sub, err := p.expectIdent()
 						if err != nil {
 							return nil, err
 						}
+						arm.EnumName = vName
+						arm.EnumSpan = vTok.Span
 						vName = sub.Text
+						arm.VariantSpan = sub.Span
 					}
 					arm.Variant = vName
 					if p.peek().Kind == TokLParen {
@@ -1008,6 +1145,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 							return nil, err
 						}
 						arm.Binding = bTok.Text
+						arm.BindingSpan = bTok.Span
 					}
 				}
 				if _, err := p.expectKind(TokFatArrow, "=>"); err != nil {
@@ -1095,7 +1233,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
-				return &WithStmt{Name: vname.Text, IsMut: isMut, Target: target, Body: body, Span: t.Span}, nil
+				return &WithStmt{Name: vname.Text, IsMut: isMut, Target: target, Body: body, Span: t.Span, NameSpan: vname.Span}, nil
 			}
 		}
 	}
@@ -1118,9 +1256,11 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		}
 		if okMulti && (p.peekAt(k).Kind == TokColonAssign || p.peekAt(k).Kind == TokAssign) {
 			var names []string
+			var nameSpans []Span
 			for {
 				id := p.next()
 				names = append(names, id.Text)
+				nameSpans = append(nameSpans, id.Span)
 				if p.peek().Kind == TokComma {
 					p.next()
 					continue
@@ -1133,9 +1273,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				return nil, err
 			}
 			if op.Kind == TokColonAssign {
-				return &MultiVarDeclStmt{Mutable: false, Names: names, Init: val, Span: t.Span}, nil
+				return &MultiVarDeclStmt{Mutable: false, Names: names, NameSpans: nameSpans, Init: val, Span: t.Span}, nil
 			}
-			return &MultiAssignStmt{Names: names, Init: val, Span: t.Span}, nil
+			return &MultiAssignStmt{Names: names, NameSpans: nameSpans, Init: val, Span: t.Span}, nil
 		}
 	}
 
@@ -1147,7 +1287,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if err != nil {
 			return nil, err
 		}
-		return &VarDeclStmt{Mutable: false, Name: name.Text, Init: val, Span: name.Span}, nil
+		return &VarDeclStmt{Mutable: false, Name: name.Text, Init: val, Span: name.Span, NameSpan: name.Span}, nil
 	}
 
 	e, err := p.parseExpr()
@@ -1466,20 +1606,26 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				return nil, err
 			}
 			if id, ok := expr.(*IdentExpr); ok && p.imports[id.Name] {
-				expr = &IdentExpr{Name: id.Name + "." + fld.Text, Span: id.Span}
+				expr = &IdentExpr{Name: id.Name + "." + fld.Text, Span: id.Span, MemberSpan: fld.Span}
 			} else {
-				expr = &FieldExpr{X: expr, Field: fld.Text, Span: expr.exprSpan()}
+				expr = &FieldExpr{X: expr, Field: fld.Text, Span: expr.exprSpan(), FieldSpan: fld.Span}
 			}
 		case TokLParen:
 			callee := ""
 			calleeSpan := expr.exprSpan()
+			var memberSpan Span
+			var callTypeArgs []TypeRef
 			if id, ok := expr.(*IdentExpr); ok {
 				callee = id.Name
 				calleeSpan = id.Span
+				memberSpan = id.MemberSpan
+				callTypeArgs = id.TypeArgs
 			} else if fe, ok := expr.(*FieldExpr); ok {
 				if baseID, ok2 := fe.X.(*IdentExpr); ok2 {
 					callee = baseID.Name + "." + fe.Field
 					calleeSpan = baseID.Span
+					memberSpan = fe.FieldSpan
+					callTypeArgs = baseID.TypeArgs
 				}
 			}
 			if callee == "" {
@@ -1489,12 +1635,15 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			prev := p.noStructLit
 			p.noStructLit = false
 			// Go-style `make([]T, n)` -> `make_slice_<T>(n)` and `make(Map[K, V])` -> `make_map_<K>_<V>()`
+			var makeType *TypeRef
 			if callee == "make" && (p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && p.peek().Text == "Map")) {
 				ty, err := p.parseType()
 				if err != nil {
 					p.noStructLit = prev
 					return nil, err
 				}
+				tyCopy := ty
+				makeType = &tyCopy
 				if ty.Name == "Map" {
 					if ty.DType == "str:i64" || ty.DType == "str:str" {
 						callee = "make_map_" + strings.ReplaceAll(ty.DType, ":", "_")
@@ -1536,12 +1685,26 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 			}
 			p.noStructLit = prev
-			if _, err := p.expectKind(TokRParen, ")"); err != nil {
+			rpTok, err := p.expectKind(TokRParen, ")")
+			if err != nil {
 				return nil, err
 			}
-			expr = &CallExpr{Callee: callee, Args: args, Span: calleeSpan}
+			expr = &CallExpr{Callee: callee, TypeArgs: callTypeArgs, Args: args, Span: calleeSpan, MemberSpan: memberSpan, EndSpan: rpTok.Span, MakeType: makeType}
 		case TokLBracket:
 			id, isIdent := expr.(*IdentExpr)
+			if isIdent && len(id.TypeArgs) == 0 && p.peekAt(1).Kind != TokColon && p.peekAt(1).Kind != TokRBracket {
+				savePos := p.pos
+				if targs, ok := p.tryParseTypeArgs(); ok {
+					nxt := p.peek().Kind
+					if nxt == TokLParen || (nxt == TokLBrace && !p.noStructLit) || (nxt == TokDot && isCapitalizedTypeIdent(id.Name)) {
+						idCopy := *id
+						idCopy.TypeArgs = targs
+						expr = &idCopy
+						continue
+					}
+				}
+				p.pos = savePos
+			}
 			baseName := ""
 			var baseExpr Expr
 			baseSpan := expr.exprSpan()
@@ -1623,8 +1786,11 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 				fsp := p.peek().Span
 				fname := ""
+				var fNameSpan Span
 				if p.peek().Kind == TokIdent && p.peekAt(1).Kind == TokColon {
-					fname = p.next().Text
+					nt := p.next()
+					fname = nt.Text
+					fNameSpan = nt.Span
 					p.next() // :
 				}
 				val, err := p.parseExpr()
@@ -1632,7 +1798,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					p.noStructLit = prev
 					return nil, err
 				}
-				fields = append(fields, StructLitField{Name: fname, Value: val, Span: fsp})
+				fields = append(fields, StructLitField{Name: fname, Value: val, Span: fsp, NameSpan: fNameSpan})
 				if p.peek().Kind == TokComma {
 					p.next()
 				}
@@ -1641,9 +1807,44 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if _, err := p.expectKind(TokRBrace, "}"); err != nil {
 				return nil, err
 			}
-			expr = &StructLitExpr{TypeName: id.Name, Fields: fields, Span: id.Span}
+			expr = &StructLitExpr{TypeName: id.Name, TypeArgs: id.TypeArgs, Fields: fields, Span: id.Span, MemberSpan: id.MemberSpan}
 		default:
 			return expr, nil
 		}
 	}
+}
+
+func isCapitalizedTypeIdent(name string) bool {
+	if idx := strings.LastIndexByte(name, '.'); idx >= 0 {
+		name = name[idx+1:]
+	}
+	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
+}
+
+func (p *Parser) tryParseTypeArgs() ([]TypeRef, bool) {
+	save := p.pos
+	if p.peek().Kind != TokLBracket {
+		return nil, false
+	}
+	p.next() // [
+	var targs []TypeRef
+	for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
+		ta, err := p.parseType()
+		if err != nil {
+			p.pos = save
+			return nil, false
+		}
+		targs = append(targs, ta)
+		if p.peek().Kind == TokComma {
+			p.next()
+		} else {
+			break
+		}
+	}
+	if len(targs) == 0 || p.peek().Kind != TokRBracket {
+		p.pos = save
+		return nil, false
+	}
+	p.next() // ]
+	return targs, true
 }

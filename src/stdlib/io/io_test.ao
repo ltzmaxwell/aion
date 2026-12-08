@@ -1,0 +1,62 @@
+package io
+
+import "std/errors"
+
+type SliceSink struct {
+    buf []u8
+}
+
+func (s mut SliceSink) write(data []u8) WriteResult {
+    var i i64 = 0
+    for i < len(data) {
+        push(mut s.buf, data[i])
+        i++
+    }
+    return WriteResult{n: len(data), err: errors.ok()}
+}
+
+func test_string_reader_and_read_all() {
+    var r = new_string_reader("hello aion")
+    c1 := r.read(5)
+    assert(errors.is_ok(c1.err), "first chunk ok")
+    assert(bytes_to_str(c1.data) == "hello", "first chunk data")
+    assert(r.remaining() == 5, "remaining 5")
+
+    rest, err := read_all(r)
+    assert(errors.is_ok(err), "read_all ok")
+    assert(bytes_to_str(rest) == " aion", "read_all tail")
+
+    c_eof := r.read(8)
+    assert(errors.is_eof(c_eof.err), "eof after drain")
+}
+
+func test_limit_copy_multi_and_tee() {
+    src := new_string_reader("0123456789abcdef")
+    sink1 := new(SliceSink{buf: make([]u8, 0)})
+    sink2 := new(SliceSink{buf: make([]u8, 0)})
+    disc := new_discard()
+
+    var ws []Writer = make([]Writer, 0)
+    push(mut ws, sink1)
+    push(mut ws, sink2)
+    push(mut ws, disc)
+    mw := multi_writer(ws)
+
+    n, err := copy_n(mw, src, 10)
+    assert(err.is_ok(), "copy_n ok")
+    assert(n == 10, "copy_n count")
+    assert(bytes_to_str(sink1.buf) == "0123456789", "sink1 contents")
+    assert(bytes_to_str(sink2.buf) == "0123456789", "sink2 contents")
+    assert(disc.total == 10, "discard total")
+
+    tee_sink := new(SliceSink{buf: make([]u8, 0)})
+    tee := tee_reader(src, tee_sink)
+    tail, err2 := read_all(tee)
+    assert(err2.is_ok(), "tee read_all ok")
+    assert(bytes_to_str(tail) == "abcdef", "tee tail")
+    assert(bytes_to_str(tee_sink.buf) == "abcdef", "tee mirrored")
+
+    wn, werr := write_string(sink1, "!")
+    assert(werr.is_ok() && wn == 1, "write_string ok")
+    assert(bytes_to_str(sink1.buf) == "0123456789!", "sink1 appended")
+}

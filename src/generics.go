@@ -1,0 +1,1288 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Compile-time monomorphization pass for user-defined generics (M70):
+//   - Generic functions: `func sort_by[T](mut xs []T, less func(T, T) bool)`
+//   - Generic structs & methods: `type Pair[A, B] struct`, `func (r mut Ring[T]) push(v T)`
+//   - Generic enums: `enum Option[T] { None, Some(T) }`, `enum Result[T, E] { Ok(T), Err(E) }`
+// Zero-GC, zero-boxing: every concrete instantiation becomes a regular concrete AST decl
+// before checker.go, prover.go, and codegen_c.go run.
+
+const maxMonoInstances = 128
+
+type monomorphizer struct {
+	file            *File
+	structTemplates map[string]*StructDecl
+	enumTemplates   map[string]*EnumDecl
+	fnTemplates     map[string]*FnDecl
+	methodTemplates map[string][]*FnDecl // structTemplateName -> generic methods
+
+	concreteStructs map[string]*StructDecl
+	concreteEnums   map[string]*EnumDecl
+	concreteFuncs   map[string]*FnDecl
+
+	instCount map[string]int // templateName -> instantiation count
+	queue     []*FnDecl      // newly instantiated concrete functions to rewrite
+	err       *Diagnostic
+}
+
+func monomorphizeFile(f *File) *Diagnostic {
+	m := &monomorphizer{
+		file:            f,
+		structTemplates: map[string]*StructDecl{},
+		enumTemplates:   map[string]*EnumDecl{},
+		fnTemplates:     map[string]*FnDecl{},
+		methodTemplates: map[string][]*FnDecl{},
+		concreteStructs: map[string]*StructDecl{},
+		concreteEnums:   map[string]*EnumDecl{},
+		concreteFuncs:   map[string]*FnDecl{},
+		instCount:       map[string]int{},
+	}
+
+	hasGenerics := false
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			m.structTemplates[sd.Name] = sd
+			hasGenerics = true
+		} else {
+			m.concreteStructs[sd.Name] = sd
+		}
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			m.enumTemplates[ed.Name] = ed
+			hasGenerics = true
+		} else {
+			m.concreteEnums[ed.Name] = ed
+		}
+	}
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			hasGenerics = true
+			if fn.Recv != nil {
+				base := fn.Recv.Type.Name
+				if base == "Ref" && fn.Recv.Type.DType != "" {
+					base = fn.Recv.Type.DType
+				}
+				m.methodTemplates[base] = append(m.methodTemplates[base], fn)
+			} else {
+				m.fnTemplates[fn.Name] = fn
+			}
+		} else {
+			m.concreteFuncs[fn.Name] = fn
+		}
+	}
+	if !hasGenerics {
+		return nil
+	}
+
+	// 1. Rewrite generic type references inside all existing concrete structs & enums
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
+		for i := range sd.Fields {
+			sd.Fields[i].Type = m.rewriteType(sd.Fields[i].Type, nil)
+		}
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
+		for i := range ed.Variants {
+			if ed.Variants[i].HasType {
+				ed.Variants[i].Type = m.rewriteType(ed.Variants[i].Type, nil)
+			}
+		}
+	}
+
+	// 2. Rewrite all existing concrete functions (they may trigger template instantiations)
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
+		m.rewriteFn(fn, nil)
+		if m.err != nil {
+			return m.err
+		}
+	}
+
+	// 3. Drain instantiation worklist to fixed point (transitive generic calls)
+	for len(m.queue) > 0 {
+		fn := m.queue[0]
+		m.queue = m.queue[1:]
+		m.rewriteFn(fn, nil)
+		if m.err != nil {
+			return m.err
+		}
+	}
+	return m.err
+}
+
+func (m *monomorphizer) fail(sp Span, code, msg string) {
+	if m.err == nil {
+		m.err = diagAt(m.file.Path, sp, code, msg)
+	}
+}
+
+func mangleTypeRef(tr TypeRef) string {
+	switch tr.Name {
+	case "Slice":
+		if len(tr.Inner) == 1 {
+			return "Slice_" + mangleTypeRef(*tr.Inner[0])
+		}
+		return "Slice_" + strings.ReplaceAll(tr.DType, ":", "_")
+	case "Ref":
+		if len(tr.Inner) == 1 {
+			return "Ref_" + mangleTypeRef(*tr.Inner[0])
+		}
+		return "Ref_" + tr.DType
+	case "Map":
+		if len(tr.Inner) == 2 {
+			return "Map_" + mangleTypeRef(*tr.Inner[0]) + "_" + mangleTypeRef(*tr.Inner[1])
+		}
+		return "Map_" + strings.ReplaceAll(tr.DType, ":", "_")
+	case "Func":
+		var parts []string
+		for _, p := range tr.FnParams {
+			parts = append(parts, mangleTypeRef(p))
+		}
+		ret := "void"
+		if tr.FnRet != nil {
+			ret = mangleTypeRef(*tr.FnRet)
+		}
+		return "Fn_" + strings.Join(parts, "_") + "_R_" + ret
+	default:
+		if len(tr.TypeArgs) > 0 {
+			var parts []string
+			for _, ta := range tr.TypeArgs {
+				parts = append(parts, mangleTypeRef(ta))
+			}
+			return stripPkgPrefix(tr.Name) + "__" + strings.Join(parts, "__")
+		}
+		return tr.Name
+	}
+}
+
+func stripPkgPrefix(name string) string {
+	if idx := strings.LastIndexByte(name, '.'); idx >= 0 {
+		return name[idx+1:]
+	}
+	return name
+}
+
+func mangleInstanceName(base string, args []TypeRef) string {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = mangleTypeRef(a)
+	}
+	return base + "__" + strings.Join(parts, "__")
+}
+
+func isConcreteTypeRef(tr TypeRef, tparams map[string]bool) bool {
+	if tr.Name == "" {
+		return false
+	}
+	if tparams[tr.Name] {
+		return false
+	}
+	for _, in := range tr.Inner {
+		if !isConcreteTypeRef(*in, tparams) {
+			return false
+		}
+	}
+	for _, ta := range tr.TypeArgs {
+		if !isConcreteTypeRef(ta, tparams) {
+			return false
+		}
+	}
+	for _, fp := range tr.FnParams {
+		if !isConcreteTypeRef(fp, tparams) {
+			return false
+		}
+	}
+	if tr.FnRet != nil && !isConcreteTypeRef(*tr.FnRet, tparams) {
+		return false
+	}
+	return true
+}
+
+func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef {
+	if tr.Name == "" {
+		return tr
+	}
+	if env != nil && len(tr.TypeArgs) == 0 {
+		if rep, ok := env[tr.Name]; ok {
+			out := cloneTypeRef(rep)
+			out.Span = tr.Span
+			return out
+		}
+	}
+	switch tr.Name {
+	case "Slice":
+		var elem TypeRef
+		if len(tr.Inner) == 1 {
+			elem = m.rewriteType(*tr.Inner[0], env)
+		} else if tr.DType != "" {
+			if strings.HasPrefix(tr.DType, "Ref:") {
+				inner := m.rewriteType(TypeRef{Name: strings.TrimPrefix(tr.DType, "Ref:"), Span: tr.Span}, env)
+				elem = TypeRef{Name: "Ref", DType: inner.Name, Inner: []*TypeRef{&inner}, Span: tr.Span}
+			} else {
+				elem = m.rewriteType(TypeRef{Name: tr.DType, Span: tr.Span}, env)
+			}
+		}
+		dt := elem.Name
+		if elem.Name == "Ref" && elem.DType != "" {
+			dt = "Ref:" + elem.DType
+		}
+		elemCopy := elem
+		return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+	case "Ref":
+		var elem TypeRef
+		if len(tr.Inner) == 1 {
+			elem = m.rewriteType(*tr.Inner[0], env)
+		} else if tr.DType != "" {
+			elem = m.rewriteType(TypeRef{Name: tr.DType, Span: tr.Span}, env)
+		}
+		elemCopy := elem
+		return TypeRef{Name: "Ref", DType: elem.Name, Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+	case "Map":
+		var kt, vt TypeRef
+		if len(tr.Inner) == 2 {
+			kt = m.rewriteType(*tr.Inner[0], env)
+			vt = m.rewriteType(*tr.Inner[1], env)
+		} else if parts := strings.SplitN(tr.DType, ":", 2); len(parts) == 2 {
+			kt = m.rewriteType(TypeRef{Name: parts[0], Span: tr.Span}, env)
+			vt = m.rewriteType(TypeRef{Name: parts[1], Span: tr.Span}, env)
+		}
+		vkey := vt.Name
+		if vt.Name == "Ref" && vt.DType != "" {
+			vkey = "Ref:" + vt.DType
+		} else if vt.Name == "Slice" && vt.DType != "" {
+			vkey = "Slice:" + vt.DType
+		}
+		ktCopy, vtCopy := kt, vt
+		return TypeRef{Name: "Map", DType: kt.Name + ":" + vkey, Inner: []*TypeRef{&ktCopy, &vtCopy}, Span: tr.Span}
+	case "Func":
+		out := TypeRef{Name: "Func", Scoped: tr.Scoped, Span: tr.Span}
+		for _, fp := range tr.FnParams {
+			out.FnParams = append(out.FnParams, m.rewriteType(fp, env))
+		}
+		if tr.FnRet != nil {
+			rt := m.rewriteType(*tr.FnRet, env)
+			out.FnRet = &rt
+		}
+		return out
+	}
+	if len(tr.TypeArgs) > 0 {
+		rewArgs := make([]TypeRef, len(tr.TypeArgs))
+		for i, ta := range tr.TypeArgs {
+			rewArgs[i] = m.rewriteType(ta, env)
+		}
+		base := stripPkgPrefix(tr.Name)
+		if sd, ok := m.structTemplates[base]; ok {
+			cname := m.instantiateStruct(sd, rewArgs, tr.Span)
+			return TypeRef{Name: cname, Span: tr.Span}
+		}
+		if ed, ok := m.enumTemplates[base]; ok {
+			cname := m.instantiateEnum(ed, rewArgs, tr.Span)
+			return TypeRef{Name: cname, Span: tr.Span}
+		}
+		m.fail(tr.Span, "E200_TYPE_ERROR", fmt.Sprintf("unknown generic type %q", tr.Name))
+		return tr
+	}
+	return tr
+}
+
+func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp Span) string {
+	if len(args) != len(tmpl.TypeParams) {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic struct %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
+		return tmpl.Name
+	}
+	cname := mangleInstanceName(tmpl.Name, args)
+	if _, exists := m.concreteStructs[cname]; exists {
+		return cname
+	}
+	m.instCount["struct:"+tmpl.Name]++
+	if m.instCount["struct:"+tmpl.Name] > maxMonoInstances {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+		return cname
+	}
+	env := make(map[string]TypeRef, len(tmpl.TypeParams))
+	for i, tp := range tmpl.TypeParams {
+		env[tp] = args[i]
+	}
+	inst := &StructDecl{
+		Name:     cname,
+		Span:     tmpl.Span,
+		NameSpan: tmpl.NameSpan,
+		EndSpan:  tmpl.EndSpan,
+		File:     tmpl.File,
+		Pkg:      tmpl.Pkg,
+		Imported: false,
+	}
+	// Register before rewriting fields to allow recursive Ref[Node[T]]!
+	m.concreteStructs[cname] = inst
+	for _, fld := range tmpl.Fields {
+		inst.Fields = append(inst.Fields, StructField{
+			Name: fld.Name,
+			Type: m.rewriteType(fld.Type, env),
+			Span: fld.Span,
+		})
+	}
+	m.file.Structs = append(m.file.Structs, inst)
+
+	// Instantiate all generic methods declared on this struct template.
+	for _, mtmpl := range m.methodTemplates[tmpl.Name] {
+		m.instantiateMethod(mtmpl, cname, env, sp)
+	}
+	return cname
+}
+
+func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, env map[string]TypeRef, sp Span) string {
+	dot := strings.LastIndexByte(tmpl.Name, '.')
+	methName := tmpl.Name
+	if dot >= 0 {
+		methName = tmpl.Name[dot+1:]
+	}
+	prefix := concreteStruct
+	if tmpl.Recv != nil && tmpl.Recv.Type.Name == "Ref" {
+		prefix = "Ref_" + concreteStruct
+	}
+	cname := prefix + "." + methName
+	if _, exists := m.concreteFuncs[cname]; exists {
+		return cname
+	}
+	inst := m.cloneAndSubstFn(tmpl, cname, env)
+	m.concreteFuncs[cname] = inst
+	m.file.Funcs = append(m.file.Funcs, inst)
+	m.queue = append(m.queue, inst)
+	return cname
+}
+
+func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span) string {
+	if len(args) != len(tmpl.TypeParams) {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic enum %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
+		return tmpl.Name
+	}
+	cname := mangleInstanceName(tmpl.Name, args)
+	if _, exists := m.concreteEnums[cname]; exists {
+		return cname
+	}
+	m.instCount["enum:"+tmpl.Name]++
+	if m.instCount["enum:"+tmpl.Name] > maxMonoInstances {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+		return cname
+	}
+	env := make(map[string]TypeRef, len(tmpl.TypeParams))
+	for i, tp := range tmpl.TypeParams {
+		env[tp] = args[i]
+	}
+	inst := &EnumDecl{
+		Name:     cname,
+		Span:     tmpl.Span,
+		NameSpan: tmpl.NameSpan,
+		EndSpan:  tmpl.EndSpan,
+		File:     tmpl.File,
+		Pkg:      tmpl.Pkg,
+		Imported: false,
+	}
+	m.concreteEnums[cname] = inst
+	for _, v := range tmpl.Variants {
+		vc := EnumVariant{Name: v.Name, HasType: v.HasType, Span: v.Span}
+		if v.HasType {
+			vc.Type = m.rewriteType(v.Type, env)
+		}
+		inst.Variants = append(inst.Variants, vc)
+	}
+	m.file.Enums = append(m.file.Enums, inst)
+	return cname
+}
+
+func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) string {
+	if len(args) != len(tmpl.TypeParams) {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic function %q expects %d type arg(s), got %d", tmpl.Name, len(tmpl.TypeParams), len(args)))
+		return tmpl.Name
+	}
+	cname := mangleInstanceName(tmpl.Name, args)
+	if _, exists := m.concreteFuncs[cname]; exists {
+		return cname
+	}
+	m.instCount["fn:"+tmpl.Name]++
+	if m.instCount["fn:"+tmpl.Name] > maxMonoInstances {
+		m.fail(sp, "E200_TYPE_ERROR", fmt.Sprintf("generic instantiation limit exceeded for %q", tmpl.Name))
+		return cname
+	}
+	env := make(map[string]TypeRef, len(tmpl.TypeParams))
+	for i, tp := range tmpl.TypeParams {
+		env[tp] = args[i]
+	}
+	inst := m.cloneAndSubstFn(tmpl, cname, env)
+	m.concreteFuncs[cname] = inst
+	m.file.Funcs = append(m.file.Funcs, inst)
+	m.queue = append(m.queue, inst)
+	return cname
+}
+
+func (m *monomorphizer) cloneAndSubstFn(tmpl *FnDecl, cname string, env map[string]TypeRef) *FnDecl {
+	inst := &FnDecl{
+		Attr:      tmpl.Attr,
+		ExternABI: tmpl.ExternABI,
+		Name:      cname,
+		RetType:   m.rewriteType(tmpl.RetType, env),
+		Span:      tmpl.Span,
+		NameSpan:  tmpl.NameSpan,
+		EndSpan:   tmpl.EndSpan,
+		File:      tmpl.File,
+		Pkg:       tmpl.Pkg,
+		Imported:  false,
+	}
+	if tmpl.Recv != nil {
+		rc := *tmpl.Recv
+		rc.Type = m.rewriteType(rc.Type, env)
+		inst.Recv = &rc
+	}
+	for _, p := range tmpl.Params {
+		pc := p
+		pc.Type = m.rewriteType(p.Type, env)
+		inst.Params = append(inst.Params, pc)
+	}
+	for _, rt := range tmpl.RetTypes {
+		inst.RetTypes = append(inst.RetTypes, m.rewriteType(rt, env))
+	}
+	for _, c := range tmpl.Contracts {
+		inst.Contracts = append(inst.Contracts, Contract{
+			Kind: c.Kind,
+			Expr: m.cloneExpr(c.Expr, env),
+			Span: c.Span,
+		})
+	}
+	inst.Body = m.cloneStmts(tmpl.Body, env)
+	return inst
+}
+
+// --- Lightweight local type tracking + call-site type inference ---
+
+func (m *monomorphizer) rewriteFn(fn *FnDecl, env map[string]TypeRef) {
+	if fn.Recv != nil {
+		fn.Recv.Type = m.rewriteType(fn.Recv.Type, env)
+	}
+	vars := map[string]TypeRef{}
+	for i := range fn.Params {
+		fn.Params[i].Type = m.rewriteType(fn.Params[i].Type, env)
+		vars[fn.Params[i].Name] = fn.Params[i].Type
+	}
+	fn.RetType = m.rewriteType(fn.RetType, env)
+	for i := range fn.RetTypes {
+		fn.RetTypes[i] = m.rewriteType(fn.RetTypes[i], env)
+	}
+	m.rewriteStmts(fn.Body, env, vars)
+}
+
+func (m *monomorphizer) rewriteStmts(stmts []Stmt, env map[string]TypeRef, vars map[string]TypeRef) {
+	for i := range stmts {
+		switch s := stmts[i].(type) {
+		case *VarDeclStmt:
+			if s.Type != nil {
+				rt := m.rewriteType(*s.Type, env)
+				s.Type = &rt
+			}
+			s.Init = m.rewriteExpr(s.Init, env, vars)
+			if s.Type != nil {
+				vars[s.Name] = *s.Type
+			} else if ty, ok := m.inferExprType(s.Init, vars); ok {
+				vars[s.Name] = ty
+			}
+		case *MultiVarDeclStmt:
+			s.Init = m.rewriteExpr(s.Init, env, vars)
+			if ce, ok := s.Init.(*CallExpr); ok {
+				if fn, ok2 := m.concreteFuncs[ce.Callee]; ok2 && len(fn.RetTypes) == len(s.Names) {
+					for idx, nm := range s.Names {
+						if nm != "_" {
+							vars[nm] = fn.RetTypes[idx]
+						}
+					}
+				} else if fn2, ok3 := m.lookupMethodOnExpr(ce.Callee, vars); ok3 && len(fn2.RetTypes) == len(s.Names) {
+					for idx, nm := range s.Names {
+						if nm != "_" {
+							vars[nm] = fn2.RetTypes[idx]
+						}
+					}
+				}
+			}
+		case *MultiAssignStmt:
+			s.Init = m.rewriteExpr(s.Init, env, vars)
+		case *AssignStmt:
+			s.Value = m.rewriteExpr(s.Value, env, vars)
+		case *IndexAssignStmt:
+			s.Index = m.rewriteExpr(s.Index, env, vars)
+			for j := range s.Rest {
+				s.Rest[j] = m.rewriteExpr(s.Rest[j], env, vars)
+			}
+			s.Value = m.rewriteExpr(s.Value, env, vars)
+		case *FieldAssignStmt:
+			s.Value = m.rewriteExpr(s.Value, env, vars)
+		case *ReturnStmt:
+			if s.Value != nil {
+				s.Value = m.rewriteExpr(s.Value, env, vars)
+			}
+			for j := range s.Values {
+				s.Values[j] = m.rewriteExpr(s.Values[j], env, vars)
+			}
+		case *IfStmt:
+			s.Cond = m.rewriteExpr(s.Cond, env, vars)
+			m.rewriteStmts(s.Then, env, cloneVarMap(vars))
+			m.rewriteStmts(s.Else, env, cloneVarMap(vars))
+		case *WhileStmt:
+			s.Cond = m.rewriteExpr(s.Cond, env, vars)
+			m.rewriteStmts(s.Body, env, cloneVarMap(vars))
+		case *RegionStmt:
+			m.rewriteStmts(s.Body, env, cloneVarMap(vars))
+		case *WithStmt:
+			s.Target = m.rewriteExpr(s.Target, env, vars)
+			sub := cloneVarMap(vars)
+			if ty, ok := m.inferExprType(s.Target, vars); ok {
+				sub[s.Name] = ty
+			}
+			m.rewriteStmts(s.Body, env, sub)
+		case *MatchStmt:
+			s.Expr = m.rewriteExpr(s.Expr, env, vars)
+			scrutTy, hasScrut := m.inferExprType(s.Expr, vars)
+			for ai := range s.Arms {
+				arm := &s.Arms[ai]
+				if len(arm.EnumTypeArgs) > 0 {
+					rewArgs := make([]TypeRef, len(arm.EnumTypeArgs))
+					for k, ta := range arm.EnumTypeArgs {
+						rewArgs[k] = m.rewriteType(ta, env)
+					}
+					if ed, ok := m.enumTemplates[stripPkgPrefix(arm.EnumName)]; ok {
+						arm.EnumName = m.instantiateEnum(ed, rewArgs, arm.Span)
+						arm.EnumTypeArgs = nil
+					}
+				}
+				sub := cloneVarMap(vars)
+				if arm.Binding != "" && hasScrut {
+					if ed, ok := m.concreteEnums[scrutTy.Name]; ok {
+						for _, v := range ed.Variants {
+							if v.Name == arm.Variant && v.HasType {
+								sub[arm.Binding] = v.Type
+								break
+							}
+						}
+					}
+				}
+				m.rewriteStmts(arm.Body, env, sub)
+			}
+		case *SwitchStmt:
+			if s.Expr != nil {
+				s.Expr = m.rewriteExpr(s.Expr, env, vars)
+			}
+			for ci := range s.Cases {
+				for vi := range s.Cases[ci].Values {
+					s.Cases[ci].Values[vi] = m.rewriteExpr(s.Cases[ci].Values[vi], env, vars)
+				}
+				m.rewriteStmts(s.Cases[ci].Body, env, cloneVarMap(vars))
+			}
+		case *DeferStmt:
+			inner := []Stmt{s.Stmt}
+			m.rewriteStmts(inner, env, cloneVarMap(vars))
+			s.Stmt = inner[0]
+		case *ExprStmt:
+			s.Expr = m.rewriteExpr(s.Expr, env, vars)
+		}
+	}
+}
+
+func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[string]TypeRef) Expr {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *BinaryExpr:
+		ex.Left = m.rewriteExpr(ex.Left, env, vars)
+		ex.Right = m.rewriteExpr(ex.Right, env, vars)
+		return ex
+	case *UnaryExpr:
+		ex.X = m.rewriteExpr(ex.X, env, vars)
+		return ex
+	case *IndexExpr:
+		if ex.BaseExpr != nil {
+			ex.BaseExpr = m.rewriteExpr(ex.BaseExpr, env, vars)
+		}
+		ex.Index = m.rewriteExpr(ex.Index, env, vars)
+		for i := range ex.Rest {
+			ex.Rest[i] = m.rewriteExpr(ex.Rest[i], env, vars)
+		}
+		return ex
+	case *SliceExpr:
+		ex.Lo = m.rewriteExpr(ex.Lo, env, vars)
+		ex.Hi = m.rewriteExpr(ex.Hi, env, vars)
+		return ex
+	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok && len(id.TypeArgs) > 0 {
+			rewArgs := make([]TypeRef, len(id.TypeArgs))
+			for i, ta := range id.TypeArgs {
+				rewArgs[i] = m.rewriteType(ta, env)
+			}
+			base := stripPkgPrefix(id.Name)
+			if ed, ok2 := m.enumTemplates[base]; ok2 {
+				cname := m.instantiateEnum(ed, rewArgs, id.Span)
+				ex.X = &IdentExpr{Name: cname, Span: id.Span}
+				return ex
+			}
+		}
+		ex.X = m.rewriteExpr(ex.X, env, vars)
+		return ex
+	case *StructLitExpr:
+		for i := range ex.Fields {
+			ex.Fields[i].Value = m.rewriteExpr(ex.Fields[i].Value, env, vars)
+		}
+		if len(ex.TypeArgs) > 0 {
+			rewArgs := make([]TypeRef, len(ex.TypeArgs))
+			for i, ta := range ex.TypeArgs {
+				rewArgs[i] = m.rewriteType(ta, env)
+			}
+			base := stripPkgPrefix(ex.TypeName)
+			if sd, ok := m.structTemplates[base]; ok {
+				ex.TypeName = m.instantiateStruct(sd, rewArgs, ex.Span)
+				ex.TypeArgs = nil
+			}
+		} else if env != nil {
+			if rep, ok := env[ex.TypeName]; ok {
+				ex.TypeName = rep.Name
+			}
+		}
+		return ex
+	case *FnLitExpr:
+		sub := cloneVarMap(vars)
+		for i := range ex.Params {
+			ex.Params[i].Type = m.rewriteType(ex.Params[i].Type, env)
+			sub[ex.Params[i].Name] = ex.Params[i].Type
+		}
+		ex.RetType = m.rewriteType(ex.RetType, env)
+		m.rewriteStmts(ex.Body, env, sub)
+		return ex
+	case *CallExpr:
+		// 1. Rewrite `make([]T, n)` / `make(Map[K, V])` when MakeType is present
+		if ex.MakeType != nil {
+			mt := m.rewriteType(*ex.MakeType, env)
+			ex.MakeType = &mt
+			if mt.Name == "Map" {
+				if mt.DType == "str:i64" || mt.DType == "str:str" {
+					ex.Callee = "make_map_" + strings.ReplaceAll(mt.DType, ":", "_")
+				} else {
+					ex.Callee = "make_map:" + mt.DType
+				}
+			} else if mt.Name == "Slice" {
+				ex.Callee = "make_slice_" + mt.DType
+			}
+		}
+		// 2. Rewrite arguments first so their concrete types are known for inference
+		for i := range ex.Args {
+			ex.Args[i].Expr = m.rewriteExpr(ex.Args[i].Expr, env, vars)
+		}
+		// 3. Generic enum payload constructor: `Option[i64].Some(42)` or `result.Option[i64].Some(42)`
+		if len(ex.TypeArgs) > 0 {
+			if dot := strings.LastIndexByte(ex.Callee, '.'); dot > 0 {
+				enumBase := stripPkgPrefix(ex.Callee[:dot])
+				variant := ex.Callee[dot+1:]
+				if ed, ok := m.enumTemplates[enumBase]; ok {
+					rewArgs := make([]TypeRef, len(ex.TypeArgs))
+					for i, ta := range ex.TypeArgs {
+						rewArgs[i] = m.rewriteType(ta, env)
+					}
+					cname := m.instantiateEnum(ed, rewArgs, ex.Span)
+					ex.Callee = cname + "." + variant
+					ex.TypeArgs = nil
+					return ex
+				}
+			}
+		}
+		// 4. Generic function call (explicit `[T, ...]` or inferred from args!)
+		if tmpl, ok := m.fnTemplates[ex.Callee]; ok {
+			var targs []TypeRef
+			if len(ex.TypeArgs) > 0 {
+				targs = make([]TypeRef, len(ex.TypeArgs))
+				for i, ta := range ex.TypeArgs {
+					targs[i] = m.rewriteType(ta, env)
+				}
+			} else {
+				var okInf bool
+				targs, okInf = m.inferCallTypeArgs(tmpl, ex.Args, vars)
+				if !okInf {
+					m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("cannot infer type arguments for generic function %q; supply explicit [%s]", ex.Callee, strings.Join(tmpl.TypeParams, ", ")))
+					return ex
+				}
+			}
+			ex.Callee = m.instantiateFn(tmpl, targs, ex.Span)
+			ex.TypeArgs = nil
+		}
+		return ex
+	}
+	return e
+}
+
+func (m *monomorphizer) inferCallTypeArgs(tmpl *FnDecl, args []CallArg, vars map[string]TypeRef) ([]TypeRef, bool) {
+	tpSet := make(map[string]bool, len(tmpl.TypeParams))
+	for _, tp := range tmpl.TypeParams {
+		tpSet[tp] = true
+	}
+	inferred := map[string]TypeRef{}
+	for i := 0; i < len(tmpl.Params) && i < len(args); i++ {
+		if actual, ok := m.inferExprType(args[i].Expr, vars); ok {
+			m.unifyType(tmpl.Params[i].Type, actual, tpSet, inferred)
+		}
+	}
+	out := make([]TypeRef, len(tmpl.TypeParams))
+	for i, tp := range tmpl.TypeParams {
+		tr, ok := inferred[tp]
+		if !ok || tr.Name == "" {
+			return nil, false
+		}
+		out[i] = tr
+	}
+	return out, true
+}
+
+func (m *monomorphizer) unifyType(pat, actual TypeRef, tpSet map[string]bool, inferred map[string]TypeRef) {
+	if tpSet[pat.Name] && len(pat.TypeArgs) == 0 {
+		if _, exists := inferred[pat.Name]; !exists && actual.Name != "" {
+			inferred[pat.Name] = actual
+		}
+		return
+	}
+	if pat.Name == "Slice" && actual.Name == "Slice" {
+		pe := sliceElemRef(pat)
+		ae := sliceElemRef(actual)
+		m.unifyType(pe, ae, tpSet, inferred)
+		return
+	}
+	if pat.Name == "Ref" && actual.Name == "Ref" {
+		pe := refElemRef(pat)
+		ae := refElemRef(actual)
+		m.unifyType(pe, ae, tpSet, inferred)
+		return
+	}
+	if pat.Name == "Map" && actual.Name == "Map" {
+		pk, pv := mapKVRefs(pat)
+		ak, av := mapKVRefs(actual)
+		m.unifyType(pk, ak, tpSet, inferred)
+		m.unifyType(pv, av, tpSet, inferred)
+		return
+	}
+	if pat.Name == "Func" && actual.Name == "Func" {
+		for i := 0; i < len(pat.FnParams) && i < len(actual.FnParams); i++ {
+			m.unifyType(pat.FnParams[i], actual.FnParams[i], tpSet, inferred)
+		}
+		if pat.FnRet != nil && actual.FnRet != nil {
+			m.unifyType(*pat.FnRet, *actual.FnRet, tpSet, inferred)
+		}
+		return
+	}
+	// Unify generic struct/enum pattern `Option[T]` against concrete `Option__i64`
+	if len(pat.TypeArgs) > 0 {
+		base := stripPkgPrefix(pat.Name)
+		prefix := base + "__"
+		if strings.HasPrefix(actual.Name, prefix) {
+			rest := strings.TrimPrefix(actual.Name, prefix)
+			parts := strings.Split(rest, "__")
+			if len(parts) == len(pat.TypeArgs) {
+				for i, p := range parts {
+					m.unifyType(pat.TypeArgs[i], unmangleSimpleType(p), tpSet, inferred)
+				}
+			}
+		}
+	}
+}
+
+func unmangleSimpleType(s string) TypeRef {
+	if strings.HasPrefix(s, "Slice_") {
+		el := unmangleSimpleType(strings.TrimPrefix(s, "Slice_"))
+		dt := el.Name
+		if el.Name == "Ref" {
+			dt = "Ref:" + el.DType
+		}
+		return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&el}}
+	}
+	if strings.HasPrefix(s, "Ref_") {
+		el := unmangleSimpleType(strings.TrimPrefix(s, "Ref_"))
+		return TypeRef{Name: "Ref", DType: el.Name, Inner: []*TypeRef{&el}}
+	}
+	return TypeRef{Name: s}
+}
+
+func sliceElemRef(tr TypeRef) TypeRef {
+	if len(tr.Inner) == 1 {
+		return *tr.Inner[0]
+	}
+	if strings.HasPrefix(tr.DType, "Ref:") {
+		el := TypeRef{Name: strings.TrimPrefix(tr.DType, "Ref:")}
+		return TypeRef{Name: "Ref", DType: el.Name, Inner: []*TypeRef{&el}}
+	}
+	return TypeRef{Name: tr.DType}
+}
+
+func refElemRef(tr TypeRef) TypeRef {
+	if len(tr.Inner) == 1 {
+		return *tr.Inner[0]
+	}
+	return TypeRef{Name: tr.DType}
+}
+
+func mapKVRefs(tr TypeRef) (TypeRef, TypeRef) {
+	if len(tr.Inner) == 2 {
+		return *tr.Inner[0], *tr.Inner[1]
+	}
+	parts := strings.SplitN(tr.DType, ":", 2)
+	if len(parts) != 2 {
+		return TypeRef{}, TypeRef{}
+	}
+	kt := TypeRef{Name: parts[0]}
+	vs := parts[1]
+	if strings.HasPrefix(vs, "Ref:") {
+		el := TypeRef{Name: strings.TrimPrefix(vs, "Ref:")}
+		return kt, TypeRef{Name: "Ref", DType: el.Name, Inner: []*TypeRef{&el}}
+	}
+	if strings.HasPrefix(vs, "Slice:") {
+		el := TypeRef{Name: strings.TrimPrefix(vs, "Slice:")}
+		return kt, TypeRef{Name: "Slice", DType: el.Name, Inner: []*TypeRef{&el}}
+	}
+	return kt, TypeRef{Name: vs}
+}
+
+func (m *monomorphizer) lookupMethodOnExpr(callee string, vars map[string]TypeRef) (*FnDecl, bool) {
+	dot := strings.IndexByte(callee, '.')
+	if dot <= 0 {
+		return nil, false
+	}
+	recv := callee[:dot]
+	meth := callee[dot+1:]
+	ty, ok := vars[recv]
+	if !ok {
+		return nil, false
+	}
+	if ty.Name == "Ref" {
+		if fn, ok2 := m.concreteFuncs["Ref_"+ty.DType+"."+meth]; ok2 {
+			return fn, true
+		}
+		if fn, ok2 := m.concreteFuncs[ty.DType+"."+meth]; ok2 {
+			return fn, true
+		}
+	} else {
+		if fn, ok2 := m.concreteFuncs[ty.Name+"."+meth]; ok2 {
+			return fn, true
+		}
+	}
+	return nil, false
+}
+
+func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef, bool) {
+	if e == nil {
+		return TypeRef{}, false
+	}
+	switch ex := e.(type) {
+	case *IntLitExpr:
+		return TypeRef{Name: "i64"}, true
+	case *FloatLitExpr:
+		return TypeRef{Name: "f64"}, true
+	case *StrLitExpr:
+		return TypeRef{Name: "str"}, true
+	case *BoolLitExpr:
+		return TypeRef{Name: "bool"}, true
+	case *IdentExpr:
+		if ty, ok := vars[ex.Name]; ok {
+			return ty, true
+		}
+		return TypeRef{}, false
+	case *StructLitExpr:
+		return TypeRef{Name: ex.TypeName}, true
+	case *FnLitExpr:
+		var ps []TypeRef
+		for _, p := range ex.Params {
+			ps = append(ps, p.Type)
+		}
+		var ret *TypeRef
+		if ex.RetType.Name != "" {
+			rt := ex.RetType
+			ret = &rt
+		}
+		return TypeRef{Name: "Func", Scoped: ex.Scoped, FnParams: ps, FnRet: ret}, true
+	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok {
+			if _, isEnum := m.concreteEnums[id.Name]; isEnum {
+				return TypeRef{Name: id.Name}, true
+			}
+		}
+		if baseTy, ok := m.inferExprType(ex.X, vars); ok {
+			sn := baseTy.Name
+			if sn == "Ref" {
+				sn = baseTy.DType
+			}
+			if sd, ok2 := m.concreteStructs[sn]; ok2 {
+				for _, f := range sd.Fields {
+					if f.Name == ex.Field {
+						return f.Type, true
+					}
+				}
+			}
+		}
+		return TypeRef{}, false
+	case *IndexExpr:
+		var baseTy TypeRef
+		var ok bool
+		if ex.BaseExpr != nil {
+			baseTy, ok = m.inferExprType(ex.BaseExpr, vars)
+		} else {
+			baseTy, ok = vars[ex.Base]
+		}
+		if ok && baseTy.Name == "Slice" {
+			return sliceElemRef(baseTy), true
+		}
+		return TypeRef{}, false
+	case *CallExpr:
+		if ex.MakeType != nil {
+			return *ex.MakeType, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_slice_") {
+			dt := strings.TrimPrefix(ex.Callee, "make_slice_")
+			return TypeRef{Name: "Slice", DType: dt}, true
+		}
+		if ex.Callee == "make_map_str_i64" {
+			return TypeRef{Name: "Map", DType: "str:i64"}, true
+		}
+		if ex.Callee == "make_map_str_str" {
+			return TypeRef{Name: "Map", DType: "str:str"}, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_map:") {
+			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:")}, true
+		}
+		if ex.Callee == "new" && len(ex.Args) == 1 {
+			if inner, ok := m.inferExprType(ex.Args[0].Expr, vars); ok {
+				return TypeRef{Name: "Ref", DType: inner.Name, Inner: []*TypeRef{&inner}}, true
+			}
+		}
+		if ex.Callee == "str_to_bytes" {
+			return TypeRef{Name: "Slice", DType: "u8"}, true
+		}
+		if ex.Callee == "bytes_to_str" || ex.Callee == "i64_to_str" {
+			return TypeRef{Name: "str"}, true
+		}
+		if ex.Callee == "map_keys" && len(ex.Args) == 1 {
+			if mt, ok := m.inferExprType(ex.Args[0].Expr, vars); ok && mt.Name == "Map" {
+				kt, _ := mapKVRefs(mt)
+				return TypeRef{Name: "Slice", DType: kt.Name, Inner: []*TypeRef{&kt}}, true
+			}
+		}
+		if ex.Callee == "map_get" && len(ex.Args) == 2 {
+			if mt, ok := m.inferExprType(ex.Args[0].Expr, vars); ok && mt.Name == "Map" {
+				_, vt := mapKVRefs(mt)
+				return vt, true
+			}
+		}
+		if dot := strings.LastIndexByte(ex.Callee, '.'); dot > 0 {
+			if _, isEnum := m.concreteEnums[ex.Callee[:dot]]; isEnum {
+				return TypeRef{Name: ex.Callee[:dot]}, true
+			}
+		}
+		if fn, ok := m.concreteFuncs[ex.Callee]; ok && fn.RetType.Name != "" {
+			return fn.RetType, true
+		}
+		if fn, ok := m.lookupMethodOnExpr(ex.Callee, vars); ok && fn.RetType.Name != "" {
+			return fn.RetType, true
+		}
+		switch ex.Callee {
+		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
+			return TypeRef{Name: ex.Callee}, true
+		}
+	}
+	return TypeRef{}, false
+}
+
+// --- Deep AST cloner (substituting TypeRefs from `env`) ---
+
+func cloneVarMap(src map[string]TypeRef) map[string]TypeRef {
+	out := make(map[string]TypeRef, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneTypeRef(tr TypeRef) TypeRef {
+	out := tr
+	if len(tr.FnParams) > 0 {
+		out.FnParams = make([]TypeRef, len(tr.FnParams))
+		for i, p := range tr.FnParams {
+			out.FnParams[i] = cloneTypeRef(p)
+		}
+	}
+	if tr.FnRet != nil {
+		rt := cloneTypeRef(*tr.FnRet)
+		out.FnRet = &rt
+	}
+	if len(tr.TypeArgs) > 0 {
+		out.TypeArgs = make([]TypeRef, len(tr.TypeArgs))
+		for i, ta := range tr.TypeArgs {
+			out.TypeArgs[i] = cloneTypeRef(ta)
+		}
+	}
+	if len(tr.Inner) > 0 {
+		out.Inner = make([]*TypeRef, len(tr.Inner))
+		for i, in := range tr.Inner {
+			cp := cloneTypeRef(*in)
+			out.Inner[i] = &cp
+		}
+	}
+	return out
+}
+
+func (m *monomorphizer) cloneStmts(stmts []Stmt, env map[string]TypeRef) []Stmt {
+	if stmts == nil {
+		return nil
+	}
+	out := make([]Stmt, len(stmts))
+	for i, st := range stmts {
+		out[i] = m.cloneStmt(st, env)
+	}
+	return out
+}
+
+func (m *monomorphizer) cloneStmt(st Stmt, env map[string]TypeRef) Stmt {
+	switch s := st.(type) {
+	case *VarDeclStmt:
+		cp := *s
+		if s.Type != nil {
+			rt := m.rewriteType(*s.Type, env)
+			cp.Type = &rt
+		}
+		cp.Init = m.cloneExpr(s.Init, env)
+		return &cp
+	case *MultiVarDeclStmt:
+		cp := *s
+		cp.Names = append([]string(nil), s.Names...)
+		cp.NameSpans = append([]Span(nil), s.NameSpans...)
+		cp.Init = m.cloneExpr(s.Init, env)
+		return &cp
+	case *MultiAssignStmt:
+		cp := *s
+		cp.Names = append([]string(nil), s.Names...)
+		cp.NameSpans = append([]Span(nil), s.NameSpans...)
+		cp.Init = m.cloneExpr(s.Init, env)
+		return &cp
+	case *AssignStmt:
+		cp := *s
+		cp.Value = m.cloneExpr(s.Value, env)
+		return &cp
+	case *IndexAssignStmt:
+		cp := *s
+		cp.Index = m.cloneExpr(s.Index, env)
+		if len(s.Rest) > 0 {
+			cp.Rest = make([]Expr, len(s.Rest))
+			for i, r := range s.Rest {
+				cp.Rest[i] = m.cloneExpr(r, env)
+			}
+		}
+		cp.Value = m.cloneExpr(s.Value, env)
+		return &cp
+	case *FieldAssignStmt:
+		cp := *s
+		cp.Value = m.cloneExpr(s.Value, env)
+		return &cp
+	case *ReturnStmt:
+		cp := *s
+		cp.Value = m.cloneExpr(s.Value, env)
+		if len(s.Values) > 0 {
+			cp.Values = make([]Expr, len(s.Values))
+			for i, v := range s.Values {
+				cp.Values[i] = m.cloneExpr(v, env)
+			}
+		}
+		return &cp
+	case *IfStmt:
+		cp := *s
+		cp.Cond = m.cloneExpr(s.Cond, env)
+		cp.Then = m.cloneStmts(s.Then, env)
+		cp.Else = m.cloneStmts(s.Else, env)
+		return &cp
+	case *WhileStmt:
+		cp := *s
+		cp.Cond = m.cloneExpr(s.Cond, env)
+		if len(s.Invariants) > 0 {
+			cp.Invariants = make([]Contract, len(s.Invariants))
+			for i, inv := range s.Invariants {
+				cp.Invariants[i] = Contract{Kind: inv.Kind, Expr: m.cloneExpr(inv.Expr, env), Span: inv.Span}
+			}
+		}
+		cp.Body = m.cloneStmts(s.Body, env)
+		return &cp
+	case *RegionStmt:
+		cp := *s
+		cp.Body = m.cloneStmts(s.Body, env)
+		return &cp
+	case *WithStmt:
+		cp := *s
+		cp.Target = m.cloneExpr(s.Target, env)
+		cp.Body = m.cloneStmts(s.Body, env)
+		return &cp
+	case *MatchStmt:
+		cp := *s
+		cp.Expr = m.cloneExpr(s.Expr, env)
+		cp.Arms = make([]MatchArm, len(s.Arms))
+		for i, arm := range s.Arms {
+			ac := arm
+			if len(arm.EnumTypeArgs) > 0 {
+				ac.EnumTypeArgs = make([]TypeRef, len(arm.EnumTypeArgs))
+				for k, ta := range arm.EnumTypeArgs {
+					ac.EnumTypeArgs[k] = m.rewriteType(ta, env)
+				}
+			}
+			ac.Body = m.cloneStmts(arm.Body, env)
+			cp.Arms[i] = ac
+		}
+		return &cp
+	case *SwitchStmt:
+		cp := *s
+		cp.Expr = m.cloneExpr(s.Expr, env)
+		cp.Cases = make([]SwitchCase, len(s.Cases))
+		for i, sc := range s.Cases {
+			scc := sc
+			if len(sc.Values) > 0 {
+				scc.Values = make([]Expr, len(sc.Values))
+				for j, v := range sc.Values {
+					scc.Values[j] = m.cloneExpr(v, env)
+				}
+			}
+			scc.Body = m.cloneStmts(sc.Body, env)
+			cp.Cases[i] = scc
+		}
+		return &cp
+	case *DeferStmt:
+		cp := *s
+		cp.Stmt = m.cloneStmt(s.Stmt, env)
+		return &cp
+	case *ExprStmt:
+		cp := *s
+		cp.Expr = m.cloneExpr(s.Expr, env)
+		return &cp
+	case *BreakStmt:
+		cp := *s
+		return &cp
+	case *ContinueStmt:
+		cp := *s
+		return &cp
+	default:
+		return st
+	}
+}
+
+func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *IntLitExpr:
+		cp := *ex
+		return &cp
+	case *FloatLitExpr:
+		cp := *ex
+		return &cp
+	case *StrLitExpr:
+		cp := *ex
+		return &cp
+	case *BoolLitExpr:
+		cp := *ex
+		return &cp
+	case *NilLitExpr:
+		cp := *ex
+		return &cp
+	case *IdentExpr:
+		cp := *ex
+		if len(ex.TypeArgs) > 0 {
+			cp.TypeArgs = make([]TypeRef, len(ex.TypeArgs))
+			for i, ta := range ex.TypeArgs {
+				cp.TypeArgs[i] = m.rewriteType(ta, env)
+			}
+		}
+		return &cp
+	case *BinaryExpr:
+		cp := *ex
+		cp.Left = m.cloneExpr(ex.Left, env)
+		cp.Right = m.cloneExpr(ex.Right, env)
+		return &cp
+	case *UnaryExpr:
+		cp := *ex
+		cp.X = m.cloneExpr(ex.X, env)
+		return &cp
+	case *IndexExpr:
+		cp := *ex
+		cp.BaseExpr = m.cloneExpr(ex.BaseExpr, env)
+		cp.Index = m.cloneExpr(ex.Index, env)
+		if len(ex.Rest) > 0 {
+			cp.Rest = make([]Expr, len(ex.Rest))
+			for i, r := range ex.Rest {
+				cp.Rest[i] = m.cloneExpr(r, env)
+			}
+		}
+		return &cp
+	case *SliceExpr:
+		cp := *ex
+		cp.Lo = m.cloneExpr(ex.Lo, env)
+		cp.Hi = m.cloneExpr(ex.Hi, env)
+		return &cp
+	case *FieldExpr:
+		cp := *ex
+		cp.X = m.cloneExpr(ex.X, env)
+		return &cp
+	case *StructLitExpr:
+		cp := *ex
+		if len(ex.TypeArgs) > 0 {
+			cp.TypeArgs = make([]TypeRef, len(ex.TypeArgs))
+			for i, ta := range ex.TypeArgs {
+				cp.TypeArgs[i] = m.rewriteType(ta, env)
+			}
+		}
+		cp.Fields = make([]StructLitField, len(ex.Fields))
+		for i, f := range ex.Fields {
+			fc := f
+			fc.Value = m.cloneExpr(f.Value, env)
+			cp.Fields[i] = fc
+		}
+		return &cp
+	case *FnLitExpr:
+		cp := *ex
+		cp.Params = make([]Param, len(ex.Params))
+		for i, p := range ex.Params {
+			pc := p
+			pc.Type = m.rewriteType(p.Type, env)
+			cp.Params[i] = pc
+		}
+		cp.RetType = m.rewriteType(ex.RetType, env)
+		cp.Body = m.cloneStmts(ex.Body, env)
+		return &cp
+	case *CallExpr:
+		cp := *ex
+		if len(ex.TypeArgs) > 0 {
+			cp.TypeArgs = make([]TypeRef, len(ex.TypeArgs))
+			for i, ta := range ex.TypeArgs {
+				cp.TypeArgs[i] = m.rewriteType(ta, env)
+			}
+		}
+		if ex.MakeType != nil {
+			mt := m.rewriteType(*ex.MakeType, env)
+			cp.MakeType = &mt
+		}
+		cp.Args = make([]CallArg, len(ex.Args))
+		for i, a := range ex.Args {
+			ac := a
+			ac.Expr = m.cloneExpr(a.Expr, env)
+			cp.Args[i] = ac
+		}
+		return &cp
+	default:
+		return e
+	}
+}

@@ -1,0 +1,60 @@
+package math
+
+func approx_eq(a f64, b f64, eps f64) bool {
+    return abs(a - b) <= eps
+}
+
+func test_ieee754_basics_and_rounding() {
+    assert(abs(-3.5) == 3.5, "abs neg")
+    assert(abs(3.5) == 3.5, "abs pos")
+    assert(!signbit(0.0), "signbit +0")
+    assert(signbit(copysign(0.0, -1.0)), "signbit -0")
+    assert(copysign(5.0, -2.0) == -5.0, "copysign neg")
+    assert(copysign(-5.0, 2.0) == 5.0, "copysign pos")
+
+    assert(is_nan(nan()), "is_nan")
+    assert(!is_nan(1.0), "not nan")
+    assert(is_inf(inf(1), 1), "+inf")
+    assert(!is_inf(inf(1), -1), "+inf not -inf")
+    assert(is_inf(inf(-1), -1), "-inf")
+    assert(is_inf(inf(-1), 0), "inf any")
+
+    assert(trunc(3.9) == 3.0, "trunc pos")
+    assert(trunc(-3.9) == -3.0, "trunc neg")
+    assert(trunc(0.5) == 0.0, "trunc <1")
+    assert(floor(3.1) == 3.0, "floor pos")
+    assert(floor(-3.1) == -4.0, "floor neg")
+    assert(floor(-3.0) == -3.0, "floor exact neg")
+    assert(ceil(3.1) == 4.0, "ceil pos")
+    assert(ceil(-3.1) == -3.0, "ceil neg")
+    assert(ceil(3.0) == 3.0, "ceil exact")
+
+    assert(round(2.5) == 3.0, "round +2.5")
+    assert(round(-2.5) == -3.0, "round -2.5")
+    assert(round(2.49) == 2.0, "round 2.49")
+    assert(approx_eq(mod(5.5, 2.0), 1.5, 1e-12), "mod pos")
+    assert(approx_eq(mod(-5.5, 2.0), -1.5, 1e-12), "mod neg")
+}
+
+func test_hypot_minmax_and_integers() {
+    assert(approx_eq(hypot(3.0, 4.0), 5.0, 1e-12), "hypot 3-4-5")
+    assert(approx_eq(hypot(3e200, 4e200), 5e200, 1e188), "hypot large no overflow")
+    assert(is_inf(hypot(inf(-1), nan()), 1), "hypot(Inf, NaN) == +Inf")
+
+    assert(min(2.0, 5.0) == 2.0, "min")
+    assert(max(2.0, 5.0) == 5.0, "max")
+    assert(is_nan(min(1.0, nan())), "min NaN")
+    assert(dim(5.0, 2.0) == 3.0 && dim(2.0, 5.0) == 0.0, "dim")
+    assert(clamp(10.0, 0.0, 5.0) == 5.0, "clamp hi")
+
+    assert(approx_eq(sin_f64(PI / 2.0), 1.0, 1e-12), "sin(pi/2)")
+    assert(approx_eq(cos_f64(0.0), 1.0, 1e-12), "cos(0)")
+    assert(approx_eq(pow_f64(2.0, 10.0), 1024.0, 1e-12), "pow")
+
+    assert(abs_i64(-42) == 42, "abs_i64")
+    assert(min_i64(7, 3) == 3 && max_i64(7, 3) == 7, "min/max i64")
+    assert(clamp_i64(-5, 0, 10) == 0 && clamp_i64(25, 0, 10) == 10, "clamp_i64")
+    assert(is_power_of_two(1) && is_power_of_two(64) && !is_power_of_two(0) && !is_power_of_two(6), "is_power_of_two")
+    assert(gcd(48, 18) == 6 && gcd(0, 5) == 5, "gcd")
+    assert(lcm(12, 18) == 36 && lcm(0, 7) == 0, "lcm")
+}

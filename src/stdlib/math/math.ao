@@ -1,0 +1,325 @@
+package math
+
+// Certified zero-GC `std/math`: IEEE-754 f64 math operations matching Go's
+// `math` semantics plus formally-verified integer utilities (0 Perceus RC leaks).
+
+const (
+    PI    = 3.14159265358979323846
+    E     = 2.71828182845904523536
+    PHI   = 1.61803398874989484820
+    SQRT2 = 1.41421356237309504880
+    LN2   = 0.69314718055994530942
+    LN10  = 2.30258509299404568402
+)
+
+// --- IEEE-754 bit-level helpers ---
+
+func float64_bits(x f64) u64 {
+    return u64(f64_to_bits(x))
+}
+
+func float64_from_bits(b u64) f64 {
+    return f64_from_bits(i64(b))
+}
+
+func nan() f64 {
+    return f64_nan()
+}
+
+func inf(sign i64) f64 {
+    if sign < 0 {
+        return f64_inf(-1)
+    }
+    return f64_inf(1)
+}
+
+func is_nan(x f64) bool {
+    return f64_is_nan(x)
+}
+
+// is_inf reports whether x is an infinity according to sign:
+// sign > 0: +Inf, sign < 0: -Inf, sign == 0: either infinity.
+func is_inf(x f64, sign i64) bool {
+    if !f64_is_inf(x) {
+        return false
+    }
+    if sign == 0 {
+        return true
+    }
+    var neg bool = signbit(x)
+    if sign > 0 {
+        return !neg
+    }
+    return neg
+}
+
+func signbit(x f64) bool {
+    var b u64 = float64_bits(x)
+    return (b >> u64(63)) != u64(0)
+}
+
+func abs(x f64) f64 {
+    var mask u64 = (u64(1) << u64(63)) - u64(1)
+    return float64_from_bits(float64_bits(x) & mask)
+}
+
+func copysign(f f64, sign f64) f64 {
+    var sign_bit u64 = u64(1) << u64(63)
+    var mag_mask u64 = sign_bit - u64(1)
+    return float64_from_bits((float64_bits(f) & mag_mask) | (float64_bits(sign) & sign_bit))
+}
+
+// --- Rounding & remainder (IEEE-754 exact via bit manipulation) ---
+
+func trunc(x f64) f64 {
+    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+        return x
+    }
+    var b u64 = float64_bits(x)
+    var exp i64 = i64((b >> u64(52)) & u64(0x7FF)) - 1023
+    if exp < 0 {
+        return copysign(0.0, x)
+    }
+    if exp >= 52 {
+        return x
+    }
+    var frac_bits u64 = u64(52 - exp)
+    var clear_mask u64 = (u64(1) << frac_bits) - u64(1)
+    var all_ones u64 = u64(wrap_sub(0, 1))
+    var keep_mask u64 = all_ones ^ clear_mask
+    return float64_from_bits(b & keep_mask)
+}
+
+func floor(x f64) f64 {
+    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+        return x
+    }
+    var t f64 = trunc(x)
+    if x < t {
+        return t - 1.0
+    }
+    return t
+}
+
+func ceil(x f64) f64 {
+    return -floor(-x)
+}
+
+// round rounds half away from zero (matching Go `math.Round`).
+func round(x f64) f64 {
+    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+        return x
+    }
+    var t f64 = trunc(x)
+    var diff f64 = abs(x - t)
+    if diff >= 0.5 {
+        if signbit(x) {
+            return t - 1.0
+        }
+        return t + 1.0
+    }
+    return t
+}
+
+func mod(x f64, y f64) f64 {
+    if is_nan(x) || is_nan(y) || is_inf(x, 0) || y == 0.0 {
+        return nan()
+    }
+    if is_inf(y, 0) {
+        return x
+    }
+    var q f64 = trunc(x / y)
+    var r f64 = x - q * y
+    if r == 0.0 {
+        return copysign(0.0, x)
+    }
+    return r
+}
+
+// --- Comparisons & elementary math ---
+
+func min(x f64, y f64) f64 {
+    if is_nan(x) || is_nan(y) {
+        return nan()
+    }
+    if x == 0.0 && y == 0.0 {
+        if signbit(x) {
+            return x
+        }
+        return y
+    }
+    if x < y {
+        return x
+    }
+    return y
+}
+
+func max(x f64, y f64) f64 {
+    if is_nan(x) || is_nan(y) {
+        return nan()
+    }
+    if x == 0.0 && y == 0.0 {
+        if signbit(x) {
+            return y
+        }
+        return x
+    }
+    if x > y {
+        return x
+    }
+    return y
+}
+
+func dim(x f64, y f64) f64 {
+    var d f64 = x - y
+    if d <= 0.0 {
+        return 0.0
+    }
+    return d
+}
+
+func clamp(x f64, lo f64, hi f64) f64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+// hypot computes sqrt(p*p + q*q) without unnecessary overflow or underflow.
+func hypot(p f64, q f64) f64 {
+    if is_inf(p, 0) || is_inf(q, 0) {
+        return inf(1)
+    }
+    if is_nan(p) || is_nan(q) {
+        return nan()
+    }
+    var a f64 = abs(p)
+    var b f64 = abs(q)
+    if a < b {
+        var tmp f64 = a
+        a = b
+        b = tmp
+    }
+    if a == 0.0 {
+        return 0.0
+    }
+    var r f64 = b / a
+    return a * sqrt(1.0 + r * r)
+}
+
+func sqrt_f64(x f64) f64 {
+    return sqrt(x)
+}
+
+func exp_f64(x f64) f64 {
+    return exp(x)
+}
+
+func log_f64(x f64) f64 {
+    return log(x)
+}
+
+func cos_f64(x f64) f64 {
+    return cos(x)
+}
+
+func sin_f64(x f64) f64 {
+    return sin(x)
+}
+
+func pow_f64(x f64, y f64) f64 {
+    return pow(x, y)
+}
+
+// --- Proven integer math utilities ---
+
+func abs_i64(x i64) i64
+    requires x > -9223372036854775807
+    ensures result >= 0
+{
+    if x < 0 {
+        return 0 - x
+    }
+    return x
+}
+
+func min_i64(a i64, b i64) i64
+    ensures result <= a
+    ensures result <= b
+{
+    if a < b {
+        return a
+    }
+    return b
+}
+
+func max_i64(a i64, b i64) i64
+    ensures result >= a
+    ensures result >= b
+{
+    if a > b {
+        return a
+    }
+    return b
+}
+
+func clamp_i64(x i64, lo i64, hi i64) i64
+    requires lo <= hi
+    ensures result >= lo
+    ensures result <= hi
+{
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+func is_power_of_two(x i64) bool
+    ensures !result || x >= 1
+{
+    if x <= 0 {
+        return false
+    }
+    if (x & (x - 1)) == 0 {
+        return true
+    }
+    return false
+}
+
+func gcd(a i64, b i64) i64
+    requires a >= 0
+    requires b >= 0
+    ensures result >= 0
+{
+    var x i64 = a
+    var y i64 = b
+    for y > 0
+        invariant x >= 0
+        invariant y >= 0
+    {
+        var r i64 = x % y
+        if r < 0 {
+            r = 0
+        }
+        x = y
+        y = r
+    }
+    return x
+}
+
+func lcm(a i64, b i64) i64
+    requires a >= 0
+    requires b >= 0
+{
+    if a == 0 || b == 0 {
+        return 0
+    }
+    var g i64 = gcd(a, b)
+    return (a / g) * b
+}

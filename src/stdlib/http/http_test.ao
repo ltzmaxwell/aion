@@ -1,0 +1,26 @@
+package http
+
+func test_request_response_and_chunked() {
+    var req_hdrs = make(Map[str, str])
+    map_set(mut req_hdrs, "X-Trace", "m69")
+    wire := build_request("POST", "aion.land", "/api/tx?mode=sync", req_hdrs, "{\"ok\":1}")
+    req := parse_request(wire)
+    assert(req.method == "POST", "method")
+    assert(req.path == "/api/tx", "path")
+    assert(map_get(req.query, "mode") == "sync", "query")
+    assert(map_get(req.headers, "X-Trace") == "m69", "header")
+    assert(req.body == "{\"ok\":1}", "body")
+
+    // Chunked transfer roundtrip
+    chunked := encode_chunked("hello chunked aion http!", 7)
+    dec, ok := decode_chunked(chunked)
+    assert(ok && dec == "hello chunked aion http!", "chunked roundtrip")
+
+    var resp_hdrs = make(Map[str, str])
+    map_set(mut resp_hdrs, "Transfer-Encoding", "chunked")
+    resp_wire := build_response(200, resp_hdrs, chunked)
+    resp := parse_response(resp_wire)
+    assert(resp.status == 200 && resp.reason == "OK", "status + reason")
+    assert(resp.body == "hello chunked aion http!", "response auto-decoded chunked")
+    assert(valid_status_code(resp.status) && !valid_status_code(99), "valid_status_code")
+}

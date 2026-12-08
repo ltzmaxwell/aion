@@ -678,14 +678,20 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		fieldSummaries: map[string]map[string]lin{},
 	}
 	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
 		p.structs[sd.Name] = sd
 	}
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
 		p.funcs[fn.Name] = fn
 	}
 	var mainFn *FnDecl
 	for _, fn := range f.Funcs {
-		if fn.ExternABI != "" || fn.Imported {
+		if fn.ExternABI != "" || fn.Imported || len(fn.TypeParams) > 0 {
 			continue
 		}
 		if fn.Name == "main" {
