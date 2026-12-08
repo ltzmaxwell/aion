@@ -274,6 +274,7 @@ type cgen struct {
 	fn              *FnDecl
 	scopes          []*cscope
 	usePre          bool
+	inEnsures       bool
 	err             error
 	stmtPre         bytes.Buffer
 	stmtTemps       []rcTemp
@@ -1818,14 +1819,16 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	}
 	g.push()
 	g.declare("result", retTy)
+	g.inEnsures = true
+	g.usePre = false
 	for _, ct := range g.fn.Contracts {
 		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
-			g.usePre = !exprHasOld(ct.Expr)
 			ec, et := g.expr(ct.Expr)
 			fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", indent, g.val(ec, et, et), g.fn.Name, ct.Span.Line)
 		}
 	}
 	g.scopes = g.scopes[:len(g.scopes)-1]
+	g.inEnsures = false
 	g.usePre = false
 	fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
 }
@@ -1904,10 +1907,10 @@ func (g *cgen) expr(e Expr) (string, string) {
 	case *IdentExpr:
 		for i := len(g.scopes) - 1; i >= 0; i-- {
 			if ty, ok := g.scopes[i].vars[ex.Name]; ok {
+				if g.inEnsures && ex.Name == "result" {
+					return "_ret", ty
+				}
 				if g.usePre {
-					if ex.Name == "result" {
-						return "_ret", ty
-					}
 					return "_pre_" + ex.Name, ty
 				}
 				if g.byRefVars[ex.Name] {

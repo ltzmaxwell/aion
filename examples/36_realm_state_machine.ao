@@ -12,7 +12,7 @@ type Ledger struct {
 func (l mut Ledger) mint(acct str, amt i64) i64
     requires amt > 0
     requires l.supply >= 0
-    ensures result == l.supply + amt
+    ensures result == old(l.supply) + amt
 {
     prev := map_get(l.bals, acct)
     map_set(mut l.bals, acct, prev + amt)
