@@ -132,7 +132,71 @@ func buildAionLocMap(gnoSrc string) map[int]struct {
 // runGnoproveVerify lowers selected (or all) functions of `f` to gnoprove-annotated Gno,
 // runs Silicon/Carbon + Z3 with `-check-overflow -vacuity -strict-ai -counterexample`,
 // and returns verified Obligations + GnoproveInfo (or a Diagnostic on refusal/failure).
+// Large function sets (>24 functions) are automatically verified in deterministic batches
+// so the warm Silicon JVM stays fast and bounded in memory.
 func runGnoproveVerify(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo, *Diagnostic) {
+	const maxBatch = 24
+	if len(cfg.OnlyFns) > maxBatch {
+		allNames := sortedFnNames(cfg.OnlyFns)
+		var allObs []Obligation
+		var allFns []string
+		aggInfo := &GnoproveInfo{
+			Available:     true,
+			Backend:       cfg.Backend,
+			Verdict:       "verified",
+			CheckOverflow: cfg.CheckOverflow,
+			Vacuity:       cfg.Vacuity,
+			StrictAI:      cfg.StrictAI,
+		}
+		if aggInfo.Backend == "" {
+			aggInfo.Backend = "silicon"
+		}
+		for start := 0; start < len(allNames); start += maxBatch {
+			end := start + maxBatch
+			if end > len(allNames) {
+				end = len(allNames)
+			}
+			subCfg := cfg
+			subCfg.OnlyFns = map[string]bool{}
+			for _, nm := range allNames[start:end] {
+				subCfg.OnlyFns[nm] = true
+			}
+			subObs, subInfo, subDiag := runGnoproveBatch(f, subCfg)
+			if subInfo != nil {
+				aggInfo.BinPath = subInfo.BinPath
+				aggInfo.Version = subInfo.Version
+				aggInfo.Available = subInfo.Available
+			}
+			if subDiag != nil {
+				aggInfo.Verdict = "failed"
+				return nil, aggInfo, subDiag
+			}
+			allObs = append(allObs, subObs...)
+			if subInfo != nil {
+				aggInfo.Covered += subInfo.Covered
+				aggInfo.Dropped += subInfo.Dropped
+				aggInfo.VprLines += subInfo.VprLines
+				allFns = append(allFns, subInfo.VerifiedFns...)
+			}
+		}
+		// Deduplicate transitive helpers that may appear across batches.
+		seenFn := map[string]bool{}
+		var dedupObs []Obligation
+		for _, o := range allObs {
+			if !seenFn[o.Fn] {
+				seenFn[o.Fn] = true
+				dedupObs = append(dedupObs, o)
+			}
+		}
+		dedupFns := sortedFnNames(seenFn)
+		aggInfo.Covered = len(dedupFns)
+		aggInfo.VerifiedFns = dedupFns
+		return dedupObs, aggInfo, nil
+	}
+	return runGnoproveBatch(f, cfg)
+}
+
+func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo, *Diagnostic) {
 	bin := findGnoproveBinary(cfg.BinPath)
 	if bin == "" {
 		return nil, &GnoproveInfo{Available: false}, &Diagnostic{
