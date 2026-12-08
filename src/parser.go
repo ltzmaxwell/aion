@@ -787,6 +787,32 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	return fn, nil
 }
 
+func containerElemKey(t TypeRef) string {
+	switch t.Name {
+	case "Ref":
+		if t.DType != "" {
+			return "Ref:" + t.DType
+		}
+	case "Slice":
+		if t.DType != "" {
+			return "Slice:" + t.DType
+		}
+	case "Map":
+		if t.DType != "" {
+			return "Map:" + t.DType
+		}
+	case "Chan":
+		if t.DType != "" {
+			return "Chan:" + t.DType
+		}
+	case "Mutex":
+		if t.DType != "" {
+			return "Mutex:" + t.DType
+		}
+	}
+	return t.Name
+}
+
 func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 	if p.peek().Kind == TokLBracket {
 		lb := p.next()
@@ -797,10 +823,7 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		dt := elem.Name
-		if elem.Name == "Ref" && elem.DType != "" {
-			dt = "Ref:" + elem.DType
-		}
+		dt := containerElemKey(elem)
 		elemCopy := elem
 		return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&elemCopy}, Span: lb.Span}, nil
 	}
@@ -860,6 +883,20 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			return TypeRef{}, err
 		}
 		ref.DType = inner.Name
+		innerCopy := inner
+		ref.Inner = []*TypeRef{&innerCopy}
+		return ref, nil
+	}
+	if (t.Text == "Chan" || t.Text == "Mutex") && p.peek().Kind == TokLBracket {
+		p.next()
+		inner, err := p.parseType()
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
+			return TypeRef{}, err
+		}
+		ref.DType = containerElemKey(inner)
 		innerCopy := inner
 		ref.Inner = []*TypeRef{&innerCopy}
 		return ref, nil
@@ -1748,9 +1785,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			p.next()
 			prev := p.noStructLit
 			p.noStructLit = false
-			// Go-style `make([]T, n)` -> `make_slice_<T>(n)` and `make(Map[K, V])` -> `make_map_<K>_<V>()`
+			// Go-style `make([]T, n)`, `make(Map[K, V])`, `make(Chan[T], cap)`, `make(Mutex[T], init)`
 			var makeType *TypeRef
-			if callee == "make" && (p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && p.peek().Text == "Map")) {
+			if callee == "make" && (p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && (p.peek().Text == "Map" || p.peek().Text == "Chan" || p.peek().Text == "Mutex"))) {
 				ty, err := p.parseType()
 				if err != nil {
 					p.noStructLit = prev
@@ -1758,13 +1795,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 				tyCopy := ty
 				makeType = &tyCopy
-				if ty.Name == "Map" {
+				switch ty.Name {
+				case "Map":
 					if ty.DType == "str:i64" || ty.DType == "str:str" {
 						callee = "make_map_" + strings.ReplaceAll(ty.DType, ":", "_")
 					} else {
 						callee = "make_map:" + ty.DType
 					}
-				} else {
+				case "Chan":
+					callee = "make_chan:" + ty.DType
+				case "Mutex":
+					callee = "make_mutex:" + ty.DType
+				default:
 					callee = "make_slice_" + ty.DType
 				}
 				if p.peek().Kind == TokComma {

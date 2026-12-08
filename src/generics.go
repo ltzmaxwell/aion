@@ -141,6 +141,16 @@ func mangleTypeRef(tr TypeRef) string {
 			return "Ref_" + mangleTypeRef(*tr.Inner[0])
 		}
 		return "Ref_" + tr.DType
+	case "Chan":
+		if len(tr.Inner) == 1 {
+			return "Chan_" + mangleTypeRef(*tr.Inner[0])
+		}
+		return "Chan_" + strings.ReplaceAll(tr.DType, ":", "_")
+	case "Mutex":
+		if len(tr.Inner) == 1 {
+			return "Mutex_" + mangleTypeRef(*tr.Inner[0])
+		}
+		return "Mutex_" + strings.ReplaceAll(tr.DType, ":", "_")
 	case "Map":
 		if len(tr.Inner) == 2 {
 			return "Map_" + mangleTypeRef(*tr.Inner[0]) + "_" + mangleTypeRef(*tr.Inner[1])
@@ -250,6 +260,15 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 		}
 		elemCopy := elem
 		return TypeRef{Name: "Ref", DType: elem.Name, Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+	case "Chan", "Mutex":
+		var elem TypeRef
+		if len(tr.Inner) == 1 {
+			elem = m.rewriteType(*tr.Inner[0], env)
+		} else if tr.DType != "" {
+			elem = m.rewriteType(TypeRef{Name: tr.DType, Span: tr.Span}, env)
+		}
+		elemCopy := elem
+		return TypeRef{Name: tr.Name, DType: containerElemKey(elem), Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
 	case "Map":
 		var kt, vt TypeRef
 		if len(tr.Inner) == 2 {
@@ -677,6 +696,10 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 				} else {
 					ex.Callee = "make_map:" + mt.DType
 				}
+			} else if mt.Name == "Chan" {
+				ex.Callee = "make_chan:" + mt.DType
+			} else if mt.Name == "Mutex" {
+				ex.Callee = "make_mutex:" + mt.DType
 			} else if mt.Name == "Slice" {
 				ex.Callee = "make_slice_" + mt.DType
 			}
@@ -764,6 +787,21 @@ func (m *monomorphizer) unifyType(pat, actual TypeRef, tpSet map[string]bool, in
 	if pat.Name == "Ref" && actual.Name == "Ref" {
 		pe := refElemRef(pat)
 		ae := refElemRef(actual)
+		m.unifyType(pe, ae, tpSet, inferred)
+		return
+	}
+	if (pat.Name == "Chan" && actual.Name == "Chan") || (pat.Name == "Mutex" && actual.Name == "Mutex") {
+		var pe, ae TypeRef
+		if len(pat.Inner) == 1 {
+			pe = *pat.Inner[0]
+		} else {
+			pe = TypeRef{Name: pat.DType}
+		}
+		if len(actual.Inner) == 1 {
+			ae = *actual.Inner[0]
+		} else {
+			ae = TypeRef{Name: actual.DType}
+		}
 		m.unifyType(pe, ae, tpSet, inferred)
 		return
 	}
@@ -959,6 +997,12 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		}
 		if strings.HasPrefix(ex.Callee, "make_map:") {
 			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:")}, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_chan:") {
+			return TypeRef{Name: "Chan", DType: strings.TrimPrefix(ex.Callee, "make_chan:")}, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_mutex:") {
+			return TypeRef{Name: "Mutex", DType: strings.TrimPrefix(ex.Callee, "make_mutex:")}, true
 		}
 		if ex.Callee == "new" && len(ex.Args) == 1 {
 			if inner, ok := m.inferExprType(ex.Args[0].Expr, vars); ok {

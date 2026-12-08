@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -222,9 +224,55 @@ static inline void aion_arena_exit(AionArena* a) {
     }
 }
 
+typedef struct {
+    const char* fn;
+    const char* file;
+    int64_t line;
+} AionTraceFrame;
+
+static _Thread_local AionTraceFrame aion_trace_stack[256];
+static _Thread_local int64_t aion_trace_depth = 0;
+
+static inline void aion_trace_push(const char* fn, const char* file, int64_t line) {
+    if (aion_trace_depth < 256) {
+        aion_trace_stack[aion_trace_depth].fn = fn;
+        aion_trace_stack[aion_trace_depth].file = file;
+        aion_trace_stack[aion_trace_depth].line = line;
+    }
+    aion_trace_depth++;
+}
+
+static inline void aion_trace_set_line(int64_t line) {
+    if (aion_trace_depth > 0 && aion_trace_depth <= 256) {
+        aion_trace_stack[aion_trace_depth - 1].line = line;
+    }
+}
+
+static inline void aion_trace_pop(void) {
+    if (aion_trace_depth > 0) aion_trace_depth--;
+}
+
 static void aion_fail(const char* msg) {
     fprintf(stderr, "%s\n", msg);
+    if (aion_trace_depth > 0) {
+        int64_t top = aion_trace_depth < 256 ? aion_trace_depth : 256;
+        for (int64_t i = top - 1; i >= 0; i--) {
+            fprintf(stderr, "  at %s:%lld (%s)\n",
+                aion_trace_stack[i].file ? aion_trace_stack[i].file : "<unknown>",
+                (long long)aion_trace_stack[i].line,
+                aion_trace_stack[i].fn ? aion_trace_stack[i].fn : "<fn>");
+        }
+        if (aion_trace_depth > 256) {
+            fprintf(stderr, "  ... (%lld more frames)\n", (long long)(aion_trace_depth - 256));
+        }
+    }
     exit(1);
+}
+
+static void aion_fail_oob(const char* kind, int64_t idx, int64_t len) {
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s index out of bounds: index %lld, len %lld", kind, (long long)idx, (long long)len);
+    aion_fail(buf);
 }
 
 // CLI args, string compare, byte file IO, and clean stdout printing.
@@ -260,8 +308,9 @@ type rcTemp struct {
 }
 
 type cscope struct {
-	vars    map[string]string // name -> Aion value type ("i64", "f32", "str", "slice:*", ...)
-	ownedRC []rcTemp          // managed RC locals (str, slice:*, map:*, enum:*, ref:*, iface:*, fn:*) released at exit
+	vars         map[string]string // name -> Aion value type ("i64", "f32", "str", "slice:*", ...)
+	ownedRC      []rcTemp          // managed RC locals (str, slice:*, map:*, enum:*, ref:*, iface:*, fn:*, chan:*, mutex:*) released at exit
+	cleanupLines []string          // LIFO cleanup statements (e.g. mutex unlocks) run on scope exit, break, continue, return
 }
 
 // cgen lowers checked Aion to C11.
@@ -275,6 +324,7 @@ type cgen struct {
 	scopes          []*cscope
 	usePre          bool
 	inEnsures       bool
+	traceActive     bool
 	err             error
 	stmtPre         bytes.Buffer
 	stmtTemps       []rcTemp
@@ -295,13 +345,54 @@ func buildNative(f *File, outBin string, cSources []string) error {
 	if err != nil {
 		return err
 	}
+	flags := []string{"-O2", "-std=c11", "-Wno-parentheses-equality"}
+	if debugInfoFlag {
+		flags = []string{"-g", "-O0", "-std=c11", "-Wno-parentheses-equality"}
+	}
+
+	// Content-addressed native build cache under `<mod.Root>/.aion/build` or `AION_CACHE_DIR`.
+	cachePath := ""
+	if !noCacheFlag {
+		cacheRoot := os.Getenv("AION_CACHE_DIR")
+		if cacheRoot == "" && f != nil && f.Path != "" {
+			if mod, ok := findAionMod(f.Path); ok {
+				cacheRoot = filepath.Join(mod.Root, ".aion", "build")
+			}
+		}
+		if cacheRoot != "" {
+			h := sha256.New()
+			h.Write([]byte("aion-build-v1\x00"))
+			h.Write([]byte(strings.Join(flags, " ") + "\x00"))
+			h.Write([]byte(src))
+			for _, cs := range cSources {
+				raw, rerr := os.ReadFile(cs)
+				if rerr != nil {
+					cacheRoot = ""
+					break
+				}
+				h.Write([]byte("\x00" + filepath.Base(cs) + "\x00"))
+				h.Write(raw)
+			}
+			if cacheRoot != "" {
+				key := hex.EncodeToString(h.Sum(nil))[:24]
+				cachePath = filepath.Join(cacheRoot, key+".bin")
+				if raw, rerr := os.ReadFile(cachePath); rerr == nil && len(raw) > 0 {
+					if werr := os.WriteFile(outBin, raw, 0o755); werr == nil {
+						return nil
+					}
+				}
+			}
+		}
+	}
+
 	tmpC := filepath.Join(os.TempDir(), fmt.Sprintf("aion_%d.c", os.Getpid()))
 	if err := os.WriteFile(tmpC, []byte(src), 0644); err != nil {
 		return err
 	}
 	defer os.Remove(tmpC)
 
-	args := []string{"-O2", "-std=c11", tmpC}
+	args := append([]string{}, flags...)
+	args = append(args, tmpC)
 	args = append(args, cSources...)
 	args = append(args, "-o", outBin)
 
@@ -309,10 +400,22 @@ func buildNative(f *File, outBin string, cSources []string) error {
 	if err != nil {
 		return fmt.Errorf("clang failed: %v\n%s", err, string(out))
 	}
+	if cachePath != "" {
+		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {
+			if raw, rerr := os.ReadFile(outBin); rerr == nil {
+				tmpCache := cachePath + fmt.Sprintf(".tmp.%d", os.Getpid())
+				if werr := os.WriteFile(tmpCache, raw, 0o755); werr == nil {
+					_ = os.Rename(tmpCache, cachePath)
+				}
+			}
+		}
+	}
 	return nil
 }
 
 var forceAtomicRC bool
+var debugInfoFlag bool
+var noCacheFlag bool
 
 func usesConcurrency(f *File, reach map[string]bool) bool {
 	found := false
@@ -321,16 +424,18 @@ func usesConcurrency(f *File, reach map[string]bool) bool {
 			continue
 		}
 		for _, p := range fn.Params {
-			if p.Type.Name == "Spawn" {
+			if p.Type.Name == "Spawn" || p.Type.Name == "Chan" || p.Type.Name == "Mutex" {
 				return true
 			}
 		}
 		walkCalls(fn.Body, func(c *CallExpr) {
 			switch c.Callee {
-			case "thread_spawn", "chan_new", "mutex_new", "waitgroup_new":
+			case "thread_spawn", "chan_new", "mutex_new", "waitgroup_new",
+				"chan_send", "chan_try_send", "chan_recv", "chan_try_recv", "chan_recv_timeout",
+				"chan_select", "chan_len", "mutex_get", "mutex_set":
 				found = true
 			}
-			if strings.HasSuffix(c.Callee, ".spawn") {
+			if strings.HasPrefix(c.Callee, "make_chan:") || strings.HasPrefix(c.Callee, "make_mutex:") || strings.HasSuffix(c.Callee, ".spawn") {
 				found = true
 			}
 		})
@@ -374,10 +479,10 @@ func genC(f *File) (string, error) {
 		g.funcs[fn.Name] = fn
 	}
 	reach := g.reachable()
-	customMaps, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
+	customMaps, customChans, customMutexes, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
 
 	var out bytes.Buffer
-	if !forceAtomicRC && !usesConcurrency(f, reach) {
+	if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
 		out.WriteString("#define AION_SINGLE_THREADED 1\n")
 	}
 	out.WriteString(aionCRuntimeHeader)
@@ -391,6 +496,24 @@ func genC(f *File) (string, error) {
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
 		fmt.Fprintf(&out, "static inline void %s_inc(%s m);\n", cname, cname)
 		fmt.Fprintf(&out, "static inline void %s_dec(%s m);\n", cname, cname)
+	}
+	for _, cht := range customChans {
+		cname := chanCType(cht)
+		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_inc(%s c);\n", cname, cname)
+		fmt.Fprintf(&out, "static void %s_dec(%s c);\n", cname, cname)
+		fmt.Fprintf(&out, "typedef struct AionSlice_%sBody* AionSlice_%s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void AionSlice_%s_inc(AionSlice_%s s);\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void AionSlice_%s_dec(AionSlice_%s s);\n", cname, cname)
+	}
+	for _, mut := range customMutexes {
+		cname := mutexCType(mut)
+		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_inc(%s m);\n", cname, cname)
+		fmt.Fprintf(&out, "static void %s_dec(%s m);\n", cname, cname)
+		fmt.Fprintf(&out, "typedef struct AionSlice_%sBody* AionSlice_%s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void AionSlice_%s_inc(AionSlice_%s s);\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void AionSlice_%s_dec(AionSlice_%s s);\n", cname, cname)
 	}
 	// Emit interface fat-pointer typedefs early (with forward-declared vtables) so structs/slices can hold interfaces,
 	// while full vtable definitions come after structs/enums so interface methods can take/return structs by value.
@@ -427,6 +550,12 @@ func genC(f *File) (string, error) {
 	}
 	for _, mt := range customMaps {
 		g.emitCustomMap(&out, mt)
+	}
+	for _, cht := range customChans {
+		g.emitChanDef(&out, cht)
+	}
+	for _, mut := range customMutexes {
+		g.emitMutexDef(&out, mut)
 	}
 	for _, st := range fnSigs {
 		g.emitFnSigType(&out, st)
@@ -665,10 +794,22 @@ func (g *cgen) valTy(t TypeRef) string {
 		if strings.HasPrefix(t.DType, "Ref:") {
 			return "slice:ref:" + strings.TrimPrefix(t.DType, "Ref:")
 		}
+		if strings.HasPrefix(t.DType, "Chan:") {
+			return "slice:chan:" + strings.TrimPrefix(t.DType, "Chan:")
+		}
+		if strings.HasPrefix(t.DType, "Mutex:") {
+			return "slice:mutex:" + strings.TrimPrefix(t.DType, "Mutex:")
+		}
 		return "slice:" + t.DType
 	}
 	if t.Name == "Map" {
 		return "map:" + t.DType
+	}
+	if t.Name == "Chan" {
+		return "chan:" + t.DType
+	}
+	if t.Name == "Mutex" {
+		return "mutex:" + t.DType
 	}
 	if t.Name != "" {
 		if _, ok := g.structs[t.Name]; ok {
@@ -695,7 +836,7 @@ func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	}
 	for _, fld := range sd.Fields {
 		ft := g.valTy(fld.Type)
-		if ft == "str" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
+		if ft == "str" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "chan:") || strings.HasPrefix(ft, "mutex:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
 			return true
 		}
 		if strings.HasPrefix(ft, "struct:") {
@@ -712,7 +853,7 @@ func (g *cgen) structHasRC(name string) bool {
 }
 
 func (g *cgen) isManagedRC(ty string) bool {
-	if ty == "str" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
+	if ty == "str" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
 		return true
 	}
 	if strings.HasPrefix(ty, "struct:") {
@@ -723,7 +864,7 @@ func (g *cgen) isManagedRC(ty string) bool {
 
 func (g *cgen) sliceElemValTy(sliceTy string) string {
 	dt := strings.TrimPrefix(sliceTy, "slice:")
-	if strings.HasPrefix(dt, "ref:") {
+	if strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:") {
 		return dt
 	}
 	switch dt {
@@ -754,7 +895,7 @@ func (g *cgen) rcInc(expr, ty string) string {
 		return fmt.Sprintf("aion_cap_dir_inc(%s)", expr)
 	case ty == "cap:Rand":
 		return fmt.Sprintf("aion_cap_rand_inc(%s)", expr)
-	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"):
+	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"), strings.HasPrefix(ty, "chan:"), strings.HasPrefix(ty, "mutex:"):
 		return fmt.Sprintf("%s_inc(%s)", cType(ty), expr)
 	case strings.HasPrefix(ty, "enum:"):
 		return fmt.Sprintf("aion_enum_%s_inc(%s)", strings.TrimPrefix(ty, "enum:"), expr)
@@ -778,7 +919,7 @@ func (g *cgen) rcDec(expr, ty string) string {
 		return fmt.Sprintf("aion_cap_dir_dec(%s)", expr)
 	case ty == "cap:Rand":
 		return fmt.Sprintf("aion_cap_rand_dec(%s)", expr)
-	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"):
+	case strings.HasPrefix(ty, "slice:"), strings.HasPrefix(ty, "map:"), strings.HasPrefix(ty, "chan:"), strings.HasPrefix(ty, "mutex:"):
 		return fmt.Sprintf("%s_dec(%s)", cType(ty), expr)
 	case strings.HasPrefix(ty, "enum:"):
 		return fmt.Sprintf("aion_enum_%s_dec(%s)", strings.TrimPrefix(ty, "enum:"), expr)
@@ -1096,8 +1237,20 @@ func cType(ty string) string {
 	if strings.HasPrefix(ty, "map:") {
 		return mapCType(ty)
 	}
+	if strings.HasPrefix(ty, "chan:") {
+		return chanCType(ty)
+	}
+	if strings.HasPrefix(ty, "mutex:") {
+		return mutexCType(ty)
+	}
 	if strings.HasPrefix(ty, "slice:ref:") {
 		return "AionSlice_Ref_" + strings.TrimPrefix(ty, "slice:ref:")
+	}
+	if strings.HasPrefix(ty, "slice:chan:") {
+		return "AionSlice_" + chanCType(strings.TrimPrefix(ty, "slice:"))
+	}
+	if strings.HasPrefix(ty, "slice:mutex:") {
+		return "AionSlice_" + mutexCType(strings.TrimPrefix(ty, "slice:"))
 	}
 	switch ty {
 	case "i8":
@@ -1244,13 +1397,36 @@ func (g *cgen) emitDefers(indent string) {
 	g.inDefer = false
 }
 
+func (g *cgen) emitScopeCleanup(buf *bytes.Buffer, indent string, sc *cscope) {
+	for j := len(sc.cleanupLines) - 1; j >= 0; j-- {
+		fmt.Fprintf(buf, "%s%s\n", indent, sc.cleanupLines[j])
+	}
+	for j := len(sc.ownedRC) - 1; j >= 0; j-- {
+		rc := sc.ownedRC[j]
+		fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
+	}
+}
+
+func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
+	if debugInfoFlag && file != "" && line > 0 {
+		fmt.Fprintf(buf, "#line %d %s\n", line, strconv.Quote(file))
+	}
+}
+
 // emitFn emits fn as C11.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fn, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, 0, false
+	g.traceActive = true
 	collectDefers(fn.Body, &g.defers)
 	var buf bytes.Buffer
 	g.buf = &buf
+	fnFile := fn.File
+	if fnFile == "" {
+		fnFile = "<aion>"
+	}
+	g.emitLineDirective(&buf, fnFile, fn.Span.Line)
 	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
+	fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", strconv.Quote(fn.Name), strconv.Quote(fnFile), fn.Span.Line)
 	g.prologue(&buf, fn)
 	for i := range g.defers {
 		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
@@ -1274,13 +1450,13 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	}
 	g.block(fn.Body, "    ", "", false)
 	g.emitDefers("    ")
-	for i := len(g.scopes[0].ownedRC) - 1; i >= 0; i-- {
-		rc := g.scopes[0].ownedRC[i]
-		fmt.Fprintf(&buf, "    %s;\n", g.rcDec(rc.name, rc.ty))
+	g.emitScopeCleanup(&buf, "    ", g.scopes[0])
+	if g.traceActive {
+		buf.WriteString("    aion_trace_pop();\n")
 	}
 	if len(fn.RetTypes) > 1 {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
-	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" {
+	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "chan:") || strings.HasPrefix(rt, "mutex:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
@@ -1297,6 +1473,14 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 	}
 	buf := g.buf
 	for _, st := range stmts {
+		if sp := st.stmtSpan(); sp.Line > 0 {
+			if g.fn != nil {
+				g.emitLineDirective(buf, g.fn.File, sp.Line)
+			}
+			if g.traceActive {
+				fmt.Fprintf(buf, "%saion_trace_set_line(%dLL);\n", indent, sp.Line)
+			}
+		}
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			c, t := g.expr(s.Init)
@@ -1330,6 +1514,43 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value declaration requires a function call")
 				break
 			}
+			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") && len(s.Names) == 2 {
+				chC, chT := g.expr(ce.Args[0].Expr)
+				if !strings.HasPrefix(chT, "chan:") {
+					g.fail(s.Span, "%s requires Chan[T], got %q", ce.Callee, chT)
+					break
+				}
+				cname := chanCType(chT)
+				elemTy := g.elemValTyFromKey(strings.TrimPrefix(chT, "chan:"))
+				callC := fmt.Sprintf("%s_%s(%s)", cname, strings.TrimPrefix(ce.Callee, "chan_"), chC)
+				if ce.Callee == "chan_recv_timeout" {
+					tc, tt := g.expr(ce.Args[1].Expr)
+					callC = fmt.Sprintf("%s_recv_timeout(%s, %s)", cname, chC, g.val(tc, tt, "i64"))
+				}
+				g.flushPre(indent)
+				g.tempSeq++
+				mr := fmt.Sprintf("_mr_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%s%s_RecvRes %s = %s;\n", indent, cname, mr, callC)
+				sc := g.scopes[len(g.scopes)-1]
+				retTys := []string{elemTy, "bool"}
+				for i, nm := range s.Names {
+					ti := retTys[i]
+					fld := fmt.Sprintf("%s.r%d", mr, i)
+					if nm == "_" {
+						if g.isManagedRC(ti) {
+							fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
+						}
+						continue
+					}
+					fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ti), nm, fld)
+					if g.isManagedRC(ti) {
+						sc.ownedRC = append(sc.ownedRC, rcTemp{name: nm, ty: ti})
+					}
+					g.declare(nm, ti)
+				}
+				g.flushTemps(indent)
+				break
+			}
 			fn, callArgs, ok := g.resolveCall(ce)
 			if !ok || len(fn.RetTypes) != len(s.Names) {
 				g.fail(s.Span, "multi-value declaration callee mismatch: %q", ce.Callee)
@@ -1361,6 +1582,42 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			ce, ok := s.Init.(*CallExpr)
 			if !ok {
 				g.fail(s.Span, "multi-value assignment requires a function call")
+				break
+			}
+			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") && len(s.Names) == 2 {
+				chC, chT := g.expr(ce.Args[0].Expr)
+				if !strings.HasPrefix(chT, "chan:") {
+					g.fail(s.Span, "%s requires Chan[T], got %q", ce.Callee, chT)
+					break
+				}
+				cname := chanCType(chT)
+				elemTy := g.elemValTyFromKey(strings.TrimPrefix(chT, "chan:"))
+				callC := fmt.Sprintf("%s_%s(%s)", cname, strings.TrimPrefix(ce.Callee, "chan_"), chC)
+				if ce.Callee == "chan_recv_timeout" {
+					tc, tt := g.expr(ce.Args[1].Expr)
+					callC = fmt.Sprintf("%s_recv_timeout(%s, %s)", cname, chC, g.val(tc, tt, "i64"))
+				}
+				g.flushPre(indent)
+				g.tempSeq++
+				mr := fmt.Sprintf("_mr_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%s%s_RecvRes %s = %s;\n", indent, cname, mr, callC)
+				retTys := []string{elemTy, "bool"}
+				for i, nm := range s.Names {
+					ti := retTys[i]
+					fld := fmt.Sprintf("%s.r%d", mr, i)
+					if nm == "_" {
+						if g.isManagedRC(ti) {
+							fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
+						}
+						continue
+					}
+					if g.isManagedRC(ti) {
+						fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(nm, ti), nm)
+					} else {
+						fmt.Fprintf(buf, "%s%s = %s;\n", indent, nm, fld)
+					}
+				}
+				g.flushTemps(indent)
 				break
 			}
 			fn, callArgs, ok := g.resolveCall(ce)
@@ -1539,10 +1796,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			if len(g.loopScopes) > 0 {
 				baseIdx := g.loopScopes[len(g.loopScopes)-1]
 				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
-					for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
-						rc := g.scopes[i].ownedRC[j]
-						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
-					}
+					g.emitScopeCleanup(buf, indent, g.scopes[i])
 				}
 			}
 			fmt.Fprintf(buf, "%sbreak;\n", indent)
@@ -1550,10 +1804,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			if len(g.loopScopes) > 0 {
 				baseIdx := g.loopScopes[len(g.loopScopes)-1]
 				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
-					for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
-						rc := g.scopes[i].ownedRC[j]
-						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
-					}
+					g.emitScopeCleanup(buf, indent, g.scopes[i])
 				}
 			}
 			fmt.Fprintf(buf, "%scontinue;\n", indent)
@@ -1596,7 +1847,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 						fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(bt), ws, addr)
 					}
 					fmt.Fprintf(buf, "%sint64_t %s = %s;\n", inner, wi, idx)
-					fmt.Fprintf(buf, "%sif (%s < 0 || %s >= %s->len) aion_fail(\"slice index out of bounds\");\n", inner, wi, wi, ws)
+					fmt.Fprintf(buf, "%sif (%s < 0 || %s >= %s->len) aion_fail_oob(\"slice\", %s, %s->len);\n", inner, wi, wi, ws, wi, ws)
 					elemTy = g.sliceElemValTy(bt)
 					fmt.Fprintf(buf, "%s%s* %s = &%s->data[%s];\n", inner, cType(elemTy), s.Name, ws, wi)
 					g.flushTemps(inner)
@@ -1607,33 +1858,66 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			if !isPtr {
 				if addr, ty, ok := g.lvalueAddr(s.Target); ok {
-					g.flushPre(inner)
-					fmt.Fprintf(buf, "%s%s* %s = %s;\n", inner, cType(ty), s.Name, addr)
-					g.flushTemps(inner)
-					g.declare(s.Name, ty)
-					g.projPtrVars[s.Name] = true
-					isPtr = true
+					if strings.HasPrefix(ty, "mutex:") {
+						g.flushPre(inner)
+						g.tempSeq++
+						wm := fmt.Sprintf("_wm_%d", g.tempSeq)
+						elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
+						fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(ty), wm, addr)
+						fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
+						fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
+						fmt.Fprintf(buf, "%s%s* %s = &%s->val;\n", inner, cType(elemTy), s.Name, wm)
+						g.flushTemps(inner)
+						sc := g.scopes[len(g.scopes)-1]
+						sc.cleanupLines = append(sc.cleanupLines, fmt.Sprintf("pthread_mutex_unlock(&%s->mu);", wm))
+						sc.ownedRC = append(sc.ownedRC, rcTemp{name: wm, ty: ty})
+						g.declare(s.Name, elemTy)
+						g.projPtrVars[s.Name] = true
+						isPtr = true
+					} else {
+						g.flushPre(inner)
+						fmt.Fprintf(buf, "%s%s* %s = %s;\n", inner, cType(ty), s.Name, addr)
+						g.flushTemps(inner)
+						g.declare(s.Name, ty)
+						g.projPtrVars[s.Name] = true
+						isPtr = true
+					}
 				}
 			}
 			if !isPtr {
 				tc, ty := g.expr(s.Target)
-				g.flushPre(inner)
-				fmt.Fprintf(buf, "%s%s %s = %s;\n", inner, cType(ty), s.Name, tc)
-				if g.isManagedRC(ty) {
-					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(s.Name, ty))
+				if strings.HasPrefix(ty, "mutex:") {
+					g.flushPre(inner)
+					g.tempSeq++
+					wm := fmt.Sprintf("_wm_%d", g.tempSeq)
+					elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
+					fmt.Fprintf(buf, "%s%s %s = %s;\n", inner, cType(ty), wm, tc)
+					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
+					fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
+					fmt.Fprintf(buf, "%s%s* %s = &%s->val;\n", inner, cType(elemTy), s.Name, wm)
+					g.flushTemps(inner)
 					sc := g.scopes[len(g.scopes)-1]
-					sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
+					sc.cleanupLines = append(sc.cleanupLines, fmt.Sprintf("pthread_mutex_unlock(&%s->mu);", wm))
+					sc.ownedRC = append(sc.ownedRC, rcTemp{name: wm, ty: ty})
+					g.declare(s.Name, elemTy)
+					g.projPtrVars[s.Name] = true
+					isPtr = true
+				} else {
+					g.flushPre(inner)
+					fmt.Fprintf(buf, "%s%s %s = %s;\n", inner, cType(ty), s.Name, tc)
+					if g.isManagedRC(ty) {
+						fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(s.Name, ty))
+						sc := g.scopes[len(g.scopes)-1]
+						sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
+					}
+					g.flushTemps(inner)
+					g.declare(s.Name, ty)
+					g.projPtrVars[s.Name] = false
 				}
-				g.flushTemps(inner)
-				g.declare(s.Name, ty)
-				g.projPtrVars[s.Name] = false
 			}
 			g.block(s.Body, inner, arena, false)
 			sc := g.scopes[len(g.scopes)-1]
-			for i := len(sc.ownedRC) - 1; i >= 0; i-- {
-				rc := sc.ownedRC[i]
-				fmt.Fprintf(buf, "%s%s;\n", inner, g.rcDec(rc.name, rc.ty))
-			}
+			g.emitScopeCleanup(buf, inner, sc)
 			g.scopes = g.scopes[:len(g.scopes)-1]
 			if prevProj {
 				g.projPtrVars[s.Name] = true
@@ -1650,10 +1934,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 	}
 	if scoped {
 		sc := g.scopes[len(g.scopes)-1]
-		for i := len(sc.ownedRC) - 1; i >= 0; i-- {
-			rc := sc.ownedRC[i]
-			fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
-		}
+		g.emitScopeCleanup(buf, indent, sc)
 		g.scopes = g.scopes[:len(g.scopes)-1]
 	}
 }
@@ -1755,13 +2036,13 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			g.flushTemps(indent + "    ")
 			g.emitDefers(indent + "    ")
 			for i := len(g.scopes) - 1; i >= 0; i-- {
-				for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
-					rc := g.scopes[i].ownedRC[j]
-					fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
-				}
+				g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
 			}
 			if arena != "" {
 				fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
+			}
+			if g.traceActive {
+				fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 			}
 			fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
 			return
@@ -1784,13 +2065,13 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		g.flushTemps(indent + "    ")
 		g.emitDefers(indent + "    ")
 		for i := len(g.scopes) - 1; i >= 0; i-- {
-			for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
-				rc := g.scopes[i].ownedRC[j]
-				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
-			}
+			g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
 		}
 		if arena != "" {
 			fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
+		}
+		if g.traceActive {
+			fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 		}
 		fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
 		return
@@ -1809,10 +2090,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	g.flushTemps(indent + "    ")
 	g.emitDefers(indent + "    ")
 	for i := len(g.scopes) - 1; i >= 0; i-- {
-		for j := len(g.scopes[i].ownedRC) - 1; j >= 0; j-- {
-			rc := g.scopes[i].ownedRC[j]
-			fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
-		}
+		g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
 	}
 	if arena != "" {
 		fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
@@ -1830,6 +2108,9 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	g.scopes = g.scopes[:len(g.scopes)-1]
 	g.inEnsures = false
 	g.usePre = false
+	if g.traceActive {
+		fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
+	}
 	fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
 }
 
@@ -2179,6 +2460,10 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		st := "slice:" + dt
 		if strings.HasPrefix(dt, "Ref:") {
 			st = "slice:ref:" + strings.TrimPrefix(dt, "Ref:")
+		} else if strings.HasPrefix(dt, "Chan:") {
+			st = "slice:chan:" + strings.TrimPrefix(dt, "Chan:")
+		} else if strings.HasPrefix(dt, "Mutex:") {
+			st = "slice:mutex:" + strings.TrimPrefix(dt, "Mutex:")
 		}
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", cType(st), g.val(c, t, "i64")), st), st
@@ -2186,6 +2471,25 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	if strings.HasPrefix(ex.Callee, "make_map:") {
 		mt := "map:" + strings.TrimPrefix(ex.Callee, "make_map:")
 		return g.hoistTemp(fmt.Sprintf("%s_new()", cType(mt)), mt), mt
+	}
+	if strings.HasPrefix(ex.Callee, "make_chan:") {
+		cht := "chan:" + strings.TrimPrefix(ex.Callee, "make_chan:")
+		capExpr := "1LL"
+		if len(ex.Args) >= 1 {
+			cc, ct := argv(0)
+			capExpr = g.val(cc, ct, "i64")
+		}
+		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", chanCType(cht), capExpr), cht), cht
+	}
+	if strings.HasPrefix(ex.Callee, "make_mutex:") {
+		mut := "mutex:" + strings.TrimPrefix(ex.Callee, "make_mutex:")
+		elemTy := g.elemValTyFromKey(strings.TrimPrefix(mut, "mutex:"))
+		initExpr := g.zeroExprFor(elemTy)
+		if len(ex.Args) >= 1 {
+			vc, vt := argv(0)
+			initExpr = g.coerce(vc, vt, elemTy)
+		}
+		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", mutexCType(mut), initExpr), mut), mut
 	}
 	switch ex.Callee {
 	case "new":
@@ -2505,8 +2809,88 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "chan_recv_str":
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_chan_recv_str(%s)", g.val(c, t, "i64")), "str"), "str"
+	case "chan_send", "chan_try_send":
+		cc, ct := argv(0)
+		if !strings.HasPrefix(ct, "chan:") {
+			g.fail(ex.Span, "%s requires Chan[T], got %q", ex.Callee, ct)
+			return "-1LL", "i64"
+		}
+		elemTy := g.elemValTyFromKey(strings.TrimPrefix(ct, "chan:"))
+		vc, vt := argv(1)
+		return fmt.Sprintf("%s_%s(%s, %s)", chanCType(ct), strings.TrimPrefix(ex.Callee, "chan_"), cc, g.coerce(vc, vt, elemTy)), "i64"
+	case "chan_recv", "chan_try_recv":
+		cc, ct := argv(0)
+		if !strings.HasPrefix(ct, "chan:") {
+			g.fail(ex.Span, "%s requires Chan[T], got %q", ex.Callee, ct)
+			return "0LL", "i64"
+		}
+		elemTy := g.elemValTyFromKey(strings.TrimPrefix(ct, "chan:"))
+		resExpr := fmt.Sprintf("%s_%s(%s).r0", chanCType(ct), strings.TrimPrefix(ex.Callee, "chan_"), cc)
+		if g.isManagedRC(elemTy) {
+			return g.hoistTemp(resExpr, elemTy), elemTy
+		}
+		return resExpr, elemTy
+	case "chan_recv_timeout":
+		cc, ct := argv(0)
+		if !strings.HasPrefix(ct, "chan:") {
+			g.fail(ex.Span, "chan_recv_timeout requires Chan[T], got %q", ct)
+			return "0LL", "i64"
+		}
+		elemTy := g.elemValTyFromKey(strings.TrimPrefix(ct, "chan:"))
+		tc, tt := argv(1)
+		resExpr := fmt.Sprintf("%s_recv_timeout(%s, %s).r0", chanCType(ct), cc, g.val(tc, tt, "i64"))
+		if g.isManagedRC(elemTy) {
+			return g.hoistTemp(resExpr, elemTy), elemTy
+		}
+		return resExpr, elemTy
+	case "chan_len":
+		cc, ct := argv(0)
+		if !strings.HasPrefix(ct, "chan:") {
+			g.fail(ex.Span, "chan_len requires Chan[T], got %q", ct)
+			return "0LL", "i64"
+		}
+		return fmt.Sprintf("%s_len(%s)", chanCType(ct), cc), "i64"
+	case "chan_select":
+		tc, tt := argv(0)
+		var hdrs []string
+		for i := 1; i < len(ex.Args); i++ {
+			cc, ct := argv(i)
+			if !strings.HasPrefix(ct, "chan:") {
+				g.fail(ex.Args[i].Span, "chan_select arg %d requires Chan[T], got %q", i, ct)
+				return "-1LL", "i64"
+			}
+			hdrs = append(hdrs, fmt.Sprintf("&(%s)->hdr", cc))
+		}
+		g.tempSeq++
+		arrName := fmt.Sprintf("_sel_%d", g.tempSeq)
+		fmt.Fprintf(&g.stmtPre, "AionChanHeader* %s[] = { %s };\n", arrName, strings.Join(hdrs, ", "))
+		return fmt.Sprintf("aion_chan_select_hdrs(%s, %dLL, %s)", g.val(tc, tt, "i64"), len(hdrs), arrName), "i64"
+	case "mutex_get":
+		mc, mt := argv(0)
+		if !strings.HasPrefix(mt, "mutex:") {
+			g.fail(ex.Span, "mutex_get requires Mutex[T], got %q", mt)
+			return "0LL", "i64"
+		}
+		elemTy := g.elemValTyFromKey(strings.TrimPrefix(mt, "mutex:"))
+		resExpr := fmt.Sprintf("%s_get(%s)", mutexCType(mt), mc)
+		if g.isManagedRC(elemTy) {
+			return g.hoistTemp(resExpr, elemTy), elemTy
+		}
+		return resExpr, elemTy
+	case "mutex_set":
+		mc, mt := argv(0)
+		if !strings.HasPrefix(mt, "mutex:") {
+			g.fail(ex.Span, "mutex_set requires Mutex[T], got %q", mt)
+			return "-1LL", "i64"
+		}
+		elemTy := g.elemValTyFromKey(strings.TrimPrefix(mt, "mutex:"))
+		vc, vt := argv(1)
+		return fmt.Sprintf("%s_set(%s, %s)", mutexCType(mt), mc, g.coerce(vc, vt, elemTy)), "i64"
 	case "chan_close":
 		c, t := unary()
+		if strings.HasPrefix(t, "chan:") {
+			return fmt.Sprintf("%s_close(%s)", chanCType(t), c), "i64"
+		}
 		return fmt.Sprintf("aion_chan_close(%s)", g.val(c, t, "i64")), "i64"
 	case "chan_free":
 		c, t := unary()
