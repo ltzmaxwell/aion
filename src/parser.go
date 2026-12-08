@@ -272,14 +272,26 @@ func (p *Parser) parseTypeParams() ([]string, *Diagnostic) {
 	}
 	var params []string
 	for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
-		tp, err := p.expectIdent()
-		if err != nil {
-			return nil, err
-		}
-		params = append(params, tp.Text)
-		// Allow optional Go-style constraint `T any` or `T comparable`
-		if p.peek().Kind == TokIdent && (p.peek().Text == "any" || p.peek().Text == "comparable") {
+		if p.peek().Kind == TokIdent && p.peek().Text == "const" {
 			p.next()
+			tp, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			params = append(params, tp.Text)
+			if p.peek().Kind == TokIdent && isIntType(p.peek().Text) {
+				p.next()
+			}
+		} else {
+			tp, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			params = append(params, tp.Text)
+			// Allow optional Go-style constraint `T any` or `T comparable`
+			if p.peek().Kind == TokIdent && (p.peek().Text == "any" || p.peek().Text == "comparable") {
+				p.next()
+			}
 		}
 		if p.peek().Kind == TokComma {
 			p.next()
@@ -931,11 +943,16 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 	if p.peek().Kind == TokLBracket && p.peekAt(1).Kind != TokRBracket {
 		p.next()
 		for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
-			ta, err := p.parseType()
-			if err != nil {
-				return TypeRef{}, err
+			if p.peek().Kind == TokInt {
+				tok := p.next()
+				ref.TypeArgs = append(ref.TypeArgs, TypeRef{Name: "#const:" + tok.Text, Span: tok.Span})
+			} else {
+				ta, err := p.parseType()
+				if err != nil {
+					return TypeRef{}, err
+				}
+				ref.TypeArgs = append(ref.TypeArgs, ta)
 			}
-			ref.TypeArgs = append(ref.TypeArgs, ta)
 			if p.peek().Kind == TokComma {
 				p.next()
 			}
@@ -1985,12 +2002,17 @@ func (p *Parser) tryParseTypeArgs() ([]TypeRef, bool) {
 	p.next() // [
 	var targs []TypeRef
 	for p.peek().Kind != TokRBracket && p.peek().Kind != TokEOF {
-		ta, err := p.parseType()
-		if err != nil {
-			p.pos = save
-			return nil, false
+		if p.peek().Kind == TokInt {
+			tok := p.next()
+			targs = append(targs, TypeRef{Name: "#const:" + tok.Text, Span: tok.Span})
+		} else {
+			ta, err := p.parseType()
+			if err != nil {
+				p.pos = save
+				return nil, false
+			}
+			targs = append(targs, ta)
 		}
-		targs = append(targs, ta)
 		if p.peek().Kind == TokComma {
 			p.next()
 		} else {

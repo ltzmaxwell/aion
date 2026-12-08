@@ -73,7 +73,7 @@ func smtLin(L lin) string {
 }
 
 func smtCons(c cons) string {
-	lhs := smtLin(c.L)
+	lhs := smtLinExpanded(c.L)
 	switch c.op {
 	case ">=":
 		return fmt.Sprintf("(>= %s 0)", lhs)
@@ -89,16 +89,17 @@ func smtCons(c cons) string {
 func collectVarsFromCons(bx box, facts []cons, target cons) []string {
 	seen := map[string]bool{}
 	for v := range bx {
-		seen[v] = true
-	}
-	for _, f := range facts {
-		for v := range f.L.c {
+		if at, ok := lookupNIAAtom(v); ok {
+			collectBaseVars(at.Left, seen)
+			collectBaseVars(at.Right, seen)
+		} else {
 			seen[v] = true
 		}
 	}
-	for v := range target.L.c {
-		seen[v] = true
+	for _, f := range facts {
+		collectBaseVars(f.L, seen)
 	}
+	collectBaseVars(target.L, seen)
 	out := make([]string, 0, len(seen))
 	for v := range seen {
 		out = append(out, v)
@@ -109,7 +110,11 @@ func collectVarsFromCons(bx box, facts []cons, target cons) []string {
 
 func buildSMTQuery(bx box, facts []cons, target cons) string {
 	var b strings.Builder
-	b.WriteString("(set-logic QF_LIA)\n")
+	if hasAnyNIA(bx, facts, target) {
+		b.WriteString("(set-logic QF_NIA)\n")
+	} else {
+		b.WriteString("(set-logic QF_LIA)\n")
+	}
 	vars := collectVarsFromCons(bx, facts, target)
 	for _, v := range vars {
 		fmt.Fprintf(&b, "(declare-const %s Int)\n", smtIdent(v))
@@ -122,7 +127,7 @@ func buildSMTQuery(bx box, facts []cons, target cons) string {
 	sort.Strings(bxKeys)
 	for _, v := range bxKeys {
 		iv := bx[v]
-		sv := smtIdent(v)
+		sv := smtExpandVar(v)
 		if !iv.loInf {
 			fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
 		}
@@ -228,6 +233,10 @@ func smtExprFromAST(e Expr) string {
 			return fmt.Sprintf("(not (= %s %s))", l, r)
 		case "+", "-", "*", ">=", ">", "<=", "<":
 			return fmt.Sprintf("(%s %s %s)", x.Op, l, r)
+		case "/":
+			return fmt.Sprintf("(div %s %s)", l, r)
+		case "%":
+			return fmt.Sprintf("(mod %s %s)", l, r)
 		}
 	}
 	return "true"
@@ -236,8 +245,8 @@ func smtExprFromAST(e Expr) string {
 // emitSMT renders standard SMT-LIB2 verification scripts for all contracted functions in f.
 func emitSMT(f *File) string {
 	var b strings.Builder
-	b.WriteString("; Aion SMT-LIB2 Verification Obligations (QF_LIA)\n")
-	b.WriteString("(set-logic QF_LIA)\n\n")
+	b.WriteString("; Aion SMT-LIB2 Verification Obligations (QF_NIA)\n")
+	b.WriteString("(set-logic QF_NIA)\n\n")
 	p := &prover{
 		file:           f.Path,
 		funcs:          map[string]*FnDecl{},
@@ -299,16 +308,24 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 	var b strings.Builder
 	seen := map[string]bool{}
 	for v := range rp.bx {
-		seen[v] = true
-	}
-	for _, f := range rp.facts {
-		for v := range f.L.c {
+		if at, ok := lookupNIAAtom(v); ok {
+			collectBaseVars(at.Left, seen)
+			collectBaseVars(at.Right, seen)
+		} else {
 			seen[v] = true
 		}
+	}
+	for _, f := range rp.facts {
+		collectBaseVars(f.L, seen)
 	}
 	for _, prm := range fn.Params {
 		if prm.Type.Name == "i64" || prm.Type.Name == "bool" {
 			seen[prm.Name] = true
+		}
+	}
+	if cs, ok := constraints(ensuresExpr, env); ok {
+		for _, c := range cs {
+			collectBaseVars(c.L, seen)
 		}
 	}
 	vars := make([]string, 0, len(seen))
@@ -319,15 +336,19 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 	for _, v := range vars {
 		fmt.Fprintf(&b, "(declare-const %s Int)\n", smtIdent(v))
 	}
-	for _, v := range vars {
-		if iv, ok := rp.bx[v]; ok {
-			sv := smtIdent(v)
-			if !iv.loInf {
-				fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
-			}
-			if !iv.hiInf {
-				fmt.Fprintf(&b, "(assert (<= %s %s))\n", sv, smtInt(iv.hi))
-			}
+	bxKeys := make([]string, 0, len(rp.bx))
+	for v := range rp.bx {
+		bxKeys = append(bxKeys, v)
+	}
+	sort.Strings(bxKeys)
+	for _, v := range bxKeys {
+		iv := rp.bx[v]
+		sv := smtExpandVar(v)
+		if !iv.loInf {
+			fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
+		}
+		if !iv.hiInf {
+			fmt.Fprintf(&b, "(assert (<= %s %s))\n", sv, smtInt(iv.hi))
 		}
 	}
 	for _, f := range rp.facts {

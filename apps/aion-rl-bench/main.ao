@@ -1,0 +1,79 @@
+package main
+
+import "../../packages/rl"
+
+// M73 Ultra-Dense Deterministic In-Process RLVR & Agent Sandbox Benchmark
+// Runs N O(1)-forked multi-step tool + embedded-VM rollouts under `caps strict`
+// with bit-exact SHA-256 trajectory replay and 0 Perceus RC leaks.
+
+func run_batch(n_rollouts i64, seed i64) (str, i64) {
+	var base SandboxEnv = rl.new_sandbox_env(0, seed, 8, "out.txt", "ok", "42")
+	var d VirtualDir = base.vdir
+	rl.vdir_write(mut d, "src/main.ao", "func main() i64 { return 0 }")
+	rl.vdir_write(mut d, "README.md", "compute 6*7 and write ok to out.txt")
+	base.vdir = d
+	var n VirtualNet = base.vnet
+	rl.vnet_register(mut n, "https://api.local/hint", "6*7=42")
+	base.vnet = n
+
+	var prog []i64 = make([]i64, 0)
+	push(mut prog, rl.VM_PUSH)
+	push(mut prog, 6)
+	push(mut prog, rl.VM_PUSH)
+	push(mut prog, 7)
+	push(mut prog, rl.VM_MUL)
+	push(mut prog, rl.VM_HALT)
+
+	var empty_code []i64 = make([]i64, 0)
+	var batch_hash str = "init"
+	var passed i64 = 0
+	var i i64 = 0
+	for i < n_rollouts {
+		region rollout_arena {
+			var child SandboxEnv = rl.fork_sandbox_env(base, i + 1, i * 17 + 1)
+			_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_FS_READ, arg1: "README.md", arg2: "", code: empty_code})
+			_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_NET_GET, arg1: "https://api.local/hint", arg2: "", code: empty_code})
+			_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_VM_EXEC, arg1: "", arg2: "", code: prog})
+			if i % 2 == 0 {
+				_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_FS_WRITE, arg1: "out.txt", arg2: "ok", code: empty_code})
+				r := rl.env_step(mut child, AgentAction{kind: rl.ACT_SUBMIT, arg1: "42", arg2: "", code: empty_code})
+				if r.reward_milli == 1000 {
+					passed = passed + 1
+				}
+			} else {
+				_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_FS_WRITE, arg1: "out.txt", arg2: "wrong", code: empty_code})
+				_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_SUBMIT, arg1: "0", arg2: "", code: empty_code})
+			}
+			batch_hash = sha256_hex(batch_hash + "|" + child.trace_hash)
+		}
+		i++
+	}
+	return batch_hash, passed
+}
+
+func main(os OS) i64 {
+	io := os.io()
+	clk := os.clock()
+	var n_rollouts i64 = 5000
+	if io.args_len() >= 2 {
+		n_rollouts = str_to_i64(io.args_get(1))
+	}
+	t0 := clk.now_ms()
+	h1, p1 := run_batch(n_rollouts, 2026)
+	t1 := clk.now_ms()
+	h2, p2 := run_batch(n_rollouts, 2026)
+	var dt i64 = t1 - t0
+	if dt <= 0 {
+		dt = 1
+	}
+	rps := (n_rollouts * 1000) / dt
+	_ = io.println("rollouts=" + i64_to_str(n_rollouts) + " elapsed_ms=" + i64_to_str(dt) + " rollouts_per_sec=" + i64_to_str(rps))
+	_ = io.println("passed=" + i64_to_str(p1) + " replay_passed=" + i64_to_str(p2))
+	_ = io.println("batch_sha256_1=" + h1)
+	_ = io.println("batch_sha256_2=" + h2)
+	if h1 != h2 || p1 != p2 {
+		_ = io.println("ERROR: replay mismatch!")
+		return 1
+	}
+	return 0
+}

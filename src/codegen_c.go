@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -349,6 +350,16 @@ func buildNative(f *File, outBin string, cSources []string) error {
 	if debugInfoFlag {
 		flags = []string{"-g", "-O0", "-std=c11", "-Wno-parentheses-equality"}
 	}
+	var linkFlags []string
+	useMetal := runtime.GOOS == "darwin" && targetMetalFlag
+	if runtime.GOOS == "darwin" && (strings.Contains(src, "aion_cap_gpu_") || useMetal) {
+		flags = append(flags, "-DAION_USE_ACCELERATE=1")
+		linkFlags = append(linkFlags, "-framework", "Accelerate")
+	}
+	if useMetal {
+		flags = append(flags, "-DAION_USE_METAL=1")
+		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
+	}
 
 	// Content-addressed native build cache under `<mod.Root>/.aion/build` or `AION_CACHE_DIR`.
 	cachePath := ""
@@ -391,9 +402,27 @@ func buildNative(f *File, outBin string, cSources []string) error {
 	}
 	defer os.Remove(tmpC)
 
+	var extraObjs []string
+	if useMetal {
+		tmpM := filepath.Join(os.TempDir(), fmt.Sprintf("aion_metal_%d.m", os.Getpid()))
+		tmpO := filepath.Join(os.TempDir(), fmt.Sprintf("aion_metal_%d.o", os.Getpid()))
+		if err := os.WriteFile(tmpM, []byte(aionMetalObjCRuntime), 0644); err != nil {
+			return err
+		}
+		defer os.Remove(tmpM)
+		defer os.Remove(tmpO)
+		mout, merr := exec.Command("/usr/bin/clang", "-O2", "-fobjc-arc", "-c", tmpM, "-o", tmpO).CombinedOutput()
+		if merr != nil {
+			return fmt.Errorf("metal runtime compile failed: %v\n%s", merr, string(mout))
+		}
+		extraObjs = append(extraObjs, tmpO)
+	}
+
 	args := append([]string{}, flags...)
 	args = append(args, tmpC)
 	args = append(args, cSources...)
+	args = append(args, extraObjs...)
+	args = append(args, linkFlags...)
 	args = append(args, "-o", outBin)
 
 	out, err := exec.Command("/usr/bin/clang", args...).CombinedOutput()
@@ -416,6 +445,7 @@ func buildNative(f *File, outBin string, cSources []string) error {
 var forceAtomicRC bool
 var debugInfoFlag bool
 var noCacheFlag bool
+var targetMetalFlag bool
 
 func usesConcurrency(f *File, reach map[string]bool) bool {
 	found := false
@@ -491,6 +521,7 @@ func genC(f *File) (string, error) {
 	out.WriteString(aionCCryptoRuntime)
 	out.WriteString(aionCThreadsRuntime)
 	out.WriteString(aionCCapsRuntime)
+	out.WriteString(aionCGPURuntime)
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
@@ -2549,6 +2580,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "f64", "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64":
 		c, t := unary()
 		return g.val(c, t, ex.Callee), ex.Callee
+	case "f32_to_bits":
+		c, t := unary()
+		return fmt.Sprintf("aion_f32_to_bits(%s)", g.val(c, t, "f32")), "i64"
+	case "f32_from_bits":
+		c, t := unary()
+		return fmt.Sprintf("aion_f32_from_bits(%s)", g.val(c, t, "i64")), "f32"
 	case "f64_to_bits":
 		c, t := unary()
 		return fmt.Sprintf("aion_f64_to_bits(%s)", g.val(c, t, "f64")), "i64"

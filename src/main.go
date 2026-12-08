@@ -98,6 +98,8 @@ func main() {
 			noCacheFlag = true
 		case "--no-auto-certs":
 			noAutoCerts = true
+		case "--target=metal":
+			targetMetalFlag = true
 		case "-o":
 			if i+1 < len(args) {
 				i++
@@ -431,6 +433,18 @@ func main() {
 		os.Exit(0)
 	case "emit-smt":
 		fmt.Print(emitSMT(f))
+		os.Exit(0)
+	case "emit-ssa":
+		fmt.Print(FormatSSA(buildSSAModule(f)))
+		os.Exit(0)
+	case "emit-metal":
+		fmt.Print(emitMetalFromSSA(buildSSAModule(f)))
+		os.Exit(0)
+	case "emit-mlir":
+		fmt.Print(emitMLIRFromSSA(buildSSAModule(f)))
+		os.Exit(0)
+	case "emit-cuda":
+		fmt.Print(emitCUDAFromSSA(buildSSAModule(f)))
 		os.Exit(0)
 	case "port-eval":
 		if len(pos) < 2 {
