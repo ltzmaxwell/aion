@@ -1,4 +1,5 @@
 bin/
+.aion/
 .autoresearch_logs/
 .upstream_gno/
 .upstream_gno_6344/
