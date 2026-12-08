@@ -881,6 +881,11 @@ func (p *prover) proveFn(fn *FnDecl) {
 		if ct.Kind != "ensures" {
 			continue
 		}
+		if isSpecOnlyExpr(ct.Expr) {
+			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col,
+				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
+			continue
+		}
 		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
 		canCheck := (isIntType(fn.RetType.Name) || fn.RetType.Name == "bool" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
 		if canCheck {
@@ -913,6 +918,26 @@ func (p *prover) proveFn(fn *FnDecl) {
 					env["result"] = rp.ret
 				}
 				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts)
+				// Backwards compatibility for legacy Aion `ensures` without `old(...)` that
+				// reference `mut` struct fields in pre-state (matching C runtime `g.usePre = true`).
+				if p.diag != nil && !exprHasOld(ct.Expr) {
+					savedDiag := p.diag
+					p.diag = nil
+					preEnv := p.paramEnv(fn)
+					if len(rp.rets) > 0 {
+						for i, rl := range rp.rets {
+							preEnv[fmt.Sprintf("r%d", i)] = rl
+						}
+					} else {
+						preEnv["result"] = rp.ret
+					}
+					fStr2, st2, z32 := p.judgeContractExpr(ct.Expr, preEnv, ct.Span, fn, rp.bx, rp.facts)
+					if p.diag == nil && st2 == "proven" {
+						fStr, st, z3 = fStr2, st2, z32
+					} else {
+						p.diag = savedDiag
+					}
+				}
 				if p.diag != nil {
 					return
 				}
@@ -946,6 +971,27 @@ func (p *prover) proveFn(fn *FnDecl) {
 func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDecl, bx box, facts []cons) (string, string, bool) {
 	if cs, ok := constraints(e, env); ok {
 		return p.judgeAt(cs, sp, fn, bx, facts)
+	}
+	if b, ok := e.(*BinaryExpr); ok && b.Op == "==>" {
+		// Split A ==> B: assume A and check B!
+		posA, okPosA := constraints(b.Left, env)
+		if okPosA {
+			subBx := cloneBox(bx)
+			subFacts := cloneFacts(facts)
+			for _, c := range posA {
+				addFact(subBx, &subFacts, c)
+			}
+			if boxInfeasible(subBx, subFacts) {
+				return smtBoolContract(e, env), "proven", false
+			}
+			fStr, st, z3 := p.judgeContractExpr(b.Right, env, sp, fn, subBx, subFacts)
+			if p.diag != nil {
+				return fStr, "unknown", z3
+			}
+			if st == "proven" {
+				return smtBoolContract(e, env), "proven", z3
+			}
+		}
 	}
 	if b, ok := e.(*BinaryExpr); ok && b.Op == "||" {
 		// Split A || B: assume !A and check B!
@@ -1530,6 +1576,11 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	}
 	// 1. Base case: invariants must hold at loop entry.
 	for _, inv := range s.Invariants {
+		if isSpecOnlyExpr(inv.Expr) {
+			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
+				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
+			continue
+		}
 		cs, ok := constraints(inv.Expr, p.env)
 		if !ok {
 			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
@@ -1581,6 +1632,11 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 		return
 	}
 	for _, inv := range s.Invariants {
+		if isSpecOnlyExpr(inv.Expr) {
+			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
+				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
+			continue
+		}
 		cs, ok := constraints(inv.Expr, p.env)
 		if !ok {
 			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,

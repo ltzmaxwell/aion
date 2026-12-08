@@ -33,7 +33,7 @@ func (ev *Evaluator) callFn(fn *FnDecl, args []int64) (int64, error) {
 	}
 	// Check runtime preconditions
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "requires" {
+		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) {
 			v, err := ev.evalExpr(ct.Expr, preEnv)
 			if err != nil {
 				return 0, err
@@ -54,7 +54,7 @@ func (ev *Evaluator) callFn(fn *FnDecl, args []int64) (int64, error) {
 	// Check runtime postconditions (`result` bound to return value; params reflect entry values)
 	preEnv["result"] = res
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" {
+		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
 			v, err := ev.evalExpr(ct.Expr, preEnv)
 			if err != nil {
 				return 0, err
@@ -170,6 +170,8 @@ func (ev *Evaluator) evalExpr(e Expr, env map[string]int64) (int64, error) {
 			return boolInt(l != 0 && r != 0), nil
 		case "||":
 			return boolInt(l != 0 || r != 0), nil
+		case "==>":
+			return boolInt(l == 0 || r != 0), nil
 		}
 	case *CallExpr:
 		fn, ok := ev.funcs[ex.Callee]

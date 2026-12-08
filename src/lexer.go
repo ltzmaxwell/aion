@@ -50,8 +50,9 @@ const (
 	TokBitAnd // &
 	TokBitOr  // |
 	TokBitXor // ^
-	TokShl    // <<
-	TokShr    // >>
+	TokShl     // <<
+	TokShr     // >>
+	TokImplies // ==>
 )
 
 type Token struct {
@@ -262,6 +263,19 @@ func lex(src string) []Token {
 			toks = append(toks, Token{
 				Kind: TokInt,
 				Text: strconv.FormatInt(val, 10),
+				Span: Span{Line: startLine, Col: startCol, EndCol: col},
+			})
+			continue
+		}
+
+		// Three-char operators
+		if i+2 < n && src[i:i+3] == "==>" {
+			advance()
+			advance()
+			advance()
+			toks = append(toks, Token{
+				Kind: TokImplies,
+				Text: "==>",
 				Span: Span{Line: startLine, Col: startCol, EndCol: col},
 			})
 			continue

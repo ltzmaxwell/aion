@@ -1203,7 +1203,7 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 		}
 	}
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "requires" {
+		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) {
 			c, t := g.expr(ct.Expr)
 			fmt.Fprintf(buf, "    if (!(%s)) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
 		}
@@ -1255,7 +1255,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
 	}
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" {
+		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
 			for _, p := range fn.Params {
 				pt := g.paramValTy(p)
 				if strings.HasPrefix(pt, "structptr:") {
@@ -1501,6 +1501,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.emitSwitch(s, indent, arena)
 		case *WhileStmt:
 			for _, inv := range s.Invariants {
+				if isSpecOnlyExpr(inv.Expr) {
+					continue
+				}
 				ic, it := g.expr(inv.Expr)
 				g.flushPre(indent)
 				fmt.Fprintf(buf, "%sif (!(%s)) aion_fail(\"loop invariant failed at entry (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
@@ -1522,6 +1525,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.block(s.Body, indent+"    ", arena, true)
 			g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
 			for _, inv := range s.Invariants {
+				if isSpecOnlyExpr(inv.Expr) {
+					continue
+				}
 				ic, it := g.expr(inv.Expr)
 				g.flushPre(indent + "    ")
 				fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"loop invariant failed in body (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
@@ -1810,11 +1816,11 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	if arena != "" {
 		fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
 	}
-	g.usePre = true
 	g.push()
 	g.declare("result", retTy)
 	for _, ct := range g.fn.Contracts {
-		if ct.Kind == "ensures" {
+		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
+			g.usePre = !exprHasOld(ct.Expr)
 			ec, et := g.expr(ct.Expr)
 			fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", indent, g.val(ec, et, et), g.fn.Name, ct.Span.Line)
 		}
@@ -2078,6 +2084,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 		g.fail(ex.Span, "cannot index expression of type %q", bt)
 		return "0", "i64"
 	case *BinaryExpr:
+		if ex.Op == "==>" {
+			lc, _ := g.expr(ex.Left)
+			rc, _ := g.expr(ex.Right)
+			return fmt.Sprintf("(!(%s) || (%s))", lc, rc), "bool"
+		}
 		if ex.Op == "&&" || ex.Op == "||" {
 			lc, _ := g.expr(ex.Left)
 			savedPre := g.stmtPre.String()
@@ -2459,6 +2470,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return fmt.Sprintf("aion_tcp_accept_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
 	case "proof_assert":
 		return "0LL", "i64"
+	case "old":
+		savedPre := g.usePre
+		g.usePre = true
+		c, t := g.expr(ex.Args[0].Expr)
+		g.usePre = savedPre
+		return c, t
 	case "time_ms":
 		return "aion_time_ms()", "i64"
 	case "sleep_ms":

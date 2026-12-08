@@ -153,7 +153,7 @@ func (p *Parser) expectKeyword(kw string) (Token, *Diagnostic) {
 
 func isReturnStopKeyword(s string) bool {
 	switch s {
-	case "requires", "ensures", "fn", "func", "pure", "extern", "type", "enum":
+	case "requires", "ensures", "preserves", "decreases", "nopanic", "fn", "func", "pure", "extern", "type", "enum":
 		return true
 	}
 	return false
@@ -409,6 +409,29 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 		return nil, err
 	}
 	sd.EndSpan = rb.Span
+	// Optional struct-level type invariants: `invariant (c) c.count >= 0`
+	for p.peek().Kind == TokIdent && p.peek().Text == "invariant" {
+		it := p.next()
+		if _, err := p.expectKind(TokLParen, "("); err != nil {
+			return nil, err
+		}
+		bTok, err := p.expectIdent()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expectKind(TokRParen, ")"); err != nil {
+			return nil, err
+		}
+		ie, err := p.parseCondExpr()
+		if err != nil {
+			return nil, err
+		}
+		sd.Invariants = append(sd.Invariants, StructInvariant{
+			Binder: bTok.Text,
+			Expr:   ie,
+			Span:   it.Span,
+		})
+	}
 	return sd, nil
 }
 
@@ -725,9 +748,22 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		fn.RetType = ty
 	}
 
-	// Optional inline contracts: requires / ensures
-	for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
+	// Optional inline contracts: requires / ensures / preserves / decreases / nopanic [if C]
+	for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves" || p.peek().Text == "decreases" || p.peek().Text == "nopanic") {
 		kw := p.next()
+		if kw.Text == "nopanic" {
+			if p.peek().Kind == TokIdent && p.peek().Text == "if" {
+				p.next()
+				condExpr, err := p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+				fn.Contracts = append(fn.Contracts, Contract{Kind: "nopanic_if", Expr: condExpr, Span: kw.Span})
+			} else {
+				fn.Contracts = append(fn.Contracts, Contract{Kind: "nopanic", Span: kw.Span})
+			}
+			continue
+		}
 		expr, err := p.parseCondExpr()
 		if err != nil {
 			return nil, err
@@ -1007,19 +1043,24 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				return nil, err
 			}
 			var invs []Contract
-			for p.peek().Kind == TokIdent && p.peek().Text == "invariant" {
+			var decs []Contract
+			for p.peek().Kind == TokIdent && (p.peek().Text == "invariant" || p.peek().Text == "decreases") {
 				it := p.next()
 				ie, err := p.parseCondExpr()
 				if err != nil {
 					return nil, err
 				}
-				invs = append(invs, Contract{Kind: "invariant", Expr: ie, Span: it.Span})
+				if it.Text == "decreases" {
+					decs = append(decs, Contract{Kind: "decreases", Expr: ie, Span: it.Span})
+				} else {
+					invs = append(invs, Contract{Kind: "invariant", Expr: ie, Span: it.Span})
+				}
 			}
 			body, err := p.parseBlock()
 			if err != nil {
 				return nil, err
 			}
-			return &WhileStmt{Cond: cond, Invariants: invs, Body: body, Span: t.Span}, nil
+			return &WhileStmt{Cond: cond, Invariants: invs, Decreases: decs, Body: body, Span: t.Span}, nil
 
 		case "const":
 			cds, err := p.parseConstDecls()
@@ -1326,7 +1367,24 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 	return &ExprStmt{Expr: e, Span: e.exprSpan()}, nil
 }
 
-func (p *Parser) parseExpr() (Expr, *Diagnostic) { return p.parseOr() }
+func (p *Parser) parseExpr() (Expr, *Diagnostic) { return p.parseImplies() }
+
+func (p *Parser) parseImplies() (Expr, *Diagnostic) {
+	left, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek().Kind == TokImplies {
+		op := p.next()
+		// Right-associative: `a ==> b ==> c` parses as `a ==> (b ==> c)`
+		right, err := p.parseImplies()
+		if err != nil {
+			return nil, err
+		}
+		return &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}, nil
+	}
+	return left, nil
+}
 
 func (p *Parser) parseOr() (Expr, *Diagnostic) {
 	left, err := p.parseAnd()
@@ -1571,6 +1629,62 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				return nil, err
 			}
 			return &FnLitExpr{Params: params, RetType: rty, Body: body, Span: t.Span}, nil
+		}
+		if (t.Text == "forall" || t.Text == "exists") && p.peek().Kind == TokIdent &&
+			(p.peekAt(1).Kind == TokColon || p.peekAt(1).Kind == TokComma || (p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "in")) {
+			q := &QuantExpr{Kind: t.Text, Span: t.Span}
+			v1, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			q.KeyVar = v1.Text
+			if p.peek().Kind == TokComma {
+				p.next()
+				v2, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				q.ValVar = v2.Text
+				if _, err := p.expectKeyword("in"); err != nil {
+					return nil, err
+				}
+				col, err := p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+				q.Collection = col
+			} else if p.peek().Kind == TokIdent && p.peek().Text == "in" {
+				p.next()
+				col, err := p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+				q.Collection = col
+			} else if p.peek().Kind == TokColon {
+				p.next()
+				vt, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				q.VarType = &vt
+			}
+			if p.peek().Kind == TokIdent && p.peek().Text == "where" {
+				p.next()
+				w, err := p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+				q.Where = w
+			}
+			if _, err := p.expectKind(TokColon, ":"); err != nil {
+				return nil, err
+			}
+			body, err := p.parseCondExpr()
+			if err != nil {
+				return nil, err
+			}
+			q.Body = body
+			return q, nil
 		}
 		if t.Text == "true" || t.Text == "false" {
 			return &BoolLitExpr{Val: t.Text == "true", Span: t.Span}, nil

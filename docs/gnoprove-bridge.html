@@ -68,7 +68,7 @@ type Vault struct {
 	limit   int64
 }
 
-// @ preserves owns(v.balance) &amp;&amp; owns(v.limit)
+// @ preserves v != nil &amp;&amp; owns(v.balance) &amp;&amp; owns(v.limit)
 // @ requires v.balance &gt;= 0 &amp;&amp; amt &gt;= 0 &amp;&amp; v.balance + amt &lt;= v.limit
 // @ ensures result &gt;= 0 &amp;&amp; result &lt;= v.limit
 func deposit(v *Vault, amt int64) int64 {
@@ -76,7 +76,7 @@ func deposit(v *Vault, amt int64) int64 {
 	return v.balance
 }
 
-// @ preserves reads(v.balance) &amp;&amp; reads(v.limit)
+// @ preserves v != nil &amp;&amp; reads(v.balance) &amp;&amp; reads(v.limit)
 // @ requires v.balance &gt;= 0 &amp;&amp; amt &gt;= 0
 func can_withdraw(v *Vault, amt int64) int64 {
 	if v.balance &gt;= amt {

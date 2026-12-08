@@ -75,10 +75,17 @@ type StructField struct {
 	Span Span
 }
 
+type StructInvariant struct {
+	Binder string
+	Expr   Expr
+	Span   Span
+}
+
 type StructDecl struct {
 	Name       string
 	TypeParams []string
 	Fields     []StructField
+	Invariants []StructInvariant
 	Span       Span
 	NameSpan   Span
 	EndSpan    Span
@@ -115,7 +122,7 @@ type Param struct {
 }
 
 type Contract struct {
-	Kind string // "requires" or "ensures"
+	Kind string // "requires", "ensures", "preserves", "decreases", "nopanic", "nopanic_if", "invariant"
 	Expr Expr
 	Span Span
 }
@@ -188,6 +195,7 @@ func (s *IfStmt) stmtSpan() Span { return s.Span }
 type WhileStmt struct {
 	Cond       Expr
 	Invariants []Contract
+	Decreases  []Contract
 	Body       []Stmt
 	Span       Span
 }
@@ -456,3 +464,80 @@ type FnLitExpr struct {
 }
 
 func (e *FnLitExpr) exprSpan() Span { return e.Span }
+
+// QuantExpr represents a specification quantifier:
+//   - Collection form: `forall k, x in s [where W]: P` or `forall x in s [where W]: P`
+//   - Typed form: `forall k: T [where W]: P` or `exists k: T [where W]: P`
+type QuantExpr struct {
+	Kind       string   // "forall" or "exists"
+	KeyVar     string   // key/index variable (or sole variable when Collection == nil or single-var)
+	ValVar     string   // optional element variable for `forall k, x in s`
+	VarType    *TypeRef // non-nil for typed form `forall k: T`
+	Collection Expr     // non-nil for collection form `in s`
+	Where      Expr     // optional `where W` guard
+	Body       Expr
+	Span       Span
+}
+
+func (e *QuantExpr) exprSpan() Span { return e.Span }
+
+// isSpecOnlyExpr reports whether e uses specification-only constructs (quantifiers,
+// unchanged, has, ite, owns/reads, or implication over spec terms) that should not
+// be emitted as C runtime checks or forced through Tier-1 linear arithmetic.
+func isSpecOnlyExpr(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch x := e.(type) {
+	case *QuantExpr:
+		return true
+	case *UnaryExpr:
+		return isSpecOnlyExpr(x.X)
+	case *BinaryExpr:
+		return isSpecOnlyExpr(x.Left) || isSpecOnlyExpr(x.Right)
+	case *FieldExpr:
+		return isSpecOnlyExpr(x.X)
+	case *IndexExpr:
+		return isSpecOnlyExpr(x.BaseExpr) || isSpecOnlyExpr(x.Index)
+	case *CallExpr:
+		switch x.Callee {
+		case "unchanged", "has", "ite", "owns", "reads", "ownsAll", "readsAll", "view":
+			return true
+		}
+		for _, a := range x.Args {
+			if isSpecOnlyExpr(a.Expr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// exprHasOld reports whether e contains an explicit `old(...)` pre-state reference.
+func exprHasOld(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch x := e.(type) {
+	case *UnaryExpr:
+		return exprHasOld(x.X)
+	case *BinaryExpr:
+		return exprHasOld(x.Left) || exprHasOld(x.Right)
+	case *FieldExpr:
+		return exprHasOld(x.X)
+	case *IndexExpr:
+		return exprHasOld(x.BaseExpr) || exprHasOld(x.Index)
+	case *QuantExpr:
+		return exprHasOld(x.Collection) || exprHasOld(x.Where) || exprHasOld(x.Body)
+	case *CallExpr:
+		if x.Callee == "old" {
+			return true
+		}
+		for _, a := range x.Args {
+			if exprHasOld(a.Expr) {
+				return true
+			}
+		}
+	}
+	return false
+}
