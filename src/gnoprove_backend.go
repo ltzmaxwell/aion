@@ -35,44 +35,83 @@ type GnoproveConfig struct {
 	KeepTemp      bool
 }
 
+// GnoproveMutantOutcome records one single-site mutant mapped back to its `.ao` location.
+type GnoproveMutantOutcome struct {
+	ID      string `json:"id"`
+	Func    string `json:"func"`
+	File    string `json:"file,omitempty"`
+	Line    int    `json:"line"`
+	Col     int    `json:"col,omitempty"`
+	GnoLine int    `json:"gno_line,omitempty"`
+	Kind    string `json:"kind"`
+	Before  string `json:"before"`
+	After   string `json:"after"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+}
+
 // GnoproveMutateInfo summarizes a gnoprove -mutate spec-strength test run.
 type GnoproveMutateInfo struct {
-	Total     int     `json:"total"`
-	Evaluated int     `json:"evaluated"`
-	Killed    int     `json:"killed"`
-	Survived  int     `json:"survived"`
-	Refused   int     `json:"refused,omitempty"`
-	TimedOut  int     `json:"timed_out,omitempty"`
-	KillRate  float64 `json:"kill_rate"`
+	Total     int                     `json:"total"`
+	Evaluated int                     `json:"evaluated"`
+	Killed    int                     `json:"killed"`
+	Survived  int                     `json:"survived"`
+	Refused   int                     `json:"refused,omitempty"`
+	TimedOut  int                     `json:"timed_out,omitempty"`
+	KillRate  float64                 `json:"kill_rate"`
+	Outcomes  []GnoproveMutantOutcome `json:"outcomes,omitempty"`
+}
+
+// GnoproveMappedDiag is a gnoprove diagnostic remapped to exact `.ao` coordinates.
+type GnoproveMappedDiag struct {
+	Kind      string   `json:"kind"`
+	Category  string   `json:"category,omitempty"`
+	Rule      string   `json:"rule,omitempty"`
+	File      string   `json:"file"`
+	Line      int      `json:"line"`
+	Col       int      `json:"col"`
+	EndCol    int      `json:"end_col,omitempty"`
+	Func      string   `json:"func,omitempty"`
+	Message   string   `json:"message"`
+	Where     string   `json:"where,omitempty"`
+	Hint      string   `json:"hint,omitempty"`
+	Trace     []string `json:"trace,omitempty"`
 }
 
 // GnoproveInfo records exact Tier-2 verification metadata inside Aion certificates.
 type GnoproveInfo struct {
-	Available     bool                `json:"available"`
-	BinPath       string              `json:"bin_path,omitempty"`
-	Version       string              `json:"version,omitempty"`
-	Backend       string              `json:"backend,omitempty"`
-	Verdict       string              `json:"verdict,omitempty"`
-	CheckOverflow bool                `json:"check_overflow,omitempty"`
-	Vacuity       bool                `json:"vacuity,omitempty"`
-	StrictAI      bool                `json:"strict_ai,omitempty"`
-	AutoFold      bool                `json:"auto_fold,omitempty"`
-	AutoFrame     bool                `json:"auto_frame,omitempty"`
-	Covered       int                 `json:"covered,omitempty"`
-	Dropped       int                 `json:"dropped,omitempty"`
-	VprLines      int                 `json:"vpr_lines,omitempty"`
-	VerifiedFns   []string            `json:"verified_fns,omitempty"`
-	Mutation      *GnoproveMutateInfo `json:"mutation,omitempty"`
+	Available     bool                 `json:"available"`
+	BinPath       string               `json:"bin_path,omitempty"`
+	Version       string               `json:"version,omitempty"`
+	Backend       string               `json:"backend,omitempty"`
+	Verdict       string               `json:"verdict,omitempty"`
+	CheckOverflow bool                 `json:"check_overflow,omitempty"`
+	Vacuity       bool                 `json:"vacuity,omitempty"`
+	StrictAI      bool                 `json:"strict_ai,omitempty"`
+	AutoFold      bool                 `json:"auto_fold,omitempty"`
+	AutoFrame     bool                 `json:"auto_frame,omitempty"`
+	Covered       int                  `json:"covered,omitempty"`
+	Dropped       int                  `json:"dropped,omitempty"`
+	VprLines      int                  `json:"vpr_lines,omitempty"`
+	VerifiedFns   []string             `json:"verified_fns,omitempty"`
+	Diagnostics   []GnoproveMappedDiag `json:"diagnostics,omitempty"`
+	Mutation      *GnoproveMutateInfo  `json:"mutation,omitempty"`
 }
 
 type gnoproveJSONDiag struct {
-	Kind    string `json:"kind"`
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Col     int    `json:"col"`
-	Func    string `json:"func"`
-	Message string `json:"message"`
-	Cex     string `json:"counterexample"`
+	Kind      string   `json:"kind"`
+	Category  string   `json:"category,omitempty"`
+	Rule      string   `json:"rule,omitempty"`
+	File      string   `json:"file"`
+	Line      int      `json:"line"`
+	Col       int      `json:"col"`
+	Func      string   `json:"func"`
+	Message   string   `json:"message"`
+	Generated string   `json:"generated,omitempty"`
+	Hint      string   `json:"hint,omitempty"`
+	Where     string   `json:"where,omitempty"`
+	Cex       string   `json:"counterexample,omitempty"`
+	Trace     []string `json:"trace,omitempty"`
 }
 
 type gnoproveJSONReport struct {
@@ -114,42 +153,6 @@ func findGnoproveBinary(explicit string) string {
 		}
 	}
 	return ""
-}
-
-// buildAionLocMap parses `// @aion-loc <file>:<line>` markers in emitted Gno so
-// diagnostics from gnoprove/Silicon map back to the originating `.ao` file and line.
-func buildAionLocMap(gnoSrc string) map[int]struct {
-	file string
-	line int
-} {
-	locByFnLine := map[int]struct {
-		file string
-		line int
-	}{}
-	lines := strings.Split(gnoSrc, "\n")
-	var curFile string
-	var curLine int
-	for idx, ln := range lines {
-		lineNo := idx + 1
-		tr := strings.TrimSpace(ln)
-		if strings.HasPrefix(tr, "// aion-loc: ") {
-			spec := strings.TrimSpace(strings.TrimPrefix(tr, "// aion-loc: "))
-			if sep := strings.LastIndex(spec, ":"); sep > 0 {
-				if n, err := strconv.Atoi(spec[sep+1:]); err == nil {
-					curFile = spec[:sep]
-					curLine = n
-				}
-			}
-			continue
-		}
-		if curFile != "" {
-			locByFnLine[lineNo] = struct {
-				file string
-				line int
-			}{file: curFile, line: curLine}
-		}
-	}
-	return locByFnLine
 }
 
 // runGnoproveVerify lowers selected (or all) functions of `f` to gnoprove-annotated Gno,
@@ -322,7 +325,7 @@ func runGnoproveMutate(f *File, cfg GnoproveConfig) (*GnoproveMutateInfo, *Diagn
 			Message:   "gnoprove binary not found for -mutate",
 		}
 	}
-	gnoSrc, err := emitGnoWithOptions(f, GnoEmitOptions{
+	emitted, err := emitGnoWithSourceMap(f, GnoEmitOptions{
 		OnlyFns:   cfg.OnlyFns,
 		ForVerify: true,
 	})
@@ -334,6 +337,8 @@ func runGnoproveMutate(f *File, cfg GnoproveConfig) (*GnoproveMutateInfo, *Diagn
 			Message:   fmt.Sprintf("failed to lower Aion unit for gnoprove -mutate: %v", err),
 		}
 	}
+	gnoSrc := emitted.Source
+	sm := emitted.SourceMap
 	tmpDir, err := os.MkdirTemp("", "aion-gnoprove-mut-*")
 	if err != nil {
 		return nil, &Diagnostic{ErrorCode: "E310_GNOPROVE_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
@@ -395,6 +400,21 @@ func runGnoproveMutate(f *File, cfg GnoproveConfig) (*GnoproveMutateInfo, *Diagn
 			Message:   "failed to parse gnoprove -mutate JSON: " + jerr.Error(),
 		}
 	}
+	// Remap every mutant outcome from temporary `.gno` lines back to exact `.ao` file/line/col.
+	for i := range rep.Outcomes {
+		gnoLine := rep.Outcomes[i].Line
+		rep.Outcomes[i].GnoLine = gnoLine
+		if loc, ok := sm.LookupLine(gnoLine); ok {
+			rep.Outcomes[i].File = loc.File
+			rep.Outcomes[i].Line = loc.Line
+			rep.Outcomes[i].Col = loc.Col
+		} else {
+			rep.Outcomes[i].File = f.Path
+		}
+		if rep.Outcomes[i].Reason != "" {
+			rep.Outcomes[i].Reason = sm.rewriteGnoRefsInText(rep.Outcomes[i].Reason)
+		}
+	}
 	return &rep, nil
 }
 
@@ -413,7 +433,7 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 		backend = "silicon"
 	}
 
-	gnoSrc, err := emitGnoWithOptions(f, GnoEmitOptions{
+	emitted, err := emitGnoWithSourceMap(f, GnoEmitOptions{
 		OnlyFns:   cfg.OnlyFns,
 		ForVerify: true,
 	})
@@ -425,6 +445,8 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 			Message:   fmt.Sprintf("failed to lower Aion unit to gnoprove: %v", err),
 		}
 	}
+	gnoSrc := emitted.Source
+	sm := emitted.SourceMap
 
 	tmpDir, err := os.MkdirTemp("", "aion-gnoprove-*")
 	if err != nil {
@@ -517,7 +539,6 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 		}
 	}
 
-	locMap := buildAionLocMap(gnoSrc)
 	info := &GnoproveInfo{
 		Available:     true,
 		BinPath:       bin,
@@ -534,7 +555,7 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 		VprLines:      rep.VprLines,
 	}
 
-	// Optional SARIF 2.1.0 export via gnoprove -sarif.
+	// Optional SARIF 2.1.0 export via gnoprove -sarif, remapped to exact `.ao` source spans.
 	if cfg.SarifOut != "" {
 		sarifArgs := []string{"-verify", "-backend", backend, "-sarif"}
 		if cfg.Warm {
@@ -556,28 +577,64 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 		scmd := exec.Command(bin, sarifArgs...)
 		scmd.Env = gnoproveEnv()
 		if sb, _ := scmd.Output(); len(sb) > 0 {
+			sb = remapSARIFToAion(sb, sm, f.Path)
 			_ = os.WriteFile(cfg.SarifOut, sb, 0o644)
 		}
 	}
 
 	if runErr != nil || !parsedJSON || rep.Verdict != "verified" || rep.Dropped > 0 {
 		diagFile := f.Path
-		diagLine := 1
+		diagSpan := Span{Line: 1, Col: 1}
+		var diagCex map[string]any
+		diagHint := ""
 		var msgs []string
 		if parsedJSON && len(rep.Diagnostics) > 0 {
 			for i, d := range rep.Diagnostics {
-				if i == 0 {
-					if loc, ok := locMap[d.Line]; ok {
-						diagFile = loc.file
-						diagLine = loc.line
-					}
+				loc := sm.ResolveDiagnostic(d, f.Path)
+				where := d.Where
+				if where == "" {
+					where = d.Cex
 				}
-				m := d.Message
+				hint := adaptHintToAion(d.Hint)
+				msgClean := sm.rewriteGnoRefsInText(d.Message)
+				var mappedTrace []string
+				for _, tr := range d.Trace {
+					mappedTrace = append(mappedTrace, sm.rewriteGnoRefsInText(tr))
+				}
+				info.Diagnostics = append(info.Diagnostics, GnoproveMappedDiag{
+					Kind:     d.Kind,
+					Category: d.Category,
+					Rule:     d.Rule,
+					File:     loc.File,
+					Line:     loc.Line,
+					Col:      loc.Col,
+					EndCol:   loc.EndCol,
+					Func:     d.Func,
+					Message:  msgClean,
+					Where:    where,
+					Hint:     hint,
+					Trace:    mappedTrace,
+				})
+				if i == 0 {
+					if loc.File != "" {
+						diagFile = loc.File
+					}
+					if loc.Line > 0 {
+						col := loc.Col
+						if col <= 0 {
+							col = 1
+						}
+						diagSpan = Span{Line: loc.Line, Col: col, EndCol: loc.EndCol}
+					}
+					diagCex = parseGnoproveCounterexample(where)
+					diagHint = hint
+				}
+				m := msgClean
 				if d.Func != "" {
 					m = d.Func + ": " + m
 				}
-				if d.Cex != "" {
-					m = m + " [counterexample: " + d.Cex + "]"
+				if where != "" {
+					m = m + " [counterexample: " + where + "]"
 				}
 				msgs = append(msgs, m)
 			}
@@ -586,26 +643,32 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 			if comb == "" && runErr != nil {
 				comb = runErr.Error()
 			}
-			// Try to locate `unit.gno:<line>` in raw output to map back to .ao line.
+			// Locate `unit.gno:<line>` in raw output to map back to exact `.ao` span.
 			reLine := regexp.MustCompile(`unit\.gno:(\d+)`)
 			if m := reLine.FindStringSubmatch(comb); len(m) == 2 {
 				if n, err := strconv.Atoi(m[1]); err == nil {
-					if loc, ok := locMap[n]; ok {
-						diagFile = loc.file
-						diagLine = loc.line
+					if loc, ok := sm.LookupLine(n); ok {
+						diagFile = loc.File
+						col := loc.Col
+						if col <= 0 {
+							col = 1
+						}
+						diagSpan = Span{Line: loc.Line, Col: col, EndCol: loc.EndCol}
 					}
 				}
 			}
-			msgs = append(msgs, comb)
+			msgs = append(msgs, sm.rewriteGnoRefsInText(comb))
 		}
 		if parsedJSON && rep.Dropped > 0 && len(msgs) == 0 {
 			msgs = append(msgs, fmt.Sprintf("gnoprove dropped %d function(s) (verdict=%s)", rep.Dropped, rep.Verdict))
 		}
 		return nil, info, &Diagnostic{
-			ErrorCode: "E310_GNOPROVE_FAILED",
-			File:      diagFile,
-			Span:      Span{Line: diagLine, Col: 1},
-			Message:   "gnoprove (" + backend + ") verification failed: " + strings.Join(msgs, "; "),
+			ErrorCode:      "E310_GNOPROVE_FAILED",
+			File:           diagFile,
+			Span:           diagSpan,
+			Message:        "gnoprove (" + backend + ") verification failed: " + strings.Join(msgs, "; "),
+			Counterexample: diagCex,
+			SuggestedEdit:  diagHint,
 		}
 	}
 
