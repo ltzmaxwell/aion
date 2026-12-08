@@ -1,22 +1,25 @@
-# Active Milestone: M62 — Go/Gno Static Type Checker (`#6344` + `go/types` + Gno Deploy Gate) & Pre-Execution Gate (`3,085 / 4,480` Strict Clean, `0` Regressions)
+# Active Milestone: M63 — Real `MAXALLOC` Deep Accounting + Virtual Byte Buffers + Interrealm Security & Go/Gno Runtime Parity (`3,206 / 4,480` Strict Clean, `0` Regressions)
 
-**Status:** DONE (`130/130`, `METRIC=1.0000`, `0` leaks, `status: "proven"`, `caps strict`, `3,085 / 4,480 = 68.9%` strict Clean [`+92` net promotions, `0` regressions vs M61], `0 / 2,366` non-unused static false positives on valid Clean Go/Gno programs, `226 / 226 = 100.0%` PR `#6495`/`#6580` strict interrealm, `363 / 363 = 100.0%` `gocorpus_6344_compile`, `269 / 439 = 61.3%` `gocorpus_6344_errorcheck`, `264 / 483 = 54.7%` `gnovm_types`, `361 / 609 = 59.3%` `zrealm_general`)
+**Status:** DONE (`131/131`, `METRIC=1.0000`, `0` leaks, `status: "proven"`, `caps strict`, `3,206 / 4,480 = 71.6%` strict Clean [`+121` net promotions, `0` regressions vs M62], `226 / 226 = 100.0%` PR `#6495`/`#6580` strict interrealm, `363 / 363 = 100.0%` `gocorpus_6344_compile`, `402 / 427 = 94.1%` `gocorpus_6344_run`, `394 / 609 = 64.7%` `zrealm_general`, `284 / 483 = 58.8%` `gnovm_types`, `1,167 / 1,751 = 66.6%` `gnovm_top_general`)
 **Do not modify this file during an autoresearch run.**
 
 ## Goal
-Eliminate static type-checker false positives (`81 -> 0 / 2,366`), implement core `go/types` + `#6344` + Gno `gotypecheck.go` static checking rules in pure Aion (`packages/gnovm/types.ao`, `packages/gnovm/preprocess.ao`), and wire a sound pre-execution static gate (`tc_check_run_gate`) before `GnoBC` execution (`apps/gnovm-runner/main.ao`):
-1. **100% Soundness Sweep (`0 / 2,366` FPs):**
-   - Accurate `FuncLit` & package-func signatures in `tc_expr_type`, saved/restored `cur_fn_rets` & cloned `local_consts` in nested closures/blocks, `LabelStmt`/local `const`/`type`/named-return handling in `preprocess.ao`, `func init(cur realm)` legality, cross-package `/p/` & `/r/` interface resolution (`ext_pkgs`), `iota` const-group inheritance, `is_u64` unsigned 64-bit constant representation (`(1<<64) - k` valid for `uint64`, overflows `int64`), comma-ok `var a, ok = m[k]` typing, and named-string slicing type preservation.
-2. **Go/Gno Static Type-Checking Rules (`packages/gnovm/types.ao`, `preprocess.ao`):**
-   - Gno `cur` contextual keyword (`curReservedMsg`), `cur` reassignment & `&cur` refusal, and deploy-gate builtin shadowing (`builtin identifiers cannot be shadowed: <name>` — `.gno` only, preserving Go `.go` compatibility).
-   - Recursive foreign-realm value-hold deploy gate across structs, arrays, and package-level `var`/struct fields (allowing foreign slices/maps/interfaces/pointers).
-   - Go-spec untyped shift context typing (`float32(1<<x+2)` & `1.0<<x` refused; `float32(1<<x+int(1))` & `var m int = 1.0<<s` accepted), typed constant shift overflow, interface/float/struct/slice/map/func operator applicability, comparability (`can only be compared to nil`, `is not comparable`), slice-string conversion checks, 3-index slice bounds, pointer-receiver calls on unaddressable values, `range` target & key/value typing, non-interface type assertions, and local recursive types.
-3. **Pre-Execution Static Gate (`tc_check_run_gate` in `apps/gnovm-runner/main.ao`):**
-   - Rejects unambiguous compile-time type errors BEFORE any `GnoBC` bytecode executes while preserving zero regressions across all `3,085` strict Clean tests.
+Close the next major batch of real runtime, memory-accounting, interrealm-security, and Go/Gno execution capability gaps on `GnoBC`:
+1. **Unified `MAXALLOC` Deep Memory Accounting & O(1) Virtual Large Byte Buffers (`values.ao`, `machine.ao`, `bc_vm.ao`, `bc_persist.ao`):**
+   - Unified `m.max_alloc` / `m.alloc_bytes` + `m_charge_alloc` / `val_alloc_bytes` / `bc_type_alloc_bytes` directly on `GnoMachine` before `deploy_package` and across `zero_val_for_type`, `val_copy`, `make`, `BC_MAKE_SLICE`/`ARRAY`/`STRUCT`/`MAP`, `BC_DEFER`, `BC_CALL` frame stacks, `string([]byte)`, and string `+`/`+=`.
+   - O(1) zero-host-RAM virtual zero-filled byte arrays/slices/strings (`arr_cell == -2` for `N > 65536`), eliminating all `23+` 5-second `alloc_*` timeouts (`alloc_15*`–`alloc_32`, `alloc_2`, `alloc_8`, `alloc_11*`, `alloc_12`, `compute_map_key_exceed_alloc`, `zrealm_funcpkgpath_iface_big`) and cutting full 4,480-file audit time nearly in half (`45s -> 25s`).
+2. **Interrealm Security Guards & `chain/runtime.FuncPkgPath` (`callstart.ao`, `machine.ao`, `bc_vm.ao`, `types.ao`):**
+   - `refuse_lib_write` when `/p/` library code writes a realm object under by-value RO mode (`frame_ro_mode == 2`), `alloc_owner_pkg` preserving `frame_ro_pkg` ownership during uncrossed RO calls (`zrealm_entry_fresh_object`).
+   - Ephemeral `realm` value non-persistability (`cannot persist realm value`, including closure upvalue traversal via `check_no_realm_in_val` without over-marking locals as globals).
+   - Foreign-realm allocation refusal (`cannot allocate <r>.<T> in realm`), external-realm type conversion refusal (`illegal conversion to external realm type`), and source-side launder type-punning refusal (`illegal conversion of readonly or externally stored value`).
+   - Full `runtime.FuncPkgPath` support (top-level funcs, closures, bound methods, typed nil funcs, non-funcs, and lazy interface method values) plus `const address(...)` support (`tc_is_type_name`).
+3. **Go/Gno Runtime & Static Parity (`values.ao`, `machine.ao`, `bc_vm.ao`, `ast.ao`, `parser.ao`, `types.ao`):**
+   - Identity-based pointer map keys (`val_map_key` `ptr:<cell>` + `<nil>` for `map37.gno`), recursive `val_is_hashable` + `"func()"` closure types, `bytes.{Compare,Contains,HasPrefix,HasSuffix,Index,IndexByte}`, qualified `%T` formatting, `runtime error: division by zero`, and `errors.New` `InterfaceKind` preservation across `val_copy`.
+   - Iterative `GnoBC` call-frame depth raised to `16,384` (`issue16760`, `issue27278`, `issue4316`), recovered unnamed return zero values (`issue43835`), exact Go-spec per-`const`-block `GnoVarDecl.const_iota` (`issue52438`), and static `BigdecKind` bitwise/mod + multi-value `=` assignability checks in `types.ao`.
 
 ## Machine-Checkable Exit Criteria (`eval/verify.sh --milestone`)
-1. `aionc` builds cleanly into `./bin/aionc` and `packages/gnovm` certifies `"status": "proven"` under `caps strict`.
-2. **Zero regressions:** all M1–M61 gates remain green (`0` Perceus RC leaks, `0` drift across all 4,480 files).
-3. **M62 gate (`PASSED == TOTAL`, `TOTAL >= 130`):**
-   - **Gate 176 (`eval/ref_m62.py`):** Verifies `packages/gnovm` certificate (`status: "proven"`, `0` unsafe fns), Gno `cur` keyword / rebind / `&cur` / builtin shadowing (`.gno` vs `.go`), Go-spec untyped shift context rules, interface operator refusal, unaddressable pointer-receiver refusal, `u64` constant overflow, local recursive type refusal, `>= 3,085 / 4,480` strict Clean, `226 / 226` strict interrealm, `363 / 363` compile, and `0` Perceus RC leaks.
+1. `aionc` builds cleanly into `./bin/aionc` and `packages/gnovm` certifies `"status": "proven"` under `caps strict` (`0` unsafe functions).
+2. **Zero regressions:** all M1–M62 gates remain green (`0` Perceus RC leaks, `0` drift across all 4,480 files).
+3. **M63 gate (`PASSED == TOTAL`, `TOTAL >= 131`):**
+   - **Gate 177 (`eval/ref_m63.py`):** Verifies `packages/gnovm` certificate (`status: "proven"`, `0` unsafe fns), fast deep `MAXALLOC` traps (`alloc_2`, `alloc_8`, `alloc_15a`, `alloc_26`, `alloc_29c`), `ptrmap` identity keys + `map37` + recursive `val_is_hashable`, `bytes.*` + `%T` + `div0` + `errors.New` `InterfaceKind`, `zrealm` security guards (`FuncPkgPath`, ephemeral `realm` persistence, launder type-pun, foreign-realm alloc/conv), deep iterative recursion (`depth=2500`), recovered unnamed zero returns, per-`const` `iota` reset, `>= 3,206 / 4,480` strict Clean, `226 / 226` strict interrealm, `363 / 363` compile, `>= 402 / 427` gocorpus run, and `0` Perceus RC leaks.
 4. Full evaluation completes in `<= 420000 ms` (`COMPILE_MS <= 420000`).
