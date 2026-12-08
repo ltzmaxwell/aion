@@ -1449,10 +1449,17 @@ if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
   PASSED=$((PASSED + 1))
 fi
 
-# --- Gate 178: M64 — Static/Deploy-Gate Parity, Go-Spec Shift/Const/Alias/Ambiguity Checks & GnoBC Runtime Parity (>= 3,307/4,480) ---
+# --- Gate 178: M64 — Static/Deploy-Gate Parity, Go-Spec Shift/Const/Alias/Ambiguity Checks & GnoBC Runtime Parity (>= 3,320/4,480) ---
 TOTAL=$((TOTAL + 1))
 if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
    && python3 eval/ref_m64.py 178 "$M33_DIR/gnovm_runner" "$GNOVM_CERT" >/dev/null 2>&1; then
+  PASSED=$((PASSED + 1))
+fi
+
+# --- Gate 179: M65 — Elided Map Literals, Real Map Keys/NaN, Init-Order, Interrealm S3u/Import-Tree, Time, Comparability & Static Parity (>= 3,456/4,480) ---
+TOTAL=$((TOTAL + 1))
+if [[ "$M32_CERT_OK" -eq 1 && -x "$M33_DIR/gnovm_runner" ]] \
+   && python3 eval/ref_m65.py 179 "$M33_DIR/gnovm_runner" "$GNOVM_CERT" >/dev/null 2>&1; then
   PASSED=$((PASSED + 1))
 fi
 
