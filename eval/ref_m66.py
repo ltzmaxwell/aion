@@ -257,23 +257,69 @@ def main() -> None:
     total_vpr = gp_gnovm["vpr_lines"] + gp_tm2["vpr_lines"] + gp_sdk["vpr_lines"]
     total_target_fns = len(TCB_FNS) + len(TM2_FNS) + len(AIONLAND_FNS)
 
-    # 2. Spec mutation-strength check (`--gnoprove-mutate`) on verified VM kernels
-    mut_cmd = [
-        AIONC, "check", "--gnoprove", "--report", "--json",
-        "--gnoprove-mutate", "--gnoprove-mutate-limit", "6",
-        "--dep-cert", AVL_CERT,
-        "--gnoprove-fn", "bc_shift_amount_ok,bc_str_slice_bounds_ok,bc_heap_idx_ok",
-        os.path.join(ROOT, "packages", "gnovm"),
+    # 2. Multi-pillar spec mutation-strength suite (`--gnoprove-mutate`) across 4 core live TCB pillars
+    mut_suites = [
+        ("vm_bounds_stack", "packages/gnovm", [AVL_CERT], "bc_verify_stack_transition,bc_str_slice_bounds_ok,bc_heap_idx_ok,bc_shift_amount_ok", 8, 80.0),
+        ("banker_persist", "packages/gnovm", [AVL_CERT], "bc_banker_transfer_checked,bc_tx_apply_rollback,bc_tx_storage_charge", 8, 80.0),
+        ("interrealm_tc", "packages/gnovm", [AVL_CERT], "call_start_sec_enter,ro_write_permitted,tc_block_depth_ok", 8, 80.0),
+        ("tm2_bft_quorum", "packages/tm2", [AVL_CERT, BINARY_CERT, CRYPTO_CERT], "bft_has_quorum_bool,bft_quorum_intersection_theorem", 6, 80.0),
     ]
-    mres_s = subprocess.run(mut_cmd, capture_output=True, text=True, timeout=180)
-    if mres_s.returncode != 0:
-        raise SystemExit(f"M66 FAIL: --gnoprove-mutate failed:\n{mres_s.stdout}\n{mres_s.stderr}")
-    mrep = json.loads(mres_s.stdout)
-    mut_info = mrep.get("prover_info", {}).get("gnoprove", {}).get("mutation", {})
-    if mut_info.get("evaluated", 0) < 4 or mut_info.get("kill_rate", 0) < 80.0:
-        raise SystemExit(f"M66 FAIL: expected >= 80% mutant kill rate, got {mut_info}")
+    mut_killed_tot = 0
+    mut_eval_tot = 0
+    for label, pkg_rel, dep_certs, fn_csv, limit, min_rate in mut_suites:
+        mut_cmd = [
+            AIONC, "check", "--gnoprove", "--report", "--json",
+            "--gnoprove-mutate", "--gnoprove-mutate-limit", str(limit),
+        ]
+        for dc in dep_certs:
+            mut_cmd.extend(["--dep-cert", dc])
+        mut_cmd.extend(["--gnoprove-fn", fn_csv, os.path.join(ROOT, pkg_rel)])
+        mres_s = subprocess.run(mut_cmd, capture_output=True, text=True, timeout=240)
+        if mres_s.returncode != 0:
+            raise SystemExit(f"M66 FAIL ({label} mutate): {mres_s.stdout}\n{mres_s.stderr}")
+        mrep = json.loads(mres_s.stdout)
+        mi = mrep.get("prover_info", {}).get("gnoprove", {}).get("mutation", {})
+        ev = mi.get("evaluated", 0)
+        kl = mi.get("killed", 0)
+        kr = mi.get("kill_rate", 0.0)
+        if ev < 2 or kr < min_rate:
+            raise SystemExit(f"M66 FAIL ({label} mutate): expected >= {min_rate}% kill rate, got {mi}")
+        mut_killed_tot += kl
+        mut_eval_tot += ev
 
-    # 3. Negative soundness probe: overflow bug MUST be caught and rejected by Silicon+Z3
+    # 3. Anti-shadow-model live-wiring audit: every core runtime TCB kernel MUST have a live caller in packages/gnovm
+    live_wiring_checks = [
+        ("bc_verify_program(", "packages/gnovm/bc_vm.ao"),
+        ("bc_gas_charge(", "packages/gnovm/bc_vm.ao"),
+        ("bc_alloc_charge(", "packages/gnovm/values.ao"),
+        ("bc_frame_depth_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_safe_div_i64(", "packages/gnovm/bc_vm.ao"),
+        ("bc_safe_mod_i64(", "packages/gnovm/bc_vm.ao"),
+        ("bc_slice_bounds_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_str_slice_bounds_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_heap_idx_ok(", "packages/gnovm/values.ao"),
+        ("bc_shift_amount_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_array_alloc_bytes_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_str_concat_len_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_jump_patch_ok(", "packages/gnovm/bc_compiler.ao"),
+        ("bc_defer_depth_ok(", "packages/gnovm/bc_vm.ao"),
+        ("bc_verify_stack_transition(", "packages/gnovm/bc_vm.ao"),
+        ("bc_tx_apply_rollback(", "packages/gnovm/bc_persist.ao"),
+        ("bc_tx_apply_commit(", "packages/gnovm/bc_persist.ao"),
+        ("bc_banker_transfer_checked(", "packages/gnovm/persist.ao"),
+        ("call_start_sec_leave(", "packages/gnovm/callstart.ao"),
+        ("pp_charge_node_gas(", "packages/gnovm/preprocess.ao"),
+        ("store_next_stamp_safe(", "packages/gnovm/store.ao"),
+        ("store_pkg_seq_bump(", "packages/gnovm/store.ao"),
+    ]
+    for call_tok, rel_file in live_wiring_checks:
+        txt = open(os.path.join(ROOT, rel_file)).read()
+        # Must appear outside its own `func <name>(` definition
+        cnt = txt.count(call_tok) - txt.count("func " + call_tok)
+        if cnt < 1:
+            raise SystemExit(f"M66 FAIL: verified kernel {call_tok} is NOT wired live in {rel_file}")
+
+    # 4. Negative soundness probe: overflow bug MUST be caught and rejected by Silicon+Z3
     mutant_src = """package main
 
 type Pair struct {
@@ -313,12 +359,14 @@ func bad_transfer(mut bp Pair, amt i64) i64
         if rr.returncode != 0 or "leak" in rr.stderr:
             raise SystemExit(f"M66 FAIL: live runner failed on {rel}: rc={rr.returncode}\n{rr.stdout}\n{rr.stderr}")
 
+    mut_pct = (100.0 * mut_killed_tot / mut_eval_tot) if mut_eval_tot else 0.0
     print(
-        f"PASS: Gate 180 (M66 Full gnoprove v0.6.x & VM/Consensus/SDK TCB Proofs: "
+        f"PASS: Gate 180 (M66 Full gnoprove v0.6.x & Live-Wired VM/Consensus/SDK TCB Proofs: "
         f"{total_target_fns}/{total_target_fns} fns verified across 10 pillars "
         f"[gnovm={len(TCB_FNS)}, tm2={len(TM2_FNS)}, aionland={len(AIONLAND_FNS)}], "
-        f"{total_vpr} Viper LOC, overflow+vacuity+strict_ai=true, "
-        f"mutate={mut_info['killed']}/{mut_info['evaluated']}({mut_info['kill_rate']:.1f}%), "
+        f"{total_vpr} Viper LOC, {len(live_wiring_checks)}/{len(live_wiring_checks)} live-wired kernels, "
+        f"overflow+vacuity+strict_ai=true, "
+        f"4-pillar mutate={mut_killed_tot}/{mut_eval_tot}({mut_pct:.1f}%), "
         f"overflow mutant rejected, live runner 0 leaks)"
     )
 

@@ -10,7 +10,7 @@ type Account struct {
 
 func credit(mut a Account, amt i64) i64
     requires amt > 0
-    ensures  result == a.balance + amt
+    ensures  result == old(a.balance) + amt
 {
     a.balance = a.balance + amt
     return a.balance

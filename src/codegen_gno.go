@@ -1009,7 +1009,7 @@ func (g *gnogen) expr(e Expr) string {
 			}
 			return fmt.Sprintf("(!(%s) || (%s))", g.expr(ex.Left), g.expr(ex.Right))
 		}
-		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParen(ex.Right, ex.Op))
+		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 	case *QuantExpr:
 		return g.quantExpr(ex)
 	case *FieldExpr:
@@ -1206,6 +1206,13 @@ func (g *gnogen) findQuantTriggers(v string, exprs ...Expr) []string {
 
 func (g *gnogen) exprParen(e Expr, parentOp string) string {
 	if b, ok := e.(*BinaryExpr); ok && opPrec(b.Op) < opPrec(parentOp) {
+		return "(" + g.expr(e) + ")"
+	}
+	return g.expr(e)
+}
+
+func (g *gnogen) exprParenRight(e Expr, parentOp string) string {
+	if b, ok := e.(*BinaryExpr); ok && opPrec(b.Op) <= opPrec(parentOp) {
 		return "(" + g.expr(e) + ")"
 	}
 	return g.expr(e)

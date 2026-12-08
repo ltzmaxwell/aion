@@ -96,8 +96,8 @@ def check_mutations(avl_cert: str, crypto_cert: str, binary_cert: str, tm2_cert:
     run_mutation(
         os.path.join(ROOT, "packages", "gnovm"),
         "callstart.ao",
-        "if !is_global && obj_gen == frame_gen && obj_gen > 0 {",
-        "if obj_gen == frame_gen && obj_gen > 0 {",
+        "    if is_global {\n        return false\n    }",
+        "    if false {\n        return false\n    }",
         ["--dep-cert", avl_cert],
         "ro_write_permitted",
         lambda cex: cex.get("is_global") is True,

@@ -918,26 +918,6 @@ func (p *prover) proveFn(fn *FnDecl) {
 					env["result"] = rp.ret
 				}
 				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts)
-				// Backwards compatibility for legacy Aion `ensures` without `old(...)` that
-				// reference `mut` struct fields in pre-state (matching C runtime `g.usePre = true`).
-				if p.diag != nil && !exprHasOld(ct.Expr) {
-					savedDiag := p.diag
-					p.diag = nil
-					preEnv := p.paramEnv(fn)
-					if len(rp.rets) > 0 {
-						for i, rl := range rp.rets {
-							preEnv[fmt.Sprintf("r%d", i)] = rl
-						}
-					} else {
-						preEnv["result"] = rp.ret
-					}
-					fStr2, st2, z32 := p.judgeContractExpr(ct.Expr, preEnv, ct.Span, fn, rp.bx, rp.facts)
-					if p.diag == nil && st2 == "proven" {
-						fStr, st, z3 = fStr2, st2, z32
-					} else {
-						p.diag = savedDiag
-					}
-				}
 				if p.diag != nil {
 					return
 				}

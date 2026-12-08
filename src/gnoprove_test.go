@@ -126,3 +126,61 @@ func bump_map(mut m Map[str, i64], k str) i64
 		}
 	}
 }
+
+func TestGnoParenRightAndCPostStateEnsures(t *testing.T) {
+	src := `package test
+type Sec struct {
+	depth i64
+}
+
+func restore_depth(mut st Sec, target i64) i64
+	requires target >= 0
+	ensures st.depth == target
+	ensures result == 1
+{
+	st.depth = target
+	return 1
+}
+
+func sub_assoc(a i64, b i64, c i64) i64
+	requires b >= c
+	requires a >= b - c
+	ensures result == a - (b - c)
+{
+	return a - (b - c)
+}
+
+func main() i64 {
+	var st Sec = Sec{depth: 0}
+	_ = restore_depth(mut st, 3)
+	return sub_assoc(10, 5, 2)
+}
+`
+	f, diag := parseFile("test_paren_post.ao", src)
+	if diag != nil {
+		t.Fatalf("parseFile failed: %s", diag.Message)
+	}
+	if diag := checkFile(f); diag != nil {
+		t.Fatalf("checkFile failed: %s", diag.Message)
+	}
+	if _, diag := proveFile(f); diag != nil {
+		t.Fatalf("proveFile failed: %s", diag.Message)
+	}
+	gno, err := emitGnoWithOptions(f, GnoEmitOptions{ForVerify: true})
+	if err != nil {
+		t.Fatalf("emitGnoWithOptions failed: %v", err)
+	}
+	if !strings.Contains(gno, "a - (b - c)") {
+		t.Fatalf("expected right-hand parens preserved as `a - (b - c)`, got:\n%s", gno)
+	}
+	csrc, err := genC(f)
+	if err != nil {
+		t.Fatalf("genC failed: %v", err)
+	}
+	if strings.Contains(csrc, "_pre_st->depth") {
+		t.Fatalf("ensures without old() must check post-state st->depth, not _pre_st->depth:\n%s", csrc)
+	}
+	if !strings.Contains(csrc, "st->depth") {
+		t.Fatalf("expected post-state st->depth check in C codegen:\n%s", csrc)
+	}
+}
