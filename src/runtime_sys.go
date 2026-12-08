@@ -547,8 +547,69 @@ static AionSliceStr aion_dir_list(AionStr path) {
 }
 
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static volatile sig_atomic_t aion_sig_shutdown_flag = 0;
+static void aion_sig_shutdown_handler(int sig) {
+    (void)sig;
+    aion_sig_shutdown_flag = 1;
+}
+static int64_t aion_sig_trap_shutdown(void) {
+    aion_sig_shutdown_flag = 0;
+    signal(SIGINT, aion_sig_shutdown_handler);
+    signal(SIGTERM, aion_sig_shutdown_handler);
+    return 0;
+}
+static int64_t aion_sig_shutdown_requested(void) {
+    return aion_sig_shutdown_flag ? 1LL : 0LL;
+}
+
+static AionStr aion_env_get(AionStr key) {
+    if (!key.data || key.len <= 0) return aion_str_lit("");
+    const char* v = getenv(key.data);
+    if (!v) return aion_str_lit("");
+    int64_t n = (int64_t)strlen(v);
+    AionStr out = aion_str_alloc(n);
+    if (n > 0) memcpy((char*)out.data, v, (size_t)n);
+    return out;
+}
+
+static int aion_env_has(AionStr key) {
+    if (!key.data || key.len <= 0) return 0;
+    return getenv(key.data) != NULL ? 1 : 0;
+}
+
+static int64_t aion_file_rename(AionStr oldp, AionStr newp) {
+    if (!oldp.data || !newp.data) return -1;
+    return rename(oldp.data, newp.data) == 0 ? 0LL : -1LL;
+}
+
+static int64_t aion_file_remove(AionStr p) {
+    if (!p.data) return -1;
+    return remove(p.data) == 0 ? 0LL : -1LL;
+}
+
+static int64_t aion_dir_mkdir_all(AionStr p) {
+    if (!p.data || p.len <= 0) return -1;
+    char* tmp = (char*)malloc((size_t)p.len + 1);
+    if (!tmp) return -1;
+    memcpy(tmp, p.data, (size_t)p.len);
+    tmp[p.len] = '\0';
+    for (int64_t i = 1; i < p.len; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            mkdir(tmp, 0755);
+            tmp[i] = '/';
+        }
+    }
+    int rc = mkdir(tmp, 0755);
+    struct stat st;
+    int ok = (rc == 0 || (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)));
+    free(tmp);
+    return ok ? 0LL : -1LL;
+}
 
 static int64_t aion_file_open(AionStr path, int64_t mode) {
     int flags = O_RDONLY;

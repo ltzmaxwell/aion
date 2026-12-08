@@ -44,10 +44,24 @@ func isImpureBuiltin(name string) bool {
 		strings.HasPrefix(name, "tcp_") || strings.HasPrefix(name, "time_") ||
 		strings.HasPrefix(name, "sleep_") || strings.HasPrefix(name, "thread_") ||
 		strings.HasPrefix(name, "mutex_") || strings.HasPrefix(name, "chan_") ||
+		strings.HasPrefix(name, "sig_") || strings.HasPrefix(name, "env_") ||
+		strings.HasPrefix(name, "csprng_") ||
 		strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "args_") {
 		return true
 	}
 	return false
+}
+
+// isAmbientImpureBuiltin returns true for ambient side-effecting builtins forbidden in
+// `--strict-caps` mode. Typed operations on already-held `Chan[T]` / `Mutex[T]` handles
+// are object-capability operations and are allowed when the handle is passed explicitly.
+func isAmbientImpureBuiltin(name string) bool {
+	switch name {
+	case "chan_send", "chan_try_send", "chan_recv", "chan_try_recv", "chan_recv_timeout",
+		"chan_close", "chan_len", "chan_select", "mutex_get", "mutex_set":
+		return false
+	}
+	return isImpureBuiltin(name)
 }
 
 // checkPureTransitive verifies that a @pure function does not directly or transitively
@@ -1740,7 +1754,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_mutex:") {
 			return TypeRef{Name: "Mutex", DType: strings.TrimPrefix(ex.Callee, "make_mutex:"), Span: ex.Span}, nil
 		}
-		if c.strictCaps && isImpureBuiltin(ex.Callee) {
+		if c.strictCaps && isAmbientImpureBuiltin(ex.Callee) {
 			ticket := capTicketForBuiltin(ex.Callee)
 			fnName := "this function"
 			if c.cur != nil && c.cur.Name != "" {
@@ -1765,8 +1779,12 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "str_cmp":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text", "chan_recv_str":
+		case "args_get", "str_concat", "str_slice", "i64_to_str", "bytes_to_str", "sha256_hex", "ed25519_pubkey", "ed25519_sign", "tcp_read", "file_read_text", "chan_recv_str", "env_get":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
+		case "env_has":
+			return TypeRef{Name: "bool", Span: ex.Span}, nil
+		case "sig_trap_shutdown", "sig_shutdown_requested", "file_rename", "file_remove", "dir_mkdir_all":
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "thread_spawn":
 			if len(argTypes) >= 1 {
 				if fl, ok := args[0].Expr.(*FnLitExpr); ok {
@@ -1886,7 +1904,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "map_has":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "make_slice_u8", "slice_u8", "str_to_bytes", "file_pread":
+		case "make_slice_u8", "slice_u8", "str_to_bytes", "file_pread", "csprng_bytes":
 			return TypeRef{Name: "Slice", DType: "u8", Span: ex.Span}, nil
 		case "make_slice_i64", "slice_i64":
 			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil

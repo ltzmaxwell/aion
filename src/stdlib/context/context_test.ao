@@ -1,0 +1,26 @@
+package context
+
+func test_context_cancel_deadline_and_select() {
+    // 1. Explicit cancellation across threads wakes chan_select immediately
+    c1 := ctx_with_cancel()
+    assert(!ctx_is_done(c1) && ctx_err(c1) == "", "fresh ctx active")
+    assert(ctx_remaining(c1) == -1, "no deadline => -1")
+
+    canceler := thread_spawn(func() i64 {
+        _ = sleep_ms(10)
+        _ = ctx_cancel(c1, "node shutdown")
+        return 0
+    })
+    work_ch := make(Chan[i64], 1)
+    idx := chan_select(2000, ctx_done(c1), work_ch)
+    assert(idx == 0, "select woke on ctx_done")
+    assert(ctx_is_done(c1) && ctx_err(c1) == "node shutdown", "ctx canceled with reason")
+    assert(thread_join(canceler) == 0, "join canceler")
+
+    // 2. Timeout context expires cleanly without background threads
+    c2 := ctx_with_timeout(20)
+    assert(!ctx_is_done(c2), "timeout ctx initially active")
+    assert(ctx_wait(c2, 500), "ctx_wait observes deadline expiry")
+    assert(ctx_err(c2) == "context deadline exceeded", "deadline exceeded error")
+    assert(ctx_remaining(c2) == 0, "remaining == 0 after expiry")
+}

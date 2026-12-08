@@ -515,6 +515,7 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 	// Self-heal if the persistent warm Silicon JVM container ran out of heap or exited mid-batch:
 	// restart the warm container once and retry cleanly.
 	if cfg.Warm && (strings.Contains(stdout.String()+stderr.String(), "the backend reported nothing to read") ||
+		strings.Contains(stdout.String()+stderr.String(), "start warm silicon container") ||
 		strings.Contains(stdout.String()+stderr.String(), ": EOF")) {
 		stopCmd := exec.Command(bin, "-warm-stop")
 		stopCmd.Env = gnoproveEnv()

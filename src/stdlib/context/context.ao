@@ -1,0 +1,140 @@
+package context
+
+// Cooperative cancellation & deadline Context for TM2 reactors and RPC handlers.
+// Zero background threads: `ctx_done(c)` plugs directly into `chan_select(ctx_remaining_ms(c), ctx_done(c), ...)`.
+
+// Verified deadline remaining-time calculation (overflow-free, non-negative).
+func remaining_ms_calc(now_ms i64, deadline_ms i64) i64
+    nopanic
+    requires now_ms >= 0 && deadline_ms >= 0
+    ensures result >= 0
+    ensures now_ms >= deadline_ms ==> result == 0
+    ensures now_ms < deadline_ms ==> result == deadline_ms - now_ms
+{
+    if now_ms >= deadline_ms {
+        return 0
+    }
+    return deadline_ms - now_ms
+}
+
+type CtxState struct {
+    canceled     i64
+    err          str
+    has_deadline i64
+    deadline_ms  i64
+}
+
+type Context struct {
+    mu   Mutex[CtxState]
+    done Chan[i64]
+}
+
+func ctx_background() Context {
+    return Context{
+        mu: make(Mutex[CtxState], CtxState{canceled: 0, err: "", has_deadline: 0, deadline_ms: 0}),
+        done: make(Chan[i64], 1),
+    }
+}
+
+func ctx_with_cancel() Context {
+    return ctx_background()
+}
+
+func ctx_with_deadline(deadline_ms i64) Context {
+    var dl i64 = deadline_ms
+    if dl < 0 {
+        dl = 0
+    }
+    return Context{
+        mu: make(Mutex[CtxState], CtxState{canceled: 0, err: "", has_deadline: 1, deadline_ms: dl}),
+        done: make(Chan[i64], 1),
+    }
+}
+
+func ctx_with_timeout(timeout_ms i64) Context {
+    var t i64 = timeout_ms
+    if t < 0 {
+        t = 0
+    }
+    return ctx_with_deadline(time_ms() + t)
+}
+
+func ctx_cancel(ctx Context, reason str) bool {
+    var msg str = reason
+    if len(msg) == 0 {
+        msg = "context canceled"
+    }
+    var changed bool = false
+    with mut st := ctx.mu {
+        if st.canceled == 0 {
+            st.canceled = 1
+            st.err = msg
+            changed = true
+        }
+    }
+    if changed {
+        _ = chan_close(ctx.done)
+    }
+    return changed
+}
+
+func ctx_done(ctx Context) Chan[i64] {
+    return ctx.done
+}
+
+// ctx_remaining returns milliseconds until deadline (-1 if no deadline, 0 if expired/canceled).
+func ctx_remaining(ctx Context) i64 {
+    st := mutex_get(ctx.mu)
+    if st.canceled == 1 {
+        return 0
+    }
+    if st.has_deadline == 0 {
+        return -1
+    }
+    now := time_ms()
+    dl := st.deadline_ms
+    if now < 0 {
+        return 0
+    }
+    if dl < 0 {
+        return 0
+    }
+    return remaining_ms_calc(now, dl)
+}
+
+func ctx_is_done(ctx Context) bool {
+    st := mutex_get(ctx.mu)
+    if st.canceled == 1 {
+        return true
+    }
+    if st.has_deadline == 1 {
+        now := time_ms()
+        if now >= st.deadline_ms {
+            _ = ctx_cancel(ctx, "context deadline exceeded")
+            return true
+        }
+    }
+    return false
+}
+
+func ctx_err(ctx Context) str {
+    if ctx_is_done(ctx) {
+        st := mutex_get(ctx.mu)
+        return st.err
+    }
+    return ""
+}
+
+// ctx_wait blocks until `ctx` is canceled or its deadline expires (or `max_wait_ms` elapses).
+func ctx_wait(ctx Context, max_wait_ms i64) bool {
+    if ctx_is_done(ctx) {
+        return true
+    }
+    rem := ctx_remaining(ctx)
+    var wait_ms i64 = max_wait_ms
+    if rem >= 0 && (wait_ms < 0 || rem < wait_ms) {
+        wait_ms = rem
+    }
+    _, _ = chan_recv_timeout(ctx.done, wait_ms)
+    return ctx_is_done(ctx)
+}

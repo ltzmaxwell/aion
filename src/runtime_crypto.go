@@ -324,4 +324,20 @@ static int64_t aion_ed25519_verify(AionStr pub_hex, AionStr msg, AionStr sig_hex
     for (int i = 0; i < 32; i++) diff |= (uint32_t)(t[i] ^ sig[i]);
     return diff == 0 ? 1 : 0;
 }
+
+static AionSliceU8 aion_csprng_bytes(int64_t n) {
+    if (n <= 0) return AionSliceU8_new(0);
+    if (n > 16777216) aion_fail("csprng_bytes: length exceeds 16 MiB limit");
+    AionSliceU8 out = AionSliceU8_new(n);
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    arc4random_buf(out->data, (size_t)n);
+#else
+    FILE* ur = fopen("/dev/urandom", "rb");
+    if (!ur) aion_fail("csprng_bytes: cannot open /dev/urandom");
+    size_t got = fread(out->data, 1, (size_t)n, ur);
+    fclose(ur);
+    if (got != (size_t)n) aion_fail("csprng_bytes: short read from /dev/urandom");
+#endif
+    return out;
+}
 `

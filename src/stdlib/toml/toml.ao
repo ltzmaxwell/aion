@@ -1,0 +1,436 @@
+package toml
+
+// Practical TOML v1.0 parser for TM2/GnoVM node configuration (`config.toml`).
+// Supports [section] / [section.sub] tables, # comments, quoted/literal strings with escapes,
+// integers (with `_` separators), booleans, and string arrays (single- and multi-line).
+
+const KIND_STR i64 = 1
+const KIND_INT i64 = 2
+const KIND_BOOL i64 = 3
+const KIND_LIST i64 = 4
+
+// Verified substring slice guard for TOML lexing.
+func slice_bounds_ok(lo i64, hi i64, n i64) bool
+    nopanic
+    requires n >= 0
+    ensures !result || (lo >= 0 && hi >= lo && hi <= n)
+    ensures result || lo < 0 || hi < lo || hi > n
+{
+    if lo < 0 {
+        return false
+    }
+    if hi < lo {
+        return false
+    }
+    if hi > n {
+        return false
+    }
+    return true
+}
+
+type TomlDoc struct {
+    strs  Map[str, str]
+    ints  Map[str, i64]
+    bools Map[str, i64]
+    lists Map[str, str]
+    kinds Map[str, i64]
+}
+
+func doc_new() TomlDoc {
+    return TomlDoc{
+        strs: make(Map[str, str]),
+        ints: make(Map[str, i64]),
+        bools: make(Map[str, i64]),
+        lists: make(Map[str, str]),
+        kinds: make(Map[str, i64]),
+    }
+}
+
+func is_ws(b i64) bool {
+    return b == 32 || b == 9 || b == 13 || b == 10
+}
+
+func trim_ws(s str) str {
+    n := len(s)
+    var lo i64 = 0
+    for lo < n && is_ws(str_byte(s, lo)) {
+        lo = lo + 1
+    }
+    var hi i64 = n
+    for hi > lo && is_ws(str_byte(s, hi - 1)) {
+        hi = hi - 1
+    }
+    if !slice_bounds_ok(lo, hi, n) {
+        return ""
+    }
+    return str_slice(s, lo, hi)
+}
+
+func strip_comment(line str) str {
+    n := len(line)
+    var in_dq i64 = 0
+    var in_sq i64 = 0
+    var i i64 = 0
+    for i < n {
+        b := str_byte(line, i)
+        if in_dq == 1 {
+            if b == 92 && i + 1 < n {
+                i = i + 2
+                continue
+            }
+            if b == 34 {
+                in_dq = 0
+            }
+        } else if in_sq == 1 {
+            if b == 39 {
+                in_sq = 0
+            }
+        } else {
+            if b == 34 {
+                in_dq = 1
+            } else if b == 39 {
+                in_sq = 1
+            } else if b == 35 {
+                return str_slice(line, 0, i)
+            }
+        }
+        i = i + 1
+    }
+    return line
+}
+
+func unescape_dq(s str) (str, bool) {
+    n := len(s)
+    if n < 2 || str_byte(s, 0) != 34 || str_byte(s, n - 1) != 34 {
+        return "", false
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 1
+    for i < n - 1 {
+        b := str_byte(s, i)
+        if b == 92 && i + 1 < n - 1 {
+            nxt := str_byte(s, i + 1)
+            if nxt == 110 {
+                push(mut out, u8(10))
+            } else if nxt == 116 {
+                push(mut out, u8(9))
+            } else if nxt == 114 {
+                push(mut out, u8(13))
+            } else if nxt == 34 {
+                push(mut out, u8(34))
+            } else if nxt == 92 {
+                push(mut out, u8(92))
+            } else {
+                push(mut out, u8(nxt))
+            }
+            i = i + 2
+            continue
+        }
+        push(mut out, u8(b))
+        i = i + 1
+    }
+    return bytes_to_str(out), true
+}
+
+func parse_toml_int(s str) (i64, bool) {
+    n := len(s)
+    if n == 0 {
+        return 0, false
+    }
+    var i i64 = 0
+    var neg i64 = 0
+    if str_byte(s, 0) == 45 {
+        neg = 1
+        i = 1
+    } else if str_byte(s, 0) == 43 {
+        i = 1
+    }
+    if i >= n {
+        return 0, false
+    }
+    var acc i64 = 0
+    var digits i64 = 0
+    for i < n {
+        b := str_byte(s, i)
+        if b == 95 {
+            i = i + 1
+            continue
+        }
+        if b < 48 || b > 57 {
+            return 0, false
+        }
+        acc = acc * 10 + (b - 48)
+        digits = digits + 1
+        i = i + 1
+    }
+    if digits == 0 {
+        return 0, false
+    }
+    if neg == 1 {
+        return 0 - acc, true
+    }
+    return acc, true
+}
+
+func parse_str_array(raw str) (str, bool) {
+    n := len(raw)
+    if n < 2 || str_byte(raw, 0) != 91 || str_byte(raw, n - 1) != 93 {
+        return "", false
+    }
+    inner := trim_ws(str_slice(raw, 1, n - 1))
+    if len(inner) == 0 {
+        return "", true
+    }
+    // Encode list items separated by ASCII unit separator (0x1f).
+    var enc []u8 = make([]u8, 0)
+    var count i64 = 0
+    var i i64 = 0
+    in_len := len(inner)
+    for i < in_len {
+        for i < in_len && (is_ws(str_byte(inner, i)) || str_byte(inner, i) == 44) {
+            i = i + 1
+        }
+        if i >= in_len {
+            break
+        }
+        q := str_byte(inner, i)
+        if q != 34 && q != 39 {
+            return "", false
+        }
+        start := i
+        i = i + 1
+        for i < in_len {
+            b := str_byte(inner, i)
+            if q == 34 && b == 92 && i + 1 < in_len {
+                i = i + 2
+                continue
+            }
+            if b == q {
+                i = i + 1
+                break
+            }
+            i = i + 1
+        }
+        tok := str_slice(inner, start, i)
+        var item str = ""
+        if q == 34 {
+            u, uok := unescape_dq(tok)
+            if !uok {
+                return "", false
+            }
+            item = u
+        } else {
+            if len(tok) < 2 {
+                return "", false
+            }
+            item = str_slice(tok, 1, len(tok) - 1)
+        }
+        if count > 0 {
+            push(mut enc, u8(31))
+        }
+        ib := str_to_bytes(item)
+        var j i64 = 0
+        for j < len(ib) {
+            push(mut enc, ib[j])
+            j++
+        }
+        count = count + 1
+    }
+    return bytes_to_str(enc), true
+}
+
+func split_lines(src str) []str {
+    var out []str = make([]str, 0)
+    n := len(src)
+    var start i64 = 0
+    var i i64 = 0
+    for i < n {
+        if str_byte(src, i) == 10 {
+            push(mut out, str_slice(src, start, i))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start <= n {
+        push(mut out, str_slice(src, start, n))
+    }
+    return out
+}
+
+func find_eq(s str) i64 {
+    n := len(s)
+    var in_dq i64 = 0
+    var in_sq i64 = 0
+    var i i64 = 0
+    for i < n {
+        b := str_byte(s, i)
+        if in_dq == 1 {
+            if b == 34 { in_dq = 0 }
+        } else if in_sq == 1 {
+            if b == 39 { in_sq = 0 }
+        } else {
+            if b == 34 {
+                in_dq = 1
+            } else if b == 39 {
+                in_sq = 1
+            } else if b == 61 {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// parse decodes a TOML document into `TomlDoc`, returning `(doc, "")` on success.
+func parse(src str) (TomlDoc, str) {
+    var doc TomlDoc = doc_new()
+    var section str = ""
+    lines := split_lines(src)
+    var idx i64 = 0
+    for idx < len(lines) {
+        line := trim_ws(strip_comment(lines[idx]))
+        idx = idx + 1
+        if len(line) == 0 {
+            continue
+        }
+        if str_byte(line, 0) == 91 && str_byte(line, len(line) - 1) == 93 {
+            section = trim_ws(str_slice(line, 1, len(line) - 1))
+            continue
+        }
+        eq := find_eq(line)
+        if eq <= 0 {
+            return doc, "toml: expected key = value at line " + i64_to_str(idx)
+        }
+        key := trim_ws(str_slice(line, 0, eq))
+        var val str = trim_ws(str_slice(line, eq + 1, len(line)))
+        // Join multi-line `[ ... ]` arrays seamlessly.
+        if len(val) > 0 && str_byte(val, 0) == 91 && str_byte(val, len(val) - 1) != 93 {
+            for idx < len(lines) {
+                nxt := trim_ws(strip_comment(lines[idx]))
+                idx = idx + 1
+                if len(nxt) > 0 {
+                    val = val + " " + nxt
+                }
+                if len(val) > 0 && str_byte(val, len(val) - 1) == 93 {
+                    break
+                }
+            }
+        }
+        var full_key str = key
+        if len(section) > 0 {
+            full_key = section + "." + key
+        }
+        if len(val) == 0 {
+            return doc, "toml: empty value for " + full_key
+        }
+        first := str_byte(val, 0)
+        if first == 34 {
+            sv, sok := unescape_dq(val)
+            if !sok {
+                return doc, "toml: invalid string for " + full_key
+            }
+            map_set(mut doc.strs, full_key, sv)
+            map_set(mut doc.kinds, full_key, KIND_STR)
+        } else if first == 39 {
+            if len(val) < 2 || str_byte(val, len(val) - 1) != 39 {
+                return doc, "toml: invalid literal string for " + full_key
+            }
+            map_set(mut doc.strs, full_key, str_slice(val, 1, len(val) - 1))
+            map_set(mut doc.kinds, full_key, KIND_STR)
+        } else if first == 91 {
+            lv, lok := parse_str_array(val)
+            if !lok {
+                return doc, "toml: invalid string array for " + full_key
+            }
+            map_set(mut doc.lists, full_key, lv)
+            map_set(mut doc.kinds, full_key, KIND_LIST)
+        } else if val == "true" {
+            map_set(mut doc.bools, full_key, 1)
+            map_set(mut doc.kinds, full_key, KIND_BOOL)
+        } else if val == "false" {
+            map_set(mut doc.bools, full_key, 0)
+            map_set(mut doc.kinds, full_key, KIND_BOOL)
+        } else {
+            iv, iok := parse_toml_int(val)
+            if !iok {
+                return doc, "toml: unsupported value for " + full_key + ": " + val
+            }
+            map_set(mut doc.ints, full_key, iv)
+            map_set(mut doc.kinds, full_key, KIND_INT)
+        }
+    }
+    return doc, ""
+}
+
+func has_key(doc TomlDoc, key str) bool {
+    return map_has(doc.kinds, key) == 1
+}
+
+func get_str(doc TomlDoc, key str) (str, bool) {
+    if map_get(doc.kinds, key) != KIND_STR {
+        return "", false
+    }
+    return map_get(doc.strs, key), true
+}
+
+func get_str_or(doc TomlDoc, key str, fallback str) str {
+    v, ok := get_str(doc, key)
+    if !ok {
+        return fallback
+    }
+    return v
+}
+
+func get_i64(doc TomlDoc, key str) (i64, bool) {
+    if map_get(doc.kinds, key) != KIND_INT {
+        return 0, false
+    }
+    return map_get(doc.ints, key), true
+}
+
+func get_i64_or(doc TomlDoc, key str, fallback i64) i64 {
+    v, ok := get_i64(doc, key)
+    if !ok {
+        return fallback
+    }
+    return v
+}
+
+func get_bool(doc TomlDoc, key str) (bool, bool) {
+    if map_get(doc.kinds, key) != KIND_BOOL {
+        return false, false
+    }
+    return map_get(doc.bools, key) == 1, true
+}
+
+func get_bool_or(doc TomlDoc, key str, fallback bool) bool {
+    v, ok := get_bool(doc, key)
+    if !ok {
+        return fallback
+    }
+    return v
+}
+
+func get_str_list(doc TomlDoc, key str) ([]str, bool) {
+    if map_get(doc.kinds, key) != KIND_LIST {
+        return make([]str, 0), false
+    }
+    raw := map_get(doc.lists, key)
+    var out []str = make([]str, 0)
+    if len(raw) == 0 {
+        return out, true
+    }
+    n := len(raw)
+    var start i64 = 0
+    var i i64 = 0
+    for i < n {
+        if str_byte(raw, i) == 31 {
+            push(mut out, str_slice(raw, start, i))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    push(mut out, str_slice(raw, start, n))
+    return out, true
+}

@@ -1,0 +1,354 @@
+package ws
+
+// RFC 6455 WebSocket handshake (with pure-Aion SHA-1 + Base64) and binary/text frame codec
+// with formally verified header & payload bounds kernels. Self-contained (zero imports).
+
+const WS_CONT i64 = 0
+const WS_TEXT i64 = 1
+const WS_BIN i64 = 2
+const WS_CLOSE i64 = 8
+const WS_PING i64 = 9
+const WS_PONG i64 = 10
+
+const WS_MAX_FRAME i64 = 67108864
+
+// Verified RFC 6455 frame header length calculator (`2/4/10 + 4*masked`), overflow-free.
+func ws_header_len(payload_len i64, masked i64) i64
+    nopanic
+    requires payload_len >= 0 && payload_len <= WS_MAX_FRAME
+    requires masked >= 0 && masked <= 1
+    ensures result >= 2 && result <= 14
+    ensures payload_len < 126 ==> result == 2 + masked * 4
+    ensures (payload_len >= 126 && payload_len <= 65535) ==> result == 4 + masked * 4
+    ensures payload_len > 65535 ==> result == 10 + masked * 4
+{
+    if payload_len < 126 {
+        return 2 + masked * 4
+    }
+    if payload_len <= 65535 {
+        return 4 + masked * 4
+    }
+    return 10 + masked * 4
+}
+
+// Verified RFC 6455 buffer-sufficiency check (overflow-free `payload_len <= buf_len - header_len`).
+func ws_frame_fits(header_len i64, payload_len i64, buf_len i64) bool
+    nopanic
+    requires header_len >= 2 && header_len <= 14
+    requires buf_len >= 0 && buf_len <= WS_MAX_FRAME
+    ensures !result || (payload_len >= 0 && header_len <= buf_len && payload_len <= buf_len - header_len)
+    ensures result || payload_len < 0 || header_len > buf_len || payload_len > buf_len - header_len
+{
+    if payload_len < 0 {
+        return false
+    }
+    if header_len > buf_len {
+        return false
+    }
+    if payload_len > buf_len - header_len {
+        return false
+    }
+    return true
+}
+
+// --- Pure-Aion RFC 3174 SHA-1 (for RFC 6455 Sec-WebSocket-Accept) ---
+
+func sha1_rotl32(x u64, n u64) u64 {
+    v := x & u64(0xffffffff)
+    return ((v << n) | (v >> (u64(32) - n))) & u64(0xffffffff)
+}
+
+func sha1_add32(a u64, b u64) u64 {
+    return (a + b) & u64(0xffffffff)
+}
+
+func sha1_sum(data []u8) []u8 {
+    var msg []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(data) {
+        push(mut msg, data[i])
+        i++
+    }
+    bit_len := u64(len(data)) * u64(8)
+    push(mut msg, u8(0x80))
+    for (len(msg) % 64) != 56 {
+        push(mut msg, u8(0))
+    }
+    var sh i64 = 56
+    for sh >= 0 {
+        push(mut msg, u8(i64((bit_len >> u64(sh)) & u64(0xff))))
+        sh = sh - 8
+    }
+
+    var h0 u64 = u64(0x67452301)
+    var h1 u64 = u64(0xefcdab89)
+    var h2 u64 = u64(0x98badcfe)
+    var h3 u64 = u64(0x10325476)
+    var h4 u64 = u64(0xc3d2e1f0)
+
+    var off i64 = 0
+    for off < len(msg) {
+        var w []i64 = make([]i64, 80)
+        var j i64 = 0
+        for j < 16 {
+            p := off + j * 4
+            w[j] = (i64(msg[p]) << 24) | (i64(msg[p + 1]) << 16) | (i64(msg[p + 2]) << 8) | i64(msg[p + 3])
+            j++
+        }
+        j = 16
+        for j < 80 {
+            xv := u64(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16])
+            w[j] = i64(sha1_rotl32(xv, u64(1)))
+            j++
+        }
+        var a u64 = h0
+        var b u64 = h1
+        var c u64 = h2
+        var d u64 = h3
+        var e u64 = h4
+
+        j = 0
+        for j < 80 {
+            var f u64 = u64(0)
+            var k u64 = u64(0)
+            if j < 20 {
+                f = ((b & c) | ((b ^ u64(0xffffffff)) & d)) & u64(0xffffffff)
+                k = u64(0x5a827999)
+            } else if j < 40 {
+                f = (b ^ c ^ d) & u64(0xffffffff)
+                k = u64(0x6ed9eba1)
+            } else if j < 60 {
+                f = ((b & c) | (b & d) | (c & d)) & u64(0xffffffff)
+                k = u64(0x8f1bbcdc)
+            } else {
+                f = (b ^ c ^ d) & u64(0xffffffff)
+                k = u64(0xca62c1d6)
+            }
+            tmp := sha1_add32(sha1_add32(sha1_add32(sha1_rotl32(a, u64(5)), f), sha1_add32(e, k)), u64(w[j]))
+            e = d
+            d = c
+            c = sha1_rotl32(b, u64(30))
+            b = a
+            a = tmp
+            j++
+        }
+        h0 = sha1_add32(h0, a)
+        h1 = sha1_add32(h1, b)
+        h2 = sha1_add32(h2, c)
+        h3 = sha1_add32(h3, d)
+        h4 = sha1_add32(h4, e)
+        off = off + 64
+    }
+
+    var out []u8 = make([]u8, 0)
+    var hs []i64 = make([]i64, 5)
+    hs[0] = i64(h0)
+    hs[1] = i64(h1)
+    hs[2] = i64(h2)
+    hs[3] = i64(h3)
+    hs[4] = i64(h4)
+    i = 0
+    for i < 5 {
+        v := u64(hs[i])
+        push(mut out, u8(i64((v >> u64(24)) & u64(0xff))))
+        push(mut out, u8(i64((v >> u64(16)) & u64(0xff))))
+        push(mut out, u8(i64((v >> u64(8)) & u64(0xff))))
+        push(mut out, u8(i64(v & u64(0xff))))
+        i++
+    }
+    return out
+}
+
+func ws_b64_encode(data []u8) str {
+    alpha := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var out []u8 = make([]u8, 0)
+    n := len(data)
+    var i i64 = 0
+    for i < n {
+        b0 := i64(data[i])
+        var b1 i64 = 0
+        var b2 i64 = 0
+        rem := n - i
+        if rem >= 2 { b1 = i64(data[i + 1]) }
+        if rem >= 3 { b2 = i64(data[i + 2]) }
+        v := (b0 << 16) | (b1 << 8) | b2
+        push(mut out, u8(str_byte(alpha, (v >> 18) & 63)))
+        push(mut out, u8(str_byte(alpha, (v >> 12) & 63)))
+        if rem >= 2 {
+            push(mut out, u8(str_byte(alpha, (v >> 6) & 63)))
+        } else {
+            push(mut out, u8(61))
+        }
+        if rem >= 3 {
+            push(mut out, u8(str_byte(alpha, v & 63)))
+        } else {
+            push(mut out, u8(61))
+        }
+        i = i + 3
+    }
+    return bytes_to_str(out)
+}
+
+// ws_accept_key computes RFC 6455 Section 1.3 `Sec-WebSocket-Accept`.
+func ws_accept_key(sec_key str) str {
+    guid := "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    digest := sha1_sum(str_to_bytes(sec_key + guid))
+    return ws_b64_encode(digest)
+}
+
+func ws_handshake_response(sec_key str) str {
+    acc := ws_accept_key(sec_key)
+    return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acc + "\r\n\r\n"
+}
+
+// --- RFC 6455 Frame Codec ---
+
+type WSFrame struct {
+    fin     bool
+    opcode  i64
+    masked  bool
+    payload []u8
+}
+
+func ws_encode_frame(opcode i64, payload []u8, masked bool, mask_key []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    plen := len(payload)
+    push(mut out, u8(0x80 | (opcode & 0x0f)))
+    var mbit i64 = 0
+    if masked {
+        mbit = 0x80
+    }
+    if plen < 126 {
+        push(mut out, u8(mbit | plen))
+    } else if plen <= 65535 {
+        push(mut out, u8(mbit | 126))
+        push(mut out, u8((plen >> 8) & 0xff))
+        push(mut out, u8(plen & 0xff))
+    } else {
+        push(mut out, u8(mbit | 127))
+        var sh i64 = 56
+        for sh >= 0 {
+            push(mut out, u8((plen >> sh) & 0xff))
+            sh = sh - 8
+        }
+    }
+    var mk []u8 = make([]u8, 4)
+    if masked {
+        var k i64 = 0
+        for k < 4 && k < len(mask_key) {
+            mk[k] = mask_key[k]
+            k++
+        }
+        k = 0
+        for k < 4 {
+            push(mut out, mk[k])
+            k++
+        }
+    }
+    var i i64 = 0
+    for i < plen {
+        var b i64 = i64(payload[i])
+        if masked {
+            b = b ^ i64(mk[i & 3])
+        }
+        push(mut out, u8(b))
+        i++
+    }
+    return out
+}
+
+func ws_encode_text(msg str) []u8 {
+    return ws_encode_frame(WS_TEXT, str_to_bytes(msg), false, make([]u8, 0))
+}
+
+func ws_encode_pong(payload []u8) []u8 {
+    return ws_encode_frame(WS_PONG, payload, false, make([]u8, 0))
+}
+
+func ws_encode_close() []u8 {
+    return ws_encode_frame(WS_CLOSE, make([]u8, 0), false, make([]u8, 0))
+}
+
+// ws_decode_frame decodes one RFC 6455 frame, returning `(frame, bytes_consumed, ok)`.
+func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
+    empty := WSFrame{fin: false, opcode: 0, masked: false, payload: make([]u8, 0)}
+    blen := len(buf)
+    if blen < 2 {
+        return empty, 0, false
+    }
+    if blen > WS_MAX_FRAME {
+        return empty, 0, false
+    }
+    b0 := i64(buf[0])
+    b1 := i64(buf[1])
+    fin := (b0 & 0x80) != 0
+    opcode := b0 & 0x0f
+    masked := (b1 & 0x80) != 0
+    var mask_i i64 = 0
+    if masked {
+        mask_i = 1
+    }
+    len7 := b1 & 0x7f
+    var plen i64 = len7
+    var off i64 = 2
+    if len7 == 126 {
+        if blen < 4 {
+            return empty, 0, false
+        }
+        plen = (i64(buf[2]) << 8) | i64(buf[3])
+        off = 4
+    } else if len7 == 127 {
+        if blen < 10 {
+            return empty, 0, false
+        }
+        plen = 0
+        var j i64 = 0
+        for j < 8 {
+            plen = (plen << 8) | i64(buf[2 + j])
+            j++
+        }
+        off = 10
+    }
+    if plen < 0 {
+        return empty, 0, false
+    }
+    if plen > WS_MAX_FRAME {
+        return empty, 0, false
+    }
+    if mask_i < 0 {
+        mask_i = 0
+    }
+    if mask_i > 1 {
+        mask_i = 1
+    }
+    hlen := ws_header_len(plen, mask_i)
+    if hlen < 2 {
+        return empty, 0, false
+    }
+    if hlen > 14 {
+        return empty, 0, false
+    }
+    if !ws_frame_fits(hlen, plen, blen) {
+        return empty, 0, false
+    }
+    var mk []u8 = make([]u8, 4)
+    if masked {
+        var k i64 = 0
+        for k < 4 {
+            mk[k] = buf[off + k]
+            k++
+        }
+        off = off + 4
+    }
+    var payload []u8 = make([]u8, plen)
+    var i i64 = 0
+    for i < plen {
+        var v i64 = i64(buf[off + i])
+        if masked {
+            v = v ^ i64(mk[i & 3])
+        }
+        payload[i] = u8(v)
+        i++
+    }
+    return WSFrame{fin: fin, opcode: opcode, masked: masked, payload: payload}, off + plen, true
+}

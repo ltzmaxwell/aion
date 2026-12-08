@@ -1,0 +1,11 @@
+package testing
+
+func test_assertion_helpers() {
+    _ = eq_i64(42, 42, "eq_i64")
+    _ = ne_i64(42, 43, "ne_i64")
+    _ = eq_str("aion", "aion", "eq_str")
+    _ = eq_bool(true, true, "eq_bool")
+    _ = eq_bytes(str_to_bytes("abc"), str_to_bytes("abc"), "eq_bytes")
+    _ = contains("hello aion vm", "aion", "contains")
+    _ = ok(1 + 1 == 2, "ok")
+}

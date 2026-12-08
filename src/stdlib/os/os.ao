@@ -1,0 +1,61 @@
+package os
+
+// OS lifecycle & durability helpers for TM2/GnoVM daemons:
+// graceful SIGINT/SIGTERM trap, environment lookups, recursive mkdir, and atomic fsync+rename writes.
+
+func trap_shutdown() i64 {
+    return sig_trap_shutdown()
+}
+
+func shutdown_requested() bool {
+    return sig_shutdown_requested() == 1
+}
+
+func getenv(key str) str {
+    return env_get(key)
+}
+
+func has_env(key str) bool {
+    return env_has(key)
+}
+
+func getenv_or(key str, fallback str) str {
+    if !env_has(key) {
+        return fallback
+    }
+    return env_get(key)
+}
+
+func mkdir_all(path str) bool {
+    return dir_mkdir_all(path) == 0
+}
+
+func remove_file(path str) bool {
+    return file_remove(path) == 0
+}
+
+func rename_atomic(old_path str, new_path str) bool {
+    return file_rename(old_path, new_path) == 0
+}
+
+// write_atomic writes `data` to `<path>.tmp`, fsyncs the descriptor, and atomically replaces `<path>`
+// via POSIX `rename(2)` so validator state/config files are never left half-written on crash.
+func write_atomic(path str, data []u8) bool {
+    tmp := path + ".tmp"
+    fd := file_open(tmp, 2)
+    if fd < 0 {
+        return false
+    }
+    w := file_pwrite(fd, 0, data)
+    fs_ok := file_fsync(fd)
+    _ = file_close(fd)
+    if w != len(data) || fs_ok != 0 {
+        _ = file_remove(tmp)
+        return false
+    }
+    if file_rename(tmp, path) != 0 {
+        _ = file_remove(tmp)
+        return false
+    }
+    return true
+}

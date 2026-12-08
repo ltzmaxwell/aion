@@ -130,3 +130,128 @@ func fprintf(io IO, tmpl str, args []str) i64
     _ = io.print(sprintf(tmpl, args))
     return 0
 }
+
+// --- Typed formatting (`FmtArg`, `%d`/`%x`/`%X`/`%t`/`%s`/`%q`/`%v`, padding) ---
+
+enum FmtArg {
+    Int(i64)
+    Str(str)
+    Bool(bool)
+}
+
+func sprint_hex(v i64, upper bool) str {
+    if v == 0 {
+        return "0"
+    }
+    var digits str = "0123456789abcdef"
+    if upper {
+        digits = "0123456789ABCDEF"
+    }
+    var x u64 = u64(v)
+    var rev []u8 = make([]u8, 0)
+    for x > u64(0) {
+        nib := i64(x & u64(15))
+        push(mut rev, u8(str_byte(digits, nib)))
+        x = x >> u64(4)
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = len(rev) - 1
+    for i >= 0 {
+        push(mut out, rev[i])
+        i = i - 1
+    }
+    return bytes_to_str(out)
+}
+
+func pad_left(s str, width i64, pad_ch str) str {
+    if len(s) >= width || len(pad_ch) == 0 {
+        return s
+    }
+    var out str = ""
+    var need i64 = width - len(s)
+    var i i64 = 0
+    for i < need {
+        out = out + pad_ch
+        i++
+    }
+    return out + s
+}
+
+func pad_right(s str, width i64, pad_ch str) str {
+    if len(s) >= width || len(pad_ch) == 0 {
+        return s
+    }
+    var out str = s
+    var need i64 = width - len(s)
+    var i i64 = 0
+    for i < need {
+        out = out + pad_ch
+        i++
+    }
+    return out
+}
+
+func format_arg_spec(arg FmtArg, spec i64) str {
+    var out str = ""
+    match arg {
+        FmtArg.Int(v) => {
+            if spec == 120 {
+                out = sprint_hex(v, false)
+            } else if spec == 88 {
+                out = sprint_hex(v, true)
+            } else {
+                out = i64_to_str(v)
+            }
+        }
+        FmtArg.Str(s) => {
+            if spec == 113 {
+                out = "\"" + s + "\""
+            } else {
+                out = s
+            }
+        }
+        FmtArg.Bool(b) => {
+            out = sprint_bool(b)
+        }
+    }
+    return out
+}
+
+// format formats `tmpl` with typed `FmtArg` values supporting `%d`, `%s`, `%q`, `%x`, `%X`, `%t`, `%v`, `%%`.
+func format(tmpl str, args []FmtArg) str {
+    var out str = ""
+    n := len(tmpl)
+    nargs := len(args)
+    var i i64 = 0
+    var ai i64 = 0
+    for i < n {
+        if str_byte(tmpl, i) == 37 && i + 1 < n {
+            spec := str_byte(tmpl, i + 1)
+            if spec == 37 {
+                out = out + "%"
+                i = i + 2
+                continue
+            }
+            if spec == 100 || spec == 115 || spec == 113 || spec == 120 || spec == 88 || spec == 116 || spec == 118 {
+                var emitted i64 = 0
+                if ai >= 0 {
+                    if nargs >= 0 {
+                        if arg_slot_in_bounds(ai, nargs) == 1 {
+                            out = out + format_arg_spec(args[ai], spec)
+                            ai = next_arg_index(ai)
+                            emitted = 1
+                        }
+                    }
+                }
+                if emitted == 0 {
+                    out = out + "%!(MISSING)"
+                }
+                i = i + 2
+                continue
+            }
+        }
+        out = out + str_slice(tmpl, i, i + 1)
+        i = i + 1
+    }
+    return out
+}

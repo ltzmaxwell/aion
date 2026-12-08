@@ -1,0 +1,23 @@
+package toml
+
+func test_parse_tm2_config_toml() {
+    cfg := "# TM2 Node Configuration\nmoniker = \"aion-val-1\"\nfast_sync = true\n\n[rpc]\nladdr = \"tcp://127.0.0.1:26657\" # RPC bind\nmax_open_connections = 1_000\n\n[p2p]\nladdr = 'tcp://0.0.0.0:26656'\nseeds = [\n  \"peer1@10.0.0.1:26656\",\n  \"peer2@10.0.0.2:26656\",\n]\n\n[consensus]\ntimeout_propose_ms = 3000\ncreate_empty_blocks = false\n"
+    doc, err := parse(cfg)
+    assert(err == "", "parse config.toml succeeded")
+    assert(has_key(doc, "moniker"), "has moniker")
+    assert(get_str_or(doc, "moniker", "") == "aion-val-1", "moniker")
+    assert(get_bool_or(doc, "fast_sync", false), "fast_sync true")
+    assert(get_str_or(doc, "rpc.laddr", "") == "tcp://127.0.0.1:26657", "rpc.laddr")
+    assert(get_i64_or(doc, "rpc.max_open_connections", 0) == 1000, "underscore int 1_000")
+    assert(get_str_or(doc, "p2p.laddr", "") == "tcp://0.0.0.0:26656", "literal string p2p.laddr")
+
+    seeds, sok := get_str_list(doc, "p2p.seeds")
+    assert(sok && len(seeds) == 2, "2 multiline seeds")
+    assert(seeds[0] == "peer1@10.0.0.1:26656", "seed 0")
+    assert(seeds[1] == "peer2@10.0.0.2:26656", "seed 1")
+
+    assert(get_i64_or(doc, "consensus.timeout_propose_ms", 0) == 3000, "timeout_propose_ms")
+    ce, cok := get_bool(doc, "consensus.create_empty_blocks")
+    assert(cok && !ce, "create_empty_blocks false")
+    assert(get_i64_or(doc, "missing.key", 77) == 77, "fallback on missing key")
+}
