@@ -1,0 +1,147 @@
+package rl
+
+import "std/encoding/json"
+
+// Self-Verifying Aion-Code RLVR Reward Grader (M73)
+// Converts `aionc check --strict-caps --json` diagnostics & `.cert.json` proof reports
+// into formally bounded, dense RLVR rewards in [0, 1000] milli-points.
+
+type AionGrade struct {
+	compile_ok      bool
+	caps_ok         bool
+	proven_count    i64
+	total_obs       i64
+	tests_passed    i64
+	tests_total     i64
+	leak_count      i64
+	reward_milli    i64
+}
+
+// Formally proven bounded RLVR reward composition:
+//   - compile_ok:        +200
+//   - caps_ok:           +150
+//   - proven ratio:      +350 * proven / total_obs (when total_obs > 0)
+//   - tests pass ratio:  +300 * passed / tests_total (when tests_total > 0)
+//   - any Perceus leak:  reward capped to 0!
+// Proven invariant: result is ALWAYS in [0, 1000].
+func rl_compute_aion_reward(compile_ok i64, caps_ok i64, proven i64, total_obs i64, passed i64, tests_total i64, leaks i64) i64
+	requires compile_ok >= 0 && compile_ok <= 1 && caps_ok >= 0 && caps_ok <= 1
+	requires proven >= 0 && total_obs >= 0 && proven <= total_obs
+	requires passed >= 0 && tests_total >= 0 && passed <= tests_total
+	requires leaks >= 0
+	ensures  result >= 0 && result <= 1000
+{
+	if leaks > 0 || compile_ok == 0 {
+		return 0
+	}
+	var score i64 = 200
+	if caps_ok == 1 {
+		score = score + 150
+	}
+	if total_obs > 0 {
+		p_pts := (proven * 350) / total_obs
+		if p_pts >= 0 && p_pts <= 350 {
+			score = score + p_pts
+		}
+	}
+	if tests_total > 0 {
+		t_pts := (passed * 300) / tests_total
+		if t_pts >= 0 && t_pts <= 300 {
+			score = score + t_pts
+		}
+	}
+	if score > 1000 {
+		return 1000
+	}
+	return score
+}
+
+// Parse an `aionc check --emit-cert` JSON certificate and grade an LLM-generated Aion program.
+func grade_aion_cert_json(cert_json str, caps_ok bool, tests_passed i64, tests_total i64, leaks i64) AionGrade {
+	var cok i64 = 0
+	var caps_i i64 = 0
+	if caps_ok {
+		caps_i = 1
+	}
+	var prov i64 = 0
+	var tot i64 = 0
+	jv, err := json.parse(cert_json)
+	if err.code == 0 && jv.is_object() {
+		cok = 1
+		obs_v, ok_o := jv.get("obligations")
+		if ok_o && obs_v.is_array() {
+			tot = obs_v.count()
+			var i i64 = 0
+			for i < tot {
+				item, ok_i := obs_v.at(i)
+				if ok_i && item.is_object() {
+					sv, ok_s := item.get("status")
+					if ok_s {
+						st, _ := sv.as_str()
+						if st == "proven" {
+							prov = prov + 1
+						}
+					}
+				}
+				i++
+			}
+		}
+	}
+	var tp i64 = tests_passed
+	var tt i64 = tests_total
+	if tp < 0 { tp = 0 }
+	if tt < 0 { tt = 0 }
+	if tp > tt { tp = tt }
+	var lk i64 = leaks
+	if lk < 0 { lk = 0 }
+	var p_clamped i64 = prov
+	var t_clamped i64 = tot
+	if t_clamped < 0 { t_clamped = 0 }
+	if p_clamped < 0 { p_clamped = 0 }
+	if p_clamped > t_clamped { p_clamped = t_clamped }
+
+	var rew i64 = 0
+	if cok >= 0 && cok <= 1 && caps_i >= 0 && caps_i <= 1 && p_clamped >= 0 && t_clamped >= 0 && p_clamped <= t_clamped && tp >= 0 && tt >= 0 && tp <= tt && lk >= 0 {
+		rew = rl_compute_aion_reward(cok, caps_i, p_clamped, t_clamped, tp, tt, lk)
+	}
+	return AionGrade{
+		compile_ok:   cok == 1,
+		caps_ok:      caps_ok,
+		proven_count: p_clamped,
+		total_obs:    t_clamped,
+		tests_passed: tp,
+		tests_total:  tt,
+		leak_count:   lk,
+		reward_milli: rew,
+	}
+}
+
+// Compute GRPO group-relative advantages (in fixed-point or f32) across G rollouts!
+func grpo_group_advantages(rewards_milli []i64) []f32 {
+	n := len(rewards_milli)
+	var adv []f32 = make([]f32, n)
+	if n <= 1 {
+		return adv
+	}
+	var sum f32 = 0.0
+	var i i64 = 0
+	for i < n {
+		sum = sum + f32(rewards_milli[i]) / 1000.0
+		i++
+	}
+	mean := sum / f32(n)
+	var var_sum f32 = 0.0
+	i = 0
+	for i < n {
+		d := f32(rewards_milli[i]) / 1000.0 - mean
+		var_sum = var_sum + d * d
+		i++
+	}
+	inv_std := rsqrt(var_sum / f32(n) + 0.000001)
+	i = 0
+	for i < n {
+		adv[i] = (f32(rewards_milli[i]) / 1000.0 - mean) * inv_std
+		i++
+	}
+	return adv
+}

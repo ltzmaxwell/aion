@@ -1,0 +1,574 @@
+package llm
+
+// Pure-Aion zero-GC GGUF v2/v3 reader, writer & Q8_0/Q4_0 quantizer (M71)
+// Supports lazy range-based loading via `Dir.read_range` and GPU-accelerated Q8_0/Q4_0 matvec.
+
+const (
+	GGUF_MAGIC     i64 = 1179993927 // "GGUF" little-endian: 0x46554747
+	GGUF_TYPE_F32  i64 = 0
+	GGUF_TYPE_F16  i64 = 1
+	GGUF_TYPE_Q4_0 i64 = 2
+	GGUF_TYPE_Q8_0 i64 = 8
+
+	GGUF_META_U8    i64 = 0
+	GGUF_META_I8    i64 = 1
+	GGUF_META_U16   i64 = 2
+	GGUF_META_I16   i64 = 3
+	GGUF_META_U32   i64 = 4
+	GGUF_META_I32   i64 = 5
+	GGUF_META_F32   i64 = 6
+	GGUF_META_BOOL  i64 = 7
+	GGUF_META_STR   i64 = 8
+	GGUF_META_ARR   i64 = 9
+	GGUF_META_U64   i64 = 10
+	GGUF_META_I64   i64 = 11
+	GGUF_META_F64   i64 = 12
+)
+
+// Proven Q8_0 byte size calculation: every 32 elements = 34 bytes (2B f16 scale + 32x i8).
+func gguf_q8_0_bytes(n_elems i64) i64
+	requires n_elems >= 0 && n_elems % 32 == 0
+	ensures  result >= 0 && result == (n_elems / 32) * 34
+{
+	return (n_elems / 32) * 34
+}
+
+// Proven Q4_0 byte size calculation: every 32 elements = 18 bytes (2B f16 scale + 16B packed nibbles).
+func gguf_q4_0_bytes(n_elems i64) i64
+	requires n_elems >= 0 && n_elems % 32 == 0
+	ensures  result >= 0 && result == (n_elems / 32) * 18
+{
+	return (n_elems / 32) * 18
+}
+
+// Proven alignment helper: rounds `off` up to multiple of `align`.
+func gguf_align_up(off i64, align i64) i64
+	requires off >= 0 && align > 0
+	ensures  result >= off && result < off + align
+{
+	rem := off % align
+	if rem <= 0 {
+		return off
+	}
+	return off + (align - rem)
+}
+
+func gguf_read_u32_le(b []u8, pos i64) i64 {
+	if pos < 0 || pos + 4 > len(b) {
+		return 0
+	}
+	return i64(b[pos]) | (i64(b[pos + 1]) << 8) | (i64(b[pos + 2]) << 16) | (i64(b[pos + 3]) << 24)
+}
+
+func gguf_read_u64_le(b []u8, pos i64) i64 {
+	if pos < 0 || pos + 8 > len(b) {
+		return 0
+	}
+	var v i64 = 0
+	var i i64 = 7
+	for i >= 0 {
+		v = (v << 8) | i64(b[pos + i])
+		i = i - 1
+	}
+	return v
+}
+
+func gguf_read_str(b []u8, pos i64) (str, i64) {
+	if pos < 0 || pos + 8 > len(b) {
+		return "", -1
+	}
+	slen := gguf_read_u64_le(b, pos)
+	if slen < 0 || pos + 8 + slen > len(b) {
+		return "", -1
+	}
+	var sb []u8 = make([]u8, slen)
+	var i i64 = 0
+	for i < slen {
+		sb[i] = b[pos + 8 + i]
+		i++
+	}
+	return bytes_to_str(sb), pos + 8 + slen
+}
+
+func gguf_append_str(mut buf []u8, s str) {
+	sb := str_to_bytes(s)
+	st_append_u64_le(mut buf, len(sb))
+	var i i64 = 0
+	for i < len(sb) {
+		push(mut buf, sb[i])
+		i++
+	}
+}
+
+func encode_f16_bits(v f32) i64 {
+	bits := f32_to_bits(v)
+	sign := (bits >> 16) & 32768
+	exp := ((bits >> 23) & 255) - 127 + 15
+	mant := bits & 8388607
+	if exp <= 0 {
+		return sign
+	}
+	if exp >= 31 {
+		return sign | 31744
+	}
+	return sign | (exp << 10) | (mant >> 13)
+}
+
+// Quantize f32 slice (length multiple of 32) into GGUF Q8_0 bytes.
+func quantize_q8_0(src []f32) []u8 {
+	n := len(src)
+	if n <= 0 || n % 32 != 0 {
+		return make([]u8, 0)
+	}
+	nblocks := n / 32
+	out_len := gguf_q8_0_bytes(n)
+	var out []u8 = make([]u8, out_len)
+	var b i64 = 0
+	for b < nblocks {
+		var amax f32 = 0.0
+		var i i64 = 0
+		for i < 32 {
+			var v f32 = src[b * 32 + i]
+			if v < 0.0 {
+				v = -v
+			}
+			if v > amax {
+				amax = v
+			}
+			i++
+		}
+		var d f32 = amax / 127.0
+		var inv_d f32 = 0.0
+		if d > 0.0 {
+			inv_d = 1.0 / d
+		}
+		h16 := encode_f16_bits(d)
+		base := b * 34
+		out[base] = u8(h16 & 255)
+		out[base + 1] = u8((h16 >> 8) & 255)
+		i = 0
+		for i < 32 {
+			scaled := src[b * 32 + i] * inv_d
+			var q i64 = 0
+			if scaled >= 0.0 {
+				q = i64(scaled + 0.5)
+			} else {
+				q = i64(scaled - 0.5)
+			}
+			if q > 127 {
+				q = 127
+			}
+			if q < -127 {
+				q = -127
+			}
+			out[base + 2 + i] = u8(q & 255)
+			i++
+		}
+		b++
+	}
+	return out
+}
+
+// Quantize f32 slice (length multiple of 32) into GGUF Q4_0 bytes.
+func quantize_q4_0(src []f32) []u8 {
+	n := len(src)
+	if n <= 0 || n % 32 != 0 {
+		return make([]u8, 0)
+	}
+	nblocks := n / 32
+	out_len := gguf_q4_0_bytes(n)
+	var out []u8 = make([]u8, out_len)
+	var b i64 = 0
+	for b < nblocks {
+		var amax f32 = 0.0
+		var i i64 = 0
+		for i < 32 {
+			var v f32 = src[b * 32 + i]
+			if v < 0.0 {
+				v = -v
+			}
+			if v > amax {
+				amax = v
+			}
+			i++
+		}
+		var d f32 = amax / 7.0
+		var inv_d f32 = 0.0
+		if d > 0.0 {
+			inv_d = 1.0 / d
+		}
+		h16 := encode_f16_bits(d)
+		base := b * 18
+		out[base] = u8(h16 & 255)
+		out[base + 1] = u8((h16 >> 8) & 255)
+		i = 0
+		for i < 16 {
+			s0 := src[b * 32 + i] * inv_d
+			s1 := src[b * 32 + i + 16] * inv_d
+			var q0 i64 = 0
+			if s0 >= 0.0 {
+				q0 = i64(s0 + 0.5) + 8
+			} else {
+				q0 = i64(s0 - 0.5) + 8
+			}
+			var q1 i64 = 0
+			if s1 >= 0.0 {
+				q1 = i64(s1 + 0.5) + 8
+			} else {
+				q1 = i64(s1 - 0.5) + 8
+			}
+			if q0 < 0 { q0 = 0 }
+			if q0 > 15 { q0 = 15 }
+			if q1 < 0 { q1 = 0 }
+			if q1 > 15 { q1 = 15 }
+			out[base + 2 + i] = u8((q0 & 15) | ((q1 & 15) << 4))
+			i++
+		}
+		b++
+	}
+	return out
+}
+
+func dequantize_q8_0(raw []u8, n_elems i64) []f32 {
+	if n_elems <= 0 || n_elems % 32 != 0 {
+		return make([]f32, 0)
+	}
+	need := gguf_q8_0_bytes(n_elems)
+	if len(raw) < need {
+		return make([]f32, 0)
+	}
+	nblocks := n_elems / 32
+	var out []f32 = make([]f32, n_elems)
+	var b i64 = 0
+	for b < nblocks {
+		base := b * 34
+		h16 := i64(raw[base]) | (i64(raw[base + 1]) << 8)
+		scale := decode_f16_bits(h16)
+		var i i64 = 0
+		for i < 32 {
+			var u i64 = i64(raw[base + 2 + i])
+			if u >= 128 {
+				u = u - 256
+			}
+			out[b * 32 + i] = f32(u) * scale
+			i++
+		}
+		b++
+	}
+	return out
+}
+
+func dequantize_q4_0(raw []u8, n_elems i64) []f32 {
+	if n_elems <= 0 || n_elems % 32 != 0 {
+		return make([]f32, 0)
+	}
+	need := gguf_q4_0_bytes(n_elems)
+	if len(raw) < need {
+		return make([]f32, 0)
+	}
+	nblocks := n_elems / 32
+	var out []f32 = make([]f32, n_elems)
+	var b i64 = 0
+	for b < nblocks {
+		base := b * 18
+		h16 := i64(raw[base]) | (i64(raw[base + 1]) << 8)
+		scale := decode_f16_bits(h16)
+		var i i64 = 0
+		for i < 16 {
+			byte_v := i64(raw[base + 2 + i])
+			lo := (byte_v & 15) - 8
+			hi := ((byte_v >> 4) & 15) - 8
+			out[b * 32 + i] = f32(lo) * scale
+			out[b * 32 + i + 16] = f32(hi) * scale
+			i++
+		}
+		b++
+	}
+	return out
+}
+
+type GGUFTensorInfo struct {
+	name      str
+	dims      []i64
+	ggml_type i64
+	data_off  i64 // absolute byte offset in file
+	byte_len  i64
+}
+
+type GGUFFile struct {
+	rel_path  str
+	version   i64
+	data_base i64
+	meta_i64  Map[str, i64]
+	meta_str  Map[str, str]
+	names     []str
+	tensors   Map[str, GGUFTensorInfo]
+}
+
+func gguf_tensor_nbytes(ggml_type i64, n_elems i64) i64 {
+	if ggml_type == GGUF_TYPE_F32 {
+		return n_elems * 4
+	}
+	if ggml_type == GGUF_TYPE_F16 {
+		return n_elems * 2
+	}
+	if ggml_type == GGUF_TYPE_Q8_0 && n_elems >= 0 && n_elems % 32 == 0 {
+		return gguf_q8_0_bytes(n_elems)
+	}
+	if ggml_type == GGUF_TYPE_Q4_0 && n_elems >= 0 && n_elems % 32 == 0 {
+		return gguf_q4_0_bytes(n_elems)
+	}
+	return 0
+}
+
+func gguf_skip_meta_val(b []u8, pos i64, vtype i64) i64 {
+	if pos < 0 || pos > len(b) {
+		return -1
+	}
+	if vtype == GGUF_META_U8 || vtype == GGUF_META_I8 || vtype == GGUF_META_BOOL {
+		return pos + 1
+	}
+	if vtype == GGUF_META_U16 || vtype == GGUF_META_I16 {
+		return pos + 2
+	}
+	if vtype == GGUF_META_U32 || vtype == GGUF_META_I32 || vtype == GGUF_META_F32 {
+		return pos + 4
+	}
+	if vtype == GGUF_META_U64 || vtype == GGUF_META_I64 || vtype == GGUF_META_F64 {
+		return pos + 8
+	}
+	if vtype == GGUF_META_STR {
+		_, np := gguf_read_str(b, pos)
+		return np
+	}
+	if vtype == GGUF_META_ARR {
+		if pos + 12 > len(b) {
+			return -1
+		}
+		et := gguf_read_u32_le(b, pos)
+		cnt := gguf_read_u64_le(b, pos + 4)
+		var p i64 = pos + 12
+		var i i64 = 0
+		for i < cnt {
+			p = gguf_skip_meta_val(b, p, et)
+			if p < 0 {
+				return -1
+			}
+			i++
+		}
+		return p
+	}
+	return -1
+}
+
+// Open & index a GGUF v2/v3 file under capability-isolated `Dir`.
+func gguf_open(dir Dir, rel_path str) (GGUFFile, bool) {
+	var mi Map[str, i64] = make(Map[str, i64])
+	var ms Map[str, str] = make(Map[str, str])
+	var names []str = make([]str, 0)
+	var tmap Map[str, GGUFTensorInfo] = make(Map[str, GGUFTensorInfo])
+	empty := GGUFFile{rel_path: rel_path, version: 0, data_base: 0, meta_i64: mi, meta_str: ms, names: names, tensors: tmap}
+
+	fsize := dir.file_size(rel_path)
+	if fsize < 24 {
+		return empty, false
+	}
+	// Read header region (up to 4MB or full file if smaller)
+	var hdr_cap i64 = fsize
+	if hdr_cap > 4194304 {
+		hdr_cap = 4194304
+	}
+	buf := dir.read_range(rel_path, 0, hdr_cap)
+	if len(buf) < 24 {
+		return empty, false
+	}
+	magic := gguf_read_u32_le(buf, 0)
+	if magic != GGUF_MAGIC {
+		return empty, false
+	}
+	ver := gguf_read_u32_le(buf, 4)
+	n_tensors := gguf_read_u64_le(buf, 8)
+	n_kv := gguf_read_u64_le(buf, 16)
+	var pos i64 = 24
+
+	var ki i64 = 0
+	for ki < n_kv {
+		k, p1 := gguf_read_str(buf, pos)
+		if p1 < 0 || p1 + 4 > len(buf) {
+			return empty, false
+		}
+		vtype := gguf_read_u32_le(buf, p1)
+		p2 := p1 + 4
+		if vtype == GGUF_META_U32 || vtype == GGUF_META_I32 {
+			map_set(mut mi, k, gguf_read_u32_le(buf, p2))
+			pos = p2 + 4
+		} else if vtype == GGUF_META_U64 || vtype == GGUF_META_I64 {
+			map_set(mut mi, k, gguf_read_u64_le(buf, p2))
+			pos = p2 + 8
+		} else if vtype == GGUF_META_STR {
+			sv, p3 := gguf_read_str(buf, p2)
+			if p3 < 0 {
+				return empty, false
+			}
+			map_set(mut ms, k, sv)
+			pos = p3
+		} else {
+			pos = gguf_skip_meta_val(buf, p2, vtype)
+			if pos < 0 {
+				return empty, false
+			}
+		}
+		ki++
+	}
+
+	var align i64 = 32
+	if map_has(mi, "general.alignment") && map_get(mi, "general.alignment") > 0 {
+		align = map_get(mi, "general.alignment")
+	}
+
+	var raw_infos []GGUFTensorInfo = make([]GGUFTensorInfo, 0)
+	var ti i64 = 0
+	for ti < n_tensors {
+		tname, p1 := gguf_read_str(buf, pos)
+		if p1 < 0 || p1 + 4 > len(buf) {
+			return empty, false
+		}
+		ndims := gguf_read_u32_le(buf, p1)
+		pos = p1 + 4
+		var dims []i64 = make([]i64, ndims)
+		var nelems i64 = 1
+		var di i64 = 0
+		for di < ndims {
+			d := gguf_read_u64_le(buf, pos)
+			dims[di] = d
+			nelems = nelems * d
+			pos = pos + 8
+			di++
+		}
+		gtype := gguf_read_u32_le(buf, pos)
+		rel_off := gguf_read_u64_le(buf, pos + 4)
+		pos = pos + 12
+		blen := gguf_tensor_nbytes(gtype, nelems)
+		push(mut raw_infos, GGUFTensorInfo{name: tname, dims: dims, ggml_type: gtype, data_off: rel_off, byte_len: blen})
+		ti++
+	}
+	if pos < 0 || align <= 0 {
+		return empty, false
+	}
+	data_base := gguf_align_up(pos, align)
+	ti = 0
+	for ti < len(raw_infos) {
+		info := raw_infos[ti]
+		abs_info := GGUFTensorInfo{
+			name:      info.name,
+			dims:      info.dims,
+			ggml_type: info.ggml_type,
+			data_off:  data_base + info.data_off,
+			byte_len:  info.byte_len,
+		}
+		map_set(mut tmap, info.name, abs_info)
+		push(mut names, info.name)
+		ti++
+	}
+	return GGUFFile{
+		rel_path:  rel_path,
+		version:   ver,
+		data_base: data_base,
+		meta_i64:  mi,
+		meta_str:  ms,
+		names:     names,
+		tensors:   tmap,
+	}, true
+}
+
+func gguf_read_raw(dir Dir, gf GGUFFile, name str) ([]u8, GGUFTensorInfo, bool) {
+	if !map_has(gf.tensors, name) {
+		return make([]u8, 0), GGUFTensorInfo{name: "", dims: make([]i64, 0), ggml_type: 0, data_off: 0, byte_len: 0}, false
+	}
+	info := map_get(gf.tensors, name)
+	raw := dir.read_range(gf.rel_path, info.data_off, info.byte_len)
+	if len(raw) != info.byte_len {
+		return make([]u8, 0), info, false
+	}
+	return raw, info, true
+}
+
+// Write a valid GGUF v3 file with metadata + tensors (F32, Q8_0, or Q4_0).
+type GGUFWriteTensor struct {
+	name      str
+	dims      []i64
+	ggml_type i64
+	raw_bytes []u8
+}
+
+func gguf_write(dir Dir, rel_path str, meta_i64 Map[str, i64], meta_str Map[str, str], tensors []GGUFWriteTensor) bool {
+	var buf []u8 = make([]u8, 0)
+	st_append_u32_le(mut buf, GGUF_MAGIC)
+	st_append_u32_le(mut buf, 3) // GGUF v3
+	st_append_u64_le(mut buf, len(tensors))
+	ik := map_keys(meta_i64)
+	sk := map_keys(meta_str)
+	st_append_u64_le(mut buf, len(ik) + len(sk))
+
+	var i i64 = 0
+	for i < len(ik) {
+		k := ik[i]
+		gguf_append_str(mut buf, k)
+		st_append_u32_le(mut buf, GGUF_META_I64)
+		st_append_u64_le(mut buf, map_get(meta_i64, k))
+		i++
+	}
+	i = 0
+	for i < len(sk) {
+		k := sk[i]
+		gguf_append_str(mut buf, k)
+		st_append_u32_le(mut buf, GGUF_META_STR)
+		gguf_append_str(mut buf, map_get(meta_str, k))
+		i++
+	}
+
+	var cur_off i64 = 0
+	var offs []i64 = make([]i64, len(tensors))
+	i = 0
+	for i < len(tensors) {
+		if cur_off < 0 {
+			cur_off = 0
+		}
+		cur_off = gguf_align_up(cur_off, 32)
+		offs[i] = cur_off
+		t := tensors[i]
+		gguf_append_str(mut buf, t.name)
+		st_append_u32_le(mut buf, len(t.dims))
+		var di i64 = 0
+		for di < len(t.dims) {
+			st_append_u64_le(mut buf, t.dims[di])
+			di++
+		}
+		st_append_u32_le(mut buf, t.ggml_type)
+		st_append_u64_le(mut buf, offs[i])
+		cur_off = cur_off + len(t.raw_bytes)
+		i++
+	}
+
+	// Pad header to 32-byte alignment
+	aligned := gguf_align_up(len(buf), 32)
+	for len(buf) < aligned {
+		push(mut buf, u8(0))
+	}
+	data_start := len(buf)
+	i = 0
+	for i < len(tensors) {
+		target := data_start + offs[i]
+		for len(buf) < target {
+			push(mut buf, u8(0))
+		}
+		t := tensors[i]
+		var bi i64 = 0
+		for bi < len(t.raw_bytes) {
+			push(mut buf, t.raw_bytes[bi])
+			bi++
+		}
+		i++
+	}
+	return dir.write_bytes(rel_path, buf) == 0
+}

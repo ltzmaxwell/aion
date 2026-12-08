@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -167,6 +168,9 @@ func mangleTypeRef(tr TypeRef) string {
 		}
 		return "Fn_" + strings.Join(parts, "_") + "_R_" + ret
 	default:
+		if strings.HasPrefix(tr.Name, "#const:") {
+			return "C" + strings.TrimPrefix(tr.Name, "#const:")
+		}
 		if len(tr.TypeArgs) > 0 {
 			var parts []string
 			for _, ta := range tr.TypeArgs {
@@ -1244,6 +1248,13 @@ func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 		cp := *ex
 		return &cp
 	case *IdentExpr:
+		if env != nil && len(ex.TypeArgs) == 0 {
+			if rep, ok := env[ex.Name]; ok && strings.HasPrefix(rep.Name, "#const:") {
+				if v, err := strconv.ParseInt(strings.TrimPrefix(rep.Name, "#const:"), 10, 64); err == nil {
+					return &IntLitExpr{Val: v, Span: ex.Span}
+				}
+			}
+		}
 		cp := *ex
 		if len(ex.TypeArgs) > 0 {
 			cp.TypeArgs = make([]TypeRef, len(ex.TypeArgs))

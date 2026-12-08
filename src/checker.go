@@ -155,15 +155,28 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		if err := c.checkFn(fn); err != nil {
 			return err
 		}
-		if fn.Attr == "pure" && !fn.Imported && fn.ExternABI == "" {
+		if (fn.Attr == "pure" || fn.Attr == "kernel") && !fn.Imported && fn.ExternABI == "" {
 			for _, p := range fn.Params {
 				if isCapType(p.Type.Name) {
 					return &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          p.Span,
-						Message:       fmt.Sprintf("@pure function %q cannot accept capability ticket %q", fn.Name, p.Type.Name),
-						SuggestedEdit: "remove the capability parameter or drop `@pure`",
+						Message:       fmt.Sprintf("@%s function %q cannot accept capability ticket %q", fn.Attr, fn.Name, p.Type.Name),
+						SuggestedEdit: "remove the capability parameter or drop `@" + fn.Attr + "`",
+					}
+				}
+				if fn.Attr == "kernel" {
+					okKernelParam := isIntType(p.Type.Name) || p.Type.Name == "f32" || p.Type.Name == "f64" || p.Type.Name == "bool" ||
+						(p.Type.Name == "Slice" && (p.Type.DType == "f32" || p.Type.DType == "f64" || p.Type.DType == "u8" || isIntType(p.Type.DType)))
+					if !okKernelParam {
+						return &Diagnostic{
+							ErrorCode:     "E108_KERNEL_UNSUPPORTED",
+							File:          c.file,
+							Span:          p.Span,
+							Message:       fmt.Sprintf("@kernel function %q parameter %q has non-accelerator type %q", fn.Name, p.Name, p.Type.Name),
+							SuggestedEdit: "use flat numeric scalars or slices ([]f32, []u8, []i64) in @kernel signatures",
+						}
 					}
 				}
 			}
@@ -1961,13 +1974,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "f32", Span: ex.Span}, nil
 		case "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
 			return TypeRef{Name: ex.Callee, Span: ex.Span}, nil
+		case "f32_from_bits":
+			return TypeRef{Name: "f32", Span: ex.Span}, nil
 		case "f64_from_bits", "str_to_f64", "f64_nan", "f64_inf":
 			return TypeRef{Name: "f64", Span: ex.Span}, nil
 		case "f64_to_str":
 			return TypeRef{Name: "str", Span: ex.Span}, nil
 		case "f64_is_nan", "f64_is_inf":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
-		case "f64_to_bits", "print_f64", "wrap_add", "wrap_sub", "wrap_mul":
+		case "f32_to_bits", "f64_to_bits", "print_f64", "wrap_add", "wrap_sub", "wrap_mul":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil

@@ -60,6 +60,44 @@ func substLin(L lin, sub map[string]lin) (lin, bool) {
 	for v, a := range L.c {
 		sv, ok := sub[v]
 		if !ok {
+			if at, isNIA := lookupNIAAtom(v); isNIA {
+				sl, ok1 := substLin(at.Left, sub)
+				sr, ok2 := substLin(at.Right, sub)
+				if !ok1 || !ok2 {
+					return lin{}, false
+				}
+				switch at.Kind {
+				case "mul":
+					if sr.isConst() {
+						sv = sl.scale(sr.k)
+					} else if sl.isConst() {
+						sv = sr.scale(sl.k)
+					} else {
+						sv = linVar(registerNIAAtom("mul", sl, sr))
+					}
+				case "div":
+					if sl.isConst() && sr.isConst() && sr.k != 0 {
+						sv = linConst(sl.k / sr.k)
+					} else if sr.isConst() && sr.k == 1 {
+						sv = sl
+					} else {
+						sv = linVar(registerNIAAtom("div", sl, sr))
+					}
+				case "mod":
+					if sl.isConst() && sr.isConst() && sr.k != 0 {
+						sv = linConst(sl.k % sr.k)
+					} else if sr.isConst() && sr.k == 1 {
+						sv = linConst(0)
+					} else {
+						sv = linVar(registerNIAAtom("mod", sl, sr))
+					}
+				default:
+					return lin{}, false
+				}
+				ok = true
+			}
+		}
+		if !ok {
 			return lin{}, false
 		}
 		r = r.add(sv.scale(a))
@@ -138,7 +176,7 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 		}
 		return lin{}, false
 	case *BinaryExpr:
-		if x.Op != "+" && x.Op != "-" && x.Op != "*" {
+		if x.Op != "+" && x.Op != "-" && x.Op != "*" && x.Op != "/" && x.Op != "%" {
 			return lin{}, false
 		}
 		a, ok1 := linearize(x.Left, env)
@@ -146,19 +184,48 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 		if !ok1 || !ok2 {
 			return lin{}, false
 		}
-		switch {
-		case x.Op == "+":
+		switch x.Op {
+		case "+":
 			return a.add(b), true
-		case x.Op == "-":
+		case "-":
 			return a.add(b.scale(-1)), true
-		case b.isConst():
-			return a.scale(b.k), true
-		case a.isConst():
-			return b.scale(a.k), true
+		case "*":
+			if b.isConst() {
+				return a.scale(b.k), true
+			}
+			if a.isConst() {
+				return b.scale(a.k), true
+			}
+			return linVar(registerNIAAtom("mul", a, b)), true
+		case "/":
+			if a.isConst() && b.isConst() {
+				if b.k == 0 {
+					return lin{}, false
+				}
+				return linConst(a.k / b.k), true
+			}
+			if b.isConst() && b.k == 1 {
+				return a, true
+			}
+			if b.isConst() && b.k == 0 {
+				return lin{}, false
+			}
+			return linVar(registerNIAAtom("div", a, b)), true
+		case "%":
+			if a.isConst() && b.isConst() {
+				if b.k == 0 {
+					return lin{}, false
+				}
+				return linConst(a.k % b.k), true
+			}
+			if b.isConst() && b.k == 1 {
+				return linConst(0), true
+			}
+			if b.isConst() && b.k == 0 {
+				return lin{}, false
+			}
+			return linVar(registerNIAAtom("mod", a, b)), true
 		}
-		s := []string{a.String(), b.String()}
-		sort.Strings(s)
-		return linVar("(" + s[0] + ")*(" + s[1] + ")"), true
 	}
 	return lin{}, false
 }
@@ -454,15 +521,29 @@ func (a lin) safeAdd(b lin) (lin, bool) {
 	return r, true
 }
 
-// provesRel soundly checks whether bx + linear facts imply c.
+// provesRel soundly checks whether bx + facts imply c (fast QF_LIA core + sound QF_NIA/div/mod axioms).
 func provesRel(bx box, facts []cons, c cons) bool {
+	if provesRelCore(bx, facts, c) {
+		return true
+	}
+	if hasAnyNIA(bx, facts, c) {
+		nbx, nfacts := augmentNIA(bx, facts, c)
+		if provesRelCore(nbx, nfacts, c) {
+			return true
+		}
+	}
+	return false
+}
+
+// provesRelCore soundly checks whether bx + linear facts imply c.
+func provesRelCore(bx box, facts []cons, c cons) bool {
 	if bx.proves(c) {
 		return true
 	}
 	switch c.op {
 	case "==":
 		neg, ok := c.L.safeScale(-1)
-		return ok && provesRel(bx, facts, cons{c.L, ">="}) && provesRel(bx, facts, cons{neg, ">="})
+		return ok && provesRelCore(bx, facts, cons{c.L, ">="}) && provesRelCore(bx, facts, cons{neg, ">="})
 	case ">=":
 		// Sound integer rounding cut (Chvatal-Gomory): for integer L, k*L + (k-1) >= 0 <=> L >= 0.
 		for _, scale := range []int64{1, 2, 3, 4} {
@@ -481,39 +562,63 @@ func provesRel(bx box, facts []cons, c cons) bool {
 				if f.op != ">=" {
 					continue
 				}
-				negF, ok3 := f.L.safeScale(-1)
-				if !ok3 {
-					continue
+				// Try multiplier k = 1, plus any exact positive integer ratio matching a variable coef in target
+				// (e.g. target has 64*n - 64*bid - tid - 1 >= 0 and fact has n - bid - 1 >= 0 => mult=64).
+				mults := []int64{1}
+				for v, cf := range f.L.c {
+					if ct, ok := target.c[v]; ok && cf != 0 && ((ct > 0 && cf > 0) || (ct < 0 && cf < 0)) {
+						if q := ct / cf; q > 1 && ct%cf == 0 {
+							seenM := false
+							for _, pm := range mults {
+								if pm == q {
+									seenM = true
+									break
+								}
+							}
+							if !seenM {
+								mults = append(mults, q)
+							}
+						}
+					}
 				}
-				rem, ok4 := target.safeAdd(negF)
-				if !ok4 {
-					continue
-				}
-				if bx.proves(cons{rem, ">="}) {
-					return true
-				}
-				for j := i; j < len(facts); j++ {
-					g := facts[j]
-					if g.op != ">=" {
+				for _, mult := range mults {
+					negF, ok3 := f.L.safeScale(-mult)
+					if !ok3 {
 						continue
 					}
-					negG, ok5 := g.L.safeScale(-1)
-					if !ok5 {
+					rem, ok4 := target.safeAdd(negF)
+					if !ok4 {
 						continue
 					}
-					rem2, ok6 := rem.safeAdd(negG)
-					if ok6 && bx.proves(cons{rem2, ">="}) {
+					if bx.proves(cons{rem, ">="}) {
 						return true
+					}
+					if mult != 1 {
+						continue
+					}
+					for j := i; j < len(facts); j++ {
+						g := facts[j]
+						if g.op != ">=" {
+							continue
+						}
+						negG, ok5 := g.L.safeScale(-1)
+						if !ok5 {
+							continue
+						}
+						rem2, ok6 := rem.safeAdd(negG)
+						if ok6 && bx.proves(cons{rem2, ">="}) {
+							return true
+						}
 					}
 				}
 			}
 		}
 	case "!=":
-		if l1, ok := c.L.safeAdd(linConst(-1)); ok && provesRel(bx, facts, cons{l1, ">="}) {
+		if l1, ok := c.L.safeAdd(linConst(-1)); ok && provesRelCore(bx, facts, cons{l1, ">="}) {
 			return true
 		}
 		if neg, ok := c.L.safeScale(-1); ok {
-			if l2, ok2 := neg.safeAdd(linConst(-1)); ok2 && provesRel(bx, facts, cons{l2, ">="}) {
+			if l2, ok2 := neg.safeAdd(linConst(-1)); ok2 && provesRelCore(bx, facts, cons{l2, ">="}) {
 				return true
 			}
 		}
@@ -1059,8 +1164,10 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 
 func pathFactsHold(facts []cons, env map[string]lin, pt map[string]int64) bool {
 	for _, f := range facts {
+		bvars := map[string]bool{}
+		collectBaseVars(f.L, bvars)
 		allKnown := true
-		for v := range f.L.c {
+		for v := range bvars {
 			if _, ok := env[v]; !ok {
 				allKnown = false
 				break
@@ -1100,7 +1207,9 @@ func (p *prover) formatCex(fn *FnDecl, pt map[string]int64) map[string]any {
 // that satisfies all `requires` AND path branch `facts`, while violating c.
 func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[string]any {
 	env := p.paramEnv(fn)
-	for v := range c.L.c {
+	bvars := map[string]bool{}
+	collectBaseVars(c.L, bvars)
+	for v := range bvars {
 		if _, ok := env[v]; !ok {
 			return nil // opaque atom: no concrete witness
 		}
@@ -1126,18 +1235,18 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[st
 					pt[v] = K
 				}
 			}
-			if !evalCons(c, pt) && p.requiresHold(fn, pt) && pathFactsHold(facts, env, pt) {
+			if evalConsFalse(c, pt) && p.requiresHold(fn, pt) && pathFactsHold(facts, env, pt) {
 				return p.formatCex(fn, pt)
 			}
 		}
 	}
-	// Small bounded search for 1-3 variable relational counterexamples (e.g. signed_pwr=2, total=3).
-	vars := make([]string, 0, len(c.L.c))
-	for v := range c.L.c {
+	// Small bounded search for 1-4 variable relational & nonlinear counterexamples.
+	vars := make([]string, 0, len(bvars))
+	for v := range bvars {
 		vars = append(vars, v)
 	}
 	sort.Strings(vars)
-	if len(vars) >= 1 && len(vars) <= 3 {
+	if len(vars) >= 1 && len(vars) <= 4 {
 		base := map[string]int64{}
 		for v := range env {
 			iv := bx.get(v)
@@ -1146,6 +1255,10 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[st
 			} else if !iv.hiInf {
 				base[v] = iv.hi
 			}
+		}
+		maxSpan := int64(12)
+		if len(vars) == 4 {
+			maxSpan = 4
 		}
 		valsFor := func(v string) []int64 {
 			iv := bx.get(v)
@@ -1157,8 +1270,8 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[st
 			if !iv.hiInf && iv.hi < hi {
 				hi = iv.hi
 			}
-			if hi-lo > 12 {
-				hi = lo + 12
+			if hi-lo > maxSpan {
+				hi = lo + maxSpan
 			}
 			var out []int64
 			for x := lo; x <= hi; x++ {
@@ -1169,7 +1282,7 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[st
 		var dfs func(idx int) bool
 		dfs = func(idx int) bool {
 			if idx == len(vars) {
-				return !evalCons(c, base) && p.requiresHold(fn, base) && pathFactsHold(facts, env, base)
+				return evalConsFalse(c, base) && p.requiresHold(fn, base) && pathFactsHold(facts, env, base)
 			}
 			v := vars[idx]
 			for _, x := range valsFor(v) {
@@ -1188,9 +1301,9 @@ func (p *prover) counterexample(c cons, fn *FnDecl, bx box, facts []cons) map[st
 }
 
 func evalCons(c cons, pt map[string]int64) bool {
-	v := c.L.k
-	for n, a := range c.L.c {
-		v += a * pt[n]
+	v, ok := evalLinVal(c.L, pt)
+	if !ok {
+		return false
 	}
 	switch c.op {
 	case ">=":
@@ -1199,6 +1312,20 @@ func evalCons(c cons, pt map[string]int64) bool {
 		return v == 0
 	}
 	return v != 0
+}
+
+func evalConsFalse(c cons, pt map[string]int64) bool {
+	v, ok := evalLinVal(c.L, pt)
+	if !ok {
+		return false // undefined (e.g. div by 0): not a valid counterexample
+	}
+	switch c.op {
+	case ">=":
+		return v < 0
+	case "==":
+		return v != 0
+	}
+	return v == 0
 }
 
 func (p *prover) requiresHold(fn *FnDecl, pt map[string]int64) bool {
@@ -1778,8 +1905,17 @@ func (p *prover) calls(e Expr) {
 				sub = p.argSub(x, callee)
 			}
 			p.checkCall(x, callee)
-			if callee.Imported {
-				p.compose(x, callee)
+			if p.diag == nil {
+				hasEns := false
+				for _, ct := range callee.Contracts {
+					if ct.Kind == "ensures" {
+						hasEns = true
+						break
+					}
+				}
+				if callee.Imported || (callee != p.fn && callee.ExternABI == "" && hasEns) {
+					p.compose(x, callee)
+				}
 			}
 		}
 		for i, a := range x.Args {

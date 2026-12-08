@@ -1,0 +1,356 @@
+package llm
+
+// Formally Proven Paged KV-Cache (M71)
+// All indexing, stride, GQA head-mapping, and block-pool conservation invariants
+// are statically proved by Aion's QF_NIA + Euclidean div/mod SMT prover.
+
+// Maps (block_id, offset_in_page) into flat token-slot index with QF_NIA bounds proof.
+func kv_page_slot(block_id i64, off i64, num_blocks i64, page_size i64) i64
+	requires block_id >= 0 && block_id < num_blocks && off >= 0 && off < page_size
+	requires num_blocks > 0 && page_size > 0
+	ensures  result >= 0 && result < num_blocks * page_size
+{
+	return block_id * page_size + off
+}
+
+// Maps (layer, slot, kv_head, dim) -> flat index in [0, n_layers * total_slots * n_kv * head_dim).
+// Proven via nested QF_NIA stride axioms.
+func kv_flat_index(layer i64, slot i64, kv_head i64, d i64, n_layers i64, total_slots i64, n_kv i64, head_dim i64) i64
+	requires layer >= 0 && layer < n_layers && n_layers > 0
+	requires slot >= 0 && slot < total_slots && total_slots > 0
+	requires kv_head >= 0 && kv_head < n_kv && n_kv > 0
+	requires d >= 0 && d < head_dim && head_dim > 0
+	ensures  result >= 0 && result < n_layers * total_slots * n_kv * head_dim
+{
+	return ((layer * total_slots + slot) * n_kv + kv_head) * head_dim + d
+}
+
+// Logical token position -> logical page index, proven < max_pages.
+func kv_pos_to_page(pos i64, page_size i64, max_pages i64) i64
+	requires pos >= 0 && page_size > 0 && max_pages > 0 && pos < max_pages * page_size
+	ensures  result >= 0 && result < max_pages
+{
+	return pos / page_size
+}
+
+// Logical token position -> offset inside page, proven in [0, page_size).
+func kv_pos_to_offset(pos i64, page_size i64) i64
+	requires pos >= 0 && page_size > 0
+	ensures  result >= 0 && result < page_size
+{
+	return pos % page_size
+}
+
+// GQA query-head -> KV-head mapping: proven in [0, n_kv) when n_q % n_kv == 0.
+func gqa_group_ratio(n_q i64, n_kv i64) i64
+	requires n_q > 0 && n_kv > 0 && n_q >= n_kv && n_q % n_kv == 0
+	ensures  result >= 1 && result * n_kv == n_q
+{
+	return n_q / n_kv
+}
+
+func gqa_map_head(q_head i64, n_q i64, n_kv i64) i64
+	requires n_q > 0 && n_kv > 0 && n_q >= n_kv && n_q % n_kv == 0
+	requires q_head >= 0 && q_head < n_q
+	ensures  result >= 0 && result < n_kv
+{
+	group := n_q / n_kv
+	return q_head / group
+}
+
+// Block pool conservation theorem: allocating a free block preserves used + free == total.
+func kv_alloc_conserves(used i64, free_cnt i64, total i64) (i64, i64)
+	requires used >= 0 && free_cnt >= 1 && total >= 1 && used + free_cnt == total
+	ensures  r0 >= 1 && r1 >= 0 && r0 + r1 == total
+{
+	return used + 1, free_cnt - 1
+}
+
+// Block pool conservation theorem: freeing an allocated block preserves used + free == total.
+func kv_free_conserves(used i64, free_cnt i64, total i64) (i64, i64)
+	requires used >= 1 && free_cnt >= 0 && total >= 1 && used + free_cnt == total
+	ensures  r0 >= 0 && r1 >= 1 && r0 + r1 == total
+{
+	return used - 1, free_cnt + 1
+}
+
+// Prefix-sharing CoW refcount accounting: incrementing refcount preserves active > 0.
+func kv_ref_inc_safe(rc i64) i64
+	requires rc >= 1 && rc < 1000000000
+	ensures  result == rc + 1 && result >= 2
+{
+	return rc + 1
+}
+
+func kv_ref_dec_safe(rc i64) i64
+	requires rc >= 1
+	ensures  result == rc - 1 && result >= 0
+{
+	return rc - 1
+}
+
+type PagedKVCache struct {
+	n_layers   i64
+	n_kv       i64
+	head_dim   i64
+	page_size  i64
+	num_blocks i64
+	used_count i64
+	refcounts  []i64
+	free_stack []i64
+	k_pool     []f32
+	v_pool     []f32
+}
+
+type SeqKVTable struct {
+	seq_id  i64
+	seq_len i64
+	blocks  []i64
+}
+
+func new_paged_kv_cache(n_layers i64, n_kv i64, head_dim i64, page_size i64, num_blocks i64) PagedKVCache
+	requires n_layers > 0 && n_kv > 0 && head_dim > 0 && page_size > 0 && num_blocks > 0
+{
+	total_slots := num_blocks * page_size
+	pool_elems := n_layers * total_slots * n_kv * head_dim
+	var rcs []i64 = make([]i64, num_blocks)
+	var free_s []i64 = make([]i64, num_blocks)
+	var i i64 = 0
+	for i < num_blocks {
+		// Push in reverse so block 0 is popped first (deterministic allocation order)
+		free_s[i] = num_blocks - 1 - i
+		i++
+	}
+	var kp []f32 = make([]f32, pool_elems)
+	var vp []f32 = make([]f32, pool_elems)
+	return PagedKVCache{
+		n_layers:   n_layers,
+		n_kv:       n_kv,
+		head_dim:   head_dim,
+		page_size:  page_size,
+		num_blocks: num_blocks,
+		used_count: 0,
+		refcounts:  rcs,
+		free_stack: free_s,
+		k_pool:     kp,
+		v_pool:     vp,
+	}
+}
+
+func kv_free_blocks(c PagedKVCache) i64
+	requires c.num_blocks >= 0 && c.used_count >= 0 && c.used_count <= c.num_blocks
+	ensures  result >= 0 && result + c.used_count == c.num_blocks
+{
+	return c.num_blocks - c.used_count
+}
+
+func kv_alloc_block(mut c PagedKVCache) i64 {
+	nfree := len(c.free_stack)
+	if nfree <= 0 || c.num_blocks <= 0 || c.used_count < 0 || c.used_count >= c.num_blocks {
+		return -1
+	}
+	bid := c.free_stack[nfree - 1]
+	fs := c.free_stack
+	c.free_stack = fs[0 : nfree - 1]
+	with mut rcs := c.refcounts {
+		rcs[bid] = 1
+	}
+	new_used, _ := kv_alloc_conserves(c.used_count, c.num_blocks - c.used_count, c.num_blocks)
+	c.used_count = new_used
+	return bid
+}
+
+func kv_retain_block(mut c PagedKVCache, bid i64) bool {
+	if bid < 0 || bid >= c.num_blocks {
+		return false
+	}
+	rc := c.refcounts[bid]
+	if rc < 1 || rc >= 1000000000 {
+		return false
+	}
+	next_rc := kv_ref_inc_safe(rc)
+	with mut rcs := c.refcounts {
+		rcs[bid] = next_rc
+	}
+	return true
+}
+
+func kv_release_block(mut c PagedKVCache, bid i64) bool {
+	if bid < 0 || bid >= c.num_blocks {
+		return false
+	}
+	rc := c.refcounts[bid]
+	if rc < 1 {
+		return false
+	}
+	next_rc := kv_ref_dec_safe(rc)
+	with mut rcs := c.refcounts {
+		rcs[bid] = next_rc
+	}
+	if next_rc == 0 {
+		if c.num_blocks >= 1 && c.used_count >= 1 && c.used_count <= c.num_blocks {
+			new_used, _ := kv_free_conserves(c.used_count, c.num_blocks - c.used_count, c.num_blocks)
+			c.used_count = new_used
+		}
+		with mut fs := c.free_stack {
+			push(mut fs, bid)
+		}
+	}
+	return true
+}
+
+func new_seq_kv(seq_id i64) SeqKVTable {
+	var blks []i64 = make([]i64, 0)
+	return SeqKVTable{seq_id: seq_id, seq_len: 0, blocks: blks}
+}
+
+// O(1) prefix-sharing fork: shares all existing physical KV blocks by bumping refcounts.
+func fork_seq_kv(mut c PagedKVCache, src SeqKVTable, new_seq_id i64) SeqKVTable {
+	var blks []i64 = make([]i64, len(src.blocks))
+	var i i64 = 0
+	for i < len(src.blocks) {
+		bid := src.blocks[i]
+		_ = kv_retain_block(mut c, bid)
+		blks[i] = bid
+		i++
+	}
+	return SeqKVTable{seq_id: new_seq_id, seq_len: src.seq_len, blocks: blks}
+}
+
+func release_seq_kv(mut c PagedKVCache, mut seq SeqKVTable) {
+	var i i64 = 0
+	for i < len(seq.blocks) {
+		_ = kv_release_block(mut c, seq.blocks[i])
+		i++
+	}
+	var empty []i64 = make([]i64, 0)
+	seq.blocks = empty
+	seq.seq_len = 0
+}
+
+// Ensure sequence has a writable physical block for token position `pos` (CoW detach if shared!).
+func kv_ensure_slot(mut c PagedKVCache, mut seq SeqKVTable, pos i64) i64 {
+	if pos < 0 || c.page_size <= 0 || c.num_blocks <= 0 {
+		return -1
+	}
+	page_idx := pos / c.page_size
+	for len(seq.blocks) <= page_idx {
+		bid := kv_alloc_block(mut c)
+		if bid < 0 {
+			return -1
+		}
+		with mut blks := seq.blocks {
+			push(mut blks, bid)
+		}
+	}
+	var bid i64 = seq.blocks[page_idx]
+	if bid < 0 || bid >= c.num_blocks {
+		return -1
+	}
+	// Copy-on-Write detach if this physical block is shared across forked sequences!
+	if c.refcounts[bid] > 1 {
+		new_bid := kv_alloc_block(mut c)
+		if new_bid < 0 || new_bid >= c.num_blocks {
+			return -1
+		}
+		total_slots := c.num_blocks * c.page_size
+		stride_slot := c.n_kv * c.head_dim
+		nb := c.num_blocks
+		ps := c.page_size
+		if nb <= 0 || ps <= 0 || bid < 0 || bid >= nb || new_bid < 0 || new_bid >= nb {
+			return -1
+		}
+		var l i64 = 0
+		for l < c.n_layers {
+			var p i64 = 0
+			for p < ps
+				invariant p >= 0 && p <= ps
+			{
+				src_slot := kv_page_slot(bid, p, nb, ps)
+				dst_slot := kv_page_slot(new_bid, p, nb, ps)
+				src_base := (l * total_slots + src_slot) * stride_slot
+				dst_base := (l * total_slots + dst_slot) * stride_slot
+				var j i64 = 0
+				for j < stride_slot {
+					kv := c.k_pool[src_base + j]
+					vv := c.v_pool[src_base + j]
+					with mut kp := c.k_pool {
+						kp[dst_base + j] = kv
+					}
+					with mut vp := c.v_pool {
+						vp[dst_base + j] = vv
+					}
+					j++
+				}
+				p++
+			}
+			l++
+		}
+		_ = kv_release_block(mut c, bid)
+		with mut blks := seq.blocks {
+			blks[page_idx] = new_bid
+		}
+		bid = new_bid
+	}
+	if bid < 0 || bid >= c.num_blocks || c.num_blocks <= 0 || c.page_size <= 0 {
+		return -1
+	}
+	off := kv_pos_to_offset(pos, c.page_size)
+	if off < 0 || off >= c.page_size {
+		return -1
+	}
+	if pos + 1 > seq.seq_len {
+		seq.seq_len = pos + 1
+	}
+	return kv_page_slot(bid, off, c.num_blocks, c.page_size)
+}
+
+// Write one token's K/V vectors (length n_kv * head_dim) for `layer` at `pos`.
+func kv_write_token(mut c PagedKVCache, mut seq SeqKVTable, layer i64, pos i64, k_vec []f32, v_vec []f32) bool {
+	if layer < 0 || layer >= c.n_layers || pos < 0 {
+		return false
+	}
+	slot := kv_ensure_slot(mut c, mut seq, pos)
+	if slot < 0 {
+		return false
+	}
+	total_slots := c.num_blocks * c.page_size
+	kv_dim := c.n_kv * c.head_dim
+	if len(k_vec) < kv_dim || len(v_vec) < kv_dim {
+		return false
+	}
+	base := (layer * total_slots + slot) * kv_dim
+	var i i64 = 0
+	for i < kv_dim {
+		kv := k_vec[i]
+		vv := v_vec[i]
+		with mut kp := c.k_pool {
+			kp[base + i] = kv
+		}
+		with mut vp := c.v_pool {
+			vp[base + i] = vv
+		}
+		i++
+	}
+	return true
+}
+
+// Compute physical slot for reading an existing token at `pos`.
+func kv_read_slot(c PagedKVCache, seq SeqKVTable, pos i64) i64 {
+	if pos < 0 || pos >= seq.seq_len || c.page_size <= 0 || c.num_blocks <= 0 {
+		return -1
+	}
+	page_idx := pos / c.page_size
+	if page_idx < 0 || page_idx >= len(seq.blocks) {
+		return -1
+	}
+	var bid i64 = seq.blocks[page_idx]
+	if bid < 0 || bid >= c.num_blocks {
+		return -1
+	}
+	off := kv_pos_to_offset(pos, c.page_size)
+	if off < 0 || off >= c.page_size {
+		return -1
+	}
+	return kv_page_slot(bid, off, c.num_blocks, c.page_size)
+}

@@ -1,4 +1,4 @@
-.PHONY: build aionc gnovm gnovm-test lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc gnovm gnovm-test llm-verify lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 GNOVM := ./bin/gnovm
@@ -39,6 +39,9 @@ docs: aionc
 
 verify:
 	@bash eval/verify.sh
+
+llm-verify: aionc
+	@bash eval/verify_llm_evolution.sh
 
 lsp-test: aionc
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \

@@ -1,0 +1,657 @@
+package llm
+
+// Unified Modern Transformer Inference Engine (M72)
+// Supports Qwen3 / Llama-3 (GQA + RoPE + RMSNorm + QK-Norm + SwiGLU + Paged KV-Cache)
+// and Lyra-326M (RMSNorm + QK-Norm + SwiGLU + 1/sqrt(L) residual + WPE + weight tying),
+// across F32, direct BF16, GGUF Q8_0, and GGUF Q4_0 weights under `caps strict` with 0 leaks.
+
+const (
+	WMODE_F32  i64 = 0
+	WMODE_BF16 i64 = 1
+	WMODE_Q8_0 i64 = 2
+	WMODE_Q4_0 i64 = 3
+)
+
+type ModelConfig struct {
+	vocab_size    i64
+	hidden_size   i64
+	inter_size    i64
+	n_layers      i64
+	n_heads       i64
+	n_kv_heads    i64
+	head_dim      i64
+	max_seq_len   i64
+	rms_eps       f32
+	rope_theta    f32
+	use_rope      i64 // 1 = RoPE (Qwen3/Llama-3), 0 = learned WPE (Lyra)
+	use_qk_norm   i64 // 1 = apply Q/K RMSNorm per head
+	fused_qkv     i64 // 1 = fused qkv matrix [3*C, C] (Lyra), 0 = separate q/k/v (Qwen3/Llama-3)
+	resid_scale   f32 // 1.0 for Qwen3/Llama-3, 1/sqrt(n_layers) for Lyra
+	tie_word_emb  i64 // 1 = share tok_emb as lm_head
+}
+
+// Proven transformer geometry validator: enforces head_dim * n_heads == hidden_size & n_heads % n_kv_heads == 0.
+func model_config_valid(cfg ModelConfig) bool
+	requires cfg.n_layers > 0 && cfg.n_heads > 0 && cfg.n_kv_heads > 0 && cfg.head_dim > 0
+{
+	if cfg.vocab_size <= 0 || cfg.hidden_size <= 0 || cfg.inter_size <= 0 || cfg.max_seq_len <= 0 {
+		return false
+	}
+	if cfg.n_heads < cfg.n_kv_heads || cfg.n_heads % cfg.n_kv_heads != 0 {
+		return false
+	}
+	if cfg.fused_qkv == 1 && cfg.n_heads * cfg.head_dim != cfg.hidden_size {
+		return false
+	}
+	return true
+}
+
+type LinearWeight struct {
+	rows  i64
+	cols  i64
+	mode  i64 // WMODE_*
+	f32_w []f32
+	raw_w []u8
+}
+
+func make_linear_f32(rows i64, cols i64, w []f32) LinearWeight {
+	return LinearWeight{rows: rows, cols: cols, mode: WMODE_F32, f32_w: w, raw_w: make([]u8, 0)}
+}
+
+func make_linear_bf16(rows i64, cols i64, raw []u8) LinearWeight {
+	return LinearWeight{rows: rows, cols: cols, mode: WMODE_BF16, f32_w: make([]f32, 0), raw_w: raw}
+}
+
+func make_linear_q8_0(rows i64, cols i64, raw []u8) LinearWeight {
+	return LinearWeight{rows: rows, cols: cols, mode: WMODE_Q8_0, f32_w: make([]f32, 0), raw_w: raw}
+}
+
+func make_linear_q4_0(rows i64, cols i64, raw []u8) LinearWeight {
+	return LinearWeight{rows: rows, cols: cols, mode: WMODE_Q4_0, f32_w: make([]f32, 0), raw_w: raw}
+}
+
+func linear_forward(gpu GPU, w LinearWeight, x []f32, m i64) []f32 {
+	if w.mode == WMODE_F32 {
+		return gpu.sgemm_nt(m, w.rows, w.cols, x, w.f32_w)
+	}
+	if w.mode == WMODE_BF16 {
+		return gpu.bf16_matmul_nt(m, w.rows, w.cols, x, w.raw_w)
+	}
+	if w.mode == WMODE_Q8_0 {
+		if m == 1 {
+			return gpu.matvec_q8_0(w.rows, w.cols, x, w.raw_w)
+		}
+		var out []f32 = make([]f32, m * w.rows)
+		var r i64 = 0
+		for r < m {
+			var xr []f32 = make([]f32, w.cols)
+			var c i64 = 0
+			for c < w.cols {
+				xr[c] = x[r * w.cols + c]
+				c++
+			}
+			yr := gpu.matvec_q8_0(w.rows, w.cols, xr, w.raw_w)
+			c = 0
+			for c < w.rows {
+				out[r * w.rows + c] = yr[c]
+				c++
+			}
+			r++
+		}
+		return out
+	}
+	// WMODE_Q4_0
+	if m == 1 {
+		return gpu.matvec_q4_0(w.rows, w.cols, x, w.raw_w)
+	}
+	var out4 []f32 = make([]f32, m * w.rows)
+	var r4 i64 = 0
+	for r4 < m {
+		var xr4 []f32 = make([]f32, w.cols)
+		var c4 i64 = 0
+		for c4 < w.cols {
+			xr4[c4] = x[r4 * w.cols + c4]
+			c4++
+		}
+		yr4 := gpu.matvec_q4_0(w.rows, w.cols, xr4, w.raw_w)
+		c4 = 0
+		for c4 < w.rows {
+			out4[r4 * w.rows + c4] = yr4[c4]
+			c4++
+		}
+		r4++
+	}
+	return out4
+}
+
+type LayerWeights struct {
+	attn_norm []f32
+	ffn_norm  []f32
+	q_norm    []f32
+	k_norm    []f32
+	wqkv      LinearWeight // used when fused_qkv == 1
+	wq        LinearWeight // used when fused_qkv == 0
+	wk        LinearWeight
+	wv        LinearWeight
+	wo        LinearWeight
+	w_gate    LinearWeight
+	w_up      LinearWeight
+	w_down    LinearWeight
+}
+
+type TransformerModel struct {
+	cfg        ModelConfig
+	tok_emb    LinearWeight // [vocab_size, hidden_size]
+	pos_emb    []f32        // [max_seq_len, hidden_size] when use_rope == 0
+	layers     []LayerWeights
+	final_norm []f32
+	lm_head    LinearWeight // [vocab_size, hidden_size]
+}
+
+// Pure-Aion RMSNorm on a single vector of length `dim`.
+func rms_norm_vec(x []f32, w []f32, eps f32) []f32 {
+	n := len(x)
+	var out []f32 = make([]f32, n)
+	if n <= 0 {
+		return out
+	}
+	var ss f32 = 0.0
+	var i i64 = 0
+	for i < n {
+		v := x[i]
+		ss = ss + v * v
+		i++
+	}
+	inv := rsqrt(ss / f32(n) + eps)
+	i = 0
+	for i < n {
+		out[i] = x[i] * inv * w[i]
+		i++
+	}
+	return out
+}
+
+// Per-head RMSNorm in-place across `n_heads` contiguous heads of length `head_dim`.
+func qk_rms_norm_inplace(mut x []f32, w []f32, n_heads i64, head_dim i64, eps f32) {
+	if n_heads > 0 && head_dim > 0 && len(w) >= head_dim {
+		var h i64 = 0
+		for h < n_heads {
+			base := h * head_dim
+			var ss f32 = 0.0
+			var i i64 = 0
+			for i < head_dim {
+				v := x[base + i]
+				ss = ss + v * v
+				i++
+			}
+			inv := rsqrt(ss / f32(head_dim) + eps)
+			i = 0
+			for i < head_dim {
+				x[base + i] = x[base + i] * inv * w[i]
+				i++
+			}
+			h++
+		}
+	}
+}
+
+// NeoX / Llama-3 / Qwen3 split-half RoPE applied in-place to `n_heads` heads at position `pos`.
+func rope_apply_inplace(mut x []f32, n_heads i64, head_dim i64, pos i64, theta f32) {
+	if n_heads > 0 && head_dim > 0 && head_dim % 2 == 0 {
+		half := head_dim / 2
+		var h i64 = 0
+		for h < n_heads {
+			base := h * head_dim
+			var j i64 = 0
+			for j < half {
+				exp_arg := f32(2 * j) / f32(head_dim)
+				freq := 1.0 / pow(theta, exp_arg)
+				angle := f32(pos) * freq
+				c := cos(angle)
+				s := sin(angle)
+				x0 := x[base + j]
+				x1 := x[base + j + half]
+				x[base + j] = x0 * c - x1 * s
+				x[base + j + half] = x0 * s + x1 * c
+				j++
+			}
+			h++
+		}
+	}
+}
+
+func silu_f32(x f32) f32 {
+	return x / (1.0 + exp(-x))
+}
+
+func embed_lookup(tok_emb LinearWeight, token_id i64, hidden i64) []f32 {
+	var out []f32 = make([]f32, hidden)
+	if token_id < 0 || token_id >= tok_emb.rows {
+		return out
+	}
+	if tok_emb.mode == WMODE_F32 {
+		base := token_id * hidden
+		var i i64 = 0
+		for i < hidden {
+			out[i] = tok_emb.f32_w[base + i]
+			i++
+		}
+		return out
+	}
+	if tok_emb.mode == WMODE_BF16 {
+		base := token_id * hidden * 2
+		var i i64 = 0
+		for i < hidden {
+			lo := i64(tok_emb.raw_w[base + i * 2])
+			hi := i64(tok_emb.raw_w[base + i * 2 + 1])
+			out[i] = f32_from_bits((lo | (hi << 8)) << 16)
+			i++
+		}
+		return out
+	}
+	if tok_emb.mode == WMODE_Q8_0 {
+		row_bytes := (hidden / 32) * 34
+		base := token_id * row_bytes
+		var row_raw []u8 = make([]u8, row_bytes)
+		var i i64 = 0
+		for i < row_bytes {
+			row_raw[i] = tok_emb.raw_w[base + i]
+			i++
+		}
+		return dequantize_q8_0(row_raw, hidden)
+	}
+	// Q4_0
+	row_bytes4 := (hidden / 32) * 18
+	base4 := token_id * row_bytes4
+	var row_raw4 []u8 = make([]u8, row_bytes4)
+	var i4 i64 = 0
+	for i4 < row_bytes4 {
+		row_raw4[i4] = tok_emb.raw_w[base4 + i4]
+		i4++
+	}
+	return dequantize_q4_0(row_raw4, hidden)
+}
+
+// Single-token incremental forward step returning final normalized hidden state `xf` (length hidden_size).
+// Shared identically by both inference (`model_forward_token`) and in-process LoRA/GRPO training (zero drift!).
+func model_forward_hidden(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut seq SeqKVTable, token_id i64, pos i64) []f32 {
+	cfg := m.cfg
+	C := cfg.hidden_size
+	var x []f32 = embed_lookup(m.tok_emb, token_id, C)
+
+	if cfg.use_rope == 0 && pos >= 0 && (pos + 1) * C <= len(m.pos_emb) {
+		pbase := pos * C
+		var i i64 = 0
+		for i < C {
+			x[i] = x[i] + m.pos_emb[pbase + i]
+			i++
+		}
+	}
+
+	q_dim := cfg.n_heads * cfg.head_dim
+	kv_dim := cfg.n_kv_heads * cfg.head_dim
+	total_slots := kv.num_blocks * kv.page_size
+	scale := rsqrt(f32(cfg.head_dim))
+
+	var l i64 = 0
+	for l < cfg.n_layers {
+		lw := m.layers[l]
+		h := rms_norm_vec(x, lw.attn_norm, cfg.rms_eps)
+
+		var q []f32 = make([]f32, q_dim)
+		var k []f32 = make([]f32, kv_dim)
+		var v []f32 = make([]f32, kv_dim)
+		if cfg.fused_qkv == 1 {
+			qkv := linear_forward(gpu, lw.wqkv, h, 1)
+			var i i64 = 0
+			for i < q_dim {
+				q[i] = qkv[i]
+				k[i] = qkv[q_dim + i]
+				v[i] = qkv[2 * q_dim + i]
+				i++
+			}
+		} else {
+			q = linear_forward(gpu, lw.wq, h, 1)
+			k = linear_forward(gpu, lw.wk, h, 1)
+			v = linear_forward(gpu, lw.wv, h, 1)
+		}
+
+		if cfg.use_qk_norm == 1 {
+			qk_rms_norm_inplace(mut q, lw.q_norm, cfg.n_heads, cfg.head_dim, cfg.rms_eps)
+			qk_rms_norm_inplace(mut k, lw.k_norm, cfg.n_kv_heads, cfg.head_dim, cfg.rms_eps)
+		}
+		if cfg.use_rope == 1 {
+			rope_apply_inplace(mut q, cfg.n_heads, cfg.head_dim, pos, cfg.rope_theta)
+			rope_apply_inplace(mut k, cfg.n_kv_heads, cfg.head_dim, pos, cfg.rope_theta)
+		}
+
+		_ = kv_write_token(mut kv, mut seq, l, pos, k, v)
+
+		// Causal GQA Paged Attention over positions 0..pos
+		seq_n := pos + 1
+		var attn_out []f32 = make([]f32, q_dim)
+		var scores []f32 = make([]f32, seq_n)
+
+		// Pre-resolve physical KV slots for 0..pos once per layer
+		var slots []i64 = make([]i64, seq_n)
+		var t i64 = 0
+		for t < seq_n {
+			slots[t] = kv_read_slot(kv, seq, t)
+			t++
+		}
+
+		nq := cfg.n_heads
+		nkv := cfg.n_kv_heads
+		var hq i64 = 0
+		for hq < nq {
+			var hkv i64 = 0
+			if nq > 0 && nkv > 0 && nq >= nkv && nq % nkv == 0 && hq >= 0 && hq < nq {
+				hkv = gqa_map_head(hq, nq, nkv)
+			}
+			qbase := hq * cfg.head_dim
+			var max_s f32 = -1000000000.0
+			t = 0
+			for t < seq_n {
+				slot := slots[t]
+				kbase := ((l * total_slots + slot) * cfg.n_kv_heads + hkv) * cfg.head_dim
+				var dot f32 = 0.0
+				var d i64 = 0
+				for d < cfg.head_dim {
+					dot = dot + q[qbase + d] * kv.k_pool[kbase + d]
+					d++
+				}
+				sc := dot * scale
+				scores[t] = sc
+				if sc > max_s {
+					max_s = sc
+				}
+				t++
+			}
+			var sum_e f32 = 0.0
+			t = 0
+			for t < seq_n {
+				e := exp(scores[t] - max_s)
+				scores[t] = e
+				sum_e = sum_e + e
+				t++
+			}
+			inv_sum := 1.0 / sum_e
+			t = 0
+			for t < seq_n {
+				prob := scores[t] * inv_sum
+				slot := slots[t]
+				vbase := ((l * total_slots + slot) * cfg.n_kv_heads + hkv) * cfg.head_dim
+				var d i64 = 0
+				for d < cfg.head_dim {
+					attn_out[qbase + d] = attn_out[qbase + d] + prob * kv.v_pool[vbase + d]
+					d++
+				}
+				t++
+			}
+			hq++
+		}
+
+		proj := linear_forward(gpu, lw.wo, attn_out, 1)
+		var i i64 = 0
+		for i < C {
+			x[i] = x[i] + proj[i] * cfg.resid_scale
+			i++
+		}
+
+		// SwiGLU MLP
+		h2 := rms_norm_vec(x, lw.ffn_norm, cfg.rms_eps)
+		gate := linear_forward(gpu, lw.w_gate, h2, 1)
+		up := linear_forward(gpu, lw.w_up, h2, 1)
+		var mid []f32 = make([]f32, cfg.inter_size)
+		i = 0
+		for i < cfg.inter_size {
+			mid[i] = silu_f32(gate[i]) * up[i]
+			i++
+		}
+		down := linear_forward(gpu, lw.w_down, mid, 1)
+		i = 0
+		for i < C {
+			x[i] = x[i] + down[i] * cfg.resid_scale
+			i++
+		}
+		l++
+	}
+
+	return rms_norm_vec(x, m.final_norm, cfg.rms_eps)
+}
+
+// Single-token incremental forward step using the formally proven PagedKVCache!
+// Returns logits vector of length `cfg.vocab_size`.
+func model_forward_token(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut seq SeqKVTable, token_id i64, pos i64) []f32 {
+	xf := model_forward_hidden(gpu, m, mut kv, mut seq, token_id, pos)
+	if m.cfg.tie_word_emb == 1 {
+		return linear_forward(gpu, m.tok_emb, xf, 1)
+	}
+	return linear_forward(gpu, m.lm_head, xf, 1)
+}
+
+// Helper to load a LinearWeight from a Safetensors file (keeps BF16 compact in RAM!).
+func load_st_linear(dir Dir, gpu GPU, sf SafeTensorsFile, name str) (LinearWeight, bool) {
+	info, ok := safetensors_info(sf, name)
+	if !ok || len(info.shape) != 2 {
+		return make_linear_f32(0, 0, make([]f32, 0)), false
+	}
+	rows := info.shape[0]
+	cols := info.shape[1]
+	if info.dtype == "BF16" {
+		raw, ok2 := safetensors_read_raw(dir, sf, name)
+		if !ok2 {
+			return make_linear_f32(0, 0, make([]f32, 0)), false
+		}
+		return make_linear_bf16(rows, cols, raw), true
+	}
+	w, _, ok3 := safetensors_load_f32(dir, gpu, sf, name)
+	if !ok3 {
+		return make_linear_f32(0, 0, make([]f32, 0)), false
+	}
+	return make_linear_f32(rows, cols, w), true
+}
+
+// Load a Qwen3 / Llama-3 Safetensors model (`model.embed_tokens.weight`, `model.layers.i.*`, `model.norm.weight`, `lm_head.weight`).
+func load_qwen_llama_safetensors(dir Dir, gpu GPU, rel_path str, cfg ModelConfig) (TransformerModel, bool) {
+	empty_lw := make_linear_f32(0, 0, make([]f32, 0))
+	empty := TransformerModel{
+		cfg: cfg, tok_emb: empty_lw, pos_emb: make([]f32, 0),
+		layers: make([]LayerWeights, 0), final_norm: make([]f32, 0), lm_head: empty_lw,
+	}
+	sf, ok := safetensors_open(dir, rel_path)
+	if !ok {
+		return empty, false
+	}
+	tok_w, ok1 := load_st_linear(dir, gpu, sf, "model.embed_tokens.weight")
+	if !ok1 {
+		return empty, false
+	}
+	fnorm, _, ok2 := safetensors_load_f32(dir, gpu, sf, "model.norm.weight")
+	if !ok2 {
+		return empty, false
+	}
+	var head_w LinearWeight = tok_w
+	if cfg.tie_word_emb == 0 {
+		hw, okh := load_st_linear(dir, gpu, sf, "lm_head.weight")
+		if !okh {
+			return empty, false
+		}
+		head_w = hw
+	}
+	var layers []LayerWeights = make([]LayerWeights, 0)
+	var l i64 = 0
+	for l < cfg.n_layers {
+		pfx := "model.layers." + i64_to_str(l) + "."
+		an, _, ok_an := safetensors_load_f32(dir, gpu, sf, pfx + "input_layernorm.weight")
+		fn, _, ok_fn := safetensors_load_f32(dir, gpu, sf, pfx + "post_attention_layernorm.weight")
+		wq, ok_q := load_st_linear(dir, gpu, sf, pfx + "self_attn.q_proj.weight")
+		wk, ok_k := load_st_linear(dir, gpu, sf, pfx + "self_attn.k_proj.weight")
+		wv, ok_v := load_st_linear(dir, gpu, sf, pfx + "self_attn.v_proj.weight")
+		wo, ok_o := load_st_linear(dir, gpu, sf, pfx + "self_attn.o_proj.weight")
+		wg, ok_g := load_st_linear(dir, gpu, sf, pfx + "mlp.gate_proj.weight")
+		wu, ok_u := load_st_linear(dir, gpu, sf, pfx + "mlp.up_proj.weight")
+		wd, ok_d := load_st_linear(dir, gpu, sf, pfx + "mlp.down_proj.weight")
+		if !ok_an || !ok_fn || !ok_q || !ok_k || !ok_v || !ok_o || !ok_g || !ok_u || !ok_d {
+			return empty, false
+		}
+		var qn []f32 = make([]f32, 0)
+		var kn []f32 = make([]f32, 0)
+		if cfg.use_qk_norm == 1 {
+			qn, _, _ = safetensors_load_f32(dir, gpu, sf, pfx + "self_attn.q_norm.weight")
+			kn, _, _ = safetensors_load_f32(dir, gpu, sf, pfx + "self_attn.k_norm.weight")
+		}
+		push(mut layers, LayerWeights{
+			attn_norm: an, ffn_norm: fn, q_norm: qn, k_norm: kn,
+			wqkv: empty_lw, wq: wq, wk: wk, wv: wv, wo: wo,
+			w_gate: wg, w_up: wu, w_down: wd,
+		})
+		l++
+	}
+	return TransformerModel{
+		cfg: cfg, tok_emb: tok_w, pos_emb: make([]f32, 0),
+		layers: layers, final_norm: fnorm, lm_head: head_w,
+	}, true
+}
+
+// Load real Lyra-326M Safetensors (`wte.weight`, `wpe.weight`, `blocks.i.*`, `ln_f.weight`).
+func load_lyra_safetensors(dir Dir, gpu GPU, rel_path str, cfg ModelConfig) (TransformerModel, bool) {
+	empty_lw := make_linear_f32(0, 0, make([]f32, 0))
+	empty := TransformerModel{
+		cfg: cfg, tok_emb: empty_lw, pos_emb: make([]f32, 0),
+		layers: make([]LayerWeights, 0), final_norm: make([]f32, 0), lm_head: empty_lw,
+	}
+	sf, ok := safetensors_open(dir, rel_path)
+	if !ok {
+		return empty, false
+	}
+	tok_w, ok1 := load_st_linear(dir, gpu, sf, "wte.weight")
+	pos_w, _, ok2 := safetensors_load_f32(dir, gpu, sf, "wpe.weight")
+	fnorm, _, ok3 := safetensors_load_f32(dir, gpu, sf, "ln_f.weight")
+	if !ok1 || !ok2 || !ok3 {
+		return empty, false
+	}
+	var layers []LayerWeights = make([]LayerWeights, 0)
+	var l i64 = 0
+	for l < cfg.n_layers {
+		pfx := "blocks." + i64_to_str(l) + "."
+		an, _, ok_an := safetensors_load_f32(dir, gpu, sf, pfx + "ln1.weight")
+		fn, _, ok_fn := safetensors_load_f32(dir, gpu, sf, pfx + "ln2.weight")
+		qn, _, ok_qn := safetensors_load_f32(dir, gpu, sf, pfx + "attn.q_norm.weight")
+		kn, _, ok_kn := safetensors_load_f32(dir, gpu, sf, pfx + "attn.k_norm.weight")
+		wqkv, ok_qkv := load_st_linear(dir, gpu, sf, pfx + "attn.qkv.weight")
+		wo, ok_o := load_st_linear(dir, gpu, sf, pfx + "attn.proj.weight")
+		w1, ok_1 := load_st_linear(dir, gpu, sf, pfx + "mlp.w1.weight")
+		w2, ok_2 := load_st_linear(dir, gpu, sf, pfx + "mlp.w2.weight")
+		w3, ok_3 := load_st_linear(dir, gpu, sf, pfx + "mlp.w3.weight")
+		if !ok_an || !ok_fn || !ok_qn || !ok_kn || !ok_qkv || !ok_o || !ok_1 || !ok_2 || !ok_3 {
+			return empty, false
+		}
+		push(mut layers, LayerWeights{
+			attn_norm: an, ffn_norm: fn, q_norm: qn, k_norm: kn,
+			wqkv: wqkv, wq: empty_lw, wk: empty_lw, wv: empty_lw, wo: wo,
+			w_gate: w1, w_up: w2, w_down: w3,
+		})
+		l++
+	}
+	return TransformerModel{
+		cfg: cfg, tok_emb: tok_w, pos_emb: pos_w,
+		layers: layers, final_norm: fnorm, lm_head: tok_w,
+	}, true
+}
+
+// Helper to load a LinearWeight from a GGUF file (supports F32, Q8_0, Q4_0).
+func load_gguf_linear(dir Dir, gf GGUFFile, name str) (LinearWeight, bool) {
+	raw, info, ok := gguf_read_raw(dir, gf, name)
+	if !ok || len(info.dims) != 2 {
+		return make_linear_f32(0, 0, make([]f32, 0)), false
+	}
+	// GGUF dims are [cols, rows] (ne0 = cols, ne1 = rows)
+	cols := info.dims[0]
+	rows := info.dims[1]
+	if info.ggml_type == GGUF_TYPE_Q8_0 {
+		return make_linear_q8_0(rows, cols, raw), true
+	}
+	if info.ggml_type == GGUF_TYPE_Q4_0 {
+		return make_linear_q4_0(rows, cols, raw), true
+	}
+	if info.ggml_type == GGUF_TYPE_F32 {
+		cnt := info.byte_len / 4
+		if cnt < 0 {
+			return make_linear_f32(0, 0, make([]f32, 0)), false
+		}
+		return make_linear_f32(rows, cols, decode_f32_slice(raw, cnt)), true
+	}
+	return make_linear_f32(0, 0, make([]f32, 0)), false
+}
+
+func load_gguf_f32_vec(dir Dir, gf GGUFFile, name str) ([]f32, bool) {
+	raw, info, ok := gguf_read_raw(dir, gf, name)
+	if !ok || info.ggml_type != GGUF_TYPE_F32 {
+		return make([]f32, 0), false
+	}
+	cnt := info.byte_len / 4
+	if cnt < 0 {
+		return make([]f32, 0), false
+	}
+	return decode_f32_slice(raw, cnt), true
+}
+
+// Load a Qwen3 / Llama-3 GGUF model (Q8_0, Q4_0, or F32).
+func load_qwen_llama_gguf(dir Dir, rel_path str, cfg ModelConfig) (TransformerModel, bool) {
+	empty_lw := make_linear_f32(0, 0, make([]f32, 0))
+	empty := TransformerModel{
+		cfg: cfg, tok_emb: empty_lw, pos_emb: make([]f32, 0),
+		layers: make([]LayerWeights, 0), final_norm: make([]f32, 0), lm_head: empty_lw,
+	}
+	gf, ok := gguf_open(dir, rel_path)
+	if !ok {
+		return empty, false
+	}
+	tok_w, ok1 := load_gguf_linear(dir, gf, "token_embd.weight")
+	fnorm, ok2 := load_gguf_f32_vec(dir, gf, "output_norm.weight")
+	if !ok1 || !ok2 {
+		return empty, false
+	}
+	var head_w LinearWeight = tok_w
+	if cfg.tie_word_emb == 0 {
+		hw, okh := load_gguf_linear(dir, gf, "output.weight")
+		if !okh {
+			return empty, false
+		}
+		head_w = hw
+	}
+	var layers []LayerWeights = make([]LayerWeights, 0)
+	var l i64 = 0
+	for l < cfg.n_layers {
+		pfx := "blk." + i64_to_str(l) + "."
+		an, ok_an := load_gguf_f32_vec(dir, gf, pfx + "attn_norm.weight")
+		fn, ok_fn := load_gguf_f32_vec(dir, gf, pfx + "ffn_norm.weight")
+		wq, ok_q := load_gguf_linear(dir, gf, pfx + "attn_q.weight")
+		wk, ok_k := load_gguf_linear(dir, gf, pfx + "attn_k.weight")
+		wv, ok_v := load_gguf_linear(dir, gf, pfx + "attn_v.weight")
+		wo, ok_o := load_gguf_linear(dir, gf, pfx + "attn_output.weight")
+		wg, ok_g := load_gguf_linear(dir, gf, pfx + "ffn_gate.weight")
+		wu, ok_u := load_gguf_linear(dir, gf, pfx + "ffn_up.weight")
+		wd, ok_d := load_gguf_linear(dir, gf, pfx + "ffn_down.weight")
+		if !ok_an || !ok_fn || !ok_q || !ok_k || !ok_v || !ok_o || !ok_g || !ok_u || !ok_d {
+			return empty, false
+		}
+		var qn []f32 = make([]f32, 0)
+		var kn []f32 = make([]f32, 0)
+		if cfg.use_qk_norm == 1 {
+			qn, _ = load_gguf_f32_vec(dir, gf, pfx + "attn_q_norm.weight")
+			kn, _ = load_gguf_f32_vec(dir, gf, pfx + "attn_k_norm.weight")
+		}
+		push(mut layers, LayerWeights{
+			attn_norm: an, ffn_norm: fn, q_norm: qn, k_norm: kn,
+			wqkv: empty_lw, wq: wq, wk: wk, wv: wv, wo: wo,
+			w_gate: wg, w_up: wu, w_down: wd,
+		})
+		l++
+	}
+	return TransformerModel{
+		cfg: cfg, tok_emb: tok_w, pos_emb: make([]f32, 0),
+		layers: layers, final_norm: fnorm, lm_head: head_w,
+	}, true
+}

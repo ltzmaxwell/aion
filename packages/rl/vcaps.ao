@@ -1,0 +1,123 @@
+package rl
+
+import "std/avl"
+
+// Persistent CoW/Merkle Virtualized Capability Providers (M73)
+// Enables O(1) environment forking/rollback and cryptographic SHA-256 state roots
+// for ultra-dense deterministic in-process RLVR & agent rollouts under `caps strict`.
+
+type VirtualDir struct {
+	root Ref[AvlNode]
+}
+
+type VirtualNet struct {
+	routes Ref[AvlNode]
+}
+
+type VirtualClock struct {
+	now_ms i64
+}
+
+type VirtualRand struct {
+	state i64
+}
+
+func new_virtual_dir() VirtualDir {
+	var r Ref[AvlNode] = nil
+	return VirtualDir{root: r}
+}
+
+func vdir_write(mut d VirtualDir, path str, content str) {
+	d.root = avl.set(d.root, path, content)
+}
+
+func vdir_read(d VirtualDir, path str) (str, bool) {
+	v, ok := avl.get(d.root, path)
+	return v, ok == 1
+}
+
+func vdir_exists(d VirtualDir, path str) bool {
+	return avl.has(d.root, path) == 1
+}
+
+func vdir_delete(mut d VirtualDir, path str) {
+	d.root = avl.remove(d.root, path)
+}
+
+func vdir_root_hash(d VirtualDir) str {
+	return avl.tree_hash(d.root)
+}
+
+func new_virtual_net() VirtualNet {
+	var r Ref[AvlNode] = nil
+	return VirtualNet{routes: r}
+}
+
+func vnet_register(mut n VirtualNet, endpoint str, response str) {
+	n.routes = avl.set(n.routes, endpoint, response)
+}
+
+func vnet_request(n VirtualNet, endpoint str) (str, bool) {
+	v, ok := avl.get(n.routes, endpoint)
+	return v, ok == 1
+}
+
+func vnet_root_hash(n VirtualNet) str {
+	return avl.tree_hash(n.routes)
+}
+
+func new_virtual_clock(start_ms i64) VirtualClock
+	requires start_ms >= 0
+{
+	return VirtualClock{now_ms: start_ms}
+}
+
+// Proven monotonic clock advancement.
+func vclock_advance_safe(cur i64, delta i64) i64
+	requires cur >= 0 && delta >= 0
+	ensures  result >= cur && result == cur + delta
+{
+	return cur + delta
+}
+
+func vclock_tick(mut clk VirtualClock, delta_ms i64) i64 {
+	if clk.now_ms >= 0 && delta_ms >= 0 {
+		clk.now_ms = vclock_advance_safe(clk.now_ms, delta_ms)
+	}
+	return clk.now_ms
+}
+
+func new_virtual_rand(seed i64) VirtualRand {
+	var s i64 = seed
+	if s == 0 {
+		s = 987654321
+	}
+	return VirtualRand{state: s}
+}
+
+// Deterministic SplitMix64 step (pure value state, forks cleanly in O(1)).
+func vrand_next(mut r VirtualRand) i64 {
+	s := wrap_add(r.state, -7046029254386353131)
+	r.state = s
+	var z i64 = s ^ ((s >> 30) & 17179869183)
+	z = wrap_mul(z, -4658895280553007687)
+	z = z ^ ((z >> 27) & 137438953471)
+	z = wrap_mul(z, -7723592293110705685)
+	z = z ^ ((z >> 31) & 8589934591)
+	if z < 0 {
+		z = -(z + 1)
+	}
+	return z
+}
+
+func vrand_range(mut r VirtualRand, lo i64, hi i64) i64
+	requires hi > lo
+	ensures  result >= lo && result < hi
+{
+	span := hi - lo
+	raw := vrand_next(mut r)
+	if raw < 0 {
+		return lo
+	}
+	return lo + (raw % span)
+}

@@ -1,0 +1,61 @@
+package rl
+
+func test_cow_merkle_fork_and_replay() {
+	var base SandboxEnv = new_sandbox_env(0, 42, 16, "solution.ao", "proven", "42")
+	var d VirtualDir = base.vdir
+	vdir_write(mut d, "README.md", "fix bug")
+	base.vdir = d
+	base_root := env_state_root(base)
+
+	// Fork 2 independent children in O(1)
+	var c1 SandboxEnv = fork_sandbox_env(base, 1, 101)
+	var c2 SandboxEnv = fork_sandbox_env(base, 2, 202)
+
+	// Child 1 solves the task via FS write + embedded VM + submit
+	_ = env_step(mut c1, AgentAction{kind: ACT_FS_WRITE, arg1: "solution.ao", arg2: "proven", code: make([]i64, 0)})
+	var prog []i64 = make([]i64, 0)
+	push(mut prog, VM_PUSH)
+	push(mut prog, 6)
+	push(mut prog, VM_PUSH)
+	push(mut prog, 7)
+	push(mut prog, VM_MUL)
+	push(mut prog, VM_HALT)
+	vm_res := env_step(mut c1, AgentAction{kind: ACT_VM_EXEC, arg1: "", arg2: "", code: prog})
+	assert(vm_res.ok && vm_res.observation == "42" && vm_res.reward_milli == 500)
+	sub1 := env_step(mut c1, AgentAction{kind: ACT_SUBMIT, arg1: "42", arg2: "", code: make([]i64, 0)})
+	assert(sub1.done && sub1.observation == "PASS" && sub1.reward_milli == 1000)
+
+	// Child 2 writes wrong content -> fails, and base env MUST remain untouched!
+	_ = env_step(mut c2, AgentAction{kind: ACT_FS_WRITE, arg1: "solution.ao", arg2: "buggy", code: make([]i64, 0)})
+	sub2 := env_step(mut c2, AgentAction{kind: ACT_SUBMIT, arg1: "0", arg2: "", code: make([]i64, 0)})
+	assert(sub2.done && sub2.observation == "FAIL" && sub2.reward_milli == 0)
+
+	// Base environment is bit-for-bit untouched by both children!
+	assert(env_state_root(base) == base_root)
+	assert(!vdir_exists(base.vdir, "solution.ao"))
+
+	// Exact deterministic replay: re-running child 1 from base produces bit-identical trace_hash!
+	var c1_replay SandboxEnv = fork_sandbox_env(base, 1, 101)
+	_ = env_step(mut c1_replay, AgentAction{kind: ACT_FS_WRITE, arg1: "solution.ao", arg2: "proven", code: make([]i64, 0)})
+	_ = env_step(mut c1_replay, AgentAction{kind: ACT_VM_EXEC, arg1: "", arg2: "", code: prog})
+	_ = env_step(mut c1_replay, AgentAction{kind: ACT_SUBMIT, arg1: "42", arg2: "", code: make([]i64, 0)})
+	assert(c1.trace_hash == c1_replay.trace_hash)
+}
+
+func test_aion_cert_rlvr_grader_and_grpo() {
+	good_cert := "{\"status\":\"proven\",\"obligations\":[{\"status\":\"proven\"},{\"status\":\"proven\"}]}"
+	partial_cert := "{\"status\":\"partial\",\"obligations\":[{\"status\":\"proven\"},{\"status\":\"unknown\"}]}"
+	g1 := grade_aion_cert_json(good_cert, true, 4, 4, 0)
+	g2 := grade_aion_cert_json(partial_cert, true, 2, 4, 0)
+	g3 := grade_aion_cert_json(good_cert, true, 4, 4, 1) // 1 RC leak => 0 reward!
+	assert(g1.reward_milli == 1000)
+	assert(g2.reward_milli == 200 + 150 + 175 + 150)
+	assert(g3.reward_milli == 0)
+
+	var rews []i64 = make([]i64, 3)
+	rews[0] = g1.reward_milli
+	rews[1] = g2.reward_milli
+	rews[2] = g3.reward_milli
+	adv := grpo_group_advantages(rews)
+	assert(adv[0] > 0.5 && adv[2] < -0.5)
+}

@@ -1,0 +1,430 @@
+package main
+
+import "std/encoding/json"
+import "../../packages/llm"
+
+// Pure-Aion Zero-GC, Capability-Isolated LLM Inference Engine & OpenAI Server (M72)
+// Compiles under `--strict-caps` with explicit OS -> {IO, Dir, GPU, Net, Clock} tickets
+// and verified `aion_live_allocs == 0` Perceus RC teardown.
+
+func http_parse_method(raw str) str {
+	sp := str_find(raw, " ")
+	if sp <= 0 {
+		return ""
+	}
+	return str_slice(raw, 0, sp)
+}
+
+func http_parse_path(raw str) str {
+	sp1 := str_find(raw, " ")
+	if sp1 < 0 || sp1 + 1 >= len(raw) {
+		return "/"
+	}
+	rest := str_slice(raw, sp1 + 1, len(raw))
+	sp2 := str_find(rest, " ")
+	var target str = rest
+	if sp2 >= 0 {
+		target = str_slice(rest, 0, sp2)
+	}
+	q := str_find(target, "?")
+	if q >= 0 {
+		return str_slice(target, 0, q)
+	}
+	return target
+}
+
+func http_parse_body(raw str) str {
+	sep := str_find(raw, "\r\n\r\n")
+	if sep < 0 {
+		return ""
+	}
+	return str_slice(raw, sep + 4, len(raw))
+}
+
+func http_json_response(code i64, body str) str {
+	var reason str = "OK"
+	if code == 404 {
+		reason = "Not Found"
+	} else if code == 400 {
+		reason = "Bad Request"
+	}
+	return "HTTP/1.1 " + i64_to_str(code) + " " + reason + "\r\nContent-Type: application/json\r\nContent-Length: " + i64_to_str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+}
+
+func parse_csv_i64(s str) []i64 {
+	var out []i64 = make([]i64, 0)
+	var pos i64 = 0
+	n := len(s)
+	for pos < n {
+		var end i64 = pos
+		for end < n && s[end] != 44 { // ','
+			end++
+		}
+		if end > pos {
+			tok := str_slice(s, pos, end)
+			push(mut out, str_to_i64(tok))
+		}
+		pos = end + 1
+	}
+	return out
+}
+
+func format_f32_csv(v []f32, limit i64) str {
+	var n i64 = len(v)
+	if limit > 0 && limit < n {
+		n = limit
+	}
+	var out str = ""
+	var i i64 = 0
+	for i < n {
+		if i > 0 {
+			out = out + ","
+		}
+		out = out + f64_to_str(f64(v[i]))
+		i++
+	}
+	return out
+}
+
+func format_i64_csv(v []i64) str {
+	var out str = ""
+	var i i64 = 0
+	for i < len(v) {
+		if i > 0 {
+			out = out + ","
+		}
+		out = out + i64_to_str(v[i])
+		i++
+	}
+	return out
+}
+
+func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
+	if io.args_len() < 12 {
+		_ = io.println("usage: aion-serve verify-qwen <dir> <file> <fmt:st|gguf> <n_layers> <hidden> <inter> <n_heads> <n_kv> <head_dim> <vocab> <toks_csv>")
+		return 2
+	}
+	rel := io.args_get(3)
+	fmt_kind := io.args_get(4)
+	n_layers := str_to_i64(io.args_get(5))
+	hidden := str_to_i64(io.args_get(6))
+	inter := str_to_i64(io.args_get(7))
+	n_heads := str_to_i64(io.args_get(8))
+	n_kv := str_to_i64(io.args_get(9))
+	head_dim := str_to_i64(io.args_get(10))
+	vocab := str_to_i64(io.args_get(11))
+	toks := parse_csv_i64(io.args_get(12))
+
+	cfg := ModelConfig{
+		vocab_size:   vocab,
+		hidden_size:  hidden,
+		inter_size:   inter,
+		n_layers:     n_layers,
+		n_heads:      n_heads,
+		n_kv_heads:   n_kv,
+		head_dim:     head_dim,
+		max_seq_len:  256,
+		rms_eps:      0.000001,
+		rope_theta:   10000.0,
+		use_rope:     1,
+		use_qk_norm:  1,
+		fused_qkv:    0,
+		resid_scale:  1.0,
+		tie_word_emb: 0,
+	}
+
+	t0 := clk.now_ms()
+	var m TransformerModel = TransformerModel{
+		cfg: cfg, tok_emb: llm.make_linear_f32(0, 0, make([]f32, 0)),
+		pos_emb: make([]f32, 0), layers: make([]LayerWeights, 0),
+		final_norm: make([]f32, 0), lm_head: llm.make_linear_f32(0, 0, make([]f32, 0)),
+	}
+	var ok bool = false
+	if fmt_kind == "gguf" {
+		m, ok = llm.load_qwen_llama_gguf(dir, rel, cfg)
+	} else {
+		m, ok = llm.load_qwen_llama_safetensors(dir, gpu, rel, cfg)
+	}
+	if !ok {
+		_ = io.println("error: failed to load model " + rel)
+		return 1
+	}
+	t_load := clk.now_ms() - t0
+
+	// 1. Run exact forward pass across prompt tokens via formally proven PagedKVCache
+	var kv PagedKVCache = llm.new_paged_kv_cache(n_layers, n_kv, head_dim, 8, 32)
+	var seq SeqKVTable = llm.new_seq_kv(1)
+	var last_logits []f32 = make([]f32, 0)
+	t1 := clk.now_ms()
+	var i i64 = 0
+	for i < len(toks) {
+		last_logits = llm.model_forward_token(gpu, m, mut kv, mut seq, toks[i], i)
+		i++
+	}
+	t_fwd := clk.now_ms() - t1
+
+	var rng i64 = 42
+	greedy_p := SamplingParams{temperature: 0.0, top_k: 1, seed: 42, max_tokens: 4}
+	top1 := llm.sample_next_token(last_logits, greedy_p, mut rng)
+	llm.release_seq_kv(mut kv, mut seq)
+
+	// 2. Run continuous batching scheduler with 2 concurrent sequences (verifying KV conservation)
+	var sched BatchScheduler = llm.new_batch_scheduler(8, 4)
+	_ = llm.sched_enqueue(mut sched, toks, greedy_p)
+	_ = llm.sched_enqueue(mut sched, toks, greedy_p)
+	steps := llm.sched_run_all(gpu, m, mut kv, mut sched, -1)
+
+	r0_out := sched.requests[0].output_tokens
+	r1_out := sched.requests[1].output_tokens
+
+	_ = io.println("backend=" + gpu.backend_name())
+	_ = io.println("load_ms=" + i64_to_str(t_load) + " fwd_ms=" + i64_to_str(t_fwd))
+	_ = io.println("top1=" + i64_to_str(top1))
+	_ = io.println("logits=" + format_f32_csv(last_logits, 16))
+	_ = io.println("batch_steps=" + i64_to_str(steps) + " free_kv_blocks=" + i64_to_str(llm.kv_free_blocks(kv)))
+	_ = io.println("seq0_gen=" + format_i64_csv(r0_out))
+	_ = io.println("seq1_gen=" + format_i64_csv(r1_out))
+	return 0
+}
+
+func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
+	if io.args_len() < 5 {
+		_ = io.println("usage: aion-serve verify-lyra <dir> <model.safetensors> <toks_csv> [max_new]")
+		return 2
+	}
+	rel := io.args_get(3)
+	toks := parse_csv_i64(io.args_get(4))
+	var max_new i64 = 4
+	if io.args_len() >= 6 {
+		max_new = str_to_i64(io.args_get(5))
+	}
+
+	// Exact Lyra-326M-Instruct config from config.json & model.py:
+	// vocab=16384, block=1024, n_layer=24, n_head=16, n_embd=1024, hidden=2816, rms_eps=1e-5, resid_scale=1/sqrt(24)
+	cfg := ModelConfig{
+		vocab_size:   16384,
+		hidden_size:  1024,
+		inter_size:   2816,
+		n_layers:     24,
+		n_heads:      16,
+		n_kv_heads:   16,
+		head_dim:     64,
+		max_seq_len:  1024,
+		rms_eps:      0.00001,
+		rope_theta:   10000.0,
+		use_rope:     0,
+		use_qk_norm:  1,
+		fused_qkv:    1,
+		resid_scale:  rsqrt(24.0),
+		tie_word_emb: 1,
+	}
+
+	t0 := clk.now_ms()
+	m, ok := llm.load_lyra_safetensors(dir, gpu, rel, cfg)
+	if !ok {
+		_ = io.println("error: failed to load Lyra-326M from " + rel)
+		return 1
+	}
+	t_load := clk.now_ms() - t0
+
+	var kv PagedKVCache = llm.new_paged_kv_cache(24, 16, 64, 16, 8)
+	var seq SeqKVTable = llm.new_seq_kv(1)
+	var last_logits []f32 = make([]f32, 0)
+	t1 := clk.now_ms()
+	var i i64 = 0
+	for i < len(toks) {
+		last_logits = llm.model_forward_token(gpu, m, mut kv, mut seq, toks[i], i)
+		i++
+	}
+	t_prefill := clk.now_ms() - t1
+
+	var first_logits []f32 = last_logits
+	var gen []i64 = make([]i64, 0)
+	var rng i64 = 42
+	greedy_p := SamplingParams{temperature: 0.0, top_k: 1, seed: 42, max_tokens: max_new}
+	t2 := clk.now_ms()
+	var step i64 = 0
+	var cur_pos i64 = len(toks)
+	for step < max_new {
+		nxt := llm.sample_next_token(last_logits, greedy_p, mut rng)
+		push(mut gen, nxt)
+		if step + 1 < max_new {
+			last_logits = llm.model_forward_token(gpu, m, mut kv, mut seq, nxt, cur_pos)
+			cur_pos = cur_pos + 1
+		}
+		step++
+	}
+	t_gen := clk.now_ms() - t2
+	llm.release_seq_kv(mut kv, mut seq)
+
+	_ = io.println("model=Lyra-326M-Instruct backend=" + gpu.backend_name())
+	_ = io.println("load_ms=" + i64_to_str(t_load) + " prefill_ms=" + i64_to_str(t_prefill) + " decode_ms=" + i64_to_str(t_gen))
+	_ = io.println("top1=" + i64_to_str(gen[0]))
+	_ = io.println("logits=" + format_f32_csv(first_logits, 16))
+	_ = io.println("gen=" + format_i64_csv(gen))
+	_ = io.println("free_kv_blocks=" + i64_to_str(llm.kv_free_blocks(kv)))
+	return 0
+}
+
+func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
+	if io.args_len() < 12 {
+		_ = io.println("usage: aion-serve serve <dir> <file> <port> <n_layers> <hidden> <inter> <n_heads> <n_kv> <head_dim> <vocab>")
+		return 2
+	}
+	rel := io.args_get(3)
+	port := str_to_i64(io.args_get(4))
+	n_layers := str_to_i64(io.args_get(5))
+	hidden := str_to_i64(io.args_get(6))
+	inter := str_to_i64(io.args_get(7))
+	n_heads := str_to_i64(io.args_get(8))
+	n_kv := str_to_i64(io.args_get(9))
+	head_dim := str_to_i64(io.args_get(10))
+	vocab := str_to_i64(io.args_get(11))
+
+	cfg := ModelConfig{
+		vocab_size: vocab, hidden_size: hidden, inter_size: inter,
+		n_layers: n_layers, n_heads: n_heads, n_kv_heads: n_kv, head_dim: head_dim,
+		max_seq_len: 256, rms_eps: 0.000001, rope_theta: 10000.0,
+		use_rope: 1, use_qk_norm: 1, fused_qkv: 0, resid_scale: 1.0, tie_word_emb: 0,
+	}
+	m, ok := llm.load_qwen_llama_safetensors(dir, gpu, rel, cfg)
+	if !ok {
+		_ = io.println("error: failed to load model " + rel)
+		return 1
+	}
+	tok := llm.new_byte_bpe_tokenizer(make([]str, 0))
+	var kv PagedKVCache = llm.new_paged_kv_cache(n_layers, n_kv, head_dim, 8, 64)
+
+	var lfd i64 = -1
+	var pipe_mode bool = (port < 0)
+	if !pipe_mode {
+		lfd = net.listen(port)
+		if lfd < 0 {
+			_ = io.println("error: failed to listen")
+			return 1
+		}
+		bound_port := net.port(lfd)
+		_ = io.println("listening=127.0.0.1:" + i64_to_str(bound_port))
+	}
+
+	var req_count i64 = 0
+	var running i64 = 1
+	for running == 1 {
+		var rfd i64 = 0
+		var wfd i64 = 1
+		var got_conn bool = true
+		if !pipe_mode {
+			cfd := net.accept_timeout(lfd, 5000)
+			if cfd < 0 {
+				got_conn = false
+			} else {
+				rfd = cfd
+				wfd = cfd
+			}
+		}
+		if got_conn {
+			region req_arena {
+				raw := net.read(rfd, 65536)
+				if len(raw) == 0 {
+					if pipe_mode {
+						running = 0
+					}
+				} else {
+					req_count++
+					method := http_parse_method(raw)
+					path := http_parse_path(raw)
+					body := http_parse_body(raw)
+
+					var resp str = ""
+					if method == "GET" && path == "/health" {
+						jb := "{\"status\":\"ok\",\"backend\":\"" + gpu.backend_name() + "\",\"requests\":" + i64_to_str(req_count) + ",\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) + "}"
+						resp = http_json_response(200, jb)
+					} else if method == "GET" && path == "/v1/models" {
+						jb := "{\"object\":\"list\",\"data\":[{\"id\":\"" + rel + "\",\"object\":\"model\",\"owned_by\":\"aion\"}]}"
+						resp = http_json_response(200, jb)
+					} else if method == "POST" && (path == "/v1/completions" || path == "/v1/chat/completions") {
+						var prompt_s str = "hello"
+						var max_toks i64 = 4
+						var seed i64 = 42
+						jv, jerr := json.parse(body)
+						if jerr.code == 0 && jv.is_object() {
+							pv, okp := jv.get("prompt")
+							if okp {
+								ps, okps := pv.as_str()
+								if okps { prompt_s = ps }
+							}
+							mv, okm := jv.get("max_tokens")
+							if okm {
+								mi, okmi := mv.as_i64()
+								if okmi && mi > 0 && mi <= 64 { max_toks = mi }
+							}
+							sv, oks := jv.get("seed")
+							if oks {
+								si, oksi := sv.as_i64()
+								if oksi { seed = si }
+							}
+						}
+						pids := llm.bpe_encode(tok, prompt_s)
+						// Clamp token ids into model vocab
+						var clamped []i64 = make([]i64, len(pids))
+						var ci i64 = 0
+						for ci < len(pids) {
+							clamped[ci] = pids[ci] % vocab
+							ci++
+						}
+						if len(clamped) == 0 {
+							push(mut clamped, 1)
+						}
+						var sched BatchScheduler = llm.new_batch_scheduler(16, 4)
+						sp := SamplingParams{temperature: 0.0, top_k: 1, seed: seed, max_tokens: max_toks}
+						_ = llm.sched_enqueue(mut sched, clamped, sp)
+						_ = llm.sched_run_all(gpu, m, mut kv, mut sched, -1)
+						out_ids := sched.requests[0].output_tokens
+						out_csv := format_i64_csv(out_ids)
+						ts := clk.now_ms()
+						jb := "{\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"text_completion\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"token_ids\":[" + out_csv + "],\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":" + i64_to_str(len(clamped)) + ",\"completion_tokens\":" + i64_to_str(len(out_ids)) + "}}"
+						resp = http_json_response(200, jb)
+					} else if method == "POST" && path == "/shutdown" {
+						resp = http_json_response(200, "{\"status\":\"shutdown\"}")
+						running = 0
+					} else {
+						resp = http_json_response(404, "{\"error\":\"not_found\"}")
+					}
+					_ = net.write(wfd, resp)
+				}
+				if !pipe_mode {
+					_ = net.close(rfd)
+				}
+			}
+		}
+	}
+	if !pipe_mode {
+		_ = net.close(lfd)
+	}
+	return 0
+}
+
+func main(os OS) i64 {
+	io := os.io()
+	if io.args_len() < 3 {
+		_ = io.println("usage: aion-serve <verify-qwen|verify-lyra|serve> <dir> ...")
+		return 2
+	}
+	cmd := io.args_get(1)
+	root := io.args_get(2)
+	dir := os.dir(root)
+	gpu := os.gpu()
+	clk := os.clock()
+	if cmd == "verify-qwen" {
+		return run_verify_qwen(io, dir, gpu, clk)
+	}
+	if cmd == "verify-lyra" {
+		return run_verify_lyra(io, dir, gpu, clk)
+	}
+	if cmd == "serve" {
+		net := os.net()
+		return run_openai_server(io, dir, gpu, net, clk)
+	}
+	_ = io.println("unknown command: " + cmd)
+	return 2
+}

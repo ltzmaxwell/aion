@@ -652,6 +652,19 @@ static int64_t aion_file_close(int64_t fd) {
 }
 
 // IEEE-754 f64 runtime helpers (M48).
+static int64_t aion_f32_to_bits(float x) {
+    uint32_t b = 0;
+    memcpy(&b, &x, sizeof(float));
+    return (int64_t)b;
+}
+
+static float aion_f32_from_bits(int64_t b) {
+    uint32_t u = (uint32_t)b;
+    float x = 0.0f;
+    memcpy(&x, &u, sizeof(float));
+    return x;
+}
+
 static int64_t aion_f64_to_bits(double x) {
     int64_t b = 0;
     memcpy(&b, &x, sizeof(double));
