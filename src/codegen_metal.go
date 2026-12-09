@@ -262,6 +262,7 @@ static id<MTLCommandQueue> g_mtl_q = nil;
 static id<MTLLibrary> g_mtl_lib = nil;
 static id<MTLComputePipelineState> g_pso_sgemm_nn = nil;
 static id<MTLComputePipelineState> g_pso_sgemm_nt = nil;
+static id<MTLComputePipelineState> g_pso_sgemm_tn = nil;
 static id<MTLComputePipelineState> g_pso_bf16_mv = nil;
 static id<MTLComputePipelineState> g_pso_q8_mv = nil;
 static int g_mtl_inited = 0;
@@ -301,6 +302,23 @@ kernel void aion_sgemm_nt(
     if (row >= M || col >= N) return;
     float acc = 0.0f;
     for (long p = 0; p < K; p++) acc += A[row * K + p] * B[col * K + p];
+    C[row * N + col] = acc;
+}
+
+kernel void aion_sgemm_tn(
+    device const float* A [[buffer(0)]],
+    device const float* B [[buffer(1)]],
+    device float* C [[buffer(2)]],
+    constant long& M [[buffer(3)]],
+    constant long& N [[buffer(4)]],
+    constant long& K [[buffer(5)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    long row = long(gid.y);
+    long col = long(gid.x);
+    if (row >= M || col >= N) return;
+    float acc = 0.0f;
+    for (long p = 0; p < K; p++) acc += A[p * M + row] * B[p * N + col];
     C[row * N + col] = acc;
 }
 
@@ -364,6 +382,7 @@ static void aion_metal_init(void) {
         if (!g_mtl_lib) { g_mtl_dev = nil; return; }
         g_pso_sgemm_nn = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_sgemm_nn"] error:&err];
         g_pso_sgemm_nt = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_sgemm_nt"] error:&err];
+        g_pso_sgemm_tn = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_sgemm_tn"] error:&err];
         g_pso_bf16_mv  = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_bf16_matvec"] error:&err];
         g_pso_q8_mv    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_q8_0_matvec"] error:&err];
     }
@@ -374,7 +393,7 @@ int64_t aion_metal_is_available(void) {
     return (g_mtl_dev != nil && g_pso_sgemm_nt != nil) ? 1 : 0;
 }
 
-int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const float* b, float* c, int trans_b) {
+int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const float* b, float* c, int mode) {
     aion_metal_init();
     if (!g_mtl_dev) return -1;
     @autoreleasepool {
@@ -383,7 +402,7 @@ int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const 
         id<MTLBuffer> bC = [g_mtl_dev newBufferWithLength:(NSUInteger)(m * n * sizeof(float)) options:MTLResourceStorageModeShared];
         id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        id<MTLComputePipelineState> pso = trans_b ? g_pso_sgemm_nt : g_pso_sgemm_nn;
+        id<MTLComputePipelineState> pso = (mode == 2) ? g_pso_sgemm_tn : ((mode == 1) ? g_pso_sgemm_nt : g_pso_sgemm_nn);
         [enc setComputePipelineState:pso];
         [enc setBuffer:bA offset:0 atIndex:0];
         [enc setBuffer:bB offset:0 atIndex:1];

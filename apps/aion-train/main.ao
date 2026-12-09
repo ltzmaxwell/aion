@@ -1,0 +1,578 @@
+package main
+
+import "../../packages/llm"
+
+// =============================================================================
+// Pure-Aion End-to-End Multi-Layer Transformer Trainer & Inference CLI
+// =============================================================================
+// This standalone executable runs the ENTIRE LLM lifecycle in pure Aion
+// (zero Python, zero PyTorch, zero GC pauses, strict capability isolation):
+//
+//   Step 1: Read a plain-text corpus from disk via the sandboxed `Dir` capability
+//   Step 2: Build a character tokenizer (`CharTokenizer`) to turn text into integer token IDs
+//   Step 3: Initialize a fresh multi-layer Transformer with random weights (~868K params)
+//   Step 4: Train for N steps (sample batch -> forward -> loss -> backprop -> AdamW update)
+//   Step 5: Print an ASCII loss convergence curve and cryptographic SHA-256 weight hash
+//   Step 6: Save the trained weights in standard `.safetensors` format (compatible with HF/PyTorch)
+//   Step 7: Reload the saved checkpoint into our PagedKVCache inference engine and generate text!
+//
+// Usage:
+//   make train-llm                                (compile & train 400 steps on bundled story)
+//   ./bin/aion-train --steps 1000 --lr-milli 4    (deeper convergence, ~41s on Apple Silicon)
+//   ./bin/aion-train --infer --prompt "Captain Rowan " --max-tokens 48
+//   ./bin/aion-train --parity models/.m77_parity  (verify exact parity vs PyTorch autograd)
+
+// Formats an f32 with 4 decimal places (e.g. 1.3419) for readable training logs.
+func fmt_f32_4(v f32) str {
+	var neg str = ""
+	var x f32 = v
+	if x < 0.0 {
+		neg = "-"
+		x = -x
+	}
+	scaled := i64(x * 10000.0 + 0.5)
+	whole := scaled / 10000
+	frac := scaled % 10000
+	var fs str = i64_to_str(frac)
+	for len(fs) < 4 {
+		fs = "0" + fs
+	}
+	return neg + i64_to_str(whole) + "." + fs
+}
+
+func fmt_f32_6(v f32) str {
+	var neg str = ""
+	var x f32 = v
+	if x < 0.0 {
+		neg = "-"
+		x = -x
+	}
+	scaled := i64(x * 1000000.0 + 0.5)
+	whole := scaled / 1000000
+	frac := scaled % 1000000
+	var fs str = i64_to_str(frac)
+	for len(fs) < 6 {
+		fs = "0" + fs
+	}
+	return neg + i64_to_str(whole) + "." + fs
+}
+
+func repeat_char(ch str, n i64) str {
+	var out str = ""
+	var i i64 = 0
+	for i < n {
+		out = out + ch
+		i++
+	}
+	return out
+}
+
+func print_loss_curve(io IO, steps []i64, losses []f32) {
+	if len(losses) > 0 {
+		var max_l f32 = losses[0]
+		var min_l f32 = losses[0]
+		var i i64 = 1
+		for i < len(losses) {
+			if losses[i] > max_l {
+				max_l = losses[i]
+			}
+			if losses[i] < min_l {
+				min_l = losses[i]
+			}
+			i++
+		}
+		var span f32 = max_l - min_l
+		if span < 0.0001 {
+			span = 1.0
+		}
+		io.println("")
+		io.println("=== Loss Convergence Curve (Pure Aion Training) ===")
+		i = 0
+		for i < len(losses) {
+			norm := (losses[i] - min_l) / span
+			var bar_len i64 = i64(norm * 36.0 + 0.5) + 1
+			if bar_len > 38 {
+				bar_len = 38
+			}
+			var st str = i64_to_str(steps[i])
+			for len(st) < 4 {
+				st = " " + st
+			}
+			io.println("  step " + st + " | " + fmt_f32_4(losses[i]) + " | " + repeat_char("#", bar_len))
+			i++
+		}
+	}
+}
+
+// Samples a training mini-batch of `batch` random chunks of length `seq_len` from `tokens`.
+// Next-token prediction setup:
+//   inp[b, t] = tokens[start + t]       (what the model sees)
+//   tgt[b, t] = tokens[start + t + 1]   (the exact next character the model must predict)
+// Uses our deterministic SplitMix64 RNG so the same `--seed` always samples identical batches.
+func sample_batch(tokens []i64, batch i64, seq_len i64, rng_in i64) ([]i64, []i64, i64) {
+	n_tok := len(tokens)
+	var max_start i64 = n_tok - seq_len - 1
+	if max_start < 1 {
+		max_start = 1
+	}
+	M := batch * seq_len
+	var inp []i64 = make([]i64, M)
+	var tgt []i64 = make([]i64, M)
+	var st i64 = rng_in
+	var b i64 = 0
+	for b < batch {
+		r, ns := llm.train_rng_step(st)
+		st = ns
+		start := r % max_start
+		var t i64 = 0
+		for t < seq_len {
+			idx := b * seq_len + t
+			inp[idx] = tokens[start + t]
+			tgt[idx] = tokens[start + t + 1]
+			t++
+		}
+		b++
+	}
+	return inp, tgt, st
+}
+
+func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
+	// Small 2-layer GQA/MHA Transformer: exact numerical parity vs PyTorch autograd
+	cfg := ModelConfig{
+		vocab_size:   16,
+		hidden_size:  16,
+		inter_size:   32,
+		n_layers:     2,
+		n_heads:      4,
+		n_kv_heads:   2, // Tests GQA backward as well!
+		head_dim:     4,
+		max_seq_len:  32,
+		rms_eps:      0.00001,
+		rope_theta:   10000.0,
+		use_rope:     1,
+		use_qk_norm:  0,
+		fused_qkv:    0,
+		resid_scale:  1.0,
+		tie_word_emb: 0,
+	}
+	var tm TrainableTransformer = llm.new_trainable_transformer(cfg, 4242)
+	ok_save := llm.save_trained_safetensors(dir, out_prefix + "_init.safetensors", tm)
+	if !ok_save {
+		io.println("PARITY_ERR: failed to save init safetensors")
+	} else {
+		batch := i64(2)
+		seq_len := i64(8)
+		M := batch * seq_len
+		var inp []i64 = make([]i64, M)
+		var tgt []i64 = make([]i64, M)
+		var i i64 = 0
+		for i < M {
+			inp[i] = (i * 3 + 1) % 16
+			tgt[i] = (i * 3 + 4) % 16
+			i++
+		}
+
+		tc := TrainConfig{
+			lr:           0.01,
+			min_lr:       0.01,
+			weight_decay: 0.01,
+			beta1:        0.9,
+			beta2:        0.999,
+			eps:          0.00000001,
+			grad_clip:    1.0,
+			warmup_steps: 0,
+			total_steps:  5,
+		}
+
+		var step i64 = 0
+		for step < 5 {
+			loss, gnorm := llm.train_step(gpu, mut tm, inp, tgt, batch, seq_len, tc, tc.lr)
+			io.println("PARITY_STEP " + i64_to_str(step) + " loss=" + fmt_f32_6(loss) + " gnorm=" + fmt_f32_6(gnorm))
+			step++
+		}
+
+		// Verify zero-drift forward logits between TrainableTransformer and M72 PagedKVCache TransformerModel
+		fc := llm.train_forward(gpu, tm, inp, batch, seq_len)
+		inf_m := llm.trainable_to_inference_model(tm)
+		var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 8, 8)
+		var seq SeqKVTable = llm.new_seq_kv(1)
+		var last_logits []f32 = make([]f32, cfg.vocab_size)
+		var pos i64 = 0
+		for pos < seq_len {
+			last_logits = llm.model_forward_token(gpu, inf_m, mut kv, mut seq, inp[pos], pos)
+			pos++
+		}
+		llm.release_seq_kv(mut kv, mut seq)
+
+		var max_drift f32 = 0.0
+		base_row := (seq_len - 1) * cfg.vocab_size
+		var v i64 = 0
+		for v < cfg.vocab_size {
+			var diff f32 = fc.logits[base_row + v] - last_logits[v]
+			if diff < 0.0 {
+				diff = -diff
+			}
+			if diff > max_drift {
+				max_drift = diff
+			}
+			v++
+		}
+		sha := llm.trainable_weights_sha256(tm)
+		io.println("PARITY_FINAL_LOGITS " + fmt_f32_6(last_logits[0]) + " " + fmt_f32_6(last_logits[1]) + " " + fmt_f32_6(last_logits[2]) + " " + fmt_f32_6(last_logits[3]))
+		io.println("PARITY_TRAIN_INFER_DRIFT " + fmt_f32_6(max_drift))
+		io.println("PARITY_SHA256 " + sha)
+	}
+}
+
+func save_model_meta(dir Dir, meta_path str, cfg ModelConfig, vocab []u8) bool {
+	meta := "vocab_size=" + i64_to_str(cfg.vocab_size) + "\n" +
+		"hidden_size=" + i64_to_str(cfg.hidden_size) + "\n" +
+		"inter_size=" + i64_to_str(cfg.inter_size) + "\n" +
+		"n_layers=" + i64_to_str(cfg.n_layers) + "\n" +
+		"n_heads=" + i64_to_str(cfg.n_heads) + "\n" +
+		"n_kv_heads=" + i64_to_str(cfg.n_kv_heads) + "\n" +
+		"head_dim=" + i64_to_str(cfg.head_dim) + "\n" +
+		"max_seq_len=" + i64_to_str(cfg.max_seq_len) + "\n"
+	ok1 := dir.write_bytes(meta_path + ".cfg", str_to_bytes(meta)) == 0
+	ok2 := dir.write_bytes(meta_path + ".vocab", vocab) == 0
+	return ok1 && ok2
+}
+
+func has_prefix(s str, pref str) bool {
+	if len(s) < len(pref) {
+		return false
+	}
+	return str_slice(s, 0, len(pref)) == pref
+}
+
+func split_lines(s str) []str {
+	var out []str = make([]str, 0)
+	b := str_to_bytes(s)
+	var start i64 = 0
+	var i i64 = 0
+	for i < len(b) {
+		if b[i] == u8(10) {
+			out = append(out, str_slice(s, start, i))
+			start = i + 1
+		}
+		i++
+	}
+	if start < len(b) {
+		out = append(out, str_slice(s, start, len(b)))
+	}
+	return out
+}
+
+func parse_cfg_field(lines []str, key str, def_val i64) i64 {
+	pref := key + "="
+	var i i64 = 0
+	for i < len(lines) {
+		if has_prefix(lines[i], pref) {
+			return str_to_i64(str_slice(lines[i], len(pref), len(lines[i])))
+		}
+		i++
+	}
+	return def_val
+}
+
+func load_model_meta(dir Dir, meta_path str) (ModelConfig, CharTokenizer, bool) {
+	cfg_bytes := dir.read_bytes(meta_path + ".cfg")
+	vocab_bytes := dir.read_bytes(meta_path + ".vocab")
+	if len(cfg_bytes) == 0 || len(vocab_bytes) == 0 {
+		return ModelConfig{}, CharTokenizer{}, false
+	}
+	lines := split_lines(bytes_to_str(cfg_bytes))
+	cfg := ModelConfig{
+		vocab_size:   parse_cfg_field(lines, "vocab_size", 64),
+		hidden_size:  parse_cfg_field(lines, "hidden_size", 128),
+		inter_size:   parse_cfg_field(lines, "inter_size", 384),
+		n_layers:     parse_cfg_field(lines, "n_layers", 4),
+		n_heads:      parse_cfg_field(lines, "n_heads", 4),
+		n_kv_heads:   parse_cfg_field(lines, "n_kv_heads", 4),
+		head_dim:     parse_cfg_field(lines, "head_dim", 32),
+		max_seq_len:  parse_cfg_field(lines, "max_seq_len", 256),
+		rms_eps:      0.00001,
+		rope_theta:   10000.0,
+		use_rope:     1,
+		use_qk_norm:  0,
+		fused_qkv:    0,
+		resid_scale:  1.0,
+		tie_word_emb: 0,
+	}
+	tok := llm.char_tokenizer_from_vocab_bytes(vocab_bytes)
+	return cfg, tok, true
+}
+
+func run_infer_mode(io IO, clk Clock, dir Dir, gpu GPU, save_base str, prompt str, max_new_tokens i64, seed i64) {
+	cfg, tok, ok_meta := load_model_meta(dir, save_base)
+	if !ok_meta {
+		io.println("ERROR: could not load model metadata at " + save_base + ".cfg/.vocab")
+	} else {
+		inf_m, ok_m := llm.load_qwen_llama_safetensors(dir, gpu, save_base + ".safetensors", cfg)
+		if !ok_m {
+			io.println("ERROR: could not load weights at " + save_base + ".safetensors")
+		} else {
+			t0 := clk.now_ms()
+			gen := llm.generate_text_with_kv(gpu, inf_m, tok, prompt, max_new_tokens, 0.0, 1, seed)
+			dt := clk.now_ms() - t0
+			io.println("Prompt: " + prompt)
+			io.println("Output: " + prompt + gen)
+			io.println("Elapsed: " + i64_to_str(dt) + " ms (backend=" + gpu.backend_name() + ")")
+		}
+	}
+}
+
+// Main end-to-end training flow: load text -> build model -> train -> save -> live inference.
+func run_train_mode(
+	io IO,
+	clk Clock,
+	dir Dir,
+	gpu GPU,
+	data_path str,
+	save_base str,
+	n_layers i64,
+	hidden_size i64,
+	inter_size i64,
+	n_heads i64,
+	n_kv_heads i64,
+	seq_len i64,
+	batch i64,
+	total_steps i64,
+	lr_milli i64,
+	seed i64,
+	max_new_tokens i64,
+) {
+	io.println("===================================================================")
+	io.println(" AION NATIVE LLM TRAINER — From-Scratch Multi-Layer Transformer")
+	io.println(" Stack: 100% Pure Aion | Zero Python | Zero PyTorch | Zero GC")
+	io.println("===================================================================")
+
+	// 1. Read the raw training text file via the capability-sandboxed Dir handle
+	raw_data := dir.read_bytes(data_path)
+	if len(raw_data) < seq_len + 2 {
+		io.println("ERROR: failed to read corpus at " + data_path)
+	} else {
+		// 2. Build character vocabulary and encode the entire corpus into integer token IDs
+		corpus_text := bytes_to_str(raw_data)
+		tok := llm.build_char_tokenizer(corpus_text)
+		tokens := llm.char_encode(tok, corpus_text)
+
+		// 3. Define Transformer architecture (modern Llama-3 / Qwen3 recipe: RoPE + RMSNorm + SwiGLU)
+		head_dim := hidden_size / n_heads
+		cfg := ModelConfig{
+			vocab_size:   tok.vocab_size,
+			hidden_size:  hidden_size,
+			inter_size:   inter_size,
+			n_layers:     n_layers,
+			n_heads:      n_heads,
+			n_kv_heads:   n_kv_heads,
+			head_dim:     head_dim,
+			max_seq_len:  256,
+			rms_eps:      0.00001,
+			rope_theta:   10000.0,
+			use_rope:     1,
+			use_qk_norm:  0,
+			fused_qkv:    0,
+			resid_scale:  1.0,
+			tie_word_emb: 0,
+		}
+
+		// 4. Allocate and deterministically initialize all layer weights & AdamW optimizer buffers
+		var tm TrainableTransformer = llm.new_trainable_transformer(cfg, seed)
+		n_params := llm.trainable_param_count(tm)
+
+		io.println("Hardware backend : " + gpu.backend_name())
+		io.println("Dataset          : " + data_path + " (" + i64_to_str(len(tokens)) + " tokens, vocab=" + i64_to_str(tok.vocab_size) + ")")
+		io.println("Architecture     : " + i64_to_str(n_layers) + " layers | dim=" + i64_to_str(hidden_size) + " | heads=" + i64_to_str(n_heads) + " | SwiGLU=" + i64_to_str(inter_size) + " | RoPE + RMSNorm")
+		io.println("Parameters       : " + i64_to_str(n_params))
+		io.println("Training plan    : " + i64_to_str(total_steps) + " steps | batch=" + i64_to_str(batch) + " x seq=" + i64_to_str(seq_len) + " (" + i64_to_str(batch * seq_len) + " tok/step)")
+		io.println("")
+
+		base_lr := f32(lr_milli) / 1000.0
+		tc := TrainConfig{
+			lr:           base_lr,
+			min_lr:       base_lr * 0.1,
+			weight_decay: 0.01,
+			beta1:        0.9,
+			beta2:        0.999,
+			eps:          0.00000001,
+			grad_clip:    1.0,
+			warmup_steps: total_steps / 10,
+			total_steps:  total_steps,
+		}
+
+		var log_every i64 = total_steps / 12
+		if log_every < 1 {
+			log_every = 1
+		}
+		var hist_steps []i64 = make([]i64, 0)
+		var hist_losses []f32 = make([]f32, 0)
+		var data_rng i64 = seed + 9999
+
+		t_start := clk.now_ms()
+		var step i64 = 0
+		var first_loss f32 = 0.0
+		var last_loss f32 = 0.0
+
+		// 5. Main Training Loop: each step samples a batch, runs Forward -> Loss -> Backward -> AdamW
+		for step < total_steps {
+			lr := llm.cosine_lr_at_step(tc, step)
+			inp, tgt, next_rng := sample_batch(tokens, batch, seq_len, data_rng)
+			data_rng = next_rng
+			loss, gnorm := llm.train_step(gpu, mut tm, inp, tgt, batch, seq_len, tc, lr)
+			if step == 0 {
+				first_loss = loss
+			}
+			last_loss = loss
+			if step == 0 || (step + 1) % log_every == 0 || step == total_steps - 1 {
+				var elapsed i64 = clk.now_ms() - t_start
+				if elapsed < 1 {
+					elapsed = 1
+				}
+				tok_done := (step + 1) * batch * seq_len
+				tok_sec := (tok_done * 1000) / elapsed
+				io.println("step " + i64_to_str(step + 1) + "/" + i64_to_str(total_steps) +
+					" | loss=" + fmt_f32_4(loss) +
+					" | gnorm=" + fmt_f32_4(gnorm) +
+					" | lr=" + fmt_f32_4(lr) +
+					" | " + i64_to_str(tok_sec) + " tok/s" +
+					" | " + i64_to_str(elapsed) + " ms")
+				hist_steps = append(hist_steps, step + 1)
+				hist_losses = append(hist_losses, loss)
+			}
+			step++
+		}
+
+		var total_ms i64 = clk.now_ms() - t_start
+		if total_ms < 1 {
+			total_ms = 1
+		}
+		avg_tok_sec := (total_steps * batch * seq_len * 1000) / total_ms
+		print_loss_curve(io, hist_steps, hist_losses)
+
+		sha := llm.trainable_weights_sha256(tm)
+		io.println("")
+		io.println("=== Training Complete ===")
+		io.println("Loss             : " + fmt_f32_4(first_loss) + " -> " + fmt_f32_4(last_loss))
+		io.println("Total time       : " + i64_to_str(total_ms) + " ms (" + i64_to_str(avg_tok_sec) + " tokens/sec)")
+		io.println("Weights SHA-256  : " + sha)
+
+		// 6. Export trained weights as standard `.safetensors` (+ tiny .cfg & .vocab metadata)
+		ok_st := llm.save_trained_safetensors(dir, save_base + ".safetensors", tm)
+		ok_meta := save_model_meta(dir, save_base, cfg, tok.id_to_byte)
+		if ok_st && ok_meta {
+			io.println("Saved checkpoint : " + save_base + ".safetensors (+ .cfg, .vocab)")
+		} else {
+			io.println("WARN: could not save checkpoint to " + save_base)
+		}
+
+		// 7. Reload weights from disk into our M72 PagedKVCache inference engine and generate text!
+		var inf_m TransformerModel = llm.trainable_to_inference_model(tm)
+		reloaded_m, ok_reload := llm.load_qwen_llama_safetensors(dir, gpu, save_base + ".safetensors", cfg)
+		if ok_reload {
+			inf_m = reloaded_m
+		}
+
+		io.println("")
+		io.println("=== Live Inference From Trained Pure-Aion Model (PagedKVCache) ===")
+		p1 := "The lantern burns "
+		p2 := "Captain Rowan "
+		p3 := "Mara lifted "
+		g1 := llm.generate_text_with_kv(gpu, inf_m, tok, p1, max_new_tokens, 0.0, 1, seed)
+		io.println("[Prompt 1] " + p1 + g1)
+		io.println("")
+		g2 := llm.generate_text_with_kv(gpu, inf_m, tok, p2, max_new_tokens, 0.0, 1, seed)
+		io.println("[Prompt 2] " + p2 + g2)
+		io.println("")
+		g3 := llm.generate_text_with_kv(gpu, inf_m, tok, p3, max_new_tokens, 0.0, 1, seed)
+		io.println("[Prompt 3] " + p3 + g3)
+	}
+}
+
+func main(os OS) {
+	io := os.io()
+	clk := os.clock()
+	gpu := os.gpu()
+	dir := os.dir(".")
+
+	var data_path str = "data/aion_mini_corpus.txt"
+	var save_base str = "models/aion_mini_llm"
+	var n_layers i64 = 4
+	var hidden_size i64 = 128
+	var inter_size i64 = 384
+	var n_heads i64 = 4
+	var n_kv_heads i64 = 4
+	var seq_len i64 = 64
+	var batch i64 = 4
+	var total_steps i64 = 250
+	var lr_milli i64 = 3
+	var seed i64 = 2026
+	var infer_only bool = false
+	var prompt str = "The lantern burns "
+	var max_new_tokens i64 = 140
+	var parity_prefix str = ""
+
+	n_args := io.args_len()
+	var ai i64 = 1
+	for ai < n_args {
+		arg := io.args_get(ai)
+		if arg == "--parity" && ai + 1 < n_args {
+			parity_prefix = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if arg == "--infer" {
+			infer_only = true
+			ai++
+		} else if arg == "--data" && ai + 1 < n_args {
+			data_path = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if arg == "--save" && ai + 1 < n_args {
+			save_base = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if arg == "--layers" && ai + 1 < n_args {
+			n_layers = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--dim" && ai + 1 < n_args {
+			hidden_size = str_to_i64(io.args_get(ai + 1))
+			inter_size = hidden_size * 3
+			ai = ai + 2
+		} else if arg == "--heads" && ai + 1 < n_args {
+			n_heads = str_to_i64(io.args_get(ai + 1))
+			n_kv_heads = n_heads
+			ai = ai + 2
+		} else if arg == "--inter" && ai + 1 < n_args {
+			inter_size = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--seq" && ai + 1 < n_args {
+			seq_len = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--batch" && ai + 1 < n_args {
+			batch = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--steps" && ai + 1 < n_args {
+			total_steps = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--lr-milli" && ai + 1 < n_args {
+			lr_milli = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--seed" && ai + 1 < n_args {
+			seed = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if arg == "--prompt" && ai + 1 < n_args {
+			prompt = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if arg == "--max-tokens" && ai + 1 < n_args {
+			max_new_tokens = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else {
+			ai++
+		}
+	}
+
+	if len(parity_prefix) > 0 {
+		run_parity_mode(io, dir, gpu, parity_prefix)
+	} else if infer_only {
+		run_infer_mode(io, clk, dir, gpu, save_base, prompt, max_new_tokens, seed)
+	} else {
+		run_train_mode(io, clk, dir, gpu, data_path, save_base, n_layers, hidden_size, inter_size, n_heads, n_kv_heads, seq_len, batch, total_steps, lr_milli, seed, max_new_tokens)
+	}
+}
