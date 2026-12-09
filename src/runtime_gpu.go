@@ -9,6 +9,9 @@ const aionCGPURuntime = `
 #ifdef AION_USE_ACCELERATE
 #define ACCELERATE_NEW_LAPACK 1
 #include <Accelerate/Accelerate.h>
+#ifdef I
+#undef I
+#endif
 #endif
 
 typedef struct { int64_t _token; } AionCapGPU;
@@ -104,30 +107,30 @@ static AionSliceF32 aion_cap_gpu_f16_to_f32(AionCapGPU g, AionSliceU8 raw, int64
     return out;
 }
 
-static AionSliceF32 aion_cap_gpu_sgemm_impl(AionCapGPU g, int64_t m, int64_t n, int64_t k, AionSliceF32 a, AionSliceF32 b, int trans_b) {
+static AionSliceF32 aion_cap_gpu_sgemm_impl(AionCapGPU g, int64_t m, int64_t n, int64_t k, AionSliceF32 a, AionSliceF32 b, int mode) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (m <= 0 || n <= 0 || k <= 0) aion_fail("gpu.sgemm: dimensions must be > 0");
     if (a == NULL || b == NULL || a->len < m * k || b->len < n * k) aion_fail("gpu.sgemm: slice length too small");
     AionSliceF32 out = AionSliceF32_new(m * n);
 #ifdef AION_USE_METAL
-    if (aion_metal_is_available() && aion_metal_sgemm(m, n, k, a->data, b->data, out->data, trans_b) == 0) {
+    if (aion_metal_is_available() && aion_metal_sgemm(m, n, k, a->data, b->data, out->data, mode) == 0) {
         return out;
     }
 #endif
 #ifdef AION_USE_ACCELERATE
     cblas_sgemm(
         CblasRowMajor,
-        CblasNoTrans,
-        trans_b ? CblasTrans : CblasNoTrans,
+        (mode == 2) ? CblasTrans : CblasNoTrans,
+        (mode == 1) ? CblasTrans : CblasNoTrans,
         (int)m, (int)n, (int)k,
         1.0f,
-        a->data, (int)k,
-        b->data, trans_b ? (int)k : (int)n,
+        a->data, (mode == 2) ? (int)m : (int)k,
+        b->data, (mode == 1) ? (int)k : (int)n,
         0.0f,
         out->data, (int)n
     );
 #else
-    if (trans_b) {
+    if (mode == 1) {
         for (int64_t i = 0; i < m; i++) {
             const float* ai = a->data + i * k;
             float* ci = out->data + i * n;
@@ -136,6 +139,16 @@ static AionSliceF32 aion_cap_gpu_sgemm_impl(AionCapGPU g, int64_t m, int64_t n, 
                 float acc = 0.0f;
                 for (int64_t p = 0; p < k; p++) acc += ai[p] * bj[p];
                 ci[j] = acc;
+            }
+        }
+    } else if (mode == 2) {
+        for (int64_t p = 0; p < k; p++) {
+            const float* ap = a->data + p * m;
+            const float* bp = b->data + p * n;
+            for (int64_t i = 0; i < m; i++) {
+                float api = ap[i];
+                float* ci = out->data + i * n;
+                for (int64_t j = 0; j < n; j++) ci[j] += api * bp[j];
             }
         }
     } else {
@@ -159,6 +172,10 @@ static AionSliceF32 aion_cap_gpu_sgemm(AionCapGPU g, int64_t m, int64_t n, int64
 
 static AionSliceF32 aion_cap_gpu_sgemm_nt(AionCapGPU g, int64_t m, int64_t n, int64_t k, AionSliceF32 a, AionSliceF32 b) {
     return aion_cap_gpu_sgemm_impl(g, m, n, k, a, b, 1);
+}
+
+static AionSliceF32 aion_cap_gpu_sgemm_tn(AionCapGPU g, int64_t m, int64_t n, int64_t k, AionSliceF32 a, AionSliceF32 b) {
+    return aion_cap_gpu_sgemm_impl(g, m, n, k, a, b, 2);
 }
 
 // Direct bf16 linear projection: out[m, n] = a[m, k] @ w_bf16[n, k]^T without expanding full weight matrix.
