@@ -109,6 +109,9 @@ func substLin(L lin, sub map[string]lin) (lin, bool) {
 func linearize(e Expr, env map[string]lin) (lin, bool) {
 	switch x := e.(type) {
 	case *IntLitExpr:
+		if x.Unsigned {
+			return lin{}, false
+		}
 		return linConst(x.Val), true
 	case *BoolLitExpr:
 		if x.Val {
@@ -139,9 +142,8 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 				return linVar(id.Name), true
 			}
 		}
-		if isIntType(x.Callee) && len(x.Args) == 1 {
-			return linearize(x.Args[0].Expr, env)
-		}
+		// Integer casts (e.g. i8(x), u8(x), i32(x), u64(x)) may truncate or change sign,
+		// so never treat them as mathematical identity in linearize.
 		if x.Callee == "len" && len(x.Args) == 1 {
 			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
 				k := "len(" + id.Name + ")"
@@ -536,6 +538,18 @@ func provesRel(bx box, facts []cons, c cons) bool {
 }
 
 // provesRelCore soundly checks whether bx + linear facts imply c.
+func sharesVar(a, b map[string]int64) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	for k := range a {
+		if _, ok := b[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func provesRelCore(bx box, facts []cons, c cons) bool {
 	if bx.proves(c) {
 		return true
@@ -558,8 +572,8 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 			if scale > 1 && bx.proves(cons{target, ">="}) {
 				return true
 			}
-			for i, f := range facts {
-				if f.op != ">=" {
+			for _, f := range facts {
+				if f.op != ">=" || (len(target.c) > 0 && !sharesVar(target.c, f.L.c)) {
 					continue
 				}
 				// Try multiplier k = 1, plus any exact positive integer ratio matching a variable coef in target
@@ -596,9 +610,8 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 					if mult != 1 {
 						continue
 					}
-					for j := i; j < len(facts); j++ {
-						g := facts[j]
-						if g.op != ">=" {
+					for _, g := range facts {
+						if g.op != ">=" || !sharesVar(rem.c, g.L.c) {
 							continue
 						}
 						negG, ok5 := g.L.safeScale(-1)
@@ -768,11 +781,17 @@ type prover struct {
 	bx             box
 	facts          []cons
 	env            map[string]lin
+	varTypes       map[string]string
+	elisions       *ProofElisions
 	fresh          int
 	obs            []Obligation
 	diag           *Diagnostic
 	returns        []retPath
 	hasUnknownRet  bool
+	activeLoopStmt *WhileStmt
+	activeLoopInvs []Contract
+	loopSawBreak   bool
+	defers         []Stmt
 }
 
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
@@ -781,6 +800,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		structs:        map[string]*StructDecl{},
 		funcs:          map[string]*FnDecl{},
 		fieldSummaries: map[string]map[string]lin{},
+		elisions:       newProofElisions(),
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -823,6 +843,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			p.obs[i].Solver = "builtin"
 		}
 	}
+	f.Elisions = p.elisions
 	return p.obs, nil
 }
 
@@ -940,8 +961,13 @@ func (p *prover) proveFn(fn *FnDecl) {
 	p.fn = fn
 	p.bx, p.facts = p.requiresState(fn)
 	p.env = p.paramEnv(fn)
+	p.varTypes = p.paramTypes(fn)
 	p.returns = nil
 	p.hasUnknownRet = false
+	p.activeLoopStmt = nil
+	p.activeLoopInvs = nil
+	p.loopSawBreak = false
+	p.defers = nil
 	p.walk(fn.Body)
 	if p.diag != nil {
 		return
@@ -1352,8 +1378,397 @@ func (p *prover) opaque() lin {
 	return linVar(fmt.Sprintf("$%d", p.fresh))
 }
 
+func (p *prover) paramTypes(fn *FnDecl) map[string]string {
+	vt := map[string]string{}
+	for _, prm := range fn.Params {
+		if isIntType(prm.Type.Name) {
+			vt[prm.Name] = prm.Type.Name
+		} else if prm.Type.Name == "Slice" {
+			vt["slice:"+prm.Name] = prm.Type.DType
+		} else if prm.Type.Name == "str" {
+			vt["slice:"+prm.Name] = "str"
+		}
+		if sd, ok := p.structDeclOf(prm.Type); ok {
+			for _, fld := range sd.Fields {
+				if isIntType(fld.Type.Name) {
+					vt[prm.Name+"."+fld.Name] = fld.Type.Name
+				} else if fld.Type.Name == "Slice" {
+					vt["slice:"+prm.Name+"."+fld.Name] = fld.Type.DType
+				} else if fld.Type.Name == "str" {
+					vt["slice:"+prm.Name+"."+fld.Name] = "str"
+				}
+			}
+		}
+	}
+	return vt
+}
+
+func unifyIntType(a, b string) string {
+	if a == "" || b == "" {
+		return ""
+	}
+	if a == b && isIntType(a) {
+		return a
+	}
+	if isIntType(a) && isIntType(b) {
+		return "i64"
+	}
+	return ""
+}
+
+func (p *prover) exprIntType(e Expr) string {
+	switch x := e.(type) {
+	case *IntLitExpr:
+		return "i64"
+	case *IdentExpr:
+		if ty, ok := p.varTypes[x.Name]; ok && isIntType(ty) {
+			return ty
+		}
+	case *FieldExpr:
+		if id, ok := x.X.(*IdentExpr); ok {
+			if ty, ok2 := p.varTypes[id.Name+"."+x.Field]; ok2 && isIntType(ty) {
+				return ty
+			}
+		}
+	case *UnaryExpr:
+		if x.Op == "-" {
+			return p.exprIntType(x.X)
+		}
+	case *BinaryExpr:
+		switch x.Op {
+		case "+", "-", "*", "/", "%":
+			return unifyIntType(p.exprIntType(x.Left), p.exprIntType(x.Right))
+		case "&", "|", "^", "<<", ">>":
+			lt := p.exprIntType(x.Left)
+			if lt == "u64" {
+				return "u64"
+			}
+			if lt != "" {
+				return "i64"
+			}
+		}
+	case *IndexExpr:
+		if x.BaseExpr == nil {
+			if elem, ok := p.varTypes["slice:"+x.Base]; ok {
+				if elem == "u8" || elem == "str" {
+					return "i64"
+				}
+				if isIntType(elem) {
+					return elem
+				}
+			}
+		}
+	case *CallExpr:
+		if isIntType(x.Callee) {
+			return x.Callee
+		}
+		if x.Callee == "len" {
+			return "i64"
+		}
+		if fn, ok := p.funcs[x.Callee]; ok && isIntType(fn.RetType.Name) {
+			return fn.RetType.Name
+		}
+	}
+	return ""
+}
+
+func (p *prover) havocVarLen(name string) {
+	k := "len(" + name + ")"
+	_, hasEnv := p.env[k]
+	_, isSlice := p.varTypes["slice:"+name]
+	if hasEnv || isSlice {
+		v := p.opaque()
+		addFact(p.bx, &p.facts, cons{v, ">="})
+		p.env[k] = v
+	}
+	// Also havoc any struct field lengths belonging to `name`.
+	prefix := "len(" + name + "."
+	for ek := range p.env {
+		if strings.HasPrefix(ek, prefix) {
+			fv := p.opaque()
+			addFact(p.bx, &p.facts, cons{fv, ">="})
+			p.env[ek] = fv
+		}
+	}
+}
+
+func cloneVarTypes(vt map[string]string) map[string]string {
+	cp := make(map[string]string, len(vt))
+	for k, v := range vt {
+		cp[k] = v
+	}
+	return cp
+}
+
+// collectBlockLocalDecls returns variable names directly declared inside stmts (not nested blocks).
+func collectBlockLocalDecls(stmts []Stmt) map[string]bool {
+	decls := map[string]bool{}
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			if s.Name != "" && s.Name != "_" {
+				decls[s.Name] = true
+			}
+		case *MultiVarDeclStmt:
+			for _, nm := range s.Names {
+				if nm != "" && nm != "_" {
+					decls[nm] = true
+				}
+			}
+		}
+	}
+	return decls
+}
+
+// walkScoped executes a lexically scoped block (region/with/if branch) and restores
+// any outer variable bindings that were shadowed by local declarations inside the block.
+func (p *prover) walkScoped(stmts []Stmt, extraShadow ...string) bool {
+	decls := collectBlockLocalDecls(stmts)
+	for _, nm := range extraShadow {
+		if nm != "" && nm != "_" {
+			decls[nm] = true
+		}
+	}
+	if len(decls) == 0 {
+		return p.walk(stmts)
+	}
+	savedEnv := cloneEnv(p.env)
+	savedVT := cloneVarTypes(p.varTypes)
+	ended := p.walk(stmts)
+	for nm := range decls {
+		if v, ok := savedEnv[nm]; ok {
+			p.env[nm] = v
+		} else {
+			delete(p.env, nm)
+		}
+		lk := "len(" + nm + ")"
+		if lv, ok := savedEnv[lk]; ok {
+			p.env[lk] = lv
+		} else {
+			delete(p.env, lk)
+		}
+		if tv, ok := savedVT[nm]; ok {
+			p.varTypes[nm] = tv
+		} else {
+			delete(p.varTypes, nm)
+		}
+		sk := "slice:" + nm
+		if sv, ok := savedVT[sk]; ok {
+			p.varTypes[sk] = sv
+		} else {
+			delete(p.varTypes, sk)
+		}
+	}
+	return ended
+}
+
+func hasUnnestedBreak(stmts []Stmt) bool {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *BreakStmt:
+			return true
+		case *IfStmt:
+			if hasUnnestedBreak(s.Then) || hasUnnestedBreak(s.Else) {
+				return true
+			}
+		case *RegionStmt:
+			if hasUnnestedBreak(s.Body) {
+				return true
+			}
+		case *WithStmt:
+			if hasUnnestedBreak(s.Body) {
+				return true
+			}
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				if hasUnnestedBreak(arm.Body) {
+					return true
+				}
+			}
+		case *SwitchStmt:
+			for _, sc := range s.Cases {
+				if hasUnnestedBreak(sc.Body) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (p *prover) checkActiveLoopInvs(contextMsg string) {
+	if len(p.activeLoopInvs) == 0 {
+		return
+	}
+	for invIdx, inv := range p.activeLoopInvs {
+		if isSpecOnlyExpr(inv.Expr) {
+			continue
+		}
+		cs, ok := constraints(inv.Expr, p.env)
+		if !ok {
+			p.elisions.recordInvariant(p.activeLoopStmt, invIdx, false)
+			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+				Message: fmt.Sprintf("loop invariant is outside the linear prover core before %s", contextMsg)}
+			return
+		}
+		for _, c := range cs {
+			if !provesRel(p.bx, p.facts, c) {
+				p.elisions.recordInvariant(p.activeLoopStmt, invIdx, false)
+				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+					Message: fmt.Sprintf("loop invariant is not preserved before %s (%s %s 0)", contextMsg, c.L.String(), c.op)}
+				return
+			}
+		}
+	}
+}
+
+func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
+	if declType != nil {
+		if isIntType(declType.Name) {
+			p.varTypes[name] = declType.Name
+		} else if declType.Name == "Slice" {
+			p.varTypes["slice:"+name] = declType.DType
+		} else if declType.Name == "str" {
+			p.varTypes["slice:"+name] = "str"
+		}
+	} else if ty := p.exprIntType(init); ty != "" {
+		p.varTypes[name] = ty
+	}
+	if lit, ok := init.(*StrLitExpr); ok {
+		p.varTypes["slice:"+name] = "str"
+		p.env["len("+name+")"] = linConst(int64(len(lit.Val)))
+		return
+	}
+	if c, ok := init.(*CallExpr); ok {
+		if strings.HasPrefix(c.Callee, "make_slice_") && len(c.Args) == 1 {
+			if c.MakeType != nil {
+				p.varTypes["slice:"+name] = c.MakeType.DType
+			} else {
+				p.varTypes["slice:"+name] = strings.TrimPrefix(c.Callee, "make_slice_")
+			}
+			if l, okL := linearize(c.Args[0].Expr, p.env); okL {
+				p.env["len("+name+")"] = l
+				addFact(p.bx, &p.facts, cons{l, ">="})
+			} else {
+				v := p.opaque()
+				addFact(p.bx, &p.facts, cons{v, ">="})
+				p.env["len("+name+")"] = v
+			}
+			return
+		}
+		if c.Callee == "append" && len(c.Args) >= 2 {
+			if id, okId := c.Args[0].Expr.(*IdentExpr); okId {
+				if elem, okE := p.varTypes["slice:"+id.Name]; okE {
+					p.varTypes["slice:"+name] = elem
+				}
+				if oldL, okL := p.env["len("+id.Name+")"]; okL {
+					p.env["len("+name+")"] = oldL.add(linConst(1))
+					return
+				}
+			}
+			v := p.opaque()
+			addFact(p.bx, &p.facts, cons{v.add(linConst(-1)), ">="})
+			p.env["len("+name+")"] = v
+			return
+		}
+	}
+	if id, ok := init.(*IdentExpr); ok {
+		if elem, okE := p.varTypes["slice:"+id.Name]; okE {
+			p.varTypes["slice:"+name] = elem
+		}
+		if oldL, okL := p.env["len("+id.Name+")"]; okL {
+			p.env["len("+name+")"] = oldL
+			return
+		}
+	}
+	p.havocVarLen(name)
+}
+
+func (p *prover) checkBoundsElision(node any, base string, baseExpr Expr, idxExpr Expr) {
+	if p.elisions == nil {
+		return
+	}
+	var lenKey string
+	if baseExpr == nil && base != "" {
+		lenKey = "len(" + base + ")"
+	} else if id, ok := baseExpr.(*IdentExpr); ok {
+		lenKey = "len(" + id.Name + ")"
+	} else if fe, ok := baseExpr.(*FieldExpr); ok {
+		if id, ok2 := fe.X.(*IdentExpr); ok2 {
+			lenKey = "len(" + id.Name + "." + fe.Field + ")"
+		}
+	}
+	if lenKey == "" {
+		p.elisions.recordBounds(node, false)
+		return
+	}
+	lenLin, okLen := p.env[lenKey]
+	if !okLen {
+		lenLin = linVar(lenKey)
+	}
+	idxLin, okIdx := p.linearizeChecked(idxExpr)
+	if !okIdx {
+		p.elisions.recordBounds(node, false)
+		return
+	}
+	lowOK := provesRelCore(p.bx, p.facts, cons{idxLin, ">="})
+	// Check idx <= len - 1  <=>  len - idx - 1 >= 0 (short-circuit if lowOK is false)
+	highOK := false
+	if lowOK {
+		if negIdx, okNeg := idxLin.safeScale(-1); okNeg {
+			if diff, okAdd := lenLin.safeAdd(negIdx); okAdd {
+				if diff1, okAdd2 := diff.safeAdd(linConst(-1)); okAdd2 {
+					highOK = provesRelCore(p.bx, p.facts, cons{diff1, ">="})
+				}
+			}
+		}
+	}
+	p.elisions.recordBounds(node, lowOK && highOK)
+}
+
+func (p *prover) linearizeChecked(e Expr) (lin, bool) {
+	if ce, ok := e.(*CallExpr); ok && isIntType(ce.Callee) && len(ce.Args) == 1 {
+		argLin, okA := p.linearizeChecked(ce.Args[0].Expr)
+		if !okA {
+			return lin{}, false
+		}
+		tlo, thi, _, okB := intTypeBigBounds(ce.Callee)
+		if !okB {
+			return lin{}, false
+		}
+		if argLin.isConst() {
+			if tlo.IsInt64() && thi.IsInt64() && argLin.k >= tlo.Int64() && argLin.k <= thi.Int64() {
+				return argLin, true
+			}
+			if !tlo.IsInt64() || !thi.IsInt64() {
+				if ce.Callee == "u64" && argLin.k >= 0 {
+					return argLin, true
+				}
+			}
+			return lin{}, false
+		}
+		// Fast path: check interval box directly before building full bigBox.
+		lo, hi, loInf, hiInf := p.bx.rng(argLin)
+		if !loInf && !hiInf {
+			if tlo.IsInt64() && thi.IsInt64() && lo >= tlo.Int64() && hi <= thi.Int64() {
+				return argLin, true
+			}
+			if ce.Callee == "u64" && lo >= 0 {
+				return argLin, true
+			}
+		}
+		bb := buildBigBox(p.bx, p.facts, p.varTypes)
+		alo, ahi, ali, ahiInf := bigLinRange(argLin, bb, p.varTypes)
+		if !ali && !ahiInf && alo.Cmp(tlo) >= 0 && ahi.Cmp(thi) <= 0 {
+			return argLin, true
+		}
+		return lin{}, false
+	}
+	return linearize(e, p.env)
+}
+
 func (p *prover) bind(name string, e Expr) {
-	if l, ok := linearize(e, p.env); ok {
+	if l, ok := p.linearizeChecked(e); ok {
 		p.env[name] = l
 	} else {
 		p.env[name] = p.opaqueExpr(e)
@@ -1386,9 +1801,13 @@ func (p *prover) walk(stmts []Stmt) bool {
 		case *VarDeclStmt:
 			p.calls(s.Init)
 			p.bind(s.Name, s.Init)
+			p.bindSliceLen(s.Name, s.Init, s.Type)
 			if sl, ok := s.Init.(*StructLitExpr); ok {
 				if sd, ok := p.structs[sl.TypeName]; ok {
 					for _, fld := range sd.Fields {
+						if isIntType(fld.Type.Name) {
+							p.varTypes[s.Name+"."+fld.Name] = fld.Type.Name
+						}
 						if fld.Type.Name == "i64" {
 							p.env[s.Name+"."+fld.Name] = linConst(0)
 						}
@@ -1414,15 +1833,20 @@ func (p *prover) walk(stmts []Stmt) bool {
 		case *AssignStmt:
 			p.calls(s.Value)
 			p.bind(s.Name, s.Value)
+			p.bindSliceLen(s.Name, s.Value, nil)
 		case *FieldAssignStmt:
 			p.calls(s.Value)
 			p.bind(s.Base+"."+s.Field, s.Value)
+			p.havocVarLen(s.Base + "." + s.Field)
 		case *IndexAssignStmt:
 			p.calls(s.Index)
 			for _, e := range s.Rest {
 				p.calls(e)
 			}
 			p.calls(s.Value)
+			if len(s.Rest) == 0 {
+				p.checkBoundsElision(s, s.Base, nil, s.Index)
+			}
 		case *ExprStmt:
 			p.calls(s.Expr)
 		case *MultiVarDeclStmt:
@@ -1430,6 +1854,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 			for _, nm := range s.Names {
 				if nm != "_" {
 					p.env[nm] = p.opaque()
+					p.havocVarLen(nm)
 				}
 			}
 		case *MultiAssignStmt:
@@ -1437,42 +1862,81 @@ func (p *prover) walk(stmts []Stmt) bool {
 			for _, nm := range s.Names {
 				if nm != "_" {
 					p.env[nm] = p.opaque()
+					p.havocVarLen(nm)
 				}
 			}
 		case *DeferStmt:
+			// Deferred statements execute at function exit, NOT at the defer site.
+			// Record for post-state return havoc and inspect the deferred stmt in a
+			// conservative havoced copy so it neither poisons current facts nor elides
+			// checks based on pre-exit state.
+			p.defers = append(p.defers, s.Stmt)
+			savedBx, savedFacts, savedEnv, savedVT := p.bx, p.facts, p.env, p.varTypes
+			savedLoopInvs, savedLoopStmt, savedLoopBreak := p.activeLoopInvs, p.activeLoopStmt, p.loopSawBreak
+			p.bx, p.facts, p.env, p.varTypes = box{}, nil, cloneEnv(savedEnv), cloneVarTypes(savedVT)
+			p.activeLoopInvs, p.activeLoopStmt, p.loopSawBreak = nil, nil, false
+			for k := range p.env {
+				if strings.HasPrefix(k, "len(") {
+					v := p.opaque()
+					addFact(p.bx, &p.facts, cons{v, ">="})
+					p.env[k] = v
+				} else {
+					p.env[k] = p.opaque()
+				}
+			}
 			p.walk([]Stmt{s.Stmt})
+			p.bx, p.facts, p.env, p.varTypes = savedBx, savedFacts, savedEnv, savedVT
+			p.activeLoopInvs, p.activeLoopStmt, p.loopSawBreak = savedLoopInvs, savedLoopStmt, savedLoopBreak
 		case *WithStmt:
 			p.calls(s.Target)
-			p.walk(s.Body)
+			p.walkScoped(s.Body, s.Name)
 			if s.IsMut {
 				if rid := rootIdent(s.Target); rid != nil {
 					p.env[rid.Name] = p.opaque()
+					p.havocVarLen(rid.Name)
 				}
 			}
-		case *BreakStmt, *ContinueStmt:
+		case *BreakStmt:
+			p.loopSawBreak = true
+			p.checkActiveLoopInvs("break")
+			// control jump terminates fallthrough of the enclosing branch so walkIf propagates !cond
+			return true
+		case *ContinueStmt:
+			p.checkActiveLoopInvs("continue")
 			// control jump terminates fallthrough of the enclosing branch so walkIf propagates !cond
 			return true
 		case *ReturnStmt:
+			postEnv := cloneEnv(p.env)
+			if len(p.defers) > 0 {
+				dmod := map[string]bool{}
+				collectAssigned(p.defers, dmod)
+				collectUnsafeMutVars(p.defers, dmod)
+				for dv := range dmod {
+					postEnv[dv] = p.opaque()
+					lv := p.opaque()
+					postEnv["len("+dv+")"] = lv
+				}
+			}
 			if len(s.Values) > 0 {
 				var rl []lin
 				allOK := true
 				for _, v := range s.Values {
 					p.calls(v)
-					if l, ok := linearize(v, p.env); ok {
+					if l, ok := p.linearizeChecked(v); ok {
 						rl = append(rl, l)
 					} else {
 						allOK = false
 					}
 				}
 				if allOK {
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), rets: rl, env: cloneEnv(p.env)})
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), rets: rl, env: postEnv})
 				} else {
 					p.hasUnknownRet = true
 				}
 			} else if s.Value != nil {
 				p.calls(s.Value)
-				if l, ok := linearize(s.Value, p.env); ok {
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: cloneEnv(p.env)})
+				if l, ok := p.linearizeChecked(s.Value); ok {
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
 				} else if p.fn != nil && p.fn.RetType.Name == "bool" {
 					// Split boolean condition return `return cond` into (cond => true) and (!cond => false)
 					tcs, okT := constraints(s.Value, p.env)
@@ -1483,14 +1947,14 @@ func (p *prover) walk(stmts []Stmt) bool {
 							addFact(tbx, &tfacts, c)
 						}
 						if !boxInfeasible(tbx, tfacts) {
-							p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(p.env)})
+							p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(postEnv)})
 						}
 						fbx, ffacts := cloneBox(p.bx), cloneFacts(p.facts)
 						for _, c := range fcs {
 							addFact(fbx, &ffacts, c)
 						}
 						if !boxInfeasible(fbx, ffacts) {
-							p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(p.env)})
+							p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(postEnv)})
 						}
 					} else {
 						p.hasUnknownRet = true
@@ -1501,7 +1965,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 			}
 			return true
 		case *RegionStmt:
-			if p.walk(s.Body) {
+			if p.walkScoped(s.Body) {
 				return true
 			}
 		case *IfStmt:
@@ -1532,9 +1996,33 @@ func (p *prover) walk(stmts []Stmt) bool {
 			if len(s.Invariants) > 0 {
 				p.walkWhileInv(s)
 			} else {
+				inferred := p.inferCountingLoopFacts(s)
 				p.havoc(s.Body)
+				for v, lo := range inferred {
+					if lv, ok := p.env[v]; ok {
+						addFact(p.bx, &p.facts, cons{lv.add(linConst(-lo)), ">="})
+					}
+				}
 				p.calls(s.Cond)
-				p.branch(s.Body)
+				savedBx, savedFacts, savedEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+				savedLoopStmt, savedLoopInvs, savedLoopBreak := p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak
+				p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak = s, nil, false
+				if cs, ok := constraints(s.Cond, p.env); ok {
+					for _, c := range cs {
+						addFact(p.bx, &p.facts, c)
+					}
+				}
+				if !boxInfeasible(p.bx, p.facts) {
+					p.walkScoped(s.Body)
+				}
+				p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak = savedLoopStmt, savedLoopInvs, savedLoopBreak
+				p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
+				p.havoc(s.Body)
+				for v, lo := range inferred {
+					if lv, ok := p.env[v]; ok {
+						addFact(p.bx, &p.facts, cons{lv.add(linConst(-lo)), ">="})
+					}
+				}
 			}
 		}
 	}
@@ -1554,12 +2042,12 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	}
 	thenRet := true
 	if !boxInfeasible(p.bx, p.facts) {
-		thenRet = p.walk(s.Then)
+		thenRet = p.walkScoped(s.Then)
 		if p.diag != nil {
 			return true
 		}
 	}
-	thenBx, thenEnv := p.bx, p.env
+	thenBx, thenFacts, thenEnv := p.bx, p.facts, p.env
 
 	// Else branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
@@ -1572,45 +2060,45 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	if boxInfeasible(p.bx, p.facts) {
 		elseRet = true
 	} else if len(s.Else) > 0 {
-		elseRet = p.walk(s.Else)
+		elseRet = p.walkScoped(s.Else)
 		if p.diag != nil {
 			return true
 		}
 	}
-	elseBx, elseEnv := p.bx, p.env
+	elseBx, elseFacts, elseEnv := p.bx, p.facts, p.env
 
 	if thenRet && elseRet {
 		return true
 	}
-	p.bx, p.facts, p.env = origBx, origFacts, origEnv
 	if thenRet && !elseRet {
-		if cs, ok := negConstraints(s.Cond, p.env); ok {
-			for _, c := range cs {
-				addFact(p.bx, &p.facts, c)
-			}
-		}
+		p.bx, p.facts, p.env = elseBx, elseFacts, elseEnv
 		return false
 	}
 	if !thenRet && elseRet {
-		if cs, ok := constraints(s.Cond, p.env); ok {
-			for _, c := range cs {
-				addFact(p.bx, &p.facts, c)
-			}
-		}
+		p.bx, p.facts, p.env = thenBx, thenFacts, thenEnv
 		return false
 	}
+	p.bx, p.facts, p.env = origBx, origFacts, origEnv
 	// Sound interval join for variables assigned in either branch.
 	mod := map[string]bool{}
 	collectAssigned(s.Then, mod)
 	collectAssigned(s.Else, mod)
+	collectUnsafeMutVars(s.Then, mod)
+	collectUnsafeMutVars(s.Else, mod)
+	// Exclude purely local variables declared in a branch that do not exist in origEnv.
 	modNames := make([]string, 0, len(mod))
 	for v := range mod {
-		modNames = append(modNames, v)
+		if _, existed := origEnv[v]; existed {
+			modNames = append(modNames, v)
+		} else if _, existedLen := origEnv["len("+v+")"]; existedLen {
+			modNames = append(modNames, v)
+		}
 	}
 	sort.Strings(modNames)
 	for _, v := range modNames {
 		atom := p.opaque()
 		p.env[v] = atom
+		p.havocVarLen(v)
 		lt, okT := thenEnv[v]
 		le, okE := elseEnv[v]
 		if okT && okE {
@@ -1652,6 +2140,27 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 			out[s.Base+"."+s.Field] = true
 		case *VarDeclStmt:
 			out[s.Name] = true
+		case *MultiVarDeclStmt:
+			for _, nm := range s.Names {
+				if nm != "_" {
+					out[nm] = true
+				}
+			}
+		case *MultiAssignStmt:
+			for _, nm := range s.Names {
+				if nm != "_" {
+					out[nm] = true
+				}
+			}
+		case *WithStmt:
+			if s.IsMut {
+				if rid := rootIdent(s.Target); rid != nil {
+					out[rid.Name] = true
+				}
+			}
+			collectAssigned(s.Body, out)
+		case *DeferStmt:
+			collectAssigned([]Stmt{s.Stmt}, out)
 		case *IfStmt:
 			collectAssigned(s.Then, out)
 			collectAssigned(s.Else, out)
@@ -1659,6 +2168,10 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 			collectAssigned(s.Body, out)
 		case *RegionStmt:
 			collectAssigned(s.Body, out)
+		case *SwitchStmt:
+			for _, sc := range s.Cases {
+				collectAssigned(sc.Body, out)
+			}
 		case *MatchStmt:
 			for _, arm := range s.Arms {
 				collectAssigned(arm.Body, out)
@@ -1667,7 +2180,7 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 	}
 }
 
-// walkWhileInv verifies loop invariants by induction (base + step) and assumes invariant && !cond after the loop.
+// walkWhileInv verifies loop invariants by induction (base + step) and assumes invariant (and !cond when no break) after the loop.
 func (p *prover) walkWhileInv(s *WhileStmt) {
 	// Any len(...) atom is inherently non-negative.
 	for _, inv := range s.Invariants {
@@ -1710,6 +2223,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	// 2. Inductive step: havoc loop-modified vars, assume invariants && cond, walk body, re-check invariants.
 	mod := map[string]bool{}
 	collectAssigned(s.Body, mod)
+	collectUnsafeMutVars(s.Body, mod)
 	modNames := make([]string, 0, len(mod))
 	for v := range mod {
 		modNames = append(modNames, v)
@@ -1720,6 +2234,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
 	for _, v := range modNames {
 		p.env[v] = p.opaque()
+		p.havocVarLen(v)
 	}
 	if cs, ok := constraints(s.Cond, p.env); ok {
 		for _, c := range cs {
@@ -1734,39 +2249,55 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 		}
 	}
 	p.calls(s.Cond)
-	p.walk(s.Body)
+	savedLoopStmt, savedLoopInvs, savedLoopBreak := p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak
+	p.activeLoopStmt = s
+	p.activeLoopInvs = s.Invariants
+	p.loopSawBreak = false
+	bodyEnded := p.walkScoped(s.Body)
+	sawBreak := p.loopSawBreak || hasUnnestedBreak(s.Body)
+	p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak = savedLoopStmt, savedLoopInvs, savedLoopBreak
 	if p.diag != nil {
 		return
 	}
-	for _, inv := range s.Invariants {
+	for invIdx, inv := range s.Invariants {
 		if isSpecOnlyExpr(inv.Expr) {
 			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
 				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
 			continue
 		}
-		cs, ok := constraints(inv.Expr, p.env)
-		if !ok {
-			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
-				Message: "loop invariant is outside the linear prover core after loop body"}
-			return
-		}
-		parts := []string{}
-		for _, c := range cs {
-			parts = append(parts, c.L.String()+" "+c.op+" 0")
-			if !provesRel(p.bx, p.facts, c) {
+		if !bodyEnded {
+			cs, ok := constraints(inv.Expr, p.env)
+			if !ok {
+				p.elisions.recordInvariant(s, invIdx, false)
 				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
-					Message: fmt.Sprintf("loop invariant is not preserved by loop body (%s %s 0)", c.L.String(), c.op)}
+					Message: "loop invariant is outside the linear prover core after loop body"}
 				return
 			}
+			parts := []string{}
+			for _, c := range cs {
+				parts = append(parts, c.L.String()+" "+c.op+" 0")
+				if !provesRel(p.bx, p.facts, c) {
+					p.elisions.recordInvariant(s, invIdx, false)
+					p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
+						Message: fmt.Sprintf("loop invariant is not preserved by loop body (%s %s 0)", c.L.String(), c.op)}
+					return
+				}
+			}
+			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
+				Formula: strings.Join(parts, " && "), Status: "proven"})
+		} else {
+			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
+				Formula: "verified on all jump paths", Status: "proven"})
 		}
-		p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
-			Formula: strings.Join(parts, " && "), Status: "proven"})
+		p.elisions.recordInvariant(s, invIdx, true)
 	}
 
-	// 3. Post-loop state: fresh symbolic values for modified vars satisfying invariants && !cond.
+	// 3. Post-loop state: fresh symbolic values for modified vars (including slice lengths!)
+	// satisfying invariants, and !cond ONLY when the loop cannot exit via break.
 	p.bx, p.facts, p.env = origBx, origFacts, origEnv
 	for _, v := range modNames {
 		p.env[v] = p.opaque()
+		p.havocVarLen(v)
 	}
 	for _, inv := range s.Invariants {
 		if cs, ok := constraints(inv.Expr, p.env); ok {
@@ -1775,9 +2306,11 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			}
 		}
 	}
-	if cs, ok := negConstraints(s.Cond, p.env); ok {
-		for _, c := range cs {
-			addFact(p.bx, &p.facts, c)
+	if !sawBreak {
+		if cs, ok := negConstraints(s.Cond, p.env); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
 		}
 	}
 }
@@ -1796,14 +2329,37 @@ func (p *prover) branch(blocks ...[]Stmt) {
 }
 
 func (p *prover) havoc(stmts []Stmt) {
+	unsafeMut := map[string]bool{}
+	collectUnsafeMutVars(stmts, unsafeMut)
+	for v := range unsafeMut {
+		p.env[v] = p.opaque()
+		p.havocVarLen(v)
+	}
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *AssignStmt:
 			p.env[s.Name] = p.opaque()
+			p.havocVarLen(s.Name)
 		case *FieldAssignStmt:
 			p.env[s.Base+"."+s.Field] = p.opaque()
+			p.havocVarLen(s.Base + "." + s.Field)
 		case *VarDeclStmt:
 			p.env[s.Name] = p.opaque()
+			p.havocVarLen(s.Name)
+		case *MultiVarDeclStmt:
+			for _, nm := range s.Names {
+				if nm != "_" {
+					p.env[nm] = p.opaque()
+					p.havocVarLen(nm)
+				}
+			}
+		case *MultiAssignStmt:
+			for _, nm := range s.Names {
+				if nm != "_" {
+					p.env[nm] = p.opaque()
+					p.havocVarLen(nm)
+				}
+			}
 		case *IfStmt:
 			p.havoc(s.Then)
 			p.havoc(s.Else)
@@ -1811,6 +2367,12 @@ func (p *prover) havoc(stmts []Stmt) {
 			p.havoc(s.Body)
 		case *RegionStmt:
 			p.havoc(s.Body)
+		case *WithStmt:
+			p.havoc(s.Body)
+		case *SwitchStmt:
+			for _, sc := range s.Cases {
+				p.havoc(sc.Body)
+			}
 		case *MatchStmt:
 			for _, arm := range s.Arms {
 				p.havoc(arm.Body)
@@ -1838,12 +2400,39 @@ func (p *prover) calls(e Expr) {
 				}
 			}
 		}
+		if p.elisions != nil && p.diag == nil {
+			ty := p.exprIntType(x)
+			switch x.Op {
+			case "+", "-", "*":
+				a, ok1 := linearize(x.Left, p.env)
+				b, ok2 := linearize(x.Right, p.env)
+				safe := ok1 && ok2 && ty != "" && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, ty)
+				p.elisions.recordArith(x, ty, safe)
+			case "/", "%":
+				a, ok1 := linearize(x.Left, p.env)
+				b, ok2 := linearize(x.Right, p.env)
+				safe := ok1 && ok2 && ty != "" && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, ty)
+				p.elisions.recordDivMod(x, ty, safe)
+			}
+		}
 	case *UnaryExpr:
 		p.calls(x.X)
+		if x.Op == "-" && p.elisions != nil && p.diag == nil {
+			ty := p.exprIntType(x)
+			a, ok := linearize(x.X, p.env)
+			safe := ok && ty != "" && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, a, ty)
+			p.elisions.recordUnaryNeg(x, ty, safe)
+		}
 	case *IndexExpr:
+		if x.BaseExpr != nil {
+			p.calls(x.BaseExpr)
+		}
 		p.calls(x.Index)
 		for _, e := range x.Rest {
 			p.calls(e)
+		}
+		if len(x.Rest) == 0 {
+			p.checkBoundsElision(x, x.Base, x.BaseExpr, x.Index)
 		}
 	case *FieldExpr:
 		p.calls(x.X)
@@ -1921,10 +2510,15 @@ func (p *prover) calls(e Expr) {
 		for i, a := range x.Args {
 			if id, ok := a.Expr.(*IdentExpr); ok && a.Mode == ModeMut {
 				p.env[id.Name] = p.opaque()
+				p.havocVarLen(id.Name)
 				if callee != nil && i < len(callee.Params) {
 					if sd, ok := p.structDeclOf(callee.Params[i].Type); ok {
 						fsum := p.fieldSummaries[callee.Name]
 						for _, fld := range sd.Fields {
+							if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
+								p.havocVarLen(id.Name + "." + fld.Name)
+								continue
+							}
 							if fld.Type.Name != "i64" {
 								continue
 							}
@@ -2007,8 +2601,13 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
 			if id, ok := x.Args[i].Expr.(*IdentExpr); ok {
 				k := "len(" + id.Name + ")"
-				addFact(p.bx, &p.facts, cons{linVar(k), ">="})
-				sub["len("+prm.Name+")"] = linVar(k)
+				if l, ok2 := p.env[k]; ok2 {
+					addFact(p.bx, &p.facts, cons{l, ">="})
+					sub["len("+prm.Name+")"] = l
+				} else {
+					addFact(p.bx, &p.facts, cons{linVar(k), ">="})
+					sub["len("+prm.Name+")"] = linVar(k)
+				}
 			} else {
 				v := p.opaque()
 				addFact(p.bx, &p.facts, cons{v, ">="})

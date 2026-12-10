@@ -7,3 +7,7 @@ run.log
 __pycache__/
 *.pyc
 .DS_Store
+models/*.gguf
+models/*.safetensors
+models/*.cfg
+models/*.vocab

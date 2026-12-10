@@ -2,6 +2,7 @@ package main
 
 // Minimal POSIX TCP socket runtime for zero-GC Aion networking (std/http, apps/aion-http, apps/aion-land).
 const aionCNetRuntime = `
+#ifndef AION_SIM_MODE
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -15,6 +16,10 @@ static int64_t aion_flush_stdout(void) {
 }
 
 static int64_t aion_tcp_listen(int64_t port) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_NET_LISTEN)
+    (void)port;
+    aion_fail("sandbox violation: net listen denied");
+#endif
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int yes = 1;
@@ -62,6 +67,26 @@ static int64_t aion_tcp_accept_timeout(int64_t fd, int64_t ms) {
 }
 
 static int64_t aion_tcp_connect(AionStr host, int64_t port) {
+#ifdef AION_SANDBOX_NET_ALLOW
+    {
+        char target[512];
+        snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data ? host.data : "", (long long)port);
+        const char* allow = AION_SANDBOX_NET_ALLOW;
+        int matched = 0;
+        const char* p = allow;
+        while (*p) {
+            const char* comma = strchr(p, ',');
+            size_t len = comma ? (size_t)(comma - p) : strlen(p);
+            if (len == strlen(target) && memcmp(p, target, len) == 0) {
+                matched = 1;
+                break;
+            }
+            if (!comma) break;
+            p = comma + 1;
+        }
+        if (!matched) aion_fail("sandbox violation: net destination denied");
+    }
+#endif
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_in addr;
@@ -153,4 +178,5 @@ static int64_t aion_tcp_close(int64_t fd) {
     if (fd >= 0) close((int)fd);
     return 0;
 }
+#endif // !AION_SIM_MODE
 `

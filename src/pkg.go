@@ -25,6 +25,70 @@ type Unit struct {
 	Deps     []Dep
 }
 
+func depContractedFns(f *File) []string {
+	var out []string
+	var hasLinearInv func([]Stmt) bool
+	hasLinearInv = func(stmts []Stmt) bool {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *WhileStmt:
+				for _, inv := range s.Invariants {
+					if !isSpecOnlyExpr(inv.Expr) {
+						return true
+					}
+				}
+				if hasLinearInv(s.Body) {
+					return true
+				}
+			case *IfStmt:
+				if hasLinearInv(s.Then) || hasLinearInv(s.Else) {
+					return true
+				}
+			case *RegionStmt:
+				if hasLinearInv(s.Body) {
+					return true
+				}
+			case *WithStmt:
+				if hasLinearInv(s.Body) {
+					return true
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					if hasLinearInv(sc.Body) {
+						return true
+					}
+				}
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					if hasLinearInv(arm.Body) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	for _, fn := range f.Funcs {
+		if fn.ExternABI != "" || fn.Imported || len(fn.TypeParams) > 0 {
+			continue
+		}
+		need := false
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
+				need = true
+				break
+			}
+		}
+		if !need && hasLinearInv(fn.Body) {
+			need = true
+		}
+		if need {
+			out = append(out, fn.Name)
+		}
+	}
+	return out
+}
+
 func diagAt(file string, sp Span, code, msg string) *Diagnostic {
 	return &Diagnostic{ErrorCode: code, File: file, Span: sp, Message: msg}
 }
@@ -163,10 +227,41 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 			return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
 				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status))
 		}
+		// Reject forged empty/omitted-obligation certs for packages that declare contracts or invariants.
+		if reqFns := depContractedFns(dep); len(reqFns) > 0 {
+			provenFns := map[string]bool{}
+			for _, ob := range c.Obligations {
+				if ob.Status == "proven" {
+					provenFns[ob.Fn] = true
+				}
+			}
+			for _, fnName := range reqFns {
+				if !provenFns[fnName] {
+					return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+						fmt.Sprintf("certificate of %q omits required proven obligations for contracted function %q", imp.Name, fnName))
+				}
+			}
+		}
 		loaded[imp.Name] = true
 		for _, subImp := range dep.Imports {
 			if sd := loadDep(depDir, subImp, false); sd != nil {
 				return sd
+			}
+		}
+		// Verify that c.Deps pins every direct import of dep to the exact loaded cert_hash.
+		pinnedDeps := make(map[string]string, len(c.Deps))
+		for _, cd := range c.Deps {
+			pinnedDeps[cd.Package] = cd.CertHash
+		}
+		if len(c.Deps) != len(dep.Imports) {
+			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
+				fmt.Sprintf("certificate of %q pins %d dep(s), expected %d", imp.Name, len(c.Deps), len(dep.Imports)))
+		}
+		for _, subImp := range dep.Imports {
+			subCert, okSub := certs[subImp.Name]
+			if !okSub || pinnedDeps[subImp.Name] != subCert.CertHash {
+				return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
+					fmt.Sprintf("certificate of %q pins stale or mismatched dependency %q", imp.Name, subImp.Name))
 			}
 		}
 		origConsts := dep.Consts
@@ -479,7 +574,10 @@ func resolveImportDir(base, impPath string) string {
 		if env := os.Getenv("AION_STDLIB"); env != "" {
 			candidates = append(candidates, filepath.Join(env, rel))
 		}
-		candidates = append(candidates, filepath.Join("src", "stdlib", rel))
+		candidates = append(candidates,
+			filepath.Join("src", "stdlib", rel),
+			filepath.Join("stdlib", rel),
+		)
 		if exe, err := os.Executable(); err == nil {
 			exeDir := filepath.Dir(exe)
 			candidates = append(candidates,

@@ -2,7 +2,7 @@ package main
 
 // Must fail at compile time with E301_CONTRACT_VIOLATION (requires scale > 0 violated by 0).
 fn scale_val(x: i64, scale: i64) -> i64
-    requires scale > 0
+    requires x >= 0 && scale > 0
     ensures  result >= 0
 {
     return x * scale

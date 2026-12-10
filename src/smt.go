@@ -276,8 +276,13 @@ func emitSMT(f *File) string {
 		p.fn = fn
 		p.bx, p.facts = p.requiresState(fn)
 		p.env = p.paramEnv(fn)
+		p.varTypes = p.paramTypes(fn)
 		p.returns = nil
 		p.hasUnknownRet = false
+		p.activeLoopStmt = nil
+		p.activeLoopInvs = nil
+		p.loopSawBreak = false
+		p.defers = nil
 		p.walk(fn.Body)
 
 		fmt.Fprintf(&b, "; === Function: %s ===\n", fn.Name)

@@ -1594,8 +1594,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 	switch t.Kind {
 	case TokInt:
 		p.next()
-		v, _ := strconv.ParseInt(t.Text, 0, 64)
-		return &IntLitExpr{Val: v, Span: t.Span}, nil
+		if v, err := strconv.ParseInt(t.Text, 0, 64); err == nil {
+			return &IntLitExpr{Val: v, UVal: uint64(v), Span: t.Span}, nil
+		}
+		if uv, err := strconv.ParseUint(t.Text, 0, 64); err == nil {
+			return &IntLitExpr{Val: int64(uv), UVal: uv, Unsigned: true, Span: t.Span}, nil
+		}
+		return nil, &Diagnostic{
+			ErrorCode: "E001_PARSE_ERROR",
+			File:      p.file,
+			Span:      t.Span,
+			Message:   fmt.Sprintf("integer literal %q overflows 64-bit integer", t.Text),
+		}
 	case TokFloat:
 		p.next()
 		v, _ := strconv.ParseFloat(t.Text, 64)
@@ -1611,6 +1621,20 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		}
 		switch lit := x.(type) {
 		case *IntLitExpr:
+			if lit.Unsigned {
+				if lit.UVal == 1<<63 {
+					lit.Val = -1 << 63
+					lit.UVal = 0
+					lit.Unsigned = false
+					return lit, nil
+				}
+				return nil, &Diagnostic{
+					ErrorCode: "E001_PARSE_ERROR",
+					File:      p.file,
+					Span:      t.Span,
+					Message:   fmt.Sprintf("integer literal -%d overflows i64", lit.UVal),
+				}
+			}
 			lit.Val = -lit.Val
 			return lit, nil
 		case *FloatLitExpr:

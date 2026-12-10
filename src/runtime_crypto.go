@@ -300,10 +300,22 @@ static AionStr aion_ed25519_sign(AionStr seed_hex, AionStr msg) {
     return aion_hex_encode_bytes(sig, 64);
 }
 
+static int aion_ed25519_scalar_is_canonical(const uint8_t s[32]) {
+    if ((s[31] & 224) != 0) return 0;
+    for (int i = 31; i >= 0; i--) {
+        uint8_t li = (uint8_t)aion_L[i];
+        if (s[i] < li) return 1;
+        if (s[i] > li) return 0;
+    }
+    return 0; // s == L is non-canonical
+}
+
 static int64_t aion_ed25519_verify(AionStr pub_hex, AionStr msg, AionStr sig_hex) {
     uint8_t pk[32], sig[64], h[64], t[32];
     if (!aion_hex_decode_fixed(pub_hex, pk, 32)) return 0;
     if (!aion_hex_decode_fixed(sig_hex, sig, 64)) return 0;
+    // RFC 8032 / FIPS 186-5 / Go crypto/ed25519: reject non-canonical S >= L (prevents tx/sig malleability).
+    if (!aion_ed25519_scalar_is_canonical(sig + 32)) return 0;
     aion_gf p[4], q[4];
     if (aion_ed_unpackneg(q, pk) != 0) return 0;
 
@@ -325,6 +337,7 @@ static int64_t aion_ed25519_verify(AionStr pub_hex, AionStr msg, AionStr sig_hex
     return diff == 0 ? 1 : 0;
 }
 
+#ifndef AION_SIM_MODE
 static AionSliceU8 aion_csprng_bytes(int64_t n) {
     if (n <= 0) return AionSliceU8_new(0);
     if (n > 16777216) aion_fail("csprng_bytes: length exceeds 16 MiB limit");
@@ -340,4 +353,5 @@ static AionSliceU8 aion_csprng_bytes(int64_t n) {
 #endif
     return out;
 }
+#endif // !AION_SIM_MODE
 `

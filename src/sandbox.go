@@ -1,0 +1,676 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type SandboxPolicy struct {
+	AllowIO        bool
+	AllowDirRO     bool
+	AllowDirRW     bool
+	AllowNet       bool
+	AllowNetListen bool
+	AllowClock     bool
+	AllowRand      bool
+	AllowSpawn     bool
+	AllowGPU       bool
+	AllowEnv       bool
+	DirRoot        string
+	NetAllow       []string // host:port allowlist
+	MaxMemBytes    int64
+	TimeoutMs      int64
+	MaxOutputBytes int64
+	RequireProven  bool
+}
+
+var activeSandboxPolicy *SandboxPolicy
+
+func defaultSandboxPolicy() *SandboxPolicy {
+	return &SandboxPolicy{
+		AllowIO:        true,
+		MaxMemBytes:    64 * 1024 * 1024,
+		TimeoutMs:      5000,
+		MaxOutputBytes: 65536,
+	}
+}
+
+func (p *SandboxPolicy) applyAllowCaps(csv string) error {
+	p.AllowIO = false
+	p.AllowDirRO = false
+	p.AllowDirRW = false
+	p.AllowNet = false
+	p.AllowNetListen = false
+	p.AllowClock = false
+	p.AllowRand = false
+	p.AllowSpawn = false
+	p.AllowGPU = false
+	p.AllowEnv = false
+	if strings.TrimSpace(csv) == "" || strings.TrimSpace(csv) == "none" {
+		return nil
+	}
+	for _, raw := range strings.Split(csv, ",") {
+		tok := strings.ToLower(strings.TrimSpace(raw))
+		switch tok {
+		case "":
+		case "none":
+		case "io":
+			p.AllowIO = true
+		case "dir-ro", "dir_ro":
+			p.AllowDirRO = true
+		case "dir-rw", "dir_rw", "dir":
+			p.AllowDirRO = true
+			p.AllowDirRW = true
+		case "net":
+			p.AllowNet = true
+		case "net-listen", "net_listen":
+			p.AllowNet = true
+			p.AllowNetListen = true
+		case "clock":
+			p.AllowClock = true
+		case "rand":
+			p.AllowRand = true
+		case "spawn":
+			p.AllowSpawn = true
+		case "gpu":
+			p.AllowGPU = true
+		case "env":
+			p.AllowEnv = true
+		default:
+			return fmt.Errorf("unknown sandbox capability %q (allowed: none,io,dir-ro,dir-rw,net,net-listen,clock,rand,spawn,gpu,env)", tok)
+		}
+	}
+	return nil
+}
+
+func (p *SandboxPolicy) checkCapMethod(capName, methName, file string, sp Span) *Diagnostic {
+	if p == nil {
+		return nil
+	}
+	deny := func(reason, fix string) *Diagnostic {
+		return &Diagnostic{
+			ErrorCode:     "E108_SANDBOX_CAP_DENIED",
+			File:          file,
+			Span:          sp,
+			Message:       fmt.Sprintf("sandbox policy denies %s.%s: %s", capName, methName, reason),
+			SuggestedEdit: fix,
+		}
+	}
+	switch capName {
+	case "OS":
+		switch methName {
+		case "io":
+			if !p.AllowIO {
+				return deny("IO capability not granted", "pass --allow-caps=io or remove IO usage")
+			}
+		case "dir":
+			if !p.AllowDirRO && !p.AllowDirRW {
+				return deny("Dir capability not granted", "pass --allow-caps=io,dir-ro --dir <path> or remove filesystem access")
+			}
+		case "net":
+			if !p.AllowNet {
+				return deny("Net capability not granted", "pass --allow-caps=io,net --allow-net host:port or remove networking")
+			}
+		case "clock":
+			if !p.AllowClock {
+				return deny("Clock capability not granted", "pass --allow-caps=io,clock or remove wall-clock calls")
+			}
+		case "rand", "rand_seeded", "csprng_bytes":
+			if !p.AllowRand {
+				return deny("Rand capability not granted", "pass --allow-caps=io,rand or use deterministic pure logic")
+			}
+		case "spawn":
+			if !p.AllowSpawn {
+				return deny("Spawn capability not granted", "pass --allow-caps=io,spawn or run single-threaded")
+			}
+		case "gpu":
+			if !p.AllowGPU {
+				return deny("GPU capability not granted", "pass --allow-caps=io,gpu")
+			}
+		case "env":
+			if !p.AllowEnv {
+				return deny("OS.env capability not granted", "pass --allow-caps=io,env or avoid reading host environment variables")
+			}
+		}
+	case "Dir":
+		if !p.AllowDirRO && !p.AllowDirRW {
+			return deny("Dir capability not granted", "pass --allow-caps=io,dir-ro --dir <path>")
+		}
+		if (methName == "write_str" || methName == "write_bytes") && !p.AllowDirRW {
+			return deny("Dir is read-only under current sandbox policy", "remove write calls or grant --allow-caps=io,dir-rw")
+		}
+	case "Net":
+		if !p.AllowNet {
+			return deny("Net capability not granted", "pass --allow-caps=io,net --allow-net host:port")
+		}
+		if (methName == "listen" || methName == "accept_timeout") && !p.AllowNetListen {
+			return deny("Net listening is disabled in sandbox", "use outbound connect to an allowlisted host or pass --allow-caps=net-listen")
+		}
+	case "Clock":
+		if !p.AllowClock {
+			return deny("Clock capability not granted", "pass --allow-caps=io,clock")
+		}
+	case "Rand":
+		if !p.AllowRand {
+			return deny("Rand capability not granted", "pass --allow-caps=io,rand")
+		}
+	case "Spawn":
+		if !p.AllowSpawn {
+			return deny("Spawn capability not granted", "pass --allow-caps=io,spawn")
+		}
+	case "IO":
+		if !p.AllowIO {
+			return deny("IO capability not granted", "pass --allow-caps=io")
+		}
+	case "GPU":
+		if !p.AllowGPU {
+			return deny("GPU capability not granted", "pass --allow-caps=io,gpu")
+		}
+	}
+	return nil
+}
+
+func cEscapeString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c >= 32 && c < 127 {
+				b.WriteByte(c)
+			} else {
+				fmt.Fprintf(&b, "\\x%02x", c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func (p *SandboxPolicy) cDefines() string {
+	if p == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("#define AION_SANDBOX_MODE 1\n")
+	if p.MaxMemBytes > 0 {
+		fmt.Fprintf(&b, "#define AION_MAX_MEM_BYTES %dLL\n", p.MaxMemBytes)
+	}
+	if p.DirRoot != "" {
+		fmt.Fprintf(&b, "#define AION_SANDBOX_DIR_ROOT %s\n", cEscapeString(p.DirRoot))
+		if p.AllowDirRW {
+			b.WriteString("#define AION_SANDBOX_DIR_RO 0\n")
+		} else {
+			b.WriteString("#define AION_SANDBOX_DIR_RO 1\n")
+		}
+	}
+	if p.AllowNet {
+		fmt.Fprintf(&b, "#define AION_SANDBOX_NET_ALLOW %s\n", cEscapeString(strings.Join(p.NetAllow, ",")))
+		if p.AllowNetListen {
+			b.WriteString("#define AION_SANDBOX_NET_LISTEN 1\n")
+		}
+	}
+	return b.String()
+}
+
+type SandboxResult struct {
+	OK           bool               `json:"ok"`
+	Stage        string             `json:"stage"`
+	ExitCode     int                `json:"exit_code"`
+	TimedOut     bool               `json:"timed_out,omitempty"`
+	Stdout       string             `json:"stdout"`
+	Stderr       string             `json:"stderr"`
+	Leaks        int                `json:"leaks"`
+	DurationMs   int64              `json:"duration_ms"`
+	ElidedChecks *ProofElisionStats `json:"elided_checks,omitempty"`
+	Diagnostic   *Diagnostic        `json:"diagnostic,omitempty"`
+	Error        string             `json:"error,omitempty"`
+}
+
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int64
+	truncated bool
+}
+
+func (lb *limitedBuffer) Write(p []byte) (int, error) {
+	if lb.limit <= 0 {
+		return lb.buf.Write(p)
+	}
+	rem := lb.limit - int64(lb.buf.Len())
+	if rem <= 0 {
+		lb.truncated = true
+		return len(p), nil
+	}
+	if int64(len(p)) > rem {
+		lb.buf.Write(p[:rem])
+		lb.truncated = true
+		return len(p), nil
+	}
+	return lb.buf.Write(p)
+}
+
+func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, depCerts []string) SandboxResult {
+	t0 := time.Now()
+	res := SandboxResult{Stage: "load"}
+
+	// Validate policy preconditions
+	if (policy.AllowDirRO || policy.AllowDirRW) && policy.DirRoot == "" {
+		res.Error = "sandbox policy grants Dir capability without --dir <root>"
+		res.ExitCode = 2
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	if policy.DirRoot != "" {
+		abs, err := filepath.Abs(policy.DirRoot)
+		if err != nil {
+			res.Error = fmt.Sprintf("invalid sandbox --dir: %v", err)
+			res.ExitCode = 2
+			res.DurationMs = time.Since(t0).Milliseconds()
+			return res
+		}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = real
+		}
+		policy.DirRoot = abs
+	}
+
+	prevStrict := strictCapsFlag
+	prevPolicy := activeSandboxPolicy
+	strictCapsFlag = true
+	activeSandboxPolicy = policy
+	defer func() {
+		strictCapsFlag = prevStrict
+		activeSandboxPolicy = prevPolicy
+	}()
+
+	// Auto-prove imported dependencies under the active sandbox policy (never trust
+	// caller-supplied --dep-cert to bypass sandbox policy or contract verification).
+	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	if err != nil {
+		res.Error = err.Error()
+		res.ExitCode = 2
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	defer cleanDeps()
+	if d != nil {
+		res.Stage = "check"
+		res.Diagnostic = d
+		res.ExitCode = 1
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	// If the caller explicitly passed --dep-cert files, ensure none are stale/forged compared
+	// against the freshly checked & proven dependency certificates.
+	if len(depCerts) > 0 {
+		supplied, serr := loadCerts(depCerts)
+		if serr != nil {
+			res.Error = serr.Error()
+			res.ExitCode = 1
+			res.DurationMs = time.Since(t0).Milliseconds()
+			return res
+		}
+		proven, _ := loadCerts(autoCerts)
+		for pkg, sc := range supplied {
+			if pc, ok := proven[pkg]; ok {
+				if sc.FileHash != pc.FileHash || sc.CertHash != pc.CertHash || sc.Status != "proven" {
+					res.Stage = "check"
+					res.Diagnostic = &Diagnostic{
+						ErrorCode: "E304_CERT_INVALID",
+						File:      aoPath,
+						Message:   fmt.Sprintf("sandbox rejected --dep-cert for %q: does not match freshly verified certificate", pkg),
+					}
+					res.ExitCode = 1
+					res.DurationMs = time.Since(t0).Milliseconds()
+					return res
+				}
+			}
+		}
+	}
+
+	u, diag, err := loadUnit(aoPath, autoCerts)
+	if err != nil {
+		res.Error = err.Error()
+		res.ExitCode = 2
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	if diag != nil {
+		res.Diagnostic = diag
+		res.ExitCode = 1
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+
+	res.Stage = "check"
+	if diag := checkFile(u.File); diag != nil {
+		res.Diagnostic = diag
+		res.ExitCode = 1
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+
+	res.Stage = "prove"
+	obs, diag := proveFile(u.File)
+	if diag != nil {
+		res.Diagnostic = diag
+		res.ExitCode = 1
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	if policy.RequireProven {
+		for _, o := range obs {
+			if o.Status != "proven" {
+				res.Diagnostic = &Diagnostic{
+					ErrorCode: "E305_CERT_UNPROVEN",
+					File:      aoPath,
+					Span:      Span{Line: o.Line, Col: o.Col},
+					Message:   fmt.Sprintf("sandbox --require-proven: obligation in %q (%s) has status %q", o.Fn, o.Formula, o.Status),
+				}
+				res.ExitCode = 1
+				res.DurationMs = time.Since(t0).Milliseconds()
+				return res
+			}
+		}
+	}
+
+	res.Stage = "build"
+	tmpDir, err := os.MkdirTemp("", "aion_sandbox_*")
+	if err != nil {
+		res.Error = err.Error()
+		res.ExitCode = 1
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	defer os.RemoveAll(tmpDir)
+	binPath := filepath.Join(tmpDir, "sandbox_prog")
+	compileTimeout := time.Duration(policy.TimeoutMs)*6 * time.Millisecond
+	if compileTimeout < 30*time.Second {
+		compileTimeout = 30 * time.Second
+	}
+	buildCtx, buildCancel := context.WithTimeout(context.Background(), compileTimeout)
+	defer buildCancel()
+	if err := buildNativeCtx(buildCtx, u.File, binPath, nil); err != nil {
+		if buildCtx.Err() == context.DeadlineExceeded {
+			res.TimedOut = true
+			res.ExitCode = 124
+			res.Error = fmt.Sprintf("sandbox build timeout exceeded (%v)", compileTimeout)
+		} else {
+			res.Error = err.Error()
+			res.ExitCode = 1
+		}
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	if u.File.Elisions != nil {
+		st := u.File.Elisions.Stats
+		res.ElidedChecks = &st
+	}
+
+	res.Stage = "run"
+	timeout := time.Duration(policy.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, binPath, runArgs...)
+	if policy.DirRoot != "" {
+		cmd.Dir = policy.DirRoot
+	} else {
+		cmd.Dir = tmpDir
+	}
+	// Strip host environment variables in sandboxed child unless explicitly allowed.
+	if !policy.AllowEnv {
+		cmd.Env = []string{}
+	}
+	stdoutBuf := &limitedBuffer{limit: policy.MaxOutputBytes}
+	stderrBuf := &limitedBuffer{limit: policy.MaxOutputBytes}
+	cmd.Stdout = stdoutBuf
+	cmd.Stderr = stderrBuf
+
+	runErr := cmd.Run()
+	res.Stdout = stdoutBuf.buf.String()
+	res.Stderr = stderrBuf.buf.String()
+	if stdoutBuf.truncated {
+		res.Stdout += "\n[stdout truncated at sandbox limit]"
+	}
+	if stderrBuf.truncated {
+		res.Stderr += "\n[stderr truncated at sandbox limit]"
+	}
+	res.DurationMs = time.Since(t0).Milliseconds()
+
+	if ctx.Err() == context.DeadlineExceeded {
+		res.TimedOut = true
+		res.ExitCode = 124
+		res.Error = fmt.Sprintf("sandbox timeout exceeded (%d ms)", policy.TimeoutMs)
+		return res
+	}
+	if runErr != nil {
+		if ee, ok := runErr.(*exec.ExitError); ok {
+			res.ExitCode = ee.ExitCode()
+			if res.ExitCode == 99 && strings.Contains(res.Stderr, "aion leak detected") {
+				res.Leaks = 1
+			}
+		} else {
+			res.ExitCode = 1
+			res.Error = runErr.Error()
+		}
+		return res
+	}
+	res.OK = true
+	res.ExitCode = 0
+	return res
+}
+
+func runSandboxCLI(args []string) int {
+	policy := defaultSandboxPolicy()
+	asJSON := false
+	var depCerts []string
+	var runArgs []string
+	var pos []string
+
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			runArgs = append(runArgs, args[i+1:]...)
+			break
+		}
+		switch args[i] {
+		case "--json":
+			asJSON = true
+		case "--require-proven":
+			policy.RequireProven = true
+		case "--no-net":
+			policy.AllowNet = false
+			policy.AllowNetListen = false
+		case "--allow-caps":
+			if i+1 < len(args) {
+				i++
+				if err := policy.applyAllowCaps(args[i]); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 2
+				}
+			}
+		case "--dir", "--dir-ro":
+			isRO := args[i] == "--dir-ro"
+			if i+1 < len(args) {
+				i++
+				policy.DirRoot = args[i]
+				if isRO {
+					policy.AllowDirRO = true
+					policy.AllowDirRW = false
+				}
+			}
+		case "--dir-rw":
+			if i+1 < len(args) {
+				i++
+				policy.DirRoot = args[i]
+				policy.AllowDirRO = true
+				policy.AllowDirRW = true
+			}
+		case "--allow-net":
+			if i+1 < len(args) {
+				i++
+				policy.AllowNet = true
+				for _, h := range strings.Split(args[i], ",") {
+					h = strings.TrimSpace(h)
+					if h != "" {
+						policy.NetAllow = append(policy.NetAllow, h)
+					}
+				}
+			}
+		case "--max-mem-mb":
+			if i+1 < len(args) {
+				i++
+				mb, err := strconv.ParseInt(args[i], 10, 64)
+				if err != nil || mb < 1 {
+					fmt.Fprintf(os.Stderr, "invalid --max-mem-mb %q\n", args[i])
+					return 2
+				}
+				policy.MaxMemBytes = mb * 1024 * 1024
+			}
+		case "--timeout-ms":
+			if i+1 < len(args) {
+				i++
+				ms, err := strconv.ParseInt(args[i], 10, 64)
+				if err != nil || ms < 1 {
+					fmt.Fprintf(os.Stderr, "invalid --timeout-ms %q\n", args[i])
+					return 2
+				}
+				policy.TimeoutMs = ms
+			}
+		case "--max-output":
+			if i+1 < len(args) {
+				i++
+				n, err := strconv.ParseInt(args[i], 10, 64)
+				if err != nil || n < 1 {
+					fmt.Fprintf(os.Stderr, "invalid --max-output %q\n", args[i])
+					return 2
+				}
+				policy.MaxOutputBytes = n
+			}
+		case "--dep-cert":
+			if i+1 < len(args) {
+				i++
+				depCerts = append(depCerts, args[i])
+			}
+		default:
+			if strings.HasPrefix(args[i], "--allow-caps=") {
+				if err := policy.applyAllowCaps(strings.TrimPrefix(args[i], "--allow-caps=")); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 2
+				}
+			} else if strings.HasPrefix(args[i], "--dir=") {
+				policy.DirRoot = strings.TrimPrefix(args[i], "--dir=")
+			} else if strings.HasPrefix(args[i], "--dir-ro=") {
+				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-ro=")
+				policy.AllowDirRO = true
+				policy.AllowDirRW = false
+			} else if strings.HasPrefix(args[i], "--dir-rw=") {
+				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-rw=")
+				policy.AllowDirRO = true
+				policy.AllowDirRW = true
+			} else if strings.HasPrefix(args[i], "--allow-net=") {
+				policy.AllowNet = true
+				for _, h := range strings.Split(strings.TrimPrefix(args[i], "--allow-net="), ",") {
+					if h = strings.TrimSpace(h); h != "" {
+						policy.NetAllow = append(policy.NetAllow, h)
+					}
+				}
+			} else if strings.HasPrefix(args[i], "--max-mem-mb=") {
+				mb, err := strconv.ParseInt(strings.TrimPrefix(args[i], "--max-mem-mb="), 10, 64)
+				if err != nil || mb < 1 {
+					fmt.Fprintf(os.Stderr, "invalid %s\n", args[i])
+					return 2
+				}
+				policy.MaxMemBytes = mb * 1024 * 1024
+			} else if strings.HasPrefix(args[i], "--timeout-ms=") {
+				ms, err := strconv.ParseInt(strings.TrimPrefix(args[i], "--timeout-ms="), 10, 64)
+				if err != nil || ms < 1 {
+					fmt.Fprintf(os.Stderr, "invalid %s\n", args[i])
+					return 2
+				}
+				policy.TimeoutMs = ms
+			} else {
+				pos = append(pos, args[i])
+			}
+		}
+	}
+
+	if len(pos) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: aionc sandbox [--allow-caps io,dir-ro] [--dir <path>] [--allow-net host:port] [--max-mem-mb 64] [--timeout-ms 5000] [--require-proven] [--json] <file.ao | -> [-- args...]")
+		return 2
+	}
+	target := pos[0]
+	var cleanupTmp func()
+	if target == "-" {
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		td, err := os.MkdirTemp("", "aion_stdin_*")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		cleanupTmp = func() { _ = os.RemoveAll(td) }
+		target = filepath.Join(td, "stdin.ao")
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			cleanupTmp()
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+	}
+	if cleanupTmp != nil {
+		defer cleanupTmp()
+	}
+
+	res := executeSandboxed(target, policy, runArgs, depCerts)
+	if asJSON {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		if res.Stdout != "" {
+			fmt.Print(res.Stdout)
+		}
+		if res.Stderr != "" {
+			fmt.Fprint(os.Stderr, res.Stderr)
+		}
+		if res.Diagnostic != nil {
+			printDiagnostic(*res.Diagnostic, false)
+		}
+		if res.Error != "" {
+			fmt.Fprintln(os.Stderr, res.Error)
+		}
+	}
+	if res.OK {
+		return 0
+	}
+	if res.ExitCode != 0 {
+		return res.ExitCode
+	}
+	return 1
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -27,11 +28,40 @@ typedef struct {
 } AionRcHeader;
 
 static int64_t aion_live_allocs = 0;
+static int64_t aion_live_bytes = 0;
 
 static void aion_fail(const char* msg);
 
+static inline void aion_mem_track_add(int64_t bytes) {
+    if (bytes <= 0) return;
+#ifdef AION_SINGLE_THREADED
+    int64_t cur = (aion_live_bytes += bytes);
+#else
+    int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+#endif
+#ifdef AION_MAX_MEM_BYTES
+    if (cur > AION_MAX_MEM_BYTES) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)cur, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#else
+    (void)cur;
+#endif
+}
+
+static inline void aion_mem_track_sub(int64_t bytes) {
+    if (bytes <= 0) return;
+#ifdef AION_SINGLE_THREADED
+    aion_live_bytes -= bytes;
+#else
+    __atomic_sub_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+#endif
+}
+
 static inline void* aion_rc_alloc(int64_t bytes) {
+    aion_mem_track_add(bytes + (int64_t)sizeof(AionRcHeader));
     AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
+    if (!h) aion_fail("out of memory");
     h->rc = 1;
     h->size = bytes;
     h->borrow_state = 0;
@@ -66,11 +96,13 @@ static inline void aion_rc_dec(void* ptr) {
 #ifdef AION_SINGLE_THREADED
     if (--h->rc == 0) {
         aion_live_allocs--;
+        aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
         free(h);
     }
 #else
     if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
         __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+        aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
         free(h);
     }
 #endif
@@ -208,6 +240,56 @@ static inline int64_t aion_wrap_add_i64(int64_t a, int64_t b) { return (int64_t)
 static inline int64_t aion_wrap_sub_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
 static inline int64_t aion_wrap_mul_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
 
+// Deterministic, UB-free IEEE 754 float-to-integer conversions matching upstream Gno softfloat
+// (bit-identical across ARM64, x86_64, RISC-V; zero C11 float-cast-overflow UB).
+static inline int64_t aion_f64_to_i64(double x) {
+    uint64_t f = 0;
+    memcpy(&f, &x, sizeof(f));
+    uint64_t fs = f >> 63;
+    uint64_t fm = f & ((1ULL << 52) - 1ULL);
+    int fe = (int)((f >> 52) & 0x7ffULL);
+    if (fe == 0x7ff) return 0;
+    if (fe == 0) {
+        if (fm == 0) return 0;
+        fe = 1 - 1023;
+        while (fm < (1ULL << 52)) { fm <<= 1; fe--; }
+    } else {
+        fm |= (1ULL << 52);
+        fe -= 1023;
+    }
+    if (fe < 0 || fe > 63) return 0;
+    if (fe > 52) {
+        fm <<= (fe - 52);
+    } else {
+        fm >>= (52 - fe);
+    }
+    uint64_t uval = fs ? (0ULL - fm) : fm;
+    int64_t val = 0;
+    memcpy(&val, &uval, sizeof(val));
+    return val;
+}
+static inline uint64_t aion_f64_to_u64(double x) {
+    const double m = 9223372036854775808.0; // 1<<63
+    if (m > x) {
+        return (uint64_t)aion_f64_to_i64(x);
+    }
+    double y = x - m;
+    uint64_t z = (uint64_t)aion_f64_to_i64(y);
+    return z | (1ULL << 63);
+}
+static inline int64_t aion_f32_to_i64(float x) {
+    return aion_f64_to_i64((double)x);
+}
+static inline uint64_t aion_f32_to_u64(float x) {
+    const float m = 9223372036854775808.0f; // 1<<63
+    if (m > x) {
+        return (uint64_t)aion_f32_to_i64(x);
+    }
+    float y = x - m;
+    uint64_t z = (uint64_t)aion_f32_to_i64(y);
+    return z | (1ULL << 63);
+}
+
 typedef struct {
     void* buf;
 } AionArena;
@@ -339,16 +421,21 @@ type cgen struct {
 	curMutRefParams map[string]bool
 	mutHandleParams map[string]bool
 	projPtrVars     map[string]bool
+	elisions        *ProofElisions
 }
 
 func buildNative(f *File, outBin string, cSources []string) error {
+	return buildNativeCtx(context.Background(), f, outBin, cSources)
+}
+
+func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []string) error {
 	src, err := genC(f)
 	if err != nil {
 		return err
 	}
-	flags := []string{"-O2", "-std=c11", "-Wno-parentheses-equality"}
+	flags := []string{"-O2", "-std=c11", "-ffp-contract=off", "-Wno-parentheses-equality"}
 	if debugInfoFlag {
-		flags = []string{"-g", "-O0", "-std=c11", "-Wno-parentheses-equality"}
+		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off", "-Wno-parentheses-equality"}
 	}
 	var linkFlags []string
 	useMetal := runtime.GOOS == "darwin" && targetMetalFlag
@@ -411,7 +498,7 @@ func buildNative(f *File, outBin string, cSources []string) error {
 		}
 		defer os.Remove(tmpM)
 		defer os.Remove(tmpO)
-		mout, merr := exec.Command("/usr/bin/clang", "-O2", "-fobjc-arc", "-c", tmpM, "-o", tmpO).CombinedOutput()
+		mout, merr := exec.CommandContext(ctx, "/usr/bin/clang", "-O2", "-fobjc-arc", "-c", tmpM, "-o", tmpO).CombinedOutput()
 		if merr != nil {
 			return fmt.Errorf("metal runtime compile failed: %v\n%s", merr, string(mout))
 		}
@@ -425,7 +512,7 @@ func buildNative(f *File, outBin string, cSources []string) error {
 	args = append(args, linkFlags...)
 	args = append(args, "-o", outBin)
 
-	out, err := exec.Command("/usr/bin/clang", args...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "/usr/bin/clang", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("clang failed: %v\n%s", err, string(out))
 	}
@@ -477,11 +564,15 @@ func usesConcurrency(f *File, reach map[string]bool) bool {
 }
 
 func genC(f *File) (string, error) {
+	if f.Elisions != nil {
+		f.Elisions.Stats = ProofElisionStats{}
+	}
 	g := &cgen{
-		structs: make(map[string]*StructDecl),
-		enums:   make(map[string]*EnumDecl),
-		ifaces:  make(map[string]*InterfaceDecl),
-		funcs:   make(map[string]*FnDecl),
+		structs:  make(map[string]*StructDecl),
+		enums:    make(map[string]*EnumDecl),
+		ifaces:   make(map[string]*InterfaceDecl),
+		funcs:    make(map[string]*FnDecl),
+		elisions: f.Elisions,
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -512,8 +603,13 @@ func genC(f *File) (string, error) {
 	customMaps, customChans, customMutexes, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
 
 	var out bytes.Buffer
-	if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
+	if simModeFlag {
+		out.WriteString("#define AION_SIM_MODE 1\n")
+	} else if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
 		out.WriteString("#define AION_SINGLE_THREADED 1\n")
+	}
+	if activeSandboxPolicy != nil {
+		out.WriteString(activeSandboxPolicy.cDefines())
 	}
 	out.WriteString(aionCRuntimeHeader)
 	out.WriteString(aionCSysRuntime)
@@ -521,6 +617,9 @@ func genC(f *File) (string, error) {
 	out.WriteString(aionCCryptoRuntime)
 	out.WriteString(aionCThreadsRuntime)
 	out.WriteString(aionCCapsRuntime)
+	if simModeFlag {
+		out.WriteString(aionCSimRuntime)
+	}
 	out.WriteString(aionCGPURuntime)
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
@@ -637,17 +736,23 @@ func genC(f *File) (string, error) {
 	if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {
 		mainCall = "aion_main((AionCapOS){1})"
 	}
+	simInitCall := ""
+	simShutdownCall := ""
+	if simModeFlag {
+		simInitCall = "    sim_init();\n"
+		simShutdownCall = "    sim_shutdown();\n"
+	}
 	fmt.Fprintf(&out, `int main(int argc, char** argv) {
     aion_argc = argc;
     aion_argv = argv;
-    int64_t code = %s;
-    if (aion_live_allocs != 0) {
+%s    int64_t code = %s;
+%s    if (aion_live_allocs != 0) {
         fprintf(stderr, "aion leak detected: %%lld live allocs\n", (long long)aion_live_allocs);
         return 99;
     }
     return (int)code;
 }
-`, mainCall)
+`, simInitCall, mainCall, simShutdownCall)
 	return out.String(), nil
 }
 
@@ -1754,14 +1859,26 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				} else if g.byRefVars[s.Base] {
 					addr = "_e->" + s.Base
 				}
+				elided := g.elisions.isBoundsProven(s)
+				if g.elisions != nil {
+					if elided {
+						g.elisions.Stats.BoundsElided++
+					} else {
+						g.elisions.Stats.BoundsKept++
+					}
+				}
+				setFn := "_set"
+				if elided {
+					setFn = "_set_unchecked"
+				}
 				if bt == "slice:u8" {
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%sAionSliceU8_set(AionSliceU8_cow(%s), %s, (uint8_t)%s);\n", indent, addr, idx, g.val(vc, vt, "i64"))
+					fmt.Fprintf(buf, "%sAionSliceU8%s(AionSliceU8_cow(%s), %s, (uint8_t)%s);\n", indent, setFn, addr, idx, g.val(vc, vt, "i64"))
 				} else {
 					et := g.sliceElemValTy(bt)
 					vcv := g.coerce(vc, vt, et)
 					g.flushPre(indent)
-					fmt.Fprintf(buf, "%s%s_set(%s_cow(%s), %s, %s);\n", indent, cType(bt), cType(bt), addr, idx, vcv)
+					fmt.Fprintf(buf, "%s%s%s(%s_cow(%s), %s, %s);\n", indent, cType(bt), setFn, cType(bt), addr, idx, vcv)
 				}
 				g.flushTemps(indent)
 				break
@@ -1792,9 +1909,16 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		case *SwitchStmt:
 			g.emitSwitch(s, indent, arena)
 		case *WhileStmt:
-			for _, inv := range s.Invariants {
+			for invIdx, inv := range s.Invariants {
 				if isSpecOnlyExpr(inv.Expr) {
 					continue
+				}
+				if g.elisions.isInvariantProven(s, invIdx) {
+					g.elisions.Stats.InvariantsElided++
+					continue
+				}
+				if g.elisions != nil {
+					g.elisions.Stats.InvariantsKept++
 				}
 				ic, it := g.expr(inv.Expr)
 				g.flushPre(indent)
@@ -1816,9 +1940,16 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.loopScopes = append(g.loopScopes, len(g.scopes))
 			g.block(s.Body, indent+"    ", arena, true)
 			g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
-			for _, inv := range s.Invariants {
+			for invIdx, inv := range s.Invariants {
 				if isSpecOnlyExpr(inv.Expr) {
 					continue
+				}
+				if g.elisions.isInvariantProven(s, invIdx) {
+					g.elisions.Stats.InvariantsElided++
+					continue
+				}
+				if g.elisions != nil {
+					g.elisions.Stats.InvariantsKept++
 				}
 				ic, it := g.expr(inv.Expr)
 				g.flushPre(indent + "    ")
@@ -2185,6 +2316,20 @@ func (g *cgen) val(c, t, want string) string {
 			return c
 		}
 	}
+	if t == "f32" || t == "f64" || t == "flit" {
+		switch want {
+		case "i8", "i16", "i32", "i64":
+			if t == "f32" {
+				return fmt.Sprintf("((%s)aion_f32_to_i64(%s))", cType(want), c)
+			}
+			return fmt.Sprintf("((%s)aion_f64_to_i64((double)(%s)))", cType(want), c)
+		case "u8", "u16", "u32", "u64":
+			if t == "f32" {
+				return fmt.Sprintf("((%s)aion_f32_to_u64(%s))", cType(want), c)
+			}
+			return fmt.Sprintf("((%s)aion_f64_to_u64((double)(%s)))", cType(want), c)
+		}
+	}
 	return fmt.Sprintf("((%s)%s)", cType(want), c)
 }
 
@@ -2207,6 +2352,12 @@ func unify(a, b string) string {
 func (g *cgen) expr(e Expr) (string, string) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
+		if ex.Unsigned {
+			return fmt.Sprintf("%dULL", ex.UVal), "u64"
+		}
+		if ex.Val == -1<<63 {
+			return "INT64_MIN", "i64"
+		}
 		return fmt.Sprintf("%dLL", ex.Val), "i64"
 	case *FloatLitExpr:
 		return ex.Text, "flit"
@@ -2293,6 +2444,13 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		switch t {
 		case "i8", "i16", "i32", "i64":
+			if g.elisions.isUnaryNegProven(ex, t) {
+				g.elisions.Stats.OverflowElided++
+				return fmt.Sprintf("((%s)(-(%s)))", cType(t), g.val(c, t, t)), t
+			}
+			if g.elisions != nil {
+				g.elisions.Stats.OverflowKept++
+			}
 			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
 		}
 		return fmt.Sprintf("(-%s)", c), t
@@ -2389,15 +2547,34 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		if bt == "str" {
 			ic, it := g.expr(ex.Index)
+			if g.elisions.isBoundsProven(ex) {
+				g.elisions.Stats.BoundsElided++
+				return fmt.Sprintf("aion_str_byte_unchecked(%s, %s)", bc, g.val(ic, it, "i64")), "i64"
+			}
+			if g.elisions != nil {
+				g.elisions.Stats.BoundsKept++
+			}
 			return fmt.Sprintf("aion_str_byte(%s, %s)", bc, g.val(ic, it, "i64")), "i64"
 		}
 		if strings.HasPrefix(bt, "slice:") {
 			ic, it := g.expr(ex.Index)
 			idx := g.val(ic, it, "i64")
-			if bt == "slice:u8" {
-				return fmt.Sprintf("((int64_t)AionSliceU8_get(%s, %s))", bc, idx), "i64"
+			elided := g.elisions.isBoundsProven(ex)
+			if g.elisions != nil {
+				if elided {
+					g.elisions.Stats.BoundsElided++
+				} else {
+					g.elisions.Stats.BoundsKept++
+				}
 			}
-			return fmt.Sprintf("%s_get(%s, %s)", cType(bt), bc, idx), g.sliceElemValTy(bt)
+			getFn := "_get"
+			if elided {
+				getFn = "_get_unchecked"
+			}
+			if bt == "slice:u8" {
+				return fmt.Sprintf("((int64_t)AionSliceU8%s(%s, %s))", getFn, bc, idx), "i64"
+			}
+			return fmt.Sprintf("%s%s(%s, %s)", cType(bt), getFn, bc, idx), g.sliceElemValTy(bt)
 		}
 		g.fail(ex.Span, "cannot index expression of type %q", bt)
 		return "0", "i64"
@@ -2457,8 +2634,26 @@ func (g *cgen) expr(e Expr) (string, string) {
 			}
 			switch ty {
 			case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+				lv, rv := g.val(lc, lt, ty), g.val(rc, rt, ty)
+				if ex.Op == "/" || ex.Op == "%" {
+					if g.elisions.isDivModProven(ex, ty) {
+						g.elisions.Stats.DivModElided++
+						return fmt.Sprintf("((%s)((%s) %s (%s)))", cType(ty), lv, ex.Op, rv), ty
+					}
+					if g.elisions != nil {
+						g.elisions.Stats.DivModKept++
+					}
+				} else {
+					if g.elisions.isArithProven(ex, ty) {
+						g.elisions.Stats.OverflowElided++
+						return fmt.Sprintf("((%s)((%s) %s (%s)))", cType(ty), lv, ex.Op, rv), ty
+					}
+					if g.elisions != nil {
+						g.elisions.Stats.OverflowKept++
+					}
+				}
 				opName := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[ex.Op]
-				return fmt.Sprintf("aion_%s_%s(%s, %s)", opName, ty, g.val(lc, lt, ty), g.val(rc, rt, ty)), ty
+				return fmt.Sprintf("aion_%s_%s(%s, %s)", opName, ty, lv, rv), ty
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
 		case "&", "|", "^", "<<", ">>":

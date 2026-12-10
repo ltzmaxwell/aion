@@ -152,12 +152,20 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
 		case "backend_name":
 			return capMethodSpec{0, TypeRef{Name: "str", Span: sp}}, true
+		case "set_deterministic":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		case "sgemm", "sgemm_nt", "sgemm_tn", "bf16_matmul_nt":
 			return capMethodSpec{5, TypeRef{Name: "Slice", DType: "f32", Span: sp}}, true
 		case "matvec_q8_0", "matvec_q4_0":
 			return capMethodSpec{4, TypeRef{Name: "Slice", DType: "f32", Span: sp}}, true
 		case "bf16_to_f32", "f16_to_f32":
 			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "f32", Span: sp}}, true
+		case "causal_attn_fwd":
+			return capMethodSpec{10, TypeRef{Name: "i64", Span: sp}}, true
+		case "causal_attn_bwd":
+			return capMethodSpec{13, TypeRef{Name: "i64", Span: sp}}, true
+		case "adamw_step":
+			return capMethodSpec{12, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	}
 	return capMethodSpec{}, false
@@ -328,6 +336,9 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			return fmt.Sprintf("aion_cap_gpu_is_available(%s)", recvC), "i64"
 		case "backend_name":
 			return fmt.Sprintf("aion_cap_gpu_backend_name(%s)", recvC), "str"
+		case "set_deterministic":
+			vc, vt := argv(0)
+			return fmt.Sprintf("aion_cap_gpu_set_deterministic(%s, %s)", recvC, g.val(vc, vt, "i64")), "i64"
 		case "sgemm", "sgemm_nt", "sgemm_tn", "bf16_matmul_nt":
 			mc, mt := argv(0)
 			nc, nt := argv(1)
@@ -345,6 +356,54 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			rc, _ := argv(0)
 			nc, nt := argv(1)
 			return g.hoistTemp(fmt.Sprintf("aion_cap_gpu_%s(%s, %s, %s)", methName, recvC, rc, g.val(nc, nt, "i64")), "slice:f32"), "slice:f32"
+		case "causal_attn_fwd":
+			qc, _ := argv(0)
+			kc, _ := argv(1)
+			vc, _ := argv(2)
+			pc, _ := argv(3)
+			oc, _ := argv(4)
+			bc, bt := argv(5)
+			tc, tt := argv(6)
+			hc, ht := argv(7)
+			kvhc, kvht := argv(8)
+			hdc, hdt := argv(9)
+			return fmt.Sprintf("aion_cap_gpu_causal_attn_fwd(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+				recvC, qc, kc, vc, pc, oc,
+				g.val(bc, bt, "i64"), g.val(tc, tt, "i64"), g.val(hc, ht, "i64"), g.val(kvhc, kvht, "i64"), g.val(hdc, hdt, "i64")), "i64"
+		case "causal_attn_bwd":
+			doc, _ := argv(0)
+			qc, _ := argv(1)
+			kc, _ := argv(2)
+			vc, _ := argv(3)
+			pc, _ := argv(4)
+			dqc, _ := argv(5)
+			dkc, _ := argv(6)
+			dvc, _ := argv(7)
+			bc, bt := argv(8)
+			tc, tt := argv(9)
+			hc, ht := argv(10)
+			kvhc, kvht := argv(11)
+			hdc, hdt := argv(12)
+			return fmt.Sprintf("aion_cap_gpu_causal_attn_bwd(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+				recvC, doc, qc, kc, vc, pc, dqc, dkc, dvc,
+				g.val(bc, bt, "i64"), g.val(tc, tt, "i64"), g.val(hc, ht, "i64"), g.val(kvhc, kvht, "i64"), g.val(hdc, hdt, "i64")), "i64"
+		case "adamw_step":
+			wc, _ := argv(0)
+			mc, _ := argv(1)
+			vc, _ := argv(2)
+			gc, _ := argv(3)
+			lrc, lrt := argv(4)
+			wdc, wdt := argv(5)
+			b1c, b1t := argv(6)
+			b2c, b2t := argv(7)
+			epc, ept := argv(8)
+			bc1c, bc1t := argv(9)
+			bc2c, bc2t := argv(10)
+			csc, cst := argv(11)
+			return fmt.Sprintf("aion_cap_gpu_adamw_step(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+				recvC, wc, mc, vc, gc,
+				g.val(lrc, lrt, "f32"), g.val(wdc, wdt, "f32"), g.val(b1c, b1t, "f32"), g.val(b2c, b2t, "f32"),
+				g.val(epc, ept, "f32"), g.val(bc1c, bc1t, "f32"), g.val(bc2c, bc2t, "f32"), g.val(csc, cst, "f32")), "i64"
 		}
 	}
 	g.fail(sp, "unknown capability method %s.%s", capName, methName)
@@ -354,7 +413,7 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 const aionCCapsRuntime = `
 // First-class non-forgeable capability tickets (DESIGN.md Pillars 1 & 3)
 typedef struct { int64_t _token; } AionCapOS;
-typedef struct { AionStr root; } AionCapDir;
+typedef struct { AionStr root; int32_t readonly; } AionCapDir;
 typedef struct { int64_t _token; } AionCapNet;
 typedef struct { int64_t _token; } AionCapClock;
 typedef struct { uint64_t state; } AionCapRandBody;
@@ -376,10 +435,20 @@ static inline void aion_cap_check_token(int64_t tok, const char* name) {
     if (tok != 1) aion_fail(name);
 }
 
+static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel);
+
 static inline AionCapDir aion_cap_os_dir(AionCapOS os, AionStr root) {
     aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
+#ifdef AION_SANDBOX_DIR_ROOT
+    AionCapDir base = (AionCapDir){ aion_str_lit(AION_SANDBOX_DIR_ROOT), AION_SANDBOX_DIR_RO };
+    if (root.len == 0 || (root.len == 1 && root.data[0] == '.')) {
+        return base;
+    }
+    return aion_cap_dir_sub(base, root);
+#else
     aion_str_inc(root);
-    return (AionCapDir){ root };
+    return (AionCapDir){ root, 0 };
+#endif
 }
 static inline AionCapNet   aion_cap_os_net(AionCapOS os)   { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapNet){1}; }
 static inline AionCapClock aion_cap_os_clock(AionCapOS os) { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapClock){1}; }
@@ -395,9 +464,11 @@ static inline AionCapRand aion_cap_os_rand_seeded(AionCapOS os, int64_t seed) {
     return r;
 }
 
+#ifndef AION_SIM_MODE
 static inline AionCapRand aion_cap_os_rand(AionCapOS os) {
     return aion_cap_os_rand_seeded(os, aion_time_ms() ^ 0x517cc1b727220a95LL);
 }
+#endif // !AION_SIM_MODE
 
 static inline int64_t aion_cap_rand_next(AionCapRand r) {
     if (r == NULL) aion_fail("nil Rand capability");
@@ -445,12 +516,21 @@ static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
     return full;
 }
 
+#ifndef AION_SIM_MODE
+static int aion_cap_dir_open_root(AionCapDir d) {
+    int fd = open(d.root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0 && (errno == ELOOP || errno == ENOTDIR)) {
+        aion_fail("capability violation: symlink escapes Dir root");
+    }
+    return fd;
+}
+
 // Walk all intermediate components under d.root using openat(..., O_DIRECTORY | O_NOFOLLOW)
 // and return an open fd to the parent directory plus the final leaf component name.
 // Returns -1 if an intermediate directory does not exist (and never follows symlinks).
 static int aion_cap_dir_open_parent(AionCapDir d, AionStr rel, char* leaf_out, size_t leaf_cap) {
     aion_cap_dir_validate_rel(rel);
-    int cur = open(d.root.data, O_RDONLY | O_DIRECTORY);
+    int cur = aion_cap_dir_open_root(d);
     if (cur < 0) return -1;
     int64_t pos = 0;
     while (pos < rel.len && rel.data[pos] == '/') pos++;
@@ -534,6 +614,7 @@ static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_cap_dir_write_str(AionCapDir d, AionStr rel, AionStr data) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
@@ -579,7 +660,7 @@ static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel) {
         if (sfd >= 0) close(sfd);
     }
     AionStr full = aion_cap_dir_join_safe(d, rel);
-    return (AionCapDir){ full };
+    return (AionCapDir){ full, d.readonly };
 }
 
 static AionSliceStr aion_cap_dir_list_fd(int dirfd) {
@@ -610,7 +691,7 @@ static AionSliceStr aion_cap_dir_list_fd(int dirfd) {
 }
 
 static AionSliceStr aion_cap_dir_list(AionCapDir d) {
-    int fd = open(d.root.data, O_RDONLY | O_DIRECTORY);
+    int fd = aion_cap_dir_open_root(d);
     return aion_cap_dir_list_fd(fd);
 }
 
@@ -684,6 +765,7 @@ static AionSliceU8 aion_cap_dir_read_range(AionCapDir d, AionStr rel, int64_t of
 }
 
 static int64_t aion_cap_dir_write_bytes(AionCapDir d, AionStr rel, AionSliceU8 data) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
     if (data == NULL) return -1;
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
@@ -716,6 +798,7 @@ static int64_t aion_cap_dir_file_size(AionCapDir d, AionStr rel) {
     if (S_ISLNK(st.st_mode)) aion_fail("capability violation: symlink escapes Dir root");
     return (int64_t)st.st_size;
 }
+#endif // !AION_SIM_MODE
 
 static inline int64_t aion_cap_io_println(AionStr s) {
     aion_print_str(s.data);

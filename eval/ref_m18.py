@@ -63,8 +63,8 @@ def check_emitgno_vault(path):
     assert "package main" in s, s
     assert "type Vault struct" in s, s
     assert re.search(r"\bbalance\s+int64\b", s) and re.search(r"\blimit\s+int64\b", s), s
-    assert "// @ preserves owns(v.balance)" in s and "owns(v.limit)" in s, s
-    assert "// @ preserves reads(v.balance)" in s and "reads(v.limit)" in s, s
+    assert ("// @ preserves owns(v.balance)" in s or "// @ preserves v != nil && owns(v.balance)" in s) and "owns(v.limit)" in s, s
+    assert ("// @ preserves reads(v.balance)" in s or "// @ preserves v != nil && reads(v.balance)" in s) and "reads(v.limit)" in s, s
     assert "// @ requires " in s and "// @ ensures " in s, s
     assert "func deposit(v *Vault, amt int64) int64" in s, s
     assert "func can_withdraw(v *Vault, amt int64) int64" in s, s

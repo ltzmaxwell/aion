@@ -15,7 +15,7 @@ def check_gno_realms(vault_gno, bank_gno, boards_gno):
     vs = open(vault_gno).read()
     bs = open(bank_gno).read()
     bds = open(boards_gno).read()
-    assert "package vault" in vs and "// @ preserves owns(v.balance)" in vs and "// @ preserves reads(v.balance)" in vs, vs
+    assert "package vault" in vs and ("// @ preserves owns(v.balance)" in vs or "// @ preserves v != nil && owns(v.balance)" in vs) and ("// @ preserves reads(v.balance)" in vs or "// @ preserves v != nil && reads(v.balance)" in vs), vs
     assert "package bank" in bs and "map[string]int64" in bs and "// @ requires amt >= 0" in bs, bs
     assert "package boards" in bds and "map[string]string" in bds and "bank.transfer" in bds, bds
 

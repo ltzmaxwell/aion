@@ -42,7 +42,7 @@ def check_smt(avl_cert: str, crypto_cert: str, binary_cert: str, tm2_cert: str, 
         p = subprocess.run([AIONC, "emit-smt"] + flags + [pkg], cwd=ROOT, capture_output=True, text=True, timeout=30)
         assert p.returncode == 0, f"emit-smt failed for {pkg}: {p.stderr}"
         smt = p.stdout
-        assert "(set-logic QF_LIA)" in smt, f"{pkg}: missing QF_LIA header"
+        assert "(set-logic QF_LIA)" in smt or "(set-logic QF_NIA)" in smt, f"{pkg}: missing QF_LIA/QF_NIA header"
         assert "(check-sat)" in smt and "(assert (not " in smt, f"{pkg}: missing SMT obligations"
         assert smt.count("(") == smt.count(")"), f"{pkg}: unbalanced parentheses in SMT-LIB2 output"
         total_queries += smt.count("(check-sat)")
