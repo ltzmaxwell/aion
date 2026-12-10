@@ -33,9 +33,8 @@ elif [[ -x "./bin/aionc" ]]; then
   BUILD_OK=1
 fi
 
-TMP_BIN_DIR="/tmp/aion_m7_bins"
-mkdir -p "$TMP_BIN_DIR"
-rm -rf "$TMP_BIN_DIR/ledger_cache"
+TMP_BIN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/aion_verify.XXXXXX")
+trap 'rm -rf "$TMP_BIN_DIR"' EXIT
 mkdir -p "$TMP_BIN_DIR/ledger_cache"
 export AION_LEDGER_CACHE_DIR="$TMP_BIN_DIR/ledger_cache"
 

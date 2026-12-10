@@ -6,26 +6,31 @@ import (
 )
 
 type varInfo struct {
-	ty         TypeRef
-	mutable    bool
-	moved      bool
-	movedAt    Span
-	lockedMut  bool
-	lockedRead bool
-	scopedProj bool
+	ty            TypeRef
+	mutable       bool
+	moved         bool
+	movedAt       Span
+	lockedMut     bool
+	lockedRead    bool
+	scopedProj    bool
+	capturedByRef []string
+	capturedVars  []string
+	capturesCap   bool
 }
 
 var strictCapsFlag bool
 
 type Checker struct {
-	file       string
-	structs    map[string]*StructDecl
-	enums      map[string]*EnumDecl
-	ifaces     map[string]*InterfaceDecl
-	funcs      map[string]*FnDecl
-	vars       map[string]*varInfo
-	cur        *FnDecl
-	strictCaps bool
+	file           string
+	structs        map[string]*StructDecl
+	enums          map[string]*EnumDecl
+	ifaces         map[string]*InterfaceDecl
+	funcs          map[string]*FnDecl
+	vars           map[string]*varInfo
+	cur            *FnDecl
+	strictCaps     bool
+	lastFnCaptures []CaptureInfo
+	lastCapturesCap bool
 }
 
 func hasOSMain(f *File) bool {
@@ -64,8 +69,64 @@ func isAmbientImpureBuiltin(name string) bool {
 	return isImpureBuiltin(name)
 }
 
-// checkPureTransitive verifies that a @pure function does not directly or transitively
-// invoke any impure ambient builtin or extern "C" function.
+// typeContainsCap reports whether ty is a capability handle or a struct containing one.
+func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
+	if isCapType(ty.Name) {
+		return true
+	}
+	sn := ty.Name
+	if sn == "Ref" {
+		sn = ty.DType
+	}
+	if sd, ok := c.structs[sn]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[sn] {
+			return false
+		}
+		seen[sn] = true
+		for _, fld := range sd.Fields {
+			if c.typeContainsCap(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Checker) checkClosureNotLocked(vi *varInfo, varName string, sp Span) *Diagnostic {
+	if vi == nil {
+		return nil
+	}
+	for _, cn := range vi.capturedVars {
+		if outer, ok := c.vars[cn]; ok && outer.lockedMut {
+			return &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("cannot use closure %q capturing %q while %q is mutably projected by an active `with mut` block", varName, cn, cn),
+				SuggestedEdit: "wait until the `with mut` block ends before invoking or passing this closure",
+			}
+		}
+	}
+	for _, cn := range vi.capturedByRef {
+		if outer, ok := c.vars[cn]; ok && (outer.lockedMut || outer.lockedRead) {
+			return &Diagnostic{
+				ErrorCode:     "E102_MUT_ALIAS",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("cannot use closure %q that mutates %q while %q is projected by an active `with` block", varName, cn, cn),
+				SuggestedEdit: "wait until the `with` block ends before invoking or passing this closure",
+			}
+		}
+	}
+	return nil
+}
+
+// checkPureTransitive verifies that a @pure/@kernel function does not directly or transitively
+// invoke any impure ambient builtin, extern "C" function, capability method, interface method,
+// or indirect function value.
 func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 	visited := map[string]bool{}
 	var walk func(fn *FnDecl, originSpan Span) *Diagnostic
@@ -74,48 +135,163 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 			return nil
 		}
 		visited[fn.Name] = true
-		var found *Diagnostic
-		walkCalls(fn.Body, func(ce *CallExpr) {
-			if found != nil {
-				return
-			}
-			sp := ce.Span
-			if fn != root && originSpan.Line > 0 {
-				sp = originSpan
-			}
-			if isImpureBuiltin(ce.Callee) {
-				found = &Diagnostic{
+		localTypes := map[string]TypeRef{}
+		for _, p := range fn.Params {
+			localTypes[p.Name] = p.Type
+			if c.typeContainsCap(p.Type, nil) {
+				sp := p.Span
+				if fn != root && originSpan.Line > 0 {
+					sp = originSpan
+				}
+				return &Diagnostic{
 					ErrorCode:     "E106_IMPURE_EFFECT",
 					File:          c.file,
 					Span:          sp,
-					Message:       fmt.Sprintf("@pure function %q cannot perform side effect via %q", root.Name, ce.Callee),
-					SuggestedEdit: "remove the side-effecting call or drop `@pure` from the function signature",
+					Message:       fmt.Sprintf("@%s function %q cannot transitively call %q accepting capability type %q", root.Attr, root.Name, fn.Name, p.Type.Name),
+					SuggestedEdit: "remove the capability-bearing call or drop `@" + root.Attr + "`",
 				}
-				return
 			}
-			if callee, ok := c.funcs[ce.Callee]; ok {
-				if callee.ExternABI != "" {
+		}
+		// Collect local var types inside fn (best-effort for dot-method and indirect Func calls).
+		var scanDecls func([]Stmt)
+		scanDecls = func(stmts []Stmt) {
+			for _, st := range stmts {
+				switch s := st.(type) {
+				case *VarDeclStmt:
+					if s.Type != nil {
+						localTypes[s.Name] = *s.Type
+					} else if _, isFnLit := s.Init.(*FnLitExpr); isFnLit {
+						localTypes[s.Name] = TypeRef{Name: "Func"}
+					} else if sl, ok := s.Init.(*StructLitExpr); ok {
+						localTypes[s.Name] = TypeRef{Name: sl.TypeName}
+					} else if ce, ok := s.Init.(*CallExpr); ok {
+						if callee, ok2 := c.funcs[ce.Callee]; ok2 {
+							localTypes[s.Name] = callee.RetType
+						}
+					}
+				case *IfStmt:
+					scanDecls(s.Then)
+					scanDecls(s.Else)
+				case *WhileStmt:
+					scanDecls(s.Body)
+				case *RegionStmt:
+					scanDecls(s.Body)
+				case *WithStmt:
+					scanDecls(s.Body)
+				case *MatchStmt:
+					for _, arm := range s.Arms {
+						scanDecls(arm.Body)
+					}
+				case *SwitchStmt:
+					for _, sc := range s.Cases {
+						scanDecls(sc.Body)
+					}
+				case *DeferStmt:
+					scanDecls([]Stmt{s.Stmt})
+				}
+			}
+		}
+		scanDecls(fn.Body)
+
+		var found *Diagnostic
+		var checkBody func([]Stmt)
+		checkBody = func(stmts []Stmt) {
+			walkCalls(stmts, func(ce *CallExpr) {
+				if found != nil {
+					return
+				}
+				sp := ce.Span
+				if fn != root && originSpan.Line > 0 {
+					sp = originSpan
+				}
+				if isImpureBuiltin(ce.Callee) {
 					found = &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          sp,
-						Message:       fmt.Sprintf("@pure function %q cannot call extern %q function %q", root.Name, callee.ExternABI, callee.Name),
-						SuggestedEdit: "move FFI calls out of `@pure` functions",
+						Message:       fmt.Sprintf("@%s function %q cannot perform side effect via %q", root.Attr, root.Name, ce.Callee),
+						SuggestedEdit: "remove the side-effecting call or drop `@" + root.Attr + "` from the function signature",
 					}
 					return
 				}
-				if d := walk(callee, sp); d != nil {
-					found = d
+				if callee, ok := c.funcs[ce.Callee]; ok {
+					if callee.ExternABI != "" {
+						found = &Diagnostic{
+							ErrorCode:     "E106_IMPURE_EFFECT",
+							File:          c.file,
+							Span:          sp,
+							Message:       fmt.Sprintf("@%s function %q cannot call extern %q function %q", root.Attr, root.Name, callee.ExternABI, callee.Name),
+							SuggestedEdit: "move FFI calls out of `@" + root.Attr + "` functions",
+						}
+						return
+					}
+					if d := walk(callee, sp); d != nil {
+						found = d
+					}
+					return
 				}
-			}
-		})
+				// Check dot-calls: capability methods, interface methods, and struct methods.
+				if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
+					recv := ce.Callee[:dot]
+					meth := ce.Callee[dot+1:]
+					if rty, ok := localTypes[recv]; ok {
+						if isCapType(rty.Name) {
+							found = &Diagnostic{
+								ErrorCode:     "E106_IMPURE_EFFECT",
+								File:          c.file,
+								Span:          sp,
+								Message:       fmt.Sprintf("@%s function %q cannot invoke capability method %s.%s", root.Attr, root.Name, rty.Name, meth),
+								SuggestedEdit: "remove the capability call or drop `@" + root.Attr + "`",
+							}
+							return
+						}
+						if _, isIface := c.ifaces[rty.Name]; isIface {
+							found = &Diagnostic{
+								ErrorCode:     "E106_IMPURE_EFFECT",
+								File:          c.file,
+								Span:          sp,
+								Message:       fmt.Sprintf("@%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", root.Attr, root.Name, rty.Name, meth),
+								SuggestedEdit: "use a concrete pure function instead of an interface call inside `@" + root.Attr + "`",
+							}
+							return
+						}
+						target := rty.Name + "." + meth
+						if rty.Name == "Ref" {
+							target = "Ref_" + rty.DType + "." + meth
+						}
+						mfn, ok2 := c.funcs[target]
+						if !ok2 && rty.Name == "Ref" {
+							mfn, ok2 = c.funcs[rty.DType+"."+meth]
+						}
+						if ok2 {
+							if d := walk(mfn, sp); d != nil {
+								found = d
+							}
+						}
+					}
+					return
+				}
+				// Indirect function-value calls may capture capabilities or perform side effects.
+				if vty, ok := localTypes[ce.Callee]; ok && vty.Name == "Func" {
+					found = &Diagnostic{
+						ErrorCode:     "E106_IMPURE_EFFECT",
+						File:          c.file,
+						Span:          sp,
+						Message:       fmt.Sprintf("@%s function %q cannot invoke indirect function value %q", root.Attr, root.Name, ce.Callee),
+						SuggestedEdit: "call a concrete pure function directly or drop `@" + root.Attr + "`",
+					}
+					return
+				}
+			})
+		}
+		checkBody(fn.Body)
 		return found
 	}
 	return walk(root, root.Span)
 }
 
 func checkFile(f *File) *Diagnostic {
-	return checkFileEx(f, strictCapsFlag || hasOSMain(f))
+	return checkFileEx(f, strictCapsFlag || activeSandboxPolicy != nil || hasOSMain(f))
 }
 
 func checkFileEx(f *File, strictCaps bool) *Diagnostic {
@@ -157,7 +333,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		}
 		if (fn.Attr == "pure" || fn.Attr == "kernel") && !fn.Imported && fn.ExternABI == "" {
 			for _, p := range fn.Params {
-				if isCapType(p.Type.Name) {
+				if c.typeContainsCap(p.Type, nil) {
 					return &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
@@ -187,6 +363,15 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	}
 	if c.strictCaps {
 		for _, fn := range f.Funcs {
+			if activeSandboxPolicy != nil && fn.ExternABI != "" {
+				return &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_MISSING",
+					File:          c.file,
+					Span:          fn.Span,
+					Message:       fmt.Sprintf("extern %q declaration %q is forbidden in sandbox mode", fn.ExternABI, fn.Name),
+					SuggestedEdit: "remove extern FFI declarations from sandboxed code",
+				}
+			}
 			if !fn.Imported || fn.ExternABI != "" {
 				continue
 			}
@@ -219,9 +404,78 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			if found != nil {
 				return found
 			}
+			// Under an active sandbox policy, also enforce capability method restrictions on imported packages
+			// so a caller-supplied --dep-cert cannot smuggle denied capability calls past the sandbox.
+			if activeSandboxPolicy != nil {
+				if err := c.checkImportedSandboxCaps(fn); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
+}
+
+func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
+	localTypes := map[string]TypeRef{}
+	for _, p := range fn.Params {
+		localTypes[p.Name] = p.Type
+	}
+	var scanDecls func([]Stmt)
+	scanDecls = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Type != nil {
+					localTypes[s.Name] = *s.Type
+				} else if ce, ok := s.Init.(*CallExpr); ok {
+					if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
+						if rty, ok2 := localTypes[ce.Callee[:dot]]; ok2 && isCapType(rty.Name) {
+							if spec, ok3 := capMethodLookup(rty.Name, ce.Callee[dot+1:], ce.Span); ok3 {
+								localTypes[s.Name] = spec.ret
+							}
+						}
+					}
+				}
+			case *IfStmt:
+				scanDecls(s.Then)
+				scanDecls(s.Else)
+			case *WhileStmt:
+				scanDecls(s.Body)
+			case *RegionStmt:
+				scanDecls(s.Body)
+			case *WithStmt:
+				scanDecls(s.Body)
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					scanDecls(arm.Body)
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					scanDecls(sc.Body)
+				}
+			case *DeferStmt:
+				scanDecls([]Stmt{s.Stmt})
+			}
+		}
+	}
+	scanDecls(fn.Body)
+	var found *Diagnostic
+	walkCalls(fn.Body, func(ce *CallExpr) {
+		if found != nil {
+			return
+		}
+		if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
+			recv := ce.Callee[:dot]
+			meth := ce.Callee[dot+1:]
+			if rty, ok := localTypes[recv]; ok && isCapType(rty.Name) {
+				if diag := activeSandboxPolicy.checkCapMethod(rty.Name, meth, c.file, ce.Span); diag != nil {
+					found = diag
+				}
+			}
+		}
+	})
+	return found
 }
 
 func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
@@ -552,11 +806,23 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	switch s := st.(type) {
 	case *VarDeclStmt:
+		c.lastFnCaptures = nil
+		c.lastCapturesCap = false
 		ty, err := c.checkExpr(s.Init)
 		if err != nil {
 			return err
 		}
+		caps := c.lastFnCaptures
+		capsCap := c.lastCapturesCap
 		if s.Type != nil {
+			if lit, isLit := s.Init.(*IntLitExpr); isLit && lit.Unsigned && s.Type.Name != "u64" {
+				return &Diagnostic{
+					ErrorCode: "E200_TYPE_ERROR",
+					File:      c.file,
+					Span:      s.Span,
+					Message:   fmt.Sprintf("integer literal %d overflows type %q", lit.UVal, s.Type.Name),
+				}
+			}
 			if isCapType(s.Type.Name) && ty.Name != s.Type.Name {
 				return &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_FORGE",
@@ -566,13 +832,23 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					SuggestedEdit: fmt.Sprintf("obtain %q from `main(os OS)` or a caller parameter", s.Type.Name),
 				}
 			}
+			if ty.Scoped && !s.Type.Scoped {
+				return c.checkNotScopedEscape(ty, s.Span, fmt.Sprintf("non-scoped variable %q", s.Name))
+			}
 			if err := c.checkIfaceSatisfied(ty, s.Type.Name, s.Span); err != nil {
 				return err
 			}
 			ty = *s.Type
 		}
 		if s.Name != "_" {
-			c.vars[s.Name] = &varInfo{ty: ty, mutable: s.Mutable}
+			vi := &varInfo{ty: ty, mutable: s.Mutable, capturesCap: capsCap}
+			for _, ci := range caps {
+				vi.capturedVars = append(vi.capturedVars, ci.Name)
+				if ci.ByRef {
+					vi.capturedByRef = append(vi.capturedByRef, ci.Name)
+				}
+			}
+			c.vars[s.Name] = vi
 		}
 		return nil
 
@@ -692,9 +968,31 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", s.Name),
 			}
 		}
+		c.lastFnCaptures = nil
+		c.lastCapturesCap = false
 		vty, err := c.checkExpr(s.Value)
 		if err != nil {
 			return err
+		}
+		if vty.Scoped && !vi.ty.Scoped {
+			return c.checkNotScopedEscape(vty, s.Span, fmt.Sprintf("assignment to non-scoped variable %q", s.Name))
+		}
+		if lit, isLit := s.Value.(*IntLitExpr); isLit && lit.Unsigned && vi.ty.Name != "u64" {
+			return &Diagnostic{
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      s.Span,
+				Message:   fmt.Sprintf("integer literal %d overflows type %q", lit.UVal, vi.ty.Name),
+			}
+		}
+		vi.capturedVars = nil
+		vi.capturedByRef = nil
+		vi.capturesCap = c.lastCapturesCap
+		for _, ci := range c.lastFnCaptures {
+			vi.capturedVars = append(vi.capturedVars, ci.Name)
+			if ci.ByRef {
+				vi.capturedByRef = append(vi.capturedByRef, ci.Name)
+			}
 		}
 		return c.checkIfaceSatisfied(vty, vi.ty.Name, s.Span)
 
@@ -800,8 +1098,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if _, err := c.checkExpr(s.Index); err != nil {
 			return err
 		}
-		_, err = c.checkExpr(s.Value)
-		return err
+		vty, err := c.checkExpr(s.Value)
+		if err != nil {
+			return err
+		}
+		return c.checkNotScopedEscape(vty, s.Span, "slice element assignment")
 
 	case *MatchStmt:
 		sty, err := c.checkExpr(s.Expr)
@@ -1083,6 +1384,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
+		if ex.Unsigned {
+			return TypeRef{Name: "u64", Span: ex.Span}, nil
+		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 
 	case *FloatLitExpr:
@@ -1241,18 +1545,42 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	case *FnLitExpr:
 		caps := c.collectClosureCaptures(ex, c.vars)
 		ex.Captures = caps
+		capturesCap := false
 		for _, capInfo := range caps {
-			if outerVi, ok := c.vars[capInfo.Name]; ok && outerVi.scopedProj {
-				if !ex.Scoped {
+			if outerVi, ok := c.vars[capInfo.Name]; ok {
+				if capInfo.ByRef && !outerVi.mutable {
 					return TypeRef{}, &Diagnostic{
-						ErrorCode:     "E105_SCOPED_ESCAPE",
+						ErrorCode:     "E103_IMMUTABLE_MUT",
 						File:          c.file,
 						Span:          ex.Span,
-						Message:       fmt.Sprintf("scoped projection %q cannot be captured by an escaping closure", capInfo.Name),
-						SuggestedEdit: "copy the value out of the projection or use a `scoped func`",
+						Message:       fmt.Sprintf("closure cannot mutate immutable outer binding %q", capInfo.Name),
+						SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", capInfo.Name),
 					}
 				}
-				ex.Scoped = true
+				if outerVi.lockedMut || (capInfo.ByRef && outerVi.lockedRead) {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E102_MUT_ALIAS",
+						File:          c.file,
+						Span:          ex.Span,
+						Message:       fmt.Sprintf("closure cannot capture %q while projected by an active `with` block", capInfo.Name),
+						SuggestedEdit: "move closure creation outside the `with` block or capture by value",
+					}
+				}
+				if c.typeContainsCap(capInfo.Ty, nil) || outerVi.capturesCap {
+					capturesCap = true
+				}
+				if outerVi.scopedProj {
+					if !ex.Scoped {
+						return TypeRef{}, &Diagnostic{
+							ErrorCode:     "E105_SCOPED_ESCAPE",
+							File:          c.file,
+							Span:          ex.Span,
+							Message:       fmt.Sprintf("scoped projection %q cannot be captured by an escaping closure", capInfo.Name),
+							SuggestedEdit: "copy the value out of the projection or use a `scoped func`",
+						}
+					}
+					ex.Scoped = true
+				}
 			}
 			if capInfo.ByRef || capInfo.Ty.Scoped {
 				ex.Scoped = true
@@ -1262,7 +1590,13 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		savedCur := c.cur
 		innerVars := make(map[string]*varInfo)
 		for _, capInfo := range caps {
-			innerVars[capInfo.Name] = &varInfo{ty: capInfo.Ty, mutable: capInfo.ByRef}
+			outerMut := false
+			outerCap := false
+			if ov, ok := savedVars[capInfo.Name]; ok {
+				outerMut = ov.mutable
+				outerCap = ov.capturesCap
+			}
+			innerVars[capInfo.Name] = &varInfo{ty: capInfo.Ty, mutable: capInfo.ByRef && outerMut, capturesCap: outerCap}
 		}
 		var ptypes []TypeRef
 		for _, p := range ex.Params {
@@ -1280,6 +1614,8 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 		c.vars = savedVars
 		c.cur = savedCur
+		c.lastFnCaptures = caps
+		c.lastCapturesCap = capturesCap
 		rt := ex.RetType
 		return TypeRef{Name: "Func", Scoped: ex.Scoped, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 
@@ -1396,6 +1732,21 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				SuggestedEdit: "access it through the `with mut` projection variable instead",
 			}
 		}
+		if err := c.checkClosureNotLocked(vi, ex.Name, ex.Span); err != nil {
+			return TypeRef{}, err
+		}
+		if len(vi.capturedVars) > 0 {
+			byRefSet := map[string]bool{}
+			for _, r := range vi.capturedByRef {
+				byRefSet[r] = true
+			}
+			var caps []CaptureInfo
+			for _, cn := range vi.capturedVars {
+				caps = append(caps, CaptureInfo{Name: cn, ByRef: byRefSet[cn]})
+			}
+			c.lastFnCaptures = caps
+		}
+		c.lastCapturesCap = vi.capturesCap
 		return vi.ty, nil
 
 	case *QuantExpr:
@@ -1482,13 +1833,13 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 							}
 						}
 						if isCapType(vi.ty.Name) {
-							if c.cur != nil && c.cur.Attr == "pure" {
+							if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
 								return TypeRef{}, &Diagnostic{
 									ErrorCode:     "E106_IMPURE_EFFECT",
 									File:          c.file,
 									Span:          ex.Span,
-									Message:       fmt.Sprintf("@pure function %q cannot invoke capability method %s.%s", c.cur.Name, vi.ty.Name, methName),
-									SuggestedEdit: "remove the capability call or drop `@pure`",
+									Message:       fmt.Sprintf("@%s function %q cannot invoke capability method %s.%s", c.cur.Attr, c.cur.Name, vi.ty.Name, methName),
+									SuggestedEdit: "remove the capability call or drop `@" + c.cur.Attr + "`",
 								}
 							}
 							spec, okCap := capMethodLookup(vi.ty.Name, methName, ex.Span)
@@ -1499,6 +1850,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 									Span:      ex.Span,
 									Message:   fmt.Sprintf("capability %q has no method %q", vi.ty.Name, methName),
 								}
+							}
+							if diag := activeSandboxPolicy.checkCapMethod(vi.ty.Name, methName, c.file, ex.Span); diag != nil {
+								return TypeRef{}, diag
 							}
 							if len(ex.Args) != spec.nArgs {
 								return TypeRef{}, &Diagnostic{
@@ -1522,6 +1876,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 							return spec.ret, nil
 						}
 						if iface, isIface := c.ifaces[vi.ty.Name]; isIface {
+							if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode:     "E106_IMPURE_EFFECT",
+									File:          c.file,
+									Span:          ex.Span,
+									Message:       fmt.Sprintf("@%s function %q cannot invoke interface method %s.%s (dynamic dispatch may perform side effects)", c.cur.Attr, c.cur.Name, iface.Name, methName),
+									SuggestedEdit: "call a concrete pure function instead of an interface method inside `@" + c.cur.Attr + "`",
+								}
+							}
 							var im *IfaceMethod
 							for idx := range iface.Methods {
 								if iface.Methods[idx].Name == methName {
@@ -1609,6 +1972,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		mutBorrowed := make(map[string]Span)
 		anyBorrowed := make(map[string]Span)
 		argTypes := make([]TypeRef, 0, len(ex.Args))
+		argCapsCap := make([]bool, 0, len(ex.Args))
 
 		args := ex.Args
 
@@ -1657,11 +2021,14 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 
+			c.lastFnCaptures = nil
+			c.lastCapturesCap = false
 			ty, err := c.checkExpr(arg.Expr)
 			if err != nil {
 				return TypeRef{}, err
 			}
 			argTypes = append(argTypes, ty)
+			argCapsCap = append(argCapsCap, c.lastCapturesCap)
 
 			// Apply move semantics for `sink`
 			if arg.Mode == ModeSink {
@@ -1733,10 +2100,40 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 						SuggestedEdit: fmt.Sprintf("declare parameter %q as `scoped func(...)`", fn.Params[i].Name),
 					}
 				}
+				if c.strictCaps && i < len(argCapsCap) && argCapsCap[i] {
+					calleeHasCap := false
+					for _, cp := range fn.Params {
+						if c.typeContainsCap(cp.Type, nil) {
+							calleeHasCap = true
+							break
+						}
+					}
+					if !calleeHasCap {
+						return TypeRef{}, &Diagnostic{
+							ErrorCode:     "E107_CAPABILITY_MISSING",
+							File:          c.file,
+							Span:          args[i].Span,
+							Message:       fmt.Sprintf("cannot smuggle capability-capturing closure into capability-free function %q in strict capability mode", fn.Name),
+							SuggestedEdit: fmt.Sprintf("pass the capability explicitly to %q instead of capturing it inside a closure", fn.Name),
+						}
+					}
+				}
 			}
 			return fn.RetType, nil
 		}
 		if vi, ok := c.vars[ex.Callee]; ok && vi.ty.Name == "Func" {
+			if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E106_IMPURE_EFFECT",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("@%s function %q cannot invoke indirect function value %q", c.cur.Attr, c.cur.Name, ex.Callee),
+					SuggestedEdit: "call a concrete pure function directly or drop `@" + c.cur.Attr + "`",
+				}
+			}
+			if err := c.checkClosureNotLocked(vi, ex.Callee, ex.Span); err != nil {
+				return TypeRef{}, err
+			}
 			if len(argTypes) != len(vi.ty.FnParams) {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode: "E200_TYPE_ERROR",

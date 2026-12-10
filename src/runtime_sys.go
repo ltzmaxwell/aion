@@ -20,7 +20,9 @@ static inline int aion_rc_dec_check(void* ptr) {
 }
 
 static inline void aion_rc_free_header(void* ptr) {
-    free(((AionRcHeader*)ptr) - 1);
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+    aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
+    free(h);
 }
 
 // AionStr: zero-GC string (owned=0 for literals/argv, owned=1 for Perceus RC buffers).
@@ -101,6 +103,10 @@ static int64_t aion_str_byte(AionStr s, int64_t i) {
     return (int64_t)(uint8_t)s.data[i];
 }
 
+static inline int64_t aion_str_byte_unchecked(AionStr s, int64_t i) {
+    return (int64_t)(uint8_t)s.data[i];
+}
+
 static AionStr aion_i64_to_str(int64_t v) {
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%lld", (long long)v);
@@ -123,6 +129,7 @@ static NAME NAME##_new(int64_t n) { \
     NAME s = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     int64_t cap = n > 0 ? n : 4; \
     s->len = n; s->cap = cap; \
+    aion_mem_track_add((int64_t)((size_t)cap * sizeof(T))); \
     s->data = (T*)malloc((size_t)cap * sizeof(T)); \
     for (int64_t i = 0; i < n; i++) s->data[i] = (ZERO_EXPR); \
     return s; \
@@ -131,6 +138,7 @@ static inline void NAME##_inc(NAME s) { if (s != NULL) aion_rc_inc(s); } \
 static inline void NAME##_dec(NAME s) { \
     if (s != NULL && aion_rc_dec_check(s)) { \
         for (int64_t i = 0; i < s->len; i++) { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
+        aion_mem_track_sub((int64_t)((size_t)s->cap * sizeof(T))); \
         free(s->data); \
         aion_rc_free_header(s); \
     } \
@@ -149,7 +157,9 @@ static inline NAME NAME##_cow(NAME* sp) { \
 } \
 static int64_t NAME##_push(NAME s, T val) { \
     if (s->len >= s->cap) { \
+        int64_t old_cap = s->cap; \
         s->cap = s->cap > 0 ? s->cap * 2 : 4; \
+        aion_mem_track_add((int64_t)((size_t)(s->cap - old_cap) * sizeof(T))); \
         s->data = (T*)realloc(s->data, (size_t)s->cap * sizeof(T)); \
     } \
     { T _e = val; (void)_e; INC_ELEM; } \
@@ -186,8 +196,16 @@ static inline T NAME##_get(NAME s, int64_t i) { \
     if (i < 0 || i >= s->len) aion_fail_oob("slice", i, s->len); \
     return s->data[i]; \
 } \
+static inline T NAME##_get_unchecked(NAME s, int64_t i) { \
+    return s->data[i]; \
+} \
 static inline void NAME##_set(NAME s, int64_t i, T val) { \
     if (i < 0 || i >= s->len) aion_fail_oob("slice", i, s->len); \
+    { T _e = val; (void)_e; INC_ELEM; } \
+    { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
+    s->data[i] = val; \
+} \
+static inline void NAME##_set_unchecked(NAME s, int64_t i, T val) { \
     { T _e = val; (void)_e; INC_ELEM; } \
     { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
     s->data[i] = val; \
@@ -240,6 +258,7 @@ typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(void) { \
     NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     m->len = 0; m->cap = 8; \
+    aion_mem_track_add((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
     m->data = (NAME##Entry*)malloc((size_t)m->cap * sizeof(NAME##Entry)); \
     return m; \
 } \
@@ -250,6 +269,7 @@ static inline void NAME##_dec(NAME m) { \
             aion_str_dec(m->data[i].k); \
             { VT _v = m->data[i].v; (void)_v; DEC_V; } \
         } \
+        aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
         free(m->data); \
         aion_rc_free_header(m); \
     } \
@@ -260,6 +280,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     r->len = m->len; \
     r->cap = m->cap > 8 ? m->cap : 8; \
+    aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
     r->data = (NAME##Entry*)malloc((size_t)r->cap * sizeof(NAME##Entry)); \
     for (int64_t i = 0; i < m->len; i++) { \
         aion_str_inc(m->data[i].k); \
@@ -291,7 +312,9 @@ static int64_t NAME##_set(NAME m, AionStr k, VT v) { \
         return m->len; \
     } \
     if (m->len >= m->cap) { \
+        int64_t old_cap = m->cap; \
         m->cap = m->cap > 0 ? m->cap * 2 : 8; \
+        aion_mem_track_add((int64_t)((size_t)(m->cap - old_cap) * sizeof(NAME##Entry))); \
         m->data = (NAME##Entry*)realloc(m->data, (size_t)m->cap * sizeof(NAME##Entry)); \
     } \
     if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
@@ -339,6 +362,7 @@ typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(void) { \
     NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     m->len = 0; m->cap = 8; \
+    aion_mem_track_add((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
     m->data = (NAME##Entry*)malloc((size_t)m->cap * sizeof(NAME##Entry)); \
     return m; \
 } \
@@ -348,6 +372,7 @@ static inline void NAME##_dec(NAME m) { \
         for (int64_t i = 0; i < m->len; i++) { \
             { VT _v = m->data[i].v; (void)_v; DEC_V; } \
         } \
+        aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
         free(m->data); \
         aion_rc_free_header(m); \
     } \
@@ -358,6 +383,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     r->len = m->len; \
     r->cap = m->cap > 8 ? m->cap : 8; \
+    aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
     r->data = (NAME##Entry*)malloc((size_t)r->cap * sizeof(NAME##Entry)); \
     for (int64_t i = 0; i < m->len; i++) { \
         { VT _v = m->data[i].v; (void)_v; INC_V; } \
@@ -388,7 +414,9 @@ static int64_t NAME##_set(NAME m, int64_t k, VT v) { \
         return m->len; \
     } \
     if (m->len >= m->cap) { \
+        int64_t old_cap = m->cap; \
         m->cap = m->cap > 0 ? m->cap * 2 : 8; \
+        aion_mem_track_add((int64_t)((size_t)(m->cap - old_cap) * sizeof(NAME##Entry))); \
         m->data = (NAME##Entry*)realloc(m->data, (size_t)m->cap * sizeof(NAME##Entry)); \
     } \
     if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \

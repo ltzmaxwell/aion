@@ -18,6 +18,7 @@ type File struct {
 	Enums      []*EnumDecl
 	Interfaces []*InterfaceDecl
 	Funcs      []*FnDecl
+	Elisions   *ProofElisions
 }
 
 type ConstDecl struct {
@@ -218,8 +219,10 @@ type ExprStmt struct {
 func (s *ExprStmt) stmtSpan() Span { return s.Span }
 
 type IntLitExpr struct {
-	Val  int64
-	Span Span
+	Val      int64
+	UVal     uint64
+	Unsigned bool // true when literal exceeds MaxInt64 and fits in uint64
+	Span     Span
 }
 
 func (e *IntLitExpr) exprSpan() Span { return e.Span }

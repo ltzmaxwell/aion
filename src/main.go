@@ -12,12 +12,21 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|sandbox|mcp-sandbox|sim|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--no-proof-opt] [--report-elided] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
 	if cmd == "lsp" {
 		os.Exit(runLSPServer())
+	}
+	if cmd == "sandbox" {
+		os.Exit(runSandboxCLI(os.Args[2:]))
+	}
+	if cmd == "mcp-sandbox" {
+		os.Exit(runMCPSandboxCLI(os.Args[2:]))
+	}
+	if cmd == "sim" {
+		os.Exit(runSimCLI(os.Args[2:]))
 	}
 	if cmd == "gnoprove-doctor" {
 		bin := ""
@@ -50,7 +59,7 @@ func main() {
 		os.Exit(1)
 	}
 	if cmd != "test" && len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|sandbox|mcp-sandbox|sim|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--no-proof-opt] [--report-elided] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
 		os.Exit(2)
 	}
 	asJSON := false
@@ -92,6 +101,10 @@ func main() {
 			forceAtomicRC = true
 		case "--strict-caps":
 			strictCapsFlag = true
+		case "--no-proof-opt":
+			noProofOptFlag = true
+		case "--report-elided":
+			reportElidedFlag = true
 		case "-g", "--debug":
 			debugInfoFlag = true
 		case "--no-cache":
@@ -347,6 +360,15 @@ func main() {
 				}
 			}
 		}
+		if reportElidedFlag && f.Elisions != nil {
+			stats := f.Elisions.SummaryStats()
+			if _, ok := funcMapHasMain(f); ok {
+				if _, err := genC(f); err == nil {
+					stats = f.Elisions.Stats
+				}
+			}
+			fmt.Println(formatElisionReport(stats, asJSON))
+		}
 		os.Exit(0)
 	case "verify-cert":
 		if len(pos) < 2 {
@@ -397,6 +419,9 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		if reportElidedFlag && f.Elisions != nil {
+			fmt.Fprintln(os.Stderr, formatElisionReport(f.Elisions.Stats, asJSON))
+		}
 		execArgs := append([]string{}, pos[1:]...)
 		execArgs = append(execArgs, runArgs...)
 		c := exec.Command(tmpBin, execArgs...)
@@ -418,6 +443,9 @@ func main() {
 		if err := buildNative(f, outBin, cSources); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		if reportElidedFlag && f.Elisions != nil {
+			fmt.Println(formatElisionReport(f.Elisions.Stats, asJSON))
 		}
 		os.Exit(0)
 	case "emit-gno":

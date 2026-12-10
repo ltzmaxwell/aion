@@ -183,6 +183,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
     }
 }
 
+#ifndef AION_SIM_MODE
 static int64_t aion_time_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -197,6 +198,7 @@ static int64_t aion_sleep_ms(int64_t ms) {
     nanosleep(&ts, NULL);
     return 0;
 }
+#endif // !AION_SIM_MODE
 
 static int64_t aion_mutex_new(void) {
     pthread_mutex_t* m = (pthread_mutex_t*)malloc(sizeof(pthread_mutex_t));
@@ -320,6 +322,7 @@ static int64_t aion_chan_free(int64_t id) {
     return 0;
 }
 
+#ifndef AION_SIM_MODE
 typedef struct {
     int64_t (*fn)(void*);
     void* env;
@@ -362,4 +365,5 @@ static int64_t aion_thread_join(int64_t handle) {
     free(a);
     return r;
 }
+#endif // !AION_SIM_MODE
 `

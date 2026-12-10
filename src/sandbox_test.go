@@ -1,0 +1,394 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runSandboxSnippet(t *testing.T, code string, policy *SandboxPolicy) SandboxResult {
+	t.Helper()
+	td := t.TempDir()
+	ao := filepath.Join(td, "agent.ao")
+	if err := os.WriteFile(ao, []byte(code), 0o644); err != nil {
+		t.Fatalf("write ao: %v", err)
+	}
+	return executeSandboxed(ao, policy, nil, nil)
+}
+
+func TestSandboxValidPureCompute(t *testing.T) {
+	code := `package main
+
+func sum_n(n i64) i64
+    requires n >= 0 && n <= 1000
+    ensures  result >= 0
+{
+    var s i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n && s >= 0
+    {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    v := sum_n(10)
+    assert(v == 45)
+    io.println("sandbox_ok_45")
+    return 0
+}
+`
+	p := defaultSandboxPolicy()
+	p.RequireProven = true
+	res := runSandboxSnippet(t, code, p)
+	if !res.OK {
+		t.Fatalf("expected OK, got %+v", res)
+	}
+	if strings.TrimSpace(res.Stdout) != "sandbox_ok_45" {
+		t.Fatalf("unexpected stdout: %q", res.Stdout)
+	}
+	if res.Leaks != 0 {
+		t.Fatalf("expected 0 leaks, got %d", res.Leaks)
+	}
+	if res.ElidedChecks == nil || res.ElidedChecks.InvariantsElided == 0 {
+		t.Fatalf("expected proof elisions in sandbox result, got %+v", res.ElidedChecks)
+	}
+}
+
+func TestSandboxAdversarialCompileTimeBlocks(t *testing.T) {
+	cases := []struct {
+		name     string
+		caps     string
+		needDir  bool
+		code     string
+		wantCode string
+	}{
+		{
+			name: "deny_net_by_default",
+			caps: "io",
+			code: `package main
+func main(os OS) i64 {
+    n := os.net()
+    _ = n.connect("1.1.1.1", 80)
+    return 0
+}`,
+			wantCode: "E108_SANDBOX_CAP_DENIED",
+		},
+		{
+			name: "deny_dir_by_default",
+			caps: "io",
+			code: `package main
+func main(os OS) i64 {
+    d := os.dir("/etc")
+    _ = d.read_str("passwd")
+    return 0
+}`,
+			wantCode: "E108_SANDBOX_CAP_DENIED",
+		},
+		{
+			name: "deny_env_by_default",
+			caps: "io",
+			code: `package main
+func main(os OS) i64 {
+    _ = os.env("HOME")
+    return 0
+}`,
+			wantCode: "E108_SANDBOX_CAP_DENIED",
+		},
+		{
+			name: "deny_extern_c",
+			caps: "io",
+			code: `package main
+extern "C" func system(cmd str) i64
+func main(os OS) i64 {
+    return 0
+}`,
+			wantCode: "E107_CAPABILITY_MISSING",
+		},
+		{
+			name:    "deny_write_under_dir_ro",
+			caps:    "io,dir-ro",
+			needDir: true,
+			code: `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    _ = d.write_str("pwn.txt", "owned")
+    return 0
+}`,
+			wantCode: "E108_SANDBOX_CAP_DENIED",
+		},
+		{
+			name: "deny_net_listen_under_net",
+			caps: "io,net",
+			code: `package main
+func main(os OS) i64 {
+    n := os.net()
+    _ = n.listen(8080)
+    return 0
+}`,
+			wantCode: "E108_SANDBOX_CAP_DENIED",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := defaultSandboxPolicy()
+			if err := p.applyAllowCaps(tc.caps); err != nil {
+				t.Fatalf("applyAllowCaps: %v", err)
+			}
+			if tc.needDir {
+				p.DirRoot = t.TempDir()
+			}
+			res := runSandboxSnippet(t, tc.code, p)
+			if res.OK {
+				t.Fatalf("SECURITY BUG: %s should have been denied", tc.name)
+			}
+			if res.Diagnostic == nil || res.Diagnostic.ErrorCode != tc.wantCode {
+				t.Fatalf("%s: want diagnostic %s, got diag=%+v err=%q", tc.name, tc.wantCode, res.Diagnostic, res.Error)
+			}
+		})
+	}
+}
+
+func TestSandboxDirIsolationAndSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "hello.txt"), []byte("safe-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink("/etc/hosts", filepath.Join(root, "evil_link"))
+
+	// 1. Legitimate read succeeds
+	p := defaultSandboxPolicy()
+	_ = p.applyAllowCaps("io,dir-ro")
+	p.DirRoot = root
+	res := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    io := os.io()
+    io.println(d.read_str("hello.txt"))
+    return 0
+}`, p)
+	if !res.OK || strings.TrimSpace(res.Stdout) != "safe-content" {
+		t.Fatalf("expected safe-content, got %+v", res)
+	}
+
+	// 2. Trying to pass "/etc" to os.dir() is blocked at runtime by pinned root!
+	res2 := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir("/etc")
+    _ = d.read_str("hosts")
+    return 0
+}`, p)
+	if res2.OK || !strings.Contains(res2.Stderr, "capability violation") {
+		t.Fatalf("expected /etc escape to fail with capability violation, got %+v", res2)
+	}
+
+	// 3. Trying to traverse via ".." is blocked
+	res3 := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    _ = d.read_str("../etc/hosts")
+    return 0
+}`, p)
+	if res3.OK || !strings.Contains(res3.Stderr, "capability violation") {
+		t.Fatalf("expected .. traversal to fail, got %+v", res3)
+	}
+
+	// 4. Trying to read symlink escaping root is blocked by O_NOFOLLOW
+	res4 := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    _ = d.read_str("evil_link")
+    return 0
+}`, p)
+	if res4.OK || !strings.Contains(res4.Stderr, "symlink escapes Dir root") {
+		t.Fatalf("expected symlink escape to fail, got %+v", res4)
+	}
+}
+
+func TestSandboxNetAllowlist(t *testing.T) {
+	p := defaultSandboxPolicy()
+	_ = p.applyAllowCaps("io,net")
+	p.NetAllow = []string{"127.0.0.1:19999"}
+	res := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    n := os.net()
+    _ = n.connect("1.1.1.1", 80)
+    return 0
+}`, p)
+	if res.OK || !strings.Contains(res.Stderr, "sandbox violation: net destination denied") {
+		t.Fatalf("expected net allowlist denial, got %+v", res)
+	}
+}
+
+func TestSandboxResourceLimitsAndCounterexample(t *testing.T) {
+	// 1. Memory cap trap
+	pMem := defaultSandboxPolicy()
+	pMem.MaxMemBytes = 4 * 1024 * 1024 // 4 MB
+	resMem := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    var xs []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < 2000000 {
+        xs = append(xs, i)
+        i = i + 1
+    }
+    return len(xs)
+}`, pMem)
+	if resMem.OK || resMem.ExitCode != 98 || !strings.Contains(resMem.Stderr, "memory limit exceeded") {
+		t.Fatalf("expected memory limit exit 98, got %+v", resMem)
+	}
+
+	// 2. Timeout supervisor kills infinite loop cleanly
+	pTime := defaultSandboxPolicy()
+	pTime.TimeoutMs = 250
+	resTime := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    var x i64 = 0
+    for x >= 0 {
+        x = wrap_add(x, 1)
+    }
+    return 0
+}`, pTime)
+	if resTime.OK || !resTime.TimedOut || resTime.ExitCode != 124 {
+		t.Fatalf("expected timeout exit 124, got %+v", resTime)
+	}
+
+	// 3. Buggy contract returns concrete SMT counterexample without running
+	pProof := defaultSandboxPolicy()
+	resProof := runSandboxSnippet(t, `package main
+func buggy_sub(a i64, b i64) i64
+    requires a >= 0 && b >= 0
+    ensures  result >= 0
+{
+    return a - b
+}
+func main(os OS) i64 {
+    return buggy_sub(1, 2)
+}`, pProof)
+	if resProof.OK || resProof.Stage != "prove" || resProof.Diagnostic == nil || resProof.Diagnostic.Counterexample == nil {
+		t.Fatalf("expected prove-stage counterexample, got %+v", resProof)
+	}
+}
+
+func TestMCPSandboxServerProtocol(t *testing.T) {
+	root := t.TempDir()
+	_ = os.WriteFile(filepath.Join(root, "data.txt"), []byte("mcp-data-42"), 0o644)
+	p := defaultSandboxPolicy()
+	_ = p.applyAllowCaps("io,dir-ro")
+	p.DirRoot = root
+
+	reqs := []map[string]any{
+		{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}},
+		{"jsonrpc": "2.0", "method": "notifications/initialized"},
+		{"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+		{
+			"jsonrpc": "2.0",
+			"id":      3,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "aion_check_proof",
+				"arguments": map[string]any{
+					"code": "package main\nfunc safe_add(a i64) i64 requires a >= 0 ensures result >= 1 { return a + 1 }\nfunc main(os OS) i64 { return 0 }\n",
+				},
+			},
+		},
+		{
+			"jsonrpc": "2.0",
+			"id":      4,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "aion_sandbox_run",
+				"arguments": map[string]any{
+					"code": "package main\nfunc main(os OS) i64 {\n    d := os.dir(\".\")\n    io := os.io()\n    io.println(d.read_str(\"data.txt\"))\n    return 0\n}\n",
+				},
+			},
+		},
+		{
+			"jsonrpc": "2.0",
+			"id":      5,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "aion_sandbox_run",
+				"arguments": map[string]any{
+					"code": "package main\nfunc main(os OS) i64 {\n    _ = os.net()\n    return 0\n}\n",
+				},
+			},
+		},
+	}
+
+	var inBuf bytes.Buffer
+	for _, r := range reqs {
+		b, _ := json.Marshal(r)
+		inBuf.Write(b)
+		inBuf.WriteByte('\n')
+	}
+	var outBuf bytes.Buffer
+	if code := serveMCPSandbox(&inBuf, &outBuf, p); code != 0 {
+		t.Fatalf("serveMCPSandbox exited %d", code)
+	}
+
+	lines := strings.Split(strings.TrimSpace(outBuf.String()), "\n")
+	if len(lines) != 5 { // 6 requests, 1 notification -> 5 responses
+		t.Fatalf("expected 5 MCP responses, got %d:\n%s", len(lines), outBuf.String())
+	}
+	// Check id=4 succeeded with "mcp-data-42"
+	if !strings.Contains(lines[3], "mcp-data-42") || !strings.Contains(lines[3], `"isError":false`) {
+		t.Fatalf("unexpected MCP sandbox_run response: %s", lines[3])
+	}
+	// Check id=5 rejected os.net() with E108_SANDBOX_CAP_DENIED
+	if !strings.Contains(lines[4], "E108_SANDBOX_CAP_DENIED") || !strings.Contains(lines[4], `"isError":true`) {
+		t.Fatalf("unexpected MCP blocked response: %s", lines[4])
+	}
+}
+
+func TestSandboxStdlibAutoCertsAndPolicyEnforcement(t *testing.T) {
+	// 1. Pure stdlib imports (std/strings + std/encoding/json) work out of the box!
+	p := defaultSandboxPolicy()
+	res := runSandboxSnippet(t, `package main
+import "std/strings"
+import "std/encoding/json"
+
+func main(os OS) i64 {
+    io := os.io()
+    v, err := json.parse("{\"lang\":\"aion\",\"zero_docker\":true}")
+    assert(err.code == 0)
+    lv, ok := v.get("lang")
+    assert(ok)
+    s, ok2 := lv.as_str()
+    assert(ok2)
+    name := strings.to_upper(s)
+    io.println(name + ":" + json.stringify(v))
+    return 0
+}
+`, p)
+	if !res.OK {
+		t.Fatalf("expected stdlib sandbox run OK, got %+v", res)
+	}
+	if !strings.Contains(res.Stdout, "AION:") {
+		t.Fatalf("unexpected stdlib stdout: %q", res.Stdout)
+	}
+	if res.Leaks != 0 {
+		t.Fatalf("expected 0 leaks, got %d", res.Leaks)
+	}
+
+	// 2. Importing std/net under default deny-net policy is rejected at compile time!
+	resNet := runSandboxSnippet(t, `package main
+import "std/net"
+
+func main(os OS) i64 {
+    _ = net.join_host_port("127.0.0.1", 80)
+    return 0
+}
+`, p)
+	if resNet.OK || resNet.Diagnostic == nil || resNet.Diagnostic.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
+		t.Fatalf("expected std/net import blocked with E108_SANDBOX_CAP_DENIED, got %+v", resNet)
+	}
+}

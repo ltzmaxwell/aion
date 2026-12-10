@@ -1,0 +1,822 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/big"
+	"strings"
+)
+
+var (
+	noProofOptFlag   bool
+	reportElidedFlag bool
+)
+
+type elisionState uint8
+
+const (
+	elisionUnseen elisionState = iota
+	elisionProven
+	elisionUnsafe // sticky: any unproven path poisons this node
+)
+
+type typedElision struct {
+	state elisionState
+	ty    string
+}
+
+type ProofElisionStats struct {
+	BoundsElided     int `json:"bounds_elided"`
+	BoundsKept       int `json:"bounds_kept"`
+	OverflowElided   int `json:"overflow_elided"`
+	OverflowKept     int `json:"overflow_kept"`
+	DivModElided     int `json:"divmod_elided"`
+	DivModKept       int `json:"divmod_kept"`
+	InvariantsElided int `json:"invariants_elided"`
+	InvariantsKept   int `json:"invariants_kept"`
+}
+
+func (s ProofElisionStats) TotalElided() int {
+	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided
+}
+
+func (s ProofElisionStats) TotalKept() int {
+	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept
+}
+
+type invKey struct {
+	stmt *WhileStmt
+	idx  int
+}
+
+type ProofElisions struct {
+	SafeBounds    map[any]elisionState         // *IndexExpr, *IndexAssignStmt
+	SafeArith     map[*BinaryExpr]typedElision // +, -, *
+	SafeUnaryNeg  map[*UnaryExpr]typedElision  // unary -
+	SafeDivMod    map[*BinaryExpr]typedElision // /, %
+	SafeInvariant map[invKey]elisionState      // proven WhileStmt invariants (keyed by AST node + index, never collides across files)
+	Stats         ProofElisionStats
+}
+
+func newProofElisions() *ProofElisions {
+	return &ProofElisions{
+		SafeBounds:    map[any]elisionState{},
+		SafeArith:     map[*BinaryExpr]typedElision{},
+		SafeUnaryNeg:  map[*UnaryExpr]typedElision{},
+		SafeDivMod:    map[*BinaryExpr]typedElision{},
+		SafeInvariant: map[invKey]elisionState{},
+	}
+}
+
+func (pe *ProofElisions) recordBounds(node any, ok bool) {
+	if pe == nil {
+		return
+	}
+	cur := pe.SafeBounds[node]
+	if cur == elisionUnsafe {
+		return
+	}
+	if ok {
+		pe.SafeBounds[node] = elisionProven
+	} else {
+		pe.SafeBounds[node] = elisionUnsafe
+	}
+}
+
+func (pe *ProofElisions) recordArith(node *BinaryExpr, ty string, ok bool) {
+	if pe == nil {
+		return
+	}
+	cur := pe.SafeArith[node]
+	if cur.state == elisionUnsafe {
+		return
+	}
+	if ok && ty != "" && (cur.state == elisionUnseen || cur.ty == ty) {
+		pe.SafeArith[node] = typedElision{state: elisionProven, ty: ty}
+	} else {
+		pe.SafeArith[node] = typedElision{state: elisionUnsafe}
+	}
+}
+
+func (pe *ProofElisions) recordDivMod(node *BinaryExpr, ty string, ok bool) {
+	if pe == nil {
+		return
+	}
+	cur := pe.SafeDivMod[node]
+	if cur.state == elisionUnsafe {
+		return
+	}
+	if ok && ty != "" && (cur.state == elisionUnseen || cur.ty == ty) {
+		pe.SafeDivMod[node] = typedElision{state: elisionProven, ty: ty}
+	} else {
+		pe.SafeDivMod[node] = typedElision{state: elisionUnsafe}
+	}
+}
+
+func (pe *ProofElisions) recordUnaryNeg(node *UnaryExpr, ty string, ok bool) {
+	if pe == nil {
+		return
+	}
+	cur := pe.SafeUnaryNeg[node]
+	if cur.state == elisionUnsafe {
+		return
+	}
+	if ok && ty != "" && (cur.state == elisionUnseen || cur.ty == ty) {
+		pe.SafeUnaryNeg[node] = typedElision{state: elisionProven, ty: ty}
+	} else {
+		pe.SafeUnaryNeg[node] = typedElision{state: elisionUnsafe}
+	}
+}
+
+func (pe *ProofElisions) recordInvariant(stmt *WhileStmt, idx int, ok bool) {
+	if pe == nil {
+		return
+	}
+	k := invKey{stmt: stmt, idx: idx}
+	cur := pe.SafeInvariant[k]
+	if cur == elisionUnsafe {
+		return
+	}
+	if ok {
+		pe.SafeInvariant[k] = elisionProven
+	} else {
+		pe.SafeInvariant[k] = elisionUnsafe
+	}
+}
+
+func (pe *ProofElisions) isBoundsProven(node any) bool {
+	return pe != nil && !noProofOptFlag && pe.SafeBounds[node] == elisionProven
+}
+
+func (pe *ProofElisions) isArithProven(node *BinaryExpr, ty string) bool {
+	if pe == nil || noProofOptFlag {
+		return false
+	}
+	e := pe.SafeArith[node]
+	return e.state == elisionProven && e.ty == ty
+}
+
+func (pe *ProofElisions) isDivModProven(node *BinaryExpr, ty string) bool {
+	if pe == nil || noProofOptFlag {
+		return false
+	}
+	e := pe.SafeDivMod[node]
+	return e.state == elisionProven && e.ty == ty
+}
+
+func (pe *ProofElisions) isUnaryNegProven(node *UnaryExpr, ty string) bool {
+	if pe == nil || noProofOptFlag {
+		return false
+	}
+	e := pe.SafeUnaryNeg[node]
+	return e.state == elisionProven && e.ty == ty
+}
+
+func (pe *ProofElisions) isInvariantProven(stmt *WhileStmt, idx int) bool {
+	return pe != nil && !noProofOptFlag && pe.SafeInvariant[invKey{stmt: stmt, idx: idx}] == elisionProven
+}
+
+func (pe *ProofElisions) SummaryStats() ProofElisionStats {
+	var s ProofElisionStats
+	if pe == nil || noProofOptFlag {
+		return s
+	}
+	for _, st := range pe.SafeBounds {
+		if st == elisionProven {
+			s.BoundsElided++
+		} else if st == elisionUnsafe {
+			s.BoundsKept++
+		}
+	}
+	for _, e := range pe.SafeArith {
+		if e.state == elisionProven {
+			s.OverflowElided++
+		} else if e.state == elisionUnsafe {
+			s.OverflowKept++
+		}
+	}
+	for _, e := range pe.SafeUnaryNeg {
+		if e.state == elisionProven {
+			s.OverflowElided++
+		} else if e.state == elisionUnsafe {
+			s.OverflowKept++
+		}
+	}
+	for _, e := range pe.SafeDivMod {
+		if e.state == elisionProven {
+			s.DivModElided++
+		} else if e.state == elisionUnsafe {
+			s.DivModKept++
+		}
+	}
+	for _, st := range pe.SafeInvariant {
+		if st == elisionProven {
+			s.InvariantsElided++
+		} else if st == elisionUnsafe {
+			s.InvariantsKept++
+		}
+	}
+	return s
+}
+
+func funcMapHasMain(f *File) (*FnDecl, bool) {
+	for _, fn := range f.Funcs {
+		if fn.Name == "main" {
+			return fn, true
+		}
+	}
+	return nil, false
+}
+
+func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
+	if asJSON {
+		b, _ := json.MarshalIndent(stats, "", "  ")
+		return string(b)
+	}
+	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d (total_elided=%d)",
+		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
+		stats.OverflowElided, stats.OverflowElided+stats.OverflowKept,
+		stats.DivModElided, stats.DivModElided+stats.DivModKept,
+		stats.InvariantsElided, stats.InvariantsElided+stats.InvariantsKept,
+		stats.TotalElided())
+}
+
+// Exact arbitrary-precision integer bounds for Aion fixed-width types.
+var (
+	bigMinI8  = big.NewInt(-128)
+	bigMaxI8  = big.NewInt(127)
+	bigMinI16 = big.NewInt(-32768)
+	bigMaxI16 = big.NewInt(32767)
+	bigMinI32 = big.NewInt(-2147483648)
+	bigMaxI32 = big.NewInt(2147483647)
+	bigMinI64 = big.NewInt(math.MinInt64)
+	bigMaxI64 = big.NewInt(math.MaxInt64)
+	bigZero   = big.NewInt(0)
+	bigMaxU8  = big.NewInt(255)
+	bigMaxU16 = big.NewInt(65535)
+	bigMaxU32 = big.NewInt(4294967295)
+	bigMaxU64 = new(big.Int).SetUint64(math.MaxUint64)
+)
+
+func intTypeBigBounds(ty string) (lo, hi *big.Int, unsigned bool, ok bool) {
+	switch ty {
+	case "i8":
+		return bigMinI8, bigMaxI8, false, true
+	case "i16":
+		return bigMinI16, bigMaxI16, false, true
+	case "i32":
+		return bigMinI32, bigMaxI32, false, true
+	case "i64":
+		return bigMinI64, bigMaxI64, false, true
+	case "u8":
+		return bigZero, bigMaxU8, true, true
+	case "u16":
+		return bigZero, bigMaxU16, true, true
+	case "u32":
+		return bigZero, bigMaxU32, true, true
+	case "u64":
+		return bigZero, bigMaxU64, true, true
+	}
+	return nil, nil, false, false
+}
+
+type bigIval struct {
+	lo, hi       *big.Int
+	loInf, hiInf bool
+}
+
+func bigIvalFromIval(iv ival) bigIval {
+	out := bigIval{loInf: iv.loInf, hiInf: iv.hiInf}
+	if !iv.loInf {
+		out.lo = big.NewInt(iv.lo)
+	}
+	if !iv.hiInf {
+		out.hi = big.NewInt(iv.hi)
+	}
+	return out
+}
+
+func (iv *bigIval) intersect(lo, hi *big.Int) {
+	if lo != nil {
+		if iv.loInf || lo.Cmp(iv.lo) > 0 {
+			iv.lo = new(big.Int).Set(lo)
+			iv.loInf = false
+		}
+	}
+	if hi != nil {
+		if iv.hiInf || hi.Cmp(iv.hi) < 0 {
+			iv.hi = new(big.Int).Set(hi)
+			iv.hiInf = false
+		}
+	}
+}
+
+// buildBigBox seeds exact machine-width bounds for typed variables and len(...) atoms,
+// then runs 3 passes of sound relational propagation using math/big.Int (zero solver overflow).
+func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bigIval {
+	bb := map[string]bigIval{}
+	ensure := func(v string) bigIval {
+		if iv, ok := bb[v]; ok {
+			return iv
+		}
+		iv := bigIvalFromIval(bx.get(v))
+		if strings.HasPrefix(v, "len(") {
+			iv.intersect(bigZero, bigMaxI64)
+		} else if ty, ok := varTypes[v]; ok {
+			if tlo, thi, _, ok2 := intTypeBigBounds(ty); ok2 {
+				iv.intersect(tlo, thi)
+			}
+		}
+		bb[v] = iv
+		return iv
+	}
+	for v := range bx {
+		ensure(v)
+	}
+	for _, f := range facts {
+		for v := range f.L.c {
+			ensure(v)
+		}
+	}
+	for pass := 0; pass < 3; pass++ {
+		changed := false
+		for _, f := range facts {
+			if f.op != ">=" && f.op != "==" {
+				continue
+			}
+			for v, a := range f.L.c {
+				if a != 1 && a != -1 {
+					continue
+				}
+				// a*v + rest >= 0  =>  a*v >= -max(rest)
+				rest := lin{c: map[string]int64{}, k: f.L.k}
+				for u, cu := range f.L.c {
+					if u != v {
+						rest.c[u] = cu
+					}
+				}
+				_, rhi, _, rhiInf := bigLinRange(rest, bb, varTypes)
+				if rhiInf {
+					continue
+				}
+				iv := ensure(v)
+				bound := new(big.Int).Neg(rhi)
+				if a == -1 {
+					// -v + rest >= 0 => v <= max(rest)
+					bound = new(big.Int).Set(rhi)
+					if iv.hiInf || bound.Cmp(iv.hi) < 0 {
+						iv.hi = bound
+						iv.hiInf = false
+						bb[v] = iv
+						changed = true
+					}
+				} else {
+					// v + rest >= 0 => v >= -max(rest)
+					if iv.loInf || bound.Cmp(iv.lo) > 0 {
+						iv.lo = bound
+						iv.loInf = false
+						bb[v] = iv
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return bb
+}
+
+func bigLinRange(L lin, bb map[string]bigIval, varTypes map[string]string) (lo, hi *big.Int, loInf, hiInf bool) {
+	return bigLinRangeDepth(L, bb, varTypes, 0)
+}
+
+func bigLinRangeDepth(L lin, bb map[string]bigIval, varTypes map[string]string, depth int) (lo, hi *big.Int, loInf, hiInf bool) {
+	lo = big.NewInt(L.k)
+	hi = big.NewInt(L.k)
+	for v, a := range L.c {
+		iv, ok := bb[v]
+		if !ok {
+			iv = bigIval{loInf: true, hiInf: true}
+			if strings.HasPrefix(v, "len(") {
+				iv.intersect(bigZero, bigMaxI64)
+			} else if ty, ok2 := varTypes[v]; ok2 {
+				if tlo, thi, _, ok3 := intTypeBigBounds(ty); ok3 {
+					iv.intersect(tlo, thi)
+				}
+			}
+		}
+		if depth < 4 {
+			if at, isNIA := lookupNIAAtom(v); isNIA {
+				llo, lhi, lli, lhiInf := bigLinRangeDepth(at.Left, bb, varTypes, depth+1)
+				rlo, rhi, rli, rhiInf := bigLinRangeDepth(at.Right, bb, varTypes, depth+1)
+				switch at.Kind {
+				case "mul":
+					if !lli && !lhiInf && !rli && !rhiInf {
+						p1 := new(big.Int).Mul(llo, rlo)
+						p2 := new(big.Int).Mul(llo, rhi)
+						p3 := new(big.Int).Mul(lhi, rlo)
+						p4 := new(big.Int).Mul(lhi, rhi)
+						mlo, mhi := p1, p1
+						for _, p := range []*big.Int{p2, p3, p4} {
+							if p.Cmp(mlo) < 0 {
+								mlo = p
+							}
+							if p.Cmp(mhi) > 0 {
+								mhi = p
+							}
+						}
+						iv.intersect(mlo, mhi)
+					}
+				case "div":
+					if !lli && !lhiInf && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 {
+						dlo := new(big.Int).Quo(llo, rhi)
+						dhi := new(big.Int).Quo(lhi, rlo)
+						iv.intersect(dlo, dhi)
+					}
+				case "mod":
+					if !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 {
+						mhi := new(big.Int).Sub(rhi, big.NewInt(1))
+						iv.intersect(bigZero, mhi)
+					}
+				}
+			}
+		}
+		vl, vh, vli, vhi := iv.lo, iv.hi, iv.loInf, iv.hiInf
+		if a < 0 {
+			vl, vh, vli, vhi = vh, vl, vhi, vli
+		}
+		ba := big.NewInt(a)
+		if vli {
+			loInf = true
+		} else if !loInf {
+			lo.Add(lo, new(big.Int).Mul(ba, vl))
+		}
+		if vhi {
+			hiInf = true
+		} else if !hiInf {
+			hi.Add(hi, new(big.Int).Mul(ba, vh))
+		}
+	}
+	return
+}
+
+// checkArithNoOverflow proves that (a op b) over mathematical integers Z
+// always stays strictly within [min(ty), max(ty)].
+func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op string, a, b lin, ty string) bool {
+	tlo, thi, _, ok := intTypeBigBounds(ty)
+	if !ok {
+		return false
+	}
+	bb := buildBigBox(bx, facts, varTypes)
+	var rlo, rhi *big.Int
+	var rloInf, rhiInf bool
+	switch op {
+	case "+":
+		// Combine linear forms first so cancellations like (x - 1) + 1 are exact!
+		sum, okAdd := a.safeAdd(b)
+		if okAdd {
+			rlo, rhi, rloInf, rhiInf = bigLinRange(sum, bb, varTypes)
+		} else {
+			alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
+			blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+			rloInf = ali || bli
+			rhiInf = ahiInf || bhiInf
+			if !rloInf {
+				rlo = new(big.Int).Add(alo, blo)
+			}
+			if !rhiInf {
+				rhi = new(big.Int).Add(ahi, bhi)
+			}
+		}
+	case "-":
+		negB, okNeg := b.safeScale(-1)
+		if okNeg {
+			if diff, okSub := a.safeAdd(negB); okSub {
+				rlo, rhi, rloInf, rhiInf = bigLinRange(diff, bb, varTypes)
+				break
+			}
+		}
+		alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
+		blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+		rloInf = ali || bhiInf
+		rhiInf = ahiInf || bli
+		if !rloInf {
+			rlo = new(big.Int).Sub(alo, bhi)
+		}
+		if !rhiInf {
+			rhi = new(big.Int).Sub(ahi, blo)
+		}
+	case "*":
+		alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
+		blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+		if ali || ahiInf || bli || bhiInf {
+			// Check constant zero fast path (0 * x == 0).
+			if (!ali && !ahiInf && alo.Sign() == 0 && ahi.Sign() == 0) ||
+				(!bli && !bhiInf && blo.Sign() == 0 && bhi.Sign() == 0) {
+				rlo, rhi = bigZero, bigZero
+			} else {
+				return false
+			}
+		} else {
+			p1 := new(big.Int).Mul(alo, blo)
+			p2 := new(big.Int).Mul(alo, bhi)
+			p3 := new(big.Int).Mul(ahi, blo)
+			p4 := new(big.Int).Mul(ahi, bhi)
+			rlo, rhi = p1, p1
+			for _, p := range []*big.Int{p2, p3, p4} {
+				if p.Cmp(rlo) < 0 {
+					rlo = p
+				}
+				if p.Cmp(rhi) > 0 {
+					rhi = p
+				}
+			}
+		}
+	default:
+		return false
+	}
+	if rloInf || rhiInf {
+		return false
+	}
+	return rlo.Cmp(tlo) >= 0 && rhi.Cmp(thi) <= 0
+}
+
+// checkUnaryNegSafe proves `-a` cannot overflow signed integer type `ty` (i.e., a >= min(ty)+1).
+func checkUnaryNegSafe(bx box, facts []cons, varTypes map[string]string, a lin, ty string) bool {
+	tlo, thi, unsigned, ok := intTypeBigBounds(ty)
+	if !ok || unsigned {
+		return false
+	}
+	bb := buildBigBox(bx, facts, varTypes)
+	alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
+	if ali || ahiInf {
+		return false
+	}
+	nlo := new(big.Int).Neg(ahi)
+	nhi := new(big.Int).Neg(alo)
+	return nlo.Cmp(tlo) >= 0 && nhi.Cmp(thi) <= 0
+}
+
+// checkDivModSafe proves `a / b` or `a % b` cannot divide by zero or trap on MIN / -1.
+func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin, ty string) bool {
+	tlo, _, unsigned, ok := intTypeBigBounds(ty)
+	if !ok {
+		return false
+	}
+	// First prove b != 0.
+	nonZero := provesRel(bx, facts, cons{b, "!="})
+	bb := buildBigBox(bx, facts, varTypes)
+	blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+	if !nonZero {
+		if (!bli && blo.Sign() > 0) || (!bhiInf && bhi.Sign() < 0) {
+			nonZero = true
+		}
+	}
+	if !nonZero {
+		return false
+	}
+	if unsigned {
+		return true
+	}
+	// For signed types, also prove !(a == MIN && b == -1).
+	// Sufficient conditions: b >= 1, OR b <= -2, OR a >= MIN + 1.
+	if !bli && blo.Cmp(big.NewInt(1)) >= 0 {
+		return true
+	}
+	if !bhiInf && bhi.Cmp(big.NewInt(-2)) <= 0 {
+		return true
+	}
+	alo, _, ali, _ := bigLinRange(a, bb, varTypes)
+	if !ali && alo.Cmp(tlo) > 0 {
+		return true
+	}
+	if provesRel(bx, facts, cons{b.add(linConst(-1)), ">="}) {
+		return true
+	}
+	return false
+}
+
+// inferCountingLoopFacts soundly infers lower-bound invariants (v >= c) for loops without
+// explicit `invariant` clauses when `v` has a proven lower bound `c` at loop entry and is
+// strictly monotonically non-decreasing inside the loop body (`v = v + k` with k >= 0,
+// and never mutated anywhere else in `s.Body`).
+func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
+	inferred := map[string]int64{}
+	// Find candidate variables assigned in s.Body.
+	assigned := map[string]bool{}
+	collectAssigned(s.Body, assigned)
+	// Reject variables passed by mut or captured by ref or modified inside WithStmt.
+	unsafeMut := map[string]bool{}
+	collectUnsafeMutVars(s.Body, unsafeMut)
+
+	for v := range assigned {
+		if strings.Contains(v, ".") || unsafeMut[v] {
+			continue
+		}
+		l, ok := p.env[v]
+		if !ok {
+			continue
+		}
+		lo, _, loInf, _ := p.bx.rng(l)
+		if loInf {
+			continue
+		}
+		if onlyMonotonicInc(s.Body, v) {
+			inferred[v] = lo
+		}
+	}
+	return inferred
+}
+
+// onlyMonotonicInc reports whether every write to `v` in `stmts` is strictly `v = v + k`
+// for a non-negative integer literal k >= 0 (and no shadowing VarDeclStmt or MultiAssign).
+func onlyMonotonicInc(stmts []Stmt, v string) bool {
+	sawInc := false
+	var walk func([]Stmt) bool
+	walk = func(ss []Stmt) bool {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Name == v {
+					return false
+				}
+			case *MultiVarDeclStmt:
+				for _, nm := range s.Names {
+					if nm == v {
+						return false
+					}
+				}
+			case *MultiAssignStmt:
+				for _, nm := range s.Names {
+					if nm == v {
+						return false
+					}
+				}
+			case *AssignStmt:
+				if s.Name == v {
+					b, ok := s.Value.(*BinaryExpr)
+					if !ok || b.Op != "+" {
+						return false
+					}
+					if id, ok := b.Left.(*IdentExpr); ok && id.Name == v {
+						if lit, ok := b.Right.(*IntLitExpr); ok && lit.Val >= 0 {
+							sawInc = true
+							continue
+						}
+					}
+					if id, ok := b.Right.(*IdentExpr); ok && id.Name == v {
+						if lit, ok := b.Left.(*IntLitExpr); ok && lit.Val >= 0 {
+							sawInc = true
+							continue
+						}
+					}
+					return false
+				}
+			case *IfStmt:
+				if !walk(s.Then) || !walk(s.Else) {
+					return false
+				}
+			case *WhileStmt:
+				if !walk(s.Body) {
+					return false
+				}
+			case *RegionStmt:
+				if !walk(s.Body) {
+					return false
+				}
+			case *WithStmt:
+				if s.Name == v || !walk(s.Body) {
+					return false
+				}
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					if arm.Binding == v || !walk(arm.Body) {
+						return false
+					}
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					if !walk(sc.Body) {
+						return false
+					}
+				}
+			case *DeferStmt:
+				if !walk([]Stmt{s.Stmt}) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return walk(stmts) && sawInc
+}
+
+// collectUnsafeMutVars collects variables that may be mutated via mut call args, closures, or WithStmt.
+func collectUnsafeMutVars(stmts []Stmt, out map[string]bool) {
+	var walkExpr func(Expr)
+	walkExpr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch x := e.(type) {
+		case *BinaryExpr:
+			walkExpr(x.Left)
+			walkExpr(x.Right)
+		case *UnaryExpr:
+			walkExpr(x.X)
+		case *IndexExpr:
+			walkExpr(x.BaseExpr)
+			walkExpr(x.Index)
+			for _, r := range x.Rest {
+				walkExpr(r)
+			}
+		case *FieldExpr:
+			walkExpr(x.X)
+		case *SliceExpr:
+			walkExpr(x.Lo)
+			walkExpr(x.Hi)
+		case *StructLitExpr:
+			for _, f := range x.Fields {
+				walkExpr(f.Value)
+			}
+		case *FnLitExpr:
+			for _, cap := range x.Captures {
+				if cap.ByRef {
+					out[cap.Name] = true
+				}
+			}
+		case *CallExpr:
+			for _, a := range x.Args {
+				if a.Mode == ModeMut {
+					if id, ok := a.Expr.(*IdentExpr); ok {
+						out[id.Name] = true
+					}
+				}
+				walkExpr(a.Expr)
+			}
+		}
+	}
+	var walkStmts func([]Stmt)
+	walkStmts = func(ss []Stmt) {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				walkExpr(s.Init)
+			case *AssignStmt:
+				walkExpr(s.Value)
+			case *FieldAssignStmt:
+				walkExpr(s.Value)
+			case *IndexAssignStmt:
+				walkExpr(s.Index)
+				walkExpr(s.Value)
+			case *ExprStmt:
+				walkExpr(s.Expr)
+			case *MultiVarDeclStmt:
+				walkExpr(s.Init)
+			case *MultiAssignStmt:
+				walkExpr(s.Init)
+			case *ReturnStmt:
+				walkExpr(s.Value)
+				for _, v := range s.Values {
+					walkExpr(v)
+				}
+			case *IfStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Then)
+				walkStmts(s.Else)
+			case *WhileStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Body)
+			case *RegionStmt:
+				walkStmts(s.Body)
+			case *WithStmt:
+				if s.IsMut {
+					if rid := rootIdent(s.Target); rid != nil {
+						out[rid.Name] = true
+					}
+				}
+				walkExpr(s.Target)
+				walkStmts(s.Body)
+			case *MatchStmt:
+				walkExpr(s.Expr)
+				for _, arm := range s.Arms {
+					walkStmts(arm.Body)
+				}
+			case *SwitchStmt:
+				walkExpr(s.Expr)
+				for _, sc := range s.Cases {
+					for _, v := range sc.Values {
+						walkExpr(v)
+					}
+					walkStmts(sc.Body)
+				}
+			case *DeferStmt:
+				walkStmts([]Stmt{s.Stmt})
+			}
+		}
+	}
+	walkStmts(stmts)
+}

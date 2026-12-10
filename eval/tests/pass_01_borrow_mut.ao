@@ -3,7 +3,7 @@ package main
 // Valid scoped borrow + explicit mut parameter (no lifetime annotations).
 fn add_scaled(mut acc: i64, borrow x: i64, scale: i64) -> i64
     requires scale > 0
-    ensures  result == acc + x * scale
+    ensures  result == old(acc) + x * scale
 {
     acc = acc + x * scale
     return acc

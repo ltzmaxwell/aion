@@ -1,0 +1,51 @@
+package main
+
+// Phase 1: Proof-Guided Optimizations end-to-end verification (0 Perceus RC leaks).
+
+func dot_bounded(xs []i64, ys []i64) i64
+    requires len(xs) == len(ys) && len(xs) <= 10000
+{
+    var acc i64 = 0
+    var i i64 = 0
+    for i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+    {
+        a := xs[i]
+        b := ys[i]
+        if a >= 0 && a <= 1000 && b >= 0 && b <= 1000 {
+            p := a * b
+            if acc >= 0 && acc <= 1000000000 {
+                acc = acc + p
+            }
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+func tile_divmod(x i64, tile i64) i64
+    requires x >= 0 && x <= 100000 && tile >= 1 && tile <= 256
+    ensures  result >= 0
+{
+    q := x / tile
+    r := x % tile
+    return q + r
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    var a []i64 = make([]i64, 5)
+    var b []i64 = make([]i64, 5)
+    var i i64 = 0
+    for i < 5 {
+        a[i] = i + 1
+        b[i] = (i + 1) * 2
+        i = i + 1
+    }
+    d := dot_bounded(a, b)
+    t := tile_divmod(100, 7)
+    assert(d == 110)
+    assert(t == 16)
+    io.println("pass_84_proof_opt ok")
+    return 0
+}

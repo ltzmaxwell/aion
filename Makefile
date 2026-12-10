@@ -1,4 +1,4 @@
-.PHONY: build aionc gnovm gnovm-test llm-verify train-llm lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc gnovm gnovm-test llm-verify train-llm train-shakespeare lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 GNOVM := ./bin/gnovm
@@ -51,6 +51,15 @@ train-llm: aionc
 	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
 	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
 	@./bin/aion-train --steps 400
+
+train-shakespeare: aionc
+	@mkdir -p $(CERT_DIR) models
+	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/errors.cert.json src/stdlib/errors
+	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/utf8.cert.json src/stdlib/utf8
+	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --emit-cert $(CERT_DIR)/json.cert.json src/stdlib/encoding/json
+	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
+	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
+	@./bin/aion-train --shakespeare
 
 lsp-test: aionc
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \

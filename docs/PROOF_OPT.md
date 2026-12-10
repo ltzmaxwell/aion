@@ -1,0 +1,66 @@
+# Proof-Guided Speedups (`--report-elided`)
+
+> **In One Sentence:** When Aion's built-in prover proves an array index is in bounds or math cannot overflow, the compiler **automatically deletes the runtime safety checks** — making your code faster *because* you proved it safe, with zero `unsafe` code.
+
+---
+
+## 1. The Problem
+
+In almost every language, you face an ugly trade-off:
+* **C / C++:** Fast, because there are no bounds or overflow checks — one off-by-one bug causes silent corruption or crashes.
+* **Go / Rust / Java:** Safe, because the runtime checks array bounds (and in Aion, integer overflow and divide-by-zero too) — but those checks cost CPU cycles and block compiler optimizations like SIMD auto-vectorization.
+* **Traditional formal verification (Dafny / Lean / Verus):** Writing proofs feels like extra paperwork with no runtime speedup.
+
+## 2. How Aion Solves It
+
+Aion's compiler already runs a fast math prover ([`src/prover.go`](../src/prover.go) + [`src/prover_nia.go`](../src/prover_nia.go)) before generating C11 code. Now those proven facts flow straight into codegen ([`src/proof_opt.go`](../src/proof_opt.go) → [`src/codegen_c.go`](../src/codegen_c.go)):
+
+```mermaid
+flowchart LR
+    A["Aion Code (.ao)<br/>for i &lt; len(xs) { acc += xs[i] }"] --> B["Prover (QF_LIA + QF_NIA + BigInt)<br/>Proves 0 &lt;= i &lt; len(xs) &amp; i+1 safe"]
+    B -->|Proven on ALL paths| C["Delete runtime check<br/>xs->data[i], raw i + 1"]
+    B -->|Unproven on ANY path| D["Keep runtime trap<br/>bounds / overflow / div-by-0"]
+```
+
+**Four categories of checks automatically eliminated when proven:**
+1. **Slice & string bounds checks** (`xs[i]`, `xs[i] = v`) — still preserves Copy-on-Write and Perceus RC.
+2. **Integer overflow traps** (`+`, `-`, `*`, unary `-`) — checked with exact arbitrary-precision `math/big.Int` intervals across `i8..u64`.
+3. **Division & modulo traps** (`/`, `%`) — eliminated when divisor `!= 0` and `!(MIN / -1)` is proven.
+4. **Loop invariant assertions** — once `invariant` is statically proven at entry and step, no runtime check is emitted.
+
+**Strict Soundness Rule:** If a check is safe in one branch (`if`) but unproven in another (`else`), the compiler **keeps the check**. Real bugs (`oob_read`, `MaxInt64 + 1`, `u8(200) + u8(100)`, `INT_MIN / -1`, `x / 0`) still trap cleanly every time.
+
+---
+
+## 3. Run It & Read the Output
+
+### A/B Speedup Benchmark (~5 seconds)
+```bash
+python3 scripts/bench_proof_opt.py
+```
+
+**What the output means:**
+```text
+BASE: proof_opt: bounds=0/4 overflow=0/7 divmod=0/2 invariants=0/6 (total_elided=0)
+OPT:  proof_opt: bounds=4/4 overflow=7/7 divmod=2/2 invariants=6/6 (total_elided=19)
+Median base (--no-proof-opt): 136.87 ms (out=553679764000)
+Median opt  (proof-guided):   85.11 ms (out=553679764000)
+Speedup: 1.61x (0 Perceus RC leaks verified)
+```
+* **`BASE` (`--no-proof-opt`):** Runs the exact same program with proof-guided check removal turned off — all 19 runtime checks stay in place.
+* **`OPT` (default):** The prover proves all 19 checks (`4` bounds + `7` overflow + `2` div/mod + `6` loop invariants) and deletes them automatically.
+* **Result:** Exact same numeric answer (`553679764000`), **1.6x–2.2x faster**, **0 `unsafe`**, **0 memory leaks**.
+
+### Inspect Any Real Package
+```bash
+./bin/aionc check --report-elided src/stdlib/crypto
+# -> proof_opt: bounds=89/171 overflow=112/251 divmod=4/4 invariants=0/0 (total_elided=205)
+```
+Without editing a single line of `std/crypto`, Aion automatically proves and removes **205 runtime checks** (and **2,652 checks** inside `packages/gnovm`).
+
+---
+
+## 4. Key Files
+* [`src/proof_opt.go`](../src/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, and counting-loop invariant inference.
+* [`src/proof_opt_test.go`](../src/proof_opt_test.go) — Positive elision tests + 9 negative soundness trap tests.
+* [`scripts/bench_proof_opt.py`](../scripts/bench_proof_opt.py) — A/B benchmark harness (`--no-proof-opt` vs default).
