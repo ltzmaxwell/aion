@@ -4,6 +4,10 @@ package llm
 // Statically proves batch token-budget admission, sequence capacity bounds,
 // and KV-block accounting conservation under `caps strict` with 0 RC leaks.
 
+// Request lifecycle states inside `BatchScheduler`:
+//   SEQ_WAITING  -> queued, waiting for free KV-cache blocks & active sequence slot
+//   SEQ_RUNNING  -> actively prefilling prompt tokens or decoding new tokens
+//   SEQ_FINISHED -> hit EOS or max_new_tokens; its KV blocks have been released
 const (
 	SEQ_WAITING  i64 = 0
 	SEQ_RUNNING  i64 = 1
@@ -49,11 +53,12 @@ func sched_blocks_needed(seq_len i64, page_size i64) i64
 	return (seq_len + page_size - 1) / page_size
 }
 
+// Controls how the next token is selected from the model's raw output scores (`logits`).
 type SamplingParams struct {
-	temperature f32 // 0.0 => deterministic greedy argmax
-	top_k       i64 // <= 0 => full vocab
-	seed        i64
-	max_tokens  i64
+	temperature f32 // 0.0 = always pick highest-scoring token (greedy); >0 = softer, more creative sampling
+	top_k       i64 // Restrict sampling to the top-K most likely tokens (<= 0 uses full vocabulary)
+	seed        i64 // Deterministic RNG seed so identical requests replay bit-for-bit
+	max_tokens  i64 // Maximum number of new tokens to generate before stopping
 }
 
 // Pure deterministic SplitMix64 PRNG step (replayable without ambient Rand ticket).
@@ -71,6 +76,7 @@ func det_rng_next(mut state i64) i64 {
 	return z
 }
 
+// Converts one SplitMix64 RNG step into a uniform float in [0.0, 1.0).
 func det_rng_f32(mut state i64) f32 {
 	r := det_rng_next(mut state)
 	return f32(r % 16777216) / 16777216.0
@@ -162,28 +168,32 @@ func sample_next_token(logits []f32, params SamplingParams, mut rng_state i64) i
 	return chosen
 }
 
+// Tracks the complete state of a single user generation request inside the continuous batcher.
 type GenRequest struct {
-	req_id         i64
-	status         i64 // SEQ_WAITING, SEQ_RUNNING, SEQ_FINISHED
-	prompt_tokens  []i64
-	prefill_cursor i64
-	output_tokens  []i64
-	max_new_tokens i64
-	params         SamplingParams
-	rng_state      i64
-	kv_seq         SeqKVTable
+	req_id         i64            // Unique monotonically increasing request ID
+	status         i64            // Current lifecycle state: SEQ_WAITING, SEQ_RUNNING, or SEQ_FINISHED
+	prompt_tokens  []i64          // Encoded input prompt token IDs to feed during prefill
+	prefill_cursor i64            // Index of the next prompt token to feed (when == len(prompt_tokens), decoding begins)
+	output_tokens  []i64          // Newly generated output token IDs accumulated so far
+	max_new_tokens i64            // Generation cap copied from `params.max_tokens`
+	params         SamplingParams // Temperature, top-k, and seed for next-token sampling
+	rng_state      i64            // Per-request deterministic PRNG state
+	kv_seq         SeqKVTable     // This request's page table inside the shared `PagedKVCache`
 }
 
+// Continuous-batching inference scheduler: interleaves prefill and decode steps across multiple
+// concurrent requests without waiting for the longest request in a batch to finish.
 type BatchScheduler struct {
-	max_batch_tokens i64
-	max_active_seqs  i64
-	next_req_id      i64
-	waiting_cnt      i64
-	running_cnt      i64
-	finished_cnt     i64
-	requests         []GenRequest
+	max_batch_tokens i64          // Maximum total tokens processed in a single `sched_step` call
+	max_active_seqs  i64          // Maximum number of requests allowed in SEQ_RUNNING simultaneously
+	next_req_id      i64          // Counter assigning unique `req_id` values
+	waiting_cnt      i64          // Number of requests currently in SEQ_WAITING
+	running_cnt      i64          // Number of requests currently in SEQ_RUNNING
+	finished_cnt     i64          // Number of requests currently in SEQ_FINISHED
+	requests         []GenRequest // All enqueued requests (waiting, running, and completed)
 }
 
+// Initializes an empty BatchScheduler with proven positive token and concurrency limits.
 func new_batch_scheduler(max_batch_tokens i64, max_active_seqs i64) BatchScheduler
 	requires max_batch_tokens > 0 && max_active_seqs > 0
 {
@@ -198,6 +208,7 @@ func new_batch_scheduler(max_batch_tokens i64, max_active_seqs i64) BatchSchedul
 	}
 }
 
+// Enqueues a new prompt into the scheduler in SEQ_WAITING state and returns its unique `req_id`.
 func sched_enqueue(mut s BatchScheduler, prompt []i64, params SamplingParams) i64 {
 	rid := s.next_req_id
 	s.next_req_id = s.next_req_id + 1

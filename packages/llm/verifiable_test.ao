@@ -1,0 +1,99 @@
+package llm
+
+func test_f32_bit_codec_and_canonical_zero() {
+	var xs []f32 = make([]f32, 6)
+	xs[0] = 0.0
+	xs[1] = -0.0
+	xs[2] = 1.0
+	xs[3] = -3.1415927
+	xs[4] = 0.0001220703125
+	xs[5] = 1024.5
+
+	// -0.0 and +0.0 canonicalize to the exact same bit pattern (0)
+	assert(f32_canonical_bits(xs[0]) == 0)
+	assert(f32_canonical_bits(xs[1]) == 0)
+
+	wire := encode_f32_hex(xs)
+	assert(len(wire) == 48)
+	dec := decode_f32_hex(wire)
+	assert(len(dec) == 6)
+	var i i64 = 0
+	for i < 6 {
+		assert(f32_canonical_bits(dec[i]) == f32_canonical_bits(xs[i]))
+		i = i + 1
+	}
+	assert(hash_f32_bits(xs) == hash_f32_bits(dec))
+}
+
+func test_merkle_bisect_and_signed_receipt() {
+	var a []str = make([]str, 8)
+	var b []str = make([]str, 8)
+	var i i64 = 0
+	for i < 8 {
+		h := sha256_hex("layer_" + i64_to_str(i))
+		a[i] = h
+		b[i] = h
+		i = i + 1
+	}
+	// Identical traces -> -1
+	k0, _ := bisect_dispute_layer(a, b)
+	assert(k0 == -1)
+
+	// Corrupt layer 5 and all downstream layers 5..7 (simulating real divergence from layer 5 onward)
+	b[5] = sha256_hex("corrupt_5")
+	b[6] = sha256_hex("corrupt_6")
+	b[7] = sha256_hex("corrupt_7")
+	k5, steps5 := bisect_dispute_layer(a, b)
+	assert(k5 == 5)
+	assert(steps5 <= 4) // O(log2(8)) = 3 steps
+
+	// Corrupt layer 0 and downstream propagation 0..7 -> pinpoints layer 0
+	i = 0
+	for i < 8 {
+		b[i] = sha256_hex("corrupt_from_0_" + i64_to_str(i))
+		i = i + 1
+	}
+	k0b, _ := bisect_dispute_layer(a, b)
+	assert(k0b == 0)
+
+	// Deterministic model weight commitment + Ed25519 receipt verification
+	m1 := build_verifiable_demo_model(4, 42)
+	m2 := build_verifiable_demo_model(4, 42)
+	mh1 := hash_model_weights(m1)
+	mh2 := hash_model_weights(m2)
+	assert(mh1 == mh2)
+
+	seed := "1111111111111111111111111111111111111111111111111111111111111111"
+	troot := compute_trace_root(mh1, "prompt_hash", 7, 0, "emb_h", a, "log_h", 12)
+	r := InferenceReceipt{
+		model_hash:   mh1,
+		prompt_hash:  "prompt_hash",
+		token_in:     7,
+		pos:          0,
+		out_token:    12,
+		embed_hash:   "emb_h",
+		layer_hashes: a,
+		logits_hash:  "log_h",
+		trace_root:   troot,
+		worker_pub:   "",
+		sig_hex:      "",
+	}
+	signed_r := sign_inference_receipt(r, seed)
+	assert(verify_inference_receipt(signed_r))
+
+	// Tampering with out_token breaks receipt verification immediately
+	tampered := InferenceReceipt{
+		model_hash:   signed_r.model_hash,
+		prompt_hash:  signed_r.prompt_hash,
+		token_in:     signed_r.token_in,
+		pos:          signed_r.pos,
+		out_token:    13,
+		embed_hash:   signed_r.embed_hash,
+		layer_hashes: signed_r.layer_hashes,
+		logits_hash:  signed_r.logits_hash,
+		trace_root:   signed_r.trace_root,
+		worker_pub:   signed_r.worker_pub,
+		sig_hex:      signed_r.sig_hex,
+	}
+	assert(!verify_inference_receipt(tampered))
+}

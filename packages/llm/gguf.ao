@@ -287,24 +287,27 @@ func dequantize_q4_0(raw []u8, n_elems i64) []f32 {
 	return out
 }
 
+// Metadata entry for ONE tensor inside a GGUF v3 quantized model file.
 type GGUFTensorInfo struct {
-	name      str
-	dims      []i64
-	ggml_type i64
-	data_off  i64 // absolute byte offset in file
-	byte_len  i64
+	name      str   // GGUF tensor key (e.g. "blk.0.attn_q.weight")
+	dims      []i64 // Dimensions in GGUF inner-first order: [cols, rows] for 2D matrices
+	ggml_type i64   // Storage format tag (GGUF_TYPE_F32, GGUF_TYPE_F16, GGUF_TYPE_Q8_0, GGUF_TYPE_Q4_0)
+	data_off  i64   // Absolute byte offset in file where this tensor's bytes start
+	byte_len  i64   // Exact byte size of this tensor's payload
 }
 
+// Opened GGUF v3 file header + tensor directory (supports lazy loading of quantized blocks).
 type GGUFFile struct {
-	rel_path  str
-	version   i64
-	data_base i64
-	meta_i64  Map[str, i64]
-	meta_str  Map[str, str]
-	names     []str
-	tensors   Map[str, GGUFTensorInfo]
+	rel_path  str                      // Relative path inside the sandboxed `Dir` capability
+	version   i64                      // GGUF binary format version (e.g. 3)
+	data_base i64                      // Aligned byte offset where tensor payload section starts
+	meta_i64  Map[str, i64]            // Integer key-value metadata from GGUF header (e.g. block_count)
+	meta_str  Map[str, str]            // String key-value metadata from GGUF header (e.g. general.architecture)
+	names     []str                    // Ordered list of tensor names
+	tensors   Map[str, GGUFTensorInfo] // Name -> tensor location & quantization type lookup
 }
 
+// Computes exact byte size of `n_elems` weights stored under `ggml_type`.
 func gguf_tensor_nbytes(ggml_type i64, n_elems i64) i64 {
 	if ggml_type == GGUF_TYPE_F32 {
 		return n_elems * 4
@@ -373,10 +376,10 @@ func gguf_open(dir Dir, rel_path str) (GGUFFile, bool) {
 	if fsize < 24 {
 		return empty, false
 	}
-	// Read header region (up to 4MB or full file if smaller)
+	// Read header region (up to 32MB for large 151k-vocab Qwen3/Llama-3 GGUF headers)
 	var hdr_cap i64 = fsize
-	if hdr_cap > 4194304 {
-		hdr_cap = 4194304
+	if hdr_cap > 33554432 {
+		hdr_cap = 33554432
 	}
 	buf := dir.read_range(rel_path, 0, hdr_cap)
 	if len(buf) < 24 {
@@ -571,4 +574,134 @@ func gguf_write(dir Dir, rel_path str, meta_i64 Map[str, i64], meta_str Map[str,
 		i++
 	}
 	return dir.write_bytes(rel_path, buf) == 0
+}
+
+// =========================================================================
+// GGUF Embedded Qwen3 / GPT-2 Byte-Level Vocabulary Loader & Encoder
+// =========================================================================
+
+// Exact GPT-2 / Qwen2 bytes_to_unicode() codepoint for raw byte b in [0, 255].
+func gpt2_byte_codepoint(b i64) i64 {
+	if (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255) {
+		return b
+	}
+	if b >= 0 && b <= 32 {
+		return 256 + b
+	}
+	if b >= 127 && b <= 160 {
+		return 289 + (b - 127)
+	}
+	return 323 // byte 173 (soft hyphen)
+}
+
+func gpt2_append_utf8_cp(mut out []u8, cp i64) {
+	if cp < 128 {
+		push(mut out, u8(cp))
+	} else {
+		push(mut out, u8(192 | ((cp >> 6) & 31)))
+		push(mut out, u8(128 | (cp & 63)))
+	}
+}
+
+func gpt2_encode_bytes_str(text str) str {
+	n := len(text)
+	var out []u8 = make([]u8, 0)
+	var i i64 = 0
+	for i < n {
+		cp := gpt2_byte_codepoint(str_byte(text, i))
+		gpt2_append_utf8_cp(mut out, cp)
+		i = i + 1
+	}
+	return bytes_to_str(out)
+}
+
+// Reads `tokenizer.ggml.tokens` directly from a GGUF v2/v3 header (no external tokenizer.json needed).
+func gguf_load_qwen_vocab(dir Dir, rel_path str) (Map[str, i64], []str, bool) {
+	var p2id Map[str, i64] = make(Map[str, i64])
+	var id2p []str = make([]str, 0)
+	fsize := dir.file_size(rel_path)
+	if fsize < 24 {
+		return p2id, id2p, false
+	}
+	var hdr_cap i64 = fsize
+	if hdr_cap > 33554432 {
+		hdr_cap = 33554432
+	}
+	buf := dir.read_range(rel_path, 0, hdr_cap)
+	if len(buf) < 24 || gguf_read_u32_le(buf, 0) != GGUF_MAGIC {
+		return p2id, id2p, false
+	}
+	n_kv := gguf_read_u64_le(buf, 16)
+	var pos i64 = 24
+	var ki i64 = 0
+	for ki < n_kv {
+		k, p1 := gguf_read_str(buf, pos)
+		if p1 < 0 || p1 + 4 > len(buf) {
+			return p2id, id2p, false
+		}
+		vtype := gguf_read_u32_le(buf, p1)
+		p2 := p1 + 4
+		if k == "tokenizer.ggml.tokens" && vtype == GGUF_META_ARR {
+			if p2 + 12 > len(buf) {
+				return p2id, id2p, false
+			}
+			et := gguf_read_u32_le(buf, p2)
+			cnt := gguf_read_u64_le(buf, p2 + 4)
+			if et != GGUF_META_STR || cnt <= 0 {
+				return p2id, id2p, false
+			}
+			var tp i64 = p2 + 12
+			var ti i64 = 0
+			for ti < cnt {
+				piece, np := gguf_read_str(buf, tp)
+				if np < 0 {
+					return p2id, id2p, false
+				}
+				push(mut id2p, piece)
+				if !map_has(p2id, piece) {
+					map_set(mut p2id, piece, ti)
+				}
+				tp = np
+				ti = ti + 1
+			}
+			return p2id, id2p, true
+		}
+		pos = gguf_skip_meta_val(buf, p2, vtype)
+		if pos < 0 {
+			return p2id, id2p, false
+		}
+		ki = ki + 1
+	}
+	return p2id, id2p, false
+}
+
+// Deterministic greedy longest-match encoder over the real GGUF GPT-2/Qwen3 vocabulary
+// (handles English, punctuation, numbers, and UTF-8 Chinese cleanly!).
+func qwen_encode_text(p2id Map[str, i64], text str) []i64 {
+	enc := gpt2_encode_bytes_str(text)
+	n := len(enc)
+	var ids []i64 = make([]i64, 0)
+	var i i64 = 0
+	for i < n {
+		var max_l i64 = 24
+		if i + max_l > n {
+			max_l = n - i
+		}
+		var matched i64 = 0
+		var l i64 = max_l
+		for l >= 1 {
+			sub := str_slice(enc, i, i + l)
+			if map_has(p2id, sub) {
+				push(mut ids, map_get(p2id, sub))
+				i = i + l
+				matched = 1
+				break
+			}
+			l = l - 1
+		}
+		if matched == 0 {
+			i = i + 1
+		}
+	}
+	return ids
 }

@@ -6,21 +6,23 @@ import "std/encoding/json"
 // Supports lazy range-based loading via capability-isolated `Dir.read_range`
 // so multi-hundred-MB bf16 checkpoints load tensor-by-tensor with 0 RC leaks.
 
+// Metadata directory entry for ONE tensor inside a `.safetensors` checkpoint file.
 type SafeTensorInfo struct {
-	name      str
-	dtype     str
-	shape     []i64
-	data_off  i64 // byte offset relative to start of file
-	data_len  i64 // byte length
+	name      str   // Tensor key name (e.g. "model.layers.0.self_attn.q_proj.weight")
+	dtype     str   // Element type tag: "F32", "BF16", or "F16"
+	shape     []i64 // Logical dimensions (e.g. [out_dim, in_dim] for 2D linear weights)
+	data_off  i64   // Absolute byte offset from the start of the `.safetensors` file
+	data_len  i64   // Byte length of this tensor's raw binary payload
 }
 
+// Opened `.safetensors` file index (parsed from the leading JSON header without loading weights into RAM).
 type SafeTensorsFile struct {
-	rel_path    str
-	header_size i64
-	data_base   i64
-	file_size   i64
-	names       []str
-	tensors     Map[str, SafeTensorInfo]
+	rel_path    str                      // Relative path inside the sandboxed `Dir` capability
+	header_size i64                      // Byte size of the JSON metadata header
+	data_base   i64                      // File byte offset where raw binary tensor payloads begin (`8 + header_size`)
+	file_size   i64                      // Total file size in bytes (used for SMT-proven bounds checks)
+	names       []str                    // Ordered list of all tensor names in this file
+	tensors     Map[str, SafeTensorInfo] // Fast name -> metadata lookup for lazy `Dir.read_range` loading
 }
 
 // Proven byte-range bounds guard for Safetensors tensor slices.

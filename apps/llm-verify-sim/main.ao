@@ -1,0 +1,215 @@
+package main
+
+import "../../packages/llm"
+
+// Track 2: Deterministic & Verifiable Distributed AI Inference Demo
+// Runs natively (`aionc run`) AND under deterministic fault-injection (`aionc sim`):
+//   1. Local bit-exact parity (`model_forward_token` == `forward_with_receipt` + Ed25519 receipt)
+//   2. 2-Node distributed pipeline parallelism over `Net` (Node 0: layers 0..1, Node 1: layers 2..3)
+//      surviving simulated packet drops & latency with 100% bit-exact `trace_root` parity
+//   3. Zero-ZK 1-layer fraud proof: bisecting a tampered layer in O(log2(L)) steps and catching
+//      the cheating worker by re-executing ONLY that single disputed layer (0 Perceus RC leaks).
+
+func run_stage1_worker(gpu GPU, net Net, clk Clock, m TransformerModel, lfd i64) i64 {
+	var kv PagedKVCache = llm.new_paged_kv_cache(m.cfg.n_layers, m.cfg.n_kv_heads, m.cfg.head_dim, 8, 8)
+	var seq SeqKVTable = llm.new_seq_kv(1)
+	var running i64 = 1
+	for running == 1 {
+		cfd := net.accept_timeout(lfd, 2000)
+		if cfd < 0 {
+			continue
+		}
+		req := net.read(cfd, 4096)
+		if len(req) == 0 {
+			_ = net.close(cfd)
+			continue
+		}
+		if req == "STOP" {
+			_ = net.write(cfd, "BYE")
+			_ = net.close(cfd)
+			_ = net.close(lfd)
+			running = 0
+			continue
+		}
+		// Wire format: STAGE1|<pos>|<hex_f32_hidden>
+		if len(req) > 7 && str_slice(req, 0, 7) == "STAGE1|" {
+			rest := str_slice(req, 7, len(req))
+			sep := str_find(rest, "|")
+			if sep > 0 {
+				pos := str_to_i64(str_slice(rest, 0, sep))
+				hex_in := str_slice(rest, sep + 1, len(rest))
+				h_in := llm.decode_f32_hex(hex_in)
+				// Run ONLY layers [2, 4) on Node 1 + final_logits
+				h_out, lhashes := llm.model_forward_layer_range(gpu, m, 2, 4, mut kv, mut seq, h_in, pos)
+				logits := llm.model_final_logits(gpu, m, h_out)
+				out_tok := llm.argmax_logits(logits)
+				lh := llm.hash_f32_bits(logits)
+				resp := "OK|" + i64_to_str(out_tok) + "|" + lhashes[0] + "|" + lhashes[1] + "|" + lh
+				_ = net.write(cfd, resp)
+			}
+			_ = net.close(cfd)
+			continue
+		}
+		_ = net.close(cfd)
+	}
+	_ = clk.now_ms()
+	return 0
+}
+
+func main(os OS) i64 {
+	io := os.io()
+	gpu := os.gpu()
+	_ = gpu.set_deterministic(1)
+	net := os.net()
+	clk := os.clock()
+	sp := os.spawn()
+
+	// Build a deterministic 4-layer GQA + RoPE + QK-Norm + SwiGLU Transformer
+	m := llm.build_verifiable_demo_model(4, 2026)
+	model_hash := llm.hash_model_weights(m)
+	prompt_hash := sha256_hex("verify:deterministic-aion-llm")
+	worker_a_seed := "1111111111111111111111111111111111111111111111111111111111111111"
+	worker_b_seed := "2222222222222222222222222222222222222222222222222222222222222222"
+
+	// --- 1. Local Bit-Exact Parity (model_forward_token == forward_with_receipt) ---
+	var kv_ref PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
+	var seq_ref SeqKVTable = llm.new_seq_kv(1)
+	logits_ref := llm.model_forward_token(gpu, m, mut kv_ref, mut seq_ref, 5, 0)
+
+	var kv_a PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
+	var seq_a SeqKVTable = llm.new_seq_kv(2)
+	logits_a, receipt_a := llm.forward_with_receipt(gpu, m, mut kv_a, mut seq_a, 5, 0, model_hash, prompt_hash, worker_a_seed)
+
+	assert(llm.hash_f32_bits(logits_ref) == llm.hash_f32_bits(logits_a))
+	assert(llm.verify_inference_receipt(receipt_a))
+
+	// Run a second independent local pass -> identical trace_root & token
+	var kv_a2 PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
+	var seq_a2 SeqKVTable = llm.new_seq_kv(3)
+	_, receipt_a2 := llm.forward_with_receipt(gpu, m, mut kv_a2, mut seq_a2, 5, 0, model_hash, prompt_hash, worker_a_seed)
+	assert(receipt_a.trace_root == receipt_a2.trace_root)
+	assert(receipt_a.out_token == receipt_a2.out_token)
+
+	// --- 2. Bit-Exact 2-Node Distributed Pipeline over Net (surviving sim packet drops!) ---
+	lfd := net.listen(0)
+	port := net.port(lfd)
+	m_node1 := llm.build_verifiable_demo_model(4, 2026)
+	h_node1 := sp.run(func() i64 {
+		return run_stage1_worker(gpu, net, clk, m_node1, lfd)
+	})
+
+	// Node 0 runs embedding + layers [0, 2), encodes exact IEEE-754 bits, streams to Node 1
+	var kv_n0 PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
+	var seq_n0 SeqKVTable = llm.new_seq_kv(4)
+	h0 := llm.model_embed_token(m, 5, 0)
+	eh := llm.hash_f32_bits(h0)
+	h_mid, s0_hashes := llm.model_forward_layer_range(gpu, m, 0, 2, mut kv_n0, mut seq_n0, h0, 0)
+	wire_msg := "STAGE1|0|" + llm.encode_f32_hex(h_mid)
+
+	var dist_reply str = ""
+	var tries i64 = 0
+	for len(dist_reply) == 0 && tries < 30 {
+		fd := net.connect("127.0.0.1", port)
+		if fd >= 0 {
+			_ = net.write(fd, wire_msg)
+			dist_reply = net.read(fd, 4096)
+			_ = net.close(fd)
+		}
+		if len(dist_reply) == 0 {
+			_ = clk.sleep_ms(20)
+		}
+		tries = tries + 1
+	}
+	assert(len(dist_reply) > 3 && str_slice(dist_reply, 0, 3) == "OK|")
+
+	// Stop Node 1 cleanly (retry on dropped packets)
+	var stopped i64 = 0
+	tries = 0
+	for stopped == 0 && tries < 30 {
+		sfd := net.connect("127.0.0.1", port)
+		if sfd < 0 {
+			stopped = 1
+		} else {
+			_ = net.write(sfd, "STOP")
+			sr := net.read(sfd, 64)
+			_ = net.close(sfd)
+			if sr == "BYE" {
+				stopped = 1
+			}
+		}
+		if stopped == 0 {
+			_ = clk.sleep_ms(20)
+		}
+		tries = tries + 1
+	}
+	_ = sp.join(h_node1)
+
+	// Parse Node 1's stage response: OK|<tok>|<h2_hash>|<h3_hash>|<logits_hash>
+	r1 := str_slice(dist_reply, 3, len(dist_reply))
+	p1 := str_find(r1, "|")
+	assert(p1 > 0)
+	dist_tok := str_to_i64(str_slice(r1, 0, p1))
+	r2 := str_slice(r1, p1 + 1, len(r1))
+	p2 := str_find(r2, "|")
+	assert(p2 > 0)
+	h2_hash := str_slice(r2, 0, p2)
+	r3 := str_slice(r2, p2 + 1, len(r2))
+	p3 := str_find(r3, "|")
+	assert(p3 > 0)
+	h3_hash := str_slice(r3, 0, p3)
+	dist_logits_hash := str_slice(r3, p3 + 1, len(r3))
+
+	var dist_layer_hashes []str = make([]str, 4)
+	dist_layer_hashes[0] = s0_hashes[0]
+	dist_layer_hashes[1] = s0_hashes[1]
+	dist_layer_hashes[2] = h2_hash
+	dist_layer_hashes[3] = h3_hash
+
+	dist_trace_root := llm.compute_trace_root(model_hash, prompt_hash, 5, 0, eh, dist_layer_hashes, dist_logits_hash, dist_tok)
+
+	// BIT-EXACT PARITY ASSERTION: 1-node local == 2-node distributed pipeline!
+	assert(dist_tok == receipt_a.out_token)
+	assert(dist_logits_hash == receipt_a.logits_hash)
+	assert(dist_trace_root == receipt_a.trace_root)
+	var li i64 = 0
+	for li < 4 {
+		assert(dist_layer_hashes[li] == receipt_a.layer_hashes[li])
+		li = li + 1
+	}
+
+	// --- 3. Zero-ZK 1-Layer Fraud Proof (Catch a Cheating Worker in O(log2(L)) steps) ---
+	// Dishonest Worker B perturbs a single weight in layer 2 (simulating cheap/corrupted execution)
+	var m_cheat TransformerModel = llm.build_verifiable_demo_model(4, 2026)
+	var bad_l2 LayerWeights = m_cheat.layers[2]
+	var bad_w []f32 = bad_l2.wo.f32_w
+	bad_w[0] = bad_w[0] + 0.05
+	bad_l2.wo = llm.make_linear_f32(bad_l2.wo.rows, bad_l2.wo.cols, bad_w)
+	var bad_layers []LayerWeights = m_cheat.layers
+	bad_layers[2] = bad_l2
+	m_cheat.layers = bad_layers
+
+	var kv_b PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
+	var seq_b SeqKVTable = llm.new_seq_kv(5)
+	_, receipt_b := llm.forward_with_receipt(gpu, m_cheat, mut kv_b, mut seq_b, 5, 0, model_hash, prompt_hash, worker_b_seed)
+	assert(llm.verify_inference_receipt(receipt_b))
+	assert(receipt_a.trace_root != receipt_b.trace_root)
+
+	// Binary-search the layer hashes in O(log2(4)) = 2 steps to pinpoint layer 2!
+	disputed_layer, bisect_steps := llm.bisect_dispute_layer(receipt_a.layer_hashes, receipt_b.layer_hashes)
+	assert(disputed_layer == 2)
+	assert(bisect_steps == 2)
+
+	// Adjudicator re-executes ONLY layer 2 on the agreed pre-layer activation `h_mid`!
+	var kv_adj PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
+	var seq_adj SeqKVTable = llm.new_seq_kv(6)
+	verdict := llm.verify_single_layer_fraud(gpu, m, disputed_layer, mut kv_adj, mut seq_adj, h_mid, 0, receipt_a.layer_hashes[disputed_layer], receipt_b.layer_hashes[disputed_layer])
+	assert(verdict == 1) // 1 => Worker A honest, Worker B mathematically proven to have cheated on layer 2!
+
+	io.println("VERIFIABLE_LLM_OK token=" + i64_to_str(dist_tok) +
+		" trace_root=" + str_slice(dist_trace_root, 0, 16) +
+		" pipeline_parity=EXACT" +
+		" fraud_layer=" + i64_to_str(disputed_layer) +
+		" bisect_steps=" + i64_to_str(bisect_steps) +
+		" verdict=WORKER_B_SLASHED")
+	return 0
+}

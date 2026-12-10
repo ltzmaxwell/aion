@@ -29,18 +29,23 @@ func grpo_next_step(step i64) i64
 	return step + 1
 }
 
+// Low-Rank Adaptation (LoRA) side-branch attached to the model's final output head (`lm_head`).
+// Instead of updating all millions of base weights during RLVR post-training, LoRA freezes the base
+// model and learns two tiny low-rank matrices A [rank, d_in] and B [d_out, rank]:
+//   total_logits = base_logits + (alpha / rank) * (B @ (A @ xf))
+// Because B is initialized to all zeros, step 0 matches the base model with 0.000000 drift!
 type LoRAHeadAdapter struct {
-	d_in   i64
-	d_out  i64
-	rank   i64
-	scale  f32 // alpha / rank
-	step   i64
-	a_w    []f32 // [rank, d_in]
-	b_w    []f32 // [d_out, rank]
-	a_m    []f32 // AdamW 1st moment for A
-	a_v    []f32 // AdamW 2nd moment for A
-	b_m    []f32 // AdamW 1st moment for B
-	b_v    []f32 // AdamW 2nd moment for B
+	d_in   i64   // Hidden vector width entering the LM head (`cfg.hidden_size`)
+	d_out  i64   // Output vocabulary size (`cfg.vocab_size`)
+	rank   i64   // Bottleneck rank (e.g. 8) — much smaller than d_in / d_out for fast updates
+	scale  f32   // Constant multiplier `alpha / rank` controlling adapter step magnitude
+	step   i64   // Monotonic AdamW optimization step counter (starts at 0)
+	a_w    []f32 // [rank, d_in]  Down-projection matrix A (compresses hidden vector to `rank`)
+	b_w    []f32 // [d_out, rank] Up-projection matrix B (expands `rank` to vocab logit deltas; starts at 0)
+	a_m    []f32 // [rank, d_in]  AdamW 1st moment (momentum) for A
+	a_v    []f32 // [rank, d_in]  AdamW 2nd moment (squared gradient EMA) for A
+	b_m    []f32 // [d_out, rank] AdamW 1st moment (momentum) for B
+	b_v    []f32 // [d_out, rank] AdamW 2nd moment (squared gradient EMA) for B
 }
 
 // Deterministic LoRA initialization (small deterministic Kaiming-like A, zero B so initial delta == 0).

@@ -248,16 +248,17 @@ type TrainLayer struct {
 	v_w_down []f32
 }
 
-// Full multi-layer Decoder-Only Transformer:
+// Full multi-layer Decoder-Only Transformer with its AdamW optimizer state:
 //   Input ID -> tok_emb -> layers[0..L-1] -> final_norm -> lm_head -> next-token logits.
 type TrainableTransformer struct {
-	cfg        ModelConfig
-	step       i64
-	tok_emb    []f32 // [V, D]
-	layers     []TrainLayer
-	final_norm []f32 // [D]
-	lm_head    []f32 // [V, D]
+	cfg        ModelConfig  // Architecture hyperparameters (layers, width, heads, vocab size)
+	step       i64          // Total optimization steps completed so far (used for AdamW bias correction)
+	tok_emb    []f32        // [V, D] Token embedding lookup table (row `tok` = input vector for token `tok`)
+	layers     []TrainLayer // [L]    Stack of L Transformer blocks (each has Attention + SwiGLU MLP + AdamW state)
+	final_norm []f32        // [D]    Final RMSNorm gain applied after layer L-1
+	lm_head    []f32        // [V, D] Output projection converting hidden vector [D] -> vocab scores [V]
 
+	// AdamW 1st (momentum `m`) and 2nd (squared gradient EMA `v`) moments for top-level tensors:
 	m_tok_emb    []f32
 	v_tok_emb    []f32
 	m_final_norm []f32
@@ -266,64 +267,70 @@ type TrainableTransformer struct {
 	v_lm_head    []f32
 }
 
+// Gradient tensors (`dLoss / dWeight`) for ONE Transformer block, matching every parameter in `TrainLayer`.
 type LayerGrads struct {
-	d_norm1  []f32
-	d_wq     []f32
-	d_wk     []f32
-	d_wv     []f32
-	d_wo     []f32
-	d_norm2  []f32
-	d_w_gate []f32
-	d_w_up   []f32
-	d_w_down []f32
+	d_norm1  []f32 // [D]          Gradient for pre-attention RMSNorm gain
+	d_wq     []f32 // [q_dim, D]   Gradient for Query projection matrix
+	d_wk     []f32 // [kv_dim, D]  Gradient for Key projection matrix
+	d_wv     []f32 // [kv_dim, D]  Gradient for Value projection matrix
+	d_wo     []f32 // [D, q_dim]   Gradient for attention output projection matrix
+	d_norm2  []f32 // [D]          Gradient for pre-MLP RMSNorm gain
+	d_w_gate []f32 // [I, D]       Gradient for SwiGLU gate projection
+	d_w_up   []f32 // [I, D]       Gradient for SwiGLU up projection
+	d_w_down []f32 // [D, I]       Gradient for SwiGLU down projection
 }
 
+// Complete set of parameter gradients produced by `train_backward` for one training batch.
 type ModelGrads struct {
-	d_tok_emb    []f32
-	layers       []LayerGrads
-	d_final_norm []f32
-	d_lm_head    []f32
+	d_tok_emb    []f32        // [V, D] Accumulated embedding gradients (scatter-added by input token ID)
+	layers       []LayerGrads // [L]    Gradients for layers 0 .. L-1
+	d_final_norm []f32        // [D]    Gradient for final RMSNorm gain
+	d_lm_head    []f32        // [V, D] Gradient for LM head classifier
 }
 
+// Intermediate activations saved during `train_forward` for ONE layer so `train_backward`
+// can compute exact chain-rule derivatives without recomputing the forward pass.
 type LayerCache struct {
-	x_in       []f32 // [M, D]
-	x_norm1    []f32 // [M, D]
-	inv_rms1   []f32 // [M]
-	q_rot      []f32 // [M, q_dim]
-	k_rot      []f32 // [M, kv_dim]
-	v          []f32 // [M, kv_dim]
-	attn_probs []f32 // [B * H, T, T]
-	attn_ctx   []f32 // [M, q_dim]
-	h_mid      []f32 // [M, D]
-	h_norm2    []f32 // [M, D]
-	inv_rms2   []f32 // [M]
-	gate_pre   []f32 // [M, I]
-	up_pre     []f32 // [M, I]
-	silu_gate  []f32 // [M, I]
-	mlp_mid    []f32 // [M, I]
+	x_in       []f32 // [M, D]       Block input vector entering layer `l`
+	x_norm1    []f32 // [M, D]       Post-RMSNorm input feeding Q, K, V projections
+	inv_rms1   []f32 // [M]          Saved 1/RMS per token for exact RMSNorm backward
+	q_rot      []f32 // [M, q_dim]   RoPE-rotated Queries entering causal attention
+	k_rot      []f32 // [M, kv_dim]  RoPE-rotated Keys entering causal attention
+	v          []f32 // [M, kv_dim]  Value vectors entering causal attention
+	attn_probs []f32 // [B*H, T, T]  Post-softmax causal attention weight matrix
+	attn_ctx   []f32 // [M, q_dim]   Attention weighted-value output before `wo` projection
+	h_mid      []f32 // [M, D]       Hidden state after attention residual (`x_in + attn_out`)
+	h_norm2    []f32 // [M, D]       Post-RMSNorm state feeding SwiGLU gate & up projections
+	inv_rms2   []f32 // [M]          Saved 1/RMS per token for pre-MLP RMSNorm backward
+	gate_pre   []f32 // [M, I]       Linear output of `w_gate` before SiLU activation
+	up_pre     []f32 // [M, I]       Linear output of `w_up`
+	silu_gate  []f32 // [M, I]       `SiLU(gate_pre)`
+	mlp_mid    []f32 // [M, I]       `silu_gate * up_pre` entering `w_down`
 }
 
+// Complete forward activation tape across all layers + final output logits for one mini-batch.
 type ForwardCache struct {
-	batch         i64
-	seq_len       i64
-	input_ids     []i64
-	layers        []LayerCache
-	final_in      []f32 // [M, D]
-	final_norm    []f32 // [M, D]
-	final_inv_rms []f32 // [M]
-	logits        []f32 // [M, V]
+	batch         i64          // B: number of sequences in this mini-batch
+	seq_len       i64          // T: tokens per sequence
+	input_ids     []i64        // [M] Flattened input token IDs (needed for embedding backward scatter-add)
+	layers        []LayerCache // [L] Saved per-layer intermediate activations
+	final_in      []f32        // [M, D] Hidden state exiting layer L-1
+	final_norm    []f32        // [M, D] Output of final RMSNorm entering `lm_head`
+	final_inv_rms []f32        // [M]    Saved 1/RMS for final RMSNorm backward
+	logits        []f32        // [M, V] Predicted raw next-token scores for every position
 }
 
+// Optimizer & learning-rate schedule hyperparameters for AdamW + Cosine decay.
 type TrainConfig struct {
-	lr            f32
-	min_lr        f32
-	weight_decay  f32
-	beta1         f32
-	beta2         f32
-	eps           f32
-	grad_clip     f32
-	warmup_steps  i64
-	total_steps   i64
+	lr            f32 // Peak learning rate (reached at end of linear warmup)
+	min_lr        f32 // Floor learning rate at the end of cosine decay
+	weight_decay  f32 // Decoupled L2 weight decay applied to 2D linear matrices (e.g. 0.01)
+	beta1         f32 // Exponential decay rate for 1st moment `m` (standard: 0.9)
+	beta2         f32 // Exponential decay rate for 2nd moment `v` (standard: 0.999)
+	eps           f32 // Numerical stability floor in denominator `sqrt(vhat) + eps` (1e-8)
+	grad_clip     f32 // Max allowed global L2 gradient norm before proportional rescaling (e.g. 1.0)
+	warmup_steps  i64 // Number of initial steps ramping LR linearly from 0 -> `lr`
+	total_steps   i64 // Total planned training steps for cosine decay curve
 }
 
 // Pure functional SplitMix64 step returning (non-negative rand i64, next_state).
@@ -569,16 +576,21 @@ func rope_batch_apply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i
 		return out
 	}
 	half := head_dim / 2
-	// Precompute cos/sin table [seq_len, half] once per call
+	// Precompute inverse frequencies [half] once, then cos/sin table [seq_len, half]
+	var freqs []f32 = make([]f32, half)
+	var jf i64 = 0
+	for jf < half {
+		exp_arg := f32(2 * jf) / f32(head_dim)
+		freqs[jf] = 1.0 / pow(theta, exp_arg)
+		jf++
+	}
 	var cos_tab []f32 = make([]f32, seq_len * half)
 	var sin_tab []f32 = make([]f32, seq_len * half)
 	var t i64 = 0
 	for t < seq_len {
 		var j i64 = 0
 		for j < half {
-			exp_arg := f32(2 * j) / f32(head_dim)
-			freq := 1.0 / pow(theta, exp_arg)
-			angle := f32(t) * freq
+			angle := f32(t) * freqs[j]
 			cos_tab[t * half + j] = cos(angle)
 			sin_tab[t * half + j] = sin(angle) * dir
 			j++
@@ -768,6 +780,8 @@ func causal_attn_backward(
 	if total_bh <= 0 {
 		return d_q_rot, d_k_rot, d_v
 	}
+	// Reusable scratch buffer hoisted out of inner loops (0 per-position heap allocations!)
+	var dp_row []f32 = make([]f32, seq_len)
 
 	var b i64 = 0
 	for b < batch
@@ -786,7 +800,6 @@ func causal_attn_backward(
 				{
 					qrow := b * seq_len + tq
 					qbase := (qrow * n_heads + h) * head_dim
-					var dp_row []f32 = make([]f32, tq + 1)
 					var row_dot f32 = 0.0
 					var tk i64 = 0
 					for tk <= tq
@@ -902,8 +915,10 @@ func train_forward(gpu GPU, tm TrainableTransformer, input_ids []i64, batch i64,
 			k_rot = rope_batch_apply(k_raw, batch, seq_len, KVH, HD, cfg.rope_theta, 1.0)
 		}
 
-		// Causal Multi-Head Attention forward
-		attn_probs, attn_ctx := causal_attn_forward(q_rot, k_rot, v, batch, seq_len, H, KVH, HD)
+		// Causal Multi-Head Attention forward (multi-core Apple Accelerate/AMX fast path)
+		var attn_probs []f32 = make([]f32, total_bh * seq_len * seq_len)
+		var attn_ctx []f32 = make([]f32, M * q_dim)
+		_ = gpu.causal_attn_fwd(q_rot, k_rot, v, attn_probs, attn_ctx, batch, seq_len, H, KVH, HD)
 
 		attn_out := gpu.sgemm_nt(M, D, q_dim, attn_ctx, lw.wo)
 		h_mid := add_slices_f32(x_in, attn_out)
@@ -1099,8 +1114,11 @@ func train_backward(gpu GPU, tm TrainableTransformer, fc ForwardCache, dlogits [
 		d_wo := gpu.sgemm_tn(D, q_dim, M, d_attn_out, lc.attn_ctx)
 		d_attn_ctx := gpu.sgemm(M, q_dim, D, d_attn_out, lw.wo)
 
-		// Causal Multi-Head Attention backward
-		d_q_rot, d_k_rot, d_v := causal_attn_backward(d_attn_ctx, lc.q_rot, lc.k_rot, lc.v, lc.attn_probs, batch, seq_len, H, KVH, HD)
+		// Causal Multi-Head Attention backward (multi-core race-free Apple Accelerate/AMX fast path)
+		var d_q_rot []f32 = make([]f32, M * q_dim)
+		var d_k_rot []f32 = make([]f32, M * kv_dim)
+		var d_v []f32 = make([]f32, M * kv_dim)
+		_ = gpu.causal_attn_bwd(d_attn_ctx, lc.q_rot, lc.k_rot, lc.v, lc.attn_probs, d_q_rot, d_k_rot, d_v, batch, seq_len, H, KVH, HD)
 
 		// RoPE inverse (exact transpose) backward
 		var d_q []f32 = d_q_rot
@@ -1268,7 +1286,7 @@ func cosine_lr_at_step(tc TrainConfig, step i64) f32 {
 	return tc.min_lr + coeff * (tc.lr - tc.min_lr)
 }
 
-func train_adamw_step(mut tm TrainableTransformer, g ModelGrads, tc TrainConfig, lr f32) f32 {
+func train_adamw_step(gpu GPU, mut tm TrainableTransformer, g ModelGrads, tc TrainConfig, lr f32) f32 {
 	if tm.step < 0 {
 		tm.step = 0
 	}
@@ -1281,90 +1299,48 @@ func train_adamw_step(mut tm TrainableTransformer, g ModelGrads, tc TrainConfig,
 	bc1 := 1.0 - pow(tc.beta1, f32(tm.step))
 	bc2 := 1.0 - pow(tc.beta2, f32(tm.step))
 
-	// Update tok_emb, final_norm, lm_head (non-aliasing sequential projections)
-	with mut m := tm.m_tok_emb { adamw_update_m(mut m, g.d_tok_emb, tc.beta1, clip_scale) }
-	with mut v := tm.v_tok_emb { adamw_update_v(mut v, g.d_tok_emb, tc.beta2, clip_scale) }
-	m_tok := tm.m_tok_emb
-	v_tok := tm.v_tok_emb
-	with mut w := tm.tok_emb { adamw_apply_w(mut w, m_tok, v_tok, lr, 0.0, tc.eps, bc1, bc2) }
-
-	with mut m := tm.m_final_norm { adamw_update_m(mut m, g.d_final_norm, tc.beta1, clip_scale) }
-	with mut v := tm.v_final_norm { adamw_update_v(mut v, g.d_final_norm, tc.beta2, clip_scale) }
-	m_fn := tm.m_final_norm
-	v_fn := tm.v_final_norm
-	with mut w := tm.final_norm { adamw_apply_w(mut w, m_fn, v_fn, lr, 0.0, tc.eps, bc1, bc2) }
-
-	with mut m := tm.m_lm_head { adamw_update_m(mut m, g.d_lm_head, tc.beta1, clip_scale) }
-	with mut v := tm.v_lm_head { adamw_update_v(mut v, g.d_lm_head, tc.beta2, clip_scale) }
-	m_lm := tm.m_lm_head
-	v_lm := tm.v_lm_head
-	with mut w := tm.lm_head { adamw_apply_w(mut w, m_lm, v_lm, lr, tc.weight_decay, tc.eps, bc1, bc2) }
+	// Fused single-pass vectorized AdamW updates (zero extra allocations)
+	_ = gpu.adamw_step(tm.tok_emb, tm.m_tok_emb, tm.v_tok_emb, g.d_tok_emb, lr, 0.0, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+	_ = gpu.adamw_step(tm.final_norm, tm.m_final_norm, tm.v_final_norm, g.d_final_norm, lr, 0.0, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+	_ = gpu.adamw_step(tm.lm_head, tm.m_lm_head, tm.v_lm_head, g.d_lm_head, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
 
 	var l i64 = 0
 	for l < len(tm.layers) {
-		var lw TrainLayer = tm.layers[l]
+		lw := tm.layers[l]
 		gl := g.layers[l]
-
-		with mut m := lw.m_norm1 { adamw_update_m(mut m, gl.d_norm1, tc.beta1, clip_scale) }
-		with mut v := lw.v_norm1 { adamw_update_v(mut v, gl.d_norm1, tc.beta2, clip_scale) }
-		mn1 := lw.m_norm1
-		vn1 := lw.v_norm1
-		with mut w := lw.norm1 { adamw_apply_w(mut w, mn1, vn1, lr, 0.0, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_wq { adamw_update_m(mut m, gl.d_wq, tc.beta1, clip_scale) }
-		with mut v := lw.v_wq { adamw_update_v(mut v, gl.d_wq, tc.beta2, clip_scale) }
-		mwq := lw.m_wq
-		vwq := lw.v_wq
-		with mut w := lw.wq { adamw_apply_w(mut w, mwq, vwq, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_wk { adamw_update_m(mut m, gl.d_wk, tc.beta1, clip_scale) }
-		with mut v := lw.v_wk { adamw_update_v(mut v, gl.d_wk, tc.beta2, clip_scale) }
-		mwk := lw.m_wk
-		vwk := lw.v_wk
-		with mut w := lw.wk { adamw_apply_w(mut w, mwk, vwk, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_wv { adamw_update_m(mut m, gl.d_wv, tc.beta1, clip_scale) }
-		with mut v := lw.v_wv { adamw_update_v(mut v, gl.d_wv, tc.beta2, clip_scale) }
-		mwv := lw.m_wv
-		vwv := lw.v_wv
-		with mut w := lw.wv { adamw_apply_w(mut w, mwv, vwv, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_wo { adamw_update_m(mut m, gl.d_wo, tc.beta1, clip_scale) }
-		with mut v := lw.v_wo { adamw_update_v(mut v, gl.d_wo, tc.beta2, clip_scale) }
-		mwo := lw.m_wo
-		vwo := lw.v_wo
-		with mut w := lw.wo { adamw_apply_w(mut w, mwo, vwo, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_norm2 { adamw_update_m(mut m, gl.d_norm2, tc.beta1, clip_scale) }
-		with mut v := lw.v_norm2 { adamw_update_v(mut v, gl.d_norm2, tc.beta2, clip_scale) }
-		mn2 := lw.m_norm2
-		vn2 := lw.v_norm2
-		with mut w := lw.norm2 { adamw_apply_w(mut w, mn2, vn2, lr, 0.0, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_w_gate { adamw_update_m(mut m, gl.d_w_gate, tc.beta1, clip_scale) }
-		with mut v := lw.v_w_gate { adamw_update_v(mut v, gl.d_w_gate, tc.beta2, clip_scale) }
-		mwg := lw.m_w_gate
-		vwg := lw.v_w_gate
-		with mut w := lw.w_gate { adamw_apply_w(mut w, mwg, vwg, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_w_up { adamw_update_m(mut m, gl.d_w_up, tc.beta1, clip_scale) }
-		with mut v := lw.v_w_up { adamw_update_v(mut v, gl.d_w_up, tc.beta2, clip_scale) }
-		mwu := lw.m_w_up
-		vwu := lw.v_w_up
-		with mut w := lw.w_up { adamw_apply_w(mut w, mwu, vwu, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut m := lw.m_w_down { adamw_update_m(mut m, gl.d_w_down, tc.beta1, clip_scale) }
-		with mut v := lw.v_w_down { adamw_update_v(mut v, gl.d_w_down, tc.beta2, clip_scale) }
-		mwd := lw.m_w_down
-		vwd := lw.v_w_down
-		with mut w := lw.w_down { adamw_apply_w(mut w, mwd, vwd, lr, tc.weight_decay, tc.eps, bc1, bc2) }
-
-		with mut ls := tm.layers {
-			ls[l] = lw
-		}
+		_ = gpu.adamw_step(lw.norm1, lw.m_norm1, lw.v_norm1, gl.d_norm1, lr, 0.0, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.wq, lw.m_wq, lw.v_wq, gl.d_wq, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.wk, lw.m_wk, lw.v_wk, gl.d_wk, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.wv, lw.m_wv, lw.v_wv, gl.d_wv, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.wo, lw.m_wo, lw.v_wo, gl.d_wo, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.norm2, lw.m_norm2, lw.v_norm2, gl.d_norm2, lr, 0.0, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.w_gate, lw.m_w_gate, lw.v_w_gate, gl.d_w_gate, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.w_up, lw.m_w_up, lw.v_w_up, gl.d_w_up, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(lw.w_down, lw.m_w_down, lw.v_w_down, gl.d_w_down, lr, tc.weight_decay, tc.beta1, tc.beta2, tc.eps, bc1, bc2, clip_scale)
 		l++
 	}
 	return gnorm
+}
+
+// Forward-only loss evaluation (used to measure held-out validation loss without updating weights).
+func train_eval_loss(
+	gpu GPU,
+	tm TrainableTransformer,
+	input_ids []i64,
+	target_ids []i64,
+	batch i64,
+	seq_len i64,
+) f32
+	requires batch > 0 && seq_len > 0
+{
+	m := batch * seq_len
+	v := tm.cfg.vocab_size
+	if m <= 0 || v <= 0 {
+		return 0.0
+	}
+	fc := train_forward(gpu, tm, input_ids, batch, seq_len)
+	loss, _ := cross_entropy_loss_and_grad(fc.logits, target_ids, m, v)
+	return loss
 }
 
 // Single full training step: Forward -> CrossEntropy -> Backward -> AdamW. Returns (loss, grad_norm).
@@ -1388,7 +1364,7 @@ func train_step(
 	fc := train_forward(gpu, tm, input_ids, batch, seq_len)
 	loss, dlogits := cross_entropy_loss_and_grad(fc.logits, target_ids, m, v)
 	grads := train_backward(gpu, tm, fc, dlogits)
-	gnorm := train_adamw_step(mut tm, grads, tc, lr)
+	gnorm := train_adamw_step(gpu, mut tm, grads, tc, lr)
 	return loss, gnorm
 }
 
@@ -1584,6 +1560,8 @@ func generate_text_with_kv(
 			break
 		}
 		next_id := sample_next_token(logits, sp, mut rng)
+		_, next_rng := train_rng_step(rng)
+		rng = next_rng
 		gen_ids = append(gen_ids, next_id)
 		logits = model_forward_token(gpu, m, mut kv, mut seq, next_id, pos)
 		pos++
