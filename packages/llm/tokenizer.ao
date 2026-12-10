@@ -8,14 +8,17 @@ import "std/encoding/json"
 //   - HuggingFace `tokenizer.json` / vocab + merges loading
 //   - Exact deterministic encode / decode with 0 Perceus RC leaks
 
+// Byte-Pair Encoding (BPE) subword tokenizer:
+// Splits text into raw UTF-8 bytes (IDs 0..255), then iteratively merges the highest-priority
+// adjacent pair (`merge_rank`) until no more merges apply.
 type BPETokenizer struct {
-	vocab_size  i64
-	bos_id      i64
-	eos_id      i64
-	id_to_piece []str
-	piece_to_id Map[str, i64]
-	merge_rank  Map[str, i64] // "left\x00right" -> rank (lower = higher priority)
-	merge_id    Map[str, i64] // "left\x00right" -> merged token id
+	vocab_size  i64           // Total number of tokens in vocabulary (base bytes + merged subwords)
+	bos_id      i64           // Beginning-of-sequence special token ID (-1 if unused)
+	eos_id      i64           // End-of-sequence special token ID (-1 if unused)
+	id_to_piece []str         // [vocab_size] Maps integer token ID -> its string/byte piece
+	piece_to_id Map[str, i64] // Reverse lookup: string piece -> integer token ID
+	merge_rank  Map[str, i64] // "left\x1fright" -> merge priority rank (smaller number = merge earlier)
+	merge_id    Map[str, i64] // "left\x1fright" -> resulting merged token ID
 }
 
 // Proven token ID bounds guard.

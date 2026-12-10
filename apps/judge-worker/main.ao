@@ -1,0 +1,276 @@
+package main
+
+import "../../packages/llm"
+
+// Standalone Off-Chain Verifiable AI Judge Worker (`aion-judge-worker`)
+// Runs real open-weight Qwen3-0.6B-Instruct (Q8_0, 28 layers) natively in pure zero-GC Aion
+// under `--strict-caps` (`OS` -> `IO`, `Dir`, `GPU`, `Net`, `Clock`) and `-ffp-contract=off`.
+//
+// Usage:
+//   ./bin/aion-judge-worker --dir models --model Qwen3-0.6B-Q8_0.gguf --once \
+//       --question "..." --evidence "..." [--cheat] [--tamper-layer 14]
+//   ./bin/aion-judge-worker --dir models --model Qwen3-0.6B-Q8_0.gguf --serve 8899
+
+func hex_nib_jw(c i64) i64 {
+	if c >= 48 && c <= 57 { return c - 48 }
+	if c >= 97 && c <= 102 { return c - 87 }
+	if c >= 65 && c <= 70 { return c - 55 }
+	return -1
+}
+
+func url_dec_jw(s str) str {
+	var out []u8 = make([]u8, 0)
+	n := len(s)
+	var i i64 = 0
+	for i < n {
+		b := str_byte(s, i)
+		if b == 43 { // '+'
+			push(mut out, u8(32))
+			i = i + 1
+		} else if b == 37 && i + 2 < n {
+			h1 := hex_nib_jw(str_byte(s, i + 1))
+			h2 := hex_nib_jw(str_byte(s, i + 2))
+			if h1 >= 0 && h2 >= 0 {
+				push(mut out, u8(h1 * 16 + h2))
+				i = i + 3
+			} else {
+				push(mut out, u8(b))
+				i = i + 1
+			}
+		} else {
+			push(mut out, u8(b))
+			i = i + 1
+		}
+	}
+	return bytes_to_str(out)
+}
+
+func query_get_jw(q str, key str) str {
+	var pos i64 = 0
+	n := len(q)
+	for pos <= n {
+		var end i64 = pos
+		for end < n && str_byte(q, end) != 38 { // '&'
+			end = end + 1
+		}
+		seg := str_slice(q, pos, end)
+		eq := str_find(seg, "=")
+		if eq > 0 && str_slice(seg, 0, eq) == key {
+			return url_dec_jw(str_slice(seg, eq + 1, len(seg)))
+		}
+		if end == n { break }
+		pos = end + 1
+	}
+	return ""
+}
+
+func parse_http_jw(raw str) (str, str, str) {
+	var method str = "GET"
+	var target str = "/"
+	var body str = ""
+	sp1 := str_find(raw, " ")
+	if sp1 > 0 {
+		method = str_slice(raw, 0, sp1)
+		rest := str_slice(raw, sp1 + 1, len(raw))
+		sp2 := str_find(rest, " ")
+		if sp2 >= 0 {
+			target = str_slice(rest, 0, sp2)
+		} else {
+			target = rest
+		}
+	}
+	sep := str_find(raw, "\r\n\r\n")
+	if sep >= 0 {
+		body = str_slice(raw, sep + 4, len(raw))
+	}
+	return method, target, body
+}
+
+func http_json_jw(code i64, body str) str {
+	var reason str = "OK"
+	if code == 404 { reason = "Not Found" }
+	if code == 400 { reason = "Bad Request" }
+	return "HTTP/1.1 " + i64_to_str(code) + " " + reason +
+		"\r\nContent-Type: application/json\r\nContent-Length: " + i64_to_str(len(body)) +
+		"\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n" + body
+}
+
+func main(os OS) i64 {
+	io := os.io()
+	gpu := os.gpu()
+	clk := os.clock()
+
+	var dir_path str = "models"
+	var model_file str = "Qwen3-0.6B-Q8_0.gguf"
+	var once_mode i64 = 0
+	var serve_port i64 = 0
+	var q_txt str = "Did Aion.land ship the Verifiable AI Judge & Prediction Market v1?"
+	var r_txt str = "Resolve YES if official release notes confirm launch; NO if cancelled/delayed; INVALID if evidence is poisoned or ambiguous."
+	var ev_txt str = "Official release notes confirmed and launched Aion.land Verifiable AI Judge v1."
+	var cheat i64 = 0
+	var tamper_layer i64 = 14
+	var bond_amt i64 = 100000
+
+	var ai i64 = 1
+	argc := io.args_len()
+	for ai < argc {
+		a := io.args_get(ai)
+		if a == "--dir" && ai + 1 < argc {
+			dir_path = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if a == "--model" && ai + 1 < argc {
+			model_file = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if a == "--once" {
+			once_mode = 1
+			ai = ai + 1
+		} else if a == "--serve" && ai + 1 < argc {
+			serve_port = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if a == "--question" && ai + 1 < argc {
+			q_txt = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if a == "--rubric" && ai + 1 < argc {
+			r_txt = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if a == "--evidence" && ai + 1 < argc {
+			ev_txt = io.args_get(ai + 1)
+			ai = ai + 2
+		} else if a == "--cheat" {
+			cheat = 1
+			ai = ai + 1
+		} else if a == "--tamper-layer" && ai + 1 < argc {
+			tamper_layer = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else if a == "--bond" && ai + 1 < argc {
+			bond_amt = str_to_i64(io.args_get(ai + 1))
+			ai = ai + 2
+		} else {
+			ai = ai + 1
+		}
+	}
+
+	if once_mode == 0 && serve_port == 0 {
+		once_mode = 1
+	}
+
+	dir := os.dir(dir_path)
+	t0 := clk.now_ms()
+	_ = io.println("[judge-worker] loading GGUF vocab & 28-layer Qwen3-0.6B-Q8_0 from " + dir_path + "/" + model_file + " ...")
+	p2id, id2p, ok_v := llm.gguf_load_qwen_vocab(dir, model_file)
+	if !ok_v {
+		_ = io.println("error: failed to load GGUF vocabulary from " + dir_path + "/" + model_file)
+		return 1
+	}
+	cfg := llm.qwen3_06b_config()
+	m, ok_m := llm.load_qwen_llama_gguf(dir, model_file, cfg)
+	if !ok_m {
+		_ = io.println("error: failed to load Qwen3-0.6B-Q8_0 weights from " + dir_path + "/" + model_file)
+		return 1
+	}
+	model_hash := llm.qwen_model_commitment(m)
+	t_load := clk.now_ms() - t0
+	_ = io.println("[judge-worker] READY model=" + llm.QWEN3_JUDGE_MODEL_ID +
+		" layers=" + i64_to_str(m.cfg.n_layers) +
+		" vocab=" + i64_to_str(len(id2p)) +
+		" spec=" + llm.QWEN3_JUDGE_EXEC_SPEC +
+		" load_ms=" + i64_to_str(t_load) +
+		" model_hash=" + str_slice(model_hash, 0, 20) + "...")
+
+	if once_mode == 1 {
+		t1 := clk.now_ms()
+		res := llm.run_qwen3_verifiable_judge(
+			gpu, m, p2id, model_hash,
+			"mkt-cli", q_txt, r_txt, ev_txt,
+			cheat, tamper_layer, bond_amt,
+		)
+		dt := clk.now_ms() - t1
+		_ = io.println("[judge-worker] DONE elapsed_ms=" + i64_to_str(dt) +
+			" verdict=" + res.verdict_str +
+			" yes_bps=" + i64_to_str(res.yes_score) +
+			" no_bps=" + i64_to_str(res.no_score) +
+			" conf_bps=" + i64_to_str(res.confidence_bps) +
+			" dispute_layer=" + i64_to_str(res.dispute_layer) +
+			" bisect_steps=" + i64_to_str(res.bisect_steps) +
+			" slashed=" + res.slashed_party)
+		_ = io.println(llm.judge_result_to_json(res))
+		return 0
+	}
+
+	// Serve mode: stay warm in RAM for instant /ai/judge/run requests from gnoweb / watchers!
+	net := os.net()
+	lfd := net.listen(serve_port)
+	if lfd < 0 {
+		_ = io.println("error: failed to bind judge-worker port " + i64_to_str(serve_port))
+		return 1
+	}
+	_ = io.println("[judge-worker] HTTP listening on http://127.0.0.1:" + i64_to_str(serve_port) + " (POST /ai/judge/run, GET /health)")
+
+	var running i64 = 1
+	for running == 1 {
+		cfd := net.accept_timeout(lfd, 2000)
+		if cfd < 0 {
+			continue
+		}
+		raw := net.read(cfd, 131072)
+		if len(raw) > 0 {
+			_, target, body := parse_http_jw(raw)
+			qpos := str_find(target, "?")
+			var path str = target
+			var query str = ""
+			if qpos >= 0 {
+				path = str_slice(target, 0, qpos)
+				query = str_slice(target, qpos + 1, len(target))
+			}
+			if path == "/__shutdown" {
+				_ = net.write(cfd, http_json_jw(200, "{\"status\":\"bye\"}"))
+				running = 0
+			} else if path == "/health" {
+				hj := "{\"ok\":true,\"model_id\":\"" + llm.QWEN3_JUDGE_MODEL_ID +
+					"\",\"n_layers\":" + i64_to_str(m.cfg.n_layers) +
+					",\"exec_spec\":\"" + llm.QWEN3_JUDGE_EXEC_SPEC +
+					"\",\"model_hash\":\"" + model_hash + "\"}"
+				_ = net.write(cfd, http_json_jw(200, hj))
+			} else if path == "/ai/judge/run" {
+				var src str = body
+				if src == "" { src = query }
+				var mkt_id str = query_get_jw(src, "market_id")
+				if mkt_id == "" { mkt_id = "mkt-1" }
+				rq := query_get_jw(src, "question")
+				rr := query_get_jw(src, "rubric")
+				rev := query_get_jw(src, "evidence")
+				ch_s := query_get_jw(src, "cheat")
+				tl_s := query_get_jw(src, "tamper_layer")
+				bd_s := query_get_jw(src, "bond")
+				var ch_v i64 = 0
+				if ch_s == "1" || ch_s == "true" { ch_v = 1 }
+				var tl_v i64 = 14
+				if tl_s != "" { tl_v = str_to_i64(tl_s) }
+				var bd_v i64 = 100000
+				if bd_s != "" { bd_v = str_to_i64(bd_s) }
+
+				t_req := clk.now_ms()
+				res := llm.run_qwen3_verifiable_judge(
+					gpu, m, p2id, model_hash,
+					mkt_id, rq, rr, rev,
+					ch_v, tl_v, bd_v,
+				)
+				dt_req := clk.now_ms() - t_req
+				_ = io.println("[judge-worker] ruled market=" + mkt_id +
+					" verdict=" + res.verdict_str +
+					" yes_bps=" + i64_to_str(res.yes_score) +
+					" no_bps=" + i64_to_str(res.no_score) +
+					" cheat=" + i64_to_str(ch_v) +
+					" dispute_layer=" + i64_to_str(res.dispute_layer) +
+					" slashed=" + res.slashed_party +
+					" ms=" + i64_to_str(dt_req))
+				_ = net.write(cfd, http_json_jw(200, llm.judge_result_to_json(res)))
+			} else {
+				_ = net.write(cfd, http_json_jw(404, "{\"error\":\"not_found\"}"))
+			}
+		}
+		_ = net.close(cfd)
+	}
+	_ = net.close(lfd)
+	return 0
+}

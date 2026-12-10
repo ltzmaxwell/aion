@@ -1,6 +1,21 @@
 package llm
 
+// =============================================================================
 // Formally Proven Paged KV-Cache (M71)
+// =============================================================================
+// WHY A KV-CACHE EXISTS:
+//   When generating token #50, Self-Attention needs the Key (K) and Value (V) vectors
+//   of all previous tokens 0..49. Recomputing them every step would be O(N^2).
+//   Instead, we cache each token's K and V vectors once so each new token is O(N).
+//
+// WHY "PAGED" (vLLM / PagedAttention style):
+//   Like virtual memory in an OS, instead of reserving one giant contiguous buffer per
+//   user request, we split the cache into fixed-size physical "blocks" (each holds
+//   `page_size` tokens). Each sequence (`SeqKVTable`) holds a page table mapping
+//   logical page `pos / page_size` -> physical `block_id`.
+//   Two sequences with the same prompt prefix share the same physical blocks in O(1)
+//   via `refcounts` (`fork_seq_kv`), detaching via Copy-on-Write only when modified!
+//
 // All indexing, stride, GQA head-mapping, and block-pool conservation invariants
 // are statically proved by Aion's QF_NIA + Euclidean div/mod SMT prover.
 
@@ -49,6 +64,7 @@ func gqa_group_ratio(n_q i64, n_kv i64) i64
 	return n_q / n_kv
 }
 
+// Maps query head index `q_head` to its shared KV-head index in Grouped-Query Attention (GQA).
 func gqa_map_head(q_head i64, n_q i64, n_kv i64) i64
 	requires n_q > 0 && n_kv > 0 && n_q >= n_kv && n_q % n_kv == 0
 	requires q_head >= 0 && q_head < n_q
@@ -82,6 +98,7 @@ func kv_ref_inc_safe(rc i64) i64
 	return rc + 1
 }
 
+// Prefix-sharing CoW refcount accounting: decrementing an active refcount never goes negative.
 func kv_ref_dec_safe(rc i64) i64
 	requires rc >= 1
 	ensures  result == rc - 1 && result >= 0
@@ -89,25 +106,30 @@ func kv_ref_dec_safe(rc i64) i64
 	return rc - 1
 }
 
+// Global physical KV-Cache memory pool shared across all concurrent generation requests.
+// Physical layout of `k_pool` and `v_pool` is a 4D flattened tensor:
+//   [n_layers, num_blocks * page_size, n_kv, head_dim]
 type PagedKVCache struct {
-	n_layers   i64
-	n_kv       i64
-	head_dim   i64
-	page_size  i64
-	num_blocks i64
-	used_count i64
-	refcounts  []i64
-	free_stack []i64
-	k_pool     []f32
-	v_pool     []f32
+	n_layers   i64   // Number of Transformer layers cached
+	n_kv       i64   // Number of Key/Value heads per layer (`cfg.n_kv_heads`)
+	head_dim   i64   // Channel width per KV head (`cfg.head_dim`)
+	page_size  i64   // Number of consecutive token slots stored inside one physical block (e.g. 16)
+	num_blocks i64   // Total capacity of the physical block pool
+	used_count i64   // Number of currently allocated physical blocks (always satisfies used + free == num_blocks)
+	refcounts  []i64 // [num_blocks] Number of sequences currently pointing to each block (>1 means shared prefix)
+	free_stack []i64 // Stack of unallocated physical block IDs ready for O(1) pop/push
+	k_pool     []f32 // Flat storage for all cached Key vectors across all layers and blocks
+	v_pool     []f32 // Flat storage for all cached Value vectors across all layers and blocks
 }
 
+// Per-request "page table" mapping logical token positions `0 .. seq_len-1` to physical block IDs.
 type SeqKVTable struct {
-	seq_id  i64
-	seq_len i64
-	blocks  []i64
+	seq_id  i64   // Unique identifier for this generation sequence / request
+	seq_len i64   // Number of tokens currently stored in this sequence's KV cache
+	blocks  []i64 // Page table: `blocks[pos / page_size]` gives the physical `block_id` holding `pos`
 }
 
+// Allocates a fresh PagedKVCache pool with `num_blocks` free physical pages of `page_size` tokens each.
 func new_paged_kv_cache(n_layers i64, n_kv i64, head_dim i64, page_size i64, num_blocks i64) PagedKVCache
 	requires n_layers > 0 && n_kv > 0 && head_dim > 0 && page_size > 0 && num_blocks > 0
 {
@@ -137,6 +159,7 @@ func new_paged_kv_cache(n_layers i64, n_kv i64, head_dim i64, page_size i64, num
 	}
 }
 
+// Returns how many physical KV blocks are currently free (proven: free + used == num_blocks).
 func kv_free_blocks(c PagedKVCache) i64
 	requires c.num_blocks >= 0 && c.used_count >= 0 && c.used_count <= c.num_blocks
 	ensures  result >= 0 && result + c.used_count == c.num_blocks
@@ -144,6 +167,7 @@ func kv_free_blocks(c PagedKVCache) i64
 	return c.num_blocks - c.used_count
 }
 
+// Pops one unused physical block from `free_stack` with refcount=1, or returns -1 if pool is full.
 func kv_alloc_block(mut c PagedKVCache) i64 {
 	nfree := len(c.free_stack)
 	if nfree <= 0 || c.num_blocks <= 0 || c.used_count < 0 || c.used_count >= c.num_blocks {
@@ -160,6 +184,7 @@ func kv_alloc_block(mut c PagedKVCache) i64 {
 	return bid
 }
 
+// Increments the reference count of physical block `bid` so another forked sequence can share it.
 func kv_retain_block(mut c PagedKVCache, bid i64) bool {
 	if bid < 0 || bid >= c.num_blocks {
 		return false
@@ -175,6 +200,7 @@ func kv_retain_block(mut c PagedKVCache, bid i64) bool {
 	return true
 }
 
+// Decrements the reference count of physical block `bid`; returns it to `free_stack` when rc hits 0.
 func kv_release_block(mut c PagedKVCache, bid i64) bool {
 	if bid < 0 || bid >= c.num_blocks {
 		return false
@@ -199,6 +225,7 @@ func kv_release_block(mut c PagedKVCache, bid i64) bool {
 	return true
 }
 
+// Creates an empty page table for a new sequence `seq_id` (0 blocks allocated until first token).
 func new_seq_kv(seq_id i64) SeqKVTable {
 	var blks []i64 = make([]i64, 0)
 	return SeqKVTable{seq_id: seq_id, seq_len: 0, blocks: blks}
@@ -217,6 +244,7 @@ func fork_seq_kv(mut c PagedKVCache, src SeqKVTable, new_seq_id i64) SeqKVTable 
 	return SeqKVTable{seq_id: new_seq_id, seq_len: src.seq_len, blocks: blks}
 }
 
+// Releases all physical blocks held by `seq` (freeing any block whose refcount drops to 0).
 func release_seq_kv(mut c PagedKVCache, mut seq SeqKVTable) {
 	var i i64 = 0
 	for i < len(seq.blocks) {

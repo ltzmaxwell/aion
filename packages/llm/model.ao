@@ -1,36 +1,99 @@
 package llm
 
+// =============================================================================
 // Unified Modern Transformer Inference Engine (M72)
+// =============================================================================
 // Supports Qwen3 / Llama-3 (GQA + RoPE + RMSNorm + QK-Norm + SwiGLU + Paged KV-Cache)
 // and Lyra-326M (RMSNorm + QK-Norm + SwiGLU + 1/sqrt(L) residual + WPE + weight tying),
 // across F32, direct BF16, GGUF Q8_0, and GGUF Q4_0 weights under `caps strict` with 0 leaks.
+//
+// HOW `TransformerModel` AND `LayerWeights` MAP TO THE NEURAL NETWORK FLOW:
+//
+//   Input: single integer `token_id` at sequence position `pos` (0, 1, 2, ...)
+//      │
+//      ▼
+//   [STEP 1: Token Embedding]  <── `TransformerModel.tok_emb`  [vocab_size, hidden_size]
+//      │  Looks up row `token_id` -> vector `x` of length `hidden_size` (C)
+//      │  (If `use_rope == 0`, adds learned position vector `TransformerModel.pos_emb[pos]`)
+//      ▼
+//   ┌─────────────────────────────────────────────────────────────────────────┐
+//   │  REPEATED `cfg.n_layers` TIMES:  for l = 0 .. n_layers-1                │
+//   │  Each iteration uses `lw = TransformerModel.layers[l]` (LayerWeights)   │
+//   │                                                                         │
+//   │   (A) SELF-ATTENTION SUB-LAYER (mixes information across past tokens)   │
+//   │       x ─────────────────────────────────────────────────┐ (residual)   │
+//   │       │                                                  │              │
+//   │       ▼                                                  │              │
+//   │   [RMSNorm]  <── `lw.attn_norm` [hidden_size]            │              │
+//   │       │                                                  │              │
+//   │       ├──► [Q proj] <── `lw.wq` (or split `lw.wqkv`)     │              │
+//   │       │      └─► optional `lw.q_norm` ─► RoPE(pos) ─► Q  │              │
+//   │       ├──► [K proj] <── `lw.wk` (or split `lw.wqkv`)     │              │
+//   │       │      └─► optional `lw.k_norm` ─► RoPE(pos) ─► K ─┼─► save to    │
+//   │       └──► [V proj] <── `lw.wv` (or split `lw.wqkv`) ─► V─┼─► KV-Cache  │
+//   │                                                          │              │
+//   │       ▼  Attention(Q, cached K[0..pos], cached V[0..pos])│              │
+//   │   [Output proj]  <── `lw.wo` [hidden_size, q_dim]        │              │
+//   │       │                                                  │              │
+//   │       ▼                                                  │              │
+//   │   (+) Residual Add:  x = x + proj * resid_scale  ◄───────┘              │
+//   │       │                                                                 │
+//   │   (B) FEED-FORWARD / SwiGLU MLP SUB-LAYER (nonlinear per-token compute) │
+//   │       x ─────────────────────────────────────────────────┐ (residual)   │
+//   │       │                                                  │              │
+//   │       ▼                                                  │              │
+//   │   [RMSNorm]  <── `lw.ffn_norm` [hidden_size]             │              │
+//   │       │                                                  │              │
+//   │       ├──► [Gate proj] <── `lw.w_gate` ─► SiLU() ──┐     │              │
+//   │       └──► [Up proj]   <── `lw.w_up`   ────────────┤(*)  │              │
+//   │                                                    ▼     │              │
+//   │                                            [Down proj] <── `lw.w_down`  │
+//   │                                                    │     │              │
+//   │       ▼                                            ▼     │              │
+//   │   (+) Residual Add:  x = x + down * resid_scale  ◄─┴─────┘              │
+//   └─────────────────────────────────────────────────────────────────────────┘
+//      │  Output vector `x` after all L layers (still length `hidden_size`)
+//      ▼
+//   [STEP 3: Final RMSNorm]  <── `TransformerModel.final_norm` [hidden_size]
+//      │
+//      ▼
+//   [STEP 4: LM Head]        <── `TransformerModel.lm_head`    [vocab_size, hidden_size]
+//      │  (or reuses `tok_emb` when `cfg.tie_word_emb == 1`)
+//      ▼
+//   Output: `logits` [vocab_size] — one raw score per vocabulary token;
+//           highest score (or softmax sample) becomes the NEXT generated token!
 
+// Weight storage format tag for `LinearWeight.mode`:
+// Determines which hardware kernel `linear_forward` dispatches to.
 const (
-	WMODE_F32  i64 = 0
-	WMODE_BF16 i64 = 1
-	WMODE_Q8_0 i64 = 2
-	WMODE_Q4_0 i64 = 3
+	WMODE_F32  i64 = 0 // Uncompressed 32-bit float matrix (`f32_w`, 4 bytes/weight)
+	WMODE_BF16 i64 = 1 // Brain Float 16 raw bytes (`raw_w`, 2 bytes/weight — 2x smaller RAM)
+	WMODE_Q8_0 i64 = 2 // GGUF 8-bit block quantization (`raw_w`, ~1.06 bytes/weight)
+	WMODE_Q4_0 i64 = 3 // GGUF 4-bit block quantization (`raw_w`, ~0.56 bytes/weight)
 )
 
+// Hyperparameters defining a Transformer model's exact shape and architectural dialect.
+// One struct handles Llama-3, Qwen3, Lyra-326M, and our pure-Aion trained models.
 type ModelConfig struct {
-	vocab_size    i64
-	hidden_size   i64
-	inter_size    i64
-	n_layers      i64
-	n_heads       i64
-	n_kv_heads    i64
-	head_dim      i64
-	max_seq_len   i64
-	rms_eps       f32
-	rope_theta    f32
-	use_rope      i64 // 1 = RoPE (Qwen3/Llama-3), 0 = learned WPE (Lyra)
-	use_qk_norm   i64 // 1 = apply Q/K RMSNorm per head
-	fused_qkv     i64 // 1 = fused qkv matrix [3*C, C] (Lyra), 0 = separate q/k/v (Qwen3/Llama-3)
-	resid_scale   f32 // 1.0 for Qwen3/Llama-3, 1/sqrt(n_layers) for Lyra
-	tie_word_emb  i64 // 1 = share tok_emb as lm_head
+	vocab_size    i64 // Number of distinct tokens in the vocabulary (e.g. 65 chars or 151936 BPE)
+	hidden_size   i64 // Width of each token's hidden state vector `x` flowing between layers (C / D)
+	inter_size    i64 // Inner expanded width of the SwiGLU MLP hidden layer (typically ~2.7x–4x hidden_size)
+	n_layers      i64 // Number of stacked Transformer blocks (`len(model.layers)`)
+	n_heads       i64 // Number of Query (Q) attention heads per layer
+	n_kv_heads    i64 // Number of Key/Value (K, V) heads (when < n_heads, uses Grouped-Query Attention / GQA)
+	head_dim      i64 // Channel width of each individual attention head (usually hidden_size / n_heads)
+	max_seq_len   i64 // Maximum supported context length (number of token positions)
+	rms_eps       f32 // Small constant (e.g. 1e-5) added inside RMSNorm to prevent division by zero
+	rope_theta    f32 // Base frequency for Rotary Positional Embeddings (e.g. 10000.0 or 1000000.0)
+	use_rope      i64 // 1 = apply RoPE rotations to Q/K (Qwen3/Llama-3/Aion); 0 = add learned `pos_emb` (Lyra)
+	use_qk_norm   i64 // 1 = apply per-head RMSNorm to Q and K before attention (Qwen3/Lyra); 0 = skip
+	fused_qkv     i64 // 1 = single combined `wqkv` matrix [3*C, C] (Lyra); 0 = separate `wq`, `wk`, `wv`
+	resid_scale   f32 // Multiplier on residual branches (1.0 for Qwen3/Llama-3, 1/sqrt(n_layers) for Lyra)
+	tie_word_emb  i64 // 1 = reuse `tok_emb` weights as `lm_head` (saves memory); 0 = separate `lm_head`
 }
 
-// Proven transformer geometry validator: enforces head_dim * n_heads == hidden_size & n_heads % n_kv_heads == 0.
+// SMT-proven geometry validator: ensures GQA head ratio (`n_heads % n_kv_heads == 0`)
+// and fused-QKV width (`n_heads * head_dim == hidden_size`) are valid before running inference.
 func model_config_valid(cfg ModelConfig) bool
 	requires cfg.n_layers > 0 && cfg.n_heads > 0 && cfg.n_kv_heads > 0 && cfg.head_dim > 0
 {
@@ -46,30 +109,38 @@ func model_config_valid(cfg ModelConfig) bool
 	return true
 }
 
+// A single 2D linear projection weight matrix W of logical shape [rows, cols] (i.e. [out_dim, in_dim]).
+// Computes `y = x @ W^T` in `linear_forward`, transparently handling F32, BF16, Q8_0, or Q4_0 storage.
 type LinearWeight struct {
-	rows  i64
-	cols  i64
-	mode  i64 // WMODE_*
-	f32_w []f32
-	raw_w []u8
+	rows  i64   // Output dimension (number of rows in W)
+	cols  i64   // Input dimension (number of columns in W)
+	mode  i64   // Storage format: WMODE_F32, WMODE_BF16, WMODE_Q8_0, or WMODE_Q4_0
+	f32_w []f32 // Populated when mode == WMODE_F32 (length = rows * cols)
+	raw_w []u8  // Populated when mode is BF16, Q8_0, or Q4_0 (compact quantized bytes)
 }
 
+// Wraps an uncompressed F32 weight slice [rows * cols] into a LinearWeight.
 func make_linear_f32(rows i64, cols i64, w []f32) LinearWeight {
 	return LinearWeight{rows: rows, cols: cols, mode: WMODE_F32, f32_w: w, raw_w: make([]u8, 0)}
 }
 
+// Wraps raw little-endian BF16 bytes (2 bytes per element) into a compact LinearWeight.
 func make_linear_bf16(rows i64, cols i64, raw []u8) LinearWeight {
 	return LinearWeight{rows: rows, cols: cols, mode: WMODE_BF16, f32_w: make([]f32, 0), raw_w: raw}
 }
 
+// Wraps GGUF Q8_0 quantized blocks (34 bytes per 32 weights) into a LinearWeight.
 func make_linear_q8_0(rows i64, cols i64, raw []u8) LinearWeight {
 	return LinearWeight{rows: rows, cols: cols, mode: WMODE_Q8_0, f32_w: make([]f32, 0), raw_w: raw}
 }
 
+// Wraps GGUF Q4_0 quantized blocks (18 bytes per 32 weights) into a LinearWeight.
 func make_linear_q4_0(rows i64, cols i64, raw []u8) LinearWeight {
 	return LinearWeight{rows: rows, cols: cols, mode: WMODE_Q4_0, f32_w: make([]f32, 0), raw_w: raw}
 }
 
+// Executes a linear layer `Y[m, rows] = X[m, cols] @ W[rows, cols]^T` using the GPU/Accelerate capability.
+// Automatically picks the right kernel (sgemm_nt / bf16_matmul_nt / matvec_q8_0 / matvec_q4_0) from `w.mode`.
 func linear_forward(gpu GPU, w LinearWeight, x []f32, m i64) []f32 {
 	if w.mode == WMODE_F32 {
 		return gpu.sgemm_nt(m, w.rows, w.cols, x, w.f32_w)
@@ -124,31 +195,44 @@ func linear_forward(gpu GPU, w LinearWeight, x []f32, m i64) []f32 {
 	return out4
 }
 
+// All learned weights for ONE Transformer block (`TransformerModel.layers[l]`).
+// Each block has two sub-layers chained with residual connections:
+//   Sub-layer A (Attention): attn_norm -> (wq/wk/wv or wqkv) -> optional q/k_norm -> RoPE -> Attention -> wo -> + residual
+//   Sub-layer B (SwiGLU MLP): ffn_norm -> silu(w_gate) * w_up -> w_down -> + residual
 type LayerWeights struct {
-	attn_norm []f32
-	ffn_norm  []f32
-	q_norm    []f32
-	k_norm    []f32
-	wqkv      LinearWeight // used when fused_qkv == 1
-	wq        LinearWeight // used when fused_qkv == 0
-	wk        LinearWeight
-	wv        LinearWeight
-	wo        LinearWeight
-	w_gate    LinearWeight
-	w_up      LinearWeight
-	w_down    LinearWeight
+	// --- Normalization gains (1D vectors) ---
+	attn_norm []f32 // [hidden_size] Pre-Attention RMSNorm gain (applied before Q/K/V projection)
+	ffn_norm  []f32 // [hidden_size] Pre-MLP RMSNorm gain (applied before SwiGLU gate/up)
+	q_norm    []f32 // [head_dim]    Optional per-head Q RMSNorm gain (used when cfg.use_qk_norm == 1)
+	k_norm    []f32 // [head_dim]    Optional per-head K RMSNorm gain (used when cfg.use_qk_norm == 1)
+
+	// --- Sub-layer A: Self-Attention linear projections ---
+	wqkv      LinearWeight // [3*hidden_size, hidden_size] Combined Q+K+V matrix (only when cfg.fused_qkv == 1)
+	wq        LinearWeight // [n_heads*head_dim, hidden_size]    Projects x -> Query ("what am I looking for?")
+	wk        LinearWeight // [n_kv_heads*head_dim, hidden_size] Projects x -> Key ("what do I represent?")
+	wv        LinearWeight // [n_kv_heads*head_dim, hidden_size] Projects x -> Value ("what info do I pass on?")
+	wo        LinearWeight // [hidden_size, n_heads*head_dim]    Output projection mixing all heads back to hidden_size
+
+	// --- Sub-layer B: SwiGLU Feed-Forward MLP linear projections ---
+	w_gate    LinearWeight // [inter_size, hidden_size] Gate branch (passed through SiLU activation)
+	w_up      LinearWeight // [inter_size, hidden_size] Up branch (multiplied element-wise with SiLU(gate))
+	w_down    LinearWeight // [hidden_size, inter_size] Down branch (projects back from inter_size -> hidden_size)
 }
 
+// Top-level container holding the complete Transformer neural network:
+//   token_id -> tok_emb (+ pos_emb) -> layers[0] -> layers[1] -> ... -> layers[L-1] -> final_norm -> lm_head -> logits
 type TransformerModel struct {
-	cfg        ModelConfig
-	tok_emb    LinearWeight // [vocab_size, hidden_size]
-	pos_emb    []f32        // [max_seq_len, hidden_size] when use_rope == 0
-	layers     []LayerWeights
-	final_norm []f32
-	lm_head    LinearWeight // [vocab_size, hidden_size]
+	cfg        ModelConfig    // Architecture hyperparameters (depth, width, head counts, dialect flags)
+	tok_emb    LinearWeight   // [vocab_size, hidden_size]  Input lookup table: token ID -> hidden vector
+	pos_emb    []f32          // [max_seq_len, hidden_size] Learned positional table (only used when use_rope == 0)
+	layers     []LayerWeights // [n_layers]                 Stack of L Transformer blocks executed sequentially
+	final_norm []f32          // [hidden_size]              Final RMSNorm applied after the last layer
+	lm_head    LinearWeight   // [vocab_size, hidden_size]  Output classifier: hidden vector -> score per vocab token
 }
 
-// Pure-Aion RMSNorm on a single vector of length `dim`.
+// Pure-Aion RMSNorm on a single token vector `x` of length `dim`:
+//   out[i] = x[i] / sqrt(mean(x^2) + eps) * w[i]
+// Keeps vector scale stable across deep stacks of layers.
 func rms_norm_vec(x []f32, w []f32, eps f32) []f32 {
 	n := len(x)
 	var out []f32 = make([]f32, n)
@@ -220,10 +304,13 @@ func rope_apply_inplace(mut x []f32, n_heads i64, head_dim i64, pos i64, theta f
 	}
 }
 
+// SiLU / Swish activation (`x * sigmoid(x)`), used as the gating nonlinearity inside SwiGLU MLPs.
 func silu_f32(x f32) f32 {
 	return x / (1.0 + exp(-x))
 }
 
+// Looks up row `token_id` from the embedding table `tok_emb` and dequantizes it to an F32 vector [hidden].
+// This is STEP 1 of the network flow: turning an integer token ID into a dense vector.
 func embed_lookup(tok_emb LinearWeight, token_id i64, hidden i64) []f32 {
 	var out []f32 = make([]f32, hidden)
 	if token_id < 0 || token_id >= tok_emb.rows {
@@ -585,6 +672,7 @@ func load_gguf_linear(dir Dir, gf GGUFFile, name str) (LinearWeight, bool) {
 	return make_linear_f32(0, 0, make([]f32, 0)), false
 }
 
+// Helper to load a 1D F32 vector (such as an RMSNorm weight) from a GGUF file.
 func load_gguf_f32_vec(dir Dir, gf GGUFFile, name str) ([]f32, bool) {
 	raw, info, ok := gguf_read_raw(dir, gf, name)
 	if !ok || info.ggml_type != GGUF_TYPE_F32 {
