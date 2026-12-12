@@ -23,7 +23,9 @@ type Linear struct {
 
 // Creates a Linear layer in `ps` with normally initialized weights (std `std`) and optional zero bias.
 // Returns (Linear handle, next_rng_state).
-func new_linear(mut ps ParamStore, name str, in_dim i64, out_dim i64, has_bias i64, std f32, rng i64) (Linear, i64) {
+func new_linear(mut ps ParamStore, name str, in_dim i64, out_dim i64, has_bias i64, std f32, rng i64) (Linear, i64)
+	requires in_dim > 0 && out_dim > 0
+{
 	wid, nr := add_param_normal(mut ps, name + ".weight", out_dim, in_dim, 0, std, rng)
 	var bid i64 = -1
 	if has_bias == 1 {
@@ -53,7 +55,9 @@ type Embedding struct {
 }
 
 // Creates an Embedding table in `ps` (exempt from AdamW weight decay).
-func new_embedding(mut ps ParamStore, name str, vocab_size i64, dim i64, std f32, rng i64) (Embedding, i64) {
+func new_embedding(mut ps ParamStore, name str, vocab_size i64, dim i64, std f32, rng i64) (Embedding, i64)
+	requires vocab_size > 0 && dim > 0
+{
 	wid, nr := add_param_normal(mut ps, name + ".weight", vocab_size, dim, 1, std, rng)
 	return Embedding{w_id: wid, vocab_size: vocab_size, dim: dim}, nr
 }
@@ -74,7 +78,9 @@ type RMSNorm struct {
 }
 
 // Creates an RMSNorm layer in `ps` initialized to 1.0.
-func new_rms_norm(mut ps ParamStore, name str, dim i64, eps f32) RMSNorm {
+func new_rms_norm(mut ps ParamStore, name str, dim i64, eps f32) RMSNorm
+	requires dim > 0
+{
 	gid := add_param_const(mut ps, name + ".weight", 1, dim, 1, 1.0)
 	return RMSNorm{g_id: gid, dim: dim, eps: eps}
 }
@@ -95,7 +101,9 @@ type SwiGLU struct {
 }
 
 // Creates a SwiGLU MLP block in `ps` (`resid_std` scales `down` projection for deep stability).
-func new_swiglu(mut ps ParamStore, prefix str, dim i64, inter_dim i64, base_std f32, resid_std f32, rng i64) (SwiGLU, i64) {
+func new_swiglu(mut ps ParamStore, prefix str, dim i64, inter_dim i64, base_std f32, resid_std f32, rng i64) (SwiGLU, i64)
+	requires dim > 0 && inter_dim > 0
+{
 	g, r1 := new_linear(mut ps, prefix + ".gate_proj", dim, inter_dim, 0, base_std, rng)
 	u, r2 := new_linear(mut ps, prefix + ".up_proj", dim, inter_dim, 0, base_std, r1)
 	d, r3 := new_linear(mut ps, prefix + ".down_proj", inter_dim, dim, 0, resid_std, r2)
@@ -124,7 +132,7 @@ type CausalSelfAttention struct {
 	rope_theta f32    // RoPE base frequency (e.g. 10000.0)
 }
 
-// Creates a CausalSelfAttention layer in `ps`.
+// Creates a CausalSelfAttention layer in `ps` with SMT-proven positive head dimensions & GQA ratio.
 func new_causal_self_attn(
 	mut ps ParamStore,
 	prefix str,
@@ -136,9 +144,11 @@ func new_causal_self_attn(
 	base_std f32,
 	resid_std f32,
 	rng i64,
-) (CausalSelfAttention, i64) {
-	q_dim := n_heads * head_dim
-	kv_dim := n_kv_heads * head_dim
+) (CausalSelfAttention, i64)
+	requires dim > 0 && n_heads > 0 && n_kv_heads > 0 && head_dim > 0 && n_heads >= n_kv_heads
+{
+	q_dim := nn_numel(n_heads, head_dim)
+	kv_dim := nn_numel(n_kv_heads, head_dim)
 	wq, r1 := new_linear(mut ps, prefix + ".q_proj", dim, q_dim, 0, base_std, rng)
 	wk, r2 := new_linear(mut ps, prefix + ".k_proj", dim, kv_dim, 0, base_std, r1)
 	wv, r3 := new_linear(mut ps, prefix + ".v_proj", dim, kv_dim, 0, base_std, r2)
@@ -158,13 +168,21 @@ func causal_self_attn_fwd(
 	x_id i64,
 	batch i64,
 	seq_len i64,
-) i64 {
+) i64
+	requires batch > 0 && seq_len > 0
+{
 	q := linear_fwd(mut tape, gpu, ps, attn.wq, x_id)
 	k := linear_fwd(mut tape, gpu, ps, attn.wk, x_id)
 	v := linear_fwd(mut tape, gpu, ps, attn.wv, x_id)
-	q_rot := rope(mut tape, q, batch, seq_len, attn.n_heads, attn.head_dim, attn.rope_theta)
-	k_rot := rope(mut tape, k, batch, seq_len, attn.n_kv_heads, attn.head_dim, attn.rope_theta)
-	ctx := causal_attn(mut tape, gpu, q_rot, k_rot, v, batch, seq_len, attn.n_heads, attn.n_kv_heads, attn.head_dim)
+	nh := attn.n_heads
+	nkv := attn.n_kv_heads
+	hd := attn.head_dim
+	if nh <= 0 || nkv <= 0 || hd <= 0 || nh < nkv {
+		return x_id
+	}
+	q_rot := rope(mut tape, q, batch, seq_len, nh, hd, attn.rope_theta)
+	k_rot := rope(mut tape, k, batch, seq_len, nkv, hd, attn.rope_theta)
+	ctx := causal_attn(mut tape, gpu, q_rot, k_rot, v, batch, seq_len, nh, nkv, hd)
 	return linear_fwd(mut tape, gpu, ps, attn.wo, ctx)
 }
 
@@ -192,7 +210,9 @@ func new_transformer_block(
 	base_std f32,
 	resid_std f32,
 	rng i64,
-) (TransformerBlock, i64) {
+) (TransformerBlock, i64)
+	requires layer_idx >= 0 && dim > 0 && inter_dim > 0 && n_heads > 0 && n_kv_heads > 0 && head_dim > 0 && n_heads >= n_kv_heads
+{
 	pfx := "model.layers." + i64_to_str(layer_idx)
 	n1 := new_rms_norm(mut ps, pfx + ".input_layernorm", dim, rms_eps)
 	attn, r1 := new_causal_self_attn(mut ps, pfx + ".self_attn", dim, n_heads, n_kv_heads, head_dim, rope_theta, base_std, resid_std, rng)
@@ -212,7 +232,9 @@ func transformer_block_fwd(
 	x_id i64,
 	batch i64,
 	seq_len i64,
-) i64 {
+) i64
+	requires batch > 0 && seq_len > 0
+{
 	// Step 1: Attention sub-layer + residual skip connection
 	h_norm1 := rms_norm_fwd(mut tape, ps, blk.norm1, x_id)
 	attn_out := causal_self_attn_fwd(mut tape, gpu, ps, blk.attn, h_norm1, batch, seq_len)
@@ -248,7 +270,9 @@ func new_lora_linear(
 	rank i64,
 	alpha f32,
 	rng i64,
-) (LoRALinear, i64) {
+) (LoRALinear, i64)
+	requires in_dim > 0 && out_dim > 0 && rank > 0
+{
 	a_std := rsqrt(f32(in_dim)) * 0.25
 	aid, nr := add_param_normal(mut ps, name + ".lora_a", rank, in_dim, 0, a_std, rng)
 	bid := add_param_const(mut ps, name + ".lora_b", out_dim, rank, 0, 0.0)
