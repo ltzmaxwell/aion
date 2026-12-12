@@ -19,6 +19,7 @@ const aionCRuntimeHeader = `#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <sys/mman.h>
 
 // Zero-GC Perceus-style static RC + lexical Arena runtime
 typedef struct {

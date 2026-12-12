@@ -29,6 +29,13 @@ extern int64_t aion_metal_is_available(void);
 extern int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const float* b, float* c, int trans_b);
 extern int64_t aion_metal_bf16_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* w_bf16, float* out);
 extern int64_t aion_metal_q8_0_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out);
+extern int64_t aion_metal_q4_0_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out);
+extern int64_t aion_metal_adamw_step(int64_t n, float* w, float* m, float* v, const float* g, float lr, float wd, float b1, float b2, float eps, float bc1, float bc2, float clip_scale);
+static inline int aion_metal_should_dispatch(int64_t flops) {
+    const char* f = getenv("AION_METAL_FORCE");
+    if (f != NULL && f[0] == '1') return 1;
+    return flops >= 262144;
+}
 #endif
 
 static inline int64_t aion_cap_gpu_is_available(AionCapGPU g) {
@@ -132,7 +139,7 @@ static AionSliceF32 aion_cap_gpu_sgemm_impl(AionCapGPU g, int64_t m, int64_t n, 
     AionSliceF32 out = AionSliceF32_new(m * n);
     int det = aion_gpu_is_deterministic();
 #ifdef AION_USE_METAL
-    if (!det && aion_metal_is_available() && aion_metal_sgemm(m, n, k, a->data, b->data, out->data, mode) == 0) {
+    if (!det && aion_metal_is_available() && aion_metal_should_dispatch(m * n * k) && aion_metal_sgemm(m, n, k, a->data, b->data, out->data, mode) == 0) {
         return out;
     }
 #endif
@@ -268,7 +275,7 @@ static AionSliceF32 aion_cap_gpu_matvec_q8_0(AionCapGPU g, int64_t rows, int64_t
     }
     AionSliceF32 out = AionSliceF32_new(rows);
 #ifdef AION_USE_METAL
-    if (aion_metal_is_available() && aion_metal_q8_0_matvec(rows, cols, x->data, qdata->data, out->data) == 0) {
+    if (!aion_gpu_is_deterministic() && aion_metal_is_available() && aion_metal_should_dispatch(rows * cols) && aion_metal_q8_0_matvec(rows, cols, x->data, qdata->data, out->data) == 0) {
         return out;
     }
 #endif
@@ -303,6 +310,11 @@ static AionSliceF32 aion_cap_gpu_matvec_q4_0(AionCapGPU g, int64_t rows, int64_t
         aion_fail("gpu.matvec_q4_0: slice length too small");
     }
     AionSliceF32 out = AionSliceF32_new(rows);
+#ifdef AION_USE_METAL
+    if (!aion_gpu_is_deterministic() && aion_metal_is_available() && aion_metal_should_dispatch(rows * cols) && aion_metal_q4_0_matvec(rows, cols, x->data, qdata->data, out->data) == 0) {
+        return out;
+    }
+#endif
     const float* xd = x->data;
     const uint8_t* qd = qdata->data;
     for (int64_t r = 0; r < rows; r++) {
@@ -569,6 +581,12 @@ static int64_t aion_cap_gpu_adamw_step(
     if (!w || !m || !v || !grad) aion_fail("gpu.adamw_step: nil slice");
     int64_t n = w->len;
     if (m->len < n || v->len < n || grad->len < n) aion_fail("gpu.adamw_step: slice length mismatch");
+#ifdef AION_USE_METAL
+    if (!aion_gpu_is_deterministic() && aion_metal_is_available() && aion_metal_should_dispatch(n * 8) &&
+        aion_metal_adamw_step(n, w->data, m->data, v->data, grad->data, lr, wd, beta1, beta2, eps, bc1, bc2, clip_scale) == 0) {
+        return n;
+    }
+#endif
     float* wd_p = w->data;
     float* md_p = m->data;
     float* vd_p = v->data;

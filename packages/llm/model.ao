@@ -517,6 +517,256 @@ func model_forward_token(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s
 	return linear_forward(gpu, m.lm_head, xf, 1)
 }
 
+// Batched multi-token prompt prefill (`T = len(tokens)` tokens starting at `start_pos`)!
+// Processes all `T` tokens simultaneously as `[T, hidden_size]` matrices through `linear_forward`
+// (`gpu.sgemm_nt` GEMM instead of `T` separate GEMVs), writes all `T` Key/Value slices into
+// `PagedKVCache`, and returns the next-token logits `[vocab_size]` for the final token `start_pos + T - 1`.
+// Pairs directly with `RadixPrefixCache`: pass only the uncached suffix `tokens[matched..]` with `start_pos = matched`!
+func model_forward_prefill(
+	gpu GPU,
+	m TransformerModel,
+	mut kv PagedKVCache,
+	mut seq SeqKVTable,
+	tokens []i64,
+	start_pos i64,
+) []f32 {
+	T := len(tokens)
+	cfg := m.cfg
+	C := cfg.hidden_size
+	if T <= 0 || C <= 0 {
+		return make([]f32, cfg.vocab_size)
+	}
+	if T == 1 {
+		return model_forward_token(gpu, m, mut kv, mut seq, tokens[0], start_pos)
+	}
+
+	// 1. Embed all T tokens into a contiguous [T, C] matrix
+	var x []f32 = make([]f32, T * C)
+	var t i64 = 0
+	for t < T {
+		emb := model_embed_token(m, tokens[t], start_pos + t)
+		var c i64 = 0
+		for c < C {
+			x[t * C + c] = emb[c]
+			c++
+		}
+		t++
+	}
+
+	q_dim := cfg.n_heads * cfg.head_dim
+	kv_dim := cfg.n_kv_heads * cfg.head_dim
+	total_slots := kv.num_blocks * kv.page_size
+	scale := rsqrt(f32(cfg.head_dim))
+	nq := cfg.n_heads
+	nkv := cfg.n_kv_heads
+	hd := cfg.head_dim
+
+	// 2. Run all L Transformer layers in batched GEMM mode
+	var l i64 = 0
+	for l < cfg.n_layers {
+		lw := m.layers[l]
+
+		// 2a. Row-wise Pre-Attention RMSNorm over [T, C]
+		var h []f32 = make([]f32, T * C)
+		t = 0
+		for t < T {
+			var row []f32 = make([]f32, C)
+			var c i64 = 0
+			for c < C {
+				row[c] = x[t * C + c]
+				c++
+			}
+			nr := rms_norm_vec(row, lw.attn_norm, cfg.rms_eps)
+			c = 0
+			for c < C {
+				h[t * C + c] = nr[c]
+				c++
+			}
+			t++
+		}
+
+		// 2b. Batched Q, K, V projections via GEMM: [T, C] @ W^T
+		var q_all []f32 = make([]f32, T * q_dim)
+		var k_all []f32 = make([]f32, T * kv_dim)
+		var v_all []f32 = make([]f32, T * kv_dim)
+		if cfg.fused_qkv == 1 {
+			qkv := linear_forward(gpu, lw.wqkv, h, T)
+			t = 0
+			for t < T {
+				base := t * (3 * C)
+				var c i64 = 0
+				for c < C {
+					q_all[t * q_dim + c] = qkv[base + c]
+					k_all[t * kv_dim + c] = qkv[base + C + c]
+					v_all[t * kv_dim + c] = qkv[base + 2 * C + c]
+					c++
+				}
+				t++
+			}
+		} else {
+			q_all = linear_forward(gpu, lw.wq, h, T)
+			k_all = linear_forward(gpu, lw.wk, h, T)
+			v_all = linear_forward(gpu, lw.wv, h, T)
+		}
+
+		// 2c. Per-token QK-Norm, RoPE(start_pos + t), and bulk KV-Cache writes
+		t = 0
+		for t < T {
+			var qt []f32 = make([]f32, q_dim)
+			var kt []f32 = make([]f32, kv_dim)
+			var vt []f32 = make([]f32, kv_dim)
+			var ci i64 = 0
+			for ci < q_dim {
+				qt[ci] = q_all[t * q_dim + ci]
+				ci++
+			}
+			ci = 0
+			for ci < kv_dim {
+				kt[ci] = k_all[t * kv_dim + ci]
+				vt[ci] = v_all[t * kv_dim + ci]
+				ci++
+			}
+			if cfg.use_qk_norm == 1 {
+				qk_rms_norm_inplace(mut qt, lw.q_norm, nq, hd, cfg.rms_eps)
+				qk_rms_norm_inplace(mut kt, lw.k_norm, nkv, hd, cfg.rms_eps)
+			}
+			if cfg.use_rope == 1 {
+				rope_apply_inplace(mut qt, nq, hd, start_pos + t, cfg.rope_theta)
+				rope_apply_inplace(mut kt, nkv, hd, start_pos + t, cfg.rope_theta)
+			}
+			ci = 0
+			for ci < q_dim {
+				q_all[t * q_dim + ci] = qt[ci]
+				ci++
+			}
+			_ = kv_write_token(mut kv, mut seq, l, start_pos + t, kt, vt)
+			t++
+		}
+
+		// 2d. Resolve physical KV page slots once for positions [0 .. start_pos + T)
+		full_len := start_pos + T
+		var slots []i64 = make([]i64, full_len)
+		var p i64 = 0
+		for p < full_len {
+			slots[p] = kv_read_slot(kv, seq, p)
+			p++
+		}
+
+		// 2e. Causal Multi-Head / GQA Self-Attention for all T query positions
+		var attn_all []f32 = make([]f32, T * q_dim)
+		t = 0
+		for t < T {
+			seq_n := start_pos + t + 1
+			var scores []f32 = make([]f32, seq_n)
+			var hq i64 = 0
+			for hq < nq {
+				var hkv i64 = 0
+				if nq > 0 && nkv > 0 && nq >= nkv && nq % nkv == 0 && hq >= 0 && hq < nq {
+					hkv = gqa_map_head(hq, nq, nkv)
+				}
+				qbase := t * q_dim + hq * hd
+				var max_s f32 = -1000000000.0
+				var tk i64 = 0
+				for tk < seq_n {
+					slot := slots[tk]
+					kbase := ((l * total_slots + slot) * nkv + hkv) * hd
+					var dot f32 = 0.0
+					var d i64 = 0
+					for d < hd {
+						dot = dot + q_all[qbase + d] * kv.k_pool[kbase + d]
+						d++
+					}
+					sc := dot * scale
+					scores[tk] = sc
+					if sc > max_s {
+						max_s = sc
+					}
+					tk++
+				}
+				var sum_e f32 = 0.0
+				tk = 0
+				for tk < seq_n {
+					e := exp(scores[tk] - max_s)
+					scores[tk] = e
+					sum_e = sum_e + e
+					tk++
+				}
+				inv_sum := 1.0 / sum_e
+				tk = 0
+				for tk < seq_n {
+					prob := scores[tk] * inv_sum
+					slot := slots[tk]
+					vbase := ((l * total_slots + slot) * nkv + hkv) * hd
+					var d i64 = 0
+					for d < hd {
+						attn_all[qbase + d] = attn_all[qbase + d] + prob * kv.v_pool[vbase + d]
+						d++
+					}
+					tk++
+				}
+				hq++
+			}
+			t++
+		}
+
+		// 2f. Batched Attention Output projection (`wo`) + Residual Add
+		proj := linear_forward(gpu, lw.wo, attn_all, T)
+		var idx i64 = 0
+		for idx < T * C {
+			x[idx] = x[idx] + proj[idx] * cfg.resid_scale
+			idx++
+		}
+
+		// 2g. Batched Pre-FFN RMSNorm + SwiGLU MLP GEMMs (`w_gate`, `w_up`, `w_down`) + Residual Add
+		var h2 []f32 = make([]f32, T * C)
+		t = 0
+		for t < T {
+			var row []f32 = make([]f32, C)
+			var c i64 = 0
+			for c < C {
+				row[c] = x[t * C + c]
+				c++
+			}
+			nr := rms_norm_vec(row, lw.ffn_norm, cfg.rms_eps)
+			c = 0
+			for c < C {
+				h2[t * C + c] = nr[c]
+				c++
+			}
+			t++
+		}
+		gate := linear_forward(gpu, lw.w_gate, h2, T)
+		up := linear_forward(gpu, lw.w_up, h2, T)
+		inter_tot := T * cfg.inter_size
+		var mid []f32 = make([]f32, inter_tot)
+		idx = 0
+		for idx < inter_tot {
+			mid[idx] = silu_f32(gate[idx]) * up[idx]
+			idx++
+		}
+		down := linear_forward(gpu, lw.w_down, mid, T)
+		idx = 0
+		for idx < T * C {
+			x[idx] = x[idx] + down[idx] * cfg.resid_scale
+			idx++
+		}
+		l++
+	}
+
+	// 3. Final RMSNorm + LM Head projection ONLY on the last prompt token (T - 1)
+	var x_last []f32 = make([]f32, C)
+	var c i64 = 0
+	for c < C {
+		x_last[c] = x[(T - 1) * C + c]
+		c++
+	}
+	xf := rms_norm_vec(x_last, m.final_norm, cfg.rms_eps)
+	if cfg.tie_word_emb == 1 {
+		return linear_forward(gpu, m.tok_emb, xf, 1)
+	}
+	return linear_forward(gpu, m.lm_head, xf, 1)
+}
+
 // Helper to load a LinearWeight from a Safetensors file (keeps BF16 compact in RAM!).
 func load_st_linear(dir Dir, gpu GPU, sf SafeTensorsFile, name str) (LinearWeight, bool) {
 	info, ok := safetensors_info(sf, name)

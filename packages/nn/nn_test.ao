@@ -73,3 +73,74 @@ func test_cosine_lr_schedule() {
 	assert(lr9 > 0.0099 && lr9 < 0.0101)
 	assert(lr99 >= 0.0009 && lr99 < 0.0012)
 }
+
+func test_grad_accumulation_and_checkpoint_resume() {
+	assert(nn_effective_batch(4, 8) == 32)
+	assert(nn_ckpt_param_bytes(10) == 128)
+
+	// Build two identical tiny models: one runs 4 steps uninterrupted, one pauses after 2 steps and resumes!
+	var ps1 ParamStore = new_param_store()
+	p1, _ := add_param_normal(mut ps1, "w", 2, 2, 0, 0.5, 101)
+	var opt1 AdamW = new_adamw(ps1, 0.05, 0.01, 0.0, 1.0, 0, 4)
+
+	var ps2 ParamStore = new_param_store()
+	p2, _ := add_param_normal(mut ps2, "w", 2, 2, 0, 0.5, 101)
+	var opt2 AdamW = new_adamw(ps2, 0.05, 0.01, 0.0, 1.0, 0, 4)
+
+	// Verify gradient accumulation matches averaged micro-batch gradients
+	var g_a GradStore = new_zero_grads(ps1)
+	var g_b GradStore = new_zero_grads(ps1)
+	var g_acc GradStore = new_zero_grads(ps1)
+	var e_a GradBuf = g_a.items[p1]
+	with mut da := e_a.data {
+		da[0] = 2.0
+		da[1] = -4.0
+		da[2] = 6.0
+		da[3] = 8.0
+	}
+	e_a.has_grad = 1
+	with mut gia := g_a.items { gia[p1] = e_a }
+
+	var e_b GradBuf = g_b.items[p1]
+	with mut db := e_b.data {
+		db[0] = 4.0
+		db[1] = 2.0
+		db[2] = -2.0
+		db[3] = 0.0
+	}
+	e_b.has_grad = 1
+	with mut gib := g_b.items { gib[p1] = e_b }
+
+	grads_accumulate(mut g_acc, g_a)
+	grads_accumulate(mut g_acc, g_b)
+	grads_scale(mut g_acc, 0.5)
+	assert(g_acc.items[p1].data[0] > 2.99 && g_acc.items[p1].data[0] < 3.01)
+	assert(g_acc.items[p1].data[1] > -1.01 && g_acc.items[p1].data[1] < -0.99)
+	assert(g_acc.items[p1].data[2] > 1.99 && g_acc.items[p1].data[2] < 2.01)
+	assert(g_acc.items[p1].data[3] > 3.99 && g_acc.items[p1].data[3] < 4.01)
+
+	// Mutate ps1 + opt1 state, encode checkpoint, decode into fresh ps2 + opt2 -> bit-exact match!
+	_ = sgd_step(mut ps1, g_acc, 0.1, 0.0)
+	opt1.step = 7
+	var m1 MomentBuf = opt1.moments[p1]
+	with mut md := m1.m {
+		md[0] = 0.125
+		md[3] = -0.5
+	}
+	with mut vd := m1.v {
+		vd[1] = 0.25
+		vd[2] = 0.75
+	}
+	with mut moms := opt1.moments {
+		moms[p1] = m1
+	}
+
+	raw := checkpoint_encode_bytes(ps1, opt1, 987654)
+	restored_rng, ok := checkpoint_decode_bytes(raw, mut ps2, mut opt2)
+	assert(ok)
+	assert(restored_rng == 987654)
+	assert(opt2.step == 7)
+	assert(params_sha256(ps1) == params_sha256(ps2))
+	assert(opt2.moments[p2].m[0] == 0.125 && opt2.moments[p2].m[3] == -0.5)
+	assert(opt2.moments[p2].v[1] == 0.25 && opt2.moments[p2].v[2] == 0.75)
+}

@@ -313,6 +313,67 @@ func train_step(
 	return nn.tape_scalar(tape, loss_id), gnorm
 }
 
+// Executes one gradient-accumulated training step over `accum_steps` micro-batches drawn from `dl`:
+// averages gradients across all micro-batches (`1 / accum_steps`) and runs a single AdamW update,
+// allowing large effective batch sizes (`batch * accum_steps`) without extra activation memory!
+func train_step_accum(
+	gpu GPU,
+	mut tm TrainableTransformer,
+	mut dl TokenDataLoader,
+	accum_steps i64,
+	tc TrainConfig,
+	lr f32,
+) (f32, f32)
+	requires accum_steps > 0
+{
+	var acc GradStore = nn.new_zero_grads(tm.ps)
+	var loss_sum f32 = 0.0
+	var k i64 = 0
+	for k < accum_steps {
+		inp, tgt := dataloader_next_batch(mut dl)
+		if dl.batch > 0 && dl.seq_len > 0 {
+			var tape Tape = nn.new_tape()
+			logits_id := train_forward_tape(mut tape, gpu, tm, inp, dl.batch, dl.seq_len)
+			loss_id := nn.cross_entropy(mut tape, logits_id, tgt)
+			grads := nn.backward(gpu, tape, tm.ps, loss_id)
+			nn.grads_accumulate(mut acc, grads)
+			loss_sum = loss_sum + nn.tape_scalar(tape, loss_id)
+		}
+		k++
+	}
+	inv := 1.0 / f32(accum_steps)
+	nn.grads_scale(mut acc, inv)
+
+	var opt AdamW = tm.opt
+	opt.weight_decay = tc.weight_decay
+	opt.beta1 = tc.beta1
+	opt.beta2 = tc.beta2
+	opt.eps = tc.eps
+	opt.grad_clip = tc.grad_clip
+	var ps ParamStore = tm.ps
+	gnorm := nn.adamw_step(gpu, mut opt, mut ps, acc, lr)
+	tm.opt = opt
+	tm.ps = ps
+	return loss_sum * inv, gnorm
+}
+
+// Saves full resumable training state (`AIONCKP1`: weights + AdamW m/v + step + dataloader RNG) to disk.
+func save_train_checkpoint(dir Dir, rel_path str, tm TrainableTransformer, rng_state i64) bool {
+	return nn.checkpoint_save(dir, rel_path, tm.ps, tm.opt, rng_state)
+}
+
+// Loads a full resumable `AIONCKP1` training checkpoint into `tm`, returning `(restored_rng, ok)`.
+func load_train_checkpoint(dir Dir, rel_path str, mut tm TrainableTransformer) (i64, bool) {
+	var ps ParamStore = tm.ps
+	var opt AdamW = tm.opt
+	rng_state, ok := nn.checkpoint_load(dir, rel_path, mut ps, mut opt)
+	if ok {
+		tm.ps = ps
+		tm.opt = opt
+	}
+	return rng_state, ok
+}
+
 // ---- 4. Zero-Drift Bridge to M72 PagedKVCache Inference + Safetensors + SHA-256 ----
 
 // Converts trained `packages/nn` weights directly into our M72 `TransformerModel` with 0.000000 drift!
@@ -439,4 +500,75 @@ func generate_text_with_kv(
 	}
 	release_seq_kv(mut kv, mut seq)
 	return char_decode(tok, gen_ids)
+}
+
+// Generates text continuation for a subword BPE model using our formally proven `PagedKVCache`.
+func generate_bpe_text_with_kv(
+	gpu GPU,
+	m TransformerModel,
+	tok BPETokenizer,
+	prompt str,
+	max_new_tokens i64,
+	temperature f32,
+	top_k i64,
+	seed i64,
+) str {
+	prompt_ids := bpe_encode_fast(tok, prompt)
+	if len(prompt_ids) == 0 {
+		return ""
+	}
+	cfg := m.cfg
+	n_layers := cfg.n_layers
+	n_kv := cfg.n_kv_heads
+	head_dim := cfg.head_dim
+	vocab_sz := cfg.vocab_size
+	if n_layers <= 0 || n_kv <= 0 || head_dim <= 0 || vocab_sz <= 0 || max_new_tokens <= 0 {
+		return ""
+	}
+	page_size := i64(16)
+	max_toks := len(prompt_ids) + max_new_tokens + 4
+	var n_blocks i64 = (max_toks + page_size - 1) / page_size + 2
+	if n_blocks < 2 {
+		n_blocks = 2
+	}
+	var kv PagedKVCache = new_paged_kv_cache(n_layers, n_kv, head_dim, page_size, n_blocks)
+	var seq SeqKVTable = new_seq_kv(1)
+
+	var logits []f32 = make([]f32, vocab_sz)
+	var pos i64 = 0
+	for pos < len(prompt_ids) && pos < cfg.max_seq_len {
+		logits = model_forward_token(gpu, m, mut kv, mut seq, prompt_ids[pos], pos)
+		pos++
+	}
+
+	var rng i64 = seed
+	if rng == 0 {
+		rng = 42
+	}
+	sp := SamplingParams{
+		temperature: temperature,
+		top_k:       top_k,
+		seed:        rng,
+		max_tokens:  max_new_tokens,
+	}
+
+	var gen_ids []i64 = make([]i64, 0)
+	var step i64 = 0
+	for step < max_new_tokens {
+		if pos >= cfg.max_seq_len {
+			break
+		}
+		if len(logits) <= 0 {
+			break
+		}
+		next_id := sample_next_token(logits, sp, mut rng)
+		_, next_rng := nn.nn_rng_step(rng)
+		rng = next_rng
+		gen_ids = append(gen_ids, next_id)
+		logits = model_forward_token(gpu, m, mut kv, mut seq, next_id, pos)
+		pos++
+		step++
+	}
+	release_seq_kv(mut kv, mut seq)
+	return bpe_decode(tok, gen_ids)
 }

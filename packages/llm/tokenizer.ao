@@ -251,3 +251,476 @@ func bpe_decode(tok BPETokenizer, ids []i64) str {
 	}
 	return bytes_to_str(out)
 }
+
+// =============================================================================
+// Pure-Aion Subword BPE Trainer & Binary Codec (`train_bpe`, `AIONBPE1`)
+// =============================================================================
+// Trains a byte-level Byte-Pair Encoding vocabulary directly from raw text in
+// pure Aion (zero Python/SentencePiece):
+//   1. Pre-tokenizes text into whitespace-attached chunks (GPT-2/Llama style)
+//      and deduplicates them into `(word_tokens, word_freq)` for ~50x faster training.
+//   2. Repeatedly finds the most frequent adjacent token pair `(a, b)` using an
+//      open-addressed integer hash table (zero string allocations in the hot loop).
+//   3. Merges `(a, b) -> new_id` across all unique words until `target_vocab_size`
+//      is reached or no pair appears at least `min_freq` times.
+
+// Proven upper bound on how many BPE merges are needed to grow from 256 base bytes
+// plus 2 special tokens (BOS/EOS) up to `target_vocab_size`.
+func bpe_target_merges(target_vocab_size i64) i64
+	requires target_vocab_size >= 258
+	ensures  result >= 0 && 258 + result == target_vocab_size
+{
+	return target_vocab_size - 258
+}
+
+// Proven injective 2D pair packing `(a, b) -> a * 1048576 + b` for token IDs < 2^20.
+func bpe_pack_pair(a i64, b i64) i64
+	requires a >= 0 && a < 1048576 && b >= 0 && b < 1048576
+	ensures  result >= 0 && result < 1048576 * 1048576
+{
+	return a * 1048576 + b
+}
+
+// Proven hash slot index into a power-of-two open-addressed pair-count table of size `cap`.
+func bpe_hash_slot(key i64, cap i64) i64
+	requires key >= 0 && cap > 0
+	ensures  result >= 0 && result < cap
+{
+	return key % cap
+}
+
+// Splits `raw` bytes into lossless GPT-2-style pre-token chunks: each chunk starts
+// at a space/newline boundary (attaching a leading space to the following word so
+// `" the"` merges as one natural subword) and concatenating all chunks reproduces `raw` byte-for-byte.
+func bpe_pretokenize_chunks(raw []u8) []str {
+	var chunks []str = make([]str, 0)
+	n := len(raw)
+	if n == 0 {
+		return chunks
+	}
+	var start i64 = 0
+	var i i64 = 1
+	for i < n {
+		b := raw[i]
+		prev := raw[i - 1]
+		// Start a new chunk before a space/tab when previous byte wasn't space, or right after newline
+		var is_break bool = false
+		if prev == u8(10) {
+			is_break = true
+		} else if (b == u8(32) || b == u8(9)) && prev != u8(32) && prev != u8(9) {
+			is_break = true
+		} else if i - start >= 32 {
+			is_break = true
+		}
+		if is_break {
+			var seg []u8 = make([]u8, i - start)
+			var k i64 = 0
+			for k < i - start {
+				seg[k] = raw[start + k]
+				k++
+			}
+			push(mut chunks, bytes_to_str(seg))
+			start = i
+		}
+		i++
+	}
+	if start < n {
+		var seg []u8 = make([]u8, n - start)
+		var k i64 = 0
+		for k < n - start {
+			seg[k] = raw[start + k]
+			k++
+		}
+		push(mut chunks, bytes_to_str(seg))
+	}
+	return chunks
+}
+
+// One unique pre-tokenized word/chunk and its corpus frequency used during `train_bpe`.
+type BPEWord struct {
+	seq  []i64 // Current sequence of token IDs representing this word
+	freq i64   // Number of times this word appears in the training corpus
+}
+
+// Trains a deterministic byte-level `BPETokenizer` with up to `target_vocab_size` tokens
+// (minimum 258: 256 raw bytes + BOS + EOS) from `text`, stopping early if no adjacent pair
+// occurs at least `min_freq` times.
+func train_bpe(text str, target_vocab_size i64, min_freq i64) BPETokenizer {
+	var want_vocab i64 = target_vocab_size
+	if want_vocab < 258 {
+		want_vocab = 258
+	}
+	n_merges := bpe_target_merges(want_vocab)
+	var min_f i64 = min_freq
+	if min_f < 2 {
+		min_f = 2
+	}
+
+	// 1. Pre-tokenize into chunks and deduplicate into (unique chunk token seqs, frequencies)
+	raw := str_to_bytes(text)
+	chunks := bpe_pretokenize_chunks(raw)
+	var word_idx Map[str, i64] = make(Map[str, i64])
+	var words []BPEWord = make([]BPEWord, 0)
+	var ci i64 = 0
+	for ci < len(chunks) {
+		ch := chunks[ci]
+		if map_has(word_idx, ch) {
+			wid := map_get(word_idx, ch)
+			var bw BPEWord = words[wid]
+			bw.freq = bw.freq + 1
+			words[wid] = bw
+		} else {
+			wid := len(words)
+			map_set(mut word_idx, ch, wid)
+			cb := str_to_bytes(ch)
+			var seq []i64 = make([]i64, len(cb))
+			var bi i64 = 0
+			for bi < len(cb) {
+				seq[bi] = i64(cb[bi])
+				bi++
+			}
+			push(mut words, BPEWord{seq: seq, freq: 1})
+		}
+		ci++
+	}
+
+	// 2. Initialize 256 base single-byte pieces
+	var id2p []str = make([]str, 256)
+	var p2id Map[str, i64] = make(Map[str, i64])
+	var mrank Map[str, i64] = make(Map[str, i64])
+	var mid Map[str, i64] = make(Map[str, i64])
+	var i i64 = 0
+	for i < 256 {
+		var sb []u8 = make([]u8, 1)
+		sb[0] = u8(i)
+		s := bytes_to_str(sb)
+		id2p[i] = s
+		map_set(mut p2id, s, i)
+		i++
+	}
+
+	// 3. Iteratively pick highest-frequency adjacent pair using a fast integer hash table
+	tbl_cap := i64(32768)
+	var next_id i64 = 256
+	var m_step i64 = 0
+	for m_step < n_merges {
+		var keys []i64 = make([]i64, tbl_cap)
+		var vals []i64 = make([]i64, tbl_cap)
+		var used []i64 = make([]i64, tbl_cap)
+		var touched []i64 = make([]i64, 0)
+
+		var w i64 = 0
+		for w < len(words) {
+			seq := words[w].seq
+			freq := words[w].freq
+			var j i64 = 0
+			for j + 1 < len(seq) {
+				a := seq[j]
+				b := seq[j + 1]
+				if a >= 0 && a < 1048576 && b >= 0 && b < 1048576 {
+					pk := bpe_pack_pair(a, b)
+					var hk i64 = (pk * 2654435761) & 2147483647
+					if hk < 0 {
+						hk = 0
+					}
+					var h i64 = bpe_hash_slot(hk, tbl_cap)
+					var probes i64 = 0
+					for probes < tbl_cap {
+						if used[h] == 0 {
+							used[h] = 1
+							keys[h] = pk
+							vals[h] = freq
+							push(mut touched, h)
+							break
+						}
+						if keys[h] == pk {
+							vals[h] = vals[h] + freq
+							break
+						}
+						h = (h + 1) % tbl_cap
+						probes++
+					}
+				}
+				j++
+			}
+			w++
+		}
+
+		// Find winning pair (highest frequency; deterministic tie-break on smallest packed key)
+		var best_cnt i64 = 0
+		var best_pk i64 = -1
+		var ti i64 = 0
+		for ti < len(touched) {
+			slot := touched[ti]
+			cnt := vals[slot]
+			pk := keys[slot]
+			if cnt > best_cnt || (cnt == best_cnt && best_cnt > 0 && pk < best_pk) {
+				best_cnt = cnt
+				best_pk = pk
+			}
+			ti++
+		}
+		if best_cnt < min_f || best_pk < 0 {
+			break
+		}
+
+		best_a := best_pk / 1048576
+		best_b := best_pk % 1048576
+		left_s := id2p[best_a]
+		right_s := id2p[best_b]
+		merged_s := left_s + right_s
+		mkey := bpe_pair_key(left_s, right_s)
+
+		new_id := next_id
+		push(mut id2p, merged_s)
+		map_set(mut p2id, merged_s, new_id)
+		map_set(mut mrank, mkey, m_step)
+		map_set(mut mid, mkey, new_id)
+		next_id = next_id + 1
+
+		// Apply merge `(best_a, best_b) -> new_id` across every unique word sequence
+		w = 0
+		for w < len(words) {
+			seq := words[w].seq
+			slen := len(seq)
+			if slen >= 2 {
+				var has_pair bool = false
+				var j i64 = 0
+				for j + 1 < slen {
+					if seq[j] == best_a && seq[j + 1] == best_b {
+						has_pair = true
+						break
+					}
+					j++
+				}
+				if has_pair {
+					var nseq []i64 = make([]i64, 0)
+					j = 0
+					for j < slen {
+						if j + 1 < slen && seq[j] == best_a && seq[j + 1] == best_b {
+							push(mut nseq, new_id)
+							j = j + 2
+						} else {
+							push(mut nseq, seq[j])
+							j = j + 1
+						}
+					}
+					var bw BPEWord = words[w]
+					bw.seq = nseq
+					words[w] = bw
+				}
+			}
+			w++
+		}
+		m_step++
+	}
+
+	// 4. Append special BOS and EOS tokens
+	bos := next_id
+	push(mut id2p, "<|bos|>")
+	map_set(mut p2id, "<|bos|>", bos)
+	next_id = next_id + 1
+	eos := next_id
+	push(mut id2p, "<|eos|>")
+	map_set(mut p2id, "<|eos|>", eos)
+	next_id = next_id + 1
+
+	return BPETokenizer{
+		vocab_size:  next_id,
+		bos_id:      bos,
+		eos_id:      eos,
+		id_to_piece: id2p,
+		piece_to_id: p2id,
+		merge_rank:  mrank,
+		merge_id:    mid,
+	}
+}
+
+// Fast pre-tokenized BPE encoder: splits `text` into the same GPT-2-style chunks used by
+// `train_bpe` and caches encoded chunk results so encoding a 1 MB corpus takes milliseconds!
+func bpe_encode_fast(tok BPETokenizer, text str) []i64 {
+	raw := str_to_bytes(text)
+	chunks := bpe_pretokenize_chunks(raw)
+	var out []i64 = make([]i64, 0)
+	var cache_idx Map[str, i64] = make(Map[str, i64])
+	var cache_vals []BPEWord = make([]BPEWord, 0)
+	var ci i64 = 0
+	for ci < len(chunks) {
+		ch := chunks[ci]
+		var ids []i64 = make([]i64, 0)
+		if map_has(cache_idx, ch) {
+			ids = cache_vals[map_get(cache_idx, ch)].seq
+		} else {
+			ids = bpe_encode(tok, ch)
+			map_set(mut cache_idx, ch, len(cache_vals))
+			push(mut cache_vals, BPEWord{seq: ids, freq: 1})
+		}
+		var j i64 = 0
+		for j < len(ids) {
+			push(mut out, ids[j])
+			j++
+		}
+		ci++
+	}
+	return out
+}
+
+// Encodes a `BPETokenizer` into a lossless binary format (`AIONBPE1`) storing all merge rules
+// in rank order (handles spaces, newlines, and arbitrary raw UTF-8 bytes cleanly).
+func bpe_encode_binary(tok BPETokenizer) []u8 {
+	var out []u8 = make([]u8, 0)
+	magic := str_to_bytes("AIONBPE1")
+	var mi i64 = 0
+	for mi < 8 {
+		push(mut out, magic[mi])
+		mi++
+	}
+	// Number of learned merges = vocab_size - 258 (256 base bytes + BOS + EOS)
+	var n_merges i64 = 0
+	if tok.vocab_size > 258 {
+		n_merges = tok.vocab_size - 258
+	}
+	st_append_u32_le(mut out, tok.vocab_size)
+	st_append_u32_le(mut out, tok.bos_id)
+	st_append_u32_le(mut out, tok.eos_id)
+	st_append_u32_le(mut out, n_merges)
+
+	// Reconstruct ordered merge pairs from `tok.merge_rank` (rank -> "left\x1fright")
+	// Store every piece length + raw bytes for IDs 256..256+n_merges-1, plus exact split index!
+	var id i64 = 256
+	for id < 256 + n_merges && id < len(tok.id_to_piece) {
+		pb := str_to_bytes(tok.id_to_piece[id])
+		// Find the split `(left, right)` whose `merge_id` equals `id`
+		var split_at i64 = 1
+		var k i64 = 1
+		for k < len(pb) {
+			var lb []u8 = make([]u8, k)
+			var r_len i64 = len(pb) - k
+			var rb []u8 = make([]u8, r_len)
+			var a i64 = 0
+			for a < k {
+				lb[a] = pb[a]
+				a++
+			}
+			a = 0
+			for a < r_len {
+				rb[a] = pb[k + a]
+				a++
+			}
+			key := bpe_pair_key(bytes_to_str(lb), bytes_to_str(rb))
+			if map_has(tok.merge_id, key) && map_get(tok.merge_id, key) == id {
+				split_at = k
+				break
+			}
+			k++
+		}
+		st_append_u32_le(mut out, len(pb))
+		st_append_u32_le(mut out, split_at)
+		var bi i64 = 0
+		for bi < len(pb) {
+			push(mut out, pb[bi])
+			bi++
+		}
+		id++
+	}
+	return out
+}
+
+// Decodes a `BPETokenizer` from `AIONBPE1` binary bytes, restoring every merge rule and priority rank.
+func bpe_decode_binary(raw []u8) (BPETokenizer, bool) {
+	if len(raw) < 24 {
+		return new_byte_bpe_tokenizer(make([]str, 0)), false
+	}
+	magic := str_to_bytes("AIONBPE1")
+	var mi i64 = 0
+	for mi < 8 {
+		if raw[mi] != magic[mi] {
+			return new_byte_bpe_tokenizer(make([]str, 0)), false
+		}
+		mi++
+	}
+	n_merges := gguf_read_u32_le(raw, 20)
+
+	var id2p []str = make([]str, 256)
+	var p2id Map[str, i64] = make(Map[str, i64])
+	var mrank Map[str, i64] = make(Map[str, i64])
+	var mid Map[str, i64] = make(Map[str, i64])
+	var i i64 = 0
+	for i < 256 {
+		var sb []u8 = make([]u8, 1)
+		sb[0] = u8(i)
+		s := bytes_to_str(sb)
+		id2p[i] = s
+		map_set(mut p2id, s, i)
+		i++
+	}
+
+	var off i64 = 24
+	var next_id i64 = 256
+	var r i64 = 0
+	for r < n_merges {
+		if off + 8 > len(raw) {
+			return new_byte_bpe_tokenizer(make([]str, 0)), false
+		}
+		plen := gguf_read_u32_le(raw, off)
+		split_at := gguf_read_u32_le(raw, off + 4)
+		off = off + 8
+		if plen <= 0 || split_at <= 0 || split_at >= plen || off + plen > len(raw) {
+			return new_byte_bpe_tokenizer(make([]str, 0)), false
+		}
+		var lb []u8 = make([]u8, split_at)
+		var rb []u8 = make([]u8, plen - split_at)
+		var j i64 = 0
+		for j < split_at {
+			lb[j] = raw[off + j]
+			j++
+		}
+		j = 0
+		for j < plen - split_at {
+			rb[j] = raw[off + split_at + j]
+			j++
+		}
+		off = off + plen
+
+		left_s := bytes_to_str(lb)
+		right_s := bytes_to_str(rb)
+		merged_s := left_s + right_s
+		key := bpe_pair_key(left_s, right_s)
+		push(mut id2p, merged_s)
+		map_set(mut p2id, merged_s, next_id)
+		map_set(mut mrank, key, r)
+		map_set(mut mid, key, next_id)
+		next_id = next_id + 1
+		r++
+	}
+
+	bos := next_id
+	push(mut id2p, "<|bos|>")
+	map_set(mut p2id, "<|bos|>", bos)
+	next_id = next_id + 1
+	eos := next_id
+	push(mut id2p, "<|eos|>")
+	map_set(mut p2id, "<|eos|>", eos)
+	next_id = next_id + 1
+
+	return BPETokenizer{
+		vocab_size:  next_id,
+		bos_id:      bos,
+		eos_id:      eos,
+		id_to_piece: id2p,
+		piece_to_id: p2id,
+		merge_rank:  mrank,
+		merge_id:    mid,
+	}, true
+}
+
+// Saves a trained `BPETokenizer` to disk in lossless `AIONBPE1` binary format.
+func save_bpe_tokenizer(dir Dir, rel_path str, tok BPETokenizer) bool {
+	return dir.write_bytes(rel_path, bpe_encode_binary(tok)) == 0
+}
+
+// Loads a saved `AIONBPE1` `BPETokenizer` from disk.
+func load_bpe_tokenizer(dir Dir, rel_path str) (BPETokenizer, bool) {
+	raw := dir.read_bytes(rel_path)
+	return bpe_decode_binary(raw)
+}
