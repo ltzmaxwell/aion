@@ -10,6 +10,9 @@ import "../../packages/llm"
 //   3. Zero-ZK 1-layer fraud proof: bisecting a tampered layer in O(log2(L)) steps and catching
 //      the cheating worker by re-executing ONLY that single disputed layer (0 Perceus RC leaks).
 
+// run_stage1_worker serves the second half of a 2-node distributed Transformer pipeline:
+// it receives the hex-encoded hidden state from Node 0 over `Net`, runs layers [2, 4) +
+// final logits deterministically, and sends back the predicted token and layer/logits hashes.
 func run_stage1_worker(gpu GPU, net Net, clk Clock, m TransformerModel, lfd i64) i64 {
 	var kv PagedKVCache = llm.new_paged_kv_cache(m.cfg.n_layers, m.cfg.n_kv_heads, m.cfg.head_dim, 8, 8)
 	var seq SeqKVTable = llm.new_seq_kv(1)
@@ -56,6 +59,10 @@ func run_stage1_worker(gpu GPU, net Net, clk Clock, m TransformerModel, lfd i64)
 	return 0
 }
 
+// main verifies three properties of Aion's verifiable inference stack:
+//   1. Local bit-exact determinism and Ed25519 receipt verification
+//   2. 1-node vs 2-node distributed pipeline bit-exact trace parity over `Net`
+//   3. O(log2(L)) bisection + 1-layer fraud proof catching a tampered worker weight
 func main(os OS) i64 {
 	io := os.io()
 	gpu := os.gpu()

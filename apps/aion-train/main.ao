@@ -40,6 +40,7 @@ func fmt_f32_4(v f32) str {
 	return neg + i64_to_str(whole) + "." + fs
 }
 
+// fmt_f32_6 formats an f32 with 6 decimal places for exact PyTorch parity comparison logs.
 func fmt_f32_6(v f32) str {
 	var neg str = ""
 	var x f32 = v
@@ -57,6 +58,7 @@ func fmt_f32_6(v f32) str {
 	return neg + i64_to_str(whole) + "." + fs
 }
 
+// repeat_char repeats string `ch` `n` times (used to draw ASCII bars in the loss chart).
 func repeat_char(ch str, n i64) str {
 	var out str = ""
 	var i i64 = 0
@@ -67,6 +69,7 @@ func repeat_char(ch str, n i64) str {
 	return out
 }
 
+// print_loss_curve renders a normalized horizontal ASCII bar chart of training loss over steps.
 func print_loss_curve(io IO, steps []i64, losses []f32) {
 	if len(losses) > 0 {
 		var max_l f32 = losses[0]
@@ -152,6 +155,9 @@ func eval_val_loss(gpu GPU, tm TrainableTransformer, tokens []i64, val_lo i64, v
 	return total / f32(n_batches)
 }
 
+// run_parity_mode exports initial weights, runs 5 training steps on a 2-layer GQA
+// Transformer, verifies zero drift between training forward and PagedKVCache inference,
+// and prints parity metrics consumed by `eval/verify_m77_train_parity.py`.
 func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 	// Small 2-layer GQA/MHA Transformer: exact numerical parity vs PyTorch autograd
 	cfg := ModelConfig{
@@ -240,6 +246,8 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 	}
 }
 
+// save_model_meta writes sidecar `<meta_path>.cfg` (hyperparameters) and `<meta_path>.vocab`
+// (character lookup table) alongside the `.safetensors` checkpoint for later inference.
 func save_model_meta(dir Dir, meta_path str, cfg ModelConfig, vocab []u8) bool {
 	meta := "vocab_size=" + i64_to_str(cfg.vocab_size) + "\n" +
 		"hidden_size=" + i64_to_str(cfg.hidden_size) + "\n" +
@@ -254,6 +262,7 @@ func save_model_meta(dir Dir, meta_path str, cfg ModelConfig, vocab []u8) bool {
 	return ok1 && ok2
 }
 
+// has_prefix returns true if string `s` starts with `pref`.
 func has_prefix(s str, pref str) bool {
 	if len(s) < len(pref) {
 		return false
@@ -261,6 +270,7 @@ func has_prefix(s str, pref str) bool {
 	return str_slice(s, 0, len(pref)) == pref
 }
 
+// split_lines splits a multi-line text string on '\n' (byte 10) into individual lines.
 func split_lines(s str) []str {
 	var out []str = make([]str, 0)
 	b := str_to_bytes(s)
@@ -279,6 +289,7 @@ func split_lines(s str) []str {
 	return out
 }
 
+// parse_cfg_field looks up `key=<int>` in `lines`, returning `def_val` if not found.
 func parse_cfg_field(lines []str, key str, def_val i64) i64 {
 	pref := key + "="
 	var i i64 = 0
@@ -291,6 +302,7 @@ func parse_cfg_field(lines []str, key str, def_val i64) i64 {
 	return def_val
 }
 
+// load_model_meta reloads the saved `ModelConfig` and `CharTokenizer` from `<meta_path>.cfg` and `.vocab`.
 func load_model_meta(dir Dir, meta_path str) (ModelConfig, CharTokenizer, bool) {
 	cfg_bytes := dir.read_bytes(meta_path + ".cfg")
 	vocab_bytes := dir.read_bytes(meta_path + ".vocab")
@@ -319,6 +331,8 @@ func load_model_meta(dir Dir, meta_path str) (ModelConfig, CharTokenizer, bool) 
 	return cfg, tok, true
 }
 
+// run_infer_mode loads a saved `.safetensors` checkpoint into PagedKVCache inference and generates
+// up to `max_new_tokens` characters continuing from `prompt`.
 func run_infer_mode(io IO, clk Clock, dir Dir, gpu GPU, save_base str, prompt str, max_new_tokens i64, temp f32, top_k i64, seed i64) {
 	cfg, tok, ok_meta := load_model_meta(dir, save_base)
 	if !ok_meta {
@@ -540,6 +554,8 @@ func run_train_mode(
 	}
 }
 
+// main parses CLI arguments (`--shakespeare`, `--infer`, `--parity`, model/training
+// hyperparameters) and dispatches to parity verification, inference-only, or full training.
 func main(os OS) {
 	io := os.io()
 	clk := os.clock()

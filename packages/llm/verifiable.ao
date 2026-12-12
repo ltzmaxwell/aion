@@ -6,18 +6,21 @@ package llm
 //   3. Single-layer & layer-range pipeline execution (bit-exact across 1 node == N nodes)
 //   4. Formally proven O(log2(L)) bisection & 1-layer fraud verification (no ZKML required)
 
+// InferenceReceipt is a cryptographically signed proof of a single-token LLM
+// forward pass. A verifier can check the signature and trace root, or bisect
+// `layer_hashes` in O(log2(L)) steps to pinpoint a dishonest layer.
 type InferenceReceipt struct {
-	model_hash   str
-	prompt_hash  str
-	token_in     i64
-	pos          i64
-	out_token    i64
-	embed_hash   str
-	layer_hashes []str
-	logits_hash  str
-	trace_root   str
-	worker_pub   str
-	sig_hex      str
+	model_hash   str   // SHA-256 commitment to the model weights and config
+	prompt_hash  str   // SHA-256 hash of the prompt / input context
+	token_in     i64   // input token ID processed at `pos`
+	pos          i64   // 0-based sequence position of `token_in`
+	out_token    i64   // predicted next token ID (argmax of logits)
+	embed_hash   str   // SHA-256 hash of the initial token embedding vector
+	layer_hashes []str // SHA-256 hash of the hidden state after each layer [n_layers]
+	logits_hash  str   // SHA-256 hash of the final output logits vector
+	trace_root   str   // top-level SHA-256 commitment binding inputs, layers, and output
+	worker_pub   str   // Ed25519 public key (hex) of the worker that ran inference
+	sig_hex      str   // Ed25519 signature (hex) over `receipt_sign_payload`
 }
 
 // Normalize IEEE-754 f32 bit pattern:
@@ -34,6 +37,7 @@ func f32_canonical_bits(v f32) i64 {
 	return b
 }
 
+// v_hex_char converts a 4-bit nibble (0..15) into its lowercase ASCII hex byte ('0'..'9', 'a'..'f').
 func v_hex_char(nib i64) u8
 	requires nib >= 0 && nib <= 15
 	ensures  result >= 48 && result <= 102
@@ -44,6 +48,7 @@ func v_hex_char(nib i64) u8
 	return u8(87 + nib)
 }
 
+// v_hex_val decodes a single ASCII hex character ('0'-'9', 'a'-'f', 'A'-'F') into its 0..15 value.
 func v_hex_val(ch i64) i64 {
 	if ch >= 48 && ch <= 57 {
 		return ch - 48
@@ -102,6 +107,8 @@ func hash_f32_bits(xs []f32) str {
 	return sha256_hex("F32V1:" + i64_to_str(len(xs)) + ":" + encode_f32_hex(xs))
 }
 
+// hash_linear_weight computes a deterministic SHA-256 digest of a LinearWeight's
+// shape, storage mode, and raw weight values (f32 bits or quantized bytes).
 func hash_linear_weight(w LinearWeight) str {
 	var body str = i64_to_str(w.rows) + "x" + i64_to_str(w.cols) + ":" + i64_to_str(w.mode) + ":"
 	if w.mode == WMODE_F32 {
@@ -362,17 +369,22 @@ func model_final_logits(gpu GPU, m TransformerModel, x []f32) []f32 {
 	return out
 }
 
+// compute_trace_root binds the model, prompt, input token/position, embedding hash,
+// Merkle root of all per-layer hidden-state hashes, logits hash, and predicted token
+// into one single SHA-256 fingerprint.
 func compute_trace_root(model_hash str, prompt_hash str, token_in i64, pos i64, embed_hash str, layer_hashes []str, logits_hash str, out_token i64) str {
 	mroot := compute_merkle_root(layer_hashes)
 	return sha256_hex("TRACEV1|" + model_hash + "|" + prompt_hash + "|" + i64_to_str(token_in) + "|" +
 		i64_to_str(pos) + "|" + embed_hash + "|" + mroot + "|" + logits_hash + "|" + i64_to_str(out_token))
 }
 
+// receipt_sign_payload builds the canonical domain-separated string that the worker signs with Ed25519.
 func receipt_sign_payload(r InferenceReceipt) str {
 	return "AION_INFER_RECEIPT_V1|" + r.model_hash + "|" + r.prompt_hash + "|" +
 		i64_to_str(r.token_in) + "|" + i64_to_str(r.pos) + "|" + i64_to_str(r.out_token) + "|" + r.trace_root
 }
 
+// sign_inference_receipt attaches the worker's Ed25519 public key and signature to an InferenceReceipt.
 func sign_inference_receipt(r InferenceReceipt, seed_hex str) InferenceReceipt {
 	pub := ed25519_pubkey(seed_hex)
 	sig := ed25519_sign(seed_hex, receipt_sign_payload(r))
@@ -391,6 +403,7 @@ func sign_inference_receipt(r InferenceReceipt, seed_hex str) InferenceReceipt {
 	}
 }
 
+// verify_inference_receipt recomputes the Merkle trace root and verifies the worker's Ed25519 signature.
 func verify_inference_receipt(r InferenceReceipt) bool {
 	want_root := compute_trace_root(r.model_hash, r.prompt_hash, r.token_in, r.pos, r.embed_hash, r.layer_hashes, r.logits_hash, r.out_token)
 	if want_root != r.trace_root {
@@ -568,6 +581,7 @@ func det_f32_vec(n i64, seed i64, scale f32) []f32 {
 	return out
 }
 
+// ones_f32_vec allocates a slice of length `n` filled with 1.0 (used to initialize RMSNorm weights).
 func ones_f32_vec(n i64) []f32 {
 	var out []f32 = make([]f32, n)
 	var i i64 = 0

@@ -11,6 +11,7 @@ import "../../packages/llm"
 //       --question "..." --evidence "..." [--cheat] [--tamper-layer 14]
 //   ./bin/aion-judge-worker --dir models --model Qwen3-0.6B-Q8_0.gguf --serve 8899
 
+// hex_nib_jw converts an ASCII hex byte ('0'-'9', 'a'-'f', 'A'-'F') to 0..15, or -1 if invalid.
 func hex_nib_jw(c i64) i64 {
 	if c >= 48 && c <= 57 { return c - 48 }
 	if c >= 97 && c <= 102 { return c - 87 }
@@ -18,6 +19,7 @@ func hex_nib_jw(c i64) i64 {
 	return -1
 }
 
+// url_dec_jw URL-decodes `+` and `%XX` sequences in HTTP query parameter values.
 func url_dec_jw(s str) str {
 	var out []u8 = make([]u8, 0)
 	n := len(s)
@@ -45,6 +47,7 @@ func url_dec_jw(s str) str {
 	return bytes_to_str(out)
 }
 
+// query_get_jw extracts and URL-decodes the value for `key` from an `a=1&b=2` query string.
 func query_get_jw(q str, key str) str {
 	var pos i64 = 0
 	n := len(q)
@@ -64,6 +67,7 @@ func query_get_jw(q str, key str) str {
 	return ""
 }
 
+// parse_http_jw parses a raw HTTP/1.1 request into `(method, target, body)`.
 func parse_http_jw(raw str) (str, str, str) {
 	var method str = "GET"
 	var target str = "/"
@@ -86,6 +90,7 @@ func parse_http_jw(raw str) (str, str, str) {
 	return method, target, body
 }
 
+// http_json_jw builds an HTTP/1.1 JSON response with CORS headers for the judge worker API.
 func http_json_jw(code i64, body str) str {
 	var reason str = "OK"
 	if code == 404 { reason = "Not Found" }
@@ -95,6 +100,8 @@ func http_json_jw(code i64, body str) str {
 		"\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n" + body
 }
 
+// main loads Qwen3-0.6B-Q8_0 GGUF weights and runs either a one-shot verifiable judge
+// evaluation (`--once`) or a persistent HTTP worker (`--serve <port>`).
 func main(os OS) i64 {
 	io := os.io()
 	gpu := os.gpu()

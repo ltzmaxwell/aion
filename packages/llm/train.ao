@@ -28,7 +28,6 @@ func train_rng_step(state i64) (i64, i64) {
 
 // ---- 1. Pure-Aion Byte/Character Tokenizer ----
 // Maps unique bytes in any plain-text corpus to dense integer token IDs [0 .. vocab_size-1].
-
 type CharTokenizer struct {
 	vocab_size i64   // Number of unique characters in vocabulary
 	id_to_byte []u8  // [vocab_size] Maps token ID -> original UTF-8 byte
@@ -150,7 +149,7 @@ type TrainableTransformer struct {
 
 // Forward evaluation output wrapper (exposes `logits [B*T, V]`).
 type ForwardCache struct {
-	logits []f32
+	logits []f32 // [batch * seq_len, vocab_size] Raw next-token prediction scores
 }
 
 // Initializes a fresh multi-layer Transformer with deterministic weights and zero AdamW moments.

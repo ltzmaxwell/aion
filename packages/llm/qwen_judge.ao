@@ -7,6 +7,7 @@ package llm
 //   3. 28-layer SHA-256 Merkle Trace Root + Ed25519 InferenceReceipt
 //   4. Proven O(log2(28)) = 5-step bisection + 1-layer fraud proof (~15ms adjudication!)
 
+// Canonical Qwen3-0.6B model ID and deterministic Q8_0 execution spec recorded in receipts.
 const QWEN3_JUDGE_MODEL_ID  str = "Qwen3-0.6B-Instruct-Q8_0"
 const QWEN3_JUDGE_EXEC_SPEC str = "AION-DET-Q8-V1"
 
@@ -26,6 +27,8 @@ const QWEN3_TOK_SP_NO    i64 = 5664
 const QWEN3_TOK_INVALID  i64 = 46859
 const QWEN3_TOK_SP_INV   i64 = 32269
 
+// qwen3_06b_config returns the exact architectural hyperparameters for Qwen3-0.6B-Instruct
+// (28 layers, hidden=1024, 16 query heads, 8 KV heads, head_dim=128, QK-Norm + RoPE).
 func qwen3_06b_config() ModelConfig {
 	return ModelConfig{
 		vocab_size:   151936,
@@ -46,6 +49,7 @@ func qwen3_06b_config() ModelConfig {
 	}
 }
 
+// qwen_append_ids appends all token IDs from `src` onto the end of `dst`.
 func qwen_append_ids(mut dst []i64, src []i64) {
 	var i i64 = 0
 	for i < len(src) {
@@ -75,6 +79,8 @@ func hash_raw_window(raw []u8) str {
 	return sha256_hex(i64_to_str(n) + ":" + bytes_to_str(sample))
 }
 
+// qwen_model_commitment computes a fast deterministic SHA-256 fingerprint across the
+// Qwen3-0.6B config, every layer's norms, and strided samples of its Q8_0 weight tensors.
 func qwen_model_commitment(m TransformerModel) str {
 	var acc str = sha256_hex("QWEN3_Q8_V1:" + i64_to_str(m.cfg.vocab_size) + ":" +
 		i64_to_str(m.cfg.hidden_size) + ":" + i64_to_str(m.cfg.n_layers) + ":" +
@@ -139,6 +145,7 @@ func build_qwen3_judge_tokens(p2id Map[str, i64], market_id str, question str, r
 	return toks, tag, ph, inj
 }
 
+// max3_f32 returns the largest of three f32 values (used to combine YES/NO/INVALID token variants).
 func max3_f32(a f32, b f32, c f32) f32 {
 	var m f32 = a
 	if b > m {

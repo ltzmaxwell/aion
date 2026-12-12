@@ -14,6 +14,7 @@ import "../../packages/nn"
 //   2. Full 4-Layer Transformer LLM defined in ~50 lines (same Llama-3/Qwen3 blocks!)
 //   3. `--parity <prefix>` mode for bit-exact numerical verification against PyTorch autograd.
 
+// fmt_f32_4 formats an f32 with 4 decimal places (e.g. 0.0123) for training progress logs.
 func fmt_f32_4(v f32) str {
 	var neg str = ""
 	var x f32 = v
@@ -31,6 +32,7 @@ func fmt_f32_4(v f32) str {
 	return neg + i64_to_str(whole) + "." + fs
 }
 
+// fmt_f32_6 formats an f32 with 6 decimal places for high-precision PyTorch parity logs.
 func fmt_f32_6(v f32) str {
 	var neg str = ""
 	var x f32 = v
@@ -52,6 +54,8 @@ func fmt_f32_6(v f32) str {
 // DEMO 1: 2-Layer MLP Solving Nonlinear XOR (Input [4,2] -> Hidden [4,16] -> Out [4,1])
 // =============================================================================
 
+// run_xor_demo trains a 2-layer SiLU MLP (`[4,2] -> [4,16] -> [4,1]`) on the nonlinear
+// XOR truth table for 200 AdamW steps using only `packages/nn` autograd.
 func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	io.println("=== Demo 1: 2-Layer Nonlinear MLP Solving XOR (Pure Aion `packages/nn`) ===")
 	var ps ParamStore = nn.new_param_store()
@@ -120,14 +124,18 @@ func run_xor_demo(io IO, clk Clock, gpu GPU) {
 // Maps 1-to-1 to our Left -> Right diagram:
 //   input_ids -> Embedding -> TransformerBlock[0..L-1] -> RMSNorm -> Linear(lm_head) -> logits
 
+// MiniLLM holds the layer handles of a complete multi-layer Transformer built on `packages/nn`.
+// All actual f32 parameter tensors live inside a single `ParamStore`.
 type MiniLLM struct {
-	tok_emb    Embedding
-	layers     []TransformerBlock
-	final_norm RMSNorm
-	lm_head    Linear
-	vocab_size i64
+	tok_emb    Embedding          // input token lookup table: [vocab_size, dim]
+	layers     []TransformerBlock // stack of L decoder blocks (RMSNorm + RoPE GQA + SwiGLU)
+	final_norm RMSNorm            // final RMSNorm before predicting output token logits
+	lm_head    Linear             // output projection turning hidden state into vocab logits [vocab_size, dim]
+	vocab_size i64                // number of unique tokens in the vocabulary
 }
 
+// build_mini_llm allocates and initializes every layer of a `MiniLLM` inside `ps`,
+// scaling residual-branch output projections by `1 / sqrt(2 * n_layers)` for stable deep training.
 func build_mini_llm(
 	mut ps ParamStore,
 	vocab i64,
@@ -178,6 +186,9 @@ func mini_llm_forward(mut tape Tape, gpu GPU, ps ParamStore, m MiniLLM, input_id
 // DEMO 3: PyTorch Autograd Parity Verification (`--parity <prefix>`)
 // =============================================================================
 
+// run_parity_mode runs 5 deterministic training steps on a tiny 2-layer GQA Transformer
+// and prints step losses, gradient norms, final logits, and weight SHA-256 so
+// `eval/verify_nn_parity.py` can check bit-level parity against PyTorch autograd.
 func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
 	var ps ParamStore = nn.new_param_store()
 	m := build_mini_llm(mut ps, 16, 16, 32, 2, 4, 2, 4, 4242)
@@ -222,6 +233,8 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
 // Live Mini-Transformer Training Demo on Bundled Story Corpus
 // =============================================================================
 
+// run_llm_demo loads a text file, builds a character vocabulary, constructs a 4-layer
+// `MiniLLM` via `packages/nn`, and trains it for `n_steps` with cosine-decayed AdamW.
 func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64) {
 	io.println("=== Demo 2: 4-Layer Transformer Built in ~45 Lines with `packages/nn` ===")
 	raw := dir.read_bytes(data_path)
@@ -322,6 +335,8 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 	}
 }
 
+// main parses `--parity`, `--data`, and `--steps` flags and runs either PyTorch parity mode
+// or the interactive XOR MLP + 4-layer Transformer training demos.
 func main(os OS) {
 	io := os.io()
 	clk := os.clock()

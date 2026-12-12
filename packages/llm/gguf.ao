@@ -3,6 +3,7 @@ package llm
 // Pure-Aion zero-GC GGUF v2/v3 reader, writer & Q8_0/Q4_0 quantizer (M71)
 // Supports lazy range-based loading via `Dir.read_range` and GPU-accelerated Q8_0/Q4_0 matvec.
 
+// GGUF binary format constants: magic bytes, tensor quantization types, and metadata value tags.
 const (
 	GGUF_MAGIC     i64 = 1179993927 // "GGUF" little-endian: 0x46554747
 	GGUF_TYPE_F32  i64 = 0
@@ -53,6 +54,7 @@ func gguf_align_up(off i64, align i64) i64
 	return off + (align - rem)
 }
 
+// Reads a 32-bit little-endian integer from byte buffer `b` at offset `pos`.
 func gguf_read_u32_le(b []u8, pos i64) i64 {
 	if pos < 0 || pos + 4 > len(b) {
 		return 0
@@ -60,6 +62,7 @@ func gguf_read_u32_le(b []u8, pos i64) i64 {
 	return i64(b[pos]) | (i64(b[pos + 1]) << 8) | (i64(b[pos + 2]) << 16) | (i64(b[pos + 3]) << 24)
 }
 
+// Reads a 64-bit little-endian integer from byte buffer `b` at offset `pos`.
 func gguf_read_u64_le(b []u8, pos i64) i64 {
 	if pos < 0 || pos + 8 > len(b) {
 		return 0
@@ -73,6 +76,7 @@ func gguf_read_u64_le(b []u8, pos i64) i64 {
 	return v
 }
 
+// Reads a GGUF length-prefixed UTF-8 string at `pos`, returning `(string, next_offset)`.
 func gguf_read_str(b []u8, pos i64) (str, i64) {
 	if pos < 0 || pos + 8 > len(b) {
 		return "", -1
@@ -90,6 +94,7 @@ func gguf_read_str(b []u8, pos i64) (str, i64) {
 	return bytes_to_str(sb), pos + 8 + slen
 }
 
+// Appends a GGUF length-prefixed string (`u64 len` + raw bytes) to `buf`.
 func gguf_append_str(mut buf []u8, s str) {
 	sb := str_to_bytes(s)
 	st_append_u64_le(mut buf, len(sb))
@@ -100,6 +105,7 @@ func gguf_append_str(mut buf []u8, s str) {
 	}
 }
 
+// Encodes an F32 scalar into IEEE-754 F16 16-bit representation (used for Q8_0 / Q4_0 block scales).
 func encode_f16_bits(v f32) i64 {
 	bits := f32_to_bits(v)
 	sign := (bits >> 16) & 32768
@@ -229,6 +235,7 @@ func quantize_q4_0(src []f32) []u8 {
 	return out
 }
 
+// Dequantizes GGUF Q8_0 blocks (34 bytes per 32 weights) back into F32 values.
 func dequantize_q8_0(raw []u8, n_elems i64) []f32 {
 	if n_elems <= 0 || n_elems % 32 != 0 {
 		return make([]f32, 0)
@@ -258,6 +265,7 @@ func dequantize_q8_0(raw []u8, n_elems i64) []f32 {
 	return out
 }
 
+// Dequantizes GGUF Q4_0 blocks (18 bytes per 32 weights: 2B f16 scale + 16B packed nibbles) back into F32.
 func dequantize_q4_0(raw []u8, n_elems i64) []f32 {
 	if n_elems <= 0 || n_elems % 32 != 0 {
 		return make([]f32, 0)
@@ -324,6 +332,7 @@ func gguf_tensor_nbytes(ggml_type i64, n_elems i64) i64 {
 	return 0
 }
 
+// Advances past an arbitrary GGUF header metadata value of type `vtype` and returns the next byte offset.
 func gguf_skip_meta_val(b []u8, pos i64, vtype i64) i64 {
 	if pos < 0 || pos > len(b) {
 		return -1
@@ -484,6 +493,7 @@ func gguf_open(dir Dir, rel_path str) (GGUFFile, bool) {
 	}, true
 }
 
+// Lazily reads the raw binary bytes of tensor `name` from disk via `Dir.read_range`.
 func gguf_read_raw(dir Dir, gf GGUFFile, name str) ([]u8, GGUFTensorInfo, bool) {
 	if !map_has(gf.tensors, name) {
 		return make([]u8, 0), GGUFTensorInfo{name: "", dims: make([]i64, 0), ggml_type: 0, data_off: 0, byte_len: 0}, false
@@ -496,14 +506,15 @@ func gguf_read_raw(dir Dir, gf GGUFFile, name str) ([]u8, GGUFTensorInfo, bool) 
 	return raw, info, true
 }
 
-// Write a valid GGUF v3 file with metadata + tensors (F32, Q8_0, or Q4_0).
+// One tensor payload entry passed into `gguf_write` when exporting a GGUF v3 file.
 type GGUFWriteTensor struct {
-	name      str
-	dims      []i64
-	ggml_type i64
-	raw_bytes []u8
+	name      str   // GGUF tensor key (e.g. "blk.0.attn_q.weight")
+	dims      []i64 // Dimensions in GGUF inner-first order: [cols, rows]
+	ggml_type i64   // Storage format tag (GGUF_TYPE_F32, Q8_0, or Q4_0)
+	raw_bytes []u8  // Pre-encoded binary payload bytes
 }
 
+// Serializes metadata and `tensors` into an aligned GGUF v3 binary file via sandboxed `Dir.write_bytes`.
 func gguf_write(dir Dir, rel_path str, meta_i64 Map[str, i64], meta_str Map[str, str], tensors []GGUFWriteTensor) bool {
 	var buf []u8 = make([]u8, 0)
 	st_append_u32_le(mut buf, GGUF_MAGIC)
@@ -594,6 +605,7 @@ func gpt2_byte_codepoint(b i64) i64 {
 	return 323 // byte 173 (soft hyphen)
 }
 
+// Appends a Unicode codepoint in [0..323] as 1- or 2-byte UTF-8 (for GPT-2/Qwen byte-level BPE mapping).
 func gpt2_append_utf8_cp(mut out []u8, cp i64) {
 	if cp < 128 {
 		push(mut out, u8(cp))
@@ -603,6 +615,7 @@ func gpt2_append_utf8_cp(mut out []u8, cp i64) {
 	}
 }
 
+// Converts raw text bytes into GPT-2 / Qwen printable byte-level BPE glyph characters.
 func gpt2_encode_bytes_str(text str) str {
 	n := len(text)
 	var out []u8 = make([]u8, 0)
