@@ -45,20 +45,22 @@ llm-verify: aionc
 
 train-llm: aionc
 	@mkdir -p $(CERT_DIR) models
+	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/nn.cert.json packages/nn
 	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/errors.cert.json src/stdlib/errors
 	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/utf8.cert.json src/stdlib/utf8
 	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --emit-cert $(CERT_DIR)/json.cert.json src/stdlib/encoding/json
-	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
-	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
+	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/nn.cert.json --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
+	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/nn.cert.json --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
 	@./bin/aion-train --steps 400
 
 train-shakespeare: aionc
 	@mkdir -p $(CERT_DIR) models
+	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/nn.cert.json packages/nn
 	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/errors.cert.json src/stdlib/errors
 	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/utf8.cert.json src/stdlib/utf8
 	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --emit-cert $(CERT_DIR)/json.cert.json src/stdlib/encoding/json
-	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
-	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
+	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/nn.cert.json --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
+	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/nn.cert.json --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
 	@./bin/aion-train --shakespeare
 
 nn-demo: aionc
