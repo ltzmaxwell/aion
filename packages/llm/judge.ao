@@ -449,7 +449,13 @@ func forward_with_receipt_det(m TransformerModel, mut kv PagedKVCache, mut seq S
 	return logits, sign_inference_receipt(r, worker_seed)
 }
 
-func verify_single_layer_fraud_det(m TransformerModel, k i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64, claim_a_hash str, claim_b_hash str) i64 {
+func verify_single_layer_fraud_det(m TransformerModel, k i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64, expected_in_hash str, expected_kv_hash str, claim_a_hash str, claim_b_hash str) i64 {
+	if hash_f32_bits(h_in) != expected_in_hash {
+		return -1
+	}
+	if len(expected_kv_hash) > 0 && hash_kv_layer(kv, seq, k, pos) != expected_kv_hash {
+		return -2
+	}
 	truth := model_forward_layer_det(m, k, mut kv, mut seq, h_in, pos)
 	truth_hash := hash_f32_bits(truth)
 	a_ok := truth_hash == claim_a_hash
@@ -553,8 +559,14 @@ func run_verifiable_judge_case_det(
 			if k > 0 {
 				h_in, _ = model_forward_layer_range_det(m_honest, 0, k, mut kv_v, mut seq_v, h_in, 0)
 			}
+			var expected_in_hash str = receipt_a.embed_hash
+			if k > 0 {
+				expected_in_hash = receipt_a.layer_hashes[k - 1]
+			}
+			expected_kv_hash := hash_kv_layer(kv_v, seq_v, k, 0)
 			adj_code = verify_single_layer_fraud_det(
 				m_honest, k, mut kv_v, mut seq_v, h_in, 0,
+				expected_in_hash, expected_kv_hash,
 				receipt_a.layer_hashes[k], receipt_b.layer_hashes[k],
 			)
 			if adj_code == 1 {
@@ -686,7 +698,8 @@ func run_verifiable_judge_case(
 		disp_layer = k
 		b_steps = steps
 
-		// Step 2: Reconstruct agreed input `h_in` for layer `k` and verify ONLY layer `k`
+		// Step 2: Reconstruct agreed input `h_in` for layer `k`, bind to committed pre-layer hash & KV hash,
+		// and verify ONLY layer `k`
 		if k >= 0 && k < 4 {
 			var kv_v PagedKVCache = new_paged_kv_cache(4, 2, 4, 8, 8)
 			var seq_v SeqKVTable = new_seq_kv(3)
@@ -694,8 +707,14 @@ func run_verifiable_judge_case(
 			if k > 0 {
 				h_in, _ = model_forward_layer_range(gpu, m_honest, 0, k, mut kv_v, mut seq_v, h_in, 0)
 			}
-			adj_code = verify_single_layer_fraud(
+			var expected_in_hash str = receipt_a.embed_hash
+			if k > 0 {
+				expected_in_hash = receipt_a.layer_hashes[k - 1]
+			}
+			expected_kv_hash := hash_kv_layer(kv_v, seq_v, k, 0)
+			adj_code = verify_single_layer_fraud_committed(
 				gpu, m_honest, k, mut kv_v, mut seq_v, h_in, 0,
+				expected_in_hash, expected_kv_hash,
 				receipt_a.layer_hashes[k], receipt_b.layer_hashes[k],
 			)
 			if adj_code == 1 {

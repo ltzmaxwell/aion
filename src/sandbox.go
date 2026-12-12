@@ -18,6 +18,7 @@ type SandboxPolicy struct {
 	AllowIO        bool
 	AllowDirRO     bool
 	AllowDirRW     bool
+	ForceDirRO     bool // set by --dir-ro / --dir-ro=; overrides --allow-caps=dir regardless of flag order
 	AllowNet       bool
 	AllowNetListen bool
 	AllowClock     bool
@@ -88,6 +89,10 @@ func (p *SandboxPolicy) applyAllowCaps(csv string) error {
 		default:
 			return fmt.Errorf("unknown sandbox capability %q (allowed: none,io,dir-ro,dir-rw,net,net-listen,clock,rand,spawn,gpu,env)", tok)
 		}
+	}
+	if p.ForceDirRO {
+		p.AllowDirRO = true
+		p.AllowDirRW = false
 	}
 	return nil
 }
@@ -275,6 +280,10 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	res := SandboxResult{Stage: "load"}
 
 	// Validate policy preconditions
+	if policy.ForceDirRO {
+		policy.AllowDirRO = true
+		policy.AllowDirRW = false
+	}
 	if (policy.AllowDirRO || policy.AllowDirRW) && policy.DirRoot == "" {
 		res.Error = "sandbox policy grants Dir capability without --dir <root>"
 		res.ExitCode = 2
@@ -519,6 +528,7 @@ func runSandboxCLI(args []string) int {
 				i++
 				policy.DirRoot = args[i]
 				if isRO {
+					policy.ForceDirRO = true
 					policy.AllowDirRO = true
 					policy.AllowDirRW = false
 				}
@@ -527,6 +537,7 @@ func runSandboxCLI(args []string) int {
 			if i+1 < len(args) {
 				i++
 				policy.DirRoot = args[i]
+				policy.ForceDirRO = false
 				policy.AllowDirRO = true
 				policy.AllowDirRW = true
 			}
@@ -586,10 +597,12 @@ func runSandboxCLI(args []string) int {
 				policy.DirRoot = strings.TrimPrefix(args[i], "--dir=")
 			} else if strings.HasPrefix(args[i], "--dir-ro=") {
 				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-ro=")
+				policy.ForceDirRO = true
 				policy.AllowDirRO = true
 				policy.AllowDirRW = false
 			} else if strings.HasPrefix(args[i], "--dir-rw=") {
 				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-rw=")
+				policy.ForceDirRO = false
 				policy.AllowDirRO = true
 				policy.AllowDirRW = true
 			} else if strings.HasPrefix(args[i], "--allow-net=") {
