@@ -199,10 +199,16 @@ func main(os OS) i64 {
 	assert(disputed_layer == 2)
 	assert(bisect_steps == 2)
 
-	// Adjudicator re-executes ONLY layer 2 on the agreed pre-layer activation `h_mid`!
+	// Adjudicator verifies `h_mid` against the agreed committed hash (layer_hashes[disputed_layer - 1])
+	// and committed KV prefix hash, then re-executes ONLY layer 2!
 	var kv_adj PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 8)
 	var seq_adj SeqKVTable = llm.new_seq_kv(6)
-	verdict := llm.verify_single_layer_fraud(gpu, m, disputed_layer, mut kv_adj, mut seq_adj, h_mid, 0, receipt_a.layer_hashes[disputed_layer], receipt_b.layer_hashes[disputed_layer])
+	var expected_in_hash str = receipt_a.embed_hash
+	if disputed_layer > 0 {
+		expected_in_hash = receipt_a.layer_hashes[disputed_layer - 1]
+	}
+	expected_kv_hash := llm.hash_kv_layer(kv_adj, seq_adj, disputed_layer, 0)
+	verdict := llm.verify_single_layer_fraud_committed(gpu, m, disputed_layer, mut kv_adj, mut seq_adj, h_mid, 0, expected_in_hash, expected_kv_hash, receipt_a.layer_hashes[disputed_layer], receipt_b.layer_hashes[disputed_layer])
 	assert(verdict == 1) // 1 => Worker A honest, Worker B mathematically proven to have cheated on layer 2!
 
 	io.println("VERIFIABLE_LLM_OK token=" + i64_to_str(dist_tok) +

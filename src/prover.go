@@ -139,6 +139,9 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 				}
 			}
 			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
+				if l, ok2 := env["old:"+id.Name]; ok2 {
+					return l, true
+				}
 				return linVar(id.Name), true
 			}
 		}
@@ -269,16 +272,39 @@ func constraints(e Expr, env map[string]lin) ([]cons, bool) {
 		if !ok1 || !ok2 {
 			return nil, false
 		}
-		d := a.add(c.scale(-1))
+		negC, okNeg := c.safeScale(-1)
+		if !okNeg {
+			return nil, false
+		}
+		d, okSub := a.safeAdd(negC)
+		if !okSub {
+			return nil, false
+		}
 		switch x.Op {
 		case ">=":
 			return []cons{{d, ">="}}, true
 		case ">":
-			return []cons{{d.add(linConst(-1)), ">="}}, true
+			d1, ok := d.safeAdd(linConst(-1))
+			if !ok {
+				return nil, false
+			}
+			return []cons{{d1, ">="}}, true
 		case "<=":
-			return []cons{{d.scale(-1), ">="}}, true
+			dn, ok := d.safeScale(-1)
+			if !ok {
+				return nil, false
+			}
+			return []cons{{dn, ">="}}, true
 		case "<":
-			return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true
+			dn, ok1 := d.safeScale(-1)
+			if !ok1 {
+				return nil, false
+			}
+			dn1, ok2 := dn.safeAdd(linConst(-1))
+			if !ok2 {
+				return nil, false
+			}
+			return []cons{{dn1, ">="}}, true
 		case "==":
 			return []cons{{d, "=="}}, true
 		case "!=":
@@ -320,14 +346,37 @@ func negConstraints(e Expr, env map[string]lin) ([]cons, bool) {
 		if !ok1 || !ok2 {
 			return nil, false
 		}
-		d := a.add(c.scale(-1))
+		negC, okNeg := c.safeScale(-1)
+		if !okNeg {
+			return nil, false
+		}
+		d, okSub := a.safeAdd(negC)
+		if !okSub {
+			return nil, false
+		}
 		switch x.Op {
 		case ">=":
-			return []cons{{d.scale(-1).add(linConst(-1)), ">="}}, true // a < b
+			dn, ok1 := d.safeScale(-1)
+			if !ok1 {
+				return nil, false
+			}
+			dn1, ok2 := dn.safeAdd(linConst(-1))
+			if !ok2 {
+				return nil, false
+			}
+			return []cons{{dn1, ">="}}, true // a < b
 		case ">":
-			return []cons{{d.scale(-1), ">="}}, true // a <= b
+			dn, ok := d.safeScale(-1)
+			if !ok {
+				return nil, false
+			}
+			return []cons{{dn, ">="}}, true // a <= b
 		case "<=":
-			return []cons{{d.add(linConst(-1)), ">="}}, true // a > b
+			d1, ok := d.safeAdd(linConst(-1))
+			if !ok {
+				return nil, false
+			}
+			return []cons{{d1, ">="}}, true // a > b
 		case "<":
 			return []cons{{d, ">="}}, true // a >= b
 		case "==":
@@ -792,6 +841,7 @@ type prover struct {
 	activeLoopInvs []Contract
 	loopSawBreak   bool
 	defers         []Stmt
+	byRefCaptured  map[string]bool
 }
 
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
@@ -968,6 +1018,8 @@ func (p *prover) proveFn(fn *FnDecl) {
 	p.activeLoopInvs = nil
 	p.loopSawBreak = false
 	p.defers = nil
+	p.byRefCaptured = map[string]bool{}
+	collectByRefCaptures(fn.Body, p.byRefCaptured)
 	p.walk(fn.Body)
 	if p.diag != nil {
 		return
@@ -1031,6 +1083,17 @@ func (p *prover) proveFn(fn *FnDecl) {
 				for _, prm := range fn.Params {
 					if prm.Mode != ModeMut {
 						continue
+					}
+					env["old:"+prm.Name] = linVar(prm.Name)
+					if l, ok2 := rp.env[prm.Name]; ok2 {
+						env[prm.Name] = l
+					}
+					if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+						lk := "len(" + prm.Name + ")"
+						env["old:"+lk] = linVar(lk)
+						if l, ok2 := rp.env[lk]; ok2 {
+							env[lk] = l
+						}
 					}
 					if sd, ok := p.structDeclOf(prm.Type); ok {
 						for _, fld := range sd.Fields {
@@ -1726,43 +1789,130 @@ func (p *prover) checkBoundsElision(node any, base string, baseExpr Expr, idxExp
 	p.elisions.recordBounds(node, lowOK && highOK)
 }
 
+// isWideningIntCast returns true iff every value of srcTy is exactly representable
+// in dstTy ([min(srcTy), max(srcTy)] subseteq [min(dstTy), max(dstTy)]).
+func isWideningIntCast(srcTy, dstTy string) bool {
+	if srcTy == "" || dstTy == "" {
+		return false
+	}
+	slo, shi, _, okS := intTypeBigBounds(srcTy)
+	dlo, dhi, _, okD := intTypeBigBounds(dstTy)
+	if !okS || !okD {
+		return false
+	}
+	return slo.Cmp(dlo) >= 0 && shi.Cmp(dhi) <= 0
+}
+
+// linearizeChecked maps e to a linear form recursively, treating an integer type cast
+// T(arg) as mathematical identity ONLY when:
+//   1. the cast is strictly value-preserving widening (e.g. u8/u16/u32/i8/i16/i32 -> i64), OR
+//   2. arg is provably within [min(T), max(T)] under (p.bx, p.facts, p.varTypes).
+// Narrowing and sign-changing casts without proven in-range bounds remain opaque.
 func (p *prover) linearizeChecked(e Expr) (lin, bool) {
-	if ce, ok := e.(*CallExpr); ok && isIntType(ce.Callee) && len(ce.Args) == 1 {
-		argLin, okA := p.linearizeChecked(ce.Args[0].Expr)
-		if !okA {
+	switch x := e.(type) {
+	case *UnaryExpr:
+		if x.Op == "-" {
+			l, ok := p.linearizeChecked(x.X)
+			return l.scale(-1), ok
+		}
+		if x.Op == "!" {
+			l, ok := p.linearizeChecked(x.X)
+			if !ok {
+				return lin{}, false
+			}
+			return linConst(1).add(l.scale(-1)), true
+		}
+		return lin{}, false
+	case *BinaryExpr:
+		if x.Op != "+" && x.Op != "-" && x.Op != "*" && x.Op != "/" && x.Op != "%" {
 			return lin{}, false
 		}
-		tlo, thi, _, okB := intTypeBigBounds(ce.Callee)
-		if !okB {
+		a, ok1 := p.linearizeChecked(x.Left)
+		b, ok2 := p.linearizeChecked(x.Right)
+		if !ok1 || !ok2 {
 			return lin{}, false
 		}
-		if argLin.isConst() {
-			if tlo.IsInt64() && thi.IsInt64() && argLin.k >= tlo.Int64() && argLin.k <= thi.Int64() {
+		switch x.Op {
+		case "+":
+			return a.add(b), true
+		case "-":
+			return a.add(b.scale(-1)), true
+		case "*":
+			if b.isConst() {
+				return a.scale(b.k), true
+			}
+			if a.isConst() {
+				return b.scale(a.k), true
+			}
+			return linVar(registerNIAAtom("mul", a, b)), true
+		case "/":
+			if a.isConst() && b.isConst() {
+				if b.k == 0 {
+					return lin{}, false
+				}
+				return linConst(a.k / b.k), true
+			}
+			if b.isConst() && b.k == 1 {
+				return a, true
+			}
+			if b.isConst() && b.k == 0 {
+				return lin{}, false
+			}
+			return linVar(registerNIAAtom("div", a, b)), true
+		case "%":
+			if a.isConst() && b.isConst() {
+				if b.k == 0 {
+					return lin{}, false
+				}
+				return linConst(a.k % b.k), true
+			}
+			if b.isConst() && b.k == 1 {
+				return linConst(0), true
+			}
+			if b.isConst() && b.k == 0 {
+				return lin{}, false
+			}
+			return linVar(registerNIAAtom("mod", a, b)), true
+		}
+	case *CallExpr:
+		if isIntType(x.Callee) && len(x.Args) == 1 {
+			argLin, okA := p.linearizeChecked(x.Args[0].Expr)
+			if !okA {
+				return lin{}, false
+			}
+			if srcTy := p.exprIntType(x.Args[0].Expr); isWideningIntCast(srcTy, x.Callee) {
 				return argLin, true
 			}
-			if !tlo.IsInt64() || !thi.IsInt64() {
-				if ce.Callee == "u64" && argLin.k >= 0 {
+			tlo, thi, _, okB := intTypeBigBounds(x.Callee)
+			if !okB {
+				return lin{}, false
+			}
+			if argLin.isConst() {
+				if tlo.IsInt64() && thi.IsInt64() && argLin.k >= tlo.Int64() && argLin.k <= thi.Int64() {
+					return argLin, true
+				}
+				if x.Callee == "u64" && argLin.k >= 0 {
+					return argLin, true
+				}
+				return lin{}, false
+			}
+			// Fast path: check interval box directly before building full bigBox.
+			lo, hi, loInf, hiInf := p.bx.rng(argLin)
+			if !loInf && !hiInf {
+				if tlo.IsInt64() && thi.IsInt64() && lo >= tlo.Int64() && hi <= thi.Int64() {
+					return argLin, true
+				}
+				if x.Callee == "u64" && lo >= 0 {
 					return argLin, true
 				}
 			}
+			bb := buildBigBox(p.bx, p.facts, p.varTypes)
+			alo, ahi, ali, ahiInf := bigLinRange(argLin, bb, p.varTypes)
+			if !ali && !ahiInf && alo.Cmp(tlo) >= 0 && ahi.Cmp(thi) <= 0 {
+				return argLin, true
+			}
 			return lin{}, false
 		}
-		// Fast path: check interval box directly before building full bigBox.
-		lo, hi, loInf, hiInf := p.bx.rng(argLin)
-		if !loInf && !hiInf {
-			if tlo.IsInt64() && thi.IsInt64() && lo >= tlo.Int64() && hi <= thi.Int64() {
-				return argLin, true
-			}
-			if ce.Callee == "u64" && lo >= 0 {
-				return argLin, true
-			}
-		}
-		bb := buildBigBox(p.bx, p.facts, p.varTypes)
-		alo, ahi, ali, ahiInf := bigLinRange(argLin, bb, p.varTypes)
-		if !ali && !ahiInf && alo.Cmp(tlo) >= 0 && ahi.Cmp(thi) <= 0 {
-			return argLin, true
-		}
-		return lin{}, false
 	}
 	return linearize(e, p.env)
 }
@@ -2388,7 +2538,7 @@ func (p *prover) calls(e Expr) {
 		p.calls(x.Left)
 		p.calls(x.Right)
 		if (x.Op == "/" || x.Op == "%") && p.diag == nil {
-			if r, ok := linearize(x.Right, p.env); ok {
+			if r, ok := p.linearizeChecked(x.Right); ok {
 				if provesRel(p.bx, p.facts, cons{r, "=="}) {
 					p.diag = &Diagnostic{
 						ErrorCode:     "E301_CONTRACT_VIOLATION",
@@ -2404,13 +2554,13 @@ func (p *prover) calls(e Expr) {
 			ty := p.exprIntType(x)
 			switch x.Op {
 			case "+", "-", "*":
-				a, ok1 := linearize(x.Left, p.env)
-				b, ok2 := linearize(x.Right, p.env)
+				a, ok1 := p.linearizeChecked(x.Left)
+				b, ok2 := p.linearizeChecked(x.Right)
 				safe := ok1 && ok2 && ty != "" && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, ty)
 				p.elisions.recordArith(x, ty, safe)
 			case "/", "%":
-				a, ok1 := linearize(x.Left, p.env)
-				b, ok2 := linearize(x.Right, p.env)
+				a, ok1 := p.linearizeChecked(x.Left)
+				b, ok2 := p.linearizeChecked(x.Right)
 				safe := ok1 && ok2 && ty != "" && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, ty)
 				p.elisions.recordDivMod(x, ty, safe)
 			}
@@ -2419,7 +2569,7 @@ func (p *prover) calls(e Expr) {
 		p.calls(x.X)
 		if x.Op == "-" && p.elisions != nil && p.diag == nil {
 			ty := p.exprIntType(x)
-			a, ok := linearize(x.X, p.env)
+			a, ok := p.linearizeChecked(x.X)
 			safe := ok && ty != "" && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, a, ty)
 			p.elisions.recordUnaryNeg(x, ty, safe)
 		}
@@ -2538,6 +2688,13 @@ func (p *prover) calls(e Expr) {
 				}
 			}
 		}
+		// Any call (especially indirect closure invocation) may mutate outer variables captured ByRef.
+		if len(p.byRefCaptured) > 0 && x.Callee != "len" && x.Callee != "old" && x.Callee != "proof_assert" && !isIntType(x.Callee) {
+			for cv := range p.byRefCaptured {
+				p.env[cv] = p.opaque()
+				p.havocVarLen(cv)
+			}
+		}
 	}
 }
 
@@ -2614,7 +2771,7 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 				sub["len("+prm.Name+")"] = v
 			}
 		}
-		if l, ok := linearize(x.Args[i].Expr, p.env); ok {
+		if l, ok := p.linearizeChecked(x.Args[i].Expr); ok {
 			sub[prm.Name] = l
 		} else {
 			sub[prm.Name] = p.opaqueExpr(x.Args[i].Expr)
@@ -2624,12 +2781,20 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 }
 
 // compose names the result of a certified call and assumes the callee's
-// `ensures` (args substituted, pre-state) about it.
+// `ensures` (args substituted, pre-state for old(mut) and opaque post-state for bare mut) about it.
 func (p *prover) compose(x *CallExpr, callee *FnDecl) {
 	if len(x.Args) != len(callee.Params) || callee.RetType.Name != "i64" {
 		return
 	}
 	sub := p.argSub(x, callee)
+	for _, prm := range callee.Params {
+		if prm.Mode == ModeMut {
+			if pre, ok := sub[prm.Name]; ok {
+				sub["old:"+prm.Name] = pre
+				sub[prm.Name] = p.opaque()
+			}
+		}
+	}
 	r := p.opaque()
 	sub["result"] = r
 	for _, ct := range callee.Contracts {

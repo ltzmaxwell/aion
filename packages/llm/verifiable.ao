@@ -553,11 +553,6 @@ func verify_single_layer_fraud_committed(gpu GPU, m TransformerModel, k i64, mut
 	return 3
 }
 
-// Single-layer fraud adjudicator (backwards-compatible wrapper that verifies h_in against its own commitment).
-func verify_single_layer_fraud(gpu GPU, m TransformerModel, k i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64, claim_a_hash str, claim_b_hash str) i64 {
-	return verify_single_layer_fraud_committed(gpu, m, k, mut kv, mut seq, h_in, pos, hash_f32_bits(h_in), "", claim_a_hash, claim_b_hash)
-}
-
 // Deterministic pseudo-random weight generator (LCG over integers -> exact f32)
 // for reproducible multi-layer Transformer tests & verifiable pipeline demos.
 func det_f32_vec(n i64, seed i64, scale f32) []f32 {

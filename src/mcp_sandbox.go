@@ -48,6 +48,7 @@ func runMCPSandboxCLI(args []string) int {
 				i++
 				policy.DirRoot = args[i]
 				if isRO {
+					policy.ForceDirRO = true
 					policy.AllowDirRO = true
 					policy.AllowDirRW = false
 				}
@@ -56,6 +57,7 @@ func runMCPSandboxCLI(args []string) int {
 			if i+1 < len(args) {
 				i++
 				policy.DirRoot = args[i]
+				policy.ForceDirRO = false
 				policy.AllowDirRO = true
 				policy.AllowDirRW = true
 			}
@@ -101,10 +103,12 @@ func runMCPSandboxCLI(args []string) int {
 				policy.DirRoot = strings.TrimPrefix(args[i], "--dir=")
 			} else if strings.HasPrefix(args[i], "--dir-ro=") {
 				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-ro=")
+				policy.ForceDirRO = true
 				policy.AllowDirRO = true
 				policy.AllowDirRW = false
 			} else if strings.HasPrefix(args[i], "--dir-rw=") {
 				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-rw=")
+				policy.ForceDirRO = false
 				policy.AllowDirRO = true
 				policy.AllowDirRW = true
 			}

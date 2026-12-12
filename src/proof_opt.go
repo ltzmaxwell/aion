@@ -608,9 +608,12 @@ func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
 	// Find candidate variables assigned in s.Body.
 	assigned := map[string]bool{}
 	collectAssigned(s.Body, assigned)
-	// Reject variables passed by mut or captured by ref or modified inside WithStmt.
+	// Reject variables passed by mut or captured by ref (anywhere in fn!) or modified inside WithStmt.
 	unsafeMut := map[string]bool{}
 	collectUnsafeMutVars(s.Body, unsafeMut)
+	for v := range p.byRefCaptured {
+		unsafeMut[v] = true
+	}
 
 	for v := range assigned {
 		if strings.Contains(v, ".") || unsafeMut[v] {
@@ -712,6 +715,100 @@ func onlyMonotonicInc(stmts []Stmt, v string) bool {
 		return true
 	}
 	return walk(stmts) && sawInc
+}
+
+// collectByRefCaptures finds all variables captured by reference by any closure inside stmts.
+func collectByRefCaptures(stmts []Stmt, out map[string]bool) {
+	var walkExpr func(Expr)
+	walkExpr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch x := e.(type) {
+		case *BinaryExpr:
+			walkExpr(x.Left)
+			walkExpr(x.Right)
+		case *UnaryExpr:
+			walkExpr(x.X)
+		case *IndexExpr:
+			walkExpr(x.BaseExpr)
+			walkExpr(x.Index)
+			for _, r := range x.Rest {
+				walkExpr(r)
+			}
+		case *FieldExpr:
+			walkExpr(x.X)
+		case *SliceExpr:
+			walkExpr(x.Lo)
+			walkExpr(x.Hi)
+		case *StructLitExpr:
+			for _, f := range x.Fields {
+				walkExpr(f.Value)
+			}
+		case *FnLitExpr:
+			for _, cap := range x.Captures {
+				if cap.ByRef {
+					out[cap.Name] = true
+				}
+			}
+			collectByRefCaptures(x.Body, out)
+		case *CallExpr:
+			for _, a := range x.Args {
+				walkExpr(a.Expr)
+			}
+		}
+	}
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			walkExpr(s.Init)
+		case *AssignStmt:
+			walkExpr(s.Value)
+		case *FieldAssignStmt:
+			walkExpr(s.Value)
+		case *IndexAssignStmt:
+			walkExpr(s.Index)
+			walkExpr(s.Value)
+		case *ExprStmt:
+			walkExpr(s.Expr)
+		case *MultiVarDeclStmt:
+			walkExpr(s.Init)
+		case *MultiAssignStmt:
+			walkExpr(s.Init)
+		case *ReturnStmt:
+			walkExpr(s.Value)
+			for _, v := range s.Values {
+				walkExpr(v)
+			}
+		case *IfStmt:
+			walkExpr(s.Cond)
+			collectByRefCaptures(s.Then, out)
+			collectByRefCaptures(s.Else, out)
+		case *WhileStmt:
+			walkExpr(s.Cond)
+			collectByRefCaptures(s.Body, out)
+		case *RegionStmt:
+			collectByRefCaptures(s.Body, out)
+		case *WithStmt:
+			walkExpr(s.Target)
+			collectByRefCaptures(s.Body, out)
+		case *MatchStmt:
+			walkExpr(s.Expr)
+			for _, arm := range s.Arms {
+				collectByRefCaptures(arm.Body, out)
+			}
+		case *SwitchStmt:
+			walkExpr(s.Expr)
+			for _, sc := range s.Cases {
+				for _, v := range sc.Values {
+					walkExpr(v)
+				}
+				collectByRefCaptures(sc.Body, out)
+			}
+		case *DeferStmt:
+			collectByRefCaptures([]Stmt{s.Stmt}, out)
+		}
+	}
 }
 
 // collectUnsafeMutVars collects variables that may be mutated via mut call args, closures, or WithStmt.

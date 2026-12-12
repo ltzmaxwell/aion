@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runAionCode(t *testing.T, code string) (stdout string, stderr string, exitCode int, elisions *ProofElisions) {
@@ -36,11 +38,17 @@ func runAionCode(t *testing.T, code string) (stdout string, stderr string, exitC
 	if err := buildNative(u.File, bin, nil); err != nil {
 		t.Fatalf("buildNative err: %v", err)
 	}
-	cmd := exec.Command(bin)
+	// A wrongly removed check can turn a trapping loop into an endless one; fail, don't hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin)
 	var outB, errB strings.Builder
 	cmd.Stdout = &outB
 	cmd.Stderr = &errB
 	runErr := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("program did not finish within 30s (a needed runtime check may be missing)")
+	}
 	rc := 0
 	if runErr != nil {
 		if ee, ok := runErr.(*exec.ExitError); ok {
