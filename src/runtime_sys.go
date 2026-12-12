@@ -138,14 +138,18 @@ static inline void NAME##_inc(NAME s) { if (s != NULL) aion_rc_inc(s); } \
 static inline void NAME##_dec(NAME s) { \
     if (s != NULL && aion_rc_dec_check(s)) { \
         for (int64_t i = 0; i < s->len; i++) { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
-        aion_mem_track_sub((int64_t)((size_t)s->cap * sizeof(T))); \
-        free(s->data); \
+        if (s->cap < 0) { \
+            munmap((void*)s->data, (size_t)(-s->cap)); \
+        } else { \
+            aion_mem_track_sub((int64_t)((size_t)s->cap * sizeof(T))); \
+            free(s->data); \
+        } \
         aion_rc_free_header(s); \
     } \
 } \
 static inline NAME NAME##_cow(NAME* sp) { \
     NAME s = *sp; \
-    if (s == NULL || aion_rc_is_unique(s)) return s; \
+    if (s == NULL || (s->cap >= 0 && aion_rc_is_unique(s))) return s; \
     NAME r = NAME##_new(s->len); \
     for (int64_t i = 0; i < s->len; i++) { \
         T _e = s->data[i]; (void)_e; INC_ELEM; \
@@ -156,7 +160,15 @@ static inline NAME NAME##_cow(NAME* sp) { \
     return r; \
 } \
 static int64_t NAME##_push(NAME s, T val) { \
-    if (s->len >= s->cap) { \
+    if (s->cap < 0) { \
+        int64_t new_cap = s->len > 0 ? s->len * 2 : 4; \
+        aion_mem_track_add((int64_t)((size_t)new_cap * sizeof(T))); \
+        T* nd = (T*)malloc((size_t)new_cap * sizeof(T)); \
+        if (s->len > 0) memcpy(nd, s->data, (size_t)s->len * sizeof(T)); \
+        munmap((void*)s->data, (size_t)(-s->cap)); \
+        s->data = nd; \
+        s->cap = new_cap; \
+    } else if (s->len >= s->cap) { \
         int64_t old_cap = s->cap; \
         s->cap = s->cap > 0 ? s->cap * 2 : 4; \
         aion_mem_track_add((int64_t)((size_t)(s->cap - old_cap) * sizeof(T))); \
@@ -167,7 +179,7 @@ static int64_t NAME##_push(NAME s, T val) { \
     return s->len; \
 } \
 static NAME NAME##_append(NAME s, T val) { \
-    if (aion_rc_is_unique(s)) { \
+    if (s->cap >= 0 && aion_rc_is_unique(s)) { \
         NAME##_push(s, val); \
         NAME##_inc(s); \
         return s; \

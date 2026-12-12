@@ -718,3 +718,42 @@ func qwen_encode_text(p2id Map[str, i64], text str) []i64 {
 	}
 	return ids
 }
+
+// =============================================================================
+// Zero-Copy POSIX `mmap` GGUF Reader (#5)
+// =============================================================================
+
+// Handle to a zero-copy POSIX memory-mapped GGUF v2/v3 file (auto-`munmap` via Perceus RC).
+type GGUFMMap struct {
+	file   GGUFFile // Parsed GGUF header metadata and tensor index
+	mapped []u8     // Read-only OS `mmap` view of the entire GGUF file
+}
+
+// Opens a GGUF file using zero-copy `dir.mmap_bytes`, avoiding heap copies for gigabyte quantized weights.
+func gguf_open_mmap(dir Dir, rel_path str) (GGUFMMap, bool) {
+	gf, ok := gguf_open(dir, rel_path)
+	if !ok {
+		return GGUFMMap{file: gf, mapped: make([]u8, 0)}, false
+	}
+	mm := dir.mmap_bytes(rel_path)
+	if len(mm) < gf.data_base {
+		return GGUFMMap{file: gf, mapped: make([]u8, 0)}, false
+	}
+	return GGUFMMap{file: gf, mapped: mm}, true
+}
+
+// Slices the exact raw quantized bytes of tensor `name` directly out of `GGUFMMap`.
+func gguf_mmap_read_raw(mm GGUFMMap, name str) ([]u8, GGUFTensorInfo, bool) {
+	empty_info := GGUFTensorInfo{name: "", dims: make([]i64, 0), ggml_type: 0, data_off: 0, byte_len: 0}
+	if !map_has(mm.file.tensors, name) {
+		return make([]u8, 0), empty_info, false
+	}
+	info := map_get(mm.file.tensors, name)
+	lo := info.data_off
+	hi := lo + info.byte_len
+	m := mm.mapped
+	if lo < 0 || hi < lo || hi > len(m) {
+		return make([]u8, 0), info, false
+	}
+	return m[lo : hi], info, true
+}

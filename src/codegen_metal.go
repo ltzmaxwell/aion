@@ -250,8 +250,12 @@ func emitAccelExpr(e Expr, lang string) string {
 }
 
 // Objective-C Metal GPU Runtime (linked with `-DAION_USE_METAL=1 -framework Metal -framework Foundation -fobjc-arc`)
-// Provides real Apple Silicon GPU execution for SGEMM, BF16 matvec, Q8_0 matvec, and user `@kernel` MSL shaders
-// with automatic pooled MTLBuffer reuse and clean CPU/Accelerate fallback if headless/sandboxed.
+// Provides production Apple Silicon GPU execution with:
+//   - Pooled MTLBuffer reuse cache (zero per-call buffer allocations on unified memory!)
+//   - 16x16 threadgroup shared-memory tiled SGEMM (NN, NT, TN)
+//   - Direct BF16, GGUF Q8_0, and GGUF Q4_0 quantized matvec kernels
+//   - Fused AdamW optimizer step kernel
+//   - Clean CPU/Accelerate fallback if headless/sandboxed.
 const aionMetalObjCRuntime = `#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <stdint.h>
@@ -265,12 +269,31 @@ static id<MTLComputePipelineState> g_pso_sgemm_nt = nil;
 static id<MTLComputePipelineState> g_pso_sgemm_tn = nil;
 static id<MTLComputePipelineState> g_pso_bf16_mv = nil;
 static id<MTLComputePipelineState> g_pso_q8_mv = nil;
+static id<MTLComputePipelineState> g_pso_q4_mv = nil;
+static id<MTLComputePipelineState> g_pso_adamw = nil;
+static id<MTLBuffer> g_mtl_pool[4] = {nil, nil, nil, nil};
+static NSUInteger g_mtl_pool_cap[4] = {0, 0, 0, 0};
 static int g_mtl_inited = 0;
+
+static id<MTLBuffer> aion_mtl_get_buf(int slot, NSUInteger need) {
+    if (need == 0) need = 64;
+    if (g_mtl_pool[slot] != nil && g_mtl_pool_cap[slot] >= need) {
+        return g_mtl_pool[slot];
+    }
+    NSUInteger cap = g_mtl_pool_cap[slot] > 0 ? g_mtl_pool_cap[slot] : 4096;
+    while (cap < need) cap *= 2;
+    g_mtl_pool[slot] = [g_mtl_dev newBufferWithLength:cap options:MTLResourceStorageModeShared];
+    g_mtl_pool_cap[slot] = cap;
+    return g_mtl_pool[slot];
+}
 
 static const char* kAionBuiltinMSL = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 
+constant long TILE = 16;
+
+// 16x16 threadgroup-tiled SGEMM: C[M, N] = A[M, K] @ B[K, N]
 kernel void aion_sgemm_nn(
     device const float* A [[buffer(0)]],
     device const float* B [[buffer(1)]],
@@ -278,16 +301,31 @@ kernel void aion_sgemm_nn(
     constant long& M [[buffer(3)]],
     constant long& N [[buffer(4)]],
     constant long& K [[buffer(5)]],
-    uint2 gid [[thread_position_in_grid]])
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]])
 {
+    threadgroup float As[16][16];
+    threadgroup float Bs[16][16];
     long row = long(gid.y);
     long col = long(gid.x);
-    if (row >= M || col >= N) return;
     float acc = 0.0f;
-    for (long p = 0; p < K; p++) acc += A[row * K + p] * B[p * N + col];
-    C[row * N + col] = acc;
+    for (long t = 0; t < K; t += TILE) {
+        long a_col = t + long(tid.x);
+        long b_row = t + long(tid.y);
+        As[tid.y][tid.x] = (row < M && a_col < K) ? A[row * K + a_col] : 0.0f;
+        Bs[tid.y][tid.x] = (b_row < K && col < N) ? B[b_row * N + col] : 0.0f;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int p = 0; p < 16; p++) {
+            acc += As[tid.y][p] * Bs[p][tid.x];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (row < M && col < N) {
+        C[row * N + col] = acc;
+    }
 }
 
+// 16x16 threadgroup-tiled SGEMM_NT: C[M, N] = A[M, K] @ B[N, K]^T
 kernel void aion_sgemm_nt(
     device const float* A [[buffer(0)]],
     device const float* B [[buffer(1)]],
@@ -295,16 +333,31 @@ kernel void aion_sgemm_nt(
     constant long& M [[buffer(3)]],
     constant long& N [[buffer(4)]],
     constant long& K [[buffer(5)]],
-    uint2 gid [[thread_position_in_grid]])
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]])
 {
+    threadgroup float As[16][16];
+    threadgroup float Bs[16][16];
     long row = long(gid.y);
     long col = long(gid.x);
-    if (row >= M || col >= N) return;
     float acc = 0.0f;
-    for (long p = 0; p < K; p++) acc += A[row * K + p] * B[col * K + p];
-    C[row * N + col] = acc;
+    for (long t = 0; t < K; t += TILE) {
+        long k_a = t + long(tid.x);
+        long k_b = t + long(tid.y);
+        As[tid.y][tid.x] = (row < M && k_a < K) ? A[row * K + k_a] : 0.0f;
+        Bs[tid.y][tid.x] = (col < N && k_b < K) ? B[col * K + k_b] : 0.0f;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int p = 0; p < 16; p++) {
+            acc += As[tid.y][p] * Bs[p][tid.x];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (row < M && col < N) {
+        C[row * N + col] = acc;
+    }
 }
 
+// 16x16 threadgroup-tiled SGEMM_TN: C[M, N] = A[K, M]^T @ B[K, N]
 kernel void aion_sgemm_tn(
     device const float* A [[buffer(0)]],
     device const float* B [[buffer(1)]],
@@ -312,14 +365,28 @@ kernel void aion_sgemm_tn(
     constant long& M [[buffer(3)]],
     constant long& N [[buffer(4)]],
     constant long& K [[buffer(5)]],
-    uint2 gid [[thread_position_in_grid]])
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]])
 {
+    threadgroup float As[16][16];
+    threadgroup float Bs[16][16];
     long row = long(gid.y);
     long col = long(gid.x);
-    if (row >= M || col >= N) return;
     float acc = 0.0f;
-    for (long p = 0; p < K; p++) acc += A[p * M + row] * B[p * N + col];
-    C[row * N + col] = acc;
+    for (long t = 0; t < K; t += TILE) {
+        long k_a = t + long(tid.x);
+        long k_b = t + long(tid.y);
+        As[tid.y][tid.x] = (row < M && k_a < K) ? A[k_a * M + row] : 0.0f;
+        Bs[tid.y][tid.x] = (col < N && k_b < K) ? B[k_b * N + col] : 0.0f;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int p = 0; p < 16; p++) {
+            acc += As[tid.y][p] * Bs[p][tid.x];
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (row < M && col < N) {
+        C[row * N + col] = acc;
+    }
 }
 
 kernel void aion_bf16_matvec(
@@ -367,6 +434,68 @@ kernel void aion_q8_0_matvec(
     }
     Y[r] = acc;
 }
+
+kernel void aion_q4_0_matvec(
+    device const float* X [[buffer(0)]],
+    device const uchar* Q [[buffer(1)]],
+    device float* Y [[buffer(2)]],
+    constant long& Rows [[buffer(3)]],
+    constant long& Cols [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    long r = long(gid);
+    if (r >= Rows) return;
+    long nb = Cols / 32;
+    long row_bytes = nb * 18;
+    device const uchar* rp = Q + r * row_bytes;
+    float acc = 0.0f;
+    for (long b = 0; b < nb; b++) {
+        device const uchar* bp = rp + b * 18;
+        ushort hbits = ushort(bp[0]) | (ushort(bp[1]) << 8);
+        float scale = float(as_type<half>(hbits));
+        float bsum = 0.0f;
+        for (int i = 0; i < 16; i++) {
+            uchar qbyte = bp[2 + i];
+            int lo = int(qbyte & 0x0Fu) - 8;
+            int hi = int(qbyte >> 4) - 8;
+            bsum += float(lo) * X[b * 32 + i] + float(hi) * X[b * 32 + i + 16];
+        }
+        acc += scale * bsum;
+    }
+    Y[r] = acc;
+}
+
+struct AdamWParams {
+    long n;
+    float lr;
+    float decay;
+    float beta1;
+    float beta2;
+    float eps;
+    float inv_bc1;
+    float inv_bc2;
+    float clip_scale;
+};
+
+kernel void aion_adamw_step(
+    device float* W [[buffer(0)]],
+    device float* M [[buffer(1)]],
+    device float* V [[buffer(2)]],
+    device const float* G [[buffer(3)]],
+    constant AdamWParams& P [[buffer(4)]],
+    uint gid [[thread_position_in_grid]])
+{
+    long i = long(gid);
+    if (i >= P.n) return;
+    float gr = G[i] * P.clip_scale;
+    float m1 = P.beta1 * M[i] + (1.0f - P.beta1) * gr;
+    float v1 = P.beta2 * V[i] + (1.0f - P.beta2) * gr * gr;
+    M[i] = m1;
+    V[i] = v1;
+    float mhat = m1 * P.inv_bc1;
+    float vhat = v1 * P.inv_bc2;
+    W[i] = W[i] * P.decay - P.lr * mhat / (sqrt(vhat) + P.eps);
+}
 )MSL";
 
 static void aion_metal_init(void) {
@@ -385,6 +514,8 @@ static void aion_metal_init(void) {
         g_pso_sgemm_tn = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_sgemm_tn"] error:&err];
         g_pso_bf16_mv  = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_bf16_matvec"] error:&err];
         g_pso_q8_mv    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_q8_0_matvec"] error:&err];
+        g_pso_q4_mv    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_q4_0_matvec"] error:&err];
+        g_pso_adamw    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_adamw_step"] error:&err];
     }
 }
 
@@ -397,9 +528,14 @@ int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const 
     aion_metal_init();
     if (!g_mtl_dev) return -1;
     @autoreleasepool {
-        id<MTLBuffer> bA = [g_mtl_dev newBufferWithBytes:a length:(NSUInteger)(m * k * sizeof(float)) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bB = [g_mtl_dev newBufferWithBytes:b length:(NSUInteger)(n * k * sizeof(float)) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bC = [g_mtl_dev newBufferWithLength:(NSUInteger)(m * n * sizeof(float)) options:MTLResourceStorageModeShared];
+        NSUInteger szA = (NSUInteger)(m * k * sizeof(float));
+        NSUInteger szB = (NSUInteger)(n * k * sizeof(float));
+        NSUInteger szC = (NSUInteger)(m * n * sizeof(float));
+        id<MTLBuffer> bA = aion_mtl_get_buf(0, szA);
+        id<MTLBuffer> bB = aion_mtl_get_buf(1, szB);
+        id<MTLBuffer> bC = aion_mtl_get_buf(2, szC);
+        memcpy([bA contents], a, (size_t)szA);
+        memcpy([bB contents], b, (size_t)szB);
         id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         id<MTLComputePipelineState> pso = (mode == 2) ? g_pso_sgemm_tn : ((mode == 1) ? g_pso_sgemm_nt : g_pso_sgemm_nn);
@@ -411,14 +547,13 @@ int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const 
         [enc setBytes:&lm length:sizeof(long) atIndex:3];
         [enc setBytes:&ln length:sizeof(long) atIndex:4];
         [enc setBytes:&lk length:sizeof(long) atIndex:5];
-        MTLSize grid = MTLSizeMake((NSUInteger)n, (NSUInteger)m, 1);
-        NSUInteger tw = (n < 16) ? (NSUInteger)n : 16;
-        NSUInteger th = (m < 16) ? (NSUInteger)m : 16;
-        [enc dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+        NSUInteger gx = ((NSUInteger)n + 15) / 16;
+        NSUInteger gy = ((NSUInteger)m + 15) / 16;
+        [enc dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        memcpy(c, [bC contents], (size_t)(m * n * sizeof(float)));
+        memcpy(c, [bC contents], (size_t)szC);
     }
     return 0;
 }
@@ -427,9 +562,14 @@ int64_t aion_metal_bf16_matvec(int64_t rows, int64_t cols, const float* x, const
     aion_metal_init();
     if (!g_mtl_dev || !g_pso_bf16_mv) return -1;
     @autoreleasepool {
-        id<MTLBuffer> bX = [g_mtl_dev newBufferWithBytes:x length:(NSUInteger)(cols * sizeof(float)) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bW = [g_mtl_dev newBufferWithBytes:w_bf16 length:(NSUInteger)(rows * cols * 2) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bY = [g_mtl_dev newBufferWithLength:(NSUInteger)(rows * sizeof(float)) options:MTLResourceStorageModeShared];
+        NSUInteger szX = (NSUInteger)(cols * sizeof(float));
+        NSUInteger szW = (NSUInteger)(rows * cols * 2);
+        NSUInteger szY = (NSUInteger)(rows * sizeof(float));
+        id<MTLBuffer> bX = aion_mtl_get_buf(0, szX);
+        id<MTLBuffer> bW = aion_mtl_get_buf(1, szW);
+        id<MTLBuffer> bY = aion_mtl_get_buf(2, szY);
+        memcpy([bX contents], x, (size_t)szX);
+        memcpy([bW contents], w_bf16, (size_t)szW);
         id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:g_pso_bf16_mv];
@@ -444,7 +584,7 @@ int64_t aion_metal_bf16_matvec(int64_t rows, int64_t cols, const float* x, const
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        memcpy(out, [bY contents], (size_t)(rows * sizeof(float)));
+        memcpy(out, [bY contents], (size_t)szY);
     }
     return 0;
 }
@@ -454,9 +594,14 @@ int64_t aion_metal_q8_0_matvec(int64_t rows, int64_t cols, const float* x, const
     if (!g_mtl_dev || !g_pso_q8_mv) return -1;
     @autoreleasepool {
         int64_t row_bytes = (cols / 32) * 34;
-        id<MTLBuffer> bX = [g_mtl_dev newBufferWithBytes:x length:(NSUInteger)(cols * sizeof(float)) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bQ = [g_mtl_dev newBufferWithBytes:qdata length:(NSUInteger)(rows * row_bytes) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bY = [g_mtl_dev newBufferWithLength:(NSUInteger)(rows * sizeof(float)) options:MTLResourceStorageModeShared];
+        NSUInteger szX = (NSUInteger)(cols * sizeof(float));
+        NSUInteger szQ = (NSUInteger)(rows * row_bytes);
+        NSUInteger szY = (NSUInteger)(rows * sizeof(float));
+        id<MTLBuffer> bX = aion_mtl_get_buf(0, szX);
+        id<MTLBuffer> bQ = aion_mtl_get_buf(1, szQ);
+        id<MTLBuffer> bY = aion_mtl_get_buf(2, szY);
+        memcpy([bX contents], x, (size_t)szX);
+        memcpy([bQ contents], qdata, (size_t)szQ);
         id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:g_pso_q8_mv];
@@ -471,7 +616,78 @@ int64_t aion_metal_q8_0_matvec(int64_t rows, int64_t cols, const float* x, const
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
-        memcpy(out, [bY contents], (size_t)(rows * sizeof(float)));
+        memcpy(out, [bY contents], (size_t)szY);
+    }
+    return 0;
+}
+
+int64_t aion_metal_q4_0_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out) {
+    aion_metal_init();
+    if (!g_mtl_dev || !g_pso_q4_mv) return -1;
+    @autoreleasepool {
+        int64_t row_bytes = (cols / 32) * 18;
+        NSUInteger szX = (NSUInteger)(cols * sizeof(float));
+        NSUInteger szQ = (NSUInteger)(rows * row_bytes);
+        NSUInteger szY = (NSUInteger)(rows * sizeof(float));
+        id<MTLBuffer> bX = aion_mtl_get_buf(0, szX);
+        id<MTLBuffer> bQ = aion_mtl_get_buf(1, szQ);
+        id<MTLBuffer> bY = aion_mtl_get_buf(2, szY);
+        memcpy([bX contents], x, (size_t)szX);
+        memcpy([bQ contents], qdata, (size_t)szQ);
+        id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_q4_mv];
+        [enc setBuffer:bX offset:0 atIndex:0];
+        [enc setBuffer:bQ offset:0 atIndex:1];
+        [enc setBuffer:bY offset:0 atIndex:2];
+        long lr = (long)rows, lc = (long)cols;
+        [enc setBytes:&lr length:sizeof(long) atIndex:3];
+        [enc setBytes:&lc length:sizeof(long) atIndex:4];
+        NSUInteger tg = (rows < 64) ? (NSUInteger)rows : 64;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        memcpy(out, [bY contents], (size_t)szY);
+    }
+    return 0;
+}
+
+int64_t aion_metal_adamw_step(
+    int64_t n, float* w, float* m, float* v, const float* g,
+    float lr, float wd, float b1, float b2, float eps, float bc1, float bc2, float clip_scale
+) {
+    aion_metal_init();
+    if (!g_mtl_dev || !g_pso_adamw || n <= 0) return -1;
+    @autoreleasepool {
+        NSUInteger sz = (NSUInteger)(n * sizeof(float));
+        id<MTLBuffer> bW = aion_mtl_get_buf(0, sz);
+        id<MTLBuffer> bM = aion_mtl_get_buf(1, sz);
+        id<MTLBuffer> bV = aion_mtl_get_buf(2, sz);
+        id<MTLBuffer> bG = aion_mtl_get_buf(3, sz);
+        memcpy([bW contents], w, (size_t)sz);
+        memcpy([bM contents], m, (size_t)sz);
+        memcpy([bV contents], v, (size_t)sz);
+        memcpy([bG contents], g, (size_t)sz);
+        struct {
+            long n; float lr; float decay; float b1; float b2; float eps; float inv_bc1; float inv_bc2; float clip_scale;
+        } params = { (long)n, lr, 1.0f - lr * wd, b1, b2, eps, 1.0f / bc1, 1.0f / bc2, clip_scale };
+        id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_adamw];
+        [enc setBuffer:bW offset:0 atIndex:0];
+        [enc setBuffer:bM offset:0 atIndex:1];
+        [enc setBuffer:bV offset:0 atIndex:2];
+        [enc setBuffer:bG offset:0 atIndex:3];
+        [enc setBytes:&params length:sizeof(params) atIndex:4];
+        NSUInteger tg = (n < 256) ? (NSUInteger)n : 256;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        memcpy(w, [bW contents], (size_t)sz);
+        memcpy(m, [bM contents], (size_t)sz);
+        memcpy(v, [bV contents], (size_t)sz);
     }
     return 0;
 }

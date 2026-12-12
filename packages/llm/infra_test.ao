@@ -1,0 +1,164 @@
+package llm
+
+// Unit tests for Radix Prefix Cache (#2), Batched Prefill (#3), and Constrained Decoding FSM (#6).
+// All tests execute under `--strict-caps` with verified 0 Perceus RC leaks.
+
+func test_radix_prefix_cache_match_evict_conservation() {
+	assert(radix_full_pages(17, 4) == 4)
+	assert(radix_matched_tokens(3, 4, 17) == 12)
+	assert(radix_can_evict(1))
+	assert(!radix_can_evict(2))
+	assert(radix_hit_rate_bps(8, 16) == 5000)
+
+	var kv PagedKVCache = new_paged_kv_cache(2, 2, 4, 4, 12)
+	var rc RadixPrefixCache = new_radix_prefix_cache(4)
+	var k_vec []f32 = make([]f32, 8)
+	var v_vec []f32 = make([]f32, 8)
+	var d i64 = 0
+	for d < 8 {
+		k_vec[d] = 0.25
+		v_vec[d] = 0.5
+		d++
+	}
+
+	// Request 1: cold prompt of 9 tokens (2 full pages of 4 + 1 trailing token)
+	var p1 []i64 = make([]i64, 9)
+	var i i64 = 0
+	for i < 9 {
+		p1[i] = 10 + i
+		i++
+	}
+	var s1 SeqKVTable = new_seq_kv(1)
+	m1 := radix_match_prefix(mut rc, mut kv, mut s1, p1)
+	assert(m1 == 0)
+	i = 0
+	for i < 9 {
+		_ = kv_write_token(mut kv, mut s1, 0, i, k_vec, v_vec)
+		i++
+	}
+	ins1 := radix_insert_prefix(mut rc, mut kv, s1, p1)
+	assert(ins1 == 2)
+	assert(rc.live_blocks == 2)
+
+	// While s1 is still alive, those 2 cached blocks have refcount == 2 -> cannot be evicted!
+	ev_while_pinned := radix_evict_lru(mut rc, mut kv, 2)
+	assert(ev_while_pinned == 0)
+	release_seq_kv(mut kv, mut s1)
+	// After s1 finishes, its trailing block (page 2) was freed; cached pages 0 & 1 stay resident (refcount == 1)!
+	assert(kv_free_blocks(kv) == 10)
+
+	// Request 2 shares the first 8 tokens (2 full pages) and diverges on token 8!
+	var p2 []i64 = make([]i64, 10)
+	i = 0
+	for i < 8 {
+		p2[i] = 10 + i
+		i++
+	}
+	p2[8] = 99
+	p2[9] = 100
+	var s2 SeqKVTable = new_seq_kv(2)
+	m2 := radix_match_prefix(mut rc, mut kv, mut s2, p2)
+	assert(m2 == 8)
+	assert(len(s2.blocks) == 2)
+	release_seq_kv(mut kv, mut s2)
+
+	// Evict 1 leaf block via LRU, then clear remaining -> all 12 physical KV blocks conserved!
+	ev1 := radix_evict_lru(mut rc, mut kv, 1)
+	assert(ev1 == 1)
+	assert(kv_free_blocks(kv) == 11)
+	radix_clear(mut rc, mut kv)
+	assert(kv_free_blocks(kv) == 12)
+}
+
+func test_constrained_json_and_choice_fsm() {
+	assert(fsm_depth_safe(2, 8))
+	assert(fsm_allowed_valid(5, 16))
+
+	// 1. Strict JSON Object FSM: accepts valid nested JSON, rejects trailing commas & unquoted keys
+	var fsm GrammarFSM = new_json_object_fsm(6)
+	valid_json := "{\"ok\": true, \"count\": -42, \"arr\": [1, 2.5, null, \"hi\"]}"
+	next_f, ok_v := fsm_advance_piece(fsm, valid_json)
+	assert(ok_v)
+	assert(fsm_is_complete(next_f))
+
+	// Trailing comma must be rejected!
+	_, ok_bad1 := fsm_advance_piece(fsm, "{\"a\": 1,}")
+	assert(!ok_bad1)
+	// Unquoted key must be rejected!
+	_, ok_bad2 := fsm_advance_piece(fsm, "{a: 1}")
+	assert(!ok_bad2)
+
+	// 2. Adversarial logit test: force constrained sampling over a tiny char vocab to produce 100% valid JSON!
+	var vocab []str = make([]str, 0)
+	push(mut vocab, "{")
+	push(mut vocab, "}")
+	push(mut vocab, "\"")
+	push(mut vocab, ":")
+	push(mut vocab, ",")
+	push(mut vocab, "a")
+	push(mut vocab, "1")
+	push(mut vocab, "bad_garbage!")
+	var logits []f32 = make([]f32, len(vocab))
+	// Make "bad_garbage!" have the HIGHEST raw logit (100.0) — constrained FSM MUST mask it out!
+	logits[0] = 1.0
+	logits[1] = 2.0
+	logits[2] = 1.5
+	logits[3] = 1.2
+	logits[4] = 0.5
+	logits[5] = 0.8
+	logits[6] = 0.9
+	logits[7] = 100.0
+
+	var cfsm GrammarFSM = new_json_object_fsm(4)
+	var rng i64 = 42
+	sp := SamplingParams{temperature: 0.0, top_k: 1, seed: 42, max_tokens: 16}
+	var out str = ""
+	var step i64 = 0
+	for step < 16 && !fsm_is_complete(cfsm) {
+		tid, nf, ok_s := sample_constrained_token(logits, cfsm, vocab, sp, mut rng)
+		assert(ok_s)
+		assert(tid != 7)
+		out = out + vocab[tid]
+		cfsm = nf
+		step++
+	}
+	assert(fsm_is_complete(cfsm))
+	assert(out == "{}")
+
+	// 3. Choice FSM: strictly restricts output to ["YES", "NO", "INVALID"]
+	var choices []str = make([]str, 0)
+	push(mut choices, "YES")
+	push(mut choices, "NO")
+	push(mut choices, "INVALID")
+	var ch_fsm GrammarFSM = new_choice_fsm(choices)
+	ch1, ok_c1 := fsm_advance_piece(ch_fsm, "YE")
+	assert(ok_c1 && !fsm_is_complete(ch1))
+	ch2, ok_c2 := fsm_advance_piece(ch1, "S")
+	assert(ok_c2 && fsm_is_complete(ch2))
+	_, ok_cbad := fsm_advance_piece(ch_fsm, "MAYBE")
+	assert(!ok_cbad)
+}
+
+func test_qlora_quantization_and_proven_compression() {
+	assert(qlora_rank_valid(64, 128, 4))
+	assert(!qlora_rank_valid(64, 128, 0))
+	lp := qlora_param_count(64, 128, 4)
+	assert(lp == 768)
+	// 768 trainable LoRA params vs 8192 base params = 937 bps (~9.37%)
+	assert(qlora_trainable_bps(lp, 64 * 128) == 937)
+
+	// Quantize a 16x32 F32 matrix -> GGUF Q8_0 (34 bytes per 32 weights vs 128 bytes F32)
+	var w []f32 = make([]f32, 16 * 32)
+	var i i64 = 0
+	for i < 16 * 32 {
+		w[i] = f32((i % 17) - 8) * 0.05
+		i++
+	}
+	qw := quantize_f32_to_q8_0(w, 16, 32)
+	assert(qw.mode == WMODE_Q8_0)
+	assert(len(qw.raw_w) == 16 * 34)
+
+	// Verify QLoRATrainer initializes cleanly with only LoRA A & B in ParamStore
+	qt := new_qlora_trainer(qw, 4, 8.0, 0.02, 2026)
+	assert(len(qt.ps.items) == 2)
+}

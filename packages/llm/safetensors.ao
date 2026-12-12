@@ -388,3 +388,75 @@ func safetensors_write(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bo
 	}
 	return dir.write_bytes(rel_path, out) == 0
 }
+
+// =============================================================================
+// Zero-Copy POSIX `mmap` Safetensors Reader (#5)
+// =============================================================================
+// Maps the entire `.safetensors` file once via `dir.mmap_bytes(rel_path)` (OS virtual
+// memory demand paging, zero upfront heap copy, automatic `munmap` via Perceus RC!).
+
+// Handle to a memory-mapped Safetensors file combining parsed metadata with the zero-copy `mmap` buffer.
+type SafeTensorsMMap struct {
+	file   SafeTensorsFile // Parsed JSON tensor index (names, dtypes, shapes, byte offsets)
+	mapped []u8            // Read-only OS `mmap` byte view (auto-`munmap` when refcount reaches 0)
+}
+
+// Opens a `.safetensors` file via zero-copy `dir.mmap_bytes`, parsing its JSON header directly
+// without copying the full weight payload into heap RAM.
+func safetensors_open_mmap(dir Dir, rel_path str) (SafeTensorsMMap, bool) {
+	sf, ok := safetensors_open(dir, rel_path)
+	if !ok {
+		return SafeTensorsMMap{file: sf, mapped: make([]u8, 0)}, false
+	}
+	mm := dir.mmap_bytes(rel_path)
+	if len(mm) < sf.data_base {
+		return SafeTensorsMMap{file: sf, mapped: make([]u8, 0)}, false
+	}
+	return SafeTensorsMMap{file: sf, mapped: mm}, true
+}
+
+// Extracts the raw bytes for tensor `name` directly from the `mmap` region (no extra `openat`/`pread` syscalls).
+func safetensors_mmap_read_raw(mm SafeTensorsMMap, name str) ([]u8, bool) {
+	info, ok := safetensors_info(mm.file, name)
+	if !ok {
+		return make([]u8, 0), false
+	}
+	lo := info.data_off
+	hi := lo + info.data_len
+	m := mm.mapped
+	if lo < 0 || hi < lo || hi > len(m) {
+		return make([]u8, 0), false
+	}
+	return m[lo : hi], true
+}
+
+// Decodes tensor `name` (F32, BF16, or F16) into an `[]f32` slice directly from `SafeTensorsMMap`.
+func safetensors_mmap_load_f32(gpu GPU, mm SafeTensorsMMap, name str) ([]f32, []i64, bool) {
+	info, ok := safetensors_info(mm.file, name)
+	if !ok {
+		return make([]f32, 0), make([]i64, 0), false
+	}
+	raw, ok2 := safetensors_mmap_read_raw(mm, name)
+	if !ok2 {
+		return make([]f32, 0), make([]i64, 0), false
+	}
+	if info.dtype == "F32" {
+		n := len(raw) / 4
+		var out []f32 = make([]f32, n)
+		var i i64 = 0
+		for i < n {
+			off := i * 4
+			bits := i64(raw[off]) | (i64(raw[off + 1]) << 8) | (i64(raw[off + 2]) << 16) | (i64(raw[off + 3]) << 24)
+			out[i] = f32_from_bits(bits)
+			i++
+		}
+		return out, info.shape, true
+	}
+	if info.dtype == "BF16" {
+		return gpu.bf16_to_f32(raw, len(raw) / 2), info.shape, true
+	}
+	if info.dtype == "F16" {
+		return gpu.f16_to_f32(raw, len(raw) / 2), info.shape, true
+	}
+	return make([]f32, 0), make([]i64, 0), false
+}

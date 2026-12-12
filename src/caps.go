@@ -84,6 +84,8 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "read_bytes":
 			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "mmap_bytes":
+			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
 		case "read_range":
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
 		case "write_bytes":
@@ -235,6 +237,9 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		case "read_bytes":
 			p, _ := argv(0)
 			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_read_bytes(%s, %s)", recvC, p), "slice:u8"), "slice:u8"
+		case "mmap_bytes":
+			p, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_mmap_bytes(%s, %s)", recvC, p), "slice:u8"), "slice:u8"
 		case "read_range":
 			p, _ := argv(0)
 			oc, ot := argv(1)
@@ -737,6 +742,36 @@ static AionSliceU8 aion_cap_dir_read_bytes(AionCapDir d, AionStr rel) {
     }
     out->len = off;
     close(fd);
+    return out;
+}
+
+// Zero-copy POSIX mmap read-only slice backed by OS virtual memory (auto-munmap on RC==0, CoW-safe).
+static AionSliceU8 aion_cap_dir_mmap_bytes(AionCapDir d, AionStr rel) {
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return AionSliceU8_new(0);
+    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW);
+    int saved = errno;
+    close(pfd);
+    if (fd < 0) {
+        if (saved == ELOOP) aion_fail("capability violation: symlink escapes Dir root");
+        return AionSliceU8_new(0);
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        close(fd);
+        return AionSliceU8_new(0);
+    }
+    int64_t sz = (int64_t)st.st_size;
+    void* ptr = mmap(NULL, (size_t)sz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (ptr == MAP_FAILED) {
+        return aion_cap_dir_read_bytes(d, rel);
+    }
+    AionSliceU8 out = (AionSliceU8)aion_rc_alloc((int64_t)sizeof(AionSliceU8Body));
+    out->len = sz;
+    out->cap = -sz; // Negative cap marks read-only mmap backing (munmap on dec, CoW on mut)
+    out->data = (uint8_t*)ptr;
     return out;
 }
 

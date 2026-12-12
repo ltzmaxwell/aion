@@ -234,3 +234,263 @@ func params_save_safetensors(dir Dir, rel_path str, ps ParamStore) bool {
 	}
 	return dir.write_bytes(rel_path, out) == 0
 }
+
+// ---- 5. Gradient Accumulation (Large Effective Batch Sizes on Modest RAM) ----
+
+// Proven guard validating that a gradient-accumulation micro-step count is strictly positive
+// and computing the effective global batch size `micro_batch * accum_steps`.
+func nn_effective_batch(micro_batch i64, accum_steps i64) i64
+	requires micro_batch > 0 && accum_steps > 0
+	ensures  result >= 1 && result == micro_batch * accum_steps
+{
+	return micro_batch * accum_steps
+}
+
+// Allocates a zero-filled `GradStore` matching every parameter shape in `ps`,
+// ready to accumulate gradients across multiple micro-batches before calling `adamw_step`.
+func new_zero_grads(ps ParamStore) GradStore {
+	var items []GradBuf = make([]GradBuf, 0)
+	var i i64 = 0
+	for i < len(ps.items) {
+		n := len(ps.items[i].data)
+		push(mut items, GradBuf{data: make([]f32, n), has_grad: 0})
+		i++
+	}
+	return GradStore{items: items}
+}
+
+// Adds all gradient elements from `g` into accumulator `acc` in-place (`acc += g`).
+// Call once per micro-batch, then divide by `accum_steps` via `grads_scale` before `adamw_step`.
+func grads_accumulate(mut acc GradStore, g GradStore) {
+	var i i64 = 0
+	for i < len(acc.items) && i < len(g.items) {
+		var entry GradBuf = acc.items[i]
+		src := g.items[i].data
+		with mut dst := entry.data {
+			var j i64 = 0
+			for j < len(dst) && j < len(src) {
+				dst[j] = dst[j] + src[j]
+				j++
+			}
+		}
+		if g.items[i].has_grad == 1 {
+			entry.has_grad = 1
+		}
+		with mut items := acc.items {
+			items[i] = entry
+		}
+		i++
+	}
+}
+
+// Multiplies every accumulated gradient in `acc` by `scale` (e.g. `1.0 / f32(accum_steps)`).
+func grads_scale(mut acc GradStore, scale f32) {
+	var i i64 = 0
+	for i < len(acc.items) {
+		var entry GradBuf = acc.items[i]
+		with mut dst := entry.data {
+			var j i64 = 0
+			for j < len(dst) {
+				dst[j] = dst[j] * scale
+				j++
+			}
+		}
+		with mut items := acc.items {
+			items[i] = entry
+		}
+		i++
+	}
+}
+
+// ---- 6. Bit-Exact Full Training Checkpoint Save & Resume (`AIONCKP1`) ----
+// Saves weights (`ParamStore`), AdamW 1st/2nd moments (`m`, `v`), step count, and data RNG state
+// so pausing and resuming a training run yields the EXACT same SHA-256 weights as an uninterrupted run!
+
+// Proven byte-size calculator for one checkpoint parameter block:
+// 8-byte element count + 3 arrays (weight, AdamW `m`, AdamW `v`) x 4 bytes/f32 = 8 + 12*numel.
+func nn_ckpt_param_bytes(numel i64) i64
+	requires numel >= 0
+	ensures  result >= 8 && result == 8 + 12 * numel
+{
+	return 8 + 12 * numel
+}
+
+// Proven bounds check confirming `[off, off + need)` fits safely inside a checkpoint byte buffer of size `total`.
+func nn_ckpt_range_valid(off i64, need i64, total i64) bool
+	requires off >= 0 && need >= 0 && total >= 0
+	ensures  !result || (off + need <= total)
+{
+	if off + need <= total {
+		return true
+	}
+	return false
+}
+
+// Reads a little-endian 32-bit unsigned integer from `buf[off..off+4)`.
+func nn_read_u32_le(buf []u8, off i64) i64 {
+	if off < 0 || off + 4 > len(buf) {
+		return 0
+	}
+	b0 := i64(buf[off])
+	b1 := i64(buf[off + 1])
+	b2 := i64(buf[off + 2])
+	b3 := i64(buf[off + 3])
+	return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+// Reads a little-endian 64-bit signed integer from `buf[off..off+8)`.
+func nn_read_u64_le(buf []u8, off i64) i64 {
+	if off < 0 || off + 8 > len(buf) {
+		return 0
+	}
+	lo := nn_read_u32_le(buf, off)
+	hi := nn_read_u32_le(buf, off + 4)
+	return lo | (hi << 32)
+}
+
+// Encodes full training state (`ps` weights + `opt` step & AdamW `m`/`v` + `rng_state`)
+// into a self-contained deterministic binary buffer with magic header `AIONCKP1`.
+func checkpoint_encode_bytes(ps ParamStore, opt AdamW, rng_state i64) []u8 {
+	var out []u8 = make([]u8, 0)
+	// 8-byte magic: "AIONCKP1"
+	magic := str_to_bytes("AIONCKP1")
+	var mi i64 = 0
+	for mi < 8 {
+		push(mut out, magic[mi])
+		mi++
+	}
+	// Header metadata: step, rng_state, n_params (3 x 8 = 24 bytes)
+	nn_append_u64_le(mut out, opt.step)
+	nn_append_u64_le(mut out, rng_state)
+	n_params := len(ps.items)
+	nn_append_u64_le(mut out, n_params)
+
+	var i i64 = 0
+	for i < n_params && i < len(opt.moments) {
+		w := ps.items[i].data
+		m := opt.moments[i].m
+		v := opt.moments[i].v
+		n := len(w)
+		nn_append_u64_le(mut out, n)
+		var j i64 = 0
+		for j < n {
+			nn_append_u32_le(mut out, f32_to_bits(w[j]))
+			j++
+		}
+		j = 0
+		for j < n {
+			nn_append_u32_le(mut out, f32_to_bits(m[j]))
+			j++
+		}
+		j = 0
+		for j < n {
+			nn_append_u32_le(mut out, f32_to_bits(v[j]))
+			j++
+		}
+		i++
+	}
+	return out
+}
+
+// Restores full training state (`ps` weights, `opt` step & AdamW `m`/`v`) from an `AIONCKP1`
+// binary buffer. Returns `(restored_rng_state, ok)`.
+func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, bool) {
+	total := len(raw)
+	if total < 32 {
+		return 0, false
+	}
+	// Verify magic header "AIONCKP1"
+	magic := str_to_bytes("AIONCKP1")
+	var mi i64 = 0
+	for mi < 8 {
+		if raw[mi] != magic[mi] {
+			return 0, false
+		}
+		mi++
+	}
+	step := nn_read_u64_le(raw, 8)
+	rng_state := nn_read_u64_le(raw, 16)
+	n_params := nn_read_u64_le(raw, 24)
+	if n_params != len(ps.items) || n_params != len(opt.moments) {
+		return 0, false
+	}
+
+	var off i64 = 32
+	var i i64 = 0
+	for i < n_params {
+		if off < 0 {
+			return 0, false
+		}
+		if !nn_ckpt_range_valid(off, 8, total) {
+			return 0, false
+		}
+		n := nn_read_u64_le(raw, off)
+		if n < 0 {
+			return 0, false
+		}
+		if n != len(ps.items[i].data) {
+			return 0, false
+		}
+		need := nn_ckpt_param_bytes(n)
+		if need < 0 {
+			return 0, false
+		}
+		if !nn_ckpt_range_valid(off, need, total) {
+			return 0, false
+		}
+		off = off + 8
+
+		var p_entry ParamEntry = ps.items[i]
+		with mut wd := p_entry.data {
+			var j i64 = 0
+			for j < n {
+				wd[j] = f32_from_bits(nn_read_u32_le(raw, off))
+				off = off + 4
+				j++
+			}
+		}
+		with mut pitems := ps.items {
+			pitems[i] = p_entry
+		}
+
+		var m_entry MomentBuf = opt.moments[i]
+		with mut md := m_entry.m {
+			var j i64 = 0
+			for j < n {
+				md[j] = f32_from_bits(nn_read_u32_le(raw, off))
+				off = off + 4
+				j++
+			}
+		}
+		with mut vd := m_entry.v {
+			var j i64 = 0
+			for j < n {
+				vd[j] = f32_from_bits(nn_read_u32_le(raw, off))
+				off = off + 4
+				j++
+			}
+		}
+		with mut moms := opt.moments {
+			moms[i] = m_entry
+		}
+		i++
+	}
+	opt.step = step
+	return rng_state, true
+}
+
+// Writes a full resumable training checkpoint (`AIONCKP1`: weights + AdamW state + RNG) to disk.
+func checkpoint_save(dir Dir, rel_path str, ps ParamStore, opt AdamW, rng_state i64) bool {
+	buf := checkpoint_encode_bytes(ps, opt, rng_state)
+	return dir.write_bytes(rel_path, buf) == 0
+}
+
+// Loads a full resumable training checkpoint (`AIONCKP1`) from disk into `ps` and `opt`.
+// Returns `(restored_rng_state, ok)`.
+func checkpoint_load(dir Dir, rel_path str, mut ps ParamStore, mut opt AdamW) (i64, bool) {
+	raw := dir.read_bytes(rel_path)
+	if len(raw) < 32 {
+		return 0, false
+	}
+	return checkpoint_decode_bytes(raw, mut ps, mut opt)
+}

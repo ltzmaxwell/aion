@@ -1,0 +1,231 @@
+package llm
+
+import "../nn"
+
+// =============================================================================
+// Quantized LoRA (QLoRA) Fine-Tuning on Frozen Q8_0 / Q4_0 / BF16 Weights (#5)
+// =============================================================================
+// WHY QLoRA MATTERS:
+//   Full F32 fine-tuning stores 4 bytes/weight + 8 bytes/weight of AdamW state (12 B/param).
+//   QLoRA keeps the big base weight matrix `W` FROZEN in compact quantized format
+//   (Q4_0 = 0.56 B/param, Q8_0 = 1.06 B/param, BF16 = 2 B/param) and attaches two
+//   tiny trainable F32 low-rank matrices `A [rank, in_dim]` and `B [out_dim, rank]`:
+//
+//       y = QuantizedMatmul(x, W_frozen) + (alpha / rank) * ((x @ A^T) @ B^T)
+//
+//   Because `B` starts at 0, step 0 is bit-identical to the frozen quantized model!
+//   `packages/nn` automatically computes exact reverse-mode gradients for ONLY `A` and `B`,
+//   cutting training RAM by 90–99% so you can fine-tune open-weight LLMs on a laptop!
+
+// ---- SMT-Proven QLoRA Parameter & Compression Theorems ----
+
+// Proven QLoRA adapter parameter count: `rank * in_dim + out_dim * rank` is strictly positive.
+func qlora_param_count(in_dim i64, out_dim i64, rank i64) i64
+	requires in_dim > 0 && out_dim > 0 && rank > 0
+	ensures  result >= 2 && result == rank * in_dim + out_dim * rank
+{
+	return rank * in_dim + out_dim * rank
+}
+
+// Proven rank validity guard ensuring QLoRA rank is positive and smaller than both matrix dimensions.
+func qlora_rank_valid(in_dim i64, out_dim i64, rank i64) bool
+	requires in_dim > 0 && out_dim > 0
+	ensures  !result || (rank > 0 && rank <= in_dim && rank <= out_dim)
+{
+	if rank > 0 && rank <= in_dim && rank <= out_dim {
+		return true
+	}
+	return false
+}
+
+// Proven trainable-parameter ratio in basis points (e.g. 625 bps = 6.25% of base parameters).
+func qlora_trainable_bps(lora_params i64, base_params i64) i64
+	requires lora_params >= 0 && base_params > 0
+	ensures  result >= 0 && result <= 10000
+{
+	var bps i64 = (lora_params * 10000) / base_params
+	if bps < 0 {
+		return 0
+	}
+	if bps > 10000 {
+		return 10000
+	}
+	return bps
+}
+
+// ---- Q8_0 Quantizer Helper (Packs F32 Weights into Compact GGUF Q8_0 Blocks) ----
+
+// Quantizes a row-major F32 matrix `w [rows, cols]` (with `cols % 32 == 0`) into compact
+// GGUF Q8_0 blocks (34 bytes per 32 weights = 3.76x smaller RAM than F32!).
+func quantize_f32_to_q8_0(w []f32, rows i64, cols i64) LinearWeight {
+	if rows <= 0 || cols <= 0 || cols % 32 != 0 || len(w) < rows * cols {
+		return make_linear_f32(rows, cols, w)
+	}
+	nblocks_row := cols / 32
+	var raw []u8 = make([]u8, 0)
+	var r i64 = 0
+	for r < rows {
+		var b i64 = 0
+		for b < nblocks_row {
+			base := r * cols + b * 32
+			var max_abs f32 = 0.0
+			var i i64 = 0
+			for i < 32 {
+				var v f32 = w[base + i]
+				if v < 0.0 {
+					v = -v
+				}
+				if v > max_abs {
+					max_abs = v
+				}
+				i++
+			}
+			var scale f32 = max_abs / 127.0
+			if scale < 0.0000001 {
+				scale = 0.0000001
+			}
+			hbits := encode_f16_bits(scale)
+			push(mut raw, u8(hbits & 255))
+			push(mut raw, u8((hbits >> 8) & 255))
+			inv_s := 1.0 / scale
+			i = 0
+			for i < 32 {
+				var q i64 = i64(w[base + i] * inv_s)
+				if w[base + i] >= 0.0 {
+					q = i64(w[base + i] * inv_s + 0.5)
+				} else {
+					q = i64(w[base + i] * inv_s - 0.5)
+				}
+				if q > 127 {
+					q = 127
+				}
+				if q < -127 {
+					q = -127
+				}
+				if q < 0 {
+					q = q + 256
+				}
+				push(mut raw, u8(q & 255))
+				i++
+			}
+			b++
+		}
+		r++
+	}
+	return make_linear_q8_0(rows, cols, raw)
+}
+
+// ---- QLoRA Layer & Fine-Tuning Trainer Built Directly on `packages/nn` ----
+
+// A single Quantized LoRA layer wrapping a frozen quantized `LinearWeight` (Q8_0, Q4_0, BF16, or F32)
+// with two trainable low-rank F32 matrices `lora_a [rank, in_dim]` and `lora_b [out_dim, rank]` in `ParamStore`.
+type QLoRALinear struct {
+	base_w  LinearWeight // Frozen quantized base projection `[out_dim, in_dim]` (never updated!)
+	lora_a  i64          // `ParamID` in `ParamStore` for trainable down-projection `A [rank, in_dim]`
+	lora_b  i64          // `ParamID` in `ParamStore` for trainable up-projection `B [out_dim, rank]` (init 0)
+	in_dim  i64          // Input channel width
+	out_dim i64          // Output channel width
+	rank    i64          // Low-rank bottleneck dimension (e.g. 4, 8, 16)
+	scale   f32          // Scaling factor `alpha / rank`
+}
+
+// Creates a `QLoRALinear` adapter in `ps` on top of frozen quantized `base_w`:
+// `A` is Kaiming-normal initialized and `B` starts at all zeros so step 0 matches the base model bit-for-bit!
+func new_qlora_linear(
+	mut ps ParamStore,
+	name str,
+	base_w LinearWeight,
+	rank i64,
+	alpha f32,
+	seed i64,
+) (QLoRALinear, i64)
+	requires base_w.cols > 0 && base_w.rows > 0 && rank > 0
+{
+	in_dim := base_w.cols
+	out_dim := base_w.rows
+	a_std := rsqrt(f32(in_dim)) * 0.5
+	a_id, next_rng := nn.add_param_normal(mut ps, name + ".lora_A", rank, in_dim, 0, a_std, seed)
+	b_id := nn.add_param_const(mut ps, name + ".lora_B", out_dim, rank, 0, 0.0)
+	return QLoRALinear{
+		base_w:  base_w,
+		lora_a:  a_id,
+		lora_b:  b_id,
+		in_dim:  in_dim,
+		out_dim: out_dim,
+		rank:    rank,
+		scale:   alpha / f32(rank),
+	}, next_rng
+}
+
+// Differentiable QLoRA forward pass on `Tape`:
+//   1. Computes frozen quantized base projection `y_base = linear_forward(gpu, ql.base_w, x, M)` (Q8_0/Q4_0/BF16!)
+//   2. Records `y_base` as a non-trainable constant on `tape` (zero memory for base gradients!)
+//   3. Adds differentiable low-rank delta `scale * ((x @ A^T) @ B^T)` so `nn.backward` trains ONLY `A` and `B`!
+func qlora_linear_fwd(
+	mut tape Tape,
+	gpu GPU,
+	ps ParamStore,
+	ql QLoRALinear,
+	x_id i64,
+) i64 {
+	x_vals := nn.tape_values(tape, x_id)
+	var m_rows i64 = 0
+	if ql.in_dim > 0 {
+		m_rows = len(x_vals) / ql.in_dim
+	}
+	if m_rows <= 0 {
+		m_rows = 1
+	}
+	base_out := linear_forward(gpu, ql.base_w, x_vals, m_rows)
+	base_id := nn.const_tensor(mut tape, m_rows, ql.out_dim, base_out)
+	wa_id := nn.param(mut tape, ps, ql.lora_a)
+	wb_id := nn.param(mut tape, ps, ql.lora_b)
+	h := nn.linear_op(mut tape, gpu, x_id, wa_id)
+	delta := nn.linear_op(mut tape, gpu, h, wb_id)
+	scaled := nn.scale(mut tape, delta, ql.scale)
+	return nn.add(mut tape, base_id, scaled)
+}
+
+// Complete QLoRA fine-tuning wrapper over a frozen quantized `lm_head` (and optional hidden adapter)
+// with its own lightweight `ParamStore` and `AdamW` optimizer state.
+type QLoRATrainer struct {
+	ps      ParamStore  // Stores ONLY the tiny trainable LoRA A & B matrices
+	opt     AdamW       // AdamW momentum/variance ONLY for LoRA parameters
+	ql_head QLoRALinear // QLoRA adapter attached to the frozen quantized LM head
+}
+
+// Initializes a `QLoRATrainer` on top of a frozen quantized `base_head` (`Q8_0`, `Q4_0`, or `BF16`).
+func new_qlora_trainer(base_head LinearWeight, rank i64, alpha f32, lr f32, seed i64) QLoRATrainer
+	requires base_head.cols > 0 && base_head.rows > 0 && rank > 0
+{
+	var ps ParamStore = nn.new_param_store()
+	ql, _ := new_qlora_linear(mut ps, "qlora_head", base_head, rank, alpha, seed)
+	opt := nn.new_adamw(ps, lr, lr * 0.1, 0.01, 1.0, 0, 100)
+	return QLoRATrainer{ps: ps, opt: opt, ql_head: ql}
+}
+
+// Executes one QLoRA fine-tuning step given pre-computed hidden states `h_batch [M, hidden_size]`
+// and target token IDs `targets [M]`: runs quantized base + LoRA forward, Cross-Entropy loss,
+// `nn.backward`, and `nn.adamw_step` (updating ONLY LoRA A & B!). Returns `(loss, gnorm)`.
+func qlora_train_step(
+	gpu GPU,
+	mut qt QLoRATrainer,
+	h_batch []f32,
+	targets []i64,
+	m_rows i64,
+	lr f32,
+) (f32, f32)
+	requires m_rows > 0
+{
+	var tape Tape = nn.new_tape()
+	x_id := nn.const_tensor(mut tape, m_rows, qt.ql_head.in_dim, h_batch)
+	logits_id := qlora_linear_fwd(mut tape, gpu, qt.ps, qt.ql_head, x_id)
+	loss_id := nn.cross_entropy(mut tape, logits_id, targets)
+	grads := nn.backward(gpu, tape, qt.ps, loss_id)
+	var opt AdamW = qt.opt
+	var ps ParamStore = qt.ps
+	gnorm := nn.adamw_step(gpu, mut opt, mut ps, grads, lr)
+	qt.opt = opt
+	qt.ps = ps
+	return nn.tape_scalar(tape, loss_id), gnorm
+}

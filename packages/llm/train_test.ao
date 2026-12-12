@@ -47,3 +47,46 @@ func test_trainable_transformer_init_and_inference_bridge() {
 	assert(len(inf.layers) == 2)
 	assert(len(inf.final_norm) == 16)
 }
+
+func test_bpe_trainer_and_token_shard_dataloader() {
+	corpus := "To be, or not to be, that is the question: To be, or not to be, the lantern burns bright and the lantern burns true. The king and the queen and the lantern!"
+	tok := train_bpe(corpus, 290, 2)
+	assert(tok.vocab_size > 260 && tok.vocab_size <= 290)
+
+	// Subword BPE must compress text strictly shorter than raw bytes and round-trip losslessly!
+	ids := bpe_encode_fast(tok, corpus)
+	assert(len(ids) > 0 && len(ids) < len(str_to_bytes(corpus)))
+	assert(bpe_decode(tok, ids) == corpus)
+
+	// Binary AIONBPE1 round-trip must produce identical token IDs
+	bin_tok := bpe_encode_binary(tok)
+	tok2, ok_bpe := bpe_decode_binary(bin_tok)
+	assert(ok_bpe)
+	assert(tok2.vocab_size == tok.vocab_size)
+	ids2 := bpe_encode_fast(tok2, corpus)
+	assert(len(ids2) == len(ids))
+	var i i64 = 0
+	for i < len(ids) {
+		assert(ids2[i] == ids[i])
+		i++
+	}
+
+	// TokenShard AIONTOK1 round-trip + deterministic DataLoader
+	assert(shard_byte_size(len(ids)) == 24 + len(ids) * 4)
+	assert(shard_train_split(100, 90) == 90)
+	raw_shard := token_shard_encode_bytes(tok.vocab_size, ids)
+	shard, ok_sh := token_shard_decode_bytes(raw_shard)
+	assert(ok_sh)
+	assert(shard.vocab_size == tok.vocab_size && len(shard.tokens) == len(ids))
+
+	var dl1 TokenDataLoader = new_token_dataloader(shard.tokens, 0, len(shard.tokens), 2, 8, 42, 1)
+	var dl2 TokenDataLoader = new_token_dataloader(shard.tokens, 0, len(shard.tokens), 2, 8, 42, 1)
+	in1, tg1 := dataloader_next_batch(mut dl1)
+	in2, tg2 := dataloader_next_batch(mut dl2)
+	assert(len(in1) == 16 && len(tg1) == 16)
+	i = 0
+	for i < 16 {
+		assert(in1[i] == in2[i] && tg1[i] == tg2[i])
+		i++
+	}
+}
