@@ -160,6 +160,7 @@ func sgd_step(mut ps ParamStore, grads GradStore, lr f32, grad_clip f32) f32 {
 
 // ---- 4. Bit-Exact SHA-256 Weight Fingerprint & Self-Contained Safetensors Export ----
 
+// Appends a 32-bit unsigned integer in little-endian byte order (for F32 bits & headers).
 func nn_append_u32_le(mut buf []u8, v i64) {
 	push(mut buf, u8(v & 255))
 	push(mut buf, u8((v >> 8) & 255))
@@ -167,6 +168,7 @@ func nn_append_u32_le(mut buf []u8, v i64) {
 	push(mut buf, u8((v >> 24) & 255))
 }
 
+// Appends a 64-bit unsigned integer in little-endian byte order (Safetensors header length prefix).
 func nn_append_u64_le(mut buf []u8, v i64) {
 	nn_append_u32_le(mut buf, v)
 	nn_append_u32_le(mut buf, v >> 32)

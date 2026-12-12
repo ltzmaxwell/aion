@@ -32,6 +32,7 @@ func token_id_valid(id i64, vocab_size i64) bool
 	return false
 }
 
+// Builds a canonical lookup key `"left\x1fright"` for a BPE adjacent-token merge pair.
 func bpe_pair_key(a str, b str) str {
 	return a + "\x1f" + b
 }

@@ -7,6 +7,7 @@ import "../../packages/llm"
 // Compiles under `--strict-caps` with explicit OS -> {IO, Dir, GPU, Net, Clock} tickets
 // and verified `aion_live_allocs == 0` Perceus RC teardown.
 
+// http_parse_method extracts the HTTP verb (e.g. "GET", "POST") from the first line of a raw HTTP request.
 func http_parse_method(raw str) str {
 	sp := str_find(raw, " ")
 	if sp <= 0 {
@@ -15,6 +16,7 @@ func http_parse_method(raw str) str {
 	return str_slice(raw, 0, sp)
 }
 
+// http_parse_path extracts the URL path (stripping any `?query` suffix) from a raw HTTP request line.
 func http_parse_path(raw str) str {
 	sp1 := str_find(raw, " ")
 	if sp1 < 0 || sp1 + 1 >= len(raw) {
@@ -33,6 +35,7 @@ func http_parse_path(raw str) str {
 	return target
 }
 
+// http_parse_body returns the payload following the `\r\n\r\n` header/body separator.
 func http_parse_body(raw str) str {
 	sep := str_find(raw, "\r\n\r\n")
 	if sep < 0 {
@@ -41,6 +44,7 @@ func http_parse_body(raw str) str {
 	return str_slice(raw, sep + 4, len(raw))
 }
 
+// http_json_response wraps a JSON string into a minimal HTTP/1.1 response with Content-Length.
 func http_json_response(code i64, body str) str {
 	var reason str = "OK"
 	if code == 404 {
@@ -51,6 +55,7 @@ func http_json_response(code i64, body str) str {
 	return "HTTP/1.1 " + i64_to_str(code) + " " + reason + "\r\nContent-Type: application/json\r\nContent-Length: " + i64_to_str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
 }
 
+// parse_csv_i64 parses a comma-separated list of integers (e.g. "1,2,3") into an `[]i64` token slice.
 func parse_csv_i64(s str) []i64 {
 	var out []i64 = make([]i64, 0)
 	var pos i64 = 0
@@ -69,6 +74,7 @@ func parse_csv_i64(s str) []i64 {
 	return out
 }
 
+// format_f32_csv serializes up to `limit` floats as a comma-separated string for CLI verification output.
 func format_f32_csv(v []f32, limit i64) str {
 	var n i64 = len(v)
 	if limit > 0 && limit < n {
@@ -86,6 +92,7 @@ func format_f32_csv(v []f32, limit i64) str {
 	return out
 }
 
+// format_i64_csv serializes a slice of integer token IDs as a comma-separated string.
 func format_i64_csv(v []i64) str {
 	var out str = ""
 	var i i64 = 0
@@ -99,6 +106,8 @@ func format_i64_csv(v []i64) str {
 	return out
 }
 
+// run_verify_qwen loads a Qwen/Llama-style Safetensors or GGUF model, runs single-sequence
+// PagedKVCache forward + 2-sequence continuous batching, and prints logits and KV-block conservation.
 func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	if io.args_len() < 12 {
 		_ = io.println("usage: aion-serve verify-qwen <dir> <file> <fmt:st|gguf> <n_layers> <hidden> <inter> <n_heads> <n_kv> <head_dim> <vocab> <toks_csv>")
@@ -187,6 +196,8 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	return 0
 }
 
+// run_verify_lyra loads the real open-weight Lyra-326M-Instruct Safetensors model,
+// prefills `toks`, decodes `max_new` tokens greedily, and reports latency and logit parity.
 func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	if io.args_len() < 5 {
 		_ = io.println("usage: aion-serve verify-lyra <dir> <model.safetensors> <toks_csv> [max_new]")
@@ -266,6 +277,9 @@ func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	return 0
 }
 
+// run_openai_server starts a zero-GC, region-isolated HTTP/1.1 server exposing
+// `/health`, `/v1/models`, `/v1/completions`, `/v1/chat/completions`, and `/shutdown`
+// (or stdin/stdout pipe mode when `port < 0`).
 func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	if io.args_len() < 12 {
 		_ = io.println("usage: aion-serve serve <dir> <file> <port> <n_layers> <hidden> <inter> <n_heads> <n_kv> <head_dim> <vocab>")
@@ -404,6 +418,8 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	return 0
 }
 
+// main dispatches `aion-serve` subcommands (`verify-qwen`, `verify-lyra`, or `serve`)
+// using explicit capability handles (`IO`, `Dir`, `GPU`, `Clock`, and optionally `Net`).
 func main(os OS) i64 {
 	io := os.io()
 	if io.args_len() < 3 {

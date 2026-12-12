@@ -8,6 +8,11 @@ import "../../packages/rl"
 // capability-isolated RLVR rollouts (`packages/rl`) + in-process reverse-mode LoRA/GRPO
 // with ZERO train/infer drift, bit-exact SHA-256 weight replay, and 0 Perceus RC leaks.
 
+// run_grpo_training executes `n_steps` of closed-loop RLVR post-training:
+//   1. Prefill `prompt` through the frozen base Transformer to obtain hidden state `xf`.
+//   2. For each step, fork 4 O(1) CoW/Merkle sandboxes, evaluate sampled actions in the
+//      gas-metered VM, compute group-relative advantages, and update the LoRA head in-process.
+// Returns `(p_init, p_final, greedy_top1, lora_sha256, free_kv_blocks)`.
 func run_grpo_training(
 	gpu GPU,
 	m TransformerModel,
@@ -92,6 +97,9 @@ func run_grpo_training(
 	return p_init, p_final, top1, w_hash, free_kv
 }
 
+// main loads a Qwen/Llama Safetensors checkpoint and runs `run_grpo_training` twice with
+// the same seed to verify policy improvement (`p_final > p_init`), KV-block conservation,
+// and bit-exact SHA-256 weight replay across runs.
 func main(os OS) i64 {
 	io := os.io()
 	clk := os.clock()

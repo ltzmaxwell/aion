@@ -39,6 +39,7 @@ func st_range_valid(data_base i64, start i64, end i64, file_size i64) bool
 	return true
 }
 
+// Reads a little-endian 64-bit integer from byte slice `b` at offset `off` (-1 if out of bounds).
 func st_read_u64_le(b []u8, off i64) i64
 	requires off >= 0
 {
@@ -54,6 +55,7 @@ func st_read_u64_le(b []u8, off i64) i64
 	return v
 }
 
+// Appends a 64-bit integer in little-endian order (Safetensors header byte-length prefix).
 func st_append_u64_le(mut buf []u8, v i64) {
 	var i i64 = 0
 	for i < 8 {
@@ -62,6 +64,7 @@ func st_append_u64_le(mut buf []u8, v i64) {
 	}
 }
 
+// Appends a 32-bit integer in little-endian order (used for F32 bit patterns).
 func st_append_u32_le(mut buf []u8, v i64) {
 	var i i64 = 0
 	for i < 4 {
@@ -70,11 +73,13 @@ func st_append_u32_le(mut buf []u8, v i64) {
 	}
 }
 
+// Appends a 16-bit integer in little-endian order (used for BF16/F16 bit patterns).
 func st_append_u16_le(mut buf []u8, v i64) {
 	push(mut buf, u8(v & 255))
 	push(mut buf, u8((v >> 8) & 255))
 }
 
+// Returns the element byte width for a Safetensors dtype tag ("F32"->4, "BF16"/"F16"->2, "I64"/"F64"->8).
 func st_dtype_bytes(dtype str) i64 {
 	if dtype == "F32" || dtype == "I32" || dtype == "U32" {
 		return 4
@@ -177,10 +182,12 @@ func safetensors_open(dir Dir, rel_path str) (SafeTensorsFile, bool) {
 	}, true
 }
 
+// Returns true if tensor `name` is present in the opened Safetensors header.
 func safetensors_has(sf SafeTensorsFile, name str) bool {
 	return map_has(sf.tensors, name)
 }
 
+// Looks up metadata (dtype, shape, byte offset & length) for tensor `name`.
 func safetensors_info(sf SafeTensorsFile, name str) (SafeTensorInfo, bool) {
 	if !map_has(sf.tensors, name) {
 		var es []i64 = make([]i64, 0)
@@ -269,6 +276,7 @@ func decode_f16_bits(h i64) f32 {
 	return f32_from_bits(bits)
 }
 
+// Decodes `count` little-endian IEEE-754 F16 values from raw bytes into an F32 slice.
 func decode_f16_slice(raw []u8, count i64) []f32
 	requires count >= 0
 {
@@ -313,14 +321,15 @@ func safetensors_load_f32(dir Dir, gpu GPU, sf SafeTensorsFile, name str) ([]f32
 	return make([]f32, 0), make([]i64, 0), false
 }
 
-// Encode a single f32 tensor map into Safetensors binary bytes (F32 or BF16).
+// One tensor payload entry passed into `safetensors_write` when exporting a checkpoint.
 type SafeTensorWriteEntry struct {
-	name  str
-	dtype str // "F32" or "BF16"
-	shape []i64
-	data  []f32
+	name  str   // Tensor key name (e.g. "model.layers.0.self_attn.q_proj.weight")
+	dtype str   // Output encoding: "F32" or "BF16"
+	shape []i64 // Logical tensor dimensions (e.g. [rows, cols])
+	data  []f32 // Uncompressed F32 weights to encode
 }
 
+// Serializes `entries` into a valid `.safetensors` file (8-byte header length + JSON header + raw tensor bytes).
 func safetensors_write(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bool {
 	var hdr_obj Map[str, JsonVal] = make(Map[str, JsonVal])
 	var payload []u8 = make([]u8, 0)

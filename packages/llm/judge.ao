@@ -7,41 +7,46 @@ package llm
 //   3. Real 4-layer GQA+RoPE+QK-Norm+SwiGLU deterministic Transformer execution (`forward_with_receipt`)
 //   4. Zero-ZK O(log2(L)) bisection + 1-layer fraud adjudication + formally proven bond-slash conservation
 
+// Numeric verdict codes returned by the deterministic AI Judge.
 const VERDICT_YES     i64 = 1
 const VERDICT_NO      i64 = 2
 const VERDICT_INVALID i64 = 3
 
+// Canonical model ID and deterministic execution profile recorded in JudgeRunResult receipts.
 const JUDGE_MODEL_ID  str = "aion-det-4L-gqa-v1"
 const JUDGE_EXEC_SPEC str = "AION-DET-FP32-V1"
 
+// JudgeRunResult captures the complete auditable output of one verifiable AI Judge
+// evaluation, including the verdict, cryptographic receipt, and optional fraud-proof
+// adjudication when a cheating worker is simulated or challenged.
 type JudgeRunResult struct {
-	market_id          str
-	model_id           str
-	model_hash         str
-	exec_spec          str
-	prompt_hash        str
-	evidence_tag       str
-	injection_detected i64
-	yes_score          i64
-	no_score           i64
-	confidence_bps     i64
-	verdict_code       i64
-	verdict_str        str
-	out_token          i64
-	honest_trace_root  str
-	honest_logits_hash str
-	honest_worker_pub  str
-	honest_sig_hex     str
-	honest_layers_csv  str
-	cheater_simulated  i64
-	cheater_verdict    str
-	cheater_trace_root str
-	dispute_layer      i64
-	bisect_steps       i64
-	adjudication_code  i64
-	slashed_party      str
-	challenger_reward  i64
-	validator_fee      i64
+	market_id          str // unique identifier of the prediction market or question being judged
+	model_id           str // human-readable model identifier (e.g. "aion-det-4L-gqa-v1")
+	model_hash         str // SHA-256 commitment to the exact model weights
+	exec_spec          str // deterministic execution profile name (e.g. "AION-DET-FP32-V1")
+	prompt_hash        str // SHA-256 hash of the canonical framed prompt
+	evidence_tag       str // randomized XML-style delimiter tag wrapping untrusted evidence
+	injection_detected i64 // 1 if prompt-injection patterns were detected in evidence, else 0
+	yes_score          i64 // scaled evidence/logit score supporting YES
+	no_score           i64 // scaled evidence/logit score supporting NO
+	confidence_bps     i64 // confidence score in basis points (0..10000, where 10000 = 100%)
+	verdict_code       i64 // numeric verdict: VERDICT_YES (1), VERDICT_NO (2), or VERDICT_INVALID (3)
+	verdict_str        str // text verdict ("YES", "NO", or "INVALID")
+	out_token          i64 // greedy output token ID produced by the deterministic forward pass
+	honest_trace_root  str // SHA-256 Merkle trace root of the honest worker's forward pass
+	honest_logits_hash str // SHA-256 hash of the honest worker's final logits
+	honest_worker_pub  str // Ed25519 public key (hex) of the honest worker
+	honest_sig_hex     str // Ed25519 signature (hex) over the honest worker's receipt
+	honest_layers_csv  str // comma-separated per-layer activation hashes of the honest run
+	cheater_simulated  i64 // 1 if a cheating worker dispute was simulated in this run, else 0
+	cheater_verdict    str // verdict claimed by the simulated cheating worker
+	cheater_trace_root str // tampered trace root submitted by the simulated cheating worker
+	dispute_layer      i64 // first divergent Transformer layer found via O(log2(L)) bisection
+	bisect_steps       i64 // number of bisection steps taken to isolate `dispute_layer`
+	adjudication_code  i64 // 1-layer fraud check outcome (0=agree, 1=A honest, 2=B honest, 3=both cheat)
+	slashed_party      str // identity of the party penalized by slashing ("cheater", "none", etc.)
+	challenger_reward  i64 // bond amount rewarded to the honest challenger
+	validator_fee      i64 // remaining bond fee allocated to the adjudicating validator
 }
 
 // =========================================================================
@@ -82,6 +87,7 @@ func judge_slash_split(bond i64, challenger_bps i64) (i64, i64)
 	return raw, bond - raw
 }
 
+// verdict_label converts a numeric verdict code (1, 2, 3) into "YES", "NO", or "INVALID".
 func verdict_label(code i64) str {
 	if code == VERDICT_YES {
 		return "YES"
@@ -96,6 +102,7 @@ func verdict_label(code i64) str {
 // 2. Canonical Anti-Injection Prompt Framing & Pre-Screen
 // =========================================================================
 
+// judge_ascii_lower lowercases ASCII letters ('A'..'Z' -> 'a'..'z') for case-insensitive injection screening.
 func judge_ascii_lower(s str) str {
 	n := len(s)
 	var out []u8 = make([]u8, n)
@@ -228,6 +235,7 @@ func score_evidence_and_logits(evidence str, logits []f32) (i64, i64, i64) {
 	return yes_pts, no_pts, conf_bps
 }
 
+// join_hashes_csv joins a slice of hex hash strings with commas for receipt logging and JSON output.
 func join_hashes_csv(hs []str) str {
 	var out str = ""
 	var i i64 = 0
@@ -241,6 +249,7 @@ func join_hashes_csv(hs []str) str {
 	return out
 }
 
+// judge_json_esc escapes quotes, backslashes, and control characters for safe JSON string serialization.
 func judge_json_esc(s str) str {
 	var out str = ""
 	var i i64 = 0
@@ -289,6 +298,9 @@ func det_linear_f32(w LinearWeight, x []f32) []f32 {
 	return out
 }
 
+// model_forward_layer_det executes a single Transformer layer `l` using strictly
+// fixed-order pure-Aion FP32 arithmetic (no BLAS/Metal nondeterminism) so any two
+// machines produce identical IEEE-754 output bits for fraud-proof adjudication.
 func model_forward_layer_det(m TransformerModel, l i64, mut kv PagedKVCache, mut seq SeqKVTable, x_in []f32, pos i64) []f32 {
 	cfg := m.cfg
 	C := cfg.hidden_size
@@ -405,6 +417,8 @@ func model_forward_layer_det(m TransformerModel, l i64, mut kv PagedKVCache, mut
 	return x
 }
 
+// model_forward_layer_range_det runs deterministic layers `[start_l, end_l)` and
+// returns the final hidden state alongside the SHA-256 hash of each layer's output.
 func model_forward_layer_range_det(m TransformerModel, start_l i64, end_l i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64) ([]f32, []str) {
 	var h []f32 = h_in
 	var hashes []str = make([]str, 0)
@@ -417,6 +431,7 @@ func model_forward_layer_range_det(m TransformerModel, start_l i64, end_l i64, m
 	return h, hashes
 }
 
+// model_final_logits_det applies the final RMSNorm and LM head projection in strict fixed order.
 func model_final_logits_det(m TransformerModel, x []f32) []f32 {
 	xf := rms_norm_vec(x, m.final_norm, m.cfg.rms_eps)
 	if m.cfg.tie_word_emb == 1 {
@@ -425,6 +440,8 @@ func model_final_logits_det(m TransformerModel, x []f32) []f32 {
 	return det_linear_f32(m.lm_head, xf)
 }
 
+// forward_with_receipt_det runs a complete pure-FP32 deterministic forward pass for
+// one token and returns `(logits, signed_InferenceReceipt)` without GPU capability side effects.
 func forward_with_receipt_det(m TransformerModel, mut kv PagedKVCache, mut seq SeqKVTable, token_id i64, pos i64, model_hash str, prompt_hash str, worker_seed str) ([]f32, InferenceReceipt) {
 	h0 := model_embed_token(m, token_id, pos)
 	eh := hash_f32_bits(h0)
@@ -449,6 +466,9 @@ func forward_with_receipt_det(m TransformerModel, mut kv PagedKVCache, mut seq S
 	return logits, sign_inference_receipt(r, worker_seed)
 }
 
+// verify_single_layer_fraud_det re-executes only the single disputed layer `k`
+// deterministically to decide whether party A, party B, both, or neither is honest.
+// Returns -1 (input mismatch), -2 (KV mismatch), 0 (both honest), 1 (A honest), 2 (B honest), 3 (both wrong).
 func verify_single_layer_fraud_det(m TransformerModel, k i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64, expected_in_hash str, expected_kv_hash str, claim_a_hash str, claim_b_hash str) i64 {
 	if hash_f32_bits(h_in) != expected_in_hash {
 		return -1
@@ -764,6 +784,7 @@ func run_verifiable_judge_case(
 	}
 }
 
+// judge_result_to_json serializes a JudgeRunResult struct into a compact JSON string.
 func judge_result_to_json(r JudgeRunResult) str {
 	return "{\"market_id\":\"" + judge_json_esc(r.market_id) + "\"" +
 		",\"model_id\":\"" + judge_json_esc(r.model_id) + "\"" +
