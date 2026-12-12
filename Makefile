@@ -1,4 +1,4 @@
-.PHONY: build aionc gnovm gnovm-test llm-verify train-llm train-shakespeare lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc gnovm gnovm-test llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 GNOVM := ./bin/gnovm
@@ -60,6 +60,13 @@ train-shakespeare: aionc
 	@$(AIONC) check --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --emit-cert $(CERT_DIR)/llm.cert.json packages/llm
 	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/errors.cert.json --dep-cert $(CERT_DIR)/utf8.cert.json --dep-cert $(CERT_DIR)/json.cert.json --dep-cert $(CERT_DIR)/llm.cert.json -o bin/aion-train apps/aion-train/main.ao
 	@./bin/aion-train --shakespeare
+
+nn-demo: aionc
+	@mkdir -p $(CERT_DIR)
+	@$(AIONC) check --strict-caps --emit-cert $(CERT_DIR)/nn.cert.json packages/nn
+	@$(AIONC) test --strict-caps packages/nn
+	@$(AIONC) build --strict-caps --dep-cert $(CERT_DIR)/nn.cert.json -o bin/aion-nn-demo apps/aion-nn-demo/main.ao
+	@./bin/aion-nn-demo
 
 lsp-test: aionc
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \

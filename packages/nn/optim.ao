@@ -1,0 +1,234 @@
+package nn
+
+// =============================================================================
+// packages/nn — Optimizers (AdamW, SGD), LR Schedules, Hashing & Safetensors
+// =============================================================================
+// Works generically for ANY model registered in `ParamStore` (MLP, Transformer,
+// LoRA, or custom architecture) with zero per-model boilerplate.
+
+// ---- 1. Global Gradient Norm ----
+
+// Computes the global L2 norm `sqrt(sum(g^2))` across all parameter gradients in `grads`.
+func grad_norm(grads GradStore) f32 {
+	var ss f32 = 0.0
+	var i i64 = 0
+	for i < len(grads.items) {
+		g := grads.items[i].data
+		var j i64 = 0
+		for j < len(g) {
+			v := g[j]
+			ss = ss + v * v
+			j++
+		}
+		i++
+	}
+	return sqrt(ss)
+}
+
+// ---- 2. AdamW Optimizer + Cosine Learning-Rate Schedule ----
+
+// Per-parameter AdamW state buffers: 1st moment `m` (momentum) and 2nd moment `v` (variance).
+type MomentBuf struct {
+	m []f32 // Exponential moving average of gradients
+	v []f32 // Exponential moving average of squared gradients
+}
+
+// PyTorch-exact AdamW optimizer state for all parameters in a `ParamStore`.
+type AdamW struct {
+	step         i64         // Optimization step count (starts at 0, incremented before bias correction)
+	lr           f32         // Peak learning rate
+	min_lr       f32         // Minimum learning rate at the end of cosine decay
+	weight_decay f32         // Decoupled weight decay applied when `param.no_decay == 0`
+	beta1        f32         // 1st moment decay (standard: 0.9)
+	beta2        f32         // 2nd moment decay (standard: 0.999)
+	eps          f32         // Numerical stability constant (standard: 1e-8)
+	grad_clip    f32         // Max allowed global L2 gradient norm (<= 0 disables clipping)
+	warmup_steps i64         // Linear LR warmup steps
+	total_steps  i64         // Total training steps for cosine decay
+	moments      []MomentBuf // Aligned 1-to-1 with `ParamStore.items`
+}
+
+// Allocates zero-initialized AdamW moment buffers matching every parameter in `ps`.
+func new_adamw(
+	ps ParamStore,
+	lr f32,
+	min_lr f32,
+	weight_decay f32,
+	grad_clip f32,
+	warmup_steps i64,
+	total_steps i64,
+) AdamW {
+	var moms []MomentBuf = make([]MomentBuf, 0)
+	var i i64 = 0
+	for i < len(ps.items) {
+		n := len(ps.items[i].data)
+		push(mut moms, MomentBuf{m: make([]f32, n), v: make([]f32, n)})
+		i++
+	}
+	return AdamW{
+		step:         0,
+		lr:           lr,
+		min_lr:       min_lr,
+		weight_decay: weight_decay,
+		beta1:        0.9,
+		beta2:        0.999,
+		eps:          0.00000001,
+		grad_clip:    grad_clip,
+		warmup_steps: warmup_steps,
+		total_steps:  total_steps,
+		moments:      moms,
+	}
+}
+
+// Computes learning rate at `step` using linear warmup followed by cosine decay down to `min_lr`.
+func cosine_lr(opt AdamW, step i64) f32 {
+	if opt.warmup_steps > 0 && step < opt.warmup_steps {
+		return opt.lr * f32(step + 1) / f32(opt.warmup_steps)
+	}
+	if opt.total_steps <= opt.warmup_steps {
+		return opt.lr
+	}
+	var prog f32 = f32(step - opt.warmup_steps) / f32(opt.total_steps - opt.warmup_steps)
+	if prog < 0.0 {
+		prog = 0.0
+	}
+	if prog > 1.0 {
+		prog = 1.0
+	}
+	pi := f32(3.1415926535)
+	return opt.min_lr + 0.5 * (1.0 + cos(pi * prog)) * (opt.lr - opt.min_lr)
+}
+
+// Executes one fused vectorized AdamW update across all parameters in `ps` using `gpu.adamw_step`.
+// Automatically applies global L2 gradient clipping and respects `ParamEntry.no_decay`.
+// Returns the pre-clip global gradient norm.
+func adamw_step(gpu GPU, mut opt AdamW, mut ps ParamStore, grads GradStore, lr f32) f32 {
+	if opt.step < 0 {
+		opt.step = 0
+	}
+	opt.step = nn_next_step(opt.step)
+	gnorm := grad_norm(grads)
+	var clip_scale f32 = 1.0
+	if opt.grad_clip > 0.0 && gnorm > opt.grad_clip {
+		clip_scale = opt.grad_clip / gnorm
+	}
+	bc1 := 1.0 - pow(opt.beta1, f32(opt.step))
+	bc2 := 1.0 - pow(opt.beta2, f32(opt.step))
+
+	var i i64 = 0
+	for i < len(ps.items) && i < len(grads.items) && i < len(opt.moments) {
+		p := ps.items[i]
+		m_entry := opt.moments[i]
+		g := grads.items[i].data
+		var wd f32 = opt.weight_decay
+		if p.no_decay == 1 {
+			wd = 0.0
+		}
+		_ = gpu.adamw_step(p.data, m_entry.m, m_entry.v, g, lr, wd, opt.beta1, opt.beta2, opt.eps, bc1, bc2, clip_scale)
+		i++
+	}
+	return gnorm
+}
+
+// ---- 3. Simple SGD Optimizer (Useful for Small MLPs & Unit Tests) ----
+
+// Executes one plain Stochastic Gradient Descent step (`w -= lr * g`) with optional global L2 clipping.
+func sgd_step(mut ps ParamStore, grads GradStore, lr f32, grad_clip f32) f32 {
+	gnorm := grad_norm(grads)
+	var clip_scale f32 = 1.0
+	if grad_clip > 0.0 && gnorm > grad_clip {
+		clip_scale = grad_clip / gnorm
+	}
+	var i i64 = 0
+	for i < len(ps.items) && i < len(grads.items) {
+		var entry ParamEntry = ps.items[i]
+		g := grads.items[i].data
+		with mut w := entry.data {
+			var j i64 = 0
+			for j < len(w) && j < len(g) {
+				w[j] = w[j] - lr * g[j] * clip_scale
+				j++
+			}
+		}
+		with mut items := ps.items {
+			items[i] = entry
+		}
+		i++
+	}
+	return gnorm
+}
+
+// ---- 4. Bit-Exact SHA-256 Weight Fingerprint & Self-Contained Safetensors Export ----
+
+func nn_append_u32_le(mut buf []u8, v i64) {
+	push(mut buf, u8(v & 255))
+	push(mut buf, u8((v >> 8) & 255))
+	push(mut buf, u8((v >> 16) & 255))
+	push(mut buf, u8((v >> 24) & 255))
+}
+
+func nn_append_u64_le(mut buf []u8, v i64) {
+	nn_append_u32_le(mut buf, v)
+	nn_append_u32_le(mut buf, v >> 32)
+}
+
+// Returns a deterministic SHA-256 hex digest over all parameter weights in `ps` (for reproducibility verification).
+func params_sha256(ps ParamStore) str {
+	var buf []u8 = make([]u8, 0)
+	var i i64 = 0
+	for i < len(ps.items) {
+		w := ps.items[i].data
+		var j i64 = 0
+		for j < len(w) {
+			nn_append_u32_le(mut buf, f32_to_bits(w[j]))
+			j++
+		}
+		i++
+	}
+	return sha256_hex(bytes_to_str(buf))
+}
+
+// Exports ALL parameters in `ps` to a standard HuggingFace `.safetensors` F32 file (loadable by Aion & PyTorch!).
+func params_save_safetensors(dir Dir, rel_path str, ps ParamStore) bool {
+	var hdr str = "{"
+	var payload []u8 = make([]u8, 0)
+	var cur_off i64 = 0
+	var i i64 = 0
+	for i < len(ps.items) {
+		p := ps.items[i]
+		start := cur_off
+		var j i64 = 0
+		for j < len(p.data) {
+			nn_append_u32_le(mut payload, f32_to_bits(p.data[j]))
+			j++
+		}
+		cur_off = cur_off + len(p.data) * 4
+		if i > 0 {
+			hdr = hdr + ","
+		}
+		var shape_s str = ""
+		if p.rows == 1 && p.no_decay == 1 {
+			shape_s = "[" + i64_to_str(p.cols) + "]"
+		} else {
+			shape_s = "[" + i64_to_str(p.rows) + "," + i64_to_str(p.cols) + "]"
+		}
+		hdr = hdr + "\"" + p.name + "\":{\"dtype\":\"F32\",\"shape\":" + shape_s +
+			",\"data_offsets\":[" + i64_to_str(start) + "," + i64_to_str(cur_off) + "]}"
+		i++
+	}
+	hdr = hdr + "}"
+	hdr_bytes := str_to_bytes(hdr)
+	var out []u8 = make([]u8, 0)
+	nn_append_u64_le(mut out, len(hdr_bytes))
+	var k i64 = 0
+	for k < len(hdr_bytes) {
+		push(mut out, hdr_bytes[k])
+		k++
+	}
+	k = 0
+	for k < len(payload) {
+		push(mut out, payload[k])
+		k++
+	}
+	return dir.write_bytes(rel_path, out) == 0
+}
