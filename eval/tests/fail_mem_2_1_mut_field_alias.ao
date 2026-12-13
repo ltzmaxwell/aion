@@ -1,0 +1,34 @@
+// Regression test for Task 2.1 (mem/w/c1.ao):
+// Passing overlapping mutable field borrows `two(mut b.items, mut b.items)`
+// must be rejected at compile time with E102_MUT_ALIAS.
+package main
+
+type Item struct {
+    name str
+    count i64
+}
+
+type Box struct {
+    items []Item
+    n i64
+}
+
+func mk() []Item {
+    var xs []Item = make([]Item, 0)
+    push(mut xs, Item{name: "a" + "b", count: 1})
+    return xs
+}
+
+func two(mut a []Item, mut b []Item) i64 {
+    with mut it := b[0] {
+        a = make([]Item, 0)
+        it.name = it.name + "w"
+    }
+    return 0
+}
+
+func main() i64 {
+    var b Box = Box{items: mk(), n: 0}
+    two(mut b.items, mut b.items)
+    return 0
+}

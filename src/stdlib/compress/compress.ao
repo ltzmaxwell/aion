@@ -368,7 +368,8 @@ func decode_block_huff(mut br Ref[BitReader], litHt HuffTable, distHt HuffTable,
             var k i64 = 0
             for k < length {
                 var idx i64 = len(out) - dist
-                push(mut out, out[idx])
+                let b u8 = out[idx]
+                push(mut out, b)
                 k++
             }
         } else {

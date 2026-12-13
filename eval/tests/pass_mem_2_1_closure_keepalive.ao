@@ -1,0 +1,47 @@
+// Regression test for Task 2.1 (mem/w/c9.ao, mem/x/k7.ao, mem/x/k5.ao):
+// Arguments passed by value must be kept alive across the call even when a
+// closure or aliased Ref[T] overwrites the source variable/field during the call.
+package main
+
+type Node struct {
+    name str
+}
+
+func show(s str, mut q Ref[Node]) i64 {
+    q.name = "new" + "name"
+    assert(s == "outer")
+    return 0
+}
+
+func main() i64 {
+    // Case 1 (c9): closure mutates captured `s` while `g(s)` holds `q`
+    var s str = "h" + "i"
+    f := func() i64 {
+        s = "x" + "y"
+        return 0
+    }
+    g := func(q str) i64 {
+        f()
+        assert(q == "hi")
+        return 0
+    }
+    g(s)
+    assert(s == "xy")
+
+    // Case 2 (k7): closure mutates `r.name` while `h(r.name)` holds `t`
+    var r Ref[Node] = new(Node{name: "ou" + "ter"})
+    h := func(t str) i64 {
+        r.name = "z" + "z"
+        assert(t == "outer")
+        return 0
+    }
+    h(r.name)
+    assert(r.name == "zz")
+
+    // Case 3 (k5): aliased Ref[Node] handle `r2` passed alongside `mut r`
+    var a Ref[Node] = new(Node{name: "ou" + "ter"})
+    var b Ref[Node] = a
+    show(b.name, mut a)
+    assert(a.name == "newname")
+    return 0
+}

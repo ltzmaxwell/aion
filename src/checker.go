@@ -2226,56 +2226,70 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 
-		// Check aliasing across arguments in the same call
-		mutBorrowed := make(map[string]Span)
-		anyBorrowed := make(map[string]Span)
+		// Check aliasing across arguments in the same call (handles plain vars,
+		// field projections, and slice/map indexing via place-path overlap).
+		type borrowedPlace struct {
+			root string
+			segs []string
+			span Span
+		}
+		var mutBorrowed []borrowedPlace
+		var anyBorrowed []borrowedPlace
 		argTypes := make([]TypeRef, 0, len(ex.Args))
 		argCapsCap := make([]bool, 0, len(ex.Args))
 
 		args := ex.Args
 
 		for _, arg := range args {
-			if id, ok := arg.Expr.(*IdentExpr); ok {
-				if arg.Mode == ModeMut {
-					if prev, exists := mutBorrowed[id.Name]; exists {
-						return TypeRef{}, &Diagnostic{
-							ErrorCode:     "E102_MUT_ALIAS",
-							File:          c.file,
-							Span:          arg.Span,
-							Message:       fmt.Sprintf("cannot pass `mut %s` twice in the same call (first mutable borrow at col %d)", id.Name, prev.Col),
-							SuggestedEdit: fmt.Sprintf("pass distinct variables or use `borrow %s`", id.Name),
+			if root, segs, ok := checkerPlacePath(arg.Expr); ok {
+				place := borrowedPlace{root: root, segs: segs, span: arg.Span}
+				placeLabel := formatPlacePath(root, segs)
+				if arg.Mode == ModeMut || arg.Mode == ModeSink {
+					for _, prev := range mutBorrowed {
+						if checkerPlacesOverlap(root, segs, prev.root, prev.segs) {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode:     "E102_MUT_ALIAS",
+								File:          c.file,
+								Span:          arg.Span,
+								Message:       fmt.Sprintf("cannot pass overlapping mutable/move borrow `mut %s` in the same call (first borrow at col %d)", placeLabel, prev.span.Col),
+								SuggestedEdit: fmt.Sprintf("pass distinct variables or non-overlapping fields instead of %s", placeLabel),
+							}
 						}
 					}
-					if vi, ok := c.vars[id.Name]; ok && (vi.lockedMut || vi.lockedRead) {
+					if vi, exists := c.vars[root]; exists && (vi.lockedMut || vi.lockedRead) {
 						return TypeRef{}, &Diagnostic{
 							ErrorCode:     "E102_MUT_ALIAS",
 							File:          c.file,
 							Span:          arg.Span,
-							Message:       fmt.Sprintf("cannot mutably borrow %q while projected by an active `with` block", id.Name),
+							Message:       fmt.Sprintf("cannot mutably borrow %q while projected by an active `with` block", placeLabel),
 							SuggestedEdit: "mutate through the `with mut` projection variable or wait until the `with` block ends",
 						}
 					}
-					if prev, exists := anyBorrowed[id.Name]; exists {
-						return TypeRef{}, &Diagnostic{
-							ErrorCode:     "E102_MUT_ALIAS",
-							File:          c.file,
-							Span:          arg.Span,
-							Message:       fmt.Sprintf("cannot mutably borrow %q while already borrowed at col %d", id.Name, prev.Col),
-							SuggestedEdit: "separate reads from mutable borrows",
+					for _, prev := range anyBorrowed {
+						if checkerPlacesOverlap(root, segs, prev.root, prev.segs) {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode:     "E102_MUT_ALIAS",
+								File:          c.file,
+								Span:          arg.Span,
+								Message:       fmt.Sprintf("cannot mutably borrow %q while already borrowed at col %d", placeLabel, prev.span.Col),
+								SuggestedEdit: "separate reads from mutable borrows",
+							}
 						}
 					}
-					mutBorrowed[id.Name] = arg.Span
-					anyBorrowed[id.Name] = arg.Span
+					mutBorrowed = append(mutBorrowed, place)
+					anyBorrowed = append(anyBorrowed, place)
 				} else if arg.Mode == ModeBorrow || arg.Mode == ModeValue {
-					if prev, exists := mutBorrowed[id.Name]; exists {
-						return TypeRef{}, &Diagnostic{
-							ErrorCode: "E102_MUT_ALIAS",
-							File:      c.file,
-							Span:      arg.Span,
-							Message:   fmt.Sprintf("cannot borrow %q while mutably borrowed at col %d", id.Name, prev.Col),
+					for _, prev := range mutBorrowed {
+						if checkerPlacesOverlap(root, segs, prev.root, prev.segs) {
+							return TypeRef{}, &Diagnostic{
+								ErrorCode: "E102_MUT_ALIAS",
+								File:      c.file,
+								Span:      arg.Span,
+								Message:   fmt.Sprintf("cannot borrow %q while mutably borrowed at col %d", placeLabel, prev.span.Col),
+							}
 						}
 					}
-					anyBorrowed[id.Name] = arg.Span
+					anyBorrowed = append(anyBorrowed, place)
 				}
 			}
 
@@ -2690,4 +2704,66 @@ func (c *Checker) mutBoundary(fn *FnDecl, args []CallArg) *Diagnostic {
 		}
 	}
 	return nil
+}
+
+// checkerPlacePath decomposes an addressable place expression (`x`, `b.items`,
+// `xs[0].name`, etc.) into its root variable name and projection segments.
+// Index expressions map to a wildcard segment "[]" so two indices into the same
+// container are conservatively treated as potentially overlapping.
+func checkerPlacePath(e Expr) (string, []string, bool) {
+	switch x := e.(type) {
+	case *IdentExpr:
+		return x.Name, nil, true
+	case *FieldExpr:
+		root, segs, ok := checkerPlacePath(x.X)
+		if !ok {
+			return "", nil, false
+		}
+		return root, append(segs, "."+x.Field), true
+	case *IndexExpr:
+		if x.BaseExpr != nil {
+			root, segs, ok := checkerPlacePath(x.BaseExpr)
+			if !ok {
+				return "", nil, false
+			}
+			return root, append(segs, "[]"), true
+		}
+		if x.Base != "" {
+			return x.Base, []string{"[]"}, true
+		}
+		return "", nil, false
+	default:
+		return "", nil, false
+	}
+}
+
+// checkerPlacesOverlap reports whether two place paths may refer to overlapping
+// storage (identical path, one is a prefix of the other, or both index into the
+// same container). Disjoint struct fields (e.g. `b.x` and `b.y`) do not overlap.
+func checkerPlacesOverlap(r1 string, s1 []string, r2 string, s2 []string) bool {
+	if r1 != r2 {
+		return false
+	}
+	n := len(s1)
+	if len(s2) < n {
+		n = len(s2)
+	}
+	for i := 0; i < n; i++ {
+		if s1[i] == "[]" || s2[i] == "[]" {
+			continue
+		}
+		if s1[i] != s2[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func formatPlacePath(root string, segs []string) string {
+	var b strings.Builder
+	b.WriteString(root)
+	for _, s := range segs {
+		b.WriteString(s)
+	}
+	return b.String()
 }
