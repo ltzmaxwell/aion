@@ -140,6 +140,7 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 	// Must pass cleanly under ASan + UBSan (exit 0, zero sanitizer errors).
 	passFiles := []string{
 		"pass_mem_2_1_closure_keepalive.ao",
+		"pass_mem_2_6_with_mut_nested.ao",
 	}
 	for _, name := range passFiles {
 		t.Run(name, func(t *testing.T) {

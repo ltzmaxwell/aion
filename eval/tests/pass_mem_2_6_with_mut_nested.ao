@@ -1,0 +1,90 @@
+// Regression test for Task 2.6 (mem/w/b1.ao, mem/w/b2.ao):
+// `with mut` over nested field/slice/Ref projections (r.items[0], b.items[0],
+// d.b.items[0], bs[0].items[0], bs[0].one, mut params) must write through to
+// the target storage while preserving CoW value semantics on shared slices.
+package main
+
+type Item struct {
+    name str
+    count i64
+}
+
+type Box struct {
+    items []Item
+    one Item
+    n i64
+}
+
+type Deep struct {
+    b Box
+}
+
+func mk() []Item {
+    var xs []Item = make([]Item, 0)
+    push(mut xs, Item{name: "a" + "b", count: 1})
+    return xs
+}
+
+func bump(mut b Box) i64 {
+    with mut it := b.items[0] { it.count = it.count + 100 }
+    with mut o := b.one { o.count = o.count + 100 }
+    return 0
+}
+
+func bumpr(mut r Ref[Box]) i64 {
+    with mut it := r.items[0] { it.count = it.count + 100 }
+    return 0
+}
+
+func main() i64 {
+    var r Ref[Box] = new(Box{items: mk(), one: Item{name: "o", count: 1}, n: 0})
+    with mut it := r.items[0] { it.count = 5 }
+    assert(r.items[0].count == 5)
+
+    with mut o := r.one { o.count = 5 }
+    assert(r.one.count == 5)
+
+    var b Box = Box{items: mk(), one: Item{name: "o", count: 1}, n: 0}
+    with mut it := b.items[0] { it.count = 5 }
+    assert(b.items[0].count == 5)
+
+    with mut o := b.one { o.count = 5 }
+    assert(b.one.count == 5)
+
+    var d Deep = Deep{b: b}
+    with mut it := d.b.items[0] { it.count = 6 }
+    assert(d.b.items[0].count == 6)
+    assert(b.items[0].count == 5)
+
+    with mut o := d.b.one { o.count = 6 }
+    assert(d.b.one.count == 6)
+
+    bump(mut b)
+    assert(b.items[0].count == 105)
+    assert(b.one.count == 105)
+
+    bumpr(mut r)
+    assert(r.items[0].count == 105)
+
+    var bs []Box = make([]Box, 0)
+    push(mut bs, b)
+    with mut it := bs[0].items[0] { it.count = 7 }
+    assert(bs[0].items[0].count == 7)
+    assert(b.items[0].count == 105)
+
+    with mut o := bs[0].one { o.count = 7 }
+    assert(bs[0].one.count == 7)
+    assert(b.one.count == 105)
+
+    with mut n := b.n { n = 44 }
+    assert(b.n == 44)
+
+    var xs []i64 = make([]i64, 2)
+    with mut e := xs[1] { e = 9 }
+    assert(xs[1] == 9)
+
+    var s str = "q"
+    with mut ss := s { ss = ss + "r" }
+    assert(s == "qr")
+    return 0
+}
