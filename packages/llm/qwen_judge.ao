@@ -567,6 +567,39 @@ func build_qwen3_chat_tokens(p2id Map[str, i64], system_prompt str, user_prompt 
 	return toks
 }
 
+// Builds Qwen3-Instruct non-thinking ChatML tokens for a full multi-turn conversation history.
+// Because prior turns share an exact token prefix, RadixPrefixCache automatically reuses all
+// previous turn KV pages on every follow-up message.
+func build_qwen3_multiturn_tokens(p2id Map[str, i64], system_prompt str, roles []str, contents []str) []i64 {
+	var toks []i64 = make([]i64, 0)
+	push(mut toks, QWEN3_TOK_IM_START)
+	qwen_append_ids(mut toks, qwen_encode_text(p2id, "system\n" + system_prompt))
+	push(mut toks, QWEN3_TOK_IM_END)
+	push(mut toks, QWEN3_TOK_NL)
+	var n i64 = len(roles)
+	if len(contents) < n {
+		n = len(contents)
+	}
+	var i i64 = 0
+	for i < n {
+		r := roles[i]
+		if r == "user" || r == "assistant" {
+			push(mut toks, QWEN3_TOK_IM_START)
+			qwen_append_ids(mut toks, qwen_encode_text(p2id, r + "\n" + contents[i]))
+			push(mut toks, QWEN3_TOK_IM_END)
+			push(mut toks, QWEN3_TOK_NL)
+		}
+		i++
+	}
+	push(mut toks, QWEN3_TOK_IM_START)
+	qwen_append_ids(mut toks, qwen_encode_text(p2id, "assistant\n"))
+	push(mut toks, QWEN3_TOK_THINK)
+	push(mut toks, QWEN3_TOK_NLNL)
+	push(mut toks, QWEN3_TOK_ENDTHINK)
+	push(mut toks, QWEN3_TOK_NLNL)
+	return toks
+}
+
 // Fast top-K + JSON-punctuation constrained sampler for huge 151k-vocab models (Qwen3 / Llama-3):
 // Finds the highest-logit token that legally advances `fsm` (checking the top 64 logits first,
 // then falling back to core JSON punctuation tokens `{`, `}`, `"`, `:`, `,`, `]`, ` `) in < 1 ms!

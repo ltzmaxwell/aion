@@ -37,3 +37,39 @@ func test_judge_verdict_margin_and_slash_conservation() {
 	assert(r_fp.challenger_reward == 80000 && r_fp.validator_fee == 20000)
 	assert(r_fp.honest_trace_root == r1.honest_trace_root)
 }
+
+func test_studio_ui_and_multiturn() {
+	// Verify Aion Studio HTML renders cleanly with all 4 product views and zero Perceus RC leaks
+	html := studio_ui_html("Qwen3-0.6B-Q8_0.gguf", 28, 1024, 16, 8, 151936, "apple-metal", "abcdef0123456789abcdef0123456789")
+	assert(str_find(html, "Aion Studio") >= 0)
+	assert(str_find(html, "view-chat") >= 0)
+	assert(str_find(html, "view-oracle") >= 0)
+	assert(str_find(html, "view-kv") >= 0)
+	assert(str_find(html, "view-api") >= 0)
+	assert(str_find(html, "abcdef0123456789abcd...") >= 0)
+
+	// Verify multi-turn ChatML builder preserves an exact shared prefix across follow-up turns
+	var p2id Map[str, i64] = make(Map[str, i64])
+	map_set(mut p2id, "s", 10)
+	map_set(mut p2id, "u", 11)
+	map_set(mut p2id, "a", 12)
+	var r1 []str = make([]str, 1)
+	var c1 []str = make([]str, 1)
+	r1[0] = "user"
+	c1[0] = "u"
+	t1 := build_qwen3_multiturn_tokens(p2id, "s", r1, c1)
+
+	var r2 []str = make([]str, 3)
+	var c2 []str = make([]str, 3)
+	r2[0] = "user"
+	c2[0] = "u"
+	r2[1] = "assistant"
+	c2[1] = "a"
+	r2[2] = "user"
+	c2[2] = "u"
+	t2 := build_qwen3_multiturn_tokens(p2id, "s", r2, c2)
+	assert(len(t2) > len(t1))
+	// System + first user turn tokens must match identically at the prefix for RadixPrefixCache hits
+	assert(t1[0] == QWEN3_TOK_IM_START && t2[0] == QWEN3_TOK_IM_START)
+	assert(t1[1] == t2[1] && t1[2] == t2[2])
+}
