@@ -404,7 +404,7 @@ static %s %s_new(int64_t cap) {
     if (cap <= 0) cap = 1;
     %s c = (%s)aion_rc_alloc((int64_t)sizeof(struct %sBody));
     aion_chan_hdr_init(&c->hdr, cap);
-    c->buf = (%s*)malloc((size_t)cap * sizeof(%s));
+    c->buf = (%s*)aion_xmalloc(aion_checked_mul_size(cap, sizeof(%s), "channel allocation size overflow"));
     return c;
 }
 static inline void %s_inc(%s c) { if (c != NULL) aion_rc_inc(c); }

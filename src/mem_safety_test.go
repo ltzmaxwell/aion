@@ -107,6 +107,31 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		})
 	}
 
+	// Runtime trap regressions: must compile, trap cleanly (non-zero exit),
+	// and trigger ZERO ASan/UBSan violations.
+	runtimeTraps := []struct {
+		file       string
+		wantSubstr string
+	}{
+		{"fail_mem_2_3_slice_alloc_overflow.ao", "slice allocation size overflow"},
+		{"fail_mem_2_3_chan_alloc_overflow.ao", "channel allocation size overflow"},
+	}
+	for _, tc := range runtimeTraps {
+		t.Run(tc.file, func(t *testing.T) {
+			p := filepath.Join("..", "eval", "tests", tc.file)
+			out, err := runAionUnderSanitizer(t, wrapper, p)
+			if hasSanitizerViolation(out) {
+				t.Fatalf("ASan/UBSan violation on %s:\n%s", tc.file, out)
+			}
+			if err == nil {
+				t.Fatalf("expected runtime trap on %s, but program exited 0\n%s", tc.file, out)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(out, tc.wantSubstr) {
+				t.Fatalf("expected trap output containing %q for %s, got:\n%s", tc.wantSubstr, tc.file, out)
+			}
+		})
+	}
+
 	// Must pass cleanly under ASan + UBSan (exit 0, zero sanitizer errors).
 	passFiles := []string{
 		"pass_mem_2_1_closure_keepalive.ao",
