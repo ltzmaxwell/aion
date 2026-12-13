@@ -1,0 +1,18 @@
+// Regression test for Task 1.7: Z3 second-tier SMT solver path.
+// The 3-variable pairwise inequality system requires combining all three
+// constraints (2*(a+b+c) >= 30 => a+b+c >= 15), which exercises the Z3
+// SMT-LIB2 solver path when Z3 is available.
+package main
+
+func tri_sum(a i64, b i64, c i64) i64
+    requires a >= 0 && a <= 100 && b >= 0 && b <= 100 && c >= 0 && c <= 100
+    requires a + b >= 10 && b + c >= 10 && a + c >= 10
+    ensures result >= 15
+{
+    return a + b + c
+}
+
+func main() {
+    let s = tri_sum(5, 5, 5)
+    assert(s == 15)
+}

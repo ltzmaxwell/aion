@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -38,6 +39,9 @@ func smtIdent(v string) string {
 }
 
 func smtInt(k int64) string {
+	if k == math.MinInt64 {
+		return "(- 9223372036854775808)"
+	}
 	if k < 0 {
 		return fmt.Sprintf("(- %d)", -k)
 	}
@@ -174,7 +178,7 @@ func tryZ3Check(bx box, facts []cons, target cons) (proven bool, refuted bool, c
 	}
 }
 
-var z3DefRe = regexp.MustCompile(`\(define-fun\s+([^\s()]+)\s+\(\)\s+Int\s+(\(-\s+\d+\)|\d+)\)`)
+var z3DefRe = regexp.MustCompile(`\(define-fun\s+(\|[^|]+\||[^\s()]+)\s+\(\)\s+Int\s+(\(-\s+\d+\)|\d+)\)`)
 
 func parseZ3Model(s string) map[string]any {
 	m := map[string]any{}
