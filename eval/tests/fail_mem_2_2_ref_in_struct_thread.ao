@@ -1,0 +1,23 @@
+// Regression test for Task 2.2:
+// Capturing a struct that transitively contains Ref[T] in a thread_spawn
+// closure must be rejected with E112_THREAD_UNSAFE_CAPTURE.
+package main
+
+type Cell struct {
+    v i64
+}
+
+type Wrap struct {
+    cell Ref[Cell]
+}
+
+func main() i64 {
+    w := Wrap{cell: new(Cell{v: 0})}
+    t := thread_spawn(func() i64 {
+        var c Ref[Cell] = w.cell
+        c.v = 42
+        return 0
+    })
+    _ = thread_join(t)
+    return 0
+}

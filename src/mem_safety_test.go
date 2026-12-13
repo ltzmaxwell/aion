@@ -84,6 +84,9 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_2_1_mut_field_alias.ao", "E102_MUT_ALIAS"},
 		{"fail_mem_2_1_mut_elem_alias.ao", "E102_MUT_ALIAS"},
 		{"fail_mem_2_1_mut_method_alias.ao", "E102_MUT_ALIAS"},
+		{"fail_mem_2_2_ref_thread_race.ao", "E112_THREAD_UNSAFE_CAPTURE"},
+		{"fail_mem_2_2_ref_chan_send.ao", "E112_THREAD_UNSAFE_CAPTURE"},
+		{"fail_mem_2_2_ref_in_struct_thread.ao", "E112_THREAD_UNSAFE_CAPTURE"},
 	}
 	for _, tc := range checkRejects {
 		t.Run(tc.file, func(t *testing.T) {

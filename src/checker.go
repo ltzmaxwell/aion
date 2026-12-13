@@ -16,6 +16,8 @@ type varInfo struct {
 	capturedByRef []string
 	capturedVars  []string
 	capturesCap   bool
+	nonSend       bool
+	isKnownSendFn bool
 }
 
 var strictCapsFlag bool
@@ -824,6 +826,15 @@ func (c *Checker) checkNotScopedEscape(ty TypeRef, sp Span, where string) *Diagn
 			SuggestedEdit: "use a non-capturing/read-only `func(...)` or keep the callback within its call frame",
 		}
 	}
+	if ty.Name == "Func" && ty.NonSend {
+		return &Diagnostic{
+			ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("closure capturing non-thread-safe state (such as Ref[T]) cannot escape via %s", where),
+			SuggestedEdit: "keep closures capturing `Ref[T]` local (or pass to `scoped func`), or use `Mutex[T]`/`Chan[T]` for Send closures",
+		}
+	}
 	return nil
 }
 
@@ -1096,10 +1107,17 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			if err := c.checkIfaceSatisfied(ty, s.Type.Name, s.Span); err != nil {
 				return err
 			}
+			rhsNonSend := ty.NonSend
 			ty = *s.Type
+			ty.NonSend = ty.NonSend || rhsNonSend
 		}
 		if s.Name != "_" {
-			vi := &varInfo{ty: ty, mutable: s.Mutable, capturesCap: capsCap}
+			origNonSend := ty.NonSend
+			if ns, _ := c.typeIsNonSend(ty, nil); ns {
+				origNonSend = true
+			}
+			knownSendFn := c.exprIsKnownSendFn(s.Init, ty) && !origNonSend
+			vi := &varInfo{ty: ty, mutable: s.Mutable, capturesCap: capsCap, nonSend: origNonSend, isKnownSendFn: knownSendFn}
 			for _, ci := range caps {
 				vi.capturedVars = append(vi.capturedVars, ci.Name)
 				if ci.ByRef {
@@ -1246,6 +1264,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		vi.capturedVars = nil
 		vi.capturedByRef = nil
 		vi.capturesCap = c.lastCapturesCap
+		vNonSend := vty.NonSend
+		if ns, _ := c.typeIsNonSend(vty, nil); ns {
+			vNonSend = true
+		}
+		vi.nonSend = vNonSend
+		vi.isKnownSendFn = c.exprIsKnownSendFn(s.Value, vty) && !vNonSend
 		for _, ci := range c.lastFnCaptures {
 			vi.capturedVars = append(vi.capturedVars, ci.Name)
 			if ci.ByRef {
@@ -1804,6 +1828,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		caps := c.collectClosureCaptures(ex, c.vars)
 		ex.Captures = caps
 		capturesCap := false
+		capturesNonSend := false
 		for _, capInfo := range caps {
 			if outerVi, ok := c.vars[capInfo.Name]; ok {
 				if capInfo.ByRef && !outerVi.mutable {
@@ -1827,6 +1852,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				if c.typeContainsCap(capInfo.Ty, nil) || outerVi.capturesCap {
 					capturesCap = true
 				}
+				if outerVi.nonSend {
+					capturesNonSend = true
+				}
 				if outerVi.scopedProj {
 					if !ex.Scoped {
 						return TypeRef{}, &Diagnostic{
@@ -1840,8 +1868,12 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					ex.Scoped = true
 				}
 			}
+			if ns, _ := c.typeIsNonSend(capInfo.Ty, nil); ns {
+				capturesNonSend = true
+			}
 			if capInfo.ByRef || capInfo.Ty.Scoped {
 				ex.Scoped = true
+				capturesNonSend = true
 			}
 		}
 		savedVars := c.vars
@@ -1875,7 +1907,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		c.lastFnCaptures = caps
 		c.lastCapturesCap = capturesCap
 		rt := ex.RetType
-		return TypeRef{Name: "Func", Scoped: ex.Scoped, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
+		return TypeRef{Name: "Func", Scoped: ex.Scoped, NonSend: capturesNonSend, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 
 	case *SliceExpr:
 		vi, ok := c.vars[ex.Base]
@@ -2126,7 +2158,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 									return TypeRef{}, err
 								}
 								if vi.ty.Name == "Spawn" && methName == "run" {
-									if err := c.checkNotScopedEscape(aty, a.Span, "Spawn.run"); err != nil {
+									if err := c.checkThreadSpawnArg(a, aty, "Spawn.run"); err != nil {
 										return TypeRef{}, err
 									}
 								}
@@ -2372,6 +2404,15 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 						SuggestedEdit: fmt.Sprintf("declare parameter %q as `scoped func(...)`", fn.Params[i].Name),
 					}
 				}
+				if at.Name == "Func" && at.NonSend && !pt.Scoped {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+						File:          c.file,
+						Span:          args[i].Span,
+						Message:       fmt.Sprintf("cannot pass closure capturing non-thread-safe state (Ref[T]) to parameter %q of %s", fn.Params[i].Name, fn.Name),
+						SuggestedEdit: fmt.Sprintf("declare parameter %q as `scoped func(...)` or avoid capturing `Ref[T]`", fn.Params[i].Name),
+					}
+				}
 				if c.strictCaps && i < len(argCapsCap) && argCapsCap[i] {
 					calleeHasCap := false
 					for _, cp := range fn.Params {
@@ -2415,7 +2456,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			for i, at := range argTypes {
-				if at.Scoped && !vi.ty.FnParams[i].Scoped {
+				if (at.Scoped || (at.Name == "Func" && at.NonSend)) && !vi.ty.FnParams[i].Scoped {
 					return TypeRef{}, c.checkNotScopedEscape(at, args[i].Span, "non-scoped function call")
 				}
 			}
@@ -2431,10 +2472,25 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}, nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_chan:") {
-			return TypeRef{Name: "Chan", DType: strings.TrimPrefix(ex.Callee, "make_chan:"), Span: ex.Span}, nil
+			elemKey := strings.TrimPrefix(ex.Callee, "make_chan:")
+			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if err := c.checkSendType(elemTy, ex.Span, "Chan["+elemKey+"]"); err != nil {
+				return TypeRef{}, err
+			}
+			return TypeRef{Name: "Chan", DType: elemKey, Span: ex.Span}, nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_mutex:") {
-			return TypeRef{Name: "Mutex", DType: strings.TrimPrefix(ex.Callee, "make_mutex:"), Span: ex.Span}, nil
+			elemKey := strings.TrimPrefix(ex.Callee, "make_mutex:")
+			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if err := c.checkSendType(elemTy, ex.Span, "Mutex["+elemKey+"]"); err != nil {
+				return TypeRef{}, err
+			}
+			if len(argTypes) >= 1 {
+				if err := c.checkSendType(argTypes[0], args[0].Span, "Mutex["+elemKey+"]"); err != nil {
+					return TypeRef{}, err
+				}
+			}
+			return TypeRef{Name: "Mutex", DType: elemKey, Span: ex.Span}, nil
 		}
 		if c.strictCaps && isAmbientImpureBuiltin(ex.Callee) {
 			ticket := capTicketForBuiltin(ex.Callee)
@@ -2469,20 +2525,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "thread_spawn":
 			if len(argTypes) >= 1 {
-				if fl, ok := args[0].Expr.(*FnLitExpr); ok {
-					for _, capInfo := range fl.Captures {
-						if capInfo.ByRef {
-							return TypeRef{}, &Diagnostic{
-								ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
-								File:          c.file,
-								Span:          args[0].Span,
-								Message:       fmt.Sprintf("thread_spawn closure cannot capture mutable stack variable %q by reference across threads", capInfo.Name),
-								SuggestedEdit: fmt.Sprintf("wrap shared mutable state in `Mutex[T]` or pass messages through `Chan[T]` instead of mutating %q directly", capInfo.Name),
-							}
-						}
-					}
-				}
-				if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, "thread_spawn"); err != nil {
+				if err := c.checkThreadSpawnArg(args[0], argTypes[0], "thread_spawn"); err != nil {
 					return TypeRef{}, err
 				}
 			}
@@ -2493,6 +2536,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					Message: fmt.Sprintf("%s expects (Chan[T], T)", ex.Callee)}
 			}
 			if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, ex.Callee); err != nil {
+				return TypeRef{}, err
+			}
+			if err := c.checkSendType(argTypes[1], args[1].Span, ex.Callee); err != nil {
 				return TypeRef{}, err
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -2538,6 +2584,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 					Message: "mutex_set expects (Mutex[T], T)"}
 			}
 			if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, "mutex_set"); err != nil {
+				return TypeRef{}, err
+			}
+			if err := c.checkSendType(argTypes[1], args[1].Span, "mutex_set"); err != nil {
 				return TypeRef{}, err
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -2766,4 +2815,150 @@ func formatPlacePath(root string, segs []string) string {
 		b.WriteString(s)
 	}
 	return b.String()
+}
+
+// typeIsNonSend reports whether a value of type ty cannot safely cross thread
+// boundaries (Ref[T], interfaces that may wrap Ref[T], non-Send/scoped closures,
+// or containers/structs/enums transitively containing any of the above).
+func (c *Checker) typeIsNonSend(ty TypeRef, seen map[string]bool) (bool, string) {
+	if ty.Scoped || ty.NonSend {
+		return true, "closure capturing non-thread-safe state"
+	}
+	if ty.Name == "Ref" {
+		if ty.DType != "" {
+			return true, "Ref[" + ty.DType + "]"
+		}
+		return true, "Ref"
+	}
+	if ty.Name == "Slice" && ty.DType != "" {
+		return c.typeIsNonSend(c.elemTypeFromKey(ty.DType, ty.Span), seen)
+	}
+	if ty.Name == "Map" && ty.DType != "" {
+		return c.typeIsNonSend(c.mapValType(ty.DType, ty.Span), seen)
+	}
+	if _, isIface := c.ifaces[ty.Name]; isIface {
+		return true, "interface " + ty.Name
+	}
+	if sd, ok := c.structs[ty.Name]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["S:"+sd.Name] {
+			return false, ""
+		}
+		seen["S:"+sd.Name] = true
+		for _, fld := range sd.Fields {
+			if ns, why := c.typeIsNonSend(fld.Type, seen); ns {
+				return true, fmt.Sprintf("%s.%s (%s)", sd.Name, fld.Name, why)
+			}
+		}
+	}
+	if ed, ok := c.enums[ty.Name]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["E:"+ed.Name] {
+			return false, ""
+		}
+		seen["E:"+ed.Name] = true
+		for _, v := range ed.Variants {
+			if v.HasType {
+				if ns, why := c.typeIsNonSend(v.Type, seen); ns {
+					return true, fmt.Sprintf("%s.%s (%s)", ed.Name, v.Name, why)
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
+func (c *Checker) exprIsKnownSendFn(e Expr, ty TypeRef) bool {
+	if ty.Scoped || ty.NonSend {
+		return false
+	}
+	switch x := e.(type) {
+	case *FnLitExpr:
+		return true
+	case *IdentExpr:
+		if vi, ok := c.vars[x.Name]; ok {
+			return vi.isKnownSendFn && !vi.nonSend && len(vi.capturedByRef) == 0
+		}
+		if _, isFn := c.funcs[x.Name]; isFn {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) checkSendType(ty TypeRef, sp Span, where string) *Diagnostic {
+	if ns, why := c.typeIsNonSend(ty, nil); ns {
+		return &Diagnostic{
+			ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("cannot share non-thread-safe type %s via %s (Ref[T] is single-thread shared mutable state)", why, where),
+			SuggestedEdit: "store owned values directly inside `Mutex[T]` or send value copies over `Chan[T]` instead of sharing `Ref[T]` across threads",
+		}
+	}
+	return nil
+}
+
+func (c *Checker) checkThreadSpawnArg(arg CallArg, aty TypeRef, where string) *Diagnostic {
+	if fl, ok := arg.Expr.(*FnLitExpr); ok {
+		for _, capInfo := range fl.Captures {
+			if capInfo.ByRef {
+				return &Diagnostic{
+					ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+					File:          c.file,
+					Span:          arg.Span,
+					Message:       fmt.Sprintf("%s closure cannot capture mutable stack variable %q by reference across threads", where, capInfo.Name),
+					SuggestedEdit: fmt.Sprintf("wrap shared mutable state in `Mutex[T]` or pass messages through `Chan[T]` instead of mutating %q directly", capInfo.Name),
+				}
+			}
+			if ns, why := c.typeIsNonSend(capInfo.Ty, nil); ns {
+				return &Diagnostic{
+					ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+					File:          c.file,
+					Span:          arg.Span,
+					Message:       fmt.Sprintf("%s closure cannot capture non-thread-safe variable %q (%s) across threads", where, capInfo.Name, why),
+					SuggestedEdit: fmt.Sprintf("wrap shared state in `Mutex[T]` or pass values through `Chan[T]` instead of sharing %q across threads", capInfo.Name),
+				}
+			}
+			if outerVi, ok2 := c.vars[capInfo.Name]; ok2 && outerVi.nonSend {
+				return &Diagnostic{
+					ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+					File:          c.file,
+					Span:          arg.Span,
+					Message:       fmt.Sprintf("%s closure cannot capture non-thread-safe binding %q across threads", where, capInfo.Name),
+					SuggestedEdit: "use `Mutex[T]` or `Chan[T]` for cross-thread sharing",
+				}
+			}
+		}
+	}
+	if err := c.checkNotScopedEscape(aty, arg.Span, where); err != nil {
+		return err
+	}
+	if aty.NonSend {
+		return &Diagnostic{
+			ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+			File:          c.file,
+			Span:          arg.Span,
+			Message:       fmt.Sprintf("%s cannot spawn closure capturing non-thread-safe state (such as Ref[T])", where),
+			SuggestedEdit: "use `Mutex[T]` or `Chan[T]` instead of sharing `Ref[T]` across threads",
+		}
+	}
+	if id, ok := arg.Expr.(*IdentExpr); ok {
+		if vi, exists := c.vars[id.Name]; exists {
+			if len(vi.capturedByRef) > 0 || vi.nonSend {
+				return &Diagnostic{
+					ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+					File:          c.file,
+					Span:          arg.Span,
+					Message:       fmt.Sprintf("%s cannot spawn closure %q capturing non-thread-safe state across threads", where, id.Name),
+					SuggestedEdit: "use `Mutex[T]` or `Chan[T]` instead of sharing mutable references or `Ref[T]` across threads",
+				}
+			}
+		}
+	}
+	return nil
 }

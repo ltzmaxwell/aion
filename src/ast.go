@@ -107,6 +107,7 @@ type TypeRef struct {
 	Name     string     // e.g. "i64", "f32", "Slice", "Map", "Ref", "Func"
 	DType    string     // element/value type for Slice/Map/Ref
 	Scoped   bool       // true for PR #6580-style non-escaping `scoped func(...)`
+	NonSend  bool       // true for closures/values capturing non-Send state (e.g. Ref[T])
 	FnParams []TypeRef  // parameter types when Name == "Func"
 	FnRet    *TypeRef   // return type when Name == "Func"
 	TypeArgs []TypeRef  // generic type arguments e.g. Pair[str, i64], Option[i64]
