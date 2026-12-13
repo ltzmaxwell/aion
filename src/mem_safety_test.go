@@ -87,6 +87,7 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_2_2_ref_thread_race.ao", "E112_THREAD_UNSAFE_CAPTURE"},
 		{"fail_mem_2_2_ref_chan_send.ao", "E112_THREAD_UNSAFE_CAPTURE"},
 		{"fail_mem_2_2_ref_in_struct_thread.ao", "E112_THREAD_UNSAFE_CAPTURE"},
+		{"fail_mem_2_4_enum_closure_escape.ao", "E105_SCOPED_ESCAPE"},
 	}
 	for _, tc := range checkRejects {
 		t.Run(tc.file, func(t *testing.T) {
