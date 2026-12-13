@@ -1,0 +1,10 @@
+// Regression test for Task 2.5 (mem/t/h3.ao):
+// Sending to a freed channel handle must trap cleanly instead of UAF.
+package main
+
+func main() i64 {
+    ch := chan_new(2)
+    chan_free(ch)
+    _ = chan_send_str(ch, "x" + "y")
+    return 0
+}
