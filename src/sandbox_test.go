@@ -45,6 +45,9 @@ func main(os OS) i64 {
     return 0
 }
 `
+	prevOpt := noProofOptFlag
+	noProofOptFlag = false // opt-in to proof-guided check elision for this test
+	defer func() { noProofOptFlag = prevOpt }()
 	p := defaultSandboxPolicy()
 	p.RequireProven = true
 	res := runSandboxSnippet(t, code, p)

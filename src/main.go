@@ -101,6 +101,8 @@ func main() {
 			forceAtomicRC = true
 		case "--strict-caps":
 			strictCapsFlag = true
+		case "--proof-opt":
+			noProofOptFlag = false
 		case "--no-proof-opt":
 			noProofOptFlag = true
 		case "--report-elided":
