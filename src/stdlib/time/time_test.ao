@@ -40,3 +40,13 @@ func test_civil_calendar_and_rfc3339() {
     _, bad_feb := parse_rfc3339("2026-02-29T00:00:00Z")
     assert(!bad_feb, "non-leap Feb 29 rejected")
 }
+
+func test_instant_arithmetic() {
+    var a Instant = instant_from_ms(1000)
+    var b Instant = instant_add_ms(a, 250)
+    assert(instant_is_before(a, b), "a before b")
+    assert(!instant_is_before(b, a), "b not before a")
+    assert(instant_duration_since(b, a) == 250, "duration_since 250ms")
+    assert(instant_duration_since(a, b) == 0, "duration_since clamps to 0")
+    assert(clamp_ticker_ms(0) == 1 && clamp_ticker_ms(50) == 50, "clamp_ticker_ms")
+}

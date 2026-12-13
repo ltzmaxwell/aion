@@ -1,0 +1,66 @@
+package collections
+
+import "std/result"
+
+func test_deque_ring_buffer() {
+    var dq = deque_new[i64]()
+    assert(dq.is_empty(), "empty deque")
+    dq.push_back(20)
+    dq.push_back(30)
+    dq.push_front(10)
+    dq.push_front(5)
+    dq.push_back(40) // triggers grow
+    assert(dq.count() == 5, "deque count 5")
+    assert(result.unwrap_or(dq.peek_front(), -1) == 5, "peek_front")
+    assert(result.unwrap_or(dq.peek_back(), -1) == 40, "peek_back")
+
+    xs := dq.to_slice()
+    assert(len(xs) == 5 && xs[0] == 5 && xs[1] == 10 && xs[2] == 20 && xs[3] == 30 && xs[4] == 40, "deque order")
+
+    assert(result.unwrap_or(dq.pop_front(), -1) == 5, "pop_front 5")
+    assert(result.unwrap_or(dq.pop_back(), -1) == 40, "pop_back 40")
+    assert(dq.count() == 3, "deque count 3")
+    dq.clear()
+    assert(dq.is_empty() && result.is_none(dq.pop_front()), "cleared")
+}
+
+func test_heap_priority_queue() {
+    var mh = heap_new[i64](func(a i64, b i64) bool { return a < b })
+    mh.push_item(42)
+    mh.push_item(7)
+    mh.push_item(99)
+    mh.push_item(3)
+    mh.push_item(19)
+    assert(mh.count() == 5, "heap count 5")
+    assert(result.unwrap_or(mh.peek(), -1) == 3, "min peek 3")
+
+    assert(result.unwrap_or(mh.pop_item(), -1) == 3, "pop 3")
+    assert(result.unwrap_or(mh.pop_item(), -1) == 7, "pop 7")
+    assert(result.unwrap_or(mh.pop_item(), -1) == 19, "pop 19")
+    assert(result.unwrap_or(mh.pop_item(), -1) == 42, "pop 42")
+    assert(result.unwrap_or(mh.pop_item(), -1) == 99, "pop 99")
+    assert(mh.is_empty() && result.is_none(mh.pop_item()), "heap empty")
+}
+
+func test_ordered_set() {
+    var a = set_new[str]()
+    a.add("charlie")
+    a.add("alice")
+    a.add("bob")
+    a.add("alice") // duplicate ignored
+    assert(a.count() == 3 && a.has("bob") && !a.has("dave"), "set basics")
+    vs := a.values()
+    assert(vs[0] == "alice" && vs[1] == "bob" && vs[2] == "charlie", "deterministic sorted order")
+
+    var b = set_new[str]()
+    b.add("bob")
+    b.add("dave")
+
+    u := set_union(a, b)
+    inter := set_intersect(a, b)
+    diff := set_diff(a, b)
+    assert(u.count() == 4 && inter.count() == 1 && inter.has("bob") && diff.count() == 2, "set algebra")
+    assert(set_is_subset(inter, a) && set_is_subset(inter, b), "subset")
+    a.remove("charlie")
+    assert(a.count() == 2 && !a.has("charlie"), "remove")
+}

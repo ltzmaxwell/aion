@@ -27,3 +27,33 @@ func test_bigint_basic_and_huge() {
     assert(cmp(a, b) == -1 && cmp(b, a) == 1 && cmp(a, a) == 0, "cmp")
     assert(is_zero(sub(a, a)), "a - a == 0")
 }
+
+func test_bigint_divmod_powmod_gcd_hex() {
+    // 10^30 / 123456789012345678901
+    num, _ := from_str("1000000000000000000000000000000")
+    den, _ := from_str("123456789012345678901")
+    q, r, ok := div_mod(num, den)
+    assert(ok, "div_mod ok")
+    assert(to_str(q) == "8100000072", "huge quotient")
+    assert(to_str(r) == "111111192013011119128", "huge remainder")
+    assert(cmp(add(mul(q, den), r), num) == 0, "a == q*b + r")
+
+    _, _, div0 := div_mod(num, zero())
+    assert(!div0, "div by zero rejected")
+
+    // Exact 2^128 via pow_i64 & hex roundtrip
+    p128 := pow_i64(from_i64(2), 128)
+    assert(to_str(p128) == "340282366920938463463374607431768211456", "pow_i64(2, 128)")
+    assert(to_hex(p128) == "100000000000000000000000000000000", "to_hex 2^128")
+    hp, hok := from_hex("0xdeadbeefcafebabe0123456789abcdef")
+    assert(hok && to_hex(hp) == "deadbeefcafebabe0123456789abcdef", "hex roundtrip")
+
+    // Modular exponentiation: 2^1000 mod (10^9 + 7) == 688423210
+    pm, pmok := pow_mod(from_i64(2), from_i64(1000), from_i64(1000000007))
+    assert(pmok && to_str(pm) == "688423210", "pow_mod(2, 1000, 1e9+7)")
+
+    // GCD of huge numbers: gcd(12345678901234567890 * 97, 12345678901234567890 * 101) == 12345678901234567890
+    base, _ := from_str("12345678901234567890")
+    g := gcd(mul_small(base, 97), mul_small(base, 101))
+    assert(cmp(g, base) == 0, "huge gcd")
+}

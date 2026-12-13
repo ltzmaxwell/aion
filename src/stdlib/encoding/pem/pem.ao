@@ -1,0 +1,151 @@
+package pem
+
+import "std/base64"
+import "std/errors"
+
+// Certified zero-GC `std/encoding/pem`: RFC 7468 PEM block encoder & decoder
+// supporting headers, 64-char base64 wrapping, and multi-block bundles.
+
+const LINE_LEN = 64
+
+type PemBlock struct {
+    kind    str
+    headers Map[str, str]
+    data    []u8
+}
+
+func new_block(kind str, data []u8) PemBlock {
+    return PemBlock{kind: kind, headers: make(Map[str, str]), data: data}
+}
+
+func wrap_width_ok(w i64) bool
+    ensures !result || w >= 1
+{
+    if w >= 1 {
+        return true
+    }
+    return false
+}
+
+func encode_block(b PemBlock) str {
+    var out str = "-----BEGIN " + b.kind + "-----\n"
+    ks := map_keys(b.headers)
+    if len(ks) > 0 {
+        var i i64 = 0
+        for i < len(ks) {
+            k := ks[i]
+            out = out + k + ": " + map_get(b.headers, k) + "\n"
+            i++
+        }
+        out = out + "\n"
+    }
+    enc := base64.encode(b.data)
+    var pos i64 = 0
+    var n i64 = len(enc)
+    for pos < n {
+        var end i64 = pos + LINE_LEN
+        if end > n {
+            end = n
+        }
+        out = out + str_slice(enc, pos, end) + "\n"
+        pos = end
+    }
+    return out + "-----END " + b.kind + "-----\n"
+}
+
+func trim_cr(s str) str {
+    var n i64 = len(s)
+    if n > 0 && str_byte(s, n - 1) == 13 {
+        return str_slice(s, 0, n - 1)
+    }
+    return s
+}
+
+// decode_block finds and decodes the first PEM block in `raw`, returning (block, rest, err).
+func decode_block(raw str) (PemBlock, str, Error) {
+    var begin_marker str = "-----BEGIN "
+    var bidx i64 = str_find(raw, begin_marker)
+    if bidx < 0 {
+        return PemBlock{}, raw, errors.not_found("no PEM BEGIN marker found")
+    }
+    var after_begin str = str_slice(raw, bidx + len(begin_marker), len(raw))
+    var dash_end i64 = str_find(after_begin, "-----")
+    if dash_end <= 0 {
+        return PemBlock{}, raw, errors.invalid("malformed PEM BEGIN line")
+    }
+    var kind str = str_slice(after_begin, 0, dash_end)
+    var rest str = str_slice(after_begin, dash_end + 5, len(after_begin))
+    var nl0 i64 = str_find(rest, "\n")
+    if nl0 < 0 {
+        return PemBlock{}, raw, errors.invalid("unterminated PEM BEGIN line")
+    }
+    rest = str_slice(rest, nl0 + 1, len(rest))
+
+    var end_marker str = "-----END " + kind + "-----"
+    var eidx i64 = str_find(rest, end_marker)
+    if eidx < 0 {
+        return PemBlock{}, raw, errors.invalid("missing PEM END marker for " + kind)
+    }
+    var body str = str_slice(rest, 0, eidx)
+    var tail str = str_slice(rest, eidx + len(end_marker), len(rest))
+    var tnl i64 = str_find(tail, "\n")
+    if tnl >= 0 {
+        tail = str_slice(tail, tnl + 1, len(tail))
+    }
+
+    var hdrs = make(Map[str, str])
+    var b64 str = ""
+    var in_hdrs bool = true
+    var cur str = body
+    for len(cur) > 0 {
+        var nl i64 = str_find(cur, "\n")
+        var line str = cur
+        if nl < 0 {
+            cur = ""
+        } else {
+            line = str_slice(cur, 0, nl)
+            cur = str_slice(cur, nl + 1, len(cur))
+        }
+        line = trim_cr(line)
+        if in_hdrs {
+            if len(line) == 0 {
+                in_hdrs = false
+                continue
+            }
+            var col i64 = str_find(line, ":")
+            if col > 0 {
+                var k str = str_slice(line, 0, col)
+                var vs i64 = col + 1
+                if vs < len(line) && str_byte(line, vs) == 32 {
+                    vs++
+                }
+                map_set(mut hdrs, k, str_slice(line, vs, len(line)))
+                continue
+            }
+            in_hdrs = false
+        }
+        b64 = b64 + line
+    }
+    dec, ok := base64.decode(b64)
+    if !ok {
+        return PemBlock{}, raw, errors.invalid("invalid base64 payload in PEM block")
+    }
+    return PemBlock{kind: kind, headers: hdrs, data: dec}, tail, errors.ok()
+}
+
+func decode_all(raw str) ([]PemBlock, Error) {
+    var out []PemBlock = make([]PemBlock, 0)
+    var rem str = raw
+    for true {
+        if str_find(rem, "-----BEGIN ") < 0 {
+            break
+        }
+        blk, next, err := decode_block(rem)
+        if errors.is_err(err) {
+            return out, err
+        }
+        push(mut out, blk)
+        rem = next
+    }
+    return out, errors.ok()
+}

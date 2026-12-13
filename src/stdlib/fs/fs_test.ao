@@ -11,4 +11,8 @@ func test_safe_rel_path_guards() {
     assert(!is_safe_rel_path("a/../../secret"), "nested escape rejected")
     assert(!is_safe_rel_path("a\\b"), "backslash rejected")
     assert(path_depth_nonneg("a/b/c.ao") == 2, "path depth 2")
+    assert(valid_open_mode(OPEN_READ) && valid_open_mode(OPEN_APPEND), "open modes")
+    assert(!valid_open_mode(-1) && !valid_open_mode(4), "invalid open modes")
+    assert(valid_seek_whence(SEEK_START) && valid_seek_whence(SEEK_END), "seek whence")
+    assert(!valid_seek_whence(3), "invalid seek whence")
 }

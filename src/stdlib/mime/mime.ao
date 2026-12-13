@@ -1,0 +1,125 @@
+package mime
+
+import "std/errors"
+
+// Certified zero-GC `std/mime`: RFC 2045/6838 media-type parser/formatter
+// and file-extension <-> MIME type registry (0 Perceus RC leaks).
+
+type MediaType struct {
+    kind   str
+    params Map[str, str]
+}
+
+func is_token_byte(b i64) bool
+    ensures !result || (b >= 33 && b <= 126)
+{
+    if b < 33 || b > 126 {
+        return false
+    }
+    if b == 40 || b == 41 || b == 60 || b == 62 || b == 64 || b == 44 || b == 59 || b == 58 || b == 92 || b == 34 || b == 47 || b == 91 || b == 93 || b == 63 || b == 61 {
+        return false
+    }
+    return true
+}
+
+func lower_ascii(s str) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        var b i64 = str_byte(s, i)
+        if b >= 65 && b <= 90 {
+            push(mut out, u8(b + 32))
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func trim_ws(s str) str {
+    var lo i64 = 0
+    var hi i64 = len(s)
+    for lo < hi && (str_byte(s, lo) == 32 || str_byte(s, lo) == 9) {
+        lo++
+    }
+    for hi > lo && (str_byte(s, hi - 1) == 32 || str_byte(s, hi - 1) == 9) {
+        hi = hi - 1
+    }
+    return str_slice(s, lo, hi)
+}
+
+func type_by_ext(ext str) str {
+    e := lower_ascii(ext)
+    if e == ".html" || e == ".htm" { return "text/html; charset=utf-8" }
+    if e == ".css" { return "text/css; charset=utf-8" }
+    if e == ".js" || e == ".mjs" { return "text/javascript; charset=utf-8" }
+    if e == ".json" { return "application/json" }
+    if e == ".txt" || e == ".ao" || e == ".md" { return "text/plain; charset=utf-8" }
+    if e == ".xml" { return "application/xml" }
+    if e == ".svg" { return "image/svg+xml" }
+    if e == ".png" { return "image/png" }
+    if e == ".jpg" || e == ".jpeg" { return "image/jpeg" }
+    if e == ".gif" { return "image/gif" }
+    if e == ".webp" { return "image/webp" }
+    if e == ".wasm" { return "application/wasm" }
+    if e == ".pdf" { return "application/pdf" }
+    if e == ".gz" { return "application/gzip" }
+    if e == ".csv" { return "text/csv; charset=utf-8" }
+    if e == ".toml" { return "application/toml" }
+    return "application/octet-stream"
+}
+
+func parse_media_type(v str) (MediaType, Error) {
+    var semi i64 = str_find(v, ";")
+    var base str = v
+    var rest str = ""
+    if semi >= 0 {
+        base = str_slice(v, 0, semi)
+        rest = str_slice(v, semi + 1, len(v))
+    }
+    base = lower_ascii(trim_ws(base))
+    var slash i64 = str_find(base, "/")
+    if slash <= 0 || slash >= len(base) - 1 {
+        return MediaType{}, errors.invalid("invalid media type: " + v)
+    }
+    var params = make(Map[str, str])
+    for len(rest) > 0 {
+        var next_s i64 = str_find(rest, ";")
+        var part str = rest
+        if next_s < 0 {
+            rest = ""
+        } else {
+            part = str_slice(rest, 0, next_s)
+            rest = str_slice(rest, next_s + 1, len(rest))
+        }
+        part = trim_ws(part)
+        if len(part) == 0 {
+            continue
+        }
+        var eq i64 = str_find(part, "=")
+        if eq <= 0 {
+            return MediaType{}, errors.invalid("malformed media type parameter: " + part)
+        }
+        k := lower_ascii(trim_ws(str_slice(part, 0, eq)))
+        var val str = trim_ws(str_slice(part, eq + 1, len(part)))
+        if len(val) >= 2 && str_byte(val, 0) == 34 && str_byte(val, len(val) - 1) == 34 {
+            val = str_slice(val, 1, len(val) - 1)
+        }
+        map_set(mut params, k, val)
+    }
+    return MediaType{kind: base, params: params}, errors.ok()
+}
+
+func format_media_type(mt MediaType) str {
+    var out str = lower_ascii(mt.kind)
+    ks := map_keys(mt.params)
+    var i i64 = 0
+    for i < len(ks) {
+        k := ks[i]
+        v := map_get(mt.params, k)
+        out = out + "; " + k + "=" + v
+        i++
+    }
+    return out
+}

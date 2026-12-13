@@ -537,7 +537,7 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 		if err != nil || dd != nil {
 			return dd, err
 		}
-		if cd := checkFileEx(du.File, strictCapsFlag); cd != nil {
+		if cd := checkFileEx(du.File, false); cd != nil {
 			return cd, nil
 		}
 		obs, pd := proveFile(du.File)

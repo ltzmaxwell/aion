@@ -1,0 +1,19 @@
+package unicode
+
+func test_unicode_categories_and_utf8_helpers() {
+    assert(is_ascii_rune(65) && !is_ascii_rune(0x00E9), "ascii")
+    assert(is_letter(0x4E16) && is_letter(0x03A9) && is_letter(0x0414), "CJK/Greek/Cyrillic letters")
+    assert(is_upper(0x00C9) && is_lower(0x00E9), "É / é")
+    assert(to_lower_rune(0x00C9) == 0x00E9 && to_upper_rune(0x00E9) == 0x00C9, "Latin-1 case fold")
+    assert(to_lower_rune(0x0391) == 0x03B1 && to_upper_rune(0x0430) == 0x0410, "Greek/Cyrillic fold")
+    assert(is_space(0x3000) && is_space(0x00A0) && !is_space(65), "Unicode spaces")
+    assert(is_digit(0xFF15) && is_punct(0x3001) && is_control(10) && !is_print(10), "digit/punct/control")
+
+    assert(to_lower_utf8("CAFÉ Ω ΑБ") == "café ω αб", "to_lower_utf8")
+    assert(to_upper_utf8("café ω αб") == "CAFÉ Ω ΑБ", "to_upper_utf8")
+    var sp_ideog str = bytes_to_str(utf8.encode_rune(0x3000))
+    var sp_nbsp str = bytes_to_str(utf8.encode_rune(0x00A0))
+    assert(trim_space_utf8(sp_ideog + "  hello 世 " + sp_nbsp) == "hello 世", "trim_space_utf8")
+    fs := fields_utf8("one" + sp_ideog + "two" + sp_nbsp + "three")
+    assert(len(fs) == 3 && fs[0] == "one" && fs[1] == "two" && fs[2] == "three", "fields_utf8")
+}

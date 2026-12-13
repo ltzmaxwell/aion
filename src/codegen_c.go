@@ -20,6 +20,8 @@ const aionCRuntimeHeader = `#include <stdint.h>
 #include <string.h>
 #include <math.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <poll.h>
 
 // Zero-GC Perceus-style static RC + lexical Arena runtime
 typedef struct {
@@ -429,16 +431,41 @@ func buildNative(f *File, outBin string, cSources []string) error {
 	return buildNativeCtx(context.Background(), f, outBin, cSources)
 }
 
+func findCCompiler() (string, error) {
+	if envCC := strings.TrimSpace(os.Getenv("CC")); envCC != "" {
+		if p, err := exec.LookPath(envCC); err == nil {
+			return p, nil
+		}
+		return envCC, nil
+	}
+	for _, cand := range []string{"clang", "/usr/bin/clang", "cc", "gcc"} {
+		if p, err := exec.LookPath(cand); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("no C compiler found (tried $CC, clang, cc, gcc)")
+}
+
 func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []string) error {
 	src, err := genC(f)
 	if err != nil {
 		return err
 	}
-	flags := []string{"-O2", "-std=c11", "-ffp-contract=off", "-Wno-parentheses-equality"}
+	cc, err := findCCompiler()
+	if err != nil {
+		return err
+	}
+	flags := []string{"-O2", "-std=c11", "-ffp-contract=off"}
 	if debugInfoFlag {
-		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off", "-Wno-parentheses-equality"}
+		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off"}
+	}
+	if strings.Contains(filepath.Base(cc), "clang") {
+		flags = append(flags, "-Wno-parentheses-equality")
 	}
 	var linkFlags []string
+	if runtime.GOOS != "darwin" {
+		linkFlags = append(linkFlags, "-lm", "-lpthread")
+	}
 	useMetal := runtime.GOOS == "darwin" && targetMetalFlag
 	if runtime.GOOS == "darwin" && (strings.Contains(src, "aion_cap_gpu_") || useMetal) {
 		flags = append(flags, "-DAION_USE_ACCELERATE=1")
@@ -499,7 +526,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		}
 		defer os.Remove(tmpM)
 		defer os.Remove(tmpO)
-		mout, merr := exec.CommandContext(ctx, "/usr/bin/clang", "-O2", "-fobjc-arc", "-c", tmpM, "-o", tmpO).CombinedOutput()
+		mout, merr := exec.CommandContext(ctx, cc, "-O2", "-fobjc-arc", "-c", tmpM, "-o", tmpO).CombinedOutput()
 		if merr != nil {
 			return fmt.Errorf("metal runtime compile failed: %v\n%s", merr, string(mout))
 		}
@@ -513,9 +540,9 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	args = append(args, linkFlags...)
 	args = append(args, "-o", outBin)
 
-	out, err := exec.CommandContext(ctx, "/usr/bin/clang", args...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, cc, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("clang failed: %v\n%s", err, string(out))
+		return fmt.Errorf("%s failed: %v\n%s", filepath.Base(cc), err, string(out))
 	}
 	if cachePath != "" {
 		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {
@@ -1171,6 +1198,14 @@ func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 		mfn := g.findIfaceMethod(structName, m.Name)
 		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
 			return false
+		}
+		if cType(g.valTy(mfn.RetType)) != cType(g.valTy(m.RetType)) {
+			return false
+		}
+		for i, p := range m.Params {
+			if cType(g.paramValTy(mfn.Params[i+1])) != cType(g.valTy(p.Type)) {
+				return false
+			}
 		}
 	}
 	return true

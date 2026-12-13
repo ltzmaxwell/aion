@@ -1,0 +1,160 @@
+package sync
+
+// M79 Rust-style concurrency primitives (`MutexBox[T]`, `RwLock[T]`, `Semaphore`,
+// and structured `Scope` over `Spawn` capability) with 0 Perceus RC leaks.
+
+func clamp_permits(n i64) i64
+    ensures result >= 1 && result <= SYNC_MAX_COUNT
+{
+    if n < 1 {
+        return 1
+    }
+    if n > SYNC_MAX_COUNT {
+        return SYNC_MAX_COUNT
+    }
+    return n
+}
+
+// --- Data-owning Rust-style MutexBox[T] ---
+
+type MutexBox[T] struct {
+    mu Mutex[T]
+}
+
+func mutex_box_new[T](init T) MutexBox[T] {
+    return MutexBox[T]{mu: make(Mutex[T], init)}
+}
+
+func (m MutexBox[T]) get() T {
+    return mutex_get(m.mu)
+}
+
+func (m MutexBox[T]) set(v T) {
+    _ = mutex_set(m.mu, v)
+}
+
+func (m MutexBox[T]) update(fn func(T) T) T {
+    var out T = mutex_get(m.mu)
+    with mut cur := m.mu {
+        var next T = fn(cur)
+        cur = next
+        out = next
+    }
+    return out
+}
+
+// --- Generic RwLock[T] ---
+
+type RwLock[T] struct {
+    mu      Mutex[T]
+    readers Mutex[i64]
+}
+
+func rwlock_new[T](init T) RwLock[T] {
+    return RwLock[T]{
+        mu:      make(Mutex[T], init),
+        readers: make(Mutex[i64], 0),
+    }
+}
+
+func (rw RwLock[T]) read() T {
+    with mut rc := rw.readers {
+        rc = rc + 1
+    }
+    var val T = mutex_get(rw.mu)
+    with mut rc := rw.readers {
+        rc = rc - 1
+    }
+    return val
+}
+
+func (rw RwLock[T]) write(v T) {
+    _ = mutex_set(rw.mu, v)
+}
+
+func (rw RwLock[T]) update(fn func(T) T) T {
+    var out T = mutex_get(rw.mu)
+    with mut cur := rw.mu {
+        var next T = fn(cur)
+        cur = next
+        out = next
+    }
+    return out
+}
+
+// --- Counting Semaphore (backed by buffered Chan[i64]) ---
+
+type Semaphore struct {
+    cap     i64
+    permits Chan[i64]
+}
+
+func semaphore_new(max_permits i64) Semaphore {
+    var c i64 = clamp_permits(max_permits)
+    var ch Chan[i64] = make(Chan[i64], c)
+    var i i64 = 0
+    for i < c {
+        _ = chan_send(ch, 1)
+        i++
+    }
+    return Semaphore{cap: c, permits: ch}
+}
+
+func (s Semaphore) acquire() bool {
+    _, ok := chan_recv(s.permits)
+    return ok
+}
+
+func (s Semaphore) try_acquire() bool {
+    _, ok := chan_try_recv(s.permits)
+    return ok
+}
+
+func (s Semaphore) acquire_timeout(timeout_ms i64) bool {
+    _, ok := chan_recv_timeout(s.permits, timeout_ms)
+    return ok
+}
+
+func (s Semaphore) release() bool {
+    return chan_try_send(s.permits, 1)
+}
+
+func (s Semaphore) available() i64 {
+    return chan_len(s.permits)
+}
+
+// --- Structured Concurrency Scope (joins all spawned tasks before exit) ---
+
+type Scope struct {
+    sp   Spawn
+    tids []i64
+}
+
+func scope_new(sp Spawn) Scope {
+    return Scope{sp: sp, tids: make([]i64, 0)}
+}
+
+func (sc mut Scope) spawn_task(task func() i64) {
+    sp := sc.sp
+    var tid i64 = sp.run(task)
+    var ts []i64 = sc.tids
+    push(mut ts, tid)
+    sc.tids = ts
+}
+
+func (sc Scope) count() i64 {
+    return len(sc.tids)
+}
+
+func (sc mut Scope) wait() []i64 {
+    var results []i64 = make([]i64, 0)
+    sp := sc.sp
+    var i i64 = 0
+    for i < len(sc.tids) {
+        var r i64 = sp.join(sc.tids[i])
+        push(mut results, r)
+        i++
+    }
+    sc.tids = make([]i64, 0)
+    return results
+}

@@ -1,0 +1,101 @@
+package main
+
+import "std/errors"
+import "std/io"
+import "std/fs"
+import "std/exec"
+import "std/os"
+import "std/context"
+
+func main(o OS) i64 {
+    out := o.io()
+    clk := o.clock()
+    ex := o.exec()
+
+    // 1. std/os capability-gated wrappers (caps strict clean)
+    td := os.temp_dir_cap(o)
+    assert(len(td) > 0, "temp_dir_cap non-empty")
+    argv := os.args_cap(o)
+    assert(len(argv) >= 1, "args_cap has argv[0]")
+    assert(os.env_or_cap(o, "AION_DEFINITELY_UNSET_VAR_M78", "fallback") == "fallback", "env_or_cap fallback")
+    assert(!os.shutdown_requested_cap(o), "shutdown not requested")
+
+    // 2. std/fs v2: Dir mkdir_all, stat, write_atomic, rename, remove, streaming seekable File (io.{Reader,Writer,Closer})
+    root := o.dir("/tmp/aion_m78_fs_test")
+    assert(errors.is_ok(fs.mkdir_all(root, "sub/nested")), "mkdir_all")
+    st_dir, derr := fs.stat(root, "sub/nested")
+    assert(errors.is_ok(derr) && st_dir.is_dir && st_dir.name == "nested", "stat dir")
+
+    // Atomic binary write with embedded NUL byte
+    var bin []u8 = make([]u8, 5)
+    bin[0] = u8(65)
+    bin[1] = u8(0)
+    bin[2] = u8(66)
+    bin[3] = u8(67)
+    bin[4] = u8(68)
+    assert(errors.is_ok(fs.write_atomic(root, "sub/nested/data.bin", bin)), "write_atomic")
+    got_bin, berr := fs.read_bytes(root, "sub/nested/data.bin")
+    assert(errors.is_ok(berr) && len(got_bin) == 5 && got_bin[1] == u8(0) && got_bin[4] == u8(68), "binary NUL roundtrip")
+
+    st_f, ferr := fs.stat(root, "sub/nested/data.bin")
+    assert(errors.is_ok(ferr) && !st_f.is_dir && st_f.size == 5 && st_f.mtime_ms > 0, "stat file")
+
+    // Streaming File implementing io.{Reader,Writer,Closer} + seek + fsync
+    wf0, cerr := fs.create(root, "sub/stream.txt")
+    assert(errors.is_ok(cerr), "fs.create")
+    var wf Ref[File] = wf0
+    var wr = wf.write(str_to_bytes("hello world"))
+    assert(errors.is_ok(wr.err) && wr.n == 11, "file write")
+    assert(errors.is_ok(wf.fsync()), "file fsync")
+    assert(errors.is_ok(wf.close()), "file close")
+
+    rf0, oerr := fs.open(root, "sub/stream.txt")
+    assert(errors.is_ok(oerr), "fs.open")
+    var rf Ref[File] = rf0
+    new_pos, serr := rf.seek(6, fs.SEEK_START)
+    assert(errors.is_ok(serr) && new_pos == 6, "file seek")
+    cur_pos, perr := rf.pos()
+    assert(errors.is_ok(perr) && cur_pos == 6, "file pos")
+    var rr = rf.read(64)
+    assert(errors.is_ok(rr.err) && bytes_to_str(rr.data) == "world", "file read after seek")
+    assert(errors.is_ok(rf.close()), "file close read")
+
+    // Verify File satisfies std/io.Reader via io.read_all!
+    rf20, oerr2 := fs.open(root, "sub/stream.txt")
+    assert(errors.is_ok(oerr2), "fs.open 2")
+    var rf2 Ref[File] = rf20
+    all_bytes, aerr := io.read_all(mut rf2)
+    assert(errors.is_ok(aerr) && bytes_to_str(all_bytes) == "hello world", "io.read_all on File")
+    assert(errors.is_ok(rf2.close()), "file close 2")
+
+    // Rename & remove & traversal rejection
+    assert(errors.is_ok(fs.rename(root, "sub/stream.txt", "sub/renamed.txt")), "fs.rename")
+    assert(!fs.exists(root, "sub/stream.txt") && fs.exists(root, "sub/renamed.txt"), "renamed exists")
+    assert(errors.is_ok(fs.remove(root, "sub/renamed.txt")), "fs.remove file")
+    assert(errors.is_ok(fs.remove(root, "sub/nested/data.bin")), "fs.remove bin")
+    assert(errors.is_ok(fs.remove(root, "sub/nested")), "fs.remove nested dir")
+    assert(errors.is_ok(fs.remove(root, "sub")), "fs.remove sub dir")
+    assert(errors.is_code(fs.remove(root, "../escape"), errors.ERR_PERMISSION), "fs blocks .. remove")
+
+    // 3. std/exec over explicit Exec capability ticket (fork/execvp, zero /bin/sh)
+    var c1 = exec.cmd("/bin/echo")
+    c1.arg("-n")
+    c1.arg("aion;echo_not_shell")
+    r1, exerr1 := c1.run(ex)
+    assert(errors.is_ok(exerr1) && r1.exit_code == 0 && r1.stdout == "aion;echo_not_shell", "exec zero shell injection")
+
+    var c2 = exec.cmd("/bin/cat")
+    c2.stdin("piped-stdin-78")
+    r2, exerr2 := c2.run(ex)
+    assert(errors.is_ok(exerr2) && r2.exit_code == 0 && r2.stdout == "piped-stdin-78", "exec stdin pipe")
+
+    // 4. std/context v2 with Clock + parent->child cancellation
+    parent := context.ctx_with_timeout_clock(clk, 5000)
+    child := context.ctx_with_child_timeout(parent, clk, 10000)
+    assert(!context.ctx_child_is_done(child, clk), "child active")
+    assert(context.ctx_cancel(parent, "m78_stop"), "cancel parent")
+    assert(context.ctx_child_is_done(child, clk) && context.ctx_child_err(child, clk) == "m78_stop", "parent->child cancel")
+
+    _ = out.println("M78_OK:" + r1.stdout + ":" + r2.stdout)
+    return 0
+}

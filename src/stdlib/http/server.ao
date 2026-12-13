@@ -4,9 +4,10 @@ package http
 // for TM2 RPC endpoints. Self-contained (zero imports).
 
 type Route struct {
-    method  str
-    path    str
-    handler func(Request) Response
+    method    str
+    path      str
+    is_prefix bool
+    handler   func(Request) Response
 }
 
 type Router struct {
@@ -18,7 +19,71 @@ func router_new() Router {
 }
 
 func router_handle(mut r Router, method str, path str, h func(Request) Response) {
-    push(mut r.routes, Route{method: method, path: path, handler: h})
+    push(mut r.routes, Route{method: method, path: path, is_prefix: false, handler: h})
+}
+
+func router_handle_prefix(mut r Router, method str, prefix str, h func(Request) Response) {
+    push(mut r.routes, Route{method: method, path: prefix, is_prefix: true, handler: h})
+}
+
+func split_path_segs(p str) []str {
+    var out []str = make([]str, 0)
+    var n i64 = len(p)
+    var i i64 = 0
+    for i < n {
+        for i < n && str_byte(p, i) == 47 {
+            i++
+        }
+        if i >= n {
+            break
+        }
+        var start i64 = i
+        for i < n && str_byte(p, i) != 47 {
+            i++
+        }
+        push(mut out, str_slice(p, start, i))
+    }
+    return out
+}
+
+func match_route_pattern(pattern str, path str) (bool, Map[str, str]) {
+    var params = make(Map[str, str])
+    if pattern == path {
+        return true, params
+    }
+    if str_find(pattern, ":") < 0 {
+        return false, params
+    }
+    var psegs []str = split_path_segs(pattern)
+    var tsegs []str = split_path_segs(path)
+    if len(psegs) != len(tsegs) {
+        return false, params
+    }
+    var i i64 = 0
+    for i < len(psegs) {
+        ps := psegs[i]
+        ts := tsegs[i]
+        if len(ps) > 1 && str_byte(ps, 0) == 58 {
+            key := str_slice(ps, 1, len(ps))
+            map_set(mut params, key, ts)
+        } else if ps != ts {
+            return false, params
+        }
+        i++
+    }
+    return true, params
+}
+
+func has_path_prefix(path str, prefix str) bool {
+    var pn i64 = len(prefix)
+    if len(path) < pn {
+        return false
+    }
+    return str_slice(path, 0, pn) == prefix
+}
+
+func route_param(req Request, name str) str {
+    return map_get(req.query, "param:" + name)
 }
 
 func json_response(status i64, body str) Response {
@@ -63,13 +128,54 @@ func router_dispatch(r Router, req Request) Response {
     var i i64 = 0
     for i < len(r.routes) {
         rt := r.routes[i]
-        if (len(rt.method) == 0 || rt.method == req.method) && rt.path == req.path {
-            h := rt.handler
-            return h(req)
+        if len(rt.method) == 0 || rt.method == req.method {
+            if rt.is_prefix {
+                if has_path_prefix(req.path, rt.path) {
+                    h := rt.handler
+                    return h(req)
+                }
+            } else {
+                ok, params := match_route_pattern(rt.path, req.path)
+                if ok {
+                    var q = req.query
+                    ks := map_keys(params)
+                    var k i64 = 0
+                    for k < len(ks) {
+                        pk := ks[k]
+                        map_set(mut q, "param:" + pk, map_get(params, pk))
+                        k++
+                    }
+                    var req2 Request = Request{
+                        method:  req.method,
+                        path:    req.path,
+                        query:   q,
+                        headers: req.headers,
+                        body:    req.body,
+                    }
+                    h := rt.handler
+                    return h(req2)
+                }
+            }
         }
         i = i + 1
     }
     return json_response(404, "{\"error\":\"not found\"}")
+}
+
+func should_keep_alive(req Request) bool {
+    if map_has(req.headers, "Connection") {
+        c := map_get(req.headers, "Connection")
+        if c == "close" || c == "Close" {
+            return false
+        }
+    }
+    if map_has(req.headers, "connection") {
+        c := map_get(req.headers, "connection")
+        if c == "close" || c == "Close" {
+            return false
+        }
+    }
+    return true
 }
 
 func serve_conn(n Net, fd i64, r Router) bool {
@@ -84,6 +190,37 @@ func serve_conn(n Net, fd i64, r Router) bool {
     _ = n.write(fd, wire)
     _ = n.close(fd)
     return true
+}
+
+func serve_conn_keepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
+    var limit i64 = max_reqs
+    if limit <= 0 {
+        limit = 1
+    }
+    var count i64 = 0
+    for count < limit {
+        raw := n.read(fd, 65536)
+        if len(raw) == 0 {
+            break
+        }
+        req := parse_request(raw)
+        resp := router_dispatch(r, req)
+        var hdrs = resp.headers
+        var keep bool = should_keep_alive(req) && count + 1 < limit
+        if keep {
+            map_set(mut hdrs, "Connection", "keep-alive")
+        } else {
+            map_set(mut hdrs, "Connection", "close")
+        }
+        wire := build_response(resp.status, hdrs, resp.body)
+        _ = n.write(fd, wire)
+        count++
+        if !keep {
+            break
+        }
+    }
+    _ = n.close(fd)
+    return count
 }
 
 // serve_until accepts HTTP/1.1 connections on `listen_fd` using the `Net` capability until `stop_ch`

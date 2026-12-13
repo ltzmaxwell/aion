@@ -1,0 +1,63 @@
+package main
+
+import "std/collections"
+import "std/rand"
+import "std/result"
+import "std/bigint"
+import "std/math"
+import "std/unicode"
+import "std/encoding/csv"
+import "std/encoding/base32"
+import "std/encoding/pem"
+import "std/mime"
+import "std/template"
+import "std/fmt"
+import "std/errors"
+
+func main(os OS) i64 {
+    out := os.io()
+
+    // 1. std/collections + std/rand (capability Rand + CSPRNG)
+    var r = os.rand_seeded(77)
+    var xs []i64 = make([]i64, 0)
+    push(mut xs, 1)
+    push(mut xs, 2)
+    push(mut xs, 3)
+    rand.shuffle(r, mut xs)
+    var dq = collections.deque_new[i64]()
+    var i i64 = 0
+    for i < len(xs) {
+        dq.push_back(xs[i])
+        i++
+    }
+    assert(dq.count() == 3, "deque count")
+    uid := rand.uuid_v4_crypto(os)
+    assert(len(uid) == 36, "csprng uuid v4")
+
+    // 2. std/bigint + std/math
+    pm, pmok := bigint.pow_mod(bigint.from_i64(2), bigint.from_i64(1000), bigint.from_i64(1000000007))
+    assert(pmok && bigint.to_str(pm) == "688423210", "bigint pow_mod")
+    assert(math.abs(math.atan2(1.0, 1.0) - math.PI / 4.0) < 1e-13, "math atan2")
+
+    // 3. std/unicode + csv + base32 + pem + mime + template + fmt v2
+    assert(unicode.to_lower_utf8("CAFÉ") == "café", "unicode lower")
+    rows, cerr := csv.parse_all("k,v\na,\"1,2\"\n")
+    assert(errors.is_ok(cerr) && len(rows) == 2 && rows[1].fields[1] == "1,2", "csv")
+    assert(base32.encode(str_to_bytes("foo")) == "MZXW6===", "base32")
+    pblk := pem.encode_block(pem.new_block("TEST", str_to_bytes("ok")))
+    pb, _, perr := pem.decode_block(pblk)
+    assert(errors.is_ok(perr) && bytes_to_str(pb.data) == "ok", "pem")
+    assert(mime.type_by_ext(".json") == "application/json", "mime")
+
+    var tvars = make(Map[str, str])
+    map_set(mut tvars, "name", "<Aion>")
+    rendered, terr := template.render_html("Hello {{name}}", tvars)
+    assert(errors.is_ok(terr) && rendered == "Hello &lt;Aion&gt;", "template")
+
+    var fargs []str = make([]str, 0)
+    push(mut fargs, "77")
+    push(mut fargs, "3.14159")
+    line := fmt.sprintf_spec("M77_OK:m=%03d:pi=%.2f", fargs)
+    _ = out.println(line)
+    return 0
+}

@@ -1,0 +1,82 @@
+package time
+
+// M79 `std/time` v3: monotonic `Instant` (distinct from wall-clock `DateTime`)
+// and capability-gated `Ticker` (`Spawn` + `Clock`), zero imports, 0 leaks.
+
+type Instant struct {
+    ms i64
+}
+
+func instant_from_ms(ms i64) Instant {
+    return Instant{ms: ms}
+}
+
+func instant_now(clk Clock) Instant {
+    return Instant{ms: clk.now_ms()}
+}
+
+func instant_duration_since(later Instant, earlier Instant) i64
+    ensures result >= 0
+{
+    if later.ms <= earlier.ms {
+        return 0
+    }
+    return later.ms - earlier.ms
+}
+
+func instant_elapsed_ms(start Instant, clk Clock) i64
+    ensures result >= 0
+{
+    var now Instant = instant_now(clk)
+    return instant_duration_since(now, start)
+}
+
+func instant_add_ms(inst Instant, delta_ms i64) Instant {
+    return Instant{ms: inst.ms + delta_ms}
+}
+
+func instant_is_before(a Instant, b Instant) bool {
+    return a.ms < b.ms
+}
+
+func clamp_ticker_ms(interval_ms i64) i64
+    ensures result >= 1
+{
+    if interval_ms < 1 {
+        return 1
+    }
+    return interval_ms
+}
+
+type Ticker struct {
+    sp      Spawn
+    ticks   Chan[i64]
+    stop_ch Chan[i64]
+    tid     i64
+}
+
+func ticker_start(sp Spawn, clk Clock, interval_ms i64) Ticker {
+    var iv i64 = clamp_ticker_ms(interval_ms)
+    var ticks Chan[i64] = make(Chan[i64], 8)
+    var stop_ch Chan[i64] = make(Chan[i64], 1)
+    var tid i64 = sp.run(func() i64 {
+        for true {
+            if chan_select(iv, stop_ch) == 0 {
+                break
+            }
+            _ = chan_try_send(ticks, clk.now_ms())
+        }
+        return 0
+    })
+    return Ticker{sp: sp, ticks: ticks, stop_ch: stop_ch, tid: tid}
+}
+
+func ticker_chan(t Ticker) Chan[i64] {
+    return t.ticks
+}
+
+func ticker_stop(t Ticker) {
+    _ = chan_close(t.stop_ch)
+    sp := t.sp
+    _ = sp.join(t.tid)
+}

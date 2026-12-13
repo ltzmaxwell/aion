@@ -1,0 +1,148 @@
+package net
+
+import "std/errors"
+
+// M79 capability-gated UDP sockets, Unix domain sockets, and DNS lookup over `Net`
+// (zero ambient networking, 0 Perceus RC leaks).
+
+type Datagram struct {
+    host str
+    port i64
+    data []u8
+}
+
+type UdpSocket struct {
+    net_cap Net
+    fd      i64
+    closed  bool
+}
+
+func udp_bind(n Net, port i64) (Ref[UdpSocket], Error) {
+    if !is_valid_port(port) {
+        return nil, errors.invalid("invalid udp port")
+    }
+    var fd i64 = n.udp_bind(port)
+    if fd < 0 {
+        return nil, errors.err("udp bind failed on port " + i64_to_str(port))
+    }
+    return new(UdpSocket{net_cap: n, fd: fd, closed: false}), errors.ok()
+}
+
+func (u UdpSocket) port() i64 {
+    if u.closed || u.fd < 0 {
+        return -1
+    }
+    n := u.net_cap
+    return n.port(u.fd)
+}
+
+func (u UdpSocket) send_to(host str, port i64, data []u8) (i64, Error) {
+    if u.closed || u.fd < 0 {
+        return 0, errors.closed()
+    }
+    if !is_valid_port(port) || port == 0 {
+        return 0, errors.invalid("invalid udp target port")
+    }
+    n := u.net_cap
+    var sent i64 = n.udp_send_to(u.fd, host, port, data)
+    if sent < 0 {
+        return 0, errors.err("udp send_to failed")
+    }
+    return sent, errors.ok()
+}
+
+func (u UdpSocket) recv_from(max_bytes i64, timeout_ms i64) (Datagram, Error) {
+    if u.closed || u.fd < 0 {
+        return Datagram{}, errors.closed()
+    }
+    n := u.net_cap
+    parts := n.udp_recv_from(u.fd, max_bytes, timeout_ms)
+    if len(parts) < 3 {
+        return Datagram{}, errors.timeout("udp recv_from timeout")
+    }
+    return Datagram{
+        host: parts[0],
+        port: str_to_i64(parts[1]),
+        data: str_to_bytes(parts[2]),
+    }, errors.ok()
+}
+
+func (u mut UdpSocket) close() Error {
+    if u.closed {
+        return errors.ok()
+    }
+    u.closed = true
+    if u.fd >= 0 {
+        n := u.net_cap
+        _ = n.close(u.fd)
+        u.fd = -1
+    }
+    return errors.ok()
+}
+
+// --- Unix Domain Sockets ---
+
+type UnixListener struct {
+    net_cap Net
+    fd      i64
+    path    str
+    closed  bool
+}
+
+func unix_listen(n Net, sock_path str) (Ref[UnixListener], Error) {
+    if len(sock_path) == 0 {
+        return nil, errors.invalid("empty unix socket path")
+    }
+    var fd i64 = n.unix_listen(sock_path)
+    if fd < 0 {
+        return nil, errors.err("unix listen failed: " + sock_path)
+    }
+    return new(UnixListener{net_cap: n, fd: fd, path: sock_path, closed: false}), errors.ok()
+}
+
+func (ul UnixListener) accept_timeout(timeout_ms i64) (Ref[Conn], Error) {
+    if ul.closed || ul.fd < 0 {
+        return nil, errors.closed()
+    }
+    n := ul.net_cap
+    var cfd i64 = n.accept_timeout(ul.fd, timeout_ms)
+    if cfd < 0 {
+        return nil, errors.timeout("unix accept timeout")
+    }
+    return new(Conn{net_cap: n, fd: cfd, closed: false}), errors.ok()
+}
+
+func (ul mut UnixListener) close() Error {
+    if ul.closed {
+        return errors.ok()
+    }
+    ul.closed = true
+    if ul.fd >= 0 {
+        n := ul.net_cap
+        _ = n.close(ul.fd)
+        ul.fd = -1
+    }
+    return errors.ok()
+}
+
+func unix_connect(n Net, sock_path str) (Ref[Conn], Error) {
+    if len(sock_path) == 0 {
+        return nil, errors.invalid("empty unix socket path")
+    }
+    var fd i64 = n.unix_connect(sock_path)
+    if fd < 0 {
+        return nil, errors.err("unix connect failed: " + sock_path)
+    }
+    return new(Conn{net_cap: n, fd: fd, closed: false}), errors.ok()
+}
+
+func lookup_host(n Net, host str) ([]str, Error) {
+    if len(host) == 0 {
+        return make([]str, 0), errors.invalid("empty host")
+    }
+    addrs := n.lookup_host(host)
+    if len(addrs) == 0 {
+        return addrs, errors.not_found("host not found: " + host)
+    }
+    return addrs, errors.ok()
+}

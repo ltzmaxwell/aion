@@ -152,3 +152,66 @@ func test_x25519_rfc7748_and_csprng() {
     plain, pok := chacha20poly1305_open(ss2, nonce, frame, str_to_bytes("p2p-v1"))
     assert(pok && constant_time_eq(plain, msg), "ephemeral AEAD open")
 }
+
+func test_aes_gcm_nist_sp800_38d_vectors() {
+    // NIST SP 800-38D Test Case 1 (AES-128-GCM, empty pt, empty aad)
+    c1, ok1 := aes128_gcm_seal(
+        hex_to_bytes("00000000000000000000000000000000"),
+        hex_to_bytes("000000000000000000000000"),
+        make([]u8, 0),
+        make([]u8, 0),
+    )
+    assert(ok1 && bytes_to_hex(c1) == "58e2fccefa7e3061367f1d57a4e7455a", "AES-128-GCM TC1: " + bytes_to_hex(c1))
+
+    // NIST Test Case 2 (AES-128-GCM, 16B zero pt)
+    c2, ok2 := aes128_gcm_seal(
+        hex_to_bytes("00000000000000000000000000000000"),
+        hex_to_bytes("000000000000000000000000"),
+        make([]u8, 16),
+        make([]u8, 0),
+    )
+    assert(ok2 && bytes_to_hex(c2) == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", "AES-128-GCM TC2")
+
+    // NIST Test Case 4 (AES-128-GCM, 60B pt + 20B aad)
+    k4 := hex_to_bytes("feffe9928665731c6d6a8f9467308308")
+    n4 := hex_to_bytes("cafebabefacedbaddecaf888")
+    pt4 := hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    aad4 := hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    c4, ok4 := aes128_gcm_seal(k4, n4, pt4, aad4)
+    assert(ok4 && bytes_to_hex(c4) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47", "AES-128-GCM TC4")
+    p4, dop4 := aes128_gcm_open(k4, n4, c4, aad4)
+    assert(dop4 && constant_time_eq(p4, pt4), "AES-128-GCM TC4 open")
+
+    // Tamper rejection
+    var bad []u8 = c4
+    bad[0] = u8(i64(bad[0]) ^ 1)
+    _, bad_ok := aes128_gcm_open(k4, n4, bad, aad4)
+    assert(!bad_ok, "AES-GCM rejects tampered ciphertext")
+
+    // NIST Test Case 16 (AES-256-GCM, 60B pt + 20B aad)
+    k16 := hex_to_bytes("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+    c16, ok16 := aes256_gcm_seal(k16, n4, pt4, aad4)
+    assert(ok16 && bytes_to_hex(c16) == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b", "AES-256-GCM TC16")
+    p16, dop16 := aes256_gcm_open(k16, n4, c16, aad4)
+    assert(dop16 && constant_time_eq(p16, pt4), "AES-256-GCM TC16 open")
+}
+
+func test_x509_ed25519_self_signed_and_verify() {
+    seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    pub := hex_to_bytes(derive_pubkey(seed))
+    // Valid 2025-01-01T00:00:00Z .. 2030-01-01T00:00:00Z
+    der := x509_self_signed_ed25519(seed, "aion.local", "*.aion.local", 1735689600, 1893456000)
+    cert, ok := x509_parse_cert(der)
+    assert(ok, "x509_parse_cert")
+    assert(cert.version == 3, "X.509 v3")
+    assert(cert.subject_cn == "aion.local" && cert.issuer_cn == "aion.local", "subject/issuer CN")
+    assert(cert.pubkey_oid == "1.3.101.112" && cert.sig_oid == "1.3.101.112", "Ed25519 OID")
+    assert(constant_time_eq(cert.pubkey, pub), "extracted Ed25519 pubkey matches")
+    assert(x509_verify_ed25519(cert, cert.pubkey), "self-signed Ed25519 signature verifies")
+    assert(x509_is_valid_at(cert, 1765500000), "valid in window")
+    assert(!x509_is_valid_at(cert, 1700000000), "not yet valid rejected")
+    assert(!x509_is_valid_at(cert, 1900000000), "expired rejected")
+    assert(x509_verify_hostname(cert, "api.aion.local"), "wildcard SAN match")
+    assert(!x509_verify_hostname(cert, "a.b.aion.local"), "multi-label wildcard rejected")
+    assert(!x509_verify_hostname(cert, "evil.com"), "wrong host rejected")
+}

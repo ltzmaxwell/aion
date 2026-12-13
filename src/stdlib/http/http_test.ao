@@ -51,3 +51,29 @@ func test_router_jsonrpc_and_live_server() {
     err_resp := jsonrpc_err("3", -32601, "method not found")
     assert(err_resp.status == 200 && str_find(err_resp.body, "-32601") >= 0, "jsonrpc_err")
 }
+
+func test_router_params_prefix_and_keepalive() {
+    var r Router = router_new()
+    router_handle(mut r, "GET", "/users/:uid/posts/:pid", func(req Request) Response {
+        return text_response(200, route_param(req, "uid") + ":" + route_param(req, "pid"))
+    })
+    router_handle_prefix(mut r, "GET", "/static/", func(req Request) Response {
+        return text_response(200, "asset:" + req.path)
+    })
+
+    var q1 Request = parse_request(build_request("GET", "localhost", "/users/alice/posts/99", make(Map[str, str]), ""))
+    p1 := router_dispatch(r, q1)
+    assert(p1.status == 200 && p1.body == "alice:99", "param route: " + p1.body)
+
+    var q2 Request = parse_request(build_request("GET", "localhost", "/static/js/app.js", make(Map[str, str]), ""))
+    p2 := router_dispatch(r, q2)
+    assert(p2.status == 200 && p2.body == "asset:/static/js/app.js", "prefix route")
+
+    var ka_raw str = "GET /static/x HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
+    var q_ka Request = parse_request(ka_raw)
+    assert(should_keep_alive(q_ka), "HTTP/1.1 keep-alive honored")
+    var ch = make(Map[str, str])
+    map_set(mut ch, "Connection", "close")
+    var q3 Request = parse_request(build_request("GET", "localhost", "/static/x", ch, ""))
+    assert(!should_keep_alive(q3), "Connection: close honored")
+}

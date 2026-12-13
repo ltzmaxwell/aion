@@ -24,3 +24,25 @@ func test_context_cancel_deadline_and_select() {
     assert(ctx_err(c2) == "context deadline exceeded", "deadline exceeded error")
     assert(ctx_remaining(c2) == 0, "remaining == 0 after expiry")
 }
+
+func test_context_parent_child_propagation() {
+    assert(clamp_deadline(1, 50, 100) == 50, "clamps to earlier parent deadline")
+    assert(clamp_deadline(1, 200, 100) == 100, "keeps earlier child deadline")
+    assert(clamp_deadline(0, 50, 100) == 100, "no parent deadline")
+
+    parent := ctx_with_cancel()
+    child_a := ctx_with_child(parent)
+    child_b := ctx_with_child(parent)
+
+    // Canceling child_a does not cancel parent or child_b
+    assert(ctx_child_cancel(child_a, "worker cancelled"), "cancel child_a")
+    assert(ctx_is_done(child_a.child), "child_a done")
+    assert(!ctx_is_done(parent), "parent still active")
+    assert(!ctx_is_done(child_b.child), "child_b still active")
+
+    // Canceling parent propagates to child_b
+    assert(ctx_cancel(parent, "parent shutdown"), "cancel parent")
+    assert(ctx_is_done(parent), "parent done")
+    child_c := ctx_with_child(parent)
+    assert(ctx_is_done(child_c.child) && ctx_err(child_c.child) == "parent shutdown", "pre-canceled parent propagates")
+}

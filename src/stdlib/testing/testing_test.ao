@@ -9,3 +9,38 @@ func test_assertion_helpers() {
     _ = contains("hello aion vm", "aion", "contains")
     _ = ok(1 + 1 == 2, "ok")
 }
+
+func test_ctx_subtests_and_for_all() {
+    var tc TestCtx = new_ctx("suite")
+    tc.check_true(true, "top ok")
+    tc.subtest("math", func(s0 TestCtx) TestCtx {
+        var s TestCtx = s0
+        s.check_eq_i64(2 + 2, 4, "add")
+        s.check_eq_str("ok", "ok", "str")
+        return s
+    })
+    assert(!tc.failed() && tc.passed == 3, "ctx passed 3")
+    assert(str_find(tc.summary(), "PASS suite") == 0, "summary")
+
+    var bad TestCtx = new_ctx("neg")
+    bad.check_eq_i64(1, 2, "mismatch")
+    assert(bad.failed() && bad.failed_n == 1 && len(bad.failures) == 1, "ctx failure tracked")
+
+    assert(calc_ns_per_op(10, 1000) == 10000, "calc_ns_per_op")
+
+    // Deterministic property testing: passing & failing witness
+    p_ok := for_all(u64(42), 200, func(x u64) bool {
+        return (x ^ x) == u64(0)
+    })
+    assert(p_ok.passed && p_ok.trials_run == 200, "for_all passing property")
+
+    p_fail := for_all(u64(42), 200, func(x u64) bool {
+        return (x & u64(1)) == u64(0)
+    })
+    assert(!p_fail.passed && p_fail.trials_run > 0 && (p_fail.failed_input & u64(1)) == u64(1), "for_all witness")
+    // Reproducibility check
+    p_fail2 := for_all(u64(42), 200, func(x u64) bool {
+        return (x & u64(1)) == u64(0)
+    })
+    assert(p_fail.failed_input == p_fail2.failed_input, "for_all deterministic witness")
+}
