@@ -269,6 +269,7 @@ static id<MTLComputePipelineState> g_pso_sgemm_nt = nil;
 static id<MTLComputePipelineState> g_pso_sgemm_tn = nil;
 static id<MTLComputePipelineState> g_pso_bf16_mv = nil;
 static id<MTLComputePipelineState> g_pso_q8_mv = nil;
+static id<MTLComputePipelineState> g_pso_q8_mm = nil;
 static id<MTLComputePipelineState> g_pso_q4_mv = nil;
 static id<MTLComputePipelineState> g_pso_adamw = nil;
 static id<MTLBuffer> g_mtl_pool[4] = {nil, nil, nil, nil};
@@ -435,6 +436,36 @@ kernel void aion_q8_0_matvec(
     Y[r] = acc;
 }
 
+kernel void aion_q8_0_matmul(
+    device const float* X [[buffer(0)]],
+    device const uchar* Q [[buffer(1)]],
+    device float* Y [[buffer(2)]],
+    constant long& M [[buffer(3)]],
+    constant long& Rows [[buffer(4)]],
+    constant long& Cols [[buffer(5)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    long r = long(gid.x);
+    long t = long(gid.y);
+    if (r >= Rows || t >= M) return;
+    long nb = Cols / 32;
+    long row_bytes = nb * 34;
+    device const uchar* rp = Q + r * row_bytes;
+    device const float* xp_row = X + t * Cols;
+    float acc = 0.0f;
+    for (long b = 0; b < nb; b++) {
+        device const uchar* bp = rp + b * 34;
+        ushort hbits = ushort(bp[0]) | (ushort(bp[1]) << 8);
+        float scale = float(as_type<half>(hbits));
+        float bsum = 0.0f;
+        for (int i = 0; i < 32; i++) {
+            bsum += float(char(bp[2 + i])) * xp_row[b * 32 + i];
+        }
+        acc += scale * bsum;
+    }
+    Y[t * Rows + r] = acc;
+}
+
 kernel void aion_q4_0_matvec(
     device const float* X [[buffer(0)]],
     device const uchar* Q [[buffer(1)]],
@@ -514,6 +545,7 @@ static void aion_metal_init(void) {
         g_pso_sgemm_tn = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_sgemm_tn"] error:&err];
         g_pso_bf16_mv  = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_bf16_matvec"] error:&err];
         g_pso_q8_mv    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_q8_0_matvec"] error:&err];
+        g_pso_q8_mm    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_q8_0_matmul"] error:&err];
         g_pso_q4_mv    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_q4_0_matvec"] error:&err];
         g_pso_adamw    = [g_mtl_dev newComputePipelineStateWithFunction:[g_mtl_lib newFunctionWithName:@"aion_adamw_step"] error:&err];
     }
@@ -613,6 +645,40 @@ int64_t aion_metal_q8_0_matvec(int64_t rows, int64_t cols, const float* x, const
         [enc setBytes:&lc length:sizeof(long) atIndex:4];
         NSUInteger tg = (rows < 64) ? (NSUInteger)rows : 64;
         [enc dispatchThreads:MTLSizeMake((NSUInteger)rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        memcpy(out, [bY contents], (size_t)szY);
+    }
+    return 0;
+}
+
+int64_t aion_metal_q8_0_matmul(int64_t m, int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out) {
+    aion_metal_init();
+    if (!g_mtl_dev || !g_pso_q8_mm) return -1;
+    @autoreleasepool {
+        int64_t row_bytes = (cols / 32) * 34;
+        NSUInteger szX = (NSUInteger)(m * cols * sizeof(float));
+        NSUInteger szQ = (NSUInteger)(rows * row_bytes);
+        NSUInteger szY = (NSUInteger)(m * rows * sizeof(float));
+        id<MTLBuffer> bX = aion_mtl_get_buf(0, szX);
+        id<MTLBuffer> bQ = aion_mtl_get_buf(1, szQ);
+        id<MTLBuffer> bY = aion_mtl_get_buf(2, szY);
+        memcpy([bX contents], x, (size_t)szX);
+        memcpy([bQ contents], qdata, (size_t)szQ);
+        id<MTLCommandBuffer> cb = [g_mtl_q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_q8_mm];
+        [enc setBuffer:bX offset:0 atIndex:0];
+        [enc setBuffer:bQ offset:0 atIndex:1];
+        [enc setBuffer:bY offset:0 atIndex:2];
+        long lm = (long)m, lr = (long)rows, lc = (long)cols;
+        [enc setBytes:&lm length:sizeof(long) atIndex:3];
+        [enc setBytes:&lr length:sizeof(long) atIndex:4];
+        [enc setBytes:&lc length:sizeof(long) atIndex:5];
+        NSUInteger tw = (rows < 32) ? (NSUInteger)rows : 32;
+        NSUInteger th = (m < 8) ? (NSUInteger)m : 8;
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)rows, (NSUInteger)m, 1) threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];

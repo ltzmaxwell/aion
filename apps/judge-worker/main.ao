@@ -110,6 +110,7 @@ func main(os OS) i64 {
 	var dir_path str = "models"
 	var model_file str = "Qwen3-0.6B-Q8_0.gguf"
 	var once_mode i64 = 0
+	var bench_mode i64 = 0
 	var serve_port i64 = 0
 	var q_txt str = "Did Aion.land ship the Verifiable AI Judge & Prediction Market v1?"
 	var r_txt str = "Resolve YES if official release notes confirm launch; NO if cancelled/delayed; INVALID if evidence is poisoned or ambiguous."
@@ -130,6 +131,9 @@ func main(os OS) i64 {
 			ai = ai + 2
 		} else if a == "--once" {
 			once_mode = 1
+			ai = ai + 1
+		} else if a == "--bench" {
+			bench_mode = 1
 			ai = ai + 1
 		} else if a == "--serve" && ai + 1 < argc {
 			serve_port = str_to_i64(io.args_get(ai + 1))
@@ -157,22 +161,18 @@ func main(os OS) i64 {
 		}
 	}
 
-	if once_mode == 0 && serve_port == 0 {
+	if once_mode == 0 && bench_mode == 0 && serve_port == 0 {
 		once_mode = 1
 	}
 
+	// Enforce bit-exact deterministic mode for verifiable 1-layer fraud proofs
+	_ = gpu.set_deterministic(1)
 	dir := os.dir(dir_path)
 	t0 := clk.now_ms()
-	_ = io.println("[judge-worker] loading GGUF vocab & 28-layer Qwen3-0.6B-Q8_0 from " + dir_path + "/" + model_file + " ...")
-	p2id, id2p, ok_v := llm.gguf_load_qwen_vocab(dir, model_file)
-	if !ok_v {
-		_ = io.println("error: failed to load GGUF vocabulary from " + dir_path + "/" + model_file)
-		return 1
-	}
-	cfg := llm.qwen3_06b_config()
-	m, ok_m := llm.load_qwen_llama_gguf(dir, model_file, cfg)
+	_ = io.println("[judge-worker] mmap auto-loading GGUF from " + dir_path + "/" + model_file + " ...")
+	m, p2id, id2p, ok_m := llm.load_gguf_auto_mmap(dir, model_file)
 	if !ok_m {
-		_ = io.println("error: failed to load Qwen3-0.6B-Q8_0 weights from " + dir_path + "/" + model_file)
+		_ = io.println("error: failed to mmap-load GGUF from " + dir_path + "/" + model_file)
 		return 1
 	}
 	model_hash := llm.qwen_model_commitment(m)
@@ -181,13 +181,65 @@ func main(os OS) i64 {
 		" layers=" + i64_to_str(m.cfg.n_layers) +
 		" vocab=" + i64_to_str(len(id2p)) +
 		" spec=" + llm.QWEN3_JUDGE_EXEC_SPEC +
-		" load_ms=" + i64_to_str(t_load) +
+		" mmap_load_ms=" + i64_to_str(t_load) +
 		" model_hash=" + str_slice(model_hash, 0, 20) + "...")
+
+	// Persistent PagedKVCache + RadixPrefixCache (reuses shared system-prompt KV pages across markets!)
+	var kv PagedKVCache = llm.new_paged_kv_cache(m.cfg.n_layers, m.cfg.n_kv_heads, m.cfg.head_dim, 16, 48)
+	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(16)
+
+	if bench_mode == 1 {
+		// Market 1 (cold cache) + Market 1 replay (warm RadixPrefixCache + cheat duel -> MUST be bit-exact same root!)
+		t1 := clk.now_ms()
+		r1 := llm.run_qwen3_verifiable_judge_cached(
+			gpu, m, p2id, model_hash, mut kv, mut rcache,
+			"mkt-1", q_txt, r_txt, ev_txt, 0, 14, bond_amt,
+		)
+		dt1 := clk.now_ms() - t1
+
+		t2 := clk.now_ms()
+		r2 := llm.run_qwen3_verifiable_judge_cached(
+			gpu, m, p2id, model_hash, mut kv, mut rcache,
+			"mkt-1", q_txt, r_txt, ev_txt, 1, 14, bond_amt,
+		)
+		dt2 := clk.now_ms() - t2
+
+		t3 := clk.now_ms()
+		r3 := llm.run_qwen3_verifiable_judge_cached(
+			gpu, m, p2id, model_hash, mut kv, mut rcache,
+			"mkt-no",
+			"Is Paris in Germany?",
+			"",
+			"No. Paris is NOT in Germany. Paris is the capital of France.",
+			0, 14, bond_amt,
+		)
+		dt3 := clk.now_ms() - t3
+
+		// Verify 100% BIT-EXACT trace_root parity between cold prefill and warm RadixPrefixCache!
+		same_root := (r1.honest_trace_root == r2.honest_trace_root)
+		var same_root_i i64 = 0
+		if same_root { same_root_i = 1 }
+		t4 := clk.now_ms()
+		j_reason := llm.qwen3_generate_json_verdict(gpu, m, p2id, id2p, mut kv, mut rcache, q_txt, ev_txt, 64)
+		dt4 := clk.now_ms() - t4
+
+		_ = io.println("[judge-bench] COLD_MS=" + i64_to_str(dt1) + " verdict=" + r1.verdict_str + " yes_bps=" + i64_to_str(r1.yes_score) + " root=" + str_slice(r1.honest_trace_root, 0, 16))
+		_ = io.println("[judge-bench] WARM_CHEAT_MS=" + i64_to_str(dt2) + " verdict=" + r2.verdict_str + " dispute_layer=" + i64_to_str(r2.dispute_layer) + " bisect=" + i64_to_str(r2.bisect_steps) + " slashed=" + r2.slashed_party + " bit_exact_root=" + i64_to_str(same_root_i))
+		_ = io.println("[judge-bench] MARKET_NO_MS=" + i64_to_str(dt3) + " verdict=" + r3.verdict_str + " no_bps=" + i64_to_str(r3.no_score) + " radix_hit_tokens=" + i64_to_str(rcache.total_hits))
+		_ = io.println("[judge-bench] JSON_ORACLE_MS=" + i64_to_str(dt4) + " json=" + j_reason)
+		llm.radix_clear(mut rcache, mut kv)
+		_ = io.println("[judge-bench] FREE_KV=" + i64_to_str(llm.kv_free_blocks(kv)) + "/48")
+		if !same_root || r1.verdict_str != "YES" || r3.verdict_str != "NO" || r2.dispute_layer != 14 || r2.slashed_party != "WORKER_B_SLASHED" || llm.kv_free_blocks(kv) != 48 {
+			_ = io.println("ERROR: judge-worker bench verification failed!")
+			return 1
+		}
+		return 0
+	}
 
 	if once_mode == 1 {
 		t1 := clk.now_ms()
-		res := llm.run_qwen3_verifiable_judge(
-			gpu, m, p2id, model_hash,
+		res := llm.run_qwen3_verifiable_judge_cached(
+			gpu, m, p2id, model_hash, mut kv, mut rcache,
 			"mkt-cli", q_txt, r_txt, ev_txt,
 			cheat, tamper_layer, bond_amt,
 		)
@@ -201,17 +253,18 @@ func main(os OS) i64 {
 			" bisect_steps=" + i64_to_str(res.bisect_steps) +
 			" slashed=" + res.slashed_party)
 		_ = io.println(llm.judge_result_to_json(res))
+		llm.radix_clear(mut rcache, mut kv)
 		return 0
 	}
 
-	// Serve mode: stay warm in RAM for instant /ai/judge/run requests from gnoweb / watchers!
+	// Serve mode: stay warm in RAM with persistent RadixPrefixCache for fast /ai/judge/run & /ai/judge/reason!
 	net := os.net()
 	lfd := net.listen(serve_port)
 	if lfd < 0 {
 		_ = io.println("error: failed to bind judge-worker port " + i64_to_str(serve_port))
 		return 1
 	}
-	_ = io.println("[judge-worker] HTTP listening on http://127.0.0.1:" + i64_to_str(serve_port) + " (POST /ai/judge/run, GET /health)")
+	_ = io.println("[judge-worker] HTTP listening on http://127.0.0.1:" + i64_to_str(serve_port) + " (POST /ai/judge/run, POST /ai/judge/reason, GET /health)")
 
 	var running i64 = 1
 	for running == 1 {
@@ -236,8 +289,23 @@ func main(os OS) i64 {
 				hj := "{\"ok\":true,\"model_id\":\"" + llm.QWEN3_JUDGE_MODEL_ID +
 					"\",\"n_layers\":" + i64_to_str(m.cfg.n_layers) +
 					",\"exec_spec\":\"" + llm.QWEN3_JUDGE_EXEC_SPEC +
-					"\",\"model_hash\":\"" + model_hash + "\"}"
+					"\",\"model_hash\":\"" + model_hash +
+					"\",\"radix_cached_blocks\":" + i64_to_str(rcache.live_blocks) +
+					",\"radix_hit_tokens\":" + i64_to_str(rcache.total_hits) +
+					",\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) + "}"
 				_ = net.write(cfd, http_json_jw(200, hj))
+			} else if path == "/ai/judge/reason" {
+				var src str = body
+				if src == "" { src = query }
+				var rq str = query_get_jw(src, "question")
+				var rev str = query_get_jw(src, "evidence")
+				if rq == "" { rq = q_txt }
+				if rev == "" { rev = ev_txt }
+				t_req := clk.now_ms()
+				j_out := llm.qwen3_generate_json_verdict(gpu, m, p2id, id2p, mut kv, mut rcache, rq, rev, 36)
+				dt_req := clk.now_ms() - t_req
+				_ = io.println("[judge-worker] json-reason ms=" + i64_to_str(dt_req) + " out=" + j_out)
+				_ = net.write(cfd, http_json_jw(200, j_out))
 			} else if path == "/ai/judge/run" {
 				var src str = body
 				if src == "" { src = query }
@@ -257,8 +325,8 @@ func main(os OS) i64 {
 				if bd_s != "" { bd_v = str_to_i64(bd_s) }
 
 				t_req := clk.now_ms()
-				res := llm.run_qwen3_verifiable_judge(
-					gpu, m, p2id, model_hash,
+				res := llm.run_qwen3_verifiable_judge_cached(
+					gpu, m, p2id, model_hash, mut kv, mut rcache,
 					mkt_id, rq, rr, rev,
 					ch_v, tl_v, bd_v,
 				)
@@ -270,6 +338,7 @@ func main(os OS) i64 {
 					" cheat=" + i64_to_str(ch_v) +
 					" dispute_layer=" + i64_to_str(res.dispute_layer) +
 					" slashed=" + res.slashed_party +
+					" radix_hits=" + i64_to_str(rcache.total_hits) +
 					" ms=" + i64_to_str(dt_req))
 				_ = net.write(cfd, http_json_jw(200, llm.judge_result_to_json(res)))
 			} else {
@@ -278,6 +347,7 @@ func main(os OS) i64 {
 		}
 		_ = net.close(cfd)
 	}
+	llm.radix_clear(mut rcache, mut kv)
 	_ = net.close(lfd)
 	return 0
 }

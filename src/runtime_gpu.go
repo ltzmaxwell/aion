@@ -29,6 +29,7 @@ extern int64_t aion_metal_is_available(void);
 extern int64_t aion_metal_sgemm(int64_t m, int64_t n, int64_t k, const float* a, const float* b, float* c, int trans_b);
 extern int64_t aion_metal_bf16_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* w_bf16, float* out);
 extern int64_t aion_metal_q8_0_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out);
+extern int64_t aion_metal_q8_0_matmul(int64_t m, int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out);
 extern int64_t aion_metal_q4_0_matvec(int64_t rows, int64_t cols, const float* x, const uint8_t* qdata, float* out);
 extern int64_t aion_metal_adamw_step(int64_t n, float* w, float* m, float* v, const float* g, float lr, float wd, float b1, float b2, float eps, float bc1, float bc2, float clip_scale);
 static inline int aion_metal_should_dispatch(int64_t flops) {
@@ -281,21 +282,100 @@ static AionSliceF32 aion_cap_gpu_matvec_q8_0(AionCapGPU g, int64_t rows, int64_t
 #endif
     const float* xd = x->data;
     const uint8_t* qd = qdata->data;
-    for (int64_t r = 0; r < rows; r++) {
-        const uint8_t* rp = qd + r * row_bytes;
-        float acc = 0.0f;
-        for (int64_t b = 0; b < nblocks_row; b++) {
-            const uint8_t* bp = rp + b * 34;
-            uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
-            float scale = aion_f16_bits_to_f32(d16);
-            const int8_t* qs = (const int8_t*)(bp + 2);
-            const float* xp = xd + b * 32;
-            float bsum = 0.0f;
-            for (int i = 0; i < 32; i++) bsum += (float)qs[i] * xp[i];
-            acc += scale * bsum;
+    float* od = out->data;
+    // Per-row fixed-order IEEE-754 summation: bit-exact identical across 1 thread vs N threads!
+    void (^row_chunk)(size_t) = ^(size_t cidx) {
+        int64_t r0 = (int64_t)cidx * 32;
+        int64_t r1 = r0 + 32;
+        if (r1 > rows) r1 = rows;
+        for (int64_t r = r0; r < r1; r++) {
+            const uint8_t* rp = qd + r * row_bytes;
+            float acc = 0.0f;
+            for (int64_t b = 0; b < nblocks_row; b++) {
+                const uint8_t* bp = rp + b * 34;
+                uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
+                float scale = aion_f16_bits_to_f32(d16);
+                const int8_t* qs = (const int8_t*)(bp + 2);
+                const float* xp = xd + b * 32;
+                float bsum = 0.0f;
+                for (int i = 0; i < 32; i++) bsum += (float)qs[i] * xp[i];
+                acc += scale * bsum;
+            }
+            od[r] = acc;
         }
-        out->data[r] = acc;
+    };
+    size_t nchunks = (size_t)((rows + 31) / 32);
+#ifdef __APPLE__
+    if (rows >= 256 && cols >= 256) {
+        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row_chunk);
+    } else {
+        for (size_t c = 0; c < nchunks; c++) row_chunk(c);
     }
+#else
+    for (size_t c = 0; c < nchunks; c++) row_chunk(c);
+#endif
+    return out;
+}
+
+// Batched GGUF Q8_0 matrix-matrix multiply: out[m, rows] = x[m, cols] @ Q8_0[rows, cols]^T.
+// Reads each quantized weight row ONCE for all m tokens in strict per-element IEEE-754 order:
+// bit-exact identical to m calls to matvec_q8_0, while cutting RAM bandwidth by m x!
+static AionSliceF32 aion_cap_gpu_matmul_q8_0(AionCapGPU g, int64_t m, int64_t rows, int64_t cols, AionSliceF32 x, AionSliceU8 qdata) {
+    aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
+    if (m <= 0 || rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matmul_q8_0: invalid dimensions");
+    int64_t nblocks_row = cols / 32;
+    int64_t row_bytes = nblocks_row * 34;
+    if (x == NULL || qdata == NULL || x->len < m * cols || qdata->len < rows * row_bytes) {
+        aion_fail("gpu.matmul_q8_0: slice length too small");
+    }
+    if (m == 1) {
+        return aion_cap_gpu_matvec_q8_0(g, rows, cols, x, qdata);
+    }
+    AionSliceF32 out = AionSliceF32_new(m * rows);
+#ifdef AION_USE_METAL
+    if (!aion_gpu_is_deterministic() && aion_metal_is_available() && aion_metal_should_dispatch(m * rows * cols) &&
+        aion_metal_q8_0_matmul(m, rows, cols, x->data, qdata->data, out->data) == 0) {
+        return out;
+    }
+#endif
+    const float* xd = x->data;
+    const uint8_t* qd = qdata->data;
+    float* od = out->data;
+    void (^row_chunk)(size_t) = ^(size_t cidx) {
+        int64_t r0 = (int64_t)cidx * 16;
+        int64_t r1 = r0 + 16;
+        if (r1 > rows) r1 = rows;
+        float* accs = (float*)malloc((size_t)m * sizeof(float));
+        for (int64_t r = r0; r < r1; r++) {
+            const uint8_t* rp = qd + r * row_bytes;
+            for (int64_t t = 0; t < m; t++) accs[t] = 0.0f;
+            for (int64_t b = 0; b < nblocks_row; b++) {
+                const uint8_t* bp = rp + b * 34;
+                uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
+                float scale = aion_f16_bits_to_f32(d16);
+                const int8_t* qs = (const int8_t*)(bp + 2);
+                int64_t col_base = b * 32;
+                for (int64_t t = 0; t < m; t++) {
+                    const float* xp = xd + t * cols + col_base;
+                    float bsum = 0.0f;
+                    for (int i = 0; i < 32; i++) bsum += (float)qs[i] * xp[i];
+                    accs[t] += scale * bsum;
+                }
+            }
+            for (int64_t t = 0; t < m; t++) od[t * rows + r] = accs[t];
+        }
+        free(accs);
+    };
+    size_t nchunks = (size_t)((rows + 15) / 16);
+#ifdef __APPLE__
+    if (rows >= 64) {
+        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row_chunk);
+    } else {
+        for (size_t c = 0; c < nchunks; c++) row_chunk(c);
+    }
+#else
+    for (size_t c = 0; c < nchunks; c++) row_chunk(c);
+#endif
     return out;
 }
 
@@ -317,25 +397,41 @@ static AionSliceF32 aion_cap_gpu_matvec_q4_0(AionCapGPU g, int64_t rows, int64_t
 #endif
     const float* xd = x->data;
     const uint8_t* qd = qdata->data;
-    for (int64_t r = 0; r < rows; r++) {
-        const uint8_t* rp = qd + r * row_bytes;
-        float acc = 0.0f;
-        for (int64_t b = 0; b < nblocks_row; b++) {
-            const uint8_t* bp = rp + b * 18;
-            uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
-            float scale = aion_f16_bits_to_f32(d16);
-            const uint8_t* qs = bp + 2;
-            const float* xp = xd + b * 32;
-            float bsum = 0.0f;
-            for (int i = 0; i < 16; i++) {
-                int lo = (int)(qs[i] & 0x0Fu) - 8;
-                int hi = (int)(qs[i] >> 4) - 8;
-                bsum += (float)lo * xp[i] + (float)hi * xp[i + 16];
+    float* od = out->data;
+    void (^row_chunk)(size_t) = ^(size_t cidx) {
+        int64_t r0 = (int64_t)cidx * 32;
+        int64_t r1 = r0 + 32;
+        if (r1 > rows) r1 = rows;
+        for (int64_t r = r0; r < r1; r++) {
+            const uint8_t* rp = qd + r * row_bytes;
+            float acc = 0.0f;
+            for (int64_t b = 0; b < nblocks_row; b++) {
+                const uint8_t* bp = rp + b * 18;
+                uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
+                float scale = aion_f16_bits_to_f32(d16);
+                const uint8_t* qs = bp + 2;
+                const float* xp = xd + b * 32;
+                float bsum = 0.0f;
+                for (int i = 0; i < 16; i++) {
+                    int lo = (int)(qs[i] & 0x0Fu) - 8;
+                    int hi = (int)(qs[i] >> 4) - 8;
+                    bsum += (float)lo * xp[i] + (float)hi * xp[i + 16];
+                }
+                acc += scale * bsum;
             }
-            acc += scale * bsum;
+            od[r] = acc;
         }
-        out->data[r] = acc;
+    };
+    size_t nchunks = (size_t)((rows + 31) / 32);
+#ifdef __APPLE__
+    if (rows >= 256 && cols >= 256) {
+        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row_chunk);
+    } else {
+        for (size_t c = 0; c < nchunks; c++) row_chunk(c);
     }
+#else
+    for (size_t c = 0; c < nchunks; c++) row_chunk(c);
+#endif
     return out;
 }
 
