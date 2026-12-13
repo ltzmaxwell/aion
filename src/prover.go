@@ -129,6 +129,30 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 		return lin{}, false
 	case *CallExpr: // result atom of a composed (certified) call, or len(x), or old(x)
 		if x.Callee == "old" && len(x.Args) == 1 {
+			if ce, ok := x.Args[0].Expr.(*CallExpr); ok && ce.Callee == "len" && len(ce.Args) == 1 {
+				if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 {
+					k := "old:len(" + id.Name + ")"
+					if l, ok3 := env[k]; ok3 {
+						return l, true
+					}
+					if l, ok3 := env["len("+id.Name+")"]; ok3 {
+						return l, true
+					}
+					return lin{}, false
+				}
+				if fe, ok2 := ce.Args[0].Expr.(*FieldExpr); ok2 {
+					if id, ok3 := fe.X.(*IdentExpr); ok3 {
+						k := "old:len(" + id.Name + "." + fe.Field + ")"
+						if l, ok4 := env[k]; ok4 {
+							return l, true
+						}
+						if l, ok4 := env["len("+id.Name+"."+fe.Field+")"]; ok4 {
+							return l, true
+						}
+						return lin{}, false
+					}
+				}
+			}
 			if fe, ok := x.Args[0].Expr.(*FieldExpr); ok {
 				if id, ok := fe.X.(*IdentExpr); ok {
 					k := "old:" + id.Name + "." + fe.Field
@@ -2642,18 +2666,6 @@ func (p *prover) calls(e Expr) {
 				sub = p.argSub(x, callee)
 			}
 			p.checkCall(x, callee)
-			if p.diag == nil {
-				hasEns := false
-				for _, ct := range callee.Contracts {
-					if ct.Kind == "ensures" {
-						hasEns = true
-						break
-					}
-				}
-				if callee.Imported || (callee != p.fn && callee.ExternABI == "" && hasEns) {
-					p.compose(x, callee)
-				}
-			}
 		}
 		for i, a := range x.Args {
 			if id, ok := a.Expr.(*IdentExpr); ok && a.Mode == ModeMut {
@@ -2663,16 +2675,16 @@ func (p *prover) calls(e Expr) {
 					if sd, ok := p.structDeclOf(callee.Params[i].Type); ok {
 						fsum := p.fieldSummaries[callee.Name]
 						for _, fld := range sd.Fields {
-							if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
+							if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
 								p.havocVarLen(id.Name + "." + fld.Name)
 								continue
 							}
-							if fld.Type.Name != "i64" {
+							if !isIntType(fld.Type.Name) && fld.Type.Name != "bool" {
 								continue
 							}
 							cKey := id.Name + "." + fld.Name
 							sKey := callee.Params[i].Name + "." + fld.Name
-							if fsum != nil && sub != nil {
+							if fld.Type.Name == "i64" && fsum != nil && sub != nil {
 								if postL, ok := fsum[sKey]; ok {
 									if resolved, ok := substLin(postL, sub); ok {
 										p.env[cKey] = resolved
@@ -2691,6 +2703,18 @@ func (p *prover) calls(e Expr) {
 			for cv := range p.byRefCaptured {
 				p.env[cv] = p.opaque()
 				p.havocVarLen(cv)
+			}
+		}
+		if callee != nil && p.diag == nil {
+			hasEns := false
+			for _, ct := range callee.Contracts {
+				if ct.Kind == "ensures" {
+					hasEns = true
+					break
+				}
+			}
+			if callee.Imported || (callee != p.fn && callee.ExternABI == "" && hasEns) {
+				p.compose(x, callee, sub)
 			}
 		}
 	}
@@ -2738,10 +2762,22 @@ func callKey(x *CallExpr) string { return fmt.Sprintf("call@%p", x) }
 func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 	sub := map[string]lin{}
 	for i, prm := range callee.Params {
-		if sd, ok := p.structs[prm.Type.Name]; ok {
+		if sd, ok := p.structDeclOf(prm.Type); ok {
 			if id, ok := x.Args[i].Expr.(*IdentExpr); ok {
 				for _, fld := range sd.Fields {
-					if fld.Type.Name != "i64" {
+					if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+						lk := "len(" + id.Name + "." + fld.Name + ")"
+						if l, okL := p.env[lk]; okL {
+							addFact(p.bx, &p.facts, cons{l, ">="})
+							sub["len("+prm.Name+"."+fld.Name+")"] = l
+						} else {
+							v := p.opaque()
+							addFact(p.bx, &p.facts, cons{v, ">="})
+							sub["len("+prm.Name+"."+fld.Name+")"] = v
+						}
+						continue
+					}
+					if !isIntType(fld.Type.Name) && fld.Type.Name != "bool" {
 						continue
 					}
 					if l, ok := p.env[id.Name+"."+fld.Name]; ok {
@@ -2753,7 +2789,7 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 			}
 			continue
 		}
-		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+		if prm.Type.Name == "Slice" || prm.Type.Name == "str" || prm.Type.Name == "Map" || prm.Type.Name == "Tensor" {
 			if id, ok := x.Args[i].Expr.(*IdentExpr); ok {
 				k := "len(" + id.Name + ")"
 				if l, ok2 := p.env[k]; ok2 {
@@ -2763,6 +2799,18 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 					v := p.opaque()
 					addFact(p.bx, &p.facts, cons{v, ">="})
 					sub["len("+prm.Name+")"] = v
+				}
+			} else if fe, ok := x.Args[i].Expr.(*FieldExpr); ok {
+				if id, ok2 := fe.X.(*IdentExpr); ok2 {
+					k := "len(" + id.Name + "." + fe.Field + ")"
+					if l, ok3 := p.env[k]; ok3 {
+						addFact(p.bx, &p.facts, cons{l, ">="})
+						sub["len("+prm.Name+")"] = l
+					} else {
+						v := p.opaque()
+						addFact(p.bx, &p.facts, cons{v, ">="})
+						sub["len("+prm.Name+")"] = v
+					}
 				}
 			} else {
 				v := p.opaque()
@@ -2779,18 +2827,91 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 	return sub
 }
 
-// compose names the result of a certified call and assumes the callee's
-// `ensures` (args substituted, pre-state for old(mut) and opaque post-state for bare mut) about it.
-func (p *prover) compose(x *CallExpr, callee *FnDecl) {
+// compose names the result of a certified call and assumes the callee's `ensures`
+// using pre-call arg values (preSub) for `old(...)` and post-call values for bare `mut` params,
+// their lengths, and their struct fields.
+func (p *prover) compose(x *CallExpr, callee *FnDecl, preSub map[string]lin) {
 	if len(x.Args) != len(callee.Params) || callee.RetType.Name != "i64" {
 		return
 	}
-	sub := p.argSub(x, callee)
-	for _, prm := range callee.Params {
-		if prm.Mode == ModeMut {
-			if pre, ok := sub[prm.Name]; ok {
-				sub["old:"+prm.Name] = pre
+	sub := cloneEnv(preSub)
+	if sub == nil {
+		sub = p.argSub(x, callee)
+	}
+	for i, prm := range callee.Params {
+		if prm.Mode != ModeMut && x.Args[i].Mode != ModeMut {
+			continue
+		}
+		var argName string
+		if id, ok := x.Args[i].Expr.(*IdentExpr); ok {
+			argName = id.Name
+		} else if fe, ok := x.Args[i].Expr.(*FieldExpr); ok {
+			if id, ok2 := fe.X.(*IdentExpr); ok2 {
+				argName = id.Name + "." + fe.Field
+			}
+		}
+		if pre, ok := sub[prm.Name]; ok {
+			sub["old:"+prm.Name] = pre
+			if argName != "" {
+				if post, okP := p.env[argName]; okP {
+					sub[prm.Name] = post
+				} else {
+					sub[prm.Name] = p.opaque()
+				}
+			} else {
 				sub[prm.Name] = p.opaque()
+			}
+		}
+		if preLen, ok := sub["len("+prm.Name+")"]; ok {
+			sub["old:len("+prm.Name+")"] = preLen
+			if argName != "" {
+				if postLen, okP := p.env["len("+argName+")"]; okP {
+					addFact(p.bx, &p.facts, cons{postLen, ">="})
+					sub["len("+prm.Name+")"] = postLen
+				} else {
+					v := p.opaque()
+					addFact(p.bx, &p.facts, cons{v, ">="})
+					sub["len("+prm.Name+")"] = v
+				}
+			} else {
+				v := p.opaque()
+				addFact(p.bx, &p.facts, cons{v, ">="})
+				sub["len("+prm.Name+")"] = v
+			}
+		}
+		if sd, ok := p.structDeclOf(prm.Type); ok {
+			for _, fld := range sd.Fields {
+				fk := prm.Name + "." + fld.Name
+				if preF, okF := sub[fk]; okF {
+					sub["old:"+fk] = preF
+					if argName != "" {
+						if postF, okP := p.env[argName+"."+fld.Name]; okP {
+							sub[fk] = postF
+						} else {
+							sub[fk] = p.opaque()
+						}
+					} else {
+						sub[fk] = p.opaque()
+					}
+				}
+				flk := "len(" + fk + ")"
+				if preFL, okFL := sub[flk]; okFL {
+					sub["old:"+flk] = preFL
+					if argName != "" {
+						if postFL, okP := p.env["len("+argName+"."+fld.Name+")"]; okP {
+							addFact(p.bx, &p.facts, cons{postFL, ">="})
+							sub[flk] = postFL
+						} else {
+							v := p.opaque()
+							addFact(p.bx, &p.facts, cons{v, ">="})
+							sub[flk] = v
+						}
+					} else {
+						v := p.opaque()
+						addFact(p.bx, &p.facts, cons{v, ">="})
+						sub[flk] = v
+					}
+				}
 			}
 		}
 	}

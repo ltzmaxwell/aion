@@ -1,0 +1,21 @@
+package main
+
+func grow(mut s []i64) i64
+    ensures result == len(s)
+{
+    push(mut s, 1)
+    push(mut s, 1)
+    push(mut s, 1)
+    return len(s)
+}
+
+func main() i64 {
+    var a = make([]i64, 4)
+    r := grow(mut a)
+    proof_assert(r == 4)
+    var c = make([]i64, 5)
+    c[r] = 99
+    print_i64(r)
+    print_str("\n")
+    return 0
+}

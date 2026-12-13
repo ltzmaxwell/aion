@@ -643,6 +643,9 @@ func TestEvalProverRegressions(t *testing.T) {
 		// Task 1.1: stale len(x) and len(s.items)
 		{"eval/tests/fail_prover_1_1_call_slice.ao", false, "out of bounds"},
 		{"eval/tests/fail_prover_1_1_field_slice.ao", false, "out of bounds"},
+		// Task 1.2: caller trusting callee ensures with pre-call mut arg values
+		{"eval/tests/fail_prover_1_2_mut_slice_len.ao", true, ""},
+		{"eval/tests/fail_prover_1_2_mut_field_stale.ao", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(filepath.Base(tc.file), func(t *testing.T) {
