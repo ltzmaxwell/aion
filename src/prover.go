@@ -1490,6 +1490,46 @@ func (p *prover) paramTypes(fn *FnDecl) map[string]string {
 	return vt
 }
 
+func intLitFitsType(val int64, ty string) bool {
+	switch ty {
+	case "i8":
+		return val >= -128 && val <= 127
+	case "u8":
+		return val >= 0 && val <= 255
+	case "i16":
+		return val >= -32768 && val <= 32767
+	case "u16":
+		return val >= 0 && val <= 65535
+	case "i32":
+		return val >= -2147483648 && val <= 2147483647
+	case "u32":
+		return val >= 0 && val <= 4294967295
+	case "u64":
+		return val >= 0
+	case "i64":
+		return true
+	}
+	return false
+}
+
+func isNarrowOrUnsignedInt(ty string) bool {
+	switch ty {
+	case "i8", "i16", "i32", "u8", "u16", "u32", "u64":
+		return true
+	}
+	return false
+}
+
+func unifyBinIntType(lt, rt string, left, right Expr) string {
+	if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+		return lt
+	}
+	if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+		return rt
+	}
+	return unifyIntType(lt, rt)
+}
+
 func unifyIntType(a, b string) string {
 	if a == "" || b == "" {
 		return ""
@@ -1524,7 +1564,7 @@ func (p *prover) exprIntType(e Expr) string {
 	case *BinaryExpr:
 		switch x.Op {
 		case "+", "-", "*", "/", "%":
-			return unifyIntType(p.exprIntType(x.Left), p.exprIntType(x.Right))
+			return unifyBinIntType(p.exprIntType(x.Left), p.exprIntType(x.Right), x.Left, x.Right)
 		case "&", "|", "^", "<<", ">>":
 			lt := p.exprIntType(x.Left)
 			if lt == "u64" {
@@ -1619,27 +1659,29 @@ func (p *prover) walkScoped(stmts []Stmt, extraShadow ...string) bool {
 	savedVT := cloneVarTypes(p.varTypes)
 	ended := p.walk(stmts)
 	for nm := range decls {
-		if v, ok := savedEnv[nm]; ok {
-			p.env[nm] = v
-		} else {
-			delete(p.env, nm)
+		dotPrefix := nm + "."
+		lenDotPrefix := "len(" + nm + "."
+		sliceDotPrefix := "slice:" + nm + "."
+		// Delete any keys added for nm or its fields/lengths inside the inner scope.
+		for k := range p.env {
+			if k == nm || k == "len("+nm+")" || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, lenDotPrefix) {
+				delete(p.env, k)
+			}
 		}
-		lk := "len(" + nm + ")"
-		if lv, ok := savedEnv[lk]; ok {
-			p.env[lk] = lv
-		} else {
-			delete(p.env, lk)
+		for k, v := range savedEnv {
+			if k == nm || k == "len("+nm+")" || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, lenDotPrefix) {
+				p.env[k] = v
+			}
 		}
-		if tv, ok := savedVT[nm]; ok {
-			p.varTypes[nm] = tv
-		} else {
-			delete(p.varTypes, nm)
+		for k := range p.varTypes {
+			if k == nm || k == "slice:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+				delete(p.varTypes, k)
+			}
 		}
-		sk := "slice:" + nm
-		if sv, ok := savedVT[sk]; ok {
-			p.varTypes[sk] = sv
-		} else {
-			delete(p.varTypes, sk)
+		for k, v := range savedVT {
+			if k == nm || k == "slice:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+				p.varTypes[k] = v
+			}
 		}
 	}
 	return ended
@@ -1739,7 +1781,7 @@ func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
 			}
 			return
 		}
-		if c.Callee == "append" && len(c.Args) >= 2 {
+		if c.Callee == "append" && len(c.Args) == 2 {
 			if id, okId := c.Args[0].Expr.(*IdentExpr); okId {
 				if elem, okE := p.varTypes["slice:"+id.Name]; okE {
 					p.varTypes["slice:"+name] = elem
@@ -1822,6 +1864,16 @@ func isWideningIntCast(srcTy, dstTy string) bool {
 		return false
 	}
 	return slo.Cmp(dlo) >= 0 && shi.Cmp(dhi) <= 0
+}
+
+func (p *prover) linFitsIntType(l lin, dstTy string) bool {
+	dlo, dhi, _, okD := intTypeBigBounds(dstTy)
+	if !okD {
+		return false
+	}
+	bb := buildBigBox(p.bx, p.facts, p.varTypes)
+	lo, hi, loInf, hiInf := bigLinRange(l, bb, p.varTypes)
+	return !loInf && !hiInf && lo.Cmp(dlo) >= 0 && hi.Cmp(dhi) <= 0
 }
 
 // linearizeChecked maps e to a linear form recursively, treating an integer type cast
@@ -1971,7 +2023,20 @@ func (p *prover) walk(stmts []Stmt) bool {
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			p.calls(s.Init)
+			initTy := p.exprIntType(s.Init)
 			p.bind(s.Name, s.Init)
+			if s.Type != nil && isIntType(s.Type.Name) {
+				p.varTypes[s.Name] = s.Type.Name
+				if initTy != "" && initTy != s.Type.Name && !isWideningIntCast(initTy, s.Type.Name) {
+					if l, okL := p.env[s.Name]; !okL || !p.linFitsIntType(l, s.Type.Name) {
+						v := p.opaque()
+						for atom := range v.c {
+							addIntTypeBounds(p.bx, &p.facts, atom, s.Type.Name)
+						}
+						p.env[s.Name] = v
+					}
+				}
+			}
 			p.bindSliceLen(s.Name, s.Init, s.Type)
 			if sl, ok := s.Init.(*StructLitExpr); ok {
 				if sd, ok := p.structs[sl.TypeName]; ok {

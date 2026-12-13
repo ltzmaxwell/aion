@@ -1,0 +1,14 @@
+package main
+
+func inc(x u8) u8 {
+    y := x + 1
+    return y
+}
+
+func main() i64 {
+    var x u8 = u8(255)
+    z := inc(x)
+    print_i64(i64(z))
+    print_str("\n")
+    return 0
+}

@@ -1,0 +1,15 @@
+package main
+
+func main() i64 {
+    var x u8 = u8(255)
+    var y u8 = x + 45
+    var w i64 = i64(y)
+    proof_assert(w == 300)
+    var xs = make([]i64, 50)
+    var ys = make([]i64, 301)
+    ys[w] = 7
+    print_i64(xs[w - 256])
+    print_i64(w)
+    print_str("\n")
+    return 0
+}

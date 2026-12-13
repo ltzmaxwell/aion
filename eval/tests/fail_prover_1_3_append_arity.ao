@@ -1,0 +1,10 @@
+package main
+
+func main() i64 {
+    var a = make([]i64, 2)
+    var b = append(a, 1, 2, 3)
+    proof_assert(len(b) == 3)
+    print_i64(len(b))
+    print_str("\n")
+    return 0
+}

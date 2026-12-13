@@ -646,6 +646,12 @@ func TestEvalProverRegressions(t *testing.T) {
 		// Task 1.2: caller trusting callee ensures with pre-call mut arg values
 		{"eval/tests/fail_prover_1_2_mut_slice_len.ao", true, ""},
 		{"eval/tests/fail_prover_1_2_mut_field_stale.ao", true, ""},
+		// Task 1.3: block-shadowed struct fields, append arity, narrow int + literal overflow
+		{"eval/tests/fail_prover_1_3_region_shadow.ao", true, ""},
+		{"eval/tests/fail_prover_1_3_append_arity.ao", true, ""},
+		{"eval/tests/fail_prover_1_3_u8_lit.ao", false, "integer overflow"},
+		{"eval/tests/fail_prover_1_3_u8_ret.ao", false, "integer overflow"},
+		{"eval/tests/fail_prover_1_3_u8_overflow_oob.ao", false, "integer overflow"},
 	}
 	for _, tc := range cases {
 		t.Run(filepath.Base(tc.file), func(t *testing.T) {

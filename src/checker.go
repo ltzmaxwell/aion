@@ -2581,19 +2581,19 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		case "make_slice_str", "slice_str", "dir_list":
 			return TypeRef{Name: "Slice", DType: "str", Span: ex.Span}, nil
 		case "append":
-			if len(argTypes) >= 2 {
-				if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, "append"); err != nil {
-					return TypeRef{}, err
-				}
+			if len(argTypes) != 2 {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: fmt.Sprintf("append expects 2 arguments (slice, value), got %d", len(argTypes))}
 			}
-			if len(argTypes) >= 2 && argTypes[0].Name == "Slice" {
+			if err := c.checkNotScopedEscape(argTypes[1], args[1].Span, "append"); err != nil {
+				return TypeRef{}, err
+			}
+			if argTypes[0].Name == "Slice" {
 				if err := c.checkIfaceSatisfied(argTypes[1], argTypes[0].DType, args[1].Span); err != nil {
 					return TypeRef{}, err
 				}
 			}
-			if len(argTypes) >= 1 {
-				return argTypes[0], nil
-			}
+			return argTypes[0], nil
 			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
 		case "push":
 			if len(args) >= 1 {
