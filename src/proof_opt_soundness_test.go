@@ -599,3 +599,54 @@ func main(os OS) i64 {
 		t.Fatalf("file was written despite --dir-ro before --allow-caps=io,dir!")
 	}
 }
+
+// assertEvalProverFail verifies a regression test under eval/tests/:
+// - if wantReject is true, checking/proving must reject with a diagnostic (not "proven");
+// - otherwise, running BOTH with proof-opt enabled and --no-proof-opt must trap with wantTrap.
+func assertEvalProverFail(t *testing.T, relPath string, wantReject bool, wantTrap string) {
+	t.Helper()
+	full := filepath.Join("..", relPath)
+	raw, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatalf("read %s: %v", full, err)
+	}
+	if wantReject {
+		u, diag, err := loadUnit(full, nil)
+		if err != nil {
+			t.Fatalf("load %s: %v", full, err)
+		}
+		if diag != nil {
+			return
+		}
+		if d := checkFile(u.File); d != nil {
+			return
+		}
+		obs, pd := proveFile(u.File)
+		if pd != nil {
+			return
+		}
+		if certFor(u, obs).Status == "proven" {
+			t.Fatalf("%s: expected compile/prove rejection (not proven), got proven with %d obligations", relPath, len(obs))
+		}
+		return
+	}
+	assertTrapsBothModes(t, string(raw), wantTrap)
+}
+
+// Phase 1 prover soundness regressions under eval/tests/.
+func TestEvalProverRegressions(t *testing.T) {
+	cases := []struct {
+		file       string
+		wantReject bool
+		wantTrap   string
+	}{
+		// Task 1.1: stale len(x) and len(s.items)
+		{"eval/tests/fail_prover_1_1_call_slice.ao", false, "out of bounds"},
+		{"eval/tests/fail_prover_1_1_field_slice.ao", false, "out of bounds"},
+	}
+	for _, tc := range cases {
+		t.Run(filepath.Base(tc.file), func(t *testing.T) {
+			assertEvalProverFail(t, tc.file, tc.wantReject, tc.wantTrap)
+		})
+	}
+}

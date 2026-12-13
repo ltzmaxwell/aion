@@ -1,0 +1,18 @@
+package main
+
+func mk(k i64) []i64 {
+    var a = make([]i64, k)
+    return a
+}
+
+func main() i64 {
+    var xs = mk(1000000)
+    n := len(xs)
+    xs = mk(2)
+    if n > 5 {
+        xs[n - 1] = 4242
+        print_i64(xs[n - 1])
+    }
+    print_str("\n")
+    return 0
+}

@@ -153,7 +153,7 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 				if l, ok2 := env[k]; ok2 {
 					return l, true
 				}
-				return linVar(k), true
+				return lin{}, false
 			}
 			if fe, ok := x.Args[0].Expr.(*FieldExpr); ok {
 				if base, ok2 := fe.X.(*IdentExpr); ok2 {
@@ -161,7 +161,7 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 					if l, ok3 := env[k]; ok3 {
 						return l, true
 					}
-					return linVar(k), true
+					return lin{}, false
 				}
 			}
 		}
@@ -943,7 +943,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 	env := map[string]lin{}
 	for _, prm := range fn.Params {
 		env[prm.Name] = linVar(prm.Name)
-		if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+		if prm.Type.Name == "Slice" || prm.Type.Name == "str" || prm.Type.Name == "Map" || prm.Type.Name == "Tensor" {
 			k := "len(" + prm.Name + ")"
 			env[k] = linVar(k)
 		}
@@ -953,7 +953,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 					k := prm.Name + "." + fld.Name
 					env[k] = linVar(k)
 				}
-				if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
+				if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
 					k := "len(" + prm.Name + "." + fld.Name + ")"
 					env[k] = linVar(k)
 				}
@@ -1537,13 +1537,9 @@ func (p *prover) exprIntType(e Expr) string {
 
 func (p *prover) havocVarLen(name string) {
 	k := "len(" + name + ")"
-	_, hasEnv := p.env[k]
-	_, isSlice := p.varTypes["slice:"+name]
-	if hasEnv || isSlice {
-		v := p.opaque()
-		addFact(p.bx, &p.facts, cons{v, ">="})
-		p.env[k] = v
-	}
+	v := p.opaque()
+	addFact(p.bx, &p.facts, cons{v, ">="})
+	p.env[k] = v
 	// Also havoc any struct field lengths belonging to `name`.
 	prefix := "len(" + name + "."
 	for ek := range p.env {
@@ -1767,7 +1763,8 @@ func (p *prover) checkBoundsElision(node any, base string, baseExpr Expr, idxExp
 	}
 	lenLin, okLen := p.env[lenKey]
 	if !okLen {
-		lenLin = linVar(lenKey)
+		p.elisions.recordBounds(node, false)
+		return
 	}
 	idxLin, okIdx := p.linearizeChecked(idxExpr)
 	if !okIdx {
@@ -1969,6 +1966,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 						}
 						if fname != "" {
 							p.bind(s.Name+"."+fname, fld.Value)
+							p.bindSliceLen(s.Name+"."+fname, fld.Value, nil)
 						}
 					}
 				}
@@ -1987,7 +1985,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 		case *FieldAssignStmt:
 			p.calls(s.Value)
 			p.bind(s.Base+"."+s.Field, s.Value)
-			p.havocVarLen(s.Base + "." + s.Field)
+			p.bindSliceLen(s.Base+"."+s.Field, s.Value, nil)
 		case *IndexAssignStmt:
 			p.calls(s.Index)
 			for _, e := range s.Rest {
@@ -2762,8 +2760,9 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 					addFact(p.bx, &p.facts, cons{l, ">="})
 					sub["len("+prm.Name+")"] = l
 				} else {
-					addFact(p.bx, &p.facts, cons{linVar(k), ">="})
-					sub["len("+prm.Name+")"] = linVar(k)
+					v := p.opaque()
+					addFact(p.bx, &p.facts, cons{v, ">="})
+					sub["len("+prm.Name+")"] = v
 				}
 			} else {
 				v := p.opaque()
