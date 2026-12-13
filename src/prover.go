@@ -1476,6 +1476,7 @@ func (p *prover) paramTypes(fn *FnDecl) map[string]string {
 			vt["slice:"+prm.Name] = "str"
 		}
 		if sd, ok := p.structDeclOf(prm.Type); ok {
+			vt["struct:"+prm.Name] = sd.Name
 			for _, fld := range sd.Fields {
 				if isIntType(fld.Type.Name) {
 					vt[prm.Name+"."+fld.Name] = fld.Type.Name
@@ -1613,6 +1614,84 @@ func (p *prover) havocVarLen(name string) {
 			p.env[ek] = fv
 		}
 	}
+}
+
+func (p *prover) freshOpaqueForKey(k string) lin {
+	v := p.opaque()
+	if ty, ok := p.varTypes[k]; ok && isIntType(ty) {
+		for atom := range v.c {
+			addIntTypeBounds(p.bx, &p.facts, atom, ty)
+		}
+	}
+	return v
+}
+
+// havocSubfields forgets every fact about any struct field or field length under `name`.
+func (p *prover) havocSubfields(name string) {
+	dotPrefix := name + "."
+	for ek := range p.env {
+		if strings.HasPrefix(ek, dotPrefix) {
+			p.env[ek] = p.freshOpaqueForKey(ek)
+		}
+	}
+	lenDotPrefix := "len(" + name + "."
+	for ek := range p.env {
+		if strings.HasPrefix(ek, lenDotPrefix) {
+			fv := p.opaque()
+			addFact(p.bx, &p.facts, cons{fv, ">="})
+			p.env[ek] = fv
+		}
+	}
+	if sname, ok := p.varTypes["struct:"+name]; ok {
+		if sd, okS := p.structs[sname]; okS {
+			for _, fld := range sd.Fields {
+				fk := name + "." + fld.Name
+				if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+					fv := p.opaque()
+					addFact(p.bx, &p.facts, cons{fv, ">="})
+					p.env["len("+fk+")"] = fv
+				} else if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
+					p.env[fk] = p.freshOpaqueForKey(fk)
+				}
+			}
+		}
+	}
+}
+
+// withMutTargetKey returns the most specific target key mutated by `with mut v := target`:
+// - `a` -> "a" (havocs `a` and all `a.*` subfields)
+// - `s.field` -> "s.field" (havocs `s.field`, `len(s.field)`, and `s.field.*`, preserving disjoint sibling fields)
+// - `s.field[i]` -> "s.field"
+// - fallback -> rootIdent(target).Name
+func withMutTargetKey(e Expr) string {
+	switch t := e.(type) {
+	case *IdentExpr:
+		return t.Name
+	case *FieldExpr:
+		if id, ok := t.X.(*IdentExpr); ok {
+			return id.Name + "." + t.Field
+		}
+	case *IndexExpr:
+		if t.BaseExpr != nil {
+			if k := withMutTargetKey(t.BaseExpr); k != "" {
+				return k
+			}
+		} else if t.Base != "" {
+			return t.Base
+		}
+	}
+	if rid := rootIdent(e); rid != nil {
+		return rid.Name
+	}
+	return ""
+}
+
+// havocTarget implements the general soundness rule: any write or `mut` pass of `name`
+// forgets every fact about `name`, its length, and all of its struct fields and field lengths.
+func (p *prover) havocTarget(name string) {
+	p.env[name] = p.freshOpaqueForKey(name)
+	p.havocVarLen(name)
+	p.havocSubfields(name)
 }
 
 func cloneVarTypes(vt map[string]string) map[string]string {
@@ -2040,6 +2119,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.bindSliceLen(s.Name, s.Init, s.Type)
 			if sl, ok := s.Init.(*StructLitExpr); ok {
 				if sd, ok := p.structs[sl.TypeName]; ok {
+					p.varTypes["struct:"+s.Name] = sl.TypeName
 					for _, fld := range sd.Fields {
 						if isIntType(fld.Type.Name) {
 							p.varTypes[s.Name+"."+fld.Name] = fld.Type.Name
@@ -2060,6 +2140,9 @@ func (p *prover) walk(stmts []Stmt) bool {
 					}
 				}
 			} else if id, ok := s.Init.(*IdentExpr); ok {
+				if sn, okS := p.varTypes["struct:"+id.Name]; okS {
+					p.varTypes["struct:"+s.Name] = sn
+				}
 				prefix := id.Name + "."
 				for k, v := range cloneEnv(p.env) {
 					if strings.HasPrefix(k, prefix) {
@@ -2069,12 +2152,48 @@ func (p *prover) walk(stmts []Stmt) bool {
 			}
 		case *AssignStmt:
 			p.calls(s.Value)
+			p.havocSubfields(s.Name)
 			p.bind(s.Name, s.Value)
 			p.bindSliceLen(s.Name, s.Value, nil)
+			if sl, ok := s.Value.(*StructLitExpr); ok {
+				if sd, ok := p.structs[sl.TypeName]; ok {
+					p.varTypes["struct:"+s.Name] = sl.TypeName
+					for _, fld := range sd.Fields {
+						if isIntType(fld.Type.Name) {
+							p.varTypes[s.Name+"."+fld.Name] = fld.Type.Name
+						}
+						if fld.Type.Name == "i64" {
+							p.env[s.Name+"."+fld.Name] = linConst(0)
+						}
+					}
+					for i, fld := range sl.Fields {
+						fname := fld.Name
+						if fname == "" && i < len(sd.Fields) {
+							fname = sd.Fields[i].Name
+						}
+						if fname != "" {
+							p.bind(s.Name+"."+fname, fld.Value)
+							p.bindSliceLen(s.Name+"."+fname, fld.Value, nil)
+						}
+					}
+				}
+			} else if id, ok := s.Value.(*IdentExpr); ok {
+				if sn, okS := p.varTypes["struct:"+id.Name]; okS {
+					p.varTypes["struct:"+s.Name] = sn
+				}
+				prefix := id.Name + "."
+				for k, v := range cloneEnv(p.env) {
+					if strings.HasPrefix(k, prefix) {
+						p.env[s.Name+"."+strings.TrimPrefix(k, prefix)] = v
+					}
+				}
+			}
 		case *FieldAssignStmt:
 			p.calls(s.Value)
-			p.bind(s.Base+"."+s.Field, s.Value)
-			p.bindSliceLen(s.Base+"."+s.Field, s.Value, nil)
+			fk := s.Base + "." + s.Field
+			p.havocSubfields(fk)
+			p.bind(fk, s.Value)
+			p.bindSliceLen(fk, s.Value, nil)
 		case *IndexAssignStmt:
 			p.calls(s.Index)
 			for _, e := range s.Rest {
@@ -2090,16 +2209,14 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.calls(s.Init)
 			for _, nm := range s.Names {
 				if nm != "_" {
-					p.env[nm] = p.opaque()
-					p.havocVarLen(nm)
+					p.havocTarget(nm)
 				}
 			}
 		case *MultiAssignStmt:
 			p.calls(s.Init)
 			for _, nm := range s.Names {
 				if nm != "_" {
-					p.env[nm] = p.opaque()
-					p.havocVarLen(nm)
+					p.havocTarget(nm)
 				}
 			}
 		case *DeferStmt:
@@ -2128,9 +2245,8 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.calls(s.Target)
 			p.walkScoped(s.Body, s.Name)
 			if s.IsMut {
-				if rid := rootIdent(s.Target); rid != nil {
-					p.env[rid.Name] = p.opaque()
-					p.havocVarLen(rid.Name)
+				if k := withMutTargetKey(s.Target); k != "" {
+					p.havocTarget(k)
 				}
 			}
 		case *BreakStmt:
@@ -2323,13 +2439,31 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	collectUnsafeMutVars(s.Then, mod)
 	collectUnsafeMutVars(s.Else, mod)
 	// Exclude purely local variables declared in a branch that do not exist in origEnv.
-	modNames := make([]string, 0, len(mod))
+	// Expand modified root variables to include all existing struct subfields (e.g. a -> a.n).
+	modExpanded := map[string]bool{}
 	for v := range mod {
 		if _, existed := origEnv[v]; existed {
-			modNames = append(modNames, v)
+			modExpanded[v] = true
 		} else if _, existedLen := origEnv["len("+v+")"]; existedLen {
-			modNames = append(modNames, v)
+			modExpanded[v] = true
 		}
+		dotPrefix := v + "."
+		for ek := range origEnv {
+			if strings.HasPrefix(ek, dotPrefix) {
+				modExpanded[ek] = true
+			}
+		}
+		lenDotPrefix := "len(" + v + "."
+		for ek := range origEnv {
+			if strings.HasPrefix(ek, lenDotPrefix) {
+				inner := strings.TrimSuffix(strings.TrimPrefix(ek, "len("), ")")
+				modExpanded[inner] = true
+			}
+		}
+	}
+	modNames := make([]string, 0, len(modExpanded))
+	for v := range modExpanded {
+		modNames = append(modNames, v)
 	}
 	sort.Strings(modNames)
 	for _, v := range modNames {
@@ -2391,8 +2525,8 @@ func collectAssigned(stmts []Stmt, out map[string]bool) {
 			}
 		case *WithStmt:
 			if s.IsMut {
-				if rid := rootIdent(s.Target); rid != nil {
-					out[rid.Name] = true
+				if k := withMutTargetKey(s.Target); k != "" {
+					out[k] = true
 				}
 			}
 			collectAssigned(s.Body, out)
@@ -2470,8 +2604,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
 	for _, v := range modNames {
-		p.env[v] = p.opaque()
-		p.havocVarLen(v)
+		p.havocTarget(v)
 	}
 	if cs, ok := constraints(s.Cond, p.env); ok {
 		for _, c := range cs {
@@ -2529,12 +2662,11 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 		p.elisions.recordInvariant(s, invIdx, true)
 	}
 
-	// 3. Post-loop state: fresh symbolic values for modified vars (including slice lengths!)
+	// 3. Post-loop state: fresh symbolic values for modified vars (including slice lengths and struct fields!)
 	// satisfying invariants, and !cond ONLY when the loop cannot exit via break.
 	p.bx, p.facts, p.env = origBx, origFacts, origEnv
 	for _, v := range modNames {
-		p.env[v] = p.opaque()
-		p.havocVarLen(v)
+		p.havocTarget(v)
 	}
 	for _, inv := range s.Invariants {
 		if cs, ok := constraints(inv.Expr, p.env); ok {
@@ -2557,7 +2689,7 @@ func (p *prover) branch(blocks ...[]Stmt) {
 	savedBx, savedFacts, savedEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
 	for _, b := range blocks {
 		p.bx, p.facts, p.env = cloneBox(savedBx), cloneFacts(savedFacts), cloneEnv(savedEnv)
-		p.walk(b)
+		p.walkScoped(b)
 	}
 	p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
 	for _, b := range blocks {
@@ -2569,32 +2701,26 @@ func (p *prover) havoc(stmts []Stmt) {
 	unsafeMut := map[string]bool{}
 	collectUnsafeMutVars(stmts, unsafeMut)
 	for v := range unsafeMut {
-		p.env[v] = p.opaque()
-		p.havocVarLen(v)
+		p.havocTarget(v)
 	}
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *AssignStmt:
-			p.env[s.Name] = p.opaque()
-			p.havocVarLen(s.Name)
+			p.havocTarget(s.Name)
 		case *FieldAssignStmt:
-			p.env[s.Base+"."+s.Field] = p.opaque()
-			p.havocVarLen(s.Base + "." + s.Field)
+			p.havocTarget(s.Base + "." + s.Field)
 		case *VarDeclStmt:
-			p.env[s.Name] = p.opaque()
-			p.havocVarLen(s.Name)
+			p.havocTarget(s.Name)
 		case *MultiVarDeclStmt:
 			for _, nm := range s.Names {
 				if nm != "_" {
-					p.env[nm] = p.opaque()
-					p.havocVarLen(nm)
+					p.havocTarget(nm)
 				}
 			}
 		case *MultiAssignStmt:
 			for _, nm := range s.Names {
 				if nm != "_" {
-					p.env[nm] = p.opaque()
-					p.havocVarLen(nm)
+					p.havocTarget(nm)
 				}
 			}
 		case *IfStmt:
@@ -2605,6 +2731,11 @@ func (p *prover) havoc(stmts []Stmt) {
 		case *RegionStmt:
 			p.havoc(s.Body)
 		case *WithStmt:
+			if s.IsMut {
+				if k := withMutTargetKey(s.Target); k != "" {
+					p.havocTarget(k)
+				}
+			}
 			p.havoc(s.Body)
 		case *SwitchStmt:
 			for _, sc := range s.Cases {
@@ -2733,9 +2864,11 @@ func (p *prover) calls(e Expr) {
 			p.checkCall(x, callee)
 		}
 		for i, a := range x.Args {
-			if id, ok := a.Expr.(*IdentExpr); ok && a.Mode == ModeMut {
-				p.env[id.Name] = p.opaque()
-				p.havocVarLen(id.Name)
+			if a.Mode != ModeMut {
+				continue
+			}
+			if id, ok := a.Expr.(*IdentExpr); ok {
+				p.havocTarget(id.Name)
 				if callee != nil && i < len(callee.Params) {
 					if sd, ok := p.structDeclOf(callee.Params[i].Type); ok {
 						fsum := p.fieldSummaries[callee.Name]
@@ -2757,17 +2890,24 @@ func (p *prover) calls(e Expr) {
 									}
 								}
 							}
-							p.env[cKey] = p.opaque()
+							p.env[cKey] = p.freshOpaqueForKey(cKey)
 						}
 					}
 				}
+			} else if fe, ok := a.Expr.(*FieldExpr); ok {
+				if base, okB := fe.X.(*IdentExpr); okB {
+					p.havocTarget(base.Name + "." + fe.Field)
+				} else if rid := rootIdent(a.Expr); rid != nil {
+					p.havocTarget(rid.Name)
+				}
+			} else if rid := rootIdent(a.Expr); rid != nil {
+				p.havocTarget(rid.Name)
 			}
 		}
 		// Any call (especially indirect closure invocation) may mutate outer variables captured ByRef.
 		if len(p.byRefCaptured) > 0 && x.Callee != "len" && x.Callee != "old" && x.Callee != "proof_assert" && !isIntType(x.Callee) {
 			for cv := range p.byRefCaptured {
-				p.env[cv] = p.opaque()
-				p.havocVarLen(cv)
+				p.havocTarget(cv)
 			}
 		}
 		if callee != nil && p.diag == nil {

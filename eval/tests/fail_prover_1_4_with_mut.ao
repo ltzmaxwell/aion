@@ -1,0 +1,24 @@
+package main
+
+type Account struct {
+    balance i64
+}
+
+type Bank struct {
+    main Account
+    k    i64
+}
+
+func main() i64 {
+    var b = Bank{main: Account{balance: 1}, k: 2}
+    var a = Account{balance: 1}
+    with mut acc := a {
+        acc.balance = 1000000
+    }
+    proof_assert(a.balance == 1)
+    var c = make([]i64, 5)
+    c[a.balance] = 4242
+    print_i64(c[a.balance])
+    print_str("\n")
+    return 0
+}
