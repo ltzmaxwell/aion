@@ -1,0 +1,28 @@
+// Regression test for Task 2.4 (mem/m/g1.ao):
+// A by-reference capturing closure cannot escape its frame inside an enum
+// payload; it must be rejected at compile time with E105_SCOPED_ESCAPE.
+package main
+
+enum E {
+    A(func() i64),
+    B
+}
+
+func mk2() E {
+    var s str = "a" + "b"
+    f := func() i64 {
+        s = s + "c"
+        return len(s)
+    }
+    var e E = E.A(f)
+    return e
+}
+
+func main() i64 {
+    e := mk2()
+    match e {
+        E.A(g) => { print_str(i64_to_str(g()) + "\n") }
+        E.B => { }
+    }
+    return 0
+}

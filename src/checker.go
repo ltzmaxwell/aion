@@ -2203,6 +2203,11 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 								if err != nil {
 									return TypeRef{}, err
 								}
+								if (aty.Scoped || (aty.Name == "Func" && aty.NonSend)) && !im.Params[ai].Type.Scoped {
+									if err := c.checkNotScopedEscape(aty, a.Span, fmt.Sprintf("interface call %s.%s", iface.Name, methName)); err != nil {
+										return TypeRef{}, err
+									}
+								}
 								if err := c.checkIfaceSatisfied(aty, im.Params[ai].Type.Name, a.Span); err != nil {
 									return TypeRef{}, err
 								}
@@ -2358,6 +2363,12 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 							return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 								Message: fmt.Sprintf("enum variant %s.%s expects 1 payload argument, got %d", ed.Name, v.Name, len(args))}
 						}
+						if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, fmt.Sprintf("enum payload %s.%s", ed.Name, v.Name)); err != nil {
+							return TypeRef{}, err
+						}
+						if err := c.checkIfaceSatisfied(argTypes[0], v.Type.Name, args[0].Span); err != nil {
+							return TypeRef{}, err
+						}
 						return TypeRef{Name: ed.Name, Span: ex.Span}, nil
 					}
 				}
@@ -2486,6 +2497,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			if len(argTypes) >= 1 {
+				if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, "Mutex["+elemKey+"]"); err != nil {
+					return TypeRef{}, err
+				}
 				if err := c.checkSendType(argTypes[0], args[0].Span, "Mutex["+elemKey+"]"); err != nil {
 					return TypeRef{}, err
 				}
@@ -2511,6 +2525,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			if len(argTypes) != 1 {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: "new(...) expects 1 struct literal argument"}
+			}
+			if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, "new(...)"); err != nil {
+				return TypeRef{}, err
 			}
 			return TypeRef{Name: "Ref", DType: argTypes[0].Name, Span: ex.Span}, nil
 		case "is_nil":
