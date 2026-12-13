@@ -1,6 +1,6 @@
-# Aion Zero-Docker Sandbox & MCP Server (`aionc sandbox` / `aionc mcp-sandbox`)
+# Aion Capability Sandbox & MCP Server (`aionc sandbox` / `aionc mcp-sandbox`) — Experimental
 
-Run AI-generated native code safely **without Docker, Firecracker, or containers**.
+> **Warning (Experimental — Not for Untrusted Code):** `aionc sandbox` currently enforces compile-time capability policies, `openat(O_NOFOLLOW)` directory scoping, Perceus memory caps, and process timeouts, but does **not** yet apply OS-level confinement (seccomp on Linux, Seatbelt on macOS) and has not undergone an external security audit. Do **not** use it to run untrusted or adversarial code in production.
 
 Aion enforces capability tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`, `GPU`) at **compile time** and pairs them with kernel-enforced `openat(O_NOFOLLOW)` directory sandboxing, Perceus memory caps, wall-clock supervision, and concrete SMT counterexamples — inside one zero-dependency native binary (`./bin/aionc`).
 
