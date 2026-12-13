@@ -1,0 +1,21 @@
+// Regression test for Task 2.9 (mem/cgen_mut_elem_field.ao):
+// Passing a slice field inside a slice element as `mut` (`set0(mut ss[0].xs, 5)`)
+// must compile cleanly and write through with CoW semantics.
+package main
+
+type Inner struct {
+    xs []i64
+}
+
+func set0(mut xs []i64, v i64) i64 {
+    xs[0] = v
+    return 0
+}
+
+func main() i64 {
+    var ss []Inner = make([]Inner, 0)
+    push(mut ss, Inner{xs: make([]i64, 1)})
+    _ = set0(mut ss[0].xs, 5)
+    assert(ss[0].xs[0] == 5)
+    return 0
+}

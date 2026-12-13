@@ -89,7 +89,7 @@ static void aion_car25519(aion_gf o) {
         o[i] += (1LL << 16);
         int64_t c = o[i] >> 16;
         o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
-        o[i] -= c << 16;
+        o[i] -= (int64_t)((uint64_t)c << 16);
     }
 }
 static void aion_sel25519(aion_gf p, aion_gf q, int b) {
@@ -209,7 +209,7 @@ static void aion_modL(uint8_t r[32], int64_t x[64]) {
         for (int j = i - 32; j < i - 12; j++) {
             x[j] += carry - 16 * x[i] * (int64_t)aion_L[j - (i - 32)];
             carry = (x[j] + 128) >> 8;
-            x[j] -= carry << 8;
+            x[j] -= (int64_t)((uint64_t)carry << 8);
         }
         x[i - 12] += carry;
         x[i] = 0;

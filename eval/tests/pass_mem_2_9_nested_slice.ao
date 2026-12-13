@@ -1,0 +1,22 @@
+// Regression test for Task 2.9 (mem/cgen_nested_slice.ao):
+// Nested slices (`[][]i64`, `[][]str`) must emit valid C identifiers and
+// AION_DEFINE_SLICE definitions with proper element RC management.
+package main
+
+func main() i64 {
+    var n [][]i64 = make([][]i64, 0)
+    var row []i64 = make([]i64, 0)
+    push(mut row, 10)
+    push(mut row, 20)
+    push(mut n, row)
+    assert(len(n) == 1)
+    assert(len(n[0]) == 2)
+    assert(n[0][1] == 20)
+
+    var ns [][]str = make([][]str, 0)
+    var srow []str = make([]str, 0)
+    push(mut srow, "he" + "llo")
+    push(mut ns, srow)
+    assert(ns[0][0] == "hello")
+    return 0
+}
