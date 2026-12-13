@@ -94,14 +94,14 @@ make playground
 
 ## Standard Library (`src/stdlib/`)
 
-48 pure-Aion packages compiled with zero-GC Perceus RC and verified for `0 leaks` by `aionc test src/stdlib/...`:
+51 pure-Aion packages (48 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`):
 
 | Category | Packages |
 | :--- | :--- |
 | **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set, LRU), `avl` (persistent Merkle AVL), `bigint`, `rand` |
-| **Text & Formats** | `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto` |
+| **Text & Formats** | `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto` |
 | **Systems & I/O** | `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing` |
-| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `ws`, `url`, `tls` (TLS 1.3), `crypto` (Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
+| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `ws`, `url`, `tls` (experimental TLS 1.3), `crypto` (experimental: Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
 | **Math & ML** | `math`, `math/bits`, `ml` (pure-Aion tensors) |
 
 ---

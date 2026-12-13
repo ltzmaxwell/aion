@@ -79,12 +79,12 @@ Aion Source (.ao) + aion.mod
 
 ---
 
-## 4. Validation Benchmark: Pure-Aion `gnovm` + `tm2` + `aion.land`
+## 4. Validation Benchmark: Pure-Aion Systems & External `aion.land`
 
-Building real, complex deterministic systems in Aion — starting with 1:1 `packages/gnovm` (`master` + `#6344` + `#6495` + `#6580`), `packages/tm2` (BFT2 consensus + WAL + Merkle IAVL), and `packages/aionland` — is Aion's **reality test**:
-- Every missing language feature, prover weakness, or performance bottleneck exposed by real GnoVM/TM2 workloads is fixed in Aion itself rather than worked around.
-- **Current honest stage (`v0.7.x`):** Native zero-GC Go → C11 compiler (`aionc`) with `aion-lia-smt-v2` + SMT-LIB2/Z3 backend, fixed-width `i8..u64` & IEEE-754 `f64`, single-threaded non-atomic Perceus RC (`5.18x` speedup), `aion.mod` + `aionc test`, `Ref[T]` runtime exclusivity, CoW slices/maps, scoped `with` projections, `226/226` `#6495`+`#6580` GnoVM interrealm parity, and `1,354/2,284` (`59.3%`) vendored upstream corpus Clean (see [CONFORMANCE.md](CONFORMANCE.md) and [BENCHMARKS.md](BENCHMARKS.md)).
+Building real, complex deterministic systems in Aion — including the standalone [`aion.land`](https://github.com/ltzmaxwell/aion.land) blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland`/`gnoweb`, maintained in its own GNGL/Apache-2.0 repository) and the pure-Aion ML/LLM packages (`packages/nn`, `packages/llm`) and HTTP server (`apps/aion-http`) in this repository — is Aion's **reality test**:
+- Every missing language feature, prover weakness, or performance bottleneck exposed by real workloads is fixed in Aion itself rather than worked around.
+- **Current honest stage (`v0.8.x-dev`):** Native zero-GC Go → C11 compiler (`aionc`) with `aion-lia-smt-v2` + SMT-LIB2/Z3 backend, fixed-width `i8..u64` & IEEE-754 `f64`, single-threaded non-atomic Perceus RC (automatic C11 atomics when concurrent primitives are used), `aion.mod` + `aionc test`, `Ref[T]` runtime exclusivity, CoW slices/maps, scoped `with` projections, capability tickets (`OS`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`IO`/`Exec`), and 51 stdlib packages (48 with `*_test.ao` suites verified for `0` Perceus RC leaks; see [BENCHMARKS.md](BENCHMARKS.md)).
 - **Immediate engineering priorities to fulfill this charter:**
-  1. Upgrade the verifier to real **SMT-LIB2/Z3** over native `bool`/`struct`/bitvector/state semantics and move proofs onto real runtime functions (retiring toy `i64` wrappers).
-  2. Complete the core native type system (`i8..u64`, `f64`, overflow checks, true generics) and non-atomic-by-default Perceus RC with borrow elision.
-  3. Complete `aion.mod` + `aionc test`, core `std/*` packages, and drive `packages/gnovm` to full upstream parity (`v0.7.0` → `v0.8.0`).
+  1. Harden prover soundness and differential-test proof-guided check elision before keeping elision enabled by default.
+  2. Close remaining memory-safety, aliasing, and runtime-check gaps under ASan/UBSan in CI.
+  3. Confine `aionc sandbox` with OS-level isolation (seccomp/Seatbelt) and freeze the core spec with a conformance suite.

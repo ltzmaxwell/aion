@@ -333,7 +333,7 @@ func (ws *LSPWorkspace) IndexWorkspace() {
 		if d.IsDir() {
 			if name == ".git" || name == "node_modules" || name == "bin" ||
 				strings.HasPrefix(name, ".upstream_") || strings.HasPrefix(name, ".autoresearch") ||
-				name == ".aion" || name == "tests" {
+				name == ".aion" || name == "review" || name == "tests" {
 				// Skip vendored GnoVM test corpora & build outputs; keep packages/apps/stdlib/examples.
 				if name == "tests" && strings.Contains(filepath.ToSlash(p), "packages/gnovm/tests") {
 					return filepath.SkipDir

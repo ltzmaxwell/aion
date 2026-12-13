@@ -1,8 +1,8 @@
-# Aion Language Syntax Reference (v0.2)
+# Aion Language Syntax Reference
 
-This page documents the **entire Aion v0.2 syntax** implemented by `aionc` ([src/lexer.go](src/lexer.go), [src/parser.go](src/parser.go), [src/checker.go](src/checker.go), [src/prover.go](src/prover.go), [src/codegen_c.go](src/codegen_c.go), [src/codegen_gno.go](src/codegen_gno.go)).
+This page documents the **Aion surface syntax** implemented by `aionc` ([src/lexer.go](src/lexer.go), [src/parser.go](src/parser.go), [src/checker.go](src/checker.go), [src/prover.go](src/prover.go), [src/codegen_c.go](src/codegen_c.go), [src/codegen_gno.go](src/codegen_gno.go)).
 
-Aion v0.2 uses a **Go/Gno-evolved surface syntax** with zero-GC scoped borrows, inline proofs, and direct Tier-2 lowering to [`gnoprove`](https://github.com/ltzmaxwell/gnoprove) (`aionc emit-gno`). All v0.1 forms (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`, `@kernel`, `[D: dim]`) remain accepted for full backward compatibility.
+Aion uses a **Go/Gno-evolved surface syntax** with zero-GC scoped borrows, capability tickets, inline proofs, and `emit-gno` lowering. Legacy v0.1 forms (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`, `@kernel`, `[D: dim]`) remain accepted for backward compatibility.
 
 ---
 
@@ -134,15 +134,20 @@ IndexExpr   := Ident "[" Expr ("," Expr)* "]"
 
 | Type | Meaning |
 | :--- | :--- |
-| `i64` | 64-bit signed integer |
-| `f32` / `f64` | 32-bit / 64-bit IEEE float |
-| `bool` | Boolean (result of comparisons, `&&`, `\|\|`) |
-| `str` | String literal (file paths & `.safetensors` keys) |
+| `i8`, `i16`, `i32`, `i64` | Signed fixed-width integers (checked trapping arithmetic by default) |
+| `u8`, `u16`, `u32`, `u64` | Unsigned fixed-width integers (explicit `wrap_add`/`wrap_sub`/`wrap_mul` available) |
+| `f32` / `f64` | 32-bit / 64-bit IEEE-754 floats (compiled with `-ffp-contract=off`) |
+| `bool` | Boolean (`true`, `false`, comparisons, `&&`, `\|\|`, `!`) |
+| `str` | UTF-8 RC-managed string |
+| `[]T` | Copy-on-Write RC slice (`[]u8`, `[]i64`, `[]MyStruct`, `[]Ref[Node]`, etc.) |
+| `Map[K, V]` | Deterministically sorted Copy-on-Write RC map |
+| `Ref[T]` | Perceus-RC heap reference (`new(T{...})`, `nil`, `is_nil(r)`) |
 | `type T struct { ... }` | Composite value type (passed by pointer in C/Gno when `mut`) |
-| `Tensor[f32, D1, ...]` | Rank 1–4 RC-owned float32 tensor with symbolic dims |
-| `Tensor[bf16, D1, ...]` | Rank 1–4 RC-owned bfloat16 tensor (RNE storage, auto-widens to `f32` on read) |
-| `Tensor[i32, D1, ...]` | Rank 1–4 RC-owned int32 token tensor (auto-widens to `i64` on read) |
-| `@local Tensor[f32, D]` | On-chip tile memory in `kernel func` (MLIR workgroup / Metal `threadgroup` / Ascend UB) |
+| `type E enum { ... }` | Tagged sum type checked with exhaustive `match` |
+| `type I interface { ... }` | Structural interface lowered to Perceus-RC fat pointers |
+| `OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`, `GPU` | Non-forgeable capability tickets rooted in `func main(os OS)` |
+| `Tensor[f32, D1, ...]` | Rank 1–4 RC-owned float32 tensor with symbolic dims (experimental) |
+| `Tensor[bf16, D1, ...]` / `Tensor[i32, D1, ...]` | Rank 1–4 bfloat16 / int32 tensors (experimental) |
 
 ---
 
@@ -204,7 +209,8 @@ The built-in prover ([src/prover.go](src/prover.go)) supports interval bounds, r
 - **Generic RC slices & multi-return:** `[]MyStruct`, `[]MyEnum`, `[]Ref[Node]` with automatic `aion_struct_<S>_{inc,dec}`; multi-return `func parse(s str) (i64, str)`, destructuring `v, err := ...`, blank discard `_` (releasing discarded RC values).
 - **Perceus-RC heap structs:** `Ref[T]` with `new(T{...})`, `nil`, `is_nil(x)`, `x == nil`, recursive tree deallocation (`0` leaks), and `E103_IMMUTABLE_MUT` on immutable `Ref[T]` field mutation.
 - **Structural interfaces:** `type Store interface { get(k str) i64; put(k str, v i64) i64 }` lowered to Perceus-RC fat pointers `{void* self, const AionVTable* vt}` with static `E209_MISSING_METHOD` verification and `0` leaks.
-- **Certified stdlib & blockchain stack:** `std/encoding`, `std/http`, `std/crypto` (RFC 8032 Ed25519 + BIP-173 Bech32 `aion1...`), `std/binary` (LEB128/ZigZag/Amino), `std/avl` (persistent Merkle AVL tree + inclusion proofs), `packages/tm2` (BFT2 + signed txs + `ABCIApp`), `packages/aionvm` (gas-metered pure-Aion VM with `O(1)` AVL rollback), and `apps/aion-land/node.ao`.
+- **Standard library (`src/stdlib/`):** 51 pure-Aion packages including `std/strings`, `std/bytes`, `std/collections`, `std/encoding`, `std/encoding/json`, `std/http`, `std/net`, `std/fs`, `std/exec`, `std/sync`, `std/crypto`, `std/hash`, `std/binary`, `std/avl`, `std/tls` (experimental), and `std/ml`.
+- **Scoped projections:** `with [mut] v := target { ... }` lends a non-escaping scoped view into a field or container element.
 
 ---
 
