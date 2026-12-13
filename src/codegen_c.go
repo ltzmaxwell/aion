@@ -216,7 +216,7 @@ static inline void aion_ref_undowngrade_or_release(void* ptr, int was_mut) {
 }
 
 static inline void aion_ref_check_writable(void* ptr) {
-    if (ptr == NULL) return;
+    if (ptr == NULL) aion_fail("nil Ref[T] dereference");
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
     if (h->borrow_state != 0) aion_fail("exclusivity violation: cannot mutate borrowed Ref[T]");
@@ -226,15 +226,68 @@ static inline void aion_ref_check_writable(void* ptr) {
 }
 
 static inline void* aion_ref_rd(void* ptr) {
-    if (ptr != NULL) {
-        AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
+    if (ptr == NULL) aion_fail("nil Ref[T] dereference");
+    AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
-        if (h->borrow_state < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+    if (h->borrow_state < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
 #else
-        if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
 #endif
-    }
     return ptr;
+}
+
+// Iterative thread-local drop worklist: prevents C stack overflow when freeing
+// arbitrarily deep recursive Ref[T] graphs (e.g. 2M-node linked lists).
+typedef struct {
+    void* ptr;
+    void (*fn)(void*);
+} AionDropItem;
+
+static _Thread_local int aion_drop_active = 0;
+static _Thread_local AionDropItem* aion_drop_q = NULL;
+static _Thread_local size_t aion_drop_len = 0;
+static _Thread_local size_t aion_drop_cap = 0;
+
+static void aion_drop_run(void* ptr, void (*fn)(void*)) {
+    if (aion_drop_active) {
+        if (aion_drop_len >= aion_drop_cap) {
+            size_t nc = aion_drop_cap ? aion_drop_cap * 2 : 64;
+            aion_drop_q = (AionDropItem*)aion_xrealloc(aion_drop_q, nc * sizeof(AionDropItem));
+            aion_drop_cap = nc;
+        }
+        aion_drop_q[aion_drop_len].ptr = ptr;
+        aion_drop_q[aion_drop_len].fn = fn;
+        aion_drop_len++;
+        return;
+    }
+    aion_drop_active = 1;
+    fn(ptr);
+    while (aion_drop_len > 0) {
+        AionDropItem it = aion_drop_q[--aion_drop_len];
+        it.fn(it.ptr);
+    }
+    if (aion_drop_q != NULL) {
+        free(aion_drop_q);
+        aion_drop_q = NULL;
+        aion_drop_cap = 0;
+    }
+    aion_drop_active = 0;
+}
+
+// Thread-local recursion depth guard: traps cleanly before OS stack overflow.
+#ifndef AION_MAX_CALL_DEPTH
+#define AION_MAX_CALL_DEPTH 2048
+#endif
+static _Thread_local int64_t aion_call_depth = 0;
+static inline int aion_call_guard_enter(void) {
+    if (++aion_call_depth > AION_MAX_CALL_DEPTH) {
+        aion_fail("stack overflow: recursion depth limit exceeded");
+    }
+    return 0;
+}
+static inline void aion_call_guard_exit(int* _unused) {
+    (void)_unused;
+    aion_call_depth--;
 }
 
 // Checked trapping integer arithmetic (prevents C signed overflow UB, silent wraparound
@@ -251,6 +304,7 @@ static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by
 static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
 static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
 static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
+static inline CT aion_neg_##SUF(CT a) { if (a != 0) aion_fail("integer overflow"); return 0; } \
 static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); return (CT)(a / b); } \
 static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); return (CT)(a % b); }
 
@@ -262,6 +316,33 @@ AION_DEFINE_CHECKED_UINT(u8,  uint8_t)
 AION_DEFINE_CHECKED_UINT(u16, uint16_t)
 AION_DEFINE_CHECKED_UINT(u32, uint32_t)
 AION_DEFINE_CHECKED_UINT(u64, uint64_t)
+
+// Checked, UB-free bit shifts: shift count must be in [0, width).
+static inline int64_t aion_shl_i64(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    return (int64_t)((uint64_t)a << (unsigned)b);
+}
+static inline int64_t aion_shr_i64(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    if (a >= 0) return (int64_t)((uint64_t)a >> (unsigned)b);
+    return ~(int64_t)((~(uint64_t)a) >> (unsigned)b);
+}
+static inline uint64_t aion_shl_u64(uint64_t a, uint64_t b) {
+    if (b >= 64) aion_fail("shift count out of range");
+    return a << (unsigned)b;
+}
+static inline uint64_t aion_shr_u64(uint64_t a, uint64_t b) {
+    if (b >= 64) aion_fail("shift count out of range");
+    return a >> (unsigned)b;
+}
+static inline uint64_t aion_shl_u64_s(uint64_t a, int64_t b) {
+    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    return a << (unsigned)b;
+}
+static inline uint64_t aion_shr_u64_s(uint64_t a, int64_t b) {
+    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    return a >> (unsigned)b;
+}
 
 static inline int64_t aion_wrap_add_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
 static inline int64_t aion_wrap_sub_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
@@ -1059,7 +1140,9 @@ func (g *cgen) sliceElemValTy(sliceTy string) string {
 		return dt
 	}
 	switch dt {
-	case "u8", "i64":
+	case "u8":
+		return "u8"
+	case "i64":
 		return "i64"
 	case "f32":
 		return "f32"
@@ -1343,8 +1426,9 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "    AionStruct_%s* p = (AionStruct_%s*)aion_rc_alloc((int64_t)sizeof(AionStruct_%s));\n", sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "    aion_struct_%s_inc(init);\n    *p = init;\n    return p;\n}\n", sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_inc(AionStruct_%s* p) {\n    if (p != NULL) aion_rc_inc(p);\n}\n", sd.Name, sd.Name)
+	fmt.Fprintf(out, "static void aion_ref_%s_destroy(void* _raw) {\n    AionStruct_%s* p = (AionStruct_%s*)_raw;\n    aion_struct_%s_dec(*p);\n    aion_rc_free_header(p);\n}\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "static void aion_ref_%s_dec(AionStruct_%s* p) {\n", sd.Name, sd.Name)
-	fmt.Fprintf(out, "    if (p != NULL && aion_rc_dec_check(p)) {\n        aion_struct_%s_dec(*p);\n        aion_rc_free_header(p);\n    }\n}\n", sd.Name)
+	fmt.Fprintf(out, "    if (p != NULL && aion_rc_dec_check(p)) {\n        aion_drop_run((void*)p, aion_ref_%s_destroy);\n    }\n}\n", sd.Name)
 	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionStruct_%s, ((AionStruct_%s){0}), aion_struct_%s_inc(_e), aion_struct_%s_dec(_e))\n\n", sd.Name, sd.Name, sd.Name, sd.Name, sd.Name)
 }
 
@@ -1541,6 +1625,7 @@ func (g *cgen) lookup(name string, sp Span) string {
 
 // prologue binds parameters and emits runtime precondition checks.
 func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
+	buf.WriteString("    int _aion_cg __attribute__((cleanup(aion_call_guard_exit))) = aion_call_guard_enter(); (void)_aion_cg;\n")
 	g.push()
 	g.curMutRefParams = map[string]bool{}
 	g.mutHandleParams = map[string]bool{}
@@ -1910,8 +1995,12 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			ft := g.fieldValTy(sn, s.Field)
 			vcv := g.coerce(vc, vt, ft)
 			g.flushPre(indent)
-			if strings.HasPrefix(bt, "ref:") && !g.curMutRefParams[s.Base] {
-				fmt.Fprintf(buf, "%saion_ref_check_writable(%s);\n", indent, bref)
+			if strings.HasPrefix(bt, "ref:") {
+				if g.curMutRefParams[s.Base] {
+					fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", indent, bref)
+				} else {
+					fmt.Fprintf(buf, "%saion_ref_check_writable(%s);\n", indent, bref)
+				}
 			}
 			if g.isManagedRC(ft) {
 				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ft), vcv, g.rcInc("_new", ft), g.rcDec(target, ft), target)
@@ -2498,6 +2587,8 @@ func (g *cgen) expr(e Expr) (string, string) {
 				g.elisions.Stats.OverflowKept++
 			}
 			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
+		case "u8", "u16", "u32", "u64":
+			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
 		}
 		return fmt.Sprintf("(-%s)", c), t
 	case *FieldExpr:
@@ -2617,9 +2708,6 @@ func (g *cgen) expr(e Expr) (string, string) {
 			if elided {
 				getFn = "_get_unchecked"
 			}
-			if bt == "slice:u8" {
-				return fmt.Sprintf("((int64_t)AionSliceU8%s(%s, %s))", getFn, bc, idx), "i64"
-			}
 			return fmt.Sprintf("%s%s(%s, %s)", cType(bt), getFn, bc, idx), g.sliceElemValTy(bt)
 		}
 		g.fail(ex.Span, "cannot index expression of type %q", bt)
@@ -2709,11 +2797,23 @@ func (g *cgen) expr(e Expr) (string, string) {
 				return fmt.Sprintf("aion_%s_%s(%s, %s)", opName, ty, lv, rv), ty
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), ty
-		case "&", "|", "^", "<<", ">>":
+		case "&", "|", "^":
 			if lt == "u64" {
 				return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "u64"), ex.Op, g.val(rc, rt, "u64")), "u64"
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "i64"), ex.Op, g.val(rc, rt, "i64")), "i64"
+		case "<<", ">>":
+			fnOp := "shl"
+			if ex.Op == ">>" {
+				fnOp = "shr"
+			}
+			if lt == "u64" {
+				if rt == "u64" {
+					return fmt.Sprintf("aion_%s_u64(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "u64")), "u64"
+				}
+				return fmt.Sprintf("aion_%s_u64_s(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "i64")), "u64"
+			}
+			return fmt.Sprintf("aion_%s_i64(%s, %s)", fnOp, g.val(lc, lt, "i64"), g.val(rc, rt, "i64")), "i64"
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"
 		default:
@@ -3680,7 +3780,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 			r.downgraded = dw
 			fmt.Fprintf(&body, "int %s = aion_ref_downgrade_or_read(%s); ", dw, r.tmpVar)
 		} else {
-			fmt.Fprintf(&body, "(void)aion_ref_rd(%s); ", r.tmpVar)
+			fmt.Fprintf(&body, "if (%s != NULL) (void)aion_ref_rd(%s); ", r.tmpVar, r.tmpVar)
 		}
 	}
 	// 3. Invoke callee and capture result before releasing locks & retained args on return.

@@ -120,6 +120,10 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_2_5_forged_thread_handle.ao", "invalid or already-joined thread handle"},
 		{"fail_mem_2_5_chan_uaf.ao", "invalid or freed channel handle"},
 		{"fail_mem_2_5_forged_mutex_handle.ao", "invalid or freed mutex handle"},
+		{"fail_mem_2_7_shift_oob.ao", "shift count out of range"},
+		{"fail_mem_2_7_nil_ref_read.ao", "nil Ref[T] dereference"},
+		{"fail_mem_2_7_deep_recursion.ao", "stack overflow: recursion depth limit exceeded"},
+		{"fail_mem_2_7_u8_slice_overflow.ao", "integer overflow"},
 	}
 	for _, tc := range runtimeTraps {
 		t.Run(tc.file, func(t *testing.T) {
@@ -141,6 +145,7 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 	passFiles := []string{
 		"pass_mem_2_1_closure_keepalive.ao",
 		"pass_mem_2_6_with_mut_nested.ao",
+		"pass_mem_2_7_deep_ref_free.ao",
 	}
 	for _, name := range passFiles {
 		t.Run(name, func(t *testing.T) {

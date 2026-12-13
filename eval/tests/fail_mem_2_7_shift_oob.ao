@@ -1,0 +1,10 @@
+// Regression test for Task 2.7 (mem/i/i5.ao):
+// Bit shift count >= width or negative must trap cleanly instead of C UB.
+package main
+
+func id(x i64) i64 { return x }
+
+func main() i64 {
+    print_str(i64_to_str(id(1) << id(64)) + "\n")
+    return 0
+}

@@ -1,0 +1,12 @@
+// Regression test for Task 2.7 (mem/i/i14.ao):
+// Reading from []u8 must preserve the u8 type so `bs[0] + u8(1)` traps on u8
+// overflow instead of silently widening to i64 and truncating back to 0.
+package main
+
+func main() i64 {
+    var bs []u8 = make([]u8, 3)
+    bs[0] = u8(255)
+    var v u8 = bs[0] + u8(1)
+    print_str(i64_to_str(i64(v)) + "\n")
+    return 0
+}
