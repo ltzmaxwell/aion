@@ -42,3 +42,17 @@ jobs:
 
       - name: Run examples check
         run: make examples
+
+      - name: Run Aion stdlib tests under ASan + UBSan
+        env:
+          CC: ${{ github.workspace }}/scripts/cc_san.sh
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: make test-stdlib
+
+      - name: Run examples check under ASan + UBSan
+        env:
+          CC: ${{ github.workspace }}/scripts/cc_san.sh
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: make examples

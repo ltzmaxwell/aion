@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +90,8 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_2_2_ref_chan_send.ao", "E112_THREAD_UNSAFE_CAPTURE"},
 		{"fail_mem_2_2_ref_in_struct_thread.ao", "E112_THREAD_UNSAFE_CAPTURE"},
 		{"fail_mem_2_4_enum_closure_escape.ao", "E105_SCOPED_ESCAPE"},
+		{"fail_mem_2_9_rec_struct.ao", "E200_TYPE_ERROR"},
+		{"fail_mem_2_9_deep_nesting.ao", "E001_PARSE_ERROR"},
 	}
 	for _, tc := range checkRejects {
 		t.Run(tc.file, func(t *testing.T) {
@@ -147,6 +151,9 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		"pass_mem_2_6_with_mut_nested.ao",
 		"pass_mem_2_7_deep_ref_free.ao",
 		"pass_mem_2_8_region_break_continue_escape.ao",
+		"pass_mem_2_9_fn_value_var.ao",
+		"pass_mem_2_9_mut_elem_field.ao",
+		"pass_mem_2_9_nested_slice.ao",
 	}
 	for _, name := range passFiles {
 		t.Run(name, func(t *testing.T) {
@@ -159,5 +166,107 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 				t.Fatalf("%s failed under ASan/UBSan: %v\n%s", name, err, out)
 			}
 		})
+	}
+}
+
+// Phase 2 fuzz smoke test: mutate real examples through parseFile+checkFile
+// (must never panic) and run randomized memory-intensive programs under ASan/UBSan.
+func TestMemSafetyFuzzNoCrashOrSanitizerViolation(t *testing.T) {
+	// 1. Parser/checker mutation fuzzing (never panic on malformed/nested inputs).
+	examples, err := filepath.Glob(filepath.Join("..", "examples", "*.ao"))
+	if err != nil || len(examples) == 0 {
+		t.Fatalf("glob examples: err=%v count=%d", err, len(examples))
+	}
+	var corpus []string
+	for _, p := range examples {
+		b, err := os.ReadFile(p)
+		if err == nil && len(b) > 0 && len(b) < 6000 {
+			corpus = append(corpus, string(b))
+		}
+	}
+	toks := []string{
+		"{", "}", "(", ")", "[", "]", "mut ", "move ", "with ", "match ", "func ",
+		".", ",", ":=", "=", "[]", "Ref[", "Map[", "<<", "-", "\"", "return ",
+		"enum ", "type ", "interface ", "struct ", "for ", "if ", "nil", "0",
+		"9223372036854775808", "=>", "_",
+	}
+	rng := rand.New(rand.NewSource(20261213))
+	for iter := 0; iter < 200; iter++ {
+		s := corpus[rng.Intn(len(corpus))]
+		mutations := 1 + rng.Intn(3)
+		for m := 0; m < mutations && len(s) > 0; m++ {
+			pos := rng.Intn(len(s))
+			switch rng.Intn(4) {
+			case 0:
+				s = s[:pos]
+			case 1:
+				end := pos + 1 + rng.Intn(12)
+				if end > len(s) {
+					end = len(s)
+				}
+				s = s[:pos] + s[end:]
+			case 2:
+				s = s[:pos] + toks[rng.Intn(len(toks))] + s[pos:]
+			case 3:
+				srcPos := rng.Intn(len(s))
+				srcEnd := srcPos + 1 + rng.Intn(32)
+				if srcEnd > len(s) {
+					srcEnd = len(s)
+				}
+				s = s[:pos] + s[srcPos:srcEnd] + s[pos:]
+			}
+		}
+		func(code string, idx int) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("compiler panic on fuzz iteration %d: %v\nsource:\n%s", idx, r, code)
+				}
+			}()
+			f, d := parseFile("fuzz.ao", code)
+			if d == nil && f != nil {
+				_ = checkFile(f)
+			}
+		}(s, iter)
+	}
+
+	// 2. Randomized valid memory-heavy Aion programs under ASan + UBSan.
+	wrapper := makeSanitizerCCWrapper(t)
+	var sb strings.Builder
+	sb.WriteString("package main\n")
+	sb.WriteString("type Item struct { name str\n count i64 }\n")
+	sb.WriteString("type Box struct { items []Item\n one Item }\n")
+	sb.WriteString("func bump(mut xs []Item, tag str) i64 {\n")
+	sb.WriteString("    push(mut xs, Item{name: tag + \"!\", count: len(xs)})\n")
+	sb.WriteString("    return len(xs)\n}\n")
+	sb.WriteString("func main() i64 {\n")
+	sb.WriteString("    var boxes []Box = make([]Box, 0)\n")
+	sb.WriteString("    var grid [][]i64 = make([][]i64, 0)\n")
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&sb, "    region r%d {\n", i)
+		fmt.Fprintf(&sb, "        var b%d Box = Box{items: make([]Item, 0), one: Item{name: \"a\" + \"%d\", count: %d}}\n", i, i, i)
+		fmt.Fprintf(&sb, "        _ = bump(mut b%d.items, \"k\" + \"%d\")\n", i, i)
+		fmt.Fprintf(&sb, "        with mut it := b%d.items[0] { it.count = it.count + %d }\n", i, i+1)
+		fmt.Fprintf(&sb, "        push(mut boxes, b%d)\n", i)
+		fmt.Fprintf(&sb, "        var row%d []i64 = make([]i64, 0)\n", i)
+		fmt.Fprintf(&sb, "        push(mut row%d, %d)\n", i, i*3)
+		fmt.Fprintf(&sb, "        push(mut grid, row%d)\n", i)
+		fmt.Fprintf(&sb, "    }\n")
+	}
+	sb.WriteString("    assert(len(boxes) == 20)\n")
+	sb.WriteString("    assert(len(grid) == 20)\n")
+	sb.WriteString("    assert(boxes[19].items[0].count == 20)\n")
+	sb.WriteString("    assert(grid[19][0] == 57)\n")
+	sb.WriteString("    return 0\n}\n")
+
+	fuzzFile := filepath.Join(t.TempDir(), "mem_fuzz_valid.ao")
+	if err := os.WriteFile(fuzzFile, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, runErr := runAionUnderSanitizer(t, wrapper, fuzzFile)
+	if hasSanitizerViolation(out) {
+		t.Fatalf("ASan/UBSan violation in fuzz valid program:\n%s", out)
+	}
+	if runErr != nil {
+		t.Fatalf("fuzz valid program failed under ASan/UBSan: %v\n%s", runErr, out)
 	}
 }

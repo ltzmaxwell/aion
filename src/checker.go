@@ -320,6 +320,9 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	for _, id := range f.Interfaces {
 		c.ifaces[id.Name] = id
 	}
+	if err := c.checkRecursiveValueTypes(f); err != nil {
+		return err
+	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
 			continue
@@ -1960,10 +1963,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				if bty.DType == "u8" || bty.DType == "i32" {
 					return TypeRef{Name: "i64", Span: ex.Span}, nil
 				}
-				if strings.HasPrefix(bty.DType, "Ref:") {
-					return TypeRef{Name: "Ref", DType: strings.TrimPrefix(bty.DType, "Ref:"), Span: ex.Span}, nil
-				}
-				return TypeRef{Name: bty.DType, Span: ex.Span}, nil
+				return c.elemTypeFromKey(bty.DType, ex.Span), nil
 			}
 			return TypeRef{}, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("cannot index value of type %s", bty.Name)}
@@ -1981,8 +1981,8 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		if vi.ty.DType == "u8" || vi.ty.DType == "i32" {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
-		if strings.HasPrefix(vi.ty.DType, "Ref:") {
-			return TypeRef{Name: "Ref", DType: strings.TrimPrefix(vi.ty.DType, "Ref:"), Span: ex.Span}, nil
+		if strings.Contains(vi.ty.DType, ":") {
+			return c.elemTypeFromKey(vi.ty.DType, ex.Span), nil
 		}
 		return TypeRef{Name: vi.ty.DType, Span: ex.Span}, nil
 
@@ -2975,6 +2975,84 @@ func (c *Checker) checkThreadSpawnArg(arg CallArg, aty TypeRef, where string) *D
 					SuggestedEdit: "use `Mutex[T]` or `Chan[T]` instead of sharing mutable references or `Ref[T]` across threads",
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// checkRecursiveValueTypes rejects direct value-type cycles in structs/enums
+// (e.g. `type A struct { a A }`) that have infinite size and would overflow the
+// compiler stack during C layout/zero-init generation.
+func (c *Checker) checkRecursiveValueTypes(f *File) *Diagnostic {
+	state := map[string]int{} // 0=unvisited, 1=visiting, 2=done
+	var dfs func(key string, sp Span, displayName string) *Diagnostic
+	dfs = func(key string, sp Span, displayName string) *Diagnostic {
+		if state[key] == 2 {
+			return nil
+		}
+		if state[key] == 1 {
+			return &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("recursive value type %q has infinite size", displayName),
+				SuggestedEdit: fmt.Sprintf("wrap the recursive field in `Ref[%s]` or `[]%s` for heap indirection", displayName, displayName),
+			}
+		}
+		state[key] = 1
+		if strings.HasPrefix(key, "S:") {
+			sn := strings.TrimPrefix(key, "S:")
+			if sd, ok := c.structs[sn]; ok {
+				for _, fld := range sd.Fields {
+					fn := fld.Type.Name
+					if _, isS := c.structs[fn]; isS {
+						if err := dfs("S:"+fn, fld.Span, fn); err != nil {
+							return err
+						}
+					} else if _, isE := c.enums[fn]; isE {
+						if err := dfs("E:"+fn, fld.Span, fn); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		} else if strings.HasPrefix(key, "E:") {
+			en := strings.TrimPrefix(key, "E:")
+			if ed, ok := c.enums[en]; ok {
+				for _, v := range ed.Variants {
+					if !v.HasType {
+						continue
+					}
+					vn := v.Type.Name
+					if _, isS := c.structs[vn]; isS {
+						if err := dfs("S:"+vn, v.Span, vn); err != nil {
+							return err
+						}
+					} else if _, isE := c.enums[vn]; isE {
+						if err := dfs("E:"+vn, v.Span, vn); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		state[key] = 2
+		return nil
+	}
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
+		if err := dfs("S:"+sd.Name, sd.Span, sd.Name); err != nil {
+			return err
+		}
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
+		if err := dfs("E:"+ed.Name, ed.Span, ed.Name); err != nil {
+			return err
 		}
 	}
 	return nil

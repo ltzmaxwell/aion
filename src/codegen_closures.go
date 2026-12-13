@@ -144,19 +144,45 @@ func (g *cgen) fnValTyOfLit(fl *FnLitExpr) string {
 	return fnSigKey(ps, g.valTy(fl.RetType))
 }
 
-// collectMapsAndClosures discovers every custom Map[K,V], every distinct fn: signature,
-// every FnLitExpr, and every top-level function referenced as a first-class value.
-func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string, []string, []string, []string, []*FnLitExpr, []string) {
+// collectMapsAndClosures discovers every custom Map[K,V], Chan[T], Mutex[T], custom Slice,
+// every distinct fn: signature, every FnLitExpr, and every top-level function referenced as a first-class value.
+func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string, []string, []string, []string, []string, []*FnLitExpr, []string) {
 	mapSet := map[string]bool{}
 	chanSet := map[string]bool{}
 	mutexSet := map[string]bool{}
+	sliceSet := map[string]bool{}
 	sigSet := map[string]bool{}
 	wrapSet := map[string]bool{}
 	var lits []*FnLitExpr
 	g.closID = map[*FnLitExpr]int{}
 
+	addSliceValTy := func(st string) {
+		for strings.HasPrefix(st, "slice:") {
+			dt := strings.TrimPrefix(st, "slice:")
+			isBuiltin := dt == "u8" || dt == "i64" || dt == "f32" || dt == "str" ||
+				strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:")
+			if !isBuiltin {
+				if _, isS := g.structs[dt]; !isS {
+					if _, isE := g.enums[dt]; !isE {
+						if _, isI := g.ifaces[dt]; !isI {
+							sliceSet[st] = true
+						}
+					}
+				}
+			}
+			if strings.HasPrefix(dt, "slice:") {
+				st = dt
+			} else {
+				break
+			}
+		}
+	}
+
 	var addType func(t TypeRef)
 	addType = func(t TypeRef) {
+		if t.Name == "Slice" {
+			addSliceValTy(g.valTy(t))
+		}
 		if t.Name == "Map" && t.DType != "" && t.DType != "str:i64" && t.DType != "str:str" {
 			mapSet["map:"+t.DType] = true
 		}
@@ -241,6 +267,10 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanExpr(fld.Value, locals)
 			}
 		case *CallExpr:
+			if strings.HasPrefix(ex.Callee, "make_slice_") {
+				dt := strings.TrimPrefix(ex.Callee, "make_slice_")
+				addSliceValTy(g.sliceValTyFromDType(dt))
+			}
 			if strings.HasPrefix(ex.Callee, "make_map:") {
 				dt := strings.TrimPrefix(ex.Callee, "make_map:")
 				if dt != "str:i64" && dt != "str:str" {
@@ -360,7 +390,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		scanStmts(fn.Body, locals)
 	}
 
-	var maps, chans, mutexes, sigs, wraps []string
+	var maps, chans, mutexes, slices, sigs, wraps []string
 	for m := range mapSet {
 		maps = append(maps, m)
 	}
@@ -369,6 +399,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	}
 	for mu := range mutexSet {
 		mutexes = append(mutexes, mu)
+	}
+	for sl := range sliceSet {
+		slices = append(slices, sl)
 	}
 	for s := range sigSet {
 		sigs = append(sigs, s)
@@ -379,9 +412,31 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	sort.Strings(maps)
 	sort.Strings(chans)
 	sort.Strings(mutexes)
+	sort.Slice(slices, func(i, j int) bool {
+		di := strings.Count(slices[i], "slice:")
+		dj := strings.Count(slices[j], "slice:")
+		if di != dj {
+			return di < dj
+		}
+		return slices[i] < slices[j]
+	})
 	sort.Strings(sigs)
 	sort.Strings(wraps)
-	return maps, chans, mutexes, sigs, lits, wraps
+	return maps, chans, mutexes, slices, sigs, lits, wraps
+}
+
+func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
+	et := g.sliceElemValTy(sliceTy)
+	cname := cType(sliceTy)
+	elemC := cType(et)
+	z := g.zeroExprFor(et)
+	inc := "(void)0"
+	dec := "(void)0"
+	if g.isManagedRC(et) {
+		inc = g.rcInc("_e", et)
+		dec = g.rcDec("_e", et)
+	}
+	fmt.Fprintf(out, "AION_DEFINE_SLICE(%s, %s, %s, %s, %s)\n\n", cname, elemC, z, inc, dec)
 }
 
 func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {

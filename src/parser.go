@@ -7,12 +7,28 @@ import (
 	"strings"
 )
 
+const maxParseDepth = 256
+
 type Parser struct {
 	file        string
 	toks        []Token
 	pos         int
 	imports     map[string]bool
 	noStructLit bool
+	depth       int
+}
+
+func (p *Parser) enterDepth(sp Span) *Diagnostic {
+	p.depth++
+	if p.depth > maxParseDepth {
+		return &Diagnostic{
+			ErrorCode: "E001_PARSE_ERROR",
+			File:      p.file,
+			Span:      sp,
+			Message:   fmt.Sprintf("nesting depth exceeds maximum limit (%d)", maxParseDepth),
+		}
+	}
+	return nil
 }
 
 func parseFile(path, src string) (*File, *Diagnostic) {
@@ -826,6 +842,10 @@ func containerElemKey(t TypeRef) string {
 }
 
 func (p *Parser) parseType() (TypeRef, *Diagnostic) {
+	if err := p.enterDepth(p.peek().Span); err != nil {
+		return TypeRef{}, err
+	}
+	defer func() { p.depth-- }()
 	if p.peek().Kind == TokLBracket {
 		lb := p.next()
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
@@ -965,6 +985,10 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 }
 
 func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
+	if err := p.enterDepth(p.peek().Span); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
@@ -1421,9 +1445,19 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 	return &ExprStmt{Expr: e, Span: e.exprSpan()}, nil
 }
 
-func (p *Parser) parseExpr() (Expr, *Diagnostic) { return p.parseImplies() }
+func (p *Parser) parseExpr() (Expr, *Diagnostic) {
+	if err := p.enterDepth(p.peek().Span); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.parseImplies()
+}
 
 func (p *Parser) parseImplies() (Expr, *Diagnostic) {
+	if err := p.enterDepth(p.peek().Span); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
 	left, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -1589,6 +1623,10 @@ func (p *Parser) parseMul() (Expr, *Diagnostic) {
 }
 
 func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
+	if err := p.enterDepth(p.peek().Span); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
 	t := p.peek()
 	var expr Expr
 	switch t.Kind {

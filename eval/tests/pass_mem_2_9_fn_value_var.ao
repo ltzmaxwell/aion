@@ -1,0 +1,39 @@
+// Regression test for Task 2.9 (mem/cgen_fn_value_var.ao, mem/t/n3.ao):
+// Assigning a top-level function to a local variable or struct field must mark
+// the target function reachable, emit its signature/wrapper, and enable atomic
+// RC when it spawns threads.
+package main
+
+type Holder struct {
+    f func(str) i64
+}
+
+func starter(s str) i64 {
+    t := thread_spawn(func() i64 {
+        var i i64 = 0
+        var n i64 = 0
+        for i < 20000 {
+            var c str = s
+            n = n + len(c)
+            i++
+        }
+        return n
+    })
+    var i i64 = 0
+    var n i64 = 0
+    for i < 20000 {
+        var c str = s
+        n = n + len(c)
+        i++
+    }
+    return thread_join(t) + n
+}
+
+func main() i64 {
+    f := starter
+    assert(f("ab" + "cd") == 160000)
+    var h Holder = Holder{f: starter}
+    g := h.f
+    assert(g("xy" + "z") == 120000)
+    return 0
+}

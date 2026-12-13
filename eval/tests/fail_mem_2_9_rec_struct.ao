@@ -1,0 +1,14 @@
+// Regression test for Task 2.9 (mem/p/recstruct.ao):
+// Direct recursive value structs have infinite size and must be rejected with
+// E200_TYPE_ERROR instead of overflowing the compiler stack.
+package main
+
+type A struct {
+    a A
+    n i64
+}
+
+func main() i64 {
+    var x A = A{a: A{n: 1}, n: 2}
+    return x.n
+}

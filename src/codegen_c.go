@@ -782,7 +782,7 @@ func genC(f *File) (string, error) {
 		g.funcs[fn.Name] = fn
 	}
 	reach := g.reachable()
-	customMaps, customChans, customMutexes, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
+	customMaps, customChans, customMutexes, customSlices, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
 
 	var out bytes.Buffer
 	if simModeFlag {
@@ -808,6 +808,12 @@ func genC(f *File) (string, error) {
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
 		fmt.Fprintf(&out, "static inline void %s_inc(%s m);\n", cname, cname)
 		fmt.Fprintf(&out, "static inline void %s_dec(%s m);\n", cname, cname)
+	}
+	for _, st := range customSlices {
+		cname := cType(st)
+		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_inc(%s s);\n", cname, cname)
+		fmt.Fprintf(&out, "static inline void %s_dec(%s s);\n", cname, cname)
 	}
 	for _, cht := range customChans {
 		cname := chanCType(cht)
@@ -874,6 +880,9 @@ func genC(f *File) (string, error) {
 	}
 	for _, mut := range customMutexes {
 		g.emitMutexDef(&out, mut)
+	}
+	for _, st := range customSlices {
+		g.emitCustomSliceDef(&out, st)
 	}
 	for _, fn := range f.Funcs {
 		if reach[fn.Name] && len(fn.RetTypes) > 1 {
@@ -961,13 +970,12 @@ func (g *cgen) reachable() map[string]bool {
 					}
 				}
 			}
-			// Also mark any top-level function passed as a first-class value argument reachable!
-			for _, a := range c.Args {
-				if id, ok := a.Expr.(*IdentExpr); ok {
-					if _, isFn := g.funcs[id.Name]; isFn {
-						visit(id.Name)
-					}
-				}
+		})
+		// Mark any top-level function referenced as a first-class value anywhere
+		// (variable init, assignment, struct/enum literal, call arg, return, closure).
+		walkIdentRefs(fn.Body, func(idName string) {
+			if _, isFn := g.funcs[idName]; isFn {
+				visit(idName)
 			}
 		})
 	}
@@ -1087,6 +1095,99 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 	}
 }
 
+func walkIdentRefs(stmts []Stmt, f func(string)) {
+	var expr func(e Expr)
+	expr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *IdentExpr:
+			f(ex.Name)
+		case *CallExpr:
+			for _, a := range ex.Args {
+				expr(a.Expr)
+			}
+		case *BinaryExpr:
+			expr(ex.Left)
+			expr(ex.Right)
+		case *UnaryExpr:
+			expr(ex.X)
+		case *IndexExpr:
+			expr(ex.BaseExpr)
+			expr(ex.Index)
+			for _, r := range ex.Rest {
+				expr(r)
+			}
+		case *FieldExpr:
+			expr(ex.X)
+		case *SliceExpr:
+			expr(ex.Lo)
+			expr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				expr(fld.Value)
+			}
+		case *FnLitExpr:
+			walkIdentRefs(ex.Body, f)
+		}
+	}
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			expr(s.Init)
+		case *MultiVarDeclStmt:
+			expr(s.Init)
+		case *AssignStmt:
+			expr(s.Value)
+		case *MultiAssignStmt:
+			expr(s.Init)
+		case *FieldAssignStmt:
+			expr(s.Value)
+		case *IndexAssignStmt:
+			expr(s.Index)
+			for _, r := range s.Rest {
+				expr(r)
+			}
+			expr(s.Value)
+		case *ReturnStmt:
+			expr(s.Value)
+			for _, v := range s.Values {
+				expr(v)
+			}
+		case *ExprStmt:
+			expr(s.Expr)
+		case *IfStmt:
+			expr(s.Cond)
+			walkIdentRefs(s.Then, f)
+			walkIdentRefs(s.Else, f)
+		case *WhileStmt:
+			expr(s.Cond)
+			walkIdentRefs(s.Body, f)
+		case *SwitchStmt:
+			expr(s.Expr)
+			for _, sc := range s.Cases {
+				for _, v := range sc.Values {
+					expr(v)
+				}
+				walkIdentRefs(sc.Body, f)
+			}
+		case *MatchStmt:
+			expr(s.Expr)
+			for _, arm := range s.Arms {
+				walkIdentRefs(arm.Body, f)
+			}
+		case *RegionStmt:
+			walkIdentRefs(s.Body, f)
+		case *DeferStmt:
+			walkIdentRefs([]Stmt{s.Stmt}, f)
+		case *WithStmt:
+			expr(s.Target)
+			walkIdentRefs(s.Body, f)
+		}
+	}
+}
+
 func cFuncName(name string) string {
 	if name == "main" {
 		return "aion_main"
@@ -1101,6 +1202,23 @@ func valTy(t TypeRef) string {
 	return t.Name
 }
 
+func (g *cgen) sliceValTyFromDType(dt string) string {
+	switch {
+	case strings.HasPrefix(dt, "Slice:"):
+		return "slice:" + g.sliceValTyFromDType(strings.TrimPrefix(dt, "Slice:"))
+	case strings.HasPrefix(dt, "Ref:"):
+		return "slice:ref:" + strings.TrimPrefix(dt, "Ref:")
+	case strings.HasPrefix(dt, "Chan:"):
+		return "slice:chan:" + strings.TrimPrefix(dt, "Chan:")
+	case strings.HasPrefix(dt, "Mutex:"):
+		return "slice:mutex:" + strings.TrimPrefix(dt, "Mutex:")
+	case strings.HasPrefix(dt, "Map:"):
+		return "slice:map:" + strings.TrimPrefix(dt, "Map:")
+	default:
+		return "slice:" + dt
+	}
+}
+
 func (g *cgen) valTy(t TypeRef) string {
 	if isCapType(t.Name) {
 		return "cap:" + t.Name
@@ -1112,16 +1230,16 @@ func (g *cgen) valTy(t TypeRef) string {
 		return "ref:" + t.DType
 	}
 	if t.Name == "Slice" {
-		if strings.HasPrefix(t.DType, "Ref:") {
-			return "slice:ref:" + strings.TrimPrefix(t.DType, "Ref:")
+		if len(t.Inner) == 1 && t.Inner[0] != nil {
+			in := *t.Inner[0]
+			if in.Name == "Func" {
+				return "slice:" + g.fnValTyOf(in)
+			}
+			if in.Name == "Slice" {
+				return "slice:" + g.valTy(in)
+			}
 		}
-		if strings.HasPrefix(t.DType, "Chan:") {
-			return "slice:chan:" + strings.TrimPrefix(t.DType, "Chan:")
-		}
-		if strings.HasPrefix(t.DType, "Mutex:") {
-			return "slice:mutex:" + strings.TrimPrefix(t.DType, "Mutex:")
-		}
-		return "slice:" + t.DType
+		return g.sliceValTyFromDType(t.DType)
 	}
 	if t.Name == "Map" {
 		return "map:" + t.DType
@@ -1185,18 +1303,12 @@ func (g *cgen) isManagedRC(ty string) bool {
 
 func (g *cgen) sliceElemValTy(sliceTy string) string {
 	dt := strings.TrimPrefix(sliceTy, "slice:")
-	if strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:") {
+	if strings.HasPrefix(dt, "slice:") || strings.HasPrefix(dt, "map:") || strings.HasPrefix(dt, "fn:") || strings.HasPrefix(dt, "ref:") || strings.HasPrefix(dt, "chan:") || strings.HasPrefix(dt, "mutex:") {
 		return dt
 	}
 	switch dt {
-	case "u8":
-		return "u8"
-	case "i64":
-		return "i64"
-	case "f32":
-		return "f32"
-	case "str":
-		return "str"
+	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str":
+		return dt
 	}
 	if _, ok := g.structs[dt]; ok {
 		return "struct:" + dt
@@ -1267,6 +1379,10 @@ func (g *cgen) hoistTemp(expr, ty string) string {
 }
 
 func (g *cgen) zeroInitFieldExpr(ft string) string {
+	return g.zeroInitFieldExprSeen(ft, nil)
+}
+
+func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 	switch {
 	case ft == "str":
 		return `aion_str_lit("")`
@@ -1280,9 +1396,17 @@ func (g *cgen) zeroInitFieldExpr(ft string) string {
 		if !ok {
 			return ""
 		}
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[sn] {
+			return ""
+		}
+		seen[sn] = true
+		defer delete(seen, sn)
 		var subInits []string
 		for _, sf := range sd.Fields {
-			if z := g.zeroInitFieldExpr(g.valTy(sf.Type)); z != "" {
+			if z := g.zeroInitFieldExprSeen(g.valTy(sf.Type), seen); z != "" {
 				subInits = append(subInits, fmt.Sprintf(".%s = %s", sf.Name, z))
 			}
 		}
@@ -1623,7 +1747,7 @@ func cType(ty string) string {
 		return "AionMapStrStr"
 	}
 	if strings.HasPrefix(ty, "slice:") {
-		return "AionSlice_" + strings.TrimPrefix(ty, "slice:")
+		return "AionSlice_" + sanitizeCIdent(strings.TrimPrefix(ty, "slice:"))
 	}
 	return "int64_t"
 }
@@ -2884,13 +3008,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	}
 	if strings.HasPrefix(ex.Callee, "make_slice_") {
 		dt := strings.TrimPrefix(ex.Callee, "make_slice_")
-		st := "slice:" + dt
-		if strings.HasPrefix(dt, "Ref:") {
-			st = "slice:ref:" + strings.TrimPrefix(dt, "Ref:")
-		} else if strings.HasPrefix(dt, "Chan:") {
-			st = "slice:chan:" + strings.TrimPrefix(dt, "Chan:")
-		} else if strings.HasPrefix(dt, "Mutex:") {
-			st = "slice:mutex:" + strings.TrimPrefix(dt, "Mutex:")
+		st := g.sliceValTyFromDType(dt)
+		if ex.MakeType != nil && ex.MakeType.Name == "Slice" {
+			st = g.valTy(*ex.MakeType)
 		}
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", cType(st), g.val(c, t, "i64")), st), st
