@@ -1,0 +1,30 @@
+package main
+
+type Vault struct {
+    balance i64
+    limit   i64
+}
+
+func bump(mut v Vault, k i64) i64 {
+    if k > 0 {
+        v.balance = v.balance + 1000000
+        return 1
+    }
+    v.balance = v.balance + 9
+    return 0
+}
+
+func main() i64 {
+    var a = Vault{balance: 0, limit: 500}
+    var i i64 = 0
+    for i < 3 {
+        bump(mut a, i)
+        i = i + 1
+    }
+    proof_assert(a.balance == 0)
+    var xs = make([]i64, 4)
+    xs[a.balance] = 4242
+    print_i64(xs[a.balance])
+    print_str("\n")
+    return 0
+}

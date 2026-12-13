@@ -1,0 +1,33 @@
+package main
+
+type S struct {
+    items []i64
+    n     i64
+}
+
+func shrink(mut xs []i64) i64 {
+    xs = make([]i64, 1)
+    return 0
+}
+
+func setn(mut k i64) i64 {
+    k = 1000000
+    return 0
+}
+
+func use(mut s S) i64
+    requires len(s.items) >= 4 && s.n == 2
+{
+    shrink(mut s.items)
+    setn(mut s.n)
+    var c = make([]i64, 5)
+    c[s.n] = 5
+    return s.items[3]
+}
+
+func main() i64 {
+    var s = S{items: make([]i64, 8), n: 2}
+    print_i64(use(mut s))
+    print_str("\n")
+    return 0
+}

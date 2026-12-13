@@ -1,0 +1,20 @@
+package main
+
+type P struct {
+    idx i64
+}
+
+func mk(k i64) P {
+    return P{idx: k}
+}
+
+func main() i64 {
+    var x = P{idx: 1}
+    x = mk(1000000)
+    proof_assert(x.idx == 1)
+    var c = make([]i64, 5)
+    c[x.idx] = 99
+    print_i64(x.idx)
+    print_str("\n")
+    return 0
+}

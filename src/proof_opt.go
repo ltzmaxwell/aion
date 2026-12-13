@@ -850,6 +850,14 @@ func collectUnsafeMutVars(stmts []Stmt, out map[string]bool) {
 				if a.Mode == ModeMut {
 					if id, ok := a.Expr.(*IdentExpr); ok {
 						out[id.Name] = true
+					} else if fe, ok := a.Expr.(*FieldExpr); ok {
+						if base, okB := fe.X.(*IdentExpr); okB {
+							out[base.Name+"."+fe.Field] = true
+						} else if rid := rootIdent(a.Expr); rid != nil {
+							out[rid.Name] = true
+						}
+					} else if rid := rootIdent(a.Expr); rid != nil {
+						out[rid.Name] = true
 					}
 				}
 				walkExpr(a.Expr)
@@ -891,8 +899,8 @@ func collectUnsafeMutVars(stmts []Stmt, out map[string]bool) {
 				walkStmts(s.Body)
 			case *WithStmt:
 				if s.IsMut {
-					if rid := rootIdent(s.Target); rid != nil {
-						out[rid.Name] = true
+					if k := withMutTargetKey(s.Target); k != "" {
+						out[k] = true
 					}
 				}
 				walkExpr(s.Target)

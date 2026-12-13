@@ -652,6 +652,13 @@ func TestEvalProverRegressions(t *testing.T) {
 		{"eval/tests/fail_prover_1_3_u8_lit.ao", false, "integer overflow"},
 		{"eval/tests/fail_prover_1_3_u8_ret.ao", false, "integer overflow"},
 		{"eval/tests/fail_prover_1_3_u8_overflow_oob.ao", false, "integer overflow"},
+		// Task 1.4: general havoc on mut field arg, with mut, if join, loop mut, struct reassign
+		{"eval/tests/fail_prover_1_4_mut_field_arg.ao", false, "out of bounds"},
+		{"eval/tests/fail_prover_1_4_with_mut.ao", true, ""},
+		{"eval/tests/fail_prover_1_4_if_join.ao", true, ""},
+		{"eval/tests/fail_prover_1_4_loop_mut_field.ao", true, ""},
+		{"eval/tests/fail_prover_1_4_loop_mut_oob.ao", true, ""},
+		{"eval/tests/fail_prover_1_4_struct_reassign.ao", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(filepath.Base(tc.file), func(t *testing.T) {

@@ -1,0 +1,27 @@
+package main
+
+type V struct {
+    n i64
+}
+
+func bump(mut v V) i64 {
+    v.n = v.n + 1000000
+    return 0
+}
+
+func f(flag i64) i64 {
+    var a = V{n: 1}
+    var c = make([]i64, 4)
+    if flag > 0 {
+        bump(mut a)
+    }
+    proof_assert(a.n == 1)
+    c[a.n] = 4242
+    return c[a.n]
+}
+
+func main() i64 {
+    print_i64(f(1))
+    print_str("\n")
+    return 0
+}
