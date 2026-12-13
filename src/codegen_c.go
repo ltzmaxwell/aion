@@ -2063,62 +2063,30 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			prevProj := g.projPtrVars[s.Name]
 			isPtr := false
 			var elemTy string
-			if ie, ok := s.Target.(*IndexExpr); ok && ie.BaseExpr == nil {
-				bt := g.lookup(ie.Base, ie.Span)
-				if strings.HasPrefix(bt, "slice:") {
-					ic, it := g.expr(ie.Index)
-					idx := g.val(ic, it, "i64")
-					addr := "&" + ie.Base
-					if g.mutHandleParams[ie.Base] || g.projPtrVars[ie.Base] {
-						addr = ie.Base
-					} else if g.byRefVars[ie.Base] {
-						addr = "_e->" + ie.Base
-					}
+			if addr, ty, ok := g.lvalueAddrMode(s.Target, s.IsMut); ok {
+				if strings.HasPrefix(ty, "mutex:") {
 					g.flushPre(inner)
-					ws := fmt.Sprintf("_ws_%d", g.tempSeq)
-					wi := fmt.Sprintf("_wi_%d", g.tempSeq)
 					g.tempSeq++
-					if s.IsMut {
-						fmt.Fprintf(buf, "%s%s %s = %s_cow(%s);\n", inner, cType(bt), ws, cType(bt), addr)
-					} else {
-						fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(bt), ws, addr)
-					}
-					fmt.Fprintf(buf, "%sint64_t %s = %s;\n", inner, wi, idx)
-					fmt.Fprintf(buf, "%sif (%s < 0 || %s >= %s->len) aion_fail_oob(\"slice\", %s, %s->len);\n", inner, wi, wi, ws, wi, ws)
-					elemTy = g.sliceElemValTy(bt)
-					fmt.Fprintf(buf, "%s%s* %s = &%s->data[%s];\n", inner, cType(elemTy), s.Name, ws, wi)
+					wm := fmt.Sprintf("_wm_%d", g.tempSeq)
+					elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
+					fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(ty), wm, addr)
+					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
+					fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
+					fmt.Fprintf(buf, "%s%s* %s = &%s->val;\n", inner, cType(elemTy), s.Name, wm)
 					g.flushTemps(inner)
+					sc := g.scopes[len(g.scopes)-1]
+					sc.cleanupLines = append(sc.cleanupLines, fmt.Sprintf("pthread_mutex_unlock(&%s->mu);", wm))
+					sc.ownedRC = append(sc.ownedRC, rcTemp{name: wm, ty: ty})
 					g.declare(s.Name, elemTy)
 					g.projPtrVars[s.Name] = true
 					isPtr = true
-				}
-			}
-			if !isPtr {
-				if addr, ty, ok := g.lvalueAddr(s.Target); ok {
-					if strings.HasPrefix(ty, "mutex:") {
-						g.flushPre(inner)
-						g.tempSeq++
-						wm := fmt.Sprintf("_wm_%d", g.tempSeq)
-						elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
-						fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(ty), wm, addr)
-						fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
-						fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
-						fmt.Fprintf(buf, "%s%s* %s = &%s->val;\n", inner, cType(elemTy), s.Name, wm)
-						g.flushTemps(inner)
-						sc := g.scopes[len(g.scopes)-1]
-						sc.cleanupLines = append(sc.cleanupLines, fmt.Sprintf("pthread_mutex_unlock(&%s->mu);", wm))
-						sc.ownedRC = append(sc.ownedRC, rcTemp{name: wm, ty: ty})
-						g.declare(s.Name, elemTy)
-						g.projPtrVars[s.Name] = true
-						isPtr = true
-					} else {
-						g.flushPre(inner)
-						fmt.Fprintf(buf, "%s%s* %s = %s;\n", inner, cType(ty), s.Name, addr)
-						g.flushTemps(inner)
-						g.declare(s.Name, ty)
-						g.projPtrVars[s.Name] = true
-						isPtr = true
-					}
+				} else {
+					g.flushPre(inner)
+					fmt.Fprintf(buf, "%s%s* %s = %s;\n", inner, cType(ty), s.Name, addr)
+					g.flushTemps(inner)
+					g.declare(s.Name, ty)
+					g.projPtrVars[s.Name] = true
+					isPtr = true
 				}
 			}
 			if !isPtr {
@@ -3758,13 +3726,29 @@ func (g *cgen) varRef(name string) string {
 	return name
 }
 
-// lvalueAddr returns the C pointer address (`T*`) of an addressable variable or field
-// for CoW slice/map mutation or `mut` parameter forwarding.
+// lvalueAddr returns the C pointer address (`T*`) of an addressable variable,
+// field, or slice element for CoW mutation or `mut` parameter forwarding.
 func (g *cgen) lvalueAddr(e Expr) (string, string, bool) {
+	return g.lvalueAddrMode(e, true)
+}
+
+func (g *cgen) sliceElemStorageTy(bt string) string {
+	dt := strings.TrimPrefix(bt, "slice:")
+	switch dt {
+	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str":
+		return dt
+	}
+	return g.sliceElemValTy(bt)
+}
+
+func (g *cgen) lvalueAddrMode(e Expr, isMut bool) (string, string, bool) {
 	switch ex := e.(type) {
 	case *IdentExpr:
 		for i := len(g.scopes) - 1; i >= 0; i-- {
 			if ty, ok := g.scopes[i].vars[ex.Name]; ok {
+				if strings.HasPrefix(ty, "structptr:") {
+					return ex.Name, "struct:" + strings.TrimPrefix(ty, "structptr:"), true
+				}
 				if g.mutHandleParams[ex.Name] || g.projPtrVars[ex.Name] {
 					return ex.Name, ty, true
 				}
@@ -3775,6 +3759,19 @@ func (g *cgen) lvalueAddr(e Expr) (string, string, bool) {
 			}
 		}
 	case *FieldExpr:
+		if baseAddr, baseTy, ok := g.lvalueAddrMode(ex.X, isMut); ok {
+			switch {
+			case strings.HasPrefix(baseTy, "struct:"):
+				sn := strings.TrimPrefix(baseTy, "struct:")
+				return fmt.Sprintf("&((%s)->%s)", baseAddr, ex.Field), g.fieldValTy(sn, ex.Field), true
+			case strings.HasPrefix(baseTy, "ref:"):
+				sn := strings.TrimPrefix(baseTy, "ref:")
+				if id, ok2 := ex.X.(*IdentExpr); ok2 && g.curMutRefParams[id.Name] {
+					return fmt.Sprintf("&((*(%s))->%s)", baseAddr, ex.Field), g.fieldValTy(sn, ex.Field), true
+				}
+				return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_rd(*(%s)))->%s)", sn, baseAddr, ex.Field), g.fieldValTy(sn, ex.Field), true
+			}
+		}
 		xc, xt := g.expr(ex.X)
 		switch {
 		case strings.HasPrefix(xt, "structptr:"):
@@ -3789,6 +3786,32 @@ func (g *cgen) lvalueAddr(e Expr) (string, string, bool) {
 		case strings.HasPrefix(xt, "struct:"):
 			sn := strings.TrimPrefix(xt, "struct:")
 			return fmt.Sprintf("&(%s.%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field), true
+		}
+	case *IndexExpr:
+		var baseAddr, bt string
+		var ok bool
+		if ex.BaseExpr != nil {
+			baseAddr, bt, ok = g.lvalueAddrMode(ex.BaseExpr, isMut)
+		} else if ex.Base != "" {
+			baseAddr, bt, ok = g.lvalueAddrMode(&IdentExpr{Name: ex.Base, Span: ex.Span}, isMut)
+		}
+		if ok && strings.HasPrefix(bt, "slice:") {
+			ic, it := g.expr(ex.Index)
+			idx := g.val(ic, it, "i64")
+			g.tempSeq++
+			ws := fmt.Sprintf("_ws_%d", g.tempSeq)
+			wi := fmt.Sprintf("_wi_%d", g.tempSeq)
+			wp := fmt.Sprintf("_wp_%d", g.tempSeq)
+			if isMut {
+				fmt.Fprintf(&g.stmtPre, "%s %s = %s_cow(%s);\n", cType(bt), ws, cType(bt), baseAddr)
+			} else {
+				fmt.Fprintf(&g.stmtPre, "%s %s = *(%s);\n", cType(bt), ws, baseAddr)
+			}
+			fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", wi, idx)
+			fmt.Fprintf(&g.stmtPre, "if (%s < 0 || %s >= %s->len) aion_fail_oob(\"slice\", %s, %s->len);\n", wi, wi, ws, wi, ws)
+			elemTy := g.sliceElemStorageTy(bt)
+			fmt.Fprintf(&g.stmtPre, "%s* %s = &%s->data[%s];\n", cType(elemTy), wp, ws, wi)
+			return wp, elemTy, true
 		}
 	}
 	return "", "", false
