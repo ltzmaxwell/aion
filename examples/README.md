@@ -39,12 +39,11 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 | 32 | [Ed25519 Signatures & Bech32 (std/crypto)](../docs/ed25519-and-bech32.html) | [37_ed25519_bech32.ao](37_ed25519_bech32.ao) | `addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20 · valid=1 tampered=0` |
 | 33 | [Binary Varint & Amino Codec (std/binary)](../docs/binary-encoding.html) | [38_binary_codec.ao](38_binary_codec.ao) | `wire_bytes=19 u=300 s=-42 · field1=r/demo/bank field2=1000` |
 | 34 | [Persistent Merkle AVL Tree & Proofs (std/avl)](../docs/merkle-avl-tree.html) | [39_merkle_avl.ao](39_merkle_avl.ao) | `v1=1000 v2=1250 size=4 · proof_ok=1 forged=0 steps=2` |
-| 35 | [TM2 Consensus & AionVM Smart Contracts](../docs/tm2-and-aionvm.html) | [40_tm2_aionvm.ao](40_tm2_aionvm.ao) | `out=hello aion (#1) height=2 · proof_ok=1 chain_ok=1` |
-| 36 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
-| 37 | [Capability Tickets & Sandbox (OS / IO / Dir / Rand)](../docs/capabilities.html) | [10_capabilities.ao](10_capabilities.ao) | `seeded roll_sum(42) = 8 · 01_hello.ao exists = 1` |
-| 38 | [CoW Value Semantics & Scoped with mut](../docs/cow-and-with-mut.html) | [11_cow_and_with_mut.ao](11_cow_and_with_mut.ao) | `len(a)=2 len(b)=3 · accts[0].balance=150` |
-| 39 | [Checked Arithmetic, i8..u64, f64 & wrap_add](../docs/checked-math.html) | [12_checked_math.ao](12_checked_math.ao) | `widen_sum(200, 55) = 255 · wrap_add(INT64_MAX, 1) = -9223372036854775808 · f64(0.1+0.2) = 0.30000000000000004` |
-| 40 | [Pure-Aion Tensors (std/ml)](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `c[0,0]=4 c[1,1]=8 argmax_row1=0` |
+| 35 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
+| 36 | [Capability Tickets & Sandbox (OS / IO / Dir / Rand)](../docs/capabilities.html) | [10_capabilities.ao](10_capabilities.ao) | `seeded roll_sum(42) = 8 · 01_hello.ao exists = 1` |
+| 37 | [CoW Value Semantics & Scoped with mut](../docs/cow-and-with-mut.html) | [11_cow_and_with_mut.ao](11_cow_and_with_mut.ao) | `len(a)=2 len(b)=3 · accts[0].balance=150` |
+| 38 | [Checked Arithmetic, i8..u64, f64 & wrap_add](../docs/checked-math.html) | [12_checked_math.ao](12_checked_math.ao) | `widen_sum(200, 55) = 255 · wrap_add(INT64_MAX, 1) = -9223372036854775808 · f64(0.1+0.2) = 0.30000000000000004` |
+| 39 | [Pure-Aion Tensors (std/ml)](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `c[0,0]=4 c[1,1]=8 argmax_row1=0` |
 
 ## Rebuild & Verify All Examples
 

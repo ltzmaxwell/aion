@@ -24,7 +24,10 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, os.path.join(ROOT, "eval"))
 import aion_guide as AG  # noqa: E402
 import build_by_example as BBE  # noqa: E402
-import ledger as L  # noqa: E402
+try:
+    import ledger as L  # noqa: E402
+except ImportError:
+    L = None
 
 AIONC = os.path.join(ROOT, "bin", "aionc")
 GNOVM = os.path.join(ROOT, "bin", "gnovm")
@@ -126,6 +129,8 @@ GUIDE_CHAPTERS = [
 
 
 def load_manifest_index():
+    if L is None or not os.path.isfile(L.MANIFEST_PATH):
+        return []
     manifest = json.load(open(L.MANIFEST_PATH))
     entries = manifest.get("entries", [])
     out = []
@@ -323,7 +328,7 @@ def handle_gnovm_action(action: str, code: str, gas_limit: int = 50000000) -> di
         has_oog = "out of gas" in comb.lower()
 
         expected_match = None
-        if action == "run":
+        if L is not None and action == "run":
             meta = L.parse_filetest(code)
             if meta["expected_error"] is not None:
                 want = L.normalize_go_ast_debug(meta["expected_error"].splitlines()[0])
@@ -339,7 +344,7 @@ def handle_gnovm_action(action: str, code: str, gas_limit: int = 50000000) -> di
                 got_out = "\n".join(l.rstrip() for l in proc.stdout.strip().splitlines())
                 want_norm = "\n".join(l.rstrip() for l in want_out.strip().splitlines())
                 expected_match = (proc.returncode == 0) and (not leaked) and (not has_oog) and (got_out == want_norm)
-        elif action == "check":
+        elif L is not None and action == "check":
             gmeta = L.parse_gocorpus_file(code)
             if gmeta["error_lines"]:
                 import re
@@ -824,11 +829,12 @@ class PlaygroundHandler(http.server.BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/gnovm/source":
             rel = qs.get("path", ["gnoprove/verified_vault.gno"])[0]
-            candidates = [
-                (GNOVM_TESTS_DIR, rel),
-                (L.UPSTREAM_FILES, rel[len("files/"):] if rel.startswith("files/") else rel),
-                (L.UPSTREAM_GOCORPUS, rel[len("gocorpus/"):] if rel.startswith("gocorpus/") else rel),
-            ]
+            candidates = [(GNOVM_TESTS_DIR, rel)]
+            if L is not None:
+                candidates.extend([
+                    (L.UPSTREAM_FILES, rel[len("files/"):] if rel.startswith("files/") else rel),
+                    (L.UPSTREAM_GOCORPUS, rel[len("gocorpus/"):] if rel.startswith("gocorpus/") else rel),
+                ])
             for base_d, sub in candidates:
                 full = os.path.normpath(os.path.join(base_d, sub))
                 if full.startswith(os.path.normpath(base_d)) and os.path.isfile(full):

@@ -59,7 +59,6 @@ SECTIONS = [
         ("37_ed25519_bech32.ao", "ed25519-and-bech32", "Ed25519 Signatures & Bech32 (std/crypto)", {"deps": ["crypto"]}),
         ("38_binary_codec.ao", "binary-encoding", "Binary Varint & Amino Codec (std/binary)", {"deps": ["binary"]}),
         ("39_merkle_avl.ao", "merkle-avl-tree", "Persistent Merkle AVL Tree & Proofs (std/avl)", {"deps": ["avl"]}),
-        ("40_tm2_aionvm.ao", "tm2-and-aionvm", "TM2 Consensus & AionVM Smart Contracts", {"deps": ["crypto", "avl", "tm2", "aionvm"]}),
         ("13_c_ffi.ao", "c-ffi", "Zero-Overhead C FFI", {"c_src": "examples/c_helper.c"}),
     ]),
     ("Boundaries, Determinism & Pure Stdlib", [

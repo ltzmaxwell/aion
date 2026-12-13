@@ -209,7 +209,7 @@ func TestSimTM2ChaosAndCanaryShrink(t *testing.T) {
 
 	ao := filepath.Join("apps", "tm2-sim", "main.ao")
 	if _, err := os.Stat(ao); err != nil {
-		t.Fatalf("missing tm2-sim: %v", err)
+		t.Skipf("skipping tm2-sim chaos test (moved to aion.land repo): %v", err)
 	}
 
 	// 1. Healthy 4-validator BFT2 cluster survives 25 seeded chaos runs (drops, delays, partitions, torn WAL writes)

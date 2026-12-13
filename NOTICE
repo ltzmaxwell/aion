@@ -1,0 +1,21 @@
+Aion
+Copyright 2025-2026 Aion Contributors
+
+This product includes software developed by the Aion Contributors.
+
+========================================================================
+Third-Party Notices and Attributions
+========================================================================
+
+1. Go Standard Library (BSD-3-Clause)
+   The portable, undefined-behavior-free float64-to-int64/uint64 conversion
+   helpers (`aion_f64_to_i64`, `aion_f64_to_u64`) in `src/codegen_c.go`
+   adapt the bit-level IEEE-754 conversion algorithm from the Go standard
+   library (`runtime/softfloat64.go`), Copyright 2009 The Go Authors,
+   licensed under the BSD 3-Clause License.
+
+2. TweetNaCl (Public Domain)
+   The embedded Ed25519 / SHA-512 C runtime primitives in
+   `src/runtime_crypto.go` are adapted from TweetNaCl (Daniel J. Bernstein,
+   Bernard van Gastel, Wesley Janssen, Tanja Lange, Peter Schwabe, and
+   Sjaak Smetsers), released into the public domain.

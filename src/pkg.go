@@ -128,8 +128,9 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 				fmt.Sprintf("file declares package %q, expected %q (its directory)", f.Package, name))
 		}
 		for _, imp := range f.Imports {
-			if !seenImp[imp.Path] {
-				seenImp[imp.Path] = true
+			impKey := resolveImportDir(dir, imp.Path)
+			if !seenImp[impKey] {
+				seenImp[impKey] = true
 				pkg.Imports = append(pkg.Imports, imp)
 			}
 		}
@@ -200,9 +201,16 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		base = filepath.Dir(path)
 	}
 	loaded := map[string]bool{}
+	directAdded := map[string]bool{}
 	var loadDep func(impBase string, imp Import, direct bool) *Diagnostic
 	loadDep = func(impBase string, imp Import, direct bool) *Diagnostic {
 		if loaded[imp.Name] {
+			if direct && !directAdded[imp.Name] {
+				if c, ok := certs[imp.Name]; ok {
+					directAdded[imp.Name] = true
+					u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
+				}
+			}
 			return nil
 		}
 		c, ok := certs[imp.Name]
@@ -253,9 +261,13 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		for _, cd := range c.Deps {
 			pinnedDeps[cd.Package] = cd.CertHash
 		}
-		if len(c.Deps) != len(dep.Imports) {
+		expectedDeps := make(map[string]bool, len(dep.Imports))
+		for _, subImp := range dep.Imports {
+			expectedDeps[subImp.Name] = true
+		}
+		if len(pinnedDeps) != len(expectedDeps) {
 			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
-				fmt.Sprintf("certificate of %q pins %d dep(s), expected %d", imp.Name, len(c.Deps), len(dep.Imports)))
+				fmt.Sprintf("certificate of %q pins %d dep(s), expected %d", imp.Name, len(pinnedDeps), len(expectedDeps)))
 		}
 		for _, subImp := range dep.Imports {
 			subCert, okSub := certs[subImp.Name]
@@ -339,7 +351,8 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				u.File.Funcs = append(u.File.Funcs, fn)
 			}
 		}
-		if direct {
+		if direct && !directAdded[imp.Name] {
+			directAdded[imp.Name] = true
 			u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
 		}
 		return nil

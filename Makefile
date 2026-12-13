@@ -1,25 +1,22 @@
-.PHONY: build aionc gnovm gnovm-test llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-stdlib llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
-GNOVM := ./bin/gnovm
 CERT_DIR := ./bin/.certs
 PORT ?= 8080
-FILTER ?=
 
-build: aionc gnovm
+build: aionc
 
 aionc:
 	@$(MAKE) -C src build
 
-gnovm: aionc
-	@mkdir -p $(CERT_DIR)
-	@$(AIONC) check --emit-cert $(CERT_DIR)/avl.cert.json src/stdlib/avl
-	@$(AIONC) check --dep-cert $(CERT_DIR)/avl.cert.json --emit-cert $(CERT_DIR)/gnovm.cert.json packages/gnovm
-	@$(AIONC) build --dep-cert $(CERT_DIR)/avl.cert.json --dep-cert $(CERT_DIR)/gnovm.cert.json apps/gnovm-runner/main.ao -o $(GNOVM)
-	@echo "Built $(GNOVM) (certified packages/gnovm)"
+test: test-go test-stdlib
 
-gnovm-test: gnovm
-	@python3 scripts/gnovm_test.py $(if $(VERBOSE),-v,) $(if $(SHOW),--show,) $(FILTER)
+test-go:
+	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 ./...
+
+test-stdlib: aionc
+	@$(AIONC) test src/stdlib/...
 
 run: aionc
 	@if [ -z "$(FILE)" ]; then \
