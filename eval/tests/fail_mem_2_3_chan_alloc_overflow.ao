@@ -1,0 +1,11 @@
+// Regression test for Task 2.3:
+// make(Chan[i64], cap) where cap * sizeof(T) overflows size_t must trap cleanly.
+package main
+
+func id(x i64) i64 { return x }
+
+func main() i64 {
+    var ch Chan[i64] = make(Chan[i64], id(2305843009213693953))
+    _ = chan_len(ch)
+    return 0
+}

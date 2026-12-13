@@ -61,7 +61,31 @@ static inline void aion_mem_track_sub(int64_t bytes) {
 #endif
 }
 
+static inline size_t aion_checked_mul_size(int64_t count, size_t elem_size, const char* what) {
+    if (count < 0) aion_fail(what);
+    size_t out = 0;
+    if (__builtin_mul_overflow((size_t)count, elem_size, &out) || out > (size_t)INT64_MAX) {
+        aion_fail(what);
+    }
+    return out;
+}
+
+static inline void* aion_xmalloc(size_t bytes) {
+    void* p = malloc(bytes ? bytes : 1);
+    if (!p) aion_fail("out of memory");
+    return p;
+}
+
+static inline void* aion_xrealloc(void* ptr, size_t bytes) {
+    void* p = realloc(ptr, bytes ? bytes : 1);
+    if (!p) aion_fail("out of memory");
+    return p;
+}
+
 static inline void* aion_rc_alloc(int64_t bytes) {
+    if (bytes < 0 || (uint64_t)bytes > (uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader)) {
+        aion_fail("allocation size overflow");
+    }
     aion_mem_track_add(bytes + (int64_t)sizeof(AionRcHeader));
     AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
     if (!h) aion_fail("out of memory");

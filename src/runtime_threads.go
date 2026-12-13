@@ -245,7 +245,8 @@ static int64_t aion_chan_new(int64_t cap) {
     pthread_mutex_init(&ch->mu, NULL);
     pthread_cond_init(&ch->not_empty, NULL);
     pthread_cond_init(&ch->not_full, NULL);
-    ch->buf = (AionStr*)malloc((size_t)cap * sizeof(AionStr));
+    size_t buf_bytes = aion_checked_mul_size(cap, sizeof(AionStr), "channel allocation size overflow");
+    ch->buf = (AionStr*)aion_xmalloc(buf_bytes);
     ch->cap = cap;
     ch->head = 0;
     ch->tail = 0;

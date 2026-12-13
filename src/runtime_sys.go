@@ -126,11 +126,13 @@ typedef struct NAME##Body { int64_t len; int64_t cap; T* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(int64_t n) { \
     if (n < 0) aion_fail("slice length must be >= 0"); \
-    NAME s = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     int64_t cap = n > 0 ? n : 4; \
+    size_t bytes = aion_checked_mul_size(cap, sizeof(T), "slice allocation size overflow"); \
+    T* data = (T*)aion_xmalloc(bytes); \
+    NAME s = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     s->len = n; s->cap = cap; \
-    aion_mem_track_add((int64_t)((size_t)cap * sizeof(T))); \
-    s->data = (T*)malloc((size_t)cap * sizeof(T)); \
+    aion_mem_track_add((int64_t)bytes); \
+    s->data = data; \
     for (int64_t i = 0; i < n; i++) s->data[i] = (ZERO_EXPR); \
     return s; \
 } \
@@ -161,18 +163,24 @@ static inline NAME NAME##_cow(NAME* sp) { \
 } \
 static int64_t NAME##_push(NAME s, T val) { \
     if (s->cap < 0) { \
+        if (s->len > INT64_MAX / 2) aion_fail("slice growth overflow"); \
         int64_t new_cap = s->len > 0 ? s->len * 2 : 4; \
-        aion_mem_track_add((int64_t)((size_t)new_cap * sizeof(T))); \
-        T* nd = (T*)malloc((size_t)new_cap * sizeof(T)); \
+        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(T), "slice growth overflow"); \
+        aion_mem_track_add((int64_t)new_bytes); \
+        T* nd = (T*)aion_xmalloc(new_bytes); \
         if (s->len > 0) memcpy(nd, s->data, (size_t)s->len * sizeof(T)); \
         munmap((void*)s->data, (size_t)(-s->cap)); \
         s->data = nd; \
         s->cap = new_cap; \
     } else if (s->len >= s->cap) { \
         int64_t old_cap = s->cap; \
-        s->cap = s->cap > 0 ? s->cap * 2 : 4; \
-        aion_mem_track_add((int64_t)((size_t)(s->cap - old_cap) * sizeof(T))); \
-        s->data = (T*)realloc(s->data, (size_t)s->cap * sizeof(T)); \
+        if (old_cap > INT64_MAX / 2) aion_fail("slice growth overflow"); \
+        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 4; \
+        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(T), "slice growth overflow"); \
+        size_t old_bytes = (size_t)old_cap * sizeof(T); \
+        aion_mem_track_add((int64_t)(new_bytes - old_bytes)); \
+        s->data = (T*)aion_xrealloc(s->data, new_bytes); \
+        s->cap = new_cap; \
     } \
     { T _e = val; (void)_e; INC_ELEM; } \
     s->data[s->len++] = val; \
@@ -271,7 +279,7 @@ static NAME NAME##_new(void) { \
     NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     m->len = 0; m->cap = 8; \
     aion_mem_track_add((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-    m->data = (NAME##Entry*)malloc((size_t)m->cap * sizeof(NAME##Entry)); \
+    m->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(m->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
     return m; \
 } \
 static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
@@ -293,7 +301,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     r->len = m->len; \
     r->cap = m->cap > 8 ? m->cap : 8; \
     aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
-    r->data = (NAME##Entry*)malloc((size_t)r->cap * sizeof(NAME##Entry)); \
+    r->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(r->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
     for (int64_t i = 0; i < m->len; i++) { \
         aion_str_inc(m->data[i].k); \
         { VT _v = m->data[i].v; (void)_v; INC_V; } \
@@ -325,9 +333,13 @@ static int64_t NAME##_set(NAME m, AionStr k, VT v) { \
     } \
     if (m->len >= m->cap) { \
         int64_t old_cap = m->cap; \
-        m->cap = m->cap > 0 ? m->cap * 2 : 8; \
-        aion_mem_track_add((int64_t)((size_t)(m->cap - old_cap) * sizeof(NAME##Entry))); \
-        m->data = (NAME##Entry*)realloc(m->data, (size_t)m->cap * sizeof(NAME##Entry)); \
+        if (old_cap > INT64_MAX / 2) aion_fail("map growth overflow"); \
+        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 8; \
+        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(NAME##Entry), "map growth overflow"); \
+        size_t old_bytes = (size_t)old_cap * sizeof(NAME##Entry); \
+        aion_mem_track_add((int64_t)(new_bytes - old_bytes)); \
+        m->data = (NAME##Entry*)aion_xrealloc(m->data, new_bytes); \
+        m->cap = new_cap; \
     } \
     if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
     aion_str_inc(k); \
@@ -375,7 +387,7 @@ static NAME NAME##_new(void) { \
     NAME m = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     m->len = 0; m->cap = 8; \
     aion_mem_track_add((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-    m->data = (NAME##Entry*)malloc((size_t)m->cap * sizeof(NAME##Entry)); \
+    m->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(m->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
     return m; \
 } \
 static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
@@ -396,7 +408,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     r->len = m->len; \
     r->cap = m->cap > 8 ? m->cap : 8; \
     aion_mem_track_add((int64_t)((size_t)r->cap * sizeof(NAME##Entry))); \
-    r->data = (NAME##Entry*)malloc((size_t)r->cap * sizeof(NAME##Entry)); \
+    r->data = (NAME##Entry*)aion_xmalloc(aion_checked_mul_size(r->cap, sizeof(NAME##Entry), "map allocation size overflow")); \
     for (int64_t i = 0; i < m->len; i++) { \
         { VT _v = m->data[i].v; (void)_v; INC_V; } \
         r->data[i] = m->data[i]; \
@@ -427,9 +439,13 @@ static int64_t NAME##_set(NAME m, int64_t k, VT v) { \
     } \
     if (m->len >= m->cap) { \
         int64_t old_cap = m->cap; \
-        m->cap = m->cap > 0 ? m->cap * 2 : 8; \
-        aion_mem_track_add((int64_t)((size_t)(m->cap - old_cap) * sizeof(NAME##Entry))); \
-        m->data = (NAME##Entry*)realloc(m->data, (size_t)m->cap * sizeof(NAME##Entry)); \
+        if (old_cap > INT64_MAX / 2) aion_fail("map growth overflow"); \
+        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 8; \
+        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(NAME##Entry), "map growth overflow"); \
+        size_t old_bytes = (size_t)old_cap * sizeof(NAME##Entry); \
+        aion_mem_track_add((int64_t)(new_bytes - old_bytes)); \
+        m->data = (NAME##Entry*)aion_xrealloc(m->data, new_bytes); \
+        m->cap = new_cap; \
     } \
     if (idx < m->len) memmove(&m->data[idx + 1], &m->data[idx], (size_t)(m->len - idx) * sizeof(NAME##Entry)); \
     { VT _v = v; (void)_v; INC_V; } \
