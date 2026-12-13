@@ -23,12 +23,35 @@ const aionCRuntimeHeader = `#include <stdint.h>
 #include <sys/wait.h>
 #include <poll.h>
 
-// Zero-GC Perceus-style static RC + lexical Arena runtime
+// Zero-GC Perceus-style static RC + escape-safe thread-local bump Arena runtime
+typedef struct AionArenaChunk {
+    int64_t live_refs; // 1 for the owning region scope + 1 per live RC object in this slab
+    size_t used;
+    size_t cap;
+    struct AionArenaChunk* prev;
+} AionArenaChunk;
+
 typedef struct {
     int64_t rc;
     int64_t size;
     int64_t borrow_state; // 0 = unlocked, -1 = mut exclusive, >0 = active read borrows
+    AionArenaChunk* arena; // NULL for malloc'd objects; non-NULL for bump-arena slab objects
 } AionRcHeader;
+
+static _Thread_local AionArenaChunk* aion_cur_arena = NULL;
+
+static inline void aion_arena_chunk_release(AionArenaChunk* c) {
+    if (!c) return;
+#ifdef AION_SINGLE_THREADED
+    if (--c->live_refs == 0) {
+        free(c);
+    }
+#else
+    if (__atomic_sub_fetch(&c->live_refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        free(c);
+    }
+#endif
+}
 
 static int64_t aion_live_allocs = 0;
 static int64_t aion_live_bytes = 0;
@@ -87,8 +110,23 @@ static inline void* aion_rc_alloc(int64_t bytes) {
         aion_fail("allocation size overflow");
     }
     aion_mem_track_add(bytes + (int64_t)sizeof(AionRcHeader));
-    AionRcHeader* h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
-    if (!h) aion_fail("out of memory");
+    AionRcHeader* h = NULL;
+    AionArenaChunk* ac = aion_cur_arena;
+    size_t need = (sizeof(AionRcHeader) + (size_t)bytes + 15U) & ~(size_t)15U;
+    if (ac != NULL && need <= 2048U && ac->used + need <= ac->cap) {
+        h = (AionRcHeader*)((uint8_t*)(ac + 1) + ac->used);
+        ac->used += need;
+        h->arena = ac;
+#ifdef AION_SINGLE_THREADED
+        ac->live_refs++;
+#else
+        __atomic_add_fetch(&ac->live_refs, 1, __ATOMIC_RELAXED);
+#endif
+    } else {
+        h = (AionRcHeader*)malloc(sizeof(AionRcHeader) + (size_t)bytes);
+        if (!h) aion_fail("out of memory");
+        h->arena = NULL;
+    }
     h->rc = 1;
     h->size = bytes;
     h->borrow_state = 0;
@@ -124,13 +162,15 @@ static inline void aion_rc_dec(void* ptr) {
     if (--h->rc == 0) {
         aion_live_allocs--;
         aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
-        free(h);
+        if (h->arena != NULL) aion_arena_chunk_release(h->arena);
+        else free(h);
     }
 #else
     if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
         __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
         aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
-        free(h);
+        if (h->arena != NULL) aion_arena_chunk_release(h->arena);
+        else free(h);
     }
 #endif
 }
@@ -399,19 +439,28 @@ static inline uint64_t aion_f32_to_u64(float x) {
 }
 
 typedef struct {
-    void* buf;
+    AionArenaChunk* chunk;
 } AionArena;
 
 static inline AionArena aion_arena_enter(void) {
+    const size_t cap = 4096U;
+    AionArenaChunk* c = (AionArenaChunk*)aion_xmalloc(sizeof(AionArenaChunk) + cap);
+    c->live_refs = 1;
+    c->used = 0;
+    c->cap = cap;
+    c->prev = aion_cur_arena;
+    aion_cur_arena = c;
     AionArena a;
-    a.buf = aion_rc_alloc(4096);
+    a.chunk = c;
     return a;
 }
 
 static inline void aion_arena_exit(AionArena* a) {
-    if (a->buf != NULL) {
-        aion_rc_dec(a->buf);
-        a->buf = NULL;
+    if (a->chunk != NULL) {
+        AionArenaChunk* c = a->chunk;
+        a->chunk = NULL;
+        aion_cur_arena = c->prev;
+        aion_arena_chunk_release(c);
     }
 }
 
@@ -2139,11 +2188,16 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.deferSeq++
 			fmt.Fprintf(buf, "%s_def_%d = 1;\n", indent, idx)
 		case *RegionStmt:
-			arenaVar := "_arena_" + s.Name
+			g.tempSeq++
+			arenaVar := fmt.Sprintf("_arena_%d_%s", g.tempSeq, s.Name)
 			fmt.Fprintf(buf, "%s{\n", indent)
 			fmt.Fprintf(buf, "%s    AionArena %s = aion_arena_enter();\n", indent, arenaVar)
-			g.block(s.Body, indent+"    ", arenaVar, true)
-			fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arenaVar)
+			g.push()
+			arenaScope := g.scopes[len(g.scopes)-1]
+			arenaScope.cleanupLines = append(arenaScope.cleanupLines, fmt.Sprintf("aion_arena_exit(&%s);", arenaVar))
+			g.block(s.Body, indent+"    ", "", true)
+			g.emitScopeCleanup(buf, indent+"    ", arenaScope)
+			g.scopes = g.scopes[:len(g.scopes)-1]
 			fmt.Fprintf(buf, "%s}\n", indent)
 		case *WithStmt:
 			fmt.Fprintf(buf, "%s{\n", indent)
@@ -2338,9 +2392,6 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			for i := len(g.scopes) - 1; i >= 0; i-- {
 				g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
 			}
-			if arena != "" {
-				fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
-			}
 			if g.traceActive {
 				fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 			}
@@ -2367,9 +2418,6 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		for i := len(g.scopes) - 1; i >= 0; i-- {
 			g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
 		}
-		if arena != "" {
-			fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
-		}
 		if g.traceActive {
 			fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 		}
@@ -2391,9 +2439,6 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	g.emitDefers(indent + "    ")
 	for i := len(g.scopes) - 1; i >= 0; i-- {
 		g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
-	}
-	if arena != "" {
-		fmt.Fprintf(buf, "%s    aion_arena_exit(&%s);\n", indent, arena)
 	}
 	g.push()
 	g.declare("result", retTy)

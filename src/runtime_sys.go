@@ -22,7 +22,11 @@ static inline int aion_rc_dec_check(void* ptr) {
 static inline void aion_rc_free_header(void* ptr) {
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
     aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
-    free(h);
+    if (h->arena != NULL) {
+        aion_arena_chunk_release(h->arena);
+    } else {
+        free(h);
+    }
 }
 
 // AionStr: zero-GC string (owned=0 for literals/argv, owned=1 for Perceus RC buffers).
