@@ -52,8 +52,8 @@
 | Integer overflow / div-by-0 | trap (debug) / wrap (release) | trap | wrap / panic | trap by default (sound for $\mathbb{Z}$ proofs) |
 | Built-in modular proofs | external (Verus/Kani) | none | none | `requires`/`ensures`/`invariant` + SMT-LIB2 |
 
-4. **Gradual Real Verification (No False `"proven"`, Ever)**
-   - Specifications (`requires`, `ensures`, `invariant`, `proof_assert`) start runtime-checked and strengthen step-by-step to statically proven, living directly on **actual production functions** — never decoupled `i64`-flag wrapper "theorems."
+4. **Gradual Real Verification (Goal: Sound `"proven"` Certificates)**
+   - Specifications (`requires`, `ensures`, `invariant`, `proof_assert`) start runtime-checked and strengthen step-by-step to statically proven, living directly on **actual production functions** — never decoupled `i64`-flag wrapper "theorems." Prover soundness is actively hardened with regression and differential testing; until verified at scale, unproven or unhardened obligations remain guarded at runtime.
    - Type system and verifier share the **exact same semantic model** (`bool`, `struct` fields, fixed-width bit-width bounds, constant bitmask bounds, div-by-zero checks).
    - **Two-tier verifier with explicit tier reporting:** every obligation and certificate records whether it was discharged by `builtin` (`aion-lia-smt-v2`) or `z3`, and reports `"z3_available": false` explicitly when Z3 is missing.
    - **Hash-pinned Proof-Carrying Modules:** `aion.mod` + `.aion/certs/` bind source hashes, dependency hashes, and discharged obligations across package boundaries.

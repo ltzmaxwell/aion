@@ -48,7 +48,7 @@ func main(os OS) i64 {
 | **Zero-GC Memory Without `'a`** | Mutable value semantics (`mut`, CoW `[]T` and `Map[K, V]`, scoped `with [mut]` projections, `Ref[T]` runtime exclusivity) backed by **Perceus reference counting** — single-threaded non-atomic RC by default (~4× faster) and automatic C11 atomics when concurrency is used. `aionc test` enforces `0 leaks` at exit. |
 | **Gradual, Honest Verification** | Inline `requires`, `ensures`, and `invariant` clauses discharge through a built-in `QF_LIA` solver and optional Z3 into content-addressed SHA-256 `.cert.json` certificates (`aionc verify-cert`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proven facts elide redundant bounds/overflow/div-zero checks (1.6×–2.2× faster, zero `unsafe`). |
 | **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
-| **Zero-Docker AI Sandbox & Tooling** | Run untrusted code natively with capability whitelists (`aionc sandbox`) or expose it directly to agents over stdio (`aionc mcp-sandbox`). Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
+| **Capability Sandbox & Tooling (Experimental)** | Experimental capability-restricted runner (`aionc sandbox`) and stdio MCP server (`aionc mcp-sandbox`). Enforces compile-time capability checks and `openat(O_NOFOLLOW)` directory scoping, but lacks OS-level confinement (seccomp/Seatbelt) — **not for untrusted code**. Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
 
 ---
 
@@ -137,6 +137,7 @@ Aion is under active development. A few honest boundaries to know up front:
 
 - **Backend:** `aionc` compiles `.ao` to portable C11 (`-O2 -std=c11 -ffp-contract=off`) via your system C compiler rather than LLVM directly.
 - **Verification scope:** Static proofs cover linear integer arithmetic (`QF_LIA`), relational/bit-width bounds, and loop invariants (plus Z3 when installed). Unproven obligations are never silently assumed — they remain runtime-checked and are reported by `aionc check --report`.
+- **Security & crypto status:** `aionc sandbox` / `aionc mcp-sandbox` do not yet enforce OS-level confinement (seccomp/Seatbelt) and are **not for untrusted code**. `std/tls` and `std/crypto` are **experimental** and have not undergone a security audit — do not use them as production TLS/cryptography.
 - **Stability:** Language syntax and stdlib APIs may still evolve before `v1.0`.
 
 ## License
