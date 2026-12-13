@@ -1,79 +1,144 @@
 # Aion
 
-A native, zero-GC, capability-isolated, gradually-verified programming language — built so a function's signature tells you (and the compiler enforces) **what it can touch**, **how it mutates memory**, and **what it proves**.
+[![CI](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml/badge.svg)](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml)
+[![License: GNGL v6](https://img.shields.io/badge/License-GNGL%20v6-blue.svg)](LICENSE.md)
 
-- **Extension:** `.ao`
-- **Compiler CLI:** `aionc`
-- **License:** [GNO Network General Public License (GNGL v6)](LICENSE.md) (see [NOTICE](NOTICE))
-- **Core Design ([`DESIGN.md`](DESIGN.md)):**
-  1. **Capability tickets for side effects** (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO` rooted in `func main(os OS)` / `caps strict` in `aion.mod`, kernel-enforced `openat(O_NOFOLLOW)` `Dir` sandboxing, supply-chain defense across imported packages).
-  2. **Determinism by default** (no ticket = pure & replayable; sorted `Map[K, V]`; deterministic `os.rand_seeded(seed)`).
-  3. **Mutable value semantics without `'a` lifetimes** (second-class non-escaping borrows, CoW `[]T`/`Map[K, V]`, `with [mut]` zero-copy scoped projections, `Ref[T]` runtime exclusivity, zero-GC Perceus RC).
-  4. **Gradual, honest verification** (`requires`/`ensures` → runtime checks → built-in `QF_LIA` → Z3 → content-addressed SHA-256 `.cert.json` verifiable via `aionc verify-cert`, checked trapping integer arithmetic, explicit prover-tier reporting via `aionc check --report`).
-  5. **Tool-first diagnostics** (`--json` error codes, spans, concrete SMT counterexamples, and suggested fixes), built-in LSP (`aionc lsp`) + VS Code extension (`editors/vscode/`), deterministic chaos simulator (`aionc sim`), and zero-Docker MCP sandbox (`aionc mcp-sandbox`).
+**A native, zero-GC, capability-isolated, gradually-verified programming language.**
+
+Aion is designed so a function's signature tells you — and the compiler enforces — **what it can touch**, **how it mutates memory**, and **what it proves**, with Go-like readability and zero `'a` lifetime annotations.
+
+```go
+package main
+
+// Verified at compile time: every return path satisfies `ensures` under `requires`.
+// Proven bounds also let the compiler elide redundant runtime checks (0 `unsafe`).
+func clamp(x, lo, hi i64) i64
+    requires lo <= hi
+    ensures  result >= lo && result <= hi
+{
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+// Capability signature: `roll_pair` can ONLY touch `Rand` — never files, network, or wall clock.
+func roll_pair(r Rand) i64 {
+    return r.range(1, 7) + r.range(1, 7)
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    r  := os.rand_seeded(42)       // deterministic replay by default
+    d  := os.dir("examples")       // kernel openat(O_NOFOLLOW) sandboxed directory
+
+    _ = io.println("clamp=" + i64_to_str(clamp(-3, 0, 10)) +
+        " roll=" + i64_to_str(roll_pair(r)) +
+        " exists=" + i64_to_str(d.exists("01_hello.ao")))
+    return 0
+}
+```
+
+---
+
+## Why Aion?
+
+| Pillar | What Aion Enforces |
+| :--- | :--- |
+| **Capability Isolation** | No ambient authority. Side effects require non-forgeable tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`) rooted in `func main(os OS)` and enforced across imported packages (`caps strict` in `aion.mod`). `Dir` uses kernel `openat(O_NOFOLLOW)` to block `../` and symlink escapes. |
+| **Zero-GC Memory Without `'a`** | Mutable value semantics (`mut`, CoW `[]T` and `Map[K, V]`, scoped `with [mut]` projections, `Ref[T]` runtime exclusivity) backed by **Perceus reference counting** — single-threaded non-atomic RC by default (~4× faster) and automatic C11 atomics when concurrency is used. `aionc test` enforces `0 leaks` at exit. |
+| **Gradual, Honest Verification** | Inline `requires`, `ensures`, and `invariant` clauses discharge through a built-in `QF_LIA` solver and optional Z3 into content-addressed SHA-256 `.cert.json` certificates (`aionc verify-cert`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proven facts elide redundant bounds/overflow/div-zero checks (1.6×–2.2× faster, zero `unsafe`). |
+| **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
+| **Zero-Docker AI Sandbox & Tooling** | Run untrusted code natively with capability whitelists (`aionc sandbox`) or expose it directly to agents over stdio (`aionc mcp-sandbox`). Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
+
+---
 
 ## Quick Start
 
-Requires Go 1.22+ and a C11 compiler (`clang`, `cc`, or `gcc`).
+**Prerequisites:** Go 1.22+ and a C11 compiler (`clang`, `cc`, or `gcc`). Optional: `z3` in `PATH` for Tier-2 SMT solving.
 
 ```bash
-# Build ./bin/aionc
+# 1. Build the compiler (./bin/aionc, zero external Go dependencies)
 make build
 
-# Run the Go compiler/runtime test suite and Aion stdlib tests (0 Perceus RC leaks enforced)
+# 2. Run the compiler/runtime test suite + all 48 stdlib test suites (0 RC leaks enforced)
 make test
 
-# 1. Zero-Docker AI Agent Sandbox + built-in MCP Server (docs/SANDBOX.md)
+# 3. Run an example (auto-proves imported std/* packages)
+./bin/aionc run examples/07_contracts.ao
+./bin/aionc run examples/39_merkle_avl.ao
+```
+
+### Try the Standout Features
+
+```bash
+# Zero-Docker AI Agent Sandbox & MCP Server (docs/SANDBOX.md)
 bash scripts/demo_sandbox.sh
 ./bin/aionc mcp-sandbox --dir . --allow-caps=io,dir-ro
 
-# 2. Proof-Guided Optimizations (write proofs -> compiler deletes redundant checks, 1.6x–2.2x faster)
+# Proof-Guided Optimization report & benchmark (docs/PROOF_OPT.md)
 ./bin/aionc check --report-elided src/stdlib/crypto
 python3 scripts/bench_proof_opt.py
 
-# 3. Deterministic & Verifiable AI Inference (bit-exact 2-node pipeline + zero-ZK 1-layer fraud proof)
+# Deterministic & Verifiable AI Inference simulator (docs/VERIFIABLE_AI.md)
 ./bin/aionc sim --seeds 1..50 --drop-bps 1500 --delay-ms 5..30 apps/llm-verify-sim/main.ao
-
-# Run any Aion example directly (auto-proves imported std/* and packages/*)
-./bin/aionc run examples/01_hello.ao
-./bin/aionc run examples/39_merkle_avl.ao
 
 # Verify all 39 Aion-by-Example lessons
 make examples
 
-# Launch the interactive local web playground (Learn Aion guide + live compiler/prover)
+# Launch the interactive local web playground (8-chapter Learn Aion guide + live prover)
 make playground
-# -> open http://127.0.0.1:8080/
+# -> http://127.0.0.1:8080/
 ```
+
+---
 
 ## Standard Library (`src/stdlib/`)
 
-Batteries-included pure-Aion standard library with zero-GC Perceus RC and `0 leaks` enforced by `aionc test src/stdlib/...`:
+48 pure-Aion packages compiled with zero-GC Perceus RC and verified for `0 leaks` by `aionc test src/stdlib/...`:
 
-- **Core & Data:** `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set, LRU), `avl` (persistent Merkle AVL), `bigint`, `rand`
-- **Text & Formats:** `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto`
-- **Systems & I/O:** `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing`
-- **Networking & Crypto:** `net` (TCP, UDP, Unix sockets, IP), `http`, `ws`, `url`, `tls` (TLS 1.3), `crypto` (Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3)
-- **Math & ML:** `math`, `math/bits`, `ml` (pure-Aion tensors)
+| Category | Packages |
+| :--- | :--- |
+| **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set, LRU), `avl` (persistent Merkle AVL), `bigint`, `rand` |
+| **Text & Formats** | `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto` |
+| **Systems & I/O** | `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing` |
+| **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `ws`, `url`, `tls` (TLS 1.3), `crypto` (Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
+| **Math & ML** | `math`, `math/bits`, `ml` (pure-Aion tensors) |
 
-## Ecosystem Projects
+---
 
-- **`aion.land`** *(standalone repository, GNGL + TM2 Apache-2.0)* — Pure-Aion implementation of the `gno.land` blockchain stack (`packages/gnovm` + `packages/tm2` + `packages/aionland` + `gnoland` / `gnoweb` / `gnokey`), maintained separately to preserve upstream `gnolang/gno` licensing.
+## Built with Aion
 
-## Documentation & Layout
+- **[`aion.land`](https://github.com/ltzmaxwell/aion.land)** *(standalone repo, GNGL + TM2 Apache-2.0)* — Full pure-Aion implementation of the `gno.land` blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland` / `gnoweb` / `gnokey`), maintained in its own repository to conform to upstream `gnolang/gno` licensing.
+- **`packages/nn/` & `packages/llm/`** *(in this repo)* — Pure-Aion neural network & verifiable transformer training/inference engine (`apps/aion-train`, `apps/aion-serve`, `apps/llm-verify-sim`).
+- **`apps/aion-http/`** *(in this repo)* — Zero-GC HTTP/1.1 webserver built on `std/http` and request-scoped `region` arenas.
 
-- `docs/SANDBOX.md` + `scripts/demo_sandbox.sh` — **Zero-Docker AI Agent Sandbox & MCP Server** (`aionc sandbox`, `aionc mcp-sandbox`).
-- `docs/PROOF_OPT.md` + `scripts/bench_proof_opt.py` — **Proof-Guided Speedups** (`--report-elided`, 1.6x–2.2x speedup, 0 `unsafe`).
-- `docs/CHAOS_SIM.md` — **Deterministic Chaos Simulator** (`aionc sim` with virtual clock, fault injection, and auto-shrinker).
-- `docs/VERIFIABLE_AI.md` + `apps/llm-verify-sim/` — **Deterministic & Verifiable AI Inference** (bit-exact 2-node pipeline + zero-ZK 1-layer fraud proof).
-- `docs/GUIDE.md` — **Learn Aion (8-Chapter Quick Start for Go Developers)** — read offline or interactively via `make playground`.
-- `docs/MEMORY_MODEL.md` — **Memory Models (Basics → Go, Rust, and Aion)**.
-- `DESIGN.md`, `SPEC.md`, `SYNTAX.md`, `HOW_IT_WORKS.md`, `BENCHMARKS.md`, `ROADMAP.md` — Language specification, architecture, benchmarks, and roadmap.
-- `packages/nn/` + `packages/llm/` — Pure-Aion neural network & verifiable transformer inference/training engine (`apps/aion-train`, `apps/aion-serve`, `apps/llm-verify-sim`).
-- `apps/aion-http/` — Pure-Aion zero-GC HTTP/1.1 webserver (`std/http` + `region req_arena`, `0` Perceus RC leaks).
-- `editors/vscode/` — First-class Aion VS Code extension powered by `aionc lsp`.
-- `docs/index.html` + `examples/` — **Aion by Example** (39 runnable, live-verified `.ao` lessons).
+---
+
+## Documentation
+
+| Guide | Description |
+| :--- | :--- |
+| [`DESIGN.md`](DESIGN.md) | Core design charter, the 5 language laws, and compiler pipeline |
+| [`docs/GUIDE.md`](docs/GUIDE.md) | **Learn Aion** — 8-chapter quick start for Go developers (also interactive via `make playground`) |
+| [`docs/MEMORY_MODEL.md`](docs/MEMORY_MODEL.md) | Stack/heap layout and Go vs. Rust vs. Aion memory management |
+| [`docs/SANDBOX.md`](docs/SANDBOX.md) | Zero-Docker AI Agent Sandbox & MCP Server (`aionc sandbox`, `aionc mcp-sandbox`) |
+| [`docs/PROOF_OPT.md`](docs/PROOF_OPT.md) | Proof-guided check elision (`--report-elided`) |
+| [`docs/CHAOS_SIM.md`](docs/CHAOS_SIM.md) | Built-in deterministic chaos simulator & fault shrinker (`aionc sim`) |
+| [`docs/VERIFIABLE_AI.md`](docs/VERIFIABLE_AI.md) | Deterministic 2-node LLM inference + zero-ZK 1-layer fraud proof |
+| [`SPEC.md`](SPEC.md) · [`SYNTAX.md`](SYNTAX.md) · [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) | Language specification, syntax reference, and compiler internals |
+| [`BENCHMARKS.md`](BENCHMARKS.md) · [`ROADMAP.md`](ROADMAP.md) | Live-measured benchmarks and milestone roadmap |
+| [`examples/`](examples/README.md) · `editors/vscode/` | 39 live-verified `.ao` lessons + VS Code extension (`make vscode-install`) |
+
+---
+
+## Current Maturity
+
+Aion is under active development. A few honest boundaries to know up front:
+
+- **Backend:** `aionc` compiles `.ao` to portable C11 (`-O2 -std=c11 -ffp-contract=off`) via your system C compiler rather than LLVM directly.
+- **Verification scope:** Static proofs cover linear integer arithmetic (`QF_LIA`), relational/bit-width bounds, and loop invariants (plus Z3 when installed). Unproven obligations are never silently assumed — they remain runtime-checked and are reported by `aionc check --report`.
+- **Stability:** Language syntax and stdlib APIs may still evolve before `v1.0`.
 
 ## License
 
-Aion is licensed under the [GNO Network General Public License (GNGL v6)](LICENSE.md), including the gno.land Strong Attribution terms. Built on [gno.land](https://gno.land). See [NOTICE](NOTICE) for third-party attributions.
+Licensed under the [GNO Network General Public License (GNGL v6)](LICENSE.md), including the gno.land Strong Attribution terms. Built on [gno.land](https://gno.land). See [NOTICE](NOTICE) for third-party attributions.
