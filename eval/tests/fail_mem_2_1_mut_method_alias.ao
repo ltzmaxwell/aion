@@ -1,0 +1,20 @@
+// Regression test for Task 2.1 (mem/x/k6.ao):
+// Calling a mut method while passing a field of the same receiver `r.rename(r.name)`
+// must be rejected at compile time with E102_MUT_ALIAS.
+package main
+
+type Node struct {
+    name str
+}
+
+func (n mut Node) rename(s str) i64 {
+    n.name = "re" + "named"
+    print_str(s + "\n")
+    return 0
+}
+
+func main() i64 {
+    var r Ref[Node] = new(Node{name: "ou" + "ter"})
+    r.rename(r.name)
+    return 0
+}

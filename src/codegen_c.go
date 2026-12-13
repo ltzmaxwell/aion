@@ -1731,11 +1731,17 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value declaration callee mismatch: %q", ce.Callee)
 				break
 			}
-			argStr := g.args(fn, callArgs)
+			retCType := "AionRet_" + mangleIdent(fn.Name)
+			var callC string
+			if g.needsProtectedCall(fn, callArgs) {
+				callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), callArgs, retCType, false)
+			} else {
+				callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, callArgs))
+			}
 			g.flushPre(indent)
 			g.tempSeq++
 			mr := fmt.Sprintf("_mr_%d", g.tempSeq)
-			fmt.Fprintf(buf, "%sAionRet_%s %s = %s(%s);\n", indent, mangleIdent(fn.Name), mr, cFuncName(fn.Name), argStr)
+			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, retCType, mr, callC)
 			sc := g.scopes[len(g.scopes)-1]
 			for i, nm := range s.Names {
 				ti := g.valTy(fn.RetTypes[i])
@@ -1800,11 +1806,17 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value assignment callee mismatch: %q", ce.Callee)
 				break
 			}
-			argStr := g.args(fn, callArgs)
+			retCType := "AionRet_" + mangleIdent(fn.Name)
+			var callC string
+			if g.needsProtectedCall(fn, callArgs) {
+				callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), callArgs, retCType, false)
+			} else {
+				callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, callArgs))
+			}
 			g.flushPre(indent)
 			g.tempSeq++
 			mr := fmt.Sprintf("_mr_%d", g.tempSeq)
-			fmt.Fprintf(buf, "%sAionRet_%s %s = %s(%s);\n", indent, mangleIdent(fn.Name), mr, cFuncName(fn.Name), argStr)
+			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, retCType, mr, callC)
 			for i, nm := range s.Names {
 				ti := g.valTy(fn.RetTypes[i])
 				fld := fmt.Sprintf("%s.r%d", mr, i)
@@ -2226,10 +2238,16 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 				g.fail(s.Span, "multi-return forwarding callee mismatch: %q", ce.Callee)
 				return
 			}
-			argStr := g.args(callee, callArgs)
+			retCType := "AionRet_" + mangleIdent(callee.Name)
+			var callC string
+			if g.needsProtectedCall(callee, callArgs) {
+				callC = g.emitProtectedCallExpr(callee, cFuncName(callee.Name), callArgs, retCType, false)
+			} else {
+				callC = fmt.Sprintf("%s(%s)", cFuncName(callee.Name), g.args(callee, callArgs))
+			}
 			fmt.Fprintf(buf, "%s{\n", indent)
 			g.flushPre(indent + "    ")
-			fmt.Fprintf(buf, "%s    AionRet_%s _fwd = %s(%s);\n", indent, mangleIdent(callee.Name), cFuncName(callee.Name), argStr)
+			fmt.Fprintf(buf, "%s    %s _fwd = %s;\n", indent, retCType, callC)
 			fmt.Fprintf(buf, "%s    AionRet_%s _ret;\n", indent, mangleIdent(g.fn.Name))
 			for i := range g.fn.RetTypes {
 				fmt.Fprintf(buf, "%s    _ret.r%d = _fwd.r%d;\n", indent, i, i)
@@ -3366,17 +3384,52 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 						if iface, ok2 := g.ifaces[iname]; ok2 {
 							for _, im := range iface.Methods {
 								if im.Name == methName {
-									margs := []string{recvName + ".self"}
+									var body bytes.Buffer
+									body.WriteString("({ ")
+									ki := fmt.Sprintf("_ki_%d", g.tempSeq)
+									g.tempSeq++
+									rref := g.varRef(recvName)
+									fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), ki, rref, g.rcInc(ki, ty))
+									margs := []string{ki + ".self"}
+									var kept []rcTemp
 									for ai, a := range ex.Args {
 										ac, at := g.expr(a.Expr)
-										margs = append(margs, g.coerce(ac, at, g.valTy(im.Params[ai].Type)))
+										want := g.valTy(im.Params[ai].Type)
+										coerced := g.coerce(ac, at, want)
+										if g.isManagedRC(want) {
+											ka := fmt.Sprintf("_ka_%d", g.tempSeq)
+											g.tempSeq++
+											fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(want), ka, coerced, g.rcInc(ka, want))
+											kept = append(kept, rcTemp{name: ka, ty: want})
+											margs = append(margs, ka)
+										} else {
+											margs = append(margs, coerced)
+										}
 									}
 									retTy := g.valTy(im.RetType)
-									callStr := fmt.Sprintf("%s.vt->m_%s(%s)", recvName, methName, strings.Join(margs, ", "))
-									if g.isManagedRC(retTy) {
-										return g.hoistTemp(callStr, retTy), retTy
+									callStr := fmt.Sprintf("%s.vt->m_%s(%s)", ki, methName, strings.Join(margs, ", "))
+									resVar := ""
+									if retTy != "void" && retTy != "" {
+										resVar = fmt.Sprintf("_rr_%d", g.tempSeq)
+										g.tempSeq++
+										fmt.Fprintf(&body, "%s %s = %s; ", cType(retTy), resVar, callStr)
+									} else {
+										fmt.Fprintf(&body, "%s; ", callStr)
 									}
-									return callStr, retTy
+									for i := len(kept) - 1; i >= 0; i-- {
+										fmt.Fprintf(&body, "%s; ", g.rcDec(kept[i].name, kept[i].ty))
+									}
+									fmt.Fprintf(&body, "%s; ", g.rcDec(ki, ty))
+									if resVar == "" {
+										body.WriteString("0LL; })")
+										return body.String(), "i64"
+									}
+									fmt.Fprintf(&body, "%s; })", resVar)
+									exprStr := body.String()
+									if g.isManagedRC(retTy) {
+										return g.hoistTemp(exprStr, retTy), retTy
+									}
+									return exprStr, retTy
 								}
 							}
 						}
@@ -3409,20 +3462,53 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 				if g.byRefVars[ex.Callee] {
 					fvar = fmt.Sprintf("(*_e->%s)", ex.Callee)
 				}
-				cargs := []string{fvar + ".env"}
+				var body bytes.Buffer
+				body.WriteString("({ ")
+				kf := fmt.Sprintf("_kf_%d", g.tempSeq)
+				g.tempSeq++
+				fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(fty), kf, fvar, g.rcInc(kf, fty))
+				cargs := []string{kf + ".env"}
+				var kept []rcTemp
 				for ai, a := range ex.Args {
 					ac, at := g.expr(a.Expr)
 					want := at
 					if ai < len(ptys) {
 						want = ptys[ai]
 					}
-					cargs = append(cargs, g.coerce(ac, at, want))
+					coerced := g.coerce(ac, at, want)
+					if g.isManagedRC(want) {
+						ka := fmt.Sprintf("_ka_%d", g.tempSeq)
+						g.tempSeq++
+						fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(want), ka, coerced, g.rcInc(ka, want))
+						kept = append(kept, rcTemp{name: ka, ty: want})
+						cargs = append(cargs, ka)
+					} else {
+						cargs = append(cargs, coerced)
+					}
 				}
-				callStr := fmt.Sprintf("%s.fn(%s)", fvar, strings.Join(cargs, ", "))
+				callStr := fmt.Sprintf("%s.fn(%s)", kf, strings.Join(cargs, ", "))
+				resVar := ""
+				if rty != "void" && rty != "" {
+					resVar = fmt.Sprintf("_rr_%d", g.tempSeq)
+					g.tempSeq++
+					fmt.Fprintf(&body, "%s %s = %s; ", cType(rty), resVar, callStr)
+				} else {
+					fmt.Fprintf(&body, "%s; ", callStr)
+				}
+				for i := len(kept) - 1; i >= 0; i-- {
+					fmt.Fprintf(&body, "%s; ", g.rcDec(kept[i].name, kept[i].ty))
+				}
+				fmt.Fprintf(&body, "%s; ", g.rcDec(kf, fty))
+				if resVar == "" {
+					body.WriteString("0LL; })")
+					return body.String(), "i64"
+				}
+				fmt.Fprintf(&body, "%s; })", resVar)
+				exprStr := body.String()
 				if g.isManagedRC(rty) {
-					return g.hoistTemp(callStr, rty), rty
+					return g.hoistTemp(exprStr, rty), rty
 				}
-				return callStr, rty
+				return exprStr, rty
 			}
 		}
 		g.fail(ex.Span, "unknown function %q", ex.Callee)
@@ -3433,17 +3519,15 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		name = fn.Name
 	}
 	retTy := g.valTy(fn.RetType)
-	if fn.ExternABI == "" && len(ex.Args) == len(fn.Params) {
-		hasRef := false
-		for _, p := range fn.Params {
-			if strings.HasPrefix(g.paramValTy(p), "ref:") {
-				hasRef = true
-				break
-			}
+	if fn.ExternABI == "" && len(ex.Args) == len(fn.Params) && g.needsProtectedCall(fn, ex.Args) {
+		exprStr := g.emitProtectedCallExpr(fn, name, ex.Args, cType(retTy), retTy == "void" || retTy == "")
+		if retTy == "void" || retTy == "" {
+			return exprStr, "i64"
 		}
-		if hasRef {
-			return g.callWithRefExclusivity(fn, name, ex.Args, retTy)
+		if g.isManagedRC(retTy) {
+			return g.hoistTemp(exprStr, retTy), retTy
 		}
+		return exprStr, retTy
 	}
 	callStr := fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args))
 	if g.isManagedRC(retTy) {
@@ -3452,9 +3536,52 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	return callStr, retTy
 }
 
-// callWithRefExclusivity enforces runtime exclusivity on Ref[T] arguments
-// using a self-contained statement expression so short-circuit `&&`/`||` and loop conditions are preserved.
-func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, retTy string) (string, string) {
+func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
+	if fn.ExternABI != "" || len(args) != len(fn.Params) {
+		return false
+	}
+	mutPtrCount := 0
+	for i, p := range fn.Params {
+		pt := g.paramValTy(p)
+		if strings.HasPrefix(pt, "ref:") {
+			return true
+		}
+		if isMutHandleParam(p, pt) || strings.HasPrefix(pt, "structptr:") {
+			mutPtrCount++
+			if mutPtrCount >= 2 {
+				return true
+			}
+			// Retaining a Ref[T] base when passing a field or mut method receiver
+			if fe, ok := args[i].Expr.(*FieldExpr); ok {
+				if id := rootIdent(fe.X); id != nil {
+					for si := len(g.scopes) - 1; si >= 0; si-- {
+						if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
+							return true
+						}
+					}
+				}
+			}
+			if id, ok := args[i].Expr.(*IdentExpr); ok {
+				for si := len(g.scopes) - 1; si >= 0; si-- {
+					if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
+						return true
+					}
+				}
+			}
+			continue
+		}
+		if g.isManagedRC(pt) {
+			return true
+		}
+	}
+	return false
+}
+
+// emitProtectedCallExpr keeps all managed-RC arguments (and Ref[T] bases) alive across
+// the call, enforces runtime Ref[T] exclusivity and pairwise mut-pointer non-aliasing,
+// and releases retained arguments immediately on return. Uses a self-contained statement
+// expression so short-circuit `&&`/`||` and loop conditions are preserved.
+func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, retCType string, isVoid bool) string {
 	type refArgInfo struct {
 		tmpVar     string
 		isMut      bool
@@ -3465,20 +3592,51 @@ func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, r
 	body.WriteString("({ ")
 	var cargs []string
 	var refs []refArgInfo
+	var mutPtrs []string
+	var kept []rcTemp
 	for i, a := range args {
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
+			if fe, ok := a.Expr.(*FieldExpr); ok {
+				if id := rootIdent(fe.X); id != nil {
+					for si := len(g.scopes) - 1; si >= 0; si-- {
+						if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
+							kr := fmt.Sprintf("_kr_%d", g.tempSeq)
+							g.tempSeq++
+							fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), kr, g.varRef(id.Name), g.rcInc(kr, ty))
+							kept = append(kept, rcTemp{name: kr, ty: ty})
+							break
+						}
+					}
+				}
+			}
 			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
-				cargs = append(cargs, addr)
+				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
+				g.tempSeq++
+				fmt.Fprintf(&body, "%s* %s = %s; ", cType(pt), mp, addr)
+				mutPtrs = append(mutPtrs, mp)
+				cargs = append(cargs, mp)
 				continue
 			}
 		}
 		c, t := g.expr(a.Expr)
-		if strings.HasPrefix(pt, "ref:") {
+		if strings.HasPrefix(pt, "structptr:") {
+			mp := fmt.Sprintf("_mp_%d", g.tempSeq)
+			g.tempSeq++
+			val := g.argOne(fn.Params[i], c, t, pt)
+			fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), mp, val)
+			if strings.HasPrefix(t, "ref:") {
+				fmt.Fprintf(&body, "%s; ", g.rcInc(mp, t))
+				kept = append(kept, rcTemp{name: mp, ty: t})
+			}
+			mutPtrs = append(mutPtrs, mp)
+			cargs = append(cargs, mp)
+		} else if strings.HasPrefix(pt, "ref:") {
 			tv := fmt.Sprintf("_rb%d", g.tempSeq)
 			g.tempSeq++
 			val := g.coerce(c, t, pt)
-			fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), tv, val)
+			fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), tv, val, g.rcInc(tv, pt))
+			kept = append(kept, rcTemp{name: tv, ty: pt})
 			isMut := fn.Params[i].Mode == ModeMut
 			isReb := false
 			if id, ok := a.Expr.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
@@ -3486,6 +3644,13 @@ func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, r
 			}
 			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb})
 			cargs = append(cargs, tv)
+		} else if g.isManagedRC(pt) {
+			ka := fmt.Sprintf("_ka_%d", g.tempSeq)
+			g.tempSeq++
+			val := g.argOne(fn.Params[i], c, t, pt)
+			fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(pt), ka, val, g.rcInc(ka, pt))
+			kept = append(kept, rcTemp{name: ka, ty: pt})
+			cargs = append(cargs, ka)
 		} else {
 			cargs = append(cargs, g.argOne(fn.Params[i], c, t, pt))
 		}
@@ -3501,6 +3666,13 @@ func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, r
 			}
 			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) aion_fail(\"exclusivity violation: aliased Ref[T] in call to %s\"); ",
 				refs[i].tmpVar, refs[i].tmpVar, refs[j].tmpVar, fn.Name)
+		}
+	}
+	// 1b. Pairwise check: distinct mut handle/struct pointers must not alias.
+	for i := 0; i < len(mutPtrs); i++ {
+		for j := i + 1; j < len(mutPtrs); j++ {
+			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) aion_fail(\"exclusivity violation: aliased mut arguments in call to %s\"); ",
+				mutPtrs[i], mutPtrs[i], mutPtrs[j], fn.Name)
 		}
 	}
 	// 2. Acquire borrow_state locks before call (supports reborrow & downgrade reborrow).
@@ -3519,13 +3691,13 @@ func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, r
 			fmt.Fprintf(&body, "(void)aion_ref_rd(%s); ", r.tmpVar)
 		}
 	}
-	// 3. Invoke callee and capture result before releasing locks immediately on return.
+	// 3. Invoke callee and capture result before releasing locks & retained args on return.
 	callExpr := fmt.Sprintf("%s(%s)", name, strings.Join(cargs, ", "))
 	resVar := ""
-	if retTy != "void" && retTy != "" {
+	if !isVoid && retCType != "void" && retCType != "" {
 		resVar = fmt.Sprintf("_rr%d", g.tempSeq)
 		g.tempSeq++
-		fmt.Fprintf(&body, "%s %s = %s; ", cType(retTy), resVar, callExpr)
+		fmt.Fprintf(&body, "%s %s = %s; ", retCType, resVar, callExpr)
 	} else {
 		fmt.Fprintf(&body, "%s; ", callExpr)
 	}
@@ -3540,16 +3712,16 @@ func (g *cgen) callWithRefExclusivity(fn *FnDecl, name string, args []CallArg, r
 			fmt.Fprintf(&body, "aion_ref_undowngrade_or_release(%s, %s); ", r.tmpVar, r.downgraded)
 		}
 	}
+	// 5. Release all retained argument keep-alives in reverse order.
+	for i := len(kept) - 1; i >= 0; i-- {
+		fmt.Fprintf(&body, "%s; ", g.rcDec(kept[i].name, kept[i].ty))
+	}
 	if resVar == "" {
 		body.WriteString("0LL; })")
-		return body.String(), "i64"
+		return body.String()
 	}
 	fmt.Fprintf(&body, "%s; })", resVar)
-	exprStr := body.String()
-	if g.isManagedRC(retTy) {
-		return g.hoistTemp(exprStr, retTy), retTy
-	}
-	return exprStr, retTy
+	return body.String()
 }
 
 func (g *cgen) varRef(name string) string {

@@ -1,0 +1,27 @@
+// Regression test for Task 2.1 (mem/w/c5.ao):
+// Passing `mut xs` together with an element borrow `xs[0]` in the same call
+// must be rejected at compile time with E102_MUT_ALIAS.
+package main
+
+type Item struct {
+    name str
+    count i64
+}
+
+func mk() []Item {
+    var xs []Item = make([]Item, 0)
+    push(mut xs, Item{name: "a" + "b", count: 1})
+    return xs
+}
+
+func rdi(mut a []Item, it Item) i64 {
+    a = make([]Item, 0)
+    print_str(it.name + "\n")
+    return 0
+}
+
+func main() i64 {
+    var xs []Item = mk()
+    rdi(mut xs, xs[0])
+    return 0
+}
