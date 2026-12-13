@@ -707,7 +707,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 	rt := g.valTy(fl.RetType)
 	var bodyBuf bytes.Buffer
-	fmt.Fprintf(&bodyBuf, "static %s aion_clos_fn_%d(%s) {\n    (void)_env;\n", cType(rt), cid, strings.Join(ps, ", "))
+	fmt.Fprintf(&bodyBuf, "static %s aion_clos_fn_%d(%s) {\n    int _aion_cg __attribute__((cleanup(aion_call_guard_exit))) = aion_call_guard_enter(); (void)_aion_cg;\n    (void)_env;\n", cType(rt), cid, strings.Join(ps, ", "))
 	if len(fl.Captures) > 0 {
 		fmt.Fprintf(&bodyBuf, "    AionClosEnv_%d* _e = (AionClosEnv_%d*)_env;\n", cid, cid)
 	}

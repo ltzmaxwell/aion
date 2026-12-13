@@ -1,0 +1,26 @@
+// Regression test for Task 2.7 (mem/m/g12.ao):
+// Freeing a deeply nested Ref[Node] chain must use an iterative drop worklist
+// and never overflow the C stack under ASan/UBSan.
+package main
+
+type Node struct {
+    next Ref[Node]
+    v i64
+    name str
+}
+
+func build(k i64) Ref[Node] {
+    var head Ref[Node] = nil
+    var i i64 = 0
+    for i < k {
+        head = new(Node{next: head, v: i, name: "n"})
+        i++
+    }
+    return head
+}
+
+func main() i64 {
+    var n Ref[Node] = build(200000)
+    assert(n.v == 199999)
+    return 0
+}

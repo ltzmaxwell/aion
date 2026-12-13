@@ -1,0 +1,18 @@
+// Regression test for Task 2.7 (mem/i/i17.ao):
+// Unbounded recursion must trap cleanly at the call-depth guard before hitting
+// an OS stack overflow.
+package main
+
+func id(x i64) i64 { return x }
+
+func rec(n i64) i64 {
+    if n == 0 {
+        return 0
+    }
+    return 1 + rec(n - 1)
+}
+
+func main() i64 {
+    print_str(i64_to_str(rec(id(10000000))) + "\n")
+    return 0
+}

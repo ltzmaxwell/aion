@@ -1,0 +1,14 @@
+// Regression test for Task 2.7 (mem/m/g11.ao):
+// Dereferencing a nil Ref[T] must trap cleanly instead of C null-pointer UB.
+package main
+
+type Node struct {
+    next Ref[Node]
+    v i64
+}
+
+func main() i64 {
+    var n Ref[Node] = nil
+    print_str(i64_to_str(n.v) + "\n")
+    return 0
+}
