@@ -1,0 +1,22 @@
+package main
+
+type Vault struct {
+    balance i64
+    limit   i64
+}
+
+func bump(mut v Vault) i64
+    ensures result == v.balance
+{
+    v.balance = v.balance + 1
+    return v.balance
+}
+
+func main() i64 {
+    var a = Vault{balance: 100, limit: 500}
+    r := bump(mut a)
+    proof_assert(r == 100)
+    print_i64(r)
+    print_str("\n")
+    return 0
+}
