@@ -156,7 +156,7 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{0, TypeRef{Name: "str", Span: sp}}, true
 		case "set_deterministic":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
-		case "sgemm", "sgemm_nt", "sgemm_tn", "bf16_matmul_nt":
+		case "sgemm", "sgemm_nt", "sgemm_tn", "bf16_matmul_nt", "matmul_q8_0":
 			return capMethodSpec{5, TypeRef{Name: "Slice", DType: "f32", Span: sp}}, true
 		case "matvec_q8_0", "matvec_q4_0":
 			return capMethodSpec{4, TypeRef{Name: "Slice", DType: "f32", Span: sp}}, true
@@ -344,7 +344,7 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		case "set_deterministic":
 			vc, vt := argv(0)
 			return fmt.Sprintf("aion_cap_gpu_set_deterministic(%s, %s)", recvC, g.val(vc, vt, "i64")), "i64"
-		case "sgemm", "sgemm_nt", "sgemm_tn", "bf16_matmul_nt":
+		case "sgemm", "sgemm_nt", "sgemm_tn", "bf16_matmul_nt", "matmul_q8_0":
 			mc, mt := argv(0)
 			nc, nt := argv(1)
 			kc, kt := argv(2)

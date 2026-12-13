@@ -417,6 +417,9 @@ func gguf_open(dir Dir, rel_path str) (GGUFFile, bool) {
 		} else if vtype == GGUF_META_U64 || vtype == GGUF_META_I64 {
 			map_set(mut mi, k, gguf_read_u64_le(buf, p2))
 			pos = p2 + 8
+		} else if vtype == GGUF_META_F32 {
+			map_set(mut mi, k + "__f32bits", gguf_read_u32_le(buf, p2))
+			pos = p2 + 4
 		} else if vtype == GGUF_META_STR {
 			sv, p3 := gguf_read_str(buf, p2)
 			if p3 < 0 {
@@ -756,4 +759,166 @@ func gguf_mmap_read_raw(mm GGUFMMap, name str) ([]u8, GGUFTensorInfo, bool) {
 		return make([]u8, 0), info, false
 	}
 	return m[lo : hi], info, true
+}
+
+// =============================================================================
+// Auto-Config GGUF Metadata Inference & Lossless GPT-2/Qwen3 Byte Decoder
+// =============================================================================
+
+// Inverse of `gpt2_byte_codepoint`: maps a GPT-2 printable Unicode codepoint (e.g. U+0120 'Ġ' -> 32 ' ')
+// back to its original raw UTF-8 byte `0..255` (or -1 if not a GPT-2 byte glyph).
+func gpt2_codepoint_to_byte(cp i64) i64 {
+	if (cp >= 33 && cp <= 126) || (cp >= 161 && cp <= 172) || (cp >= 174 && cp <= 255) {
+		return cp
+	}
+	if cp >= 256 && cp < 324 {
+		target := cp - 256
+		var n i64 = 0
+		var b i64 = 0
+		for b < 256 {
+			if !((b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255)) {
+				if n == target {
+					return b
+				}
+				n++
+			}
+			b++
+		}
+	}
+	return -1
+}
+
+// Decodes a GPT-2/Qwen3 byte-level BPE token piece (containing glyphs like `Ġ` for space, `Ċ` for newline)
+// back into raw UTF-8 bytes (preserving English, punctuation, and multi-byte Chinese/emoji losslessly!).
+func qwen_decode_piece(piece str) str {
+	bs := str_to_bytes(piece)
+	n := len(bs)
+	var out []u8 = make([]u8, 0)
+	var i i64 = 0
+	for i < n {
+		b0 := i64(bs[i])
+		var cp i64 = b0
+		var adv i64 = 1
+		if b0 >= 192 && b0 < 224 && i + 1 < n {
+			cp = ((b0 & 31) << 6) | (i64(bs[i + 1]) & 63)
+			adv = 2
+		} else if b0 >= 224 && b0 < 240 && i + 2 < n {
+			cp = ((b0 & 15) << 12) | ((i64(bs[i + 1]) & 63) << 6) | (i64(bs[i + 2]) & 63)
+			adv = 3
+		}
+		raw_b := gpt2_codepoint_to_byte(cp)
+		if raw_b >= 0 && raw_b < 256 {
+			push(mut out, u8(raw_b))
+		} else {
+			var k i64 = 0
+			for k < adv {
+				push(mut out, bs[i + k])
+				k++
+			}
+		}
+		i = i + adv
+	}
+	return bytes_to_str(out)
+}
+
+// Decodes a slice of Qwen3/GPT-2 GGUF token IDs into a clean UTF-8 string using `id2p`.
+func qwen_decode_tokens(id2p []str, ids []i64) str {
+	var out str = ""
+	var i i64 = 0
+	for i < len(ids) {
+		id := ids[i]
+		if id >= 0 && id < len(id2p) {
+			out = out + qwen_decode_piece(id2p[id])
+		}
+		i++
+	}
+	return out
+}
+
+// Automatically infers a complete `ModelConfig` from a parsed `GGUFFile` header (Qwen3, Qwen2, Llama-3),
+// detecting architecture, dimensions, RoPE frequency, RMS epsilon, QK-Norm, and weight tying with zero manual flags!
+func gguf_infer_model_config(gf GGUFFile) (ModelConfig, bool) {
+	var arch str = "llama"
+	if map_has(gf.meta_str, "general.architecture") {
+		arch = map_get(gf.meta_str, "general.architecture")
+	}
+	pfx := arch + "."
+	var n_layers i64 = 0
+	var hidden i64 = 0
+	var inter i64 = 0
+	var n_heads i64 = 0
+	var n_kv i64 = 0
+	if map_has(gf.meta_i64, pfx + "block_count") { n_layers = map_get(gf.meta_i64, pfx + "block_count") }
+	if map_has(gf.meta_i64, pfx + "embedding_length") { hidden = map_get(gf.meta_i64, pfx + "embedding_length") }
+	if map_has(gf.meta_i64, pfx + "feed_forward_length") { inter = map_get(gf.meta_i64, pfx + "feed_forward_length") }
+	if map_has(gf.meta_i64, pfx + "attention.head_count") { n_heads = map_get(gf.meta_i64, pfx + "attention.head_count") }
+	if map_has(gf.meta_i64, pfx + "attention.head_count_kv") { n_kv = map_get(gf.meta_i64, pfx + "attention.head_count_kv") }
+	if n_kv <= 0 { n_kv = n_heads }
+
+	var head_dim i64 = 0
+	if map_has(gf.meta_i64, pfx + "attention.key_length") {
+		head_dim = map_get(gf.meta_i64, pfx + "attention.key_length")
+	} else if n_heads > 0 {
+		head_dim = hidden / n_heads
+	}
+
+	var vocab_size i64 = 0
+	if map_has(gf.tensors, "token_embd.weight") {
+		ti := map_get(gf.tensors, "token_embd.weight")
+		if len(ti.dims) == 2 {
+			vocab_size = ti.dims[1]
+		}
+	}
+
+	var rms_eps f32 = 0.00001
+	if map_has(gf.meta_i64, pfx + "attention.layer_norm_rms_epsilon__f32bits") {
+		rms_eps = f32_from_bits(map_get(gf.meta_i64, pfx + "attention.layer_norm_rms_epsilon__f32bits"))
+	}
+	var rope_theta f32 = 10000.0
+	if map_has(gf.meta_i64, pfx + "rope.freq_base__f32bits") {
+		rope_theta = f32_from_bits(map_get(gf.meta_i64, pfx + "rope.freq_base__f32bits"))
+	}
+
+	var use_qk_norm i64 = 0
+	if map_has(gf.tensors, "blk.0.attn_q_norm.weight") {
+		use_qk_norm = 1
+	}
+	var tie_emb i64 = 1
+	if map_has(gf.tensors, "output.weight") {
+		tie_emb = 0
+	}
+
+	var max_ctx i64 = 2048
+	if map_has(gf.meta_i64, pfx + "context_length") {
+		cl := map_get(gf.meta_i64, pfx + "context_length")
+		if cl > 0 && cl < max_ctx {
+			max_ctx = cl
+		}
+	}
+
+	cfg := ModelConfig{
+		vocab_size:   vocab_size,
+		hidden_size:  hidden,
+		inter_size:   inter,
+		n_layers:     n_layers,
+		n_heads:      n_heads,
+		n_kv_heads:   n_kv,
+		head_dim:     head_dim,
+		max_seq_len:  max_ctx,
+		rms_eps:      rms_eps,
+		rope_theta:   rope_theta,
+		use_rope:     1,
+		use_qk_norm:  use_qk_norm,
+		fused_qkv:    0,
+		resid_scale:  1.0,
+		tie_word_emb: tie_emb,
+	}
+	if cfg.n_layers <= 0 { return cfg, false }
+	if cfg.hidden_size <= 0 { return cfg, false }
+	if cfg.inter_size <= 0 { return cfg, false }
+	if cfg.n_heads <= 0 { return cfg, false }
+	if cfg.n_kv_heads <= 0 { return cfg, false }
+	if cfg.head_dim <= 0 { return cfg, false }
+	if cfg.vocab_size <= 0 { return cfg, false }
+	return cfg, model_config_valid(cfg)
 }

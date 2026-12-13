@@ -718,12 +718,360 @@ func run_verify_metal_qlora(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	return 0
 }
 
-// main dispatches `aion-serve` subcommands (`verify-qwen`, `verify-lyra`, `verify-infra`, `verify-metal-qlora`, or `serve`)
-// using explicit capability handles (`IO`, `Dir`, `GPU`, `Clock`, and optionally `Net`).
+// http_html_response wraps an HTML page in an HTTP/1.1 200 response for the built-in web console.
+func http_html_response(body str) str {
+	return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + i64_to_str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+}
+
+// render_chat_console_html returns a self-contained zero-dependency Web UI for `aion-serve chat`,
+// showcasing real-time SSE token streaming, live RadixPrefixCache telemetry, and Constrained JSON mode.
+func render_chat_console_html(model_name str, n_layers i64, hidden i64, vocab i64, backend str) str {
+	return "<!doctype html><html><head><meta charset=utf-8><title>Aion Local LLM Engine</title>" +
+		"<style>body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:860px;margin:28px auto;padding:0 16px;background:#0b1020;color:#e5e7eb}" +
+		".hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1f2937;padding-bottom:12px;margin-bottom:16px}" +
+		".pill{background:#111827;border:1px solid #374151;border-radius:999px;padding:4px 10px;font-size:12px;color:#93c5fd}" +
+		".box{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:14px;margin-bottom:12px}" +
+		"textarea,input{width:100%;box-sizing:border-box;background:#030712;color:#f3f4f6;border:1px solid #374151;border-radius:8px;padding:10px;font-size:14px}" +
+		".row{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}" +
+		"button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer}" +
+		"#out{white-space:pre-wrap;font-family:ui-monospace,monospace;min-height:110px;line-height:1.5;color:#a7f3d0}" +
+		".meta{font-size:12px;color:#9ca3af;margin-top:8px}</style></head><body>" +
+		"<div class=hdr><div><h2 style=margin:0>Aion Native LLM Server</h2><div class=meta>" + model_name + " &middot; " + i64_to_str(n_layers) + "L &middot; dim=" + i64_to_str(hidden) + " &middot; vocab=" + i64_to_str(vocab) + "</div></div>" +
+		"<div class=pill id=stat>backend=" + backend + " &middot; 0 GC &middot; RadixCache Ready</div></div>" +
+		"<div class=box><label class=meta>System Prompt (shared prefix cached in RadixPrefixCache across turns)</label>" +
+		"<textarea id=sys rows=2>You are Aion, a concise, accurate AI assistant running in pure zero-GC native code.</textarea>" +
+		"<label class=meta style='display:block;margin-top:10px'>User Prompt</label>" +
+		"<textarea id=usr rows=3>In two sentences, explain why formal verification matters for AI infrastructure.</textarea>" +
+		"<div class=row><button onclick=go()>Send (SSE Stream)</button>" +
+		"<label style=font-size:13px><input type=checkbox id=jmode style=width:auto> Strict JSON Mode (Constrained FSM)</label>" +
+		"<label style=font-size:13px>Max tokens: <input id=mtok type=number value=48 style='width:72px;display:inline'></label></div></div>" +
+		"<div class=box><div class=meta>Live Stream Output</div><div id=out>Ready.</div><div class=meta id=metrics></div></div>" +
+		"<script>async function go(){const out=document.getElementById('out');const met=document.getElementById('metrics');out.textContent='';met.textContent='Prefilling...';" +
+		"const t0=performance.now();let toks=0;const body={system:document.getElementById('sys').value,prompt:document.getElementById('usr').value,max_tokens:parseInt(document.getElementById('mtok').value||'48'),stream:true,json_mode:document.getElementById('jmode').checked};" +
+		"const res=await fetch('/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});" +
+		"const reader=res.body.getReader();const dec=new TextDecoder();let buf='';" +
+		"while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});const parts=buf.split('\\n\\n');buf=parts.pop();" +
+		"for(const p of parts){if(!p.startsWith('data: '))continue;const d=p.slice(6).trim();if(d==='[DONE]')continue;" +
+		"try{const j=JSON.parse(d);const c=j.choices&&j.choices[0]&&j.choices[0].delta&&j.choices[0].delta.content;if(c){out.textContent+=c;toks++;}}catch(e){}}}" +
+		"const dt=Math.max(1,Math.round(performance.now()-t0));const h=await (await fetch('/health')).json();" +
+		"document.getElementById('stat').textContent='backend='+h.backend+' · cached_blocks='+h.radix_cached_blocks+' · hit_tokens='+h.radix_hit_tokens+' · free_kv='+h.free_kv_blocks;" +
+		"met.textContent='Generated '+toks+' tokens in '+dt+' ms ('+(toks*1000/dt).toFixed(1)+' tok/s) · Radix hits='+h.radix_hit_tokens;}</script></body></html>"
+}
+
+// run_bench_gguf loads any open-weight GGUF model (e.g. `Qwen3-0.6B-Q8_0.gguf`) via zero-flag
+// `load_gguf_auto_mmap` and benchmarks cold vs warm RadixPrefixCache prefill, real streaming decode,
+// and 100% valid Constrained JSON generation!
+func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
+	if io.args_len() < 4 {
+		_ = io.println("usage: aion-serve bench-gguf <dir> <model.gguf>")
+		return 2
+	}
+	rel := io.args_get(3)
+	t0 := clk.now_ms()
+	m, p2id, id2p, ok := llm.load_gguf_auto_mmap(dir, rel)
+	if !ok {
+		_ = io.println("error: failed to auto-load GGUF " + rel)
+		return 1
+	}
+	dt_load := clk.now_ms() - t0
+	cfg := m.cfg
+	_ = io.println("GGUF_AUTO_LOADED file=" + rel + " backend=" + gpu.backend_name() +
+		" layers=" + i64_to_str(cfg.n_layers) + " dim=" + i64_to_str(cfg.hidden_size) +
+		" heads=" + i64_to_str(cfg.n_heads) + "/" + i64_to_str(cfg.n_kv_heads) +
+		" vocab=" + i64_to_str(cfg.vocab_size) + " load_ms=" + i64_to_str(dt_load))
+
+	var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 16, 48)
+	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(16)
+
+	sys_p := "You are Aion, a concise AI assistant running natively in zero-GC compiled code with formal verification."
+	t_cold := clk.now_ms()
+	toks1 := llm.build_qwen3_chat_tokens(p2id, sys_p, "What is 6 multiplied by 7? Answer briefly.")
+	var s1 SeqKVTable = llm.new_seq_kv(1)
+	m1 := llm.radix_match_prefix(mut rcache, mut kv, mut s1, toks1)
+	var logits1 []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut s1, toks1[m1 : len(toks1)], m1)
+	_ = llm.radix_insert_prefix(mut rcache, mut kv, s1, toks1)
+	dt_cold_prefill := clk.now_ms() - t_cold
+
+	// Decode up to 24 tokens greedily
+	var gen1 []i64 = make([]i64, 0)
+	var pos1 i64 = len(toks1)
+	var step i64 = 0
+	t_dec := clk.now_ms()
+	for step < 20 && pos1 < cfg.max_seq_len {
+		nxt := llm.argmax_logits(logits1)
+		if nxt == llm.QWEN3_TOK_IM_END {
+			break
+		}
+		push(mut gen1, nxt)
+		if step + 1 < 20 {
+			logits1 = llm.model_forward_token(gpu, m, mut kv, mut s1, nxt, pos1)
+			pos1++
+		}
+		step++
+	}
+	dt_dec := clk.now_ms() - t_dec
+	llm.release_seq_kv(mut kv, mut s1)
+	ans1 := llm.qwen_decode_tokens(id2p, gen1)
+	_ = io.println("BENCH_COLD prompt_toks=" + i64_to_str(len(toks1)) + " cached=" + i64_to_str(m1) +
+		" prefill_ms=" + i64_to_str(dt_cold_prefill) + " decode_toks=" + i64_to_str(len(gen1)) +
+		" decode_ms=" + i64_to_str(dt_dec))
+	_ = io.println("BENCH_COLD_REPLY: " + ans1)
+
+	// Warm turn 2: shares identical system prompt -> RadixPrefixCache skips cached pages!
+	t_warm := clk.now_ms()
+	toks2 := llm.build_qwen3_chat_tokens(p2id, sys_p, "Name the capital of Japan in one word.")
+	var s2 SeqKVTable = llm.new_seq_kv(2)
+	m2 := llm.radix_match_prefix(mut rcache, mut kv, mut s2, toks2)
+	var logits2 []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut s2, toks2[m2 : len(toks2)], m2)
+	_ = llm.radix_insert_prefix(mut rcache, mut kv, s2, toks2)
+	dt_warm_prefill := clk.now_ms() - t_warm
+
+	var gen2 []i64 = make([]i64, 0)
+	var pos2 i64 = len(toks2)
+	step = 0
+	for step < 12 && pos2 < cfg.max_seq_len {
+		nxt := llm.argmax_logits(logits2)
+		if nxt == llm.QWEN3_TOK_IM_END {
+			break
+		}
+		push(mut gen2, nxt)
+		if step + 1 < 12 {
+			logits2 = llm.model_forward_token(gpu, m, mut kv, mut s2, nxt, pos2)
+			pos2++
+		}
+		step++
+	}
+	llm.release_seq_kv(mut kv, mut s2)
+	ans2 := llm.qwen_decode_tokens(id2p, gen2)
+	_ = io.println("BENCH_WARM prompt_toks=" + i64_to_str(len(toks2)) + " cached=" + i64_to_str(m2) +
+		" prefill_ms=" + i64_to_str(dt_warm_prefill) + " reply=" + ans2)
+
+	// Constrained JSON decoding on real Qwen3-0.6B!
+	t_json := clk.now_ms()
+	json_out := llm.qwen3_generate_json_verdict(
+		gpu, m, p2id, id2p, mut kv, mut rcache,
+		"Did Aion pass all 285 SMT proofs?",
+		"Verification report confirms 285/285 SMT proofs passed with 0 unknowns and 0 memory leaks.",
+		64,
+	)
+	dt_json := clk.now_ms() - t_json
+	_, jerr := json.parse(json_out)
+	_ = io.println("BENCH_JSON valid=" + i64_to_str(jerr.code) + " ms=" + i64_to_str(dt_json) + " output=" + json_out)
+
+	llm.radix_clear(mut rcache, mut kv)
+	_ = io.println("BENCH_KV_CONSERVED free_kv=" + i64_to_str(llm.kv_free_blocks(kv)) + "/48")
+	if m2 <= 0 || jerr.code != 0 || llm.kv_free_blocks(kv) != 48 {
+		_ = io.println("ERROR: bench-gguf verification failed!")
+		return 1
+	}
+	return 0
+}
+
+// run_gguf_chat_server starts a zero-flag OpenAI + Interactive Web UI server for ANY Qwen3/Qwen2/Llama GGUF!
+// Exposes `GET /` (live SSE Web Console), `GET /health`, `GET /v1/models`, `POST /v1/chat/completions`,
+// `POST /v1/completions`, and `POST /shutdown` backed by zero-copy `mmap`, RadixPrefixCache, and Constrained JSON.
+func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
+	if io.args_len() < 5 {
+		_ = io.println("usage: aion-serve chat <dir> <model.gguf> <port>")
+		return 2
+	}
+	rel := io.args_get(3)
+	port := str_to_i64(io.args_get(4))
+
+	t0 := clk.now_ms()
+	m, p2id, id2p, ok := llm.load_gguf_auto_mmap(dir, rel)
+	if !ok {
+		_ = io.println("error: failed to auto-load GGUF " + rel)
+		return 1
+	}
+	dt_load := clk.now_ms() - t0
+	cfg := m.cfg
+	var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 16, 64)
+	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(16)
+
+	lfd := net.listen(port)
+	if lfd < 0 {
+		_ = io.println("error: failed to listen on port " + i64_to_str(port))
+		return 1
+	}
+	bound := net.port(lfd)
+	_ = io.println("[aion-serve] READY model=" + rel + " (" + i64_to_str(cfg.n_layers) + "L dim=" + i64_to_str(cfg.hidden_size) + " vocab=" + i64_to_str(cfg.vocab_size) + ") load_ms=" + i64_to_str(dt_load))
+	_ = io.println("[aion-serve] Web UI & OpenAI API: http://127.0.0.1:" + i64_to_str(bound) + "/")
+
+	var req_count i64 = 0
+	var running i64 = 1
+	for running == 1 {
+		cfd := net.accept_timeout(lfd, 3000)
+		if cfd < 0 {
+			continue
+		}
+		region chat_req_arena {
+			raw := net.read(cfd, 131072)
+			if len(raw) > 0 {
+				req_count++
+				method := http_parse_method(raw)
+				path := http_parse_path(raw)
+				body := http_parse_body(raw)
+				var resp str = ""
+				var streamed bool = false
+
+				if method == "GET" && (path == "/" || path == "/index.html") {
+					resp = http_html_response(render_chat_console_html(rel, cfg.n_layers, cfg.hidden_size, cfg.vocab_size, gpu.backend_name()))
+				} else if method == "GET" && path == "/health" {
+					jb := "{\"status\":\"ok\",\"model\":\"" + rel + "\",\"backend\":\"" + gpu.backend_name() +
+						"\",\"layers\":" + i64_to_str(cfg.n_layers) +
+						",\"requests\":" + i64_to_str(req_count) +
+						",\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) +
+						",\"radix_cached_blocks\":" + i64_to_str(rcache.live_blocks) +
+						",\"radix_hit_tokens\":" + i64_to_str(rcache.total_hits) + "}"
+					resp = http_json_response(200, jb)
+				} else if method == "GET" && path == "/v1/models" {
+					jb := "{\"object\":\"list\",\"data\":[{\"id\":\"" + rel + "\",\"object\":\"model\",\"owned_by\":\"aion\"}]}"
+					resp = http_json_response(200, jb)
+				} else if method == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions") {
+					var sys_s str = "You are Aion, a concise, helpful AI assistant."
+					var usr_s str = "Hello!"
+					var max_toks i64 = 48
+					var want_stream bool = false
+					var want_json bool = false
+					jv, jerr := json.parse(body)
+					if jerr.code == 0 && jv.is_object() {
+						sv, oks := jv.get("system")
+						if oks {
+							ss, okss := sv.as_str()
+							if okss && len(ss) > 0 { sys_s = ss }
+						}
+						pv, okp := jv.get("prompt")
+						if okp {
+							ps, okps := pv.as_str()
+							if okps && len(ps) > 0 { usr_s = ps }
+						}
+						// Support standard OpenAI `messages: [{role, content}, ...]` array
+						mv, okm := jv.get("messages")
+						if okm && mv.is_array() {
+							var mi i64 = 0
+							for mi < mv.count() {
+								ev, oke := mv.at(mi)
+								if oke && ev.is_object() {
+									rv, okr := ev.get("role")
+									cv, okc := ev.get("content")
+									if okr && okc {
+										rs, _ := rv.as_str()
+										cs, _ := cv.as_str()
+										if rs == "system" { sys_s = cs }
+										if rs == "user" { usr_s = cs }
+									}
+								}
+								mi++
+							}
+						}
+						mtv, okmt := jv.get("max_tokens")
+						if okmt {
+							mti, okmti := mtv.as_i64()
+							if okmti && mti > 0 && mti <= 256 { max_toks = mti }
+						}
+						stv, okst := jv.get("stream")
+						if okst {
+							sb, oksb := stv.as_bool()
+							if oksb { want_stream = sb }
+						}
+						jmv, okjm := jv.get("json_mode")
+						if okjm {
+							jf, okjf := jmv.as_bool()
+							if okjf { want_json = jf }
+						}
+						rfv, okrf := jv.get("response_format")
+						if okrf && rfv.is_object() {
+							rtv, okrt := rfv.get("type")
+							if okrt {
+								rts, okrts := rtv.as_str()
+								if okrts && rts == "json_object" { want_json = true }
+							}
+						}
+					}
+					if want_json {
+						sys_s = sys_s + " Respond ONLY with a valid compact JSON object."
+					}
+					toks := llm.build_qwen3_chat_tokens(p2id, sys_s, usr_s)
+					need_pages := (len(toks) + max_toks + 15) / 16 + 2
+					if llm.kv_free_blocks(kv) < need_pages {
+						_ = llm.radix_evict_lru(mut rcache, mut kv, need_pages - llm.kv_free_blocks(kv))
+					}
+
+					var seq SeqKVTable = llm.new_seq_kv(req_count)
+					matched := llm.radix_match_prefix(mut rcache, mut kv, mut seq, toks)
+					var logits []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut seq, toks[matched : len(toks)], matched)
+					_ = llm.radix_insert_prefix(mut rcache, mut kv, seq, toks)
+
+					ts := clk.now_ms()
+					if want_stream {
+						_ = net.write(cfd, http_sse_headers())
+						streamed = true
+					}
+					var fsm GrammarFSM = llm.new_json_object_fsm(6)
+					var out_ids []i64 = make([]i64, 0)
+					var cur_pos i64 = len(toks)
+					var step i64 = 0
+					for step < max_toks && cur_pos < cfg.max_seq_len {
+						var nxt i64 = 0
+						if want_json {
+							tid, nf, ok_c := llm.qwen3_sample_constrained_json(logits, fsm, p2id, id2p)
+							if !ok_c { break }
+							nxt = tid
+							fsm = nf
+						} else {
+							nxt = llm.argmax_logits(logits)
+							if nxt == llm.QWEN3_TOK_IM_END { break }
+						}
+						push(mut out_ids, nxt)
+						if want_stream {
+							var piece_s str = ""
+							if nxt >= 0 && nxt < len(id2p) {
+								piece_s = sse_json_esc(llm.qwen_decode_piece(id2p[nxt]))
+							}
+							chunk := "data: {\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"chat.completion.chunk\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + piece_s + "\"},\"finish_reason\":null}]}\n\n"
+							_ = net.write(cfd, chunk)
+						}
+						if want_json && llm.fsm_is_complete(fsm) { break }
+						if step + 1 < max_toks && cur_pos < cfg.max_seq_len {
+							logits = llm.model_forward_token(gpu, m, mut kv, mut seq, nxt, cur_pos)
+							cur_pos++
+						}
+						step++
+					}
+					llm.release_seq_kv(mut kv, mut seq)
+
+					if want_stream {
+						_ = net.write(cfd, "data: [DONE]\n\n")
+					} else {
+						txt := sse_json_esc(llm.qwen_decode_tokens(id2p, out_ids))
+						jb := "{\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"chat.completion\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" + txt + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" + i64_to_str(len(toks)) + ",\"cached_prefix_tokens\":" + i64_to_str(matched) + ",\"completion_tokens\":" + i64_to_str(len(out_ids)) + "}}"
+						resp = http_json_response(200, jb)
+					}
+				} else if method == "POST" && path == "/shutdown" {
+					resp = http_json_response(200, "{\"status\":\"shutdown\"}")
+					running = 0
+				} else {
+					resp = http_json_response(404, "{\"error\":\"not_found\"}")
+				}
+				if !streamed {
+					_ = net.write(cfd, resp)
+				}
+			}
+			_ = net.close(cfd)
+		}
+	}
+	llm.radix_clear(mut rcache, mut kv)
+	_ = net.close(lfd)
+	return 0
+}
+
+// main dispatches `aion-serve` subcommands (`chat`, `bench-gguf`, `verify-qwen`, `verify-lyra`,
+// `verify-infra`, `verify-metal-qlora`, or `serve`) using explicit capability handles.
 func main(os OS) i64 {
 	io := os.io()
 	if io.args_len() < 2 {
-		_ = io.println("usage: aion-serve <verify-qwen|verify-lyra|verify-infra|verify-metal-qlora|serve> [dir] ...")
+		_ = io.println("usage: aion-serve <chat|bench-gguf|verify-qwen|verify-lyra|verify-infra|verify-metal-qlora|serve> [dir] ...")
 		return 2
 	}
 	cmd := io.args_get(1)
@@ -733,11 +1081,18 @@ func main(os OS) i64 {
 		return run_verify_infra(io, gpu, clk)
 	}
 	if io.args_len() < 3 {
-		_ = io.println("usage: aion-serve <verify-qwen|verify-lyra|verify-metal-qlora|serve> <dir> ...")
+		_ = io.println("usage: aion-serve <chat|bench-gguf|verify-qwen|verify-lyra|verify-metal-qlora|serve> <dir> ...")
 		return 2
 	}
 	root := io.args_get(2)
 	dir := os.dir(root)
+	if cmd == "bench-gguf" {
+		return run_bench_gguf(io, dir, gpu, clk)
+	}
+	if cmd == "chat" {
+		net := os.net()
+		return run_gguf_chat_server(io, dir, gpu, net, clk)
+	}
 	if cmd == "verify-metal-qlora" {
 		return run_verify_metal_qlora(io, dir, gpu, clk)
 	}

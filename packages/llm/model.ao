@@ -152,24 +152,7 @@ func linear_forward(gpu GPU, w LinearWeight, x []f32, m i64) []f32 {
 		if m == 1 {
 			return gpu.matvec_q8_0(w.rows, w.cols, x, w.raw_w)
 		}
-		var out []f32 = make([]f32, m * w.rows)
-		var r i64 = 0
-		for r < m {
-			var xr []f32 = make([]f32, w.cols)
-			var c i64 = 0
-			for c < w.cols {
-				xr[c] = x[r * w.cols + c]
-				c++
-			}
-			yr := gpu.matvec_q8_0(w.rows, w.cols, xr, w.raw_w)
-			c = 0
-			for c < w.rows {
-				out[r * w.rows + c] = yr[c]
-				c++
-			}
-			r++
-		}
-		return out
+		return gpu.matmul_q8_0(m, w.rows, w.cols, x, w.raw_w)
 	}
 	// WMODE_Q4_0
 	if m == 1 {
@@ -517,12 +500,9 @@ func model_forward_token(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s
 	return linear_forward(gpu, m.lm_head, xf, 1)
 }
 
-// Batched multi-token prompt prefill (`T = len(tokens)` tokens starting at `start_pos`)!
-// Processes all `T` tokens simultaneously as `[T, hidden_size]` matrices through `linear_forward`
-// (`gpu.sgemm_nt` GEMM instead of `T` separate GEMVs), writes all `T` Key/Value slices into
-// `PagedKVCache`, and returns the next-token logits `[vocab_size]` for the final token `start_pos + T - 1`.
-// Pairs directly with `RadixPrefixCache`: pass only the uncached suffix `tokens[matched..]` with `start_pos = matched`!
-func model_forward_prefill(
+// Batched multi-token prompt prefill returning ONLY the final RMSNorm'd hidden vector `[hidden_size]`
+// (skips `lm_head`, ideal for Radix-cached prompt prefill & verifiable AI Judge pipelines).
+func model_forward_prefill_hidden(
 	gpu GPU,
 	m TransformerModel,
 	mut kv PagedKVCache,
@@ -534,10 +514,10 @@ func model_forward_prefill(
 	cfg := m.cfg
 	C := cfg.hidden_size
 	if T <= 0 || C <= 0 {
-		return make([]f32, cfg.vocab_size)
+		return make([]f32, C)
 	}
 	if T == 1 {
-		return model_forward_token(gpu, m, mut kv, mut seq, tokens[0], start_pos)
+		return model_forward_hidden(gpu, m, mut kv, mut seq, tokens[0], start_pos)
 	}
 
 	// 1. Embed all T tokens into a contiguous [T, C] matrix
@@ -561,7 +541,7 @@ func model_forward_prefill(
 	nkv := cfg.n_kv_heads
 	hd := cfg.head_dim
 
-	// 2. Run all L Transformer layers in batched GEMM mode
+	// 2. Run all L Transformer layers in batched GEMM / batched Q8_0 mode
 	var l i64 = 0
 	for l < cfg.n_layers {
 		lw := m.layers[l]
@@ -585,7 +565,7 @@ func model_forward_prefill(
 			t++
 		}
 
-		// 2b. Batched Q, K, V projections via GEMM: [T, C] @ W^T
+		// 2b. Batched Q, K, V projections via GEMM / matmul_q8_0: [T, C] @ W^T
 		var q_all []f32 = make([]f32, T * q_dim)
 		var k_all []f32 = make([]f32, T * kv_dim)
 		var v_all []f32 = make([]f32, T * kv_dim)
@@ -717,7 +697,7 @@ func model_forward_prefill(
 			idx++
 		}
 
-		// 2g. Batched Pre-FFN RMSNorm + SwiGLU MLP GEMMs (`w_gate`, `w_up`, `w_down`) + Residual Add
+		// 2g. Batched Pre-FFN RMSNorm + SwiGLU MLP (`w_gate`, `w_up`, `w_down`) + Residual Add
 		var h2 []f32 = make([]f32, T * C)
 		t = 0
 		for t < T {
@@ -753,15 +733,33 @@ func model_forward_prefill(
 		l++
 	}
 
-	// 3. Final RMSNorm + LM Head projection ONLY on the last prompt token (T - 1)
+	// 3. Final RMSNorm on the last prompt token (T - 1)
 	var x_last []f32 = make([]f32, C)
 	var c i64 = 0
 	for c < C {
 		x_last[c] = x[(T - 1) * C + c]
 		c++
 	}
-	xf := rms_norm_vec(x_last, m.final_norm, cfg.rms_eps)
-	if cfg.tie_word_emb == 1 {
+	return rms_norm_vec(x_last, m.final_norm, cfg.rms_eps)
+}
+
+// Batched multi-token prompt prefill (`T = len(tokens)` tokens starting at `start_pos`)!
+// Processes all `T` tokens simultaneously as `[T, hidden_size]` matrices through `linear_forward`
+// (`gpu.sgemm_nt` / `gpu.matmul_q8_0` instead of `T` separate GEMVs), writes all `T` Key/Value slices
+// into `PagedKVCache`, and returns the next-token logits `[vocab_size]` for `start_pos + T - 1`.
+func model_forward_prefill(
+	gpu GPU,
+	m TransformerModel,
+	mut kv PagedKVCache,
+	mut seq SeqKVTable,
+	tokens []i64,
+	start_pos i64,
+) []f32 {
+	if len(tokens) <= 0 || m.cfg.hidden_size <= 0 {
+		return make([]f32, m.cfg.vocab_size)
+	}
+	xf := model_forward_prefill_hidden(gpu, m, mut kv, mut seq, tokens, start_pos)
+	if m.cfg.tie_word_emb == 1 {
 		return linear_forward(gpu, m.tok_emb, xf, 1)
 	}
 	return linear_forward(gpu, m.lm_head, xf, 1)
@@ -992,4 +990,113 @@ func load_qwen_llama_gguf(dir Dir, rel_path str, cfg ModelConfig) (TransformerMo
 		cfg: cfg, tok_emb: tok_w, pos_emb: make([]f32, 0),
 		layers: layers, final_norm: fnorm, lm_head: head_w,
 	}, true
+}
+
+// Helper to load a LinearWeight directly from a zero-copy POSIX `GGUFMMap` (no per-tensor syscalls).
+func load_gguf_mmap_linear(mm GGUFMMap, name str) (LinearWeight, bool) {
+	raw, info, ok := gguf_mmap_read_raw(mm, name)
+	if !ok || len(info.dims) != 2 {
+		return make_linear_f32(0, 0, make([]f32, 0)), false
+	}
+	cols := info.dims[0]
+	rows := info.dims[1]
+	if info.ggml_type == GGUF_TYPE_Q8_0 {
+		return make_linear_q8_0(rows, cols, raw), true
+	}
+	if info.ggml_type == GGUF_TYPE_Q4_0 {
+		return make_linear_q4_0(rows, cols, raw), true
+	}
+	if info.ggml_type == GGUF_TYPE_F32 {
+		cnt := info.byte_len / 4
+		if cnt < 0 {
+			return make_linear_f32(0, 0, make([]f32, 0)), false
+		}
+		return make_linear_f32(rows, cols, decode_f32_slice(raw, cnt)), true
+	}
+	return make_linear_f32(0, 0, make([]f32, 0)), false
+}
+
+// Helper to load a 1D F32 vector (e.g. RMSNorm gain) directly from a zero-copy `GGUFMMap`.
+func load_gguf_mmap_f32_vec(mm GGUFMMap, name str) ([]f32, bool) {
+	raw, info, ok := gguf_mmap_read_raw(mm, name)
+	if !ok || info.ggml_type != GGUF_TYPE_F32 {
+		return make([]f32, 0), false
+	}
+	cnt := info.byte_len / 4
+	if cnt < 0 {
+		return make([]f32, 0), false
+	}
+	return decode_f32_slice(raw, cnt), true
+}
+
+// Zero-flag, zero-copy `mmap` GGUF loader for any Qwen3 / Qwen2 / Llama-3 GGUF file!
+// Automatically infers `ModelConfig` from GGUF metadata, loads `tokenizer.ggml.tokens` (`p2id`, `id2p`),
+// and maps all quantized/F32 layer weights directly from POSIX `mmap`.
+func load_gguf_auto_mmap(dir Dir, rel_path str) (TransformerModel, Map[str, i64], []str, bool) {
+	empty_lw := make_linear_f32(0, 0, make([]f32, 0))
+	empty_m := TransformerModel{
+		cfg: ModelConfig{}, tok_emb: empty_lw, pos_emb: make([]f32, 0),
+		layers: make([]LayerWeights, 0), final_norm: make([]f32, 0), lm_head: empty_lw,
+	}
+	var empty_p2id Map[str, i64] = make(Map[str, i64])
+	var empty_id2p []str = make([]str, 0)
+
+	mm, ok_mm := gguf_open_mmap(dir, rel_path)
+	if !ok_mm {
+		return empty_m, empty_p2id, empty_id2p, false
+	}
+	cfg, ok_cfg := gguf_infer_model_config(mm.file)
+	if !ok_cfg {
+		return empty_m, empty_p2id, empty_id2p, false
+	}
+	p2id, id2p, ok_v := gguf_load_qwen_vocab(dir, rel_path)
+	if !ok_v {
+		return empty_m, empty_p2id, empty_id2p, false
+	}
+	tok_w, ok1 := load_gguf_mmap_linear(mm, "token_embd.weight")
+	fnorm, ok2 := load_gguf_mmap_f32_vec(mm, "output_norm.weight")
+	if !ok1 || !ok2 {
+		return empty_m, empty_p2id, empty_id2p, false
+	}
+	var head_w LinearWeight = tok_w
+	if cfg.tie_word_emb == 0 {
+		hw, okh := load_gguf_mmap_linear(mm, "output.weight")
+		if !okh {
+			return empty_m, empty_p2id, empty_id2p, false
+		}
+		head_w = hw
+	}
+	var layers []LayerWeights = make([]LayerWeights, 0)
+	var l i64 = 0
+	for l < cfg.n_layers {
+		pfx := "blk." + i64_to_str(l) + "."
+		an, ok_an := load_gguf_mmap_f32_vec(mm, pfx + "attn_norm.weight")
+		fn, ok_fn := load_gguf_mmap_f32_vec(mm, pfx + "ffn_norm.weight")
+		wq, ok_q := load_gguf_mmap_linear(mm, pfx + "attn_q.weight")
+		wk, ok_k := load_gguf_mmap_linear(mm, pfx + "attn_k.weight")
+		wv, ok_v2 := load_gguf_mmap_linear(mm, pfx + "attn_v.weight")
+		wo, ok_o := load_gguf_mmap_linear(mm, pfx + "attn_output.weight")
+		wg, ok_g := load_gguf_mmap_linear(mm, pfx + "ffn_gate.weight")
+		wu, ok_u := load_gguf_mmap_linear(mm, pfx + "ffn_up.weight")
+		wd, ok_d := load_gguf_mmap_linear(mm, pfx + "ffn_down.weight")
+		if !ok_an || !ok_fn || !ok_q || !ok_k || !ok_v2 || !ok_o || !ok_g || !ok_u || !ok_d {
+			return empty_m, empty_p2id, empty_id2p, false
+		}
+		var qn []f32 = make([]f32, 0)
+		var kn []f32 = make([]f32, 0)
+		if cfg.use_qk_norm == 1 {
+			qn, _ = load_gguf_mmap_f32_vec(mm, pfx + "attn_q_norm.weight")
+			kn, _ = load_gguf_mmap_f32_vec(mm, pfx + "attn_k_norm.weight")
+		}
+		push(mut layers, LayerWeights{
+			attn_norm: an, ffn_norm: fn, q_norm: qn, k_norm: kn,
+			wqkv: empty_lw, wq: wq, wk: wk, wv: wv, wo: wo,
+			w_gate: wg, w_up: wu, w_down: wd,
+		})
+		l++
+	}
+	return TransformerModel{
+		cfg: cfg, tok_emb: tok_w, pos_emb: make([]f32, 0),
+		layers: layers, final_norm: fnorm, lm_head: head_w,
+	}, p2id, id2p, true
 }
