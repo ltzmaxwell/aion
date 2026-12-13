@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	noProofOptFlag   bool
+	noProofOptFlag   = true // check elision is opt-in (--proof-opt) until 1M-program differential threshold is cleared
 	reportElidedFlag bool
 )
 

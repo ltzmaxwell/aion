@@ -67,7 +67,7 @@ def run_bench():
             f.write(BENCH_AO)
 
         r_base = subprocess.run([aionc, "build", "--no-proof-opt", "--report-elided", ao, "-o", bin_base], capture_output=True, text=True, check=True)
-        r_opt = subprocess.run([aionc, "build", "--report-elided", ao, "-o", bin_opt], capture_output=True, text=True, check=True)
+        r_opt = subprocess.run([aionc, "build", "--proof-opt", "--report-elided", ao, "-o", bin_opt], capture_output=True, text=True, check=True)
         print("BASE:", r_base.stdout.strip())
         print("OPT: ", r_opt.stdout.strip())
 
