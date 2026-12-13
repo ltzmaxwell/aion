@@ -1,0 +1,22 @@
+package template
+
+import "std/errors"
+
+func test_html_escape_and_conditionals() {
+    var vars = make(Map[str, str])
+    map_set(mut vars, "user", "<script>alert('xss')</script>")
+    map_set(mut vars, "raw_badge", "<b>OK</b>")
+    map_set(mut vars, "admin", "true")
+    map_set(mut vars, "guest", "")
+
+    t := "Hi {{ user }}! {{{ raw_badge }}}{{#if admin}} [ADMIN]{{/if}}{{#unless guest}} (signed in){{/unless}}"
+    html, err := render_html(t, vars)
+    assert(errors.is_ok(err), "render_html ok")
+    assert(html == "Hi &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;! <b>OK</b> [ADMIN] (signed in)", "escaped html + conditionals")
+
+    txt, terr := render_text("Hello {{user}}", vars)
+    assert(errors.is_ok(terr) && txt == "Hello <script>alert('xss')</script>", "render_text unescaped")
+
+    _, bad := render_html("{{#if admin}}unclosed", vars)
+    assert(errors.is_code(bad, errors.ERR_INVALID), "missing {{/if}} rejected")
+}

@@ -1,0 +1,41 @@
+package rand
+
+import "std/result"
+
+func test_deterministic_rng_uuid_and_shuffle() {
+    var r1 = new_seeded(u64(42))
+    var r2 = new_seeded(u64(42))
+    assert(r1.next_u64() == r2.next_u64(), "replayable u64")
+    assert(r1.int_range(10, 20) == r2.int_range(10, 20), "replayable range")
+
+    var i i64 = 0
+    for i < 20 {
+        v := r1.int_range(10, 20)
+        assert(v >= 10 && v < 20, "range bounds")
+        fv := r1.next_f64()
+        assert(fv >= 0.0 && fv < 1.0, "f64 [0, 1)")
+        i++
+    }
+
+    u := r1.uuid_v4()
+    assert(len(u) == 36, "uuid len 36")
+    assert(str_byte(u, 8) == 45 && str_byte(u, 13) == 45 && str_byte(u, 14) == 52, "uuid v4 marker '4'")
+
+    var xs []i64 = make([]i64, 0)
+    i = 0
+    for i < 10 {
+        push(mut xs, i)
+        i++
+    }
+    shuffle_rng(mut r1, mut xs)
+    var sum i64 = 0
+    i = 0
+    for i < 10 {
+        sum = sum + xs[i]
+        i++
+    }
+    assert(sum == 45, "shuffle preserves elements")
+    assert(result.is_some(choice_rng(mut r1, xs)), "choice_rng non-empty")
+    var empty []i64 = make([]i64, 0)
+    assert(result.is_none(choice_rng(mut r1, empty)), "choice_rng empty")
+}

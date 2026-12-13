@@ -26,6 +26,7 @@ type SandboxPolicy struct {
 	AllowSpawn     bool
 	AllowGPU       bool
 	AllowEnv       bool
+	AllowExec      bool
 	DirRoot        string
 	NetAllow       []string // host:port allowlist
 	MaxMemBytes    int64
@@ -56,6 +57,7 @@ func (p *SandboxPolicy) applyAllowCaps(csv string) error {
 	p.AllowSpawn = false
 	p.AllowGPU = false
 	p.AllowEnv = false
+	p.AllowExec = false
 	if strings.TrimSpace(csv) == "" || strings.TrimSpace(csv) == "none" {
 		return nil
 	}
@@ -86,8 +88,10 @@ func (p *SandboxPolicy) applyAllowCaps(csv string) error {
 			p.AllowGPU = true
 		case "env":
 			p.AllowEnv = true
+		case "exec":
+			p.AllowExec = true
 		default:
-			return fmt.Errorf("unknown sandbox capability %q (allowed: none,io,dir-ro,dir-rw,net,net-listen,clock,rand,spawn,gpu,env)", tok)
+			return fmt.Errorf("unknown sandbox capability %q (allowed: none,io,dir-ro,dir-rw,net,net-listen,clock,rand,spawn,gpu,env,exec)", tok)
 		}
 	}
 	if p.ForceDirRO {
@@ -141,23 +145,38 @@ func (p *SandboxPolicy) checkCapMethod(capName, methName, file string, sp Span) 
 			if !p.AllowGPU {
 				return deny("GPU capability not granted", "pass --allow-caps=io,gpu")
 			}
-		case "env":
+		case "env", "has_env", "temp_dir":
 			if !p.AllowEnv {
 				return deny("OS.env capability not granted", "pass --allow-caps=io,env or avoid reading host environment variables")
+			}
+		case "args":
+			if !p.AllowIO {
+				return deny("IO capability not granted", "pass --allow-caps=io or remove OS.args usage")
+			}
+		case "exec":
+			if !p.AllowExec {
+				return deny("Exec capability not granted", "pass --allow-caps=io,exec or avoid spawning subprocesses")
 			}
 		}
 	case "Dir":
 		if !p.AllowDirRO && !p.AllowDirRW {
 			return deny("Dir capability not granted", "pass --allow-caps=io,dir-ro --dir <path>")
 		}
-		if (methName == "write_str" || methName == "write_bytes") && !p.AllowDirRW {
-			return deny("Dir is read-only under current sandbox policy", "remove write calls or grant --allow-caps=io,dir-rw")
+		switch methName {
+		case "write_str", "write_bytes", "write_atomic", "mkdir_all", "remove", "rename", "fd_write", "fd_fsync":
+			if !p.AllowDirRW {
+				return deny("Dir is read-only under current sandbox policy", "remove write calls or grant --allow-caps=io,dir-rw")
+			}
+		}
+	case "Exec":
+		if !p.AllowExec {
+			return deny("Exec capability not granted", "pass --allow-caps=io,exec")
 		}
 	case "Net":
 		if !p.AllowNet {
 			return deny("Net capability not granted", "pass --allow-caps=io,net --allow-net host:port")
 		}
-		if (methName == "listen" || methName == "accept_timeout") && !p.AllowNetListen {
+		if (methName == "listen" || methName == "accept_timeout" || methName == "udp_bind" || methName == "unix_listen") && !p.AllowNetListen {
 			return deny("Net listening is disabled in sandbox", "use outbound connect to an allowlisted host or pass --allow-caps=net-listen")
 		}
 	case "Clock":

@@ -1,0 +1,827 @@
+package tls
+
+import "std/crypto"
+import "std/errors"
+
+// M80 pure-Aion RFC 8446 TLS 1.3 Handshake Protocol & Session State Machines:
+// ClientHello / ServerHello / EncryptedExtensions / Certificate / CertificateVerify
+// (Ed25519) / Finished (HMAC-SHA256) with X25519 ECDHE & X.509 certificate validation.
+
+func tls_wrap_hs(hs_type i64, body []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(hs_type & 255))
+    tls_push_u24(mut out, len(body))
+    tls_append(mut out, body)
+    return out
+}
+
+func tls_parse_hs(buf []u8, off i64) (i64, []u8, i64, bool) {
+    if off < 0 || off + 4 > len(buf) {
+        return 0, make([]u8, 0), off, false
+    }
+    var htype i64 = i64(buf[off])
+    var hlen i64 = tls_read_u24(buf, off + 1)
+    if hlen < 0 || off + 4 + hlen > len(buf) {
+        return 0, make([]u8, 0), off, false
+    }
+    return htype, tls_slice(buf, off + 4, off + 4 + hlen), off + 4 + hlen, true
+}
+
+func tls_push_ext(mut exts []u8, ext_type i64, body []u8) {
+    tls_push_u16(mut exts, ext_type)
+    tls_push_u16(mut exts, len(body))
+    tls_append(mut exts, body)
+}
+
+// --- ClientHello (RFC 8446 Section 4.1.2) ---
+
+func build_client_hello(random32 []u8, server_name str, x25519_pub []u8, preferred_cs i64) []u8 {
+    var body []u8 = make([]u8, 0)
+    // legacy_version = 0x0303
+    tls_push_u16(mut body, 0x0303)
+    // random (32 bytes)
+    var i i64 = 0
+    for i < 32 {
+        if i < len(random32) {
+            push(mut body, random32[i])
+        } else {
+            push(mut body, u8(0))
+        }
+        i++
+    }
+    // legacy_session_id (0 bytes)
+    push(mut body, u8(0))
+    // cipher_suites (prefer requested suite, offer both TLS 1.3 suites)
+    var cs1 i64 = TLS_CHACHA20_POLY1305_SHA256
+    var cs2 i64 = TLS_AES_128_GCM_SHA256
+    if preferred_cs == TLS_AES_128_GCM_SHA256 {
+        cs1 = TLS_AES_128_GCM_SHA256
+        cs2 = TLS_CHACHA20_POLY1305_SHA256
+    }
+    tls_push_u16(mut body, 4)
+    tls_push_u16(mut body, cs1)
+    tls_push_u16(mut body, cs2)
+    // legacy_compression_methods = [0x00]
+    push(mut body, u8(1))
+    push(mut body, u8(0))
+
+    // Extensions
+    var exts []u8 = make([]u8, 0)
+    // 1. server_name (0x0000)
+    if len(server_name) > 0 {
+        var nb []u8 = str_to_bytes(server_name)
+        var sn_list []u8 = make([]u8, 0)
+        push(mut sn_list, u8(0)) // host_name
+        tls_push_u16(mut sn_list, len(nb))
+        tls_append(mut sn_list, nb)
+        var sn_ext []u8 = make([]u8, 0)
+        tls_push_u16(mut sn_ext, len(sn_list))
+        tls_append(mut sn_ext, sn_list)
+        tls_push_ext(mut exts, 0x0000, sn_ext)
+    }
+    // 2. supported_versions (0x002B): [0x0304]
+    var sv []u8 = make([]u8, 0)
+    push(mut sv, u8(2))
+    tls_push_u16(mut sv, 0x0304)
+    tls_push_ext(mut exts, 0x002B, sv)
+    // 3. supported_groups (0x000A): [x25519]
+    var sg []u8 = make([]u8, 0)
+    tls_push_u16(mut sg, 2)
+    tls_push_u16(mut sg, GROUP_X25519)
+    tls_push_ext(mut exts, 0x000A, sg)
+    // 4. signature_algorithms (0x000D): [ed25519]
+    var sa []u8 = make([]u8, 0)
+    tls_push_u16(mut sa, 2)
+    tls_push_u16(mut sa, SIG_ED25519)
+    tls_push_ext(mut exts, 0x000D, sa)
+    // 5. key_share (0x0033): [x25519 pubkey]
+    var ks_entry []u8 = make([]u8, 0)
+    tls_push_u16(mut ks_entry, GROUP_X25519)
+    tls_push_u16(mut ks_entry, len(x25519_pub))
+    tls_append(mut ks_entry, x25519_pub)
+    var ks_ext []u8 = make([]u8, 0)
+    tls_push_u16(mut ks_ext, len(ks_entry))
+    tls_append(mut ks_ext, ks_entry)
+    tls_push_ext(mut exts, 0x0033, ks_ext)
+
+    tls_push_u16(mut body, len(exts))
+    tls_append(mut body, exts)
+    return tls_wrap_hs(HS_CLIENT_HELLO, body)
+}
+
+type ClientHelloInfo struct {
+    server_name     str
+    cipher_suites   []i64
+    peer_x25519_pub []u8
+    supports_tls13  bool
+}
+
+func parse_client_hello(hs_msg []u8) (ClientHelloInfo, bool) {
+    var empty ClientHelloInfo = ClientHelloInfo{
+        server_name: "", cipher_suites: make([]i64, 0),
+        peer_x25519_pub: make([]u8, 0), supports_tls13: false,
+    }
+    htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
+    if !ok0 || htype != HS_CLIENT_HELLO || len(body) < 38 {
+        return empty, false
+    }
+    var pos i64 = 34 // skip legacy_version (2) + random (32)
+    var sid_len i64 = i64(body[pos])
+    pos = pos + 1 + sid_len
+    if pos + 2 > len(body) {
+        return empty, false
+    }
+    var cs_len i64 = tls_read_u16(body, pos)
+    pos = pos + 2
+    if cs_len < 2 || (cs_len % 2) != 0 || pos + cs_len > len(body) {
+        return empty, false
+    }
+    var suites []i64 = make([]i64, 0)
+    var i i64 = 0
+    for i < cs_len {
+        push(mut suites, tls_read_u16(body, pos + i))
+        i = i + 2
+    }
+    pos = pos + cs_len
+    if pos + 1 > len(body) {
+        return empty, false
+    }
+    var comp_len i64 = i64(body[pos])
+    pos = pos + 1 + comp_len
+    if pos + 2 > len(body) {
+        return empty, false
+    }
+    var ext_total i64 = tls_read_u16(body, pos)
+    pos = pos + 2
+    if pos + ext_total > len(body) {
+        return empty, false
+    }
+    var ext_end i64 = pos + ext_total
+    var sni str = ""
+    var peer_pub []u8 = make([]u8, 0)
+    var has_13 bool = false
+
+    for pos + 4 <= ext_end {
+        var etype i64 = tls_read_u16(body, pos)
+        var elen i64 = tls_read_u16(body, pos + 2)
+        pos = pos + 4
+        if pos + elen > ext_end {
+            return empty, false
+        }
+        if etype == 0x0000 && elen >= 5 {
+            var slen i64 = tls_read_u16(body, pos + 3)
+            if pos + 5 + slen <= pos + elen {
+                sni = bytes_to_str(tls_slice(body, pos + 5, pos + 5 + slen))
+            }
+        } else if etype == 0x002B && elen >= 3 {
+            var vlen i64 = i64(body[pos])
+            var vi i64 = 0
+            for vi + 2 <= vlen && pos + 1 + vi + 2 <= pos + elen {
+                if tls_read_u16(body, pos + 1 + vi) == 0x0304 {
+                    has_13 = true
+                }
+                vi = vi + 2
+            }
+        } else if etype == 0x0033 && elen >= 6 {
+            var kpos i64 = pos + 2
+            var kend i64 = pos + elen
+            for kpos + 4 <= kend {
+                var grp i64 = tls_read_u16(body, kpos)
+                var klen i64 = tls_read_u16(body, kpos + 2)
+                kpos = kpos + 4
+                if kpos + klen > kend {
+                    break
+                }
+                if grp == GROUP_X25519 && klen == 32 {
+                    peer_pub = tls_slice(body, kpos, kpos + 32)
+                }
+                kpos = kpos + klen
+            }
+        }
+        pos = pos + elen
+    }
+    return ClientHelloInfo{
+        server_name:     sni,
+        cipher_suites:   suites,
+        peer_x25519_pub: peer_pub,
+        supports_tls13:  has_13,
+    }, true
+}
+
+// --- ServerHello (RFC 8446 Section 4.1.3) ---
+
+func build_server_hello(random32 []u8, x25519_pub []u8, cipher_suite i64) []u8 {
+    var body []u8 = make([]u8, 0)
+    tls_push_u16(mut body, 0x0303)
+    var i i64 = 0
+    for i < 32 {
+        if i < len(random32) {
+            push(mut body, random32[i])
+        } else {
+            push(mut body, u8(0))
+        }
+        i++
+    }
+    push(mut body, u8(0)) // legacy_session_id_echo
+    tls_push_u16(mut body, cipher_suite)
+    push(mut body, u8(0)) // legacy_compression_method
+
+    var exts []u8 = make([]u8, 0)
+    var sv []u8 = make([]u8, 0)
+    tls_push_u16(mut sv, 0x0304)
+    tls_push_ext(mut exts, 0x002B, sv)
+
+    var ks []u8 = make([]u8, 0)
+    tls_push_u16(mut ks, GROUP_X25519)
+    tls_push_u16(mut ks, len(x25519_pub))
+    tls_append(mut ks, x25519_pub)
+    tls_push_ext(mut exts, 0x0033, ks)
+
+    tls_push_u16(mut body, len(exts))
+    tls_append(mut body, exts)
+    return tls_wrap_hs(HS_SERVER_HELLO, body)
+}
+
+type ServerHelloInfo struct {
+    cipher_suite    i64
+    peer_x25519_pub []u8
+    is_tls13        bool
+}
+
+func parse_server_hello(hs_msg []u8) (ServerHelloInfo, bool) {
+    var empty ServerHelloInfo = ServerHelloInfo{cipher_suite: 0, peer_x25519_pub: make([]u8, 0), is_tls13: false}
+    htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
+    if !ok0 || htype != HS_SERVER_HELLO || len(body) < 40 {
+        return empty, false
+    }
+    var pos i64 = 34
+    var sid_len i64 = i64(body[pos])
+    pos = pos + 1 + sid_len
+    if pos + 5 > len(body) {
+        return empty, false
+    }
+    var cs i64 = tls_read_u16(body, pos)
+    pos = pos + 3 // cipher_suite (2) + compression (1)
+    var ext_total i64 = tls_read_u16(body, pos)
+    pos = pos + 2
+    if pos + ext_total > len(body) {
+        return empty, false
+    }
+    var ext_end i64 = pos + ext_total
+    var is13 bool = false
+    var peer_pub []u8 = make([]u8, 0)
+    for pos + 4 <= ext_end {
+        var etype i64 = tls_read_u16(body, pos)
+        var elen i64 = tls_read_u16(body, pos + 2)
+        pos = pos + 4
+        if pos + elen > ext_end {
+            return empty, false
+        }
+        if etype == 0x002B && elen == 2 && tls_read_u16(body, pos) == 0x0304 {
+            is13 = true
+        } else if etype == 0x0033 && elen == 36 {
+            var grp i64 = tls_read_u16(body, pos)
+            var klen i64 = tls_read_u16(body, pos + 2)
+            if grp == GROUP_X25519 && klen == 32 {
+                peer_pub = tls_slice(body, pos + 4, pos + 36)
+            }
+        }
+        pos = pos + elen
+    }
+    return ServerHelloInfo{cipher_suite: cs, peer_x25519_pub: peer_pub, is_tls13: is13}, true
+}
+
+// --- EncryptedExtensions, Certificate, CertificateVerify, Finished ---
+
+func build_encrypted_extensions() []u8 {
+    var body []u8 = make([]u8, 2) // 0-length extensions list
+    return tls_wrap_hs(HS_ENCRYPTED_EXTENSIONS, body)
+}
+
+func build_certificate_msg(cert_der []u8) []u8 {
+    var entry []u8 = make([]u8, 0)
+    tls_push_u24(mut entry, len(cert_der))
+    tls_append(mut entry, cert_der)
+    tls_push_u16(mut entry, 0) // empty cert extensions
+
+    var body []u8 = make([]u8, 0)
+    push(mut body, u8(0)) // certificate_request_context len = 0
+    tls_push_u24(mut body, len(entry))
+    tls_append(mut body, entry)
+    return tls_wrap_hs(HS_CERTIFICATE, body)
+}
+
+func parse_certificate_msg(hs_msg []u8) ([]u8, bool) {
+    htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
+    if !ok0 || htype != HS_CERTIFICATE || len(body) < 7 {
+        return make([]u8, 0), false
+    }
+    var ctx_len i64 = i64(body[0])
+    var pos i64 = 1 + ctx_len
+    if pos + 3 > len(body) {
+        return make([]u8, 0), false
+    }
+    var list_len i64 = tls_read_u24(body, pos)
+    pos = pos + 3
+    if list_len < 5 || pos + list_len > len(body) {
+        return make([]u8, 0), false
+    }
+    var cert_len i64 = tls_read_u24(body, pos)
+    pos = pos + 3
+    if cert_len <= 0 || pos + cert_len > len(body) {
+        return make([]u8, 0), false
+    }
+    return tls_slice(body, pos, pos + cert_len), true
+}
+
+// RFC 8446 Section 4.4.3 CertificateVerify signed content:
+// 64 * 0x20 || "TLS 1.3, server CertificateVerify" || 0x00 || transcript_hash
+func tls_cert_verify_input(transcript_hash []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 64 {
+        push(mut out, u8(0x20))
+        i++
+    }
+    tls_append(mut out, str_to_bytes("TLS 1.3, server CertificateVerify"))
+    push(mut out, u8(0))
+    tls_append(mut out, transcript_hash)
+    return out
+}
+
+func build_cert_verify_msg(seed_hex str, transcript_hash []u8) []u8 {
+    var to_sign []u8 = tls_cert_verify_input(transcript_hash)
+    var sig_hex str = crypto.sign_msg(seed_hex, bytes_to_str(to_sign))
+    var sig []u8 = crypto.hex_to_bytes(sig_hex)
+    var body []u8 = make([]u8, 0)
+    tls_push_u16(mut body, SIG_ED25519)
+    tls_push_u16(mut body, len(sig))
+    tls_append(mut body, sig)
+    return tls_wrap_hs(HS_CERTIFICATE_VERIFY, body)
+}
+
+func verify_cert_verify_msg(hs_msg []u8, cert_pubkey []u8, transcript_hash []u8) bool {
+    htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
+    if !ok0 || htype != HS_CERTIFICATE_VERIFY || len(body) < 4 {
+        return false
+    }
+    var scheme i64 = tls_read_u16(body, 0)
+    var slen i64 = tls_read_u16(body, 2)
+    if scheme != SIG_ED25519 || slen != 64 || len(body) != 4 + slen {
+        return false
+    }
+    var sig []u8 = tls_slice(body, 4, 4 + slen)
+    var to_verify []u8 = tls_cert_verify_input(transcript_hash)
+    return crypto.verify_sig(crypto.bytes_to_hex(cert_pubkey), bytes_to_str(to_verify), crypto.bytes_to_hex(sig)) == 1
+}
+
+func build_finished_msg(verify_data []u8) []u8 {
+    return tls_wrap_hs(HS_FINISHED, verify_data)
+}
+
+func parse_finished_msg(hs_msg []u8) ([]u8, bool) {
+    htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
+    if !ok0 || htype != HS_FINISHED || len(body) != 32 {
+        return make([]u8, 0), false
+    }
+    return body, true
+}
+
+// --- Full TLS 1.3 Client & Server State Machines ---
+
+type TlsClientConfig struct {
+    server_name        str
+    preferred_cipher   i64
+    trusted_root_pub   []u8 // optional 32-byte Ed25519 issuer pubkey; if empty, verifies self-signed cert
+    insecure_skip_time bool
+}
+
+type TlsServerConfig struct {
+    cert_der      []u8
+    ed25519_seed  str
+    cipher_suite  i64 // 0 = accept client's preferred supported suite
+}
+
+type TlsSession struct {
+    cipher_suite i64
+    send_key     []u8
+    send_iv      []u8
+    send_seq     u64
+    recv_key     []u8
+    recv_iv      []u8
+    recv_seq     u64
+    peer_cn      str
+    closed       bool
+}
+
+type TlsClientState struct {
+    cfg          TlsClientConfig
+    x25519_priv  []u8
+    transcript   []u8
+}
+
+type TlsServerState struct {
+    cipher_suite  i64
+    c_hs_secret   []u8
+    c_hs_key      []u8
+    c_hs_iv       []u8
+    c_hs_seq      u64
+    transcript    []u8
+    c_ap_secret   []u8
+    s_ap_secret   []u8
+    peer_sni      str
+}
+
+func tls_client_config(server_name str, preferred_cipher i64, trusted_root_pub []u8) TlsClientConfig {
+    return TlsClientConfig{
+        server_name:        server_name,
+        preferred_cipher:   preferred_cipher,
+        trusted_root_pub:   trusted_root_pub,
+        insecure_skip_time: false,
+    }
+}
+
+func tls_server_config(cert_der []u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
+    return TlsServerConfig{
+        cert_der:     cert_der,
+        ed25519_seed: ed25519_seed,
+        cipher_suite: cipher_suite,
+    }
+}
+
+func tls_client_start(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsClientState, []u8, Error) {
+    priv, pub, ok := crypto.x25519_keypair_from_seed(x25519_seed)
+    if !ok {
+        return TlsClientState{}, make([]u8, 0), errors.invalid("invalid x25519 seed")
+    }
+    var pref i64 = cfg.preferred_cipher
+    if !tls_cipher_valid(pref) {
+        pref = TLS_CHACHA20_POLY1305_SHA256
+    }
+    var ch []u8 = build_client_hello(random32, cfg.server_name, pub, pref)
+    var rec []u8 = tls_encode_plain_record(REC_HANDSHAKE, ch)
+    return TlsClientState{cfg: cfg, x25519_priv: priv, transcript: ch}, rec, errors.ok()
+}
+
+func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random32 []u8, x25519_seed []u8) (TlsServerState, []u8, Error) {
+    rtype, ch_msg, _, ok_r := tls_decode_record(ch_record, 0)
+    if !ok_r || rtype != REC_HANDSHAKE {
+        return TlsServerState{}, make([]u8, 0), errors.invalid("expected ClientHello handshake record")
+    }
+    ch, ok_ch := parse_client_hello(ch_msg)
+    if !ok_ch || !ch.supports_tls13 || len(ch.peer_x25519_pub) != 32 {
+        return TlsServerState{}, make([]u8, 0), errors.invalid("invalid TLS 1.3 ClientHello")
+    }
+    // Select cipher suite
+    var chosen i64 = 0
+    if tls_cipher_valid(cfg.cipher_suite) {
+        chosen = cfg.cipher_suite
+    } else {
+        var i i64 = 0
+        for i < len(ch.cipher_suites) {
+            if tls_cipher_valid(ch.cipher_suites[i]) {
+                chosen = ch.cipher_suites[i]
+                break
+            }
+            i++
+        }
+    }
+    if !tls_cipher_valid(chosen) {
+        return TlsServerState{}, make([]u8, 0), errors.invalid("no common TLS 1.3 cipher suite")
+    }
+
+    priv, pub, ok_kp := crypto.x25519_keypair_from_seed(x25519_seed)
+    if !ok_kp {
+        return TlsServerState{}, make([]u8, 0), errors.invalid("invalid server x25519 seed")
+    }
+    shared, ok_dh := crypto.x25519_dh(priv, ch.peer_x25519_pub)
+    if !ok_dh {
+        return TlsServerState{}, make([]u8, 0), errors.err("x25519 DH failed")
+    }
+
+    var sh []u8 = build_server_hello(random32, pub, chosen)
+    var transcript []u8 = make([]u8, 0)
+    tls_append(mut transcript, ch_msg)
+    tls_append(mut transcript, sh)
+    var th_sh []u8 = crypto.sha256_sum(transcript)
+
+    hs_sec, ok_hs := tls_handshake_secret(shared)
+    if !ok_hs {
+        return TlsServerState{}, make([]u8, 0), errors.err("handshake secret derivation failed")
+    }
+    c_hs_sec, ok_c := derive_secret(hs_sec, "c hs traffic", th_sh)
+    s_hs_sec, ok_s := derive_secret(hs_sec, "s hs traffic", th_sh)
+    if !ok_c || !ok_s {
+        return TlsServerState{}, make([]u8, 0), errors.err("handshake traffic secret failed")
+    }
+    c_hs_key, c_hs_iv, ok_ck := tls_traffic_key_iv(c_hs_sec, chosen)
+    s_hs_key, s_hs_iv, ok_sk := tls_traffic_key_iv(s_hs_sec, chosen)
+    if !ok_ck || !ok_sk {
+        return TlsServerState{}, make([]u8, 0), errors.err("handshake traffic keys failed")
+    }
+
+    // Build EncryptedExtensions, Certificate, CertificateVerify, Finished
+    var ee []u8 = build_encrypted_extensions()
+    var cert_msg []u8 = build_certificate_msg(cfg.cert_der)
+    tls_append(mut transcript, ee)
+    tls_append(mut transcript, cert_msg)
+    var th_cert []u8 = crypto.sha256_sum(transcript)
+
+    var cv []u8 = build_cert_verify_msg(cfg.ed25519_seed, th_cert)
+    tls_append(mut transcript, cv)
+    var th_cv []u8 = crypto.sha256_sum(transcript)
+
+    s_fin_vd, ok_fv := tls_finished_verify_data(s_hs_sec, th_cv)
+    if !ok_fv {
+        return TlsServerState{}, make([]u8, 0), errors.err("server finished MAC failed")
+    }
+    var s_fin []u8 = build_finished_msg(s_fin_vd)
+    tls_append(mut transcript, s_fin)
+    var th_sfin []u8 = crypto.sha256_sum(transcript)
+
+    // Master secret & application traffic secrets
+    m_sec, ok_ms := tls_master_secret(hs_sec)
+    if !ok_ms {
+        return TlsServerState{}, make([]u8, 0), errors.err("master secret failed")
+    }
+    c_ap_sec, ok_ca := derive_secret(m_sec, "c ap traffic", th_sfin)
+    s_ap_sec, ok_sa := derive_secret(m_sec, "s ap traffic", th_sfin)
+    if !ok_ca || !ok_sa {
+        return TlsServerState{}, make([]u8, 0), errors.err("app traffic secret failed")
+    }
+
+    // Assemble server wire flight: plaintext ServerHello + encrypted {EE, Cert, CV, Finished}
+    var flight []u8 = tls_encode_plain_record(REC_HANDSHAKE, sh)
+    var s_seq u64 = u64(0)
+    r_ee, ok1 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, ee)
+    s_seq = wrap_add(s_seq, u64(1))
+    r_cert, ok2 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, cert_msg)
+    s_seq = wrap_add(s_seq, u64(1))
+    r_cv, ok3 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, cv)
+    s_seq = wrap_add(s_seq, u64(1))
+    r_fin, ok4 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, s_fin)
+    if !ok1 || !ok2 || !ok3 || !ok4 {
+        return TlsServerState{}, make([]u8, 0), errors.err("server flight encryption failed")
+    }
+    tls_append(mut flight, r_ee)
+    tls_append(mut flight, r_cert)
+    tls_append(mut flight, r_cv)
+    tls_append(mut flight, r_fin)
+
+    return TlsServerState{
+        cipher_suite: chosen,
+        c_hs_secret:  c_hs_sec,
+        c_hs_key:     c_hs_key,
+        c_hs_iv:      c_hs_iv,
+        c_hs_seq:     u64(0),
+        transcript:   transcript,
+        c_ap_secret:  c_ap_sec,
+        s_ap_secret:  s_ap_sec,
+        peer_sni:     ch.server_name,
+    }, flight, errors.ok()
+}
+
+func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i64) (TlsSession, []u8, Error) {
+    // 1. Plaintext ServerHello record
+    rtype, sh_msg, pos0, ok0 := tls_decode_record(flight, 0)
+    if !ok0 || rtype != REC_HANDSHAKE {
+        return TlsSession{}, make([]u8, 0), errors.invalid("expected ServerHello record")
+    }
+    var pos i64 = pos0
+    sh, ok_sh := parse_server_hello(sh_msg)
+    if !ok_sh || !sh.is_tls13 || !tls_cipher_valid(sh.cipher_suite) || len(sh.peer_x25519_pub) != 32 {
+        return TlsSession{}, make([]u8, 0), errors.invalid("invalid TLS 1.3 ServerHello")
+    }
+    var cs i64 = sh.cipher_suite
+    shared, ok_dh := crypto.x25519_dh(st.x25519_priv, sh.peer_x25519_pub)
+    if !ok_dh {
+        return TlsSession{}, make([]u8, 0), errors.err("client x25519 DH failed")
+    }
+    var transcript []u8 = make([]u8, 0)
+    tls_append(mut transcript, st.transcript)
+    tls_append(mut transcript, sh_msg)
+    var th_sh []u8 = crypto.sha256_sum(transcript)
+
+    hs_sec, ok_hs := tls_handshake_secret(shared)
+    if !ok_hs {
+        return TlsSession{}, make([]u8, 0), errors.err("client handshake secret failed")
+    }
+    c_hs_sec, ok_c := derive_secret(hs_sec, "c hs traffic", th_sh)
+    s_hs_sec, ok_s := derive_secret(hs_sec, "s hs traffic", th_sh)
+    if !ok_c || !ok_s {
+        return TlsSession{}, make([]u8, 0), errors.err("client traffic secret failed")
+    }
+    c_hs_key, c_hs_iv, ok_ck := tls_traffic_key_iv(c_hs_sec, cs)
+    s_hs_key, s_hs_iv, ok_sk := tls_traffic_key_iv(s_hs_sec, cs)
+    if !ok_ck || !ok_sk {
+        return TlsSession{}, make([]u8, 0), errors.err("client traffic keys failed")
+    }
+
+    // 2. Decrypt server encrypted handshake records (EE, Certificate, CertificateVerify, Finished)
+    var s_seq u64 = u64(0)
+    var hs_buf []u8 = make([]u8, 0)
+    for pos < len(flight) {
+        rt, _, next_pos, okr := tls_decode_record(flight, pos)
+        if !okr {
+            return TlsSession{}, make([]u8, 0), errors.invalid("truncated server flight record")
+        }
+        if rt == REC_CHANGE_CIPHER_SPEC {
+            pos = next_pos
+            continue
+        }
+        var raw_rec []u8 = tls_slice(flight, pos, next_pos)
+        inner_t, pt, ok_dec := tls_open_record(cs, s_hs_key, s_hs_iv, s_seq, raw_rec)
+        if !ok_dec || inner_t != REC_HANDSHAKE {
+            return TlsSession{}, make([]u8, 0), errors.permission("server handshake record AEAD decryption failed")
+        }
+        s_seq = wrap_add(s_seq, u64(1))
+        tls_append(mut hs_buf, pt)
+        pos = next_pos
+    }
+
+    // Parse handshake messages from hs_buf in RFC 8446 order
+    var hpos i64 = 0
+    // EncryptedExtensions
+    t1, _, h1, ok_ee := tls_parse_hs(hs_buf, hpos)
+    if !ok_ee || t1 != HS_ENCRYPTED_EXTENSIONS {
+        return TlsSession{}, make([]u8, 0), errors.invalid("missing EncryptedExtensions")
+    }
+    tls_append(mut transcript, tls_slice(hs_buf, hpos, h1))
+    hpos = h1
+
+    // Certificate
+    t2, _, h2, ok_cm := tls_parse_hs(hs_buf, hpos)
+    if !ok_cm || t2 != HS_CERTIFICATE {
+        return TlsSession{}, make([]u8, 0), errors.invalid("missing Certificate")
+    }
+    var cert_msg []u8 = tls_slice(hs_buf, hpos, h2)
+    cert_der, ok_cd := parse_certificate_msg(cert_msg)
+    if !ok_cd {
+        return TlsSession{}, make([]u8, 0), errors.invalid("malformed Certificate message")
+    }
+    cert, ok_xp := crypto.x509_parse_cert(cert_der)
+    if !ok_xp {
+        return TlsSession{}, make([]u8, 0), errors.invalid("malformed X.509 certificate")
+    }
+    // Verify X.509 signature, validity window, and SNI hostname
+    var issuer_pk []u8 = cert.pubkey
+    if len(st.cfg.trusted_root_pub) == 32 {
+        issuer_pk = st.cfg.trusted_root_pub
+    }
+    if !crypto.x509_verify_ed25519(cert, issuer_pk) {
+        return TlsSession{}, make([]u8, 0), errors.permission("X.509 Ed25519 certificate signature invalid")
+    }
+    if !st.cfg.insecure_skip_time && !crypto.x509_is_valid_at(cert, now_unix) {
+        return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate expired or not yet valid")
+    }
+    if len(st.cfg.server_name) > 0 && !crypto.x509_verify_hostname(cert, st.cfg.server_name) {
+        return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate hostname mismatch: " + st.cfg.server_name)
+    }
+    tls_append(mut transcript, cert_msg)
+    var th_cert []u8 = crypto.sha256_sum(transcript)
+    hpos = h2
+
+    // CertificateVerify
+    t3, _, h3, ok_cv := tls_parse_hs(hs_buf, hpos)
+    if !ok_cv || t3 != HS_CERTIFICATE_VERIFY {
+        return TlsSession{}, make([]u8, 0), errors.invalid("missing CertificateVerify")
+    }
+    var cv_msg []u8 = tls_slice(hs_buf, hpos, h3)
+    if !verify_cert_verify_msg(cv_msg, cert.pubkey, th_cert) {
+        return TlsSession{}, make([]u8, 0), errors.permission("CertificateVerify Ed25519 transcript signature invalid")
+    }
+    tls_append(mut transcript, cv_msg)
+    var th_cv []u8 = crypto.sha256_sum(transcript)
+    hpos = h3
+
+    // Server Finished
+    t4, _, h4, ok_sf := tls_parse_hs(hs_buf, hpos)
+    if !ok_sf || t4 != HS_FINISHED {
+        return TlsSession{}, make([]u8, 0), errors.invalid("missing Server Finished")
+    }
+    var sf_msg []u8 = tls_slice(hs_buf, hpos, h4)
+    got_sfin, ok_sfd := parse_finished_msg(sf_msg)
+    want_sfin, ok_sfw := tls_finished_verify_data(s_hs_sec, th_cv)
+    if !ok_sfd || !ok_sfw || !crypto.constant_time_eq(got_sfin, want_sfin) {
+        return TlsSession{}, make([]u8, 0), errors.permission("Server Finished HMAC verification failed")
+    }
+    tls_append(mut transcript, sf_msg)
+    var th_sfin []u8 = crypto.sha256_sum(transcript)
+
+    // Derive application traffic keys & build encrypted Client Finished
+    m_sec, ok_ms := tls_master_secret(hs_sec)
+    if !ok_ms {
+        return TlsSession{}, make([]u8, 0), errors.err("client master secret failed")
+    }
+    c_ap_sec, ok_ca := derive_secret(m_sec, "c ap traffic", th_sfin)
+    s_ap_sec, ok_sa := derive_secret(m_sec, "s ap traffic", th_sfin)
+    if !ok_ca || !ok_sa {
+        return TlsSession{}, make([]u8, 0), errors.err("client app traffic secret failed")
+    }
+    c_ap_key, c_ap_iv, ok_cak := tls_traffic_key_iv(c_ap_sec, cs)
+    s_ap_key, s_ap_iv, ok_sak := tls_traffic_key_iv(s_ap_sec, cs)
+    if !ok_cak || !ok_sak {
+        return TlsSession{}, make([]u8, 0), errors.err("client app traffic keys failed")
+    }
+
+    c_fin_vd, ok_cfv := tls_finished_verify_data(c_hs_sec, th_sfin)
+    if !ok_cfv {
+        return TlsSession{}, make([]u8, 0), errors.err("client finished MAC failed")
+    }
+    var c_fin_msg []u8 = build_finished_msg(c_fin_vd)
+    c_fin_rec, ok_cfr := tls_seal_record(cs, c_hs_key, c_hs_iv, u64(0), REC_HANDSHAKE, c_fin_msg)
+    if !ok_cfr {
+        return TlsSession{}, make([]u8, 0), errors.err("client finished encryption failed")
+    }
+
+    var sess TlsSession = TlsSession{
+        cipher_suite: cs,
+        send_key:     c_ap_key,
+        send_iv:      c_ap_iv,
+        send_seq:     u64(0),
+        recv_key:     s_ap_key,
+        recv_iv:      s_ap_iv,
+        recv_seq:     u64(0),
+        peer_cn:      cert.subject_cn,
+        closed:       false,
+    }
+    return sess, c_fin_rec, errors.ok()
+}
+
+func tls_server_finish(st TlsServerState, client_fin_rec []u8) (TlsSession, Error) {
+    inner_t, pt, ok_dec := tls_open_record(st.cipher_suite, st.c_hs_key, st.c_hs_iv, st.c_hs_seq, client_fin_rec)
+    if !ok_dec || inner_t != REC_HANDSHAKE {
+        return TlsSession{}, errors.permission("Client Finished AEAD decryption failed")
+    }
+    got_cfin, ok_cf := parse_finished_msg(pt)
+    var th_sfin []u8 = crypto.sha256_sum(st.transcript)
+    want_cfin, ok_cw := tls_finished_verify_data(st.c_hs_secret, th_sfin)
+    if !ok_cf || !ok_cw || !crypto.constant_time_eq(got_cfin, want_cfin) {
+        return TlsSession{}, errors.permission("Client Finished HMAC verification failed")
+    }
+    c_ap_key, c_ap_iv, ok_ck := tls_traffic_key_iv(st.c_ap_secret, st.cipher_suite)
+    s_ap_key, s_ap_iv, ok_sk := tls_traffic_key_iv(st.s_ap_secret, st.cipher_suite)
+    if !ok_ck || !ok_sk {
+        return TlsSession{}, errors.err("server app keys failed")
+    }
+    return TlsSession{
+        cipher_suite: st.cipher_suite,
+        send_key:     s_ap_key,
+        send_iv:      s_ap_iv,
+        send_seq:     u64(0),
+        recv_key:     c_ap_key,
+        recv_iv:      c_ap_iv,
+        recv_seq:     u64(0),
+        peer_cn:      st.peer_sni,
+        closed:       false,
+    }, errors.ok()
+}
+
+// --- Encrypted Application Data & close_notify on TlsSession ---
+
+func (s mut TlsSession) seal_app_data(plaintext []u8) ([]u8, Error) {
+    if s.closed {
+        return make([]u8, 0), errors.closed()
+    }
+    rec, ok := tls_seal_record(s.cipher_suite, s.send_key, s.send_iv, s.send_seq, REC_APPLICATION_DATA, plaintext)
+    if !ok {
+        return make([]u8, 0), errors.err("tls seal_app_data failed")
+    }
+    s.send_seq = wrap_add(s.send_seq, u64(1))
+    return rec, errors.ok()
+}
+
+func (s mut TlsSession) open_app_data(record []u8) ([]u8, Error) {
+    if s.closed {
+        return make([]u8, 0), errors.closed()
+    }
+    inner_t, pt, ok := tls_open_record(s.cipher_suite, s.recv_key, s.recv_iv, s.recv_seq, record)
+    if !ok {
+        return make([]u8, 0), errors.permission("tls record AEAD verification failed")
+    }
+    s.recv_seq = wrap_add(s.recv_seq, u64(1))
+    if inner_t == REC_ALERT {
+        s.closed = true
+        return make([]u8, 0), errors.eof()
+    }
+    if inner_t != REC_APPLICATION_DATA {
+        return make([]u8, 0), errors.invalid("unexpected TLS record type")
+    }
+    return pt, errors.ok()
+}
+
+func (s mut TlsSession) close_notify() ([]u8, Error) {
+    if s.closed {
+        return make([]u8, 0), errors.ok()
+    }
+    s.closed = true
+    var alert []u8 = make([]u8, 2)
+    alert[0] = u8(1) // warning
+    alert[1] = u8(0) // close_notify
+    rec, ok := tls_seal_record(s.cipher_suite, s.send_key, s.send_iv, s.send_seq, REC_ALERT, alert)
+    if !ok {
+        return make([]u8, 0), errors.err("close_notify seal failed")
+    }
+    s.send_seq = wrap_add(s.send_seq, u64(1))
+    return rec, errors.ok()
+}

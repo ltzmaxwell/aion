@@ -1,0 +1,248 @@
+package unicode
+
+import "std/utf8"
+
+// Certified zero-GC `std/unicode`: Unicode rune classification, case folding
+// (ASCII, Latin-1 Supplement, Greek, Cyrillic), CJK/symbol ranges, and
+// UTF-8-aware string utilities (0 Perceus RC leaks).
+
+func is_ascii_rune(r i64) bool
+    ensures !result || (r >= 0 && r <= 127)
+{
+    if r >= 0 && r <= 127 {
+        return true
+    }
+    return false
+}
+
+func is_digit(r i64) bool
+    ensures !result || r >= 48
+{
+    if r >= 48 && r <= 57 {
+        return true
+    }
+    // Fullwidth digits U+FF10..U+FF19
+    if r >= 0xFF10 && r <= 0xFF19 {
+        return true
+    }
+    return false
+}
+
+func is_upper(r i64) bool {
+    if r >= 65 && r <= 90 {
+        return true
+    }
+    // Latin-1 uppercase U+00C0..U+00D6, U+00D8..U+00DE
+    if (r >= 0x00C0 && r <= 0x00D6) || (r >= 0x00D8 && r <= 0x00DE) {
+        return true
+    }
+    // Greek uppercase U+0391..U+03A1, U+03A3..U+03AB
+    if (r >= 0x0391 && r <= 0x03A1) || (r >= 0x03A3 && r <= 0x03AB) {
+        return true
+    }
+    // Cyrillic uppercase U+0410..U+042F
+    if r >= 0x0410 && r <= 0x042F {
+        return true
+    }
+    return false
+}
+
+func is_lower(r i64) bool {
+    if r >= 97 && r <= 122 {
+        return true
+    }
+    // Latin-1 lowercase U+00DF..U+00F6, U+00F8..U+00FF
+    if (r >= 0x00DF && r <= 0x00F6) || (r >= 0x00F8 && r <= 0x00FF) {
+        return true
+    }
+    // Greek lowercase U+03B1..U+03C1, U+03C3..U+03CB
+    if (r >= 0x03B1 && r <= 0x03C1) || (r >= 0x03C3 && r <= 0x03CB) {
+        return true
+    }
+    // Cyrillic lowercase U+0430..U+044F
+    if r >= 0x0430 && r <= 0x044F {
+        return true
+    }
+    return false
+}
+
+func is_letter(r i64) bool {
+    if is_upper(r) || is_lower(r) {
+        return true
+    }
+    // CJK Unified Ideographs, Hiragana, Katakana, Hangul Syllables
+    if r >= 0x4E00 && r <= 0x9FFF {
+        return true
+    }
+    if r >= 0x3040 && r <= 0x30FF {
+        return true
+    }
+    if r >= 0xAC00 && r <= 0xD7A3 {
+        return true
+    }
+    return false
+}
+
+func is_space(r i64) bool {
+    if r == 9 || r == 10 || r == 11 || r == 12 || r == 13 || r == 32 {
+        return true
+    }
+    // NBSP, NEL, En/Em spaces, Ideographic space U+3000
+    if r == 0x0085 || r == 0x00A0 || r == 0x1680 || r == 0x3000 {
+        return true
+    }
+    if r >= 0x2000 && r <= 0x200A {
+        return true
+    }
+    if r == 0x2028 || r == 0x2029 || r == 0x202F || r == 0x205F {
+        return true
+    }
+    return false
+}
+
+func is_control(r i64) bool {
+    if (r >= 0 && r <= 0x1F) || (r >= 0x7F && r <= 0x9F) {
+        return true
+    }
+    return false
+}
+
+func is_punct(r i64) bool {
+    if (r >= 33 && r <= 47) || (r >= 58 && r <= 64) || (r >= 91 && r <= 96) || (r >= 123 && r <= 126) {
+        return true
+    }
+    // General punctuation U+2010..U+2027, CJK punctuation U+3001..U+3003
+    if (r >= 0x2010 && r <= 0x2027) || (r >= 0x3001 && r <= 0x3003) {
+        return true
+    }
+    return false
+}
+
+func is_print(r i64) bool {
+    if r < 32 || is_control(r) {
+        return false
+    }
+    return utf8.valid_rune(r)
+}
+
+func to_lower_rune(r i64) i64 {
+    if r >= 65 && r <= 90 {
+        return r + 32
+    }
+    if (r >= 0x00C0 && r <= 0x00D6) || (r >= 0x00D8 && r <= 0x00DE) {
+        return r + 32
+    }
+    if (r >= 0x0391 && r <= 0x03A1) || (r >= 0x03A3 && r <= 0x03AB) {
+        return r + 32
+    }
+    if r >= 0x0410 && r <= 0x042F {
+        return r + 32
+    }
+    return r
+}
+
+func to_upper_rune(r i64) i64 {
+    if r >= 97 && r <= 122 {
+        return r - 32
+    }
+    if (r >= 0x00E0 && r <= 0x00F6) || (r >= 0x00F8 && r <= 0x00FE) {
+        return r - 32
+    }
+    if (r >= 0x03B1 && r <= 0x03C1) || (r >= 0x03C3 && r <= 0x03CB) {
+        return r - 32
+    }
+    if r >= 0x0430 && r <= 0x044F {
+        return r - 32
+    }
+    return r
+}
+
+func to_lower_utf8(s str) str {
+    raw := str_to_bytes(s)
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    var n i64 = len(raw)
+    for i < n {
+        r, w := utf8.decode_rune_at(raw, i)
+        if w <= 0 {
+            break
+        }
+        _ = utf8.append_rune(mut out, to_lower_rune(r))
+        i = i + w
+    }
+    return bytes_to_str(out)
+}
+
+func to_upper_utf8(s str) str {
+    raw := str_to_bytes(s)
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    var n i64 = len(raw)
+    for i < n {
+        r, w := utf8.decode_rune_at(raw, i)
+        if w <= 0 {
+            break
+        }
+        _ = utf8.append_rune(mut out, to_upper_rune(r))
+        i = i + w
+    }
+    return bytes_to_str(out)
+}
+
+func trim_space_utf8(s str) str {
+    raw := str_to_bytes(s)
+    var n i64 = len(raw)
+    var lo i64 = 0
+    for lo < n {
+        r, w := utf8.decode_rune_at(raw, lo)
+        if w <= 0 || !is_space(r) {
+            break
+        }
+        lo = lo + w
+    }
+    var hi i64 = n
+    for hi > lo {
+        // Slice prefix [lo..hi] to check last rune
+        var pre []u8 = make([]u8, 0)
+        var j i64 = lo
+        for j < hi {
+            push(mut pre, raw[j])
+            j++
+        }
+        r, w := utf8.decode_last_rune(pre)
+        if w <= 0 || !is_space(r) {
+            break
+        }
+        hi = hi - w
+    }
+    return str_slice(s, lo, hi)
+}
+
+func fields_utf8(s str) []str {
+    raw := str_to_bytes(s)
+    var n i64 = len(raw)
+    var out []str = make([]str, 0)
+    var i i64 = 0
+    for i < n {
+        for i < n {
+            r, w := utf8.decode_rune_at(raw, i)
+            if w <= 0 || !is_space(r) {
+                break
+            }
+            i = i + w
+        }
+        if i >= n {
+            break
+        }
+        var start i64 = i
+        for i < n {
+            r, w := utf8.decode_rune_at(raw, i)
+            if w <= 0 || is_space(r) {
+                break
+            }
+            i = i + w
+        }
+        push(mut out, str_slice(s, start, i))
+    }
+    return out
+}

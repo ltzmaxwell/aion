@@ -20,3 +20,36 @@ func test_sprint_and_sprintf() {
     out := format("node=%q h=%d hex=0x%X ok=%t 100%%", fa)
     assert(out == "node=\"tm2\" h=42 hex=0xFF ok=true 100%", "typed format")
 }
+
+type FmtPoint struct {
+    x i64
+    y i64
+}
+
+func (p FmtPoint) to_str() str {
+    return "(" + i64_to_str(p.x) + "," + i64_to_str(p.y) + ")"
+}
+
+func test_fmt_v2_specifiers_and_display() {
+    var a1 []str = make([]str, 0)
+    push(mut a1, "7")
+    push(mut a1, "255")
+    push(mut a1, "255")
+    push(mut a1, "8")
+    push(mut a1, "5")
+    push(mut a1, "3.14159")
+    push(mut a1, "hi")
+    var r1 str = sprintf_spec("n=%04d hex=%04x HEX=%X oct=%o bin=%b pi=%.2f pad=[%-5s] 100%%", a1)
+    assert(r1 == "n=0007 hex=00ff HEX=FF oct=10 bin=101 pi=3.14 pad=[hi   ] 100%", "sprintf_spec: " + r1)
+
+    var a2 []str = make([]str, 0)
+    push(mut a2, "-7")
+    push(mut a2, "ok")
+    assert(sprintf_spec("%04d %q", a2) == "-007 \"ok\"", "sprintf_spec neg zero pad & quote")
+
+    assert(format_f64_prec(12.3456, 3) == "12.346", "format_f64_prec")
+    assert(format_f64_prec(-0.5, 1) == "-0.5", "format_f64_prec neg")
+
+    var pt FmtPoint = FmtPoint{x: 3, y: 4}
+    assert(display(pt) == "(3,4)", "Display interface")
+}

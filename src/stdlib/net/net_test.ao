@@ -21,3 +21,42 @@ func test_host_port_helpers() {
     _, _, bad2 := split_host_port("host:99999")
     assert(errors.is_code(bad2, errors.ERR_INVALID), "port overflow rejected")
 }
+
+func test_ip_and_cidr() {
+    ip4, e4 := parse_ip("192.168.1.42")
+    assert(errors.is_ok(e4) && !ip4.is_v6, "parse ipv4")
+    assert(format_ip(ip4) == "192.168.1.42", "format ipv4")
+    assert(ip_is_private(ip4) && !ip_is_loopback(ip4), "ipv4 private")
+
+    lo4, elo4 := parse_ip("127.0.0.1")
+    assert(errors.is_ok(elo4) && ip_is_loopback(lo4) && !ip_is_private(lo4), "ipv4 loopback")
+
+    _, bad4 := parse_ip("192.168.01.1")
+    assert(errors.is_err(bad4), "leading zero rejected")
+    _, bad4b := parse_ip("256.0.0.1")
+    assert(errors.is_err(bad4b), "octet > 255 rejected")
+
+    ip6, e6 := parse_ip("2001:0db8:0000:0000::1")
+    assert(errors.is_ok(e6) && ip6.is_v6, "parse ipv6")
+    assert(format_ip(ip6) == "2001:db8::1", "canonical RFC 5952 format ipv6: " + format_ip(ip6))
+
+    lo6, elo6 := parse_ip("::1")
+    assert(errors.is_ok(elo6) && ip_is_loopback(lo6) && format_ip(lo6) == "::1", "ipv6 loopback")
+
+    ula, eula := parse_ip("fd12:3456::1")
+    assert(errors.is_ok(eula) && ip_is_private(ula), "ipv6 ULA private")
+
+    // CIDR IPv4 & IPv6 matching
+    c4, ec4 := parse_cidr("10.20.0.0/16")
+    assert(errors.is_ok(ec4), "parse cidr v4")
+    h_in, _ := parse_ip("10.20.255.1")
+    h_out, _ := parse_ip("10.21.0.1")
+    assert(cidr_contains(c4, h_in), "cidr v4 contains")
+    assert(!cidr_contains(c4, h_out), "cidr v4 excludes")
+    assert(!cidr_contains(c4, lo6), "cidr v4 rejects v6")
+
+    c6, ec6 := parse_cidr("2001:db8::/32")
+    assert(errors.is_ok(ec6), "parse cidr v6")
+    assert(cidr_contains(c6, ip6), "cidr v6 contains")
+    assert(!cidr_contains(c6, ula), "cidr v6 excludes")
+}

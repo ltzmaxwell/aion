@@ -1,0 +1,144 @@
+package base32
+
+// Certified zero-GC `std/encoding/base32`: RFC 4648 Section 6 standard Base32
+// codec with optional padding (`encode`, `decode`, `encode_no_pad`, `decode_no_pad`).
+
+func val_to_b32(v i64) u8
+    requires v >= 0
+    requires v <= 31
+{
+    if v < 26 {
+        return u8(65 + v)
+    }
+    return u8(50 + (v - 26))
+}
+
+func b32_to_val(b u8) i64
+    ensures result >= -1
+    ensures result <= 31
+{
+    var x i64 = i64(b)
+    if x >= 65 && x <= 90 {
+        return x - 65
+    }
+    if x >= 97 && x <= 122 {
+        return x - 97
+    }
+    if x >= 50 && x <= 55 {
+        return x - 50 + 26
+    }
+    return -1
+}
+
+func encode_opts(src []u8, pad bool) str {
+    var out []u8 = make([]u8, 0)
+    var n i64 = len(src)
+    var i i64 = 0
+    for i < n {
+        var rem i64 = n - i
+        var b0 i64 = i64(src[i])
+        var b1 i64 = 0
+        var b2 i64 = 0
+        var b3 i64 = 0
+        var b4 i64 = 0
+        if rem > 1 { b1 = i64(src[i + 1]) }
+        if rem > 2 { b2 = i64(src[i + 2]) }
+        if rem > 3 { b3 = i64(src[i + 3]) }
+        if rem > 4 { b4 = i64(src[i + 4]) }
+
+        var c0 i64 = (b0 >> 3) & 31
+        var c1 i64 = (((b0 & 7) << 2) | ((b1 >> 6) & 3)) & 31
+        var c2 i64 = (b1 >> 1) & 31
+        var c3 i64 = (((b1 & 1) << 4) | ((b2 >> 4) & 15)) & 31
+        var c4 i64 = (((b2 & 15) << 1) | ((b3 >> 7) & 1)) & 31
+        var c5 i64 = (b3 >> 2) & 31
+        var c6 i64 = (((b3 & 3) << 3) | ((b4 >> 5) & 7)) & 31
+        var c7 i64 = b4 & 31
+
+        push(mut out, val_to_b32(c0))
+        push(mut out, val_to_b32(c1))
+        if rem >= 2 {
+            push(mut out, val_to_b32(c2))
+            push(mut out, val_to_b32(c3))
+        } else if pad {
+            push(mut out, u8(61))
+            push(mut out, u8(61))
+        }
+        if rem >= 3 {
+            push(mut out, val_to_b32(c4))
+        } else if pad {
+            push(mut out, u8(61))
+        }
+        if rem >= 4 {
+            push(mut out, val_to_b32(c5))
+            push(mut out, val_to_b32(c6))
+        } else if pad {
+            push(mut out, u8(61))
+            push(mut out, u8(61))
+        }
+        if rem >= 5 {
+            push(mut out, val_to_b32(c7))
+        } else if pad {
+            push(mut out, u8(61))
+        }
+        i = i + 5
+    }
+    return bytes_to_str(out)
+}
+
+func encode(src []u8) str {
+    return encode_opts(src, true)
+}
+
+func encode_no_pad(src []u8) str {
+    return encode_opts(src, false)
+}
+
+func decode(s str) ([]u8, bool) {
+    var out []u8 = make([]u8, 0)
+    var clean []i64 = make([]i64, 0)
+    var i i64 = 0
+    var n i64 = len(s)
+    for i < n {
+        var b i64 = str_byte(s, i)
+        if b == 61 { // '=' padding
+            break
+        }
+        if b == 10 || b == 13 || b == 32 {
+            i++
+            continue
+        }
+        var v i64 = b32_to_val(u8(b))
+        if v < 0 {
+            return make([]u8, 0), false
+        }
+        push(mut clean, v)
+        i++
+    }
+    // Verify remaining chars are only '=' or whitespace
+    for i < n {
+        var b i64 = str_byte(s, i)
+        if b != 61 && b != 10 && b != 13 && b != 32 {
+            return make([]u8, 0), false
+        }
+        i++
+    }
+    var m i64 = len(clean)
+    var rem_mod i64 = m % 8
+    if rem_mod == 1 || rem_mod == 3 || rem_mod == 6 {
+        return make([]u8, 0), false
+    }
+    var buf i64 = 0
+    var bits i64 = 0
+    i = 0
+    for i < m {
+        buf = (buf << 5) | clean[i]
+        bits = bits + 5
+        if bits >= 8 {
+            bits = bits - 8
+            push(mut out, u8((buf >> bits) & 255))
+        }
+        i++
+    }
+    return out, true
+}

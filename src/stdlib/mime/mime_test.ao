@@ -1,0 +1,19 @@
+package mime
+
+import "std/errors"
+
+func test_mime_ext_and_media_type() {
+    assert(type_by_ext(".json") == "application/json", "ext json")
+    assert(type_by_ext(".HTML") == "text/html; charset=utf-8", "ext HTML case-insensitive")
+    assert(type_by_ext(".bin") == "application/octet-stream", "ext fallback")
+
+    mt, err := parse_media_type("Text/HTML; Charset=\"utf-8\"; boundary=abc")
+    assert(errors.is_ok(err), "parse ok")
+    assert(mt.kind == "text/html", "lowercased kind")
+    assert(map_get(mt.params, "charset") == "utf-8", "unquoted param")
+    assert(map_get(mt.params, "boundary") == "abc", "plain param")
+    assert(format_media_type(mt) == "text/html; boundary=abc; charset=utf-8", "sorted format")
+
+    _, bad := parse_media_type("invalid")
+    assert(errors.is_code(bad, errors.ERR_INVALID), "invalid rejected")
+}

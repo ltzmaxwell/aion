@@ -1,0 +1,19 @@
+package pem
+
+import "std/errors"
+
+func test_pem_encode_decode_bundle() {
+    var hdrs = make(Map[str, str])
+    map_set(mut hdrs, "Proc-Type", "4,ENCRYPTED")
+    payload := str_to_bytes("Aion zero-GC PEM test payload with enough bytes to wrap cleanly across 64 characters!")
+    b1 := PemBlock{kind: "CERTIFICATE", headers: hdrs, data: payload}
+    b2 := PemBlock{kind: "PUBLIC KEY", headers: make(Map[str, str]), data: str_to_bytes("ed25519-pub")}
+
+    bundle := encode_block(b1) + encode_block(b2)
+    blocks, err := decode_all(bundle)
+    assert(errors.is_ok(err) && len(blocks) == 2, "decoded 2 PEM blocks")
+    assert(blocks[0].kind == "CERTIFICATE", "block 0 kind")
+    assert(map_get(blocks[0].headers, "Proc-Type") == "4,ENCRYPTED", "block 0 header")
+    assert(bytes_to_str(blocks[0].data) == bytes_to_str(payload), "block 0 payload")
+    assert(blocks[1].kind == "PUBLIC KEY" && bytes_to_str(blocks[1].data) == "ed25519-pub", "block 1 payload")
+}

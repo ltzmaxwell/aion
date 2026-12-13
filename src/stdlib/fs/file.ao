@@ -1,0 +1,149 @@
+package fs
+
+import "std/errors"
+import "std/io"
+
+// M78 streaming seekable `File` handle over a capability-isolated `Dir` ticket,
+// implementing `std/io.{Reader,Writer,Closer}` with zero ambient authority and 0 leaks.
+
+const (
+    OPEN_READ   = 0
+    OPEN_WRITE  = 1
+    OPEN_RDWR   = 2
+    OPEN_APPEND = 3
+
+    SEEK_START   = 0
+    SEEK_CURRENT = 1
+    SEEK_END     = 2
+)
+
+func valid_open_mode(mode i64) bool
+    ensures !result || (mode >= 0 && mode <= 3)
+{
+    if mode >= 0 && mode <= 3 {
+        return true
+    }
+    return false
+}
+
+func valid_seek_whence(whence i64) bool
+    ensures !result || (whence >= 0 && whence <= 2)
+{
+    if whence >= 0 && whence <= 2 {
+        return true
+    }
+    return false
+}
+
+type File struct {
+    dir_cap Dir
+    fd      i64
+    closed  bool
+    rel     str
+}
+
+func open_mode(d Dir, rel str, mode i64) (Ref[File], Error) {
+    if !valid_open_mode(mode) {
+        return nil, errors.invalid("invalid file open mode")
+    }
+    if !is_safe_rel_path(rel) {
+        return nil, errors.permission("unsafe relative path: " + rel)
+    }
+    var fd i64 = d.open(rel, mode)
+    if fd < 0 {
+        if mode == OPEN_READ {
+            return nil, errors.not_found(rel)
+        }
+        return nil, errors.err("open failed: " + rel)
+    }
+    return new(File{dir_cap: d, fd: fd, closed: false, rel: rel}), errors.ok()
+}
+
+func open(d Dir, rel str) (Ref[File], Error) {
+    return open_mode(d, rel, OPEN_READ)
+}
+
+func create(d Dir, rel str) (Ref[File], Error) {
+    return open_mode(d, rel, OPEN_WRITE)
+}
+
+func open_rw(d Dir, rel str) (Ref[File], Error) {
+    return open_mode(d, rel, OPEN_RDWR)
+}
+
+func open_append(d Dir, rel str) (Ref[File], Error) {
+    return open_mode(d, rel, OPEN_APPEND)
+}
+
+func (f mut File) read(max_bytes i64) ReadResult {
+    if f.closed || f.fd < 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.closed()}
+    }
+    if max_bytes <= 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+    }
+    d := f.dir_cap
+    chunk := d.fd_read(f.fd, max_bytes)
+    if len(chunk) == 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+    }
+    return ReadResult{data: chunk, err: errors.ok()}
+}
+
+func (f mut File) write(data []u8) WriteResult {
+    if f.closed || f.fd < 0 {
+        return WriteResult{n: 0, err: errors.closed()}
+    }
+    if len(data) == 0 {
+        return WriteResult{n: 0, err: errors.ok()}
+    }
+    d := f.dir_cap
+    var wn i64 = d.fd_write(f.fd, data)
+    if wn < 0 {
+        return WriteResult{n: 0, err: errors.err("file write failed: " + f.rel)}
+    }
+    return WriteResult{n: wn, err: errors.ok()}
+}
+
+func (f mut File) seek(offset i64, whence i64) (i64, Error) {
+    if f.closed || f.fd < 0 {
+        return -1, errors.closed()
+    }
+    if !valid_seek_whence(whence) {
+        return -1, errors.invalid("invalid seek whence")
+    }
+    d := f.dir_cap
+    var pos i64 = d.fd_seek(f.fd, offset, whence)
+    if pos < 0 {
+        return -1, errors.err("file seek failed: " + f.rel)
+    }
+    return pos, errors.ok()
+}
+
+func (f mut File) pos() (i64, Error) {
+    return f.seek(0, SEEK_CURRENT)
+}
+
+func (f mut File) fsync() Error {
+    if f.closed || f.fd < 0 {
+        return errors.closed()
+    }
+    d := f.dir_cap
+    if d.fd_fsync(f.fd) < 0 {
+        return errors.err("file fsync failed: " + f.rel)
+    }
+    return errors.ok()
+}
+
+func (f mut File) close() Error {
+    if f.closed {
+        return errors.ok()
+    }
+    f.closed = true
+    if f.fd >= 0 {
+        d := f.dir_cap
+        _ = d.fd_close(f.fd)
+        f.fd = -1
+    }
+    return errors.ok()
+}

@@ -59,3 +59,35 @@ func test_waitgroup_once_atomic_and_event() {
     assert(idx == 0 && event_is_set(ev), "chan_select woke on event")
     assert(thread_join(setter) == 0, "join setter")
 }
+
+func test_mutex_box_rwlock_and_semaphore() {
+    assert(clamp_permits(0) == 1 && clamp_permits(4) == 4, "clamp_permits")
+
+    // MutexBox[i64]
+    var mb = mutex_box_new[i64](10)
+    assert(mb.get() == 10, "mutex_box init")
+    mb.set(25)
+    assert(mb.get() == 25, "mutex_box set")
+    var v2 i64 = mb.update(func(x i64) i64 { return x + 17 })
+    assert(v2 == 42 && mb.get() == 42, "mutex_box update")
+
+    // RwLock[str]
+    var rw = rwlock_new[str]("alpha")
+    assert(rw.read() == "alpha", "rwlock read")
+    rw.write("beta")
+    assert(rw.read() == "beta", "rwlock write")
+    var s2 str = rw.update(func(s str) str { return s + "-v2" })
+    assert(s2 == "beta-v2" && rw.read() == "beta-v2", "rwlock update")
+
+    // Semaphore
+    var sem = semaphore_new(2)
+    assert(sem.available() == 2, "sem avail 2")
+    assert(sem.try_acquire(), "sem acq 1")
+    assert(sem.try_acquire(), "sem acq 2")
+    assert(!sem.try_acquire(), "sem full")
+    assert(!sem.acquire_timeout(5), "sem timeout when empty")
+    assert(sem.release(), "sem release")
+    assert(sem.available() == 1, "sem avail 1")
+    assert(sem.acquire(), "sem acq after release")
+    assert(sem.release() && sem.release(), "sem restore")
+}

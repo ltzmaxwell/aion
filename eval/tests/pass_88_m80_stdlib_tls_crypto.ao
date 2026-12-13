@@ -1,0 +1,73 @@
+package main
+
+import "std/errors"
+import "std/hash"
+import "std/crypto"
+import "std/http"
+import "std/tls"
+
+func main(o OS) i64 {
+    out := o.io()
+    clk := o.clock()
+
+    // 1. std/hash: pure-Aion BLAKE3
+    b3_hex := hash.blake3_sum_hex(str_to_bytes("abc"))
+    assert(b3_hex == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85", "BLAKE3 vector")
+
+    // 2. std/crypto: pure-Aion AES-256-GCM + X.509 Ed25519 self-signed cert
+    key32 := o.csprng_bytes(32)
+    nonce12 := o.csprng_bytes(12)
+    sealed, sok := crypto.aes256_gcm_seal(key32, nonce12, str_to_bytes("m80-aead-secret"), str_to_bytes("aad"))
+    assert(sok, "aes256_gcm_seal")
+    opened, ook := crypto.aes256_gcm_open(key32, nonce12, sealed, str_to_bytes("aad"))
+    assert(ook && bytes_to_str(opened) == "m80-aead-secret", "aes256_gcm_open")
+
+    now_sec := clk.now_ms() / 1000
+    srv_seed := crypto.bytes_to_hex(o.csprng_bytes(32))
+    cert_der := crypto.x509_self_signed_ed25519(srv_seed, "vault.aion.local", "*.aion.local", now_sec - 3600, now_sec + 86400)
+    parsed, pok := crypto.x509_parse_cert(cert_der)
+    assert(pok && crypto.x509_verify_ed25519(parsed, parsed.pubkey), "X.509 self-signed verify")
+    assert(crypto.x509_is_valid_at(parsed, now_sec), "X.509 valid at Clock.now")
+    assert(crypto.x509_verify_hostname(parsed, "api.aion.local"), "X.509 SAN wildcard verify")
+
+    // 3. std/tls: Full RFC 8446 TLS 1.3 Client <-> Server Handshake + Encrypted HTTPS Exchange
+    ccfg := tls.tls_client_config("api.aion.local", tls.TLS_AES_128_GCM_SHA256, parsed.pubkey)
+    scfg := tls.tls_server_config(cert_der, srv_seed, 0)
+    cst, ch_rec, e1 := tls.tls_client_start(ccfg, o.csprng_bytes(32), o.csprng_bytes(32))
+    assert(errors.is_ok(e1), "tls_client_start")
+    sst, sflight, e2 := tls.tls_server_process_client_hello(scfg, ch_rec, o.csprng_bytes(32), o.csprng_bytes(32))
+    assert(errors.is_ok(e2), "tls_server_process_client_hello")
+    csess0, cfin, e3 := tls.tls_client_process_server_flight(cst, sflight, now_sec)
+    assert(errors.is_ok(e3), "tls_client_process_server_flight")
+    ssess0, e4 := tls.tls_server_finish(sst, cfin)
+    assert(errors.is_ok(e4), "tls_server_finish")
+
+    var csess TlsSession = csess0
+    var ssess TlsSession = ssess0
+    assert(csess.cipher_suite == tls.TLS_AES_128_GCM_SHA256, "negotiated TLS_AES_128_GCM_SHA256")
+
+    // Encrypted HTTPS over TLS 1.3 with std/http router
+    var router = http.router_new()
+    http.router_handle(mut router, "GET", "/v1/vault/:name", func(req Request) Response {
+        return http.json_response(200, "{\"vault\":\"" + http.route_param(req, "name") + "\",\"tls\":\"1.3\"}")
+    })
+
+    req_wire := http.build_request("GET", "api.aion.local", "/v1/vault/alpha", make(Map[str, str]), "")
+    enc_req, er1 := csess.seal_app_data(str_to_bytes(req_wire))
+    assert(errors.is_ok(er1), "encrypt HTTPS request")
+    dec_req_bytes, er2 := ssess.open_app_data(enc_req)
+    assert(errors.is_ok(er2), "decrypt HTTPS request")
+    http_req := http.parse_request(bytes_to_str(dec_req_bytes))
+    http_resp := http.router_dispatch(router, http_req)
+    resp_wire := http.build_response(http_resp.status, http_resp.headers, http_resp.body)
+
+    enc_resp, er3 := ssess.seal_app_data(str_to_bytes(resp_wire))
+    assert(errors.is_ok(er3), "encrypt HTTPS response")
+    dec_resp_bytes, er4 := csess.open_app_data(enc_resp)
+    assert(errors.is_ok(er4), "decrypt HTTPS response")
+    parsed_resp := http.parse_response(bytes_to_str(dec_resp_bytes))
+    assert(parsed_resp.status == 200 && parsed_resp.body == "{\"vault\":\"alpha\",\"tls\":\"1.3\"}", "HTTPS body: " + parsed_resp.body)
+
+    _ = out.println("M80_OK:tls13=0x1301:https=" + parsed_resp.body)
+    return 0
+}

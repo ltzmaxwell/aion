@@ -1,0 +1,218 @@
+package fmt
+
+// M77 `std/fmt` v2: width/precision/zero-pad/left-align/base format specifiers
+// (`%0Wd`, `%-Ws`, `%x`, `%X`, `%o`, `%b`, `%.Nf`, `%q`, `%s`, `%v`, `%%`)
+// and `Display` structural interface (zero imports, 0 Perceus RC leaks).
+
+type Display interface {
+    to_str() str
+}
+
+func display(d Display) str {
+    return d.to_str()
+}
+
+func pad_left_byte(s str, width i64, pad_ch u8) str {
+    var n i64 = len(s)
+    if width <= n {
+        return s
+    }
+    var p []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < width - n {
+        push(mut p, pad_ch)
+        i++
+    }
+    return bytes_to_str(p) + s
+}
+
+func pad_right_byte(s str, width i64, pad_ch u8) str {
+    var n i64 = len(s)
+    if width <= n {
+        return s
+    }
+    var p []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < width - n {
+        push(mut p, pad_ch)
+        i++
+    }
+    return s + bytes_to_str(p)
+}
+
+func fmt_uint_base(v u64, base i64, upper bool) str {
+    if v == u64(0) {
+        return "0"
+    }
+    var digits str = "0123456789abcdef"
+    if upper {
+        digits = "0123456789ABCDEF"
+    }
+    var x u64 = v
+    var b u64 = u64(base)
+    var rev []u8 = make([]u8, 0)
+    for x > u64(0) {
+        var rem i64 = i64(x % b)
+        push(mut rev, u8(str_byte(digits, rem)))
+        x = x / b
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = len(rev) - 1
+    for i >= 0 {
+        push(mut out, rev[i])
+        i = i - 1
+    }
+    return bytes_to_str(out)
+}
+
+func fmt_i64_base(v i64, base i64, upper bool) str {
+    if v < 0 {
+        return "-" + fmt_uint_base(u64(wrap_sub(0, v)), base, upper)
+    }
+    return fmt_uint_base(u64(v), base, upper)
+}
+
+func format_f64_prec(v f64, prec i64) str {
+    if f64_is_nan(v) {
+        return "NaN"
+    }
+    if f64_is_inf(v) {
+        if v < 0.0 {
+            return "-Inf"
+        }
+        return "+Inf"
+    }
+    var p i64 = prec
+    if p < 0 {
+        return f64_to_str(v)
+    }
+    if p > 12 {
+        p = 12
+    }
+    var neg bool = v < 0.0
+    var x f64 = v
+    if neg {
+        x = -x
+    }
+    var scale f64 = 1.0
+    var k i64 = 0
+    for k < p {
+        scale = scale * 10.0
+        k++
+    }
+    var scaled i64 = i64(x * scale + 0.5)
+    var iscale i64 = i64(scale)
+    var whole i64 = scaled / iscale
+    var frac i64 = scaled % iscale
+    var prefix str = ""
+    if neg {
+        prefix = "-"
+    }
+    if p == 0 {
+        return prefix + i64_to_str(whole)
+    }
+    return prefix + i64_to_str(whole) + "." + pad_left_byte(i64_to_str(frac), p, u8(48))
+}
+
+func apply_width(s str, width i64, left_align bool, zero_pad bool) str {
+    if width <= len(s) {
+        return s
+    }
+    if left_align {
+        return pad_right_byte(s, width, u8(32))
+    }
+    if zero_pad {
+        if len(s) > 0 && str_byte(s, 0) == 45 {
+            return "-" + pad_left_byte(str_slice(s, 1, len(s)), width - 1, u8(48))
+        }
+        return pad_left_byte(s, width, u8(48))
+    }
+    return pad_left_byte(s, width, u8(32))
+}
+
+// sprintf_spec supports full Go-style format specifiers:
+// %s, %v, %q, %d, %x, %X, %o, %b, %f, %.Nf, %0Wd, %Wd, %-Ws, %%.
+func sprintf_spec(tmpl str, args []str) str {
+    var out str = ""
+    var n i64 = len(tmpl)
+    var nargs i64 = len(args)
+    var i i64 = 0
+    var ai i64 = 0
+    for i < n {
+        if str_byte(tmpl, i) != 37 || i + 1 >= n {
+            out = out + str_slice(tmpl, i, i + 1)
+            i++
+            continue
+        }
+        if str_byte(tmpl, i + 1) == 37 {
+            out = out + "%"
+            i = i + 2
+            continue
+        }
+        var j i64 = i + 1
+        var left_align bool = false
+        var zero_pad bool = false
+        for j < n {
+            var fl i64 = str_byte(tmpl, j)
+            if fl == 45 {
+                left_align = true
+                j++
+            } else if fl == 48 {
+                zero_pad = true
+                j++
+            } else {
+                break
+            }
+        }
+        var width i64 = 0
+        for j < n && str_byte(tmpl, j) >= 48 && str_byte(tmpl, j) <= 57 {
+            width = width * 10 + (str_byte(tmpl, j) - 48)
+            j++
+        }
+        var prec i64 = -1
+        if j < n && str_byte(tmpl, j) == 46 {
+            j++
+            prec = 0
+            for j < n && str_byte(tmpl, j) >= 48 && str_byte(tmpl, j) <= 57 {
+                prec = prec * 10 + (str_byte(tmpl, j) - 48)
+                j++
+            }
+        }
+        if j >= n {
+            out = out + str_slice(tmpl, i, n)
+            break
+        }
+        var verb i64 = str_byte(tmpl, j)
+        j++
+        if ai >= nargs {
+            out = out + "%!(MISSING)"
+            i = j
+            continue
+        }
+        var raw str = args[ai]
+        ai++
+        var formatted str = raw
+        if verb == 113 { // 'q'
+            formatted = "\"" + raw + "\""
+        } else if verb == 120 { // 'x'
+            formatted = fmt_i64_base(str_to_i64(raw), 16, false)
+        } else if verb == 88 { // 'X'
+            formatted = fmt_i64_base(str_to_i64(raw), 16, true)
+        } else if verb == 111 { // 'o'
+            formatted = fmt_i64_base(str_to_i64(raw), 8, false)
+        } else if verb == 98 { // 'b'
+            formatted = fmt_i64_base(str_to_i64(raw), 2, false)
+        } else if verb == 102 { // 'f'
+            var fp i64 = prec
+            if fp < 0 {
+                fp = 6
+            }
+            formatted = format_f64_prec(str_to_f64(raw), fp)
+        } else if verb == 100 { // 'd'
+            formatted = i64_to_str(str_to_i64(raw))
+        }
+        out = out + apply_width(formatted, width, left_align, zero_pad)
+        i = j
+    }
+    return out
+}

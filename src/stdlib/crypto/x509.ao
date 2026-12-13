@@ -1,0 +1,656 @@
+package crypto
+
+// M80 pure-Aion certified ASN.1 DER encoder/decoder & RFC 5280 / RFC 8410
+// X.509 v3 Ed25519 certificate builder, parser, hostname & signature verifier
+// (zero imports, 0 Perceus RC leaks).
+
+const (
+    ASN1_INTEGER      = 0x02
+    ASN1_BIT_STRING   = 0x03
+    ASN1_OCTET_STRING = 0x04
+    ASN1_OID          = 0x06
+    ASN1_UTF8_STRING  = 0x0C
+    ASN1_PRINTABLE    = 0x13
+    ASN1_IA5_STRING   = 0x16
+    ASN1_UTC_TIME     = 0x17
+    ASN1_GEN_TIME     = 0x18
+    ASN1_SEQUENCE     = 0x30
+    ASN1_SET          = 0x31
+)
+
+func der_len_ok(start i64, length i64, total i64) bool
+    ensures !result || (start >= 0 && length >= 0 && start + length <= total)
+{
+    if start < 0 || length < 0 {
+        return false
+    }
+    if start + length <= total {
+        return true
+    }
+    return false
+}
+
+func der_append(mut dst []u8, src []u8) {
+    var i i64 = 0
+    for i < len(src) {
+        push(mut dst, src[i])
+        i++
+    }
+}
+
+func der_slice(data []u8, start i64, end i64) []u8 {
+    if start < 0 || end < start || end > len(data) {
+        return make([]u8, 0)
+    }
+    var out []u8 = make([]u8, end - start)
+    var i i64 = 0
+    for i < end - start {
+        out[i] = data[start + i]
+        i++
+    }
+    return out
+}
+
+func der_encode_tlv(tag i64, content []u8) []u8 {
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(tag & 255))
+    var n i64 = len(content)
+    if n < 128 {
+        push(mut out, u8(n))
+    } else if n < 256 {
+        push(mut out, u8(0x81))
+        push(mut out, u8(n))
+    } else if n < 65536 {
+        push(mut out, u8(0x82))
+        push(mut out, u8((n >> 8) & 255))
+        push(mut out, u8(n & 255))
+    } else {
+        push(mut out, u8(0x83))
+        push(mut out, u8((n >> 16) & 255))
+        push(mut out, u8((n >> 8) & 255))
+        push(mut out, u8(n & 255))
+    }
+    der_append(mut out, content)
+    return out
+}
+
+// Returns (tag, content_start, content_len, next_off, ok).
+func der_read_tlv(data []u8, off i64) (i64, i64, i64, i64, bool) {
+    var total i64 = len(data)
+    if off < 0 || off + 2 > total {
+        return 0, 0, 0, off, false
+    }
+    var tag i64 = i64(data[off])
+    var lb i64 = i64(data[off + 1])
+    var pos i64 = off + 2
+    var clen i64 = 0
+    if lb < 128 {
+        clen = lb
+    } else {
+        var nbytes i64 = lb & 127
+        if nbytes == 0 || nbytes > 4 || pos + nbytes > total {
+            return 0, 0, 0, off, false
+        }
+        var i i64 = 0
+        for i < nbytes {
+            clen = (clen << 8) | i64(data[pos + i])
+            i++
+        }
+        pos = pos + nbytes
+    }
+    if !der_len_ok(pos, clen, total) {
+        return 0, 0, 0, off, false
+    }
+    return tag, pos, clen, pos + clen, true
+}
+
+func der_encode_int_i64(v i64) []u8 {
+    var val i64 = v
+    if val < 0 {
+        val = 0
+    }
+    var rev []u8 = make([]u8, 0)
+    if val == 0 {
+        push(mut rev, u8(0))
+    } else {
+        for val > 0 {
+            push(mut rev, u8(val & 255))
+            val = val >> 8
+        }
+    }
+    var content []u8 = make([]u8, 0)
+    // Add leading 0x00 if MSB is set so DER INTEGER stays positive
+    if i64(rev[len(rev) - 1]) >= 128 {
+        push(mut content, u8(0))
+    }
+    var i i64 = len(rev) - 1
+    for i >= 0 {
+        push(mut content, rev[i])
+        i = i - 1
+    }
+    return der_encode_tlv(ASN1_INTEGER, content)
+}
+
+func der_encode_bit_string(bits []u8) []u8 {
+    var content []u8 = make([]u8, 1 + len(bits))
+    content[0] = u8(0) // 0 unused bits
+    var i i64 = 0
+    for i < len(bits) {
+        content[i + 1] = bits[i]
+        i++
+    }
+    return der_encode_tlv(ASN1_BIT_STRING, content)
+}
+
+func der_decode_oid(raw []u8) str {
+    if len(raw) == 0 {
+        return ""
+    }
+    var first i64 = i64(raw[0])
+    var a i64 = first / 40
+    var b i64 = first % 40
+    if a > 2 {
+        a = 2
+        b = first - 80
+    }
+    var out str = i64_to_str(a) + "." + i64_to_str(b)
+    var i i64 = 1
+    for i < len(raw) {
+        var val i64 = 0
+        for i < len(raw) {
+            var c i64 = i64(raw[i])
+            val = (val << 7) | (c & 127)
+            i++
+            if (c & 128) == 0 {
+                break
+            }
+        }
+        out = out + "." + i64_to_str(val)
+    }
+    return out
+}
+
+// --- Civil date <-> Unix seconds for ASN.1 GeneralizedTime / UTCTime ---
+
+func x509_pad2(n i64) str {
+    if n < 10 {
+        return "0" + i64_to_str(n)
+    }
+    return i64_to_str(n)
+}
+
+func x509_pad4(n i64) str {
+    var s str = i64_to_str(n)
+    for len(s) < 4 {
+        s = "0" + s
+    }
+    return s
+}
+
+// Howard Hinnant civil-from-days algorithm (exact Gregorian proleptic calendar).
+func x509_format_gentime(unix_sec i64) str {
+    var secs i64 = unix_sec
+    if secs < 0 {
+        secs = 0
+    }
+    var days i64 = secs / 86400
+    var rem i64 = secs % 86400
+    var hour i64 = rem / 3600
+    var min i64 = (rem % 3600) / 60
+    var sec i64 = rem % 60
+
+    var z i64 = days + 719468
+    var era i64 = z / 146097
+    var doe i64 = z - era * 146097
+    var yoe i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var y i64 = yoe + era * 400
+    var doy i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    var mp i64 = (5 * doy + 2) / 153
+    var day i64 = doy - (153 * mp + 2) / 5 + 1
+    var month i64 = mp + 3
+    if mp >= 10 {
+        month = mp - 9
+    }
+    if month <= 2 {
+        y = y + 1
+    }
+    return x509_pad4(y) + x509_pad2(month) + x509_pad2(day) +
+        x509_pad2(hour) + x509_pad2(min) + x509_pad2(sec) + "Z"
+}
+
+func x509_days_from_civil(y0 i64, m i64, d i64) i64 {
+    var y i64 = y0
+    if m <= 2 {
+        y = y - 1
+    }
+    var era i64 = y / 400
+    var yoe i64 = y - era * 400
+    var mp i64 = m - 3
+    if m <= 2 {
+        mp = m + 9
+    }
+    var doy i64 = (153 * mp + 2) / 5 + d - 1
+    var doe i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+func x509_parse_digits(s str, off i64, count i64) (i64, bool) {
+    if off < 0 || off + count > len(s) {
+        return 0, false
+    }
+    var v i64 = 0
+    var i i64 = 0
+    for i < count {
+        var b i64 = str_byte(s, off + i)
+        if b < 48 || b > 57 {
+            return 0, false
+        }
+        v = v * 10 + (b - 48)
+        i++
+    }
+    return v, true
+}
+
+func x509_parse_asn1_time(tag i64, s str) (i64, bool) {
+    var y i64 = 0
+    var pos i64 = 0
+    if tag == ASN1_UTC_TIME {
+        if len(s) < 13 {
+            return 0, false
+        }
+        yy, ok0 := x509_parse_digits(s, 0, 2)
+        if !ok0 {
+            return 0, false
+        }
+        if yy >= 50 {
+            y = 1900 + yy
+        } else {
+            y = 2000 + yy
+        }
+        pos = 2
+    } else if tag == ASN1_GEN_TIME {
+        if len(s) < 15 {
+            return 0, false
+        }
+        yy, ok0 := x509_parse_digits(s, 0, 4)
+        if !ok0 {
+            return 0, false
+        }
+        y = yy
+        pos = 4
+    } else {
+        return 0, false
+    }
+    mo, ok1 := x509_parse_digits(s, pos, 2)
+    da, ok2 := x509_parse_digits(s, pos + 2, 2)
+    ho, ok3 := x509_parse_digits(s, pos + 4, 2)
+    mi, ok4 := x509_parse_digits(s, pos + 6, 2)
+    se, ok5 := x509_parse_digits(s, pos + 8, 2)
+    if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+        return 0, false
+    }
+    var days i64 = x509_days_from_civil(y, mo, da)
+    return days * 86400 + ho * 3600 + mi * 60 + se, true
+}
+
+// --- X.509 Certificate Builder (RFC 5280 / RFC 8410 Ed25519) ---
+
+func x509_ed25519_alg_id() []u8 {
+    // OID 1.3.101.112 = 2B 65 70 (no parameters per RFC 8410)
+    var oid []u8 = make([]u8, 3)
+    oid[0] = u8(0x2B)
+    oid[1] = u8(0x65)
+    oid[2] = u8(0x70)
+    return der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(ASN1_OID, oid))
+}
+
+func x509_encode_cn_name(cn str) []u8 {
+    // OID 2.5.4.3 (CN) = 55 04 03
+    var oid []u8 = make([]u8, 3)
+    oid[0] = u8(0x55)
+    oid[1] = u8(0x04)
+    oid[2] = u8(0x03)
+    var atv []u8 = make([]u8, 0)
+    der_append(mut atv, der_encode_tlv(ASN1_OID, oid))
+    der_append(mut atv, der_encode_tlv(ASN1_UTF8_STRING, str_to_bytes(cn)))
+    var rdn []u8 = der_encode_tlv(ASN1_SET, der_encode_tlv(ASN1_SEQUENCE, atv))
+    return der_encode_tlv(ASN1_SEQUENCE, rdn)
+}
+
+func x509_encode_san_ext(dns_name str) []u8 {
+    // OID 2.5.29.17 (subjectAltName) = 55 1D 11
+    var oid []u8 = make([]u8, 3)
+    oid[0] = u8(0x55)
+    oid[1] = u8(0x1D)
+    oid[2] = u8(0x11)
+    // GeneralNames ::= SEQUENCE OF GeneralName; dNSName = [2] IMPLICIT IA5String (tag 0x82)
+    var gnames []u8 = der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(0x82, str_to_bytes(dns_name)))
+    var ext_body []u8 = make([]u8, 0)
+    der_append(mut ext_body, der_encode_tlv(ASN1_OID, oid))
+    der_append(mut ext_body, der_encode_tlv(ASN1_OCTET_STRING, gnames))
+    var exts []u8 = der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(ASN1_SEQUENCE, ext_body))
+    return der_encode_tlv(0xA3, exts)
+}
+
+func x509_self_signed_ed25519(seed_hex str, common_name str, dns_san str, not_before_unix i64, not_after_unix i64) []u8 {
+    var pub_hex str = derive_pubkey(seed_hex)
+    var pub_bytes []u8 = hex_to_bytes(pub_hex)
+    var alg_id []u8 = x509_ed25519_alg_id()
+
+    // TBSCertificate
+    var tbs_body []u8 = make([]u8, 0)
+    // version [0] EXPLICIT INTEGER 2 (v3)
+    der_append(mut tbs_body, der_encode_tlv(0xA0, der_encode_int_i64(2)))
+    // serialNumber
+    der_append(mut tbs_body, der_encode_int_i64(1))
+    // signature AlgorithmIdentifier
+    der_append(mut tbs_body, alg_id)
+    // issuer & subject
+    var name_der []u8 = x509_encode_cn_name(common_name)
+    der_append(mut tbs_body, name_der)
+    // validity
+    var val_body []u8 = make([]u8, 0)
+    der_append(mut val_body, der_encode_tlv(ASN1_GEN_TIME, str_to_bytes(x509_format_gentime(not_before_unix))))
+    der_append(mut val_body, der_encode_tlv(ASN1_GEN_TIME, str_to_bytes(x509_format_gentime(not_after_unix))))
+    der_append(mut tbs_body, der_encode_tlv(ASN1_SEQUENCE, val_body))
+    // subject
+    der_append(mut tbs_body, name_der)
+    // subjectPublicKeyInfo
+    var spki_body []u8 = make([]u8, 0)
+    der_append(mut spki_body, alg_id)
+    der_append(mut spki_body, der_encode_bit_string(pub_bytes))
+    der_append(mut tbs_body, der_encode_tlv(ASN1_SEQUENCE, spki_body))
+    // extensions [3] EXPLICIT (SubjectAltName)
+    if len(dns_san) > 0 {
+        der_append(mut tbs_body, x509_encode_san_ext(dns_san))
+    }
+
+    var tbs_der []u8 = der_encode_tlv(ASN1_SEQUENCE, tbs_body)
+    var sig_hex str = sign_msg(seed_hex, bytes_to_str(tbs_der))
+    var sig_bytes []u8 = hex_to_bytes(sig_hex)
+
+    var cert_body []u8 = make([]u8, 0)
+    der_append(mut cert_body, tbs_der)
+    der_append(mut cert_body, alg_id)
+    der_append(mut cert_body, der_encode_bit_string(sig_bytes))
+    return der_encode_tlv(ASN1_SEQUENCE, cert_body)
+}
+
+// --- X.509 Certificate Parser & Verifier ---
+
+type X509Cert struct {
+    version         i64
+    tbs_der         []u8
+    issuer_cn       str
+    subject_cn      str
+    not_before_unix i64
+    not_after_unix  i64
+    san_dns         []str
+    pubkey_oid      str
+    pubkey          []u8
+    sig_oid         str
+    signature       []u8
+}
+
+func x509_extract_cn(data []u8, start i64, end i64) str {
+    var pos i64 = start
+    for pos < end {
+        t_set, s_set, l_set, next_set, ok0 := der_read_tlv(data, pos)
+        if !ok0 {
+            break
+        }
+        if t_set == ASN1_SET {
+            var spos i64 = s_set
+            var send i64 = s_set + l_set
+            for spos < send {
+                t_seq, s_seq, l_seq, next_seq, ok1 := der_read_tlv(data, spos)
+                if !ok1 {
+                    break
+                }
+                if t_seq == ASN1_SEQUENCE {
+                    t_oid, s_oid, l_oid, next_oid, ok2 := der_read_tlv(data, s_seq)
+                    if ok2 && t_oid == ASN1_OID {
+                        var oid str = der_decode_oid(der_slice(data, s_oid, s_oid + l_oid))
+                        if oid == "2.5.4.3" {
+                            _, s_val, l_val, _, ok3 := der_read_tlv(data, next_oid)
+                            if ok3 {
+                                return bytes_to_str(der_slice(data, s_val, s_val + l_val))
+                            }
+                        }
+                    }
+                }
+                spos = next_seq
+            }
+        }
+        pos = next_set
+    }
+    return ""
+}
+
+func x509_extract_san_dns(data []u8, start i64, end i64) []str {
+    var out []str = make([]str, 0)
+    var pos i64 = start
+    for pos < end {
+        t_ext, s_ext, l_ext, next_ext, ok0 := der_read_tlv(data, pos)
+        if !ok0 {
+            break
+        }
+        if t_ext == ASN1_SEQUENCE {
+            t_oid, s_oid, l_oid, after_oid, ok1 := der_read_tlv(data, s_ext)
+            if ok1 && t_oid == ASN1_OID {
+                var oid str = der_decode_oid(der_slice(data, s_oid, s_oid + l_oid))
+                if oid == "2.5.29.17" {
+                    var epos i64 = after_oid
+                    var eend i64 = s_ext + l_ext
+                    for epos < eend {
+                        t_f, s_f, l_f, next_f, ok2 := der_read_tlv(data, epos)
+                        if !ok2 {
+                            break
+                        }
+                        if t_f == ASN1_OCTET_STRING {
+                            t_gn, s_gn, l_gn, _, ok3 := der_read_tlv(data, s_f)
+                            if ok3 && t_gn == ASN1_SEQUENCE {
+                                var gpos i64 = s_gn
+                                var gend i64 = s_gn + l_gn
+                                for gpos < gend {
+                                    t_item, s_item, l_item, next_item, ok4 := der_read_tlv(data, gpos)
+                                    if !ok4 {
+                                        break
+                                    }
+                                    if t_item == 0x82 {
+                                        push(mut out, bytes_to_str(der_slice(data, s_item, s_item + l_item)))
+                                    }
+                                    gpos = next_item
+                                }
+                            }
+                        }
+                        epos = next_f
+                    }
+                }
+            }
+        }
+        pos = next_ext
+    }
+    return out
+}
+
+func x509_parse_cert(der []u8) (X509Cert, bool) {
+    var empty X509Cert = X509Cert{
+        version: 1, tbs_der: make([]u8, 0), issuer_cn: "", subject_cn: "",
+        not_before_unix: 0, not_after_unix: 0, san_dns: make([]str, 0),
+        pubkey_oid: "", pubkey: make([]u8, 0), sig_oid: "", signature: make([]u8, 0),
+    }
+    t_cert, s_cert, l_cert, _, ok0 := der_read_tlv(der, 0)
+    if !ok0 || t_cert != ASN1_SEQUENCE {
+        return empty, false
+    }
+    var cert_end i64 = s_cert + l_cert
+
+    // 1. TBSCertificate
+    t_tbs, s_tbs, l_tbs, after_tbs, ok1 := der_read_tlv(der, s_cert)
+    if !ok1 || t_tbs != ASN1_SEQUENCE || after_tbs > cert_end {
+        return empty, false
+    }
+    var tbs_der []u8 = der_slice(der, s_cert, after_tbs)
+    var tbs_end i64 = s_tbs + l_tbs
+
+    // 2. signatureAlgorithm
+    t_salg, s_salg, _, after_salg, ok2 := der_read_tlv(der, after_tbs)
+    if !ok2 || t_salg != ASN1_SEQUENCE {
+        return empty, false
+    }
+    t_soid, s_soid, l_soid, _, ok2b := der_read_tlv(der, s_salg)
+    if !ok2b || t_soid != ASN1_OID {
+        return empty, false
+    }
+    var sig_oid str = der_decode_oid(der_slice(der, s_soid, s_soid + l_soid))
+
+    // 3. signatureValue (BIT STRING, skip leading unused-bits byte)
+    t_sig, s_sig, l_sig, _, ok3 := der_read_tlv(der, after_salg)
+    if !ok3 || t_sig != ASN1_BIT_STRING || l_sig < 1 {
+        return empty, false
+    }
+    var signature []u8 = der_slice(der, s_sig + 1, s_sig + l_sig)
+
+    // Parse inside TBSCertificate
+    var pos i64 = s_tbs
+    var version i64 = 1
+    // Optional [0] version
+    t_v, s_v, _, next_v, okv := der_read_tlv(der, pos)
+    if okv && t_v == 0xA0 {
+        t_vi, s_vi, l_vi, _, okvi := der_read_tlv(der, s_v)
+        if okvi && t_vi == ASN1_INTEGER && l_vi >= 1 {
+            version = i64(der[s_vi]) + 1
+        }
+        pos = next_v
+    }
+    // serialNumber
+    _, _, _, pos_ser, ok_ser := der_read_tlv(der, pos)
+    if !ok_ser { return empty, false }
+    pos = pos_ser
+    // signature alg inside TBS
+    _, _, _, pos_alg, ok_alg := der_read_tlv(der, pos)
+    if !ok_alg { return empty, false }
+    pos = pos_alg
+    // issuer
+    t_iss, s_iss, l_iss, pos_after_iss, oki := der_read_tlv(der, pos)
+    if !oki || t_iss != ASN1_SEQUENCE { return empty, false }
+    var issuer_cn str = x509_extract_cn(der, s_iss, s_iss + l_iss)
+    pos = pos_after_iss
+    // validity
+    t_val, s_val, _, pos_after_val, okval := der_read_tlv(der, pos)
+    if !okval || t_val != ASN1_SEQUENCE { return empty, false }
+    t_nb, s_nb, l_nb, after_nb, oknb := der_read_tlv(der, s_val)
+    t_na, s_na, l_na, _, okna := der_read_tlv(der, after_nb)
+    if !oknb || !okna { return empty, false }
+    nb_unix, ok_t1 := x509_parse_asn1_time(t_nb, bytes_to_str(der_slice(der, s_nb, s_nb + l_nb)))
+    na_unix, ok_t2 := x509_parse_asn1_time(t_na, bytes_to_str(der_slice(der, s_na, s_na + l_na)))
+    if !ok_t1 || !ok_t2 { return empty, false }
+    pos = pos_after_val
+    // subject
+    t_sub, s_sub, l_sub, pos_after_sub, oks := der_read_tlv(der, pos)
+    if !oks || t_sub != ASN1_SEQUENCE { return empty, false }
+    var subject_cn str = x509_extract_cn(der, s_sub, s_sub + l_sub)
+    pos = pos_after_sub
+    // subjectPublicKeyInfo
+    t_spki, s_spki, _, pos_after_spki, okp := der_read_tlv(der, pos)
+    if !okp || t_spki != ASN1_SEQUENCE { return empty, false }
+    t_palg, s_palg, _, after_palg, okpa := der_read_tlv(der, s_spki)
+    if !okpa || t_palg != ASN1_SEQUENCE { return empty, false }
+    t_poid, s_poid, l_poid, _, okpo := der_read_tlv(der, s_palg)
+    if !okpo || t_poid != ASN1_OID { return empty, false }
+    var pubkey_oid str = der_decode_oid(der_slice(der, s_poid, s_poid + l_poid))
+    t_pk, s_pk, l_pk, _, okpk := der_read_tlv(der, after_palg)
+    if !okpk || t_pk != ASN1_BIT_STRING || l_pk < 1 { return empty, false }
+    var pubkey []u8 = der_slice(der, s_pk + 1, s_pk + l_pk)
+    pos = pos_after_spki
+
+    // Optional extensions [3]
+    var san_dns []str = make([]str, 0)
+    for pos < tbs_end {
+        t_opt, s_opt, _, next_opt, oko := der_read_tlv(der, pos)
+        if !oko {
+            break
+        }
+        if t_opt == 0xA3 {
+            t_exts, s_exts, l_exts, _, oke := der_read_tlv(der, s_opt)
+            if oke && t_exts == ASN1_SEQUENCE {
+                san_dns = x509_extract_san_dns(der, s_exts, s_exts + l_exts)
+            }
+        }
+        pos = next_opt
+    }
+
+    return X509Cert{
+        version:         version,
+        tbs_der:         tbs_der,
+        issuer_cn:       issuer_cn,
+        subject_cn:      subject_cn,
+        not_before_unix: nb_unix,
+        not_after_unix:  na_unix,
+        san_dns:         san_dns,
+        pubkey_oid:      pubkey_oid,
+        pubkey:          pubkey,
+        sig_oid:         sig_oid,
+        signature:       signature,
+    }, true
+}
+
+func x509_verify_ed25519(cert X509Cert, issuer_pubkey []u8) bool {
+    if cert.sig_oid != "1.3.101.112" || len(issuer_pubkey) != 32 || len(cert.signature) != 64 {
+        return false
+    }
+    return verify_sig(bytes_to_hex(issuer_pubkey), bytes_to_str(cert.tbs_der), bytes_to_hex(cert.signature)) == 1
+}
+
+func x509_is_valid_at(cert X509Cert, unix_sec i64) bool {
+    return unix_sec >= cert.not_before_unix && unix_sec <= cert.not_after_unix
+}
+
+func x509_lower_ascii(s str) str {
+    var out []u8 = make([]u8, len(s))
+    var i i64 = 0
+    for i < len(s) {
+        var b i64 = str_byte(s, i)
+        if b >= 65 && b <= 90 {
+            b = b + 32
+        }
+        out[i] = u8(b)
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func x509_match_dns(pattern str, host str) bool {
+    var p str = x509_lower_ascii(pattern)
+    var h str = x509_lower_ascii(host)
+    if p == h {
+        return true
+    }
+    // Single-label wildcard match: *.example.com matches api.example.com (not a.b.example.com)
+    if len(p) > 2 && str_slice(p, 0, 2) == "*." {
+        var suffix str = str_slice(p, 1, len(p))
+        if len(h) > len(suffix) && str_slice(h, len(h) - len(suffix), len(h)) == suffix {
+            var left str = str_slice(h, 0, len(h) - len(suffix))
+            return len(left) > 0 && str_find(left, ".") < 0
+        }
+    }
+    return false
+}
+
+func x509_verify_hostname(cert X509Cert, host str) bool {
+    if len(cert.san_dns) > 0 {
+        var i i64 = 0
+        for i < len(cert.san_dns) {
+            if x509_match_dns(cert.san_dns[i], host) {
+                return true
+            }
+            i++
+        }
+        return false
+    }
+    if len(cert.subject_cn) > 0 {
+        return x509_match_dns(cert.subject_cn, host)
+    }
+    return false
+}

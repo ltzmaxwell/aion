@@ -885,5 +885,118 @@ static AionSliceStr aion_cap_dir_list_dir(AionCapDir d, AionStr rel) {
     return out;
 }
 
+static int64_t aion_cap_dir_stat_is_dir(AionCapDir d, AionStr rel) {
+    return aion_cap_dir_file_size(d, rel) >= 0 ? 0 : -1;
+}
+static int64_t aion_cap_dir_stat_mtime_ms(AionCapDir d, AionStr rel) {
+    return aion_cap_dir_file_size(d, rel) >= 0 ? sim_now_ms : -1;
+}
+static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_validate_rel(rel);
+    return 0;
+}
+static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    AionStr full = aion_cap_dir_join_safe(d, rel);
+    pthread_mutex_lock(&sim_mu);
+    int idx = sim_vfs_find_locked(full.data);
+    int64_t rc = -1;
+    if (idx >= 0) {
+        free(sim_vfs[idx].data);
+        sim_vfs[idx] = sim_vfs[sim_vfs_count - 1];
+        sim_vfs_count--;
+        rc = 0;
+    }
+    pthread_mutex_unlock(&sim_mu);
+    aion_str_dec(full);
+    return rc;
+}
+static int64_t aion_cap_dir_rename(AionCapDir d, AionStr old_rel, AionStr new_rel) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    AionStr of = aion_cap_dir_join_safe(d, old_rel);
+    AionStr nf = aion_cap_dir_join_safe(d, new_rel);
+    pthread_mutex_lock(&sim_mu);
+    int idx = sim_vfs_find_locked(of.data);
+    int64_t rc = -1;
+    if (idx >= 0) {
+        int dst = sim_vfs_find_locked(nf.data);
+        if (dst >= 0 && dst != idx) {
+            free(sim_vfs[dst].data);
+            sim_vfs[dst] = sim_vfs[sim_vfs_count - 1];
+            sim_vfs_count--;
+            idx = sim_vfs_find_locked(of.data);
+        }
+        snprintf(sim_vfs[idx].path, sizeof(sim_vfs[idx].path), "%.*s", (int)nf.len, nf.data);
+        rc = 0;
+    }
+    pthread_mutex_unlock(&sim_mu);
+    aion_str_dec(of);
+    aion_str_dec(nf);
+    return rc;
+}
+static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 data) {
+    return aion_cap_dir_write_bytes(d, rel, data);
+}
+static int64_t aion_cap_dir_open(AionCapDir d, AionStr rel, int64_t mode) {
+    (void)d; (void)rel; (void)mode;
+    return -1;
+}
+static AionSliceU8 aion_cap_dir_fd_read(AionCapDir d, int64_t fd, int64_t max_bytes) {
+    (void)d; (void)fd; (void)max_bytes;
+    return AionSliceU8_new(0);
+}
+static int64_t aion_cap_dir_fd_write(AionCapDir d, int64_t fd, AionSliceU8 data) {
+    (void)d; (void)fd; (void)data;
+    return -1;
+}
+static int64_t aion_cap_dir_fd_seek(AionCapDir d, int64_t fd, int64_t off, int64_t whence) {
+    (void)d; (void)fd; (void)off; (void)whence;
+    return -1;
+}
+static int64_t aion_cap_dir_fd_fsync(AionCapDir d, int64_t fd) { (void)d; (void)fd; return -1; }
+static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) { (void)d; (void)fd; return -1; }
+static AionSliceStr aion_cap_exec_run_capture(AionCapExec ex, AionStr prog, AionSliceStr args) {
+    (void)ex; (void)prog; (void)args;
+    AionSliceStr r = AionSliceStr_new(0);
+    AionSliceStr_push(r, aion_str_lit("-1"));
+    AionSliceStr_push(r, aion_str_lit(""));
+    AionSliceStr_push(r, aion_str_lit("exec disabled in sim mode"));
+    return r;
+}
+static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir) {
+    (void)dir;
+    return aion_cap_exec_run_capture(ex, prog, args);
+}
+static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr in_data) {
+    (void)in_data;
+    return aion_cap_exec_run_capture(ex, prog, args);
+}
+static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {
+    AionStr s = aion_tcp_read(fd, max_bytes);
+    AionSliceU8 out = aion_str_to_bytes(s);
+    aion_str_dec(s);
+    return out;
+}
+static int64_t aion_tcp_write_bytes(int64_t fd, AionSliceU8 data) {
+    if (data == NULL) return -1;
+    AionStr s = aion_bytes_to_str(data);
+    int64_t n = aion_tcp_write(fd, s);
+    aion_str_dec(s);
+    return n;
+}
+static AionSliceStr aion_net_lookup_host(AionStr host) {
+    AionSliceStr out = AionSliceStr_new(0);
+    if (aion_str_eq_s(host, aion_str_lit("localhost")) || aion_str_eq_s(host, aion_str_lit("127.0.0.1"))) {
+        AionSliceStr_push(out, aion_str_lit("127.0.0.1"));
+    }
+    return out;
+}
+static int64_t aion_udp_bind(int64_t port) { (void)port; return -1; }
+static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSliceU8 data) { (void)fd; (void)host; (void)port; (void)data; return -1; }
+static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t timeout_ms) { (void)fd; (void)max_bytes; (void)timeout_ms; return AionSliceStr_new(0); }
+static int64_t aion_unix_listen(AionStr path) { (void)path; return -1; }
+static int64_t aion_unix_connect(AionStr path) { (void)path; return -1; }
+
 #endif // AION_SIM_MODE
 `

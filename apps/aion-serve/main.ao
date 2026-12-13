@@ -44,7 +44,7 @@ func http_parse_body(raw str) str {
 	return str_slice(raw, sep + 4, len(raw))
 }
 
-// http_json_response wraps a JSON string into a minimal HTTP/1.1 response with Content-Length.
+// http_json_response wraps a JSON string into a minimal HTTP/1.1 response with CORS and Content-Length.
 func http_json_response(code i64, body str) str {
 	var reason str = "OK"
 	if code == 404 {
@@ -52,12 +52,12 @@ func http_json_response(code i64, body str) str {
 	} else if code == 400 {
 		reason = "Bad Request"
 	}
-	return "HTTP/1.1 " + i64_to_str(code) + " " + reason + "\r\nContent-Type: application/json\r\nContent-Length: " + i64_to_str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+	return "HTTP/1.1 " + i64_to_str(code) + " " + reason + "\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nContent-Length: " + i64_to_str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
 }
 
 // http_sse_headers returns standard HTTP/1.1 headers for OpenAI-compatible Server-Sent Events streaming.
 func http_sse_headers() str {
-	return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+	return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
 }
 
 // sse_json_esc escapes quotes, backslashes, and control bytes for safe JSON delta chunks in SSE frames.
@@ -77,7 +77,7 @@ func sse_json_esc(s str) str {
 			out = out + "\\r"
 		} else if b == 9 {
 			out = out + "\\t"
-		} else if b >= 32 && b < 127 {
+		} else if b >= 32 && b != 127 {
 			var one []u8 = make([]u8, 1)
 			one[0] = bs[i]
 			out = out + bytes_to_str(one)
@@ -723,41 +723,6 @@ func http_html_response(body str) str {
 	return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + i64_to_str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
 }
 
-// render_chat_console_html returns a self-contained zero-dependency Web UI for `aion-serve chat`,
-// showcasing real-time SSE token streaming, live RadixPrefixCache telemetry, and Constrained JSON mode.
-func render_chat_console_html(model_name str, n_layers i64, hidden i64, vocab i64, backend str) str {
-	return "<!doctype html><html><head><meta charset=utf-8><title>Aion Local LLM Engine</title>" +
-		"<style>body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:860px;margin:28px auto;padding:0 16px;background:#0b1020;color:#e5e7eb}" +
-		".hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1f2937;padding-bottom:12px;margin-bottom:16px}" +
-		".pill{background:#111827;border:1px solid #374151;border-radius:999px;padding:4px 10px;font-size:12px;color:#93c5fd}" +
-		".box{background:#111827;border:1px solid #1f2937;border-radius:10px;padding:14px;margin-bottom:12px}" +
-		"textarea,input{width:100%;box-sizing:border-box;background:#030712;color:#f3f4f6;border:1px solid #374151;border-radius:8px;padding:10px;font-size:14px}" +
-		".row{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}" +
-		"button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer}" +
-		"#out{white-space:pre-wrap;font-family:ui-monospace,monospace;min-height:110px;line-height:1.5;color:#a7f3d0}" +
-		".meta{font-size:12px;color:#9ca3af;margin-top:8px}</style></head><body>" +
-		"<div class=hdr><div><h2 style=margin:0>Aion Native LLM Server</h2><div class=meta>" + model_name + " &middot; " + i64_to_str(n_layers) + "L &middot; dim=" + i64_to_str(hidden) + " &middot; vocab=" + i64_to_str(vocab) + "</div></div>" +
-		"<div class=pill id=stat>backend=" + backend + " &middot; 0 GC &middot; RadixCache Ready</div></div>" +
-		"<div class=box><label class=meta>System Prompt (shared prefix cached in RadixPrefixCache across turns)</label>" +
-		"<textarea id=sys rows=2>You are Aion, a concise, accurate AI assistant running in pure zero-GC native code.</textarea>" +
-		"<label class=meta style='display:block;margin-top:10px'>User Prompt</label>" +
-		"<textarea id=usr rows=3>In two sentences, explain why formal verification matters for AI infrastructure.</textarea>" +
-		"<div class=row><button onclick=go()>Send (SSE Stream)</button>" +
-		"<label style=font-size:13px><input type=checkbox id=jmode style=width:auto> Strict JSON Mode (Constrained FSM)</label>" +
-		"<label style=font-size:13px>Max tokens: <input id=mtok type=number value=48 style='width:72px;display:inline'></label></div></div>" +
-		"<div class=box><div class=meta>Live Stream Output</div><div id=out>Ready.</div><div class=meta id=metrics></div></div>" +
-		"<script>async function go(){const out=document.getElementById('out');const met=document.getElementById('metrics');out.textContent='';met.textContent='Prefilling...';" +
-		"const t0=performance.now();let toks=0;const body={system:document.getElementById('sys').value,prompt:document.getElementById('usr').value,max_tokens:parseInt(document.getElementById('mtok').value||'48'),stream:true,json_mode:document.getElementById('jmode').checked};" +
-		"const res=await fetch('/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});" +
-		"const reader=res.body.getReader();const dec=new TextDecoder();let buf='';" +
-		"while(true){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});const parts=buf.split('\\n\\n');buf=parts.pop();" +
-		"for(const p of parts){if(!p.startsWith('data: '))continue;const d=p.slice(6).trim();if(d==='[DONE]')continue;" +
-		"try{const j=JSON.parse(d);const c=j.choices&&j.choices[0]&&j.choices[0].delta&&j.choices[0].delta.content;if(c){out.textContent+=c;toks++;}}catch(e){}}}" +
-		"const dt=Math.max(1,Math.round(performance.now()-t0));const h=await (await fetch('/health')).json();" +
-		"document.getElementById('stat').textContent='backend='+h.backend+' · cached_blocks='+h.radix_cached_blocks+' · hit_tokens='+h.radix_hit_tokens+' · free_kv='+h.free_kv_blocks;" +
-		"met.textContent='Generated '+toks+' tokens in '+dt+' ms ('+(toks*1000/dt).toFixed(1)+' tok/s) · Radix hits='+h.radix_hit_tokens;}</script></body></html>"
-}
-
 // run_bench_gguf loads any open-weight GGUF model (e.g. `Qwen3-0.6B-Q8_0.gguf`) via zero-flag
 // `load_gguf_auto_mmap` and benchmarks cold vs warm RadixPrefixCache prefill, real streaming decode,
 // and 100% valid Constrained JSON generation!
@@ -886,6 +851,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	}
 	dt_load := clk.now_ms() - t0
 	cfg := m.cfg
+	model_hash := llm.qwen_model_commitment(m)
 	var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 16, 64)
 	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(16)
 
@@ -896,7 +862,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	}
 	bound := net.port(lfd)
 	_ = io.println("[aion-serve] READY model=" + rel + " (" + i64_to_str(cfg.n_layers) + "L dim=" + i64_to_str(cfg.hidden_size) + " vocab=" + i64_to_str(cfg.vocab_size) + ") load_ms=" + i64_to_str(dt_load))
-	_ = io.println("[aion-serve] Web UI & OpenAI API: http://127.0.0.1:" + i64_to_str(bound) + "/")
+	_ = io.println("[aion-serve] Aion Studio Web UI & OpenAI API: http://127.0.0.1:" + i64_to_str(bound) + "/")
 
 	var req_count i64 = 0
 	var running i64 = 1
@@ -915,8 +881,10 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 				var resp str = ""
 				var streamed bool = false
 
-				if method == "GET" && (path == "/" || path == "/index.html") {
-					resp = http_html_response(render_chat_console_html(rel, cfg.n_layers, cfg.hidden_size, cfg.vocab_size, gpu.backend_name()))
+				if method == "OPTIONS" {
+					resp = http_json_response(200, "{}")
+				} else if method == "GET" && (path == "/" || path == "/index.html") {
+					resp = http_html_response(llm.studio_ui_html(rel, cfg.n_layers, cfg.hidden_size, cfg.n_heads, cfg.n_kv_heads, cfg.vocab_size, gpu.backend_name(), model_hash))
 				} else if method == "GET" && path == "/health" {
 					jb := "{\"status\":\"ok\",\"model\":\"" + rel + "\",\"backend\":\"" + gpu.backend_name() +
 						"\",\"layers\":" + i64_to_str(cfg.n_layers) +
@@ -928,6 +896,50 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 				} else if method == "GET" && path == "/v1/models" {
 					jb := "{\"object\":\"list\",\"data\":[{\"id\":\"" + rel + "\",\"object\":\"model\",\"owned_by\":\"aion\"}]}"
 					resp = http_json_response(200, jb)
+				} else if method == "POST" && path == "/v1/cache/clear" {
+					llm.radix_clear(mut rcache, mut kv)
+					resp = http_json_response(200, "{\"cleared\":true,\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) + "}")
+				} else if method == "POST" && path == "/v1/verifiable/judge" {
+					var oq str = "Did Aion.land ship the Verifiable AI Judge & Prediction Market v1?"
+					var orub str = ""
+					var oev str = "Official release notes confirmed and launched Aion.land Verifiable AI Judge v1."
+					var ocheat i64 = 0
+					var olayer i64 = 14
+					jv, jerr := json.parse(body)
+					if jerr.code == 0 && jv.is_object() {
+						qv, okq := jv.get("question")
+						if okq {
+							qs, okqs := qv.as_str()
+							if okqs && len(qs) > 0 { oq = qs }
+						}
+						rv, okr := jv.get("rubric")
+						if okr {
+							rs, okrs := rv.as_str()
+							if okrs { orub = rs }
+						}
+						ev, oke := jv.get("evidence")
+						if oke {
+							es, okes := ev.as_str()
+							if okes && len(es) > 0 { oev = es }
+						}
+						cv, okc := jv.get("cheat")
+						if okc {
+							ci, okci := cv.as_i64()
+							if okci { ocheat = ci }
+						}
+						lv, okl := jv.get("tamper_layer")
+						if okl {
+							li, okli := lv.as_i64()
+							if okli { olayer = li }
+						}
+					}
+					prev_det := gpu.set_deterministic(1)
+					res := llm.run_qwen3_verifiable_judge_cached(
+						gpu, m, p2id, model_hash, mut kv, mut rcache,
+						"studio-mkt", oq, orub, oev, ocheat, olayer, 100000,
+					)
+					_ = gpu.set_deterministic(prev_det)
+					resp = http_json_response(200, llm.judge_result_to_json(res))
 				} else if method == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions") {
 					var sys_s str = "You are Aion, a concise, helpful AI assistant."
 					var usr_s str = "Hello!"
@@ -1006,6 +1018,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 					ts := clk.now_ms()
 					if want_stream {
 						_ = net.write(cfd, http_sse_headers())
+						_ = net.write(cfd, "data: {\"id\":\"aion-" + i64_to_str(req_count) + "\",\"cached_prefix_tokens\":" + i64_to_str(matched) + ",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}]}\n\n")
 						streamed = true
 					}
 					var fsm GrammarFSM = llm.new_json_object_fsm(6)

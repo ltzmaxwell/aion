@@ -362,6 +362,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		}
 	}
 	if c.strictCaps {
+		reachable := c.reachableImportedFuncs(f)
 		for _, fn := range f.Funcs {
 			if activeSandboxPolicy != nil && fn.ExternABI != "" {
 				return &Diagnostic{
@@ -372,7 +373,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 					SuggestedEdit: "remove extern FFI declarations from sandboxed code",
 				}
 			}
-			if !fn.Imported || fn.ExternABI != "" {
+			if !fn.Imported || fn.ExternABI != "" || !reachable[fn.Name] {
 				continue
 			}
 			var found *Diagnostic
@@ -380,7 +381,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 				if found != nil {
 					return
 				}
-				if isImpureBuiltin(ce.Callee) {
+				if isAmbientImpureBuiltin(ce.Callee) {
 					ticket := capTicketForBuiltin(ce.Callee)
 					found = &Diagnostic{
 						ErrorCode:     "E107_CAPABILITY_MISSING",
@@ -414,6 +415,145 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		}
 	}
 	return nil
+}
+
+func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
+	visited := make(map[string]bool)
+	seenMeth := make(map[string]bool)
+	var queue []*FnDecl
+	enqueue := func(fn *FnDecl) {
+		if fn == nil || visited[fn.Name] {
+			return
+		}
+		visited[fn.Name] = true
+		queue = append(queue, fn)
+	}
+	for _, fn := range f.Funcs {
+		if !fn.Imported && fn.ExternABI == "" && len(fn.TypeParams) == 0 {
+			enqueue(fn)
+		}
+	}
+	enqueueMeth := func(meth string) {
+		if meth == "" || seenMeth[meth] {
+			return
+		}
+		seenMeth[meth] = true
+		suffix := "." + meth
+		for _, fn := range f.Funcs {
+			if fn.Recv != nil && strings.HasSuffix(fn.Name, suffix) {
+				enqueue(fn)
+			}
+		}
+	}
+	var walkStmts func([]Stmt)
+	var walkExpr func(Expr)
+	walkExpr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *IdentExpr:
+			if fn, ok := c.funcs[ex.Name]; ok {
+				enqueue(fn)
+			}
+		case *CallExpr:
+			if fn, ok := c.funcs[ex.Callee]; ok {
+				enqueue(fn)
+			}
+			if dot := strings.LastIndex(ex.Callee, "."); dot >= 0 {
+				enqueueMeth(ex.Callee[dot+1:])
+			}
+			for _, a := range ex.Args {
+				walkExpr(a.Expr)
+			}
+		case *BinaryExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
+		case *UnaryExpr:
+			walkExpr(ex.X)
+		case *IndexExpr:
+			if ex.BaseExpr != nil {
+				walkExpr(ex.BaseExpr)
+			}
+			walkExpr(ex.Index)
+			for _, r := range ex.Rest {
+				walkExpr(r)
+			}
+		case *FieldExpr:
+			walkExpr(ex.X)
+		case *SliceExpr:
+			walkExpr(ex.Lo)
+			walkExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				walkExpr(fld.Value)
+			}
+		case *FnLitExpr:
+			walkStmts(ex.Body)
+		}
+	}
+	walkStmts = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				walkExpr(s.Init)
+			case *MultiVarDeclStmt:
+				walkExpr(s.Init)
+			case *MultiAssignStmt:
+				walkExpr(s.Init)
+			case *AssignStmt:
+				walkExpr(s.Value)
+			case *FieldAssignStmt:
+				walkExpr(s.Value)
+			case *IndexAssignStmt:
+				walkExpr(s.Index)
+				for _, r := range s.Rest {
+					walkExpr(r)
+				}
+				walkExpr(s.Value)
+			case *ReturnStmt:
+				for _, v := range s.Values {
+					walkExpr(v)
+				}
+				walkExpr(s.Value)
+			case *ExprStmt:
+				walkExpr(s.Expr)
+			case *IfStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Then)
+				walkStmts(s.Else)
+			case *MatchStmt:
+				walkExpr(s.Expr)
+				for _, arm := range s.Arms {
+					walkStmts(arm.Body)
+				}
+			case *SwitchStmt:
+				walkExpr(s.Expr)
+				for _, sc := range s.Cases {
+					for _, v := range sc.Values {
+						walkExpr(v)
+					}
+					walkStmts(sc.Body)
+				}
+			case *WhileStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Body)
+			case *RegionStmt:
+				walkStmts(s.Body)
+			case *DeferStmt:
+				walkStmts([]Stmt{s.Stmt})
+			case *WithStmt:
+				walkExpr(s.Target)
+				walkStmts(s.Body)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		walkStmts(fn.Body)
+	}
+	return visited
 }
 
 func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
@@ -478,8 +618,126 @@ func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
 	return found
 }
 
+func fnHasClosure(stmts []Stmt) bool {
+	found := false
+	var walkExpr func(Expr)
+	var walkStmts func([]Stmt)
+	walkExpr = func(e Expr) {
+		if e == nil || found {
+			return
+		}
+		switch ex := e.(type) {
+		case *FnLitExpr:
+			found = true
+		case *CallExpr:
+			for _, a := range ex.Args {
+				walkExpr(a.Expr)
+			}
+		case *BinaryExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
+		case *UnaryExpr:
+			walkExpr(ex.X)
+		case *FieldExpr:
+			walkExpr(ex.X)
+		case *IndexExpr:
+			walkExpr(ex.BaseExpr)
+			walkExpr(ex.Index)
+			for _, r := range ex.Rest {
+				walkExpr(r)
+			}
+		case *SliceExpr:
+			walkExpr(ex.Lo)
+			walkExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				walkExpr(fld.Value)
+			}
+		}
+	}
+	walkStmts = func(ss []Stmt) {
+		for _, st := range ss {
+			if found {
+				return
+			}
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				walkExpr(s.Init)
+			case *MultiVarDeclStmt:
+				walkExpr(s.Init)
+			case *MultiAssignStmt:
+				walkExpr(s.Init)
+			case *AssignStmt:
+				walkExpr(s.Value)
+			case *FieldAssignStmt:
+				walkExpr(s.Value)
+			case *IndexAssignStmt:
+				walkExpr(s.Index)
+				walkExpr(s.Value)
+			case *ReturnStmt:
+				for _, v := range s.Values {
+					walkExpr(v)
+				}
+				walkExpr(s.Value)
+			case *ExprStmt:
+				walkExpr(s.Expr)
+			case *IfStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Then)
+				walkStmts(s.Else)
+			case *MatchStmt:
+				walkExpr(s.Expr)
+				for _, arm := range s.Arms {
+					walkStmts(arm.Body)
+				}
+			case *SwitchStmt:
+				walkExpr(s.Expr)
+				for _, sc := range s.Cases {
+					walkStmts(sc.Body)
+				}
+			case *WhileStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Body)
+			case *RegionStmt:
+				walkStmts(s.Body)
+			case *DeferStmt:
+				walkStmts([]Stmt{s.Stmt})
+			case *WithStmt:
+				walkExpr(s.Target)
+				walkStmts(s.Body)
+			}
+		}
+	}
+	walkStmts(stmts)
+	return found
+}
+
 func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
-	if fn.ExternABI != "" || fn.Imported {
+	if fn.ExternABI != "" {
+		return nil
+	}
+	if fn.Imported {
+		if !fnHasClosure(fn.Body) {
+			return nil
+		}
+		// Populate FnLitExpr.Captures for closures inside imported packages.
+		prevStrict := c.strictCaps
+		prevPol := activeSandboxPolicy
+		c.strictCaps = false
+		activeSandboxPolicy = nil
+		c.cur = fn
+		c.vars = make(map[string]*varInfo)
+		for _, p := range fn.Params {
+			c.vars[p.Name] = &varInfo{
+				ty:      p.Type,
+				mutable: p.Mode == ModeMut,
+			}
+		}
+		for _, st := range fn.Body {
+			_ = c.checkStmt(st)
+		}
+		c.strictCaps = prevStrict
+		activeSandboxPolicy = prevPol
 		return nil
 	}
 	c.cur = fn

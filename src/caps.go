@@ -10,7 +10,7 @@ import (
 
 func isCapType(name string) bool {
 	switch name {
-	case "OS", "Dir", "Net", "Clock", "Rand", "Spawn", "IO", "GPU":
+	case "OS", "Dir", "Net", "Clock", "Rand", "Spawn", "IO", "GPU", "Exec":
 		return true
 	}
 	return false
@@ -38,6 +38,8 @@ func capCType(ty string) string {
 		return "AionCapIO"
 	case "cap:GPU":
 		return "AionCapGPU"
+	case "cap:Exec":
+		return "AionCapExec"
 	}
 	return "AionCapOS"
 }
@@ -67,8 +69,16 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{0, TypeRef{Name: "IO", Span: sp}}, true
 		case "gpu":
 			return capMethodSpec{0, TypeRef{Name: "GPU", Span: sp}}, true
+		case "exec":
+			return capMethodSpec{0, TypeRef{Name: "Exec", Span: sp}}, true
 		case "env":
 			return capMethodSpec{1, TypeRef{Name: "str", Span: sp}}, true
+		case "has_env":
+			return capMethodSpec{1, TypeRef{Name: "bool", Span: sp}}, true
+		case "args":
+			return capMethodSpec{0, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "temp_dir":
+			return capMethodSpec{0, TypeRef{Name: "str", Span: sp}}, true
 		case "csprng_bytes":
 			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
 		case "trap_shutdown":
@@ -90,7 +100,31 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
 		case "write_bytes":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "write_atomic":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "file_size":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "stat_is_dir":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "stat_mtime_ms":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "mkdir_all":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "remove":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "rename":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "open":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "fd_read":
+			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "fd_write":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "fd_seek":
+			return capMethodSpec{3, TypeRef{Name: "i64", Span: sp}}, true
+		case "fd_fsync":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "fd_close":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		case "exists":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
@@ -100,6 +134,15 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{0, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		case "list_dir":
 			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		}
+	case "Exec":
+		switch method {
+		case "run_capture":
+			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "run_capture_dir":
+			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "run_capture_in":
+			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		}
 	case "Net":
 		switch method {
@@ -113,9 +156,27 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 			return capMethodSpec{2, TypeRef{Name: "str", Span: sp}}, true
 		case "write":
 			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "read_bytes":
+			return capMethodSpec{2, TypeRef{Name: "Slice", DType: "u8", Span: sp}}, true
+		case "write_bytes":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
+		case "set_timeout":
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "close":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		case "port":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "lookup_host":
+			return capMethodSpec{1, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "udp_bind":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "udp_send_to":
+			return capMethodSpec{4, TypeRef{Name: "i64", Span: sp}}, true
+		case "udp_recv_from":
+			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
+		case "unix_listen":
+			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+		case "unix_connect":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	case "Clock":
@@ -214,9 +275,18 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			return fmt.Sprintf("aion_cap_os_io(%s)", recvC), "cap:IO"
 		case "gpu":
 			return fmt.Sprintf("aion_cap_os_gpu(%s)", recvC), "cap:GPU"
+		case "exec":
+			return fmt.Sprintf("aion_cap_os_exec(%s)", recvC), "cap:Exec"
 		case "env":
 			k, _ := argv(0)
 			return g.hoistTemp(fmt.Sprintf("aion_env_get(%s)", k), "str"), "str"
+		case "has_env":
+			k, _ := argv(0)
+			return fmt.Sprintf("aion_env_has(%s)", k), "bool"
+		case "args":
+			return g.hoistTemp(fmt.Sprintf("aion_cap_os_args(%s)", recvC), "slice:str"), "slice:str"
+		case "temp_dir":
+			return g.hoistTemp(fmt.Sprintf("aion_cap_os_temp_dir(%s)", recvC), "str"), "str"
 		case "csprng_bytes":
 			nc, nt := argv(0)
 			return g.hoistTemp(fmt.Sprintf("aion_csprng_bytes(%s)", g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
@@ -249,9 +319,52 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			p, _ := argv(0)
 			d, _ := argv(1)
 			return fmt.Sprintf("aion_cap_dir_write_bytes(%s, %s, %s)", recvC, p, d), "i64"
+		case "write_atomic":
+			p, _ := argv(0)
+			d, _ := argv(1)
+			return fmt.Sprintf("aion_cap_dir_write_atomic(%s, %s, %s)", recvC, p, d), "i64"
 		case "file_size":
 			p, _ := argv(0)
 			return fmt.Sprintf("aion_cap_dir_file_size(%s, %s)", recvC, p), "i64"
+		case "stat_is_dir":
+			p, _ := argv(0)
+			return fmt.Sprintf("aion_cap_dir_stat_is_dir(%s, %s)", recvC, p), "i64"
+		case "stat_mtime_ms":
+			p, _ := argv(0)
+			return fmt.Sprintf("aion_cap_dir_stat_mtime_ms(%s, %s)", recvC, p), "i64"
+		case "mkdir_all":
+			p, _ := argv(0)
+			return fmt.Sprintf("aion_cap_dir_mkdir_all(%s, %s)", recvC, p), "i64"
+		case "remove":
+			p, _ := argv(0)
+			return fmt.Sprintf("aion_cap_dir_remove(%s, %s)", recvC, p), "i64"
+		case "rename":
+			op, _ := argv(0)
+			np, _ := argv(1)
+			return fmt.Sprintf("aion_cap_dir_rename(%s, %s, %s)", recvC, op, np), "i64"
+		case "open":
+			p, _ := argv(0)
+			mc, mt := argv(1)
+			return fmt.Sprintf("aion_cap_dir_open(%s, %s, %s)", recvC, p, g.val(mc, mt, "i64")), "i64"
+		case "fd_read":
+			fc, ft := argv(0)
+			nc, nt := argv(1)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_fd_read(%s, %s, %s)", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+		case "fd_write":
+			fc, ft := argv(0)
+			dc, _ := argv(1)
+			return fmt.Sprintf("aion_cap_dir_fd_write(%s, %s, %s)", recvC, g.val(fc, ft, "i64"), dc), "i64"
+		case "fd_seek":
+			fc, ft := argv(0)
+			oc, ot := argv(1)
+			wc, wt := argv(2)
+			return fmt.Sprintf("aion_cap_dir_fd_seek(%s, %s, %s, %s)", recvC, g.val(fc, ft, "i64"), g.val(oc, ot, "i64"), g.val(wc, wt, "i64")), "i64"
+		case "fd_fsync":
+			fc, ft := argv(0)
+			return fmt.Sprintf("aion_cap_dir_fd_fsync(%s, %s)", recvC, g.val(fc, ft, "i64")), "i64"
+		case "fd_close":
+			fc, ft := argv(0)
+			return fmt.Sprintf("aion_cap_dir_fd_close(%s, %s)", recvC, g.val(fc, ft, "i64")), "i64"
 		case "exists":
 			p, _ := argv(0)
 			return fmt.Sprintf("aion_cap_dir_exists(%s, %s)", recvC, p), "i64"
@@ -263,6 +376,23 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		case "list_dir":
 			p, _ := argv(0)
 			return g.hoistTemp(fmt.Sprintf("aion_cap_dir_list_dir(%s, %s)", recvC, p), "slice:str"), "slice:str"
+		}
+	case "Exec":
+		switch methName {
+		case "run_capture":
+			pc, _ := argv(0)
+			ac, _ := argv(1)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_exec_run_capture(%s, %s, %s)", recvC, pc, ac), "slice:str"), "slice:str"
+		case "run_capture_dir":
+			pc, _ := argv(0)
+			ac, _ := argv(1)
+			dc, _ := argv(2)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_exec_run_capture_dir(%s, %s, %s, %s)", recvC, pc, ac, dc), "slice:str"), "slice:str"
+		case "run_capture_in":
+			pc, _ := argv(0)
+			ac, _ := argv(1)
+			ic, _ := argv(2)
+			return g.hoistTemp(fmt.Sprintf("aion_cap_exec_run_capture_in(%s, %s, %s, %s)", recvC, pc, ac, ic), "slice:str"), "slice:str"
 		}
 	case "Net":
 		switch methName {
@@ -285,12 +415,47 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			fc, ft := argv(0)
 			sc, _ := argv(1)
 			return fmt.Sprintf("aion_tcp_write(%s, %s)", g.val(fc, ft, "i64"), sc), "i64"
+		case "read_bytes":
+			fc, ft := argv(0)
+			nc, nt := argv(1)
+			return g.hoistTemp(fmt.Sprintf("aion_tcp_read_bytes(%s, %s)", g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+		case "write_bytes":
+			fc, ft := argv(0)
+			dc, _ := argv(1)
+			return fmt.Sprintf("aion_tcp_write_bytes(%s, %s)", g.val(fc, ft, "i64"), dc), "i64"
+		case "set_timeout":
+			fc, ft := argv(0)
+			mc, mt := argv(1)
+			return fmt.Sprintf("aion_tcp_set_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
 		case "close":
 			fc, ft := argv(0)
 			return fmt.Sprintf("aion_tcp_close(%s)", g.val(fc, ft, "i64")), "i64"
 		case "port":
 			fc, ft := argv(0)
 			return fmt.Sprintf("aion_tcp_port(%s)", g.val(fc, ft, "i64")), "i64"
+		case "lookup_host":
+			hc, _ := argv(0)
+			return g.hoistTemp(fmt.Sprintf("aion_net_lookup_host(%s)", hc), "slice:str"), "slice:str"
+		case "udp_bind":
+			pc, pt := argv(0)
+			return fmt.Sprintf("aion_udp_bind(%s)", g.val(pc, pt, "i64")), "i64"
+		case "udp_send_to":
+			fc, ft := argv(0)
+			hc, _ := argv(1)
+			pc, pt := argv(2)
+			dc, _ := argv(3)
+			return fmt.Sprintf("aion_udp_send_to(%s, %s, %s, %s)", g.val(fc, ft, "i64"), hc, g.val(pc, pt, "i64"), dc), "i64"
+		case "udp_recv_from":
+			fc, ft := argv(0)
+			nc, nt := argv(1)
+			mc, mt := argv(2)
+			return g.hoistTemp(fmt.Sprintf("aion_udp_recv_from(%s, %s, %s)", g.val(fc, ft, "i64"), g.val(nc, nt, "i64"), g.val(mc, mt, "i64")), "slice:str"), "slice:str"
+		case "unix_listen":
+			pc, _ := argv(0)
+			return fmt.Sprintf("aion_unix_listen(%s)", pc), "i64"
+		case "unix_connect":
+			pc, _ := argv(0)
+			return fmt.Sprintf("aion_unix_connect(%s)", pc), "i64"
 		}
 	case "Clock":
 		switch methName {
@@ -425,6 +590,7 @@ typedef struct { uint64_t state; } AionCapRandBody;
 typedef AionCapRandBody* AionCapRand;
 typedef struct { int64_t _token; } AionCapSpawn;
 typedef struct { int64_t _token; } AionCapIO;
+typedef struct { int64_t _token; } AionCapExec;
 
 static inline void aion_cap_dir_inc(AionCapDir d) { aion_str_inc(d.root); }
 static inline void aion_cap_dir_dec(AionCapDir d) { aion_str_dec(d.root); }
@@ -459,6 +625,29 @@ static inline AionCapNet   aion_cap_os_net(AionCapOS os)   { aion_cap_check_toke
 static inline AionCapClock aion_cap_os_clock(AionCapOS os) { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapClock){1}; }
 static inline AionCapSpawn aion_cap_os_spawn(AionCapOS os) { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapSpawn){1}; }
 static inline AionCapIO    aion_cap_os_io(AionCapOS os)    { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapIO){1}; }
+static inline AionCapExec  aion_cap_os_exec(AionCapOS os)  { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapExec){1}; }
+
+static AionSliceStr aion_cap_os_args(AionCapOS os) {
+    aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
+    int64_t n = aion_args_len();
+    AionSliceStr out = AionSliceStr_new(0);
+    for (int64_t i = 0; i < n; i++) {
+        AionStr s = aion_str_lit(aion_args_get(i));
+        AionSliceStr_push(out, s);
+    }
+    return out;
+}
+
+static AionStr aion_cap_os_temp_dir(AionCapOS os) {
+    aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
+    const char* td = getenv("TMPDIR");
+    if (td == NULL || td[0] == '\0') td = "/tmp";
+    int64_t n = (int64_t)strlen(td);
+    while (n > 1 && td[n - 1] == '/') n--;
+    AionStr out = aion_str_alloc(n);
+    memcpy((char*)out.data, td, (size_t)n);
+    return out;
+}
 
 static inline AionCapRand aion_cap_os_rand_seeded(AionCapOS os, int64_t seed) {
     aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
@@ -832,6 +1021,350 @@ static int64_t aion_cap_dir_file_size(AionCapDir d, AionStr rel) {
     if (rc != 0) return -1;
     if (S_ISLNK(st.st_mode)) aion_fail("capability violation: symlink escapes Dir root");
     return (int64_t)st.st_size;
+}
+
+static int64_t aion_cap_dir_stat_is_dir(AionCapDir d, AionStr rel) {
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    struct stat st;
+    int rc = fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW);
+    close(pfd);
+    if (rc != 0) return -1;
+    if (S_ISLNK(st.st_mode)) aion_fail("capability violation: symlink escapes Dir root");
+    return S_ISDIR(st.st_mode) ? 1 : 0;
+}
+
+static int64_t aion_cap_dir_stat_mtime_ms(AionCapDir d, AionStr rel) {
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    struct stat st;
+    int rc = fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW);
+    close(pfd);
+    if (rc != 0) return -1;
+    if (S_ISLNK(st.st_mode)) aion_fail("capability violation: symlink escapes Dir root");
+#ifdef __APPLE__
+    return (int64_t)st.st_mtimespec.tv_sec * 1000LL + (int64_t)(st.st_mtimespec.tv_nsec / 1000000LL);
+#else
+    return (int64_t)st.st_mtim.tv_sec * 1000LL + (int64_t)(st.st_mtim.tv_nsec / 1000000LL);
+#endif
+}
+
+static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_validate_rel(rel);
+    int cur = aion_cap_dir_open_root(d);
+    if (cur < 0) {
+        // Ensure root itself exists if not yet created (non-sandboxed os.dir("/tmp/..."))
+        if (mkdir(d.root.data, 0755) != 0 && errno != EEXIST) return -1;
+        cur = aion_cap_dir_open_root(d);
+        if (cur < 0) return -1;
+    }
+    int64_t pos = 0;
+    while (pos < rel.len && rel.data[pos] == '/') pos++;
+    while (pos < rel.len) {
+        int64_t start = pos;
+        while (pos < rel.len && rel.data[pos] != '/') pos++;
+        int64_t clen = pos - start;
+        while (pos < rel.len && rel.data[pos] == '/') pos++;
+        if (clen == 1 && rel.data[start] == '.') continue;
+        char comp[1024];
+        if ((size_t)clen + 1 > sizeof(comp)) { close(cur); aion_fail("capability violation: path component too long"); }
+        memcpy(comp, rel.data + start, (size_t)clen);
+        comp[clen] = '\0';
+        if (mkdirat(cur, comp, 0755) != 0 && errno != EEXIST) {
+            close(cur);
+            return -1;
+        }
+        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int saved = errno;
+        close(cur);
+        if (next_fd < 0) {
+            if (saved == ELOOP || saved == ENOTDIR) aion_fail("capability violation: symlink escapes Dir root");
+            return -1;
+        }
+        cur = next_fd;
+    }
+    close(cur);
+    return 0;
+}
+
+static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    struct stat st;
+    if (fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) != 0) { close(pfd); return -1; }
+    if (S_ISLNK(st.st_mode)) { close(pfd); aion_fail("capability violation: symlink escapes Dir root"); }
+    int rc = unlinkat(pfd, leaf, S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0);
+    close(pfd);
+    return rc == 0 ? 0 : -1;
+}
+
+static int64_t aion_cap_dir_rename(AionCapDir d, AionStr old_rel, AionStr new_rel) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    char old_leaf[1024];
+    char new_leaf[1024];
+    int opfd = aion_cap_dir_open_parent(d, old_rel, old_leaf, sizeof(old_leaf));
+    if (opfd < 0) return -1;
+    int npfd = aion_cap_dir_open_parent(d, new_rel, new_leaf, sizeof(new_leaf));
+    if (npfd < 0) { close(opfd); return -1; }
+    struct stat st;
+    if (fstatat(opfd, old_leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) {
+        close(opfd); close(npfd);
+        aion_fail("capability violation: symlink escapes Dir root");
+    }
+    int rc = renameat(opfd, old_leaf, npfd, new_leaf);
+    close(opfd);
+    close(npfd);
+    return rc == 0 ? 0 : -1;
+}
+
+static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 data) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    if (data == NULL) return -1;
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    char tmp_leaf[1100];
+    snprintf(tmp_leaf, sizeof(tmp_leaf), ".%s.aion.tmp.%d", leaf, (int)getpid());
+    int fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    if (fd < 0) { close(pfd); return -1; }
+    int64_t off = 0;
+    while (off < data->len) {
+        ssize_t n = write(fd, data->data + off, (size_t)(data->len - off));
+        if (n <= 0) { close(fd); unlinkat(pfd, tmp_leaf, 0); close(pfd); return -1; }
+        off += (int64_t)n;
+    }
+    if (fsync(fd) != 0) { close(fd); unlinkat(pfd, tmp_leaf, 0); close(pfd); return -1; }
+    if (close(fd) != 0) { unlinkat(pfd, tmp_leaf, 0); close(pfd); return -1; }
+    int rc = renameat(pfd, tmp_leaf, pfd, leaf);
+    if (rc != 0) unlinkat(pfd, tmp_leaf, 0);
+    close(pfd);
+    return rc == 0 ? 0 : -1;
+}
+
+static int64_t aion_cap_dir_open(AionCapDir d, AionStr rel, int64_t mode) {
+    if (mode > 0 && d.readonly) aion_fail("sandbox violation: read-only Dir");
+    char leaf[1024];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    int flags = O_RDONLY | O_NOFOLLOW;
+    if (mode == 1) flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW;
+    else if (mode == 2) flags = O_RDWR | O_CREAT | O_NOFOLLOW;
+    else if (mode == 3) flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW;
+    int fd = openat(pfd, leaf, flags, 0644);
+    int saved = errno;
+    close(pfd);
+    if (fd < 0) {
+        if (saved == ELOOP) aion_fail("capability violation: symlink escapes Dir root");
+        return -1;
+    }
+    return (int64_t)fd;
+}
+
+static AionSliceU8 aion_cap_dir_fd_read(AionCapDir d, int64_t fd, int64_t max_bytes) {
+    (void)d;
+    if (fd < 0 || max_bytes <= 0) return AionSliceU8_new(0);
+    AionSliceU8 out = AionSliceU8_new(max_bytes);
+    ssize_t n = read((int)fd, out->data, (size_t)max_bytes);
+    if (n <= 0) { out->len = 0; return out; }
+    out->len = (int64_t)n;
+    return out;
+}
+
+static int64_t aion_cap_dir_fd_write(AionCapDir d, int64_t fd, AionSliceU8 data) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    if (fd < 0 || data == NULL) return -1;
+    int64_t total = 0;
+    while (total < data->len) {
+        ssize_t n = write((int)fd, data->data + total, (size_t)(data->len - total));
+        if (n <= 0) return total > 0 ? total : -1;
+        total += (int64_t)n;
+    }
+    return total;
+}
+
+static int64_t aion_cap_dir_fd_seek(AionCapDir d, int64_t fd, int64_t offset, int64_t whence) {
+    (void)d;
+    if (fd < 0) return -1;
+    int w = SEEK_SET;
+    if (whence == 1) w = SEEK_CUR;
+    else if (whence == 2) w = SEEK_END;
+    off_t pos = lseek((int)fd, (off_t)offset, w);
+    return pos < 0 ? -1 : (int64_t)pos;
+}
+
+static int64_t aion_cap_dir_fd_fsync(AionCapDir d, int64_t fd) {
+    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    if (fd < 0) return -1;
+    return fsync((int)fd) == 0 ? 0 : -1;
+}
+
+static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) {
+    (void)d;
+    if (fd < 0) return -1;
+    return close((int)fd) == 0 ? 0 : -1;
+}
+
+static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, const char* chdir_root, const char* stdin_data, int64_t stdin_len) {
+    aion_cap_check_token(ex._token, "capability violation: uninitialized Exec ticket");
+    AionSliceStr res = AionSliceStr_new(0);
+    if (prog.len <= 0) {
+        AionStr c = aion_str_lit("-1"); AionSliceStr_push(res, c);
+        AionStr o = aion_str_lit("");   AionSliceStr_push(res, o);
+        AionStr e = aion_str_lit("empty program"); AionSliceStr_push(res, e);
+        return res;
+    }
+    int out_pipe[2], err_pipe[2], in_pipe[2], exec_err_pipe[2];
+    if (pipe(out_pipe) != 0) { AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
+    if (pipe(err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
+    if (pipe(exec_err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
+    fcntl(exec_err_pipe[1], F_SETFD, FD_CLOEXEC);
+    int has_in = (stdin_data != NULL);
+    if (has_in && pipe(in_pipe) != 0) {
+        close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); close(exec_err_pipe[0]); close(exec_err_pipe[1]);
+        AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res;
+    }
+
+    int64_t argc = args ? args->len : 0;
+    char** argv = (char**)malloc((size_t)(argc + 2) * sizeof(char*));
+    char* prog_c = (char*)malloc((size_t)prog.len + 1);
+    memcpy(prog_c, prog.data, (size_t)prog.len);
+    prog_c[prog.len] = '\0';
+    argv[0] = prog_c;
+    for (int64_t i = 0; i < argc; i++) {
+        AionStr a = args->data[i];
+        char* ac = (char*)malloc((size_t)a.len + 1);
+        if (a.len > 0) memcpy(ac, a.data, (size_t)a.len);
+        ac[a.len] = '\0';
+        argv[i + 1] = ac;
+    }
+    argv[argc + 1] = NULL;
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (has_in) {
+            dup2(in_pipe[0], STDIN_FILENO);
+            close(in_pipe[0]); close(in_pipe[1]);
+        }
+        dup2(out_pipe[1], STDOUT_FILENO);
+        dup2(err_pipe[1], STDERR_FILENO);
+        close(out_pipe[0]); close(out_pipe[1]);
+        close(err_pipe[0]); close(err_pipe[1]);
+        close(exec_err_pipe[0]);
+        if (chdir_root != NULL && chdir(chdir_root) != 0) {
+            int err = errno;
+            ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
+            _exit(127);
+        }
+        execvp(argv[0], argv);
+        int err = errno;
+        ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
+        _exit(127);
+    }
+
+    for (int64_t i = 0; i <= argc; i++) free(argv[i]);
+    free(argv);
+
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+    close(exec_err_pipe[1]);
+    if (has_in) {
+        close(in_pipe[0]);
+        int64_t off = 0;
+        while (off < stdin_len) {
+            ssize_t nw = write(in_pipe[1], stdin_data + off, (size_t)(stdin_len - off));
+            if (nw <= 0) break;
+            off += (int64_t)nw;
+        }
+        close(in_pipe[1]);
+    }
+
+    if (pid < 0) {
+        close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
+        AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("fork failed"));
+        return res;
+    }
+
+    size_t out_cap = 1024, out_len = 0;
+    char* out_buf = (char*)malloc(out_cap);
+    size_t err_cap = 1024, err_len = 0;
+    char* err_buf = (char*)malloc(err_cap);
+
+    int out_open = 1, err_open = 1;
+    while (out_open || err_open) {
+        struct pollfd pfds[2];
+        int nfds = 0;
+        int out_idx = -1, err_idx = -1;
+        if (out_open) { out_idx = nfds; pfds[nfds].fd = out_pipe[0]; pfds[nfds].events = POLLIN; nfds++; }
+        if (err_open) { err_idx = nfds; pfds[nfds].fd = err_pipe[0]; pfds[nfds].events = POLLIN; nfds++; }
+        int pr = poll(pfds, (nfds_t)nfds, -1);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (out_len + 4096 > out_cap) { out_cap *= 2; out_buf = (char*)realloc(out_buf, out_cap); }
+            ssize_t n = read(out_pipe[0], out_buf + out_len, out_cap - out_len);
+            if (n > 0) out_len += (size_t)n; else out_open = 0;
+        }
+        if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (err_len + 4096 > err_cap) { err_cap *= 2; err_buf = (char*)realloc(err_buf, err_cap); }
+            ssize_t n = read(err_pipe[0], err_buf + err_len, err_cap - err_len);
+            if (n > 0) err_len += (size_t)n; else err_open = 0;
+        }
+    }
+    close(out_pipe[0]);
+    close(err_pipe[0]);
+
+    int exec_errno = 0;
+    ssize_t en = read(exec_err_pipe[0], &exec_errno, sizeof(exec_errno));
+    close(exec_err_pipe[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
+    int64_t code = -1;
+    if (en == (ssize_t)sizeof(exec_errno)) {
+        code = -1;
+        const char* em = strerror(exec_errno);
+        size_t el = strlen(em);
+        err_buf = (char*)realloc(err_buf, el + 1);
+        memcpy(err_buf, em, el);
+        err_len = el;
+    } else if (WIFEXITED(status)) {
+        code = (int64_t)WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        code = 128 + (int64_t)WTERMSIG(status);
+    }
+
+    AionStr code_s = aion_i64_to_str(code);
+    AionStr out_s = aion_str_alloc((int64_t)out_len);
+    if (out_len > 0) memcpy((char*)out_s.data, out_buf, out_len);
+    AionStr err_s = aion_str_alloc((int64_t)err_len);
+    if (err_len > 0) memcpy((char*)err_s.data, err_buf, err_len);
+    free(out_buf);
+    free(err_buf);
+
+    AionSliceStr_push(res, code_s); aion_str_dec(code_s);
+    AionSliceStr_push(res, out_s);  aion_str_dec(out_s);
+    AionSliceStr_push(res, err_s);  aion_str_dec(err_s);
+    return res;
+}
+
+static AionSliceStr aion_cap_exec_run_capture(AionCapExec ex, AionStr prog, AionSliceStr args) {
+    return aion_cap_exec_impl(ex, prog, args, NULL, NULL, 0);
+}
+
+static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir) {
+    return aion_cap_exec_impl(ex, prog, args, dir.root.data, NULL, 0);
+}
+
+static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr stdin_data) {
+    return aion_cap_exec_impl(ex, prog, args, NULL, stdin_data.data, stdin_data.len);
 }
 #endif // !AION_SIM_MODE
 

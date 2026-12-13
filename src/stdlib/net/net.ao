@@ -118,6 +118,50 @@ func (c mut Conn) write(data []u8) WriteResult {
     return WriteResult{n: wn, err: errors.ok()}
 }
 
+func (c mut Conn) set_timeout(timeout_ms i64) Error {
+    if c.closed || c.fd < 0 {
+        return errors.closed()
+    }
+    if timeout_ms < 0 {
+        return errors.invalid("negative timeout")
+    }
+    n := c.net_cap
+    if n.set_timeout(c.fd, timeout_ms) < 0 {
+        return errors.err("set_timeout failed")
+    }
+    return errors.ok()
+}
+
+func (c mut Conn) read_raw(max_bytes i64) ReadResult {
+    if c.closed || c.fd < 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.closed()}
+    }
+    if max_bytes <= 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+    }
+    n := c.net_cap
+    chunk := n.read_bytes(c.fd, max_bytes)
+    if len(chunk) == 0 {
+        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+    }
+    return ReadResult{data: chunk, err: errors.ok()}
+}
+
+func (c mut Conn) write_raw(data []u8) WriteResult {
+    if c.closed || c.fd < 0 {
+        return WriteResult{n: 0, err: errors.closed()}
+    }
+    if len(data) == 0 {
+        return WriteResult{n: 0, err: errors.ok()}
+    }
+    n := c.net_cap
+    var wn i64 = n.write_bytes(c.fd, data)
+    if wn < 0 {
+        return WriteResult{n: 0, err: errors.err("tcp write_bytes failed")}
+    }
+    return WriteResult{n: wn, err: errors.ok()}
+}
+
 func (c mut Conn) close() Error {
     if c.closed {
         return errors.ok()

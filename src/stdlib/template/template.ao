@@ -1,0 +1,157 @@
+package template
+
+import "std/errors"
+
+// Certified zero-GC `std/template`: safe text & HTML template renderer with
+// automatic XSS HTML-escaping (`{{key}}`), raw blocks (`{{{key}}}`), and
+// conditional sections (`{{#if key}}...{{/if}}`, `{{#unless key}}...{{/unless}}`).
+
+const MAX_TMPL_DEPTH = 32
+
+func depth_within_limit(d i64) bool
+    ensures !result || (d >= 0 && d <= 32)
+{
+    if d >= 0 && d <= MAX_TMPL_DEPTH {
+        return true
+    }
+    return false
+}
+
+func html_escape(s str) str {
+    var out str = ""
+    var i i64 = 0
+    var n i64 = len(s)
+    for i < n {
+        var b i64 = str_byte(s, i)
+        if b == 38 {
+            out = out + "&amp;"
+        } else if b == 60 {
+            out = out + "&lt;"
+        } else if b == 62 {
+            out = out + "&gt;"
+        } else if b == 34 {
+            out = out + "&quot;"
+        } else if b == 39 {
+            out = out + "&#39;"
+        } else {
+            out = out + str_slice(s, i, i + 1)
+        }
+        i++
+    }
+    return out
+}
+
+func trim_key(s str) str {
+    var lo i64 = 0
+    var hi i64 = len(s)
+    for lo < hi && (str_byte(s, lo) == 32 || str_byte(s, lo) == 9) {
+        lo++
+    }
+    for hi > lo && (str_byte(s, hi - 1) == 32 || str_byte(s, hi - 1) == 9) {
+        hi = hi - 1
+    }
+    return str_slice(s, lo, hi)
+}
+
+func is_truthy(vars Map[str, str], key str) bool {
+    if map_has(vars, key) == 0 {
+        return false
+    }
+    v := map_get(vars, key)
+    return len(v) > 0 && v != "false" && v != "0"
+}
+
+func render_rec(tmpl str, vars Map[str, str], escape_html bool, depth i64) (str, Error) {
+    if !depth_within_limit(depth) {
+        return "", errors.overflow("template nesting depth exceeded")
+    }
+    var out str = ""
+    var pos i64 = 0
+    var n i64 = len(tmpl)
+    for pos < n {
+        var rem str = str_slice(tmpl, pos, n)
+        var open i64 = str_find(rem, "{{")
+        if open < 0 {
+            out = out + rem
+            break
+        }
+        out = out + str_slice(rem, 0, open)
+        var abs_open i64 = pos + open
+        // Triple brace raw unescaped: {{{key}}}
+        if abs_open + 3 <= n && str_slice(tmpl, abs_open, abs_open + 3) == "{{{" {
+            var after3 str = str_slice(tmpl, abs_open + 3, n)
+            var close3 i64 = str_find(after3, "}}}")
+            if close3 < 0 {
+                return "", errors.invalid("unclosed '}}}' in template")
+            }
+            var k str = trim_key(str_slice(after3, 0, close3))
+            if map_has(vars, k) != 0 {
+                out = out + map_get(vars, k)
+            }
+            pos = abs_open + 3 + close3 + 3
+            continue
+        }
+        var after2 str = str_slice(tmpl, abs_open + 2, n)
+        var close2 i64 = str_find(after2, "}}")
+        if close2 < 0 {
+            return "", errors.invalid("unclosed '}}' in template")
+        }
+        var tag str = trim_key(str_slice(after2, 0, close2))
+        var after_tag_pos i64 = abs_open + 2 + close2 + 2
+
+        if len(tag) >= 4 && str_slice(tag, 0, 4) == "#if " {
+            var cond_key str = trim_key(str_slice(tag, 4, len(tag)))
+            var body_rem str = str_slice(tmpl, after_tag_pos, n)
+            var end_idx i64 = str_find(body_rem, "{{/if}}")
+            if end_idx < 0 {
+                return "", errors.invalid("missing {{/if}} for " + cond_key)
+            }
+            var inner str = str_slice(body_rem, 0, end_idx)
+            if is_truthy(vars, cond_key) {
+                sub, serr := render_rec(inner, vars, escape_html, depth + 1)
+                if errors.is_err(serr) {
+                    return "", serr
+                }
+                out = out + sub
+            }
+            pos = after_tag_pos + end_idx + 7
+            continue
+        }
+        if len(tag) >= 8 && str_slice(tag, 0, 8) == "#unless " {
+            var cond_key str = trim_key(str_slice(tag, 8, len(tag)))
+            var body_rem str = str_slice(tmpl, after_tag_pos, n)
+            var end_idx i64 = str_find(body_rem, "{{/unless}}")
+            if end_idx < 0 {
+                return "", errors.invalid("missing {{/unless}} for " + cond_key)
+            }
+            var inner str = str_slice(body_rem, 0, end_idx)
+            if !is_truthy(vars, cond_key) {
+                sub, serr := render_rec(inner, vars, escape_html, depth + 1)
+                if errors.is_err(serr) {
+                    return "", serr
+                }
+                out = out + sub
+            }
+            pos = after_tag_pos + end_idx + 11
+            continue
+        }
+        if map_has(vars, tag) != 0 {
+            val := map_get(vars, tag)
+            if escape_html {
+                out = out + html_escape(val)
+            } else {
+                out = out + val
+            }
+        }
+        pos = after_tag_pos
+    }
+    return out, errors.ok()
+}
+
+func render_text(tmpl str, vars Map[str, str]) (str, Error) {
+    return render_rec(tmpl, vars, false, 0)
+}
+
+func render_html(tmpl str, vars Map[str, str]) (str, Error) {
+    return render_rec(tmpl, vars, true, 0)
+}

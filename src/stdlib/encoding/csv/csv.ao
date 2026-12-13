@@ -1,0 +1,184 @@
+package csv
+
+import "std/errors"
+
+// Certified zero-GC `std/encoding/csv`: RFC 4180 CSV parser & writer with
+// quoted fields, embedded commas/newlines, `""` quote escaping, and custom
+// delimiters (0 Perceus RC leaks).
+
+type Row struct {
+    fields []str
+}
+
+func valid_delim(d u8) bool
+    ensures !result || d != 10
+    ensures !result || d != 13
+    ensures !result || d != 34
+{
+    if d == 10 {
+        return false
+    }
+    if d == 13 {
+        return false
+    }
+    if d == 34 {
+        return false
+    }
+    return true
+}
+
+func parse_all_delim(raw str, delim u8) ([]Row, Error) {
+    if !valid_delim(delim) {
+        return make([]Row, 0), errors.invalid("invalid CSV delimiter")
+    }
+    var rows []Row = make([]Row, 0)
+    var n i64 = len(raw)
+    var i i64 = 0
+    var d_i64 i64 = i64(delim)
+    for i < n {
+        // Skip empty trailing newline
+        if str_byte(raw, i) == 10 {
+            i++
+            continue
+        }
+        if str_byte(raw, i) == 13 && i + 1 < n && str_byte(raw, i + 1) == 10 {
+            i = i + 2
+            continue
+        }
+        var fields []str = make([]str, 0)
+        for true {
+            var field []u8 = make([]u8, 0)
+            if i < n && str_byte(raw, i) == 34 {
+                // Quoted field
+                i++
+                var closed bool = false
+                for i < n {
+                    var b i64 = str_byte(raw, i)
+                    if b == 34 {
+                        if i + 1 < n && str_byte(raw, i + 1) == 34 {
+                            push(mut field, u8(34))
+                            i = i + 2
+                        } else {
+                            i++
+                            closed = true
+                            break
+                        }
+                    } else {
+                        push(mut field, u8(b))
+                        i++
+                    }
+                }
+                if !closed {
+                    return rows, errors.invalid("unterminated quoted CSV field")
+                }
+                if i < n {
+                    var nxt i64 = str_byte(raw, i)
+                    if nxt != d_i64 && nxt != 10 && nxt != 13 {
+                        return rows, errors.invalid("extraneous characters after closing quote")
+                    }
+                }
+            } else {
+                // Unquoted field
+                for i < n {
+                    var b i64 = str_byte(raw, i)
+                    if b == d_i64 || b == 10 || b == 13 {
+                        break
+                    }
+                    if b == 34 {
+                        return rows, errors.invalid("bare quote in unquoted CSV field")
+                    }
+                    push(mut field, u8(b))
+                    i++
+                }
+            }
+            push(mut fields, bytes_to_str(field))
+            if i >= n {
+                break
+            }
+            var sep i64 = str_byte(raw, i)
+            if sep == d_i64 {
+                i++
+                continue
+            }
+            if sep == 13 {
+                i++
+                if i < n && str_byte(raw, i) == 10 {
+                    i++
+                }
+                break
+            }
+            if sep == 10 {
+                i++
+                break
+            }
+            break
+        }
+        push(mut rows, Row{fields: fields})
+    }
+    return rows, errors.ok()
+}
+
+func parse_all(raw str) ([]Row, Error) {
+    return parse_all_delim(raw, u8(44))
+}
+
+func field_needs_quotes(s str, delim u8) bool {
+    var i i64 = 0
+    var d i64 = i64(delim)
+    for i < len(s) {
+        var b i64 = str_byte(s, i)
+        if b == d || b == 34 || b == 10 || b == 13 {
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+func format_field(s str, delim u8) str {
+    if !field_needs_quotes(s, delim) {
+        return s
+    }
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(34))
+    var i i64 = 0
+    for i < len(s) {
+        var b i64 = str_byte(s, i)
+        if b == 34 {
+            push(mut out, u8(34))
+            push(mut out, u8(34))
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    push(mut out, u8(34))
+    return bytes_to_str(out)
+}
+
+func write_all_delim(rows []Row, delim u8) str {
+    var sep str = bytes_to_str(make([]u8, 0))
+    var sep_bs []u8 = make([]u8, 0)
+    push(mut sep_bs, delim)
+    sep = bytes_to_str(sep_bs)
+    var out str = ""
+    var i i64 = 0
+    for i < len(rows) {
+        fs := rows[i].fields
+        var j i64 = 0
+        for j < len(fs) {
+            if j > 0 {
+                out = out + sep
+            }
+            out = out + format_field(fs[j], delim)
+            j++
+        }
+        out = out + "\n"
+        i++
+    }
+    return out
+}
+
+func write_all(rows []Row) str {
+    return write_all_delim(rows, u8(44))
+}

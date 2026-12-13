@@ -1,0 +1,114 @@
+package main
+
+import "std/errors"
+import "std/net"
+import "std/http"
+import "std/sync"
+import "std/time"
+import "std/testing"
+
+func main(o OS) i64 {
+    out := o.io()
+    clk := o.clock()
+    sp := o.spawn()
+    net_cap := o.net()
+
+    // 1. std/net v2: IpAddr + Cidr + DNS lookup_host + UDP/Unix sockets
+    ip6, e6 := net.parse_ip("2001:0db8::1")
+    assert(errors.is_ok(e6) && net.format_ip(ip6) == "2001:db8::1", "ipv6 canonical")
+    cidr, ec := net.parse_cidr("2001:db8::/32")
+    assert(errors.is_ok(ec) && net.cidr_contains(cidr, ip6), "ipv6 cidr")
+
+    // Live Unix domain socket echo (works even when TCP loopback is sandboxed)
+    var unix_mode str = "skipped"
+    ul0, uerr := net.unix_listen(net_cap, "/tmp/aion_m79_unix.sock")
+    if errors.is_ok(uerr) {
+        var ul Ref[UnixListener] = ul0
+        srv_tid := sp.run(func() i64 {
+            c0, aerr := ul.accept_timeout(1000)
+            if errors.is_ok(aerr) {
+                var c Ref[Conn] = c0
+                rr := c.read_raw(64)
+                if errors.is_ok(rr.err) {
+                    _ = c.write_raw(rr.data)
+                }
+                _ = c.close()
+            }
+            return 0
+        })
+        cli0, cerr := net.unix_connect(net_cap, "/tmp/aion_m79_unix.sock")
+        if errors.is_ok(cerr) {
+            var cli Ref[Conn] = cli0
+            _ = cli.set_timeout(1000)
+            _ = cli.write_raw(str_to_bytes("unix-ping-79"))
+            rr := cli.read_raw(64)
+            assert(errors.is_ok(rr.err) && bytes_to_str(rr.data) == "unix-ping-79", "unix echo")
+            _ = cli.close()
+            unix_mode = "live"
+        }
+        _ = sp.join(srv_tid)
+        _ = ul.close()
+    }
+
+    // UDP bind check
+    u1, ub1 := net.udp_bind(net_cap, 0)
+    if errors.is_ok(ub1) {
+        var us Ref[UdpSocket] = u1
+        assert(us.port() > 0, "udp ephemeral port")
+        _ = us.close()
+    }
+
+    // 2. std/http v2.5: :param + prefix routes
+    var r = http.router_new()
+    http.router_handle(mut r, "GET", "/items/:id", func(req Request) Response {
+        return http.text_response(200, "item=" + http.route_param(req, "id"))
+    })
+    http.router_handle_prefix(mut r, "GET", "/v1/", func(req Request) Response {
+        return http.text_response(200, "v1:" + req.path)
+    })
+    req := http.parse_request(http.build_request("GET", "localhost", "/items/79", make(Map[str, str]), ""))
+    resp := http.router_dispatch(r, req)
+    assert(resp.status == 200 && resp.body == "item=79", "http param route")
+
+    // 3. std/sync v2: MutexBox[T] + RwLock[T] + Semaphore + structured Scope
+    var mb = sync.mutex_box_new[i64](0)
+    var sem = sync.semaphore_new(2)
+    var sc = sync.scope_new(sp)
+    var w i64 = 0
+    for w < 4 {
+        sc.spawn_task(func() i64 {
+            assert(sem.acquire(), "sem acquire")
+            _ = mb.update(func(x i64) i64 { return x + 10 })
+            _ = sem.release()
+            return 1
+        })
+        w++
+    }
+    var rets []i64 = sc.wait()
+    assert(len(rets) == 4 && mb.get() == 40 && sem.available() == 2, "scope + mutex_box + sem")
+
+    // 4. std/time v3: Instant + Ticker (cleanly stopped & joined, 0 leaks)
+    t0 := time.instant_now(clk)
+    tk := time.ticker_start(sp, clk, 10)
+    _, got_tick := chan_recv_timeout(time.ticker_chan(tk), 500)
+    assert(got_tick, "ticker emitted tick")
+    time.ticker_stop(tk)
+    assert(time.instant_elapsed_ms(t0, clk) >= 0, "instant elapsed >= 0")
+
+    // 5. std/testing v2: TestCtx + bench + for_all
+    var tc = testing.new_ctx("m79")
+    tc.subtest("prop", func(s0 TestCtx) TestCtx {
+        var s TestCtx = s0
+        pr := testing.for_all(u64(79), 100, func(v u64) bool {
+            return (v ^ v) == u64(0)
+        })
+        s.check_true(pr.passed, "xor self zero")
+        return s
+    })
+    assert(!tc.failed(), "testing ctx ok")
+    br := testing.bench(clk, "noop", 500, func() i64 { return 1 })
+    assert(br.iters == 500 && br.ns_per_op >= 0, "bench result")
+
+    _ = out.println("M79_OK:sum=" + i64_to_str(mb.get()) + ":unix=" + unix_mode)
+    return 0
+}

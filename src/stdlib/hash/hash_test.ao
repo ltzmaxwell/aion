@@ -32,3 +32,31 @@ func test_fnv1a_vectors() {
     _ = f.write(str_to_bytes("bar"))
     assert(f.sum64() == want64, "streaming FNV-1a 64")
 }
+
+func make_b3_pattern(n i64) []u8 {
+    var out []u8 = make([]u8, n)
+    var i i64 = 0
+    for i < n {
+        out[i] = u8(i % 251)
+        i++
+    }
+    return out
+}
+
+func test_blake3_official_vectors() {
+    assert(blake3_sum_hex(make([]u8, 0)) == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262", "BLAKE3 empty")
+    assert(blake3_sum_hex(str_to_bytes("abc")) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85", "BLAKE3 abc")
+    assert(blake3_sum_hex(make_b3_pattern(1024)) == "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7", "BLAKE3 1024B")
+    assert(blake3_sum_hex(make_b3_pattern(1025)) == "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444", "BLAKE3 1025B Merkle")
+    assert(blake3_sum_hex(make_b3_pattern(2049)) == "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030", "BLAKE3 2049B 3-chunk Merkle")
+
+    var key []u8 = str_to_bytes("whats the Elvish word for friend")
+    km, kok := blake3_keyed(key, str_to_bytes("abc"))
+    assert(kok && b3_bytes_to_hex(km) == "157f8b4b104070014ab0b3b7aff364f794e010e92b1c976318e892f380b53406", "BLAKE3 keyed")
+
+    var dk []u8 = blake3_derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context", str_to_bytes("abc"))
+    assert(b3_bytes_to_hex(dk) == "221c3923b5f3358d596e6cbad6c20c2c63df740e7dc46a8f9ebab07d460ba827", "BLAKE3 derive_key")
+
+    var xof []u8 = blake3_xof(str_to_bytes("abc"), 40)
+    assert(b3_bytes_to_hex(xof) == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d851fb250ae7393f5d0", "BLAKE3 XOF 40B")
+}
