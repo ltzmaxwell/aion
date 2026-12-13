@@ -146,6 +146,7 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		"pass_mem_2_1_closure_keepalive.ao",
 		"pass_mem_2_6_with_mut_nested.ao",
 		"pass_mem_2_7_deep_ref_free.ao",
+		"pass_mem_2_8_region_break_continue_escape.ao",
 	}
 	for _, name := range passFiles {
 		t.Run(name, func(t *testing.T) {
