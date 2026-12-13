@@ -1,0 +1,30 @@
+// Regression test for Task 2.2 (mem/t/h5.ao):
+// Sharing Ref[C] across threads via a closure passed to thread_spawn must be
+// rejected at compile time with E112_THREAD_UNSAFE_CAPTURE.
+package main
+
+type C struct {
+    n i64
+    xs []i64
+    s str
+}
+
+func main() i64 {
+    var r Ref[C] = new(C{n: 0, xs: make([]i64, 0), s: "a"})
+    w := func() i64 {
+        var q Ref[C] = r
+        var i i64 = 0
+        for i < 1000 {
+            q.n = q.n + 1
+            q.s = "v" + i64_to_str(i)
+            push(mut q.xs, i)
+            i++
+        }
+        return 0
+    }
+    t1 := thread_spawn(w)
+    t2 := thread_spawn(w)
+    _ = thread_join(t1)
+    _ = thread_join(t2)
+    return 0
+}

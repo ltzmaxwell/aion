@@ -1,0 +1,15 @@
+// Regression test for Task 2.2:
+// Sending a Ref[T] across threads via Chan[Ref[T]] must be rejected with
+// E112_THREAD_UNSAFE_CAPTURE.
+package main
+
+type Box struct {
+    n i64
+}
+
+func main() i64 {
+    ch := make(Chan[Ref[Box]], 1)
+    r := new(Box{n: 1})
+    _ = chan_send(ch, r)
+    return 0
+}
