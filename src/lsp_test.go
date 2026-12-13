@@ -401,3 +401,37 @@ func run() str {
 		t.Fatalf("expected 2 rename edits for msg, got %+v", edit)
 	}
 }
+
+func TestLSPRealPackageLLM(t *testing.T) {
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	judgePath := filepath.Join(repoRoot, "packages", "llm", "judge.ao")
+	raw, err := os.ReadFile(judgePath)
+	if err != nil {
+		t.Fatalf("read judge.ao: %v", err)
+	}
+	text := string(raw)
+	uri := pathToURI(judgePath)
+
+	h := startTestLSP(t, repoRoot)
+	h.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{
+			"uri":        uri,
+			"languageId": "aion",
+			"version":    1,
+			"text":       text,
+		},
+	})
+
+	posCall := findPosInText(t, text, "build_verifiable_demo_model(")
+	var links []LSPLocationLink
+	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     posCall,
+	}), &links)
+	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/packages/llm/verifiable.ao") {
+		t.Fatalf("expected build_verifiable_demo_model to jump to packages/llm/verifiable.ao, got %+v", links)
+	}
+}

@@ -299,13 +299,17 @@ def test_qwen3_parity():
 
 
 def test_real_lyra_326m():
-    lyra_dir = "/Users/maxwell/workbench/Lyra-326M-Instruct/Lyra-326M-Instruct"
-    lyra_st = os.path.join(lyra_dir, "model.safetensors")
-    if not os.path.exists(lyra_st):
-        print("SKIP Lyra-326M (weights not found)")
+    lyra_root = os.environ.get("LYRA_MODEL_ROOT", "")
+    lyra_dir = os.environ.get("LYRA_MODEL_DIR", os.path.join(lyra_root, "Lyra-326M-Instruct") if lyra_root else "")
+    lyra_st = os.path.join(lyra_dir, "model.safetensors") if lyra_dir else ""
+    if not lyra_st or not os.path.exists(lyra_st):
+        print("SKIP Lyra-326M (set LYRA_MODEL_ROOT or LYRA_MODEL_DIR to enable)")
         return
     print("=== 3. REAL 622MB Lyra-326M-Instruct Parity vs PyTorch (`model.py`) ===")
-    sys.path.insert(0, "/Users/maxwell/workbench/Lyra-326M-Instruct")
+    if lyra_root:
+        sys.path.insert(0, lyra_root)
+    else:
+        sys.path.insert(0, os.path.dirname(lyra_dir))
     import model as lyra_mod
 
     cfg = lyra_mod.GPTConfig(vocab_size=16384, block_size=1024, n_layer=24, n_head=16, n_embd=1024)

@@ -447,6 +447,49 @@ func main() i64 {
 	}
 }
 
+// Regression test: diamond imports (C imports B and A, where B also imports A)
+// must still pin all direct imports of C in C's emitted certificate.
+func TestDiamondDepCertPinning(t *testing.T) {
+	td := t.TempDir()
+	dirA := filepath.Join(td, "pkga")
+	dirB := filepath.Join(td, "pkgb")
+	dirC := filepath.Join(td, "pkgc")
+	_ = os.MkdirAll(dirA, 0o755)
+	_ = os.MkdirAll(dirB, 0o755)
+	_ = os.MkdirAll(dirC, 0o755)
+
+	_ = os.WriteFile(filepath.Join(dirA, "a.ao"), []byte("package pkga\nfunc A() i64 ensures result == 1 { return 1 }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dirB, "b.ao"), []byte("package pkgb\nimport \"../pkga\"\nfunc B() i64 { return pkga.A() }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dirC, "c.ao"), []byte("package pkgc\nimport \"../pkgb\"\nimport \"../pkga\"\nfunc C() i64 { return pkgb.B() + pkga.A() }\n"), 0o644)
+	mainPath := filepath.Join(td, "main.ao")
+	_ = os.WriteFile(mainPath, []byte("package main\nimport \"./pkgc\"\nfunc main() i64 { return pkgc.C() }\n"), 0o644)
+
+	emit := func(dir string, deps []string, out string) {
+		u, d, err := loadUnit(dir, deps)
+		if err != nil || d != nil {
+			t.Fatalf("loadUnit %s: err=%v diag=%+v", dir, err, d)
+		}
+		obs, pd := proveFile(u.File)
+		if pd != nil {
+			t.Fatalf("prove %s: %+v", dir, pd)
+		}
+		if err := os.WriteFile(out, makeCert(u, obs), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	certA := filepath.Join(td, "a.cert.json")
+	certB := filepath.Join(td, "b.cert.json")
+	certC := filepath.Join(td, "c.cert.json")
+	emit(dirA, nil, certA)
+	emit(dirB, []string{certA}, certB)
+	emit(dirC, []string{certA, certB}, certC)
+
+	if _, d, err := loadUnit(mainPath, []string{certA, certB, certC}); err != nil || d != nil {
+		t.Fatalf("diamond dep consumer failed: err=%v diag=%+v", err, d)
+	}
+}
+
 // H3: All 5 checker soundness bugs must be rejected cleanly.
 func TestReviewH3CheckerSoundness(t *testing.T) {
 	cases := []struct {

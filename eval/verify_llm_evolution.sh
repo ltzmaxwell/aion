@@ -4,10 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PY="/Users/maxwell/miniconda3/envs/dl_env/bin/python3"
-if [ ! -x "$PY" ]; then
-    PY="$(command -v python3)"
-fi
+PY="${PYTHON:-$(command -v python3)}"
 
 echo "================================================================"
 echo " AION EVOLUTIONARY LLM SUITE (M71 - M76) FULL VERIFICATION GATE"
