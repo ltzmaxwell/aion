@@ -2663,6 +2663,13 @@ func (g *cgen) expr(e Expr) (string, string) {
 			}
 		}
 		ty := unify(lt, rt)
+		if ex.Op == "+" || ex.Op == "-" || ex.Op == "*" || ex.Op == "/" || ex.Op == "%" {
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+				ty = lt
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+				ty = rt
+			}
+		}
 		switch ex.Op {
 		case "+", "-", "*", "/", "%":
 			if ty == "flit" {
