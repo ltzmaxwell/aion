@@ -943,6 +943,8 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 				} else if method == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions") {
 					var sys_s str = "You are Aion, a concise, helpful AI assistant."
 					var usr_s str = "Hello!"
+					var hist_roles []str = make([]str, 0)
+					var hist_contents []str = make([]str, 0)
 					var max_toks i64 = 48
 					var want_stream bool = false
 					var want_json bool = false
@@ -958,7 +960,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 							ps, okps := pv.as_str()
 							if okps && len(ps) > 0 { usr_s = ps }
 						}
-						// Support standard OpenAI `messages: [{role, content}, ...]` array
+						// Support standard OpenAI multi-turn `messages: [{role, content}, ...]` array
 						mv, okm := jv.get("messages")
 						if okm && mv.is_array() {
 							var mi i64 = 0
@@ -970,8 +972,13 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 									if okr && okc {
 										rs, _ := rv.as_str()
 										cs, _ := cv.as_str()
-										if rs == "system" { sys_s = cs }
-										if rs == "user" { usr_s = cs }
+										if rs == "system" {
+											sys_s = cs
+										} else if (rs == "user" || rs == "assistant") && len(cs) > 0 {
+											push(mut hist_roles, rs)
+											push(mut hist_contents, cs)
+											if rs == "user" { usr_s = cs }
+										}
 									}
 								}
 								mi++
@@ -1004,7 +1011,17 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 					if want_json {
 						sys_s = sys_s + " Respond ONLY with a valid compact JSON object."
 					}
-					toks := llm.build_qwen3_chat_tokens(p2id, sys_s, usr_s)
+					var toks []i64 = make([]i64, 0)
+					if len(hist_roles) > 0 {
+						// Keep up to the last 8 turns so multi-turn chats fit cleanly in the 64-page KV pool
+						var start_t i64 = 0
+						if len(hist_roles) > 8 {
+							start_t = len(hist_roles) - 8
+						}
+						toks = llm.build_qwen3_multiturn_tokens(p2id, sys_s, hist_roles[start_t : len(hist_roles)], hist_contents[start_t : len(hist_contents)])
+					} else {
+						toks = llm.build_qwen3_chat_tokens(p2id, sys_s, usr_s)
+					}
 					need_pages := (len(toks) + max_toks + 15) / 16 + 2
 					if llm.kv_free_blocks(kv) < need_pages {
 						_ = llm.radix_evict_lru(mut rcache, mut kv, need_pages - llm.kv_free_blocks(kv))

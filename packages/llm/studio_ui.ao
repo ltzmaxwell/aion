@@ -171,11 +171,11 @@ func studio_ui_html(model_name str, n_layers i64, hidden i64, n_heads i64, n_kv 
 		"</div></div></div></section>" +
 		"<section id='view-api' class='view'><div class='page-scroll'><div class='page-inner'>" +
 		"<div class='page-head'><div><h2>OpenAI-Compatible API &amp; Open Muse Integration</h2><p>Drop-in local replacement for Ollama/vLLM — zero Python, zero API key, 100% compatible with Open Muse and OpenAI SDKs.</p></div></div>" +
-		"<div class='card'><h4 style='margin:0 0 8px'>Connect Open Muse (Personal AI)</h4><p class='muted' style='margin:0 0 10px'>In Open Muse → <b>Model Settings</b>, select <b>Local Qwen3-0.6B via aion-serve</b> and point to this server's URL:</p>" +
+		"<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'><h4 style='margin:0'>Connect Open Muse (Personal AI)</h4><button class='btn' onclick='copyEl(\"apiMuseUrl\",this)'>Copy URL</button></div><p class='muted' style='margin:0 0 10px'>In Open Muse → <b>Model Settings</b>, select <b>Local Qwen3-0.6B via aion-serve</b> and point to this server's URL:</p>" +
 		"<pre class='mono' id='apiMuseUrl' style='background:#090c12;padding:12px;border-radius:10px;border:1px solid var(--border);margin:0'></pre></div>" +
-		"<div class='card'><h4 style='margin:0 0 8px'>Streaming Chat Completion (curl)</h4>" +
+		"<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'><h4 style='margin:0'>Streaming Chat Completion (curl)</h4><button class='btn' onclick='copyEl(\"apiCurl\",this)'>Copy</button></div>" +
 		"<pre class='mono' id='apiCurl' style='background:#090c12;padding:12px;border-radius:10px;border:1px solid var(--border);margin:0;white-space:pre-wrap'></pre></div>" +
-		"<div class='card'><h4 style='margin:0 0 8px'>Constrained JSON Mode (100% RFC-8259 Valid)</h4>" +
+		"<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'><h4 style='margin:0'>Constrained JSON Mode (100% RFC-8259 Valid)</h4><button class='btn' onclick='copyEl(\"apiJsonCurl\",this)'>Copy</button></div>" +
 		"<pre class='mono' id='apiJsonCurl' style='background:#090c12;padding:12px;border-radius:10px;border:1px solid var(--border);margin:0;white-space:pre-wrap'></pre></div>" +
 		"</div></div></section>" +
 		"</div>" +
@@ -219,9 +219,9 @@ func studio_ui_html(model_name str, n_layers i64, hidden i64, n_heads i64, n_kv 
 		"if(m.meta){html+=`<div class='meta-pill'>${esc(m.meta)}</div>`;}}}" +
 		"el.innerHTML=html;sc.scrollTop=sc.scrollHeight;}" +
 		"async function sendText(text){const p=String(text||'').trim();if(!p||BUSY)return;showErr('');SHOW_HOME=false;if(VIEW!=='chat')setView('chat');document.getElementById('topTitle').textContent='Aion Chat';BUSY=true;document.getElementById('sendBtn').disabled=true;" +
-		"MSGS.push({role:'user',content:p});const am={role:'assistant',content:'',streaming:true,json:JSON_MODE,meta:''};MSGS.push(am);renderChat();" +
+		"MSGS.push({role:'user',content:p});const apiMsgs=[{role:'system',content:document.getElementById('sysPrompt').value}];for(const m of MSGS.slice(-8)){if(m.content)apiMsgs.push({role:m.role,content:m.content});}const am={role:'assistant',content:'',streaming:true,json:JSON_MODE,meta:''};MSGS.push(am);renderChat();" +
 		"const t0=performance.now();let tFirst=0,toks=0,cachedPref=0;" +
-		"try{const res=await fetch('/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({system:document.getElementById('sysPrompt').value,prompt:p,max_tokens:parseInt(document.getElementById('maxToks').value||'64'),stream:true,json_mode:JSON_MODE})});" +
+		"try{const res=await fetch('/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:apiMsgs,max_tokens:parseInt(document.getElementById('maxToks').value||'64'),stream:true,json_mode:JSON_MODE})});" +
 		"const reader=res.body.getReader();const dec=new TextDecoder();let buf='';" +
 		"while(true){const{done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});const parts=buf.split('\\n\\n');buf=parts.pop();" +
 		"for(const part of parts){if(!part.startsWith('data: '))continue;const d=part.slice(6).trim();if(d==='[DONE]')continue;" +
@@ -254,6 +254,7 @@ func studio_ui_html(model_name str, n_layers i64, hidden i64, n_heads i64, n_kv 
 		"document.getElementById('kvHits').textContent=h.radix_hit_tokens;document.getElementById('kvCached').textContent=h.radix_cached_blocks+' / 64';document.getElementById('kvFree').textContent=h.free_kv_blocks+' / 64';document.getElementById('kvBackend').textContent=h.backend;" +
 		"let cells='';for(let i=0;i<64;i++){cells+=`<div class='kv-cell ${i<h.radix_cached_blocks?'cached':''}' title='Block #${i}'></div>`;}document.getElementById('kvGrid').innerHTML=cells;}catch{}}" +
 		"async function clearRadixCache(){await fetch('/v1/cache/clear',{method:'POST'});refreshHealth();}" +
+		"function copyEl(id,btn){const t=document.getElementById(id).textContent;navigator.clipboard&&navigator.clipboard.writeText(t);const old=btn.textContent;btn.textContent='Copied ✓';setTimeout(()=>{btn.textContent=old;},1200);}" +
 		"const base=location.origin;document.getElementById('apiMuseUrl').textContent=base+'/v1/chat/completions';" +
 		"document.getElementById('apiCurl').textContent=`curl -N ${base}/v1/chat/completions \\\\\\n  -H \"Content-Type: application/json\" \\\\\\n  -d '{\"model\":\"" + model_name + "\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 6*7?\"}],\"stream\":true}'`;" +
 		"document.getElementById('apiJsonCurl').textContent=`curl ${base}/v1/chat/completions \\\\\\n  -H \"Content-Type: application/json\" \\\\\\n  -d '{\"prompt\":\"Return JSON with verdict and reason\",\"response_format\":{\"type\":\"json_object\"},\"max_tokens\":64}'`;" +
