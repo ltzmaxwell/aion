@@ -116,6 +116,10 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 	}{
 		{"fail_mem_2_3_slice_alloc_overflow.ao", "slice allocation size overflow"},
 		{"fail_mem_2_3_chan_alloc_overflow.ao", "channel allocation size overflow"},
+		{"fail_mem_2_5_double_thread_join.ao", "invalid or already-joined thread handle"},
+		{"fail_mem_2_5_forged_thread_handle.ao", "invalid or already-joined thread handle"},
+		{"fail_mem_2_5_chan_uaf.ao", "invalid or freed channel handle"},
+		{"fail_mem_2_5_forged_mutex_handle.ao", "invalid or freed mutex handle"},
 	}
 	for _, tc := range runtimeTraps {
 		t.Run(tc.file, func(t *testing.T) {

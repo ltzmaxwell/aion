@@ -1,0 +1,8 @@
+// Regression test for Task 2.5 (mem/t/h2.ao):
+// Passing a forged integer handle to thread_join must trap cleanly instead of SEGV.
+package main
+
+func main() i64 {
+    _ = thread_join(4096)
+    return 0
+}

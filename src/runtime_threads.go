@@ -200,30 +200,161 @@ static int64_t aion_sleep_ms(int64_t ms) {
 }
 #endif // !AION_SIM_MODE
 
+#define AION_HTAG_MUTEX  0x21ULL
+#define AION_HTAG_CHAN   0x31ULL
+#define AION_HTAG_THREAD 0x41ULL
+
+typedef struct {
+    void* ptr;
+    uint32_t gen;
+    uint32_t refcnt;
+    int closing;
+} AionHandleSlot;
+
+typedef struct {
+    pthread_mutex_t mu;
+    AionHandleSlot* slots;
+    size_t len;
+    size_t cap;
+} AionHandleTable;
+
+static AionHandleTable aion_ht_mutex  = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 };
+static AionHandleTable aion_ht_chan   = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 };
+static AionHandleTable aion_ht_thread = { PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0 };
+
+static inline int64_t aion_ht_pack(uint64_t tag, uint32_t gen, size_t idx) {
+    return (int64_t)((tag << 56) | (((uint64_t)(gen & 0xFFFFFFU)) << 32) | ((uint64_t)(idx + 1) & 0xFFFFFFFFULL));
+}
+
+static inline int aion_ht_unpack(int64_t handle, uint64_t want_tag, uint32_t* out_gen, size_t* out_idx) {
+    uint64_t u = (uint64_t)handle;
+    uint64_t tag = u >> 56;
+    uint32_t gen = (uint32_t)((u >> 32) & 0xFFFFFFU);
+    uint64_t idx1 = u & 0xFFFFFFFFULL;
+    if (tag != want_tag || gen == 0 || idx1 == 0) return 0;
+    *out_gen = gen;
+    *out_idx = (size_t)(idx1 - 1);
+    return 1;
+}
+
+static inline uint32_t aion_ht_next_gen(uint32_t g) {
+    g = (g + 1U) & 0xFFFFFFU;
+    return g == 0 ? 1U : g;
+}
+
+static int64_t aion_ht_insert(AionHandleTable* t, uint64_t tag, void* ptr) {
+    pthread_mutex_lock(&t->mu);
+    size_t idx = t->len;
+    for (size_t i = 0; i < t->len; i++) {
+        if (t->slots[i].ptr == NULL && t->slots[i].refcnt == 0) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == t->len) {
+        if (t->len >= t->cap) {
+            size_t new_cap = t->cap ? t->cap * 2 : 16;
+            t->slots = (AionHandleSlot*)aion_xrealloc(t->slots, new_cap * sizeof(AionHandleSlot));
+            t->cap = new_cap;
+        }
+        t->slots[idx].gen = 1U;
+        t->len++;
+    }
+    t->slots[idx].ptr = ptr;
+    t->slots[idx].refcnt = 0;
+    t->slots[idx].closing = 0;
+    uint32_t gen = t->slots[idx].gen;
+    pthread_mutex_unlock(&t->mu);
+    return aion_ht_pack(tag, gen, idx);
+}
+
+static void* aion_ht_acquire(AionHandleTable* t, uint64_t tag, int64_t handle, const char* kind) {
+    uint32_t gen = 0;
+    size_t idx = 0;
+    if (!aion_ht_unpack(handle, tag, &gen, &idx)) {
+        aion_fail(kind);
+    }
+    pthread_mutex_lock(&t->mu);
+    if (idx >= t->len || t->slots[idx].gen != gen || t->slots[idx].ptr == NULL || t->slots[idx].closing) {
+        pthread_mutex_unlock(&t->mu);
+        aion_fail(kind);
+    }
+    t->slots[idx].refcnt++;
+    void* p = t->slots[idx].ptr;
+    pthread_mutex_unlock(&t->mu);
+    return p;
+}
+
+static void aion_ht_release(AionHandleTable* t, int64_t handle, void (*destroy_fn)(void*)) {
+    size_t idx = (size_t)(((uint64_t)handle & 0xFFFFFFFFULL) - 1);
+    void* to_destroy = NULL;
+    pthread_mutex_lock(&t->mu);
+    if (idx < t->len && t->slots[idx].refcnt > 0) {
+        t->slots[idx].refcnt--;
+        if (t->slots[idx].closing && t->slots[idx].refcnt == 0 && t->slots[idx].ptr != NULL) {
+            to_destroy = t->slots[idx].ptr;
+            t->slots[idx].ptr = NULL;
+        }
+    }
+    pthread_mutex_unlock(&t->mu);
+    if (to_destroy && destroy_fn) destroy_fn(to_destroy);
+}
+
+static void* aion_ht_remove(AionHandleTable* t, uint64_t tag, int64_t handle, const char* kind, int* deferred) {
+    uint32_t gen = 0;
+    size_t idx = 0;
+    if (!aion_ht_unpack(handle, tag, &gen, &idx)) {
+        aion_fail(kind);
+    }
+    pthread_mutex_lock(&t->mu);
+    if (idx >= t->len || t->slots[idx].gen != gen || t->slots[idx].ptr == NULL || t->slots[idx].closing) {
+        pthread_mutex_unlock(&t->mu);
+        aion_fail(kind);
+    }
+    t->slots[idx].closing = 1;
+    t->slots[idx].gen = aion_ht_next_gen(t->slots[idx].gen);
+    void* p = NULL;
+    if (t->slots[idx].refcnt == 0) {
+        p = t->slots[idx].ptr;
+        t->slots[idx].ptr = NULL;
+        if (deferred) *deferred = 0;
+    } else {
+        if (deferred) *deferred = 1;
+    }
+    pthread_mutex_unlock(&t->mu);
+    return p;
+}
+
+static void aion_mutex_destroy_ptr(void* raw) {
+    pthread_mutex_t* m = (pthread_mutex_t*)raw;
+    pthread_mutex_destroy(m);
+    free(m);
+}
+
 static int64_t aion_mutex_new(void) {
-    pthread_mutex_t* m = (pthread_mutex_t*)malloc(sizeof(pthread_mutex_t));
+    pthread_mutex_t* m = (pthread_mutex_t*)aion_xmalloc(sizeof(pthread_mutex_t));
     pthread_mutex_init(m, NULL);
-    return (int64_t)(intptr_t)m;
+    return aion_ht_insert(&aion_ht_mutex, AION_HTAG_MUTEX, m);
 }
 
 static int64_t aion_mutex_lock(int64_t id) {
-    pthread_mutex_t* m = (pthread_mutex_t*)(intptr_t)id;
-    if (m) pthread_mutex_lock(m);
+    pthread_mutex_t* m = (pthread_mutex_t*)aion_ht_acquire(&aion_ht_mutex, AION_HTAG_MUTEX, id, "invalid or freed mutex handle");
+    pthread_mutex_lock(m);
+    aion_ht_release(&aion_ht_mutex, id, aion_mutex_destroy_ptr);
     return 0;
 }
 
 static int64_t aion_mutex_unlock(int64_t id) {
-    pthread_mutex_t* m = (pthread_mutex_t*)(intptr_t)id;
-    if (m) pthread_mutex_unlock(m);
+    pthread_mutex_t* m = (pthread_mutex_t*)aion_ht_acquire(&aion_ht_mutex, AION_HTAG_MUTEX, id, "invalid or freed mutex handle");
+    pthread_mutex_unlock(m);
+    aion_ht_release(&aion_ht_mutex, id, aion_mutex_destroy_ptr);
     return 0;
 }
 
 static int64_t aion_mutex_free(int64_t id) {
-    pthread_mutex_t* m = (pthread_mutex_t*)(intptr_t)id;
-    if (m) {
-        pthread_mutex_destroy(m);
-        free(m);
-    }
+    int deferred = 0;
+    void* raw = aion_ht_remove(&aion_ht_mutex, AION_HTAG_MUTEX, id, "invalid or already-freed mutex handle", &deferred);
+    if (!deferred && raw) aion_mutex_destroy_ptr(raw);
     return 0;
 }
 
@@ -239,75 +370,8 @@ typedef struct {
     int closed;
 } AionChanStr;
 
-static int64_t aion_chan_new(int64_t cap) {
-    if (cap <= 0) cap = 1;
-    AionChanStr* ch = (AionChanStr*)malloc(sizeof(AionChanStr));
-    pthread_mutex_init(&ch->mu, NULL);
-    pthread_cond_init(&ch->not_empty, NULL);
-    pthread_cond_init(&ch->not_full, NULL);
-    size_t buf_bytes = aion_checked_mul_size(cap, sizeof(AionStr), "channel allocation size overflow");
-    ch->buf = (AionStr*)aion_xmalloc(buf_bytes);
-    ch->cap = cap;
-    ch->head = 0;
-    ch->tail = 0;
-    ch->count = 0;
-    ch->closed = 0;
-    return (int64_t)(intptr_t)ch;
-}
-
-static int64_t aion_chan_send_str(int64_t id, AionStr msg) {
-    AionChanStr* ch = (AionChanStr*)(intptr_t)id;
-    if (!ch) return -1;
-    pthread_mutex_lock(&ch->mu);
-    while (ch->count == ch->cap && !ch->closed) {
-        pthread_cond_wait(&ch->not_full, &ch->mu);
-    }
-    if (ch->closed) {
-        pthread_mutex_unlock(&ch->mu);
-        return -1;
-    }
-    aion_str_inc(msg);
-    ch->buf[ch->tail] = msg;
-    ch->tail = (ch->tail + 1) % ch->cap;
-    ch->count++;
-    pthread_cond_signal(&ch->not_empty);
-    pthread_mutex_unlock(&ch->mu);
-    return 0;
-}
-
-static AionStr aion_chan_recv_str(int64_t id) {
-    AionChanStr* ch = (AionChanStr*)(intptr_t)id;
-    if (!ch) return aion_str_lit("");
-    pthread_mutex_lock(&ch->mu);
-    while (ch->count == 0 && !ch->closed) {
-        pthread_cond_wait(&ch->not_empty, &ch->mu);
-    }
-    if (ch->count == 0) {
-        pthread_mutex_unlock(&ch->mu);
-        return aion_str_lit("");
-    }
-    AionStr msg = ch->buf[ch->head];
-    ch->head = (ch->head + 1) % ch->cap;
-    ch->count--;
-    pthread_cond_signal(&ch->not_full);
-    pthread_mutex_unlock(&ch->mu);
-    return msg;
-}
-
-static int64_t aion_chan_close(int64_t id) {
-    AionChanStr* ch = (AionChanStr*)(intptr_t)id;
-    if (!ch) return 0;
-    pthread_mutex_lock(&ch->mu);
-    ch->closed = 1;
-    pthread_cond_broadcast(&ch->not_empty);
-    pthread_cond_broadcast(&ch->not_full);
-    pthread_mutex_unlock(&ch->mu);
-    return 0;
-}
-
-static int64_t aion_chan_free(int64_t id) {
-    AionChanStr* ch = (AionChanStr*)(intptr_t)id;
-    if (!ch) return 0;
+static void aion_chan_destroy_ptr(void* raw) {
+    AionChanStr* ch = (AionChanStr*)raw;
     pthread_mutex_lock(&ch->mu);
     while (ch->count > 0) {
         aion_str_dec(ch->buf[ch->head]);
@@ -320,6 +384,80 @@ static int64_t aion_chan_free(int64_t id) {
     pthread_cond_destroy(&ch->not_full);
     pthread_mutex_destroy(&ch->mu);
     free(ch);
+}
+
+static int64_t aion_chan_new(int64_t cap) {
+    if (cap <= 0) cap = 1;
+    AionChanStr* ch = (AionChanStr*)aion_xmalloc(sizeof(AionChanStr));
+    pthread_mutex_init(&ch->mu, NULL);
+    pthread_cond_init(&ch->not_empty, NULL);
+    pthread_cond_init(&ch->not_full, NULL);
+    size_t buf_bytes = aion_checked_mul_size(cap, sizeof(AionStr), "channel allocation size overflow");
+    ch->buf = (AionStr*)aion_xmalloc(buf_bytes);
+    ch->cap = cap;
+    ch->head = 0;
+    ch->tail = 0;
+    ch->count = 0;
+    ch->closed = 0;
+    return aion_ht_insert(&aion_ht_chan, AION_HTAG_CHAN, ch);
+}
+
+static int64_t aion_chan_send_str(int64_t id, AionStr msg) {
+    AionChanStr* ch = (AionChanStr*)aion_ht_acquire(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or freed channel handle");
+    pthread_mutex_lock(&ch->mu);
+    while (ch->count == ch->cap && !ch->closed) {
+        pthread_cond_wait(&ch->not_full, &ch->mu);
+    }
+    if (ch->closed) {
+        pthread_mutex_unlock(&ch->mu);
+        aion_ht_release(&aion_ht_chan, id, aion_chan_destroy_ptr);
+        return -1;
+    }
+    aion_str_inc(msg);
+    ch->buf[ch->tail] = msg;
+    ch->tail = (ch->tail + 1) % ch->cap;
+    ch->count++;
+    pthread_cond_signal(&ch->not_empty);
+    pthread_mutex_unlock(&ch->mu);
+    aion_ht_release(&aion_ht_chan, id, aion_chan_destroy_ptr);
+    return 0;
+}
+
+static AionStr aion_chan_recv_str(int64_t id) {
+    AionChanStr* ch = (AionChanStr*)aion_ht_acquire(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or freed channel handle");
+    pthread_mutex_lock(&ch->mu);
+    while (ch->count == 0 && !ch->closed) {
+        pthread_cond_wait(&ch->not_empty, &ch->mu);
+    }
+    if (ch->count == 0) {
+        pthread_mutex_unlock(&ch->mu);
+        aion_ht_release(&aion_ht_chan, id, aion_chan_destroy_ptr);
+        return aion_str_lit("");
+    }
+    AionStr msg = ch->buf[ch->head];
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->count--;
+    pthread_cond_signal(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    aion_ht_release(&aion_ht_chan, id, aion_chan_destroy_ptr);
+    return msg;
+}
+
+static int64_t aion_chan_close(int64_t id) {
+    AionChanStr* ch = (AionChanStr*)aion_ht_acquire(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or freed channel handle");
+    pthread_mutex_lock(&ch->mu);
+    ch->closed = 1;
+    pthread_cond_broadcast(&ch->not_empty);
+    pthread_cond_broadcast(&ch->not_full);
+    pthread_mutex_unlock(&ch->mu);
+    aion_ht_release(&aion_ht_chan, id, aion_chan_destroy_ptr);
+    return 0;
+}
+
+static int64_t aion_chan_free(int64_t id) {
+    int deferred = 0;
+    void* raw = aion_ht_remove(&aion_ht_chan, AION_HTAG_CHAN, id, "invalid or already-freed channel handle", &deferred);
+    if (!deferred && raw) aion_chan_destroy_ptr(raw);
     return 0;
 }
 
@@ -342,7 +480,7 @@ static void* aion_thread_trampoline(void* raw) {
 }
 
 static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(void*), void (*dec)(void*)) {
-    AionThreadArg* a = (AionThreadArg*)malloc(sizeof(AionThreadArg));
+    AionThreadArg* a = (AionThreadArg*)aion_xmalloc(sizeof(AionThreadArg));
     a->fn = fn;
     a->env = env;
     a->dec = dec;
@@ -353,14 +491,15 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
     if (pthread_create(&a->tid, NULL, aion_thread_trampoline, a) != 0) {
         if (env != NULL && dec != NULL) dec(env);
         free(a);
-        return 0;
+        aion_fail("thread_spawn failed");
     }
-    return (int64_t)(intptr_t)a;
+    return aion_ht_insert(&aion_ht_thread, AION_HTAG_THREAD, a);
 }
 
 static int64_t aion_thread_join(int64_t handle) {
-    AionThreadArg* a = (AionThreadArg*)(intptr_t)handle;
-    if (!a) return -1;
+    int deferred = 0;
+    AionThreadArg* a = (AionThreadArg*)aion_ht_remove(&aion_ht_thread, AION_HTAG_THREAD, handle, "invalid or already-joined thread handle", &deferred);
+    if (!a) aion_fail("invalid or already-joined thread handle");
     pthread_join(a->tid, NULL);
     int64_t r = a->result;
     free(a);
