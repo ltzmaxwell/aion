@@ -37,6 +37,11 @@ jobs:
       - name: Run Go compiler & runtime tests
         run: go test -C src -count=1 ./...
 
+      - name: Verify OS-level sandbox kernel confinement & demo
+        run: |
+          go test -C src -count=1 -v -run TestSandboxTask33OSConfinementAndRedTeam .
+          bash scripts/demo_sandbox.sh
+
       - name: Run Aion stdlib tests (zero Perceus RC leaks)
         run: make test-stdlib
 

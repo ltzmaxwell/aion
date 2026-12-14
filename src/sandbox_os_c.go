@@ -103,6 +103,7 @@ static void aion_sandbox_linux_landlock(void) {
 #ifdef AION_SANDBOX_ALLOW_EXEC
     aion_ll_allow_path(rfd, "/bin", lib_access);
     aion_ll_allow_path(rfd, "/usr/bin", lib_access);
+    aion_ll_allow_path(rfd, "/etc/ld.so.cache", AION_LL_FS_READ_FILE);
 #endif
 #ifdef AION_SANDBOX_DIR_ROOT
 #if defined(AION_SANDBOX_DIR_RO) && AION_SANDBOX_DIR_RO == 0
