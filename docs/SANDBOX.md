@@ -1,8 +1,8 @@
-# Aion Capability Sandbox & MCP Server (`aionc sandbox` / `aionc mcp-sandbox`) — Experimental
+# Aion Capability Sandbox & MCP Server (`aionc sandbox` / `aionc mcp-sandbox`)
 
-> **Warning (Experimental — Not for Untrusted Code):** `aionc sandbox` currently enforces compile-time capability policies, `openat(O_NOFOLLOW)` directory scoping, Perceus memory caps, and process timeouts, but does **not** yet apply OS-level confinement (seccomp on Linux, Seatbelt on macOS) and has not undergone an external security audit. Do **not** use it to run untrusted or adversarial code in production.
+> **Security Status (Pre-Audit):** `aionc sandbox` and `aionc mcp-sandbox` enforce three layers of defense-in-depth — compile-time capability policies with a fail-closed pure-builtin allowlist, hardened runtime handles (`openat(O_NOFOLLOW)`, pinned `root_fd`, generational `Dir`/`Net` fd tables, Perceus memory caps), and OS-level kernel confinement (default-deny Seatbelt on macOS; `PR_SET_NO_NEW_PRIVS` + Landlock LSM + `seccomp-bpf` on Linux; POSIX `setrlimit` + process-group `SIGKILL` tree kill on both). However, the sandbox has **not yet undergone an external third-party security audit** — do not rely on it as the sole isolation boundary for hostile multi-tenant workloads without an additional VM/container perimeter.
 
-Aion enforces capability tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`, `GPU`) at **compile time** and pairs them with kernel-enforced `openat(O_NOFOLLOW)` directory sandboxing, Perceus memory caps, wall-clock supervision, and concrete SMT counterexamples — inside one zero-dependency native binary (`./bin/aionc`).
+Aion enforces capability tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`, `GPU`, `Exec`) at **compile time** and pairs them with pinned `openat(O_NOFOLLOW)` directory sandboxing, generational `Dir`/`Net` fd tables, Perceus memory caps, OS-level kernel confinement, wall-clock process-group supervision, and concrete SMT counterexamples — inside one zero-dependency native binary (`./bin/aionc`).
 
 ---
 
@@ -99,6 +99,7 @@ Every `aionc sandbox --json` invocation returns a single machine-readable object
   "ok": true,
   "stage": "run",
   "exit_code": 0,
+  "os_confinement": "macos-seatbelt+rlimit+pgid",
   "stdout": "HELLO FROM ZERO-DOCKER SANDBOX\n",
   "stderr": "",
   "leaks": 0,
@@ -122,13 +123,19 @@ When a policy violation or proof failure occurs (`ok: false`), `stage` is `"chec
 
 ## Defense-in-Depth Security Matrix
 
-| Attack Vector | Layer 1 (Compile-Time) | Layer 2 (Runtime) |
-| :--- | :--- | :--- |
-| Unauthorized network (`os.net()`, `import "std/net"`) | `E108_SANDBOX_CAP_DENIED` (0 ms) | `AION_SANDBOX_NET_ALLOW` destination check |
-| Host file read (`os.dir("/etc")`, `../../.ssh`) | `E108_SANDBOX_CAP_DENIED` if `dir` denied | Root pinned to `--dir`; `..` and `/` trapped |
-| Symlink escape inside `--dir` | — | Kernel `openat(..., O_NOFOLLOW)` traps `ELOOP` |
-| Write on `--dir-ro` | `E108_SANDBOX_CAP_DENIED` on `write_*` | `AionCapDir.readonly == 1` traps |
-| Host secrets via env (`os.env("AWS_SECRET")`) | `E108_SANDBOX_CAP_DENIED` | Child spawned with empty `Env: []string{}` |
-| C FFI / shell escape (`extern "C"`) | `E107_CAPABILITY_MISSING` | Never emitted to C |
-| OOM / allocation bomb | — | Perceus `aion_live_bytes > AION_MAX_MEM_BYTES` (`exit 98`) |
-| Infinite loop / hang | — | Supervisor kills process at `--timeout-ms` (`exit 124`) |
+| Attack Vector | Layer 1 (Compile-Time) | Layer 2 (Aion Runtime) | Layer 3 (OS Kernel Confinement) |
+| :--- | :--- | :--- | :--- |
+| Unauthorized network (`os.net()`, `import "std/net"`, UDP/DNS exfil) | `E108_SANDBOX_CAP_DENIED` (0 ms) | `AION_SANDBOX_NET_ALLOW` on TCP, UDP, and `lookup_host`; Unix sockets denied | Default-deny Seatbelt `network*` (macOS) / `seccomp-bpf` denies socket syscalls (Linux) |
+| Host file read (`os.dir("/etc")`, `../../.ssh`) | `E108_SANDBOX_CAP_DENIED` if `dir` denied | Pinned `O_DIRECTORY\|O_NOFOLLOW\|O_CLOEXEC` `root_fd`; `..` and `/` trapped | Seatbelt allows `file-read*` only inside `--dir` (macOS) / Landlock LSM + `seccomp-bpf` (Linux) |
+| Symlink escape inside `--dir` | — | Kernel `openat(..., O_NOFOLLOW)` traps `ELOOP` | OS kernel blocks reads/writes outside canonical `--dir` |
+| Forged / foreign / closed fd (`d.fd_read(0, ...)`, `n.read(1, ...)`) | — | Generational `Dir`-bound and `Net` handle tables trap on forgery, cross-`Dir`, or UAF | `RLIMIT_NOFILE=128` + `O_CLOEXEC`/`FD_CLOEXEC` |
+| Write on `--dir-ro` | `E108_SANDBOX_CAP_DENIED` on `write_*`/`fd_write` | `AionCapDir.readonly == 1` & read-only fd flag trap | Seatbelt omits `file-write*` (macOS) / Landlock RO + `seccomp-bpf` + `RLIMIT_FSIZE=0` |
+| Unlisted ambient builtin (`flush_stdout`, raw `chan_close(i64)`) | Fail-closed explicit pure/object-cap allowlist (`E107`) | Runtime C `#ifdef AION_SANDBOX_MODE` guards | Kernel syscall confinement |
+| Local / traversal imports (`import "../../..."`, `AION_STDLIB`) | Fixed-root `std/*`-only import resolver (`E108`), ignores `AION_STDLIB`/`aion.mod` | Build cache disabled; private `0700` C build dir | — |
+| Host secrets via env (`os.env("AWS_SECRET")`) | `E108_SANDBOX_CAP_DENIED` | Child spawned with empty `Env: []string{}` + C guard | — |
+| C FFI / subprocess / signal escape (`extern "C"`, `os.exec()`, `os.trap_shutdown()`) | `E107` / `E108` rejected at compile time | `Exec` and `sig_trap_shutdown` C guards trap | Seatbelt denies `process-fork` (macOS) / `seccomp-bpf` denies `execve`/`fork`/`clone` (Linux) |
+| OOM / `mmap_bytes` bomb | — | Perceus `aion_live_bytes > AION_MAX_MEM_BYTES` (`exit 98`), including `mmap_bytes` & net buffers | Linux `RLIMIT_AS`; `RLIMIT_CORE=0` on both |
+| Infinite loop / orphaned grandchild | — | Wall-clock supervisor (`exit 124`) | `Setpgid` process-group `SIGKILL(-pid)` tree kill + `RLIMIT_CPU` |
+| MCP server DoS (oversized JSON/source/flags) | Strict policy-flag parser rejects unknown flags | Bounded 2 MiB JSON-RPC line, 1 MiB source, 128 args caps | — |
+
+> **Platform verification note:** On macOS, Seatbelt (`sandbox-exec` with `dyld-support.sb` only — never `system.sb`), `setrlimit`, and `Setpgid` grandchild kill are verified by automated tests including raw C kernel escape probes (`src/sandbox_os_unix_test.go`). On Linux, `PR_SET_NO_NEW_PRIVS`, Landlock LSM (gracefully skipped on kernels without Landlock), `seccomp-bpf` (`x86_64`/`aarch64`), `setrlimit`, and `Setpgid` are implemented in `src/sandbox_os_c.go` / `src/sandbox_os_unix.go` and verified on Linux CI hosts.
