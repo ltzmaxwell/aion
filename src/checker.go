@@ -45,31 +45,55 @@ func hasOSMain(f *File) bool {
 	return false
 }
 
-// isImpureBuiltin returns true for ambient side-effecting builtins forbidden inside @pure
-// functions and strict-capability modules.
-func isImpureBuiltin(name string) bool {
-	if strings.HasPrefix(name, "file_") || strings.HasPrefix(name, "dir_") ||
-		strings.HasPrefix(name, "tcp_") || strings.HasPrefix(name, "time_") ||
-		strings.HasPrefix(name, "sleep_") || strings.HasPrefix(name, "thread_") ||
-		strings.HasPrefix(name, "mutex_") || strings.HasPrefix(name, "chan_") ||
-		strings.HasPrefix(name, "sig_") || strings.HasPrefix(name, "env_") ||
-		strings.HasPrefix(name, "csprng_") ||
-		strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "args_") {
+// isPureBuiltin reports whether name is an explicitly allowlisted pure builtin
+// with no ambient OS, IO, or concurrency side effects.
+func isPureBuiltin(name string) bool {
+	if strings.HasPrefix(name, "make_slice_") || strings.HasPrefix(name, "make_map:") {
+		return true
+	}
+	switch name {
+	case "new", "is_nil", "len", "append", "push",
+		"slice_u8", "slice_i64", "slice_f32", "slice_str",
+		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
+		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+		"wrap_add", "wrap_sub", "wrap_mul",
+		"rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
+		"f32_to_bits", "f32_from_bits", "f64_to_bits", "f64_from_bits",
+		"f64_to_str", "str_to_f64", "f64_is_nan", "f64_is_inf", "f64_nan", "f64_inf",
+		"str_cmp", "str_eq", "str_concat", "str_slice", "str_find", "str_byte",
+		"i64_to_str", "str_to_i64", "str_to_bytes", "bytes_to_str",
+		"sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
+		"assert", "proof_assert", "old", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll":
 		return true
 	}
 	return false
 }
 
-// isAmbientImpureBuiltin returns true for ambient side-effecting builtins forbidden in
-// `--strict-caps` mode. Typed operations on already-held `Chan[T]` / `Mutex[T]` handles
-// are object-capability operations and are allowed when the handle is passed explicitly.
-func isAmbientImpureBuiltin(name string) bool {
+// isObjectCapBuiltin reports whether name is a typed object-capability operation on
+// `Chan[T]` or `Mutex[T]` handles. Allowed in `--strict-caps` / sandbox mode (no ambient
+// OS authority), disallowed in `@pure` / `@kernel`.
+func isObjectCapBuiltin(name string) bool {
+	if strings.HasPrefix(name, "make_chan:") || strings.HasPrefix(name, "make_mutex:") {
+		return true
+	}
 	switch name {
 	case "chan_send", "chan_try_send", "chan_recv", "chan_try_recv", "chan_recv_timeout",
 		"chan_close", "chan_len", "chan_select", "mutex_get", "mutex_set":
-		return false
+		return true
 	}
-	return isImpureBuiltin(name)
+	return false
+}
+
+// isImpureBuiltin fails closed: any builtin not in the explicit pure allowlist is
+// treated as impure inside `@pure` and `@kernel` functions.
+func isImpureBuiltin(name string) bool {
+	return !isPureBuiltin(name)
+}
+
+// isAmbientImpureBuiltin fails closed: any builtin that is neither explicitly pure
+// nor a typed object-capability builtin is forbidden in `--strict-caps` and sandbox mode.
+func isAmbientImpureBuiltin(name string) bool {
+	return !isPureBuiltin(name) && !isObjectCapBuiltin(name)
 }
 
 // typeContainsCap reports whether ty is a capability handle or a struct containing one.
@@ -207,16 +231,6 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 				if fn != root && originSpan.Line > 0 {
 					sp = originSpan
 				}
-				if isImpureBuiltin(ce.Callee) {
-					found = &Diagnostic{
-						ErrorCode:     "E106_IMPURE_EFFECT",
-						File:          c.file,
-						Span:          sp,
-						Message:       fmt.Sprintf("@%s function %q cannot perform side effect via %q", root.Attr, root.Name, ce.Callee),
-						SuggestedEdit: "remove the side-effecting call or drop `@" + root.Attr + "` from the function signature",
-					}
-					return
-				}
 				if callee, ok := c.funcs[ce.Callee]; ok {
 					if callee.ExternABI != "" {
 						found = &Diagnostic{
@@ -233,10 +247,18 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 					}
 					return
 				}
-				// Check dot-calls: capability methods, interface methods, and struct methods.
+				// Check dot-calls: enum constructors, capability methods, interface methods, and struct methods.
 				if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
 					recv := ce.Callee[:dot]
 					meth := ce.Callee[dot+1:]
+					if _, isEnum := c.enums[recv]; isEnum {
+						return
+					}
+					if lastDot := strings.LastIndexByte(ce.Callee, '.'); lastDot > 0 {
+						if _, isEnum := c.enums[ce.Callee[:lastDot]]; isEnum {
+							return
+						}
+					}
 					if rty, ok := localTypes[recv]; ok {
 						if isCapType(rty.Name) {
 							found = &Diagnostic{
@@ -266,6 +288,16 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 						if !ok2 && rty.Name == "Ref" {
 							mfn, ok2 = c.funcs[rty.DType+"."+meth]
 						}
+						if !ok2 {
+							suffix := "." + target
+							for fnName, cand := range c.funcs {
+								if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
+									mfn = cand
+									ok2 = true
+									break
+								}
+							}
+						}
 						if ok2 {
 							if d := walk(mfn, sp); d != nil {
 								found = d
@@ -282,6 +314,16 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 						Span:          sp,
 						Message:       fmt.Sprintf("@%s function %q cannot invoke indirect function value %q", root.Attr, root.Name, ce.Callee),
 						SuggestedEdit: "call a concrete pure function directly or drop `@" + root.Attr + "`",
+					}
+					return
+				}
+				if isImpureBuiltin(ce.Callee) {
+					found = &Diagnostic{
+						ErrorCode:     "E106_IMPURE_EFFECT",
+						File:          c.file,
+						Span:          sp,
+						Message:       fmt.Sprintf("@%s function %q cannot perform side effect via %q", root.Attr, root.Name, ce.Callee),
+						SuggestedEdit: "remove the side-effecting call or drop `@" + root.Attr + "` from the function signature",
 					}
 					return
 				}
@@ -382,9 +424,28 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			if !fn.Imported || fn.ExternABI != "" || !reachable[fn.Name] {
 				continue
 			}
+			localNames := collectFnLocalNames(fn)
 			var found *Diagnostic
 			walkCalls(fn.Body, func(ce *CallExpr) {
 				if found != nil {
+					return
+				}
+				if callee, ok := c.funcs[ce.Callee]; ok {
+					if callee.ExternABI != "" {
+						found = &Diagnostic{
+							ErrorCode:     "E107_CAPABILITY_MISSING",
+							File:          c.file,
+							Span:          ce.Span,
+							Message:       fmt.Sprintf("imported function %q calls extern %q function %q in strict capability mode", fn.Name, callee.ExternABI, callee.Name),
+							SuggestedEdit: "remove ambient FFI calls from strict-capability packages",
+						}
+					}
+					return
+				}
+				if strings.IndexByte(ce.Callee, '.') > 0 {
+					return
+				}
+				if localNames[ce.Callee] {
 					return
 				}
 				if isAmbientImpureBuiltin(ce.Callee) {
@@ -397,15 +458,6 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 						SuggestedEdit: fmt.Sprintf("update %q to accept a %s capability ticket instead of calling %q", fn.Name, ticket, ce.Callee),
 					}
 					return
-				}
-				if callee, ok := c.funcs[ce.Callee]; ok && callee.ExternABI != "" {
-					found = &Diagnostic{
-						ErrorCode:     "E107_CAPABILITY_MISSING",
-						File:          c.file,
-						Span:          ce.Span,
-						Message:       fmt.Sprintf("imported function %q calls extern %q function %q in strict capability mode", fn.Name, callee.ExternABI, callee.Name),
-						SuggestedEdit: "remove ambient FFI calls from strict-capability packages",
-					}
 				}
 			})
 			if found != nil {
@@ -569,6 +621,122 @@ func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
 		walkStmts(fn.Body)
 	}
 	return visited
+}
+
+func collectFnLocalNames(fn *FnDecl) map[string]bool {
+	names := make(map[string]bool, len(fn.Params)+8)
+	for _, p := range fn.Params {
+		names[p.Name] = true
+	}
+	var walkExpr func(Expr)
+	var walkStmts func([]Stmt)
+	walkExpr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *CallExpr:
+			for _, a := range ex.Args {
+				walkExpr(a.Expr)
+			}
+		case *BinaryExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
+		case *UnaryExpr:
+			walkExpr(ex.X)
+		case *IndexExpr:
+			walkExpr(ex.BaseExpr)
+			walkExpr(ex.Index)
+			for _, r := range ex.Rest {
+				walkExpr(r)
+			}
+		case *FieldExpr:
+			walkExpr(ex.X)
+		case *SliceExpr:
+			walkExpr(ex.Lo)
+			walkExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				walkExpr(fld.Value)
+			}
+		case *FnLitExpr:
+			for _, p := range ex.Params {
+				names[p.Name] = true
+			}
+			walkStmts(ex.Body)
+		}
+	}
+	walkStmts = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				names[s.Name] = true
+				walkExpr(s.Init)
+			case *ConstDeclStmt:
+				for _, cd := range s.Decls {
+					names[cd.Name] = true
+					walkExpr(cd.Init)
+				}
+			case *MultiVarDeclStmt:
+				for _, n := range s.Names {
+					names[n] = true
+				}
+				walkExpr(s.Init)
+			case *MultiAssignStmt:
+				walkExpr(s.Init)
+			case *AssignStmt:
+				walkExpr(s.Value)
+			case *FieldAssignStmt:
+				walkExpr(s.Value)
+			case *IndexAssignStmt:
+				walkExpr(s.Index)
+				for _, r := range s.Rest {
+					walkExpr(r)
+				}
+				walkExpr(s.Value)
+			case *ReturnStmt:
+				for _, v := range s.Values {
+					walkExpr(v)
+				}
+				walkExpr(s.Value)
+			case *ExprStmt:
+				walkExpr(s.Expr)
+			case *IfStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Then)
+				walkStmts(s.Else)
+			case *WhileStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Body)
+			case *RegionStmt:
+				walkStmts(s.Body)
+			case *WithStmt:
+				names[s.Name] = true
+				walkExpr(s.Target)
+				walkStmts(s.Body)
+			case *MatchStmt:
+				walkExpr(s.Expr)
+				for _, arm := range s.Arms {
+					if arm.Binding != "" {
+						names[arm.Binding] = true
+					}
+					walkStmts(arm.Body)
+				}
+			case *SwitchStmt:
+				walkExpr(s.Expr)
+				for _, sc := range s.Cases {
+					for _, v := range sc.Values {
+						walkExpr(v)
+					}
+					walkStmts(sc.Body)
+				}
+			case *DeferStmt:
+				walkStmts([]Stmt{s.Stmt})
+			}
+		}
+	}
+	walkStmts(fn.Body)
+	return names
 }
 
 func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
@@ -2637,6 +2805,17 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			if len(argTypes) != 1 || argTypes[0].Name != "Chan" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: "chan_len expects (Chan[T])"}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "chan_close":
+			if c.strictCaps && (len(argTypes) != 1 || argTypes[0].Name != "Chan") {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_MISSING",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       "ambient chan_close(i64) is forbidden in strict capability mode; pass a typed Chan[T] handle",
+					SuggestedEdit: "use a typed `Chan[T]` handle with `chan_close(ch)`",
+				}
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "chan_select":

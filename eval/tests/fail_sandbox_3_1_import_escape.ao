@@ -1,0 +1,7 @@
+package main
+
+import "std/../../packages/llm"
+
+func main(os OS) i64 {
+    return 0
+}

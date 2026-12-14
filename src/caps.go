@@ -238,13 +238,15 @@ func capTicketForBuiltin(name string) string {
 	switch {
 	case strings.HasPrefix(name, "file_"), strings.HasPrefix(name, "dir_"):
 		return "Dir"
-	case strings.HasPrefix(name, "tcp_"):
+	case strings.HasPrefix(name, "tcp_"), strings.HasPrefix(name, "udp_"), strings.HasPrefix(name, "unix_"), strings.HasPrefix(name, "net_"):
 		return "Net"
 	case strings.HasPrefix(name, "time_"), strings.HasPrefix(name, "sleep_"):
 		return "Clock"
+	case strings.HasPrefix(name, "csprng_"):
+		return "Rand"
 	case strings.HasPrefix(name, "thread_"), strings.HasPrefix(name, "mutex_"), strings.HasPrefix(name, "chan_"):
 		return "Spawn"
-	case strings.HasPrefix(name, "print_"), strings.HasPrefix(name, "args_"):
+	case strings.HasPrefix(name, "print_"), strings.HasPrefix(name, "args_"), name == "flush_stdout":
 		return "IO"
 	}
 	return "OS"
