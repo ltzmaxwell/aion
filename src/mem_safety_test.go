@@ -128,6 +128,9 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_2_7_nil_ref_read.ao", "nil Ref[T] dereference"},
 		{"fail_mem_2_7_deep_recursion.ao", "stack overflow: recursion depth limit exceeded"},
 		{"fail_mem_2_7_u8_slice_overflow.ao", "integer overflow"},
+		{"fail_mem_r2_1_ref_alias_mut_call.ao", "exclusivity violation"},
+		{"fail_mem_r2_1_ref_alias_mut_write.ao", "exclusivity violation"},
+		{"fail_mem_r2_1_ref_alias_read_with.ao", "exclusivity violation"},
 	}
 	for _, tc := range runtimeTraps {
 		t.Run(tc.file, func(t *testing.T) {
