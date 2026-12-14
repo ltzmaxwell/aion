@@ -1112,7 +1112,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 					if l, ok2 := rp.env[prm.Name]; ok2 {
 						env[prm.Name] = l
 					}
-					if prm.Type.Name == "Slice" || prm.Type.Name == "str" {
+					if prm.Type.Name == "Slice" || prm.Type.Name == "str" || prm.Type.Name == "Map" || prm.Type.Name == "Tensor" {
 						lk := "len(" + prm.Name + ")"
 						env["old:"+lk] = linVar(lk)
 						if l, ok2 := rp.env[lk]; ok2 {
@@ -1122,8 +1122,16 @@ func (p *prover) proveFn(fn *FnDecl) {
 					if sd, ok := p.structDeclOf(prm.Type); ok {
 						for _, fld := range sd.Fields {
 							k := prm.Name + "." + fld.Name
+							env["old:"+k] = linVar(k)
 							if l, ok2 := rp.env[k]; ok2 {
 								env[k] = l
+							}
+							if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+								lk := "len(" + k + ")"
+								env["old:"+lk] = linVar(lk)
+								if l, ok2 := rp.env[lk]; ok2 {
+									env[lk] = l
+								}
 							}
 						}
 					}
@@ -1236,8 +1244,21 @@ func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDe
 	return "", "unknown", false
 }
 
+func (p *prover) hasOnlyInputVars(L lin, fn *FnDecl) bool {
+	env := p.paramEnv(fn)
+	bvars := map[string]bool{}
+	collectBaseVars(L, bvars)
+	for v := range bvars {
+		if _, ok := env[v]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // judgeAt proves every constraint under (bx, facts) (Tier 1: built-in LIA/interval, Tier 2: Z3 SMT-LIB2 if installed),
-// or reports E302 with a concrete counterexample.
+// or reports E302 with a concrete counterexample (only when every symbol in c is a genuine input variable,
+// never when an over-approximated opaque atom causes a spurious SAT model).
 func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (string, string, bool) {
 	status, parts, usedZ3 := "proven", []string{}, false
 	for _, c := range cs {
@@ -1250,7 +1271,7 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 				usedZ3 = true
 				continue
 			}
-			if z3Refuted && z3Cex != nil {
+			if z3Refuted && z3Cex != nil && p.hasOnlyInputVars(c.L, fn) {
 				p.diag = &Diagnostic{
 					ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
 					File:           p.file,
@@ -1850,7 +1871,7 @@ func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
 			} else {
 				p.varTypes["slice:"+name] = strings.TrimPrefix(c.Callee, "make_slice_")
 			}
-			if l, okL := linearize(c.Args[0].Expr, p.env); okL {
+			if l, okL := p.linearizeChecked(c.Args[0].Expr); okL {
 				p.env["len("+name+")"] = l
 				addFact(p.bx, &p.facts, cons{l, ">="})
 			} else {
@@ -2863,50 +2884,74 @@ func (p *prover) calls(e Expr) {
 			}
 			p.checkCall(x, callee)
 		}
-		for i, a := range x.Args {
-			isMutArg := a.Mode == ModeMut || (callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut)
-			if !isMutArg {
-				continue
+		if x.Callee == "push" && len(x.Args) == 2 {
+			// push(mut xs, v) always appends exactly 1 element when it returns.
+			var pushKey string
+			if id, ok := x.Args[0].Expr.(*IdentExpr); ok {
+				pushKey = id.Name
+			} else if fe, ok := x.Args[0].Expr.(*FieldExpr); ok {
+				if base, okB := fe.X.(*IdentExpr); okB {
+					pushKey = base.Name + "." + fe.Field
+				}
 			}
-			if id, ok := a.Expr.(*IdentExpr); ok {
-				p.havocTarget(id.Name)
-				if callee != nil && i < len(callee.Params) {
-					if sd, ok := p.structDeclOf(callee.Params[i].Type); ok {
-						fsum := p.fieldSummaries[callee.Name]
-						for _, fld := range sd.Fields {
-							if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
-								p.havocVarLen(id.Name + "." + fld.Name)
-								continue
-							}
-							if !isIntType(fld.Type.Name) && fld.Type.Name != "bool" {
-								continue
-							}
-							cKey := id.Name + "." + fld.Name
-							sKey := callee.Params[i].Name + "." + fld.Name
-							if fld.Type.Name == "i64" && fsum != nil && sub != nil {
-								if postL, ok := fsum[sKey]; ok {
-									if resolved, ok := substLin(postL, sub); ok {
-										p.env[cKey] = resolved
-										continue
+			if pushKey != "" {
+				oldLen, hasOld := p.env["len("+pushKey+")"]
+				p.havocTarget(pushKey)
+				if hasOld {
+					addFact(p.bx, &p.facts, cons{oldLen, ">="})
+					p.env["len("+pushKey+")"] = oldLen.add(linConst(1))
+				} else if newLen, okNew := p.env["len("+pushKey+")"]; okNew {
+					addFact(p.bx, &p.facts, cons{newLen.add(linConst(-1)), ">="})
+				}
+			} else if rid := rootIdent(x.Args[0].Expr); rid != nil {
+				p.havocTarget(rid.Name)
+			}
+		} else {
+			for i, a := range x.Args {
+				isMutArg := a.Mode == ModeMut || (callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut)
+				if !isMutArg {
+					continue
+				}
+				if id, ok := a.Expr.(*IdentExpr); ok {
+					p.havocTarget(id.Name)
+					if callee != nil && i < len(callee.Params) {
+						if sd, ok := p.structDeclOf(callee.Params[i].Type); ok {
+							fsum := p.fieldSummaries[callee.Name]
+							for _, fld := range sd.Fields {
+								if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+									p.havocVarLen(id.Name + "." + fld.Name)
+									continue
+								}
+								if !isIntType(fld.Type.Name) && fld.Type.Name != "bool" {
+									continue
+								}
+								cKey := id.Name + "." + fld.Name
+								sKey := callee.Params[i].Name + "." + fld.Name
+								if fld.Type.Name == "i64" && fsum != nil && sub != nil {
+									if postL, ok := fsum[sKey]; ok {
+										if resolved, ok := substLin(postL, sub); ok {
+											p.env[cKey] = resolved
+											continue
+										}
 									}
 								}
+								p.env[cKey] = p.freshOpaqueForKey(cKey)
 							}
-							p.env[cKey] = p.freshOpaqueForKey(cKey)
 						}
 					}
-				}
-			} else if fe, ok := a.Expr.(*FieldExpr); ok {
-				if base, okB := fe.X.(*IdentExpr); okB {
-					p.havocTarget(base.Name + "." + fe.Field)
+				} else if fe, ok := a.Expr.(*FieldExpr); ok {
+					if base, okB := fe.X.(*IdentExpr); okB {
+						p.havocTarget(base.Name + "." + fe.Field)
+					} else if rid := rootIdent(a.Expr); rid != nil {
+						p.havocTarget(rid.Name)
+					}
 				} else if rid := rootIdent(a.Expr); rid != nil {
 					p.havocTarget(rid.Name)
 				}
-			} else if rid := rootIdent(a.Expr); rid != nil {
-				p.havocTarget(rid.Name)
 			}
 		}
 		// Any call (especially indirect closure invocation) may mutate outer variables captured ByRef.
-		if len(p.byRefCaptured) > 0 && x.Callee != "len" && x.Callee != "old" && x.Callee != "proof_assert" && !isIntType(x.Callee) {
+		if len(p.byRefCaptured) > 0 && x.Callee != "len" && x.Callee != "old" && x.Callee != "proof_assert" && x.Callee != "push" && !isIntType(x.Callee) {
 			for cv := range p.byRefCaptured {
 				p.havocTarget(cv)
 			}
