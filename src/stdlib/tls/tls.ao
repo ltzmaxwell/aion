@@ -50,6 +50,9 @@ func read_one_tls_record(mut c Ref[Conn]) ([]u8, Error) {
 }
 
 func dial(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientConfig) (Ref[TlsConn], Error) {
+    if len(cfg.trusted_root_pub) != 32 {
+        return nil, errors.permission("TLS dial requires 32-byte trusted_root_pub trust anchor")
+    }
     c0, cerr := net.dial(n, host, port)
     if errors.is_err(cerr) {
         return nil, cerr

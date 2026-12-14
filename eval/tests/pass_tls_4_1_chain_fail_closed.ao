@@ -1,0 +1,66 @@
+package main
+
+import "std/crypto"
+import "std/errors"
+import "std/tls"
+
+func main(o OS) i64 {
+    out := o.io()
+    now_sec := i64(1765500000)
+
+    root_seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    inter_seed := "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+    leaf_seed := "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+    evil_seed := "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"
+
+    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(root_seed))
+    inter_pub := crypto.hex_to_bytes(crypto.derive_pubkey(inter_seed))
+    leaf_pub := crypto.hex_to_bytes(crypto.derive_pubkey(leaf_seed))
+
+    inter_der := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
+    leaf_der := crypto.x509_issue_ed25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
+
+    c_rand := crypto.sha256_sum(str_to_bytes("t41-cr"))
+    c_seed := crypto.sha256_sum(str_to_bytes("t41-cs"))
+    s_rand := crypto.sha256_sum(str_to_bytes("t41-sr"))
+    s_seed := crypto.sha256_sum(str_to_bytes("t41-ss"))
+
+    // 1. Fail-closed when trusted_root_pub is empty
+    empty_cfg := tls.tls_client_config("api.aion.local", tls.TLS_AES_128_GCM_SHA256, make([]u8, 0))
+    _, _, e_empty := tls.tls_client_start(empty_cfg, c_rand, c_seed)
+    assert(errors.is_code(e_empty, errors.ERR_PERMISSION), "empty trust anchor must fail closed")
+
+    // 2. Valid 3-tier chain handshake (server sends [leaf, inter], client pins root_pub)
+    var chain [][]u8 = make([][]u8, 0)
+    push(mut chain, inter_der)
+    scfg := tls.tls_server_config_chain(leaf_der, chain, leaf_seed, 0)
+    ccfg := tls.tls_client_config("api.aion.local", tls.TLS_AES_128_GCM_SHA256, root_pub)
+
+    cst, ch, e1 := tls.tls_client_start(ccfg, c_rand, c_seed)
+    assert(errors.is_ok(e1), "client start")
+    sst, flight, e2 := tls.tls_server_process_client_hello(scfg, ch, s_rand, s_seed)
+    assert(errors.is_ok(e2), "server process ch")
+    csess0, cfin, e3 := tls.tls_client_process_server_flight(cst, flight, now_sec)
+    assert(errors.is_ok(e3), "client verify chain")
+    _, e4 := tls.tls_server_finish(sst, cfin)
+    assert(errors.is_ok(e4), "server finish")
+    assert(csess0.peer_cn == "api.aion.local", "peer_cn")
+
+    // 3. Untrusted self-signed attacker cert must be rejected
+    evil_cert := crypto.x509_self_signed_ed25519(evil_seed, "api.aion.local", "api.aion.local", 1735689600, 1893456000)
+    _, evil_flight, _ := tls.tls_server_process_client_hello(tls.tls_server_config(evil_cert, evil_seed, 0), ch, s_rand, s_seed)
+    _, _, e_evil := tls.tls_client_process_server_flight(cst, evil_flight, now_sec)
+    assert(errors.is_code(e_evil, errors.ERR_PERMISSION), "untrusted self-signed rejected")
+
+    // 4. Non-CA leaf acting as intermediate must be rejected
+    non_ca := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
+    forged := crypto.x509_issue_ed25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    var bad_chain [][]u8 = make([][]u8, 0)
+    push(mut bad_chain, non_ca)
+    _, bad_flight, _ := tls.tls_server_process_client_hello(tls.tls_server_config_chain(forged, bad_chain, leaf_seed, 0), ch, s_rand, s_seed)
+    _, _, e_nonca := tls.tls_client_process_server_flight(cst, bad_flight, now_sec)
+    assert(errors.is_code(e_nonca, errors.ERR_PERMISSION), "non-CA intermediate rejected")
+
+    _ = out.println("TLS_4_1_OK")
+    return 0
+}
