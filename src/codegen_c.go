@@ -14,7 +14,10 @@ import (
 	"strings"
 )
 
-const aionCRuntimeHeader = `#include <stdint.h>
+const aionCRuntimeHeader = `#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -823,6 +826,9 @@ func genC(f *File) (string, error) {
 	out.WriteString(aionCCryptoRuntime)
 	out.WriteString(aionCThreadsRuntime)
 	out.WriteString(aionCCapsRuntime)
+	if activeSandboxPolicy != nil {
+		out.WriteString(aionCSandboxOSRuntime)
+	}
 	if simModeFlag {
 		out.WriteString(aionCSimRuntime)
 	}
@@ -959,6 +965,8 @@ func genC(f *File) (string, error) {
 	if simModeFlag {
 		simInitCall = "    sim_init();\n"
 		simShutdownCall = "    sim_shutdown();\n"
+	} else if activeSandboxPolicy != nil {
+		simInitCall = "    aion_sandbox_os_init();\n"
 	}
 	fmt.Fprintf(&out, `int main(int argc, char** argv) {
     aion_argc = argc;

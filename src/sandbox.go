@@ -276,17 +276,18 @@ func (p *SandboxPolicy) cDefines() string {
 }
 
 type SandboxResult struct {
-	OK           bool               `json:"ok"`
-	Stage        string             `json:"stage"`
-	ExitCode     int                `json:"exit_code"`
-	TimedOut     bool               `json:"timed_out,omitempty"`
-	Stdout       string             `json:"stdout"`
-	Stderr       string             `json:"stderr"`
-	Leaks        int                `json:"leaks"`
-	DurationMs   int64              `json:"duration_ms"`
-	ElidedChecks *ProofElisionStats `json:"elided_checks,omitempty"`
-	Diagnostic   *Diagnostic        `json:"diagnostic,omitempty"`
-	Error        string             `json:"error,omitempty"`
+	OK            bool               `json:"ok"`
+	Stage         string             `json:"stage"`
+	ExitCode      int                `json:"exit_code"`
+	TimedOut      bool               `json:"timed_out,omitempty"`
+	OSConfinement string             `json:"os_confinement,omitempty"`
+	Stdout        string             `json:"stdout"`
+	Stderr        string             `json:"stderr"`
+	Leaks         int                `json:"leaks"`
+	DurationMs    int64              `json:"duration_ms"`
+	ElidedChecks  *ProofElisionStats `json:"elided_checks,omitempty"`
+	Diagnostic    *Diagnostic        `json:"diagnostic,omitempty"`
+	Error         string             `json:"error,omitempty"`
 }
 
 type limitedBuffer struct {
@@ -453,6 +454,9 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		return res
 	}
 	defer os.RemoveAll(tmpDir)
+	if realTmp, rerr := filepath.EvalSymlinks(tmpDir); rerr == nil {
+		tmpDir = realTmp
+	}
 	binPath := filepath.Join(tmpDir, "sandbox_prog")
 	compileTimeout := time.Duration(policy.TimeoutMs)*6 * time.Millisecond
 	if compileTimeout < 30*time.Second {
@@ -485,7 +489,14 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, binPath, runArgs...)
+	cmd, confLabel, perr := prepareSandboxExec(policy, tmpDir, binPath, runArgs)
+	if perr != nil {
+		res.Error = fmt.Sprintf("sandbox OS confinement setup failed: %v", perr)
+		res.ExitCode = 1
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return res
+	}
+	res.OSConfinement = confLabel
 	if policy.DirRoot != "" {
 		cmd.Dir = policy.DirRoot
 	} else {
@@ -500,7 +511,7 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	cmd.Stdout = stdoutBuf
 	cmd.Stderr = stderrBuf
 
-	runErr := cmd.Run()
+	timedOut, runErr := runSandboxCmd(ctx, cmd)
 	res.Stdout = stdoutBuf.buf.String()
 	res.Stderr = stderrBuf.buf.String()
 	if stdoutBuf.truncated {
@@ -511,7 +522,7 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 	res.DurationMs = time.Since(t0).Milliseconds()
 
-	if ctx.Err() == context.DeadlineExceeded {
+	if timedOut || ctx.Err() == context.DeadlineExceeded {
 		res.TimedOut = true
 		res.ExitCode = 124
 		res.Error = fmt.Sprintf("sandbox timeout exceeded (%d ms)", policy.TimeoutMs)
