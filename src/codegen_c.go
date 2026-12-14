@@ -942,6 +942,9 @@ func genC(f *File) (string, error) {
 	if g.err != nil {
 		return "", g.err
 	}
+	if g.funcs["main"] == nil {
+		return "", fmt.Errorf("missing entry point: func main is not defined")
+	}
 
 	mainCall := "aion_main()"
 	if mainFn := g.funcs["main"]; mainFn != nil && len(mainFn.Params) == 1 && mainFn.Params[0].Type.Name == "OS" {

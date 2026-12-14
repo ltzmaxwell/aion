@@ -92,6 +92,8 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_2_4_enum_closure_escape.ao", "E105_SCOPED_ESCAPE"},
 		{"fail_mem_2_9_rec_struct.ao", "E200_TYPE_ERROR"},
 		{"fail_mem_2_9_deep_nesting.ao", "E001_PARSE_ERROR"},
+		{"fail_mem_r2_dup_var.ao", "E200_TYPE_ERROR"},
+		{"fail_mem_r2_no_main.ao", "E200_TYPE_ERROR"},
 	}
 	for _, tc := range checkRejects {
 		t.Run(tc.file, func(t *testing.T) {
