@@ -36,18 +36,15 @@ func test_rfc8448_section3_key_schedule_vectors() {
 
 func run_full_handshake_suite(cs i64) {
     seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(seed))
     cert_der := crypto.x509_self_signed_ed25519(seed, "aion.local", "*.aion.local", 1735689600, 1893456000)
     ccfg := TlsClientConfig{
         server_name:        "api.aion.local",
         preferred_cipher:   cs,
-        trusted_root_pub:   make([]u8, 0),
+        trusted_root_pub:   root_pub,
         insecure_skip_time: false,
     }
-    scfg := TlsServerConfig{
-        cert_der:     cert_der,
-        ed25519_seed: seed,
-        cipher_suite: 0,
-    }
+    scfg := tls_server_config(cert_der, seed, 0)
     c_rand := crypto.sha256_sum(str_to_bytes("client-random"))
     c_seed := crypto.sha256_sum(str_to_bytes("client-x25519"))
     s_rand := crypto.sha256_sum(str_to_bytes("server-random"))
@@ -107,22 +104,136 @@ func test_tls13_full_handshakes_and_security_checks() {
 
     // 2. Hostname mismatch & expired certificate MUST fail handshake
     seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(seed))
     cert_der := crypto.x509_self_signed_ed25519(seed, "aion.local", "aion.local", 1735689600, 1893456000)
-    scfg := TlsServerConfig{cert_der: cert_der, ed25519_seed: seed, cipher_suite: 0}
+    scfg := tls_server_config(cert_der, seed, 0)
     c_rand := crypto.sha256_sum(str_to_bytes("r1"))
     c_seed := crypto.sha256_sum(str_to_bytes("s1"))
     s_rand := crypto.sha256_sum(str_to_bytes("r2"))
     s_seed := crypto.sha256_sum(str_to_bytes("s2"))
 
-    bad_host_cfg := TlsClientConfig{server_name: "evil.example", preferred_cipher: TLS_AES_128_GCM_SHA256, trusted_root_pub: make([]u8, 0), insecure_skip_time: false}
-    cst1, ch1, _ := tls_client_start(bad_host_cfg, c_rand, c_seed)
+    bad_host_cfg := TlsClientConfig{server_name: "evil.example", preferred_cipher: TLS_AES_128_GCM_SHA256, trusted_root_pub: root_pub, insecure_skip_time: false}
+    cst1, ch1, e_bh := tls_client_start(bad_host_cfg, c_rand, c_seed)
+    assert(errors.is_ok(e_bh), "client_start with pinned root")
     _, sf1, _ := tls_server_process_client_hello(scfg, ch1, s_rand, s_seed)
     _, _, herr := tls_client_process_server_flight(cst1, sf1, 1765500000)
     assert(errors.is_code(herr, errors.ERR_PERMISSION), "hostname mismatch rejected")
 
-    good_cfg := TlsClientConfig{server_name: "aion.local", preferred_cipher: TLS_AES_128_GCM_SHA256, trusted_root_pub: make([]u8, 0), insecure_skip_time: false}
-    cst2, ch2, _ := tls_client_start(good_cfg, c_rand, c_seed)
+    good_cfg := TlsClientConfig{server_name: "aion.local", preferred_cipher: TLS_AES_128_GCM_SHA256, trusted_root_pub: root_pub, insecure_skip_time: false}
+    cst2, ch2, e_gc := tls_client_start(good_cfg, c_rand, c_seed)
+    assert(errors.is_ok(e_gc), "client_start good cfg")
     _, sf2, _ := tls_server_process_client_hello(scfg, ch2, s_rand, s_seed)
     _, _, xerr := tls_client_process_server_flight(cst2, sf2, 1999999999)
     assert(errors.is_code(xerr, errors.ERR_PERMISSION), "expired cert rejected")
+}
+
+func test_tls13_certificate_chain_and_fail_closed_security() {
+    root_seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    inter_seed := "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+    leaf_seed := "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+    evil_seed := "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"
+
+    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(root_seed))
+    inter_pub := crypto.hex_to_bytes(crypto.derive_pubkey(inter_seed))
+    leaf_pub := crypto.hex_to_bytes(crypto.derive_pubkey(leaf_seed))
+
+    inter_der := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
+    leaf_der := crypto.x509_issue_ed25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
+
+    c_rand := crypto.sha256_sum(str_to_bytes("chain-cr"))
+    c_seed := crypto.sha256_sum(str_to_bytes("chain-cs"))
+    s_rand := crypto.sha256_sum(str_to_bytes("chain-sr"))
+    s_seed := crypto.sha256_sum(str_to_bytes("chain-ss"))
+
+    // 1. Positive: 3-tier chain (Server sends [leaf, inter], Client pins only root_pub)
+    var chain_ders [][]u8 = make([][]u8, 0)
+    push(mut chain_ders, inter_der)
+    scfg_chain := tls_server_config_chain(leaf_der, chain_ders, leaf_seed, 0)
+    ccfg_root := tls_client_config("api.aion.local", TLS_CHACHA20_POLY1305_SHA256, root_pub)
+
+    cst, ch_rec, e1 := tls_client_start(ccfg_root, c_rand, c_seed)
+    assert(errors.is_ok(e1), "chain client_start")
+    sst, sflight, e2 := tls_server_process_client_hello(scfg_chain, ch_rec, s_rand, s_seed)
+    assert(errors.is_ok(e2), "chain server_process_ch")
+    csess0, cfin, e3 := tls_client_process_server_flight(cst, sflight, 1765500000)
+    assert(errors.is_ok(e3), "chain client_process_server_flight")
+    ssess0, e4 := tls_server_finish(sst, cfin)
+    assert(errors.is_ok(e4), "chain server_finish")
+    var csess TlsSession = csess0
+    var ssess TlsSession = ssess0
+    assert(csess.peer_cn == "api.aion.local", "chain peer_cn")
+    rec, _ := csess.seal_app_data(str_to_bytes("chain-ok"))
+    pt, oerr := ssess.open_app_data(rec)
+    assert(errors.is_ok(oerr) && bytes_to_str(pt) == "chain-ok", "chain encrypted data")
+
+    // 2. Negative: Fail-closed when trusted_root_pub is empty or wrong length
+    empty_root_cfg := tls_client_config("api.aion.local", TLS_AES_128_GCM_SHA256, make([]u8, 0))
+    _, _, err_empty := tls_client_start(empty_root_cfg, c_rand, c_seed)
+    assert(errors.is_code(err_empty, errors.ERR_PERMISSION), "empty trusted_root_pub rejected at start")
+
+    short_root_cfg := tls_client_config("api.aion.local", TLS_AES_128_GCM_SHA256, make([]u8, 16))
+    _, _, err_short := tls_client_start(short_root_cfg, c_rand, c_seed)
+    assert(errors.is_code(err_short, errors.ERR_PERMISSION), "short trusted_root_pub rejected at start")
+
+    // 3. Negative: Defense-in-depth — even if caller constructs TlsClientState directly with empty trusted_root_pub
+    var forged_cst TlsClientState = cst
+    forged_cst.cfg = tls_client_config("api.aion.local", TLS_CHACHA20_POLY1305_SHA256, make([]u8, 0))
+    _, _, err_forged_empty := tls_client_process_server_flight(forged_cst, sflight, 1765500000)
+    assert(errors.is_code(err_forged_empty, errors.ERR_PERMISSION), "empty trusted_root_pub rejected in process_server_flight")
+
+    // 4. Negative: Empty server_name rejected both at start and in process_server_flight
+    no_sni_cfg := tls_client_config("", TLS_AES_128_GCM_SHA256, root_pub)
+    _, _, err_nosni := tls_client_start(no_sni_cfg, c_rand, c_seed)
+    assert(errors.is_code(err_nosni, errors.ERR_INVALID), "empty server_name rejected at start")
+    var forged_nosni TlsClientState = cst
+    forged_nosni.cfg = tls_client_config("", TLS_CHACHA20_POLY1305_SHA256, root_pub)
+    _, _, err_forged_nosni := tls_client_process_server_flight(forged_nosni, sflight, 1765500000)
+    assert(errors.is_code(err_forged_nosni, errors.ERR_PERMISSION), "empty server_name rejected in process_server_flight")
+
+    // 5. Negative: Self-signed attacker certificate MUST be rejected when client pins root_pub
+    evil_cert := crypto.x509_self_signed_ed25519(evil_seed, "api.aion.local", "api.aion.local", 1735689600, 1893456000)
+    scfg_evil := tls_server_config(evil_cert, evil_seed, 0)
+    _, evil_flight, ee2 := tls_server_process_client_hello(scfg_evil, ch_rec, s_rand, s_seed)
+    assert(errors.is_ok(ee2), "evil server builds flight")
+    _, _, err_evil := tls_client_process_server_flight(cst, evil_flight, 1765500000)
+    assert(errors.is_code(err_evil, errors.ERR_PERMISSION), "untrusted self-signed attacker cert rejected")
+
+    // 6. Negative: Missing intermediate (leaf signed by inter, server omits inter) MUST be rejected
+    scfg_no_inter := tls_server_config(leaf_der, leaf_seed, 0)
+    _, no_inter_flight, _ := tls_server_process_client_hello(scfg_no_inter, ch_rec, s_rand, s_seed)
+    _, _, err_no_inter := tls_client_process_server_flight(cst, no_inter_flight, 1765500000)
+    assert(errors.is_code(err_no_inter, errors.ERR_PERMISSION), "incomplete chain missing intermediate rejected")
+
+    // 7. Negative: Non-CA intermediate leaf trying to sign a sub-leaf MUST be rejected
+    non_ca_inter := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
+    sub_leaf := crypto.x509_issue_ed25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    var bad_chain [][]u8 = make([][]u8, 0)
+    push(mut bad_chain, non_ca_inter)
+    scfg_non_ca := tls_server_config_chain(sub_leaf, bad_chain, leaf_seed, 0)
+    _, non_ca_flight, _ := tls_server_process_client_hello(scfg_non_ca, ch_rec, s_rand, s_seed)
+    _, _, err_non_ca := tls_client_process_server_flight(cst, non_ca_flight, 1765500000)
+    assert(errors.is_code(err_non_ca, errors.ERR_PERMISSION), "non-CA intermediate rejected in TLS handshake")
+
+    // 8. Negative: Expired intermediate inside otherwise valid chain MUST be rejected
+    exp_inter := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1767225600)
+    var exp_chain [][]u8 = make([][]u8, 0)
+    push(mut exp_chain, exp_inter)
+    scfg_exp_inter := tls_server_config_chain(leaf_der, exp_chain, leaf_seed, 0)
+    _, exp_inter_flight, _ := tls_server_process_client_hello(scfg_exp_inter, ch_rec, s_rand, s_seed)
+    _, _, err_exp_inter := tls_client_process_server_flight(cst, exp_inter_flight, 1770000000)
+    assert(errors.is_code(err_exp_inter, errors.ERR_PERMISSION), "expired intermediate rejected in TLS handshake")
+
+    // 9. Negative: Malformed Certificate message (trailing garbage / empty list) rejected
+    var good_cm []u8 = build_certificate_msg_chain(leaf_der, chain_ders)
+    parsed_cm, ok_pcm := parse_certificate_msg_chain(good_cm)
+    assert(ok_pcm && len(parsed_cm) == 2, "parse valid 2-cert Certificate msg")
+    var bad_cm []u8 = make([]u8, len(good_cm) + 1)
+    var bi i64 = 0
+    for bi < len(good_cm) {
+        bad_cm[bi] = good_cm[bi]
+        bi++
+    }
+    bad_cm[len(good_cm)] = u8(0xAA)
+    _, ok_bad_cm := parse_certificate_msg_chain(bad_cm)
+    assert(!ok_bad_cm, "trailing garbage on Certificate msg rejected")
 }

@@ -214,4 +214,116 @@ func test_x509_ed25519_self_signed_and_verify() {
     assert(x509_verify_hostname(cert, "api.aion.local"), "wildcard SAN match")
     assert(!x509_verify_hostname(cert, "a.b.aion.local"), "multi-label wildcard rejected")
     assert(!x509_verify_hostname(cert, "evil.com"), "wrong host rejected")
+    assert(!cert.is_ca, "self-signed leaf has is_ca=false")
+}
+
+func test_x509_chain_verification_and_negative_cases() {
+    root_seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    inter_seed := "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+    leaf_seed := "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+    evil_seed := "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"
+
+    root_pub := hex_to_bytes(derive_pubkey(root_seed))
+    inter_pub := hex_to_bytes(derive_pubkey(inter_seed))
+    leaf_pub := hex_to_bytes(derive_pubkey(leaf_seed))
+    evil_pub := hex_to_bytes(derive_pubkey(evil_seed))
+
+    // Valid windows: root 2025..2030, inter 2025..2029, leaf 2025..2028
+    root_der := x509_issue_ed25519(root_seed, "Aion Root CA", root_pub, "Aion Root CA", "", true, 1735689600, 1893456000)
+    inter_der := x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
+    leaf_der := x509_issue_ed25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
+
+    root_cert, ok_r := x509_parse_cert(root_der)
+    inter_cert, ok_i := x509_parse_cert(inter_der)
+    leaf_cert, ok_l := x509_parse_cert(leaf_der)
+    assert(ok_r && ok_i && ok_l, "parse 3-tier PKI certs")
+    assert(root_cert.is_ca && inter_cert.is_ca && !leaf_cert.is_ca, "BasicConstraints is_ca parsed")
+
+    // Positive: 2-cert chain [leaf, inter] anchored at root_pub
+    var chain2 []X509Cert = make([]X509Cert, 0)
+    push(mut chain2, leaf_cert)
+    push(mut chain2, inter_cert)
+    assert(x509_verify_chain(chain2, root_pub, 1765500000, false), "2-cert chain verifies")
+
+    // Positive: 3-cert chain [leaf, inter, root] anchored at root_pub
+    var chain3 []X509Cert = make([]X509Cert, 0)
+    push(mut chain3, leaf_cert)
+    push(mut chain3, inter_cert)
+    push(mut chain3, root_cert)
+    assert(x509_verify_chain(chain3, root_pub, 1765500000, false), "3-cert chain verifies")
+
+    // Negative 1-4: missing/short/wrong trust anchor and empty chain
+    assert(!x509_verify_chain(chain2, make([]u8, 0), 1765500000, false), "empty trust anchor rejected")
+    assert(!x509_verify_chain(chain2, make([]u8, 16), 1765500000, false), "short trust anchor rejected")
+    assert(!x509_verify_chain(chain2, evil_pub, 1765500000, false), "wrong trust anchor rejected")
+    assert(!x509_verify_chain(make([]X509Cert, 0), root_pub, 1765500000, false), "empty chain rejected")
+
+    // Negative 5: non-CA leaf trying to act as an intermediate CA
+    non_ca_der := x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
+    forged_sub_der := x509_issue_ed25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    non_ca_cert, ok_nc := x509_parse_cert(non_ca_der)
+    forged_sub_cert, ok_fs := x509_parse_cert(forged_sub_der)
+    assert(ok_nc && ok_fs && !non_ca_cert.is_ca, "parse non-CA attack certs")
+    var bad_ca_chain []X509Cert = make([]X509Cert, 0)
+    push(mut bad_ca_chain, forged_sub_cert)
+    push(mut bad_ca_chain, non_ca_cert)
+    assert(!x509_verify_chain(bad_ca_chain, root_pub, 1765500000, false), "non-CA intermediate rejected")
+
+    // Negative 6: issuer/subject CN mismatch even with valid key
+    bad_iss_der := x509_issue_ed25519(inter_seed, "Different CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    bad_iss_cert, ok_bi := x509_parse_cert(bad_iss_der)
+    assert(ok_bi, "parse bad issuer cert")
+    var bad_cn_chain []X509Cert = make([]X509Cert, 0)
+    push(mut bad_cn_chain, bad_iss_cert)
+    push(mut bad_cn_chain, inter_cert)
+    assert(!x509_verify_chain(bad_cn_chain, root_pub, 1765500000, false), "issuer/subject CN mismatch rejected")
+
+    // Negative 7: tampered signature on leaf
+    var bad_leaf_der []u8 = make([]u8, len(leaf_der))
+    var k i64 = 0
+    for k < len(leaf_der) {
+        bad_leaf_der[k] = leaf_der[k]
+        k++
+    }
+    bad_leaf_der[len(bad_leaf_der) - 1] = u8(i64(bad_leaf_der[len(bad_leaf_der) - 1]) ^ 0x01)
+    bad_leaf_cert, ok_bl := x509_parse_cert(bad_leaf_der)
+    assert(ok_bl, "parse tampered leaf")
+    var bad_sig_chain []X509Cert = make([]X509Cert, 0)
+    push(mut bad_sig_chain, bad_leaf_cert)
+    push(mut bad_sig_chain, inter_cert)
+    assert(!x509_verify_chain(bad_sig_chain, root_pub, 1765500000, false), "tampered leaf signature rejected")
+
+    // Negative 8: expired intermediate (inter expires 2026-01-01 = 1767225600; leaf valid to 2028)
+    short_inter_der := x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1767225600)
+    short_inter, ok_si := x509_parse_cert(short_inter_der)
+    assert(ok_si, "parse short-lived inter")
+    var exp_inter_chain []X509Cert = make([]X509Cert, 0)
+    push(mut exp_inter_chain, leaf_cert)
+    push(mut exp_inter_chain, short_inter)
+    assert(!x509_verify_chain(exp_inter_chain, root_pub, 1770000000, false), "expired intermediate rejected")
+
+    // Negative 9: hostname & wildcard hardening
+    assert(!x509_match_dns("*.com", "evil.com"), "TLD wildcard rejected")
+    assert(!x509_match_dns("*.*", "a.b"), "double wildcard rejected")
+    assert(!x509_match_dns("", "api.aion.local"), "empty pattern rejected")
+    assert(!x509_match_dns("api.aion.local", ""), "empty host rejected")
+    assert(!x509_match_dns("api.aion.local", "*.aion.local"), "wildcard in host rejected")
+
+    // Negative 10: trailing DER garbage, truncated DER, inverted validity
+    var trailing_der []u8 = make([]u8, len(leaf_der) + 1)
+    k = 0
+    for k < len(leaf_der) {
+        trailing_der[k] = leaf_der[k]
+        k++
+    }
+    trailing_der[len(leaf_der)] = u8(0x00)
+    _, ok_trail := x509_parse_cert(trailing_der)
+    assert(!ok_trail, "trailing DER garbage rejected")
+
+    _, ok_trunc := x509_parse_cert(der_slice(leaf_der, 0, len(leaf_der) - 10))
+    assert(!ok_trunc, "truncated DER rejected")
+
+    inv_der := x509_issue_ed25519(root_seed, "Aion Root CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1893456000, 1735689600)
+    _, ok_inv := x509_parse_cert(inv_der)
+    assert(!ok_inv, "inverted validity window rejected")
 }

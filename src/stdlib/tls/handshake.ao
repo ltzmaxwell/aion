@@ -298,40 +298,83 @@ func build_encrypted_extensions() []u8 {
     return tls_wrap_hs(HS_ENCRYPTED_EXTENSIONS, body)
 }
 
-func build_certificate_msg(cert_der []u8) []u8 {
-    var entry []u8 = make([]u8, 0)
-    tls_push_u24(mut entry, len(cert_der))
-    tls_append(mut entry, cert_der)
-    tls_push_u16(mut entry, 0) // empty cert extensions
+func build_certificate_msg_chain(leaf_der []u8, chain [][]u8) []u8 {
+    var entries []u8 = make([]u8, 0)
+    tls_push_u24(mut entries, len(leaf_der))
+    tls_append(mut entries, leaf_der)
+    tls_push_u16(mut entries, 0) // empty cert extensions
+    var i i64 = 0
+    for i < len(chain) {
+        var c []u8 = chain[i]
+        tls_push_u24(mut entries, len(c))
+        tls_append(mut entries, c)
+        tls_push_u16(mut entries, 0) // empty cert extensions
+        i++
+    }
 
     var body []u8 = make([]u8, 0)
     push(mut body, u8(0)) // certificate_request_context len = 0
-    tls_push_u24(mut body, len(entry))
-    tls_append(mut body, entry)
+    tls_push_u24(mut body, len(entries))
+    tls_append(mut body, entries)
     return tls_wrap_hs(HS_CERTIFICATE, body)
 }
 
-func parse_certificate_msg(hs_msg []u8) ([]u8, bool) {
-    htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
-    if !ok0 || htype != HS_CERTIFICATE || len(body) < 7 {
-        return make([]u8, 0), false
+func build_certificate_msg(cert_der []u8) []u8 {
+    return build_certificate_msg_chain(cert_der, make([][]u8, 0))
+}
+
+func parse_certificate_msg_chain(hs_msg []u8) ([][]u8, bool) {
+    var empty [][]u8 = make([][]u8, 0)
+    htype, body, next_hs, ok0 := tls_parse_hs(hs_msg, 0)
+    if !ok0 || htype != HS_CERTIFICATE || next_hs != len(hs_msg) || len(body) < 4 {
+        return empty, false
     }
     var ctx_len i64 = i64(body[0])
+    // RFC 8446 Section 4.4.2: server Certificate context MUST be empty
+    if ctx_len != 0 {
+        return empty, false
+    }
     var pos i64 = 1 + ctx_len
     if pos + 3 > len(body) {
-        return make([]u8, 0), false
+        return empty, false
     }
     var list_len i64 = tls_read_u24(body, pos)
     pos = pos + 3
-    if list_len < 5 || pos + list_len > len(body) {
+    if list_len < 5 || pos + list_len != len(body) {
+        return empty, false
+    }
+    var list_end i64 = pos + list_len
+    var certs [][]u8 = make([][]u8, 0)
+    for pos < list_end {
+        if len(certs) >= 8 || pos + 3 > list_end {
+            return empty, false
+        }
+        var cert_len i64 = tls_read_u24(body, pos)
+        pos = pos + 3
+        if cert_len <= 0 || pos + cert_len + 2 > list_end {
+            return empty, false
+        }
+        push(mut certs, tls_slice(body, pos, pos + cert_len))
+        pos = pos + cert_len
+        var ext_len i64 = tls_read_u16(body, pos)
+        pos = pos + 2
+        if pos + ext_len > list_end {
+            return empty, false
+        }
+        pos = pos + ext_len
+    }
+    if pos != list_end || len(certs) == 0 {
+        return empty, false
+    }
+    return certs, true
+}
+
+func parse_certificate_msg(hs_msg []u8) ([]u8, bool) {
+    certs, ok := parse_certificate_msg_chain(hs_msg)
+    if !ok || len(certs) == 0 {
         return make([]u8, 0), false
     }
-    var cert_len i64 = tls_read_u24(body, pos)
-    pos = pos + 3
-    if cert_len <= 0 || pos + cert_len > len(body) {
-        return make([]u8, 0), false
-    }
-    return tls_slice(body, pos, pos + cert_len), true
+    return certs[0], true
 }
 
 // RFC 8446 Section 4.4.3 CertificateVerify signed content:
@@ -392,12 +435,13 @@ func parse_finished_msg(hs_msg []u8) ([]u8, bool) {
 type TlsClientConfig struct {
     server_name        str
     preferred_cipher   i64
-    trusted_root_pub   []u8 // optional 32-byte Ed25519 issuer pubkey; if empty, verifies self-signed cert
+    trusted_root_pub   []u8 // REQUIRED 32-byte Ed25519 trust anchor pubkey; fail-closed if missing/invalid
     insecure_skip_time bool
 }
 
 type TlsServerConfig struct {
     cert_der      []u8
+    cert_chain    [][]u8 // optional ordered intermediate/CA DER certs sent after leaf cert_der
     ed25519_seed  str
     cipher_suite  i64 // 0 = accept client's preferred supported suite
 }
@@ -444,12 +488,28 @@ func tls_client_config(server_name str, preferred_cipher i64, trusted_root_pub [
 func tls_server_config(cert_der []u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
     return TlsServerConfig{
         cert_der:     cert_der,
+        cert_chain:   make([][]u8, 0),
+        ed25519_seed: ed25519_seed,
+        cipher_suite: cipher_suite,
+    }
+}
+
+func tls_server_config_chain(cert_der []u8, cert_chain [][]u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
+    return TlsServerConfig{
+        cert_der:     cert_der,
+        cert_chain:   cert_chain,
         ed25519_seed: ed25519_seed,
         cipher_suite: cipher_suite,
     }
 }
 
 func tls_client_start(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsClientState, []u8, Error) {
+    if len(cfg.trusted_root_pub) != 32 {
+        return TlsClientState{}, make([]u8, 0), errors.permission("TLS client requires 32-byte trusted_root_pub trust anchor")
+    }
+    if len(cfg.server_name) == 0 {
+        return TlsClientState{}, make([]u8, 0), errors.invalid("TLS client requires non-empty server_name")
+    }
     priv, pub, ok := crypto.x25519_keypair_from_seed(x25519_seed)
     if !ok {
         return TlsClientState{}, make([]u8, 0), errors.invalid("invalid x25519 seed")
@@ -522,7 +582,7 @@ func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random
 
     // Build EncryptedExtensions, Certificate, CertificateVerify, Finished
     var ee []u8 = build_encrypted_extensions()
-    var cert_msg []u8 = build_certificate_msg(cfg.cert_der)
+    var cert_msg []u8 = build_certificate_msg_chain(cfg.cert_der, cfg.cert_chain)
     tls_append(mut transcript, ee)
     tls_append(mut transcript, cert_msg)
     var th_cert []u8 = crypto.sha256_sum(transcript)
@@ -582,6 +642,13 @@ func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random
 }
 
 func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i64) (TlsSession, []u8, Error) {
+    // Defense-in-depth fail-closed trust anchor & SNI check (even if TlsClientState was built manually)
+    if len(st.cfg.trusted_root_pub) != 32 {
+        return TlsSession{}, make([]u8, 0), errors.permission("TLS client requires 32-byte trusted_root_pub trust anchor")
+    }
+    if len(st.cfg.server_name) == 0 {
+        return TlsSession{}, make([]u8, 0), errors.permission("TLS client requires non-empty server_name")
+    }
     // 1. Plaintext ServerHello record
     rtype, sh_msg, pos0, ok0 := tls_decode_record(flight, 0)
     if !ok0 || rtype != REC_HANDSHAKE {
@@ -649,32 +716,31 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
     tls_append(mut transcript, tls_slice(hs_buf, hpos, h1))
     hpos = h1
 
-    // Certificate
+    // Certificate (full chain verification, fail-closed on missing/invalid trust anchor)
     t2, _, h2, ok_cm := tls_parse_hs(hs_buf, hpos)
     if !ok_cm || t2 != HS_CERTIFICATE {
         return TlsSession{}, make([]u8, 0), errors.invalid("missing Certificate")
     }
     var cert_msg []u8 = tls_slice(hs_buf, hpos, h2)
-    cert_der, ok_cd := parse_certificate_msg(cert_msg)
-    if !ok_cd {
+    cert_ders, ok_cd := parse_certificate_msg_chain(cert_msg)
+    if !ok_cd || len(cert_ders) == 0 {
         return TlsSession{}, make([]u8, 0), errors.invalid("malformed Certificate message")
     }
-    cert, ok_xp := crypto.x509_parse_cert(cert_der)
-    if !ok_xp {
-        return TlsSession{}, make([]u8, 0), errors.invalid("malformed X.509 certificate")
+    var parsed_chain []X509Cert = make([]X509Cert, 0)
+    var ci i64 = 0
+    for ci < len(cert_ders) {
+        c_parsed, ok_xp := crypto.x509_parse_cert(cert_ders[ci])
+        if !ok_xp {
+            return TlsSession{}, make([]u8, 0), errors.invalid("malformed X.509 certificate")
+        }
+        push(mut parsed_chain, c_parsed)
+        ci++
     }
-    // Verify X.509 signature, validity window, and SNI hostname
-    var issuer_pk []u8 = cert.pubkey
-    if len(st.cfg.trusted_root_pub) == 32 {
-        issuer_pk = st.cfg.trusted_root_pub
+    if !crypto.x509_verify_chain(parsed_chain, st.cfg.trusted_root_pub, now_unix, st.cfg.insecure_skip_time) {
+        return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate chain verification failed")
     }
-    if !crypto.x509_verify_ed25519(cert, issuer_pk) {
-        return TlsSession{}, make([]u8, 0), errors.permission("X.509 Ed25519 certificate signature invalid")
-    }
-    if !st.cfg.insecure_skip_time && !crypto.x509_is_valid_at(cert, now_unix) {
-        return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate expired or not yet valid")
-    }
-    if len(st.cfg.server_name) > 0 && !crypto.x509_verify_hostname(cert, st.cfg.server_name) {
+    var cert X509Cert = parsed_chain[0]
+    if !crypto.x509_verify_hostname(cert, st.cfg.server_name) {
         return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate hostname mismatch: " + st.cfg.server_name)
     }
     tls_append(mut transcript, cert_msg)
@@ -696,7 +762,7 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
 
     // Server Finished
     t4, _, h4, ok_sf := tls_parse_hs(hs_buf, hpos)
-    if !ok_sf || t4 != HS_FINISHED {
+    if !ok_sf || t4 != HS_FINISHED || h4 != len(hs_buf) {
         return TlsSession{}, make([]u8, 0), errors.invalid("missing Server Finished")
     }
     var sf_msg []u8 = tls_slice(hs_buf, hpos, h4)
