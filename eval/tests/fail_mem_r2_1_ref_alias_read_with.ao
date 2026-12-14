@@ -1,0 +1,35 @@
+// Regression test for R2.1 (m4.ao): mutating an aliased Ref[T] while a
+// read-only `with` projects into the original Ref[T] must trap with an
+// exclusivity violation instead of causing a heap-use-after-free.
+package main
+
+type Item struct {
+    name str
+    count i64
+}
+
+type Box struct {
+    items []Item
+    n i64
+}
+
+func mk() []Item {
+    var xs []Item = make([]Item, 0)
+    push(mut xs, Item{name: "a" + "b", count: 1})
+    return xs
+}
+
+func resetr(mut b Ref[Box]) i64 {
+    b.items = make([]Item, 0)
+    return 0
+}
+
+func main() i64 {
+    var r Ref[Box] = new(Box{items: mk(), n: 0})
+    var r2 Ref[Box] = r
+    with it := r.items[0] {
+        resetr(mut r2)
+        print_str(it.name + "\n")
+    }
+    return 0
+}
