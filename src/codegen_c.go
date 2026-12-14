@@ -1786,7 +1786,13 @@ func (g *cgen) fail(sp Span, format string, a ...any) {
 }
 
 func isMutHandleParam(p Param, ty string) bool {
-	return p.Mode == ModeMut && (strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:"))
+	if p.Mode != ModeMut {
+		return false
+	}
+	if strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "cap:") {
+		return false
+	}
+	return true
 }
 
 func (g *cgen) sig(fn *FnDecl, cname string) string {
@@ -2101,10 +2107,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 						}
 						continue
 					}
+					lhs := g.varRef(nm)
 					if g.isManagedRC(ti) {
-						fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(nm, ti), nm)
+						fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(lhs, ti), lhs)
 					} else {
-						fmt.Fprintf(buf, "%s%s = %s;\n", indent, nm, fld)
+						fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, fld)
 					}
 				}
 				g.flushTemps(indent)
@@ -2135,10 +2142,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					}
 					continue
 				}
+				lhs := g.varRef(nm)
 				if g.isManagedRC(ti) {
-					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(nm, ti), nm)
+					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(lhs, ti), lhs)
 				} else {
-					fmt.Fprintf(buf, "%s%s = %s;\n", indent, nm, fld)
+					fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, fld)
 				}
 			}
 			g.flushTemps(indent)
@@ -2756,6 +2764,12 @@ func (g *cgen) expr(e Expr) (string, string) {
 					} else {
 						inits = append(inits, fmt.Sprintf(".%s = (*_e->%s)", capInfo.Name, capInfo.Name))
 					}
+				} else if g.mutHandleParams[capInfo.Name] || g.projPtrVars[capInfo.Name] {
+					if capInfo.ByRef {
+						inits = append(inits, fmt.Sprintf(".%s = %s", capInfo.Name, src))
+					} else {
+						inits = append(inits, fmt.Sprintf(".%s = (*%s)", capInfo.Name, src))
+					}
 				} else if capInfo.ByRef {
 					inits = append(inits, fmt.Sprintf(".%s = &%s", capInfo.Name, src))
 				} else {
@@ -2767,11 +2781,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		var cargs []string
 		for _, capInfo := range ex.Captures {
-			if g.byRefVars[capInfo.Name] {
-				cargs = append(cargs, fmt.Sprintf("(*_e->%s)", capInfo.Name))
-			} else {
-				cargs = append(cargs, capInfo.Name)
-			}
+			cargs = append(cargs, g.varRef(capInfo.Name))
 		}
 		return g.hoistTemp(fmt.Sprintf("aion_clos_new_%d(%s)", cid, strings.Join(cargs, ", ")), fnTy), fnTy
 	case *UnaryExpr:
@@ -3830,28 +3840,10 @@ func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
 	if fn.ExternABI != "" || len(args) != len(fn.Params) {
 		return false
 	}
-	mutPtrCount := 0
-	for i, p := range fn.Params {
+	for _, p := range fn.Params {
 		pt := g.paramValTy(p)
-		if strings.HasPrefix(pt, "ref:") || strings.HasPrefix(pt, "structptr:") {
+		if strings.HasPrefix(pt, "ref:") || strings.HasPrefix(pt, "structptr:") || isMutHandleParam(p, pt) {
 			return true
-		}
-		if isMutHandleParam(p, pt) {
-			mutPtrCount++
-			if mutPtrCount >= 2 {
-				return true
-			}
-			// Retaining a Ref[T] base when passing a field
-			if fe, ok := args[i].Expr.(*FieldExpr); ok {
-				if id := rootIdent(fe.X); id != nil {
-					for si := len(g.scopes) - 1; si >= 0; si-- {
-						if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
-							return true
-						}
-					}
-				}
-			}
-			continue
 		}
 		if g.isManagedRC(pt) {
 			return true
@@ -3880,21 +3872,28 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 	for i, a := range args {
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
-			if fe, ok := a.Expr.(*FieldExpr); ok {
-				if id := rootIdent(fe.X); id != nil {
-					for si := len(g.scopes) - 1; si >= 0; si-- {
-						if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
-							kr := fmt.Sprintf("_kr_%d", g.tempSeq)
-							g.tempSeq++
-							fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), kr, g.varRef(id.Name), g.rcInc(kr, ty))
-							kept = append(kept, rcTemp{name: kr, ty: ty})
-							refs = append(refs, refArgInfo{tmpVar: kr, isMut: true, isReborrow: g.curMutRefParams[id.Name]})
-							break
+			savedPre := g.stmtPre
+			g.stmtPre = bytes.Buffer{}
+			tempsLen := len(g.stmtTemps)
+			if addr, lt, ok := g.lvalueAddr(a.Expr); ok && lt == pt {
+				if id := rootIdent(a.Expr); id != nil {
+					if _, isIdent := a.Expr.(*IdentExpr); !isIdent {
+						for si := len(g.scopes) - 1; si >= 0; si-- {
+							if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
+								kr := fmt.Sprintf("_kr_%d", g.tempSeq)
+								g.tempSeq++
+								fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), kr, g.varRef(id.Name), g.rcInc(kr, ty))
+								kept = append(kept, rcTemp{name: kr, ty: ty})
+								refs = append(refs, refArgInfo{tmpVar: kr, isMut: true, isReborrow: g.curMutRefParams[id.Name]})
+								break
+							}
 						}
 					}
 				}
-			}
-			if addr, _, ok := g.lvalueAddr(a.Expr); ok {
+				if g.stmtPre.Len() > 0 {
+					body.WriteString(strings.ReplaceAll(g.stmtPre.String(), "\n", " "))
+				}
+				g.stmtPre = savedPre
 				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
 				g.tempSeq++
 				fmt.Fprintf(&body, "%s* %s = %s; ", cType(pt), mp, addr)
@@ -3902,6 +3901,22 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 				cargs = append(cargs, mp)
 				continue
 			}
+			g.stmtPre = savedPre
+			g.stmtTemps = g.stmtTemps[:tempsLen]
+			c, t := g.expr(a.Expr)
+			val := g.coerce(c, t, pt)
+			mt := fmt.Sprintf("_mt_%d", g.tempSeq)
+			mp := fmt.Sprintf("_mp_%d", g.tempSeq)
+			g.tempSeq++
+			fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), mt, val)
+			if g.isManagedRC(pt) {
+				fmt.Fprintf(&body, "%s; ", g.rcInc(mt, pt))
+				kept = append(kept, rcTemp{name: mt, ty: pt})
+			}
+			fmt.Fprintf(&body, "%s* %s = &%s; ", cType(pt), mp, mt)
+			mutPtrs = append(mutPtrs, mp)
+			cargs = append(cargs, mp)
+			continue
 		}
 		if strings.HasPrefix(pt, "structptr:") {
 			wantStruct := "struct:" + strings.TrimPrefix(pt, "structptr:")

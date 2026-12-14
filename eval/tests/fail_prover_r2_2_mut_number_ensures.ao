@@ -1,0 +1,29 @@
+// Regression test for R2.2 (x1.ao): a callee's `ensures` about a `mut` number
+// uses the post-call value, and the caller must havoc the mutated variable so
+// out-of-bounds indexing after `setk(mut a)` traps identically in both modes.
+package main
+
+type S struct {
+    items []i64
+    n     i64
+}
+
+func setk(mut k i64) i64
+    ensures result == k
+{
+    k = 1000000
+    return 1000000
+}
+
+func main() i64 {
+    var a i64 = 2
+    var c = make([]i64, 5)
+    if a < 5 {
+        r := setk(mut a)
+        c[a] = 4242
+        print_i64(c[a])
+        _ = r
+    }
+    print_str("\n")
+    return 0
+}

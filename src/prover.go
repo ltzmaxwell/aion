@@ -2263,7 +2263,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 			if len(p.defers) > 0 {
 				dmod := map[string]bool{}
 				collectAssigned(p.defers, dmod)
-				collectUnsafeMutVars(p.defers, dmod)
+				collectUnsafeMutVars(p.defers, p.funcs, dmod)
 				for dv := range dmod {
 					postEnv[dv] = p.opaque()
 					lv := p.opaque()
@@ -2436,8 +2436,8 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	mod := map[string]bool{}
 	collectAssigned(s.Then, mod)
 	collectAssigned(s.Else, mod)
-	collectUnsafeMutVars(s.Then, mod)
-	collectUnsafeMutVars(s.Else, mod)
+	collectUnsafeMutVars(s.Then, p.funcs, mod)
+	collectUnsafeMutVars(s.Else, p.funcs, mod)
 	// Exclude purely local variables declared in a branch that do not exist in origEnv.
 	// Expand modified root variables to include all existing struct subfields (e.g. a -> a.n).
 	modExpanded := map[string]bool{}
@@ -2594,7 +2594,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	// 2. Inductive step: havoc loop-modified vars, assume invariants && cond, walk body, re-check invariants.
 	mod := map[string]bool{}
 	collectAssigned(s.Body, mod)
-	collectUnsafeMutVars(s.Body, mod)
+	collectUnsafeMutVars(s.Body, p.funcs, mod)
 	modNames := make([]string, 0, len(mod))
 	for v := range mod {
 		modNames = append(modNames, v)
@@ -2699,7 +2699,7 @@ func (p *prover) branch(blocks ...[]Stmt) {
 
 func (p *prover) havoc(stmts []Stmt) {
 	unsafeMut := map[string]bool{}
-	collectUnsafeMutVars(stmts, unsafeMut)
+	collectUnsafeMutVars(stmts, p.funcs, unsafeMut)
 	for v := range unsafeMut {
 		p.havocTarget(v)
 	}
@@ -2864,7 +2864,8 @@ func (p *prover) calls(e Expr) {
 			p.checkCall(x, callee)
 		}
 		for i, a := range x.Args {
-			if a.Mode != ModeMut {
+			isMutArg := a.Mode == ModeMut || (callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut)
+			if !isMutArg {
 				continue
 			}
 			if id, ok := a.Expr.(*IdentExpr); ok {

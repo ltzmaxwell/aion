@@ -1,0 +1,36 @@
+// Regression test for R2.2 (x1c.ao): `mut` scalar parameters must write back to
+// the caller across local variables, struct fields, and slice elements.
+package main
+
+type S struct {
+    n i64
+}
+
+func setk(mut k i64) i64 {
+    k = 1000000
+    return 1
+}
+
+func inc(mut k i64) i64 {
+    k = k + 1
+    return 1
+}
+
+func main() i64 {
+    var s = S{n: 2}
+    setk(mut s.n)
+    print_i64(s.n)
+    print_str(" ")
+    var b i64 = 2
+    inc(mut b)
+    print_i64(b)
+    print_str(" ")
+    var xs = make([]i64, 2)
+    inc(mut xs[0])
+    print_i64(xs[0])
+    print_str("\n")
+    assert(s.n == 1000000)
+    assert(b == 3)
+    assert(xs[0] == 1)
+    return 0
+}
