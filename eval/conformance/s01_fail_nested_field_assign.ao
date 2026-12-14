@@ -1,0 +1,11 @@
+package main
+
+// SPEC §4.3: Nested struct field assignment is rejected at parse time (E001_PARSE_ERROR).
+type Inner struct { v i64 }
+type Outer struct { in Inner }
+
+func main() i64 {
+    var o Outer = Outer{in: Inner{v: 1}}
+    o.in.v = 2
+    return o.in.v
+}

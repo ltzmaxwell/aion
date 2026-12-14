@@ -1,0 +1,24 @@
+package main
+
+// SPEC §6: Capability tickets rooted in `main(os OS)` + `pure func` under `--strict-caps`.
+
+pure func mix(a i64, b i64) i64 {
+    return a * 31 + b
+}
+
+func roll_twice(r Rand) i64 {
+    return mix(r.range(1, 7), r.range(1, 7))
+}
+
+func main(os OS) i64 {
+    out := os.io()
+    clk := os.clock()
+    r1 := os.rand_seeded(42)
+    r2 := os.rand_seeded(42)
+    v1 := roll_twice(r1)
+    v2 := roll_twice(r2)
+    assert(v1 == v2, "seeded Rand deterministic")
+    assert(clk.now_ms() > 0, "Clock ticket works")
+    _ = out.println("S06_OK")
+    return 0
+}

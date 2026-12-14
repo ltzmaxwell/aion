@@ -1,0 +1,8 @@
+package main
+
+// SPEC §4.2: Duplicate variable declaration in the same lexical block fails with E200_TYPE_ERROR.
+func main() i64 {
+    var x i64 = 1
+    var x i64 = 2
+    return x
+}

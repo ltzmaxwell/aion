@@ -1,0 +1,17 @@
+package main
+
+// SPEC §5.2: Overlapping mutable arguments fail statically with E102_MUT_ALIAS.
+type Box struct {
+    items []i64
+}
+
+func swap_add(mut a []i64, mut b []i64) {
+    push(mut a, 1)
+    push(mut b, 2)
+}
+
+func main() i64 {
+    var bx Box = Box{items: make([]i64, 0)}
+    swap_add(mut bx.items, mut bx.items)
+    return len(bx.items)
+}

@@ -1,0 +1,20 @@
+package main
+
+// SPEC §2.2 / §4.4: Non-exhaustive enum match must fail with E208_NON_EXHAUSTIVE_MATCH.
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+func code(c Color) i64 {
+    match c {
+        Color.Red => return 1
+        Color.Green => return 2
+    }
+    return 0
+}
+
+func main() i64 {
+    return code(Color.Blue)
+}

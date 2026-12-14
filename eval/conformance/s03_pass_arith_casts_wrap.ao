@@ -1,0 +1,58 @@
+package main
+
+// SPEC §3: Checked integer arithmetic, MIN % -1 == 0, arithmetic right shift,
+// wrap_*, casts (widening, narrowing, softfloat NaN/Inf -> 0), short-circuiting.
+
+func div_guard(a i64, b i64) bool {
+    // Short-circuit && must prevent evaluating `a / b` when `b == 0`
+    return b != 0 && (a / b > 0)
+}
+
+func or_guard(a i64, b i64) bool {
+    return b == 0 || (a / b == 1)
+}
+
+func imp_guard(a i64, b i64) bool {
+    return (b != 0) ==> (a / b == 1)
+}
+
+func main() i64 {
+    // All widths basic arithmetic
+    var a8 i8 = i8(-10) + i8(25)
+    var u8v u8 = u8(200) + u8(55)
+    var u16v u16 = u16(1000) * u16(60)
+    var i32v i32 = i32(100000) - i32(25000)
+    assert(i64(a8) == 15 && i64(u8v) == 255 && i64(u16v) == 60000 && i64(i32v) == 75000, "widths")
+
+    // Signed MIN % -1 == 0 (§3.1)
+    var min64 i64 = -9223372036854775808
+    var neg1 i64 = -1
+    assert(min64 % neg1 == 0, "MIN % -1 == 0")
+
+    // Arithmetic right shift on negative i64 (§3.3)
+    var neg i64 = -16
+    assert((neg >> 2) == -4, "arithmetic shr")
+    assert((i64(1) << 10) == 1024, "shl")
+
+    // Explicit wrapping ops (§3.2)
+    var max64 i64 = 9223372036854775807
+    assert(wrap_add(max64, 1) == min64, "wrap_add i64")
+    assert(wrap_sub(min64, 1) == max64, "wrap_sub i64")
+    assert(wrap_mul(max64, 2) == -2, "wrap_mul i64")
+
+    // Narrowing cast wraps bits (§3.4)
+    var big i64 = 300
+    assert(i64(u8(big)) == 44, "narrowing u8 cast")
+
+    // Deterministic softfloat f64 -> i64 (§3.4)
+    assert(i64(3.9) == 3 && i64(-3.9) == -3, "float trunc toward zero")
+    assert(i64(f64_nan()) == 0 && i64(f64_inf(1)) == 0 && i64(f64_inf(-1)) == 0, "NaN/Inf -> 0")
+
+    // Short-circuiting &&, ||, ==> (§3.5)
+    assert(!div_guard(10, 0) && div_guard(10, 2), "short-circuit &&")
+    assert(or_guard(10, 0) && or_guard(10, 10), "short-circuit ||")
+    assert(imp_guard(10, 0) && imp_guard(10, 10), "short-circuit ==>")
+
+    print_str("S03_OK\n")
+    return 0
+}

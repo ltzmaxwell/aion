@@ -1,0 +1,15 @@
+package main
+
+// SPEC §2.2 / §5.5: Dereferencing a nil Ref[T] traps cleanly at runtime.
+type Cell struct {
+    v i64
+}
+
+func read_cell(c Ref[Cell]) i64 {
+    return c.v
+}
+
+func main() i64 {
+    var c Ref[Cell] = nil
+    return read_cell(c)
+}

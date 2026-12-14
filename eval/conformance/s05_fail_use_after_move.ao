@@ -1,0 +1,12 @@
+package main
+
+// SPEC §5.2: Using a binding after `move` fails with E101_USE_AFTER_MOVE.
+func consume(move xs []i64) i64 {
+    return len(xs)
+}
+
+func main() i64 {
+    var a []i64 = make([]i64, 2)
+    n := consume(move a)
+    return n + len(a)
+}

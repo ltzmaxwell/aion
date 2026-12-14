@@ -1,0 +1,16 @@
+package main
+
+// SPEC §5.5: Runtime Law of Exclusivity on aliased Ref[T] traps cleanly on conflicting borrow.
+type Cell struct {
+    v i64
+}
+
+func main() i64 {
+    var r1 Ref[Cell] = new(Cell{v: 10})
+    var r2 Ref[Cell] = r1
+    with mut x := r1.v {
+        r2.v = 99
+        x = x + 1
+    }
+    return r1.v
+}

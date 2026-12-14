@@ -1,0 +1,79 @@
+package main
+
+// SPEC §2: Primitives, slices, deterministic Maps, generic struct/enum,
+// exhaustive match, structural interfaces, and recursive Ref[T] (0 leaks).
+
+type Pair[A, B] struct {
+    first  A
+    second B
+}
+
+enum Maybe[T] {
+    None
+    Some(T)
+}
+
+type Node struct {
+    val  i64
+    next Ref[Node]
+}
+
+type Scorer interface {
+    score() i64
+}
+
+type Bonus struct {
+    pts i64
+}
+
+func (b Bonus) score() i64 {
+    return b.pts * 2
+}
+
+func eval_scorer(s Scorer) i64 {
+    return s.score()
+}
+
+func unwrap_or[T](m Maybe[T], fallback T) T {
+    match m {
+        Maybe[T].None => return fallback
+        Maybe[T].Some(v) => return v
+    }
+    return fallback
+}
+
+func sum_list(n Ref[Node]) i64 {
+    if is_nil(n) {
+        return 0
+    }
+    return n.val + sum_list(n.next)
+}
+
+func main() i64 {
+    // Generic struct & generic enum + match
+    p := Pair[str, i64]{first: "k", second: 21}
+    m1 := Maybe[i64].Some(p.second)
+    m2 := Maybe[i64].None
+    assert(unwrap_or[i64](m1, 0) == 21 && unwrap_or[i64](m2, 9) == 9, "generics+match")
+
+    // Structural interface dispatch (value & Ref[T])
+    b := Bonus{pts: 15}
+    rb := new(Bonus{pts: 20})
+    assert(eval_scorer(b) == 30 && eval_scorer(rb) == 40, "structural interface")
+
+    // Deterministic sorted Map keys
+    var mp Map[str, i64] = make(Map[str, i64])
+    map_set(mut mp, "zeta", 3)
+    map_set(mut mp, "alpha", 1)
+    map_set(mut mp, "mid", 2)
+    ks := map_keys(mp)
+    assert(len(ks) == 3 && ks[0] == "alpha" && ks[1] == "mid" && ks[2] == "zeta", "sorted map keys")
+
+    // Recursive Ref[T] linked list
+    n2 := new(Node{val: 30, next: nil})
+    n1 := new(Node{val: 12, next: n2})
+    assert(sum_list(n1) == 42, "recursive Ref[T]")
+
+    print_str("S02_OK\n")
+    return 0
+}

@@ -1,0 +1,16 @@
+package pkg_demo
+
+// SPEC §8: Helper package with contracted function and cross-package `mut` boundary.
+
+type Wallet struct {
+    balance i64
+}
+
+func deposit(mut w Wallet, amt i64) i64
+    requires w.balance >= 0 && w.balance <= 1000000
+    requires amt >= 0 && amt <= 1000000
+    ensures  result >= 0 && result == old(w.balance) + amt
+{
+    w.balance = w.balance + amt
+    return w.balance
+}

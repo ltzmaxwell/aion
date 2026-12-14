@@ -1,0 +1,12 @@
+package main
+
+// SPEC §2.2: Direct recursive value struct must be rejected with E200_TYPE_ERROR.
+type BadRec struct {
+    self BadRec
+}
+
+func main() i64 {
+    var b BadRec = BadRec{}
+    _ = b
+    return 0
+}

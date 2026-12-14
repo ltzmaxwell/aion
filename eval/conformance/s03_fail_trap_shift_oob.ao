@@ -1,0 +1,10 @@
+package main
+
+// SPEC §3.3: Bit shift count >= 64 traps cleanly with shift count out of range.
+func shl_dyn(a i64, b i64) i64 {
+    return a << b
+}
+
+func main() i64 {
+    return shl_dyn(1, 64)
+}
