@@ -325,11 +325,14 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 
 	prevStrict := strictCapsFlag
 	prevPolicy := activeSandboxPolicy
+	prevNoCache := noCacheFlag
 	strictCapsFlag = true
 	activeSandboxPolicy = policy
+	noCacheFlag = true
 	defer func() {
 		strictCapsFlag = prevStrict
 		activeSandboxPolicy = prevPolicy
+		noCacheFlag = prevNoCache
 	}()
 
 	// Auto-prove imported dependencies under the active sandbox policy (never trust

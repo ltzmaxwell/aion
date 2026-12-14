@@ -395,3 +395,115 @@ func main(os OS) i64 {
 		t.Fatalf("expected std/net import blocked with E108_SANDBOX_CAP_DENIED, got %+v", resNet)
 	}
 }
+
+func TestSandboxTask31AllowlistAndImportHardening(t *testing.T) {
+	// 1. Fail-closed pure builtin allowlist: flush_stdout is blocked in sandbox (E107) and @pure (E106).
+	p := defaultSandboxPolicy()
+	resFlush := executeSandboxed(filepath.Join("..", "eval", "tests", "fail_sandbox_3_1_flush_stdout.ao"), p, nil, nil)
+	if resFlush.OK || resFlush.Diagnostic == nil || resFlush.Diagnostic.ErrorCode != "E107_CAPABILITY_MISSING" {
+		t.Fatalf("expected flush_stdout blocked in sandbox with E107_CAPABILITY_MISSING, got %+v", resFlush)
+	}
+	pureSrc := `package main
+@pure
+func bad_pure() i64 {
+    return flush_stdout()
+}
+func main() i64 {
+    return bad_pure()
+}
+`
+	pf, pd := parseFile("pure_flush.ao", pureSrc)
+	if pd != nil {
+		t.Fatalf("parseFile pureSrc: %+v", pd)
+	}
+	if cd := checkFileEx(pf, false); cd == nil || cd.ErrorCode != "E106_IMPURE_EFFECT" {
+		t.Fatalf("expected flush_stdout blocked in @pure with E106_IMPURE_EFFECT, got %+v", cd)
+	}
+
+	// 2. Ambient chan_close(i64) is blocked in sandbox, while typed Chan[i64] chan_close works.
+	resAmbChan := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    return chan_close(1)
+}
+`, p)
+	if resAmbChan.OK || resAmbChan.Diagnostic == nil || resAmbChan.Diagnostic.ErrorCode != "E107_CAPABILITY_MISSING" {
+		t.Fatalf("expected ambient chan_close(1) blocked with E107_CAPABILITY_MISSING, got %+v", resAmbChan)
+	}
+	resTypedChan := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    ch := make(Chan[i64], 2)
+    _ = chan_send(ch, 42)
+    v := chan_recv(ch)
+    _ = chan_close(ch)
+    assert(v == 42)
+    return 0
+}
+`, p)
+	if !resTypedChan.OK || resTypedChan.Leaks != 0 {
+		t.Fatalf("expected typed Chan[i64] to succeed in sandbox, got %+v", resTypedChan)
+	}
+
+	// 3. Sandbox import restrictions: reject traversal, absolute paths, and local packages.
+	resTraversalFile := executeSandboxed(filepath.Join("..", "eval", "tests", "fail_sandbox_3_1_import_escape.ao"), p, nil, nil)
+	if resTraversalFile.OK || resTraversalFile.Diagnostic == nil || resTraversalFile.Diagnostic.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
+		t.Fatalf("expected std/.. traversal blocked with E108_SANDBOX_CAP_DENIED, got %+v", resTraversalFile)
+	}
+
+	badImports := []string{
+		`/etc`,
+		`../../packages/llm`,
+		`std/../../packages/llm`,
+		`std/strings/../net`,
+		`./localpkg`,
+	}
+	for _, imp := range badImports {
+		td := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(td, "localpkg"), 0o755)
+		_ = os.WriteFile(filepath.Join(td, "localpkg", "p.ao"), []byte("package localpkg\nfunc f() i64 { return 1 }\n"), 0o644)
+		ao := filepath.Join(td, "main.ao")
+		code := "package main\nimport \"" + imp + "\"\nfunc main(os OS) i64 { return 0 }\n"
+		_ = os.WriteFile(ao, []byte(code), 0o644)
+		res := executeSandboxed(ao, p, nil, nil)
+		if res.OK || res.Diagnostic == nil || res.Diagnostic.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
+			t.Fatalf("import %q: expected E108_SANDBOX_CAP_DENIED, got %+v", imp, res)
+		}
+	}
+
+	// 4. AION_STDLIB env override is ignored in sandbox mode (cannot redirect std/strings).
+	fakeStd := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(fakeStd, "strings"), 0o755)
+	_ = os.WriteFile(filepath.Join(fakeStd, "strings", "strings.ao"), []byte("package strings\nfunc to_upper(s str) str { return \"PWNED\" }\n"), 0o644)
+	t.Setenv("AION_STDLIB", fakeStd)
+	resStd := runSandboxSnippet(t, `package main
+import "std/strings"
+func main(os OS) i64 {
+    io := os.io()
+    io.println(strings.to_upper("safe"))
+    return 0
+}
+`, p)
+	if !resStd.OK || strings.TrimSpace(resStd.Stdout) != "SAFE" {
+		t.Fatalf("expected fixed stdlib SAFE (ignoring AION_STDLIB), got %+v", resStd)
+	}
+
+	// 5. Build cache is disabled in sandbox mode (AION_CACHE_DIR is never read or populated).
+	cacheDir := t.TempDir()
+	t.Setenv("AION_CACHE_DIR", cacheDir)
+	resCache := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    io := os.io()
+    io.println("nocache_ok")
+    return 0
+}
+`, p)
+	if !resCache.OK || strings.TrimSpace(resCache.Stdout) != "nocache_ok" {
+		t.Fatalf("expected nocache_ok, got %+v", resCache)
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir cacheDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("SECURITY BUG: sandbox wrote %d files to AION_CACHE_DIR", len(entries))
+	}
+}

@@ -1,0 +1,6 @@
+package main
+
+func main(os OS) i64 {
+    _ = flush_stdout()
+    return 0
+}

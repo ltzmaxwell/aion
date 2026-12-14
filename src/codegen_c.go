@@ -651,8 +651,9 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	}
 
 	// Content-addressed native build cache under `<mod.Root>/.aion/build` or `AION_CACHE_DIR`.
+	// Always bypassed in sandbox mode so an external/untrusted cache cannot poison sandbox binaries.
 	cachePath := ""
-	if !noCacheFlag {
+	if !noCacheFlag && activeSandboxPolicy == nil {
 		cacheRoot := os.Getenv("AION_CACHE_DIR")
 		if cacheRoot == "" && f != nil && f.Path != "" {
 			if mod, ok := findAionMod(f.Path); ok {
@@ -685,21 +686,24 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		}
 	}
 
-	tmpC := filepath.Join(os.TempDir(), fmt.Sprintf("aion_%d.c", os.Getpid()))
-	if err := os.WriteFile(tmpC, []byte(src), 0644); err != nil {
+	ccTmpDir, err := os.MkdirTemp("", "aion_cc_*")
+	if err != nil {
 		return err
 	}
-	defer os.Remove(tmpC)
+	defer os.RemoveAll(ccTmpDir)
+
+	tmpC := filepath.Join(ccTmpDir, "prog.c")
+	if err := os.WriteFile(tmpC, []byte(src), 0o600); err != nil {
+		return err
+	}
 
 	var extraObjs []string
 	if useMetal {
-		tmpM := filepath.Join(os.TempDir(), fmt.Sprintf("aion_metal_%d.m", os.Getpid()))
-		tmpO := filepath.Join(os.TempDir(), fmt.Sprintf("aion_metal_%d.o", os.Getpid()))
-		if err := os.WriteFile(tmpM, []byte(aionMetalObjCRuntime), 0644); err != nil {
+		tmpM := filepath.Join(ccTmpDir, "metal.m")
+		tmpO := filepath.Join(ccTmpDir, "metal.o")
+		if err := os.WriteFile(tmpM, []byte(aionMetalObjCRuntime), 0o600); err != nil {
 			return err
 		}
-		defer os.Remove(tmpM)
-		defer os.Remove(tmpO)
 		mout, merr := exec.CommandContext(ctx, cc, "-O2", "-fobjc-arc", "-c", tmpM, "-o", tmpO).CombinedOutput()
 		if merr != nil {
 			return fmt.Errorf("metal runtime compile failed: %v\n%s", merr, string(mout))

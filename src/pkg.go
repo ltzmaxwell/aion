@@ -218,7 +218,16 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 			return diagAt(u.File.Path, imp.Span, "E306_DEP_CERT_MISSING",
 				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name))
 		}
-		depDir := resolveImportDir(impBase, imp.Path)
+		var depDir string
+		if activeSandboxPolicy != nil {
+			var sd *Diagnostic
+			depDir, sd = resolveSandboxImportDir(u.File.Path, imp)
+			if sd != nil {
+				return sd
+			}
+		} else {
+			depDir = resolveImportDir(impBase, imp.Path)
+		}
 		dep, hash, d := loadPackage(depDir)
 		if d != nil {
 			return d
@@ -512,7 +521,16 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 		}
 		visiting[imp.Name] = true
 		defer delete(visiting, imp.Name)
-		depDir := resolveImportDir(impBase, imp.Path)
+		var depDir string
+		if activeSandboxPolicy != nil {
+			var sd *Diagnostic
+			depDir, sd = resolveSandboxImportDir(path, imp)
+			if sd != nil {
+				return sd, nil
+			}
+		} else {
+			depDir = resolveImportDir(impBase, imp.Path)
+		}
 		depFile, depHash, d := loadPackage(depDir)
 		if d != nil {
 			return d, nil
@@ -576,6 +594,137 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 		}
 	}
 	return allCerts, cleanup, nil, nil
+}
+
+func isPathWithinRoot(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+// resolveFixedStdlibRoot returns the canonical stdlib root directory for sandboxed
+// builds. It deliberately ignores AION_STDLIB and aion.mod so untrusted environments
+// or repositories cannot redirect std/* imports to arbitrary code.
+func resolveFixedStdlibRoot() (string, error) {
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		if realExe, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = realExe
+		}
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "..", "src", "stdlib"),
+			filepath.Join(exeDir, "stdlib"),
+		)
+	}
+	candidates = append(candidates,
+		filepath.Join("src", "stdlib"),
+		"stdlib",
+		filepath.Join("..", "src", "stdlib"),
+	)
+	for _, c := range candidates {
+		st, err := os.Stat(c)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		abs, err := filepath.Abs(c)
+		if err != nil {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = real
+		}
+		return abs, nil
+	}
+	return "", fmt.Errorf("could not locate fixed stdlib root for sandbox")
+}
+
+// resolveSandboxImportDir restricts sandbox imports strictly to clean `std/<pkg>`
+// paths inside the fixed stdlib root, rejecting absolute paths, relative paths,
+// `..` traversal, `aion.mod` replaces, and symlink escapes.
+func resolveSandboxImportDir(file string, imp Import) (string, *Diagnostic) {
+	deny := func(msg, fix string) *Diagnostic {
+		return &Diagnostic{
+			ErrorCode:     "E108_SANDBOX_CAP_DENIED",
+			File:          file,
+			Span:          imp.Span,
+			Message:       msg,
+			SuggestedEdit: fix,
+		}
+	}
+	if !strings.HasPrefix(imp.Path, "std/") {
+		return "", deny(
+			fmt.Sprintf("sandbox policy only allows standard library imports (`std/...`), not %q", imp.Path),
+			"import only `std/...` packages or inline helper functions in sandboxed code",
+		)
+	}
+	rel := strings.TrimPrefix(imp.Path, "std/")
+	if rel == "" || strings.ContainsAny(rel, "\\\x00") || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
+		return "", deny(
+			fmt.Sprintf("sandbox policy rejected invalid stdlib import path %q", imp.Path),
+			"use a clean `std/<pkg>` import path without traversal or special characters",
+		)
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", deny(
+				fmt.Sprintf("sandbox policy rejected traversal in import path %q", imp.Path),
+				"remove `.` and `..` segments from the import path",
+			)
+		}
+		for i := 0; i < len(seg); i++ {
+			ch := seg[i]
+			ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
+			if !ok {
+				return "", deny(
+					fmt.Sprintf("sandbox policy rejected invalid character in import path %q", imp.Path),
+					"use only alphanumeric, `_`, or `-` characters in `std/...` import paths",
+				)
+			}
+		}
+	}
+	stdRoot, err := resolveFixedStdlibRoot()
+	if err != nil {
+		return "", deny(err.Error(), "ensure the Aion stdlib directory is installed next to aionc")
+	}
+	candDir := filepath.Join(stdRoot, filepath.FromSlash(rel))
+	st, err := os.Stat(candDir)
+	if err != nil || !st.IsDir() {
+		return "", deny(
+			fmt.Sprintf("sandbox stdlib package %q not found under fixed stdlib root", imp.Path),
+			"check that the `std/...` package exists in the Aion standard library",
+		)
+	}
+	realDep, err := filepath.EvalSymlinks(candDir)
+	if err != nil || !isPathWithinRoot(stdRoot, realDep) {
+		return "", deny(
+			fmt.Sprintf("sandbox policy rejected symlink escape in import %q", imp.Path),
+			"import only genuine standard library packages inside stdlib",
+		)
+	}
+	if entries, err := os.ReadDir(realDep); err == nil {
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".ao") && !strings.HasSuffix(e.Name(), "_test.ao") {
+				fp := filepath.Join(realDep, e.Name())
+				realFile, rerr := filepath.EvalSymlinks(fp)
+				if rerr != nil || !isPathWithinRoot(stdRoot, realFile) {
+					return "", deny(
+						fmt.Sprintf("sandbox policy rejected symlinked source file in %q", imp.Path),
+						"import only genuine standard library packages inside stdlib",
+					)
+				}
+			}
+		}
+	}
+	return realDep, nil
 }
 
 // resolveImportDir resolves "std/<pkg>" via AION_STDLIB, ./src/stdlib, or <exe>/../src/stdlib;
