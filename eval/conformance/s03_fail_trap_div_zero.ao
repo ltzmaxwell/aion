@@ -1,0 +1,10 @@
+package main
+
+// SPEC §3.1: Runtime division by zero traps cleanly (never silent 0 on ARM64).
+func div_dyn(a i64, b i64) i64 {
+    return a / b
+}
+
+func main() i64 {
+    return div_dyn(100, 0)
+}

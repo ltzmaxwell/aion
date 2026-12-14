@@ -1,0 +1,11 @@
+package main
+
+// SPEC §6.3: `pure func` calling an impure builtin fails statically with E106_IMPURE_EFFECT.
+pure func bad_pure(x i64) i64 {
+    print_i64(x)
+    return x
+}
+
+func main() i64 {
+    return bad_pure(1)
+}

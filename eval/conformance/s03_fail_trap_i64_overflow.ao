@@ -1,0 +1,11 @@
+package main
+
+// SPEC §3.1: Signed i64 overflow traps cleanly at runtime.
+func bump(x i64) i64 {
+    return x + 1
+}
+
+func main() i64 {
+    var m i64 = 9223372036854775807
+    return bump(m)
+}

@@ -1,0 +1,8 @@
+package main
+
+// SPEC §4.2 / §5.2: Reassigning an immutable `:=` binding fails with E103_IMMUTABLE_MUT.
+func main() i64 {
+    x := 10
+    x = 20
+    return x
+}

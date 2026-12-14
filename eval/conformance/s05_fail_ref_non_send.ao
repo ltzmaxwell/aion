@@ -1,0 +1,15 @@
+package main
+
+// SPEC §5.8: Capturing !Send Ref[T] inside Spawn.run fails statically with E112_THREAD_UNSAFE_CAPTURE.
+type Cell struct {
+    v i64
+}
+
+func main(o OS) i64 {
+    sp := o.spawn()
+    r := new(Cell{v: 1})
+    tid := sp.run(func() i64 {
+        return r.v
+    })
+    return sp.join(tid)
+}

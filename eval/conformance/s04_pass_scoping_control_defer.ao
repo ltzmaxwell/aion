@@ -1,0 +1,92 @@
+package main
+
+// SPEC §4: const/iota, multi-return & discard, nested shadowing, switch,
+// break/continue, and LIFO defer on both normal and early returns.
+
+const (
+    STATE_INIT = iota
+    STATE_RUN
+    STATE_DONE
+)
+
+func divmod(a i64, b i64) (i64, i64) {
+    return a / b, a % b
+}
+
+func defer_order(mut log []i64, early bool) i64 {
+    defer push(mut log, 1)
+    defer push(mut log, 2)
+    if early {
+        defer push(mut log, 3)
+        return 10
+    }
+    return 20
+}
+
+func main() i64 {
+    assert(STATE_INIT == 0 && STATE_RUN == 1 && STATE_DONE == 2, "iota")
+
+    // Multi-return & discard
+    q, r := divmod(17, 5)
+    assert(q == 3 && r == 2, "multi-return")
+    _, r2 := divmod(23, 6)
+    assert(r2 == 5, "discard")
+
+    // Nested-block shadowing does not overwrite outer binding (§4.2)
+    var x i64 = 10
+    if true {
+        var x i64 = 99
+        assert(x == 99, "inner shadow")
+    }
+    assert(x == 10, "outer preserved")
+
+    // Value switch & tagless switch (no implicit fallthrough)
+    var sw i64 = 0
+    switch q {
+    case 1, 2:
+        sw = 100
+    case 3:
+        sw = 300
+    default:
+        sw = 999
+    }
+    assert(sw == 300, "value switch")
+
+    var tagless i64 = 0
+    switch {
+    case r == 1:
+        tagless = 1
+    case r == 2:
+        tagless = 2
+    default:
+        tagless = 3
+    }
+    assert(tagless == 2, "tagless switch")
+
+    // for / break / continue
+    var odd_sum i64 = 0
+    var i i64 = 0
+    for i < 10 {
+        i++
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 7 {
+            break
+        }
+        odd_sum += i
+    }
+    assert(odd_sum == 16, "break/continue") // 1 + 3 + 5 + 7
+
+    // LIFO defer on early & normal return
+    var log1 []i64 = make([]i64, 0)
+    assert(defer_order(mut log1, true) == 10, "early ret")
+    assert(len(log1) == 3 && log1[0] == 3 && log1[1] == 2 && log1[2] == 1, "LIFO defer early")
+
+    var log2 []i64 = make([]i64, 0)
+    assert(defer_order(mut log2, false) == 20, "normal ret")
+    assert(len(log2) == 2 && log2[0] == 2 && log2[1] == 1, "LIFO defer normal")
+
+    print_str("S04_OK\n")
+    return 0
+}

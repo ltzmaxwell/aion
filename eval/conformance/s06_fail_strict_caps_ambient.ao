@@ -1,0 +1,8 @@
+package main
+
+// SPEC §6.2: Ambient I/O builtin under `--strict-caps` fails closed with E107_CAPABILITY_MISSING.
+func main(os OS) i64 {
+    _ = os
+    print_str("ambient!\n")
+    return 0
+}

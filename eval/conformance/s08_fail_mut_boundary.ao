@@ -1,0 +1,9 @@
+package main
+
+import "./pkg_demo"
+
+// SPEC §5.2 / §8: Omitting `mut` across package boundary fails with E104_MUT_BOUNDARY.
+func main() i64 {
+    var w Wallet = Wallet{balance: 100}
+    return pkg_demo.deposit(w, 50)
+}

@@ -1,0 +1,57 @@
+package main
+
+// SPEC §7: Inline contracts (requires, ensures, old, invariant, proof_assert, ==>)
+// verified with status="proven", 0 unknown, proof-guided elision > 0, and cert check.
+
+func clamp(x i64, lo i64, hi i64) i64
+    requires lo <= hi
+    ensures  result >= lo && result <= hi
+{
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    proof_assert(x >= lo && x <= hi)
+    return x
+}
+
+func safe_sum_u8(xs []u8) i64
+    requires len(xs) <= 1000
+    ensures  result >= 0
+{
+    var i i64 = 0
+    var acc i64 = 0
+    for i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+        invariant acc >= 0 && acc <= i * 255
+    {
+        var b u8 = xs[i]
+        acc = acc + i64(b)
+        i = i + 1
+    }
+    return acc
+}
+
+func safe_bump(mut x i64) i64
+    requires x >= 0 && x <= 100
+    ensures  result == old(x) + 1
+{
+    x = x + 1
+    return x
+}
+
+func main() i64 {
+    assert(clamp(-5, 0, 10) == 0 && clamp(5, 0, 10) == 5 && clamp(99, 0, 10) == 10, "clamp")
+    var bs []u8 = make([]u8, 4)
+    bs[0] = u8(10)
+    bs[1] = u8(20)
+    bs[2] = u8(30)
+    bs[3] = u8(40)
+    assert(safe_sum_u8(bs) == 100, "safe_sum_u8")
+    var v i64 = 41
+    assert(safe_bump(mut v) == 42 && v == 42, "safe_bump")
+    print_str("S07_OK\n")
+    return 0
+}

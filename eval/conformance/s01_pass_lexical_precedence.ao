@@ -1,0 +1,40 @@
+package main
+
+// SPEC §1: Lexical literals, character escapes, and exact operator precedence.
+func main() i64 {
+    // Hex, decimal, char/rune literals, and string escapes
+    var h i64 = 0x10
+    var chA i64 = 'A'
+    var chHex i64 = '\x42'
+    var chUni i64 = '\u0043'
+    var chNl i64 = '\n'
+    assert(h == 16 && chA == 65 && chHex == 66 && chUni == 67 && chNl == 10, "literals")
+
+    // Exact precedence (§1.3):
+    // bitwise binds tighter than comparison: `x & 3 == 0` parses as `(x & 3) == 0`
+    var x i64 = 12
+    var bit_cmp bool = x & 3 == 0
+    assert(bit_cmp, "bitwise tighter than cmp")
+
+    // additive binds tighter than shift: `1 + 2 << 2` parses as `(1 + 2) << 2 == 12`
+    var add_shl i64 = 1 + 2 << 2
+    assert(add_shl == 12, "add tighter than shift")
+
+    // multiplicative tighter than additive
+    assert(1 + 2 * 3 == 7, "mul tighter than add")
+
+    // && tighter than ||
+    assert(true || false && false, "and tighter than or")
+
+    // ==> is right-associative: `false ==> false ==> false` == `false ==> (false ==> false)` == true
+    var imp1 bool = false ==> false ==> false
+    var imp2 bool = true ==> false
+    assert(imp1 && !imp2, "implication right-associative")
+
+    // String escapes
+    var s str = "a\nb\"c\\d"
+    assert(len(s) == 7 && str_byte(s, 1) == 10 && str_byte(s, 3) == 34 && str_byte(s, 5) == 92, "string escapes")
+
+    print_str("S01_OK\n")
+    return 0
+}

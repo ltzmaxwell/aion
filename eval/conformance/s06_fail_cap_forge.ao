@@ -1,0 +1,7 @@
+package main
+
+// SPEC §6.1: Forging a capability ticket from a non-capability value fails with E107_CAPABILITY_FORGE.
+func main() i64 {
+    var d Dir = 0
+    return d.exists("README.md")
+}

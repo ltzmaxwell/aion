@@ -1,0 +1,10 @@
+package main
+
+// SPEC §3.1: Unsigned u8 underflow traps cleanly at runtime.
+func dec_u8(x u8) u8 {
+    return x - u8(1)
+}
+
+func main() i64 {
+    return i64(dec_u8(u8(0)))
+}

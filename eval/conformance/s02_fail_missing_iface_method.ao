@@ -1,0 +1,20 @@
+package main
+
+// SPEC §2.2: Missing interface method must fail statically with E209_MISSING_METHOD.
+type Greeter interface {
+    greet() str
+}
+
+type Empty struct {
+    x i64
+}
+
+func run(g Greeter) str {
+    return g.greet()
+}
+
+func main() i64 {
+    e := Empty{x: 1}
+    _ = run(e)
+    return 0
+}
