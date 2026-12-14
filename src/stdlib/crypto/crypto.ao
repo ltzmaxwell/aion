@@ -1,6 +1,7 @@
 package crypto
 
-// Certified cryptographic primitives for Aion / tm2 / aion.land:
+// EXPERIMENTAL (unaudited; no side-channel audit; not for production cryptography):
+// Cryptographic primitives for Aion:
 // - RFC 8032 Ed25519 key derivation, signing, and verification
 // - BIP-173 Bech32 codec & `aion1...` address derivation
 // - SHA-256 hex digest

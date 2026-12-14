@@ -1,6 +1,7 @@
 package crypto
 
-// Certified pure-Aion cryptographic primitives (M68):
+// EXPERIMENTAL (unaudited; no side-channel audit; not for production cryptography):
+// Pure-Aion cryptographic primitives (M68):
 // - Constant-time `subtle` operations
 // - Binary-safe SHA-256 & SHA-512 (FIPS 180-4)
 // - HMAC-SHA256 & HMAC-SHA512 (RFC 4231)

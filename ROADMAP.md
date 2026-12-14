@@ -1,6 +1,8 @@
-# Aion Roadmap — Milestones to the North Star
+# Aion Roadmap — Historical Milestones & Core Surface Freeze
 
-**North Star:** Train a decoder-only Transformer end-to-end in Aion with zero GC, inline verified contracts, compile-time tensor shape proofs, and single-source MLIR lowering (CPU, CUDA, Metal, Ascend NPU).
+> **Core Surface Freeze Policy (Current):** Aion's core language, C11 backend, prover/check-elision pipeline, capability sandbox *(pre-audit)*, and core stdlib are frozen and specified in [`SPEC.md`](SPEC.md). The following areas developed in historical milestones below are explicitly **Experimental (unfrozen / unaudited)**: `std/tls`, `std/crypto`, GPU/MLIR/CUDA/Metal backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm`, `packages/nn`, `packages/rl`, `std/ml`, and `aionc sim`.
+
+**Original Historical North Star:** Train a decoder-only Transformer end-to-end in Aion with zero GC, inline verified contracts, compile-time tensor shape proofs, and single-source MLIR lowering (CPU, CUDA, Metal, Ascend NPU).
 
 **Execution Policy:** Run `scripts/overnight.sh` for unattended multi-milestone progress. Only pause for human input when a genuine architectural pivot is required (`PAUSE_NEEDED:` in `LEARNINGS.md`).
 

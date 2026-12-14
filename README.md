@@ -47,7 +47,7 @@ func main(os OS) i64 {
 | **Capability Isolation** | No ambient authority. Side effects require non-forgeable tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`) rooted in `func main(os OS)` and enforced across imported packages (`caps strict` in `aion.mod`). `Dir` uses kernel `openat(O_NOFOLLOW)` to block `../` and symlink escapes. |
 | **Zero-GC Memory Without `'a`** | Mutable value semantics (`mut`, CoW `[]T` and `Map[K, V]`, scoped `with [mut]` projections, `Ref[T]` runtime exclusivity) backed by **Perceus reference counting** — single-threaded non-atomic RC by default (~4× faster) and automatic C11 atomics when concurrency is used. `aionc test` enforces `0 leaks` at exit. |
 | **Gradual, Honest Verification** | Inline `requires`, `ensures`, and `invariant` clauses discharge through a built-in `QF_LIA` solver and optional Z3 into content-addressed SHA-256 `.cert.json` certificates (`aionc verify-cert`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proof-guided check elision removes proven bounds, overflow, div-by-zero, and loop-invariant checks by default (`--no-proof-opt` to disable; verified across 1,000,000 differential programs with 0 mismatches, zero `unsafe`). |
-| **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
+| **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` *(experimental)* runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
 | **Zero-Docker Sandbox & MCP Server** | Capability-isolated runner (`aionc sandbox`) and stdio MCP server (`aionc mcp-sandbox`) with 3-layer defense: fail-closed compile-time allowlist & fixed-root `std/*` imports, generational `Dir`/`Net` fd tables + pinned `openat(O_NOFOLLOW)` + Perceus memory caps, and OS kernel confinement (macOS Seatbelt / Linux `seccomp-bpf` + Landlock LSM + `setrlimit` + process-group kill). *(Not yet externally security-audited.)* Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
 
 ---
@@ -109,7 +109,7 @@ make playground
 ## Built with Aion
 
 - **[`aion.land`](https://github.com/ltzmaxwell/aion.land)** *(standalone repo, GNGL + TM2 Apache-2.0)* — Full pure-Aion implementation of the `gno.land` blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland` / `gnoweb` / `gnokey`), maintained in its own repository to conform to upstream `gnolang/gno` licensing.
-- **`packages/nn/` & `packages/llm/`** *(in this repo)* — Pure-Aion neural network & verifiable transformer training/inference engine (`apps/aion-train`, `apps/aion-serve`, `apps/llm-verify-sim`).
+- **`packages/nn/` & `packages/llm/`** *(experimental, in this repo)* — Pure-Aion neural network & verifiable transformer training/inference engine (`apps/aion-train`, `apps/aion-serve`, `apps/llm-verify-sim`).
 - **`apps/aion-http/`** *(in this repo)* — Zero-GC HTTP/1.1 webserver built on `std/http` and request-scoped `region` arenas.
 
 ---
@@ -131,14 +131,26 @@ make playground
 
 ---
 
+## Core Surface vs. Experimental
+
+Aion freezes a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.md) (backed by an automated conformance suite in `eval/conformance/`), while keeping research/unaudited components explicitly marked **Experimental**:
+
+| Status | Components |
+| :--- | :--- |
+| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, native C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-gno`, `lsp`, `mod`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
+| **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
+
+---
+
 ## Current Maturity
 
 Aion is under active development. A few honest boundaries to know up front:
 
-- **Backend:** `aionc` compiles `.ao` to portable C11 (`-O2 -std=c11 -ffp-contract=off`) via your system C compiler rather than LLVM directly.
+- **Backend:** `aionc` compiles `.ao` to portable C11 (`-O2 -std=c11 -ffp-contract=off`) via your system C compiler rather than LLVM directly. MLIR, Metal, and CUDA emitters are **experimental**.
 - **Verification scope:** Static proofs cover linear integer arithmetic (`QF_LIA`), relational/bit-width bounds, and loop invariants (plus Z3 when installed). Unproven obligations are never silently assumed — they remain runtime-checked and are reported by `aionc check --report`.
-- **Security & crypto status:** `aionc sandbox` / `aionc mcp-sandbox` now enforce compile-time policies, hardened runtime handles, and OS-level confinement (macOS Seatbelt; Linux `seccomp-bpf` + Landlock LSM; `setrlimit` + process-group kill), but have **not yet undergone an external security audit** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). `std/tls` and `std/crypto` remain **experimental** and unaudited — do not use them as production TLS/cryptography.
-- **Stability:** Language syntax and stdlib APIs may still evolve before `v1.0`.
+- **Security & crypto status:** `aionc sandbox` / `aionc mcp-sandbox` enforce compile-time policies, hardened runtime handles, and OS-level confinement (macOS Seatbelt; Linux `seccomp-bpf` + Landlock LSM; `setrlimit` + process-group kill), but have **not yet undergone an external security audit** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). `std/tls` (fail-closed certificate & chain verification) and `std/crypto` remain **experimental** and unaudited — do not use them as production TLS/cryptography.
+- **Stability:** Core syntax and semantics are frozen in [`SPEC.md`](SPEC.md) and tested by CI; stdlib APIs and experimental components may still evolve before `v1.0`.
 
 ## License
 

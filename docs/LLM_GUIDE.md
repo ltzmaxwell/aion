@@ -1,4 +1,6 @@
-# Aion AI / LLM Stack Guide (Plain-English Walkthrough)
+# Aion AI / LLM Stack Guide (Plain-English Walkthrough) *(Experimental)*
+
+> **Status: Experimental.** `packages/nn`, `packages/llm`, `std/ml`, and GPU/MLIR/CUDA/Metal lowering backends are experimental and outside Aion's frozen core surface (`SPEC.md`).
 
 This guide maps Aion's pure-Aion neural network & LLM packages (`packages/nn` and `packages/llm`) onto simple visual diagrams and plain-English definitions.
 

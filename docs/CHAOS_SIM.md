@@ -1,4 +1,6 @@
-# Deterministic Chaos Simulator (`aionc sim`)
+# Deterministic Chaos Simulator (`aionc sim`) *(Experimental)*
+
+> **Status: Experimental.** `aionc sim` is an experimental testing tool outside Aion's frozen core specification (`SPEC.md`); its flags, fault-injection model, and JSON output schema may evolve before `v1.0`.
 
 > **In One Sentence:** `aionc sim` runs an entire multi-node distributed system (like a 4-validator blockchain) inside **one fast, repeatable in-memory process** — injecting packet drops, network partitions, and disk crashes, and automatically shrinking any bug down to the smallest replayable trace.
 

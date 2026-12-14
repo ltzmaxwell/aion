@@ -545,7 +545,7 @@ func runSimCLI(args []string) int {
 	}
 
 	if len(pos) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: aionc sim [--seed N | --seeds A..B] [--workers N] [--drop-bps 0..10000] [--delay-ms min..max] [--partition] [--crash-wal] [--fault-file path] [--shrink] [--json] <file.ao> [-- args...]")
+		fmt.Fprintln(os.Stderr, "usage (experimental): aionc sim [--seed N | --seeds A..B] [--workers N] [--drop-bps 0..10000] [--delay-ms min..max] [--partition] [--crash-wal] [--fault-file path] [--shrink] [--json] <file.ao> [-- args...]")
 		return 2
 	}
 
