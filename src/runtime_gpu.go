@@ -17,6 +17,18 @@ const aionCGPURuntime = `
 #include <dispatch/dispatch.h>
 #endif
 
+static inline void aion_gpu_par_for(size_t n, int parallel, void* ctx, void (*fn)(void*, size_t)) {
+#ifdef __APPLE__
+    if (parallel) {
+        dispatch_apply_f(n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ctx, fn);
+        return;
+    }
+#else
+    (void)parallel;
+#endif
+    for (size_t i = 0; i < n; i++) fn(ctx, i);
+}
+
 typedef struct { int64_t _token; } AionCapGPU;
 
 static inline AionCapGPU aion_cap_os_gpu(AionCapOS os) {
@@ -266,6 +278,37 @@ static AionSliceF32 aion_cap_gpu_bf16_matmul_nt(AionCapGPU g, int64_t m, int64_t
 }
 
 // GGUF Q8_0 matvec: block size 32, each block = 2-byte f16 scale + 32 int8 quants (34 bytes).
+typedef struct {
+    int64_t rows;
+    int64_t nblocks_row;
+    int64_t row_bytes;
+    const float* xd;
+    const uint8_t* qd;
+    float* od;
+} AionQ8MatvecCtx;
+
+static void aion_q8_matvec_chunk(void* raw, size_t cidx) {
+    AionQ8MatvecCtx* ctx = (AionQ8MatvecCtx*)raw;
+    int64_t r0 = (int64_t)cidx * 32;
+    int64_t r1 = r0 + 32;
+    if (r1 > ctx->rows) r1 = ctx->rows;
+    for (int64_t r = r0; r < r1; r++) {
+        const uint8_t* rp = ctx->qd + r * ctx->row_bytes;
+        float acc = 0.0f;
+        for (int64_t b = 0; b < ctx->nblocks_row; b++) {
+            const uint8_t* bp = rp + b * 34;
+            uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
+            float scale = aion_f16_bits_to_f32(d16);
+            const int8_t* qs = (const int8_t*)(bp + 2);
+            const float* xp = ctx->xd + b * 32;
+            float bsum = 0.0f;
+            for (int i = 0; i < 32; i++) bsum += (float)qs[i] * xp[i];
+            acc += scale * bsum;
+        }
+        ctx->od[r] = acc;
+    }
+}
+
 static AionSliceF32 aion_cap_gpu_matvec_q8_0(AionCapGPU g, int64_t rows, int64_t cols, AionSliceF32 x, AionSliceU8 qdata) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matvec_q8_0: cols must be positive multiple of 32");
@@ -280,41 +323,49 @@ static AionSliceF32 aion_cap_gpu_matvec_q8_0(AionCapGPU g, int64_t rows, int64_t
         return out;
     }
 #endif
-    const float* xd = x->data;
-    const uint8_t* qd = qdata->data;
-    float* od = out->data;
     // Per-row fixed-order IEEE-754 summation: bit-exact identical across 1 thread vs N threads!
-    void (^row_chunk)(size_t) = ^(size_t cidx) {
-        int64_t r0 = (int64_t)cidx * 32;
-        int64_t r1 = r0 + 32;
-        if (r1 > rows) r1 = rows;
-        for (int64_t r = r0; r < r1; r++) {
-            const uint8_t* rp = qd + r * row_bytes;
-            float acc = 0.0f;
-            for (int64_t b = 0; b < nblocks_row; b++) {
-                const uint8_t* bp = rp + b * 34;
-                uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
-                float scale = aion_f16_bits_to_f32(d16);
-                const int8_t* qs = (const int8_t*)(bp + 2);
-                const float* xp = xd + b * 32;
+    AionQ8MatvecCtx ctx = { rows, nblocks_row, row_bytes, x->data, qdata->data, out->data };
+    size_t nchunks = (size_t)((rows + 31) / 32);
+    aion_gpu_par_for(nchunks, rows >= 256 && cols >= 256, &ctx, aion_q8_matvec_chunk);
+    return out;
+}
+
+typedef struct {
+    int64_t m;
+    int64_t rows;
+    int64_t cols;
+    int64_t nblocks_row;
+    int64_t row_bytes;
+    const float* xd;
+    const uint8_t* qd;
+    float* od;
+} AionQ8MatmulCtx;
+
+static void aion_q8_matmul_chunk(void* raw, size_t cidx) {
+    AionQ8MatmulCtx* ctx = (AionQ8MatmulCtx*)raw;
+    int64_t r0 = (int64_t)cidx * 16;
+    int64_t r1 = r0 + 16;
+    if (r1 > ctx->rows) r1 = ctx->rows;
+    float* accs = (float*)malloc((size_t)ctx->m * sizeof(float));
+    for (int64_t r = r0; r < r1; r++) {
+        const uint8_t* rp = ctx->qd + r * ctx->row_bytes;
+        for (int64_t t = 0; t < ctx->m; t++) accs[t] = 0.0f;
+        for (int64_t b = 0; b < ctx->nblocks_row; b++) {
+            const uint8_t* bp = rp + b * 34;
+            uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
+            float scale = aion_f16_bits_to_f32(d16);
+            const int8_t* qs = (const int8_t*)(bp + 2);
+            int64_t col_base = b * 32;
+            for (int64_t t = 0; t < ctx->m; t++) {
+                const float* xp = ctx->xd + t * ctx->cols + col_base;
                 float bsum = 0.0f;
                 for (int i = 0; i < 32; i++) bsum += (float)qs[i] * xp[i];
-                acc += scale * bsum;
+                accs[t] += scale * bsum;
             }
-            od[r] = acc;
         }
-    };
-    size_t nchunks = (size_t)((rows + 31) / 32);
-#ifdef __APPLE__
-    if (rows >= 256 && cols >= 256) {
-        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row_chunk);
-    } else {
-        for (size_t c = 0; c < nchunks; c++) row_chunk(c);
+        for (int64_t t = 0; t < ctx->m; t++) ctx->od[t * ctx->rows + r] = accs[t];
     }
-#else
-    for (size_t c = 0; c < nchunks; c++) row_chunk(c);
-#endif
-    return out;
+    free(accs);
 }
 
 // Batched GGUF Q8_0 matrix-matrix multiply: out[m, rows] = x[m, cols] @ Q8_0[rows, cols]^T.
@@ -338,45 +389,45 @@ static AionSliceF32 aion_cap_gpu_matmul_q8_0(AionCapGPU g, int64_t m, int64_t ro
         return out;
     }
 #endif
-    const float* xd = x->data;
-    const uint8_t* qd = qdata->data;
-    float* od = out->data;
-    void (^row_chunk)(size_t) = ^(size_t cidx) {
-        int64_t r0 = (int64_t)cidx * 16;
-        int64_t r1 = r0 + 16;
-        if (r1 > rows) r1 = rows;
-        float* accs = (float*)malloc((size_t)m * sizeof(float));
-        for (int64_t r = r0; r < r1; r++) {
-            const uint8_t* rp = qd + r * row_bytes;
-            for (int64_t t = 0; t < m; t++) accs[t] = 0.0f;
-            for (int64_t b = 0; b < nblocks_row; b++) {
-                const uint8_t* bp = rp + b * 34;
-                uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
-                float scale = aion_f16_bits_to_f32(d16);
-                const int8_t* qs = (const int8_t*)(bp + 2);
-                int64_t col_base = b * 32;
-                for (int64_t t = 0; t < m; t++) {
-                    const float* xp = xd + t * cols + col_base;
-                    float bsum = 0.0f;
-                    for (int i = 0; i < 32; i++) bsum += (float)qs[i] * xp[i];
-                    accs[t] += scale * bsum;
-                }
-            }
-            for (int64_t t = 0; t < m; t++) od[t * rows + r] = accs[t];
-        }
-        free(accs);
-    };
+    AionQ8MatmulCtx ctx = { m, rows, cols, nblocks_row, row_bytes, x->data, qdata->data, out->data };
     size_t nchunks = (size_t)((rows + 15) / 16);
-#ifdef __APPLE__
-    if (rows >= 64) {
-        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row_chunk);
-    } else {
-        for (size_t c = 0; c < nchunks; c++) row_chunk(c);
-    }
-#else
-    for (size_t c = 0; c < nchunks; c++) row_chunk(c);
-#endif
+    aion_gpu_par_for(nchunks, rows >= 64, &ctx, aion_q8_matmul_chunk);
     return out;
+}
+
+typedef struct {
+    int64_t rows;
+    int64_t nblocks_row;
+    int64_t row_bytes;
+    const float* xd;
+    const uint8_t* qd;
+    float* od;
+} AionQ4MatvecCtx;
+
+static void aion_q4_matvec_chunk(void* raw, size_t cidx) {
+    AionQ4MatvecCtx* ctx = (AionQ4MatvecCtx*)raw;
+    int64_t r0 = (int64_t)cidx * 32;
+    int64_t r1 = r0 + 32;
+    if (r1 > ctx->rows) r1 = ctx->rows;
+    for (int64_t r = r0; r < r1; r++) {
+        const uint8_t* rp = ctx->qd + r * ctx->row_bytes;
+        float acc = 0.0f;
+        for (int64_t b = 0; b < ctx->nblocks_row; b++) {
+            const uint8_t* bp = rp + b * 18;
+            uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
+            float scale = aion_f16_bits_to_f32(d16);
+            const uint8_t* qs = bp + 2;
+            const float* xp = ctx->xd + b * 32;
+            float bsum = 0.0f;
+            for (int i = 0; i < 16; i++) {
+                int lo = (int)(qs[i] & 0x0Fu) - 8;
+                int hi = (int)(qs[i] >> 4) - 8;
+                bsum += (float)lo * xp[i] + (float)hi * xp[i + 16];
+            }
+            acc += scale * bsum;
+        }
+        ctx->od[r] = acc;
+    }
 }
 
 // GGUF Q4_0 matvec: block size 32, each block = 2-byte f16 scale + 16 packed nibble bytes (18 bytes).
@@ -395,43 +446,9 @@ static AionSliceF32 aion_cap_gpu_matvec_q4_0(AionCapGPU g, int64_t rows, int64_t
         return out;
     }
 #endif
-    const float* xd = x->data;
-    const uint8_t* qd = qdata->data;
-    float* od = out->data;
-    void (^row_chunk)(size_t) = ^(size_t cidx) {
-        int64_t r0 = (int64_t)cidx * 32;
-        int64_t r1 = r0 + 32;
-        if (r1 > rows) r1 = rows;
-        for (int64_t r = r0; r < r1; r++) {
-            const uint8_t* rp = qd + r * row_bytes;
-            float acc = 0.0f;
-            for (int64_t b = 0; b < nblocks_row; b++) {
-                const uint8_t* bp = rp + b * 18;
-                uint16_t d16 = (uint16_t)bp[0] | ((uint16_t)bp[1] << 8);
-                float scale = aion_f16_bits_to_f32(d16);
-                const uint8_t* qs = bp + 2;
-                const float* xp = xd + b * 32;
-                float bsum = 0.0f;
-                for (int i = 0; i < 16; i++) {
-                    int lo = (int)(qs[i] & 0x0Fu) - 8;
-                    int hi = (int)(qs[i] >> 4) - 8;
-                    bsum += (float)lo * xp[i] + (float)hi * xp[i + 16];
-                }
-                acc += scale * bsum;
-            }
-            od[r] = acc;
-        }
-    };
+    AionQ4MatvecCtx ctx = { rows, nblocks_row, row_bytes, x->data, qdata->data, out->data };
     size_t nchunks = (size_t)((rows + 31) / 32);
-#ifdef __APPLE__
-    if (rows >= 256 && cols >= 256) {
-        dispatch_apply(nchunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), row_chunk);
-    } else {
-        for (size_t c = 0; c < nchunks; c++) row_chunk(c);
-    }
-#else
-    for (size_t c = 0; c < nchunks; c++) row_chunk(c);
-#endif
+    aion_gpu_par_for(nchunks, rows >= 256 && cols >= 256, &ctx, aion_q4_matvec_chunk);
     return out;
 }
 
@@ -458,6 +475,77 @@ static inline void aion_small_sgemm(int trans_a, int trans_b, int m, int n, int 
 #endif
 }
 
+typedef struct {
+    const float* qd;
+    const float* kd;
+    const float* vd;
+    float* pd;
+    float* od;
+    int64_t seq_len;
+    int64_t n_heads;
+    int64_t q_dim;
+    int64_t kv_dim;
+    int64_t head_dim;
+    int64_t group_size;
+    float scale;
+    int T;
+    int HD;
+} AionAttnFwdCtx;
+
+static void aion_attn_fwd_work(void* raw, size_t bh_idx) {
+    AionAttnFwdCtx* ctx = (AionAttnFwdCtx*)raw;
+    int64_t bh = (int64_t)bh_idx;
+    int64_t b = bh / ctx->n_heads;
+    int64_t h = bh % ctx->n_heads;
+    int64_t kvh = h / ctx->group_size;
+    int64_t seq_len = ctx->seq_len;
+    int64_t head_dim = ctx->head_dim;
+
+    float* qh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
+    float* kh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
+    float* vh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
+    float* oh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
+    float* pb = ctx->pd + bh * seq_len * seq_len;
+
+    for (int64_t t = 0; t < seq_len; t++) {
+        int64_t row = b * seq_len + t;
+        memcpy(qh + t * head_dim, ctx->qd + row * ctx->q_dim + h * head_dim, (size_t)head_dim * sizeof(float));
+        memcpy(kh + t * head_dim, ctx->kd + row * ctx->kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
+        memcpy(vh + t * head_dim, ctx->vd + row * ctx->kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
+    }
+
+    // S[T, T] = scale * qh @ kh^T
+    aion_small_sgemm(0, 1, ctx->T, ctx->T, ctx->HD, ctx->scale, qh, ctx->HD, kh, ctx->HD, 0.0f, pb, ctx->T);
+
+    // Causal mask + numerically-stable row-wise softmax
+    for (int64_t tq = 0; tq < seq_len; tq++) {
+        float* pr = pb + tq * seq_len;
+        float mx = pr[0];
+        for (int64_t tk = 1; tk <= tq; tk++) {
+            if (pr[tk] > mx) mx = pr[tk];
+        }
+        float sum = 0.0f;
+        for (int64_t tk = 0; tk <= tq; tk++) {
+            float e = expf(pr[tk] - mx);
+            pr[tk] = e;
+            sum += e;
+        }
+        float inv = 1.0f / sum;
+        for (int64_t tk = 0; tk <= tq; tk++) pr[tk] *= inv;
+        for (int64_t tk = tq + 1; tk < seq_len; tk++) pr[tk] = 0.0f;
+    }
+
+    // oh[T, HD] = pb @ vh
+    aion_small_sgemm(0, 0, ctx->T, ctx->HD, ctx->T, 1.0f, pb, ctx->T, vh, ctx->HD, 0.0f, oh, ctx->HD);
+
+    for (int64_t t = 0; t < seq_len; t++) {
+        int64_t row = b * seq_len + t;
+        memcpy(ctx->od + row * ctx->q_dim + h * head_dim, oh + t * head_dim, (size_t)head_dim * sizeof(float));
+    }
+
+    free(qh); free(kh); free(vh); free(oh);
+}
+
 // Multi-core Apple Accelerate/AMX Causal Multi-Head / GQA Attention Forward.
 static int64_t aion_cap_gpu_causal_attn_fwd(
     AionCapGPU g,
@@ -478,77 +566,105 @@ static int64_t aion_cap_gpu_causal_attn_fwd(
         attn_probs->len < total_bh * seq_len * seq_len || attn_ctx->len < m * q_dim) {
         aion_fail("gpu.causal_attn_fwd: slice length too small");
     }
-    const float* qd = q_rot->data;
-    const float* kd = k_rot->data;
-    const float* vd = v->data;
-    float* pd = attn_probs->data;
-    float* od = attn_ctx->data;
-    int64_t group_size = n_heads / n_kv_heads;
-    float scale = 1.0f / sqrtf((float)head_dim);
-    int T = (int)seq_len;
-    int HD = (int)head_dim;
-
-    void (^work)(size_t) = ^(size_t bh_idx) {
-        int64_t bh = (int64_t)bh_idx;
-        int64_t b = bh / n_heads;
-        int64_t h = bh % n_heads;
-        int64_t kvh = h / group_size;
-
-        float* qh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-        float* kh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-        float* vh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-        float* oh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-        float* pb = pd + bh * seq_len * seq_len;
-
-        for (int64_t t = 0; t < seq_len; t++) {
-            int64_t row = b * seq_len + t;
-            memcpy(qh + t * head_dim, qd + row * q_dim + h * head_dim, (size_t)head_dim * sizeof(float));
-            memcpy(kh + t * head_dim, kd + row * kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
-            memcpy(vh + t * head_dim, vd + row * kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
-        }
-
-        // S[T, T] = scale * qh @ kh^T
-        aion_small_sgemm(0, 1, T, T, HD, scale, qh, HD, kh, HD, 0.0f, pb, T);
-
-        // Causal mask + numerically-stable row-wise softmax
-        for (int64_t tq = 0; tq < seq_len; tq++) {
-            float* pr = pb + tq * seq_len;
-            float mx = pr[0];
-            for (int64_t tk = 1; tk <= tq; tk++) {
-                if (pr[tk] > mx) mx = pr[tk];
-            }
-            float sum = 0.0f;
-            for (int64_t tk = 0; tk <= tq; tk++) {
-                float e = expf(pr[tk] - mx);
-                pr[tk] = e;
-                sum += e;
-            }
-            float inv = 1.0f / sum;
-            for (int64_t tk = 0; tk <= tq; tk++) pr[tk] *= inv;
-            for (int64_t tk = tq + 1; tk < seq_len; tk++) pr[tk] = 0.0f;
-        }
-
-        // oh[T, HD] = pb @ vh
-        aion_small_sgemm(0, 0, T, HD, T, 1.0f, pb, T, vh, HD, 0.0f, oh, HD);
-
-        for (int64_t t = 0; t < seq_len; t++) {
-            int64_t row = b * seq_len + t;
-            memcpy(od + row * q_dim + h * head_dim, oh + t * head_dim, (size_t)head_dim * sizeof(float));
-        }
-
-        free(qh); free(kh); free(vh); free(oh);
+    AionAttnFwdCtx ctx = {
+        q_rot->data, k_rot->data, v->data, attn_probs->data, attn_ctx->data,
+        seq_len, n_heads, q_dim, kv_dim, head_dim, n_heads / n_kv_heads,
+        1.0f / sqrtf((float)head_dim), (int)seq_len, (int)head_dim
     };
-
-#ifdef __APPLE__
-    if (total_bh >= 4 && seq_len >= 16) {
-        dispatch_apply((size_t)total_bh, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), work);
-    } else {
-        for (size_t i = 0; i < (size_t)total_bh; i++) work(i);
-    }
-#else
-    for (size_t i = 0; i < (size_t)total_bh; i++) work(i);
-#endif
+    aion_gpu_par_for((size_t)total_bh, total_bh >= 4 && seq_len >= 16, &ctx, aion_attn_fwd_work);
     return 0;
+}
+
+typedef struct {
+    const float* dod;
+    const float* qd;
+    const float* kd;
+    const float* vd;
+    const float* pd;
+    float* dqd;
+    float* dkd;
+    float* dvd;
+    int64_t seq_len;
+    int64_t n_heads;
+    int64_t n_kv_heads;
+    int64_t q_dim;
+    int64_t kv_dim;
+    int64_t head_dim;
+    int64_t group_size;
+    float scale;
+    int T;
+    int HD;
+} AionAttnBwdCtx;
+
+static void aion_attn_bwd_work(void* raw, size_t bk_idx) {
+    AionAttnBwdCtx* ctx = (AionAttnBwdCtx*)raw;
+    int64_t bk = (int64_t)bk_idx;
+    int64_t b = bk / ctx->n_kv_heads;
+    int64_t kvh = bk % ctx->n_kv_heads;
+    int64_t seq_len = ctx->seq_len;
+    int64_t head_dim = ctx->head_dim;
+
+    size_t thd_bytes = (size_t)(seq_len * head_dim) * sizeof(float);
+    size_t tt_bytes = (size_t)(seq_len * seq_len) * sizeof(float);
+    float* kh  = (float*)malloc(thd_bytes);
+    float* vh  = (float*)malloc(thd_bytes);
+    float* dkh = (float*)calloc((size_t)(seq_len * head_dim), sizeof(float));
+    float* dvh = (float*)calloc((size_t)(seq_len * head_dim), sizeof(float));
+    float* qh  = (float*)malloc(thd_bytes);
+    float* doh = (float*)malloc(thd_bytes);
+    float* dqh = (float*)malloc(thd_bytes);
+    float* dp  = (float*)malloc(tt_bytes);
+
+    for (int64_t t = 0; t < seq_len; t++) {
+        int64_t row = b * seq_len + t;
+        memcpy(kh + t * head_dim, ctx->kd + row * ctx->kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
+        memcpy(vh + t * head_dim, ctx->vd + row * ctx->kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
+    }
+
+    for (int64_t gi = 0; gi < ctx->group_size; gi++) {
+        int64_t h = kvh * ctx->group_size + gi;
+        int64_t bh = b * ctx->n_heads + h;
+        const float* pb = ctx->pd + bh * seq_len * seq_len;
+
+        for (int64_t t = 0; t < seq_len; t++) {
+            int64_t row = b * seq_len + t;
+            memcpy(qh + t * head_dim, ctx->qd + row * ctx->q_dim + h * head_dim, (size_t)head_dim * sizeof(float));
+            memcpy(doh + t * head_dim, ctx->dod + row * ctx->q_dim + h * head_dim, (size_t)head_dim * sizeof(float));
+        }
+
+        // dvh += P^T @ doh
+        aion_small_sgemm(1, 0, ctx->T, ctx->HD, ctx->T, 1.0f, pb, ctx->T, doh, ctx->HD, 1.0f, dvh, ctx->HD);
+        // dp = doh @ vh^T
+        aion_small_sgemm(0, 1, ctx->T, ctx->T, ctx->HD, 1.0f, doh, ctx->HD, vh, ctx->HD, 0.0f, dp, ctx->T);
+
+        // Causal softmax backward in-place: dp becomes dS
+        for (int64_t tq = 0; tq < seq_len; tq++) {
+            const float* pr = pb + tq * seq_len;
+            float* dpr = dp + tq * seq_len;
+            float dot = 0.0f;
+            for (int64_t tk = 0; tk <= tq; tk++) dot += pr[tk] * dpr[tk];
+            for (int64_t tk = 0; tk <= tq; tk++) dpr[tk] = pr[tk] * (dpr[tk] - dot) * ctx->scale;
+            for (int64_t tk = tq + 1; tk < seq_len; tk++) dpr[tk] = 0.0f;
+        }
+
+        // dqh = dS @ kh
+        aion_small_sgemm(0, 0, ctx->T, ctx->HD, ctx->T, 1.0f, dp, ctx->T, kh, ctx->HD, 0.0f, dqh, ctx->HD);
+        // dkh += dS^T @ qh
+        aion_small_sgemm(1, 0, ctx->T, ctx->HD, ctx->T, 1.0f, dp, ctx->T, qh, ctx->HD, 1.0f, dkh, ctx->HD);
+
+        for (int64_t t = 0; t < seq_len; t++) {
+            int64_t row = b * seq_len + t;
+            memcpy(ctx->dqd + row * ctx->q_dim + h * head_dim, dqh + t * head_dim, (size_t)head_dim * sizeof(float));
+        }
+    }
+
+    for (int64_t t = 0; t < seq_len; t++) {
+        int64_t row = b * seq_len + t;
+        memcpy(ctx->dkd + row * ctx->kv_dim + kvh * head_dim, dkh + t * head_dim, (size_t)head_dim * sizeof(float));
+        memcpy(ctx->dvd + row * ctx->kv_dim + kvh * head_dim, dvh + t * head_dim, (size_t)head_dim * sizeof(float));
+    }
+
+    free(kh); free(vh); free(dkh); free(dvh); free(qh); free(doh); free(dqh); free(dp);
 }
 
 // Multi-core race-free Apple Accelerate/AMX Causal Multi-Head / GQA Attention Backward.
@@ -574,96 +690,13 @@ static int64_t aion_cap_gpu_causal_attn_bwd(
         d_q_rot->len < m * q_dim || d_k_rot->len < m * kv_dim || d_v->len < m * kv_dim) {
         aion_fail("gpu.causal_attn_bwd: slice length too small");
     }
-    const float* dod = d_attn_ctx->data;
-    const float* qd = q_rot->data;
-    const float* kd = k_rot->data;
-    const float* vd = v->data;
-    const float* pd = attn_probs->data;
-    float* dqd = d_q_rot->data;
-    float* dkd = d_k_rot->data;
-    float* dvd = d_v->data;
-    int64_t group_size = n_heads / n_kv_heads;
-    float scale = 1.0f / sqrtf((float)head_dim);
-    int T = (int)seq_len;
-    int HD = (int)head_dim;
-
-    void (^work)(size_t) = ^(size_t bk_idx) {
-        int64_t bk = (int64_t)bk_idx;
-        int64_t b = bk / n_kv_heads;
-        int64_t kvh = bk % n_kv_heads;
-
-        size_t thd_bytes = (size_t)(seq_len * head_dim) * sizeof(float);
-        size_t tt_bytes = (size_t)(seq_len * seq_len) * sizeof(float);
-        float* kh  = (float*)malloc(thd_bytes);
-        float* vh  = (float*)malloc(thd_bytes);
-        float* dkh = (float*)calloc((size_t)(seq_len * head_dim), sizeof(float));
-        float* dvh = (float*)calloc((size_t)(seq_len * head_dim), sizeof(float));
-        float* qh  = (float*)malloc(thd_bytes);
-        float* doh = (float*)malloc(thd_bytes);
-        float* dqh = (float*)malloc(thd_bytes);
-        float* dp  = (float*)malloc(tt_bytes);
-
-        for (int64_t t = 0; t < seq_len; t++) {
-            int64_t row = b * seq_len + t;
-            memcpy(kh + t * head_dim, kd + row * kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
-            memcpy(vh + t * head_dim, vd + row * kv_dim + kvh * head_dim, (size_t)head_dim * sizeof(float));
-        }
-
-        for (int64_t gi = 0; gi < group_size; gi++) {
-            int64_t h = kvh * group_size + gi;
-            int64_t bh = b * n_heads + h;
-            const float* pb = pd + bh * seq_len * seq_len;
-
-            for (int64_t t = 0; t < seq_len; t++) {
-                int64_t row = b * seq_len + t;
-                memcpy(qh + t * head_dim, qd + row * q_dim + h * head_dim, (size_t)head_dim * sizeof(float));
-                memcpy(doh + t * head_dim, dod + row * q_dim + h * head_dim, (size_t)head_dim * sizeof(float));
-            }
-
-            // dvh += P^T @ doh
-            aion_small_sgemm(1, 0, T, HD, T, 1.0f, pb, T, doh, HD, 1.0f, dvh, HD);
-            // dp = doh @ vh^T
-            aion_small_sgemm(0, 1, T, T, HD, 1.0f, doh, HD, vh, HD, 0.0f, dp, T);
-
-            // Causal softmax backward in-place: dp becomes dS
-            for (int64_t tq = 0; tq < seq_len; tq++) {
-                const float* pr = pb + tq * seq_len;
-                float* dpr = dp + tq * seq_len;
-                float dot = 0.0f;
-                for (int64_t tk = 0; tk <= tq; tk++) dot += pr[tk] * dpr[tk];
-                for (int64_t tk = 0; tk <= tq; tk++) dpr[tk] = pr[tk] * (dpr[tk] - dot) * scale;
-                for (int64_t tk = tq + 1; tk < seq_len; tk++) dpr[tk] = 0.0f;
-            }
-
-            // dqh = dS @ kh
-            aion_small_sgemm(0, 0, T, HD, T, 1.0f, dp, T, kh, HD, 0.0f, dqh, HD);
-            // dkh += dS^T @ qh
-            aion_small_sgemm(1, 0, T, HD, T, 1.0f, dp, T, qh, HD, 1.0f, dkh, HD);
-
-            for (int64_t t = 0; t < seq_len; t++) {
-                int64_t row = b * seq_len + t;
-                memcpy(dqd + row * q_dim + h * head_dim, dqh + t * head_dim, (size_t)head_dim * sizeof(float));
-            }
-        }
-
-        for (int64_t t = 0; t < seq_len; t++) {
-            int64_t row = b * seq_len + t;
-            memcpy(dkd + row * kv_dim + kvh * head_dim, dkh + t * head_dim, (size_t)head_dim * sizeof(float));
-            memcpy(dvd + row * kv_dim + kvh * head_dim, dvh + t * head_dim, (size_t)head_dim * sizeof(float));
-        }
-
-        free(kh); free(vh); free(dkh); free(dvh); free(qh); free(doh); free(dqh); free(dp);
+    AionAttnBwdCtx ctx = {
+        d_attn_ctx->data, q_rot->data, k_rot->data, v->data, attn_probs->data,
+        d_q_rot->data, d_k_rot->data, d_v->data,
+        seq_len, n_heads, n_kv_heads, q_dim, kv_dim, head_dim, n_heads / n_kv_heads,
+        1.0f / sqrtf((float)head_dim), (int)seq_len, (int)head_dim
     };
-
-#ifdef __APPLE__
-    if (total_bkvh >= 4 && seq_len >= 16) {
-        dispatch_apply((size_t)total_bkvh, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), work);
-    } else {
-        for (size_t i = 0; i < (size_t)total_bkvh; i++) work(i);
-    }
-#else
-    for (size_t i = 0; i < (size_t)total_bkvh; i++) work(i);
-#endif
+    aion_gpu_par_for((size_t)total_bkvh, total_bkvh >= 4 && seq_len >= 16, &ctx, aion_attn_bwd_work);
     return 0;
 }
 
