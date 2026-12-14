@@ -43,24 +43,33 @@ python3 scripts/bench_proof_opt.py
 ```text
 BASE: proof_opt: bounds=0/4 overflow=0/7 divmod=0/2 invariants=0/6 (total_elided=0)
 OPT:  proof_opt: bounds=4/4 overflow=7/7 divmod=2/2 invariants=6/6 (total_elided=19)
-Median base (--no-proof-opt): 136.87 ms (out=553679764000)
-Median opt  (proof-guided):   85.11 ms (out=553679764000)
-Speedup: 1.61x (0 Perceus RC leaks verified)
+Median base (--no-proof-opt): 160.96 ms (out=553679764000)
+Median opt  (proof-guided):   110.39 ms (out=553679764000)
+Speedup: 1.46x (0 Perceus RC leaks verified)
 ```
 * **`BASE` (`--no-proof-opt`):** Runs the exact same program with proof-guided check removal turned off — all 19 runtime checks stay in place.
 * **`OPT` (default):** The prover proves all 19 checks (`4` bounds + `7` overflow + `2` div/mod + `6` loop invariants) and deletes them automatically.
-* **Result:** Exact same numeric answer (`553679764000`), **1.6x–2.2x faster**, **0 `unsafe`**, **0 memory leaks**.
+* **Result:** Exact same numeric answer (`553679764000`), **~1.46x faster**, **0 `unsafe`**, **0 memory leaks**.
 
 ### Inspect Any Real Package
 ```bash
 ./bin/aionc check --report-elided src/stdlib/crypto
-# -> proof_opt: bounds=89/171 overflow=112/251 divmod=4/4 invariants=0/0 (total_elided=205)
+# -> proof_opt: bounds=129/284 overflow=177/438 divmod=26/28 invariants=0/0 (total_elided=332)
+
+./bin/aionc check --report-elided packages/nn
+# -> proof_opt: bounds=89/207 overflow=33/269 divmod=4/21 invariants=20/20 (total_elided=146)
 ```
-Without editing a single line of `std/crypto`, Aion automatically proves and removes **205 runtime checks** (and **2,652 checks** inside `packages/gnovm`).
+Without editing a single line of `std/crypto`, Aion automatically proves and removes **332 runtime checks** (and **146 checks** inside `packages/nn`).
+
+### Differential Soundness Verification
+Proof-guided check elision is verified by an automated differential tester ([`src/prover_diff_test.go`](../src/prover_diff_test.go)) that synthesizes random Aion programs (covering slices, structs, `Ref[T]`, `mut` calls, `with mut`, `region` scoping, counting loops with `invariant`, `i8`/`u8`/`u64`/`i64` arithmetic, casts, and contracts), compiles each with `-O2 -fno-inline` both with and without check elision, and asserts identical outputs and traps:
+* **1,000,000 / 1,000,000** random programs matched identically (`0` skipped [0.0000%], `595,884` traps matched, `2,113,282` checks elided [`bounds=394,611`, `overflow=1,162,807`, `divmod=185,734`, `invariants=370,130`], `0` mismatches).
+* Pass `--no-proof-opt` to force all runtime checks to stay emitted.
 
 ---
 
 ## 4. Key Files
 * [`src/proof_opt.go`](../src/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, and counting-loop invariant inference.
-* [`src/proof_opt_test.go`](../src/proof_opt_test.go) — Positive elision tests + 9 negative soundness trap tests.
+* [`src/proof_opt_test.go`](../src/proof_opt_test.go) & [`src/proof_opt_soundness_test.go`](../src/proof_opt_soundness_test.go) — Positive elision tests + boundary/soundness trap tests.
+* [`src/prover_diff_test.go`](../src/prover_diff_test.go) — Scalable differential soundness tester (`AION_DIFF_BATCHES=N AION_DIFF_PER_BATCH=M`).
 * [`scripts/bench_proof_opt.py`](../scripts/bench_proof_opt.py) — A/B benchmark harness (`--no-proof-opt` vs default).

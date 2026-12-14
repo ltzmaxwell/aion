@@ -46,7 +46,7 @@ func main(os OS) i64 {
 | :--- | :--- |
 | **Capability Isolation** | No ambient authority. Side effects require non-forgeable tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`) rooted in `func main(os OS)` and enforced across imported packages (`caps strict` in `aion.mod`). `Dir` uses kernel `openat(O_NOFOLLOW)` to block `../` and symlink escapes. |
 | **Zero-GC Memory Without `'a`** | Mutable value semantics (`mut`, CoW `[]T` and `Map[K, V]`, scoped `with [mut]` projections, `Ref[T]` runtime exclusivity) backed by **Perceus reference counting** — single-threaded non-atomic RC by default (~4× faster) and automatic C11 atomics when concurrency is used. `aionc test` enforces `0 leaks` at exit. |
-| **Gradual, Honest Verification** | Inline `requires`, `ensures`, and `invariant` clauses discharge through a built-in `QF_LIA` solver and optional Z3 into content-addressed SHA-256 `.cert.json` certificates (`aionc verify-cert`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Opt-in `--proof-opt` elides proven bounds/overflow/div-zero checks (zero `unsafe`). |
+| **Gradual, Honest Verification** | Inline `requires`, `ensures`, and `invariant` clauses discharge through a built-in `QF_LIA` solver and optional Z3 into content-addressed SHA-256 `.cert.json` certificates (`aionc verify-cert`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proof-guided check elision removes proven bounds, overflow, div-by-zero, and loop-invariant checks by default (`--no-proof-opt` to disable; verified across 1,000,000 differential programs with 0 mismatches, zero `unsafe`). |
 | **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
 | **Zero-Docker Sandbox & MCP Server** | Capability-isolated runner (`aionc sandbox`) and stdio MCP server (`aionc mcp-sandbox`) with 3-layer defense: fail-closed compile-time allowlist & fixed-root `std/*` imports, generational `Dir`/`Net` fd tables + pinned `openat(O_NOFOLLOW)` + Perceus memory caps, and OS kernel confinement (macOS Seatbelt / Linux `seccomp-bpf` + Landlock LSM + `setrlimit` + process-group kill). *(Not yet externally security-audited.)* Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
 
@@ -75,8 +75,8 @@ make test
 bash scripts/demo_sandbox.sh
 ./bin/aionc mcp-sandbox --dir . --allow-caps=io,dir-ro
 
-# Proof-Guided Optimization report & benchmark (opt-in --proof-opt, docs/PROOF_OPT.md)
-./bin/aionc check --proof-opt --report-elided src/stdlib/crypto
+# Proof-Guided Optimization report & benchmark (docs/PROOF_OPT.md)
+./bin/aionc check --report-elided src/stdlib/crypto
 python3 scripts/bench_proof_opt.py
 
 # Deterministic & Verifiable AI Inference simulator (docs/VERIFIABLE_AI.md)

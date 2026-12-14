@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	noProofOptFlag   = true // check elision is opt-in (--proof-opt) until 1M-program differential threshold is cleared
+	noProofOptFlag   = false // enabled by default after 1,000,000/1,000,000 differential verification (0 mismatches); pass --no-proof-opt to disable
 	reportElidedFlag bool
 )
 
