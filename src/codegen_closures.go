@@ -109,7 +109,7 @@ func (g *cgen) zeroExprFor(ty string) string {
 		return "0.0"
 	case ty == "str":
 		return `aion_str_lit("")`
-	case strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:"):
+	case strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || ty == "cap:Dir" || ty == "cap:Rand":
 		return "NULL"
 	default:
 		return fmt.Sprintf("((%s){0})", cType(ty))

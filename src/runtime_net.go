@@ -1,6 +1,8 @@
 package main
 
-// Minimal POSIX TCP socket runtime for zero-GC Aion networking (std/http, apps/aion-http, apps/aion-land).
+// Minimal POSIX TCP/UDP/Unix socket runtime for zero-GC Aion networking (std/http, apps/aion-http, apps/aion-land).
+// Hardened with a generational socket handle table (prevents forged fd 0/1/2/file-fd access)
+// and runtime sandbox allowlist guards on TCP, UDP, DNS lookup, and Unix domain sockets.
 const aionCNetRuntime = `
 #ifndef AION_SIM_MODE
 #include <sys/socket.h>
@@ -10,10 +12,161 @@ const aionCNetRuntime = `
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 
 static int64_t aion_flush_stdout(void) {
     fflush(stdout);
     return 0;
+}
+
+typedef struct {
+    int os_fd;
+    uint32_t gen;
+    int32_t in_use;
+} AionNetFdSlot;
+
+#define AION_MAX_NET_FDS 1024
+static AionNetFdSlot aion_net_fd_tab[AION_MAX_NET_FDS];
+static pthread_mutex_t aion_net_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t aion_net_fd_alloc(int os_fd) {
+    if (os_fd < 0) return -1;
+    fcntl(os_fd, F_SETFD, FD_CLOEXEC);
+    pthread_mutex_lock(&aion_net_fd_mu);
+    for (int i = 0; i < AION_MAX_NET_FDS; i++) {
+        if (!aion_net_fd_tab[i].in_use) {
+            uint32_t g = (aion_net_fd_tab[i].gen + 1U) & 0x7FFFFFFFU;
+            if (g == 0U) g = 1U;
+            aion_net_fd_tab[i].gen = g;
+            aion_net_fd_tab[i].os_fd = os_fd;
+            aion_net_fd_tab[i].in_use = 1;
+            pthread_mutex_unlock(&aion_net_fd_mu);
+            return ((int64_t)g << 20) | (int64_t)(i + 1);
+        }
+    }
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    close(os_fd);
+    return -1;
+}
+
+static int aion_net_fd_lookup(int64_t handle) {
+    if (handle <= 0) {
+        aion_fail("capability violation: invalid or closed network socket handle");
+    }
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) {
+        aion_fail("capability violation: invalid or closed network socket handle");
+    }
+    pthread_mutex_lock(&aion_net_fd_mu);
+    AionNetFdSlot s = aion_net_fd_tab[slot_num];
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    if (!s.in_use || s.gen != gen) {
+        aion_fail("capability violation: invalid or closed network socket handle");
+    }
+    return s.os_fd;
+}
+
+static int64_t aion_net_fd_close(int64_t handle) {
+    if (handle <= 0) {
+        aion_fail("capability violation: invalid or closed network socket handle");
+    }
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) {
+        aion_fail("capability violation: invalid or closed network socket handle");
+    }
+    pthread_mutex_lock(&aion_net_fd_mu);
+    AionNetFdSlot* s = &aion_net_fd_tab[slot_num];
+    if (!s->in_use || s->gen != gen) {
+        pthread_mutex_unlock(&aion_net_fd_mu);
+        aion_fail("capability violation: invalid or closed network socket handle");
+    }
+    int os_fd = s->os_fd;
+    s->in_use = 0;
+    s->os_fd = -1;
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    close(os_fd);
+    return 0;
+}
+
+static void aion_sandbox_check_net_dest(AionStr host, int64_t port) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_NET)
+    (void)host; (void)port;
+    aion_fail("sandbox violation: net capability denied");
+#endif
+#ifdef AION_SANDBOX_NET_ALLOW
+    if (!host.data || host.len <= 0 || port < 1 || port > 65535) {
+        aion_fail("sandbox violation: net destination denied");
+    }
+    if (memchr(host.data, '\0', (size_t)host.len) != NULL) {
+        aion_fail("sandbox violation: NUL byte in net host");
+    }
+    char target[512];
+    int n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    if (n <= 0 || (size_t)n >= sizeof(target)) {
+        aion_fail("sandbox violation: net destination denied");
+    }
+    const char* allow = AION_SANDBOX_NET_ALLOW;
+    int matched = 0;
+    const char* p = allow;
+    while (*p) {
+        const char* comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == (size_t)n && memcmp(p, target, len) == 0) {
+            matched = 1;
+            break;
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+    if (!matched) aion_fail("sandbox violation: net destination denied");
+#else
+    (void)host; (void)port;
+#endif
+}
+
+static void aion_sandbox_check_net_host(AionStr host) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_NET)
+    (void)host;
+    aion_fail("sandbox violation: net capability denied");
+#endif
+#ifdef AION_SANDBOX_NET_ALLOW
+    if (!host.data || host.len <= 0) {
+        aion_fail("sandbox violation: net host lookup denied");
+    }
+    if (memchr(host.data, '\0', (size_t)host.len) != NULL) {
+        aion_fail("sandbox violation: NUL byte in net host");
+    }
+    const char* allow = AION_SANDBOX_NET_ALLOW;
+    int matched = 0;
+    const char* p = allow;
+    while (*p) {
+        const char* comma = strchr(p, ',');
+        size_t elen = comma ? (size_t)(comma - p) : strlen(p);
+        const char* colon = NULL;
+        for (size_t i = elen; i > 0; i--) {
+            if (p[i - 1] == ':') { colon = p + (i - 1); break; }
+        }
+        const char* hstart = p;
+        size_t hlen = colon ? (size_t)(colon - p) : elen;
+        if (hlen >= 2 && hstart[0] == '[' && hstart[hlen - 1] == ']') {
+            hstart++;
+            hlen -= 2;
+        }
+        if (hlen == (size_t)host.len && memcmp(hstart, host.data, hlen) == 0) {
+            matched = 1;
+            break;
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+    if (!matched) aion_fail("sandbox violation: net host lookup denied");
+#else
+    (void)host;
+#endif
 }
 
 static int64_t aion_tcp_listen(int64_t port) {
@@ -38,56 +191,39 @@ static int64_t aion_tcp_listen(int64_t port) {
         close(fd);
         return -1;
     }
-    return (int64_t)fd;
+    return aion_net_fd_alloc(fd);
 }
 
 static int64_t aion_tcp_port(int64_t fd) {
+    int os_fd = aion_net_fd_lookup(fd);
     struct sockaddr_in addr;
     socklen_t alen = sizeof(addr);
-    if (getsockname((int)fd, (struct sockaddr*)&addr, &alen) < 0) return -1;
+    if (getsockname(os_fd, (struct sockaddr*)&addr, &alen) < 0) return -1;
     return (int64_t)ntohs(addr.sin_port);
 }
 
 static int64_t aion_tcp_accept(int64_t fd) {
-    int cfd = accept((int)fd, NULL, NULL);
-    return (int64_t)cfd;
+    int os_fd = aion_net_fd_lookup(fd);
+    int cfd = accept(os_fd, NULL, NULL);
+    return aion_net_fd_alloc(cfd);
 }
 
 static int64_t aion_tcp_accept_timeout(int64_t fd, int64_t ms) {
-    if (fd < 0) return -1;
-    fd_set rfds;
-    FD_ZERO(&rfds);
-    FD_SET((int)fd, &rfds);
-    struct timeval tv;
-    tv.tv_sec = (time_t)(ms / 1000LL);
-    tv.tv_usec = (suseconds_t)((ms % 1000LL) * 1000LL);
-    int r = select((int)fd + 1, &rfds, NULL, NULL, &tv);
+    int os_fd = aion_net_fd_lookup(fd);
+    struct pollfd pfd;
+    pfd.fd = os_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int timeout_ms = ms < 0 ? 0 : (ms > 2147483647LL ? 2147483647 : (int)ms);
+    int r = poll(&pfd, 1, timeout_ms);
     if (r <= 0) return -1;
-    int cfd = accept((int)fd, NULL, NULL);
-    return (int64_t)cfd;
+    int cfd = accept(os_fd, NULL, NULL);
+    return aion_net_fd_alloc(cfd);
 }
 
 static int64_t aion_tcp_connect(AionStr host, int64_t port) {
-#ifdef AION_SANDBOX_NET_ALLOW
-    {
-        char target[512];
-        snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data ? host.data : "", (long long)port);
-        const char* allow = AION_SANDBOX_NET_ALLOW;
-        int matched = 0;
-        const char* p = allow;
-        while (*p) {
-            const char* comma = strchr(p, ',');
-            size_t len = comma ? (size_t)(comma - p) : strlen(p);
-            if (len == strlen(target) && memcmp(p, target, len) == 0) {
-                matched = 1;
-                break;
-            }
-            if (!comma) break;
-            p = comma + 1;
-        }
-        if (!matched) aion_fail("sandbox violation: net destination denied");
-    }
-#endif
+    aion_sandbox_check_net_dest(host, port);
+    if (!host.data || host.len <= 0 || port < 1 || port > 65535) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_in addr;
@@ -103,28 +239,30 @@ static int64_t aion_tcp_connect(AionStr host, int64_t port) {
         close(fd);
         return -1;
     }
-    return (int64_t)fd;
+    return aion_net_fd_alloc(fd);
 }
 
 static int64_t aion_tcp_set_timeout(int64_t fd, int64_t ms) {
-    if (fd < 0) return -1;
+    int os_fd = aion_net_fd_lookup(fd);
     struct timeval tv;
     tv.tv_sec = (time_t)(ms / 1000LL);
     tv.tv_usec = (suseconds_t)((ms % 1000LL) * 1000LL);
-    setsockopt((int)fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt((int)fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(os_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(os_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     return 0;
 }
 
 // Reads a complete HTTP/1.1 request (headers + Content-Length body) or raw TCP frame up to max_bytes.
 static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
+    int os_fd = aion_net_fd_lookup(fd);
     if (max_bytes <= 0) max_bytes = 65536;
-    char* buf = (char*)malloc((size_t)max_bytes + 1);
+    aion_mem_track_add(max_bytes + 1);
+    char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
     int64_t total = 0;
     int64_t want_total = -1;
     int is_http = -1;
     while (total < max_bytes) {
-        ssize_t n = read((int)fd, buf + total, (size_t)(max_bytes - total));
+        ssize_t n = read(os_fd, buf + total, (size_t)(max_bytes - total));
         if (n <= 0) break;
         total += (int64_t)n;
         buf[total] = '\0';
@@ -162,13 +300,15 @@ static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
     AionStr out = aion_str_alloc(total);
     if (total > 0) memcpy((char*)out.data, buf, (size_t)total);
     free(buf);
+    aion_mem_track_sub(max_bytes + 1);
     return out;
 }
 
 static int64_t aion_tcp_write(int64_t fd, AionStr data) {
+    int os_fd = aion_net_fd_lookup(fd);
     int64_t sent = 0;
     while (sent < data.len) {
-        ssize_t n = write((int)fd, data.data + sent, (size_t)(data.len - sent));
+        ssize_t n = write(os_fd, data.data + sent, (size_t)(data.len - sent));
         if (n <= 0) break;
         sent += (int64_t)n;
     }
@@ -176,24 +316,25 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
 }
 
 static int64_t aion_tcp_close(int64_t fd) {
-    if (fd >= 0) close((int)fd);
-    return 0;
+    return aion_net_fd_close(fd);
 }
 
 static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {
-    if (fd < 0 || max_bytes <= 0) return AionSliceU8_new(0);
+    int os_fd = aion_net_fd_lookup(fd);
+    if (max_bytes <= 0) return AionSliceU8_new(0);
     AionSliceU8 out = AionSliceU8_new(max_bytes);
-    ssize_t n = read((int)fd, out->data, (size_t)max_bytes);
+    ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
     if (n <= 0) { out->len = 0; return out; }
     out->len = (int64_t)n;
     return out;
 }
 
 static int64_t aion_tcp_write_bytes(int64_t fd, AionSliceU8 data) {
-    if (fd < 0 || data == NULL) return -1;
+    int os_fd = aion_net_fd_lookup(fd);
+    if (data == NULL) return -1;
     int64_t sent = 0;
     while (sent < data->len) {
-        ssize_t n = write((int)fd, data->data + sent, (size_t)(data->len - sent));
+        ssize_t n = write(os_fd, data->data + sent, (size_t)(data->len - sent));
         if (n <= 0) return sent > 0 ? sent : -1;
         sent += (int64_t)n;
     }
@@ -201,8 +342,9 @@ static int64_t aion_tcp_write_bytes(int64_t fd, AionSliceU8 data) {
 }
 
 static AionSliceStr aion_net_lookup_host(AionStr host) {
+    aion_sandbox_check_net_host(host);
     AionSliceStr out = AionSliceStr_new(0);
-    if (host.len <= 0) return out;
+    if (!host.data || host.len <= 0) return out;
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -259,11 +401,13 @@ static int64_t aion_udp_bind(int64_t port) {
         close(fd);
         return -1;
     }
-    return (int64_t)fd;
+    return aion_net_fd_alloc(fd);
 }
 
 static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSliceU8 data) {
-    if (fd < 0 || data == NULL) return -1;
+    aion_sandbox_check_net_dest(host, port);
+    int os_fd = aion_net_fd_lookup(fd);
+    if (!host.data || host.len <= 0 || port < 1 || port > 65535 || data == NULL) return -1;
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
@@ -273,29 +417,33 @@ static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSlic
         if (!he) return -1;
         memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
     }
-    ssize_t n = sendto((int)fd, data->data, (size_t)data->len, 0, (struct sockaddr*)&addr, sizeof(addr));
+    ssize_t n = sendto(os_fd, data->data, (size_t)data->len, 0, (struct sockaddr*)&addr, sizeof(addr));
     return n < 0 ? -1 : (int64_t)n;
 }
 
 static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t timeout_ms) {
+    int os_fd = aion_net_fd_lookup(fd);
     AionSliceStr out = AionSliceStr_new(0);
-    if (fd < 0) return out;
     if (max_bytes <= 0) max_bytes = 65536;
     if (timeout_ms >= 0) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET((int)fd, &rfds);
-        struct timeval tv;
-        tv.tv_sec = (time_t)(timeout_ms / 1000LL);
-        tv.tv_usec = (suseconds_t)((timeout_ms % 1000LL) * 1000LL);
-        int r = select((int)fd + 1, &rfds, NULL, NULL, &tv);
+        struct pollfd pfd;
+        pfd.fd = os_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int tms = timeout_ms > 2147483647LL ? 2147483647 : (int)timeout_ms;
+        int r = poll(&pfd, 1, tms);
         if (r <= 0) return out;
     }
-    char* buf = (char*)malloc((size_t)max_bytes + 1);
+    aion_mem_track_add(max_bytes + 1);
+    char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
     struct sockaddr_in from;
     socklen_t flen = sizeof(from);
-    ssize_t n = recvfrom((int)fd, buf, (size_t)max_bytes, 0, (struct sockaddr*)&from, &flen);
-    if (n < 0) { free(buf); return out; }
+    ssize_t n = recvfrom(os_fd, buf, (size_t)max_bytes, 0, (struct sockaddr*)&from, &flen);
+    if (n < 0) {
+        free(buf);
+        aion_mem_track_sub(max_bytes + 1);
+        return out;
+    }
     char ipbuf[INET_ADDRSTRLEN];
     inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
     AionStr hs = aion_str_alloc((int64_t)strlen(ipbuf));
@@ -304,6 +452,7 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
     AionStr ds = aion_str_alloc((int64_t)n);
     if (n > 0) memcpy((char*)ds.data, buf, (size_t)n);
     free(buf);
+    aion_mem_track_sub(max_bytes + 1);
     AionSliceStr_push(out, hs); aion_str_dec(hs);
     AionSliceStr_push(out, ps); aion_str_dec(ps);
     AionSliceStr_push(out, ds); aion_str_dec(ds);
@@ -311,11 +460,11 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
 }
 
 static int64_t aion_unix_listen(AionStr path) {
-#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_NET_LISTEN)
+#ifdef AION_SANDBOX_MODE
     (void)path;
-    aion_fail("sandbox violation: net listen denied");
+    aion_fail("sandbox violation: unix domain sockets are denied in sandbox");
 #endif
-    if (path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
+    if (!path.data || path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_un addr;
@@ -332,11 +481,15 @@ static int64_t aion_unix_listen(AionStr path) {
         close(fd);
         return -1;
     }
-    return (int64_t)fd;
+    return aion_net_fd_alloc(fd);
 }
 
 static int64_t aion_unix_connect(AionStr path) {
-    if (path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
+#ifdef AION_SANDBOX_MODE
+    (void)path;
+    aion_fail("sandbox violation: unix domain sockets are denied in sandbox");
+#endif
+    if (!path.data || path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_un addr;
@@ -348,7 +501,7 @@ static int64_t aion_unix_connect(AionStr path) {
         close(fd);
         return -1;
     }
-    return (int64_t)fd;
+    return aion_net_fd_alloc(fd);
 }
 #endif // !AION_SIM_MODE
 `
