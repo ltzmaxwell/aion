@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,12 +11,44 @@ import (
 	"strings"
 )
 
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `usage: aionc <command> [flags] <file.ao|pkgdir> [-- run-args...]
+
+Core commands (SPEC.md):
+  check        Type-check, borrow-check, and prove contracts (--report, --emit-cert, --dep-cert, --strict-caps, --json)
+  run          Compile to C11 and execute with zero-GC Perceus RC (--no-proof-opt, --report-elided, --strict-caps)
+  build        Compile to a native executable (-o <out>, --c-src <file.c>, --no-proof-opt, --atomic-rc)
+  test         Run *_test.ao suites and enforce 0 Perceus RC leaks (-v, --json)
+  verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --dep-cert)
+  sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
+  mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
+  emit-smt     Emit QF_LIA SMT-LIB2 verification queries
+  emit-gno     Emit Gno source with gnoprove contract annotations
+  lsp          Start the built-in Language Server Protocol server
+  mod graph    Print the package import graph
+  clean        Remove cached .aion/ build/cert artifacts
+
+Experimental commands & flags (unfrozen / unaudited):
+  sim          Deterministic chaos simulator & fault shrinker [experimental]
+  emit-mlir    Emit experimental MLIR lowering [experimental]
+  emit-metal   Emit experimental Apple Metal MSL [experimental]
+  emit-cuda    Emit experimental NVIDIA CUDA C [experimental]
+  emit-ssa     Dump experimental mid-level SSA IR [experimental]
+  port-eval    Differential Python-to-Aion porting harness [experimental]
+  --target=metal  Build with experimental Metal GPU dispatch [experimental]
+`)
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|sandbox|mcp-sandbox|sim|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--no-proof-opt] [--report-elided] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		printUsage(os.Stderr)
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
+	if cmd == "help" || cmd == "--help" || cmd == "-h" {
+		printUsage(os.Stdout)
+		os.Exit(0)
+	}
 	if cmd == "lsp" {
 		os.Exit(runLSPServer())
 	}
@@ -59,7 +92,7 @@ func main() {
 		os.Exit(1)
 	}
 	if cmd != "test" && len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: aionc <check|run|build|test|sandbox|mcp-sandbox|sim|lsp|emit-gno|emit-smt|verify-cert|port-eval> [--json] [-v] [--strict-caps] [--atomic-rc] [--no-proof-opt] [--report-elided] [--emit-cert cert.json] [--dep-cert cert.json] [--tol 1e-5] [--py-arg arg] [--c-src file.c] [-o out] <file.ao> [-- run-args...]")
+		printUsage(os.Stderr)
 		os.Exit(2)
 	}
 	asJSON := false

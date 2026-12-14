@@ -1,6 +1,7 @@
 package crypto
 
-// M80 pure-Aion certified FIPS 197 AES-128/256 + NIST SP 800-38D AES-GCM AEAD
+// EXPERIMENTAL (unaudited; no side-channel audit; not for production cryptography):
+// Pure-Aion FIPS 197 AES-128/256 + NIST SP 800-38D AES-GCM AEAD
 // (zero imports, algebraic GF(2^8) S-box, GF(2^128) GHASH, constant-time tag verify, 0 leaks).
 
 func aes_gcm_valid_params(key_len i64, nonce_len i64) bool

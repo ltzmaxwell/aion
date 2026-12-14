@@ -1,7 +1,8 @@
 package crypto
 
-// M80 pure-Aion certified ASN.1 DER encoder/decoder & RFC 5280 / RFC 8410
-// X.509 v3 Ed25519 certificate builder, parser, hostname & signature verifier
+// EXPERIMENTAL (unaudited; not for production PKI/TLS use):
+// Pure-Aion ASN.1 DER encoder/decoder & RFC 5280 / RFC 8410
+// X.509 v3 Ed25519 certificate builder, parser, chain, hostname & signature verifier
 // (zero imports, 0 Perceus RC leaks).
 
 const (

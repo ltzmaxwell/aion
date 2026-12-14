@@ -1,5 +1,6 @@
 package crypto
 
+// EXPERIMENTAL (unaudited; no side-channel audit; not for production cryptography):
 // RFC 7748 X25519 Elliptic-Curve Diffie-Hellman in pure zero-GC Aion.
 // Constant-time 16-limb radix-2^16 GF(2^255 - 19) Montgomery ladder (TweetNaCl layout).
 

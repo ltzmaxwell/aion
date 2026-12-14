@@ -1,5 +1,6 @@
 package ml
 
+// EXPERIMENTAL (outside Aion's frozen core surface in SPEC.md):
 // std/ml: Pure-Aion 2D Tensor & Linear Algebra library built on `[]f32` + `struct` + contracts.
 // Zero compiler ML syntax required — compiles cleanly under `--strict-caps` with 0 RC leaks.
 

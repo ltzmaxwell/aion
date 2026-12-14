@@ -1,4 +1,6 @@
-# Deterministic & Verifiable AI Inference (Zero-ZK Fraud Proofs)
+# Deterministic & Verifiable AI Inference (Zero-ZK Fraud Proofs) *(Experimental)*
+
+> **Status: Experimental.** `packages/llm`, `packages/nn`, and `aionc sim` are experimental components outside Aion's frozen core specification (`SPEC.md`); APIs and numerical/wire formats may evolve. Cross-architecture bit-identity currently relies on C `libm` transcendentals (`exp`) and is CI-tested on x86_64 Linux and arm64 macOS independently.
 
 > **In One Sentence:** Aion runs Transformer inference **bit-for-bit identically** whether on 1 machine or split across multiple nodes over a network — and catches a cheating worker by re-running **only 1 layer** instead of slow ZKML.
 

@@ -4,9 +4,10 @@ import "std/errors"
 import "std/io"
 import "std/net"
 
+// EXPERIMENTAL (unaudited; not for production TLS use):
 // M80 capability-gated `TlsConn` over `std/net.Conn`, implementing
 // `std/io.{Reader,Writer,Closer}` with explicit `Net` + `Clock` + `OS` tickets
-// (zero ambient I/O, RFC 8446 TLS 1.3 encrypted record layer, 0 leaks).
+// (zero ambient I/O, RFC 8446 TLS 1.3 encrypted record layer, fail-closed pinned trust anchor, 0 leaks).
 
 type TlsConn struct {
     raw_conn Ref[Conn]

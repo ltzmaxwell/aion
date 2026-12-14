@@ -1,5 +1,6 @@
 package crypto
 
+// EXPERIMENTAL (unaudited; no side-channel audit; not for production cryptography):
 // RFC 8439 Poly1305 & ChaCha20-Poly1305 AEAD in pure zero-GC Aion.
 // Uses constant-time 5x26-bit limb Poly1305 (max partial product ~5*2^52 << 2^63-1).
 
