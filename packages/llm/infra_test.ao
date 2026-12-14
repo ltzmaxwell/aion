@@ -162,3 +162,23 @@ func test_qlora_quantization_and_proven_compression() {
 	qt := new_qlora_trainer(qw, 4, 8.0, 0.02, 2026)
 	assert(len(qt.ps.items) == 2)
 }
+
+func test_det_rng_next_advances_state() {
+	var st i64 = 42
+	r1 := det_rng_next(mut st)
+	assert(st != 42)
+	s1 := st
+	r2 := det_rng_next(mut st)
+	assert(st != s1)
+	assert(r1 != r2)
+
+	var st2 i64 = 42
+	f1 := det_rng_f32(mut st2)
+	f2 := det_rng_f32(mut st2)
+	assert(f1 != f2)
+	assert(st2 == st)
+
+	lora := new_lora_head_adapter(4, 4, 2, 4.0, 2026)
+	assert(len(lora.a_w) == 8)
+	assert(lora.a_w[0] != lora.a_w[1])
+}

@@ -610,7 +610,7 @@ func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
 	collectAssigned(s.Body, assigned)
 	// Reject variables passed by mut or captured by ref (anywhere in fn!) or modified inside WithStmt.
 	unsafeMut := map[string]bool{}
-	collectUnsafeMutVars(s.Body, unsafeMut)
+	collectUnsafeMutVars(s.Body, p.funcs, unsafeMut)
 	for v := range p.byRefCaptured {
 		unsafeMut[v] = true
 	}
@@ -812,7 +812,7 @@ func collectByRefCaptures(stmts []Stmt, out map[string]bool) {
 }
 
 // collectUnsafeMutVars collects variables that may be mutated via mut call args, closures, or WithStmt.
-func collectUnsafeMutVars(stmts []Stmt, out map[string]bool) {
+func collectUnsafeMutVars(stmts []Stmt, funcs map[string]*FnDecl, out map[string]bool) {
 	var walkExpr func(Expr)
 	walkExpr = func(e Expr) {
 		if e == nil {
@@ -846,8 +846,13 @@ func collectUnsafeMutVars(stmts []Stmt, out map[string]bool) {
 				}
 			}
 		case *CallExpr:
-			for _, a := range x.Args {
-				if a.Mode == ModeMut {
+			var callee *FnDecl
+			if funcs != nil {
+				callee = funcs[x.Callee]
+			}
+			for i, a := range x.Args {
+				isMutArg := a.Mode == ModeMut || (callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut)
+				if isMutArg {
 					if id, ok := a.Expr.(*IdentExpr); ok {
 						out[id.Name] = true
 					} else if fe, ok := a.Expr.(*FieldExpr); ok {

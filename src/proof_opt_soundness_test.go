@@ -659,10 +659,38 @@ func TestEvalProverRegressions(t *testing.T) {
 		{"eval/tests/fail_prover_1_4_loop_mut_field.ao", true, ""},
 		{"eval/tests/fail_prover_1_4_loop_mut_oob.ao", true, ""},
 		{"eval/tests/fail_prover_1_4_struct_reassign.ao", true, ""},
+		// R2.2: mut number write-back & post-call ensures semantics
+		{"eval/tests/fail_prover_r2_2_mut_number_ensures.ao", false, "out of bounds"},
+		{"eval/tests/fail_prover_r2_2_mut_field_ensures.ao", true, ""},
 	}
 	for _, tc := range cases {
 		t.Run(filepath.Base(tc.file), func(t *testing.T) {
 			assertEvalProverFail(t, tc.file, tc.wantReject, tc.wantTrap)
 		})
+	}
+}
+
+// R2.2: `mut` on scalars must write back to local, struct field, and slice element,
+// and `packages/llm` det_rng_next must advance state across consecutive calls.
+func TestR22MutNumberWritebackAndDetRng(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "eval", "tests", "pass_r2_2_mut_number_writeback.ao"))
+	if err != nil {
+		t.Fatalf("read pass_r2_2_mut_number_writeback.ao: %v", err)
+	}
+	prev := noProofOptFlag
+	defer func() { noProofOptFlag = prev }()
+	for _, noOpt := range []bool{false, true} {
+		noProofOptFlag = noOpt
+		stdout, stderr, rc, _ := runAionCode(t, string(raw))
+		if rc != 0 {
+			t.Fatalf("noProofOpt=%v: expected exit 0, got rc=%d stderr=%q", noOpt, rc, stderr)
+		}
+		if stdout != "1000000 3 1\n" {
+			t.Fatalf("noProofOpt=%v: expected stdout %q, got %q", noOpt, "1000000 3 1\n", stdout)
+		}
+	}
+	noProofOptFlag = prev
+	if rc := runTests([]string{"../packages/llm"}, nil, nil, false, false); rc != 0 {
+		t.Fatalf("packages/llm tests (including test_det_rng_next_advances_state) failed with rc=%d", rc)
 	}
 }

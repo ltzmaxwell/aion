@@ -725,8 +725,13 @@ func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
 	var ps, args []string
 	ps = append(ps, "void* _env")
 	for _, p := range fn.Params {
+		pt := g.paramValTy(p)
 		ps = append(ps, cType(g.valTy(p.Type))+" "+p.Name)
-		args = append(args, p.Name)
+		if isMutHandleParam(p, pt) || strings.HasPrefix(pt, "structptr:") {
+			args = append(args, "&"+p.Name)
+		} else {
+			args = append(args, p.Name)
+		}
 	}
 	fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) { (void)_env; return %s(%s); }\n",
 		cType(g.valTy(fn.RetType)), mangleIdent(fnName), strings.Join(ps, ", "), cFuncName(fnName), strings.Join(args, ", "))
