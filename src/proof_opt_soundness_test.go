@@ -694,3 +694,81 @@ func TestR22MutNumberWritebackAndDetRng(t *testing.T) {
 		t.Fatalf("packages/llm tests (including test_det_rng_next_advances_state) failed with rc=%d", rc)
 	}
 }
+
+// R2.4: `push` and `x = make([]T, k)` / `s.items = make([]T, k)` must update known
+// slice lengths so x2/x4 postconditions are proven (not rejected as false), while
+// caller soundness still traps OOB identically in both modes, and opaque unproven
+// postconditions remain "unknown" (runtime-checked) rather than falsely rejected.
+func TestR24ProverPushMakeAndUnproven(t *testing.T) {
+	for _, rel := range []string{
+		"eval/tests/fail_prover_r2_4_make_field_len_oob.ao",
+		"eval/tests/fail_prover_r2_4_push_len_oob.ao",
+	} {
+		t.Run(filepath.Base(rel), func(t *testing.T) {
+			full := filepath.Join("..", rel)
+			u, d, err := loadUnit(full, nil)
+			if err != nil || d != nil {
+				t.Fatalf("loadUnit(%s): err=%v diag=%+v", rel, err, d)
+			}
+			if cd := checkFile(u.File); cd != nil {
+				t.Fatalf("checkFile(%s): %+v", rel, cd)
+			}
+			obs, pd := proveFile(u.File)
+			if pd != nil {
+				t.Fatalf("proveFile(%s) unexpectedly rejected true contract: %+v", rel, pd)
+			}
+			if st := certFor(u, obs).Status; st != "proven" {
+				t.Fatalf("proveFile(%s): expected status=proven, got %q (obs=%+v)", rel, st, obs)
+			}
+			raw, err := os.ReadFile(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertTrapsBothModes(t, string(raw), "out of bounds")
+		})
+	}
+
+	t.Run("pass_prover_r2_4_true_push_make_unproven", func(t *testing.T) {
+		full := filepath.Join("..", "eval", "tests", "pass_prover_r2_4_true_push_make_unproven.ao")
+		u, d, err := loadUnit(full, nil)
+		if err != nil || d != nil {
+			t.Fatalf("loadUnit: err=%v diag=%+v", err, d)
+		}
+		if cd := checkFile(u.File); cd != nil {
+			t.Fatalf("checkFile: %+v", cd)
+		}
+		obs, pd := proveFile(u.File)
+		if pd != nil {
+			t.Fatalf("proveFile falsely rejected true-but-unproven contract: %+v", pd)
+		}
+		provenMake, provenPush, unknownOpaque := false, false, false
+		for _, ob := range obs {
+			if ob.Fn == "proven_make" && ob.Kind == "ensures" && ob.Status == "proven" {
+				provenMake = true
+			}
+			if ob.Fn == "proven_push_field" && ob.Kind == "ensures" && ob.Status == "proven" {
+				provenPush = true
+			}
+			if ob.Fn == "true_but_unproven" && ob.Kind == "ensures" && ob.Status == "unknown" {
+				unknownOpaque = true
+			}
+		}
+		if !provenMake || !provenPush || !unknownOpaque {
+			t.Fatalf("unexpected obligation statuses: provenMake=%v provenPush=%v unknownOpaque=%v obs=%+v",
+				provenMake, provenPush, unknownOpaque, obs)
+		}
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := noProofOptFlag
+		defer func() { noProofOptFlag = prev }()
+		for _, noOpt := range []bool{false, true} {
+			noProofOptFlag = noOpt
+			_, stderr, rc, _ := runAionCode(t, string(raw))
+			if rc != 0 {
+				t.Fatalf("noProofOpt=%v: expected exit 0, got rc=%d stderr=%q", noOpt, rc, stderr)
+			}
+		}
+	})
+}

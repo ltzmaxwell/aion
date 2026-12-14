@@ -1,0 +1,22 @@
+// Regression test for R2.4 (x4.ao): `push(mut xs, 1)` must update known `len(xs)`
+// so `ensures result < len(xs)` is proven (not falsely rejected), while the caller
+// still traps OOB on `xs[r]` in both --proof-opt and --no-proof-opt.
+package main
+
+func f(mut xs []i64, i i64) i64
+    requires i >= 0 && i < len(xs)
+    ensures result < len(xs)
+{
+    push(mut xs, 1)
+    return i + 1
+}
+
+func main() i64 {
+    var xs = make([]i64, 3)
+    r := f(mut xs, 2)
+    xs = make([]i64, 3)
+    xs[r] = 1
+    print_i64(xs[r])
+    print_str("\n")
+    return 0
+}

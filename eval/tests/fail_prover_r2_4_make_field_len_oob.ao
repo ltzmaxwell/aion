@@ -1,0 +1,28 @@
+// Regression test for R2.4 (x2.ao): `s.items = make([]i64, 9)` inside `grow(mut s S)`
+// must prove `ensures result == len(s.items)` (not reject as false), while the caller
+// must still havoc `len(s.items)` so `c[r]` traps OOB in both --proof-opt and --no-proof-opt.
+package main
+
+type S struct {
+    items []i64
+    n     i64
+}
+
+func grow(mut s S) i64
+    ensures result == len(s.items)
+{
+    s.items = make([]i64, 9)
+    return 9
+}
+
+func main() i64 {
+    var s = S{items: make([]i64, 4), n: 1}
+    var c = make([]i64, 5)
+    if len(s.items) == 4 {
+        r := grow(mut s)
+        c[r] = 4242
+        print_i64(c[r])
+    }
+    print_str("\n")
+    return 0
+}
