@@ -157,6 +157,8 @@ func (p *SandboxPolicy) checkCapMethod(capName, methName, file string, sp Span) 
 			if !p.AllowExec {
 				return deny("Exec capability not granted", "pass --allow-caps=io,exec or avoid spawning subprocesses")
 			}
+		case "trap_shutdown":
+			return deny("signal trapping is disabled in sandbox", "remove OS.trap_shutdown calls from sandboxed code")
 		}
 	case "Dir":
 		if !p.AllowDirRO && !p.AllowDirRW {
@@ -176,7 +178,10 @@ func (p *SandboxPolicy) checkCapMethod(capName, methName, file string, sp Span) 
 		if !p.AllowNet {
 			return deny("Net capability not granted", "pass --allow-caps=io,net --allow-net host:port")
 		}
-		if (methName == "listen" || methName == "accept_timeout" || methName == "udp_bind" || methName == "unix_listen") && !p.AllowNetListen {
+		if methName == "unix_connect" || methName == "unix_listen" {
+			return deny("Unix domain sockets are disabled in sandbox", "use TCP/UDP to an allowlisted host:port instead of Unix sockets")
+		}
+		if (methName == "listen" || methName == "accept_timeout" || methName == "udp_bind") && !p.AllowNetListen {
 			return deny("Net listening is disabled in sandbox", "use outbound connect to an allowlisted host or pass --allow-caps=net-listen")
 		}
 	case "Clock":
@@ -240,6 +245,9 @@ func (p *SandboxPolicy) cDefines() string {
 	if p.MaxMemBytes > 0 {
 		fmt.Fprintf(&b, "#define AION_MAX_MEM_BYTES %dLL\n", p.MaxMemBytes)
 	}
+	if p.TimeoutMs > 0 {
+		fmt.Fprintf(&b, "#define AION_SANDBOX_TIMEOUT_MS %dLL\n", p.TimeoutMs)
+	}
 	if p.DirRoot != "" {
 		fmt.Fprintf(&b, "#define AION_SANDBOX_DIR_ROOT %s\n", cEscapeString(p.DirRoot))
 		if p.AllowDirRW {
@@ -249,10 +257,20 @@ func (p *SandboxPolicy) cDefines() string {
 		}
 	}
 	if p.AllowNet {
+		b.WriteString("#define AION_SANDBOX_ALLOW_NET 1\n")
 		fmt.Fprintf(&b, "#define AION_SANDBOX_NET_ALLOW %s\n", cEscapeString(strings.Join(p.NetAllow, ",")))
 		if p.AllowNetListen {
 			b.WriteString("#define AION_SANDBOX_NET_LISTEN 1\n")
 		}
+	}
+	if p.AllowExec {
+		b.WriteString("#define AION_SANDBOX_ALLOW_EXEC 1\n")
+	}
+	if p.AllowEnv {
+		b.WriteString("#define AION_SANDBOX_ALLOW_ENV 1\n")
+	}
+	if p.AllowSpawn {
+		b.WriteString("#define AION_SANDBOX_ALLOW_SPAWN 1\n")
 	}
 	return b.String()
 }
@@ -516,6 +534,155 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	return res
 }
 
+// parsePolicyFlag parses shared policy flags for both `aionc sandbox` and `aionc mcp-sandbox`.
+// Returns (extraArgsConsumed, matched, err).
+func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error) {
+	arg := args[i]
+	needVal := func(name string) (string, error) {
+		if i+1 >= len(args) {
+			return "", fmt.Errorf("missing value for %s", name)
+		}
+		return args[i+1], nil
+	}
+	parsePosInt := func(name, raw string) (int64, error) {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 1 {
+			return 0, fmt.Errorf("invalid %s %q", name, raw)
+		}
+		return v, nil
+	}
+	addNetAllow := func(csv string) {
+		p.AllowNet = true
+		for _, h := range strings.Split(csv, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				p.NetAllow = append(p.NetAllow, h)
+			}
+		}
+	}
+	switch arg {
+	case "--require-proven":
+		p.RequireProven = true
+		return 0, true, nil
+	case "--no-net":
+		p.AllowNet = false
+		p.AllowNetListen = false
+		p.NetAllow = nil
+		return 0, true, nil
+	case "--allow-caps":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		return 1, true, p.applyAllowCaps(v)
+	case "--dir", "--dir-ro":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		p.DirRoot = v
+		if arg == "--dir-ro" {
+			p.ForceDirRO = true
+			p.AllowDirRO = true
+			p.AllowDirRW = false
+		}
+		return 1, true, nil
+	case "--dir-rw":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		p.DirRoot = v
+		p.ForceDirRO = false
+		p.AllowDirRO = true
+		p.AllowDirRW = true
+		return 1, true, nil
+	case "--allow-net":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		addNetAllow(v)
+		return 1, true, nil
+	case "--max-mem-mb":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		mb, err := parsePosInt(arg, v)
+		if err != nil {
+			return 1, true, err
+		}
+		p.MaxMemBytes = mb * 1024 * 1024
+		return 1, true, nil
+	case "--timeout-ms":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		ms, err := parsePosInt(arg, v)
+		if err != nil {
+			return 1, true, err
+		}
+		p.TimeoutMs = ms
+		return 1, true, nil
+	case "--max-output":
+		v, err := needVal(arg)
+		if err != nil {
+			return 0, true, err
+		}
+		n, err := parsePosInt(arg, v)
+		if err != nil {
+			return 1, true, err
+		}
+		p.MaxOutputBytes = n
+		return 1, true, nil
+	}
+	switch {
+	case strings.HasPrefix(arg, "--allow-caps="):
+		return 0, true, p.applyAllowCaps(strings.TrimPrefix(arg, "--allow-caps="))
+	case strings.HasPrefix(arg, "--dir="):
+		p.DirRoot = strings.TrimPrefix(arg, "--dir=")
+		return 0, true, nil
+	case strings.HasPrefix(arg, "--dir-ro="):
+		p.DirRoot = strings.TrimPrefix(arg, "--dir-ro=")
+		p.ForceDirRO = true
+		p.AllowDirRO = true
+		p.AllowDirRW = false
+		return 0, true, nil
+	case strings.HasPrefix(arg, "--dir-rw="):
+		p.DirRoot = strings.TrimPrefix(arg, "--dir-rw=")
+		p.ForceDirRO = false
+		p.AllowDirRO = true
+		p.AllowDirRW = true
+		return 0, true, nil
+	case strings.HasPrefix(arg, "--allow-net="):
+		addNetAllow(strings.TrimPrefix(arg, "--allow-net="))
+		return 0, true, nil
+	case strings.HasPrefix(arg, "--max-mem-mb="):
+		mb, err := parsePosInt("--max-mem-mb", strings.TrimPrefix(arg, "--max-mem-mb="))
+		if err != nil {
+			return 0, true, err
+		}
+		p.MaxMemBytes = mb * 1024 * 1024
+		return 0, true, nil
+	case strings.HasPrefix(arg, "--timeout-ms="):
+		ms, err := parsePosInt("--timeout-ms", strings.TrimPrefix(arg, "--timeout-ms="))
+		if err != nil {
+			return 0, true, err
+		}
+		p.TimeoutMs = ms
+		return 0, true, nil
+	case strings.HasPrefix(arg, "--max-output="):
+		n, err := parsePosInt("--max-output", strings.TrimPrefix(arg, "--max-output="))
+		if err != nil {
+			return 0, true, err
+		}
+		p.MaxOutputBytes = n
+		return 0, true, nil
+	}
+	return 0, false, nil
+}
+
 func runSandboxCLI(args []string) int {
 	policy := defaultSandboxPolicy()
 	asJSON := false
@@ -528,130 +695,37 @@ func runSandboxCLI(args []string) int {
 			runArgs = append(runArgs, args[i+1:]...)
 			break
 		}
-		switch args[i] {
-		case "--json":
+		if args[i] == "--json" {
 			asJSON = true
-		case "--require-proven":
-			policy.RequireProven = true
-		case "--no-net":
-			policy.AllowNet = false
-			policy.AllowNetListen = false
-		case "--allow-caps":
-			if i+1 < len(args) {
-				i++
-				if err := policy.applyAllowCaps(args[i]); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 2
-				}
-			}
-		case "--dir", "--dir-ro":
-			isRO := args[i] == "--dir-ro"
-			if i+1 < len(args) {
-				i++
-				policy.DirRoot = args[i]
-				if isRO {
-					policy.ForceDirRO = true
-					policy.AllowDirRO = true
-					policy.AllowDirRW = false
-				}
-			}
-		case "--dir-rw":
-			if i+1 < len(args) {
-				i++
-				policy.DirRoot = args[i]
-				policy.ForceDirRO = false
-				policy.AllowDirRO = true
-				policy.AllowDirRW = true
-			}
-		case "--allow-net":
-			if i+1 < len(args) {
-				i++
-				policy.AllowNet = true
-				for _, h := range strings.Split(args[i], ",") {
-					h = strings.TrimSpace(h)
-					if h != "" {
-						policy.NetAllow = append(policy.NetAllow, h)
-					}
-				}
-			}
-		case "--max-mem-mb":
-			if i+1 < len(args) {
-				i++
-				mb, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || mb < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --max-mem-mb %q\n", args[i])
-					return 2
-				}
-				policy.MaxMemBytes = mb * 1024 * 1024
-			}
-		case "--timeout-ms":
-			if i+1 < len(args) {
-				i++
-				ms, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || ms < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --timeout-ms %q\n", args[i])
-					return 2
-				}
-				policy.TimeoutMs = ms
-			}
-		case "--max-output":
-			if i+1 < len(args) {
-				i++
-				n, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || n < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --max-output %q\n", args[i])
-					return 2
-				}
-				policy.MaxOutputBytes = n
-			}
-		case "--dep-cert":
-			if i+1 < len(args) {
-				i++
-				depCerts = append(depCerts, args[i])
-			}
-		default:
-			if strings.HasPrefix(args[i], "--allow-caps=") {
-				if err := policy.applyAllowCaps(strings.TrimPrefix(args[i], "--allow-caps=")); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 2
-				}
-			} else if strings.HasPrefix(args[i], "--dir=") {
-				policy.DirRoot = strings.TrimPrefix(args[i], "--dir=")
-			} else if strings.HasPrefix(args[i], "--dir-ro=") {
-				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-ro=")
-				policy.ForceDirRO = true
-				policy.AllowDirRO = true
-				policy.AllowDirRW = false
-			} else if strings.HasPrefix(args[i], "--dir-rw=") {
-				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-rw=")
-				policy.ForceDirRO = false
-				policy.AllowDirRO = true
-				policy.AllowDirRW = true
-			} else if strings.HasPrefix(args[i], "--allow-net=") {
-				policy.AllowNet = true
-				for _, h := range strings.Split(strings.TrimPrefix(args[i], "--allow-net="), ",") {
-					if h = strings.TrimSpace(h); h != "" {
-						policy.NetAllow = append(policy.NetAllow, h)
-					}
-				}
-			} else if strings.HasPrefix(args[i], "--max-mem-mb=") {
-				mb, err := strconv.ParseInt(strings.TrimPrefix(args[i], "--max-mem-mb="), 10, 64)
-				if err != nil || mb < 1 {
-					fmt.Fprintf(os.Stderr, "invalid %s\n", args[i])
-					return 2
-				}
-				policy.MaxMemBytes = mb * 1024 * 1024
-			} else if strings.HasPrefix(args[i], "--timeout-ms=") {
-				ms, err := strconv.ParseInt(strings.TrimPrefix(args[i], "--timeout-ms="), 10, 64)
-				if err != nil || ms < 1 {
-					fmt.Fprintf(os.Stderr, "invalid %s\n", args[i])
-					return 2
-				}
-				policy.TimeoutMs = ms
-			} else {
-				pos = append(pos, args[i])
-			}
+			continue
 		}
+		if args[i] == "--dep-cert" {
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "missing value for --dep-cert")
+				return 2
+			}
+			i++
+			depCerts = append(depCerts, args[i])
+			continue
+		}
+		if strings.HasPrefix(args[i], "--dep-cert=") {
+			depCerts = append(depCerts, strings.TrimPrefix(args[i], "--dep-cert="))
+			continue
+		}
+		extra, handled, err := policy.parsePolicyFlag(args, i)
+		if handled {
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			i += extra
+			continue
+		}
+		if strings.HasPrefix(args[i], "--") {
+			fmt.Fprintf(os.Stderr, "unknown sandbox flag %q\n", args[i])
+			return 2
+		}
+		pos = append(pos, args[i])
 	}
 
 	if len(pos) < 1 {

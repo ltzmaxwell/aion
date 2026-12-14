@@ -585,7 +585,13 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 const aionCCapsRuntime = `
 // First-class non-forgeable capability tickets (DESIGN.md Pillars 1 & 3)
 typedef struct { int64_t _token; } AionCapOS;
-typedef struct { AionStr root; int32_t readonly; } AionCapDir;
+typedef struct {
+    AionStr root;
+    int32_t readonly;
+    int32_t root_fd; // pinned O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC (-1 when unpinned outside sandbox or in sim mode)
+    uint64_t dir_id; // unique capability instance identity for Dir-bound fd handles
+} AionCapDirBody;
+typedef AionCapDirBody* AionCapDir;
 typedef struct { int64_t _token; } AionCapNet;
 typedef struct { int64_t _token; } AionCapClock;
 typedef struct { uint64_t state; } AionCapRandBody;
@@ -594,8 +600,35 @@ typedef struct { int64_t _token; } AionCapSpawn;
 typedef struct { int64_t _token; } AionCapIO;
 typedef struct { int64_t _token; } AionCapExec;
 
-static inline void aion_cap_dir_inc(AionCapDir d) { aion_str_inc(d.root); }
-static inline void aion_cap_dir_dec(AionCapDir d) { aion_str_dec(d.root); }
+static uint64_t aion_dir_id_seq = 0;
+
+static inline void aion_cap_dir_check(AionCapDir d) {
+    if (d == NULL || d->dir_id == 0) {
+        aion_fail("capability violation: uninitialized Dir ticket");
+    }
+}
+
+static inline AionCapDir aion_cap_dir_alloc(AionStr root_owned, int32_t readonly, int root_fd) {
+    AionCapDir d = (AionCapDir)aion_rc_alloc((int64_t)sizeof(AionCapDirBody));
+    d->root = root_owned;
+    d->readonly = readonly;
+    d->root_fd = root_fd;
+    d->dir_id = __atomic_add_fetch(&aion_dir_id_seq, 1ULL, __ATOMIC_RELAXED);
+    return d;
+}
+
+static inline void aion_cap_dir_inc(AionCapDir d) {
+    if (d != NULL) aion_rc_inc(d);
+}
+static inline void aion_cap_dir_dec(AionCapDir d) {
+    if (d != NULL && aion_rc_dec_check(d)) {
+        aion_str_dec(d->root);
+#ifndef AION_SIM_MODE
+        if (d->root_fd >= 0) close(d->root_fd);
+#endif
+        aion_rc_free_header(d);
+    }
+}
 
 static inline void aion_cap_rand_inc(AionCapRand r) { if (r != NULL) aion_rc_inc(r); }
 static inline void aion_cap_rand_dec(AionCapRand r) {
@@ -613,14 +646,39 @@ static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel);
 static inline AionCapDir aion_cap_os_dir(AionCapOS os, AionStr root) {
     aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
 #ifdef AION_SANDBOX_DIR_ROOT
-    AionCapDir base = (AionCapDir){ aion_str_lit(AION_SANDBOX_DIR_ROOT), AION_SANDBOX_DIR_RO };
+#ifndef AION_SIM_MODE
+    int rfd = open(AION_SANDBOX_DIR_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (rfd < 0) {
+        aion_fail("capability violation: sandbox Dir root inaccessible");
+    }
+#else
+    int rfd = -1;
+#endif
+    AionCapDir base = aion_cap_dir_alloc(aion_str_lit(AION_SANDBOX_DIR_ROOT), AION_SANDBOX_DIR_RO, rfd);
     if (root.len == 0 || (root.len == 1 && root.data[0] == '.')) {
         return base;
     }
-    return aion_cap_dir_sub(base, root);
+    AionCapDir sub = aion_cap_dir_sub(base, root);
+    aion_cap_dir_dec(base);
+    return sub;
+#elif defined(AION_SANDBOX_MODE)
+    (void)root;
+    aion_fail("sandbox violation: Dir capability not granted");
+    return NULL;
 #else
+#ifndef AION_SIM_MODE
+    int rfd = -1;
+    if (root.data != NULL && root.len > 0) {
+        rfd = open(root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (rfd < 0 && (errno == ELOOP || errno == ENOTDIR)) {
+            aion_fail("capability violation: symlink escapes Dir root");
+        }
+    }
+#else
+    int rfd = -1;
+#endif
     aion_str_inc(root);
-    return (AionCapDir){ root, 0 };
+    return aion_cap_dir_alloc(root, 0, rfd);
 #endif
 }
 static inline AionCapNet   aion_cap_os_net(AionCapOS os)   { aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket"); return (AionCapNet){1}; }
@@ -642,6 +700,9 @@ static AionSliceStr aion_cap_os_args(AionCapOS os) {
 
 static AionStr aion_cap_os_temp_dir(AionCapOS os) {
     aion_cap_check_token(os._token, "capability violation: uninitialized OS ticket");
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_ENV)
+    aion_fail("sandbox violation: env capability denied");
+#endif
     const char* td = getenv("TMPDIR");
     if (td == NULL || td[0] == '\0') td = "/tmp";
     int64_t n = (int64_t)strlen(td);
@@ -704,9 +765,10 @@ static void aion_cap_dir_validate_rel(AionStr rel) {
 }
 
 static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
+    aion_cap_dir_check(d);
     aion_cap_dir_validate_rel(rel);
     AionStr slash = aion_str_lit("/");
-    AionStr p1 = aion_str_concat(d.root, slash);
+    AionStr p1 = aion_str_concat(d->root, slash);
     AionStr full = aion_str_concat(p1, rel);
     aion_str_dec(p1);
     return full;
@@ -714,11 +776,99 @@ static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
 
 #ifndef AION_SIM_MODE
 static int aion_cap_dir_open_root(AionCapDir d) {
-    int fd = open(d.root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    aion_cap_dir_check(d);
+    if (d->root_fd >= 0) {
+        return fcntl(d->root_fd, F_DUPFD_CLOEXEC, 0);
+    }
+#ifdef AION_SANDBOX_MODE
+    return -1;
+#else
+    int fd = open(d->root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0 && (errno == ELOOP || errno == ENOTDIR)) {
         aion_fail("capability violation: symlink escapes Dir root");
     }
     return fd;
+#endif
+}
+
+// Generational Dir-bound file descriptor handle table (prevents raw OS fd forgery,
+// cross-Dir fd theft, use-after-close, and writes on read-only handles).
+typedef struct {
+    int os_fd;
+    uint32_t gen;
+    uint64_t dir_id;
+    int32_t writable;
+    int32_t in_use;
+} AionDirFdSlot;
+
+#define AION_MAX_DIR_FDS 1024
+static AionDirFdSlot aion_dir_fd_tab[AION_MAX_DIR_FDS];
+static pthread_mutex_t aion_dir_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    for (int i = 0; i < AION_MAX_DIR_FDS; i++) {
+        if (!aion_dir_fd_tab[i].in_use) {
+            uint32_t g = (aion_dir_fd_tab[i].gen + 1U) & 0x7FFFFFFFU;
+            if (g == 0U) g = 1U;
+            aion_dir_fd_tab[i].gen = g;
+            aion_dir_fd_tab[i].os_fd = os_fd;
+            aion_dir_fd_tab[i].dir_id = dir_id;
+            aion_dir_fd_tab[i].writable = writable;
+            aion_dir_fd_tab[i].in_use = 1;
+            pthread_mutex_unlock(&aion_dir_fd_mu);
+            return ((int64_t)g << 20) | (int64_t)(i + 1);
+        }
+    }
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    return -1;
+}
+
+static int aion_dir_fd_lookup(AionCapDir d, int64_t handle, int need_write) {
+    aion_cap_dir_check(d);
+    if (handle <= 0) {
+        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
+    }
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
+        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
+    }
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    AionDirFdSlot s = aion_dir_fd_tab[slot_num];
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    if (!s.in_use || s.gen != gen || s.dir_id != d->dir_id) {
+        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
+    }
+    if (need_write && (d->readonly || !s.writable)) {
+        aion_fail("sandbox violation: write on read-only Dir handle");
+    }
+    return s.os_fd;
+}
+
+static int64_t aion_dir_fd_release(AionCapDir d, int64_t handle) {
+    aion_cap_dir_check(d);
+    if (handle <= 0) {
+        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
+    }
+    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
+    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
+    if (slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
+        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
+    }
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    AionDirFdSlot* s = &aion_dir_fd_tab[slot_num];
+    if (!s->in_use || s->gen != gen || s->dir_id != d->dir_id) {
+        pthread_mutex_unlock(&aion_dir_fd_mu);
+        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
+    }
+    int os_fd = s->os_fd;
+    s->in_use = 0;
+    s->os_fd = -1;
+    s->dir_id = 0;
+    s->writable = 0;
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    return close(os_fd) == 0 ? 0 : -1;
 }
 
 // Walk all intermediate components under d.root using openat(..., O_DIRECTORY | O_NOFOLLOW)
@@ -762,7 +912,7 @@ static int aion_cap_dir_open_parent(AionCapDir d, AionStr rel, char* leaf_out, s
             memcpy(leaf_out, comp, (size_t)clen + 1);
             return cur;
         }
-        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         int saved = errno;
         close(cur);
         if (next_fd < 0) {
@@ -783,7 +933,7 @@ static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return aion_str_lit("");
-    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW);
+    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     int saved = errno;
     close(pfd);
     if (fd < 0) {
@@ -810,11 +960,12 @@ static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_cap_dir_write_str(AionCapDir d, AionStr rel, AionStr data) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
-    int fd = openat(pfd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    int fd = openat(pfd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     int saved = errno;
     close(pfd);
     if (fd < 0) {
@@ -844,19 +995,20 @@ static int64_t aion_cap_dir_exists(AionCapDir d, AionStr rel) {
 }
 
 static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel) {
+    aion_cap_dir_check(d);
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    int sfd = -1;
     if (pfd >= 0) {
-        int sfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        sfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         int saved = errno;
         close(pfd);
         if (sfd < 0 && (saved == ELOOP || saved == ENOTDIR)) {
             aion_fail("capability violation: symlink escapes Dir root");
         }
-        if (sfd >= 0) close(sfd);
     }
     AionStr full = aion_cap_dir_join_safe(d, rel);
-    return (AionCapDir){ full, d.readonly };
+    return aion_cap_dir_alloc(full, d->readonly, sfd);
 }
 
 static AionSliceStr aion_cap_dir_list_fd(int dirfd) {
@@ -895,7 +1047,7 @@ static AionSliceStr aion_cap_dir_list_dir(AionCapDir d, AionStr rel) {
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return AionSliceStr_new(0);
-    int sfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    int sfd = openat(pfd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     int saved = errno;
     close(pfd);
     if (sfd < 0) {
@@ -911,7 +1063,7 @@ static AionSliceU8 aion_cap_dir_read_bytes(AionCapDir d, AionStr rel) {
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return AionSliceU8_new(0);
-    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW);
+    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     int saved = errno;
     close(pfd);
     if (fd < 0) {
@@ -941,7 +1093,7 @@ static AionSliceU8 aion_cap_dir_mmap_bytes(AionCapDir d, AionStr rel) {
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return AionSliceU8_new(0);
-    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW);
+    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     int saved = errno;
     close(pfd);
     if (fd < 0) {
@@ -954,9 +1106,11 @@ static AionSliceU8 aion_cap_dir_mmap_bytes(AionCapDir d, AionStr rel) {
         return AionSliceU8_new(0);
     }
     int64_t sz = (int64_t)st.st_size;
+    aion_mem_track_add(sz);
     void* ptr = mmap(NULL, (size_t)sz, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (ptr == MAP_FAILED) {
+        aion_mem_track_sub(sz);
         return aion_cap_dir_read_bytes(d, rel);
     }
     AionSliceU8 out = (AionSliceU8)aion_rc_alloc((int64_t)sizeof(AionSliceU8Body));
@@ -971,7 +1125,7 @@ static AionSliceU8 aion_cap_dir_read_range(AionCapDir d, AionStr rel, int64_t of
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return AionSliceU8_new(0);
-    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW);
+    int fd = openat(pfd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     int saved = errno;
     close(pfd);
     if (fd < 0) {
@@ -991,12 +1145,13 @@ static AionSliceU8 aion_cap_dir_read_range(AionCapDir d, AionStr rel, int64_t of
 }
 
 static int64_t aion_cap_dir_write_bytes(AionCapDir d, AionStr rel, AionSliceU8 data) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     if (data == NULL) return -1;
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
-    int fd = openat(pfd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    int fd = openat(pfd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     int saved = errno;
     close(pfd);
     if (fd < 0) {
@@ -1054,14 +1209,19 @@ static int64_t aion_cap_dir_stat_mtime_ms(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     aion_cap_dir_validate_rel(rel);
     int cur = aion_cap_dir_open_root(d);
     if (cur < 0) {
+#ifdef AION_SANDBOX_MODE
+        return -1;
+#else
         // Ensure root itself exists if not yet created (non-sandboxed os.dir("/tmp/..."))
-        if (mkdir(d.root.data, 0755) != 0 && errno != EEXIST) return -1;
+        if (mkdir(d->root.data, 0755) != 0 && errno != EEXIST) return -1;
         cur = aion_cap_dir_open_root(d);
         if (cur < 0) return -1;
+#endif
     }
     int64_t pos = 0;
     while (pos < rel.len && rel.data[pos] == '/') pos++;
@@ -1079,7 +1239,7 @@ static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
             close(cur);
             return -1;
         }
-        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         int saved = errno;
         close(cur);
         if (next_fd < 0) {
@@ -1093,7 +1253,8 @@ static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
@@ -1106,7 +1267,8 @@ static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_cap_dir_rename(AionCapDir d, AionStr old_rel, AionStr new_rel) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     char old_leaf[1024];
     char new_leaf[1024];
     int opfd = aion_cap_dir_open_parent(d, old_rel, old_leaf, sizeof(old_leaf));
@@ -1125,14 +1287,15 @@ static int64_t aion_cap_dir_rename(AionCapDir d, AionStr old_rel, AionStr new_re
 }
 
 static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 data) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     if (data == NULL) return -1;
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
     char tmp_leaf[1100];
     snprintf(tmp_leaf, sizeof(tmp_leaf), ".%s.aion.tmp.%d", leaf, (int)getpid());
-    int fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+    int fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0) { close(pfd); return -1; }
     int64_t off = 0;
     while (off < data->len) {
@@ -1149,14 +1312,16 @@ static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 
 }
 
 static int64_t aion_cap_dir_open(AionCapDir d, AionStr rel, int64_t mode) {
-    if (mode > 0 && d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (mode < 0 || mode > 3) aion_fail("capability violation: invalid Dir.open mode");
+    if (mode > 0 && d->readonly) aion_fail("sandbox violation: read-only Dir");
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
-    int flags = O_RDONLY | O_NOFOLLOW;
-    if (mode == 1) flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW;
-    else if (mode == 2) flags = O_RDWR | O_CREAT | O_NOFOLLOW;
-    else if (mode == 3) flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW;
+    int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC;
+    if (mode == 1) flags = O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC;
+    else if (mode == 2) flags = O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+    else if (mode == 3) flags = O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC;
     int fd = openat(pfd, leaf, flags, 0644);
     int saved = errno;
     close(pfd);
@@ -1164,25 +1329,30 @@ static int64_t aion_cap_dir_open(AionCapDir d, AionStr rel, int64_t mode) {
         if (saved == ELOOP) aion_fail("capability violation: symlink escapes Dir root");
         return -1;
     }
-    return (int64_t)fd;
+    int64_t handle = aion_dir_fd_alloc(d->dir_id, fd, mode > 0 ? 1 : 0);
+    if (handle < 0) {
+        close(fd);
+        return -1;
+    }
+    return handle;
 }
 
 static AionSliceU8 aion_cap_dir_fd_read(AionCapDir d, int64_t fd, int64_t max_bytes) {
-    (void)d;
-    if (fd < 0 || max_bytes <= 0) return AionSliceU8_new(0);
+    int os_fd = aion_dir_fd_lookup(d, fd, 0);
+    if (max_bytes <= 0) return AionSliceU8_new(0);
     AionSliceU8 out = AionSliceU8_new(max_bytes);
-    ssize_t n = read((int)fd, out->data, (size_t)max_bytes);
+    ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
     if (n <= 0) { out->len = 0; return out; }
     out->len = (int64_t)n;
     return out;
 }
 
 static int64_t aion_cap_dir_fd_write(AionCapDir d, int64_t fd, AionSliceU8 data) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
-    if (fd < 0 || data == NULL) return -1;
+    int os_fd = aion_dir_fd_lookup(d, fd, 1);
+    if (data == NULL) return -1;
     int64_t total = 0;
     while (total < data->len) {
-        ssize_t n = write((int)fd, data->data + total, (size_t)(data->len - total));
+        ssize_t n = write(os_fd, data->data + total, (size_t)(data->len - total));
         if (n <= 0) return total > 0 ? total : -1;
         total += (int64_t)n;
     }
@@ -1190,29 +1360,29 @@ static int64_t aion_cap_dir_fd_write(AionCapDir d, int64_t fd, AionSliceU8 data)
 }
 
 static int64_t aion_cap_dir_fd_seek(AionCapDir d, int64_t fd, int64_t offset, int64_t whence) {
-    (void)d;
-    if (fd < 0) return -1;
+    int os_fd = aion_dir_fd_lookup(d, fd, 0);
     int w = SEEK_SET;
     if (whence == 1) w = SEEK_CUR;
     else if (whence == 2) w = SEEK_END;
-    off_t pos = lseek((int)fd, (off_t)offset, w);
+    off_t pos = lseek(os_fd, (off_t)offset, w);
     return pos < 0 ? -1 : (int64_t)pos;
 }
 
 static int64_t aion_cap_dir_fd_fsync(AionCapDir d, int64_t fd) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
-    if (fd < 0) return -1;
-    return fsync((int)fd) == 0 ? 0 : -1;
+    int os_fd = aion_dir_fd_lookup(d, fd, 1);
+    return fsync(os_fd) == 0 ? 0 : -1;
 }
 
 static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) {
-    (void)d;
-    if (fd < 0) return -1;
-    return close((int)fd) == 0 ? 0 : -1;
+    return aion_dir_fd_release(d, fd);
 }
 
 static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, const char* chdir_root, const char* stdin_data, int64_t stdin_len) {
     aion_cap_check_token(ex._token, "capability violation: uninitialized Exec ticket");
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_EXEC)
+    (void)prog; (void)args; (void)chdir_root; (void)stdin_data; (void)stdin_len;
+    aion_fail("sandbox violation: exec capability denied");
+#endif
     AionSliceStr res = AionSliceStr_new(0);
     if (prog.len <= 0) {
         AionStr c = aion_str_lit("-1"); AionSliceStr_push(res, c);
@@ -1362,7 +1532,8 @@ static AionSliceStr aion_cap_exec_run_capture(AionCapExec ex, AionStr prog, Aion
 }
 
 static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir) {
-    return aion_cap_exec_impl(ex, prog, args, dir.root.data, NULL, 0);
+    aion_cap_dir_check(dir);
+    return aion_cap_exec_impl(ex, prog, args, dir->root.data, NULL, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr stdin_data) {

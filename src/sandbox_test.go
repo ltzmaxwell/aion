@@ -507,3 +507,200 @@ func main(os OS) i64 {
 		t.Fatalf("SECURITY BUG: sandbox wrote %d files to AION_CACHE_DIR", len(entries))
 	}
 }
+
+func TestSandboxTask32RuntimeAndMCPHardening(t *testing.T) {
+	// 1. Forged Dir file descriptor (fd 0/1/2) traps cleanly.
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "note.txt"), []byte("hello-fd"), 0o644)
+
+	pRO := defaultSandboxPolicy()
+	_ = pRO.applyAllowCaps("io,dir-ro")
+	pRO.DirRoot = root
+
+	resForged := executeSandboxed(filepath.Join("..", "eval", "tests", "fail_sandbox_3_2_forged_dir_fd.ao"), pRO, nil, nil)
+	if resForged.OK || !strings.Contains(resForged.Stderr, "invalid, closed, or foreign Dir file handle") {
+		t.Fatalf("expected forged Dir fd 0 to trap, got %+v", resForged)
+	}
+
+	// 2. Cross-Dir fd theft (fd opened on d1 used through d2 := d1.sub("sub")) traps cleanly.
+	resCross := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d1 := os.dir(".")
+    d2 := d1.sub("sub")
+    fd := d1.open("note.txt", 0)
+    assert(fd > 0)
+    _ = d2.fd_read(fd, 8)
+    _ = d1.fd_close(fd)
+    return 0
+}
+`, pRO)
+	if resCross.OK || !strings.Contains(resCross.Stderr, "invalid, closed, or foreign Dir file handle") {
+		t.Fatalf("expected cross-Dir fd theft to trap, got %+v", resCross)
+	}
+
+	// 3. Use-after-close on Dir fd handle traps cleanly.
+	resUAC := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    fd := d.open("note.txt", 0)
+    assert(fd > 0)
+    _ = d.fd_close(fd)
+    _ = d.fd_read(fd, 4)
+    return 0
+}
+`, pRO)
+	if resUAC.OK || !strings.Contains(resUAC.Stderr, "invalid, closed, or foreign Dir file handle") {
+		t.Fatalf("expected Dir fd use-after-close to trap, got %+v", resUAC)
+	}
+
+	// 4. Legitimate Dir.open + fd_write + fd_seek + fd_read + fd_close succeeds with 0 leaks.
+	pRW := defaultSandboxPolicy()
+	_ = pRW.applyAllowCaps("io,dir-rw")
+	pRW.DirRoot = root
+	resFD := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    io := os.io()
+    fd := d.open("rw.bin", 2)
+    assert(fd > 0)
+    data := str_to_bytes("aion-fd-ok")
+    wn := d.fd_write(fd, data)
+    assert(wn == 10)
+    _ = d.fd_seek(fd, 0, 0)
+    got := d.fd_read(fd, 10)
+    _ = d.fd_close(fd)
+    io.println(bytes_to_str(got))
+    return 0
+}
+`, pRW)
+	if !resFD.OK || strings.TrimSpace(resFD.Stdout) != "aion-fd-ok" || resFD.Leaks != 0 {
+		t.Fatalf("expected legitimate Dir fd round-trip OK with 0 leaks, got %+v", resFD)
+	}
+
+	// 5. Dir.mmap_bytes is accounted in Perceus memory cap (exit 98).
+	bigFile := filepath.Join(root, "big.bin")
+	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("A"), 2*1024*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pMmap := defaultSandboxPolicy()
+	_ = pMmap.applyAllowCaps("io,dir-ro")
+	pMmap.DirRoot = root
+	pMmap.MaxMemBytes = 1 * 1024 * 1024 // 1 MiB < 2 MiB file
+	resMmap := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    d := os.dir(".")
+    b := d.mmap_bytes("big.bin")
+    return len(b)
+}
+`, pMmap)
+	if resMmap.OK || resMmap.ExitCode != 98 || !strings.Contains(resMmap.Stderr, "memory limit exceeded") {
+		t.Fatalf("expected mmap_bytes to trip 1 MiB memory cap (exit 98), got %+v", resMmap)
+	}
+
+	// 6. Network hardening: unix_connect denied, DNS exfil denied, UDP send_to allowlist enforced, forged socket fd trapped.
+	pNet := defaultSandboxPolicy()
+	_ = pNet.applyAllowCaps("io,net")
+	pNet.NetAllow = []string{"127.0.0.1:19999"}
+
+	resUnix := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    n := os.net()
+    _ = n.unix_connect("/var/run/docker.sock")
+    return 0
+}
+`, pNet)
+	if resUnix.OK || resUnix.Diagnostic == nil || resUnix.Diagnostic.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
+		t.Fatalf("expected unix_connect denied with E108_SANDBOX_CAP_DENIED, got %+v", resUnix)
+	}
+
+	resDNS := executeSandboxed(filepath.Join("..", "eval", "tests", "fail_sandbox_3_2_dns_exfil.ao"), pNet, nil, nil)
+	if resDNS.OK || !strings.Contains(resDNS.Stderr, "sandbox violation: net host lookup denied") {
+		t.Fatalf("expected DNS lookup of non-allowlisted host to trap, got %+v", resDNS)
+	}
+
+	resForgedSock := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    n := os.net()
+    _ = n.read(1, 16)
+    return 0
+}
+`, pNet)
+	if resForgedSock.OK || !strings.Contains(resForgedSock.Stderr, "invalid or closed network socket handle") {
+		t.Fatalf("expected forged socket fd 1 to trap, got %+v", resForgedSock)
+	}
+
+	pNetListen := defaultSandboxPolicy()
+	_ = pNetListen.applyAllowCaps("io,net-listen")
+	pNetListen.NetAllow = []string{"127.0.0.1:19999"}
+	resUDP := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    n := os.net()
+    s := n.udp_bind(0)
+    assert(s > 0)
+    _ = n.udp_send_to(s, "1.1.1.1", 53, str_to_bytes("exfil"))
+    _ = n.close(s)
+    return 0
+}
+`, pNetListen)
+	if resUDP.OK || !strings.Contains(resUDP.Stderr, "sandbox violation: net destination denied") {
+		t.Fatalf("expected udp_send_to non-allowlisted destination to trap, got %+v", resUDP)
+	}
+
+	// 7. OS.trap_shutdown is denied in sandbox.
+	resSig := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    _ = os.trap_shutdown()
+    return 0
+}
+`, defaultSandboxPolicy())
+	if resSig.OK || resSig.Diagnostic == nil || resSig.Diagnostic.ErrorCode != "E108_SANDBOX_CAP_DENIED" {
+		t.Fatalf("expected OS.trap_shutdown denied with E108_SANDBOX_CAP_DENIED, got %+v", resSig)
+	}
+
+	// 8. MCP source & request size caps + unified policy flag parsing.
+	oversizedCode := strings.Repeat("a", maxMCPSourceBytes+16)
+	reqOversizedCode, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      10,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "aion_sandbox_run",
+			"arguments": map[string]any{"code": oversizedCode},
+		},
+	})
+	var out1 bytes.Buffer
+	if rc := serveMCPSandbox(bytes.NewReader(append(reqOversizedCode, '\n')), &out1, defaultSandboxPolicy()); rc != 0 {
+		t.Fatalf("serveMCPSandbox oversized code rc=%d", rc)
+	}
+	if !strings.Contains(out1.String(), "source code exceeds max size") {
+		t.Fatalf("expected source size rejection, got: %s", out1.String())
+	}
+
+	oversizedLine := bytes.Repeat([]byte("x"), maxMCPRequestBytes+128)
+	oversizedLine = append(oversizedLine, '\n')
+	var out2 bytes.Buffer
+	if rc := serveMCPSandbox(bytes.NewReader(oversizedLine), &out2, defaultSandboxPolicy()); rc != 0 {
+		t.Fatalf("serveMCPSandbox oversized line rc=%d", rc)
+	}
+	if !strings.Contains(out2.String(), "request exceeds max size") {
+		t.Fatalf("expected request line size rejection, got: %s", out2.String())
+	}
+
+	pFlags := defaultSandboxPolicy()
+	flagArgs := []string{"--allow-caps=io,net", "--allow-net=127.0.0.1:8080", "--max-mem-mb=32", "--timeout-ms=1500", "--max-output=4096", "--require-proven"}
+	for i := 0; i < len(flagArgs); i++ {
+		extra, handled, err := pFlags.parsePolicyFlag(flagArgs, i)
+		if !handled || err != nil {
+			t.Fatalf("flag %s failed: handled=%v err=%v", flagArgs[i], handled, err)
+		}
+		i += extra
+	}
+	if !pFlags.AllowNet || len(pFlags.NetAllow) != 1 || pFlags.NetAllow[0] != "127.0.0.1:8080" ||
+		pFlags.MaxMemBytes != 32*1024*1024 || pFlags.TimeoutMs != 1500 || pFlags.MaxOutputBytes != 4096 || !pFlags.RequireProven {
+		t.Fatalf("unexpected parsed policy: %+v", pFlags)
+	}
+	if rc := runMCPSandboxCLI([]string{"--bogus-flag"}); rc != 2 {
+		t.Fatalf("expected unknown mcp-sandbox flag to exit 2, got %d", rc)
+	}
+}

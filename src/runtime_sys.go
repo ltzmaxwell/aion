@@ -145,6 +145,7 @@ static inline void NAME##_dec(NAME s) { \
     if (s != NULL && aion_rc_dec_check(s)) { \
         for (int64_t i = 0; i < s->len; i++) { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
         if (s->cap < 0) { \
+            aion_mem_track_sub(-s->cap); \
             munmap((void*)s->data, (size_t)(-s->cap)); \
         } else { \
             aion_mem_track_sub((int64_t)((size_t)s->cap * sizeof(T))); \
@@ -174,6 +175,7 @@ static int64_t NAME##_push(NAME s, T val) { \
         T* nd = (T*)aion_xmalloc(new_bytes); \
         if (s->len > 0) memcpy(nd, s->data, (size_t)s->len * sizeof(T)); \
         munmap((void*)s->data, (size_t)(-s->cap)); \
+        aion_mem_track_sub(-s->cap); \
         s->data = nd; \
         s->cap = new_cap; \
     } else if (s->len >= s->cap) { \
@@ -617,6 +619,9 @@ static void aion_sig_shutdown_handler(int sig) {
     aion_sig_shutdown_flag = 1;
 }
 static int64_t aion_sig_trap_shutdown(void) {
+#ifdef AION_SANDBOX_MODE
+    aion_fail("sandbox violation: signal trapping denied");
+#endif
     aion_sig_shutdown_flag = 0;
     signal(SIGINT, aion_sig_shutdown_handler);
     signal(SIGTERM, aion_sig_shutdown_handler);
@@ -627,6 +632,10 @@ static int64_t aion_sig_shutdown_requested(void) {
 }
 
 static AionStr aion_env_get(AionStr key) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_ENV)
+    (void)key;
+    aion_fail("sandbox violation: env capability denied");
+#endif
     if (!key.data || key.len <= 0) return aion_str_lit("");
     const char* v = getenv(key.data);
     if (!v) return aion_str_lit("");
@@ -637,6 +646,10 @@ static AionStr aion_env_get(AionStr key) {
 }
 
 static int aion_env_has(AionStr key) {
+#if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_ENV)
+    (void)key;
+    aion_fail("sandbox violation: env capability denied");
+#endif
     if (!key.data || key.len <= 0) return 0;
     return getenv(key.data) != NULL ? 1 : 0;
 }

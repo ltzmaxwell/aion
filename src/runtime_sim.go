@@ -743,7 +743,8 @@ static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
 }
 
 static int64_t aion_cap_dir_write_raw(AionCapDir d, AionStr rel, const uint8_t* ptr, int64_t len) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     AionStr full = aion_cap_dir_join_safe(d, rel);
     pthread_mutex_lock(&sim_mu);
     int64_t wlen = len;
@@ -833,8 +834,9 @@ static int64_t aion_cap_dir_exists(AionCapDir d, AionStr rel) {
 }
 
 static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel) {
+    aion_cap_dir_check(d);
     AionStr full = aion_cap_dir_join_safe(d, rel);
-    return (AionCapDir){ full, d.readonly };
+    return aion_cap_dir_alloc(full, d->readonly, -1);
 }
 
 static AionSliceStr aion_cap_dir_list_prefix(const char* prefix) {
@@ -875,7 +877,8 @@ static AionSliceStr aion_cap_dir_list_prefix(const char* prefix) {
 }
 
 static AionSliceStr aion_cap_dir_list(AionCapDir d) {
-    return aion_cap_dir_list_prefix(d.root.data);
+    aion_cap_dir_check(d);
+    return aion_cap_dir_list_prefix(d->root.data);
 }
 
 static AionSliceStr aion_cap_dir_list_dir(AionCapDir d, AionStr rel) {
@@ -892,12 +895,14 @@ static int64_t aion_cap_dir_stat_mtime_ms(AionCapDir d, AionStr rel) {
     return aion_cap_dir_file_size(d, rel) >= 0 ? sim_now_ms : -1;
 }
 static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     aion_cap_dir_validate_rel(rel);
     return 0;
 }
 static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     AionStr full = aion_cap_dir_join_safe(d, rel);
     pthread_mutex_lock(&sim_mu);
     int idx = sim_vfs_find_locked(full.data);
@@ -913,7 +918,8 @@ static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
     return rc;
 }
 static int64_t aion_cap_dir_rename(AionCapDir d, AionStr old_rel, AionStr new_rel) {
-    if (d.readonly) aion_fail("sandbox violation: read-only Dir");
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     AionStr of = aion_cap_dir_join_safe(d, old_rel);
     AionStr nf = aion_cap_dir_join_safe(d, new_rel);
     pthread_mutex_lock(&sim_mu);

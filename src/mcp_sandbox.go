@@ -2,13 +2,19 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+)
+
+const (
+	maxMCPRequestBytes = 2 * 1024 * 1024 // 2 MiB max JSON-RPC line
+	maxMCPSourceBytes  = 1 * 1024 * 1024 // 1 MiB max Aion source code payload
+	maxMCPArgsCount    = 128
 )
 
 type mcpRequest struct {
@@ -33,96 +39,53 @@ type mcpError struct {
 func runMCPSandboxCLI(args []string) int {
 	policy := defaultSandboxPolicy()
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--allow-caps":
-			if i+1 < len(args) {
-				i++
-				if err := policy.applyAllowCaps(args[i]); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 2
-				}
+		extra, handled, err := policy.parsePolicyFlag(args, i)
+		if handled {
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
 			}
-		case "--dir", "--dir-ro":
-			isRO := args[i] == "--dir-ro"
-			if i+1 < len(args) {
-				i++
-				policy.DirRoot = args[i]
-				if isRO {
-					policy.ForceDirRO = true
-					policy.AllowDirRO = true
-					policy.AllowDirRW = false
-				}
-			}
-		case "--dir-rw":
-			if i+1 < len(args) {
-				i++
-				policy.DirRoot = args[i]
-				policy.ForceDirRO = false
-				policy.AllowDirRO = true
-				policy.AllowDirRW = true
-			}
-		case "--allow-net":
-			if i+1 < len(args) {
-				i++
-				policy.AllowNet = true
-				for _, h := range strings.Split(args[i], ",") {
-					if h = strings.TrimSpace(h); h != "" {
-						policy.NetAllow = append(policy.NetAllow, h)
-					}
-				}
-			}
-		case "--max-mem-mb":
-			if i+1 < len(args) {
-				i++
-				mb, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || mb < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --max-mem-mb %q\n", args[i])
-					return 2
-				}
-				policy.MaxMemBytes = mb * 1024 * 1024
-			}
-		case "--timeout-ms":
-			if i+1 < len(args) {
-				i++
-				ms, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || ms < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --timeout-ms %q\n", args[i])
-					return 2
-				}
-				policy.TimeoutMs = ms
-			}
-		case "--require-proven":
-			policy.RequireProven = true
-		default:
-			if strings.HasPrefix(args[i], "--allow-caps=") {
-				if err := policy.applyAllowCaps(strings.TrimPrefix(args[i], "--allow-caps=")); err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					return 2
-				}
-			} else if strings.HasPrefix(args[i], "--dir=") {
-				policy.DirRoot = strings.TrimPrefix(args[i], "--dir=")
-			} else if strings.HasPrefix(args[i], "--dir-ro=") {
-				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-ro=")
-				policy.ForceDirRO = true
-				policy.AllowDirRO = true
-				policy.AllowDirRW = false
-			} else if strings.HasPrefix(args[i], "--dir-rw=") {
-				policy.DirRoot = strings.TrimPrefix(args[i], "--dir-rw=")
-				policy.ForceDirRO = false
-				policy.AllowDirRO = true
-				policy.AllowDirRW = true
-			}
+			i += extra
+			continue
 		}
+		fmt.Fprintf(os.Stderr, "unknown mcp-sandbox flag %q\n", args[i])
+		return 2
 	}
 	return serveMCPSandbox(os.Stdin, os.Stdout, policy)
 }
 
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf bytes.Buffer
+	exceeded := false
+	for {
+		frag, isPrefix, err := r.ReadLine()
+		if !exceeded {
+			if buf.Len()+len(frag) > maxBytes {
+				exceeded = true
+			} else {
+				buf.Write(frag)
+			}
+		}
+		if err != nil {
+			return buf.Bytes(), exceeded, err
+		}
+		if !isPrefix {
+			return buf.Bytes(), exceeded, nil
+		}
+	}
+}
+
 func serveMCPSandbox(in io.Reader, out io.Writer, policy *SandboxPolicy) int {
-	reader := bufio.NewReader(in)
+	reader := bufio.NewReaderSize(in, 64*1024)
 	enc := json.NewEncoder(out)
 	for {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 0 {
+		line, exceeded, err := readBoundedLine(reader, maxMCPRequestBytes)
+		if exceeded {
+			_ = enc.Encode(mcpResponse{
+				JSONRPC: "2.0",
+				Error:   &mcpError{Code: -32600, Message: fmt.Sprintf("request exceeds max size (%d bytes)", maxMCPRequestBytes)},
+			})
+		} else if len(line) > 0 {
 			trimmed := strings.TrimSpace(string(line))
 			if trimmed != "" {
 				var req mcpRequest
@@ -238,6 +201,12 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := json.Unmarshal(params.Arguments, &a); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
 			}
+			if len(a.Code) > maxMCPSourceBytes {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			}
+			if len(a.Args) > maxMCPArgsCount {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("args count exceeds max (%d)", maxMCPArgsCount)}}
+			}
 			pCopy := *policy
 			if a.RequireProven {
 				pCopy.RequireProven = true
@@ -267,6 +236,9 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			}
 			if err := json.Unmarshal(params.Arguments, &a); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
+			}
+			if len(a.Code) > maxMCPSourceBytes {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
 			}
 			res := runMCPCheckProof(a.Code, policy)
 			b, _ := json.MarshalIndent(res, "", "  ")
