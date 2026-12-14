@@ -23,15 +23,16 @@ type varInfo struct {
 var strictCapsFlag bool
 
 type Checker struct {
-	file           string
-	structs        map[string]*StructDecl
-	enums          map[string]*EnumDecl
-	ifaces         map[string]*InterfaceDecl
-	funcs          map[string]*FnDecl
-	vars           map[string]*varInfo
-	cur            *FnDecl
-	strictCaps     bool
-	lastFnCaptures []CaptureInfo
+	file            string
+	structs         map[string]*StructDecl
+	enums           map[string]*EnumDecl
+	ifaces          map[string]*InterfaceDecl
+	funcs           map[string]*FnDecl
+	vars            map[string]*varInfo
+	blockDecls      []map[string]Span
+	cur             *FnDecl
+	strictCaps      bool
+	lastFnCaptures  []CaptureInfo
 	lastCapturesCap bool
 }
 
@@ -419,6 +420,15 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			}
 		}
 	}
+	if (f.Package == "" && c.funcs["main"] == nil) || (f.Package == "main" && len(f.Funcs) == 0) {
+		return &Diagnostic{
+			ErrorCode:     "E200_TYPE_ERROR",
+			File:          c.file,
+			Span:          Span{Line: 1, Col: 1},
+			Message:       "missing entry point: `func main` is required",
+			SuggestedEdit: "define `func main() i64` or declare a library package name",
+		}
+	}
 	return nil
 }
 
@@ -717,6 +727,56 @@ func fnHasClosure(stmts []Stmt) bool {
 	return found
 }
 
+func (c *Checker) pushBlockDecls(initial map[string]Span) {
+	m := make(map[string]Span, len(initial))
+	for k, v := range initial {
+		m[k] = v
+	}
+	c.blockDecls = append(c.blockDecls, m)
+}
+
+func (c *Checker) popBlockDecls() {
+	if len(c.blockDecls) > 0 {
+		c.blockDecls = c.blockDecls[:len(c.blockDecls)-1]
+	}
+}
+
+func (c *Checker) declareInBlock(name string, sp Span) *Diagnostic {
+	if name == "" || name == "_" || len(c.blockDecls) == 0 {
+		return nil
+	}
+	cur := c.blockDecls[len(c.blockDecls)-1]
+	if prev, dup := cur[name]; dup {
+		return &Diagnostic{
+			ErrorCode:     "E200_TYPE_ERROR",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("duplicate variable declaration %q in the same block (previously declared at line %d)", name, prev.Line),
+			SuggestedEdit: fmt.Sprintf("assign to %q with `=` instead of redeclaring it, or use a distinct name", name),
+		}
+	}
+	cur[name] = sp
+	return nil
+}
+
+func (c *Checker) checkScopedBlock(stmts []Stmt, initial map[string]Span) *Diagnostic {
+	saved := make(map[string]*varInfo, len(c.vars))
+	for k, v := range c.vars {
+		saved[k] = v
+	}
+	c.pushBlockDecls(initial)
+	var outErr *Diagnostic
+	for _, b := range stmts {
+		if err := c.checkStmt(b); err != nil {
+			outErr = err
+			break
+		}
+	}
+	c.popBlockDecls()
+	c.vars = saved
+	return outErr
+}
+
 func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	if fn.ExternABI != "" {
 		return nil
@@ -732,6 +792,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		activeSandboxPolicy = nil
 		c.cur = fn
 		c.vars = make(map[string]*varInfo)
+		c.blockDecls = nil
 		for _, p := range fn.Params {
 			c.vars[p.Name] = &varInfo{
 				ty:      p.Type,
@@ -747,12 +808,17 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	}
 	c.cur = fn
 	c.vars = make(map[string]*varInfo)
+	c.blockDecls = nil
+	paramDecls := make(map[string]Span, len(fn.Params))
 	for _, p := range fn.Params {
 		c.vars[p.Name] = &varInfo{
 			ty:      p.Type,
 			mutable: p.Mode == ModeMut,
 		}
+		paramDecls[p.Name] = p.Span
 	}
+	c.pushBlockDecls(paramDecls)
+	defer c.popBlockDecls()
 	for _, st := range fn.Body {
 		if err := c.checkStmt(st); err != nil {
 			return err
@@ -1115,6 +1181,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			ty.NonSend = ty.NonSend || rhsNonSend
 		}
 		if s.Name != "_" {
+			if err := c.declareInBlock(s.Name, s.Span); err != nil {
+				return err
+			}
 			origNonSend := ty.NonSend
 			if ns, _ := c.typeIsNonSend(ty, nil); ns {
 				origNonSend = true
@@ -1152,6 +1221,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		for i, nm := range s.Names {
 			if nm != "_" {
+				sp := s.Span
+				if i < len(s.NameSpans) && s.NameSpans[i].Line > 0 {
+					sp = s.NameSpans[i]
+				}
+				if err := c.declareInBlock(nm, sp); err != nil {
+					return err
+				}
 				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable}
 			}
 		}
@@ -1439,12 +1515,19 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false}
 				}
 			}
+			armInit := map[string]Span{}
+			if arm.Binding != "" {
+				armInit[arm.Binding] = arm.Span
+			}
+			c.pushBlockDecls(armInit)
 			for _, b := range arm.Body {
 				if err := c.checkStmt(b); err != nil {
+					c.popBlockDecls()
 					c.vars = saved
 					return err
 				}
 			}
+			c.popBlockDecls()
 			c.vars = saved
 		}
 		if !hasWild {
@@ -1505,17 +1588,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					return err
 				}
 			}
-			saved := make(map[string]*varInfo, len(c.vars))
-			for k, v := range c.vars {
-				saved[k] = v
+			if err := c.checkScopedBlock(sc.Body, nil); err != nil {
+				return err
 			}
-			for _, b := range sc.Body {
-				if err := c.checkStmt(b); err != nil {
-					c.vars = saved
-					return err
-				}
-			}
-			c.vars = saved
 		}
 		return nil
 
@@ -1523,15 +1598,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if _, err := c.checkExpr(s.Cond); err != nil {
 			return err
 		}
-		for _, b := range s.Then {
-			if err := c.checkStmt(b); err != nil {
-				return err
-			}
+		if err := c.checkScopedBlock(s.Then, nil); err != nil {
+			return err
 		}
-		for _, b := range s.Else {
-			if err := c.checkStmt(b); err != nil {
-				return err
-			}
+		if err := c.checkScopedBlock(s.Else, nil); err != nil {
+			return err
 		}
 		return nil
 
@@ -1549,12 +1620,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
-		for _, b := range s.Body {
-			if err := c.checkStmt(b); err != nil {
-				return err
-			}
-		}
-		return nil
+		return c.checkScopedBlock(s.Body, nil)
 
 	case *BreakStmt, *ContinueStmt:
 		return nil
@@ -1563,12 +1629,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return c.checkStmt(s.Stmt)
 
 	case *RegionStmt:
-		for _, b := range s.Body {
-			if err := c.checkStmt(b); err != nil {
-				return err
-			}
-		}
-		return nil
+		return c.checkScopedBlock(s.Body, nil)
 
 	case *WithStmt:
 		targetTy, err := c.checkExpr(s.Target)
@@ -1641,13 +1702,8 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		prevBinding, hadPrev := c.vars[s.Name]
 		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true}
-		var bodyErr *Diagnostic
-		for _, b := range s.Body {
-			if err := c.checkStmt(b); err != nil {
-				bodyErr = err
-				break
-			}
-		}
+		withInit := map[string]Span{s.Name: s.Span}
+		bodyErr := c.checkScopedBlock(s.Body, withInit)
 		if hadPrev {
 			c.vars[s.Name] = prevBinding
 		} else {
@@ -1881,6 +1937,7 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 		}
 		savedVars := c.vars
 		savedCur := c.cur
+		savedDecls := c.blockDecls
 		innerVars := make(map[string]*varInfo)
 		for _, capInfo := range caps {
 			outerMut := false
@@ -1892,21 +1949,26 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 			innerVars[capInfo.Name] = &varInfo{ty: capInfo.Ty, mutable: capInfo.ByRef && outerMut, capturesCap: outerCap}
 		}
 		var ptypes []TypeRef
+		closDecls := make(map[string]Span, len(ex.Params))
 		for _, p := range ex.Params {
 			innerVars[p.Name] = &varInfo{ty: p.Type, mutable: p.Mode == ModeMut}
 			ptypes = append(ptypes, p.Type)
+			closDecls[p.Name] = p.Span
 		}
 		c.vars = innerVars
 		c.cur = &FnDecl{Name: "<closure>", Params: ex.Params, RetType: ex.RetType, Pkg: savedCur.Pkg}
+		c.blockDecls = []map[string]Span{closDecls}
 		for _, st := range ex.Body {
 			if err := c.checkStmt(st); err != nil {
 				c.vars = savedVars
 				c.cur = savedCur
+				c.blockDecls = savedDecls
 				return TypeRef{}, err
 			}
 		}
 		c.vars = savedVars
 		c.cur = savedCur
+		c.blockDecls = savedDecls
 		c.lastFnCaptures = caps
 		c.lastCapturesCap = capturesCap
 		rt := ex.RetType
@@ -2674,7 +2736,6 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			return argTypes[0], nil
-			return TypeRef{Name: "Slice", DType: "i64", Span: ex.Span}, nil
 		case "push":
 			if len(args) >= 1 {
 				if id := rootIdent(args[0].Expr); id != nil {

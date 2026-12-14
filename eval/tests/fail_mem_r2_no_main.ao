@@ -1,0 +1,3 @@
+// Regression test for Review 2 leftover (fz/t.ao): a file with no `func main`
+// (and no library package name) must be rejected at check time instead of failing
+// in C with `aion_main` undeclared.

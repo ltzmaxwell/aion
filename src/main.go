@@ -395,6 +395,16 @@ func main() {
 		}
 		os.Exit(0)
 	case "run":
+		if _, ok := funcMapHasMain(f); !ok {
+			printDiagnostic(Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          f.Path,
+				Span:          Span{Line: 1, Col: 1},
+				Message:       "missing entry point: `func main` is required to run an executable",
+				SuggestedEdit: "define `func main() i64`",
+			}, asJSON)
+			os.Exit(1)
+		}
 		hasExtern := false
 		for _, fn := range f.Funcs {
 			if fn.ExternABI != "" {
@@ -442,6 +452,16 @@ func main() {
 		}
 		os.Exit(0)
 	case "build":
+		if _, ok := funcMapHasMain(f); !ok {
+			printDiagnostic(Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          f.Path,
+				Span:          Span{Line: 1, Col: 1},
+				Message:       "missing entry point: `func main` is required to build an executable",
+				SuggestedEdit: "define `func main() i64`",
+			}, asJSON)
+			os.Exit(1)
+		}
 		if err := buildNative(f, outBin, cSources); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
