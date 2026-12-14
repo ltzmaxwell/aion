@@ -73,18 +73,61 @@ func mut_bump_box_branch(mut bx Box, fl i64) i64 {
 	return 0
 }
 
+func safe_nonneg(v i64) i64
+	requires v >= -1000 && v <= 1000
+	ensures  result >= 0 && result <= 1000
+{
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func sum_slice_inv(xs []i64) i64
+	ensures result >= 0
+{
+	var s i64 = 0
+	var i i64 = 0
+	n := len(xs)
+	for i < n
+		invariant i >= 0 && i <= n && s >= 0
+	{
+		v := xs[i]
+		if v > 0 && s < 1000000 {
+			s = s + 1
+		}
+		i = i + 1
+	}
+	return s
+}
+
 `
 
-// buildDiffBatchSource assembles a standalone Aion batch from the given case bodies.
+// buildDiffBatchSource assembles a standalone Aion batch from the given case bodies,
+// using 2-level dispatch (groups of 64) so C compilers never hit deep if/else nesting.
 func buildDiffBatchSource(fnBodies []string) string {
 	var sb strings.Builder
 	sb.WriteString(diffBatchPreamble)
 	for i, body := range fnBodies {
 		fmt.Fprintf(&sb, "func case_%d(p i64) i64 {\n%s}\n\n", i, body)
 	}
-	sb.WriteString("func run_case(idx i64, p i64) i64 {\n\tswitch idx {\n")
-	for i := range fnBodies {
-		fmt.Fprintf(&sb, "\tcase %d:\n\t\treturn case_%d(p)\n", i, i)
+	const grpSize = 64
+	nGrps := (len(fnBodies) + grpSize - 1) / grpSize
+	for g := 0; g < nGrps; g++ {
+		lo := g * grpSize
+		hi := lo + grpSize
+		if hi > len(fnBodies) {
+			hi = len(fnBodies)
+		}
+		fmt.Fprintf(&sb, "func run_grp_%d(idx i64, p i64) i64 {\n\tswitch idx {\n", g)
+		for i := lo; i < hi; i++ {
+			fmt.Fprintf(&sb, "\tcase %d:\n\t\treturn case_%d(p)\n", i, i)
+		}
+		sb.WriteString("\t}\n\treturn 0\n}\n\n")
+	}
+	sb.WriteString("func run_case(idx i64, p i64) i64 {\n\tswitch idx / 64 {\n")
+	for g := 0; g < nGrps; g++ {
+		fmt.Fprintf(&sb, "\tcase %d:\n\t\treturn run_grp_%d(idx, p)\n", g, g)
 	}
 	sb.WriteString("\t}\n\treturn 0\n}\n\n")
 	sb.WriteString(`func main() i64 {
@@ -122,6 +165,7 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 	i64Vals := []string{"0", "1", "2", "3", "4", "5", "-1", "10", "100", "9223372036854775807", "(-9223372036854775807 - 1)"}
 	smallVals := []string{"0", "1", "2", "3", "4", "5", "-1", "7", "20"}
 	u8Vals := []string{"u8(0)", "u8(1)", "u8(10)", "u8(200)", "u8(254)", "u8(255)"}
+	i8Vals := []string{"i8(-128)", "i8(-1)", "i8(0)", "i8(1)", "i8(64)", "i8(127)"}
 	u64Vals := []string{"u64(0)", "u64(1)", "u64(3)", "u64(5)"}
 
 	pick := func(xs []string) string { return xs[rng.Intn(len(xs))] }
@@ -131,15 +175,16 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 		fmt.Fprintf(&fb, "\tvar x i64 = %s\n", pick(smallVals))
 		fmt.Fprintf(&fb, "\tvar y i64 = p + %s\n", pick(smallVals))
 		fmt.Fprintf(&fb, "\tvar u u8 = %s\n", pick(u8Vals))
+		fmt.Fprintf(&fb, "\tvar s8 i8 = %s\n", pick(i8Vals))
 		fmt.Fprintf(&fb, "\tvar w u64 = %s\n", pick(u64Vals))
-		fmt.Fprintf(&fb, "\tvar xs []i64 = mk_slice(%d)\n", 1+rng.Intn(6))
+		fmt.Fprintf(&fb, "\tvar xs []i64 = mk_slice(%d)\n", rng.Intn(7))
 		fmt.Fprintf(&fb, "\tvar bx Box = mk_box(%d, %s, %d)\n", rng.Intn(5), pick(u8Vals), 1+rng.Intn(5))
 		fmt.Fprintf(&fb, "\tn := len(xs)\n")
 		fmt.Fprintf(&fb, "\tbn := len(bx.items)\n")
 
 		nStmts := 2 + rng.Intn(4)
 		for s := 0; s < nStmts; s++ {
-			switch rng.Intn(14) {
+			switch rng.Intn(19) {
 			case 0: // slice reassignment via call
 				fmt.Fprintf(&fb, "\txs = mk_slice(%d)\n", rng.Intn(5))
 			case 1: // struct field slice reassignment
@@ -223,13 +268,55 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 				}
 			case 13: // guarded bounds read/write
 				fmt.Fprintf(&fb, "\tif n > 1 && bn > 1 {\n\t\tx = xs[n - 1] + bx.items[bn - 1]\n\t}\n")
+			case 14: // counting loop with invariant + proven/unproven slice access & proven div
+				lv := fmt.Sprintf("ci_%d", s)
+				fmt.Fprintf(&fb, "\tvar %s i64 = 0\n\tfor %s < len(xs)\n\t\tinvariant %s >= 0 && %s <= len(xs)\n\t{\n", lv, lv, lv, lv)
+				if rng.Intn(2) == 0 {
+					fmt.Fprintf(&fb, "\t\tx = xs[%s] + (%s + 10) / (%s + 1)\n", lv, lv, lv)
+				} else {
+					fmt.Fprintf(&fb, "\t\txs[%s] = %s + 1\n", lv, lv)
+				}
+				fmt.Fprintf(&fb, "\t\t%s = %s + 1\n\t}\n", lv, lv)
+			case 15: // region block with shadowing + outer mutation
+				fmt.Fprintf(&fb, "\tregion r_%d {\n", s)
+				if rng.Intn(2) == 0 {
+					fmt.Fprintf(&fb, "\t\tvar xs []i64 = mk_slice(5)\n\t\tx = len(xs)\n")
+				} else {
+					fmt.Fprintf(&fb, "\t\txs = mk_slice(%d)\n\t\ty = y + 1\n", rng.Intn(4))
+				}
+				fmt.Fprintf(&fb, "\t}\n")
+			case 16: // i8 checked arithmetic, negation, and widening/narrowing casts
+				switch rng.Intn(4) {
+				case 0:
+					fmt.Fprintf(&fb, "\ts8 = s8 + %s\n", pick(i8Vals))
+				case 1:
+					fmt.Fprintf(&fb, "\ts8 = -s8\n")
+				case 2:
+					fmt.Fprintf(&fb, "\tx = i64(u) + i64(s8)\n")
+				case 3:
+					fmt.Fprintf(&fb, "\ts8 = i8(x)\n\tu = u8(y)\n")
+				}
+			case 17: // Ref[Box] allocation, mutation, and with mut
+				rv := fmt.Sprintf("rb_%d", s)
+				fmt.Fprintf(&fb, "\tvar %s Ref[Box] = new(Box{a: %s, b: %s, items: mk_slice(%d)})\n", rv, pick(smallVals), pick(u8Vals), 1+rng.Intn(4))
+				if rng.Intn(2) == 0 {
+					fmt.Fprintf(&fb, "\twith mut rbx := %s {\n\t\trbx.a = rbx.a + 1\n\t\tpush(mut rbx.items, 3)\n\t}\n\tx = %s.a + len(%s.items)\n", rv, rv, rv)
+				} else {
+					fmt.Fprintf(&fb, "\t%s.items = make([]i64, %d)\n\tx = %s.items[0]\n", rv, rng.Intn(3), rv)
+				}
+			case 18: // contract helper calls (proven requires/ensures + loop invariant helper + proven safe div)
+				if rng.Intn(2) == 0 {
+					fmt.Fprintf(&fb, "\tif x >= -1000 && x <= 1000 {\n\t\tc_%d := safe_nonneg(x)\n\t\ty = (c_%d + 5) / (c_%d + 1)\n\t}\n", s, s, s)
+				} else {
+					fmt.Fprintf(&fb, "\tx = sum_slice_inv(xs)\n")
+				}
 			}
 		}
 
 		// Final observable operation that depends on bounds / arithmetic checks.
 		// Note: `p` is 0 at runtime but unconstrained at compile time, so `p + y`
 		// exercises dynamic division-by-zero traps without triggering static E301.
-		switch rng.Intn(6) {
+		switch rng.Intn(7) {
 		case 0:
 			fmt.Fprintf(&fb, "\treturn xs[x] + i64(u)\n")
 		case 1:
@@ -239,113 +326,99 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 		case 3:
 			fmt.Fprintf(&fb, "\treturn i64(u) + x / (p + y) + x %% (p + y)\n")
 		case 4:
-			fmt.Fprintf(&fb, "\treturn i64(w) + bx.a + len(xs) + len(bx.items)\n")
+			fmt.Fprintf(&fb, "\treturn i64(w) + i64(s8) + bx.a + len(xs) + len(bx.items)\n")
 		case 5:
 			fmt.Fprintf(&fb, "\txs[bx.a] = 42\n\treturn xs[bx.a] + y\n")
+		case 6:
+			fmt.Fprintf(&fb, "\treturn xs[x - 2] + i64(s8)\n")
 		}
 		fnBodies[idx] = fb.String()
 	}
 	return fnBodies
 }
 
-var diffFrontendMu sync.Mutex
-
 // prepareDiffCSources parses, checks, proves, and generates C for both proof-opt
-// and --no-proof-opt modes under a mutex (noProofOptFlag is global).
+// (with computed Elisions) and --no-proof-opt (Elisions cleared) in parallel.
+// Caller must set noProofOptFlag = false before spawning workers.
 func prepareDiffCSources(aoPath string) (cOpt, cNoOpt string, stOpt ProofElisionStats, dOpt, dNoOpt *Diagnostic, err error) {
-	diffFrontendMu.Lock()
-	defer diffFrontendMu.Unlock()
-
-	prev := noProofOptFlag
-	defer func() { noProofOptFlag = prev }()
-
-	runOne := func(disableOpt bool) (string, ProofElisionStats, *Diagnostic, error) {
-		noProofOptFlag = disableOpt
-		u, diag, lerr := loadUnit(aoPath, nil)
-		if lerr != nil {
-			return "", ProofElisionStats{}, nil, lerr
-		}
-		if diag != nil {
-			return "", ProofElisionStats{}, diag, nil
-		}
-		if d := checkFile(u.File); d != nil {
-			return "", ProofElisionStats{}, d, nil
-		}
-		if _, d := proveFile(u.File); d != nil {
-			return "", ProofElisionStats{}, d, nil
-		}
-		csrc, gerr := genC(u.File)
-		if gerr != nil {
-			return "", ProofElisionStats{}, nil, gerr
-		}
-		var st ProofElisionStats
-		if u.File.Elisions != nil {
-			st = u.File.Elisions.Stats
-		}
-		return csrc, st, nil, nil
+	u, diag, lerr := loadUnit(aoPath, nil)
+	if lerr != nil {
+		return "", "", ProofElisionStats{}, nil, nil, lerr
 	}
-
-	cOpt, stOpt, dOpt, err = runOne(false)
+	if diag != nil {
+		return "", "", ProofElisionStats{}, diag, diag, nil
+	}
+	if d := checkFile(u.File); d != nil {
+		return "", "", ProofElisionStats{}, d, d, nil
+	}
+	if _, d := proveFile(u.File); d != nil {
+		return "", "", ProofElisionStats{}, d, d, nil
+	}
+	cOpt, err = genC(u.File)
 	if err != nil {
-		return
+		return "", "", ProofElisionStats{}, nil, nil, err
 	}
-	cNoOpt, _, dNoOpt, err = runOne(true)
-	return
+	if u.File.Elisions != nil {
+		stOpt = u.File.Elisions.Stats
+	}
+	fNoOpt := *u.File
+	fNoOpt.Elisions = nil
+	cNoOpt, err = genC(&fNoOpt)
+	if err != nil {
+		return "", "", ProofElisionStats{}, nil, nil, err
+	}
+	return cOpt, cNoOpt, stOpt, nil, nil, nil
 }
 
-const diffForkDriverC = `
-#include <sys/wait.h>
+const diffFastDriverHdr = `
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+#include <setjmp.h>
+#include <signal.h>
 #include <unistd.h>
-#include <fcntl.h>
+static sigjmp_buf aion_diff_jmp;
+static volatile sig_atomic_t aion_diff_active = 0;
+static void aion_diff_sig_handler(int sig) {
+    if (aion_diff_active) {
+        siglongjmp(aion_diff_jmp, 128 + sig);
+    }
+    _exit(128 + sig);
+}
+`
 
+const diffFastDriverMain = `
 int main(int argc, char** argv) {
     if (argc == 3 && strcmp(argv[1], "--all") == 0) {
         int n = atoi(argv[2]);
-        int cur = 0;
-        while (cur < n) {
-            int pfd[2];
-            if (pipe(pfd) != 0) return 101;
-            fflush(stdout);
-            fflush(stderr);
-            pid_t pid = fork();
-            if (pid < 0) return 102;
-            if (pid == 0) {
-                close(pfd[0]);
-                dup2(pfd[1], STDOUT_FILENO);
-                close(pfd[1]);
-                int devnull = open("/dev/null", O_WRONLY);
-                if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
-                char s0[32], s1[32];
-                snprintf(s0, sizeof(s0), "%d", cur);
-                snprintf(s1, sizeof(s1), "%d", n);
-                char* cargv[4] = { argv[0], s0, s1, NULL };
-                int rc = aion_diff_inner_main(3, cargv);
-                fflush(stdout);
-                _exit(rc);
-            }
-            close(pfd[1]);
-            int completed = 0;
-            char buf[4096];
-            ssize_t r;
-            while ((r = read(pfd[0], buf, sizeof(buf))) > 0) {
-                fwrite(buf, 1, (size_t)r, stdout);
-                for (ssize_t k = 0; k < r; k++) {
-                    if (buf[k] == '\n') completed++;
-                }
-            }
-            close(pfd[0]);
-            int st = 0;
-            waitpid(pid, &st, 0);
-            int code = 0;
-            if (WIFEXITED(st)) code = WEXITSTATUS(st);
-            else if (WIFSIGNALED(st)) code = 128 + WTERMSIG(st);
-            else code = 255;
-            if (code == 0) {
-                if (completed != n - cur) return 103;
-                cur = n;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = aion_diff_sig_handler;
+        sigaction(SIGSEGV, &sa, NULL);
+        sigaction(SIGBUS,  &sa, NULL);
+        sigaction(SIGFPE,  &sa, NULL);
+        sigaction(SIGILL,  &sa, NULL);
+        sigaction(SIGABRT, &sa, NULL);
+        for (int i = 0; i < n; i++) {
+            aion_trace_depth = 0;
+            aion_call_depth = 0;
+            aion_cur_arena = NULL;
+            aion_drop_active = 0;
+            aion_drop_len = 0;
+            aion_diff_active = 1;
+            int trapped = sigsetjmp(aion_diff_jmp, 1);
+            if (trapped == 0) {
+                int64_t v = aion_fn_run_case((int64_t)i, 0LL);
+                aion_diff_active = 0;
+                printf("%d:%lld\n", i, (long long)v);
             } else {
-                printf("%d:TRAP:%d\n", cur + completed, code);
-                cur += completed + 1;
+                aion_diff_active = 0;
+                aion_trace_depth = 0;
+                aion_call_depth = 0;
+                aion_cur_arena = NULL;
+                aion_drop_active = 0;
+                aion_drop_len = 0;
+                printf("%d:TRAP:%d\n", i, trapped);
             }
         }
         fflush(stdout);
@@ -357,9 +430,12 @@ int main(int argc, char** argv) {
 
 func compileDiffC(cc, cPath, binPath, csrc string) error {
 	if runtime.GOOS != "windows" {
+		const failSig = "static void aion_fail(const char* msg) {"
 		const mainSig = "int main(int argc, char** argv) {"
-		if strings.Contains(csrc, mainSig) {
-			csrc = strings.Replace(csrc, mainSig, "static int aion_diff_inner_main(int argc, char** argv) {", 1) + diffForkDriverC
+		if strings.Contains(csrc, failSig) && strings.Contains(csrc, mainSig) {
+			csrc = diffFastDriverHdr + csrc
+			csrc = strings.Replace(csrc, failSig, failSig+"\n    if (aion_diff_active) { aion_trace_depth = 0; aion_call_depth = 0; aion_cur_arena = NULL; aion_drop_active = 0; aion_drop_len = 0; siglongjmp(aion_diff_jmp, 1); }", 1)
+			csrc = strings.Replace(csrc, mainSig, "static int aion_diff_inner_main(int argc, char** argv) {", 1) + diffFastDriverMain
 		}
 	}
 	if err := os.WriteFile(cPath, []byte(csrc), 0o644); err != nil {
@@ -463,6 +539,9 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findCCompiler: %v", err)
 	}
+	prevNoOpt := noProofOptFlag
+	noProofOptFlag = false
+	defer func() { noProofOptFlag = prevNoOpt }()
 
 	td := t.TempDir()
 	var totalGenerated atomic.Int64
@@ -470,7 +549,13 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 	var totalSkipped atomic.Int64
 	var totalTraps atomic.Int64
 	var totalElided atomic.Int64
+	var totalBoundsElided atomic.Int64
+	var totalOverflowElided atomic.Int64
+	var totalDivModElided atomic.Int64
+	var totalInvElided atomic.Int64
 	var doneBatches atomic.Int64
+	var firstSkipDiag atomic.Value
+	firstSkipDiag.Store("")
 	var frontNs atomic.Int64
 	var compileNs atomic.Int64
 	var runNs atomic.Int64
@@ -535,6 +620,9 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 					return
 				}
 				if d1 != nil {
+					if firstSkipDiag.Load() == "" {
+						firstSkipDiag.Store(d1.Error())
+					}
 					// Isolate and skip any checker-rejected generated function; count skips.
 					valid, skipped, ferr := filterValidDiffBodies(td, b, bodies)
 					if ferr != nil {
@@ -559,6 +647,10 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 				}
 				_ = os.Remove(aoPath)
 				totalElided.Add(int64(stOpt.TotalElided()))
+				totalBoundsElided.Add(int64(stOpt.BoundsElided))
+				totalOverflowElided.Add(int64(stOpt.OverflowElided))
+				totalDivModElided.Add(int64(stOpt.DivModElided))
+				totalInvElided.Add(int64(stOpt.InvariantsElided))
 
 				tc0 := time.Now()
 				binOpt := filepath.Join(td, fmt.Sprintf("batch_%d_opt", b))
@@ -630,9 +722,10 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 				runNs.Add(time.Since(tr0).Nanoseconds())
 				_ = os.Remove(binOpt)
 				_ = os.Remove(binNoOpt)
-				if done := doneBatches.Add(1); batches >= 20 && done%25 == 0 {
-					fmt.Fprintf(os.Stderr, "[prover_diff] %d/%d batches done (%d programs, %d skipped, %d traps, %d elided)\n",
-						done, batches, totalPrograms.Load(), totalSkipped.Load(), totalTraps.Load(), totalElided.Load())
+				if done := doneBatches.Add(1); batches >= 20 && done%10 == 0 {
+					fmt.Fprintf(os.Stderr, "[prover_diff] %d/%d batches done (%d programs, %d skipped, %d traps, %d elided [b=%d o=%d d=%d i=%d])\n",
+						done, batches, totalPrograms.Load(), totalSkipped.Load(), totalTraps.Load(), totalElided.Load(),
+						totalBoundsElided.Load(), totalOverflowElided.Load(), totalDivModElided.Load(), totalInvElided.Load())
 				}
 			}
 		}()
@@ -652,12 +745,13 @@ func TestProverDiffOptVsNoOpt(t *testing.T) {
 		skipRate = float64(skipped) / float64(gen)
 	}
 	if skipRate >= 0.01 {
-		t.Fatalf("generator skip rate %.3f%% (%d/%d) exceeds 1%% limit", skipRate*100, skipped, gen)
+		t.Fatalf("generator skip rate %.3f%% (%d/%d) exceeds 1%% limit (sample diag: %s)", skipRate*100, skipped, gen, firstSkipDiag.Load())
 	}
 	if elided == 0 {
 		t.Fatalf("differential tester achieved 0 check elisions across %d programs (prover not exercised)", ran)
 	}
-	t.Logf("Differential prover test: %d/%d random programs matched identically (generated=%d, skipped=%d [%.4f%%], trapped=%d, checks_elided=%d; cpu_front=%.2fs cpu_cc=%.2fs cpu_run=%.2fs)",
+	t.Logf("Differential prover test: %d/%d random programs matched identically (generated=%d, skipped=%d [%.4f%%], trapped=%d, checks_elided=%d [bounds=%d overflow=%d divmod=%d inv=%d]; cpu_front=%.2fs cpu_cc=%.2fs cpu_run=%.2fs)",
 		ran, ran, gen, skipped, skipRate*100, traps, elided,
+		totalBoundsElided.Load(), totalOverflowElided.Load(), totalDivModElided.Load(), totalInvElided.Load(),
 		float64(frontNs.Load())/1e9, float64(compileNs.Load())/1e9, float64(runNs.Load())/1e9)
 }
