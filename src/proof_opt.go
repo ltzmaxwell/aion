@@ -36,14 +36,18 @@ type ProofElisionStats struct {
 	DivModKept       int `json:"divmod_kept"`
 	InvariantsElided int `json:"invariants_elided"`
 	InvariantsKept   int `json:"invariants_kept"`
+	NonNullElided    int `json:"nonnull_elided,omitempty"`
+	NonNullKept      int `json:"nonnull_kept,omitempty"`
+	PostcondElided   int `json:"postcond_elided,omitempty"`
+	PostcondKept     int `json:"postcond_kept,omitempty"`
 }
 
 func (s ProofElisionStats) TotalElided() int {
-	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided
+	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided + s.NonNullElided + s.PostcondElided
 }
 
 func (s ProofElisionStats) TotalKept() int {
-	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept
+	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept + s.NonNullKept + s.PostcondKept
 }
 
 type invKey struct {
@@ -57,6 +61,8 @@ type ProofElisions struct {
 	SafeUnaryNeg  map[*UnaryExpr]typedElision  // unary -
 	SafeDivMod    map[*BinaryExpr]typedElision // /, %
 	SafeInvariant map[invKey]elisionState      // proven WhileStmt invariants (keyed by AST node + index, never collides across files)
+	SafeNonNull   map[any]elisionState         // proven non-nil Ref[T] dereferences (*FieldExpr, *FieldAssignStmt)
+	SafePostcond  map[*FnDecl]elisionState     // proven function postconditions (Viper-verified with runtime-guarded requires)
 	Stats         ProofElisionStats
 }
 
@@ -67,6 +73,8 @@ func newProofElisions() *ProofElisions {
 		SafeUnaryNeg:  map[*UnaryExpr]typedElision{},
 		SafeDivMod:    map[*BinaryExpr]typedElision{},
 		SafeInvariant: map[invKey]elisionState{},
+		SafeNonNull:   map[any]elisionState{},
+		SafePostcond:  map[*FnDecl]elisionState{},
 	}
 }
 
@@ -200,6 +208,14 @@ func (pe *ProofElisions) isInvariantProven(stmt *WhileStmt, idx int) bool {
 	return pe != nil && !noProofOptFlag && pe.SafeInvariant[invKey{stmt: stmt, idx: idx}] == elisionProven
 }
 
+func (pe *ProofElisions) isNonNullProven(node any) bool {
+	return pe != nil && !noProofOptFlag && pe.SafeNonNull[node] == elisionProven
+}
+
+func (pe *ProofElisions) isPostcondProven(fn *FnDecl) bool {
+	return pe != nil && !noProofOptFlag && fn != nil && pe.SafePostcond[fn] == elisionProven
+}
+
 func (pe *ProofElisions) SummaryStats() ProofElisionStats {
 	var s ProofElisionStats
 	if pe == nil || noProofOptFlag {
@@ -240,6 +256,20 @@ func (pe *ProofElisions) SummaryStats() ProofElisionStats {
 			s.InvariantsKept++
 		}
 	}
+	for _, st := range pe.SafeNonNull {
+		if st == elisionProven {
+			s.NonNullElided++
+		} else if st == elisionUnsafe {
+			s.NonNullKept++
+		}
+	}
+	for _, st := range pe.SafePostcond {
+		if st == elisionProven {
+			s.PostcondElided++
+		} else if st == elisionUnsafe {
+			s.PostcondKept++
+		}
+	}
 	return s
 }
 
@@ -257,39 +287,51 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 		b, _ := json.MarshalIndent(stats, "", "  ")
 		return string(b)
 	}
-	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d (total_elided=%d)",
+	extra := ""
+	if stats.NonNullElided > 0 || stats.PostcondElided > 0 {
+		extra = fmt.Sprintf(" nonnull=%d postcond=%d", stats.NonNullElided, stats.PostcondElided)
+	}
+	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
 		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
 		stats.OverflowElided, stats.OverflowElided+stats.OverflowKept,
 		stats.DivModElided, stats.DivModElided+stats.DivModKept,
 		stats.InvariantsElided, stats.InvariantsElided+stats.InvariantsKept,
+		extra,
 		stats.TotalElided())
 }
 
 // mergeViperElisions safely merges AST safety checks proven by Viper (Silicon/Carbon)
 // into `f.Elisions` when `--viper-opt` is explicitly enabled.
 // Soundness rule: only functions whose `requires` clauses are ALL runtime-enforced
-// (zero `isSpecOnlyExpr` preconditions) and that were verified with `-check-overflow`
-// and `0` dropped functions may elide body checks.
+// (zero `isSpecOnlyExpr`/ghost preconditions) and that were verified with `-check-overflow`,
+// non-vacuity (`Vacuity=true`), and `0` dropped functions may elide body checks.
 func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int {
 	if f == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0
 	}
-	if info.Verdict != "verified" || !info.CheckOverflow || info.Dropped > 0 || noProofOptFlag {
+	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || info.Dropped > 0 || noProofOptFlag {
 		return 0
 	}
 	if f.Elisions == nil {
 		f.Elisions = newProofElisions()
+	}
+	if f.Elisions.SafeNonNull == nil {
+		f.Elisions.SafeNonNull = map[any]elisionState{}
+	}
+	if f.Elisions.SafePostcond == nil {
+		f.Elisions.SafePostcond = map[*FnDecl]elisionState{}
 	}
 	fnByName := map[string]*FnDecl{}
 	for _, fn := range f.Funcs {
 		fnByName[fn.Name] = fn
 	}
 	fnHasRuntimeGuardedPre := func(fn *FnDecl) bool {
-		if fn == nil {
+		if fn == nil || fn.Ghost {
 			return false
 		}
+		gVars := collectFnGhostVars(fn)
 		for _, ct := range fn.Contracts {
-			if (ct.Kind == "requires" || ct.Kind == "preserves") && isSpecOnlyExpr(ct.Expr) {
+			if (ct.Kind == "requires" || ct.Kind == "preserves") && (isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, fnByName, gVars)) {
 				return false
 			}
 		}
@@ -301,6 +343,18 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		fn := fnByName[fnName]
 		if !fnHasRuntimeGuardedPre(fn) {
 			continue
+		}
+		hasRuntimeEnsures := false
+		gVars := collectFnGhostVars(fn)
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !exprHasGhostRef(ct.Expr, fnByName, gVars) {
+				hasRuntimeEnsures = true
+				break
+			}
+		}
+		if hasRuntimeEnsures && f.Elisions.SafePostcond[fn] != elisionProven {
+			f.Elisions.SafePostcond[fn] = elisionProven
+			merged++
 		}
 		for _, loc := range emitted.SourceMap.ChecksByFn[fnName] {
 			if loc.ASTNode == nil {
@@ -340,6 +394,11 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 						f.Elisions.SafeInvariant[k] = elisionProven
 						merged++
 					}
+				}
+			case "nil_ref":
+				if f.Elisions.SafeNonNull[loc.ASTNode] != elisionProven {
+					f.Elisions.SafeNonNull[loc.ASTNode] = elisionProven
+					merged++
 				}
 			}
 		}

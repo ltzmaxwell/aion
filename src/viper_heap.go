@@ -80,6 +80,27 @@ func (g *vipergen) collectRefStructs(f *File) {
 	}
 }
 
+// isRecursiveRefStruct reports whether sd has any field of type Ref[U] pointing to a struct U.
+func (g *vipergen) isRecursiveRefStruct(sd *StructDecl) bool {
+	if sd == nil {
+		return false
+	}
+	for _, fld := range sd.Fields {
+		if fld.Type.Name == "Ref" {
+			dt := strings.TrimPrefix(fld.Type.DType, "Ref:")
+			if child, ok := g.structs[dt]; ok && len(child.Fields) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refUsesPredicate reports whether Ref[sd] is modeled with the RefInv_<T> separation-logic predicate.
+func (g *vipergen) refUsesPredicate(sd *StructDecl) bool {
+	return g.opts.AutoFold && sd != nil && len(sd.Fields) > 0 && (len(sd.Invariants) > 0 || g.isRecursiveRefStruct(sd))
+}
+
 // emitRefHeapDecls emits Viper `field` declarations and optional `RefInv_<T>` predicates
 // for every struct type T used via `Ref[T]`.
 func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
@@ -101,22 +122,33 @@ func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
 			fmt.Fprintf(buf, "field %s: %s\n", viperHeapField(sd.Name, fld.Name), g.viperType(fld.Type))
 		}
 		if len(sd.Fields) > 0 {
-			// Emit predicate RefInv_<T>(r: Ref) bundling all field write permissions + struct invariants.
+			// Emit predicate RefInv_<T>(r: Ref) bundling all field write permissions,
+			// recursive child Ref[U] predicates, and struct invariants.
 			fmt.Fprintf(buf, "predicate %s(r: Ref) {\n", viperRefInvName(sd.Name))
 			var parts []string
 			for _, fld := range sd.Fields {
-				parts = append(parts, fmt.Sprintf("acc(r.%s)", viperHeapField(sd.Name, fld.Name)))
+				hf := viperHeapField(sd.Name, fld.Name)
+				parts = append(parts, fmt.Sprintf("acc(r.%s)", hf))
 				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
-					parts = append(parts, fmt.Sprintf("%s(r.%s)", wp, viperHeapField(sd.Name, fld.Name)))
+					parts = append(parts, fmt.Sprintf("%s(r.%s)", wp, hf))
+				}
+				if fld.Type.Name == "Ref" {
+					childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
+					if childSD, ok := g.structs[childName]; ok && len(childSD.Fields) > 0 && g.refStructs[childName] {
+						parts = append(parts, fmt.Sprintf("(r.%s != null ==> %s(r.%s))", hf, viperRefInvName(childName), hf))
+					}
 				}
 			}
 			for _, inv := range sd.Invariants {
 				savedVars := g.varTypes
 				savedRef := g.refVars
+				savedPred := g.inRefPredDef
 				g.varTypes = map[string]TypeRef{inv.Binder: {Name: "Ref", DType: sd.Name}}
 				g.refVars = map[string]string{inv.Binder: sd.Name}
 				g.inSpec = true
+				g.inRefPredDef = true
 				invExpr := g.specExpr(inv.Expr)
+				g.inRefPredDef = savedPred
 				g.inSpec = false
 				g.varTypes = savedVars
 				g.refVars = savedRef
@@ -138,11 +170,11 @@ func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
 		return nil
 	}
 	perm := "1/2"
-	if p.Mode == ModeMut {
+	if p.Mode == ModeMut || p.Mode == ModeSink {
 		perm = "write"
 	}
-	// If auto-fold is enabled and the struct has invariants, use the bundled RefInv predicate.
-	if g.opts.AutoFold && len(sd.Invariants) > 0 {
+	// If auto-fold is enabled and the struct has invariants or recursive Ref fields, use RefInv_<T>.
+	if g.refUsesPredicate(sd) {
 		if perm == "write" {
 			return []string{fmt.Sprintf("%s != null ==> %s(%s)", vName, viperRefInvName(sd.Name), vName)}
 		}
@@ -189,6 +221,9 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 		for _, fld := range sd.Fields {
 			fmt.Fprintf(buf, "%s%s.%s := %s.%s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), valExpr, viperADTField(sd.Name, fld.Name))
 		}
+		if g.refUsesPredicate(sd) {
+			fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
+		}
 		return tmp, TypeRef{Name: "Ref", DType: sd.Name}
 	}
 	sd := g.structs[sl.TypeName]
@@ -206,6 +241,9 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 	fmt.Fprintf(buf, "%s%s := new(%s)\n", ind, tmp, strings.Join(fields, ", "))
 	for i, fld := range sd.Fields {
 		fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), fieldVals[i])
+	}
+	if g.refUsesPredicate(sd) {
+		fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
 	}
 	return tmp, TypeRef{Name: "Ref", DType: sd.Name}
 }

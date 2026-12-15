@@ -26,7 +26,7 @@ func collectViperMutationSites(f *File, onlyFns map[string]bool) []viperMutation
 	var sites []viperMutationSite
 
 	for _, fn := range f.Funcs {
-		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
+		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || fn.Ghost {
 			continue
 		}
 		if len(onlyFns) > 0 && !onlyFns[fn.Name] {
@@ -141,7 +141,12 @@ func collectViperMutationSites(f *File, onlyFns map[string]bool) []viperMutation
 			for _, st := range stmts {
 				switch s := st.(type) {
 				case *VarDeclStmt:
+					if s.Ghost {
+						continue
+					}
 					walkExpr(s.Init)
+				case *GhostBlockStmt:
+					continue
 				case *AssignStmt:
 					walkExpr(s.Value)
 				case *FieldAssignStmt:

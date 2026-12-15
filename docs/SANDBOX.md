@@ -119,10 +119,12 @@ Every `aionc sandbox --json` invocation returns a single machine-readable object
 
 When a policy violation or proof failure occurs (`ok: false`), `stage` is `"check"` or `"prove"`, the binary is **never built or executed**, and `diagnostic` includes `error_code`, `span`, `counterexample`, and `suggested_edit`.
 
-### MCP Tool: `aion_viper_verify` (AI Formal Verification & Spec Mutation Loop)
-`aionc mcp-sandbox` also exposes `aion_viper_verify` alongside `aion_sandbox_run` and `aion_check_proof` so AI coding agents can run an automated **generate → prove → inspect Z3 counterexample → self-repair → spec mutation test** loop without Docker or shell access:
-* **Arguments:** `{ "code": "<aion source>", "fn": "optional,csv", "backend": "silicon|carbon|both", "mutate": false, "mutate_limit": 10 }` (`code` capped at `1 MiB`, `mutate_limit` capped at `30`, backend strictly allowlisted).
-* **Response:** Structured JSON `{ "ok", "stage": "viper", "verdict", "backend", "verified_fns", "diagnostics": [{ "file", "line", "col", "category", "message", "counterexample", "hint" }], "mutation": { "total", "evaluated", "killed", "survived", "kill_rate", "outcomes" } }`.
+### MCP Tools: `aion_viper_verify` & `aion_viper_assist` (AI Formal Verification, Mutation & Houdini Synthesis Loop)
+`aionc mcp-sandbox` exposes `aion_viper_verify` and `aion_viper_assist` alongside `aion_sandbox_run` and `aion_check_proof` so AI coding agents can run an automated **generate → synthesize loop invariants (Houdini) → prove → inspect Z3 counterexample → mutation-guided spec strengthening** loop without Docker or shell access:
+* **`aion_viper_verify` Arguments:** `{ "code": "<aion source>", "fn": "optional,csv", "backend": "silicon|carbon|both", "mutate": false, "mutate_limit": 10 }` (`code` capped at `1 MiB`, `mutate_limit` capped at `30`, backend strictly allowlisted).
+* **`aion_viper_verify` Response:** Structured JSON `{ "ok", "stage": "viper", "verdict", "backend", "verified_fns", "diagnostics": [{ "file", "line", "col", "category", "message", "counterexample", "hint" }], "mutation": { "total", "evaluated", "killed", "survived", "kill_rate", "outcomes" } }`.
+* **`aion_viper_assist` Arguments:** `{ "code": "<aion source>", "fn": "optional,csv", "mutate_suggest": false, "mutate_limit": 12 }`. Runs Houdini fixed-point invariant synthesis over Silicon and optional mutation-guided `ensures` strengthening (only emitting solver-verified clauses), returning `{ "ok", "verified_before", "verified_after", "loop_invariants", "ensures_suggested", "baseline_kill_rate", "improved_kill_rate", "patched_source", "unified_diff", "elapsed_ms" }`.
+* **Static `@secret` Non-Interference (`E109_SECRET_FLOW_LEAK`):** Parameters, locals, and struct fields annotated `@secret` cannot flow directly, via struct/slice smuggling, or via implicit branch control flow into capability sinks (`Net`, `Dir`, `IO`, `Exec`, `OS`), ambient `print_*`, or public returns without passing through `sha256_hex`, `ed25519_sign`, `ed25519_pubkey`, or an explicit audited `declassify(...)`.
 * **Solver OS Confinement:** On macOS/Unix, local native ViperServer/Silicon runs inside Aion's own OS confinement (`src/viper_sandbox_unix.go`: default-deny Seatbelt, zero external network, zero workspace writes, `Setpgid` process-group cleanup).
 
 ---

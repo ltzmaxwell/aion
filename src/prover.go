@@ -893,6 +893,47 @@ type prover struct {
 	loopSawBreak   bool
 	defers         []Stmt
 	byRefCaptured  map[string]bool
+	ghostVars      map[string]bool
+}
+
+func (p *prover) isSpecOrGhost(e Expr) bool {
+	return isSpecOnlyExpr(e) || exprHasGhostRef(e, p.funcs, p.ghostVars)
+}
+
+// isTier2Invariant reports whether an invariant uses Tier-2 predicates (spec-only, ghost,
+// implication `==>`, or slice/map element indexing `xs[k]`) that Tier-1 LIA defers honestly
+// as `tier2_pending` while preserving runtime checks unless discharged by Tier-2 Viper.
+func (p *prover) isTier2Invariant(e Expr) bool {
+	if p.isSpecOrGhost(e) {
+		return true
+	}
+	var hasTier2 func(Expr) bool
+	hasTier2 = func(ex Expr) bool {
+		if ex == nil {
+			return false
+		}
+		switch x := ex.(type) {
+		case *IndexExpr:
+			return true
+		case *UnaryExpr:
+			return hasTier2(x.X)
+		case *BinaryExpr:
+			if x.Op == "==>" {
+				return true
+			}
+			return hasTier2(x.Left) || hasTier2(x.Right)
+		case *FieldExpr:
+			return hasTier2(x.X)
+		case *CallExpr:
+			for _, a := range x.Args {
+				if hasTier2(a.Expr) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return hasTier2(e)
 }
 
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
@@ -920,6 +961,23 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		if fn.ExternABI != "" || fn.Imported || len(fn.TypeParams) > 0 {
 			continue
 		}
+		if fn.Ghost {
+			// Ghost functions and lemmas are verified exclusively by Tier-2 (Viper);
+			// record honest `tier2_pending` obligations so Tier-1 never claims them proven.
+			hasOb := false
+			for _, ct := range fn.Contracts {
+				if ct.Kind == "ensures" || ct.Kind == "preserves" {
+					p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: ct.Kind, Line: ct.Span.Line, Col: ct.Span.Col,
+						Formula: "ghost/lemma (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+					hasOb = true
+				}
+			}
+			if !hasOb {
+				p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "lemma", Line: fn.Span.Line, Col: fn.Span.Col,
+					Formula: "ghost/lemma body (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+			}
+			continue
+		}
 		if fn.Name == "main" {
 			mainFn = fn
 			continue
@@ -941,7 +999,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 	// forged certs can never bypass runtime checks).
 	if !noProofOptFlag {
 		for _, fn := range f.Funcs {
-			if !fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
+			if !fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
 				continue
 			}
 			p.collectImportedElisions(fn)
@@ -1083,6 +1141,7 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 	pe.env = pe.paramEnv(fn)
 	pe.varTypes = pe.paramTypes(fn)
 	pe.byRefCaptured = map[string]bool{}
+	pe.ghostVars = collectFnGhostVars(fn)
 	collectByRefCaptures(fn.Body, pe.byRefCaptured)
 	pe.walk(fn.Body)
 	if pe.diag == nil {
@@ -1102,6 +1161,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 	p.loopSawBreak = false
 	p.defers = nil
 	p.byRefCaptured = map[string]bool{}
+	p.ghostVars = collectFnGhostVars(fn)
 	collectByRefCaptures(fn.Body, p.byRefCaptured)
 	ended := p.walk(fn.Body)
 	if p.diag != nil {
@@ -1152,7 +1212,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 		if ct.Kind != "ensures" {
 			continue
 		}
-		if isSpecOnlyExpr(ct.Expr) {
+		if p.isSpecOrGhost(ct.Expr) {
 			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col,
 				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
@@ -1945,7 +2005,8 @@ func (p *prover) checkActiveLoopInvs(contextMsg string) {
 		return
 	}
 	for invIdx, inv := range p.activeLoopInvs {
-		if isSpecOnlyExpr(inv.Expr) {
+		if p.isTier2Invariant(inv.Expr) {
+			p.elisions.recordInvariant(p.activeLoopStmt, invIdx, false)
 			continue
 		}
 		cs, ok := constraints(inv.Expr, p.env)
@@ -2476,7 +2537,17 @@ func (p *prover) walk(stmts []Stmt) bool {
 			return true
 		}
 		switch s := st.(type) {
+		case *GhostBlockStmt:
+			// Ghost proof blocks are erased at runtime and verified by Tier-2 Viper.
+			continue
 		case *VarDeclStmt:
+			if s.Ghost {
+				if p.ghostVars == nil {
+					p.ghostVars = map[string]bool{}
+				}
+				p.ghostVars[s.Name] = true
+				continue
+			}
 			p.calls(s.Init)
 			initTy := p.exprIntType(s.Init)
 			p.bind(s.Name, s.Init)
@@ -2495,6 +2566,9 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.bindSliceLen(s.Name, s.Init, s.Type)
 			p.bindStructFromExpr(s.Name, s.Init, s.Type)
 		case *AssignStmt:
+			if p.ghostVars[s.Name] {
+				continue
+			}
 			p.calls(s.Value)
 			p.havocSubfields(s.Name)
 			p.bind(s.Name, s.Value)
@@ -3102,8 +3176,9 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 		}
 	}
 	// 1. Base case: invariants must hold at loop entry.
-	for _, inv := range s.Invariants {
-		if isSpecOnlyExpr(inv.Expr) {
+	for invIdx, inv := range s.Invariants {
+		if p.isTier2Invariant(inv.Expr) {
+			p.elisions.recordInvariant(s, invIdx, false)
 			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
 				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
@@ -3166,7 +3241,8 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 		return
 	}
 	for invIdx, inv := range s.Invariants {
-		if isSpecOnlyExpr(inv.Expr) {
+		if p.isTier2Invariant(inv.Expr) {
+			p.elisions.recordInvariant(s, invIdx, false)
 			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
 				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
@@ -3336,6 +3412,11 @@ func (p *prover) calls(e Expr) {
 		var callee *FnDecl
 		var sub map[string]lin
 		if x.Callee == "proof_assert" && len(x.Args) == 1 && p.diag == nil {
+			if p.isSpecOrGhost(x.Args[0].Expr) {
+				p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col,
+					Formula: "tier2-spec (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+				return
+			}
 			cs, ok := constraints(x.Args[0].Expr, p.env)
 			ob := Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
 			if ok {
@@ -3371,6 +3452,9 @@ func (p *prover) calls(e Expr) {
 			}
 			p.obs = append(p.obs, ob)
 		} else if fn, ok := p.funcs[x.Callee]; ok && p.diag == nil {
+			if fn.Ghost {
+				return
+			}
 			callee = fn
 			if len(x.Args) == len(callee.Params) {
 				sub = p.argSub(x, callee)

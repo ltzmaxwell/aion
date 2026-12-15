@@ -528,6 +528,39 @@ async function activate(context) {
       if (!targetUri) return;
       await runViperCommand('aion.viperVerifyFile', [targetUri], path.basename(targetUri));
     }),
+    vscode.commands.registerCommand('aion.viperAssistFn', async (uriStr, fnName, mutateSuggest) => {
+      const editor = vscode.window.activeTextEditor;
+      const targetUri = uriStr || (editor && editor.document.uri.toString());
+      if (!targetUri) return;
+      const label = fnName || path.basename(targetUri);
+      output.appendLine(`[aion-viper] Synthesizing proofs for ${label}...`);
+      output.show(true);
+      try {
+        const res = await client.sendRequest('workspace/executeCommand', {
+          command: 'aion.viperAssistFn',
+          arguments: [targetUri, fnName || '', !!mutateSuggest],
+        });
+        if (res && res.patched_source && res.unified_diff) {
+          const uri = vscode.Uri.parse(targetUri);
+          const doc = await vscode.workspace.openTextDocument(uri);
+          const fullRange = new vscode.Range(
+            doc.positionAt(0),
+            doc.positionAt(doc.getText().length)
+          );
+          const edit = new vscode.WorkspaceEdit();
+          edit.replace(uri, fullRange, res.patched_source);
+          await vscode.workspace.applyEdit(edit);
+          output.appendLine(`[aion-viper] Applied synthesized proofs (${res.elapsed_ms || 0}ms, verified=${!!res.verified_after}):\n${res.unified_diff}`);
+          vscode.window.showInformationMessage(`Aion Prove-Assist (${label}): synthesized & applied verified contracts.`);
+        } else {
+          output.appendLine(`[aion-viper] No additional verified invariants/ensures suggested for ${label}.`);
+          vscode.window.showInformationMessage(`Aion Prove-Assist (${label}): no changes needed.`);
+        }
+      } catch (err) {
+        output.appendLine(`[aion-viper] Assist error: ${err.message}`);
+        vscode.window.showErrorMessage(`Aion Prove-Assist error: ${err.message}`);
+      }
+    }),
     vscode.commands.registerCommand('aion.viperDoctor', async () => {
       const rootDir = client.getWorkspaceRoot();
       const binPath = client.findAioncPath(rootDir);
@@ -900,6 +933,34 @@ async function activate(context) {
               arguments: l.command.arguments || [],
             };
             return new vscode.CodeLens(toVscRange(l.range), cmd);
+          });
+      },
+    })
+  );
+
+  // 16. Viper Proof-Assist Quick-Fix CodeActions (`Synthesize Viper loop invariants`)
+  context.subscriptions.push(
+    vscode.languages.registerCodeActionsProvider(selector, {
+      async provideCodeActions(doc, range) {
+        const res = await client.sendRequest('textDocument/codeAction', {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: toLspPos(range.start),
+            end: toLspPos(range.end),
+          },
+          context: { diagnostics: [] },
+        });
+        if (!Array.isArray(res)) return [];
+        return res
+          .filter((a) => a && a.title && a.command)
+          .map((a) => {
+            const act = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+            act.command = {
+              title: a.command.title || a.title,
+              command: a.command.command,
+              arguments: a.command.arguments || [],
+            };
+            return act;
           });
       },
     })

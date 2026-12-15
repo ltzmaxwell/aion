@@ -189,6 +189,7 @@ func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName s
 	}
 
 	stubName := fmt.Sprintf("__iface_%s_%s", viperSanitizeRaw(iface.Name), viperSanitizeRaw(methName))
+	var stubReqs []string
 	var stubRets []viperTypedParam
 	var enss []string
 	if len(im.RetTypes) > 1 {
@@ -210,11 +211,47 @@ func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName s
 		}
 	}
 
+	// Lower behavioral subtyping contracts declared on the interface method!
+	if len(im.Contracts) > 0 {
+		savedSubst := g.quantSubst
+		savedTypes := g.quantTypes
+		g.quantSubst = map[string]string{}
+		g.quantTypes = map[string]TypeRef{}
+		for i, p := range im.Params {
+			g.quantSubst[p.Name] = fmt.Sprintf("_a%d", i)
+			g.quantTypes[p.Name] = p.Type
+		}
+		if len(stubRets) == 1 {
+			g.quantSubst["result"] = "_res"
+			g.quantTypes["result"] = im.RetType
+		}
+		prevSpec := g.inSpec
+		prevEns := g.inEnsures
+		g.inSpec = true
+		for _, ct := range im.Contracts {
+			switch ct.Kind {
+			case "requires", "preserves":
+				g.inEnsures = false
+				stubReqs = append(stubReqs, g.specExpr(ct.Expr))
+			}
+			switch ct.Kind {
+			case "ensures", "preserves":
+				g.inEnsures = true
+				enss = append(enss, g.specExpr(ct.Expr))
+			}
+		}
+		g.inSpec = prevSpec
+		g.inEnsures = prevEns
+		g.quantSubst = savedSubst
+		g.quantTypes = savedTypes
+	}
+
 	g.ensureStub(viperStubDecl{
 		name:     stubName,
 		isPureFn: false,
 		params:   stubParams,
 		returns:  stubRets,
+		requires: stubReqs,
 		ensures:  enss,
 	})
 
@@ -327,6 +364,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	if strings.HasPrefix(name, "make_chan:") {
 		dt := strings.TrimPrefix(name, "make_chan:")
 		chTy := TypeRef{Name: "Chan", DType: dt}
+		if ex.MakeType != nil {
+			chTy = *ex.MakeType
+		}
 		g.needDomains["AionChan"] = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
@@ -353,6 +393,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	if strings.HasPrefix(name, "make_mutex:") {
 		dt := strings.TrimPrefix(name, "make_mutex:")
 		muTy := TypeRef{Name: "Mutex", DType: dt}
+		if ex.MakeType != nil {
+			muTy = *ex.MakeType
+		}
 		g.needDomains["AionMutex"] = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
@@ -364,6 +407,16 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				vt = "Int"
 			}
 			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
+		}
+		if len(evalArgs) >= 1 {
+			elemTy := parseElemKeyToTypeRef(muTy.DType)
+			if len(muTy.Inner) > 0 && muTy.Inner[0] != nil {
+				elemTy = *muTy.Inner[0]
+			}
+			for _, cl := range g.resourceInvClauses(muTy, elemTy, evalArgs[0]) {
+				g.markVprLine(buf, "fn", ex.Span, "invariant", "", ex)
+				fmt.Fprintf(buf, "%sassert %s // mutex_init_inv\n", ind, cl)
+			}
 		}
 		sname := "__aion_make_mutex_" + viperSanitizeRaw(dt)
 		g.ensureStub(viperStubDecl{
@@ -756,13 +809,56 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			fmt.Fprintf(buf, "%sassert %s\n", ind, as)
 			return "0", TypeRef{Name: "i64"}, true
 		}
+	case "unfold", "fold":
+		if len(ex.Args) == 1 {
+			rv, rty := g.evalExpr(buf, ind, ex.Args[0].Expr)
+			refStruct := rty.DType
+			if refStruct == "" {
+				if id, ok := ex.Args[0].Expr.(*IdentExpr); ok {
+					refStruct = g.refVars[id.Name]
+				}
+			}
+			if sd, ok := g.structs[refStruct]; ok && g.refUsesPredicate(sd) {
+				perm := "write"
+				if id, ok := ex.Args[0].Expr.(*IdentExpr); ok && g.curFn != nil {
+					for _, fp := range g.curFn.Params {
+						if fp.Name == id.Name && fp.Mode != ModeMut {
+							perm = "1/2"
+						}
+					}
+					if name == "unfold" {
+						if g.refUnfoldedInScope == nil {
+							g.refUnfoldedInScope = map[string]bool{}
+						}
+						g.refUnfoldedInScope[id.Name] = true
+					} else {
+						delete(g.refUnfoldedInScope, id.Name)
+					}
+				}
+				g.markVprLine(buf, "fn", ex.Span, "stmt", "", ex)
+				if perm == "write" {
+					fmt.Fprintf(buf, "%s%s %s(%s)\n", ind, name, viperRefInvName(sd.Name), rv)
+				} else {
+					fmt.Fprintf(buf, "%s%s acc(%s(%s), %s)\n", ind, name, viperRefInvName(sd.Name), rv, perm)
+				}
+			}
+		}
+		return "0", TypeRef{Name: "i64"}, true
+	case "declassify":
+		if len(ex.Args) == 1 {
+			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
+			return av, aty, true
+		}
+		return "0", TypeRef{Name: "i64"}, true
 	case "chan_send", "chan_try_send", "chan_close", "chan_len", "chan_select", "mutex_set":
 		evalArgs := make([]string, 0, len(ex.Args))
+		argTypes := make([]TypeRef, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
 		var sigParts []string
 		for i, a := range ex.Args {
 			av, aty := g.evalExpr(buf, ind, a.Expr)
 			evalArgs = append(evalArgs, av)
+			argTypes = append(argTypes, aty)
 			vt := g.viperType(aty)
 			if vt == "" {
 				vt = "Int"
@@ -770,7 +866,35 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
 			sigParts = append(sigParts, viperTypeTag(vt))
 		}
+		// Phase 14A: Assert Mutex[T] / Chan[T] resource invariant before storing or sending!
+		if (name == "mutex_set" || name == "chan_send" || name == "chan_try_send") && len(evalArgs) >= 2 {
+			resTy := argTypes[0]
+			if id, ok := ex.Args[0].Expr.(*IdentExpr); ok {
+				if ve, ok2 := g.lookupVarEntry(id.Name); ok2 && (ve.ty.Name == "Mutex" || ve.ty.Name == "Chan") {
+					resTy = ve.ty
+				}
+			}
+			elemTy := parseElemKeyToTypeRef(resTy.DType)
+			if len(resTy.Inner) > 0 && resTy.Inner[0] != nil {
+				elemTy = *resTy.Inner[0]
+			}
+			for _, cl := range g.resourceInvClauses(resTy, elemTy, evalArgs[1]) {
+				g.markVprLine(buf, "fn", ex.Span, "invariant", "", ex)
+				fmt.Fprintf(buf, "%sassert %s // resource_inv\n", ind, cl)
+			}
+		}
 		sname := "__aion_" + name + "_" + strings.Join(sigParts, "_")
+		if name == "chan_try_send" {
+			g.ensureStub(viperStubDecl{
+				name:    sname,
+				params:  params,
+				returns: []viperTypedParam{{name: "_res", vtype: "Bool"}},
+			})
+			tmp := g.freshTmp("sync")
+			fmt.Fprintf(buf, "%svar %s: Bool\n", ind, tmp)
+			fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
+			return tmp, TypeRef{Name: "bool"}, true
+		}
 		var enss []string
 		enss = append(enss, "inI64(_res)")
 		if name == "chan_len" {
@@ -788,12 +912,24 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		return tmp, TypeRef{Name: "i64"}, true
 	case "chan_recv", "chan_try_recv", "chan_recv_timeout", "mutex_get":
 		evalArgs := make([]string, 0, len(ex.Args))
+		argTypes := make([]TypeRef, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
 		retTy := TypeRef{Name: "i64"}
+		var resTy TypeRef
+		if len(ex.Args) >= 1 {
+			if id, ok := ex.Args[0].Expr.(*IdentExpr); ok {
+				if ve, ok2 := g.lookupVarEntry(id.Name); ok2 && (ve.ty.Name == "Mutex" || ve.ty.Name == "Chan") {
+					resTy = ve.ty
+				}
+			}
+		}
 		if rt, ok := g.exprType(ex); ok && rt.Name != "" {
 			retTy = rt
+		} else if resTy.Name == "Chan" || resTy.Name == "Mutex" {
+			retTy = parseElemKeyToTypeRef(resTy.DType)
 		} else if len(ex.Args) >= 1 {
 			if ct, ok := g.exprType(ex.Args[0].Expr); ok && (ct.Name == "Chan" || ct.Name == "Mutex") {
+				resTy = ct
 				retTy = parseElemKeyToTypeRef(ct.DType)
 			}
 		}
@@ -801,6 +937,10 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		for i, a := range ex.Args {
 			av, aty := g.evalExpr(buf, ind, a.Expr)
 			evalArgs = append(evalArgs, av)
+			argTypes = append(argTypes, aty)
+			if i == 0 && resTy.Name == "" && (aty.Name == "Chan" || aty.Name == "Mutex") {
+				resTy = aty
+			}
 			vt := g.viperType(aty)
 			if vt == "" {
 				vt = "Int"
@@ -813,9 +953,12 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			retVTy = "Int"
 		}
 		sname := fmt.Sprintf("__aion_%s_%s_R_%s", name, strings.Join(sigParts, "_"), viperTypeTag(retVTy))
+		if resTy.ResourceInv != nil {
+			sname = fmt.Sprintf("__aion_%s_inv_%d_R_%s", name, len(g.stubs)+1, viperTypeTag(retVTy))
+		}
 		var enss []string
-		if wp := viperIntWidthPred(retTy.Name); wp != "" {
-			enss = append(enss, fmt.Sprintf("%s(_res)", wp))
+		for _, cl := range g.resourceInvClauses(resTy, retTy, "_res") {
+			enss = append(enss, cl)
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,

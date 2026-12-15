@@ -65,6 +65,13 @@ func guarded_spec_only(xs []i64, i i64) i64
 		t.Fatalf("expected 0 elisions when Dropped>0, got %d", n)
 	}
 
+	// Refuse elision when Vacuity probing is OFF (soundness guardrail against vacuous specs!)
+	vacInfo := *vInfo
+	vacInfo.Vacuity = false
+	if n := mergeViperElisions(f, emitted, &vacInfo); n != 0 {
+		t.Fatalf("expected 0 elisions when Vacuity=false, got %d", n)
+	}
+
 	// Valid verified run merges runtime-guarded checks ONLY and MUST skip `guarded_spec_only`!
 	merged := mergeViperElisions(f, emitted, vInfo)
 	if merged < 4 {
@@ -242,4 +249,133 @@ func main() i64 {
 	if !strings.Contains(errOpt2, "precondition failed") || !strings.Contains(errNo2, "precondition failed") {
 		t.Fatalf("expected precondition failure message in both modes: opt=%q noOpt=%q", errOpt2, errNo2)
 	}
+}
+
+func TestViperOptPostcondNonNullAndLiveDifferentialFuzz(t *testing.T) {
+	// 1. Verify --viper-opt elides postcondition runtime checks, `_pre_` snapshots, and nil_ref checks on Ref[T]
+	// when verified with CheckOverflow + Vacuity + runtime-guarded requires.
+	src := `package main
+
+type Counter struct {
+	val i64
+}
+
+func inc_counter(mut c Ref[Counter], delta i64) i64
+	requires !is_nil(c)
+	requires c.val >= 0 && c.val <= 10000
+	requires delta >= 1 && delta <= 100
+	ensures result == old(c.val) + delta
+	ensures c.val == result
+{
+	c.val = c.val + delta
+	return c.val
+}
+
+func quad_slice_sum(xs []i64, scale i64) i64
+	requires len(xs) >= 1 && len(xs) <= 32
+	requires scale >= 1 && scale <= 10
+	ensures result >= 0
+{
+	var acc i64 = 0
+	var i i64 = 0
+	n := len(xs)
+	for i < n
+		invariant 0 <= i && i <= n
+		invariant i >= 0 ==> (acc >= 0 && acc <= i * 10000)
+		decreases n - i
+	{
+		v := xs[i]
+		if v >= 0 && v <= 100 {
+			q := (v * v) / scale
+			acc = acc + q
+		}
+		i = i + 1
+	}
+	return acc
+}
+
+func main() i64 {
+	var c Ref[Counter] = new(Counter{val: 50})
+	r1 := inc_counter(mut c, 7)
+	var xs []i64 = make([]i64, 5)
+	xs[0] = 10
+	xs[1] = 20
+	xs[2] = 30
+	xs[3] = 40
+	xs[4] = 50
+	r2 := quad_slice_sum(xs, 5)
+	print_i64(r1)
+	print_str(" ")
+	print_i64(r2)
+	return 0
+}
+`
+	f, d := parseFile("vopt_deep.ao", src)
+	if d != nil {
+		t.Fatalf("parseFile: %+v", d)
+	}
+	if cd := checkFile(f); cd != nil {
+		t.Fatalf("checkFile: %+v", cd)
+	}
+	if _, pd := proveFile(f); pd != nil {
+		t.Fatalf("proveFile: %+v", pd)
+	}
+	tier1Elided := f.Elisions.SummaryStats().TotalElided()
+
+	emitted, err := emitViperWithSourceMap(f, ViperEmitOptions{CheckOverflow: true, ForVerify: true})
+	if err != nil {
+		t.Fatalf("emitViper: %v", err)
+	}
+	var vInfo *ViperInfo
+	if hasLiveNativeSilicon() {
+		cfg := defaultViperConfig()
+		cfg.Enabled = true
+		cfg.AutoFold = false
+		var vDiag *Diagnostic
+		_, vInfo, emitted, vDiag = runViperVerify(f, cfg)
+		if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
+			t.Fatalf("live Silicon failed on vopt_deep.ao: diag=%+v info=%+v", vDiag, vInfo)
+		}
+	} else {
+		vInfo = &ViperInfo{
+			Available:     true,
+			Backend:       "silicon",
+			Verdict:       "verified",
+			CheckOverflow: true,
+			Vacuity:       true,
+			StrictAI:      true,
+			VerifiedFns:   emitted.EmittedFns,
+		}
+	}
+	prevNoOpt := noProofOptFlag
+	noProofOptFlag = false
+	defer func() { noProofOptFlag = prevNoOpt }()
+
+	merged := mergeViperElisions(f, emitted, vInfo)
+	if merged == 0 {
+		t.Fatalf("expected positive Viper elisions merged (nonnull/postcond/nonlinear arith), got 0")
+	}
+	tier2Elided := f.Elisions.SummaryStats().TotalElided()
+	if tier2Elided <= tier1Elided {
+		t.Fatalf("expected Tier-2 Viper to elide strictly more checks than Tier-1 alone: tier1=%d tier2=%d", tier1Elided, tier2Elided)
+	}
+	cOpt, err := genC(f)
+	if err != nil {
+		t.Fatalf("genC opt: %v", err)
+	}
+	if strings.Contains(cOpt, "postcondition failed in inc_counter") || strings.Contains(cOpt, "postcondition failed in quad_slice_sum") {
+		t.Fatalf("expected proven postcondition runtime checks to be elided by --viper-opt")
+	}
+	if strings.Contains(cOpt, "_pre_c_val") {
+		t.Fatalf("expected redundant _pre_c snapshot to be skipped when inc_counter postconditions are proven")
+	}
+
+	// Compile & run BOTH --viper-opt and --no-proof-opt under ASan+UBSan and assert exact parity!
+	outOpt, errOpt, rcOpt := compileAndRunAionWithElisions(t, src, true)
+	outNo, errNo, rcNo := compileAndRunAionWithElisions(t, src, false)
+	if rcOpt != 0 || rcNo != 0 || outOpt != outNo || strings.TrimSpace(outOpt) != "57 1100" {
+		t.Fatalf("ASan+UBSan differential mismatch! opt=(%d,%q,%q) noOpt=(%d,%q,%q)", rcOpt, outOpt, errOpt, rcNo, outNo, errNo)
+	}
+	t.Logf("Phase 13 --viper-opt verified: tier1_elided=%d -> tier2_elided=%d (+%d Viper checks elided, postcond+nonnull+nonlinear; ASan+UBSan exact parity stdout=%q)",
+		tier1Elided, tier2Elided, tier2Elided-tier1Elided, strings.TrimSpace(outOpt))
 }

@@ -35,11 +35,12 @@ type ConstDecl struct {
 }
 
 type IfaceMethod struct {
-	Name     string
-	Params   []Param
-	RetType  TypeRef
-	RetTypes []TypeRef
-	Span     Span
+	Name      string
+	Params    []Param
+	RetType   TypeRef
+	RetTypes  []TypeRef
+	Contracts []Contract
+	Span      Span
 }
 
 type InterfaceDecl struct {
@@ -73,9 +74,10 @@ type EnumDecl struct {
 }
 
 type StructField struct {
-	Name string
-	Type TypeRef
-	Span Span
+	Name   string
+	Type   TypeRef
+	Secret bool
+	Span   Span
 }
 
 type StructInvariant struct {
@@ -110,15 +112,20 @@ type TypeRef struct {
 	DType    string     // element/value type for Slice/Map/Ref
 	Scoped   bool       // true for PR #6580-style non-escaping `scoped func(...)`
 	NonSend  bool       // true for closures/values capturing non-Send state (e.g. Ref[T])
-	FnParams []TypeRef  // parameter types when Name == "Func"
-	FnRet    *TypeRef   // return type when Name == "Func"
-	TypeArgs []TypeRef  // generic type arguments e.g. Pair[str, i64], Option[i64]
-	Inner    []*TypeRef // child TypeRefs with exact spans (e.g. []T -> [T], Ref[T] -> [T], Map[K,V] -> [K,V])
-	Span     Span
+	FnParams     []TypeRef  // parameter types when Name == "Func"
+	FnParamNames []string   // optional parameter names for contracted Func types
+	FnRet        *TypeRef   // return type when Name == "Func"
+	FnContracts  []Contract // optional requires/ensures contracts on Func types
+	TypeArgs    []TypeRef        // generic type arguments e.g. Pair[str, i64], Option[i64]
+	Inner       []*TypeRef       // child TypeRefs with exact spans (e.g. []T -> [T], Ref[T] -> [T], Map[K,V] -> [K,V])
+	ResourceInv *StructInvariant // optional concurrency invariant on Mutex[T] / Chan[T]: `Mutex[i64] invariant (v) v >= 0`
+	Span        Span
 }
 
 type Param struct {
 	Mode     PassMode
+	Ghost    bool
+	Secret   bool
 	Name     string
 	Type     TypeRef
 	Span     Span
@@ -133,6 +140,8 @@ type Contract struct {
 
 type FnDecl struct {
 	Attr       string   // "", "pure"
+	Ghost      bool     // true for `ghost func` and `lemma` (zero-cost proof-only, erased in C)
+	IsLemma    bool     // true for `lemma` declarations (verified proof helper method)
 	ExternABI  string   // e.g. "C" for extern "C" declarations
 	Recv       *Param   // optional method receiver: func (v mut Vault) deposit(...)
 	Name       string
@@ -155,6 +164,8 @@ type Expr interface{ exprSpan() Span }
 
 type VarDeclStmt struct {
 	Mutable  bool // true for var, false for let
+	Ghost    bool // true for `ghost var`/`ghost let`/`ghost x :=` (erased in C)
+	Secret   bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
 	Name     string
 	Type     *TypeRef
 	Init     Expr
@@ -213,6 +224,14 @@ type RegionStmt struct {
 }
 
 func (s *RegionStmt) stmtSpan() Span { return s.Span }
+
+// GhostBlockStmt represents a proof-only `ghost { ... }` block (zero-cost, erased in C).
+type GhostBlockStmt struct {
+	Body []Stmt
+	Span Span
+}
+
+func (s *GhostBlockStmt) stmtSpan() Span { return s.Span }
 
 type ExprStmt struct {
 	Expr Expr
@@ -461,12 +480,13 @@ type CaptureInfo struct {
 }
 
 type FnLitExpr struct {
-	Params   []Param
-	RetType  TypeRef
-	Body     []Stmt
-	Scoped   bool          // true if captures any outer var by ref (mutated) or captures a scoped binding
-	Captures []CaptureInfo // populated by checker
-	Span     Span
+	Params    []Param
+	RetType   TypeRef
+	Contracts []Contract
+	Body      []Stmt
+	Scoped    bool          // true if captures any outer var by ref (mutated) or captures a scoped binding
+	Captures  []CaptureInfo // populated by checker
+	Span      Span
 }
 
 func (e *FnLitExpr) exprSpan() Span { return e.Span }
@@ -507,11 +527,57 @@ func isSpecOnlyExpr(e Expr) bool {
 		return isSpecOnlyExpr(x.BaseExpr) || isSpecOnlyExpr(x.Index)
 	case *CallExpr:
 		switch x.Callee {
-		case "unchanged", "has", "ite", "owns", "reads", "ownsAll", "readsAll", "view":
+		case "unchanged", "has", "ite", "owns", "reads", "ownsAll", "readsAll", "view", "unfold", "fold":
 			return true
 		}
 		for _, a := range x.Args {
 			if isSpecOnlyExpr(a.Expr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// exprHasGhostRef reports whether e references any ghost variable/parameter or any ghost/lemma function.
+func exprHasGhostRef(e Expr, funcs map[string]*FnDecl, ghostVars map[string]bool) bool {
+	if e == nil {
+		return false
+	}
+	switch x := e.(type) {
+	case *IdentExpr:
+		return ghostVars[x.Name]
+	case *UnaryExpr:
+		return exprHasGhostRef(x.X, funcs, ghostVars)
+	case *BinaryExpr:
+		return exprHasGhostRef(x.Left, funcs, ghostVars) || exprHasGhostRef(x.Right, funcs, ghostVars)
+	case *FieldExpr:
+		return exprHasGhostRef(x.X, funcs, ghostVars)
+	case *IndexExpr:
+		if ghostVars[x.Base] {
+			return true
+		}
+		if exprHasGhostRef(x.BaseExpr, funcs, ghostVars) || exprHasGhostRef(x.Index, funcs, ghostVars) {
+			return true
+		}
+		for _, r := range x.Rest {
+			if exprHasGhostRef(r, funcs, ghostVars) {
+				return true
+			}
+		}
+	case *SliceExpr:
+		if ghostVars[x.Base] {
+			return true
+		}
+		return exprHasGhostRef(x.Lo, funcs, ghostVars) || exprHasGhostRef(x.Hi, funcs, ghostVars)
+	case *QuantExpr:
+		return exprHasGhostRef(x.Collection, funcs, ghostVars) || exprHasGhostRef(x.Where, funcs, ghostVars) || exprHasGhostRef(x.Body, funcs, ghostVars)
+	case *CallExpr:
+		if fn, ok := funcs[x.Callee]; ok && fn.Ghost {
+			return true
+		}
+		for _, a := range x.Args {
+			if exprHasGhostRef(a.Expr, funcs, ghostVars) {
 				return true
 			}
 		}

@@ -27,7 +27,7 @@ func (g *cgen) fnMayCallOrRecurse(fn *FnDecl) bool {
 	}
 	found := false
 	for _, ct := range fn.Contracts {
-		if !isSpecOnlyExpr(ct.Expr) {
+		if !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
 			walkCalls([]Stmt{&ExprStmt{Expr: ct.Expr}}, func(c *CallExpr) {
 				if !isPurePrimitiveCall(c.Callee, len(c.Args)) {
 					found = true
@@ -38,7 +38,13 @@ func (g *cgen) fnMayCallOrRecurse(fn *FnDecl) bool {
 			}
 		}
 	}
-	walkCalls(fn.Body, func(c *CallExpr) {
+	walkRuntimeCalls(fn.Body, g.funcs, func(c *CallExpr) {
+		if c.Callee == "proof_assert" || c.Callee == "unfold" || c.Callee == "fold" {
+			return
+		}
+		if callee, ok := g.funcs[c.Callee]; ok && callee.Ghost {
+			return
+		}
 		if !isPurePrimitiveCall(c.Callee, len(c.Args)) {
 			found = true
 		}
@@ -149,7 +155,7 @@ func (g *cgen) fnHasRuntimeRequires(fn *FnDecl) bool {
 		return false
 	}
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) {
+		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
 			return true
 		}
 	}
@@ -157,11 +163,11 @@ func (g *cgen) fnHasRuntimeRequires(fn *FnDecl) bool {
 }
 
 func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
-	if fn == nil {
+	if fn == nil || g.elisions.isPostcondProven(fn) {
 		return false
 	}
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
+		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
 			return true
 		}
 	}
@@ -171,15 +177,24 @@ func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
 // stmtNeedsTraceLine returns true if aion_trace_set_line(line) must be emitted before st
 // so that any trap/panic inside st reports the exact source line.
 func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
+	if g.isErasedGhostStmt(st) {
+		return false
+	}
 	if debugInfoFlag || activeSandboxPolicy != nil {
 		return true
 	}
 	switch s := st.(type) {
-	case *BreakStmt, *ContinueStmt:
+	case *BreakStmt, *ContinueStmt, *GhostBlockStmt:
 		return false
 	case *VarDeclStmt:
+		if s.Ghost {
+			return false
+		}
 		return s.Init != nil && g.exprCanTrapOrCall(s.Init)
 	case *AssignStmt:
+		if g.ghostVars[s.Name] {
+			return false
+		}
 		return g.exprCanTrapOrCall(s.Value)
 	case *IfStmt:
 		return g.exprCanTrapOrCall(s.Cond)
@@ -188,7 +203,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 			return true
 		}
 		for idx, inv := range s.Invariants {
-			if isSpecOnlyExpr(inv.Expr) {
+			if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
 				continue
 			}
 			if !g.elisions.isInvariantProven(s, idx) {

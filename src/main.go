@@ -21,7 +21,8 @@ Core commands (SPEC.md):
   test         Run *_test.ao suites in parallel and enforce 0 Perceus RC leaks (-j N, --release, -v, --json)
   fmt          Format .ao files into canonical style (-w, --check, -d)
   version      Print aionc version, spec, commit, and platform (--json)
-  verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --dep-cert)
+  verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --pubkey, --offline, --dep-cert)
+  cert         Certificate key management: cert keygen [-o <prefix>]
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
@@ -29,9 +30,10 @@ Core commands (SPEC.md):
   viper-setup  Install zero-Docker native Viper (JRE + viperserver.jar) into ~/.aion/solver/
   viper-daemon Manage persistent local ViperServer daemon (start|stop|status)
   viper-doctor Check local Viper (native JVM/ViperServer/OS-sandbox/Z3/Docker/Lean 4) readiness
+  prove-assist Synthesize Houdini loop invariants & mutation-guided ensures (--fn, --apply, --mutate-suggest, --json)
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
-  mod          Module commands: mod init <module> | mod get <mod>@<ref> | mod tidy | mod graph <target> | mod verify <target>
+  mod          Module commands: mod init <module> | mod get <mod>@<ref> | mod tidy | mod graph <target> | mod verify [--viper] [--pubkey <pub>] [--offline] <target>
   clean        Remove cached .aion/ build/cert artifacts
 
 Experimental commands & flags (unfrozen / unaudited):
@@ -104,6 +106,29 @@ func main() {
 	if cmd == "viper-warm-stop" {
 		os.Exit(stopViperWarmContainer())
 	}
+	if cmd == "prove-assist" {
+		os.Exit(runProveAssistCLI(os.Args[2:]))
+	}
+	if cmd == "cert" {
+		if len(os.Args) >= 3 && os.Args[2] == "keygen" {
+			prefix := "aion-cert"
+			for i := 3; i < len(os.Args); i++ {
+				if os.Args[i] == "-o" && i+1 < len(os.Args) {
+					i++
+					prefix = os.Args[i]
+				}
+			}
+			privPath, pubPath, pubHex, err := generateCertKeypair(prefix)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Printf("generated Ed25519 cert keypair:\n  private: %s (mode 0600)\n  public:  %s\n  pubkey:  %s\n", privPath, pubPath, pubHex)
+			os.Exit(0)
+		}
+		fmt.Fprintln(os.Stderr, "usage: aionc cert keygen [-o <prefix>]")
+		os.Exit(2)
+	}
 	if cmd == "mod" {
 		if len(os.Args) >= 3 && (os.Args[2] == "get" || os.Args[2] == "tidy") {
 			os.Exit(runModLockCmd(os.Args[2:]))
@@ -119,9 +144,39 @@ func main() {
 			os.Exit(runModInit(os.Args[3], dir))
 		}
 		if len(os.Args) >= 4 && os.Args[2] == "verify" {
-			os.Exit(runModVerify(os.Args[3]))
+			mvOpts := ModVerifyOpts{ViperCfg: defaultViperConfig()}
+			target := ""
+			for i := 3; i < len(os.Args); i++ {
+				switch os.Args[i] {
+				case "--viper":
+					mvOpts.UseViper = true
+					mvOpts.ViperCfg.Enabled = true
+				case "--offline":
+					mvOpts.Offline = true
+				case "--pubkey":
+					if i+1 < len(os.Args) {
+						i++
+						mvOpts.PubKeyPath = os.Args[i]
+					}
+				case "--backend":
+					if i+1 < len(os.Args) {
+						i++
+						mvOpts.ViperCfg.Backend = os.Args[i]
+						mvOpts.ViperCfg.BackendExplicit = true
+					}
+				default:
+					if target == "" {
+						target = os.Args[i]
+					}
+				}
+			}
+			if target == "" {
+				fmt.Fprintln(os.Stderr, "usage: aionc mod verify [--viper] [--pubkey <pub>] [--offline] <file.ao|pkgdir>")
+				os.Exit(2)
+			}
+			os.Exit(runModVerifyWithOpts(target, mvOpts))
 		}
-		fmt.Fprintln(os.Stderr, "usage: aionc mod <init <module> [dir] | get <module>@<ref> [--url <git_url>] [dir] | tidy [--upgrade] [dir] | graph <file.ao|pkgdir> | verify <file.ao|pkgdir>>")
+		fmt.Fprintln(os.Stderr, "usage: aionc mod <init <module> [dir] | get <module>@<ref> [--url <git_url>] [dir] | tidy [--upgrade] [dir] | graph <file.ao|pkgdir> | verify [--viper] [--pubkey <pub>] [--offline] <file.ao|pkgdir>>")
 		os.Exit(2)
 	}
 	if cmd == "clean" {
@@ -149,6 +204,11 @@ func main() {
 	outBin := "a.out"
 	var cSources []string
 	certOut := ""
+	signCertKey := ""
+	verifyPubKey := ""
+	verifyOffline := false
+	exportSMT2DirPath := ""
+	exportLeanPath := ""
 	minObligations := 0
 	var depCerts []string
 	var pyArgs []string
@@ -390,6 +450,28 @@ func main() {
 				i++
 				vpCfg.LeanManifest = args[i]
 			}
+		case "--sign-cert":
+			if i+1 < len(args) {
+				i++
+				signCertKey = args[i]
+			}
+		case "--pubkey":
+			if i+1 < len(args) {
+				i++
+				verifyPubKey = args[i]
+			}
+		case "--offline":
+			verifyOffline = true
+		case "--export-smt2":
+			if i+1 < len(args) {
+				i++
+				exportSMT2DirPath = args[i]
+			}
+		case "--export-lean":
+			if i+1 < len(args) {
+				i++
+				exportLeanPath = args[i]
+			}
 		case "--gnoprove-cert":
 			if i+1 < len(args) {
 				i++
@@ -519,8 +601,44 @@ func main() {
 				obs = append(obs, vpObs...)
 			}
 		}
+		if exportSMT2DirPath != "" {
+			exRes, exErr := exportSMT2Dir(f, exportSMT2DirPath)
+			if exErr != nil {
+				fmt.Fprintln(os.Stderr, exErr)
+				os.Exit(1)
+			}
+			if !asJSON {
+				fmt.Printf("exported %d SMT-LIB2 VC(s) to %s (skipped=%d)\n", len(exRes.Files), exportSMT2DirPath, len(exRes.Skipped))
+			}
+		}
+		if exportLeanPath != "" {
+			manPath, exErr := exportLeanFile(f, exportLeanPath)
+			if exErr != nil {
+				fmt.Fprintln(os.Stderr, exErr)
+				os.Exit(1)
+			}
+			if !asJSON {
+				fmt.Printf("exported Lean 4 skeleton to %s (manifest: %s)\n", exportLeanPath, manPath)
+			}
+		}
 		if certOut != "" {
-			if err := os.WriteFile(certOut, makeCertWithTier2(u, obs, gpInfo, vpInfo), 0o644); err != nil {
+			var certBytes []byte
+			if signCertKey != "" {
+				priv, kerr := loadEd25519PrivateKey(signCertKey)
+				if kerr != nil {
+					fmt.Fprintln(os.Stderr, kerr)
+					os.Exit(2)
+				}
+				var serr error
+				certBytes, serr = makeSignedCertWithTier2(u, obs, gpInfo, vpInfo, priv)
+				if serr != nil {
+					fmt.Fprintln(os.Stderr, serr)
+					os.Exit(1)
+				}
+			} else {
+				certBytes = makeCertWithTier2(u, obs, gpInfo, vpInfo)
+			}
+			if err := os.WriteFile(certOut, certBytes, 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
@@ -576,10 +694,19 @@ func main() {
 		os.Exit(0)
 	case "verify-cert":
 		if len(pos) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert [--viper|--gnoprove] [--min-obligations N] <file.ao> <cert.json>")
+			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert [--viper|--gnoprove] [--pubkey <pub>] [--offline] [--min-obligations N] <file.ao> <cert.json>")
 			os.Exit(2)
 		}
-		if err := verifyCertWithTier2(u, obs, pos[1], gpCfg, vpCfg); err != nil {
+		cvOpts := CertVerifyOpts{Offline: verifyOffline}
+		if verifyPubKey != "" {
+			pk, kerr := loadEd25519PublicKey(verifyPubKey)
+			if kerr != nil {
+				fmt.Fprintln(os.Stderr, kerr)
+				os.Exit(2)
+			}
+			cvOpts.PubKey = pk
+		}
+		if err := verifyCertWithOptions(u, obs, pos[1], gpCfg, vpCfg, cvOpts); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

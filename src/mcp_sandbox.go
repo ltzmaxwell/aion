@@ -211,6 +211,32 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 							"required": []string{"code"},
 						},
 					},
+					{
+						"name":        "aion_viper_assist",
+						"description": "Automatically synthesize solver-verified Houdini loop invariants and optional mutation-guided `ensures` strengthenings for Aion (.ao) code, returning verified suggestions, patched source, and a unified diff.",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"code": map[string]any{
+									"type":        "string",
+									"description": "Aion (.ao) source code to synthesize loop invariants or stronger ensures for.",
+								},
+								"fn": map[string]any{
+									"type":        "string",
+									"description": "Optional comma-separated function names to assist.",
+								},
+								"mutate_suggest": map[string]any{
+									"type":        "boolean",
+									"description": "If true, also suggest solver-verified `ensures` clauses that kill surviving AST mutants.",
+								},
+								"mutate_limit": map[string]any{
+									"type":        "integer",
+									"description": "Maximum mutants to evaluate when mutate_suggest=true (default 12, max 30).",
+								},
+							},
+							"required": []string{"code"},
+						},
+					},
 				},
 			},
 		}
@@ -315,6 +341,41 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				}
 			}
 			res := runMCPViperVerify(a.Code, a.Fn, backend, a.Mutate, mutLimit, policy)
+			b, _ := json.MarshalIndent(res, "", "  ")
+			okVal, _ := res["ok"].(bool)
+			return &mcpResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": string(b)},
+					},
+					"isError": !okVal,
+				},
+			}
+		case "aion_viper_assist":
+			var a struct {
+				Code          string `json:"code"`
+				Fn            string `json:"fn"`
+				MutateSuggest bool   `json:"mutate_suggest"`
+				MutateLimit   int    `json:"mutate_limit"`
+			}
+			if err := json.Unmarshal(params.Arguments, &a); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
+			}
+			if len(a.Code) > maxMCPSourceBytes {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			}
+			mutLimit := a.MutateLimit
+			if a.MutateSuggest {
+				if mutLimit <= 0 {
+					mutLimit = 12
+				}
+				if mutLimit > 30 {
+					return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "mutate_limit exceeds max (30)"}}
+				}
+			}
+			res := runMCPViperAssist(a.Code, a.Fn, a.MutateSuggest, mutLimit, policy)
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -480,4 +541,46 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 		out["diagnostic"] = vDiag
 	}
 	return out
+}
+
+func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit int, policy *SandboxPolicy) map[string]any {
+	prevStrict := strictCapsFlag
+	prevPolicy := activeSandboxPolicy
+	strictCapsFlag = true
+	activeSandboxPolicy = policy
+	defer func() {
+		strictCapsFlag = prevStrict
+		activeSandboxPolicy = prevPolicy
+	}()
+
+	opts := ProveAssistOptions{
+		Backend:       "silicon",
+		MutateSuggest: mutateSuggest,
+		MutateLimit:   mutateLimit,
+		OnlyFns:       map[string]bool{},
+	}
+	if strings.TrimSpace(fnFilter) != "" {
+		for _, part := range strings.Split(fnFilter, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				opts.OnlyFns[p] = true
+			}
+		}
+	}
+	res, err := runProveAssistSource("agent.ao", code, opts)
+	if err != nil {
+		return map[string]any{"ok": false, "stage": "prove-assist", "error": err.Error()}
+	}
+	return map[string]any{
+		"ok":                 res.VerifiedAfter,
+		"stage":              "prove-assist",
+		"verified_before":    res.VerifiedBefore,
+		"verified_after":     res.VerifiedAfter,
+		"loop_invariants":    res.LoopInvariants,
+		"ensures_suggested":  res.EnsuresSuggested,
+		"baseline_kill_rate": res.BaselineKillRate,
+		"improved_kill_rate": res.ImprovedKillRate,
+		"patched_source":     res.PatchedSource,
+		"unified_diff":       res.UnifiedDiff,
+		"elapsed_ms":         res.ElapsedMS,
+	}
 }
