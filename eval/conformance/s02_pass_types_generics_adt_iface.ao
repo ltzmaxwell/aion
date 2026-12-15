@@ -4,7 +4,7 @@ package main
 // exhaustive match, structural interfaces, and recursive Ref[T] (0 leaks).
 
 type Pair[A, B] struct {
-    first  A
+    first A
     second B
 }
 
@@ -14,7 +14,7 @@ enum Maybe[T] {
 }
 
 type Node struct {
-    val  i64
+    val i64
     next Ref[Node]
 }
 

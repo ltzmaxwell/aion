@@ -858,6 +858,151 @@ func printModGraph(targetPath string) int {
 	return walk(rootName, base, rootImports, 0)
 }
 
+// runModInit creates a canonical `aion.mod` manifest in dir (default ".").
+func runModInit(modulePath, dir string) int {
+	if strings.TrimSpace(modulePath) == "" {
+		fmt.Fprintln(os.Stderr, "usage: aionc mod init <module_path> [dir]")
+		return 2
+	}
+	if dir == "" {
+		dir = "."
+	}
+	modFile := filepath.Join(dir, "aion.mod")
+	if _, err := os.Stat(modFile); err == nil {
+		fmt.Fprintf(os.Stderr, "aionc mod init: %s already exists\n", modFile)
+		return 1
+	}
+	content := fmt.Sprintf("module %s\naion 0.9\ncerts auto\ncaps strict\n", strings.TrimSpace(modulePath))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if err := os.WriteFile(modFile, []byte(content), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	fmt.Printf("created %s\n", modFile)
+	return 0
+}
+
+// runModVerify checks every transitive dependency of targetPath against its cached
+// `.aion/certs/<pkg>_<hash>.cert.json` certificate (if present) or verifies fresh
+// provenance with zero stale/tampered certificates.
+func runModVerify(targetPath string) int {
+	mod, hasMod := findAionMod(targetPath)
+	cacheDir := ""
+	if hasMod {
+		cacheDir = filepath.Join(mod.Root, ".aion", "certs")
+	}
+	var rootImports []Import
+	var base string
+	if st, err := os.Stat(targetPath); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	} else if st.IsDir() {
+		f, _, d := loadPackage(targetPath)
+		if d != nil {
+			printDiagnostic(*d, false)
+			return 1
+		}
+		rootImports = f.Imports
+		base = targetPath
+	} else {
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		f, d := parseFile(targetPath, string(raw))
+		if d != nil {
+			printDiagnostic(*d, false)
+			return 1
+		}
+		rootImports = f.Imports
+		base = filepath.Dir(targetPath)
+	}
+
+	verified := 0
+	seen := map[string]bool{}
+	var walk func(fromBase string, imps []Import) int
+	walk = func(fromBase string, imps []Import) int {
+		for _, imp := range imps {
+			depDir := resolveImportDir(fromBase, imp.Path)
+			if seen[depDir] {
+				continue
+			}
+			seen[depDir] = true
+			depFile, depHash, d := loadPackage(depDir)
+			if d != nil {
+				printDiagnostic(*d, false)
+				return 1
+			}
+			if rc := walk(depDir, depFile.Imports); rc != 0 {
+				return rc
+			}
+			// Auto-prove dependencies of this package and verify cached cert if present.
+			depCerts, clean, d2, err := autoProveDepsWithCache(depDir, nil, cacheDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			if d2 != nil {
+				clean()
+				printDiagnostic(*d2, false)
+				return 1
+			}
+			u, d3, err := loadUnit(depDir, depCerts)
+			clean()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			if d3 != nil {
+				printDiagnostic(*d3, false)
+				return 1
+			}
+			if cd := checkFile(u.File); cd != nil {
+				printDiagnostic(*cd, false)
+				return 1
+			}
+			obs, pd := proveFile(u.File)
+			if pd != nil {
+				printDiagnostic(*pd, false)
+				return 1
+			}
+			short := strings.TrimPrefix(depHash, "sha256:")
+			if len(short) > 16 {
+				short = short[:16]
+			}
+			if cacheDir != "" {
+				cp := filepath.Join(cacheDir, imp.Name+"_"+short+".cert.json")
+				if _, serr := os.Stat(cp); serr == nil {
+					if verr := verifyCert(u, obs, cp); verr != nil {
+						fmt.Fprintf(os.Stderr, "mod verify FAILED for %s (%s): %v\n", imp.Path, cp, verr)
+						return 1
+					}
+					fmt.Printf("ok  %s (%s, cached cert verified)\n", imp.Path, short[:12])
+					verified++
+					continue
+				}
+			}
+			c := certFor(u, obs)
+			if c.Status != "proven" {
+				fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
+				return 1
+			}
+			fmt.Printf("ok  %s (%s, proven)\n", imp.Path, short[:12])
+			verified++
+		}
+		return 0
+	}
+	if rc := walk(base, rootImports); rc != 0 {
+		return rc
+	}
+	fmt.Printf("all %d dependencies verified\n", verified)
+	return 0
+}
+
 // qualify renames a dependency's fns (and its internal calls) to pkg.fn.
 func qualify(dep *File, pkg string) {
 	own := map[string]bool{}

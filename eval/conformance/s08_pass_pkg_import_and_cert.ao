@@ -6,7 +6,7 @@ import "./pkg_demo"
 func credit_and_check(mut w Wallet, amt i64) i64
     requires w.balance >= 0 && w.balance <= 1000
     requires amt >= 0 && amt <= 1000
-    ensures  result >= 0
+    ensures result >= 0
 {
     return pkg_demo.deposit(mut w, amt)
 }

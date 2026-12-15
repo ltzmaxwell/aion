@@ -5,7 +5,7 @@ package main
 
 func clamp(x i64, lo i64, hi i64) i64
     requires lo <= hi
-    ensures  result >= lo && result <= hi
+    ensures result >= lo && result <= hi
 {
     if x < lo {
         return lo
@@ -19,7 +19,7 @@ func clamp(x i64, lo i64, hi i64) i64
 
 func safe_sum_u8(xs []u8) i64
     requires len(xs) <= 1000
-    ensures  result >= 0
+    ensures result >= 0
 {
     var i i64 = 0
     var acc i64 = 0
@@ -36,7 +36,7 @@ func safe_sum_u8(xs []u8) i64
 
 func safe_bump(mut x i64) i64
     requires x >= 0 && x <= 100
-    ensures  result == old(x) + 1
+    ensures result == old(x) + 1
 {
     x = x + 1
     return x
