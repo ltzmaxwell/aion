@@ -69,14 +69,25 @@ func substLin(L lin, sub map[string]lin) (lin, bool) {
 				switch at.Kind {
 				case "mul":
 					if sr.isConst() {
-						sv = sl.scale(sr.k)
+						var okS bool
+						sv, okS = sl.safeScale(sr.k)
+						if !okS {
+							return lin{}, false
+						}
 					} else if sl.isConst() {
-						sv = sr.scale(sl.k)
+						var okS bool
+						sv, okS = sr.safeScale(sl.k)
+						if !okS {
+							return lin{}, false
+						}
 					} else {
 						sv = linVar(registerNIAAtom("mul", sl, sr))
 					}
 				case "div":
 					if sl.isConst() && sr.isConst() && sr.k != 0 {
+						if sl.k == math.MinInt64 && sr.k == -1 {
+							return lin{}, false
+						}
 						sv = linConst(sl.k / sr.k)
 					} else if sr.isConst() && sr.k == 1 {
 						sv = sl
@@ -85,6 +96,9 @@ func substLin(L lin, sub map[string]lin) (lin, bool) {
 					}
 				case "mod":
 					if sl.isConst() && sr.isConst() && sr.k != 0 {
+						if sl.k == math.MinInt64 && sr.k == -1 {
+							return lin{}, false
+						}
 						sv = linConst(sl.k % sr.k)
 					} else if sr.isConst() && sr.k == 1 {
 						sv = linConst(0)
@@ -100,7 +114,15 @@ func substLin(L lin, sub map[string]lin) (lin, bool) {
 		if !ok {
 			return lin{}, false
 		}
-		r = r.add(sv.scale(a))
+		scaled, okS := sv.safeScale(a)
+		if !okS {
+			return lin{}, false
+		}
+		var okA bool
+		r, okA = r.safeAdd(scaled)
+		if !okA {
+			return lin{}, false
+		}
 	}
 	return r, true
 }
@@ -194,14 +216,21 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 	case *UnaryExpr:
 		if x.Op == "-" {
 			l, ok := linearize(x.X, env)
-			return l.scale(-1), ok
+			if !ok {
+				return lin{}, false
+			}
+			return l.safeScale(-1)
 		}
 		if x.Op == "!" {
 			l, ok := linearize(x.X, env)
 			if !ok {
 				return lin{}, false
 			}
-			return linConst(1).add(l.scale(-1)), true
+			neg, okN := l.safeScale(-1)
+			if !okN {
+				return lin{}, false
+			}
+			return linConst(1).safeAdd(neg)
 		}
 		return lin{}, false
 	case *BinaryExpr:
@@ -215,20 +244,24 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 		}
 		switch x.Op {
 		case "+":
-			return a.add(b), true
+			return a.safeAdd(b)
 		case "-":
-			return a.add(b.scale(-1)), true
+			negB, okN := b.safeScale(-1)
+			if !okN {
+				return lin{}, false
+			}
+			return a.safeAdd(negB)
 		case "*":
 			if b.isConst() {
-				return a.scale(b.k), true
+				return a.safeScale(b.k)
 			}
 			if a.isConst() {
-				return b.scale(a.k), true
+				return b.safeScale(a.k)
 			}
 			return linVar(registerNIAAtom("mul", a, b)), true
 		case "/":
 			if a.isConst() && b.isConst() {
-				if b.k == 0 {
+				if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
 					return lin{}, false
 				}
 				return linConst(a.k / b.k), true
@@ -242,7 +275,7 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 			return linVar(registerNIAAtom("div", a, b)), true
 		case "%":
 			if a.isConst() && b.isConst() {
-				if b.k == 0 {
+				if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
 					return lin{}, false
 				}
 				return linConst(a.k % b.k), true
@@ -1650,6 +1683,13 @@ func (p *prover) paramTypes(fn *FnDecl) map[string]string {
 		} else if prm.Type.Name == "str" {
 			vt["slice:"+prm.Name] = "str"
 		}
+		if prm.Type.Name == "Ref" {
+			refTy := prm.Type.DType
+			if refTy == "" {
+				refTy = "*"
+			}
+			vt["ref:"+prm.Name] = refTy
+		}
 		if sd, ok := p.structDeclOf(prm.Type); ok {
 			vt["struct:"+prm.Name] = sd.Name
 			for _, fld := range sd.Fields {
@@ -1886,12 +1926,156 @@ func withMutTargetKey(e Expr) string {
 	return ""
 }
 
+// havocRefAliases forgets fields (or a single named field) on every other Ref[T] variable
+// that may alias `base` (same struct type or wildcard).
+func (p *prover) havocRefAliases(base, field string) {
+	refTy, ok := p.varTypes["ref:"+base]
+	if !ok {
+		return
+	}
+	var aliases []string
+	for k, ty := range p.varTypes {
+		if !strings.HasPrefix(k, "ref:") {
+			continue
+		}
+		other := strings.TrimPrefix(k, "ref:")
+		if other == base {
+			continue
+		}
+		if refTy == "*" || ty == "*" || ty == refTy {
+			aliases = append(aliases, other)
+		}
+	}
+	sort.Strings(aliases)
+	for _, other := range aliases {
+		if field != "" {
+			ofk := other + "." + field
+			p.env[ofk] = p.freshOpaqueForKey(ofk)
+			p.havocVarLen(ofk)
+			p.havocSubfields(ofk)
+		} else {
+			p.havocSubfields(other)
+		}
+	}
+}
+
+// expandRefAliases augments `mod` with all same-type Ref[T] aliases of any modified Ref root or field.
+func (p *prover) expandRefAliases(mod map[string]bool) {
+	var extra []string
+	for v := range mod {
+		base, field := v, ""
+		if dot := strings.IndexByte(v, '.'); dot > 0 {
+			base = v[:dot]
+			field = v[dot+1:]
+		}
+		refTy, ok := p.varTypes["ref:"+base]
+		if !ok {
+			continue
+		}
+		for k, ty := range p.varTypes {
+			if !strings.HasPrefix(k, "ref:") {
+				continue
+			}
+			other := strings.TrimPrefix(k, "ref:")
+			if other == base {
+				continue
+			}
+			if refTy == "*" || ty == "*" || ty == refTy {
+				if field != "" {
+					extra = append(extra, other+"."+field)
+				} else {
+					extra = append(extra, other)
+				}
+			}
+		}
+	}
+	for _, e := range extra {
+		mod[e] = true
+	}
+}
+
+// exprHasMutEffect reports whether evaluating e may mutate any variable in p.env
+// (via a `mut` argument, mutating builtin `push`, or a call while by-ref closures exist).
+func (p *prover) exprHasMutEffect(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	found := false
+	var walk func(Expr)
+	walk = func(ex Expr) {
+		if ex == nil || found {
+			return
+		}
+		switch x := ex.(type) {
+		case *BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *UnaryExpr:
+			walk(x.X)
+		case *IndexExpr:
+			walk(x.BaseExpr)
+			walk(x.Index)
+			for _, r := range x.Rest {
+				walk(r)
+			}
+		case *FieldExpr:
+			walk(x.X)
+		case *SliceExpr:
+			walk(x.Lo)
+			walk(x.Hi)
+		case *StructLitExpr:
+			for _, f := range x.Fields {
+				walk(f.Value)
+			}
+		case *CallExpr:
+			if x.Callee == "push" {
+				found = true
+				return
+			}
+			callee := p.funcs[x.Callee]
+			for i, a := range x.Args {
+				if a.Mode == ModeMut || (callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut) {
+					found = true
+					return
+				}
+				walk(a.Expr)
+			}
+			if len(p.byRefCaptured) > 0 && x.Callee != "len" && x.Callee != "old" && x.Callee != "proof_assert" && !isIntType(x.Callee) {
+				found = true
+				return
+			}
+		}
+	}
+	walk(e)
+	return found
+}
+
+// exprIsCompoundWithMut reports whether e mixes a mutating call with outer/sibling expressions
+// so that evaluating p.calls(e) before linearizeChecked(e) would conflate pre- and post-mutation values.
+func (p *prover) exprIsCompoundWithMut(e Expr) bool {
+	if ce, ok := e.(*CallExpr); ok {
+		for _, a := range ce.Args {
+			if p.exprHasMutEffect(a.Expr) {
+				return true
+			}
+		}
+		return false
+	}
+	return p.exprHasMutEffect(e)
+}
+
 // havocTarget implements the general soundness rule: any write or `mut` pass of `name`
-// forgets every fact about `name`, its length, and all of its struct fields and field lengths.
+// forgets every fact about `name`, its length, all of its struct fields and field lengths,
+// and any aliased Ref[T] variables.
 func (p *prover) havocTarget(name string) {
 	p.env[name] = p.freshOpaqueForKey(name)
 	p.havocVarLen(name)
 	p.havocSubfields(name)
+	if dot := strings.IndexByte(name, '.'); dot > 0 {
+		p.havocRefAliases(name[:dot], name[dot+1:])
+	} else {
+		p.havocRefAliases(name, "")
+	}
 }
 
 func cloneVarTypes(vt map[string]string) map[string]string {
@@ -1953,12 +2137,12 @@ func (p *prover) walkScoped(stmts []Stmt, extraShadow ...string) bool {
 			}
 		}
 		for k := range p.varTypes {
-			if k == nm || k == "slice:"+nm || k == "struct:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+			if k == nm || k == "slice:"+nm || k == "struct:"+nm || k == "ref:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
 				delete(p.varTypes, k)
 			}
 		}
 		for k, v := range savedVT {
-			if k == nm || k == "slice:"+nm || k == "struct:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+			if k == nm || k == "slice:"+nm || k == "struct:"+nm || k == "ref:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
 				p.varTypes[k] = v
 			}
 		}
@@ -2036,8 +2220,10 @@ func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
 		} else if declType.Name == "str" {
 			p.varTypes["slice:"+name] = "str"
 		}
-	} else if ty := p.exprIntType(init); ty != "" {
-		p.varTypes[name] = ty
+	} else if _, exists := p.varTypes[name]; !exists {
+		if ty := p.exprIntType(init); ty != "" {
+			p.varTypes[name] = ty
+		}
 	}
 	if lit, ok := init.(*StrLitExpr); ok {
 		p.varTypes["slice:"+name] = "str"
@@ -2161,7 +2347,8 @@ func (p *prover) applyDeferHavoc(postEnv map[string]lin) {
 	}
 	dmod := map[string]bool{}
 	collectAssigned(p.defers, dmod)
-	collectUnsafeMutVars(p.defers, p.funcs, dmod)
+	collectUnsafeMutVarsWithClosures(p.defers, p.funcs, p.byRefCaptured, dmod)
+	p.expandRefAliases(dmod)
 	for dv := range dmod {
 		postEnv[dv] = p.opaque()
 		postEnv["len("+dv+")"] = p.opaque()
@@ -2176,6 +2363,31 @@ func (p *prover) applyDeferHavoc(postEnv map[string]lin) {
 }
 
 func (p *prover) bindStructFromExpr(name string, expr Expr, declType *TypeRef) {
+	if declType != nil && declType.Name == "Ref" {
+		refTy := declType.DType
+		if refTy == "" {
+			refTy = "*"
+		}
+		p.varTypes["ref:"+name] = refTy
+	}
+	if ce, ok := expr.(*CallExpr); ok && ce.Callee == "new" && len(ce.Args) == 1 {
+		refTy := "*"
+		if sl, okSL := ce.Args[0].Expr.(*StructLitExpr); okSL {
+			refTy = sl.TypeName
+		} else if id, okID := ce.Args[0].Expr.(*IdentExpr); okID {
+			if sn, okS := p.varTypes["struct:"+id.Name]; okS {
+				refTy = sn
+			}
+		} else if declType != nil && declType.Name == "Ref" && declType.DType != "" {
+			refTy = declType.DType
+		}
+		p.varTypes["ref:"+name] = refTy
+		if sl, okSL := ce.Args[0].Expr.(*StructLitExpr); okSL {
+			p.bindStructFromExpr(name, sl, declType)
+			p.varTypes["ref:"+name] = refTy
+			return
+		}
+	}
 	if sl, ok := expr.(*StructLitExpr); ok {
 		if sd, okD := p.structs[sl.TypeName]; okD {
 			p.varTypes["struct:"+name] = sl.TypeName
@@ -2201,6 +2413,9 @@ func (p *prover) bindStructFromExpr(name string, expr Expr, declType *TypeRef) {
 		return
 	}
 	if id, ok := expr.(*IdentExpr); ok {
+		if rt, okR := p.varTypes["ref:"+id.Name]; okR {
+			p.varTypes["ref:"+name] = rt
+		}
 		if sn, okS := p.varTypes["struct:"+id.Name]; okS {
 			p.varTypes["struct:"+name] = sn
 		}
@@ -2236,6 +2451,13 @@ func (p *prover) bindStructFromExpr(name string, expr Expr, declType *TypeRef) {
 			return
 		}
 		if fn, okF := p.funcs[ce.Callee]; okF {
+			if fn.RetType.Name == "Ref" {
+				refTy := fn.RetType.DType
+				if refTy == "" {
+					refTy = "*"
+				}
+				p.varTypes["ref:"+name] = refTy
+			}
 			if sd, okD := p.structDeclOf(fn.RetType); okD {
 				p.seedOpaqueStructVar(name, sd)
 				return
@@ -2348,14 +2570,21 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 	case *UnaryExpr:
 		if x.Op == "-" {
 			l, ok := p.linearizeChecked(x.X)
-			return l.scale(-1), ok
+			if !ok {
+				return lin{}, false
+			}
+			return l.safeScale(-1)
 		}
 		if x.Op == "!" {
 			l, ok := p.linearizeChecked(x.X)
 			if !ok {
 				return lin{}, false
 			}
-			return linConst(1).add(l.scale(-1)), true
+			neg, okN := l.safeScale(-1)
+			if !okN {
+				return lin{}, false
+			}
+			return linConst(1).safeAdd(neg)
 		}
 		return lin{}, false
 	case *BinaryExpr:
@@ -2389,7 +2618,7 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 						return linVar(registerNIAAtom("div", a, linConst(int64(1)<<uint(s)))), true
 					}
 					leftTy := p.exprIntType(x.Left)
-					if s == 63 && leftTy != "u64" {
+					if s == 63 && leftTy != "" && leftTy != "u64" {
 						return linConst(0), true
 					}
 					v := p.opaque()
@@ -2423,20 +2652,24 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 		}
 		switch x.Op {
 		case "+":
-			return a.add(b), true
+			return a.safeAdd(b)
 		case "-":
-			return a.add(b.scale(-1)), true
+			negB, okN := b.safeScale(-1)
+			if !okN {
+				return lin{}, false
+			}
+			return a.safeAdd(negB)
 		case "*":
 			if b.isConst() {
-				return a.scale(b.k), true
+				return a.safeScale(b.k)
 			}
 			if a.isConst() {
-				return b.scale(a.k), true
+				return b.safeScale(a.k)
 			}
 			return linVar(registerNIAAtom("mul", a, b)), true
 		case "/":
 			if a.isConst() && b.isConst() {
-				if b.k == 0 {
+				if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
 					return lin{}, false
 				}
 				return linConst(a.k / b.k), true
@@ -2450,7 +2683,7 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 			return linVar(registerNIAAtom("div", a, b)), true
 		case "%":
 			if a.isConst() && b.isConst() {
-				if b.k == 0 {
+				if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
 					return lin{}, false
 				}
 				return linConst(a.k % b.k), true
@@ -2507,10 +2740,36 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 }
 
 func (p *prover) bind(name string, e Expr) {
+	if p.exprIsCompoundWithMut(e) {
+		p.env[name] = p.opaqueExpr(e)
+		return
+	}
 	if l, ok := p.linearizeChecked(e); ok {
 		p.env[name] = l
 	} else {
 		p.env[name] = p.opaqueExpr(e)
+	}
+}
+
+// applyIntTargetNarrowGuard ensures assigning/binding an expression of type initTy to
+// a target variable/field of integer type targetTy never trusts out-of-range values
+// (replacing them with a fresh opaque atom constrained to targetTy's exact bounds).
+func (p *prover) applyIntTargetNarrowGuard(key, initTy, targetTy string) {
+	if !isIntType(targetTy) {
+		return
+	}
+	if initTy != "" && initTy == targetTy {
+		return
+	}
+	if initTy != "" && isWideningIntCast(initTy, targetTy) {
+		return
+	}
+	if l, okL := p.env[key]; !okL || !p.linFitsIntType(l, targetTy) {
+		v := p.opaque()
+		for atom := range v.c {
+			addIntTypeBounds(p.bx, &p.facts, atom, targetTy)
+		}
+		p.env[key] = v
 	}
 }
 
@@ -2553,15 +2812,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.bind(s.Name, s.Init)
 			if s.Type != nil && isIntType(s.Type.Name) {
 				p.varTypes[s.Name] = s.Type.Name
-				if initTy != "" && initTy != s.Type.Name && !isWideningIntCast(initTy, s.Type.Name) {
-					if l, okL := p.env[s.Name]; !okL || !p.linFitsIntType(l, s.Type.Name) {
-						v := p.opaque()
-						for atom := range v.c {
-							addIntTypeBounds(p.bx, &p.facts, atom, s.Type.Name)
-						}
-						p.env[s.Name] = v
-					}
-				}
+				p.applyIntTargetNarrowGuard(s.Name, initTy, s.Type.Name)
 			}
 			p.bindSliceLen(s.Name, s.Init, s.Type)
 			p.bindStructFromExpr(s.Name, s.Init, s.Type)
@@ -2570,16 +2821,25 @@ func (p *prover) walk(stmts []Stmt) bool {
 				continue
 			}
 			p.calls(s.Value)
+			initTy := p.exprIntType(s.Value)
 			p.havocSubfields(s.Name)
 			p.bind(s.Name, s.Value)
+			if targetTy, okT := p.varTypes[s.Name]; okT && isIntType(targetTy) {
+				p.applyIntTargetNarrowGuard(s.Name, initTy, targetTy)
+			}
 			p.bindSliceLen(s.Name, s.Value, nil)
 			p.bindStructFromExpr(s.Name, s.Value, nil)
 		case *FieldAssignStmt:
 			p.calls(s.Value)
+			initTy := p.exprIntType(s.Value)
 			fk := s.Base + "." + s.Field
 			p.havocSubfields(fk)
 			p.bind(fk, s.Value)
+			if targetTy, okT := p.varTypes[fk]; okT && isIntType(targetTy) {
+				p.applyIntTargetNarrowGuard(fk, initTy, targetTy)
+			}
 			p.bindSliceLen(fk, s.Value, nil)
+			p.havocRefAliases(s.Base, s.Field)
 		case *IndexAssignStmt:
 			p.calls(s.Index)
 			for _, e := range s.Rest {
@@ -2593,8 +2853,33 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.calls(s.Expr)
 		case *MultiVarDeclStmt:
 			p.calls(s.Init)
-			for _, nm := range s.Names {
+			var retTypes []TypeRef
+			if ce, ok := s.Init.(*CallExpr); ok {
+				if fn, fok := p.funcs[ce.Callee]; fok {
+					retTypes = fn.RetTypes
+				}
+			}
+			for i, nm := range s.Names {
 				if nm != "_" {
+					if i < len(retTypes) {
+						rt := retTypes[i]
+						if isIntType(rt.Name) {
+							p.varTypes[nm] = rt.Name
+						} else if rt.Name == "Slice" {
+							p.varTypes["slice:"+nm] = rt.DType
+						} else if rt.Name == "str" {
+							p.varTypes["slice:"+nm] = "str"
+						} else if rt.Name == "Ref" {
+							refTy := rt.DType
+							if refTy == "" {
+								refTy = "*"
+							}
+							p.varTypes["ref:"+nm] = refTy
+						}
+						if sd, okSD := p.structDeclOf(rt); okSD {
+							p.varTypes["struct:"+nm] = sd.Name
+						}
+					}
 					p.havocTarget(nm)
 				}
 			}
@@ -2650,11 +2935,13 @@ func (p *prover) walk(stmts []Stmt) bool {
 				allOK := true
 				for _, v := range s.Values {
 					p.calls(v)
-					if l, ok := p.linearizeChecked(v); ok {
-						rl = append(rl, l)
-					} else {
-						allOK = false
+					if !p.exprIsCompoundWithMut(v) {
+						if l, ok := p.linearizeChecked(v); ok {
+							rl = append(rl, l)
+							continue
+						}
 					}
+					allOK = false
 				}
 				postEnv := cloneEnv(p.env)
 				p.applyDeferHavoc(postEnv)
@@ -2757,8 +3044,12 @@ func (p *prover) walk(stmts []Stmt) bool {
 							p.hasUnknownRet = true
 						}
 					}
-				} else if l, ok := p.linearizeChecked(s.Value); ok {
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
+				} else if !p.exprIsCompoundWithMut(s.Value) {
+					if l, ok := p.linearizeChecked(s.Value); ok {
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
+					} else {
+						p.hasUnknownRet = true
+					}
 				} else {
 					p.hasUnknownRet = true
 				}
@@ -2797,7 +3088,8 @@ func (p *prover) walk(stmts []Stmt) bool {
 				p.walkWhileInv(s)
 			} else {
 				inferred := p.inferCountingLoopFacts(s)
-				p.havoc(s.Body)
+				loopWithCond := append([]Stmt{&ExprStmt{Expr: s.Cond}}, s.Body...)
+				p.havoc(loopWithCond)
 				for v, lo := range inferred {
 					if lv, ok := p.env[v]; ok {
 						addFact(p.bx, &p.facts, cons{lv.add(linConst(-lo)), ">="})
@@ -2807,9 +3099,11 @@ func (p *prover) walk(stmts []Stmt) bool {
 				savedBx, savedFacts, savedEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
 				savedLoopStmt, savedLoopInvs, savedLoopBreak := p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak
 				p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak = s, nil, false
-				if cs, ok := constraints(s.Cond, p.env); ok {
-					for _, c := range cs {
-						addFact(p.bx, &p.facts, c)
+				if !p.exprHasMutEffect(s.Cond) {
+					if cs, ok := constraints(s.Cond, p.env); ok {
+						for _, c := range cs {
+							addFact(p.bx, &p.facts, c)
+						}
 					}
 				}
 				if !boxInfeasible(p.bx, p.facts) {
@@ -2817,7 +3111,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 				}
 				p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak = savedLoopStmt, savedLoopInvs, savedLoopBreak
 				p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
-				p.havoc(s.Body)
+				p.havoc(loopWithCond)
 				for v, lo := range inferred {
 					if lv, ok := p.env[v]; ok {
 						addFact(p.bx, &p.facts, cons{lv.add(linConst(-lo)), ">="})
@@ -2849,11 +3143,14 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
 	origFresh := p.fresh
 
+	condMut := p.exprHasMutEffect(s.Cond)
 	// Then branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
-	if cs, ok := constraints(s.Cond, origEnv); ok {
-		for _, c := range cs {
-			addFact(p.bx, &p.facts, c)
+	if !condMut {
+		if cs, ok := constraints(s.Cond, origEnv); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
 		}
 	}
 	thenRet := true
@@ -2867,9 +3164,11 @@ func (p *prover) walkIf(s *IfStmt) bool {
 
 	// Else branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
-	if cs, ok := negConstraints(s.Cond, origEnv); ok {
-		for _, c := range cs {
-			addFact(p.bx, &p.facts, c)
+	if !condMut {
+		if cs, ok := negConstraints(s.Cond, origEnv); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
 		}
 	}
 	elseRet := false
@@ -2899,8 +3198,9 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	mod := map[string]bool{}
 	collectAssigned(s.Then, mod)
 	collectAssigned(s.Else, mod)
-	collectUnsafeMutVars(s.Then, p.funcs, mod)
-	collectUnsafeMutVars(s.Else, p.funcs, mod)
+	collectUnsafeMutVarsWithClosures(s.Then, p.funcs, p.byRefCaptured, mod)
+	collectUnsafeMutVarsWithClosures(s.Else, p.funcs, p.byRefCaptured, mod)
+	p.expandRefAliases(mod)
 	// Exclude purely local variables declared in a branch that do not exist in origEnv.
 	// Expand modified root variables to include all existing struct subfields (e.g. a -> a.n).
 	modExpanded := map[string]bool{}
@@ -3202,10 +3502,14 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			Formula: strings.Join(parts, " && "), Status: "proven"})
 	}
 
-	// 2. Inductive step: havoc loop-modified vars, assume invariants && cond, walk body, re-check invariants.
+	// 2. Inductive step: havoc loop-modified vars (including mutations in s.Cond!),
+	// assume invariants, check s.Cond calls/overflow/div0 BEFORE assuming s.Cond,
+	// then assume s.Cond, walk body, and re-check invariants.
 	mod := map[string]bool{}
 	collectAssigned(s.Body, mod)
-	collectUnsafeMutVars(s.Body, p.funcs, mod)
+	collectUnsafeMutVarsWithClosures(s.Body, p.funcs, p.byRefCaptured, mod)
+	collectUnsafeMutVarsWithClosures([]Stmt{&ExprStmt{Expr: s.Cond}}, p.funcs, p.byRefCaptured, mod)
+	p.expandRefAliases(mod)
 	modNames := make([]string, 0, len(mod))
 	for v := range mod {
 		modNames = append(modNames, v)
@@ -3217,11 +3521,6 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	for _, v := range modNames {
 		p.havocTarget(v)
 	}
-	if cs, ok := constraints(s.Cond, p.env); ok {
-		for _, c := range cs {
-			addFact(p.bx, &p.facts, c)
-		}
-	}
 	for _, inv := range s.Invariants {
 		if cs, ok := constraints(inv.Expr, p.env); ok {
 			for _, c := range cs {
@@ -3229,7 +3528,15 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			}
 		}
 	}
+	condMut := p.exprHasMutEffect(s.Cond)
 	p.calls(s.Cond)
+	if !condMut {
+		if cs, ok := constraints(s.Cond, p.env); ok {
+			for _, c := range cs {
+				addFact(p.bx, &p.facts, c)
+			}
+		}
+	}
 	savedLoopStmt, savedLoopInvs, savedLoopBreak := p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak
 	p.activeLoopStmt = s
 	p.activeLoopInvs = s.Invariants
@@ -3287,7 +3594,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			}
 		}
 	}
-	if !sawBreak {
+	if !sawBreak && !condMut {
 		if cs, ok := negConstraints(s.Cond, p.env); ok {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
@@ -3307,8 +3614,9 @@ func (p *prover) branch(blocks ...[]Stmt) {
 	targets := map[string]bool{}
 	for _, b := range blocks {
 		collectAssigned(b, targets)
-		collectUnsafeMutVars(b, p.funcs, targets)
+		collectUnsafeMutVarsWithClosures(b, p.funcs, p.byRefCaptured, targets)
 	}
+	p.expandRefAliases(targets)
 	names := make([]string, 0, len(targets))
 	for v := range targets {
 		if _, ok := p.env[v]; ok {
@@ -3328,7 +3636,8 @@ func (p *prover) branch(blocks ...[]Stmt) {
 func (p *prover) havoc(stmts []Stmt) {
 	targets := map[string]bool{}
 	collectAssigned(stmts, targets)
-	collectUnsafeMutVars(stmts, p.funcs, targets)
+	collectUnsafeMutVarsWithClosures(stmts, p.funcs, p.byRefCaptured, targets)
+	p.expandRefAliases(targets)
 	names := make([]string, 0, len(targets))
 	for v := range targets {
 		names = append(names, v)
@@ -3343,9 +3652,10 @@ func (p *prover) havoc(stmts []Stmt) {
 func (p *prover) calls(e Expr) {
 	switch x := e.(type) {
 	case *BinaryExpr:
+		mutSides := p.exprHasMutEffect(x.Left) || p.exprHasMutEffect(x.Right)
 		p.calls(x.Left)
 		p.calls(x.Right)
-		if (x.Op == "/" || x.Op == "%") && p.diag == nil {
+		if (x.Op == "/" || x.Op == "%") && p.diag == nil && !mutSides {
 			if r, ok := p.linearizeChecked(x.Right); ok && !(r.isConst() && r.k != 0) {
 				if provesRel(p.bx, p.facts, cons{r, "=="}) && !provesRel(p.bx, p.facts, cons{linConst(-1), ">="}) {
 					p.diag = &Diagnostic{
@@ -3362,14 +3672,20 @@ func (p *prover) calls(e Expr) {
 			ty := p.exprIntType(x)
 			switch x.Op {
 			case "+", "-", "*":
-				a, ok1 := p.linearizeChecked(x.Left)
-				b, ok2 := p.linearizeChecked(x.Right)
-				safe := ok1 && ok2 && ty != "" && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, ty)
+				safe := false
+				if !mutSides {
+					a, ok1 := p.linearizeChecked(x.Left)
+					b, ok2 := p.linearizeChecked(x.Right)
+					safe = ok1 && ok2 && ty != "" && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, ty)
+				}
 				p.elisions.recordArith(x, ty, safe)
 			case "/", "%":
-				a, ok1 := p.linearizeChecked(x.Left)
-				b, ok2 := p.linearizeChecked(x.Right)
-				safe := ok1 && ok2 && ty != "" && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, ty)
+				safe := false
+				if !mutSides {
+					a, ok1 := p.linearizeChecked(x.Left)
+					b, ok2 := p.linearizeChecked(x.Right)
+					safe = ok1 && ok2 && ty != "" && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, ty)
+				}
 				p.elisions.recordDivMod(x, ty, safe)
 			}
 		}

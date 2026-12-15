@@ -149,15 +149,18 @@ func main() i64 {
 	if i64(ninf) != 0 { return 15 }
 	if i64(min_i64_f) != -9223372036854775808 { return 16 }
 
-	// Unsigned u64 conversions: match upstream Gno softfloat.F64touint64
+	// Unsigned u64 & narrow conversions: deterministic zero on NaN, +/-Inf, and out-of-range (SPEC §3.4)
 	var u_pos u64 = u64(pos_big)
 	var u_neg u64 = u64(neg_big)
 	var u_nan u64 = u64(nan_v)
 	var u_m1 u64 = u64(neg_one)
-	if u_pos != 9223372036854775808 { return 21 }
+	if u_pos != 0 { return 21 }
 	if u_neg != 0 { return 22 }
-	if u_nan != 9223372036854775808 { return 23 }
-	if u_m1 != 18446744073709551615 { return 24 }
+	if u_nan != 0 { return 23 }
+	if u_m1 != 0 { return 24 }
+	if u64(1e19) == 0 { return 25 }
+	if i64(u8(-5.0)) != 0 { return 26 }
+	if i64(i8(200.0)) != 0 { return 27 }
 
 	// Normal values still convert identically
 	if i64(42.9) != 42 { return 31 }

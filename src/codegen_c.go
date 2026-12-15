@@ -452,8 +452,9 @@ static inline int64_t aion_wrap_add_i64(int64_t a, int64_t b) { return (int64_t)
 static inline int64_t aion_wrap_sub_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
 static inline int64_t aion_wrap_mul_i64(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
 
-// Deterministic, UB-free IEEE 754 float-to-integer conversions matching upstream Gno softfloat
-// (bit-identical across ARM64, x86_64, RISC-V; zero C11 float-cast-overflow UB).
+// Deterministic, UB-free IEEE 754 float-to-integer conversions matching SPEC §3.4
+// (bit-identical across ARM64, x86_64, RISC-V; zero C11 float-cast-overflow UB;
+// NaN, +/-Inf, and out-of-range values deterministically yield 0).
 static inline int64_t aion_f64_to_i64(double x) {
     uint64_t f = 0;
     memcpy(&f, &x, sizeof(f));
@@ -461,15 +462,20 @@ static inline int64_t aion_f64_to_i64(double x) {
     uint64_t fm = f & ((1ULL << 52) - 1ULL);
     int fe = (int)((f >> 52) & 0x7ffULL);
     if (fe == 0x7ff) return 0;
-    if (fe == 0) {
-        if (fm == 0) return 0;
-        fe = 1 - 1023;
-        while (fm < (1ULL << 52)) { fm <<= 1; fe--; }
-    } else {
-        fm |= (1ULL << 52);
-        fe -= 1023;
-    }
+    if (fe == 0) return 0;
+    fm |= (1ULL << 52);
+    fe -= 1023;
     if (fe < 0 || fe > 63) return 0;
+    if (fe == 63) {
+        // Only -2^63 (fs==1, fm==(1ULL<<52)) fits in int64_t; +2^63 and beyond yield 0.
+        if (fs == 1 && fm == (1ULL << 52)) {
+            uint64_t umin = (1ULL << 63);
+            int64_t vmin = 0;
+            memcpy(&vmin, &umin, sizeof(vmin));
+            return vmin;
+        }
+        return 0;
+    }
     if (fe > 52) {
         fm <<= (fe - 52);
     } else {
@@ -481,26 +487,61 @@ static inline int64_t aion_f64_to_i64(double x) {
     return val;
 }
 static inline uint64_t aion_f64_to_u64(double x) {
-    const double m = 9223372036854775808.0; // 1<<63
-    if (m > x) {
-        return (uint64_t)aion_f64_to_i64(x);
+    uint64_t f = 0;
+    memcpy(&f, &x, sizeof(f));
+    uint64_t fs = f >> 63;
+    uint64_t fm = f & ((1ULL << 52) - 1ULL);
+    int fe = (int)((f >> 52) & 0x7ffULL);
+    if (fe == 0x7ff || fe == 0) return 0;
+    fm |= (1ULL << 52);
+    fe -= 1023;
+    if (fe < 0 || fe > 63) return 0;
+    if (fs != 0) return 0;
+    if (fe > 52) {
+        fm <<= (fe - 52);
+    } else {
+        fm >>= (52 - fe);
     }
-    double y = x - m;
-    uint64_t z = (uint64_t)aion_f64_to_i64(y);
-    return z | (1ULL << 63);
+    return fm;
 }
-static inline int64_t aion_f32_to_i64(float x) {
-    return aion_f64_to_i64((double)x);
+static inline int8_t aion_f64_to_i8(double x) {
+    int64_t v = aion_f64_to_i64(x);
+    if (v < -128 || v > 127) return 0;
+    return (int8_t)v;
 }
-static inline uint64_t aion_f32_to_u64(float x) {
-    const float m = 9223372036854775808.0f; // 1<<63
-    if (m > x) {
-        return (uint64_t)aion_f32_to_i64(x);
-    }
-    float y = x - m;
-    uint64_t z = (uint64_t)aion_f32_to_i64(y);
-    return z | (1ULL << 63);
+static inline int16_t aion_f64_to_i16(double x) {
+    int64_t v = aion_f64_to_i64(x);
+    if (v < -32768 || v > 32767) return 0;
+    return (int16_t)v;
 }
+static inline int32_t aion_f64_to_i32(double x) {
+    int64_t v = aion_f64_to_i64(x);
+    if (v < -2147483648LL || v > 2147483647LL) return 0;
+    return (int32_t)v;
+}
+static inline uint8_t aion_f64_to_u8(double x) {
+    uint64_t v = aion_f64_to_u64(x);
+    if (v > 255ULL) return 0;
+    return (uint8_t)v;
+}
+static inline uint16_t aion_f64_to_u16(double x) {
+    uint64_t v = aion_f64_to_u64(x);
+    if (v > 65535ULL) return 0;
+    return (uint16_t)v;
+}
+static inline uint32_t aion_f64_to_u32(double x) {
+    uint64_t v = aion_f64_to_u64(x);
+    if (v > 4294967295ULL) return 0;
+    return (uint32_t)v;
+}
+static inline int64_t aion_f32_to_i64(float x) { return aion_f64_to_i64((double)x); }
+static inline uint64_t aion_f32_to_u64(float x) { return aion_f64_to_u64((double)x); }
+static inline int8_t aion_f32_to_i8(float x) { return aion_f64_to_i8((double)x); }
+static inline int16_t aion_f32_to_i16(float x) { return aion_f64_to_i16((double)x); }
+static inline int32_t aion_f32_to_i32(float x) { return aion_f64_to_i32((double)x); }
+static inline uint8_t aion_f32_to_u8(float x) { return aion_f64_to_u8((double)x); }
+static inline uint16_t aion_f32_to_u16(float x) { return aion_f64_to_u16((double)x); }
+static inline uint32_t aion_f32_to_u32(float x) { return aion_f64_to_u32((double)x); }
 
 typedef struct {
     AionArenaChunk* saved_prev;
@@ -3025,16 +3066,11 @@ func (g *cgen) val(c, t, want string) string {
 	}
 	if t == "f32" || t == "f64" || t == "flit" {
 		switch want {
-		case "i8", "i16", "i32", "i64":
+		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
 			if t == "f32" {
-				return fmt.Sprintf("((%s)aion_f32_to_i64(%s))", cType(want), c)
+				return fmt.Sprintf("aion_f32_to_%s(%s)", want, c)
 			}
-			return fmt.Sprintf("((%s)aion_f64_to_i64((double)(%s)))", cType(want), c)
-		case "u8", "u16", "u32", "u64":
-			if t == "f32" {
-				return fmt.Sprintf("((%s)aion_f32_to_u64(%s))", cType(want), c)
-			}
-			return fmt.Sprintf("((%s)aion_f64_to_u64((double)(%s)))", cType(want), c)
+			return fmt.Sprintf("aion_f64_to_%s((double)(%s))", want, c)
 		}
 	}
 	return fmt.Sprintf("((%s)%s)", cType(want), c)
@@ -3393,6 +3429,61 @@ func (g *cgen) expr(e Expr) (string, string) {
 		default:
 			if ty == "flit" {
 				ty = "f64"
+			}
+			// Exact mathematical comparison when mixing u64 with any signed/narrow int or literal:
+			// never cast uint64_t down to signed int64_t (which wraps u64 >= 2^63 negative!).
+			if lt == "u64" || rt == "u64" {
+				if lt == "u64" && rt == "u64" {
+					return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, ex.Op, rc), "bool"
+				}
+				if lt == "u64" && isIntType(rt) {
+					if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+						return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%dULL))", lc, ex.Op, lit.Val), "bool"
+					}
+					if rt == "u8" || rt == "u16" || rt == "u32" {
+						return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, ex.Op, rc), "bool"
+					}
+					uTmp := g.hoistTemp(g.val(lc, lt, "u64"), "u64")
+					sTmp := g.hoistTemp(g.val(rc, rt, "i64"), "i64")
+					switch ex.Op {
+					case "==":
+						return fmt.Sprintf("((%s) >= 0 && (%s) == (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
+					case "!=":
+						return fmt.Sprintf("((%s) < 0 || (%s) != (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
+					case "<":
+						return fmt.Sprintf("((%s) > 0 && (%s) < (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
+					case "<=":
+						return fmt.Sprintf("((%s) >= 0 && (%s) <= (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
+					case ">":
+						return fmt.Sprintf("((%s) < 0 || (%s) > (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
+					case ">=":
+						return fmt.Sprintf("((%s) <= 0 || (%s) >= (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
+					}
+				}
+				if rt == "u64" && isIntType(lt) {
+					if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+						return fmt.Sprintf("((uint64_t)(%dULL) %s (uint64_t)(%s))", lit.Val, ex.Op, rc), "bool"
+					}
+					if lt == "u8" || lt == "u16" || lt == "u32" {
+						return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, ex.Op, rc), "bool"
+					}
+					sTmp := g.hoistTemp(g.val(lc, lt, "i64"), "i64")
+					uTmp := g.hoistTemp(g.val(rc, rt, "u64"), "u64")
+					switch ex.Op {
+					case "==":
+						return fmt.Sprintf("((%s) >= 0 && (uint64_t)(%s) == (%s))", sTmp, sTmp, uTmp), "bool"
+					case "!=":
+						return fmt.Sprintf("((%s) < 0 || (uint64_t)(%s) != (%s))", sTmp, sTmp, uTmp), "bool"
+					case "<":
+						return fmt.Sprintf("((%s) < 0 || (uint64_t)(%s) < (%s))", sTmp, sTmp, uTmp), "bool"
+					case "<=":
+						return fmt.Sprintf("((%s) <= 0 || (uint64_t)(%s) <= (%s))", sTmp, sTmp, uTmp), "bool"
+					case ">":
+						return fmt.Sprintf("((%s) > 0 && (uint64_t)(%s) > (%s))", sTmp, sTmp, uTmp), "bool"
+					case ">=":
+						return fmt.Sprintf("((%s) >= 0 && (uint64_t)(%s) >= (%s))", sTmp, sTmp, uTmp), "bool"
+					}
+				}
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), "bool"
 		}
