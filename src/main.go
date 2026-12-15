@@ -105,6 +105,9 @@ func main() {
 		os.Exit(stopViperWarmContainer())
 	}
 	if cmd == "mod" {
+		if len(os.Args) >= 3 && (os.Args[2] == "get" || os.Args[2] == "tidy") {
+			os.Exit(runModLockCmd(os.Args[2:]))
+		}
 		if len(os.Args) >= 4 && os.Args[2] == "graph" {
 			os.Exit(printModGraph(os.Args[3]))
 		}
@@ -118,7 +121,7 @@ func main() {
 		if len(os.Args) >= 4 && os.Args[2] == "verify" {
 			os.Exit(runModVerify(os.Args[3]))
 		}
-		fmt.Fprintln(os.Stderr, "usage: aionc mod <init <module> [dir] | graph <file.ao|pkgdir> | verify <file.ao|pkgdir>>")
+		fmt.Fprintln(os.Stderr, "usage: aionc mod <init <module> [dir] | get <module>@<ref> [--url <git_url>] [dir] | tidy [--upgrade] [dir] | graph <file.ao|pkgdir> | verify <file.ao|pkgdir>>")
 		os.Exit(2)
 	}
 	if cmd == "clean" {

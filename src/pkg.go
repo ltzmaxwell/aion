@@ -388,6 +388,7 @@ type AionMod struct {
 	AutoCerts  bool
 	StrictCaps bool
 	Replaces   map[string]string // import prefix -> absolute local directory
+	Requires   []ModRequire      // pinned/remote Git module dependencies
 }
 
 // findAionMod walks upward from targetPath looking for `aion.mod`.
@@ -435,6 +436,15 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 							}
 							m.Replaces[fields[1]] = filepath.Clean(target)
 						}
+					case "require":
+						// Syntax: require <module_path> <ref> [git_url]
+						if len(fields) >= 3 {
+							req := ModRequire{Module: fields[1], Ref: fields[2]}
+							if len(fields) >= 4 {
+								req.URL = fields[3]
+							}
+							m.Requires = append(m.Requires, req)
+						}
 					}
 				}
 			}
@@ -480,6 +490,13 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 	}
 	if len(rootImports) == 0 {
 		return existingCerts, noop, nil, nil
+	}
+	if activeSandboxPolicy == nil {
+		if mod, ok := findAionMod(path); ok {
+			if lerr := verifyAionLock(mod); lerr != nil {
+				return existingCerts, noop, diagAt(path, Span{}, "E309_LOCK_MISMATCH", lerr.Error()), nil
+			}
+		}
 	}
 
 	have := map[string]bool{}
@@ -576,7 +593,7 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 			return pd, nil
 		}
 		certBytes := makeCert(du, obs)
-		if err := os.WriteFile(certPath, certBytes, 0o644); err != nil {
+		if err := writeFileAtomic(certPath, certBytes, 0o644); err != nil {
 			return nil, err
 		}
 		var written Cert
@@ -780,6 +797,9 @@ func resolveImportDir(base, impPath string) string {
 			rel := strings.TrimPrefix(impPath, mod.Module+"/")
 			return filepath.Join(mod.Root, filepath.FromSlash(rel))
 		}
+		if lockedDir, okL := resolveLockedImportDir(mod, impPath); okL {
+			return lockedDir
+		}
 	}
 	return filepath.Join(base, impPath)
 }
@@ -892,6 +912,10 @@ func runModVerify(targetPath string) int {
 	mod, hasMod := findAionMod(targetPath)
 	cacheDir := ""
 	if hasMod {
+		if lerr := verifyAionLock(mod); lerr != nil {
+			fmt.Fprintln(os.Stderr, lerr)
+			return 1
+		}
 		cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 	}
 	var rootImports []Import
