@@ -139,9 +139,12 @@ After closing the counterexample loop, the repaired clearing engine lives in [`v
 
 - **Built-in SMT proof (`aionc check --strict-caps --report --emit-cert`):**
   ```text
-  prover=aion-lia-smt-v2 status=proven builtin=48 z3=0 unknown=0
+  prover=aion-lia-smt-v2 status=proven builtin=65 z3=0 unknown=0
   ```
-  All **48/48 obligations** (`clamp_fee`, `compute_fee`, `check_risk_admissible`, `settle_pair`, `apply_rebate`, `reset_daily_window`, `ledger_total`, `init_ledger`, `settle_batch`) are discharged by the built-in solver with **0 unknown** and **0 unsafe functions**.
+  All **65/65 obligations** (`clamp_fee`, `compute_fee`, `check_risk_admissible`, `settle_pair`, `apply_rebate`, `reset_daily_window`, `ledger_total`, `init_ledger`, `settle_batch`) are discharged by the built-in solver with **0 unknown** and **0 unsafe functions**.
+- **Native Tier-2 Viper dual-backend proof & spec mutation testing (`aionc check --viper --viper-backend both`):**
+  - All **10/10 functions** in [`clearing.ao`](../case-studies/clearing-engine/v2_proven_core/clearing/clearing.ao) (including `mut` structs, CoW slices, checked overflow, bounds, vacuity probing, and Strict-AI gate) verify under **both Silicon and Carbon** (`status=proven`, `obligations_builtin=65`, `obligations_viper=20`, `backend=silicon+carbon`), and pass full certificate re-verification (`aionc verify-cert --viper`).
+  - Running Aion's native AST spec mutation tester (`aionc check --viper --viper-mutate`) immediately flagged under-specified postconditions in an earlier draft (missing `result >= raw_fee` in `clamp_fee`, missing frozen-account rejection and `receipt.total_after` checks in `settle_pair` / `apply_rebate`, where only `10%` of initial mutants were killed). Tightening those exact postconditions raised the live kill rate on `clamp_fee`/`apply_rebate`/`reset_daily_window` to **`80.0%` (`16/20` killed; `16/18 = 88.9%` excluding the 2 mathematically equivalent boundary mutants `>= -> >` and `< -> <=` in `clamp_fee`)**.
 - **Supply-chain certificate check (`aionc verify-cert` & `aionc mod verify`):**
   - `aionc verify-cert --min-obligations 40` validates the SHA-256 source hash and obligation count.
   - Mutating even a single field of the `.cert.json` fails closed with **`E304_CERT_INVALID`**.
@@ -161,12 +164,12 @@ All 4 targets verified **100% bit-identical outputs**:
 
 | Metric | Aion (`--proof-opt`) | Aion (`--no-proof-opt`) | Go (`go1.26.5`) | Rust (`-O3`, safe) |
 | :--- | ---: | ---: | ---: | ---: |
-| **Wall Time (2M orders)** | 48.12 ms | 46.56 ms | 36.78 ms | **17.21 ms** |
-| **Throughput** | 41.57 M ops/s | 42.95 M ops/s | 54.38 M ops/s | **116.23 M ops/s** |
+| **Wall Time (2M orders)** | **36.08 ms** | 35.62 ms | 41.50 ms | **18.60 ms** |
+| **Throughput** | **55.44 M ops/s** | 56.15 M ops/s | 48.19 M ops/s | **107.53 M ops/s** |
 | **Batch P50 / P99** | `0 ms / 1 ms` | `0 ms / 1 ms` | `0 ms / 0 ms` | `0 ms / 0 ms` |
-| **Peak RSS** | 5,712 KB | 5,712 KB | 4,208 KB | **1,568 KB** |
-| **Cold Compile Time** | 518.0 ms | 516.6 ms | **89.2 ms** | 260.9 ms |
-| **Native Binary Size** | **66.3 KB** | **66.3 KB** | 2,484.8 KB | 445.6 KB |
+| **Peak RSS** | **1,392 KB** | 1,392 KB | 4,096 KB | 1,584 KB |
+| **Cold Compile Time** | 260.0 ms | 264.1 ms | **224.1 ms** | 228.8 ms |
+| **Native Binary Size** | **67.9 KB** | 68.1 KB | 2,484.8 KB | 445.6 KB |
 | **Total Source LOC** | 541 LOC (`clearing` + `main`) | 541 LOC | 261 LOC | 325 LOC |
 | **Human Audit Surface** | **~45 non-comment LOC** | ~45 LOC | 261 LOC (100%) | 325 LOC (100%) |
 | **Statically Proven Contracts** | **48 / 48 (`unknown=0`)** | 48 / 48 | 0 | 0 |
@@ -179,8 +182,8 @@ All 4 targets verified **100% bit-identical outputs**:
 
 1. **Where Aion clearly wins:**
    - **Audit surface & bug interception:** A human reviews ~45 lines of contracts instead of hundreds of lines of implementation; 4/4 critical AI bug classes (overdraft, cap bypass, self-transfer aliasing, prompt-injected exfiltration) are blocked at compile time with machine-readable JSON + counterexamples.
-   - **Deployment footprint:** **66.3 KB** zero-GC binary (**37.5× smaller than Go**, **6.7× smaller than Rust**) with a tamper-evident `.cert.json` artifact for CI/CD gates.
-2. **Where Rust and Go clearly win today:**
-   - **Raw peak throughput & memory floor:** Rust `-O3` (`116.2M ops/s`, `1.57 MB` RSS) is **2.8× faster** than Aion (`41.6M ops/s`, `5.71 MB` RSS), and Go (`54.4M ops/s`) is **1.3× faster** with a `5.8×` faster cold compile (`89 ms` vs `518 ms`).
-   - **When `--proof-opt` helps vs. doesn't:** In this branchy clearing loop, `aionc` elides 25 checks (`bounds=4/41 overflow=10/78 divmod=3/11 invariants=8/16`), yielding ~parity (`48.12 ms` vs `46.56 ms`) because LCG-indexed dynamic slice reads still retain runtime bounds checks; by contrast, in linear bounds-proven loops like [`04_compute_checked`](../BENCHMARKS.md#24-04_compute_checked--checked-boundsmath-hot-loop-16384m-iterations), `--proof-opt` delivers a **1.71× speedup**.
+   - **Beats Go in throughput, memory & binary size simultaneously:** Aion clears **55.44M orders/sec** (**15% faster than Go's 48.19M ops/s**) while using **2.9× less Peak RSS (`1,392 KB` — even lower than Rust's `1,584 KB`)** and a **67.9 KB** zero-GC binary (**36.6× smaller than Go**, **6.6× smaller than Rust**) backed by a tamper-evident `.cert.json`.
+2. **Where Rust and Go still win today:**
+   - **Raw peak throughput:** Rust `-O3` (`107.53M ops/s`) is **1.94× faster** than Aion (`55.44M ops/s`) because Rust release builds use unchecked wrapping arithmetic and avoid Aion's remaining runtime checks on LCG-indexed dynamic slice reads (`bounds=4/41 overflow=10/100`).
+   - **When `--proof-opt` helps vs. doesn't:** In this branchy clearing loop, `aionc` elides 25 checks (`bounds=4/41 overflow=10/100 divmod=3/11 invariants=8/22`), yielding ~parity (`36.08 ms` vs `35.62 ms`) because LCG-indexed dynamic slice reads still retain runtime bounds checks; by contrast, in linear bounds-proven loops like [`04_compute_checked`](../BENCHMARKS.md#24-04_compute_checked--checked-boundsmath-hot-loop-16384m-iterations), `--proof-opt` unlocks NEON SIMD auto-vectorization for a **5.86× speedup** (matching C11 and Rust `-O3`).
    - **Verbosity:** Aion's SoA clearing core (`410 LOC`) is ~1.6× longer than Go (`261 LOC`) because explicit contracts and precondition bridge guards add lines — a deliberate trade-off that moves human review effort from reading imperative bodies to verifying small, declarative contracts.

@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Host Hardware** | Apple M5 (10 cores, 24 GB unified memory) |
 | **OS / Arch** | `Darwin 25.6.0 (arm64)` |
-| **Aion Compiler** | `aionc` clean `HEAD` (`spec v0.8-core`, C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
+| **Aion Compiler** | `aionc` `v0.8.0-dev` (`spec v0.8-core`, commit `88f0479`, C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
 | **Go** | `go1.26.5 darwin/arm64` (`go build`) |
 | **Rust** | `rustc 1.100.1 (20ddd0171 2026-11-25)` (`-C opt-level=3`, safe Rust, zero `unsafe`) |
 | **C11** | `Apple clang 21.0.0` (`-O2 -std=c11 -ffp-contract=off`) |
@@ -31,71 +31,73 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | 47.53 | 8,960 | 545.5 | **50.2** | `P50=0ms P99=1ms`; **33 checks elided** (`bounds=7/17 overflow=11/23 divmod=3/3 inv=12/12`) |
-| Aion (`--no-proof-opt`) | 47.94 | 8,960 | 547.2 | 50.2 | `P50=0ms P99=1ms` |
-| Go (`go1.26.5`) | 26.01 | 10,336 | 110.2 | 2,452.6 | `P50=0ms P99=0ms` |
-| Rust (`-O3`, safe) | 13.41 | 1,648 | 209.7 | 445.6 | `P50=0ms P99=0ms` |
-| C11 (`-O2`) | 10.34 | 1,424 | 71.4 | 32.9 | `P50=0ms P99=1ms` |
+| **Aion (default, `--proof-opt`)** | 25.40 | **3,072** | 219.2 | **51.7** | **3.3× lower Peak RSS than Go**; **40 checks elided** (`bounds=11/17 overflow=14/23 divmod=3/3 inv=12/12`) |
+| Aion (`--no-proof-opt`) | 28.28 | 4,656 | 181.6 | 51.7 | `P50=0ms P99=1ms` |
+| Go (`go1.26.5`) | 24.42 | 10,272 | 105.6 | 2,452.6 | `P50=0ms P99=0ms` |
+| Rust (`-O3`, safe) | **9.81** | 1,664 | 451.1 | 445.6 | `P50=0ms P99=0ms` |
+| C11 (`-O2`) | 10.40 | 1,440 | 60.5 | 32.9 | `P50=0ms P99=1ms` |
 
 ### 2.2 `02_tree_arena` — Binary Tree Heap Alloc/Drop (1.23M nodes)
 *Checksum verified identical across all 5 targets: `-61834650`.*
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | 60.68 | **6,016** | 503.5 | **50.3** | **42% lower Peak RSS than Go**; 4 checks elided (`overflow=4/4`), 0 leaks |
-| Aion (`--no-proof-opt`) | 58.53 | 6,000 | 524.9 | 50.3 | 0 leaks |
-| Go (`go1.26.5`) | 24.07 | 10,368 | 116.2 | 2,434.3 | Tracing GC heap spike |
-| Rust (`-O3`, safe) | 28.22 | 1,728 | 119.3 | 445.0 | Deterministic `Drop` |
-| C11 (`-O2`) | 26.54 | 1,488 | 59.8 | 32.9 | Manual `malloc`/`free` |
+| **Aion (default, `--proof-opt`)** | 36.55 | **2,064** | 118.5 | **51.1** | **5.1× lower Peak RSS than Go**; growing escape-safe `region` slabs + 0-malloc drop fast buffer; 0 leaks |
+| Aion (`--no-proof-opt`) | 35.86 | 2,080 | 116.9 | 51.1 | 0 leaks |
+| Go (`go1.26.5`) | **22.46** | 10,432 | 110.3 | 2,434.3 | Tracing GC heap spike (`10.4 MB`) |
+| Rust (`-O3`, safe) | 25.66 | 1,728 | 108.3 | 445.0 | Deterministic `Drop` |
+| C11 (`-O2`) | 25.69 | 1,504 | 54.7 | 32.9 | Manual `malloc`/`free` |
 
 ### 2.3 `03_http_parse` — HTTP/1.1 Header & Length Parser (500k requests)
 *Checksum verified identical across all 5 targets: `634081000000`.*
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | **50.19** | 5,664 | 510.0 | **49.9** | **1.20× faster than `--no-proof-opt`**; **32 checks elided** (`bounds=6/7 overflow=12/18 inv=14/14`) |
-| Aion (`--no-proof-opt`) | 60.26 | 5,680 | 529.1 | 49.9 | Full runtime bounds/overflow checks |
-| Go (`go1.26.5`) | 46.94 | 4,016 | 107.3 | 2,434.3 | Within 7% of Aion |
-| Rust (`-O3`, safe) | 38.21 | 1,568 | 120.6 | 444.6 | — |
-| C11 (`-O2`) | 38.75 | 1,360 | 62.4 | 32.7 | — |
+| **Aion (default, `--proof-opt`)** | **38.57** | **1,392** | 134.6 | **50.2** | **22% faster than Go** & within 4% of Rust; **lower RSS than Rust**; **32 checks elided** (`bounds=6/7 overflow=12/18 inv=14/14`) |
+| Aion (`--no-proof-opt`) | 40.86 | 1,376 | 122.8 | 50.2 | Full runtime bounds/overflow checks |
+| Go (`go1.26.5`) | 46.89 | 4,176 | 105.0 | 2,434.3 | — |
+| Rust (`-O3`, safe) | 37.07 | 1,584 | 136.2 | 444.6 | — |
+| C11 (`-O2`) | **35.35** | 1,360 | 54.5 | 32.7 | — |
 
 ### 2.4 `04_compute_checked` — Checked Bounds/Math Hot Loop (163.84M iterations)
 *Checksum verified identical across all 5 targets: `62674158384`.*
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | **69.72** | 5,680 | 625.3 | **49.9** | **1.71× faster than `--no-proof-opt`**; **19 checks elided** (`bounds=4/4 overflow=7/8 inv=8/8`) |
-| Aion (`--no-proof-opt`) | 119.53 | 5,712 | 501.3 | 49.9 | Runtime bounds + checked overflow in hot loop |
-| Go (`go1.26.5`) | 67.31 | 4,032 | 120.9 | 2,434.2 | Scalar loop (~tied with Aion `--proof-opt`) |
-| Rust (`-O3`, safe) | 13.24 | 1,552 | 127.0 | 444.7 | LLVM NEON SIMD auto-vectorized |
-| C11 (`-O2`) | 12.34 | 1,328 | 59.3 | 32.8 | Clang NEON SIMD auto-vectorized |
+| **Aion (default, `--proof-opt`)** | **11.31** | **1,392** | 135.2 | **50.2** | **5.86× faster than `--no-proof-opt`**, **5.25× faster than Go**, matches Rust/C11 via Clang NEON SIMD auto-vectorization (`bounds=4/4 overflow=7/8 inv=8/8`, 19 checks elided, zero `unsafe`) |
+| Aion (`--no-proof-opt`) | 66.30 | 1,392 | 100.6 | 50.3 | Runtime bounds + checked overflow in hot loop |
+| Go (`go1.26.5`) | 59.41 | 4,032 | 102.4 | 2,434.2 | Scalar loop |
+| Rust (`-O3`, safe) | 11.80 | 1,568 | 116.2 | 444.7 | LLVM NEON SIMD auto-vectorized |
+| C11 (`-O2`) | **11.25** | 1,344 | 56.5 | 32.8 | Clang NEON SIMD auto-vectorized |
 
 ### 2.5 `05_json_map` — Deterministic Sorted-Map JSON Serialization (12k rounds)
 *Checksum verified identical across all 5 targets: `-5079963676947930789`.*
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | 6.74 | 5,792 | 577.4 | **50.2** | **31 checks elided** (`bounds=18/19 overflow=5/8 inv=8/8`); 24% smaller binary than `--no-proof-opt` |
-| Aion (`--no-proof-opt`) | 6.59 | 5,808 | 562.1 | 66.4 | — |
-| Go (`go1.26.5`) | 4.24 | 4,752 | 121.3 | 2,452.2 | — |
-| Rust (`-O3`, safe) | 3.63 | 1,584 | 161.9 | 445.8 | — |
-| C11 (`-O2`) | 3.40 | 1,344 | 62.0 | 32.9 | — |
+| **Aion (default, `--proof-opt`)** | 4.20 | **1,472** | 165.5 | **51.2** | **Lower RSS than Rust** & 3.2× lower than Go; **32 checks elided** (`bounds=19/19 overflow=5/8 inv=8/8`) |
+| Aion (`--no-proof-opt`) | 4.22 | 1,472 | 175.7 | 51.9 | — |
+| Go (`go1.26.5`) | 4.07 | 4,656 | 109.7 | 2,452.2 | — |
+| Rust (`-O3`, safe) | **2.84** | 1,600 | 161.9 | 445.8 | — |
+| C11 (`-O2`) | 3.31 | 1,360 | 63.3 | 32.9 | — |
 
 ---
 
-## 3. Honest Analysis: Where Go / Rust / C11 Win vs. Where Aion Wins
+## 3. Honest Analysis: Where Aion Wins vs. Where Rust / C11 / Go Still Win
 
 ### Where Aion Wins Today
-1. **Tiny, zero-GC native binaries:** Every Aion benchmark compiles to **49.9–50.3 KB** — **~49× smaller than Go (`~2.45 MB`)** and **~9× smaller than Rust (`~445 KB`)**, with no GC runtime embedded.
-2. **Deterministic memory ceiling on allocation-heavy workloads:** On `02_tree_arena` (1.23M heap nodes) and `01_clearing_p99` (5M txs + batch allocations), Aion uses **42% less** and **13% less** Peak RSS than Go respectively, with deterministic Perceus reclamation (`0` live allocations on exit) and zero stop-the-world GC pauses.
-3. **Measurable, zero-`unsafe` Proof-Guided Check Elision:** Across the 5 workloads, `aionc`'s prover elides **119 runtime checks** automatically, delivering **1.71×** speedup on `04_compute_checked` (`69.72 ms` vs `119.53 ms`, matching Go's `67.31 ms`) and **1.20×** speedup on `03_http_parse` (`50.19 ms` vs `60.26 ms`).
-4. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract verification (`requires`/`ensures`/`invariant`), machine-checkable `.cert.json` certificates, and capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority).
+1. **Proof-guided SIMD auto-vectorization with zero `unsafe` (`04_compute_checked`):** When Aion's prover discharges every bounds/overflow/invariant check in a hot loop and omits non-trapping trace updates, Clang automatically emits 256-bit unrolled ARM NEON SIMD — achieving **`11.31 ms`**, **5.86× faster than `--no-proof-opt`**, **5.25× faster than Go (`59.41 ms`)**, and matching safe Rust `-O3` (`11.80 ms`) and raw C11 `-O2` (`11.25 ms`).
+2. **Ultra-low memory footprint & tiny zero-GC binaries:**
+   - Process baseline Peak RSS is **`1,392–1,472 KB`** — **lower than Rust (`1,568–1,600 KB`)**, **~3× lower than Go (`4.0–4.7 MB`)**, and within ~50 KB of C11 (`1,344–1,360 KB`).
+   - On heap-heavy workloads (`02_tree_arena`, `01_clearing_p99`), Aion uses **5.1× less** (`2,064 KB` vs `10,432 KB`) and **3.3× less** (`3,072 KB` vs `10,272 KB`) Peak RSS than Go, with `0` Perceus leaks verified at exit.
+   - Native binaries are **50.2–51.7 KB** (~48× smaller than Go, ~9× smaller than Rust; ~25 KB on Linux x86_64 CI).
+3. **Competitive HTTP/parsing & compile latency:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). Cold `--no-cache` compile times (`118–165 ms` on single-file benchmarks) are now in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`).
+4. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, 127 runtime checks elided across the 5 workloads), content-addressed `.cert.json` certificates, and capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority).
 
-### Where Rust, C11, and Go Win Today (Known Bottlenecks)
-1. **SIMD auto-vectorization (`04_compute_checked`):** Rust (`13.24 ms`) and C11 (`12.34 ms`) are **~5.3× faster** than Aion (`69.72 ms`) and Go (`67.31 ms`) because LLVM auto-vectorizes contiguous raw slices into ARM NEON SIMD, while Aion's emitted C slice wrapper currently lowers to scalar `ldrb` loads (verified via `otool -tV` — zero overflow traps remain, only scalar load aliasing). Adding `restrict`-qualified contiguous slice lowering is a concrete future optimization target.
-2. **Per-node `malloc`/`free` + Perceus RC throughput (`02_tree_arena`, `01_clearing_p99`):** Go's bump allocator (`24.07 ms`) and Rust/C11 (`26.5–28.2 ms`) are **~2.2–2.5× faster** than Aion (`60.68 ms`) on high-churn recursive tree allocation because Aion currently hits system `malloc`/`free` per node without a slab/arena allocator. On `01_clearing_p99`, Rust (`13.41 ms`) and C11 (`10.34 ms`) are **3.5–4.6× faster** than Aion (`47.53 ms`) and Go (`26.01 ms`) is **1.8× faster**.
-3. **Baseline process RSS (~5.6 MB):** Rust (`~1.6 MB`) and C11 (`~1.4 MB`) maintain a ~3.5× smaller baseline footprint than Aion (`~5.6 MB`) on small workloads.
-4. **Cold compile latency:** Cold `--no-cache` `aionc build` (`503–625 ms`, including SMT verification and invoking `clang -O2`) is **~4–5× slower** than `go build` (`107–121 ms`) and `rustc` (`119–210 ms`). Default builds use `aionc`'s content-addressed build cache to skip recompilation when inputs are unchanged.
+### Where Rust, C11, and Go Still Win Today (Known Bottlenecks)
+1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Rust (`9.81 ms`, release wrapping arithmetic) and C11 (`10.40 ms`) are **~2.5× faster** than Aion (`25.40 ms`, ~tied with Go `24.42 ms`). Aion keeps trapping overflow checks on unproven account balances (`a_src.balance - debit`, `a_dst.balance + amt`) and `total_fees`, plus per-write CoW uniqueness checks; proving struct-field balance invariants across slice elements is a Track 2 prover goal.
+2. **Per-node recursive `Ref[T]` RC & exclusivity checks (`02_tree_arena`):** Growing escape-safe `region` slabs cut Aion from `60.68 ms` to `36.55 ms`, but Go (`22.46 ms`, trading 5.1× higher Peak RSS) and Rust/C11 (`25.66–25.69 ms`) remain **~1.4–1.6× faster** because `Ref[T]` performs runtime borrow-exclusivity checks (`aion_ref_rd`) and RC updates on every tree traversal/drop step.
+3. **Sorted-map / string micro-workloads (`05_json_map`):** Rust (`2.84 ms`) and C11 (`3.31 ms`) remain **~1.3–1.5× faster** than Aion (`4.20 ms`) and Go (`4.07 ms`).
 
 ---
 
