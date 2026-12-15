@@ -28,12 +28,12 @@ func wg_next_count(cur i64, delta i64) (i64, bool)
 }
 
 type WgState struct {
-    count  i64
+    count i64
     closed i64
 }
 
 type WaitGroup struct {
-    mu      Mutex[WgState]
+    mu Mutex[WgState]
     done_ch Chan[i64]
 }
 
@@ -152,7 +152,7 @@ func atomic_store(a AtomicI64, val i64) i64 {
 func atomic_add(a AtomicI64, delta i64) i64 {
     var out i64 = 0
     with mut v := a.mu {
-        v = v + delta
+        v = wrap_add(v, delta)
         out = v
     }
     return out

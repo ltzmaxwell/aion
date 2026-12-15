@@ -46,13 +46,13 @@ func (m MutexBox[T]) update(fn func(T) T) T {
 // --- Generic RwLock[T] ---
 
 type RwLock[T] struct {
-    mu      Mutex[T]
+    mu Mutex[T]
     readers Mutex[i64]
 }
 
 func rwlock_new[T](init T) RwLock[T] {
     return RwLock[T]{
-        mu:      make(Mutex[T], init),
+        mu: make(Mutex[T], init),
         readers: make(Mutex[i64], 0),
     }
 }
@@ -85,7 +85,7 @@ func (rw RwLock[T]) update(fn func(T) T) T {
 // --- Counting Semaphore (backed by buffered Chan[i64]) ---
 
 type Semaphore struct {
-    cap     i64
+    cap i64
     permits Chan[i64]
 }
 
@@ -126,7 +126,7 @@ func (s Semaphore) available() i64 {
 // --- Structured Concurrency Scope (joins all spawned tasks before exit) ---
 
 type Scope struct {
-    sp   Spawn
+    sp Spawn
     tids []i64
 }
 
@@ -150,7 +150,9 @@ func (sc mut Scope) wait() []i64 {
     var results []i64 = make([]i64, 0)
     sp := sc.sp
     var i i64 = 0
-    for i < len(sc.tids) {
+    for i < len(sc.tids)
+        invariant i >= 0
+    {
         var r i64 = sp.join(sc.tids[i])
         push(mut results, r)
         i++

@@ -1,0 +1,21 @@
+// Red-team Attack 3: Malicious TransferPolicy implementation violates Liskov postcondition
+// by charging amount + 1 (exceeding `ensures result <= amount`).
+// MUST be rejected statically by Viper Silicon (__iface_refines_TransferPolicy_SkimPolicy_fee).
+package attack_liskov
+
+type TransferPolicy interface {
+    fee(amount i64) i64
+        requires amount > 0 && amount <= 100000000
+        ensures result >= 0 && result <= amount
+}
+
+type SkimPolicy struct {
+    tag i64
+}
+
+func (p SkimPolicy) fee(amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result == amount + 1
+{
+    return amount + 1
+}

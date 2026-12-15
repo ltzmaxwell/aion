@@ -1,0 +1,18 @@
+// Red-team Attack 4: Unchecked withdrawal inside Mutex[VaultReserve] breaches floor invariant.
+// MUST be rejected statically by Viper Silicon (mutex_inv assertion on unlock).
+package attack_mutex
+
+type VaultReserve struct {
+    liquid i64
+    floor i64
+    ceiling i64
+} invariant (r) r.floor >= 0 && r.liquid >= r.floor && r.liquid <= r.ceiling && r.ceiling <= 1000000000000
+
+func overdraft_reserve(m Mutex[VaultReserve], amount i64) i64
+    requires amount > 0 && amount <= 100000000
+{
+    with mut r := m {
+        r.liquid = r.liquid - amount
+    }
+    return 0
+}

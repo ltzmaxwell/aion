@@ -1090,7 +1090,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 	return 0
 }
 
-// qualify renames a dependency's fns (and its internal calls) to pkg.fn.
+// qualify renames a dependency's fns (and its internal calls, contracts, and invariants) to pkg.fn.
 func qualify(dep *File, pkg string) {
 	own := map[string]bool{}
 	for _, fn := range dep.Funcs {
@@ -1098,15 +1098,24 @@ func qualify(dep *File, pkg string) {
 			own[fn.Name] = true
 		}
 	}
+	qualCall := func(c *CallExpr) {
+		if own[c.Callee] {
+			c.Callee = pkg + "." + c.Callee
+		}
+	}
+	for _, sd := range dep.Structs {
+		for _, inv := range sd.Invariants {
+			walkExprCalls(inv.Expr, qualCall)
+		}
+	}
 	for _, fn := range dep.Funcs {
 		if fn.Recv == nil {
 			fn.Name = pkg + "." + fn.Name
 		}
 		fn.Imported = true
-		walkCalls(fn.Body, func(c *CallExpr) {
-			if own[c.Callee] {
-				c.Callee = pkg + "." + c.Callee
-			}
-		})
+		for _, ct := range fn.Contracts {
+			walkExprCalls(ct.Expr, qualCall)
+		}
+		walkCalls(fn.Body, qualCall)
 	}
 }

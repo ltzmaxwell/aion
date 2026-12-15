@@ -1,0 +1,78 @@
+// SPEC §9 (Phase 12B/12C/14A): Interface contracts, contracted closures, and Mutex/Chan invariants.
+package main
+
+type FeePolicy interface {
+    fee(amount i64) i64
+        requires amount > 0 && amount <= 1000000
+        ensures result >= 0 && result <= amount
+}
+
+type FlatPolicy struct {
+    bps i64
+} invariant (p) p.bps >= 0 && p.bps <= 100
+
+func (p FlatPolicy) fee(amount i64) i64
+    requires amount > 0 && amount <= 1000000
+    ensures result >= 0 && result <= amount
+{
+    if p.bps < 0 || p.bps > 100 {
+        return 0
+    }
+    return amount * p.bps / 10000
+}
+
+func compute_policy_fee(p FeePolicy, amount i64) i64
+    requires amount > 0 && amount <= 1000000
+    ensures result >= 0 && result <= amount
+{
+    return p.fee(amount)
+}
+
+func apply_bonus(f func(x i64) i64 requires x >= 0 && x <= 1000 ensures result >= x, v i64) i64
+    requires v >= 0 && v <= 1000
+    ensures result >= v
+{
+    return f(v)
+}
+
+type CounterBox struct {
+    count i64
+    limit i64
+} invariant (b) b.count >= 0 && b.limit >= 0 && b.count <= b.limit
+
+func deposit_box(m Mutex[CounterBox], delta i64) i64
+    requires delta >= 0 && delta <= 100
+    ensures result >= 0
+{
+    var out i64 = 0
+    with mut b := m {
+        if b.count <= b.limit - delta {
+            b.count = b.count + delta
+        }
+        out = b.count
+    }
+    return out
+}
+
+func roundtrip_positive_chan(ch Chan[i64] invariant (v) v > 0, msg i64) i64
+    requires msg > 0
+    ensures result > 0
+{
+    _ = chan_send(ch, msg)
+    return chan_recv(ch)
+}
+
+func main() i64 {
+    var pol FeePolicy = FlatPolicy{bps: 50}
+    f := compute_policy_fee(pol, 10000)
+    b := apply_bonus(func(y i64) i64 { return y + 5 }, f)
+    m := make(Mutex[CounterBox], CounterBox{count: 10, limit: 100})
+    after := deposit_box(m, b)
+    var ch Chan[i64] invariant (v) v > 0 = make(Chan[i64] invariant (v) v > 0, 2)
+    got := roundtrip_positive_chan(ch, after)
+    if f != 50 || b != 55 || after != 65 || got != 65 {
+        return 1
+    }
+    print_str("S09_CONTRACTS_OK")
+    return 0
+}

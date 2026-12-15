@@ -1160,45 +1160,53 @@ func (g *cgen) reachable() map[string]bool {
 	return reach
 }
 
-func walkCalls(stmts []Stmt, f func(*CallExpr)) {
-	var expr func(e Expr)
-	expr = func(e Expr) {
-		switch ex := e.(type) {
-		case *CallExpr:
-			f(ex)
-			for _, a := range ex.Args {
-				expr(a.Expr)
-			}
-		case *BinaryExpr:
-			expr(ex.Left)
-			expr(ex.Right)
-		case *UnaryExpr:
-			expr(ex.X)
-		case *IndexExpr:
-			if ex.BaseExpr != nil {
-				expr(ex.BaseExpr)
-			}
-			expr(ex.Index)
-			for _, r := range ex.Rest {
-				expr(r)
-			}
-		case *FieldExpr:
-			expr(ex.X)
-		case *SliceExpr:
-			if ex.Lo != nil {
-				expr(ex.Lo)
-			}
-			if ex.Hi != nil {
-				expr(ex.Hi)
-			}
-		case *StructLitExpr:
-			for _, fld := range ex.Fields {
-				expr(fld.Value)
-			}
-		case *FnLitExpr:
-			walkCalls(ex.Body, f)
-		}
+func walkExprCalls(e Expr, f func(*CallExpr)) {
+	if e == nil {
+		return
 	}
+	switch ex := e.(type) {
+	case *CallExpr:
+		f(ex)
+		for _, a := range ex.Args {
+			walkExprCalls(a.Expr, f)
+		}
+	case *BinaryExpr:
+		walkExprCalls(ex.Left, f)
+		walkExprCalls(ex.Right, f)
+	case *UnaryExpr:
+		walkExprCalls(ex.X, f)
+	case *IndexExpr:
+		if ex.BaseExpr != nil {
+			walkExprCalls(ex.BaseExpr, f)
+		}
+		walkExprCalls(ex.Index, f)
+		for _, r := range ex.Rest {
+			walkExprCalls(r, f)
+		}
+	case *FieldExpr:
+		walkExprCalls(ex.X, f)
+	case *SliceExpr:
+		if ex.Lo != nil {
+			walkExprCalls(ex.Lo, f)
+		}
+		if ex.Hi != nil {
+			walkExprCalls(ex.Hi, f)
+		}
+	case *StructLitExpr:
+		for _, fld := range ex.Fields {
+			walkExprCalls(fld.Value, f)
+		}
+	case *FnLitExpr:
+		walkCalls(ex.Body, f)
+	case *QuantExpr:
+		walkExprCalls(ex.Collection, f)
+		walkExprCalls(ex.Where, f)
+		walkExprCalls(ex.Body, f)
+	}
+}
+
+func walkCalls(stmts []Stmt, f func(*CallExpr)) {
+	expr := func(e Expr) { walkExprCalls(e, f) }
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *VarDeclStmt:
@@ -1248,6 +1256,9 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			}
 		case *WhileStmt:
 			expr(s.Cond)
+			for _, inv := range s.Invariants {
+				expr(inv.Expr)
+			}
 			walkCalls(s.Body, f)
 		case *RegionStmt:
 			walkCalls(s.Body, f)

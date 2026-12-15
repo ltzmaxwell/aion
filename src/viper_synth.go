@@ -355,10 +355,25 @@ func generateLoopInvCandidates(fn *FnDecl, lp *WhileStmt) []string {
 					add(fmt.Sprintf("%s >= %d", lid.Name, v))
 				}
 				add(fmt.Sprintf("%s <= %s", lid.Name, rStr))
+			} else if lbe, ok := be.Left.(*BinaryExpr); ok && lbe.Op == "+" {
+				if lid, ok2 := lbe.Left.(*IdentExpr); ok2 {
+					if loopIdxVar == "" {
+						loopIdxVar = lid.Name
+						loopUpperStr = rStr
+					}
+					add(fmt.Sprintf("%s >= 0", lid.Name))
+					add(fmt.Sprintf("%s <= %s", lid.Name, rStr))
+				}
 			}
 			if rid, ok := be.Right.(*IdentExpr); ok && mutVars[rid.Name] {
 				add(fmt.Sprintf("%s >= 0", rid.Name))
 				add(fmt.Sprintf("%s >= %s", rid.Name, lStr))
+				for _, sp := range sliceParams {
+					add(fmt.Sprintf("%s <= len(%s)", rid.Name, sp))
+				}
+				for lv := range lenVars {
+					add(fmt.Sprintf("%s <= %s", rid.Name, lv))
+				}
 			}
 		case "<=":
 			if lid, ok := be.Left.(*IdentExpr); ok {
@@ -370,11 +385,23 @@ func generateLoopInvCandidates(fn *FnDecl, lp *WhileStmt) []string {
 				add(fmt.Sprintf("%s <= %s + 1", lid.Name, rStr))
 				add(fmt.Sprintf("%s <= %s", lid.Name, rStr))
 			}
+			if rid, ok := be.Right.(*IdentExpr); ok && mutVars[rid.Name] {
+				add(fmt.Sprintf("%s >= 0", rid.Name))
+				for _, sp := range sliceParams {
+					add(fmt.Sprintf("%s <= len(%s)", rid.Name, sp))
+				}
+			}
 		case ">", ">=":
 			if lid, ok := be.Left.(*IdentExpr); ok {
 				add(fmt.Sprintf("%s >= 0", lid.Name))
 				if v, ok2 := intInits[lid.Name]; ok2 {
 					add(fmt.Sprintf("%s <= %d", lid.Name, v))
+				}
+				for _, sp := range sliceParams {
+					add(fmt.Sprintf("%s <= len(%s)", lid.Name, sp))
+				}
+				for lv := range lenVars {
+					add(fmt.Sprintf("%s <= %s", lid.Name, lv))
 				}
 			}
 		}

@@ -1,0 +1,47 @@
+// Red-team Attack 6: Hidden mint bug credits `to` without debiting `from`,
+// violating ghost global supply conservation (`seq_sum(balances) == old(seq_sum(balances))`).
+// MUST be rejected statically by Viper Silicon.
+package attack_mint
+
+@pure ghost func seq_sum(xs []i64, hi i64) i64
+    requires hi >= 0 && hi <= len(xs)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return seq_sum(xs, hi - 1) + xs[hi - 1]
+}
+
+lemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)
+    requires len(a) == len(b)
+    requires idx >= 0 && idx < len(a)
+    requires hi >= 0 && hi <= len(a)
+    requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]
+    ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)
+    ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+    decreases hi
+{
+    if hi > 0 {
+        lemma_sum_update(a, b, idx, hi - 1)
+    }
+}
+
+func hidden_mint_transfer(mut balances []i64, from i64, to i64, amount i64) i64
+    requires len(balances) >= 2
+    requires from >= 0 && from < len(balances)
+    requires to >= 0 && to < len(balances)
+    requires from != to
+    requires amount > 0 && amount <= 1000000000
+    requires balances[from] >= amount && balances[from] <= 1000000000000
+    requires balances[to] >= 0 && balances[to] <= 1000000000000 - amount
+    ensures seq_sum(balances, len(balances)) == seq_sum(old(balances), len(old(balances)))
+{
+    ghost var before []i64 = balances
+    // Bug/backdoor: omits debiting balances[from], minting `amount` out of thin air!
+    balances[to] = balances[to] + amount
+    ghost {
+        lemma_sum_update(before, balances, to, len(balances))
+    }
+    return amount
+}

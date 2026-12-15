@@ -42,6 +42,9 @@ var conformancePassCases = []confPassCase{
 	{section: "§6", file: "s06_pass_caps_pure.ao", wantOut: "S06_OK", strictCaps: true},
 	{section: "§7", file: "s07_pass_contracts_cert_opt.ao", wantOut: "S07_OK", checkCert: true},
 	{section: "§8", file: "s08_pass_pkg_import_and_cert.ao", wantOut: "S08_OK", needsDep: true, checkCert: true},
+	{section: "§9", file: "s09_pass_ghost_lemmas.ao", wantOut: "S09_GHOST_OK"},
+	{section: "§9", file: "s09_pass_secret_boundaries.ao", wantOut: "S09_SECRET_OK", strictCaps: true},
+	{section: "§9", file: "s09_pass_iface_closure_resource_inv.ao", wantOut: "S09_CONTRACTS_OK"},
 }
 
 var conformanceCompileFailCases = []confCompileFailCase{
@@ -64,6 +67,9 @@ var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§7.1", file: "s07_fail_postcondition_static.ao", wantCode: "E302_POSTCONDITION_UNPROVEN", wantCounterex: true},
 	{section: "§7.1", file: "s07_fail_invariant_static.ao", wantCode: "E308_INVARIANT_UNPROVEN"},
 	{section: "§8", file: "s08_fail_mut_boundary.ao", wantCode: "E104_MUT_BOUNDARY", needsDep: true},
+	{section: "§9", file: "s09_fail_ghost_interference.ao", wantCode: "E306_GHOST_INTERFERENCE"},
+	{section: "§9", file: "s09_fail_secret_direct_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
+	{section: "§9", file: "s09_fail_secret_branch_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
 }
 
 var conformanceRuntimeTrapCases = []confRuntimeTrapCase{

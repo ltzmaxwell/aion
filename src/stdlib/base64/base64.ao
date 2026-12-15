@@ -3,14 +3,14 @@ package base64
 // Certified RFC 4648 standard Base64 codec with contracts on live index & length helpers.
 
 func encoded_len(n i64) i64 {
-    if n <= 0 {
+    if n <= 0 || n > 6917529027641081853 {
         return 0
     }
     return ((n + 2) / 3) * 4
 }
 
 func encoded_block_len(blocks i64) i64
-    requires blocks >= 0
+    requires blocks >= 0 && blocks <= 2305843009213693951
     ensures result == blocks * 4 && result >= 0
 {
     return blocks * 4
@@ -61,7 +61,9 @@ func encode(src []u8) str {
     var out []u8 = make([]u8, 0)
     var n i64 = len(src)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n
+    {
         var b0 i64 = i64(src[i])
         var rem i64 = n - i
         if rem >= 3 {
@@ -72,6 +74,7 @@ func encode(src []u8) str {
             push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
             push(mut out, u8(val_to_b64_char((v >> 6) & 63)))
             push(mut out, u8(val_to_b64_char(v & 63)))
+            i = i + 3
         } else if rem == 2 {
             var b1 i64 = i64(src[i + 1])
             var v i64 = (b0 << 16) | (b1 << 8)
@@ -79,14 +82,15 @@ func encode(src []u8) str {
             push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
             push(mut out, u8(val_to_b64_char((v >> 6) & 63)))
             push(mut out, u8(61))
+            i = n
         } else {
             var v i64 = b0 << 16
             push(mut out, u8(val_to_b64_char((v >> 18) & 63)))
             push(mut out, u8(val_to_b64_char((v >> 12) & 63)))
             push(mut out, u8(61))
             push(mut out, u8(61))
+            i = n
         }
-        i = i + 3
     }
     return bytes_to_str(out)
 }
@@ -98,7 +102,9 @@ func decode(s str) ([]u8, bool) {
     }
     var out []u8 = make([]u8, 0)
     var i i64 = 0
-    for i < n {
+    for i <= n - 4
+        invariant i >= 0 && i <= n
+    {
         var c0 i64 = str_byte(s, i)
         var c1 i64 = str_byte(s, i + 1)
         var c2 i64 = str_byte(s, i + 2)

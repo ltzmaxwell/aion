@@ -76,10 +76,19 @@ make test
 ### Try the Standout Features
 
 ```bash
-# Flagship Case Study: AI-Authored Financial Clearing Engine vs. Go & Rust (docs/CASE_STUDY_AI_CLEARING.md)
+# Flagship Case Study 1: AI-Authored Financial Clearing Engine vs. Go & Rust (docs/CASE_STUDY_AI_CLEARING.md)
 # Verifies 4 static AI bug rejections (E302+counterexample, E301, E102, E107/E108),
 # 65/65 proven core cert + tamper check, 105 proof-opt elisions, ASan+UBSan, and Aion/Go/Rust parity:
 bash case-studies/clearing-engine/verify.sh
+
+# Flagship Case Study 2: Multi-Tenant Zero-Leak Custody Vault & AI Treasury Gateway (docs/CASE_STUDY_CUSTODY_VAULT.md)
+# Unifies ghost/lemma supply conservation, recursive Ref[AuditEntry] predicates, Liskov interfaces,
+# closure contracts, Mutex/Chan invariants, @secret non-interference, Ed25519 offline certs,
+# stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
+bash case-studies/custody-vault/verify.sh
+
+# Whole-package Tier-2 Silicon verification across 14 core stdlib packages (ZERO --viper-fn filtering):
+bash scripts/verify_stdlib_viper.sh
 
 # Full Frozen-Core Verification Gate (zero experimental/ML/Docker dependencies)
 make core-verify
@@ -146,7 +155,8 @@ make playground
 
 | Guide | Description |
 | :--- | :--- |
-| [`docs/CASE_STUDY_AI_CLEARING.md`](docs/CASE_STUDY_AI_CLEARING.md) | **Flagship Case Study:** AI-authored financial clearing engine — spec boundary, 4 compiler counterexample catches, verified `.cert.json`, and head-to-head Go/Rust comparison |
+| [`docs/CASE_STUDY_AI_CLEARING.md`](docs/CASE_STUDY_AI_CLEARING.md) | **Flagship Case Study 1:** AI-authored financial clearing engine — spec boundary, 4 compiler counterexample catches, verified `.cert.json`, and head-to-head Go/Rust comparison |
+| [`docs/CASE_STUDY_CUSTODY_VAULT.md`](docs/CASE_STUDY_CUSTODY_VAULT.md) | **Flagship Case Study 2:** Multi-tenant zero-leak custody vault & AI treasury gateway — unifying ghost/lemma conservation, recursive `Ref[T]` predicates, Liskov interfaces, closures, `Mutex`/`Chan` invariants, `@secret`, Ed25519 offline certs, `--export-smt2` (`z3 unsat`), `--export-lean`, `prove-assist`, and `--viper-opt` |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | Honest, reproducible 4-way cross-language benchmarks (`Aion` vs `Go` vs `Rust` vs `C11`) |
 | [`COMPATIBILITY.md`](COMPATIBILITY.md) | Versioning policy, platform support tiers, and pre-`v1.0` compatibility contract |
 | [`DESIGN.md`](DESIGN.md) | Core design charter, the 5 language laws, and compiler pipeline |

@@ -36,9 +36,9 @@ func test_encode_and_decode_all_widths() {
 
 func test_strict_rfc3629_validation_and_counts() {
     var msg []u8 = make([]u8, 0)
-    _ = append_rune(mut msg, 72)      // H
-    _ = append_rune(mut msg, 233)     // é
-    _ = append_rune(mut msg, 0x4E16)  // 世
+    _ = append_rune(mut msg, 72) // H
+    _ = append_rune(mut msg, 233) // é
+    _ = append_rune(mut msg, 0x4E16) // 世
     _ = append_rune(mut msg, 0x1F600) // 😀
     assert(len(msg) == 10, "byte len 1+2+3+4")
     assert(valid(msg), "valid mixed utf8")

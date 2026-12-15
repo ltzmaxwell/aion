@@ -302,6 +302,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E107_CAPABILITY_MISSING` | Checker | Ambient side-effect builtin or `extern "C"` used under `--strict-caps` / sandbox |
 | `E108_SANDBOX_CAP_DENIED` | Sandbox | Program requests a capability denied by sandbox policy |
 | `E108_KERNEL_UNSUPPORTED` | Checker *(exp)* | Unsupported construct inside `@kernel` |
+| `E109_SECRET_FLOW_LEAK` | Checker | `@secret` value flows into a public sink (`IO`/`Net`/`Dir`/return/field) or implicit branch condition |
 | `E112_THREAD_UNSAFE_CAPTURE` | Checker | Non-`Send` type (`Ref[T]`, interface, by-ref closure) crossing thread/channel/mutex boundary |
 | `E200_TYPE_ERROR` | Checker | Type mismatch, duplicate var in same block, recursive value cycle, missing `main`, unknown field/type |
 | `E205_NOT_A_TENSOR` | Checker | Indexing a non-indexable value |
@@ -313,6 +314,8 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E304_CERT_INVALID` | Certs | Malformed JSON or tampered obligations/hash in `.cert.json` |
 | `E305_CERT_UNPROVEN` | Certs | Certificate status is not `"proven"` where a proven cert is required |
 | `E306_DEP_CERT_MISSING` | Certs | Imported package has contracted functions but no `--dep-cert` was supplied |
+| `E306_CERT_SIGNATURE_INVALID` | Certs | Certificate Ed25519 signature missing, malformed, or fails `--pubkey` verification |
+| `E306_GHOST_INTERFERENCE` | Checker | `ghost` variable, `ghost` block, or `lemma` interferes with runtime values, control flow, or effects |
 | `E307_PKG_CYCLE` / `E307_PKG_INVALID` | Packages | Import cycle or invalid package directory/name |
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` |
@@ -335,7 +338,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
   - `aionc sim` (deterministic chaos simulator) and `aionc port-eval`
 
 ### §10.2 Automated Conformance Suite
-Every section `§1`–`§8` is backed by executable positive (`s0X_pass_*`), compile-time negative (`s0X_fail_*`), and runtime trap (`s0X_fail_trap_*`) tests in [`eval/conformance/`](eval/conformance/), executed automatically by [`src/conformance_test.go`](src/conformance_test.go) as part of `go test -C src -count=1 ./...` on both Linux and macOS CI:
+Every section `§1`–`§9` is backed by executable positive (`s0X_pass_*`), compile-time negative (`s0X_fail_*`), and runtime trap (`s0X_fail_trap_*`) tests in [`eval/conformance/`](eval/conformance/), executed automatically by [`src/conformance_test.go`](src/conformance_test.go) as part of `go test -C src -count=1 ./...` on both Linux and macOS CI:
 - All `pass` tests MUST produce identical stdout and exit `0` (`0` Perceus RC leaks) under default `--proof-opt`, `--no-proof-opt`, and `ASan`+`UBSan`.
 - All compile-time `fail` tests MUST fail with their exact specified `E***` error code.
 - All runtime `fail_trap` tests MUST trap cleanly with their expected message under default `--proof-opt`, `--no-proof-opt`, and `ASan`+`UBSan` with zero sanitizer violations.

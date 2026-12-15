@@ -651,6 +651,7 @@ func (g *vipergen) emitStrLitFns(buf *bytes.Buffer) {
 		fnName := g.strLits[raw]
 		fmt.Fprintf(buf, "function %s(): Seq[Int]\n", fnName)
 		fmt.Fprintf(buf, "  ensures |result| == %d\n", len(raw))
+		fmt.Fprintf(buf, "  ensures (forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))\n")
 		if len(raw) <= 16 {
 			for i := 0; i < len(raw); i++ {
 				fmt.Fprintf(buf, "  ensures result[%d] == %d\n", i, raw[i])
@@ -1001,6 +1002,12 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 			}
 			if p.Type.Name == "Slice" || p.Type.Name == "str" {
 				fmt.Fprintf(buf, "  requires inI64(|%s|)\n", inName)
+			} else if sd, ok := g.structs[p.Type.Name]; ok {
+				for _, fld := range sd.Fields {
+					if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
+						fmt.Fprintf(buf, "  requires inI64(|%s.%s|)\n", inName, viperADTField(sd.Name, fld.Name))
+					}
+				}
 			}
 		}
 	}
@@ -1038,8 +1045,8 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 			for i, rt := range fn.RetTypes {
 				rn := fmt.Sprintf("res%d", i)
 				if rt.Name == "Ref" {
-					if rsd, ok := g.structs[rt.DType]; ok && g.refUsesPredicate(rsd) {
-						fmt.Fprintf(buf, "  ensures %s != null ==> %s(%s)\n", rn, viperRefInvName(rsd.Name), rn)
+					for _, cl := range g.refReturnPermClauses(fn, rt, rn) {
+						fmt.Fprintf(buf, "  ensures %s\n", cl)
 					}
 				}
 				for _, cl := range g.valueTypeBoundsClauses(rt, rn) {
@@ -1048,8 +1055,8 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 			}
 		} else if fn.RetType.Name != "" && fn.RetType.Name != "void" {
 			if fn.RetType.Name == "Ref" {
-				if rsd, ok := g.structs[fn.RetType.DType]; ok && g.refUsesPredicate(rsd) {
-					fmt.Fprintf(buf, "  ensures res0 != null ==> %s(res0)\n", viperRefInvName(rsd.Name))
+				for _, cl := range g.refReturnPermClauses(fn, fn.RetType, "res0") {
+					fmt.Fprintf(buf, "  ensures %s\n", cl)
 				}
 			}
 			for _, cl := range g.valueTypeBoundsClauses(fn.RetType, "res0") {
@@ -1198,6 +1205,10 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 		out = append(out, fmt.Sprintf("%s(%s)", wp, expr))
 		return out
 	}
+	if t.Name == "str" {
+		out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))", expr, expr, expr))
+		return out
+	}
 	if t.Name == "Slice" {
 		if wp := viperIntWidthPred(t.DType); wp != "" {
 			out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))", expr, expr, wp, expr))
@@ -1208,6 +1219,9 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 		for _, fld := range sd.Fields {
 			if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
 				out = append(out, fmt.Sprintf("%s(%s.%s)", wp, expr, viperADTField(sd.Name, fld.Name)))
+			} else if fld.Type.Name == "str" {
+				fe := fmt.Sprintf("%s.%s", expr, viperADTField(sd.Name, fld.Name))
+				out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))", fe, fe, fe))
 			}
 		}
 		if len(sd.Invariants) > 0 {
@@ -1310,6 +1324,8 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		}
 		if s.Init == nil {
 			valExpr = g.viperDefaultVal(ty)
+		} else if _, isIface := g.ifaces[ty.Name]; isIface && initTy.Name != "" && initTy.Name != ty.Name {
+			valExpr = g.boxInterfaceVal(valExpr, initTy, ty.Name)
 		}
 		if s.Name == "_" {
 			return
@@ -1386,9 +1402,14 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		if fl, isFl := s.Value.(*FnLitExpr); isFl {
 			g.fnLitBindings[s.Name] = fl
 		}
-		valExpr, _ := g.evalExpr(buf, ind, s.Value)
+		valExpr, rhsTy := g.evalExpr(buf, ind, s.Value)
 		if s.Name == "_" {
 			return
+		}
+		if entry, ok := g.lookupVarEntry(s.Name); ok {
+			if _, isIface := g.ifaces[entry.ty.Name]; isIface && rhsTy.Name != "" && rhsTy.Name != entry.ty.Name {
+				valExpr = g.boxInterfaceVal(valExpr, rhsTy, entry.ty.Name)
+			}
 		}
 		vn := g.lookupVarVName(s.Name)
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
@@ -1441,8 +1462,11 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 				fmt.Fprintf(buf, "%sres%d := %s\n", ind, i, ev)
 			}
 		} else if s.Value != nil {
-			ev, _ := g.evalExpr(buf, ind, s.Value)
+			ev, evTy := g.evalExpr(buf, ind, s.Value)
 			if g.curFn != nil && g.curFn.RetType.Name != "" && g.curFn.RetType.Name != "void" {
+				if _, isIface := g.ifaces[g.curFn.RetType.Name]; isIface && evTy.Name != "" && evTy.Name != g.curFn.RetType.Name {
+					ev = g.boxInterfaceVal(ev, evTy, g.curFn.RetType.Name)
+				}
 				fmt.Fprintf(buf, "%sres0 := %s\n", ind, ev)
 			}
 		}
@@ -1578,6 +1602,10 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 			} else if entry.ty.Name == "Slice" {
 				if wp := viperIntWidthPred(entry.ty.DType); wp != "" {
 					fmt.Fprintf(buf, "%s  invariant (forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))\n", ind, entry.vName, entry.vName, wp, entry.vName)
+				}
+			} else if _, isStruct := g.structs[entry.ty.Name]; isStruct {
+				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			}
 		}
@@ -2489,6 +2517,10 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 			g.markVprLine(buf, "fn", ex.Span, "shift", intTy, ex)
 			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < %d // shift\n", ind, rv, rv, bits)
 		}
+		if intTy == "u8" || intTy == "u16" || intTy == "u32" || intTy == "u64" {
+			g.needWrap = true
+			return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(intTy), lv, rv), TypeRef{Name: intTy}
+		}
 		return fmt.Sprintf("aionShl(%s, %s)", lv, rv), TypeRef{Name: intTy}
 	case ">>":
 		g.needBitwise = true
@@ -2767,6 +2799,11 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 
 	evalArgs := make([]string, 0, len(callee.Params))
 	savedMutIdx := map[int]string{}
+	type refAutoDerefInfo struct {
+		refExpr string
+		sd      *StructDecl
+	}
+	refAutoDeref := map[int]refAutoDerefInfo{}
 	for i, p := range callee.Params {
 		if i < len(ex.Args) {
 			argExpr := ex.Args[i].Expr
@@ -2797,6 +2834,23 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 				}
 			}
 			av, aty := g.evalExpr(buf, ind, argExpr)
+			// Auto-deref `Ref[T]` receiver when calling a value/`mut T` method (`h.write(...)`, `h.sum32()`)!
+			if aty.Name == "Ref" && aty.DType == p.Type.Name {
+				if sd, ok := g.structs[p.Type.Name]; ok {
+					g.refStructs[sd.Name] = true
+					g.keepStructs[sd.Name] = true
+					if g.opts.CheckOverflow {
+						g.markVprLine(buf, "fn", ex.Span, "nil_ref", "", ex)
+						fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, av)
+					}
+					fExprs := make([]string, len(sd.Fields))
+					for fi, fld := range sd.Fields {
+						fExprs[fi] = fmt.Sprintf("%s.%s", av, viperHeapField(sd.Name, fld.Name))
+					}
+					refAutoDeref[i] = refAutoDerefInfo{refExpr: av, sd: sd}
+					av = fmt.Sprintf("%s(%s)", viperADTCtor(sd.Name), strings.Join(fExprs, ", "))
+				}
+			}
 			// Coerce concrete struct/Ref into interface domain if parameter expects an interface.
 			if _, isIf := g.ifaces[p.Type.Name]; isIf && aty.Name != p.Type.Name {
 				av = g.boxInterfaceVal(av, aty, p.Type.Name)
@@ -2859,6 +2913,12 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 
 	// Write back every `mut` value out-parameter to its call-site place!
 	for _, mo := range mutOuts {
+		if rd, isRef := refAutoDeref[mo.argIdx]; isRef {
+			for _, fld := range rd.sd.Fields {
+				fmt.Fprintf(buf, "%s%s.%s := %s.%s\n", ind, rd.refExpr, viperHeapField(rd.sd.Name, fld.Name), mo.tmp, viperADTField(rd.sd.Name, fld.Name))
+			}
+			continue
+		}
 		if mo.argIdx < len(ex.Args) {
 			g.emitWritebackWithSavedIdx(buf, ind, ex.Args[mo.argIdx].Expr, mo.tmp, savedMutIdx[mo.argIdx])
 		}
