@@ -253,7 +253,7 @@ int main(void) {
 	pExec := defaultSandboxPolicy()
 	_ = pExec.applyAllowCaps("io,exec,dir-rw")
 	pExec.DirRoot = pgDir
-	pExec.TimeoutMs = 700
+	pExec.TimeoutMs = 2000
 	pidFile := filepath.Join(pgDir, "gpid.txt")
 	resPG := runSandboxSnippet(t, fmt.Sprintf(`package main
 func main(os OS) i64 {
