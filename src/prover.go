@@ -456,6 +456,19 @@ func boxInfeasible(bx box, facts []cons) bool {
 	return false
 }
 
+func boxInfeasibleNIA(bx box, facts []cons) bool {
+	if boxInfeasible(bx, facts) {
+		return true
+	}
+	if hasAnyNIA(bx, facts, cons{}) {
+		nbx, nfacts := augmentNIA(bx, facts, cons{})
+		if boxInfeasible(nbx, nfacts) {
+			return true
+		}
+	}
+	return false
+}
+
 func cloneBox(b box) box {
 	r := make(box, len(b))
 	for k, v := range b {
@@ -2126,14 +2139,14 @@ func (p *prover) checkBoundsElision(node any, base string, baseExpr Expr, idxExp
 		p.elisions.recordBounds(node, false)
 		return
 	}
-	lowOK := provesRelCore(p.bx, p.facts, cons{idxLin, ">="})
+	lowOK := provesRel(p.bx, p.facts, cons{idxLin, ">="})
 	// Check idx <= len - 1  <=>  len - idx - 1 >= 0 (short-circuit if lowOK is false)
 	highOK := false
 	if lowOK {
 		if negIdx, okNeg := idxLin.safeScale(-1); okNeg {
 			if diff, okAdd := lenLin.safeAdd(negIdx); okAdd {
 				if diff1, okAdd2 := diff.safeAdd(linConst(-1)); okAdd2 {
-					highOK = provesRelCore(p.bx, p.facts, cons{diff1, ">="})
+					highOK = provesRel(p.bx, p.facts, cons{diff1, ">="})
 				}
 			}
 		}
@@ -2215,6 +2228,45 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 				addFact(p.bx, &p.facts, cons{v, ">="})
 				addFact(p.bx, &p.facts, cons{v.scale(-1).add(linConst(k)), ">="})
 				return v, true
+			}
+			return lin{}, false
+		}
+		if x.Op == ">>" {
+			// Sound non-negative right-shift: ONLY when `a >= 0` is proven and shift count `0 <= s < 64`.
+			// Negative signed right-shift stays opaque because (-1 >> 1) == -1 != (-1 / 2).
+			if s, okS := nonNegBitMask(x.Right); okS && s >= 0 && s < 64 {
+				if a, okL := p.linearizeChecked(x.Left); okL && provesRel(p.bx, p.facts, cons{a, ">="}) {
+					if a.isConst() && a.k >= 0 {
+						return linConst(a.k >> uint(s)), true
+					}
+					if s == 0 {
+						return a, true
+					}
+					if s <= 30 {
+						return linVar(registerNIAAtom("div", a, linConst(int64(1)<<uint(s)))), true
+					}
+					leftTy := p.exprIntType(x.Left)
+					if s == 63 && leftTy != "u64" {
+						return linConst(0), true
+					}
+					v := p.opaque()
+					addFact(p.bx, &p.facts, cons{v, ">="})
+					addFact(p.bx, &p.facts, cons{a.add(v.scale(-1)), ">="})
+					loA, hiA, loInf, hiInf := p.bx.rng(a)
+					if !loInf && loA >= 0 {
+						addFact(p.bx, &p.facts, cons{v.add(linConst(-(loA >> uint(s)))), ">="})
+					}
+					if !hiInf && hiA >= 0 {
+						addFact(p.bx, &p.facts, cons{linConst(hiA >> uint(s)).add(v.scale(-1)), ">="})
+					} else if leftTy == "u64" {
+						maxShifted := int64((^uint64(0)) >> uint(s))
+						addFact(p.bx, &p.facts, cons{linConst(maxShifted).add(v.scale(-1)), ">="})
+					} else if leftTy != "" {
+						maxShifted := int64(math.MaxInt64) >> uint(s)
+						addFact(p.bx, &p.facts, cons{linConst(maxShifted).add(v.scale(-1)), ">="})
+					}
+					return v, true
+				}
 			}
 			return lin{}, false
 		}
@@ -2649,7 +2701,7 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 	}
 	thenRet := true
-	if !boxInfeasible(p.bx, p.facts) {
+	if !boxInfeasibleNIA(p.bx, p.facts) {
 		thenRet = p.walkScoped(s.Then)
 		if p.diag != nil {
 			return true
@@ -2665,7 +2717,7 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 	}
 	elseRet := false
-	if boxInfeasible(p.bx, p.facts) {
+	if boxInfeasibleNIA(p.bx, p.facts) {
 		elseRet = true
 	} else if len(s.Else) > 0 {
 		elseRet = p.walkScoped(s.Else)
@@ -2742,13 +2794,21 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		for k := range atom.c {
 			atomName = k
 		}
-		// 1. Constant interval join: [min(lo1, lo2), max(hi1, hi2)], tightened by >= 0 proofs.
-		lo1, hi1, li1, hiInf1 := thenBx.rng(lt)
-		lo2, hi2, li2, hiInf2 := elseBx.rng(le)
-		if (li1 || lo1 < 0) && provesRel(thenBx, thenFacts, cons{lt, ">="}) {
+		// 1. Constant interval join: [min(lo1, lo2), max(hi1, hi2)], tightened by NIA + >= 0 proofs.
+		tbx, tf := thenBx, thenFacts
+		if hasAnyNIA(thenBx, thenFacts, cons{lt, ">="}) {
+			tbx, tf = augmentNIA(thenBx, thenFacts, cons{lt, ">="})
+		}
+		ebx, ef := elseBx, elseFacts
+		if hasAnyNIA(elseBx, elseFacts, cons{le, ">="}) {
+			ebx, ef = augmentNIA(elseBx, elseFacts, cons{le, ">="})
+		}
+		lo1, hi1, li1, hiInf1 := tbx.rng(lt)
+		lo2, hi2, li2, hiInf2 := ebx.rng(le)
+		if (li1 || lo1 < 0) && provesRelCore(tbx, tf, cons{lt, ">="}) {
 			lo1, li1 = 0, false
 		}
-		if (li2 || lo2 < 0) && provesRel(elseBx, elseFacts, cons{le, ">="}) {
+		if (li2 || lo2 < 0) && provesRelCore(ebx, ef, cons{le, ">="}) {
 			lo2, li2 = 0, false
 		}
 		iv := unbounded
@@ -3131,8 +3191,8 @@ func (p *prover) calls(e Expr) {
 		p.calls(x.Left)
 		p.calls(x.Right)
 		if (x.Op == "/" || x.Op == "%") && p.diag == nil {
-			if r, ok := p.linearizeChecked(x.Right); ok {
-				if provesRel(p.bx, p.facts, cons{r, "=="}) {
+			if r, ok := p.linearizeChecked(x.Right); ok && !(r.isConst() && r.k != 0) {
+				if provesRel(p.bx, p.facts, cons{r, "=="}) && !provesRel(p.bx, p.facts, cons{linConst(-1), ">="}) {
 					p.diag = &Diagnostic{
 						ErrorCode:     "E301_CONTRACT_VIOLATION",
 						File:          p.file,
@@ -3342,7 +3402,7 @@ func (p *prover) checkCall(x *CallExpr, callee *FnDecl) {
 		parts := []string{}
 		for _, c := range cs {
 			parts = append(parts, c.L.String()+" "+c.op+" 0")
-			if refutesRel(p.bx, p.facts, c) {
+			if refutesRel(p.bx, p.facts, c) && !provesRel(p.bx, p.facts, cons{linConst(-1), ">="}) {
 				p.diag = &Diagnostic{
 					ErrorCode:     "E301_CONTRACT_VIOLATION",
 					File:          p.file,

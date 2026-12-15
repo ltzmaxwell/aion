@@ -243,7 +243,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 				if aNonNeg && bPos {
 					addUnique(cons{vAt, ">="})
 					addUnique(cons{at.Right.add(linConst(-1)).add(vAt.scale(-1)), ">="}) // mod(A,B) <= B - 1
-					addUnique(cons{at.Left.add(vAt.scale(-1)), ">="})                   // mod(A,B) <= A
+					addUnique(cons{at.Left.add(vAt.scale(-1)), ">="})                    // mod(A,B) <= A
 				}
 			case "div":
 				aNonNeg := provesRelCore(nbx, nfacts, cons{at.Left, ">="})
@@ -272,6 +272,80 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						}
 						if !hiAInf && hiA >= 0 {
 							addUnique(cons{linConst(hiA / K).add(vAt.scale(-1)), ">="})
+						}
+						// Scaled constant division theorem over Z:
+						// If A = sum(c_i * x_i) + k0 >= 0 with every c_i > 0 and x_i >= 0, and K > 0:
+						//   - Upper bound: m_i = ceil(c_i / K) = (c_i - 1)/K + 1 satisfies m_i * K >= c_i,
+						//     so div(A, K) <= sum(m_i * x_i) + max(0, k0 / K).
+						//     In particular, (amount * 25) / 10000 <= amount and (amount * 25 + 9999) / 10000 <= amount.
+						//   - Lower bound (when k0 >= 0): floor(c_i / K) * K <= c_i,
+						//     so div(A, K) >= sum((c_i / K) * x_i) + k0 / K.
+						if len(at.Left.c) >= 1 {
+							allPosNonNeg := true
+							for v, coeff := range at.Left.c {
+								if coeff <= 0 || !provesRelCore(nbx, nfacts, cons{linVar(v), ">="}) {
+									allPosNonNeg = false
+									break
+								}
+							}
+							if allPosNonNeg {
+								ub := lin{c: make(map[string]int64, len(at.Left.c))}
+								for v, coeff := range at.Left.c {
+									ub.c[v] = (coeff-1)/K + 1
+								}
+								if at.Left.k > 0 {
+									ub.k = at.Left.k / K
+								}
+								addUnique(cons{ub.add(vAt.scale(-1)), ">="})
+								if at.Left.k >= 0 {
+									lb := lin{c: map[string]int64{}, k: at.Left.k / K}
+									hasVar := false
+									for v, coeff := range at.Left.c {
+										if mLo := coeff / K; mLo > 0 {
+											lb.c[v] = mLo
+											hasVar = true
+										}
+									}
+									if hasVar {
+										addUnique(cons{vAt.add(lb.scale(-1)), ">="})
+									}
+								}
+							}
+						}
+						// Product-numerator constant division: div(A * B, K) with A >= 0, B >= 0, K > 0.
+						// If B <= hiB (finite, >= 0), then A*B <= hiB*A, so div(A*B, K) <= ceil(hiB/K) * A.
+						// Handles variable basis points like `(amt * bps) / 10000 <= amt` when `bps <= 1000`.
+						if len(at.Left.c) == 1 && at.Left.k == 0 {
+							for v, coeff := range at.Left.c {
+								if coeff != 1 {
+									continue
+								}
+								mulAt, okM := lookupNIAAtom(v)
+								if !okM || mulAt.Kind != "mul" {
+									continue
+								}
+								aNN := provesRelCore(nbx, nfacts, cons{mulAt.Left, ">="})
+								bNN := provesRelCore(nbx, nfacts, cons{mulAt.Right, ">="})
+								if !aNN || !bNN {
+									continue
+								}
+								_, hiML, _, hiMLInf := nbx.rng(mulAt.Left)
+								_, hiMR, _, hiMRInf := nbx.rng(mulAt.Right)
+								if !hiMRInf && hiMR >= 0 {
+									if hiMR == 0 {
+										addUnique(cons{vAt, "=="})
+									} else if sc, ok := mulAt.Left.safeScale((hiMR-1)/K + 1); ok {
+										addUnique(cons{sc.add(vAt.scale(-1)), ">="})
+									}
+								}
+								if !hiMLInf && hiML >= 0 {
+									if hiML == 0 {
+										addUnique(cons{vAt, "=="})
+									} else if sc, ok := mulAt.Right.safeScale((hiML-1)/K + 1); ok {
+										addUnique(cons{sc.add(vAt.scale(-1)), ">="})
+									}
+								}
+							}
 						}
 					} else {
 						// Non-constant divisor B >= 1: link via product atom P = div(A,B) * B

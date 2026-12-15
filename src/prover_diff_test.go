@@ -184,7 +184,7 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 
 		nStmts := 2 + rng.Intn(4)
 		for s := 0; s < nStmts; s++ {
-			switch rng.Intn(19) {
+			switch rng.Intn(20) {
 			case 0: // slice reassignment via call
 				fmt.Fprintf(&fb, "\txs = mk_slice(%d)\n", rng.Intn(5))
 			case 1: // struct field slice reassignment
@@ -309,6 +309,18 @@ func genDiffBodies(seed int64, nFuncs int) []string {
 					fmt.Fprintf(&fb, "\tif x >= -1000 && x <= 1000 {\n\t\tc_%d := safe_nonneg(x)\n\t\ty = (c_%d + 5) / (c_%d + 1)\n\t}\n", s, s, s)
 				} else {
 					fmt.Fprintf(&fb, "\tx = sum_slice_inv(xs)\n")
+				}
+			case 19: // bitmask, right-shift (both masked non-neg and raw signed), scaled div, and if-join NIA
+				switch rng.Intn(3) {
+				case 0:
+					sh := []int{0, 1, 2, 16, 32, 63}[rng.Intn(6)]
+					fmt.Fprintf(&fb, "\tm_%d := y & 4095\n\tvar s_%d i64 = (m_%d >> %d) %% 4\n\tif s_%d == x {\n\t\ts_%d = (s_%d + 1) %% 4\n\t}\n\tx = s_%d\n", s, s, s, sh, s, s, s, s)
+				case 1:
+					// Raw possibly-negative signed shift must NEVER falsely elide OOB checks.
+					sh := []int{1, 2, 31}[rng.Intn(3)]
+					fmt.Fprintf(&fb, "\tx = (y >> %d) %% 4\n", sh)
+				case 2:
+					fmt.Fprintf(&fb, "\tif x >= 0 && x <= 100000 {\n\t\ty = (x * 25 + %d) / 10000\n\t\tx = x - y\n\t}\n", []int{0, 9999, 10000}[rng.Intn(3)])
 				}
 			}
 		}
