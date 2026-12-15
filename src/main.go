@@ -871,7 +871,7 @@ func main() {
 	case "emit-gno":
 		out, err := emitGnoWithOptions(f, GnoEmitOptions{
 			OnlyFns:   gpCfg.OnlyFns,
-			ForVerify: len(gpCfg.OnlyFns) > 0,
+			ForVerify: false,
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

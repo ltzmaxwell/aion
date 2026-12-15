@@ -68,17 +68,34 @@ type Vault struct {
 	limit   int64
 }
 
+func _aion_add_i64(a, b int64) int64 {
+	if (b &gt; 0 &amp;&amp; a &gt; 9223372036854775807-b) || (b &lt; 0 &amp;&amp; a &lt; -9223372036854775808-b) {
+		panic(&quot;integer overflow&quot;)
+	}
+	return a + b
+}
+
 // @ preserves v != nil &amp;&amp; owns(v.balance) &amp;&amp; owns(v.limit)
 // @ requires v.balance &gt;= 0 &amp;&amp; amt &gt;= 0 &amp;&amp; v.balance + amt &lt;= v.limit
 // @ ensures result &gt;= 0 &amp;&amp; result &lt;= v.limit
 func deposit(v *Vault, amt int64) int64 {
-	v.balance = v.balance + amt
-	return v.balance
+	if !(v.balance &gt;= 0 &amp;&amp; amt &gt;= 0 &amp;&amp; _aion_add_i64(v.balance, amt) &lt;= v.limit) {
+		panic(&quot;precondition failed&quot;)
+	}
+	v.balance = _aion_add_i64(v.balance, amt)
+	var _res_1 int64 = v.balance
+	if !(_res_1 &gt;= 0 &amp;&amp; _res_1 &lt;= v.limit) {
+		panic(&quot;postcondition failed&quot;)
+	}
+	return _res_1
 }
 
 // @ preserves v != nil &amp;&amp; reads(v.balance) &amp;&amp; reads(v.limit)
 // @ requires v.balance &gt;= 0 &amp;&amp; amt &gt;= 0
 func can_withdraw(v *Vault, amt int64) int64 {
+	if !(v.balance &gt;= 0 &amp;&amp; amt &gt;= 0) {
+		panic(&quot;precondition failed&quot;)
+	}
 	if v.balance &gt;= amt {
 		return 1
 	}
