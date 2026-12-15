@@ -1,0 +1,148 @@
+package main
+
+// Benchmark 01: Multi-Account Financial Clearing Engine with Contracts + Proof-Opt
+// Deterministic 200 batches x N txs per batch + per-batch receipt buffer inside `region`.
+
+type Account struct {
+    balance i64
+    nonce i64
+}
+
+type Receipt struct {
+    from_id i64
+    to_id i64
+    amount i64
+    fee i64
+}
+
+func calc_fee(amt i64, bps i64) i64
+    requires amt >= 0 && amt <= 100000000
+    requires bps >= 0 && bps <= 1000
+    ensures result >= 0 && result <= amt
+{
+    return (amt * bps) / 10000
+}
+
+func run_clearing(n_batches i64, txs_per_batch i64, clk Clock) (i64, i64, i64)
+    requires n_batches >= 1 && n_batches <= 1000
+    requires txs_per_batch >= 1 && txs_per_batch <= 200000
+{
+    var n_accts i64 = 4096
+    var accts []Account = make([]Account, n_accts)
+    var i i64 = 0
+    for i < n_accts
+        invariant i >= 0 && i <= n_accts
+    {
+        accts[i] = Account{balance: 1000000000, nonce: 0}
+        i = i + 1
+    }
+
+    var latencies []i64 = make([]i64, n_batches)
+    var rng u64 = u64(0x9e3779b97f4a7c15)
+    var total_fees i64 = 0
+    var b i64 = 0
+    for b < n_batches
+        invariant b >= 0 && b <= n_batches
+    {
+        t0 := clk.now_ms()
+        region batch_arena {
+            var receipts []Receipt = make([]Receipt, txs_per_batch)
+            var t i64 = 0
+            for t < txs_per_batch
+                invariant t >= 0 && t <= txs_per_batch
+            {
+                // SplitMix64 step (identical across Aion/Go/Rust/C)
+                rng = wrap_add(rng, u64(0x9e3779b97f4a7c15))
+                var z u64 = rng
+                z = wrap_mul(z ^ (z >> u64(30)), u64(0xbf58476d1ce4e5b9))
+                z = wrap_mul(z ^ (z >> u64(27)), u64(0x94d049bb133111eb))
+                z = z ^ (z >> u64(31))
+
+                var src i64 = i64(z & u64(4095))
+                var dst i64 = i64((z >> u64(12)) & u64(4095))
+                if src == dst {
+                    dst = (dst + 1) & 4095
+                }
+                var amt i64 = i64((z >> u64(24)) & u64(1023)) + 1
+                var fee i64 = calc_fee(amt, 25)
+                var debit i64 = amt + fee
+
+                var a_src Account = accts[src]
+                if a_src.balance >= debit {
+                    a_src.balance = a_src.balance - debit
+                    a_src.nonce = a_src.nonce + 1
+                    accts[src] = a_src
+
+                    var a_dst Account = accts[dst]
+                    a_dst.balance = a_dst.balance + amt
+                    accts[dst] = a_dst
+
+                    total_fees = total_fees + fee
+                    receipts[t] = Receipt{from_id: src, to_id: dst, amount: amt, fee: fee}
+                }
+                t = t + 1
+            }
+            // Fold receipts so the buffer cannot be dead-code eliminated
+            var rsum i64 = 0
+            var k i64 = 0
+            for k < txs_per_batch
+                invariant k >= 0 && k <= txs_per_batch
+            {
+                rsum = wrap_add(rsum, receipts[k].fee)
+                k = k + 1
+            }
+            if rsum < 0 {
+                total_fees = total_fees + 0
+            }
+        }
+        t1 := clk.now_ms()
+        latencies[b] = t1 - t0
+        b = b + 1
+    }
+
+    // Insertion-sort latencies for P50/P99
+    var si i64 = 1
+    for si < n_batches
+        invariant si >= 1 && si <= n_batches
+    {
+        var key i64 = latencies[si]
+        var sj i64 = si - 1
+        for sj >= 0 && latencies[sj] > key {
+            latencies[sj + 1] = latencies[sj]
+            sj = sj - 1
+        }
+        latencies[sj + 1] = key
+        si = si + 1
+    }
+
+    var checksum i64 = total_fees
+    var ci i64 = 0
+    for ci < n_accts
+        invariant ci >= 0 && ci <= n_accts
+    {
+        checksum = wrap_add(checksum, wrap_mul(accts[ci].balance, ci + 1))
+        checksum = wrap_add(checksum, accts[ci].nonce)
+        ci = ci + 1
+    }
+    var p50 i64 = latencies[n_batches / 2]
+    var p99_idx i64 = (n_batches * 99) / 100
+    if p99_idx >= n_batches {
+        p99_idx = n_batches - 1
+    }
+    var p99 i64 = latencies[p99_idx]
+    return checksum, p50, p99
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    clk := o.clock()
+    var n_batches i64 = 100
+    var txs_per_batch i64 = 50000
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        n_batches = 20
+        txs_per_batch = 1000
+    }
+    ck, p50, p99 := run_clearing(n_batches, txs_per_batch, clk)
+    _ = out.println("CHECKSUM=" + i64_to_str(ck) + " P50_MS=" + i64_to_str(p50) + " P99_MS=" + i64_to_str(p99))
+    return 0
+}

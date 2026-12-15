@@ -1,0 +1,52 @@
+package main
+
+// Benchmark 04: Hot Numeric & Checked-Bounds Loop (Proof-Guided Check Elision Showcase)
+// Every inner-loop bounds check, checked arithmetic op, and loop invariant is proven
+// statically and elided by default (`--proof-opt`), with zero `unsafe`.
+
+func weighted_sum(data []u8, n i64) i64
+    requires n >= 0 && n <= len(data) && n <= 16384
+    ensures result >= 0
+{
+    var i i64 = 0
+    var acc i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant acc >= 0 && acc <= i * 765
+    {
+        var b u8 = data[i]
+        var v i64 = i64(b)
+        acc = acc + v * 3
+        i = i + 1
+    }
+    return acc
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    var n i64 = 8192
+    var passes i64 = 20000 // 163.84M inner iterations
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        passes = 200
+    }
+    var data []u8 = make([]u8, n)
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        data[i] = u8((i * 131 + 17) & 255)
+        i = i + 1
+    }
+    var total i64 = 0
+    var p i64 = 0
+    for p < passes
+        invariant p >= 0 && p <= passes
+    {
+        var idx i64 = p & 8191
+        data[idx] = u8((i64(data[idx]) + 1) & 255)
+        total = wrap_add(total, weighted_sum(data, n))
+        p = p + 1
+    }
+    _ = out.println("CHECKSUM=" + i64_to_str(total))
+    return 0
+}

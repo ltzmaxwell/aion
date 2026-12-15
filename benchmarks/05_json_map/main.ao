@@ -1,0 +1,83 @@
+package main
+
+// Benchmark 05: Deterministic Sorted-Key Map Updates & Canonical JSON Serialization
+// Compares Aion's built-in sorted Map[str, i64] vs Go map+sort vs Rust BTreeMap vs C sorted array.
+
+func fnv1a_str(s str) i64 {
+    var h u64 = u64(1469598103934665603)
+    var i i64 = 0
+    var n i64 = len(s)
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        h = wrap_mul(h ^ u64(str_byte(s, i)), u64(1099511628211))
+        i = i + 1
+    }
+    return i64(h)
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    var rounds i64 = 12000
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        rounds = 300
+    }
+    var keys []str = make([]str, 16)
+    keys[0] = "acct_09"
+    keys[1] = "acct_02"
+    keys[2] = "acct_15"
+    keys[3] = "acct_00"
+    keys[4] = "acct_11"
+    keys[5] = "acct_04"
+    keys[6] = "acct_13"
+    keys[7] = "acct_06"
+    keys[8] = "acct_01"
+    keys[9] = "acct_14"
+    keys[10] = "acct_07"
+    keys[11] = "acct_03"
+    keys[12] = "acct_12"
+    keys[13] = "acct_05"
+    keys[14] = "acct_10"
+    keys[15] = "acct_08"
+
+    var m Map[str, i64] = make(Map[str, i64])
+    var i i64 = 0
+    for i < 16
+        invariant i >= 0 && i <= 16
+    {
+        map_set(mut m, keys[i], (i + 1) * 100)
+        i = i + 1
+    }
+
+    var checksum i64 = 0
+    var r i64 = 0
+    for r < rounds
+        invariant r >= 0 && r <= rounds
+    {
+        var k str = keys[r & 15]
+        var cur i64 = map_get(m, k)
+        map_set(mut m, k, cur + (r & 31) + 1)
+        if (r & 15) == 15 {
+            region ser_arena {
+                ks := map_keys(m)
+                var s str = "{"
+                var j i64 = 0
+                for j < len(ks)
+                    invariant j >= 0 && j <= len(ks)
+                {
+                    if j > 0 {
+                        s = s + ","
+                    }
+                    var kj str = ks[j]
+                    s = s + "\"" + kj + "\":" + i64_to_str(map_get(m, kj))
+                    j = j + 1
+                }
+                s = s + "}"
+                checksum = wrap_add(checksum, fnv1a_str(s))
+            }
+        }
+        r = r + 1
+    }
+    _ = out.println("CHECKSUM=" + i64_to_str(checksum))
+    return 0
+}
