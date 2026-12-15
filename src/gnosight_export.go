@@ -75,10 +75,11 @@ type GnoSightResult struct {
 }
 
 type GnoSightAttestation struct {
-	CertHash     string `json:"cert_hash"`
-	SignerPubKey string `json:"signer_pubkey,omitempty"`
-	Signature    string `json:"signature,omitempty"`
-	Verified     bool   `json:"verified"`
+	CertHash      string `json:"cert_hash"`
+	SignerPubKey  string `json:"signer_pubkey,omitempty"`
+	Signature     string `json:"signature,omitempty"`
+	SignedPayload string `json:"signed_payload,omitempty"`
+	Verified      bool   `json:"verified"`
 }
 
 type GnoSightExportOpts struct {
@@ -308,10 +309,16 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 			Vacuity:        vac,
 		},
 		Attestation: &GnoSightAttestation{
-			CertHash:     c.CertHash,
-			SignerPubKey: c.SignerPubKey,
-			Signature:    c.Signature,
-			Verified:     sigVerified,
+			CertHash:      c.CertHash,
+			SignerPubKey:  c.SignerPubKey,
+			Signature:     c.Signature,
+			SignedPayload: func() string {
+				if sigVerified {
+					return string(certSignPayload(c))
+				}
+				return ""
+			}(),
+			Verified: sigVerified,
 		},
 	}, nil
 }
