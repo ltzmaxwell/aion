@@ -2483,8 +2483,8 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		p.bx, p.facts, p.env = thenBx, thenFacts, thenEnv
 		return false
 	}
-	p.bx, p.facts, p.env = origBx, origFacts, origEnv
-	// Sound interval join for variables assigned in either branch.
+	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	// Sound interval + delta + relational join for variables assigned in either branch.
 	mod := map[string]bool{}
 	collectAssigned(s.Then, mod)
 	collectAssigned(s.Else, mod)
@@ -2518,37 +2518,149 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		modNames = append(modNames, v)
 	}
 	sort.Strings(modNames)
+	// Collect unmodified keys in origEnv for sound relational join across branches.
+	unmodKeys := make([]string, 0, len(origEnv))
+	for uk := range origEnv {
+		if modExpanded[uk] || strings.HasPrefix(uk, "old:") {
+			continue
+		}
+		if strings.HasPrefix(uk, "len(") && strings.HasSuffix(uk, ")") {
+			inner := uk[4 : len(uk)-1]
+			if modExpanded[inner] {
+				continue
+			}
+		}
+		unmodKeys = append(unmodKeys, uk)
+	}
+	sort.Strings(unmodKeys)
+
+	joinVarBounds := func(atom lin, lt, le lin, origVal lin, hasOrig bool, checkRel bool) {
+		var atomName string
+		for k := range atom.c {
+			atomName = k
+		}
+		// 1. Constant interval join: [min(lo1, lo2), max(hi1, hi2)], tightened by >= 0 proofs.
+		lo1, hi1, li1, hiInf1 := thenBx.rng(lt)
+		lo2, hi2, li2, hiInf2 := elseBx.rng(le)
+		if (li1 || lo1 < 0) && provesRel(thenBx, thenFacts, cons{lt, ">="}) {
+			lo1, li1 = 0, false
+		}
+		if (li2 || lo2 < 0) && provesRel(elseBx, elseFacts, cons{le, ">="}) {
+			lo2, li2 = 0, false
+		}
+		iv := unbounded
+		if !li1 && !li2 {
+			lo := lo1
+			if lo2 < lo {
+				lo = lo2
+			}
+			iv.lo, iv.loInf = lo, false
+		}
+		if !hiInf1 && !hiInf2 {
+			hi := hi1
+			if hi2 > hi {
+				hi = hi2
+			}
+			iv.hi, iv.hiInf = hi, false
+		}
+		if !iv.loInf || !iv.hiInf {
+			p.bx[atomName] = iv
+			if !iv.loInf {
+				addFact(p.bx, &p.facts, cons{atom.add(linConst(-iv.lo)), ">="})
+			}
+			if !iv.hiInf {
+				addFact(p.bx, &p.facts, cons{linConst(iv.hi).add(atom.scale(-1)), ">="})
+			}
+		}
+		// 2. Delta join against pre-if value: origVal + min(dLo) <= atom <= origVal + max(dHi).
+		if hasOrig {
+			dt := lt.add(origVal.scale(-1))
+			de := le.add(origVal.scale(-1))
+			dLo1, dHi1, dli1, dhi1 := thenBx.rng(dt)
+			dLo2, dHi2, dli2, dhi2 := elseBx.rng(de)
+			if (dli1 || dLo1 < 0) && provesRelCore(thenBx, thenFacts, cons{dt, ">="}) {
+				dLo1, dli1 = 0, false
+			}
+			if (dli2 || dLo2 < 0) && provesRelCore(elseBx, elseFacts, cons{de, ">="}) {
+				dLo2, dli2 = 0, false
+			}
+			if (dhi1 || dHi1 > 0) && provesRelCore(thenBx, thenFacts, cons{dt.scale(-1), ">="}) {
+				dHi1, dhi1 = 0, false
+			}
+			if (dhi2 || dHi2 > 0) && provesRelCore(elseBx, elseFacts, cons{de.scale(-1), ">="}) {
+				dHi2, dhi2 = 0, false
+			}
+			if !dli1 && !dli2 {
+				dMin := dLo1
+				if dLo2 < dMin {
+					dMin = dLo2
+				}
+				addFact(p.bx, &p.facts, cons{atom.add(origVal.scale(-1)).add(linConst(-dMin)), ">="})
+			}
+			if !dhi1 && !dhi2 {
+				dMax := dHi1
+				if dHi2 > dMax {
+					dMax = dHi2
+				}
+				addFact(p.bx, &p.facts, cons{origVal.add(linConst(dMax)).add(atom.scale(-1)), ">="})
+			}
+		}
+		// 3. Relational join against unmodified variables u in origEnv (v <= u, v < u, v >= u, v > u).
+		if checkRel && len(unmodKeys) <= 24 {
+			for _, uk := range unmodKeys {
+				u := origEnv[uk]
+				if linEqual(lt, u) && linEqual(le, u) {
+					addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)), "=="})
+					continue
+				}
+				if provesRel(thenBx, thenFacts, cons{u.add(lt.scale(-1)), ">="}) &&
+					provesRel(elseBx, elseFacts, cons{u.add(le.scale(-1)), ">="}) {
+					if provesRel(thenBx, thenFacts, cons{u.add(lt.scale(-1)).add(linConst(-1)), ">="}) &&
+						provesRel(elseBx, elseFacts, cons{u.add(le.scale(-1)).add(linConst(-1)), ">="}) {
+						addFact(p.bx, &p.facts, cons{u.add(atom.scale(-1)).add(linConst(-1)), ">="})
+					} else {
+						addFact(p.bx, &p.facts, cons{u.add(atom.scale(-1)), ">="})
+					}
+				}
+				if provesRel(thenBx, thenFacts, cons{lt.add(u.scale(-1)), ">="}) &&
+					provesRel(elseBx, elseFacts, cons{le.add(u.scale(-1)), ">="}) {
+					if provesRel(thenBx, thenFacts, cons{lt.add(u.scale(-1)).add(linConst(-1)), ">="}) &&
+						provesRel(elseBx, elseFacts, cons{le.add(u.scale(-1)).add(linConst(-1)), ">="}) {
+						addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)).add(linConst(-1)), ">="})
+					} else {
+						addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)), ">="})
+					}
+				}
+			}
+		}
+	}
+
 	for _, v := range modNames {
 		atom := p.opaque()
 		p.env[v] = atom
-		p.havocVarLen(v)
+		origVal, hasOrig := origEnv[v]
 		lt, okT := thenEnv[v]
 		le, okE := elseEnv[v]
 		if okT && okE {
-			lo1, hi1, li1, hiInf1 := thenBx.rng(lt)
-			lo2, hi2, li2, hiInf2 := elseBx.rng(le)
-			var atomName string
-			for k := range atom.c {
-				atomName = k
+			joinVarBounds(atom, lt, le, origVal, hasOrig, true)
+		}
+		// Join slice/str length if tracked, preserving unchanged or bounded lengths across branches.
+		lk := "len(" + v + ")"
+		if origL, hasOrigL := origEnv[lk]; hasOrigL {
+			ltL, okTL := thenEnv[lk]
+			leL, okEL := elseEnv[lk]
+			if okTL && okEL && linEqual(ltL, origL) && linEqual(leL, origL) {
+				p.env[lk] = origL
+			} else if okTL && okEL {
+				latom := p.opaque()
+				p.env[lk] = latom
+				addFact(p.bx, &p.facts, cons{latom, ">="})
+				joinVarBounds(latom, ltL, leL, origL, true, false)
+			} else {
+				p.havocVarLen(v)
 			}
-			iv := unbounded
-			if !li1 && !li2 {
-				lo := lo1
-				if lo2 < lo {
-					lo = lo2
-				}
-				iv.lo, iv.loInf = lo, false
-			}
-			if !hiInf1 && !hiInf2 {
-				hi := hi1
-				if hi2 > hi {
-					hi = hi2
-				}
-				iv.hi, iv.hiInf = hi, false
-			}
-			if !iv.loInf || !iv.hiInf {
-				p.bx[atomName] = iv
-			}
+		} else {
+			p.havocVarLen(v)
 		}
 	}
 	return false
