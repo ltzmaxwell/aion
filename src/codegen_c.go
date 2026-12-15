@@ -120,15 +120,30 @@ static inline void* aion_xrealloc(void* ptr, size_t bytes) {
     return p;
 }
 
+static AION_NOINLINE_COLD AionArenaChunk* aion_arena_grow(AionArenaChunk* cur, size_t need) {
+    size_t cap = cur->cap < 262144U ? cur->cap * 2U : 262144U;
+    if (cap < need) cap = need;
+    AionArenaChunk* nc = (AionArenaChunk*)aion_xmalloc(sizeof(AionArenaChunk) + cap);
+    nc->live_refs = 1;
+    nc->used = 0;
+    nc->cap = cap;
+    nc->prev = cur;
+    aion_cur_arena = nc;
+    return nc;
+}
+
 static inline void* aion_rc_alloc(int64_t bytes) {
-    if (bytes < 0 || (uint64_t)bytes > (uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader)) {
+    if (AION_UNLIKELY(bytes < 0 || (uint64_t)bytes > (uint64_t)INT64_MAX - (uint64_t)sizeof(AionRcHeader))) {
         aion_fail("allocation size overflow");
     }
     aion_mem_track_add(bytes + (int64_t)sizeof(AionRcHeader));
     AionRcHeader* h = NULL;
     AionArenaChunk* ac = aion_cur_arena;
     size_t need = (sizeof(AionRcHeader) + (size_t)bytes + 15U) & ~(size_t)15U;
-    if (ac != NULL && need <= 2048U && ac->used + need <= ac->cap) {
+    if (ac != NULL && need <= 4096U) {
+        if (AION_UNLIKELY(ac->used + need > ac->cap)) {
+            ac = aion_arena_grow(ac, need);
+        }
         h = (AionRcHeader*)((uint8_t*)(ac + 1) + ac->used);
         ac->used += need;
         h->arena = ac;
@@ -319,29 +334,40 @@ typedef struct {
 } AionDropItem;
 
 static _Thread_local int aion_drop_active = 0;
+static _Thread_local AionDropItem aion_drop_fast[256];
 static _Thread_local AionDropItem* aion_drop_q = NULL;
 static _Thread_local size_t aion_drop_len = 0;
 static _Thread_local size_t aion_drop_cap = 0;
 
 static void aion_drop_run(void* ptr, void (*fn)(void*)) {
     if (aion_drop_active) {
-        if (aion_drop_len >= aion_drop_cap) {
-            size_t nc = aion_drop_cap ? aion_drop_cap * 2 : 64;
+        if (AION_LIKELY(aion_drop_len < 256U)) {
+            aion_drop_fast[aion_drop_len].ptr = ptr;
+            aion_drop_fast[aion_drop_len].fn = fn;
+            aion_drop_len++;
+            return;
+        }
+        size_t spill_idx = aion_drop_len - 256U;
+        if (spill_idx >= aion_drop_cap) {
+            size_t nc = aion_drop_cap ? aion_drop_cap * 2U : 256U;
             aion_drop_q = (AionDropItem*)aion_xrealloc(aion_drop_q, nc * sizeof(AionDropItem));
             aion_drop_cap = nc;
         }
-        aion_drop_q[aion_drop_len].ptr = ptr;
-        aion_drop_q[aion_drop_len].fn = fn;
+        aion_drop_q[spill_idx].ptr = ptr;
+        aion_drop_q[spill_idx].fn = fn;
         aion_drop_len++;
         return;
     }
     aion_drop_active = 1;
     fn(ptr);
     while (aion_drop_len > 0) {
-        AionDropItem it = aion_drop_q[--aion_drop_len];
+        aion_drop_len--;
+        AionDropItem it = AION_LIKELY(aion_drop_len < 256U)
+            ? aion_drop_fast[aion_drop_len]
+            : aion_drop_q[aion_drop_len - 256U];
         it.fn(it.ptr);
     }
-    if (aion_drop_q != NULL) {
+    if (AION_UNLIKELY(aion_drop_q != NULL)) {
         free(aion_drop_q);
         aion_drop_q = NULL;
         aion_drop_cap = 0;
@@ -474,28 +500,34 @@ static inline uint64_t aion_f32_to_u64(float x) {
 }
 
 typedef struct {
-    AionArenaChunk* chunk;
+    AionArenaChunk* saved_prev;
+    int active;
 } AionArena;
 
 static inline AionArena aion_arena_enter(void) {
     const size_t cap = 4096U;
+    AionArenaChunk* prev = aion_cur_arena;
     AionArenaChunk* c = (AionArenaChunk*)aion_xmalloc(sizeof(AionArenaChunk) + cap);
     c->live_refs = 1;
     c->used = 0;
     c->cap = cap;
-    c->prev = aion_cur_arena;
+    c->prev = prev;
     aion_cur_arena = c;
     AionArena a;
-    a.chunk = c;
+    a.saved_prev = prev;
+    a.active = 1;
     return a;
 }
 
 static inline void aion_arena_exit(AionArena* a) {
-    if (a->chunk != NULL) {
-        AionArenaChunk* c = a->chunk;
-        a->chunk = NULL;
-        aion_cur_arena = c->prev;
-        aion_arena_chunk_release(c);
+    if (a->active) {
+        a->active = 0;
+        AionArenaChunk* stop = a->saved_prev;
+        while (aion_cur_arena != stop && aion_cur_arena != NULL) {
+            AionArenaChunk* c = aion_cur_arena;
+            aion_cur_arena = c->prev;
+            aion_arena_chunk_release(c);
+        }
     }
 }
 
@@ -910,7 +942,7 @@ func genC(f *File) (string, error) {
 		fmt.Fprintf(&out, "static inline void AionSlice_%s_inc(AionSlice_%s s);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static inline void AionSlice_%s_dec(AionSlice_%s s);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "static inline void aion_ref_%s_inc(AionStruct_%s* p);\n", sd.Name, sd.Name)
-		fmt.Fprintf(&out, "static void aion_ref_%s_dec(AionStruct_%s* p);\n", sd.Name, sd.Name)
+		fmt.Fprintf(&out, "static inline void aion_ref_%s_dec(AionStruct_%s* p);\n", sd.Name, sd.Name)
 		fmt.Fprintf(&out, "AION_DEFINE_SLICE(AionSlice_Ref_%s, AionStruct_%s*, NULL, aion_ref_%s_inc(_e), aion_ref_%s_dec(_e))\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	}
 	for _, ed := range concreteEnums {
@@ -1686,7 +1718,7 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "    aion_struct_%s_inc(init);\n    *p = init;\n    return p;\n}\n", sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_inc(AionStruct_%s* p) {\n    if (p != NULL) aion_rc_inc(p);\n}\n", sd.Name, sd.Name)
 	fmt.Fprintf(out, "static void aion_ref_%s_destroy(void* _raw) {\n    AionStruct_%s* p = (AionStruct_%s*)_raw;\n    aion_struct_%s_dec(*p);\n    aion_rc_free_header(p);\n}\n", sd.Name, sd.Name, sd.Name, sd.Name)
-	fmt.Fprintf(out, "static void aion_ref_%s_dec(AionStruct_%s* p) {\n", sd.Name, sd.Name)
+	fmt.Fprintf(out, "static inline void aion_ref_%s_dec(AionStruct_%s* p) {\n", sd.Name, sd.Name)
 	fmt.Fprintf(out, "    if (p != NULL && aion_rc_dec_check(p)) {\n        aion_drop_run((void*)p, aion_ref_%s_destroy);\n    }\n}\n", sd.Name)
 	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionStruct_%s, ((AionStruct_%s){0}), aion_struct_%s_inc(_e), aion_struct_%s_dec(_e))\n\n", sd.Name, sd.Name, sd.Name, sd.Name, sd.Name)
 }
@@ -2062,7 +2094,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.flushPre(indent)
 			if g.isManagedRC(ty) {
 				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), s.Name, cv)
-				fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(s.Name, ty))
+				if !g.takeOwnedTemp(cv, ty) {
+					fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(s.Name, ty))
+				}
 				sc := g.scopes[len(g.scopes)-1]
 				sc.ownedRC = append(sc.ownedRC, rcTemp{name: s.Name, ty: ty})
 			} else {
@@ -2668,7 +2702,9 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	g.flushPre(indent + "    ")
 	if g.isManagedRC(retTy) {
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), cv)
-		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc("_ret", retTy))
+		if !g.takeOwnedTemp(cv, retTy) {
+			fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc("_ret", retTy))
+		}
 	} else {
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), cv)
 	}
@@ -3912,13 +3948,28 @@ func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
 	if fn.ExternABI != "" || len(args) != len(fn.Params) {
 		return false
 	}
+	hasMutOrIndirect := false
 	for _, p := range fn.Params {
 		pt := g.paramValTy(p)
-		if strings.HasPrefix(pt, "ref:") || strings.HasPrefix(pt, "structptr:") || isMutHandleParam(p, pt) {
-			return true
+		if strings.HasPrefix(pt, "ref:") || strings.HasPrefix(pt, "structptr:") ||
+			strings.HasPrefix(pt, "fn:") || strings.HasPrefix(pt, "iface:") ||
+			strings.HasPrefix(pt, "chan:") || strings.HasPrefix(pt, "mutex:") ||
+			isMutHandleParam(p, pt) || p.Mode == ModeMut {
+			hasMutOrIndirect = true
+			break
 		}
+	}
+	if hasMutOrIndirect {
+		return true
+	}
+	// Read-only callee with no mut/ref/closure/iface parameters: a plain owned local
+	// slice/str/map variable in the caller frame cannot be overwritten during the call.
+	for i, p := range fn.Params {
+		pt := g.paramValTy(p)
 		if g.isManagedRC(pt) {
-			return true
+			if !g.isStableLocalRCArg(args[i].Expr, pt) {
+				return true
+			}
 		}
 	}
 	return false
