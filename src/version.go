@@ -8,7 +8,7 @@ import (
 
 // Build metadata injected via -ldflags in src/Makefile and release workflows.
 var (
-	aionVersion   = "v0.9.0-dev"
+	aionVersion   = "v0.8.0-dev"
 	aionGitCommit = "dev"
 	aionBuildDate = "unknown"
 )

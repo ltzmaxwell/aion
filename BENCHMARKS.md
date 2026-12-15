@@ -1,4 +1,4 @@
-# Aion Benchmarks (`v0.9-core`)
+# Aion Benchmarks (`v0.8-core`)
 
 > **Policy:** Every number below was measured live from reproducible sources in [`benchmarks/`](benchmarks/) via [`scripts/bench_compare.py`](scripts/bench_compare.py). Every target is verified to emit the **exact same deterministic `CHECKSUM`** on every run, and every Aion binary passes both Perceus exit leak detection (`aion_live_allocs == 0`) and `clang -fsanitize=address,undefined` (`--smoke`).
 
