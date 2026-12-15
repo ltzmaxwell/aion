@@ -129,7 +129,7 @@ jobs:
           path: ~/.aion/solver/viperserver.jar
           key: aion-viperserver-v26.08-v1
 
-      - name: Build aionc & setup zero-Docker native ViperServer daemon
+      - name: Build aionc & setup zero-Docker native ViperServer JAR
         run: |
           make aionc
           if [ -n "${JAVA_HOME_21_X64:-}" ] && [ -x "${JAVA_HOME_21_X64}/bin/java" ]; then
@@ -137,13 +137,14 @@ jobs:
             export AION_JAVA="${JAVA_HOME_21_X64}/bin/java"
           fi
           ./bin/aionc viper-setup --download
-          ./bin/aionc viper-daemon start
           ./bin/aionc viper-doctor | tee /tmp/viper-doctor.txt
           grep -q "Summary: READY (zero-Docker native" /tmp/viper-doctor.txt
 
       - name: Run native Viper proofs, verify-cert --viper & SARIF export
         run: |
           mkdir -p /tmp/viper-ci
+          trap './bin/aionc viper-daemon stop || true' EXIT
+          ./bin/aionc viper-daemon start
           ./bin/aionc check --viper --viper-incremental --viper-sarif /tmp/viper-ci/ex14.sarif --emit-cert /tmp/viper-ci/ex14.cert.json examples/14_gnoprove.ao
           ./bin/aionc verify-cert --viper examples/14_gnoprove.ao /tmp/viper-ci/ex14.cert.json
           ./bin/aionc check --viper --viper-incremental --viper-sarif /tmp/viper-ci/ex40.sarif --emit-cert /tmp/viper-ci/ex40.cert.json examples/40_viper_native.ao

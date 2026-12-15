@@ -86,6 +86,7 @@ type vipergen struct {
 	needDomains    map[string]bool
 	needDefaultFns map[string]bool
 	needMakeSeq    map[string]makeSeqSpec
+	needSeqSet     map[string]string // tag -> Viper elem type
 	needMapDel     map[string]mapHelperSpec
 	needMapKeys    map[string]mapHelperSpec
 	strLits        map[string]string // raw string -> helper fn name
@@ -156,6 +157,7 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 		needDomains:     map[string]bool{},
 		needDefaultFns:  map[string]bool{},
 		needMakeSeq:     map[string]makeSeqSpec{},
+		needSeqSet:      map[string]string{},
 		needMapDel:      map[string]mapHelperSpec{},
 		needMapKeys:     map[string]mapHelperSpec{},
 		strLits:         map[string]string{},
@@ -240,9 +242,10 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 	// Close transitive type refs discovered during emission (structs/enums referenced by fields/variants).
 	g.closeTypeRefs()
 
-	// Emit ADTs, struct invariant functions, Ref heap fields/predicates, pure spec functions, string lits, stubs.
+	// Emit ADTs, struct invariant functions, direct Seq update helpers, Ref heap fields/predicates, pure spec functions, string lits, stubs.
 	var declBuf bytes.Buffer
 	g.emitEnumsAndStructs(&declBuf)
+	g.emitSeqSetHelpers(&declBuf)
 	g.emitRefHeapDecls(&declBuf)
 	g.emitPureSpecFns(&declBuf)
 	g.emitStrLitFns(&declBuf)
@@ -1450,7 +1453,8 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds\n", ind, idxExpr, idxExpr, entry.vName)
 		}
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
-		fmt.Fprintf(buf, "%s%s := %s[%s := %s]\n", ind, entry.vName, entry.vName, idxExpr, valExpr)
+		setFn := g.ensureSeqSetHelper(entry.ty)
+		fmt.Fprintf(buf, "%s%s := %s(%s, %s, %s)\n", ind, entry.vName, setFn, entry.vName, idxExpr, valExpr)
 
 	case *ReturnStmt:
 		if len(s.Values) > 0 {
@@ -2071,12 +2075,23 @@ func (g *vipergen) emitWritebackWithSavedIdx(buf *bytes.Buffer, ind string, plac
 			idxV, _ = g.evalExpr(buf, ind, p.Index)
 		}
 		if p.BaseExpr != nil {
-			baseExpr, _ := g.evalExpr(buf, ind, p.BaseExpr)
-			updated := fmt.Sprintf("(%s[%s := %s])", baseExpr, idxV, newVal)
+			baseExpr, baseTy := g.evalExpr(buf, ind, p.BaseExpr)
+			var updated string
+			if baseTy.Name == "Map" {
+				updated = fmt.Sprintf("(%s[%s := %s])", baseExpr, idxV, newVal)
+			} else {
+				setFn := g.ensureSeqSetHelper(baseTy)
+				updated = fmt.Sprintf("%s(%s, %s, %s)", setFn, baseExpr, idxV, newVal)
+			}
 			g.emitWritebackWithSavedIdx(buf, ind, p.BaseExpr, updated, "")
 		} else if p.Base != "" {
-			vn := g.lookupVarVName(p.Base)
-			fmt.Fprintf(buf, "%s%s := %s[%s := %s]\n", ind, vn, vn, idxV, newVal)
+			if entry, ok := g.lookupVarEntry(p.Base); ok && entry.ty.Name != "Map" {
+				setFn := g.ensureSeqSetHelper(entry.ty)
+				fmt.Fprintf(buf, "%s%s := %s(%s, %s, %s)\n", ind, entry.vName, setFn, entry.vName, idxV, newVal)
+			} else {
+				vn := g.lookupVarVName(p.Base)
+				fmt.Fprintf(buf, "%s%s := %s[%s := %s]\n", ind, vn, vn, idxV, newVal)
+			}
 		}
 	}
 }
@@ -3215,6 +3230,44 @@ func (g *vipergen) specQuantExpr(q *QuantExpr) string {
 	} else {
 		g.quantTypes[q.KeyVar] = TypeRef{Name: "i64"}
 	}
+
+	// Matching-loop elimination for shifted sequence quantifiers (e.g. `xs[a] <= xs[a + 1]`):
+	// Emitting `{ xs[a] }` when the body also contains `xs[a + 1]` creates an unbounded SMT
+	// E-matching loop (`xs[a] -> xs[a+1] -> xs[a+2] -> ...`) that OOMs Z3 4.13/4.16.
+	// Rewriting to the logically equivalent two-binder form:
+	//   `forall a, __adj_a :: { xs[a], xs[__adj_a] } (__adj_a == a + c && W) ==> P[a+c / __adj_a]`
+	// keeps triggers arithmetic-free and 100% loop-free across all Z3 versions.
+	if q.Kind == "forall" && vTy == "Int" {
+		if delta, loopBases, ok := g.detectShiftedQuantLoop(q.KeyVar, q.Body, q.Where); ok {
+			adjAion := "__adj_" + q.KeyVar
+			adjVpr := "__adj_" + kv
+			g.quantSubst[adjAion] = adjVpr
+			g.quantTypes[adjAion] = TypeRef{Name: "i64"}
+			rwBody := rewriteShiftedQuantExpr(q.Body, q.KeyVar, delta, adjAion)
+			var rwWhere Expr
+			if q.Where != nil {
+				rwWhere = rewriteShiftedQuantExpr(q.Where, q.KeyVar, delta, adjAion)
+			}
+			var trigGroups []string
+			for _, b := range loopBases {
+				trigGroups = append(trigGroups, fmt.Sprintf("{ %s[%s], %s[%s] }", b, kv, b, adjVpr))
+			}
+			trigStr := strings.Join(trigGroups, " ") + " "
+			var adjGuard string
+			if delta > 0 {
+				adjGuard = fmt.Sprintf("((%s) == (((%s) + (%d))))", adjVpr, kv, delta)
+			} else {
+				adjGuard = fmt.Sprintf("((%s) == (((%s) - (%d))))", adjVpr, kv, -delta)
+			}
+			body := g.specExpr(rwBody)
+			if rwWhere != nil {
+				w := g.specExpr(rwWhere)
+				return fmt.Sprintf("(forall %s: Int, %s: Int :: %s((%s) && (%s)) ==> (%s))", kv, adjVpr, trigStr, adjGuard, w, body)
+			}
+			return fmt.Sprintf("(forall %s: Int, %s: Int :: %s(%s) ==> (%s))", kv, adjVpr, trigStr, adjGuard, body)
+		}
+	}
+
 	trigs := g.findViperQuantTriggers(q.KeyVar, q.Body, q.Where)
 	trigStr := ""
 	if len(trigs) > 0 {
@@ -3233,6 +3286,177 @@ func (g *vipergen) specQuantExpr(q *QuantExpr) string {
 		out = fmt.Sprintf("(%s %s: %s :: %s(%s))", q.Kind, kv, vTy, trigStr, body)
 	}
 	return out
+}
+
+func matchQuantVarOffset(e Expr, aionVar string) (int64, bool) {
+	be, ok := e.(*BinaryExpr)
+	if !ok {
+		return 0, false
+	}
+	switch be.Op {
+	case "+":
+		if id, ok := be.Left.(*IdentExpr); ok && id.Name == aionVar {
+			if lit, ok := be.Right.(*IntLitExpr); ok && lit.Val != 0 {
+				return lit.Val, true
+			}
+		}
+		if id, ok := be.Right.(*IdentExpr); ok && id.Name == aionVar {
+			if lit, ok := be.Left.(*IntLitExpr); ok && lit.Val != 0 {
+				return lit.Val, true
+			}
+		}
+	case "-":
+		if id, ok := be.Left.(*IdentExpr); ok && id.Name == aionVar {
+			if lit, ok := be.Right.(*IntLitExpr); ok && lit.Val != 0 {
+				return -lit.Val, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func (g *vipergen) detectShiftedQuantLoop(aionVar string, exprs ...Expr) (int64, []string, bool) {
+	directBases := map[string]bool{}
+	shiftedBases := map[string]map[int64]bool{}
+	var baseOrder []string
+	seenOrder := map[string]bool{}
+
+	var walk func(e Expr)
+	walk = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch x := e.(type) {
+		case *IndexExpr:
+			var baseStr string
+			var baseTy TypeRef
+			if x.BaseExpr != nil {
+				baseStr = g.specExpr(x.BaseExpr)
+				baseTy = g.inferSpecExprType(x.BaseExpr)
+			} else {
+				baseStr = g.specExpr(&IdentExpr{Name: x.Base})
+				baseTy = g.inferSpecExprType(&IdentExpr{Name: x.Base})
+			}
+			if baseStr != "" && baseTy.Name != "Map" {
+				if id, ok := x.Index.(*IdentExpr); ok && id.Name == aionVar {
+					directBases[baseStr] = true
+					if !seenOrder[baseStr] {
+						seenOrder[baseStr] = true
+						baseOrder = append(baseOrder, baseStr)
+					}
+				} else if d, ok := matchQuantVarOffset(x.Index, aionVar); ok {
+					if shiftedBases[baseStr] == nil {
+						shiftedBases[baseStr] = map[int64]bool{}
+					}
+					shiftedBases[baseStr][d] = true
+				}
+			}
+			walk(x.BaseExpr)
+			walk(x.Index)
+		case *BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *UnaryExpr:
+			walk(x.X)
+		case *FieldExpr:
+			walk(x.X)
+		case *CallExpr:
+			for _, a := range x.Args {
+				walk(a.Expr)
+			}
+		}
+	}
+	for _, e := range exprs {
+		walk(e)
+	}
+
+	var foundDelta int64
+	hasDelta := false
+	var loopBases []string
+	for _, b := range baseOrder {
+		if !directBases[b] || len(shiftedBases[b]) == 0 {
+			continue
+		}
+		for d := range shiftedBases[b] {
+			if !hasDelta {
+				foundDelta = d
+				hasDelta = true
+			} else if d != foundDelta {
+				// Multiple distinct shifts in one quantifier — leave untouched.
+				return 0, nil, false
+			}
+		}
+		loopBases = append(loopBases, b)
+	}
+	if !hasDelta || len(loopBases) == 0 {
+		return 0, nil, false
+	}
+	return foundDelta, loopBases, true
+}
+
+func rewriteShiftedQuantExpr(e Expr, aionVar string, delta int64, adjName string) Expr {
+	if e == nil {
+		return nil
+	}
+	if d, ok := matchQuantVarOffset(e, aionVar); ok && d == delta {
+		return &IdentExpr{Name: adjName}
+	}
+	switch x := e.(type) {
+	case *BinaryExpr:
+		nl := rewriteShiftedQuantExpr(x.Left, aionVar, delta, adjName)
+		nr := rewriteShiftedQuantExpr(x.Right, aionVar, delta, adjName)
+		if nl == x.Left && nr == x.Right {
+			return x
+		}
+		cp := *x
+		cp.Left = nl
+		cp.Right = nr
+		return &cp
+	case *UnaryExpr:
+		nx := rewriteShiftedQuantExpr(x.X, aionVar, delta, adjName)
+		if nx == x.X {
+			return x
+		}
+		cp := *x
+		cp.X = nx
+		return &cp
+	case *FieldExpr:
+		nx := rewriteShiftedQuantExpr(x.X, aionVar, delta, adjName)
+		if nx == x.X {
+			return x
+		}
+		cp := *x
+		cp.X = nx
+		return &cp
+	case *IndexExpr:
+		nb := rewriteShiftedQuantExpr(x.BaseExpr, aionVar, delta, adjName)
+		ni := rewriteShiftedQuantExpr(x.Index, aionVar, delta, adjName)
+		if nb == x.BaseExpr && ni == x.Index {
+			return x
+		}
+		cp := *x
+		cp.BaseExpr = nb
+		cp.Index = ni
+		return &cp
+	case *CallExpr:
+		changed := false
+		args := make([]CallArg, len(x.Args))
+		for i, a := range x.Args {
+			ne := rewriteShiftedQuantExpr(a.Expr, aionVar, delta, adjName)
+			if ne != a.Expr {
+				changed = true
+			}
+			args[i] = a
+			args[i].Expr = ne
+		}
+		if !changed {
+			return x
+		}
+		cp := *x
+		cp.Args = args
+		return &cp
+	}
+	return e
 }
 
 func (g *vipergen) findViperQuantTriggers(aionVar string, exprs ...Expr) []string {
