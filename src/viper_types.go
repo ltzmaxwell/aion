@@ -615,7 +615,36 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("    forall i: Int :: { fFromInt(i) }\n")
 		buf.WriteString("      -9007199254740992 <= i && i <= 9007199254740992 ==> fToInt(fFromInt(i)) == i\n")
 		buf.WriteString("  }\n")
+		buf.WriteString("  function fToU64Raw(fval: Flt): Int\n")
+		buf.WriteString("  axiom fltToU64Bounds {\n")
+		buf.WriteString("    forall x: Flt :: { fToU64Raw(x) } 0 <= fToU64Raw(x) && fToU64Raw(x) <= 18446744073709551615\n")
+		buf.WriteString("  }\n")
+		buf.WriteString("  axiom fltToU64RoundTrip {\n")
+		buf.WriteString("    forall i: Int :: { fFromInt(i) }\n")
+		buf.WriteString("      (0 <= i && i <= 9007199254740992 ==> fToU64Raw(fFromInt(i)) == i) &&\n")
+		buf.WriteString("      (-9007199254740992 <= i && i < 0 ==> fToU64Raw(fFromInt(i)) == 0)\n")
+		buf.WriteString("  }\n")
 		buf.WriteString("}\n\n")
+		buf.WriteString("function fToI8(x: Flt): Int ensures inI8(result) { inI8(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToI16(x: Flt): Int ensures inI16(result) { inI16(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToI32(x: Flt): Int ensures inI32(result) { inI32(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToI64(x: Flt): Int ensures inI64(result) { inI64(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToU8(x: Flt): Int ensures inU8(result) { inU8(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToU16(x: Flt): Int ensures inU16(result) { inU16(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToU32(x: Flt): Int ensures inU32(result) { inU32(fToInt(x)) ? fToInt(x) : 0 }\n")
+		buf.WriteString("function fToU64(x: Flt): Int ensures inU64(result) { fToU64Raw(x) }\n\n")
+	}
+
+	if g.needCap {
+		buf.WriteString("// === Slice Capacity (cap(xs) >= len(xs), never falsely equal to len(xs)) ===\n")
+		buf.WriteString("function aionCap(n: Int): Int\n")
+		buf.WriteString("  requires n >= 0\n")
+		buf.WriteString("  ensures result >= n && inI64(result)\n\n")
+	}
+
+	if g.needOpaqueSpec {
+		buf.WriteString("// === Opaque Uninterpreted Spec Predicate (fail-closed fallback for unsupported spec exprs) ===\n")
+		buf.WriteString("function __aion_opaque_bool(id: Int): Bool\n\n")
 	}
 
 	// Abstract domains for capabilities, interfaces, concurrency handles, closures, tensors.

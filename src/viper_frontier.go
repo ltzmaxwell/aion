@@ -371,7 +371,9 @@ func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, 
 
 // recordClosureArgChecks registers Viper contract-refinement proof obligations whenever a closure
 // literal (`FnLitExpr`) or named function is passed to a parameter whose Func type declares `FnContracts`.
-func (g *vipergen) recordClosureArgChecks(callee *FnDecl, ex *CallExpr) {
+// Fails closed by emitting `assert false` if an unverified Func value (e.g. from a struct field or
+// uncontracted local variable) is coerced into a contracted Func parameter.
+func (g *vipergen) recordClosureArgChecks(buf *bytes.Buffer, ind string, callee *FnDecl, ex *CallExpr) {
 	if callee == nil {
 		return
 	}
@@ -395,7 +397,9 @@ func (g *vipergen) recordClosureArgChecks(callee *FnDecl, ex *CallExpr) {
 				lit:     fl,
 				paramTy: pt,
 			})
-		} else if id, ok := a.Expr.(*IdentExpr); ok {
+			continue
+		}
+		if id, ok := a.Expr.(*IdentExpr); ok {
 			if fl, okLit := g.fnLitBindings[id.Name]; okLit {
 				g.closureChecks = append(g.closureChecks, viperClosureCheck{
 					name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
@@ -404,7 +408,9 @@ func (g *vipergen) recordClosureArgChecks(callee *FnDecl, ex *CallExpr) {
 					lit:     fl,
 					paramTy: pt,
 				})
-			} else if targetFn, okFn := g.funcs[id.Name]; okFn {
+				continue
+			}
+			if targetFn, okFn := g.funcs[id.Name]; okFn {
 				g.closureChecks = append(g.closureChecks, viperClosureCheck{
 					name:     fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
 					span:     a.Span,
@@ -412,7 +418,48 @@ func (g *vipergen) recordClosureArgChecks(callee *FnDecl, ex *CallExpr) {
 					targetFn: targetFn,
 					paramTy:  pt,
 				})
+				continue
 			}
+			if entry, okE := g.lookupVarEntry(id.Name); okE && entry.ty.Name == "Func" && len(entry.ty.FnContracts) == len(pt.FnContracts) && len(pt.FnContracts) > 0 {
+				sameContracts := len(entry.ty.FnParamNames) == len(pt.FnParamNames)
+				if sameContracts {
+					for pi := range pt.FnParamNames {
+						if entry.ty.FnParamNames[pi] != pt.FnParamNames[pi] {
+							sameContracts = false
+							break
+						}
+					}
+				}
+				if sameContracts {
+					savedSub := g.quantSubst
+					savedInSpec := g.inSpec
+					sub := map[string]string{"result": "result"}
+					for _, pn := range pt.FnParamNames {
+						if pn != "" {
+							sub[pn] = pn
+						}
+					}
+					g.quantSubst = sub
+					g.inSpec = true
+					for ci := range pt.FnContracts {
+						if entry.ty.FnContracts[ci].Kind != pt.FnContracts[ci].Kind ||
+							g.specExpr(entry.ty.FnContracts[ci].Expr) != g.specExpr(pt.FnContracts[ci].Expr) {
+							sameContracts = false
+							break
+						}
+					}
+					g.quantSubst = savedSub
+					g.inSpec = savedInSpec
+				}
+				if sameContracts {
+					continue
+				}
+			}
+		}
+		// Unverified coercion from uncontracted Func (e.g. struct field, helper return, or reassigned closure).
+		if buf != nil {
+			g.markVprLine(buf, "fn", a.Span, "requires", "", a.Expr)
+			fmt.Fprintf(buf, "%sassert false // unverified coercion to contracted Func parameter %q of %s\n", ind, callee.Params[i].Name, callee.Name)
 		}
 	}
 }
