@@ -676,21 +676,16 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 		activeSandboxPolicy = prevPolicy
 	}()
 
-	// Pre-parse and reject non-std/* imports under sandbox confinement before running synthesis.
+	// Pre-parse and enforce strict sandbox stdlib-only import confinement before running synthesis.
 	if pf, pd := parseFile(aoPath, code); pd != nil {
 		return map[string]any{"ok": false, "stage": "parse", "diagnostic": pd}
 	} else {
 		for _, imp := range pf.Imports {
-			if !strings.HasPrefix(imp.Path, "std/") {
+			if _, sd := resolveSandboxImportDir(aoPath, imp); sd != nil {
 				return map[string]any{
-					"ok":    false,
-					"stage": "check",
-					"diagnostic": &Diagnostic{
-						ErrorCode: "E108_SANDBOX_CAP_DENIED",
-						File:      aoPath,
-						Span:      imp.Span,
-						Message:   fmt.Sprintf("sandbox policy denies non-stdlib import %q", imp.Path),
-					},
+					"ok":         false,
+					"stage":      "check",
+					"diagnostic": sd,
 				}
 			}
 		}

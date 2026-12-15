@@ -46,15 +46,9 @@ func runInitCLI(args []string) int {
 	baseName := sanitizeInitModuleSegment(filepath.Base(absDir))
 	if modName == "" {
 		modName = "example.com/" + baseName
-	}
-
-	// Refuse to overwrite an existing project.
-	for _, guard := range []string{"aion.mod", "main.ao"} {
-		p := filepath.Join(absDir, guard)
-		if _, err := os.Stat(p); err == nil {
-			fmt.Fprintf(os.Stderr, "aionc init: %s already exists (refusing to overwrite existing project)\n", p)
-			return 1
-		}
+	} else if err := validateModPath(modName); err != nil {
+		fmt.Fprintf(os.Stderr, "aionc init: %v\n", err)
+		return 1
 	}
 
 	files := map[string]string{
@@ -153,14 +147,57 @@ jobs:
 		"README.md": fmt.Sprintf("# %s\n\nVerified Aion project scaffolded by `aionc init`.\n\n## Quick Start\n\n```bash\n# 1. Static proof + capability audit (0 ambient authority in core/)\naionc check --strict-caps --report ./core\n\n# 2. Run unit tests (enforces 0 Perceus RC leaks)\naionc test --strict-caps ./core\n\n# 3. Compile & run fast dev build\naionc run --dev main.ao\n\n# 4. Generate ready-to-paste Claude Code / Cursor MCP sandbox config\naionc mcp-sandbox --dir-ro . --dev --print-config\n```\n", baseName),
 	}
 
-	for rel, body := range files {
+	// Refuse to overwrite any existing scaffold target file or follow any symlink in target paths.
+	fileOrder := []string{
+		"aion.mod",
+		"core/vault.ao",
+		"core/vault_test.ao",
+		"main.ao",
+		".github/workflows/aion-ci.yml",
+		"README.md",
+	}
+	for _, relDir := range []string{"core", ".github", ".github/workflows"} {
+		dp := filepath.Join(absDir, filepath.FromSlash(relDir))
+		if st, lerr := os.Lstat(dp); lerr == nil {
+			if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+				fmt.Fprintf(os.Stderr, "aionc init: %s already exists as non-directory/symlink (refusing to traverse or overwrite)\n", dp)
+				return 1
+			}
+		} else if !os.IsNotExist(lerr) {
+			fmt.Fprintf(os.Stderr, "aionc init: %v\n", lerr)
+			return 1
+		}
+	}
+	for _, rel := range fileOrder {
+		full := filepath.Join(absDir, filepath.FromSlash(rel))
+		if _, lerr := os.Lstat(full); lerr == nil {
+			fmt.Fprintf(os.Stderr, "aionc init: %s already exists (refusing to overwrite existing file)\n", full)
+			return 1
+		} else if !os.IsNotExist(lerr) {
+			fmt.Fprintf(os.Stderr, "aionc init: %v\n", lerr)
+			return 1
+		}
+	}
+
+	for _, rel := range fileOrder {
+		body := files[rel]
 		full := filepath.Join(absDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+		f, err := os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if _, werr := f.WriteString(body); werr != nil {
+			_ = f.Close()
+			fmt.Fprintln(os.Stderr, werr)
+			return 1
+		}
+		if cerr := f.Close(); cerr != nil {
+			fmt.Fprintln(os.Stderr, cerr)
 			return 1
 		}
 	}

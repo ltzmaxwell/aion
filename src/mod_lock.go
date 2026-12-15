@@ -75,6 +75,56 @@ func validateGitRef(ref string) error {
 	return nil
 }
 
+func validateGitURL(rawURL string) error {
+	if rawURL == "" {
+		return nil
+	}
+	if strings.HasPrefix(rawURL, "-") || strings.ContainsAny(rawURL, "\x00\r\n\t ") {
+		return fmt.Errorf("E309_LOCK_MISMATCH: invalid git URL %q", rawURL)
+	}
+	return nil
+}
+
+// resolveLockedPkgDir safely resolves impPath beneath cachedDir for module modPath,
+// rejecting path traversal, non-prefix paths, and escapes outside cachedDir.
+func resolveLockedPkgDir(cachedDir, modPath, impPath string) (string, error) {
+	if impPath == "" || strings.ContainsAny(impPath, "\x00\r\n\t \\") {
+		return "", fmt.Errorf("E309_LOCK_MISMATCH: invalid locked import path %q", impPath)
+	}
+	if impPath != modPath && !strings.HasPrefix(impPath, modPath+"/") {
+		return "", fmt.Errorf("E309_LOCK_MISMATCH: locked import path %q is outside module %q", impPath, modPath)
+	}
+	pkgDir := cachedDir
+	if impPath != modPath {
+		rel := strings.TrimPrefix(impPath, modPath+"/")
+		for _, seg := range strings.Split(rel, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				return "", fmt.Errorf("E309_LOCK_MISMATCH: path traversal segment %q in import path %q", seg, impPath)
+			}
+		}
+		pkgDir = filepath.Join(cachedDir, filepath.FromSlash(rel))
+	}
+	absRoot, err := filepath.Abs(cachedDir)
+	if err != nil {
+		return "", err
+	}
+	absPkg, err := filepath.Abs(pkgDir)
+	if err != nil {
+		return "", err
+	}
+	if !isPathWithinRoot(absRoot, absPkg) {
+		return "", fmt.Errorf("E309_LOCK_MISMATCH: locked package path %q escapes module root %q", impPath, modPath)
+	}
+	if realRoot, err1 := filepath.EvalSymlinks(absRoot); err1 == nil {
+		if realPkg, err2 := filepath.EvalSymlinks(absPkg); err2 == nil {
+			if !isPathWithinRoot(realRoot, realPkg) {
+				return "", fmt.Errorf("E309_LOCK_MISMATCH: locked package symlink %q escapes module root %q", impPath, modPath)
+			}
+		}
+	}
+	return pkgDir, nil
+}
+
 func resolveGitURL(modRoot, modPath, explicitURL string) (string, error) {
 	u := strings.TrimSpace(explicitURL)
 	if u == "" {
@@ -284,11 +334,11 @@ func resolveLockedImportDir(mod *AionMod, impPath string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if impPath == dep.Module {
-		return cachedDir, true
+	pkgDir, err := resolveLockedPkgDir(cachedDir, dep.Module, impPath)
+	if err != nil {
+		return "", false
 	}
-	rel := strings.TrimPrefix(impPath, dep.Module+"/")
-	return filepath.Join(cachedDir, filepath.FromSlash(rel)), true
+	return pkgDir, true
 }
 
 // fetchGitModule clones a Git repository into the content-addressed cache at the exact commit
@@ -471,12 +521,19 @@ func certifyModulePackages(modDir, modPath, certCacheDir string) ([]LockedPackag
 	return locked, nil
 }
 
+var verifyingLockRoots = map[string]bool{}
+
 // verifyAionLock checks that `aion.lock` matches `aion.mod` requires, every cached module
 // exists and matches its pinned `tree_hash`, and every locked package source/cert hash matches.
 func verifyAionLock(mod *AionMod) error {
 	if mod == nil {
 		return nil
 	}
+	if verifyingLockRoots[mod.Root] {
+		return nil
+	}
+	verifyingLockRoots[mod.Root] = true
+	defer delete(verifyingLockRoots, mod.Root)
 	lk, exists, err := loadAionLock(mod.Root)
 	if err != nil {
 		return err
@@ -528,10 +585,12 @@ func verifyAionLock(mod *AionMod) error {
 			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %q tree_hash mismatch (expected %s, got %s)", dep.Module, dep.TreeHash, gotTree)
 		}
 		for _, lp := range dep.Packages {
-			pkgDir := cachedDir
-			if lp.ImportPath != dep.Module {
-				rel := strings.TrimPrefix(lp.ImportPath, dep.Module+"/")
-				pkgDir = filepath.Join(cachedDir, filepath.FromSlash(rel))
+			if lp.Status != "proven" {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q has non-proven status %q", lp.ImportPath, lp.Status)
+			}
+			pkgDir, perr := resolveLockedPkgDir(cachedDir, dep.Module, lp.ImportPath)
+			if perr != nil {
+				return perr
 			}
 			f, srcHash, diag := loadPackage(pkgDir)
 			if diag != nil {
@@ -545,9 +604,51 @@ func verifyAionLock(mod *AionMod) error {
 				short = short[:16]
 			}
 			cp := filepath.Join(certCacheDir, f.Package+"_"+short+".cert.json")
+			verifiedCert := false
 			if certs, cerr := loadCerts([]string{cp}); cerr == nil {
-				if c, ok := certs[f.Package]; ok && c.CertHash != lp.CertHash {
-					return fmt.Errorf("E309_LOCK_MISMATCH: cached cert hash for %q does not match aion.lock (%s != %s)", lp.ImportPath, c.CertHash, lp.CertHash)
+				if c, ok := certs[f.Package]; ok {
+					exp := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
+					if c.Prover != proverID || c.CertHash != exp.CertHash || c.FileHash != srcHash || c.Status != "proven" || exp.Status != "proven" {
+						return fmt.Errorf("E309_LOCK_MISMATCH: cached cert for %q failed integrity check", lp.ImportPath)
+					}
+					if c.CertHash != lp.CertHash {
+						return fmt.Errorf("E309_LOCK_MISMATCH: cached cert hash for %q does not match aion.lock (%s != %s)", lp.ImportPath, c.CertHash, lp.CertHash)
+					}
+					verifiedCert = true
+				}
+			}
+			if !verifiedCert {
+				// Re-prove locked package live when local `.aion/certs` cache is absent so
+				// deleting the cache can never bypass `cert_hash` verification.
+				depCerts, clean, d, aerr := autoProveDepsWithCache(pkgDir, nil, "")
+				if aerr != nil {
+					return fmt.Errorf("E309_LOCK_MISMATCH: failed to verify locked package %q: %v", lp.ImportPath, aerr)
+				}
+				if d != nil {
+					clean()
+					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q deps failed: %s", lp.ImportPath, d.Message)
+				}
+				u, ld, lerr := loadUnit(pkgDir, depCerts)
+				clean()
+				if lerr != nil {
+					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %v", lp.ImportPath, lerr)
+				}
+				if ld != nil {
+					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %s", lp.ImportPath, ld.Message)
+				}
+				if cd := checkFile(u.File); cd != nil {
+					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q check failed: %s", lp.ImportPath, cd.Message)
+				}
+				obs, pd := proveFile(u.File)
+				if pd != nil {
+					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q prove failed: %s", lp.ImportPath, pd.Message)
+				}
+				liveCert := certFor(u, obs)
+				if liveCert.Status != "proven" {
+					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q live status is %q (expected proven)", lp.ImportPath, liveCert.Status)
+				}
+				if liveCert.CertHash != lp.CertHash {
+					return fmt.Errorf("E309_LOCK_MISMATCH: live cert hash for %q does not match aion.lock (%s != %s)", lp.ImportPath, liveCert.CertHash, lp.CertHash)
 				}
 			}
 		}
@@ -564,14 +665,23 @@ func minInt(a, b int) int {
 
 // upsertAionModRequire adds or updates a `require` line in <modRoot>/aion.mod cleanly.
 func upsertAionModRequire(modRoot string, req ModRequire) error {
+	if err := validateModPath(req.Module); err != nil {
+		return err
+	}
+	if err := validateGitRef(req.Ref); err != nil {
+		return err
+	}
+	if err := validateGitURL(req.URL); err != nil {
+		return err
+	}
 	modFile := filepath.Join(modRoot, "aion.mod")
 	raw, err := os.ReadFile(modFile)
 	if err != nil {
 		return err
 	}
 	newLine := fmt.Sprintf("require %s %s", req.Module, req.Ref)
-	if strings.TrimSpace(req.URL) != "" {
-		newLine += " " + strings.TrimSpace(req.URL)
+	if req.URL != "" {
+		newLine += " " + req.URL
 	}
 	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
 	replaced := false
@@ -645,6 +755,10 @@ func runModGet(args []string) int {
 		return 1
 	}
 	if err := validateGitRef(ref); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := validateGitURL(gitURL); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

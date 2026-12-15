@@ -155,9 +155,7 @@ func FuzzCertAndGnoSightTamper(f *testing.F) {
 	obs := []Obligation{
 		{Fn: "settle", Kind: "ensures", Line: 10, Col: 5, Formula: "conserved", Status: "proven", Solver: "builtin"},
 	}
-	validCert := buildCert("sha256:deadbeef", "clearing", nil, obs)
-	validCert.TrustSummary = &TrustSummary{ProvenFns: []string{"settle"}}
-	validCert.ProverInfo = computeProverInfoWithTier2(obs, nil, nil)
+	validCert := buildCertFull("sha256:deadbeef", "clearing", nil, obs, &TrustSummary{ProvenFns: []string{"settle"}}, computeProverInfoWithTier2(obs, nil, nil))
 	if err := signCert(&validCert, priv); err != nil {
 		f.Fatalf("signCert: %v", err)
 	}

@@ -43,19 +43,6 @@ typedef struct {
 
 static _Thread_local AionArenaChunk* aion_cur_arena = NULL;
 
-static inline void aion_arena_chunk_release(AionArenaChunk* c) {
-    if (!c) return;
-#ifdef AION_SINGLE_THREADED
-    if (--c->live_refs == 0) {
-        free(c);
-    }
-#else
-    if (__atomic_sub_fetch(&c->live_refs, 1, __ATOMIC_ACQ_REL) == 0) {
-        free(c);
-    }
-#endif
-}
-
 static int64_t aion_live_allocs = 0;
 static int64_t aion_live_bytes = 0;
 
@@ -99,6 +86,21 @@ static inline void aion_mem_track_sub(int64_t bytes) {
 #endif
 }
 
+static inline void aion_arena_chunk_release(AionArenaChunk* c) {
+    if (!c) return;
+#ifdef AION_SINGLE_THREADED
+    if (--c->live_refs == 0) {
+        aion_mem_track_sub((int64_t)(sizeof(AionArenaChunk) + c->cap));
+        free(c);
+    }
+#else
+    if (__atomic_sub_fetch(&c->live_refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        aion_mem_track_sub((int64_t)(sizeof(AionArenaChunk) + c->cap));
+        free(c);
+    }
+#endif
+}
+
 static inline size_t aion_checked_mul_size(int64_t count, size_t elem_size, const char* what) {
     if (count < 0) aion_fail(what);
     size_t out = 0;
@@ -123,6 +125,7 @@ static inline void* aion_xrealloc(void* ptr, size_t bytes) {
 static AION_NOINLINE_COLD AionArenaChunk* aion_arena_grow(AionArenaChunk* cur, size_t need) {
     size_t cap = cur->cap < 262144U ? cur->cap * 2U : 262144U;
     if (cap < need) cap = need;
+    aion_mem_track_add((int64_t)(sizeof(AionArenaChunk) + cap));
     AionArenaChunk* nc = (AionArenaChunk*)aion_xmalloc(sizeof(AionArenaChunk) + cap);
     nc->live_refs = 1;
     nc->used = 0;
@@ -507,6 +510,7 @@ typedef struct {
 static inline AionArena aion_arena_enter(void) {
     const size_t cap = 4096U;
     AionArenaChunk* prev = aion_cur_arena;
+    aion_mem_track_add((int64_t)(sizeof(AionArenaChunk) + cap));
     AionArenaChunk* c = (AionArenaChunk*)aion_xmalloc(sizeof(AionArenaChunk) + cap);
     c->live_refs = 1;
     c->used = 0;

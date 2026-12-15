@@ -57,24 +57,27 @@ type CertVerifyOpts struct {
 }
 
 // certSignPayload produces the canonical byte slice signed by Ed25519.
-// It binds FileHash, CertHash (which covers Obligations/Deps/Status), and ProverInfo metadata
-// so tampering with ANY obligation, source hash, or Tier-2 backend claim invalidates the signature.
+// It binds FileHash, CertHash (which covers Obligations/Deps/Status/TrustSummary/ProverInfo),
+// TrustSummary, and ProverInfo metadata so tampering with ANY obligation, FFI/runtime-checked
+// function list, source hash, or Tier-2 backend claim invalidates the signature.
 func certSignPayload(c Cert) []byte {
 	type payload struct {
-		Prover     string      `json:"prover"`
-		Package    string      `json:"package,omitempty"`
-		FileHash   string      `json:"file_hash"`
-		Status     string      `json:"status"`
-		CertHash   string      `json:"cert_hash"`
-		ProverInfo *ProverInfo `json:"prover_info,omitempty"`
+		Prover       string        `json:"prover"`
+		Package      string        `json:"package,omitempty"`
+		FileHash     string        `json:"file_hash"`
+		Status       string        `json:"status"`
+		CertHash     string        `json:"cert_hash"`
+		TrustSummary *TrustSummary `json:"trust_summary,omitempty"`
+		ProverInfo   *ProverInfo   `json:"prover_info,omitempty"`
 	}
 	b, _ := json.Marshal(payload{
-		Prover:     c.Prover,
-		Package:    c.Package,
-		FileHash:   c.FileHash,
-		Status:     c.Status,
-		CertHash:   c.CertHash,
-		ProverInfo: c.ProverInfo,
+		Prover:       c.Prover,
+		Package:      c.Package,
+		FileHash:     c.FileHash,
+		Status:       c.Status,
+		CertHash:     c.CertHash,
+		TrustSummary: c.TrustSummary,
+		ProverInfo:   c.ProverInfo,
 	})
 	return append([]byte("aion-cert-v1:"), b...)
 }
@@ -167,7 +170,20 @@ func verifyCertSignature(c Cert, pub ed25519.PublicKey) error {
 const proverID = "aion-lia-smt-v2"
 
 func buildCert(fileHash, pkg string, deps []Dep, obs []Obligation) Cert {
-	c := Cert{Prover: proverID, Package: pkg, FileHash: fileHash, Deps: deps, Status: "proven", Obligations: obs}
+	return buildCertFull(fileHash, pkg, deps, obs, nil, nil)
+}
+
+func buildCertFull(fileHash, pkg string, deps []Dep, obs []Obligation, trust *TrustSummary, pi *ProverInfo) Cert {
+	c := Cert{
+		Prover:       proverID,
+		Package:      pkg,
+		FileHash:     fileHash,
+		Deps:         deps,
+		Status:       "proven",
+		Obligations:  obs,
+		TrustSummary: trust,
+		ProverInfo:   pi,
+	}
 	if c.Obligations == nil {
 		c.Obligations = []Obligation{}
 	}
@@ -189,6 +205,28 @@ func buildCert(fileHash, pkg string, deps []Dep, obs []Obligation) Cert {
 	ch := sha256.Sum256(body)
 	c.CertHash = "sha256:" + hex.EncodeToString(ch[:])
 	return c
+}
+
+func depsEqual(a, b []Dep) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	am := make(map[string]string, len(a))
+	for _, d := range a {
+		am[d.Package] = d.CertHash
+	}
+	for _, d := range b {
+		if am[d.Package] != d.CertHash {
+			return false
+		}
+	}
+	return true
+}
+
+func jsonEqual(a, b any) bool {
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	return bytes.Equal(ab, bb)
 }
 
 func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
@@ -269,10 +307,9 @@ func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *V
 	if pkg == "main" {
 		pkg = ""
 	}
-	c := buildCert(u.FileHash, pkg, u.Deps, obs)
-	c.TrustSummary = computeTrustSummary(u.File, obs)
-	c.ProverInfo = computeProverInfoWithTier2(obs, gpInfo, vpInfo)
-	return c
+	trust := computeTrustSummary(u.File, obs)
+	pi := computeProverInfoWithTier2(obs, gpInfo, vpInfo)
+	return buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
 }
 
 func makeCert(u *Unit, obs []Obligation) []byte {
@@ -342,13 +379,28 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 	if got.FileHash != u.FileHash {
 		return fmt.Errorf("E303_CERT_STALE: source hash %s does not match certificate %s", u.FileHash, got.FileHash)
 	}
-	if buildCert(got.FileHash, got.Package, got.Deps, got.Obligations).CertHash != got.CertHash {
-		return fmt.Errorf("E304_CERT_INVALID: certificate fails its own cert_hash integrity check")
+	if got.Prover != proverID {
+		return fmt.Errorf("E304_CERT_INVALID: unexpected prover %q (expected %q)", got.Prover, proverID)
+	}
+	expectedSelf := buildCertFull(got.FileHash, got.Package, got.Deps, got.Obligations, got.TrustSummary, got.ProverInfo)
+	if expectedSelf.CertHash != got.CertHash || expectedSelf.Status != got.Status {
+		return fmt.Errorf("E304_CERT_INVALID: certificate fails its own cert_hash/status integrity check")
 	}
 	if len(opts.PubKey) > 0 {
 		if err := verifyCertSignature(got, opts.PubKey); err != nil {
 			return err
 		}
+	} else if got.Signature != "" || got.SignerPubKey != "" {
+		rawPub, perr := hex.DecodeString(strings.TrimSpace(got.SignerPubKey))
+		if perr != nil || len(rawPub) != ed25519.PublicKeySize {
+			return fmt.Errorf("E306_CERT_SIGNATURE_INVALID: malformed signer_pubkey")
+		}
+		if err := verifyCertSignature(got, ed25519.PublicKey(rawPub)); err != nil {
+			return err
+		}
+	}
+	if !depsEqual(got.Deps, u.Deps) {
+		return fmt.Errorf("E303_CERT_STALE: certificate dependency hashes do not match current dependencies")
 	}
 	if opts.Offline {
 		if len(opts.PubKey) == 0 {
@@ -358,7 +410,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
 		}
 		if vpCfg.Enabled {
-			if got.ProverInfo == nil || got.ProverInfo.Viper == nil || got.ProverInfo.Viper.Verdict != "verified" || got.ProverInfo.Viper.Dropped > 0 {
+			if got.ProverInfo == nil || got.ProverInfo.Viper == nil || !got.ProverInfo.Viper.Available || got.ProverInfo.Viper.Verdict != "verified" || got.ProverInfo.Viper.Dropped > 0 {
 				return fmt.Errorf("E305_CERT_UNPROVEN: certificate does not contain a verified Tier-2 Viper attestation")
 			}
 		}
@@ -408,12 +460,20 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		}
 		merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
 		want := certForWithTier2(u, merged, nil, vpInfo)
-		if got.CertHash != want.CertHash {
-			return fmt.Errorf("E304_CERT_INVALID: viper certificate obligations/hash do not match re-verified obligations")
+		if !jsonEqual(got.TrustSummary, want.TrustSummary) {
+			return fmt.Errorf("E304_CERT_INVALID: viper certificate trust_summary does not match re-verification")
 		}
-		if gv.Backend != vpInfo.Backend || gv.Verdict != vpInfo.Verdict ||
+		if got.ProverInfo.ObligationsBuiltin != want.ProverInfo.ObligationsBuiltin ||
+			got.ProverInfo.ObligationsZ3 != want.ProverInfo.ObligationsZ3 ||
+			got.ProverInfo.ObligationsViper != want.ProverInfo.ObligationsViper ||
+			got.ProverInfo.ObligationsUnknown != want.ProverInfo.ObligationsUnknown ||
+			got.ProverInfo.ObligationsTier2Pending != want.ProverInfo.ObligationsTier2Pending {
+			return fmt.Errorf("E304_CERT_INVALID: viper certificate obligation counters do not match re-verification")
+		}
+		if gv.Available != vpInfo.Available || gv.Backend != vpInfo.Backend || gv.Verdict != vpInfo.Verdict ||
 			gv.CheckOverflow != vpInfo.CheckOverflow || gv.Vacuity != vpInfo.Vacuity ||
-			gv.StrictAI != vpInfo.StrictAI || gv.Dropped != vpInfo.Dropped ||
+			gv.StrictAI != vpInfo.StrictAI || gv.AutoFold != vpInfo.AutoFold ||
+			gv.Dropped != vpInfo.Dropped || !jsonEqual(gv.Mutation, vpInfo.Mutation) ||
 			len(gv.VerifiedFns) != len(vpInfo.VerifiedFns) {
 			return fmt.Errorf("E304_CERT_INVALID: viper certificate metadata does not match re-verification")
 		}
@@ -421,6 +481,9 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 			if gv.VerifiedFns[i] != vpInfo.VerifiedFns[i] {
 				return fmt.Errorf("E304_CERT_INVALID: viper verified_fns mismatch")
 			}
+		}
+		if !jsonEqual(got.Obligations, want.Obligations) {
+			return fmt.Errorf("E304_CERT_INVALID: viper certificate obligations do not match re-verified obligations")
 		}
 		if got.Status != "proven" {
 			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
@@ -467,8 +530,8 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		}
 		merged := applyTier2Discharge(obs, gpInfo.VerifiedFns, "gnoprove-"+gpInfo.Backend, gpObs)
 		want := certForWithGnoprove(u, merged, gpInfo)
-		if got.CertHash != want.CertHash {
-			return fmt.Errorf("E304_CERT_INVALID: gnoprove certificate obligations/hash do not match re-verified obligations")
+		if !jsonEqual(got.TrustSummary, want.TrustSummary) || !jsonEqual(got.Obligations, want.Obligations) || !jsonEqual(gg, gpInfo) {
+			return fmt.Errorf("E304_CERT_INVALID: gnoprove certificate obligations/metadata do not match re-verified obligations")
 		}
 		if got.Status != "proven" {
 			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)

@@ -28,13 +28,12 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 		{Fn: "settle_pair", Kind: "ensures", Line: 42, Col: 20, Formula: "nonneg", Status: "proven", Solver: "builtin"},
 		{Fn: "settle_pair", Kind: "viper", Line: 40, Col: 1, Formula: "viper=silicon, overflow=checked, vacuity=ok", Status: "proven", Solver: "viper-silicon"},
 	}
-	c := buildCert("sha256:abc123", "clearing", nil, obs)
-	c.TrustSummary = &TrustSummary{
+	trust := &TrustSummary{
 		ProvenFns:         []string{"settle_pair"},
 		RuntimeCheckedFns: []string{},
 		UnsafeFns:         []string{},
 	}
-	c.ProverInfo = computeProverInfoWithTier2(obs, nil, &ViperInfo{
+	pi := computeProverInfoWithTier2(obs, nil, &ViperInfo{
 		Available:     true,
 		Backend:       "silicon",
 		ImageOrJar:    "native-viperserver:viperserver.jar",
@@ -46,6 +45,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 		Dropped:       0,
 		VerifiedFns:   []string{"settle_pair"},
 	})
+	c := buildCertFull("sha256:abc123", "clearing", nil, obs, trust, pi)
 	if err := signCert(&c, priv); err != nil {
 		t.Fatalf("signCert: %v", err)
 	}
@@ -93,8 +93,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 		{Fn: "f", Kind: "ensures", Line: 10, Col: 1, Formula: "x >= 0", Status: "proven", Solver: "builtin"},
 		{Fn: "lem", Kind: "lemma", Line: 20, Col: 1, Formula: "ghost/lemma", Status: "tier2_pending", Solver: "tier2-pending"},
 	}
-	cPend := buildCert("sha256:def456", "vault", nil, pendingObs)
-	cPend.ProverInfo = computeProverInfoWithTier2(pendingObs, nil, nil)
+	cPend := buildCertFull("sha256:def456", "vault", nil, pendingObs, nil, computeProverInfoWithTier2(pendingObs, nil, nil))
 	gsPend, err := exportGnoSightCert(cPend, GnoSightExportOpts{PkgPath: "aion/vault"})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert pending: %v", err)
@@ -104,8 +103,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 	}
 
 	// 4. Radical Honesty: unsafe extern "C" function MUST downgrade to PARTIAL
-	cUnsafe := buildCert("sha256:aaa111", "ffi", nil, obs[:1])
-	cUnsafe.TrustSummary = &TrustSummary{ProvenFns: []string{"settle_pair"}, UnsafeFns: []string{"raw_c_call"}}
+	cUnsafe := buildCertFull("sha256:aaa111", "ffi", nil, obs[:1], &TrustSummary{ProvenFns: []string{"settle_pair"}, UnsafeFns: []string{"raw_c_call"}}, nil)
 	gsUnsafe, err := exportGnoSightCert(cUnsafe, GnoSightExportOpts{})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert unsafe: %v", err)

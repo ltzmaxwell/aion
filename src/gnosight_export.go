@@ -92,10 +92,10 @@ type GnoSightExportOpts struct {
 // Ed25519 signatures) and converts it into GnoSight's `aion/cert/v1` schema while strictly
 // enforcing Radical Honesty (auto-downgrading excerpt/unknown/pending/unsafe/dropped certs to PARTIAL).
 func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) {
-	// 1. Recompute canonical cert_hash & status to reject any tampered certificate.
-	expected := buildCert(c.FileHash, c.Package, c.Deps, c.Obligations)
-	if c.CertHash == "" || c.CertHash != expected.CertHash || c.Status != expected.Status {
-		return nil, fmt.Errorf("E304_CERT_INVALID: certificate hash/status mismatch (refusing to export tampered cert)")
+	// 1. Recompute canonical cert_hash & status (including TrustSummary & ProverInfo) to reject any tampered certificate.
+	expected := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
+	if c.Prover != proverID || c.CertHash == "" || c.CertHash != expected.CertHash || c.Status != expected.Status {
+		return nil, fmt.Errorf("E304_CERT_INVALID: certificate hash/status/prover mismatch (refusing to export tampered cert)")
 	}
 
 	// 2. Verify cryptographic Ed25519 signature when signed or when --pubkey is required.
@@ -201,44 +201,69 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 
 	viperDropped := 0
 	viperFailed := false
-	if c.ProverInfo != nil && c.ProverInfo.Viper != nil && c.ProverInfo.Viper.Available {
+	if c.ProverInfo != nil && c.ProverInfo.Viper != nil {
 		vi := c.ProverInfo.Viper
 		viperDropped = vi.Dropped
-		if vi.Verdict != "verified" {
-			viperFailed = true
-			refusedSet["viper:"+vi.Verdict] = true
-		}
-		if vi.Dropped > 0 {
-			notCovSet[fmt.Sprintf("viper_dropped:%d", vi.Dropped)] = true
-		}
-		vb := GnoSightBackend{
-			Image:   vi.ImageOrJar,
-			Z3:      z3Label,
-			Timeout: "120s",
-		}
-		if vb.Image == "" {
-			vb.Image = "native-viperserver"
-		}
-		bName := vi.Backend
-		if bName == "" {
-			bName = "silicon"
-		}
-		if bName == "silicon+carbon" || bName == "both" {
-			backends["viper-silicon"] = vb
-			backends["viper-carbon"] = vb
-			proverArgs = append(proverArgs, "--viper", "--viper-backend=both")
+		if !vi.Available {
+			notCovSet["viper:unavailable"] = true
+			if vi.Verdict != "" && vi.Verdict != "verified" {
+				viperFailed = true
+				refusedSet["viper:"+vi.Verdict] = true
+			}
+			if vi.Dropped > 0 {
+				notCovSet[fmt.Sprintf("viper_dropped:%d", vi.Dropped)] = true
+			}
 		} else {
-			backends["viper-"+bName] = vb
-			proverArgs = append(proverArgs, "--viper", "--viper-backend="+bName)
+			if vi.Verdict != "verified" {
+				viperFailed = true
+				refusedSet["viper:"+vi.Verdict] = true
+			}
+			if vi.Dropped > 0 {
+				notCovSet[fmt.Sprintf("viper_dropped:%d", vi.Dropped)] = true
+			}
+			vb := GnoSightBackend{
+				Image:   vi.ImageOrJar,
+				Z3:      z3Label,
+				Timeout: "120s",
+			}
+			if vb.Image == "" {
+				vb.Image = "native-viperserver"
+			}
+			bName := vi.Backend
+			if bName == "" {
+				bName = "silicon"
+			}
+			if bName == "silicon+carbon" || bName == "both" {
+				backends["viper-silicon"] = vb
+				backends["viper-carbon"] = vb
+				proverArgs = append(proverArgs, "--viper", "--viper-backend=both")
+			} else {
+				backends["viper-"+bName] = vb
+				proverArgs = append(proverArgs, "--viper", "--viper-backend="+bName)
+			}
+			primaryBackend = vb
+			if vi.Vacuity {
+				vac.Contracts = "PASS"
+				vac.Bodies = "PASS"
+			}
+			// Any function verified by Viper is no longer merely runtime-checked.
+			for _, fn := range vi.VerifiedFns {
+				delete(notCovSet, "runtime_checked:"+fn)
+			}
 		}
-		primaryBackend = vb
-		if vi.Vacuity {
-			vac.Contracts = "PASS"
-			vac.Bodies = "PASS"
+	}
+	if c.ProverInfo != nil && c.ProverInfo.Gnoprove != nil {
+		gi := c.ProverInfo.Gnoprove
+		if !gi.Available {
+			notCovSet["gnoprove:unavailable"] = true
 		}
-		// Any function verified by Viper is no longer merely runtime-checked.
-		for _, fn := range vi.VerifiedFns {
-			delete(notCovSet, "runtime_checked:"+fn)
+		if gi.Verdict != "" && gi.Verdict != "verified" {
+			viperFailed = true
+			refusedSet["gnoprove:"+gi.Verdict] = true
+		}
+		if gi.Dropped > 0 {
+			viperDropped += gi.Dropped
+			notCovSet[fmt.Sprintf("gnoprove_dropped:%d", gi.Dropped)] = true
 		}
 	}
 

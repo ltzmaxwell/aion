@@ -100,6 +100,8 @@ tar -xzf "$TARBALL" -C "$STAGE"
 [ -d "$STAGE/stdlib" ] || die "archive missing stdlib/ directory"
 
 mkdir -p "$INSTALL_DIR/bin" "$BIN_DIR"
+CANON_INSTALL_BIN="$(cd "$INSTALL_DIR/bin" && pwd -P)"
+CANON_BIN_DIR="$(cd "$BIN_DIR" && pwd -P)"
 rm -rf "$INSTALL_DIR/stdlib.new" "$INSTALL_DIR/bin/aionc.new"
 cp "$STAGE/bin/aionc" "$INSTALL_DIR/bin/aionc.new"
 chmod 755 "$INSTALL_DIR/bin/aionc.new"
@@ -107,10 +109,17 @@ cp -R "$STAGE/stdlib" "$INSTALL_DIR/stdlib.new"
 mv "$INSTALL_DIR/bin/aionc.new" "$INSTALL_DIR/bin/aionc"
 rm -rf "$INSTALL_DIR/stdlib"
 mv "$INSTALL_DIR/stdlib.new" "$INSTALL_DIR/stdlib"
-ln -sf "$INSTALL_DIR/bin/aionc" "$BIN_DIR/aionc"
+if [ "$CANON_BIN_DIR" != "$CANON_INSTALL_BIN" ]; then
+    ln -sf "$INSTALL_DIR/bin/aionc" "$BIN_DIR/aionc"
+fi
 
-say "Installed: $("$BIN_DIR/aionc" version | head -n 1)"
-say "Binary:    $BIN_DIR/aionc -> $INSTALL_DIR/bin/aionc"
+INSTALLED_VER="$("$BIN_DIR/aionc" version)" || die "installed binary $BIN_DIR/aionc failed to run"
+say "Installed: $(printf '%s\n' "$INSTALLED_VER" | head -n 1)"
+if [ "$CANON_BIN_DIR" != "$CANON_INSTALL_BIN" ]; then
+    say "Binary:    $BIN_DIR/aionc -> $INSTALL_DIR/bin/aionc"
+else
+    say "Binary:    $INSTALL_DIR/bin/aionc"
+fi
 say "Stdlib:    $INSTALL_DIR/stdlib"
 
 case ":${PATH}:" in
