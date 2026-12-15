@@ -2431,6 +2431,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"loop invariant failed in body (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
 				g.flushTemps(indent + "    ")
 			}
+			if bl, ok := s.Cond.(*BoolLitExpr); ok && bl.Val && !g.stmtsNeedTrace(s.Body) {
+				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", indent)
+			}
 			fmt.Fprintf(buf, "%s}\n", indent)
 		case *BreakStmt:
 			if len(g.loopScopes) > 0 {
