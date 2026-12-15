@@ -1,13 +1,18 @@
-.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke case-study llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke case-study core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
 PORT ?= 8080
 
+# --- Frozen Core Targets (zero dependency on experimental packages/llm, packages/nn, GPU, or Docker) ---
+
 build: aionc
 
 aionc:
 	@$(MAKE) -C src build
+
+core-verify: build fmt-check conformance test-go test-stdlib case-study bench-smoke examples
+	@echo "=== ALL FROZEN-CORE CHECKS PASSED ==="
 
 test: test-go test-stdlib
 
@@ -49,6 +54,8 @@ docs: aionc
 
 verify:
 	@bash eval/verify.sh
+
+# --- Experimental Targets (unaudited ML/LLM/NN research demos; decoupled from Frozen Core) ---
 
 llm-verify: aionc
 	@bash eval/verify_llm_evolution.sh

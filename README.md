@@ -60,12 +60,17 @@ func main(os OS) i64 {
 # 1. Build the compiler (./bin/aionc, zero external Go dependencies)
 make build
 
-# 2. Run the compiler/runtime test suite + all 48 stdlib test suites (0 RC leaks enforced)
+# 2. Run the compiler/runtime test suite + all 48 stdlib test suites in parallel (0 RC leaks enforced)
 make test
 
-# 3. Run an example (auto-proves imported std/* packages)
-./bin/aionc run examples/07_contracts.ao
+# 3. Run an example (fast dev compile via --dev, or default -O2)
+./bin/aionc run --dev examples/07_contracts.ao
 ./bin/aionc run examples/39_merkle_avl.ao
+
+# 4. Start a new verified project with reproducible `aion.lock` dependencies
+./bin/aionc mod init example.com/myservice ./myservice
+./bin/aionc mod get example.com/lib@v0.1.0 --url <git-repo-url> ./myservice
+./bin/aionc mod verify ./myservice/main.ao
 ```
 
 ### Try the Standout Features
@@ -73,16 +78,21 @@ make test
 ```bash
 # Flagship Case Study: AI-Authored Financial Clearing Engine vs. Go & Rust (docs/CASE_STUDY_AI_CLEARING.md)
 # Verifies 4 static AI bug rejections (E302+counterexample, E301, E102, E107/E108),
-# 48/48 proven core cert + tamper check, ASan+UBSan, and Aion/Go/Rust checksum parity:
+# 65/65 proven core cert + tamper check, 105 proof-opt elisions, ASan+UBSan, and Aion/Go/Rust parity:
 bash case-studies/clearing-engine/verify.sh
+
+# Full Frozen-Core Verification Gate (zero experimental/ML/Docker dependencies)
+make core-verify
 
 # Reproducible 4-Way Cross-Language Benchmarks: Aion vs Go vs Rust vs C11 (BENCHMARKS.md)
 python3 scripts/bench_compare.py --smoke
 python3 scripts/bench_compare.py --runs 5
 
-# Canonical formatting, version metadata & dependency cert verification
+# Canonical formatting, version metadata, lockfile tidy & dependency cert verification
 ./bin/aionc version
 ./bin/aionc fmt --check eval/conformance/pkg_demo/ benchmarks/
+./bin/aionc mod tidy ./myservice
+./bin/aionc mod verify case-studies/clearing-engine/v2_proven_core/main.ao
 
 # Zero-Docker AI Agent Sandbox & MCP Server (docs/SANDBOX.md)
 bash scripts/demo_sandbox.sh
