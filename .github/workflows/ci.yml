@@ -49,11 +49,12 @@ jobs:
           bash scripts/demo_sandbox.sh
           bash scripts/showcase_sandbox.sh
 
-      - name: Verify flagship AI clearing engine, custody vault & Showcases A/C
+      - name: Verify flagship AI clearing engine, custody vault, protocol core & Showcases A/C
         run: |
           bash case-studies/clearing-engine/verify.sh
           bash scripts/showcase_clearing.sh --smoke
           bash case-studies/custody-vault/verify.sh
+          bash case-studies/protocol-core/verify.sh
           bash scripts/showcase_custody.sh --fast
 
       - name: Run anti-red-team Go fuzz smoke (4 targets) & 9-chapter playground self-test
@@ -173,6 +174,12 @@ jobs:
             ./bin/aionc cert export-gnosight --pkg-path gno.land/r/ltzmaxwell/custody/${pkg} --pubkey /tmp/viper-ci/ci-signer.pub -o /tmp/viper-ci/custody_${pkg}.gnosight.json /tmp/viper-ci/custody_${pkg}.cert.json
           done
           ./bin/aionc check --export-lean /tmp/viper-ci/CustodyPolicy.lean --verify-lean case-studies/custody-vault/v2_proven_core/policy
+          for pkg in bft dex merkle; do
+            ./bin/aionc check --strict-caps --viper --viper-backend both --viper-incremental --emit-cert /tmp/viper-ci/protocol_${pkg}.cert.json --sign-cert /tmp/viper-ci/ci-signer.key case-studies/protocol-core/v2_proven_core/${pkg}
+            ./bin/aionc verify-cert --viper --offline --pubkey /tmp/viper-ci/ci-signer.pub case-studies/protocol-core/v2_proven_core/${pkg} /tmp/viper-ci/protocol_${pkg}.cert.json
+          done
+          ./bin/aionc check --export-lean /tmp/viper-ci/BftSafety.lean --verify-lean case-studies/protocol-core/v2_proven_core/bft
+          ./bin/aionc check --export-lean /tmp/viper-ci/DexCore.lean --verify-lean case-studies/protocol-core/v2_proven_core/dex
           bash scripts/showcase_custody.sh --out-dir /tmp/viper-ci/showcase-gnosight
 
       - name: Stop native ViperServer daemon

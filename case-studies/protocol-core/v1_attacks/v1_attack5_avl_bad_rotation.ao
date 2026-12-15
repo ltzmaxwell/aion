@@ -1,0 +1,140 @@
+package main
+
+// Red-team Attack 5: Miswired Persistent Merkle AVL Rotation
+// Swapping child pointers (`t1` and `t2`) in a single-right LL rotation still compiles,
+// preserves memory safety and node count (`size`), and produces valid SHA-256 hashes,
+// yet corrupts BST key ordering (`avl_bst`) and height balance (`avl_balanced`).
+
+type AvlNode struct {
+    key str
+    val str
+    height i64
+    size i64
+    hash str
+    left Ref[AvlNode]
+    right Ref[AvlNode]
+}
+
+@pure ghost func avl_height(n Ref[AvlNode]) i64
+    ensures result >= 0
+{
+    if is_nil(n) {
+        return 0
+    }
+    lh := avl_height(n.left)
+    rh := avl_height(n.right)
+    if lh >= rh {
+        return 1 + lh
+    }
+    return 1 + rh
+}
+
+@pure ghost func avl_size(n Ref[AvlNode]) i64
+    ensures result >= 0
+{
+    if is_nil(n) {
+        return 0
+    }
+    return 1 + avl_size(n.left) + avl_size(n.right)
+}
+
+@pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
+    if is_nil(n) {
+        return true
+    }
+    return str_cmp(n.key, hi) < 0 && avl_all_lt(n.left, hi) && avl_all_lt(n.right, hi)
+}
+
+@pure ghost func avl_all_gt(n Ref[AvlNode], lo str) bool {
+    if is_nil(n) {
+        return true
+    }
+    return str_cmp(n.key, lo) > 0 && avl_all_gt(n.left, lo) && avl_all_gt(n.right, lo)
+}
+
+@pure ghost func avl_bst(n Ref[AvlNode]) bool {
+    if is_nil(n) {
+        return true
+    }
+    return avl_all_lt(n.left, n.key) && avl_all_gt(n.right, n.key) && avl_bst(n.left) && avl_bst(n.right)
+}
+
+@pure ghost func avl_balanced(n Ref[AvlNode]) bool {
+    if is_nil(n) {
+        return true
+    }
+    lh := avl_height(n.left)
+    rh := avl_height(n.right)
+    return n.height == avl_height(n) && n.size == avl_size(n) && lh - rh >= -1 && lh - rh <= 1 && avl_balanced(n.left) && avl_balanced(n.right)
+}
+
+func tree_height(n Ref[AvlNode]) i64
+    requires avl_balanced(n)
+    ensures result == avl_height(n)
+{
+    if is_nil(n) {
+        return 0
+    }
+    return n.height
+}
+
+func tree_size(n Ref[AvlNode]) i64
+    requires avl_balanced(n)
+    ensures result == avl_size(n)
+{
+    if is_nil(n) {
+        return 0
+    }
+    return n.size
+}
+
+@pure ghost func max_gh(a i64, b i64) i64 {
+    if a >= b {
+        return a
+    }
+    return b
+}
+
+func make_raw_node(k str, v str, left Ref[AvlNode], right Ref[AvlNode]) Ref[AvlNode]
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    ensures !is_nil(result)
+    ensures avl_height(result) == 1 + max_gh(avl_height(left), avl_height(right))
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_balanced(result) == (avl_height(left) - avl_height(right) >= -1 && avl_height(left) - avl_height(right) <= 1)
+    ensures avl_bst(result) == (avl_all_lt(left, k) && avl_all_gt(right, k) && avl_bst(left) && avl_bst(right))
+{
+    lh := tree_height(left)
+    rh := tree_height(right)
+    var h i64 = 1 + rh
+    if lh >= rh {
+        h = 1 + lh
+    }
+    sz := 1 + tree_size(left) + tree_size(right)
+    return new(AvlNode{key: k, val: v, height: h, size: sz, hash: "", left: left, right: right})
+}
+
+func broken_rotate_ll(k str, v str, left Ref[AvlNode], right Ref[AvlNode]) Ref[AvlNode]
+    requires !is_nil(left)
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == 2
+    requires avl_height(left.left) >= avl_height(left.right)
+    ensures avl_balanced(result) && avl_bst(result)
+{
+    t1 := left.left
+    t2 := left.right
+    xk := left.key
+    xv := left.val
+    // BUG: swapped `t1` and `t2`! Places keys < xk on the right of xk and breaks balance!
+    ny := make_raw_node(k, v, t1, right)
+    return make_raw_node(xk, xv, t2, ny)
+}
+
+func main() i64 {
+    return 0
+}

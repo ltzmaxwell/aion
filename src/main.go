@@ -165,12 +165,14 @@ func main() {
 						i++
 						mvOpts.PubKeyPath = os.Args[i]
 					}
-				case "--backend":
+				case "--backend", "--viper-backend":
 					if i+1 < len(os.Args) {
 						i++
 						mvOpts.ViperCfg.Backend = os.Args[i]
 						mvOpts.ViperCfg.BackendExplicit = true
 					}
+				case "--no-viper-daemon":
+					mvOpts.ViperCfg.UseDaemon = false
 				default:
 					if target == "" {
 						target = os.Args[i]
@@ -532,7 +534,7 @@ func main() {
 		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
 			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 		}
-		autoCerts, clean, d, err := autoProveDepsWithCache(filePath, depCerts, cacheDir)
+		autoCerts, clean, d, err := autoProveDepsWithCacheEx(filePath, depCerts, cacheDir, &vpCfg)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -546,7 +548,7 @@ func main() {
 	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr") && !noAutoCerts {
 		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
 			cacheDir := filepath.Join(mod.Root, ".aion", "certs")
-			autoCerts, clean, d, err := autoProveDepsWithCache(filePath, depCerts, cacheDir)
+			autoCerts, clean, d, err := autoProveDepsWithCacheEx(filePath, depCerts, cacheDir, &vpCfg)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(2)

@@ -1591,6 +1591,23 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					var invHyps []string
 					var dsimpNames []string
 					dsimpNames = append(dsimpNames, leanFnName)
+					seenDsimp := map[string]bool{leanFnName: true}
+					// Unfold any previously exported pure helper definitions referenced by this function
+					// (e.g. `vote_strictly_newer`, `is_supermajority`) so the Lean 4 kernel discharges
+					// composed state-machine proofs with zero `sorry`.
+					var helperNames []string
+					for _, hn := range defNames {
+						if !seenDsimp[hn] {
+							helperNames = append(helperNames, hn)
+						}
+					}
+					sort.Strings(helperNames)
+					for _, hn := range helperNames {
+						if strings.Contains(bodyExpr, hn) || strings.Contains(strings.Join(ensProps, " "), hn) || strings.Contains(strings.Join(reqProps, " "), hn) {
+							dsimpNames = append(dsimpNames, hn)
+							seenDsimp[hn] = true
+						}
+					}
 					seenInv := map[string]bool{}
 					for _, p := range fn.Params {
 						if p.Ghost {
@@ -1664,7 +1681,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 							app, strings.Join(ensProps, " ∧ "))
 					}
 					fmt.Fprintf(&block, "  dsimp only [%s] at *\n", strings.Join(dsimpNames, ", "))
-					fmt.Fprintf(&block, "  repeat (first | intro _ | split | constructor | trivial | omega | decide)\n\n")
+					fmt.Fprintf(&block, "  repeat (first | (split <;> try dsimp only at *) | intro _ | apply And.intro | trivial | omega | decide | (simp_all <;> omega))\n\n")
 					fmt.Fprintf(&block, "#print axioms %s\n\n", thmName)
 
 					stmt := block.String()

@@ -344,33 +344,79 @@ func (sm *ViperSourceMap) rewriteVprRefsInText(s string) string {
 	return out
 }
 
+var (
+	rePrettyADTField  = regexp.MustCompile(`get_T_[A-Za-z0-9_]+_T_[A-Za-z0-9_]+_f_([A-Za-z0-9_]+)\(([^()]+)\)`)
+	rePrettyPRead     = regexp.MustCompile(`__aion_pread_[A-Za-z0-9_]+_([A-Za-z0-9_]+)\(([^()]+)\)`)
+	rePrettyPChild    = regexp.MustCompile(`__aion_pchildfn_[A-Za-z0-9_]+_([A-Za-z0-9_]+)\(([^()]+)\)`)
+	rePrettyPFn       = regexp.MustCompile(`\bpfn_([A-Za-z0-9_]+)\(`)
+	rePrettyStructInv = regexp.MustCompile(`__aion_inv_([A-Za-z0-9_]+)\(`)
+	rePrettyIfaceRef  = regexp.MustCompile(`__iface_refines_([A-Za-z0-9_]+)`)
+)
+
+// prettifyViperExpr renders internal Viper ADT/predicate/ghost names back into readable Aion syntax
+// for developer-facing diagnostic hints (while preserving raw assertions in Message for precision).
+func prettifyViperExpr(msg string) string {
+	out := msg
+	for i := 0; i < 4; i++ {
+		next := rePrettyADTField.ReplaceAllString(out, "$2.$1")
+		next = rePrettyPRead.ReplaceAllString(next, "$2.$1")
+		next = rePrettyPChild.ReplaceAllString(next, "$2.$1")
+		if next == out {
+			break
+		}
+		out = next
+	}
+	out = rePrettyPFn.ReplaceAllString(out, "$1(")
+	out = strings.ReplaceAll(out, "res0", "result")
+	out = strings.ReplaceAll(out, "_out.", ".")
+	out = regexp.MustCompile(`\b([A-Za-z0-9_]+)_in\.([A-Za-z0-9_]+)\b`).ReplaceAllString(out, "old($1.$2)")
+	out = strings.ReplaceAll(out, "_in.", ".")
+	return out
+}
+
 func classifyViperFailure(msg, locKind string) (category, rule, hint string) {
 	low := strings.ToLower(msg)
+	pretty := prettifyViperExpr(msg)
+	prettySuffix := ""
+	if pretty != msg {
+		if idx := strings.Index(pretty, "Assertion "); idx >= 0 {
+			frag := pretty[idx:]
+			if cut := strings.Index(frag, " ("); cut > 0 {
+				frag = frag[:cut]
+			}
+			prettySuffix = " [Aion: " + strings.TrimSpace(frag) + "]"
+		}
+	}
 	switch {
+	case rePrettyIfaceRef.MatchString(msg):
+		return "refinement", "aion-viper/liskov-refinement", "concrete method must satisfy its interface behavioral contract" + prettySuffix
+	case rePrettyStructInv.MatchString(msg):
+		m := rePrettyStructInv.FindStringSubmatch(msg)
+		return "invariant", "aion-viper/struct-invariant", fmt.Sprintf("ensure struct `%s` invariant holds after field mutation%s", m[1], prettySuffix)
 	case locKind == "overflow" || locKind == "unary_neg" || strings.Contains(low, "ini8") || strings.Contains(low, "ini16") ||
 		strings.Contains(low, "ini32") || strings.Contains(low, "ini64") || strings.Contains(low, "inu8") ||
 		strings.Contains(low, "inu16") || strings.Contains(low, "inu32") || strings.Contains(low, "inu64") || strings.Contains(low, "overflow"):
-		return "overflow", "aion-viper/overflow", "add upper/lower bounds in `requires` / `invariant`, or use `wrap_add`/`wrap_sub`/`wrap_mul` if wrapping is intended"
+		return "overflow", "aion-viper/overflow", "add upper/lower bounds in `requires` / `invariant`, or use `wrap_add`/`wrap_sub`/`wrap_mul` if wrapping is intended" + prettySuffix
 	case locKind == "bounds" || strings.Contains(low, "bounds"):
-		return "bounds", "aion-viper/bounds", "prove `0 <= i && i < len(s)` via `requires` or a loop `invariant`"
+		return "bounds", "aion-viper/bounds", "prove `0 <= i && i < len(s)` via `requires` or a loop `invariant`" + prettySuffix
 	case locKind == "div0" || strings.Contains(low, "div0") || strings.Contains(low, "divisor"):
-		return "div0", "aion-viper/div-by-zero", "require the divisor to be non-zero (`requires b != 0`) and guard `MIN / -1` for signed division"
+		return "div0", "aion-viper/div-by-zero", "require the divisor to be non-zero (`requires b != 0`) and guard `MIN / -1` for signed division" + prettySuffix
 	case locKind == "shift" || strings.Contains(low, "shift"):
-		return "shift", "aion-viper/shift-range", "ensure shift count satisfies `0 <= b && b < 64`"
+		return "shift", "aion-viper/shift-range", "ensure shift count satisfies `0 <= b && b < 64`" + prettySuffix
 	case locKind == "nil_ref" || strings.Contains(low, "null"):
-		return "nil_ref", "aion-viper/nil-deref", "guard `Ref[T]` dereference with `!is_nil(r)` or `requires r != nil`"
+		return "nil_ref", "aion-viper/nil-deref", "guard `Ref[T]` dereference with `!is_nil(r)` or `requires r != nil`" + prettySuffix
 	case locKind == "ensures" || strings.Contains(low, "postcondition"):
-		return "postcondition", "aion-viper/postcondition", "strengthen `requires` / loop `invariant` or fix the return expression so `ensures` holds on all paths"
+		return "postcondition", "aion-viper/postcondition", "strengthen `requires` / loop `invariant` or fix the return expression so `ensures` holds on all paths" + prettySuffix
 	case locKind == "invariant" || strings.Contains(low, "loop invariant"):
-		return "invariant", "aion-viper/loop-invariant", "ensure the loop `invariant` holds on entry and is preserved across every loop iteration (including `continue`)"
+		return "invariant", "aion-viper/loop-invariant", "ensure the loop `invariant` holds on entry and is preserved across every loop iteration (including `continue`)" + prettySuffix
 	case locKind == "decreases" || strings.Contains(low, "terminate"):
-		return "termination", "aion-viper/termination", "provide a strictly decreasing non-negative `decreases` measure"
+		return "termination", "aion-viper/termination", "provide a strictly decreasing non-negative `decreases` measure" + prettySuffix
 	case locKind == "callee_pre" || strings.Contains(low, "precondition"):
-		return "precondition", "aion-viper/callee-precondition", "establish the callee's `requires` before the call site"
+		return "precondition", "aion-viper/callee-precondition", "establish the callee's `requires` before the call site" + prettySuffix
 	case locKind == "proof_assert" || strings.Contains(low, "assert might fail"):
-		return "assertion", "aion-viper/proof-assert", "add missing intermediate facts or loop `invariant` needed for `proof_assert`"
+		return "assertion", "aion-viper/proof-assert", "add missing intermediate facts or loop `invariant` needed for `proof_assert`" + prettySuffix
 	default:
-		return "verification", "aion-viper/verification-failure", "strengthen `requires` / `invariant` or inspect the Z3 counterexample"
+		return "verification", "aion-viper/verification-failure", "strengthen `requires` / `invariant` or inspect the Z3 counterexample" + prettySuffix
 	}
 }
 

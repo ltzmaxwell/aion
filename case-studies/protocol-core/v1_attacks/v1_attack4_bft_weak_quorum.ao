@@ -1,0 +1,23 @@
+package main
+
+// Red-team Attack 4: Weakened BFT Quorum Threshold (`> 1/2` instead of `> 2/3`)
+// Under a 1/3 Byzantine fault bound (`3 * byz_bound < total`), lowering the quorum
+// threshold from `3 * q > 2 * total` to simple majority `2 * q > total` breaks
+// Accountable Safety: two conflicting quorums can intersect ONLY in Byzantine nodes
+// (`overlap <= byz_bound`), permitting silent chain splits without slashable evidence.
+
+func weak_quorum_overlap_min(qa i64, qb i64, total i64, byz_bound i64) i64
+    requires total >= 3 && total <= 1000000000
+    requires byz_bound >= 0 && 3 * byz_bound < total
+// BUG: simple majority (> 1/2) instead of BFT supermajority (> 2/3)!
+    requires qa <= total && 2 * qa > total
+    requires qb <= total && 2 * qb > total
+    ensures result == qa + qb - total
+    ensures result > byz_bound
+{
+    return qa + qb - total
+}
+
+func main() i64 {
+    return 0
+}

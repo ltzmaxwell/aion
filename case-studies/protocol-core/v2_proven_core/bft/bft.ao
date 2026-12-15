@@ -1,0 +1,300 @@
+package bft
+
+// Tendermint2 / HotStuff BFT Consensus Safety Core:
+//  1. Inductive Quorum Intersection Theorem (`> 2/3` + `> 2/3` => overlap `> 1/3`)
+//     over arbitrary validator voting-power slices (`ghost` + `lemma`, 0-byte C11 erasure).
+//  2. Accountable Safety: under `3 * byz_power < total_power`, two conflicting
+//     supermajority commits are mathematically impossible without an honest double-sign.
+//  3. Monotonic `(height, round, step)` vote watermark + Polka lock safety state machine.
+//  4. Pure safety & watermark kernels independently verified ZERO-`sorry` by Lean 4.
+
+@pure ghost func power_sum(powers []i64, hi i64) i64
+    requires hi >= 0 && hi <= len(powers)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return power_sum(powers, hi - 1) + powers[hi - 1]
+}
+
+@pure ghost func voted_power(powers []i64, votes []i64, hi i64) i64
+    requires len(powers) == len(votes)
+    requires hi >= 0 && hi <= len(powers)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return voted_power(powers, votes, hi - 1) + ite(votes[hi - 1] == 1, powers[hi - 1], 0)
+}
+
+@pure ghost func overlap_power(powers []i64, va []i64, vb []i64, hi i64) i64
+    requires len(powers) == len(va) && len(powers) == len(vb)
+    requires hi >= 0 && hi <= len(powers)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return overlap_power(powers, va, vb, hi - 1) + ite(va[hi - 1] == 1 && vb[hi - 1] == 1, powers[hi - 1], 0)
+}
+
+// Inductive Inclusion-Exclusion Lemma over arbitrary validator sets:
+//   voted(A) + voted(B) <= total_power + overlap(A ∩ B).
+lemma lemma_quorum_intersection(powers []i64, va []i64, vb []i64, hi i64)
+    requires len(powers) == len(va) && len(powers) == len(vb)
+    requires hi >= 0 && hi <= len(powers)
+    requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0
+    ensures voted_power(powers, va, hi) + voted_power(powers, vb, hi) <= power_sum(powers, hi) + overlap_power(powers, va, vb, hi)
+    ensures overlap_power(powers, va, vb, hi) >= 0
+    ensures voted_power(powers, va, hi) >= 0 && voted_power(powers, va, hi) <= power_sum(powers, hi)
+    ensures voted_power(powers, vb, hi) >= 0 && voted_power(powers, vb, hi) <= power_sum(powers, hi)
+    decreases hi
+{
+    if hi > 0 {
+        lemma_quorum_intersection(powers, va, vb, hi - 1)
+    }
+}
+
+// Computes exact voted voting power and checks supermajority (`3 * voted > 2 * total`).
+func tally_votes(powers []i64, votes []i64) i64
+    requires len(powers) == len(votes)
+    requires len(powers) <= 10000
+    requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0 && powers[k] <= 100000000
+    ensures result == voted_power(powers, votes, len(powers))
+    ensures result >= 0 && result <= len(powers) * 100000000
+{
+    n := len(powers)
+    var acc i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant acc == voted_power(powers, votes, i)
+        invariant acc >= 0 && acc <= i * 100000000
+    {
+        if votes[i] == 1 {
+            acc = acc + powers[i]
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+// Computes total voting power of the validator set.
+func total_voting_power(powers []i64) i64
+    requires len(powers) <= 10000
+    requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0 && powers[k] <= 100000000
+    ensures result == power_sum(powers, len(powers))
+    ensures result >= 0 && result <= len(powers) * 100000000
+{
+    n := len(powers)
+    var acc i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant acc == power_sum(powers, i)
+        invariant acc >= 0 && acc <= i * 100000000
+    {
+        acc = acc + powers[i]
+        i = i + 1
+    }
+    return acc
+}
+
+// BFT Accountable Safety Theorem:
+// If two vote sets `va` and `vb` BOTH achieve a >2/3 supermajority over `powers`,
+// their intersecting validators strictly exceed 1/3 of `total_power` (`3 * overlap > total`),
+// guaranteeing at least one honest validator in `va ∩ vb` whenever `3 * byz < total`.
+func check_quorum_overlap(powers []i64, va []i64, vb []i64, byz_bound i64) i64
+    requires len(powers) == len(va) && len(powers) == len(vb)
+    requires len(powers) >= 1 && len(powers) <= 10000
+    requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0 && powers[k] <= 100000000
+    requires byz_bound >= 0
+    requires 3 * byz_bound < power_sum(powers, len(powers))
+    requires 3 * voted_power(powers, va, len(powers)) > 2 * power_sum(powers, len(powers))
+    requires 3 * voted_power(powers, vb, len(powers)) > 2 * power_sum(powers, len(powers))
+    ensures result == overlap_power(powers, va, vb, len(powers))
+    ensures 3 * result > power_sum(powers, len(powers))
+    ensures result > byz_bound
+{
+    n := len(powers)
+    ghost {
+        lemma_quorum_intersection(powers, va, vb, n)
+    }
+    var ov i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant ov == overlap_power(powers, va, vb, i)
+        invariant ov >= 0 && ov <= i * 100000000
+    {
+        if va[i] == 1 && vb[i] == 1 {
+            ov = ov + powers[i]
+        }
+        i = i + 1
+    }
+    return ov
+}
+
+// --- Pure BFT Safety Kernels (exported & verified ZERO-`sorry` by Lean 4 + stock Z3) ---
+
+// Pure supermajority predicate: strictly more than 2/3 of total voting power.
+func is_supermajority(voted i64, total i64) bool
+    requires total > 0 && total <= 1000000000000
+    requires voted >= 0 && voted <= total
+    ensures result == (3 * voted > 2 * total)
+{
+    return 3 * voted > 2 * total
+}
+
+// Pure quorum-intersection lower bound: if qa > 2N/3 and qb > 2N/3, then
+// qa + qb - total > total / 3 (and strictly > byz_bound whenever 3 * byz_bound < total).
+func quorum_overlap_min(qa i64, qb i64, total i64, byz_bound i64) i64
+    requires total > 0 && total <= 1000000000000
+    requires qa >= 0 && qa <= total && qb >= 0 && qb <= total
+    requires byz_bound >= 0 && 3 * byz_bound < total
+    requires 3 * qa > 2 * total && 3 * qb > 2 * total
+    ensures result == qa + qb - total
+    ensures 3 * result > total
+    ensures result > byz_bound
+{
+    return qa + qb - total
+}
+
+// Pure monotonic `(height, round, step)` watermark comparison (blocks double-signing).
+func vote_strictly_newer(h i64, r i64, s i64, last_h i64, last_r i64, last_s i64) bool
+    requires h >= 1 && r >= 0 && s >= 0 && s <= 3
+    requires last_h >= 0 && last_r >= 0 && last_s >= 0 && last_s <= 3
+    ensures result == (h > last_h || (h == last_h && (r > last_r || (r == last_r && s > last_s))))
+{
+    if h > last_h {
+        return true
+    }
+    if h < last_h {
+        return false
+    }
+    if r > last_r {
+        return true
+    }
+    if r < last_r {
+        return false
+    }
+    return s > last_s
+}
+
+// --- Tendermint2 Consensus State Machine with Polka Lock & No-Double-Sign Invariant ---
+
+// Step encoding: 0 = Propose, 1 = Prevote, 2 = Precommit, 3 = Commit.
+type ConsensusState struct {
+    height i64
+    round i64
+    step i64
+    locked_round i64
+    locked_block i64
+    valid_round i64
+    valid_block i64
+    committed_height i64
+    committed_block i64
+    last_signed_height i64
+    last_signed_round i64
+    last_signed_step i64
+} invariant (c) c.height >= 1 && c.height <= 1000000000 && c.round >= 0 && c.round <= 1000000 && c.step >= 0 && c.step <= 3 && c.locked_round >= -1 && c.locked_round <= c.round && (c.locked_round == -1 || c.locked_block > 0) && c.valid_round >= -1 && c.valid_round <= c.round && (c.valid_round == -1 || c.valid_block > 0) && c.committed_height >= 0 && c.committed_height < c.height && c.committed_block >= 0 && c.last_signed_height >= 0 && c.last_signed_height <= c.height && c.last_signed_round >= 0 && c.last_signed_round <= 1000000 && c.last_signed_step >= 0 && c.last_signed_step <= 3
+
+func new_consensus_state() ConsensusState
+    ensures result.height == 1
+    ensures result.round == 0
+    ensures result.committed_height == 0
+    ensures result.locked_round == -1
+{
+    return ConsensusState{
+        height: 1,
+        round: 0,
+        step: 0,
+        locked_round: -1,
+        locked_block: 0,
+        valid_round: -1,
+        valid_block: 0,
+        committed_height: 0,
+        committed_block: 0,
+        last_signed_height: 0,
+        last_signed_round: 0,
+        last_signed_step: 0,
+    }
+}
+
+// Records a consensus vote ONLY if `(h, r, s)` strictly advances the monotonic
+// double-sign watermark, and respects any active Polka lock on precommits (`s == 2`).
+func sign_vote(mut st ConsensusState, h i64, r i64, s i64, block_hash i64) bool
+    requires h >= 1 && h == st.height
+    requires r >= 0 && r == st.round
+    requires s >= 1 && s <= 2
+    requires block_hash >= 0
+    ensures !result || (st.last_signed_height == h && st.last_signed_round == r && st.last_signed_step == s)
+    ensures !result || (h > old(st.last_signed_height) || (h == old(st.last_signed_height) && (r > old(st.last_signed_round) || (r == old(st.last_signed_round) && s > old(st.last_signed_step)))))
+    ensures !result || (s != 2 || old(st.locked_round) == -1 || block_hash == 0 || block_hash == old(st.locked_block))
+{
+    if !vote_strictly_newer(h, r, s, st.last_signed_height, st.last_signed_round, st.last_signed_step) {
+        return false
+    }
+    // Tendermint lock rule: if locked on a non-nil block, a precommit MUST NOT vote for a conflicting block.
+    if s == 2 && st.locked_round >= 0 && block_hash != 0 && block_hash != st.locked_block {
+        return false
+    }
+    st.last_signed_height = h
+    st.last_signed_round = r
+    st.last_signed_step = s
+    st.step = s
+    return true
+}
+
+// Locks the validator on `block_hash` upon observing a >2/3 prevote Polka in the current round.
+func lock_on_polka(mut st ConsensusState, block_hash i64, voted_pwr i64, total_pwr i64) bool
+    requires block_hash > 0
+    requires total_pwr > 0 && total_pwr <= 1000000000000
+    requires voted_pwr >= 0 && voted_pwr <= total_pwr
+    ensures !result || (3 * voted_pwr > 2 * total_pwr && st.locked_round == st.round && st.locked_block == block_hash && st.valid_round == st.round && st.valid_block == block_hash)
+{
+    if !is_supermajority(voted_pwr, total_pwr) {
+        return false
+    }
+    st.locked_round = st.round
+    st.locked_block = block_hash
+    st.valid_round = st.round
+    st.valid_block = block_hash
+    return true
+}
+
+// Advances to the next consensus round at the same height while preserving any Polka lock.
+func advance_round(mut st ConsensusState) bool
+    requires st.round < 1000000
+    ensures result && st.round == old(st.round) + 1 && st.step == 0
+    ensures st.locked_round == old(st.locked_round) && st.locked_block == old(st.locked_block)
+{
+    st.round = st.round + 1
+    st.step = 0
+    return true
+}
+
+// Commits a block upon >2/3 precommits, advancing height monotonically and clearing round locks.
+func commit_block(mut st ConsensusState, block_hash i64, voted_pwr i64, total_pwr i64) bool
+    requires block_hash > 0
+    requires st.height < 1000000000
+    requires total_pwr > 0 && total_pwr <= 1000000000000
+    requires voted_pwr >= 0 && voted_pwr <= total_pwr
+    ensures !result || (3 * voted_pwr > 2 * total_pwr && st.committed_height == old(st.height) && st.committed_block == block_hash && st.height == old(st.height) + 1 && st.round == 0 && st.locked_round == -1)
+{
+    if !is_supermajority(voted_pwr, total_pwr) {
+        return false
+    }
+    st.committed_height = st.height
+    st.committed_block = block_hash
+    st.height = st.height + 1
+    st.round = 0
+    st.step = 0
+    st.locked_round = -1
+    st.locked_block = 0
+    st.valid_round = -1
+    st.valid_block = 0
+    return true
+}

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -214,3 +217,253 @@ func map_str_keys_roundtrip(m Map[str, i64]) str {
 		t.Fatalf("Phase 21 emitter hardening failed in live Silicon: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
 	}
 }
+
+func TestProtocolReversePolishTier1Handshake(t *testing.T) {
+	src := `package rp_tier1
+
+type Pool struct {
+    rx i64
+    ry i64
+} invariant (p) p.rx >= 1 && p.rx <= 10000000 && p.ry >= 1 && p.ry <= 10000000
+
+@pure func newer(h i64, r i64, lh i64, lr i64) bool {
+    if h > lh {
+        return true
+    }
+    return h == lh && r > lr
+}
+
+func quote_bounded(p Pool, dx i64) i64
+    requires dx >= 1 && dx <= 10000000 - p.rx
+    ensures result >= 0 && result < p.ry
+{
+    num := dx * p.ry
+    den := p.rx + dx
+    return num / den
+}
+
+func guard_negated_compound(h i64, r i64, lh i64, lr i64) bool
+    requires h >= 1 && r >= 0 && lh >= 0 && lr >= 0
+    ensures result ==> newer(h, r, lh, lr)
+{
+    if !(h > lh || (h == lh && r > lr)) {
+        return false
+    }
+    return true
+}
+`
+	f, d := parseFile("rp_tier1.ao", src)
+	if d != nil {
+		t.Fatalf("parse failed: %v", d)
+	}
+	if d := checkFile(f); d != nil {
+		t.Fatalf("checkFile failed: %v", d)
+	}
+	obs, pd := proveFile(f)
+	if pd != nil {
+		t.Fatalf("Tier-1 falsely rejected valid protocol code (expected proven or tier2_pending): %v", pd)
+	}
+	if len(obs) == 0 {
+		t.Fatalf("expected Tier-1 obligations, got 0")
+	}
+}
+
+func TestProtocolReversePolishViperEmitterAndStrCat(t *testing.T) {
+	src := `package rp_viper
+
+type Box struct {
+    h i64
+}
+
+type Node struct {
+    key   str
+    hash  str
+    left  Ref[Node]
+    right Ref[Node]
+}
+
+@pure ghost func all_lt(n Ref[Node], hi str) bool {
+    if is_nil(n) {
+        return true
+    }
+    return str_cmp(n.key, hi) < 0 && all_lt(n.left, hi) && all_lt(n.right, hi)
+}
+
+@pure ghost func nh(n Ref[Node]) i64
+    ensures result >= 0
+{
+    if is_nil(n) {
+        return 0
+    }
+    lh := nh(n.left)
+    rh := nh(n.right)
+    if lh >= rh {
+        return 1 + lh
+    }
+    return 1 + rh
+}
+
+lemma all_lt_trans(n Ref[Node], k1 str, k2 str)
+    requires all_lt(n, k1)
+    requires str_cmp(k1, k2) < 0
+    ensures all_lt(n, k2)
+    decreases nh(n)
+{
+    if !is_nil(n) {
+        all_lt_trans(n.left, k1, k2)
+        all_lt_trans(n.right, k1, k2)
+    }
+}
+
+func make_box() Box
+    ensures result.h == 1
+{
+    return Box{h: 1}
+}
+
+func digest(k str, v str) str
+    ensures result == sha256_hex("pfx|" + k + "|" + v)
+{
+    return sha256_hex("pfx|" + k + "|" + v)
+}
+`
+	vInfo, vDiag, vpr := runLiveSiliconSrc(t, "rp_viper.ao", src)
+	for _, want := range []string{
+		"domain AionStrOrder",
+		"domain AionStrCat",
+		"strCat(",
+		"r != null ==> (",
+		"decreases RefInv_Node(n)",
+		"res0.T_Box_f_h",
+	} {
+		if !strings.Contains(vpr, want) {
+			t.Errorf("expected emitted Viper to contain %q\nVPR:\n%s", want, vpr)
+		}
+	}
+	if !hasLiveNativeSilicon() {
+		t.Skip("live native Silicon unavailable")
+	}
+	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
+		t.Fatalf("expected live Silicon verification pass: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
+	}
+}
+
+func TestProtocolReversePolishPrettifyAndArith(t *testing.T) {
+	raw := "Assertion get_T_Pool_T_Pool_f_total_shares(pool_out) == pfn_seq_sum(shares_out, |shares_out|) && res0 >= 0 might not hold."
+	pretty := prettifyViperExpr(raw)
+	for _, want := range []string{"pool.total_shares", "seq_sum(", "result >= 0"} {
+		if !strings.Contains(pretty, want) {
+			t.Errorf("prettifyViperExpr(%q) = %q, expected %q", raw, pretty, want)
+		}
+	}
+
+	src := `package rp_amm
+
+type Pool struct {
+    rx i64
+    ry i64
+} invariant (p) p.rx >= 1 && p.rx <= 10000000 && p.ry >= 1 && p.ry <= 10000000
+
+func swap_k(mut p Pool, dx i64) i64
+    requires dx >= 1 && dx <= 10000000 - p.rx
+    ensures result >= 0 && result < old(p.ry)
+    ensures p.rx * p.ry >= old(p.rx) * old(p.ry)
+{
+    num := dx * 9970 * p.ry
+    den := p.rx * 10000 + dx * 9970
+    dy := num / den
+    if dy <= 0 || dy >= p.ry {
+        return 0
+    }
+    p.rx = p.rx + dx
+    p.ry = p.ry - dy
+    return dy
+}
+`
+	vInfo, vDiag, vpr := runLiveSiliconSrc(t, "rp_amm.ao", src)
+	if !strings.Contains(vpr, "domain AionArith") {
+		t.Errorf("expected domain AionArith in emitted Viper")
+	}
+	if !hasLiveNativeSilicon() {
+		t.Skip("live native Silicon unavailable")
+	}
+	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
+		t.Fatalf("expected nonlinear AMM k' >= k to verify in Silicon: diag=%+v info=%+v", vDiag, vInfo)
+	}
+}
+
+func TestProtocolReversePolishLeanHelpersAndProveAssistInsert(t *testing.T) {
+	// 1. Lean 4 composed pure helper unfolding (0 sorry)
+	src := `package rp_lean
+
+@pure func supermaj(v i64, tot i64) bool
+    requires tot >= 3 && tot <= 1000000
+    requires v >= 0 && v <= tot
+    ensures result == (3 * v > 2 * tot)
+{
+    return 3 * v > 2 * tot
+}
+
+func check_commit(v i64, tot i64) bool
+    requires tot >= 3 && tot <= 1000000
+    requires v >= 0 && v <= tot
+    ensures result == supermaj(v, tot)
+{
+    if !supermaj(v, tot) {
+        return false
+    }
+    return true
+}
+`
+	f, d := parseFile("rp_lean.ao", src)
+	if d != nil || checkFile(f) != nil {
+		t.Fatalf("parse/check failed: %v", d)
+	}
+	leanPath := filepath.Join(t.TempDir(), "RpLean.lean")
+	sum, err := exportLeanFileWithOptions(f, leanPath, true)
+	if err != nil {
+		t.Fatalf("exportLeanFileWithOptions failed: %v", err)
+	}
+	rawLean, err := os.ReadFile(leanPath)
+	if err != nil {
+		t.Fatalf("read exported Lean failed: %v", err)
+	}
+	leanSrc := string(rawLean)
+	if !strings.Contains(leanSrc, "dsimp only [supermaj] at *") {
+		t.Errorf("expected Lean proof to unfold pure helper `supermaj`, got:\n%s", leanSrc)
+	}
+	if sum.SorryCount != 0 || strings.Contains(leanSrc, "sorry") {
+		t.Errorf("expected 0-sorry Lean export for composed pure helper (sum=%+v), got:\n%s", sum, leanSrc)
+	}
+	if leanBin, _ := findLeanBinary(""); leanBin != "" {
+		if _, verr := verifyLeanFile(leanPath, leanBin); verr != nil {
+			t.Fatalf("Lean 4 kernel rejected composed helper proof: %v\n%s", verr, leanSrc)
+		}
+	}
+
+	// 2. applyProveAssistToSource inserts candidate invariants ahead of existing invariant lines
+	loopSrc := `package rp_pa
+
+func f(n i64) i64
+    requires n >= 0 && n <= 100
+{
+    var i i64 = 0
+    for i < n
+        invariant i >= 0
+    {
+        i = i + 1
+    }
+    return i
+}
+`
+	patched, diff, perr := applyProveAssistToSource("rp_pa.ao", loopSrc, []SynthesizedLoopInv{
+		{Fn: "f", LoopLine: 7, Invariants: []string{"i <= n"}, Verified: true},
+	}, nil)
+	if perr != nil {
+		t.Fatalf("applyProveAssistToSource failed: %v", perr)
+	}
+	if !strings.Contains(patched, "invariant i <= n\n        invariant i >= 0") {
+		t.Fatalf("expected synthesized invariant inserted ahead of existing invariant:\n%s\ndiff:\n%s", patched, diff)
+	}
+}
+

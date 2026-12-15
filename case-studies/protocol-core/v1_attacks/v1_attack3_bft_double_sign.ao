@@ -1,0 +1,55 @@
+package main
+
+// Red-team Attack 3: BFT Equivocation / Double-Signing at Same (Height, Round, Step)
+// Weakening the strict lexicographic signing watermark check from `s > last_signed_step`
+// to `s >= last_signed_step` allows a validator to double-sign two conflicting blocks
+// at the same `(height, round, step)`, breaking Tendermint/HotStuff equivocation safety.
+
+@pure func vote_strictly_newer(h i64, r i64, s i64, last_h i64, last_r i64, last_s i64) bool {
+    if h > last_h {
+        return true
+    }
+    if h == last_h && r > last_r {
+        return true
+    }
+    if h == last_h && r == last_r && s > last_s {
+        return true
+    }
+    return false
+}
+
+type ConsensusState struct {
+    height i64
+    round i64
+    step i64
+    last_signed_height i64
+    last_signed_round i64
+    last_signed_step i64
+} invariant (c) c.height >= 1 && c.height <= 1000000000 && c.round >= 0 && c.round <= 1000000 && c.step >= 0 && c.step <= 3 && c.last_signed_height >= 0 && c.last_signed_height <= c.height && c.last_signed_round >= 0 && c.last_signed_round <= 1000000 && c.last_signed_step >= 0 && c.last_signed_step <= 3
+
+func sign_vote_equivocate(mut st ConsensusState, h i64, r i64, s i64) bool
+    requires h >= 1 && h <= 1000000000
+    requires r >= 0 && r <= 1000000
+    requires s >= 1 && s <= 2
+    ensures result ==> vote_strictly_newer(st.last_signed_height, st.last_signed_round, st.last_signed_step, old(st.last_signed_height), old(st.last_signed_round), old(st.last_signed_step))
+{
+    if h != st.height || r != st.round {
+        return false
+    }
+    // BUG: `s >= st.last_signed_step` permits signing a second conflicting vote at the same step!
+    if h == st.last_signed_height && r == st.last_signed_round && s < st.last_signed_step {
+        return false
+    }
+    if h < st.last_signed_height || (h == st.last_signed_height && r < st.last_signed_round) {
+        return false
+    }
+    st.last_signed_height = h
+    st.last_signed_round = r
+    st.last_signed_step = s
+    st.step = s
+    return true
+}
+
+func main() i64 {
+    return 0
+}

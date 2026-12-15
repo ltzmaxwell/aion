@@ -1,0 +1,71 @@
+package main
+
+// Red-team Attack 6: Hidden LP Share Inflation / Unbacked Minting
+// Crediting `minted + 100` LP shares to an insider account while only incrementing
+// `pool.total_shares` by `minted` violates global LP share conservation
+// `pool.total_shares == seq_sum(shares, len(shares))`.
+
+@pure ghost func seq_sum(xs []i64, hi i64) i64
+    requires hi >= 0 && hi <= len(xs)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return seq_sum(xs, hi - 1) + xs[hi - 1]
+}
+
+lemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)
+    requires len(a) == len(b)
+    requires idx >= 0 && idx < len(a)
+    requires hi >= 0 && hi <= len(a)
+    requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]
+    ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)
+    ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+    decreases hi
+{
+    if hi > 0 {
+        lemma_sum_update(a, b, idx, hi - 1)
+    }
+}
+
+type Pool struct {
+    reserve_x i64
+    reserve_y i64
+    fee_bps i64
+    total_shares i64
+} invariant (p) p.reserve_x >= 1 && p.reserve_x <= 10000000 && p.reserve_y >= 1 && p.reserve_y <= 10000000 && p.fee_bps >= 0 && p.fee_bps <= 1000 && p.total_shares >= 1000 && p.total_shares <= 10000000
+
+func add_liquidity_inflate_lp(mut pool Pool, mut shares []i64, lp_idx i64, dx i64, dy i64) i64
+    requires len(shares) >= 1 && len(shares) <= 10000
+    requires lp_idx >= 0 && lp_idx < len(shares)
+    requires shares[lp_idx] >= 0 && shares[lp_idx] <= pool.total_shares
+    requires pool.total_shares == seq_sum(shares, len(shares))
+    requires dx >= 1 && dx <= 10000000 - pool.reserve_x
+    requires dy >= 1 && dy <= 10000000 - pool.reserve_y
+    ensures pool.total_shares == seq_sum(shares, len(shares))
+{
+    mx := (dx * pool.total_shares) / pool.reserve_x
+    my := (dy * pool.total_shares) / pool.reserve_y
+    var minted i64 = mx
+    if my < mx {
+        minted = my
+    }
+    if minted <= 0 || pool.total_shares + minted > 10000000 {
+        return 0
+    }
+    ghost var before []i64 = shares
+    pool.reserve_x = pool.reserve_x + dx
+    pool.reserve_y = pool.reserve_y + dy
+    pool.total_shares = pool.total_shares + minted
+    // BUG: hidden +100 unbacked LP share inflation breaks global share conservation!
+    shares[lp_idx] = shares[lp_idx] + minted + 100
+    ghost {
+        lemma_sum_update(before, shares, lp_idx, len(shares))
+    }
+    return minted
+}
+
+func main() i64 {
+    return 0
+}

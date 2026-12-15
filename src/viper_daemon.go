@@ -271,7 +271,7 @@ func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath stri
 		argParts = append(argParts, "--z3Exe="+z3Path)
 	}
 	if backend == "silicon" {
-		argParts = append(argParts, "--numberOfParallelVerifiers=2", "--exhaleMode=1", "--proverArgs=memory_max_size=2000")
+		argParts = append(argParts, "--numberOfParallelVerifiers=4", "--exhaleMode=2", "--proverArgs=memory_max_size=2000", "--proverConfigArgs=smt.arith.solver=6")
 		if withCex {
 			argParts = append(argParts, "--counterexample=variables")
 		}

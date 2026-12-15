@@ -440,7 +440,7 @@ func buildViperVacuityProbe(vprSrc string) (probeSrc string, probeToFn map[strin
 				t := strings.TrimSpace(lines[j])
 				if strings.HasPrefix(t, "requires ") {
 					reqs = append(reqs, t)
-				} else if strings.HasPrefix(t, "ensures ") || strings.HasPrefix(t, "decreases ") {
+				} else if strings.HasPrefix(t, "ensures ") || t == "decreases" || strings.HasPrefix(t, "decreases ") {
 					// skip for precondition satisfiability probe
 				} else if strings.HasPrefix(t, "{") {
 					hasBody = true
@@ -579,13 +579,13 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 
 		// 1b. Single-shot native JVM inside Aion OS confinement (no network, no workspace write, pgid cleanup)
 		mainClass := "viper.silicon.SiliconRunner"
-		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--numberOfParallelVerifiers", "2", "--exhaleMode", "1", "--proverArgs", "memory_max_size=2000"}
+		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--numberOfParallelVerifiers", "4", "--exhaleMode", "2", "--proverArgs", "memory_max_size=2000", "--proverConfigArgs", "smt.arith.solver=6"}
 		if cfg.WantCounterexample {
 			args = append(args, "--counterexample", "variables")
 		}
 		if backend == "carbon" {
 			mainClass = "viper.carbon.Carbon"
-			args = []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass}
+			args = []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--boogieOpt", "/vcsCores:4 /proverOpt:O:smt.arith.solver=6"}
 			if nativeBoogie != "" {
 				args = append(args, "--boogieExe", nativeBoogie)
 			}
@@ -679,7 +679,7 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 			if cfg.WantCounterexample {
 				cexFlag = " --counterexample variables"
 			}
-			inner := fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 2 --exhaleMode 1 --proverArgs memory_max_size=2000%s /tmp/%s", cexFlag, vprBase)
+			inner := fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 4 --exhaleMode 2 --proverArgs memory_max_size=2000 --proverConfigArgs smt.arith.solver=6%s /tmp/%s", cexFlag, vprBase)
 			ec := exec.Command(dockerBin, "exec", warmViperContainerName, "sh", "-c", inner)
 			ec.Env = gnoproveEnv()
 			var out, errB bytes.Buffer
@@ -716,7 +716,7 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		if cfg.WantCounterexample {
 			cexFlag = " --counterexample variables"
 		}
-		inner = fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 2 --exhaleMode 1 --proverArgs memory_max_size=2000%s /work/%s", cexFlag, vprBase)
+		inner = fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 4 --exhaleMode 2 --proverArgs memory_max_size=2000 --proverConfigArgs smt.arith.solver=6%s /work/%s", cexFlag, vprBase)
 	}
 	runArgs = append(runArgs, "--entrypoint", "sh", img, "-c", inner)
 	cmd := exec.Command(dockerBin, runArgs...)
@@ -799,6 +799,10 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 		carCfg.Warm = false
 		carCfg.Mutate = false
 		carCfg.SarifOut = ""
+		if silCfg.Vacuity {
+			// Silicon already verified non-vacuity of every precondition on the identical IVL unit.
+			carCfg.Vacuity = false
+		}
 		obs2, info2, _, diag2 := runViperVerify(f, carCfg)
 		if diag2 != nil {
 			return nil, info2, emit1, diag2
@@ -848,11 +852,14 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 		return obs, info, emitRes, nil
 	}
 
-	// Automatic batching for large function selections (>24 for Silicon, >4 for Carbon/Boogie
-	// so Boogie stays well within its Z3 pipe/memory envelope on multi-method packages).
-	maxBatch := 24
+	// Automatic batching for very large function selections (>48 for Silicon / native parallel Carbon,
+	// >8 for legacy Docker Carbon so Boogie stays well within its memory envelope).
+	maxBatch := 48
 	if cfg.Backend == "carbon" {
-		maxBatch = 4
+		_, _, _, _, nativeCarbonOK := viperHasNativeCarbon(cfg)
+		if cfg.ForceDocker || !nativeCarbonOK {
+			maxBatch = 8
+		}
 	}
 	var batchNames []string
 	if len(cfg.OnlyFns) > 0 {

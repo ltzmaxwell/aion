@@ -55,6 +55,9 @@ func (g *vipergen) emitViperStubs(buf *bytes.Buffer) {
 			for _, req := range st.requires {
 				fmt.Fprintf(buf, "  requires %s\n", req)
 			}
+			if g.needDecreases {
+				buf.WriteString("  decreases\n")
+			}
 			for _, ens := range st.ensures {
 				fmt.Fprintf(buf, "  ensures %s\n", ens)
 			}
@@ -553,7 +556,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			g.needStr = true
 			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
 			bv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
-			return fmt.Sprintf("(%s ++ %s)", av, bv), TypeRef{Name: "str"}, true
+			return fmt.Sprintf("strCat(%s, %s)", av, bv), TypeRef{Name: "str"}, true
 		}
 	case "str_byte":
 		if len(ex.Args) == 2 {

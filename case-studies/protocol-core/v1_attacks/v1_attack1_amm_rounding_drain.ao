@@ -1,0 +1,37 @@
+package main
+
+// Red-team Attack 1: AMM Ceil-Division Rounding Drain (Classic DeFi Exploit)
+// Computing `dy = (num + den - 1) / den` (rounding UP in favor of the trader
+// instead of truncating DOWN) lets an attacker drain 1 wei per swap and break
+// the constant-product invariant `reserve_x' * reserve_y' >= reserve_x * reserve_y`.
+
+type Pool struct {
+    reserve_x i64
+    reserve_y i64
+    fee_bps i64
+    total_shares i64
+} invariant (p) p.reserve_x >= 1 && p.reserve_x <= 10000000 && p.reserve_y >= 1 && p.reserve_y <= 10000000 && p.fee_bps >= 0 && p.fee_bps <= 1000 && p.total_shares >= 1000 && p.total_shares <= 10000000
+
+func swap_x_for_y_ceil_drain(mut pool Pool, dx i64, min_dy i64) i64
+    requires dx >= 1 && dx <= 10000000 - pool.reserve_x
+    requires min_dy >= 0
+    ensures result >= 0 && result < old(pool.reserve_y)
+    ensures pool.reserve_x * pool.reserve_y >= old(pool.reserve_x) * old(pool.reserve_y)
+{
+    fee_num := 10000 - pool.fee_bps
+    dx_eff := dx * fee_num
+    num := dx_eff * pool.reserve_y
+    den := pool.reserve_x * 10000 + dx_eff
+    // BUG: rounding UP instead of truncating down violates k' >= k!
+    dy := (num + den - 1) / den
+    if dy < min_dy || dy <= 0 || dy >= pool.reserve_y {
+        return 0
+    }
+    pool.reserve_x = pool.reserve_x + dx
+    pool.reserve_y = pool.reserve_y - dy
+    return dy
+}
+
+func main() i64 {
+    return 0
+}
