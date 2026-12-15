@@ -26,7 +26,7 @@ Real-world AI-assisted custody & treasury systems demand **six deeper verificati
 
 ## 2. Multi-Package Architecture (`case-studies/custody-vault/v2_proven_core/`)
 
-Governed by [`aion.mod`](../case-studies/custody-vault/v2_proven_core/aion.mod) (`caps strict`, `auto_certs = true`), the system splits cleanly into **4 verified domain packages** orchestrated by a `--strict-caps` CLI gateway:
+Governed by [`aion.mod`](../case-studies/custody-vault/v2_proven_core/aion.mod) (`caps strict`, `certs auto`), the system splits cleanly into **4 verified domain packages** orchestrated by a `--strict-caps` CLI gateway:
 
 | Package | Verification Frontier Demonstrated | Functions | Viper Lines | Zero-Docker Dual-Backend Verdict (`silicon+carbon`) | Offline Cert Verify (CLI Wall) |
 | :--- | :--- | :---: | :---: | :--- | :---: |

@@ -25,35 +25,35 @@ const (
 // ViperConfig controls Aion's standalone native Tier-2 Viper verification engine
 // (Silicon / Carbon / dual-backend + Z3 + Vacuity + Strict-AI + Incremental Cache + Mutation + Lean 4).
 type ViperConfig struct {
-	Enabled         bool
-	Backend         string // "silicon" (default), "carbon", or "both"
-	BackendExplicit bool
-	OnlyFns         map[string]bool
-	CheckOverflow bool
-	Vacuity       bool
-	StrictAI      bool
-	Warm          bool
-	Local         bool
-	UseDaemon     bool // persistent local ViperServer daemon (sub-second, zero-Docker)
+	Enabled            bool
+	Backend            string // "silicon" (default), "carbon", or "both"
+	BackendExplicit    bool
+	OnlyFns            map[string]bool
+	CheckOverflow      bool
+	Vacuity            bool
+	StrictAI           bool
+	Warm               bool
+	Local              bool
+	UseDaemon          bool // persistent local ViperServer daemon (sub-second, zero-Docker)
 	ForceDocker        bool // --viper-docker: force Docker even when native local stack is ready
 	NoSandbox          bool // --viper-no-sandbox: disable OS confinement around local solver
 	WantCounterexample bool // internal: enabled on-demand only for failing Silicon counterexample pass
 	AutoFold           bool
-	Incremental   bool
-	Isolate       bool
-	Profile       bool
-	Mutate        bool
-	MutateLimit   int
-	SarifOut      string
-	LeanManifest  string
-	KeepTemp      bool
-	SiliconImage  string
-	CarbonImage   string
-	LocalJar      string
-	Z3Path        string
-	BoogiePath    string
-	CacheDir      string
-	OptElide      bool // --viper-opt: feed Viper-proven safety checks into ProofElisions
+	Incremental        bool
+	Isolate            bool
+	Profile            bool
+	Mutate             bool
+	MutateLimit        int
+	SarifOut           string
+	LeanManifest       string
+	KeepTemp           bool
+	SiliconImage       string
+	CarbonImage        string
+	LocalJar           string
+	Z3Path             string
+	BoogiePath         string
+	CacheDir           string
+	OptElide           bool // --viper-opt: feed Viper-proven safety checks into ProofElisions
 }
 
 // ViperMethodTiming records per-method verification duration for `--viper-profile`.
@@ -303,7 +303,7 @@ func runViperDoctor(cfg ViperConfig) int {
 
 	confName, confOK := viperOSSandboxAvailable()
 	if confOK {
-		fmt.Printf("  [OK]   Aion OS Confinement    %s (no-network, no-workspace-write)\n", confName)
+		fmt.Printf("  [OK]   Aion OS Confinement    %s (no-external-network, no-workspace-write)\n", confName)
 	} else {
 		fmt.Printf("  [INFO] Aion OS Confinement    %s\n", confName)
 	}

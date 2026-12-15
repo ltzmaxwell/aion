@@ -12,7 +12,7 @@
 - **Chapter 5 — [Gradual Proofs, Invariants & Counterexamples](#chapter-5)** *(Core Boundary #3)*: Inline requires/ensures/invariant/proof_assert, two-tier SMT verification, live counterexamples, and honest certificates.
 - **Chapter 6 — [Data Modeling: Methods, Interfaces, Enums & Maps](#chapter-6)** *(Idiomatic Aion)*: Go-style methods & structural interfaces + Rust-style exhaustive tagged enums & sorted deterministic maps.
 - **Chapter 7 — [Modules, Pure std/ml, Testing & emit-gno](#chapter-7)** *(Ecosystem & Bridge)*: aion.mod manifests, hash-pinned proof certs, aionc test, pure-library std/ml, and compiling verified Aion to .gno.
-- **Chapter 9 — [Showcase A: AI Clearing Engine Bug → Counterexample → Proven Core](#chapter-9)** *(AI Code Verification Loop)*: Real financial settlement conservation proof: catch an off-by-fee AI overdraft bug with a concrete SMT counterexample before a unit test ever runs.
+- **Chapter 8 — [Showcase A: AI Clearing Engine Bug → Counterexample → Proven Core](#chapter-8)** *(AI Code Verification Loop)*: Real financial settlement conservation proof: catch an off-by-fee AI overdraft bug with a concrete SMT counterexample before a unit test ever runs.
 
 ---
 
@@ -631,8 +631,8 @@ func main(os OS) i64 {
 
 ---
 
-<a id="chapter-9"></a>
-## Chapter 9: Showcase A: AI Clearing Engine Bug → Counterexample → Proven Core
+<a id="chapter-8"></a>
+## Chapter 8: Showcase A: AI Clearing Engine Bug → Counterexample → Proven Core
 
 This chapter reproduces the core verification loop from **Showcase A** (`make showcase` / `docs/SHOWCASE.md`):
 

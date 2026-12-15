@@ -12,7 +12,7 @@ This document is the **single authoritative specification** of the Aion core lan
 
 ### §1.1 Source Encoding & Comments
 - Source files use UTF-8 encoding with the `.ao` extension.
-- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries or optional `;`; there are no preprocessor macros.
+- Whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) separates tokens. Statements are terminated by grammar boundaries and newlines (semicolons are not statement separators); there are no preprocessor macros.
 - Line comments begin with `//` and extend to the end of the line.
 
 ### §1.2 Literals
@@ -68,7 +68,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Lega
 - **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys).
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or zero-initialized `T{}`). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
-- **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Any struct (or `Ref[Struct]`) implementing all required methods with matching parameter counts satisfies the interface structurally without explicit `implements` declarations; missing methods fail statically with `E209_MISSING_METHOD`.
+- **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Any struct (or `Ref[Struct]`) implementing all required methods with matching parameter and return signatures satisfies the interface structurally without explicit `implements` declarations; missing methods fail statically with `E209_MISSING_METHOD` and incompatible method signatures fail with `E200_TYPE_ERROR`.
 - **Heap References (`Ref[T]`):** Perceus-RC heap-allocated struct pointers created with `new(T{...})`, nullable with `nil`, tested via `is_nil(r)` or `r == nil`. Dereferencing `nil` traps at runtime (`"nil Ref[T] dereference"`). Protected by the runtime Law of Exclusivity (`§5.5`) and marked `!Send` (`§5.8`).
 - **Concurrency Primitives (`Chan[T]`, `Mutex[T]`):** Typed object-capability handles backed by checked generational runtime tables. Their element type `T` MUST be `Send` (`E112_THREAD_UNSAFE_CAPTURE`).
 - **Function Values (`func(P...) R` and `scoped func(P...) R`):** First-class closures. Escaping `func(...)` closures are Perceus-RC heap-allocated; `scoped func(...)` closures are stack-allocated and statically barred from escaping (`E105_SCOPED_ESCAPE`).
@@ -80,7 +80,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Lega
 ## §3 Arithmetic, Shifts, Casts & Determinism
 
 ### §3.1 Checked Trapping Integer Arithmetic
-For all eight integer types (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`), the operators `+`, `-`, `*`, unary `-`, `/`, and `%` are **checked at runtime** (unless proven safe and elided per `§7.5`):
+For all eight integer types (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`), the operators `+`, `-`, `*`, unary `-`, `/`, and `%` are **checked at runtime** (unless proven safe and elided per `§7.4`):
 - `+`, `-`, `*` trap with `"integer overflow"` on signed overflow/underflow or unsigned wraparound/underflow.
 - Unary `-x` traps with `"integer overflow"` when `x == MIN` (for signed types) or when `x != 0` (for unsigned types).
 - `a / b` traps with `"division by zero"` when `b == 0`, and `"integer overflow"` when signed `a == MIN && b == -1`.
@@ -88,7 +88,7 @@ For all eight integer types (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64
 - Because checked integer arithmetic never silently wraps, integer verification over mathematical integers $\mathbb{Z}$ is **sound** with respect to runtime execution.
 
 ### §3.2 Explicit Wrapping Arithmetic
-When modular two's-complement arithmetic is desired (e.g., hashing or sequence counters), programs MUST call the explicit builtins `wrap_add(a, b)`, `wrap_sub(a, b)`, and `wrap_mul(a, b)`.
+When modular two's-complement arithmetic is desired (e.g., hashing or sequence counters), programs MUST call the explicit builtins `wrap_add(a, b)`, `wrap_sub(a, b)`, and `wrap_mul(a, b)`, which perform 64-bit two's-complement wrapping (`i64` result; narrow integer arguments widen to 64-bit before wrapping — cast explicitly if narrower modular truncation is desired).
 
 ### §3.3 Checked Bit Shifts
 - For `<<` and `>>`, the shift count `b` MUST satisfy `0 <= b < 64`; otherwise execution traps with `"shift count out of range"`.
@@ -249,7 +249,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 ### §7.4 Proof-Guided Check Elision (`--proof-opt` / `--no-proof-opt` / `--viper-opt`)
 - **Enabled by default** (verified across 1,000,000 differential programs with `0` mismatches; pass `--no-proof-opt` to retain every runtime check, and `--report-elided` to inspect counts).
 - Elides a runtime check (slice/string bounds, checked `+`/`-`/`*`/unary `-`, checked `/`/`%`, or proven loop `invariant`) **only** when every execution path reaching that AST node proves the check cannot fail (`elisionUnsafe` is sticky).
-- Opt-in `--viper-opt` feeds Viper-proven safety checks into `ProofElisions` strictly for functions verified with overflow checking enabled, `0` dropped functions, and **zero** specification-only (`forall`/`exists`/ghost) preconditions (guaranteeing every precondition Viper relied upon is enforced at runtime on function entry).
+- Opt-in `--viper-opt` feeds Viper-proven safety checks into `ProofElisions` strictly for functions verified with overflow checking enabled, `0` dropped functions, **zero** specification-only (`forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct `invariant` parameters, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants), guaranteeing every precondition Viper relied upon is enforced at runtime on function entry.
 - Semantics with default elision, `--viper-opt`, and `--no-proof-opt` MUST be observably identical (same stdout, exit code, and trap behavior) for all valid programs.
 
 ---
@@ -313,12 +313,13 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E303_CERT_STALE` | Certs | Source hash does not match certificate `file_hash` |
 | `E304_CERT_INVALID` | Certs | Malformed JSON or tampered obligations/hash in `.cert.json` |
 | `E305_CERT_UNPROVEN` | Certs | Certificate status is not `"proven"` where a proven cert is required |
-| `E306_DEP_CERT_MISSING` | Certs | Imported package has contracted functions but no `--dep-cert` was supplied |
-| `E306_CERT_SIGNATURE_INVALID` | Certs | Certificate Ed25519 signature missing, malformed, or fails `--pubkey` verification |
-| `E306_GHOST_INTERFERENCE` | Checker | `ghost` variable, `ghost` block, or `lemma` interferes with runtime values, control flow, or effects |
+| `E306_DEP_CERT_MISSING` | Certs | Imported package has contracted functions but no `--dep-cert` was supplied *(shared `E306_*` prefix)* |
+| `E306_CERT_SIGNATURE_INVALID` | Certs | Certificate Ed25519 signature missing, malformed, or fails `--pubkey` verification *(shared `E306_*` prefix)* |
+| `E306_GHOST_INTERFERENCE` | Checker | `ghost` variable, `ghost` block, or `lemma` interferes with runtime values, control flow, or effects *(shared `E306_*` prefix)* |
 | `E307_PKG_CYCLE` / `E307_PKG_INVALID` | Packages | Import cycle or invalid package directory/name |
-| `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step |
-| `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` |
+| `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step *(shared `E308_*` prefix)* |
+| `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` *(shared `E308_*` prefix)* |
+| `E309_LOCK_MISMATCH` | Modules | `aion.lock` commit/tree/source/cert hash mismatch, symlink escape, or invalid module/git reference |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E400`–`E405_PORT_*` | Tooling *(exp)* | `port-eval` differential harness mismatch or leak |
@@ -328,7 +329,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 ## §10 Core vs. Experimental Surface & Conformance Suite
 
 ### §10.1 Frozen Core vs. Experimental Boundary
-- **Frozen Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-warm-stop`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
+- **Frozen Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
 - **Pre-Audit Hardened:** `aionc sandbox` and `aionc mcp-sandbox` (see [`docs/SANDBOX.md`](docs/SANDBOX.md)).
 - **Explicitly Experimental (unfrozen / unaudited; excluded from core stability guarantees):**
   - `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, unaudited)

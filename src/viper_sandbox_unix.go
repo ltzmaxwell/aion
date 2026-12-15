@@ -157,7 +157,9 @@ func buildViperSolverSeatbeltProfileWithBoogie(javaBin, jarPath, z3Bin, boogieBi
 	return b.String(), nil
 }
 
-// viperOSSandboxAvailable reports whether Aion can apply OS-level confinement around local Java+Z3.
+// viperOSSandboxAvailable reports whether Aion can apply OS-level kernel confinement around local Java+Z3.
+// On macOS, Seatbelt denies external network access and workspace writes; on Linux, native Viper
+// currently uses clean-env + Setpgid process-group teardown only (no kernel FS/network isolation).
 func viperOSSandboxAvailable() (name string, ok bool) {
 	if os.Getenv("AION_VIPER_NO_SANDBOX") == "1" {
 		return "disabled-by-env", false
@@ -172,11 +174,12 @@ func viperOSSandboxAvailable() (name string, ok bool) {
 			return "unix-pgid (nested-seatbelt-bypassed)", false
 		}
 	}
-	return "unix-pgid+clean-env", true
+	return "unix-pgid+clean-env (no kernel FS/net isolation)", false
 }
 
 // newConfinedViperCmd constructs an *exec.Cmd for native host JVM + Z3 execution wrapped in
-// Aion's OS-level confinement (macOS Seatbelt default-deny no-network/no-workspace-write + process-group kill).
+// Aion's solver isolation (macOS Seatbelt no-external-network/no-workspace-write + process-group kill;
+// Linux clean sanitized environment + process-group kill).
 func newConfinedViperCmd(ctx context.Context, javaBin string, javaArgs []string, jarPath, z3Bin, scratchDir string, allowLoopbackPort int, disableSandbox bool) (*exec.Cmd, string, func(), error) {
 	return newConfinedViperCmdWithBoogie(ctx, javaBin, javaArgs, jarPath, z3Bin, "", scratchDir, allowLoopbackPort, disableSandbox)
 }

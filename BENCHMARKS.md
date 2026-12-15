@@ -31,7 +31,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 
 | Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| **Aion (default, `--proof-opt`)** | 25.40 | **3,072** | 219.2 | **51.7** | **3.3× lower Peak RSS than Go**; **40 checks elided** (`bounds=11/17 overflow=14/23 divmod=3/3 inv=12/12`) |
+| **Aion (default, `--proof-opt`)** | 25.40 | **3,072** | 219.2 | **51.7** | **3.3× lower Peak RSS than Go**; **41 checks elided** (`bounds=12/17 overflow=14/23 divmod=3/3 inv=12/12`) |
 | Aion (`--no-proof-opt`) | 28.28 | 4,656 | 181.6 | 51.7 | `P50=0ms P99=1ms` |
 | Go (`go1.26.5`) | 24.42 | 10,272 | 105.6 | 2,452.6 | `P50=0ms P99=0ms` |
 | Rust (`-O3`, safe) | **9.81** | 1,664 | 451.1 | 445.6 | `P50=0ms P99=0ms` |
@@ -92,7 +92,7 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
    - On heap-heavy workloads (`02_tree_arena`, `01_clearing_p99`), Aion uses **5.1× less** (`2,064 KB` vs `10,432 KB`) and **3.3× less** (`3,072 KB` vs `10,272 KB`) Peak RSS than Go, with `0` Perceus leaks verified at exit.
    - Native binaries are **50.2–51.7 KB** (~48× smaller than Go, ~9× smaller than Rust; ~25 KB on Linux x86_64 CI).
 3. **Competitive HTTP/parsing & compile latency:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). Cold `--no-cache` compile times (`118–165 ms` on single-file benchmarks) are now in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`).
-4. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, 127 runtime checks elided across the 5 workloads), content-addressed `.cert.json` certificates, and capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority).
+4. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, 128 runtime checks elided across the 5 workloads), content-addressed `.cert.json` certificates, and capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority).
 
 ### Where Rust, C11, and Go Still Win Today (Known Bottlenecks)
 1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Rust (`9.81 ms`, release wrapping arithmetic) and C11 (`10.40 ms`) are **~2.5× faster** than Aion (`25.40 ms`, ~tied with Go `24.42 ms`). Aion keeps trapping overflow checks on unproven account balances (`a_src.balance - debit`, `a_dst.balance + amt`) and `total_fees`, plus per-write CoW uniqueness checks; proving struct-field balance invariants across slice elements is a Track 2 prover goal.
@@ -115,18 +115,18 @@ Workload: `8,000,000` iterations copying and dropping a heap-allocated `Ref[Box]
 *(Concurrent programs calling `thread_spawn`/`chan_new`/`mutex_new`/`waitgroup_new` automatically retain full C11 `__atomic_*` RC.)*
 
 ### 4.2 Per-Package Proof Latency (`aionc check --report --emit-cert`)
-Measured warm on standalone `src/stdlib/*` packages (`aion-lia-smt-v2` built-in solver only):
+Measured warm on standalone `src/stdlib/*` packages (`aion-lia-smt-v2` built-in solver; `std/crypto` also discharges 2 non-linear obligations via Z3):
 
 | Package | Check + Prove Time | Proven Obligations |
 | :--- | ---: | ---: |
-| `std/strings` | 4.2 ms | 18/18 |
-| `std/strconv` | 10.6 ms | 19/19 |
+| `std/strings` | 4.2 ms | 20/20 |
+| `std/strconv` | 10.6 ms | 25/25 |
 | `std/fmt` | 7.7 ms | 16/16 |
-| `std/sort` | 5.2 ms | 11/11 |
+| `std/sort` | 5.2 ms | 43/43 |
 | `std/bigint` | 8.5 ms | 16/16 |
-| `std/hex` | 4.0 ms | 5/5 |
-| `std/base64` | 4.8 ms | 12/12 |
+| `std/hex` | 4.0 ms | 9/9 |
+| `std/base64` | 4.8 ms | 16/16 |
 | `std/time` | 6.1 ms | 21/21 |
-| `std/binary` | 3.9 ms | 12/12 |
-| `std/crypto` | 19.3 ms | 23/23 |
-| `std/avl` | 4.4 ms | 2/2 |
+| `std/binary` | 3.9 ms | 19/19 |
+| `std/crypto` | 19.3 ms | 23/23 *(builtin=21, z3=2)* |
+| `std/avl` | 4.4 ms | 4/4 |

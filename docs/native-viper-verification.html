@@ -150,6 +150,12 @@ function __aion_inv_Vault(_self: T_Vault): Bool {
   (((_self.T_Vault_f_balance) &gt;= (0)))
 }
 
+function __aion_seq_set_T_Vault(s: Seq[T_Vault], idx: Int, val: T_Vault): Seq[T_Vault]
+  requires 0 &lt;= idx &amp;&amp; idx &lt; |s|
+  ensures |result| == |s|
+  ensures result[idx] == val
+  ensures forall _k: Int :: { result[_k] } 0 &lt;= _k &amp;&amp; _k &lt; |s| &amp;&amp; _k != idx ==&gt; result[_k] == s[_k]
+
 // === Heap Fields &amp; Exclusivity Predicates for Ref[T] (SPEC.md §5.5) ===
 field H_Counter_value: Int
 predicate RefInv_Counter(r: Ref) {
@@ -182,6 +188,7 @@ method fn_bump_scalar(x_in: Int, delta: Int) returns (res0: Int, x_out: Int)
   goto __ret_end
   label __ret_end
   x_out := x
+  assert inI64((x_in) + (delta)) // ensures_overflow
 }
 
 method fn_apply_vault_op(vaults_in: Seq[T_Vault], op: T_Op, amt: Int) returns (res0: Int, vaults_out: Seq[T_Vault])
@@ -213,7 +220,7 @@ method fn_apply_vault_op(vaults_in: Seq[T_Vault], op: T_Op, amt: Int) returns (r
     v := vaults[__widx_2]
     assert inI64(((v.T_Vault_f_balance) + (amt))) // overflow
     v := T_Vault_mk(((v.T_Vault_f_balance) + (amt)))
-    vaults := vaults[__widx_2 := v]
+    vaults := __aion_seq_set_T_Vault(vaults, __widx_2, v)
   } else {
     if (__m_1.isT_Op_Hold) {
     }
@@ -244,6 +251,7 @@ method fn_bump_ref_counter(c: Ref, delta: Int) returns (res0: Int)
   res0 := c.H_Counter_value
   goto __ret_end
   label __ret_end
+  assert inI64((old(c.H_Counter_value)) + (delta)) // ensures_overflow
 }
 
 method fn_main() returns (res0: Int)
@@ -263,9 +271,9 @@ method fn_main() returns (res0: Int)
   var vaults: Seq[T_Vault]
   vaults := __aion_make_seq_T_Vault(2)
   assert 0 &lt;= 0 &amp;&amp; 0 &lt; |vaults| // bounds
-  vaults := vaults[0 := T_Vault_mk(100)]
+  vaults := __aion_seq_set_T_Vault(vaults, 0, T_Vault_mk(100))
   assert 0 &lt;= 1 &amp;&amp; 1 &lt; |vaults| // bounds
-  vaults := vaults[1 := T_Vault_mk(200)]
+  vaults := __aion_seq_set_T_Vault(vaults, 1, T_Vault_mk(200))
   var __r_3: Int
   var __mout_4: Seq[T_Vault]
   __r_3, __mout_4 := fn_apply_vault_op(vaults, T_Op_Credit(), 25)

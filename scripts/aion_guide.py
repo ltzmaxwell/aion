@@ -604,8 +604,8 @@ func main(os OS) i64 {
 """,
     },
     {
-        "id": "09-showcase-clearing",
-        "num": "9",
+        "id": "08-showcase-clearing",
+        "num": "8",
         "title": "Showcase A: AI Clearing Engine Bug → Counterexample → Proven Core",
         "focus": "AI Code Verification Loop",
         "strict_caps": True,
