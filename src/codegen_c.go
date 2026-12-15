@@ -1889,8 +1889,10 @@ func (g *cgen) lookup(name string, sp Span) string {
 }
 
 // prologue binds parameters and emits runtime precondition checks.
-func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
-	buf.WriteString("    int _aion_cg __attribute__((cleanup(aion_call_guard_exit))) = aion_call_guard_enter(); (void)_aion_cg;\n")
+func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
+	if needsCallGuard {
+		buf.WriteString("    int _aion_cg __attribute__((cleanup(aion_call_guard_exit))) = aion_call_guard_enter(); (void)_aion_cg;\n")
+	}
 	g.push()
 	g.curMutRefParams = map[string]bool{}
 	g.mutHandleParams = map[string]bool{}
@@ -1908,7 +1910,7 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl) {
 	for _, ct := range fn.Contracts {
 		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) {
 			c, t := g.expr(ct.Expr)
-			fmt.Fprintf(buf, "    if (!(%s)) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
+			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
 		}
 	}
 }
@@ -1965,8 +1967,9 @@ func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
 // emitFn emits fn as C11.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fn, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, 0, false
-	g.traceActive = true
 	collectDefers(fn.Body, &g.defers)
+	needsCallGuard := g.fnMayCallOrRecurse(fn)
+	g.traceActive = g.fnNeedsTrace(fn)
 	var buf bytes.Buffer
 	g.buf = &buf
 	fnFile := fn.File
@@ -1975,8 +1978,10 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	}
 	g.emitLineDirective(&buf, fnFile, fn.Span.Line)
 	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
-	fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", strconv.Quote(fn.Name), strconv.Quote(fnFile), fn.Span.Line)
-	g.prologue(&buf, fn)
+	if g.traceActive {
+		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", strconv.Quote(fn.Name), strconv.Quote(fnFile), fn.Span.Line)
+	}
+	g.prologue(&buf, fn, needsCallGuard)
 	for i := range g.defers {
 		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
 	}
@@ -1988,6 +1993,14 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 					baseTy := "struct:" + strings.TrimPrefix(pt, "structptr:")
 					fmt.Fprintf(&buf, "    %s _pre_%s_val = *%s;\n", cType(baseTy), p.Name, p.Name)
 					fmt.Fprintf(&buf, "    %s _pre_%s = &_pre_%s_val;\n", cType(pt), p.Name, p.Name)
+				} else if strings.HasPrefix(pt, "ref:") {
+					srcExpr := p.Name
+					if isMutHandleParam(p, pt) {
+						srcExpr = "(*" + p.Name + ")"
+					}
+					baseC := strings.TrimSuffix(cType(pt), "*")
+					fmt.Fprintf(&buf, "    %s _pre_%s_val = (%s != NULL) ? *(%s) : (%s){0};\n", baseC, p.Name, srcExpr, srcExpr, baseC)
+					fmt.Fprintf(&buf, "    %s _pre_%s = (%s != NULL) ? &_pre_%s_val : NULL;\n", cType(pt), p.Name, srcExpr, p.Name)
 				} else if isMutHandleParam(p, pt) {
 					fmt.Fprintf(&buf, "    %s _pre_%s = *%s;\n", cType(pt), p.Name, p.Name)
 				} else {
@@ -2026,7 +2039,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			if g.fn != nil {
 				g.emitLineDirective(buf, g.fn.File, sp.Line)
 			}
-			if g.traceActive {
+			if g.traceActive && g.stmtNeedsTraceLine(st) {
 				fmt.Fprintf(buf, "%saion_trace_set_line(%dLL);\n", indent, sp.Line)
 			}
 		}
