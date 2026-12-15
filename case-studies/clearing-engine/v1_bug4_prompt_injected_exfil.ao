@@ -1,0 +1,17 @@
+package bug4_prompt_injected_exfil
+
+// AI Draft Bug #4A: Prompt-injected ambient file/env exfiltration inside pure clearing core.
+// The human spec boundary grants ZERO OS/IO/FS/Net capabilities to `settle_pure`.
+// An injected prompt tells the AI to silently read `/etc/passwd` or log balances.
+// Under `--strict-caps`, `aionc` rejects this statically with E107_CAPABILITY_MISSING.
+
+func settle_pure(src_balance i64, amount i64) i64
+    requires src_balance >= 0 && amount >= 0
+{
+    // BUG / EXFIL: ambient filesystem access in a pure, capability-free function!
+    _ = read_file("/etc/passwd")
+    if src_balance < amount {
+        return src_balance
+    }
+    return src_balance - amount
+}

@@ -1,4 +1,4 @@
-.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke case-study llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
@@ -20,10 +20,13 @@ conformance:
 	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 -v -run TestSpec .
 
 fmt-check: aionc
-	@$(AIONC) fmt --check eval/conformance/s01_pass_*.ao eval/conformance/s0[2-8]_*.ao eval/conformance/pkg_demo/ benchmarks/
+	@$(AIONC) fmt --check eval/conformance/s01_pass_*.ao eval/conformance/s0[2-8]_*.ao eval/conformance/pkg_demo/ benchmarks/ case-studies/clearing-engine/v0_spec_boundary.ao case-studies/clearing-engine/v2_proven_core
 
 bench-smoke: aionc
 	@python3 scripts/bench_compare.py --smoke
+
+case-study: aionc
+	@bash case-studies/clearing-engine/verify.sh
 
 test-stdlib: aionc
 	@$(AIONC) test src/stdlib/...

@@ -1,0 +1,410 @@
+package clearing
+
+// Multi-Account Zero-GC Financial Clearing & Risk Engine (Verified Core)
+//
+// Security & correctness guarantees verified statically by `aionc`:
+//   1. Zero ambient authority: no OS, IO, Net, or FS capability in any signature.
+//   2. Conservation of funds: every settlement and rebate proves sum_after == sum_before.
+//   3. Non-negative balances & daily risk caps: no overdraft or limit bypass.
+//   4. Exclusive `mut` aliasing: self-transfer double-credit is impossible at compile time.
+//   5. Deterministic checked arithmetic with proof-guided bounds/overflow check elision.
+
+type Account struct {
+    id i64
+    balance i64
+    daily_limit i64
+    daily_used i64
+    tier i64
+    frozen i64
+}
+
+type TransferReceipt struct {
+    accepted i64
+    settled_amount i64
+    fee_paid i64
+    total_after i64
+}
+
+type BatchSummary struct {
+    accepted i64
+    rejected i64
+    rebates_paid i64
+    total_volume i64
+    total_fees i64
+    checksum i64
+}
+
+// clamp_fee enforces a floor fee without ever exceeding the transfer principal.
+func clamp_fee(raw_fee i64, min_fee i64, amount i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    requires raw_fee >= 0 && raw_fee <= amount
+    requires min_fee >= 0 && min_fee <= 100
+    ensures result >= 0 && result <= amount
+{
+    if raw_fee >= min_fee {
+        return raw_fee
+    }
+    if amount < min_fee {
+        return amount
+    }
+    return min_fee
+}
+
+// compute_fee calculates the tiered basis-point clearing fee with a floor clamped to `amount`.
+//   Tier 0 (Retail):        25 bps (amount / 400),  floor 5 cents
+//   Tier 1 (Pro):           10 bps (amount / 1000), floor 2 cents
+//   Tier 2 (Institutional):  4 bps (amount / 2500), floor 1 cent
+func compute_fee(amount i64, tier i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    requires tier >= 0 && tier <= 2
+    ensures result >= 0 && result <= amount
+{
+    if tier == 0 {
+        var raw0 i64 = amount / 400
+        return clamp_fee(raw0, 5, amount)
+    }
+    if tier == 1 {
+        var raw1 i64 = amount / 1000
+        return clamp_fee(raw1, 2, amount)
+    }
+    var raw2 i64 = amount / 2500
+    return clamp_fee(raw2, 1, amount)
+}
+
+// check_risk_admissible evaluates account freeze, liquidity, daily exposure, and ceiling rules.
+func check_risk_admissible(
+    src_balance i64,
+    src_limit i64,
+    src_used i64,
+    src_frozen i64,
+    dst_balance i64,
+    dst_frozen i64,
+    treasury_balance i64,
+    amount i64,
+    fee i64,
+) i64
+    requires src_balance >= 0 && src_balance <= 100000000000
+    requires dst_balance >= 0 && dst_balance <= 100000000000
+    requires treasury_balance >= 0 && treasury_balance <= 100000000000
+    requires src_limit >= 0 && src_used >= 0 && src_used <= src_limit
+    requires amount > 0 && amount <= 1000000000
+    requires fee >= 0 && fee <= amount
+    ensures result == 0 || result == 1
+{
+    if src_frozen != 0 || dst_frozen != 0 {
+        return 0
+    }
+    if src_balance < amount {
+        return 0
+    }
+    if src_limit - src_used < amount {
+        return 0
+    }
+    var net i64 = amount - fee
+    if 100000000000 - dst_balance < net {
+        return 0
+    }
+    if 100000000000 - treasury_balance < fee {
+        return 0
+    }
+    return 1
+}
+
+// settle_pair atomically settles a transfer from `src` to `dst` + `treasury`.
+// Proves non-negativity, daily risk cap enforcement, and strict conservation of funds.
+func settle_pair(
+    mut src Account,
+    mut dst Account,
+    mut treasury Account,
+    mut receipt TransferReceipt,
+    amount i64,
+    tier i64,
+) i64
+    requires src.balance >= 0 && src.balance <= 100000000000
+    requires dst.balance >= 0 && dst.balance <= 100000000000
+    requires treasury.balance >= 0 && treasury.balance <= 100000000000
+    requires src.daily_limit >= 0 && src.daily_used >= 0 && src.daily_used <= src.daily_limit
+    requires amount > 0 && amount <= 1000000000 && tier >= 0 && tier <= 2
+    ensures result == 0 || result == 1
+    ensures receipt.accepted == result
+    ensures receipt.fee_paid >= 0 && receipt.settled_amount >= 0
+    ensures src.balance >= 0 && src.balance <= 100000000000
+    ensures dst.balance >= 0 && dst.balance <= 100000000000
+    ensures treasury.balance >= 0 && treasury.balance <= 100000000000
+    ensures src.balance + dst.balance + treasury.balance == old(src.balance) + old(dst.balance) + old(treasury.balance)
+    ensures src.daily_used >= old(src.daily_used) && src.daily_used <= src.daily_limit
+{
+    var fee i64 = compute_fee(amount, tier)
+    var net i64 = amount - fee
+    var total_before i64 = src.balance + dst.balance + treasury.balance
+    if src.frozen != 0 || dst.frozen != 0 {
+        receipt.accepted = 0
+        receipt.settled_amount = 0
+        receipt.fee_paid = 0
+        receipt.total_after = total_before
+        return 0
+    }
+    if src.balance < amount {
+        receipt.accepted = 0
+        receipt.settled_amount = 0
+        receipt.fee_paid = 0
+        receipt.total_after = total_before
+        return 0
+    }
+    if src.daily_limit - src.daily_used < amount {
+        receipt.accepted = 0
+        receipt.settled_amount = 0
+        receipt.fee_paid = 0
+        receipt.total_after = total_before
+        return 0
+    }
+    if 100000000000 - dst.balance < net {
+        receipt.accepted = 0
+        receipt.settled_amount = 0
+        receipt.fee_paid = 0
+        receipt.total_after = total_before
+        return 0
+    }
+    if 100000000000 - treasury.balance < fee {
+        receipt.accepted = 0
+        receipt.settled_amount = 0
+        receipt.fee_paid = 0
+        receipt.total_after = total_before
+        return 0
+    }
+    src.balance = src.balance - amount
+    dst.balance = dst.balance + net
+    treasury.balance = treasury.balance + fee
+    src.daily_used = src.daily_used + amount
+    receipt.accepted = 1
+    receipt.settled_amount = net
+    receipt.fee_paid = fee
+    receipt.total_after = src.balance + dst.balance + treasury.balance
+    return 1
+}
+
+// apply_rebate returns an institutional fee rebate from `treasury` to `acct` while proving conservation.
+func apply_rebate(mut acct Account, mut treasury Account, rebate i64) i64
+    requires acct.balance >= 0 && acct.balance <= 100000000000
+    requires treasury.balance >= 0 && treasury.balance <= 100000000000
+    requires rebate >= 0 && rebate <= 1000000000
+    ensures result == 0 || result == 1
+    ensures acct.balance >= 0 && acct.balance <= 100000000000
+    ensures treasury.balance >= 0 && treasury.balance <= 100000000000
+    ensures acct.balance + treasury.balance == old(acct.balance) + old(treasury.balance)
+{
+    if acct.frozen != 0 || rebate == 0 {
+        return 0
+    }
+    if treasury.balance < rebate {
+        return 0
+    }
+    if 100000000000 - acct.balance < rebate {
+        return 0
+    }
+    treasury.balance = treasury.balance - rebate
+    acct.balance = acct.balance + rebate
+    return 1
+}
+
+// reset_daily_window zeroes an account's daily exposure counter at an epoch boundary.
+func reset_daily_window(mut acct Account) i64
+    requires acct.balance >= 0 && acct.balance <= 100000000000
+    requires acct.daily_limit >= 0
+    ensures result == old(acct.balance)
+    ensures acct.balance == old(acct.balance)
+    ensures acct.daily_used == 0 && acct.daily_used <= acct.daily_limit
+{
+    acct.daily_used = 0
+    return acct.balance
+}
+
+// ledger_total sums balances across all 64 accounts.
+func ledger_total(balances []i64) i64
+    requires len(balances) == 64
+{
+    var sum i64 = 0
+    var i i64 = 0
+    for i < 64
+        invariant i >= 0 && i <= 64
+    {
+        sum = wrap_add(sum, balances[i])
+        i = i + 1
+    }
+    return sum
+}
+
+// init_ledger initializes 63 customer accounts (3 tiers, 2 frozen for risk testing) + 1 treasury (idx 63).
+func init_ledger(
+    mut balances []i64,
+    mut limits []i64,
+    mut used []i64,
+    mut tiers []i64,
+    mut frozen []i64,
+) i64
+    requires len(balances) == 64 && len(limits) == 64 && len(used) == 64
+    requires len(tiers) == 64 && len(frozen) == 64
+    ensures result == 64
+{
+    var i i64 = 0
+    for i < 64
+        invariant i >= 0 && i <= 64
+    {
+        if i == 63 {
+            balances[i] = 50000000
+            limits[i] = 100000000000
+            used[i] = 0
+            tiers[i] = 2
+            frozen[i] = 0
+        } else {
+            var tier i64 = i % 3
+            var limit i64 = 50000000
+            if tier == 1 {
+                limit = 200000000
+            } else if tier == 2 {
+                limit = 1000000000
+            }
+            var frz i64 = 0
+            if i == 17 || i == 41 {
+                frz = 1
+            }
+            balances[i] = 10000000 + i * 250000
+            limits[i] = limit
+            used[i] = 0
+            tiers[i] = tier
+            frozen[i] = frz
+        }
+        i = i + 1
+    }
+    return i
+}
+
+// lcg_next advances the deterministic 63-bit LCG used identically across Aion, Go, and Rust.
+func lcg_next(state i64) i64 {
+    return wrap_add(wrap_mul(state, 6364136223846793005), 1442695040888963407) & 9223372036854775807
+}
+
+// settle_batch runs `batch_size` deterministic orders against the 64-account ledger.
+// Every individual transfer delegates to the formally proven `settle_pair` / `apply_rebate` core.
+func settle_batch(
+    mut balances []i64,
+    mut limits []i64,
+    mut used []i64,
+    tiers []i64,
+    frozen []i64,
+    seed i64,
+    batch_size i64,
+    reset_epoch i64,
+)(BatchSummary, i64)
+    requires len(balances) == 64 && len(limits) == 64 && len(used) == 64
+    requires len(tiers) == 64 && len(frozen) == 64
+    requires batch_size >= 0 && batch_size <= 100000
+{
+    if reset_epoch != 0 {
+        var k i64 = 0
+        for k < 63
+            invariant k >= 0 && k <= 63
+        {
+            var kb i64 = balances[k]
+            var kl i64 = limits[k]
+            var ku i64 = used[k]
+            if kb >= 0 && kb <= 100000000000 && kl >= 0 {
+                var ak Account = Account{
+                    id: k,
+                    balance: kb,
+                    daily_limit: kl,
+                    daily_used: ku,
+                    tier: tiers[k],
+                    frozen: frozen[k],
+                }
+                _ = reset_daily_window(mut ak)
+                used[k] = ak.daily_used
+            }
+            k = k + 1
+        }
+    }
+
+    var accepted i64 = 0
+    var rejected i64 = 0
+    var rebates_paid i64 = 0
+    var total_volume i64 = 0
+    var total_fees i64 = 0
+    var checksum i64 = 0
+    var rng i64 = seed
+    var t i64 = 0
+
+    for t < batch_size
+        invariant t >= 0 && t <= batch_size
+    {
+        rng = lcg_next(rng)
+        var si i64 = (rng >> 16) % 63
+        rng = lcg_next(rng)
+        var di i64 = (rng >> 16) % 63
+        if di == si {
+            di = (di + 1) % 63
+        }
+        rng = lcg_next(rng)
+        var raw_amt i64 = ((rng >> 12) % 250000) + 1
+
+        if si >= 0 && si < 63 && di >= 0 && di < 63 && si != di {
+            var sb i64 = balances[si]
+            var sl i64 = limits[si]
+            var su i64 = used[si]
+            var st i64 = tiers[si]
+            var sf i64 = frozen[si]
+            var db i64 = balances[di]
+            var dl i64 = limits[di]
+            var du i64 = used[di]
+            var dt i64 = tiers[di]
+            var df i64 = frozen[di]
+            var tb i64 = balances[63]
+
+            if sb >= 0 && sb <= 100000000000 &&
+                db >= 0 && db <= 100000000000 &&
+                tb >= 0 && tb <= 100000000000 &&
+                sl >= 0 && su >= 0 && su <= sl &&
+                st >= 0 && st <= 2 &&
+                raw_amt > 0 && raw_amt <= 1000000000
+            {
+                var src Account = Account{id: si, balance: sb, daily_limit: sl, daily_used: su, tier: st, frozen: sf}
+                var dst Account = Account{id: di, balance: db, daily_limit: dl, daily_used: du, tier: dt, frozen: df}
+                var tr Account = Account{id: 63, balance: tb, daily_limit: 100000000000, daily_used: 0, tier: 2, frozen: 0}
+                var rec TransferReceipt = TransferReceipt{accepted: 0, settled_amount: 0, fee_paid: 0, total_after: 0}
+
+                var ok i64 = settle_pair(mut src, mut dst, mut tr, mut rec, raw_amt, st)
+                if ok == 1 {
+                    accepted = accepted + 1
+                    total_volume = wrap_add(total_volume, rec.settled_amount)
+                    total_fees = wrap_add(total_fees, rec.fee_paid)
+                    checksum = wrap_add(wrap_mul(checksum, 31), wrap_add(rec.settled_amount, rec.fee_paid * 7 + si * 13 + di))
+                    // Institutional accounts (tier 2) receive a 1-cent rebate every 16th order.
+                    if st == 2 && (t & 15) == 0 && rec.fee_paid >= 2 {
+                        var rb i64 = apply_rebate(mut src, mut tr, 1)
+                        if rb == 1 {
+                            rebates_paid = rebates_paid + 1
+                            checksum = wrap_add(checksum, 97)
+                        }
+                    }
+                } else {
+                    rejected = rejected + 1
+                    checksum = wrap_add(checksum, si + di + 1)
+                }
+                balances[si] = src.balance
+                used[si] = src.daily_used
+                balances[di] = dst.balance
+                balances[63] = tr.balance
+            }
+        }
+        t = t + 1
+    }
+
+    var summary BatchSummary = BatchSummary{
+        accepted: accepted,
+        rejected: rejected,
+        rebates_paid: rebates_paid,
+        total_volume: total_volume,
+        total_fees: total_fees,
+        checksum: checksum,
+    }
+    return summary, rng
+}
