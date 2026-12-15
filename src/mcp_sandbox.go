@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -569,6 +570,25 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 	if u.File.Elisions != nil {
 		elisions = u.File.Elisions.SummaryStats()
 	}
+	if policy != nil && policy.RequireProven && unknown > 0 {
+		unprovenDiag := &Diagnostic{
+			ErrorCode:     "E305_CERT_UNPROVEN",
+			File:          aoPath,
+			Message:       fmt.Sprintf("sandbox policy requires 100%% proven contracts (--require-proven), but %d obligation(s) remained unproven", unknown),
+			SuggestedEdit: "strengthen preconditions/invariants or discharge obligations before running under --require-proven",
+		}
+		return map[string]any{
+			"ok":            false,
+			"stage":         "prove",
+			"error_code":    unprovenDiag.ErrorCode,
+			"message":       unprovenDiag.Message,
+			"diagnostic":    unprovenDiag,
+			"proven":        proven,
+			"unknown":       unknown,
+			"obligations":   obs,
+			"elided_checks": elisions,
+		}
+	}
 	return map[string]any{
 		"ok":            true,
 		"stage":         "prove",
@@ -577,6 +597,47 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		"obligations":   obs,
 		"elided_checks": elisions,
 	}
+}
+
+func validateMCPFnFilter(f *File, fnFilter string) (map[string]bool, *Diagnostic) {
+	if strings.TrimSpace(fnFilter) == "" {
+		return nil, nil
+	}
+	valid := map[string]bool{}
+	if f != nil {
+		for _, fn := range f.Funcs {
+			if !fn.Imported && fn.ExternABI == "" && len(fn.TypeParams) == 0 {
+				valid[fn.Name] = true
+			}
+		}
+	}
+	out := map[string]bool{}
+	for _, part := range strings.Split(fnFilter, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if len(out) >= 16 {
+			return nil, &Diagnostic{
+				ErrorCode: "E311_VIPER_FAILED",
+				File:      f.Path,
+				Message:   "fn filter exceeds maximum of 16 functions",
+			}
+		}
+		if len(p) > 128 || !valid[p] {
+			return nil, &Diagnostic{
+				ErrorCode:     "E311_VIPER_FAILED",
+				File:          f.Path,
+				Message:       fmt.Sprintf("unknown function %q in fn filter", p),
+				SuggestedEdit: "pass an existing non-imported function name defined in the submitted module",
+			}
+		}
+		out[p] = true
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit int, policy *SandboxPolicy) map[string]any {
@@ -590,33 +651,50 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 
-	prevStrict := strictCapsFlag
-	prevPolicy := activeSandboxPolicy
-	strictCapsFlag = true
-	activeSandboxPolicy = policy
-	defer func() {
-		strictCapsFlag = prevStrict
-		activeSandboxPolicy = prevPolicy
+	u, loadErr := func() (*Unit, map[string]any) {
+		prevStrict := strictCapsFlag
+		prevPolicy := activeSandboxPolicy
+		strictCapsFlag = true
+		activeSandboxPolicy = policy
+		defer func() {
+			strictCapsFlag = prevStrict
+			activeSandboxPolicy = prevPolicy
+		}()
+
+		autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+		if err != nil {
+			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+		}
+		defer cleanDeps()
+		if d != nil {
+			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+		}
+
+		u, diag, err := loadUnit(aoPath, autoCerts)
+		if err != nil {
+			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+		}
+		if diag != nil {
+			return nil, map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
+		}
+		if d := checkFile(u.File); d != nil {
+			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+		}
+		return u, nil
 	}()
-
-	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
-	if err != nil {
-		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
-	}
-	defer cleanDeps()
-	if d != nil {
-		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+	if loadErr != nil {
+		return loadErr
 	}
 
-	u, diag, err := loadUnit(aoPath, autoCerts)
-	if err != nil {
-		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
-	}
-	if diag != nil {
-		return map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
-	}
-	if d := checkFile(u.File); d != nil {
-		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+	onlyFns, fnDiag := validateMCPFnFilter(u.File, fnFilter)
+	if fnDiag != nil {
+		return map[string]any{
+			"ok":         false,
+			"stage":      "viper",
+			"error_code": fnDiag.ErrorCode,
+			"message":    fnDiag.Message,
+			"diagnostic": fnDiag,
+		}
 	}
 
 	vcfg := defaultViperConfig()
@@ -626,16 +704,47 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 	vcfg.Incremental = true
 	vcfg.Mutate = mutate
 	vcfg.MutateLimit = mutateLimit
-	if strings.TrimSpace(fnFilter) != "" {
-		vcfg.OnlyFns = map[string]bool{}
-		for _, part := range strings.Split(fnFilter, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				vcfg.OnlyFns[p] = true
-			}
-		}
+	if len(onlyFns) > 0 {
+		vcfg.OnlyFns = onlyFns
 	}
 
-	_, vInfo, _, vDiag := runViperVerify(u.File, vcfg)
+	type viperRes struct {
+		info *ViperInfo
+		diag *Diagnostic
+	}
+	ch := make(chan viperRes, 1)
+	go func() {
+		_, vi, _, vd := runViperVerify(u.File, vcfg)
+		ch <- viperRes{info: vi, diag: vd}
+	}()
+
+	var vInfo *ViperInfo
+	var vDiag *Diagnostic
+	if policy != nil && policy.TimeoutMs > 0 {
+		timer := time.NewTimer(time.Duration(policy.TimeoutMs) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case r := <-ch:
+			vInfo, vDiag = r.info, r.diag
+		case <-timer.C:
+			tdiag := &Diagnostic{
+				ErrorCode: "E108_SANDBOX_TIMEOUT",
+				File:      aoPath,
+				Message:   fmt.Sprintf("viper verification exceeded sandbox timeout (%dms)", policy.TimeoutMs),
+			}
+			return map[string]any{
+				"ok":         false,
+				"stage":      "viper",
+				"error_code": tdiag.ErrorCode,
+				"message":    tdiag.Message,
+				"diagnostic": tdiag,
+			}
+		}
+	} else {
+		r := <-ch
+		vInfo, vDiag = r.info, r.diag
+	}
+
 	out := map[string]any{
 		"ok":    vDiag == nil,
 		"stage": "viper",
@@ -666,28 +775,52 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 	}
 	defer os.RemoveAll(td)
 	aoPath := filepath.Join(td, "agent.ao")
+	if err := os.WriteFile(aoPath, []byte(code), 0o644); err != nil {
+		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
 
-	prevStrict := strictCapsFlag
-	prevPolicy := activeSandboxPolicy
-	strictCapsFlag = true
-	activeSandboxPolicy = policy
-	defer func() {
-		strictCapsFlag = prevStrict
-		activeSandboxPolicy = prevPolicy
+	u, loadErr := func() (*Unit, map[string]any) {
+		prevStrict := strictCapsFlag
+		prevPolicy := activeSandboxPolicy
+		strictCapsFlag = true
+		activeSandboxPolicy = policy
+		defer func() {
+			strictCapsFlag = prevStrict
+			activeSandboxPolicy = prevPolicy
+		}()
+
+		autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+		if err != nil {
+			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+		}
+		defer cleanDeps()
+		if d != nil {
+			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+		}
+		u, diag, err := loadUnit(aoPath, autoCerts)
+		if err != nil {
+			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+		}
+		if diag != nil {
+			return nil, map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
+		}
+		if d := checkFile(u.File); d != nil {
+			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+		}
+		return u, nil
 	}()
+	if loadErr != nil {
+		return loadErr
+	}
 
-	// Pre-parse and enforce strict sandbox stdlib-only import confinement before running synthesis.
-	if pf, pd := parseFile(aoPath, code); pd != nil {
-		return map[string]any{"ok": false, "stage": "parse", "diagnostic": pd}
-	} else {
-		for _, imp := range pf.Imports {
-			if _, sd := resolveSandboxImportDir(aoPath, imp); sd != nil {
-				return map[string]any{
-					"ok":         false,
-					"stage":      "check",
-					"diagnostic": sd,
-				}
-			}
+	onlyFns, fnDiag := validateMCPFnFilter(u.File, fnFilter)
+	if fnDiag != nil {
+		return map[string]any{
+			"ok":         false,
+			"stage":      "prove-assist",
+			"error_code": fnDiag.ErrorCode,
+			"message":    fnDiag.Message,
+			"diagnostic": fnDiag,
 		}
 	}
 
@@ -695,16 +828,48 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 		Backend:       "silicon",
 		MutateSuggest: mutateSuggest,
 		MutateLimit:   mutateLimit,
-		OnlyFns:       map[string]bool{},
+		OnlyFns:       onlyFns,
+		SandboxOnly:   true,
 	}
-	if strings.TrimSpace(fnFilter) != "" {
-		for _, part := range strings.Split(fnFilter, ",") {
-			if p := strings.TrimSpace(part); p != "" {
-				opts.OnlyFns[p] = true
+	if opts.OnlyFns == nil {
+		opts.OnlyFns = map[string]bool{}
+	}
+
+	type assistRes struct {
+		res *ProveAssistResult
+		err error
+	}
+	ch := make(chan assistRes, 1)
+	go func() {
+		r, e := runProveAssistSource(aoPath, code, opts)
+		ch <- assistRes{res: r, err: e}
+	}()
+
+	var res *ProveAssistResult
+	if policy != nil && policy.TimeoutMs > 0 {
+		timer := time.NewTimer(time.Duration(policy.TimeoutMs) * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case r := <-ch:
+			res, err = r.res, r.err
+		case <-timer.C:
+			tdiag := &Diagnostic{
+				ErrorCode: "E108_SANDBOX_TIMEOUT",
+				File:      aoPath,
+				Message:   fmt.Sprintf("viper prove-assist exceeded sandbox timeout (%dms)", policy.TimeoutMs),
+			}
+			return map[string]any{
+				"ok":         false,
+				"stage":      "prove-assist",
+				"error_code": tdiag.ErrorCode,
+				"message":    tdiag.Message,
+				"diagnostic": tdiag,
 			}
 		}
+	} else {
+		r := <-ch
+		res, err = r.res, r.err
 	}
-	res, err := runProveAssistSource(aoPath, code, opts)
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "prove-assist", "error": err.Error()}
 	}

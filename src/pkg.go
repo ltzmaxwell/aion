@@ -254,15 +254,31 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		// Reject forged empty/omitted-obligation certs for packages that declare contracts or invariants.
 		if reqFns := depContractedFns(dep); len(reqFns) > 0 {
 			provenFns := map[string]bool{}
+			provenByKey := map[string]bool{}
 			for _, ob := range c.Obligations {
 				if ob.Status == "proven" {
 					provenFns[ob.Fn] = true
+					provenByKey[fmt.Sprintf("%s:%s:%d:%d", ob.Fn, ob.Kind, ob.Line, ob.Col)] = true
 				}
 			}
 			for _, fnName := range reqFns {
 				if !provenFns[fnName] {
 					return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
 						fmt.Sprintf("certificate of %q omits required proven obligations for contracted function %q", imp.Name, fnName))
+				}
+			}
+			for _, fn := range dep.Funcs {
+				if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
+					continue
+				}
+				for _, ct := range fn.Contracts {
+					if ct.Kind == "ensures" {
+						key := fmt.Sprintf("%s:ensures:%d:%d", fn.Name, ct.Span.Line, ct.Span.Col)
+						if !provenByKey[key] {
+							return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+								fmt.Sprintf("certificate of %q omits proven ensures obligation for %q at L%d:%d", imp.Name, fn.Name, ct.Span.Line, ct.Span.Col))
+						}
+					}
 				}
 			}
 		}
@@ -573,30 +589,19 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 			shortHash = shortHash[:16]
 		}
 		certPath := filepath.Join(outDir, imp.Name+"_"+shortHash+".cert.json")
-		if cacheDir != "" {
-			if cached, err := loadCerts([]string{certPath}); err == nil {
-				if c, ok := cached[imp.Name]; ok && c.FileHash == depHash && c.Status == "proven" {
-					depsMatch := true
-					for _, dep := range c.Deps {
-						if haveCertHash[dep.Package] != dep.CertHash {
-							depsMatch = false
-							break
-						}
-					}
-					if depsMatch {
-						allCerts = append(allCerts, certPath)
-						have[imp.Name] = true
-						haveCertHash[imp.Name] = c.CertHash
-						return nil, nil
-					}
-				}
-			}
-		}
 		du, dd, err := loadUnit(depDir, allCerts)
 		if err != nil || dd != nil {
 			return dd, err
 		}
-		if cd := checkFileEx(du.File, false); cd != nil {
+		// Temporarily suspend sandbox policy while checking a dependency package standalone:
+		// unused helpers inside std/* (e.g. std/net.unix_listen or std/fs.write_file under --dir-ro)
+		// must not reject valid imports. The root unit's checkFileEx enforces activeSandboxPolicy
+		// on every transitively reachable imported function.
+		savedPolicy := activeSandboxPolicy
+		activeSandboxPolicy = nil
+		cd := checkFileEx(du.File, false)
+		activeSandboxPolicy = savedPolicy
+		if cd != nil {
 			return cd, nil
 		}
 		obs, pd := proveFile(du.File)
@@ -630,11 +635,44 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		if len(certBytes) == 0 {
 			certBytes = makeCert(du, obs)
 		}
-		if err := writeFileAtomic(certPath, certBytes, 0o644); err != nil {
-			return nil, err
-		}
 		var written Cert
 		_ = json.Unmarshal(certBytes, &written)
+		if written.Status != "proven" {
+			// Never trust or poison cacheDir with an unproven cert; emit to an ephemeral temp file
+			// so loadUnit rejects the dependency cleanly with E305_CERT_UNPROVEN.
+			tmpDir, terr := os.MkdirTemp("", "aion_unproven_cert_*")
+			if terr != nil {
+				return nil, terr
+			}
+			prevClean := cleanup
+			cleanup = func() {
+				_ = os.RemoveAll(tmpDir)
+				prevClean()
+			}
+			unprovenPath := filepath.Join(tmpDir, imp.Name+"_"+shortHash+".cert.json")
+			if err := writeFileAtomic(unprovenPath, certBytes, 0o644); err != nil {
+				return nil, err
+			}
+			allCerts = append(allCerts, unprovenPath)
+			have[imp.Name] = true
+			haveCertHash[imp.Name] = written.CertHash
+			return nil, nil
+		}
+		// Preserve an existing matching cert on disk (e.g. Ed25519-signed cert in .aion/certs)
+		// only when its CertHash matches our fresh live proof.
+		keepExisting := false
+		if cacheDir != "" {
+			if cached, cerr := loadCerts([]string{certPath}); cerr == nil {
+				if c, ok := cached[imp.Name]; ok && c.FileHash == depHash && c.CertHash == written.CertHash && c.Status == "proven" {
+					keepExisting = true
+				}
+			}
+		}
+		if !keepExisting {
+			if err := writeFileAtomic(certPath, certBytes, 0o644); err != nil {
+				return nil, err
+			}
+		}
 		allCerts = append(allCerts, certPath)
 		have[imp.Name] = true
 		haveCertHash[imp.Name] = written.CertHash
@@ -720,6 +758,12 @@ func resolveSandboxImportDir(file string, imp Import) (string, *Diagnostic) {
 		return "", deny(
 			fmt.Sprintf("sandbox policy only allows standard library imports (`std/...`), not %q", imp.Path),
 			"import only `std/...` packages or inline helper functions in sandboxed code",
+		)
+	}
+	if imp.Path == "std/net" && activeSandboxPolicy != nil && !activeSandboxPolicy.AllowNet {
+		return "", deny(
+			"sandbox policy denies importing \"std/net\": Net capability not granted",
+			"pass --allow-caps=io,net --allow-net host:port or remove std/net import",
 		)
 	}
 	rel := strings.TrimPrefix(imp.Path, "std/")
@@ -1023,6 +1067,13 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 
 	verified := 0
 	seen := map[string]bool{}
+	verifiedCerts := []string{}
+	tmpCertDir, err := os.MkdirTemp("", "aion_mod_verify_*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	defer os.RemoveAll(tmpCertDir)
 	var walk func(fromBase string, imps []Import) int
 	walk = func(fromBase string, imps []Import) int {
 		for _, imp := range imps {
@@ -1039,19 +1090,8 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 			if rc := walk(depDir, depFile.Imports); rc != 0 {
 				return rc
 			}
-			// Auto-prove dependencies of this package and verify cached cert if present.
-			depCerts, clean, d2, err := autoProveDepsWithCache(depDir, nil, cacheDir)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				return 2
-			}
-			if d2 != nil {
-				clean()
-				printDiagnostic(*d2, false)
-				return 1
-			}
-			u, d3, err := loadUnit(depDir, depCerts)
-			clean()
+			// All transitive dependencies of depDir were already verified in post-order above.
+			u, d3, err := loadUnit(depDir, verifiedCerts)
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 2
@@ -1091,6 +1131,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 						mode = "cached viper cert verified"
 					}
 					fmt.Printf("ok  %s (%s, %s)\n", imp.Path, short[:12], mode)
+					verifiedCerts = append(verifiedCerts, cp)
 					verified++
 					continue
 				}
@@ -1117,6 +1158,9 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 					fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
 					return 1
 				}
+				tmpCP := filepath.Join(tmpCertDir, imp.Name+"_"+short+".cert.json")
+				_ = writeFileAtomic(tmpCP, makeCertWithTier2(u, obs, nil, vpInfo), 0o644)
+				verifiedCerts = append(verifiedCerts, tmpCP)
 				fmt.Printf("ok  %s (%s, viper-%s proven, %d fns)\n", imp.Path, short[:12], vpInfo.Backend, len(vpInfo.VerifiedFns))
 				verified++
 				continue
@@ -1126,6 +1170,9 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
 				return 1
 			}
+			tmpCP := filepath.Join(tmpCertDir, imp.Name+"_"+short+".cert.json")
+			_ = writeFileAtomic(tmpCP, makeCert(u, obs), 0o644)
+			verifiedCerts = append(verifiedCerts, tmpCP)
 			fmt.Printf("ok  %s (%s, proven)\n", imp.Path, short[:12])
 			verified++
 		}

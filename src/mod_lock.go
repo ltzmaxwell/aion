@@ -330,6 +330,16 @@ func resolveLockedImportDir(mod *AionMod, impPath string) (string, bool) {
 		return "", false
 	}
 	dep := lk.Dependencies[bestIdx]
+	listed := false
+	for _, lp := range dep.Packages {
+		if lp.ImportPath == impPath {
+			listed = true
+			break
+		}
+	}
+	if !listed {
+		return "", false
+	}
 	cachedDir, err := modCacheDir(cacheRoot, dep.Module, dep.Commit)
 	if err != nil {
 		return "", false
@@ -584,6 +594,28 @@ func verifyAionLock(mod *AionMod) error {
 		if gotTree != dep.TreeHash {
 			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %q tree_hash mismatch (expected %s, got %s)", dep.Module, dep.TreeHash, gotTree)
 		}
+		// Reject lockfiles that strip or omit library packages present in the cached module tree.
+		discDirs, derr := discoverModulePackages(cachedDir, dep.Module)
+		if derr != nil {
+			return fmt.Errorf("E309_LOCK_MISMATCH: failed to enumerate packages in %q: %v", dep.Module, derr)
+		}
+		lockedPkgSet := make(map[string]bool, len(dep.Packages))
+		for _, lp := range dep.Packages {
+			lockedPkgSet[lp.ImportPath] = true
+		}
+		for _, ddir := range discDirs {
+			rel, rerr := filepath.Rel(cachedDir, ddir)
+			if rerr != nil {
+				return rerr
+			}
+			wantImp := dep.Module
+			if rel != "." {
+				wantImp = dep.Module + "/" + filepath.ToSlash(rel)
+			}
+			if !lockedPkgSet[wantImp] {
+				return fmt.Errorf("E309_LOCK_MISMATCH: module %q omits package %q from aion.lock", dep.Module, wantImp)
+			}
+		}
 		for _, lp := range dep.Packages {
 			if lp.Status != "proven" {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q has non-proven status %q", lp.ImportPath, lp.Status)
@@ -603,8 +635,9 @@ func verifyAionLock(mod *AionMod) error {
 			if len(short) > 16 {
 				short = short[:16]
 			}
+			// If a local cached cert exists, verify it hasn't been tampered with, AND ALWAYS
+			// re-prove live below so an attacker cannot poison both aion.lock and .aion/certs/.
 			cp := filepath.Join(certCacheDir, f.Package+"_"+short+".cert.json")
-			verifiedCert := false
 			if certs, cerr := loadCerts([]string{cp}); cerr == nil {
 				if c, ok := certs[f.Package]; ok {
 					exp := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
@@ -614,42 +647,38 @@ func verifyAionLock(mod *AionMod) error {
 					if c.CertHash != lp.CertHash {
 						return fmt.Errorf("E309_LOCK_MISMATCH: cached cert hash for %q does not match aion.lock (%s != %s)", lp.ImportPath, c.CertHash, lp.CertHash)
 					}
-					verifiedCert = true
 				}
 			}
-			if !verifiedCert {
-				// Re-prove locked package live when local `.aion/certs` cache is absent so
-				// deleting the cache can never bypass `cert_hash` verification.
-				depCerts, clean, d, aerr := autoProveDepsWithCache(pkgDir, nil, "")
-				if aerr != nil {
-					return fmt.Errorf("E309_LOCK_MISMATCH: failed to verify locked package %q: %v", lp.ImportPath, aerr)
-				}
-				if d != nil {
-					clean()
-					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q deps failed: %s", lp.ImportPath, d.Message)
-				}
-				u, ld, lerr := loadUnit(pkgDir, depCerts)
+			// Always re-prove locked package live so unsigned local caches can never bypass verification.
+			depCerts, clean, d, aerr := autoProveDepsWithCache(pkgDir, nil, "")
+			if aerr != nil {
+				return fmt.Errorf("E309_LOCK_MISMATCH: failed to verify locked package %q: %v", lp.ImportPath, aerr)
+			}
+			if d != nil {
 				clean()
-				if lerr != nil {
-					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %v", lp.ImportPath, lerr)
-				}
-				if ld != nil {
-					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %s", lp.ImportPath, ld.Message)
-				}
-				if cd := checkFile(u.File); cd != nil {
-					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q check failed: %s", lp.ImportPath, cd.Message)
-				}
-				obs, pd := proveFile(u.File)
-				if pd != nil {
-					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q prove failed: %s", lp.ImportPath, pd.Message)
-				}
-				liveCert := certFor(u, obs)
-				if liveCert.Status != "proven" {
-					return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q live status is %q (expected proven)", lp.ImportPath, liveCert.Status)
-				}
-				if liveCert.CertHash != lp.CertHash {
-					return fmt.Errorf("E309_LOCK_MISMATCH: live cert hash for %q does not match aion.lock (%s != %s)", lp.ImportPath, liveCert.CertHash, lp.CertHash)
-				}
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q deps failed: %s", lp.ImportPath, d.Message)
+			}
+			u, ld, lerr := loadUnit(pkgDir, depCerts)
+			clean()
+			if lerr != nil {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %v", lp.ImportPath, lerr)
+			}
+			if ld != nil {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %s", lp.ImportPath, ld.Message)
+			}
+			if cd := checkFile(u.File); cd != nil {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q check failed: %s", lp.ImportPath, cd.Message)
+			}
+			obs, pd := proveFile(u.File)
+			if pd != nil {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q prove failed: %s", lp.ImportPath, pd.Message)
+			}
+			liveCert := certFor(u, obs)
+			if liveCert.Status != "proven" {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q live status is %q (expected proven)", lp.ImportPath, liveCert.Status)
+			}
+			if liveCert.CertHash != lp.CertHash {
+				return fmt.Errorf("E309_LOCK_MISMATCH: live cert hash for %q does not match aion.lock (%s != %s)", lp.ImportPath, liveCert.CertHash, lp.CertHash)
 			}
 		}
 	}
@@ -767,11 +796,17 @@ func runModGet(args []string) int {
 		fmt.Fprintf(os.Stderr, "aionc mod get: no aion.mod found in %s (run `aionc mod init <module>` first)\n", dir)
 		return 1
 	}
+	modFilePath := filepath.Join(mod.Root, "aion.mod")
+	origModBytes, origReadErr := os.ReadFile(modFilePath)
 	if err := upsertAionModRequire(mod.Root, ModRequire{Module: modPath, Ref: ref, URL: gitURL}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	return runModTidy([]string{"--upgrade", mod.Root})
+	rc := runModTidyScoped(mod.Root, false, modPath)
+	if rc != 0 && origReadErr == nil {
+		_ = writeFileAtomic(modFilePath, origModBytes, 0o644)
+	}
+	return rc
 }
 
 func runModTidy(args []string) int {
@@ -784,6 +819,10 @@ func runModTidy(args []string) int {
 			dir = a
 		}
 	}
+	return runModTidyScoped(dir, upgrade, "")
+}
+
+func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 	mod, ok := findAionMod(dir)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "aionc mod tidy: no aion.mod found in %s\n", dir)
@@ -828,7 +867,7 @@ func runModTidy(args []string) int {
 		}
 		var commit, treeHash, cachedDir string
 		reused := false
-		if !upgrade {
+		if !upgradeAll && req.Module != upgradeOnlyMod {
 			if prev, okP := prevByMod[req.Module]; okP && prev.RequestedRef == req.Ref && prev.URL == gitURL {
 				if cdir, cerr := modCacheDir(cacheRoot, prev.Module, prev.Commit); cerr == nil {
 					if gotTree, herr := hashModuleTree(cdir); herr == nil && gotTree == prev.TreeHash {

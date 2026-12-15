@@ -323,7 +323,8 @@ func cEscapeString(s string) string {
 			if c >= 32 && c < 127 {
 				b.WriteByte(c)
 			} else {
-				fmt.Fprintf(&b, "\\x%02x", c)
+				// 3-digit octal escape never greedily consumes following hex digits (unlike \xHH).
+				fmt.Fprintf(&b, "\\%03o", c)
 			}
 		}
 	}
@@ -555,7 +556,7 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		tmpDir = realTmp
 	}
 	binPath := filepath.Join(tmpDir, "sandbox_prog")
-	compileTimeout := time.Duration(policy.TimeoutMs)*6 * time.Millisecond
+	compileTimeout := time.Duration(policy.TimeoutMs) * 6 * time.Millisecond
 	if compileTimeout < 30*time.Second {
 		compileTimeout = 30 * time.Second
 	}
@@ -847,6 +848,10 @@ func runSandboxCLI(args []string) int {
 
 	if len(pos) < 1 {
 		fmt.Fprintln(os.Stderr, "usage: aionc sandbox [--allow-caps io,dir-ro] [--dir <path>] [--allow-net host:port] [--max-mem-mb 64] [--timeout-ms 5000] [--require-proven] [--json] <file.ao | -> [-- args...]")
+		return 2
+	}
+	if err := policy.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 	target := pos[0]

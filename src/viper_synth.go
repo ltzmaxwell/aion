@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ type ProveAssistOptions struct {
 	MutateLimit   int
 	Backend       string
 	MaxCandidates int
+	SandboxOnly   bool
 }
 
 type ProveAssistResult struct {
@@ -1065,16 +1067,95 @@ func buildSimpleUnifiedDiff(filename, a, b string) string {
 	return out.String()
 }
 
+// loadProveAssistFile parses, resolves std/* or package imports, evaluates top-level consts,
+// monomorphizes generics, and type-checks Aion source text for `prove-assist`.
+func loadProveAssistFile(filename, src string, sandboxOnly bool) (*File, error) {
+	pf, pd := parseFile(filename, src)
+	if pd != nil {
+		return nil, fmt.Errorf("%s: %s", pd.ErrorCode, pd.Message)
+	}
+	if sandboxOnly {
+		for _, imp := range pf.Imports {
+			if _, sd := resolveSandboxImportDir(filename, imp); sd != nil {
+				return nil, fmt.Errorf("%s: %s", sd.ErrorCode, sd.Message)
+			}
+		}
+	}
+	if len(pf.Imports) == 0 {
+		if rd := resolveConsts(pf); rd != nil {
+			return nil, fmt.Errorf("%s: %s", rd.ErrorCode, rd.Message)
+		}
+		if md := monomorphizeFile(pf); md != nil {
+			return nil, fmt.Errorf("%s: %s", md.ErrorCode, md.Message)
+		}
+		if cd := checkFileEx(pf, sandboxOnly || strictCapsFlag || hasOSMain(pf)); cd != nil {
+			return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
+		}
+		return pf, nil
+	}
+	tmpDir, err := os.MkdirTemp("", "aion_assist_load_*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+	loadPath := filepath.Join(tmpDir, filepath.Base(filename))
+	if !strings.HasSuffix(loadPath, ".ao") {
+		loadPath = filepath.Join(tmpDir, "assist.ao")
+	}
+	if !sandboxOnly && filename != "" {
+		if st, serr := os.Stat(filepath.Dir(filename)); serr == nil && st.IsDir() {
+			tf, terr := os.CreateTemp(filepath.Dir(filename), ".aion_assist_*.ao")
+			if terr == nil {
+				loadPath = tf.Name()
+				_ = tf.Close()
+				defer os.Remove(loadPath)
+			}
+		}
+	}
+	if err := os.WriteFile(loadPath, []byte(src), 0o644); err != nil {
+		return nil, err
+	}
+	autoCerts, cleanDeps, dd, err := autoProveDepsWithCache(loadPath, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	defer cleanDeps()
+	if dd != nil {
+		return nil, fmt.Errorf("%s: %s", dd.ErrorCode, dd.Message)
+	}
+	u, ld, err := loadUnit(loadPath, autoCerts)
+	if err != nil {
+		return nil, err
+	}
+	if ld != nil {
+		return nil, fmt.Errorf("%s: %s", ld.ErrorCode, ld.Message)
+	}
+	if cd := checkFileEx(u.File, sandboxOnly || strictCapsFlag || hasOSMain(u.File)); cd != nil {
+		return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
+	}
+	return u.File, nil
+}
+
 // runProveAssistSource runs Houdini loop-invariant synthesis and optional mutation-guided
 // `ensures` suggestion directly on Aion source text.
 func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*ProveAssistResult, error) {
 	t0 := time.Now()
-	f, d := parseFile(filename, src)
-	if d != nil {
-		return nil, fmt.Errorf("%s: %s", d.ErrorCode, d.Message)
+	f, err := loadProveAssistFile(filename, src, opts.SandboxOnly)
+	if err != nil {
+		return nil, err
 	}
-	if cd := checkFile(f); cd != nil {
-		return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
+	if len(opts.OnlyFns) > 0 {
+		known := map[string]bool{}
+		for _, fn := range f.Funcs {
+			if !fn.Imported && fn.ExternABI == "" && len(fn.TypeParams) == 0 {
+				known[fn.Name] = true
+			}
+		}
+		for nm := range opts.OnlyFns {
+			if !known[nm] {
+				return nil, fmt.Errorf("E311_VIPER_FAILED: unknown function %q in fn filter", nm)
+			}
+		}
 	}
 	backend := opts.Backend
 	if backend == "" {
@@ -1126,10 +1207,8 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 		patched, _, err := applyProveAssistToSource(filename, src, res.LoopInvariants, nil)
 		if err == nil && patched != "" {
 			workingSrc = patched
-			if pf, pd := parseFile(filename, workingSrc); pd == nil {
-				if pcd := checkFile(pf); pcd == nil {
-					f = pf
-				}
+			if pf, perr := loadProveAssistFile(filename, workingSrc, opts.SandboxOnly); perr == nil {
+				f = pf
 			}
 		}
 	}
@@ -1169,8 +1248,7 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 	res.UnifiedDiff = diff
 
 	if patched != src {
-		pf, pd := parseFile(filename, patched)
-		if pd == nil && checkFile(pf) == nil {
+		if pf, perr := loadProveAssistFile(filename, patched, opts.SandboxOnly); perr == nil {
 			_, pInfo, _, pDiag := runViperVerify(pf, baseCfg)
 			res.VerifiedAfter = pDiag == nil && pInfo != nil && pInfo.Verdict == "verified" && pInfo.Dropped == 0
 		}
