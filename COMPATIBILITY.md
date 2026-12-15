@@ -17,9 +17,10 @@
 
 ---
 
-## 2. Proof Certificate & Prover Compatibility
+## 2. Proof Certificate, Lockfile & Prover Compatibility
 
 - `.cert.json` files bind `file_hash`, `deps`, `obligations`, `trust_summary`, `prover_info`, and `cert_hash` (`SHA-256`).
+- `aion.lock` (`lock_version: 1`) pins every `require <module> <ref> [url]` dependency in `aion.mod` to its exact 40-char Git commit SHA, deterministic source tree hash (`tree_hash`), and per-package `source_hash` + `cert_hash`. Cache or lockfile tampering fails closed with `E309_LOCK_MISMATCH` across `aionc mod verify`, `check`, `build`, `run`, and `test`.
 - Upgrading `aionc` may strengthen the prover (discharging previously `"unknown"` obligations), which changes `obligations` and requires regenerating cached `.aion/certs/` certificates via `aionc clean` + `aionc check`.
 - Upgrading `aionc` will **never** turn a sound runtime-checked `"unknown"` obligation into an unsound `"proven"` claim. Every release validates proof-guided check elision via differential testing (`src/prover_diff_test.go`).
 
@@ -29,7 +30,7 @@
 
 | Tier | Platforms | Status & Guarantees |
 | :--- | :--- | :--- |
-| **Tier 1 (Full CI Verified)** | **Linux `x86_64`** (`ubuntu-latest`), **macOS `arm64`** (`macos-latest`) | Every commit runs full `go test` (with Z3), 36-case conformance suite, OS kernel sandbox red-team (`seccomp-bpf`+Landlock / Seatbelt), 48/48 stdlib suites, 39/39 examples, and `ASan`+`UBSan`. |
+| **Tier 1 (Full CI Verified)** | **Linux `x86_64`** (`ubuntu-latest`), **macOS `arm64`** (`macos-latest`) | Every commit runs full `go test` (with Z3), 36-case conformance suite, OS kernel sandbox red-team (`seccomp-bpf`+Landlock / Seatbelt), 48/48 stdlib suites, 40/40 examples, and `ASan`+`UBSan`. |
 | **Tier 2 (Release Artifacts & Build-Checked)** | **Linux `arm64`**, **macOS `x86_64`**, **Windows `amd64`** | Prebuilt `aionc` release binaries published on versioned tags; Windows `aionc.exe` build & pure compiler unit tests verified in CI. *(Note: OS-level sandbox confinement on Windows is not yet implemented — `aionc sandbox` on Windows runs compile-time & runtime checks only.)* |
 
 ---
