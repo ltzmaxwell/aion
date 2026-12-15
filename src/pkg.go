@@ -639,6 +639,8 @@ func resolveFixedStdlibRoot() (string, error) {
 		exeDir := filepath.Dir(exe)
 		candidates = append(candidates,
 			filepath.Join(exeDir, "..", "src", "stdlib"),
+			filepath.Join(exeDir, "..", "stdlib"),
+			filepath.Join(exeDir, "..", "share", "aion", "stdlib"),
 			filepath.Join(exeDir, "stdlib"),
 		)
 	}
@@ -758,9 +760,14 @@ func resolveImportDir(base, impPath string) string {
 			filepath.Join("stdlib", rel),
 		)
 		if exe, err := os.Executable(); err == nil {
+			if realExe, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+				exe = realExe
+			}
 			exeDir := filepath.Dir(exe)
 			candidates = append(candidates,
 				filepath.Join(exeDir, "..", "src", "stdlib", rel),
+				filepath.Join(exeDir, "..", "stdlib", rel),
+				filepath.Join(exeDir, "..", "share", "aion", "stdlib", rel),
 				filepath.Join(exeDir, "stdlib", rel),
 			)
 		}

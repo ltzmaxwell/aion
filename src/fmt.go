@@ -744,7 +744,7 @@ func collectFmtFiles(targets []string) ([]string, error) {
 			}
 			if d.IsDir() {
 				base := d.Name()
-				if strings.HasPrefix(base, ".") || base == "review" || base == "bin" {
+				if p != t && (strings.HasPrefix(base, ".") || base == "review" || base == "bin") {
 					return filepath.SkipDir
 				}
 				return nil
