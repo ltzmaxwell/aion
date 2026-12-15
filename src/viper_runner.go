@@ -51,6 +51,7 @@ type ViperConfig struct {
 	CarbonImage   string
 	LocalJar      string
 	Z3Path        string
+	BoogiePath    string
 	CacheDir      string
 	OptElide      bool // --viper-opt: feed Viper-proven safety checks into ProofElisions
 }
@@ -260,6 +261,7 @@ func runViperDoctor(cfg ViperConfig) int {
 	javaBin, javaVer := findViperJava("")
 	jar := findViperLocalJar(cfg.LocalJar)
 	z3 := findViperZ3(cfg.Z3Path)
+	boogie := findViperBoogie(cfg.BoogiePath)
 
 	if javaBin != "" {
 		fmt.Printf("  [OK]   Native Java (JRE)      %s (%s)\n", javaBin, javaVer)
@@ -280,10 +282,23 @@ func runViperDoctor(cfg ViperConfig) int {
 	} else {
 		fmt.Println("  [WARN] Z3 SMT solver          not found (set AION_Z3 / install z3)")
 	}
+	if boogie != "" {
+		bSha := ""
+		if h, err := sha256FileHex(boogie); err == nil && len(h) >= 12 {
+			bSha = " (sha256:" + h[:12] + "...)"
+		}
+		fmt.Printf("  [OK]   Native Boogie (Carbon) %s%s\n", boogie, bSha)
+	} else {
+		fmt.Println("  [INFO] Native Boogie (Carbon) not found (run `aionc viper-setup --carbon` for zero-Docker Carbon)")
+	}
 
+	nativeCarbonReady := false
 	if javaBin != "" && jar != "" && z3 != "" {
 		nativeReady = true
 		ready = true
+		if boogie != "" {
+			nativeCarbonReady = true
+		}
 	}
 
 	confName, confOK := viperOSSandboxAvailable()
@@ -311,10 +326,10 @@ func runViperDoctor(cfg ViperConfig) int {
 		fmt.Println("  [INFO] Docker fallback/Carbon not found (optional; needed only for Carbon without native Boogie)")
 	}
 
-	if leanBin := findExecOnCommonPath("lean"); leanBin != "" {
-		fmt.Printf("  [OK]   Lean 4 (companion)     %s\n", leanBin)
+	if leanBin, leanVer := findLeanBinary(""); leanBin != "" {
+		fmt.Printf("  [OK]   Lean 4 (companion)     %s (%s)\n", leanBin, leanVer)
 	} else {
-		fmt.Println("  [INFO] Lean 4 (companion)     not on PATH (optional; needed only for --lean-manifest generation)")
+		fmt.Println("  [INFO] Lean 4 (companion)     not found (run `aionc viper-setup --lean` for --verify-lean kernel checks)")
 	}
 
 	silImg := cfg.SiliconImage
@@ -328,6 +343,10 @@ func runViperDoctor(cfg ViperConfig) int {
 	fmt.Printf("  [INFO] Pinned Silicon image   %s\n", silImg)
 	fmt.Printf("  [INFO] Pinned Carbon image    %s\n", carImg)
 	fmt.Println()
+	if nativeReady && nativeCarbonReady {
+		fmt.Println("Summary: READY (zero-Docker native Silicon + Carbon + Aion OS confinement active!)")
+		return 0
+	}
 	if nativeReady {
 		fmt.Println("Summary: READY (zero-Docker native Silicon + Aion OS confinement active!)")
 		return 0
@@ -527,9 +546,10 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	}
 	z3 := findViperZ3(cfg.Z3Path)
 	nativeJava, nativeJar, nativeZ3, nativeOK := viperHasNativeSilicon(cfg)
+	_, _, _, nativeBoogie, nativeCarbonOK := viperHasNativeCarbon(cfg)
 
 	// 1. Zero-Docker native host execution (automatic when installed via `viper-setup`, or explicit `--viper-local`)
-	wantNative := !cfg.ForceDocker && (cfg.Local || (backend == "silicon" && nativeOK))
+	wantNative := !cfg.ForceDocker && (cfg.Local || (backend == "silicon" && nativeOK) || (backend == "carbon" && nativeCarbonOK))
 	if wantNative {
 		if nativeJava == "" {
 			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: native Java 17+ not found (run `aionc viper-setup`)")
@@ -537,10 +557,14 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		if nativeJar == "" {
 			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: local Viper JAR not found (run `aionc viper-setup` or pass --viper-jar)")
 		}
+		if backend == "carbon" && nativeBoogie == "" {
+			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: native Boogie not found for Carbon (run `aionc viper-setup --carbon` or pass --viper-boogie)")
+		}
 		if nativeZ3 != "" {
 			z3 = nativeZ3
 		}
-		// 1a. Sub-second persistent local ViperServer daemon fast path (for Silicon with viperserver.jar)
+		// 1a. Sub-second persistent local ViperServer daemon fast path (for Silicon; Carbon runs
+		// via confined single-shot `viper.carbon.Carbon` to avoid ViperServer Akka/Boogie pipe hangs).
 		if backend == "silicon" && cfg.UseDaemon && strings.Contains(strings.ToLower(filepath.Base(nativeJar)), "viperserver") {
 			out, errS, code, derr := execViperViaDaemon(vprPath, backend, cfg)
 			if derr == nil {
@@ -562,6 +586,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		if backend == "carbon" {
 			mainClass = "viper.carbon.Carbon"
 			args = []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass}
+			if nativeBoogie != "" {
+				args = append(args, "--boogieExe", nativeBoogie)
+			}
 		}
 		if z3 != "" {
 			args = append(args, "--z3Exe", z3)
@@ -577,7 +604,7 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		cmd, _, cleanup, err := newConfinedViperCmd(ctx, nativeJava, args, nativeJar, z3, filepath.Dir(absVpr), 0, cfg.NoSandbox)
+		cmd, _, cleanup, err := newConfinedViperCmdWithBoogie(ctx, nativeJava, args, nativeJar, z3, nativeBoogie, filepath.Dir(absVpr), 0, cfg.NoSandbox)
 		if err != nil {
 			return "", "", 1, err
 		}
@@ -1315,7 +1342,8 @@ func buildViperObligations(f *File, verifiedFns []string, backend string, cfg Vi
 }
 
 func viperSolverTag(cfg ViperConfig) string {
-	if !cfg.ForceDocker && (cfg.Local || cfg.Backend == "silicon") {
+	_, _, _, _, nativeCarbonOK := viperHasNativeCarbon(cfg)
+	if !cfg.ForceDocker && (cfg.Local || cfg.Backend == "silicon" || ((cfg.Backend == "carbon" || cfg.Backend == "both") && nativeCarbonOK)) {
 		if _, jar, _, ok := viperHasNativeSilicon(cfg); ok {
 			if cfg.UseDaemon && strings.Contains(strings.ToLower(filepath.Base(jar)), "viperserver") {
 				return "native-viperserver:" + filepath.Base(jar)

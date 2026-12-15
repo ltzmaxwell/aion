@@ -9,9 +9,9 @@ import "std/errors"
 const LINE_LEN = 64
 
 type PemBlock struct {
-    kind    str
+    kind str
     headers Map[str, str]
-    data    []u8
+    data []u8
 }
 
 func new_block(kind str, data []u8) PemBlock {
@@ -41,19 +41,25 @@ func encode_block(b PemBlock) str {
     }
     enc := base64.encode(b.data)
     var pos i64 = 0
-    var n i64 = len(enc)
-    for pos < n {
-        var end i64 = pos + LINE_LEN
-        if end > n {
-            end = n
+    if len(enc) <= 9223372036854775807 {
+        var n i64 = len(enc)
+        for pos < n
+            invariant pos >= 0 && pos <= n
+        {
+            var end i64 = n
+            if n - pos > LINE_LEN {
+                end = pos + LINE_LEN
+            }
+            out = out + str_slice(enc, pos, end) + "\n"
+            pos = end
         }
-        out = out + str_slice(enc, pos, end) + "\n"
-        pos = end
     }
     return out + "-----END " + b.kind + "-----\n"
 }
 
-func trim_cr(s str) str {
+func trim_cr(s str) str
+    ensures len(result) <= len(s)
+{
     var n i64 = len(s)
     if n > 0 && str_byte(s, n - 1) == 13 {
         return str_slice(s, 0, n - 1)
@@ -97,7 +103,7 @@ func decode_block(raw str) (PemBlock, str, Error) {
     var b64 str = ""
     var in_hdrs bool = true
     var cur str = body
-    for len(cur) > 0 {
+    for len(cur) > 0 && len(cur) <= 9223372036854775807 {
         var nl i64 = str_find(cur, "\n")
         var line str = cur
         if nl < 0 {
@@ -126,6 +132,9 @@ func decode_block(raw str) (PemBlock, str, Error) {
         }
         b64 = b64 + line
     }
+    if len(b64) > 9223372036854775807 {
+        return PemBlock{}, raw, errors.overflow("PEM base64 payload too large")
+    }
     dec, ok := base64.decode(b64)
     if !ok {
         return PemBlock{}, raw, errors.invalid("invalid base64 payload in PEM block")
@@ -136,7 +145,7 @@ func decode_block(raw str) (PemBlock, str, Error) {
 func decode_all(raw str) ([]PemBlock, Error) {
     var out []PemBlock = make([]PemBlock, 0)
     var rem str = raw
-    for true {
+    for len(rem) <= 9223372036854775807 {
         if str_find(rem, "-----BEGIN ") < 0 {
             break
         }

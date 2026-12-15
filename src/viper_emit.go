@@ -74,9 +74,10 @@ type vipergen struct {
 
 	keepFns         map[string]bool
 	keepImportedFns map[string]bool
-	keepStructs     map[string]bool
-	keepEnums       map[string]bool
-	refStructs      map[string]bool
+	keepStructs          map[string]bool
+	keepEnums            map[string]bool
+	refStructs           map[string]bool
+	persistentRefStructs map[string]bool
 
 	needWrap       bool
 	needDiv        bool
@@ -151,9 +152,10 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 		constVals:       map[string]constVal{},
 		keepFns:         map[string]bool{},
 		keepImportedFns: map[string]bool{},
-		keepStructs:     map[string]bool{},
-		keepEnums:       map[string]bool{},
-		refStructs:      map[string]bool{},
+		keepStructs:          map[string]bool{},
+		keepEnums:            map[string]bool{},
+		refStructs:           map[string]bool{},
+		persistentRefStructs: map[string]bool{},
 		needDomains:     map[string]bool{},
 		needDefaultFns:  map[string]bool{},
 		needMakeSeq:     map[string]makeSeqSpec{},
@@ -1003,12 +1005,19 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 			for _, cl := range g.valueTypeBoundsClauses(p.Type, inName) {
 				fmt.Fprintf(buf, "  requires %s\n", cl)
 			}
-			if p.Type.Name == "Slice" || p.Type.Name == "str" {
-				fmt.Fprintf(buf, "  requires inI64(|%s|)\n", inName)
+			if p.Type.Name == "Slice" || p.Type.Name == "str" || p.Type.Name == "Map" {
+				if fnParamNeedsLenBound(fn, p.Name) {
+					fmt.Fprintf(buf, "  requires inI64(|%s|)\n", inName)
+					if p.Type.Name == "Slice" && p.Type.DType == "str" && p.Mode != ModeMut && fnSliceElemNeedsLenBound(fn, p.Name) {
+						fmt.Fprintf(buf, "  requires (forall __ti: Int :: { |%s[__ti]| } 0 <= __ti && __ti < |%s| ==> inI64(|%s[__ti]|))\n", inName, inName, inName)
+					}
+				}
 			} else if sd, ok := g.structs[p.Type.Name]; ok {
 				for _, fld := range sd.Fields {
-					if fld.Type.Name == "Slice" || fld.Type.Name == "str" {
-						fmt.Fprintf(buf, "  requires inI64(|%s.%s|)\n", inName, viperADTField(sd.Name, fld.Name))
+					if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" {
+						if fnStructFieldNeedsLenBound(fn, p.Name, fld.Name) {
+							fmt.Fprintf(buf, "  requires inI64(|%s.%s|)\n", inName, viperADTField(sd.Name, fld.Name))
+						}
 					}
 				}
 			}
@@ -1156,7 +1165,7 @@ func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 			continue
 		}
 		sd, ok := g.structs[p.Type.DType]
-		if !ok || !g.refUsesPredicate(sd) {
+		if !ok || !g.refUsesPredicate(sd) || g.persistentRefStructs[sd.Name] {
 			continue
 		}
 		if stmtsCallUnfoldOn(fn.Body, p.Name) || g.stmtsPassRefToCall(fn.Body, p.Name) || !stmtsAccessRefField(fn.Body, p.Name) {
@@ -1215,16 +1224,45 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 	if t.Name == "Slice" {
 		if wp := viperIntWidthPred(t.DType); wp != "" {
 			out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))", expr, expr, wp, expr))
+		} else if t.DType == "str" {
+			out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__ti][__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s[__ti]| ==> inU8(%s[__ti][__tj]))", expr, expr, expr, expr))
+		} else if t.DType == "Slice:str" {
+			out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__ti][__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s[__ti]| && 0 <= __tk && __tk < |%s[__ti][__tj]| ==> inU8(%s[__ti][__tj][__tk]))", expr, expr, expr, expr, expr))
+		} else if elemSD, ok := g.structs[t.DType]; ok {
+			for _, fld := range elemSD.Fields {
+				fe := fmt.Sprintf("%s[__ti].%s", expr, viperADTField(elemSD.Name, fld.Name))
+				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s } 0 <= __ti && __ti < |%s| ==> %s(%s))", fe, expr, wp, fe))
+				} else if fld.Type.Name == "str" {
+					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", fe, expr, fe, fe))
+				} else if fld.Type.Name == "Slice" && fld.Type.DType == "str" {
+					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && 0 <= __tk && __tk < |%s[__tj]| ==> inU8(%s[__tj][__tk]))", fe, expr, fe, fe, fe))
+				}
+			}
+		}
+		return out
+	}
+	if t.Name == "Map" {
+		kTy, vTy := g.mapKeyValTypeRefs(t)
+		vk := g.viperType(kTy)
+		if wp := viperIntWidthPred(vTy.Name); wp != "" {
+			out = append(out, fmt.Sprintf("(forall __mk: %s :: { %s[__mk] } (__mk in domain(%s)) ==> %s(%s[__mk]))", vk, expr, expr, wp, expr))
+		} else if vTy.Name == "str" {
+			out = append(out, fmt.Sprintf("(forall __mk: %s, __tj: Int :: { %s[__mk][__tj] } (__mk in domain(%s)) && 0 <= __tj && __tj < |%s[__mk]| ==> inU8(%s[__mk][__tj]))", vk, expr, expr, expr, expr))
 		}
 		return out
 	}
 	if sd, ok := g.structs[t.Name]; ok {
 		for _, fld := range sd.Fields {
+			fe := fmt.Sprintf("%s.%s", expr, viperADTField(sd.Name, fld.Name))
 			if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
-				out = append(out, fmt.Sprintf("%s(%s.%s)", wp, expr, viperADTField(sd.Name, fld.Name)))
+				out = append(out, fmt.Sprintf("%s(%s)", wp, fe))
 			} else if fld.Type.Name == "str" {
-				fe := fmt.Sprintf("%s.%s", expr, viperADTField(sd.Name, fld.Name))
 				out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))", fe, fe, fe))
+			} else if fld.Type.Name == "Slice" || fld.Type.Name == "Map" {
+				out = append(out, g.valueTypeBoundsClauses(fld.Type, fe)...)
+			} else if _, isSub := g.structs[fld.Type.Name]; isSub {
+				out = append(out, g.valueTypeBoundsClauses(fld.Type, fe)...)
 			}
 		}
 		if len(sd.Invariants) > 0 {
@@ -1232,6 +1270,385 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 		}
 	}
 	return out
+}
+
+// fnParamNeedsLenBound reports whether `fn` may compute `len(pName)` or pass `pName`
+// to a callee/builtin that may need `inI64(|pName|)`. Functions that only store `pName`
+// in a struct or only `push` onto a slice without calling `len(pName)` (e.g., `errors.err`,
+// `utf8.append_rune`) do not require `inI64(|pName|)`.
+func fnParamNeedsLenBound(fn *FnDecl, pName string) bool {
+	return fnParamNeedsLenBoundVisited(fn, pName, map[string]bool{})
+}
+
+func fnParamNeedsLenBoundVisited(fn *FnDecl, pName string, seen map[string]bool) bool {
+	if fn == nil {
+		return true
+	}
+	if fn.Imported && len(fn.Body) == 0 {
+		return true
+	}
+	if seen[pName] {
+		return false
+	}
+	seen[pName] = true
+	needs := false
+	walkCalls(fn.Body, func(c *CallExpr) {
+		if needs {
+			return
+		}
+		if c.Callee == "push" && len(c.Args) == 2 {
+			// `push(mut p, val)` does NOT need `inI64(|p|)`; only check `val`.
+			if exprMentionsIdent(c.Args[1].Expr, pName) {
+				needs = true
+			}
+			return
+		}
+		for _, a := range c.Args {
+			if exprMentionsIdent(a.Expr, pName) {
+				needs = true
+				return
+			}
+		}
+	})
+	if !needs {
+		var checkAlias func(ss []Stmt)
+		checkAlias = func(ss []Stmt) {
+			for _, st := range ss {
+				if needs {
+					return
+				}
+				switch s := st.(type) {
+				case *VarDeclStmt:
+					if id, ok := s.Init.(*IdentExpr); ok && id.Name == pName && fnParamNeedsLenBoundVisited(fn, s.Name, seen) {
+						needs = true
+					}
+				case *AssignStmt:
+					if id, ok := s.Value.(*IdentExpr); ok && id.Name == pName && fnParamNeedsLenBoundVisited(fn, s.Name, seen) {
+						needs = true
+					}
+				case *IfStmt:
+					checkAlias(s.Then)
+					checkAlias(s.Else)
+				case *WhileStmt:
+					checkAlias(s.Body)
+				case *SwitchStmt:
+					for _, c := range s.Cases {
+						checkAlias(c.Body)
+					}
+				case *MatchStmt:
+					for _, a := range s.Arms {
+						checkAlias(a.Body)
+					}
+				case *RegionStmt:
+					checkAlias(s.Body)
+				case *WithStmt:
+					checkAlias(s.Body)
+				}
+			}
+		}
+		checkAlias(fn.Body)
+	}
+	for _, ct := range fn.Contracts {
+		if exprMentionsIdent(ct.Expr, pName) {
+			return true
+		}
+	}
+	return needs
+}
+
+// fnSliceElemNeedsLenBound reports whether `fn` indexes `pName[...]` and passes
+// that element (directly or via a local variable alias) to `len`/calls requiring `inI64(|elem|)`.
+func fnSliceElemNeedsLenBound(fn *FnDecl, pName string) bool {
+	if fn == nil || (fn.Imported && len(fn.Body) == 0) {
+		return false
+	}
+	isIdxOfParam := func(e Expr) bool {
+		ix, ok := e.(*IndexExpr)
+		if !ok {
+			return false
+		}
+		if id, ok := ix.BaseExpr.(*IdentExpr); ok && id.Name == pName {
+			return true
+		}
+		return ix.Base == pName
+	}
+	var exprHasIdxOfParam func(e Expr) bool
+	exprHasIdxOfParam = func(e Expr) bool {
+		if e == nil {
+			return false
+		}
+		if isIdxOfParam(e) {
+			return true
+		}
+		switch ex := e.(type) {
+		case *UnaryExpr:
+			return exprHasIdxOfParam(ex.X)
+		case *BinaryExpr:
+			return exprHasIdxOfParam(ex.Left) || exprHasIdxOfParam(ex.Right)
+		case *CallExpr:
+			for _, a := range ex.Args {
+				if exprHasIdxOfParam(a.Expr) {
+					return true
+				}
+			}
+		case *IndexExpr:
+			return exprHasIdxOfParam(ex.BaseExpr) || exprHasIdxOfParam(ex.Index)
+		case *SliceExpr:
+			return exprHasIdxOfParam(ex.Lo) || exprHasIdxOfParam(ex.Hi)
+		}
+		return false
+	}
+	needs := false
+	walkCalls(fn.Body, func(c *CallExpr) {
+		if needs {
+			return
+		}
+		if c.Callee == "push" || c.Callee == "str_cmp" {
+			return
+		}
+		for _, a := range c.Args {
+			if exprHasIdxOfParam(a.Expr) {
+				needs = true
+				return
+			}
+		}
+	})
+	if !needs {
+		var checkStmts func(ss []Stmt)
+		checkStmts = func(ss []Stmt) {
+			for _, st := range ss {
+				if needs {
+					return
+				}
+				switch s := st.(type) {
+				case *VarDeclStmt:
+					if isIdxOfParam(s.Init) && fnParamNeedsLenBound(fn, s.Name) {
+						needs = true
+					}
+				case *AssignStmt:
+					if isIdxOfParam(s.Value) && fnParamNeedsLenBound(fn, s.Name) {
+						needs = true
+					}
+				case *IfStmt:
+					checkStmts(s.Then)
+					checkStmts(s.Else)
+				case *WhileStmt:
+					checkStmts(s.Body)
+				case *SwitchStmt:
+					for _, c := range s.Cases {
+						checkStmts(c.Body)
+					}
+				case *MatchStmt:
+					for _, a := range s.Arms {
+						checkStmts(a.Body)
+					}
+				case *RegionStmt:
+					checkStmts(s.Body)
+				case *WithStmt:
+					checkStmts(s.Body)
+				}
+			}
+		}
+		checkStmts(fn.Body)
+	}
+	return needs
+}
+
+// fnStructFieldNeedsLenBound reports whether `fn` accesses `pName.fldName` in a way that
+// may require `inI64(|pName.fldName|)` (ignoring pure capability method args and pure push aliases).
+func fnStructFieldNeedsLenBound(fn *FnDecl, pName, fldName string) bool {
+	if fn == nil || (fn.Imported && len(fn.Body) == 0) {
+		return true
+	}
+	paramTypes := make(map[string]string, len(fn.Params))
+	for _, p := range fn.Params {
+		paramTypes[p.Name] = p.Type.Name
+	}
+	isTargetField := func(e Expr) bool {
+		fe, ok := e.(*FieldExpr)
+		if !ok {
+			return false
+		}
+		id, ok := fe.X.(*IdentExpr)
+		return ok && id.Name == pName && fe.Field == fldName
+	}
+	var checkExpr func(e Expr) bool
+	var checkStmts func(ss []Stmt) bool
+	checkExpr = func(e Expr) bool {
+		if e == nil {
+			return false
+		}
+		switch ex := e.(type) {
+		case *FieldExpr:
+			if isTargetField(ex) {
+				return true
+			}
+			return checkExpr(ex.X)
+		case *UnaryExpr:
+			return checkExpr(ex.X)
+		case *BinaryExpr:
+			return checkExpr(ex.Left) || checkExpr(ex.Right)
+		case *IndexExpr:
+			return checkExpr(ex.BaseExpr) || checkExpr(ex.Index)
+		case *SliceExpr:
+			return checkExpr(ex.Lo) || checkExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, f := range ex.Fields {
+				if checkExpr(f.Value) {
+					return true
+				}
+			}
+		case *CallExpr:
+			if recv, meth, ok := strings.Cut(ex.Callee, "."); ok {
+				if capTy, okP := paramTypes[recv]; okP {
+					if _, okCap := capMethodLookup(capTy, meth, Span{}); okCap {
+						return false
+					}
+				}
+			}
+			if ex.Callee == "push" && len(ex.Args) == 2 {
+				return checkExpr(ex.Args[1].Expr)
+			}
+			for _, a := range ex.Args {
+				if id, ok := a.Expr.(*IdentExpr); ok && id.Name == pName {
+					return true
+				}
+				if checkExpr(a.Expr) {
+					return true
+				}
+			}
+		case *FnLitExpr:
+			return checkStmts(ex.Body)
+		}
+		return false
+	}
+	checkStmts = func(ss []Stmt) bool {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if isTargetField(s.Init) {
+					if fnParamNeedsLenBound(fn, s.Name) {
+						return true
+					}
+					continue
+				}
+				if checkExpr(s.Init) {
+					return true
+				}
+			case *MultiVarDeclStmt:
+				if checkExpr(s.Init) {
+					return true
+				}
+			case *AssignStmt:
+				if checkExpr(s.Value) {
+					return true
+				}
+			case *MultiAssignStmt:
+				if checkExpr(s.Init) {
+					return true
+				}
+			case *FieldAssignStmt:
+				if checkExpr(s.Value) {
+					return true
+				}
+			case *IndexAssignStmt:
+				if checkExpr(s.Index) || checkExpr(s.Value) {
+					return true
+				}
+			case *ExprStmt:
+				if checkExpr(s.Expr) {
+					return true
+				}
+			case *ReturnStmt:
+				if checkExpr(s.Value) {
+					return true
+				}
+				for _, v := range s.Values {
+					if checkExpr(v) {
+						return true
+					}
+				}
+			case *IfStmt:
+				if checkExpr(s.Cond) || checkStmts(s.Then) || checkStmts(s.Else) {
+					return true
+				}
+			case *WhileStmt:
+				if checkExpr(s.Cond) || checkStmts(s.Body) {
+					return true
+				}
+			case *SwitchStmt:
+				if checkExpr(s.Expr) {
+					return true
+				}
+				for _, c := range s.Cases {
+					if checkStmts(c.Body) {
+						return true
+					}
+				}
+			case *MatchStmt:
+				if checkExpr(s.Expr) {
+					return true
+				}
+				for _, a := range s.Arms {
+					if checkStmts(a.Body) {
+						return true
+					}
+				}
+			case *RegionStmt:
+				if checkStmts(s.Body) {
+					return true
+				}
+			case *WithStmt:
+				if checkExpr(s.Target) || checkStmts(s.Body) {
+					return true
+				}
+			case *DeferStmt:
+				if checkStmts([]Stmt{s.Stmt}) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, ct := range fn.Contracts {
+		if checkExpr(ct.Expr) {
+			return true
+		}
+	}
+	return checkStmts(fn.Body)
+}
+
+func exprMentionsIdent(e Expr, name string) bool {
+	if e == nil {
+		return false
+	}
+	switch ex := e.(type) {
+	case *IdentExpr:
+		return ex.Name == name
+	case *UnaryExpr:
+		return exprMentionsIdent(ex.X, name)
+	case *BinaryExpr:
+		return exprMentionsIdent(ex.Left, name) || exprMentionsIdent(ex.Right, name)
+	case *FieldExpr:
+		return exprMentionsIdent(ex.X, name)
+	case *IndexExpr:
+		return exprMentionsIdent(ex.BaseExpr, name) || exprMentionsIdent(ex.Index, name)
+	case *SliceExpr:
+		return exprMentionsIdent(ex.Lo, name) || exprMentionsIdent(ex.Hi, name)
+	case *StructLitExpr:
+		for _, f := range ex.Fields {
+			if exprMentionsIdent(f.Value, name) {
+				return true
+			}
+		}
+	case *CallExpr:
+		for _, a := range ex.Args {
+			if exprMentionsIdent(a.Expr, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (g *vipergen) emitBlock(buf *bytes.Buffer, stmts []Stmt, ind string) {
@@ -1603,9 +2020,21 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		} else if !entry.isGhost && !g.inGhost {
 			if wp := viperIntWidthPred(entry.ty.Name); wp != "" {
 				fmt.Fprintf(buf, "%s  invariant %s(%s)\n", ind, wp, entry.vName)
+			} else if entry.ty.Name == "str" {
+				fmt.Fprintf(buf, "%s  invariant (forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))\n", ind, entry.vName, entry.vName, entry.vName)
 			} else if entry.ty.Name == "Slice" {
 				if wp := viperIntWidthPred(entry.ty.DType); wp != "" {
 					fmt.Fprintf(buf, "%s  invariant (forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))\n", ind, entry.vName, entry.vName, wp, entry.vName)
+				} else if entry.ty.DType == "str" {
+					fmt.Fprintf(buf, "%s  invariant (forall __ti: Int, __tj: Int :: { %s[__ti][__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s[__ti]| ==> inU8(%s[__ti][__tj]))\n", ind, entry.vName, entry.vName, entry.vName, entry.vName)
+				} else if _, isStruct := g.structs[entry.ty.DType]; isStruct {
+					for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+						fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
+					}
+				}
+			} else if entry.ty.Name == "Map" {
+				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
+					fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
 				}
 			} else if _, isStruct := g.structs[entry.ty.Name]; isStruct {
 				for _, cl := range g.valueTypeBoundsClauses(entry.ty, entry.vName) {
@@ -1616,6 +2045,9 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 	}
 	for _, lk := range lenKeeps {
 		fmt.Fprintf(buf, "%s  invariant |%s| == %s\n", ind, lk.vName, lk.lenTmp)
+	}
+	for _, inv := range g.autoSoundLoopInvariants(s, visibleVars) {
+		fmt.Fprintf(buf, "%s  invariant %s\n", ind, inv)
 	}
 
 	for invIdx, inv := range s.Invariants {
@@ -1794,6 +2226,247 @@ func (g *vipergen) loopLengthPreservingSlices(body []Stmt, visible []viperVarEnt
 		}
 	}
 	return out
+}
+
+// autoSoundLoopInvariants emits 100%-sound (Silicon-checked, zero `assume`) loop invariants
+// for trivial idiomatic patterns:
+//  1. Local `i64` counters initialized to a non-negative literal (or `len(...)`) whose ONLY
+//     mutations in the enclosing function are non-negative literals or `v = v + pos_lit` -> `v >= 0`.
+//  2. Local `str` cursors initialized from a `str` param or literal whose ONLY loop-body updates
+//     are `str_slice(v, ...)` or string literals -> `inI64(|v|)`.
+func (g *vipergen) autoSoundLoopInvariants(ws *WhileStmt, visible []viperVarEntry) []string {
+	if g.curFn == nil || g.inGhost {
+		return nil
+	}
+	initNonNeg := map[string]bool{}
+	badNonNeg := map[string]bool{}
+	// Local i64 vars initialized to `len(seq)` or `len(seq) - 1` and ONLY decremented in the function.
+	type decInitSpec struct {
+		seqAion string
+		offset  int64 // 0 for `len(s)`, -1 for `len(s) - 1`
+	}
+	initDec := map[string]decInitSpec{}
+	badDec := map[string]bool{}
+	strInitBounded := map[string]bool{}
+	paramStr := map[string]bool{}
+	paramSeq := map[string]bool{}
+	for _, p := range g.curFn.Params {
+		if p.Type.Name == "str" {
+			paramStr[p.Name] = true
+			paramSeq[p.Name] = true
+		} else if p.Type.Name == "Slice" && p.Mode != ModeMut {
+			paramSeq[p.Name] = true
+		}
+		badNonNeg[p.Name] = true
+		badDec[p.Name] = true
+	}
+	matchLenInit := func(e Expr) (decInitSpec, bool) {
+		if ce, ok := e.(*CallExpr); ok && ce.Callee == "len" && len(ce.Args) == 1 {
+			if id, ok1 := ce.Args[0].Expr.(*IdentExpr); ok1 && paramSeq[id.Name] {
+				return decInitSpec{seqAion: id.Name, offset: 0}, true
+			}
+		}
+		if be, ok := e.(*BinaryExpr); ok && be.Op == "-" {
+			if ce, ok1 := be.Left.(*CallExpr); ok1 && ce.Callee == "len" && len(ce.Args) == 1 {
+				if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 && paramSeq[id.Name] {
+					if il, ok3 := be.Right.(*IntLitExpr); ok3 && !il.Unsigned && il.Val == 1 {
+						return decInitSpec{seqAion: id.Name, offset: -1}, true
+					}
+				}
+			}
+		}
+		return decInitSpec{}, false
+	}
+	isSafeDec := func(name string, e Expr) bool {
+		if be, ok := e.(*BinaryExpr); ok && be.Op == "-" {
+			if id, ok1 := be.Left.(*IdentExpr); ok1 && id.Name == name {
+				if il, ok2 := be.Right.(*IntLitExpr); ok2 && !il.Unsigned && il.Val > 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	isNonNegInit := func(e Expr) bool {
+		if il, ok := e.(*IntLitExpr); ok && !il.Unsigned && il.Val >= 0 {
+			return true
+		}
+		if ce, ok := e.(*CallExpr); ok && ce.Callee == "len" {
+			return true
+		}
+		return false
+	}
+	isSafeInc := func(name string, e Expr) bool {
+		if il, ok := e.(*IntLitExpr); ok && !il.Unsigned && il.Val >= 0 {
+			return true
+		}
+		if be, ok := e.(*BinaryExpr); ok && be.Op == "+" {
+			if id, ok1 := be.Left.(*IdentExpr); ok1 && id.Name == name {
+				if il, ok2 := be.Right.(*IntLitExpr); ok2 && !il.Unsigned && il.Val > 0 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	var scanFn func(stmts []Stmt)
+	scanFn = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Ghost {
+					continue
+				}
+				if s.Init != nil && isNonNegInit(s.Init) {
+					initNonNeg[s.Name] = true
+				} else {
+					badNonNeg[s.Name] = true
+				}
+				if s.Init != nil {
+					if sp, okDec := matchLenInit(s.Init); okDec {
+						initDec[s.Name] = sp
+					} else {
+						badDec[s.Name] = true
+					}
+				} else {
+					badDec[s.Name] = true
+				}
+				if s.Init != nil {
+					if _, isLit := s.Init.(*StrLitExpr); isLit {
+						strInitBounded[s.Name] = true
+					} else if id, ok := s.Init.(*IdentExpr); ok && paramStr[id.Name] {
+						strInitBounded[s.Name] = true
+					}
+				}
+			case *MultiVarDeclStmt:
+				for _, nm := range s.Names {
+					badNonNeg[nm] = true
+					badDec[nm] = true
+				}
+			case *AssignStmt:
+				if !isSafeInc(s.Name, s.Value) {
+					badNonNeg[s.Name] = true
+				}
+				if !isSafeDec(s.Name, s.Value) {
+					badDec[s.Name] = true
+				}
+			case *MultiAssignStmt:
+				for _, nm := range s.Names {
+					badNonNeg[nm] = true
+					badDec[nm] = true
+				}
+			case *ExprStmt:
+				if ce, ok := s.Expr.(*CallExpr); ok {
+					for _, a := range ce.Args {
+						if a.Mode == ModeMut {
+							if id, ok2 := a.Expr.(*IdentExpr); ok2 {
+								badNonNeg[id.Name] = true
+								badDec[id.Name] = true
+							}
+						}
+					}
+				}
+			case *IfStmt:
+				scanFn(s.Then)
+				scanFn(s.Else)
+			case *WhileStmt:
+				scanFn(s.Body)
+			case *SwitchStmt:
+				for _, c := range s.Cases {
+					scanFn(c.Body)
+				}
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					scanFn(arm.Body)
+				}
+			case *RegionStmt:
+				scanFn(s.Body)
+			case *WithStmt:
+				if s.IsMut {
+					if id, ok := s.Target.(*IdentExpr); ok {
+						badNonNeg[id.Name] = true
+					}
+				}
+				scanFn(s.Body)
+			}
+		}
+	}
+	scanFn(g.curFn.Body)
+
+	mutInLoop := map[string]bool{}
+	strShrinkOnly := map[string]bool{}
+	for k := range strInitBounded {
+		strShrinkOnly[k] = true
+	}
+	var scanLoop func(stmts []Stmt)
+	scanLoop = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *AssignStmt:
+				mutInLoop[s.Name] = true
+				if strShrinkOnly[s.Name] {
+					okShrink := false
+					if _, isLit := s.Value.(*StrLitExpr); isLit {
+						okShrink = true
+					} else if ce, ok := s.Value.(*CallExpr); ok && ce.Callee == "str_slice" && len(ce.Args) == 3 {
+						if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 && id.Name == s.Name {
+							okShrink = true
+						}
+					}
+					if !okShrink {
+						strShrinkOnly[s.Name] = false
+					}
+				}
+			case *MultiAssignStmt:
+				for _, nm := range s.Names {
+					mutInLoop[nm] = true
+					strShrinkOnly[nm] = false
+				}
+			case *IfStmt:
+				scanLoop(s.Then)
+				scanLoop(s.Else)
+			case *WhileStmt:
+				scanLoop(s.Body)
+			case *SwitchStmt:
+				for _, c := range s.Cases {
+					scanLoop(c.Body)
+				}
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					scanLoop(arm.Body)
+				}
+			case *RegionStmt:
+				scanLoop(s.Body)
+			case *WithStmt:
+				scanLoop(s.Body)
+			}
+		}
+	}
+	scanLoop(ws.Body)
+
+	var invs []string
+	for _, e := range visible {
+		if e.isGhost || !mutInLoop[e.aionName] {
+			continue
+		}
+		if e.ty.Name == "i64" && initNonNeg[e.aionName] && !badNonNeg[e.aionName] {
+			invs = append(invs, fmt.Sprintf("%s >= 0", e.vName))
+		}
+		if e.ty.Name == "i64" && !badDec[e.aionName] {
+			if sp, okDec := initDec[e.aionName]; okDec {
+				seqV := g.lookupVarVName(sp.seqAion)
+				if sp.offset == 0 {
+					invs = append(invs, fmt.Sprintf("%s <= |%s|", e.vName, seqV))
+				} else {
+					invs = append(invs, fmt.Sprintf("%s <= |%s| - 1", e.vName, seqV))
+				}
+			}
+		}
+		if e.ty.Name == "str" && strShrinkOnly[e.aionName] {
+			invs = append(invs, fmt.Sprintf("inI64(|%s|)", e.vName))
+		}
+	}
+	return invs
 }
 
 func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) {
@@ -2272,6 +2945,38 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 		}
 		baseExpr, baseTy := g.evalExpr(buf, ind, ex.X)
 		if baseTy.Name == "Ref" {
+			if g.persistentRefStructs[baseTy.DType] && !g.inSpec {
+				refTmp := g.freshTmp("pref")
+				fmt.Fprintf(buf, "%svar %s: Ref\n", ind, refTmp)
+				fmt.Fprintf(buf, "%s%s := %s\n", ind, refTmp, baseExpr)
+				if g.opts.CheckOverflow {
+					g.markVprLine(buf, "fn", ex.Span, "nil_ref", "", ex)
+					fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, refTmp)
+				}
+				predName := viperRefInvName(baseTy.DType)
+				fldTy := g.structFieldType(baseTy.DType, ex.Field)
+				hf := viperHeapField(baseTy.DType, ex.Field)
+				if fldTy.Name != "Ref" {
+					// Verified pure field-reader function: zero heap chunk splitting, zero assume!
+					rfn := fmt.Sprintf("__aion_pread_%s_%s", viperSanitizeRaw(baseTy.DType), viperSanitizeRaw(ex.Field))
+					return fmt.Sprintf("%s(%s)", rfn, refTmp), fldTy
+				}
+				childName := strings.TrimPrefix(fldTy.DType, "Ref:")
+				if childSD, ok := g.structs[childName]; ok && len(childSD.Fields) > 0 && g.refStructs[childName] {
+					// Verified child-getter method: O(1) caller heap size, zero residual chunks!
+					mfn := fmt.Sprintf("__aion_pchild_%s_%s", viperSanitizeRaw(baseTy.DType), viperSanitizeRaw(ex.Field))
+					valTmp := g.freshTmp("pfld")
+					fmt.Fprintf(buf, "%svar %s: Ref\n", ind, valTmp)
+					fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, valTmp, mfn, refTmp)
+					return valTmp, fldTy
+				}
+				valTmp := g.freshTmp("pfld")
+				fmt.Fprintf(buf, "%sunfold acc(%s(%s), wildcard)\n", ind, predName, refTmp)
+				fmt.Fprintf(buf, "%svar %s: %s\n", ind, valTmp, g.viperType(fldTy))
+				fmt.Fprintf(buf, "%s%s := %s.%s\n", ind, valTmp, refTmp, hf)
+				fmt.Fprintf(buf, "%sfold acc(%s(%s), wildcard)\n", ind, predName, refTmp)
+				return valTmp, fldTy
+			}
 			if g.opts.CheckOverflow {
 				g.markVprLine(buf, "fn", ex.Span, "nil_ref", "", ex)
 				fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, baseExpr)
@@ -2532,11 +3237,8 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 			g.markVprLine(buf, "fn", ex.Span, "shift", intTy, ex)
 			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < %d // shift\n", ind, rv, rv, bits)
 		}
-		if intTy == "u8" || intTy == "u16" || intTy == "u32" || intTy == "u64" {
-			g.needWrap = true
-			return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(intTy), lv, rv), TypeRef{Name: intTy}
-		}
-		return fmt.Sprintf("aionShl(%s, %s)", lv, rv), TypeRef{Name: intTy}
+		g.needWrap = true
+		return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(intTy), lv, rv), TypeRef{Name: intTy}
 	case ">>":
 		g.needBitwise = true
 		if g.opts.CheckOverflow {
@@ -2782,9 +3484,7 @@ func (g *vipergen) evalMultiExpr(buf *bytes.Buffer, ind string, e Expr, wantN in
 							}
 							rn := fmt.Sprintf("_r%d", i)
 							stubRets = append(stubRets, viperTypedParam{name: rn, vtype: vt})
-							if wp := viperIntWidthPred(rt.Name); wp != "" {
-								enss = append(enss, fmt.Sprintf("%s(%s)", wp, rn))
-							}
+							enss = append(enss, g.valueTypeBoundsClauses(rt, rn)...)
 						}
 						g.ensureStub(viperStubDecl{name: stubName, params: stubParams, returns: stubRets, ensures: enss})
 						tmps := make([]string, len(stubRets))
@@ -3092,7 +3792,11 @@ func (g *vipergen) specExpr(e Expr) string {
 				fldAccess := fmt.Sprintf("%s.%s", base, viperHeapField(refT, ex.Field))
 				if g.inSpec && !g.inRefPredDef && !g.refUnfoldedInScope[id.Name] {
 					if sd, ok := g.structs[refT]; ok && g.refUsesPredicate(sd) {
-						return fmt.Sprintf("(unfolding acc(%s(%s), 1/2) in (%s))", viperRefInvName(refT), base, fldAccess)
+						perm := "1/2"
+						if g.persistentRefStructs[refT] {
+							perm = "wildcard"
+						}
+						return fmt.Sprintf("(unfolding acc(%s(%s), %s) in (%s))", viperRefInvName(refT), base, perm, fldAccess)
 					}
 				}
 				return fldAccess

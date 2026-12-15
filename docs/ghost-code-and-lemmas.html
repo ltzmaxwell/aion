@@ -397,6 +397,7 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
     invariant inI64(n)
     invariant (forall __ti: Int :: { xs[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs| ==&gt; inI64(xs[__ti]))
     invariant |xs| == __llen_1
+    invariant i &gt;= 0
     invariant ((((i) &gt;= (1))) &amp;&amp; (((i) &lt;= (n))))
     invariant ((|xs|) == (n))
     invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (i))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))

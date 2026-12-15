@@ -21,16 +21,20 @@ import (
 // wrapped in Aion's OS-level confinement (no external network, no workspace writes),
 // cutting per-method verification from ~2.5s JVM cold start down to sub-second (~0.2-0.4s)!
 
+const viperDaemonProfileVersion = 2
+
 type viperDaemonState struct {
-	PID         int    `json:"pid"`
-	Port        int    `json:"port"`
-	JarPath     string `json:"jar_path"`
-	JarSHA256   string `json:"jar_sha256,omitempty"`
-	JavaBin     string `json:"java_bin"`
-	Z3Path      string `json:"z3_path"`
-	Confinement string `json:"confinement"`
-	ScratchDir  string `json:"scratch_dir"`
-	StartedAt   string `json:"started_at"`
+	PID            int    `json:"pid"`
+	Port           int    `json:"port"`
+	JarPath        string `json:"jar_path"`
+	JarSHA256      string `json:"jar_sha256,omitempty"`
+	JavaBin        string `json:"java_bin"`
+	Z3Path         string `json:"z3_path"`
+	BoogiePath     string `json:"boogie_path,omitempty"`
+	ProfileVersion int    `json:"profile_version,omitempty"`
+	Confinement    string `json:"confinement"`
+	ScratchDir     string `json:"scratch_dir"`
+	StartedAt      string `json:"started_at"`
 }
 
 func viperDaemonStatePath() string {
@@ -82,8 +86,10 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 		return nil, fmt.Errorf("local JAR %s is not viperserver.jar", filepath.Base(jarPath))
 	}
 
+	boogieBin := findViperBoogie(cfg.BoogiePath)
+
 	if st, exists := loadViperDaemonState(); exists {
-		if st.JarPath == jarPath && st.JavaBin == javaBin && st.Z3Path == z3Bin && isViperDaemonHealthy(st) {
+		if st.JarPath == jarPath && st.JavaBin == javaBin && st.Z3Path == z3Bin && st.BoogiePath == boogieBin && st.ProfileVersion == viperDaemonProfileVersion && isViperDaemonHealthy(st) {
 			return st, nil
 		}
 		// Stale or mismatched daemon — stop cleanly before restarting.
@@ -119,7 +125,7 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	}
 
 	// Background daemon lives beyond this single function call so use context.Background().
-	cmd, confName, _, err := newConfinedViperCmd(context.Background(), javaBin, javaArgs, jarPath, z3Bin, scratchDir, port, cfg.NoSandbox)
+	cmd, confName, _, err := newConfinedViperCmdWithBoogie(context.Background(), javaBin, javaArgs, jarPath, z3Bin, boogieBin, scratchDir, port, cfg.NoSandbox)
 	if err != nil {
 		_ = logFile.Close()
 		return nil, err
@@ -136,15 +142,17 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 
 	jarSHA, _ := sha256FileHex(jarPath)
 	st := &viperDaemonState{
-		PID:         pid,
-		Port:        port,
-		JarPath:     jarPath,
-		JarSHA256:   jarSHA,
-		JavaBin:     javaBin,
-		Z3Path:      z3Bin,
-		Confinement: confName,
-		ScratchDir:  scratchDir,
-		StartedAt:   time.Now().UTC().Format(time.RFC3339),
+		PID:            pid,
+		Port:           port,
+		JarPath:        jarPath,
+		JarSHA256:      jarSHA,
+		JavaBin:        javaBin,
+		Z3Path:         z3Bin,
+		BoogiePath:     boogieBin,
+		ProfileVersion: viperDaemonProfileVersion,
+		Confinement:    confName,
+		ScratchDir:     scratchDir,
+		StartedAt:      time.Now().UTC().Format(time.RFC3339),
 	}
 
 	// Wait up to 20s for ViperServer HTTP listener to come online
@@ -233,7 +241,7 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	defer os.Remove(stagedPath)
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", st.Port)
-	return queryViperServerHTTPWithCex(baseURL, stagedPath, backend, st.Z3Path, cfg.WantCounterexample)
+	return queryViperServerHTTPFull(baseURL, stagedPath, backend, st.Z3Path, st.BoogiePath, cfg.WantCounterexample)
 }
 
 // queryViperServerHTTP executes one verification job against ViperServer 3.x HTTP API
@@ -242,10 +250,18 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 var viperDaemonHTTPClient *http.Client
 
 func queryViperServerHTTP(baseURL, vprPath, backend, z3Path string) (string, string, int, error) {
-	return queryViperServerHTTPWithCex(baseURL, vprPath, backend, z3Path, true)
+	return queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, "", true)
 }
 
 func queryViperServerHTTPWithCex(baseURL, vprPath, backend, z3Path string, withCex bool) (string, string, int, error) {
+	return queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, "", withCex)
+}
+
+func queryViperServerHTTPWithBoogie(baseURL, vprPath, backend, z3Path, boogiePath string) (string, string, int, error) {
+	return queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath, true)
+}
+
+func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath string, withCex bool) (string, string, int, error) {
 	if backend == "" {
 		backend = "silicon"
 	}
@@ -259,6 +275,8 @@ func queryViperServerHTTPWithCex(baseURL, vprPath, backend, z3Path string, withC
 		if withCex {
 			argParts = append(argParts, "--counterexample=variables")
 		}
+	} else if backend == "carbon" && boogiePath != "" {
+		argParts = append(argParts, "--boogieExe="+boogiePath)
 	}
 	argParts = append(argParts, vprPath)
 

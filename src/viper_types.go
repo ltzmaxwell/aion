@@ -547,10 +547,6 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  axiom shlZero {\n")
 		buf.WriteString("    forall a: Int :: { aionShl(a, 0) } aionShl(a, 0) == a\n")
 		buf.WriteString("  }\n")
-		buf.WriteString("  axiom shlI64 {\n")
-		buf.WriteString("    forall a: Int, b: Int :: { aionShl(a, b) }\n")
-		buf.WriteString("      inI64(a) && 0 <= b && b < 64 ==> inI64(aionShl(a, b))\n")
-		buf.WriteString("  }\n")
 		buf.WriteString("  axiom shrZero {\n")
 		buf.WriteString("    forall a: Int :: { aionShr(a, 0) } aionShr(a, 0) == a\n")
 		buf.WriteString("  }\n")
@@ -567,6 +563,13 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  }\n")
 		buf.WriteString("  axiom shlOne {\n")
 		buf.WriteString("    forall a: Int :: { aionShl(a, 1) } a >= 0 && a <= 4611686018427387903 ==> aionShl(a, 1) == a * 2\n")
+		buf.WriteString("  }\n")
+		buf.WriteString("  axiom shlOneBound {\n")
+		buf.WriteString("    forall b: Int :: { aionShl(1, b) }\n")
+		buf.WriteString("      0 <= b && b <= 63 ==> 1 <= aionShl(1, b) && aionShl(1, b) <= 9223372036854775808\n")
+		buf.WriteString("  }\n")
+		buf.WriteString("  axiom shlOne63 {\n")
+		buf.WriteString("    aionShl(1, 63) == 9223372036854775808\n")
 		buf.WriteString("  }\n")
 		buf.WriteString("}\n\n")
 	}
@@ -678,6 +681,8 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 			fmt.Fprintf(buf, "  ensures forall _i: Int, _j: Int :: { result[_i], result[_j] } 0 <= _i && _i < _j && _j < |result| ==> result[_i] < result[_j]\n")
 		} else if sp.vKey == "Seq[Int]" {
 			g.needStr = true
+			fmt.Fprintf(buf, "  ensures forall _i: Int :: { |result[_i]| } 0 <= _i && _i < |result| ==> inI64(|result[_i]|)\n")
+			fmt.Fprintf(buf, "  ensures forall _i: Int, _j: Int :: { result[_i][_j] } 0 <= _i && _i < |result| && 0 <= _j && _j < |result[_i]| ==> inU8(result[_i][_j])\n")
 			fmt.Fprintf(buf, "  ensures forall _i: Int, _j: Int :: { result[_i], result[_j] } 0 <= _i && _i < _j && _j < |result| ==> strLt(result[_i], result[_j])\n")
 		}
 		buf.WriteString("\n")

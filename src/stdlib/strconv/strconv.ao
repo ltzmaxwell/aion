@@ -71,7 +71,9 @@ func atoi(s str) (i64, bool) {
         return 0, false
     }
     var acc i64 = 0
-    for idx < n {
+    for idx < n
+        invariant acc >= 0
+    {
         b := str_byte(s, idx)
         if b < 48 {
             return 0, false
@@ -80,6 +82,9 @@ func atoi(s str) (i64, bool) {
             return 0, false
         }
         d := digit_value_valid(b)
+        if acc > (9223372036854775807 - d) / 10 {
+            return 0, false
+        }
         acc = acc * 10 + d
         idx++
     }
@@ -110,26 +115,10 @@ func format_hex(v i64) str {
     if v == 0 {
         return "0"
     }
-    var neg str = ""
-    var x i64 = v
-    if x < 0 {
-        neg = "-"
-        x = 0 - x
+    if v < 0 {
+        return "-" + format_uint(u64(wrap_sub(0, v)), 16)
     }
-    hex := "0123456789abcdef"
-    var rev []str = make([]str, 0)
-    for x > 0 {
-        nib := x & 15
-        push(mut rev, str_slice(hex, nib, nib + 1))
-        x = x >> 4
-    }
-    var out str = neg
-    var i i64 = len(rev) - 1
-    for i >= 0 {
-        out = out + rev[i]
-        i--
-    }
-    return out
+    return format_uint(u64(v), 16)
 }
 
 func parse_hex(s str) (i64, bool) {
@@ -161,7 +150,7 @@ func parse_hex(s str) (i64, bool) {
         idx++
     }
     if neg == 1 {
-        return 0 - acc, true
+        return wrap_sub(0, acc), true
     }
     return acc, true
 }
@@ -224,8 +213,13 @@ func format_uint(v u64, base i64) str {
         x = x / b
     }
     var out []u8 = make([]u8, 0)
+    if len(rev) > 9223372036854775807 {
+        return ""
+    }
     var i i64 = len(rev) - 1
-    for i >= 0 {
+    for i >= 0
+        invariant i < len(rev)
+    {
         push(mut out, rev[i])
         i = i - 1
     }
@@ -287,9 +281,14 @@ func parse_int(s str, base i64) (i64, bool) {
         return 0, false
     }
     var acc i64 = 0
-    for idx < n {
+    for idx < n
+        invariant acc >= 0
+    {
         var d i64 = base_digit_val(str_byte(s, idx))
         if d < 0 || d >= b {
+            return 0, false
+        }
+        if acc > (9223372036854775807 - d) / b {
             return 0, false
         }
         acc = acc * b + d

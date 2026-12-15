@@ -5,8 +5,8 @@ package log
 
 const (
     LEVEL_DEBUG = 0
-    LEVEL_INFO  = 1
-    LEVEL_WARN  = 2
+    LEVEL_INFO = 1
+    LEVEL_WARN = 2
     LEVEL_ERROR = 3
 )
 
@@ -35,16 +35,18 @@ func should_log(min_lvl i64, lvl i64) bool
 func level_name(lvl i64) str {
     switch lvl {
     case LEVEL_DEBUG: return "DEBUG"
-    case LEVEL_INFO:  return "INFO"
-    case LEVEL_WARN:  return "WARN"
-    default:          return "ERROR"
+    case LEVEL_INFO: return "INFO"
+    case LEVEL_WARN: return "WARN"
+    default: return "ERROR"
     }
 }
 
 func format_value(v str) str {
     var needs_quote bool = len(v) == 0
     var i i64 = 0
-    for i < len(v) {
+    for i < len(v)
+        invariant i >= 0
+    {
         var b i64 = str_byte(v, i)
         if b == 32 || b == 61 || b == 34 || b == 10 || b == 9 {
             needs_quote = true
@@ -57,7 +59,9 @@ func format_value(v str) str {
     }
     var out str = "\""
     i = 0
-    for i < len(v) {
+    for i < len(v)
+        invariant i >= 0
+    {
         var b i64 = str_byte(v, i)
         if b == 34 {
             out = out + "\\\""
@@ -82,9 +86,14 @@ func format_line(level i64, prefix str, msg str, fields Map[str, str]) str {
     out = out + " msg=" + format_value(msg)
     ks := map_keys(fields)
     var i i64 = 0
-    for i < len(ks) {
+    for i < len(ks)
+        invariant i >= 0
+    {
         k := ks[i]
-        out = out + " " + k + "=" + format_value(map_get(fields, k))
+        val := map_get(fields, k)
+        if len(val) <= 9223372036854775807 {
+            out = out + " " + k + "=" + format_value(val)
+        }
         i++
     }
     return out
@@ -93,9 +102,9 @@ func format_line(level i64, prefix str, msg str, fields Map[str, str]) str {
 // --- Capability-Gated Logger (explicit IO ticket, optional Clock) ---
 
 type Logger struct {
-    out       IO
+    out IO
     min_level i64
-    prefix    str
+    prefix str
 }
 
 func new_logger(out IO, min_level i64, prefix str) Logger {

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Whole-package 100% native Viper Silicon verification across Aion's core stdlib.
 # ZERO `--viper-fn` filtering: EVERY function in every listed package is verified
-# with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0.
+# with overflow=true, vacuity=true, strict_ai=true, status=proven, unknown=0,
+# and every transitive `std/*` dependency is linked via its Viper-certified `--dep-cert`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,10 +17,11 @@ fi
 TMP_CERTS="$(mktemp -d)"
 trap 'rm -rf "$TMP_CERTS"' EXIT
 
-"$AIONC" check --emit-cert "$TMP_CERTS/result.cert.json" "$ROOT/src/stdlib/result" >/dev/null
-"$AIONC" check --emit-cert "$TMP_CERTS/errors.cert.json" "$ROOT/src/stdlib/errors" >/dev/null
-
-NO_DEP_PKGS=(
+# Topological order across 34 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2).
+# Each package emits its Viper-verified certificate into $TMP_CERTS so downstream
+# packages consume genuine Silicon-certified `--dep-cert` contracts.
+PKGS=(
+    # Tier 0: zero stdlib dependencies (20 packages)
     "slices"
     "result"
     "errors"
@@ -32,28 +34,66 @@ NO_DEP_PKGS=(
     "binary"
     "sort"
     "os"
-)
-
-RESULT_DEP_PKGS=(
+    "encoding"
+    "avl"
+    "math"
+    "encoding/base32"
+    "log"
+    "strings"
+    "strconv"
+    "proto"
+    # Tier 1: imports Tier 0 packages (13 packages)
     "collections"
     "rand"
+    "context"
+    "exec"
+    "mime"
+    "unicode"
+    "io"
+    "encoding/csv"
+    "encoding/pem"
+    "flag"
+    "path"
+    "url"
+    "template"
+    # Tier 2: imports Tier 0 + Tier 1 packages (1 package)
+    "fs"
 )
+
+cert_path_for() {
+    local pkg="$1"
+    local safe="${pkg//\//__}"
+    echo "$TMP_CERTS/${safe}.cert.json"
+}
 
 total=0
 passed=0
 
-echo "=== Whole-Package Native Viper Silicon Verification (ZERO --viper-fn filtering) ==="
-for pkg in "${NO_DEP_PKGS[@]}"; do
+echo "=== Whole-Package Native Viper Silicon Verification (${#PKGS[@]} stdlib packages, ZERO --viper-fn filtering) ==="
+for pkg in "${PKGS[@]}"; do
     total=$((total + 1))
-    out="$("$AIONC" check --viper ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} --report "$ROOT/src/stdlib/$pkg")"
-    printf "  [PASS %02d] std/%-14s %s\n" "$total" "$pkg" "$out"
-    passed=$((passed + 1))
-done
+    pkg_dir="$ROOT/src/stdlib/$pkg"
 
-for pkg in "${RESULT_DEP_PKGS[@]}"; do
-    total=$((total + 1))
-    out="$("$AIONC" check --dep-cert "$TMP_CERTS/result.cert.json" --viper ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} --report "$ROOT/src/stdlib/$pkg")"
-    printf "  [PASS %02d] std/%-14s %s\n" "$total" "$pkg" "$out"
+    # Discover all `import "std/..."` dependencies declared in non-test .ao files.
+    dep_flags=()
+    while IFS= read -r imp; do
+        [ -z "$imp" ] && continue
+        cpath="$(cert_path_for "$imp")"
+        if [ ! -f "$cpath" ]; then
+            echo "error: topological order violated: std/$pkg imports std/$imp before its cert was emitted" >&2
+            exit 2
+        fi
+        dep_flags+=(--dep-cert "$cpath")
+    done < <(grep -hE '^[[:space:]]*import[[:space:]]+"std/[^"]+"' "$pkg_dir"/*.ao 2>/dev/null \
+        | sed -E 's/.*"std\/([^"]+)".*/\1/' | sort -u)
+
+    out_cert="$(cert_path_for "$pkg")"
+    out="$("$AIONC" check \
+        ${dep_flags[@]+"${dep_flags[@]}"} \
+        --viper ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
+        --emit-cert "$out_cert" \
+        --report "$pkg_dir")"
+    printf "  [PASS %02d/%02d] std/%-16s %s\n" "$total" "${#PKGS[@]}" "$pkg" "$out"
     passed=$((passed + 1))
 done
 

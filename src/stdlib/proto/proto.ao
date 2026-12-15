@@ -59,17 +59,16 @@ func len_delim_ok(pos i64, n i64, total i64) bool
 }
 
 func zigzag_encode(v i64) i64 {
-    if v >= 0 {
-        return v * 2
+    var mask u64 = u64(0)
+    if v < 0 {
+        mask = u64(wrap_sub(0, 1))
     }
-    return (0 - v) * 2 - 1
+    return i64((u64(v) << u64(1)) ^ mask)
 }
 
 func zigzag_decode(u i64) i64 {
-    if (u & 1) == 0 {
-        return u >> 1
-    }
-    return 0 - ((u >> 1) + 1)
+    var ux u64 = u64(u)
+    return i64((ux >> u64(1)) ^ u64(wrap_sub(0, i64(ux & u64(1)))))
 }
 
 // --- Encoder ---
@@ -77,10 +76,15 @@ func zigzag_decode(u i64) i64 {
 func append_uvarint(mut buf []u8, v i64) i64 {
     var x u64 = u64(v)
     var written i64 = 0
-    for x >= u64(128) {
+    for x >= u64(128)
+        invariant written >= 0
+        invariant written <= 9223372036854775806
+    {
         push(mut buf, u8(i64((x & u64(127)) | u64(128))))
         x = x >> u64(7)
-        written = written + 1
+        if written < 9223372036854775806 {
+            written = written + 1
+        }
     }
     push(mut buf, u8(i64(x)))
     return written + 1
@@ -174,6 +178,9 @@ func append_packed_varints(mut buf []u8, field_num i64, vals []i64) bool {
         _ = append_uvarint(mut inner, vals[i])
         i++
     }
+    if len(inner) > 9223372036854775807 {
+        return false
+    }
     return append_bytes_field(mut buf, field_num, inner)
 }
 
@@ -181,7 +188,7 @@ func append_packed_varints(mut buf []u8, field_num i64, vals []i64) bool {
 
 type Reader struct {
     data []u8
-    pos  i64
+    pos i64
 }
 
 func reader_new(data []u8) Reader {
@@ -193,18 +200,25 @@ func reader_eof(r Reader) bool {
 }
 
 func reader_remaining(r Reader) i64 {
-    if r.pos >= len(r.data) {
+    if r.pos < 0 || r.pos >= len(r.data) {
         return 0
     }
     return len(r.data) - r.pos
 }
 
 func read_uvarint(mut r Reader) (i64, bool) {
+    if r.pos < 0 {
+        return 0, false
+    }
     var res u64 = u64(0)
     var shift u64 = u64(0)
-    var n i64 = len(r.data)
     var steps i64 = 0
-    for r.pos < n && steps < 10 {
+    for r.pos < len(r.data) && len(r.data) <= 9223372036854775807 && steps < 10
+        invariant r.pos >= 0
+    {
+        if shift >= u64(64) {
+            return 0, false
+        }
         b := u64(r.data[r.pos])
         r.pos = r.pos + 1
         res = res | ((b & u64(127)) << shift)
@@ -312,12 +326,12 @@ func read_string(mut r Reader) (str, bool) {
 
 func read_packed_varints(mut r Reader) ([]i64, bool) {
     bs, ok := read_bytes(mut r)
-    if !ok {
+    if !ok || len(bs) > 9223372036854775807 {
         return make([]i64, 0), false
     }
     var sub Reader = reader_new(bs)
     var out []i64 = make([]i64, 0)
-    for !reader_eof(sub) {
+    for len(sub.data) <= 9223372036854775807 && !reader_eof(sub) {
         v, vok := read_uvarint(mut sub)
         if !vok {
             return make([]i64, 0), false

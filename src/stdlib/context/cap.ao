@@ -27,7 +27,7 @@ func ctx_with_timeout_clock(clk Clock, timeout_ms i64) Context {
     if now < 0 {
         now = 0
     }
-    return ctx_with_deadline(now + t)
+    return ctx_with_deadline(sat_add_ms(now, t))
 }
 
 func ctx_remaining_clock(ctx Context, clk Clock) i64 {
@@ -86,7 +86,7 @@ func ctx_wait_clock(ctx Context, clk Clock, max_wait_ms i64) bool {
 
 type ChildContext struct {
     parent Context
-    child  Context
+    child Context
 }
 
 func ctx_with_child(parent Context) ChildContext {
@@ -96,7 +96,11 @@ func ctx_with_child(parent Context) ChildContext {
         child = ctx_with_deadline(pst.deadline_ms)
     }
     if pst.canceled == 1 {
-        _ = ctx_cancel(child, pst.err)
+        if len(pst.err) <= 9223372036854775807 {
+            _ = ctx_cancel(child, pst.err)
+        } else {
+            _ = ctx_cancel(child, "context canceled")
+        }
     }
     return ChildContext{parent: parent, child: child}
 }
@@ -110,7 +114,7 @@ func ctx_with_child_timeout(parent Context, clk Clock, timeout_ms i64) ChildCont
     if now < 0 {
         now = 0
     }
-    var child_dl i64 = now + t
+    var child_dl i64 = sat_add_ms(now, t)
     pst := mutex_get(parent.mu)
     var pdl i64 = pst.deadline_ms
     if pdl < 0 {
@@ -119,7 +123,11 @@ func ctx_with_child_timeout(parent Context, clk Clock, timeout_ms i64) ChildCont
     var eff_dl i64 = clamp_deadline(pst.has_deadline, pdl, child_dl)
     var child Context = ctx_with_deadline(eff_dl)
     if pst.canceled == 1 {
-        _ = ctx_cancel(child, pst.err)
+        if len(pst.err) <= 9223372036854775807 {
+            _ = ctx_cancel(child, pst.err)
+        } else {
+            _ = ctx_cancel(child, "context canceled")
+        }
     }
     return ChildContext{parent: parent, child: child}
 }
@@ -131,7 +139,11 @@ func ctx_child_cancel(cc ChildContext, reason str) bool {
 func ctx_child_is_done(cc ChildContext, clk Clock) bool {
     if ctx_is_done_clock(cc.parent, clk) {
         perr := ctx_err_clock(cc.parent, clk)
-        _ = ctx_cancel(cc.child, perr)
+        if len(perr) <= 9223372036854775807 {
+            _ = ctx_cancel(cc.child, perr)
+        } else {
+            _ = ctx_cancel(cc.child, "context canceled")
+        }
         return true
     }
     return ctx_is_done_clock(cc.child, clk)

@@ -18,14 +18,14 @@ func remaining_ms_calc(now_ms i64, deadline_ms i64) i64
 }
 
 type CtxState struct {
-    canceled     i64
-    err          str
+    canceled i64
+    err str
     has_deadline i64
-    deadline_ms  i64
+    deadline_ms i64
 }
 
 type Context struct {
-    mu   Mutex[CtxState]
+    mu Mutex[CtxState]
     done Chan[i64]
 }
 
@@ -51,12 +51,26 @@ func ctx_with_deadline(deadline_ms i64) Context {
     }
 }
 
+func sat_add_ms(now i64, t i64) i64
+    requires now >= 0 && t >= 0
+    ensures result >= 0
+{
+    if t > 9223372036854775807 - now {
+        return 9223372036854775807
+    }
+    return now + t
+}
+
 func ctx_with_timeout(timeout_ms i64) Context {
     var t i64 = timeout_ms
     if t < 0 {
         t = 0
     }
-    return ctx_with_deadline(time_ms() + t)
+    var now i64 = time_ms()
+    if now < 0 {
+        now = 0
+    }
+    return ctx_with_deadline(sat_add_ms(now, t))
 }
 
 func ctx_cancel(ctx Context, reason str) bool {

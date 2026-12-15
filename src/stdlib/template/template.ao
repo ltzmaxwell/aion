@@ -41,7 +41,9 @@ func html_escape(s str) str {
     return out
 }
 
-func trim_key(s str) str {
+func trim_key(s str) str
+    ensures len(result) <= len(s)
+{
     var lo i64 = 0
     var hi i64 = len(s)
     for lo < hi && (str_byte(s, lo) == 32 || str_byte(s, lo) == 9) {
@@ -68,7 +70,12 @@ func render_rec(tmpl str, vars Map[str, str], escape_html bool, depth i64) (str,
     var out str = ""
     var pos i64 = 0
     var n i64 = len(tmpl)
-    for pos < n {
+    if n > 9223372036854775800 {
+        return "", errors.overflow("template too large")
+    }
+    for pos < n
+        invariant pos >= 0
+    {
         var rem str = str_slice(tmpl, pos, n)
         var open i64 = str_find(rem, "{{")
         if open < 0 {
@@ -137,7 +144,7 @@ func render_rec(tmpl str, vars Map[str, str], escape_html bool, depth i64) (str,
         }
         if map_has(vars, tag) != 0 {
             val := map_get(vars, tag)
-            if escape_html {
+            if escape_html && len(val) <= 9223372036854775807 {
                 out = out + html_escape(val)
             } else {
                 out = out + val

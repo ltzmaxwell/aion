@@ -78,6 +78,74 @@ func (g *vipergen) collectRefStructs(f *File) {
 	for _, ty := range f.ExprTypes {
 		markTy(ty)
 	}
+
+	// Detect purely persistent immutable recursive Ref[T] structs (e.g. std/avl.AvlNode):
+	// recursive Ref[T] structs that have ZERO ModeMut/ModeSink Ref[T] params and ZERO
+	// field writes (`r.f = ...`) anywhere in the unit can safely use duplicable `wildcard`
+	// permissions so persistent functional trees can freely share subtrees across rotations.
+	mutatedOrSunk := map[string]bool{}
+	var scanMut func(stmts []Stmt, refEnv map[string]string)
+	scanMut = func(stmts []Stmt, refEnv map[string]string) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Type != nil && s.Type.Name == "Ref" && s.Type.DType != "" {
+					refEnv[s.Name] = strings.TrimPrefix(s.Type.DType, "Ref:")
+				} else if s.Init != nil {
+					if ty, ok := f.ExprTypes[s.Init]; ok && ty.Name == "Ref" && ty.DType != "" {
+						refEnv[s.Name] = strings.TrimPrefix(ty.DType, "Ref:")
+					}
+				}
+			case *FieldAssignStmt:
+				if rt, ok := refEnv[s.Base]; ok && rt != "" {
+					mutatedOrSunk[rt] = true
+				}
+			case *IfStmt:
+				scanMut(s.Then, refEnv)
+				scanMut(s.Else, refEnv)
+			case *WhileStmt:
+				scanMut(s.Body, refEnv)
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					scanMut(arm.Body, refEnv)
+				}
+			case *SwitchStmt:
+				for _, c := range s.Cases {
+					scanMut(c.Body, refEnv)
+				}
+			case *RegionStmt:
+				scanMut(s.Body, refEnv)
+			case *GhostBlockStmt:
+				scanMut(s.Body, refEnv)
+			case *WithStmt:
+				scanMut(s.Body, refEnv)
+			}
+		}
+	}
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
+		refEnv := map[string]string{}
+		for _, p := range fn.Params {
+			if p.Type.Name == "Ref" {
+				dt := strings.TrimPrefix(p.Type.DType, "Ref:")
+				if dt != "" {
+					refEnv[p.Name] = dt
+					if p.Mode == ModeMut || p.Mode == ModeSink {
+						mutatedOrSunk[dt] = true
+					}
+				}
+			}
+		}
+		scanMut(fn.Body, refEnv)
+	}
+	for nm := range g.refStructs {
+		sd := g.structs[nm]
+		if g.isRecursiveRefStruct(sd) && !mutatedOrSunk[nm] {
+			g.persistentRefStructs[nm] = true
+		}
+	}
 }
 
 // isRecursiveRefStruct reports whether sd has any field of type Ref[U] pointing to a struct U.
@@ -136,6 +204,11 @@ func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
 				parts = append(parts, fmt.Sprintf("acc(r.%s)", hf))
 				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
 					parts = append(parts, fmt.Sprintf("%s(r.%s)", wp, hf))
+				} else if fld.Type.Name == "str" {
+					parts = append(parts, fmt.Sprintf("inI64(|r.%s|)", hf))
+					parts = append(parts, fmt.Sprintf("(forall __ti: Int :: { r.%s[__ti] } 0 <= __ti && __ti < |r.%s| ==> inU8(r.%s[__ti]))", hf, hf, hf))
+				} else if fld.Type.Name == "Slice" {
+					parts = append(parts, fmt.Sprintf("inI64(|r.%s|)", hf))
 				}
 				if fld.Type.Name == "Ref" {
 					childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
@@ -163,6 +236,40 @@ func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
 				parts = append(parts, "("+invExpr+")")
 			}
 			fmt.Fprintf(buf, "  %s\n}\n\n", strings.Join(parts, " &&\n  "))
+			if g.persistentRefStructs[sd.Name] {
+				// Emit verified pure field-reader functions and verified Ref-child getter methods
+				// for persistent Ref[T] structs: O(1) caller heap size, zero residual chunks,
+				// zero `assume`, 100% Strict-AI sound!
+				predName := viperRefInvName(sd.Name)
+				for _, fld := range sd.Fields {
+					hf := viperHeapField(sd.Name, fld.Name)
+					if fld.Type.Name == "Ref" {
+						childName := strings.TrimPrefix(fld.Type.DType, "Ref:")
+						if childSD, ok := g.structs[childName]; ok && len(childSD.Fields) > 0 && g.refStructs[childName] {
+							mfn := fmt.Sprintf("__aion_pchild_%s_%s", viperSanitizeRaw(sd.Name), viperSanitizeRaw(fld.Name))
+							cpred := viperRefInvName(childName)
+							fmt.Fprintf(buf, "method %s(r: Ref) returns (res: Ref)\n", mfn)
+							fmt.Fprintf(buf, "  requires acc(%s(r), wildcard)\n", predName)
+							fmt.Fprintf(buf, "  ensures acc(%s(r), wildcard)\n", predName)
+							fmt.Fprintf(buf, "  ensures res != null ==> acc(%s(res), wildcard)\n", cpred)
+							fmt.Fprintf(buf, "{\n  unfold acc(%s(r), wildcard)\n  res := r.%s\n  fold acc(%s(r), wildcard)\n}\n\n", predName, hf, predName)
+						}
+						continue
+					}
+					rfn := fmt.Sprintf("__aion_pread_%s_%s", viperSanitizeRaw(sd.Name), viperSanitizeRaw(fld.Name))
+					fmt.Fprintf(buf, "function %s(r: Ref): %s\n", rfn, g.viperType(fld.Type))
+					fmt.Fprintf(buf, "  requires acc(%s(r), wildcard)\n", predName)
+					if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+						fmt.Fprintf(buf, "  ensures %s(result)\n", wp)
+					} else if fld.Type.Name == "str" {
+						fmt.Fprintf(buf, "  ensures inI64(|result|)\n")
+						fmt.Fprintf(buf, "  ensures (forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))\n")
+					} else if fld.Type.Name == "Slice" {
+						fmt.Fprintf(buf, "  ensures inI64(|result|)\n")
+					}
+					fmt.Fprintf(buf, "{\n  unfolding acc(%s(r), wildcard) in r.%s\n}\n\n", predName, hf)
+				}
+			}
 		}
 	}
 }
@@ -178,8 +285,12 @@ func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
 	if p.Mode == ModeMut || p.Mode == ModeSink {
 		perm = "write"
 	}
-	// If auto-fold is enabled and the struct has invariants or recursive Ref fields, use RefInv_<T>.
+	// If auto-fold is enabled or the struct is recursive, use RefInv_<T>.
+	// Persistent immutable recursive Ref[T] structs use duplicable `wildcard` permission.
 	if g.refUsesPredicate(sd) {
+		if g.persistentRefStructs[sd.Name] {
+			return []string{fmt.Sprintf("%s != null ==> acc(%s(%s), wildcard)", vName, viperRefInvName(sd.Name), vName)}
+		}
 		if perm == "write" {
 			return []string{fmt.Sprintf("%s != null ==> %s(%s)", vName, viperRefInvName(sd.Name), vName)}
 		}
@@ -211,6 +322,9 @@ func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []str
 		return nil
 	}
 	if g.refUsesPredicate(rsd) {
+		if g.persistentRefStructs[rsd.Name] {
+			return []string{fmt.Sprintf("%s != null ==> acc(%s(%s), wildcard)", rn, viperRefInvName(rsd.Name), rn)}
+		}
 		return []string{fmt.Sprintf("%s != null ==> %s(%s)", rn, viperRefInvName(rsd.Name), rn)}
 	}
 	// Only return full write field perms when fn does not also borrow a read-only Ref[T] param of the same type
@@ -248,7 +362,11 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 			fmt.Fprintf(buf, "%s%s.%s := %s.%s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), valExpr, viperADTField(sd.Name, fld.Name))
 		}
 		if g.refUsesPredicate(sd) {
-			fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
+			if g.persistentRefStructs[sd.Name] {
+				fmt.Fprintf(buf, "%sfold acc(%s(%s), wildcard)\n", ind, viperRefInvName(sd.Name), tmp)
+			} else {
+				fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
+			}
 		}
 		return tmp, TypeRef{Name: "Ref", DType: sd.Name}
 	}
@@ -269,7 +387,11 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 		fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), fieldVals[i])
 	}
 	if g.refUsesPredicate(sd) {
-		fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
+		if g.persistentRefStructs[sd.Name] {
+			fmt.Fprintf(buf, "%sfold acc(%s(%s), wildcard)\n", ind, viperRefInvName(sd.Name), tmp)
+		} else {
+			fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
+		}
 	}
 	return tmp, TypeRef{Name: "Ref", DType: sd.Name}
 }

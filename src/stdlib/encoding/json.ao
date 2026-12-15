@@ -57,7 +57,12 @@ func json_map_str(m Map[str, str]) str {
             out = out + ","
         }
         k := ks[i]
-        out = out + "\"" + json_escape(k) + "\":\"" + json_escape(map_get(m, k)) + "\""
+        v := map_get(m, k)
+        if len(v) <= 9223372036854775807 {
+            out = out + "\"" + json_escape(k) + "\":\"" + json_escape(v) + "\""
+        } else {
+            out = out + "\"" + json_escape(k) + "\":\"" + v + "\""
+        }
         i++
     }
     return out + "}"

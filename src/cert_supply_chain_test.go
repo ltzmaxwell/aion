@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -370,5 +371,158 @@ func wrong_abs(x i64) i64
 	}
 	if li.PremiseCount != 2 {
 		t.Fatalf("expected 2 premises in Lean manifest, got %d (%+v)", li.PremiseCount, li.Premises)
+	}
+}
+
+// Phase 24 Gate: Real zero-`sorry` Lean 4 proof generation + real Lean 4 kernel verification
+// (positive proved theorems, negative false-postcondition rejection, negative `sorry` fail-closed).
+func TestExportLeanZeroSorryKernelVerified(t *testing.T) {
+	src := `package lean_vault_kernel
+
+type VaultLimit struct {
+    daily_cap i64
+} invariant (v) v.daily_cap >= 0 && v.daily_cap <= 1000000
+
+func clamp_withdrawal(requested i64, daily_limit i64) i64
+    requires daily_limit >= 0 && daily_limit <= 100000000
+    ensures result >= 0 && result <= daily_limit
+{
+    if requested <= 0 {
+        return 0
+    }
+    if requested > daily_limit {
+        return daily_limit
+    }
+    return requested
+}
+
+func net_after_fee(amount i64, fee_val i64) i64
+    requires amount > 0 && amount <= 100000000
+    requires fee_val >= 0 && fee_val <= amount
+    ensures result >= 0 && result <= amount
+    ensures result + fee_val == amount
+{
+    return amount - fee_val
+}
+
+func apply_cap(v VaultLimit, amt i64) i64
+    requires amt >= 0 && amt <= 100000000
+    ensures result >= 0 && result <= v.daily_cap
+{
+    if amt > v.daily_cap {
+        return v.daily_cap
+    }
+    return amt
+}
+`
+	f, d := parseFile("lean_vault_kernel.ao", src)
+	if d != nil {
+		t.Fatalf("parseFile: %+v", d)
+	}
+	if cd := checkFile(f); cd != nil {
+		t.Fatalf("checkFile: %+v", cd)
+	}
+
+	tmp := t.TempDir()
+	leanPath := filepath.Join(tmp, "VaultKernel.lean")
+	sum, err := exportLeanFileWithOptions(f, leanPath, true)
+	if err != nil {
+		t.Fatalf("exportLeanFileWithOptions: %v", err)
+	}
+	if sum.ProvedCount != 3 || sum.SorryCount != 0 {
+		t.Fatalf("expected ProvedCount=3 SorryCount=0, got %+v", sum)
+	}
+	raw, err := os.ReadFile(leanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leanText := string(raw)
+	if strings.Contains(leanText, "sorry") {
+		t.Fatalf("zero-sorry Lean export must NOT contain `sorry`:\n%s", leanText)
+	}
+	for _, want := range []string{
+		"def clamp_withdrawal",
+		"theorem clamp_withdrawal_spec",
+		"#print axioms clamp_withdrawal_spec",
+		"def net_after_fee",
+		"theorem net_after_fee_spec",
+		"def apply_cap",
+		"theorem apply_cap_spec",
+	} {
+		if !strings.Contains(leanText, want) {
+			t.Fatalf("exported Lean file missing %q:\n%s", want, leanText)
+		}
+	}
+
+	// Verify manifest records honest `proof_status: "proved_no_sorry"` for all 3 premises
+	manRaw, err := os.ReadFile(sum.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manDoc struct {
+		ProvedCount int `json:"proved_count"`
+		SorryCount  int `json:"sorry_count"`
+		Premises    []struct {
+			Name        string `json:"name"`
+			ProofStatus string `json:"proof_status"`
+		} `json:"premises"`
+	}
+	if err := json.Unmarshal(manRaw, &manDoc); err != nil {
+		t.Fatalf("manifest json: %v", err)
+	}
+	if manDoc.ProvedCount != 3 || manDoc.SorryCount != 0 || len(manDoc.Premises) != 3 {
+		t.Fatalf("unexpected manifest counts: %+v", manDoc)
+	}
+	for _, pr := range manDoc.Premises {
+		if pr.ProofStatus != "proved_no_sorry" {
+			t.Fatalf("premise %s has proof_status=%q, want proved_no_sorry", pr.Name, pr.ProofStatus)
+		}
+	}
+
+	// LIVE real Lean 4 kernel check (when `lean` is installed)
+	leanBin, _ := findLeanBinary("")
+	if leanBin == "" {
+		t.Skip("Lean 4 binary not installed; verified zero-sorry Lean export + manifest structure only")
+	}
+
+	axOut, err := verifyLeanFile(leanPath, leanBin)
+	if err != nil {
+		t.Fatalf("real Lean 4 kernel rejected valid zero-sorry proofs: %v\nLean source:\n%s", err, leanText)
+	}
+	if strings.Contains(axOut, "sorryAx") {
+		t.Fatalf("Lean 4 #print axioms reported sorryAx:\n%s", axOut)
+	}
+
+	// Negative 1: false postcondition MUST be rejected by the real Lean 4 kernel!
+	badSrc := `package lean_bad
+
+func wrong_clamp(x i64, hi i64) i64
+    requires hi >= 0 && hi <= 1000
+    ensures result > 0 && result <= hi
+{
+    if x <= 0 {
+        return 0
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+`
+	bf, _ := parseFile("lean_bad.ao", badSrc)
+	_ = checkFile(bf)
+	badLean := filepath.Join(tmp, "Bad.lean")
+	if _, err := exportLeanFileWithOptions(bf, badLean, true); err != nil {
+		t.Fatalf("exportLeanFileWithOptions(bad): %v", err)
+	}
+	if _, err := verifyLeanFile(badLean, leanBin); err == nil {
+		t.Fatalf("expected real Lean 4 kernel to reject false postcondition!")
+	}
+
+	// Negative 2: injected `sorry` MUST be rejected fail-closed by `verifyLeanFile`!
+	sorryLean := filepath.Join(tmp, "Sorry.lean")
+	_ = os.WriteFile(sorryLean, []byte("theorem bogus : 1 = 2 := by\n  sorry\n#print axioms bogus\n"), 0o644)
+	if _, err := verifyLeanFile(sorryLean, leanBin); err == nil || !strings.Contains(err.Error(), "sorry") {
+		t.Fatalf("expected verifyLeanFile to fail closed on `sorry`, got err=%v", err)
 	}
 }

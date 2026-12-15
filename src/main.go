@@ -209,6 +209,7 @@ func main() {
 	verifyOffline := false
 	exportSMT2DirPath := ""
 	exportLeanPath := ""
+	verifyLeanFlag := false
 	minObligations := 0
 	var depCerts []string
 	var pyArgs []string
@@ -373,6 +374,11 @@ func main() {
 				i++
 				vpCfg.Z3Path = args[i]
 			}
+		case "--viper-boogie", "--boogie-exe":
+			if i+1 < len(args) {
+				i++
+				vpCfg.BoogiePath = args[i]
+			}
 		case "--viper-image":
 			if i+1 < len(args) {
 				i++
@@ -472,6 +478,8 @@ func main() {
 				i++
 				exportLeanPath = args[i]
 			}
+		case "--verify-lean":
+			verifyLeanFlag = true
 		case "--gnoprove-cert":
 			if i+1 < len(args) {
 				i++
@@ -612,14 +620,34 @@ func main() {
 			}
 		}
 		if exportLeanPath != "" {
-			manPath, exErr := exportLeanFile(f, exportLeanPath)
+			leanSum, exErr := exportLeanFileWithOptions(f, exportLeanPath, verifyLeanFlag)
 			if exErr != nil {
 				fmt.Fprintln(os.Stderr, exErr)
 				os.Exit(1)
 			}
-			if !asJSON {
-				fmt.Printf("exported Lean 4 skeleton to %s (manifest: %s)\n", exportLeanPath, manPath)
+			if verifyLeanFlag {
+				if _, vErr := verifyLeanFile(exportLeanPath, ""); vErr != nil {
+					printDiagnostic(Diagnostic{
+						ErrorCode: "E311_VIPER_LEAN_FAILED",
+						File:      f.Path,
+						Span:      Span{Line: 1, Col: 1},
+						Message:   vErr.Error(),
+					}, asJSON)
+					os.Exit(1)
+				}
 			}
+			if !asJSON {
+				if verifyLeanFlag {
+					fmt.Printf("verified Lean 4 proofs (0 sorry, proved=%d, skipped=%d) -> %s (manifest: %s)\n",
+						leanSum.ProvedCount, leanSum.SkippedCount, exportLeanPath, leanSum.ManifestPath)
+				} else {
+					fmt.Printf("exported Lean 4 proofs (proved=%d, sorry=%d, skipped=%d) to %s (manifest: %s)\n",
+						leanSum.ProvedCount, leanSum.SorryCount, leanSum.SkippedCount, exportLeanPath, leanSum.ManifestPath)
+				}
+			}
+		} else if verifyLeanFlag {
+			fmt.Fprintln(os.Stderr, "error: --verify-lean requires --export-lean <out.lean>")
+			os.Exit(2)
 		}
 		if certOut != "" {
 			var certBytes []byte

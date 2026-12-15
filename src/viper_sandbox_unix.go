@@ -20,6 +20,10 @@ import (
 //   - DENIES reading user secrets (~/.ssh, workspace source trees outside the single .vpr tmp dir)
 //   - ALLOWS read-only execution of the JRE, Viper JAR, Z3 binary, and macOS system libs.
 func buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir string, allowLoopbackPort int) (string, error) {
+	return buildViperSolverSeatbeltProfileWithBoogie(javaBin, jarPath, z3Bin, "", scratchDir, allowLoopbackPort)
+}
+
+func buildViperSolverSeatbeltProfileWithBoogie(javaBin, jarPath, z3Bin, boogieBin, scratchDir string, allowLoopbackPort int) (string, error) {
 	realJava, err := canonicalSandboxPath(javaBin)
 	if err != nil {
 		return "", fmt.Errorf("canonicalize java: %w", err)
@@ -48,6 +52,12 @@ func buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir string,
 			realZ3 = rz
 		}
 	}
+	var realBoogie string
+	if boogieBin != "" {
+		if rb, err := canonicalSandboxPath(boogieBin); err == nil {
+			realBoogie = rb
+		}
+	}
 
 	var b strings.Builder
 	b.WriteString("(version 1)\n")
@@ -60,8 +70,14 @@ func buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir string,
 	b.WriteString("(allow sysctl-read)\n")
 	b.WriteString("(allow mach-lookup)\n")
 	b.WriteString("(allow ipc-posix-shm*)\n")
+	if realBoogie != "" {
+		// Self-contained .NET CoreCLR Boogie uses POSIX semaphores and realpath() metadata resolution
+		// while remaining strictly denied all network access, workspace writes, and external file reads.
+		b.WriteString("(allow ipc-posix-sem*)\n")
+		b.WriteString("(allow file-read-metadata)\n")
+	}
 
-	// Metadata traversal along ancestors of JDK, JAR, Z3, and scratch dirs
+	// Metadata traversal along ancestors of JDK, JAR, Z3, Boogie, and scratch dirs
 	seenAnc := map[string]bool{}
 	var ancestors []string
 	for _, p := range []string{jreRoot, filepath.Dir(realJar), realScratch, realTmp, "/private/tmp"} {
@@ -69,6 +85,9 @@ func buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir string,
 	}
 	if realZ3 != "" {
 		appendAncestorLiterals(seenAnc, &ancestors, filepath.Dir(realZ3))
+	}
+	if realBoogie != "" {
+		appendAncestorLiterals(seenAnc, &ancestors, filepath.Dir(realBoogie))
 	}
 	b.WriteString("(allow file-read-metadata\n")
 	for _, anc := range ancestors {
@@ -80,7 +99,7 @@ func buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir string,
 	}
 	b.WriteString(")\n")
 
-	// Read-only access to JDK/JRE, Viper JAR, Z3, and standard macOS system libraries.
+	// Read-only access to JDK/JRE, Viper JAR, Z3, Boogie, and standard macOS system libraries.
 	qJRE, _ := sbplQuote(jreRoot)
 	qJarDir, _ := sbplQuote(filepath.Dir(realJar))
 	qScratch, _ := sbplQuote(realScratch)
@@ -110,6 +129,10 @@ func buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir string,
 	if realZ3 != "" {
 		qZ3Dir, _ := sbplQuote(filepath.Dir(realZ3))
 		fmt.Fprintf(&b, "  (subpath %s)\n", qZ3Dir)
+	}
+	if realBoogie != "" {
+		qBoogieDir, _ := sbplQuote(filepath.Dir(realBoogie))
+		fmt.Fprintf(&b, "  (subpath %s)\n", qBoogieDir)
 	}
 	b.WriteString(")\n")
 
@@ -155,6 +178,10 @@ func viperOSSandboxAvailable() (name string, ok bool) {
 // newConfinedViperCmd constructs an *exec.Cmd for native host JVM + Z3 execution wrapped in
 // Aion's OS-level confinement (macOS Seatbelt default-deny no-network/no-workspace-write + process-group kill).
 func newConfinedViperCmd(ctx context.Context, javaBin string, javaArgs []string, jarPath, z3Bin, scratchDir string, allowLoopbackPort int, disableSandbox bool) (*exec.Cmd, string, func(), error) {
+	return newConfinedViperCmdWithBoogie(ctx, javaBin, javaArgs, jarPath, z3Bin, "", scratchDir, allowLoopbackPort, disableSandbox)
+}
+
+func newConfinedViperCmdWithBoogie(ctx context.Context, javaBin string, javaArgs []string, jarPath, z3Bin, boogieBin, scratchDir string, allowLoopbackPort int, disableSandbox bool) (*exec.Cmd, string, func(), error) {
 	var cleanupPaths []string
 	confinement := "unix-pgid"
 	var cmd *exec.Cmd
@@ -162,7 +189,7 @@ func newConfinedViperCmd(ctx context.Context, javaBin string, javaArgs []string,
 	useSeatbelt := !disableSandbox && os.Getenv("AION_VIPER_NO_SANDBOX") != "1" && runtime.GOOS == "darwin"
 	if useSeatbelt {
 		if _, ok := viperOSSandboxAvailable(); ok {
-			sbpl, err := buildViperSolverSeatbeltProfile(javaBin, jarPath, z3Bin, scratchDir, allowLoopbackPort)
+			sbpl, err := buildViperSolverSeatbeltProfileWithBoogie(javaBin, jarPath, z3Bin, boogieBin, scratchDir, allowLoopbackPort)
 			if err == nil {
 				sbFile, err2 := os.CreateTemp(scratchDir, "aion-viper-*.sb")
 				if err2 == nil {
@@ -180,7 +207,7 @@ func newConfinedViperCmd(ctx context.Context, javaBin string, javaArgs []string,
 		cmd = exec.CommandContext(ctx, javaBin, javaArgs...)
 	}
 
-	// Minimal sanitized environment (never leak unrelated secrets/tokens into solver JVM/Z3).
+	// Minimal sanitized environment (never leak unrelated secrets/tokens into solver JVM/Z3/Boogie).
 	env := []string{
 		"PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin",
 		"TMPDIR=" + scratchDir,
@@ -189,6 +216,19 @@ func newConfinedViperCmd(ctx context.Context, javaBin string, javaArgs []string,
 	}
 	if z3Bin != "" {
 		env = append(env, "Z3_EXE="+z3Bin)
+	}
+	if boogieBin != "" {
+		dotnetDir := filepath.Join(scratchDir, "dotnet-bundle")
+		_ = os.MkdirAll(dotnetDir, 0o700)
+		env = append(env,
+			"BOOGIE_EXE="+boogieBin,
+			"DOTNET_BUNDLE_EXTRACT_BASE_DIR="+dotnetDir,
+			"DOTNET_EnableWriteXorExecute=0",
+			"DOTNET_EnableDiagnostics=0",
+			"COMPlus_EnableDiagnostics=0",
+			"DOTNET_CLI_TELEMETRY_OPTOUT=1",
+			"DOTNET_NOLOGO=1",
+		)
 	}
 	cmd.Dir = scratchDir
 	cmd.Env = env

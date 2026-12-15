@@ -6,7 +6,7 @@ import "std/errors"
 // and file-extension <-> MIME type registry (0 Perceus RC leaks).
 
 type MediaType struct {
-    kind   str
+    kind str
     params Map[str, str]
 }
 
@@ -78,7 +78,13 @@ func parse_media_type(v str) (MediaType, Error) {
         base = str_slice(v, 0, semi)
         rest = str_slice(v, semi + 1, len(v))
     }
-    base = lower_ascii(trim_ws(base))
+    base = trim_ws(base)
+    if len(base) <= 9223372036854775807 {
+        base = lower_ascii(base)
+    }
+    if len(base) == 0 || len(base) > 9223372036854775807 {
+        return MediaType{}, errors.invalid("invalid media type: " + v)
+    }
     var slash i64 = str_find(base, "/")
     if slash <= 0 || slash >= len(base) - 1 {
         return MediaType{}, errors.invalid("invalid media type: " + v)
@@ -94,16 +100,19 @@ func parse_media_type(v str) (MediaType, Error) {
             rest = str_slice(rest, next_s + 1, len(rest))
         }
         part = trim_ws(part)
-        if len(part) == 0 {
+        if len(part) == 0 || len(part) > 9223372036854775807 {
             continue
         }
         var eq i64 = str_find(part, "=")
         if eq <= 0 {
             return MediaType{}, errors.invalid("malformed media type parameter: " + part)
         }
-        k := lower_ascii(trim_ws(str_slice(part, 0, eq)))
+        var k str = trim_ws(str_slice(part, 0, eq))
+        if len(k) <= 9223372036854775807 {
+            k = lower_ascii(k)
+        }
         var val str = trim_ws(str_slice(part, eq + 1, len(part)))
-        if len(val) >= 2 && str_byte(val, 0) == 34 && str_byte(val, len(val) - 1) == 34 {
+        if len(val) >= 2 && len(val) <= 9223372036854775807 && str_byte(val, 0) == 34 && str_byte(val, len(val) - 1) == 34 {
             val = str_slice(val, 1, len(val) - 1)
         }
         map_set(mut params, k, val)

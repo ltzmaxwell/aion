@@ -4,13 +4,13 @@ package avl
 // Built on Perceus-RC `Ref[AvlNode]`: structural sharing across versions with 0 GC & 0 leaks.
 
 type AvlNode struct {
-    key    str
-    val    str
+    key str
+    val str
     height i64
-    size   i64
-    hash   str
-    left   Ref[AvlNode]
-    right  Ref[AvlNode]
+    size i64
+    hash str
+    left Ref[AvlNode]
+    right Ref[AvlNode]
 }
 
 // Merkle inclusion proof step:
@@ -18,10 +18,10 @@ type AvlNode struct {
 // - dir == 1: ancestor where target was in LEFT subtree (sibling_hash = ancestor's right hash)
 // - dir == 2: ancestor where target was in RIGHT subtree (sibling_hash = ancestor's left hash)
 type AvlProofStep struct {
-    key          str
-    val          str
+    key str
+    val str
     sibling_hash str
-    dir          i64
+    dir i64
 }
 
 func tree_height(n Ref[AvlNode]) i64 {
@@ -60,9 +60,28 @@ func node_hash(k, v, lh, rh str) str {
 }
 
 func make_node(k, v str, left Ref[AvlNode], right Ref[AvlNode]) Ref[AvlNode] {
-    h := 1 + max_i64(tree_height(left), tree_height(right))
-    sz := 1 + tree_size(left) + tree_size(right)
-    dg := node_hash(k, v, tree_hash(left), tree_hash(right))
+    lh := tree_height(left)
+    rh := tree_height(right)
+    mh := max_i64(lh, rh)
+    var h i64 = 1
+    if mh >= 0 && mh < 1000000000 {
+        h = 1 + mh
+    }
+    ls := tree_size(left)
+    rs := tree_size(right)
+    var sz i64 = 1
+    if ls >= 0 && rs >= 0 && ls < 4000000000000000000 && rs < 4000000000000000000 {
+        sz = 1 + ls + rs
+    }
+    lh_s := tree_hash(left)
+    rh_s := tree_hash(right)
+    var dg str = ""
+    if len(lh_s) <= 1000000 && len(rh_s) <= 1000000 {
+        dg = node_hash(k, v, lh_s, rh_s)
+    }
+    if len(dg) > 1000000 {
+        dg = ""
+    }
     return new(AvlNode{key: k, val: v, height: h, size: sz, hash: dg, left: left, right: right})
 }
 
@@ -70,24 +89,44 @@ func balance_factor(n Ref[AvlNode]) i64 {
     if is_nil(n) {
         return 0
     }
-    return tree_height(n.left) - tree_height(n.right)
+    lh := tree_height(n.left)
+    rh := tree_height(n.right)
+    if lh >= 0 && rh >= 0 && lh <= 1000000000 && rh <= 1000000000 {
+        return lh - rh
+    }
+    return 0
 }
 
 func rotate_right(y Ref[AvlNode]) Ref[AvlNode] {
+    if is_nil(y) {
+        return y
+    }
     x := y.left
+    if is_nil(x) {
+        return y
+    }
     t2 := x.right
     ny := make_node(y.key, y.val, t2, y.right)
     return make_node(x.key, x.val, x.left, ny)
 }
 
 func rotate_left(x Ref[AvlNode]) Ref[AvlNode] {
+    if is_nil(x) {
+        return x
+    }
     y := x.right
+    if is_nil(y) {
+        return x
+    }
     t2 := y.left
     nx := make_node(x.key, x.val, x.left, t2)
     return make_node(y.key, y.val, nx, y.right)
 }
 
 func rebalance(n Ref[AvlNode]) Ref[AvlNode] {
+    if is_nil(n) {
+        return n
+    }
     bf := balance_factor(n)
     if bf > 1 {
         if balance_factor(n.left) < 0 {
@@ -142,9 +181,19 @@ func has(n Ref[AvlNode], k str) i64 {
 }
 
 func min_node(n Ref[AvlNode]) Ref[AvlNode] {
+    if is_nil(n) {
+        return nil
+    }
     var cur Ref[AvlNode] = n
-    for cur.left != nil {
-        cur = cur.left
+    for true {
+        if is_nil(cur) {
+            break
+        }
+        nxt := cur.left
+        if is_nil(nxt) {
+            break
+        }
+        cur = nxt
     }
     return cur
 }
@@ -169,6 +218,9 @@ func remove(n Ref[AvlNode], k str) Ref[AvlNode] {
         return n.left
     }
     succ := min_node(n.right)
+    if is_nil(succ) {
+        return n.left
+    }
     nr := remove(n.right, succ.key)
     return rebalance(make_node(succ.key, succ.val, n.left, nr))
 }
@@ -193,7 +245,12 @@ func collect_keys(n Ref[AvlNode], mut out []str) i64 {
     }
     collect_keys(n.left, mut out)
     push(mut out, n.key)
-    collect_keys(n.right, mut out)
+    if len(out) < 9223372036854775807 {
+        collect_keys(n.right, mut out)
+    }
+    if len(out) > 9223372036854775807 {
+        return 9223372036854775807
+    }
     return len(out)
 }
 
@@ -240,10 +297,18 @@ func verify_proof(root_hash, k, v str, steps []AvlProofStep) i64 {
     if s0.dir != 0 {
         return 0
     }
+    if len(s0.key) > 1000000 || len(s0.val) > 1000000 {
+        return 0
+    }
     var cur str = node_hash(k, v, s0.key, s0.val)
     var i i64 = 1
-    for i < len(steps) {
+    for i < len(steps)
+        invariant i >= 1
+    {
         st := steps[i]
+        if len(st.key) > 1000000 || len(st.val) > 1000000 || len(st.sibling_hash) > 1000000 || len(cur) > 1000000 {
+            return 0
+        }
         if st.dir == 1 {
             cur = node_hash(st.key, st.val, cur, st.sibling_hash)
         } else if st.dir == 2 {

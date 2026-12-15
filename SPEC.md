@@ -320,7 +320,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
-| `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `IO`) |
+| `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E400`–`E405_PORT_*` | Tooling *(exp)* | `port-eval` differential harness mismatch or leak |
 
 ---
