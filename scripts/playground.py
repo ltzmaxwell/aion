@@ -886,19 +886,22 @@ def run_self_test() -> int:
     r2 = handle_aion_action("prove", c2, "07_contracts.ao", strict_caps=True)
     assert r2["ok"] and '"status": "proven"' in r2["stdout"], f"aion prove failed: {r2}"
 
-    c3 = open(os.path.join(GNOVM_TESTS_DIR, "gnoprove", "verified_vault.gno")).read()
-    r3 = handle_gnovm_action("run", c3)
-    assert r3["ok"] and r3["expected_match"] is True and not r3["leaks"], f"gnovm run failed: {r3}"
-    r4 = handle_gnovm_action("prove", c3)
-    assert r4["ok"] and "status:      proven" in r4["stdout"] and not r4["leaks"], f"gnovm prove failed: {r4}"
+    gnovm_ms = 0
+    if os.path.isdir(GNOVM_TESTS_DIR) and os.path.isfile(GNOVM):
+        c3 = open(os.path.join(GNOVM_TESTS_DIR, "gnoprove", "verified_vault.gno")).read()
+        r3 = handle_gnovm_action("run", c3)
+        assert r3["ok"] and r3["expected_match"] is True and not r3["leaks"], f"gnovm run failed: {r3}"
+        r4 = handle_gnovm_action("prove", c3)
+        assert r4["ok"] and "status:      proven" in r4["stdout"] and not r4["leaks"], f"gnovm prove failed: {r4}"
 
-    c4 = open(os.path.join(GNOVM_TESTS_DIR, "files", "zrealm_lend_helper.gno")).read()
-    r5 = handle_gnovm_action("run", c4)
-    assert r5["ok"] and r5["expected_match"] is True and not r5["leaks"], f"gnovm lend failed: {r5}"
+        c4 = open(os.path.join(GNOVM_TESTS_DIR, "files", "zrealm_lend_helper.gno")).read()
+        r5 = handle_gnovm_action("run", c4)
+        assert r5["ok"] and r5["expected_match"] is True and not r5["leaks"], f"gnovm lend failed: {r5}"
+        gnovm_ms = r5["ms"]
 
     print(
         f"PLAYGROUND_SELFTEST_OK guide_chapters={len(GUIDE_CHAPTERS)} examples={sum(len(s['items']) for s in EXAMPLE_SECTIONS)} "
-        f"gnovm_corpus={len(MANIFEST_INDEX)} aion_run={r1['ms']}ms gnovm_run={r5['ms']}ms"
+        f"gnovm_corpus={len(MANIFEST_INDEX)} aion_run={r1['ms']}ms gnovm_run={gnovm_ms}ms"
     )
     return 0
 
