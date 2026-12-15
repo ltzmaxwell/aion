@@ -10,6 +10,7 @@ import (
 
 var (
 	noProofOptFlag   = false // enabled by default after 1,000,000/1,000,000 differential verification (0 mismatches); pass --no-proof-opt to disable
+	viperOptFlag     = false // opt-in --viper-opt: feed Viper-verified safety checks into ProofElisions
 	reportElidedFlag bool
 )
 
@@ -240,6 +241,88 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 		stats.DivModElided, stats.DivModElided+stats.DivModKept,
 		stats.InvariantsElided, stats.InvariantsElided+stats.InvariantsKept,
 		stats.TotalElided())
+}
+
+// mergeViperElisions safely merges AST safety checks proven by Viper (Silicon/Carbon)
+// into `f.Elisions` when `--viper-opt` is explicitly enabled.
+// Soundness rule: only functions whose `requires` clauses are ALL runtime-enforced
+// (zero `isSpecOnlyExpr` preconditions) and that were verified with `-check-overflow`
+// and `0` dropped functions may elide body checks.
+func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int {
+	if f == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
+		return 0
+	}
+	if info.Verdict != "verified" || !info.CheckOverflow || info.Dropped > 0 || noProofOptFlag {
+		return 0
+	}
+	if f.Elisions == nil {
+		f.Elisions = newProofElisions()
+	}
+	fnByName := map[string]*FnDecl{}
+	for _, fn := range f.Funcs {
+		fnByName[fn.Name] = fn
+	}
+	fnHasRuntimeGuardedPre := func(fn *FnDecl) bool {
+		if fn == nil {
+			return false
+		}
+		for _, ct := range fn.Contracts {
+			if (ct.Kind == "requires" || ct.Kind == "preserves") && isSpecOnlyExpr(ct.Expr) {
+				return false
+			}
+		}
+		return true
+	}
+
+	merged := 0
+	for _, fnName := range info.VerifiedFns {
+		fn := fnByName[fnName]
+		if !fnHasRuntimeGuardedPre(fn) {
+			continue
+		}
+		for _, loc := range emitted.SourceMap.ChecksByFn[fnName] {
+			if loc.ASTNode == nil {
+				continue
+			}
+			switch loc.Kind {
+			case "bounds":
+				if f.Elisions.SafeBounds[loc.ASTNode] != elisionProven {
+					f.Elisions.SafeBounds[loc.ASTNode] = elisionProven
+					merged++
+				}
+			case "overflow":
+				if bx, ok := loc.ASTNode.(*BinaryExpr); ok && loc.IntType != "" {
+					if f.Elisions.SafeArith[bx].state != elisionProven {
+						f.Elisions.SafeArith[bx] = typedElision{state: elisionProven, ty: loc.IntType}
+						merged++
+					}
+				}
+			case "unary_neg":
+				if ux, ok := loc.ASTNode.(*UnaryExpr); ok && loc.IntType != "" {
+					if f.Elisions.SafeUnaryNeg[ux].state != elisionProven {
+						f.Elisions.SafeUnaryNeg[ux] = typedElision{state: elisionProven, ty: loc.IntType}
+						merged++
+					}
+				}
+			case "div0":
+				if bx, ok := loc.ASTNode.(*BinaryExpr); ok && loc.IntType != "" {
+					if f.Elisions.SafeDivMod[bx].state != elisionProven {
+						f.Elisions.SafeDivMod[bx] = typedElision{state: elisionProven, ty: loc.IntType}
+						merged++
+					}
+				}
+			case "invariant":
+				if ws, ok := loc.ASTNode.(*WhileStmt); ok {
+					k := invKey{stmt: ws, idx: loc.InvIdx}
+					if f.Elisions.SafeInvariant[k] != elisionProven {
+						f.Elisions.SafeInvariant[k] = elisionProven
+						merged++
+					}
+				}
+			}
+		}
+	}
+	return merged
 }
 
 // Exact arbitrary-precision integer bounds for Aion fixed-width types.

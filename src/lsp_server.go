@@ -119,6 +119,10 @@ func (s *LSPServer) handleMessage(msg *rpcMessage) {
 		reply(s.handleRename(msg.Params), 0, "")
 	case "textDocument/foldingRange":
 		reply(s.handleFoldingRange(msg.Params), 0, "")
+	case "textDocument/codeLens":
+		reply(s.handleCodeLens(msg.Params), 0, "")
+	case "workspace/executeCommand":
+		reply(s.handleExecuteCommand(msg.Params), 0, "")
 	default:
 		if isReq {
 			reply(nil, -32601, fmt.Sprintf("method not supported: %s", msg.Method))
@@ -175,6 +179,12 @@ func (s *LSPServer) handleInitialize(raw json.RawMessage) map[string]any {
 				"prepareProvider": true,
 			},
 			"foldingRangeProvider": true,
+			"codeLensProvider": map[string]any{
+				"resolveProvider": false,
+			},
+			"executeCommandProvider": map[string]any{
+				"commands": []string{"aion.viperVerifyFn", "aion.viperVerifyFile"},
+			},
 		},
 		"serverInfo": map[string]any{
 			"name":    "aionc-lsp",
@@ -332,20 +342,25 @@ func compilerDiagToLSP(lines []string, d *Diagnostic) LSPDiagnostic {
 // checkDocCertFree merges the package and its source imports without requiring `.cert.json`
 // and runs `resolveConsts` + `checkFileEx` on a fresh parsed copy so it never mutates LSP ASTs.
 func (s *LSPServer) checkDocCertFree(doc *LSPDoc) *Diagnostic {
+	_, d := s.checkDocCertFreeWithFile(doc)
+	return d
+}
+
+func (s *LSPServer) checkDocCertFreeWithFile(doc *LSPDoc) (*File, *Diagnostic) {
 	s.ws.mu.RLock()
 	pkgKey := s.ws.filePkg[doc.Path]
 	pkg := s.ws.pkgs[pkgKey]
 	if pkg == nil {
 		s.ws.mu.RUnlock()
-		return nil
+		return nil, nil
 	}
 	// Snapshot source texts of the package and its transitive imports
 	type pkgSnap struct {
-		dir     string
-		name    string
+		dir      string
+		name     string
 		isSingle bool
-		files   map[string]string
-		imports []Import
+		files    map[string]string
+		imports  []Import
 	}
 	snaps := make(map[string]*pkgSnap)
 	var snapPkg func(p *LSPPackage)
@@ -402,11 +417,11 @@ func (s *LSPServer) checkDocCertFree(doc *LSPDoc) *Diagnostic {
 
 	rootSnap := snaps[pkgKey]
 	if rootSnap == nil {
-		return nil
+		return nil, nil
 	}
 	merged, d := parseSnap(rootSnap)
 	if d != nil {
-		return d
+		return nil, d
 	}
 
 	loaded := map[string]bool{}
@@ -512,11 +527,11 @@ func (s *LSPServer) checkDocCertFree(doc *LSPDoc) *Diagnostic {
 
 	for _, imp := range merged.Imports {
 		if dd := mergeDep(rootSnap.dir, imp); dd != nil {
-			return dd
+			return nil, dd
 		}
 	}
 	if cd := resolveConsts(merged); cd != nil {
-		return cd
+		return nil, cd
 	}
 	strict := hasOSMain(merged)
 	if mod, ok := findAionMod(doc.Path); ok && mod.StrictCaps {
@@ -530,7 +545,10 @@ func (s *LSPServer) checkDocCertFree(doc *LSPDoc) *Diagnostic {
 			fn.Imported = true
 		}
 	}
-	return checkFileEx(merged, strict)
+	if cd := checkFileEx(merged, strict); cd != nil {
+		return nil, cd
+	}
+	return merged, nil
 }
 
 // Core resolution helpers
@@ -2147,4 +2165,210 @@ func (s *LSPServer) handleFoldingRange(raw json.RawMessage) []LSPFoldingRange {
 	}
 
 	return ranges
+}
+
+// 15. Native Viper Verification CodeLens (`textDocument/codeLens`) & Commands (`workspace/executeCommand`)
+
+func fnHasViperSpec(fn *FnDecl) bool {
+	if fn == nil || fn.ExternABI != "" || len(fn.Body) == 0 {
+		return false
+	}
+	if len(fn.Contracts) > 0 {
+		return true
+	}
+	var hasInv func(stmts []Stmt) bool
+	hasInv = func(stmts []Stmt) bool {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *WhileStmt:
+				if len(s.Invariants) > 0 || len(s.Decreases) > 0 {
+					return true
+				}
+				if hasInv(s.Body) {
+					return true
+				}
+			case *IfStmt:
+				if hasInv(s.Then) || hasInv(s.Else) {
+					return true
+				}
+			case *WithStmt:
+				if hasInv(s.Body) {
+					return true
+				}
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					if hasInv(arm.Body) {
+						return true
+					}
+				}
+			case *SwitchStmt:
+				for _, c := range s.Cases {
+					if hasInv(c.Body) {
+						return true
+					}
+				}
+			case *RegionStmt:
+				if hasInv(s.Body) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return hasInv(fn.Body)
+}
+
+func (s *LSPServer) handleCodeLens(raw json.RawMessage) []LSPCodeLens {
+	var p struct {
+		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil
+	}
+	doc, _ := s.getDocAndPkg(p.TextDocument.URI)
+	if doc == nil {
+		return nil
+	}
+	s.ws.mu.RLock()
+	defer s.ws.mu.RUnlock()
+
+	ast := doc.effectiveAST()
+	if ast == nil {
+		return nil
+	}
+	lenses := make([]LSPCodeLens, 0)
+	for _, fn := range ast.Funcs {
+		if !fnHasViperSpec(fn) {
+			continue
+		}
+		r := spanToLSPRange(doc.Lines, fn.Span)
+		lenses = append(lenses, LSPCodeLens{
+			Range: r,
+			Command: &LSPCommand{
+				Title:     "Verify with Viper",
+				Command:   "aion.viperVerifyFn",
+				Arguments: []any{doc.URI, fn.Name},
+			},
+		})
+	}
+	return lenses
+}
+
+func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
+	var p struct {
+		Command   string `json:"command"`
+		Arguments []any  `json:"arguments"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return map[string]any{"ok": false, "error": "invalid executeCommand params"}
+	}
+	if p.Command != "aion.viperVerifyFn" && p.Command != "aion.viperVerifyFile" {
+		return map[string]any{"ok": false, "error": "unknown command: " + p.Command}
+	}
+	if len(p.Arguments) < 1 {
+		return map[string]any{"ok": false, "error": "missing document URI argument"}
+	}
+	uri, ok := p.Arguments[0].(string)
+	if !ok || uri == "" {
+		return map[string]any{"ok": false, "error": "invalid document URI argument"}
+	}
+	fnName := ""
+	if p.Command == "aion.viperVerifyFn" {
+		if len(p.Arguments) < 2 {
+			return map[string]any{"ok": false, "error": "missing function name argument"}
+		}
+		if sArg, ok := p.Arguments[1].(string); ok {
+			fnName = sArg
+		}
+	}
+	doc, _ := s.getDocAndPkg(uri)
+	if doc == nil {
+		return map[string]any{"ok": false, "error": "document not open: " + uri}
+	}
+	if doc.ParseDiag != nil {
+		s.publishDiagnostics(doc, false)
+		return map[string]any{
+			"ok":         false,
+			"verdict":    "parse_error",
+			"error_code": doc.ParseDiag.ErrorCode,
+			"message":    doc.ParseDiag.Message,
+		}
+	}
+	checked, cd := s.checkDocCertFreeWithFile(doc)
+	if cd != nil {
+		if s.diagOn {
+			_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{
+				URI:         doc.URI,
+				Diagnostics: []LSPDiagnostic{compilerDiagToLSP(doc.Lines, cd)},
+			})
+		}
+		return map[string]any{
+			"ok":         false,
+			"verdict":    "check_error",
+			"error_code": cd.ErrorCode,
+			"message":    cd.Message,
+		}
+	}
+	if checked == nil {
+		return map[string]any{"ok": false, "error": "failed to typecheck document"}
+	}
+
+	vcfg := defaultViperConfig()
+	vcfg.Enabled = true
+	vcfg.Incremental = true
+	if fnName != "" {
+		vcfg.OnlyFns = map[string]bool{fnName: true}
+	}
+	_, vinfo, _, vdiag := runViperVerify(checked, vcfg)
+
+	lspDiags := make([]LSPDiagnostic, 0)
+	if vinfo != nil && len(vinfo.Diagnostics) > 0 {
+		for _, vd := range vinfo.Diagnostics {
+			msg := vd.Message
+			if len(vd.Counterexample) > 0 {
+				if cexBytes, err := json.Marshal(vd.Counterexample); err == nil {
+					msg += "\nCounterexample: " + string(cexBytes)
+				}
+			}
+			if vd.Hint != "" {
+				msg += "\nHint: " + vd.Hint
+			}
+			code := "E311_VIPER_FAILED"
+			if vdiag != nil && vdiag.ErrorCode != "" {
+				code = vdiag.ErrorCode
+			}
+			lspDiags = append(lspDiags, LSPDiagnostic{
+				Range:    spanToLSPRange(doc.Lines, Span{Line: vd.Line, Col: maxInt(1, vd.Col), EndCol: vd.EndCol}),
+				Severity: 1,
+				Code:     code,
+				Source:   "aionc-viper",
+				Message:  msg,
+			})
+		}
+	} else if vdiag != nil {
+		ld := compilerDiagToLSP(doc.Lines, vdiag)
+		ld.Source = "aionc-viper"
+		lspDiags = append(lspDiags, ld)
+	}
+	if s.diagOn {
+		_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{
+			URI:         doc.URI,
+			Diagnostics: lspDiags,
+		})
+	}
+
+	res := map[string]any{
+		"ok":          vdiag == nil,
+		"diagnostics": lspDiags,
+	}
+	if vinfo != nil {
+		res["verdict"] = vinfo.Verdict
+		res["backend"] = vinfo.Backend
+		res["verified_fns"] = vinfo.VerifiedFns
+	}
+	if vdiag != nil {
+		res["error_code"] = vdiag.ErrorCode
+		res["message"] = vdiag.Message
+	}
+	return res
 }

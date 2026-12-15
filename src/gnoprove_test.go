@@ -328,3 +328,142 @@ func jsonLineStr(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestPhase0TypedHIRAndCertHonestyAndEmitGnoFailClosed(t *testing.T) {
+	// 1. Checker populates ExprTypes and ResolvedCalls; tier2_pending does NOT mark cert as "proven".
+	src := `package demo
+
+func helper(x u8) i64
+	ensures result >= 0 && result <= 255
+{
+	return i64(x)
+}
+
+func all_pos(s []i64) bool
+	ensures result ==> forall x in s: x > 0
+{
+	var i i64 = 0
+	for i < len(s) {
+		if s[i] <= 0 {
+			return false
+		}
+		i = i + 1
+	}
+	return true
+}
+
+func caller(a u8) i64 {
+	return helper(a)
+}
+`
+	f, diag := parseFile("demo.ao", src)
+	if diag != nil {
+		t.Fatalf("parseFile: %s", diag.Message)
+	}
+	if diag := checkFile(f); diag != nil {
+		t.Fatalf("checkFile: %s", diag.Message)
+	}
+	if len(f.ExprTypes) == 0 {
+		t.Fatalf("expected Checker to populate File.ExprTypes")
+	}
+	if len(f.ResolvedCalls) == 0 {
+		t.Fatalf("expected Checker to populate File.ResolvedCalls")
+	}
+	foundHelperCall := false
+	for ce, fn := range f.ResolvedCalls {
+		if ce.Callee == "helper" && fn != nil && fn.Name == "helper" {
+			foundHelperCall = true
+		}
+	}
+	if !foundHelperCall {
+		t.Fatalf("expected ResolvedCalls to contain helper call")
+	}
+
+	obs, diag := proveFile(f)
+	if diag != nil {
+		t.Fatalf("proveFile: %s", diag.Message)
+	}
+	c := buildCert("sha256:test", "demo", nil, obs)
+	if c.Status != "tier2_pending" {
+		t.Fatalf("expected Cert.Status == \"tier2_pending\" when unresolved tier2 specs exist, got %q", c.Status)
+	}
+
+	// 2. emit-gno restores make([]T, n), make(Map[K,V]), skips generic templates, and preserves u64 max literals.
+	srcMake := `package demo
+
+func id[T](x T) T {
+	return x
+}
+
+func use_containers() u64 {
+	var xs []i64 = make([]i64, 4)
+	var m Map[i64, str] = make(Map[i64, str])
+	_ = id[i64](len(xs))
+	_ = len(m)
+	var big u64 = 18446744073709551615
+	return big
+}
+`
+	fm, diag := parseFile("make_demo.ao", srcMake)
+	if diag != nil {
+		t.Fatalf("parseFile make_demo: %s", diag.Message)
+	}
+	if diag := resolveConsts(fm); diag != nil {
+		t.Fatalf("resolveConsts: %s", diag.Message)
+	}
+	if diag := monomorphizeFile(fm); diag != nil {
+		t.Fatalf("monomorphizeFile: %s", diag.Message)
+	}
+	if diag := checkFile(fm); diag != nil {
+		t.Fatalf("checkFile make_demo: %s", diag.Message)
+	}
+	gnoOut, err := emitGno(fm)
+	if err != nil {
+		t.Fatalf("emitGno make_demo failed: %v", err)
+	}
+	for _, want := range []string{"make([]int64, 4)", "make(map[int64]string)", "18446744073709551615", "func id__i64("} {
+		if !strings.Contains(gnoOut, want) {
+			t.Errorf("emitGno make_demo missing %q:\n%s", want, gnoOut)
+		}
+	}
+	if strings.Contains(gnoOut, "func id(x T)") || strings.Contains(gnoOut, "make_slice_") || strings.Contains(gnoOut, "make_map:") {
+		t.Errorf("emitGno leaked generic template or internal desugared name:\n%s", gnoOut)
+	}
+
+	// 3. emit-gno fails closed on mut scalar, with mut, and closures instead of silently mis-lowering.
+	failCases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "mut_scalar",
+			src:  "package p\nfunc bump(mut x i64) { x = x + 1 }\n",
+			want: "mut scalar/value parameter",
+		},
+		{
+			name: "with_mut",
+			src:  "package p\ntype A struct { v i64 }\nfunc f(mut xs []A) { with mut a := xs[0] { a.v = 1 } }\n",
+			want: "with mut projection",
+		},
+		{
+			name: "closure",
+			src:  "package p\nfunc f() i64 { g := func(x i64) i64 { return x + 1 }\n return g(1) }\n",
+			want: "closure is unsupported",
+		},
+	}
+	for _, fc := range failCases {
+		t.Run(fc.name, func(t *testing.T) {
+			ff, d := parseFile(fc.name+".ao", fc.src)
+			if d != nil {
+				t.Fatalf("parse: %s", d.Message)
+			}
+			if d := checkFile(ff); d != nil {
+				t.Fatalf("check: %s", d.Message)
+			}
+			if _, err := emitGno(ff); err == nil || !strings.Contains(err.Error(), fc.want) {
+				t.Fatalf("expected fail-closed error containing %q, got %v", fc.want, err)
+			}
+		})
+	}
+}

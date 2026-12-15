@@ -25,6 +25,8 @@ Core commands (SPEC.md):
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
+  emit-vpr     Emit native Aion Viper IVL (.vpr) verification model
+  viper-doctor Check local Viper (Silicon/Carbon/Z3/JVM/Lean 4) readiness
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
   mod          Module commands: mod init <module> | mod graph <target> | mod verify <target>
@@ -77,6 +79,22 @@ func main() {
 			}
 		}
 		os.Exit(runGnoproveDoctor(bin))
+	}
+	if cmd == "viper-doctor" {
+		vcfg := defaultViperConfig()
+		for i := 2; i < len(os.Args); i++ {
+			if os.Args[i] == "--viper-jar" && i+1 < len(os.Args) {
+				i++
+				vcfg.LocalJar = os.Args[i]
+			} else if os.Args[i] == "--viper-z3" && i+1 < len(os.Args) {
+				i++
+				vcfg.Z3Path = os.Args[i]
+			}
+		}
+		os.Exit(runViperDoctor(vcfg))
+	}
+	if cmd == "viper-warm-stop" {
+		os.Exit(stopViperWarmContainer())
 	}
 	if cmd == "mod" {
 		if len(os.Args) >= 4 && os.Args[2] == "graph" {
@@ -132,6 +150,7 @@ func main() {
 		StrictAI:      true,
 		Warm:          true,
 	}
+	vpCfg := defaultViperConfig()
 	var pos []string
 
 	noAutoCerts := false
@@ -213,6 +232,12 @@ func main() {
 			}
 		case "--gnoprove":
 			gpCfg.Enabled = true
+		case "--viper":
+			vpCfg.Enabled = true
+		case "--viper-opt":
+			viperOptFlag = true
+			vpCfg.OptElide = true
+			vpCfg.Enabled = true
 		case "--gnoprove-fn":
 			if i+1 < len(args) {
 				i++
@@ -226,28 +251,79 @@ func main() {
 					}
 				}
 			}
+		case "--viper-fn":
+			if i+1 < len(args) {
+				i++
+				if vpCfg.OnlyFns == nil {
+					vpCfg.OnlyFns = map[string]bool{}
+				}
+				for _, part := range strings.Split(args[i], ",") {
+					p := strings.TrimSpace(part)
+					if p != "" {
+						vpCfg.OnlyFns[p] = true
+					}
+				}
+			}
 		case "--gnoprove-backend":
 			if i+1 < len(args) {
 				i++
 				gpCfg.Backend = args[i]
+			}
+		case "--viper-backend":
+			if i+1 < len(args) {
+				i++
+				vpCfg.Backend = args[i]
+				vpCfg.BackendExplicit = true
 			}
 		case "--gnoprove-bin":
 			if i+1 < len(args) {
 				i++
 				gpCfg.BinPath = args[i]
 			}
+		case "--viper-jar":
+			if i+1 < len(args) {
+				i++
+				vpCfg.LocalJar = args[i]
+			}
+		case "--viper-z3":
+			if i+1 < len(args) {
+				i++
+				vpCfg.Z3Path = args[i]
+			}
+		case "--viper-image":
+			if i+1 < len(args) {
+				i++
+				vpCfg.SiliconImage = args[i]
+			}
+		case "--viper-image-carbon":
+			if i+1 < len(args) {
+				i++
+				vpCfg.CarbonImage = args[i]
+			}
 		case "--gnoprove-auto-fold":
 			gpCfg.AutoFold = true
+		case "--viper-auto-fold":
+			vpCfg.AutoFold = true
 		case "--gnoprove-auto-frame":
 			gpCfg.AutoFrame = true
 		case "--gnoprove-local":
 			gpCfg.Local = true
+		case "--viper-local":
+			vpCfg.Local = true
 		case "--gnoprove-incremental":
 			gpCfg.Incremental = true
+		case "--viper-incremental":
+			vpCfg.Incremental = true
 		case "--gnoprove-isolate":
 			gpCfg.Isolate = true
+		case "--viper-isolate":
+			vpCfg.Isolate = true
+		case "--viper-profile":
+			vpCfg.Profile = true
 		case "--gnoprove-mutate":
 			gpCfg.Mutate = true
+		case "--viper-mutate":
+			vpCfg.Mutate = true
 		case "--gnoprove-mutate-limit":
 			if i+1 < len(args) {
 				i++
@@ -258,10 +334,30 @@ func main() {
 				}
 				gpCfg.MutateLimit = v
 			}
+		case "--viper-mutate-limit":
+			if i+1 < len(args) {
+				i++
+				v, err := strconv.Atoi(args[i])
+				if err != nil || v < 0 {
+					fmt.Fprintf(os.Stderr, "invalid --viper-mutate-limit %q\n", args[i])
+					os.Exit(2)
+				}
+				vpCfg.MutateLimit = v
+			}
 		case "--gnoprove-sarif":
 			if i+1 < len(args) {
 				i++
 				gpCfg.SarifOut = args[i]
+			}
+		case "--viper-sarif":
+			if i+1 < len(args) {
+				i++
+				vpCfg.SarifOut = args[i]
+			}
+		case "--lean-manifest":
+			if i+1 < len(args) {
+				i++
+				vpCfg.LeanManifest = args[i]
 			}
 		case "--gnoprove-cert":
 			if i+1 < len(args) {
@@ -270,12 +366,20 @@ func main() {
 			}
 		case "--gnoprove-keep-temp":
 			gpCfg.KeepTemp = true
+		case "--viper-keep-temp":
+			vpCfg.KeepTemp = true
 		case "--no-overflow":
 			gpCfg.CheckOverflow = false
+			vpCfg.CheckOverflow = false
 		case "--no-vacuity":
 			gpCfg.Vacuity = false
+			vpCfg.Vacuity = false
 		case "--no-warm":
 			gpCfg.Warm = false
+			vpCfg.Warm = false
+		case "--no-strict-ai":
+			gpCfg.StrictAI = false
+			vpCfg.StrictAI = false
 		default:
 			pos = append(pos, args[i])
 		}
@@ -311,7 +415,7 @@ func main() {
 		}
 		depCerts = autoCerts
 		cleanupDeps = clean
-	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno") && !noAutoCerts {
+	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr") && !noAutoCerts {
 		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
 			cacheDir := filepath.Join(mod.Root, ".aion", "certs")
 			autoCerts, clean, d, err := autoProveDepsWithCache(filePath, depCerts, cacheDir)
@@ -354,6 +458,7 @@ func main() {
 	switch cmd {
 	case "check":
 		var gpInfo *GnoproveInfo
+		var vpInfo *ViperInfo
 		if gpCfg.Enabled {
 			gpObs, info, gpDiag := runGnoproveVerify(f, gpCfg)
 			gpInfo = info
@@ -361,30 +466,36 @@ func main() {
 				printDiagnostic(*gpDiag, asJSON)
 				os.Exit(1)
 			}
-			// Discharge any Tier-1 "unknown" obligations on functions proved by Tier-2 gnoprove.
 			if info != nil && info.Verdict == "verified" && len(info.VerifiedFns) > 0 {
-				vset := map[string]bool{}
-				for _, fn := range info.VerifiedFns {
-					vset[fn] = true
-				}
-				solverTag := "gnoprove-" + info.Backend
-				for i := range obs {
-					if obs[i].Status != "proven" && vset[obs[i].Fn] {
-						obs[i].Status = "proven"
-						obs[i].Solver = solverTag
-					}
-				}
+				obs = applyTier2Discharge(obs, info.VerifiedFns, "gnoprove-"+info.Backend, gpObs)
+			} else {
+				obs = append(obs, gpObs...)
 			}
-			obs = append(obs, gpObs...)
+		}
+		if vpCfg.Enabled {
+			vpObs, info, emitted, vpDiag := runViperVerify(f, vpCfg)
+			vpInfo = info
+			if vpDiag != nil {
+				printDiagnostic(*vpDiag, asJSON)
+				os.Exit(1)
+			}
+			if info != nil && info.Verdict == "verified" && len(info.VerifiedFns) > 0 {
+				obs = applyTier2Discharge(obs, info.VerifiedFns, "viper-"+info.Backend, vpObs)
+				if viperOptFlag {
+					mergeViperElisions(f, emitted, info)
+				}
+			} else {
+				obs = append(obs, vpObs...)
+			}
 		}
 		if certOut != "" {
-			if err := os.WriteFile(certOut, makeCertWithGnoprove(u, obs, gpInfo), 0o644); err != nil {
+			if err := os.WriteFile(certOut, makeCertWithTier2(u, obs, gpInfo, vpInfo), 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 		}
 		if reportProver {
-			c := certForWithGnoprove(u, obs, gpInfo)
+			c := certForWithTier2(u, obs, gpInfo, vpInfo)
 			if asJSON {
 				b, _ := json.MarshalIndent(map[string]any{
 					"status":        c.Status,
@@ -398,7 +509,16 @@ func main() {
 				if pi.Z3Available {
 					z3State = "available (" + pi.Z3Path + ")"
 				}
-				if pi.Gnoprove != nil && pi.Gnoprove.Available {
+				if pi.Viper != nil && pi.Viper.Available {
+					mutExtra := ""
+					if pi.Viper.Mutation != nil {
+						m := pi.Viper.Mutation
+						mutExtra = fmt.Sprintf(" mutate=%d/%d(%.1f%%)", m.Killed, m.Evaluated, m.KillRate)
+					}
+					fmt.Printf("prover=%s status=%s builtin=%d z3=%d viper=%d unknown=%d viper_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d%s\n",
+						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsViper, pi.ObligationsUnknown,
+						pi.Viper.Backend, pi.Viper.CheckOverflow, pi.Viper.Vacuity, pi.Viper.StrictAI, pi.Viper.Covered, pi.Viper.VprLines, mutExtra)
+				} else if pi.Gnoprove != nil && pi.Gnoprove.Available {
 					mutExtra := ""
 					if pi.Gnoprove.Mutation != nil {
 						m := pi.Gnoprove.Mutation
@@ -425,16 +545,19 @@ func main() {
 		os.Exit(0)
 	case "verify-cert":
 		if len(pos) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert [--min-obligations N] <file.ao> <cert.json>")
+			fmt.Fprintln(os.Stderr, "usage: aionc verify-cert [--viper|--gnoprove] [--min-obligations N] <file.ao> <cert.json>")
 			os.Exit(2)
 		}
-		if err := verifyCert(u, obs, pos[1]); err != nil {
+		if err := verifyCertWithTier2(u, obs, pos[1], gpCfg, vpCfg); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		if minObligations > 0 {
+			raw, _ := os.ReadFile(pos[1])
+			var got Cert
+			_ = json.Unmarshal(raw, &got)
 			provenCnt := 0
-			for _, o := range obs {
+			for _, o := range got.Obligations {
 				if o.Status == "proven" {
 					provenCnt++
 				}
@@ -455,6 +578,14 @@ func main() {
 				SuggestedEdit: "define `func main() i64`",
 			}, asJSON)
 			os.Exit(1)
+		}
+		if viperOptFlag {
+			_, info, emitted, vpDiag := runViperVerify(f, vpCfg)
+			if vpDiag != nil {
+				printDiagnostic(*vpDiag, asJSON)
+				os.Exit(1)
+			}
+			mergeViperElisions(f, emitted, info)
 		}
 		hasExtern := false
 		for _, fn := range f.Funcs {
@@ -513,6 +644,14 @@ func main() {
 			}, asJSON)
 			os.Exit(1)
 		}
+		if viperOptFlag {
+			_, info, emitted, vpDiag := runViperVerify(f, vpCfg)
+			if vpDiag != nil {
+				printDiagnostic(*vpDiag, asJSON)
+				os.Exit(1)
+			}
+			mergeViperElisions(f, emitted, info)
+		}
 		if err := buildNative(f, outBin, cSources); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -520,6 +659,19 @@ func main() {
 		if reportElidedFlag && f.Elisions != nil {
 			fmt.Println(formatElisionReport(f.Elisions.Stats, asJSON))
 		}
+		os.Exit(0)
+	case "emit-vpr":
+		res, err := emitViperWithSourceMap(f, ViperEmitOptions{
+			OnlyFns:       vpCfg.OnlyFns,
+			ForVerify:     len(vpCfg.OnlyFns) > 0,
+			CheckOverflow: vpCfg.CheckOverflow,
+			AutoFold:      vpCfg.AutoFold,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(res.Source)
 		os.Exit(0)
 	case "emit-gno":
 		out, err := emitGnoWithOptions(f, GnoEmitOptions{

@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Phase 2: Heap separation-logic support STRICTLY for `Ref[T]` (SPEC.md §5.5).
+// Plain value structs, slices (`[]T`), and maps (`Map[K,V]`) stay pure Viper values
+// (ADT / Seq / Map) with zero heap aliasing or quantified permission overhead.
+
+// collectRefStructs scans the selected declarations to discover every struct type T
+// that is allocated or referenced as `Ref[T]`.
+func (g *vipergen) collectRefStructs(f *File) {
+	var markTy func(t TypeRef)
+	markTy = func(t TypeRef) {
+		if t.Name == "Ref" {
+			dt := strings.TrimPrefix(t.DType, "Ref:")
+			if dt != "" {
+				if _, ok := g.structs[dt]; ok {
+					g.refStructs[dt] = true
+					g.keepStructs[dt] = true
+				}
+			}
+			if len(t.Inner) > 0 && t.Inner[0] != nil {
+				if _, ok := g.structs[t.Inner[0].Name]; ok {
+					g.refStructs[t.Inner[0].Name] = true
+					g.keepStructs[t.Inner[0].Name] = true
+				}
+			}
+		}
+		if t.Name == "Slice" && strings.HasPrefix(t.DType, "Ref:") {
+			dt := strings.TrimPrefix(t.DType, "Ref:")
+			if _, ok := g.structs[dt]; ok {
+				g.refStructs[dt] = true
+				g.keepStructs[dt] = true
+			}
+		}
+		for _, in := range t.Inner {
+			if in != nil {
+				markTy(*in)
+			}
+		}
+	}
+
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
+		for _, fld := range sd.Fields {
+			markTy(fld.Type)
+		}
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
+		for _, v := range ed.Variants {
+			if v.HasType {
+				markTy(v.Type)
+			}
+		}
+	}
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
+		for _, p := range fn.Params {
+			markTy(p.Type)
+		}
+		markTy(fn.RetType)
+		for _, rt := range fn.RetTypes {
+			markTy(rt)
+		}
+	}
+	for _, ty := range f.ExprTypes {
+		markTy(ty)
+	}
+}
+
+// emitRefHeapDecls emits Viper `field` declarations and optional `RefInv_<T>` predicates
+// for every struct type T used via `Ref[T]`.
+func (g *vipergen) emitRefHeapDecls(buf *bytes.Buffer) {
+	if len(g.refStructs) == 0 {
+		return
+	}
+	names := make([]string, 0, len(g.refStructs))
+	for nm := range g.refStructs {
+		names = append(names, nm)
+	}
+	sort.Strings(names)
+	buf.WriteString("// === Heap Fields & Exclusivity Predicates for Ref[T] (SPEC.md §5.5) ===\n")
+	for _, nm := range names {
+		sd := g.structs[nm]
+		if sd == nil {
+			continue
+		}
+		for _, fld := range sd.Fields {
+			fmt.Fprintf(buf, "field %s: %s\n", viperHeapField(sd.Name, fld.Name), g.viperType(fld.Type))
+		}
+		if len(sd.Fields) > 0 {
+			// Emit predicate RefInv_<T>(r: Ref) bundling all field write permissions + struct invariants.
+			fmt.Fprintf(buf, "predicate %s(r: Ref) {\n", viperRefInvName(sd.Name))
+			var parts []string
+			for _, fld := range sd.Fields {
+				parts = append(parts, fmt.Sprintf("acc(r.%s)", viperHeapField(sd.Name, fld.Name)))
+				if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+					parts = append(parts, fmt.Sprintf("%s(r.%s)", wp, viperHeapField(sd.Name, fld.Name)))
+				}
+			}
+			for _, inv := range sd.Invariants {
+				savedVars := g.varTypes
+				savedRef := g.refVars
+				g.varTypes = map[string]TypeRef{inv.Binder: {Name: "Ref", DType: sd.Name}}
+				g.refVars = map[string]string{inv.Binder: sd.Name}
+				g.inSpec = true
+				invExpr := g.specExpr(inv.Expr)
+				g.inSpec = false
+				g.varTypes = savedVars
+				g.refVars = savedRef
+				// Replace binder variable identifier with `r`.
+				bId := viperVarIdent(inv.Binder)
+				invExpr = replaceWholeIdent(invExpr, bId, "r")
+				parts = append(parts, "("+invExpr+")")
+			}
+			fmt.Fprintf(buf, "  %s\n}\n\n", strings.Join(parts, " &&\n  "))
+		}
+	}
+}
+
+// refParamPermClauses builds separation-logic permission clauses for a `Ref[T]` parameter,
+// mirroring Aion's Law of Exclusivity (`mut` = full write, read-only = 1/2 shared read).
+func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
+	sd, ok := g.structs[p.Type.DType]
+	if !ok || len(sd.Fields) == 0 {
+		return nil
+	}
+	perm := "1/2"
+	if p.Mode == ModeMut {
+		perm = "write"
+	}
+	// If auto-fold is enabled and the struct has invariants, use the bundled RefInv predicate.
+	if g.opts.AutoFold && len(sd.Invariants) > 0 {
+		if perm == "write" {
+			return []string{fmt.Sprintf("%s != null ==> %s(%s)", vName, viperRefInvName(sd.Name), vName)}
+		}
+		return []string{fmt.Sprintf("%s != null ==> acc(%s(%s), %s)", vName, viperRefInvName(sd.Name), vName, perm)}
+	}
+	var clauses []string
+	var fieldPerms []string
+	for _, fld := range sd.Fields {
+		hf := viperHeapField(sd.Name, fld.Name)
+		if perm == "write" {
+			fieldPerms = append(fieldPerms, fmt.Sprintf("acc(%s.%s)", vName, hf))
+		} else {
+			fieldPerms = append(fieldPerms, fmt.Sprintf("acc(%s.%s, %s)", vName, hf, perm))
+		}
+		if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
+			fieldPerms = append(fieldPerms, fmt.Sprintf("%s(%s.%s)", wp, vName, hf))
+		}
+	}
+	clauses = append(clauses, fmt.Sprintf("%s != null ==> (%s)", vName, strings.Join(fieldPerms, " && ")))
+	return clauses
+}
+
+// emitNewRef lowers `new(T{...})` into a Viper `new(...)` heap allocation and initializes all fields.
+func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (string, TypeRef) {
+	if len(ex.Args) != 1 {
+		return "null", TypeRef{Name: "Ref"}
+	}
+	sl, ok := ex.Args[0].Expr.(*StructLitExpr)
+	if !ok {
+		// Evaluate arbitrary struct expression and copy fields into a fresh Ref.
+		valExpr, valTy := g.evalExpr(buf, ind, ex.Args[0].Expr)
+		sd := g.structs[valTy.Name]
+		if sd == nil {
+			return "null", TypeRef{Name: "Ref", DType: valTy.Name}
+		}
+		g.refStructs[sd.Name] = true
+		tmp := g.freshTmp("ref")
+		fields := make([]string, 0, len(sd.Fields))
+		for _, fld := range sd.Fields {
+			fields = append(fields, viperHeapField(sd.Name, fld.Name))
+		}
+		fmt.Fprintf(buf, "%svar %s: Ref\n", ind, tmp)
+		fmt.Fprintf(buf, "%s%s := new(%s)\n", ind, tmp, strings.Join(fields, ", "))
+		for _, fld := range sd.Fields {
+			fmt.Fprintf(buf, "%s%s.%s := %s.%s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), valExpr, viperADTField(sd.Name, fld.Name))
+		}
+		return tmp, TypeRef{Name: "Ref", DType: sd.Name}
+	}
+	sd := g.structs[sl.TypeName]
+	if sd == nil {
+		return "null", TypeRef{Name: "Ref", DType: sl.TypeName}
+	}
+	g.refStructs[sd.Name] = true
+	fieldVals := g.evalStructLitFieldVals(buf, ind, sd, sl)
+	tmp := g.freshTmp("ref")
+	fields := make([]string, 0, len(sd.Fields))
+	for _, fld := range sd.Fields {
+		fields = append(fields, viperHeapField(sd.Name, fld.Name))
+	}
+	fmt.Fprintf(buf, "%svar %s: Ref\n", ind, tmp)
+	fmt.Fprintf(buf, "%s%s := new(%s)\n", ind, tmp, strings.Join(fields, ", "))
+	for i, fld := range sd.Fields {
+		fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, tmp, viperHeapField(sd.Name, fld.Name), fieldVals[i])
+	}
+	return tmp, TypeRef{Name: "Ref", DType: sd.Name}
+}
+
+func replaceWholeIdent(s, oldIdent, newIdent string) string {
+	if oldIdent == newIdent || oldIdent == "" {
+		return s
+	}
+	var out strings.Builder
+	isWord := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	n := len(oldIdent)
+	for i := 0; i < len(s); {
+		if i+n <= len(s) && s[i:i+n] == oldIdent {
+			prevOK := i == 0 || !isWord(s[i-1])
+			nextOK := i+n == len(s) || !isWord(s[i+n])
+			if prevOK && nextOK {
+				out.WriteString(newIdent)
+				i += n
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}

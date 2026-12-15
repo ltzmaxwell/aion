@@ -49,12 +49,21 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		varMapTypes: map[string]string{},
 	}
 	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue
+		}
 		g.structs[sd.Name] = sd
 	}
 	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
 		g.enums[ed.Name] = ed
 	}
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
 		g.funcs[fn.Name] = fn
 	}
 	for _, cd := range f.Consts {
@@ -138,7 +147,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		}
 	} else {
 		for _, fn := range f.Funcs {
-			if fn.Imported || fn.ExternABI != "" {
+			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
 			}
 			if opts.ForVerify && fn.Name == "main" && len(fn.Contracts) == 0 {
@@ -147,12 +156,12 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 			keepFns[fn.Name] = true
 		}
 		for _, sd := range f.Structs {
-			if !sd.Imported {
+			if !sd.Imported && len(sd.TypeParams) == 0 {
 				keepStructs[sd.Name] = true
 			}
 		}
 		for _, ed := range f.Enums {
-			if !ed.Imported {
+			if !ed.Imported && len(ed.TypeParams) == 0 {
 				keepEnums[ed.Name] = true
 			}
 		}
@@ -201,7 +210,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 
 	// Emit selected enums (unit-only -> int64 enum + constants; payload -> tagged struct).
 	for _, ed := range f.Enums {
-		if ed.Imported || !keepEnums[ed.Name] {
+		if ed.Imported || len(ed.TypeParams) > 0 || !keepEnums[ed.Name] {
 			continue
 		}
 		if g.enumHasPayload(ed) {
@@ -228,7 +237,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 
 	// Emit selected structs (with native struct-level type invariants).
 	for _, sd := range f.Structs {
-		if sd.Imported || !keepStructs[sd.Name] {
+		if sd.Imported || len(sd.TypeParams) > 0 || !keepStructs[sd.Name] {
 			continue
 		}
 		for _, inv := range sd.Invariants {
@@ -280,10 +289,13 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// so any on-demand verified map helpers can be emitted ahead of them cleanly.
 	var fnBuf bytes.Buffer
 	for _, fn := range f.Funcs {
-		if fn.Imported || fn.ExternABI != "" || !keepFns[fn.Name] {
+		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || !keepFns[fn.Name] {
 			continue
 		}
 		g.emitFn(&fnBuf, fn)
+	}
+	if g.err != nil {
+		return nil, g.err
 	}
 	// Emit verified `_aion_map_has_*` helpers for any `map_has(...)` calls encountered.
 	for _, kind := range sortedFnNames(g.needMapHas) {
@@ -325,6 +337,13 @@ type gnogen struct {
 	varMapTypes   map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
 	quantSubst    map[string]string // quantifier element binder -> `view(s)[k]`
 	rawLocs       []rawGnoLocEntry
+	err           error
+}
+
+func (g *gnogen) failf(format string, args ...any) {
+	if g.err == nil {
+		g.err = fmt.Errorf("emit-gno: "+format, args...)
+	}
 }
 
 func (g *gnogen) markLine(buf *bytes.Buffer, section, file string, sp Span, kind, fnName string) {
@@ -601,6 +620,12 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 			vTy = g.gnoType(*t.Inner[1], false)
 		}
 		return fmt.Sprintf("map[%s]%s", kTy, vTy)
+	case "Chan", "Mutex":
+		g.failf("concurrency handle type %s[%s] is unsupported in Gno lowering (use --viper / emit-vpr)", t.Name, t.DType)
+		return t.Name
+	case "Func":
+		g.failf("function/closure type is unsupported in Gno lowering (use --viper / emit-vpr)")
+		return "func()"
 	}
 	if _, ok := g.structs[t.Name]; ok && asParam {
 		return "*" + t.Name
@@ -747,6 +772,8 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 			perm := fmt.Sprintf("%s(%s)", pred, p.Name)
 			g.curFramePerms = append(g.curFramePerms, perm)
 			fmt.Fprintf(buf, "// @ preserves %s\n", perm)
+		} else if p.Mode == ModeMut {
+			g.failf("function %q parameter %q (%s): mut scalar/value parameter writeback is unsupported in Gno lowering (use --viper / emit-vpr)", fn.Name, p.Name, p.Type.Name)
 		}
 	}
 
@@ -1013,7 +1040,21 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.block(buf, []Stmt{s.Stmt}, ind+"\t")
 				fmt.Fprintf(buf, "%s}()\n", ind)
 			}
+		case *ConstDeclStmt:
+			for _, cd := range s.Decls {
+				if cd.Init != nil {
+					if cd.Type != nil {
+						fmt.Fprintf(buf, "%sconst %s %s = %s\n", ind, cd.Name, g.gnoType(*cd.Type, false), g.expr(cd.Init))
+					} else {
+						fmt.Fprintf(buf, "%sconst %s = %s\n", ind, cd.Name, g.expr(cd.Init))
+					}
+				}
+			}
 		case *WithStmt:
+			if s.IsMut {
+				g.failf("with mut projection %q is unsupported in Gno lowering because Gno copies by value (use --viper / emit-vpr)", s.Name)
+				continue
+			}
 			fmt.Fprintf(buf, "%s{\n%s\t%s := %s\n", ind, ind, s.Name, g.expr(s.Target))
 			g.block(buf, s.Body, ind+"\t")
 			fmt.Fprintf(buf, "%s}\n", ind)
@@ -1053,6 +1094,9 @@ func (g *gnogen) expr(e Expr) string {
 	}
 	switch ex := e.(type) {
 	case *IntLitExpr:
+		if ex.Unsigned {
+			return fmt.Sprintf("%d", ex.UVal)
+		}
 		return fmt.Sprintf("%d", ex.Val)
 	case *FloatLitExpr:
 		return ex.Text
@@ -1143,6 +1187,9 @@ func (g *gnogen) expr(e Expr) string {
 			}
 		}
 		return fmt.Sprintf("%s{%s}", ex.TypeName, strings.Join(parts, ", "))
+	case *FnLitExpr:
+		g.failf("function literal / closure is unsupported in Gno lowering (use --viper / emit-vpr)")
+		return "0"
 	case *CallExpr:
 		return g.call(ex)
 	}
@@ -1328,6 +1375,31 @@ func (g *gnogen) call(ex *CallExpr) string {
 			}
 			return fmt.Sprintf("%s_%s", ename, vname)
 		}
+	}
+	if strings.HasPrefix(ex.Callee, "make_slice_") {
+		dt := strings.TrimPrefix(ex.Callee, "make_slice_")
+		elemTy := g.gnoType(TypeRef{Name: "Slice", DType: dt}, false)
+		if ex.MakeType != nil {
+			elemTy = g.gnoType(*ex.MakeType, false)
+		}
+		var args []string
+		args = append(args, elemTy)
+		for _, a := range ex.Args {
+			args = append(args, g.expr(a.Expr))
+		}
+		return fmt.Sprintf("make(%s)", strings.Join(args, ", "))
+	}
+	if strings.HasPrefix(ex.Callee, "make_map:") {
+		dt := strings.TrimPrefix(ex.Callee, "make_map:")
+		kTy, vTy := gnoMapKeyValTypes(dt)
+		if ex.MakeType != nil {
+			return fmt.Sprintf("make(%s)", g.gnoType(*ex.MakeType, false))
+		}
+		return fmt.Sprintf("make(map[%s]%s)", kTy, vTy)
+	}
+	if strings.HasPrefix(ex.Callee, "make_chan:") || strings.HasPrefix(ex.Callee, "make_mutex:") {
+		g.failf("concurrency constructor %q is unsupported in Gno lowering (use --viper / emit-vpr)", ex.Callee)
+		return "0"
 	}
 	switch ex.Callee {
 	case "f32":

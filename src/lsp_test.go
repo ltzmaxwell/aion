@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -433,5 +434,126 @@ func TestLSPRealPackageLLM(t *testing.T) {
 	}), &links)
 	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/packages/llm/verifiable.ao") {
 		t.Fatalf("expected build_verifiable_demo_model to jump to packages/llm/verifiable.ao, got %+v", links)
+	}
+}
+
+func TestLSPViperCodeLensAndExecuteCommand(t *testing.T) {
+	origExec := viperExecFn
+	defer func() { viperExecFn = origExec }()
+
+	tmp := t.TempDir()
+	code := `package demo
+
+func helper(x i64) i64 {
+	return x + 1
+}
+
+func verified_inc(x i64) i64
+	requires x >= 0 && x <= 100
+	ensures result == x + 1
+{
+	return x + 1
+}
+
+func broken_inc(x i64) i64
+	requires x >= 0 && x <= 100
+	ensures result > x + 5
+{
+	return x + 1
+}
+`
+	filePath := filepath.Join(tmp, "demo.ao")
+	if err := os.WriteFile(filePath, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uri := pathToURI(filePath)
+
+	h := startTestLSP(t, tmp)
+	h.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{
+			"uri":        uri,
+			"languageId": "aion",
+			"version":    1,
+			"text":       code,
+		},
+	})
+
+	// 1. CodeLens should appear on `verified_inc` and `broken_inc` (functions with contracts), NOT on plain `helper`.
+	var lenses []LSPCodeLens
+	_ = json.Unmarshal(h.call("textDocument/codeLens", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	}), &lenses)
+	if len(lenses) != 2 {
+		t.Fatalf("expected 2 Viper CodeLenses, got %d: %+v", len(lenses), lenses)
+	}
+	if lenses[0].Command == nil || lenses[0].Command.Command != "aion.viperVerifyFn" || lenses[0].Command.Title != "Verify with Viper" {
+		t.Fatalf("unexpected CodeLens command: %+v", lenses[0])
+	}
+
+	// 2. Execute `aion.viperVerifyFn` on `verified_inc` -> verified!
+	viperExecFn = func(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+		raw, _ := os.ReadFile(vprPath)
+		txt := string(raw)
+		if strings.HasSuffix(vprPath, "vacuity.vpr") {
+			var errs []string
+			for i, ln := range strings.Split(txt, "\n") {
+				if strings.Contains(ln, "assert false") {
+					errs = append(errs, "  [0] Assert might fail. Assertion false might not hold. (vacuity.vpr@"+strconv.Itoa(i+1)+".3)")
+				}
+			}
+			return strings.Join(errs, "\n"), "", 1, nil
+		}
+		return "Silicon finished verification successfully (found 0 errors)", "", 0, nil
+	}
+
+	var okRes map[string]any
+	_ = json.Unmarshal(h.call("workspace/executeCommand", map[string]any{
+		"command":   "aion.viperVerifyFn",
+		"arguments": []any{uri, "verified_inc"},
+	}), &okRes)
+	if okRes["ok"] != true || okRes["verdict"] != "verified" {
+		t.Fatalf("expected verified result for verified_inc, got %+v", okRes)
+	}
+
+	// 3. Execute `aion.viperVerifyFn` on `broken_inc` -> returns counterexample & mapped LSP diagnostic on `ensures` line!
+	viperExecFn = func(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+		raw, _ := os.ReadFile(vprPath)
+		ensLine := 1
+		for i, ln := range strings.Split(string(raw), "\n") {
+			if strings.Contains(ln, "ensures ((res0) >") {
+				ensLine = i + 1
+				break
+			}
+		}
+		out := "Silicon found 1 error:\n" +
+			"  [0] Postcondition of fn_broken_inc might not hold. (unit.vpr@" + strconv.Itoa(ensLine) + ".3)\n" +
+			"      Counterexample:\n" +
+			"        x -> 0\n" +
+			"        res0 -> 1\n"
+		return out, "", 1, nil
+	}
+
+	var failRes struct {
+		OK          bool            `json:"ok"`
+		Verdict     string          `json:"verdict"`
+		ErrorCode   string          `json:"error_code"`
+		Diagnostics []LSPDiagnostic `json:"diagnostics"`
+	}
+	_ = json.Unmarshal(h.call("workspace/executeCommand", map[string]any{
+		"command":   "aion.viperVerifyFn",
+		"arguments": []any{uri, "broken_inc"},
+	}), &failRes)
+	if failRes.OK || failRes.ErrorCode != "E311_VIPER_FAILED" {
+		t.Fatalf("expected E311_VIPER_FAILED on broken_inc, got %+v", failRes)
+	}
+	if len(failRes.Diagnostics) != 1 || failRes.Diagnostics[0].Source != "aionc-viper" {
+		t.Fatalf("expected 1 aionc-viper diagnostic, got %+v", failRes.Diagnostics)
+	}
+	// Line 16 in 1-based Aion -> line 15 in 0-based LSP!
+	if failRes.Diagnostics[0].Range.Start.Line != 15 {
+		t.Fatalf("expected LSP 0-based line 15 for `ensures result > x + 5`, got %+v", failRes.Diagnostics[0].Range)
+	}
+	if !strings.Contains(failRes.Diagnostics[0].Message, "Counterexample") {
+		t.Fatalf("expected counterexample in LSP diagnostic message, got %q", failRes.Diagnostics[0].Message)
 	}
 }

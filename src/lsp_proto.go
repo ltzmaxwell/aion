@@ -317,6 +317,18 @@ type LSPFoldingRange struct {
 	Kind      string `json:"kind,omitempty"` // "comment" | "imports" | "region"
 }
 
+type LSPCommand struct {
+	Title     string `json:"title"`
+	Command   string `json:"command"`
+	Arguments []any  `json:"arguments,omitempty"`
+}
+
+type LSPCodeLens struct {
+	Range   LSPRange    `json:"range"`
+	Command *LSPCommand `json:"command,omitempty"`
+	Data    any         `json:"data,omitempty"`
+}
+
 // URI <-> filesystem path helpers
 
 func uriToPath(uri string) string {

@@ -235,19 +235,21 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 
 ### §7.2 Two-Tier Solver & Soundness Rules
 - **Tier 1 (`aion-lia-smt-v2`):** Built-in interval + linear relational arithmetic (`QF_LIA`) + `QF_NIA` Euclidean/stride reasoning + bit-width bounds + constant bitmask bounds + path-sensitive branching + `bool`/implication (`==>`) + struct field summaries.
-- **Tier 2 (`z3` via SMT-LIB2):** Automatically invoked when `z3` is available in `PATH` (`aionc emit-smt` prints queries). Certificate `prover_info` reports exact `z3_available`, `obligations_builtin`, `obligations_z3`, and `obligations_unknown`.
-- **Honest unknown handling:** Any expression outside the decidable core (or involving opaque values, narrowing/sign-changing casts, or unresolved calls) stays `unknown` — **never silently assumed `proven`** — and retains its runtime assertion.
+- **Tier 2a (`z3` via SMT-LIB2):** Automatically invoked when `z3` is available in `PATH` (`aionc emit-smt` prints queries). Certificate `prover_info` reports exact `z3_available`, `obligations_builtin`, `obligations_z3`, and `obligations_unknown`.
+- **Tier 2b (Standalone Native Viper IVL Frontend — `--viper`):** Directly lowers the full frozen Aion core (`§1`–`§8` — MVS + CoW `[]T`/`Map[K,V]`/`struct`/`enum`, `mut` scalars, `with [mut]` writebacks, `Ref[T]` separation-logic permissions, `defer`, `match`, quantifiers, monomorphized generics, `scoped func`, capability tickets, and cross-package certified stubs) to Viper IVL (`aionc emit-vpr`) and verifies it with pinned Silicon / Carbon (`--viper-backend silicon|carbon|both`), Z3 counterexample extraction, exact `.ao` line/column source maps, vacuity probing, Strict-AI (`assume`/`inhale` ban), per-method incremental caching (`--viper-incremental`), isolation/profiling (`--viper-isolate`, `--viper-profile`), Lean 4 premise manifests (`--lean-manifest`), SARIF 2.1.0 (`--viper-sarif`), and native AST spec mutation testing (`--viper-mutate`). Check local readiness via `aionc viper-doctor` (Docker Silicon/Carbon or host JVM `--viper-local`). Legacy Gno interop remains available via `emit-gno` / `--gnoprove`.
+- **Honest unknown handling:** Any expression outside the decidable core (or involving opaque values, narrowing/sign-changing casts, or unresolved calls) stays `unknown` (or `tier2_pending` for specification-only clauses awaiting Tier-2 discharge) — **never silently assumed `proven`** — and retains its runtime assertion.
 - **Mutation havoc rule:** Any write to a variable, field, slice element, `with mut` target, loop-modified variable, or `mut` call argument invalidates stale facts and lengths mentioning that target before subsequent obligations are judged.
 
 ### §7.3 Proof Certificates (`.cert.json`)
-`aionc check --emit-cert out.cert.json <target>` produces a content-addressed JSON certificate recording:
-- `prover`, `package`, `file_hash` (SHA-256 of canonical relative filenames + raw bytes), `deps` (pinned dependency `cert_hash` list), `status` (`"proven"` if all obligations discharged, else `"partial"`), `obligations`, `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`), `prover_info`, and `cert_hash`.
-- `aionc verify-cert [--min-obligations N] [--dep-cert ...] <target> <cert.json>` re-checks source and obligations and rejects stale sources (`E303_CERT_STALE`), tampered/mismatched certificates (`E304_CERT_INVALID`), partial certificates (`E305_CERT_UNPROVEN`), missing dep certs (`E306_DEP_CERT_MISSING`), or vacuous certificates (`E308_CERT_VACUOUS`).
+`aionc check [--viper | --gnoprove] --emit-cert out.cert.json <target>` produces a content-addressed JSON certificate recording:
+- `prover`, `package`, `file_hash` (SHA-256 of canonical relative filenames + raw bytes), `deps` (pinned dependency `cert_hash` list), `status` (`"proven"` if all obligations discharged, `"tier2_pending"` if spec-only obligations await Tier-2 discharge, else `"partial"`), `obligations`, `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`), `prover_info` (including `obligations_viper` and `viper` metadata when `--viper` ran), and `cert_hash`.
+- `aionc verify-cert [--viper | --gnoprove] [--min-obligations N] [--dep-cert ...] <target> <cert.json>` re-checks source and obligations (including re-verifying Viper or gnoprove certificates when present or requested) and rejects stale sources (`E303_CERT_STALE`), tampered/mismatched certificates (`E304_CERT_INVALID`), partial/pending certificates (`E305_CERT_UNPROVEN`), missing dep certs (`E306_DEP_CERT_MISSING`), or vacuous certificates (`E308_CERT_VACUOUS`).
 
-### §7.4 Proof-Guided Check Elision (`--proof-opt` / `--no-proof-opt`)
+### §7.4 Proof-Guided Check Elision (`--proof-opt` / `--no-proof-opt` / `--viper-opt`)
 - **Enabled by default** (verified across 1,000,000 differential programs with `0` mismatches; pass `--no-proof-opt` to retain every runtime check, and `--report-elided` to inspect counts).
 - Elides a runtime check (slice/string bounds, checked `+`/`-`/`*`/unary `-`, checked `/`/`%`, or proven loop `invariant`) **only** when every execution path reaching that AST node proves the check cannot fail (`elisionUnsafe` is sticky).
-- Semantics with default elision and with `--no-proof-opt` MUST be observably identical (same stdout, exit code, and trap behavior) for all valid programs.
+- Opt-in `--viper-opt` feeds Viper-proven safety checks into `ProofElisions` strictly for functions verified with overflow checking enabled, `0` dropped functions, and **zero** specification-only (`forall`/`exists`/ghost) preconditions (guaranteeing every precondition Viper relied upon is enforced at runtime on function entry).
+- Semantics with default elision, `--viper-opt`, and `--no-proof-opt` MUST be observably identical (same stdout, exit code, and trap behavior) for all valid programs.
 
 ---
 
@@ -314,6 +316,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
+| `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `IO`) |
 | `E400`–`E405_PORT_*` | Tooling *(exp)* | `port-eval` differential harness mismatch or leak |
 
 ---
@@ -321,7 +324,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 ## §10 Core vs. Experimental Surface & Conformance Suite
 
 ### §10.1 Frozen Core vs. Experimental Boundary
-- **Frozen Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
+- **Frozen Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-warm-stop`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
 - **Pre-Audit Hardened:** `aionc sandbox` and `aionc mcp-sandbox` (see [`docs/SANDBOX.md`](docs/SANDBOX.md)).
 - **Explicitly Experimental (unfrozen / unaudited; excluded from core stability guarantees):**
   - `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, unaudited)

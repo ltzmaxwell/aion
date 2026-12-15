@@ -1,0 +1,1201 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	defaultViperSiliconImage = "ghcr.io/viperproject/gobra@sha256:866c80ba6435841e106896f414a4a38cda71e4bb85de25e9bd00bc2d718843f4"
+	defaultViperCarbonImage  = "sha256:89ee98b4e6eec2038a11b79f623702288a57335dd3619b795242c8a4b24d87d3"
+	warmViperContainerName   = "aion-viper-warm-silicon"
+)
+
+// ViperConfig controls Aion's standalone native Tier-2 Viper verification engine
+// (Silicon / Carbon / dual-backend + Z3 + Vacuity + Strict-AI + Incremental Cache + Mutation + Lean 4).
+type ViperConfig struct {
+	Enabled         bool
+	Backend         string // "silicon" (default), "carbon", or "both"
+	BackendExplicit bool
+	OnlyFns         map[string]bool
+	CheckOverflow bool
+	Vacuity       bool
+	StrictAI      bool
+	Warm          bool
+	Local         bool
+	AutoFold      bool
+	Incremental   bool
+	Isolate       bool
+	Profile       bool
+	Mutate        bool
+	MutateLimit   int
+	SarifOut      string
+	LeanManifest  string
+	KeepTemp      bool
+	SiliconImage  string
+	CarbonImage   string
+	LocalJar      string
+	Z3Path        string
+	CacheDir      string
+	OptElide      bool // --viper-opt: feed Viper-proven safety checks into ProofElisions
+}
+
+// ViperMethodTiming records per-method verification duration for `--viper-profile`.
+type ViperMethodTiming struct {
+	Func       string `json:"func"`
+	DurationMs int64  `json:"duration_ms"`
+	Cached     bool   `json:"cached,omitempty"`
+	Status     string `json:"status"`
+}
+
+// ViperMutantOutcome records one single-site Aion AST mutant tested under `--viper-mutate`.
+type ViperMutantOutcome struct {
+	ID     string `json:"id"`
+	Func   string `json:"func"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line"`
+	Col    int    `json:"col,omitempty"`
+	Kind   string `json:"kind"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Status string `json:"status"` // "killed", "survived", "timed_out"
+	Reason string `json:"reason,omitempty"`
+}
+
+// ViperMutateInfo summarizes a `--viper-mutate` spec-strength test run.
+type ViperMutateInfo struct {
+	Total     int                  `json:"total"`
+	Evaluated int                  `json:"evaluated"`
+	Killed    int                  `json:"killed"`
+	Survived  int                  `json:"survived"`
+	TimedOut  int                  `json:"timed_out,omitempty"`
+	KillRate  float64              `json:"kill_rate"`
+	Outcomes  []ViperMutantOutcome `json:"outcomes,omitempty"`
+}
+
+// ViperLeanInfo records verified Lean 4 premise manifest metadata (`--lean-manifest`).
+type ViperLeanInfo struct {
+	ManifestPath string   `json:"manifest_path"`
+	PremiseCount int      `json:"premise_count"`
+	Premises     []string `json:"premises,omitempty"`
+}
+
+// ViperInfo records exact native Tier-2 Viper verification metadata inside Aion `.cert.json`.
+type ViperInfo struct {
+	Available     bool                `json:"available"`
+	Backend       string              `json:"backend,omitempty"`
+	ImageOrJar    string              `json:"image_or_jar,omitempty"`
+	Z3Path        string              `json:"z3_path,omitempty"`
+	Verdict       string              `json:"verdict,omitempty"`
+	CheckOverflow bool                `json:"check_overflow,omitempty"`
+	Vacuity       bool                `json:"vacuity,omitempty"`
+	StrictAI      bool                `json:"strict_ai,omitempty"`
+	AutoFold      bool                `json:"auto_fold,omitempty"`
+	Incremental   bool                `json:"incremental,omitempty"`
+	Isolated      bool                `json:"isolated,omitempty"`
+	Covered       int                 `json:"covered,omitempty"`
+	Dropped       int                 `json:"dropped,omitempty"`
+	VprLines      int                 `json:"vpr_lines,omitempty"`
+	VerifiedFns   []string            `json:"verified_fns,omitempty"`
+	CachedFns     []string            `json:"cached_fns,omitempty"`
+	Timings       []ViperMethodTiming `json:"timings,omitempty"`
+	Diagnostics   []ViperMappedDiag   `json:"diagnostics,omitempty"`
+	Mutation      *ViperMutateInfo    `json:"mutation,omitempty"`
+	Lean          *ViperLeanInfo      `json:"lean,omitempty"`
+}
+
+func defaultViperConfig() ViperConfig {
+	return ViperConfig{
+		Backend:       "silicon",
+		CheckOverflow: true,
+		Vacuity:       true,
+		StrictAI:      true,
+		Warm:          true,
+		SiliconImage:  defaultViperSiliconImage,
+		CarbonImage:   defaultViperCarbonImage,
+	}
+}
+
+// viperExecFn is the swappable execution seam for unit testing without Docker.
+var viperExecFn = execViperBackendReal
+
+func findViperZ3(explicit string) string {
+	if explicit != "" {
+		if st, err := os.Stat(explicit); err == nil {
+			if st.IsDir() {
+				cand := filepath.Join(explicit, "z3")
+				if _, err2 := os.Stat(cand); err2 == nil {
+					return cand
+				}
+			} else {
+				return explicit
+			}
+		}
+	}
+	for _, envName := range []string{"AION_Z3", "GNOPROVE_Z3"} {
+		if v := os.Getenv(envName); v != "" {
+			if st, err := os.Stat(v); err == nil {
+				if st.IsDir() {
+					if _, err2 := os.Stat(filepath.Join(v, "z3")); err2 == nil {
+						return filepath.Join(v, "z3")
+					}
+				} else {
+					return v
+				}
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		cand := filepath.Join(home, ".gnoprove", "z3", "bin", "z3")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return findZ3Binary()
+}
+
+func findViperLocalJar(explicit string) string {
+	if explicit != "" {
+		if st, err := os.Stat(explicit); err == nil && !st.IsDir() {
+			return explicit
+		}
+	}
+	if v := os.Getenv("AION_VIPER_JAR"); v != "" {
+		if st, err := os.Stat(v); err == nil && !st.IsDir() {
+			return v
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		cands := []string{
+			filepath.Join(home, ".aion", "solver", "silicon.jar"),
+			filepath.Join(home, ".aion", "solver", "gobra.jar"),
+			filepath.Join(home, ".gnoprove", "solver", "silicon.jar"),
+			filepath.Join(home, ".gnoprove", "solver", "gobra.jar"),
+			filepath.Join(home, ".gnoprove", "silicon.jar"),
+		}
+		for _, c := range cands {
+			if st, err := os.Stat(c); err == nil && !st.IsDir() {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
+func findExecOnCommonPath(name string) string {
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p
+	}
+	for _, dir := range []string{"/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"} {
+		cand := filepath.Join(dir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func viperDockerAvailable() (bin string, running bool) {
+	p := findExecOnCommonPath("docker")
+	if p == "" {
+		return "", false
+	}
+	cmd := exec.Command(p, "info", "--format", "{{.ServerVersion}}")
+	cmd.Env = gnoproveEnv()
+	if out, err := cmd.CombinedOutput(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return p, true
+	}
+	return p, false
+}
+
+// runViperDoctor implements `aionc viper-doctor` to transparently check local solver readiness.
+func runViperDoctor(cfg ViperConfig) int {
+	fmt.Println("aionc viper-doctor (Native Aion -> Viper IVL Verification Stack)")
+	fmt.Println()
+	ready := false
+
+	dockerBin, dockerRunning := viperDockerAvailable()
+	if dockerRunning {
+		fmt.Printf("  [OK]   Docker daemon          running (%s)\n", dockerBin)
+		ready = true
+	} else if dockerBin != "" {
+		fmt.Printf("  [WARN] Docker daemon          docker found (%s), daemon not running\n", dockerBin)
+		fmt.Println("         fix: start Docker Desktop or pass --viper-local with a local Silicon JAR")
+	} else {
+		fmt.Println("  [WARN] Docker daemon          not found on PATH")
+		fmt.Println("         fix: install Docker or use --viper-local with a local Silicon JAR")
+	}
+
+	z3 := findViperZ3(cfg.Z3Path)
+	if z3 != "" {
+		fmt.Printf("  [OK]   Z3 SMT solver          %s\n", z3)
+	} else {
+		fmt.Println("  [WARN] Z3 SMT solver          not found (set AION_Z3 / install z3)")
+	}
+
+	javaBin := findExecOnCommonPath("java")
+	jar := findViperLocalJar(cfg.LocalJar)
+	if javaBin != "" && jar != "" {
+		fmt.Printf("  [OK]   Local JVM (-local)     %s + %s\n", javaBin, jar)
+		ready = true
+	} else {
+		fmt.Println("  [WARN] Local JVM (--viper-local) missing java or silicon.jar")
+		fmt.Println("         fix: set AION_VIPER_JAR=/path/to/silicon.jar and install Java 17+")
+	}
+
+	if leanBin := findExecOnCommonPath("lean"); leanBin != "" {
+		fmt.Printf("  [OK]   Lean 4 (companion)     %s\n", leanBin)
+	} else {
+		fmt.Println("  [INFO] Lean 4 (companion)     not on PATH (optional; needed only for --lean-manifest generation)")
+	}
+
+	silImg := cfg.SiliconImage
+	if silImg == "" {
+		silImg = defaultViperSiliconImage
+	}
+	carImg := cfg.CarbonImage
+	if carImg == "" {
+		carImg = defaultViperCarbonImage
+	}
+	fmt.Printf("  [INFO] Pinned Silicon image   %s\n", silImg)
+	fmt.Printf("  [INFO] Pinned Carbon image    %s\n", carImg)
+	fmt.Println()
+	if ready {
+		fmt.Println("Summary: READY")
+		return 0
+	}
+	fmt.Println("Summary: NOT READY — start Docker daemon or configure --viper-local (AION_VIPER_JAR + java + z3).")
+	return 1
+}
+
+// stopViperWarmContainer implements `aionc viper-warm-stop`.
+func stopViperWarmContainer() int {
+	dockerBin := findExecOnCommonPath("docker")
+	if dockerBin == "" {
+		fmt.Fprintln(os.Stderr, "docker not found on PATH")
+		return 1
+	}
+	cmd := exec.Command(dockerBin, "rm", "-f", warmViperContainerName)
+	cmd.Env = gnoproveEnv()
+	_ = cmd.Run()
+	return 0
+}
+
+// auditViperStrictAI enforces the Strict-AI soundness gate structurally:
+// forbids any user `assume` or `inhale` statements inside emitted method bodies.
+func auditViperStrictAI(vprSrc string) *Diagnostic {
+	lines := strings.Split(vprSrc, "\n")
+	inMethodBody := false
+	depth := 0
+	for i, raw := range lines {
+		code := strings.TrimSpace(strings.SplitN(raw, "//", 2)[0])
+		if code == "" {
+			continue
+		}
+		if strings.HasPrefix(code, "method ") {
+			inMethodBody = false
+			depth = 0
+			continue
+		}
+		if !inMethodBody {
+			if strings.HasPrefix(code, "{") {
+				inMethodBody = true
+				depth = strings.Count(code, "{") - strings.Count(code, "}")
+				if depth <= 0 {
+					inMethodBody = false
+				}
+			}
+			continue
+		}
+		depth += strings.Count(code, "{") - strings.Count(code, "}")
+		if strings.HasPrefix(code, "assume ") || code == "assume" || strings.HasPrefix(code, "inhale ") || code == "inhale" {
+			return &Diagnostic{
+				ErrorCode: "E311_VIPER_STRICT_AI",
+				Span:      Span{Line: i + 1, Col: 1},
+				Message:   fmt.Sprintf("strict-AI gate rejected forbidden %q statement at generated Viper line %d", code, i+1),
+			}
+		}
+		if depth <= 0 {
+			inMethodBody = false
+		}
+	}
+	return nil
+}
+
+// buildViperVacuityProbe constructs a companion Viper file containing one reachability probe
+// method `__vacuity_fn_<name>` per emitted method (`requires P { assert false }`).
+// Every probe MUST fail; if Silicon/Carbon verifies `assert false`, the precondition P is vacuous!
+func buildViperVacuityProbe(vprSrc string) (probeSrc string, probeToFn map[string]string, probeAssertLine map[string]int) {
+	probeToFn = map[string]string{}
+	probeAssertLine = map[string]int{}
+	lines := strings.Split(vprSrc, "\n")
+
+	// Copy everything up to the first `method fn_`, then append bodiless declarations + vacuity probes.
+	var prefixBuf bytes.Buffer
+	var probeBuf bytes.Buffer
+
+	reMethodHdr := regexp.MustCompile(`^method\s+(fn_[A-Za-z0-9_]+)\s*\(([^)]*)\)(?:\s*returns\s*\([^)]*\))?\s*$`)
+	i := 0
+	for i < len(lines) {
+		raw := lines[i]
+		trim := strings.TrimSpace(raw)
+		if m := reMethodHdr.FindStringSubmatch(trim); len(m) == 3 {
+			mName := m[1]
+			params := m[2]
+			var reqs []string
+			j := i + 1
+			hasBody := false
+			for j < len(lines) {
+				t := strings.TrimSpace(lines[j])
+				if strings.HasPrefix(t, "requires ") {
+					reqs = append(reqs, t)
+				} else if strings.HasPrefix(t, "ensures ") || strings.HasPrefix(t, "decreases ") {
+					// skip for precondition satisfiability probe
+				} else if strings.HasPrefix(t, "{") {
+					hasBody = true
+					// Skip method body
+					depth := strings.Count(t, "{") - strings.Count(t, "}")
+					j++
+					for j < len(lines) && depth > 0 {
+						depth += strings.Count(lines[j], "{") - strings.Count(lines[j], "}")
+						j++
+					}
+					break
+				} else if t == "" {
+					j++
+					break
+				} else {
+					break
+				}
+				j++
+			}
+			if hasBody && len(reqs) > 0 {
+				pName := "__vacuity_" + mName
+				probeToFn[pName] = mName
+				fmt.Fprintf(&probeBuf, "method %s(%s)\n", pName, params)
+				for _, r := range reqs {
+					fmt.Fprintf(&probeBuf, "  %s\n", r)
+				}
+				fmt.Fprintf(&probeBuf, "{\n  assert false // probe:%s\n}\n\n", pName)
+			}
+			i = j
+			continue
+		}
+		// Keep all prelude/domains/ADTs/fields/predicates/functions/stubs in prefix.
+		if strings.HasPrefix(trim, "method __") {
+			// Skip stub method declarations not needed by precondition probes
+			j := i + 1
+			for j < len(lines) && strings.TrimSpace(lines[j]) != "" {
+				j++
+			}
+			i = j + 1
+			continue
+		}
+		prefixBuf.WriteString(raw)
+		prefixBuf.WriteByte('\n')
+		i++
+	}
+	full := prefixBuf.String() + "\n" + probeBuf.String()
+	for idx, ln := range strings.Split(full, "\n") {
+		if pos := strings.Index(ln, "// probe:"); pos >= 0 {
+			pName := strings.TrimSpace(ln[pos+len("// probe:"):])
+			probeAssertLine[pName] = idx + 1
+		}
+	}
+	return full, probeToFn, probeAssertLine
+}
+
+// loadLeanPremiseManifest parses and validates a `--lean-manifest` JSON file (gnoprove-compatible schema).
+func loadLeanPremiseManifest(path string) (*ViperLeanInfo, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Premises []struct {
+			Name        string `json:"name"`
+			LeanTheorem string `json:"lean_theorem"`
+			SHA256      string `json:"sha256"`
+		} `json:"premises"`
+		Axioms []string `json:"axioms"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("invalid Lean manifest JSON: %w", err)
+	}
+	var names []string
+	for _, p := range doc.Premises {
+		nm := p.Name
+		if p.LeanTheorem != "" {
+			nm = nm + " (" + p.LeanTheorem + ")"
+		}
+		if nm != "" {
+			names = append(names, nm)
+		}
+	}
+	for _, ax := range doc.Axioms {
+		if ax != "" {
+			names = append(names, ax)
+		}
+	}
+	sort.Strings(names)
+	return &ViperLeanInfo{
+		ManifestPath: path,
+		PremiseCount: len(names),
+		Premises:     names,
+	}, nil
+}
+
+// execViperBackendReal runs Silicon or Carbon on `vprPath` using local JVM (`--viper-local`)
+// or pinned Docker images (with persistent warm Silicon container when `--viper-warm` is set).
+func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+	if backend == "" {
+		backend = "silicon"
+	}
+	z3 := findViperZ3(cfg.Z3Path)
+
+	// 1. Native host JVM execution (`--viper-local`, zero Docker)
+	if cfg.Local {
+		javaBin := findExecOnCommonPath("java")
+		if javaBin == "" {
+			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: java not found on PATH for --viper-local")
+		}
+		jar := findViperLocalJar(cfg.LocalJar)
+		if jar == "" {
+			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: local Silicon JAR not found (set AION_VIPER_JAR or pass --viper-jar)")
+		}
+		mainClass := "viper.silicon.SiliconRunner"
+		args := []string{"-Xss128m", "-cp", jar, mainClass, "--exhaleMode", "1", "--counterexample", "variables"}
+		if backend == "carbon" {
+			mainClass = "viper.carbon.Carbon"
+			args = []string{"-Xss128m", "-cp", jar, mainClass}
+		}
+		if z3 != "" {
+			args = append(args, "--z3Exe", z3)
+		}
+		args = append(args, vprPath)
+		cmd := exec.Command(javaBin, args...)
+		cmd.Env = gnoproveEnv()
+		var out, errB bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &errB
+		runErr := cmd.Run()
+		code := 0
+		if runErr != nil {
+			if ee, ok := runErr.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				return out.String(), errB.String(), 1, runErr
+			}
+		}
+		return out.String(), errB.String(), code, nil
+	}
+
+	// 2. Docker Silicon / Carbon execution (uses container's native Linux Z3 & Boogie binaries)
+	dockerBin, running := viperDockerAvailable()
+	if !running {
+		return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: Docker daemon is not running (start Docker Desktop or pass --viper-local)")
+	}
+	img := cfg.SiliconImage
+	if img == "" {
+		img = defaultViperSiliconImage
+	}
+	if backend == "carbon" {
+		img = cfg.CarbonImage
+		if img == "" {
+			img = defaultViperCarbonImage
+		}
+	}
+
+	absVpr, err := filepath.Abs(vprPath)
+	if err != nil {
+		return "", "", 1, err
+	}
+	vprDir := filepath.Dir(absVpr)
+	vprBase := filepath.Base(absVpr)
+
+	// Persistent warm Silicon container fast path
+	if backend == "silicon" && cfg.Warm {
+		ensureWarm := func() error {
+			chk := exec.Command(dockerBin, "inspect", "-f", "{{.State.Running}}", warmViperContainerName)
+			chk.Env = gnoproveEnv()
+			if b, err := chk.Output(); err == nil && strings.TrimSpace(string(b)) == "true" {
+				return nil
+			}
+			_ = exec.Command(dockerBin, "rm", "-f", warmViperContainerName).Run()
+			startArgs := []string{"run", "-d", "--rm", "--name", warmViperContainerName, "--entrypoint", "sh", img, "-c", "sleep infinity"}
+			sc := exec.Command(dockerBin, startArgs...)
+			sc.Env = gnoproveEnv()
+			if out, err := sc.CombinedOutput(); err != nil {
+				return fmt.Errorf("failed to start warm silicon container: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+
+		runInWarm := func() (string, string, int, error) {
+			if err := ensureWarm(); err != nil {
+				return "", "", 1, err
+			}
+			// Copy file into container `/tmp/<base>` so arbitrary host dirs work seamlessly.
+			cpCmd := exec.Command(dockerBin, "cp", absVpr, warmViperContainerName+":/tmp/"+vprBase)
+			cpCmd.Env = gnoproveEnv()
+			if out, err := cpCmd.CombinedOutput(); err != nil {
+				return "", "", 1, fmt.Errorf("docker cp failed: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+			inner := fmt.Sprintf("java -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --exhaleMode 1 --counterexample variables /tmp/%s", vprBase)
+			ec := exec.Command(dockerBin, "exec", warmViperContainerName, "sh", "-c", inner)
+			ec.Env = gnoproveEnv()
+			var out, errB bytes.Buffer
+			ec.Stdout = &out
+			ec.Stderr = &errB
+			runErr := ec.Run()
+			code := 0
+			if runErr != nil {
+				if ee, ok := runErr.(*exec.ExitError); ok {
+					code = ee.ExitCode()
+				} else {
+					return out.String(), errB.String(), 1, runErr
+				}
+			}
+			return out.String(), errB.String(), code, nil
+		}
+
+		out, errS, code, err := runInWarm()
+		comb := out + errS
+		if err != nil || strings.Contains(comb, "OutOfMemoryError") || strings.Contains(comb, ": EOF") {
+			_ = exec.Command(dockerBin, "rm", "-f", warmViperContainerName).Run()
+			out, errS, code, err = runInWarm()
+		}
+		return out, errS, code, err
+	}
+
+	// Ephemeral Docker run for Carbon or non-warm Silicon
+	runArgs := []string{"run", "--rm", "-v", vprDir + ":/work:ro"}
+	var inner string
+	if backend == "carbon" {
+		inner = fmt.Sprintf("java -Xss128m -cp /viper/backends/viperserver.jar:/gobra/gobra.jar viper.carbon.Carbon --z3Exe /usr/bin/z3 --boogieExe /boogie/Boogie /work/%s", vprBase)
+	} else {
+		inner = fmt.Sprintf("java -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --exhaleMode 1 --counterexample variables /work/%s", vprBase)
+	}
+	runArgs = append(runArgs, "--entrypoint", "sh", img, "-c", inner)
+	cmd := exec.Command(dockerBin, runArgs...)
+	cmd.Env = gnoproveEnv()
+	var out, errB bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errB
+	runErr := cmd.Run()
+	code := 0
+	if runErr != nil {
+		if ee, ok := runErr.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else {
+			return out.String(), errB.String(), 1, runErr
+		}
+	}
+	return out.String(), errB.String(), code, nil
+}
+
+func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
+	comb := stdout + "\n" + stderr
+	if exitCode != 0 {
+		return false
+	}
+	if strings.Contains(comb, "found 0 errors") || strings.Contains(comb, "No errors found") || strings.Contains(comb, "Silicon finished verification successfully") || strings.Contains(comb, "Carbon finished verification successfully") {
+		return true
+	}
+	if strings.Contains(comb, "might not hold") || strings.Contains(comb, "might fail") ||
+		strings.Contains(comb, "Typechecker error") || strings.Contains(comb, "Parse error") ||
+		strings.Contains(comb, "Consistency error") {
+		return false
+	}
+	return true
+}
+
+func viperCacheKey(vprSrc, backend string, cfg ViperConfig) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "backend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
+		backend, cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.SiliconImage, cfg.LocalJar)
+	h.Write([]byte(vprSrc))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func viperResolveCacheDir(filePath string, cfg ViperConfig) string {
+	if cfg.CacheDir != "" {
+		return cfg.CacheDir
+	}
+	if mod, ok := findAionMod(filePath); ok {
+		return filepath.Join(mod.Root, ".aion", "viper-cache")
+	}
+	return filepath.Join(os.TempDir(), "aion-viper-cache")
+}
+
+// runViperVerify runs Aion's standalone native Viper verification pipeline on `f`,
+// supporting single-backend, dual-backend (`both`), batching (>24 fns), per-method isolation,
+// profiling, incremental caching, vacuity probing, Strict-AI auditing, SARIF, Lean 4 manifests,
+// and native AST mutation testing (`--viper-mutate`).
+func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmitResult, *Diagnostic) {
+	if cfg.Backend == "" {
+		cfg.Backend = "silicon"
+	}
+	if cfg.SiliconImage == "" {
+		cfg.SiliconImage = defaultViperSiliconImage
+	}
+	if cfg.CarbonImage == "" {
+		cfg.CarbonImage = defaultViperCarbonImage
+	}
+
+	// Dual-backend cross-check: Silicon first, then Carbon independently.
+	if cfg.Backend == "both" {
+		silCfg := cfg
+		silCfg.Backend = "silicon"
+		silCfg.Mutate = false
+		obs1, info1, emit1, diag1 := runViperVerify(f, silCfg)
+		if diag1 != nil {
+			return nil, info1, emit1, diag1
+		}
+		carCfg := cfg
+		carCfg.Backend = "carbon"
+		carCfg.Warm = false
+		carCfg.Mutate = false
+		carCfg.SarifOut = ""
+		obs2, info2, _, diag2 := runViperVerify(f, carCfg)
+		if diag2 != nil {
+			return nil, info2, emit1, diag2
+		}
+		if info1 != nil {
+			info1.Backend = "silicon+carbon"
+		}
+		if cfg.Mutate {
+			mutCfg := cfg
+			mutCfg.Backend = "silicon"
+			if mutInfo, mdiag := runViperMutate(f, mutCfg); mdiag != nil {
+				return nil, info1, emit1, mdiag
+			} else if info1 != nil {
+				info1.Mutation = mutInfo
+			}
+		}
+		return append(obs1, obs2...), info1, emit1, nil
+	}
+
+	var leanInfo *ViperLeanInfo
+	if cfg.LeanManifest != "" {
+		li, err := loadLeanPremiseManifest(cfg.LeanManifest)
+		if err != nil {
+			return nil, nil, nil, &Diagnostic{
+				ErrorCode: "E311_VIPER_LEAN_MANIFEST",
+				File:      f.Path,
+				Span:      Span{Line: 1, Col: 1},
+				Message:   err.Error(),
+			}
+		}
+		leanInfo = li
+	}
+
+	// Per-method isolation or profiling mode: verify each target function independently!
+	if cfg.Isolate || cfg.Profile {
+		obs, info, emitRes, diag := runViperIsolated(f, cfg, leanInfo)
+		if diag != nil {
+			return nil, info, emitRes, diag
+		}
+		if cfg.Mutate {
+			if mutInfo, mdiag := runViperMutate(f, cfg); mdiag != nil {
+				return nil, info, emitRes, mdiag
+			} else if info != nil {
+				info.Mutation = mutInfo
+			}
+		}
+		return obs, info, emitRes, nil
+	}
+
+	// Automatic batching for large function selections (>24 functions).
+	const maxBatch = 24
+	if len(cfg.OnlyFns) > maxBatch {
+		allNames := sortedFnNames(cfg.OnlyFns)
+		var allObs []Obligation
+		var allFns []string
+		var allCached []string
+		aggInfo := &ViperInfo{
+			Available:     true,
+			Backend:       cfg.Backend,
+			ImageOrJar:    viperSolverTag(cfg),
+			Z3Path:        findViperZ3(cfg.Z3Path),
+			Verdict:       "verified",
+			CheckOverflow: cfg.CheckOverflow,
+			Vacuity:       cfg.Vacuity,
+			StrictAI:      cfg.StrictAI,
+			AutoFold:      cfg.AutoFold,
+			Incremental:   cfg.Incremental,
+			Lean:          leanInfo,
+		}
+		for start := 0; start < len(allNames); start += maxBatch {
+			end := start + maxBatch
+			if end > len(allNames) {
+				end = len(allNames)
+			}
+			subCfg := cfg
+			subCfg.Mutate = false
+			subCfg.OnlyFns = map[string]bool{}
+			for _, nm := range allNames[start:end] {
+				subCfg.OnlyFns[nm] = true
+			}
+			subObs, subInfo, _, subDiag := runViperBatch(f, subCfg, leanInfo)
+			if subDiag != nil {
+				aggInfo.Verdict = "failed"
+				if subInfo != nil {
+					aggInfo.Diagnostics = subInfo.Diagnostics
+				}
+				return nil, aggInfo, nil, subDiag
+			}
+			allObs = append(allObs, subObs...)
+			if subInfo != nil {
+				aggInfo.VprLines += subInfo.VprLines
+				allFns = append(allFns, subInfo.VerifiedFns...)
+				allCached = append(allCached, subInfo.CachedFns...)
+			}
+		}
+		seen := map[string]bool{}
+		var dedupObs []Obligation
+		for _, o := range allObs {
+			if !seen[o.Fn] {
+				seen[o.Fn] = true
+				dedupObs = append(dedupObs, o)
+			}
+		}
+		aggInfo.VerifiedFns = sortedFnNames(seen)
+		aggInfo.Covered = len(aggInfo.VerifiedFns)
+		aggInfo.CachedFns = uniqueSorted(allCached)
+		if cfg.Mutate {
+			if mutInfo, mdiag := runViperMutate(f, cfg); mdiag != nil {
+				return nil, aggInfo, nil, mdiag
+			} else {
+				aggInfo.Mutation = mutInfo
+			}
+		}
+		return dedupObs, aggInfo, nil, nil
+	}
+
+	obs, info, emitRes, diag := runViperBatch(f, cfg, leanInfo)
+	if diag != nil {
+		return nil, info, emitRes, diag
+	}
+	if cfg.Mutate {
+		if mutInfo, mdiag := runViperMutate(f, cfg); mdiag != nil {
+			return nil, info, emitRes, mdiag
+		} else if info != nil {
+			info.Mutation = mutInfo
+		}
+	}
+	return obs, info, emitRes, nil
+}
+
+func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligation, *ViperInfo, *ViperEmitResult, *Diagnostic) {
+	var targetFns []string
+	if len(cfg.OnlyFns) > 0 {
+		targetFns = sortedFnNames(cfg.OnlyFns)
+	} else {
+		for _, fn := range f.Funcs {
+			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
+				continue
+			}
+			if fn.Name == "main" && len(fn.Contracts) == 0 {
+				continue
+			}
+			targetFns = append(targetFns, fn.Name)
+		}
+	}
+	info := &ViperInfo{
+		Available:     true,
+		Backend:       cfg.Backend,
+		ImageOrJar:    viperSolverTag(cfg),
+		Z3Path:        findViperZ3(cfg.Z3Path),
+		Verdict:       "verified",
+		CheckOverflow: cfg.CheckOverflow,
+		Vacuity:       cfg.Vacuity,
+		StrictAI:      cfg.StrictAI,
+		AutoFold:      cfg.AutoFold,
+		Incremental:   cfg.Incremental,
+		Isolated:      true,
+		Lean:          leanInfo,
+	}
+	var allObs []Obligation
+	var allDiags []ViperMappedDiag
+	var firstErrDiag *Diagnostic
+	verifiedSet := map[string]bool{}
+	cachedSet := map[string]bool{}
+
+	for _, fnName := range targetFns {
+		t0 := time.Now()
+		subCfg := cfg
+		subCfg.Isolate = false
+		subCfg.Profile = false
+		subCfg.Mutate = false
+		subCfg.SarifOut = ""
+		subCfg.OnlyFns = map[string]bool{fnName: true}
+
+		subObs, subInfo, _, subDiag := runViperBatch(f, subCfg, leanInfo)
+		elapsed := time.Since(t0).Milliseconds()
+		isCached := subInfo != nil && len(subInfo.CachedFns) > 0
+		if subDiag != nil {
+			info.Verdict = "failed"
+			info.Timings = append(info.Timings, ViperMethodTiming{Func: fnName, DurationMs: elapsed, Cached: isCached, Status: "failed"})
+			if subInfo != nil {
+				allDiags = append(allDiags, subInfo.Diagnostics...)
+			}
+			if firstErrDiag == nil {
+				firstErrDiag = subDiag
+			}
+			continue
+		}
+		info.Timings = append(info.Timings, ViperMethodTiming{Func: fnName, DurationMs: elapsed, Cached: isCached, Status: "verified"})
+		if subInfo != nil {
+			info.VprLines += subInfo.VprLines
+			for _, c := range subInfo.CachedFns {
+				cachedSet[c] = true
+			}
+		}
+		verifiedSet[fnName] = true
+		for _, o := range subObs {
+			if o.Fn == fnName {
+				allObs = append(allObs, o)
+			}
+		}
+	}
+	// Sort timings slowest-first for `--viper-profile`.
+	sort.Slice(info.Timings, func(i, j int) bool {
+		if info.Timings[i].DurationMs != info.Timings[j].DurationMs {
+			return info.Timings[i].DurationMs > info.Timings[j].DurationMs
+		}
+		return info.Timings[i].Func < info.Timings[j].Func
+	})
+	info.VerifiedFns = sortedFnNames(verifiedSet)
+	info.CachedFns = sortedFnNames(cachedSet)
+	info.Covered = len(info.VerifiedFns)
+	info.Diagnostics = allDiags
+	if cfg.SarifOut != "" {
+		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(allDiags, f.Path), 0o644)
+	}
+	if firstErrDiag != nil {
+		return nil, info, nil, firstErrDiag
+	}
+	// Re-emit full unit SourceMap for `--viper-opt` consumers when everything passed.
+	fullEmit, _ := emitViperWithSourceMap(f, ViperEmitOptions{
+		OnlyFns:       cfg.OnlyFns,
+		ForVerify:     true,
+		CheckOverflow: cfg.CheckOverflow,
+		AutoFold:      cfg.AutoFold,
+	})
+	return allObs, info, fullEmit, nil
+}
+
+func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligation, *ViperInfo, *ViperEmitResult, *Diagnostic) {
+	backend := cfg.Backend
+	if backend == "" {
+		backend = "silicon"
+	}
+	emitted, err := emitViperWithSourceMap(f, ViperEmitOptions{
+		OnlyFns:       cfg.OnlyFns,
+		ForVerify:     true,
+		CheckOverflow: cfg.CheckOverflow,
+		AutoFold:      cfg.AutoFold,
+	})
+	if err != nil {
+		return nil, &ViperInfo{Available: true, Backend: backend, Verdict: "lower_failed"}, nil, &Diagnostic{
+			ErrorCode: "E311_VIPER_LOWER_FAILED",
+			File:      f.Path,
+			Span:      Span{Line: 1, Col: 1},
+			Message:   fmt.Sprintf("failed to lower Aion unit to Viper IVL: %v", err),
+		}
+	}
+	vprSrc := emitted.Source
+	sm := emitted.SourceMap
+	vprLines := strings.Count(vprSrc, "\n") + 1
+
+	info := &ViperInfo{
+		Available:     true,
+		Backend:       backend,
+		ImageOrJar:    viperSolverTag(cfg),
+		Z3Path:        findViperZ3(cfg.Z3Path),
+		CheckOverflow: cfg.CheckOverflow,
+		Vacuity:       cfg.Vacuity,
+		StrictAI:      cfg.StrictAI,
+		AutoFold:      cfg.AutoFold,
+		Incremental:   cfg.Incremental,
+		VprLines:      vprLines,
+		Dropped:       len(emitted.SkippedFns),
+		Lean:          leanInfo,
+	}
+
+	// Refuse silent drops (zero-shrinkage invariant!).
+	if len(emitted.SkippedFns) > 0 {
+		info.Verdict = "failed"
+		return nil, info, emitted, &Diagnostic{
+			ErrorCode: "E311_VIPER_DROPPED",
+			File:      f.Path,
+			Span:      Span{Line: 1, Col: 1},
+			Message:   fmt.Sprintf("Viper frontend dropped %d function(s): %s (%s)", len(emitted.SkippedFns), emitted.SkippedFns[0].Func, emitted.SkippedFns[0].Reason),
+		}
+	}
+
+	// Strict-AI soundness gate: zero user assume/inhale in generated .vpr.
+	if cfg.StrictAI {
+		if sdiag := auditViperStrictAI(vprSrc); sdiag != nil {
+			sdiag.File = f.Path
+			info.Verdict = "failed"
+			return nil, info, emitted, sdiag
+		}
+	}
+
+	// Check content-addressed incremental cache before launching solver.
+	cacheKey := ""
+	cacheFile := ""
+	if cfg.Incremental {
+		cacheDir := viperResolveCacheDir(f.Path, cfg)
+		cacheKey = viperCacheKey(vprSrc, backend, cfg)
+		cacheFile = filepath.Join(cacheDir, cacheKey+".json")
+		if raw, err := os.ReadFile(cacheFile); err == nil {
+			var cached struct {
+				Verdict     string   `json:"verdict"`
+				VerifiedFns []string `json:"verified_fns"`
+			}
+			if jerr := json.Unmarshal(raw, &cached); jerr == nil && cached.Verdict == "verified" {
+				info.Verdict = "verified"
+				info.VerifiedFns = cached.VerifiedFns
+				info.CachedFns = cached.VerifiedFns
+				info.Covered = len(cached.VerifiedFns)
+				if cfg.SarifOut != "" {
+					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
+				}
+				return buildViperObligations(f, info.VerifiedFns, backend, cfg), info, emitted, nil
+			}
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp("", "aion-viper-*")
+	if err != nil {
+		return nil, info, emitted, &Diagnostic{ErrorCode: "E311_VIPER_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
+	}
+	if !cfg.KeepTemp {
+		defer os.RemoveAll(tmpDir)
+	}
+	vprPath := filepath.Join(tmpDir, "unit.vpr")
+	if err := os.WriteFile(vprPath, []byte(vprSrc), 0o644); err != nil {
+		return nil, info, emitted, &Diagnostic{ErrorCode: "E311_VIPER_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
+	}
+
+	stdout, stderr, exitCode, runErr := viperExecFn(vprPath, backend, cfg)
+	if runErr != nil && exitCode == 127 {
+		info.Available = false
+		info.Verdict = "unavailable"
+		return nil, info, emitted, &Diagnostic{
+			ErrorCode: "E311_VIPER_UNAVAILABLE",
+			File:      f.Path,
+			Span:      Span{Line: 1, Col: 1},
+			Message:   runErr.Error(),
+		}
+	}
+
+	if runErr != nil || !viperBackendSucceeded(stdout, stderr, exitCode) {
+		info.Verdict = "failed"
+		comb := strings.TrimSpace(stdout + "\n" + stderr)
+		mapped := sm.ParseSiliconCarbonErrors(comb, f.Path)
+		info.Diagnostics = mapped
+		if cfg.SarifOut != "" {
+			_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(mapped, f.Path), 0o644)
+		}
+		diagFile := f.Path
+		diagSpan := Span{Line: 1, Col: 1}
+		var diagCex map[string]any
+		diagHint := ""
+		var msgs []string
+		if len(mapped) > 0 {
+			diagFile = mapped[0].File
+			diagSpan = Span{Line: mapped[0].Line, Col: mapped[0].Col, EndCol: mapped[0].EndCol}
+			diagCex = mapped[0].Counterexample
+			diagHint = mapped[0].Hint
+			for _, d := range mapped {
+				m := d.Message
+				if d.Func != "" {
+					m = d.Func + ": " + m
+				}
+				msgs = append(msgs, m)
+			}
+		} else {
+			if comb == "" && runErr != nil {
+				comb = runErr.Error()
+			}
+			msgs = append(msgs, sm.rewriteVprRefsInText(comb))
+		}
+		return nil, info, emitted, &Diagnostic{
+			ErrorCode:      "E311_VIPER_FAILED",
+			File:           diagFile,
+			Span:           diagSpan,
+			Message:        "viper (" + backend + ") verification failed: " + strings.Join(msgs, "; "),
+			Counterexample: diagCex,
+			SuggestedEdit:  diagHint,
+		}
+	}
+
+	// Vacuity probe: verify that every method's `requires` preconditions are satisfiable (not contradictory).
+	if cfg.Vacuity {
+		probeSrc, probeToFn, probeAssertLine := buildViperVacuityProbe(vprSrc)
+		if len(probeToFn) > 0 {
+			probePath := filepath.Join(tmpDir, "vacuity.vpr")
+			if err := os.WriteFile(probePath, []byte(probeSrc), 0o644); err == nil {
+				pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, cfg)
+				if pRunErr == nil || pCode != 127 {
+					pComb := pOut + "\n" + pErr
+					var vacuousFns []string
+					for pName, vprFn := range probeToFn {
+						// Probe MUST fail `assert false` at its exact probe line or by probe method name.
+						// If Silicon/Carbon reports 0 errors or does not flag this specific probe, its precondition is vacuous!
+						aLine := probeAssertLine[pName]
+						lineMatched := aLine > 0 && (strings.Contains(pComb, fmt.Sprintf("@%d.", aLine)) ||
+							strings.Contains(pComb, fmt.Sprintf("(%d,", aLine)) ||
+							strings.Contains(pComb, fmt.Sprintf(":%d:", aLine)) ||
+							strings.Contains(pComb, fmt.Sprintf("line %d", aLine)))
+						// Fallback when there is only a single probe and solver emitted generic `Assertion false might not hold` without line info.
+						singleGeneric := len(probeToFn) == 1 && strings.Contains(pComb, "Assertion false might not hold")
+						if viperBackendSucceeded(pOut, pErr, pCode) || (!strings.Contains(pComb, pName) && !lineMatched && !singleGeneric) {
+							aionFn := vprFn
+							if orig, ok := sm.VprFnToAion[vprFn]; ok {
+								aionFn = orig
+							}
+							vacuousFns = append(vacuousFns, aionFn)
+						}
+					}
+					if len(vacuousFns) > 0 {
+						sort.Strings(vacuousFns)
+						info.Verdict = "vacuous"
+						vFn := vacuousFns[0]
+						vLoc := ViperSourceLoc{File: f.Path, Line: 1, Col: 1, Func: vFn}
+						if hdr, ok := sm.FnHeader[vFn]; ok {
+							vLoc = hdr
+						}
+						for _, loc := range sm.ByFunc[vFn] {
+							if loc.Kind == "requires" {
+								vLoc = loc
+								break
+							}
+						}
+						vDiag := ViperMappedDiag{
+							Kind:     "vacuity",
+							Category: "vacuity",
+							Rule:     "aion-viper/vacuous-precondition",
+							File:     vLoc.File,
+							Line:     vLoc.Line,
+							Col:      maxInt(1, vLoc.Col),
+							Func:     vFn,
+							Message:  fmt.Sprintf("vacuous precondition in %q: `requires` clauses are contradictory (`assert false` proved reachable)", vFn),
+							Hint:     "fix contradictory `requires` clauses so at least one valid input satisfies the precondition",
+						}
+						info.Diagnostics = []ViperMappedDiag{vDiag}
+						if cfg.SarifOut != "" {
+							_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(info.Diagnostics, f.Path), 0o644)
+						}
+						return nil, info, emitted, &Diagnostic{
+							ErrorCode:     "E311_VIPER_VACUOUS",
+							File:          vDiag.File,
+							Span:          Span{Line: vDiag.Line, Col: vDiag.Col},
+							Message:       vDiag.Message,
+							SuggestedEdit: vDiag.Hint,
+						}
+					}
+				}
+			}
+		}
+	}
+
+	verifiedFns := uniqueSorted(emitted.EmittedFns)
+	info.Verdict = "verified"
+	info.VerifiedFns = verifiedFns
+	info.Covered = len(verifiedFns)
+
+	if cfg.SarifOut != "" {
+		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
+	}
+	if cfg.Incremental && cacheFile != "" {
+		_ = os.MkdirAll(filepath.Dir(cacheFile), 0o755)
+		b, _ := json.Marshal(map[string]any{
+			"verdict":      "verified",
+			"verified_fns": verifiedFns,
+			"cache_key":    cacheKey,
+		})
+		_ = os.WriteFile(cacheFile, b, 0o644)
+	}
+
+	return buildViperObligations(f, verifiedFns, backend, cfg), info, emitted, nil
+}
+
+func buildViperObligations(f *File, verifiedFns []string, backend string, cfg ViperConfig) []Obligation {
+	fnByName := map[string]*FnDecl{}
+	for _, fn := range f.Funcs {
+		fnByName[fn.Name] = fn
+	}
+	solverTag := "viper-" + backend
+	var obs []Obligation
+	for _, fnName := range verifiedFns {
+		line, col := 1, 1
+		if fn := fnByName[fnName]; fn != nil {
+			line = fn.Span.Line
+			col = fn.Span.Col
+		}
+		tags := []string{"viper=" + backend}
+		if cfg.CheckOverflow {
+			tags = append(tags, "overflow=checked")
+		}
+		if cfg.Vacuity {
+			tags = append(tags, "vacuity=ok")
+		}
+		if cfg.StrictAI {
+			tags = append(tags, "strict_ai=true")
+		}
+		obs = append(obs, Obligation{
+			Fn:      fnName,
+			Kind:    "viper",
+			Line:    line,
+			Col:     col,
+			Formula: strings.Join(tags, ", "),
+			Status:  "proven",
+			Solver:  solverTag,
+		})
+	}
+	return obs
+}
+
+func viperSolverTag(cfg ViperConfig) string {
+	if cfg.Local {
+		if j := findViperLocalJar(cfg.LocalJar); j != "" {
+			return "local:" + filepath.Base(j)
+		}
+		return "local"
+	}
+	if cfg.Backend == "carbon" {
+		if cfg.CarbonImage != "" {
+			return cfg.CarbonImage
+		}
+		return defaultViperCarbonImage
+	}
+	if cfg.SiliconImage != "" {
+		return cfg.SiliconImage
+	}
+	return defaultViperSiliconImage
+}
+
+func uniqueSorted(xs []string) []string {
+	m := map[string]bool{}
+	for _, x := range xs {
+		if x != "" {
+			m[x] = true
+		}
+	}
+	return sortedFnNames(m)
+}
