@@ -132,10 +132,10 @@ static NAME NAME##_new(int64_t n) { \
     if (n < 0) aion_fail("slice length must be >= 0"); \
     int64_t cap = n > 0 ? n : 4; \
     size_t bytes = aion_checked_mul_size(cap, sizeof(T), "slice allocation size overflow"); \
+    aion_mem_track_add((int64_t)bytes); \
     T* data = (T*)aion_xmalloc(bytes); \
     NAME s = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     s->len = n; s->cap = cap; \
-    aion_mem_track_add((int64_t)bytes); \
     s->data = data; \
     for (int64_t i = 0; i < n; i++) s->data[i] = (ZERO_EXPR); \
     return s; \
@@ -537,7 +537,9 @@ static AionStr aion_sha256_hex(AionStr s) {
     };
     uint64_t len = (uint64_t)(s.len > 0 ? s.len : 0);
     uint64_t padded = ((len + 9 + 63) / 64) * 64;
-    uint8_t* msg = (uint8_t*)calloc(1, (size_t)padded);
+    aion_mem_track_add((int64_t)padded);
+    uint8_t* msg = (uint8_t*)aion_xmalloc((size_t)padded);
+    memset(msg, 0, (size_t)padded);
     if (len > 0) memcpy(msg, s.data, (size_t)len);
     msg[len] = 0x80u;
     uint64_t bitlen = len * 8u;
@@ -565,6 +567,7 @@ static AionStr aion_sha256_hex(AionStr s) {
         }
         H[0]+=a; H[1]+=b; H[2]+=c; H[3]+=d; H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=h;
     }
+    aion_mem_track_sub((int64_t)padded);
     free(msg);
     static const char hex[] = "0123456789abcdef";
     AionStr out = aion_str_alloc(64);

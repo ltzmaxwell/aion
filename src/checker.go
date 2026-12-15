@@ -105,10 +105,23 @@ func isAmbientImpureBuiltin(name string) bool {
 	return !isPureBuiltin(name) && !isObjectCapBuiltin(name)
 }
 
-// typeContainsCap reports whether ty is a capability handle or a struct containing one.
+// typeContainsCap reports whether ty is a capability handle or recursively contains one
+// (through structs, refs, enums, slices, maps, channels, or mutexes).
 func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 	if isCapType(ty.Name) {
 		return true
+	}
+	switch ty.Name {
+	case "Slice", "Chan", "Mutex":
+		if ty.DType != "" {
+			return c.typeContainsCap(c.elemTypeFromKey(ty.DType, ty.Span), seen)
+		}
+		return false
+	case "Map":
+		if ty.DType != "" {
+			return c.typeContainsCap(c.mapValType(ty.DType, ty.Span), seen)
+		}
+		return false
 	}
 	sn := ty.Name
 	if sn == "Ref" {
@@ -124,6 +137,20 @@ func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 		seen[sn] = true
 		for _, fld := range sd.Fields {
 			if c.typeContainsCap(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	if ed, ok := c.enums[sn]; ok {
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen["enum:"+sn] {
+			return false
+		}
+		seen["enum:"+sn] = true
+		for _, v := range ed.Variants {
+			if v.HasType && c.typeContainsCap(v.Type, seen) {
 				return true
 			}
 		}
@@ -160,6 +187,222 @@ func (c *Checker) checkClosureNotLocked(vi *varInfo, varName string, sp Span) *D
 	return nil
 }
 
+// inferExprTypeBestEffort resolves the TypeRef of an expression using localTypes,
+// already-computed c.exprTypes, and AST structure (structs, refs, fields, indices, calls).
+func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef) (TypeRef, bool) {
+	if e == nil {
+		return TypeRef{}, false
+	}
+	if c.exprTypes != nil {
+		if ty, ok := c.exprTypes[e]; ok && ty.Name != "" {
+			return ty, true
+		}
+	}
+	switch ex := e.(type) {
+	case *FnLitExpr:
+		return TypeRef{Name: "Func", Span: ex.Span}, true
+	case *StructLitExpr:
+		return TypeRef{Name: ex.TypeName, Span: ex.Span}, true
+	case *IdentExpr:
+		if ty, ok := localTypes[ex.Name]; ok {
+			return ty, true
+		}
+	case *FieldExpr:
+		if baseTy, ok := c.inferExprTypeBestEffort(ex.X, localTypes); ok {
+			sn := baseTy.Name
+			if sn == "Ref" {
+				sn = baseTy.DType
+			}
+			if sd, ok2 := c.structs[sn]; ok2 {
+				for _, fld := range sd.Fields {
+					if fld.Name == ex.Field {
+						return fld.Type, true
+					}
+				}
+			}
+		}
+	case *IndexExpr:
+		var baseTy TypeRef
+		var ok bool
+		if ex.BaseExpr != nil {
+			baseTy, ok = c.inferExprTypeBestEffort(ex.BaseExpr, localTypes)
+		} else {
+			baseTy, ok = localTypes[ex.Base]
+		}
+		if ok {
+			if baseTy.Name == "Slice" {
+				return c.elemTypeFromKey(baseTy.DType, ex.Span), true
+			}
+			if baseTy.Name == "Map" {
+				return c.mapValType(baseTy.DType, ex.Span), true
+			}
+		}
+	case *CallExpr:
+		if ex.Callee == "new" && len(ex.Args) == 1 {
+			if argTy, ok := c.inferExprTypeBestEffort(ex.Args[0].Expr, localTypes); ok && argTy.Name != "" {
+				return TypeRef{Name: "Ref", DType: argTy.Name, Span: ex.Span}, true
+			}
+		}
+		if strings.HasPrefix(ex.Callee, "make_slice_") {
+			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_map:") {
+			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_chan:") {
+			return TypeRef{Name: "Chan", DType: strings.TrimPrefix(ex.Callee, "make_chan:"), Span: ex.Span}, true
+		}
+		if strings.HasPrefix(ex.Callee, "make_mutex:") {
+			return TypeRef{Name: "Mutex", DType: strings.TrimPrefix(ex.Callee, "make_mutex:"), Span: ex.Span}, true
+		}
+		if c.resolvedCalls != nil {
+			if rc, ok := c.resolvedCalls[ex]; ok && rc != nil {
+				return rc.RetType, true
+			}
+		}
+		if callee, ok := c.funcs[ex.Callee]; ok {
+			return callee.RetType, true
+		}
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			recv := ex.Callee[:dot]
+			meth := ex.Callee[dot+1:]
+			if rty, ok2 := localTypes[recv]; ok2 {
+				if isCapType(rty.Name) {
+					if spec, ok3 := capMethodLookup(rty.Name, meth, ex.Span); ok3 {
+						return spec.ret, true
+					}
+				}
+				if mfn := c.resolveMethodByRecvType(rty, meth); mfn != nil {
+					return mfn.RetType, true
+				}
+			}
+		}
+	}
+	return TypeRef{}, false
+}
+
+func (c *Checker) resolveMethodByRecvType(rty TypeRef, meth string) *FnDecl {
+	target := rty.Name + "." + meth
+	if rty.Name == "Ref" {
+		target = "Ref_" + rty.DType + "." + meth
+	}
+	if mfn, ok := c.funcs[target]; ok {
+		return mfn
+	}
+	if rty.Name == "Ref" {
+		if mfn, ok := c.funcs[rty.DType+"."+meth]; ok {
+			return mfn
+		}
+	}
+	suffix := "." + target
+	for fnName, cand := range c.funcs {
+		if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
+			return cand
+		}
+	}
+	if rty.Name == "Ref" {
+		suffix2 := "." + rty.DType + "." + meth
+		for fnName, cand := range c.funcs {
+			if cand.Recv != nil && strings.HasSuffix(fnName, suffix2) {
+				return cand
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
+	localTypes := map[string]TypeRef{}
+	if fn.Recv != nil {
+		localTypes[fn.Recv.Name] = fn.Recv.Type
+	}
+	for _, p := range fn.Params {
+		localTypes[p.Name] = p.Type
+	}
+	var scanDecls func([]Stmt)
+	scanDecls = func(stmts []Stmt) {
+		for _, st := range stmts {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Type != nil {
+					localTypes[s.Name] = *s.Type
+				} else if ty, ok := c.inferExprTypeBestEffort(s.Init, localTypes); ok {
+					localTypes[s.Name] = ty
+				}
+			case *MultiVarDeclStmt:
+				if ce, ok := s.Init.(*CallExpr); ok {
+					var rets []TypeRef
+					if c.resolvedCalls != nil && c.resolvedCalls[ce] != nil {
+						rets = c.resolvedCalls[ce].RetTypes
+					} else if callee, ok2 := c.funcs[ce.Callee]; ok2 {
+						rets = callee.RetTypes
+					} else if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
+						if rty, ok2 := localTypes[ce.Callee[:dot]]; ok2 {
+							if mfn := c.resolveMethodByRecvType(rty, ce.Callee[dot+1:]); mfn != nil {
+								rets = mfn.RetTypes
+							}
+						}
+					} else if ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout" {
+						if len(ce.Args) >= 1 {
+							if chTy, ok2 := c.inferExprTypeBestEffort(ce.Args[0].Expr, localTypes); ok2 && chTy.Name == "Chan" {
+								rets = []TypeRef{c.elemTypeFromKey(chTy.DType, ce.Span), {Name: "bool"}}
+							}
+						}
+					}
+					for i, nm := range s.Names {
+						if i < len(rets) && nm != "_" {
+							localTypes[nm] = rets[i]
+						}
+					}
+				}
+			case *WithStmt:
+				if tty, ok := c.inferExprTypeBestEffort(s.Target, localTypes); ok {
+					if tty.Name == "Mutex" && tty.DType != "" {
+						localTypes[s.Name] = c.elemTypeFromKey(tty.DType, s.Span)
+					} else if tty.Name == "Ref" && tty.DType != "" {
+						localTypes[s.Name] = TypeRef{Name: tty.DType, Span: s.Span}
+					} else {
+						localTypes[s.Name] = tty
+					}
+				}
+				scanDecls(s.Body)
+			case *IfStmt:
+				scanDecls(s.Then)
+				scanDecls(s.Else)
+			case *WhileStmt:
+				scanDecls(s.Body)
+			case *RegionStmt:
+				scanDecls(s.Body)
+			case *GhostBlockStmt:
+				scanDecls(s.Body)
+			case *MatchStmt:
+				ety, hasEty := c.inferExprTypeBestEffort(s.Expr, localTypes)
+				for _, arm := range s.Arms {
+					if arm.Binding != "" && arm.Binding != "_" && hasEty {
+						if ed, ok := c.enums[ety.Name]; ok {
+							for _, v := range ed.Variants {
+								if v.Name == arm.Variant && v.HasType {
+									localTypes[arm.Binding] = v.Type
+									break
+								}
+							}
+						}
+					}
+					scanDecls(arm.Body)
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					scanDecls(sc.Body)
+				}
+			case *DeferStmt:
+				scanDecls([]Stmt{s.Stmt})
+			}
+		}
+	}
+	scanDecls(fn.Body)
+	return localTypes
+}
+
 // checkPureTransitive verifies that a @pure/@kernel function does not directly or transitively
 // invoke any impure ambient builtin, extern "C" function, capability method, interface method,
 // or indirect function value.
@@ -171,9 +414,20 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 			return nil
 		}
 		visited[fn.Name] = true
-		localTypes := map[string]TypeRef{}
+		if fn.Recv != nil && c.typeContainsCap(fn.Recv.Type, nil) {
+			sp := fn.Recv.Span
+			if fn != root && originSpan.Line > 0 {
+				sp = originSpan
+			}
+			return &Diagnostic{
+				ErrorCode:     "E106_IMPURE_EFFECT",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("@%s function %q cannot transitively call %q accepting capability type %q", root.Attr, root.Name, fn.Name, fn.Recv.Type.Name),
+				SuggestedEdit: "remove the capability-bearing call or drop `@" + root.Attr + "`",
+			}
+		}
 		for _, p := range fn.Params {
-			localTypes[p.Name] = p.Type
 			if c.typeContainsCap(p.Type, nil) {
 				sp := p.Span
 				if fn != root && originSpan.Line > 0 {
@@ -188,48 +442,7 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 				}
 			}
 		}
-		// Collect local var types inside fn (best-effort for dot-method and indirect Func calls).
-		var scanDecls func([]Stmt)
-		scanDecls = func(stmts []Stmt) {
-			for _, st := range stmts {
-				switch s := st.(type) {
-				case *VarDeclStmt:
-					if s.Type != nil {
-						localTypes[s.Name] = *s.Type
-					} else if _, isFnLit := s.Init.(*FnLitExpr); isFnLit {
-						localTypes[s.Name] = TypeRef{Name: "Func"}
-					} else if sl, ok := s.Init.(*StructLitExpr); ok {
-						localTypes[s.Name] = TypeRef{Name: sl.TypeName}
-					} else if ce, ok := s.Init.(*CallExpr); ok {
-						if callee, ok2 := c.funcs[ce.Callee]; ok2 {
-							localTypes[s.Name] = callee.RetType
-						}
-					}
-				case *IfStmt:
-					scanDecls(s.Then)
-					scanDecls(s.Else)
-				case *WhileStmt:
-					scanDecls(s.Body)
-				case *RegionStmt:
-					scanDecls(s.Body)
-				case *GhostBlockStmt:
-					scanDecls(s.Body)
-				case *WithStmt:
-					scanDecls(s.Body)
-				case *MatchStmt:
-					for _, arm := range s.Arms {
-						scanDecls(arm.Body)
-					}
-				case *SwitchStmt:
-					for _, sc := range s.Cases {
-						scanDecls(sc.Body)
-					}
-				case *DeferStmt:
-					scanDecls([]Stmt{s.Stmt})
-				}
-			}
-		}
-		scanDecls(fn.Body)
+		localTypes := c.collectLocalTypesBestEffort(fn)
 
 		var found *Diagnostic
 		var checkBody func([]Stmt)
@@ -241,6 +454,22 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 				sp := ce.Span
 				if fn != root && originSpan.Line > 0 {
 					sp = originSpan
+				}
+				if resolved := c.resolvedCalls[ce]; resolved != nil {
+					if resolved.ExternABI != "" {
+						found = &Diagnostic{
+							ErrorCode:     "E106_IMPURE_EFFECT",
+							File:          c.file,
+							Span:          sp,
+							Message:       fmt.Sprintf("@%s function %q cannot call extern %q function %q", root.Attr, root.Name, resolved.ExternABI, resolved.Name),
+							SuggestedEdit: "move FFI calls out of `@" + root.Attr + "` functions",
+						}
+						return
+					}
+					if d := walk(resolved, sp); d != nil {
+						found = d
+					}
+					return
 				}
 				if callee, ok := c.funcs[ce.Callee]; ok {
 					if callee.ExternABI != "" {
@@ -259,6 +488,7 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 					return
 				}
 				// Check dot-calls: enum constructors, capability methods, interface methods, and struct methods.
+				// Fail closed if receiver or target method cannot be statically resolved to a pure function.
 				if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
 					recv := ce.Callee[:dot]
 					meth := ce.Callee[dot+1:]
@@ -291,29 +521,19 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 							}
 							return
 						}
-						target := rty.Name + "." + meth
-						if rty.Name == "Ref" {
-							target = "Ref_" + rty.DType + "." + meth
-						}
-						mfn, ok2 := c.funcs[target]
-						if !ok2 && rty.Name == "Ref" {
-							mfn, ok2 = c.funcs[rty.DType+"."+meth]
-						}
-						if !ok2 {
-							suffix := "." + target
-							for fnName, cand := range c.funcs {
-								if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
-									mfn = cand
-									ok2 = true
-									break
-								}
-							}
-						}
-						if ok2 {
+						if mfn := c.resolveMethodByRecvType(rty, meth); mfn != nil {
 							if d := walk(mfn, sp); d != nil {
 								found = d
 							}
+							return
 						}
+					}
+					found = &Diagnostic{
+						ErrorCode:     "E106_IMPURE_EFFECT",
+						File:          c.file,
+						Span:          sp,
+						Message:       fmt.Sprintf("@%s function %q cannot invoke unresolved method call %q (purity cannot be verified)", root.Attr, root.Name, ce.Callee),
+						SuggestedEdit: "call a statically known pure function or drop `@" + root.Attr + "`",
 					}
 					return
 				}
@@ -428,6 +648,11 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		}
 		if err := c.checkFn(fn); err != nil {
 			return err
+		}
+	}
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
 		}
 		if (fn.Attr == "pure" || fn.Attr == "kernel" || fn.Ghost) && !fn.Imported && fn.ExternABI == "" {
 			kindLbl := "@" + fn.Attr
@@ -831,49 +1056,7 @@ func collectFnLocalNames(fn *FnDecl) map[string]bool {
 }
 
 func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
-	localTypes := map[string]TypeRef{}
-	for _, p := range fn.Params {
-		localTypes[p.Name] = p.Type
-	}
-	var scanDecls func([]Stmt)
-	scanDecls = func(stmts []Stmt) {
-		for _, st := range stmts {
-			switch s := st.(type) {
-			case *VarDeclStmt:
-				if s.Type != nil {
-					localTypes[s.Name] = *s.Type
-				} else if ce, ok := s.Init.(*CallExpr); ok {
-					if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 {
-						if rty, ok2 := localTypes[ce.Callee[:dot]]; ok2 && isCapType(rty.Name) {
-							if spec, ok3 := capMethodLookup(rty.Name, ce.Callee[dot+1:], ce.Span); ok3 {
-								localTypes[s.Name] = spec.ret
-							}
-						}
-					}
-				}
-			case *IfStmt:
-				scanDecls(s.Then)
-				scanDecls(s.Else)
-			case *WhileStmt:
-				scanDecls(s.Body)
-			case *RegionStmt:
-				scanDecls(s.Body)
-			case *WithStmt:
-				scanDecls(s.Body)
-			case *MatchStmt:
-				for _, arm := range s.Arms {
-					scanDecls(arm.Body)
-				}
-			case *SwitchStmt:
-				for _, sc := range s.Cases {
-					scanDecls(sc.Body)
-				}
-			case *DeferStmt:
-				scanDecls([]Stmt{s.Stmt})
-			}
-		}
-	}
-	scanDecls(fn.Body)
+	localTypes := c.collectLocalTypesBestEffort(fn)
 	var found *Diagnostic
 	walkCalls(fn.Body, func(ce *CallExpr) {
 		if found != nil {
@@ -3585,14 +3768,54 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
-			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}, nil
+			elemKey := strings.TrimPrefix(ex.Callee, "make_slice_")
+			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if c.typeContainsCap(elemTy, nil) {
+				// Allow only empty make([]Cap, 0) since zero-length slices create no zero-initialized tickets.
+				isZeroLen := len(args) == 1
+				if isZeroLen {
+					if il, ok := args[0].Expr.(*IntLitExpr); !ok || il.Unsigned || il.Val != 0 {
+						isZeroLen = false
+					}
+				}
+				if !isZeroLen {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E107_CAPABILITY_FORGE",
+						File:          c.file,
+						Span:          ex.Span,
+						Message:       fmt.Sprintf("cannot zero-initialize slice of capability-bearing type %q via make([]%s, ...)", elemKey, elemKey),
+						SuggestedEdit: "construct an empty slice `make([]T, 0)` and push legitimately obtained capability tickets",
+					}
+				}
+			}
+			return TypeRef{Name: "Slice", DType: elemKey, Span: ex.Span}, nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_map:") {
-			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:"), Span: ex.Span}, nil
+			mapKey := strings.TrimPrefix(ex.Callee, "make_map:")
+			valTy := c.mapValType(mapKey, ex.Span)
+			if c.typeContainsCap(valTy, nil) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_FORGE",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot create Map with capability-bearing value type %q (missing-key lookups would forge zero-initialized tickets)", valTy.Name),
+					SuggestedEdit: "store capability tickets in explicit struct fields or function parameters rather than Map values",
+				}
+			}
+			return TypeRef{Name: "Map", DType: mapKey, Span: ex.Span}, nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_chan:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_chan:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if c.typeContainsCap(elemTy, nil) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_FORGE",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot create Chan of capability-bearing type %q (receiving from a closed channel would forge a zero-initialized ticket)", elemKey),
+					SuggestedEdit: "pass capability tickets directly to spawned closures or wrap in a checked option",
+				}
+			}
 			if err := c.checkSendType(elemTy, ex.Span, "Chan["+elemKey+"]"); err != nil {
 				return TypeRef{}, err
 			}
@@ -3601,6 +3824,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_mutex:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_mutex:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if len(argTypes) == 0 && c.typeContainsCap(elemTy, nil) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_FORGE",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot zero-initialize Mutex of capability-bearing type %q without an initial value", elemKey),
+					SuggestedEdit: "provide a legitimately obtained capability value to `make(Mutex[T], init)`",
+				}
+			}
 			if err := c.checkSendType(elemTy, ex.Span, "Mutex["+elemKey+"]"); err != nil {
 				return TypeRef{}, err
 			}

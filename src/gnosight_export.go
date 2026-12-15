@@ -93,12 +93,17 @@ type GnoSightExportOpts struct {
 // enforcing Radical Honesty (auto-downgrading excerpt/unknown/pending/unsafe/dropped certs to PARTIAL).
 func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) {
 	// 1. Recompute canonical cert_hash & status (including TrustSummary & ProverInfo) to reject any tampered certificate.
+	if strings.TrimSpace(c.FileHash) == "" {
+		return nil, fmt.Errorf("E304_CERT_INVALID: certificate file_hash is empty (refusing to export unbound cert)")
+	}
 	expected := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
 	if c.Prover != proverID || c.CertHash == "" || c.CertHash != expected.CertHash || c.Status != expected.Status {
 		return nil, fmt.Errorf("E304_CERT_INVALID: certificate hash/status/prover mismatch (refusing to export tampered cert)")
 	}
 
 	// 2. Verify cryptographic Ed25519 signature when signed or when --pubkey is required.
+	// Only mark attestation.verified = true when verified against an explicit caller-trusted --pubkey;
+	// self-signed signatures are still cryptographically checked (rejecting corruption), but never marked trusted.
 	sigVerified := false
 	if opts.PubKeyPath != "" {
 		pk, err := loadEd25519PublicKey(opts.PubKeyPath)
@@ -117,7 +122,6 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 		if err := verifyCertSignature(c, ed25519.PublicKey(rawPub)); err != nil {
 			return nil, err
 		}
-		sigVerified = true
 	}
 
 	scope := strings.TrimSpace(opts.Scope)
@@ -242,13 +246,39 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 				proverArgs = append(proverArgs, "--viper", "--viper-backend="+bName)
 			}
 			primaryBackend = vb
+			if !vi.CheckOverflow {
+				proverArgs = append(proverArgs, "--no-overflow")
+				notCovSet["viper:no_overflow"] = true
+			}
 			if vi.Vacuity {
 				vac.Contracts = "PASS"
 				vac.Bodies = "PASS"
+			} else {
+				proverArgs = append(proverArgs, "--no-vacuity")
+				notCovSet["viper:no_vacuity"] = true
 			}
-			// Any function verified by Viper is no longer merely runtime-checked.
+			if !vi.StrictAI {
+				proverArgs = append(proverArgs, "--no-strict-ai")
+				notCovSet["viper:no_strict_ai"] = true
+			}
+			// Any function verified by Viper is no longer merely runtime-checked;
+			// conversely, any non-main package function NOT in vi.VerifiedFns was skipped (e.g. --viper-fn).
+			vfnSet := make(map[string]bool, len(vi.VerifiedFns))
 			for _, fn := range vi.VerifiedFns {
+				vfnSet[fn] = true
 				delete(notCovSet, "runtime_checked:"+fn)
+			}
+			if c.TrustSummary != nil {
+				for _, fn := range c.TrustSummary.ProvenFns {
+					if fn != "main" && !vfnSet[fn] {
+						notCovSet["viper_unverified:"+fn] = true
+					}
+				}
+				for _, fn := range c.TrustSummary.RuntimeCheckedFns {
+					if fn != "main" && !vfnSet[fn] {
+						notCovSet["viper_unverified:"+fn] = true
+					}
+				}
 			}
 		}
 	}
@@ -334,9 +364,9 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 			Vacuity:        vac,
 		},
 		Attestation: &GnoSightAttestation{
-			CertHash:      c.CertHash,
-			SignerPubKey:  c.SignerPubKey,
-			Signature:     c.Signature,
+			CertHash:     c.CertHash,
+			SignerPubKey: c.SignerPubKey,
+			Signature:    c.Signature,
 			SignedPayload: func() string {
 				if sigVerified {
 					return string(certSignPayload(c))

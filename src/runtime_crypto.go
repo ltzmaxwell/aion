@@ -278,7 +278,8 @@ static AionStr aion_ed25519_sign(AionStr seed_hex, AionStr msg) {
     aion_ed_pack(pk, p);
 
     size_t mlen = (size_t)msg.len;
-    uint8_t* buf = (uint8_t*)malloc(mlen + 64);
+    aion_mem_track_add((int64_t)(mlen + 64));
+    uint8_t* buf = (uint8_t*)aion_xmalloc(mlen + 64);
     memcpy(buf, d + 32, 32);
     if (mlen > 0) memcpy(buf + 32, msg.data, mlen);
     aion_sha512(r, buf, mlen + 32);
@@ -291,6 +292,7 @@ static AionStr aion_ed25519_sign(AionStr seed_hex, AionStr msg) {
     if (mlen > 0) memcpy(buf + 64, msg.data, mlen);
     aion_sha512(h, buf, mlen + 64);
     aion_reduce(h);
+    aion_mem_track_sub((int64_t)(mlen + 64));
     free(buf);
 
     int64_t x[64] = {0};
@@ -320,12 +322,14 @@ static int64_t aion_ed25519_verify(AionStr pub_hex, AionStr msg, AionStr sig_hex
     if (aion_ed_unpackneg(q, pk) != 0) return 0;
 
     size_t mlen = (size_t)msg.len;
-    uint8_t* buf = (uint8_t*)malloc(mlen + 64);
+    aion_mem_track_add((int64_t)(mlen + 64));
+    uint8_t* buf = (uint8_t*)aion_xmalloc(mlen + 64);
     memcpy(buf, sig, 32);
     memcpy(buf + 32, pk, 32);
     if (mlen > 0) memcpy(buf + 64, msg.data, mlen);
     aion_sha512(h, buf, mlen + 64);
     aion_reduce(h);
+    aion_mem_track_sub((int64_t)(mlen + 64));
     free(buf);
 
     aion_ed_scalarmult(p, q, h);

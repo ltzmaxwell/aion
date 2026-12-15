@@ -201,9 +201,29 @@ func buildCertFull(fileHash, pkg string, deps []Dep, obs []Obligation, trust *Tr
 	} else if hasTier2Pending {
 		c.Status = "tier2_pending"
 	}
-	body, _ := json.Marshal(c)
+	cCanon := normalizeCertForHash(c)
+	body, _ := json.Marshal(cCanon)
 	ch := sha256.Sum256(body)
 	c.CertHash = "sha256:" + hex.EncodeToString(ch[:])
+	return c
+}
+
+// normalizeCertForHash strips host-specific filesystem paths (such as Z3Path) and signature
+// envelope fields so CertHash is deterministic and portable across macOS and Linux hosts.
+func normalizeCertForHash(c Cert) Cert {
+	c.CertHash = ""
+	c.SignerPubKey = ""
+	c.Signature = ""
+	if c.ProverInfo != nil {
+		pi := *c.ProverInfo
+		pi.Z3Path = ""
+		if pi.Viper != nil {
+			vi := *pi.Viper
+			vi.Z3Path = ""
+			pi.Viper = &vi
+		}
+		c.ProverInfo = &pi
+	}
 	return c
 }
 
@@ -426,6 +446,9 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		gv := got.ProverInfo.Viper
 		runCfg := vpCfg
 		if !vpCfg.Enabled {
+			if !gv.CheckOverflow || !gv.Vacuity || !gv.StrictAI {
+				return fmt.Errorf("E304_CERT_INVALID: viper certificate disables required verification checks (check_overflow=%v vacuity=%v strict_ai=%v)", gv.CheckOverflow, gv.Vacuity, gv.StrictAI)
+			}
 			runCfg = defaultViperConfig()
 			runCfg.CheckOverflow = gv.CheckOverflow
 			runCfg.Vacuity = gv.Vacuity
@@ -445,12 +468,6 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 				runCfg.Backend = gv.Backend
 			}
 		}
-		if len(runCfg.OnlyFns) == 0 && len(gv.VerifiedFns) > 0 {
-			runCfg.OnlyFns = map[string]bool{}
-			for _, fn := range gv.VerifiedFns {
-				runCfg.OnlyFns[fn] = true
-			}
-		}
 		vpObs, vpInfo, _, vpDiag := runViperVerify(u.File, runCfg)
 		if vpDiag != nil {
 			return fmt.Errorf("%s: %s", vpDiag.ErrorCode, vpDiag.Message)
@@ -460,6 +477,9 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		}
 		merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
 		want := certForWithTier2(u, merged, nil, vpInfo)
+		if got.Package != want.Package {
+			return fmt.Errorf("E304_CERT_INVALID: viper certificate package %q does not match source package %q", got.Package, want.Package)
+		}
 		if !jsonEqual(got.TrustSummary, want.TrustSummary) {
 			return fmt.Errorf("E304_CERT_INVALID: viper certificate trust_summary does not match re-verification")
 		}
@@ -473,7 +493,9 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		if gv.Available != vpInfo.Available || gv.Backend != vpInfo.Backend || gv.Verdict != vpInfo.Verdict ||
 			gv.CheckOverflow != vpInfo.CheckOverflow || gv.Vacuity != vpInfo.Vacuity ||
 			gv.StrictAI != vpInfo.StrictAI || gv.AutoFold != vpInfo.AutoFold ||
-			gv.Dropped != vpInfo.Dropped || !jsonEqual(gv.Mutation, vpInfo.Mutation) ||
+			gv.Dropped != vpInfo.Dropped || gv.Covered != vpInfo.Covered ||
+			gv.VprLines != vpInfo.VprLines || gv.ImageOrJar != vpInfo.ImageOrJar ||
+			!jsonEqual(gv.Lean, vpInfo.Lean) || !jsonEqual(gv.Mutation, vpInfo.Mutation) ||
 			len(gv.VerifiedFns) != len(vpInfo.VerifiedFns) {
 			return fmt.Errorf("E304_CERT_INVALID: viper certificate metadata does not match re-verification")
 		}
@@ -500,6 +522,9 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		gg := got.ProverInfo.Gnoprove
 		runCfg := gpCfg
 		if !gpCfg.Enabled {
+			if !gg.CheckOverflow || !gg.Vacuity || !gg.StrictAI {
+				return fmt.Errorf("E304_CERT_INVALID: gnoprove certificate disables required verification checks (check_overflow=%v vacuity=%v strict_ai=%v)", gg.CheckOverflow, gg.Vacuity, gg.StrictAI)
+			}
 			runCfg = GnoproveConfig{
 				Backend:       "silicon",
 				CheckOverflow: gg.CheckOverflow,
@@ -515,12 +540,6 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		} else if gg.Backend != "" {
 			runCfg.Backend = gg.Backend
 		}
-		if len(runCfg.OnlyFns) == 0 && len(gg.VerifiedFns) > 0 {
-			runCfg.OnlyFns = map[string]bool{}
-			for _, fn := range gg.VerifiedFns {
-				runCfg.OnlyFns[fn] = true
-			}
-		}
 		gpObs, gpInfo, gpDiag := runGnoproveVerify(u.File, runCfg)
 		if gpDiag != nil {
 			return fmt.Errorf("%s: %s", gpDiag.ErrorCode, gpDiag.Message)
@@ -530,7 +549,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		}
 		merged := applyTier2Discharge(obs, gpInfo.VerifiedFns, "gnoprove-"+gpInfo.Backend, gpObs)
 		want := certForWithGnoprove(u, merged, gpInfo)
-		if !jsonEqual(got.TrustSummary, want.TrustSummary) || !jsonEqual(got.Obligations, want.Obligations) || !jsonEqual(gg, gpInfo) {
+		if got.Package != want.Package || !jsonEqual(got.TrustSummary, want.TrustSummary) || !jsonEqual(got.Obligations, want.Obligations) || !jsonEqual(gg, gpInfo) {
 			return fmt.Errorf("E304_CERT_INVALID: gnoprove certificate obligations/metadata do not match re-verified obligations")
 		}
 		if got.Status != "proven" {
@@ -539,13 +558,12 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		return nil
 	}
 
-	// Pure Tier-1 certificate exact verification (ignore signature envelope fields already verified above)
+	// Pure Tier-1 certificate exact verification (ignore signature envelope and host-local Z3Path)
 	want := certFor(u, obs)
-	gotUnsigned := got
-	gotUnsigned.SignerPubKey = ""
-	gotUnsigned.Signature = ""
-	a, _ := json.Marshal(gotUnsigned)
-	b, _ := json.Marshal(want)
+	gotNorm := normalizeCertForHash(got)
+	wantNorm := normalizeCertForHash(want)
+	a, _ := json.Marshal(gotNorm)
+	b, _ := json.Marshal(wantNorm)
 	if !bytes.Equal(a, b) {
 		return fmt.Errorf("E304_CERT_INVALID: certificate does not match re-checked obligations")
 	}

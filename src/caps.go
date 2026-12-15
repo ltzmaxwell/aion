@@ -281,21 +281,21 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			return fmt.Sprintf("aion_cap_os_exec(%s)", recvC), "cap:Exec"
 		case "env":
 			k, _ := argv(0)
-			return g.hoistTemp(fmt.Sprintf("aion_env_get(%s)", k), "str"), "str"
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_os(%s), aion_env_get(%s))", recvC, k), "str"), "str"
 		case "has_env":
 			k, _ := argv(0)
-			return fmt.Sprintf("aion_env_has(%s)", k), "bool"
+			return fmt.Sprintf("(aion_cap_check_os(%s), aion_env_has(%s))", recvC, k), "bool"
 		case "args":
 			return g.hoistTemp(fmt.Sprintf("aion_cap_os_args(%s)", recvC), "slice:str"), "slice:str"
 		case "temp_dir":
 			return g.hoistTemp(fmt.Sprintf("aion_cap_os_temp_dir(%s)", recvC), "str"), "str"
 		case "csprng_bytes":
 			nc, nt := argv(0)
-			return g.hoistTemp(fmt.Sprintf("aion_csprng_bytes(%s)", g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_os(%s), aion_csprng_bytes(%s))", recvC, g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
 		case "trap_shutdown":
-			return "aion_sig_trap_shutdown()", "i64"
+			return fmt.Sprintf("(aion_cap_check_os(%s), aion_sig_trap_shutdown())", recvC), "i64"
 		case "shutdown_requested":
-			return "aion_sig_shutdown_requested()", "i64"
+			return fmt.Sprintf("(aion_cap_check_os(%s), aion_sig_shutdown_requested())", recvC), "i64"
 		}
 	case "Dir":
 		switch methName {
@@ -400,72 +400,72 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		switch methName {
 		case "listen":
 			pc, pt := argv(0)
-			return fmt.Sprintf("aion_tcp_listen(%s)", g.val(pc, pt, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_listen(%s))", recvC, g.val(pc, pt, "i64")), "i64"
 		case "connect":
 			hc, _ := argv(0)
 			pc, pt := argv(1)
-			return fmt.Sprintf("aion_tcp_connect(%s, %s)", hc, g.val(pc, pt, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_connect(%s, %s))", recvC, hc, g.val(pc, pt, "i64")), "i64"
 		case "accept_timeout":
 			fc, ft := argv(0)
 			mc, mt := argv(1)
-			return fmt.Sprintf("aion_tcp_accept_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_accept_timeout(%s, %s))", recvC, g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
 		case "read":
 			fc, ft := argv(0)
 			nc, nt := argv(1)
-			return g.hoistTemp(fmt.Sprintf("aion_tcp_read(%s, %s)", g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "str"), "str"
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_read(%s, %s))", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "str"), "str"
 		case "write":
 			fc, ft := argv(0)
 			sc, _ := argv(1)
-			return fmt.Sprintf("aion_tcp_write(%s, %s)", g.val(fc, ft, "i64"), sc), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_write(%s, %s))", recvC, g.val(fc, ft, "i64"), sc), "i64"
 		case "read_bytes":
 			fc, ft := argv(0)
 			nc, nt := argv(1)
-			return g.hoistTemp(fmt.Sprintf("aion_tcp_read_bytes(%s, %s)", g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_read_bytes(%s, %s))", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64")), "slice:u8"), "slice:u8"
 		case "write_bytes":
 			fc, ft := argv(0)
 			dc, _ := argv(1)
-			return fmt.Sprintf("aion_tcp_write_bytes(%s, %s)", g.val(fc, ft, "i64"), dc), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_write_bytes(%s, %s))", recvC, g.val(fc, ft, "i64"), dc), "i64"
 		case "set_timeout":
 			fc, ft := argv(0)
 			mc, mt := argv(1)
-			return fmt.Sprintf("aion_tcp_set_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_set_timeout(%s, %s))", recvC, g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
 		case "close":
 			fc, ft := argv(0)
-			return fmt.Sprintf("aion_tcp_close(%s)", g.val(fc, ft, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_close(%s))", recvC, g.val(fc, ft, "i64")), "i64"
 		case "port":
 			fc, ft := argv(0)
-			return fmt.Sprintf("aion_tcp_port(%s)", g.val(fc, ft, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_tcp_port(%s))", recvC, g.val(fc, ft, "i64")), "i64"
 		case "lookup_host":
 			hc, _ := argv(0)
-			return g.hoistTemp(fmt.Sprintf("aion_net_lookup_host(%s)", hc), "slice:str"), "slice:str"
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_net_lookup_host(%s))", recvC, hc), "slice:str"), "slice:str"
 		case "udp_bind":
 			pc, pt := argv(0)
-			return fmt.Sprintf("aion_udp_bind(%s)", g.val(pc, pt, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_udp_bind(%s))", recvC, g.val(pc, pt, "i64")), "i64"
 		case "udp_send_to":
 			fc, ft := argv(0)
 			hc, _ := argv(1)
 			pc, pt := argv(2)
 			dc, _ := argv(3)
-			return fmt.Sprintf("aion_udp_send_to(%s, %s, %s, %s)", g.val(fc, ft, "i64"), hc, g.val(pc, pt, "i64"), dc), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_udp_send_to(%s, %s, %s, %s))", recvC, g.val(fc, ft, "i64"), hc, g.val(pc, pt, "i64"), dc), "i64"
 		case "udp_recv_from":
 			fc, ft := argv(0)
 			nc, nt := argv(1)
 			mc, mt := argv(2)
-			return g.hoistTemp(fmt.Sprintf("aion_udp_recv_from(%s, %s, %s)", g.val(fc, ft, "i64"), g.val(nc, nt, "i64"), g.val(mc, mt, "i64")), "slice:str"), "slice:str"
+			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_udp_recv_from(%s, %s, %s))", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64"), g.val(mc, mt, "i64")), "slice:str"), "slice:str"
 		case "unix_listen":
 			pc, _ := argv(0)
-			return fmt.Sprintf("aion_unix_listen(%s)", pc), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_listen(%s))", recvC, pc), "i64"
 		case "unix_connect":
 			pc, _ := argv(0)
-			return fmt.Sprintf("aion_unix_connect(%s)", pc), "i64"
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_connect(%s))", recvC, pc), "i64"
 		}
 	case "Clock":
 		switch methName {
 		case "now_ms":
-			return "aion_time_ms()", "i64"
+			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_time_ms())", recvC), "i64"
 		case "sleep_ms":
 			mc, mt := argv(0)
-			return fmt.Sprintf("aion_sleep_ms(%s)", g.val(mc, mt, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_sleep_ms(%s))", recvC, g.val(mc, mt, "i64")), "i64"
 		}
 	case "Rand":
 		switch methName {
@@ -482,25 +482,25 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			fc, ft := argv(0)
 			g.tempSeq++
 			tmp := fmt.Sprintf("_thr_%d", g.tempSeq)
-			fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(ft), tmp, fc)
+			fmt.Fprintf(&g.stmtPre, "aion_cap_check_spawn(%s);\n%s %s = %s;\n", recvC, cType(ft), tmp, fc)
 			return fmt.Sprintf("aion_thread_spawn(%s.fn, %s.env, %s.inc, %s.dec)", tmp, tmp, tmp, tmp), "i64"
 		case "join":
 			hc, ht := argv(0)
-			return fmt.Sprintf("aion_thread_join(%s)", g.val(hc, ht, "i64")), "i64"
+			return fmt.Sprintf("(aion_cap_check_spawn(%s), aion_thread_join(%s))", recvC, g.val(hc, ht, "i64")), "i64"
 		}
 	case "IO":
 		switch methName {
 		case "println":
 			sc, _ := argv(0)
-			return fmt.Sprintf("aion_cap_io_println(%s)", sc), "i64"
+			return fmt.Sprintf("(aion_cap_check_io(%s), aion_cap_io_println(%s))", recvC, sc), "i64"
 		case "print":
 			sc, _ := argv(0)
-			return fmt.Sprintf("aion_print_str((%s).data)", sc), "i64"
+			return fmt.Sprintf("(aion_cap_check_io(%s), aion_print_str((%s).data))", recvC, sc), "i64"
 		case "args_len":
-			return "aion_args_len()", "i64"
+			return fmt.Sprintf("(aion_cap_check_io(%s), aion_args_len())", recvC), "i64"
 		case "args_get":
 			ic, it := argv(0)
-			return fmt.Sprintf("aion_str_lit(aion_args_get(%s))", g.val(ic, it, "i64")), "str"
+			return fmt.Sprintf("(aion_cap_check_io(%s), aion_str_lit(aion_args_get(%s)))", recvC, g.val(ic, it, "i64")), "str"
 		}
 	case "GPU":
 		switch methName {
@@ -602,6 +602,26 @@ typedef struct { int64_t _token; } AionCapExec;
 
 static uint64_t aion_dir_id_seq = 0;
 
+static inline void aion_cap_check_token(int64_t tok, const char* name) {
+    if (tok != 1) aion_fail(name);
+}
+
+static inline void aion_cap_check_os(AionCapOS o) {
+    aion_cap_check_token(o._token, "capability violation: uninitialized OS ticket");
+}
+static inline void aion_cap_check_net(AionCapNet n) {
+    aion_cap_check_token(n._token, "capability violation: uninitialized Net ticket");
+}
+static inline void aion_cap_check_clock(AionCapClock c) {
+    aion_cap_check_token(c._token, "capability violation: uninitialized Clock ticket");
+}
+static inline void aion_cap_check_spawn(AionCapSpawn s) {
+    aion_cap_check_token(s._token, "capability violation: uninitialized Spawn ticket");
+}
+static inline void aion_cap_check_io(AionCapIO io) {
+    aion_cap_check_token(io._token, "capability violation: uninitialized IO ticket");
+}
+
 static inline void aion_cap_dir_check(AionCapDir d) {
     if (d == NULL || d->dir_id == 0) {
         aion_fail("capability violation: uninitialized Dir ticket");
@@ -635,10 +655,6 @@ static inline void aion_cap_rand_dec(AionCapRand r) {
     if (r != NULL && aion_rc_dec_check(r)) {
         aion_rc_free_header(r);
     }
-}
-
-static inline void aion_cap_check_token(int64_t tok, const char* name) {
-    if (tok != 1) aion_fail(name);
 }
 
 static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel);
@@ -1462,9 +1478,17 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     }
 
     size_t out_cap = 1024, out_len = 0;
-    char* out_buf = (char*)malloc(out_cap);
     size_t err_cap = 1024, err_len = 0;
-    char* err_buf = (char*)malloc(err_cap);
+#ifdef AION_MAX_MEM_BYTES
+    if (aion_live_bytes + (int64_t)(out_cap + err_cap) > AION_MAX_MEM_BYTES) {
+        close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
+        kill(pid, SIGKILL);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+    }
+#endif
+    aion_mem_track_add((int64_t)(out_cap + err_cap));
+    char* out_buf = (char*)aion_xmalloc(out_cap);
+    char* err_buf = (char*)aion_xmalloc(err_cap);
 
     int out_open = 1, err_open = 1;
     while (out_open || err_open) {
@@ -1479,12 +1503,44 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
             break;
         }
         if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-            if (out_len + 4096 > out_cap) { out_cap *= 2; out_buf = (char*)realloc(out_buf, out_cap); }
+            if (out_len + 4096 > out_cap) {
+                size_t new_cap = out_cap;
+                while (out_len + 4096 > new_cap) {
+                    if (new_cap > SIZE_MAX / 2) aion_fail("exec stdout buffer overflow");
+                    new_cap *= 2;
+                }
+#ifdef AION_MAX_MEM_BYTES
+                if (aion_live_bytes + (int64_t)(new_cap - out_cap) > AION_MAX_MEM_BYTES) {
+                    close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
+                    kill(pid, SIGKILL);
+                    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+                }
+#endif
+                aion_mem_track_add((int64_t)(new_cap - out_cap));
+                out_buf = (char*)aion_xrealloc(out_buf, new_cap);
+                out_cap = new_cap;
+            }
             ssize_t n = read(out_pipe[0], out_buf + out_len, out_cap - out_len);
             if (n > 0) out_len += (size_t)n; else out_open = 0;
         }
         if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-            if (err_len + 4096 > err_cap) { err_cap *= 2; err_buf = (char*)realloc(err_buf, err_cap); }
+            if (err_len + 4096 > err_cap) {
+                size_t new_cap = err_cap;
+                while (err_len + 4096 > new_cap) {
+                    if (new_cap > SIZE_MAX / 2) aion_fail("exec stderr buffer overflow");
+                    new_cap *= 2;
+                }
+#ifdef AION_MAX_MEM_BYTES
+                if (aion_live_bytes + (int64_t)(new_cap - err_cap) > AION_MAX_MEM_BYTES) {
+                    close(out_pipe[0]); close(err_pipe[0]); close(exec_err_pipe[0]);
+                    kill(pid, SIGKILL);
+                    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+                }
+#endif
+                aion_mem_track_add((int64_t)(new_cap - err_cap));
+                err_buf = (char*)aion_xrealloc(err_buf, new_cap);
+                err_cap = new_cap;
+            }
             ssize_t n = read(err_pipe[0], err_buf + err_len, err_cap - err_len);
             if (n > 0) err_len += (size_t)n; else err_open = 0;
         }
@@ -1504,7 +1560,11 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
         code = -1;
         const char* em = strerror(exec_errno);
         size_t el = strlen(em);
-        err_buf = (char*)realloc(err_buf, el + 1);
+        if (el + 1 > err_cap) {
+            aion_mem_track_add((int64_t)((el + 1) - err_cap));
+            err_buf = (char*)aion_xrealloc(err_buf, el + 1);
+            err_cap = el + 1;
+        }
         memcpy(err_buf, em, el);
         err_len = el;
     } else if (WIFEXITED(status)) {
@@ -1518,6 +1578,8 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     if (out_len > 0) memcpy((char*)out_s.data, out_buf, out_len);
     AionStr err_s = aion_str_alloc((int64_t)err_len);
     if (err_len > 0) memcpy((char*)err_s.data, err_buf, err_len);
+    aion_mem_track_sub((int64_t)out_cap);
+    aion_mem_track_sub((int64_t)err_cap);
     free(out_buf);
     free(err_buf);
 
