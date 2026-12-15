@@ -87,7 +87,7 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		case "/", "%":
 			return g.elisions == nil || g.elisions.SafeDivMod[ex].state != elisionProven
 		case "<<", ">>":
-			if lit, ok := ex.Right.(*IntLitExpr); ok && lit.Val >= 0 && lit.Val < 64 {
+			if k, ok := nonNegBitMask(ex.Right); ok && k < 64 {
 				return false
 			}
 			return true
@@ -119,6 +119,12 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		}
 		if id, ok := ex.X.(*IdentExpr); ok {
 			if ty, found := g.lookupOpt(id.Name); found && (strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:")) {
+				return false
+			}
+		}
+		// Value-struct field read on a proven-safe slice index (e.g. `receipts[k].fee`) cannot trap.
+		if ix, ok := ex.X.(*IndexExpr); ok && ix.BaseExpr == nil && ix.Base != "" {
+			if ty, found := g.lookupOpt(ix.Base); found && strings.HasPrefix(ty, "slice:struct:") {
 				return false
 			}
 		}

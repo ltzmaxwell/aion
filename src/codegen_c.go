@@ -559,7 +559,7 @@ static inline void aion_trace_pop(void) {
     if (aion_trace_depth > 0) aion_trace_depth--;
 }
 
-static AION_NORETURN_COLD void aion_fail(const char* msg) {
+static void aion_fail(const char* msg) {
     fprintf(stderr, "%s\n", msg);
     if (aion_trace_depth > 0) {
         int64_t top = aion_trace_depth < 256 ? aion_trace_depth : 256;
