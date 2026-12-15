@@ -1,0 +1,10 @@
+// SPEC §9 (Phase 11): Ghost variables must not interfere with runtime control flow or values.
+package main
+
+func main() i64 {
+    ghost var secret_proof_tag i64 = 1
+    if secret_proof_tag == 1 {
+        return 1
+    }
+    return 0
+}

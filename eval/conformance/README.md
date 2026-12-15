@@ -14,6 +14,7 @@ This directory contains executable conformance tests mapped 1-to-1 to [`SPEC.md`
 | **§6 Capabilities, `--strict-caps`, `pure func`** | `s06_pass_caps_pure.ao` | `s06_fail_cap_forge.ao` (`E107`), `s06_fail_strict_caps_ambient.ao` (`E107`), `s06_fail_pure_impure.ao` (`E106`) | — |
 | **§7 Contracts, Prover, Certs, Proof-Opt** | `s07_pass_contracts_cert_opt.ao` | `s07_fail_precondition_static.ao` (`E301`), `s07_fail_postcondition_static.ao` (`E302` + counterexample), `s07_fail_invariant_static.ao` (`E308`) | `s07_fail_trap_runtime_contract.ao` |
 | **§8 Packages, `mut` Boundary, Dep Certs** | `s08_pass_pkg_import_and_cert.ao` (+ `E306` missing-cert check) | `s08_fail_mut_boundary.ao` (`E104`) | — |
+| **§9 Ghost/Lemmas, `@secret` Non-Interference, Contracts & Resource Invariants** | `s09_pass_ghost_lemmas.ao`, `s09_pass_secret_boundaries.ao`, `s09_pass_iface_closure_resource_inv.ao` | `s09_fail_ghost_interference.ao` (`E306`), `s09_fail_secret_direct_leak.ao` (`E109`), `s09_fail_secret_branch_leak.ao` (`E109`) | — |
 
 ## Running
 

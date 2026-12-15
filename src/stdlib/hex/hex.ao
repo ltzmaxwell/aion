@@ -3,7 +3,7 @@ package hex
 // Certified RFC 4648 hex codec with contracts directly on live length & nibble helpers.
 
 func encoded_len(n i64) i64
-    requires n >= 0
+    requires n >= 0 && n <= 4611686018427387903
     ensures result == n * 2 && result >= 0
 {
     return n * 2
@@ -45,7 +45,9 @@ func ascii_to_nibble(b u8) i64
 func encode(src []u8) str {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
-    for i < len(src) {
+    for i < len(src)
+        invariant i >= 0
+    {
         var b i64 = i64(src[i])
         var hi i64 = (b >> 4) & 15
         var lo i64 = b & 15
@@ -63,7 +65,9 @@ func decode(s str) ([]u8, bool) {
     }
     var out []u8 = make([]u8, 0)
     var i i64 = 0
-    for i < n {
+    for i < n - 1
+        invariant i >= 0 && i <= n
+    {
         var hi i64 = ascii_to_nibble(u8(str_byte(s, i)))
         var lo i64 = ascii_to_nibble(u8(str_byte(s, i + 1)))
         if hi < 0 || lo < 0 {

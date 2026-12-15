@@ -1,0 +1,27 @@
+package vault
+
+func test_mutex_chan_and_secret_boundaries() {
+    m := new_reserve(50000, 10000, 100000)
+    after_dep := reserve_deposit(m, 15000)
+    after_wd := reserve_withdraw(m, 20000)
+    // Attempt exceeding liquid-floor must be blocked cleanly, preserving reserve >= floor.
+    after_blocked := reserve_withdraw(m, 99999)
+    var ch Chan[i64] invariant (amt) amt > 0 && amt <= 10000000 = make(Chan[i64] invariant (amt) amt > 0 && amt <= 10000000, 4)
+    _ = enqueue_order(ch, 2500)
+    got_order := dequeue_order(ch)
+    creds := new_tenant_secrets(
+        "tenant-alpha",
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "whsec-custody-vault-test-key",
+    )
+    fp := key_fingerprint(creds)
+    sig := sign_settlement_receipt(creds, "batch-1")
+    tag := masked_audit_tag(42987)
+    assert(after_dep == 65000, "deposit updates reserve")
+    assert(after_wd == 45000, "withdraw updates reserve")
+    assert(after_blocked == 45000, "floor invariant blocks overdraft")
+    assert(got_order == 2500, "channel order roundtrip")
+    assert(len(fp) == 64, "sha256 fingerprint length")
+    assert(len(sig) == 128, "ed25519 signature hex length")
+    assert(tag == 987, "declassified audit tag")
+}

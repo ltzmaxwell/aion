@@ -1,0 +1,14 @@
+package policy
+
+func test_policies_and_closures() {
+    rf := quote_retail_fee(50, 10000)
+    inf := quote_institutional_fee(25, 10000)
+    cf := apply_fee_rule(func(a i64) i64 { return a / 200 }, 10000)
+    clamped := clamp_withdrawal(250000, 100000)
+    net := net_after_fee(10000, rf)
+    assert(rf == 50, "retail 50bps fee")
+    assert(inf == 25, "institutional flat fee")
+    assert(cf == 50, "closure fee rule")
+    assert(clamped == 100000, "clamped withdrawal")
+    assert(net == 9950, "net after fee")
+}

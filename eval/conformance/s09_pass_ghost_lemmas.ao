@@ -1,0 +1,35 @@
+// SPEC §9 (Phase 11): Ghost code, pure ghost specs, lemmas, and 0-byte runtime erasure.
+package main
+
+@pure ghost func spec_double(x i64) i64 {
+    return x + x
+}
+
+lemma lemma_double_nonneg(x i64)
+    requires x >= 0 && x <= 1000
+    ensures spec_double(x) == x + x && spec_double(x) >= 0
+{
+    proof_assert(spec_double(x) == x + x)
+}
+
+func double_checked(x i64, ghost tag i64) i64
+    requires x >= 0 && x <= 1000
+    ensures result == spec_double(x)
+{
+    ghost var snap i64 = x
+    var out i64 = x + x
+    ghost {
+        lemma_double_nonneg(snap)
+        proof_assert(out == spec_double(snap) && tag == tag)
+    }
+    return out
+}
+
+func main() i64 {
+    r := double_checked(21, 777)
+    if r != 42 {
+        return 1
+    }
+    print_str("S09_GHOST_OK")
+    return 0
+}

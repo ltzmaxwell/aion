@@ -48,8 +48,10 @@ jobs:
           go test -C src -count=1 -v -run TestSandboxTask33OSConfinementAndRedTeam .
           bash scripts/demo_sandbox.sh
 
-      - name: Verify flagship AI clearing engine case study (Aion vs Go vs Rust)
-        run: bash case-studies/clearing-engine/verify.sh
+      - name: Verify flagship AI clearing engine & custody vault case studies
+        run: |
+          bash case-studies/clearing-engine/verify.sh
+          bash case-studies/custody-vault/verify.sh
 
       - name: Run 4-language benchmark smoke parity check
         run: python3 scripts/bench_compare.py --smoke
@@ -135,10 +137,13 @@ jobs:
           ./bin/aionc verify-cert --viper --viper-docker --pubkey /tmp/viper-ci/ci-signer.pub examples/41_ghost_lemmas.ao /tmp/viper-ci/ex41.cert.json
           ./bin/aionc check --strict-caps --viper --viper-docker --viper-incremental --viper-sarif /tmp/viper-ci/clearing.sarif --emit-cert /tmp/viper-ci/clearing.cert.json case-studies/clearing-engine/v2_proven_core/clearing
           ./bin/aionc verify-cert --viper --viper-docker case-studies/clearing-engine/v2_proven_core/clearing /tmp/viper-ci/clearing.cert.json
-          ./bin/aionc check --viper --viper-docker --viper-fn midpoint_in_bounds --viper-fn clamp_index src/stdlib/slices
+          bash scripts/verify_stdlib_viper.sh --viper-docker --viper-incremental
+          for pkg in ledger audit policy vault; do
+            ./bin/aionc check --strict-caps --viper --viper-docker --viper-incremental --emit-cert /tmp/viper-ci/custody_${pkg}.cert.json --sign-cert /tmp/viper-ci/ci-signer.key case-studies/custody-vault/v2_proven_core/${pkg}
+            ./bin/aionc verify-cert --viper --offline --pubkey /tmp/viper-ci/ci-signer.pub case-studies/custody-vault/v2_proven_core/${pkg} /tmp/viper-ci/custody_${pkg}.cert.json
+          done
           ./bin/aionc check --viper --viper-docker --viper-fn abs_i64 --viper-fn clamp_i64 --viper-fn gcd src/stdlib/math
           ./bin/aionc check --viper --viper-docker --viper-fn aead_valid_params --viper-fn constant_time_byte_eq src/stdlib/crypto
-          ./bin/aionc check --viper --viper-docker --viper-fn valid_rune --viper-fn first_byte_width src/stdlib/utf8
           ./bin/aionc check --viper --viper-docker --viper-fn days_in_month --viper-fn floor_div src/stdlib/time
           ./bin/aionc viper-warm-stop || true
 

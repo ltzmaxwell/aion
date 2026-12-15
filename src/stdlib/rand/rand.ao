@@ -74,7 +74,11 @@ func (r mut Rng) int_range(lo i64, hi i64) i64 {
     if hi <= lo {
         return lo
     }
-    return lo + r.int_n(hi - lo)
+    var span i64 = wrap_sub(hi, lo)
+    if span <= 0 {
+        return lo
+    }
+    return wrap_add(lo, r.int_n(span))
 }
 
 func (r mut Rng) next_bool() bool {
@@ -87,13 +91,22 @@ func (r mut Rng) next_f64() f64 {
     return f64(u) / 9007199254740992.0
 }
 
-func (r mut Rng) bytes(n i64) []u8 {
+func (r mut Rng) bytes(n i64) []u8
+    ensures n <= 0 || len(result) == n
+{
     var out []u8 = make([]u8, 0)
+    if n <= 0 {
+        return out
+    }
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
         var w u64 = r.next_u64()
         var k i64 = 0
-        for k < 8 && i < n {
+        for k < 8 && i < n
+            invariant k >= 0 && k <= 8 && i >= 0 && i <= n && len(out) == i
+        {
             push(mut out, u8((w >> u64(k * 8)) & u64(0xFF)))
             k++
             i++
@@ -105,7 +118,9 @@ func (r mut Rng) bytes(n i64) []u8 {
 func format_uuid_v4(raw []u8) str {
     var b []u8 = make([]u8, 0)
     var i i64 = 0
-    for i < 16 {
+    for i < 16
+        invariant i >= 0 && i <= 16 && len(b) == i
+    {
         if i < len(raw) {
             push(mut b, raw[i])
         } else {
@@ -118,7 +133,9 @@ func format_uuid_v4(raw []u8) str {
     b[8] = u8((i64(b[8]) & 0x3F) | 0x80)
     var out []u8 = make([]u8, 0)
     i = 0
-    for i < 16 {
+    for i < 16
+        invariant i >= 0 && i <= 16 && len(b) == 16
+    {
         if i == 4 || i == 6 || i == 8 || i == 10 {
             push(mut out, u8(45)) // '-'
         }
@@ -179,13 +196,22 @@ func f64_cap(r Rand) f64 {
     return f64(v) / 9007199254740992.0
 }
 
-func bytes_cap(r Rand, n i64) []u8 {
+func bytes_cap(r Rand, n i64) []u8
+    ensures n <= 0 || len(result) == n
+{
     var out []u8 = make([]u8, 0)
+    if n <= 0 {
+        return out
+    }
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && i <= n && len(out) == i
+    {
         var w i64 = r.next_i64()
         var k i64 = 0
-        for k < 7 && i < n {
+        for k < 7 && i < n
+            invariant k >= 0 && k <= 7 && i >= 0 && i <= n && len(out) == i
+        {
             push(mut out, u8((w >> (k * 8)) & 255))
             k++
             i++

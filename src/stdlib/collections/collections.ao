@@ -7,7 +7,7 @@ import "std/result"
 // deterministic ordered set) with proven bounds and 0 Perceus RC leaks.
 
 func next_cap(cur i64) i64
-    requires cur >= 0
+    requires cur >= 0 && cur <= 4611686018427387903
     ensures result >= 4
     ensures result >= cur
 {
@@ -53,7 +53,7 @@ func heap_parent(i i64) i64
 // --- Deque[T]: O(1) amortized circular ring buffer ---
 
 type Deque[T] struct {
-    buf  []T
+    buf []T
     head i64
     size i64
 }
@@ -170,7 +170,7 @@ func (d mut Deque[T]) clear() {
 
 type Heap[T] struct {
     items []T
-    less  func(T, T) bool
+    less func(T, T) bool
 }
 
 func heap_new[T](less func(T, T) bool) Heap[T] {

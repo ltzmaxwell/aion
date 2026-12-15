@@ -1,0 +1,96 @@
+package policy
+
+// Behavioral subtyping contract (Liskov refinement verified by Viper __iface_refines_*).
+type TransferPolicy interface {
+    fee(amount i64) i64
+        requires amount > 0 && amount <= 100000000
+        ensures result >= 0 && result <= amount
+}
+
+type RetailPolicy struct {
+    bps i64
+} invariant (p) p.bps >= 0 && p.bps <= 250
+
+func (p RetailPolicy) fee(amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0 && result <= amount
+{
+    if p.bps < 0 || p.bps > 250 {
+        return 0
+    }
+    return amount * p.bps / 10000
+}
+
+type InstitutionalPolicy struct {
+    flat_fee i64
+} invariant (p) p.flat_fee >= 0 && p.flat_fee <= 500
+
+func (p InstitutionalPolicy) fee(amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0 && result <= amount
+{
+    if p.flat_fee < 0 {
+        return 0
+    }
+    if p.flat_fee > amount {
+        return amount
+    }
+    return p.flat_fee
+}
+
+func quote_policy_fee(p TransferPolicy, amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0 && result <= amount
+{
+    return p.fee(amount)
+}
+
+func quote_retail_fee(bps i64, amount i64) i64
+    requires bps >= 0 && bps <= 250
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0 && result <= amount
+{
+    var p TransferPolicy = RetailPolicy{bps: bps}
+    return quote_policy_fee(p, amount)
+}
+
+func quote_institutional_fee(flat_fee i64, amount i64) i64
+    requires flat_fee >= 0 && flat_fee <= 500
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0 && result <= amount
+{
+    var p TransferPolicy = InstitutionalPolicy{flat_fee: flat_fee}
+    return quote_policy_fee(p, amount)
+}
+
+// Higher-order closure contract verified via Viper __closure_refines_*.
+func apply_fee_rule(f func(amt i64) i64 requires amt > 0 && amt <= 100000000 ensures result >= 0 && result <= amt, amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0 && result <= amount
+{
+    return f(amount)
+}
+
+// Pure arithmetic custody risk kernels (exported via --export-smt2 for standalone stock z3
+// `unsat` verification and via --export-lean for Lean 4 proof skeletons).
+func clamp_withdrawal(requested i64, daily_limit i64) i64
+    requires daily_limit >= 0 && daily_limit <= 100000000
+    ensures result >= 0 && result <= daily_limit
+{
+    if requested <= 0 {
+        return 0
+    }
+    if requested > daily_limit {
+        return daily_limit
+    }
+    return requested
+}
+
+func net_after_fee(amount i64, fee_val i64) i64
+    requires amount > 0 && amount <= 100000000
+    requires fee_val >= 0 && fee_val <= amount
+    ensures result >= 0 && result <= amount
+    ensures result + fee_val == amount
+{
+    return amount - fee_val
+}

@@ -1,0 +1,66 @@
+package audit
+
+// Immutable Merkle-linked audit chain node verified with recursive
+// separation-logic predicates (RefInv_AuditEntry), unfold/fold, and sink transfer.
+type AuditEntry struct {
+    seq i64
+    amount i64
+    digest str
+    prev Ref[AuditEntry]
+} invariant (e) e.seq >= 0 && e.amount > 0 && e.amount <= 1000000000
+
+@pure ghost func chain_len(head Ref[AuditEntry]) i64
+    ensures result >= 0
+{
+    if is_nil(head) {
+        return 0
+    }
+    return 1 + chain_len(head.prev)
+}
+
+func append_entry(seq i64, amount i64, digest str, sink prev Ref[AuditEntry]) Ref[AuditEntry]
+    requires seq >= 0
+    requires amount > 0 && amount <= 1000000000
+    ensures !is_nil(result)
+    ensures result.seq == seq
+    ensures result.amount == amount
+    ensures chain_len(result) == 1 + old(chain_len(prev))
+{
+    return new(AuditEntry{seq: seq, amount: amount, digest: digest, prev: prev})
+}
+
+func head_seq(head Ref[AuditEntry]) i64
+    requires !is_nil(head)
+    ensures result == head.seq
+{
+    ghost {
+        unfold(head)
+        proof_assert(head.seq >= 0)
+    }
+    s := head.seq
+    ghost {
+        fold(head)
+    }
+    return s
+}
+
+func head_amount(head Ref[AuditEntry]) i64
+    requires !is_nil(head)
+    ensures result == head.amount
+{
+    ghost {
+        unfold(head)
+        proof_assert(head.amount > 0 && head.amount <= 1000000000)
+    }
+    a := head.amount
+    ghost {
+        fold(head)
+    }
+    return a
+}
+
+func entry_digest(prev_digest str, seq i64, amount i64) str
+    requires seq >= 0 && amount > 0
+{
+    return sha256_hex(prev_digest + ":" + i64_to_str(seq) + ":" + i64_to_str(amount))
+}

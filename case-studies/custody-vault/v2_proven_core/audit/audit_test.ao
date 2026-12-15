@@ -1,0 +1,11 @@
+package audit
+
+func test_audit_chain_append_and_inspect() {
+    d1 := entry_digest("genesis", 1, 2500)
+    h1 := append_entry(1, 2500, d1, nil)
+    d2 := entry_digest(d1, 2, 4000)
+    h2 := append_entry(2, 4000, d2, move h1)
+    assert(head_seq(h2) == 2, "head seq == 2")
+    assert(head_amount(h2) == 4000, "head amount == 4000")
+    assert(len(d2) == 64, "sha256 digest hex length == 64")
+}

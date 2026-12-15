@@ -1,0 +1,87 @@
+package vault
+
+// Concurrency invariant protected by Mutex[VaultReserve]:
+// liquid reserve is mathematically prevented from dropping below floor or exceeding ceiling.
+type VaultReserve struct {
+    liquid i64
+    floor i64
+    ceiling i64
+} invariant (r) r.floor >= 0 && r.liquid >= r.floor && r.liquid <= r.ceiling && r.ceiling <= 1000000000000
+
+func new_reserve(liquid i64, floor i64, ceiling i64) Mutex[VaultReserve]
+    requires floor >= 0 && liquid >= floor && liquid <= ceiling && ceiling <= 1000000000000
+{
+    return make(Mutex[VaultReserve], VaultReserve{liquid: liquid, floor: floor, ceiling: ceiling})
+}
+
+func reserve_deposit(m Mutex[VaultReserve], amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0
+{
+    var bal i64 = 0
+    with mut r := m {
+        if r.liquid <= r.ceiling - amount {
+            r.liquid = r.liquid + amount
+        }
+        bal = r.liquid
+    }
+    return bal
+}
+
+func reserve_withdraw(m Mutex[VaultReserve], amount i64) i64
+    requires amount > 0 && amount <= 100000000
+    ensures result >= 0
+{
+    var bal i64 = 0
+    with mut r := m {
+        if r.liquid - r.floor >= amount {
+            r.liquid = r.liquid - amount
+        }
+        bal = r.liquid
+    }
+    return bal
+}
+
+// Channel message invariant: only positive, bounded settlement orders can traverse the queue.
+func enqueue_order(ch Chan[i64] invariant (amt) amt > 0 && amt <= 10000000, amount i64) i64
+    requires amount > 0 && amount <= 10000000
+{
+    return chan_send(ch, amount)
+}
+
+func dequeue_order(ch Chan[i64] invariant (amt) amt > 0 && amt <= 10000000) i64
+    ensures result > 0 && result <= 10000000
+{
+    return chan_recv(ch)
+}
+
+// Information-flow non-interference boundary:
+// @secret fields can NEVER flow to IO, Net, Dir, public returns, or branch conditions (E109_SECRET_FLOW_LEAK).
+type TenantSecrets struct {
+    tenant_id str
+    @secret signing_seed str
+    @secret webhook_secret str
+}
+
+func new_tenant_secrets(tenant_id str, @secret signing_seed str, @secret webhook_secret str) TenantSecrets {
+    return TenantSecrets{
+        tenant_id: tenant_id,
+        signing_seed: signing_seed,
+        webhook_secret: webhook_secret,
+    }
+}
+
+func key_fingerprint(s TenantSecrets) str {
+    return sha256_hex(s.webhook_secret)
+}
+
+func sign_settlement_receipt(s TenantSecrets, receipt_payload str) str {
+    return ed25519_sign(s.signing_seed, receipt_payload)
+}
+
+func masked_audit_tag(@secret nonce i64) i64
+    requires nonce >= 0
+{
+    @secret var tag i64 = nonce % 1000
+    return declassify(tag)
+}

@@ -1,0 +1,7 @@
+// Red-team Attack 5: Poisoned negative order pushed to invariant-guarded settlement Chan[i64].
+// MUST be rejected statically by Viper Silicon (resource_inv assertion on chan_send).
+package attack_chan
+
+func poison_order_queue(ch Chan[i64] invariant (amt) amt > 0 && amt <= 10000000) i64 {
+    return chan_send(ch, -50)
+}

@@ -1,0 +1,130 @@
+package ledger
+
+// Zero-cost mathematical specification of total custody supply across all tenant accounts.
+@pure ghost func seq_sum(xs []i64, hi i64) i64
+    requires hi >= 0 && hi <= len(xs)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return seq_sum(xs, hi - 1) + xs[hi - 1]
+}
+
+// Inductive lemma: modifying a single slot shifts seq_sum by exactly b[idx] - a[idx].
+lemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)
+    requires len(a) == len(b)
+    requires idx >= 0 && idx < len(a)
+    requires hi >= 0 && hi <= len(a)
+    requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]
+    ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)
+    ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+    decreases hi
+{
+    if hi > 0 {
+        lemma_sum_update(a, b, idx, hi - 1)
+    }
+}
+
+// Atomic custody transfer with machine-checked global supply conservation.
+func apply_transfer(mut balances []i64, from i64, to i64, amount i64) i64
+    requires len(balances) >= 2
+    requires from >= 0 && from < len(balances)
+    requires to >= 0 && to < len(balances)
+    requires from != to
+    requires amount > 0 && amount <= 1000000000
+    requires balances[from] >= amount && balances[from] <= 1000000000000
+    requires balances[to] >= 0 && balances[to] <= 1000000000000 - amount
+    ensures len(balances) == len(old(balances))
+    ensures balances[from] == old(balances)[from] - amount
+    ensures balances[to] == old(balances)[to] + amount
+    ensures seq_sum(balances, len(balances)) == seq_sum(old(balances), len(old(balances)))
+{
+    ghost var before []i64 = balances
+    balances[from] = balances[from] - amount
+    ghost var after_debit []i64 = balances
+    ghost {
+        lemma_sum_update(before, after_debit, from, len(balances))
+    }
+    balances[to] = balances[to] + amount
+    ghost {
+        lemma_sum_update(after_debit, balances, to, len(balances))
+        proof_assert(seq_sum(balances, len(balances)) == seq_sum(before, len(before)))
+    }
+    return amount
+}
+
+// Batch settlement: processes an arbitrary sequence of custody orders while
+// proving global supply conservation across the entire batch.
+func settle_batch(mut balances []i64, froms []i64, tos []i64, amounts []i64) i64
+    requires len(balances) >= 2
+    requires len(froms) == len(amounts)
+    requires len(tos) == len(amounts)
+    requires len(amounts) <= 1000000
+    ensures len(balances) == len(old(balances))
+    ensures seq_sum(balances, len(balances)) == seq_sum(old(balances), len(old(balances)))
+    ensures result >= 0 && result <= len(amounts)
+{
+    n := len(amounts)
+    ghost var init_len i64 = len(balances)
+    var settled i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant settled >= 0 && settled <= i
+        invariant len(balances) == init_len
+        invariant seq_sum(balances, len(balances)) == seq_sum(old(balances), len(old(balances)))
+    {
+        f := froms[i]
+        t := tos[i]
+        amt := amounts[i]
+        nb := len(balances)
+        if nb >= 2 && f >= 0 && f < nb && t >= 0 && t < nb && f != t && amt > 0 && amt <= 1000000000 && balances[f] >= amt && balances[f] <= 1000000000000 && balances[t] >= 0 && balances[t] <= 1000000000000 - amt {
+            _ = apply_transfer(mut balances, f, t, amt)
+            settled = settled + 1
+        }
+        i = i + 1
+    }
+    return settled
+}
+
+// Counts tenant accounts meeting a minimum reserve threshold.
+func count_funded_accounts(balances []i64, min_bal i64) i64
+    requires len(balances) <= 1000000
+    ensures result >= 0 && result <= len(balances)
+{
+    n := len(balances)
+    var count i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant count >= 0 && count <= i
+    {
+        if balances[i] >= min_bal {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    return count
+}
+
+// Runtime checksum helper for deterministic supply reporting.
+func total_balance(balances []i64) i64
+    requires len(balances) <= 1000000
+    ensures result >= 0
+{
+    n := len(balances)
+    var total i64 = 0
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        invariant total >= 0 && total <= i * 1000000000000
+    {
+        v := balances[i]
+        if v >= 0 && v <= 1000000000000 {
+            total = total + v
+        }
+        i = i + 1
+    }
+    return total
+}

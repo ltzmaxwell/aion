@@ -111,6 +111,8 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 	var reqs, enss []string
 	if wp := viperIntWidthPred(spec.ret.Name); wp != "" {
 		enss = append(enss, fmt.Sprintf("%s(_res)", wp))
+	} else if spec.ret.Name == "str" {
+		enss = append(enss, "(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> inU8(_res[__ti]))")
 	}
 
 	// Sound, exact behavioral contracts for well-known capability methods.
@@ -128,6 +130,7 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 		if len(args) == 1 {
 			reqs = append(reqs, "_a0 >= 0")
 			enss = append(enss, "|_res| == _a0")
+			enss = append(enss, "(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> inU8(_res[__ti]))")
 		}
 	}
 
@@ -576,6 +579,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				returns: []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
 				ensures: []string{
 					"|result| >= 0",
+					"(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))",
 					"(0 <= _lo && _lo <= _hi && _hi <= |_s|) ==> result == _s[_lo.._hi]",
 					"(_lo >= _hi || _lo >= |_s| || _hi <= 0) ==> |result| == 0",
 				},
@@ -622,7 +626,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				isPureFn: true,
 				params:   []viperTypedParam{{name: "_v", vtype: "Int"}},
 				returns:  []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
-				ensures:  []string{"|result| >= 1"},
+				ensures:  []string{"|result| >= 1", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
 			})
 			return fmt.Sprintf("%s(%s)", sname, av), TypeRef{Name: "str"}, true
 		}
@@ -651,7 +655,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				isPureFn: true,
 				params:   []viperTypedParam{{name: "_v", vtype: "Flt"}},
 				returns:  []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
-				ensures:  []string{"|result| >= 1"},
+				ensures:  []string{"|result| >= 1", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
 			})
 			return fmt.Sprintf("%s(%s)", sname, av), TypeRef{Name: "str"}, true
 		}
@@ -742,7 +746,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				isPureFn: true,
 				params:   []viperTypedParam{{name: "_s", vtype: "Seq[Int]"}},
 				returns:  []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
-				ensures:  []string{"|result| == 64"},
+				ensures:  []string{"|result| == 64", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
 			})
 			return fmt.Sprintf("%s(%s)", sname, av), TypeRef{Name: "str"}, true
 		}
@@ -765,6 +769,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			isPureFn: true,
 			params:   params,
 			returns:  []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
+			ensures:  []string{"(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
 		})
 		return fmt.Sprintf("%s(%s)", sname, strings.Join(evalArgs, ", ")), TypeRef{Name: "str"}, true
 	case "ed25519_verify":
@@ -1020,6 +1025,8 @@ func (g *vipergen) emitOpaqueCallStub(buf *bytes.Buffer, ind string, ex *CallExp
 		stubRets = []viperTypedParam{{name: "_res", vtype: retVTy}}
 		if wp := viperIntWidthPred(retTy.Name); wp != "" {
 			enss = append(enss, fmt.Sprintf("%s(_res)", wp))
+		} else if retTy.Name == "str" {
+			enss = append(enss, "(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> inU8(_res[__ti]))")
 		}
 	}
 	g.ensureStub(viperStubDecl{

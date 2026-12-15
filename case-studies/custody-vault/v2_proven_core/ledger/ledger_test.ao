@@ -1,0 +1,40 @@
+package ledger
+
+func test_transfer_conserves_supply() {
+    var accts []i64 = make([]i64, 3)
+    accts[0] = 50000
+    accts[1] = 20000
+    accts[2] = 10000
+    before := total_balance(accts)
+    _ = apply_transfer(mut accts, 0, 1, 12000)
+    after := total_balance(accts)
+    assert(before == after, "supply conserved")
+    assert(accts[0] == 38000 && accts[1] == 32000, "balances updated")
+}
+
+func test_batch_settle_and_funded_count() {
+    var accts []i64 = make([]i64, 3)
+    accts[0] = 10000
+    accts[1] = 5000
+    accts[2] = 1000
+    var froms []i64 = make([]i64, 3)
+    var tos []i64 = make([]i64, 3)
+    var amts []i64 = make([]i64, 3)
+    froms[0] = 0
+    tos[0] = 1
+    amts[0] = 2500
+    froms[1] = 1
+    tos[1] = 2
+    amts[1] = 3000
+    // Third order exceeds balance and must be safely skipped without breaking conservation.
+    froms[2] = 2
+    tos[2] = 0
+    amts[2] = 999999
+    before := total_balance(accts)
+    settled := settle_batch(mut accts, froms, tos, amts)
+    after := total_balance(accts)
+    funded := count_funded_accounts(accts, 4000)
+    assert(settled == 2, "two orders settled")
+    assert(before == after, "batch supply conserved")
+    assert(funded == 3, "all three accounts funded >= 4000")
+}

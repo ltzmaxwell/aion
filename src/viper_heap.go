@@ -97,8 +97,13 @@ func (g *vipergen) isRecursiveRefStruct(sd *StructDecl) bool {
 }
 
 // refUsesPredicate reports whether Ref[sd] is modeled with the RefInv_<T> separation-logic predicate.
+// Recursive Ref[T] structs (e.g. linked lists / Merkle chains) ALWAYS use RefInv_<T>, because flat
+// field permissions cannot represent unbounded heap recursion.
 func (g *vipergen) refUsesPredicate(sd *StructDecl) bool {
-	return g.opts.AutoFold && sd != nil && len(sd.Fields) > 0 && (len(sd.Invariants) > 0 || g.isRecursiveRefStruct(sd))
+	if sd == nil || len(sd.Fields) == 0 {
+		return false
+	}
+	return g.isRecursiveRefStruct(sd) || (g.opts.AutoFold && len(sd.Invariants) > 0)
 }
 
 // emitRefHeapDecls emits Viper `field` declarations and optional `RefInv_<T>` predicates
@@ -195,6 +200,27 @@ func (g *vipergen) refParamPermClauses(p Param, vName string) []string {
 	}
 	clauses = append(clauses, fmt.Sprintf("%s != null ==> (%s)", vName, strings.Join(fieldPerms, " && ")))
 	return clauses
+}
+
+// refReturnPermClauses returns exit permission clauses for a function returning `Ref[T]`.
+// Constructors (returning freshly allocated Ref[T] with no shared read-only Ref[T] param of the same type)
+// transfer full write permission to callers; structs with invariants/recursion return RefInv_<T>.
+func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []string {
+	rsd, ok := g.structs[rt.DType]
+	if !ok || len(rsd.Fields) == 0 {
+		return nil
+	}
+	if g.refUsesPredicate(rsd) {
+		return []string{fmt.Sprintf("%s != null ==> %s(%s)", rn, viperRefInvName(rsd.Name), rn)}
+	}
+	// Only return full write field perms when fn does not also borrow a read-only Ref[T] param of the same type
+	// (avoiding aliasing/double-permission conflicts on read-only traversal helpers).
+	for _, p := range fn.Params {
+		if p.Type.Name == "Ref" && p.Type.DType == rt.DType && p.Mode != ModeSink {
+			return nil
+		}
+	}
+	return g.refParamPermClauses(Param{Type: rt, Mode: ModeMut}, rn)
 }
 
 // emitNewRef lowers `new(T{...})` into a Viper `new(...)` heap allocation and initializes all fields.

@@ -25,13 +25,14 @@ conformance:
 	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 -v -run TestSpec .
 
 fmt-check: aionc
-	@$(AIONC) fmt --check eval/conformance/s01_pass_*.ao eval/conformance/s0[2-8]_*.ao eval/conformance/pkg_demo/ benchmarks/ case-studies/clearing-engine/v0_spec_boundary.ao case-studies/clearing-engine/v2_proven_core
+	@$(AIONC) fmt --check eval/conformance/s01_pass_*.ao eval/conformance/s0[2-9]_*.ao eval/conformance/pkg_demo/ benchmarks/ case-studies/clearing-engine/v0_spec_boundary.ao case-studies/clearing-engine/v2_proven_core case-studies/custody-vault/v2_proven_core case-studies/custody-vault/v1_attacks
 
 bench-smoke: aionc
 	@python3 scripts/bench_compare.py --smoke
 
 case-study: aionc
 	@bash case-studies/clearing-engine/verify.sh
+	@bash case-studies/custody-vault/verify.sh
 
 test-stdlib: aionc
 	@$(AIONC) test src/stdlib/...

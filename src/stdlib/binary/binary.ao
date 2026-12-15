@@ -5,11 +5,19 @@ package binary
 
 func append_uvarint(mut buf []u8, v i64) i64
     requires v >= 0
+    ensures result == len(buf)
 {
+    if len(buf) > 4611686018427387903 {
+        return len(buf)
+    }
     var x i64 = v
-    for x >= 128 {
+    var steps i64 = 0
+    for x >= 128 && steps < 10
+        invariant x >= 0 && steps >= 0 && steps <= 10 && len(buf) <= 4611686018427387903 + steps
+    {
         push(mut buf, (x & 127) | 128)
         x = x >> 7
+        steps++
     }
     push(mut buf, x & 127)
     return len(buf)
@@ -18,10 +26,15 @@ func append_uvarint(mut buf []u8, v i64) i64
 func read_uvarint(buf []u8, pos i64) (i64, i64)
     requires pos >= 0
 {
+    if pos >= len(buf) {
+        return 0, pos
+    }
     var val i64 = 0
     var shift i64 = 0
     var i i64 = pos
-    for i < len(buf) {
+    for i < len(buf)
+        invariant i >= 0 && i <= len(buf) && shift >= 0 && shift <= 56
+    {
         b := buf[i]
         val = val | ((b & 127) << shift)
         i++
@@ -39,6 +52,9 @@ func read_uvarint(buf []u8, pos i64) (i64, i64)
 func zigzag_encode(v i64) i64
     ensures result >= 0
 {
+    if v > 4611686018427387903 || v < -4611686018427387903 {
+        return 0
+    }
     if v >= 0 {
         return 2 * v
     }
@@ -78,6 +94,9 @@ func append_uvarint_field(mut buf []u8, field_num, val i64) i64
     requires field_num > 0
     requires val >= 0
 {
+    if field_num > 1152921504606846975 {
+        return len(buf)
+    }
     append_uvarint(mut buf, field_num * 8)
     return append_uvarint(mut buf, val)
 }
@@ -97,14 +116,22 @@ func read_uvarint_field(buf []u8, pos i64) (i64, i64, i64)
 func append_str_field(mut buf []u8, field_num i64, s str) i64
     requires field_num > 0
 {
+    if field_num > 1152921504606846975 {
+        return len(buf)
+    }
     append_uvarint(mut buf, field_num * 8 + 2)
     bs := str_to_bytes(s)
     n := len(bs)
     if n >= 0 {
         append_uvarint(mut buf, n)
     }
+    if len(buf) > 4611686018427387903 || n > 4611686018427387903 {
+        return len(buf)
+    }
     var i i64 = 0
-    for i < len(bs) {
+    for i < n
+        invariant i >= 0 && i <= n && len(buf) <= 4611686018427387903 + i
+    {
         push(mut buf, bs[i])
         i++
     }
@@ -120,7 +147,7 @@ func read_str_field(buf []u8, pos i64) (i64, str, i64)
         return field_num, "", pos
     }
     slen, p2 := read_uvarint(buf, p1)
-    if slen <= 0 || p2 + slen > len(buf) {
+    if slen <= 0 || p2 < 0 || p2 > len(buf) || slen > len(buf) - p2 {
         return field_num, "", p2
     }
     sub := buf[p2:p2 + slen]
