@@ -3,9 +3,9 @@
 [![CI](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml/badge.svg)](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-**A native, zero-GC, capability-isolated, gradually-verified programming language.**
+**An AI-era native, zero-GC, capability-isolated, gradually-verified systems language.**
 
-Aion is designed so a function's signature tells you — and the compiler enforces — **what it can touch**, **how it mutates memory**, and **what it proves**, with Go-like readability and zero `'a` lifetime annotations.
+Aion is built so a function's signature tells both humans and coding agents — and the compiler enforces — **what it can touch**, **how it mutates memory**, and **what mathematical invariants it proves**, bridging Go-like readability and Rust-class memory/alias discipline with zero `'a` lifetime annotations.
 
 ```go
 package main
@@ -71,6 +71,19 @@ make test
 ### Try the Standout Features
 
 ```bash
+# Flagship Case Study: AI-Authored Financial Clearing Engine vs. Go & Rust (docs/CASE_STUDY_AI_CLEARING.md)
+# Verifies 4 static AI bug rejections (E302+counterexample, E301, E102, E107/E108),
+# 48/48 proven core cert + tamper check, ASan+UBSan, and Aion/Go/Rust checksum parity:
+bash case-studies/clearing-engine/verify.sh
+
+# Reproducible 4-Way Cross-Language Benchmarks: Aion vs Go vs Rust vs C11 (BENCHMARKS.md)
+python3 scripts/bench_compare.py --smoke
+python3 scripts/bench_compare.py --runs 5
+
+# Canonical formatting, version metadata & dependency cert verification
+./bin/aionc version
+./bin/aionc fmt --check eval/conformance/pkg_demo/ benchmarks/
+
 # Zero-Docker AI Agent Sandbox & MCP Server (docs/SANDBOX.md)
 bash scripts/demo_sandbox.sh
 ./bin/aionc mcp-sandbox --dir . --allow-caps=io,dir-ro
@@ -78,9 +91,6 @@ bash scripts/demo_sandbox.sh
 # Proof-Guided Optimization report & benchmark (docs/PROOF_OPT.md)
 ./bin/aionc check --report-elided src/stdlib/crypto
 python3 scripts/bench_proof_opt.py
-
-# Deterministic & Verifiable AI Inference simulator (docs/VERIFIABLE_AI.md)
-./bin/aionc sim --seeds 1..50 --drop-bps 1500 --delay-ms 5..30 apps/llm-verify-sim/main.ao
 
 # Verify all 39 Aion-by-Example lessons
 make examples
@@ -118,6 +128,9 @@ make playground
 
 | Guide | Description |
 | :--- | :--- |
+| [`docs/CASE_STUDY_AI_CLEARING.md`](docs/CASE_STUDY_AI_CLEARING.md) | **Flagship Case Study:** AI-authored financial clearing engine — spec boundary, 4 compiler counterexample catches, verified `.cert.json`, and head-to-head Go/Rust comparison |
+| [`BENCHMARKS.md`](BENCHMARKS.md) | Honest, reproducible 4-way cross-language benchmarks (`Aion` vs `Go` vs `Rust` vs `C11`) |
+| [`COMPATIBILITY.md`](COMPATIBILITY.md) | Versioning policy, platform support tiers, and pre-`v1.0` compatibility contract |
 | [`DESIGN.md`](DESIGN.md) | Core design charter, the 5 language laws, and compiler pipeline |
 | [`docs/GUIDE.md`](docs/GUIDE.md) | **Learn Aion** — 8-chapter quick start for Go developers (also interactive via `make playground`) |
 | [`docs/MEMORY_MODEL.md`](docs/MEMORY_MODEL.md) | Stack/heap layout and Go vs. Rust vs. Aion memory management |
@@ -126,8 +139,7 @@ make playground
 | [`docs/CHAOS_SIM.md`](docs/CHAOS_SIM.md) | Built-in deterministic chaos simulator & fault shrinker (`aionc sim`) |
 | [`docs/VERIFIABLE_AI.md`](docs/VERIFIABLE_AI.md) | Deterministic 2-node LLM inference + zero-ZK 1-layer fraud proof |
 | [`SPEC.md`](SPEC.md) · [`SYNTAX.md`](SYNTAX.md) · [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) | Language specification, syntax reference, and compiler internals |
-| [`BENCHMARKS.md`](BENCHMARKS.md) · [`ROADMAP.md`](ROADMAP.md) | Live-measured benchmarks and milestone roadmap |
-| [`examples/`](examples/README.md) · `editors/vscode/` | 39 live-verified `.ao` lessons + VS Code extension (`make vscode-install`) |
+| [`ROADMAP.md`](ROADMAP.md) · [`examples/`](examples/README.md) · `editors/vscode/` | Roadmap, 39 live-verified `.ao` lessons, and VS Code extension (`make vscode-install`) |
 
 ---
 
@@ -137,7 +149,7 @@ Aion freezes a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.
 
 | Status | Components |
 | :--- | :--- |
-| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, native C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-gno`, `lsp`, `mod`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `emit-smt`, `emit-gno`, `lsp`, `mod init|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
 | **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
 | **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
 

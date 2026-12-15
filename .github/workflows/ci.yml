@@ -32,8 +32,13 @@ jobs:
           brew install z3
           z3 --version
 
-      - name: Build aionc
-        run: make aionc
+      - name: Build aionc & print version
+        run: |
+          make aionc
+          ./bin/aionc version
+
+      - name: Verify canonical formatting (aionc fmt --check)
+        run: make fmt-check
 
       - name: Run Go compiler & runtime tests
         run: go test -C src -count=1 ./...
@@ -42,6 +47,12 @@ jobs:
         run: |
           go test -C src -count=1 -v -run TestSandboxTask33OSConfinementAndRedTeam .
           bash scripts/demo_sandbox.sh
+
+      - name: Verify flagship AI clearing engine case study (Aion vs Go vs Rust)
+        run: bash case-studies/clearing-engine/verify.sh
+
+      - name: Run 4-language benchmark smoke parity check
+        run: python3 scripts/bench_compare.py --smoke
 
       - name: Run Aion stdlib tests (zero Perceus RC leaks)
         run: make test-stdlib
@@ -62,3 +73,32 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: make examples
+
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Build aionc.exe (Tier-2 Windows compiler hygiene)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          go build -C src -o ../bin/aionc.exe .
+          ./bin/aionc.exe version
+          ./bin/aionc.exe version --json
+
+      - name: Verify prover & strict capabilities on Windows
+        shell: pwsh
+        run: |
+          ./bin/aionc.exe check --strict-caps --report case-studies/clearing-engine/v0_spec_boundary.ao
+          ./bin/aionc.exe check --strict-caps --report case-studies/clearing-engine/v2_proven_core/clearing
+
+      - name: Run pure-Go formatter, version & module tests on Windows
+        shell: pwsh
+        run: |
+          go test -C src -count=1 -v -run "TestFmt|TestVersionAndModInitVerify" .
