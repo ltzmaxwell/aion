@@ -14,6 +14,8 @@ type varInfo struct {
 	lockedMut       bool
 	lockedRead      bool
 	scopedProj      bool
+	projRoot        string
+	isMutParam      bool
 	isMutRefParam   bool
 	scopeDepth      int
 	maxCaptureDepth int
@@ -1256,6 +1258,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 				ty:              p.Type,
 				mutable:         p.Mode == ModeMut,
 				ghost:           fn.Ghost || p.Ghost,
+				isMutParam:      p.Mode == ModeMut,
 				isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
 				scopeDepth:      sd,
 				maxCaptureDepth: mcd,
@@ -1288,6 +1291,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 			ty:              p.Type,
 			mutable:         p.Mode == ModeMut,
 			ghost:           fn.Ghost || p.Ghost,
+			isMutParam:      p.Mode == ModeMut,
 			isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
 			scopeDepth:      sd,
 			maxCaptureDepth: mcd,
@@ -1310,6 +1314,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		}
 	}
 	retExtra := map[string]TypeRef{"result": fn.RetType}
+	for i, rt := range fn.RetTypes {
+		retExtra[fmt.Sprintf("r%d", i)] = rt
+	}
 	for _, ct := range fn.Contracts {
 		if err := c.checkContractExprPurity(ct.Expr, ct.Kind, retExtra); err != nil {
 			return err
@@ -1672,30 +1679,70 @@ func formatTypeRefShort(t TypeRef) string {
 	return t.Name
 }
 
-// checkAssignType rejects incompatible handle/pointer assignments that would cause C type confusion
-// (e.g., assigning raw i64 `chan_new(...)` to typed `Chan[T]`, `mutex_new` to `Mutex[T]`, or `Ref[A]` to `Ref[B]`).
+// checkAssignType rejects incompatible type assignments that would cause C type confusion
+// (e.g., assigning i64 to Map[K,V]/Slice/str/struct/enum/Func/Chan/Mutex/Ref, or mismatched container types).
 func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Diagnostic {
-	if got.Name == "" || want.Name == "" || got.Name == "nil" {
+	if got.Name == "" || want.Name == "" {
 		return nil
+	}
+	if got.Name == "nil" {
+		switch want.Name {
+		case "Ref", "Slice", "Map", "Chan", "Mutex", "Func":
+			return nil
+		}
+		if _, isIface := c.ifaces[want.Name]; isIface {
+			return nil
+		}
+		return &Diagnostic{
+			ErrorCode: "E200_TYPE_ERROR",
+			File:      c.file,
+			Span:      sp,
+			Message:   fmt.Sprintf("type mismatch in %s: cannot assign nil to non-nullable type %s", where, formatTypeRefShort(want)),
+		}
+	}
+	if _, isIface := c.ifaces[want.Name]; isIface {
+		return nil
+	}
+	mismatch := func(hint string) *Diagnostic {
+		return &Diagnostic{
+			ErrorCode:     "E200_TYPE_ERROR",
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
+			SuggestedEdit: hint,
+		}
 	}
 	switch want.Name {
 	case "Chan", "Mutex":
 		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
-			return &Diagnostic{
-				ErrorCode:     "E200_TYPE_ERROR",
-				File:          c.file,
-				Span:          sp,
-				Message:       fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
-				SuggestedEdit: fmt.Sprintf("construct a typed handle with `make(%s, ...)` instead of an untyped handle", formatTypeRefShort(want)),
-			}
+			return mismatch(fmt.Sprintf("construct a typed handle with `make(%s, ...)` instead of an untyped handle", formatTypeRefShort(want)))
 		}
 	case "Ref":
 		if got.Name != "Ref" || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
-			return &Diagnostic{
-				ErrorCode: "E200_TYPE_ERROR",
-				File:      c.file,
-				Span:      sp,
-				Message:   fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
+			return mismatch("")
+		}
+	case "Map", "Slice":
+		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
+			return mismatch("")
+		}
+	case "str", "Func":
+		if got.Name != want.Name {
+			return mismatch("")
+		}
+	case "bool":
+		if got.Name != "bool" && !isIntType(got.Name) {
+			return mismatch("")
+		}
+	default:
+		if isIntType(want.Name) || want.Name == "f32" || want.Name == "f64" {
+			if !isIntType(got.Name) && got.Name != "f32" && got.Name != "f64" && got.Name != "bool" {
+				return mismatch("")
+			}
+			return nil
+		}
+		if isCapType(want.Name) || c.structs[want.Name] != nil || c.enums[want.Name] != nil {
+			if got.Name != want.Name {
+				return mismatch("")
 			}
 		}
 	}
@@ -2039,6 +2086,132 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 	return caps
 }
 
+func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
+	if st == nil {
+		return nil
+	}
+	var found *Diagnostic
+	var checkIdent func(name string, sp Span)
+	checkIdent = func(name string, sp Span) {
+		if found != nil || name == "" || name == "_" {
+			return
+		}
+		if vi, ok := c.vars[name]; ok && vi.scopeDepth > 1 {
+			found = &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("defer statement cannot reference block-scoped variable %q declared inside a nested block", name),
+				SuggestedEdit: fmt.Sprintf("declare %q in function top-level scope so it remains in scope when defer runs on return", name),
+			}
+		}
+	}
+	var walkExpr func(Expr)
+	var walkStmt func(Stmt)
+	walkExpr = func(e Expr) {
+		if e == nil || found != nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *IdentExpr:
+			checkIdent(ex.Name, ex.Span)
+		case *UnaryExpr:
+			walkExpr(ex.X)
+		case *BinaryExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
+		case *FieldExpr:
+			walkExpr(ex.X)
+		case *IndexExpr:
+			if ex.BaseExpr != nil {
+				walkExpr(ex.BaseExpr)
+			} else {
+				checkIdent(ex.Base, ex.Span)
+			}
+			walkExpr(ex.Index)
+			for _, r := range ex.Rest {
+				walkExpr(r)
+			}
+		case *SliceExpr:
+			checkIdent(ex.Base, ex.Span)
+			walkExpr(ex.Lo)
+			walkExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				walkExpr(fld.Value)
+			}
+		case *CallExpr:
+			if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+				checkIdent(ex.Callee[:dot], ex.Span)
+			} else {
+				checkIdent(ex.Callee, ex.Span)
+			}
+			for _, a := range ex.Args {
+				walkExpr(a.Expr)
+			}
+		case *FnLitExpr:
+			// Closures inside defer may contain their own return/locals; still disallow capturing block-locals > depth 1
+			// that wouldn't be alive at function exit if captured by-ref or referenced directly.
+			return
+		}
+	}
+	walkStmt = func(s Stmt) {
+		if s == nil || found != nil {
+			return
+		}
+		switch x := s.(type) {
+		case *ReturnStmt:
+			found = &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          x.Span,
+				Message:       "defer statement cannot contain `return`",
+				SuggestedEdit: "move the `return` out of `defer`",
+			}
+		case *BreakStmt:
+			found = &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          x.Span,
+				Message:       "defer statement cannot contain `break`",
+				SuggestedEdit: "move `break` out of `defer`",
+			}
+		case *ContinueStmt:
+			found = &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          x.Span,
+				Message:       "defer statement cannot contain `continue`",
+				SuggestedEdit: "move `continue` out of `defer`",
+			}
+		case *AssignStmt:
+			checkIdent(x.Name, x.Span)
+			walkExpr(x.Value)
+		case *FieldAssignStmt:
+			checkIdent(x.Base, x.Span)
+			walkExpr(x.Value)
+		case *IndexAssignStmt:
+			checkIdent(x.Base, x.Span)
+			walkExpr(x.Index)
+			walkExpr(x.Value)
+		case *ExprStmt:
+			walkExpr(x.Expr)
+		case *IfStmt:
+			walkExpr(x.Cond)
+			for _, b := range x.Then {
+				walkStmt(b)
+			}
+			for _, b := range x.Else {
+				walkStmt(b)
+			}
+		case *DeferStmt:
+			walkStmt(x.Stmt)
+		}
+	}
+	walkStmt(st)
+	return found
+}
+
 func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	switch s := st.(type) {
 	case *VarDeclStmt:
@@ -2317,6 +2490,32 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		vNonSend := vty.NonSend
 		if ns, _ := c.typeIsNonSend(vty, nil); ns {
 			vNonSend = true
+		}
+		if vNonSend {
+			if vi.isMutParam && !vi.ty.Scoped {
+				return &Diagnostic{
+					ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+					File:          c.file,
+					Span:          s.Span,
+					Message:       fmt.Sprintf("cannot assign non-Send closure/value into non-scoped mut parameter %q", s.Name),
+					SuggestedEdit: "mark the parameter `scoped func(...)` or avoid capturing non-Send state like Ref[T]",
+				}
+			}
+			if vi.scopedProj && vi.projRoot != "" {
+				if rv, okR := c.vars[vi.projRoot]; okR {
+					if rv.isMutParam && !rv.ty.Scoped {
+						return &Diagnostic{
+							ErrorCode:     "E112_THREAD_UNSAFE_CAPTURE",
+							File:          c.file,
+							Span:          s.Span,
+							Message:       fmt.Sprintf("cannot assign non-Send closure/value through `with mut` into non-scoped mut parameter %q", vi.projRoot),
+							SuggestedEdit: "mark the parameter `scoped func(...)` or avoid capturing non-Send state like Ref[T]",
+						}
+					}
+					rv.nonSend = true
+					rv.isKnownSendFn = false
+				}
+			}
 		}
 		vi.nonSend = vNonSend
 		vi.isKnownSendFn = c.exprIsKnownSendFn(s.Value, vty) && !vNonSend
@@ -2679,6 +2878,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *DeferStmt:
+		if err := c.checkDeferStmtValid(s.Stmt); err != nil {
+			return err
+		}
 		return c.checkStmt(s.Stmt)
 
 	case *RegionStmt:
@@ -2764,7 +2966,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 		}
 		prevBinding, hadPrev := c.vars[s.Name]
-		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, scopeDepth: len(c.blockDecls) + 1}
+		projDepth := len(c.blockDecls) + 1
+		if rootVar != nil && rootVar.scopeDepth < projDepth {
+			projDepth = rootVar.scopeDepth
+		}
+		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, projRoot: root, scopeDepth: projDepth}
 		withInit := map[string]Span{s.Name: s.Span}
 		bodyErr := c.checkScopedBlock(s.Body, withInit)
 		if hadPrev {
@@ -3320,7 +3526,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if _, err := c.checkExpr(ex.Right); err != nil {
 			return TypeRef{}, err
 		}
-		if ex.Op == "==>" {
+		switch ex.Op {
+		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		}
 		return lt, nil
@@ -3679,8 +3886,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						SuggestedEdit: fmt.Sprintf("pass a valid %q capability ticket derived from `main(os OS)`", pt.Name),
 					}
 				}
-				if err := c.checkAssignType(at, pt, args[i].Span, fmt.Sprintf("argument %d of %s", i+1, fn.Name)); err != nil {
-					return TypeRef{}, err
+				isAutoDerefRecv := i == 0 && fn.Recv != nil && at.Name == "Ref" && at.DType == pt.Name
+				if !isAutoDerefRecv {
+					if err := c.checkAssignType(at, pt, args[i].Span, fmt.Sprintf("argument %d of %s", i+1, fn.Name)); err != nil {
+						return TypeRef{}, err
+					}
 				}
 				if err := c.checkIfaceSatisfied(at, pt.Name, args[i].Span); err != nil {
 					return TypeRef{}, err

@@ -847,7 +847,13 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 
 	var res *ProveAssistResult
 	if policy != nil && policy.TimeoutMs > 0 {
-		timer := time.NewTimer(time.Duration(policy.TimeoutMs) * time.Millisecond)
+		assistTimeoutMs := policy.TimeoutMs
+		// Multi-round Houdini + mutation synthesis needs more headroom than the default 5s
+		// binary-execution budget unless the caller explicitly set --timeout-ms or lowered it.
+		if !policy.TimeoutExplicit && assistTimeoutMs == 5000 {
+			assistTimeoutMs = 30000
+		}
+		timer := time.NewTimer(time.Duration(assistTimeoutMs) * time.Millisecond)
 		defer timer.Stop()
 		select {
 		case r := <-ch:
@@ -856,7 +862,7 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 			tdiag := &Diagnostic{
 				ErrorCode: "E108_SANDBOX_TIMEOUT",
 				File:      aoPath,
-				Message:   fmt.Sprintf("viper prove-assist exceeded sandbox timeout (%dms)", policy.TimeoutMs),
+				Message:   fmt.Sprintf("viper prove-assist exceeded sandbox timeout (%dms)", assistTimeoutMs),
 			}
 			return map[string]any{
 				"ok":         false,

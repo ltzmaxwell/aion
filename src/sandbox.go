@@ -16,25 +16,26 @@ import (
 )
 
 type SandboxPolicy struct {
-	AllowIO        bool
-	AllowDirRO     bool
-	AllowDirRW     bool
-	ForceDirRO     bool // set by --dir-ro / --dir-ro=; overrides --allow-caps=dir regardless of flag order
-	AllowNet       bool
-	AllowNetListen bool
-	AllowClock     bool
-	AllowRand      bool
-	AllowSpawn     bool
-	AllowGPU       bool
-	AllowEnv       bool
-	AllowExec      bool
-	DirRoot        string
-	NetAllow       []string // host:port allowlist
-	MaxMemBytes    int64
-	TimeoutMs      int64
-	MaxOutputBytes int64
-	RequireProven  bool
-	DevBuild       bool
+	AllowIO         bool
+	AllowDirRO      bool
+	AllowDirRW      bool
+	ForceDirRO      bool // set by --dir-ro / --dir-ro=; overrides --allow-caps=dir regardless of flag order
+	AllowNet        bool
+	AllowNetListen  bool
+	AllowClock      bool
+	AllowRand       bool
+	AllowSpawn      bool
+	AllowGPU        bool
+	AllowEnv        bool
+	AllowExec       bool
+	DirRoot         string
+	NetAllow        []string // host:port allowlist
+	MaxMemBytes     int64
+	TimeoutMs       int64
+	TimeoutExplicit bool
+	MaxOutputBytes  int64
+	RequireProven   bool
+	DevBuild        bool
 }
 
 func (p *SandboxPolicy) clone() *SandboxPolicy {
@@ -739,6 +740,7 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 			return 1, true, err
 		}
 		p.TimeoutMs = ms
+		p.TimeoutExplicit = true
 		return 1, true, nil
 	case "--max-output":
 		v, err := needVal(arg)
@@ -789,6 +791,7 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 			return 0, true, err
 		}
 		p.TimeoutMs = ms
+		p.TimeoutExplicit = true
 		return 0, true, nil
 	case strings.HasPrefix(arg, "--max-output="):
 		n, err := parsePosInt("--max-output", strings.TrimPrefix(arg, "--max-output="))

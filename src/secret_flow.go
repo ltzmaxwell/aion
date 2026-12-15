@@ -69,6 +69,46 @@ func (c *Checker) fnHasAnySecret(fn *FnDecl) bool {
 	}
 	found := false
 	var walk func([]Stmt)
+	var walkExpr func(Expr)
+	walkExpr = func(e Expr) {
+		if e == nil || found {
+			return
+		}
+		switch ex := e.(type) {
+		case *FnLitExpr:
+			for _, p := range ex.Params {
+				if p.Secret {
+					found = true
+					return
+				}
+			}
+			walk(ex.Body)
+		case *BinaryExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
+		case *UnaryExpr:
+			walkExpr(ex.X)
+		case *FieldExpr:
+			walkExpr(ex.X)
+		case *IndexExpr:
+			walkExpr(ex.BaseExpr)
+			walkExpr(ex.Index)
+			for _, r := range ex.Rest {
+				walkExpr(r)
+			}
+		case *SliceExpr:
+			walkExpr(ex.Lo)
+			walkExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, fld := range ex.Fields {
+				walkExpr(fld.Value)
+			}
+		case *CallExpr:
+			for _, a := range ex.Args {
+				walkExpr(a.Expr)
+			}
+		}
+	}
 	walk = func(ss []Stmt) {
 		for _, st := range ss {
 			if found {
@@ -80,23 +120,52 @@ func (c *Checker) fnHasAnySecret(fn *FnDecl) bool {
 					found = true
 					return
 				}
+				walkExpr(s.Init)
+			case *MultiVarDeclStmt:
+				walkExpr(s.Init)
+			case *MultiAssignStmt:
+				walkExpr(s.Init)
+			case *AssignStmt:
+				walkExpr(s.Value)
+			case *FieldAssignStmt:
+				walkExpr(s.Value)
+			case *IndexAssignStmt:
+				walkExpr(s.Index)
+				walkExpr(s.Value)
+			case *ReturnStmt:
+				walkExpr(s.Value)
+				for _, v := range s.Values {
+					walkExpr(v)
+				}
+			case *ExprStmt:
+				walkExpr(s.Expr)
 			case *IfStmt:
+				walkExpr(s.Cond)
 				walk(s.Then)
 				walk(s.Else)
 			case *WhileStmt:
+				walkExpr(s.Cond)
 				walk(s.Body)
 			case *RegionStmt:
 				walk(s.Body)
 			case *WithStmt:
+				walkExpr(s.Target)
 				walk(s.Body)
 			case *MatchStmt:
+				walkExpr(s.Expr)
 				for _, arm := range s.Arms {
 					walk(arm.Body)
 				}
 			case *SwitchStmt:
+				walkExpr(s.Expr)
 				for _, sc := range s.Cases {
+					for _, v := range sc.Values {
+						walkExpr(v)
+					}
 					walk(sc.Body)
 				}
+			case *DeferStmt:
+				walk([]Stmt{s.Stmt})
 			}
 		}
 	}
@@ -284,7 +353,7 @@ func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
 			if isSecretDeclassifyBuiltin(x.Callee) {
 				return nil
 			}
-			// Check capability method calls: Net.*, Dir.*, IO.*, Exec.*, OS.*, etc.
+			// Check capability and interface method calls: Net.*, Dir.*, IO.*, Exec.*, OS.*, and interface dynamic dispatch.
 			if dot := strings.IndexByte(x.Callee, '.'); dot > 0 {
 				recv := x.Callee[:dot]
 				meth := x.Callee[dot+1:]
@@ -306,6 +375,29 @@ func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
 								Span:          a.Span,
 								Message:       fmt.Sprintf("`@secret` value cannot flow into capability sink `%s.%s`", rty.Name, meth),
 								SuggestedEdit: "hash/sign with `sha256`/`ed25519_sign` or explicitly audit with `declassify(...)`",
+							}
+						}
+					}
+				} else if ok {
+					if _, isIface := c.ifaces[rty.Name]; isIface {
+						if secretPC {
+							return &Diagnostic{
+								ErrorCode:     "E109_SECRET_FLOW_LEAK",
+								File:          c.file,
+								Span:          x.Span,
+								Message:       fmt.Sprintf("implicit secret control flow cannot invoke interface method `%s.%s`", rty.Name, meth),
+								SuggestedEdit: "move interface dispatch out of `@secret`-dependent branches or audit with `declassify(...)`",
+							}
+						}
+						for _, a := range x.Args {
+							if exprIsSecret(a.Expr) {
+								return &Diagnostic{
+									ErrorCode:     "E109_SECRET_FLOW_LEAK",
+									File:          c.file,
+									Span:          a.Span,
+									Message:       fmt.Sprintf("`@secret` value cannot flow into interface method `%s.%s`", rty.Name, meth),
+									SuggestedEdit: "call a concrete function with an `@secret` parameter or audit with `declassify(...)`",
+								}
 							}
 						}
 					}
@@ -383,6 +475,15 @@ func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
 					}
 				}
 			} else if fty, ok := varTypes[x.Callee]; ok && fty.Name == "Func" {
+				if secretPC {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          x.Span,
+						Message:       fmt.Sprintf("implicit secret control flow cannot invoke indirect function value %q", x.Callee),
+						SuggestedEdit: "move indirect closure calls out of `@secret`-dependent branches or audit with `declassify(...)`",
+					}
+				}
 				for _, a := range x.Args {
 					if exprIsSecret(a.Expr) {
 						return &Diagnostic{
@@ -542,6 +643,34 @@ func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
 							SuggestedEdit: "return a cryptographic digest/signature (`sha256`/`ed25519_sign`) or explicitly `declassify(...)`",
 						}
 					}
+				} else if secretPC {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("implicit secret control flow cannot execute early return in %q", fn.Name),
+						SuggestedEdit: "avoid returning early inside `@secret`-dependent branches or explicitly `declassify(...)`",
+					}
+				}
+			case *BreakStmt:
+				if secretPC {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("implicit secret control flow cannot execute `break` in %q", fn.Name),
+						SuggestedEdit: "avoid breaking loops on `@secret` conditions or explicitly `declassify(...)`",
+					}
+				}
+			case *ContinueStmt:
+				if secretPC {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("implicit secret control flow cannot execute `continue` in %q", fn.Name),
+						SuggestedEdit: "avoid continuing loops on `@secret` conditions or explicitly `declassify(...)`",
+					}
 				}
 			case *IfStmt:
 				if d := checkExprSinks(s.Cond, secretPC); d != nil {
@@ -598,10 +727,32 @@ func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
 				if d := checkExprSinks(s.Target, secretPC); d != nil {
 					return d
 				}
+				prevTy, hadTy := varTypes[s.Name]
+				prevSec, hadSec := secretVars[s.Name]
+				if tty, ok := c.exprTypes[s.Target]; ok && tty.Name != "" {
+					if tty.Name == "Mutex" && tty.DType != "" {
+						varTypes[s.Name] = c.elemTypeFromKey(tty.DType, s.Span)
+					} else {
+						varTypes[s.Name] = tty
+					}
+				}
 				if exprIsSecret(s.Target) {
 					secretVars[s.Name] = true
+				} else {
+					delete(secretVars, s.Name)
 				}
-				if d := checkStmts(s.Body, secretPC); d != nil {
+				d := checkStmts(s.Body, secretPC)
+				if hadTy {
+					varTypes[s.Name] = prevTy
+				} else {
+					delete(varTypes, s.Name)
+				}
+				if hadSec {
+					secretVars[s.Name] = prevSec
+				} else {
+					delete(secretVars, s.Name)
+				}
+				if d != nil {
 					return d
 				}
 			case *DeferStmt:
