@@ -167,3 +167,84 @@ func main() i64 {
 		t.Fatalf("expected OOB trap on negative mask index, got exit 0:\n%s", out)
 	}
 }
+
+func TestCodegenOptPreservesInfiniteLoopAndSandboxTracing(t *testing.T) {
+	dir := t.TempDir()
+	// 1. Pure `for true` must emit compiler barrier to prevent C11 infinite-loop deletion UB.
+	infSrc := `package main
+func spin() i64 {
+    var x i64 = 0
+    for true {
+        x = wrap_add(x, 1)
+    }
+    return x
+}
+func main() i64 { return 0 }
+`
+	p1 := filepath.Join(dir, "inf.ao")
+	if err := os.WriteFile(p1, []byte(infSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u1, diag1, err := loadUnit(p1, nil)
+	if err != nil || diag1 != nil {
+		t.Fatalf("loadUnit inf: err=%v diag=%+v", err, diag1)
+	}
+	// Make spin reachable via a non-executed branch in main
+	infSrc2 := `package main
+func spin(go_spin i64) i64 {
+    var x i64 = 0
+    if go_spin != 0 {
+        for true {
+            x = wrap_add(x, 1)
+        }
+    }
+    return x
+}
+func main() i64 { return spin(0) }
+`
+	_ = u1
+	if err := os.WriteFile(p1, []byte(infSrc2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u1, diag1, err = loadUnit(p1, nil)
+	if err != nil || diag1 != nil {
+		t.Fatalf("loadUnit inf2: err=%v diag=%+v", err, diag1)
+	}
+	csrc1, err := genC(u1.File)
+	if err != nil {
+		t.Fatalf("genC inf2: %v", err)
+	}
+	if !strings.Contains(csrc1, `__asm__ volatile("")`) {
+		t.Fatalf("expected __asm__ volatile barrier inside pure `for true` loop to prevent C11 UB deletion")
+	}
+
+	// 2. Under activeSandboxPolicy, loops must retain aion_trace_set_line so busy loops cannot be DCE'd.
+	prevPol := activeSandboxPolicy
+	activeSandboxPolicy = defaultSandboxPolicy()
+	defer func() { activeSandboxPolicy = prevPol }()
+
+	busySrc := `package main
+func main(o OS) i64 {
+    var x i64 = 0
+    for x >= 0 {
+        x = wrap_add(x, 1)
+    }
+    return 0
+}
+`
+	p2 := filepath.Join(dir, "busy.ao")
+	if err := os.WriteFile(p2, []byte(busySrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u2, diag2, err := loadUnit(p2, nil)
+	if err != nil || diag2 != nil {
+		t.Fatalf("loadUnit busy: err=%v diag=%+v", err, diag2)
+	}
+	csrc2, err := genC(u2.File)
+	if err != nil {
+		t.Fatalf("genC busy: %v", err)
+	}
+	if !strings.Contains(csrc2, "aion_trace_set_line(5LL)") {
+		t.Fatalf("expected sandbox mode to retain aion_trace_set_line inside loops")
+	}
+}

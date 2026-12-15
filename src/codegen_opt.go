@@ -171,7 +171,7 @@ func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
 // stmtNeedsTraceLine returns true if aion_trace_set_line(line) must be emitted before st
 // so that any trap/panic inside st reports the exact source line.
 func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
-	if debugInfoFlag {
+	if debugInfoFlag || activeSandboxPolicy != nil {
 		return true
 	}
 	switch s := st.(type) {
@@ -238,7 +238,7 @@ func (g *cgen) stmtsNeedTrace(stmts []Stmt) bool {
 // fnNeedsTrace returns false only for pure, non-trapping, non-calling leaf functions
 // (e.g., lcg_next) that can never invoke aion_fail or push a child frame.
 func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
-	if debugInfoFlag || fn == nil {
+	if debugInfoFlag || activeSandboxPolicy != nil || fn == nil {
 		return true
 	}
 	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || g.fnMayCallOrRecurse(fn) {
