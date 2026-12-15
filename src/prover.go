@@ -926,6 +926,18 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			return nil, p.diag
 		}
 	}
+	// Also collect sound proof-opt elisions for imported package functions in isolated
+	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
+	// re-proves each imported body from its AST + runtime-checked requires/ensures so
+	// forged certs can never bypass runtime checks).
+	if !noProofOptFlag {
+		for _, fn := range f.Funcs {
+			if !fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
+				continue
+			}
+			p.collectImportedElisions(fn)
+		}
+	}
 	for i := range p.obs {
 		if p.obs[i].Status != "proven" {
 			p.obs[i].Solver = "runtime"
@@ -1047,6 +1059,26 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 		}
 	}
 	return bx, facts
+}
+
+func (p *prover) collectImportedElisions(fn *FnDecl) {
+	pe := &prover{
+		file:           fn.File,
+		structs:        p.structs,
+		funcs:          p.funcs,
+		fieldSummaries: map[string]map[string]lin{},
+		elisions:       newProofElisions(),
+	}
+	pe.fn = fn
+	pe.bx, pe.facts = pe.requiresState(fn)
+	pe.env = pe.paramEnv(fn)
+	pe.varTypes = pe.paramTypes(fn)
+	pe.byRefCaptured = map[string]bool{}
+	collectByRefCaptures(fn.Body, pe.byRefCaptured)
+	pe.walk(fn.Body)
+	if pe.diag == nil {
+		p.elisions.mergeFrom(pe.elisions)
+	}
 }
 
 func (p *prover) proveFn(fn *FnDecl) {
@@ -1949,6 +1981,18 @@ func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
 			p.env["len("+name+")"] = v
 			return
 		}
+		if (c.Callee == "str_to_bytes" || c.Callee == "bytes_to_str") && len(c.Args) == 1 {
+			if c.Callee == "str_to_bytes" {
+				p.varTypes["slice:"+name] = "u8"
+			} else {
+				p.varTypes["slice:"+name] = "str"
+			}
+			if argLen, okL := p.sliceLenOfExpr(c.Args[0].Expr); okL {
+				p.env["len("+name+")"] = argLen
+				addFact(p.bx, &p.facts, cons{argLen, ">="})
+				return
+			}
+		}
 		if callLen, okL := p.env["len("+callKey(c)+")"]; okL {
 			if elem, okE := p.varTypes["slice:"+callKey(c)]; okE {
 				p.varTypes["slice:"+name] = elem
@@ -2004,6 +2048,10 @@ func (p *prover) sliceLenOfExpr(e Expr) (lin, bool) {
 		} else if x.Callee == "append" && len(x.Args) == 2 {
 			if baseLen, ok := p.sliceLenOfExpr(x.Args[0].Expr); ok {
 				return baseLen.add(linConst(1)), true
+			}
+		} else if (x.Callee == "str_to_bytes" || x.Callee == "bytes_to_str") && len(x.Args) == 1 {
+			if argLen, ok := p.sliceLenOfExpr(x.Args[0].Expr); ok {
+				return argLen, true
 			}
 		} else if l, ok := p.env["len("+callKey(x)+")"]; ok {
 			return l, true

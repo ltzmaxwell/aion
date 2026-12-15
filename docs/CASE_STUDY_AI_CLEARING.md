@@ -172,7 +172,7 @@ All 4 targets verified **100% bit-identical outputs**:
 | **Native Binary Size** | **67.9 KB** | 68.1 KB | 2,484.8 KB | 445.6 KB |
 | **Total Source LOC** | 541 LOC (`clearing` + `main`) | 541 LOC | 261 LOC | 325 LOC |
 | **Human Audit Surface** | **~45 non-comment LOC** | ~45 LOC | 261 LOC (100%) | 325 LOC (100%) |
-| **Statically Proven Contracts** | **48 / 48 (`unknown=0`)** | 48 / 48 | 0 | 0 |
+| **Statically Proven Contracts** | **65 / 65 (`builtin=65, z3=0, unknown=0`)** | 65 / 65 | 0 | 0 |
 | **Capability-Isolated Core** | **Yes (`--strict-caps`)** | Yes | No | No |
 | **Perceus / ASan Leaks** | **0** | 0 | GC-managed | 0 |
 
@@ -183,7 +183,8 @@ All 4 targets verified **100% bit-identical outputs**:
 1. **Where Aion clearly wins:**
    - **Audit surface & bug interception:** A human reviews ~45 lines of contracts instead of hundreds of lines of implementation; 4/4 critical AI bug classes (overdraft, cap bypass, self-transfer aliasing, prompt-injected exfiltration) are blocked at compile time with machine-readable JSON + counterexamples.
    - **Beats Go in throughput, memory & binary size simultaneously:** Aion clears **55.44M orders/sec** (**15% faster than Go's 48.19M ops/s**) while using **2.9× less Peak RSS (`1,392 KB` — even lower than Rust's `1,584 KB`)** and a **67.9 KB** zero-GC binary (**36.6× smaller than Go**, **6.6× smaller than Rust**) backed by a tamper-evident `.cert.json`.
+   - **Cross-package `--proof-opt` elision:** With imported-package elision analysis enabled, `aionc` statically elides **105 runtime checks** across the verified clearing core (`bounds=36/41, overflow=39/100, divmod=8/11, invariants=22/22`) — a **4.2× jump** over single-file elision (`25`) and **~11% faster** than `--no-proof-opt` on the 2M-order batch — while never trusting cached certificates to remove checks.
 2. **Where Rust and Go still win today:**
-   - **Raw peak throughput:** Rust `-O3` (`107.53M ops/s`) is **1.94× faster** than Aion (`55.44M ops/s`) because Rust release builds use unchecked wrapping arithmetic and avoid Aion's remaining runtime checks on LCG-indexed dynamic slice reads (`bounds=4/41 overflow=10/100`).
-   - **When `--proof-opt` helps vs. doesn't:** In this branchy clearing loop, `aionc` elides 25 checks (`bounds=4/41 overflow=10/100 divmod=3/11 invariants=8/22`), yielding ~parity (`36.08 ms` vs `35.62 ms`) because LCG-indexed dynamic slice reads still retain runtime bounds checks; by contrast, in linear bounds-proven loops like [`04_compute_checked`](../BENCHMARKS.md#24-04_compute_checked--checked-boundsmath-hot-loop-16384m-iterations), `--proof-opt` unlocks NEON SIMD auto-vectorization for a **5.86× speedup** (matching C11 and Rust `-O3`).
+   - **Raw peak throughput:** Rust `-O3` (`107.53M ops/s`) is **1.94× faster** than Aion (`55.44M ops/s`) because Rust release builds use unchecked wrapping arithmetic and avoid Aion's remaining runtime contract checks on dynamically bridged account fields (`overflow=39/100`).
+   - **When `--proof-opt` shines most:** In this branchy clearing loop, eliding 105 checks delivers a solid ~11% win over `--no-proof-opt`; in linear bounds-proven loops like [`04_compute_checked`](../BENCHMARKS.md#24-04_compute_checked--checked-boundsmath-hot-loop-16384m-iterations), `--proof-opt` unlocks NEON SIMD auto-vectorization for a **5.86× speedup** (matching C11 and Rust `-O3`).
    - **Verbosity:** Aion's SoA clearing core (`410 LOC`) is ~1.6× longer than Go (`261 LOC`) because explicit contracts and precondition bridge guards add lines — a deliberate trade-off that moves human review effort from reading imperative bodies to verifying small, declarative contracts.

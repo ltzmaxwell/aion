@@ -549,3 +549,134 @@ func dead_branch_mod(y i64) i64
 func main() i64 { return dead_branch_mod(123) }
 `, 1)
 }
+
+func TestProver74ImportedElisionsAndVoidRuntimeEnsures(t *testing.T) {
+	// 1. str_to_bytes / bytes_to_str preserve exact length in prover.
+	checkMustProveAll(t, "str_bytes_len_preserve", `package main
+
+func accept_small(buf []u8) i64
+    requires len(buf) <= 64
+    ensures result == len(buf)
+{
+    return len(buf)
+}
+
+func main() i64 {
+    b := str_to_bytes("hello world")
+    s := bytes_to_str(b)
+    b2 := str_to_bytes(s)
+    return accept_small(b2)
+}
+`, 2)
+
+	// 2. Imported package functions receive proof-opt elisions without polluting importer's certificate.
+	dir := t.TempDir()
+	depDir := filepath.Join(dir, "mathdep")
+	if err := os.MkdirAll(depDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	depSrc := `package mathdep
+
+func sum_fixed(xs []i64) i64
+    requires len(xs) == 8
+    ensures result >= 0
+{
+    var s i64 = 0
+    var i i64 = 0
+    for i < 8
+        invariant i >= 0 && i <= 8 && s >= 0
+    {
+        var v i64 = xs[i]
+        if v >= 0 && v <= 1000 {
+            s = s + v
+        }
+        i = i + 1
+    }
+    return s
+}
+`
+	if err := os.WriteFile(filepath.Join(depDir, "mathdep.ao"), []byte(depSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uDep, dDep, errDep := loadUnit(depDir, nil)
+	if errDep != nil || dDep != nil {
+		t.Fatalf("mathdep loadUnit: err=%v diag=%+v", errDep, dDep)
+	}
+	obsDep, pdDep := proveFile(uDep.File)
+	if pdDep != nil {
+		t.Fatalf("mathdep proveFile: %+v", pdDep)
+	}
+	depCertPath := filepath.Join(dir, "mathdep.cert.json")
+	if err := os.WriteFile(depCertPath, makeCert(uDep, obsDep), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := `package main
+
+import "./mathdep"
+
+func main() i64 {
+    var xs []i64 = make([]i64, 8)
+    return mathdep.sum_fixed(xs)
+}
+`
+	mainPath := filepath.Join(dir, "main.ao")
+	if err := os.WriteFile(mainPath, []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u, diag, err := loadUnit(mainPath, []string{depCertPath})
+	if err != nil || diag != nil {
+		t.Fatalf("imported_elisions loadUnit: err=%v diag=%+v", err, diag)
+	}
+	obs, pdiag := proveFile(u.File)
+	if pdiag != nil {
+		t.Fatalf("imported_elisions proveFile: %+v", pdiag)
+	}
+	for _, ob := range obs {
+		if ob.Fn != "main" {
+			t.Fatalf("imported function obligation leaked into main's certificate: %+v", ob)
+		}
+	}
+	if u.File.Elisions == nil {
+		t.Fatalf("expected Elisions to be populated")
+	}
+	boundsElided := 0
+	for _, st := range u.File.Elisions.SafeBounds {
+		if st == elisionProven {
+			boundsElided++
+		}
+	}
+	if boundsElided < 1 {
+		t.Fatalf("expected imported mathdep.sum_fixed xs[i] bounds check to be elided, got %d", boundsElided)
+	}
+
+	// 3. Void function implicit fallthrough MUST enforce runtime ensures check when violated.
+	voidTrapSrc := `package main
+
+type Counter struct {
+    v i64
+}
+
+func opaque_zero(x i64) i64 {
+    return x & 0
+}
+
+func bad_void(mut c Counter, x i64)
+    ensures c.v == old(c.v) + 1
+{
+    c.v = c.v + opaque_zero(x)
+}
+
+func main() i64 {
+    var c Counter = Counter{v: 10}
+    bad_void(mut c, 5)
+    return c.v
+}
+`
+	stdout, stderr, exitCode, _ := compileAndRunAion(t, voidTrapSrc, false)
+	if exitCode == 0 {
+		t.Fatalf("expected runtime postcondition trap on void fallthrough ensures, exited 0 (stdout=%q stderr=%q)", stdout, stderr)
+	}
+	if !strings.Contains(stderr, "postcondition failed") {
+		t.Fatalf("expected 'postcondition failed' on stderr, got stdout=%q stderr=%q", stdout, stderr)
+	}
+}
