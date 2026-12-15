@@ -10,12 +10,12 @@ import (
 // viperStubDecl describes an on-demand Viper pure `function` or effectful bodiless `method`
 // emitted for Aion builtins, capability methods, concurrency handles, and abstract interfaces.
 type viperStubDecl struct {
-	name      string
-	isPureFn  bool // true -> Viper `function`, false -> bodiless Viper `method`
-	params    []viperTypedParam
-	returns   []viperTypedParam // for method: named returns; for function: single return type in returns[0].vtype
-	requires  []string
-	ensures   []string
+	name     string
+	isPureFn bool // true -> Viper `function`, false -> bodiless Viper `method`
+	params   []viperTypedParam
+	returns  []viperTypedParam // for method: named returns; for function: single return type in returns[0].vtype
+	requires []string
+	ensures  []string
 }
 
 type viperTypedParam struct {
@@ -407,6 +407,10 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if ex.MakeType != nil {
 			muTy = *ex.MakeType
 		}
+		if muTy.ResourceInv == nil && g.pendingMutexInv != nil {
+			muTy.ResourceInv = g.pendingMutexInv
+			g.pendingMutexInvConsumed = true
+		}
 		g.needDomains["AionMutex"] = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
@@ -468,8 +472,19 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if len(ex.Args) == 1 {
 			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
 			if aty.Name == "Slice" || aty.Name == "str" {
-				g.needCap = true
-				return fmt.Sprintf("aionCap(|%s|)", av), TypeRef{Name: "i64"}, true
+				// Model slice/str capacity via a non-deterministic method stub returning Int >= |av|
+				// (strict-AI safe, no `assume`, and no SMT function congruence across equal-length slices).
+				g.ensureStub(viperStubDecl{
+					name:     "__aion_cap_val",
+					params:   []viperTypedParam{{name: "_n", vtype: "Int"}},
+					returns:  []viperTypedParam{{name: "_res", vtype: "Int"}},
+					requires: []string{"_n >= 0"},
+					ensures:  []string{"_res >= _n && inI64(_res)"},
+				})
+				tmp := g.freshTmp("cap")
+				fmt.Fprintf(buf, "%svar %s: Int\n", ind, tmp)
+				fmt.Fprintf(buf, "%s%s := __aion_cap_val(|%s|)\n", ind, tmp, av)
+				return tmp, TypeRef{Name: "i64"}, true
 			}
 			return "0", TypeRef{Name: "i64"}, true
 		}

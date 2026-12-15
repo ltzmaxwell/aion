@@ -209,7 +209,7 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 		return
 	}
 	for _, id := range f.Interfaces {
-		if id.Imported {
+		if len(g.opts.OnlyFns) > 0 && !g.keepIfaces[id.Name] {
 			continue
 		}
 		hasContract := false
@@ -223,7 +223,12 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 			continue
 		}
 		for _, sd := range f.Structs {
-			if sd.Imported || len(sd.TypeParams) > 0 {
+			if len(sd.TypeParams) > 0 {
+				continue
+			}
+			// Skip only when both interface and struct originate from the exact same imported package
+			// (which already verified their mutual refinement when producing its cert).
+			if id.Imported && sd.Imported && id.Pkg != "" && id.Pkg == sd.Pkg {
 				continue
 			}
 			if !g.structImplementsIface(sd.Name, id) {

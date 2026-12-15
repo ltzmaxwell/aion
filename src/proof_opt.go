@@ -333,6 +333,10 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	for _, id := range f.Interfaces {
 		ifacesByName[id.Name] = id
 	}
+	enumsByName := map[string]*EnumDecl{}
+	for _, ed := range f.Enums {
+		enumsByName[ed.Name] = ed
+	}
 	var typeHasUncheckedPre func(ty TypeRef, seen map[string]bool) bool
 	typeHasUncheckedPre = func(ty TypeRef, seen map[string]bool) bool {
 		if ty.ResourceInv != nil {
@@ -363,10 +367,20 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 			if len(sd.Invariants) > 0 {
 				return true
 			}
-			if !seen[sd.Name] {
-				seen[sd.Name] = true
+			if !seen["struct:"+sd.Name] {
+				seen["struct:"+sd.Name] = true
 				for _, fld := range sd.Fields {
 					if typeHasUncheckedPre(fld.Type, seen) {
+						return true
+					}
+				}
+			}
+		}
+		if ed, ok := enumsByName[sn]; ok {
+			if !seen["enum:"+ed.Name] {
+				seen["enum:"+ed.Name] = true
+				for _, v := range ed.Variants {
+					if v.HasType && typeHasUncheckedPre(v.Type, seen) {
 						return true
 					}
 				}

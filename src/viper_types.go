@@ -703,8 +703,8 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 	}
 
 	if g.needCap {
-		buf.WriteString("// === Slice Capacity (cap(xs) >= len(xs), never falsely equal to len(xs)) ===\n")
-		buf.WriteString("function aionCap(n: Int): Int\n")
+		buf.WriteString("// === Slice Capacity (cap(xs) >= len(xs), distinct per call site so equal lengths never imply equal caps) ===\n")
+		buf.WriteString("function aionCap(id: Int, n: Int): Int\n")
 		buf.WriteString("  requires n >= 0\n")
 		buf.WriteString("  ensures result >= n && inI64(result)\n\n")
 	}
