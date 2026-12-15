@@ -204,7 +204,7 @@ type smtPath struct {
 	env    *smtEnv
 }
 
-func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, *smtEnv, bool) {
+func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, []smtPath, bool) {
 	cur := env.clone()
 	for i, st := range stmts {
 		switch s := st.(type) {
@@ -254,69 +254,40 @@ func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, *smtEnv
 			}
 			tConds := append(append([]string(nil), conds...), cStr)
 			eConds := append(append([]string(nil), conds...), fmt.Sprintf("(not %s)", cStr))
-			tPaths, tCont, tok := execSMTStmts(s.Then, cur, tConds)
+			tRet, tFall, tok := execSMTStmts(s.Then, cur, tConds)
 			if !tok {
 				return nil, nil, false
 			}
-			ePaths, eCont, eok := execSMTStmts(s.Else, cur, eConds)
+			eRet, eFall, eok := execSMTStmts(s.Else, cur, eConds)
 			if !eok {
 				return nil, nil, false
 			}
-			var out []smtPath
-			out = append(out, tPaths...)
-			out = append(out, ePaths...)
+			var retOut []smtPath
+			retOut = append(retOut, tRet...)
+			retOut = append(retOut, eRet...)
+			var allFall []smtPath
+			allFall = append(allFall, tFall...)
+			allFall = append(allFall, eFall...)
 			rest := stmts[i+1:]
 			if len(rest) == 0 {
-				if tCont != nil && eCont != nil {
-					// Merge fallthrough state via ITE for any updated variables
-					merged := cur.clone()
-					for k := range tCont.vars {
-						if ev, ok := eCont.vars[k]; ok && tCont.vars[k] != ev {
-							merged.vars[k] = fmt.Sprintf("(ite %s %s %s)", cStr, tCont.vars[k], ev)
-						} else {
-							merged.vars[k] = tCont.vars[k]
-						}
-					}
-					return out, merged, true
-				}
-				if tCont != nil {
-					return out, tCont, true
-				}
-				if eCont != nil {
-					return out, eCont, true
-				}
-				return out, nil, true
+				return retOut, allFall, true
 			}
-			// Continue remaining statements on whichever branches fell through
-			var fallthroughOut []smtPath
-			if tCont != nil {
-				tp2, tc2, ok2 := execSMTStmts(rest, tCont, tConds)
+			var fallOut []smtPath
+			for _, fp := range allFall {
+				r2, f2, ok2 := execSMTStmts(rest, fp.env, fp.conds)
 				if !ok2 {
 					return nil, nil, false
 				}
-				out = append(out, tp2...)
-				if tc2 != nil {
-					fallthroughOut = append(fallthroughOut, smtPath{conds: tConds, env: tc2})
-				}
+				retOut = append(retOut, r2...)
+				fallOut = append(fallOut, f2...)
 			}
-			if eCont != nil {
-				ep2, ec2, ok2 := execSMTStmts(rest, eCont, eConds)
-				if !ok2 {
-					return nil, nil, false
-				}
-				out = append(out, ep2...)
-				if ec2 != nil {
-					fallthroughOut = append(fallthroughOut, smtPath{conds: eConds, env: ec2})
-				}
-			}
-			_ = fallthroughOut
-			return out, nil, true
+			return retOut, fallOut, true
 		default:
 			// Loops, heap mutations, or opaque statements cannot be losslessly flattened into pure QF_NIA SMT2.
 			return nil, nil, false
 		}
 	}
-	return nil, cur, true
+	return nil, []smtPath{{conds: append([]string(nil), conds...), env: cur}}, true
 }
 
 func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[string]*FnDecl) (string, bool) {
@@ -407,8 +378,17 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 		fmt.Fprintf(&b, "(assert %s)\n", rs)
 	}
 
-	paths, cont, ok := execSMTStmts(fn.Body, env, nil)
-	if !ok || cont != nil || len(paths) == 0 {
+	paths, falls, ok := execSMTStmts(fn.Body, env, nil)
+	if !ok {
+		return "", false
+	}
+	if len(falls) > 0 {
+		if fn.RetType.Name != "" && fn.RetType.Name != "void" {
+			return "", false
+		}
+		paths = append(paths, falls...)
+	}
+	if len(paths) == 0 {
 		return "", false
 	}
 
@@ -560,9 +540,153 @@ type leanExprCtx struct {
 	pureStructs map[string]*StructDecl
 	defNames    map[string]string // aion fn name -> lean def name
 	varTypes    map[string]TypeRef
+	varMap      map[string]string // lexical alpha-renaming map (aion var -> lean ident)
+	freshID     *int
 	mutParam    string // name of single mut struct param, if any
 	inEnsures   bool
 	useOld      bool
+}
+
+func (c *leanExprCtx) cloneForScope() *leanExprCtx {
+	cp := *c
+	cp.varMap = make(map[string]string, len(c.varMap))
+	for k, v := range c.varMap {
+		cp.varMap[k] = v
+	}
+	cp.varTypes = make(map[string]TypeRef, len(c.varTypes))
+	for k, v := range c.varTypes {
+		cp.varTypes[k] = v
+	}
+	return &cp
+}
+
+func (c *leanExprCtx) resolveVar(name string) string {
+	if c.inEnsures && !c.useOld && name == c.mutParam {
+		return leanSanitizeIdent(name) + "_post"
+	}
+	if !c.inEnsures && !c.useOld {
+		if mapped, ok := c.varMap[name]; ok {
+			return mapped
+		}
+	}
+	return leanSanitizeIdent(name)
+}
+
+func leanIntBoundsProp(tyName, expr string) (string, bool) {
+	switch tyName {
+	case "i8":
+		return fmt.Sprintf("((-128) ≤ %s ∧ %s ≤ 127)", expr, expr), true
+	case "i16":
+		return fmt.Sprintf("((-32768) ≤ %s ∧ %s ≤ 32767)", expr, expr), true
+	case "i32":
+		return fmt.Sprintf("((-2147483648) ≤ %s ∧ %s ≤ 2147483647)", expr, expr), true
+	case "i64":
+		return fmt.Sprintf("((-9223372036854775808) ≤ %s ∧ %s ≤ 9223372036854775807)", expr, expr), true
+	case "u8":
+		return fmt.Sprintf("(0 ≤ %s ∧ %s ≤ 255)", expr, expr), true
+	case "u16":
+		return fmt.Sprintf("(0 ≤ %s ∧ %s ≤ 65535)", expr, expr), true
+	case "u32":
+		return fmt.Sprintf("(0 ≤ %s ∧ %s ≤ 4294967295)", expr, expr), true
+	case "u64":
+		return fmt.Sprintf("(0 ≤ %s ∧ %s ≤ 18446744073709551615)", expr, expr), true
+	}
+	return "", false
+}
+
+func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
+	switch x := ex.(type) {
+	case *IdentExpr:
+		if ty, ok := c.varTypes[x.Name]; ok && isViperIntType(ty.Name) {
+			return ty.Name
+		}
+	case *FieldExpr:
+		if id, ok := x.X.(*IdentExpr); ok {
+			if ty, ok2 := c.varTypes[id.Name]; ok2 {
+				if sd, ok3 := c.structs[ty.Name]; ok3 {
+					for _, fld := range sd.Fields {
+						if fld.Name == x.Field && isViperIntType(fld.Type.Name) {
+							return fld.Type.Name
+						}
+					}
+				}
+			}
+		}
+	case *BinaryExpr:
+		lt := c.exprIntTypeName(x.Left)
+		rt := c.exprIntTypeName(x.Right)
+		if lt != "" && lt != "i64" {
+			return lt
+		}
+		if rt != "" && rt != "i64" {
+			return rt
+		}
+		if lt != "" {
+			return lt
+		}
+		if rt != "" {
+			return rt
+		}
+	}
+	return "i64"
+}
+
+// collectExprOverflowProps gathers fixed-width overflow/div0 safety propositions for all arithmetic inside ex.
+func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
+	if ex == nil {
+		return true
+	}
+	switch x := ex.(type) {
+	case *UnaryExpr:
+		if !c.collectExprOverflowProps(x.X, out) {
+			return false
+		}
+		if x.Op == "-" {
+			val, ok := c.emitVal(x)
+			if !ok {
+				return false
+			}
+			if prop, okB := leanIntBoundsProp(c.exprIntTypeName(x.X), val); okB {
+				*out = append(*out, prop)
+			}
+		}
+	case *BinaryExpr:
+		if !c.collectExprOverflowProps(x.Left, out) || !c.collectExprOverflowProps(x.Right, out) {
+			return false
+		}
+		if x.Op == "+" || x.Op == "-" || x.Op == "*" {
+			val, ok := c.emitVal(x)
+			if !ok {
+				return false
+			}
+			if prop, okB := leanIntBoundsProp(c.exprIntTypeName(x), val); okB {
+				*out = append(*out, prop)
+			}
+		} else if x.Op == "/" || x.Op == "%" {
+			val, ok := c.emitVal(x)
+			if !ok {
+				return false
+			}
+			if prop, okB := leanIntBoundsProp(c.exprIntTypeName(x), val); okB {
+				*out = append(*out, prop)
+			}
+		}
+	case *StructLitExpr:
+		for _, fl := range x.Fields {
+			if !c.collectExprOverflowProps(fl.Value, out) {
+				return false
+			}
+		}
+	case *CallExpr:
+		for _, a := range x.Args {
+			if !c.collectExprOverflowProps(a.Expr, out) {
+				return false
+			}
+		}
+	case *FieldExpr:
+		return c.collectExprOverflowProps(x.X, out)
+	}
+	return true
 }
 
 func (c *leanExprCtx) isBoolExpr(ex Expr) bool {
@@ -701,11 +825,7 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 		}
 		return "false", true
 	case *IdentExpr:
-		nm := leanSanitizeIdent(x.Name)
-		if c.inEnsures && !c.useOld && x.Name == c.mutParam {
-			nm = nm + "_post"
-		}
-		return nm, true
+		return c.resolveVar(x.Name), true
 	case *FieldExpr:
 		base, ok := c.emitVal(x.X)
 		if !ok {
@@ -777,7 +897,8 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 			}
 			return fmt.Sprintf("(%s * %s)", l, r), true
 		case "/", "%":
-			// Positive constant divisor is linear in Lean 4 `omega`.
+			// Positive constant divisor is linear in Lean 4 `omega`; use Int.tdiv/Int.tmod
+			// to match Aion/C11 truncated-toward-zero semantics (NOT Euclidean Int `/` `%`).
 			rc, rConst := x.Right.(*IntLitExpr)
 			if !rConst || rc.Val <= 0 {
 				return "", false
@@ -786,7 +907,10 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 			if !lok {
 				return "", false
 			}
-			return fmt.Sprintf("(%s %s %d)", l, x.Op, rc.Val), true
+			if x.Op == "/" {
+				return fmt.Sprintf("(Int.tdiv %s %d)", l, rc.Val), true
+			}
+			return fmt.Sprintf("(Int.tmod %s %d)", l, rc.Val), true
 		case "==", "!=", "<", "<=", ">", ">=", "&&", "||", "==>":
 			p, ok := c.emitProp(x)
 			if !ok {
@@ -834,49 +958,71 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 	return "", false
 }
 
-// leanLowerStmts translates a pure acyclic Aion statement list into a pure Lean 4 expression.
+// leanLowerStmts translates a pure acyclic Aion statement list into a pure Lean 4 expression
+// while preserving lexical block scoping (alpha-renaming block-local VarDeclStmt bindings so
+// an inner `x := ...` inside an `if` branch never shadows an outer `var x` after the `if`).
 func leanLowerStmts(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
-	if len(stmts) == 0 {
-		return "", false
+	return leanLowerBlock(stmts, nil, ctx, ind, branchBudget)
+}
+
+func leanLowerBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
+	if len(block) == 0 {
+		if len(cont) == 0 {
+			return "", false
+		}
+		return leanLowerBlock(cont, nil, ctx, ind, branchBudget)
 	}
-	st := stmts[0]
-	rest := stmts[1:]
+	st := block[0]
+	rest := block[1:]
 	switch s := st.(type) {
 	case *GhostBlockStmt:
-		return leanLowerStmts(rest, ctx, ind, branchBudget)
+		return leanLowerBlock(rest, cont, ctx, ind, branchBudget)
 	case *VarDeclStmt:
 		if s.Ghost {
-			return leanLowerStmts(rest, ctx, ind, branchBudget)
+			return leanLowerBlock(rest, cont, ctx, ind, branchBudget)
 		}
 		val, ok := ctx.emitVal(s.Init)
 		if !ok {
 			return "", false
 		}
-		body, ok := leanLowerStmts(rest, ctx, ind, branchBudget)
+		childCtx := ctx.cloneForScope()
+		leanNm := leanSanitizeIdent(s.Name)
+		if _, exists := ctx.varMap[s.Name]; exists || len(cont) > 0 {
+			if childCtx.freshID != nil {
+				*childCtx.freshID++
+				leanNm = fmt.Sprintf("%s__s%d", leanNm, *childCtx.freshID)
+			}
+		}
+		childCtx.varMap[s.Name] = leanNm
+		if s.Type != nil {
+			childCtx.varTypes[s.Name] = *s.Type
+		}
+		body, ok := leanLowerBlock(rest, cont, childCtx, ind, branchBudget)
 		if !ok {
 			return "", false
 		}
-		return fmt.Sprintf("%slet %s := %s\n%s", ind, leanSanitizeIdent(s.Name), val, body), true
+		return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
 	case *AssignStmt:
 		val, ok := ctx.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		body, ok := leanLowerStmts(rest, ctx, ind, branchBudget)
+		leanNm := ctx.resolveVar(s.Name)
+		body, ok := leanLowerBlock(rest, cont, ctx, ind, branchBudget)
 		if !ok {
 			return "", false
 		}
-		return fmt.Sprintf("%slet %s := %s\n%s", ind, leanSanitizeIdent(s.Name), val, body), true
+		return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
 	case *FieldAssignStmt:
 		val, ok := ctx.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		body, ok := leanLowerStmts(rest, ctx, ind, branchBudget)
+		base := ctx.resolveVar(s.Base)
+		body, ok := leanLowerBlock(rest, cont, ctx, ind, branchBudget)
 		if !ok {
 			return "", false
 		}
-		base := leanSanitizeIdent(s.Base)
 		return fmt.Sprintf("%slet %s := { %s with %s := %s }\n%s", ind, base, base, leanSanitizeIdent(s.Field), val, body), true
 	case *ReturnStmt:
 		if len(s.Values) > 1 {
@@ -884,7 +1030,7 @@ func leanLowerStmts(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int
 		}
 		if s.Value == nil {
 			if ctx.mutParam != "" {
-				return fmt.Sprintf("%s%s", ind, leanSanitizeIdent(ctx.mutParam)), true
+				return fmt.Sprintf("%s%s", ind, ctx.resolveVar(ctx.mutParam)), true
 			}
 			return fmt.Sprintf("%s()", ind), true
 		}
@@ -893,7 +1039,7 @@ func leanLowerStmts(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int
 			return "", false
 		}
 		if ctx.mutParam != "" {
-			return fmt.Sprintf("%s(%s, %s)", ind, leanSanitizeIdent(ctx.mutParam), rv), true
+			return fmt.Sprintf("%s(%s, %s)", ind, ctx.resolveVar(ctx.mutParam), rv), true
 		}
 		return fmt.Sprintf("%s%s", ind, rv), true
 	case *IfStmt:
@@ -904,25 +1050,262 @@ func leanLowerStmts(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int
 		if !ok {
 			return "", false
 		}
-		thenSeq := make([]Stmt, 0, len(s.Then)+len(rest))
-		thenSeq = append(thenSeq, s.Then...)
-		if !stmtsAlwaysReturn(s.Then) {
-			thenSeq = append(thenSeq, rest...)
+		fullCont := make([]Stmt, 0, len(rest)+len(cont))
+		fullCont = append(fullCont, rest...)
+		fullCont = append(fullCont, cont...)
+		var tBody, eBody string
+		var tok, eok bool
+		if stmtsAlwaysReturn(s.Then) {
+			tBody, tok = leanLowerBlock(s.Then, nil, ctx.cloneForScope(), ind+"  ", branchBudget-1)
+		} else {
+			// Run s.Then in a scoped child block; outer assignments bind the outer varMap names,
+			// while block-local VarDeclStmts inside s.Then are alpha-renamed and cannot shadow fullCont!
+			tBody, tok = leanLowerScopedBranch(s.Then, fullCont, ctx, ind+"  ", branchBudget-1)
 		}
-		elseSeq := make([]Stmt, 0, len(s.Else)+len(rest))
-		elseSeq = append(elseSeq, s.Else...)
-		if !stmtsAlwaysReturn(s.Else) {
-			elseSeq = append(elseSeq, rest...)
-		}
-		tBody, tok := leanLowerStmts(thenSeq, ctx, ind+"  ", branchBudget-1)
 		if !tok {
 			return "", false
 		}
-		eBody, eok := leanLowerStmts(elseSeq, ctx, ind+"  ", branchBudget-1)
+		if stmtsAlwaysReturn(s.Else) {
+			eBody, eok = leanLowerBlock(s.Else, nil, ctx.cloneForScope(), ind+"  ", branchBudget-1)
+		} else {
+			eBody, eok = leanLowerScopedBranch(s.Else, fullCont, ctx, ind+"  ", branchBudget-1)
+		}
 		if !eok {
 			return "", false
 		}
 		return fmt.Sprintf("%sif %s then\n%s\n%selse\n%s", ind, cond, tBody, ind, eBody), true
+	default:
+		return "", false
+	}
+}
+
+// leanLowerScopedBranch lowers `branch` in a fresh child scope whose VarDeclStmts are
+// alpha-renamed and discarded before lowering `cont` in the parent `outerCtx`.
+func leanLowerScopedBranch(branch []Stmt, cont []Stmt, outerCtx *leanExprCtx, ind string, branchBudget int) (string, bool) {
+	var run func(b []Stmt, cur *leanExprCtx) (string, bool)
+	run = func(b []Stmt, cur *leanExprCtx) (string, bool) {
+		if len(b) == 0 {
+			return leanLowerBlock(cont, nil, outerCtx, ind, branchBudget)
+		}
+		st := b[0]
+		rem := b[1:]
+		switch s := st.(type) {
+		case *GhostBlockStmt:
+			return run(rem, cur)
+		case *VarDeclStmt:
+			if s.Ghost {
+				return run(rem, cur)
+			}
+			val, ok := cur.emitVal(s.Init)
+			if !ok {
+				return "", false
+			}
+			child := cur.cloneForScope()
+			leanNm := leanSanitizeIdent(s.Name)
+			if child.freshID != nil {
+				*child.freshID++
+				leanNm = fmt.Sprintf("%s__b%d", leanNm, *child.freshID)
+			}
+			child.varMap[s.Name] = leanNm
+			if s.Type != nil {
+				child.varTypes[s.Name] = *s.Type
+			}
+			body, ok := run(rem, child)
+			if !ok {
+				return "", false
+			}
+			return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
+		case *AssignStmt:
+			val, ok := cur.emitVal(s.Value)
+			if !ok {
+				return "", false
+			}
+			leanNm := cur.resolveVar(s.Name)
+			body, ok := run(rem, cur)
+			if !ok {
+				return "", false
+			}
+			return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
+		case *FieldAssignStmt:
+			val, ok := cur.emitVal(s.Value)
+			if !ok {
+				return "", false
+			}
+			base := cur.resolveVar(s.Base)
+			body, ok := run(rem, cur)
+			if !ok {
+				return "", false
+			}
+			return fmt.Sprintf("%slet %s := { %s with %s := %s }\n%s", ind, base, base, leanSanitizeIdent(s.Field), val, body), true
+		case *ReturnStmt:
+			return leanLowerBlock(b, nil, cur, ind, branchBudget)
+		case *IfStmt:
+			if branchBudget <= 0 {
+				return "", false
+			}
+			cond, ok := cur.emitProp(s.Cond)
+			if !ok {
+				return "", false
+			}
+			nextRem := append(append([]Stmt(nil), rem...), cont...)
+			tBody, tok := leanLowerScopedBranch(s.Then, nextRem, cur, ind+"  ", branchBudget-1)
+			if !tok {
+				return "", false
+			}
+			eBody, eok := leanLowerScopedBranch(s.Else, nextRem, cur, ind+"  ", branchBudget-1)
+			if !eok {
+				return "", false
+			}
+			return fmt.Sprintf("%sif %s then\n%s\n%selse\n%s", ind, cond, tBody, ind, eBody), true
+		default:
+			return "", false
+		}
+	}
+	return run(branch, outerCtx.cloneForScope())
+}
+
+// leanLowerSafeProp translates the same pure acyclic statement list into a Lean 4 `Prop`
+// asserting that EVERY fixed-width arithmetic operation evaluated along any feasible path
+// stays within its Aion integer bounds (so overflowing functions cannot be proved in Lean 4!).
+func leanLowerSafeProp(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
+	return leanLowerSafeBlock(stmts, nil, ctx, ind, branchBudget)
+}
+
+func leanLowerSafeBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
+	if len(block) == 0 {
+		if len(cont) == 0 {
+			return ind + "True", true
+		}
+		return leanLowerSafeBlock(cont, nil, ctx, ind, branchBudget)
+	}
+	st := block[0]
+	rest := block[1:]
+	switch s := st.(type) {
+	case *GhostBlockStmt:
+		return leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+	case *VarDeclStmt:
+		if s.Ghost {
+			return leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+		}
+		var checks []string
+		if !ctx.collectExprOverflowProps(s.Init, &checks) {
+			return "", false
+		}
+		val, ok := ctx.emitVal(s.Init)
+		if !ok {
+			return "", false
+		}
+		childCtx := ctx.cloneForScope()
+		leanNm := leanSanitizeIdent(s.Name)
+		if _, exists := ctx.varMap[s.Name]; exists || len(cont) > 0 {
+			if childCtx.freshID != nil {
+				*childCtx.freshID++
+				leanNm = fmt.Sprintf("%s__ov%d", leanNm, *childCtx.freshID)
+			}
+		}
+		childCtx.varMap[s.Name] = leanNm
+		if s.Type != nil {
+			childCtx.varTypes[s.Name] = *s.Type
+		}
+		tail, ok := leanLowerSafeBlock(rest, cont, childCtx, ind, branchBudget)
+		if !ok {
+			return "", false
+		}
+		prefix := ""
+		if len(checks) > 0 {
+			prefix = strings.Join(checks, " ∧ ") + " ∧ "
+		}
+		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, strings.TrimSpace(tail)), true
+	case *AssignStmt:
+		var checks []string
+		if !ctx.collectExprOverflowProps(s.Value, &checks) {
+			return "", false
+		}
+		val, ok := ctx.emitVal(s.Value)
+		if !ok {
+			return "", false
+		}
+		leanNm := ctx.resolveVar(s.Name)
+		tail, ok := leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+		if !ok {
+			return "", false
+		}
+		prefix := ""
+		if len(checks) > 0 {
+			prefix = strings.Join(checks, " ∧ ") + " ∧ "
+		}
+		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, strings.TrimSpace(tail)), true
+	case *FieldAssignStmt:
+		var checks []string
+		if !ctx.collectExprOverflowProps(s.Value, &checks) {
+			return "", false
+		}
+		val, ok := ctx.emitVal(s.Value)
+		if !ok {
+			return "", false
+		}
+		base := ctx.resolveVar(s.Base)
+		tail, ok := leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+		if !ok {
+			return "", false
+		}
+		prefix := ""
+		if len(checks) > 0 {
+			prefix = strings.Join(checks, " ∧ ") + " ∧ "
+		}
+		return fmt.Sprintf("%s(%s(let %s := { %s with %s := %s }; %s))", ind, prefix, base, base, leanSanitizeIdent(s.Field), val, strings.TrimSpace(tail)), true
+	case *ReturnStmt:
+		if len(s.Values) > 1 {
+			return "", false
+		}
+		var checks []string
+		if s.Value != nil {
+			if !ctx.collectExprOverflowProps(s.Value, &checks) {
+				return "", false
+			}
+		}
+		if len(checks) == 0 {
+			return ind + "True", true
+		}
+		return ind + "(" + strings.Join(checks, " ∧ ") + ")", true
+	case *IfStmt:
+		if branchBudget <= 0 {
+			return "", false
+		}
+		var condChecks []string
+		if !ctx.collectExprOverflowProps(s.Cond, &condChecks) {
+			return "", false
+		}
+		cond, ok := ctx.emitProp(s.Cond)
+		if !ok {
+			return "", false
+		}
+		fullCont := make([]Stmt, 0, len(rest)+len(cont))
+		fullCont = append(fullCont, rest...)
+		fullCont = append(fullCont, cont...)
+		var tProp, eProp string
+		var tok, eok bool
+		if stmtsAlwaysReturn(s.Then) {
+			tProp, tok = leanLowerSafeBlock(s.Then, nil, ctx.cloneForScope(), ind, branchBudget-1)
+		} else {
+			tProp, tok = leanLowerSafeBlock(s.Then, fullCont, ctx.cloneForScope(), ind, branchBudget-1)
+		}
+		if !tok {
+			return "", false
+		}
+		if stmtsAlwaysReturn(s.Else) {
+			eProp, eok = leanLowerSafeBlock(s.Else, nil, ctx.cloneForScope(), ind, branchBudget-1)
+		} else {
+			eProp, eok = leanLowerSafeBlock(s.Else, fullCont, ctx.cloneForScope(), ind, branchBudget-1)
+		}
+		if !eok {
+			return "", false
+		}
+		prefix := ""
+		if len(condChecks) > 0 {
+			prefix = strings.Join(condChecks, " ∧ ") + " ∧ "
+		}
+		return fmt.Sprintf("%s(%s((%s → %s) ∧ (¬(%s) → %s)))", ind, prefix, cond, strings.TrimSpace(tProp), cond, strings.TrimSpace(eProp)), true
 	default:
 		return "", false
 	}
@@ -1159,15 +1542,25 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 		}
 
 		if canProve {
+			fid := 0
+			initVarMap := map[string]string{}
+			for _, p := range fn.Params {
+				if !p.Ghost {
+					initVarMap[p.Name] = leanSanitizeIdent(p.Name)
+				}
+			}
 			ctx := &leanExprCtx{
 				structs:     structs,
 				pureStructs: pureStructs,
 				defNames:    defNames,
 				varTypes:    varTypes,
+				varMap:      initVarMap,
+				freshID:     &fid,
 				mutParam:    mutParamName,
 			}
 			bodyExpr, bodyOK := leanLowerStmts(fn.Body, ctx, "  ", 6)
-			if bodyOK {
+			ovfProp, ovfOK := leanLowerSafeProp(fn.Body, ctx.cloneForScope(), "", 6)
+			if bodyOK && ovfOK {
 				var reqProps, ensProps []string
 				contractsOK := true
 				for _, r := range reqExprs {
@@ -1188,6 +1581,9 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					ensProps = append(ensProps, ep)
 				}
 				ctx.inEnsures = false
+				if strings.TrimSpace(ovfProp) != "" && strings.TrimSpace(ovfProp) != "True" {
+					ensProps = append(ensProps, strings.TrimSpace(ovfProp))
+				}
 
 				if contractsOK {
 					var paramDecls []string
@@ -1203,10 +1599,16 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 						pn := leanSanitizeIdent(p.Name)
 						paramDecls = append(paramDecls, fmt.Sprintf("(%s : %s)", pn, leanTypeOf(p.Type)))
 						paramApps = append(paramApps, pn)
-						// Unsigned parameter non-negativity invariant
-						switch p.Type.Name {
-						case "u8", "u16", "u32", "u64":
-							invHyps = append(invHyps, fmt.Sprintf("(h_nonneg_%s : %s >= 0)", pn, pn))
+						// Exact fixed-width integer domain bounds for all scalar parameters.
+						if bprop, okB := leanIntBoundsProp(p.Type.Name, pn); okB {
+							invHyps = append(invHyps, fmt.Sprintf("(h_bounds_%s : %s)", pn, bprop))
+						}
+						if sd, ok := pureStructs[p.Type.Name]; ok {
+							for _, fld := range sd.Fields {
+								if bprop, okB := leanIntBoundsProp(fld.Type.Name, pn+"."+leanSanitizeIdent(fld.Name)); okB {
+									invHyps = append(invHyps, fmt.Sprintf("(h_bounds_%s_%s : %s)", pn, leanSanitizeIdent(fld.Name), bprop))
+								}
+							}
 						}
 						if sd, ok := pureStructs[p.Type.Name]; ok && len(sd.Invariants) > 0 {
 							invFn := leanSanitizeIdent(sd.Name) + "_inv"
@@ -1262,7 +1664,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 							app, strings.Join(ensProps, " ∧ "))
 					}
 					fmt.Fprintf(&block, "  dsimp only [%s] at *\n", strings.Join(dsimpNames, ", "))
-					fmt.Fprintf(&block, "  repeat (first | intro _ | split | constructor | omega | decide)\n\n")
+					fmt.Fprintf(&block, "  repeat (first | intro _ | split | constructor | trivial | omega | decide)\n\n")
 					fmt.Fprintf(&block, "#print axioms %s\n\n", thmName)
 
 					stmt := block.String()

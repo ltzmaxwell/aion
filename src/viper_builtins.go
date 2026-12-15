@@ -293,7 +293,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
 		if aty.Name == "f32" || aty.Name == "f64" {
 			g.needFloat = true
-			return fmt.Sprintf("fToInt(%s)", av), TypeRef{Name: name}, true
+			return fmt.Sprintf("%s(%s)", viperFloatToIntFn(name), av), TypeRef{Name: name}, true
 		}
 		if viperIsWideningIntCast(aty.Name, name) {
 			return av, TypeRef{Name: name}, true
@@ -465,7 +465,8 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if len(ex.Args) == 1 {
 			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
 			if aty.Name == "Slice" || aty.Name == "str" {
-				return fmt.Sprintf("|%s|", av), TypeRef{Name: "i64"}, true
+				g.needCap = true
+				return fmt.Sprintf("aionCap(|%s|)", av), TypeRef{Name: "i64"}, true
 			}
 			return "0", TypeRef{Name: "i64"}, true
 		}

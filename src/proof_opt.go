@@ -325,9 +325,71 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	for _, fn := range f.Funcs {
 		fnByName[fn.Name] = fn
 	}
+	structsByName := map[string]*StructDecl{}
+	for _, sd := range f.Structs {
+		structsByName[sd.Name] = sd
+	}
+	ifacesByName := map[string]*InterfaceDecl{}
+	for _, id := range f.Interfaces {
+		ifacesByName[id.Name] = id
+	}
+	var typeHasUncheckedPre func(ty TypeRef, seen map[string]bool) bool
+	typeHasUncheckedPre = func(ty TypeRef, seen map[string]bool) bool {
+		if ty.ResourceInv != nil {
+			return true
+		}
+		if ty.Name == "Func" && len(ty.FnContracts) > 0 {
+			return true
+		}
+		if id, ok := ifacesByName[ty.Name]; ok {
+			for _, m := range id.Methods {
+				if len(m.Contracts) > 0 {
+					return true
+				}
+			}
+		}
+		sn := ty.Name
+		if ty.Name == "Ref" || ty.Name == "Slice" || ty.Name == "Mutex" || ty.Name == "Chan" {
+			sn = ty.DType
+		} else if ty.Name == "Map" {
+			if colon := strings.IndexByte(ty.DType, ':'); colon >= 0 {
+				if typeHasUncheckedPre(TypeRef{Name: ty.DType[:colon]}, seen) || typeHasUncheckedPre(TypeRef{Name: ty.DType[colon+1:]}, seen) {
+					return true
+				}
+			}
+			sn = ""
+		}
+		if sd, ok := structsByName[sn]; ok {
+			if len(sd.Invariants) > 0 {
+				return true
+			}
+			if !seen[sd.Name] {
+				seen[sd.Name] = true
+				for _, fld := range sd.Fields {
+					if typeHasUncheckedPre(fld.Type, seen) {
+						return true
+					}
+				}
+			}
+		}
+		for _, in := range ty.Inner {
+			if in != nil && typeHasUncheckedPre(*in, seen) {
+				return true
+			}
+		}
+		return false
+	}
 	fnHasRuntimeGuardedPre := func(fn *FnDecl) bool {
 		if fn == nil || fn.Ghost {
 			return false
+		}
+		if fn.Recv != nil && typeHasUncheckedPre(fn.Recv.Type, map[string]bool{}) {
+			return false
+		}
+		for _, p := range fn.Params {
+			if !p.Ghost && typeHasUncheckedPre(p.Type, map[string]bool{}) {
+				return false
+			}
 		}
 		gVars := collectFnGhostVars(fn)
 		for _, ct := range fn.Contracts {

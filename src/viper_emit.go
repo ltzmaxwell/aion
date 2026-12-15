@@ -46,6 +46,15 @@ type viperLoopCtx struct {
 	contLabel  string
 	usedBreak  bool
 	usedCont   bool
+	wbMark     int
+	decVar     string
+	decExpr    Expr
+}
+
+type viperDeferEntry struct {
+	node     *DeferStmt
+	stmt     Stmt
+	armedVar string
 }
 
 type viperWriteback struct {
@@ -84,6 +93,10 @@ type vipergen struct {
 	needBitwise    bool
 	needStr        bool
 	needFloat      bool
+	needCap        bool
+	needOpaqueSpec bool
+	opaqueSpecID   int
+	recursiveFns   map[string]bool
 	needDomains    map[string]bool
 	needDefaultFns map[string]bool
 	needMakeSeq    map[string]makeSeqSpec
@@ -105,22 +118,28 @@ type vipergen struct {
 	refVars        map[string]string  // var -> struct name for Ref[T]
 	mutParamOut    map[string]string  // Aion mut param name -> Viper out param name
 	mutParamIn     map[string]string  // Aion mut param name -> Viper in param name
-	fnLitBindings  map[string]*FnLitExpr
-	quantSubst     map[string]string
-	quantTypes     map[string]TypeRef
-	inSpec             bool
-	inEnsures          bool
-	inOld              bool
-	inGhost            bool
-	inRefPredDef       bool
-	refUnfoldedInScope map[string]bool
-	closureChecks      []viperClosureCheck
-	tmpCounter         int
-	labelCounter   int
-	usedRetEnd     bool
-	defers         []Stmt
-	writebacks     []viperWriteback
-	loopStack      []*viperLoopCtx
+	fnLitBindings       map[string]*FnLitExpr
+	fnLitCaptures       map[string]map[string]string
+	byRefCaptured       map[string]bool
+	curFnDecVar         string
+	curFnDecExpr        Expr
+	curFnUnsupportedSp  bool
+	quantSubst          map[string]string
+	quantTypes          map[string]TypeRef
+	inSpec              bool
+	inEnsures           bool
+	inOld               bool
+	inGhost             bool
+	inRefPredDef        bool
+	refUnfoldedInScope  map[string]bool
+	closureChecks       []viperClosureCheck
+	tmpCounter          int
+	labelCounter        int
+	usedRetEnd          bool
+	defers              []viperDeferEntry
+	deferByNode         map[*DeferStmt]string
+	writebacks          []viperWriteback
+	loopStack           []*viperLoopCtx
 
 	// Source map & accounting
 	rawLocs     []rawViperLocEntry
@@ -199,6 +218,7 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 		}
 	}
 
+	g.recursiveFns = computeRecursiveFns(f)
 	g.selectTargets(f)
 	g.collectRefStructs(f)
 
@@ -249,7 +269,7 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 	g.emitEnumsAndStructs(&declBuf)
 	g.emitSeqSetHelpers(&declBuf)
 	g.emitRefHeapDecls(&declBuf)
-	g.emitPureSpecFns(&declBuf)
+	g.emitPureSpecFns(&declBuf, &fnBuf)
 	g.emitStrLitFns(&declBuf)
 	g.emitViperStubs(&declBuf)
 
@@ -767,7 +787,178 @@ func (g *vipergen) emitPureBodyExpr(stmts []Stmt) (string, bool) {
 	return "", false
 }
 
-func (g *vipergen) emitPureSpecFns(buf *bytes.Buffer) {
+func viperFloatToIntFn(intTy string) string {
+	switch intTy {
+	case "i8":
+		return "fToI8"
+	case "i16":
+		return "fToI16"
+	case "i32":
+		return "fToI32"
+	case "i64":
+		return "fToI64"
+	case "u8":
+		return "fToU8"
+	case "u16":
+		return "fToU16"
+	case "u32":
+		return "fToU32"
+	case "u64":
+		return "fToU64"
+	}
+	return "fToI64"
+}
+
+func computeRecursiveFns(f *File) map[string]bool {
+	adj := map[string]map[string]bool{}
+	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 || fn.ExternABI != "" || fn.Imported {
+			continue
+		}
+		edges := map[string]bool{}
+		walkCalls(fn.Body, func(ce *CallExpr) {
+			if target, ok := f.ResolvedCalls[ce]; ok && target != nil {
+				edges[target.Name] = true
+			} else {
+				edges[ce.Callee] = true
+			}
+		})
+		adj[fn.Name] = edges
+	}
+	rec := map[string]bool{}
+	for start := range adj {
+		seen := map[string]bool{}
+		queue := []string{}
+		for nxt := range adj[start] {
+			queue = append(queue, nxt)
+		}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			if cur == start {
+				rec[start] = true
+				break
+			}
+			if seen[cur] {
+				continue
+			}
+			seen[cur] = true
+			for nxt := range adj[cur] {
+				if !seen[nxt] {
+					queue = append(queue, nxt)
+				}
+			}
+		}
+	}
+	return rec
+}
+
+func fnFirstDecreases(fn *FnDecl) Expr {
+	if fn == nil {
+		return nil
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "decreases" && ct.Expr != nil {
+			return ct.Expr
+		}
+	}
+	return nil
+}
+
+// isStructurallyRecedingRefPure reports whether a recursive @pure ghost function
+// strictly recurses on a child field of a recursive Ref[T] predicate parameter
+// (e.g. `chain_len(head.prev)` / `list_len(r.next)`), which is well-founded by
+// Viper's predicate-unfolding termination order.
+func (g *vipergen) isStructurallyRecedingRefPure(fn *FnDecl) bool {
+	if fn == nil || !fn.Ghost || fn.Attr != "pure" {
+		return false
+	}
+	refParamIdx := -1
+	var refParam Param
+	for i, p := range fn.Params {
+		if p.Type.Name == "Ref" {
+			if sd, ok := g.structs[p.Type.DType]; ok && g.refUsesPredicate(sd) {
+				refParamIdx = i
+				refParam = p
+				break
+			}
+		}
+	}
+	if refParamIdx < 0 {
+		return false
+	}
+	sawRecCall := false
+	allReceding := true
+	walkCalls(fn.Body, func(ce *CallExpr) {
+		target := ce.Callee
+		if rc, ok := g.file.ResolvedCalls[ce]; ok && rc != nil {
+			target = rc.Name
+		}
+		if target != fn.Name {
+			if g.recursiveFns[target] {
+				allReceding = false
+			}
+			return
+		}
+		sawRecCall = true
+		if refParamIdx >= len(ce.Args) {
+			allReceding = false
+			return
+		}
+		fe, ok := ce.Args[refParamIdx].Expr.(*FieldExpr)
+		if !ok {
+			allReceding = false
+			return
+		}
+		id, ok2 := fe.X.(*IdentExpr)
+		if !ok2 || id.Name != refParam.Name {
+			allReceding = false
+			return
+		}
+		sd := g.structs[refParam.Type.DType]
+		isSelfRefFld := false
+		if sd != nil {
+			for _, fld := range sd.Fields {
+				if fld.Name == fe.Field && fld.Type.Name == "Ref" && fld.Type.DType == sd.Name {
+					isSelfRefFld = true
+					break
+				}
+			}
+		}
+		if !isSelfRefFld {
+			allReceding = false
+		}
+	})
+	return sawRecCall && allReceding
+}
+
+func collectDeferNodes(stmts []Stmt, out *[]*DeferStmt) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *DeferStmt:
+			*out = append(*out, s)
+		case *IfStmt:
+			collectDeferNodes(s.Then, out)
+			collectDeferNodes(s.Else, out)
+		case *WhileStmt:
+			collectDeferNodes(s.Body, out)
+		case *RegionStmt:
+			collectDeferNodes(s.Body, out)
+		case *WithStmt:
+			collectDeferNodes(s.Body, out)
+		case *SwitchStmt:
+			for _, sc := range s.Cases {
+				collectDeferNodes(sc.Body, out)
+			}
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				collectDeferNodes(arm.Body, out)
+			}
+		}
+	}
+}
+
+func (g *vipergen) emitPureSpecFns(buf *bytes.Buffer, checkBuf *bytes.Buffer) {
 	if len(g.pureSpecFns) == 0 {
 		return
 	}
@@ -789,6 +980,20 @@ func (g *vipergen) emitPureSpecFns(buf *bytes.Buffer) {
 			fn := g.pureSpecFns[nm]
 			if fn == nil {
 				continue
+			}
+			isRec := g.recursiveFns[fn.Name]
+			decExpr := fnFirstDecreases(fn)
+			unboundedRec := isRec && decExpr == nil && !g.isStructurallyRecedingRefPure(fn)
+			if unboundedRec && checkBuf != nil {
+				// Fail closed on non-terminating recursive @pure functions: emit a failing check method
+				// and suppress unsound `ensures` axioms on the Viper `function`.
+				tname := "__term_check_" + viperSanitizeRaw(fn.Name)
+				g.vprFnToAion[tname] = fn.Name
+				g.markVprLine(checkBuf, "fn", fn.Span, "decreases", "", fn)
+				fmt.Fprintf(checkBuf, "method %s()\n{\n", tname)
+				g.markVprLine(checkBuf, "fn", fn.Span, "decreases", "", fn)
+				fmt.Fprintf(checkBuf, "  assert false // recursive @pure function %q requires explicit decreases clause\n", fn.Name)
+				fmt.Fprintf(checkBuf, "}\n\n")
 			}
 			vName := "pfn_" + viperSanitizeRaw(fn.Name)
 			g.vprFnToAion[vName] = fn.Name
@@ -857,31 +1062,36 @@ func (g *vipergen) emitPureSpecFns(buf *bytes.Buffer) {
 					g.inSpec = false
 				}
 			}
-			if !fn.Ghost {
-				if wp := viperIntWidthPred(fn.RetType.Name); wp != "" {
-					fmt.Fprintf(buf, "  ensures %s(result)\n", wp)
+			if !unboundedRec {
+				if !fn.Ghost {
+					if wp := viperIntWidthPred(fn.RetType.Name); wp != "" {
+						fmt.Fprintf(buf, "  ensures %s(result)\n", wp)
+					}
+				}
+				for _, ct := range fn.Contracts {
+					if ct.Kind == "ensures" {
+						savedSub := g.quantSubst
+						g.quantSubst = map[string]string{"result": "result"}
+						g.inSpec = true
+						g.inEnsures = true
+						g.markVprLine(buf, "decl", ct.Span, "ensures", "", ct.Expr)
+						fmt.Fprintf(buf, "  ensures %s\n", g.specExpr(ct.Expr))
+						g.inSpec = false
+						g.inEnsures = false
+						g.quantSubst = savedSub
+					}
 				}
 			}
-			for _, ct := range fn.Contracts {
-				if ct.Kind == "ensures" {
-					savedSub := g.quantSubst
-					g.quantSubst = map[string]string{"result": "result"}
-					g.inSpec = true
-					g.inEnsures = true
-					g.markVprLine(buf, "decl", ct.Span, "ensures", "", ct.Expr)
-					fmt.Fprintf(buf, "  ensures %s\n", g.specExpr(ct.Expr))
-					g.inSpec = false
-					g.inEnsures = false
-					g.quantSubst = savedSub
-				}
-			}
-			if fn.Ghost && !fn.Imported && len(fn.Body) > 0 {
+			if !unboundedRec && fn.Ghost && !fn.Imported && len(fn.Body) > 0 {
 				g.inSpec = true
 				g.inEnsures = false
 				bodyExpr, ok := g.emitPureBodyExpr(fn.Body)
 				g.inSpec = false
 				if ok {
 					fmt.Fprintf(buf, "{\n  %s\n}\n\n", bodyExpr)
+					if isRec && decExpr != nil && checkBuf != nil {
+						g.emitPureTerminationCheckMethod(checkBuf, fn, decExpr)
+					}
 					g.curFn = nil
 					continue
 				}
@@ -890,6 +1100,119 @@ func (g *vipergen) emitPureSpecFns(buf *bytes.Buffer) {
 			g.curFn = nil
 		}
 	}
+}
+
+// emitPureTerminationCheckMethod verifies explicitly that a recursive @pure function's
+// `decreases` measure is non-negative and strictly decreases at every recursive call.
+func (g *vipergen) emitPureTerminationCheckMethod(buf *bytes.Buffer, fn *FnDecl, decExpr Expr) {
+	tname := "__term_check_" + viperSanitizeRaw(fn.Name)
+	g.vprFnToAion[tname] = fn.Name
+	var ps []string
+	for _, p := range fn.Params {
+		ps = append(ps, fmt.Sprintf("%s: %s", viperVarIdent(p.Name), g.viperType(p.Type)))
+	}
+	fmt.Fprintf(buf, "method %s(%s)\n", tname, strings.Join(ps, ", "))
+	for _, p := range fn.Params {
+		if p.Type.Name == "Ref" {
+			for _, cl := range g.refParamPermClauses(Param{Name: p.Name, Type: p.Type, Mode: ModeBorrow}, viperVarIdent(p.Name)) {
+				fmt.Fprintf(buf, "  requires %s\n", cl)
+			}
+			continue
+		}
+		if !fn.Ghost {
+			if wp := viperIntWidthPred(p.Type.Name); wp != "" {
+				fmt.Fprintf(buf, "  requires %s(%s)\n", wp, viperVarIdent(p.Name))
+			}
+		}
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "requires" {
+			g.inSpec = true
+			fmt.Fprintf(buf, "  requires %s\n", g.specExpr(ct.Expr))
+			g.inSpec = false
+		}
+	}
+	fmt.Fprintf(buf, "{\n")
+	g.inSpec = true
+	entryDec := g.specExpr(decExpr)
+	g.inSpec = false
+	fmt.Fprintf(buf, "  var __dec_entry: Int\n")
+	fmt.Fprintf(buf, "  __dec_entry := %s\n", entryDec)
+	g.markVprLine(buf, "fn", fn.Span, "decreases", "", decExpr)
+	fmt.Fprintf(buf, "  assert __dec_entry >= 0 // termination_measure\n")
+	usedTermEnd := false
+	var walkBody func(ss []Stmt, ind string)
+	walkBody = func(ss []Stmt, ind string) {
+		var checkCallsInExpr func(e Expr, ind string)
+		checkCallsInExpr = func(e Expr, ind string) {
+			if e == nil {
+				return
+			}
+			switch x := e.(type) {
+			case *BinaryExpr:
+				checkCallsInExpr(x.Left, ind)
+				checkCallsInExpr(x.Right, ind)
+			case *UnaryExpr:
+				checkCallsInExpr(x.X, ind)
+			case *IndexExpr:
+				checkCallsInExpr(x.BaseExpr, ind)
+				checkCallsInExpr(x.Index, ind)
+			case *FieldExpr:
+				checkCallsInExpr(x.X, ind)
+			case *CallExpr:
+				for _, a := range x.Args {
+					checkCallsInExpr(a.Expr, ind)
+				}
+				target := x.Callee
+				if rc, ok := g.file.ResolvedCalls[x]; ok && rc != nil {
+					target = rc.Name
+				}
+				if target == fn.Name && len(x.Args) == len(fn.Params) {
+					savedSub := g.quantSubst
+					sub := map[string]string{}
+					g.inSpec = true
+					for i, p := range fn.Params {
+						sub[p.Name] = "(" + g.specExpr(x.Args[i].Expr) + ")"
+					}
+					g.quantSubst = sub
+					nextDec := g.specExpr(decExpr)
+					g.quantSubst = savedSub
+					g.inSpec = false
+					g.markVprLine(buf, "fn", x.Span, "decreases", "", x)
+					fmt.Fprintf(buf, "%sassert (%s) >= 0 && (%s) < __dec_entry // termination_decreases\n", ind, nextDec, nextDec)
+				}
+			}
+		}
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *ReturnStmt:
+				checkCallsInExpr(s.Value, ind)
+				usedTermEnd = true
+				fmt.Fprintf(buf, "%sgoto __term_end\n", ind)
+			case *IfStmt:
+				checkCallsInExpr(s.Cond, ind)
+				g.inSpec = true
+				cStr := g.specExpr(s.Cond)
+				g.inSpec = false
+				fmt.Fprintf(buf, "%sif (%s) {\n", ind, cStr)
+				walkBody(s.Then, ind+"  ")
+				if len(s.Else) > 0 {
+					fmt.Fprintf(buf, "%s} else {\n", ind)
+					walkBody(s.Else, ind+"  ")
+				}
+				fmt.Fprintf(buf, "%s}\n", ind)
+			case *ExprStmt:
+				checkCallsInExpr(s.Expr, ind)
+			case *VarDeclStmt:
+				checkCallsInExpr(s.Init, ind)
+			}
+		}
+	}
+	walkBody(fn.Body, "  ")
+	if usedTermEnd {
+		fmt.Fprintf(buf, "  label __term_end\n")
+	}
+	fmt.Fprintf(buf, "}\n\n")
 }
 
 // isMutValueParam reports whether parameter p is lowered as an in/out Viper parameter.
@@ -915,10 +1238,17 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 	g.mutParamIn = map[string]string{}
 	g.mutParamOut = map[string]string{}
 	g.fnLitBindings = map[string]*FnLitExpr{}
+	g.fnLitCaptures = map[string]map[string]string{}
+	g.byRefCaptured = map[string]bool{}
+	collectByRefCaptures(fn.Body, g.byRefCaptured)
+	g.curFnDecVar = ""
+	g.curFnDecExpr = nil
+	g.curFnUnsupportedSp = false
 	g.tmpCounter = 0
 	g.labelCounter = 0
 	g.usedRetEnd = false
 	g.defers = nil
+	g.deferByNode = map[*DeferStmt]string{}
 	g.writebacks = nil
 	g.loopStack = nil
 
@@ -1186,6 +1516,39 @@ func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		autoUnfolded = append(autoUnfolded, autoUnfoldedRef{aionName: p.Name, vName: vn, predName: predName, perm: perm})
 	}
 
+	// Pre-declare armed flags for all defer statements so conditional `if cond { defer ... }`
+	// executes at return/exit iff control flow actually reached the defer site.
+	var deferNodes []*DeferStmt
+	collectDeferNodes(fn.Body, &deferNodes)
+	for i, dn := range deferNodes {
+		av := fmt.Sprintf("__defer_armed_%d", i+1)
+		g.deferByNode[dn] = av
+		g.defers = append(g.defers, viperDeferEntry{node: dn, stmt: dn.Stmt, armedVar: av})
+		fmt.Fprintf(buf, "  var %s: Bool\n", av)
+		fmt.Fprintf(buf, "  %s := false\n", av)
+	}
+
+	// Enforce mandatory termination for recursive ghost functions and lemmas so non-terminating
+	// ghost recursion cannot prove `false` (ex falso quodlibet).
+	if (fn.Ghost || fn.IsLemma) && g.recursiveFns[fn.Name] {
+		decExpr := fnFirstDecreases(fn)
+		if decExpr == nil {
+			g.markVprLine(buf, "fn", fn.Span, "decreases", "", fn)
+			fmt.Fprintf(buf, "  assert false // recursive ghost function/lemma %q requires explicit decreases clause\n", fn.Name)
+		} else {
+			g.inSpec = true
+			decStr := g.specExpr(decExpr)
+			g.inSpec = false
+			dv := g.freshTmp("fndec")
+			g.curFnDecVar = dv
+			g.curFnDecExpr = decExpr
+			fmt.Fprintf(buf, "  var %s: Int\n", dv)
+			fmt.Fprintf(buf, "  %s := %s\n", dv, decStr)
+			g.markVprLine(buf, "fn", fn.Span, "decreases", "", decExpr)
+			fmt.Fprintf(buf, "  assert %s >= 0 // termination_measure\n", dv)
+		}
+	}
+
 	g.emitBlock(buf, fn.Body, "  ")
 
 	// Emit normal fall-through defers + final return label + auto-fold RefInv + mut parameter writeback.
@@ -1207,8 +1570,127 @@ func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		localV := g.scopes[0][p.Name].vName
 		fmt.Fprintf(buf, "  %s := %s\n", g.mutParamOut[p.Name], localV)
 	}
+	// Verify that runtime-checked postconditions do not trap on integer overflow / div0 when
+	// CheckOverflow is enabled (so --viper-opt never elides an overflowing runtime `ensures`!).
+	if g.opts.CheckOverflow && !fn.Ghost && !fn.IsLemma {
+		g.emitPostcondRuntimeSafetyChecks(buf, fn)
+	}
+	if g.curFnUnsupportedSp {
+		g.markVprLine(buf, "fn", fn.Span, "ensures", "", fn)
+		fmt.Fprintf(buf, "  assert false // unsupported specification expression in %q\n", fn.Name)
+	}
 	buf.WriteString("}\n\n")
 	g.curFn = nil
+}
+
+// emitPostcondRuntimeSafetyChecks asserts that every runtime-checked `ensures` clause's
+// fixed-width arithmetic operations (+, -, *, /, %, unary -) cannot trap at runtime, so
+// `--viper-opt` eliding `SafePostcond` can never silence a runtime overflow/div0 trap.
+func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl) {
+	gVars := collectFnGhostVars(fn)
+	savedInSpec := g.inSpec
+	savedInEns := g.inEnsures
+	savedQuant := g.quantSubst
+	g.inSpec = true
+	g.inEnsures = true
+	defer func() {
+		g.inSpec = savedInSpec
+		g.inEnsures = savedInEns
+		g.quantSubst = savedQuant
+	}()
+	var walk func(e Expr)
+	walk = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch x := e.(type) {
+		case *UnaryExpr:
+			walk(x.X)
+			if x.Op == "-" {
+				ty := g.inferSpecExprType(x.X)
+				if isViperSignedInt(ty.Name) {
+					v := g.specExpr(x.X)
+					g.markVprLine(buf, "fn", x.Span, "ensures", ty.Name, x)
+					fmt.Fprintf(buf, "  assert (%s) != %s // ensures_unary_neg_overflow\n", v, viperIntMinLit(ty.Name))
+				}
+			}
+		case *BinaryExpr:
+			if x.Op == "&&" || x.Op == "||" || x.Op == "==>" {
+				// Respect short-circuit guards in runtime postconditions (`!result || ...`, `a ==> b`).
+				walk(x.Left)
+				lStr := g.specExpr(x.Left)
+				var guard string
+				switch x.Op {
+				case "&&", "==>":
+					guard = lStr
+				case "||":
+					guard = fmt.Sprintf("!(%s)", lStr)
+				}
+				var rhsBuf bytes.Buffer
+				origBuf := buf
+				buf = &rhsBuf
+				walk(x.Right)
+				buf = origBuf
+				if rhsBuf.Len() > 0 {
+					fmt.Fprintf(buf, "  if (%s) {\n", guard)
+					for _, ln := range strings.Split(strings.TrimRight(rhsBuf.String(), "\n"), "\n") {
+						fmt.Fprintf(buf, "  %s\n", ln)
+					}
+					fmt.Fprintf(buf, "  }\n")
+				}
+				return
+			}
+			walk(x.Left)
+			walk(x.Right)
+			if x.Op == "+" || x.Op == "-" || x.Op == "*" || x.Op == "/" || x.Op == "%" {
+				lty := g.inferSpecExprType(x.Left)
+				rty := g.inferSpecExprType(x.Right)
+				intTy := lty.Name
+				if !isViperIntType(intTy) {
+					intTy = rty.Name
+				}
+				if !isViperIntType(intTy) {
+					intTy = "i64"
+				}
+				lv := g.specExpr(x.Left)
+				rv := g.specExpr(x.Right)
+				switch x.Op {
+				case "+", "-", "*":
+					if wp := viperIntWidthPred(intTy); wp != "" {
+						g.markVprLine(buf, "fn", x.Span, "ensures", intTy, x)
+						fmt.Fprintf(buf, "  assert %s((%s) %s (%s)) // ensures_overflow\n", wp, lv, x.Op, rv)
+					}
+				case "/", "%":
+					g.markVprLine(buf, "fn", x.Span, "ensures", intTy, x)
+					fmt.Fprintf(buf, "  assert (%s) != 0 // ensures_div0\n", rv)
+					if isViperSignedInt(intTy) {
+						fmt.Fprintf(buf, "  assert !((%s) == %s && (%s) == -1) // ensures_div_overflow\n", lv, viperIntMinLit(intTy), rv)
+					}
+				}
+			}
+		case *CallExpr:
+			if x.Callee == "old" {
+				return
+			}
+			for _, a := range x.Args {
+				walk(a.Expr)
+			}
+		case *FieldExpr:
+			walk(x.X)
+		case *IndexExpr:
+			walk(x.BaseExpr)
+			walk(x.Index)
+		}
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind != "ensures" && ct.Kind != "preserves" {
+			continue
+		}
+		if isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, g.funcs, gVars) {
+			continue
+		}
+		walk(ct.Expr)
+	}
 }
 
 func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
@@ -1661,12 +2143,91 @@ func (g *vipergen) emitPendingDefers(buf *bytes.Buffer, ind string) {
 	if len(g.defers) == 0 {
 		return
 	}
-	saved := append([]Stmt(nil), g.defers...)
+	saved := append([]viperDeferEntry(nil), g.defers...)
 	g.defers = nil
 	for i := len(saved) - 1; i >= 0; i-- {
-		g.emitStmt(buf, saved[i], ind)
+		d := saved[i]
+		fmt.Fprintf(buf, "%sif (%s) {\n", ind, d.armedVar)
+		g.emitStmt(buf, d.stmt, ind+"  ")
+		fmt.Fprintf(buf, "%s}\n", ind)
 	}
 	g.defers = saved
+}
+
+func cloneFnLitBindings(m map[string]*FnLitExpr) map[string]*FnLitExpr {
+	cp := make(map[string]*FnLitExpr, len(m))
+	for k, v := range m {
+		cp[k] = v
+	}
+	return cp
+}
+
+func cloneFnLitCaptures(m map[string]map[string]string) map[string]map[string]string {
+	cp := make(map[string]map[string]string, len(m))
+	for k, sub := range m {
+		s := make(map[string]string, len(sub))
+		for ck, cv := range sub {
+			s[ck] = cv
+		}
+		cp[k] = s
+	}
+	return cp
+}
+
+func (g *vipergen) snapshotClosureByValCaptures(buf *bytes.Buffer, ind, varName string, fl *FnLitExpr) {
+	if fl == nil {
+		delete(g.fnLitCaptures, varName)
+		return
+	}
+	snaps := map[string]string{}
+	for _, ci := range fl.Captures {
+		if ci.ByRef {
+			continue
+		}
+		if entry, ok := g.lookupVarEntry(ci.Name); ok {
+			vt := g.viperType(entry.ty)
+			if vt == "" {
+				vt = "Int"
+			}
+			sv := g.freshTmp("cap")
+			fmt.Fprintf(buf, "%svar %s: %s\n", ind, sv, vt)
+			fmt.Fprintf(buf, "%s%s := %s\n", ind, sv, entry.vName)
+			snaps[ci.Name] = sv
+		}
+	}
+	g.fnLitCaptures[varName] = snaps
+}
+
+func (g *vipergen) havocByRefCapturedVars(buf *bytes.Buffer, ind string) {
+	if len(g.byRefCaptured) == 0 {
+		return
+	}
+	names := make([]string, 0, len(g.byRefCaptured))
+	for nm := range g.byRefCaptured {
+		names = append(names, nm)
+	}
+	sort.Strings(names)
+	for _, nm := range names {
+		entry, ok := g.lookupVarEntry(nm)
+		if !ok {
+			continue
+		}
+		vt := g.viperType(entry.ty)
+		if vt == "" {
+			vt = "Int"
+		}
+		sname := "__aion_havoc_" + viperTypeTag(vt)
+		var enss []string
+		if !entry.isGhost && !g.inGhost {
+			enss = g.valueTypeBoundsClauses(entry.ty, "_r")
+		}
+		g.ensureStub(viperStubDecl{
+			name:    sname,
+			returns: []viperTypedParam{{name: "_r", vtype: vt}},
+			ensures: enss,
+		})
+		fmt.Fprintf(buf, "%s%s := %s()\n", ind, entry.vName, sname)
+	}
 }
 
 // resourceInvClauses returns Viper invariant predicates for the value stored in a Mutex[T] or Chan[T]:
@@ -1724,6 +2285,10 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *VarDeclStmt:
 		if fl, isFl := s.Init.(*FnLitExpr); isFl {
 			g.fnLitBindings[s.Name] = fl
+			g.snapshotClosureByValCaptures(buf, ind, s.Name, fl)
+		} else {
+			delete(g.fnLitBindings, s.Name)
+			delete(g.fnLitCaptures, s.Name)
 		}
 		var valExpr string
 		var initTy TypeRef
@@ -1821,6 +2386,10 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *AssignStmt:
 		if fl, isFl := s.Value.(*FnLitExpr); isFl {
 			g.fnLitBindings[s.Name] = fl
+			g.snapshotClosureByValCaptures(buf, ind, s.Name, fl)
+		} else {
+			delete(g.fnLitBindings, s.Name)
+			delete(g.fnLitCaptures, s.Name)
 		}
 		valExpr, rhsTy := g.evalExpr(buf, ind, s.Value)
 		if s.Name == "_" {
@@ -1901,18 +2470,33 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *IfStmt:
 		condExpr, condTy := g.evalExpr(buf, ind, s.Cond)
 		condExpr = g.ensureBoolExpr(condExpr, condTy)
+		savedLits := cloneFnLitBindings(g.fnLitBindings)
+		savedCaps := cloneFnLitCaptures(g.fnLitCaptures)
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 		fmt.Fprintf(buf, "%sif (%s) {\n", ind, condExpr)
 		g.pushScope()
+		g.fnLitBindings = cloneFnLitBindings(savedLits)
+		g.fnLitCaptures = cloneFnLitCaptures(savedCaps)
 		g.emitBlock(buf, s.Then, ind+"  ")
 		g.popScope()
 		if len(s.Else) > 0 {
 			fmt.Fprintf(buf, "%s} else {\n", ind)
 			g.pushScope()
+			g.fnLitBindings = cloneFnLitBindings(savedLits)
+			g.fnLitCaptures = cloneFnLitCaptures(savedCaps)
 			g.emitBlock(buf, s.Else, ind+"  ")
 			g.popScope()
 		}
 		fmt.Fprintf(buf, "%s}\n", ind)
+		g.fnLitBindings = savedLits
+		g.fnLitCaptures = savedCaps
+		mod := map[string]bool{}
+		collectAssigned(s.Then, mod)
+		collectAssigned(s.Else, mod)
+		for nm := range mod {
+			delete(g.fnLitBindings, nm)
+			delete(g.fnLitCaptures, nm)
+		}
 
 	case *WhileStmt:
 		g.emitWhileStmt(buf, s, ind)
@@ -1942,6 +2526,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *BreakStmt:
 		if len(g.loopStack) > 0 {
 			lp := g.loopStack[len(g.loopStack)-1]
+			g.emitActiveWritebacks(buf, ind, lp.wbMark)
 			lp.usedBreak = true
 			g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 			fmt.Fprintf(buf, "%sgoto %s\n", ind, lp.breakLabel)
@@ -1950,13 +2535,22 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *ContinueStmt:
 		if len(g.loopStack) > 0 {
 			lp := g.loopStack[len(g.loopStack)-1]
+			g.emitActiveWritebacks(buf, ind, lp.wbMark)
+			if lp.decVar != "" && lp.decExpr != nil {
+				g.inSpec = true
+				decNext := g.specExpr(lp.decExpr)
+				g.inSpec = false
+				fmt.Fprintf(buf, "%sassert (%s) < %s // loop_termination_decreases\n", ind, decNext, lp.decVar)
+			}
 			lp.usedCont = true
 			g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 			fmt.Fprintf(buf, "%sgoto %s\n", ind, lp.contLabel)
 		}
 
 	case *DeferStmt:
-		g.defers = append(g.defers, s.Stmt)
+		if av, ok := g.deferByNode[s]; ok {
+			fmt.Fprintf(buf, "%s%s := true\n", ind, av)
+		}
 
 	case *ExprStmt:
 		_, _ = g.evalExpr(buf, ind, s.Expr)
@@ -1964,10 +2558,22 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 }
 
 func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
+	// Any closure binding reassigned in the loop body cannot be statically inlined inside or after the loop.
+	loopMod := map[string]bool{}
+	collectAssigned(s.Body, loopMod)
+	for nm := range loopMod {
+		delete(g.fnLitBindings, nm)
+		delete(g.fnLitCaptures, nm)
+	}
+	if g.inGhost && len(s.Decreases) == 0 {
+		g.markVprLine(buf, "fn", s.Span, "decreases", "", s)
+		fmt.Fprintf(buf, "%sassert false // ghost loop requires explicit decreases clause for termination\n", ind)
+	}
 	loopID := g.freshLabelID()
 	lctx := &viperLoopCtx{
 		breakLabel: fmt.Sprintf("__loop_break_%d", loopID),
 		contLabel:  fmt.Sprintf("__loop_cont_%d", loopID),
+		wbMark:     len(g.writebacks),
 	}
 	g.loopStack = append(g.loopStack, lctx)
 
@@ -2073,7 +2679,26 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		lctx.usedBreak = true
 		fmt.Fprintf(buf, "%s  if (!(%s)) { goto %s }\n", ind, cv, lctx.breakLabel)
 	}
+	if g.inGhost && len(s.Decreases) > 0 && s.Decreases[0].Expr != nil {
+		g.inSpec = true
+		decInit := g.specExpr(s.Decreases[0].Expr)
+		g.inSpec = false
+		dv := g.freshTmp("ldec")
+		lctx.decVar = dv
+		lctx.decExpr = s.Decreases[0].Expr
+		fmt.Fprintf(buf, "%s  var %s: Int\n", ind, dv)
+		fmt.Fprintf(buf, "%s  %s := %s\n", ind, dv, decInit)
+		g.markVprLine(buf, "fn", s.Decreases[0].Span, "decreases", "", s.Decreases[0].Expr)
+		fmt.Fprintf(buf, "%s  assert %s >= 0 // loop_termination_measure\n", ind, dv)
+	}
 	g.emitBlock(buf, s.Body, ind+"  ")
+	if lctx.decVar != "" && lctx.decExpr != nil {
+		g.inSpec = true
+		decNext := g.specExpr(lctx.decExpr)
+		g.inSpec = false
+		g.markVprLine(buf, "fn", s.Decreases[0].Span, "decreases", "", lctx.decExpr)
+		fmt.Fprintf(buf, "%s  assert (%s) < %s // loop_termination_decreases\n", ind, decNext, lctx.decVar)
+	}
 	g.popScope()
 	if lctx.usedCont {
 		fmt.Fprintf(buf, "%s  label %s\n", ind, lctx.contLabel)
@@ -2083,6 +2708,10 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		fmt.Fprintf(buf, "%slabel %s\n", ind, lctx.breakLabel)
 	}
 	g.loopStack = g.loopStack[:len(g.loopStack)-1]
+	for nm := range loopMod {
+		delete(g.fnLitBindings, nm)
+		delete(g.fnLitCaptures, nm)
+	}
 }
 
 // loopLengthPreservingSlices returns visible Slice variables whose ONLY mutations inside
@@ -2494,11 +3123,15 @@ func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) 
 		}
 	}
 
+	savedLits := cloneFnLitBindings(g.fnLitBindings)
+	savedCaps := cloneFnLitCaptures(g.fnLitCaptures)
 	var emitChain func(idx int, curInd string)
 	emitChain = func(idx int, curInd string) {
 		if idx >= len(nonDefault) {
 			if defaultCase != nil {
 				g.pushScope()
+				g.fnLitBindings = cloneFnLitBindings(savedLits)
+				g.fnLitCaptures = cloneFnLitCaptures(savedCaps)
 				g.emitBlock(buf, defaultCase.Body, curInd)
 				g.popScope()
 			}
@@ -2520,6 +3153,8 @@ func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) 
 		}
 		fmt.Fprintf(buf, "%sif (%s) {\n", curInd, cond)
 		g.pushScope()
+		g.fnLitBindings = cloneFnLitBindings(savedLits)
+		g.fnLitCaptures = cloneFnLitCaptures(savedCaps)
 		g.emitBlock(buf, c.Body, curInd+"  ")
 		g.popScope()
 		if idx+1 < len(nonDefault) || defaultCase != nil {
@@ -2529,6 +3164,16 @@ func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) 
 		fmt.Fprintf(buf, "%s}\n", curInd)
 	}
 	emitChain(0, ind)
+	g.fnLitBindings = savedLits
+	g.fnLitCaptures = savedCaps
+	swMod := map[string]bool{}
+	for _, sc := range s.Cases {
+		collectAssigned(sc.Body, swMod)
+	}
+	for nm := range swMod {
+		delete(g.fnLitBindings, nm)
+		delete(g.fnLitCaptures, nm)
+	}
 }
 
 func (g *vipergen) emitMatchStmt(buf *bytes.Buffer, s *MatchStmt, ind string) {
@@ -2565,11 +3210,15 @@ func (g *vipergen) emitMatchStmt(buf *bytes.Buffer, s *MatchStmt, ind string) {
 		}
 	}
 
+	savedLits := cloneFnLitBindings(g.fnLitBindings)
+	savedCaps := cloneFnLitCaptures(g.fnLitCaptures)
 	var emitChain func(idx int, curInd string)
 	emitChain = func(idx int, curInd string) {
 		if idx >= len(namedArms) {
 			if wildArm != nil {
 				g.pushScope()
+				g.fnLitBindings = cloneFnLitBindings(savedLits)
+				g.fnLitCaptures = cloneFnLitCaptures(savedCaps)
 				g.emitBlock(buf, wildArm.Body, curInd)
 				g.popScope()
 			}
@@ -2579,6 +3228,8 @@ func (g *vipergen) emitMatchStmt(buf *bytes.Buffer, s *MatchStmt, ind string) {
 		ctor := viperEnumCtor(ed.Name, arm.Variant)
 		fmt.Fprintf(buf, "%sif (%s.is%s) {\n", curInd, scrut, ctor)
 		g.pushScope()
+		g.fnLitBindings = cloneFnLitBindings(savedLits)
+		g.fnLitCaptures = cloneFnLitCaptures(savedCaps)
 		if arm.Binding != "" && arm.Binding != "_" {
 			var pTy TypeRef
 			for _, v := range ed.Variants {
@@ -2603,6 +3254,16 @@ func (g *vipergen) emitMatchStmt(buf *bytes.Buffer, s *MatchStmt, ind string) {
 		fmt.Fprintf(buf, "%s}\n", curInd)
 	}
 	emitChain(0, ind)
+	g.fnLitBindings = savedLits
+	g.fnLitCaptures = savedCaps
+	mMod := map[string]bool{}
+	for _, arm := range s.Arms {
+		collectAssigned(arm.Body, mMod)
+	}
+	for nm := range mMod {
+		delete(g.fnLitBindings, nm)
+		delete(g.fnLitCaptures, nm)
+	}
 }
 
 func (g *vipergen) emitWithStmt(buf *bytes.Buffer, s *WithStmt, ind string) {
@@ -3231,22 +3892,29 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 		}
 		return fmt.Sprintf("aionRem(%s, %s)", lv, rv), TypeRef{Name: intTy}
 	case "<<":
+		// Match C11 codegen (SPEC §3.3): shifts widen narrow ints to i64 (u64 stays u64), shift count in [0, 64).
+		shiftTy := "i64"
+		if lty.Name == "u64" {
+			shiftTy = "u64"
+		}
 		g.needBitwise = true
 		if g.opts.CheckOverflow {
-			bits := viperIntBitWidth(intTy)
-			g.markVprLine(buf, "fn", ex.Span, "shift", intTy, ex)
-			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < %d // shift\n", ind, rv, rv, bits)
+			g.markVprLine(buf, "fn", ex.Span, "shift", shiftTy, ex)
+			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < 64 // shift\n", ind, rv, rv)
 		}
 		g.needWrap = true
-		return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(intTy), lv, rv), TypeRef{Name: intTy}
+		return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(shiftTy), lv, rv), TypeRef{Name: shiftTy}
 	case ">>":
+		shiftTy := "i64"
+		if lty.Name == "u64" {
+			shiftTy = "u64"
+		}
 		g.needBitwise = true
 		if g.opts.CheckOverflow {
-			bits := viperIntBitWidth(intTy)
-			g.markVprLine(buf, "fn", ex.Span, "shift", intTy, ex)
-			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < %d // shift\n", ind, rv, rv, bits)
+			g.markVprLine(buf, "fn", ex.Span, "shift", shiftTy, ex)
+			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < 64 // shift\n", ind, rv, rv)
 		}
-		return fmt.Sprintf("aionShr(%s, %s)", lv, rv), TypeRef{Name: intTy}
+		return fmt.Sprintf("aionShr(%s, %s)", lv, rv), TypeRef{Name: shiftTy}
 	case "&":
 		g.needBitwise = true
 		return fmt.Sprintf("aionBitAnd(%s, %s)", lv, rv), TypeRef{Name: intTy}
@@ -3308,7 +3976,7 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		callee = g.funcs[ex.Callee]
 	}
 	if callee != nil {
-		g.recordClosureArgChecks(callee, ex)
+		g.recordClosureArgChecks(buf, ind, callee, ex)
 		if callee.Ghost && callee.Attr == "pure" {
 			g.pureSpecFns[callee.Name] = callee
 			evalArgs := make([]string, 0, len(ex.Args))
@@ -3319,6 +3987,19 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 			return fmt.Sprintf("pfn_%s(%s)", viperSanitizeRaw(callee.Name), strings.Join(evalArgs, ", ")), callee.RetType
 		}
 		vals, tys := g.emitFnCallMulti(buf, ind, callee, ex)
+		// If this call accepts a closure/Func argument and outer locals are captured ByRef, havoc them.
+		if len(g.byRefCaptured) > 0 {
+			passesFunc := false
+			for _, p := range callee.Params {
+				if p.Type.Name == "Func" {
+					passesFunc = true
+					break
+				}
+			}
+			if passesFunc {
+				g.havocByRefCapturedVars(buf, ind)
+			}
+		}
 		if len(vals) == 0 {
 			return "", TypeRef{Name: "void"}
 		}
@@ -3327,15 +4008,27 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 
 	// 5. Indirect call via local closure / function value variable (`cb(x)`)
 	if entry, ok := g.lookupVarEntry(ex.Callee); ok && entry.ty.Name == "Func" {
-		// If statically bound to a known FnLitExpr with simple single-return, inline it!
+		// If statically bound to a known pure single-return FnLitExpr (no ByRef captures), inline it
+		// using ByVal capture values snapshotted at closure creation time!
 		if fl, hasLit := g.fnLitBindings[ex.Callee]; hasLit && len(fl.Params) == len(ex.Args) {
-			if rv, rty, okInline := g.tryInlineClosureCall(buf, ind, fl, ex.Args); okInline {
-				return rv, rty
+			hasByRef := false
+			for _, ci := range fl.Captures {
+				if ci.ByRef {
+					hasByRef = true
+					break
+				}
+			}
+			if !hasByRef {
+				if rv, rty, okInline := g.tryInlineClosureCall(buf, ind, fl, ex.Args, g.fnLitCaptures[ex.Callee]); okInline {
+					return rv, rty
+				}
 			}
 		}
 		// Phase 12C: If the Func type carries `requires`/`ensures` contracts, emit contract-bearing indirect stub!
 		if len(entry.ty.FnContracts) > 0 {
-			return g.emitContractedClosureCallStub(buf, ind, entry, ex)
+			rv, rty := g.emitContractedClosureCallStub(buf, ind, entry, ex)
+			g.havocByRefCapturedVars(buf, ind)
+			return rv, rty
 		}
 		// Conservative abstract indirect call stub.
 		evalArgs := []string{entry.vName}
@@ -3373,11 +4066,13 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		})
 		if retVTy == "" {
 			fmt.Fprintf(buf, "%s%s(%s)\n", ind, sname, strings.Join(evalArgs, ", "))
+			g.havocByRefCapturedVars(buf, ind)
 			return "", TypeRef{Name: "void"}
 		}
 		tmp := g.freshTmp("fn")
 		fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmp, retVTy)
 		fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
+		g.havocByRefCapturedVars(buf, ind)
 		return tmp, retTy
 	}
 
@@ -3385,7 +4080,7 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 	return g.emitOpaqueCallStub(buf, ind, ex)
 }
 
-func (g *vipergen) tryInlineClosureCall(buf *bytes.Buffer, ind string, fl *FnLitExpr, args []CallArg) (string, TypeRef, bool) {
+func (g *vipergen) tryInlineClosureCall(buf *bytes.Buffer, ind string, fl *FnLitExpr, args []CallArg, byValSnaps map[string]string) (string, TypeRef, bool) {
 	if len(fl.Body) != 1 {
 		return "", TypeRef{}, false
 	}
@@ -3399,6 +4094,20 @@ func (g *vipergen) tryInlineClosureCall(buf *bytes.Buffer, ind string, fl *FnLit
 		evald[i], tys[i] = g.evalExpr(buf, ind, a.Expr)
 	}
 	g.pushScope()
+	// Bind snapshotted ByVal captures from closure creation site (not live mutated outer vars!).
+	for cname, snapVName := range byValSnaps {
+		var cty TypeRef
+		if outer, okO := g.lookupVarEntry(cname); okO {
+			cty = outer.ty
+		}
+		g.scopes[len(g.scopes)-1][cname] = viperVarEntry{
+			aionName: cname,
+			vName:    snapVName,
+			ty:       cty,
+			isRef:    cty.Name == "Ref",
+			refType:  cty.DType,
+		}
+	}
 	for i, p := range fl.Params {
 		ty := p.Type
 		if ty.Name == "" {
@@ -3574,6 +4283,22 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 		} else {
 			evalArgs = append(evalArgs, g.viperDefaultVal(p.Type))
 		}
+	}
+
+	// Explicit termination measure check for recursive ghost functions & lemmas.
+	if g.curFn != nil && callee == g.curFn && g.curFnDecVar != "" && g.curFnDecExpr != nil && len(evalArgs) == len(callee.Params) {
+		savedSub := g.quantSubst
+		sub := map[string]string{}
+		for i, p := range callee.Params {
+			sub[p.Name] = "(" + evalArgs[i] + ")"
+		}
+		g.quantSubst = sub
+		g.inSpec = true
+		nextDec := g.specExpr(g.curFnDecExpr)
+		g.inSpec = false
+		g.quantSubst = savedSub
+		g.markVprLine(buf, "fn", ex.Span, "decreases", "", ex)
+		fmt.Fprintf(buf, "%sassert (%s) >= 0 && (%s) < %s // termination_decreases\n", ind, nextDec, nextDec, g.curFnDecVar)
 	}
 
 	var retTmps []string
@@ -3765,7 +4490,12 @@ func (g *vipergen) specExpr(e Expr) string {
 			return fmt.Sprintf("aionRem(%s, %s)", l, r)
 		case "<<":
 			g.needBitwise = true
-			return fmt.Sprintf("aionShl(%s, %s)", l, r)
+			g.needWrap = true
+			shiftTy := "i64"
+			if g.inferSpecExprType(ex.Left).Name == "u64" {
+				shiftTy = "u64"
+			}
+			return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(shiftTy), l, r)
 		case ">>":
 			g.needBitwise = true
 			return fmt.Sprintf("aionShr(%s, %s)", l, r)
@@ -3834,7 +4564,10 @@ func (g *vipergen) specExpr(e Expr) string {
 	case *CallExpr:
 		return g.specCallExpr(ex)
 	}
-	return "true"
+	g.needOpaqueSpec = true
+	g.opaqueSpecID++
+	g.curFnUnsupportedSp = true
+	return fmt.Sprintf("__aion_opaque_bool(%d)", g.opaqueSpecID)
 }
 
 func (g *vipergen) specQuantExpr(q *QuantExpr) string {
@@ -4272,9 +5005,24 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 			old := g.specCallExpr(&CallExpr{Callee: "old", Args: ex.Args, Span: ex.Span})
 			return fmt.Sprintf("((%s) == (%s))", cur, old)
 		}
-	case "len", "cap":
+	case "len":
 		if len(ex.Args) == 1 {
 			return fmt.Sprintf("|%s|", g.specExpr(ex.Args[0].Expr))
+		}
+	case "cap":
+		if len(ex.Args) == 1 {
+			g.needCap = true
+			return fmt.Sprintf("aionCap(|%s|)", g.specExpr(ex.Args[0].Expr))
+		}
+	case "f64_is_nan":
+		if len(ex.Args) == 1 {
+			g.needFloat = true
+			return fmt.Sprintf("fIsNaN(%s)", g.specExpr(ex.Args[0].Expr))
+		}
+	case "f64_is_inf":
+		if len(ex.Args) == 1 {
+			g.needFloat = true
+			return fmt.Sprintf("fIsInf(%s)", g.specExpr(ex.Args[0].Expr))
 		}
 	case "has":
 		if len(ex.Args) == 2 {
@@ -4298,7 +5046,17 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 		}
 	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
 		if len(ex.Args) == 1 {
-			return g.specExpr(ex.Args[0].Expr)
+			av := g.specExpr(ex.Args[0].Expr)
+			aty := g.inferSpecExprType(ex.Args[0].Expr)
+			if aty.Name == "f32" || aty.Name == "f64" {
+				g.needFloat = true
+				return fmt.Sprintf("%s(%s)", viperFloatToIntFn(ex.Callee), av)
+			}
+			if viperIsWideningIntCast(aty.Name, ex.Callee) {
+				return av
+			}
+			g.needWrap = true
+			return fmt.Sprintf("%s(%s)", viperIntWrapFn(ex.Callee), av)
 		}
 	case "owns", "reads", "ownsAll", "readsAll":
 		// Pure value types don't need explicit heap permissions in native Viper mode;
@@ -4329,7 +5087,10 @@ func (g *vipergen) specCallExpr(ex *CallExpr) string {
 		}
 		return fmt.Sprintf("pfn_%s(%s)", viperSanitizeRaw(fn.Name), strings.Join(args, ", "))
 	}
-	return "true"
+	g.needOpaqueSpec = true
+	g.opaqueSpecID++
+	g.curFnUnsupportedSp = true
+	return fmt.Sprintf("__aion_opaque_bool(%d)", g.opaqueSpecID)
 }
 
 // --- Scope, Type & Helper Utilities ---
