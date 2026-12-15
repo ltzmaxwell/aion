@@ -33,7 +33,7 @@ func TestViperServerHTTPClientAndEventStreamParsing(t *testing.T) {
 					Arg string `json:"arg"`
 				}
 				_ = json.NewDecoder(r.Body).Decode(&req)
-				if !strings.Contains(req.Arg, "--exhaleMode=1") || !strings.Contains(req.Arg, "--counterexample=variables") {
+				if !strings.Contains(req.Arg, "--exhaleMode=2") || !strings.Contains(req.Arg, "--counterexample=variables") {
 					t.Errorf("unexpected Silicon arg: %q", req.Arg)
 				}
 				return resp(http.StatusOK, `{"ast_id":1,"id":7}`), nil

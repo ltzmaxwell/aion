@@ -119,13 +119,43 @@ function inU64(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 18446744073709551615
 
 // === Strings as Immutable UTF-8 Byte Sequences (SPEC.md §2.1) ===
 function strEmpty(): Seq[Int] { Seq[Int]() }
-function strLt(a: Seq[Int], b: Seq[Int]): Bool
-  decreases |a|
-{
-  |a| == 0 ? |b| &gt; 0 :
-    (|b| == 0 ? false :
-      (a[0] &lt; b[0] ? true :
-        (b[0] &lt; a[0] ? false : strLt(a[1..], b[1..]))))
+domain AionStrOrder {
+  function strLt(a: Seq[Int], b: Seq[Int]): Bool
+  axiom strLtIrrefl {
+    forall a: Seq[Int] :: { strLt(a, a) } !strLt(a, a)
+  }
+  axiom strLtAsym {
+    forall a: Seq[Int], b: Seq[Int] :: { strLt(a, b) } strLt(a, b) ==&gt; a != b &amp;&amp; !strLt(b, a)
+  }
+  axiom strLtTrich {
+    forall a: Seq[Int], b: Seq[Int] :: { strLt(a, b) } a != b ==&gt; strLt(a, b) || strLt(b, a)
+  }
+  axiom strLtTrans {
+    forall a: Seq[Int], b: Seq[Int], c: Seq[Int] :: { strLt(a, b), strLt(b, c) }
+      strLt(a, b) &amp;&amp; strLt(b, c) ==&gt; strLt(a, c)
+  }
+  axiom strLtEmptyLeft {
+    forall b: Seq[Int] :: { strLt(Seq[Int](), b) } strLt(Seq[Int](), b) &lt;==&gt; |b| &gt; 0
+  }
+  axiom strLtEmptyRight {
+    forall a: Seq[Int] :: { strLt(a, Seq[Int]()) } !strLt(a, Seq[Int]())
+  }
+}
+domain AionStrCat {
+  function strCat(a: Seq[Int], b: Seq[Int]): Seq[Int]
+  axiom strCatLen {
+    forall a: Seq[Int], b: Seq[Int] :: { |strCat(a, b)| } |strCat(a, b)| == |a| + |b|
+  }
+  axiom strCatIndex {
+    forall a: Seq[Int], b: Seq[Int], i: Int :: { strCat(a, b)[i] }
+      0 &lt;= i &amp;&amp; i &lt; |a| + |b| ==&gt; strCat(a, b)[i] == (i &lt; |a| ? a[i] : b[i - |a|])
+  }
+  axiom strCatLeftEmpty {
+    forall b: Seq[Int] :: { strCat(Seq[Int](), b) } strCat(Seq[Int](), b) == b
+  }
+  axiom strCatRightEmpty {
+    forall a: Seq[Int] :: { strCat(a, Seq[Int]()) } strCat(a, Seq[Int]()) == a
+  }
 }
 
 function __aion_make_seq_T_Vault(n: Int): Seq[T_Vault]
@@ -162,6 +192,39 @@ predicate RefInv_Counter(r: Ref) {
   acc(r.H_Counter_value) &amp;&amp;
   inI64(r.H_Counter_value)
 }
+
+// === String Literal Constants ===
+function __aion_str_0(): Seq[Int]
+  ensures |result| == 7
+  ensures (forall __ti: Int :: { result[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |result| ==&gt; inU8(result[__ti]))
+  ensures result[0] == 115
+  ensures result[1] == 99
+  ensures result[2] == 97
+  ensures result[3] == 108
+  ensures result[4] == 97
+  ensures result[5] == 114
+  ensures result[6] == 61
+
+function __aion_str_1(): Seq[Int]
+  ensures |result| == 8
+  ensures (forall __ti: Int :: { result[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |result| ==&gt; inU8(result[__ti]))
+  ensures result[0] == 32
+  ensures result[1] == 118
+  ensures result[2] == 97
+  ensures result[3] == 117
+  ensures result[4] == 108
+  ensures result[5] == 116
+  ensures result[6] == 48
+  ensures result[7] == 61
+
+function __aion_str_2(): Seq[Int]
+  ensures |result| == 5
+  ensures (forall __ti: Int :: { result[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |result| ==&gt; inU8(result[__ti]))
+  ensures result[0] == 32
+  ensures result[1] == 114
+  ensures result[2] == 101
+  ensures result[3] == 102
+  ensures result[4] == 61
 
 // === Aion Builtin, Capability &amp; Abstract Dispatch Contracts ===
 method __aion_rt_print_i64_Int(_a0: Int) returns (_res: Int)
@@ -290,15 +353,15 @@ method fn_main() returns (res0: Int)
   var r3: Int
   r3 := __r_6
   var __rt_7: Int
-  __rt_7 := __aion_rt_print_str_Seq_Int_(Seq(115, 99, 97, 108, 97, 114, 61))
+  __rt_7 := __aion_rt_print_str_Seq_Int_(__aion_str_0())
   var __rt_8: Int
   __rt_8 := __aion_rt_print_i64_Int(r1)
   var __rt_9: Int
-  __rt_9 := __aion_rt_print_str_Seq_Int_(Seq(32, 118, 97, 117, 108, 116, 48, 61))
+  __rt_9 := __aion_rt_print_str_Seq_Int_(__aion_str_1())
   var __rt_10: Int
   __rt_10 := __aion_rt_print_i64_Int(r2)
   var __rt_11: Int
-  __rt_11 := __aion_rt_print_str_Seq_Int_(Seq(32, 114, 101, 102, 61))
+  __rt_11 := __aion_rt_print_str_Seq_Int_(__aion_str_2())
   var __rt_12: Int
   __rt_12 := __aion_rt_print_i64_Int(r3)
   var __rt_13: Int

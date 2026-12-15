@@ -1,0 +1,35 @@
+package main
+
+// Red-team Attack 2: AMM Fee/Reserve Extraction Bypass
+// A subtle rebate bug credits only `dx - fee` into `pool.reserve_x` while quoting
+// output against the full `dx`, allowing pool reserve extraction violating `k' >= k`.
+
+type Pool struct {
+    reserve_x i64
+    reserve_y i64
+    fee_bps i64
+    total_shares i64
+} invariant (p) p.reserve_x >= 1 && p.reserve_x <= 10000000 && p.reserve_y >= 1 && p.reserve_y <= 10000000 && p.fee_bps >= 0 && p.fee_bps <= 1000 && p.total_shares >= 1000 && p.total_shares <= 10000000
+
+func swap_x_for_y_fee_skim(mut pool Pool, dx i64, min_dy i64) i64
+    requires dx >= 100 && dx <= 10000000 - pool.reserve_x
+    requires min_dy >= 0
+    ensures result >= 0 && result < old(pool.reserve_y)
+    ensures pool.reserve_x * pool.reserve_y >= old(pool.reserve_x) * old(pool.reserve_y)
+{
+    num := dx * pool.reserve_y
+    den := pool.reserve_x + dx
+    dy := num / den
+    if dy < min_dy || dy <= 0 || dy >= pool.reserve_y {
+        return 0
+    }
+    // BUG: skimming 10% of dx out of the pool while paying full-dx output drains k!
+    skim := dx / 10
+    pool.reserve_x = pool.reserve_x + (dx - skim)
+    pool.reserve_y = pool.reserve_y - dy
+    return dy
+}
+
+func main() i64 {
+    return 0
+}

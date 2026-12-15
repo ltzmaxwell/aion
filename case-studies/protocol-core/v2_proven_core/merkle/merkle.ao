@@ -1,0 +1,749 @@
+package merkle
+
+// Functionally-verified persistent self-balancing Merkle AVL tree (`Ref[AvlNode]`).
+// Mirrors Tendermint2 IAVL / gno.land/p/nt/avl with ZERO-COST `@pure ghost func`
+// mathematical specifications (0 bytes in C11 binary) proving:
+//   1. True AVL Balance: `|avl_height(left) - avl_height(right)| <= 1` and exact stored
+//      `height` / `size` at EVERY node after every LL/LR/RR/RL rotation and insertion.
+//   2. True Strict BST Ordering: all left-subtree keys `< node.key <` all right-subtree keys
+//      under total string order (`str_cmp`).
+//   3. True Cryptographic Merkle Integrity: every node's `hash` equals
+//      `sha256_hex("avl|" + k + "|" + v + "|" + avl_hash(left) + "|" + avl_hash(right))`.
+//   4. Exact Dictionary Semantics: `avl_set` guarantees `avl_has_key(res, k) && avl_val_of(res, k) == v`,
+//      and `avl_get` proves `result.found == avl_has_key(n, k)` and `result.val == avl_val_of(n, k)`.
+
+type AvlNode struct {
+    key str
+    val str
+    height i64
+    size i64
+    hash str
+    left Ref[AvlNode]
+    right Ref[AvlNode]
+}
+
+type AvlGetResult struct {
+    val str
+    found bool
+}
+
+type AvlProofStep struct {
+    key str
+    val str
+    sibling_hash str
+    dir i64
+}
+
+// =========================================================================
+// Zero-cost mathematical specifications (erased completely from C11 output)
+// =========================================================================
+
+@pure ghost func avl_height(n Ref[AvlNode]) i64
+    ensures result >= 0
+{
+    if is_nil(n) {
+        return 0
+    }
+    lh := avl_height(n.left)
+    rh := avl_height(n.right)
+    if lh >= rh {
+        return 1 + lh
+    }
+    return 1 + rh
+}
+
+@pure ghost func avl_size(n Ref[AvlNode]) i64
+    ensures result >= 0
+{
+    if is_nil(n) {
+        return 0
+    }
+    return 1 + avl_size(n.left) + avl_size(n.right)
+}
+
+@pure ghost func avl_hash(n Ref[AvlNode]) str {
+    if is_nil(n) {
+        return ""
+    }
+    return n.hash
+}
+
+@pure ghost func avl_balanced(n Ref[AvlNode]) bool {
+    if is_nil(n) {
+        return true
+    }
+    lh := avl_height(n.left)
+    rh := avl_height(n.right)
+    return n.height == avl_height(n) && n.size == avl_size(n) && lh - rh >= -1 && lh - rh <= 1 && avl_balanced(n.left) && avl_balanced(n.right)
+}
+
+@pure ghost func avl_merkle_ok(n Ref[AvlNode]) bool {
+    if is_nil(n) {
+        return true
+    }
+    return n.hash == sha256_hex("avl|" + n.key + "|" + n.val + "|" + avl_hash(n.left) + "|" + avl_hash(n.right)) && avl_merkle_ok(n.left) && avl_merkle_ok(n.right)
+}
+
+@pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
+    if is_nil(n) {
+        return true
+    }
+    return str_cmp(n.key, hi) < 0 && avl_all_lt(n.left, hi) && avl_all_lt(n.right, hi)
+}
+
+@pure ghost func avl_all_gt(n Ref[AvlNode], lo str) bool {
+    if is_nil(n) {
+        return true
+    }
+    return str_cmp(n.key, lo) > 0 && avl_all_gt(n.left, lo) && avl_all_gt(n.right, lo)
+}
+
+@pure ghost func avl_bst(n Ref[AvlNode]) bool {
+    if is_nil(n) {
+        return true
+    }
+    return avl_all_lt(n.left, n.key) && avl_all_gt(n.right, n.key) && avl_bst(n.left) && avl_bst(n.right)
+}
+
+@pure ghost func avl_has_key(n Ref[AvlNode], k str) bool {
+    if is_nil(n) {
+        return false
+    }
+    c := str_cmp(k, n.key)
+    if c == 0 {
+        return true
+    }
+    if c < 0 {
+        return avl_has_key(n.left, k)
+    }
+    return avl_has_key(n.right, k)
+}
+
+@pure ghost func avl_val_of(n Ref[AvlNode], k str) str {
+    if is_nil(n) {
+        return ""
+    }
+    c := str_cmp(k, n.key)
+    if c == 0 {
+        return n.val
+    }
+    if c < 0 {
+        return avl_val_of(n.left, k)
+    }
+    return avl_val_of(n.right, k)
+}
+
+@pure ghost func max_gh(a i64, b i64) i64 {
+    if a >= b {
+        return a
+    }
+    return b
+}
+
+@pure ghost func avl_step_has(k str, left Ref[AvlNode], right Ref[AvlNode], q str) bool {
+    c := str_cmp(q, k)
+    if c == 0 {
+        return true
+    }
+    if c < 0 {
+        return avl_has_key(left, q)
+    }
+    return avl_has_key(right, q)
+}
+
+@pure ghost func avl_step_val(k str, v str, left Ref[AvlNode], right Ref[AvlNode], q str) str {
+    c := str_cmp(q, k)
+    if c == 0 {
+        return v
+    }
+    if c < 0 {
+        return avl_val_of(left, q)
+    }
+    return avl_val_of(right, q)
+}
+
+@pure ghost func avl_step_lt(k str, left Ref[AvlNode], right Ref[AvlNode], hi str) bool {
+    return str_cmp(k, hi) < 0 && avl_all_lt(left, hi) && avl_all_lt(right, hi)
+}
+
+@pure ghost func avl_step_gt(k str, left Ref[AvlNode], right Ref[AvlNode], lo str) bool {
+    return str_cmp(k, lo) > 0 && avl_all_gt(left, lo) && avl_all_gt(right, lo)
+}
+
+@pure ghost func avl_double_has(ak str, zk str, bk str, s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode], q str) bool {
+    c := str_cmp(q, zk)
+    if c == 0 {
+        return true
+    }
+    if c < 0 {
+        return avl_step_has(ak, s1, s2, q)
+    }
+    return avl_step_has(bk, s3, s4, q)
+}
+
+@pure ghost func avl_double_val(ak str, av str, zk str, zv str, bk str, bv str, s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode], q str) str {
+    c := str_cmp(q, zk)
+    if c == 0 {
+        return zv
+    }
+    if c < 0 {
+        return avl_step_val(ak, av, s1, s2, q)
+    }
+    return avl_step_val(bk, bv, s3, s4, q)
+}
+
+// =========================================================================
+// Inductive BST ordering lemmas (0 bytes in C11 output)
+// =========================================================================
+
+lemma lemma_all_lt_trans(n Ref[AvlNode], k1 str, k2 str)
+    requires avl_all_lt(n, k1)
+    requires str_cmp(k1, k2) < 0
+    ensures avl_all_lt(n, k2)
+    decreases avl_height(n)
+{
+    if !is_nil(n) {
+        nk := n.key
+        proof_assert(str_cmp(nk, k1) < 0)
+        proof_assert(str_cmp(nk, k2) < 0)
+        lemma_all_lt_trans(n.left, k1, k2)
+        lemma_all_lt_trans(n.right, k1, k2)
+    }
+}
+
+lemma lemma_all_gt_trans(n Ref[AvlNode], k1 str, k2 str)
+    requires avl_all_gt(n, k1)
+    requires str_cmp(k2, k1) < 0
+    ensures avl_all_gt(n, k2)
+    decreases avl_height(n)
+{
+    if !is_nil(n) {
+        nk := n.key
+        proof_assert(str_cmp(nk, k1) > 0)
+        proof_assert(str_cmp(nk, k2) > 0)
+        lemma_all_gt_trans(n.left, k1, k2)
+        lemma_all_gt_trans(n.right, k1, k2)
+    }
+}
+
+lemma lemma_all_lt_trans_if(cond bool, n Ref[AvlNode], k1 str, k2 str)
+    requires cond ==> (avl_all_lt(n, k1) && str_cmp(k1, k2) < 0)
+    ensures cond ==> avl_all_lt(n, k2)
+{
+    if cond {
+        lemma_all_lt_trans(n, k1, k2)
+    }
+}
+
+lemma lemma_all_gt_trans_if(cond bool, n Ref[AvlNode], k1 str, k2 str)
+    requires cond ==> (avl_all_gt(n, k1) && str_cmp(k2, k1) < 0)
+    ensures cond ==> avl_all_gt(n, k2)
+{
+    if cond {
+        lemma_all_gt_trans(n, k1, k2)
+    }
+}
+
+// =========================================================================
+// Core Persistent Merkle AVL Operations
+// =========================================================================
+
+func tree_height(n Ref[AvlNode]) i64
+    requires avl_balanced(n)
+    ensures result == avl_height(n)
+{
+    if is_nil(n) {
+        return 0
+    }
+    return n.height
+}
+
+func tree_size(n Ref[AvlNode]) i64
+    requires avl_balanced(n)
+    ensures result == avl_size(n)
+{
+    if is_nil(n) {
+        return 0
+    }
+    return n.size
+}
+
+func tree_hash(n Ref[AvlNode]) str
+    ensures result == avl_hash(n)
+{
+    if is_nil(n) {
+        return ""
+    }
+    return n.hash
+}
+
+func max_i64(a i64, b i64) i64
+    ensures result == max_gh(a, b)
+{
+    if a >= b {
+        return a
+    }
+    return b
+}
+
+func node_hash(k str, v str, lh str, rh str) str
+    ensures result == sha256_hex("avl|" + k + "|" + v + "|" + lh + "|" + rh)
+{
+    return sha256_hex("avl|" + k + "|" + v + "|" + lh + "|" + rh)
+}
+
+// Smart balanced node constructor (`|bf| <= 1`):
+// Zero `if` branches in body, zero `==>` forks in postconditions!
+func make_balanced_node(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) >= -1 && avl_height(left) - avl_height(right) <= 1
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_height(result) == 1 + max_gh(avl_height(left), avl_height(right))
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_hash(result) == sha256_hex("avl|" + k + "|" + v + "|" + avl_hash(left) + "|" + avl_hash(right))
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_all_lt(result, hi) == avl_step_lt(k, left, right, hi)
+    ensures avl_all_gt(result, lo) == avl_step_gt(k, left, right, lo)
+{
+    lh := tree_height(left)
+    rh := tree_height(right)
+    h := 1 + max_i64(lh, rh)
+    sz := 1 + tree_size(left) + tree_size(right)
+    dg := node_hash(k, v, tree_hash(left), tree_hash(right))
+    return new(AvlNode{key: k, val: v, height: h, size: sz, hash: dg, left: left, right: right})
+}
+
+// Single right (LL) rotation (`h(left) - h(right) == 2`, `h(left.left) >= h(left.right)`).
+func rotate_ll(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires !is_nil(left)
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == 2
+    requires avl_height(left.left) >= avl_height(left.right)
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= avl_height(left) && avl_height(result) <= 1 + avl_height(left)
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    t1 := left.left
+    t2 := left.right
+    xk := left.key
+    xv := left.val
+    ghost {
+        proof_assert(str_cmp(xk, k) < 0)
+        lemma_all_gt_trans(right, k, xk)
+    }
+    ny := make_balanced_node(k, v, t2, right, q, hi, xk)
+    res := make_balanced_node(xk, xv, t1, ny, q, hi, lo)
+    ghost {
+        lemma_all_gt_trans_if(avl_step_gt(k, left, right, lo), ny, xk, lo)
+    }
+    return res
+}
+
+// Unified 3-node double-rotation assembler shared by BOTH LR and RL rotations:
+// Given ordered pivots `ak < zk < bk` and 4 subtrees `(s1, s2, s3, s4)` of matching heights,
+// constructs `Node(zk, Node(ak, s1, s2), Node(bk, s3, s4))` preserving balance, BST, Merkle, and dict semantics.
+func assemble_double_rotation(
+    ak str, av str, zk str, zv str, bk str, bv str,
+    s1 Ref[AvlNode], s2 Ref[AvlNode], s3 Ref[AvlNode], s4 Ref[AvlNode],
+    ghost q str, ghost hi str, ghost lo str
+) Ref[AvlNode]
+    requires avl_balanced(s1) && avl_balanced(s2) && avl_balanced(s3) && avl_balanced(s4)
+    requires avl_bst(s1) && avl_bst(s2) && avl_bst(s3) && avl_bst(s4)
+    requires avl_merkle_ok(s1) && avl_merkle_ok(s2) && avl_merkle_ok(s3) && avl_merkle_ok(s4)
+    requires str_cmp(ak, zk) < 0 && str_cmp(zk, bk) < 0
+    requires avl_all_lt(s1, ak) && avl_all_gt(s2, ak) && avl_all_lt(s2, zk)
+    requires avl_all_gt(s3, zk) && avl_all_lt(s3, bk) && avl_all_gt(s4, bk)
+    requires avl_height(s1) <= 999999 && avl_height(s2) <= 999999 && avl_height(s3) <= 999999 && avl_height(s4) <= 999999
+    requires avl_size(s1) + avl_size(s2) + avl_size(s3) + avl_size(s4) <= 999999998
+    requires avl_height(s1) == avl_height(s4)
+    requires avl_height(s2) <= avl_height(s1) && avl_height(s1) - avl_height(s2) <= 1
+    requires avl_height(s3) <= avl_height(s4) && avl_height(s4) - avl_height(s3) <= 1
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 3 + avl_size(s1) + avl_size(s2) + avl_size(s3) + avl_size(s4)
+    ensures avl_height(result) == 2 + avl_height(s1)
+    ensures avl_has_key(result, q) == avl_double_has(ak, zk, bk, s1, s2, s3, s4, q)
+    ensures avl_val_of(result, q) == avl_double_val(ak, av, zk, zv, bk, bv, s1, s2, s3, s4, q)
+    ensures (str_cmp(bk, hi) < 0 && avl_all_lt(s3, hi) && avl_all_lt(s4, hi)) ==> avl_all_lt(result, hi)
+    ensures (str_cmp(ak, lo) > 0 && avl_all_gt(s1, lo) && avl_all_gt(s2, lo)) ==> avl_all_gt(result, lo)
+{
+    ghost {
+        lemma_all_lt_trans(s1, ak, zk)
+        lemma_all_gt_trans(s4, bk, zk)
+    }
+    nx := make_balanced_node(ak, av, s1, s2, q, zk, lo)
+    ny := make_balanced_node(bk, bv, s3, s4, q, hi, zk)
+    res := make_balanced_node(zk, zv, nx, ny, q, hi, lo)
+    ghost {
+        lemma_all_lt_trans_if(str_cmp(bk, hi) < 0 && avl_all_lt(s3, hi) && avl_all_lt(s4, hi), nx, zk, hi)
+        lemma_all_gt_trans_if(str_cmp(ak, lo) > 0 && avl_all_gt(s1, lo) && avl_all_gt(s2, lo), ny, zk, lo)
+    }
+    return res
+}
+
+// Double LR rotation (`h(left) - h(right) == 2`, `h(left.left) < h(left.right)`).
+func rotate_lr(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires !is_nil(left)
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == 2
+    requires avl_height(left.left) < avl_height(left.right)
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= avl_height(left) && avl_height(result) <= 1 + avl_height(left)
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    t1 := left.left
+    t2 := left.right
+    xk := left.key
+    xv := left.val
+    t2l := t2.left
+    t2r := t2.right
+    zk := t2.key
+    zv := t2.val
+    ghost {
+        proof_assert(str_cmp(xk, zk) < 0)
+        proof_assert(str_cmp(zk, k) < 0)
+    }
+    return assemble_double_rotation(xk, xv, zk, zv, k, v, t1, t2l, t2r, right, q, hi, lo)
+}
+
+// Left-heavy rebalancing (`h(left) - h(right) == 2`): dispatches to LL or LR rotation.
+func balance_left(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == 2
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= avl_height(left) && avl_height(result) <= 1 + avl_height(left)
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    lbf := tree_height(left.left) - tree_height(left.right)
+    if lbf < 0 {
+        return rotate_lr(k, v, left, right, q, hi, lo)
+    }
+    return rotate_ll(k, v, left, right, q, hi, lo)
+}
+
+// Single left (RR) rotation (`h(left) - h(right) == -2`, `h(right.left) <= h(right.right)`).
+func rotate_rr(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires !is_nil(right)
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == -2
+    requires avl_height(right.left) <= avl_height(right.right)
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= avl_height(right) && avl_height(result) <= 1 + avl_height(right)
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    t2 := right.left
+    t3 := right.right
+    yk := right.key
+    yv := right.val
+    ghost {
+        proof_assert(str_cmp(k, yk) < 0)
+        lemma_all_lt_trans(left, k, yk)
+    }
+    nx := make_balanced_node(k, v, left, t2, q, yk, lo)
+    res := make_balanced_node(yk, yv, nx, t3, q, hi, lo)
+    ghost {
+        lemma_all_lt_trans_if(avl_step_lt(k, left, right, hi), nx, yk, hi)
+    }
+    return res
+}
+
+// Double RL rotation (`h(left) - h(right) == -2`, `h(right.left) > h(right.right)`).
+func rotate_rl(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires !is_nil(right)
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == -2
+    requires avl_height(right.left) > avl_height(right.right)
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= avl_height(right) && avl_height(result) <= 1 + avl_height(right)
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    t2 := right.left
+    t3 := right.right
+    yk := right.key
+    yv := right.val
+    t2l := t2.left
+    t2r := t2.right
+    zk := t2.key
+    zv := t2.val
+    ghost {
+        proof_assert(str_cmp(k, zk) < 0)
+        proof_assert(str_cmp(zk, yk) < 0)
+    }
+    return assemble_double_rotation(k, v, zk, zv, yk, yv, left, t2l, t2r, t3, q, hi, lo)
+}
+
+// Right-heavy rebalancing (`h(left) - h(right) == -2`): dispatches to RR or RL rotation.
+func balance_right(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) == -2
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= avl_height(right) && avl_height(result) <= 1 + avl_height(right)
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    rbf := tree_height(right.left) - tree_height(right.right)
+    if rbf > 0 {
+        return rotate_rl(k, v, left, right, q, hi, lo)
+    }
+    return rotate_rr(k, v, left, right, q, hi, lo)
+}
+
+// Unified AVL node balancer (`|bf| <= 2`): dispatches to LL/LR, RR/RL, or balanced construction.
+func balance_node(k str, v str, left Ref[AvlNode], right Ref[AvlNode], ghost q str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires avl_balanced(left) && avl_balanced(right)
+    requires avl_bst(left) && avl_bst(right)
+    requires avl_all_lt(left, k) && avl_all_gt(right, k)
+    requires avl_merkle_ok(left) && avl_merkle_ok(right)
+    requires avl_height(left) <= 1000000 && avl_height(right) <= 1000000
+    requires avl_size(left) + avl_size(right) <= 1000000000
+    requires avl_height(left) - avl_height(right) >= -2 && avl_height(left) - avl_height(right) <= 2
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
+    ensures avl_height(result) >= max_gh(avl_height(left), avl_height(right)) && avl_height(result) <= 1 + max_gh(avl_height(left), avl_height(right))
+    ensures (avl_height(left) - avl_height(right) >= -1 && avl_height(left) - avl_height(right) <= 1) ==> avl_height(result) == 1 + max_gh(avl_height(left), avl_height(right))
+    ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
+    ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
+    ensures avl_step_lt(k, left, right, hi) ==> avl_all_lt(result, hi)
+    ensures avl_step_gt(k, left, right, lo) ==> avl_all_gt(result, lo)
+{
+    bf := tree_height(left) - tree_height(right)
+    if bf > 1 {
+        return balance_left(k, v, left, right, q, hi, lo)
+    }
+    if bf < -1 {
+        return balance_right(k, v, left, right, q, hi, lo)
+    }
+    return make_balanced_node(k, v, left, right, q, hi, lo)
+}
+
+// Persistent insert/update with full functional correctness proof:
+//   - Preserves `avl_balanced`, `avl_bst`, `avl_merkle_ok`
+//   - Proves exact height growth (`h <= h' <= h + 1`) and size growth (`sz <= sz' <= sz + 1`)
+//   - Proves exact dictionary semantics (`avl_has_key(res, k) && avl_val_of(res, k) == v`)
+//   - Preserves subtree key bounds (`avl_all_lt`, `avl_all_gt`) inductively.
+func avl_set_bounded(n Ref[AvlNode], k str, v str, ghost hi str, ghost lo str) Ref[AvlNode]
+    requires avl_balanced(n) && avl_bst(n) && avl_merkle_ok(n)
+    requires avl_height(n) <= 100000 && avl_size(n) <= 100000000
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_height(result) >= avl_height(n) && avl_height(result) <= avl_height(n) + 1
+    ensures avl_size(result) >= avl_size(n) && avl_size(result) <= avl_size(n) + 1
+    ensures avl_has_key(result, k) && avl_val_of(result, k) == v
+    ensures (avl_all_lt(n, hi) && str_cmp(k, hi) < 0) ==> avl_all_lt(result, hi)
+    ensures (avl_all_gt(n, lo) && str_cmp(k, lo) > 0) ==> avl_all_gt(result, lo)
+    decreases avl_height(n)
+{
+    if is_nil(n) {
+        return make_balanced_node(k, v, nil, nil, k, hi, lo)
+    }
+    nk := n.key
+    nv := n.val
+    c := str_cmp(k, nk)
+    if c < 0 {
+        nl := avl_set_bounded(n.left, k, v, nk, lo)
+        nr := n.right
+        ghost {
+            lemma_all_lt_trans_if(avl_all_lt(n, hi) && str_cmp(k, hi) < 0, nl, nk, hi)
+        }
+        return balance_node(nk, nv, nl, nr, k, hi, lo)
+    }
+    if c > 0 {
+        nl := n.left
+        nr := avl_set_bounded(n.right, k, v, hi, nk)
+        ghost {
+            lemma_all_gt_trans_if(avl_all_gt(n, lo) && str_cmp(k, lo) > 0, nr, nk, lo)
+        }
+        return balance_node(nk, nv, nl, nr, k, hi, lo)
+    }
+    return make_balanced_node(k, v, n.left, n.right, k, hi, lo)
+}
+
+// Public clean API (zero ghost parameters!): inserts or updates `(k, v)` persistently.
+func avl_set(n Ref[AvlNode], k str, v str) Ref[AvlNode]
+    requires avl_balanced(n) && avl_bst(n) && avl_merkle_ok(n)
+    requires avl_height(n) <= 100000 && avl_size(n) <= 100000000
+    ensures !is_nil(result)
+    ensures avl_balanced(result)
+    ensures avl_bst(result)
+    ensures avl_merkle_ok(result)
+    ensures avl_height(result) >= avl_height(n) && avl_height(result) <= avl_height(n) + 1
+    ensures avl_size(result) >= avl_size(n) && avl_size(result) <= avl_size(n) + 1
+    ensures avl_has_key(result, k) && avl_val_of(result, k) == v
+{
+    return avl_set_bounded(n, k, v, k, k)
+}
+
+// Verified BST lookup: proves exact match with the ghost dictionary specification.
+func avl_get(n Ref[AvlNode], k str) AvlGetResult
+    requires avl_balanced(n) && avl_bst(n)
+    ensures result.found == avl_has_key(n, k)
+    ensures result.found ==> result.val == avl_val_of(n, k)
+    decreases avl_height(n)
+{
+    if is_nil(n) {
+        return AvlGetResult{val: "", found: false}
+    }
+    c := str_cmp(k, n.key)
+    if c == 0 {
+        return AvlGetResult{val: n.val, found: true}
+    }
+    if c < 0 {
+        return avl_get(n.left, k)
+    }
+    return avl_get(n.right, k)
+}
+
+// Generate a bottom-up Merkle inclusion proof path from leaf/node to root.
+func avl_prove_into(n Ref[AvlNode], k str, mut steps []AvlProofStep) bool
+    requires avl_balanced(n) && avl_bst(n) && avl_merkle_ok(n)
+    decreases avl_height(n)
+{
+    if is_nil(n) {
+        return false
+    }
+    c := str_cmp(k, n.key)
+    if c == 0 {
+        push(mut steps, AvlProofStep{key: tree_hash(n.left), val: tree_hash(n.right), sibling_hash: "", dir: 0})
+        return true
+    }
+    if c < 0 {
+        if !avl_prove_into(n.left, k, mut steps) {
+            return false
+        }
+        push(mut steps, AvlProofStep{key: n.key, val: n.val, sibling_hash: tree_hash(n.right), dir: 1})
+        return true
+    }
+    if !avl_prove_into(n.right, k, mut steps) {
+        return false
+    }
+    push(mut steps, AvlProofStep{key: n.key, val: n.val, sibling_hash: tree_hash(n.left), dir: 2})
+    return true
+}
+
+func avl_prove(n Ref[AvlNode], k str) []AvlProofStep
+    requires avl_balanced(n) && avl_bst(n) && avl_merkle_ok(n)
+{
+    var steps []AvlProofStep = make([]AvlProofStep, 0)
+    ok := avl_prove_into(n, k, mut steps)
+    if !ok {
+        return make([]AvlProofStep, 0)
+    }
+    return steps
+}
+
+// Verify a cryptographic Merkle inclusion proof against a committed state root hash.
+func avl_verify_proof(root_hash str, k str, v str, proof []AvlProofStep) bool
+    requires len(proof) <= 100000
+{
+    if len(proof) == 0 {
+        return false
+    }
+    s0 := proof[0]
+    if s0.dir != 0 {
+        return false
+    }
+    var cur str = node_hash(k, v, s0.key, s0.val)
+    n := len(proof)
+    var i i64 = 1
+    for i < n
+        invariant i >= 1 && i <= n
+    {
+        st := proof[i]
+        if st.dir == 1 {
+            cur = node_hash(st.key, st.val, cur, st.sibling_hash)
+        } else if st.dir == 2 {
+            cur = node_hash(st.key, st.val, st.sibling_hash, cur)
+        } else {
+            return false
+        }
+        i = i + 1
+    }
+    return str_eq(cur, root_hash) == 1
+}

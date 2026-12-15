@@ -1,0 +1,61 @@
+package bft
+
+func test_quorum_intersection_and_lock_safety() i64 {
+    var powers []i64 = make([]i64, 4)
+    powers[0] = 30
+    powers[1] = 25
+    powers[2] = 25
+    powers[3] = 20
+    tot := total_voting_power(powers)
+    if tot != 100 {
+        return 1
+    }
+
+    // Two >2/3 quorums: {0,1,2} = 80 and {0,1,3} = 75 -> overlap {0,1} = 55 > 33 (f=33)
+    var va []i64 = make([]i64, 4)
+    va[0] = 1
+    va[1] = 1
+    va[2] = 1
+    va[3] = 0
+    var vb []i64 = make([]i64, 4)
+    vb[0] = 1
+    vb[1] = 1
+    vb[2] = 0
+    vb[3] = 1
+
+    qa := tally_votes(powers, va)
+    qb := tally_votes(powers, vb)
+    if !is_supermajority(qa, tot) || !is_supermajority(qb, tot) {
+        return 2
+    }
+    ov := check_quorum_overlap(powers, va, vb, 33)
+    if ov != 55 {
+        return 3
+    }
+
+    var st ConsensusState = new_consensus_state()
+    // Prevote at (1, 0, 1) succeeds; duplicate prevote at (1, 0, 1) rejected!
+    if !sign_vote(mut st, 1, 0, 1, 777) {
+        return 4
+    }
+    if sign_vote(mut st, 1, 0, 1, 888) {
+        return 5
+    }
+    // Lock on Polka for block 777 -> precommit for conflicting block 999 rejected!
+    if !lock_on_polka(mut st, 777, qa, tot) {
+        return 6
+    }
+    if sign_vote(mut st, 1, 0, 2, 999) {
+        return 7
+    }
+    if !sign_vote(mut st, 1, 0, 2, 777) {
+        return 8
+    }
+    if !commit_block(mut st, 777, qa, tot) {
+        return 9
+    }
+    if st.committed_height != 1 || st.committed_block != 777 || st.height != 2 {
+        return 10
+    }
+    return 0
+}

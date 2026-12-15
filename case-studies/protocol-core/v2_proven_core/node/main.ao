@@ -1,0 +1,115 @@
+package main
+
+import "../bft"
+import "../dex"
+import "../merkle"
+
+func main(os OS) i64 {
+    io := os.io()
+
+    // 1. BFT Consensus Safety + Accountable Safety Quorum Intersection
+    var powers []i64 = make([]i64, 4)
+    powers[0] = 30
+    powers[1] = 30
+    powers[2] = 25
+    powers[3] = 15
+    total_pwr := bft.total_voting_power(powers)
+
+    var qa []i64 = make([]i64, 4)
+    qa[0] = 1
+    qa[1] = 1
+    qa[2] = 1
+    qa[3] = 0
+    var qb []i64 = make([]i64, 4)
+    qb[0] = 1
+    qb[1] = 1
+    qb[2] = 0
+    qb[3] = 1
+
+    va_pwr := bft.tally_votes(powers, qa)
+    vb_pwr := bft.tally_votes(powers, qb)
+    overlap := bft.check_quorum_overlap(powers, qa, qb, 33)
+
+    var st = bft.new_consensus_state()
+    prevote_ok := bft.sign_vote(mut st, 1, 0, 1, 1001)
+    // Equivocating double-sign at the same (height=1, round=0, step=1) MUST be rejected.
+    equiv_rejected := !bft.sign_vote(mut st, 1, 0, 1, 9999)
+    lock_ok := bft.lock_on_polka(mut st, 1001, va_pwr, total_pwr)
+    precommit_ok := bft.sign_vote(mut st, 1, 0, 2, 1001)
+    commit_ok := bft.commit_block(mut st, 1001, vb_pwr, total_pwr)
+
+    // 2. Uniswap v2 Constant-Product AMM DEX Engine (k' >= k + LP Share Conservation)
+    var pool = dex.new_pool(100000, 100000, 30, 100000)
+    k0 := pool.reserve_x * pool.reserve_y
+
+    var dirs []i64 = make([]i64, 3)
+    var amts []i64 = make([]i64, 3)
+    var mins []i64 = make([]i64, 3)
+    dirs[0] = 0
+    amts[0] = 5000
+    mins[0] = 1
+    dirs[1] = 1
+    amts[1] = 3000
+    mins[1] = 1
+    dirs[2] = 0
+    amts[2] = 2000
+    mins[2] = 1
+
+    swaps_ok := dex.execute_swap_batch(mut pool, dirs, amts, mins)
+    k1 := pool.reserve_x * pool.reserve_y
+    var k_monotone i64 = 0
+    if k1 >= k0 {
+        k_monotone = 1
+    }
+
+    var shares []i64 = make([]i64, 2)
+    shares[0] = 60000
+    shares[1] = 40000
+    minted := dex.add_liquidity(mut pool, mut shares, 0, 10000, 10000, 1)
+    burned := dex.remove_liquidity(mut pool, mut shares, 1, 5000, 1, 1)
+    var lp_conserved i64 = 0
+    if shares[0] + shares[1] == pool.total_shares {
+        lp_conserved = 1
+    }
+
+    // 3. Persistent Merkle AVL State Commitment & Cryptographic Inclusion Proofs
+    var s1 = merkle.avl_set(nil, "bft/height", "1")
+    s1 = merkle.avl_set(s1, "bft/committed", i64_to_str(st.committed_block))
+    s1 = merkle.avl_set(s1, "dex/rx", i64_to_str(pool.reserve_x))
+    s1 = merkle.avl_set(s1, "dex/ry", i64_to_str(pool.reserve_y))
+    s1 = merkle.avl_set(s1, "dex/shares", i64_to_str(pool.total_shares))
+    s1 = merkle.avl_set(s1, "lp/0", i64_to_str(shares[0]))
+    s1 = merkle.avl_set(s1, "lp/1", i64_to_str(shares[1]))
+    root1 := merkle.tree_hash(s1)
+
+    // Persistent block-2 update preserves immutable historical snapshot s1.
+    var s2 = merkle.avl_set(s1, "bft/height", i64_to_str(st.height))
+    s2 = merkle.avl_set(s2, "dex/k_monotone", i64_to_str(k_monotone))
+    root2 := merkle.tree_hash(s2)
+
+    snap1 := merkle.avl_get(s1, "bft/height")
+    snap2 := merkle.avl_get(s2, "bft/height")
+    proof := merkle.avl_prove(s2, "dex/shares")
+    proof_ok := merkle.avl_verify_proof(root2, "dex/shares", i64_to_str(pool.total_shares), proof)
+    tamper_rejected := !merkle.avl_verify_proof(root2, "dex/shares", "9999999", proof)
+
+    var persistent_ok i64 = 0
+    if snap1.found && snap2.found && str_eq(snap1.val, "1") == 1 && str_eq(snap2.val, "2") == 1 && str_eq(root1, root2) == 0 {
+        persistent_ok = 1
+    }
+    var bft_ok i64 = 0
+    if prevote_ok && equiv_rejected && lock_ok && precommit_ok && commit_ok && overlap == 60 {
+        bft_ok = 1
+    }
+    var merkle_ok i64 = 0
+    if persistent_ok == 1 && proof_ok && tamper_rejected && len(root2) == 64 {
+        merkle_ok = 1
+    }
+
+    io.println("PROTOCOL_CORE_OK bft_ok=" + i64_to_str(bft_ok) + " height=" + i64_to_str(st.height) + " overlap=" + i64_to_str(overlap) + " swaps=" + i64_to_str(swaps_ok) + " k_monotone=" + i64_to_str(k_monotone) + " minted=" + i64_to_str(minted) + " burn_x=" + i64_to_str(burned.out_x) + " lp_conserved=" + i64_to_str(lp_conserved) + " merkle_ok=" + i64_to_str(merkle_ok) + " tree_sz=" + i64_to_str(merkle.tree_size(s2)) + " tree_h=" + i64_to_str(merkle.tree_height(s2)) + " proof_steps=" + i64_to_str(len(proof)))
+
+    if bft_ok != 1 || swaps_ok != 3 || k_monotone != 1 || lp_conserved != 1 || minted <= 0 || burned.out_x <= 0 || merkle_ok != 1 {
+        return 1
+    }
+    return 0
+}

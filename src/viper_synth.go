@@ -534,13 +534,17 @@ func runHoudiniOnFn(f *File, fn *FnDecl, opts ProveAssistOptions) ([]Synthesized
 
 	applyCurrent := func() {
 		for i, st := range states {
-			invs := append([]Contract(nil), st.origInvs...)
+			// Place candidate bounds/index invariants BEFORE existing user invariants so Viper's
+			// left-to-right well-definedness check (e.g. `i >= 0 && i <= n` before `power_sum(xs, i)`)
+			// succeeds and Houdini can prune failing candidates in a single pass.
+			var invs []Contract
 			for j, e := range st.exprs {
 				if e != nil {
 					// Unique synthetic source line lets Silicon pinpoint EVERY failing candidate in 1 batch pass!
 					invs = append(invs, Contract{Kind: "invariant", Expr: e, Span: Span{Line: 900000 + i*1000 + j, Col: 1}})
 				}
 			}
+			invs = append(invs, st.origInvs...)
 			st.loop.Invariants = invs
 		}
 	}
@@ -922,7 +926,11 @@ func applyProveAssistToSource(filename, origSrc string, loopInvs []SynthesizedLo
 			continue
 		}
 		braceLine := -1
+		firstInvLine := -1
 		for idx := li.LoopLine - 1; idx < len(lines); idx++ {
+			if firstInvLine < 0 && strings.HasPrefix(strings.TrimSpace(lines[idx]), "invariant ") {
+				firstInvLine = idx
+			}
 			if strings.Contains(lines[idx], "{") {
 				braceLine = idx
 				break
@@ -936,7 +944,11 @@ func applyProveAssistToSource(filename, origSrc string, loopInvs []SynthesizedLo
 		for _, inv := range li.Invariants {
 			fmt.Fprintf(&block, "%sinvariant %s\n", indent, inv)
 		}
-		inserts = append(inserts, insertion{lineIdx: braceLine, text: block.String()})
+		insertLine := braceLine
+		if firstInvLine >= 0 && firstInvLine < braceLine {
+			insertLine = firstInvLine
+		}
+		inserts = append(inserts, insertion{lineIdx: insertLine, text: block.String()})
 	}
 
 	// 2. Ensures clauses: locate the `{` opening each target function
@@ -975,6 +987,7 @@ func applyProveAssistToSource(filename, origSrc string, loopInvs []SynthesizedLo
 		ln := lines[ins.lineIdx]
 		bracePos := strings.IndexByte(ln, '{')
 		if bracePos < 0 {
+			lines[ins.lineIdx] = strings.TrimSuffix(ins.text, "\n") + "\n" + ln
 			continue
 		}
 		before := strings.TrimRight(ln[:bracePos], " \t")

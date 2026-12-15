@@ -902,6 +902,7 @@ type retPath struct {
 	retLen       lin
 	hasRetLen    bool
 	hasRetVoid   bool
+	incomplete   bool
 	env          map[string]lin
 }
 
@@ -921,6 +922,7 @@ type prover struct {
 	diag           *Diagnostic
 	returns        []retPath
 	hasUnknownRet  bool
+	pathIncomplete bool
 	activeLoopStmt *WhileStmt
 	activeLoopInvs []Contract
 	loopSawBreak   bool
@@ -967,6 +969,66 @@ func (p *prover) isTier2Invariant(e Expr) bool {
 		return false
 	}
 	return hasTier2(e)
+}
+
+// structParamInvEnv builds a linear-prover environment mapping a struct invariant's
+// binder (e.g. `p.reserve_x`) to the corresponding function parameter's field atoms
+// (`pool.reserve_x`).
+func (p *prover) structParamInvEnv(prm Param, sd *StructDecl, binder string) map[string]lin {
+	invEnv := map[string]lin{}
+	for _, fld := range sd.Fields {
+		if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
+			invEnv[binder+"."+fld.Name] = linVar(prm.Name + "." + fld.Name)
+		}
+		if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+			invEnv["len("+binder+"."+fld.Name+")"] = linVar("len(" + prm.Name + "." + fld.Name + ")")
+		}
+	}
+	return invEnv
+}
+
+// collectLinearConjuncts extracts all linear constraints from a top-level `&&` tree,
+// returning `allLinear == false` if any conjunct falls outside Tier-1's linear fragment.
+func collectLinearConjuncts(e Expr, env map[string]lin) ([]cons, bool) {
+	if b, ok := e.(*BinaryExpr); ok && b.Op == "&&" {
+		lc, lok := collectLinearConjuncts(b.Left, env)
+		rc, rok := collectLinearConjuncts(b.Right, env)
+		return append(lc, rc...), lok && rok
+	}
+	cs, ok := constraints(e, env)
+	return cs, ok
+}
+
+// fnHasTier2Pre reports whether the current function declares any `requires`/`preserves`
+// precondition or parameter struct invariant outside Tier-1's linear prover core
+// (quantifiers, ghost specs, slice indexing, disjunctions, or nonlinear arithmetic).
+// When true, Tier-1's dropped preconditions can make valid invariants or postconditions
+// look unprovable in Tier-1 alone; those obligations stay runtime-checked / `tier2_pending`
+// instead of producing false Tier-1 rejections before `--viper`.
+func (p *prover) fnHasTier2Pre() bool {
+	if p.fn == nil {
+		return false
+	}
+	for _, prm := range p.fn.Params {
+		if sd, ok := p.structDeclOf(prm.Type); ok && len(sd.Invariants) > 0 {
+			// Struct parameter invariants are not runtime-checked at callee entry, so Tier-1
+			// deliberately omits them from `requiresState` to keep `--proof-opt` check elision sound.
+			// Defer unproven obligations to `tier2_pending` so `--viper` discharges them.
+			return true
+		}
+	}
+	for _, ct := range p.fn.Contracts {
+		if ct.Kind != "requires" && ct.Kind != "preserves" {
+			continue
+		}
+		if p.isTier2Invariant(ct.Expr) {
+			return true
+		}
+		if _, ok := constraints(ct.Expr, p.env); !ok {
+			return true
+		}
+	}
+	return false
 }
 
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
@@ -1147,6 +1209,9 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 					addFact(bx, &facts, cons{linVar("len(" + k + ")"), ">="})
 				}
 			}
+			// Note: do NOT add `sd.Invariants` to `requiresState` here — struct parameter
+			// invariants are not runtime-checked at callee entry, so assuming them in Tier-1
+			// would unsoundly allow `--proof-opt` to elide div0/bounds checks on unverified callers.
 		}
 	}
 	for _, ct := range fn.Contracts {
@@ -1189,6 +1254,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 	p.varTypes = p.paramTypes(fn)
 	p.returns = nil
 	p.hasUnknownRet = false
+	p.pathIncomplete = false
 	p.activeLoopStmt = nil
 	p.activeLoopInvs = nil
 	p.loopSawBreak = false
@@ -1203,7 +1269,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 	if !ended && (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 {
 		postEnv := cloneEnv(p.env)
 		p.applyDeferHavoc(postEnv)
-		p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true})
+		p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true, incomplete: p.pathIncomplete})
 	}
 	// Record exact linear post-state summary for mut struct fields when unambiguous.
 	if len(p.returns) == 1 && !p.hasUnknownRet {
@@ -1310,7 +1376,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 				} else if !rp.hasRetVoid {
 					env["result"] = rp.ret
 				}
-				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts)
+				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts, rp.incomplete)
 				if p.diag != nil {
 					return
 				}
@@ -1341,9 +1407,9 @@ func (p *prover) proveFn(fn *FnDecl) {
 
 // judgeContractExpr checks a conjunctive or disjunctive (implication `A || B`) postcondition
 // under (bx, facts). Disjunction `A || B` holds iff A holds, B holds, or (bx, facts, !A) |= B.
-func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDecl, bx box, facts []cons) (string, string, bool) {
+func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDecl, bx box, facts []cons, incomplete bool) (string, string, bool) {
 	if cs, ok := constraints(e, env); ok {
-		return p.judgeAt(cs, sp, fn, bx, facts)
+		return p.judgeAt(cs, sp, fn, bx, facts, incomplete)
 	}
 	if b, ok := e.(*BinaryExpr); ok && b.Op == "==>" {
 		// Split A ==> B: assume A and check B!
@@ -1357,7 +1423,7 @@ func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDe
 			if boxInfeasible(subBx, subFacts) {
 				return smtBoolContract(e, env), "proven", false
 			}
-			fStr, st, z3 := p.judgeContractExpr(b.Right, env, sp, fn, subBx, subFacts)
+			fStr, st, z3 := p.judgeContractExpr(b.Right, env, sp, fn, subBx, subFacts, incomplete)
 			if p.diag != nil {
 				return fStr, "unknown", z3
 			}
@@ -1379,7 +1445,7 @@ func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDe
 				// !A is impossible => A is always true => A || B holds!
 				return smtBoolContract(e, env), "proven", false
 			}
-			fStr, st, z3 := p.judgeContractExpr(b.Right, env, sp, fn, subBx, subFacts)
+			fStr, st, z3 := p.judgeContractExpr(b.Right, env, sp, fn, subBx, subFacts, incomplete)
 			if p.diag != nil {
 				return fStr, "unknown", z3
 			}
@@ -1398,7 +1464,7 @@ func (p *prover) judgeContractExpr(e Expr, env map[string]lin, sp Span, fn *FnDe
 			if boxInfeasible(subBx, subFacts) {
 				return smtBoolContract(e, env), "proven", false
 			}
-			fStr, st, z3 := p.judgeContractExpr(b.Left, env, sp, fn, subBx, subFacts)
+			fStr, st, z3 := p.judgeContractExpr(b.Left, env, sp, fn, subBx, subFacts, incomplete)
 			if p.diag != nil {
 				return fStr, "unknown", z3
 			}
@@ -1425,9 +1491,10 @@ func (p *prover) hasOnlyInputVars(L lin, fn *FnDecl) bool {
 
 // judgeAt proves every constraint under (bx, facts) (Tier 1: built-in LIA/interval, Tier 2: Z3 SMT-LIB2 if installed),
 // or reports E302 with a concrete counterexample (only when every symbol in c is a genuine input variable,
-// never when an over-approximated opaque atom causes a spurious SAT model).
-func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (string, string, bool) {
+// never when an over-approximated opaque atom or dropped path guard causes a spurious SAT model).
+func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons, incomplete bool) (string, string, bool) {
 	status, parts, usedZ3 := "proven", []string{}, false
+	canRefute := !incomplete && !p.fnHasTier2Pre()
 	for _, c := range cs {
 		parts = append(parts, c.L.String()+" "+c.op+" 0")
 		if provesRel(bx, facts, c) {
@@ -1438,7 +1505,7 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 				usedZ3 = true
 				continue
 			}
-			if z3Refuted && z3Cex != nil && p.hasOnlyInputVars(c.L, fn) {
+			if z3Refuted && z3Cex != nil && p.hasOnlyInputVars(c.L, fn) && canRefute {
 				p.diag = &Diagnostic{
 					ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
 					File:           p.file,
@@ -1450,13 +1517,15 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 			}
 		}
 		status = "unknown"
-		if cex := p.counterexample(c, fn, bx, facts); cex != nil {
-			p.diag = &Diagnostic{
-				ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
-				File:           p.file,
-				Span:           sp,
-				Message:        fmt.Sprintf("postcondition of %q is false for some inputs satisfying its requires (%s %s 0)", fn.Name, c.L.String(), c.op),
-				Counterexample: cex,
+		if canRefute {
+			if cex := p.counterexample(c, fn, bx, facts); cex != nil {
+				p.diag = &Diagnostic{
+					ErrorCode:      "E302_POSTCONDITION_UNPROVEN",
+					File:           p.file,
+					Span:           sp,
+					Message:        fmt.Sprintf("postcondition of %q is false for some inputs satisfying its requires (%s %s 0)", fn.Name, c.L.String(), c.op),
+					Counterexample: cex,
+				}
 			}
 		}
 	}
@@ -1651,6 +1720,22 @@ func evalConsFalse(c cons, pt map[string]int64) bool {
 
 func (p *prover) requiresHold(fn *FnDecl, pt map[string]int64) bool {
 	env := p.paramEnv(fn)
+	for _, prm := range fn.Params {
+		if sd, ok := p.structDeclOf(prm.Type); ok {
+			for _, inv := range sd.Invariants {
+				invEnv := p.structParamInvEnv(prm, sd, inv.Binder)
+				cs, allLin := collectLinearConjuncts(inv.Expr, invEnv)
+				if !allLin {
+					return false
+				}
+				for _, c := range cs {
+					if !evalCons(c, pt) {
+						return false
+					}
+				}
+			}
+		}
+	}
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "requires" {
 			continue
@@ -2196,6 +2281,9 @@ func (p *prover) checkActiveLoopInvs(contextMsg string) {
 		cs, ok := constraints(inv.Expr, p.env)
 		if !ok {
 			p.elisions.recordInvariant(p.activeLoopStmt, invIdx, false)
+			if p.fnHasTier2Pre() || p.pathIncomplete {
+				continue
+			}
 			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
 				Message: fmt.Sprintf("loop invariant is outside the linear prover core before %s", contextMsg)}
 			return
@@ -2203,6 +2291,9 @@ func (p *prover) checkActiveLoopInvs(contextMsg string) {
 		for _, c := range cs {
 			if !provesRel(p.bx, p.facts, c) {
 				p.elisions.recordInvariant(p.activeLoopStmt, invIdx, false)
+				if p.fnHasTier2Pre() || p.pathIncomplete {
+					break
+				}
 				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
 					Message: fmt.Sprintf("loop invariant is not preserved before %s (%s %s 0)", contextMsg, c.L.String(), c.op)}
 				return
@@ -2946,14 +3037,14 @@ func (p *prover) walk(stmts []Stmt) bool {
 				postEnv := cloneEnv(p.env)
 				p.applyDeferHavoc(postEnv)
 				if allOK {
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), rets: rl, env: postEnv})
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), rets: rl, env: postEnv, incomplete: p.pathIncomplete})
 				} else {
 					p.hasUnknownRet = true
 				}
 			} else if s.Value == nil {
 				postEnv := cloneEnv(p.env)
 				p.applyDeferHavoc(postEnv)
-				p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true})
+				p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true, incomplete: p.pathIncomplete})
 			} else {
 				p.calls(s.Value)
 				postEnv := cloneEnv(p.env)
@@ -3011,16 +3102,16 @@ func (p *prover) walk(stmts []Stmt) bool {
 							}
 						}
 					}
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, retFields: rfields, hasRetStruct: true})
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, retFields: rfields, hasRetStruct: true, incomplete: p.pathIncomplete})
 				} else if p.fn != nil && (p.fn.RetType.Name == "Slice" || p.fn.RetType.Name == "str") {
 					if rlen, okLen := p.sliceLenOfExpr(s.Value); okLen {
-						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, retLen: rlen, hasRetLen: true})
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, retLen: rlen, hasRetLen: true, incomplete: p.pathIncomplete})
 					} else {
-						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true})
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true, incomplete: p.pathIncomplete})
 					}
 				} else if p.fn != nil && p.fn.RetType.Name == "bool" {
 					if l, ok := p.linearizeChecked(s.Value); ok {
-						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv, incomplete: p.pathIncomplete})
 					} else {
 						// Split boolean condition return `return cond` into (cond => true) and (!cond => false)
 						tcs, okT := constraints(s.Value, p.env)
@@ -3031,14 +3122,14 @@ func (p *prover) walk(stmts []Stmt) bool {
 								addFact(tbx, &tfacts, c)
 							}
 							if !boxInfeasible(tbx, tfacts) {
-								p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(postEnv)})
+								p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(postEnv), incomplete: p.pathIncomplete})
 							}
 							fbx, ffacts := cloneBox(p.bx), cloneFacts(p.facts)
 							for _, c := range fcs {
 								addFact(fbx, &ffacts, c)
 							}
 							if !boxInfeasible(fbx, ffacts) {
-								p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(postEnv)})
+								p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(postEnv), incomplete: p.pathIncomplete})
 							}
 						} else {
 							p.hasUnknownRet = true
@@ -3046,7 +3137,7 @@ func (p *prover) walk(stmts []Stmt) bool {
 					}
 				} else if !p.exprIsCompoundWithMut(s.Value) {
 					if l, ok := p.linearizeChecked(s.Value); ok {
-						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv, incomplete: p.pathIncomplete})
 					} else {
 						p.hasUnknownRet = true
 					}
@@ -3142,16 +3233,22 @@ func allPreExistingAtoms(l lin, origFresh int) bool {
 func (p *prover) walkIf(s *IfStmt) bool {
 	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
 	origFresh := p.fresh
+	origIncomplete := p.pathIncomplete
 
 	condMut := p.exprHasMutEffect(s.Cond)
 	// Then branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	p.pathIncomplete = origIncomplete
 	if !condMut {
 		if cs, ok := constraints(s.Cond, origEnv); ok {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
 			}
+		} else {
+			p.pathIncomplete = true
 		}
+	} else {
+		p.pathIncomplete = true
 	}
 	thenRet := true
 	if !boxInfeasibleNIA(p.bx, p.facts) {
@@ -3160,16 +3257,21 @@ func (p *prover) walkIf(s *IfStmt) bool {
 			return true
 		}
 	}
-	thenBx, thenFacts, thenEnv := p.bx, p.facts, p.env
+	thenBx, thenFacts, thenEnv, thenIncomplete := p.bx, p.facts, p.env, p.pathIncomplete
 
 	// Else branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	p.pathIncomplete = origIncomplete
 	if !condMut {
 		if cs, ok := negConstraints(s.Cond, origEnv); ok {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
 			}
+		} else {
+			p.pathIncomplete = true
 		}
+	} else {
+		p.pathIncomplete = true
 	}
 	elseRet := false
 	if boxInfeasibleNIA(p.bx, p.facts) {
@@ -3180,20 +3282,24 @@ func (p *prover) walkIf(s *IfStmt) bool {
 			return true
 		}
 	}
-	elseBx, elseFacts, elseEnv := p.bx, p.facts, p.env
+	elseBx, elseFacts, elseEnv, elseIncomplete := p.bx, p.facts, p.env, p.pathIncomplete
 
 	if thenRet && elseRet {
+		p.pathIncomplete = origIncomplete
 		return true
 	}
 	if thenRet && !elseRet {
 		p.bx, p.facts, p.env = elseBx, elseFacts, elseEnv
+		p.pathIncomplete = elseIncomplete
 		return false
 	}
 	if !thenRet && elseRet {
 		p.bx, p.facts, p.env = thenBx, thenFacts, thenEnv
+		p.pathIncomplete = thenIncomplete
 		return false
 	}
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
+	p.pathIncomplete = origIncomplete || thenIncomplete || elseIncomplete
 	// Sound interval + delta + relational join for variables assigned in either branch.
 	mod := map[string]bool{}
 	collectAssigned(s.Then, mod)
@@ -3485,18 +3591,35 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 		}
 		cs, ok := constraints(inv.Expr, p.env)
 		if !ok {
+			if p.fnHasTier2Pre() || p.pathIncomplete {
+				p.elisions.recordInvariant(s, invIdx, false)
+				p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
+					Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
+				continue
+			}
 			p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
 				Message: "loop invariant is outside the linear prover core at loop entry"}
 			return
 		}
 		parts := []string{}
+		deferredTier2 := false
 		for _, c := range cs {
 			parts = append(parts, c.L.String()+" "+c.op+" 0")
 			if !provesRel(p.bx, p.facts, c) {
+				if p.fnHasTier2Pre() || p.pathIncomplete {
+					deferredTier2 = true
+					break
+				}
 				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
 					Message: fmt.Sprintf("loop invariant cannot be proved at loop entry (%s %s 0)", c.L.String(), c.op)}
 				return
 			}
+		}
+		if deferredTier2 {
+			p.elisions.recordInvariant(s, invIdx, false)
+			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
+				Formula: strings.Join(parts, " && "), Status: "tier2_pending", Solver: "tier2-pending"})
+			continue
 		}
 		p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
 			Formula: strings.Join(parts, " && "), Status: "proven"})
@@ -3517,6 +3640,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	sort.Strings(modNames)
 
 	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+	origIncomplete := p.pathIncomplete
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
 	for _, v := range modNames {
 		p.havocTarget(v)
@@ -3526,6 +3650,8 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
 			}
+		} else {
+			p.pathIncomplete = true
 		}
 	}
 	condMut := p.exprHasMutEffect(s.Cond)
@@ -3535,7 +3661,11 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
 			}
+		} else {
+			p.pathIncomplete = true
 		}
+	} else {
+		p.pathIncomplete = true
 	}
 	savedLoopStmt, savedLoopInvs, savedLoopBreak := p.activeLoopStmt, p.activeLoopInvs, p.loopSawBreak
 	p.activeLoopStmt = s
@@ -3558,19 +3688,34 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			cs, ok := constraints(inv.Expr, p.env)
 			if !ok {
 				p.elisions.recordInvariant(s, invIdx, false)
+				if p.fnHasTier2Pre() || p.pathIncomplete {
+					p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
+						Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
+					continue
+				}
 				p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
 					Message: "loop invariant is outside the linear prover core after loop body"}
 				return
 			}
 			parts := []string{}
+			deferredTier2 := false
 			for _, c := range cs {
 				parts = append(parts, c.L.String()+" "+c.op+" 0")
 				if !provesRel(p.bx, p.facts, c) {
 					p.elisions.recordInvariant(s, invIdx, false)
+					if p.fnHasTier2Pre() || p.pathIncomplete {
+						deferredTier2 = true
+						break
+					}
 					p.diag = &Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span,
 						Message: fmt.Sprintf("loop invariant is not preserved by loop body (%s %s 0)", c.L.String(), c.op)}
 					return
 				}
+			}
+			if deferredTier2 {
+				p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
+					Formula: strings.Join(parts, " && "), Status: "tier2_pending", Solver: "tier2-pending"})
+				continue
 			}
 			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
 				Formula: strings.Join(parts, " && "), Status: "proven"})
@@ -3584,6 +3729,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	// 3. Post-loop state: fresh symbolic values for modified vars (including slice lengths and struct fields!)
 	// satisfying invariants, and !cond ONLY when the loop cannot exit via break.
 	p.bx, p.facts, p.env = origBx, origFacts, origEnv
+	p.pathIncomplete = origIncomplete
 	for _, v := range modNames {
 		p.havocTarget(v)
 	}
@@ -3592,6 +3738,8 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
 			}
+		} else {
+			p.pathIncomplete = true
 		}
 	}
 	if !sawBreak && !condMut {
@@ -3599,18 +3747,25 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 			for _, c := range cs {
 				addFact(p.bx, &p.facts, c)
 			}
+		} else {
+			p.pathIncomplete = true
 		}
+	} else {
+		p.pathIncomplete = true
 	}
 }
 
 // branch walks each block from the current env, then forgets anything assigned.
 func (p *prover) branch(blocks ...[]Stmt) {
 	savedBx, savedFacts, savedEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+	savedIncomplete := p.pathIncomplete
 	for _, b := range blocks {
 		p.bx, p.facts, p.env = cloneBox(savedBx), cloneFacts(savedFacts), cloneEnv(savedEnv)
+		p.pathIncomplete = true
 		p.walkScoped(b)
 	}
 	p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
+	p.pathIncomplete = savedIncomplete
 	targets := map[string]bool{}
 	for _, b := range blocks {
 		collectAssigned(b, targets)

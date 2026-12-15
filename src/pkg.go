@@ -471,6 +471,10 @@ func autoProveDeps(path string, existingCerts []string) ([]string, func(), *Diag
 }
 
 func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsWithCacheEx(path, existingCerts, cacheDir, nil)
+}
+
+func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig) ([]string, func(), *Diagnostic, error) {
 	noop := func() {}
 	var rootImports []Import
 	var base string
@@ -599,7 +603,33 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 		if pd != nil {
 			return pd, nil
 		}
-		certBytes := makeCert(du, obs)
+		var certBytes []byte
+		if vpCfg != nil && vpCfg.Enabled {
+			needsTier2 := false
+			for _, ob := range obs {
+				if ob.Status != "proven" {
+					needsTier2 = true
+					break
+				}
+			}
+			if needsTier2 {
+				depCfg := *vpCfg
+				depCfg.OnlyFns = nil
+				depCfg.Mutate = false
+				depCfg.SarifOut = ""
+				vpObs, vpInfo, _, vpDiag := runViperVerify(du.File, depCfg)
+				if vpDiag != nil {
+					return vpDiag, nil
+				}
+				if vpInfo != nil && vpInfo.Verdict == "verified" && vpInfo.Dropped == 0 {
+					merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+					certBytes = makeCertWithTier2(du, merged, nil, vpInfo)
+				}
+			}
+		}
+		if len(certBytes) == 0 {
+			certBytes = makeCert(du, obs)
+		}
 		if err := writeFileAtomic(certPath, certBytes, 0o644); err != nil {
 			return nil, err
 		}
