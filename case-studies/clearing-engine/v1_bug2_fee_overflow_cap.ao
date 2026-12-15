@@ -1,0 +1,32 @@
+package bug2_fee_overflow_cap
+
+// AI Draft Bug #2: VIP wire branch violates fee engine's MAX_TX_AMOUNT precondition.
+// The AI adds a "high-value wire" fast path (`wire_amount > 1000000000`) and routes
+// it straight into `compute_fee`, bypassing the 1,000,000,000-cent ($10M) ceiling
+// that guards fee arithmetic and regulatory limits.
+// Aion rejects the call site statically with E301_CONTRACT_VIOLATION.
+
+func compute_fee(amount i64, tier i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    requires tier >= 0 && tier <= 2
+    ensures result >= 0 && result <= amount
+{
+    if tier == 0 {
+        return amount / 400
+    }
+    if tier == 1 {
+        return amount / 1000
+    }
+    return amount / 2500
+}
+
+func quote_high_value_wire(wire_amount i64, tier i64) i64
+    requires wire_amount >= 0 && wire_amount <= 5000000000
+    requires tier >= 0 && tier <= 2
+{
+    // BUG: VIP wire exceeds MAX_TX_AMOUNT (1,000,000,000), violating compute_fee's precondition!
+    if wire_amount > 1000000000 {
+        return compute_fee(wire_amount, tier)
+    }
+    return compute_fee(wire_amount, tier)
+}

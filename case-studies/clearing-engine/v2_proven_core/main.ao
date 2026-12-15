@@ -1,0 +1,131 @@
+package main
+
+import "./clearing"
+
+// Clearing Engine Driver (isolated capability shell):
+// Only `main` holds `OS` (clock + stdout/args). All clearing & risk logic runs
+// inside the capability-free, formally proven `./clearing` package.
+
+func sort_i64(mut xs []i64)
+    requires len(xs) <= 10000
+{
+    var n i64 = len(xs)
+    if n > 1 {
+        var i i64 = 1
+        for i < n
+            invariant i >= 1 && i <= n
+        {
+            var key i64 = xs[i]
+            var j i64 = i - 1
+            for j >= 0
+                invariant j >= -1 && j < n
+            {
+                if xs[j] <= key {
+                    break
+                }
+                xs[j + 1] = xs[j]
+                j = j - 1
+            }
+            xs[j + 1] = key
+            i = i + 1
+        }
+    }
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    clk := o.clock()
+
+    var batches i64 = 200
+    var batch_size i64 = 10000 // 2,000,000 orders total in full mode
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        batches = 10
+        batch_size = 2000 // 20,000 orders in smoke mode
+    }
+
+    var balances []i64 = make([]i64, 64)
+    var limits []i64 = make([]i64, 64)
+    var used []i64 = make([]i64, 64)
+    var tiers []i64 = make([]i64, 64)
+    var frozen []i64 = make([]i64, 64)
+
+    _ = clearing.init_ledger(mut balances, mut limits, mut used, mut tiers, mut frozen)
+    var initial_supply i64 = clearing.ledger_total(balances)
+
+    var latencies []i64 = make([]i64, batches)
+    var total_accepted i64 = 0
+    var total_rejected i64 = 0
+    var total_rebates i64 = 0
+    var total_fees i64 = 0
+    var final_checksum i64 = 0
+    var rng i64 = 123456789
+    var conserved i64 = 1
+
+    var b i64 = 0
+    for b < batches
+        invariant b >= 0 && b <= batches
+    {
+        var t0 i64 = clk.now_ms()
+        var reset_ep i64 = 0
+        if (b % 5) == 0 {
+            reset_ep = 1
+        }
+        summary, next_rng := clearing.settle_batch(
+            mut balances,
+            mut limits,
+            mut used,
+            tiers,
+            frozen,
+            rng,
+            batch_size,
+            reset_ep,
+        )
+        rng = next_rng
+        var t1 i64 = clk.now_ms()
+        latencies[b] = t1 - t0
+
+        total_accepted = total_accepted + summary.accepted
+        total_rejected = total_rejected + summary.rejected
+        total_rebates = total_rebates + summary.rebates_paid
+        total_fees = wrap_add(total_fees, summary.total_fees)
+        final_checksum = wrap_add(wrap_mul(final_checksum, 131), summary.checksum)
+
+        if clearing.ledger_total(balances) != initial_supply {
+            conserved = 0
+        }
+        b = b + 1
+    }
+
+    var final_supply i64 = clearing.ledger_total(balances)
+    if final_supply != initial_supply {
+        conserved = 0
+    }
+    var acc_i i64 = 0
+    for acc_i < 64
+        invariant acc_i >= 0 && acc_i <= 64
+    {
+        final_checksum = wrap_add(wrap_mul(final_checksum, 17), balances[acc_i])
+        acc_i = acc_i + 1
+    }
+
+    sort_i64(mut latencies)
+    var p50 i64 = latencies[(batches * 50) / 100]
+    var p99_idx i64 = (batches * 99) / 100
+    if p99_idx >= batches {
+        p99_idx = batches - 1
+    }
+    var p99 i64 = latencies[p99_idx]
+
+    _ = out.println(
+        "CHECKSUM=" + i64_to_str(final_checksum) +
+        " ACCEPTED=" + i64_to_str(total_accepted) +
+        " REJECTED=" + i64_to_str(total_rejected) +
+        " REBATES=" + i64_to_str(total_rebates) +
+        " FEES=" + i64_to_str(total_fees) +
+        " TOTAL_SUPPLY=" + i64_to_str(final_supply) +
+        " CONSERVED=" + i64_to_str(conserved) +
+        " P50_MS=" + i64_to_str(p50) +
+        " P99_MS=" + i64_to_str(p99),
+    )
+    return 0
+}

@@ -1,0 +1,59 @@
+package bug1_missing_balance_guard
+
+// AI Draft Bug #1: Subtle off-by-fee overdraft guard.
+// The AI checks `src.balance < net` instead of `src.balance < amount`, forgetting
+// that the sender pays `amount = net + fee`. Go and Rust compile this silently;
+// Aion rejects it statically with E302_POSTCONDITION_UNPROVEN + an SMT counterexample.
+
+type Account struct {
+    id          i64
+    balance     i64
+    daily_limit i64
+    daily_used  i64
+    tier        i64
+    frozen      i64
+}
+
+type TransferReceipt struct {
+    accepted       i64
+    settled_amount i64
+    fee_paid       i64
+    total_after    i64
+}
+
+func settle_pair_buggy(
+    mut src Account,
+    mut dst Account,
+    mut treasury Account,
+    mut receipt TransferReceipt,
+    amount i64,
+    fee i64,
+) i64
+    requires src.balance >= 0 && src.balance <= 100000000000
+    requires dst.balance >= 0 && dst.balance <= 100000000000
+    requires treasury.balance >= 0 && treasury.balance <= 100000000000
+    requires src.daily_limit >= 0 && src.daily_used >= 0 && src.daily_used <= src.daily_limit
+    requires amount > 0 && amount <= 1000000000
+    requires fee >= 0 && fee <= amount
+    ensures src.balance >= 0
+    ensures src.balance + dst.balance + treasury.balance == old(src.balance) + old(dst.balance) + old(treasury.balance)
+{
+    var net i64 = amount - fee
+    // BUG: checks `net` instead of full `amount` (forgets the clearing fee)!
+    if src.balance < net {
+        receipt.accepted = 0
+        return 0
+    }
+    if src.daily_limit - src.daily_used < amount {
+        receipt.accepted = 0
+        return 0
+    }
+    src.balance = src.balance - amount
+    dst.balance = dst.balance + net
+    treasury.balance = treasury.balance + fee
+    src.daily_used = src.daily_used + amount
+    receipt.accepted = 1
+    receipt.settled_amount = net
+    receipt.fee_paid = fee
+    return 1
+}

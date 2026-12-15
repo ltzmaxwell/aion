@@ -1,0 +1,69 @@
+package spec_boundary
+
+// =============================================================================
+// HUMAN-AUTHORED AUDIT BOUNDARY (~50 lines)
+// =============================================================================
+// In an AI-assisted workflow, the human reviewer owns ONLY these types,
+// signatures, capability lists (notice: ZERO OS/IO/Net/FS capabilities!),
+// and formal pre/postconditions. Any AI-generated implementation must satisfy
+// every contract below before the compiler will emit a binary or certificate.
+
+type Account struct {
+    id i64
+    balance i64
+    daily_limit i64
+    daily_used i64
+    tier i64
+    frozen i64
+}
+
+type TransferReceipt struct {
+    accepted i64
+    settled_amount i64
+    fee_paid i64
+    total_after i64
+}
+
+// Contract 1: Tiered basis-point fee is always non-negative and never exceeds principal.
+func compute_fee(amount i64, tier i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    requires tier >= 0 && tier <= 2
+    ensures result >= 0 && result <= amount
+{
+    return 0
+}
+
+// Contract 2: Atomic 3-party settlement (src -> dst + treasury) proves:
+//   - Non-negative balances & account ceilings (zero overdraft, zero overflow)
+//   - Strict conservation of funds: sum(after) == sum(before)
+//   - Daily exposure limit never breached: old(used) <= used <= limit
+//   - Exclusive `mut` parameters statically prevent self-transfer aliasing
+//   - Pure signature (no OS/Net/FS) statically prevents I/O or data exfiltration
+func settle_pair(
+    mut src Account,
+    mut dst Account,
+    mut treasury Account,
+    mut receipt TransferReceipt,
+    amount i64,
+    tier i64,
+) i64
+    requires src.balance >= 0 && src.balance <= 100000000000
+    requires dst.balance >= 0 && dst.balance <= 100000000000
+    requires treasury.balance >= 0 && treasury.balance <= 100000000000
+    requires src.daily_limit >= 0 && src.daily_used >= 0 && src.daily_used <= src.daily_limit
+    requires amount > 0 && amount <= 1000000000 && tier >= 0 && tier <= 2
+    ensures result == 0 || result == 1
+    ensures receipt.accepted == result
+    ensures receipt.fee_paid >= 0 && receipt.settled_amount >= 0
+    ensures src.balance >= 0 && src.balance <= 100000000000
+    ensures dst.balance >= 0 && dst.balance <= 100000000000
+    ensures treasury.balance >= 0 && treasury.balance <= 100000000000
+    ensures src.balance + dst.balance + treasury.balance == old(src.balance) + old(dst.balance) + old(treasury.balance)
+    ensures src.daily_used >= old(src.daily_used) && src.daily_used <= src.daily_limit
+{
+    receipt.accepted = 0
+    receipt.settled_amount = 0
+    receipt.fee_paid = 0
+    receipt.total_after = src.balance + dst.balance + treasury.balance
+    return 0
+}

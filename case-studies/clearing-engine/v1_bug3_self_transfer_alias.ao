@@ -1,0 +1,28 @@
+package bug3_self_transfer_alias
+
+// AI Draft Bug #3: Self-transfer aliasing bug.
+// The AI attempts to settle an internal account adjustment by passing the same
+// Account as both `mut src` and `mut dst`. In Go or C this silently compiles and
+// causes double-credit / lost-update corruption; Aion rejects it statically with
+// E102_MUT_ALIAS without requiring Rust `'a` lifetime annotations.
+
+type Account struct {
+    id          i64
+    balance     i64
+    daily_limit i64
+    daily_used  i64
+    tier        i64
+    frozen      i64
+}
+
+func adjust_pair(mut src Account, mut dst Account, amount i64) i64 {
+    src.balance = src.balance - amount
+    dst.balance = dst.balance + amount
+    return dst.balance
+}
+
+func buggy_rebalance() i64 {
+    var acct Account = Account{id: 7, balance: 10000, daily_limit: 50000, daily_used: 0, tier: 1, frozen: 0}
+    // BUG: aliasing `mut acct` twice in the same call!
+    return adjust_pair(mut acct, mut acct, 500)
+}

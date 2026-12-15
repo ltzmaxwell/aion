@@ -1,0 +1,49 @@
+package clearing
+
+func test_fee_tiers() {
+    // Tier 0: 25 bps (amount / 400), floor 5 cents clamped to amount
+    assert(compute_fee(0, 0) == 0, "zero amount fee")
+    assert(compute_fee(3, 0) == 3, "micro amount clamped to principal")
+    assert(compute_fee(100, 0) == 5, "retail floor fee")
+    assert(compute_fee(100000, 0) == 250, "retail 25 bps")
+    // Tier 1: 10 bps (amount / 1000), floor 2 cents
+    assert(compute_fee(100000, 1) == 100, "pro 10 bps")
+    // Tier 2: 4 bps (amount / 2500), floor 1 cent
+    assert(compute_fee(100000, 2) == 40, "institutional 4 bps")
+}
+
+func test_settle_conservation_and_risk() {
+    var src Account = Account{id: 1, balance: 10000, daily_limit: 8000, daily_used: 0, tier: 0, frozen: 0}
+    var dst Account = Account{id: 2, balance: 5000, daily_limit: 50000, daily_used: 0, tier: 1, frozen: 0}
+    var tr Account = Account{id: 63, balance: 1000, daily_limit: 100000000000, daily_used: 0, tier: 2, frozen: 0}
+    var rec TransferReceipt = TransferReceipt{accepted: 0, settled_amount: 0, fee_paid: 0, total_after: 0}
+
+    var before i64 = src.balance + dst.balance + tr.balance
+    var ok1 i64 = settle_pair(mut src, mut dst, mut tr, mut rec, 4000, 0)
+    assert(ok1 == 1 && rec.accepted == 1, "first transfer accepted")
+    assert(rec.fee_paid == 10 && rec.settled_amount == 3990, "25 bps fee on 4000")
+    assert(src.balance == 6000 && dst.balance == 8990 && tr.balance == 1010, "balances updated")
+    assert(src.balance + dst.balance + tr.balance == before, "conservation after accept")
+
+    // Exceeds daily limit (4000 used + 5000 > 8000) -> rejected cleanly
+    var ok2 i64 = settle_pair(mut src, mut dst, mut tr, mut rec, 5000, 0)
+    assert(ok2 == 0 && rec.accepted == 0, "daily limit reject")
+    assert(src.balance == 6000 && dst.balance == 8990 && tr.balance == 1010, "balances unchanged on reject")
+
+    // Reset daily window and verify rebate conservation
+    _ = reset_daily_window(mut src)
+    assert(src.daily_used == 0, "daily reset")
+    var rb i64 = apply_rebate(mut src, mut tr, 5)
+    assert(rb == 1 && src.balance == 6005 && tr.balance == 1005, "rebate conserved")
+    assert(src.balance + dst.balance + tr.balance == before, "conservation after rebate")
+}
+
+func test_frozen_account_rejected() {
+    var src Account = Account{id: 17, balance: 50000, daily_limit: 50000, daily_used: 0, tier: 0, frozen: 1}
+    var dst Account = Account{id: 2, balance: 5000, daily_limit: 50000, daily_used: 0, tier: 0, frozen: 0}
+    var tr Account = Account{id: 63, balance: 1000, daily_limit: 100000000000, daily_used: 0, tier: 2, frozen: 0}
+    var rec TransferReceipt = TransferReceipt{accepted: 0, settled_amount: 0, fee_paid: 0, total_after: 0}
+
+    var ok i64 = settle_pair(mut src, mut dst, mut tr, mut rec, 1000, 0)
+    assert(ok == 0 && src.balance == 50000 && dst.balance == 5000, "frozen src rejected")
+}

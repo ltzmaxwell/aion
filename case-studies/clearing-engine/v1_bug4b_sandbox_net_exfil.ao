@@ -1,0 +1,14 @@
+package main
+
+// AI Draft Bug #4B: Prompt-injected network exfiltration in a sandboxed clearing job.
+// Even when a driver accepts `OS`, running it under `aionc sandbox --allow-caps=io`
+// blocks `o.net()` statically before compilation/execution with E108_SANDBOX_CAP_DENIED.
+
+func main(o OS) i64 {
+    out := o.io()
+    _ = out.println("starting clearing audit")
+    // BUG / EXFIL: unauthorized network capability request denied by sandbox policy!
+    net := o.net()
+    _ = net
+    return 0
+}
