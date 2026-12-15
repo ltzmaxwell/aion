@@ -22,7 +22,7 @@ Core commands (SPEC.md):
   fmt          Format .ao files into canonical style (-w, --check, -d)
   version      Print aionc version, spec, commit, and platform (--json)
   verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --pubkey, --offline, --dep-cert)
-  cert         Certificate key management: cert keygen [-o <prefix>]
+  cert         Certificate tools: cert keygen [-o <prefix>] | cert export-gnosight [--pkg-path <p>] [--pubkey <pub>] [-o <out>] <cert.json>
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
@@ -126,7 +126,10 @@ func main() {
 			fmt.Printf("generated Ed25519 cert keypair:\n  private: %s (mode 0600)\n  public:  %s\n  pubkey:  %s\n", privPath, pubPath, pubHex)
 			os.Exit(0)
 		}
-		fmt.Fprintln(os.Stderr, "usage: aionc cert keygen [-o <prefix>]")
+		if len(os.Args) >= 3 && os.Args[2] == "export-gnosight" {
+			os.Exit(runCertExportGnoSightCLI(os.Args[3:]))
+		}
+		fmt.Fprintln(os.Stderr, "usage: aionc cert <keygen [-o <prefix>] | export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [-o <out.json>] <cert.json>>")
 		os.Exit(2)
 	}
 	if cmd == "mod" {
