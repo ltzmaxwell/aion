@@ -166,7 +166,11 @@ func mangleTypeRef(tr TypeRef) string {
 		if tr.FnRet != nil {
 			ret = mangleTypeRef(*tr.FnRet)
 		}
-		return "Fn_" + strings.Join(parts, "_") + "_R_" + ret
+		prefix := "Fn_"
+		if tr.Scoped {
+			prefix = "ScopedFn_"
+		}
+		return prefix + strings.Join(parts, "_") + "_R_" + ret
 	default:
 		if strings.HasPrefix(tr.Name, "#const:") {
 			return "C" + strings.TrimPrefix(tr.Name, "#const:")
@@ -225,6 +229,31 @@ func isConcreteTypeRef(tr TypeRef, tparams map[string]bool) bool {
 	return true
 }
 
+func parseContainerElemKey(key string, sp Span) TypeRef {
+	switch {
+	case strings.HasPrefix(key, "Ref:"):
+		inner := parseContainerElemKey(strings.TrimPrefix(key, "Ref:"), sp)
+		return TypeRef{Name: "Ref", DType: inner.Name, Inner: []*TypeRef{&inner}, Span: sp}
+	case strings.HasPrefix(key, "Slice:"):
+		inner := parseContainerElemKey(strings.TrimPrefix(key, "Slice:"), sp)
+		return TypeRef{Name: "Slice", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
+	case strings.HasPrefix(key, "Chan:"):
+		inner := parseContainerElemKey(strings.TrimPrefix(key, "Chan:"), sp)
+		return TypeRef{Name: "Chan", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
+	case strings.HasPrefix(key, "Mutex:"):
+		inner := parseContainerElemKey(strings.TrimPrefix(key, "Mutex:"), sp)
+		return TypeRef{Name: "Mutex", DType: containerElemKey(inner), Inner: []*TypeRef{&inner}, Span: sp}
+	case strings.HasPrefix(key, "Map:"):
+		rest := strings.TrimPrefix(key, "Map:")
+		if parts := strings.SplitN(rest, ":", 2); len(parts) == 2 {
+			kt := TypeRef{Name: parts[0], Span: sp}
+			vt := parseContainerElemKey(parts[1], sp)
+			return TypeRef{Name: "Map", DType: kt.Name + ":" + containerElemKey(vt), Inner: []*TypeRef{&kt, &vt}, Span: sp}
+		}
+	}
+	return TypeRef{Name: key, Span: sp}
+}
+
 func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef {
 	if tr.Name == "" {
 		return tr
@@ -242,19 +271,10 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 		if len(tr.Inner) == 1 {
 			elem = m.rewriteType(*tr.Inner[0], env)
 		} else if tr.DType != "" {
-			if strings.HasPrefix(tr.DType, "Ref:") {
-				inner := m.rewriteType(TypeRef{Name: strings.TrimPrefix(tr.DType, "Ref:"), Span: tr.Span}, env)
-				elem = TypeRef{Name: "Ref", DType: inner.Name, Inner: []*TypeRef{&inner}, Span: tr.Span}
-			} else {
-				elem = m.rewriteType(TypeRef{Name: tr.DType, Span: tr.Span}, env)
-			}
-		}
-		dt := elem.Name
-		if elem.Name == "Ref" && elem.DType != "" {
-			dt = "Ref:" + elem.DType
+			elem = m.rewriteType(parseContainerElemKey(tr.DType, tr.Span), env)
 		}
 		elemCopy := elem
-		return TypeRef{Name: "Slice", DType: dt, Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+		return TypeRef{Name: "Slice", DType: containerElemKey(elem), Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
 	case "Ref":
 		var elem TypeRef
 		if len(tr.Inner) == 1 {
@@ -269,10 +289,18 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 		if len(tr.Inner) == 1 {
 			elem = m.rewriteType(*tr.Inner[0], env)
 		} else if tr.DType != "" {
-			elem = m.rewriteType(TypeRef{Name: tr.DType, Span: tr.Span}, env)
+			elem = m.rewriteType(parseContainerElemKey(tr.DType, tr.Span), env)
 		}
 		elemCopy := elem
-		return TypeRef{Name: tr.Name, DType: containerElemKey(elem), Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+		out := TypeRef{Name: tr.Name, DType: containerElemKey(elem), Inner: []*TypeRef{&elemCopy}, Span: tr.Span}
+		if tr.ResourceInv != nil {
+			out.ResourceInv = &StructInvariant{
+				Binder: tr.ResourceInv.Binder,
+				Expr:   m.cloneExpr(tr.ResourceInv.Expr, env),
+				Span:   tr.ResourceInv.Span,
+			}
+		}
+		return out
 	case "Map":
 		var kt, vt TypeRef
 		if len(tr.Inner) == 2 {
@@ -280,24 +308,28 @@ func (m *monomorphizer) rewriteType(tr TypeRef, env map[string]TypeRef) TypeRef 
 			vt = m.rewriteType(*tr.Inner[1], env)
 		} else if parts := strings.SplitN(tr.DType, ":", 2); len(parts) == 2 {
 			kt = m.rewriteType(TypeRef{Name: parts[0], Span: tr.Span}, env)
-			vt = m.rewriteType(TypeRef{Name: parts[1], Span: tr.Span}, env)
-		}
-		vkey := vt.Name
-		if vt.Name == "Ref" && vt.DType != "" {
-			vkey = "Ref:" + vt.DType
-		} else if vt.Name == "Slice" && vt.DType != "" {
-			vkey = "Slice:" + vt.DType
+			vt = m.rewriteType(parseContainerElemKey(parts[1], tr.Span), env)
 		}
 		ktCopy, vtCopy := kt, vt
-		return TypeRef{Name: "Map", DType: kt.Name + ":" + vkey, Inner: []*TypeRef{&ktCopy, &vtCopy}, Span: tr.Span}
+		return TypeRef{Name: "Map", DType: kt.Name + ":" + containerElemKey(vt), Inner: []*TypeRef{&ktCopy, &vtCopy}, Span: tr.Span}
 	case "Func":
-		out := TypeRef{Name: "Func", Scoped: tr.Scoped, Span: tr.Span}
+		out := TypeRef{Name: "Func", Scoped: tr.Scoped, NonSend: tr.NonSend, Span: tr.Span}
 		for _, fp := range tr.FnParams {
 			out.FnParams = append(out.FnParams, m.rewriteType(fp, env))
+		}
+		if len(tr.FnParamNames) > 0 {
+			out.FnParamNames = append([]string(nil), tr.FnParamNames...)
 		}
 		if tr.FnRet != nil {
 			rt := m.rewriteType(*tr.FnRet, env)
 			out.FnRet = &rt
+		}
+		for _, ct := range tr.FnContracts {
+			out.FnContracts = append(out.FnContracts, Contract{
+				Kind: ct.Kind,
+				Expr: m.cloneExpr(ct.Expr, env),
+				Span: ct.Span,
+			})
 		}
 		return out
 	}
@@ -356,6 +388,13 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 			Type:   m.rewriteType(fld.Type, env),
 			Secret: fld.Secret,
 			Span:   fld.Span,
+		})
+	}
+	for _, inv := range tmpl.Invariants {
+		inst.Invariants = append(inst.Invariants, StructInvariant{
+			Binder: inv.Binder,
+			Expr:   m.cloneExpr(inv.Expr, env),
+			Span:   inv.Span,
 		})
 	}
 	m.file.Structs = append(m.file.Structs, inst)
@@ -1087,6 +1126,16 @@ func cloneTypeRef(tr TypeRef) TypeRef {
 			cp := cloneTypeRef(*in)
 			out.Inner[i] = &cp
 		}
+	}
+	if len(tr.FnParamNames) > 0 {
+		out.FnParamNames = append([]string(nil), tr.FnParamNames...)
+	}
+	if len(tr.FnContracts) > 0 {
+		out.FnContracts = append([]Contract(nil), tr.FnContracts...)
+	}
+	if tr.ResourceInv != nil {
+		ri := *tr.ResourceInv
+		out.ResourceInv = &ri
 	}
 	return out
 }
