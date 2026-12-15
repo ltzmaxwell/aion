@@ -91,8 +91,8 @@ Open an issue on [GitHub Issues](https://github.com/ltzmaxwell/aion/issues) with
 
 ## Next Steps in the Stack
 
-- **Next Showcase (B — 60-Second Agent Sandbox):** Plug Aion's zero-Docker capability + OS-kernel sandbox directly into Claude Code or Cursor via stdio MCP — [`docs/SANDBOX.md`](SANDBOX.md) · `bash scripts/demo_sandbox.sh`
-- **Deep Verification Showcase (C — Multi-Package Custody Vault):** Ghost/lemma supply conservation, recursive `Ref[AuditEntry]` predicates, Liskov interfaces, `Mutex`/`Chan` invariants, `@secret` non-interference, Ed25519 offline certs, and stock `z3`/`Lean 4` export — [`docs/CASE_STUDY_CUSTODY_VAULT.md`](CASE_STUDY_CUSTODY_VAULT.md) · `bash case-studies/custody-vault/verify.sh`
+- **Showcase B (60-Second Agent Sandbox + Threat Model):** Plug Aion's zero-Docker capability + OS-kernel sandbox directly into Claude Code or Cursor via stdio MCP — [`docs/SANDBOX.md`](SANDBOX.md) · [`docs/SECURITY_THREAT_MODEL.md`](SECURITY_THREAT_MODEL.md) · `make showcase-sandbox`
+- **Showcase C (Multi-Package Custody Vault + GnoSight Bridge):** 6 static/formal red-team attacks blocked, Ed25519 offline proof supply chain, `--viper-opt` elision, and `aionc cert export-gnosight` (`aion/cert/v1`) export into `GnoSight` — [`docs/SHOWCASE_CUSTODY_GNOSIGHT.md`](SHOWCASE_CUSTODY_GNOSIGHT.md) · [`docs/CASE_STUDY_CUSTODY_VAULT.md`](CASE_STUDY_CUSTODY_VAULT.md) · `make showcase-custody`
 - **Real-World Ecosystem Projects Built with Aion:**
   - [`aion.land`](https://github.com/ltzmaxwell/aion.land) — Pure-Aion `GnoVM` + `Tendermint2` BFT2 node running 4-node (`2 Go + 2 Aion`) mixed consensus
   - [`GnoSight`](https://github.com/ltzmaxwell/gnosight) — Interactive Web UI for GnoVM IR X-Ray, honest on-chain formal-proof registry (`aion/cert/v1`), GNOT counterexample bounties & live `Aion → Gno` Certified Lab

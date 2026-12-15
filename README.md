@@ -52,15 +52,15 @@ func main(os OS) i64 {
 
 ---
 
-## 3-Minute Showcase (No Docker, No JVM Required)
+## 3 Reproducible Showcases (Zero Docker)
 
-See what Aion actually catches and measures on your own machine in **under 30 seconds** — 4 realistic AI draft bugs rejected with concrete SMT counterexamples & capability/alias errors, a 65/65 proven clearing core with tamper-evident certificates and 0 Perceus RC leaks, and a live 2,000,000-order head-to-head parity benchmark against Go & Rust:
+See what Aion actually enforces and measures on your own machine — each showcase runs end-to-end with a single `make` target:
 
-```bash
-make build && make showcase
-```
-
-Full walkthrough, exact counterexamples, honest boundaries, and Red-Team Challenge: **[`docs/SHOWCASE.md`](docs/SHOWCASE.md)**.
+| Showcase | Command | What It Proves Live | Guide |
+| :--- | :--- | :--- | :--- |
+| **A — Verified Financial Clearing Core** *(~30s, zero JVM)* | `make build && make showcase` | 4 realistic AI draft bugs caught with Z3 counterexamples / alias / cap errors, 65/65 proven cert + tamper rejection, 105 proof-opt elisions (`0 unsafe`), 2M-order live parity benchmark vs. Go & Rust | [`docs/SHOWCASE.md`](docs/SHOWCASE.md) |
+| **B — 60s Zero-Docker MCP Agent Sandbox** *(~10s, zero JVM)* | `make showcase-sandbox` | Real stdio JSON-RPC 2.0 `aionc mcp-sandbox` server blocking 7 red-team attacks across compile-time allowlists, `openat(O_NOFOLLOW)`, 4 MB Perceus caps, OS kernel confinement (Seatbelt / Linux Landlock+`seccomp-bpf`), and Z3 proof gating + copy-paste `.mcp.json` | [`docs/SANDBOX.md`](docs/SANDBOX.md) · [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md) |
+| **C — Multi-Package Custody Vault + GnoSight Bridge** | `make showcase-custody` *(or `--fast`)* | 6 static/formal attacks blocked (`@secret`, ghost, Liskov, `Mutex`, `Chan`, `seq_sum` conservation), Ed25519 offline proof supply chain (6–35 ms verify), `--viper-opt` elision, and Radical-Honesty `aion/cert/v1` export into [`GnoSight`](https://github.com/ltzmaxwell/gnosight) | [`docs/SHOWCASE_CUSTODY_GNOSIGHT.md`](docs/SHOWCASE_CUSTODY_GNOSIGHT.md) |
 
 ---
 
@@ -115,9 +115,13 @@ python3 scripts/bench_compare.py --runs 5
 ./bin/aionc mod tidy ./myservice
 ./bin/aionc mod verify case-studies/clearing-engine/v2_proven_core/main.ao
 
-# Zero-Docker AI Agent Sandbox & MCP Server (docs/SANDBOX.md)
-bash scripts/demo_sandbox.sh
-./bin/aionc mcp-sandbox --dir . --allow-caps=io,dir-ro
+# Zero-Docker AI Agent Sandbox & MCP Server (docs/SANDBOX.md · docs/SECURITY_THREAT_MODEL.md)
+make showcase-sandbox
+./bin/aionc mcp-sandbox --dir-ro . --dev --print-config
+
+# Export Ed25519-verified `.cert.json` to GnoSight `aion/cert/v1` (docs/SHOWCASE_CUSTODY_GNOSIGHT.md)
+make showcase-custody
+./bin/aionc cert export-gnosight --pkg-path gno.land/r/ltzmaxwell/clearing --pubkey org.pub -o clearing.gnosight.json clearing.cert.json
 
 # Proof-Guided Optimization report & benchmark (docs/PROOF_OPT.md)
 ./bin/aionc check --report-elided src/stdlib/crypto
@@ -178,7 +182,8 @@ make playground
 | [`DESIGN.md`](DESIGN.md) | Core design charter, the 5 language laws, and compiler pipeline |
 | [`docs/GUIDE.md`](docs/GUIDE.md) | **Learn Aion** — 8-chapter quick start for Go developers (also interactive via `make playground`) |
 | [`docs/MEMORY_MODEL.md`](docs/MEMORY_MODEL.md) | Stack/heap layout and Go vs. Rust vs. Aion memory management |
-| [`docs/SANDBOX.md`](docs/SANDBOX.md) | Zero-Docker AI Agent Sandbox & MCP Server (`aionc sandbox`, `aionc mcp-sandbox`) |
+| [`docs/SANDBOX.md`](docs/SANDBOX.md) · [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md) | **Showcase B:** Zero-Docker AI Agent Sandbox, stdio MCP Server (`--print-config`), 3-layer security threat model, and red-team matrix (`make showcase-sandbox`) |
+| [`docs/SHOWCASE_CUSTODY_GNOSIGHT.md`](docs/SHOWCASE_CUSTODY_GNOSIGHT.md) | **Showcase C:** Multi-package Custody Vault proof supply chain, Ed25519 offline verification, and `aionc cert export-gnosight` Radical-Honesty `aion/cert/v1` bridge into [`GnoSight`](https://github.com/ltzmaxwell/gnosight) (`make showcase-custody`) |
 | [`docs/PROOF_OPT.md`](docs/PROOF_OPT.md) | Proof-guided check elision (`--report-elided`) |
 | [`docs/CHAOS_SIM.md`](docs/CHAOS_SIM.md) | Built-in deterministic chaos simulator & fault shrinker (`aionc sim`) |
 | [`docs/VERIFIABLE_AI.md`](docs/VERIFIABLE_AI.md) | Deterministic 2-node LLM inference + zero-ZK 1-layer fraud proof |

@@ -1,4 +1,4 @@
-.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke case-study showcase core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
@@ -36,6 +36,12 @@ case-study: aionc
 
 showcase: aionc
 	@bash scripts/showcase_clearing.sh
+
+showcase-sandbox: aionc
+	@bash scripts/showcase_sandbox.sh
+
+showcase-custody: aionc
+	@bash scripts/showcase_custody.sh
 
 test-stdlib: aionc
 	@$(AIONC) test src/stdlib/...
