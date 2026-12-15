@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,6 +49,51 @@ func smtIntBoundsExpr(varName, tyName string) string {
 	return ""
 }
 
+func smtIntMinExpr(tyName string) string {
+	switch tyName {
+	case "i8":
+		return "(- 128)"
+	case "i16":
+		return "(- 32768)"
+	case "i32":
+		return "(- 2147483648)"
+	case "i64":
+		return "(- 9223372036854775808)"
+	}
+	return "(- 9223372036854775808)"
+}
+
+func smtCoerceNarrowInt(srcExpr Expr, valExpr, srcTy, dstTy string) string {
+	if !isViperIntType(dstTy) {
+		return valExpr
+	}
+	if srcTy != "" && (srcTy == dstTy || viperIsWideningIntCast(srcTy, dstTy)) {
+		return valExpr
+	}
+	if lit, ok := srcExpr.(*IntLitExpr); ok && !lit.Unsigned && intLitFitsType(lit.Val, dstTy) {
+		return valExpr
+	}
+	switch dstTy {
+	case "u8":
+		return fmt.Sprintf("(mod %s 256)", valExpr)
+	case "u16":
+		return fmt.Sprintf("(mod %s 65536)", valExpr)
+	case "u32":
+		return fmt.Sprintf("(mod %s 4294967296)", valExpr)
+	case "u64":
+		return fmt.Sprintf("(mod %s 18446744073709551616)", valExpr)
+	case "i8":
+		return fmt.Sprintf("(- (mod (+ %s 128) 256) 128)", valExpr)
+	case "i16":
+		return fmt.Sprintf("(- (mod (+ %s 32768) 65536) 32768)", valExpr)
+	case "i32":
+		return fmt.Sprintf("(- (mod (+ %s 2147483648) 4294967296) 2147483648)", valExpr)
+	case "i64":
+		return fmt.Sprintf("(- (mod (+ %s 9223372036854775808) 18446744073709551616) 9223372036854775808)", valExpr)
+	}
+	return valExpr
+}
+
 func smtSortOfType(ty TypeRef) (string, bool) {
 	if isViperIntType(ty.Name) {
 		return "Int", true
@@ -59,21 +105,25 @@ func smtSortOfType(ty TypeRef) (string, bool) {
 }
 
 type smtEnv struct {
+	file     *File
 	vars     map[string]string // aion var -> current SMT term
 	oldVars  map[string]string // aion var -> entry SMT term
 	varTypes map[string]TypeRef
 	structs  map[string]*StructDecl
 	funcs    map[string]*FnDecl
+	retType  TypeRef
 	ok       bool
 }
 
 func (e *smtEnv) clone() *smtEnv {
 	cp := &smtEnv{
+		file:     e.file,
 		vars:     make(map[string]string, len(e.vars)),
 		oldVars:  e.oldVars,
 		varTypes: make(map[string]TypeRef, len(e.varTypes)),
 		structs:  e.structs,
 		funcs:    e.funcs,
+		retType:  e.retType,
 		ok:       e.ok,
 	}
 	for k, v := range e.vars {
@@ -85,12 +135,191 @@ func (e *smtEnv) clone() *smtEnv {
 	return cp
 }
 
+func (e *smtEnv) exprIntTypeName(ex Expr) string {
+	if ex == nil {
+		return "i64"
+	}
+	if e.file != nil && e.file.ExprTypes != nil {
+		if ty, ok := e.file.ExprTypes[ex]; ok && isViperIntType(ty.Name) {
+			return ty.Name
+		}
+	}
+	switch x := ex.(type) {
+	case *IntLitExpr:
+		if x.Unsigned {
+			return "u64"
+		}
+		return "i64"
+	case *IdentExpr:
+		if ty, ok := e.varTypes[x.Name]; ok && isViperIntType(ty.Name) {
+			return ty.Name
+		}
+	case *FieldExpr:
+		if id, ok := x.X.(*IdentExpr); ok {
+			if ty, ok2 := e.varTypes[id.Name]; ok2 {
+				if sd, ok3 := e.structs[ty.Name]; ok3 {
+					for _, fld := range sd.Fields {
+						if fld.Name == x.Field && isViperIntType(fld.Type.Name) {
+							return fld.Type.Name
+						}
+					}
+				}
+			}
+		}
+	case *UnaryExpr:
+		return e.exprIntTypeName(x.X)
+	case *BinaryExpr:
+		lt := e.exprIntTypeName(x.Left)
+		rt := e.exprIntTypeName(x.Right)
+		if lt != "" && lt != "i64" {
+			return lt
+		}
+		if rt != "" && rt != "i64" {
+			return rt
+		}
+	case *CallExpr:
+		if x.Callee == "old" && len(x.Args) == 1 {
+			return e.exprIntTypeName(x.Args[0].Expr)
+		}
+		if x.Callee == "ite" && len(x.Args) == 3 {
+			return e.exprIntTypeName(x.Args[1].Expr)
+		}
+		if x.Callee == "declassify" && len(x.Args) == 1 {
+			return e.exprIntTypeName(x.Args[0].Expr)
+		}
+	}
+	return "i64"
+}
+
+func (e *smtEnv) collectOverflowChecks(ex Expr, useOld bool, checks *[]string) bool {
+	if ex == nil {
+		return true
+	}
+	switch x := ex.(type) {
+	case *UnaryExpr:
+		if !e.collectOverflowChecks(x.X, useOld, checks) {
+			return false
+		}
+		if x.Op == "-" {
+			val, ok := e.evalExpr(x, useOld)
+			if !ok {
+				return false
+			}
+			if bnd := smtIntBoundsExpr(val, e.exprIntTypeName(x.X)); bnd != "" {
+				*checks = append(*checks, bnd)
+			}
+		}
+	case *BinaryExpr:
+		if x.Op == "&&" || x.Op == "==>" {
+			if !e.collectOverflowChecks(x.Left, useOld, checks) {
+				return false
+			}
+			var rChecks []string
+			if !e.collectOverflowChecks(x.Right, useOld, &rChecks) {
+				return false
+			}
+			if len(rChecks) > 0 {
+				lStr, ok := e.evalExpr(x.Left, useOld)
+				if !ok {
+					return false
+				}
+				for _, rc := range rChecks {
+					*checks = append(*checks, fmt.Sprintf("(=> %s %s)", lStr, rc))
+				}
+			}
+			return true
+		}
+		if x.Op == "||" {
+			if !e.collectOverflowChecks(x.Left, useOld, checks) {
+				return false
+			}
+			var rChecks []string
+			if !e.collectOverflowChecks(x.Right, useOld, &rChecks) {
+				return false
+			}
+			if len(rChecks) > 0 {
+				lStr, ok := e.evalExpr(x.Left, useOld)
+				if !ok {
+					return false
+				}
+				for _, rc := range rChecks {
+					*checks = append(*checks, fmt.Sprintf("(=> (not %s) %s)", lStr, rc))
+				}
+			}
+			return true
+		}
+		if !e.collectOverflowChecks(x.Left, useOld, checks) || !e.collectOverflowChecks(x.Right, useOld, checks) {
+			return false
+		}
+		intTy := e.exprIntTypeName(x)
+		switch x.Op {
+		case "+", "-", "*":
+			val, ok := e.evalExpr(x, useOld)
+			if !ok {
+				return false
+			}
+			if bnd := smtIntBoundsExpr(val, intTy); bnd != "" {
+				*checks = append(*checks, bnd)
+			}
+		case "/", "%":
+			lStr, lok := e.evalExpr(x.Left, useOld)
+			rStr, rok := e.evalExpr(x.Right, useOld)
+			if !lok || !rok {
+				return false
+			}
+			*checks = append(*checks, fmt.Sprintf("(not (= %s 0))", rStr))
+			if isViperSignedInt(intTy) {
+				*checks = append(*checks, fmt.Sprintf("(not (and (= %s %s) (= %s (- 1))))", lStr, smtIntMinExpr(intTy), rStr))
+			}
+			val, ok := e.evalExpr(x, useOld)
+			if !ok {
+				return false
+			}
+			if bnd := smtIntBoundsExpr(val, intTy); bnd != "" {
+				*checks = append(*checks, bnd)
+			}
+		}
+	case *CallExpr:
+		if x.Callee == "old" && len(x.Args) == 1 {
+			return e.collectOverflowChecks(x.Args[0].Expr, true, checks)
+		}
+		if x.Callee == "ite" && len(x.Args) == 3 {
+			if !e.collectOverflowChecks(x.Args[0].Expr, useOld, checks) {
+				return false
+			}
+			cStr, ok := e.evalExpr(x.Args[0].Expr, useOld)
+			if !ok {
+				return false
+			}
+			var tChecks, fChecks []string
+			if !e.collectOverflowChecks(x.Args[1].Expr, useOld, &tChecks) || !e.collectOverflowChecks(x.Args[2].Expr, useOld, &fChecks) {
+				return false
+			}
+			for _, tc := range tChecks {
+				*checks = append(*checks, fmt.Sprintf("(=> %s %s)", cStr, tc))
+			}
+			for _, fc := range fChecks {
+				*checks = append(*checks, fmt.Sprintf("(=> (not %s) %s)", cStr, fc))
+			}
+			return true
+		}
+		if x.Callee == "declassify" && len(x.Args) == 1 {
+			return e.collectOverflowChecks(x.Args[0].Expr, useOld, checks)
+		}
+		return false
+	}
+	return true
+}
+
 func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
 	if ex == nil {
 		return "", false
 	}
 	switch x := ex.(type) {
 	case *IntLitExpr:
+		if x.Unsigned {
+			return strconv.FormatUint(x.UVal, 10), true
+		}
 		if x.Val < 0 {
 			return fmt.Sprintf("(- %d)", -x.Val), true
 		}
@@ -200,12 +429,37 @@ func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
 // smtPath encodes one symbolic execution path from function entry to return.
 type smtPath struct {
 	conds  []string // path conditions (branch guards)
+	checks []string // runtime overflow/div0 safety obligations along this path
 	retVal string   // return value SMT term
 	env    *smtEnv
 }
 
-func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, []smtPath, bool) {
+type smtSavedBinding struct {
+	val    string
+	hasVal bool
+	ty     TypeRef
+	hasTy  bool
+}
+
+func restoreSMTDeclared(env *smtEnv, declared map[string]smtSavedBinding) {
+	for nm, prev := range declared {
+		if prev.hasVal {
+			env.vars[nm] = prev.val
+		} else {
+			delete(env.vars, nm)
+		}
+		if prev.hasTy {
+			env.varTypes[nm] = prev.ty
+		} else {
+			delete(env.varTypes, nm)
+		}
+	}
+}
+
+func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string, checks []string) ([]smtPath, []smtPath, bool) {
 	cur := env.clone()
+	curChecks := append([]string(nil), checks...)
+	declared := map[string]smtSavedBinding{}
 	for i, st := range stmts {
 		switch s := st.(type) {
 		case *GhostBlockStmt:
@@ -214,24 +468,61 @@ func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, []smtPa
 			if s.Ghost {
 				continue
 			}
+			if !cur.collectOverflowChecks(s.Init, false, &curChecks) {
+				return nil, nil, false
+			}
 			v, ok := cur.evalExpr(s.Init, false)
 			if !ok {
 				return nil, nil, false
 			}
-			cur.vars[s.Name] = v
+			srcTy := cur.exprIntTypeName(s.Init)
+			var declTy TypeRef
 			if s.Type != nil {
-				cur.varTypes[s.Name] = *s.Type
+				declTy = *s.Type
+				v = smtCoerceNarrowInt(s.Init, v, srcTy, declTy.Name)
+			} else if cur.file != nil && cur.file.ExprTypes != nil {
+				if ty, okT := cur.file.ExprTypes[s.Init]; okT {
+					declTy = ty
+				}
+			}
+			if _, already := declared[s.Name]; !already {
+				prevVal, hasVal := cur.vars[s.Name]
+				prevTy, hasTy := cur.varTypes[s.Name]
+				declared[s.Name] = smtSavedBinding{val: prevVal, hasVal: hasVal, ty: prevTy, hasTy: hasTy}
+			}
+			cur.vars[s.Name] = v
+			if declTy.Name != "" {
+				cur.varTypes[s.Name] = declTy
 			}
 		case *AssignStmt:
+			if !cur.collectOverflowChecks(s.Value, false, &curChecks) {
+				return nil, nil, false
+			}
 			v, ok := cur.evalExpr(s.Value, false)
 			if !ok {
 				return nil, nil, false
+			}
+			if dstTy, okT := cur.varTypes[s.Name]; okT {
+				v = smtCoerceNarrowInt(s.Value, v, cur.exprIntTypeName(s.Value), dstTy.Name)
 			}
 			cur.vars[s.Name] = v
 		case *FieldAssignStmt:
+			if !cur.collectOverflowChecks(s.Value, false, &curChecks) {
+				return nil, nil, false
+			}
 			v, ok := cur.evalExpr(s.Value, false)
 			if !ok {
 				return nil, nil, false
+			}
+			if baseTy, okB := cur.varTypes[s.Base]; okB {
+				if sd, okS := cur.structs[baseTy.Name]; okS {
+					for _, fld := range sd.Fields {
+						if fld.Name == s.Field {
+							v = smtCoerceNarrowInt(s.Value, v, cur.exprIntTypeName(s.Value), fld.Type.Name)
+							break
+						}
+					}
+				}
 			}
 			cur.vars[s.Base+"."+s.Field] = v
 		case *ReturnStmt:
@@ -240,46 +531,70 @@ func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, []smtPa
 			}
 			var rv string
 			if s.Value != nil {
+				if !cur.collectOverflowChecks(s.Value, false, &curChecks) {
+					return nil, nil, false
+				}
 				var ok bool
 				rv, ok = cur.evalExpr(s.Value, false)
 				if !ok {
 					return nil, nil, false
 				}
+				rv = smtCoerceNarrowInt(s.Value, rv, cur.exprIntTypeName(s.Value), cur.retType.Name)
 			}
-			return []smtPath{{conds: append([]string(nil), conds...), retVal: rv, env: cur}}, nil, true
+			retEnv := cur.clone()
+			restoreSMTDeclared(retEnv, declared)
+			return []smtPath{{conds: append([]string(nil), conds...), checks: curChecks, retVal: rv, env: retEnv}}, nil, true
 		case *IfStmt:
+			if !cur.collectOverflowChecks(s.Cond, false, &curChecks) {
+				return nil, nil, false
+			}
 			cStr, ok := cur.evalExpr(s.Cond, false)
 			if !ok {
 				return nil, nil, false
 			}
 			tConds := append(append([]string(nil), conds...), cStr)
 			eConds := append(append([]string(nil), conds...), fmt.Sprintf("(not %s)", cStr))
-			tRet, tFall, tok := execSMTStmts(s.Then, cur, tConds)
+			tRet, tFall, tok := execSMTStmts(s.Then, cur, tConds, curChecks)
 			if !tok {
 				return nil, nil, false
 			}
-			eRet, eFall, eok := execSMTStmts(s.Else, cur, eConds)
+			eRet, eFall, eok := execSMTStmts(s.Else, cur, eConds, curChecks)
 			if !eok {
 				return nil, nil, false
 			}
 			var retOut []smtPath
-			retOut = append(retOut, tRet...)
-			retOut = append(retOut, eRet...)
+			for _, rp := range tRet {
+				restoreSMTDeclared(rp.env, declared)
+				retOut = append(retOut, rp)
+			}
+			for _, rp := range eRet {
+				restoreSMTDeclared(rp.env, declared)
+				retOut = append(retOut, rp)
+			}
 			var allFall []smtPath
 			allFall = append(allFall, tFall...)
 			allFall = append(allFall, eFall...)
 			rest := stmts[i+1:]
 			if len(rest) == 0 {
+				for _, fp := range allFall {
+					restoreSMTDeclared(fp.env, declared)
+				}
 				return retOut, allFall, true
 			}
 			var fallOut []smtPath
 			for _, fp := range allFall {
-				r2, f2, ok2 := execSMTStmts(rest, fp.env, fp.conds)
+				r2, f2, ok2 := execSMTStmts(rest, fp.env, fp.conds, fp.checks)
 				if !ok2 {
 					return nil, nil, false
 				}
-				retOut = append(retOut, r2...)
-				fallOut = append(fallOut, f2...)
+				for _, rp := range r2 {
+					restoreSMTDeclared(rp.env, declared)
+					retOut = append(retOut, rp)
+				}
+				for _, fpp := range f2 {
+					restoreSMTDeclared(fpp.env, declared)
+					fallOut = append(fallOut, fpp)
+				}
 			}
 			return retOut, fallOut, true
 		default:
@@ -287,7 +602,8 @@ func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string) ([]smtPath, []smtPa
 			return nil, nil, false
 		}
 	}
-	return nil, []smtPath{{conds: append([]string(nil), conds...), env: cur}}, true
+	restoreSMTDeclared(cur, declared)
+	return nil, []smtPath{{conds: append([]string(nil), conds...), checks: curChecks, env: cur}}, true
 }
 
 func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[string]*FnDecl) (string, bool) {
@@ -311,11 +627,13 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 	}
 
 	env := &smtEnv{
+		file:     f,
 		vars:     map[string]string{},
 		oldVars:  map[string]string{},
 		varTypes: map[string]TypeRef{},
 		structs:  structs,
 		funcs:    funcs,
+		retType:  fn.RetType,
 		ok:       true,
 	}
 
@@ -378,7 +696,7 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 		fmt.Fprintf(&b, "(assert %s)\n", rs)
 	}
 
-	paths, falls, ok := execSMTStmts(fn.Body, env, nil)
+	paths, falls, ok := execSMTStmts(fn.Body, env, nil, nil)
 	if !ok {
 		return "", false
 	}
@@ -394,15 +712,22 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 
 	// Build negated postcondition across all symbolic paths:
 	// (or (and path_cond_1 (not post_1)) (and path_cond_2 (not post_2)) ...)
-	// UNSAT means NO path can violate ANY postcondition!
+	// UNSAT means NO path can violate ANY postcondition or overflow/div0 check!
 	var violations []string
 	for _, p := range paths {
 		pEnv := p.env.clone()
 		if p.retVal != "" {
 			pEnv.vars["result"] = p.retVal
+			if fn.RetType.Name != "" && fn.RetType.Name != "void" {
+				pEnv.varTypes["result"] = fn.RetType
+			}
 		}
 		var posts []string
+		posts = append(posts, p.checks...)
 		for _, en := range enss {
+			if !pEnv.collectOverflowChecks(en, false, &posts) {
+				return "", false
+			}
 			es, ok := pEnv.evalExpr(en, false)
 			if !ok {
 				return "", false
@@ -536,15 +861,49 @@ func leanTypeSupportedForSkeleton(t TypeRef, structs map[string]*StructDecl) boo
 }
 
 type leanExprCtx struct {
+	file        *File
 	structs     map[string]*StructDecl
 	pureStructs map[string]*StructDecl
-	defNames    map[string]string // aion fn name -> lean def name
+	defNames    map[string]string  // aion fn name -> lean def name
+	provedFns   map[string]*FnDecl // aion fn name -> proved FnDecl (for callee requires/bounds)
 	varTypes    map[string]TypeRef
 	varMap      map[string]string // lexical alpha-renaming map (aion var -> lean ident)
 	freshID     *int
-	mutParam    string // name of single mut struct param, if any
+	mutParam    string  // name of single mut struct param, if any
+	retType     TypeRef // declared return type of current function
 	inEnsures   bool
 	useOld      bool
+}
+
+func leanCoerceNarrowInt(srcExpr Expr, valExpr, srcTy, dstTy string) string {
+	if !isViperIntType(dstTy) {
+		return valExpr
+	}
+	if srcTy != "" && (srcTy == dstTy || viperIsWideningIntCast(srcTy, dstTy)) {
+		return valExpr
+	}
+	if lit, ok := srcExpr.(*IntLitExpr); ok && !lit.Unsigned && intLitFitsType(lit.Val, dstTy) {
+		return valExpr
+	}
+	switch dstTy {
+	case "u8":
+		return fmt.Sprintf("((%s) %% 256)", valExpr)
+	case "u16":
+		return fmt.Sprintf("((%s) %% 65536)", valExpr)
+	case "u32":
+		return fmt.Sprintf("((%s) %% 4294967296)", valExpr)
+	case "u64":
+		return fmt.Sprintf("((%s) %% 18446744073709551616)", valExpr)
+	case "i8":
+		return fmt.Sprintf("((((%s) + 128) %% 256) - 128)", valExpr)
+	case "i16":
+		return fmt.Sprintf("((((%s) + 32768) %% 65536) - 32768)", valExpr)
+	case "i32":
+		return fmt.Sprintf("((((%s) + 2147483648) %% 4294967296) - 2147483648)", valExpr)
+	case "i64":
+		return fmt.Sprintf("((((%s) + 9223372036854775808) %% 18446744073709551616) - 9223372036854775808)", valExpr)
+	}
+	return valExpr
 }
 
 func (c *leanExprCtx) cloneForScope() *leanExprCtx {
@@ -595,7 +954,20 @@ func leanIntBoundsProp(tyName, expr string) (string, bool) {
 }
 
 func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
+	if ex == nil {
+		return "i64"
+	}
+	if c.file != nil && c.file.ExprTypes != nil {
+		if ty, ok := c.file.ExprTypes[ex]; ok && isViperIntType(ty.Name) {
+			return ty.Name
+		}
+	}
 	switch x := ex.(type) {
+	case *IntLitExpr:
+		if x.Unsigned {
+			return "u64"
+		}
+		return "i64"
 	case *IdentExpr:
 		if ty, ok := c.varTypes[x.Name]; ok && isViperIntType(ty.Name) {
 			return ty.Name
@@ -612,6 +984,8 @@ func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
 				}
 			}
 		}
+	case *UnaryExpr:
+		return c.exprIntTypeName(x.X)
 	case *BinaryExpr:
 		lt := c.exprIntTypeName(x.Left)
 		rt := c.exprIntTypeName(x.Right)
@@ -627,11 +1001,25 @@ func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
 		if rt != "" {
 			return rt
 		}
+	case *CallExpr:
+		if x.Callee == "old" && len(x.Args) == 1 {
+			return c.exprIntTypeName(x.Args[0].Expr)
+		}
+		if x.Callee == "ite" && len(x.Args) == 3 {
+			return c.exprIntTypeName(x.Args[1].Expr)
+		}
+		if x.Callee == "declassify" && len(x.Args) == 1 {
+			return c.exprIntTypeName(x.Args[0].Expr)
+		}
+		if callee, ok := c.provedFns[x.Callee]; ok && isViperIntType(callee.RetType.Name) {
+			return callee.RetType.Name
+		}
 	}
 	return "i64"
 }
 
-// collectExprOverflowProps gathers fixed-width overflow/div0 safety propositions for all arithmetic inside ex.
+// collectExprOverflowProps gathers fixed-width overflow/div0 safety propositions and callee
+// precondition obligations for all arithmetic and calls inside ex.
 func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 	if ex == nil {
 		return true
@@ -651,6 +1039,40 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 			}
 		}
 	case *BinaryExpr:
+		if x.Op == "&&" || x.Op == "==>" {
+			if !c.collectExprOverflowProps(x.Left, out) {
+				return false
+			}
+			var rChecks []string
+			if !c.collectExprOverflowProps(x.Right, &rChecks) {
+				return false
+			}
+			if len(rChecks) > 0 {
+				lp, ok := c.emitProp(x.Left)
+				if !ok {
+					return false
+				}
+				*out = append(*out, fmt.Sprintf("(%s → (%s))", lp, strings.Join(rChecks, " ∧ ")))
+			}
+			return true
+		}
+		if x.Op == "||" {
+			if !c.collectExprOverflowProps(x.Left, out) {
+				return false
+			}
+			var rChecks []string
+			if !c.collectExprOverflowProps(x.Right, &rChecks) {
+				return false
+			}
+			if len(rChecks) > 0 {
+				lp, ok := c.emitProp(x.Left)
+				if !ok {
+					return false
+				}
+				*out = append(*out, fmt.Sprintf("(¬(%s) → (%s))", lp, strings.Join(rChecks, " ∧ ")))
+			}
+			return true
+		}
 		if !c.collectExprOverflowProps(x.Left, out) || !c.collectExprOverflowProps(x.Right, out) {
 			return false
 		}
@@ -663,6 +1085,11 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 				*out = append(*out, prop)
 			}
 		} else if x.Op == "/" || x.Op == "%" {
+			rVal, rok := c.emitVal(x.Right)
+			if !rok {
+				return false
+			}
+			*out = append(*out, fmt.Sprintf("(%s ≠ 0)", rVal))
 			val, ok := c.emitVal(x)
 			if !ok {
 				return false
@@ -678,10 +1105,99 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 			}
 		}
 	case *CallExpr:
+		if x.Callee == "old" && len(x.Args) == 1 {
+			saved := c.useOld
+			c.useOld = true
+			ok := c.collectExprOverflowProps(x.Args[0].Expr, out)
+			c.useOld = saved
+			return ok
+		}
+		if x.Callee == "ite" && len(x.Args) == 3 {
+			if !c.collectExprOverflowProps(x.Args[0].Expr, out) {
+				return false
+			}
+			cp, ok := c.emitProp(x.Args[0].Expr)
+			if !ok {
+				return false
+			}
+			var tChecks, fChecks []string
+			if !c.collectExprOverflowProps(x.Args[1].Expr, &tChecks) || !c.collectExprOverflowProps(x.Args[2].Expr, &fChecks) {
+				return false
+			}
+			if len(tChecks) > 0 {
+				*out = append(*out, fmt.Sprintf("(%s → (%s))", cp, strings.Join(tChecks, " ∧ ")))
+			}
+			if len(fChecks) > 0 {
+				*out = append(*out, fmt.Sprintf("(¬(%s) → (%s))", cp, strings.Join(fChecks, " ∧ ")))
+			}
+			return true
+		}
+		if x.Callee == "declassify" && len(x.Args) == 1 {
+			return c.collectExprOverflowProps(x.Args[0].Expr, out)
+		}
+		callee, ok := c.provedFns[x.Callee]
+		if !ok || callee == nil {
+			return false
+		}
 		for _, a := range x.Args {
 			if !c.collectExprOverflowProps(a.Expr, out) {
 				return false
 			}
+		}
+		// Enforce callee parameter bounds, struct invariants, and `requires` preconditions!
+		calleeCtx := &leanExprCtx{
+			file:        c.file,
+			structs:     c.structs,
+			pureStructs: c.pureStructs,
+			defNames:    c.defNames,
+			provedFns:   c.provedFns,
+			varTypes:    map[string]TypeRef{},
+			varMap:      map[string]string{},
+			freshID:     c.freshID,
+		}
+		argIdx := 0
+		for _, p := range callee.Params {
+			if p.Ghost {
+				continue
+			}
+			if p.Mode == ModeMut || argIdx >= len(x.Args) {
+				return false
+			}
+			argExpr := x.Args[argIdx].Expr
+			argIdx++
+			av, aok := c.emitVal(argExpr)
+			if !aok {
+				return false
+			}
+			av = leanCoerceNarrowInt(argExpr, av, c.exprIntTypeName(argExpr), p.Type.Name)
+			calleeCtx.varTypes[p.Name] = p.Type
+			calleeCtx.varMap[p.Name] = "(" + av + ")"
+			if bprop, okB := leanIntBoundsProp(p.Type.Name, av); okB {
+				*out = append(*out, bprop)
+			}
+			if sd, isSt := c.pureStructs[p.Type.Name]; isSt {
+				for _, fld := range sd.Fields {
+					if bprop, okB := leanIntBoundsProp(fld.Type.Name, fmt.Sprintf("(%s).%s", av, leanSanitizeIdent(fld.Name))); okB {
+						*out = append(*out, bprop)
+					}
+				}
+				if len(sd.Invariants) > 0 {
+					*out = append(*out, fmt.Sprintf("(%s_inv (%s))", leanSanitizeIdent(sd.Name), av))
+				}
+			}
+		}
+		for _, ct := range callee.Contracts {
+			if ct.Kind != "requires" && ct.Kind != "preserves" {
+				continue
+			}
+			if !calleeCtx.collectExprOverflowProps(ct.Expr, out) {
+				return false
+			}
+			rp, rok := calleeCtx.emitProp(ct.Expr)
+			if !rok {
+				return false
+			}
+			*out = append(*out, rp)
 		}
 	case *FieldExpr:
 		return c.collectExprOverflowProps(x.X, out)
@@ -732,11 +1248,7 @@ func (c *leanExprCtx) emitProp(ex Expr) (string, bool) {
 		}
 		return "False", true
 	case *IdentExpr:
-		nm := leanSanitizeIdent(x.Name)
-		if c.inEnsures && !c.useOld && x.Name == c.mutParam {
-			nm = nm + "_post"
-		}
-		return fmt.Sprintf("(%s = true)", nm), true
+		return fmt.Sprintf("(%s = true)", c.resolveVar(x.Name)), true
 	case *FieldExpr:
 		v, ok := c.emitVal(x)
 		if !ok {
@@ -815,6 +1327,9 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 	}
 	switch x := ex.(type) {
 	case *IntLitExpr:
+		if x.Unsigned {
+			return strconv.FormatUint(x.UVal, 10), true
+		}
 		if x.Val < 0 {
 			return fmt.Sprintf("(%d)", x.Val), true
 		}
@@ -850,6 +1365,7 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 				if !fok {
 					return "", false
 				}
+				fv = leanCoerceNarrowInt(e, fv, c.exprIntTypeName(e), fld.Type.Name)
 			} else if fld.Type.Name == "bool" {
 				fv = "false"
 			} else {
@@ -940,11 +1456,22 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 			return c.emitVal(x.Args[0].Expr)
 		}
 		if defNm, ok := c.defNames[x.Callee]; ok {
+			callee := c.provedFns[x.Callee]
 			args := make([]string, 0, len(x.Args))
+			pIdx := 0
 			for _, a := range x.Args {
 				av, aok := c.emitVal(a.Expr)
 				if !aok {
 					return "", false
+				}
+				if callee != nil {
+					for pIdx < len(callee.Params) && callee.Params[pIdx].Ghost {
+						pIdx++
+					}
+					if pIdx < len(callee.Params) {
+						av = leanCoerceNarrowInt(a.Expr, av, c.exprIntTypeName(a.Expr), callee.Params[pIdx].Type.Name)
+						pIdx++
+					}
 				}
 				args = append(args, av)
 			}
@@ -958,68 +1485,115 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 	return "", false
 }
 
-// leanLowerStmts translates a pure acyclic Aion statement list into a pure Lean 4 expression
-// while preserving lexical block scoping (alpha-renaming block-local VarDeclStmt bindings so
-// an inner `x := ...` inside an `if` branch never shadows an outer `var x` after the `if`).
-func leanLowerStmts(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
-	return leanLowerBlock(stmts, nil, ctx, ind, branchBudget)
+type leanFrame struct {
+	stmts []Stmt
+	ctx   *leanExprCtx
 }
 
-func leanLowerBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
-	if len(block) == 0 {
-		if len(cont) == 0 {
-			return "", false
+func (c *leanExprCtx) structFieldTypeName(base, field string) string {
+	if ty, ok := c.varTypes[base]; ok {
+		if sd, okS := c.structs[ty.Name]; okS {
+			for _, fld := range sd.Fields {
+				if fld.Name == field {
+					return fld.Type.Name
+				}
+			}
 		}
-		return leanLowerBlock(cont, nil, ctx, ind, branchBudget)
 	}
-	st := block[0]
-	rest := block[1:]
+	return ""
+}
+
+// leanLowerStmts translates a pure acyclic Aion statement list into a pure Lean 4 expression
+// while preserving exact lexical block scoping at arbitrary nesting depth via an explicit frame stack.
+func leanLowerStmts(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
+	return leanLowerFrames([]leanFrame{{stmts: stmts, ctx: ctx}}, ind, branchBudget)
+}
+
+func leanLowerFrames(frames []leanFrame, ind string, branchBudget int) (string, bool) {
+	for len(frames) > 0 && len(frames[0].stmts) == 0 {
+		frames = frames[1:]
+	}
+	if len(frames) == 0 {
+		return "", false
+	}
+	top := frames[0]
+	st := top.stmts[0]
+	rest := top.stmts[1:]
+	cur := top.ctx
+	outerFrames := frames[1:]
+
+	nextWith := func(nextCtx *leanExprCtx) []leanFrame {
+		nf := make([]leanFrame, 0, 1+len(outerFrames))
+		nf = append(nf, leanFrame{stmts: rest, ctx: nextCtx})
+		nf = append(nf, outerFrames...)
+		return nf
+	}
+
 	switch s := st.(type) {
 	case *GhostBlockStmt:
-		return leanLowerBlock(rest, cont, ctx, ind, branchBudget)
+		return leanLowerFrames(nextWith(cur), ind, branchBudget)
 	case *VarDeclStmt:
 		if s.Ghost {
-			return leanLowerBlock(rest, cont, ctx, ind, branchBudget)
+			return leanLowerFrames(nextWith(cur), ind, branchBudget)
 		}
-		val, ok := ctx.emitVal(s.Init)
+		val, ok := cur.emitVal(s.Init)
 		if !ok {
 			return "", false
 		}
-		childCtx := ctx.cloneForScope()
+		var declTy TypeRef
+		if s.Type != nil {
+			declTy = *s.Type
+			val = leanCoerceNarrowInt(s.Init, val, cur.exprIntTypeName(s.Init), declTy.Name)
+		} else if cur.file != nil && cur.file.ExprTypes != nil {
+			if ty, okT := cur.file.ExprTypes[s.Init]; okT {
+				declTy = ty
+			}
+		}
+		childCtx := cur.cloneForScope()
 		leanNm := leanSanitizeIdent(s.Name)
-		if _, exists := ctx.varMap[s.Name]; exists || len(cont) > 0 {
+		if _, exists := cur.varMap[s.Name]; exists || len(outerFrames) > 0 {
 			if childCtx.freshID != nil {
 				*childCtx.freshID++
-				leanNm = fmt.Sprintf("%s__s%d", leanNm, *childCtx.freshID)
+				if len(outerFrames) > 0 {
+					leanNm = fmt.Sprintf("%s__b%d", leanNm, *childCtx.freshID)
+				} else {
+					leanNm = fmt.Sprintf("%s__s%d", leanNm, *childCtx.freshID)
+				}
 			}
 		}
 		childCtx.varMap[s.Name] = leanNm
-		if s.Type != nil {
-			childCtx.varTypes[s.Name] = *s.Type
+		if declTy.Name != "" {
+			childCtx.varTypes[s.Name] = declTy
 		}
-		body, ok := leanLowerBlock(rest, cont, childCtx, ind, branchBudget)
+		body, ok := leanLowerFrames(nextWith(childCtx), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
 		return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
 	case *AssignStmt:
-		val, ok := ctx.emitVal(s.Value)
+		val, ok := cur.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		leanNm := ctx.resolveVar(s.Name)
-		body, ok := leanLowerBlock(rest, cont, ctx, ind, branchBudget)
+		if dstTy, okT := cur.varTypes[s.Name]; okT {
+			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), dstTy.Name)
+		}
+		leanNm := cur.resolveVar(s.Name)
+		body, ok := leanLowerFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
 		return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
 	case *FieldAssignStmt:
-		val, ok := ctx.emitVal(s.Value)
+		val, ok := cur.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		base := ctx.resolveVar(s.Base)
-		body, ok := leanLowerBlock(rest, cont, ctx, ind, branchBudget)
+		if fldTy := cur.structFieldTypeName(s.Base, s.Field); fldTy != "" {
+			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), fldTy)
+		}
+		base := cur.resolveVar(s.Base)
+		body, ok := leanLowerFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
@@ -1029,47 +1603,49 @@ func leanLowerBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string, bra
 			return "", false
 		}
 		if s.Value == nil {
-			if ctx.mutParam != "" {
-				return fmt.Sprintf("%s%s", ind, ctx.resolveVar(ctx.mutParam)), true
+			if cur.mutParam != "" {
+				return fmt.Sprintf("%s%s", ind, cur.resolveVar(cur.mutParam)), true
 			}
 			return fmt.Sprintf("%s()", ind), true
 		}
-		rv, ok := ctx.emitVal(s.Value)
+		rv, ok := cur.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		if ctx.mutParam != "" {
-			return fmt.Sprintf("%s(%s, %s)", ind, ctx.resolveVar(ctx.mutParam), rv), true
+		rv = leanCoerceNarrowInt(s.Value, rv, cur.exprIntTypeName(s.Value), cur.retType.Name)
+		if cur.mutParam != "" {
+			return fmt.Sprintf("%s(%s, %s)", ind, cur.resolveVar(cur.mutParam), rv), true
 		}
 		return fmt.Sprintf("%s%s", ind, rv), true
 	case *IfStmt:
 		if branchBudget <= 0 {
 			return "", false
 		}
-		cond, ok := ctx.emitProp(s.Cond)
+		cond, ok := cur.emitProp(s.Cond)
 		if !ok {
 			return "", false
 		}
-		fullCont := make([]Stmt, 0, len(rest)+len(cont))
-		fullCont = append(fullCont, rest...)
-		fullCont = append(fullCont, cont...)
-		var tBody, eBody string
-		var tok, eok bool
+		tail := nextWith(cur)
+		var tFrames, eFrames []leanFrame
 		if stmtsAlwaysReturn(s.Then) {
-			tBody, tok = leanLowerBlock(s.Then, nil, ctx.cloneForScope(), ind+"  ", branchBudget-1)
+			tFrames = []leanFrame{{stmts: s.Then, ctx: cur.cloneForScope()}}
 		} else {
-			// Run s.Then in a scoped child block; outer assignments bind the outer varMap names,
-			// while block-local VarDeclStmts inside s.Then are alpha-renamed and cannot shadow fullCont!
-			tBody, tok = leanLowerScopedBranch(s.Then, fullCont, ctx, ind+"  ", branchBudget-1)
+			tFrames = make([]leanFrame, 0, 1+len(tail))
+			tFrames = append(tFrames, leanFrame{stmts: s.Then, ctx: cur.cloneForScope()})
+			tFrames = append(tFrames, tail...)
 		}
+		tBody, tok := leanLowerFrames(tFrames, ind+"  ", branchBudget-1)
 		if !tok {
 			return "", false
 		}
 		if stmtsAlwaysReturn(s.Else) {
-			eBody, eok = leanLowerBlock(s.Else, nil, ctx.cloneForScope(), ind+"  ", branchBudget-1)
+			eFrames = []leanFrame{{stmts: s.Else, ctx: cur.cloneForScope()}}
 		} else {
-			eBody, eok = leanLowerScopedBranch(s.Else, fullCont, ctx, ind+"  ", branchBudget-1)
+			eFrames = make([]leanFrame, 0, 1+len(tail))
+			eFrames = append(eFrames, leanFrame{stmts: s.Else, ctx: cur.cloneForScope()})
+			eFrames = append(eFrames, tail...)
 		}
+		eBody, eok := leanLowerFrames(eFrames, ind+"  ", branchBudget-1)
 		if !eok {
 			return "", false
 		}
@@ -1079,135 +1655,70 @@ func leanLowerBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string, bra
 	}
 }
 
-// leanLowerScopedBranch lowers `branch` in a fresh child scope whose VarDeclStmts are
-// alpha-renamed and discarded before lowering `cont` in the parent `outerCtx`.
-func leanLowerScopedBranch(branch []Stmt, cont []Stmt, outerCtx *leanExprCtx, ind string, branchBudget int) (string, bool) {
-	var run func(b []Stmt, cur *leanExprCtx) (string, bool)
-	run = func(b []Stmt, cur *leanExprCtx) (string, bool) {
-		if len(b) == 0 {
-			return leanLowerBlock(cont, nil, outerCtx, ind, branchBudget)
-		}
-		st := b[0]
-		rem := b[1:]
-		switch s := st.(type) {
-		case *GhostBlockStmt:
-			return run(rem, cur)
-		case *VarDeclStmt:
-			if s.Ghost {
-				return run(rem, cur)
-			}
-			val, ok := cur.emitVal(s.Init)
-			if !ok {
-				return "", false
-			}
-			child := cur.cloneForScope()
-			leanNm := leanSanitizeIdent(s.Name)
-			if child.freshID != nil {
-				*child.freshID++
-				leanNm = fmt.Sprintf("%s__b%d", leanNm, *child.freshID)
-			}
-			child.varMap[s.Name] = leanNm
-			if s.Type != nil {
-				child.varTypes[s.Name] = *s.Type
-			}
-			body, ok := run(rem, child)
-			if !ok {
-				return "", false
-			}
-			return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
-		case *AssignStmt:
-			val, ok := cur.emitVal(s.Value)
-			if !ok {
-				return "", false
-			}
-			leanNm := cur.resolveVar(s.Name)
-			body, ok := run(rem, cur)
-			if !ok {
-				return "", false
-			}
-			return fmt.Sprintf("%slet %s := %s\n%s", ind, leanNm, val, body), true
-		case *FieldAssignStmt:
-			val, ok := cur.emitVal(s.Value)
-			if !ok {
-				return "", false
-			}
-			base := cur.resolveVar(s.Base)
-			body, ok := run(rem, cur)
-			if !ok {
-				return "", false
-			}
-			return fmt.Sprintf("%slet %s := { %s with %s := %s }\n%s", ind, base, base, leanSanitizeIdent(s.Field), val, body), true
-		case *ReturnStmt:
-			return leanLowerBlock(b, nil, cur, ind, branchBudget)
-		case *IfStmt:
-			if branchBudget <= 0 {
-				return "", false
-			}
-			cond, ok := cur.emitProp(s.Cond)
-			if !ok {
-				return "", false
-			}
-			nextRem := append(append([]Stmt(nil), rem...), cont...)
-			tBody, tok := leanLowerScopedBranch(s.Then, nextRem, cur, ind+"  ", branchBudget-1)
-			if !tok {
-				return "", false
-			}
-			eBody, eok := leanLowerScopedBranch(s.Else, nextRem, cur, ind+"  ", branchBudget-1)
-			if !eok {
-				return "", false
-			}
-			return fmt.Sprintf("%sif %s then\n%s\n%selse\n%s", ind, cond, tBody, ind, eBody), true
-		default:
-			return "", false
-		}
-	}
-	return run(branch, outerCtx.cloneForScope())
-}
-
 // leanLowerSafeProp translates the same pure acyclic statement list into a Lean 4 `Prop`
-// asserting that EVERY fixed-width arithmetic operation evaluated along any feasible path
-// stays within its Aion integer bounds (so overflowing functions cannot be proved in Lean 4!).
+// asserting that EVERY fixed-width arithmetic operation and callee precondition evaluated
+// along any feasible path stays safe, preserving exact lexical scoping via an explicit frame stack.
 func leanLowerSafeProp(stmts []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
-	return leanLowerSafeBlock(stmts, nil, ctx, ind, branchBudget)
+	return leanLowerSafeFrames([]leanFrame{{stmts: stmts, ctx: ctx}}, ind, branchBudget)
 }
 
-func leanLowerSafeBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string, branchBudget int) (string, bool) {
-	if len(block) == 0 {
-		if len(cont) == 0 {
-			return ind + "True", true
-		}
-		return leanLowerSafeBlock(cont, nil, ctx, ind, branchBudget)
+func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (string, bool) {
+	for len(frames) > 0 && len(frames[0].stmts) == 0 {
+		frames = frames[1:]
 	}
-	st := block[0]
-	rest := block[1:]
+	if len(frames) == 0 {
+		return ind + "True", true
+	}
+	top := frames[0]
+	st := top.stmts[0]
+	rest := top.stmts[1:]
+	cur := top.ctx
+	outerFrames := frames[1:]
+
+	nextWith := func(nextCtx *leanExprCtx) []leanFrame {
+		nf := make([]leanFrame, 0, 1+len(outerFrames))
+		nf = append(nf, leanFrame{stmts: rest, ctx: nextCtx})
+		nf = append(nf, outerFrames...)
+		return nf
+	}
+
 	switch s := st.(type) {
 	case *GhostBlockStmt:
-		return leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+		return leanLowerSafeFrames(nextWith(cur), ind, branchBudget)
 	case *VarDeclStmt:
 		if s.Ghost {
-			return leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+			return leanLowerSafeFrames(nextWith(cur), ind, branchBudget)
 		}
 		var checks []string
-		if !ctx.collectExprOverflowProps(s.Init, &checks) {
+		if !cur.collectExprOverflowProps(s.Init, &checks) {
 			return "", false
 		}
-		val, ok := ctx.emitVal(s.Init)
+		val, ok := cur.emitVal(s.Init)
 		if !ok {
 			return "", false
 		}
-		childCtx := ctx.cloneForScope()
+		var declTy TypeRef
+		if s.Type != nil {
+			declTy = *s.Type
+			val = leanCoerceNarrowInt(s.Init, val, cur.exprIntTypeName(s.Init), declTy.Name)
+		} else if cur.file != nil && cur.file.ExprTypes != nil {
+			if ty, okT := cur.file.ExprTypes[s.Init]; okT {
+				declTy = ty
+			}
+		}
+		childCtx := cur.cloneForScope()
 		leanNm := leanSanitizeIdent(s.Name)
-		if _, exists := ctx.varMap[s.Name]; exists || len(cont) > 0 {
+		if _, exists := cur.varMap[s.Name]; exists || len(outerFrames) > 0 {
 			if childCtx.freshID != nil {
 				*childCtx.freshID++
 				leanNm = fmt.Sprintf("%s__ov%d", leanNm, *childCtx.freshID)
 			}
 		}
 		childCtx.varMap[s.Name] = leanNm
-		if s.Type != nil {
-			childCtx.varTypes[s.Name] = *s.Type
+		if declTy.Name != "" {
+			childCtx.varTypes[s.Name] = declTy
 		}
-		tail, ok := leanLowerSafeBlock(rest, cont, childCtx, ind, branchBudget)
+		tail, ok := leanLowerSafeFrames(nextWith(childCtx), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
@@ -1218,15 +1729,18 @@ func leanLowerSafeBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string,
 		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, strings.TrimSpace(tail)), true
 	case *AssignStmt:
 		var checks []string
-		if !ctx.collectExprOverflowProps(s.Value, &checks) {
+		if !cur.collectExprOverflowProps(s.Value, &checks) {
 			return "", false
 		}
-		val, ok := ctx.emitVal(s.Value)
+		val, ok := cur.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		leanNm := ctx.resolveVar(s.Name)
-		tail, ok := leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+		if dstTy, okT := cur.varTypes[s.Name]; okT {
+			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), dstTy.Name)
+		}
+		leanNm := cur.resolveVar(s.Name)
+		tail, ok := leanLowerSafeFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
@@ -1237,15 +1751,18 @@ func leanLowerSafeBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string,
 		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, strings.TrimSpace(tail)), true
 	case *FieldAssignStmt:
 		var checks []string
-		if !ctx.collectExprOverflowProps(s.Value, &checks) {
+		if !cur.collectExprOverflowProps(s.Value, &checks) {
 			return "", false
 		}
-		val, ok := ctx.emitVal(s.Value)
+		val, ok := cur.emitVal(s.Value)
 		if !ok {
 			return "", false
 		}
-		base := ctx.resolveVar(s.Base)
-		tail, ok := leanLowerSafeBlock(rest, cont, ctx, ind, branchBudget)
+		if fldTy := cur.structFieldTypeName(s.Base, s.Field); fldTy != "" {
+			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), fldTy)
+		}
+		base := cur.resolveVar(s.Base)
+		tail, ok := leanLowerSafeFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
@@ -1260,7 +1777,7 @@ func leanLowerSafeBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string,
 		}
 		var checks []string
 		if s.Value != nil {
-			if !ctx.collectExprOverflowProps(s.Value, &checks) {
+			if !cur.collectExprOverflowProps(s.Value, &checks) {
 				return "", false
 			}
 		}
@@ -1273,31 +1790,34 @@ func leanLowerSafeBlock(block []Stmt, cont []Stmt, ctx *leanExprCtx, ind string,
 			return "", false
 		}
 		var condChecks []string
-		if !ctx.collectExprOverflowProps(s.Cond, &condChecks) {
+		if !cur.collectExprOverflowProps(s.Cond, &condChecks) {
 			return "", false
 		}
-		cond, ok := ctx.emitProp(s.Cond)
+		cond, ok := cur.emitProp(s.Cond)
 		if !ok {
 			return "", false
 		}
-		fullCont := make([]Stmt, 0, len(rest)+len(cont))
-		fullCont = append(fullCont, rest...)
-		fullCont = append(fullCont, cont...)
-		var tProp, eProp string
-		var tok, eok bool
+		tail := nextWith(cur)
+		var tFrames, eFrames []leanFrame
 		if stmtsAlwaysReturn(s.Then) {
-			tProp, tok = leanLowerSafeBlock(s.Then, nil, ctx.cloneForScope(), ind, branchBudget-1)
+			tFrames = []leanFrame{{stmts: s.Then, ctx: cur.cloneForScope()}}
 		} else {
-			tProp, tok = leanLowerSafeBlock(s.Then, fullCont, ctx.cloneForScope(), ind, branchBudget-1)
+			tFrames = make([]leanFrame, 0, 1+len(tail))
+			tFrames = append(tFrames, leanFrame{stmts: s.Then, ctx: cur.cloneForScope()})
+			tFrames = append(tFrames, tail...)
 		}
+		tProp, tok := leanLowerSafeFrames(tFrames, ind, branchBudget-1)
 		if !tok {
 			return "", false
 		}
 		if stmtsAlwaysReturn(s.Else) {
-			eProp, eok = leanLowerSafeBlock(s.Else, nil, ctx.cloneForScope(), ind, branchBudget-1)
+			eFrames = []leanFrame{{stmts: s.Else, ctx: cur.cloneForScope()}}
 		} else {
-			eProp, eok = leanLowerSafeBlock(s.Else, fullCont, ctx.cloneForScope(), ind, branchBudget-1)
+			eFrames = make([]leanFrame, 0, 1+len(tail))
+			eFrames = append(eFrames, leanFrame{stmts: s.Else, ctx: cur.cloneForScope()})
+			eFrames = append(eFrames, tail...)
 		}
+		eProp, eok := leanLowerSafeFrames(eFrames, ind, branchBudget-1)
 		if !eok {
 			return "", false
 		}
@@ -1489,6 +2009,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 	var premises []manifestPremise
 	var skipped []string
 	defNames := map[string]string{}
+	provedFns := map[string]*FnDecl{}
 	provedCnt := 0
 	sorryCnt := 0
 
@@ -1550,13 +2071,16 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				}
 			}
 			ctx := &leanExprCtx{
+				file:        f,
 				structs:     structs,
 				pureStructs: pureStructs,
 				defNames:    defNames,
+				provedFns:   provedFns,
 				varTypes:    varTypes,
 				varMap:      initVarMap,
 				freshID:     &fid,
 				mutParam:    mutParamName,
+				retType:     fn.RetType,
 			}
 			bodyExpr, bodyOK := leanLowerStmts(fn.Body, ctx, "  ", 6)
 			ovfProp, ovfOK := leanLowerSafeProp(fn.Body, ctx.cloneForScope(), "", 6)
@@ -1572,7 +2096,12 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					reqProps = append(reqProps, rp)
 				}
 				ctx.inEnsures = true
+				var ensOvfProps []string
 				for _, e := range ensExprs {
+					if !ctx.collectExprOverflowProps(e, &ensOvfProps) {
+						contractsOK = false
+						break
+					}
 					ep, ok := ctx.emitProp(e)
 					if !ok {
 						contractsOK = false
@@ -1584,6 +2113,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				if strings.TrimSpace(ovfProp) != "" && strings.TrimSpace(ovfProp) != "True" {
 					ensProps = append(ensProps, strings.TrimSpace(ovfProp))
 				}
+				ensProps = append(ensProps, ensOvfProps...)
 
 				if contractsOK {
 					var paramDecls []string
@@ -1634,6 +2164,20 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 								seenInv[invFn] = true
 								dsimpNames = append(dsimpNames, invFn)
 							}
+						}
+					}
+					allEnsStr := strings.Join(ensProps, " ")
+					var invNames []string
+					for _, sd := range pureStructs {
+						if len(sd.Invariants) > 0 {
+							invNames = append(invNames, leanSanitizeIdent(sd.Name)+"_inv")
+						}
+					}
+					sort.Strings(invNames)
+					for _, invFn := range invNames {
+						if !seenInv[invFn] && strings.Contains(allEnsStr, invFn) {
+							seenInv[invFn] = true
+							dsimpNames = append(dsimpNames, invFn)
 						}
 					}
 
@@ -1687,6 +2231,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					stmt := block.String()
 					b.WriteString(stmt)
 					defNames[fn.Name] = leanFnName
+					provedFns[fn.Name] = fn
 					provedCnt++
 
 					h := sha256.Sum256([]byte(stmt))
