@@ -679,6 +679,8 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	flags := []string{"-O2", "-std=c11", "-ffp-contract=off"}
 	if debugInfoFlag {
 		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off"}
+	} else if devBuildFlag {
+		flags = []string{"-O0", "-std=c11", "-ffp-contract=off"}
 	}
 	if strings.Contains(filepath.Base(cc), "clang") {
 		flags = append(flags, "-Wno-parentheses-equality")
@@ -697,8 +699,8 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
 	}
 
-	// Content-addressed native build cache under `<mod.Root>/.aion/build` or `AION_CACHE_DIR`.
-	// Always bypassed in sandbox mode or debug (-g) builds (so macOS .dSYM bundles stay intact).
+	// Content-addressed native build cache under `AION_CACHE_DIR`, `<mod.Root>/.aion/build`,
+	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds.
 	cachePath := ""
 	if !noCacheFlag && !debugInfoFlag && activeSandboxPolicy == nil {
 		cacheRoot := os.Getenv("AION_CACHE_DIR")
@@ -707,10 +709,31 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 				cacheRoot = filepath.Join(mod.Root, ".aion", "build")
 			}
 		}
+		if cacheRoot == "" {
+			if uc, uerr := os.UserCacheDir(); uerr == nil && uc != "" {
+				cacheRoot = filepath.Join(uc, "aion", "build")
+			}
+		}
 		if cacheRoot != "" {
 			h := sha256.New()
-			h.Write([]byte("aion-build-v1\x00"))
+			h.Write([]byte("aion-build-v2\x00"))
+			ccResolved, _ := exec.LookPath(cc)
+			if ccResolved == "" {
+				ccResolved = cc
+			}
+			h.Write([]byte(ccResolved + "\x00"))
+			if st, serr := os.Stat(ccResolved); serr == nil {
+				fmt.Fprintf(h, "%d:%d\x00", st.Size(), st.ModTime().UnixNano())
+				// Hash small CC wrapper scripts (e.g. scripts/cc_san.sh) so sanitizer wrappers never collide.
+				if st.Size() > 0 && st.Size() < 65536 {
+					if scriptBytes, rerr := os.ReadFile(ccResolved); rerr == nil {
+						h.Write(scriptBytes)
+						h.Write([]byte{0})
+					}
+				}
+			}
 			h.Write([]byte(strings.Join(flags, " ") + "\x00"))
+			h.Write([]byte(strings.Join(linkFlags, " ") + "\x00"))
 			h.Write([]byte(src))
 			for _, cs := range cSources {
 				raw, rerr := os.ReadFile(cs)
@@ -725,7 +748,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 				key := hex.EncodeToString(h.Sum(nil))[:24]
 				cachePath = filepath.Join(cacheRoot, key+".bin")
 				if raw, rerr := os.ReadFile(cachePath); rerr == nil && len(raw) > 0 {
-					if werr := os.WriteFile(outBin, raw, 0o755); werr == nil {
+					if werr := writeFileAtomic(outBin, raw, 0o755); werr == nil {
 						return nil
 					}
 				}
@@ -792,13 +815,8 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		}
 	}
 	if cachePath != "" {
-		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {
-			if raw, rerr := os.ReadFile(outBin); rerr == nil {
-				tmpCache := cachePath + fmt.Sprintf(".tmp.%d", os.Getpid())
-				if werr := os.WriteFile(tmpCache, raw, 0o755); werr == nil {
-					_ = os.Rename(tmpCache, cachePath)
-				}
-			}
+		if raw, rerr := os.ReadFile(outBin); rerr == nil && len(raw) > 0 {
+			_ = writeFileAtomic(cachePath, raw, 0o755)
 		}
 	}
 	return nil
@@ -806,6 +824,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 
 var forceAtomicRC bool
 var debugInfoFlag bool
+var devBuildFlag bool
 var noCacheFlag bool
 var targetMetalFlag bool
 

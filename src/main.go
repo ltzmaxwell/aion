@@ -16,9 +16,9 @@ func printUsage(w io.Writer) {
 
 Core commands (SPEC.md):
   check        Type-check, borrow-check, and prove contracts (--report, --emit-cert, --dep-cert, --strict-caps, --json)
-  run          Compile to C11 and execute with zero-GC Perceus RC (--no-proof-opt, --report-elided, --strict-caps)
-  build        Compile to a native executable (-o <out>, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
-  test         Run *_test.ao suites and enforce 0 Perceus RC leaks (-v, --json)
+  run          Compile to C11 and execute with zero-GC Perceus RC (--dev, --no-proof-opt, --report-elided, --strict-caps)
+  build        Compile to a native executable (-o <out>, --dev, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
+  test         Run *_test.ao suites in parallel and enforce 0 Perceus RC leaks (-j N, --release, -v, --json)
   fmt          Format .ao files into canonical style (-w, --check, -d)
   version      Print aionc version, spec, commit, and platform (--json)
   verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --dep-cert)
@@ -31,7 +31,7 @@ Core commands (SPEC.md):
   viper-doctor Check local Viper (native JVM/ViperServer/OS-sandbox/Z3/Docker/Lean 4) readiness
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
-  mod          Module commands: mod init <module> | mod graph <target> | mod verify <target>
+  mod          Module commands: mod init <module> | mod get <mod>@<ref> | mod tidy | mod graph <target> | mod verify <target>
   clean        Remove cached .aion/ build/cert artifacts
 
 Experimental commands & flags (unfrozen / unaudited):
@@ -190,6 +190,18 @@ func main() {
 			reportElidedFlag = true
 		case "-g", "--debug":
 			debugInfoFlag = true
+		case "--dev":
+			devBuildFlag = true
+		case "--release":
+			devBuildFlag = false
+			testReleaseFlag = true
+		case "-j", "--jobs":
+			if i+1 < len(args) {
+				i++
+				if n, err := strconv.Atoi(args[i]); err == nil && n > 0 {
+					testJobsFlag = n
+				}
+			}
 		case "--no-cache":
 			noCacheFlag = true
 		case "--no-auto-certs":
