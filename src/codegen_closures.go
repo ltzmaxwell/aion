@@ -457,9 +457,11 @@ func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
 typedef struct { %s r0; int r1; } %s_RecvRes;
 static %s %s_new(int64_t cap) {
     if (cap <= 0) cap = 1;
+    size_t _buf_sz = aion_checked_mul_size(cap, sizeof(%s), "channel allocation size overflow");
+    aion_mem_track_add((int64_t)_buf_sz);
     %s c = (%s)aion_rc_alloc((int64_t)sizeof(struct %sBody));
     aion_chan_hdr_init(&c->hdr, cap);
-    c->buf = (%s*)aion_xmalloc(aion_checked_mul_size(cap, sizeof(%s), "channel allocation size overflow"));
+    c->buf = (%s*)aion_xmalloc(_buf_sz);
     return c;
 }
 static inline void %s_inc(%s c) { if (c != NULL) aion_rc_inc(c); }
@@ -474,6 +476,7 @@ static void %s_dec(%s c) {
             c->hdr.count--;
         }
         pthread_mutex_unlock(&c->hdr.mu);
+        aion_mem_track_sub((int64_t)((size_t)c->hdr.cap * sizeof(%s)));
         free(c->buf);
         aion_chan_hdr_destroy(&c->hdr);
         aion_rc_free_header(c);
@@ -592,11 +595,12 @@ AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 		cname, ct,
 		ct, cname,
 		cname, cname,
+		ct,
 		cname, cname, cname,
-		ct, ct,
+		ct,
 		cname, cname,
 		cname, cname,
-		ct, dec,
+		ct, dec, ct,
 		cname, cname, ct,
 		ct, inc,
 		cname, cname, ct,

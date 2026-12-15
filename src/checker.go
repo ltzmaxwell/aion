@@ -383,6 +383,41 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		}
 		c.funcs[fn.Name] = fn
 	}
+	for _, sd := range f.Structs {
+		for _, fld := range sd.Fields {
+			if err := c.checkTypeRefContractPurity(fld.Type, "struct field type"); err != nil {
+				return err
+			}
+		}
+		for _, inv := range sd.Invariants {
+			extra := map[string]TypeRef{}
+			if inv.Binder != "" {
+				extra[inv.Binder] = TypeRef{Name: sd.Name}
+			}
+			if err := c.checkContractExprPurity(inv.Expr, "struct invariant", extra); err != nil {
+				return err
+			}
+		}
+	}
+	for _, id := range f.Interfaces {
+		for _, m := range id.Methods {
+			extra := map[string]TypeRef{"result": m.RetType}
+			for _, p := range m.Params {
+				extra[p.Name] = p.Type
+				if err := c.checkTypeRefContractPurity(p.Type, "interface param type"); err != nil {
+					return err
+				}
+			}
+			if err := c.checkTypeRefContractPurity(m.RetType, "interface return type"); err != nil {
+				return err
+			}
+			for _, ct := range m.Contracts {
+				if err := c.checkContractExprPurity(ct.Expr, ct.Kind, extra); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
 			continue
@@ -481,6 +516,15 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			})
 			if found != nil {
 				return found
+			}
+			impExtra := map[string]TypeRef{"result": fn.RetType}
+			for _, p := range fn.Params {
+				impExtra[p.Name] = p.Type
+			}
+			for _, ct := range fn.Contracts {
+				if err := c.checkContractExprPurity(ct.Expr, "imported "+ct.Kind, impExtra); err != nil {
+					return err
+				}
 			}
 			// Under an active sandbox policy, also enforce capability method restrictions on imported packages
 			// so a caller-supplied --dep-cert cannot smuggle denied capability calls past the sandbox.
@@ -623,6 +667,12 @@ func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
 				}
 			case *WhileStmt:
 				walkExpr(s.Cond)
+				for _, inv := range s.Invariants {
+					walkExpr(inv.Expr)
+				}
+				for _, dec := range s.Decreases {
+					walkExpr(dec.Expr)
+				}
 				walkStmts(s.Body)
 			case *RegionStmt:
 				walkStmts(s.Body)
@@ -639,7 +689,15 @@ func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
 	for len(queue) > 0 {
 		fn := queue[0]
 		queue = queue[1:]
+		for _, ct := range fn.Contracts {
+			walkExpr(ct.Expr)
+		}
 		walkStmts(fn.Body)
+	}
+	for _, sd := range f.Structs {
+		for _, inv := range sd.Invariants {
+			walkExpr(inv.Expr)
+		}
 	}
 	return visited
 }
@@ -728,6 +786,12 @@ func collectFnLocalNames(fn *FnDecl) map[string]bool {
 				walkStmts(s.Else)
 			case *WhileStmt:
 				walkExpr(s.Cond)
+				for _, inv := range s.Invariants {
+					walkExpr(inv.Expr)
+				}
+				for _, dec := range s.Decreases {
+					walkExpr(dec.Expr)
+				}
 				walkStmts(s.Body)
 			case *RegionStmt:
 				walkStmts(s.Body)
@@ -903,6 +967,12 @@ func fnHasClosure(stmts []Stmt) bool {
 				}
 			case *WhileStmt:
 				walkExpr(s.Cond)
+				for _, inv := range s.Invariants {
+					walkExpr(inv.Expr)
+				}
+				for _, dec := range s.Decreases {
+					walkExpr(dec.Expr)
+				}
 				walkStmts(s.Body)
 			case *RegionStmt:
 				walkStmts(s.Body)
@@ -1017,6 +1087,25 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	}
 	c.pushBlockDecls(paramDecls)
 	defer c.popBlockDecls()
+	for _, p := range fn.Params {
+		if err := c.checkTypeRefContractPurity(p.Type, "parameter type"); err != nil {
+			return err
+		}
+	}
+	if err := c.checkTypeRefContractPurity(fn.RetType, "return type"); err != nil {
+		return err
+	}
+	for _, rt := range fn.RetTypes {
+		if err := c.checkTypeRefContractPurity(rt, "return type"); err != nil {
+			return err
+		}
+	}
+	retExtra := map[string]TypeRef{"result": fn.RetType}
+	for _, ct := range fn.Contracts {
+		if err := c.checkContractExprPurity(ct.Expr, ct.Kind, retExtra); err != nil {
+			return err
+		}
+	}
 	for _, st := range fn.Body {
 		if err := c.checkStmt(st); err != nil {
 			return err
@@ -1026,6 +1115,211 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return err
 	}
 	return nil
+}
+
+func (c *Checker) checkTypeRefContractPurity(tr TypeRef, where string) *Diagnostic {
+	if tr.ResourceInv != nil {
+		extra := map[string]TypeRef{}
+		if tr.ResourceInv.Binder != "" && tr.DType != "" {
+			extra[tr.ResourceInv.Binder] = TypeRef{Name: tr.DType}
+		}
+		if err := c.checkContractExprPurity(tr.ResourceInv.Expr, where+" invariant", extra); err != nil {
+			return err
+		}
+	}
+	if len(tr.FnContracts) > 0 {
+		extra := map[string]TypeRef{}
+		for i, pn := range tr.FnParamNames {
+			if i < len(tr.FnParams) && pn != "" {
+				extra[pn] = tr.FnParams[i]
+			}
+		}
+		if tr.FnRet != nil {
+			extra["result"] = *tr.FnRet
+		}
+		for _, ct := range tr.FnContracts {
+			if err := c.checkContractExprPurity(ct.Expr, where+" "+ct.Kind, extra); err != nil {
+				return err
+			}
+		}
+	}
+	for _, fp := range tr.FnParams {
+		if err := c.checkTypeRefContractPurity(fp, where); err != nil {
+			return err
+		}
+	}
+	if tr.FnRet != nil {
+		if err := c.checkTypeRefContractPurity(*tr.FnRet, where); err != nil {
+			return err
+		}
+	}
+	for _, inner := range tr.Inner {
+		if inner != nil {
+			if err := c.checkTypeRefContractPurity(*inner, where); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkContractExprPurity ensures specification/contract expressions (`requires`, `ensures`,
+// `invariant`, `decreases`, `proof_assert`) never invoke ambient side-effect builtins,
+// `extern "C"`, capability methods, interface methods, indirect closures, or impure user functions.
+func (c *Checker) checkContractExprPurity(e Expr, where string, extraTypes map[string]TypeRef) *Diagnostic {
+	if e == nil {
+		return nil
+	}
+	var found *Diagnostic
+	deny := func(sp Span, msg string) {
+		if found != nil {
+			return
+		}
+		code := "E106_IMPURE_EFFECT"
+		if activeSandboxPolicy != nil {
+			code = "E108_SANDBOX_CAP_DENIED"
+		} else if c.strictCaps {
+			code = "E107_CAPABILITY_MISSING"
+		}
+		found = &Diagnostic{
+			ErrorCode:     code,
+			File:          c.file,
+			Span:          sp,
+			Message:       fmt.Sprintf("%s contract cannot invoke side-effecting/impure %s", where, msg),
+			SuggestedEdit: "keep contract expressions pure and free of I/O, filesystem, network, clock, or FFI calls",
+		}
+	}
+	lookupVarType := func(name string) (TypeRef, bool) {
+		if c.vars != nil {
+			if vi, ok := c.vars[name]; ok {
+				return vi.ty, true
+			}
+		}
+		if extraTypes != nil {
+			if ty, ok := extraTypes[name]; ok {
+				return ty, true
+			}
+		}
+		return TypeRef{}, false
+	}
+	var walk func(Expr)
+	walk = func(ex Expr) {
+		if ex == nil || found != nil {
+			return
+		}
+		switch x := ex.(type) {
+		case *BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *UnaryExpr:
+			walk(x.X)
+		case *IndexExpr:
+			walk(x.BaseExpr)
+			walk(x.Index)
+			for _, r := range x.Rest {
+				walk(r)
+			}
+		case *FieldExpr:
+			walk(x.X)
+		case *SliceExpr:
+			walk(x.Lo)
+			walk(x.Hi)
+		case *StructLitExpr:
+			for _, fld := range x.Fields {
+				walk(fld.Value)
+			}
+		case *QuantExpr:
+			walk(x.Collection)
+			walk(x.Where)
+			walk(x.Body)
+		case *FnLitExpr:
+			deny(x.Span, "closure literal")
+		case *CallExpr:
+			for _, a := range x.Args {
+				walk(a.Expr)
+			}
+			if found != nil {
+				return
+			}
+			if x.Callee == "old" || x.Callee == "ite" {
+				return
+			}
+			if callee, ok := c.funcs[x.Callee]; ok {
+				if callee.ExternABI != "" {
+					deny(x.Span, fmt.Sprintf("extern %q function %q", callee.ExternABI, callee.Name))
+					return
+				}
+				if d := c.checkPureTransitive(callee); d != nil {
+					deny(x.Span, fmt.Sprintf("function %q (%s)", callee.Name, d.Message))
+					return
+				}
+				return
+			}
+			if dot := strings.IndexByte(x.Callee, '.'); dot > 0 {
+				recv := x.Callee[:dot]
+				meth := x.Callee[dot+1:]
+				if _, isEnum := c.enums[recv]; isEnum {
+					return
+				}
+				if lastDot := strings.LastIndexByte(x.Callee, '.'); lastDot > 0 {
+					if _, isEnum := c.enums[x.Callee[:lastDot]]; isEnum {
+						return
+					}
+				}
+				if rty, ok := lookupVarType(recv); ok {
+					if isCapType(rty.Name) {
+						deny(x.Span, fmt.Sprintf("capability method %s.%s", rty.Name, meth))
+						return
+					}
+					if _, isIface := c.ifaces[rty.Name]; isIface {
+						deny(x.Span, fmt.Sprintf("interface method %s.%s", rty.Name, meth))
+						return
+					}
+					target := rty.Name + "." + meth
+					if rty.Name == "Ref" {
+						target = "Ref_" + rty.DType + "." + meth
+					}
+					mfn, ok2 := c.funcs[target]
+					if !ok2 && rty.Name == "Ref" {
+						mfn, ok2 = c.funcs[rty.DType+"."+meth]
+					}
+					if !ok2 {
+						suffix := "." + target
+						for fnName, cand := range c.funcs {
+							if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
+								mfn = cand
+								ok2 = true
+								break
+							}
+						}
+					}
+					if ok2 {
+						if mfn.ExternABI != "" {
+							deny(x.Span, fmt.Sprintf("extern %q method %s", mfn.ExternABI, target))
+							return
+						}
+						if d := c.checkPureTransitive(mfn); d != nil {
+							deny(x.Span, fmt.Sprintf("method %s (%s)", target, d.Message))
+							return
+						}
+						return
+					}
+				}
+				deny(x.Span, fmt.Sprintf("unresolved/impure call %q", x.Callee))
+				return
+			}
+			if vty, ok := lookupVarType(x.Callee); ok && vty.Name == "Func" {
+				deny(x.Span, fmt.Sprintf("indirect function value %q", x.Callee))
+				return
+			}
+			if isImpureBuiltin(x.Callee) || isAmbientImpureBuiltin(x.Callee) {
+				deny(x.Span, fmt.Sprintf("builtin %q", x.Callee))
+				return
+			}
+		}
+	}
+	walk(e)
+	return found
 }
 
 // checkNoGhostInExpr enforces strict ghost non-interference: non-ghost runtime expressions
@@ -1456,6 +1750,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		caps := c.lastFnCaptures
 		capsCap := c.lastCapturesCap
 		if s.Type != nil {
+			if err := c.checkTypeRefContractPurity(*s.Type, "variable type"); err != nil {
+				return err
+			}
 			if lit, isLit := s.Init.(*IntLitExpr); isLit && lit.Unsigned && s.Type.Name != "u64" {
 				return &Diagnostic{
 					ErrorCode: "E200_TYPE_ERROR",
@@ -1984,6 +2281,16 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err := c.checkNoGhostInExpr(s.Cond, "non-ghost loop condition"); err != nil {
 			return err
 		}
+		for _, inv := range s.Invariants {
+			if err := c.checkContractExprPurity(inv.Expr, "loop invariant", nil); err != nil {
+				return err
+			}
+		}
+		for _, dec := range s.Decreases {
+			if err := c.checkContractExprPurity(dec.Expr, "decreases", nil); err != nil {
+				return err
+			}
+		}
 		if _, err := c.checkExpr(s.Cond); err != nil {
 			return err
 		}
@@ -2303,6 +2610,21 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}, nil
 
 	case *FnLitExpr:
+		flExtra := map[string]TypeRef{"result": ex.RetType}
+		for _, p := range ex.Params {
+			flExtra[p.Name] = p.Type
+			if err := c.checkTypeRefContractPurity(p.Type, "closure parameter type"); err != nil {
+				return TypeRef{}, err
+			}
+		}
+		if err := c.checkTypeRefContractPurity(ex.RetType, "closure return type"); err != nil {
+			return TypeRef{}, err
+		}
+		for _, ct := range ex.Contracts {
+			if err := c.checkContractExprPurity(ct.Expr, "closure "+ct.Kind, flExtra); err != nil {
+				return TypeRef{}, err
+			}
+		}
 		caps := c.collectClosureCaptures(ex, c.vars)
 		ex.Captures = caps
 		capturesCap := false
@@ -3148,6 +3470,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "ed25519_verify", "proof_assert", "unfold", "fold":
+			if ex.Callee == "proof_assert" {
+				for _, a := range ex.Args {
+					if err := c.checkContractExprPurity(a.Expr, "proof_assert", nil); err != nil {
+						return TypeRef{}, err
+					}
+				}
+			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "unchanged", "has", "owns", "reads", "ownsAll", "readsAll":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil

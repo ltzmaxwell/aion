@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,7 +46,6 @@ func (p *SandboxPolicy) clone() *SandboxPolicy {
 		cp.NetAllow = append([]string(nil), p.NetAllow...)
 	}
 	if cp.ForceDirRO {
-		cp.AllowDirRO = true
 		cp.AllowDirRW = false
 	}
 	return &cp
@@ -56,7 +56,6 @@ func (p *SandboxPolicy) validate() error {
 		return fmt.Errorf("nil sandbox policy")
 	}
 	if p.ForceDirRO {
-		p.AllowDirRO = true
 		p.AllowDirRW = false
 	}
 	if (p.AllowDirRO || p.AllowDirRW) && p.DirRoot == "" {
@@ -192,7 +191,6 @@ func (p *SandboxPolicy) applyAllowCaps(csv string) error {
 		}
 	}
 	if p.ForceDirRO {
-		p.AllowDirRO = true
 		p.AllowDirRW = false
 	}
 	return nil
@@ -345,7 +343,7 @@ func (p *SandboxPolicy) cDefines() string {
 	if p.TimeoutMs > 0 {
 		fmt.Fprintf(&b, "#define AION_SANDBOX_TIMEOUT_MS %dLL\n", p.TimeoutMs)
 	}
-	if p.DirRoot != "" {
+	if p.DirRoot != "" && (p.AllowDirRO || p.AllowDirRW) {
 		fmt.Fprintf(&b, "#define AION_SANDBOX_DIR_ROOT %s\n", cEscapeString(p.DirRoot))
 		if p.AllowDirRW {
 			b.WriteString("#define AION_SANDBOX_DIR_RO 0\n")
@@ -416,7 +414,6 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 
 	// Validate policy preconditions
 	if policy.ForceDirRO {
-		policy.AllowDirRO = true
 		policy.AllowDirRW = false
 	}
 	if (policy.AllowDirRO || policy.AllowDirRW) && policy.DirRoot == "" {
@@ -726,6 +723,9 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 		if err != nil {
 			return 1, true, err
 		}
+		if mb > math.MaxInt64/(1024*1024) {
+			return 1, true, fmt.Errorf("--max-mem-mb value %d overflows int64 bytes", mb)
+		}
 		p.MaxMemBytes = mb * 1024 * 1024
 		return 1, true, nil
 	case "--timeout-ms":
@@ -776,6 +776,9 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 		mb, err := parsePosInt("--max-mem-mb", strings.TrimPrefix(arg, "--max-mem-mb="))
 		if err != nil {
 			return 0, true, err
+		}
+		if mb > math.MaxInt64/(1024*1024) {
+			return 0, true, fmt.Errorf("--max-mem-mb value %d overflows int64 bytes", mb)
 		}
 		p.MaxMemBytes = mb * 1024 * 1024
 		return 0, true, nil

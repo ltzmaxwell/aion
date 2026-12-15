@@ -236,13 +236,20 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
 				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash))
 		}
-		if buildCert(c.FileHash, c.Package, c.Deps, c.Obligations).CertHash != c.CertHash {
+		expectedDep := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
+		if c.Prover != proverID || expectedDep.CertHash != c.CertHash || expectedDep.Status != c.Status {
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
-				fmt.Sprintf("certificate of %q fails its own cert_hash", imp.Name))
+				fmt.Sprintf("certificate of %q fails its own cert_hash/status integrity check", imp.Name))
 		}
 		if c.Status != "proven" {
 			return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
 				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status))
+		}
+		for _, ob := range c.Obligations {
+			if ob.Status != "proven" {
+				return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
+					fmt.Sprintf("certificate of %q contains non-proven obligation on %q (%s)", imp.Name, ob.Fn, ob.Status))
+			}
 		}
 		// Reject forged empty/omitted-obligation certs for packages that declare contracts or invariants.
 		if reqFns := depContractedFns(dep); len(reqFns) > 0 {
@@ -890,6 +897,10 @@ func runModInit(modulePath, dir string) int {
 	if strings.TrimSpace(modulePath) == "" {
 		fmt.Fprintln(os.Stderr, "usage: aionc mod init <module_path> [dir]")
 		return 2
+	}
+	if err := validateModPath(strings.TrimSpace(modulePath)); err != nil {
+		fmt.Fprintf(os.Stderr, "aionc mod init: %v\n", err)
+		return 1
 	}
 	if dir == "" {
 		dir = "."
