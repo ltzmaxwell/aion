@@ -349,3 +349,203 @@ func main() i64 { return 0 }
 		}
 	}
 }
+
+func TestProver73ScaledDivAndNonNegShift(t *testing.T) {
+	// 1. Natural basis-point fee formulas & scaled division proven purely by built-in solver (0 Z3).
+	obs := checkMustProveAll(t, "scaled_div_bps", `package main
+
+func fee_bps(amount i64, tier i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    requires tier >= 0 && tier <= 2
+    ensures result >= 0 && result <= amount
+{
+    var fee i64 = 0
+    if tier == 0 {
+        fee = (amount * 25) / 10000
+    } else if tier == 1 {
+        fee = (amount * 10) / 10000
+    } else {
+        fee = (amount * 3) / 10000
+    }
+    return fee
+}
+
+func ceil_bps(amount i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    ensures result >= 0 && result <= amount
+{
+    return (amount * 25 + 9999) / 10000
+}
+
+func scale_floor_lower(amount i64) i64
+    requires amount >= 0 && amount <= 1000000000
+    ensures result >= amount * 2
+{
+    return (amount * 250) / 100
+}
+
+func var_bps_fee(amt i64, bps i64) i64
+    requires amt >= 0 && amt <= 100000000
+    requires bps >= 0 && bps <= 1000
+    ensures result >= 0 && result <= amt
+{
+    return (amt * bps) / 10000
+}
+
+func main() i64 { return fee_bps(10000, 0) }
+`, 4)
+	for _, ob := range obs {
+		if ob.Solver != "builtin" {
+			t.Fatalf("scaled_div_bps: expected built-in solver, got %+v", ob)
+		}
+	}
+
+	// 2. Non-negative right-shift bounds: exact `div(a, 2^s)` for s <= 30, safe opaque bounds for s > 30,
+	//    plus full bounds-check elision for LCG `(rng >> 16) % 63` on a 64-element ledger slice.
+	dir := t.TempDir()
+	shiftSrc := `package main
+
+func lcg_next(state i64) i64
+    ensures result >= 0
+{
+    return wrap_add(wrap_mul(state, 6364136223846793005), 1442695040888963407) & 9223372036854775807
+}
+
+func quarter_exact(x i64) i64
+    requires x >= 0 && x <= 1000000
+    ensures result >= 0 && result * 4 <= x && result <= 250000
+{
+    return x >> 2
+}
+
+func high_half(x i64) i64
+    requires x >= 0
+    ensures result >= 0 && result <= 2147483647
+{
+    return x >> 32
+}
+
+func pick_ledger_pair(balances []i64, seed i64) i64
+    requires len(balances) == 64
+{
+    var rng i64 = lcg_next(seed)
+    var si i64 = (rng >> 16) % 63
+    rng = lcg_next(rng)
+    var di i64 = (rng >> 16) % 63
+    if di == si {
+        di = (di + 1) % 63
+    }
+    return wrap_add(balances[si], balances[di])
+}
+
+func main() i64 { return 0 }
+`
+	shiftPath := filepath.Join(dir, "nonneg_shift.ao")
+	if err := os.WriteFile(shiftPath, []byte(shiftSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u, diag, err := loadUnit(shiftPath, nil)
+	if err != nil || diag != nil {
+		t.Fatalf("nonneg_shift loadUnit: err=%v diag=%+v", err, diag)
+	}
+	sobs, pdiag := proveFile(u.File)
+	if pdiag != nil {
+		t.Fatalf("nonneg_shift proveFile failed: %+v", pdiag)
+	}
+	for _, ob := range sobs {
+		if ob.Status != "proven" {
+			t.Fatalf("nonneg_shift: expected proven, got %+v", ob)
+		}
+	}
+	boundsElided := 0
+	if u.File.Elisions != nil {
+		for _, st := range u.File.Elisions.SafeBounds {
+			if st == elisionProven {
+				boundsElided++
+			}
+		}
+	}
+	if boundsElided < 2 {
+		t.Fatalf("nonneg_shift: expected both balances[si] and balances[di] bounds checks elided, got %d", boundsElided)
+	}
+
+	// 3. Negative soundness: (amount * 10001) / 10000 <= amount and (amount * 25 + 10000) / 10000 <= amount
+	//    MUST NOT be proven (must be refuted with E302).
+	for name, expr := range map[string]string{
+		"over_100pct": "(amount * 10001) / 10000",
+		"ceil_plus_1": "(amount * 25 + 10000) / 10000",
+	} {
+		badSrc := "package main\nfunc f(amount i64) i64\n  requires amount >= 0 && amount <= 1000000\n  ensures result <= amount\n{\n  return " + expr + "\n}\nfunc main() i64 { return 0 }\n"
+		bp := filepath.Join(dir, name+".ao")
+		if err := os.WriteFile(bp, []byte(badSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		bu, bd, be := loadUnit(bp, nil)
+		if be != nil || bd != nil {
+			t.Fatalf("%s loadUnit: err=%v diag=%+v", name, be, bd)
+		}
+		_, pd := proveFile(bu.File)
+		if pd == nil || pd.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
+			t.Fatalf("%s: expected E302_POSTCONDITION_UNPROVEN, got %+v", name, pd)
+		}
+	}
+
+	// 4. Negative soundness (runtime trap check): signed negative right-shift `(-2 >> 1) % 63 == -1`
+	//    MUST NOT elide bounds check and MUST trap OOB at runtime under proof-opt!
+	negShiftSrc := `package main
+
+func read_shifted(buf []i64, raw i64) i64
+    requires len(buf) == 64
+{
+    var idx i64 = (raw >> 1) % 63
+    return buf[idx]
+}
+
+func main() i64 {
+    var xs []i64 = make([]i64, 64)
+    return read_shifted(xs, -2)
+}
+`
+	nsPath := filepath.Join(dir, "neg_shift_trap.ao")
+	if err := os.WriteFile(nsPath, []byte(negShiftSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nu, nd, ne := loadUnit(nsPath, nil)
+	if ne != nil || nd != nil {
+		t.Fatalf("neg_shift_trap loadUnit: err=%v diag=%+v", ne, nd)
+	}
+	if _, pd := proveFile(nu.File); pd != nil {
+		t.Fatalf("neg_shift_trap proveFile: %+v", pd)
+	}
+	if nu.File.Elisions != nil {
+		for _, st := range nu.File.Elisions.SafeBounds {
+			if st == elisionProven {
+				t.Fatalf("SOUNDNESS BUG: buf[(raw >> 1) %% 63] with unconstrained signed raw was falsely elided!")
+			}
+		}
+	}
+	stdout, stderr, exitCode, stats := compileAndRunAion(t, negShiftSrc, false)
+	if stats.BoundsElided != 0 {
+		t.Fatalf("SOUNDNESS BUG: expected 0 bounds elided on unconstrained signed shift, got %+v", stats)
+	}
+	if exitCode == 0 {
+		t.Fatalf("SOUNDNESS BUG: expected OOB trap on buf[(-2 >> 1) %% 63], but exited 0 (stdout=%q stderr=%q)", stdout, stderr)
+	}
+
+	// 5. Dead NIA branch must NOT trigger spurious E301 "divisor (4) is provably 0".
+	checkMustProveAll(t, "dead_nia_branch_no_spurious_divzero", `package main
+
+func dead_branch_mod(y i64) i64
+    ensures result >= 0 && result <= 3
+{
+    var m i64 = y & 4095
+    var s i64 = (m >> 16) % 4
+    if s == 5 {
+        s = (s + 1) % 4
+    }
+    return s
+}
+
+func main() i64 { return dead_branch_mod(123) }
+`, 1)
+}
