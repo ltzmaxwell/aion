@@ -146,6 +146,28 @@ func (pe *ProofElisions) recordInvariant(stmt *WhileStmt, idx int, ok bool) {
 	}
 }
 
+// mergeFrom combines per-function elision records into pe, preserving elisionUnsafe dominance.
+func (pe *ProofElisions) mergeFrom(src *ProofElisions) {
+	if pe == nil || src == nil {
+		return
+	}
+	for k, st := range src.SafeBounds {
+		pe.recordBounds(k, st == elisionProven)
+	}
+	for k, te := range src.SafeArith {
+		pe.recordArith(k, te.ty, te.state == elisionProven)
+	}
+	for k, te := range src.SafeUnaryNeg {
+		pe.recordUnaryNeg(k, te.ty, te.state == elisionProven)
+	}
+	for k, te := range src.SafeDivMod {
+		pe.recordDivMod(k, te.ty, te.state == elisionProven)
+	}
+	for k, st := range src.SafeInvariant {
+		pe.recordInvariant(k.stmt, k.idx, st == elisionProven)
+	}
+}
+
 func (pe *ProofElisions) isBoundsProven(node any) bool {
 	return pe != nil && !noProofOptFlag && pe.SafeBounds[node] == elisionProven
 }

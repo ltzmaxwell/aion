@@ -2045,6 +2045,18 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.block(fn.Body, "    ", "", false)
 	g.emitDefers("    ")
 	g.emitScopeCleanup(&buf, "    ", g.scopes[0])
+	if (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 {
+		g.inEnsures = true
+		g.usePre = false
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
+				ec, et := g.expr(ct.Expr)
+				fmt.Fprintf(&buf, "    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", g.val(ec, et, et), fn.Name, ct.Span.Line)
+			}
+		}
+		g.inEnsures = false
+		g.usePre = false
+	}
 	if g.traceActive {
 		buf.WriteString("    aion_trace_pop();\n")
 	}
