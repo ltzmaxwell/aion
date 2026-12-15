@@ -38,8 +38,6 @@ func verifyViperMustFail(t *testing.T, name, src string) {
 }
 
 func TestBlindW3_ViperOptImplicitPreconditionsAndPostcondOverflow(t *testing.T) {
-	bin := buildTestAionc(t)
-
 	// W3.1a: --viper-opt must NOT elide checks based on unguarded struct invariant,
 	// contracted Func param, or Chan ResourceInv param.
 	structInvSrc := `package main
@@ -50,10 +48,6 @@ func main() i64 {
     return div_by_pos(p)
 }
 `
-	if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, structInvSrc); err == nil || !strings.Contains(out, "division by zero") {
-		t.Fatalf("struct invariant --viper-opt must still trap div0, got err=%v out=%q", err, out)
-	}
-
 	chanInvSrc := `package main
 func read_from_chan(xs []i64, ch Chan[i64] invariant (v) v >= 0 && v < 4) i64
     requires len(xs) == 4
@@ -68,8 +62,47 @@ func main() i64 {
     return read_from_chan(xs, ch)
 }
 `
-	if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, chanInvSrc); err == nil || !strings.Contains(out, "slice index out of bounds") {
-		t.Fatalf("Chan invariant --viper-opt must still trap OOB, got err=%v out=%q", err, out)
+	// Always verify in-process (works even on CI runners without Viper/Docker):
+	// mergeViperElisions must refuse to elide any check for functions carrying
+	// unguarded struct invariants or Chan resource invariants.
+	for _, tc := range []struct {
+		name, src, fnName string
+	}{
+		{"struct_inv", structInvSrc, "div_by_pos"},
+		{"chan_inv", chanInvSrc, "read_from_chan"},
+	} {
+		f, pdiag := parseFile(tc.name+".ao", tc.src)
+		if pdiag != nil {
+			t.Fatalf("%s parse: %s", tc.name, pdiag.Message)
+		}
+		if cdiag := checkFile(f); cdiag != nil {
+			t.Fatalf("%s check: %s", tc.name, cdiag.Message)
+		}
+		em, err := emitViperWithSourceMap(f, ViperEmitOptions{CheckOverflow: true, ForVerify: true})
+		if err != nil {
+			t.Fatalf("%s emitViper: %v", tc.name, err)
+		}
+		info := &ViperInfo{
+			Available:     true,
+			Verdict:       "verified",
+			CheckOverflow: true,
+			Vacuity:       true,
+			VerifiedFns:   []string{tc.fnName},
+		}
+		if merged := mergeViperElisions(f, em, info); merged != 0 {
+			t.Fatalf("%s: mergeViperElisions must refuse elision on unguarded implicit pre, got merged=%d", tc.name, merged)
+		}
+	}
+
+	// End-to-end live Silicon --viper --viper-opt runtime trap verification when native Silicon is available.
+	if hasLiveNativeSilicon() {
+		bin := buildTestAionc(t)
+		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, structInvSrc); err == nil || !strings.Contains(out, "division by zero") {
+			t.Fatalf("struct invariant --viper-opt must still trap div0, got err=%v out=%q", err, out)
+		}
+		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, chanInvSrc); err == nil || !strings.Contains(out, "slice index out of bounds") {
+			t.Fatalf("Chan invariant --viper-opt must still trap OOB, got err=%v out=%q", err, out)
+		}
 	}
 
 	// W3.1b: Overflowing runtime `ensures result + 1 > x` must fail Viper CheckOverflow!
@@ -399,10 +432,10 @@ func main() i64 { return 0 }
 
 	// 2. Lean 4: Int.tdiv/Int.tmod, scoped alpha-renaming, and fixed-width overflow bounds.
 	leanCases := []struct {
-		name      string
-		src       string
-		mustHave  string
-		mustFail  bool
+		name     string
+		src      string
+		mustHave string
+		mustFail bool
 	}{
 		{
 			name: "tdiv_tmod",
