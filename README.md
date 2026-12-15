@@ -52,6 +52,18 @@ func main(os OS) i64 {
 
 ---
 
+## 3-Minute Showcase (No Docker, No JVM Required)
+
+See what Aion actually catches and measures on your own machine in **under 30 seconds** — 4 realistic AI draft bugs rejected with concrete SMT counterexamples & capability/alias errors, a 65/65 proven clearing core with tamper-evident certificates and 0 Perceus RC leaks, and a live 2,000,000-order head-to-head parity benchmark against Go & Rust:
+
+```bash
+make build && make showcase
+```
+
+Full walkthrough, exact counterexamples, honest boundaries, and Red-Team Challenge: **[`docs/SHOWCASE.md`](docs/SHOWCASE.md)**.
+
+---
+
 ## Quick Start
 
 **Prerequisites:** Go 1.22+ and a C11 compiler (`clang`, `cc`, or `gcc`). Optional: `z3` in `PATH` for Tier-2 SMT solving.
@@ -145,9 +157,11 @@ make playground
 
 ## Built with Aion
 
-- **[`aion.land`](https://github.com/ltzmaxwell/aion.land)** *(standalone repo, GNGL + TM2 Apache-2.0)* — Full pure-Aion implementation of the `gno.land` blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland` / `gnoweb` / `gnokey`), maintained in its own repository to conform to upstream `gnolang/gno` licensing.
-- **`packages/nn/` & `packages/llm/`** *(experimental, in this repo)* — Pure-Aion neural network & verifiable transformer training/inference engine (`apps/aion-train`, `apps/aion-serve`, `apps/llm-verify-sim`).
+- **[`aion.land`](https://github.com/ltzmaxwell/aion.land)** *(standalone repo, GNGL + TM2 Apache-2.0)* — Pure-Aion implementation of the `gno.land` blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland` / `gnoweb` / `gnokey`), running live 4-node (`2 Go + 2 Aion`) mixed BFT2 consensus with wire-compatible block/state parity.
+- **[`GnoSight`](https://github.com/ltzmaxwell/gnosight)** *(standalone repo)* — GnoVM static IR X-Ray, on-chain honest formal-proof registry (`aion/cert/v1` & `gnoprove/cert/v2`, auto-downgrading unchecked premises to `PARTIAL`), native `GNOT` commit-reveal counterexample bounties, and an interactive **Aion → Gno Certified Lab** web workbench.
+- **[`GnoCast`](https://github.com/ltzmaxwell/gnocast)** *(standalone repo)* — Native `gno.land` prediction market protocol (128-bit FPMM, UMA-style optimistic bond oracle, React + Adena UI) integrating an optional fail-closed **Aion Verifiable AI Proposer** *(uses Aion's experimental deterministic ML/LLM worker with 28-layer Merkle trace receipts)*.
 - **`apps/aion-http/`** *(in this repo)* — Zero-GC HTTP/1.1 webserver built on `std/http` and request-scoped `region` arenas.
+- **`packages/nn/` & `packages/llm/`** *(experimental, in this repo)* — Pure-Aion neural network & verifiable transformer training/inference engine (`apps/aion-train`, `apps/aion-serve`, `apps/llm-verify-sim`).
 
 ---
 
@@ -155,6 +169,7 @@ make playground
 
 | Guide | Description |
 | :--- | :--- |
+| [`docs/SHOWCASE.md`](docs/SHOWCASE.md) | **3-Minute Reproducible Showcase:** one-command walkthrough (`make showcase`), exact AI bug rejections vs. Go/Rust, live 2M-order comparison, honest boundaries & Red-Team Challenge |
 | [`docs/CASE_STUDY_AI_CLEARING.md`](docs/CASE_STUDY_AI_CLEARING.md) | **Flagship Case Study 1:** AI-authored financial clearing engine — spec boundary, 4 compiler counterexample catches, verified `.cert.json`, and head-to-head Go/Rust comparison |
 | [`docs/CASE_STUDY_CUSTODY_VAULT.md`](docs/CASE_STUDY_CUSTODY_VAULT.md) | **Flagship Case Study 2:** Multi-tenant zero-leak custody vault & AI treasury gateway — unifying ghost/lemma conservation, recursive `Ref[T]` predicates, Liskov interfaces, closures, `Mutex`/`Chan` invariants, `@secret`, Ed25519 offline certs, `--export-smt2` (`z3 unsat`), `--export-lean`, `prove-assist`, and `--viper-opt` |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | Honest, reproducible 4-way cross-language benchmarks (`Aion` vs `Go` vs `Rust` vs `C11`) |
@@ -177,7 +192,7 @@ Aion freezes a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.
 
 | Status | Components |
 | :--- | :--- |
-| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod init|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init|get|tidy|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
 | **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
 | **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
 
