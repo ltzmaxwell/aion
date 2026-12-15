@@ -240,3 +240,31 @@ func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
 	}
 	return g.stmtsNeedTrace(fn.Body)
 }
+
+// takeOwnedTemp transfers ownership of a freshly hoisted statement temporary
+// directly to a destination variable/return slot, eliminating a redundant rcInc+rcDec pair.
+func (g *cgen) takeOwnedTemp(name, ty string) bool {
+	for i := len(g.stmtTemps) - 1; i >= 0; i-- {
+		if g.stmtTemps[i].name == name && g.stmtTemps[i].ty == ty {
+			g.stmtTemps = append(g.stmtTemps[:i], g.stmtTemps[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// isStableLocalRCArg returns true if expr is a plain local identifier of a value-semantic
+// RC type (slice/str/map) whose binding cannot be mutated by a read-only callee.
+func (g *cgen) isStableLocalRCArg(e Expr, pt string) bool {
+	id, ok := e.(*IdentExpr)
+	if !ok {
+		return false
+	}
+	if g.byRefVars[id.Name] || g.projPtrVars[id.Name] || g.mutHandleParams[id.Name] {
+		return false
+	}
+	if _, found := g.lookupOpt(id.Name); !found {
+		return false
+	}
+	return pt == "str" || strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:")
+}
