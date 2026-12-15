@@ -1,0 +1,47 @@
+package main
+
+// Benchmark 02: Allocation-Heavy Binary Tree Build, Traverse & Deterministic Teardown
+// Compares Perceus RC + `region` arena vs Go GC vs Rust Box vs C malloc/free (0 leaks).
+
+type TreeNode struct {
+    val i64
+    left Ref[TreeNode]
+    right Ref[TreeNode]
+}
+
+func make_tree(depth i64, seed i64) Ref[TreeNode] {
+    if depth <= 0 {
+        return new(TreeNode{val: seed, left: nil, right: nil})
+    }
+    l := make_tree(depth - 1, wrap_add(wrap_mul(seed, 3), 1))
+    r := make_tree(depth - 1, wrap_add(wrap_mul(seed, 5), 2))
+    return new(TreeNode{val: seed, left: l, right: r})
+}
+
+func check_tree(n Ref[TreeNode]) i64 {
+    if is_nil(n) {
+        return 0
+    }
+    return wrap_add(n.val, wrap_sub(check_tree(n.left), check_tree(n.right)))
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    var rounds i64 = 300
+    var depth i64 = 11 // 2^12 - 1 = 4095 nodes/tree -> 1,228,500 heap nodes
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        rounds = 15
+        depth = 8
+    }
+    var acc i64 = 0
+    var r i64 = 0
+    for r < rounds {
+        region tree_arena {
+            root := make_tree(depth, r + 1)
+            acc = wrap_add(acc, check_tree(root))
+        }
+        r = r + 1
+    }
+    _ = out.println("CHECKSUM=" + i64_to_str(acc))
+    return 0
+}
