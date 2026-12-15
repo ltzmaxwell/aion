@@ -1,0 +1,175 @@
+name: Nightly Prebuilt Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish/update rolling 'nightly' GitHub prerelease"
+        type: boolean
+        default: true
+  schedule:
+    # Weekly Sunday 04:00 UTC rolling prerelease (never creates a formal v* release tag)
+    - cron: "0 4 * * 0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-unix:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            native_smoke: true
+          - os: ubuntu-latest
+            goos: linux
+            goarch: arm64
+            native_smoke: false
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            native_smoke: true
+          - os: macos-latest
+            goos: darwin
+            goarch: amd64
+            native_smoke: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Build standalone aionc (${{ matrix.goos }}-${{ matrix.goarch }})
+        run: |
+          COMMIT="$(git rev-parse --short=7 HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          VER="$(git describe --tags --always --dirty 2>/dev/null || echo v0.8.0-dev)"
+          STAGE="/tmp/aion-stage-${{ matrix.goos }}-${{ matrix.goarch }}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/bin"
+          CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+            go build -C src -trimpath \
+            -ldflags "-s -w -X main.aionVersion=${VER} -X main.aionGitCommit=${COMMIT} -X main.aionBuildDate=${DATE}" \
+            -o "$STAGE/bin/aionc" .
+          cp -R src/stdlib "$STAGE/stdlib"
+          cp LICENSE NOTICE README.md "$STAGE/"
+          mkdir -p dist
+          ASSET="aion-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz"
+          tar -czf "dist/${ASSET}" -C "$STAGE" .
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${ASSET}" > "SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}.txt")
+          else
+            (cd dist && shasum -a 256 "${ASSET}" > "SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}.txt")
+          fi
+
+      - name: Smoke-test scripts/install.sh + aionc init + stdlib outside repo
+        if: ${{ matrix.native_smoke }}
+        run: |
+          cp "dist/SHA256SUMS-${{ matrix.goos }}-${{ matrix.goarch }}.txt" dist/SHA256SUMS.txt
+          TEST_HOME="$(mktemp -d)"
+          AION_LOCAL_DIR="$PWD/dist" AION_INSTALL_DIR="$TEST_HOME/.aion" AION_BIN_DIR="$TEST_HOME/bin" \
+            sh scripts/install.sh
+          export PATH="$TEST_HOME/bin:$PATH"
+          WORK="$(mktemp -d)"
+          (
+            cd "$WORK"
+            aionc init demo-app
+            cd demo-app
+            aionc fmt --check .
+            aionc check --strict-caps --report ./core
+            aionc test --strict-caps ./core
+            aionc run --dev main.ao
+            aionc mcp-sandbox --dir-ro . --dev --print-config >/dev/null
+          )
+          rm -f dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Build standalone aionc.exe (windows-amd64)
+        shell: pwsh
+        run: |
+          $commit = (git rev-parse --short=7 HEAD).Trim()
+          $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $ver = (git describe --tags --always --dirty).Trim()
+          $stage = Join-Path $env:TEMP "aion-stage-windows-amd64"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin") | Out-Null
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -C src -trimpath `
+            -ldflags "-s -w -X main.aionVersion=$ver -X main.aionGitCommit=$commit -X main.aionBuildDate=$date" `
+            -o (Join-Path $stage "bin\aionc.exe") .
+          Copy-Item -Recurse src\stdlib (Join-Path $stage "stdlib")
+          Copy-Item LICENSE, NOTICE, README.md $stage
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $asset = "aion-windows-amd64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\$asset" -Force
+          $hash = (Get-FileHash "dist\$asset" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $asset" | Out-File -Encoding ascii "dist\SHA256SUMS-windows-amd64.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-amd64
+          path: dist/
+
+  publish-nightly:
+    needs: [build-unix, build-windows]
+    if: ${{ github.event_name == 'schedule' || inputs.publish_release != false }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: dist-*
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS.txt & update rolling nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd artifacts
+          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          ls -la
+          cat SHA256SUMS.txt
+          COMMIT="$(git rev-parse --short=7 HEAD)"
+          NOTES="Rolling prebuilt \`aionc\` nightly binaries + full 51-package \`stdlib/\` from \`main\` (\`${COMMIT}\`, \`v0.8.0-dev\`).
+
+          Install on macOS / Linux (verifies \`SHA256SUMS.txt\` automatically):
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/ltzmaxwell/aion/main/scripts/install.sh | sh
+          \`\`\`"
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly --clobber aion-* SHA256SUMS.txt
+            gh release edit nightly --prerelease --latest=false --notes "$NOTES"
+          else
+            gh release create nightly aion-* SHA256SUMS.txt \
+              --prerelease --latest=false \
+              --title "Aion Nightly (v0.8.0-dev)" \
+              --notes "$NOTES"
+          fi

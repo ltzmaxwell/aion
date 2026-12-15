@@ -34,6 +34,7 @@ Core commands (SPEC.md):
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
   mod          Module commands: mod init <module> | mod get <mod>@<ref> | mod tidy | mod graph <target> | mod verify [--viper] [--pubkey <pub>] [--offline] <target>
+  init         Scaffold a new verified Aion project (aion.mod, core contract, tests, CI, MCP hint)
   clean        Remove cached .aion/ build/cert artifacts
 
 Experimental commands & flags (unfrozen / unaudited):
@@ -62,6 +63,9 @@ func main() {
 	}
 	if cmd == "fmt" {
 		os.Exit(runFmtCLI(os.Args[2:]))
+	}
+	if cmd == "init" {
+		os.Exit(runInitCLI(os.Args[2:]))
 	}
 	if cmd == "lsp" {
 		os.Exit(runLSPServer())
