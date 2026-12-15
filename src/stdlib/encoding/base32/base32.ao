@@ -34,7 +34,9 @@ func encode_opts(src []u8, pad bool) str {
     var out []u8 = make([]u8, 0)
     var n i64 = len(src)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0
+    {
         var rem i64 = n - i
         var b0 i64 = i64(src[i])
         var b1 i64 = 0
@@ -60,28 +62,32 @@ func encode_opts(src []u8, pad bool) str {
         if rem >= 2 {
             push(mut out, val_to_b32(c2))
             push(mut out, val_to_b32(c3))
-        } else if pad {
+        } else if pad{
             push(mut out, u8(61))
             push(mut out, u8(61))
         }
         if rem >= 3 {
             push(mut out, val_to_b32(c4))
-        } else if pad {
+        } else if pad{
             push(mut out, u8(61))
         }
         if rem >= 4 {
             push(mut out, val_to_b32(c5))
             push(mut out, val_to_b32(c6))
-        } else if pad {
+        } else if pad{
             push(mut out, u8(61))
             push(mut out, u8(61))
         }
         if rem >= 5 {
             push(mut out, val_to_b32(c7))
-        } else if pad {
+        } else if pad{
             push(mut out, u8(61))
         }
-        i = i + 5
+        if rem > 5 {
+            i = i + 5
+        } else {
+            i = n
+        }
     }
     return bytes_to_str(out)
 }
@@ -99,7 +105,9 @@ func decode(s str) ([]u8, bool) {
     var clean []i64 = make([]i64, 0)
     var i i64 = 0
     var n i64 = len(s)
-    for i < n {
+    for i < n
+        invariant i >= 0
+    {
         var b i64 = str_byte(s, i)
         if b == 61 { // '=' padding
             break
@@ -116,12 +124,17 @@ func decode(s str) ([]u8, bool) {
         i++
     }
     // Verify remaining chars are only '=' or whitespace
-    for i < n {
+    for i < n
+        invariant i >= 0
+    {
         var b i64 = str_byte(s, i)
         if b != 61 && b != 10 && b != 13 && b != 32 {
             return make([]u8, 0), false
         }
         i++
+    }
+    if len(clean) >= 9223372036854775807 {
+        return make([]u8, 0), false
     }
     var m i64 = len(clean)
     var rem_mod i64 = m % 8
@@ -131,7 +144,10 @@ func decode(s str) ([]u8, bool) {
     var buf i64 = 0
     var bits i64 = 0
     i = 0
-    for i < m {
+    for i < m
+        invariant i >= 0
+        invariant bits >= 0 && bits < 8
+    {
         buf = (buf << 5) | clean[i]
         bits = bits + 5
         if bits >= 8 {

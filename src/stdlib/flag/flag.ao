@@ -6,25 +6,25 @@ import "std/errors"
 // `args []str` slice (no global `os.Args` ambient state, 0 Perceus RC leaks).
 
 const (
-    FLAG_STR  = 0
-    FLAG_INT  = 1
+    FLAG_STR = 0
+    FLAG_INT = 1
     FLAG_BOOL = 2
 )
 
 type FlagDef struct {
-    name  str
-    kind  i64
+    name str
+    kind i64
     usage str
 }
 
 type FlagSet struct {
-    prog      str
-    defs      []FlagDef
-    kinds     Map[str, i64]
-    str_vals  Map[str, str]
-    int_vals  Map[str, i64]
+    prog str
+    defs []FlagDef
+    kinds Map[str, i64]
+    str_vals Map[str, str]
+    int_vals Map[str, i64]
     bool_vals Map[str, i64]
-    pos_args  []str
+    pos_args []str
 }
 
 func valid_flag_kind(k i64) bool
@@ -87,12 +87,18 @@ func parse_i64_strict(s str) (i64, bool) {
         return 0, false
     }
     var acc i64 = 0
-    for i < n {
+    for i < n
+        invariant acc >= 0
+    {
         var b i64 = str_byte(s, i)
         if b < 48 || b > 57 {
             return 0, false
         }
-        acc = acc * 10 + (b - 48)
+        var digit i64 = b - 48
+        if acc > 922337203685477580 || (acc == 922337203685477580 && digit > 7) {
+            return 0, false
+        }
+        acc = acc * 10 + digit
         i++
     }
     if neg {
@@ -219,7 +225,7 @@ func (fs FlagSet) usage_text() str {
         var tname str = "str"
         if d.kind == FLAG_INT {
             tname = "i64"
-        } else if d.kind == FLAG_BOOL {
+        } else if d.kind == FLAG_BOOL{
             tname = "bool"
         }
         out = out + "  --" + d.name + " " + tname + "\t" + d.usage + "\n"

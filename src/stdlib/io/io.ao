@@ -10,11 +10,11 @@ const DEFAULT_CHUNK_SIZE = 4096
 
 type ReadResult struct {
     data []u8
-    err  Error
+    err Error
 }
 
 type WriteResult struct {
-    n   i64
+    n i64
     err Error
 }
 
@@ -56,7 +56,7 @@ func remaining_after(avail i64, take i64) i64
 
 // StringReader implements Reader over an immutable UTF-8 string.
 type StringReader struct {
-    s   str
+    s str
     pos i64
 }
 
@@ -66,7 +66,7 @@ func new_string_reader(s str) Ref[StringReader] {
 
 func (r mut StringReader) read(max_bytes i64) ReadResult {
     var total i64 = len(r.s)
-    if r.pos >= total {
+    if r.pos < 0 || r.pos >= total {
         return ReadResult{data: make([]u8, 0), err: errors.eof()}
     }
     if max_bytes <= 0 {
@@ -83,16 +83,15 @@ func (r mut StringReader) read(max_bytes i64) ReadResult {
 }
 
 func (r StringReader) remaining() i64 {
-    var rem i64 = len(r.s) - r.pos
-    if rem < 0 {
+    if r.pos < 0 || r.pos >= len(r.s) {
         return 0
     }
-    return rem
+    return len(r.s) - r.pos
 }
 
 // LimitReader reads from inner but stops with EOF after `remaining` bytes.
 type LimitReader struct {
-    inner     Reader
+    inner Reader
     remaining i64
 }
 
@@ -133,7 +132,11 @@ func new_discard() Ref[DiscardWriter] {
 
 func (d mut DiscardWriter) write(data []u8) WriteResult {
     var n i64 = len(data)
-    d.total = d.total + n
+    if d.total <= 9223372036854775807 - n {
+        d.total = d.total + n
+    } else {
+        d.total = 9223372036854775807
+    }
     return WriteResult{n: n, err: errors.ok()}
 }
 
@@ -191,10 +194,12 @@ func read_all(r Reader) ([]u8, Error) {
     var out []u8 = make([]u8, 0)
     for true {
         res := r.read(DEFAULT_CHUNK_SIZE)
-        var i i64 = 0
-        for i < len(res.data) {
-            push(mut out, res.data[i])
-            i++
+        if len(res.data) <= 9223372036854775807 {
+            var i i64 = 0
+            for i < len(res.data) {
+                push(mut out, res.data[i])
+                i++
+            }
         }
         if errors.is_eof(res.err) {
             return out, errors.ok()
@@ -216,7 +221,11 @@ func copy(dst Writer, src Reader) (i64, Error) {
         res := src.read(DEFAULT_CHUNK_SIZE)
         if len(res.data) > 0 {
             wr := dst.write(res.data)
-            written = written + wr.n
+            if wr.n > 0 && written <= 9223372036854775807 - wr.n {
+                written = written + wr.n
+            } else if wr.n > 0 {
+                written = 9223372036854775807
+            }
             if errors.is_err(wr.err) {
                 return written, wr.err
             }

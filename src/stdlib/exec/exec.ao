@@ -7,16 +7,16 @@ import "std/errors"
 // (never invokes `/bin/sh` -> zero shell injection, 0 Perceus RC leaks).
 
 type Command struct {
-    prog       str
-    argv       []str
+    prog str
+    argv []str
     stdin_data str
-    has_stdin  bool
+    has_stdin bool
 }
 
 type CmdResult struct {
     exit_code i64
-    stdout    str
-    stderr    str
+    stdout str
+    stderr str
 }
 
 func is_valid_prog(prog str) bool
@@ -37,10 +37,10 @@ func is_valid_prog(prog str) bool
 
 func cmd(prog str) Command {
     return Command{
-        prog:       prog,
-        argv:       make([]str, 0),
+        prog: prog,
+        argv: make([]str, 0),
         stdin_data: "",
-        has_stdin:  false,
+        has_stdin: false,
     }
 }
 
@@ -102,6 +102,9 @@ func (c Command) run_in(ex Exec, dir Dir) (CmdResult, Error) {
 func run_output(ex Exec, prog str, argv []str) (str, Error) {
     var c Command = cmd(prog)
     c.args(argv)
+    if len(c.prog) > 9223372036854775807 {
+        return "", errors.invalid("invalid command program")
+    }
     res, err := c.run(ex)
     if errors.is_err(err) {
         return "", err

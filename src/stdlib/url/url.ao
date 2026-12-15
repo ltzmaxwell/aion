@@ -6,13 +6,13 @@ import "std/errors"
 // and deterministic sorted-key query encoding (0 Perceus RC leaks).
 
 type URL struct {
-    scheme    str
-    user      str
-    host      str
-    port      str
-    path      str
+    scheme str
+    user str
+    host str
+    port str
+    path str
     raw_query str
-    fragment  str
+    fragment str
 }
 
 func hex_val(b i64) i64
@@ -114,7 +114,7 @@ func unescape_mode(s str, is_query bool) (str, Error) {
     for i < n {
         var b i64 = str_byte(s, i)
         if b == 37 {
-            if i + 2 >= n {
+            if n - i <= 2 {
                 return "", errors.invalid("invalid percent-encoding")
             }
             hi := hex_val(str_byte(s, i + 1))
@@ -197,7 +197,12 @@ func encode_query(m Map[str, str]) str {
             out = out + "&"
         }
         k := ks[i]
-        out = out + query_escape(k) + "=" + query_escape(map_get(m, k))
+        v := map_get(m, k)
+        if len(v) <= 9223372036854775807 {
+            out = out + query_escape(k) + "=" + query_escape(v)
+        } else {
+            out = out + query_escape(k) + "=" + v
+        }
         i++
     }
     return out
@@ -213,7 +218,7 @@ func split_host_port(hostport str) (str, str) {
         var close i64 = str_find(hostport, "]")
         if close > 0 {
             var h str = str_slice(hostport, 1, close)
-            if close + 2 <= n && str_byte(hostport, close + 1) == 58 {
+            if close <= n - 2 && str_byte(hostport, close + 1) == 58 {
                 return h, str_slice(hostport, close + 2, n)
             }
             return h, ""

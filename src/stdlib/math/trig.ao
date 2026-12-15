@@ -6,7 +6,7 @@ package math
 
 const (
     HALF_PI = 1.57079632679489661923
-    SQRT3   = 1.73205080756887729353
+    SQRT3 = 1.73205080756887729353
 )
 
 func is_finite(x f64) bool {
@@ -100,7 +100,9 @@ func atan(x f64) f64 {
     var term f64 = a
     var sum f64 = a
     var k i64 = 1
-    for k <= 13 {
+    for k <= 13
+        invariant k >= 1
+    {
         term = -term * a2
         sum = sum + term / f64(2 * k + 1)
         k++

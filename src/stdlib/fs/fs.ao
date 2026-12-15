@@ -43,7 +43,7 @@ func path_depth_nonneg(rel str) i64
         invariant i >= 0
         invariant d >= 0
     {
-        if str_byte(rel, i) == 47 {
+        if str_byte(rel, i) == 47 && d < 9223372036854775807 {
             d = d + 1
         }
         i++
@@ -101,9 +101,9 @@ func write_bytes(d Dir, rel str, data []u8) Error {
 }
 
 type FileInfo struct {
-    name     str
-    size     i64
-    is_dir   bool
+    name str
+    size i64
+    is_dir bool
     mtime_ms i64
 }
 
@@ -118,9 +118,9 @@ func stat(d Dir, rel str) (FileInfo, Error) {
     var sz i64 = d.file_size(rel)
     var mt i64 = d.stat_mtime_ms(rel)
     return FileInfo{
-        name:     path.base(rel),
-        size:     sz,
-        is_dir:   isd != 0,
+        name: path.base(rel),
+        size: sz,
+        is_dir: isd != 0,
         mtime_ms: mt,
     }, errors.ok()
 }
@@ -199,7 +199,7 @@ func walk_dir_rec(d Dir, prefix str, depth i64, mut out []str) {
             push(mut out, full)
             // Attempt descending if entry is a sub-directory (empty list if regular file)
             sub_entries := d.list_dir(name)
-            if len(sub_entries) > 0 {
+            if len(sub_entries) > 0 && len(full) <= 9223372036854775807 && len(out) <= 9223372036854775807 {
                 sd := d.sub(name)
                 walk_dir_rec(sd, full, depth + 1, mut out)
             }

@@ -13,9 +13,18 @@ fi
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aion_custody_vault.XXXXXX")"
 trap 'rm -rf "$TMP_DIR" "$CS_DIR/v2_proven_core/.aion"' EXIT
 
+DOCTOR_OUT="$("$AIONC" viper-doctor 2>/dev/null || true)"
 HAS_VIPER=0
-if "$AIONC" viper-doctor 2>/dev/null | grep -q "Summary: READY (zero-Docker native"; then
+if echo "$DOCTOR_OUT" | grep -q "Summary: READY (zero-Docker native"; then
     HAS_VIPER=1
+fi
+HAS_CARBON=0
+if echo "$DOCTOR_OUT" | grep -q "\[OK\].*Native Boogie (Carbon)"; then
+    HAS_CARBON=1
+fi
+HAS_LEAN=0
+if echo "$DOCTOR_OUT" | grep -q "\[OK\].*Lean 4 (companion)"; then
+    HAS_LEAN=1
 fi
 
 echo "=== [1/8] Canonical formatting check (aionc fmt --check) ==="
@@ -97,8 +106,14 @@ PY
 
     for pkg in ledger audit policy vault; do
         CERT="$TMP_DIR/${pkg}.cert.json"
-        REPORT="$("$AIONC" check --strict-caps --viper --report --emit-cert "$CERT" --sign-cert "$TMP_DIR/custody_org.key" "$CS_DIR/v2_proven_core/$pkg")"
-        echo "  [SILICON] $pkg: $REPORT"
+        if [ "$HAS_CARBON" -eq 1 ]; then
+            REPORT="$("$AIONC" check --strict-caps --viper --viper-backend both --report --emit-cert "$CERT" --sign-cert "$TMP_DIR/custody_org.key" "$CS_DIR/v2_proven_core/$pkg")"
+            echo "  [SILICON+CARBON] $pkg: $REPORT"
+            echo "$REPORT" | grep -q "viper_backend=silicon+carbon"
+        else
+            REPORT="$("$AIONC" check --strict-caps --viper --report --emit-cert "$CERT" --sign-cert "$TMP_DIR/custody_org.key" "$CS_DIR/v2_proven_core/$pkg")"
+            echo "  [SILICON] $pkg: $REPORT"
+        fi
         echo "$REPORT" | grep -q "status=proven"
         echo "$REPORT" | grep -q "unknown=0"
         echo "$REPORT" | grep -q "overflow=true"
@@ -168,12 +183,17 @@ else
     echo "=== [3-4/8] SKIP native Viper steps (install Viper via 'aionc viper-setup') ==="
 fi
 
-echo "=== [5/8] Independent proof export (--export-smt2 stock z3 unsat + --export-lean) ==="
-"$AIONC" check --export-smt2 "$TMP_DIR/smt2" --export-lean "$TMP_DIR/CustodyPolicy.lean" "$CS_DIR/v2_proven_core/policy" >/dev/null
-python3 - "$TMP_DIR/smt2" "$TMP_DIR/CustodyPolicy.lean" <<'PY'
+echo "=== [5/8] Independent proof export (--export-smt2 stock z3 unsat + --export-lean zero-sorry kernel) ==="
+if [ "$HAS_LEAN" -eq 1 ]; then
+    LEAN_OUT="$("$AIONC" check --export-smt2 "$TMP_DIR/smt2" --export-lean "$TMP_DIR/CustodyPolicy.lean" --verify-lean "$CS_DIR/v2_proven_core/policy")"
+    echo "  $LEAN_OUT"
+else
+    "$AIONC" check --export-smt2 "$TMP_DIR/smt2" --export-lean "$TMP_DIR/CustodyPolicy.lean" "$CS_DIR/v2_proven_core/policy" >/dev/null
+fi
+python3 - "$TMP_DIR/smt2" "$TMP_DIR/CustodyPolicy.lean" "$HAS_LEAN" <<'PY'
 import glob, json, os, shutil, subprocess, sys
 
-smt_dir, lean_path = sys.argv[1], sys.argv[2]
+smt_dir, lean_path, has_lean = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 smt_files = sorted(glob.glob(os.path.join(smt_dir, "*.smt2")))
 assert len(smt_files) >= 2, f"expected >=2 exported .smt2 files, got {smt_files}"
 
@@ -187,12 +207,17 @@ else:
     print(f"  PASS exported {len(smt_files)} .smt2 files (stock z3 not on PATH)")
 
 lean_text = open(lean_path).read()
-for want in ("theorem clamp_withdrawal_spec", "theorem net_after_fee_spec"):
+for want in ("def clamp_withdrawal", "theorem clamp_withdrawal_spec", "def net_after_fee", "theorem net_after_fee_spec", "theorem InstitutionalPolicy_fee_spec"):
     assert want in lean_text, f"Lean export missing {want}"
 manifest_path = os.path.splitext(lean_path)[0] + ".lean-manifest.json"
 manifest = json.load(open(manifest_path))
-assert len(manifest.get("premises", [])) >= 2, f"expected >=2 Lean premises, got {manifest}"
-print(f"  PASS Lean 4 export: {os.path.basename(lean_path)} ({len(manifest['premises'])} premises in manifest)")
+assert manifest.get("proved_count", 0) >= 3, f"expected >=3 zero-sorry proved Lean theorems, got {manifest}"
+if has_lean:
+    assert "sorry" not in lean_text, f"unexpected `sorry` in kernel-verified Lean output:\n{lean_text}"
+    assert manifest.get("sorry_count", 0) == 0, f"expected sorry_count=0 under --verify-lean, got {manifest}"
+    print(f"  PASS Lean 4 kernel (0 sorry): {os.path.basename(lean_path)} ({manifest['proved_count']} proved_no_sorry, {manifest.get('skipped_count', 0)} skipped -> Viper)")
+else:
+    print(f"  PASS Lean 4 export: {os.path.basename(lean_path)} ({manifest['proved_count']} proved_no_sorry in manifest)")
 PY
 
 echo "=== [6/8] Ghost 0-byte C11 erasure verification (ledger) ==="

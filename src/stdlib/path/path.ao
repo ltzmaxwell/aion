@@ -43,23 +43,27 @@ func clean(p str) str {
             continue
         }
         if seg == ".." {
-            var m i64 = len(parts)
-            if m > 0 && parts[m - 1] != ".." {
-                var next []str = make([]str, 0)
-                var j i64 = 0
-                for j < m - 1 {
-                    push(mut next, parts[j])
-                    j++
+            if len(parts) > 0 && len(parts) <= 9223372036854775807 {
+                var m i64 = len(parts)
+                if parts[m - 1] != ".." {
+                    var next []str = make([]str, 0)
+                    var j i64 = 0
+                    for j < m - 1 {
+                        push(mut next, parts[j])
+                        j++
+                    }
+                    parts = next
+                } else if !rooted{
+                    push(mut parts, "..")
                 }
-                parts = next
-            } else if !rooted {
+            } else if !rooted{
                 push(mut parts, "..")
             }
             continue
         }
         push(mut parts, seg)
     }
-    if len(parts) == 0 {
+    if len(parts) == 0 || len(parts) > 9223372036854775807 {
         if rooted {
             return "/"
         }
@@ -98,7 +102,10 @@ func join(elems []str) str {
     if !has_any {
         return ""
     }
-    return clean(raw)
+    if len(raw) <= 9223372036854775807 {
+        return clean(raw)
+    }
+    return raw
 }
 
 func join2(a str, b str) str {
@@ -118,10 +125,12 @@ func join3(a str, b str, c str) str {
 
 func last_slash(p str) i64
     ensures result >= -1
+    ensures result < len(p)
 {
     var i i64 = len(p) - 1
     for i >= 0
         invariant i >= -1
+        invariant i < len(p)
     {
         if is_slash(str_byte(p, i)) {
             return i
@@ -143,7 +152,10 @@ func split(p str) (str, str) {
 
 func dir(p str) str {
     d, _ := split(p)
-    return clean(d)
+    if len(d) <= 9223372036854775807 {
+        return clean(d)
+    }
+    return d
 }
 
 func base(p str) str {
@@ -180,6 +192,9 @@ func ext(p str) str {
 
 func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
     var n i64 = len(pat)
+    if pi < 0 || pi >= n {
+        return false, 0, errors.invalid("syntax error in pattern")
+    }
     var i i64 = pi + 1
     if i >= n {
         return false, i, errors.invalid("syntax error in pattern")
@@ -191,7 +206,9 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
     }
     var matched bool = false
     var nrange i64 = 0
-    for true {
+    for true
+        invariant i >= 0
+    {
         if i >= n {
             return false, i, errors.invalid("syntax error in pattern")
         }
@@ -233,26 +250,38 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
         if ch >= lo && ch <= hi {
             matched = true
         }
-        nrange++
+        if nrange < 9223372036854775807 {
+            nrange++
+        }
     }
     return false, i, errors.invalid("syntax error in pattern")
 }
 
 func match_rec(pat str, pi i64, name str, ni i64) (bool, Error) {
+    if pi < 0 || ni < 0 {
+        return false, errors.invalid("invalid match offset")
+    }
     var pn i64 = len(pat)
     var nn i64 = len(name)
     var p i64 = pi
     var s i64 = ni
-    for p < pn {
+    for p < pn
+        invariant p >= 0
+        invariant s >= 0
+    {
         var pc i64 = str_byte(pat, p)
         if pc == 42 {
             // Collapse consecutive '*'
-            for p < pn && str_byte(pat, p) == 42 {
+            for p < pn && str_byte(pat, p) == 42
+                invariant p >= 0
+            {
                 p++
             }
             // '*' matches any sequence of non-'/' characters
             var try_s i64 = s
-            for true {
+            for true
+                invariant try_s >= 0
+            {
                 ok, err := match_rec(pat, p, name, try_s)
                 if errors.is_err(err) {
                     return false, err
@@ -288,7 +317,7 @@ func match_rec(pat str, pi i64, name str, ni i64) (bool, Error) {
             if errors.is_err(cerr) {
                 return false, cerr
             }
-            if !ok {
+            if !ok || next_p < 0 {
                 return false, errors.ok()
             }
             p = next_p
@@ -311,6 +340,6 @@ func match_rec(pat str, pi i64, name str, ni i64) (bool, Error) {
     return s == nn, errors.ok()
 }
 
-func match(pattern str, name str) (bool, Error) {
+func match (pattern str, name str) (bool, Error) {
     return match_rec(pattern, 0, name, 0)
 }

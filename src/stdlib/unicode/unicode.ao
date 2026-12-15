@@ -162,9 +162,14 @@ func to_lower_utf8(s str) str {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     var n i64 = len(raw)
-    for i < n {
+    for i < n
+        invariant i >= 0
+    {
         r, w := utf8.decode_rune_at(raw, i)
         if w <= 0 {
+            break
+        }
+        if w > n - i {
             break
         }
         _ = utf8.append_rune(mut out, to_lower_rune(r))
@@ -178,9 +183,14 @@ func to_upper_utf8(s str) str {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     var n i64 = len(raw)
-    for i < n {
+    for i < n
+        invariant i >= 0
+    {
         r, w := utf8.decode_rune_at(raw, i)
         if w <= 0 {
+            break
+        }
+        if w > n - i {
             break
         }
         _ = utf8.append_rune(mut out, to_upper_rune(r))
@@ -193,24 +203,39 @@ func trim_space_utf8(s str) str {
     raw := str_to_bytes(s)
     var n i64 = len(raw)
     var lo i64 = 0
-    for lo < n {
+    for lo < n
+        invariant lo >= 0
+    {
         r, w := utf8.decode_rune_at(raw, lo)
-        if w <= 0 || !is_space(r) {
+        if w <= 0 {
+            break
+        }
+        if w > n - lo || !is_space(r) {
             break
         }
         lo = lo + w
     }
     var hi i64 = n
-    for hi > lo {
+    for hi > lo
+        invariant hi <= n
+    {
         // Slice prefix [lo..hi] to check last rune
         var pre []u8 = make([]u8, 0)
         var j i64 = lo
-        for j < hi {
+        for j < hi
+            invariant j >= 0
+        {
             push(mut pre, raw[j])
             j++
         }
+        if len(pre) > 9223372036854775807 {
+            break
+        }
         r, w := utf8.decode_last_rune(pre)
-        if w <= 0 || !is_space(r) {
+        if w <= 0 {
+            break
+        }
+        if w > hi - lo || !is_space(r) {
             break
         }
         hi = hi - w
@@ -223,10 +248,17 @@ func fields_utf8(s str) []str {
     var n i64 = len(raw)
     var out []str = make([]str, 0)
     var i i64 = 0
-    for i < n {
-        for i < n {
+    for i < n
+        invariant i >= 0
+    {
+        for i < n
+            invariant i >= 0
+        {
             r, w := utf8.decode_rune_at(raw, i)
-            if w <= 0 || !is_space(r) {
+            if w <= 0 {
+                break
+            }
+            if w > n - i || !is_space(r) {
                 break
             }
             i = i + w
@@ -235,9 +267,14 @@ func fields_utf8(s str) []str {
             break
         }
         var start i64 = i
-        for i < n {
+        for i < n
+            invariant i >= 0
+        {
             r, w := utf8.decode_rune_at(raw, i)
-            if w <= 0 || is_space(r) {
+            if w <= 0 {
+                break
+            }
+            if w > n - i || is_space(r) {
                 break
             }
             i = i + w

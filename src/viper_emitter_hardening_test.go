@@ -144,3 +144,73 @@ func push_link(v i64, sink prev Ref[Link]) Ref[Link]
 		t.Fatalf("recursive Ref[T] failed with AutoFold=false: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, emitted.Source)
 	}
 }
+
+// Phase 21 Gate: verifies persistent immutable Ref[T] shared-subtree rotations (wildcard perms),
+// loop str inU8 preservation, Map[str,i64] keys inU8/len bounds, and u64 shift-1<<63 wrap safety.
+func TestViperPhase21PersistentRefAndWrapAxioms(t *testing.T) {
+	src := `package p21_hardening
+
+type TreeNode struct {
+    key   str
+    val   i64
+    left  Ref[TreeNode]
+    right Ref[TreeNode]
+}
+
+func make_tree(k str, v i64, l Ref[TreeNode], r Ref[TreeNode]) Ref[TreeNode] {
+    return new(TreeNode{key: k, val: v, left: l, right: r})
+}
+
+func rotate_right(y Ref[TreeNode]) Ref[TreeNode] {
+    if is_nil(y) {
+        return y
+    }
+    x := y.left
+    if is_nil(x) {
+        return y
+    }
+    ny := make_tree(y.key, y.val, x.right, y.right)
+    return make_tree(x.key, x.val, x.left, ny)
+}
+
+func join_repeated(s str, n i64) str
+    requires n >= 0 && n <= 16
+{
+    var out str = ""
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        out = out + s
+        i = i + 1
+    }
+    return out
+}
+
+func u64_mag_mask(x u64) u64 {
+    var sign u64 = u64(1) << u64(63)
+    var mask u64 = sign - u64(1)
+    return x & mask
+}
+
+func map_str_keys_roundtrip(m Map[str, i64]) str {
+    ks := map_keys(m)
+    var out str = ""
+    var i i64 = 0
+    for i < len(ks)
+        invariant i >= 0
+    {
+        out = out + ks[i]
+        i = i + 1
+    }
+    return out
+}
+`
+	vInfo, vDiag, vpr := runLiveSiliconSrc(t, "p21_hardening.ao", src)
+	if !hasLiveNativeSilicon() {
+		t.Skip("live native Silicon unavailable")
+	}
+	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
+		t.Fatalf("Phase 21 emitter hardening failed in live Silicon: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
+	}
+}

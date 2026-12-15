@@ -165,13 +165,17 @@ func write_all_delim(rows []Row, delim u8) str {
     var i i64 = 0
     for i < len(rows) {
         fs := rows[i].fields
-        var j i64 = 0
-        for j < len(fs) {
-            if j > 0 {
-                out = out + sep
+        if len(fs) <= 9223372036854775807 {
+            var j i64 = 0
+            for j < len(fs) {
+                if j > 0 {
+                    out = out + sep
+                }
+                if len(fs[j]) <= 9223372036854775807 {
+                    out = out + format_field(fs[j], delim)
+                }
+                j++
             }
-            out = out + format_field(fs[j], delim)
-            j++
         }
         out = out + "\n"
         i++

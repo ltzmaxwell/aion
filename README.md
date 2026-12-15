@@ -46,7 +46,7 @@ func main(os OS) i64 {
 | :--- | :--- |
 | **Capability Isolation** | No ambient authority. Side effects require non-forgeable tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`) rooted in `func main(os OS)` and enforced across imported packages (`caps strict` in `aion.mod`). `Dir` uses kernel `openat(O_NOFOLLOW)` to block `../` and symlink escapes. |
 | **Zero-GC Memory Without `'a`** | Mutable value semantics (`mut`, CoW `[]T` and `Map[K, V]`, scoped `with [mut]` projections, `Ref[T]` runtime exclusivity) backed by **Perceus reference counting** — single-threaded non-atomic RC by default (~4× faster) and automatic C11 atomics when concurrency is used. `aionc test` enforces `0 leaks` at exit. |
-| **Gradual, Honest Verification** | Inline `requires`, `ensures`, `invariant`, `forall`/`exists`, zero-cost `ghost`/`lemma` inductive proofs, recursive `Ref[T]` separation-logic predicates (`unfold`/`fold`), interface Liskov refinement, closure contracts, `Mutex[T]`/`Chan[T]` resource invariants, and `@secret` non-interference (`E109_SECRET_FLOW_LEAK`) discharge through a fast Tier-1 `QF_LIA`/Z3 prover and a **standalone native Viper IVL Tier-2 frontend** (`aionc emit-vpr`, `aionc check --viper`, `aionc prove-assist`) supporting Silicon, Carbon (`--viper-backend both`), zero-Docker OS-confined native ViperServer (`aionc viper-setup` / `aionc viper-daemon`), Z3 counterexamples, vacuity & Strict-AI gates, SARIF 2.1.0, native AST spec mutation testing (`--viper-mutate`), independent proof export (`--export-smt2`, `--export-lean`), and Ed25519-signed content-addressed `.cert.json` verification (`aionc cert keygen`, `aionc verify-cert --pubkey --offline`, `aionc mod verify --viper`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proof-guided check elision removes proven bounds, overflow, div-by-zero, non-null, postcondition, and loop-invariant checks (`--no-proof-opt` to disable, opt-in `--viper-opt`; verified across 1,000,000 differential programs + ASan/UBSan `--viper-opt` fuzzing with 0 mismatches, zero `unsafe`). |
+| **Gradual, Honest Verification** | Inline `requires`, `ensures`, `invariant`, `forall`/`exists`, zero-cost `ghost`/`lemma` inductive proofs, recursive `Ref[T]` separation-logic predicates (`unfold`/`fold` + O(1) persistent `wildcard` trees), interface Liskov refinement, closure contracts, `Mutex[T]`/`Chan[T]` resource invariants, and `@secret` non-interference (`E109_SECRET_FLOW_LEAK`) discharge through a fast Tier-1 `QF_LIA`/Z3 prover and a **standalone native Viper IVL Tier-2 frontend** (`aionc emit-vpr`, `aionc check --viper`, `aionc prove-assist`) supporting zero-Docker OS-confined native Silicon **and** native Carbon/Boogie dual-backend cross-verification (`aionc viper-setup --all`, `--viper-backend both`, `aionc viper-daemon`), Z3 counterexamples, vacuity & Strict-AI gates, SARIF 2.1.0, native AST spec mutation testing (`--viper-mutate`), independent proof export (`--export-smt2`, zero-`sorry` `--export-lean --verify-lean` checked by the Lean 4 kernel with zero Mathlib), and Ed25519-signed content-addressed `.cert.json` verification (`aionc cert keygen`, `aionc verify-cert --pubkey --offline`, `aionc mod verify --viper`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proof-guided check elision removes proven bounds, overflow, div-by-zero, non-null, postcondition, and loop-invariant checks (`--no-proof-opt` to disable, opt-in `--viper-opt`; verified across 1,000,000 differential programs + ASan/UBSan `--viper-opt` fuzzing with 0 mismatches, zero `unsafe`). |
 | **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` *(experimental)* runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
 | **Zero-Docker Sandbox & MCP Server** | Capability-isolated runner (`aionc sandbox`) and stdio MCP server (`aionc mcp-sandbox`) with 3-layer defense: fail-closed compile-time allowlist & fixed-root `std/*` imports, generational `Dir`/`Net` fd tables + pinned `openat(O_NOFOLLOW)` + Perceus memory caps, and OS kernel confinement (macOS Seatbelt / Linux `seccomp-bpf` + Landlock LSM + `setrlimit` + process-group kill). *(Not yet externally security-audited.)* Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
 
@@ -99,7 +99,7 @@ bash case-studies/clearing-engine/verify.sh
 # stock z3 --export-smt2 unsat, --export-lean, prove-assist synthesis, and --viper-opt elisions:
 bash case-studies/custody-vault/verify.sh
 
-# Whole-package Tier-2 Silicon verification across 14 core stdlib packages (ZERO --viper-fn filtering):
+# Whole-package Tier-2 Silicon verification across 34 core stdlib packages (487 fns, ZERO --viper-fn filtering, incl. std/avl):
 bash scripts/verify_stdlib_viper.sh
 
 # Full Frozen-Core Verification Gate (zero experimental/ML/Docker dependencies)
@@ -123,11 +123,12 @@ bash scripts/demo_sandbox.sh
 ./bin/aionc check --report-elided src/stdlib/crypto
 python3 scripts/bench_proof_opt.py
 
-# Native Tier-2 Viper Verification (Zero-Docker OS-confined Silicon / Carbon, ghost/lemmas, signed certs & Houdini assist)
-./bin/aionc viper-setup            # installs isolated portable JRE + viperserver.jar into ~/.aion/solver/
+# Native Tier-2 Viper Verification (Zero-Docker OS-confined Silicon + Carbon/Boogie + Lean 4 kernel)
+./bin/aionc viper-setup --all      # installs isolated JRE + viperserver.jar + self-contained Boogie + Lean 4 into ~/.aion/solver/
 ./bin/aionc viper-doctor
 ./bin/aionc check --viper --viper-backend both examples/40_viper_native.ao
-./bin/aionc check --viper examples/41_ghost_lemmas.ao
+./bin/aionc check --viper --viper-backend both examples/41_ghost_lemmas.ao
+./bin/aionc check --export-lean /tmp/CustodyPolicy.lean --verify-lean case-studies/custody-vault/v2_proven_core/policy
 ./bin/aionc check --strict-caps --viper --viper-mutate case-studies/clearing-engine/v2_proven_core/clearing
 ./bin/aionc prove-assist --mutate-suggest path/to/file.ao
 

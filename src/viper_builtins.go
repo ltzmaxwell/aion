@@ -112,7 +112,16 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 	if wp := viperIntWidthPred(spec.ret.Name); wp != "" {
 		enss = append(enss, fmt.Sprintf("%s(_res)", wp))
 	} else if spec.ret.Name == "str" {
+		enss = append(enss, "inI64(|_res|)")
 		enss = append(enss, "(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> inU8(_res[__ti]))")
+	} else if spec.ret.Name == "Slice" {
+		enss = append(enss, "inI64(|_res|)")
+		if wp := viperIntWidthPred(spec.ret.DType); wp != "" {
+			enss = append(enss, fmt.Sprintf("(forall __ti: Int :: { _res[__ti] } 0 <= __ti && __ti < |_res| ==> %s(_res[__ti]))", wp))
+		} else if spec.ret.DType == "str" {
+			enss = append(enss, "(forall __ti: Int :: { |_res[__ti]| } 0 <= __ti && __ti < |_res| ==> inI64(|_res[__ti]|))")
+			enss = append(enss, "(forall __ti: Int, __tj: Int :: { _res[__ti][__tj] } 0 <= __ti && __ti < |_res| && 0 <= __tj && __tj < |_res[__ti]| ==> inU8(_res[__ti][__tj]))")
+		}
 	}
 
 	// Sound, exact behavioral contracts for well-known capability methods.
@@ -203,15 +212,11 @@ func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName s
 			}
 			rn := fmt.Sprintf("_r%d", i)
 			stubRets = append(stubRets, viperTypedParam{name: rn, vtype: vt})
-			if wp := viperIntWidthPred(rt.Name); wp != "" {
-				enss = append(enss, fmt.Sprintf("%s(%s)", wp, rn))
-			}
+			enss = append(enss, g.valueTypeBoundsClauses(rt, rn)...)
 		}
 	} else if rt := g.viperType(im.RetType); rt != "" {
 		stubRets = []viperTypedParam{{name: "_res", vtype: rt}}
-		if wp := viperIntWidthPred(im.RetType.Name); wp != "" {
-			enss = append(enss, fmt.Sprintf("%s(_res)", wp))
-		}
+		enss = append(enss, g.valueTypeBoundsClauses(im.RetType, "_res")...)
 	}
 
 	// Lower behavioral subtyping contracts declared on the interface method!
@@ -578,7 +583,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				},
 				returns: []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
 				ensures: []string{
-					"|result| >= 0",
+					"|result| >= 0 && |result| <= |_s|",
 					"(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))",
 					"(0 <= _lo && _lo <= _hi && _hi <= |_s|) ==> result == _s[_lo.._hi]",
 					"(_lo >= _hi || _lo >= |_s| || _hi <= 0) ==> |result| == 0",
@@ -612,7 +617,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 					{name: "_ndl", vtype: "Seq[Int]"},
 				},
 				returns: []viperTypedParam{{name: "_r", vtype: "Int"}},
-				ensures: []string{"-1 <= result && result <= |_hay| && inI64(result)"},
+				ensures: []string{"result == -1 || (0 <= result && result + |_ndl| <= |_hay| && inI64(result))"},
 			})
 			return fmt.Sprintf("%s(%s, %s)", sname, av, bv), TypeRef{Name: "i64"}, true
 		}
@@ -626,7 +631,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				isPureFn: true,
 				params:   []viperTypedParam{{name: "_v", vtype: "Int"}},
 				returns:  []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
-				ensures:  []string{"|result| >= 1", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
+				ensures:  []string{"|result| >= 1 && |result| <= 24", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
 			})
 			return fmt.Sprintf("%s(%s)", sname, av), TypeRef{Name: "str"}, true
 		}
@@ -655,7 +660,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				isPureFn: true,
 				params:   []viperTypedParam{{name: "_v", vtype: "Flt"}},
 				returns:  []viperTypedParam{{name: "_r", vtype: "Seq[Int]"}},
-				ensures:  []string{"|result| >= 1", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
+				ensures:  []string{"|result| >= 1 && |result| <= 24", "(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> inU8(result[__ti]))"},
 			})
 			return fmt.Sprintf("%s(%s)", sname, av), TypeRef{Name: "str"}, true
 		}
