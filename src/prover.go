@@ -539,7 +539,10 @@ func cloneEnv(e map[string]lin) map[string]lin {
 func addFact(bx box, facts *[]cons, c cons) {
 	bx.tighten(c)
 	if c.op == "==" {
-		*facts = append(*facts, cons{c.L, ">="}, cons{c.L.scale(-1), ">="}, c)
+		*facts = append(*facts, cons{c.L, ">="}, c)
+		if neg, ok := c.L.safeScale(-1); ok {
+			*facts = append(*facts, cons{neg, ">="})
+		}
 	} else {
 		*facts = append(*facts, c)
 	}
@@ -569,8 +572,11 @@ func propagateBox(bx box, facts []cons) {
 				if hiInf {
 					continue
 				}
+				bound, ok := safeMul64(hi, -a)
+				if !ok {
+					continue
+				}
 				iv := bx.get(v)
-				bound := -hi * a
 				if a == 1 && (iv.loInf || bound > iv.lo) {
 					iv.lo, iv.loInf = bound, false
 					bx[v] = iv
@@ -587,6 +593,14 @@ func propagateBox(bx box, facts []cons) {
 			break
 		}
 	}
+}
+
+func safeSubLin(a, b lin) (lin, bool) {
+	negB, ok := b.safeScale(-1)
+	if !ok {
+		return lin{}, false
+	}
+	return a.safeAdd(negB)
 }
 
 func safeAdd64(a, b int64) (int64, bool) {
@@ -869,8 +883,11 @@ func (bx box) tighten(c cons) {
 		if a != 1 && a != -1 {
 			return
 		}
+		bound, ok := safeMul64(c.L.k, -a) // a*v + k >= 0  =>  v >= -k (a=1) or v <= k (a=-1)
+		if !ok {
+			return
+		}
 		iv := bx.get(v)
-		bound := -c.L.k * a // a*v + k >= 0  =>  v >= -k (a=1) or v <= k (a=-1)
 		if (a == 1 || c.op == "==") && (iv.loInf || bound > iv.lo) {
 			iv.lo, iv.loInf = bound, false
 		}
@@ -909,6 +926,7 @@ type retPath struct {
 type prover struct {
 	file           string
 	structs        map[string]*StructDecl
+	enums          map[string]*EnumDecl
 	funcs          map[string]*FnDecl
 	fieldSummaries map[string]map[string]lin
 	fn             *FnDecl
@@ -1035,9 +1053,16 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 	p := &prover{
 		file:           f.Path,
 		structs:        map[string]*StructDecl{},
+		enums:          map[string]*EnumDecl{},
 		funcs:          map[string]*FnDecl{},
 		fieldSummaries: map[string]map[string]lin{},
 		elisions:       newProofElisions(),
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
+		p.enums[ed.Name] = ed
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -1230,6 +1255,7 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 	pe := &prover{
 		file:           fn.File,
 		structs:        p.structs,
+		enums:          p.enums,
 		funcs:          p.funcs,
 		fieldSummaries: map[string]map[string]lin{},
 		elisions:       newProofElisions(),
@@ -1847,6 +1873,9 @@ func unifyIntType(a, b string) string {
 func (p *prover) exprIntType(e Expr) string {
 	switch x := e.(type) {
 	case *IntLitExpr:
+		if x.Unsigned {
+			return "u64"
+		}
 		return "i64"
 	case *IdentExpr:
 		if ty, ok := p.varTypes[x.Name]; ok && isIntType(ty) {
@@ -2191,6 +2220,103 @@ func collectBlockLocalDecls(stmts []Stmt) map[string]bool {
 	return decls
 }
 
+func (p *prover) clearVarScope(nm string) {
+	dotPrefix := nm + "."
+	lenDotPrefix := "len(" + nm + "."
+	sliceDotPrefix := "slice:" + nm + "."
+	for k := range p.env {
+		if k == nm || k == "len("+nm+")" || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, lenDotPrefix) {
+			delete(p.env, k)
+		}
+	}
+	for k := range p.varTypes {
+		if k == nm || k == "slice:"+nm || k == "struct:"+nm || k == "ref:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+			delete(p.varTypes, k)
+		}
+	}
+}
+
+func (p *prover) restoreVarScope(nm string, savedEnv map[string]lin, savedVT map[string]string) {
+	p.clearVarScope(nm)
+	dotPrefix := nm + "."
+	lenDotPrefix := "len(" + nm + "."
+	sliceDotPrefix := "slice:" + nm + "."
+	for k, v := range savedEnv {
+		if k == nm || k == "len("+nm+")" || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, lenDotPrefix) {
+			p.env[k] = v
+		}
+	}
+	for k, v := range savedVT {
+		if k == nm || k == "slice:"+nm || k == "struct:"+nm || k == "ref:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+			p.varTypes[k] = v
+		}
+	}
+}
+
+func (p *prover) seedMatchArmBinding(arm MatchArm) {
+	var payloadTy TypeRef
+	hasPayload := false
+	if arm.EnumName != "" {
+		if ed, ok := p.enums[arm.EnumName]; ok {
+			for _, v := range ed.Variants {
+				if v.Name == arm.Variant && v.HasType {
+					payloadTy = v.Type
+					hasPayload = true
+					break
+				}
+			}
+		}
+	} else if arm.Variant != "" {
+		for _, ed := range p.enums {
+			for _, v := range ed.Variants {
+				if v.Name == arm.Variant && v.HasType {
+					if hasPayload {
+						hasPayload = false // ambiguous across multiple enums; leave conservatively unbounded
+						break
+					}
+					payloadTy = v.Type
+					hasPayload = true
+				}
+			}
+		}
+	}
+	nm := arm.Binding
+	v := p.opaque()
+	p.env[nm] = v
+	if !hasPayload {
+		return
+	}
+	if isIntType(payloadTy.Name) {
+		p.varTypes[nm] = payloadTy.Name
+		for atom := range v.c {
+			addIntTypeBounds(p.bx, &p.facts, atom, payloadTy.Name)
+		}
+	} else if payloadTy.Name == "bool" {
+		addFact(p.bx, &p.facts, cons{v, ">="})
+		if sub, ok := safeSubLin(linConst(1), v); ok {
+			addFact(p.bx, &p.facts, cons{sub, ">="})
+		}
+	} else if payloadTy.Name == "Slice" || payloadTy.Name == "str" || payloadTy.Name == "Map" || payloadTy.Name == "Tensor" {
+		if payloadTy.Name == "Slice" {
+			p.varTypes["slice:"+nm] = payloadTy.DType
+		} else if payloadTy.Name == "str" {
+			p.varTypes["slice:"+nm] = "str"
+		}
+		lv := p.opaque()
+		addFact(p.bx, &p.facts, cons{lv, ">="})
+		p.env["len("+nm+")"] = lv
+	} else if payloadTy.Name == "Ref" {
+		refTy := payloadTy.DType
+		if refTy == "" {
+			refTy = "*"
+		}
+		p.varTypes["ref:"+nm] = refTy
+	}
+	if sd, okSD := p.structDeclOf(payloadTy); okSD {
+		p.seedOpaqueStructVar(nm, sd)
+	}
+}
+
 // walkScoped executes a lexically scoped block (region/with/if branch) and restores
 // any outer variable bindings that were shadowed by local declarations inside the block.
 func (p *prover) walkScoped(stmts []Stmt, extraShadow ...string) bool {
@@ -2207,30 +2333,7 @@ func (p *prover) walkScoped(stmts []Stmt, extraShadow ...string) bool {
 	savedVT := cloneVarTypes(p.varTypes)
 	ended := p.walk(stmts)
 	for nm := range decls {
-		dotPrefix := nm + "."
-		lenDotPrefix := "len(" + nm + "."
-		sliceDotPrefix := "slice:" + nm + "."
-		// Delete any keys added for nm or its fields/lengths inside the inner scope.
-		for k := range p.env {
-			if k == nm || k == "len("+nm+")" || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, lenDotPrefix) {
-				delete(p.env, k)
-			}
-		}
-		for k, v := range savedEnv {
-			if k == nm || k == "len("+nm+")" || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, lenDotPrefix) {
-				p.env[k] = v
-			}
-		}
-		for k := range p.varTypes {
-			if k == nm || k == "slice:"+nm || k == "struct:"+nm || k == "ref:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
-				delete(p.varTypes, k)
-			}
-		}
-		for k, v := range savedVT {
-			if k == nm || k == "slice:"+nm || k == "struct:"+nm || k == "ref:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
-				p.varTypes[k] = v
-			}
-		}
+		p.restoreVarScope(nm, savedEnv, savedVT)
 	}
 	return ended
 }
@@ -2496,7 +2599,11 @@ func (p *prover) bindStructFromExpr(name string, expr Expr, declType *TypeRef) {
 					fname = sd.Fields[i].Name
 				}
 				if fname != "" {
+					initTy := p.exprIntType(fld.Value)
 					p.bind(name+"."+fname, fld.Value)
+					if targetTy, okT := p.varTypes[name+"."+fname]; okT && isIntType(targetTy) {
+						p.applyIntTargetNarrowGuard(name+"."+fname, initTy, targetTy)
+					}
 					p.bindSliceLen(name+"."+fname, fld.Value, nil)
 				}
 			}
@@ -2569,6 +2676,10 @@ func (p *prover) bindStructFromExpr(name string, expr Expr, declType *TypeRef) {
 
 func (p *prover) checkBoundsElision(node any, base string, baseExpr Expr, idxExpr Expr) {
 	if p.elisions == nil {
+		return
+	}
+	if p.exprHasMutEffect(idxExpr) || p.exprHasMutEffect(baseExpr) {
+		p.elisions.recordBounds(node, false)
 		return
 	}
 	var lenKey string
@@ -2709,24 +2820,40 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 						return linVar(registerNIAAtom("div", a, linConst(int64(1)<<uint(s)))), true
 					}
 					leftTy := p.exprIntType(x.Left)
-					if s == 63 && leftTy != "" && leftTy != "u64" {
+					if leftTy == "" {
+						return lin{}, false
+					}
+					if leftTy != "u64" && !p.linFitsIntType(a, leftTy) {
+						return lin{}, false
+					}
+					if s == 63 && leftTy != "u64" {
 						return linConst(0), true
 					}
 					v := p.opaque()
 					addFact(p.bx, &p.facts, cons{v, ">="})
-					addFact(p.bx, &p.facts, cons{a.add(v.scale(-1)), ">="})
+					if av, okS := safeSubLin(a, v); okS {
+						addFact(p.bx, &p.facts, cons{av, ">="})
+					}
 					loA, hiA, loInf, hiInf := p.bx.rng(a)
 					if !loInf && loA >= 0 {
-						addFact(p.bx, &p.facts, cons{v.add(linConst(-(loA >> uint(s)))), ">="})
+						if vl, okA := v.safeAdd(linConst(-(loA >> uint(s)))); okA {
+							addFact(p.bx, &p.facts, cons{vl, ">="})
+						}
 					}
 					if !hiInf && hiA >= 0 {
-						addFact(p.bx, &p.facts, cons{linConst(hiA >> uint(s)).add(v.scale(-1)), ">="})
+						if hv, okS := safeSubLin(linConst(hiA>>uint(s)), v); okS {
+							addFact(p.bx, &p.facts, cons{hv, ">="})
+						}
 					} else if leftTy == "u64" {
 						maxShifted := int64((^uint64(0)) >> uint(s))
-						addFact(p.bx, &p.facts, cons{linConst(maxShifted).add(v.scale(-1)), ">="})
-					} else if leftTy != "" {
+						if hv, okS := safeSubLin(linConst(maxShifted), v); okS {
+							addFact(p.bx, &p.facts, cons{hv, ">="})
+						}
+					} else {
 						maxShifted := int64(math.MaxInt64) >> uint(s)
-						addFact(p.bx, &p.facts, cons{linConst(maxShifted).add(v.scale(-1)), ">="})
+						if hv, okS := safeSubLin(linConst(maxShifted), v); okS {
+							addFact(p.bx, &p.facts, cons{hv, ">="})
+						}
 					}
 					return v, true
 				}
@@ -2740,6 +2867,19 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 		b, ok2 := p.linearizeChecked(x.Right)
 		if !ok1 || !ok2 {
 			return lin{}, false
+		}
+		// Reject implicit narrowing/sign-changing casts in C binary arithmetic
+		// (e.g. `u64 + u8` unified to `i64` wraps `u64 >= 2^63` negative!).
+		opTy := p.exprIntType(x)
+		lTy := p.exprIntType(x.Left)
+		rTy := p.exprIntType(x.Right)
+		if opTy != "" {
+			if lTy != "" && lTy != opTy && !isWideningIntCast(lTy, opTy) && !p.linFitsIntType(a, opTy) {
+				return lin{}, false
+			}
+			if rTy != "" && rTy != opTy && !isWideningIntCast(rTy, opTy) && !p.linFitsIntType(b, opTy) {
+				return lin{}, false
+			}
 		}
 		switch x.Op {
 		case "+":
@@ -2842,6 +2982,26 @@ func (p *prover) bind(name string, e Expr) {
 	}
 }
 
+// narrowLinToIntType returns l unchanged if it is provably representable in targetTy
+// (or initTy widens into targetTy), otherwise returns a fresh opaque atom constrained
+// to targetTy's exact bounds.
+func (p *prover) narrowLinToIntType(l lin, initTy, targetTy string) lin {
+	if !isIntType(targetTy) {
+		return l
+	}
+	if initTy != "" && (initTy == targetTy || isWideningIntCast(initTy, targetTy)) {
+		return l
+	}
+	if p.linFitsIntType(l, targetTy) {
+		return l
+	}
+	v := p.opaque()
+	for atom := range v.c {
+		addIntTypeBounds(p.bx, &p.facts, atom, targetTy)
+	}
+	return v
+}
+
 // applyIntTargetNarrowGuard ensures assigning/binding an expression of type initTy to
 // a target variable/field of integer type targetTy never trusts out-of-range values
 // (replacing them with a fresh opaque atom constrained to targetTy's exact bounds).
@@ -2932,14 +3092,19 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.bindSliceLen(fk, s.Value, nil)
 			p.havocRefAliases(s.Base, s.Field)
 		case *IndexAssignStmt:
+			mutIdx := p.exprHasMutEffect(s.Index)
 			p.calls(s.Index)
 			for _, e := range s.Rest {
 				p.calls(e)
 			}
-			p.calls(s.Value)
 			if len(s.Rest) == 0 {
-				p.checkBoundsElision(s, s.Base, nil, s.Index)
+				if mutIdx {
+					p.elisions.recordBounds(s, false)
+				} else {
+					p.checkBoundsElision(s, s.Base, nil, s.Index)
+				}
 			}
+			p.calls(s.Value)
 		case *ExprStmt:
 			p.calls(s.Expr)
 		case *MultiVarDeclStmt:
@@ -3005,11 +3170,44 @@ func (p *prover) walk(stmts []Stmt) bool {
 			p.activeLoopInvs, p.activeLoopStmt, p.loopSawBreak = savedLoopInvs, savedLoopStmt, savedLoopBreak
 		case *WithStmt:
 			p.calls(s.Target)
-			p.walkScoped(s.Body, s.Name)
+			savedEnv := cloneEnv(p.env)
+			savedVT := cloneVarTypes(p.varTypes)
+			targetKey := ""
 			if s.IsMut {
-				if k := withMutTargetKey(s.Target); k != "" {
-					p.havocTarget(k)
+				targetKey = withMutTargetKey(s.Target)
+			}
+			// Snapshot target's pre-with metadata/value before clearing shadowed s.Name.
+			initTy := p.exprIntType(s.Target)
+			initLin, hasInitLin := lin{}, false
+			if !p.exprHasMutEffect(s.Target) {
+				initLin, hasInitLin = p.linearizeChecked(s.Target)
+			}
+			// Shadow s.Name cleanly BEFORE walking s.Body so outer `s.Name` never leaks inside.
+			if s.Name != "" && s.Name != "_" {
+				p.clearVarScope(s.Name)
+				if initTy != "" {
+					p.varTypes[s.Name] = initTy
 				}
+				if hasInitLin {
+					p.env[s.Name] = initLin
+				} else {
+					p.env[s.Name] = p.freshOpaqueForKey(s.Name)
+				}
+				p.bindSliceLen(s.Name, s.Target, nil)
+				p.bindStructFromExpr(s.Name, s.Target, nil)
+			}
+			// For `with mut v := target`, havoc the mutated target BEFORE walking s.Body too,
+			// so any early `return` inside s.Body cannot snapshot stale pre-mutation fields/vars
+			// into function summaries or ensures proofs.
+			if s.IsMut && targetKey != "" && targetKey != s.Name {
+				p.havocTarget(targetKey)
+			}
+			p.walkScoped(s.Body)
+			if s.Name != "" && s.Name != "_" {
+				p.restoreVarScope(s.Name, savedEnv, savedVT)
+			}
+			if s.IsMut && targetKey != "" {
+				p.havocTarget(targetKey)
 			}
 		case *BreakStmt:
 			p.loopSawBreak = true
@@ -3024,10 +3222,13 @@ func (p *prover) walk(stmts []Stmt) bool {
 			if len(s.Values) > 0 {
 				var rl []lin
 				allOK := true
-				for _, v := range s.Values {
+				for i, v := range s.Values {
 					p.calls(v)
 					if !p.exprIsCompoundWithMut(v) {
 						if l, ok := p.linearizeChecked(v); ok {
+							if p.fn != nil && i < len(p.fn.RetTypes) && isIntType(p.fn.RetTypes[i].Name) {
+								l = p.narrowLinToIntType(l, p.exprIntType(v), p.fn.RetTypes[i].Name)
+							}
 							rl = append(rl, l)
 							continue
 						}
@@ -3060,7 +3261,11 @@ func (p *prover) walk(stmts []Stmt) bool {
 						if lsd, okL := p.structs[sl.TypeName]; okL {
 							sd = lsd
 						}
+						fldTypes := map[string]string{}
 						for _, fld := range sd.Fields {
+							if isIntType(fld.Type.Name) {
+								fldTypes[fld.Name] = fld.Type.Name
+							}
 							if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
 								rfields[fld.Name] = linConst(0)
 							}
@@ -3074,6 +3279,9 @@ func (p *prover) walk(stmts []Stmt) bool {
 								continue
 							}
 							if fl, okF := p.linearizeChecked(fld.Value); okF {
+								if ft, okT := fldTypes[fname]; okT {
+									fl = p.narrowLinToIntType(fl, p.exprIntType(fld.Value), ft)
+								}
 								rfields[fname] = fl
 							} else {
 								rfields[fname] = p.opaqueExpr(fld.Value)
@@ -3137,6 +3345,9 @@ func (p *prover) walk(stmts []Stmt) bool {
 					}
 				} else if !p.exprIsCompoundWithMut(s.Value) {
 					if l, ok := p.linearizeChecked(s.Value); ok {
+						if p.fn != nil && isIntType(p.fn.RetType.Name) {
+							l = p.narrowLinToIntType(l, p.exprIntType(s.Value), p.fn.RetType.Name)
+						}
 						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv, incomplete: p.pathIncomplete})
 					} else {
 						p.hasUnknownRet = true
@@ -3157,11 +3368,22 @@ func (p *prover) walk(stmts []Stmt) bool {
 			}
 		case *MatchStmt:
 			p.calls(s.Expr)
+			savedBx, savedFacts, savedEnv, savedVT := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env), cloneVarTypes(p.varTypes)
+			savedIncomplete := p.pathIncomplete
 			var blocks [][]Stmt
 			for _, arm := range s.Arms {
 				blocks = append(blocks, arm.Body)
+				p.bx, p.facts, p.env, p.varTypes = cloneBox(savedBx), cloneFacts(savedFacts), cloneEnv(savedEnv), cloneVarTypes(savedVT)
+				p.pathIncomplete = true
+				if arm.Binding != "" && arm.Binding != "_" {
+					p.clearVarScope(arm.Binding)
+					p.seedMatchArmBinding(arm)
+				}
+				p.walkScoped(arm.Body)
 			}
-			p.branch(blocks...)
+			p.bx, p.facts, p.env, p.varTypes = savedBx, savedFacts, savedEnv, savedVT
+			p.pathIncomplete = savedIncomplete
+			p.havocBranchBlocks(blocks)
 		case *SwitchStmt:
 			if s.Expr != nil {
 				p.calls(s.Expr)
@@ -3183,7 +3405,11 @@ func (p *prover) walk(stmts []Stmt) bool {
 				p.havoc(loopWithCond)
 				for v, lo := range inferred {
 					if lv, ok := p.env[v]; ok {
-						addFact(p.bx, &p.facts, cons{lv.add(linConst(-lo)), ">="})
+						if negLo, okN := safeMul64(lo, -1); okN {
+							if shifted, okA := lv.safeAdd(linConst(negLo)); okA {
+								addFact(p.bx, &p.facts, cons{shifted, ">="})
+							}
+						}
 					}
 				}
 				p.calls(s.Cond)
@@ -3205,7 +3431,11 @@ func (p *prover) walk(stmts []Stmt) bool {
 				p.havoc(loopWithCond)
 				for v, lo := range inferred {
 					if lv, ok := p.env[v]; ok {
-						addFact(p.bx, &p.facts, cons{lv.add(linConst(-lo)), ">="})
+						if negLo, okN := safeMul64(lo, -1); okN {
+							if shifted, okA := lv.safeAdd(linConst(negLo)); okA {
+								addFact(p.bx, &p.facts, cons{shifted, ">="})
+							}
+						}
 					}
 				}
 			}
@@ -3393,40 +3623,52 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 		// 2. Delta join against pre-if value: origVal + min(dLo) <= atom <= origVal + max(dHi).
 		if hasOrig && len(p.facts) < 128 && len(thenFacts) <= 160 && len(elseFacts) <= 160 {
-			dt := lt.add(origVal.scale(-1))
-			de := le.add(origVal.scale(-1))
-			dLo1, dHi1, dli1, dhi1 := tbx.rng(dt)
-			dLo2, dHi2, dli2, dhi2 := ebx.rng(de)
-			if (dli1 || dLo1 < 0) && provesRelCore(tbx, tf, cons{dt, ">="}) {
-				dLo1, dli1 = 0, false
-			}
-			if (dli2 || dLo2 < 0) && provesRelCore(ebx, ef, cons{de, ">="}) {
-				dLo2, dli2 = 0, false
-			}
-			if (dhi1 || dHi1 > 0) && provesRelCore(tbx, tf, cons{dt.scale(-1), ">="}) {
-				dHi1, dhi1 = 0, false
-			}
-			if (dhi2 || dHi2 > 0) && provesRelCore(ebx, ef, cons{de.scale(-1), ">="}) {
-				dHi2, dhi2 = 0, false
-			}
-			if !dli1 && !dli2 {
-				dMin := dLo1
-				if dLo2 < dMin {
-					dMin = dLo2
+			dt, okDt := safeSubLin(lt, origVal)
+			de, okDe := safeSubLin(le, origVal)
+			if okDt && okDe {
+				dLo1, dHi1, dli1, dhi1 := tbx.rng(dt)
+				dLo2, dHi2, dli2, dhi2 := ebx.rng(de)
+				if (dli1 || dLo1 < 0) && provesRelCore(tbx, tf, cons{dt, ">="}) {
+					dLo1, dli1 = 0, false
 				}
-				c := cons{atom.add(origVal.scale(-1)).add(linConst(-dMin)), ">="}
-				if !p.bx.proves(c) {
-					addFact(p.bx, &p.facts, c)
+				if (dli2 || dLo2 < 0) && provesRelCore(ebx, ef, cons{de, ">="}) {
+					dLo2, dli2 = 0, false
 				}
-			}
-			if !dhi1 && !dhi2 {
-				dMax := dHi1
-				if dHi2 > dMax {
-					dMax = dHi2
+				if negDt, okN := dt.safeScale(-1); okN && (dhi1 || dHi1 > 0) && provesRelCore(tbx, tf, cons{negDt, ">="}) {
+					dHi1, dhi1 = 0, false
 				}
-				c := cons{origVal.add(linConst(dMax)).add(atom.scale(-1)), ">="}
-				if !p.bx.proves(c) {
-					addFact(p.bx, &p.facts, c)
+				if negDe, okN := de.safeScale(-1); okN && (dhi2 || dHi2 > 0) && provesRelCore(ebx, ef, cons{negDe, ">="}) {
+					dHi2, dhi2 = 0, false
+				}
+				if !dli1 && !dli2 {
+					dMin := dLo1
+					if dLo2 < dMin {
+						dMin = dLo2
+					}
+					if negMin, okN := safeMul64(dMin, -1); okN {
+						if dAO, okS := safeSubLin(atom, origVal); okS {
+							if dC, okA := dAO.safeAdd(linConst(negMin)); okA {
+								c := cons{dC, ">="}
+								if !p.bx.proves(c) {
+									addFact(p.bx, &p.facts, c)
+								}
+							}
+						}
+					}
+				}
+				if !dhi1 && !dhi2 {
+					dMax := dHi1
+					if dHi2 > dMax {
+						dMax = dHi2
+					}
+					if oMax, okA := origVal.safeAdd(linConst(dMax)); okA {
+						if dC, okS := safeSubLin(oMax, atom); okS {
+							c := cons{dC, ">="}
+							if !p.bx.proves(c) {
+								addFact(p.bx, &p.facts, c)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -3442,36 +3684,54 @@ func (p *prover) walkIf(s *IfStmt) bool {
 					continue
 				}
 				if linEqual(lt, u) && linEqual(le, u) {
-					addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)), "=="})
+					if eqAU, ok := safeSubLin(atom, u); ok {
+						addFact(p.bx, &p.facts, cons{eqAU, "=="})
+					}
 					continue
 				}
-				if provesRelCore(tbx, tf, cons{u.add(lt.scale(-1)), ">="}) &&
-					provesRelCore(ebx, ef, cons{u.add(le.scale(-1)), ">="}) {
-					if provesRelCore(tbx, tf, cons{u.add(lt.scale(-1)).add(linConst(-1)), ">="}) &&
-						provesRelCore(ebx, ef, cons{u.add(le.scale(-1)).add(linConst(-1)), ">="}) {
-						c := cons{u.add(atom.scale(-1)).add(linConst(-1)), ">="}
-						if !p.bx.proves(c) {
-							addFact(p.bx, &p.facts, c)
-						}
-					} else {
-						c := cons{u.add(atom.scale(-1)), ">="}
-						if !p.bx.proves(c) {
-							addFact(p.bx, &p.facts, c)
+				if ult, ok1 := safeSubLin(u, lt); ok1 {
+					if ule, ok2 := safeSubLin(u, le); ok2 {
+						if provesRelCore(tbx, tf, cons{ult, ">="}) && provesRelCore(ebx, ef, cons{ule, ">="}) {
+							ult1, ok1m := ult.safeAdd(linConst(-1))
+							ule1, ok2m := ule.safeAdd(linConst(-1))
+							if ok1m && ok2m && provesRelCore(tbx, tf, cons{ult1, ">="}) && provesRelCore(ebx, ef, cons{ule1, ">="}) {
+								if ua, ok3 := safeSubLin(u, atom); ok3 {
+									if ua1, ok4 := ua.safeAdd(linConst(-1)); ok4 {
+										c := cons{ua1, ">="}
+										if !p.bx.proves(c) {
+											addFact(p.bx, &p.facts, c)
+										}
+									}
+								}
+							} else if ua, ok3 := safeSubLin(u, atom); ok3 {
+								c := cons{ua, ">="}
+								if !p.bx.proves(c) {
+									addFact(p.bx, &p.facts, c)
+								}
+							}
 						}
 					}
 				}
-				if provesRelCore(tbx, tf, cons{lt.add(u.scale(-1)), ">="}) &&
-					provesRelCore(ebx, ef, cons{le.add(u.scale(-1)), ">="}) {
-					if provesRelCore(tbx, tf, cons{lt.add(u.scale(-1)).add(linConst(-1)), ">="}) &&
-						provesRelCore(ebx, ef, cons{le.add(u.scale(-1)).add(linConst(-1)), ">="}) {
-						c := cons{atom.add(u.scale(-1)).add(linConst(-1)), ">="}
-						if !p.bx.proves(c) {
-							addFact(p.bx, &p.facts, c)
-						}
-					} else {
-						c := cons{atom.add(u.scale(-1)), ">="}
-						if !p.bx.proves(c) {
-							addFact(p.bx, &p.facts, c)
+				if ltu, ok1 := safeSubLin(lt, u); ok1 {
+					if leu, ok2 := safeSubLin(le, u); ok2 {
+						if provesRelCore(tbx, tf, cons{ltu, ">="}) && provesRelCore(ebx, ef, cons{leu, ">="}) {
+							ltu1, ok1m := ltu.safeAdd(linConst(-1))
+							leu1, ok2m := leu.safeAdd(linConst(-1))
+							if ok1m && ok2m && provesRelCore(tbx, tf, cons{ltu1, ">="}) && provesRelCore(ebx, ef, cons{leu1, ">="}) {
+								if au, ok3 := safeSubLin(atom, u); ok3 {
+									if au1, ok4 := au.safeAdd(linConst(-1)); ok4 {
+										c := cons{au1, ">="}
+										if !p.bx.proves(c) {
+											addFact(p.bx, &p.facts, c)
+										}
+									}
+								}
+							} else if au, ok3 := safeSubLin(atom, u); ok3 {
+								c := cons{au, ">="}
+								if !p.bx.proves(c) {
+									addFact(p.bx, &p.facts, c)
+								}
+							}
 						}
 					}
 				}
@@ -3484,9 +3744,17 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		lt, okT := thenEnv[v]
 		le, okE := elseEnv[v]
 		if okT && okE {
-			if allPreExistingAtoms(lt, origFresh) && (linEqual(lt, le) || (len(elseFacts) <= 160 && provesRelCore(elseBx, elseFacts, cons{le.add(lt.scale(-1)), "=="}))) {
+			leEqLt := false
+			if d, ok := safeSubLin(le, lt); ok && len(elseFacts) <= 160 {
+				leEqLt = provesRelCore(elseBx, elseFacts, cons{d, "=="})
+			}
+			ltEqLe := false
+			if d, ok := safeSubLin(lt, le); ok && len(thenFacts) <= 160 {
+				ltEqLe = provesRelCore(thenBx, thenFacts, cons{d, "=="})
+			}
+			if allPreExistingAtoms(lt, origFresh) && (linEqual(lt, le) || leEqLt) {
 				p.env[v] = lt
-			} else if allPreExistingAtoms(le, origFresh) && len(thenFacts) <= 160 && provesRelCore(thenBx, thenFacts, cons{lt.add(le.scale(-1)), "=="}) {
+			} else if allPreExistingAtoms(le, origFresh) && ltEqLe {
 				p.env[v] = le
 			} else {
 				atom := p.opaque()
@@ -3766,6 +4034,10 @@ func (p *prover) branch(blocks ...[]Stmt) {
 	}
 	p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
 	p.pathIncomplete = savedIncomplete
+	p.havocBranchBlocks(blocks)
+}
+
+func (p *prover) havocBranchBlocks(blocks [][]Stmt) {
 	targets := map[string]bool{}
 	for _, b := range blocks {
 		collectAssigned(b, targets)
@@ -3845,14 +4117,19 @@ func (p *prover) calls(e Expr) {
 			}
 		}
 	case *UnaryExpr:
+		mutX := p.exprHasMutEffect(x.X)
 		p.calls(x.X)
 		if x.Op == "-" && p.elisions != nil && p.diag == nil {
 			ty := p.exprIntType(x)
-			a, ok := p.linearizeChecked(x.X)
-			safe := ok && ty != "" && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, a, ty)
+			safe := false
+			if !mutX {
+				a, ok := p.linearizeChecked(x.X)
+				safe = ok && ty != "" && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, a, ty)
+			}
 			p.elisions.recordUnaryNeg(x, ty, safe)
 		}
 	case *IndexExpr:
+		mutIdx := p.exprHasMutEffect(x.BaseExpr) || p.exprHasMutEffect(x.Index)
 		if x.BaseExpr != nil {
 			p.calls(x.BaseExpr)
 		}
@@ -3861,7 +4138,11 @@ func (p *prover) calls(e Expr) {
 			p.calls(e)
 		}
 		if len(x.Rest) == 0 {
-			p.checkBoundsElision(x, x.Base, x.BaseExpr, x.Index)
+			if mutIdx {
+				p.elisions.recordBounds(x, false)
+			} else {
+				p.checkBoundsElision(x, x.Base, x.BaseExpr, x.Index)
+			}
 		}
 	case *FieldExpr:
 		p.calls(x.X)
@@ -4118,6 +4399,9 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 			}
 		}
 		if l, ok := p.linearizeChecked(x.Args[i].Expr); ok {
+			if isIntType(prm.Type.Name) {
+				l = p.narrowLinToIntType(l, p.exprIntType(x.Args[i].Expr), prm.Type.Name)
+			}
 			sub[prm.Name] = l
 		} else {
 			sub[prm.Name] = p.opaqueExpr(x.Args[i].Expr)

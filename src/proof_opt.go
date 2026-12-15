@@ -819,7 +819,7 @@ func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin,
 	if !ali && alo.Cmp(tlo) > 0 {
 		return true
 	}
-	if provesRel(bx, facts, cons{b.add(linConst(-1)), ">="}) {
+	if bMinus1, ok := b.safeAdd(linConst(-1)); ok && provesRel(bx, facts, cons{bMinus1, ">="}) {
 		return true
 	}
 	return false
