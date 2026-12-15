@@ -59,7 +59,19 @@ static inline void aion_arena_chunk_release(AionArenaChunk* c) {
 static int64_t aion_live_allocs = 0;
 static int64_t aion_live_bytes = 0;
 
-static void aion_fail(const char* msg);
+#if defined(__GNUC__) || defined(__clang__)
+#define AION_NORETURN_COLD __attribute__((noreturn, cold, noinline))
+#define AION_NOINLINE_COLD __attribute__((noinline, cold))
+#define AION_LIKELY(x) __builtin_expect(!!(x), 1)
+#define AION_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define AION_NORETURN_COLD
+#define AION_NOINLINE_COLD
+#define AION_LIKELY(x) (x)
+#define AION_UNLIKELY(x) (x)
+#endif
+
+static AION_NORETURN_COLD void aion_fail(const char* msg);
 
 static inline void aion_mem_track_add(int64_t bytes) {
     if (bytes <= 0) return;
@@ -515,7 +527,7 @@ static inline void aion_trace_pop(void) {
     if (aion_trace_depth > 0) aion_trace_depth--;
 }
 
-static void aion_fail(const char* msg) {
+static AION_NORETURN_COLD void aion_fail(const char* msg) {
     fprintf(stderr, "%s\n", msg);
     if (aion_trace_depth > 0) {
         int64_t top = aion_trace_depth < 256 ? aion_trace_depth : 256;
@@ -532,7 +544,7 @@ static void aion_fail(const char* msg) {
     exit(1);
 }
 
-static void aion_fail_oob(const char* kind, int64_t idx, int64_t len) {
+static AION_NORETURN_COLD void aion_fail_oob(const char* kind, int64_t idx, int64_t len) {
     char buf[128];
     snprintf(buf, sizeof(buf), "%s index out of bounds: index %lld, len %lld", kind, (long long)idx, (long long)len);
     aion_fail(buf);
@@ -833,28 +845,28 @@ func genC(f *File) (string, error) {
 	reach := g.reachable()
 	customMaps, customChans, customMutexes, customSlices, fnSigs, closures, fnWraps := g.collectMapsAndClosures(f, reach)
 
-	var out bytes.Buffer
+	var head bytes.Buffer
 	if simModeFlag {
-		out.WriteString("#define AION_SIM_MODE 1\n")
+		head.WriteString("#define AION_SIM_MODE 1\n")
 	} else if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
-		out.WriteString("#define AION_SINGLE_THREADED 1\n")
+		head.WriteString("#define AION_SINGLE_THREADED 1\n")
 	}
 	if activeSandboxPolicy != nil {
-		out.WriteString(activeSandboxPolicy.cDefines())
+		head.WriteString(activeSandboxPolicy.cDefines())
 	}
-	out.WriteString(aionCRuntimeHeader)
-	out.WriteString(aionCSysRuntime)
-	out.WriteString(aionCNetRuntime)
-	out.WriteString(aionCCryptoRuntime)
-	out.WriteString(aionCThreadsRuntime)
-	out.WriteString(aionCCapsRuntime)
+	head.WriteString(aionCRuntimeHeader)
+	head.WriteString(aionCSysRuntime)
+	head.WriteString(aionCNetRuntime)
+	head.WriteString(aionCThreadsRuntime)
+	head.WriteString(aionCCapsRuntime)
 	if activeSandboxPolicy != nil {
-		out.WriteString(aionCSandboxOSRuntime)
+		head.WriteString(aionCSandboxOSRuntime)
 	}
 	if simModeFlag {
-		out.WriteString(aionCSimRuntime)
+		head.WriteString(aionCSimRuntime)
 	}
-	out.WriteString(aionCGPURuntime)
+
+	var out bytes.Buffer
 	for _, mt := range customMaps {
 		cname := mapCType(mt)
 		fmt.Fprintf(&out, "typedef struct %sBody* %s;\n", cname, cname)
@@ -1001,7 +1013,17 @@ func genC(f *File) (string, error) {
     return (int)code;
 }
 `, simInitCall, mainCall, simShutdownCall)
-	return out.String(), nil
+	tailBytes := out.Bytes()
+	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
+	needGPU := targetMetalFlag || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
+	if needCrypto {
+		head.WriteString(aionCCryptoRuntime)
+	}
+	if needGPU {
+		head.WriteString(aionCGPURuntime)
+	}
+	head.Write(tailBytes)
+	return head.String(), nil
 }
 
 // reachable returns the functions called transitively from main; unreachable fns are not emitted.
