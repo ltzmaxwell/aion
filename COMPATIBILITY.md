@@ -30,7 +30,7 @@
 
 | Tier | Platforms | Status & Guarantees |
 | :--- | :--- | :--- |
-| **Tier 1 (Full CI Verified)** | **Linux `x86_64`** (`ubuntu-latest`), **macOS `arm64`** (`macos-latest`) | Every commit runs full `go test` (with Z3), 36-case conformance suite, OS kernel sandbox red-team (`seccomp-bpf`+Landlock / Seatbelt), 48/48 stdlib suites, 40/40 examples, and `ASan`+`UBSan`. |
+| **Tier 1 (Full CI Verified)** | **Linux `x86_64`** (`ubuntu-latest`), **macOS `arm64`** (`macos-latest`) | Every commit runs full `go test` (with Z3), 36-case conformance suite, OS kernel sandbox red-team (`seccomp-bpf`+Landlock / Seatbelt), 48/48 stdlib suites, 41/41 examples, and `ASan`+`UBSan`. |
 | **Tier 2 (Release Artifacts & Build-Checked)** | **Linux `arm64`**, **macOS `x86_64`**, **Windows `amd64`** | Prebuilt `aionc` release binaries published on versioned tags; Windows `aionc.exe` build & pure compiler unit tests verified in CI. *(Note: OS-level sandbox confinement on Windows is not yet implemented — `aionc sandbox` on Windows runs compile-time & runtime checks only.)* |
 
 ---

@@ -50,6 +50,7 @@ SECTIONS = [
         ("08_loop_invariants.ao", "loop-invariants", "Inductive Loop Invariants", {"cert": True}),
         ("36_realm_state_machine.ao", "verified-state-machines", "Verified State Machines (aion.land)", {"cert": True}),
         ("40_viper_native.ao", "native-viper-verification", "Native Viper IVL Proofs (emit-vpr / --viper)", {"emit_vpr": True}),
+        ("41_ghost_lemmas.ao", "ghost-code-and-lemmas", "Zero-Cost Ghost Code & Inductive Lemmas", {"emit_vpr": True}),
         ("14_gnoprove.ao", "gnoprove-bridge", "Gno / gnoprove Bridge (emit-gno)", {"emit_gno": True}),
     ]),
     ("Systems, Crypto, Blockchain & Networking", [

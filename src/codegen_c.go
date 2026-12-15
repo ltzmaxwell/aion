@@ -645,7 +645,34 @@ type cgen struct {
 	curMutRefParams map[string]bool
 	mutHandleParams map[string]bool
 	projPtrVars     map[string]bool
+	ghostVars       map[string]bool
+	preSnapshotRCs  []rcTemp
 	elisions        *ProofElisions
+}
+
+func (g *cgen) exprUsesGhost(e Expr) bool {
+	return exprHasGhostRef(e, g.funcs, g.ghostVars)
+}
+
+func (g *cgen) isErasedGhostStmt(st Stmt) bool {
+	switch s := st.(type) {
+	case *GhostBlockStmt:
+		return true
+	case *VarDeclStmt:
+		return s.Ghost
+	case *AssignStmt:
+		return g.ghostVars[s.Name]
+	case *ExprStmt:
+		if ce, ok := s.Expr.(*CallExpr); ok {
+			if ce.Callee == "proof_assert" || ce.Callee == "unfold" || ce.Callee == "fold" {
+				return true
+			}
+			if fn, ok2 := g.funcs[ce.Callee]; ok2 && fn.Ghost {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func buildNative(f *File, outBin string, cSources []string) error {
@@ -1009,6 +1036,9 @@ func genC(f *File) (string, error) {
 		}
 	}
 	for _, fn := range f.Funcs {
+		if fn.Ghost {
+			continue
+		}
 		if fn.ExternABI == "C" {
 			fmt.Fprintf(&out, "extern %s;\n", g.sig(fn, fn.Name))
 		} else if reach[fn.Name] {
@@ -1030,6 +1060,9 @@ func genC(f *File) (string, error) {
 	}
 
 	for _, fn := range f.Funcs {
+		if fn.Ghost {
+			continue
+		}
 		if fn.ExternABI == "" && reach[fn.Name] {
 			g.emitFn(&out, fn)
 		}
@@ -1083,13 +1116,15 @@ func (g *cgen) reachable() map[string]bool {
 	var visit func(name string)
 	visit = func(name string) {
 		fn, ok := g.funcs[name]
-		if !ok || reach[name] || fn.ExternABI != "" {
+		if !ok || reach[name] || fn.ExternABI != "" || fn.Ghost {
 			return
 		}
 		reach[name] = true
-		walkCalls(fn.Body, func(c *CallExpr) {
-			if _, ok := g.funcs[c.Callee]; ok {
-				visit(c.Callee)
+		walkRuntimeCalls(fn.Body, g.funcs, func(c *CallExpr) {
+			if callee, ok := g.funcs[c.Callee]; ok {
+				if !callee.Ghost {
+					visit(c.Callee)
+				}
 			} else if dot := strings.IndexByte(c.Callee, '.'); dot > 0 {
 				// Imported functions skip checker desugaring, so `recv.meth(...)`
 				// may still appear un-rewritten; mark matching methods reachable.
@@ -1215,6 +1250,8 @@ func walkCalls(stmts []Stmt, f func(*CallExpr)) {
 			expr(s.Cond)
 			walkCalls(s.Body, f)
 		case *RegionStmt:
+			walkCalls(s.Body, f)
+		case *GhostBlockStmt:
 			walkCalls(s.Body, f)
 		case *DeferStmt:
 			walkCalls([]Stmt{s.Stmt}, f)
@@ -1908,6 +1945,9 @@ func isMutHandleParam(p Param, ty string) bool {
 func (g *cgen) sig(fn *FnDecl, cname string) string {
 	var params []string
 	for _, p := range fn.Params {
+		if p.Ghost {
+			continue
+		}
 		pt := g.paramValTy(p)
 		ct := cType(pt)
 		if isMutHandleParam(p, pt) {
@@ -1948,7 +1988,12 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	g.curMutRefParams = map[string]bool{}
 	g.mutHandleParams = map[string]bool{}
 	g.projPtrVars = map[string]bool{}
+	g.ghostVars = map[string]bool{}
 	for _, p := range fn.Params {
+		if p.Ghost {
+			g.ghostVars[p.Name] = true
+			continue
+		}
 		ty := g.paramValTy(p)
 		g.declare(p.Name, ty)
 		if p.Mode == ModeMut && strings.HasPrefix(ty, "ref:") {
@@ -1959,7 +2004,7 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 		}
 	}
 	for _, ct := range fn.Contracts {
-		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) {
+		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
 			c, t := g.expr(ct.Expr)
 			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
 		}
@@ -2015,9 +2060,110 @@ func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
 	}
 }
 
+// collectFnGhostVars records all ghost parameter and `ghost var` names in fn.
+func collectFnGhostVars(fn *FnDecl) map[string]bool {
+	out := map[string]bool{}
+	if fn == nil {
+		return out
+	}
+	for _, p := range fn.Params {
+		if p.Ghost || fn.Ghost {
+			out[p.Name] = true
+		}
+	}
+	var walk func([]Stmt)
+	walk = func(ss []Stmt) {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Ghost {
+					out[s.Name] = true
+				}
+			case *IfStmt:
+				walk(s.Then)
+				walk(s.Else)
+			case *WhileStmt:
+				walk(s.Body)
+			case *RegionStmt:
+				walk(s.Body)
+			case *WithStmt:
+				walk(s.Body)
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					walk(arm.Body)
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					walk(sc.Body)
+				}
+			}
+		}
+	}
+	walk(fn.Body)
+	return out
+}
+
+// walkRuntimeCalls walks only non-erased runtime statements (skipping GhostBlockStmt, ghost vars, and ghost/lemma calls).
+func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr)) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *GhostBlockStmt:
+			continue
+		case *VarDeclStmt:
+			if s.Ghost {
+				continue
+			}
+			walkCalls([]Stmt{s}, f)
+		case *ExprStmt:
+			if ce, ok := s.Expr.(*CallExpr); ok {
+				if ce.Callee == "proof_assert" || ce.Callee == "unfold" || ce.Callee == "fold" {
+					continue
+				}
+				if fn, ok2 := funcs[ce.Callee]; ok2 && fn.Ghost {
+					continue
+				}
+			}
+			walkCalls([]Stmt{s}, f)
+		case *IfStmt:
+			walkCalls([]Stmt{&ExprStmt{Expr: s.Cond}}, f)
+			walkRuntimeCalls(s.Then, funcs, f)
+			walkRuntimeCalls(s.Else, funcs, f)
+		case *WhileStmt:
+			walkCalls([]Stmt{&ExprStmt{Expr: s.Cond}}, f)
+			walkRuntimeCalls(s.Body, funcs, f)
+		case *RegionStmt:
+			walkRuntimeCalls(s.Body, funcs, f)
+		case *WithStmt:
+			walkCalls([]Stmt{&ExprStmt{Expr: s.Target}}, f)
+			walkRuntimeCalls(s.Body, funcs, f)
+		case *MatchStmt:
+			walkCalls([]Stmt{&ExprStmt{Expr: s.Expr}}, f)
+			for _, arm := range s.Arms {
+				walkRuntimeCalls(arm.Body, funcs, f)
+			}
+		case *SwitchStmt:
+			if s.Expr != nil {
+				walkCalls([]Stmt{&ExprStmt{Expr: s.Expr}}, f)
+			}
+			for _, sc := range s.Cases {
+				for _, v := range sc.Values {
+					walkCalls([]Stmt{&ExprStmt{Expr: v}}, f)
+				}
+				walkRuntimeCalls(sc.Body, funcs, f)
+			}
+		case *DeferStmt:
+			walkRuntimeCalls([]Stmt{s.Stmt}, funcs, f)
+		default:
+			walkCalls([]Stmt{st}, f)
+		}
+	}
+}
+
 // emitFn emits fn as C11.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fn, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, 0, false
+	g.preSnapshotRCs = nil
+	g.ghostVars = collectFnGhostVars(fn)
 	collectDefers(fn.Body, &g.defers)
 	needsCallGuard := g.fnMayCallOrRecurse(fn)
 	g.traceActive = g.fnNeedsTrace(fn)
@@ -2036,29 +2182,46 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	for i := range g.defers {
 		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
 	}
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
-			for _, p := range fn.Params {
-				pt := g.paramValTy(p)
-				if strings.HasPrefix(pt, "structptr:") {
-					baseTy := "struct:" + strings.TrimPrefix(pt, "structptr:")
-					fmt.Fprintf(&buf, "    %s _pre_%s_val = *%s;\n", cType(baseTy), p.Name, p.Name)
-					fmt.Fprintf(&buf, "    %s _pre_%s = &_pre_%s_val;\n", cType(pt), p.Name, p.Name)
-				} else if strings.HasPrefix(pt, "ref:") {
-					srcExpr := p.Name
-					if isMutHandleParam(p, pt) {
-						srcExpr = "(*" + p.Name + ")"
-					}
-					baseC := strings.TrimSuffix(cType(pt), "*")
-					fmt.Fprintf(&buf, "    %s _pre_%s_val = (%s != NULL) ? *(%s) : (%s){0};\n", baseC, p.Name, srcExpr, srcExpr, baseC)
-					fmt.Fprintf(&buf, "    %s _pre_%s = (%s != NULL) ? &_pre_%s_val : NULL;\n", cType(pt), p.Name, srcExpr, p.Name)
-				} else if isMutHandleParam(p, pt) {
-					fmt.Fprintf(&buf, "    %s _pre_%s = *%s;\n", cType(pt), p.Name, p.Name)
-				} else {
-					fmt.Fprintf(&buf, "    %s _pre_%s = %s;\n", cType(pt), p.Name, p.Name)
+	needPreSnapshots := false
+	needOldCopy := false
+	if !g.elisions.isPostcondProven(fn) {
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+				needPreSnapshots = true
+				if exprHasOld(ct.Expr) {
+					needOldCopy = true
 				}
 			}
-			break
+		}
+	}
+	if needPreSnapshots {
+		for _, p := range fn.Params {
+			if p.Ghost {
+				continue
+			}
+			pt := g.paramValTy(p)
+			if strings.HasPrefix(pt, "structptr:") {
+				baseTy := "struct:" + strings.TrimPrefix(pt, "structptr:")
+				fmt.Fprintf(&buf, "    %s _pre_%s_val = *%s;\n", cType(baseTy), p.Name, p.Name)
+				fmt.Fprintf(&buf, "    %s _pre_%s = &_pre_%s_val;\n", cType(pt), p.Name, p.Name)
+			} else if strings.HasPrefix(pt, "ref:") {
+				srcExpr := p.Name
+				if isMutHandleParam(p, pt) {
+					srcExpr = "(*" + p.Name + ")"
+				}
+				baseC := strings.TrimSuffix(cType(pt), "*")
+				fmt.Fprintf(&buf, "    %s _pre_%s_val = (%s != NULL) ? *(%s) : (%s){0};\n", baseC, p.Name, srcExpr, srcExpr, baseC)
+				fmt.Fprintf(&buf, "    %s _pre_%s = (%s != NULL) ? &_pre_%s_val : NULL;\n", cType(pt), p.Name, srcExpr, p.Name)
+			} else if isMutHandleParam(p, pt) {
+				fmt.Fprintf(&buf, "    %s _pre_%s = *%s;\n", cType(pt), p.Name, p.Name)
+				if needOldCopy && (strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:")) {
+					// Retain the pre-state handle so CoW forks on mutation and `old(s)` stays intact until ensures completes!
+					fmt.Fprintf(&buf, "    %s;\n", g.rcInc("_pre_"+p.Name, pt))
+					g.preSnapshotRCs = append(g.preSnapshotRCs, rcTemp{name: "_pre_" + p.Name, ty: pt})
+				}
+			} else {
+				fmt.Fprintf(&buf, "    %s _pre_%s = %s;\n", cType(pt), p.Name, p.Name)
+			}
 		}
 	}
 	g.block(fn.Body, "    ", "", false)
@@ -2067,14 +2230,28 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	if (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 {
 		g.inEnsures = true
 		g.usePre = false
-		for _, ct := range fn.Contracts {
-			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
-				ec, et := g.expr(ct.Expr)
-				fmt.Fprintf(&buf, "    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", g.val(ec, et, et), fn.Name, ct.Span.Line)
+		if g.elisions.isPostcondProven(fn) {
+			for _, ct := range fn.Contracts {
+				if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+					g.elisions.Stats.PostcondElided++
+				}
+			}
+		} else {
+			for _, ct := range fn.Contracts {
+				if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+					if g.elisions != nil {
+						g.elisions.Stats.PostcondKept++
+					}
+					ec, et := g.expr(ct.Expr)
+					fmt.Fprintf(&buf, "    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", g.val(ec, et, et), fn.Name, ct.Span.Line)
+				}
 			}
 		}
 		g.inEnsures = false
 		g.usePre = false
+	}
+	for _, snap := range g.preSnapshotRCs {
+		fmt.Fprintf(&buf, "    %s;\n", g.rcDec(snap.name, snap.ty))
 	}
 	if g.traceActive {
 		buf.WriteString("    aion_trace_pop();\n")
@@ -2098,6 +2275,13 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 	}
 	buf := g.buf
 	for _, st := range stmts {
+		if vd, ok := st.(*VarDeclStmt); ok && vd.Ghost {
+			g.ghostVars[vd.Name] = true
+			continue
+		}
+		if g.isErasedGhostStmt(st) {
+			continue
+		}
 		if sp := st.stmtSpan(); sp.Line > 0 {
 			if g.fn != nil {
 				g.emitLineDirective(buf, g.fn.File, sp.Line)
@@ -2342,7 +2526,14 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.flushPre(indent)
 			if strings.HasPrefix(bt, "ref:") {
 				if g.curMutRefParams[s.Base] {
-					fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", indent, bref)
+					if g.elisions.isNonNullProven(s) {
+						g.elisions.Stats.NonNullElided++
+					} else {
+						if g.elisions != nil {
+							g.elisions.Stats.NonNullKept++
+						}
+						fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", indent, bref)
+					}
 				} else {
 					fmt.Fprintf(buf, "%saion_ref_check_writable(%s);\n", indent, bref)
 				}
@@ -2416,7 +2607,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.emitSwitch(s, indent, arena)
 		case *WhileStmt:
 			for invIdx, inv := range s.Invariants {
-				if isSpecOnlyExpr(inv.Expr) {
+				if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
 					continue
 				}
 				if g.elisions.isInvariantProven(s, invIdx) {
@@ -2447,7 +2638,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.block(s.Body, indent+"    ", arena, true)
 			g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
 			for invIdx, inv := range s.Invariants {
-				if isSpecOnlyExpr(inv.Expr) {
+				if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
 					continue
 				}
 				if g.elisions.isInvariantProven(s, invIdx) {
@@ -2751,11 +2942,25 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 	g.declare("result", retTy)
 	g.inEnsures = true
 	g.usePre = false
-	for _, ct := range g.fn.Contracts {
-		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
-			ec, et := g.expr(ct.Expr)
-			fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", indent, g.val(ec, et, et), g.fn.Name, ct.Span.Line)
+	if g.elisions.isPostcondProven(g.fn) {
+		for _, ct := range g.fn.Contracts {
+			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+				g.elisions.Stats.PostcondElided++
+			}
 		}
+	} else {
+		for _, ct := range g.fn.Contracts {
+			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+				if g.elisions != nil {
+					g.elisions.Stats.PostcondKept++
+				}
+				ec, et := g.expr(ct.Expr)
+				fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", indent, g.val(ec, et, et), g.fn.Name, ct.Span.Line)
+			}
+		}
+	}
+	for _, snap := range g.preSnapshotRCs {
+		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(snap.name, snap.ty))
 	}
 	g.scopes = g.scopes[:len(g.scopes)-1]
 	g.inEnsures = false
@@ -3513,7 +3718,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		fc, ft := argv(0)
 		mc, mt := argv(1)
 		return fmt.Sprintf("aion_tcp_accept_timeout(%s, %s)", g.val(fc, ft, "i64"), g.val(mc, mt, "i64")), "i64"
-	case "proof_assert":
+	case "proof_assert", "unfold", "fold":
+		return "0LL", "i64"
+	case "declassify":
+		if len(ex.Args) == 1 {
+			return g.expr(ex.Args[0].Expr)
+		}
 		return "0LL", "i64"
 	case "old":
 		savedPre := g.usePre
@@ -4027,6 +4237,9 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 	var mutPtrs []string
 	var kept []rcTemp
 	for i, a := range args {
+		if i < len(fn.Params) && fn.Params[i].Ghost {
+			continue
+		}
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
 			savedPre := g.stmtPre
@@ -4305,6 +4518,10 @@ func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, stri
 					return fmt.Sprintf("&(%s->%s)", wr, ex.Field), g.fieldValTy(sn, ex.Field), true
 				}
 				if id, ok2 := ex.X.(*IdentExpr); ok2 && g.curMutRefParams[id.Name] {
+					if g.elisions.isNonNullProven(ex) {
+						g.elisions.Stats.NonNullElided++
+						return fmt.Sprintf("&((*(%s))->%s)", baseAddr, ex.Field), g.fieldValTy(sn, ex.Field), true
+					}
 					return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_nonnull(*(%s)))->%s)", sn, baseAddr, ex.Field), g.fieldValTy(sn, ex.Field), true
 				}
 				if isMut {
@@ -4325,6 +4542,10 @@ func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, stri
 				return fmt.Sprintf("&(%s->%s)", wr, ex.Field), g.fieldValTy(sn, ex.Field), true
 			}
 			if id, ok := ex.X.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
+				if g.elisions.isNonNullProven(ex) {
+					g.elisions.Stats.NonNullElided++
+					return fmt.Sprintf("&((%s)->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field), true
+				}
 				return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_nonnull(%s))->%s)", sn, xc, ex.Field), g.fieldValTy(sn, ex.Field), true
 			}
 			if isMut {
@@ -4393,6 +4614,9 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 	}
 	var out []string
 	for i, a := range args {
+		if i < len(fn.Params) && fn.Params[i].Ghost {
+			continue
+		}
 		pt := g.paramValTy(fn.Params[i])
 		if isMutHandleParam(fn.Params[i], pt) {
 			if addr, _, ok := g.lvalueAddr(a.Expr); ok {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,7 +34,8 @@ type ProverInfo struct {
 	Viper                   *ViperInfo    `json:"viper,omitempty"`
 }
 
-// Cert binds the prover's obligations to the exact source bytes (sha256).
+// Cert binds the prover's obligations to the exact source bytes (sha256),
+// with optional Ed25519 cryptographic attestation for supply-chain verification.
 type Cert struct {
 	Prover       string        `json:"prover"`
 	Package      string        `json:"package,omitempty"`
@@ -43,6 +46,122 @@ type Cert struct {
 	TrustSummary *TrustSummary `json:"trust_summary,omitempty"`
 	ProverInfo   *ProverInfo   `json:"prover_info,omitempty"`
 	CertHash     string        `json:"cert_hash"`
+	SignerPubKey string        `json:"signer_pubkey,omitempty"`
+	Signature    string        `json:"signature,omitempty"`
+}
+
+// CertVerifyOpts configures optional cryptographic signature & offline verification.
+type CertVerifyOpts struct {
+	PubKey  ed25519.PublicKey
+	Offline bool
+}
+
+// certSignPayload produces the canonical byte slice signed by Ed25519.
+// It binds FileHash, CertHash (which covers Obligations/Deps/Status), and ProverInfo metadata
+// so tampering with ANY obligation, source hash, or Tier-2 backend claim invalidates the signature.
+func certSignPayload(c Cert) []byte {
+	type payload struct {
+		Prover     string      `json:"prover"`
+		Package    string      `json:"package,omitempty"`
+		FileHash   string      `json:"file_hash"`
+		Status     string      `json:"status"`
+		CertHash   string      `json:"cert_hash"`
+		ProverInfo *ProverInfo `json:"prover_info,omitempty"`
+	}
+	b, _ := json.Marshal(payload{
+		Prover:     c.Prover,
+		Package:    c.Package,
+		FileHash:   c.FileHash,
+		Status:     c.Status,
+		CertHash:   c.CertHash,
+		ProverInfo: c.ProverInfo,
+	})
+	return append([]byte("aion-cert-v1:"), b...)
+}
+
+// generateCertKeypair generates an Ed25519 keypair and saves <prefix>.key (0600) and <prefix>.pub (0644).
+func generateCertKeypair(prefix string) (string, string, string, error) {
+	if prefix == "" {
+		prefix = "aion-cert"
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", "", err
+	}
+	privPath := prefix + ".key"
+	pubPath := prefix + ".pub"
+	pubHex := hex.EncodeToString(pub)
+	privHex := hex.EncodeToString(priv)
+	if err := os.WriteFile(privPath, []byte(privHex+"\n"), 0o600); err != nil {
+		return "", "", "", err
+	}
+	if err := os.WriteFile(pubPath, []byte(pubHex+"\n"), 0o644); err != nil {
+		return "", "", "", err
+	}
+	return privPath, pubPath, pubHex, nil
+}
+
+func loadEd25519PrivateKey(pathOrHex string) (ed25519.PrivateKey, error) {
+	s := strings.TrimSpace(pathOrHex)
+	if raw, err := os.ReadFile(s); err == nil {
+		s = strings.TrimSpace(string(raw))
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Ed25519 private key %q: %w", pathOrHex, err)
+	}
+	switch len(b) {
+	case ed25519.SeedSize:
+		return ed25519.NewKeyFromSeed(b), nil
+	case ed25519.PrivateKeySize:
+		return ed25519.PrivateKey(b), nil
+	default:
+		return nil, fmt.Errorf("invalid Ed25519 private key length %d bytes (expected 32 or 64)", len(b))
+	}
+}
+
+func loadEd25519PublicKey(pathOrHex string) (ed25519.PublicKey, error) {
+	s := strings.TrimSpace(pathOrHex)
+	if raw, err := os.ReadFile(s); err == nil {
+		s = strings.TrimSpace(string(raw))
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Ed25519 public key %q: %w", pathOrHex, err)
+	}
+	if len(b) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("invalid Ed25519 public key length %d bytes (expected 32)", len(b))
+	}
+	return ed25519.PublicKey(b), nil
+}
+
+func signCert(c *Cert, priv ed25519.PrivateKey) error {
+	if c == nil || len(priv) != ed25519.PrivateKeySize {
+		return fmt.Errorf("invalid certificate or Ed25519 private key")
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	c.SignerPubKey = hex.EncodeToString(pub)
+	sig := ed25519.Sign(priv, certSignPayload(*c))
+	c.Signature = hex.EncodeToString(sig)
+	return nil
+}
+
+func verifyCertSignature(c Cert, pub ed25519.PublicKey) error {
+	if c.Signature == "" || c.SignerPubKey == "" {
+		return fmt.Errorf("E306_CERT_SIGNATURE_INVALID: certificate is unsigned")
+	}
+	wantPubHex := hex.EncodeToString(pub)
+	if !strings.EqualFold(c.SignerPubKey, wantPubHex) {
+		return fmt.Errorf("E306_CERT_SIGNATURE_INVALID: signer_pubkey %s does not match trusted pubkey %s", c.SignerPubKey, wantPubHex)
+	}
+	sig, err := hex.DecodeString(c.Signature)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("E306_CERT_SIGNATURE_INVALID: malformed Ed25519 signature")
+	}
+	if !ed25519.Verify(pub, certSignPayload(c), sig) {
+		return fmt.Errorf("E306_CERT_SIGNATURE_INVALID: Ed25519 signature verification failed (tampered certificate or wrong key)")
+	}
+	return nil
 }
 
 const proverID = "aion-lia-smt-v2"
@@ -169,6 +288,17 @@ func makeCertWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *
 	return append(b, '\n')
 }
 
+func makeSignedCertWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *ViperInfo, priv ed25519.PrivateKey) ([]byte, error) {
+	c := certForWithTier2(u, obs, gpInfo, vpInfo)
+	if len(priv) > 0 {
+		if err := signCert(&c, priv); err != nil {
+			return nil, err
+		}
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return append(b, '\n'), nil
+}
+
 // applyTier2Discharge upgrades unresolved Tier-1 obligations on functions proved by Tier-2.
 func applyTier2Discharge(obs []Obligation, verifiedFns []string, solverTag string, extraObs []Obligation) []Obligation {
 	out := append([]Obligation(nil), obs...)
@@ -195,6 +325,12 @@ func verifyCert(u *Unit, obs []Obligation, path string) error {
 // verifyCertWithTier2 re-proves the file (including Tier-2 Viper or gnoprove when present or requested)
 // and rejects stale sources, tampered obligations/metadata, or unproven certificates.
 func verifyCertWithTier2(u *Unit, obs []Obligation, path string, gpCfg GnoproveConfig, vpCfg ViperConfig) error {
+	return verifyCertWithOptions(u, obs, path, gpCfg, vpCfg, CertVerifyOpts{})
+}
+
+// verifyCertWithOptions supports optional Ed25519 public-key signature checking (`--pubkey`)
+// and sub-5ms offline cryptographic verification (`--offline`, no JVM/Z3 invocation).
+func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg GnoproveConfig, vpCfg ViperConfig, opts CertVerifyOpts) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -208,6 +344,25 @@ func verifyCertWithTier2(u *Unit, obs []Obligation, path string, gpCfg GnoproveC
 	}
 	if buildCert(got.FileHash, got.Package, got.Deps, got.Obligations).CertHash != got.CertHash {
 		return fmt.Errorf("E304_CERT_INVALID: certificate fails its own cert_hash integrity check")
+	}
+	if len(opts.PubKey) > 0 {
+		if err := verifyCertSignature(got, opts.PubKey); err != nil {
+			return err
+		}
+	}
+	if opts.Offline {
+		if len(opts.PubKey) == 0 {
+			return fmt.Errorf("E306_CERT_SIGNATURE_INVALID: --offline verification requires --pubkey <pubfile|hex> to authenticate the certificate")
+		}
+		if got.Status != "proven" {
+			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
+		}
+		if vpCfg.Enabled {
+			if got.ProverInfo == nil || got.ProverInfo.Viper == nil || got.ProverInfo.Viper.Verdict != "verified" || got.ProverInfo.Viper.Dropped > 0 {
+				return fmt.Errorf("E305_CERT_UNPROVEN: certificate does not contain a verified Tier-2 Viper attestation")
+			}
+		}
+		return nil
 	}
 
 	// Tier-2 native Viper re-verification path
@@ -321,9 +476,12 @@ func verifyCertWithTier2(u *Unit, obs []Obligation, path string, gpCfg GnoproveC
 		return nil
 	}
 
-	// Pure Tier-1 certificate exact verification
+	// Pure Tier-1 certificate exact verification (ignore signature envelope fields already verified above)
 	want := certFor(u, obs)
-	a, _ := json.Marshal(got)
+	gotUnsigned := got
+	gotUnsigned.SignerPubKey = ""
+	gotUnsigned.Signature = ""
+	a, _ := json.Marshal(gotUnsigned)
 	b, _ := json.Marshal(want)
 	if !bytes.Equal(a, b) {
 		return fmt.Errorf("E304_CERT_INVALID: certificate does not match re-checked obligations")

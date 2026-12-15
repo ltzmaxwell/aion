@@ -10,12 +10,13 @@ import (
 const maxParseDepth = 256
 
 type Parser struct {
-	file        string
-	toks        []Token
-	pos         int
-	imports     map[string]bool
-	noStructLit bool
-	depth       int
+	file                   string
+	toks                   []Token
+	pos                    int
+	imports                map[string]bool
+	noStructLit            bool
+	allowFuncTypeContracts bool
+	depth                  int
 }
 
 func (p *Parser) enterDepth(sp Span) *Diagnostic {
@@ -167,9 +168,13 @@ func (p *Parser) expectKeyword(kw string) (Token, *Diagnostic) {
 	return p.next(), nil
 }
 
+func isContractKeywordStart(t Token) bool {
+	return t.Kind == TokIdent && (t.Text == "requires" || t.Text == "ensures" || t.Text == "preserves" || t.Text == "decreases" || t.Text == "nopanic")
+}
+
 func isReturnStopKeyword(s string) bool {
 	switch s {
-	case "requires", "ensures", "preserves", "decreases", "nopanic", "fn", "func", "pure", "extern", "type", "enum":
+	case "requires", "ensures", "preserves", "decreases", "nopanic", "fn", "func", "pure", "extern", "type", "enum", "ghost", "lemma":
 		return true
 	}
 	return false
@@ -416,6 +421,12 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 	}
 	sd := &StructDecl{Name: nameTok.Text, TypeParams: tparams, Span: kw.Span, NameSpan: nameTok.Span}
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
+		fSecret := false
+		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret" {
+			p.next()
+			p.next()
+			fSecret = true
+		}
 		fName, err := p.expectIdent()
 		if err != nil {
 			return nil, err
@@ -427,7 +438,7 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 		if err != nil {
 			return nil, err
 		}
-		sd.Fields = append(sd.Fields, StructField{Name: fName.Text, Type: fTy, Span: fName.Span})
+		sd.Fields = append(sd.Fields, StructField{Name: fName.Text, Type: fTy, Secret: fSecret, Span: fName.Span})
 		if p.peek().Kind == TokComma || p.peek().Kind == TokSemi {
 			p.next()
 		}
@@ -556,12 +567,20 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 				m.RetType = m.RetTypes[0]
 				m.RetTypes = nil
 			}
-		} else if p.peek().Kind != TokRBrace && p.peek().Kind != TokSemi && p.peek().Span.Line == mName.Span.Line {
+		} else if p.peek().Kind != TokRBrace && p.peek().Kind != TokSemi && p.peek().Span.Line == mName.Span.Line && !isContractKeywordStart(p.peek()) {
 			rt, err := p.parseType()
 			if err != nil {
 				return nil, err
 			}
 			m.RetType = rt
+		}
+		for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures" || p.peek().Text == "preserves") {
+			ckw := p.next()
+			cexpr, err := p.parseCondExpr()
+			if err != nil {
+				return nil, err
+			}
+			m.Contracts = append(m.Contracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
 		}
 		id.Methods = append(id.Methods, m)
 		if p.peek().Kind == TokSemi {
@@ -578,6 +597,10 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 
 func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	fn := &FnDecl{Span: p.peek().Span}
+	if p.peek().Kind == TokIdent && p.peek().Text == "ghost" {
+		fn.Ghost = true
+		p.next()
+	}
 	if p.peek().Kind == TokAt {
 		p.next()
 		attr, err := p.expectIdent()
@@ -588,6 +611,10 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	} else if p.peek().Kind == TokIdent && p.peek().Text == "pure" {
 		fn.Attr = p.next().Text
 	}
+	if p.peek().Kind == TokIdent && p.peek().Text == "ghost" {
+		fn.Ghost = true
+		p.next()
+	}
 	if p.peek().Kind == TokIdent && p.peek().Text == "extern" {
 		p.next()
 		abiTok, err := p.expectKind(TokString, "ABI string")
@@ -596,10 +623,14 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 		}
 		fn.ExternABI = abiTok.Text
 	}
-	if p.peek().Kind == TokIdent && (p.peek().Text == "fn" || p.peek().Text == "func") {
+	if p.peek().Kind == TokIdent && p.peek().Text == "lemma" {
+		fn.IsLemma = true
+		fn.Ghost = true
+		p.next()
+	} else if p.peek().Kind == TokIdent && (p.peek().Text == "fn" || p.peek().Text == "func") {
 		p.next()
 	} else {
-		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected \"func\" or \"fn\", got %q", p.peek().Text))
+		return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected \"func\", \"fn\", or \"lemma\", got %q", p.peek().Text))
 	}
 	// Optional Go/Gno-style method receiver: func (v mut Vault) name(...) or func (mut v Vault) name(...) or func (v Vault) name(...)
 	if p.peek().Kind == TokLParen {
@@ -667,7 +698,18 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	}
 	for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 		pm := ModeValue
+		isGhostParam := false
+		isSecretParam := false
 		sp := p.peek().Span
+		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret" {
+			isSecretParam = true
+			p.next()
+			p.next()
+		}
+		if p.peek().Kind == TokIdent && p.peek().Text == "ghost" {
+			isGhostParam = true
+			p.next()
+		}
 		if p.peek().Kind == TokIdent {
 			switch p.peek().Text {
 			case "borrow":
@@ -680,6 +722,11 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 				pm = ModeSink
 				p.next()
 			}
+		}
+		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret" {
+			isSecretParam = true
+			p.next()
+			p.next()
 		}
 		pname, err := p.expectIdent()
 		if err != nil {
@@ -698,7 +745,10 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 				names = append(names, nextName)
 			}
 		}
+		prevAllowFnC := p.allowFuncTypeContracts
+		p.allowFuncTypeContracts = true
 		ty, err := p.parseType()
+		p.allowFuncTypeContracts = prevAllowFnC
 		if err != nil {
 			return nil, err
 		}
@@ -707,7 +757,7 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			if i == 0 {
 				psp = sp
 			}
-			fn.Params = append(fn.Params, Param{Mode: pm, Name: nm.Text, Type: ty, Span: psp, NameSpan: nm.Span})
+			fn.Params = append(fn.Params, Param{Mode: pm, Ghost: isGhostParam, Secret: isSecretParam, Name: nm.Text, Type: ty, Span: psp, NameSpan: nm.Span})
 		}
 		if p.peek().Kind == TokComma {
 			p.next()
@@ -874,12 +924,27 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			return TypeRef{}, err
 		}
 		var fnParams []TypeRef
+		var fnParamNames []string
 		for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+			// Support both named `func(x i64)` and unnamed `func(i64)` parameter forms.
+			isGenericStart := p.peekAt(1).Kind == TokLBracket && p.peekAt(2).Kind != TokRBracket
+			pName := fmt.Sprintf("arg%d", len(fnParams))
+			if p.peek().Kind == TokIdent && p.peek().Text != "scoped" && p.peek().Text != "func" &&
+				p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && !isGenericStart {
+				pName = p.next().Text
+				if p.peek().Kind == TokColon {
+					p.next()
+				}
+			}
+			prevAllow := p.allowFuncTypeContracts
+			p.allowFuncTypeContracts = false
 			pt, err := p.parseType()
+			p.allowFuncTypeContracts = prevAllow
 			if err != nil {
 				return TypeRef{}, err
 			}
 			fnParams = append(fnParams, pt)
+			fnParamNames = append(fnParamNames, pName)
 			if p.peek().Kind == TokComma {
 				p.next()
 			}
@@ -890,19 +955,36 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		var fnRet *TypeRef
 		if p.peek().Kind == TokArrow {
 			p.next()
+			prevAllow := p.allowFuncTypeContracts
+			p.allowFuncTypeContracts = false
 			rt, err := p.parseType()
+			p.allowFuncTypeContracts = prevAllow
 			if err != nil {
 				return TypeRef{}, err
 			}
 			fnRet = &rt
 		} else if p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures") {
+			prevAllow := p.allowFuncTypeContracts
+			p.allowFuncTypeContracts = false
 			rt, err := p.parseType()
+			p.allowFuncTypeContracts = prevAllow
 			if err != nil {
 				return TypeRef{}, err
 			}
 			fnRet = &rt
 		}
-		return TypeRef{Name: "Func", Scoped: scoped, FnParams: fnParams, FnRet: fnRet, Span: t.Span}, nil
+		var fnContracts []Contract
+		if p.allowFuncTypeContracts {
+			for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
+				ckw := p.next()
+				cexpr, err := p.parseCondExpr()
+				if err != nil {
+					return TypeRef{}, err
+				}
+				fnContracts = append(fnContracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
+			}
+		}
+		return TypeRef{Name: "Func", Scoped: scoped, FnParams: fnParams, FnParamNames: fnParamNames, FnRet: fnRet, FnContracts: fnContracts, Span: t.Span}, nil
 	}
 	ref := TypeRef{Name: t.Text, Span: t.Span}
 	if t.Text == "Ref" && p.peek().Kind == TokLBracket {
@@ -931,6 +1013,23 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		ref.DType = containerElemKey(inner)
 		innerCopy := inner
 		ref.Inner = []*TypeRef{&innerCopy}
+		// Optional resource invariant: `Mutex[i64] invariant (v) v >= 0` or `Chan[i64] invariant (m) m > 0`
+		if p.peek().Kind == TokIdent && p.peek().Text == "invariant" && p.peekAt(1).Kind == TokLParen {
+			it := p.next()
+			p.next() // '('
+			bTok, err := p.expectIdent()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			if _, err := p.expectKind(TokRParen, ")"); err != nil {
+				return TypeRef{}, err
+			}
+			ie, err := p.parseCondExpr()
+			if err != nil {
+				return TypeRef{}, err
+			}
+			ref.ResourceInv = &StructInvariant{Binder: bTok.Text, Expr: ie, Span: it.Span}
+		}
 		return ref, nil
 	}
 	if t.Text == "Map" && p.peek().Kind == TokLBracket {
@@ -1033,8 +1132,103 @@ func (p *Parser) makeAssign(lhs Expr, val Expr, sp Span) (Stmt, *Diagnostic) {
 
 func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 	t := p.peek()
+	if t.Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "secret" {
+		p.next() // '@'
+		p.next() // 'secret'
+		if p.peek().Kind == TokIdent && (p.peek().Text == "let" || p.peek().Text == "var") {
+			mut := p.next().Text == "var"
+			name, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			var ty *TypeRef
+			if p.peek().Kind == TokColon {
+				p.next()
+				tr, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				ty = &tr
+			} else if p.peek().Kind != TokAssign {
+				tr, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				ty = &tr
+			}
+			if _, err := p.expectKind(TokAssign, "="); err != nil {
+				return nil, err
+			}
+			initExpr, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			return &VarDeclStmt{Mutable: mut, Secret: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
+		}
+		if p.peek().Kind == TokIdent && p.peekAt(1).Kind == TokColonAssign {
+			name := p.next()
+			p.next() // :=
+			val, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			return &VarDeclStmt{Mutable: false, Secret: true, Name: name.Text, Init: val, Span: t.Span, NameSpan: name.Span}, nil
+		}
+		return nil, p.fail(t.Span, "E001_PARSE_ERROR", "`@secret` must precede a `var`, `let`, or `:=` variable declaration")
+	}
 	if t.Kind == TokIdent {
 		switch t.Text {
+		case "ghost":
+			if p.peekAt(1).Kind == TokLBrace {
+				p.next() // consume `ghost`
+				body, err := p.parseBlock()
+				if err != nil {
+					return nil, err
+				}
+				return &GhostBlockStmt{Body: body, Span: t.Span}, nil
+			}
+			if p.peekAt(1).Kind == TokIdent && (p.peekAt(1).Text == "var" || p.peekAt(1).Text == "let") {
+				p.next() // consume `ghost`
+				mut := p.next().Text == "var"
+				name, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				var ty *TypeRef
+				if p.peek().Kind == TokColon {
+					p.next()
+					tr, err := p.parseType()
+					if err != nil {
+						return nil, err
+					}
+					ty = &tr
+				} else if p.peek().Kind != TokAssign {
+					tr, err := p.parseType()
+					if err != nil {
+						return nil, err
+					}
+					ty = &tr
+				}
+				if _, err := p.expectKind(TokAssign, "="); err != nil {
+					return nil, err
+				}
+				initExpr, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				return &VarDeclStmt{Mutable: mut, Ghost: true, Name: name.Text, Type: ty, Init: initExpr, Span: t.Span, NameSpan: name.Span}, nil
+			}
+			if p.peekAt(1).Kind == TokIdent && p.peekAt(2).Kind == TokColonAssign {
+				p.next() // consume `ghost`
+				name := p.next()
+				p.next() // :=
+				val, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				return &VarDeclStmt{Mutable: false, Ghost: true, Name: name.Text, Init: val, Span: t.Span, NameSpan: name.Span}, nil
+			}
+
 		case "let", "var":
 			mut := t.Text == "var"
 			p.next()
@@ -1068,6 +1262,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 
 		case "return":
 			p.next()
+			if p.peek().Kind == TokRBrace || p.peek().Kind == TokSemi || p.peek().Kind == TokEOF || p.peek().Span.Line > t.Span.Line {
+				return &ReturnStmt{Span: t.Span}, nil
+			}
 			val, err := p.parseExpr()
 			if err != nil {
 				return nil, err
@@ -1733,18 +1930,27 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
-			} else if p.peek().Kind != TokLBrace {
+			} else if p.peek().Kind != TokLBrace && !isContractKeywordStart(p.peek()) {
 				var err *Diagnostic
 				rty, err = p.parseType()
 				if err != nil {
 					return nil, err
 				}
 			}
+			var litContracts []Contract
+			for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
+				ckw := p.next()
+				cexpr, err := p.parseCondExpr()
+				if err != nil {
+					return nil, err
+				}
+				litContracts = append(litContracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
+			}
 			body, err := p.parseBlock()
 			if err != nil {
 				return nil, err
 			}
-			return &FnLitExpr{Params: params, RetType: rty, Body: body, Span: t.Span}, nil
+			return &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}, nil
 		}
 		if (t.Text == "forall" || t.Text == "exists") && p.peek().Kind == TokIdent &&
 			(p.peekAt(1).Kind == TokColon || p.peekAt(1).Kind == TokComma || (p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "in")) {

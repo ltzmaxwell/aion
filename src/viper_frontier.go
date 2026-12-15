@@ -1,0 +1,633 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Phase 12: Language Frontier Closure for Tier-2 Viper Verification:
+//  - 12A: Recursive `Ref[T]` separation-logic predicates + auto/explicit unfold/fold
+//  - 12B: Interface behavioral subtyping (Liskov refinement verification methods)
+//  - 12C: Higher-order function & closure literal contract verification
+
+type viperClosureCheck struct {
+	name     string
+	span     Span
+	fnFile   string
+	lit      *FnLitExpr
+	targetFn *FnDecl
+	paramTy  TypeRef
+}
+
+// stmtsAccessRefField reports whether stmts directly read or assign a field of refVar.
+func stmtsAccessRefField(stmts []Stmt, refVar string) bool {
+	found := false
+	var walkExpr func(Expr)
+	var walkStmts func([]Stmt)
+	walkExpr = func(e Expr) {
+		if e == nil || found {
+			return
+		}
+		switch x := e.(type) {
+		case *FieldExpr:
+			if id, ok := x.X.(*IdentExpr); ok && id.Name == refVar {
+				found = true
+				return
+			}
+			walkExpr(x.X)
+		case *UnaryExpr:
+			walkExpr(x.X)
+		case *BinaryExpr:
+			walkExpr(x.Left)
+			walkExpr(x.Right)
+		case *IndexExpr:
+			walkExpr(x.BaseExpr)
+			walkExpr(x.Index)
+		case *StructLitExpr:
+			for _, f := range x.Fields {
+				walkExpr(f.Value)
+			}
+		case *CallExpr:
+			for _, a := range x.Args {
+				walkExpr(a.Expr)
+			}
+		}
+	}
+	walkStmts = func(ss []Stmt) {
+		for _, st := range ss {
+			if found {
+				return
+			}
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				walkExpr(s.Init)
+			case *AssignStmt:
+				walkExpr(s.Value)
+			case *FieldAssignStmt:
+				if s.Base == refVar {
+					found = true
+					return
+				}
+				walkExpr(s.Value)
+			case *IndexAssignStmt:
+				walkExpr(s.Index)
+				walkExpr(s.Value)
+			case *ReturnStmt:
+				walkExpr(s.Value)
+				for _, v := range s.Values {
+					walkExpr(v)
+				}
+			case *IfStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Then)
+				walkStmts(s.Else)
+			case *WhileStmt:
+				walkExpr(s.Cond)
+				walkStmts(s.Body)
+			case *RegionStmt:
+				walkStmts(s.Body)
+			case *GhostBlockStmt:
+				walkStmts(s.Body)
+			case *WithStmt:
+				walkExpr(s.Target)
+				walkStmts(s.Body)
+			case *MatchStmt:
+				walkExpr(s.Expr)
+				for _, arm := range s.Arms {
+					walkStmts(arm.Body)
+				}
+			case *SwitchStmt:
+				walkExpr(s.Expr)
+				for _, sc := range s.Cases {
+					walkStmts(sc.Body)
+				}
+			case *ExprStmt:
+				walkExpr(s.Expr)
+			case *DeferStmt:
+				walkStmts([]Stmt{s.Stmt})
+			}
+		}
+	}
+	walkStmts(stmts)
+	return found
+}
+
+// stmtsCallUnfoldOn reports whether stmts explicitly invoke `unfold(refVar)` or `fold(refVar)`.
+func stmtsCallUnfoldOn(stmts []Stmt, refVar string) bool {
+	found := false
+	walkCalls(stmts, func(ce *CallExpr) {
+		if (ce.Callee == "unfold" || ce.Callee == "fold") && len(ce.Args) == 1 {
+			if id, ok := ce.Args[0].Expr.(*IdentExpr); ok && id.Name == refVar {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// stmtsPassRefToCall reports whether refVar is passed as a whole value to a user function call
+// (in which case auto-unfolding it would strip the RefInv predicate needed by the callee).
+func (g *vipergen) stmtsPassRefToCall(stmts []Stmt, refVar string) bool {
+	found := false
+	walkCalls(stmts, func(ce *CallExpr) {
+		if ce.Callee == "is_nil" || ce.Callee == "unfold" || ce.Callee == "fold" || ce.Callee == "proof_assert" || ce.Callee == "old" {
+			return
+		}
+		if _, isUserFn := g.funcs[ce.Callee]; !isUserFn {
+			return
+		}
+		for _, a := range ce.Args {
+			if id, ok := a.Expr.(*IdentExpr); ok && id.Name == refVar {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// isNilCheckOnRef detects `is_nil(r)`, `r == nil`, `!is_nil(r)`, `r != nil` for a Ref[T] param r.
+// Returns (refVarName, structName, isEqNil, ok).
+func (g *vipergen) isNilCheckOnRef(cond Expr) (string, string, bool, bool) {
+	switch c := cond.(type) {
+	case *CallExpr:
+		if c.Callee == "is_nil" && len(c.Args) == 1 {
+			if id, ok := c.Args[0].Expr.(*IdentExpr); ok {
+				if rt, isRef := g.refVars[id.Name]; isRef {
+					return id.Name, rt, true, true
+				}
+			}
+		}
+	case *UnaryExpr:
+		if c.Op == "!" {
+			if rn, rt, eqNil, ok := g.isNilCheckOnRef(c.X); ok {
+				return rn, rt, !eqNil, true
+			}
+		}
+	case *BinaryExpr:
+		if c.Op == "==" || c.Op == "!=" {
+			if id, ok := c.Left.(*IdentExpr); ok {
+				if _, isNil := c.Right.(*NilLitExpr); isNil {
+					if rt, isRef := g.refVars[id.Name]; isRef {
+						return id.Name, rt, c.Op == "==", true
+					}
+				}
+			}
+			if id, ok := c.Right.(*IdentExpr); ok {
+				if _, isNil := c.Left.(*NilLitExpr); isNil {
+					if rt, isRef := g.refVars[id.Name]; isRef {
+						return id.Name, rt, c.Op == "==", true
+					}
+				}
+			}
+		}
+	}
+	return "", "", false, false
+}
+
+// structImplementsIface reports whether concrete struct sn implements every method of id.
+func (g *vipergen) structImplementsIface(sn string, id *InterfaceDecl) bool {
+	for _, m := range id.Methods {
+		mfn := g.funcs[sn+"."+m.Name]
+		if mfn == nil {
+			mfn = g.funcs["Ref_"+sn+"."+m.Name]
+		}
+		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
+			return false
+		}
+	}
+	return true
+}
+
+// emitIfaceRefinementChecks emits Liskov behavioral-subtyping verification methods
+// `__iface_refines_<I>_<S>_<m>` for every concrete struct S implementing a contracted interface I.
+// Calling concrete `fn_<S>_<m>` under `I.m.requires` and asserting `I.m.ensures` automatically proves
+// BOTH contravariant preconditions (I.req ==> S.req) AND covariant postconditions (S.ens ==> I.ens)!
+func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
+	if len(f.Interfaces) == 0 || len(f.Structs) == 0 {
+		return
+	}
+	for _, id := range f.Interfaces {
+		if id.Imported {
+			continue
+		}
+		hasContract := false
+		for _, m := range id.Methods {
+			if len(m.Contracts) > 0 {
+				hasContract = true
+				break
+			}
+		}
+		if !hasContract {
+			continue
+		}
+		for _, sd := range f.Structs {
+			if sd.Imported || len(sd.TypeParams) > 0 {
+				continue
+			}
+			if !g.structImplementsIface(sd.Name, id) {
+				continue
+			}
+			for _, m := range id.Methods {
+				if len(m.Contracts) == 0 {
+					continue
+				}
+				mfn := g.funcs[sd.Name+"."+m.Name]
+				if mfn == nil {
+					mfn = g.funcs["Ref_"+sd.Name+"."+m.Name]
+				}
+				if mfn == nil || (!g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name]) {
+					continue
+				}
+				g.emitOneIfaceRefinement(buf, id, sd, m, mfn)
+			}
+		}
+	}
+}
+
+func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, sd *StructDecl, m IfaceMethod, mfn *FnDecl) {
+	vName := fmt.Sprintf("__iface_refines_%s_%s_%s", viperSanitizeRaw(id.Name), viperSanitizeRaw(sd.Name), viperSanitizeRaw(m.Name))
+	g.vprFnToAion[vName] = mfn.Name
+	g.curFn = mfn
+	g.curFnFile = mfn.File
+	if g.curFnFile == "" {
+		g.curFnFile = g.rootFile
+	}
+	g.scopes = []map[string]viperVarEntry{{}}
+	g.usedVNames = map[string]bool{}
+	g.varTypes = map[string]TypeRef{}
+	g.refVars = map[string]string{}
+	g.mutParamIn = map[string]string{}
+	g.mutParamOut = map[string]string{}
+	g.quantSubst = map[string]string{}
+	g.quantTypes = map[string]TypeRef{}
+
+	recvParam := mfn.Params[0]
+	recvVTy := g.viperType(recvParam.Type)
+	if recvVTy == "" {
+		recvVTy = "Int"
+	}
+	ps := []string{fmt.Sprintf("_self: %s", recvVTy)}
+	callArgs := []string{"_self"}
+	var reqClauses []string
+	if recvParam.Type.Name == "Ref" {
+		reqClauses = append(reqClauses, g.refParamPermClauses(recvParam, "_self")...)
+	} else {
+		reqClauses = append(reqClauses, g.valueTypeBoundsClauses(recvParam.Type, "_self")...)
+	}
+	for i, mp := range m.Params {
+		pn := fmt.Sprintf("_p%d", i)
+		pt := mp.Type
+		if i+1 < len(mfn.Params) && mfn.Params[i+1].Type.Name != "" {
+			pt = mfn.Params[i+1].Type
+		}
+		vt := g.viperType(pt)
+		if vt == "" {
+			vt = "Int"
+		}
+		ps = append(ps, fmt.Sprintf("%s: %s", pn, vt))
+		callArgs = append(callArgs, pn)
+		g.varTypes[mp.Name] = pt
+		g.quantSubst[mp.Name] = pn
+		g.quantTypes[mp.Name] = pt
+		reqClauses = append(reqClauses, g.valueTypeBoundsClauses(pt, pn)...)
+	}
+
+	var rs []string
+	var retNames []string
+	if len(mfn.RetTypes) > 1 {
+		for i, rt := range mfn.RetTypes {
+			vt := g.viperType(rt)
+			if vt == "" {
+				vt = "Int"
+			}
+			rn := fmt.Sprintf("res%d", i)
+			rs = append(rs, fmt.Sprintf("%s: %s", rn, vt))
+			retNames = append(retNames, rn)
+		}
+	} else if vt := g.viperType(mfn.RetType); vt != "" {
+		rs = append(rs, fmt.Sprintf("res0: %s", vt))
+		retNames = append(retNames, "res0")
+		g.quantSubst["result"] = "res0"
+		g.quantTypes["result"] = mfn.RetType
+	}
+	mutOutIdx := 0
+	for _, fp := range mfn.Params {
+		if g.isMutValueParam(fp) {
+			vt := g.viperType(fp.Type)
+			if vt == "" {
+				vt = "Int"
+			}
+			mn := fmt.Sprintf("_mout_%d", mutOutIdx)
+			mutOutIdx++
+			rs = append(rs, fmt.Sprintf("%s: %s", mn, vt))
+			retNames = append(retNames, mn)
+		}
+	}
+
+	g.markVprLine(buf, "fn", mfn.Span, "fn", "", mfn)
+	if len(rs) > 0 {
+		fmt.Fprintf(buf, "method %s(%s) returns (%s)\n", vName, strings.Join(ps, ", "), strings.Join(rs, ", "))
+	} else {
+		fmt.Fprintf(buf, "method %s(%s)\n", vName, strings.Join(ps, ", "))
+	}
+	for _, rc := range reqClauses {
+		fmt.Fprintf(buf, "  requires %s\n", rc)
+	}
+	for _, ct := range m.Contracts {
+		if ct.Kind == "requires" || ct.Kind == "preserves" {
+			g.inSpec = true
+			g.inEnsures = false
+			ce := g.specExpr(ct.Expr)
+			g.inSpec = false
+			g.markVprLine(buf, "fn", ct.Span, "requires", "", ct.Expr)
+			fmt.Fprintf(buf, "  requires %s\n", ce)
+		}
+	}
+	for _, ct := range m.Contracts {
+		if ct.Kind == "ensures" || ct.Kind == "preserves" {
+			g.inSpec = true
+			g.inEnsures = true
+			ce := g.specExpr(ct.Expr)
+			g.inSpec = false
+			g.inEnsures = false
+			g.markVprLine(buf, "fn", ct.Span, "ensures", "", ct.Expr)
+			fmt.Fprintf(buf, "  ensures %s\n", ce)
+		}
+	}
+	buf.WriteString("{\n")
+	g.markVprLine(buf, "fn", mfn.Span, "callee_pre", "", mfn)
+	if len(retNames) > 0 {
+		fmt.Fprintf(buf, "  %s := %s(%s)\n", strings.Join(retNames, ", "), viperFnIdent(mfn.Name), strings.Join(callArgs, ", "))
+	} else {
+		fmt.Fprintf(buf, "  %s(%s)\n", viperFnIdent(mfn.Name), strings.Join(callArgs, ", "))
+	}
+	buf.WriteString("}\n\n")
+	g.quantSubst = nil
+	g.quantTypes = nil
+	g.curFn = nil
+}
+
+// recordClosureArgChecks registers Viper contract-refinement proof obligations whenever a closure
+// literal (`FnLitExpr`) or named function is passed to a parameter whose Func type declares `FnContracts`.
+func (g *vipergen) recordClosureArgChecks(callee *FnDecl, ex *CallExpr) {
+	if callee == nil {
+		return
+	}
+	for i, a := range ex.Args {
+		if i >= len(callee.Params) {
+			break
+		}
+		pt := callee.Params[i].Type
+		if pt.Name != "Func" || len(pt.FnContracts) == 0 {
+			continue
+		}
+		fnFile := g.curFnFile
+		if fnFile == "" {
+			fnFile = g.rootFile
+		}
+		if fl, ok := a.Expr.(*FnLitExpr); ok {
+			g.closureChecks = append(g.closureChecks, viperClosureCheck{
+				name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
+				span:    fl.Span,
+				fnFile:  fnFile,
+				lit:     fl,
+				paramTy: pt,
+			})
+		} else if id, ok := a.Expr.(*IdentExpr); ok {
+			if fl, okLit := g.fnLitBindings[id.Name]; okLit {
+				g.closureChecks = append(g.closureChecks, viperClosureCheck{
+					name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
+					span:    a.Span,
+					fnFile:  fnFile,
+					lit:     fl,
+					paramTy: pt,
+				})
+			} else if targetFn, okFn := g.funcs[id.Name]; okFn {
+				g.closureChecks = append(g.closureChecks, viperClosureCheck{
+					name:     fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
+					span:     a.Span,
+					fnFile:   fnFile,
+					targetFn: targetFn,
+					paramTy:  pt,
+				})
+			}
+		}
+	}
+}
+
+// emitContractedClosureCallStub emits a contract-bearing Viper stub for an indirect call `cb(args...)`
+// where `cb`'s Func type carries `requires`/`ensures` contracts (`FnContracts`).
+func (g *vipergen) emitContractedClosureCallStub(buf *bytes.Buffer, ind string, entry viperVarEntry, ex *CallExpr) (string, TypeRef) {
+	evalArgs := []string{entry.vName}
+	params := []viperTypedParam{{name: "_fn", vtype: "AionFunc"}}
+	var sigParts []string
+	for i, a := range ex.Args {
+		av, aty := g.evalExpr(buf, ind, a.Expr)
+		evalArgs = append(evalArgs, av)
+		pt := aty
+		if i < len(entry.ty.FnParams) && entry.ty.FnParams[i].Name != "" {
+			pt = entry.ty.FnParams[i]
+		}
+		vt := g.viperType(pt)
+		if vt == "" {
+			vt = "Int"
+		}
+		params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
+		sigParts = append(sigParts, viperTypeTag(vt))
+	}
+	retTy := TypeRef{Name: "i64"}
+	if entry.ty.FnRet != nil {
+		retTy = *entry.ty.FnRet
+	}
+	retVTy := g.viperType(retTy)
+	sname := fmt.Sprintf("__aion_call_cfn_%s_%s_%d", viperSanitizeRaw(g.curFnName()), viperSanitizeRaw(entry.aionName), len(g.stubs)+1)
+	var stubReqs []string
+	var stubRets []viperTypedParam
+	var enss []string
+	if retVTy != "" {
+		stubRets = []viperTypedParam{{name: "_res", vtype: retVTy}}
+		if wp := viperIntWidthPred(retTy.Name); wp != "" {
+			enss = append(enss, fmt.Sprintf("%s(_res)", wp))
+		}
+	}
+	savedSubst := g.quantSubst
+	savedTypes := g.quantTypes
+	g.quantSubst = map[string]string{}
+	g.quantTypes = map[string]TypeRef{}
+	for i, pt := range entry.ty.FnParams {
+		pn := fmt.Sprintf("arg%d", i)
+		if i < len(entry.ty.FnParamNames) && entry.ty.FnParamNames[i] != "" {
+			pn = entry.ty.FnParamNames[i]
+		}
+		g.quantSubst[pn] = fmt.Sprintf("_a%d", i)
+		g.quantTypes[pn] = pt
+	}
+	if retVTy != "" {
+		g.quantSubst["result"] = "_res"
+		g.quantTypes["result"] = retTy
+	}
+	prevSpec, prevEns := g.inSpec, g.inEnsures
+	g.inSpec = true
+	for _, ct := range entry.ty.FnContracts {
+		if ct.Kind == "requires" {
+			g.inEnsures = false
+			stubReqs = append(stubReqs, g.specExpr(ct.Expr))
+		} else if ct.Kind == "ensures" {
+			g.inEnsures = true
+			enss = append(enss, g.specExpr(ct.Expr))
+		}
+	}
+	g.inSpec, g.inEnsures = prevSpec, prevEns
+	g.quantSubst, g.quantTypes = savedSubst, savedTypes
+
+	g.ensureStub(viperStubDecl{
+		name:     sname,
+		params:   params,
+		returns:  stubRets,
+		requires: stubReqs,
+		ensures:  enss,
+	})
+	if retVTy == "" {
+		fmt.Fprintf(buf, "%s%s(%s)\n", ind, sname, strings.Join(evalArgs, ", "))
+		return "", TypeRef{Name: "void"}
+	}
+	tmp := g.freshTmp("fn")
+	fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmp, retVTy)
+	fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
+	return tmp, retTy
+}
+
+// emitClosureContractChecks emits standalone Viper verification methods for every closure literal
+// with contracts or closure/function passed to a contracted Func parameter.
+func (g *vipergen) emitClosureContractChecks(buf *bytes.Buffer) {
+	if len(g.closureChecks) == 0 {
+		return
+	}
+	// Deterministic order (copy slice since emitFn could append nested checks).
+	checks := append([]viperClosureCheck(nil), g.closureChecks...)
+	sort.SliceStable(checks, func(i, j int) bool { return checks[i].name < checks[j].name })
+	for _, ck := range checks {
+		if ck.lit != nil {
+			// Synthesize a temporary FnDecl for the closure literal checked against target paramTy contracts
+			// (or the literal's own Contracts if standalone).
+			contracts := ck.lit.Contracts
+			if len(ck.paramTy.FnContracts) > 0 {
+				contracts = ck.paramTy.FnContracts
+			}
+			if len(contracts) == 0 {
+				continue
+			}
+			params := make([]Param, len(ck.lit.Params))
+			copy(params, ck.lit.Params)
+			// Align parameter names with paramTy.FnParamNames so contract expressions resolve cleanly!
+			if len(ck.paramTy.FnContracts) > 0 {
+				for i := range params {
+					if i < len(ck.paramTy.FnParamNames) && ck.paramTy.FnParamNames[i] != "" && params[i].Name != ck.paramTy.FnParamNames[i] {
+						// Bind both by renaming in a wrapper or remapping via quantSubst below; keep original param names in body!
+					}
+				}
+			}
+			retTy := ck.lit.RetType
+			if retTy.Name == "" && ck.paramTy.FnRet != nil {
+				retTy = *ck.paramTy.FnRet
+			}
+			synthFn := &FnDecl{
+				Name:      ck.name,
+				Params:    params,
+				RetType:   retTy,
+				Contracts: nil,
+				Body:      ck.lit.Body,
+				Span:      ck.span,
+				File:      ck.fnFile,
+			}
+			// Lower contracts with param-name mapping from paramTy.FnParamNames -> lit.Params[i].Name
+			savedSubst := g.quantSubst
+			savedTypes := g.quantTypes
+			g.quantSubst = map[string]string{}
+			g.quantTypes = map[string]TypeRef{}
+			if len(ck.paramTy.FnContracts) > 0 {
+				for i, p := range params {
+					pn := fmt.Sprintf("arg%d", i)
+					if i < len(ck.paramTy.FnParamNames) && ck.paramTy.FnParamNames[i] != "" {
+						pn = ck.paramTy.FnParamNames[i]
+					}
+					g.quantSubst[pn] = viperVarIdent(p.Name)
+					g.quantTypes[pn] = p.Type
+				}
+			}
+			synthFn.Contracts = contracts
+			g.emitFn(buf, synthFn)
+			g.quantSubst = savedSubst
+			g.quantTypes = savedTypes
+		} else if ck.targetFn != nil && len(ck.paramTy.FnContracts) > 0 {
+			// Named function passed to a contracted Func parameter: prove refinement via wrapper call!
+			tf := ck.targetFn
+			g.vprFnToAion[ck.name] = tf.Name
+			g.curFn = tf
+			g.curFnFile = ck.fnFile
+			g.scopes = []map[string]viperVarEntry{{}}
+			g.usedVNames = map[string]bool{}
+			g.varTypes = map[string]TypeRef{}
+			g.refVars = map[string]string{}
+			g.mutParamIn = map[string]string{}
+			g.mutParamOut = map[string]string{}
+			g.quantSubst = map[string]string{}
+			g.quantTypes = map[string]TypeRef{}
+
+			var ps, callArgs, reqClauses []string
+			for i, fp := range tf.Params {
+				pn := fmt.Sprintf("_p%d", i)
+				vt := g.viperType(fp.Type)
+				if vt == "" {
+					vt = "Int"
+				}
+				ps = append(ps, fmt.Sprintf("%s: %s", pn, vt))
+				callArgs = append(callArgs, pn)
+				reqClauses = append(reqClauses, g.valueTypeBoundsClauses(fp.Type, pn)...)
+				cn := fmt.Sprintf("arg%d", i)
+				if i < len(ck.paramTy.FnParamNames) && ck.paramTy.FnParamNames[i] != "" {
+					cn = ck.paramTy.FnParamNames[i]
+				}
+				g.quantSubst[cn] = pn
+				g.quantTypes[cn] = fp.Type
+			}
+			retVTy := g.viperType(tf.RetType)
+			g.markVprLine(buf, "fn", ck.span, "fn", "", tf)
+			if retVTy != "" {
+				g.quantSubst["result"] = "res0"
+				g.quantTypes["result"] = tf.RetType
+				fmt.Fprintf(buf, "method %s(%s) returns (res0: %s)\n", ck.name, strings.Join(ps, ", "), retVTy)
+			} else {
+				fmt.Fprintf(buf, "method %s(%s)\n", ck.name, strings.Join(ps, ", "))
+			}
+			for _, rc := range reqClauses {
+				fmt.Fprintf(buf, "  requires %s\n", rc)
+			}
+			for _, ct := range ck.paramTy.FnContracts {
+				if ct.Kind == "requires" {
+					g.inSpec, g.inEnsures = true, false
+					fmt.Fprintf(buf, "  requires %s\n", g.specExpr(ct.Expr))
+					g.inSpec = false
+				}
+			}
+			for _, ct := range ck.paramTy.FnContracts {
+				if ct.Kind == "ensures" {
+					g.inSpec, g.inEnsures = true, true
+					fmt.Fprintf(buf, "  ensures %s\n", g.specExpr(ct.Expr))
+					g.inSpec, g.inEnsures = false, false
+				}
+			}
+			buf.WriteString("{\n")
+			g.markVprLine(buf, "fn", ck.span, "callee_pre", "", tf)
+			if retVTy != "" {
+				fmt.Fprintf(buf, "  res0 := %s(%s)\n", viperFnIdent(tf.Name), strings.Join(callArgs, ", "))
+			} else {
+				fmt.Fprintf(buf, "  %s(%s)\n", viperFnIdent(tf.Name), strings.Join(callArgs, ", "))
+			}
+			buf.WriteString("}\n\n")
+			g.quantSubst, g.quantTypes, g.curFn = nil, nil, nil
+		}
+	}
+}

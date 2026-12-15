@@ -8,6 +8,7 @@ import (
 type varInfo struct {
 	ty            TypeRef
 	mutable       bool
+	ghost         bool
 	moved         bool
 	movedAt       Span
 	lockedMut     bool
@@ -32,6 +33,8 @@ type Checker struct {
 	blockDecls      []map[string]Span
 	cur             *FnDecl
 	strictCaps      bool
+	inGhost         bool
+	inSpecExpr      bool
 	lastFnCaptures  []CaptureInfo
 	lastCapturesCap bool
 	exprTypes       map[Expr]TypeRef
@@ -65,7 +68,7 @@ func isPureBuiltin(name string) bool {
 		"str_cmp", "str_eq", "str_concat", "str_slice", "str_find", "str_byte",
 		"i64_to_str", "str_to_i64", "str_to_bytes", "bytes_to_str",
 		"sha256_hex", "ed25519_pubkey", "ed25519_sign", "ed25519_verify",
-		"assert", "proof_assert", "old", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll":
+		"assert", "proof_assert", "old", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "unfold", "fold", "declassify":
 		return true
 	}
 	return false
@@ -204,6 +207,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 				case *WhileStmt:
 					scanDecls(s.Body)
 				case *RegionStmt:
+					scanDecls(s.Body)
+				case *GhostBlockStmt:
 					scanDecls(s.Body)
 				case *WithStmt:
 					scanDecls(s.Body)
@@ -385,15 +390,23 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		if err := c.checkFn(fn); err != nil {
 			return err
 		}
-		if (fn.Attr == "pure" || fn.Attr == "kernel") && !fn.Imported && fn.ExternABI == "" {
+		if (fn.Attr == "pure" || fn.Attr == "kernel" || fn.Ghost) && !fn.Imported && fn.ExternABI == "" {
+			kindLbl := "@" + fn.Attr
+			if fn.Attr == "" {
+				if fn.IsLemma {
+					kindLbl = "lemma"
+				} else {
+					kindLbl = "ghost"
+				}
+			}
 			for _, p := range fn.Params {
 				if c.typeContainsCap(p.Type, nil) {
 					return &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
 						Span:          p.Span,
-						Message:       fmt.Sprintf("@%s function %q cannot accept capability ticket %q", fn.Attr, fn.Name, p.Type.Name),
-						SuggestedEdit: "remove the capability parameter or drop `@" + fn.Attr + "`",
+						Message:       fmt.Sprintf("%s function %q cannot accept capability ticket %q", kindLbl, fn.Name, p.Type.Name),
+						SuggestedEdit: "remove the capability parameter or drop `" + kindLbl + "`",
 					}
 				}
 				if fn.Attr == "kernel" {
@@ -613,6 +626,8 @@ func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
 				walkStmts(s.Body)
 			case *RegionStmt:
 				walkStmts(s.Body)
+			case *GhostBlockStmt:
+				walkStmts(s.Body)
 			case *DeferStmt:
 				walkStmts([]Stmt{s.Stmt})
 			case *WithStmt:
@@ -715,6 +730,8 @@ func collectFnLocalNames(fn *FnDecl) map[string]bool {
 				walkExpr(s.Cond)
 				walkStmts(s.Body)
 			case *RegionStmt:
+				walkStmts(s.Body)
+			case *GhostBlockStmt:
 				walkStmts(s.Body)
 			case *WithStmt:
 				names[s.Name] = true
@@ -889,6 +906,8 @@ func fnHasClosure(stmts []Stmt) bool {
 				walkStmts(s.Body)
 			case *RegionStmt:
 				walkStmts(s.Body)
+			case *GhostBlockStmt:
+				walkStmts(s.Body)
 			case *DeferStmt:
 				walkStmts([]Stmt{s.Stmt})
 			case *WithStmt:
@@ -971,6 +990,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 			c.vars[p.Name] = &varInfo{
 				ty:      p.Type,
 				mutable: p.Mode == ModeMut,
+				ghost:   fn.Ghost || p.Ghost,
 			}
 		}
 		for _, st := range fn.Body {
@@ -983,11 +1003,15 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	c.cur = fn
 	c.vars = make(map[string]*varInfo)
 	c.blockDecls = nil
+	prevInGhost := c.inGhost
+	c.inGhost = fn.Ghost
+	defer func() { c.inGhost = prevInGhost }()
 	paramDecls := make(map[string]Span, len(fn.Params))
 	for _, p := range fn.Params {
 		c.vars[p.Name] = &varInfo{
 			ty:      p.Type,
 			mutable: p.Mode == ModeMut,
+			ghost:   fn.Ghost || p.Ghost,
 		}
 		paramDecls[p.Name] = p.Span
 	}
@@ -998,7 +1022,101 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 			return err
 		}
 	}
+	if err := c.checkSecretFlow(fn); err != nil {
+		return err
+	}
 	return nil
+}
+
+// checkNoGhostInExpr enforces strict ghost non-interference: non-ghost runtime expressions
+// must not read any ghost variable/parameter or call any ghost/lemma function.
+func (c *Checker) checkNoGhostInExpr(e Expr, where string) *Diagnostic {
+	if e == nil || c.inGhost || c.inSpecExpr {
+		return nil
+	}
+	var found *Diagnostic
+	var walk func(Expr)
+	walk = func(ex Expr) {
+		if ex == nil || found != nil {
+			return
+		}
+		switch x := ex.(type) {
+		case *IdentExpr:
+			if vi, ok := c.vars[x.Name]; ok && vi.ghost {
+				found = &Diagnostic{
+					ErrorCode:     "E306_GHOST_INTERFERENCE",
+					File:          c.file,
+					Span:          x.Span,
+					Message:       fmt.Sprintf("ghost variable %q cannot be used in %s", x.Name, where),
+					SuggestedEdit: "restrict ghost variables to `ghost { ... }`, `ghost var`, `lemma`, `proof_assert`, or specifications",
+				}
+			}
+		case *UnaryExpr:
+			walk(x.X)
+		case *BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *FieldExpr:
+			walk(x.X)
+		case *IndexExpr:
+			if x.BaseExpr != nil {
+				walk(x.BaseExpr)
+			} else if vi, ok := c.vars[x.Base]; ok && vi.ghost {
+				found = &Diagnostic{
+					ErrorCode:     "E306_GHOST_INTERFERENCE",
+					File:          c.file,
+					Span:          x.Span,
+					Message:       fmt.Sprintf("ghost variable %q cannot be indexed in %s", x.Base, where),
+					SuggestedEdit: "move ghost reads into `ghost { ... }` or specifications",
+				}
+				return
+			}
+			walk(x.Index)
+			for _, r := range x.Rest {
+				walk(r)
+			}
+		case *SliceExpr:
+			if vi, ok := c.vars[x.Base]; ok && vi.ghost {
+				found = &Diagnostic{
+					ErrorCode:     "E306_GHOST_INTERFERENCE",
+					File:          c.file,
+					Span:          x.Span,
+					Message:       fmt.Sprintf("ghost variable %q cannot be sliced in %s", x.Base, where),
+					SuggestedEdit: "move ghost reads into `ghost { ... }` or specifications",
+				}
+				return
+			}
+			walk(x.Lo)
+			walk(x.Hi)
+		case *StructLitExpr:
+			for _, f := range x.Fields {
+				walk(f.Value)
+			}
+		case *CallExpr:
+			if x.Callee == "proof_assert" || x.Callee == "unfold" || x.Callee == "fold" {
+				return
+			}
+			if callee, ok := c.funcs[x.Callee]; ok && callee.Ghost {
+				found = &Diagnostic{
+					ErrorCode:     "E306_GHOST_INTERFERENCE",
+					File:          c.file,
+					Span:          x.Span,
+					Message:       fmt.Sprintf("ghost/lemma function %q cannot be called inside %s", callee.Name, where),
+					SuggestedEdit: "call lemmas as standalone proof statements or inside `ghost { ... }` / contracts",
+				}
+				return
+			}
+			callee := c.funcs[x.Callee]
+			for i, a := range x.Args {
+				if callee != nil && i < len(callee.Params) && callee.Params[i].Ghost {
+					continue
+				}
+				walk(a.Expr)
+			}
+		}
+	}
+	walk(e)
+	return found
 }
 
 func (c *Checker) findMethod(structName, methName string) *FnDecl {
@@ -1320,7 +1438,18 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	case *VarDeclStmt:
 		c.lastFnCaptures = nil
 		c.lastCapturesCap = false
+		isGhostDecl := s.Ghost || c.inGhost
+		if !isGhostDecl {
+			if err := c.checkNoGhostInExpr(s.Init, fmt.Sprintf("non-ghost variable %q", s.Name)); err != nil {
+				return err
+			}
+		}
+		prevGhost := c.inGhost
+		if isGhostDecl {
+			c.inGhost = true
+		}
 		ty, err := c.checkExpr(s.Init)
+		c.inGhost = prevGhost
 		if err != nil {
 			return err
 		}
@@ -1363,7 +1492,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				origNonSend = true
 			}
 			knownSendFn := c.exprIsKnownSendFn(s.Init, ty) && !origNonSend
-			vi := &varInfo{ty: ty, mutable: s.Mutable, capturesCap: capsCap, nonSend: origNonSend, isKnownSendFn: knownSendFn}
+			vi := &varInfo{ty: ty, mutable: s.Mutable, ghost: isGhostDecl, capturesCap: capsCap, nonSend: origNonSend, isKnownSendFn: knownSendFn}
 			for _, ci := range caps {
 				vi.capturedVars = append(vi.capturedVars, ci.Name)
 				if ci.ByRef {
@@ -1497,9 +1626,28 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", s.Name),
 			}
 		}
+		if c.inGhost && !vi.ghost {
+			return &Diagnostic{
+				ErrorCode:     "E306_GHOST_INTERFERENCE",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("ghost code cannot mutate non-ghost variable %q", s.Name),
+				SuggestedEdit: "only assign to `ghost var` variables inside `ghost { ... }` or `lemma`",
+			}
+		}
+		if !vi.ghost {
+			if err := c.checkNoGhostInExpr(s.Value, fmt.Sprintf("assignment to non-ghost variable %q", s.Name)); err != nil {
+				return err
+			}
+		}
 		c.lastFnCaptures = nil
 		c.lastCapturesCap = false
+		prevGhostAssign := c.inGhost
+		if vi.ghost {
+			c.inGhost = true
+		}
 		vty, err := c.checkExpr(s.Value)
+		c.inGhost = prevGhostAssign
 		if err != nil {
 			return err
 		}
@@ -1568,6 +1716,20 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("pass `mut %s` or declare it with `var`", s.Base),
 			}
 		}
+		if c.inGhost && !vi.ghost {
+			return &Diagnostic{
+				ErrorCode:     "E306_GHOST_INTERFERENCE",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("ghost code cannot mutate field %q of non-ghost variable %q", s.Field, s.Base),
+				SuggestedEdit: "only mutate `ghost var` bindings inside `ghost` blocks or lemmas",
+			}
+		}
+		if !vi.ghost {
+			if err := c.checkNoGhostInExpr(s.Value, fmt.Sprintf("field assignment `%s.%s`", s.Base, s.Field)); err != nil {
+				return err
+			}
+		}
 		structName := vi.ty.Name
 		if vi.ty.Name == "Ref" {
 			structName = vi.ty.DType
@@ -1630,6 +1792,23 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("pass `mut %s` or declare it with `var`", s.Base),
 			}
 		}
+		if c.inGhost && !vi.ghost {
+			return &Diagnostic{
+				ErrorCode:     "E306_GHOST_INTERFERENCE",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("ghost code cannot mutate elements of non-ghost slice %q", s.Base),
+				SuggestedEdit: "only mutate `ghost var` bindings inside `ghost` blocks or lemmas",
+			}
+		}
+		if !vi.ghost {
+			if err := c.checkNoGhostInExpr(s.Index, fmt.Sprintf("index of non-ghost slice %q", s.Base)); err != nil {
+				return err
+			}
+			if err := c.checkNoGhostInExpr(s.Value, fmt.Sprintf("element assignment to non-ghost slice %q", s.Base)); err != nil {
+				return err
+			}
+		}
 		if _, err := c.checkExpr(s.Index); err != nil {
 			return err
 		}
@@ -1640,6 +1819,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return c.checkNotScopedEscape(vty, s.Span, "slice element assignment")
 
 	case *MatchStmt:
+		if err := c.checkNoGhostInExpr(s.Expr, "non-ghost `match` scrutinee"); err != nil {
+			return err
+		}
 		sty, err := c.checkExpr(s.Expr)
 		if err != nil {
 			return err
@@ -1726,6 +1908,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	case *ReturnStmt:
 		if len(s.Values) > 0 {
 			for i, v := range s.Values {
+				if err := c.checkNoGhostInExpr(v, "non-ghost return value"); err != nil {
+					return err
+				}
 				vty, err := c.checkExpr(v)
 				if err != nil {
 					return err
@@ -1741,6 +1926,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 			return nil
 		}
+		if s.Value == nil {
+			return nil
+		}
+		if err := c.checkNoGhostInExpr(s.Value, "non-ghost return value"); err != nil {
+			return err
+		}
 		vty, err := c.checkExpr(s.Value)
 		if err != nil {
 			return err
@@ -1752,12 +1943,18 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 
 	case *SwitchStmt:
 		if s.Expr != nil {
+			if err := c.checkNoGhostInExpr(s.Expr, "non-ghost switch scrutinee"); err != nil {
+				return err
+			}
 			if _, err := c.checkExpr(s.Expr); err != nil {
 				return err
 			}
 		}
 		for _, sc := range s.Cases {
 			for _, v := range sc.Values {
+				if err := c.checkNoGhostInExpr(v, "non-ghost switch case"); err != nil {
+					return err
+				}
 				if _, err := c.checkExpr(v); err != nil {
 					return err
 				}
@@ -1769,6 +1966,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *IfStmt:
+		if err := c.checkNoGhostInExpr(s.Cond, "non-ghost `if` condition"); err != nil {
+			return err
+		}
 		if _, err := c.checkExpr(s.Cond); err != nil {
 			return err
 		}
@@ -1781,19 +1981,27 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *WhileStmt:
+		if err := c.checkNoGhostInExpr(s.Cond, "non-ghost loop condition"); err != nil {
+			return err
+		}
 		if _, err := c.checkExpr(s.Cond); err != nil {
 			return err
 		}
+		prevSpec := c.inSpecExpr
+		c.inSpecExpr = true
 		for _, inv := range s.Invariants {
 			if _, err := c.checkExpr(inv.Expr); err != nil {
+				c.inSpecExpr = prevSpec
 				return err
 			}
 		}
 		for _, dec := range s.Decreases {
 			if _, err := c.checkExpr(dec.Expr); err != nil {
+				c.inSpecExpr = prevSpec
 				return err
 			}
 		}
+		c.inSpecExpr = prevSpec
 		return c.checkScopedBlock(s.Body, nil)
 
 	case *BreakStmt, *ContinueStmt:
@@ -1805,7 +2013,17 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	case *RegionStmt:
 		return c.checkScopedBlock(s.Body, nil)
 
+	case *GhostBlockStmt:
+		prevGhost := c.inGhost
+		c.inGhost = true
+		err := c.checkScopedBlock(s.Body, nil)
+		c.inGhost = prevGhost
+		return err
+
 	case *WithStmt:
+		if err := c.checkNoGhostInExpr(s.Target, "non-ghost `with` target"); err != nil {
+			return err
+		}
 		targetTy, err := c.checkExpr(s.Target)
 		if err != nil {
 			return err
@@ -1890,6 +2108,25 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return bodyErr
 
 	case *ExprStmt:
+		if ce, ok := s.Expr.(*CallExpr); ok {
+			if ce.Callee == "proof_assert" || ce.Callee == "unfold" || ce.Callee == "fold" {
+				prevSpec := c.inSpecExpr
+				c.inSpecExpr = true
+				_, err := c.checkExpr(s.Expr)
+				c.inSpecExpr = prevSpec
+				return err
+			}
+			if callee, ok2 := c.funcs[ce.Callee]; ok2 && callee.Ghost {
+				prevGhost := c.inGhost
+				c.inGhost = true
+				_, err := c.checkExpr(s.Expr)
+				c.inGhost = prevGhost
+				return err
+			}
+		}
+		if err := c.checkNoGhostInExpr(s.Expr, "non-ghost statement"); err != nil {
+			return err
+		}
 		_, err := c.checkExpr(s.Expr)
 		return err
 	}
@@ -2521,7 +2758,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		args := ex.Args
 
-		for _, arg := range args {
+		for i, arg := range args {
 			if root, segs, ok := checkerPlacePath(arg.Expr); ok {
 				place := borrowedPlace{root: root, segs: segs, span: arg.Span}
 				placeLabel := formatPlacePath(root, segs)
@@ -2574,9 +2811,27 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 
+			if c.inGhost && (arg.Mode == ModeMut || arg.Mode == ModeSink) {
+				if root, _, ok := checkerPlacePath(arg.Expr); ok {
+					if vi, exists := c.vars[root]; exists && !vi.ghost {
+						return TypeRef{}, &Diagnostic{
+							ErrorCode:     "E306_GHOST_INTERFERENCE",
+							File:          c.file,
+							Span:          arg.Span,
+							Message:       fmt.Sprintf("ghost code cannot pass non-ghost variable %q as `mut`/`sink`", root),
+							SuggestedEdit: "pass non-ghost values by value/borrow in ghost code, or mutate only `ghost var` bindings",
+						}
+					}
+				}
+			}
 			c.lastFnCaptures = nil
 			c.lastCapturesCap = false
+			prevArgGhost := c.inGhost
+			if fnCall, isFn := c.funcs[ex.Callee]; isFn && i < len(fnCall.Params) && fnCall.Params[i].Ghost {
+				c.inGhost = true
+			}
 			ty, err := c.checkExpr(arg.Expr)
+			c.inGhost = prevArgGhost
 			if err != nil {
 				return TypeRef{}, err
 			}
@@ -2621,6 +2876,24 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		if fn, ok := c.funcs[ex.Callee]; ok {
+			if fn.Ghost && !c.inGhost && !c.inSpecExpr {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E306_GHOST_INTERFERENCE",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("ghost/lemma function %q cannot be used in a non-ghost expression", fn.Name),
+					SuggestedEdit: "call lemmas as standalone statements or inside `ghost { ... }` / contracts",
+				}
+			}
+			if c.inGhost && fn.ExternABI != "" {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E306_GHOST_INTERFERENCE",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("ghost code cannot call extern %q function %q", fn.ExternABI, fn.Name),
+					SuggestedEdit: "only call pure functions or lemmas inside ghost code",
+				}
+			}
 			if c.strictCaps && fn.ExternABI != "" {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_MISSING",
@@ -2722,6 +2995,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return *vi.ty.FnRet, nil
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		}
+		if c.inGhost && isImpureBuiltin(ex.Callee) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E306_GHOST_INTERFERENCE",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("ghost code cannot call impure builtin %q", ex.Callee),
+				SuggestedEdit: "only call pure builtins or ghost/lemma functions inside ghost code",
+			}
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_"), Span: ex.Span}, nil
@@ -2865,7 +3147,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "ed25519_verify", "proof_assert":
+		case "ed25519_verify", "proof_assert", "unfold", "fold":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "unchanged", "has", "owns", "reads", "ownsAll", "readsAll":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
@@ -2874,7 +3156,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return argTypes[1], nil
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
-		case "old":
+		case "old", "declassify":
 			if len(argTypes) >= 1 {
 				return argTypes[0], nil
 			}

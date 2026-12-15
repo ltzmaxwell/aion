@@ -237,10 +237,10 @@ func isMethodReceiverFunc(lineToks []fmtTok, idx int, braceDepth int) bool {
 	if lineToks[idx+1].Raw != "(" {
 		return false
 	}
-	// Check that this is a top-level declaration (`func` or `pure func` or `@attr func`).
+	// Check that this is a top-level declaration (`func` or `pure func` or `@attr func` or `ghost func`).
 	for k := 0; k < idx; k++ {
 		r := lineToks[k].Raw
-		if r != "pure" && r != "kernel" && r != "@" && !(k > 0 && lineToks[k-1].Raw == "@") {
+		if r != "pure" && r != "kernel" && r != "ghost" && r != "@" && !(k > 0 && lineToks[k-1].Raw == "@") {
 			return false
 		}
 	}
@@ -324,7 +324,7 @@ func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 		return false
 	}
 	first := lineToks[0].Raw
-	if isBlockHeaderKeyword(first) || first == "func" || first == "fn" || first == "pure" || first == "kernel" ||
+	if isBlockHeaderKeyword(first) || first == "func" || first == "fn" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
 		first == "@" || first == "type" || first == "enum" || isContractKeyword(first) || isCaseLine {
 		return false
 	}
@@ -524,7 +524,7 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 
 func isBlockHeaderKeyword(s string) bool {
 	switch s {
-	case "if", "else", "for", "while", "switch", "match", "region", "with":
+	case "if", "else", "for", "while", "switch", "match", "region", "with", "ghost":
 		return true
 	}
 	return false

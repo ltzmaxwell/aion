@@ -450,7 +450,7 @@ func bisect_mid(lo i64, hi i64) i64
 // and strictly shrinks the search interval [lo, hi].
 func bisect_step(lo i64, hi i64, n i64, mid_matches i64) (i64, i64)
 	requires lo >= 0 && hi > lo && hi < n && n > 0
-	ensures  r0 >= 0 && r0 <= r1 && r1 < n
+	ensures  r0 >= 0 && r0 <= r1 && r1 < n && r1 - r0 < hi - lo
 {
 	mid := bisect_mid(lo, hi)
 	if mid_matches == 1 {
@@ -483,10 +483,12 @@ func bisect_dispute_layer(hashes_a []str, hashes_b []str) (i64, i64)
 	var hi i64 = n - 1
 	var steps i64 = 0
 	for lo < hi && lo >= 0 && hi < n
-		invariant steps >= 0
+		invariant steps >= 0 && steps <= n
 	{
 		mid := bisect_mid(lo, hi)
-		steps = steps + 1
+		if steps < n {
+			steps = steps + 1
+		}
 		var eq i64 = 0
 		if hashes_a[mid] == hashes_b[mid] {
 			eq = 1

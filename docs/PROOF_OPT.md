@@ -67,9 +67,13 @@ Proof-guided check elision is verified by an automated differential tester ([`sr
 * Pass `--no-proof-opt` to force all runtime checks to stay emitted.
 
 ### Opt-In Tier-2 Viper Check Elision (`--viper-opt`)
-Passing `--viper-opt` to `aionc build` or `aionc run` feeds safety assertions proven by Aion's standalone Viper IVL Tier-2 frontend (`bounds`, `overflow`, `unary_neg`, `div0`, `invariant`) into `ProofElisions` via `mergeViperElisions`:
-* **Strict Entry-Precondition Soundness Guard:** Only functions verified with `-check-overflow`, `0` dropped functions, and **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
-* Differential equivalence (including boundary-input traps under `ASan + UBSan` with 0 Perceus RC leaks) is continuously verified in [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go).
+Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `aionc run` feeds safety assertions proven by Aion's standalone Viper IVL Tier-2 frontend (`bounds`, `overflow`, `unary_neg`, `div0`, `invariant`, `nil_ref`, and proven `ensures` postconditions + redundant `old(...)` snapshots) into `ProofElisions` via `mergeViperElisions`:
+* **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, and **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
+* **Trace-Line Linkage (`src/codegen_opt.go`):** When Tier-2 proves a function's runtime `ensures` and body checks safe, redundant per-line TLS trace writes (`aion_trace_set_line`) are also elided.
+* **Measured Elision Gain on `case-studies/clearing-engine/v2_proven_core/clearing`:**
+  * Tier-1 default (`--proof-opt`): `bounds=32/32 overflow=33/36 divmod=5/8 invariants=7/7 (total_elided=77)`
+  * Tier-2 (`--viper --viper-opt`): `bounds=32/32 overflow=36/36 (100%) divmod=8/8 (100%) invariants=7/7 (100%) postcond=7 (total_elided=90, +13 checks eliminated)`
+* Differential equivalence (including boundary-input traps under `ASan + UBSan` with 0 Perceus RC leaks and non-vacuity/spec-precondition negative tests) is continuously verified in [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go).
 
 ---
 

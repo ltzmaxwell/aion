@@ -73,6 +73,10 @@
         "icon": "$(shield)"
       },
       {
+        "command": "aion.viperAssistFn",
+        "title": "Aion: Synthesize Viper Loop Invariants (Houdini)"
+      },
+      {
         "command": "aion.viperDoctor",
         "title": "Aion: Check Viper Solver Status (viper-doctor)"
       }

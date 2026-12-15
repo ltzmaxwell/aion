@@ -454,6 +454,8 @@ func (m *monomorphizer) instantiateFn(tmpl *FnDecl, args []TypeRef, sp Span) str
 func (m *monomorphizer) cloneAndSubstFn(tmpl *FnDecl, cname string, env map[string]TypeRef) *FnDecl {
 	inst := &FnDecl{
 		Attr:      tmpl.Attr,
+		Ghost:     tmpl.Ghost,
+		IsLemma:   tmpl.IsLemma,
 		ExternABI: tmpl.ExternABI,
 		Name:      cname,
 		RetType:   m.rewriteType(tmpl.RetType, env),

@@ -121,6 +121,8 @@ func (s *LSPServer) handleMessage(msg *rpcMessage) {
 		reply(s.handleFoldingRange(msg.Params), 0, "")
 	case "textDocument/codeLens":
 		reply(s.handleCodeLens(msg.Params), 0, "")
+	case "textDocument/codeAction":
+		reply(s.handleCodeAction(msg.Params), 0, "")
 	case "workspace/executeCommand":
 		reply(s.handleExecuteCommand(msg.Params), 0, "")
 	default:
@@ -182,8 +184,9 @@ func (s *LSPServer) handleInitialize(raw json.RawMessage) map[string]any {
 			"codeLensProvider": map[string]any{
 				"resolveProvider": false,
 			},
+			"codeActionProvider": true,
 			"executeCommandProvider": map[string]any{
-				"commands": []string{"aion.viperVerifyFn", "aion.viperVerifyFile"},
+				"commands": []string{"aion.viperVerifyFn", "aion.viperVerifyFile", "aion.viperAssistFn"},
 			},
 		},
 		"serverInfo": map[string]any{
@@ -2262,7 +2265,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return map[string]any{"ok": false, "error": "invalid executeCommand params"}
 	}
-	if p.Command != "aion.viperVerifyFn" && p.Command != "aion.viperVerifyFile" {
+	if p.Command != "aion.viperVerifyFn" && p.Command != "aion.viperVerifyFile" && p.Command != "aion.viperAssistFn" {
 		return map[string]any{"ok": false, "error": "unknown command: " + p.Command}
 	}
 	if len(p.Arguments) < 1 {
@@ -2271,6 +2274,48 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 	uri, ok := p.Arguments[0].(string)
 	if !ok || uri == "" {
 		return map[string]any{"ok": false, "error": "invalid document URI argument"}
+	}
+	if p.Command == "aion.viperAssistFn" {
+		doc, _ := s.getDocAndPkg(uri)
+		if doc == nil {
+			return map[string]any{"ok": false, "error": "document not open: " + uri}
+		}
+		fnName := ""
+		if len(p.Arguments) >= 2 {
+			if sArg, ok := p.Arguments[1].(string); ok {
+				fnName = sArg
+			}
+		}
+		mutSugg := false
+		if len(p.Arguments) >= 3 {
+			if bArg, ok := p.Arguments[2].(bool); ok {
+				mutSugg = bArg
+			}
+		}
+		opts := ProveAssistOptions{
+			Backend:       "silicon",
+			MutateSuggest: mutSugg,
+			OnlyFns:       map[string]bool{},
+		}
+		if fnName != "" {
+			opts.OnlyFns[fnName] = true
+		}
+		res, err := runProveAssistSource(doc.Path, doc.Text, opts)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}
+		}
+		return map[string]any{
+			"ok":                 res.VerifiedAfter,
+			"verified_before":    res.VerifiedBefore,
+			"verified_after":     res.VerifiedAfter,
+			"loop_invariants":    res.LoopInvariants,
+			"ensures_suggested":  res.EnsuresSuggested,
+			"baseline_kill_rate": res.BaselineKillRate,
+			"improved_kill_rate": res.ImprovedKillRate,
+			"patched_source":     res.PatchedSource,
+			"unified_diff":       res.UnifiedDiff,
+			"elapsed_ms":         res.ElapsedMS,
+		}
 	}
 	fnName := ""
 	if p.Command == "aion.viperVerifyFn" {
@@ -2371,4 +2416,75 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 		res["message"] = vdiag.Message
 	}
 	return res
+}
+
+type LSPCodeAction struct {
+	Title   string      `json:"title"`
+	Kind    string      `json:"kind,omitempty"`
+	Command *LSPCommand `json:"command,omitempty"`
+}
+
+func (s *LSPServer) handleCodeAction(raw json.RawMessage) []LSPCodeAction {
+	var p struct {
+		TextDocument struct {
+			URI string `json:"uri"`
+		} `json:"textDocument"`
+		Range LSPRange `json:"range"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil
+	}
+	doc, _ := s.getDocAndPkg(p.TextDocument.URI)
+	if doc == nil {
+		return nil
+	}
+	s.ws.mu.RLock()
+	defer s.ws.mu.RUnlock()
+	ast := doc.effectiveAST()
+	if ast == nil {
+		return nil
+	}
+	targetLine := p.Range.Start.Line + 1 // 1-based
+	var targetFn *FnDecl
+	for i, fn := range ast.Funcs {
+		if fn.Imported || fn.ExternABI != "" || fn.Ghost {
+			continue
+		}
+		startLine := fn.Span.Line
+		endLine := len(doc.Lines) + 1
+		if i+1 < len(ast.Funcs) && ast.Funcs[i+1].Span.Line > startLine {
+			endLine = ast.Funcs[i+1].Span.Line - 1
+		}
+		if targetLine >= startLine && targetLine <= endLine {
+			targetFn = fn
+			break
+		}
+	}
+	if targetFn == nil {
+		return nil
+	}
+	actions := make([]LSPCodeAction, 0, 2)
+	if len(collectFnLoops(targetFn)) > 0 {
+		actions = append(actions, LSPCodeAction{
+			Title: "Synthesize Viper loop invariants for " + targetFn.Name,
+			Kind:  "quickfix",
+			Command: &LSPCommand{
+				Title:     "Synthesize Viper loop invariants for " + targetFn.Name,
+				Command:   "aion.viperAssistFn",
+				Arguments: []any{doc.URI, targetFn.Name, false},
+			},
+		})
+	}
+	if fnHasViperSpec(targetFn) {
+		actions = append(actions, LSPCodeAction{
+			Title: "Strengthen ensures (mutation-guided) for " + targetFn.Name,
+			Kind:  "quickfix",
+			Command: &LSPCommand{
+				Title:     "Strengthen ensures (mutation-guided) for " + targetFn.Name,
+				Command:   "aion.viperAssistFn",
+				Arguments: []any{doc.URI, targetFn.Name, true},
+			},
+		})
+	}
+	return actions
 }

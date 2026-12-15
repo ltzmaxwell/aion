@@ -1,0 +1,185 @@
+package main
+
+// Zero-cost ghost proof functions & inductive lemmas (Phase 11):
+// Every `ghost` variable, `ghost { ... }` block, `@pure ghost func`, and `lemma`
+// is verified by Tier-2 Viper (Silicon & Carbon) and erased to 0 bytes in C.
+
+@pure ghost func seq_sum(xs []i64, hi i64) i64
+    requires hi >= 0 && hi <= len(xs)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    return seq_sum(xs, hi - 1) + xs[hi - 1]
+}
+
+@pure ghost func count_val(xs []i64, hi i64, target i64) i64
+    requires hi >= 0 && hi <= len(xs)
+    decreases hi
+{
+    if hi == 0 {
+        return 0
+    }
+    if xs[hi - 1] == target {
+        return count_val(xs, hi - 1, target) + 1
+    }
+    return count_val(xs, hi - 1, target)
+}
+
+lemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)
+    requires len(a) == len(b)
+    requires idx >= 0 && idx < len(a)
+    requires hi >= 0 && hi <= len(a)
+    requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]
+    ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)
+    ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+    decreases hi
+{
+    if hi > 0 {
+        lemma_sum_update(a, b, idx, hi - 1)
+    }
+}
+
+lemma lemma_swap_preserves_count(a []i64, b []i64, p i64, q i64, hi i64, target i64)
+    requires len(a) == len(b)
+    requires p >= 0 && p < len(a)
+    requires q >= 0 && q < len(a)
+    requires p < q
+    requires hi >= 0 && hi <= len(a)
+    requires b[p] == a[q] && b[q] == a[p]
+    requires forall k: i64 where k >= 0 && k < len(a) && k != p && k != q: b[k] == a[k]
+    ensures hi <= p ==> count_val(b, hi, target) == count_val(a, hi, target)
+    ensures hi > q ==> count_val(b, hi, target) == count_val(a, hi, target)
+    ensures hi > p && hi <= q ==> count_val(b, hi, target) == count_val(a, hi, target) + ite(a[q] == target, 1, 0) - ite(a[p] == target, 1, 0)
+    decreases hi
+{
+    if hi > 0 {
+        lemma_swap_preserves_count(a, b, p, q, hi - 1, target)
+    }
+}
+
+func transfer_conserves_supply(mut accts []i64, from i64, to i64, amt i64) i64
+    requires len(accts) >= 2
+    requires from >= 0 && from < len(accts)
+    requires to >= 0 && to < len(accts)
+    requires from != to
+    requires amt >= 0 && amt <= 1000000000
+    requires accts[from] >= amt && accts[from] <= 1000000000
+    requires accts[to] >= 0 && accts[to] <= 1000000000
+    ensures len(accts) == len(old(accts))
+    ensures accts[from] == old(accts)[from] - amt
+    ensures accts[to] == old(accts)[to] + amt
+    ensures seq_sum(accts, len(accts)) == seq_sum(old(accts), len(old(accts)))
+{
+    ghost var before []i64 = accts
+    accts[from] = accts[from] - amt
+    ghost var after_debit []i64 = accts
+    ghost {
+        lemma_sum_update(before, after_debit, from, len(accts))
+    }
+    accts[to] = accts[to] + amt
+    ghost {
+        lemma_sum_update(after_debit, accts, to, len(accts))
+        proof_assert(seq_sum(accts, len(accts)) == seq_sum(before, len(before)))
+    }
+    return amt
+}
+
+func swap_two_proven(mut xs []i64, p i64, q i64, ghost target i64) i64
+    requires p >= 0 && p < len(xs)
+    requires q >= 0 && q < len(xs)
+    requires p < q
+    ensures len(xs) == len(old(xs))
+    ensures xs[p] == old(xs)[q] && xs[q] == old(xs)[p]
+    ensures count_val(xs, len(xs), target) == count_val(old(xs), len(old(xs)), target)
+{
+    ghost var orig []i64 = xs
+    tmp := xs[p]
+    xs[p] = xs[q]
+    xs[q] = tmp
+    ghost {
+        lemma_swap_preserves_count(orig, xs, p, q, len(xs), target)
+    }
+    return 1
+}
+
+func insertion_sort_proven(mut xs []i64, ghost target i64) i64
+    requires len(xs) <= 1000000
+    ensures len(xs) == len(old(xs))
+    ensures forall a: i64 where a >= 0 && a + 1 < len(xs): xs[a] <= xs[a + 1]
+    ensures count_val(xs, len(xs), target) == count_val(old(xs), len(old(xs)), target)
+{
+    n := len(xs)
+    if n <= 1 {
+        return n
+    }
+    var i i64 = 1
+    for i < n
+        invariant i >= 1 && i <= n
+        invariant len(xs) == n
+        invariant forall a: i64 where a >= 0 && a + 1 < i: xs[a] <= xs[a + 1]
+        invariant count_val(xs, n, target) == count_val(old(xs), n, target)
+        decreases n - i
+    {
+        var j i64 = i
+        for j > 0
+            invariant j >= 0 && j <= i
+            invariant len(xs) == n
+            invariant forall a: i64 where a >= 0 && a + 1 < j: xs[a] <= xs[a + 1]
+            invariant forall a: i64 where a >= j && a + 1 <= i: xs[a] <= xs[a + 1]
+            invariant (j > 0 && j < i) ==> xs[j - 1] <= xs[j + 1]
+            invariant count_val(xs, n, target) == count_val(old(xs), n, target)
+            decreases j
+        {
+            if xs[j - 1] <= xs[j] {
+                break
+            }
+            ghost var before_swap []i64 = xs
+            tmp := xs[j - 1]
+            xs[j - 1] = xs[j]
+            xs[j] = tmp
+            ghost {
+                lemma_swap_preserves_count(before_swap, xs, j - 1, j, n, target)
+            }
+            j = j - 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+func main() i64 {
+    var accts []i64 = make([]i64, 3)
+    accts[0] = 500
+    accts[1] = 300
+    accts[2] = 200
+    _ = transfer_conserves_supply(mut accts, 0, 2, 125)
+
+    var nums []i64 = make([]i64, 5)
+    nums[0] = 42
+    nums[1] = 7
+    nums[2] = 19
+    nums[3] = 7
+    nums[4] = 3
+    _ = insertion_sort_proven(mut nums, 7)
+
+    print_str("ledger=")
+    print_i64(accts[0])
+    print_str(",")
+    print_i64(accts[1])
+    print_str(",")
+    print_i64(accts[2])
+    print_str(" sorted=")
+    print_i64(nums[0])
+    print_str(",")
+    print_i64(nums[1])
+    print_str(",")
+    print_i64(nums[2])
+    print_str(",")
+    print_i64(nums[3])
+    print_str(",")
+    print_i64(nums[4])
+    print_str("\n")
+    return 0
+}

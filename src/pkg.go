@@ -905,10 +905,37 @@ func runModInit(modulePath, dir string) int {
 	return 0
 }
 
+// ModVerifyOpts configures transitive dependency verification (`aionc mod verify`).
+type ModVerifyOpts struct {
+	UseViper   bool
+	ViperCfg   ViperConfig
+	PubKeyPath string
+	Offline    bool
+}
+
 // runModVerify checks every transitive dependency of targetPath against its cached
 // `.aion/certs/<pkg>_<hash>.cert.json` certificate (if present) or verifies fresh
 // provenance with zero stale/tampered certificates.
 func runModVerify(targetPath string) int {
+	return runModVerifyWithOpts(targetPath, ModVerifyOpts{})
+}
+
+func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
+	var verifyOpts CertVerifyOpts
+	verifyOpts.Offline = opts.Offline
+	if opts.PubKeyPath != "" {
+		pk, err := loadEd25519PublicKey(opts.PubKeyPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		verifyOpts.PubKey = pk
+	}
+	if opts.Offline && len(verifyOpts.PubKey) == 0 {
+		fmt.Fprintln(os.Stderr, "E306_CERT_SIGNATURE_INVALID: mod verify --offline requires --pubkey <pubfile|hex>")
+		return 2
+	}
+
 	mod, hasMod := findAionMod(targetPath)
 	cacheDir := ""
 	if hasMod {
@@ -1001,14 +1028,50 @@ func runModVerify(targetPath string) int {
 			if cacheDir != "" {
 				cp := filepath.Join(cacheDir, imp.Name+"_"+short+".cert.json")
 				if _, serr := os.Stat(cp); serr == nil {
-					if verr := verifyCert(u, obs, cp); verr != nil {
+					vpCfg := opts.ViperCfg
+					if opts.UseViper {
+						vpCfg.Enabled = true
+					}
+					if verr := verifyCertWithOptions(u, obs, cp, GnoproveConfig{}, vpCfg, verifyOpts); verr != nil {
 						fmt.Fprintf(os.Stderr, "mod verify FAILED for %s (%s): %v\n", imp.Path, cp, verr)
 						return 1
 					}
-					fmt.Printf("ok  %s (%s, cached cert verified)\n", imp.Path, short[:12])
+					mode := "cached cert verified"
+					if opts.Offline {
+						mode = "offline signed cert verified"
+					} else if opts.UseViper {
+						mode = "cached viper cert verified"
+					}
+					fmt.Printf("ok  %s (%s, %s)\n", imp.Path, short[:12], mode)
 					verified++
 					continue
 				}
+			}
+			if len(verifyOpts.PubKey) > 0 {
+				fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: --pubkey specified but no signed cached cert found in %s\n", imp.Path, cacheDir)
+				return 1
+			}
+			if opts.UseViper {
+				vpCfg := opts.ViperCfg
+				vpCfg.Enabled = true
+				vpObs, vpInfo, _, vpDiag := runViperVerify(u.File, vpCfg)
+				if vpDiag != nil {
+					printDiagnostic(*vpDiag, false)
+					return 1
+				}
+				if vpInfo == nil || vpInfo.Verdict != "verified" || vpInfo.Dropped > 0 {
+					fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: viper verification did not achieve verified verdict\n", imp.Path)
+					return 1
+				}
+				obs = applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+				c := certForWithTier2(u, obs, nil, vpInfo)
+				if c.Status != "proven" {
+					fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
+					return 1
+				}
+				fmt.Printf("ok  %s (%s, viper-%s proven, %d fns)\n", imp.Path, short[:12], vpInfo.Backend, len(vpInfo.VerifiedFns))
+				verified++
+				continue
 			}
 			c := certFor(u, obs)
 			if c.Status != "proven" {

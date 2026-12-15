@@ -185,6 +185,7 @@ method fn_bump_scalar(x_in: Int, delta: Int) returns (res0: Int, x_out: Int)
 }
 
 method fn_apply_vault_op(vaults_in: Seq[T_Vault], op: T_Op, amt: Int) returns (res0: Int, vaults_out: Seq[T_Vault])
+  requires inI64(|vaults_in|)
   requires inI64(amt)
   requires ((|vaults_in|) &gt;= (1))
   requires (forall i: Int :: { vaults_in[i] } (0 &lt;= i &amp;&amp; i &lt; |vaults_in|) ==&gt; (((((vaults_in[i].T_Vault_f_balance) &gt;= (0))) &amp;&amp; (((vaults_in[i].T_Vault_f_balance) &lt;= (10000))))))
@@ -300,7 +301,7 @@ method fn_main() returns (res0: Int)
   <div class="pager">
     <div><a href="verified-state-machines.html">&larr; Verified State Machines (aion.land)</a></div>
     <div><a href="index.html">Index</a></div>
-    <div><a href="gnoprove-bridge.html">Gno / gnoprove Bridge (emit-gno) &rarr;</a></div>
+    <div><a href="ghost-code-and-lemmas.html">Zero-Cost Ghost Code &amp; Inductive Lemmas &rarr;</a></div>
   </div>
 
   <footer>

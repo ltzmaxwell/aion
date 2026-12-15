@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Zero-Cost Ghost Code &amp; Inductive Lemmas</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>28. Zero-Cost Ghost Code &amp; Inductive Lemmas</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"></td><td class="code"><pre><span class="kw">package</span> main</pre></td></tr><tr><td class="docs"><p>Zero-cost ghost proof functions &amp; inductive lemmas (Phase 11): Every <code>ghost</code> variable, <code>ghost { ... }</code> block, <code>@pure ghost func</code>, and <code>lemma</code> is verified by Tier-2 Viper (Silicon &amp; Carbon) and erased to 0 bytes in C.</p></td><td class="code"><pre>@<span class="kw">pure</span> ghost <span class="kw">func</span> seq_sum(xs []<span class="ty">i64</span>, hi <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> hi &gt;= <span class="nm">0</span> &amp;&amp; hi &lt;= len(xs)
+    decreases hi
+{
+    <span class="kw">if</span> hi == <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="nm">0</span>
+    }
+    <span class="kw">return</span> seq_sum(xs, hi - <span class="nm">1</span>) + xs[hi - <span class="nm">1</span>]
+}
+
+@<span class="kw">pure</span> ghost <span class="kw">func</span> count_val(xs []<span class="ty">i64</span>, hi <span class="ty">i64</span>, target <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> hi &gt;= <span class="nm">0</span> &amp;&amp; hi &lt;= len(xs)
+    decreases hi
+{
+    <span class="kw">if</span> hi == <span class="nm">0</span> {
+        <span class="kw">return</span> <span class="nm">0</span>
+    }
+    <span class="kw">if</span> xs[hi - <span class="nm">1</span>] == target {
+        <span class="kw">return</span> count_val(xs, hi - <span class="nm">1</span>, target) + <span class="nm">1</span>
+    }
+    <span class="kw">return</span> count_val(xs, hi - <span class="nm">1</span>, target)
+}
+
+lemma lemma_sum_update(a []<span class="ty">i64</span>, b []<span class="ty">i64</span>, idx <span class="ty">i64</span>, hi <span class="ty">i64</span>)
+    <span class="ct">requires</span> len(a) == len(b)
+    <span class="ct">requires</span> idx &gt;= <span class="nm">0</span> &amp;&amp; idx &lt; len(a)
+    <span class="ct">requires</span> hi &gt;= <span class="nm">0</span> &amp;&amp; hi &lt;= len(a)
+    <span class="ct">requires</span> forall k: <span class="ty">i64</span> where k &gt;= <span class="nm">0</span> &amp;&amp; k &lt; len(a) &amp;&amp; k != idx: b[k] == a[k]
+    <span class="ct">ensures</span> hi &lt;= idx ==&gt; seq_sum(b, hi) == seq_sum(a, hi)
+    <span class="ct">ensures</span> hi &gt; idx ==&gt; seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+    decreases hi
+{
+    <span class="kw">if</span> hi &gt; <span class="nm">0</span> {
+        lemma_sum_update(a, b, idx, hi - <span class="nm">1</span>)
+    }
+}
+
+lemma lemma_swap_preserves_count(a []<span class="ty">i64</span>, b []<span class="ty">i64</span>, p <span class="ty">i64</span>, q <span class="ty">i64</span>, hi <span class="ty">i64</span>, target <span class="ty">i64</span>)
+    <span class="ct">requires</span> len(a) == len(b)
+    <span class="ct">requires</span> p &gt;= <span class="nm">0</span> &amp;&amp; p &lt; len(a)
+    <span class="ct">requires</span> q &gt;= <span class="nm">0</span> &amp;&amp; q &lt; len(a)
+    <span class="ct">requires</span> p &lt; q
+    <span class="ct">requires</span> hi &gt;= <span class="nm">0</span> &amp;&amp; hi &lt;= len(a)
+    <span class="ct">requires</span> b[p] == a[q] &amp;&amp; b[q] == a[p]
+    <span class="ct">requires</span> forall k: <span class="ty">i64</span> where k &gt;= <span class="nm">0</span> &amp;&amp; k &lt; len(a) &amp;&amp; k != p &amp;&amp; k != q: b[k] == a[k]
+    <span class="ct">ensures</span> hi &lt;= p ==&gt; count_val(b, hi, target) == count_val(a, hi, target)
+    <span class="ct">ensures</span> hi &gt; q ==&gt; count_val(b, hi, target) == count_val(a, hi, target)
+    <span class="ct">ensures</span> hi &gt; p &amp;&amp; hi &lt;= q ==&gt; count_val(b, hi, target) == count_val(a, hi, target) + ite(a[q] == target, <span class="nm">1</span>, <span class="nm">0</span>) - ite(a[p] == target, <span class="nm">1</span>, <span class="nm">0</span>)
+    decreases hi
+{
+    <span class="kw">if</span> hi &gt; <span class="nm">0</span> {
+        lemma_swap_preserves_count(a, b, p, q, hi - <span class="nm">1</span>, target)
+    }
+}
+
+<span class="kw">func</span> transfer_conserves_supply(<span class="kw">mut</span> accts []<span class="ty">i64</span>, from <span class="ty">i64</span>, to <span class="ty">i64</span>, amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> len(accts) &gt;= <span class="nm">2</span>
+    <span class="ct">requires</span> from &gt;= <span class="nm">0</span> &amp;&amp; from &lt; len(accts)
+    <span class="ct">requires</span> to &gt;= <span class="nm">0</span> &amp;&amp; to &lt; len(accts)
+    <span class="ct">requires</span> from != to
+    <span class="ct">requires</span> amt &gt;= <span class="nm">0</span> &amp;&amp; amt &lt;= <span class="nm">1000000000</span>
+    <span class="ct">requires</span> accts[from] &gt;= amt &amp;&amp; accts[from] &lt;= <span class="nm">1000000000</span>
+    <span class="ct">requires</span> accts[to] &gt;= <span class="nm">0</span> &amp;&amp; accts[to] &lt;= <span class="nm">1000000000</span>
+    <span class="ct">ensures</span> len(accts) == len(old(accts))
+    <span class="ct">ensures</span> accts[from] == old(accts)[from] - amt
+    <span class="ct">ensures</span> accts[to] == old(accts)[to] + amt
+    <span class="ct">ensures</span> seq_sum(accts, len(accts)) == seq_sum(old(accts), len(old(accts)))
+{
+    ghost <span class="kw">var</span> before []<span class="ty">i64</span> = accts
+    accts[from] = accts[from] - amt
+    ghost <span class="kw">var</span> after_debit []<span class="ty">i64</span> = accts
+    ghost {
+        lemma_sum_update(before, after_debit, from, len(accts))
+    }
+    accts[to] = accts[to] + amt
+    ghost {
+        lemma_sum_update(after_debit, accts, to, len(accts))
+        proof_assert(seq_sum(accts, len(accts)) == seq_sum(before, len(before)))
+    }
+    <span class="kw">return</span> amt
+}
+
+<span class="kw">func</span> swap_two_proven(<span class="kw">mut</span> xs []<span class="ty">i64</span>, p <span class="ty">i64</span>, q <span class="ty">i64</span>, ghost target <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> p &gt;= <span class="nm">0</span> &amp;&amp; p &lt; len(xs)
+    <span class="ct">requires</span> q &gt;= <span class="nm">0</span> &amp;&amp; q &lt; len(xs)
+    <span class="ct">requires</span> p &lt; q
+    <span class="ct">ensures</span> len(xs) == len(old(xs))
+    <span class="ct">ensures</span> xs[p] == old(xs)[q] &amp;&amp; xs[q] == old(xs)[p]
+    <span class="ct">ensures</span> count_val(xs, len(xs), target) == count_val(old(xs), len(old(xs)), target)
+{
+    ghost <span class="kw">var</span> orig []<span class="ty">i64</span> = xs
+    tmp := xs[p]
+    xs[p] = xs[q]
+    xs[q] = tmp
+    ghost {
+        lemma_swap_preserves_count(orig, xs, p, q, len(xs), target)
+    }
+    <span class="kw">return</span> <span class="nm">1</span>
+}
+
+<span class="kw">func</span> insertion_sort_proven(<span class="kw">mut</span> xs []<span class="ty">i64</span>, ghost target <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> len(xs) &lt;= <span class="nm">1000000</span>
+    <span class="ct">ensures</span> len(xs) == len(old(xs))
+    <span class="ct">ensures</span> forall a: <span class="ty">i64</span> where a &gt;= <span class="nm">0</span> &amp;&amp; a + <span class="nm">1</span> &lt; len(xs): xs[a] &lt;= xs[a + <span class="nm">1</span>]
+    <span class="ct">ensures</span> count_val(xs, len(xs), target) == count_val(old(xs), len(old(xs)), target)
+{
+    n := len(xs)
+    <span class="kw">if</span> n &lt;= <span class="nm">1</span> {
+        <span class="kw">return</span> n
+    }
+    <span class="kw">var</span> i <span class="ty">i64</span> = <span class="nm">1</span>
+    <span class="kw">for</span> i &lt; n
+        <span class="ct">invariant</span> i &gt;= <span class="nm">1</span> &amp;&amp; i &lt;= n
+        <span class="ct">invariant</span> len(xs) == n
+        <span class="ct">invariant</span> forall a: <span class="ty">i64</span> where a &gt;= <span class="nm">0</span> &amp;&amp; a + <span class="nm">1</span> &lt; i: xs[a] &lt;= xs[a + <span class="nm">1</span>]
+        <span class="ct">invariant</span> count_val(xs, n, target) == count_val(old(xs), n, target)
+        decreases n - i
+    {
+        <span class="kw">var</span> j <span class="ty">i64</span> = i
+        <span class="kw">for</span> j &gt; <span class="nm">0</span>
+            <span class="ct">invariant</span> j &gt;= <span class="nm">0</span> &amp;&amp; j &lt;= i
+            <span class="ct">invariant</span> len(xs) == n
+            <span class="ct">invariant</span> forall a: <span class="ty">i64</span> where a &gt;= <span class="nm">0</span> &amp;&amp; a + <span class="nm">1</span> &lt; j: xs[a] &lt;= xs[a + <span class="nm">1</span>]
+            <span class="ct">invariant</span> forall a: <span class="ty">i64</span> where a &gt;= j &amp;&amp; a + <span class="nm">1</span> &lt;= i: xs[a] &lt;= xs[a + <span class="nm">1</span>]
+            <span class="ct">invariant</span> (j &gt; <span class="nm">0</span> &amp;&amp; j &lt; i) ==&gt; xs[j - <span class="nm">1</span>] &lt;= xs[j + <span class="nm">1</span>]
+            <span class="ct">invariant</span> count_val(xs, n, target) == count_val(old(xs), n, target)
+            decreases j
+        {
+            <span class="kw">if</span> xs[j - <span class="nm">1</span>] &lt;= xs[j] {
+                <span class="kw">break</span>
+            }
+            ghost <span class="kw">var</span> before_swap []<span class="ty">i64</span> = xs
+            tmp := xs[j - <span class="nm">1</span>]
+            xs[j - <span class="nm">1</span>] = xs[j]
+            xs[j] = tmp
+            ghost {
+                lemma_swap_preserves_count(before_swap, xs, j - <span class="nm">1</span>, j, n, target)
+            }
+            j = j - <span class="nm">1</span>
+        }
+        i = i + <span class="nm">1</span>
+    }
+    <span class="kw">return</span> n
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span> {
+    <span class="kw">var</span> accts []<span class="ty">i64</span> = make([]<span class="ty">i64</span>, <span class="nm">3</span>)
+    accts[<span class="nm">0</span>] = <span class="nm">500</span>
+    accts[<span class="nm">1</span>] = <span class="nm">300</span>
+    accts[<span class="nm">2</span>] = <span class="nm">200</span>
+    _ = transfer_conserves_supply(<span class="kw">mut</span> accts, <span class="nm">0</span>, <span class="nm">2</span>, <span class="nm">125</span>)
+
+    <span class="kw">var</span> nums []<span class="ty">i64</span> = make([]<span class="ty">i64</span>, <span class="nm">5</span>)
+    nums[<span class="nm">0</span>] = <span class="nm">42</span>
+    nums[<span class="nm">1</span>] = <span class="nm">7</span>
+    nums[<span class="nm">2</span>] = <span class="nm">19</span>
+    nums[<span class="nm">3</span>] = <span class="nm">7</span>
+    nums[<span class="nm">4</span>] = <span class="nm">3</span>
+    _ = insertion_sort_proven(<span class="kw">mut</span> nums, <span class="nm">7</span>)
+
+    print_str(<span class="st">&quot;ledger=&quot;</span>)
+    print_i64(accts[<span class="nm">0</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_i64(accts[<span class="nm">1</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_i64(accts[<span class="nm">2</span>])
+    print_str(<span class="st">&quot; sorted=&quot;</span>)
+    print_i64(nums[<span class="nm">0</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_i64(nums[<span class="nm">1</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_i64(nums[<span class="nm">2</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_i64(nums[<span class="nm">3</span>])
+    print_str(<span class="st">&quot;,&quot;</span>)
+    print_i64(nums[<span class="nm">4</span>])
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/41_ghost_lemmas.ao -o app &amp;&amp; ./app</span>
+ledger=375,300,325 sorted=3,7,7,19,42</pre></div><div class="terminal"><pre><span class="cmd">$ aionc emit-vpr examples/41_ghost_lemmas.ao</span>
+// Generated by aionc emit-vpr (Native Aion -&gt; Viper IVL Frontend)
+// Memory model: MVS + CoW value semantics (Seq/Map/ADT), Viper Ref heap strictly for Ref[T].
+
+// === Fixed-Width Integer Bounds &amp; Wrapping Arithmetic (SPEC.md §3) ===
+function inI8(a: Int): Bool { -128 &lt;= a &amp;&amp; a &lt;= 127 }
+function inI16(a: Int): Bool { -32768 &lt;= a &amp;&amp; a &lt;= 32767 }
+function inI32(a: Int): Bool { -2147483648 &lt;= a &amp;&amp; a &lt;= 2147483647 }
+function inI64(a: Int): Bool { -9223372036854775808 &lt;= a &amp;&amp; a &lt;= 9223372036854775807 }
+function inU8(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 255 }
+function inU16(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 65535 }
+function inU32(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 4294967295 }
+function inU64(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 18446744073709551615 }
+
+// === Strings as Immutable UTF-8 Byte Sequences (SPEC.md §2.1) ===
+function strEmpty(): Seq[Int] { Seq[Int]() }
+function strLt(a: Seq[Int], b: Seq[Int]): Bool
+  decreases |a|
+{
+  |a| == 0 ? |b| &gt; 0 :
+    (|b| == 0 ? false :
+      (a[0] &lt; b[0] ? true :
+        (b[0] &lt; a[0] ? false : strLt(a[1..], b[1..]))))
+}
+
+function __aion_make_seq_Int(n: Int): Seq[Int]
+  requires n &gt;= 0
+  ensures |result| == n
+  ensures forall _k: Int :: { result[_k] } 0 &lt;= _k &amp;&amp; _k &lt; n ==&gt; result[_k] == 0
+
+// === Pure Function Summaries Callable in Specifications ===
+function pfn_count_val(xs: Seq[Int], hi: Int, target: Int): Int
+  requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|xs|))))
+  decreases hi
+{
+  ((((hi) == (0))) ? (0) : (((((xs[((hi) - (1))]) == (target))) ? (((pfn_count_val(xs, ((hi) - (1)), target)) + (1))) : (pfn_count_val(xs, ((hi) - (1)), target)))))
+}
+
+function pfn_seq_sum(xs: Seq[Int], hi: Int): Int
+  requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|xs|))))
+  decreases hi
+{
+  ((((hi) == (0))) ? (0) : (((pfn_seq_sum(xs, ((hi) - (1)))) + (xs[((hi) - (1))]))))
+}
+
+// === Aion Builtin, Capability &amp; Abstract Dispatch Contracts ===
+method __aion_rt_print_i64_Int(_a0: Int) returns (_res: Int)
+  ensures inI64(_res)
+
+method __aion_rt_print_str_Seq_Int_(_a0: Seq[Int]) returns (_res: Int)
+  ensures inI64(_res)
+
+method fn_lemma_sum_update(a: Seq[Int], b: Seq[Int], idx: Int, hi: Int)
+  requires ((|a|) == (|b|))
+  requires ((((idx) &gt;= (0))) &amp;&amp; (((idx) &lt; (|a|))))
+  requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|a|))))
+  requires (forall k: Int :: { b[k], a[k] } (((((((k) &gt;= (0))) &amp;&amp; (((k) &lt; (|a|))))) &amp;&amp; (((k) != (idx))))) ==&gt; (((b[k]) == (a[k]))))
+  decreases hi
+  ensures ((((hi) &lt;= (idx))) ==&gt; (((pfn_seq_sum(b, hi)) == (pfn_seq_sum(a, hi)))))
+  ensures ((((hi) &gt; (idx))) ==&gt; (((pfn_seq_sum(b, hi)) == (((((pfn_seq_sum(a, hi)) + (b[idx]))) - (a[idx]))))))
+{
+  if (((hi) &gt; (0))) {
+    fn_lemma_sum_update(a, b, idx, ((hi) - (1)))
+  }
+}
+
+method fn_lemma_swap_preserves_count(a: Seq[Int], b: Seq[Int], p: Int, q: Int, hi: Int, target: Int)
+  requires ((|a|) == (|b|))
+  requires ((((p) &gt;= (0))) &amp;&amp; (((p) &lt; (|a|))))
+  requires ((((q) &gt;= (0))) &amp;&amp; (((q) &lt; (|a|))))
+  requires ((p) &lt; (q))
+  requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|a|))))
+  requires ((((b[p]) == (a[q]))) &amp;&amp; (((b[q]) == (a[p]))))
+  requires (forall k: Int :: { b[k], a[k] } (((((((((k) &gt;= (0))) &amp;&amp; (((k) &lt; (|a|))))) &amp;&amp; (((k) != (p))))) &amp;&amp; (((k) != (q))))) ==&gt; (((b[k]) == (a[k]))))
+  decreases hi
+  ensures ((((hi) &lt;= (p))) ==&gt; (((pfn_count_val(b, hi, target)) == (pfn_count_val(a, hi, target)))))
+  ensures ((((hi) &gt; (q))) ==&gt; (((pfn_count_val(b, hi, target)) == (pfn_count_val(a, hi, target)))))
+  ensures ((((((hi) &gt; (p))) &amp;&amp; (((hi) &lt;= (q))))) ==&gt; (((pfn_count_val(b, hi, target)) == (((((pfn_count_val(a, hi, target)) + (((((a[q]) == (target))) ? (1) : (0))))) - (((((a[p]) == (target))) ? (1) : (0))))))))
+{
+  if (((hi) &gt; (0))) {
+    fn_lemma_swap_preserves_count(a, b, p, q, ((hi) - (1)), target)
+  }
+}
+
+method fn_transfer_conserves_supply(accts_in: Seq[Int], from: Int, to: Int, amt: Int) returns (res0: Int, accts_out: Seq[Int])
+  requires (forall __ti: Int :: { accts_in[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |accts_in| ==&gt; inI64(accts_in[__ti]))
+  requires inI64(|accts_in|)
+  requires inI64(from)
+  requires inI64(to)
+  requires inI64(amt)
+  requires ((|accts_in|) &gt;= (2))
+  requires ((((from) &gt;= (0))) &amp;&amp; (((from) &lt; (|accts_in|))))
+  requires ((((to) &gt;= (0))) &amp;&amp; (((to) &lt; (|accts_in|))))
+  requires ((from) != (to))
+  requires ((((amt) &gt;= (0))) &amp;&amp; (((amt) &lt;= (1000000000))))
+  requires ((((accts_in[from]) &gt;= (amt))) &amp;&amp; (((accts_in[from]) &lt;= (1000000000))))
+  requires ((((accts_in[to]) &gt;= (0))) &amp;&amp; (((accts_in[to]) &lt;= (1000000000))))
+  ensures inI64(res0)
+  ensures (forall __ti: Int :: { accts_out[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |accts_out| ==&gt; inI64(accts_out[__ti]))
+  ensures ((|accts_out|) == (|accts_in|))
+  ensures ((accts_out[from]) == (((accts_in[from]) - (amt))))
+  ensures ((accts_out[to]) == (((accts_in[to]) + (amt))))
+  ensures ((pfn_seq_sum(accts_out, |accts_out|)) == (pfn_seq_sum(accts_in, |accts_in|)))
+{
+  res0 := 0
+  var accts: Seq[Int]
+  accts := accts_in
+  var before: Seq[Int]
+  before := accts
+  assert 0 &lt;= from &amp;&amp; from &lt; |accts| // bounds
+  assert inI64(((accts[from]) - (amt))) // overflow
+  assert 0 &lt;= from &amp;&amp; from &lt; |accts| // bounds
+  accts := accts[from := ((accts[from]) - (amt))]
+  var after_debit: Seq[Int]
+  after_debit := accts
+  fn_lemma_sum_update(before, after_debit, from, |accts|)
+  assert 0 &lt;= to &amp;&amp; to &lt; |accts| // bounds
+  assert inI64(((accts[to]) + (amt))) // overflow
+  assert 0 &lt;= to &amp;&amp; to &lt; |accts| // bounds
+  accts := accts[to := ((accts[to]) + (amt))]
+  fn_lemma_sum_update(after_debit, accts, to, |accts|)
+  assert ((pfn_seq_sum(accts, |accts|)) == (pfn_seq_sum(before, |before|)))
+  res0 := amt
+  goto __ret_end
+  label __ret_end
+  accts_out := accts
+}
+
+method fn_swap_two_proven(xs_in: Seq[Int], p: Int, q: Int, target: Int) returns (res0: Int, xs_out: Seq[Int])
+  requires (forall __ti: Int :: { xs_in[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs_in| ==&gt; inI64(xs_in[__ti]))
+  requires inI64(|xs_in|)
+  requires inI64(p)
+  requires inI64(q)
+  requires ((((p) &gt;= (0))) &amp;&amp; (((p) &lt; (|xs_in|))))
+  requires ((((q) &gt;= (0))) &amp;&amp; (((q) &lt; (|xs_in|))))
+  requires ((p) &lt; (q))
+  ensures inI64(res0)
+  ensures (forall __ti: Int :: { xs_out[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs_out| ==&gt; inI64(xs_out[__ti]))
+  ensures ((|xs_out|) == (|xs_in|))
+  ensures ((((xs_out[p]) == (xs_in[q]))) &amp;&amp; (((xs_out[q]) == (xs_in[p]))))
+  ensures ((pfn_count_val(xs_out, |xs_out|, target)) == (pfn_count_val(xs_in, |xs_in|, target)))
+{
+  res0 := 0
+  var xs: Seq[Int]
+  xs := xs_in
+  var orig: Seq[Int]
+  orig := xs
+  assert 0 &lt;= p &amp;&amp; p &lt; |xs| // bounds
+  var tmp: Int
+  tmp := xs[p]
+  assert 0 &lt;= q &amp;&amp; q &lt; |xs| // bounds
+  assert 0 &lt;= p &amp;&amp; p &lt; |xs| // bounds
+  xs := xs[p := xs[q]]
+  assert 0 &lt;= q &amp;&amp; q &lt; |xs| // bounds
+  xs := xs[q := tmp]
+  fn_lemma_swap_preserves_count(orig, xs, p, q, |xs|, target)
+  res0 := 1
+  goto __ret_end
+  label __ret_end
+  xs_out := xs
+}
+
+method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int, xs_out: Seq[Int])
+  requires (forall __ti: Int :: { xs_in[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs_in| ==&gt; inI64(xs_in[__ti]))
+  requires inI64(|xs_in|)
+  requires ((|xs_in|) &lt;= (1000000))
+  ensures inI64(res0)
+  ensures (forall __ti: Int :: { xs_out[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs_out| ==&gt; inI64(xs_out[__ti]))
+  ensures ((|xs_out|) == (|xs_in|))
+  ensures (forall a: Int :: { xs_out[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (|xs_out|))))) ==&gt; (((xs_out[a]) &lt;= (xs_out[((a) + (1))]))))
+  ensures ((pfn_count_val(xs_out, |xs_out|, target)) == (pfn_count_val(xs_in, |xs_in|, target)))
+{
+  res0 := 0
+  var xs: Seq[Int]
+  xs := xs_in
+  var n: Int
+  n := |xs|
+  if (((n) &lt;= (1))) {
+    res0 := n
+    goto __ret_end
+  }
+  var i: Int
+  i := 1
+  var __llen_1: Int
+  __llen_1 := |xs|
+  while (((i) &lt; (n)))
+    invariant inI64(i)
+    invariant inI64(n)
+    invariant (forall __ti: Int :: { xs[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs| ==&gt; inI64(xs[__ti]))
+    invariant |xs| == __llen_1
+    invariant ((((i) &gt;= (1))) &amp;&amp; (((i) &lt;= (n))))
+    invariant ((|xs|) == (n))
+    invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (i))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))
+    invariant ((pfn_count_val(xs, n, target)) == (pfn_count_val(xs_in, n, target)))
+    decreases ((n) - (i))
+  {
+    var j: Int
+    j := i
+    var __llen_2: Int
+    __llen_2 := |xs|
+    while (((j) &gt; (0)))
+      invariant inI64(i)
+      invariant inI64(j)
+      invariant inI64(n)
+      invariant (forall __ti: Int :: { xs[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs| ==&gt; inI64(xs[__ti]))
+      invariant |xs| == __llen_2
+      invariant ((((j) &gt;= (0))) &amp;&amp; (((j) &lt;= (i))))
+      invariant ((|xs|) == (n))
+      invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (j))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))
+      invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (j))) &amp;&amp; (((((a) + (1))) &lt;= (i))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))
+      invariant ((((((j) &gt; (0))) &amp;&amp; (((j) &lt; (i))))) ==&gt; (((xs[((j) - (1))]) &lt;= (xs[((j) + (1))]))))
+      invariant ((pfn_count_val(xs, n, target)) == (pfn_count_val(xs_in, n, target)))
+      decreases j
+    {
+      assert inI64(((j) - (1))) // overflow
+      assert 0 &lt;= ((j) - (1)) &amp;&amp; ((j) - (1)) &lt; |xs| // bounds
+      assert 0 &lt;= j &amp;&amp; j &lt; |xs| // bounds
+      if (((xs[((j) - (1))]) &lt;= (xs[j]))) {
+        goto __loop_break_2
+      }
+      var before_swap: Seq[Int]
+      before_swap := xs
+      assert inI64(((j) - (1))) // overflow
+      assert 0 &lt;= ((j) - (1)) &amp;&amp; ((j) - (1)) &lt; |xs| // bounds
+      var tmp: Int
+      tmp := xs[((j) - (1))]
+      assert inI64(((j) - (1))) // overflow
+      assert 0 &lt;= j &amp;&amp; j &lt; |xs| // bounds
+      assert 0 &lt;= ((j) - (1)) &amp;&amp; ((j) - (1)) &lt; |xs| // bounds
+      xs := xs[((j) - (1)) := xs[j]]
+      assert 0 &lt;= j &amp;&amp; j &lt; |xs| // bounds
+      xs := xs[j := tmp]
+      fn_lemma_swap_preserves_count(before_swap, xs, ((j) - (1)), j, n, target)
+      assert inI64(((j) - (1))) // overflow
+      j := ((j) - (1))
+    }
+    label __loop_break_2
+    assert inI64(((i) + (1))) // overflow
+    i := ((i) + (1))
+  }
+  res0 := n
+  goto __ret_end
+  label __ret_end
+  xs_out := xs
+}
+
+method fn_main() returns (res0: Int)
+  ensures inI64(res0)
+{
+  res0 := 0
+  assert 3 &gt;= 0 // bounds: negative slice length
+  var accts: Seq[Int]
+  accts := __aion_make_seq_Int(3)
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |accts| // bounds
+  accts := accts[0 := 500]
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |accts| // bounds
+  accts := accts[1 := 300]
+  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |accts| // bounds
+  accts := accts[2 := 200]
+  var __r_1: Int
+  var __mout_2: Seq[Int]
+  __r_1, __mout_2 := fn_transfer_conserves_supply(accts, 0, 2, 125)
+  accts := __mout_2
+  assert 5 &gt;= 0 // bounds: negative slice length
+  var nums: Seq[Int]
+  nums := __aion_make_seq_Int(5)
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |nums| // bounds
+  nums := nums[0 := 42]
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |nums| // bounds
+  nums := nums[1 := 7]
+  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |nums| // bounds
+  nums := nums[2 := 19]
+  assert 0 &lt;= 3 &amp;&amp; 3 &lt; |nums| // bounds
+  nums := nums[3 := 7]
+  assert 0 &lt;= 4 &amp;&amp; 4 &lt; |nums| // bounds
+  nums := nums[4 := 3]
+  var __r_3: Int
+  var __mout_4: Seq[Int]
+  __r_3, __mout_4 := fn_insertion_sort_proven(nums, 7)
+  nums := __mout_4
+  var __rt_5: Int
+  __rt_5 := __aion_rt_print_str_Seq_Int_(Seq(108, 101, 100, 103, 101, 114, 61))
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |accts| // bounds
+  var __rt_6: Int
+  __rt_6 := __aion_rt_print_i64_Int(accts[0])
+  var __rt_7: Int
+  __rt_7 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |accts| // bounds
+  var __rt_8: Int
+  __rt_8 := __aion_rt_print_i64_Int(accts[1])
+  var __rt_9: Int
+  __rt_9 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |accts| // bounds
+  var __rt_10: Int
+  __rt_10 := __aion_rt_print_i64_Int(accts[2])
+  var __rt_11: Int
+  __rt_11 := __aion_rt_print_str_Seq_Int_(Seq(32, 115, 111, 114, 116, 101, 100, 61))
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |nums| // bounds
+  var __rt_12: Int
+  __rt_12 := __aion_rt_print_i64_Int(nums[0])
+  var __rt_13: Int
+  __rt_13 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |nums| // bounds
+  var __rt_14: Int
+  __rt_14 := __aion_rt_print_i64_Int(nums[1])
+  var __rt_15: Int
+  __rt_15 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |nums| // bounds
+  var __rt_16: Int
+  __rt_16 := __aion_rt_print_i64_Int(nums[2])
+  var __rt_17: Int
+  __rt_17 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 3 &amp;&amp; 3 &lt; |nums| // bounds
+  var __rt_18: Int
+  __rt_18 := __aion_rt_print_i64_Int(nums[3])
+  var __rt_19: Int
+  __rt_19 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 4 &amp;&amp; 4 &lt; |nums| // bounds
+  var __rt_20: Int
+  __rt_20 := __aion_rt_print_i64_Int(nums[4])
+  var __rt_21: Int
+  __rt_21 := __aion_rt_print_str_Seq_Int_(Seq(10))
+  res0 := 0
+  goto __ret_end
+  label __ret_end
+}</pre></div>
+
+  <div class="pager">
+    <div><a href="native-viper-verification.html">&larr; Native Viper IVL Proofs (emit-vpr / --viper)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="gnoprove-bridge.html">Gno / gnoprove Bridge (emit-gno) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/41_ghost_lemmas.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "package main\n\n// Zero-cost ghost proof functions & inductive lemmas (Phase 11):\n// Every `ghost` variable, `ghost { ... }` block, `@pure ghost func`, and `lemma`\n// is verified by Tier-2 Viper (Silicon & Carbon) and erased to 0 bytes in C.\n\n@pure ghost func seq_sum(xs []i64, hi i64) i64\n    requires hi >= 0 && hi <= len(xs)\n    decreases hi\n{\n    if hi == 0 {\n        return 0\n    }\n    return seq_sum(xs, hi - 1) + xs[hi - 1]\n}\n\n@pure ghost func count_val(xs []i64, hi i64, target i64) i64\n    requires hi >= 0 && hi <= len(xs)\n    decreases hi\n{\n    if hi == 0 {\n        return 0\n    }\n    if xs[hi - 1] == target {\n        return count_val(xs, hi - 1, target) + 1\n    }\n    return count_val(xs, hi - 1, target)\n}\n\nlemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)\n    requires len(a) == len(b)\n    requires idx >= 0 && idx < len(a)\n    requires hi >= 0 && hi <= len(a)\n    requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]\n    ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)\n    ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]\n    decreases hi\n{\n    if hi > 0 {\n        lemma_sum_update(a, b, idx, hi - 1)\n    }\n}\n\nlemma lemma_swap_preserves_count(a []i64, b []i64, p i64, q i64, hi i64, target i64)\n    requires len(a) == len(b)\n    requires p >= 0 && p < len(a)\n    requires q >= 0 && q < len(a)\n    requires p < q\n    requires hi >= 0 && hi <= len(a)\n    requires b[p] == a[q] && b[q] == a[p]\n    requires forall k: i64 where k >= 0 && k < len(a) && k != p && k != q: b[k] == a[k]\n    ensures hi <= p ==> count_val(b, hi, target) == count_val(a, hi, target)\n    ensures hi > q ==> count_val(b, hi, target) == count_val(a, hi, target)\n    ensures hi > p && hi <= q ==> count_val(b, hi, target) == count_val(a, hi, target) + ite(a[q] == target, 1, 0) - ite(a[p] == target, 1, 0)\n    decreases hi\n{\n    if hi > 0 {\n        lemma_swap_preserves_count(a, b, p, q, hi - 1, target)\n    }\n}\n\nfunc transfer_conserves_supply(mut accts []i64, from i64, to i64, amt i64) i64\n    requires len(accts) >= 2\n    requires from >= 0 && from < len(accts)\n    requires to >= 0 && to < len(accts)\n    requires from != to\n    requires amt >= 0 && amt <= 1000000000\n    requires accts[from] >= amt && accts[from] <= 1000000000\n    requires accts[to] >= 0 && accts[to] <= 1000000000\n    ensures len(accts) == len(old(accts))\n    ensures accts[from] == old(accts)[from] - amt\n    ensures accts[to] == old(accts)[to] + amt\n    ensures seq_sum(accts, len(accts)) == seq_sum(old(accts), len(old(accts)))\n{\n    ghost var before []i64 = accts\n    accts[from] = accts[from] - amt\n    ghost var after_debit []i64 = accts\n    ghost {\n        lemma_sum_update(before, after_debit, from, len(accts))\n    }\n    accts[to] = accts[to] + amt\n    ghost {\n        lemma_sum_update(after_debit, accts, to, len(accts))\n        proof_assert(seq_sum(accts, len(accts)) == seq_sum(before, len(before)))\n    }\n    return amt\n}\n\nfunc swap_two_proven(mut xs []i64, p i64, q i64, ghost target i64) i64\n    requires p >= 0 && p < len(xs)\n    requires q >= 0 && q < len(xs)\n    requires p < q\n    ensures len(xs) == len(old(xs))\n    ensures xs[p] == old(xs)[q] && xs[q] == old(xs)[p]\n    ensures count_val(xs, len(xs), target) == count_val(old(xs), len(old(xs)), target)\n{\n    ghost var orig []i64 = xs\n    tmp := xs[p]\n    xs[p] = xs[q]\n    xs[q] = tmp\n    ghost {\n        lemma_swap_preserves_count(orig, xs, p, q, len(xs), target)\n    }\n    return 1\n}\n\nfunc insertion_sort_proven(mut xs []i64, ghost target i64) i64\n    requires len(xs) <= 1000000\n    ensures len(xs) == len(old(xs))\n    ensures forall a: i64 where a >= 0 && a + 1 < len(xs): xs[a] <= xs[a + 1]\n    ensures count_val(xs, len(xs), target) == count_val(old(xs), len(old(xs)), target)\n{\n    n := len(xs)\n    if n <= 1 {\n        return n\n    }\n    var i i64 = 1\n    for i < n\n        invariant i >= 1 && i <= n\n        invariant len(xs) == n\n        invariant forall a: i64 where a >= 0 && a + 1 < i: xs[a] <= xs[a + 1]\n        invariant count_val(xs, n, target) == count_val(old(xs), n, target)\n        decreases n - i\n    {\n        var j i64 = i\n        for j > 0\n            invariant j >= 0 && j <= i\n            invariant len(xs) == n\n            invariant forall a: i64 where a >= 0 && a + 1 < j: xs[a] <= xs[a + 1]\n            invariant forall a: i64 where a >= j && a + 1 <= i: xs[a] <= xs[a + 1]\n            invariant (j > 0 && j < i) ==> xs[j - 1] <= xs[j + 1]\n            invariant count_val(xs, n, target) == count_val(old(xs), n, target)\n            decreases j\n        {\n            if xs[j - 1] <= xs[j] {\n                break\n            }\n            ghost var before_swap []i64 = xs\n            tmp := xs[j - 1]\n            xs[j - 1] = xs[j]\n            xs[j] = tmp\n            ghost {\n                lemma_swap_preserves_count(before_swap, xs, j - 1, j, n, target)\n            }\n            j = j - 1\n        }\n        i = i + 1\n    }\n    return n\n}\n\nfunc main() i64 {\n    var accts []i64 = make([]i64, 3)\n    accts[0] = 500\n    accts[1] = 300\n    accts[2] = 200\n    _ = transfer_conserves_supply(mut accts, 0, 2, 125)\n\n    var nums []i64 = make([]i64, 5)\n    nums[0] = 42\n    nums[1] = 7\n    nums[2] = 19\n    nums[3] = 7\n    nums[4] = 3\n    _ = insertion_sort_proven(mut nums, 7)\n\n    print_str(\"ledger=\")\n    print_i64(accts[0])\n    print_str(\",\")\n    print_i64(accts[1])\n    print_str(\",\")\n    print_i64(accts[2])\n    print_str(\" sorted=\")\n    print_i64(nums[0])\n    print_str(\",\")\n    print_i64(nums[1])\n    print_str(\",\")\n    print_i64(nums[2])\n    print_str(\",\")\n    print_i64(nums[3])\n    print_str(\",\")\n    print_i64(nums[4])\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,522 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Phase 14B: Static Information-Flow & Non-Interference Checker for `@secret` data.
+// Enforces that `@secret`-annotated parameters, local variables, and struct fields cannot leak
+// directly, via variable/struct/slice smuggling, or via implicit control flow (branching on a secret)
+// into capability sinks (`Net`, `Dir`, `Env`), IO/print builtins, public `mut` outputs, or return values
+// without passing through an explicit cryptographic (`sha256`, `ed25519_sign`, `ed25519_pubkey`)
+// or audited `declassify(...)` boundary.
+
+func isSecretDeclassifyBuiltin(name string) bool {
+	switch name {
+	case "declassify", "sha256", "sha256_hex", "sha256_bytes", "ed25519_sign", "ed25519_pubkey":
+		return true
+	}
+	return false
+}
+
+func isSecretLeakSinkBuiltin(name string) bool {
+	if strings.HasPrefix(name, "print_") || strings.HasPrefix(name, "file_") ||
+		strings.HasPrefix(name, "http_") || strings.HasPrefix(name, "tcp_") ||
+		strings.HasPrefix(name, "udp_") || strings.HasPrefix(name, "net_") ||
+		strings.HasPrefix(name, "env_") {
+		return true
+	}
+	switch name {
+	case "chan_send", "chan_send_str", "chan_try_send", "exec_cmd", "write_stdout":
+		return true
+	}
+	return false
+}
+
+func (c *Checker) structFieldIsSecret(structName, fieldName string) bool {
+	sd, ok := c.structs[structName]
+	if !ok {
+		return false
+	}
+	for _, f := range sd.Fields {
+		if f.Name == fieldName {
+			return f.Secret
+		}
+	}
+	return false
+}
+
+func (c *Checker) fnHasAnySecret(fn *FnDecl) bool {
+	for _, p := range fn.Params {
+		if p.Secret {
+			return true
+		}
+		sn := p.Type.Name
+		if sn == "Ref" {
+			sn = p.Type.DType
+		}
+		if sd, ok := c.structs[sn]; ok {
+			for _, fld := range sd.Fields {
+				if fld.Secret {
+					return true
+				}
+			}
+		}
+	}
+	found := false
+	var walk func([]Stmt)
+	walk = func(ss []Stmt) {
+		for _, st := range ss {
+			if found {
+				return
+			}
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Secret {
+					found = true
+					return
+				}
+				if sl, ok := s.Init.(*StructLitExpr); ok {
+					if sd, ok2 := c.structs[sl.TypeName]; ok2 {
+						for _, fld := range sd.Fields {
+							if fld.Secret {
+								found = true
+								return
+							}
+						}
+					}
+				}
+			case *IfStmt:
+				walk(s.Then)
+				walk(s.Else)
+			case *WhileStmt:
+				walk(s.Body)
+			case *RegionStmt:
+				walk(s.Body)
+			case *WithStmt:
+				walk(s.Body)
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					walk(arm.Body)
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					walk(sc.Body)
+				}
+			}
+		}
+	}
+	walk(fn.Body)
+	return found
+}
+
+// checkSecretFlow validates non-interference for all `@secret` values inside fn.
+func (c *Checker) checkSecretFlow(fn *FnDecl) *Diagnostic {
+	if fn == nil || fn.Imported || fn.ExternABI != "" || fn.Ghost {
+		return nil
+	}
+	if !c.fnHasAnySecret(fn) {
+		return nil
+	}
+
+	secretVars := map[string]bool{}
+	varTypes := map[string]TypeRef{}
+	for _, p := range fn.Params {
+		varTypes[p.Name] = p.Type
+		if p.Secret {
+			secretVars[p.Name] = true
+		}
+	}
+
+	var exprIsSecret func(Expr) bool
+	exprIsSecret = func(e Expr) bool {
+		if e == nil {
+			return false
+		}
+		switch x := e.(type) {
+		case *IdentExpr:
+			return secretVars[x.Name]
+		case *UnaryExpr:
+			return exprIsSecret(x.X)
+		case *BinaryExpr:
+			return exprIsSecret(x.Left) || exprIsSecret(x.Right)
+		case *FieldExpr:
+			if ty, ok := c.exprTypes[x.X]; ok {
+				sn := ty.Name
+				if sn == "Ref" {
+					sn = ty.DType
+				}
+				if c.structFieldIsSecret(sn, x.Field) {
+					return true
+				}
+			} else if id, ok := x.X.(*IdentExpr); ok {
+				if ty, ok2 := varTypes[id.Name]; ok2 {
+					sn := ty.Name
+					if sn == "Ref" {
+						sn = ty.DType
+					}
+					if c.structFieldIsSecret(sn, x.Field) {
+						return true
+					}
+				}
+			}
+			return exprIsSecret(x.X)
+		case *IndexExpr:
+			if secretVars[x.Base] {
+				return true
+			}
+			if exprIsSecret(x.BaseExpr) || exprIsSecret(x.Index) {
+				return true
+			}
+			for _, r := range x.Rest {
+				if exprIsSecret(r) {
+					return true
+				}
+			}
+		case *SliceExpr:
+			if secretVars[x.Base] {
+				return true
+			}
+			return exprIsSecret(x.Lo) || exprIsSecret(x.Hi)
+		case *StructLitExpr:
+			// A struct literal is only marked wholesale-secret if a secret flows into a non-secret field
+			// (which is caught explicitly below); reading individual `@secret` fields is handled by FieldExpr.
+			return false
+		case *CallExpr:
+			if isSecretDeclassifyBuiltin(x.Callee) {
+				return false
+			}
+			if x.Callee == "len" || x.Callee == "is_nil" {
+				// Length/nil-ness of secret slice/ref can also leak secret info if derived from secret value.
+				for _, a := range x.Args {
+					if exprIsSecret(a.Expr) {
+						return true
+					}
+				}
+				return false
+			}
+			for _, a := range x.Args {
+				if exprIsSecret(a.Expr) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	var checkExprSinks func(e Expr, secretPC bool) *Diagnostic
+	checkExprSinks = func(e Expr, secretPC bool) *Diagnostic {
+		if e == nil {
+			return nil
+		}
+		switch x := e.(type) {
+		case *UnaryExpr:
+			return checkExprSinks(x.X, secretPC)
+		case *BinaryExpr:
+			if d := checkExprSinks(x.Left, secretPC); d != nil {
+				return d
+			}
+			return checkExprSinks(x.Right, secretPC)
+		case *FieldExpr:
+			return checkExprSinks(x.X, secretPC)
+		case *IndexExpr:
+			if d := checkExprSinks(x.BaseExpr, secretPC); d != nil {
+				return d
+			}
+			if d := checkExprSinks(x.Index, secretPC); d != nil {
+				return d
+			}
+			for _, r := range x.Rest {
+				if d := checkExprSinks(r, secretPC); d != nil {
+					return d
+				}
+			}
+		case *SliceExpr:
+			if d := checkExprSinks(x.Lo, secretPC); d != nil {
+				return d
+			}
+			return checkExprSinks(x.Hi, secretPC)
+		case *StructLitExpr:
+			sd := c.structs[x.TypeName]
+			for i, fld := range x.Fields {
+				if d := checkExprSinks(fld.Value, secretPC); d != nil {
+					return d
+				}
+				fname := fld.Name
+				if fname == "" && sd != nil && i < len(sd.Fields) {
+					fname = sd.Fields[i].Name
+				}
+				if sd != nil && !c.structFieldIsSecret(sd.Name, fname) && exprIsSecret(fld.Value) {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          x.Span,
+						Message:       fmt.Sprintf("cannot smuggle `@secret` value into non-secret field `%s.%s`", sd.Name, fname),
+						SuggestedEdit: fmt.Sprintf("annotate field `%s` with `@secret` or pass through `sha256`/`ed25519_sign`/`declassify`", fname),
+					}
+				}
+			}
+		case *CallExpr:
+			for _, a := range x.Args {
+				if d := checkExprSinks(a.Expr, secretPC); d != nil {
+					return d
+				}
+			}
+			if isSecretDeclassifyBuiltin(x.Callee) {
+				return nil
+			}
+			// Check capability method calls: Net.*, Dir.*, IO.*, Exec.*, OS.*, etc.
+			if dot := strings.IndexByte(x.Callee, '.'); dot > 0 {
+				recv := x.Callee[:dot]
+				meth := x.Callee[dot+1:]
+				if rty, ok := varTypes[recv]; ok && isCapType(rty.Name) {
+					if secretPC {
+						return &Diagnostic{
+							ErrorCode:     "E109_SECRET_FLOW_LEAK",
+							File:          c.file,
+							Span:          x.Span,
+							Message:       fmt.Sprintf("implicit secret control flow cannot invoke capability sink `%s.%s`", rty.Name, meth),
+							SuggestedEdit: "move capability calls out of `@secret`-dependent branches or audit with `declassify(...)`",
+						}
+					}
+					for _, a := range x.Args {
+						if exprIsSecret(a.Expr) {
+							return &Diagnostic{
+								ErrorCode:     "E109_SECRET_FLOW_LEAK",
+								File:          c.file,
+								Span:          a.Span,
+								Message:       fmt.Sprintf("`@secret` value cannot flow into capability sink `%s.%s`", rty.Name, meth),
+								SuggestedEdit: "hash/sign with `sha256`/`ed25519_sign` or explicitly audit with `declassify(...)`",
+							}
+						}
+					}
+				}
+			}
+			// Ambient IO / network / print / chan sinks
+			if isSecretLeakSinkBuiltin(x.Callee) {
+				if secretPC {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          x.Span,
+						Message:       fmt.Sprintf("implicit secret control flow cannot invoke output sink %q", x.Callee),
+						SuggestedEdit: "avoid branching on `@secret` data around output sinks",
+					}
+				}
+				for _, a := range x.Args {
+					if exprIsSecret(a.Expr) {
+						return &Diagnostic{
+							ErrorCode:     "E109_SECRET_FLOW_LEAK",
+							File:          c.file,
+							Span:          a.Span,
+							Message:       fmt.Sprintf("`@secret` value cannot flow into output sink %q", x.Callee),
+							SuggestedEdit: "never log/write raw secrets; use `sha256`/`ed25519_sign` or explicit `declassify(...)`",
+						}
+					}
+				}
+			}
+			// Mutating a non-secret slice/map via push/map_set with a secret element
+			if (x.Callee == "push" || x.Callee == "map_set") && len(x.Args) >= 2 {
+				if rid := rootIdent(x.Args[0].Expr); rid != nil && !secretVars[rid.Name] {
+					valIdx := len(x.Args) - 1
+					if exprIsSecret(x.Args[valIdx].Expr) || secretPC {
+						return &Diagnostic{
+							ErrorCode:     "E109_SECRET_FLOW_LEAK",
+							File:          c.file,
+							Span:          x.Span,
+							Message:       fmt.Sprintf("cannot smuggle `@secret` value into non-secret container %q via %s", rid.Name, x.Callee),
+							SuggestedEdit: fmt.Sprintf("annotate %q with `@secret` or declassify the value explicitly", rid.Name),
+						}
+					}
+				}
+			}
+			// Passing a secret argument into a user function's non-@secret parameter
+			if callee, ok := c.funcs[x.Callee]; ok && !callee.Ghost {
+				for i, a := range x.Args {
+					if i < len(callee.Params) && !callee.Params[i].Secret && exprIsSecret(a.Expr) {
+						return &Diagnostic{
+							ErrorCode:     "E109_SECRET_FLOW_LEAK",
+							File:          c.file,
+							Span:          a.Span,
+							Message:       fmt.Sprintf("cannot pass `@secret` value to non-secret parameter %q of %q", callee.Params[i].Name, callee.Name),
+							SuggestedEdit: fmt.Sprintf("mark parameter %q as `@secret` or pass through `sha256`/`ed25519_sign`/`declassify`", callee.Params[i].Name),
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+
+	var checkStmts func(ss []Stmt, secretPC bool) *Diagnostic
+	checkStmts = func(ss []Stmt, secretPC bool) *Diagnostic {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *GhostBlockStmt:
+				continue
+			case *VarDeclStmt:
+				if s.Ghost {
+					continue
+				}
+				if d := checkExprSinks(s.Init, secretPC); d != nil {
+					return d
+				}
+				if s.Type != nil {
+					varTypes[s.Name] = *s.Type
+				} else if ty, ok := c.exprTypes[s.Init]; ok {
+					varTypes[s.Name] = ty
+				}
+				if s.Secret || secretPC || exprIsSecret(s.Init) {
+					secretVars[s.Name] = true
+				}
+			case *AssignStmt:
+				if d := checkExprSinks(s.Value, secretPC); d != nil {
+					return d
+				}
+				if !secretVars[s.Name] && (secretPC || exprIsSecret(s.Value)) {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("cannot flow `@secret` data (or secret branch) into non-secret variable %q", s.Name),
+						SuggestedEdit: fmt.Sprintf("declare %q with `@secret` or explicitly audit with `declassify(...)`", s.Name),
+					}
+				}
+			case *FieldAssignStmt:
+				if d := checkExprSinks(s.Value, secretPC); d != nil {
+					return d
+				}
+				isSecretField := secretVars[s.Base]
+				if ty, ok := varTypes[s.Base]; ok {
+					sn := ty.Name
+					if sn == "Ref" {
+						sn = ty.DType
+					}
+					if c.structFieldIsSecret(sn, s.Field) {
+						isSecretField = true
+					}
+				}
+				if !isSecretField && (secretPC || exprIsSecret(s.Value)) {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("cannot flow `@secret` data into non-secret field `%s.%s`", s.Base, s.Field),
+						SuggestedEdit: "mark the target field `@secret` or declassify explicitly",
+					}
+				}
+			case *IndexAssignStmt:
+				if d := checkExprSinks(s.Index, secretPC); d != nil {
+					return d
+				}
+				if d := checkExprSinks(s.Value, secretPC); d != nil {
+					return d
+				}
+				if !secretVars[s.Base] && (secretPC || exprIsSecret(s.Value) || exprIsSecret(s.Index)) {
+					return &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          c.file,
+						Span:          s.Span,
+						Message:       fmt.Sprintf("cannot flow `@secret` data into non-secret slice %q", s.Base),
+						SuggestedEdit: fmt.Sprintf("declare %q with `@secret` or declassify explicitly", s.Base),
+					}
+				}
+			case *ReturnStmt:
+				if len(s.Values) > 0 {
+					for _, v := range s.Values {
+						if d := checkExprSinks(v, secretPC); d != nil {
+							return d
+						}
+						if exprIsSecret(v) || secretPC {
+							return &Diagnostic{
+								ErrorCode:     "E109_SECRET_FLOW_LEAK",
+								File:          c.file,
+								Span:          s.Span,
+								Message:       fmt.Sprintf("cannot return `@secret` value directly from %q", fn.Name),
+								SuggestedEdit: "return a cryptographic digest/signature (`sha256`/`ed25519_sign`) or explicitly `declassify(...)`",
+							}
+						}
+					}
+				} else if s.Value != nil {
+					if d := checkExprSinks(s.Value, secretPC); d != nil {
+						return d
+					}
+					if exprIsSecret(s.Value) || secretPC {
+						return &Diagnostic{
+							ErrorCode:     "E109_SECRET_FLOW_LEAK",
+							File:          c.file,
+							Span:          s.Span,
+							Message:       fmt.Sprintf("cannot return `@secret` value directly from %q", fn.Name),
+							SuggestedEdit: "return a cryptographic digest/signature (`sha256`/`ed25519_sign`) or explicitly `declassify(...)`",
+						}
+					}
+				}
+			case *IfStmt:
+				if d := checkExprSinks(s.Cond, secretPC); d != nil {
+					return d
+				}
+				subPC := secretPC || exprIsSecret(s.Cond)
+				if d := checkStmts(s.Then, subPC); d != nil {
+					return d
+				}
+				if d := checkStmts(s.Else, subPC); d != nil {
+					return d
+				}
+			case *WhileStmt:
+				if d := checkExprSinks(s.Cond, secretPC); d != nil {
+					return d
+				}
+				subPC := secretPC || exprIsSecret(s.Cond)
+				if d := checkStmts(s.Body, subPC); d != nil {
+					return d
+				}
+			case *MatchStmt:
+				if d := checkExprSinks(s.Expr, secretPC); d != nil {
+					return d
+				}
+				subPC := secretPC || exprIsSecret(s.Expr)
+				for _, arm := range s.Arms {
+					if d := checkStmts(arm.Body, subPC); d != nil {
+						return d
+					}
+				}
+			case *SwitchStmt:
+				if d := checkExprSinks(s.Expr, secretPC); d != nil {
+					return d
+				}
+				subPC := secretPC || exprIsSecret(s.Expr)
+				for _, sc := range s.Cases {
+					if d := checkStmts(sc.Body, subPC); d != nil {
+						return d
+					}
+				}
+			case *RegionStmt:
+				if d := checkStmts(s.Body, secretPC); d != nil {
+					return d
+				}
+			case *WithStmt:
+				if d := checkExprSinks(s.Target, secretPC); d != nil {
+					return d
+				}
+				if exprIsSecret(s.Target) {
+					secretVars[s.Name] = true
+				}
+				if d := checkStmts(s.Body, secretPC); d != nil {
+					return d
+				}
+			case *DeferStmt:
+				if d := checkStmts([]Stmt{s.Stmt}, secretPC); d != nil {
+					return d
+				}
+			case *ExprStmt:
+				if d := checkExprSinks(s.Expr, secretPC); d != nil {
+					return d
+				}
+			}
+		}
+		return nil
+	}
+
+	return checkStmts(fn.Body, false)
+}
