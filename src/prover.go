@@ -1090,7 +1090,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 		}
 		if isSpecOnlyExpr(ct.Expr) {
 			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col,
-				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
+				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
 		}
 		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
@@ -2590,7 +2590,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	for _, inv := range s.Invariants {
 		if isSpecOnlyExpr(inv.Expr) {
 			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_base", Line: inv.Span.Line, Col: inv.Span.Col,
-				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
+				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
 		}
 		cs, ok := constraints(inv.Expr, p.env)
@@ -2653,7 +2653,7 @@ func (p *prover) walkWhileInv(s *WhileStmt) {
 	for invIdx, inv := range s.Invariants {
 		if isSpecOnlyExpr(inv.Expr) {
 			p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: "invariant_step", Line: inv.Span.Line, Col: inv.Span.Col,
-				Formula: "tier2-spec (requires --gnoprove)", Status: "tier2_pending", Solver: "gnoprove-pending"})
+				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
 		}
 		if !bodyEnded {

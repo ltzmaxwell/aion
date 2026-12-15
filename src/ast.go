@@ -10,15 +10,17 @@ const (
 )
 
 type File struct {
-	Path       string
-	Package    string
-	Imports    []Import
-	Consts     []*ConstDecl
-	Structs    []*StructDecl
-	Enums      []*EnumDecl
-	Interfaces []*InterfaceDecl
-	Funcs      []*FnDecl
-	Elisions   *ProofElisions
+	Path          string
+	Package       string
+	Imports       []Import
+	Consts        []*ConstDecl
+	Structs       []*StructDecl
+	Enums         []*EnumDecl
+	Interfaces    []*InterfaceDecl
+	Funcs         []*FnDecl
+	Elisions      *ProofElisions
+	ExprTypes     map[Expr]TypeRef
+	ResolvedCalls map[*CallExpr]*FnDecl
 }
 
 type ConstDecl struct {

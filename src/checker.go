@@ -34,6 +34,8 @@ type Checker struct {
 	strictCaps      bool
 	lastFnCaptures  []CaptureInfo
 	lastCapturesCap bool
+	exprTypes       map[Expr]TypeRef
+	resolvedCalls   map[*CallExpr]*FnDecl
 }
 
 func hasOSMain(f *File) bool {
@@ -340,13 +342,17 @@ func checkFile(f *File) *Diagnostic {
 }
 
 func checkFileEx(f *File, strictCaps bool) *Diagnostic {
+	f.ExprTypes = make(map[Expr]TypeRef)
+	f.ResolvedCalls = make(map[*CallExpr]*FnDecl)
 	c := &Checker{
-		file:       f.Path,
-		structs:    make(map[string]*StructDecl),
-		enums:      make(map[string]*EnumDecl),
-		ifaces:     make(map[string]*InterfaceDecl),
-		funcs:      make(map[string]*FnDecl),
-		strictCaps: strictCaps,
+		file:          f.Path,
+		structs:       make(map[string]*StructDecl),
+		enums:         make(map[string]*EnumDecl),
+		ifaces:        make(map[string]*InterfaceDecl),
+		funcs:         make(map[string]*FnDecl),
+		strictCaps:    strictCaps,
+		exprTypes:     f.ExprTypes,
+		resolvedCalls: f.ResolvedCalls,
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -1891,6 +1897,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 }
 
 func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
+	ty, err := c.checkExprInner(e)
+	if err == nil && c.exprTypes != nil && e != nil {
+		c.exprTypes[e] = ty
+	}
+	return ty, err
+}
+
+func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
 		if ex.Unsigned {
@@ -2672,6 +2686,9 @@ func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 						}
 					}
 				}
+			}
+			if c.resolvedCalls != nil {
+				c.resolvedCalls[ex] = fn
 			}
 			return fn.RetType, nil
 		}
