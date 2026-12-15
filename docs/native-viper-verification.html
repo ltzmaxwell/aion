@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aion by Example: Native Viper IVL Proofs (emit-vpr / --viper)</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1><a href="index.html">Aion by Example</a></h1>
+    <nav>
+      <a href="index.html">All Examples</a>
+      <a href="../SYNTAX.md">Syntax</a>
+      <a href="../HOW_IT_WORKS.md">How It Works</a>
+    </nav>
+  </header>
+
+  <div class="example-header">
+    <h2>27. Native Viper IVL Proofs (emit-vpr / --viper)</h2>
+    <button class="btn" id="copy-btn">Copy code</button>
+  </div>
+
+  <table class="annotated">
+    <tbody>
+      <tr><td class="docs"><p>Native Viper IVL Formal Verification (<code>aionc check --viper</code> / <code>aionc emit-vpr</code>)</p><p>Aion&#x27;s standalone Viper frontend lowers Aion&#x27;s full core semantics directly to Viper IVL without shrinking to Go/Gno: - MVS + CoW slices (<code>[]T</code>) and structs (<code>adt</code>) with zero heap framing boilerplate - <code>mut</code> scalar &amp; struct parameters via pure in/out return parameters - Scoped <code>with mut</code> slice-element writebacks, <code>enum</code>/<code>match</code>, and <code>forall</code> quantifiers - Separation-logic <code>Ref[T]</code> heap permissions (<code>acc(r.f, write)</code>) strictly for <code>Ref[T]</code> - Checked arithmetic, bounds, vacuity probing, Strict-AI gate, and Z3 counterexamples</p><p>Try: aionc emit-vpr examples/40<em>viper</em>native.ao aionc check --viper --viper-backend both examples/40<em>viper</em>native.ao</p></td><td class="code"><pre><span class="kw">package</span> main
+
+<span class="kw">type</span> Vault <span class="kw">struct</span> {
+    balance <span class="ty">i64</span>
+} <span class="ct">invariant</span> (v) v.balance &gt;= <span class="nm">0</span>
+
+<span class="kw">type</span> Op <span class="kw">enum</span> {
+    Credit
+    Hold
+}
+
+<span class="kw">type</span> Counter <span class="kw">struct</span> {
+    value <span class="ty">i64</span>
+}
+
+<span class="kw">func</span> bump_scalar(<span class="kw">mut</span> x <span class="ty">i64</span>, delta <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> x &gt;= <span class="nm">0</span> &amp;&amp; x &lt;= <span class="nm">1000</span> &amp;&amp; delta &gt;= <span class="nm">0</span> &amp;&amp; delta &lt;= <span class="nm">1000</span>
+    <span class="ct">ensures</span> x == old(x) + delta
+    <span class="ct">ensures</span> result == x
+{
+    x = x + delta
+    <span class="kw">return</span> x
+}
+
+<span class="kw">func</span> apply_vault_op(<span class="kw">mut</span> vaults []Vault, op Op, amt <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> len(vaults) &gt;= <span class="nm">1</span>
+    <span class="ct">requires</span> forall i, v in vaults: v.balance &gt;= <span class="nm">0</span> &amp;&amp; v.balance &lt;= <span class="nm">10000</span>
+    <span class="ct">requires</span> amt &gt;= <span class="nm">0</span> &amp;&amp; amt &lt;= <span class="nm">1000</span>
+    <span class="ct">ensures</span> len(vaults) == old(len(vaults))
+    <span class="ct">ensures</span> forall i, v in vaults: v.balance &gt;= <span class="nm">0</span>
+    <span class="ct">ensures</span> result &gt;= <span class="nm">0</span>
+{</pre></td></tr><tr><td class="docs"><p>CoW snapshot: mutating <code>snap</code> never aliases or modifies <code>vaults</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> snap []Vault = vaults
+    push(<span class="kw">mut</span> snap, Vault{balance: <span class="nm">1</span>})
+    <span class="kw">match</span> op {
+        Credit =&gt; {
+            <span class="kw">with</span> <span class="kw">mut</span> v := vaults[<span class="nm">0</span>] {
+                v.balance = v.balance + amt
+            }
+        }
+        Hold =&gt; {
+        }
+    }
+    <span class="kw">return</span> vaults[<span class="nm">0</span>].balance
+}
+
+<span class="kw">func</span> bump_ref_counter(<span class="kw">mut</span> c <span class="ty">Ref</span>[Counter], delta <span class="ty">i64</span>) <span class="ty">i64</span>
+    <span class="ct">requires</span> !is_nil(c) &amp;&amp; delta &gt;= <span class="nm">0</span> &amp;&amp; delta &lt;= <span class="nm">100</span>
+    <span class="ct">requires</span> c.value &gt;= <span class="nm">0</span> &amp;&amp; c.value &lt;= <span class="nm">1000</span>
+    <span class="ct">ensures</span> c.value == old(c.value) + delta
+    <span class="ct">ensures</span> result == c.value
+{
+    c.value = c.value + delta
+    <span class="kw">return</span> c.value
+}
+
+<span class="kw">func</span> main() <span class="ty">i64</span>
+    <span class="ct">ensures</span> result == <span class="nm">0</span>
+{
+    <span class="kw">var</span> x <span class="ty">i64</span> = <span class="nm">10</span>
+    r1 := bump_scalar(<span class="kw">mut</span> x, <span class="nm">5</span>)
+    <span class="kw">var</span> vaults []Vault = make([]Vault, <span class="nm">2</span>)
+    vaults[<span class="nm">0</span>] = Vault{balance: <span class="nm">100</span>}
+    vaults[<span class="nm">1</span>] = Vault{balance: <span class="nm">200</span>}
+    r2 := apply_vault_op(<span class="kw">mut</span> vaults, Op.Credit, <span class="nm">25</span>)
+    <span class="kw">var</span> ctr <span class="ty">Ref</span>[Counter] = <span class="kw">new</span>(Counter{value: <span class="nm">40</span>})
+    r3 := bump_ref_counter(<span class="kw">mut</span> ctr, <span class="nm">2</span>)
+    print_str(<span class="st">&quot;scalar=&quot;</span>)
+    print_i64(r1)
+    print_str(<span class="st">&quot; vault0=&quot;</span>)
+    print_i64(r2)
+    print_str(<span class="st">&quot; ref=&quot;</span>)
+    print_i64(r3)
+    print_str(<span class="st">&quot;\n&quot;</span>)
+    <span class="kw">return</span> <span class="nm">0</span>
+}</pre></td></tr>
+    </tbody>
+  </table>
+
+  <div class="terminal"><pre><span class="cmd">$ aionc build examples/40_viper_native.ao -o app &amp;&amp; ./app</span>
+scalar=15 vault0=125 ref=42</pre></div><div class="terminal"><pre><span class="cmd">$ aionc emit-vpr examples/40_viper_native.ao</span>
+// Generated by aionc emit-vpr (Native Aion -&gt; Viper IVL Frontend)
+// Memory model: MVS + CoW value semantics (Seq/Map/ADT), Viper Ref heap strictly for Ref[T].
+
+// === Fixed-Width Integer Bounds &amp; Wrapping Arithmetic (SPEC.md §3) ===
+function inI8(a: Int): Bool { -128 &lt;= a &amp;&amp; a &lt;= 127 }
+function inI16(a: Int): Bool { -32768 &lt;= a &amp;&amp; a &lt;= 32767 }
+function inI32(a: Int): Bool { -2147483648 &lt;= a &amp;&amp; a &lt;= 2147483647 }
+function inI64(a: Int): Bool { -9223372036854775808 &lt;= a &amp;&amp; a &lt;= 9223372036854775807 }
+function inU8(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 255 }
+function inU16(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 65535 }
+function inU32(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 4294967295 }
+function inU64(a: Int): Bool { 0 &lt;= a &amp;&amp; a &lt;= 18446744073709551615 }
+
+// === Strings as Immutable UTF-8 Byte Sequences (SPEC.md §2.1) ===
+function strEmpty(): Seq[Int] { Seq[Int]() }
+function strLt(a: Seq[Int], b: Seq[Int]): Bool
+  decreases |a|
+{
+  |a| == 0 ? |b| &gt; 0 :
+    (|b| == 0 ? false :
+      (a[0] &lt; b[0] ? true :
+        (b[0] &lt; a[0] ? false : strLt(a[1..], b[1..]))))
+}
+
+function __aion_make_seq_T_Vault(n: Int): Seq[T_Vault]
+  requires n &gt;= 0
+  ensures |result| == n
+  ensures forall _k: Int :: { result[_k] } 0 &lt;= _k &amp;&amp; _k &lt; n ==&gt; result[_k] == T_Vault_mk(0)
+
+// === Algebraic Value Types: Enums &amp; Structs as Pure Viper ADTs ===
+adt T_Op {
+  T_Op_Credit()
+  T_Op_Hold()
+}
+
+adt T_Counter {
+  T_Counter_mk(T_Counter_f_value: Int)
+}
+
+adt T_Vault {
+  T_Vault_mk(T_Vault_f_balance: Int)
+}
+function __aion_inv_Vault(_self: T_Vault): Bool {
+  (((_self.T_Vault_f_balance) &gt;= (0)))
+}
+
+// === Heap Fields &amp; Exclusivity Predicates for Ref[T] (SPEC.md §5.5) ===
+field H_Counter_value: Int
+predicate RefInv_Counter(r: Ref) {
+  acc(r.H_Counter_value) &amp;&amp;
+  inI64(r.H_Counter_value)
+}
+
+// === Aion Builtin, Capability &amp; Abstract Dispatch Contracts ===
+method __aion_rt_print_i64_Int(_a0: Int) returns (_res: Int)
+  ensures inI64(_res)
+
+method __aion_rt_print_str_Seq_Int_(_a0: Seq[Int]) returns (_res: Int)
+  ensures inI64(_res)
+
+method fn_bump_scalar(x_in: Int, delta: Int) returns (res0: Int, x_out: Int)
+  requires inI64(x_in)
+  requires inI64(delta)
+  requires ((((((((x_in) &gt;= (0))) &amp;&amp; (((x_in) &lt;= (1000))))) &amp;&amp; (((delta) &gt;= (0))))) &amp;&amp; (((delta) &lt;= (1000))))
+  ensures inI64(res0)
+  ensures inI64(x_out)
+  ensures ((x_out) == (((x_in) + (delta))))
+  ensures ((res0) == (x_out))
+{
+  res0 := 0
+  var x: Int
+  x := x_in
+  assert inI64(((x) + (delta))) // overflow
+  x := ((x) + (delta))
+  res0 := x
+  goto __ret_end
+  label __ret_end
+  x_out := x
+}
+
+method fn_apply_vault_op(vaults_in: Seq[T_Vault], op: T_Op, amt: Int) returns (res0: Int, vaults_out: Seq[T_Vault])
+  requires inI64(amt)
+  requires ((|vaults_in|) &gt;= (1))
+  requires (forall i: Int :: { vaults_in[i] } (0 &lt;= i &amp;&amp; i &lt; |vaults_in|) ==&gt; (((((vaults_in[i].T_Vault_f_balance) &gt;= (0))) &amp;&amp; (((vaults_in[i].T_Vault_f_balance) &lt;= (10000))))))
+  requires ((((amt) &gt;= (0))) &amp;&amp; (((amt) &lt;= (1000))))
+  ensures inI64(res0)
+  ensures ((|vaults_out|) == (|vaults_in|))
+  ensures (forall i: Int :: { vaults_out[i] } (0 &lt;= i &amp;&amp; i &lt; |vaults_out|) ==&gt; (((vaults_out[i].T_Vault_f_balance) &gt;= (0))))
+  ensures ((res0) &gt;= (0))
+{
+  res0 := 0
+  var vaults: Seq[T_Vault]
+  vaults := vaults_in
+  var snap: Seq[T_Vault]
+  snap := vaults
+  snap := (snap ++ Seq(T_Vault_mk(1)))
+  var __m_1: T_Op
+  __m_1 := op
+  if (__m_1.isT_Op_Credit) {
+    var __widx_2: Int
+    __widx_2 := 0
+    assert 0 &lt;= __widx_2 &amp;&amp; __widx_2 &lt; |vaults| // bounds
+    var v: T_Vault
+    v := vaults[__widx_2]
+    assert inI64(((v.T_Vault_f_balance) + (amt))) // overflow
+    v := T_Vault_mk(((v.T_Vault_f_balance) + (amt)))
+    vaults := vaults[__widx_2 := v]
+  } else {
+    if (__m_1.isT_Op_Hold) {
+    }
+  }
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |vaults| // bounds
+  res0 := vaults[0].T_Vault_f_balance
+  goto __ret_end
+  label __ret_end
+  vaults_out := vaults
+}
+
+method fn_bump_ref_counter(c: Ref, delta: Int) returns (res0: Int)
+  requires c != null ==&gt; (acc(c.H_Counter_value) &amp;&amp; inI64(c.H_Counter_value))
+  requires inI64(delta)
+  requires (((((!((c == null)))) &amp;&amp; (((delta) &gt;= (0))))) &amp;&amp; (((delta) &lt;= (100))))
+  requires ((((c.H_Counter_value) &gt;= (0))) &amp;&amp; (((c.H_Counter_value) &lt;= (1000))))
+  ensures inI64(res0)
+  ensures c != null ==&gt; (acc(c.H_Counter_value) &amp;&amp; inI64(c.H_Counter_value))
+  ensures ((c.H_Counter_value) == (((old(c.H_Counter_value)) + (delta))))
+  ensures ((res0) == (c.H_Counter_value))
+{
+  res0 := 0
+  assert c != null // nil_ref
+  assert inI64(((c.H_Counter_value) + (delta))) // overflow
+  assert c != null // nil_ref
+  c.H_Counter_value := ((c.H_Counter_value) + (delta))
+  assert c != null // nil_ref
+  res0 := c.H_Counter_value
+  goto __ret_end
+  label __ret_end
+}
+
+method fn_main() returns (res0: Int)
+  ensures inI64(res0)
+  ensures ((res0) == (0))
+{
+  res0 := 0
+  var x: Int
+  x := 10
+  var __r_1: Int
+  var __mout_2: Int
+  __r_1, __mout_2 := fn_bump_scalar(x, 5)
+  x := __mout_2
+  var r1: Int
+  r1 := __r_1
+  assert 2 &gt;= 0 // bounds: negative slice length
+  var vaults: Seq[T_Vault]
+  vaults := __aion_make_seq_T_Vault(2)
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |vaults| // bounds
+  vaults := vaults[0 := T_Vault_mk(100)]
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |vaults| // bounds
+  vaults := vaults[1 := T_Vault_mk(200)]
+  var __r_3: Int
+  var __mout_4: Seq[T_Vault]
+  __r_3, __mout_4 := fn_apply_vault_op(vaults, T_Op_Credit(), 25)
+  vaults := __mout_4
+  var r2: Int
+  r2 := __r_3
+  var __ref_5: Ref
+  __ref_5 := new(H_Counter_value)
+  __ref_5.H_Counter_value := 40
+  var ctr: Ref
+  ctr := __ref_5
+  var __r_6: Int
+  __r_6 := fn_bump_ref_counter(ctr, 2)
+  var r3: Int
+  r3 := __r_6
+  var __rt_7: Int
+  __rt_7 := __aion_rt_print_str_Seq_Int_(Seq(115, 99, 97, 108, 97, 114, 61))
+  var __rt_8: Int
+  __rt_8 := __aion_rt_print_i64_Int(r1)
+  var __rt_9: Int
+  __rt_9 := __aion_rt_print_str_Seq_Int_(Seq(32, 118, 97, 117, 108, 116, 48, 61))
+  var __rt_10: Int
+  __rt_10 := __aion_rt_print_i64_Int(r2)
+  var __rt_11: Int
+  __rt_11 := __aion_rt_print_str_Seq_Int_(Seq(32, 114, 101, 102, 61))
+  var __rt_12: Int
+  __rt_12 := __aion_rt_print_i64_Int(r3)
+  var __rt_13: Int
+  __rt_13 := __aion_rt_print_str_Seq_Int_(Seq(10))
+  res0 := 0
+  goto __ret_end
+  label __ret_end
+}</pre></div>
+
+  <div class="pager">
+    <div><a href="verified-state-machines.html">&larr; Verified State Machines (aion.land)</a></div>
+    <div><a href="index.html">Index</a></div>
+    <div><a href="gnoprove-bridge.html">Gno / gnoprove Bridge (emit-gno) &rarr;</a></div>
+  </div>
+
+  <footer>
+    Verified live with <code>aionc</code> (zero Perceus RC leaks) &middot; Source: <code>examples/40_viper_native.ao</code>
+  </footer>
+</div>
+<script>
+const RAW_CODE = "// Native Viper IVL Formal Verification (`aionc check --viper` / `aionc emit-vpr`)\n//\n// Aion's standalone Viper frontend lowers Aion's full core semantics directly to\n// Viper IVL without shrinking to Go/Gno:\n//   - MVS + CoW slices (`[]T`) and structs (`adt`) with zero heap framing boilerplate\n//   - `mut` scalar & struct parameters via pure in/out return parameters\n//   - Scoped `with mut` slice-element writebacks, `enum`/`match`, and `forall` quantifiers\n//   - Separation-logic `Ref[T]` heap permissions (`acc(r.f, write)`) strictly for `Ref[T]`\n//   - Checked arithmetic, bounds, vacuity probing, Strict-AI gate, and Z3 counterexamples\n//\n// Try:\n//   aionc emit-vpr examples/40_viper_native.ao\n//   aionc check --viper --viper-backend both examples/40_viper_native.ao\npackage main\n\ntype Vault struct {\n    balance i64\n} invariant (v) v.balance >= 0\n\ntype Op enum {\n    Credit\n    Hold\n}\n\ntype Counter struct {\n    value i64\n}\n\nfunc bump_scalar(mut x i64, delta i64) i64\n    requires x >= 0 && x <= 1000 && delta >= 0 && delta <= 1000\n    ensures x == old(x) + delta\n    ensures result == x\n{\n    x = x + delta\n    return x\n}\n\nfunc apply_vault_op(mut vaults []Vault, op Op, amt i64) i64\n    requires len(vaults) >= 1\n    requires forall i, v in vaults: v.balance >= 0 && v.balance <= 10000\n    requires amt >= 0 && amt <= 1000\n    ensures len(vaults) == old(len(vaults))\n    ensures forall i, v in vaults: v.balance >= 0\n    ensures result >= 0\n{\n    // CoW snapshot: mutating `snap` never aliases or modifies `vaults`.\n    var snap []Vault = vaults\n    push(mut snap, Vault{balance: 1})\n    match op {\n        Credit => {\n            with mut v := vaults[0] {\n                v.balance = v.balance + amt\n            }\n        }\n        Hold => {\n        }\n    }\n    return vaults[0].balance\n}\n\nfunc bump_ref_counter(mut c Ref[Counter], delta i64) i64\n    requires !is_nil(c) && delta >= 0 && delta <= 100\n    requires c.value >= 0 && c.value <= 1000\n    ensures c.value == old(c.value) + delta\n    ensures result == c.value\n{\n    c.value = c.value + delta\n    return c.value\n}\n\nfunc main() i64\n    ensures result == 0\n{\n    var x i64 = 10\n    r1 := bump_scalar(mut x, 5)\n    var vaults []Vault = make([]Vault, 2)\n    vaults[0] = Vault{balance: 100}\n    vaults[1] = Vault{balance: 200}\n    r2 := apply_vault_op(mut vaults, Op.Credit, 25)\n    var ctr Ref[Counter] = new(Counter{value: 40})\n    r3 := bump_ref_counter(mut ctr, 2)\n    print_str(\"scalar=\")\n    print_i64(r1)\n    print_str(\" vault0=\")\n    print_i64(r2)\n    print_str(\" ref=\")\n    print_i64(r3)\n    print_str(\"\\n\")\n    return 0\n}\n";
+document.getElementById("copy-btn").addEventListener("click", function() {
+  navigator.clipboard.writeText(RAW_CODE);
+  this.textContent = "Copied!";
+  setTimeout(() => { this.textContent = "Copy code"; }, 1400);
+});
+</script>
+</body>
+</html>

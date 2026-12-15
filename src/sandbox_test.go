@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -699,5 +700,133 @@ func main(os OS) i64 {
 	}
 	if rc := runMCPSandboxCLI([]string{"--bogus-flag"}); rc != 2 {
 		t.Fatalf("expected unknown mcp-sandbox flag to exit 2, got %d", rc)
+	}
+}
+
+func TestMCPSandboxViperVerifyTool(t *testing.T) {
+	origExec := viperExecFn
+	defer func() { viperExecFn = origExec }()
+
+	// 1. tools/list must advertise aion_viper_verify
+	listReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/list",
+	})
+	var listOut bytes.Buffer
+	if rc := serveMCPSandbox(bytes.NewReader(append(listReq, '\n')), &listOut, defaultSandboxPolicy()); rc != 0 {
+		t.Fatalf("tools/list rc=%d", rc)
+	}
+	if !strings.Contains(listOut.String(), `"aion_viper_verify"`) {
+		t.Fatalf("expected aion_viper_verify in tools/list: %s", listOut.String())
+	}
+
+	// 2. Verified + mutate=true path
+	viperExecFn = func(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+		raw, _ := os.ReadFile(vprPath)
+		txt := string(raw)
+		if strings.HasSuffix(vprPath, "vacuity.vpr") {
+			var errs []string
+			for i, ln := range strings.Split(txt, "\n") {
+				if strings.Contains(ln, "assert false") {
+					errs = append(errs, fmt.Sprintf("  [0] Assert might fail. Assertion false might not hold. (vacuity.vpr@%d.3)", i+1))
+				}
+			}
+			return strings.Join(errs, "\n"), "", 1, nil
+		}
+		if strings.Contains(txt, "((a) - (b))") {
+			return "  [0] Postcondition of fn_add_safe might not hold. (unit.vpr@12.3)", "", 1, nil
+		}
+		return "Silicon finished verification successfully (found 0 errors)", "", 0, nil
+	}
+
+	goodCode := `package mcpv
+func add_safe(a i64, b i64) i64
+	requires a >= 0 && a <= 100 && b >= 0 && b <= 100
+	ensures result == a + b
+{
+	return a + b
+}
+`
+	callGood, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "aion_viper_verify",
+			"arguments": map[string]any{
+				"code":         goodCode,
+				"fn":           "add_safe",
+				"backend":      "silicon",
+				"mutate":       true,
+				"mutate_limit": 5,
+			},
+		},
+	})
+	var goodOut bytes.Buffer
+	if rc := serveMCPSandbox(bytes.NewReader(append(callGood, '\n')), &goodOut, defaultSandboxPolicy()); rc != 0 {
+		t.Fatalf("aion_viper_verify good rc=%d", rc)
+	}
+	if !strings.Contains(goodOut.String(), `\"verdict\": \"verified\"`) || !strings.Contains(goodOut.String(), `\"kill_rate\": 100`) {
+		t.Fatalf("expected verified + 100%% kill rate in MCP response:\n%s", goodOut.String())
+	}
+
+	// 3. Failed path with Z3 counterexample
+	viperExecFn = func(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+		raw, _ := os.ReadFile(vprPath)
+		ensLine := 1
+		for i, ln := range strings.Split(string(raw), "\n") {
+			if strings.Contains(ln, "ensures ((res0) >") {
+				ensLine = i + 1
+				break
+			}
+		}
+		return fmt.Sprintf("  [0] Postcondition of fn_bad might not hold. (unit.vpr@%d.3)\n      Counterexample:\n        x -> 0\n        res0 -> 1\n", ensLine), "", 1, nil
+	}
+	badCode := `package mcpbad
+func bad(x i64) i64
+	requires x >= 0 && x <= 100
+	ensures result > x + 5
+{
+	return x + 1
+}
+`
+	callBad, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "aion_viper_verify",
+			"arguments": map[string]any{"code": badCode},
+		},
+	})
+	var badOut bytes.Buffer
+	if rc := serveMCPSandbox(bytes.NewReader(append(callBad, '\n')), &badOut, defaultSandboxPolicy()); rc != 0 {
+		t.Fatalf("aion_viper_verify bad rc=%d", rc)
+	}
+	if !strings.Contains(badOut.String(), `"isError":true`) || !strings.Contains(badOut.String(), "E311_VIPER_FAILED") || !strings.Contains(badOut.String(), "counterexample") {
+		t.Fatalf("expected isError + E311_VIPER_FAILED + counterexample:\n%s", badOut.String())
+	}
+
+	// 4. Invalid backend & mutate_limit > 30 rejected cleanly
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"bad_backend", map[string]any{"code": goodCode, "backend": "z3-shell"}, "invalid backend"},
+		{"huge_mutate_limit", map[string]any{"code": goodCode, "mutate": true, "mutate_limit": 999}, "mutate_limit exceeds max"},
+	} {
+		reqB, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      4,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": "aion_viper_verify", "arguments": tc.args},
+		})
+		var out bytes.Buffer
+		_ = serveMCPSandbox(bytes.NewReader(append(reqB, '\n')), &out, defaultSandboxPolicy())
+		if !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%s: expected %q, got %s", tc.name, tc.want, out.String())
+		}
 	}
 }

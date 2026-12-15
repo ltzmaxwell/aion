@@ -556,4 +556,28 @@ func broken_inc(x i64) i64
 	if !strings.Contains(failRes.Diagnostics[0].Message, "Counterexample") {
 		t.Fatalf("expected counterexample in LSP diagnostic message, got %q", failRes.Diagnostics[0].Message)
 	}
+
+	// 4. Execute `aion.viperVerifyFile` on full document (mocked verified)
+	viperExecFn = func(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+		raw, _ := os.ReadFile(vprPath)
+		txt := string(raw)
+		if strings.HasSuffix(vprPath, "vacuity.vpr") {
+			var errs []string
+			for i, ln := range strings.Split(txt, "\n") {
+				if strings.Contains(ln, "assert false") {
+					errs = append(errs, "  [0] Assert might fail. Assertion false might not hold. (vacuity.vpr@"+strconv.Itoa(i+1)+".3)")
+				}
+			}
+			return strings.Join(errs, "\n"), "", 1, nil
+		}
+		return "Silicon finished verification successfully (found 0 errors)", "", 0, nil
+	}
+	var fileRes map[string]any
+	_ = json.Unmarshal(h.call("workspace/executeCommand", map[string]any{
+		"command":   "aion.viperVerifyFile",
+		"arguments": []any{uri},
+	}), &fileRes)
+	if fileRes["ok"] != true || fileRes["verdict"] != "verified" {
+		t.Fatalf("expected verified result for aion.viperVerifyFile, got %+v", fileRes)
+	}
 }

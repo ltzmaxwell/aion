@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,6 +34,9 @@ type ViperConfig struct {
 	StrictAI      bool
 	Warm          bool
 	Local         bool
+	UseDaemon     bool // persistent local ViperServer daemon (sub-second, zero-Docker)
+	ForceDocker   bool // --viper-docker: force Docker even when native local stack is ready
+	NoSandbox     bool // --viper-no-sandbox: disable OS confinement around local solver
 	AutoFold      bool
 	Incremental   bool
 	Isolate       bool
@@ -121,6 +125,7 @@ func defaultViperConfig() ViperConfig {
 		Vacuity:       true,
 		StrictAI:      true,
 		Warm:          true,
+		UseDaemon:     true,
 		SiliconImage:  defaultViperSiliconImage,
 		CarbonImage:   defaultViperCarbonImage,
 	}
@@ -129,39 +134,58 @@ func defaultViperConfig() ViperConfig {
 // viperExecFn is the swappable execution seam for unit testing without Docker.
 var viperExecFn = execViperBackendReal
 
+func isExecutableZ3(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	out, err := exec.Command(path, "--version").CombinedOutput()
+	return err == nil && strings.Contains(strings.ToLower(string(out)), "z3")
+}
+
 func findViperZ3(explicit string) string {
-	if explicit != "" {
-		if st, err := os.Stat(explicit); err == nil {
+	var cands []string
+	addCand := func(p string) {
+		if p == "" {
+			return
+		}
+		if st, err := os.Stat(p); err == nil {
 			if st.IsDir() {
-				cand := filepath.Join(explicit, "z3")
-				if _, err2 := os.Stat(cand); err2 == nil {
-					return cand
-				}
+				cands = append(cands, filepath.Join(p, "z3"))
 			} else {
-				return explicit
+				cands = append(cands, p)
 			}
 		}
 	}
+	addCand(explicit)
 	for _, envName := range []string{"AION_Z3", "GNOPROVE_Z3"} {
-		if v := os.Getenv(envName); v != "" {
-			if st, err := os.Stat(v); err == nil {
-				if st.IsDir() {
-					if _, err2 := os.Stat(filepath.Join(v, "z3")); err2 == nil {
-						return filepath.Join(v, "z3")
-					}
-				} else {
-					return v
-				}
-			}
-		}
+		addCand(os.Getenv(envName))
 	}
+	// Prefer native host PATH/Homebrew Z3 first, then ~/.aion/solver and ~/.gnoprove
+	if p := findZ3Binary(); p != "" {
+		cands = append(cands, p)
+	}
+	cands = append(cands,
+		filepath.Join(viperSolverDir(), "z3", "bin", "z3"),
+		filepath.Join(viperSolverDir(), "z3"),
+	)
 	if home, err := os.UserHomeDir(); err == nil {
-		cand := filepath.Join(home, ".gnoprove", "z3", "bin", "z3")
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			return cand
+		cands = append(cands, filepath.Join(home, ".gnoprove", "z3", "bin", "z3"))
+	}
+	seen := map[string]bool{}
+	for _, c := range cands {
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		if isExecutableZ3(c) {
+			return c
 		}
 	}
-	return findZ3Binary()
+	return ""
 }
 
 func findViperLocalJar(explicit string) string {
@@ -175,18 +199,25 @@ func findViperLocalJar(explicit string) string {
 			return v
 		}
 	}
+	sdir := viperSolverDir()
+	cands := []string{
+		filepath.Join(sdir, "viperserver.jar"),
+		filepath.Join(sdir, "silicon.jar"),
+		filepath.Join(sdir, "gobra.jar"),
+	}
 	if home, err := os.UserHomeDir(); err == nil {
-		cands := []string{
+		cands = append(cands,
+			filepath.Join(home, ".aion", "solver", "viperserver.jar"),
 			filepath.Join(home, ".aion", "solver", "silicon.jar"),
 			filepath.Join(home, ".aion", "solver", "gobra.jar"),
 			filepath.Join(home, ".gnoprove", "solver", "silicon.jar"),
 			filepath.Join(home, ".gnoprove", "solver", "gobra.jar"),
 			filepath.Join(home, ".gnoprove", "silicon.jar"),
-		}
-		for _, c := range cands {
-			if st, err := os.Stat(c); err == nil && !st.IsDir() {
-				return c
-			}
+		)
+	}
+	for _, c := range cands {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
 		}
 	}
 	return ""
@@ -223,34 +254,60 @@ func runViperDoctor(cfg ViperConfig) int {
 	fmt.Println("aionc viper-doctor (Native Aion -> Viper IVL Verification Stack)")
 	fmt.Println()
 	ready := false
+	nativeReady := false
 
-	dockerBin, dockerRunning := viperDockerAvailable()
-	if dockerRunning {
-		fmt.Printf("  [OK]   Docker daemon          running (%s)\n", dockerBin)
-		ready = true
-	} else if dockerBin != "" {
-		fmt.Printf("  [WARN] Docker daemon          docker found (%s), daemon not running\n", dockerBin)
-		fmt.Println("         fix: start Docker Desktop or pass --viper-local with a local Silicon JAR")
-	} else {
-		fmt.Println("  [WARN] Docker daemon          not found on PATH")
-		fmt.Println("         fix: install Docker or use --viper-local with a local Silicon JAR")
-	}
-
+	javaBin, javaVer := findViperJava("")
+	jar := findViperLocalJar(cfg.LocalJar)
 	z3 := findViperZ3(cfg.Z3Path)
+
+	if javaBin != "" {
+		fmt.Printf("  [OK]   Native Java (JRE)      %s (%s)\n", javaBin, javaVer)
+	} else {
+		fmt.Println("  [WARN] Native Java (JRE)      not found (run `aionc viper-setup` to install isolated portable JRE)")
+	}
+	if jar != "" {
+		shaStr := ""
+		if h, err := sha256FileHex(jar); err == nil && len(h) >= 12 {
+			shaStr = " (sha256:" + h[:12] + "...)"
+		}
+		fmt.Printf("  [OK]   Native Viper JAR       %s%s\n", jar, shaStr)
+	} else {
+		fmt.Println("  [WARN] Native Viper JAR       not found (run `aionc viper-setup`)")
+	}
 	if z3 != "" {
 		fmt.Printf("  [OK]   Z3 SMT solver          %s\n", z3)
 	} else {
 		fmt.Println("  [WARN] Z3 SMT solver          not found (set AION_Z3 / install z3)")
 	}
 
-	javaBin := findExecOnCommonPath("java")
-	jar := findViperLocalJar(cfg.LocalJar)
-	if javaBin != "" && jar != "" {
-		fmt.Printf("  [OK]   Local JVM (-local)     %s + %s\n", javaBin, jar)
+	if javaBin != "" && jar != "" && z3 != "" {
+		nativeReady = true
 		ready = true
+	}
+
+	confName, confOK := viperOSSandboxAvailable()
+	if confOK {
+		fmt.Printf("  [OK]   Aion OS Confinement    %s (no-network, no-workspace-write)\n", confName)
 	} else {
-		fmt.Println("  [WARN] Local JVM (--viper-local) missing java or silicon.jar")
-		fmt.Println("         fix: set AION_VIPER_JAR=/path/to/silicon.jar and install Java 17+")
+		fmt.Printf("  [INFO] Aion OS Confinement    %s\n", confName)
+	}
+
+	if st, ok := loadViperDaemonState(); ok && isViperDaemonHealthy(st) {
+		fmt.Printf("  [OK]   ViperServer daemon     running (http://127.0.0.1:%d, pid=%d, %s)\n", st.Port, st.PID, st.Confinement)
+	} else if nativeReady && strings.Contains(strings.ToLower(filepath.Base(jar)), "viperserver") {
+		fmt.Println("  [INFO] ViperServer daemon     idle (auto-starts on first `aionc check --viper`)")
+	} else {
+		fmt.Println("  [INFO] ViperServer daemon     inactive (run `aionc viper-setup` for sub-second native mode)")
+	}
+
+	dockerBin, dockerRunning := viperDockerAvailable()
+	if dockerRunning {
+		fmt.Printf("  [OK]   Docker fallback/Carbon running (%s)\n", dockerBin)
+		ready = true
+	} else if dockerBin != "" {
+		fmt.Printf("  [INFO] Docker fallback/Carbon docker found (%s), daemon not running\n", dockerBin)
+	} else {
+		fmt.Println("  [INFO] Docker fallback/Carbon not found (optional; needed only for Carbon without native Boogie)")
 	}
 
 	if leanBin := findExecOnCommonPath("lean"); leanBin != "" {
@@ -270,11 +327,15 @@ func runViperDoctor(cfg ViperConfig) int {
 	fmt.Printf("  [INFO] Pinned Silicon image   %s\n", silImg)
 	fmt.Printf("  [INFO] Pinned Carbon image    %s\n", carImg)
 	fmt.Println()
-	if ready {
-		fmt.Println("Summary: READY")
+	if nativeReady {
+		fmt.Println("Summary: READY (zero-Docker native Silicon + Aion OS confinement active!)")
 		return 0
 	}
-	fmt.Println("Summary: NOT READY — start Docker daemon or configure --viper-local (AION_VIPER_JAR + java + z3).")
+	if ready {
+		fmt.Println("Summary: READY (Docker mode; run `aionc viper-setup` for faster zero-Docker native Silicon)")
+		return 0
+	}
+	fmt.Println("Summary: NOT READY — run `aionc viper-setup` or start Docker daemon.")
 	return 1
 }
 
@@ -455,36 +516,68 @@ func loadLeanPremiseManifest(path string) (*ViperLeanInfo, error) {
 	}, nil
 }
 
-// execViperBackendReal runs Silicon or Carbon on `vprPath` using local JVM (`--viper-local`)
-// or pinned Docker images (with persistent warm Silicon container when `--viper-warm` is set).
+// execViperBackendReal runs Silicon or Carbon on `vprPath` using:
+//  1. Zero-Docker persistent local ViperServer daemon (sub-second, Aion OS-confined)
+//  2. Zero-Docker single-shot native JVM inside Aion OS confinement (`--viper-local` or automatic)
+//  3. Pinned Docker images (warm Silicon container / Carbon fallback)
 func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
 	if backend == "" {
 		backend = "silicon"
 	}
 	z3 := findViperZ3(cfg.Z3Path)
+	nativeJava, nativeJar, nativeZ3, nativeOK := viperHasNativeSilicon(cfg)
 
-	// 1. Native host JVM execution (`--viper-local`, zero Docker)
-	if cfg.Local {
-		javaBin := findExecOnCommonPath("java")
-		if javaBin == "" {
-			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: java not found on PATH for --viper-local")
+	// 1. Zero-Docker native host execution (automatic when installed via `viper-setup`, or explicit `--viper-local`)
+	wantNative := !cfg.ForceDocker && (cfg.Local || (backend == "silicon" && nativeOK))
+	if wantNative {
+		if nativeJava == "" {
+			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: native Java 17+ not found (run `aionc viper-setup`)")
 		}
-		jar := findViperLocalJar(cfg.LocalJar)
-		if jar == "" {
-			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: local Silicon JAR not found (set AION_VIPER_JAR or pass --viper-jar)")
+		if nativeJar == "" {
+			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: local Viper JAR not found (run `aionc viper-setup` or pass --viper-jar)")
 		}
+		if nativeZ3 != "" {
+			z3 = nativeZ3
+		}
+		// 1a. Sub-second persistent local ViperServer daemon fast path (for Silicon with viperserver.jar)
+		if backend == "silicon" && cfg.UseDaemon && strings.Contains(strings.ToLower(filepath.Base(nativeJar)), "viperserver") {
+			out, errS, code, derr := execViperViaDaemon(vprPath, backend, cfg)
+			if derr == nil {
+				return out, errS, code, nil
+			}
+			// Self-heal once on transport failure, then fall back cleanly to confined one-shot CLI.
+			_ = stopViperDaemon()
+			if out2, errS2, code2, derr2 := execViperViaDaemon(vprPath, backend, cfg); derr2 == nil {
+				return out2, errS2, code2, nil
+			}
+		}
+
+		// 1b. Single-shot native JVM inside Aion OS confinement (no network, no workspace write, pgid cleanup)
 		mainClass := "viper.silicon.SiliconRunner"
-		args := []string{"-Xss128m", "-cp", jar, mainClass, "--exhaleMode", "1", "--counterexample", "variables"}
+		args := []string{"-Xss128m", "-cp", nativeJar, mainClass, "--exhaleMode", "1", "--counterexample", "variables"}
 		if backend == "carbon" {
 			mainClass = "viper.carbon.Carbon"
-			args = []string{"-Xss128m", "-cp", jar, mainClass}
+			args = []string{"-Xss128m", "-cp", nativeJar, mainClass}
 		}
 		if z3 != "" {
 			args = append(args, "--z3Exe", z3)
 		}
-		args = append(args, vprPath)
-		cmd := exec.Command(javaBin, args...)
-		cmd.Env = gnoproveEnv()
+		absVpr, err := filepath.Abs(vprPath)
+		if err != nil {
+			absVpr = vprPath
+		}
+		if realVpr, err := filepath.EvalSymlinks(absVpr); err == nil {
+			absVpr = realVpr
+		}
+		args = append(args, absVpr)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		cmd, _, cleanup, err := newConfinedViperCmd(ctx, nativeJava, args, nativeJar, z3, filepath.Dir(absVpr), 0, cfg.NoSandbox)
+		if err != nil {
+			return "", "", 1, err
+		}
+		defer cleanup()
 		var out, errB bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &errB
@@ -716,10 +809,29 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 		return obs, info, emitRes, nil
 	}
 
-	// Automatic batching for large function selections (>24 functions).
-	const maxBatch = 24
-	if len(cfg.OnlyFns) > maxBatch {
-		allNames := sortedFnNames(cfg.OnlyFns)
+	// Automatic batching for large function selections (>24 for Silicon, >4 for Carbon/Boogie
+	// so Boogie stays well within its Z3 pipe/memory envelope on multi-method packages).
+	maxBatch := 24
+	if cfg.Backend == "carbon" {
+		maxBatch = 4
+	}
+	var batchNames []string
+	if len(cfg.OnlyFns) > 0 {
+		batchNames = sortedFnNames(cfg.OnlyFns)
+	} else {
+		for _, fn := range f.Funcs {
+			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
+				continue
+			}
+			if fn.Name == "main" && len(fn.Contracts) == 0 {
+				continue
+			}
+			batchNames = append(batchNames, fn.Name)
+		}
+		sort.Strings(batchNames)
+	}
+	if len(batchNames) > maxBatch {
+		allNames := batchNames
 		var allObs []Obligation
 		var allFns []string
 		var allCached []string
@@ -770,6 +882,7 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 				dedupObs = append(dedupObs, o)
 			}
 		}
+		sort.Slice(dedupObs, func(i, j int) bool { return dedupObs[i].Fn < dedupObs[j].Fn })
 		aggInfo.VerifiedFns = sortedFnNames(seen)
 		aggInfo.Covered = len(aggInfo.VerifiedFns)
 		aggInfo.CachedFns = uniqueSorted(allCached)
@@ -1172,11 +1285,19 @@ func buildViperObligations(f *File, verifiedFns []string, backend string, cfg Vi
 }
 
 func viperSolverTag(cfg ViperConfig) string {
-	if cfg.Local {
-		if j := findViperLocalJar(cfg.LocalJar); j != "" {
-			return "local:" + filepath.Base(j)
+	if !cfg.ForceDocker && (cfg.Local || cfg.Backend == "silicon") {
+		if _, jar, _, ok := viperHasNativeSilicon(cfg); ok {
+			if cfg.UseDaemon && strings.Contains(strings.ToLower(filepath.Base(jar)), "viperserver") {
+				return "native-viperserver:" + filepath.Base(jar)
+			}
+			return "native-local:" + filepath.Base(jar)
 		}
-		return "local"
+		if cfg.Local {
+			if j := findViperLocalJar(cfg.LocalJar); j != "" {
+				return "native-local:" + filepath.Base(j)
+			}
+			return "native-local"
+		}
 	}
 	if cfg.Backend == "carbon" {
 		if cfg.CarbonImage != "" {

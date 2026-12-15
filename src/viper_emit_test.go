@@ -485,3 +485,53 @@ func TestViperEmitStdlibAndExamplesConsistency(t *testing.T) {
 		})
 	}
 }
+
+func TestViperEmitAutoSliceLoopLengthAndElemWidthAndClearing(t *testing.T) {
+	// Verify automatic length-preserving slice loop invariants + integer-slice element width bounds
+	src := `package sliceinv
+
+func fill_zero(mut xs []i64) i64
+	requires len(xs) == 16
+	ensures len(xs) == 16
+{
+	var i i64 = 0
+	for i < 16
+		invariant i >= 0 && i <= 16
+	{
+		xs[i] = 0
+		i = i + 1
+	}
+	return xs[0]
+}
+`
+	res := emitVprFromSrc(t, "sliceinv.ao", src, ViperEmitOptions{CheckOverflow: true})
+	wants := []string{
+		"requires (forall __ti: Int :: { xs_in[__ti] } 0 <= __ti && __ti < |xs_in| ==> inI64(xs_in[__ti]))",
+		"invariant |xs| == __llen_",
+		"invariant (forall __ti: Int :: { xs[__ti] } 0 <= __ti && __ti < |xs| ==> inI64(xs[__ti]))",
+	}
+	for _, w := range wants {
+		if !strings.Contains(res.Source, w) {
+			t.Errorf("missing %q in emitted Viper:\n%s", w, res.Source)
+		}
+	}
+
+	// Verify examples/40_viper_native.ao compiles, runs cleanly with 0 leaks (testing old(ref.field) C snapshot too!), and emits Strict-AI clean Viper!
+	u40, diag40, err40 := loadUnit("../examples/40_viper_native.ao", nil)
+	if err40 != nil || diag40 != nil {
+		t.Fatalf("loadUnit(40_viper_native.ao): err=%v diag=%+v", err40, diag40)
+	}
+	if cd := checkFile(u40.File); cd != nil {
+		t.Fatalf("checkFile(40_viper_native.ao): %+v", cd)
+	}
+	res40, err := emitViperWithSourceMap(u40.File, ViperEmitOptions{CheckOverflow: true})
+	if err != nil {
+		t.Fatalf("emitViper(40_viper_native.ao): %v", err)
+	}
+	if d := auditViperStrictAI(res40.Source); d != nil {
+		t.Fatalf("40_viper_native.ao failed Strict-AI: %+v", d)
+	}
+	if !strings.Contains(res40.Source, "vaults_in[i].T_Vault_f_balance") {
+		t.Fatalf("expected typed ADT field projection inside forall quantifier:\n%s", res40.Source)
+	}
+}

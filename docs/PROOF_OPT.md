@@ -66,10 +66,15 @@ Proof-guided check elision is verified by an automated differential tester ([`sr
 * **1,000,000 / 1,000,000** random programs matched identically (`0` skipped [0.0000%], `595,884` traps matched, `2,113,282` checks elided [`bounds=394,611`, `overflow=1,162,807`, `divmod=185,734`, `invariants=370,130`], `0` mismatches).
 * Pass `--no-proof-opt` to force all runtime checks to stay emitted.
 
+### Opt-In Tier-2 Viper Check Elision (`--viper-opt`)
+Passing `--viper-opt` to `aionc build` or `aionc run` feeds safety assertions proven by Aion's standalone Viper IVL Tier-2 frontend (`bounds`, `overflow`, `unary_neg`, `div0`, `invariant`) into `ProofElisions` via `mergeViperElisions`:
+* **Strict Entry-Precondition Soundness Guard:** Only functions verified with `-check-overflow`, `0` dropped functions, and **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
+* Differential equivalence (including boundary-input traps under `ASan + UBSan` with 0 Perceus RC leaks) is continuously verified in [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go).
+
 ---
 
 ## 4. Key Files
-* [`src/proof_opt.go`](../src/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, and counting-loop invariant inference.
-* [`src/proof_opt_test.go`](../src/proof_opt_test.go) & [`src/proof_opt_soundness_test.go`](../src/proof_opt_soundness_test.go) — Positive elision tests + boundary/soundness trap tests.
+* [`src/proof_opt.go`](../src/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, counting-loop invariant inference, and `mergeViperElisions` (`--viper-opt`).
+* [`src/proof_opt_test.go`](../src/proof_opt_test.go) & [`src/proof_opt_soundness_test.go`](../src/proof_opt_soundness_test.go) & [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go) — Positive elision tests, boundary trap tests, and ASan+UBSan `--viper-opt` differential tests.
 * [`src/prover_diff_test.go`](../src/prover_diff_test.go) — Scalable differential soundness tester (`AION_DIFF_BATCHES=N AION_DIFF_PER_BATCH=M`).
 * [`scripts/bench_proof_opt.py`](../scripts/bench_proof_opt.py) — A/B benchmark harness (`--no-proof-opt` vs default).

@@ -31,19 +31,20 @@ Open [docs/index.html](../docs/index.html) in a browser for the side-by-side ann
 | 24 | [Inline Proofs (requires / ensures)](../docs/inline-contracts.html) | [07_contracts.ao](07_contracts.ao) | `clamp=0 steps=90` |
 | 25 | [Inductive Loop Invariants](../docs/loop-invariants.html) | [08_loop_invariants.ao](08_loop_invariants.ao) | `sum_to(10)=45 count_to(7)=7` |
 | 26 | [Verified State Machines (aion.land)](../docs/verified-state-machines.html) | [36_realm_state_machine.ao](36_realm_state_machine.ao) | `height=3 supply=1650 · alice=1250 bob=400 · root=6892c76449f30137a05fd711ad8ad6e8d0c5b0627ef0952fda49bd608dee6ab6` |
-| 27 | [Gno / gnoprove Bridge (emit-gno)](../docs/gnoprove-bridge.html) | [14_gnoprove.ao](14_gnoprove.ao) | `250 1 250` |
-| 28 | [Command-Line Arguments](../docs/command-line-arguments.html) | [28_cli_args.ao](28_cli_args.ao) | `argc=4 · flag: mode = fast · flag: verbose = true · pos:  aion.land` |
-| 29 | [Reading & Writing Files](../docs/reading-and-writing-files.html) | [35_file_io.ao](35_file_io.ao) | `exists=1 bytes=44 lines=2 · first=tx:1:mint:alice:500` |
-| 30 | [Certified JSON & State Roots (std/encoding)](../docs/json-encoding.html) | [23_json_encoding.ao](23_json_encoding.ao) | `json={"alice":825,"bob":325,"treasury":50} · root=a14ce2aa04c474d58a59e3b2aea6a5fe8b432aeef8b7611dcf16498d05120a9f` |
-| 31 | [HTTP/1.1 Parsing & Responses (std/http)](../docs/http-and-files.html) | [24_http_and_files.ao](24_http_and_files.ao) | `GET /r/bank host=aion.land · HTTP/1.1 200 OK · Content-Type: application/json · Content-Length: 30 · Connection: close ·  · {"addr":"alice","balance":825}` |
-| 32 | [Ed25519 Signatures & Bech32 (std/crypto)](../docs/ed25519-and-bech32.html) | [37_ed25519_bech32.ao](37_ed25519_bech32.ao) | `addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20 · valid=1 tampered=0` |
-| 33 | [Binary Varint & Amino Codec (std/binary)](../docs/binary-encoding.html) | [38_binary_codec.ao](38_binary_codec.ao) | `wire_bytes=19 u=300 s=-42 · field1=r/demo/bank field2=1000` |
-| 34 | [Persistent Merkle AVL Tree & Proofs (std/avl)](../docs/merkle-avl-tree.html) | [39_merkle_avl.ao](39_merkle_avl.ao) | `v1=1000 v2=1250 size=4 · proof_ok=1 forged=0 steps=2` |
-| 35 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
-| 36 | [Capability Tickets & Sandbox (OS / IO / Dir / Rand)](../docs/capabilities.html) | [10_capabilities.ao](10_capabilities.ao) | `seeded roll_sum(42) = 8 · 01_hello.ao exists = 1` |
-| 37 | [CoW Value Semantics & Scoped with mut](../docs/cow-and-with-mut.html) | [11_cow_and_with_mut.ao](11_cow_and_with_mut.ao) | `len(a)=2 len(b)=3 · accts[0].balance=150` |
-| 38 | [Checked Arithmetic, i8..u64, f64 & wrap_add](../docs/checked-math.html) | [12_checked_math.ao](12_checked_math.ao) | `widen_sum(200, 55) = 255 · wrap_add(INT64_MAX, 1) = -9223372036854775808 · f64(0.1+0.2) = 0.30000000000000004` |
-| 39 | [Pure-Aion Tensors (std/ml)](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `c[0,0]=4 c[1,1]=8 argmax_row1=0` |
+| 27 | [Native Viper IVL Proofs (emit-vpr / --viper)](../docs/native-viper-verification.html) | [40_viper_native.ao](40_viper_native.ao) | `scalar=15 vault0=125 ref=42` |
+| 28 | [Gno / gnoprove Bridge (emit-gno)](../docs/gnoprove-bridge.html) | [14_gnoprove.ao](14_gnoprove.ao) | `250 1 250` |
+| 29 | [Command-Line Arguments](../docs/command-line-arguments.html) | [28_cli_args.ao](28_cli_args.ao) | `argc=4 · flag: mode = fast · flag: verbose = true · pos:  aion.land` |
+| 30 | [Reading & Writing Files](../docs/reading-and-writing-files.html) | [35_file_io.ao](35_file_io.ao) | `exists=1 bytes=44 lines=2 · first=tx:1:mint:alice:500` |
+| 31 | [Certified JSON & State Roots (std/encoding)](../docs/json-encoding.html) | [23_json_encoding.ao](23_json_encoding.ao) | `json={"alice":825,"bob":325,"treasury":50} · root=a14ce2aa04c474d58a59e3b2aea6a5fe8b432aeef8b7611dcf16498d05120a9f` |
+| 32 | [HTTP/1.1 Parsing & Responses (std/http)](../docs/http-and-files.html) | [24_http_and_files.ao](24_http_and_files.ao) | `GET /r/bank host=aion.land · HTTP/1.1 200 OK · Content-Type: application/json · Content-Length: 30 · Connection: close ·  · {"addr":"alice","balance":825}` |
+| 33 | [Ed25519 Signatures & Bech32 (std/crypto)](../docs/ed25519-and-bech32.html) | [37_ed25519_bech32.ao](37_ed25519_bech32.ao) | `addr=aion1y8lrrhap2j3xzcntlp2qgm7jyudhhm2t80lxzx hrp=aion bytes=20 · valid=1 tampered=0` |
+| 34 | [Binary Varint & Amino Codec (std/binary)](../docs/binary-encoding.html) | [38_binary_codec.ao](38_binary_codec.ao) | `wire_bytes=19 u=300 s=-42 · field1=r/demo/bank field2=1000` |
+| 35 | [Persistent Merkle AVL Tree & Proofs (std/avl)](../docs/merkle-avl-tree.html) | [39_merkle_avl.ao](39_merkle_avl.ao) | `v1=1000 v2=1250 size=4 · proof_ok=1 forged=0 steps=2` |
+| 36 | [Zero-Overhead C FFI](../docs/c-ffi.html) | [13_c_ffi.ao](13_c_ffi.ao) | `42 123` |
+| 37 | [Capability Tickets & Sandbox (OS / IO / Dir / Rand)](../docs/capabilities.html) | [10_capabilities.ao](10_capabilities.ao) | `seeded roll_sum(42) = 8 · 01_hello.ao exists = 1` |
+| 38 | [CoW Value Semantics & Scoped with mut](../docs/cow-and-with-mut.html) | [11_cow_and_with_mut.ao](11_cow_and_with_mut.ao) | `len(a)=2 len(b)=3 · accts[0].balance=150` |
+| 39 | [Checked Arithmetic, i8..u64, f64 & wrap_add](../docs/checked-math.html) | [12_checked_math.ao](12_checked_math.ao) | `widen_sum(200, 55) = 255 · wrap_add(INT64_MAX, 1) = -9223372036854775808 · f64(0.1+0.2) = 0.30000000000000004` |
+| 40 | [Pure-Aion Tensors (std/ml)](../docs/tensors.html) | [09_tensors.ao](09_tensors.ao) | `c[0,0]=4 c[1,1]=8 argmax_row1=0` |
 
 ## Rebuild & Verify All Examples
 

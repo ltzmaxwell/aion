@@ -62,8 +62,30 @@
       {
         "command": "aion.showOutput",
         "title": "Aion: Show Language Server Output"
+      },
+      {
+        "command": "aion.viperVerifyFn",
+        "title": "Aion: Verify Function with Viper"
+      },
+      {
+        "command": "aion.viperVerifyFile",
+        "title": "Aion: Verify File with Viper",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "aion.viperDoctor",
+        "title": "Aion: Check Viper Solver Status (viper-doctor)"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "aion.viperVerifyFile",
+          "when": "resourceLangId == aion",
+          "group": "navigation"
+        }
+      ]
+    },
     "configuration": {
       "title": "Aion",
       "properties": {
@@ -81,6 +103,21 @@
           "type": "boolean",
           "default": true,
           "description": "Show live parse and type/borrow/capability diagnostics from `aionc lsp`."
+        },
+        "aion.viper.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show 'Verify with Viper' CodeLens actions above contracted Aion functions."
+        },
+        "aion.viper.backend": {
+          "type": "string",
+          "enum": [
+            "silicon",
+            "carbon",
+            "both"
+          ],
+          "default": "silicon",
+          "description": "Default Viper verification backend for editor commands."
         },
         "aion.trace.server": {
           "type": "string",

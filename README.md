@@ -46,7 +46,7 @@ func main(os OS) i64 {
 | :--- | :--- |
 | **Capability Isolation** | No ambient authority. Side effects require non-forgeable tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `IO`) rooted in `func main(os OS)` and enforced across imported packages (`caps strict` in `aion.mod`). `Dir` uses kernel `openat(O_NOFOLLOW)` to block `../` and symlink escapes. |
 | **Zero-GC Memory Without `'a`** | Mutable value semantics (`mut`, CoW `[]T` and `Map[K, V]`, scoped `with [mut]` projections, `Ref[T]` runtime exclusivity) backed by **Perceus reference counting** — single-threaded non-atomic RC by default (~4× faster) and automatic C11 atomics when concurrency is used. `aionc test` enforces `0 leaks` at exit. |
-| **Gradual, Honest Verification** | Inline `requires`, `ensures`, and `invariant` clauses discharge through a built-in `QF_LIA` solver and optional Z3 into content-addressed SHA-256 `.cert.json` certificates (`aionc verify-cert`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proof-guided check elision removes proven bounds, overflow, div-by-zero, and loop-invariant checks by default (`--no-proof-opt` to disable; verified across 1,000,000 differential programs with 0 mismatches, zero `unsafe`). |
+| **Gradual, Honest Verification** | Inline `requires`, `ensures`, `invariant`, and `forall`/`exists` clauses discharge through a fast Tier-1 `QF_LIA`/Z3 prover and a **standalone native Viper IVL Tier-2 frontend** (`aionc emit-vpr`, `aionc check --viper`) supporting Silicon, Carbon (`--viper-backend both`), zero-Docker OS-confined native ViperServer (`aionc viper-setup` / `aionc viper-daemon`), Z3 counterexamples, vacuity & Strict-AI gates, SARIF 2.1.0, native AST spec mutation testing (`--viper-mutate`), and content-addressed `.cert.json` verification (`aionc verify-cert --viper`). Unproven obligations stay runtime-checked and are reported openly (`aionc check --report`). Proof-guided check elision removes proven bounds, overflow, div-by-zero, and loop-invariant checks by default (`--no-proof-opt` to disable, opt-in `--viper-opt`; verified across 1,000,000 differential programs with 0 mismatches, zero `unsafe`). |
 | **Determinism & Chaos Sim** | Pure functions have no hidden I/O; `Map[K, V]` is canonically sorted; seeded randomness replays bit-for-bit. Built-in `aionc sim` *(experimental)* runs seeded multi-node fault injection (packet drops, delays, partitions, WAL crashes) with automatic minimal-reproducer shrinking. |
 | **Zero-Docker Sandbox & MCP Server** | Capability-isolated runner (`aionc sandbox`) and stdio MCP server (`aionc mcp-sandbox`) with 3-layer defense: fail-closed compile-time allowlist & fixed-root `std/*` imports, generational `Dir`/`Net` fd tables + pinned `openat(O_NOFOLLOW)` + Perceus memory caps, and OS kernel confinement (macOS Seatbelt / Linux `seccomp-bpf` + Landlock LSM + `setrlimit` + process-group kill). *(Not yet externally security-audited.)* Ships as a single zero-dependency Go binary (`aionc`) with `--json` SMT counterexamples, built-in LSP (`aionc lsp`), and a VS Code extension (`editors/vscode/`). |
 
@@ -92,7 +92,13 @@ bash scripts/demo_sandbox.sh
 ./bin/aionc check --report-elided src/stdlib/crypto
 python3 scripts/bench_proof_opt.py
 
-# Verify all 39 Aion-by-Example lessons
+# Native Tier-2 Viper Verification (Zero-Docker OS-confined Silicon / Carbon dual-backend + spec mutation)
+./bin/aionc viper-setup            # installs isolated portable JRE + viperserver.jar into ~/.aion/solver/
+./bin/aionc viper-doctor
+./bin/aionc check --viper --viper-backend both examples/40_viper_native.ao
+./bin/aionc check --strict-caps --viper --viper-mutate case-studies/clearing-engine/v2_proven_core/clearing
+
+# Verify all 40 Aion-by-Example lessons
 make examples
 
 # Launch the interactive local web playground (8-chapter Learn Aion guide + live prover)
@@ -139,7 +145,7 @@ make playground
 | [`docs/CHAOS_SIM.md`](docs/CHAOS_SIM.md) | Built-in deterministic chaos simulator & fault shrinker (`aionc sim`) |
 | [`docs/VERIFIABLE_AI.md`](docs/VERIFIABLE_AI.md) | Deterministic 2-node LLM inference + zero-ZK 1-layer fraud proof |
 | [`SPEC.md`](SPEC.md) · [`SYNTAX.md`](SYNTAX.md) · [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) | Language specification, syntax reference, and compiler internals |
-| [`ROADMAP.md`](ROADMAP.md) · [`examples/`](examples/README.md) · `editors/vscode/` | Roadmap, 39 live-verified `.ao` lessons, and VS Code extension (`make vscode-install`) |
+| [`ROADMAP.md`](ROADMAP.md) · [`examples/`](examples/README.md) · `editors/vscode/` | Roadmap, 40 live-verified `.ao` lessons, and VS Code extension with Viper CodeLens (`make vscode-install`) |
 
 ---
 
@@ -149,7 +155,7 @@ Aion freezes a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.
 
 | Status | Components |
 | :--- | :--- |
-| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `emit-smt`, `emit-gno`, `lsp`, `mod init|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod init|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
 | **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
 | **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
 
