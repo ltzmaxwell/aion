@@ -456,11 +456,20 @@ func boxInfeasible(bx box, facts []cons) bool {
 	return false
 }
 
+func hasNIAVar(l lin) bool {
+	for v := range l.c {
+		if isNIAAtom(v) {
+			return true
+		}
+	}
+	return false
+}
+
 func boxInfeasibleNIA(bx box, facts []cons) bool {
 	if boxInfeasible(bx, facts) {
 		return true
 	}
-	if hasAnyNIA(bx, facts, cons{}) {
+	if len(facts) <= 160 && hasAnyNIA(bx, facts, cons{}) {
 		nbx, nfacts := augmentNIA(bx, facts, cons{})
 		if boxInfeasible(nbx, nfacts) {
 			return true
@@ -1706,17 +1715,42 @@ func (p *prover) exprIntType(e Expr) string {
 	return ""
 }
 
+func tightenIntTypeBounds(bx box, varName, tyName string) {
+	switch tyName {
+	case "i8":
+		bx.tighten(cons{linVar(varName).add(linConst(128)), ">="})
+		bx.tighten(cons{linVar(varName).scale(-1).add(linConst(127)), ">="})
+	case "u8":
+		bx.tighten(cons{linVar(varName), ">="})
+		bx.tighten(cons{linVar(varName).scale(-1).add(linConst(255)), ">="})
+	case "i16":
+		bx.tighten(cons{linVar(varName).add(linConst(32768)), ">="})
+		bx.tighten(cons{linVar(varName).scale(-1).add(linConst(32767)), ">="})
+	case "u16":
+		bx.tighten(cons{linVar(varName), ">="})
+		bx.tighten(cons{linVar(varName).scale(-1).add(linConst(65535)), ">="})
+	case "i32":
+		bx.tighten(cons{linVar(varName).add(linConst(2147483648)), ">="})
+		bx.tighten(cons{linVar(varName).scale(-1).add(linConst(2147483647)), ">="})
+	case "u32":
+		bx.tighten(cons{linVar(varName), ">="})
+		bx.tighten(cons{linVar(varName).scale(-1).add(linConst(4294967295)), ">="})
+	case "u64":
+		bx.tighten(cons{linVar(varName), ">="})
+	}
+}
+
 func (p *prover) havocVarLen(name string) {
 	k := "len(" + name + ")"
 	v := p.opaque()
-	addFact(p.bx, &p.facts, cons{v, ">="})
+	p.bx.tighten(cons{v, ">="})
 	p.env[k] = v
 	// Also havoc any struct field lengths belonging to `name`.
 	prefix := "len(" + name + "."
 	for ek := range p.env {
 		if strings.HasPrefix(ek, prefix) {
 			fv := p.opaque()
-			addFact(p.bx, &p.facts, cons{fv, ">="})
+			p.bx.tighten(cons{fv, ">="})
 			p.env[ek] = fv
 		}
 	}
@@ -1726,7 +1760,7 @@ func (p *prover) freshOpaqueForKey(k string) lin {
 	v := p.opaque()
 	if ty, ok := p.varTypes[k]; ok && isIntType(ty) {
 		for atom := range v.c {
-			addIntTypeBounds(p.bx, &p.facts, atom, ty)
+			tightenIntTypeBounds(p.bx, atom, ty)
 		}
 	}
 	return v
@@ -1744,7 +1778,7 @@ func (p *prover) havocSubfields(name string) {
 	for ek := range p.env {
 		if strings.HasPrefix(ek, lenDotPrefix) {
 			fv := p.opaque()
-			addFact(p.bx, &p.facts, cons{fv, ">="})
+			p.bx.tighten(cons{fv, ">="})
 			p.env[ek] = fv
 		}
 	}
@@ -1754,7 +1788,7 @@ func (p *prover) havocSubfields(name string) {
 				fk := name + "." + fld.Name
 				if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
 					fv := p.opaque()
-					addFact(p.bx, &p.facts, cons{fv, ">="})
+					p.bx.tighten(cons{fv, ">="})
 					p.env["len("+fk+")"] = fv
 				} else if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
 					p.env[fk] = p.freshOpaqueForKey(fk)
@@ -2844,19 +2878,19 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 		// 1. Constant interval join: [min(lo1, lo2), max(hi1, hi2)], tightened by NIA + >= 0 proofs.
 		tbx, tf := thenBx, thenFacts
-		if hasAnyNIA(thenBx, thenFacts, cons{lt, ">="}) {
+		if hasNIAVar(lt) && len(thenFacts) <= 160 {
 			tbx, tf = augmentNIA(thenBx, thenFacts, cons{lt, ">="})
 		}
 		ebx, ef := elseBx, elseFacts
-		if hasAnyNIA(elseBx, elseFacts, cons{le, ">="}) {
+		if hasNIAVar(le) && len(elseFacts) <= 160 {
 			ebx, ef = augmentNIA(elseBx, elseFacts, cons{le, ">="})
 		}
 		lo1, hi1, li1, hiInf1 := tbx.rng(lt)
 		lo2, hi2, li2, hiInf2 := ebx.rng(le)
-		if (li1 || lo1 < 0) && provesRelCore(tbx, tf, cons{lt, ">="}) {
+		if (li1 || lo1 < 0) && len(tf) <= 160 && provesRelCore(tbx, tf, cons{lt, ">="}) {
 			lo1, li1 = 0, false
 		}
-		if (li2 || lo2 < 0) && provesRelCore(ebx, ef, cons{le, ">="}) {
+		if (li2 || lo2 < 0) && len(ef) <= 160 && provesRelCore(ebx, ef, cons{le, ">="}) {
 			lo2, li2 = 0, false
 		}
 		iv := unbounded
@@ -2876,29 +2910,23 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		}
 		if !iv.loInf || !iv.hiInf {
 			p.bx[atomName] = iv
-			if !iv.loInf {
-				addFact(p.bx, &p.facts, cons{atom.add(linConst(-iv.lo)), ">="})
-			}
-			if !iv.hiInf {
-				addFact(p.bx, &p.facts, cons{linConst(iv.hi).add(atom.scale(-1)), ">="})
-			}
 		}
 		// 2. Delta join against pre-if value: origVal + min(dLo) <= atom <= origVal + max(dHi).
-		if hasOrig {
+		if hasOrig && len(p.facts) < 128 && len(thenFacts) <= 160 && len(elseFacts) <= 160 {
 			dt := lt.add(origVal.scale(-1))
 			de := le.add(origVal.scale(-1))
-			dLo1, dHi1, dli1, dhi1 := thenBx.rng(dt)
-			dLo2, dHi2, dli2, dhi2 := elseBx.rng(de)
-			if (dli1 || dLo1 < 0) && provesRelCore(thenBx, thenFacts, cons{dt, ">="}) {
+			dLo1, dHi1, dli1, dhi1 := tbx.rng(dt)
+			dLo2, dHi2, dli2, dhi2 := ebx.rng(de)
+			if (dli1 || dLo1 < 0) && provesRelCore(tbx, tf, cons{dt, ">="}) {
 				dLo1, dli1 = 0, false
 			}
-			if (dli2 || dLo2 < 0) && provesRelCore(elseBx, elseFacts, cons{de, ">="}) {
+			if (dli2 || dLo2 < 0) && provesRelCore(ebx, ef, cons{de, ">="}) {
 				dLo2, dli2 = 0, false
 			}
-			if (dhi1 || dHi1 > 0) && provesRelCore(thenBx, thenFacts, cons{dt.scale(-1), ">="}) {
+			if (dhi1 || dHi1 > 0) && provesRelCore(tbx, tf, cons{dt.scale(-1), ">="}) {
 				dHi1, dhi1 = 0, false
 			}
-			if (dhi2 || dHi2 > 0) && provesRelCore(elseBx, elseFacts, cons{de.scale(-1), ">="}) {
+			if (dhi2 || dHi2 > 0) && provesRelCore(ebx, ef, cons{de.scale(-1), ">="}) {
 				dHi2, dhi2 = 0, false
 			}
 			if !dli1 && !dli2 {
@@ -2906,40 +2934,65 @@ func (p *prover) walkIf(s *IfStmt) bool {
 				if dLo2 < dMin {
 					dMin = dLo2
 				}
-				addFact(p.bx, &p.facts, cons{atom.add(origVal.scale(-1)).add(linConst(-dMin)), ">="})
+				c := cons{atom.add(origVal.scale(-1)).add(linConst(-dMin)), ">="}
+				if !p.bx.proves(c) {
+					addFact(p.bx, &p.facts, c)
+				}
 			}
 			if !dhi1 && !dhi2 {
 				dMax := dHi1
 				if dHi2 > dMax {
 					dMax = dHi2
 				}
-				addFact(p.bx, &p.facts, cons{origVal.add(linConst(dMax)).add(atom.scale(-1)), ">="})
+				c := cons{origVal.add(linConst(dMax)).add(atom.scale(-1)), ">="}
+				if !p.bx.proves(c) {
+					addFact(p.bx, &p.facts, c)
+				}
 			}
 		}
 		// 3. Relational join against unmodified variables u in origEnv (v <= u, v < u, v >= u, v > u).
-		if checkRel && len(unmodKeys) <= 24 {
+		// Capped to keep large functions (e.g. VM dispatch loops) strictly linear-time.
+		if checkRel && len(p.facts) < 128 && len(thenFacts) <= 128 && len(elseFacts) <= 128 && len(modNames) <= 12 && len(unmodKeys) <= 24 {
 			for _, uk := range unmodKeys {
+				if len(p.facts) >= 128 {
+					break
+				}
 				u := origEnv[uk]
+				if u.isConst() || (hasOrig && linEqual(u, origVal)) {
+					continue
+				}
 				if linEqual(lt, u) && linEqual(le, u) {
 					addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)), "=="})
 					continue
 				}
-				if provesRel(thenBx, thenFacts, cons{u.add(lt.scale(-1)), ">="}) &&
-					provesRel(elseBx, elseFacts, cons{u.add(le.scale(-1)), ">="}) {
-					if provesRel(thenBx, thenFacts, cons{u.add(lt.scale(-1)).add(linConst(-1)), ">="}) &&
-						provesRel(elseBx, elseFacts, cons{u.add(le.scale(-1)).add(linConst(-1)), ">="}) {
-						addFact(p.bx, &p.facts, cons{u.add(atom.scale(-1)).add(linConst(-1)), ">="})
+				if provesRelCore(tbx, tf, cons{u.add(lt.scale(-1)), ">="}) &&
+					provesRelCore(ebx, ef, cons{u.add(le.scale(-1)), ">="}) {
+					if provesRelCore(tbx, tf, cons{u.add(lt.scale(-1)).add(linConst(-1)), ">="}) &&
+						provesRelCore(ebx, ef, cons{u.add(le.scale(-1)).add(linConst(-1)), ">="}) {
+						c := cons{u.add(atom.scale(-1)).add(linConst(-1)), ">="}
+						if !p.bx.proves(c) {
+							addFact(p.bx, &p.facts, c)
+						}
 					} else {
-						addFact(p.bx, &p.facts, cons{u.add(atom.scale(-1)), ">="})
+						c := cons{u.add(atom.scale(-1)), ">="}
+						if !p.bx.proves(c) {
+							addFact(p.bx, &p.facts, c)
+						}
 					}
 				}
-				if provesRel(thenBx, thenFacts, cons{lt.add(u.scale(-1)), ">="}) &&
-					provesRel(elseBx, elseFacts, cons{le.add(u.scale(-1)), ">="}) {
-					if provesRel(thenBx, thenFacts, cons{lt.add(u.scale(-1)).add(linConst(-1)), ">="}) &&
-						provesRel(elseBx, elseFacts, cons{le.add(u.scale(-1)).add(linConst(-1)), ">="}) {
-						addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)).add(linConst(-1)), ">="})
+				if provesRelCore(tbx, tf, cons{lt.add(u.scale(-1)), ">="}) &&
+					provesRelCore(ebx, ef, cons{le.add(u.scale(-1)), ">="}) {
+					if provesRelCore(tbx, tf, cons{lt.add(u.scale(-1)).add(linConst(-1)), ">="}) &&
+						provesRelCore(ebx, ef, cons{le.add(u.scale(-1)).add(linConst(-1)), ">="}) {
+						c := cons{atom.add(u.scale(-1)).add(linConst(-1)), ">="}
+						if !p.bx.proves(c) {
+							addFact(p.bx, &p.facts, c)
+						}
 					} else {
-						addFact(p.bx, &p.facts, cons{atom.add(u.scale(-1)), ">="})
+						c := cons{atom.add(u.scale(-1)), ">="}
+						if !p.bx.proves(c) {
+							addFact(p.bx, &p.facts, c)
+						}
 					}
 				}
 			}
@@ -2951,9 +3004,9 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		lt, okT := thenEnv[v]
 		le, okE := elseEnv[v]
 		if okT && okE {
-			if allPreExistingAtoms(lt, origFresh) && (linEqual(lt, le) || provesRel(elseBx, elseFacts, cons{le.add(lt.scale(-1)), "=="})) {
+			if allPreExistingAtoms(lt, origFresh) && (linEqual(lt, le) || (len(elseFacts) <= 160 && provesRelCore(elseBx, elseFacts, cons{le.add(lt.scale(-1)), "=="}))) {
 				p.env[v] = lt
-			} else if allPreExistingAtoms(le, origFresh) && provesRel(thenBx, thenFacts, cons{lt.add(le.scale(-1)), "=="}) {
+			} else if allPreExistingAtoms(le, origFresh) && len(thenFacts) <= 160 && provesRelCore(thenBx, thenFacts, cons{lt.add(le.scale(-1)), "=="}) {
 				p.env[v] = le
 			} else {
 				atom := p.opaque()
@@ -3175,60 +3228,38 @@ func (p *prover) branch(blocks ...[]Stmt) {
 		p.walkScoped(b)
 	}
 	p.bx, p.facts, p.env = savedBx, savedFacts, savedEnv
+	targets := map[string]bool{}
 	for _, b := range blocks {
-		p.havoc(b)
+		collectAssigned(b, targets)
+		collectUnsafeMutVars(b, p.funcs, targets)
+	}
+	names := make([]string, 0, len(targets))
+	for v := range targets {
+		if _, ok := p.env[v]; ok {
+			names = append(names, v)
+		} else if _, okL := p.env["len("+v+")"]; okL {
+			names = append(names, v)
+		} else if _, okS := p.varTypes["struct:"+v]; okS {
+			names = append(names, v)
+		}
+	}
+	sort.Strings(names)
+	for _, v := range names {
+		p.havocTarget(v)
 	}
 }
 
 func (p *prover) havoc(stmts []Stmt) {
-	unsafeMut := map[string]bool{}
-	collectUnsafeMutVars(stmts, p.funcs, unsafeMut)
-	for v := range unsafeMut {
-		p.havocTarget(v)
+	targets := map[string]bool{}
+	collectAssigned(stmts, targets)
+	collectUnsafeMutVars(stmts, p.funcs, targets)
+	names := make([]string, 0, len(targets))
+	for v := range targets {
+		names = append(names, v)
 	}
-	for _, st := range stmts {
-		switch s := st.(type) {
-		case *AssignStmt:
-			p.havocTarget(s.Name)
-		case *FieldAssignStmt:
-			p.havocTarget(s.Base + "." + s.Field)
-		case *VarDeclStmt:
-			p.havocTarget(s.Name)
-		case *MultiVarDeclStmt:
-			for _, nm := range s.Names {
-				if nm != "_" {
-					p.havocTarget(nm)
-				}
-			}
-		case *MultiAssignStmt:
-			for _, nm := range s.Names {
-				if nm != "_" {
-					p.havocTarget(nm)
-				}
-			}
-		case *IfStmt:
-			p.havoc(s.Then)
-			p.havoc(s.Else)
-		case *WhileStmt:
-			p.havoc(s.Body)
-		case *RegionStmt:
-			p.havoc(s.Body)
-		case *WithStmt:
-			if s.IsMut {
-				if k := withMutTargetKey(s.Target); k != "" {
-					p.havocTarget(k)
-				}
-			}
-			p.havoc(s.Body)
-		case *SwitchStmt:
-			for _, sc := range s.Cases {
-				p.havoc(sc.Body)
-			}
-		case *MatchStmt:
-			for _, arm := range s.Arms {
-				p.havoc(arm.Body)
-			}
-		}
+	sort.Strings(names)
+	for _, v := range names {
+		p.havocTarget(v)
 	}
 }
 
@@ -3554,17 +3585,17 @@ func (p *prover) seedOpaqueStructVar(name string, sd *StructDecl) {
 			p.varTypes[fk] = fld.Type.Name
 			v := p.opaque()
 			for atom := range v.c {
-				addIntTypeBounds(p.bx, &p.facts, atom, fld.Type.Name)
+				tightenIntTypeBounds(p.bx, atom, fld.Type.Name)
 			}
 			p.env[fk] = v
 		} else if fld.Type.Name == "bool" {
 			v := p.opaque()
-			addFact(p.bx, &p.facts, cons{v, ">="})
-			addFact(p.bx, &p.facts, cons{linConst(1).add(v.scale(-1)), ">="})
+			p.bx.tighten(cons{v, ">="})
+			p.bx.tighten(cons{linConst(1).add(v.scale(-1)), ">="})
 			p.env[fk] = v
 		} else if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
 			lv := p.opaque()
-			addFact(p.bx, &p.facts, cons{lv, ">="})
+			p.bx.tighten(cons{lv, ">="})
 			p.env["len("+fk+")"] = lv
 		}
 	}

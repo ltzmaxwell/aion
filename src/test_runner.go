@@ -7,9 +7,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+)
+
+var (
+	testJobsFlag    int
+	testReleaseFlag bool
 )
 
 var rePkgDecl = regexp.MustCompile(`(?m)^(\s*package\s+)([A-Za-z_][A-Za-z0-9_]*)`)
@@ -90,6 +97,193 @@ func discoverTestGroups(targets []string) ([][]string, error) {
 	return groups, nil
 }
 
+type testGroupResult struct {
+	dispDir  string
+	diag     *Diagnostic
+	errMsg   string
+	stdout   string
+	stderr   string
+	hasLeak  bool
+	failed   bool
+	skipped  bool
+	numTests int
+	elapsed  time.Duration
+}
+
+func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, verbose bool) testGroupResult {
+	origDir := filepath.Dir(testFiles[0])
+	dispDir := origDir
+	if cwd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(cwd, origDir); err == nil {
+			dispDir = rel
+		}
+	}
+	res := testGroupResult{dispDir: dispDir}
+
+	// Parse test files to discover test functions and package mode (main vs white-box pkg).
+	var testFns []string
+	isWhiteBox := false
+	for _, tf := range testFiles {
+		raw, err := os.ReadFile(tf)
+		if err != nil {
+			res.failed = true
+			res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+			return res
+		}
+		f, d := parseFile(tf, string(raw))
+		if d != nil {
+			res.failed = true
+			res.diag = d
+			return res
+		}
+		if f.Package != "main" {
+			isWhiteBox = true
+		}
+		for _, fn := range f.Funcs {
+			if fn.Recv == nil && len(fn.Params) == 0 && (strings.HasPrefix(fn.Name, "test_") || strings.HasPrefix(fn.Name, "Test")) {
+				testFns = append(testFns, fn.Name)
+			}
+		}
+	}
+	if len(testFns) == 0 {
+		res.skipped = true
+		return res
+	}
+	sort.Strings(testFns)
+
+	// Stage a synthetic package `main` directory containing the package (if white-box),
+	// the test files, and a generated test harness `main()`.
+	tmpParent, err := os.MkdirTemp("", "aion_test_*")
+	if err != nil {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		return res
+	}
+	defer os.RemoveAll(tmpParent)
+
+	stageDir := filepath.Join(tmpParent, "main")
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		return res
+	}
+
+	if isWhiteBox {
+		pkgFiles, _ := filepath.Glob(filepath.Join(origDir, "*.ao"))
+		for _, pf := range pkgFiles {
+			if strings.HasSuffix(filepath.Base(pf), "_test.ao") {
+				continue
+			}
+			raw, err := os.ReadFile(pf)
+			if err != nil {
+				continue
+			}
+			rewritten := rewriteTestSource(string(raw), origDir)
+			_ = os.WriteFile(filepath.Join(stageDir, filepath.Base(pf)), []byte(rewritten), 0o644)
+		}
+	}
+	for _, tf := range testFiles {
+		raw, err := os.ReadFile(tf)
+		if err != nil {
+			continue
+		}
+		rewritten := rewriteTestSource(string(raw), origDir)
+		// Avoid suffixing `_test.ao` so loadPackage includes it!
+		dstName := strings.TrimSuffix(filepath.Base(tf), "_test.ao") + "_tests.ao"
+		_ = os.WriteFile(filepath.Join(stageDir, dstName), []byte(rewritten), 0o644)
+	}
+
+	var harness bytes.Buffer
+	harness.WriteString("package main\n\nfunc main() {\n")
+	for _, fn := range testFns {
+		fmt.Fprintf(&harness, "    %s()\n", fn)
+		if verbose {
+			fmt.Fprintf(&harness, "    print_str(\"--- PASS: %s\\n\")\n", fn)
+		}
+	}
+	harness.WriteString("}\n")
+	_ = os.WriteFile(filepath.Join(stageDir, "zz_test_harness.ao"), harness.Bytes(), 0o644)
+
+	// Auto-resolve & prove dependencies (reusing aion.mod cache or shared test-run cert cache).
+	cacheDir := sharedCertCache
+	if mod, ok := findAionMod(origDir); ok {
+		cacheDir = filepath.Join(mod.Root, ".aion", "certs")
+	}
+	t0 := time.Now()
+	allCerts, cleanCerts, dd, err := autoProveDepsWithCache(stageDir, depCerts, cacheDir)
+	defer cleanCerts()
+	if err != nil {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		return res
+	}
+	if dd != nil {
+		res.failed = true
+		res.diag = dd
+		return res
+	}
+
+	u, ld, err := loadUnit(stageDir, allCerts)
+	if err != nil || ld != nil {
+		res.failed = true
+		if ld != nil {
+			res.diag = ld
+		} else {
+			res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		}
+		return res
+	}
+	// Normalize synthetic staging paths back to origDir so trace lines point to real
+	// source directories and generated C is deterministic for content-addressed caching.
+	u.File.Path = origDir
+	for _, fn := range u.File.Funcs {
+		if strings.HasPrefix(fn.File, stageDir) {
+			fn.File = origDir + strings.TrimPrefix(fn.File, stageDir)
+		}
+	}
+	if cd := checkFile(u.File); cd != nil {
+		res.failed = true
+		res.diag = cd
+		return res
+	}
+	if _, pd := proveFile(u.File); pd != nil {
+		res.failed = true
+		res.diag = pd
+		return res
+	}
+
+	testBin := filepath.Join(tmpParent, "test_bin")
+	if runtime.GOOS == "windows" {
+		testBin += ".exe"
+	}
+	if err := buildNative(u.File, testBin, cSources); err != nil {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		return res
+	}
+
+	cmd := exec.Command(testBin)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	runErr := cmd.Run()
+	res.elapsed = time.Since(t0)
+	res.stdout = outBuf.String()
+	res.stderr = errBuf.String()
+	res.hasLeak = strings.Contains(strings.ToLower(res.stderr), "leak")
+	if runErr != nil || res.hasLeak {
+		res.failed = true
+		if res.hasLeak {
+			res.errMsg = fmt.Sprintf("FAIL\t%s\t(Perceus RC leak detected)\n", dispDir)
+		} else {
+			res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, runErr)
+		}
+		return res
+	}
+	res.numTests = len(testFns)
+	return res
+}
+
 func runTests(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool) int {
 	if len(targets) == 0 {
 		targets = []string{"./..."}
@@ -104,185 +298,84 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 		return 1
 	}
 
+	// Default to fast -O0 compilation in `aionc test` unless `--release` was requested.
+	prevDev := devBuildFlag
+	if !testReleaseFlag {
+		devBuildFlag = true
+	}
+	defer func() { devBuildFlag = prevDev }()
+
+	workers := testJobsFlag
+	if workers <= 0 {
+		workers = runtime.NumCPU()
+		if workers > 8 {
+			workers = 8
+		}
+		if workers < 1 {
+			workers = 1
+		}
+	}
+	if workers > len(groups) {
+		workers = len(groups)
+	}
+
+	sharedCertCache := ""
+	if len(groups) > 1 {
+		if sc, serr := os.MkdirTemp("", "aion_test_certs_*"); serr == nil {
+			sharedCertCache = sc
+			defer os.RemoveAll(sc)
+		}
+	}
+
+	results := make([]testGroupResult, len(groups))
+	if workers == 1 {
+		for i, tf := range groups {
+			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, verbose)
+		}
+	} else {
+		jobs := make(chan int, len(groups))
+		for i := range groups {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, verbose)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
 	failedGroups := 0
 	totalTests := 0
-
-	for _, testFiles := range groups {
-		origDir := filepath.Dir(testFiles[0])
-		dispDir := origDir
-		if cwd, err := os.Getwd(); err == nil {
-			if rel, err := filepath.Rel(cwd, origDir); err == nil {
-				dispDir = rel
-			}
-		}
-
-		// Parse test files to discover test functions and package mode (main vs white-box pkg).
-		var testFns []string
-		isWhiteBox := false
-		for _, tf := range testFiles {
-			raw, err := os.ReadFile(tf)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, err)
-				failedGroups++
-				continue
-			}
-			f, d := parseFile(tf, string(raw))
-			if d != nil {
-				printDiagnostic(*d, asJSON)
-				failedGroups++
-				testFns = nil
-				break
-			}
-			if f.Package != "main" {
-				isWhiteBox = true
-			}
-			for _, fn := range f.Funcs {
-				if fn.Recv == nil && len(fn.Params) == 0 && (strings.HasPrefix(fn.Name, "test_") || strings.HasPrefix(fn.Name, "Test")) {
-					testFns = append(testFns, fn.Name)
-				}
-			}
-		}
-		if len(testFns) == 0 {
+	for _, r := range results {
+		if r.skipped {
 			continue
 		}
-		sort.Strings(testFns)
-
-		// Stage a synthetic package `main` directory containing the package (if white-box),
-		// the test files, and a generated test harness `main()`.
-		tmpParent, err := os.MkdirTemp("", "aion_test_*")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, err)
-			failedGroups++
-			continue
+		if verbose && len(r.stdout) > 0 {
+			fmt.Print(r.stdout)
 		}
-		stageDir := filepath.Join(tmpParent, "main")
-		if err := os.MkdirAll(stageDir, 0o755); err != nil {
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-
-		if isWhiteBox {
-			pkgFiles, _ := filepath.Glob(filepath.Join(origDir, "*.ao"))
-			for _, pf := range pkgFiles {
-				if strings.HasSuffix(filepath.Base(pf), "_test.ao") {
-					continue
-				}
-				raw, err := os.ReadFile(pf)
-				if err != nil {
-					continue
-				}
-				rewritten := rewriteTestSource(string(raw), origDir)
-				_ = os.WriteFile(filepath.Join(stageDir, filepath.Base(pf)), []byte(rewritten), 0o644)
-			}
-		}
-		for _, tf := range testFiles {
-			raw, err := os.ReadFile(tf)
-			if err != nil {
-				continue
-			}
-			rewritten := rewriteTestSource(string(raw), origDir)
-			// Avoid suffixing `_test.ao` so loadPackage includes it!
-			dstName := strings.TrimSuffix(filepath.Base(tf), "_test.ao") + "_tests.ao"
-			_ = os.WriteFile(filepath.Join(stageDir, dstName), []byte(rewritten), 0o644)
-		}
-
-		var harness bytes.Buffer
-		harness.WriteString("package main\n\nfunc main() {\n")
-		for _, fn := range testFns {
-			fmt.Fprintf(&harness, "    %s()\n", fn)
-			if verbose {
-				fmt.Fprintf(&harness, "    print_str(\"--- PASS: %s\\n\")\n", fn)
-			}
-		}
-		harness.WriteString("}\n")
-		_ = os.WriteFile(filepath.Join(stageDir, "zz_test_harness.ao"), harness.Bytes(), 0o644)
-
-		// Auto-resolve & prove dependencies (reusing aion.mod cache if present).
-		cacheDir := ""
-		if mod, ok := findAionMod(origDir); ok {
-			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
-		}
-		t0 := time.Now()
-		allCerts, cleanCerts, dd, err := autoProveDepsWithCache(stageDir, depCerts, cacheDir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, err)
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-		if dd != nil {
-			printDiagnostic(*dd, asJSON)
-			cleanCerts()
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-
-		u, ld, err := loadUnit(stageDir, allCerts)
-		if err != nil || ld != nil {
-			if ld != nil {
-				printDiagnostic(*ld, asJSON)
+		if r.failed {
+			if r.diag != nil {
+				printDiagnostic(*r.diag, asJSON)
 			} else {
-				fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, err)
-			}
-			cleanCerts()
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-		if cd := checkFile(u.File); cd != nil {
-			printDiagnostic(*cd, asJSON)
-			cleanCerts()
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-		if _, pd := proveFile(u.File); pd != nil {
-			printDiagnostic(*pd, asJSON)
-			cleanCerts()
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-
-		testBin := filepath.Join(tmpParent, "test_bin")
-		if err := buildNative(u.File, testBin, cSources); err != nil {
-			fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, err)
-			cleanCerts()
-			_ = os.RemoveAll(tmpParent)
-			failedGroups++
-			continue
-		}
-
-		cmd := exec.Command(testBin)
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		runErr := cmd.Run()
-		elapsed := time.Since(t0)
-
-		cleanCerts()
-		_ = os.RemoveAll(tmpParent)
-
-		hasLeak := strings.Contains(strings.ToLower(errBuf.String()), "leak")
-		if verbose && outBuf.Len() > 0 {
-			fmt.Print(outBuf.String())
-		}
-		if runErr != nil || hasLeak {
-			if errBuf.Len() > 0 {
-				fmt.Fprint(os.Stderr, errBuf.String())
-			}
-			if hasLeak {
-				fmt.Fprintf(os.Stderr, "FAIL\t%s\t(Perceus RC leak detected)\n", dispDir)
-			} else {
-				fmt.Fprintf(os.Stderr, "FAIL\t%s\t%v\n", dispDir, runErr)
+				if len(r.stderr) > 0 {
+					fmt.Fprint(os.Stderr, r.stderr)
+				}
+				if r.errMsg != "" {
+					fmt.Fprint(os.Stderr, r.errMsg)
+				}
 			}
 			failedGroups++
 			continue
 		}
-		totalTests += len(testFns)
-		fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", dispDir, elapsed.Seconds(), len(testFns))
+		totalTests += r.numTests
+		fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
 	}
 
 	if failedGroups > 0 {
