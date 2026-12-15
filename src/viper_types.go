@@ -418,6 +418,23 @@ func (g *vipergen) ensureMakeSeqHelper(elemType TypeRef) string {
 	return "__aion_make_seq_" + tag
 }
 
+// ensureSeqSetHelper emits a direct 3-axiom functional sequence update helper
+// (`__aion_seq_set_<T>`) instead of Viper's built-in `s[i := v]` syntax, which
+// Silicon desugars through `Seq_take`/`Seq_drop`/`Seq_append` axioms that explode
+// in Z3 E-matching (depth > 80 / OOM on Linux Z3 4.8–5.5) under sequential updates.
+func (g *vipergen) ensureSeqSetHelper(sliceTy TypeRef) string {
+	vt := g.viperType(sliceTy)
+	vElem := "Int"
+	if strings.HasPrefix(vt, "Seq[") && strings.HasSuffix(vt, "]") {
+		vElem = vt[4 : len(vt)-1]
+	}
+	tag := viperTypeTag(vElem)
+	if _, ok := g.needSeqSet[tag]; !ok {
+		g.needSeqSet[tag] = vElem
+	}
+	return "__aion_seq_set_" + tag
+}
+
 func (g *vipergen) ensureMapDelHelper(kTy, vTy TypeRef) string {
 	vk := g.viperType(kTy)
 	vv := g.viperType(vTy)
@@ -664,5 +681,24 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 			fmt.Fprintf(buf, "  ensures forall _i: Int, _j: Int :: { result[_i], result[_j] } 0 <= _i && _i < _j && _j < |result| ==> strLt(result[_i], result[_j])\n")
 		}
 		buf.WriteString("\n")
+	}
+}
+
+func (g *vipergen) emitSeqSetHelpers(buf *bytes.Buffer) {
+	if len(g.needSeqSet) == 0 {
+		return
+	}
+	setTags := make([]string, 0, len(g.needSeqSet))
+	for k := range g.needSeqSet {
+		setTags = append(setTags, k)
+	}
+	sort.Strings(setTags)
+	for _, tag := range setTags {
+		vElem := g.needSeqSet[tag]
+		fmt.Fprintf(buf, "function __aion_seq_set_%s(s: Seq[%s], idx: Int, val: %s): Seq[%s]\n", tag, vElem, vElem, vElem)
+		fmt.Fprintf(buf, "  requires 0 <= idx && idx < |s|\n")
+		fmt.Fprintf(buf, "  ensures |result| == |s|\n")
+		fmt.Fprintf(buf, "  ensures result[idx] == val\n")
+		fmt.Fprintf(buf, "  ensures forall _k: Int :: { result[_k] } 0 <= _k && _k < |s| && _k != idx ==> result[_k] == s[_k]\n\n")
 	}
 }

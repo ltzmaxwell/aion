@@ -35,9 +35,10 @@ type ViperConfig struct {
 	Warm          bool
 	Local         bool
 	UseDaemon     bool // persistent local ViperServer daemon (sub-second, zero-Docker)
-	ForceDocker   bool // --viper-docker: force Docker even when native local stack is ready
-	NoSandbox     bool // --viper-no-sandbox: disable OS confinement around local solver
-	AutoFold      bool
+	ForceDocker        bool // --viper-docker: force Docker even when native local stack is ready
+	NoSandbox          bool // --viper-no-sandbox: disable OS confinement around local solver
+	WantCounterexample bool // internal: enabled on-demand only for failing Silicon counterexample pass
+	AutoFold           bool
 	Incremental   bool
 	Isolate       bool
 	Profile       bool
@@ -554,10 +555,13 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 
 		// 1b. Single-shot native JVM inside Aion OS confinement (no network, no workspace write, pgid cleanup)
 		mainClass := "viper.silicon.SiliconRunner"
-		args := []string{"-Xss128m", "-cp", nativeJar, mainClass, "--exhaleMode", "1", "--counterexample", "variables"}
+		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--numberOfParallelVerifiers", "2", "--exhaleMode", "1", "--proverArgs", "memory_max_size=2000"}
+		if cfg.WantCounterexample {
+			args = append(args, "--counterexample", "variables")
+		}
 		if backend == "carbon" {
 			mainClass = "viper.carbon.Carbon"
-			args = []string{"-Xss128m", "-cp", nativeJar, mainClass}
+			args = []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass}
 		}
 		if z3 != "" {
 			args = append(args, "--z3Exe", z3)
@@ -644,7 +648,11 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 			if out, err := cpCmd.CombinedOutput(); err != nil {
 				return "", "", 1, fmt.Errorf("docker cp failed: %v (%s)", err, strings.TrimSpace(string(out)))
 			}
-			inner := fmt.Sprintf("java -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --exhaleMode 1 --counterexample variables /tmp/%s", vprBase)
+			cexFlag := ""
+			if cfg.WantCounterexample {
+				cexFlag = " --counterexample variables"
+			}
+			inner := fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 2 --exhaleMode 1 --proverArgs memory_max_size=2000%s /tmp/%s", cexFlag, vprBase)
 			ec := exec.Command(dockerBin, "exec", warmViperContainerName, "sh", "-c", inner)
 			ec.Env = gnoproveEnv()
 			var out, errB bytes.Buffer
@@ -675,9 +683,13 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	runArgs := []string{"run", "--rm", "-v", vprDir + ":/work:ro"}
 	var inner string
 	if backend == "carbon" {
-		inner = fmt.Sprintf("java -Xss128m -cp /viper/backends/viperserver.jar:/gobra/gobra.jar viper.carbon.Carbon --z3Exe /usr/bin/z3 --boogieExe /boogie/Boogie /work/%s", vprBase)
+		inner = fmt.Sprintf("java -Xmx2g -Xss128m -cp /viper/backends/viperserver.jar:/gobra/gobra.jar viper.carbon.Carbon --z3Exe /usr/bin/z3 --boogieExe /boogie/Boogie /work/%s", vprBase)
 	} else {
-		inner = fmt.Sprintf("java -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --exhaleMode 1 --counterexample variables /work/%s", vprBase)
+		cexFlag := ""
+		if cfg.WantCounterexample {
+			cexFlag = " --counterexample variables"
+		}
+		inner = fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 2 --exhaleMode 1 --proverArgs memory_max_size=2000%s /work/%s", cexFlag, vprBase)
 	}
 	runArgs = append(runArgs, "--entrypoint", "sh", img, "-c", inner)
 	cmd := exec.Command(dockerBin, runArgs...)
@@ -1120,6 +1132,22 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		info.Verdict = "failed"
 		comb := strings.TrimSpace(stdout + "\n" + stderr)
 		mapped := sm.ParseSiliconCarbonErrors(comb, f.Path)
+		// On-demand counterexample pass: primary verification runs without `--counterexample=variables`
+		// so Z3 4.13/4.16 never OOMs constructing models for valid recursive `Seq` proofs.
+		// When a genuine verification failure occurs without counterexample info, do a targeted
+		// counterexample pass to attach concrete variable assignments.
+		if runErr == nil && backend == "silicon" && !cfg.WantCounterexample &&
+			len(mapped) > 0 && len(mapped[0].Counterexample) == 0 &&
+			!strings.Contains(comb, "out of memory") && !strings.Contains(comb, "prover crashed") {
+			cexCfg := cfg
+			cexCfg.WantCounterexample = true
+			if cOut, cErr, cCode, cRunErr := viperExecFn(vprPath, backend, cexCfg); cRunErr == nil && !viperBackendSucceeded(cOut, cErr, cCode) {
+				cComb := strings.TrimSpace(cOut + "\n" + cErr)
+				if cMapped := sm.ParseSiliconCarbonErrors(cComb, f.Path); len(cMapped) > 0 && len(cMapped[0].Counterexample) > 0 {
+					mapped = cMapped
+				}
+			}
+		}
 		info.Diagnostics = mapped
 		if cfg.SarifOut != "" {
 			_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(mapped, f.Path), 0o644)
@@ -1163,7 +1191,9 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		if len(probeToFn) > 0 {
 			probePath := filepath.Join(tmpDir, "vacuity.vpr")
 			if err := os.WriteFile(probePath, []byte(probeSrc), 0o644); err == nil {
-				pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, cfg)
+				vacCfg := cfg
+				vacCfg.WantCounterexample = false
+				pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, vacCfg)
 				if pRunErr == nil || pCode != 127 {
 					pComb := pOut + "\n" + pErr
 					var vacuousFns []string

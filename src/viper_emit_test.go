@@ -105,7 +105,8 @@ func test_cow_and_with_mut(mut accts []Account, mut m Map[str, i64], k str) i64
 		"ensures (k in domain(m_out))",
 		"copy_s := (copy_s ++ Seq(T_Account_mk(10)))",
 		"var v_acc: T_Account",
-		"accts := accts[__widx_",
+		"function __aion_seq_set_T_Account(",
+		"accts := __aion_seq_set_T_Account(accts, __widx_",
 		"m := (m[k := 42])",
 	}
 	for _, w := range wants {

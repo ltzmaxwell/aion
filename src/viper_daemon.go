@@ -53,7 +53,7 @@ func isViperDaemonHealthy(st *viperDaemonState) bool {
 	if st == nil || st.Port <= 0 {
 		return false
 	}
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.Port), 350*time.Millisecond)
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", st.Port), 1500*time.Millisecond)
 	if err != nil {
 		return false
 	}
@@ -106,6 +106,7 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	}
 
 	javaArgs := []string{
+		"-Xmx2g",
 		"-Xss128m",
 		"-Djava.net.preferIPv4Stack=true",
 		"-cp", jarPath,
@@ -232,16 +233,19 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	defer os.Remove(stagedPath)
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", st.Port)
-	return queryViperServerHTTP(baseURL, stagedPath, backend, st.Z3Path)
+	return queryViperServerHTTPWithCex(baseURL, stagedPath, backend, st.Z3Path, cfg.WantCounterexample)
 }
 
 // queryViperServerHTTP executes one verification job against ViperServer 3.x HTTP API
-// (`POST /verify` -> `GET /verify/<id>`) and translates the JSON event stream into standard
-// Silicon/Carbon diagnostic output + exit code so our existing `ViperSourceMap` parser handles it identically!
+// (`POST /verify` -> `GET /verify/<id>`) with counterexample extraction enabled.
 // viperDaemonHTTPClient is an optional test seam; nil uses a fresh 120s HTTP client.
 var viperDaemonHTTPClient *http.Client
 
 func queryViperServerHTTP(baseURL, vprPath, backend, z3Path string) (string, string, int, error) {
+	return queryViperServerHTTPWithCex(baseURL, vprPath, backend, z3Path, true)
+}
+
+func queryViperServerHTTPWithCex(baseURL, vprPath, backend, z3Path string, withCex bool) (string, string, int, error) {
 	if backend == "" {
 		backend = "silicon"
 	}
@@ -251,7 +255,10 @@ func queryViperServerHTTP(baseURL, vprPath, backend, z3Path string) (string, str
 		argParts = append(argParts, "--z3Exe="+z3Path)
 	}
 	if backend == "silicon" {
-		argParts = append(argParts, "--numberOfParallelVerifiers=2", "--exhaleMode=1", "--counterexample=variables")
+		argParts = append(argParts, "--numberOfParallelVerifiers=2", "--exhaleMode=1", "--proverArgs=memory_max_size=2000")
+		if withCex {
+			argParts = append(argParts, "--counterexample=variables")
+		}
 	}
 	argParts = append(argParts, vprPath)
 

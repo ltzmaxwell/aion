@@ -294,3 +294,30 @@ func main() i64 { return 0 }
 		}
 	}
 }
+
+func TestViperShiftedQuantifierMatchingLoopElimination(t *testing.T) {
+	exPath := filepath.Join("..", "examples", "41_ghost_lemmas.ao")
+	u, d, err := loadUnit(exPath, nil)
+	if err != nil || d != nil {
+		t.Fatalf("loadUnit: err=%v diag=%+v", err, d)
+	}
+	if cd := checkFile(u.File); cd != nil {
+		t.Fatalf("checkFile: %+v", cd)
+	}
+	emitted, err := emitViperWithSourceMap(u.File, ViperEmitOptions{CheckOverflow: true, AutoFold: true, ForVerify: true})
+	if err != nil {
+		t.Fatalf("emitViper: %v", err)
+	}
+	// Shifted sortedness quantifiers must emit loop-free two-binder triggers `{ xs[a], xs[__adj_a] }`
+	// instead of self-looping `{ xs[a] }` alongside `xs[a + 1]`.
+	if !strings.Contains(emitted.Source, "{ xs[a], xs[__adj_a] }") || !strings.Contains(emitted.Source, "{ xs_out[a], xs_out[__adj_a] }") {
+		t.Fatalf("expected loop-free two-binder trigger in emitted Viper:\n%s", emitted.Source)
+	}
+	if strings.Contains(emitted.Source, "{ xs[a] }") || strings.Contains(emitted.Source, "{ xs_out[a] }") {
+		t.Fatalf("found self-looping single trigger `{ xs[a] }` in shifted quantifier:\n%s", emitted.Source)
+	}
+	// Unshifted equality quantifiers (lemma_sum_update) must preserve `{ b[k], a[k] }`.
+	if !strings.Contains(emitted.Source, "{ b[k], a[k] }") {
+		t.Fatalf("expected unshifted `{ b[k], a[k] }` trigger preserved:\n%s", emitted.Source)
+	}
+}
