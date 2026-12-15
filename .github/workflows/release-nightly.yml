@@ -50,7 +50,7 @@ jobs:
         run: |
           COMMIT="$(git rev-parse --short=7 HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          VER="$(git describe --tags --always --dirty 2>/dev/null || echo v0.8.0-dev)"
+          VER="v0.8.0-dev"
           STAGE="/tmp/aion-stage-${{ matrix.goos }}-${{ matrix.goarch }}"
           rm -rf "$STAGE"
           mkdir -p "$STAGE/bin"
@@ -112,7 +112,7 @@ jobs:
         run: |
           $commit = (git rev-parse --short=7 HEAD).Trim()
           $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $ver = (git describe --tags --always --dirty).Trim()
+          $ver = "v0.8.0-dev"
           $stage = Join-Path $env:TEMP "aion-stage-windows-amd64"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin") | Out-Null

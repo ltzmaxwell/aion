@@ -237,6 +237,12 @@ function __aion_make_seq_Int(n: Int): Seq[Int]
   ensures |result| == n
   ensures forall _k: Int :: { result[_k] } 0 &lt;= _k &amp;&amp; _k &lt; n ==&gt; result[_k] == 0
 
+function __aion_seq_set_Int(s: Seq[Int], idx: Int, val: Int): Seq[Int]
+  requires 0 &lt;= idx &amp;&amp; idx &lt; |s|
+  ensures |result| == |s|
+  ensures result[idx] == val
+  ensures forall _k: Int :: { result[_k] } 0 &lt;= _k &amp;&amp; _k &lt; |s| &amp;&amp; _k != idx ==&gt; result[_k] == s[_k]
+
 // === Pure Function Summaries Callable in Specifications ===
 function pfn_count_val(xs: Seq[Int], hi: Int, target: Int): Int
   requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|xs|))))
@@ -268,7 +274,11 @@ method fn_lemma_sum_update(a: Seq[Int], b: Seq[Int], idx: Int, hi: Int)
   ensures ((((hi) &lt;= (idx))) ==&gt; (((pfn_seq_sum(b, hi)) == (pfn_seq_sum(a, hi)))))
   ensures ((((hi) &gt; (idx))) ==&gt; (((pfn_seq_sum(b, hi)) == (((((pfn_seq_sum(a, hi)) + (b[idx]))) - (a[idx]))))))
 {
+  var __fndec_1: Int
+  __fndec_1 := hi
+  assert __fndec_1 &gt;= 0 // termination_measure
   if (((hi) &gt; (0))) {
+    assert ((((hi) - (1)))) &gt;= 0 &amp;&amp; ((((hi) - (1)))) &lt; __fndec_1 // termination_decreases
     fn_lemma_sum_update(a, b, idx, ((hi) - (1)))
   }
 }
@@ -286,7 +296,11 @@ method fn_lemma_swap_preserves_count(a: Seq[Int], b: Seq[Int], p: Int, q: Int, h
   ensures ((((hi) &gt; (q))) ==&gt; (((pfn_count_val(b, hi, target)) == (pfn_count_val(a, hi, target)))))
   ensures ((((((hi) &gt; (p))) &amp;&amp; (((hi) &lt;= (q))))) ==&gt; (((pfn_count_val(b, hi, target)) == (((((pfn_count_val(a, hi, target)) + (((((a[q]) == (target))) ? (1) : (0))))) - (((((a[p]) == (target))) ? (1) : (0))))))))
 {
+  var __fndec_1: Int
+  __fndec_1 := hi
+  assert __fndec_1 &gt;= 0 // termination_measure
   if (((hi) &gt; (0))) {
+    assert ((((hi) - (1)))) &gt;= 0 &amp;&amp; ((((hi) - (1)))) &lt; __fndec_1 // termination_decreases
     fn_lemma_swap_preserves_count(a, b, p, q, ((hi) - (1)), target)
   }
 }
@@ -319,20 +333,22 @@ method fn_transfer_conserves_supply(accts_in: Seq[Int], from: Int, to: Int, amt:
   assert 0 &lt;= from &amp;&amp; from &lt; |accts| // bounds
   assert inI64(((accts[from]) - (amt))) // overflow
   assert 0 &lt;= from &amp;&amp; from &lt; |accts| // bounds
-  accts := accts[from := ((accts[from]) - (amt))]
+  accts := __aion_seq_set_Int(accts, from, ((accts[from]) - (amt)))
   var after_debit: Seq[Int]
   after_debit := accts
   fn_lemma_sum_update(before, after_debit, from, |accts|)
   assert 0 &lt;= to &amp;&amp; to &lt; |accts| // bounds
   assert inI64(((accts[to]) + (amt))) // overflow
   assert 0 &lt;= to &amp;&amp; to &lt; |accts| // bounds
-  accts := accts[to := ((accts[to]) + (amt))]
+  accts := __aion_seq_set_Int(accts, to, ((accts[to]) + (amt)))
   fn_lemma_sum_update(after_debit, accts, to, |accts|)
   assert ((pfn_seq_sum(accts, |accts|)) == (pfn_seq_sum(before, |before|)))
   res0 := amt
   goto __ret_end
   label __ret_end
   accts_out := accts
+  assert inI64((accts_in[from]) - (amt)) // ensures_overflow
+  assert inI64((accts_in[to]) + (amt)) // ensures_overflow
 }
 
 method fn_swap_two_proven(xs_in: Seq[Int], p: Int, q: Int, target: Int) returns (res0: Int, xs_out: Seq[Int])
@@ -359,9 +375,9 @@ method fn_swap_two_proven(xs_in: Seq[Int], p: Int, q: Int, target: Int) returns 
   tmp := xs[p]
   assert 0 &lt;= q &amp;&amp; q &lt; |xs| // bounds
   assert 0 &lt;= p &amp;&amp; p &lt; |xs| // bounds
-  xs := xs[p := xs[q]]
+  xs := __aion_seq_set_Int(xs, p, xs[q])
   assert 0 &lt;= q &amp;&amp; q &lt; |xs| // bounds
-  xs := xs[q := tmp]
+  xs := __aion_seq_set_Int(xs, q, tmp)
   fn_lemma_swap_preserves_count(orig, xs, p, q, |xs|, target)
   res0 := 1
   goto __ret_end
@@ -376,7 +392,7 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
   ensures inI64(res0)
   ensures (forall __ti: Int :: { xs_out[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs_out| ==&gt; inI64(xs_out[__ti]))
   ensures ((|xs_out|) == (|xs_in|))
-  ensures (forall a: Int :: { xs_out[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (|xs_out|))))) ==&gt; (((xs_out[a]) &lt;= (xs_out[((a) + (1))]))))
+  ensures (forall a: Int, __adj_a: Int :: { xs_out[a], xs_out[__adj_a] } ((((__adj_a) == (((a) + (1))))) &amp;&amp; (((((a) &gt;= (0))) &amp;&amp; (((__adj_a) &lt; (|xs_out|)))))) ==&gt; (((xs_out[a]) &lt;= (xs_out[__adj_a]))))
   ensures ((pfn_count_val(xs_out, |xs_out|, target)) == (pfn_count_val(xs_in, |xs_in|, target)))
 {
   res0 := 0
@@ -400,7 +416,7 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
     invariant i &gt;= 0
     invariant ((((i) &gt;= (1))) &amp;&amp; (((i) &lt;= (n))))
     invariant ((|xs|) == (n))
-    invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (i))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))
+    invariant (forall a: Int, __adj_a: Int :: { xs[a], xs[__adj_a] } ((((__adj_a) == (((a) + (1))))) &amp;&amp; (((((a) &gt;= (0))) &amp;&amp; (((__adj_a) &lt; (i)))))) ==&gt; (((xs[a]) &lt;= (xs[__adj_a]))))
     invariant ((pfn_count_val(xs, n, target)) == (pfn_count_val(xs_in, n, target)))
     decreases ((n) - (i))
   {
@@ -416,8 +432,8 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
       invariant |xs| == __llen_2
       invariant ((((j) &gt;= (0))) &amp;&amp; (((j) &lt;= (i))))
       invariant ((|xs|) == (n))
-      invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (0))) &amp;&amp; (((((a) + (1))) &lt; (j))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))
-      invariant (forall a: Int :: { xs[a] } (((((a) &gt;= (j))) &amp;&amp; (((((a) + (1))) &lt;= (i))))) ==&gt; (((xs[a]) &lt;= (xs[((a) + (1))]))))
+      invariant (forall a: Int, __adj_a: Int :: { xs[a], xs[__adj_a] } ((((__adj_a) == (((a) + (1))))) &amp;&amp; (((((a) &gt;= (0))) &amp;&amp; (((__adj_a) &lt; (j)))))) ==&gt; (((xs[a]) &lt;= (xs[__adj_a]))))
+      invariant (forall a: Int, __adj_a: Int :: { xs[a], xs[__adj_a] } ((((__adj_a) == (((a) + (1))))) &amp;&amp; (((((a) &gt;= (j))) &amp;&amp; (((__adj_a) &lt;= (i)))))) ==&gt; (((xs[a]) &lt;= (xs[__adj_a]))))
       invariant ((((((j) &gt; (0))) &amp;&amp; (((j) &lt; (i))))) ==&gt; (((xs[((j) - (1))]) &lt;= (xs[((j) + (1))]))))
       invariant ((pfn_count_val(xs, n, target)) == (pfn_count_val(xs_in, n, target)))
       decreases j
@@ -437,9 +453,9 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
       assert inI64(((j) - (1))) // overflow
       assert 0 &lt;= j &amp;&amp; j &lt; |xs| // bounds
       assert 0 &lt;= ((j) - (1)) &amp;&amp; ((j) - (1)) &lt; |xs| // bounds
-      xs := xs[((j) - (1)) := xs[j]]
+      xs := __aion_seq_set_Int(xs, ((j) - (1)), xs[j])
       assert 0 &lt;= j &amp;&amp; j &lt; |xs| // bounds
-      xs := xs[j := tmp]
+      xs := __aion_seq_set_Int(xs, j, tmp)
       fn_lemma_swap_preserves_count(before_swap, xs, ((j) - (1)), j, n, target)
       assert inI64(((j) - (1))) // overflow
       j := ((j) - (1))
@@ -462,11 +478,11 @@ method fn_main() returns (res0: Int)
   var accts: Seq[Int]
   accts := __aion_make_seq_Int(3)
   assert 0 &lt;= 0 &amp;&amp; 0 &lt; |accts| // bounds
-  accts := accts[0 := 500]
+  accts := __aion_seq_set_Int(accts, 0, 500)
   assert 0 &lt;= 1 &amp;&amp; 1 &lt; |accts| // bounds
-  accts := accts[1 := 300]
+  accts := __aion_seq_set_Int(accts, 1, 300)
   assert 0 &lt;= 2 &amp;&amp; 2 &lt; |accts| // bounds
-  accts := accts[2 := 200]
+  accts := __aion_seq_set_Int(accts, 2, 200)
   var __r_1: Int
   var __mout_2: Seq[Int]
   __r_1, __mout_2 := fn_transfer_conserves_supply(accts, 0, 2, 125)
@@ -475,15 +491,15 @@ method fn_main() returns (res0: Int)
   var nums: Seq[Int]
   nums := __aion_make_seq_Int(5)
   assert 0 &lt;= 0 &amp;&amp; 0 &lt; |nums| // bounds
-  nums := nums[0 := 42]
+  nums := __aion_seq_set_Int(nums, 0, 42)
   assert 0 &lt;= 1 &amp;&amp; 1 &lt; |nums| // bounds
-  nums := nums[1 := 7]
+  nums := __aion_seq_set_Int(nums, 1, 7)
   assert 0 &lt;= 2 &amp;&amp; 2 &lt; |nums| // bounds
-  nums := nums[2 := 19]
+  nums := __aion_seq_set_Int(nums, 2, 19)
   assert 0 &lt;= 3 &amp;&amp; 3 &lt; |nums| // bounds
-  nums := nums[3 := 7]
+  nums := __aion_seq_set_Int(nums, 3, 7)
   assert 0 &lt;= 4 &amp;&amp; 4 &lt; |nums| // bounds
-  nums := nums[4 := 3]
+  nums := __aion_seq_set_Int(nums, 4, 3)
   var __r_3: Int
   var __mout_4: Seq[Int]
   __r_3, __mout_4 := fn_insertion_sort_proven(nums, 7)
@@ -533,6 +549,38 @@ method fn_main() returns (res0: Int)
   res0 := 0
   goto __ret_end
   label __ret_end
+}
+
+method __term_check_count_val(xs: Seq[Int], hi: Int, target: Int)
+  requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|xs|))))
+{
+  var __dec_entry: Int
+  __dec_entry := hi
+  assert __dec_entry &gt;= 0 // termination_measure
+  if (((hi) == (0))) {
+    goto __term_end
+  }
+  if (((xs[((hi) - (1))]) == (target))) {
+    assert ((((hi) - (1)))) &gt;= 0 &amp;&amp; ((((hi) - (1)))) &lt; __dec_entry // termination_decreases
+    goto __term_end
+  }
+  assert ((((hi) - (1)))) &gt;= 0 &amp;&amp; ((((hi) - (1)))) &lt; __dec_entry // termination_decreases
+  goto __term_end
+  label __term_end
+}
+
+method __term_check_seq_sum(xs: Seq[Int], hi: Int)
+  requires ((((hi) &gt;= (0))) &amp;&amp; (((hi) &lt;= (|xs|))))
+{
+  var __dec_entry: Int
+  __dec_entry := hi
+  assert __dec_entry &gt;= 0 // termination_measure
+  if (((hi) == (0))) {
+    goto __term_end
+  }
+  assert ((((hi) - (1)))) &gt;= 0 &amp;&amp; ((((hi) - (1)))) &lt; __dec_entry // termination_decreases
+  goto __term_end
+  label __term_end
 }</pre></div>
 
   <div class="pager">

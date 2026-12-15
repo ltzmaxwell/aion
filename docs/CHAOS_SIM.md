@@ -33,34 +33,28 @@ flowchart TD
 
 ## 3. Run It & Read the Output
 
-### Test 1: Stress-Test a Healthy 4-Validator BFT2 Blockchain (~4 seconds)
+### Run the Built-In Simulator Tests in This Repo (~7 seconds)
 ```bash
-./bin/aionc sim --seeds 1..200 --drop-bps 1500 --delay-ms 5..40 --partition --crash-wal apps/tm2-sim/main.ao
+go test -C src -count=1 -v -run TestSim .
 ```
-**What just happened:**
-* Spun up **4 concurrent Ed25519 validators** talking over simulated TCP with Merkle AVL state roots and checksummed WAL files.
-* Ran **200 independent chaos worlds** in ~4 seconds with **15% packet drops**, **5–40 ms latency jitter**, **network partitions**, and **torn-tail WAL disk crashes**.
-* **Output:** `aionc sim PASS: 200/200 seeds passed in 4201 ms (0 Perceus RC leaks)` — every validator survived every fault, recovered every torn WAL, and agreed on identical state hashes.
+This runs the deterministic chaos suite in [`src/sim_test.go`](../src/sim_test.go) — including virtual-clock jumps, packet drops/partitions, delta-debugging fault shrinking, exact replay verification, and 10-seed deterministic chaos on [`apps/llm-verify-sim/main.ao`](../apps/llm-verify-sim/main.ao).
 
-### Test 2: Catch a Real Consensus Bug & Auto-Shrink It (~3 seconds)
+### 4-Validator BFT2 Blockchain Target (in [`ltzmaxwell/aion.land`](https://github.com/ltzmaxwell/aion.land))
+The 4-validator Ed25519 + Merkle AVL + WAL Tendermint2 BFT2 target (`apps/tm2-sim/main.ao`) moved to the standalone [`aion.land`](https://github.com/ltzmaxwell/aion.land) repository when the blockchain stack split from the `aion` compiler repo. From an `aion.land` checkout:
+
 ```bash
-./bin/aionc sim --seeds 1..100 --drop-bps 1500 --delay-ms 5..40 --partition --shrink apps/tm2-sim/main.ao -- --inject-bug=skip-quorum
-```
-*(The `--inject-bug=skip-quorum` flag simulates a classic consensus bug: committing a block without verifying the `+2/3` Byzantine quorum. Under normal clean networks all 4 votes arrive, so normal tests miss this bug!)*
+# Stress-test 200 chaos worlds (~4 seconds)
+aionc sim --seeds 1..200 --drop-bps 1500 --delay-ms 5..40 --partition --crash-wal apps/tm2-sim/main.ao
 
-**What the output means:**
-```text
-aionc sim FAIL: 97/100 seeds failed in 2854 ms (first failing seed=1, exit=1)
-shrunk faults: 5 -> 2 (saved to /tmp/aion_sim_seed1_min_faults.json)
-replay: aionc sim --seed 1 --drop-bps 1500 --delay-ms 5..40 --partition --fault-file /tmp/aion_sim_seed1_min_faults.json apps/tm2-sim/main.ao -- --inject-bug=skip-quorum
+# Inject a quorum bug and auto-shrink to the minimal failing fault trace (~3 seconds)
+aionc sim --seeds 1..100 --drop-bps 1500 --delay-ms 5..40 --partition --shrink apps/tm2-sim/main.ao -- --inject-bug=skip-quorum
 ```
-* **Why `5 -> 2` is magic:** With 4 validators, dropping **1** vote still leaves 3/4 (valid `+2/3` quorum, bug stays hidden). Dropping **2** votes leaves only 2/4 (breaks quorum!). The shrinker automatically discovered the **exact 2 dropped packets** needed to trigger the consensus failure.
-* **1-Line Replay:** Copy-paste the printed `replay:` command on any machine to reproduce the exact same failure 100% of the time.
+*(The `--inject-bug=skip-quorum` flag simulates committing a block without verifying the `+2/3` Byzantine quorum. With 4 validators, dropping 1 vote still leaves 3/4, so the shrinker automatically discovers the exact 2 dropped packets needed to trigger the consensus failure and emits a 1-line `--fault-file` replay command.)*
 
 ---
 
 ## 4. Key Files
 * [`src/runtime_sim.go`](../src/runtime_sim.go) — C11 `SimOS` (lockstep fibers, virtual clock, `SimNet`, `SimDir` VFS, fault tracer).
 * [`src/sim.go`](../src/sim.go) — Parallel seed sweep orchestrator and delta-debugging fault shrinker.
-* [`apps/tm2-sim/main.ao`](../apps/tm2-sim/main.ao) — 4-validator Ed25519 + Merkle AVL + WAL BFT2 chaos target.
+* [`apps/llm-verify-sim/main.ao`](../apps/llm-verify-sim/main.ao) — In-repo multi-node deterministic chaos target exercised by `TestSimVerifiableLLMPipelineAndFraudProof`.
 * [`src/sim_test.go`](../src/sim_test.go) — Determinism, virtual-clock, shrinker, and replay tests.

@@ -41,7 +41,7 @@ print(f"Host: {platform.system()} {platform.machine()} · {ver}")
 print("Transport: stdio JSON-RPC 2.0 (`aionc mcp-sandbox`) · Docker: NOT required")
 
 proc = subprocess.Popen(
-    [aionc, "mcp-sandbox", "--dir-ro", safe_dir, "--max-mem-mb", "4", "--timeout-ms", "1500", "--dev"],
+    [aionc, "mcp-sandbox", "--dir-ro", safe_dir, "--max-mem-mb", "4", "--timeout-ms", "5000", "--dev"],
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,

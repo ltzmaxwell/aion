@@ -1,6 +1,6 @@
 # Showcase C: Multi-Package Custody Vault + Ed25519 Proof Supply Chain + GnoSight Bridge
 
-This showcase demonstrates Aion's end-to-end **verified supply chain**: taking a 5-package financial custody system (`ledger`, `audit`, `policy`, `vault`, `gateway`) plus the `clearing` engine from Showcase A, blocking 6 static/formal red-team attacks before execution, proving 157 obligations with zero-Docker native Viper Silicon, signing cryptographic Ed25519 proof certificates, eliding proven runtime checks (`--viper-opt`), and exporting **Radical-Honesty** `aion/cert/v1` proof bundles wire-compatible with [**GnoSight**](https://github.com/ltzmaxwell/gnosight).
+This showcase demonstrates Aion's end-to-end **verified supply chain**: taking a financial custody system (4 verified domain packages `ledger`, `audit`, `policy`, `vault` orchestrated by a `--strict-caps` `gateway`) plus the `clearing` engine from Showcase A, blocking 6 static/formal red-team attacks before execution, proving 157 obligations across those 5 domain packages (`39 + 12 + 19 + 12 + 75`) with zero-Docker native Viper Silicon, signing cryptographic Ed25519 proof certificates, eliding proven runtime checks (`--viper-opt`), and exporting **Radical-Honesty** `aion/cert/v1` proof bundles wire-compatible with [**GnoSight**](https://github.com/ltzmaxwell/gnosight).
 
 ---
 

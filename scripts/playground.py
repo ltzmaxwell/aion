@@ -446,7 +446,7 @@ HTML_PAGE = r"""<!doctype html>
 <header>
   <h1>Aion &amp; GnoVM Playground</h1>
   <div class="tabs">
-    <button class="tab active" id="tab-guide" onclick="switchTab('guide')">Learn Aion (8-Chapter Guide)</button>
+    <button class="tab active" id="tab-guide" onclick="switchTab('guide')">Learn Aion (9-Chapter Guide)</button>
     <button class="tab" id="tab-aion" onclick="switchTab('aion')">Aion Examples (40)</button>
     <button class="tab" id="tab-gnovm" onclick="switchTab('gnovm')">GnoVM Corpus (2,284)</button>
   </div>

@@ -54,12 +54,12 @@ Speedup: 1.46x (0 Perceus RC leaks verified)
 ### Inspect Any Real Package
 ```bash
 ./bin/aionc check --report-elided src/stdlib/crypto
-# -> proof_opt: bounds=129/284 overflow=177/438 divmod=26/28 invariants=0/0 (total_elided=332)
+# -> proof_opt: bounds=136/293 overflow=184/451 divmod=26/28 invariants=0/0 (total_elided=346)
 
 ./bin/aionc check --report-elided packages/nn
-# -> proof_opt: bounds=89/207 overflow=33/269 divmod=4/21 invariants=20/20 (total_elided=146)
+# -> proof_opt: bounds=99/207 overflow=33/269 divmod=5/21 invariants=20/20 (total_elided=157)
 ```
-Without editing a single line of `std/crypto`, Aion automatically proves and removes **332 runtime checks** (and **146 checks** inside `packages/nn`).
+Without editing a single line of `std/crypto`, Aion automatically proves and removes **346 runtime checks** (and **157 checks** inside `packages/nn`).
 
 ### Differential Soundness Verification
 Proof-guided check elision is verified by an automated differential tester ([`src/prover_diff_test.go`](../src/prover_diff_test.go)) that synthesizes random Aion programs (covering slices, structs, `Ref[T]`, `mut` calls, `with mut`, `region` scoping, counting loops with `invariant`, `i8`/`u8`/`u64`/`i64` arithmetic, casts, and contracts), compiles each with `-O2 -fno-inline` both with and without check elision, and asserts identical outputs and traps:
@@ -68,7 +68,7 @@ Proof-guided check elision is verified by an automated differential tester ([`sr
 
 ### Opt-In Tier-2 Viper Check Elision (`--viper-opt`)
 Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `aionc run` feeds safety assertions proven by Aion's standalone Viper IVL Tier-2 frontend (`bounds`, `overflow`, `unary_neg`, `div0`, `invariant`, `nil_ref`, and proven `ensures` postconditions + redundant `old(...)` snapshots) into `ProofElisions` via `mergeViperElisions`:
-* **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, and **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
+* **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct `invariant` parameters, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants) may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
 * **Trace-Line Linkage (`src/codegen_opt.go`):** When Tier-2 proves a function's runtime `ensures` and body checks safe, redundant per-line TLS trace writes (`aion_trace_set_line`) are also elided.
 * **Measured Elision Gain on `case-studies/clearing-engine/v2_proven_core/clearing`:**
   * Tier-1 default (`--proof-opt`): `bounds=32/32 overflow=33/36 divmod=5/8 invariants=7/7 (total_elided=77)`
