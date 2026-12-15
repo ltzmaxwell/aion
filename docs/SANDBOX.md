@@ -20,15 +20,17 @@ Aion enforces capability tickets (`OS`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, 
 
 ---
 
-## 30-Second Quick Start
+## 60-Second Quick Start (Showcase B)
 
 ```bash
-# Build ./bin/aionc
-make aionc
+# Build ./bin/aionc and drive the live stdio MCP JSON-RPC sandbox across 7 adversarial attacks (< 3s)
+make build && make showcase-sandbox
 
-# Run the 6-scenario interactive security & proof demo (~3 seconds)
+# Or run the standalone CLI 6-scenario demo:
 bash scripts/demo_sandbox.sh
 ```
+
+See [`docs/SECURITY_THREAT_MODEL.md`](SECURITY_THREAT_MODEL.md) for the full 3-layer threat model, kernel confinement matrix (macOS Seatbelt vs. Linux `seccomp-bpf` + Landlock LSM), and explicit out-of-scope boundaries.
 
 **What you’ll see in the 6 scenarios (plain English):**
 1. **Safe compute + `std/encoding/json` + `std/strings`:** Compiles and runs natively with `RESULT=AION` and `"leaks": 0`.
@@ -65,11 +67,19 @@ func main(os OS) i64 {
 
 ## Plug Into Any AI Coding Agent (Built-In MCP Server)
 
-`aionc mcp-sandbox` speaks standard stdio **Model Context Protocol (JSON-RPC 2.0)** with **zero Python/Node dependencies** and exposes two tools:
-- `aion_sandbox_run`: compiles, proves, and runs `.ao` code under the host-configured capability policy (the calling LLM cannot escalate privileges).
+`aionc mcp-sandbox` speaks standard stdio **Model Context Protocol (JSON-RPC 2.0)** with **zero Python/Node dependencies** and exposes five tools:
+- `aion_sandbox_run`: compiles (supports `--dev` for fast `-O0` interactive loops), proves, and runs `.ao` code under the host-configured capability policy (the calling LLM cannot escalate privileges).
 - `aion_check_proof`: runs typecheck + capability check + SMT proof in ~5 ms without executing, returning concrete counterexamples so the agent can self-heal.
+- `aion_sandbox_policy`: read-only policy introspection returning the active host capability allowlist, directory confinement, memory/timeout caps, and build mode.
+- `aion_viper_verify` & `aion_viper_assist`: Tier-2 native Viper Silicon/Carbon verification, AST mutation testing, and Houdini loop-invariant synthesis (see below).
 
-### Claude Code / Cursor / Antigravity (`.mcp.json`)
+### Generate a Ready-to-Paste `.mcp.json` (Claude Code / Cursor / Antigravity)
+
+```bash
+./bin/aionc mcp-sandbox --dir-ro ./workspace --max-mem-mb 64 --timeout-ms 5000 --dev --print-config
+```
+
+Or configure manually:
 
 ```json
 {
@@ -78,10 +88,10 @@ func main(os OS) i64 {
       "command": "/ABSOLUTE/PATH/TO/aion/bin/aionc",
       "args": [
         "mcp-sandbox",
-        "--allow-caps=io,dir-ro",
-        "--dir", "/ABSOLUTE/PATH/TO/SAFE_WORKSPACE",
+        "--dir-ro", "/ABSOLUTE/PATH/TO/SAFE_WORKSPACE",
         "--max-mem-mb", "64",
-        "--timeout-ms", "5000"
+        "--timeout-ms", "5000",
+        "--dev"
       ]
     }
   }

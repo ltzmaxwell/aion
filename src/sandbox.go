@@ -33,6 +33,103 @@ type SandboxPolicy struct {
 	TimeoutMs      int64
 	MaxOutputBytes int64
 	RequireProven  bool
+	DevBuild       bool
+}
+
+func (p *SandboxPolicy) clone() *SandboxPolicy {
+	if p == nil {
+		return defaultSandboxPolicy()
+	}
+	cp := *p
+	if len(p.NetAllow) > 0 {
+		cp.NetAllow = append([]string(nil), p.NetAllow...)
+	}
+	if cp.ForceDirRO {
+		cp.AllowDirRO = true
+		cp.AllowDirRW = false
+	}
+	return &cp
+}
+
+func (p *SandboxPolicy) validate() error {
+	if p == nil {
+		return fmt.Errorf("nil sandbox policy")
+	}
+	if p.ForceDirRO {
+		p.AllowDirRO = true
+		p.AllowDirRW = false
+	}
+	if (p.AllowDirRO || p.AllowDirRW) && p.DirRoot == "" {
+		return fmt.Errorf("sandbox policy grants Dir capability without --dir <root>")
+	}
+	if p.DirRoot != "" {
+		abs, err := filepath.Abs(p.DirRoot)
+		if err != nil {
+			return fmt.Errorf("invalid sandbox --dir: %v", err)
+		}
+		st, err := os.Stat(abs)
+		if err != nil {
+			return fmt.Errorf("invalid sandbox --dir %q: %v", p.DirRoot, err)
+		}
+		if !st.IsDir() {
+			return fmt.Errorf("sandbox --dir %q is not a directory", p.DirRoot)
+		}
+	}
+	return nil
+}
+
+func (p *SandboxPolicy) summaryMap() map[string]any {
+	cp := p.clone()
+	var caps []string
+	if cp.AllowIO {
+		caps = append(caps, "io")
+	}
+	if cp.AllowDirRW {
+		caps = append(caps, "dir-rw")
+	} else if cp.AllowDirRO {
+		caps = append(caps, "dir-ro")
+	}
+	if cp.AllowNetListen {
+		caps = append(caps, "net-listen")
+	} else if cp.AllowNet {
+		caps = append(caps, "net")
+	}
+	if cp.AllowClock {
+		caps = append(caps, "clock")
+	}
+	if cp.AllowRand {
+		caps = append(caps, "rand")
+	}
+	if cp.AllowSpawn {
+		caps = append(caps, "spawn")
+	}
+	if cp.AllowGPU {
+		caps = append(caps, "gpu")
+	}
+	if cp.AllowEnv {
+		caps = append(caps, "env")
+	}
+	if cp.AllowExec {
+		caps = append(caps, "exec")
+	}
+	if len(caps) == 0 {
+		caps = []string{"none"}
+	}
+	netAllow := cp.NetAllow
+	if netAllow == nil {
+		netAllow = []string{}
+	}
+	return map[string]any{
+		"allowed_caps":     caps,
+		"dir_root":         cp.DirRoot,
+		"dir_read_only":    cp.AllowDirRO && !cp.AllowDirRW,
+		"net_allow":        netAllow,
+		"max_mem_bytes":    cp.MaxMemBytes,
+		"timeout_ms":       cp.TimeoutMs,
+		"max_output_bytes": cp.MaxOutputBytes,
+		"require_proven":   cp.RequireProven,
+		"dev_build":        cp.DevBuild,
+	}
 }
 
 var activeSandboxPolicy *SandboxPolicy
@@ -345,13 +442,16 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	prevStrict := strictCapsFlag
 	prevPolicy := activeSandboxPolicy
 	prevNoCache := noCacheFlag
+	prevDevBuild := devBuildFlag
 	strictCapsFlag = true
 	activeSandboxPolicy = policy
 	noCacheFlag = true
+	devBuildFlag = policy.DevBuild
 	defer func() {
 		strictCapsFlag = prevStrict
 		activeSandboxPolicy = prevPolicy
 		noCacheFlag = prevNoCache
+		devBuildFlag = prevDevBuild
 	}()
 
 	// Auto-prove imported dependencies under the active sandbox policy (never trust
@@ -571,6 +671,9 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 		}
 	}
 	switch arg {
+	case "--dev":
+		p.DevBuild = true
+		return 0, true, nil
 	case "--require-proven":
 		p.RequireProven = true
 		return 0, true, nil
