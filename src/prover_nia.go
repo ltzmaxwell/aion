@@ -570,9 +570,13 @@ func smtExpandVar(v string) string {
 		case "mul":
 			return fmt.Sprintf("(* %s %s)", l, r)
 		case "div":
-			return fmt.Sprintf("(div %s %s)", l, r)
+			// Aion / C11 `/` truncates toward zero (NOT SMT-LIB2 Euclidean `div`).
+			return fmt.Sprintf("(ite (>= %s 0) (ite (> %s 0) (div %s %s) (- (div %s (- %s)))) (ite (> %s 0) (- (div (- %s) %s)) (div (- %s) (- %s))))",
+				l, r, l, r, l, r, r, l, r, l, r)
 		case "mod":
-			return fmt.Sprintf("(mod %s %s)", l, r)
+			// Aion / C11 `%` truncates toward zero (sign follows dividend, NOT Euclidean `mod`).
+			return fmt.Sprintf("(ite (>= %s 0) (ite (> %s 0) (mod %s %s) (mod %s (- %s))) (ite (> %s 0) (- (mod (- %s) %s)) (- (mod (- %s) (- %s)))))",
+				l, r, l, r, l, r, r, l, r, l, r)
 		}
 	}
 	return smtIdent(v)

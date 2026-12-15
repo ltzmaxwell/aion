@@ -1423,6 +1423,76 @@ func (c *Checker) findMethod(structName, methName string) *FnDecl {
 	return nil
 }
 
+func typeRefExactEqual(a, b TypeRef) bool {
+	if a.Name != b.Name || a.DType != b.DType {
+		return false
+	}
+	if a.Name == "Func" {
+		if a.Scoped != b.Scoped || len(a.FnParams) != len(b.FnParams) {
+			return false
+		}
+		for i := range a.FnParams {
+			if !typeRefExactEqual(a.FnParams[i], b.FnParams[i]) {
+				return false
+			}
+		}
+		if (a.FnRet == nil) != (b.FnRet == nil) {
+			return false
+		}
+		if a.FnRet != nil && !typeRefExactEqual(*a.FnRet, *b.FnRet) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatTypeRefShort(t TypeRef) string {
+	if t.Name == "" {
+		return "void"
+	}
+	if t.DType != "" {
+		switch t.Name {
+		case "Slice":
+			return "[]" + t.DType
+		case "Map":
+			return "Map[" + strings.ReplaceAll(t.DType, ":", ", ") + "]"
+		default:
+			return t.Name + "[" + t.DType + "]"
+		}
+	}
+	return t.Name
+}
+
+// checkAssignType rejects incompatible handle/pointer assignments that would cause C type confusion
+// (e.g., assigning raw i64 `chan_new(...)` to typed `Chan[T]`, `mutex_new` to `Mutex[T]`, or `Ref[A]` to `Ref[B]`).
+func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Diagnostic {
+	if got.Name == "" || want.Name == "" || got.Name == "nil" {
+		return nil
+	}
+	switch want.Name {
+	case "Chan", "Mutex":
+		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
+			return &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
+				SuggestedEdit: fmt.Sprintf("construct a typed handle with `make(%s, ...)` instead of an untyped handle", formatTypeRefShort(want)),
+			}
+		}
+	case "Ref":
+		if got.Name != "Ref" || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
+			return &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Span) *Diagnostic {
 	id, ok := c.ifaces[ifaceName]
 	if !ok {
@@ -1444,6 +1514,37 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 				Span:          sp,
 				Message:       fmt.Sprintf("type %q does not implement interface %q: missing method %q", sn, ifaceName, m.Name),
 				SuggestedEdit: fmt.Sprintf("implement `func (x %s) %s(...)`", sn, m.Name),
+			}
+		}
+		for i, mp := range m.Params {
+			cp := mfn.Params[i+1]
+			if cp.Mode != mp.Mode || !typeRefExactEqual(cp.Type, mp.Type) {
+				return &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("type %q method %q does not match interface %q: parameter %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatTypeRefShort(mp.Type), formatTypeRefShort(cp.Type)),
+					SuggestedEdit: fmt.Sprintf("change parameter %d of `%s.%s` to `%s`", i+1, sn, m.Name, formatTypeRefShort(mp.Type)),
+				}
+			}
+		}
+		if !typeRefExactEqual(mfn.RetType, m.RetType) || len(mfn.RetTypes) != len(m.RetTypes) {
+			return &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("type %q method %q does not match interface %q: return type expects %s, got %s", sn, m.Name, ifaceName, formatTypeRefShort(m.RetType), formatTypeRefShort(mfn.RetType)),
+				SuggestedEdit: fmt.Sprintf("change return type of `%s.%s` to `%s`", sn, m.Name, formatTypeRefShort(m.RetType)),
+			}
+		}
+		for i := range m.RetTypes {
+			if !typeRefExactEqual(mfn.RetTypes[i], m.RetTypes[i]) {
+				return &Diagnostic{
+					ErrorCode: "E200_TYPE_ERROR",
+					File:      c.file,
+					Span:      sp,
+					Message:   fmt.Sprintf("type %q method %q does not match interface %q: return value %d expects %s, got %s", sn, m.Name, ifaceName, i+1, formatTypeRefShort(m.RetTypes[i]), formatTypeRefShort(mfn.RetTypes[i])),
+				}
 			}
 		}
 	}
@@ -1773,6 +1874,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			if ty.Scoped && !s.Type.Scoped {
 				return c.checkNotScopedEscape(ty, s.Span, fmt.Sprintf("non-scoped variable %q", s.Name))
 			}
+			if err := c.checkAssignType(ty, *s.Type, s.Span, fmt.Sprintf("declaration of %q", s.Name)); err != nil {
+				return err
+			}
 			if err := c.checkIfaceSatisfied(ty, s.Type.Name, s.Span); err != nil {
 				return err
 			}
@@ -1974,6 +2078,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				vi.capturedByRef = append(vi.capturedByRef, ci.Name)
 			}
 		}
+		if err := c.checkAssignType(vty, vi.ty, s.Span, fmt.Sprintf("assignment to %q", s.Name)); err != nil {
+			return err
+		}
 		return c.checkIfaceSatisfied(vty, vi.ty.Name, s.Span)
 
 	case *FieldAssignStmt:
@@ -2062,6 +2169,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		if err := c.checkNotScopedEscape(vty, s.Span, "field assignment"); err != nil {
+			return err
+		}
+		if err := c.checkAssignType(vty, fldType, s.Span, fmt.Sprintf("assignment to field %s.%s", s.Base, s.Field)); err != nil {
 			return err
 		}
 		return c.checkIfaceSatisfied(vty, fldType.Name, s.Span)
@@ -2216,6 +2326,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					return err
 				}
 				if i < len(c.cur.RetTypes) {
+					if err := c.checkAssignType(vty, c.cur.RetTypes[i], s.Span, "return statement"); err != nil {
+						return err
+					}
 					if err := c.checkIfaceSatisfied(vty, c.cur.RetTypes[i].Name, s.Span); err != nil {
 						return err
 					}
@@ -2234,6 +2347,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		if err := c.checkNotScopedEscape(vty, s.Span, "return"); err != nil {
+			return err
+		}
+		if err := c.checkAssignType(vty, c.cur.RetType, s.Span, "return statement"); err != nil {
 			return err
 		}
 		return c.checkIfaceSatisfied(vty, c.cur.RetType.Name, s.Span)
@@ -3241,6 +3357,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						Message:       fmt.Sprintf("argument %d of %s requires capability ticket %q, got %q", i+1, fn.Name, pt.Name, at.Name),
 						SuggestedEdit: fmt.Sprintf("pass a valid %q capability ticket derived from `main(os OS)`", pt.Name),
 					}
+				}
+				if err := c.checkAssignType(at, pt, args[i].Span, fmt.Sprintf("argument %d of %s", i+1, fn.Name)); err != nil {
+					return TypeRef{}, err
 				}
 				if err := c.checkIfaceSatisfied(at, pt.Name, args[i].Span); err != nil {
 					return TypeRef{}, err

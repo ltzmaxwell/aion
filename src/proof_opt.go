@@ -775,6 +775,7 @@ func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
 	// Reject variables passed by mut or captured by ref (anywhere in fn!) or modified inside WithStmt.
 	unsafeMut := map[string]bool{}
 	collectUnsafeMutVars(s.Body, p.funcs, unsafeMut)
+	collectUnsafeMutVars([]Stmt{&ExprStmt{Expr: s.Cond}}, p.funcs, unsafeMut)
 	for v := range p.byRefCaptured {
 		unsafeMut[v] = true
 	}
@@ -971,6 +972,29 @@ func collectByRefCaptures(stmts []Stmt, out map[string]bool) {
 			}
 		case *DeferStmt:
 			collectByRefCaptures([]Stmt{s.Stmt}, out)
+		}
+	}
+}
+
+// collectUnsafeMutVarsWithClosures extends collectUnsafeMutVars by also marking any
+// byRefCaptured variables when stmts executes any non-trivial call that could invoke a closure.
+func collectUnsafeMutVarsWithClosures(stmts []Stmt, funcs map[string]*FnDecl, byRefCaptured map[string]bool, out map[string]bool) {
+	collectUnsafeMutVars(stmts, funcs, out)
+	if len(byRefCaptured) == 0 {
+		return
+	}
+	sawCall := false
+	walkCalls(stmts, func(ce *CallExpr) {
+		if sawCall {
+			return
+		}
+		if ce.Callee != "len" && ce.Callee != "old" && ce.Callee != "proof_assert" && ce.Callee != "push" && !isIntType(ce.Callee) {
+			sawCall = true
+		}
+	})
+	if sawCall {
+		for cv := range byRefCaptured {
+			out[cv] = true
 		}
 	}
 }
