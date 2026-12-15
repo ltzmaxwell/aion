@@ -1976,6 +1976,22 @@ func (p *prover) linFitsIntType(l lin, dstTy string) bool {
 	return !loInf && !hiInf && lo.Cmp(dlo) >= 0 && hi.Cmp(dhi) <= 0
 }
 
+// nonNegBitMask extracts a non-negative integer constant mask K >= 0 from a literal
+// or an in-range integer cast of a literal (e.g. `4095`, `u64(4095)`).
+// For any signed or unsigned integer x and K >= 0 (fitting in int64), two's-complement
+// bitwise AND guarantees 0 <= (x & K) <= K unconditionally.
+func nonNegBitMask(e Expr) (int64, bool) {
+	if lit, ok := e.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+		return lit.Val, true
+	}
+	if ce, ok := e.(*CallExpr); ok && isIntType(ce.Callee) && len(ce.Args) == 1 {
+		if lit, ok := ce.Args[0].Expr.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 && intLitFitsType(lit.Val, ce.Callee) {
+			return lit.Val, true
+		}
+	}
+	return 0, false
+}
+
 // linearizeChecked maps e to a linear form recursively, treating an integer type cast
 // T(arg) as mathematical identity ONLY when:
 //   1. the cast is strictly value-preserving widening (e.g. u8/u16/u32/i8/i16/i32 -> i64), OR
@@ -1997,6 +2013,21 @@ func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 		}
 		return lin{}, false
 	case *BinaryExpr:
+		if x.Op == "&" {
+			if k, ok := nonNegBitMask(x.Right); ok {
+				v := p.opaque()
+				addFact(p.bx, &p.facts, cons{v, ">="})
+				addFact(p.bx, &p.facts, cons{v.scale(-1).add(linConst(k)), ">="})
+				return v, true
+			}
+			if k, ok := nonNegBitMask(x.Left); ok {
+				v := p.opaque()
+				addFact(p.bx, &p.facts, cons{v, ">="})
+				addFact(p.bx, &p.facts, cons{v.scale(-1).add(linConst(k)), ">="})
+				return v, true
+			}
+			return lin{}, false
+		}
 		if x.Op != "+" && x.Op != "-" && x.Op != "*" && x.Op != "/" && x.Op != "%" {
 			return lin{}, false
 		}
