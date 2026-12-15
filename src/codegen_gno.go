@@ -38,15 +38,22 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 
 func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) {
 	g := &gnogen{
-		rootFile:    f.Path,
-		structs:     map[string]*StructDecl{},
-		enums:       map[string]*EnumDecl{},
-		funcs:       map[string]*FnDecl{},
-		consts:      map[string]*ConstDecl{},
-		constVals:   map[string]constVal{},
-		opts:        opts,
-		needMapHas:  map[string]bool{},
-		varMapTypes: map[string]string{},
+		file:            f,
+		rootFile:        f.Path,
+		structs:         map[string]*StructDecl{},
+		enums:           map[string]*EnumDecl{},
+		funcs:           map[string]*FnDecl{},
+		consts:          map[string]*ConstDecl{},
+		constVals:       map[string]constVal{},
+		opts:            opts,
+		needMapHas:      map[string]bool{},
+		varMapTypes:     map[string]string{},
+		varTypes:        map[string]TypeRef{},
+		needHelpers:     map[string]bool{},
+		needSliceClone:  map[string]TypeRef{},
+		needMapClone:    map[string][2]TypeRef{},
+		needStructClone: map[string]bool{},
+		needSubslice:    map[string]TypeRef{},
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -190,19 +197,43 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	if len(emittedConsts) > 0 {
 		buf.WriteString("const (\n")
 		for _, cd := range emittedConsts {
+			declTy := ""
+			if cd.Type != nil {
+				declTy = g.gnoType(*cd.Type, false)
+			}
+			if il, ok := cd.Init.(*IntLitExpr); ok && il.Unsigned {
+				ty := declTy
+				if ty == "" {
+					ty = "uint64"
+				}
+				fmt.Fprintf(&buf, "\t%s %s = %d\n", cd.Name, ty, il.UVal)
+				continue
+			}
 			if cv, ok := g.constVals[cd.Name]; ok {
 				switch cv.kind {
 				case ckInt:
-					fmt.Fprintf(&buf, "\t%s int64 = %d\n", cd.Name, cv.ival)
+					ty := declTy
+					if ty == "" {
+						ty = "int64"
+					}
+					fmt.Fprintf(&buf, "\t%s %s = %d\n", cd.Name, ty, cv.ival)
 				case ckBool:
 					fmt.Fprintf(&buf, "\t%s bool = %t\n", cd.Name, cv.bval)
 				case ckStr:
 					fmt.Fprintf(&buf, "\t%s string = %q\n", cd.Name, cv.sval)
 				case ckFloat:
-					fmt.Fprintf(&buf, "\t%s float64 = %s\n", cd.Name, cv.ftext)
+					ty := declTy
+					if ty == "" {
+						ty = "float64"
+					}
+					fmt.Fprintf(&buf, "\t%s %s = %s\n", cd.Name, ty, cv.ftext)
 				}
 			} else if cd.Init != nil {
-				fmt.Fprintf(&buf, "\t%s int64 = %s\n", cd.Name, g.expr(cd.Init))
+				ty := declTy
+				if ty == "" {
+					ty = "int64"
+				}
+				fmt.Fprintf(&buf, "\t%s %s = %s\n", cd.Name, ty, g.expr(cd.Init))
 			}
 		}
 		buf.WriteString(")\n\n")
@@ -307,6 +338,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		fmt.Fprintf(&buf, "func %s(m map[%s]%s, k %s) int64 {\n", hName, kTy, vTy, kTy)
 		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\tif ok {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\n")
 	}
+	g.emitRuntimeHelpers(&buf)
 	hdrSrc := buf.String()
 	fnSrc := fnBuf.String()
 	buf.Write(fnBuf.Bytes())
@@ -321,23 +353,37 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 }
 
 type gnogen struct {
-	rootFile      string
-	structs       map[string]*StructDecl
-	enums         map[string]*EnumDecl
-	funcs         map[string]*FnDecl
-	consts        map[string]*ConstDecl
-	constVals     map[string]constVal
-	opts          GnoEmitOptions
-	ptrParams     map[string]bool
-	curFn         *FnDecl
-	curFramePerms []string // parameter ownership/readability clauses carried into loop invariants
-	inSpec        bool
-	inEnsures     bool
-	needMapHas    map[string]bool
-	varMapTypes   map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
-	quantSubst    map[string]string // quantifier element binder -> `view(s)[k]`
-	rawLocs       []rawGnoLocEntry
-	err           error
+	file            *File
+	rootFile        string
+	structs         map[string]*StructDecl
+	enums           map[string]*EnumDecl
+	funcs           map[string]*FnDecl
+	consts          map[string]*ConstDecl
+	constVals       map[string]constVal
+	opts            GnoEmitOptions
+	ptrParams       map[string]bool
+	mutSliceParams  map[string]bool
+	varTypes        map[string]TypeRef
+	curFn           *FnDecl
+	curFramePerms   []string // parameter ownership/readability clauses carried into loop invariants
+	curEnsures      []Contract
+	oldBindings     map[*CallExpr]string
+	rtResultName    string
+	rtRetNames      []string
+	tmpSeq          int
+	inSpec          bool
+	inEnsures       bool
+	needMapHas      map[string]bool
+	varMapTypes     map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
+	quantSubst      map[string]string // quantifier element binder -> `view(s)[k]`
+	needHelpers     map[string]bool
+	needSliceClone  map[string]TypeRef
+	needMapClone    map[string][2]TypeRef
+	needStructClone map[string]bool
+	needSubslice    map[string]TypeRef
+	needStrSlice    bool
+	rawLocs         []rawGnoLocEntry
+	err             error
 }
 
 func (g *gnogen) failf(format string, args ...any) {
@@ -394,10 +440,22 @@ func gnoMapKeyValTypes(dtype string) (string, string) {
 			return "int64"
 		case "i32":
 			return "int32"
+		case "i16":
+			return "int16"
+		case "i8":
+			return "int8"
 		case "u64":
 			return "uint64"
+		case "u32":
+			return "uint32"
+		case "u16":
+			return "uint16"
 		case "u8":
 			return "byte"
+		case "f32":
+			return "float32"
+		case "f64":
+			return "float64"
 		case "bool":
 			return "bool"
 		default:
@@ -592,13 +650,26 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 	case "Ref":
 		return "*" + t.DType
 	case "Slice":
+		if len(t.Inner) == 1 && t.Inner[0] != nil {
+			return "[]" + g.gnoType(*t.Inner[0], false)
+		}
 		switch t.DType {
 		case "u8":
 			return "[]byte"
-		case "i64":
-			return "[]int64"
+		case "u16":
+			return "[]uint16"
+		case "u32":
+			return "[]uint32"
+		case "u64":
+			return "[]uint64"
+		case "i8":
+			return "[]int8"
+		case "i16":
+			return "[]int16"
 		case "i32":
 			return "[]int32"
+		case "i64":
+			return "[]int64"
 		case "f32":
 			return "[]float32"
 		case "f64":
@@ -633,6 +704,13 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 	return t.Name
 }
 
+func (g *gnogen) gnoParamType(p Param) string {
+	if !g.opts.ForVerify && p.Type.Name == "Slice" && p.Mode == ModeMut {
+		return "*" + g.gnoType(p.Type, false)
+	}
+	return g.gnoType(p.Type, true)
+}
+
 func (g *gnogen) structDeclForParam(t TypeRef) (*StructDecl, bool) {
 	if sd, ok := g.structs[t.Name]; ok {
 		return sd, true
@@ -649,26 +727,27 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.curFn = fn
 	g.curFramePerms = nil
 	g.varMapTypes = map[string]string{}
+	g.varTypes = map[string]TypeRef{}
+	g.ptrParams = map[string]bool{}
+	g.mutSliceParams = map[string]bool{}
+	g.curEnsures = nil
+	g.oldBindings = nil
+	g.rtResultName = ""
+	g.rtRetNames = nil
 	if fn.Attr == "pure" {
 		buf.WriteString("// @ pure\n")
 	}
 
-	// Track parameter map types so `map_has` picks the right typed helper.
+	// Track parameter types so `map_has`, arithmetic, CoW cloning, and coercions know exact types.
 	for _, p := range fn.Params {
+		g.varTypes[p.Name] = p.Type
 		if p.Type.Name == "Map" {
-			dt := p.Type.DType
-			if dt == "" {
-				dt = "str:i64"
-			}
+			dt := g.mapDType(p.Type)
 			g.varMapTypes[p.Name] = dt
 		} else if sd, ok := g.structDeclForParam(p.Type); ok {
 			for _, fld := range sd.Fields {
 				if fld.Type.Name == "Map" {
-					dt := fld.Type.DType
-					if dt == "" {
-						dt = "str:i64"
-					}
-					g.varMapTypes[p.Name+"."+fld.Name] = dt
+					g.varMapTypes[p.Name+"."+fld.Name] = g.mapDType(fld.Type)
 				}
 			}
 		}
@@ -803,7 +882,6 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		}
 	}
 
-	g.ptrParams = map[string]bool{}
 	var params []string
 	startIdx := 0
 	recvStr := ""
@@ -823,7 +901,10 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		if _, ok := g.structDeclForParam(p.Type); ok {
 			g.ptrParams[p.Name] = true
 		}
-		params = append(params, fmt.Sprintf("%s %s", p.Name, g.gnoType(p.Type, true)))
+		if !g.opts.ForVerify && p.Type.Name == "Slice" && p.Mode == ModeMut {
+			g.mutSliceParams[p.Name] = true
+		}
+		params = append(params, fmt.Sprintf("%s %s", p.Name, g.gnoParamType(p)))
 	}
 	ret := g.gnoType(fn.RetType, false)
 	if len(fn.RetTypes) > 1 {
@@ -840,13 +921,89 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(buf, "func %s%s(%s) {\n", recvStr, fnName, strings.Join(params, ", "))
 	}
 
+	// In standalone executable Gno mode (`!ForVerify`), enforce runtime `requires`
+	// and snapshot `old(...)` pre-state for runtime `ensures` checks.
+	if !g.opts.ForVerify {
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "requires" && g.isRuntimeCheckableContract(ct.Expr, false) {
+				fmt.Fprintf(buf, "\tif !(%s) {\n\t\tpanic(\"precondition failed\")\n\t}\n", g.expr(ct.Expr))
+			}
+		}
+		for _, ct := range fn.Contracts {
+			if ct.Kind == "ensures" && g.isRuntimeCheckableContract(ct.Expr, true) {
+				g.curEnsures = append(g.curEnsures, ct)
+			}
+		}
+		if len(g.curEnsures) > 0 {
+			g.oldBindings = map[*CallExpr]string{}
+			for _, ct := range g.curEnsures {
+				for _, oc := range g.collectOldCalls(ct.Expr) {
+					g.tmpSeq++
+					oldVar := fmt.Sprintf("_old_%d", g.tmpSeq)
+					arg := oc.Args[0].Expr
+					argTy := g.exprType(arg)
+					fmt.Fprintf(buf, "\t%s := %s\n", oldVar, g.coerceExpr(arg, argTy))
+					g.oldBindings[oc] = oldVar
+				}
+			}
+		}
+	}
+
 	g.block(buf, fn.Body, "\t")
+	if !g.opts.ForVerify && len(g.curEnsures) > 0 && ret == "" {
+		endsWithRet := false
+		if len(fn.Body) > 0 {
+			_, endsWithRet = fn.Body[len(fn.Body)-1].(*ReturnStmt)
+		}
+		if !endsWithRet {
+			g.emitRuntimeEnsures(buf, "\t")
+		}
+	}
 	buf.WriteString("}\n\n")
 	g.curFn = nil
 	g.curFramePerms = nil
+	g.curEnsures = nil
+	g.oldBindings = nil
+	g.rtResultName = ""
+	g.rtRetNames = nil
+}
+
+func (g *gnogen) emitRuntimeEnsures(buf *bytes.Buffer, ind string) {
+	for _, ct := range g.curEnsures {
+		fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"postcondition failed\")\n%s}\n", ind, g.expr(ct.Expr), ind, ind)
+	}
+}
+
+func (g *gnogen) emitMutBuiltinStmt(buf *bytes.Buffer, cx *CallExpr, ind string) bool {
+	if cx == nil {
+		return false
+	}
+	if cx.Callee == "push" && len(cx.Args) == 2 {
+		sExpr := g.expr(cx.Args[0].Expr)
+		sTy := g.exprType(cx.Args[0].Expr)
+		elemTy := g.sliceElemType(sTy)
+		vExpr := g.coerceExpr(cx.Args[1].Expr, elemTy)
+		fmt.Fprintf(buf, "%s%s = append(%s, %s)\n", ind, sExpr, sExpr, vExpr)
+		return true
+	}
+	if cx.Callee == "map_set" && len(cx.Args) == 3 {
+		mTy := g.exprType(cx.Args[0].Expr)
+		kTy, vTy := g.mapKeyValTypeRefs(mTy)
+		fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, g.expr(cx.Args[0].Expr), g.coerceExpr(cx.Args[1].Expr, kTy), g.coerceExpr(cx.Args[2].Expr, vTy))
+		return true
+	}
+	if cx.Callee == "map_del" && len(cx.Args) == 2 {
+		mTy := g.exprType(cx.Args[0].Expr)
+		kTy, _ := g.mapKeyValTypeRefs(mTy)
+		fmt.Fprintf(buf, "%sdelete(%s, %s)\n", ind, g.expr(cx.Args[0].Expr), g.coerceExpr(cx.Args[1].Expr, kTy))
+		return true
+	}
+	return false
 }
 
 func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
+	savedTypes := g.cloneVarTypes()
+	defer func() { g.varTypes = savedTypes }()
 	fnFile := g.rootFile
 	fnName := ""
 	if g.curFn != nil {
@@ -889,6 +1046,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.inSpec = false
 				g.markLine(buf, "fn", fnFile, s.Span, "proof_assert", fnName)
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
+				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.expr(cx.Args[0].Expr), ind, ind)
+				}
 				continue
 			}
 		}
@@ -896,45 +1056,163 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			if s.Type != nil {
-				if s.Type.Name == "Map" && s.Type.DType != "" {
-					g.varMapTypes[s.Name] = s.Type.DType
+				g.varTypes[s.Name] = *s.Type
+				if s.Type.Name == "Map" {
+					g.varMapTypes[s.Name] = g.mapDType(*s.Type)
 				}
 				if s.Init != nil {
-					fmt.Fprintf(buf, "%svar %s %s = %s\n", ind, s.Name, g.gnoType(*s.Type, false), g.expr(s.Init))
+					fmt.Fprintf(buf, "%svar %s %s = %s\n", ind, s.Name, g.gnoType(*s.Type, false), g.coerceExpr(s.Init, *s.Type))
 				} else {
 					fmt.Fprintf(buf, "%svar %s %s\n", ind, s.Name, g.gnoType(*s.Type, false))
 				}
 			} else {
+				initTy := g.exprType(s.Init)
+				if initTy.Name != "" {
+					g.varTypes[s.Name] = initTy
+					if initTy.Name == "Map" {
+						g.varMapTypes[s.Name] = g.mapDType(initTy)
+					}
+				}
 				if cx, ok := s.Init.(*CallExpr); ok {
 					if cx.Callee == "make_map_str_i64" {
 						g.varMapTypes[s.Name] = "str:i64"
+						g.varTypes[s.Name] = TypeRef{Name: "Map", DType: "str:i64"}
 					} else if cx.Callee == "make_map_str_str" {
 						g.varMapTypes[s.Name] = "str:str"
-					} else if cx.Callee == "make" && cx.MakeType != nil && cx.MakeType.Name == "Map" && cx.MakeType.DType != "" {
-						g.varMapTypes[s.Name] = cx.MakeType.DType
+						g.varTypes[s.Name] = TypeRef{Name: "Map", DType: "str:str"}
+					} else if cx.Callee == "make" && cx.MakeType != nil && cx.MakeType.Name == "Map" {
+						g.varMapTypes[s.Name] = g.mapDType(*cx.MakeType)
+						g.varTypes[s.Name] = *cx.MakeType
 					}
 				}
-				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, g.expr(s.Init))
+				rhs := g.coerceExpr(s.Init, initTy)
+				if g.isUntypedGoIntExpr(s.Init) {
+					rhs = fmt.Sprintf("int64(%s)", rhs)
+				}
+				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, rhs)
 			}
 		case *MultiVarDeclStmt:
+			if cx, ok := s.Init.(*CallExpr); ok {
+				if callee := g.funcs[cx.Callee]; callee != nil {
+					for i, name := range s.Names {
+						if name != "_" && i < len(callee.RetTypes) {
+							g.varTypes[name] = callee.RetTypes[i]
+							if callee.RetTypes[i].Name == "Map" {
+								g.varMapTypes[name] = g.mapDType(callee.RetTypes[i])
+							}
+						}
+					}
+				}
+			}
 			fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
 		case *MultiAssignStmt:
 			fmt.Fprintf(buf, "%s%s = %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
 		case *AssignStmt:
-			fmt.Fprintf(buf, "%s%s = %s\n", ind, s.Name, g.expr(s.Value))
+			if s.Name == "_" {
+				if cx, ok := s.Value.(*CallExpr); ok && g.emitMutBuiltinStmt(buf, cx, ind) {
+					continue
+				}
+				fmt.Fprintf(buf, "%s_ = %s\n", ind, g.expr(s.Value))
+				continue
+			}
+			lhs := s.Name
+			if g.mutSliceParams[s.Name] {
+				lhs = "(*" + s.Name + ")"
+			}
+			dstTy := g.varTypes[s.Name]
+			fmt.Fprintf(buf, "%s%s = %s\n", ind, lhs, g.coerceExpr(s.Value, dstTy))
 		case *FieldAssignStmt:
-			fmt.Fprintf(buf, "%s%s.%s = %s\n", ind, s.Base, s.Field, g.expr(s.Value))
+			dstTy := g.fieldTypeOf(g.varTypes[s.Base], s.Field)
+			fmt.Fprintf(buf, "%s%s.%s = %s\n", ind, s.Base, s.Field, g.coerceExpr(s.Value, dstTy))
 		case *IndexAssignStmt:
-			fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, s.Base, g.expr(s.Index), g.expr(s.Value))
+			baseRef := s.Base
+			if g.mutSliceParams[s.Base] {
+				baseRef = "(*" + s.Base + ")"
+			}
+			baseTy := g.varTypes[s.Base]
+			var idxExpr, valExpr string
+			if baseTy.Name == "Map" {
+				kTy, vTy := g.mapKeyValTypeRefs(baseTy)
+				idxExpr = g.coerceExpr(s.Index, kTy)
+				valExpr = g.coerceExpr(s.Value, vTy)
+			} else if baseTy.Name == "Slice" {
+				idxExpr = g.expr(s.Index)
+				valExpr = g.coerceExpr(s.Value, g.sliceElemType(baseTy))
+			} else {
+				idxExpr = g.expr(s.Index)
+				valExpr = g.expr(s.Value)
+			}
+			fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, baseRef, idxExpr, valExpr)
 		case *ReturnStmt:
+			if !g.opts.ForVerify && len(g.curEnsures) > 0 {
+				if len(s.Values) > 0 {
+					g.tmpSeq++
+					id := g.tmpSeq
+					var names, vals []string
+					for i, v := range s.Values {
+						names = append(names, fmt.Sprintf("_r%d_%d", i, id))
+						var rt TypeRef
+						if g.curFn != nil && i < len(g.curFn.RetTypes) {
+							rt = g.curFn.RetTypes[i]
+						}
+						vals = append(vals, g.coerceExpr(v, rt))
+					}
+					fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(names, ", "), strings.Join(vals, ", "))
+					g.rtRetNames = names
+					g.emitRuntimeEnsures(buf, ind)
+					g.rtRetNames = nil
+					fmt.Fprintf(buf, "%sreturn %s\n", ind, strings.Join(names, ", "))
+				} else if s.Value != nil && g.curFn != nil && len(g.curFn.RetTypes) > 1 {
+					g.tmpSeq++
+					id := g.tmpSeq
+					var names []string
+					for i := range g.curFn.RetTypes {
+						names = append(names, fmt.Sprintf("_r%d_%d", i, id))
+					}
+					fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(names, ", "), g.expr(s.Value))
+					g.rtRetNames = names
+					g.emitRuntimeEnsures(buf, ind)
+					g.rtRetNames = nil
+					fmt.Fprintf(buf, "%sreturn %s\n", ind, strings.Join(names, ", "))
+				} else if s.Value != nil {
+					g.tmpSeq++
+					resVar := fmt.Sprintf("_res_%d", g.tmpSeq)
+					var rt TypeRef
+					if g.curFn != nil {
+						rt = g.curFn.RetType
+					}
+					valStr := g.coerceExpr(s.Value, rt)
+					if rt.Name != "" {
+						fmt.Fprintf(buf, "%svar %s %s = %s\n", ind, resVar, g.gnoType(rt, false), valStr)
+					} else {
+						fmt.Fprintf(buf, "%s%s := %s\n", ind, resVar, valStr)
+					}
+					g.rtResultName = resVar
+					g.emitRuntimeEnsures(buf, ind)
+					g.rtResultName = ""
+					fmt.Fprintf(buf, "%sreturn %s\n", ind, resVar)
+				} else {
+					g.emitRuntimeEnsures(buf, ind)
+					fmt.Fprintf(buf, "%sreturn\n", ind)
+				}
+				continue
+			}
 			if len(s.Values) > 0 {
 				var vs []string
-				for _, v := range s.Values {
-					vs = append(vs, g.expr(v))
+				for i, v := range s.Values {
+					var rt TypeRef
+					if g.curFn != nil && i < len(g.curFn.RetTypes) {
+						rt = g.curFn.RetTypes[i]
+					}
+					vs = append(vs, g.coerceExpr(v, rt))
 				}
 				fmt.Fprintf(buf, "%sreturn %s\n", ind, strings.Join(vs, ", "))
 			} else if s.Value != nil {
-				fmt.Fprintf(buf, "%sreturn %s\n", ind, g.expr(s.Value))
+				var rt TypeRef
+				if g.curFn != nil {
+					rt = g.curFn.RetType
+				}
+				fmt.Fprintf(buf, "%sreturn %s\n", ind, g.coerceExpr(s.Value, rt))
 			} else {
 				fmt.Fprintf(buf, "%sreturn\n", ind)
 			}
@@ -945,27 +1223,6 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%s} else {\n", ind)
 				g.block(buf, s.Else, ind+"\t")
 			}
-			fmt.Fprintf(buf, "%s}\n", ind)
-		case *WhileStmt:
-			// gnoprove expects `// @ invariant ...` and `// @ decreases ...` immediately ABOVE `for ... {`
-			// and needs heap/slice/map parameter permissions carried across loop iterations.
-			for _, perm := range g.curFramePerms {
-				fmt.Fprintf(buf, "%s// @ invariant %s\n", ind, perm)
-			}
-			for _, inv := range s.Invariants {
-				g.inSpec = true
-				invStr := g.expr(inv.Expr)
-				g.inSpec = false
-				fmt.Fprintf(buf, "%s// @ invariant %s\n", ind, invStr)
-			}
-			for _, dec := range s.Decreases {
-				g.inSpec = true
-				decStr := g.expr(dec.Expr)
-				g.inSpec = false
-				fmt.Fprintf(buf, "%s// @ decreases %s\n", ind, decStr)
-			}
-			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.expr(s.Cond))
-			g.block(buf, s.Body, ind+"\t")
 			fmt.Fprintf(buf, "%s}\n", ind)
 		case *MatchStmt:
 			scrut := g.expr(s.Expr)
@@ -978,19 +1235,35 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					}
 				}
 			}
+			if ed == nil {
+				scrutTy := g.exprType(s.Expr)
+				if e, ok := g.enums[scrutTy.Name]; ok {
+					ed = e
+				}
+			}
 			if ed != nil && g.enumHasPayload(ed) {
-				fmt.Fprintf(buf, "%s_m := %s\n", ind, scrut)
-				fmt.Fprintf(buf, "%sswitch _m.tag {\n", ind)
+				g.tmpSeq++
+				mVar := fmt.Sprintf("_m%d", g.tmpSeq)
+				fmt.Fprintf(buf, "%s%s := %s\n", ind, mVar, scrut)
+				fmt.Fprintf(buf, "%sswitch %s.tag {\n", ind, mVar)
 				for _, arm := range s.Arms {
+					armSaved := g.cloneVarTypes()
 					if arm.Wildcard {
 						fmt.Fprintf(buf, "%sdefault:\n", ind)
 					} else {
 						fmt.Fprintf(buf, "%scase %s_tag_%s:\n", ind, ed.Name, arm.Variant)
 						if arm.Binding != "" && arm.Binding != "_" {
-							fmt.Fprintf(buf, "%s\t%s := _m.p_%s\n", ind, arm.Binding, arm.Variant)
+							fmt.Fprintf(buf, "%s\t%s := %s.p_%s\n", ind, arm.Binding, mVar, arm.Variant)
+							for _, v := range ed.Variants {
+								if v.Name == arm.Variant && v.HasType {
+									g.varTypes[arm.Binding] = v.Type
+									break
+								}
+							}
 						}
 					}
 					g.block(buf, arm.Body, ind+"\t")
+					g.varTypes = armSaved
 				}
 				fmt.Fprintf(buf, "%s}\n", ind)
 			} else if ed != nil {
@@ -1004,9 +1277,23 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					g.block(buf, arm.Body, ind+"\t")
 				}
 				fmt.Fprintf(buf, "%s}\n", ind)
+			} else {
+				// Wildcard-only match whose enum type could not be resolved: evaluate scrutinee
+				// for side effects and execute the wildcard arm body.
+				fmt.Fprintf(buf, "%s_ = %s\n", ind, scrut)
+				for _, arm := range s.Arms {
+					if arm.Wildcard {
+						fmt.Fprintf(buf, "%s{\n", ind)
+						g.block(buf, arm.Body, ind+"\t")
+						fmt.Fprintf(buf, "%s}\n", ind)
+						break
+					}
+				}
 			}
 		case *SwitchStmt:
+			var swTy TypeRef
 			if s.Expr != nil {
+				swTy = g.exprType(s.Expr)
 				fmt.Fprintf(buf, "%sswitch %s {\n", ind, g.expr(s.Expr))
 			} else {
 				fmt.Fprintf(buf, "%sswitch {\n", ind)
@@ -1017,7 +1304,11 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				} else {
 					var vs []string
 					for _, v := range c.Values {
-						vs = append(vs, g.expr(v))
+						if s.Expr != nil && swTy.Name != "" {
+							vs = append(vs, g.coerceExpr(v, swTy))
+						} else {
+							vs = append(vs, g.expr(v))
+						}
 					}
 					fmt.Fprintf(buf, "%scase %s:\n", ind, strings.Join(vs, ", "))
 				}
@@ -1033,19 +1324,20 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 		case *ContinueStmt:
 			fmt.Fprintf(buf, "%scontinue\n", ind)
 		case *DeferStmt:
-			if es, ok := s.Stmt.(*ExprStmt); ok {
-				fmt.Fprintf(buf, "%sdefer %s\n", ind, g.expr(es.Expr))
-			} else {
-				fmt.Fprintf(buf, "%sdefer func() {\n", ind)
-				g.block(buf, []Stmt{s.Stmt}, ind+"\t")
-				fmt.Fprintf(buf, "%s}()\n", ind)
-			}
+			// Always wrap in an immediate closure so defer arguments evaluate lazily at
+			// function exit (matching Aion semantics) and statements like `defer push(...)`
+			// lower cleanly to valid Go/Gno.
+			fmt.Fprintf(buf, "%sdefer func() {\n", ind)
+			g.block(buf, []Stmt{s.Stmt}, ind+"\t")
+			fmt.Fprintf(buf, "%s}()\n", ind)
 		case *ConstDeclStmt:
 			for _, cd := range s.Decls {
 				if cd.Init != nil {
 					if cd.Type != nil {
+						g.varTypes[cd.Name] = *cd.Type
 						fmt.Fprintf(buf, "%sconst %s %s = %s\n", ind, cd.Name, g.gnoType(*cd.Type, false), g.expr(cd.Init))
 					} else {
+						g.varTypes[cd.Name] = g.exprType(cd.Init)
 						fmt.Fprintf(buf, "%sconst %s = %s\n", ind, cd.Name, g.expr(cd.Init))
 					}
 				}
@@ -1055,8 +1347,14 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.failf("with mut projection %q is unsupported in Gno lowering because Gno copies by value (use --viper / emit-vpr)", s.Name)
 				continue
 			}
-			fmt.Fprintf(buf, "%s{\n%s\t%s := %s\n", ind, ind, s.Name, g.expr(s.Target))
+			tTy := g.exprType(s.Target)
+			fmt.Fprintf(buf, "%s{\n%s\t%s := %s\n", ind, ind, s.Name, g.coerceExpr(s.Target, tTy))
+			withSaved := g.cloneVarTypes()
+			if tTy.Name != "" {
+				g.varTypes[s.Name] = tTy
+			}
 			g.block(buf, s.Body, ind+"\t")
+			g.varTypes = withSaved
 			fmt.Fprintf(buf, "%s}\n", ind)
 		case *ExprStmt:
 			// Lower `proof_assert(e)` directly to a Viper `// @ assert e` obligation!
@@ -1065,22 +1363,18 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				as := g.expr(cx.Args[0].Expr)
 				g.inSpec = false
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
+				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.expr(cx.Args[0].Expr), ind, ind)
+				}
 				continue
 			}
-			// Lower `push(mut s, v)` to `s = append(s, v)`.
-			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "push" && len(cx.Args) == 2 {
-				sExpr := g.expr(cx.Args[0].Expr)
-				vExpr := g.expr(cx.Args[1].Expr)
-				fmt.Fprintf(buf, "%s%s = append(%s, %s)\n", ind, sExpr, sExpr, vExpr)
-				continue
+			if !g.opts.ForVerify {
+				if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "assert" && len(cx.Args) == 1 {
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.expr(cx.Args[0].Expr), ind, ind)
+					continue
+				}
 			}
-			// Lower `map_set(mut m, k, v)` to `m[k] = v` and `map_del(mut m, k)` to `delete(m, k)`.
-			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "map_set" && len(cx.Args) == 3 {
-				fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, g.expr(cx.Args[0].Expr), g.expr(cx.Args[1].Expr), g.expr(cx.Args[2].Expr))
-				continue
-			}
-			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "map_del" && len(cx.Args) == 2 {
-				fmt.Fprintf(buf, "%sdelete(%s, %s)\n", ind, g.expr(cx.Args[0].Expr), g.expr(cx.Args[1].Expr))
+			if cx, ok := s.Expr.(*CallExpr); ok && g.emitMutBuiltinStmt(buf, cx, ind) {
 				continue
 			}
 			fmt.Fprintf(buf, "%s%s\n", ind, g.expr(s.Expr))
@@ -1095,7 +1389,7 @@ func (g *gnogen) expr(e Expr) string {
 	switch ex := e.(type) {
 	case *IntLitExpr:
 		if ex.Unsigned {
-			return fmt.Sprintf("%d", ex.UVal)
+			return fmt.Sprintf("uint64(%d)", ex.UVal)
 		}
 		return fmt.Sprintf("%d", ex.Val)
 	case *FloatLitExpr:
@@ -1128,28 +1422,48 @@ func (g *gnogen) expr(e Expr) string {
 				return "result4"
 			}
 		}
+		if !g.inSpec {
+			if g.rtResultName != "" && ex.Name == "result" {
+				return g.rtResultName
+			}
+			if len(g.rtRetNames) > 0 && len(ex.Name) >= 2 && ex.Name[0] == 'r' {
+				idx := 0
+				okIdx := true
+				for i := 1; i < len(ex.Name); i++ {
+					ch := ex.Name[i]
+					if ch < '0' || ch > '9' {
+						okIdx = false
+						break
+					}
+					idx = idx*10 + int(ch-'0')
+				}
+				if okIdx && idx >= 0 && idx < len(g.rtRetNames) {
+					return g.rtRetNames[idx]
+				}
+			}
+			if g.mutSliceParams[ex.Name] {
+				return "(*" + ex.Name + ")"
+			}
+		}
 		return ex.Name
 	case *UnaryExpr:
-		if _, isBin := ex.X.(*BinaryExpr); isBin {
-			return fmt.Sprintf("(%s(%s))", ex.Op, g.expr(ex.X))
+		op := ex.Op
+		if op == "~" {
+			op = "^"
 		}
-		return fmt.Sprintf("(%s%s)", ex.Op, g.expr(ex.X))
-	case *BinaryExpr:
-		if ex.Op == "==>" {
-			if g.inSpec {
-				l := g.exprParen(ex.Left, ex.Op)
-				if lb, ok := ex.Left.(*BinaryExpr); ok && lb.Op == "==>" {
-					l = "(" + l + ")"
-				}
-				r := g.exprParen(ex.Right, ex.Op)
-				if _, isQ := ex.Right.(*QuantExpr); isQ {
-					r = "(" + r + ")"
-				}
-				return fmt.Sprintf("%s ==> %s", l, r)
+		if !g.inSpec && !g.opts.ForVerify && op == "-" {
+			ty := g.exprValKind(ex.X)
+			if isIntType(ty) {
+				g.needHelpers["neg_"+ty] = true
+				return fmt.Sprintf("_aion_neg_%s(%s)", ty, g.coerceNumeric(ex.X, ty))
 			}
-			return fmt.Sprintf("(!(%s) || (%s))", g.expr(ex.Left), g.expr(ex.Right))
 		}
-		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+		if _, isBin := ex.X.(*BinaryExpr); isBin {
+			return fmt.Sprintf("(%s(%s))", op, g.expr(ex.X))
+		}
+		return fmt.Sprintf("(%s%s)", op, g.expr(ex.X))
+	case *BinaryExpr:
+		return g.emitBinary(ex)
 	case *QuantExpr:
 		return g.quantExpr(ex)
 	case *FieldExpr:
@@ -1164,11 +1478,49 @@ func (g *gnogen) expr(e Expr) string {
 		}
 		return fmt.Sprintf("%s.%s", g.expr(ex.X), ex.Field)
 	case *IndexExpr:
+		var baseStr string
+		var baseTy TypeRef
 		if ex.BaseExpr != nil {
-			return fmt.Sprintf("%s[%s]", g.expr(ex.BaseExpr), g.expr(ex.Index))
+			baseStr = g.expr(ex.BaseExpr)
+			baseTy = g.exprType(ex.BaseExpr)
+		} else {
+			baseStr = ex.Base
+			if !g.inSpec && g.mutSliceParams[ex.Base] {
+				baseStr = "(*" + ex.Base + ")"
+			}
+			baseTy = g.varTypes[ex.Base]
 		}
-		return fmt.Sprintf("%s[%s]", ex.Base, g.expr(ex.Index))
+		if !g.inSpec && baseTy.Name == "Map" {
+			kTy, _ := g.mapKeyValTypeRefs(baseTy)
+			return fmt.Sprintf("%s[%s]", baseStr, g.coerceExpr(ex.Index, kTy))
+		}
+		return fmt.Sprintf("%s[%s]", baseStr, g.expr(ex.Index))
 	case *SliceExpr:
+		baseRef := ex.Base
+		if !g.inSpec && g.mutSliceParams[ex.Base] {
+			baseRef = "(*" + ex.Base + ")"
+		}
+		if !g.inSpec && !g.opts.ForVerify {
+			bt := g.varTypes[ex.Base]
+			if bt.Name == "" && g.file != nil && g.file.ExprTypes != nil {
+				bt = g.file.ExprTypes[ex]
+			}
+			loStr := "0"
+			if ex.Lo != nil {
+				loStr = g.coerceExpr(ex.Lo, TypeRef{Name: "i64"})
+			}
+			hiStr := fmt.Sprintf("int64(len(%s))", baseRef)
+			if ex.Hi != nil {
+				hiStr = g.coerceExpr(ex.Hi, TypeRef{Name: "i64"})
+			}
+			if bt.Name == "str" {
+				g.needStrSlice = true
+				return fmt.Sprintf("_aion_str_slice(%s, %s, %s)", baseRef, loStr, hiStr)
+			}
+			if bt.Name == "Slice" {
+				return g.wrapSubslice(baseRef, loStr, hiStr, g.sliceElemType(bt))
+			}
+		}
 		lo, hi := "", ""
 		if ex.Lo != nil {
 			lo = g.expr(ex.Lo)
@@ -1176,14 +1528,29 @@ func (g *gnogen) expr(e Expr) string {
 		if ex.Hi != nil {
 			hi = g.expr(ex.Hi)
 		}
-		return fmt.Sprintf("%s[%s:%s]", ex.Base, lo, hi)
+		return fmt.Sprintf("%s[%s:%s]", baseRef, lo, hi)
 	case *StructLitExpr:
+		sd := g.structs[ex.TypeName]
 		var parts []string
-		for _, fld := range ex.Fields {
+		for i, fld := range ex.Fields {
+			var fTy TypeRef
+			if sd != nil {
+				if fld.Name != "" {
+					for _, sf := range sd.Fields {
+						if sf.Name == fld.Name {
+							fTy = sf.Type
+							break
+						}
+					}
+				} else if i < len(sd.Fields) {
+					fTy = sd.Fields[i].Type
+				}
+			}
+			valStr := g.coerceExpr(fld.Value, fTy)
 			if fld.Name != "" {
-				parts = append(parts, fmt.Sprintf("%s: %s", fld.Name, g.expr(fld.Value)))
+				parts = append(parts, fmt.Sprintf("%s: %s", fld.Name, valStr))
 			} else {
-				parts = append(parts, g.expr(fld.Value))
+				parts = append(parts, valStr)
 			}
 		}
 		return fmt.Sprintf("%s{%s}", ex.TypeName, strings.Join(parts, ", "))
@@ -1206,12 +1573,20 @@ func opPrec(op string) int {
 		return 2
 	case "==", "!=", "<", "<=", ">", ">=":
 		return 3
-	case "+", "-":
+	case "+", "-", "|", "^":
 		return 4
-	case "*", "/", "%":
+	case "*", "/", "%", "<<", ">>", "&", "&^":
 		return 5
 	}
 	return 6
+}
+
+func isBitwiseOp(op string) bool {
+	switch op {
+	case "&", "|", "^", "<<", ">>", "&^":
+		return true
+	}
+	return false
 }
 
 func (g *gnogen) quantExpr(q *QuantExpr) string {
@@ -1348,28 +1723,208 @@ func (g *gnogen) findQuantTriggers(v string, exprs ...Expr) []string {
 }
 
 func (g *gnogen) exprParen(e Expr, parentOp string) string {
-	if b, ok := e.(*BinaryExpr); ok && opPrec(b.Op) < opPrec(parentOp) {
-		return "(" + g.expr(e) + ")"
+	if b, ok := e.(*BinaryExpr); ok {
+		if opPrec(b.Op) < opPrec(parentOp) || ((isBitwiseOp(b.Op) || isBitwiseOp(parentOp)) && b.Op != parentOp) {
+			return "(" + g.expr(e) + ")"
+		}
 	}
 	return g.expr(e)
 }
 
 func (g *gnogen) exprParenRight(e Expr, parentOp string) string {
-	if b, ok := e.(*BinaryExpr); ok && opPrec(b.Op) <= opPrec(parentOp) {
-		return "(" + g.expr(e) + ")"
+	if b, ok := e.(*BinaryExpr); ok {
+		if opPrec(b.Op) <= opPrec(parentOp) || ((isBitwiseOp(b.Op) || isBitwiseOp(parentOp)) && b.Op != parentOp) {
+			return "(" + g.expr(e) + ")"
+		}
 	}
 	return g.expr(e)
 }
 
+func (g *gnogen) emitBinary(ex *BinaryExpr) string {
+	if ex.Op == "==>" {
+		if g.inSpec {
+			l := g.exprParen(ex.Left, ex.Op)
+			if lb, ok := ex.Left.(*BinaryExpr); ok && lb.Op == "==>" {
+				l = "(" + l + ")"
+			}
+			r := g.exprParen(ex.Right, ex.Op)
+			if _, isQ := ex.Right.(*QuantExpr); isQ {
+				r = "(" + r + ")"
+			}
+			return fmt.Sprintf("%s ==> %s", l, r)
+		}
+		return fmt.Sprintf("(!(%s) || (%s))", g.expr(ex.Left), g.expr(ex.Right))
+	}
+	if g.inSpec {
+		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+	}
+	if ex.Op == "&&" || ex.Op == "||" {
+		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+	}
+
+	lt := g.exprValKind(ex.Left)
+	rt := g.exprValKind(ex.Right)
+
+	// String operations (`+`, `==`, `!=`, `<`, ...): native Go string ops.
+	if lt == "str" && rt == "str" {
+		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+	}
+	// Nil comparisons: native Go.
+	if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
+		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+	}
+
+	// Comparisons: exact mathematical comparison for mixed `u64` vs signed int, plus widening for mixed int/float.
+	switch ex.Op {
+	case "==", "!=", "<", "<=", ">", ">=":
+		if (lt == "u64" || rt == "u64") && lt != rt {
+			if lt == "u64" && isIntType(rt) {
+				if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+					return fmt.Sprintf("%s %s uint64(%d)", g.exprParen(ex.Left, ex.Op), ex.Op, lit.Val)
+				}
+				if rt == "u8" || rt == "u16" || rt == "u32" {
+					return fmt.Sprintf("%s %s uint64(%s)", g.exprParen(ex.Left, ex.Op), ex.Op, g.expr(ex.Right))
+				}
+				g.needHelpers["cmp_u64_i64"] = true
+				return fmt.Sprintf("_aion_cmp_u64_i64(%s, %s) %s 0", g.expr(ex.Left), g.coerceNumeric(ex.Right, "i64"), ex.Op)
+			}
+			if rt == "u64" && isIntType(lt) {
+				if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+					return fmt.Sprintf("uint64(%d) %s %s", lit.Val, ex.Op, g.exprParenRight(ex.Right, ex.Op))
+				}
+				if lt == "u8" || lt == "u16" || lt == "u32" {
+					return fmt.Sprintf("uint64(%s) %s %s", g.expr(ex.Left), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+				}
+				g.needHelpers["cmp_u64_i64"] = true
+				g.needHelpers["cmp_i64_u64"] = true
+				return fmt.Sprintf("_aion_cmp_i64_u64(%s, %s) %s 0", g.coerceNumeric(ex.Left, "i64"), g.expr(ex.Right), ex.Op)
+			}
+		}
+		if (isIntType(lt) || lt == "f32" || lt == "f64" || lt == "flit") &&
+			(isIntType(rt) || rt == "f32" || rt == "f64" || rt == "flit") {
+			ty := unify(lt, rt)
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+				ty = lt
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+				ty = rt
+			}
+			if ty == "flit" {
+				ty = "f64"
+			}
+			if lt != rt && lt != "flit" && rt != "flit" {
+				lStr := g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false)
+				rStr := g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true)
+				return fmt.Sprintf("%s %s %s", lStr, ex.Op, rStr)
+			}
+		}
+		// Struct pointer value comparison if both are struct values/params.
+		lStr := g.exprParen(ex.Left, ex.Op)
+		rStr := g.exprParenRight(ex.Right, ex.Op)
+		if id, ok := ex.Left.(*IdentExpr); ok && g.ptrParams[id.Name] && g.varTypes[id.Name].Name != "Ref" {
+			if _, isS := g.structs[g.varTypes[id.Name].Name]; isS {
+				lStr = "(*" + id.Name + ")"
+			}
+		}
+		if id, ok := ex.Right.(*IdentExpr); ok && g.ptrParams[id.Name] && g.varTypes[id.Name].Name != "Ref" {
+			if _, isS := g.structs[g.varTypes[id.Name].Name]; isS {
+				rStr = "(*" + id.Name + ")"
+			}
+		}
+		return fmt.Sprintf("%s %s %s", lStr, ex.Op, rStr)
+	}
+
+	// Shifts (`<<`, `>>`): checked bounds [0, 64) in standalone executable Gno (`!ForVerify`).
+	if ex.Op == "<<" || ex.Op == ">>" {
+		if !g.opts.ForVerify {
+			fnOp := "shl"
+			if ex.Op == ">>" {
+				fnOp = "shr"
+			}
+			if lt == "u64" {
+				if rt == "u64" {
+					g.needHelpers[fnOp+"_u64"] = true
+					return fmt.Sprintf("_aion_%s_u64(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "u64"), g.coerceNumeric(ex.Right, "u64"))
+				}
+				g.needHelpers[fnOp+"_u64_s"] = true
+				return fmt.Sprintf("_aion_%s_u64_s(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "u64"), g.coerceNumeric(ex.Right, "i64"))
+			}
+			g.needHelpers[fnOp+"_i64"] = true
+			return fmt.Sprintf("_aion_%s_i64(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "i64"), g.coerceNumeric(ex.Right, "i64"))
+		}
+		target := "i64"
+		if lt == "u64" {
+			target = "u64"
+		}
+		return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, target, ex.Op, false), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+	}
+
+	// Bitwise `&`, `|`, `^`.
+	if ex.Op == "&" || ex.Op == "|" || ex.Op == "^" {
+		target := "i64"
+		if lt == "u64" {
+			target = "u64"
+		}
+		return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, target, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, target, ex.Op, true))
+	}
+
+	// Arithmetic `+`, `-`, `*`, `/`, `%`.
+	if ex.Op == "+" || ex.Op == "-" || ex.Op == "*" || ex.Op == "/" || ex.Op == "%" {
+		ty := unify(lt, rt)
+		if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+			ty = lt
+		} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+			ty = rt
+		}
+		if isIntType(ty) {
+			if !g.opts.ForVerify {
+				opName := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[ex.Op]
+				g.needHelpers[opName+"_"+ty] = true
+				return fmt.Sprintf("_aion_%s_%s(%s, %s)", opName, ty, g.coerceNumeric(ex.Left, ty), g.coerceNumeric(ex.Right, ty))
+			}
+			return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
+		}
+		if ty == "f32" || ty == "f64" {
+			return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
+		}
+	}
+
+	return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
+}
+
+func (g *gnogen) coerceBinOperand(e Expr, got, want, parentOp string, right bool) string {
+	if got == want || got == "" || want == "" || got == "flit" {
+		if right {
+			return g.exprParenRight(e, parentOp)
+		}
+		return g.exprParen(e, parentOp)
+	}
+	if lit, ok := e.(*IntLitExpr); ok && !lit.Unsigned && isIntType(want) && intLitFitsType(lit.Val, want) {
+		return g.expr(e)
+	}
+	return g.coerceNumeric(e, want)
+}
+
 func (g *gnogen) call(ex *CallExpr) string {
-	// Enum payload constructor `Enum.Variant(val)` -> `Enum{tag: Enum_tag_Variant, v_Variant: val}`
+	if !g.inSpec && g.oldBindings != nil {
+		if v, ok := g.oldBindings[ex]; ok {
+			return v
+		}
+	}
+	// Enum payload constructor `Enum.Variant(val)` -> `Enum{tag: Enum_tag_Variant, p_Variant: val}`
 	if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
 		ename := ex.Callee[:dot]
 		vname := ex.Callee[dot+1:]
 		if ed, ok := g.enums[ename]; ok {
 			if g.enumHasPayload(ed) {
 				if len(ex.Args) == 1 {
-					return fmt.Sprintf("%s{tag: %s_tag_%s, p_%s: %s}", ename, ename, vname, vname, g.expr(ex.Args[0].Expr))
+					var pTy TypeRef
+					for _, v := range ed.Variants {
+						if v.Name == vname && v.HasType {
+							pTy = v.Type
+							break
+						}
+					}
+					return fmt.Sprintf("%s{tag: %s_tag_%s, p_%s: %s}", ename, ename, vname, vname, g.coerceExpr(ex.Args[0].Expr, pTy))
 				}
 				return fmt.Sprintf("%s{tag: %s_tag_%s}", ename, ename, vname)
 			}
@@ -1410,37 +1965,24 @@ func (g *gnogen) call(ex *CallExpr) string {
 		if len(ex.Args) == 1 {
 			return fmt.Sprintf("float64(%s)", g.expr(ex.Args[0].Expr))
 		}
-	case "i64":
+	case "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8":
 		if len(ex.Args) == 1 {
-			return fmt.Sprintf("int64(%s)", g.expr(ex.Args[0].Expr))
+			arg := ex.Args[0].Expr
+			srcKind := g.exprValKind(arg)
+			argStr := g.expr(arg)
+			if !g.inSpec && !g.opts.ForVerify && (srcKind == "f64" || srcKind == "f32" || srcKind == "flit") {
+				return g.emitFloatToInt(argStr, srcKind, ex.Callee)
+			}
+			return g.emitIntCast(arg, argStr, srcKind, ex.Callee)
 		}
-	case "i32":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("int32(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "i16":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("int16(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "i8":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("int8(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "u64":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("uint64(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "u32":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("uint32(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "u16":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("uint16(%s)", g.expr(ex.Args[0].Expr))
-		}
-	case "u8":
-		if len(ex.Args) == 1 {
-			return fmt.Sprintf("byte(%s)", g.expr(ex.Args[0].Expr))
+	case "wrap_add", "wrap_sub", "wrap_mul":
+		if len(ex.Args) == 2 {
+			op := map[string]string{"wrap_add": "+", "wrap_sub": "-", "wrap_mul": "*"}[ex.Callee]
+			lt := g.exprValKind(ex.Args[0].Expr)
+			if lt == "u64" {
+				return fmt.Sprintf("(uint64(%s) %s uint64(%s))", g.expr(ex.Args[0].Expr), op, g.expr(ex.Args[1].Expr))
+			}
+			return fmt.Sprintf("int64(uint64(%s) %s uint64(%s))", g.coerceNumeric(ex.Args[0].Expr, "i64"), op, g.coerceNumeric(ex.Args[1].Expr, "i64"))
 		}
 	case "len":
 		if len(ex.Args) == 1 {
@@ -1472,18 +2014,68 @@ func (g *gnogen) call(ex *CallExpr) string {
 		return "make(map[string]int64)"
 	case "make_map_str_str":
 		return "make(map[string]string)"
+	case "str_slice":
+		if len(ex.Args) == 3 && !g.inSpec && !g.opts.ForVerify {
+			g.needStrSlice = true
+			return fmt.Sprintf("_aion_str_slice(%s, %s, %s)", g.expr(ex.Args[0].Expr), g.coerceNumeric(ex.Args[1].Expr, "i64"), g.coerceNumeric(ex.Args[2].Expr, "i64"))
+		}
+	case "append":
+		if len(ex.Args) == 2 && !g.inSpec && !g.opts.ForVerify {
+			sTy := g.exprType(ex.Args[0].Expr)
+			elemTy := g.sliceElemType(sTy)
+			sStr := g.expr(ex.Args[0].Expr)
+			if !g.isFreshContainerExpr(ex.Args[0].Expr) && sTy.Name == "Slice" {
+				sStr = g.wrapSliceClone(sStr, elemTy)
+			}
+			return fmt.Sprintf("append(%s, %s)", sStr, g.coerceExpr(ex.Args[1].Expr, elemTy))
+		}
+	case "push":
+		if len(ex.Args) == 2 {
+			sExpr := g.expr(ex.Args[0].Expr)
+			sTy := g.exprType(ex.Args[0].Expr)
+			vExpr := g.coerceExpr(ex.Args[1].Expr, g.sliceElemType(sTy))
+			return fmt.Sprintf("func() int64 { %s = append(%s, %s); return int64(len(%s)) }()", sExpr, sExpr, vExpr, sExpr)
+		}
+	case "map_set":
+		if len(ex.Args) == 3 {
+			mTy := g.exprType(ex.Args[0].Expr)
+			kTy, vTy := g.mapKeyValTypeRefs(mTy)
+			return fmt.Sprintf("func() int64 { %s[%s] = %s; return 0 }()", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy), g.coerceExpr(ex.Args[2].Expr, vTy))
+		}
+	case "map_del":
+		if len(ex.Args) == 2 {
+			mTy := g.exprType(ex.Args[0].Expr)
+			kTy, _ := g.mapKeyValTypeRefs(mTy)
+			return fmt.Sprintf("func() int64 { delete(%s, %s); return 0 }()", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
+		}
 	case "map_get":
 		if len(ex.Args) == 2 {
+			mTy := g.exprType(ex.Args[0].Expr)
+			if mTy.Name == "Map" {
+				kTy, _ := g.mapKeyValTypeRefs(mTy)
+				return fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy))
+			}
 			return fmt.Sprintf("%s[%s]", g.expr(ex.Args[0].Expr), g.expr(ex.Args[1].Expr))
 		}
 	case "map_has":
 		if len(ex.Args) == 2 {
 			mStr := g.expr(ex.Args[0].Expr)
+			mTy := g.exprType(ex.Args[0].Expr)
 			kStr := g.expr(ex.Args[1].Expr)
+			if mTy.Name == "Map" && !g.inSpec {
+				kTy, _ := g.mapKeyValTypeRefs(mTy)
+				kStr = g.coerceExpr(ex.Args[1].Expr, kTy)
+			}
 			if g.inSpec {
 				return fmt.Sprintf("ite(has(%s, %s), int64(1), int64(0))", mStr, kStr)
 			}
-			dt := g.varMapTypes[mStr]
+			dt := ""
+			if mTy.Name == "Map" {
+				dt = g.mapDType(mTy)
+			}
+			if dt == "" {
+				dt = g.varMapTypes[mStr]
+			}
 			if dt == "" {
 				dt = "str:i64"
 			}
@@ -1501,38 +2093,1239 @@ func (g *gnogen) call(ex *CallExpr) string {
 
 	callee := g.funcs[ex.Callee]
 	if callee != nil && callee.Recv != nil && len(ex.Args) > 0 {
-		recvExpr := g.expr(ex.Args[0].Expr)
+		recvExpr := g.passRecvArg(ex.Args[0].Expr, callee.Params[0].Type)
 		mname := ex.Callee
 		if dot := strings.LastIndex(mname, "."); dot >= 0 {
 			mname = mname[dot+1:]
 		}
 		var margs []string
 		for i := 1; i < len(ex.Args); i++ {
-			s := g.expr(ex.Args[i].Expr)
 			if i < len(callee.Params) {
-				if _, isStruct := g.structs[callee.Params[i].Type.Name]; isStruct {
-					if id, ok := ex.Args[i].Expr.(*IdentExpr); ok && !g.ptrParams[id.Name] {
-						s = "&" + s
-					}
-				}
+				margs = append(margs, g.passCallArg(ex.Args[i].Expr, callee.Params[i]))
+			} else {
+				margs = append(margs, g.expr(ex.Args[i].Expr))
 			}
-			margs = append(margs, s)
 		}
 		return fmt.Sprintf("%s.%s(%s)", recvExpr, mname, strings.Join(margs, ", "))
 	}
 	var args []string
 	for i, a := range ex.Args {
-		s := g.expr(a.Expr)
 		if callee != nil && i < len(callee.Params) {
-			if _, isStruct := g.structs[callee.Params[i].Type.Name]; isStruct {
-				if id, ok := a.Expr.(*IdentExpr); ok && !g.ptrParams[id.Name] {
-					s = "&" + s
+			args = append(args, g.passCallArg(a.Expr, callee.Params[i]))
+		} else {
+			args = append(args, g.expr(a.Expr))
+		}
+	}
+	return fmt.Sprintf("%s(%s)", ex.Callee, strings.Join(args, ", "))
+}
+
+func (g *gnogen) passRecvArg(arg Expr, paramType TypeRef) string {
+	if _, isStruct := g.structs[paramType.Name]; isStruct {
+		switch arg.(type) {
+		case *IdentExpr, *FieldExpr:
+			return g.expr(arg)
+		case *StructLitExpr:
+			return fmt.Sprintf("(&%s)", g.expr(arg))
+		default:
+			if g.exprType(arg).Name == "Ref" {
+				return g.expr(arg)
+			}
+			return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", paramType.Name, paramType.Name, g.expr(arg))
+		}
+	}
+	return g.expr(arg)
+}
+
+func (g *gnogen) passCallArg(arg Expr, p Param) string {
+	if _, isStruct := g.structs[p.Type.Name]; isStruct {
+		return g.passStructArg(arg, p.Type)
+	}
+	if !g.opts.ForVerify && p.Type.Name == "Slice" && p.Mode == ModeMut {
+		if id, ok := arg.(*IdentExpr); ok && g.mutSliceParams[id.Name] {
+			return id.Name
+		}
+		return "&" + g.expr(arg)
+	}
+	// Non-mut slice/map passed to a function: Aion borrow checker forbids mutating non-mut
+	// params directly, and any local copy inside the callee clones on copy. For scalars/values
+	// we still coerce mismatched numeric types or dereference ptrParams.
+	if p.Type.Name == "Slice" || p.Type.Name == "Map" {
+		return g.expr(arg)
+	}
+	return g.coerceExpr(arg, p.Type)
+}
+
+func (g *gnogen) passStructArg(arg Expr, paramType TypeRef) string {
+	if id, ok := arg.(*IdentExpr); ok {
+		if g.ptrParams[id.Name] || g.varTypes[id.Name].Name == "Ref" {
+			return id.Name
+		}
+		return "&" + id.Name
+	}
+	if g.exprType(arg).Name == "Ref" {
+		return g.expr(arg)
+	}
+	switch a := arg.(type) {
+	case *StructLitExpr, *FieldExpr:
+		return "&" + g.expr(arg)
+	case *IndexExpr:
+		var bt TypeRef
+		if a.BaseExpr != nil {
+			bt = g.exprType(a.BaseExpr)
+		} else {
+			bt = g.varTypes[a.Base]
+		}
+		if bt.Name == "Slice" {
+			return "&" + g.expr(arg)
+		}
+	}
+	return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", paramType.Name, paramType.Name, g.expr(arg))
+}
+
+func (g *gnogen) cloneVarTypes() map[string]TypeRef {
+	out := make(map[string]TypeRef, len(g.varTypes))
+	for k, v := range g.varTypes {
+		out[k] = v
+	}
+	return out
+}
+
+func (g *gnogen) mapDType(t TypeRef) string {
+	if t.DType != "" {
+		return t.DType
+	}
+	if len(t.Inner) == 2 && t.Inner[0] != nil && t.Inner[1] != nil {
+		return t.Inner[0].Name + ":" + t.Inner[1].Name
+	}
+	return "str:i64"
+}
+
+func (g *gnogen) sliceElemType(t TypeRef) TypeRef {
+	if len(t.Inner) == 1 && t.Inner[0] != nil {
+		return *t.Inner[0]
+	}
+	if strings.HasPrefix(t.DType, "Ref:") {
+		return TypeRef{Name: "Ref", DType: strings.TrimPrefix(t.DType, "Ref:")}
+	}
+	if t.DType != "" {
+		return TypeRef{Name: t.DType}
+	}
+	return TypeRef{Name: "i64"}
+}
+
+func (g *gnogen) mapKeyValTypeRefs(t TypeRef) (TypeRef, TypeRef) {
+	if len(t.Inner) == 2 && t.Inner[0] != nil && t.Inner[1] != nil {
+		return *t.Inner[0], *t.Inner[1]
+	}
+	parts := strings.SplitN(t.DType, ":", 2)
+	if len(parts) == 2 {
+		return TypeRef{Name: parts[0]}, TypeRef{Name: parts[1]}
+	}
+	return TypeRef{Name: "str"}, TypeRef{Name: "i64"}
+}
+
+func (g *gnogen) fieldTypeOf(baseTy TypeRef, field string) TypeRef {
+	sname := baseTy.Name
+	if sname == "Ref" {
+		sname = baseTy.DType
+	}
+	if sd, ok := g.structs[sname]; ok {
+		for _, fld := range sd.Fields {
+			if fld.Name == field {
+				return fld.Type
+			}
+		}
+	}
+	return TypeRef{}
+}
+
+func (g *gnogen) exprType(e Expr) TypeRef {
+	if e == nil {
+		return TypeRef{}
+	}
+	switch ex := e.(type) {
+	case *IntLitExpr:
+		if ex.Unsigned {
+			return TypeRef{Name: "u64"}
+		}
+		return TypeRef{Name: "i64"}
+	case *FloatLitExpr:
+		if g.file != nil && g.file.ExprTypes != nil {
+			if ft, ok := g.file.ExprTypes[e]; ok && (ft.Name == "f32" || ft.Name == "f64") {
+				return ft
+			}
+		}
+		return TypeRef{Name: "f64"}
+	case *BoolLitExpr:
+		return TypeRef{Name: "bool"}
+	case *StrLitExpr:
+		return TypeRef{Name: "str"}
+	case *NilLitExpr:
+		return TypeRef{Name: "nil"}
+	case *IdentExpr:
+		if t, ok := g.varTypes[ex.Name]; ok && t.Name != "" {
+			return t
+		}
+		if cd, ok := g.consts[ex.Name]; ok {
+			if cd.Type != nil {
+				return *cd.Type
+			}
+			if il, ok := cd.Init.(*IntLitExpr); ok && il.Unsigned {
+				return TypeRef{Name: "u64"}
+			}
+			if cv, ok := g.constVals[ex.Name]; ok {
+				switch cv.kind {
+				case ckInt:
+					return TypeRef{Name: "i64"}
+				case ckBool:
+					return TypeRef{Name: "bool"}
+				case ckStr:
+					return TypeRef{Name: "str"}
+				case ckFloat:
+					return TypeRef{Name: "f64"}
 				}
 			}
 		}
-		args = append(args, s)
+		if ex.Name == "result" && g.curFn != nil {
+			return g.curFn.RetType
+		}
+	case *StructLitExpr:
+		return TypeRef{Name: ex.TypeName}
+	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok {
+			if _, isE := g.enums[id.Name]; isE {
+				return TypeRef{Name: id.Name}
+			}
+		}
+		bt := g.exprType(ex.X)
+		if ft := g.fieldTypeOf(bt, ex.Field); ft.Name != "" {
+			return ft
+		}
+	case *IndexExpr:
+		var bt TypeRef
+		if ex.BaseExpr != nil {
+			bt = g.exprType(ex.BaseExpr)
+		} else {
+			bt = g.varTypes[ex.Base]
+		}
+		if bt.Name == "Slice" {
+			return g.sliceElemType(bt)
+		}
+		if bt.Name == "Map" {
+			_, vTy := g.mapKeyValTypeRefs(bt)
+			return vTy
+		}
+		if bt.Name == "str" {
+			return TypeRef{Name: "u8"}
+		}
+	case *SliceExpr:
+		if bt, ok := g.varTypes[ex.Base]; ok && bt.Name != "" {
+			return bt
+		}
+	case *UnaryExpr:
+		if ex.Op == "!" {
+			return TypeRef{Name: "bool"}
+		}
+		return g.exprType(ex.X)
+	case *BinaryExpr:
+		switch ex.Op {
+		case "==", "!=", "<", "<=", ">", ">=", "&&", "||", "==>":
+			return TypeRef{Name: "bool"}
+		case "<<", ">>", "&", "|", "^":
+			lt := g.exprValKind(ex.Left)
+			if lt == "u64" {
+				return TypeRef{Name: "u64"}
+			}
+			return TypeRef{Name: "i64"}
+		default:
+			lt := g.exprValKind(ex.Left)
+			rt := g.exprValKind(ex.Right)
+			if lt == "str" && rt == "str" {
+				return TypeRef{Name: "str"}
+			}
+			ty := unify(lt, rt)
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+				ty = lt
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+				ty = rt
+			}
+			if ty == "flit" {
+				ty = "f64"
+			}
+			return TypeRef{Name: ty}
+		}
+	case *CallExpr:
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			ename := ex.Callee[:dot]
+			if _, ok := g.enums[ename]; ok {
+				return TypeRef{Name: ename}
+			}
+		}
+		if strings.HasPrefix(ex.Callee, "make_slice_") {
+			if ex.MakeType != nil {
+				return *ex.MakeType
+			}
+			return TypeRef{Name: "Slice", DType: strings.TrimPrefix(ex.Callee, "make_slice_")}
+		}
+		if strings.HasPrefix(ex.Callee, "make_map:") {
+			if ex.MakeType != nil {
+				return *ex.MakeType
+			}
+			return TypeRef{Name: "Map", DType: strings.TrimPrefix(ex.Callee, "make_map:")}
+		}
+		switch ex.Callee {
+		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
+			return TypeRef{Name: ex.Callee}
+		case "len", "cap", "map_has", "push", "str_find", "str_byte", "str_to_i64":
+			return TypeRef{Name: "i64"}
+		case "is_nil":
+			return TypeRef{Name: "bool"}
+		case "str_slice", "i64_to_str":
+			return TypeRef{Name: "str"}
+		case "str_to_bytes":
+			return TypeRef{Name: "Slice", DType: "u8"}
+		case "make":
+			if ex.MakeType != nil {
+				return *ex.MakeType
+			}
+		case "make_map_str_i64":
+			return TypeRef{Name: "Map", DType: "str:i64"}
+		case "make_map_str_str":
+			return TypeRef{Name: "Map", DType: "str:str"}
+		case "new":
+			if len(ex.Args) == 1 {
+				if sl, ok := ex.Args[0].Expr.(*StructLitExpr); ok {
+					return TypeRef{Name: "Ref", DType: sl.TypeName}
+				}
+			}
+		case "map_get":
+			if len(ex.Args) == 2 {
+				mTy := g.exprType(ex.Args[0].Expr)
+				if mTy.Name == "Map" {
+					_, vTy := g.mapKeyValTypeRefs(mTy)
+					return vTy
+				}
+			}
+		case "append":
+			if len(ex.Args) >= 1 {
+				return g.exprType(ex.Args[0].Expr)
+			}
+		case "wrap_add", "wrap_sub", "wrap_mul":
+			if len(ex.Args) >= 1 {
+				if g.exprValKind(ex.Args[0].Expr) == "u64" {
+					return TypeRef{Name: "u64"}
+				}
+			}
+			return TypeRef{Name: "i64"}
+		case "old":
+			if len(ex.Args) == 1 {
+				return g.exprType(ex.Args[0].Expr)
+			}
+		}
+		if fn, ok := g.funcs[ex.Callee]; ok && fn.RetType.Name != "" {
+			return fn.RetType
+		}
 	}
-	return fmt.Sprintf("%s(%s)", ex.Callee, strings.Join(args, ", "))
+	if g.file != nil && g.file.ExprTypes != nil {
+		if t, ok := g.file.ExprTypes[e]; ok {
+			return t
+		}
+	}
+	return TypeRef{}
+}
+
+func (g *gnogen) exprValKind(e Expr) string {
+	if _, ok := e.(*FloatLitExpr); ok {
+		return "flit"
+	}
+	if il, ok := e.(*IntLitExpr); ok {
+		if il.Unsigned {
+			return "u64"
+		}
+		return "i64"
+	}
+	return g.exprType(e).Name
+}
+
+func (g *gnogen) isUntypedGoIntExpr(e Expr) bool {
+	switch ex := e.(type) {
+	case *IntLitExpr:
+		return !ex.Unsigned
+	case *UnaryExpr:
+		return (g.opts.ForVerify || ex.Op != "-") && g.isUntypedGoIntExpr(ex.X)
+	case *BinaryExpr:
+		return g.opts.ForVerify && g.isUntypedGoIntExpr(ex.Left) && g.isUntypedGoIntExpr(ex.Right)
+	}
+	return false
+}
+
+func (g *gnogen) isFreshContainerExpr(e Expr) bool {
+	switch ex := e.(type) {
+	case *NilLitExpr, *SliceExpr, *StructLitExpr:
+		return true
+	case *CallExpr:
+		if strings.HasPrefix(ex.Callee, "make_slice_") || strings.HasPrefix(ex.Callee, "make_map:") {
+			return true
+		}
+		switch ex.Callee {
+		case "make", "make_map_str_i64", "make_map_str_str", "append", "str_to_bytes", "map_keys":
+			return true
+		}
+		if _, ok := g.funcs[ex.Callee]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *gnogen) typeNeedsDeepClone(t TypeRef, seen map[string]bool) bool {
+	switch t.Name {
+	case "Slice", "Map":
+		return true
+	}
+	if sd, ok := g.structs[t.Name]; ok {
+		if seen[t.Name] {
+			return false
+		}
+		seen[t.Name] = true
+		for _, fld := range sd.Fields {
+			if g.typeNeedsDeepClone(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *gnogen) structNeedsClone(name string) bool {
+	return g.typeNeedsDeepClone(TypeRef{Name: name}, map[string]bool{})
+}
+
+func (g *gnogen) requireStructClone(name string) string {
+	if !g.needStructClone[name] {
+		g.needStructClone[name] = true
+		if sd, ok := g.structs[name]; ok {
+			for _, fld := range sd.Fields {
+				if fld.Type.Name == "Slice" {
+					g.requireSliceClone(g.sliceElemType(fld.Type))
+				} else if fld.Type.Name == "Map" {
+					kTy, vTy := g.mapKeyValTypeRefs(fld.Type)
+					g.requireMapClone(kTy, vTy)
+				} else if g.structNeedsClone(fld.Type.Name) {
+					g.requireStructClone(fld.Type.Name)
+				}
+			}
+		}
+	}
+	return "_aion_clone_struct_" + name
+}
+
+func (g *gnogen) coerceExpr(e Expr, target TypeRef) string {
+	s := g.expr(e)
+	if g.inSpec || target.Name == "" {
+		return s
+	}
+	// Dereference struct pointer params (`*Box`) when a value `Box` is expected,
+	// and deep-clone structs containing slices/maps for CoW value semantics.
+	if _, isStruct := g.structs[target.Name]; isStruct {
+		if id, ok := e.(*IdentExpr); ok && g.ptrParams[id.Name] && g.varTypes[id.Name].Name != "Ref" {
+			s = "*" + id.Name
+		}
+		if !g.opts.ForVerify && g.structNeedsClone(target.Name) && !g.isFreshContainerExpr(e) {
+			return fmt.Sprintf("%s(%s)", g.requireStructClone(target.Name), s)
+		}
+		return s
+	}
+	// Preserve Aion copy-on-write value semantics for slices and maps in executable Gno.
+	if !g.opts.ForVerify {
+		if target.Name == "Slice" && !g.isFreshContainerExpr(e) {
+			return g.wrapSliceClone(s, g.sliceElemType(target))
+		}
+		if target.Name == "Map" && !g.isFreshContainerExpr(e) {
+			kTy, vTy := g.mapKeyValTypeRefs(target)
+			return g.wrapMapClone(s, kTy, vTy)
+		}
+	}
+	gotKind := g.exprValKind(e)
+	if isIntType(target.Name) {
+		if gotKind == "f64" || gotKind == "f32" || gotKind == "flit" {
+			if !g.opts.ForVerify {
+				return g.emitFloatToInt(s, gotKind, target.Name)
+			}
+			return fmt.Sprintf("%s(%s)", g.gnoType(target, false), s)
+		}
+		if isIntType(gotKind) && gotKind != target.Name {
+			if lit, ok := e.(*IntLitExpr); ok && !lit.Unsigned && intLitFitsType(lit.Val, target.Name) {
+				return s
+			}
+			return g.emitIntCast(e, s, gotKind, target.Name)
+		}
+	}
+	if (target.Name == "f32" || target.Name == "f64") && gotKind != "" && gotKind != "flit" && gotKind != target.Name {
+		return fmt.Sprintf("%s(%s)", g.gnoType(target, false), s)
+	}
+	return s
+}
+
+func (g *gnogen) coerceNumeric(e Expr, want string) string {
+	s := g.expr(e)
+	got := g.exprValKind(e)
+	if got == want || got == "" || want == "" {
+		return s
+	}
+	if lit, ok := e.(*IntLitExpr); ok && !lit.Unsigned && isIntType(want) && intLitFitsType(lit.Val, want) {
+		return s
+	}
+	if got == "flit" && (want == "f32" || want == "f64") {
+		return s
+	}
+	if isIntType(want) && isIntType(got) {
+		return g.emitIntCast(e, s, got, want)
+	}
+	return fmt.Sprintf("%s(%s)", g.gnoType(TypeRef{Name: want}, false), s)
+}
+
+func (g *gnogen) isGoConstExpr(e Expr) bool {
+	switch ex := e.(type) {
+	case *IntLitExpr, *FloatLitExpr:
+		return true
+	case *IdentExpr:
+		_, ok := g.consts[ex.Name]
+		return ok
+	case *UnaryExpr:
+		return g.isGoConstExpr(ex.X)
+	case *BinaryExpr:
+		return g.isGoConstExpr(ex.Left) && g.isGoConstExpr(ex.Right)
+	}
+	return false
+}
+
+func (g *gnogen) emitIntCast(arg Expr, argStr, srcKind, dstKind string) string {
+	goDst := g.gnoType(TypeRef{Name: dstKind}, false)
+	if g.inSpec {
+		return fmt.Sprintf("%s(%s)", goDst, argStr)
+	}
+	// Go rejects constant narrowing or negative-to-unsigned constant conversions at compile time
+	// (e.g. `int8(300)` or `uint64(-1)`), whereas Aion performs two's-complement truncation.
+	// Route out-of-range constant casts through a tiny runtime conversion helper.
+	if lit, ok := arg.(*IntLitExpr); ok {
+		if !lit.Unsigned && intLitFitsType(lit.Val, dstKind) {
+			return fmt.Sprintf("%s(%s)", goDst, argStr)
+		}
+		if lit.Unsigned && dstKind == "u64" {
+			return argStr
+		}
+		if lit.Unsigned {
+			g.needHelpers["u64_to_"+dstKind] = true
+			return fmt.Sprintf("_aion_u64_to_%s(%s)", dstKind, argStr)
+		}
+		g.needHelpers["to_"+dstKind] = true
+		return fmt.Sprintf("_aion_to_%s(%s)", dstKind, argStr)
+	}
+	if g.isGoConstExpr(arg) {
+		if srcKind == "u64" {
+			g.needHelpers["u64_to_"+dstKind] = true
+			return fmt.Sprintf("_aion_u64_to_%s(%s)", dstKind, argStr)
+		}
+		g.needHelpers["to_"+dstKind] = true
+		return fmt.Sprintf("_aion_to_%s(%s)", dstKind, argStr)
+	}
+	return fmt.Sprintf("%s(%s)", goDst, argStr)
+}
+
+func (g *gnogen) emitFloatToInt(argStr, srcKind, dstKind string) string {
+	if srcKind == "f32" {
+		g.needHelpers["f32_to_"+dstKind] = true
+		g.requireF64ToInt(dstKind)
+		return fmt.Sprintf("_aion_f32_to_%s(%s)", dstKind, argStr)
+	}
+	g.requireF64ToInt(dstKind)
+	return fmt.Sprintf("_aion_f64_to_%s(%s)", dstKind, argStr)
+}
+
+func (g *gnogen) requireF64ToInt(dstKind string) {
+	g.needHelpers["f64_to_"+dstKind] = true
+	switch dstKind {
+	case "i8", "i16", "i32":
+		g.needHelpers["f64_to_i64"] = true
+	case "u8", "u16", "u32":
+		g.needHelpers["f64_to_u64"] = true
+	}
+}
+
+func (g *gnogen) typeTag(t TypeRef) string {
+	sanitize := func(s string) string {
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				b.WriteByte(c)
+			} else {
+				b.WriteByte('_')
+			}
+		}
+		return b.String()
+	}
+	switch t.Name {
+	case "Slice":
+		return "slice_" + g.typeTag(g.sliceElemType(t))
+	case "Map":
+		kTy, vTy := g.mapKeyValTypeRefs(t)
+		return "map_" + g.typeTag(kTy) + "_" + g.typeTag(vTy)
+	case "Ref":
+		return "ref_" + sanitize(t.DType)
+	default:
+		if t.Name == "" {
+			return "i64"
+		}
+		return sanitize(t.Name)
+	}
+}
+
+func (g *gnogen) requireSliceClone(elemTy TypeRef) string {
+	tag := g.typeTag(elemTy)
+	if _, ok := g.needSliceClone[tag]; !ok {
+		g.needSliceClone[tag] = elemTy
+		if elemTy.Name == "Slice" {
+			g.requireSliceClone(g.sliceElemType(elemTy))
+		} else if elemTy.Name == "Map" {
+			kTy, vTy := g.mapKeyValTypeRefs(elemTy)
+			g.requireMapClone(kTy, vTy)
+		} else if g.structNeedsClone(elemTy.Name) {
+			g.requireStructClone(elemTy.Name)
+		}
+	}
+	return "_aion_clone_slice_" + tag
+}
+
+func (g *gnogen) wrapSliceClone(exprStr string, elemTy TypeRef) string {
+	return fmt.Sprintf("%s(%s)", g.requireSliceClone(elemTy), exprStr)
+}
+
+func (g *gnogen) requireMapClone(kTy, vTy TypeRef) string {
+	tag := g.typeTag(kTy) + "_" + g.typeTag(vTy)
+	if _, ok := g.needMapClone[tag]; !ok {
+		g.needMapClone[tag] = [2]TypeRef{kTy, vTy}
+		if vTy.Name == "Slice" {
+			g.requireSliceClone(g.sliceElemType(vTy))
+		} else if vTy.Name == "Map" {
+			nk, nv := g.mapKeyValTypeRefs(vTy)
+			g.requireMapClone(nk, nv)
+		} else if g.structNeedsClone(vTy.Name) {
+			g.requireStructClone(vTy.Name)
+		}
+	}
+	return "_aion_clone_map_" + tag
+}
+
+func (g *gnogen) wrapMapClone(exprStr string, kTy, vTy TypeRef) string {
+	return fmt.Sprintf("%s(%s)", g.requireMapClone(kTy, vTy), exprStr)
+}
+
+func (g *gnogen) wrapSubslice(baseStr, loStr, hiStr string, elemTy TypeRef) string {
+	tag := g.typeTag(elemTy)
+	if _, ok := g.needSubslice[tag]; !ok {
+		g.needSubslice[tag] = elemTy
+		if elemTy.Name == "Slice" {
+			g.requireSliceClone(g.sliceElemType(elemTy))
+		} else if elemTy.Name == "Map" {
+			kTy, vTy := g.mapKeyValTypeRefs(elemTy)
+			g.requireMapClone(kTy, vTy)
+		} else if g.structNeedsClone(elemTy.Name) {
+			g.requireStructClone(elemTy.Name)
+		}
+	}
+	return fmt.Sprintf("_aion_subslice_%s(%s, %s, %s)", tag, baseStr, loStr, hiStr)
+}
+
+func (g *gnogen) isRuntimeCheckableContract(e Expr, allowOld bool) bool {
+	if e == nil || isSpecOnlyExpr(e) || g.exprUsesGhost(e) {
+		return false
+	}
+	if !allowOld && len(g.collectOldCalls(e)) > 0 {
+		return false
+	}
+	return true
+}
+
+func (g *gnogen) exprUsesGhost(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch x := e.(type) {
+	case *UnaryExpr:
+		return g.exprUsesGhost(x.X)
+	case *BinaryExpr:
+		return g.exprUsesGhost(x.Left) || g.exprUsesGhost(x.Right)
+	case *FieldExpr:
+		return g.exprUsesGhost(x.X)
+	case *IndexExpr:
+		return g.exprUsesGhost(x.BaseExpr) || g.exprUsesGhost(x.Index)
+	case *SliceExpr:
+		return g.exprUsesGhost(x.Lo) || g.exprUsesGhost(x.Hi)
+	case *CallExpr:
+		if fn, ok := g.funcs[x.Callee]; ok && (fn.Ghost || fn.IsLemma) {
+			return true
+		}
+		for _, a := range x.Args {
+			if g.exprUsesGhost(a.Expr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *gnogen) collectOldCalls(e Expr) []*CallExpr {
+	var out []*CallExpr
+	var walk func(Expr)
+	walk = func(n Expr) {
+		if n == nil {
+			return
+		}
+		switch x := n.(type) {
+		case *UnaryExpr:
+			walk(x.X)
+		case *BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *FieldExpr:
+			walk(x.X)
+		case *IndexExpr:
+			walk(x.BaseExpr)
+			walk(x.Index)
+		case *SliceExpr:
+			walk(x.Lo)
+			walk(x.Hi)
+		case *CallExpr:
+			if x.Callee == "old" && len(x.Args) == 1 {
+				out = append(out, x)
+				return
+			}
+			for _, a := range x.Args {
+				walk(a.Expr)
+			}
+		}
+	}
+	walk(e)
+	return out
+}
+
+func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
+	// Emit scalar arithmetic, shift, cast, float-to-int, and mixed-sign cmp helpers in sorted order.
+	for _, h := range sortedFnNames(g.needHelpers) {
+		g.emitScalarHelper(buf, h)
+	}
+	// Emit CoW slice clone helpers.
+	if len(g.needSliceClone) > 0 {
+		tags := make([]string, 0, len(g.needSliceClone))
+		for k := range g.needSliceClone {
+			tags = append(tags, k)
+		}
+		sort.Strings(tags)
+		for _, tag := range tags {
+			elemTy := g.needSliceClone[tag]
+			goElem := g.gnoType(elemTy, false)
+			fmt.Fprintf(buf, "func _aion_clone_slice_%s(s []%s) []%s {\n", tag, goElem, goElem)
+			fmt.Fprintf(buf, "\tif s == nil {\n\t\treturn nil\n\t}\n")
+			fmt.Fprintf(buf, "\tout := make([]%s, len(s))\n", goElem)
+			if elemTy.Name == "Slice" {
+				innerFn := "_aion_clone_slice_" + g.typeTag(g.sliceElemType(elemTy))
+				fmt.Fprintf(buf, "\tfor i, e := range s {\n\t\tout[i] = %s(e)\n\t}\n", innerFn)
+			} else if elemTy.Name == "Map" {
+				nk, nv := g.mapKeyValTypeRefs(elemTy)
+				innerFn := "_aion_clone_map_" + g.typeTag(nk) + "_" + g.typeTag(nv)
+				fmt.Fprintf(buf, "\tfor i, e := range s {\n\t\tout[i] = %s(e)\n\t}\n", innerFn)
+			} else if g.structNeedsClone(elemTy.Name) {
+				fmt.Fprintf(buf, "\tfor i, e := range s {\n\t\tout[i] = _aion_clone_struct_%s(e)\n\t}\n", elemTy.Name)
+			} else {
+				fmt.Fprintf(buf, "\tcopy(out, s)\n")
+			}
+			fmt.Fprintf(buf, "\treturn out\n}\n\n")
+		}
+	}
+	// Emit CoW map clone helpers.
+	if len(g.needMapClone) > 0 {
+		tags := make([]string, 0, len(g.needMapClone))
+		for k := range g.needMapClone {
+			tags = append(tags, k)
+		}
+		sort.Strings(tags)
+		for _, tag := range tags {
+			kv := g.needMapClone[tag]
+			kGo := g.gnoType(kv[0], false)
+			vGo := g.gnoType(kv[1], false)
+			fmt.Fprintf(buf, "func _aion_clone_map_%s(m map[%s]%s) map[%s]%s {\n", tag, kGo, vGo, kGo, vGo)
+			fmt.Fprintf(buf, "\tif m == nil {\n\t\treturn nil\n\t}\n")
+			fmt.Fprintf(buf, "\tout := make(map[%s]%s, len(m))\n", kGo, vGo)
+			if kv[1].Name == "Slice" {
+				innerFn := "_aion_clone_slice_" + g.typeTag(g.sliceElemType(kv[1]))
+				fmt.Fprintf(buf, "\tfor k, v := range m {\n\t\tout[k] = %s(v)\n\t}\n", innerFn)
+			} else if kv[1].Name == "Map" {
+				nk, nv := g.mapKeyValTypeRefs(kv[1])
+				innerFn := "_aion_clone_map_" + g.typeTag(nk) + "_" + g.typeTag(nv)
+				fmt.Fprintf(buf, "\tfor k, v := range m {\n\t\tout[k] = %s(v)\n\t}\n", innerFn)
+			} else if g.structNeedsClone(kv[1].Name) {
+				fmt.Fprintf(buf, "\tfor k, v := range m {\n\t\tout[k] = _aion_clone_struct_%s(v)\n\t}\n", kv[1].Name)
+			} else {
+				fmt.Fprintf(buf, "\tfor k, v := range m {\n\t\tout[k] = v\n\t}\n")
+			}
+			fmt.Fprintf(buf, "\treturn out\n}\n\n")
+		}
+	}
+	// Emit CoW struct deep-clone helpers for structs containing slices/maps.
+	for _, sname := range sortedFnNames(g.needStructClone) {
+		sd := g.structs[sname]
+		if sd == nil {
+			continue
+		}
+		fmt.Fprintf(buf, "func _aion_clone_struct_%s(v %s) %s {\n", sname, sname, sname)
+		for _, fld := range sd.Fields {
+			if fld.Type.Name == "Slice" {
+				fmt.Fprintf(buf, "\tv.%s = _aion_clone_slice_%s(v.%s)\n", fld.Name, g.typeTag(g.sliceElemType(fld.Type)), fld.Name)
+			} else if fld.Type.Name == "Map" {
+				nk, nv := g.mapKeyValTypeRefs(fld.Type)
+				fmt.Fprintf(buf, "\tv.%s = _aion_clone_map_%s_%s(v.%s)\n", fld.Name, g.typeTag(nk), g.typeTag(nv), fld.Name)
+			} else if g.structNeedsClone(fld.Type.Name) {
+				fmt.Fprintf(buf, "\tv.%s = _aion_clone_struct_%s(v.%s)\n", fld.Name, fld.Type.Name, fld.Name)
+			}
+		}
+		fmt.Fprintf(buf, "\treturn v\n}\n\n")
+	}
+	// Emit clamping subslice helpers.
+	if len(g.needSubslice) > 0 {
+		tags := make([]string, 0, len(g.needSubslice))
+		for k := range g.needSubslice {
+			tags = append(tags, k)
+		}
+		sort.Strings(tags)
+		for _, tag := range tags {
+			elemTy := g.needSubslice[tag]
+			goElem := g.gnoType(elemTy, false)
+			fmt.Fprintf(buf, "func _aion_subslice_%s(s []%s, lo, hi int64) []%s {\n", tag, goElem, goElem)
+			fmt.Fprintf(buf, "\tn := int64(len(s))\n")
+			fmt.Fprintf(buf, "\tif lo < 0 {\n\t\tlo = 0\n\t}\n")
+			fmt.Fprintf(buf, "\tif hi > n {\n\t\thi = n\n\t}\n")
+			fmt.Fprintf(buf, "\tif lo > hi {\n\t\tlo = hi\n\t}\n")
+			fmt.Fprintf(buf, "\tout := make([]%s, hi-lo)\n", goElem)
+			if elemTy.Name == "Slice" {
+				innerFn := "_aion_clone_slice_" + g.typeTag(g.sliceElemType(elemTy))
+				fmt.Fprintf(buf, "\tfor i := lo; i < hi; i++ {\n\t\tout[i-lo] = %s(s[i])\n\t}\n", innerFn)
+			} else if elemTy.Name == "Map" {
+				nk, nv := g.mapKeyValTypeRefs(elemTy)
+				innerFn := "_aion_clone_map_" + g.typeTag(nk) + "_" + g.typeTag(nv)
+				fmt.Fprintf(buf, "\tfor i := lo; i < hi; i++ {\n\t\tout[i-lo] = %s(s[i])\n\t}\n", innerFn)
+			} else if g.structNeedsClone(elemTy.Name) {
+				fmt.Fprintf(buf, "\tfor i := lo; i < hi; i++ {\n\t\tout[i-lo] = _aion_clone_struct_%s(s[i])\n\t}\n", elemTy.Name)
+			} else {
+				fmt.Fprintf(buf, "\tcopy(out, s[lo:hi])\n")
+			}
+			fmt.Fprintf(buf, "\treturn out\n}\n\n")
+		}
+	}
+	if g.needStrSlice {
+		buf.WriteString(`func _aion_str_slice(s string, lo, hi int64) string {
+	n := int64(len(s))
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > n {
+		hi = n
+	}
+	if lo >= hi {
+		return ""
+	}
+	return s[lo:hi]
+}
+
+`)
+	}
+}
+
+func (g *gnogen) emitScalarHelper(buf *bytes.Buffer, h string) {
+	// Checked 64-bit signed arithmetic.
+	switch h {
+	case "add_i64":
+		buf.WriteString(`func _aion_add_i64(a, b int64) int64 {
+	if (b > 0 && a > 9223372036854775807-b) || (b < 0 && a < -9223372036854775808-b) {
+		panic("integer overflow")
+	}
+	return a + b
+}
+
+`)
+		return
+	case "sub_i64":
+		buf.WriteString(`func _aion_sub_i64(a, b int64) int64 {
+	if (b < 0 && a > 9223372036854775807+b) || (b > 0 && a < -9223372036854775808+b) {
+		panic("integer overflow")
+	}
+	return a - b
+}
+
+`)
+		return
+	case "mul_i64":
+		buf.WriteString(`func _aion_mul_i64(a, b int64) int64 {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	if (a == -9223372036854775808 && b == -1) || (b == -9223372036854775808 && a == -1) {
+		panic("integer overflow")
+	}
+	r := a * b
+	if r/a != b {
+		panic("integer overflow")
+	}
+	return r
+}
+
+`)
+		return
+	case "div_i64":
+		buf.WriteString(`func _aion_div_i64(a, b int64) int64 {
+	if b == 0 {
+		panic("division by zero")
+	}
+	if a == -9223372036854775808 && b == -1 {
+		panic("integer overflow")
+	}
+	return a / b
+}
+
+`)
+		return
+	case "mod_i64":
+		buf.WriteString(`func _aion_mod_i64(a, b int64) int64 {
+	if b == 0 {
+		panic("division by zero")
+	}
+	if a == -9223372036854775808 && b == -1 {
+		return 0
+	}
+	return a % b
+}
+
+`)
+		return
+	case "neg_i64":
+		buf.WriteString(`func _aion_neg_i64(a int64) int64 {
+	if a == -9223372036854775808 {
+		panic("integer overflow")
+	}
+	return -a
+}
+
+`)
+		return
+	// Checked 64-bit unsigned arithmetic.
+	case "add_u64":
+		buf.WriteString(`func _aion_add_u64(a, b uint64) uint64 {
+	r := a + b
+	if r < a {
+		panic("integer overflow")
+	}
+	return r
+}
+
+`)
+		return
+	case "sub_u64":
+		buf.WriteString(`func _aion_sub_u64(a, b uint64) uint64 {
+	if a < b {
+		panic("integer overflow")
+	}
+	return a - b
+}
+
+`)
+		return
+	case "mul_u64":
+		buf.WriteString(`func _aion_mul_u64(a, b uint64) uint64 {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	r := a * b
+	if r/a != b {
+		panic("integer overflow")
+	}
+	return r
+}
+
+`)
+		return
+	case "div_u64":
+		buf.WriteString(`func _aion_div_u64(a, b uint64) uint64 {
+	if b == 0 {
+		panic("division by zero")
+	}
+	return a / b
+}
+
+`)
+		return
+	case "mod_u64":
+		buf.WriteString(`func _aion_mod_u64(a, b uint64) uint64 {
+	if b == 0 {
+		panic("division by zero")
+	}
+	return a % b
+}
+
+`)
+		return
+	case "neg_u64":
+		buf.WriteString(`func _aion_neg_u64(a uint64) uint64 {
+	if a != 0 {
+		panic("integer overflow")
+	}
+	return 0
+}
+
+`)
+		return
+	// Checked shifts.
+	case "shl_i64":
+		buf.WriteString(`func _aion_shl_i64(a, b int64) int64 {
+	if b < 0 || b >= 64 {
+		panic("shift count out of range")
+	}
+	return int64(uint64(a) << uint(b))
+}
+
+`)
+		return
+	case "shr_i64":
+		buf.WriteString(`func _aion_shr_i64(a, b int64) int64 {
+	if b < 0 || b >= 64 {
+		panic("shift count out of range")
+	}
+	return a >> uint(b)
+}
+
+`)
+		return
+	case "shl_u64":
+		buf.WriteString(`func _aion_shl_u64(a, b uint64) uint64 {
+	if b >= 64 {
+		panic("shift count out of range")
+	}
+	return a << uint(b)
+}
+
+`)
+		return
+	case "shr_u64":
+		buf.WriteString(`func _aion_shr_u64(a, b uint64) uint64 {
+	if b >= 64 {
+		panic("shift count out of range")
+	}
+	return a >> uint(b)
+}
+
+`)
+		return
+	case "shl_u64_s":
+		buf.WriteString(`func _aion_shl_u64_s(a uint64, b int64) uint64 {
+	if b < 0 || b >= 64 {
+		panic("shift count out of range")
+	}
+	return a << uint(b)
+}
+
+`)
+		return
+	case "shr_u64_s":
+		buf.WriteString(`func _aion_shr_u64_s(a uint64, b int64) uint64 {
+	if b < 0 || b >= 64 {
+		panic("shift count out of range")
+	}
+	return a >> uint(b)
+}
+
+`)
+		return
+	// Mixed u64 vs signed int exact mathematical comparisons.
+	case "cmp_u64_i64":
+		buf.WriteString(`func _aion_cmp_u64_i64(u uint64, s int64) int64 {
+	if s < 0 {
+		return 1
+	}
+	us := uint64(s)
+	if u < us {
+		return -1
+	}
+	if u > us {
+		return 1
+	}
+	return 0
+}
+
+`)
+		return
+	case "cmp_i64_u64":
+		buf.WriteString(`func _aion_cmp_i64_u64(s int64, u uint64) int64 {
+	return -_aion_cmp_u64_i64(u, s)
+}
+
+`)
+		return
+	// Deterministic IEEE-754 float-to-integer conversions matching SPEC §3.4 (NaN/Inf/OOB -> 0).
+	case "f64_to_i64":
+		buf.WriteString(`func _aion_f64_to_i64(x float64) int64 {
+	if !(x >= -9223372036854775808.0 && x < 9223372036854775808.0) {
+		return 0
+	}
+	return int64(x)
+}
+
+`)
+		return
+	case "f64_to_u64":
+		buf.WriteString(`func _aion_f64_to_u64(x float64) uint64 {
+	if !(x >= 0.0 && x < 18446744073709551616.0) {
+		return 0
+	}
+	return uint64(x)
+}
+
+`)
+		return
+	case "f64_to_i8":
+		buf.WriteString(`func _aion_f64_to_i8(x float64) int8 {
+	v := _aion_f64_to_i64(x)
+	if v < -128 || v > 127 {
+		return 0
+	}
+	return int8(v)
+}
+
+`)
+		return
+	case "f64_to_i16":
+		buf.WriteString(`func _aion_f64_to_i16(x float64) int16 {
+	v := _aion_f64_to_i64(x)
+	if v < -32768 || v > 32767 {
+		return 0
+	}
+	return int16(v)
+}
+
+`)
+		return
+	case "f64_to_i32":
+		buf.WriteString(`func _aion_f64_to_i32(x float64) int32 {
+	v := _aion_f64_to_i64(x)
+	if v < -2147483648 || v > 2147483647 {
+		return 0
+	}
+	return int32(v)
+}
+
+`)
+		return
+	case "f64_to_u8":
+		buf.WriteString(`func _aion_f64_to_u8(x float64) byte {
+	v := _aion_f64_to_u64(x)
+	if v > 255 {
+		return 0
+	}
+	return byte(v)
+}
+
+`)
+		return
+	case "f64_to_u16":
+		buf.WriteString(`func _aion_f64_to_u16(x float64) uint16 {
+	v := _aion_f64_to_u64(x)
+	if v > 65535 {
+		return 0
+	}
+	return uint16(v)
+}
+
+`)
+		return
+	case "f64_to_u32":
+		buf.WriteString(`func _aion_f64_to_u32(x float64) uint32 {
+	v := _aion_f64_to_u64(x)
+	if v > 4294967295 {
+		return 0
+	}
+	return uint32(v)
+}
+
+`)
+		return
+	}
+	if strings.HasPrefix(h, "f32_to_") {
+		dst := strings.TrimPrefix(h, "f32_to_")
+		goDst := g.gnoType(TypeRef{Name: dst}, false)
+		fmt.Fprintf(buf, "func _aion_f32_to_%s(x float32) %s {\n\treturn _aion_f64_to_%s(float64(x))\n}\n\n", dst, goDst, dst)
+		return
+	}
+	if strings.HasPrefix(h, "to_") {
+		dst := strings.TrimPrefix(h, "to_")
+		goDst := g.gnoType(TypeRef{Name: dst}, false)
+		fmt.Fprintf(buf, "func _aion_to_%s(v int64) %s {\n\treturn %s(v)\n}\n\n", dst, goDst, goDst)
+		return
+	}
+	if strings.HasPrefix(h, "u64_to_") {
+		dst := strings.TrimPrefix(h, "u64_to_")
+		goDst := g.gnoType(TypeRef{Name: dst}, false)
+		fmt.Fprintf(buf, "func _aion_u64_to_%s(v uint64) %s {\n\treturn %s(v)\n}\n\n", dst, goDst, goDst)
+		return
+	}
+	// Checked narrow signed/unsigned arithmetic (i8, i16, i32, u8, u16, u32).
+	type narrowSpec struct {
+		goTy   string
+		signed bool
+		minV   int64
+		maxV   int64
+		maxU   uint64
+	}
+	specs := map[string]narrowSpec{
+		"i8":  {"int8", true, -128, 127, 0},
+		"i16": {"int16", true, -32768, 32767, 0},
+		"i32": {"int32", true, -2147483648, 2147483647, 0},
+		"u8":  {"byte", false, 0, 0, 255},
+		"u16": {"uint16", false, 0, 0, 65535},
+		"u32": {"uint32", false, 0, 0, 4294967295},
+	}
+	parts := strings.SplitN(h, "_", 2)
+	if len(parts) == 2 {
+		op, ty := parts[0], parts[1]
+		if sp, ok := specs[ty]; ok {
+			if sp.signed {
+				switch op {
+				case "add", "sub", "mul":
+					sym := map[string]string{"add": "+", "sub": "-", "mul": "*"}[op]
+					fmt.Fprintf(buf, "func _aion_%s_%s(a, b %s) %s {\n\tr := int64(a) %s int64(b)\n\tif r < %d || r > %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn %s(r)\n}\n\n", op, ty, sp.goTy, sp.goTy, sym, sp.minV, sp.maxV, sp.goTy)
+				case "div":
+					fmt.Fprintf(buf, "func _aion_div_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\tif a == %d && b == -1 {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn a / b\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV)
+				case "mod":
+					fmt.Fprintf(buf, "func _aion_mod_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\tif a == %d && b == -1 {\n\t\treturn 0\n\t}\n\treturn a %% b\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV)
+				case "neg":
+					fmt.Fprintf(buf, "func _aion_neg_%s(a %s) %s {\n\tif a == %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn -a\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV)
+				}
+			} else {
+				switch op {
+				case "add":
+					fmt.Fprintf(buf, "func _aion_add_%s(a, b %s) %s {\n\tr := uint64(a) + uint64(b)\n\tif r > %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn %s(r)\n}\n\n", ty, sp.goTy, sp.goTy, sp.maxU, sp.goTy)
+				case "sub":
+					fmt.Fprintf(buf, "func _aion_sub_%s(a, b %s) %s {\n\tif a < b {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn a - b\n}\n\n", ty, sp.goTy, sp.goTy)
+				case "mul":
+					fmt.Fprintf(buf, "func _aion_mul_%s(a, b %s) %s {\n\tr := uint64(a) * uint64(b)\n\tif r > %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn %s(r)\n}\n\n", ty, sp.goTy, sp.goTy, sp.maxU, sp.goTy)
+				case "div":
+					fmt.Fprintf(buf, "func _aion_div_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\treturn a / b\n}\n\n", ty, sp.goTy, sp.goTy)
+				case "mod":
+					fmt.Fprintf(buf, "func _aion_mod_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\treturn a %% b\n}\n\n", ty, sp.goTy, sp.goTy)
+				case "neg":
+					fmt.Fprintf(buf, "func _aion_neg_%s(a %s) %s {\n\tif a != 0 {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn 0\n}\n\n", ty, sp.goTy, sp.goTy)
+				}
+			}
+		}
+	}
 }
 
 // sortedFnNames returns deterministic sorted function names for reporting.
