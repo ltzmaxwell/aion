@@ -1,4 +1,4 @@
-.PHONY: build aionc test test-go test-stdlib conformance fmt-check bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-stdlib conformance fmt-check fuzz bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
@@ -26,6 +26,13 @@ conformance:
 
 fmt-check: aionc
 	@$(AIONC) fmt --check eval/conformance/s01_pass_*.ao eval/conformance/s0[2-9]_*.ao eval/conformance/pkg_demo/ benchmarks/ case-studies/clearing-engine/v0_spec_boundary.ao case-studies/clearing-engine/v2_proven_core case-studies/custody-vault/v2_proven_core case-studies/custody-vault/v1_attacks
+
+fuzz:
+	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -run='^$$' -fuzz=FuzzProofOptSoundness -fuzztime=5s .; \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -run='^$$' -fuzz=FuzzCertAndGnoSightTamper -fuzztime=5s .; \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -run='^$$' -fuzz=FuzzMCPSandboxProtocolAndValidation -fuzztime=5s .; \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -run='^$$' -fuzz=FuzzParserAndFormatterRoundtrip -fuzztime=5s .
 
 bench-smoke: aionc
 	@python3 scripts/bench_compare.py --smoke

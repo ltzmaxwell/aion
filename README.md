@@ -66,7 +66,18 @@ See what Aion actually enforces and measures on your own machine — each showca
 
 ## Quick Start
 
-**Prerequisites:** Go 1.22+ and a C11 compiler (`clang`, `cc`, or `gcc`). Optional: `z3` in `PATH` for Tier-2 SMT solving.
+**Option A — Prebuilt Nightly Binary (macOS & Linux, verifies `SHA256SUMS.txt`, requires a system C11 compiler `clang`/`cc`/`gcc`):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ltzmaxwell/aion/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+
+# Scaffold a verified project (aion.mod, proven core/vault.ao, 0-leak tests, CI, MCP hint)
+aionc init my-verified-app && cd my-verified-app
+aionc check --strict-caps --report ./core && aionc test --strict-caps ./core && aionc run --dev main.ao
+```
+
+**Option B — Build From Source** *(Go 1.22+ and a C11 compiler; optional `z3` in `PATH` for Tier-2 SMT)*:
 
 ```bash
 # 1. Build the compiler (./bin/aionc, zero external Go dependencies)
@@ -79,8 +90,11 @@ make test
 ./bin/aionc run --dev examples/07_contracts.ao
 ./bin/aionc run examples/39_merkle_avl.ao
 
-# 4. Start a new verified project with reproducible `aion.lock` dependencies
-./bin/aionc mod init example.com/myservice ./myservice
+# 4. Run anti-red-team Go coverage-guided fuzzers (4 targets, ~700k execs in ~25s)
+make fuzz
+
+# 5. Start a new verified project with reproducible `aion.lock` dependencies
+./bin/aionc init ./myservice --module example.com/myservice
 ./bin/aionc mod get example.com/lib@v0.1.0 --url <git-repo-url> ./myservice
 ./bin/aionc mod verify ./myservice/main.ao
 ```
@@ -139,7 +153,7 @@ python3 scripts/bench_proof_opt.py
 # Verify all 41 Aion-by-Example lessons
 make examples
 
-# Launch the interactive local web playground (8-chapter Learn Aion guide + live prover)
+# Launch the interactive local web playground (9-chapter Learn Aion guide incl. Showcase A live counterexample + prover)
 make playground
 # -> http://127.0.0.1:8080/
 ```

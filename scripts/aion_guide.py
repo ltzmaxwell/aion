@@ -45,10 +45,10 @@ type Account struct {
 // Signature tells an auditor everything:
 //  - mutates ONLY `a` (exclusive `mut`)
 //  - touches NO files/network/clock (no capability tickets)
-//  - statically proven: result == pre-state a.balance + amt
+//  - statically proven: result == old(a.balance) + amt
 func deposit(mut a Account, amt i64) i64
     requires a.balance >= 0 && amt > 0
-    ensures  result == a.balance + amt
+    ensures  result == old(a.balance) + amt
 {
     a.balance = a.balance + amt
     return a.balance
@@ -395,7 +395,7 @@ func main(os OS) i64 {
         "prose_md": """Unlike external verification tools (Verus/Dafny/Lean), Aion's contracts live **directly on production functions**:
 
 - **`requires <expr>`:** precondition checked statically at every call site (`E301_CONTRACT_VIOLATION`) and guarded at runtime.
-- **`ensures <expr>`:** postcondition over `result` (or `r0`, `r1` for multi-return functions!). Any parameter/field referenced inside `ensures` refers to its **pre-state** value.
+- **`ensures <expr>`:** postcondition over `result` (or `r0`, `r1` for multi-return functions!). For `mut` parameters, use `old(x)` / `old(x.field)` for pre-state values and bare `x.field` for post-state values.
 - **`invariant <expr>`:** inductive loop invariant — Aion proves both **base case** (at loop entry) and **inductive step** (preserved by loop body), then combines `invariant && !cond` after the loop!
 - **`proof_assert(<expr>)`:** zero-cost static assertion checked only at compile time.
 
@@ -599,6 +599,91 @@ extern "C" func c_secret(x i64) i64
 func main(os OS) i64 {
     // Ambient FFI is refused in strict capability mode -> E107_CAPABILITY_MISSING!
     _ = c_secret(42)
+    return 0
+}
+""",
+    },
+    {
+        "id": "09-showcase-clearing",
+        "num": "9",
+        "title": "Showcase A: AI Clearing Engine Bug → Counterexample → Proven Core",
+        "focus": "AI Code Verification Loop",
+        "strict_caps": True,
+        "summary": "Real financial settlement conservation proof: catch an off-by-fee AI overdraft bug with a concrete SMT counterexample before a unit test ever runs.",
+        "prose_md": """This chapter reproduces the core verification loop from **Showcase A** (`make showcase` / `docs/SHOWCASE.md`):
+
+- A human reviewer audits only a tiny **capability-free** contract boundary (`requires` / `ensures` conservation law: `src.balance + dst.balance + treasury.balance == old(...)`).
+- A coding agent writes the settlement logic.
+- If the agent makes a subtle **off-by-fee overdraft** mistake — checking `src.balance >= amount` instead of `src.balance >= amount + fee` — Go and Rust compile it silently.
+- Aion rejects it statically with **`E302_POSTCONDITION_UNPROVEN`** and prints a concrete SMT counterexample (`amount=1, fee=1, src.balance=0`), while compiling the fixed version with proof-guided check elision and **`0` Perceus RC leaks**.
+
+👉 Click **Run** and **Prover Report** to see the 3-party conservation law proven statically, then click **Try Breaking It** to inject the exact off-by-fee AI draft bug!""",
+        "code": """package main
+
+type Account struct {
+    balance i64
+}
+
+func settle_pair(mut src Account, mut dst Account, mut treasury Account, amount i64, fee i64) i64
+    requires src.balance >= 0 && src.balance <= 100000000000
+    requires dst.balance >= 0 && dst.balance <= 100000000000
+    requires treasury.balance >= 0 && treasury.balance <= 100000000000
+    requires amount > 0 && amount <= 1000000000
+    requires fee >= 0 && fee <= amount
+    ensures src.balance >= 0 && dst.balance >= 0 && treasury.balance >= 0
+    ensures src.balance + dst.balance + treasury.balance == old(src.balance) + old(dst.balance) + old(treasury.balance)
+{
+    var net i64 = amount - fee
+    if src.balance < amount || dst.balance > 100000000000 - net || treasury.balance > 100000000000 - fee {
+        return 0
+    }
+    src.balance = src.balance - amount
+    dst.balance = dst.balance + net
+    treasury.balance = treasury.balance + fee
+    return 1
+}
+
+func main(os OS) i64 {
+    io := os.io()
+    var alice Account = Account{balance: 1000}
+    var bob Account = Account{balance: 200}
+    var fee_vault Account = Account{balance: 0}
+    ok := settle_pair(mut alice, mut bob, mut fee_vault, 500, 5)
+    _ = io.println("ok=" + i64_to_str(ok) + " alice=" + i64_to_str(alice.balance) + " bob=" + i64_to_str(bob.balance) + " treasury=" + i64_to_str(fee_vault.balance))
+    return 0
+}
+""",
+        "break_label": "Try Breaking It: off-by-fee AI overdraft bug (E302 + counterexample)",
+        "break_action": "check",
+        "break_expect": "E302_POSTCONDITION_UNPROVEN",
+        "break_code": """package main
+
+type Account struct {
+    balance i64
+}
+
+// Realistic AI draft bug: checks `src.balance < net` instead of full `amount = net + fee`!
+func settle_pair_buggy(mut src Account, mut dst Account, mut treasury Account, amount i64, fee i64) i64
+    requires src.balance >= 0 && src.balance <= 100000000000
+    requires dst.balance >= 0 && dst.balance <= 100000000000
+    requires treasury.balance >= 0 && treasury.balance <= 100000000000
+    requires amount > 0 && amount <= 1000000000
+    requires fee >= 0 && fee <= amount
+    ensures src.balance >= 0
+    ensures src.balance + dst.balance + treasury.balance == old(src.balance) + old(dst.balance) + old(treasury.balance)
+{
+    var net i64 = amount - fee
+    // BUG: forgets `fee` in the balance guard -> Z3 finds {amount: 1, fee: 1, src.balance: 0}!
+    if src.balance < net || dst.balance > 100000000000 - net || treasury.balance > 100000000000 - fee {
+        return 0
+    }
+    src.balance = src.balance - amount
+    dst.balance = dst.balance + net
+    treasury.balance = treasury.balance + fee
+    return 1
+}
+
+func main(os OS) i64 {
     return 0
 }
 """,

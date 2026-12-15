@@ -56,6 +56,14 @@ jobs:
           bash case-studies/custody-vault/verify.sh
           bash scripts/showcase_custody.sh --fast
 
+      - name: Run anti-red-team Go fuzz smoke (4 targets) & 9-chapter playground self-test
+        run: |
+          go test -C src -run='^$' -fuzz=FuzzProofOptSoundness -fuzztime=3s .
+          go test -C src -run='^$' -fuzz=FuzzCertAndGnoSightTamper -fuzztime=3s .
+          go test -C src -run='^$' -fuzz=FuzzMCPSandboxProtocolAndValidation -fuzztime=3s .
+          go test -C src -run='^$' -fuzz=FuzzParserAndFormatterRoundtrip -fuzztime=3s .
+          python3 scripts/playground.py --self-test
+
       - name: Run 4-language benchmark smoke parity check
         run: python3 scripts/bench_compare.py --smoke
 
