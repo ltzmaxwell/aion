@@ -154,15 +154,19 @@ static inline void NAME##_dec(NAME s) { \
         aion_rc_free_header(s); \
     } \
 } \
-static inline NAME NAME##_cow(NAME* sp) { \
-    NAME s = *sp; \
-    if (s == NULL || (s->cap >= 0 && aion_rc_is_unique(s))) return s; \
+static AION_NOINLINE_COLD NAME NAME##_cow_slow(NAME s) { \
     NAME r = NAME##_new(s->len); \
     for (int64_t i = 0; i < s->len; i++) { \
         T _e = s->data[i]; (void)_e; INC_ELEM; \
         r->data[i] = _e; \
     } \
     NAME##_dec(s); \
+    return r; \
+} \
+static inline NAME NAME##_cow(NAME* sp) { \
+    NAME s = *sp; \
+    if (AION_LIKELY(s == NULL || (s->cap >= 0 && aion_rc_is_unique(s)))) return s; \
+    NAME r = NAME##_cow_slow(s); \
     *sp = r; \
     return r; \
 } \
@@ -219,14 +223,14 @@ static NAME NAME##_subslice(NAME s, int64_t lo, int64_t hi) { \
     return r; \
 } \
 static inline T NAME##_get(NAME s, int64_t i) { \
-    if (i < 0 || i >= s->len) aion_fail_oob("slice", i, s->len); \
+    if (AION_UNLIKELY(i < 0 || i >= s->len)) aion_fail_oob("slice", i, s->len); \
     return s->data[i]; \
 } \
 static inline T NAME##_get_unchecked(NAME s, int64_t i) { \
     return s->data[i]; \
 } \
 static inline void NAME##_set(NAME s, int64_t i, T val) { \
-    if (i < 0 || i >= s->len) aion_fail_oob("slice", i, s->len); \
+    if (AION_UNLIKELY(i < 0 || i >= s->len)) aion_fail_oob("slice", i, s->len); \
     { T _e = val; (void)_e; INC_ELEM; } \
     { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
     s->data[i] = val; \
