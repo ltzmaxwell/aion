@@ -165,12 +165,18 @@ static AION_NOINLINE_COLD NAME NAME##_cow_slow(NAME s) { \
 } \
 static inline NAME NAME##_cow(NAME* sp) { \
     NAME s = *sp; \
-    if (AION_LIKELY(s == NULL || (s->cap >= 0 && aion_rc_is_unique(s)))) return s; \
+    if (AION_UNLIKELY(s == NULL)) { \
+        NAME r = NAME##_new(0); \
+        *sp = r; \
+        return r; \
+    } \
+    if (AION_LIKELY(s->cap >= 0 && aion_rc_is_unique(s))) return s; \
     NAME r = NAME##_cow_slow(s); \
     *sp = r; \
     return r; \
 } \
 static int64_t NAME##_push(NAME s, T val) { \
+    if (AION_UNLIKELY(s == NULL)) aion_fail("push on nil slice"); \
     if (s->cap < 0) { \
         if (s->len > INT64_MAX / 2) aion_fail("slice growth overflow"); \
         int64_t new_cap = s->len > 0 ? s->len * 2 : 4; \
@@ -197,13 +203,9 @@ static int64_t NAME##_push(NAME s, T val) { \
     return s->len; \
 } \
 static NAME NAME##_append(NAME s, T val) { \
-    if (s->cap >= 0 && aion_rc_is_unique(s)) { \
-        NAME##_push(s, val); \
-        NAME##_inc(s); \
-        return s; \
-    } \
-    NAME r = NAME##_new(s->len); \
-    for (int64_t i = 0; i < s->len; i++) { \
+    int64_t _len = s != NULL ? s->len : 0; \
+    NAME r = NAME##_new(_len); \
+    for (int64_t i = 0; i < _len; i++) { \
         T _e = s->data[i]; (void)_e; INC_ELEM; \
         r->data[i] = _e; \
     } \
@@ -211,8 +213,9 @@ static NAME NAME##_append(NAME s, T val) { \
     return r; \
 } \
 static NAME NAME##_subslice(NAME s, int64_t lo, int64_t hi) { \
+    int64_t _len = s != NULL ? s->len : 0; \
     if (lo < 0) lo = 0; \
-    if (hi > s->len) hi = s->len; \
+    if (hi > _len) hi = _len; \
     if (lo > hi) lo = hi; \
     int64_t n = hi - lo; \
     NAME r = NAME##_new(n); \
@@ -223,14 +226,16 @@ static NAME NAME##_subslice(NAME s, int64_t lo, int64_t hi) { \
     return r; \
 } \
 static inline T NAME##_get(NAME s, int64_t i) { \
-    if (AION_UNLIKELY(i < 0 || i >= s->len)) aion_fail_oob("slice", i, s->len); \
+    int64_t _len = s != NULL ? s->len : 0; \
+    if (AION_UNLIKELY(i < 0 || i >= _len)) aion_fail_oob("slice", i, _len); \
     return s->data[i]; \
 } \
 static inline T NAME##_get_unchecked(NAME s, int64_t i) { \
     return s->data[i]; \
 } \
 static inline void NAME##_set(NAME s, int64_t i, T val) { \
-    if (AION_UNLIKELY(i < 0 || i >= s->len)) aion_fail_oob("slice", i, s->len); \
+    int64_t _len = s != NULL ? s->len : 0; \
+    if (AION_UNLIKELY(i < 0 || i >= _len)) aion_fail_oob("slice", i, _len); \
     { T _e = val; (void)_e; INC_ELEM; } \
     { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
     s->data[i] = val; \
@@ -253,6 +258,7 @@ static AionSliceU8 aion_str_to_bytes(AionStr s) {
 }
 
 static AionStr aion_bytes_to_str(AionSliceU8 b) {
+    if (b == NULL || b->len <= 0) return aion_str_lit("");
     AionStr s = aion_str_alloc(b->len);
     if (b->len > 0) memcpy((char*)s.data, b->data, (size_t)b->len);
     ((char*)s.data)[b->len] = '\0';
@@ -306,7 +312,12 @@ static inline void NAME##_dec(NAME m) { \
 } \
 static inline NAME NAME##_cow(NAME* mp) { \
     NAME m = *mp; \
-    if (m == NULL || aion_rc_is_unique(m)) return m; \
+    if (AION_UNLIKELY(m == NULL)) { \
+        NAME r = NAME##_new(); \
+        *mp = r; \
+        return r; \
+    } \
+    if (aion_rc_is_unique(m)) return m; \
     NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     r->len = m->len; \
     r->cap = m->cap > 8 ? m->cap : 8; \
@@ -322,6 +333,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     return r; \
 } \
 static int64_t NAME##_find(NAME m, AionStr k, int* found) { \
+    if (m == NULL) { *found = 0; return 0; } \
     int64_t lo = 0, hi = m->len; \
     while (lo < hi) { \
         int64_t mid = lo + (hi - lo) / 2; \
@@ -333,6 +345,7 @@ static int64_t NAME##_find(NAME m, AionStr k, int* found) { \
     return lo; \
 } \
 static int64_t NAME##_set(NAME m, AionStr k, VT v) { \
+    if (m == NULL) aion_fail("map_set on nil map"); \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (found) { \
@@ -371,6 +384,7 @@ static VT NAME##_get(NAME m, AionStr k) { \
     return m->data[idx].v; \
 } \
 static int64_t NAME##_del(NAME m, AionStr k) { \
+    if (m == NULL) return 0; \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (!found) return 0; \
@@ -381,6 +395,7 @@ static int64_t NAME##_del(NAME m, AionStr k) { \
     return 1; \
 } \
 static AionSliceStr NAME##_keys(NAME m) { \
+    if (m == NULL) return AionSliceStr_new(0); \
     AionSliceStr ks = AionSliceStr_new(m->len); \
     for (int64_t i = 0; i < m->len; i++) { \
         aion_str_inc(m->data[i].k); \
@@ -413,7 +428,12 @@ static inline void NAME##_dec(NAME m) { \
 } \
 static inline NAME NAME##_cow(NAME* mp) { \
     NAME m = *mp; \
-    if (m == NULL || aion_rc_is_unique(m)) return m; \
+    if (AION_UNLIKELY(m == NULL)) { \
+        NAME r = NAME##_new(); \
+        *mp = r; \
+        return r; \
+    } \
+    if (aion_rc_is_unique(m)) return m; \
     NAME r = (NAME)aion_rc_alloc((int64_t)sizeof(NAME##Body)); \
     r->len = m->len; \
     r->cap = m->cap > 8 ? m->cap : 8; \
@@ -428,6 +448,7 @@ static inline NAME NAME##_cow(NAME* mp) { \
     return r; \
 } \
 static int64_t NAME##_find(NAME m, int64_t k, int* found) { \
+    if (m == NULL) { *found = 0; return 0; } \
     int64_t lo = 0, hi = m->len; \
     while (lo < hi) { \
         int64_t mid = lo + (hi - lo) / 2; \
@@ -439,6 +460,7 @@ static int64_t NAME##_find(NAME m, int64_t k, int* found) { \
     return lo; \
 } \
 static int64_t NAME##_set(NAME m, int64_t k, VT v) { \
+    if (m == NULL) aion_fail("map_set on nil map"); \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (found) { \
@@ -476,6 +498,7 @@ static VT NAME##_get(NAME m, int64_t k) { \
     return m->data[idx].v; \
 } \
 static int64_t NAME##_del(NAME m, int64_t k) { \
+    if (m == NULL) return 0; \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (!found) return 0; \
@@ -485,6 +508,7 @@ static int64_t NAME##_del(NAME m, int64_t k) { \
     return 1; \
 } \
 static AionSliceI64 NAME##_keys(NAME m) { \
+    if (m == NULL) return AionSliceI64_new(0); \
     AionSliceI64 ks = AionSliceI64_new(m->len); \
     for (int64_t i = 0; i < m->len; i++) ks->data[i] = m->data[i].k; \
     return ks; \

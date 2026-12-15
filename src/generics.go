@@ -352,9 +352,10 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 	m.concreteStructs[cname] = inst
 	for _, fld := range tmpl.Fields {
 		inst.Fields = append(inst.Fields, StructField{
-			Name: fld.Name,
-			Type: m.rewriteType(fld.Type, env),
-			Span: fld.Span,
+			Name:   fld.Name,
+			Type:   m.rewriteType(fld.Type, env),
+			Secret: fld.Secret,
+			Span:   fld.Span,
 		})
 	}
 	m.file.Structs = append(m.file.Structs, inst)

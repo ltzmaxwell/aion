@@ -6,39 +6,43 @@ import (
 )
 
 type varInfo struct {
-	ty            TypeRef
-	mutable       bool
-	ghost         bool
-	moved         bool
-	movedAt       Span
-	lockedMut     bool
-	lockedRead    bool
-	scopedProj    bool
-	capturedByRef []string
-	capturedVars  []string
-	capturesCap   bool
-	nonSend       bool
-	isKnownSendFn bool
+	ty              TypeRef
+	mutable         bool
+	ghost           bool
+	moved           bool
+	movedAt         Span
+	lockedMut       bool
+	lockedRead      bool
+	scopedProj      bool
+	isMutRefParam   bool
+	scopeDepth      int
+	maxCaptureDepth int
+	capturedByRef   []string
+	capturedVars    []string
+	capturesCap     bool
+	nonSend         bool
+	isKnownSendFn   bool
 }
 
 var strictCapsFlag bool
 
 type Checker struct {
-	file            string
-	structs         map[string]*StructDecl
-	enums           map[string]*EnumDecl
-	ifaces          map[string]*InterfaceDecl
-	funcs           map[string]*FnDecl
-	vars            map[string]*varInfo
-	blockDecls      []map[string]Span
-	cur             *FnDecl
-	strictCaps      bool
-	inGhost         bool
-	inSpecExpr      bool
-	lastFnCaptures  []CaptureInfo
-	lastCapturesCap bool
-	exprTypes       map[Expr]TypeRef
-	resolvedCalls   map[*CallExpr]*FnDecl
+	file                string
+	structs             map[string]*StructDecl
+	enums               map[string]*EnumDecl
+	ifaces              map[string]*InterfaceDecl
+	funcs               map[string]*FnDecl
+	vars                map[string]*varInfo
+	blockDecls          []map[string]Span
+	cur                 *FnDecl
+	strictCaps          bool
+	inGhost             bool
+	inSpecExpr          bool
+	lastFnCaptures      []CaptureInfo
+	lastCapturesCap     bool
+	lastMaxCaptureDepth int
+	exprTypes           map[Expr]TypeRef
+	resolvedCalls       map[*CallExpr]*FnDecl
 }
 
 func hasOSMain(f *File) bool {
@@ -1057,10 +1061,21 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		c.vars = make(map[string]*varInfo)
 		c.blockDecls = nil
 		for _, p := range fn.Params {
+			sd := 1
+			if p.Mode == ModeMut {
+				sd = 0
+			}
+			mcd := 0
+			if p.Type.Scoped && p.Mode != ModeMut {
+				mcd = 1
+			}
 			c.vars[p.Name] = &varInfo{
-				ty:      p.Type,
-				mutable: p.Mode == ModeMut,
-				ghost:   fn.Ghost || p.Ghost,
+				ty:              p.Type,
+				mutable:         p.Mode == ModeMut,
+				ghost:           fn.Ghost || p.Ghost,
+				isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
+				scopeDepth:      sd,
+				maxCaptureDepth: mcd,
 			}
 		}
 		for _, st := range fn.Body {
@@ -1078,10 +1093,21 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	defer func() { c.inGhost = prevInGhost }()
 	paramDecls := make(map[string]Span, len(fn.Params))
 	for _, p := range fn.Params {
+		sd := 1
+		if p.Mode == ModeMut {
+			sd = 0
+		}
+		mcd := 0
+		if p.Type.Scoped && p.Mode != ModeMut {
+			mcd = 1
+		}
 		c.vars[p.Name] = &varInfo{
-			ty:      p.Type,
-			mutable: p.Mode == ModeMut,
-			ghost:   fn.Ghost || p.Ghost,
+			ty:              p.Type,
+			mutable:         p.Mode == ModeMut,
+			ghost:           fn.Ghost || p.Ghost,
+			isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
+			scopeDepth:      sd,
+			maxCaptureDepth: mcd,
 		}
 		paramDecls[p.Name] = p.Span
 	}
@@ -1483,10 +1509,10 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 	case "Ref":
 		if got.Name != "Ref" || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
 			return &Diagnostic{
-				ErrorCode:     "E200_TYPE_ERROR",
-				File:          c.file,
-				Span:          sp,
-				Message:       fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
+				ErrorCode: "E200_TYPE_ERROR",
+				File:      c.file,
+				Span:      sp,
+				Message:   fmt.Sprintf("type mismatch in %s: cannot assign %s to %s", where, formatTypeRefShort(got), formatTypeRefShort(want)),
 			}
 		}
 	}
@@ -1699,8 +1725,10 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 					}
 				}
 			}
-			for _, a := range ex.Args {
-				if a.Mode == ModeMut {
+			calleeFn := c.funcs[ex.Callee]
+			for ai, a := range ex.Args {
+				isMutArg := a.Mode == ModeMut || (calleeFn != nil && ai < len(calleeFn.Params) && calleeFn.Params[ai].Mode == ModeMut)
+				if isMutArg {
 					if id := rootIdent(a.Expr); id != nil && !local[id.Name] {
 						if _, ok := outer[id.Name]; ok {
 							used[id.Name] = true
@@ -1833,6 +1861,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	case *VarDeclStmt:
 		c.lastFnCaptures = nil
 		c.lastCapturesCap = false
+		c.lastMaxCaptureDepth = 0
 		isGhostDecl := s.Ghost || c.inGhost
 		if !isGhostDecl {
 			if err := c.checkNoGhostInExpr(s.Init, fmt.Sprintf("non-ghost variable %q", s.Name)); err != nil {
@@ -1893,7 +1922,16 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				origNonSend = true
 			}
 			knownSendFn := c.exprIsKnownSendFn(s.Init, ty) && !origNonSend
-			vi := &varInfo{ty: ty, mutable: s.Mutable, ghost: isGhostDecl, capturesCap: capsCap, nonSend: origNonSend, isKnownSendFn: knownSendFn}
+			vi := &varInfo{
+				ty:              ty,
+				mutable:         s.Mutable,
+				ghost:           isGhostDecl,
+				scopeDepth:      len(c.blockDecls),
+				maxCaptureDepth: c.lastMaxCaptureDepth,
+				capturesCap:     capsCap,
+				nonSend:         origNonSend,
+				isKnownSendFn:   knownSendFn,
+			}
 			for _, ci := range caps {
 				vi.capturedVars = append(vi.capturedVars, ci.Name)
 				if ci.ByRef {
@@ -1932,7 +1970,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err := c.declareInBlock(nm, sp); err != nil {
 					return err
 				}
-				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable}
+				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable, scopeDepth: len(c.blockDecls)}
 			}
 		}
 		return nil
@@ -1983,6 +2021,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					Message:       fmt.Sprintf("cannot assign to immutable binding %q", nm),
 					SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", nm)}
 			}
+			if vi.isMutRefParam {
+				return &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: s.Span,
+					Message:       fmt.Sprintf("cannot rebind `mut Ref[T]` parameter %q", nm),
+					SuggestedEdit: fmt.Sprintf("mutate fields of %q instead of reassigning the reference parameter", nm)}
+			}
 		}
 		return nil
 
@@ -2027,6 +2070,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", s.Name),
 			}
 		}
+		if vi.isMutRefParam {
+			return &Diagnostic{
+				ErrorCode:     "E103_IMMUTABLE_MUT",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("cannot rebind `mut Ref[T]` parameter %q", s.Name),
+				SuggestedEdit: fmt.Sprintf("mutate fields of %q instead of reassigning the reference parameter", s.Name),
+			}
+		}
 		if c.inGhost && !vi.ghost {
 			return &Diagnostic{
 				ErrorCode:     "E306_GHOST_INTERFERENCE",
@@ -2043,6 +2095,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		c.lastFnCaptures = nil
 		c.lastCapturesCap = false
+		c.lastMaxCaptureDepth = 0
 		prevGhostAssign := c.inGhost
 		if vi.ghost {
 			c.inGhost = true
@@ -2055,6 +2108,15 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if vty.Scoped && !vi.ty.Scoped {
 			return c.checkNotScopedEscape(vty, s.Span, fmt.Sprintf("assignment to non-scoped variable %q", s.Name))
 		}
+		if c.lastMaxCaptureDepth > vi.scopeDepth {
+			return &Diagnostic{
+				ErrorCode:     "E105_SCOPED_ESCAPE",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("scoped closure capturing shorter-lived local cannot be assigned to outer binding %q", s.Name),
+				SuggestedEdit: "declare the captured variable in an outer scope at least as broad as the closure variable, or capture by value",
+			}
+		}
 		if lit, isLit := s.Value.(*IntLitExpr); isLit && lit.Unsigned && vi.ty.Name != "u64" {
 			return &Diagnostic{
 				ErrorCode: "E200_TYPE_ERROR",
@@ -2066,6 +2128,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		vi.capturedVars = nil
 		vi.capturedByRef = nil
 		vi.capturesCap = c.lastCapturesCap
+		if c.lastMaxCaptureDepth > vi.maxCaptureDepth {
+			vi.maxCaptureDepth = c.lastMaxCaptureDepth
+		}
 		vNonSend := vty.NonSend
 		if ns, _ := c.typeIsNonSend(vty, nil); ns {
 			vNonSend = true
@@ -2275,7 +2340,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 							Message:   fmt.Sprintf("unit variant %s.%s has no payload to bind", ed.Name, v.Name),
 						}
 					}
-					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false}
+					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false, scopeDepth: len(c.blockDecls) + 1}
 				}
 			}
 			armInit := map[string]Span{}
@@ -2516,7 +2581,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 		}
 		prevBinding, hadPrev := c.vars[s.Name]
-		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true}
+		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, scopeDepth: len(c.blockDecls) + 1}
 		withInit := map[string]Span{s.Name: s.Span}
 		bodyErr := c.checkScopedBlock(s.Body, withInit)
 		if hadPrev {
@@ -2745,6 +2810,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		ex.Captures = caps
 		capturesCap := false
 		capturesNonSend := false
+		maxCapDepth := 0
 		for _, capInfo := range caps {
 			if outerVi, ok := c.vars[capInfo.Name]; ok {
 				if capInfo.ByRef && !outerVi.mutable {
@@ -2783,6 +2849,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 					ex.Scoped = true
 				}
+				if capInfo.ByRef || outerVi.scopedProj {
+					if outerVi.scopeDepth > maxCapDepth {
+						maxCapDepth = outerVi.scopeDepth
+					}
+				}
+				if outerVi.maxCaptureDepth > maxCapDepth {
+					maxCapDepth = outerVi.maxCaptureDepth
+				}
 			}
 			if ns, _ := c.typeIsNonSend(capInfo.Ty, nil); ns {
 				capturesNonSend = true
@@ -2799,22 +2873,50 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		for _, capInfo := range caps {
 			outerMut := false
 			outerCap := false
+			outerDepth := len(savedDecls)
+			outerMCD := 0
+			outerMutRef := false
 			if ov, ok := savedVars[capInfo.Name]; ok {
 				outerMut = ov.mutable
 				outerCap = ov.capturesCap
+				outerDepth = ov.scopeDepth
+				outerMCD = ov.maxCaptureDepth
+				outerMutRef = ov.isMutRefParam
 			}
-			innerVars[capInfo.Name] = &varInfo{ty: capInfo.Ty, mutable: capInfo.ByRef && outerMut, capturesCap: outerCap}
+			innerVars[capInfo.Name] = &varInfo{
+				ty:              capInfo.Ty,
+				mutable:         capInfo.ByRef && outerMut,
+				capturesCap:     outerCap,
+				scopeDepth:      outerDepth,
+				maxCaptureDepth: outerMCD,
+				isMutRefParam:   outerMutRef,
+			}
 		}
 		var ptypes []TypeRef
 		closDecls := make(map[string]Span, len(ex.Params))
+		closDepth := len(savedDecls) + 1
 		for _, p := range ex.Params {
-			innerVars[p.Name] = &varInfo{ty: p.Type, mutable: p.Mode == ModeMut}
+			pDepth := closDepth
+			if p.Mode == ModeMut {
+				pDepth = 0
+			}
+			pMCD := 0
+			if p.Type.Scoped && p.Mode != ModeMut {
+				pMCD = closDepth
+			}
+			innerVars[p.Name] = &varInfo{
+				ty:              p.Type,
+				mutable:         p.Mode == ModeMut,
+				isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
+				scopeDepth:      pDepth,
+				maxCaptureDepth: pMCD,
+			}
 			ptypes = append(ptypes, p.Type)
 			closDecls[p.Name] = p.Span
 		}
 		c.vars = innerVars
 		c.cur = &FnDecl{Name: "<closure>", Params: ex.Params, RetType: ex.RetType, Pkg: savedCur.Pkg}
-		c.blockDecls = []map[string]Span{closDecls}
+		c.blockDecls = append(append([]map[string]Span(nil), savedDecls...), closDecls)
 		for _, st := range ex.Body {
 			if err := c.checkStmt(st); err != nil {
 				c.vars = savedVars
@@ -2828,6 +2930,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		c.blockDecls = savedDecls
 		c.lastFnCaptures = caps
 		c.lastCapturesCap = capturesCap
+		c.lastMaxCaptureDepth = maxCapDepth
 		rt := ex.RetType
 		return TypeRef{Name: "Func", Scoped: ex.Scoped, NonSend: capturesNonSend, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 
@@ -2911,6 +3014,19 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if fn, ok2 := c.funcs[ex.Name]; ok2 {
 				var ptypes []TypeRef
 				for _, p := range fn.Params {
+					if p.Mode == ModeMut || p.Mode == ModeSink {
+						modeName := "mut"
+						if p.Mode == ModeSink {
+							modeName = "sink"
+						}
+						return TypeRef{}, &Diagnostic{
+							ErrorCode:     "E200_TYPE_ERROR",
+							File:          c.file,
+							Span:          ex.Span,
+							Message:       fmt.Sprintf("cannot use function %q with `%s` parameter %q as a first-class function value", fn.Name, modeName, p.Name),
+							SuggestedEdit: "wrap the call in a closure or remove `mut`/`sink` from the parameter",
+						}
+					}
 					ptypes = append(ptypes, p.Type)
 				}
 				rt := fn.RetType
@@ -2956,6 +3072,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			c.lastFnCaptures = caps
 		}
 		c.lastCapturesCap = vi.capturesCap
+		c.lastMaxCaptureDepth = vi.maxCaptureDepth
 		return vi.ty, nil
 
 	case *QuantExpr:
@@ -3195,12 +3312,32 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		argCapsCap := make([]bool, 0, len(ex.Args))
 
 		args := ex.Args
+		calleeFn := c.funcs[ex.Callee]
 
 		for i, arg := range args {
+			effMode := arg.Mode
+			if calleeFn != nil && i < len(calleeFn.Params) {
+				if calleeFn.Params[i].Mode == ModeMut {
+					effMode = ModeMut
+				} else if calleeFn.Params[i].Mode == ModeSink {
+					effMode = ModeSink
+				}
+			}
 			if root, segs, ok := checkerPlacePath(arg.Expr); ok {
 				place := borrowedPlace{root: root, segs: segs, span: arg.Span}
 				placeLabel := formatPlacePath(root, segs)
-				if arg.Mode == ModeMut || arg.Mode == ModeSink {
+				if effMode == ModeMut && (calleeFn == nil || c.cur == nil || calleeFn.Pkg == c.cur.Pkg) {
+					if vi, exists := c.vars[root]; exists && !vi.mutable {
+						return TypeRef{}, &Diagnostic{
+							ErrorCode:     "E103_IMMUTABLE_MUT",
+							File:          c.file,
+							Span:          arg.Span,
+							Message:       fmt.Sprintf("cannot pass immutable binding %q to `mut` parameter of %q", placeLabel, ex.Callee),
+							SuggestedEdit: fmt.Sprintf("declare %q with `var` or `mut`", root),
+						}
+					}
+				}
+				if effMode == ModeMut || effMode == ModeSink {
 					for _, prev := range mutBorrowed {
 						if checkerPlacesOverlap(root, segs, prev.root, prev.segs) {
 							return TypeRef{}, &Diagnostic{
@@ -3234,7 +3371,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 					mutBorrowed = append(mutBorrowed, place)
 					anyBorrowed = append(anyBorrowed, place)
-				} else if arg.Mode == ModeBorrow || arg.Mode == ModeValue {
+				} else if effMode == ModeBorrow || effMode == ModeValue {
 					for _, prev := range mutBorrowed {
 						if checkerPlacesOverlap(root, segs, prev.root, prev.segs) {
 							return TypeRef{}, &Diagnostic{
@@ -3249,7 +3386,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 
-			if c.inGhost && (arg.Mode == ModeMut || arg.Mode == ModeSink) {
+			if c.inGhost && (effMode == ModeMut || effMode == ModeSink) {
 				if root, _, ok := checkerPlacePath(arg.Expr); ok {
 					if vi, exists := c.vars[root]; exists && !vi.ghost {
 						return TypeRef{}, &Diagnostic{
@@ -3264,8 +3401,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 			c.lastFnCaptures = nil
 			c.lastCapturesCap = false
+			c.lastMaxCaptureDepth = 0
 			prevArgGhost := c.inGhost
-			if fnCall, isFn := c.funcs[ex.Callee]; isFn && i < len(fnCall.Params) && fnCall.Params[i].Ghost {
+			if calleeFn != nil && i < len(calleeFn.Params) && calleeFn.Params[i].Ghost {
 				c.inGhost = true
 			}
 			ty, err := c.checkExpr(arg.Expr)
@@ -3277,7 +3415,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			argCapsCap = append(argCapsCap, c.lastCapturesCap)
 
 			// Apply move semantics for `sink`
-			if arg.Mode == ModeSink {
+			if effMode == ModeSink {
 				if id, ok := arg.Expr.(*IdentExpr); ok {
 					if vi, exists := c.vars[id.Name]; exists {
 						vi.moved = true

@@ -665,6 +665,12 @@ type cscope struct {
 	cleanupLines []string          // LIFO cleanup statements (e.g. mutex unlocks) run on scope exit, break, continue, return
 }
 
+type ctrlTarget struct {
+	scopeIdx int
+	label    string
+	used     bool
+}
+
 // cgen lowers checked Aion to C11.
 type cgen struct {
 	structs         map[string]*StructDecl
@@ -681,7 +687,8 @@ type cgen struct {
 	stmtPre         bytes.Buffer
 	stmtTemps       []rcTemp
 	tempSeq         int
-	loopScopes      []int
+	breakTargets    []*ctrlTarget
+	contTargets     []*ctrlTarget
 	defers          []Stmt
 	deferSeq        int
 	inDefer         bool
@@ -2083,6 +2090,12 @@ func collectDefers(stmts []Stmt, out *[]Stmt) {
 			for _, arm := range s.Arms {
 				collectDefers(arm.Body, out)
 			}
+		case *SwitchStmt:
+			for _, sc := range s.Cases {
+				collectDefers(sc.Body, out)
+			}
+		case *WithStmt:
+			collectDefers(s.Body, out)
 		}
 	}
 }
@@ -2217,7 +2230,7 @@ func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr))
 
 // emitFn emits fn as C11.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
-	g.fn, g.scopes, g.loopScopes, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, 0, false
+	g.fn, g.scopes, g.breakTargets, g.contTargets, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, nil, 0, false
 	g.preSnapshotRCs = nil
 	g.ghostVars = collectFnGhostVars(fn)
 	collectDefers(fn.Body, &g.defers)
@@ -2238,19 +2251,17 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	for i := range g.defers {
 		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
 	}
-	needPreSnapshots := false
 	needOldCopy := false
 	if !g.elisions.isPostcondProven(fn) {
 		for _, ct := range fn.Contracts {
 			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-				needPreSnapshots = true
 				if exprHasOld(ct.Expr) {
 					needOldCopy = true
 				}
 			}
 		}
 	}
-	if needPreSnapshots {
+	if needOldCopy {
 		for _, p := range fn.Params {
 			if p.Ghost {
 				continue
@@ -2259,24 +2270,37 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 			if strings.HasPrefix(pt, "structptr:") {
 				baseTy := "struct:" + strings.TrimPrefix(pt, "structptr:")
 				fmt.Fprintf(&buf, "    %s _pre_%s_val = *%s;\n", cType(baseTy), p.Name, p.Name)
+				if g.isManagedRC(baseTy) {
+					fmt.Fprintf(&buf, "    %s;\n", g.rcInc("_pre_"+p.Name+"_val", baseTy))
+					g.preSnapshotRCs = append(g.preSnapshotRCs, rcTemp{name: "_pre_" + p.Name + "_val", ty: baseTy})
+				}
 				fmt.Fprintf(&buf, "    %s _pre_%s = &_pre_%s_val;\n", cType(pt), p.Name, p.Name)
 			} else if strings.HasPrefix(pt, "ref:") {
 				srcExpr := p.Name
 				if isMutHandleParam(p, pt) {
 					srcExpr = "(*" + p.Name + ")"
 				}
+				baseTy := "struct:" + strings.TrimPrefix(pt, "ref:")
 				baseC := strings.TrimSuffix(cType(pt), "*")
 				fmt.Fprintf(&buf, "    %s _pre_%s_val = (%s != NULL) ? *(%s) : (%s){0};\n", baseC, p.Name, srcExpr, srcExpr, baseC)
+				if g.isManagedRC(baseTy) {
+					fmt.Fprintf(&buf, "    if (%s != NULL) { %s; }\n", srcExpr, g.rcInc("_pre_"+p.Name+"_val", baseTy))
+					g.preSnapshotRCs = append(g.preSnapshotRCs, rcTemp{name: "_pre_" + p.Name + "_val", ty: baseTy})
+				}
 				fmt.Fprintf(&buf, "    %s _pre_%s = (%s != NULL) ? &_pre_%s_val : NULL;\n", cType(pt), p.Name, srcExpr, p.Name)
 			} else if isMutHandleParam(p, pt) {
 				fmt.Fprintf(&buf, "    %s _pre_%s = *%s;\n", cType(pt), p.Name, p.Name)
-				if needOldCopy && (strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:")) {
+				if g.isManagedRC(pt) {
 					// Retain the pre-state handle so CoW forks on mutation and `old(s)` stays intact until ensures completes!
 					fmt.Fprintf(&buf, "    %s;\n", g.rcInc("_pre_"+p.Name, pt))
 					g.preSnapshotRCs = append(g.preSnapshotRCs, rcTemp{name: "_pre_" + p.Name, ty: pt})
 				}
 			} else {
 				fmt.Fprintf(&buf, "    %s _pre_%s = %s;\n", cType(pt), p.Name, p.Name)
+				if g.isManagedRC(pt) {
+					fmt.Fprintf(&buf, "    %s;\n", g.rcInc("_pre_"+p.Name, pt))
+					g.preSnapshotRCs = append(g.preSnapshotRCs, rcTemp{name: "_pre_" + p.Name, ty: pt})
+				}
 			}
 		}
 	}
@@ -2299,7 +2323,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 						g.elisions.Stats.PostcondKept++
 					}
 					ec, et := g.expr(ct.Expr)
+					g.flushPre("    ")
 					fmt.Fprintf(&buf, "    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", g.val(ec, et, et), fn.Name, ct.Span.Line)
+					g.flushTemps("    ")
 				}
 			}
 		}
@@ -2538,17 +2564,47 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				continue
 			}
 			ty := g.lookup(s.Name, s.Span)
+			if strings.HasPrefix(ty, "slice:") {
+				if ce, ok := s.Value.(*CallExpr); ok && ce.Callee == "append" && len(ce.Args) == 2 {
+					if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 && id.Name == s.Name {
+						vc, vt := g.expr(ce.Args[1].Expr)
+						var elemC, vcv string
+						if ty == "slice:u8" {
+							elemC = "uint8_t"
+							vcv = fmt.Sprintf("(uint8_t)%s", g.val(vc, vt, "i64"))
+						} else {
+							et := g.sliceElemValTy(ty)
+							elemC = cType(et)
+							vcv = g.coerce(vc, vt, et)
+						}
+						g.flushPre(indent)
+						addr := "&" + s.Name
+						if g.byRefVars[s.Name] {
+							addr = "_e->" + s.Name
+						} else if g.mutHandleParams[s.Name] || g.projPtrVars[s.Name] {
+							addr = s.Name
+						}
+						fmt.Fprintf(buf, "%s{ %s _av = %s; (void)%s_push(%s_cow(%s), _av); }\n", indent, elemC, vcv, cType(ty), cType(ty), addr)
+						g.flushTemps(indent)
+						continue
+					}
+				}
+			}
 			c, t := g.expr(s.Value)
-			cv := g.coerce(c, t, ty)
-			g.flushPre(indent)
+			assignTy := ty
 			lhs := s.Name
-			if g.byRefVars[s.Name] {
+			if strings.HasPrefix(ty, "structptr:") {
+				assignTy = "struct:" + strings.TrimPrefix(ty, "structptr:")
+				lhs = fmt.Sprintf("(*%s)", s.Name)
+			} else if g.byRefVars[s.Name] {
 				lhs = fmt.Sprintf("(*_e->%s)", s.Name)
 			} else if g.mutHandleParams[s.Name] || g.projPtrVars[s.Name] {
 				lhs = fmt.Sprintf("(*%s)", s.Name)
 			}
-			if g.isManagedRC(ty) {
-				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(ty), cv, g.rcInc("_new", ty), g.rcDec(lhs, ty), lhs)
+			cv := g.coerce(c, t, assignTy)
+			g.flushPre(indent)
+			if g.isManagedRC(assignTy) {
+				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(assignTy), cv, g.rcInc("_new", assignTy), g.rcDec(lhs, assignTy), lhs)
 			} else {
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, cv)
 			}
@@ -2690,9 +2746,18 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
 			}
-			g.loopScopes = append(g.loopScopes, len(g.scopes))
+			g.tempSeq++
+			loopID := g.tempSeq
+			breakTarget := &ctrlTarget{scopeIdx: len(g.scopes), label: fmt.Sprintf("__aion_break_%d", loopID)}
+			contTarget := &ctrlTarget{scopeIdx: len(g.scopes), label: fmt.Sprintf("__aion_cont_%d", loopID)}
+			g.breakTargets = append(g.breakTargets, breakTarget)
+			g.contTargets = append(g.contTargets, contTarget)
 			g.block(s.Body, indent+"    ", arena, true)
-			g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
+			g.breakTargets = g.breakTargets[:len(g.breakTargets)-1]
+			g.contTargets = g.contTargets[:len(g.contTargets)-1]
+			if contTarget.used {
+				fmt.Fprintf(buf, "%s    %s: ;\n", indent, contTarget.label)
+			}
 			for invIdx, inv := range s.Invariants {
 				if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
 					continue
@@ -2713,22 +2778,31 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "#if defined(__GNUC__) || defined(__clang__)\n%s    __asm__ volatile(\"\");\n#endif\n", indent)
 			}
 			fmt.Fprintf(buf, "%s}\n", indent)
+			if breakTarget.used {
+				fmt.Fprintf(buf, "%s%s: ;\n", indent, breakTarget.label)
+			}
 		case *BreakStmt:
-			if len(g.loopScopes) > 0 {
-				baseIdx := g.loopScopes[len(g.loopScopes)-1]
-				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
+			if len(g.breakTargets) > 0 {
+				target := g.breakTargets[len(g.breakTargets)-1]
+				for i := len(g.scopes) - 1; i >= target.scopeIdx; i-- {
 					g.emitScopeCleanup(buf, indent, g.scopes[i])
 				}
+				target.used = true
+				fmt.Fprintf(buf, "%sgoto %s;\n", indent, target.label)
+			} else {
+				fmt.Fprintf(buf, "%sbreak;\n", indent)
 			}
-			fmt.Fprintf(buf, "%sbreak;\n", indent)
 		case *ContinueStmt:
-			if len(g.loopScopes) > 0 {
-				baseIdx := g.loopScopes[len(g.loopScopes)-1]
-				for i := len(g.scopes) - 1; i >= baseIdx; i-- {
+			if len(g.contTargets) > 0 {
+				target := g.contTargets[len(g.contTargets)-1]
+				for i := len(g.scopes) - 1; i >= target.scopeIdx; i-- {
 					g.emitScopeCleanup(buf, indent, g.scopes[i])
 				}
+				target.used = true
+				fmt.Fprintf(buf, "%sgoto %s;\n", indent, target.label)
+			} else {
+				fmt.Fprintf(buf, "%scontinue;\n", indent)
 			}
-			fmt.Fprintf(buf, "%scontinue;\n", indent)
 		case *DeferStmt:
 			idx := g.deferSeq
 			g.deferSeq++
@@ -2764,6 +2838,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					wm := fmt.Sprintf("_wm_%d", g.tempSeq)
 					elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
 					fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(ty), wm, addr)
+					fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Mutex[T] dereference\");\n", inner, wm)
 					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
 					fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
 					fmt.Fprintf(buf, "%s%s* %s = &%s->val;\n", inner, cType(elemTy), s.Name, wm)
@@ -2795,6 +2870,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					wm := fmt.Sprintf("_wm_%d", g.tempSeq)
 					elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
 					fmt.Fprintf(buf, "%s%s %s = %s;\n", inner, cType(ty), wm, tc)
+					fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Mutex[T] dereference\");\n", inner, wm)
 					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
 					fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
 					fmt.Fprintf(buf, "%s%s* %s = &%s->val;\n", inner, cType(elemTy), s.Name, wm)
@@ -2944,6 +3020,9 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			for i := len(g.scopes) - 1; i >= 0; i-- {
 				g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
 			}
+			for _, snap := range g.preSnapshotRCs {
+				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(snap.name, snap.ty))
+			}
 			if g.traceActive {
 				fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 			}
@@ -2969,6 +3048,9 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		g.emitDefers(indent + "    ")
 		for i := len(g.scopes) - 1; i >= 0; i-- {
 			g.emitScopeCleanup(buf, indent+"    ", g.scopes[i])
+		}
+		for _, snap := range g.preSnapshotRCs {
+			fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(snap.name, snap.ty))
 		}
 		if g.traceActive {
 			fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
@@ -3011,7 +3093,9 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 					g.elisions.Stats.PostcondKept++
 				}
 				ec, et := g.expr(ct.Expr)
+				g.flushPre(indent + "    ")
 				fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", indent, g.val(ec, et, et), g.fn.Name, ct.Span.Line)
+				g.flushTemps(indent + "    ")
 			}
 		}
 	}
@@ -3219,7 +3303,14 @@ func (g *cgen) expr(e Expr) (string, string) {
 		if strings.HasPrefix(xt, "ref:") {
 			sn := strings.TrimPrefix(xt, "ref:")
 			if id, ok := ex.X.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
-				return fmt.Sprintf("(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
+				if g.elisions.isNonNullProven(ex) {
+					g.elisions.Stats.NonNullElided++
+					return fmt.Sprintf("(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field)
+				}
+				if g.elisions != nil {
+					g.elisions.Stats.NonNullKept++
+				}
+				return fmt.Sprintf("(((AionStruct_%s*)aion_ref_nonnull(%s))->%s)", sn, xc, ex.Field), g.fieldValTy(sn, ex.Field)
 			}
 			return fmt.Sprintf("(((AionStruct_%s*)aion_ref_rd(%s))->%s)", sn, xc, ex.Field), g.fieldValTy(sn, ex.Field)
 		}
@@ -3244,7 +3335,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 		} else if bt == "str" {
 			hi = fmt.Sprintf("((%s).len)", bref)
 		} else {
-			hi = fmt.Sprintf("((%s)->len)", bref)
+			hi = fmt.Sprintf("((%s) != NULL ? (%s)->len : 0LL)", bref, bref)
 		}
 		if bt == "str" {
 			return g.hoistTemp(fmt.Sprintf("aion_str_slice(%s, %s, %s)", bref, lo, hi), "str"), "str"
@@ -3685,7 +3776,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		case t == "str":
 			return fmt.Sprintf("(%s).len", c), "i64"
 		case strings.HasPrefix(t, "slice:"), strings.HasPrefix(t, "map:"):
-			return fmt.Sprintf("(%s)->len", c), "i64"
+			return fmt.Sprintf("({ %s _lv = (%s); _lv != NULL ? _lv->len : 0LL; })", cType(t), c), "i64"
 		default:
 			g.fail(ex.Span, "len() unsupported on type %q", t)
 			return "0LL", "i64"
@@ -4147,7 +4238,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 									ki := fmt.Sprintf("_ki_%d", g.tempSeq)
 									g.tempSeq++
 									rref := g.varRef(recvName)
-									fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), ki, rref, g.rcInc(ki, ty))
+									fmt.Fprintf(&body, "%s %s = %s; if (%s.vt == NULL) aion_fail(\"nil interface method call\"); %s; ", cType(ty), ki, rref, ki, g.rcInc(ki, ty))
 									margs := []string{ki + ".self"}
 									var kept []rcTemp
 									for ai, a := range ex.Args {
@@ -4224,7 +4315,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 				body.WriteString("({ ")
 				kf := fmt.Sprintf("_kf_%d", g.tempSeq)
 				g.tempSeq++
-				fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(fty), kf, fvar, g.rcInc(kf, fty))
+				fmt.Fprintf(&body, "%s %s = %s; if (%s.fn == NULL) aion_fail(\"nil function value call\"); %s; ", cType(fty), kf, fvar, kf, g.rcInc(kf, fty))
 				cargs := []string{kf + ".env"}
 				var kept []rcTemp
 				for ai, a := range ex.Args {
@@ -4335,6 +4426,8 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 		isMut      bool
 		isReborrow bool
 		downgraded string
+		argIdx     int
+		lockGuard  string
 	}
 	var body bytes.Buffer
 	body.WriteString("({ ")
@@ -4342,6 +4435,27 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 	var refs []refArgInfo
 	var mutPtrs []string
 	var kept []rcTemp
+	onRefForArg := func(argIdx int) func(string, string, Expr) string {
+		return func(refExpr, refTy string, baseExpr Expr) string {
+			kr := fmt.Sprintf("_kr_%d", g.tempSeq)
+			g.tempSeq++
+			fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(refTy), kr, refExpr)
+			fmt.Fprintf(&g.stmtPre, "if (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", kr)
+			isReb := false
+			if id, ok := baseExpr.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
+				isReb = true
+			}
+			if isReb {
+				fmt.Fprintf(&g.stmtPre, "aion_ref_check_reborrow_mut(%s);\n", kr)
+			} else {
+				fmt.Fprintf(&g.stmtPre, "aion_ref_check_writable(%s);\n", kr)
+			}
+			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(kr, refTy))
+			kept = append(kept, rcTemp{name: kr, ty: refTy})
+			refs = append(refs, refArgInfo{tmpVar: kr, isMut: true, isReborrow: isReb, argIdx: argIdx})
+			return kr
+		}
+	}
 	for i, a := range args {
 		if i < len(fn.Params) && fn.Params[i].Ghost {
 			continue
@@ -4351,21 +4465,9 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 			savedPre := g.stmtPre
 			g.stmtPre = bytes.Buffer{}
 			tempsLen := len(g.stmtTemps)
-			if addr, lt, ok := g.lvalueAddr(a.Expr); ok && lt == pt {
-				if id := rootIdent(a.Expr); id != nil {
-					if _, isIdent := a.Expr.(*IdentExpr); !isIdent {
-						for si := len(g.scopes) - 1; si >= 0; si-- {
-							if ty, ok2 := g.scopes[si].vars[id.Name]; ok2 && strings.HasPrefix(ty, "ref:") {
-								kr := fmt.Sprintf("_kr_%d", g.tempSeq)
-								g.tempSeq++
-								fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), kr, g.varRef(id.Name), g.rcInc(kr, ty))
-								kept = append(kept, rcTemp{name: kr, ty: ty})
-								refs = append(refs, refArgInfo{tmpVar: kr, isMut: true, isReborrow: g.curMutRefParams[id.Name]})
-								break
-							}
-						}
-					}
-				}
+			keptLen := len(kept)
+			refsLen := len(refs)
+			if addr, lt, ok := g.lvalueAddrWithRefHook(a.Expr, true, nil, onRefForArg(i)); ok && lt == pt {
 				if g.stmtPre.Len() > 0 {
 					body.WriteString(strings.ReplaceAll(g.stmtPre.String(), "\n", " "))
 				}
@@ -4379,6 +4481,8 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 			}
 			g.stmtPre = savedPre
 			g.stmtTemps = g.stmtTemps[:tempsLen]
+			kept = kept[:keptLen]
+			refs = refs[:refsLen]
 			c, t := g.expr(a.Expr)
 			val := g.coerce(c, t, pt)
 			mt := fmt.Sprintf("_mt_%d", g.tempSeq)
@@ -4396,23 +4500,16 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 		}
 		if strings.HasPrefix(pt, "structptr:") {
 			wantStruct := "struct:" + strings.TrimPrefix(pt, "structptr:")
-			preLen := g.stmtPre.Len()
+			savedPre := g.stmtPre
+			g.stmtPre = bytes.Buffer{}
 			tempsLen := len(g.stmtTemps)
-			if addr, lt, ok := g.lvalueAddr(a.Expr); ok && lt == wantStruct {
-				if fe, ok2 := a.Expr.(*FieldExpr); ok2 {
-					if id := rootIdent(fe.X); id != nil {
-						for si := len(g.scopes) - 1; si >= 0; si-- {
-							if ty, ok3 := g.scopes[si].vars[id.Name]; ok3 && strings.HasPrefix(ty, "ref:") {
-								kr := fmt.Sprintf("_kr_%d", g.tempSeq)
-								g.tempSeq++
-								fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(ty), kr, g.varRef(id.Name), g.rcInc(kr, ty))
-								kept = append(kept, rcTemp{name: kr, ty: ty})
-								refs = append(refs, refArgInfo{tmpVar: kr, isMut: true, isReborrow: g.curMutRefParams[id.Name]})
-								break
-							}
-						}
-					}
+			keptLen := len(kept)
+			refsLen := len(refs)
+			if addr, lt, ok := g.lvalueAddrWithRefHook(a.Expr, true, nil, onRefForArg(i)); ok && lt == wantStruct {
+				if g.stmtPre.Len() > 0 {
+					body.WriteString(strings.ReplaceAll(g.stmtPre.String(), "\n", " "))
 				}
+				g.stmtPre = savedPre
 				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
 				g.tempSeq++
 				fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), mp, addr)
@@ -4420,8 +4517,10 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 				cargs = append(cargs, mp)
 				continue
 			}
-			g.stmtPre.Truncate(preLen)
+			g.stmtPre = savedPre
 			g.stmtTemps = g.stmtTemps[:tempsLen]
+			kept = kept[:keptLen]
+			refs = refs[:refsLen]
 		}
 		c, t := g.expr(a.Expr)
 		if strings.HasPrefix(pt, "structptr:") {
@@ -4436,7 +4535,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 				if id, ok := a.Expr.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
 					isReb = true
 				}
-				refs = append(refs, refArgInfo{tmpVar: mp, isMut: true, isReborrow: isReb})
+				refs = append(refs, refArgInfo{tmpVar: mp, isMut: true, isReborrow: isReb, argIdx: i})
 			}
 			mutPtrs = append(mutPtrs, mp)
 			cargs = append(cargs, mp)
@@ -4451,7 +4550,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 			if id, ok := a.Expr.(*IdentExpr); ok && g.curMutRefParams[id.Name] {
 				isReb = true
 			}
-			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb})
+			refs = append(refs, refArgInfo{tmpVar: tv, isMut: isMut, isReborrow: isReb, argIdx: i})
 			cargs = append(cargs, tv)
 		} else if g.isManagedRC(pt) {
 			ka := fmt.Sprintf("_ka_%d", g.tempSeq)
@@ -4470,7 +4569,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 			continue
 		}
 		for j := 0; j < len(refs); j++ {
-			if i == j {
+			if i == j || refs[i].argIdx == refs[j].argIdx {
 				continue
 			}
 			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) aion_fail(\"exclusivity violation: aliased Ref[T] in call to %s\"); ",
@@ -4484,12 +4583,25 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 				mutPtrs[i], mutPtrs[i], mutPtrs[j], fn.Name)
 		}
 	}
-	// 2. Acquire borrow_state locks before call (supports reborrow & downgrade reborrow).
+	// 2. Acquire borrow_state locks before call (supports reborrow, downgrade reborrow, and multi-hop Ref chains).
 	for i := range refs {
 		r := &refs[i]
 		if r.isMut {
 			if !r.isReborrow {
-				fmt.Fprintf(&body, "aion_ref_borrow_mut(%s); ", r.tmpVar)
+				var prevSameArg []string
+				for j := 0; j < i; j++ {
+					if refs[j].argIdx == r.argIdx {
+						prevSameArg = append(prevSameArg, fmt.Sprintf("((void*)%s != (void*)%s)", r.tmpVar, refs[j].tmpVar))
+					}
+				}
+				if len(prevSameArg) > 0 {
+					lg := fmt.Sprintf("_rlg%d", g.tempSeq)
+					g.tempSeq++
+					r.lockGuard = lg
+					fmt.Fprintf(&body, "int %s = (%s); if (%s) aion_ref_borrow_mut(%s); ", lg, strings.Join(prevSameArg, " && "), lg, r.tmpVar)
+				} else {
+					fmt.Fprintf(&body, "aion_ref_borrow_mut(%s); ", r.tmpVar)
+				}
 			}
 		} else if r.isReborrow {
 			dw := fmt.Sprintf("_rdw%d", g.tempSeq)
@@ -4497,7 +4609,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 			r.downgraded = dw
 			fmt.Fprintf(&body, "int %s = aion_ref_downgrade_or_read(%s); ", dw, r.tmpVar)
 		} else {
-			fmt.Fprintf(&body, "if (%s != NULL) (void)aion_ref_rd(%s); ", r.tmpVar, r.tmpVar)
+			fmt.Fprintf(&body, "aion_ref_borrow_read(%s); ", r.tmpVar)
 		}
 	}
 	// 3. Invoke callee and capture result before releasing locks & retained args on return.
@@ -4515,10 +4627,16 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 		r := refs[i]
 		if r.isMut {
 			if !r.isReborrow {
-				fmt.Fprintf(&body, "aion_ref_release_mut(%s); ", r.tmpVar)
+				if r.lockGuard != "" {
+					fmt.Fprintf(&body, "if (%s) aion_ref_release_mut(%s); ", r.lockGuard, r.tmpVar)
+				} else {
+					fmt.Fprintf(&body, "aion_ref_release_mut(%s); ", r.tmpVar)
+				}
 			}
 		} else if r.isReborrow {
 			fmt.Fprintf(&body, "aion_ref_undowngrade_or_release(%s, %s); ", r.tmpVar, r.downgraded)
+		} else {
+			fmt.Fprintf(&body, "aion_ref_release_read(%s); ", r.tmpVar)
 		}
 	}
 	// 5. Release all retained argument keep-alives in reverse order.
@@ -4595,6 +4713,10 @@ func (g *cgen) lockWithRef(refExpr, refTy string, baseExpr Expr, isMut bool, loc
 }
 
 func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, string, bool) {
+	return g.lvalueAddrWithRefHook(e, isMut, lockScope, nil)
+}
+
+func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRef func(refExpr, refTy string, baseExpr Expr) string) (string, string, bool) {
 	switch ex := e.(type) {
 	case *IdentExpr:
 		for i := len(g.scopes) - 1; i >= 0; i-- {
@@ -4612,13 +4734,17 @@ func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, stri
 			}
 		}
 	case *FieldExpr:
-		if baseAddr, baseTy, ok := g.lvalueAddrEx(ex.X, isMut, lockScope); ok {
+		if baseAddr, baseTy, ok := g.lvalueAddrWithRefHook(ex.X, isMut, lockScope, onRef); ok {
 			switch {
 			case strings.HasPrefix(baseTy, "struct:"):
 				sn := strings.TrimPrefix(baseTy, "struct:")
 				return fmt.Sprintf("&((%s)->%s)", baseAddr, ex.Field), g.fieldValTy(sn, ex.Field), true
 			case strings.HasPrefix(baseTy, "ref:"):
 				sn := strings.TrimPrefix(baseTy, "ref:")
+				if onRef != nil {
+					kr := onRef(fmt.Sprintf("*(%s)", baseAddr), baseTy, ex.X)
+					return fmt.Sprintf("&(%s->%s)", kr, ex.Field), g.fieldValTy(sn, ex.Field), true
+				}
 				if lockScope != nil {
 					wr := g.lockWithRef(fmt.Sprintf("*(%s)", baseAddr), baseTy, ex.X, isMut, lockScope)
 					return fmt.Sprintf("&(%s->%s)", wr, ex.Field), g.fieldValTy(sn, ex.Field), true
@@ -4643,6 +4769,10 @@ func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, stri
 			return fmt.Sprintf("&(%s->%s)", xc, ex.Field), g.fieldValTy(sn, ex.Field), true
 		case strings.HasPrefix(xt, "ref:"):
 			sn := strings.TrimPrefix(xt, "ref:")
+			if onRef != nil {
+				kr := onRef(xc, xt, ex.X)
+				return fmt.Sprintf("&(%s->%s)", kr, ex.Field), g.fieldValTy(sn, ex.Field), true
+			}
 			if lockScope != nil {
 				wr := g.lockWithRef(xc, xt, ex.X, isMut, lockScope)
 				return fmt.Sprintf("&(%s->%s)", wr, ex.Field), g.fieldValTy(sn, ex.Field), true
@@ -4666,9 +4796,9 @@ func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, stri
 		var baseAddr, bt string
 		var ok bool
 		if ex.BaseExpr != nil {
-			baseAddr, bt, ok = g.lvalueAddrEx(ex.BaseExpr, isMut, lockScope)
+			baseAddr, bt, ok = g.lvalueAddrWithRefHook(ex.BaseExpr, isMut, lockScope, onRef)
 		} else if ex.Base != "" {
-			baseAddr, bt, ok = g.lvalueAddrEx(&IdentExpr{Name: ex.Base, Span: ex.Span}, isMut, lockScope)
+			baseAddr, bt, ok = g.lvalueAddrWithRefHook(&IdentExpr{Name: ex.Base, Span: ex.Span}, isMut, lockScope, onRef)
 		}
 		if ok && strings.HasPrefix(bt, "slice:") {
 			ic, it := g.expr(ex.Index)
@@ -4687,7 +4817,7 @@ func (g *cgen) lvalueAddrEx(e Expr, isMut bool, lockScope *cscope) (string, stri
 				}
 			}
 			fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", wi, idx)
-			fmt.Fprintf(&g.stmtPre, "if (%s < 0 || %s >= %s->len) aion_fail_oob(\"slice\", %s, %s->len);\n", wi, wi, ws, wi, ws)
+			fmt.Fprintf(&g.stmtPre, "if (%s == NULL || %s < 0 || %s >= %s->len) aion_fail_oob(\"slice\", %s, (%s != NULL ? %s->len : 0LL));\n", ws, wi, wi, ws, wi, ws, ws)
 			elemTy := g.sliceElemStorageTy(bt)
 			fmt.Fprintf(&g.stmtPre, "%s* %s = &%s->data[%s];\n", cType(elemTy), wp, ws, wi)
 			return wp, elemTy, true

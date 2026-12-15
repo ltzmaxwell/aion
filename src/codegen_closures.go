@@ -785,7 +785,8 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.curMutRefParams = map[string]bool{}
 	g.mutHandleParams = map[string]bool{}
 	g.projPtrVars = map[string]bool{}
-	savedLoops := g.loopScopes
+	savedBreaks := g.breakTargets
+	savedConts := g.contTargets
 	savedDefers := g.defers
 	savedDeferSeq := g.deferSeq
 	savedInDefer := g.inDefer
@@ -801,7 +802,8 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), fmt.Sprintf("%q", closFile), fl.Span.Line)
 	g.buf = &bodyBuf
 	g.scopes = nil
-	g.loopScopes = nil
+	g.breakTargets = nil
+	g.contTargets = nil
 	g.defers = nil
 	g.deferSeq = 0
 	g.inDefer = false
@@ -838,7 +840,8 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.curMutRefParams = savedMutRefs
 	g.mutHandleParams = savedMutHandles
 	g.projPtrVars = savedProjPtrs
-	g.loopScopes = savedLoops
+	g.breakTargets = savedBreaks
+	g.contTargets = savedConts
 	g.defers = savedDefers
 	g.deferSeq = savedDeferSeq
 	g.inDefer = savedInDefer
@@ -874,10 +877,15 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 
 func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 	buf := g.buf
-	fmt.Fprintf(buf, "%sdo {\n", indent)
+	g.tempSeq++
+	swID := g.tempSeq
+	swEndLbl := fmt.Sprintf("__aion_sw_end_%d", swID)
+	swMatched := fmt.Sprintf("_swm_%d", swID)
+	fmt.Fprintf(buf, "%s{\n", indent)
 	innerInd := indent + "    "
 	g.push()
-	g.loopScopes = append(g.loopScopes, len(g.scopes)-1)
+	swBreak := &ctrlTarget{scopeIdx: len(g.scopes) - 1, label: swEndLbl}
+	g.breakTargets = append(g.breakTargets, swBreak)
 
 	swVar := ""
 	swTy := ""
@@ -894,15 +902,17 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 		}
 		g.flushTemps(innerInd)
 	}
+	fmt.Fprintf(buf, "%sint %s = 0;\n", innerInd, swMatched)
 
 	var defCase *SwitchCase
-	first := true
 	for i := range s.Cases {
 		sc := &s.Cases[i]
 		if sc.Default {
 			defCase = sc
 			continue
 		}
+		fmt.Fprintf(buf, "%sif (!%s) {\n", innerInd, swMatched)
+		caseInd := innerInd + "    "
 		var conds []string
 		for _, v := range sc.Values {
 			vc, vt := g.expr(v)
@@ -915,55 +925,29 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 			}
 		}
 		condExpr := strings.Join(conds, " || ")
-		// Evaluate case condition cleanly with temp cleanup if needed
-		if g.stmtPre.Len() > 0 || len(g.stmtTemps) > 0 {
-			if first {
-				g.flushPre(innerInd)
-				g.tempSeq++
-				cv := fmt.Sprintf("_swc_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%sint %s = (%s) ? 1 : 0;\n", innerInd, cv, condExpr)
-				g.flushTemps(innerInd)
-				fmt.Fprintf(buf, "%sif (%s) {\n", innerInd, cv)
-			} else {
-				fmt.Fprintf(buf, "%s} else {\n", innerInd)
-				g.flushPre(innerInd + "    ")
-				g.tempSeq++
-				cv := fmt.Sprintf("_swc_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%s    int %s = (%s) ? 1 : 0;\n", innerInd, cv, condExpr)
-				g.flushTemps(innerInd + "    ")
-				fmt.Fprintf(buf, "%s    if (%s) {\n", innerInd, cv)
-				g.block(sc.Body, innerInd+"        ", arena, true)
-				fmt.Fprintf(buf, "%s        break;\n%s    }\n", innerInd, innerInd)
-				continue
-			}
-		} else {
-			if first {
-				fmt.Fprintf(buf, "%sif (%s) {\n", innerInd, condExpr)
-			} else {
-				fmt.Fprintf(buf, "%s} else if (%s) {\n", innerInd, condExpr)
-			}
-		}
-		first = false
-		g.block(sc.Body, innerInd+"    ", arena, true)
+		g.flushPre(caseInd)
+		g.tempSeq++
+		cv := fmt.Sprintf("_swc_%d", g.tempSeq)
+		fmt.Fprintf(buf, "%sint %s = (%s) ? 1 : 0;\n", caseInd, cv, condExpr)
+		g.flushTemps(caseInd)
+		fmt.Fprintf(buf, "%sif (%s) {\n", caseInd, cv)
+		fmt.Fprintf(buf, "%s    %s = 1;\n", caseInd, swMatched)
+		g.block(sc.Body, caseInd+"    ", arena, true)
+		fmt.Fprintf(buf, "%s}\n", caseInd)
+		fmt.Fprintf(buf, "%s}\n", innerInd)
 	}
 	if defCase != nil {
-		if first {
-			fmt.Fprintf(buf, "%s{\n", innerInd)
-		} else {
-			fmt.Fprintf(buf, "%s} else {\n", innerInd)
-		}
+		fmt.Fprintf(buf, "%sif (!%s) {\n", innerInd, swMatched)
 		g.block(defCase.Body, innerInd+"    ", arena, true)
-		fmt.Fprintf(buf, "%s}\n", innerInd)
-	} else if !first {
 		fmt.Fprintf(buf, "%s}\n", innerInd)
 	}
 
-	g.loopScopes = g.loopScopes[:len(g.loopScopes)-1]
+	g.breakTargets = g.breakTargets[:len(g.breakTargets)-1]
 	top := g.scopes[len(g.scopes)-1]
-	for i := len(top.ownedRC) - 1; i >= 0; i-- {
-		rc := top.ownedRC[i]
-		fmt.Fprintf(buf, "%s%s;\n", innerInd, g.rcDec(rc.name, rc.ty))
-	}
+	g.emitScopeCleanup(buf, innerInd, top)
 	g.scopes = g.scopes[:len(g.scopes)-1]
-	fmt.Fprintf(buf, "%s} while (0);\n", indent)
+	fmt.Fprintf(buf, "%s}\n", indent)
+	if swBreak.used {
+		fmt.Fprintf(buf, "%s%s: ;\n", indent, swEndLbl)
+	}
 }
