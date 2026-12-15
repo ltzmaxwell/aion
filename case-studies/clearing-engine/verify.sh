@@ -128,7 +128,7 @@ if command -v rustc >/dev/null 2>&1; then
     fi
 fi
 
-if "$AIONC" viper-doctor 2>/dev/null | grep -q "zero-Docker native"; then
+if "$AIONC" viper-doctor 2>/dev/null | grep -q "Summary: READY (zero-Docker native"; then
     echo "=== [8/8] Native Tier-2 Viper proof + verify-cert --viper (10/10 functions) ==="
     VCERT="$TMP_DIR/clearing.viper.cert.json"
     "$AIONC" check --strict-caps --viper --emit-cert "$VCERT" "$CS_DIR/v2_proven_core/clearing"
