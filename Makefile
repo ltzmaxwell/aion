@@ -1,4 +1,4 @@
-.PHONY: build aionc test test-go test-stdlib conformance llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-stdlib conformance fmt-check llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
@@ -18,6 +18,9 @@ test-go:
 conformance:
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
 	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 -v -run TestSpec .
+
+fmt-check: aionc
+	@$(AIONC) fmt --check eval/conformance/s01_pass_*.ao eval/conformance/s0[2-8]_*.ao eval/conformance/pkg_demo/
 
 test-stdlib: aionc
 	@$(AIONC) test src/stdlib/...

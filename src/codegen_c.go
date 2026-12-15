@@ -654,9 +654,9 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	}
 
 	// Content-addressed native build cache under `<mod.Root>/.aion/build` or `AION_CACHE_DIR`.
-	// Always bypassed in sandbox mode so an external/untrusted cache cannot poison sandbox binaries.
+	// Always bypassed in sandbox mode or debug (-g) builds (so macOS .dSYM bundles stay intact).
 	cachePath := ""
-	if !noCacheFlag && activeSandboxPolicy == nil {
+	if !noCacheFlag && !debugInfoFlag && activeSandboxPolicy == nil {
 		cacheRoot := os.Getenv("AION_CACHE_DIR")
 		if cacheRoot == "" && f != nil && f.Path != "" {
 			if mod, ok := findAionMod(f.Path); ok {
@@ -714,16 +714,38 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		extraObjs = append(extraObjs, tmpO)
 	}
 
-	args := append([]string{}, flags...)
-	args = append(args, tmpC)
-	args = append(args, cSources...)
-	args = append(args, extraObjs...)
-	args = append(args, linkFlags...)
-	args = append(args, "-o", outBin)
+	if debugInfoFlag && runtime.GOOS == "darwin" {
+		// On macOS, DWARF lives in .o files until dsymutil collects them into <outBin>.dSYM.
+		// Compile to an explicit .o inside ccTmpDir, link, and run dsymutil before cleanup.
+		tmpO := filepath.Join(ccTmpDir, "prog.o")
+		cArgs := append(append([]string{}, flags...), "-c", tmpC, "-o", tmpO)
+		if cout, cerr := exec.CommandContext(ctx, cc, cArgs...).CombinedOutput(); cerr != nil {
+			return fmt.Errorf("%s failed: %v\n%s", filepath.Base(cc), cerr, string(cout))
+		}
+		lArgs := append([]string{}, flags...)
+		lArgs = append(lArgs, tmpO)
+		lArgs = append(lArgs, cSources...)
+		lArgs = append(lArgs, extraObjs...)
+		lArgs = append(lArgs, linkFlags...)
+		lArgs = append(lArgs, "-o", outBin)
+		if lout, lerr := exec.CommandContext(ctx, cc, lArgs...).CombinedOutput(); lerr != nil {
+			return fmt.Errorf("%s link failed: %v\n%s", filepath.Base(cc), lerr, string(lout))
+		}
+		if dsym, derr := exec.LookPath("dsymutil"); derr == nil {
+			_ = exec.CommandContext(ctx, dsym, outBin).Run()
+		}
+	} else {
+		args := append([]string{}, flags...)
+		args = append(args, tmpC)
+		args = append(args, cSources...)
+		args = append(args, extraObjs...)
+		args = append(args, linkFlags...)
+		args = append(args, "-o", outBin)
 
-	out, err := exec.CommandContext(ctx, cc, args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s failed: %v\n%s", filepath.Base(cc), err, string(out))
+		out, err := exec.CommandContext(ctx, cc, args...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%s failed: %v\n%s", filepath.Base(cc), err, string(out))
+		}
 	}
 	if cachePath != "" {
 		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err == nil {

@@ -17,15 +17,17 @@ func printUsage(w io.Writer) {
 Core commands (SPEC.md):
   check        Type-check, borrow-check, and prove contracts (--report, --emit-cert, --dep-cert, --strict-caps, --json)
   run          Compile to C11 and execute with zero-GC Perceus RC (--no-proof-opt, --report-elided, --strict-caps)
-  build        Compile to a native executable (-o <out>, --c-src <file.c>, --no-proof-opt, --atomic-rc)
+  build        Compile to a native executable (-o <out>, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
   test         Run *_test.ao suites and enforce 0 Perceus RC leaks (-v, --json)
+  fmt          Format .ao files into canonical style (-w, --check, -d)
+  version      Print aionc version, spec, commit, and platform (--json)
   verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --dep-cert)
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
-  mod graph    Print the package import graph
+  mod          Module commands: mod init <module> | mod graph <target> | mod verify <target>
   clean        Remove cached .aion/ build/cert artifacts
 
 Experimental commands & flags (unfrozen / unaudited):
@@ -48,6 +50,12 @@ func main() {
 	if cmd == "help" || cmd == "--help" || cmd == "-h" {
 		printUsage(os.Stdout)
 		os.Exit(0)
+	}
+	if cmd == "version" || cmd == "--version" || cmd == "-V" {
+		os.Exit(runVersionCLI(os.Args[2:]))
+	}
+	if cmd == "fmt" {
+		os.Exit(runFmtCLI(os.Args[2:]))
 	}
 	if cmd == "lsp" {
 		os.Exit(runLSPServer())
@@ -74,7 +82,17 @@ func main() {
 		if len(os.Args) >= 4 && os.Args[2] == "graph" {
 			os.Exit(printModGraph(os.Args[3]))
 		}
-		fmt.Fprintln(os.Stderr, "usage: aionc mod graph <file.ao|pkgdir>")
+		if len(os.Args) >= 4 && os.Args[2] == "init" {
+			dir := "."
+			if len(os.Args) >= 5 {
+				dir = os.Args[4]
+			}
+			os.Exit(runModInit(os.Args[3], dir))
+		}
+		if len(os.Args) >= 4 && os.Args[2] == "verify" {
+			os.Exit(runModVerify(os.Args[3]))
+		}
+		fmt.Fprintln(os.Stderr, "usage: aionc mod <init <module> [dir] | graph <file.ao|pkgdir> | verify <file.ao|pkgdir>>")
 		os.Exit(2)
 	}
 	if cmd == "clean" {
