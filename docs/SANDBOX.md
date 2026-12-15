@@ -119,6 +119,12 @@ Every `aionc sandbox --json` invocation returns a single machine-readable object
 
 When a policy violation or proof failure occurs (`ok: false`), `stage` is `"check"` or `"prove"`, the binary is **never built or executed**, and `diagnostic` includes `error_code`, `span`, `counterexample`, and `suggested_edit`.
 
+### MCP Tool: `aion_viper_verify` (AI Formal Verification & Spec Mutation Loop)
+`aionc mcp-sandbox` also exposes `aion_viper_verify` alongside `aion_sandbox_run` and `aion_check_proof` so AI coding agents can run an automated **generate → prove → inspect Z3 counterexample → self-repair → spec mutation test** loop without Docker or shell access:
+* **Arguments:** `{ "code": "<aion source>", "fn": "optional,csv", "backend": "silicon|carbon|both", "mutate": false, "mutate_limit": 10 }` (`code` capped at `1 MiB`, `mutate_limit` capped at `30`, backend strictly allowlisted).
+* **Response:** Structured JSON `{ "ok", "stage": "viper", "verdict", "backend", "verified_fns", "diagnostics": [{ "file", "line", "col", "category", "message", "counterexample", "hint" }], "mutation": { "total", "evaluated", "killed", "survived", "kill_rate", "outcomes" } }`.
+* **Solver OS Confinement:** On macOS/Unix, local native ViperServer/Silicon runs inside Aion's own OS confinement (`src/viper_sandbox_unix.go`: default-deny Seatbelt, zero external network, zero workspace writes, `Setpgid` process-group cleanup).
+
 ---
 
 ## Defense-in-Depth Security Matrix

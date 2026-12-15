@@ -458,6 +458,50 @@ async function activate(context) {
 
   const selector = [{ scheme: 'file', language: 'aion' }];
 
+  const runViperCommand = async (cmdName, args, label) => {
+    const prevText = statusBar.text;
+    const prevTip = statusBar.tooltip;
+    statusBar.text = `$(sync~spin) Viper: ${label}...`;
+    statusBar.tooltip = `Running native Aion Viper verification (${label})`;
+    output.appendLine(`[aion-viper] Starting ${cmdName} (${label})...`);
+    try {
+      const res = await client.sendRequest('workspace/executeCommand', {
+        command: cmdName,
+        arguments: args,
+      });
+      if (!res) {
+        statusBar.text = '$(error) Viper: unavailable';
+        vscode.window.showErrorMessage('Aion Viper verification failed: LSP server did not respond.');
+        return;
+      }
+      if (res.ok) {
+        const fns = Array.isArray(res.verified_fns) ? res.verified_fns.join(', ') : label;
+        statusBar.text = `$(pass) Viper: verified`;
+        statusBar.tooltip = `Verified (${res.backend || 'silicon'}): ${fns}`;
+        output.appendLine(`[aion-viper] VERIFIED (${res.backend || 'silicon'}): ${fns}`);
+        vscode.window.setStatusBarMessage(`Aion Viper verified: ${fns}`, 4000);
+      } else {
+        const code = res.error_code || 'E311_VIPER_FAILED';
+        statusBar.text = `$(error) Viper: ${res.verdict || 'failed'}`;
+        statusBar.tooltip = `${code}: ${res.message || ''}`;
+        output.appendLine(`[aion-viper] FAILED [${code}]: ${res.message || res.error || ''}`);
+        if (Array.isArray(res.diagnostics)) {
+          for (const d of res.diagnostics) {
+            const line1 = d.range && d.range.start ? d.range.start.line + 1 : 1;
+            output.appendLine(`  line ${line1}: ${d.message || ''}`);
+          }
+        }
+        output.show(true);
+        vscode.window.showWarningMessage(`Aion Viper (${label}): ${code} — see Output / Problems for counterexample.`);
+      }
+    } catch (err) {
+      statusBar.text = prevText;
+      statusBar.tooltip = prevTip;
+      output.appendLine(`[aion-viper] Error: ${err.message}`);
+      vscode.window.showErrorMessage(`Aion Viper error: ${err.message}`);
+    }
+  };
+
   // Commands
   context.subscriptions.push(
     vscode.commands.registerCommand('aion.restartServer', async () => {
@@ -466,6 +510,34 @@ async function activate(context) {
     }),
     vscode.commands.registerCommand('aion.showOutput', () => {
       output.show(true);
+    }),
+    vscode.commands.registerCommand('aion.viperVerifyFn', async (uriStr, fnName) => {
+      const editor = vscode.window.activeTextEditor;
+      const targetUri = uriStr || (editor && editor.document.uri.toString());
+      if (!targetUri) return;
+      const targetFn = fnName || '';
+      if (!targetFn) {
+        await runViperCommand('aion.viperVerifyFile', [targetUri], path.basename(targetUri));
+        return;
+      }
+      await runViperCommand('aion.viperVerifyFn', [targetUri, targetFn], targetFn);
+    }),
+    vscode.commands.registerCommand('aion.viperVerifyFile', async (uriArg) => {
+      const editor = vscode.window.activeTextEditor;
+      const targetUri = (uriArg && uriArg.toString ? uriArg.toString() : uriArg) || (editor && editor.document.uri.toString());
+      if (!targetUri) return;
+      await runViperCommand('aion.viperVerifyFile', [targetUri], path.basename(targetUri));
+    }),
+    vscode.commands.registerCommand('aion.viperDoctor', async () => {
+      const rootDir = client.getWorkspaceRoot();
+      const binPath = client.findAioncPath(rootDir);
+      output.appendLine(`[aion-viper] Running: ${binPath} viper-doctor`);
+      output.show(true);
+      cp.execFile(binPath, ['viper-doctor'], { cwd: rootDir }, (err, stdout, stderr) => {
+        if (stdout) output.appendLine(stdout.trimEnd());
+        if (stderr) output.appendLine(stderr.trimEnd());
+        if (err && !stdout) output.appendLine(`[aion-viper] viper-doctor error: ${err.message}`);
+      });
     })
   );
 
@@ -805,6 +877,30 @@ async function activate(context) {
           else if (f.kind === 'region') kind = vscode.FoldingRangeKind.Region;
           return new vscode.FoldingRange(f.startLine, f.endLine, kind);
         });
+      },
+    })
+  );
+
+  // 15. Native Viper Verification CodeLens (`Verify with Viper`)
+  context.subscriptions.push(
+    vscode.languages.registerCodeLensProvider(selector, {
+      async provideCodeLenses(doc) {
+        const enabled = vscode.workspace.getConfiguration('aion').get('viper.codeLens.enabled', true);
+        if (!enabled) return [];
+        const res = await client.sendRequest('textDocument/codeLens', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        return res
+          .filter((l) => l && l.range && l.command)
+          .map((l) => {
+            const cmd = {
+              title: `$(shield) ${l.command.title || 'Verify with Viper'}`,
+              command: l.command.command,
+              arguments: l.command.arguments || [],
+            };
+            return new vscode.CodeLens(toVscRange(l.range), cmd);
+          });
       },
     })
   );

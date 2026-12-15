@@ -1,0 +1,90 @@
+// Native Viper IVL Formal Verification (`aionc check --viper` / `aionc emit-vpr`)
+//
+// Aion's standalone Viper frontend lowers Aion's full core semantics directly to
+// Viper IVL without shrinking to Go/Gno:
+//   - MVS + CoW slices (`[]T`) and structs (`adt`) with zero heap framing boilerplate
+//   - `mut` scalar & struct parameters via pure in/out return parameters
+//   - Scoped `with mut` slice-element writebacks, `enum`/`match`, and `forall` quantifiers
+//   - Separation-logic `Ref[T]` heap permissions (`acc(r.f, write)`) strictly for `Ref[T]`
+//   - Checked arithmetic, bounds, vacuity probing, Strict-AI gate, and Z3 counterexamples
+//
+// Try:
+//   aionc emit-vpr examples/40_viper_native.ao
+//   aionc check --viper --viper-backend both examples/40_viper_native.ao
+package main
+
+type Vault struct {
+    balance i64
+} invariant (v) v.balance >= 0
+
+type Op enum {
+    Credit
+    Hold
+}
+
+type Counter struct {
+    value i64
+}
+
+func bump_scalar(mut x i64, delta i64) i64
+    requires x >= 0 && x <= 1000 && delta >= 0 && delta <= 1000
+    ensures x == old(x) + delta
+    ensures result == x
+{
+    x = x + delta
+    return x
+}
+
+func apply_vault_op(mut vaults []Vault, op Op, amt i64) i64
+    requires len(vaults) >= 1
+    requires forall i, v in vaults: v.balance >= 0 && v.balance <= 10000
+    requires amt >= 0 && amt <= 1000
+    ensures len(vaults) == old(len(vaults))
+    ensures forall i, v in vaults: v.balance >= 0
+    ensures result >= 0
+{
+    // CoW snapshot: mutating `snap` never aliases or modifies `vaults`.
+    var snap []Vault = vaults
+    push(mut snap, Vault{balance: 1})
+    match op {
+        Credit => {
+            with mut v := vaults[0] {
+                v.balance = v.balance + amt
+            }
+        }
+        Hold => {
+        }
+    }
+    return vaults[0].balance
+}
+
+func bump_ref_counter(mut c Ref[Counter], delta i64) i64
+    requires !is_nil(c) && delta >= 0 && delta <= 100
+    requires c.value >= 0 && c.value <= 1000
+    ensures c.value == old(c.value) + delta
+    ensures result == c.value
+{
+    c.value = c.value + delta
+    return c.value
+}
+
+func main() i64
+    ensures result == 0
+{
+    var x i64 = 10
+    r1 := bump_scalar(mut x, 5)
+    var vaults []Vault = make([]Vault, 2)
+    vaults[0] = Vault{balance: 100}
+    vaults[1] = Vault{balance: 200}
+    r2 := apply_vault_op(mut vaults, Op.Credit, 25)
+    var ctr Ref[Counter] = new(Counter{value: 40})
+    r3 := bump_ref_counter(mut ctr, 2)
+    print_str("scalar=")
+    print_i64(r1)
+    print_str(" vault0=")
+    print_i64(r2)
+    print_str(" ref=")
+    print_i64(r3)
+    print_str("\n")
+    return 0
+}

@@ -39,7 +39,9 @@ func clamp_fee(raw_fee i64, min_fee i64, amount i64) i64
     requires amount >= 0 && amount <= 1000000000
     requires raw_fee >= 0 && raw_fee <= amount
     requires min_fee >= 0 && min_fee <= 100
-    ensures result >= 0 && result <= amount
+    ensures result >= raw_fee && result <= amount
+    ensures (amount >= min_fee) ==> (result >= min_fee)
+    ensures (amount < min_fee) ==> (result == amount)
 {
     if raw_fee >= min_fee {
         return raw_fee
@@ -127,7 +129,12 @@ func settle_pair(
     requires amount > 0 && amount <= 1000000000 && tier >= 0 && tier <= 2
     ensures result == 0 || result == 1
     ensures receipt.accepted == result
-    ensures receipt.fee_paid >= 0 && receipt.settled_amount >= 0
+    ensures receipt.fee_paid >= 0 && receipt.fee_paid <= amount && receipt.settled_amount >= 0 && receipt.settled_amount <= amount
+    ensures (result == 1) ==> (receipt.settled_amount + receipt.fee_paid == amount)
+    ensures (result == 0) ==> (receipt.settled_amount == 0 && receipt.fee_paid == 0)
+    ensures (src.frozen != 0) ==> (result == 0)
+    ensures (dst.frozen != 0) ==> (result == 0)
+    ensures receipt.total_after == src.balance + dst.balance + treasury.balance
     ensures src.balance >= 0 && src.balance <= 100000000000
     ensures dst.balance >= 0 && dst.balance <= 100000000000
     ensures treasury.balance >= 0 && treasury.balance <= 100000000000
@@ -189,6 +196,10 @@ func apply_rebate(mut acct Account, mut treasury Account, rebate i64) i64
     requires treasury.balance >= 0 && treasury.balance <= 100000000000
     requires rebate >= 0 && rebate <= 1000000000
     ensures result == 0 || result == 1
+    ensures (acct.frozen != 0) ==> (result == 0)
+    ensures (rebate == 0) ==> (result == 0)
+    ensures (result == 1) ==> (acct.balance == old(acct.balance) + rebate)
+    ensures (result == 0) ==> (acct.balance == old(acct.balance))
     ensures acct.balance >= 0 && acct.balance <= 100000000000
     ensures treasury.balance >= 0 && treasury.balance <= 100000000000
     ensures acct.balance + treasury.balance == old(acct.balance) + old(treasury.balance)
@@ -335,7 +346,13 @@ func settle_batch(
 
     for t < batch_size
         invariant t >= 0 && t <= batch_size
+        invariant accepted >= 0 && accepted <= t
+        invariant rejected >= 0 && rejected <= t
+        invariant rebates_paid >= 0 && rebates_paid <= t
     {
+        var d_acc i64 = 0
+        var d_rej i64 = 0
+        var d_reb i64 = 0
         rng = lcg_next(rng)
         var si i64 = (rng >> 16) % 63
         rng = lcg_next(rng)
@@ -373,7 +390,7 @@ func settle_batch(
 
                 var ok i64 = settle_pair(mut src, mut dst, mut tr, mut rec, raw_amt, st)
                 if ok == 1 {
-                    accepted = accepted + 1
+                    d_acc = 1
                     total_volume = wrap_add(total_volume, rec.settled_amount)
                     total_fees = wrap_add(total_fees, rec.fee_paid)
                     checksum = wrap_add(wrap_mul(checksum, 31), wrap_add(rec.settled_amount, rec.fee_paid * 7 + si * 13 + di))
@@ -381,12 +398,12 @@ func settle_batch(
                     if st == 2 && (t & 15) == 0 && rec.fee_paid >= 2 {
                         var rb i64 = apply_rebate(mut src, mut tr, 1)
                         if rb == 1 {
-                            rebates_paid = rebates_paid + 1
+                            d_reb = 1
                             checksum = wrap_add(checksum, 97)
                         }
                     }
                 } else {
-                    rejected = rejected + 1
+                    d_rej = 1
                     checksum = wrap_add(checksum, si + di + 1)
                 }
                 balances[si] = src.balance
@@ -395,6 +412,9 @@ func settle_batch(
                 balances[63] = tr.balance
             }
         }
+        accepted = accepted + d_acc
+        rejected = rejected + d_rej
+        rebates_paid = rebates_paid + d_reb
         t = t + 1
     }
 

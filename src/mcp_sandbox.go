@@ -180,6 +180,37 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 							"required": []string{"code"},
 						},
 					},
+					{
+						"name":        "aion_viper_verify",
+						"description": "Verify Aion (.ao) code via Aion's standalone native Viper IVL Tier-2 frontend (Silicon / Carbon / dual-backend) with overflow, bounds, vacuity, Strict-AI, Z3 counterexamples, and optional native AST spec mutation testing.",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"code": map[string]any{
+									"type":        "string",
+									"description": "Aion (.ao) source code to formally verify with Viper.",
+								},
+								"fn": map[string]any{
+									"type":        "string",
+									"description": "Optional comma-separated function names to verify.",
+								},
+								"backend": map[string]any{
+									"type":        "string",
+									"enum":        []string{"silicon", "carbon", "both"},
+									"description": "Viper backend: 'silicon' (default), 'carbon', or 'both'.",
+								},
+								"mutate": map[string]any{
+									"type":        "boolean",
+									"description": "If true, also run reversible Aion AST mutation testing to measure spec strength (kill rate).",
+								},
+								"mutate_limit": map[string]any{
+									"type":        "integer",
+									"description": "Maximum number of mutants to evaluate when mutate=true (default 10, max 30).",
+								},
+							},
+							"required": []string{"code"},
+						},
+					},
 				},
 			},
 		}
@@ -241,6 +272,49 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
 			}
 			res := runMCPCheckProof(a.Code, policy)
+			b, _ := json.MarshalIndent(res, "", "  ")
+			okVal, _ := res["ok"].(bool)
+			return &mcpResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": string(b)},
+					},
+					"isError": !okVal,
+				},
+			}
+		case "aion_viper_verify":
+			var a struct {
+				Code        string `json:"code"`
+				Fn          string `json:"fn"`
+				Backend     string `json:"backend"`
+				Mutate      bool   `json:"mutate"`
+				MutateLimit int    `json:"mutate_limit"`
+			}
+			if err := json.Unmarshal(params.Arguments, &a); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
+			}
+			if len(a.Code) > maxMCPSourceBytes {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			}
+			backend := strings.TrimSpace(a.Backend)
+			if backend == "" {
+				backend = "silicon"
+			}
+			if backend != "silicon" && backend != "carbon" && backend != "both" {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("invalid backend %q (must be silicon, carbon, or both)", backend)}}
+			}
+			mutLimit := a.MutateLimit
+			if a.Mutate {
+				if mutLimit <= 0 {
+					mutLimit = 10
+				}
+				if mutLimit > 30 {
+					return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "mutate_limit exceeds max (30)"}}
+				}
+			}
+			res := runMCPViperVerify(a.Code, a.Fn, backend, a.Mutate, mutLimit, policy)
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -326,4 +400,84 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		"obligations":   obs,
 		"elided_checks": elisions,
 	}
+}
+
+func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit int, policy *SandboxPolicy) map[string]any {
+	td, err := os.MkdirTemp("", "aion_mcp_viper_*")
+	if err != nil {
+		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+	defer os.RemoveAll(td)
+	aoPath := filepath.Join(td, "agent.ao")
+	if err := os.WriteFile(aoPath, []byte(code), 0o644); err != nil {
+		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+
+	prevStrict := strictCapsFlag
+	prevPolicy := activeSandboxPolicy
+	strictCapsFlag = true
+	activeSandboxPolicy = policy
+	defer func() {
+		strictCapsFlag = prevStrict
+		activeSandboxPolicy = prevPolicy
+	}()
+
+	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	if err != nil {
+		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+	defer cleanDeps()
+	if d != nil {
+		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+	}
+
+	u, diag, err := loadUnit(aoPath, autoCerts)
+	if err != nil {
+		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+	if diag != nil {
+		return map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
+	}
+	if d := checkFile(u.File); d != nil {
+		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+	}
+
+	vcfg := defaultViperConfig()
+	vcfg.Enabled = true
+	vcfg.Backend = backend
+	vcfg.BackendExplicit = true
+	vcfg.Incremental = true
+	vcfg.Mutate = mutate
+	vcfg.MutateLimit = mutateLimit
+	if strings.TrimSpace(fnFilter) != "" {
+		vcfg.OnlyFns = map[string]bool{}
+		for _, part := range strings.Split(fnFilter, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				vcfg.OnlyFns[p] = true
+			}
+		}
+	}
+
+	_, vInfo, _, vDiag := runViperVerify(u.File, vcfg)
+	out := map[string]any{
+		"ok":    vDiag == nil,
+		"stage": "viper",
+	}
+	if vInfo != nil {
+		out["verdict"] = vInfo.Verdict
+		out["backend"] = vInfo.Backend
+		out["verified_fns"] = vInfo.VerifiedFns
+		if len(vInfo.Diagnostics) > 0 {
+			out["diagnostics"] = vInfo.Diagnostics
+		}
+		if vInfo.Mutation != nil {
+			out["mutation"] = vInfo.Mutation
+		}
+	}
+	if vDiag != nil {
+		out["error_code"] = vDiag.ErrorCode
+		out["message"] = vDiag.Message
+		out["diagnostic"] = vDiag
+	}
+	return out
 }

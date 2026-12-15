@@ -61,3 +61,4 @@ Every field in that line proves a real property on a 4-layer GQA + RoPE + QK-Nor
 * [`packages/llm/verifiable.ao`](../packages/llm/verifiable.ao) — Bit-exact codec, Merkle trace root, Ed25519 `InferenceReceipt`, proven $\log_2(L)$ bisection, and 1-layer adjudicator (`status: "proven"` under `--strict-caps`).
 * [`packages/llm/verifiable_test.ao`](../packages/llm/verifiable_test.ao) — Unit tests (`./bin/aionc test packages/llm`).
 * [`apps/llm-verify-sim/main.ao`](../apps/llm-verify-sim/main.ao) — End-to-end 2-node pipeline + fraud proof demo.
+* **AI-Authored Code Verification Loop:** For verifying AI-generated Aion services end-to-end with native Tier-2 Viper Silicon/Carbon proofs, Z3 counterexamples, and AST spec mutation testing (`aionc check --viper --viper-mutate` and `aion_viper_verify` in `aionc mcp-sandbox`), see [`docs/CASE_STUDY_AI_CLEARING.md`](CASE_STUDY_AI_CLEARING.md) and [`docs/SANDBOX.md`](SANDBOX.md).

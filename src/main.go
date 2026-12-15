@@ -26,7 +26,9 @@ Core commands (SPEC.md):
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
   emit-vpr     Emit native Aion Viper IVL (.vpr) verification model
-  viper-doctor Check local Viper (Silicon/Carbon/Z3/JVM/Lean 4) readiness
+  viper-setup  Install zero-Docker native Viper (JRE + viperserver.jar) into ~/.aion/solver/
+  viper-daemon Manage persistent local ViperServer daemon (start|stop|status)
+  viper-doctor Check local Viper (native JVM/ViperServer/OS-sandbox/Z3/Docker/Lean 4) readiness
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
   mod          Module commands: mod init <module> | mod graph <target> | mod verify <target>
@@ -79,6 +81,12 @@ func main() {
 			}
 		}
 		os.Exit(runGnoproveDoctor(bin))
+	}
+	if cmd == "viper-setup" {
+		os.Exit(runViperSetup(os.Args[2:]))
+	}
+	if cmd == "viper-daemon" {
+		os.Exit(runViperDaemonCLI(os.Args[2:], defaultViperConfig()))
 	}
 	if cmd == "viper-doctor" {
 		vcfg := defaultViperConfig()
@@ -310,6 +318,14 @@ func main() {
 			gpCfg.Local = true
 		case "--viper-local":
 			vpCfg.Local = true
+		case "--viper-daemon":
+			vpCfg.UseDaemon = true
+		case "--no-viper-daemon":
+			vpCfg.UseDaemon = false
+		case "--viper-docker":
+			vpCfg.ForceDocker = true
+		case "--viper-no-sandbox":
+			vpCfg.NoSandbox = true
 		case "--gnoprove-incremental":
 			gpCfg.Incremental = true
 		case "--viper-incremental":

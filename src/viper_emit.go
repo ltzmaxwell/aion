@@ -937,6 +937,12 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 		out = append(out, fmt.Sprintf("%s(%s)", wp, expr))
 		return out
 	}
+	if t.Name == "Slice" {
+		if wp := viperIntWidthPred(t.DType); wp != "" {
+			out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))", expr, expr, wp, expr))
+		}
+		return out
+	}
 	if sd, ok := g.structs[t.Name]; ok {
 		for _, fld := range sd.Fields {
 			if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
@@ -1227,11 +1233,26 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		condStr = "true"
 	}
 
+	// Automatically preserve `|s|` across loop iterations for slices mutated ONLY via
+	// in-place element writes (`s[i] = v` or `with mut e := s[i]`), never resized/reassigned.
+	type lenKeep struct {
+		vName  string
+		lenTmp string
+	}
+	var lenKeeps []lenKeep
+	visibleVars := g.visibleVarsSorted()
+	for _, entry := range g.loopLengthPreservingSlices(s.Body, visibleVars) {
+		lt := g.freshTmp("llen")
+		fmt.Fprintf(buf, "%svar %s: Int\n", ind, lt)
+		fmt.Fprintf(buf, "%s%s := |%s|\n", ind, lt, entry.vName)
+		lenKeeps = append(lenKeeps, lenKeep{vName: entry.vName, lenTmp: lt})
+	}
+
 	g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 	fmt.Fprintf(buf, "%swhile (%s)\n", ind, condStr)
 
-	// Carry integer width bounds and Ref[T] permissions across loop iterations automatically!
-	for _, entry := range g.visibleVarsSorted() {
+	// Carry integer width bounds, length-preserving slice invariants, and Ref[T] permissions across loop iterations!
+	for _, entry := range visibleVars {
 		if entry.isRef {
 			if sd, ok := g.structs[entry.refType]; ok && len(sd.Fields) > 0 {
 				p := Param{Name: entry.aionName, Type: entry.ty, Mode: ModeBorrow}
@@ -1249,7 +1270,14 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 			}
 		} else if wp := viperIntWidthPred(entry.ty.Name); wp != "" {
 			fmt.Fprintf(buf, "%s  invariant %s(%s)\n", ind, wp, entry.vName)
+		} else if entry.ty.Name == "Slice" {
+			if wp := viperIntWidthPred(entry.ty.DType); wp != "" {
+				fmt.Fprintf(buf, "%s  invariant (forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> %s(%s[__ti]))\n", ind, entry.vName, entry.vName, wp, entry.vName)
+			}
 		}
+	}
+	for _, lk := range lenKeeps {
+		fmt.Fprintf(buf, "%s  invariant |%s| == %s\n", ind, lk.vName, lk.lenTmp)
 	}
 
 	for invIdx, inv := range s.Invariants {
@@ -1285,6 +1313,149 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		fmt.Fprintf(buf, "%slabel %s\n", ind, lctx.breakLabel)
 	}
 	g.loopStack = g.loopStack[:len(g.loopStack)-1]
+}
+
+// loopLengthPreservingSlices returns visible Slice variables whose ONLY mutations inside
+// `body` are in-place element writes (`s[i] = v` / `with mut e := s[i]`), so `|s|` is
+// guaranteed invariant across every loop iteration.
+func (g *vipergen) loopLengthPreservingSlices(body []Stmt, visible []viperVarEntry) []viperVarEntry {
+	sliceSet := map[string]bool{}
+	for _, e := range visible {
+		if e.ty.Name == "Slice" {
+			sliceSet[e.aionName] = true
+		}
+	}
+	if len(sliceSet) == 0 {
+		return nil
+	}
+	elemWritten := map[string]bool{}
+	wholeMut := map[string]bool{}
+
+	var scanExpr func(e Expr)
+	var scanStmts func(ss []Stmt)
+	scanExpr = func(e Expr) {
+		if e == nil {
+			return
+		}
+		switch ex := e.(type) {
+		case *UnaryExpr:
+			scanExpr(ex.X)
+		case *BinaryExpr:
+			scanExpr(ex.Left)
+			scanExpr(ex.Right)
+		case *FieldExpr:
+			scanExpr(ex.X)
+		case *IndexExpr:
+			scanExpr(ex.BaseExpr)
+			scanExpr(ex.Index)
+		case *SliceExpr:
+			scanExpr(ex.Lo)
+			scanExpr(ex.Hi)
+		case *StructLitExpr:
+			for _, f := range ex.Fields {
+				scanExpr(f.Value)
+			}
+		case *CallExpr:
+			callee := g.file.ResolvedCalls[ex]
+			if callee == nil {
+				callee = g.funcs[ex.Callee]
+			}
+			for i, a := range ex.Args {
+				isMut := a.Mode == ModeMut || (callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut)
+				if isMut {
+					if id, ok := a.Expr.(*IdentExpr); ok && sliceSet[id.Name] {
+						wholeMut[id.Name] = true
+					}
+				}
+				scanExpr(a.Expr)
+			}
+		}
+	}
+	scanStmts = func(ss []Stmt) {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				scanExpr(s.Init)
+			case *AssignStmt:
+				if sliceSet[s.Name] {
+					wholeMut[s.Name] = true
+				}
+				scanExpr(s.Value)
+			case *MultiVarDeclStmt:
+				scanExpr(s.Init)
+			case *MultiAssignStmt:
+				for _, nm := range s.Names {
+					if sliceSet[nm] {
+						wholeMut[nm] = true
+					}
+				}
+				scanExpr(s.Init)
+			case *FieldAssignStmt:
+				scanExpr(s.Value)
+			case *IndexAssignStmt:
+				if sliceSet[s.Base] {
+					elemWritten[s.Base] = true
+				}
+				scanExpr(s.Index)
+				scanExpr(s.Value)
+			case *ExprStmt:
+				scanExpr(s.Expr)
+			case *ReturnStmt:
+				scanExpr(s.Value)
+				for _, v := range s.Values {
+					scanExpr(v)
+				}
+			case *IfStmt:
+				scanExpr(s.Cond)
+				scanStmts(s.Then)
+				scanStmts(s.Else)
+			case *WhileStmt:
+				scanExpr(s.Cond)
+				scanStmts(s.Body)
+			case *SwitchStmt:
+				scanExpr(s.Expr)
+				for _, c := range s.Cases {
+					scanStmts(c.Body)
+				}
+			case *MatchStmt:
+				scanExpr(s.Expr)
+				for _, arm := range s.Arms {
+					scanStmts(arm.Body)
+				}
+			case *RegionStmt:
+				scanStmts(s.Body)
+			case *WithStmt:
+				if s.IsMut {
+					if ix, ok := s.Target.(*IndexExpr); ok {
+						base := ix.Base
+						if base == "" {
+							if id, ok2 := ix.BaseExpr.(*IdentExpr); ok2 {
+								base = id.Name
+							}
+						}
+						if sliceSet[base] {
+							elemWritten[base] = true
+						}
+					} else if id, ok := s.Target.(*IdentExpr); ok && sliceSet[id.Name] {
+						wholeMut[id.Name] = true
+					}
+				}
+				scanExpr(s.Target)
+				scanStmts(s.Body)
+			case *DeferStmt:
+				scanStmts([]Stmt{s.Stmt})
+			}
+		}
+	}
+	scanStmts(body)
+
+	var out []viperVarEntry
+	for _, e := range visible {
+		if e.ty.Name == "Slice" && elemWritten[e.aionName] && !wholeMut[e.aionName] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) {

@@ -49,6 +49,7 @@ SECTIONS = [
         ("07_contracts.ao", "inline-contracts", "Inline Proofs (requires / ensures)", {"cert": True}),
         ("08_loop_invariants.ao", "loop-invariants", "Inductive Loop Invariants", {"cert": True}),
         ("36_realm_state_machine.ao", "verified-state-machines", "Verified State Machines (aion.land)", {"cert": True}),
+        ("40_viper_native.ao", "native-viper-verification", "Native Viper IVL Proofs (emit-vpr / --viper)", {"emit_vpr": True}),
         ("14_gnoprove.ao", "gnoprove-bridge", "Gno / gnoprove Bridge (emit-gno)", {"emit_gno": True}),
     ]),
     ("Systems, Crypto, Blockchain & Networking", [
@@ -245,6 +246,10 @@ def execute_example(filename: str, opts: dict, tmpdir: str, dep_certs: dict):
     if opts.get("emit_gno"):
         gno, _ = run_cmd([AIONC, "emit-gno", rel])
         blocks.append((f"$ aionc emit-gno {rel}", gno.strip()))
+
+    if opts.get("emit_vpr"):
+        vpr, _ = run_cmd([AIONC, "emit-vpr", rel])
+        blocks.append((f"$ aionc emit-vpr {rel}", vpr.strip()))
 
     return blocks
 
