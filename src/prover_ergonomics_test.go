@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -139,4 +140,212 @@ func maybe_push(mut xs []i64, flag i64) i64
 
 func main() i64 { return 0 }
 `, 1)
+}
+
+func TestProver72StructSliceVoidEnsuresAndCleanCex(t *testing.T) {
+	// 1. Struct-returning function with ensures on result.<field> and mut params,
+	//    plus caller composing those ensures on both var decl and reassignment,
+	//    plus returning a local struct variable.
+	checkMustProveAll(t, "struct_return_compose", `package main
+
+type Wallet struct {
+    balance i64
+}
+
+type Receipt struct {
+    accepted i64
+    fee_paid i64
+    settled  i64
+}
+
+func settle_pair(mut src Wallet, mut dst Wallet, mut treasury Wallet, amount i64) Receipt
+    requires src.balance >= 0 && src.balance <= 1000000000
+    requires dst.balance >= 0 && dst.balance <= 1000000000
+    requires treasury.balance >= 0 && treasury.balance <= 1000000000
+    requires amount >= 1 && amount <= 1000000
+    ensures result.accepted == 0 || result.accepted == 1
+    ensures result.fee_paid >= 0 && result.settled >= 0
+    ensures src.balance >= 0 && dst.balance >= 0 && treasury.balance >= 0
+    ensures src.balance + dst.balance + treasury.balance == old(src.balance) + old(dst.balance) + old(treasury.balance)
+{
+    var fee i64 = amount / 100
+    if src.balance < amount {
+        var rej Receipt = Receipt{accepted: 0, fee_paid: 0, settled: 0}
+        return rej
+    }
+    var net i64 = amount - fee
+    src.balance = src.balance - amount
+    dst.balance = dst.balance + net
+    treasury.balance = treasury.balance + fee
+    return Receipt{accepted: 1, fee_paid: fee, settled: net}
+}
+
+func run_two(mut a Wallet, mut b Wallet, mut tr Wallet, amt i64) i64
+    requires a.balance >= 0 && a.balance <= 100000000
+    requires b.balance >= 0 && b.balance <= 100000000
+    requires tr.balance >= 0 && tr.balance <= 100000000
+    requires amt >= 1 && amt <= 100000
+    ensures result >= 0
+    ensures a.balance + b.balance + tr.balance == old(a.balance) + old(b.balance) + old(tr.balance)
+{
+    var r Receipt = settle_pair(mut a, mut b, mut tr, amt)
+    var f1 i64 = r.fee_paid
+    r = settle_pair(mut b, mut a, mut tr, amt)
+    return f1 + r.fee_paid
+}
+
+func main() i64 { return 0 }
+`, 10)
+
+	// 2. Slice-returning function with `ensures len(result) == 64`, caller propagation,
+	//    bounds elision on `accts[k]`, and opaque struct var seeding on `var ak Wallet = accts[k]`.
+	dir := t.TempDir()
+	sliceSrc := `package main
+
+type Wallet struct {
+    balance i64
+}
+
+func init_wallets() []Wallet
+    ensures len(result) == 64
+{
+    var ws []Wallet = make([]Wallet, 64)
+    return ws
+}
+
+func require_nonneg(x i64) i64
+    requires x >= 0
+    ensures result == x
+{
+    return x
+}
+
+func inspect_wallet(k i64) i64
+    requires k >= 0 && k < 64
+    ensures result >= 0
+{
+    var ws []Wallet = init_wallets()
+    var w Wallet = ws[k]
+    if w.balance >= 0 {
+        return require_nonneg(w.balance)
+    }
+    return 0
+}
+
+func main() i64 { return inspect_wallet(0) }
+`
+	slicePath := filepath.Join(dir, "slice_return_compose.ao")
+	if err := os.WriteFile(slicePath, []byte(sliceSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u, diag, err := loadUnit(slicePath, nil)
+	if err != nil || diag != nil {
+		t.Fatalf("slice_return_compose loadUnit: err=%v diag=%+v", err, diag)
+	}
+	obs, pdiag := proveFile(u.File)
+	if pdiag != nil {
+		t.Fatalf("slice_return_compose proveFile failed: %+v", pdiag)
+	}
+	for _, ob := range obs {
+		if ob.Status != "proven" {
+			t.Fatalf("slice_return_compose: expected proven, got %+v", ob)
+		}
+	}
+	boundsElided := 0
+	if u.File.Elisions != nil {
+		for _, st := range u.File.Elisions.SafeBounds {
+			if st == elisionProven {
+				boundsElided++
+			}
+		}
+	}
+	if boundsElided < 1 {
+		t.Fatalf("slice_return_compose: expected ws[k] bounds check to be elided via callee len(result) == 64, got boundsElided=%d", boundsElided)
+	}
+
+	// 3. Void function ensures (both early bare return and implicit fallthrough) + caller compose.
+	checkMustProveAll(t, "void_ensures_compose", `package main
+
+type Wallet struct {
+    balance i64
+}
+
+func credit(mut w Wallet, amt i64)
+    requires w.balance >= 0 && w.balance <= 1000000000
+    requires amt >= 0 && amt <= 1000000
+    ensures w.balance == old(w.balance) + amt
+{
+    if amt > 0 {
+        w.balance = w.balance + amt
+    }
+}
+
+func credit_twice(mut w Wallet, amt i64) i64
+    requires w.balance >= 0 && w.balance <= 100000000
+    requires amt >= 0 && amt <= 100000
+    ensures result == old(w.balance) + amt + amt
+{
+    credit(mut w, amt)
+    credit(mut w, amt)
+    return w.balance
+}
+
+func main() i64 { return 0 }
+`, 4)
+
+	// 4. Negative soundness: buggy struct-returning ensures MUST be refuted, and Z3 counterexample
+	//    must NOT expose internal `$N` SSA atoms.
+	bugSrc := `package main
+
+type Receipt struct {
+    fee_paid i64
+}
+
+func buggy_fee(amount i64) Receipt
+    requires amount >= 0 && amount <= 1000000
+    ensures result.fee_paid <= amount
+{
+    return Receipt{fee_paid: amount + 5}
+}
+
+func main() i64 { return 0 }
+`
+	bugPath := filepath.Join(dir, "buggy_struct_ret.ao")
+	if err := os.WriteFile(bugPath, []byte(bugSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bu, bdiag, berr := loadUnit(bugPath, nil)
+	if berr != nil || bdiag != nil {
+		t.Fatalf("buggy_struct_ret loadUnit: err=%v diag=%+v", berr, bdiag)
+	}
+	_, pdiagBug := proveFile(bu.File)
+	if pdiagBug == nil || pdiagBug.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
+		t.Fatalf("expected E302_POSTCONDITION_UNPROVEN for buggy struct return, got %+v", pdiagBug)
+	}
+	for k := range pdiagBug.Counterexample {
+		if strings.HasPrefix(k, "$") {
+			t.Fatalf("counterexample leaked internal SSA atom %q: %+v", k, pdiagBug.Counterexample)
+		}
+	}
+
+	// 5. Real case-study counterexample cleanliness: v1_bug1_missing_balance_guard.ao
+	bug1Path := filepath.Join("..", "case-studies", "clearing-engine", "v1_bug1_missing_balance_guard.ao")
+	if _, statErr := os.Stat(bug1Path); statErr == nil {
+		u1, d1, e1 := loadUnit(bug1Path, nil)
+		if e1 != nil || d1 != nil {
+			t.Fatalf("v1_bug1 loadUnit: err=%v diag=%+v", e1, d1)
+		}
+		_, pd1 := proveFile(u1.File)
+		if pd1 == nil || pd1.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
+			t.Fatalf("expected E302_POSTCONDITION_UNPROVEN for v1_bug1, got %+v", pd1)
+		}
+		if len(pd1.Counterexample) == 0 {
+			t.Fatalf("expected non-empty counterexample for v1_bug1")
+		}
+		for k := range pd1.Counterexample {
+			if strings.HasPrefix(k, "$") {
+				t.Fatalf("v1_bug1 counterexample leaked internal SSA atom %q: %+v", k, pd1.Counterexample)
+			}
+		}
+	}
 }

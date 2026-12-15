@@ -838,11 +838,16 @@ type Obligation struct {
 }
 
 type retPath struct {
-	bx    box
-	facts []cons
-	ret   lin
-	rets  []lin
-	env   map[string]lin
+	bx           box
+	facts        []cons
+	ret          lin
+	rets         []lin
+	retFields    map[string]lin
+	hasRetStruct bool
+	retLen       lin
+	hasRetLen    bool
+	hasRetVoid   bool
+	env          map[string]lin
 }
 
 type prover struct {
@@ -1044,9 +1049,14 @@ func (p *prover) proveFn(fn *FnDecl) {
 	p.defers = nil
 	p.byRefCaptured = map[string]bool{}
 	collectByRefCaptures(fn.Body, p.byRefCaptured)
-	p.walk(fn.Body)
+	ended := p.walk(fn.Body)
 	if p.diag != nil {
 		return
+	}
+	if !ended && (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 {
+		postEnv := cloneEnv(p.env)
+		p.applyDeferHavoc(postEnv)
+		p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true})
 	}
 	// Record exact linear post-state summary for mut struct fields when unambiguous.
 	if len(p.returns) == 1 && !p.hasUnknownRet {
@@ -1094,7 +1104,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 			continue
 		}
 		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
-		canCheck := (isIntType(fn.RetType.Name) || fn.RetType.Name == "bool" || len(fn.RetTypes) > 1) && !p.hasUnknownRet && len(p.returns) > 0
+		canCheck := !p.hasUnknownRet && len(p.returns) > 0
 		if canCheck {
 			allProven := true
 			var formula string
@@ -1140,7 +1150,17 @@ func (p *prover) proveFn(fn *FnDecl) {
 					for i, rl := range rp.rets {
 						env[fmt.Sprintf("r%d", i)] = rl
 					}
-				} else {
+				} else if rp.hasRetStruct {
+					for fk, fv := range rp.retFields {
+						if strings.HasPrefix(fk, "len(") && strings.HasSuffix(fk, ")") {
+							env["len(result."+fk[4:len(fk)-1]+")"] = fv
+						} else {
+							env["result."+fk] = fv
+						}
+					}
+				} else if rp.hasRetLen {
+					env["len(result)"] = rp.retLen
+				} else if !rp.hasRetVoid {
 					env["result"] = rp.ret
 				}
 				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts)
@@ -1277,7 +1297,7 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons) (
 					File:           p.file,
 					Span:           sp,
 					Message:        fmt.Sprintf("postcondition of %q is false for some inputs satisfying its requires (%s %s 0)", fn.Name, c.L.String(), c.op),
-					Counterexample: z3Cex,
+					Counterexample: p.cleanZ3Cex(fn, z3Cex),
 				}
 				return strings.Join(parts, " && "), "unknown", true
 			}
@@ -1312,6 +1332,26 @@ func pathFactsHold(facts []cons, env map[string]lin, pt map[string]int64) bool {
 		}
 	}
 	return true
+}
+
+func (p *prover) cleanZ3Cex(fn *FnDecl, raw map[string]any) map[string]any {
+	if len(raw) == 0 {
+		return raw
+	}
+	env := p.paramEnv(fn)
+	clean := make(map[string]any, len(raw))
+	for k, v := range raw {
+		if strings.HasPrefix(k, "$") {
+			continue
+		}
+		if _, ok := env[k]; ok {
+			clean[k] = v
+		}
+	}
+	if len(clean) > 0 {
+		return clean
+	}
+	return raw
 }
 
 func (p *prover) formatCex(fn *FnDecl, pt map[string]int64) map[string]any {
@@ -1774,12 +1814,12 @@ func (p *prover) walkScoped(stmts []Stmt, extraShadow ...string) bool {
 			}
 		}
 		for k := range p.varTypes {
-			if k == nm || k == "slice:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+			if k == nm || k == "slice:"+nm || k == "struct:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
 				delete(p.varTypes, k)
 			}
 		}
 		for k, v := range savedVT {
-			if k == nm || k == "slice:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
+			if k == nm || k == "slice:"+nm || k == "struct:"+nm || strings.HasPrefix(k, dotPrefix) || strings.HasPrefix(k, sliceDotPrefix) {
 				p.varTypes[k] = v
 			}
 		}
@@ -1896,6 +1936,14 @@ func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
 			p.env["len("+name+")"] = v
 			return
 		}
+		if callLen, okL := p.env["len("+callKey(c)+")"]; okL {
+			if elem, okE := p.varTypes["slice:"+callKey(c)]; okE {
+				p.varTypes["slice:"+name] = elem
+			}
+			p.env["len("+name+")"] = callLen
+			addFact(p.bx, &p.facts, cons{callLen, ">="})
+			return
+		}
 	}
 	if id, ok := init.(*IdentExpr); ok {
 		if elem, okE := p.varTypes["slice:"+id.Name]; okE {
@@ -1906,7 +1954,148 @@ func (p *prover) bindSliceLen(name string, init Expr, declType *TypeRef) {
 			return
 		}
 	}
+	if fe, ok := init.(*FieldExpr); ok {
+		if base, okB := fe.X.(*IdentExpr); okB {
+			fk := base.Name + "." + fe.Field
+			if elem, okE := p.varTypes["slice:"+fk]; okE {
+				p.varTypes["slice:"+name] = elem
+			}
+			if oldL, okL := p.env["len("+fk+")"]; okL {
+				p.env["len("+name+")"] = oldL
+				return
+			}
+		}
+	}
 	p.havocVarLen(name)
+}
+
+func (p *prover) sliceLenOfExpr(e Expr) (lin, bool) {
+	switch x := e.(type) {
+	case *IdentExpr:
+		if l, ok := p.env["len("+x.Name+")"]; ok {
+			return l, true
+		}
+	case *FieldExpr:
+		if base, ok := x.X.(*IdentExpr); ok {
+			if l, okL := p.env["len("+base.Name+"."+x.Field+")"]; okL {
+				return l, true
+			}
+		}
+	case *StrLitExpr:
+		return linConst(int64(len(x.Val))), true
+	case *CallExpr:
+		if strings.HasPrefix(x.Callee, "make_slice_") && len(x.Args) == 1 {
+			if l, ok := p.linearizeChecked(x.Args[0].Expr); ok {
+				return l, true
+			}
+		} else if x.Callee == "append" && len(x.Args) == 2 {
+			if baseLen, ok := p.sliceLenOfExpr(x.Args[0].Expr); ok {
+				return baseLen.add(linConst(1)), true
+			}
+		} else if l, ok := p.env["len("+callKey(x)+")"]; ok {
+			return l, true
+		}
+	}
+	return lin{}, false
+}
+
+func (p *prover) applyDeferHavoc(postEnv map[string]lin) {
+	if len(p.defers) == 0 {
+		return
+	}
+	dmod := map[string]bool{}
+	collectAssigned(p.defers, dmod)
+	collectUnsafeMutVars(p.defers, p.funcs, dmod)
+	for dv := range dmod {
+		postEnv[dv] = p.opaque()
+		postEnv["len("+dv+")"] = p.opaque()
+		dotPrefix := dv + "."
+		lenDotPrefix := "len(" + dv + "."
+		for ek := range postEnv {
+			if strings.HasPrefix(ek, dotPrefix) || strings.HasPrefix(ek, lenDotPrefix) {
+				postEnv[ek] = p.opaque()
+			}
+		}
+	}
+}
+
+func (p *prover) bindStructFromExpr(name string, expr Expr, declType *TypeRef) {
+	if sl, ok := expr.(*StructLitExpr); ok {
+		if sd, okD := p.structs[sl.TypeName]; okD {
+			p.varTypes["struct:"+name] = sl.TypeName
+			for _, fld := range sd.Fields {
+				if isIntType(fld.Type.Name) {
+					p.varTypes[name+"."+fld.Name] = fld.Type.Name
+				}
+				if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
+					p.env[name+"."+fld.Name] = linConst(0)
+				}
+			}
+			for i, fld := range sl.Fields {
+				fname := fld.Name
+				if fname == "" && i < len(sd.Fields) {
+					fname = sd.Fields[i].Name
+				}
+				if fname != "" {
+					p.bind(name+"."+fname, fld.Value)
+					p.bindSliceLen(name+"."+fname, fld.Value, nil)
+				}
+			}
+		}
+		return
+	}
+	if id, ok := expr.(*IdentExpr); ok {
+		if sn, okS := p.varTypes["struct:"+id.Name]; okS {
+			p.varTypes["struct:"+name] = sn
+		}
+		dotPrefix := id.Name + "."
+		lenDotPrefix := "len(" + id.Name + "."
+		for k, v := range cloneEnv(p.env) {
+			if strings.HasPrefix(k, dotPrefix) {
+				p.env[name+"."+strings.TrimPrefix(k, dotPrefix)] = v
+			} else if strings.HasPrefix(k, lenDotPrefix) && strings.HasSuffix(k, ")") {
+				fldSuffix := k[len(lenDotPrefix) : len(k)-1]
+				p.env["len("+name+"."+fldSuffix+")"] = v
+			}
+		}
+		return
+	}
+	if ce, ok := expr.(*CallExpr); ok {
+		ck := callKey(ce)
+		if sn, okS := p.varTypes["struct:"+ck]; okS {
+			p.varTypes["struct:"+name] = sn
+			if sd, okD := p.structs[sn]; okD {
+				for _, fld := range sd.Fields {
+					if isIntType(fld.Type.Name) {
+						p.varTypes[name+"."+fld.Name] = fld.Type.Name
+					}
+					if fv, okF := p.env[ck+"."+fld.Name]; okF {
+						p.env[name+"."+fld.Name] = fv
+					}
+					if fl, okFL := p.env["len("+ck+"."+fld.Name+")"]; okFL {
+						p.env["len("+name+"."+fld.Name+")"] = fl
+					}
+				}
+			}
+			return
+		}
+		if fn, okF := p.funcs[ce.Callee]; okF {
+			if sd, okD := p.structDeclOf(fn.RetType); okD {
+				p.seedOpaqueStructVar(name, sd)
+				return
+			}
+		}
+	}
+	if declType != nil {
+		if sd, okD := p.structDeclOf(*declType); okD {
+			p.seedOpaqueStructVar(name, sd)
+			return
+		}
+	} else if sn, okS := p.varTypes["struct:"+name]; okS {
+		if sd, okD := p.structs[sn]; okD {
+			p.seedOpaqueStructVar(name, sd)
+		}
+	}
 }
 
 func (p *prover) checkBoundsElision(node any, base string, baseExpr Expr, idxExpr Expr) {
@@ -1994,8 +2183,9 @@ func nonNegBitMask(e Expr) (int64, bool) {
 
 // linearizeChecked maps e to a linear form recursively, treating an integer type cast
 // T(arg) as mathematical identity ONLY when:
-//   1. the cast is strictly value-preserving widening (e.g. u8/u16/u32/i8/i16/i32 -> i64), OR
-//   2. arg is provably within [min(T), max(T)] under (p.bx, p.facts, p.varTypes).
+//  1. the cast is strictly value-preserving widening (e.g. u8/u16/u32/i8/i16/i32 -> i64), OR
+//  2. arg is provably within [min(T), max(T)] under (p.bx, p.facts, p.varTypes).
+//
 // Narrowing and sign-changing casts without proven in-range bounds remain opaque.
 func (p *prover) linearizeChecked(e Expr) (lin, bool) {
 	switch x := e.(type) {
@@ -2169,77 +2359,13 @@ func (p *prover) walk(stmts []Stmt) bool {
 				}
 			}
 			p.bindSliceLen(s.Name, s.Init, s.Type)
-			if sl, ok := s.Init.(*StructLitExpr); ok {
-				if sd, ok := p.structs[sl.TypeName]; ok {
-					p.varTypes["struct:"+s.Name] = sl.TypeName
-					for _, fld := range sd.Fields {
-						if isIntType(fld.Type.Name) {
-							p.varTypes[s.Name+"."+fld.Name] = fld.Type.Name
-						}
-						if fld.Type.Name == "i64" {
-							p.env[s.Name+"."+fld.Name] = linConst(0)
-						}
-					}
-					for i, fld := range sl.Fields {
-						fname := fld.Name
-						if fname == "" && i < len(sd.Fields) {
-							fname = sd.Fields[i].Name
-						}
-						if fname != "" {
-							p.bind(s.Name+"."+fname, fld.Value)
-							p.bindSliceLen(s.Name+"."+fname, fld.Value, nil)
-						}
-					}
-				}
-			} else if id, ok := s.Init.(*IdentExpr); ok {
-				if sn, okS := p.varTypes["struct:"+id.Name]; okS {
-					p.varTypes["struct:"+s.Name] = sn
-				}
-				prefix := id.Name + "."
-				for k, v := range cloneEnv(p.env) {
-					if strings.HasPrefix(k, prefix) {
-						p.env[s.Name+"."+strings.TrimPrefix(k, prefix)] = v
-					}
-				}
-			}
+			p.bindStructFromExpr(s.Name, s.Init, s.Type)
 		case *AssignStmt:
 			p.calls(s.Value)
 			p.havocSubfields(s.Name)
 			p.bind(s.Name, s.Value)
 			p.bindSliceLen(s.Name, s.Value, nil)
-			if sl, ok := s.Value.(*StructLitExpr); ok {
-				if sd, ok := p.structs[sl.TypeName]; ok {
-					p.varTypes["struct:"+s.Name] = sl.TypeName
-					for _, fld := range sd.Fields {
-						if isIntType(fld.Type.Name) {
-							p.varTypes[s.Name+"."+fld.Name] = fld.Type.Name
-						}
-						if fld.Type.Name == "i64" {
-							p.env[s.Name+"."+fld.Name] = linConst(0)
-						}
-					}
-					for i, fld := range sl.Fields {
-						fname := fld.Name
-						if fname == "" && i < len(sd.Fields) {
-							fname = sd.Fields[i].Name
-						}
-						if fname != "" {
-							p.bind(s.Name+"."+fname, fld.Value)
-							p.bindSliceLen(s.Name+"."+fname, fld.Value, nil)
-						}
-					}
-				}
-			} else if id, ok := s.Value.(*IdentExpr); ok {
-				if sn, okS := p.varTypes["struct:"+id.Name]; okS {
-					p.varTypes["struct:"+s.Name] = sn
-				}
-				prefix := id.Name + "."
-				for k, v := range cloneEnv(p.env) {
-					if strings.HasPrefix(k, prefix) {
-						p.env[s.Name+"."+strings.TrimPrefix(k, prefix)] = v
-					}
-				}
-			}
+			p.bindStructFromExpr(s.Name, s.Value, nil)
 		case *FieldAssignStmt:
 			p.calls(s.Value)
 			fk := s.Base + "." + s.Field
@@ -2311,17 +2437,6 @@ func (p *prover) walk(stmts []Stmt) bool {
 			// control jump terminates fallthrough of the enclosing branch so walkIf propagates !cond
 			return true
 		case *ReturnStmt:
-			postEnv := cloneEnv(p.env)
-			if len(p.defers) > 0 {
-				dmod := map[string]bool{}
-				collectAssigned(p.defers, dmod)
-				collectUnsafeMutVars(p.defers, p.funcs, dmod)
-				for dv := range dmod {
-					postEnv[dv] = p.opaque()
-					lv := p.opaque()
-					postEnv["len("+dv+")"] = lv
-				}
-			}
 			if len(s.Values) > 0 {
 				var rl []lin
 				allOK := true
@@ -2333,37 +2448,109 @@ func (p *prover) walk(stmts []Stmt) bool {
 						allOK = false
 					}
 				}
+				postEnv := cloneEnv(p.env)
+				p.applyDeferHavoc(postEnv)
 				if allOK {
 					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), rets: rl, env: postEnv})
 				} else {
 					p.hasUnknownRet = true
 				}
-			} else if s.Value != nil {
+			} else if s.Value == nil {
+				postEnv := cloneEnv(p.env)
+				p.applyDeferHavoc(postEnv)
+				p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true})
+			} else {
 				p.calls(s.Value)
-				if l, ok := p.linearizeChecked(s.Value); ok {
-					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
-				} else if p.fn != nil && p.fn.RetType.Name == "bool" {
-					// Split boolean condition return `return cond` into (cond => true) and (!cond => false)
-					tcs, okT := constraints(s.Value, p.env)
-					fcs, okF := negConstraints(s.Value, p.env)
-					if okT && okF {
-						tbx, tfacts := cloneBox(p.bx), cloneFacts(p.facts)
-						for _, c := range tcs {
-							addFact(tbx, &tfacts, c)
+				postEnv := cloneEnv(p.env)
+				p.applyDeferHavoc(postEnv)
+				if sd, okS := func() (*StructDecl, bool) {
+					if p.fn == nil {
+						return nil, false
+					}
+					return p.structDeclOf(p.fn.RetType)
+				}(); okS {
+					rfields := map[string]lin{}
+					if sl, ok := s.Value.(*StructLitExpr); ok {
+						if lsd, okL := p.structs[sl.TypeName]; okL {
+							sd = lsd
 						}
-						if !boxInfeasible(tbx, tfacts) {
-							p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(postEnv)})
+						for _, fld := range sd.Fields {
+							if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
+								rfields[fld.Name] = linConst(0)
+							}
 						}
-						fbx, ffacts := cloneBox(p.bx), cloneFacts(p.facts)
-						for _, c := range fcs {
-							addFact(fbx, &ffacts, c)
-						}
-						if !boxInfeasible(fbx, ffacts) {
-							p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(postEnv)})
+						for i, fld := range sl.Fields {
+							fname := fld.Name
+							if fname == "" && i < len(sd.Fields) {
+								fname = sd.Fields[i].Name
+							}
+							if fname == "" {
+								continue
+							}
+							if fl, okF := p.linearizeChecked(fld.Value); okF {
+								rfields[fname] = fl
+							} else {
+								rfields[fname] = p.opaqueExpr(fld.Value)
+							}
+							if ll, okL := p.sliceLenOfExpr(fld.Value); okL {
+								rfields["len("+fname+")"] = ll
+							}
 						}
 					} else {
-						p.hasUnknownRet = true
+						srcPrefix := ""
+						if id, okId := s.Value.(*IdentExpr); okId {
+							srcPrefix = id.Name
+						} else if ce, okC := s.Value.(*CallExpr); okC {
+							srcPrefix = callKey(ce)
+						}
+						if srcPrefix != "" {
+							for _, fld := range sd.Fields {
+								if fl, okF := p.env[srcPrefix+"."+fld.Name]; okF {
+									rfields[fld.Name] = fl
+								} else if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
+									rfields[fld.Name] = p.opaque()
+								}
+								if ll, okL := p.env["len("+srcPrefix+"."+fld.Name+")"]; okL {
+									rfields["len("+fld.Name+")"] = ll
+								}
+							}
+						}
 					}
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, retFields: rfields, hasRetStruct: true})
+				} else if p.fn != nil && (p.fn.RetType.Name == "Slice" || p.fn.RetType.Name == "str") {
+					if rlen, okLen := p.sliceLenOfExpr(s.Value); okLen {
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, retLen: rlen, hasRetLen: true})
+					} else {
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), env: postEnv, hasRetVoid: true})
+					}
+				} else if p.fn != nil && p.fn.RetType.Name == "bool" {
+					if l, ok := p.linearizeChecked(s.Value); ok {
+						p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
+					} else {
+						// Split boolean condition return `return cond` into (cond => true) and (!cond => false)
+						tcs, okT := constraints(s.Value, p.env)
+						fcs, okF := negConstraints(s.Value, p.env)
+						if okT && okF {
+							tbx, tfacts := cloneBox(p.bx), cloneFacts(p.facts)
+							for _, c := range tcs {
+								addFact(tbx, &tfacts, c)
+							}
+							if !boxInfeasible(tbx, tfacts) {
+								p.returns = append(p.returns, retPath{bx: tbx, facts: tfacts, ret: linConst(1), env: cloneEnv(postEnv)})
+							}
+							fbx, ffacts := cloneBox(p.bx), cloneFacts(p.facts)
+							for _, c := range fcs {
+								addFact(fbx, &ffacts, c)
+							}
+							if !boxInfeasible(fbx, ffacts) {
+								p.returns = append(p.returns, retPath{bx: fbx, facts: ffacts, ret: linConst(0), env: cloneEnv(postEnv)})
+							}
+						} else {
+							p.hasUnknownRet = true
+						}
+					}
+				} else if l, ok := p.linearizeChecked(s.Value); ok {
+					p.returns = append(p.returns, retPath{bx: cloneBox(p.bx), facts: cloneFacts(p.facts), ret: l, env: postEnv})
 				} else {
 					p.hasUnknownRet = true
 				}
@@ -2434,9 +2621,25 @@ func (p *prover) walk(stmts []Stmt) bool {
 	return false
 }
 
+// allPreExistingAtoms reports whether every SSA atom referenced by l existed before origFresh.
+func allPreExistingAtoms(l lin, origFresh int) bool {
+	bvars := map[string]bool{}
+	collectBaseVars(l, bvars)
+	for v := range bvars {
+		if strings.HasPrefix(v, "$") {
+			var id int
+			if _, err := fmt.Sscanf(v[1:], "%d", &id); err != nil || id > origFresh {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // walkIf proves both branches path-sensitively under cond / !cond and propagates !cond past early returns.
 func (p *prover) walkIf(s *IfStmt) bool {
 	origBx, origFacts, origEnv := cloneBox(p.bx), cloneFacts(p.facts), cloneEnv(p.env)
+	origFresh := p.fresh
 
 	// Then branch
 	p.bx, p.facts, p.env = cloneBox(origBx), cloneFacts(origFacts), cloneEnv(origEnv)
@@ -2636,13 +2839,21 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	}
 
 	for _, v := range modNames {
-		atom := p.opaque()
-		p.env[v] = atom
 		origVal, hasOrig := origEnv[v]
 		lt, okT := thenEnv[v]
 		le, okE := elseEnv[v]
 		if okT && okE {
-			joinVarBounds(atom, lt, le, origVal, hasOrig, true)
+			if allPreExistingAtoms(lt, origFresh) && (linEqual(lt, le) || provesRel(elseBx, elseFacts, cons{le.add(lt.scale(-1)), "=="})) {
+				p.env[v] = lt
+			} else if allPreExistingAtoms(le, origFresh) && provesRel(thenBx, thenFacts, cons{lt.add(le.scale(-1)), "=="}) {
+				p.env[v] = le
+			} else {
+				atom := p.opaque()
+				p.env[v] = atom
+				joinVarBounds(atom, lt, le, origVal, hasOrig, true)
+			}
+		} else {
+			p.env[v] = p.opaque()
 		}
 		// Join slice/str length if tracked, preserving unchanged or bounded lengths across branches.
 		lk := "len(" + v + ")"
@@ -3221,11 +3432,49 @@ func (p *prover) argSub(x *CallExpr, callee *FnDecl) map[string]lin {
 	return sub
 }
 
+// seedOpaqueStructVar registers fresh opaque linear atoms (with type bounds) for a
+// local struct variable initialized from a slice read or uncontracted call so branch
+// guards like `if ak.balance >= 0` propagate into downstream calls and proofs.
+func (p *prover) seedOpaqueStructVar(name string, sd *StructDecl) {
+	if sd == nil {
+		return
+	}
+	p.varTypes["struct:"+name] = sd.Name
+	for _, fld := range sd.Fields {
+		fk := name + "." + fld.Name
+		if isIntType(fld.Type.Name) {
+			p.varTypes[fk] = fld.Type.Name
+			v := p.opaque()
+			for atom := range v.c {
+				addIntTypeBounds(p.bx, &p.facts, atom, fld.Type.Name)
+			}
+			p.env[fk] = v
+		} else if fld.Type.Name == "bool" {
+			v := p.opaque()
+			addFact(p.bx, &p.facts, cons{v, ">="})
+			addFact(p.bx, &p.facts, cons{linConst(1).add(v.scale(-1)), ">="})
+			p.env[fk] = v
+		} else if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+			lv := p.opaque()
+			addFact(p.bx, &p.facts, cons{lv, ">="})
+			p.env["len("+fk+")"] = lv
+		}
+	}
+}
+
 // compose names the result of a certified call and assumes the callee's `ensures`
 // using pre-call arg values (preSub) for `old(...)` and post-call values for bare `mut` params,
 // their lengths, and their struct fields.
 func (p *prover) compose(x *CallExpr, callee *FnDecl, preSub map[string]lin) {
-	if len(x.Args) != len(callee.Params) || callee.RetType.Name != "i64" {
+	if len(x.Args) != len(callee.Params) {
+		return
+	}
+	rt := callee.RetType.Name
+	retStruct, isRetStruct := p.structDeclOf(callee.RetType)
+	isRetScalar := isIntType(rt) || rt == "bool"
+	isRetSeq := rt == "Slice" || rt == "str"
+	isRetVoid := rt == "" || rt == "void"
+	if !isRetScalar && !isRetStruct && !isRetSeq && !isRetVoid {
 		return
 	}
 	sub := cloneEnv(preSub)
@@ -3309,8 +3558,53 @@ func (p *prover) compose(x *CallExpr, callee *FnDecl, preSub map[string]lin) {
 			}
 		}
 	}
-	r := p.opaque()
-	sub["result"] = r
+	ck := callKey(x)
+	if isRetScalar {
+		r := p.opaque()
+		if isIntType(rt) {
+			for atom := range r.c {
+				addIntTypeBounds(p.bx, &p.facts, atom, rt)
+			}
+		} else if rt == "bool" {
+			addFact(p.bx, &p.facts, cons{r, ">="})
+			addFact(p.bx, &p.facts, cons{linConst(1).add(r.scale(-1)), ">="})
+		}
+		sub["result"] = r
+		p.env[ck] = r
+	} else if isRetStruct {
+		p.varTypes["struct:"+ck] = retStruct.Name
+		for _, fld := range retStruct.Fields {
+			if isIntType(fld.Type.Name) {
+				fa := p.opaque()
+				for atom := range fa.c {
+					addIntTypeBounds(p.bx, &p.facts, atom, fld.Type.Name)
+				}
+				sub["result."+fld.Name] = fa
+				p.env[ck+"."+fld.Name] = fa
+			} else if fld.Type.Name == "bool" {
+				fa := p.opaque()
+				addFact(p.bx, &p.facts, cons{fa, ">="})
+				addFact(p.bx, &p.facts, cons{linConst(1).add(fa.scale(-1)), ">="})
+				sub["result."+fld.Name] = fa
+				p.env[ck+"."+fld.Name] = fa
+			} else if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+				fl := p.opaque()
+				addFact(p.bx, &p.facts, cons{fl, ">="})
+				sub["len(result."+fld.Name+")"] = fl
+				p.env["len("+ck+"."+fld.Name+")"] = fl
+			}
+		}
+	} else if isRetSeq {
+		rl := p.opaque()
+		addFact(p.bx, &p.facts, cons{rl, ">="})
+		sub["len(result)"] = rl
+		p.env["len("+ck+")"] = rl
+		if rt == "Slice" {
+			p.varTypes["slice:"+ck] = callee.RetType.DType
+		} else {
+			p.varTypes["slice:"+ck] = "str"
+		}
+	}
 	for _, ct := range callee.Contracts {
 		if ct.Kind != "ensures" {
 			continue
@@ -3320,5 +3614,4 @@ func (p *prover) compose(x *CallExpr, callee *FnDecl, preSub map[string]lin) {
 			addFact(p.bx, &p.facts, c)
 		}
 	}
-	p.env[callKey(x)] = r
 }
