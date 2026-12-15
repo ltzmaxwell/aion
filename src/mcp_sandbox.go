@@ -12,10 +12,41 @@ import (
 )
 
 const (
-	maxMCPRequestBytes = 2 * 1024 * 1024 // 2 MiB max JSON-RPC line
-	maxMCPSourceBytes  = 1 * 1024 * 1024 // 1 MiB max Aion source code payload
-	maxMCPArgsCount    = 128
+	maxMCPRequestBytes   = 2 * 1024 * 1024 // 2 MiB max JSON-RPC line
+	maxMCPSourceBytes    = 1 * 1024 * 1024 // 1 MiB max Aion source code payload
+	maxMCPArgsCount      = 128
+	maxMCPTotalArgsBytes = 64 * 1024 // 64 KiB total CLI argument payload
 )
+
+func validateMCPCode(code string) error {
+	if strings.TrimSpace(code) == "" {
+		return fmt.Errorf("source code must not be empty")
+	}
+	if len(code) > maxMCPSourceBytes {
+		return fmt.Errorf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)
+	}
+	if strings.IndexByte(code, 0) >= 0 {
+		return fmt.Errorf("source code must not contain NUL bytes")
+	}
+	return nil
+}
+
+func validateMCPArgs(args []string) error {
+	if len(args) > maxMCPArgsCount {
+		return fmt.Errorf("args count exceeds max (%d)", maxMCPArgsCount)
+	}
+	total := 0
+	for i, a := range args {
+		if strings.IndexByte(a, 0) >= 0 {
+			return fmt.Errorf("args[%d] must not contain NUL bytes", i)
+		}
+		total += len(a)
+		if total > maxMCPTotalArgsBytes {
+			return fmt.Errorf("total args size exceeds max (%d bytes)", maxMCPTotalArgsBytes)
+		}
+	}
+	return nil
+}
 
 type mcpRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -36,20 +67,82 @@ type mcpError struct {
 	Message string `json:"message"`
 }
 
+func buildMCPClientConfigJSON(aioncPath string, forwardedArgs []string) []byte {
+	mcpArgs := append([]string{"mcp-sandbox"}, forwardedArgs...)
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"aion-sandbox": map[string]any{
+				"command": aioncPath,
+				"args":    mcpArgs,
+			},
+		},
+	}
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	return b
+}
+
 func runMCPSandboxCLI(args []string) int {
 	policy := defaultSandboxPolicy()
+	printConfig := false
+	var forwarded []string
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--print-config" {
+			printConfig = true
+			continue
+		}
+		if args[i] == "-h" || args[i] == "--help" {
+			fmt.Println("usage: aionc mcp-sandbox [--allow-caps=io,dir-ro] [--dir <path>] [--dir-ro <path>] [--allow-net host:port] [--max-mem-mb 64] [--timeout-ms 5000] [--dev] [--require-proven] [--print-config]")
+			return 0
+		}
 		extra, handled, err := policy.parsePolicyFlag(args, i)
 		if handled {
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 2
 			}
+			for j := i; j <= i+extra && j < len(args); j++ {
+				forwarded = append(forwarded, args[j])
+			}
 			i += extra
 			continue
 		}
 		fmt.Fprintf(os.Stderr, "unknown mcp-sandbox flag %q\n", args[i])
 		return 2
+	}
+	if err := policy.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if printConfig {
+		exe, err := os.Executable()
+		if err != nil || exe == "" {
+			exe = "aionc"
+		}
+		if realExe, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = realExe
+		}
+		// Resolve relative --dir / --dir-ro / --dir-rw paths in printed config so Claude Code / Cursor can launch from any cwd.
+		for i := 0; i < len(forwarded); i++ {
+			switch forwarded[i] {
+			case "--dir", "--dir-ro", "--dir-rw":
+				if i+1 < len(forwarded) {
+					if abs, err := filepath.Abs(forwarded[i+1]); err == nil {
+						forwarded[i+1] = abs
+					}
+					i++
+				}
+			default:
+				for _, pref := range []string{"--dir=", "--dir-ro=", "--dir-rw="} {
+					if strings.HasPrefix(forwarded[i], pref) {
+						if abs, err := filepath.Abs(strings.TrimPrefix(forwarded[i], pref)); err == nil {
+							forwarded[i] = pref + abs
+						}
+					}
+				}
+			}
+		}
+		fmt.Println(string(buildMCPClientConfigJSON(exe, forwarded)))
+		return 0
 	}
 	return serveMCPSandbox(os.Stdin, os.Stdout, policy)
 }
@@ -237,6 +330,14 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 							"required": []string{"code"},
 						},
 					},
+					{
+						"name":        "aion_sandbox_policy",
+						"description": "Inspect the active host-configured capability allowlist, directory confinement, memory/timeout caps, and compile mode for this sandbox session (read-only; cannot escalate privileges).",
+						"inputSchema": map[string]any{
+							"type":       "object",
+							"properties": map[string]any{},
+						},
+					},
 				},
 			},
 		}
@@ -249,6 +350,21 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid params: " + err.Error()}}
 		}
 		switch params.Name {
+		case "aion_sandbox_policy":
+			b, _ := json.MarshalIndent(map[string]any{
+				"ok":     true,
+				"policy": policy.summaryMap(),
+			}, "", "  ")
+			return &mcpResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: map[string]any{
+					"content": []map[string]any{
+						{"type": "text", "text": string(b)},
+					},
+					"isError": false,
+				},
+			}
 		case "aion_sandbox_run":
 			var a struct {
 				Code          string   `json:"code"`
@@ -258,13 +374,13 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := json.Unmarshal(params.Arguments, &a); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
 			}
-			if len(a.Code) > maxMCPSourceBytes {
-				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			if err := validateMCPCode(a.Code); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
-			if len(a.Args) > maxMCPArgsCount {
-				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("args count exceeds max (%d)", maxMCPArgsCount)}}
+			if err := validateMCPArgs(a.Args); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
-			pCopy := *policy
+			pCopy := policy.clone()
 			if a.RequireProven {
 				pCopy.RequireProven = true
 			}
@@ -274,7 +390,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			}
 			aoPath := filepath.Join(td, "agent.ao")
 			_ = os.WriteFile(aoPath, []byte(a.Code), 0o644)
-			res := executeSandboxed(aoPath, &pCopy, a.Args, nil)
+			res := executeSandboxed(aoPath, pCopy, a.Args, nil)
 			_ = os.RemoveAll(td)
 			b, _ := json.MarshalIndent(res, "", "  ")
 			return &mcpResponse{
@@ -294,10 +410,10 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := json.Unmarshal(params.Arguments, &a); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
 			}
-			if len(a.Code) > maxMCPSourceBytes {
-				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			if err := validateMCPCode(a.Code); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
-			res := runMCPCheckProof(a.Code, policy)
+			res := runMCPCheckProof(a.Code, policy.clone())
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -321,8 +437,8 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := json.Unmarshal(params.Arguments, &a); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
 			}
-			if len(a.Code) > maxMCPSourceBytes {
-				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			if err := validateMCPCode(a.Code); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
 			backend := strings.TrimSpace(a.Backend)
 			if backend == "" {
@@ -340,7 +456,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 					return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "mutate_limit exceeds max (30)"}}
 				}
 			}
-			res := runMCPViperVerify(a.Code, a.Fn, backend, a.Mutate, mutLimit, policy)
+			res := runMCPViperVerify(a.Code, a.Fn, backend, a.Mutate, mutLimit, policy.clone())
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -363,8 +479,8 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 			if err := json.Unmarshal(params.Arguments, &a); err != nil {
 				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "invalid arguments: " + err.Error()}}
 			}
-			if len(a.Code) > maxMCPSourceBytes {
-				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: fmt.Sprintf("source code exceeds max size (%d bytes)", maxMCPSourceBytes)}}
+			if err := validateMCPCode(a.Code); err != nil {
+				return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: err.Error()}}
 			}
 			mutLimit := a.MutateLimit
 			if a.MutateSuggest {
@@ -375,7 +491,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 					return &mcpResponse{JSONRPC: "2.0", ID: req.ID, Error: &mcpError{Code: -32602, Message: "mutate_limit exceeds max (30)"}}
 				}
 			}
-			res := runMCPViperAssist(a.Code, a.Fn, a.MutateSuggest, mutLimit, policy)
+			res := runMCPViperAssist(a.Code, a.Fn, a.MutateSuggest, mutLimit, policy.clone())
 			b, _ := json.MarshalIndent(res, "", "  ")
 			okVal, _ := res["ok"].(bool)
 			return &mcpResponse{
@@ -544,6 +660,13 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 }
 
 func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit int, policy *SandboxPolicy) map[string]any {
+	td, err := os.MkdirTemp("", "aion_mcp_assist_*")
+	if err != nil {
+		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+	defer os.RemoveAll(td)
+	aoPath := filepath.Join(td, "agent.ao")
+
 	prevStrict := strictCapsFlag
 	prevPolicy := activeSandboxPolicy
 	strictCapsFlag = true
@@ -552,6 +675,26 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 		strictCapsFlag = prevStrict
 		activeSandboxPolicy = prevPolicy
 	}()
+
+	// Pre-parse and reject non-std/* imports under sandbox confinement before running synthesis.
+	if pf, pd := parseFile(aoPath, code); pd != nil {
+		return map[string]any{"ok": false, "stage": "parse", "diagnostic": pd}
+	} else {
+		for _, imp := range pf.Imports {
+			if !strings.HasPrefix(imp.Path, "std/") {
+				return map[string]any{
+					"ok":    false,
+					"stage": "check",
+					"diagnostic": &Diagnostic{
+						ErrorCode: "E108_SANDBOX_CAP_DENIED",
+						File:      aoPath,
+						Span:      imp.Span,
+						Message:   fmt.Sprintf("sandbox policy denies non-stdlib import %q", imp.Path),
+					},
+				}
+			}
+		}
+	}
 
 	opts := ProveAssistOptions{
 		Backend:       "silicon",
@@ -566,7 +709,7 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 			}
 		}
 	}
-	res, err := runProveAssistSource("agent.ao", code, opts)
+	res, err := runProveAssistSource(aoPath, code, opts)
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "prove-assist", "error": err.Error()}
 	}

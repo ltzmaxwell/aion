@@ -1,0 +1,91 @@
+# Aion Security & Sandbox Threat Model (Pre-Audit)
+
+> **Audit Status:** This threat model documents the exact defense-in-depth boundaries implemented in `aionc` (`v0.8.0-dev`). Aion's sandbox (`aionc sandbox` / `aionc mcp-sandbox`), certificate supply chain (`aion.lock`, `.cert.json`), and experimental crypto/TLS packages (`std/crypto`, `std/tls`) have **not yet undergone an external third-party security audit**. For hostile multi-tenant workloads, pair `aionc sandbox` with a VM or container outer perimeter.
+
+---
+
+## 1. Security Objectives & Assets Protected
+
+When an AI coding agent or untrusted script runs under `aionc sandbox` or `aionc mcp-sandbox`, Aion aims to protect four host assets:
+
+1. **Host filesystem confidentiality & integrity** — preventing reads outside an explicit `--dir` / `--dir-ro` root and preventing writes/renames/deletes under `--dir-ro`.
+2. **Network isolation** — blocking ambient outbound sockets, Unix domain sockets, and listening sockets unless explicitly allowlisted (`--allow-caps=net --allow-net=host:port`).
+3. **Host process, environment & FFI boundaries** — preventing `extern "C"` FFI escapes, subprocess execution (`os.exec()`), ambient environment secret reads (`os.env()`), and orphan background process leaks.
+4. **Host availability (CPU / RAM / stdout DoS)** — bounding memory growth via Perceus allocation tracking + POSIX `setrlimit`, capping stdout/stderr, and killing runaway process groups on wall-clock timeout.
+
+---
+
+## 2. Three-Layer Defense-in-Depth Architecture
+
+### Layer 1 — Compile-Time Policy & Pure-Builtin Allowlist (`src/sandbox.go`, `src/checker.go`, `src/mcp_sandbox.go`)
+
+Before a C file is even emitted or compiled (`0 ms` rejection):
+- **Non-forgeable capability tickets (`--strict-caps` forced on):** every side effect requires an explicit capability value rooted in `func main(os OS)` and checked against `SandboxPolicy.checkCapMethod`.
+- **Fail-closed capability defaults:** `defaultSandboxPolicy()` grants `IO` only (NO `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `GPU`, `Env`, `Exec`, `trap_shutdown`).
+- **Flag-order safety:** `--dir-ro <path>` sets `ForceDirRO = true`, keeping the directory read-only even if `--allow-caps=io,dir` appears later on the command line.
+- **No FFI or arbitrary local imports:** `extern "C"` declarations and non-`std/*` package imports (`import "../..."` or locked Git deps) are rejected statically with `E107`/`E108_SANDBOX_CAP_DENIED`.
+- **MCP JSON-RPC input hardening (`src/mcp_sandbox.go`):**
+  - Bounded request lines (`2 MiB`), bounded source payloads (`1 MiB`), bounded arg count (`128`) and total arg bytes (`64 KiB`), and NUL-byte rejection (`-32602`) on both `code` and `args`.
+  - Ephemeral temp directories per tool call (cleaned immediately) and read-only policy introspection (`aion_sandbox_policy`) — the MCP client can never escalate host-configured capabilities.
+
+### Layer 2 — Hardened C11 Runtime Handles (`src/runtime_sys.go`, `src/codegen_c.go`)
+
+Even if a program is granted `Dir` or `Net`:
+- **Pinned `Dir` handle (`root_fd` + `openat(O_NOFOLLOW)`):** `os.dir(...)` resolves relative to the sandbox root, rejects `..` traversal components, and uses kernel `O_NOFOLLOW` so symlinks pointing outside `--dir` (e.g. `evil_link -> /etc/hosts`) trap at runtime.
+- **Generational fd tables:** `Dir`/`Net` descriptors are never exposed as raw forgeable integers to user code.
+- **Deterministic Perceus memory cap (`AION_MAX_MEM_BYTES`):** every heap allocation updates Perceus live-byte accounting and exits deterministically with `exit_code = 98` upon hitting `--max-mem-mb`.
+- **Wall-clock supervision & output caps:** stdout/stderr are capped (`--max-output`, default `64 KiB`), and expired runs receive process-group `SIGKILL` (`exit_code = 124`, `timed_out = true`).
+
+### Layer 3 — OS Kernel Confinement (`src/sandbox_os_unix.go`, `src/sandbox_os_c.go`)
+
+Defense-in-depth inside the OS kernel so even a hypothetical compiler/codegen bug cannot access host resources:
+
+| Platform | Kernel Mechanism | Enforced Restrictions |
+| :--- | :--- | :--- |
+| **Linux (`x86_64` / `arm64`)** | `PR_SET_NO_NEW_PRIVS` + **Landlock LSM** + **`seccomp-bpf`** + `setrlimit` + process-group kill | Restricts filesystem access to runtime libs + `/dev/{null,zero,urandom}` + explicit `--dir` (RO or RW); blocks disallowed syscalls (`socket`, `execve`, `fork`/`clone` when not permitted) via `SECCOMP_RET_KILL_PROCESS` / `EPERM`; sets `RLIMIT_CORE=0`, `RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`, `RLIMIT_AS`. |
+| **macOS (`arm64` / `x86_64`)** | **Seatbelt** (`sandbox-exec` default-deny `.sb`, minimal `dyld-support.sb` only — never `system.sb`/`bsd.sb`) + `setrlimit` + process-group kill | `(deny default)` denies all network, exec, fork, and filesystem access outside minimal dyld libs, the compiled binary, and the canonicalized `--dir` root (RO or RW). |
+| **Windows** | Tier-2 build hygiene (`windows-build`) | **No OS kernel sandbox confinement yet.** Do not use `aionc sandbox` as a security boundary on Windows. |
+
+> **Container caveat on Linux:** Inside some older kernels or restricted containers where `landlock_create_ruleset` is unavailable (`ENOSYS`/`EOPNOTSUPP`), Landlock degrades gracefully while `PR_SET_NO_NEW_PRIVS`, `seccomp-bpf`, `setrlimit`, and Layers 1–2 remain active.
+
+---
+
+## 3. Verification, Certificate & Supply-Chain Threat Model
+
+| Surface | Guarantee Enforced | Failure Mode |
+| :--- | :--- | :--- |
+| **Proof-Guided Elision (`--proof-opt`)** | Checks are elided **only** from fresh in-memory AST proofs (never trusted from loaded `.cert.json` files — H2 forged-cert defense). Verified across 1,000,000+ differential programs with `0` mismatches. | Fail-closed: unproven checks remain runtime-checked. |
+| **Content-Addressed Certs (`.cert.json`)** | `aionc verify-cert` recomputes source SHA-256 and `cert_hash`; optional Ed25519 signing (`--sign-cert` / `--pubkey` / `--offline`) binds provenance cryptographically. | Fail-closed: `E304_CERT_INVALID` / `E306_CERT_SIGNATURE_INVALID`. |
+| **Git Dependency Lockfile (`aion.lock` v1)** | Pins 40-char Git commit SHA, sorted non-symlink `tree_hash`, and per-package `source_hash` + `cert_hash`; rejects Git flag injection (`-`/`--` refs) and symlinks inside cached modules. | Fail-closed: `E309_LOCK_MISMATCH`. |
+| **Viper Solver Isolation (`src/viper_sandbox_unix.go`)** | Native zero-Docker `ViperServer` JVM + Z3 runs under clean sanitized environment, scratch-only writes, no external network (Seatbelt on macOS), and process-group teardown. | Bounded `-Xmx2g` + `memory_max_size=2000`. |
+
+---
+
+## 4. Explicitly Out of Scope (Honest Limits)
+
+Aion's sandbox does **NOT** claim to defend against:
+
+1. **Microarchitectural / CPU side channels** (Spectre, Meltdown, cache timing across sibling hardware threads).
+2. **Host OS kernel vulnerabilities** (Seatbelt / Landlock / `seccomp-bpf` kernel 0-days).
+3. **Host C11 compiler toolchain bugs** (malicious `.ao` triggering a bug in `clang`/`gcc` during the host compilation step — compilation happens outside the target binary's Seatbelt/seccomp sandbox, though guarded by a build timeout and bounded source size).
+4. **Unaudited cryptography & TLS:** `std/crypto` and `std/tls` are explicitly **Experimental** and not constant-time / side-channel audited.
+5. **Windows sandboxing:** Windows is currently Tier-2 compiler hygiene only; OS kernel sandboxing requires Linux or macOS.
+
+---
+
+## 5. Reproducible Red-Team Verification
+
+Run the automated red-team suites directly on your own machine:
+
+```bash
+# 1. Interactive 60-second MCP JSON-RPC + OS sandbox showcase
+make build && make showcase-sandbox
+
+# 2. Full Go red-team suites (compile-time, O_NOFOLLOW, memory cap, timeout, OS kernel confinement, MCP JSON-RPC)
+go test -C src -race -count=1 -v -run 'TestMCPSandbox|TestSandbox' .
+
+# 3. Certificate tamper & supply-chain lockfile tests
+go test -C src -count=1 -v -run 'TestCert|TestModLock' .
+```
+
+Found a sandbox escape, proof-opt divergence, or certificate bypass? Please open a minimal `.ao` reproducer on [GitHub Issues](https://github.com/ltzmaxwell/aion/issues).
