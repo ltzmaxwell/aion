@@ -140,7 +140,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		pkg.Interfaces = append(pkg.Interfaces, f.Interfaces...)
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
-	uniqueLocalNames(pkg)
+	lowerPackage(pkg)
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -181,18 +181,14 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if d != nil {
 			return nil, d, nil
 		}
-		uniqueLocalNames(f)
+		lowerPackage(f)
 		h := sha256.Sum256(raw)
 		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
 	}
 	if len(u.File.Imports) == 0 {
-		if cd := resolveConsts(u.File); cd != nil {
-			return nil, cd, nil
+		if d := lowerUnit(u.File); d != nil {
+			return nil, d, nil
 		}
-		if md := monomorphizeFile(u.File); md != nil {
-			return nil, md, nil
-		}
-		orderEffects(u.File)
 		return u, nil, nil
 	}
 	certs, err := loadCerts(depCerts)
@@ -311,83 +307,8 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 					fmt.Sprintf("certificate of %q pins stale or mismatched dependency %q", imp.Name, subImp.Name))
 			}
 		}
-		origConsts := dep.Consts
-		var withSubConsts []*ConstDecl
-		for _, cd := range u.File.Consts {
-			if strings.Contains(cd.Name, ".") {
-				withSubConsts = append(withSubConsts, cd)
-			}
-		}
-		dep.Consts = append(withSubConsts, origConsts...)
-		if cd := resolveConsts(dep); cd != nil {
-			return cd
-		}
-		dep.Consts = origConsts
-		qualify(dep, imp.Name)
-		seenC := map[string]bool{}
-		for _, cd := range u.File.Consts {
-			seenC[cd.Name] = true
-		}
-		for _, cd := range dep.Consts {
-			qname := imp.Name + "." + cd.Name
-			if !seenC[qname] {
-				seenC[qname] = true
-				u.File.Consts = append(u.File.Consts, &ConstDecl{
-					Name:     qname,
-					Type:     cd.Type,
-					Init:     cd.Init,
-					Iota:     cd.Iota,
-					Span:     cd.Span,
-					Pkg:      cd.Pkg,
-					Imported: true,
-				})
-			}
-		}
-		if td := typeNameClash(u.File, dep, imp); td != nil {
-			return td
-		}
-		seenS := map[string]bool{}
-		for _, sd := range u.File.Structs {
-			seenS[sd.Name] = true
-		}
-		for _, sd := range dep.Structs {
-			sd.Imported = true
-			if !seenS[sd.Name] {
-				seenS[sd.Name] = true
-				u.File.Structs = append(u.File.Structs, sd)
-			}
-		}
-		seenE := map[string]bool{}
-		for _, ed := range u.File.Enums {
-			seenE[ed.Name] = true
-		}
-		for _, ed := range dep.Enums {
-			ed.Imported = true
-			if !seenE[ed.Name] {
-				seenE[ed.Name] = true
-				u.File.Enums = append(u.File.Enums, ed)
-			}
-		}
-		seenI := map[string]bool{}
-		for _, id := range u.File.Interfaces {
-			seenI[id.Name] = true
-		}
-		for _, id := range dep.Interfaces {
-			id.Imported = true
-			if !seenI[id.Name] {
-				seenI[id.Name] = true
-				u.File.Interfaces = append(u.File.Interfaces, id)
-			}
-		}
-		seenF := map[string]bool{}
-		for _, fn := range u.File.Funcs {
-			seenF[fn.Name] = true
-		}
-		for _, fn := range dep.Funcs {
-			if !seenF[fn.Name] {
-				seenF[fn.Name] = true
-				u.File.Funcs = append(u.File.Funcs, fn)
-			}
+		if d := mergePackage(u.File, dep, imp); d != nil {
+			return d
 		}
 		if direct && !directAdded[imp.Name] {
 			directAdded[imp.Name] = true
@@ -400,13 +321,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 			return nil, d, nil
 		}
 	}
-	if cd := resolveConsts(u.File); cd != nil {
-		return nil, cd, nil
+	if d := lowerUnit(u.File); d != nil {
+		return nil, d, nil
 	}
-	if md := monomorphizeFile(u.File); md != nil {
-		return nil, md, nil
-	}
-	orderEffects(u.File)
 	return u, nil, nil
 }
 
