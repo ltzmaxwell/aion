@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -2503,12 +2504,35 @@ func formatConstSig(cd *ConstDecl) string {
 	return fmt.Sprintf("const %s%s%s", cd.Name, ty, val)
 }
 
+// opLevel orders the binary operators as the parser does: a higher level binds tighter.
+func opLevel(op string) int {
+	for i, ops := range []string{"==>", "||", "&&", "== != < <= > >=", "|", "^", "&", "<< >>", "+ -", "* / %"} {
+		if slices.Contains(strings.Fields(ops), op) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// formatExprShort writes e on one line, with the parentheses needed to read it back as e.
 func formatExprShort(e Expr) string {
 	if e == nil {
 		return ""
 	}
+	in := func(x Expr, level int) string { // an operand that must bind at least as tightly as level
+		s := formatExprShort(x)
+		_, quant := x.(*QuantExpr)
+		if b, ok := x.(*BinaryExpr); ok && opLevel(b.Op) < level || quant {
+			return "(" + s + ")"
+		}
+		return s
+	}
+	const tight = 11
 	switch x := e.(type) {
 	case *IntLitExpr:
+		if x.Unsigned {
+			return fmt.Sprintf("%d", x.UVal)
+		}
 		return fmt.Sprintf("%d", x.Val)
 	case *FloatLitExpr:
 		return x.Text
@@ -2521,11 +2545,18 @@ func formatExprShort(e Expr) string {
 	case *IdentExpr:
 		return x.Name
 	case *UnaryExpr:
-		return x.Op + formatExprShort(x.X)
+		if s := in(x.X, tight); x.Op != "-" || !strings.HasPrefix(s, "-") {
+			return x.Op + s
+		}
+		return "-(" + formatExprShort(x.X) + ")"
 	case *BinaryExpr:
-		return fmt.Sprintf("%s %s %s", formatExprShort(x.Left), x.Op, formatExprShort(x.Right))
+		l, r := opLevel(x.Op), opLevel(x.Op)+1
+		if x.Op == "==>" { // groups to the right
+			l, r = r, l
+		}
+		return fmt.Sprintf("%s %s %s", in(x.Left, l), x.Op, in(x.Right, r))
 	case *FieldExpr:
-		return formatExprShort(x.X) + "." + x.Field
+		return in(x.X, tight) + "." + x.Field
 	case *CallExpr:
 		var args []string
 		for _, a := range x.Args {
@@ -2535,9 +2566,29 @@ func formatExprShort(e Expr) string {
 	case *IndexExpr:
 		base := x.Base
 		if x.BaseExpr != nil {
-			base = formatExprShort(x.BaseExpr)
+			base = in(x.BaseExpr, tight)
 		}
-		return fmt.Sprintf("%s[%s]", base, formatExprShort(x.Index))
+		at := []string{formatExprShort(x.Index)}
+		for _, i := range x.Rest {
+			at = append(at, formatExprShort(i))
+		}
+		return fmt.Sprintf("%s[%s]", base, strings.Join(at, ", "))
+	case *SliceExpr:
+		return fmt.Sprintf("%s[%s:%s]", x.Base, formatExprShort(x.Lo), formatExprShort(x.Hi))
+	case *QuantExpr:
+		s := x.Kind + " " + x.KeyVar
+		if x.ValVar != "" {
+			s += ", " + x.ValVar
+		}
+		if x.Collection != nil {
+			s += " in " + formatExprShort(x.Collection)
+		} else if x.VarType != nil {
+			s += ": " + formatTypeRef(*x.VarType)
+		}
+		if x.Where != nil {
+			s += " where " + formatExprShort(x.Where)
+		}
+		return s + ": " + formatExprShort(x.Body)
 	default:
 		return "..."
 	}
