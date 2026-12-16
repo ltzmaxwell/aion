@@ -38,7 +38,7 @@ func TestR3Stdlib_ImportAllPackages(t *testing.T) {
 	sort.Strings(lines)
 	src := "package main\n" + strings.Join(lines, "") +
 		"func main(os OS) i64 {\n    io := os.io()\n    _ = io.println(\"imported\")\n    return 0\n}\n"
-	out, err := runAioncProg(t, buildTestAionc(t), nil, src)
+	out, err := runAioncProg(t, toolsAionc(t), nil, src)
 	if err != nil || !strings.Contains(out, "imported") {
 		t.Fatalf("a program that imports every standard package failed: %v\n%s", err, out)
 	}

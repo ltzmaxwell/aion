@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -80,15 +79,8 @@ func scale_safe(x i64) i64
 	commitV2 := runGitCmd(t, libRepo, "rev-parse", "HEAD")
 	runGitCmd(t, libRepo, "tag", "v0.2.0")
 
-	// 2. Build aionc binary so we exercise the real CLI end-to-end.
-	bin := filepath.Join(tmp, "aionc_test_bin")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	buildCmd := exec.Command("go", "build", "-o", bin, ".")
-	if bout, berr := buildCmd.CombinedOutput(); berr != nil {
-		t.Fatalf("go build aionc: %v\n%s", berr, string(bout))
-	}
+	// 2. Use a real aionc binary so we exercise the real CLI end-to-end.
+	bin := toolsAionc(t)
 	runCLI := func(dir string, args ...string) (string, error) {
 		c := exec.Command(bin, args...)
 		c.Dir = dir

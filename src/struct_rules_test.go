@@ -417,20 +417,20 @@ func TestStructRulesRun(t *testing.T) {
 }
 
 func TestStructRulesUnderSanitizer(t *testing.T) {
-	wrapper := makeSanitizerCCWrapper(t)
-	for _, tc := range ruleCases {
-		tc := tc
+	useSanitizerCC(t) // set once for all cases: they run side by side
+	sideBySide(len(ruleCases), func(i int) {
+		tc := ruleCases[i]
 		p := filepath.Join(t.TempDir(), "m.ao")
 		if err := os.WriteFile(p, []byte(ruleHead+tc.body+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if d := checkAndProve(t, p); d != nil {
-			continue
+			return
 		}
-		if out, _ := runAionUnderSanitizer(t, wrapper, p); hasSanitizerViolation(out) {
+		if out, _ := runSanitizedHere(t, p); hasSanitizerViolation(out) {
 			t.Errorf("%s: %s", tc.name, out)
 		}
-	}
+	})
 }
 
 func checkAndProve(t *testing.T, path string) *Diagnostic {
@@ -447,6 +447,7 @@ func checkAndProve(t *testing.T, path string) *Diagnostic {
 }
 
 func TestStructRulesExternC(t *testing.T) {
+	t.Parallel()
 	const c = `#include <stdint.h>
 typedef struct { int64_t v_x; } S;
 S mk_a(int64_t v) { return (S){v}; }

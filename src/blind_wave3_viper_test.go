@@ -17,7 +17,7 @@ func verifyViperMustFail(t *testing.T, name, src string) {
 	if cdiag := checkFile(f); cdiag != nil {
 		t.Fatalf("%s: check error: %s", name, cdiag.Message)
 	}
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		// Still verify the emitted Viper IVL contains the soundness guard even without live Silicon.
 		em, err := emitViperWithSourceMap(f, ViperEmitOptions{CheckOverflow: true, ForVerify: true})
 		if err != nil {
@@ -97,8 +97,8 @@ func main() i64 {
 	}
 
 	// End-to-end live Silicon --viper --viper-opt runtime trap verification when native Silicon is available.
-	if hasLiveNativeSilicon() {
-		bin := buildTestAionc(t)
+	if hasLiveNativeSilicon(t) {
+		bin := toolsAionc(t)
 		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, structInvSrc); err == nil || !strings.Contains(out, "E311_VIPER_FAILED") {
 			t.Fatalf("main breaks the promise, so Viper must refuse it, got err=%v out=%q", err, out)
 		}
@@ -395,6 +395,7 @@ func main() i64 {
 }
 
 func TestBlindW3_Lean4AndSMT2Soundness(t *testing.T) {
+	t.Parallel()
 	// 1. SMT-LIB2 fallthrough after `if` must NOT be discarded!
 	smtSrc := `package main
 type Box struct { x i64 }

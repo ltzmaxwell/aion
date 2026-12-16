@@ -89,9 +89,7 @@ func recv_positive_job(ch Chan[i64] invariant (msg) msg > 0) i64
 	if !strings.Contains(vpr, "mutex_inv") || !strings.Contains(vpr, "resource_inv") || !strings.Contains(vpr, "mutex_init_inv") {
 		t.Fatalf("expected resource invariant assertions in emitted .vpr:\n%s", vpr)
 	}
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable; verified Viper emission and fmt only")
-	}
+	needLiveSilicon(t)
 	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 		t.Fatalf("expected concurrency invariants to verify cleanly in Silicon, diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
 	}
@@ -346,8 +344,7 @@ func main(os OS) i64 {
 	if err := os.WriteFile(aoPath, []byte(okSecretSrc), 0644); err != nil {
 		t.Fatalf("write aoPath: %v", err)
 	}
-	binPath := filepath.Join("..", "bin", "aionc")
-	cmd := exec.Command(binPath, "run", aoPath)
+	cmd := exec.Command(toolsAionc(t), "run", aoPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("aionc run secret_ok.ao failed: %v\n%s", err, string(out))

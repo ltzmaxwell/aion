@@ -336,12 +336,7 @@ func TestBlindW1_SandboxMemoryCapTracksChanAndRegion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sandbox memory tracking test targets unix")
 	}
-	bin := filepath.Join(t.TempDir(), "aionc")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = "."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build aionc failed: %v\n%s", err, out)
-	}
+	bin := toolsAionc(t)
 
 	dir := t.TempDir()
 	chanSrc := `package main

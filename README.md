@@ -116,6 +116,9 @@ bash case-studies/custody-vault/verify.sh
 # Whole-package Tier-2 Silicon verification across 34 core stdlib packages (578 fns, ZERO --viper-fn filtering, incl. std/avl):
 bash scripts/verify_stdlib_viper.sh
 
+# Quick Go tests while you work (no real Viper runs, fewer random programs); run `make test-go` before a pull request
+make test-quick
+
 # Full Core Verification Gate (zero experimental/ML/Docker dependencies)
 make core-verify
 
