@@ -19,7 +19,7 @@ func depth_within_limit(d i64) bool
 }
 
 func append_range(mut out []u8, s str, lo i64, hi i64)
-    requires lo >= 0
+    requires lo >= 0 && hi <= len(s)
 {
     var i i64 = lo
     for i < hi
@@ -107,7 +107,7 @@ func is_truthy(vars Map[str, str], key str) bool {
 // find_braces returns the first index >= from holding `n` consecutive bytes `b`, or -1.
 func find_braces(s str, b i64, n i64, from i64) i64
     requires from >= 0
-    ensures result == -1 || result >= from
+    ensures result == -1 || (result >= from && result < len(s))
 {
     var run i64 = 0
     var i i64 = from
@@ -161,7 +161,7 @@ func render(tmpl str, vars Map[str, str], escape_html bool) (str, Error) {
         return "", errors.overflow("template too large")
     }
     for pos < n
-        invariant pos >= 0
+        invariant pos >= 0 && len(stack) <= 32
     {
         show := section_visible(stack)
         open := find_braces(tmpl, 123, 2, pos)
