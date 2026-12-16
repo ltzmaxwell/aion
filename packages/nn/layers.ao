@@ -146,8 +146,8 @@ func new_causal_self_attn(
 	rng i64,
 ) (CausalSelfAttention, i64)
 	requires dim > 0 && n_heads > 0 && n_kv_heads > 0 && head_dim > 0 && n_heads >= n_kv_heads
-	requires n_heads % n_kv_heads == 0
 {
+	nn_check_heads("new_causal_self_attn", n_heads, n_kv_heads)
 	q_dim := nn_numel(n_heads, head_dim)
 	kv_dim := nn_numel(n_kv_heads, head_dim)
 	wq, r1 := new_linear(mut ps, prefix + ".q_proj", dim, q_dim, 0, base_std, rng)
@@ -215,8 +215,8 @@ func new_transformer_block(
 	rng i64,
 ) (TransformerBlock, i64)
 	requires layer_idx >= 0 && dim > 0 && inter_dim > 0 && n_heads > 0 && n_kv_heads > 0 && head_dim > 0 && n_heads >= n_kv_heads
-	requires n_heads % n_kv_heads == 0
 {
+	nn_check_heads("new_transformer_block", n_heads, n_kv_heads)
 	pfx := "model.layers." + i64_to_str(layer_idx)
 	n1 := new_rms_norm(mut ps, pfx + ".input_layernorm", dim, rms_eps)
 	attn, r1 := new_causal_self_attn(mut ps, pfx + ".self_attn", dim, n_heads, n_kv_heads, head_dim, rope_theta, base_std, resid_std, rng)

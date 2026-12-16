@@ -165,6 +165,14 @@ func nn_same_shape(op str, a str, a_rows i64, a_cols i64, b str, b_rows i64, b_c
 	}
 }
 
+// Stops the program unless every key/value head serves the same number of query heads. A run-time
+// check, because callers read the counts from a model's configuration file.
+func nn_check_heads(op str, n_heads i64, n_kv_heads i64) {
+	if n_kv_heads <= 0 || n_heads % n_kv_heads != 0 {
+		assert(false, op + ": n_heads " + i64_to_str(n_heads) + " is not a multiple of n_kv_heads " + i64_to_str(n_kv_heads))
+	}
+}
+
 // Stops the program unless `data` holds exactly rows * cols values.
 func nn_check_data(op str, name str, rows i64, cols i64, n i64) {
 	if rows < 0 || cols < 0 || n != rows * cols {
@@ -691,8 +699,8 @@ func causal_attn(
 	head_dim i64,
 ) i64
 	requires batch > 0 && seq_len > 0 && n_heads > 0 && n_kv_heads > 0 && head_dim > 0 && n_heads >= n_kv_heads
-	requires n_heads % n_kv_heads == 0
 {
+	nn_check_heads("causal_attn", n_heads, n_kv_heads)
 	q := tape.nodes[q_id]
 	k := tape.nodes[k_id]
 	v := tape.nodes[v_id]
