@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +21,178 @@ import (
 var (
 	testJobsFlag    int
 	testReleaseFlag bool
+	// testTimeout limits each test; program start and exit get a minute more. 0 means no limit.
+	testTimeout = defaultTestTimeout
 )
+
+const defaultTestTimeout = 5 * time.Minute
+
+// testReportC is linked into every test program. Each test writes "B <n>" when it starts and
+// "E <n>" when it and its threads are done, so the runner never has to trust the exit code.
+const testReportC = `#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int report_fd = -1;
+static pid_t report_pid = 0, runner_pid = 0;
+static pthread_mutex_t report_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t report_cv = PTHREAD_COND_INITIALIZER;
+static int64_t live_threads = 0;
+
+typedef struct { void* (*fn)(void*); void* arg; } ThreadStart;
+typedef int (*CreateFn)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+
+static void* thread_main(void* raw) {
+    ThreadStart s = *(ThreadStart*)raw;
+    free(raw);
+    void* r = s.fn(s.arg);
+    pthread_mutex_lock(&report_mu);
+    live_threads--;
+    pthread_cond_broadcast(&report_cv);
+    pthread_mutex_unlock(&report_mu);
+    return r;
+}
+
+static int real_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
+    CreateFn real = NULL;
+    *(void**)&real = dlsym(RTLD_NEXT, "pthread_create");
+    if (!real) { fputs("aionc test: pthread_create not found\n", stderr); _exit(70); }
+    return real(t, a, fn, arg);
+}
+
+// Stands in for the library call, so that the threads of a test can be counted.
+int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
+    ThreadStart* s = (ThreadStart*)malloc(sizeof *s);
+    if (!s) return 12;
+    s->fn = fn;
+    s->arg = arg;
+    pthread_mutex_lock(&report_mu);
+    live_threads++;
+    pthread_mutex_unlock(&report_mu);
+    int rc = real_create(t, a, thread_main, s);
+    if (rc != 0) {
+        free(s);
+        pthread_mutex_lock(&report_mu);
+        live_threads--;
+        pthread_mutex_unlock(&report_mu);
+    }
+    return rc;
+}
+
+static void* watch_runner(void* unused) {
+    (void)unused;
+    for (;;) {
+        if (getppid() != runner_pid) { kill(-getpgrp(), SIGKILL); _exit(70); }
+        usleep(200000);
+    }
+    return NULL;
+}
+
+static void report(const char* kind, int64_t n, const char* text) {
+    char buf[1024];
+    size_t len = (size_t)snprintf(buf, sizeof buf - 1, "%s %lld %s", kind, (long long)n, text);
+    if (len > sizeof buf - 2) len = sizeof buf - 2;
+    for (size_t i = 0; i < len; i++) if (buf[i] == '\n' || buf[i] == '\r') buf[i] = ' ';
+    buf[len++] = '\n';
+    if (getpid() != report_pid || write(report_fd, buf, len) != (ssize_t)len) {
+        fputs("aionc test: cannot write the test report\n", stderr);
+        _exit(70);
+    }
+}
+
+// Same layout as AionStr in the program's own runtime.
+typedef struct { const char* data; int64_t len; int32_t owned; } Str;
+
+static char* copy_str(Str s) { return strndup(s.len > 0 ? s.data : "", s.len > 0 ? (size_t)s.len : 0); }
+
+typedef struct FailedCtx { char* name; char* what; struct FailedCtx* next; } FailedCtx;
+static FailedCtx* failed_ctxs = NULL;
+static _Thread_local int64_t ctx_before[64];
+static _Thread_local int ctx_depth = 0;
+
+int64_t aion_test_ctx_enter(int64_t failed) {
+    if (ctx_depth < 64) ctx_before[ctx_depth] = failed;
+    ctx_depth++;
+    return 0;
+}
+
+int64_t aion_test_ctx_leave(Str name, Str what, int64_t failed) {
+    ctx_depth--;
+    if (failed <= (ctx_depth < 64 ? ctx_before[ctx_depth] : 0)) return 0;
+    FailedCtx* f = (FailedCtx*)malloc(sizeof *f);
+    f->name = copy_str(name);
+    f->what = copy_str(what);
+    pthread_mutex_lock(&report_mu);
+    f->next = failed_ctxs;
+    failed_ctxs = f;
+    pthread_mutex_unlock(&report_mu);
+    return 0;
+}
+
+// The test asked whether this context failed, so its failures (and its subtests') are handled.
+int64_t aion_test_ctx_seen(Str s) {
+    char* name = copy_str(s);
+    size_t n = strlen(name);
+    pthread_mutex_lock(&report_mu);
+    for (FailedCtx** p = &failed_ctxs; *p;) {
+        FailedCtx* f = *p;
+        if (strncmp(f->name, name, n) == 0 && (f->name[n] == 0 || f->name[n] == '/')) {
+            *p = f->next;
+            free(f->name); free(f->what); free(f);
+        } else p = &f->next;
+    }
+    pthread_mutex_unlock(&report_mu);
+    free(name);
+    return 0;
+}
+
+int64_t aion_test_begin(int64_t n) {
+    if (report_fd < 0) {
+        const char* path = getenv("AION_TEST_REPORT");
+        const char* parent = getenv("AION_TEST_PARENT");
+        report_fd = path ? open(path, O_WRONLY | O_APPEND | O_CLOEXEC) : -1;
+        if (report_fd < 0 || !parent) { fputs("aionc test: no test report file\n", stderr); _exit(70); }
+        report_pid = getpid();
+        runner_pid = (pid_t)atoll(parent);
+        unsetenv("AION_TEST_REPORT");
+        unsetenv("AION_TEST_PARENT");
+        pthread_t w;
+        if (real_create(&w, NULL, watch_runner, NULL) == 0) pthread_detach(w);
+    }
+    report("B", n, "");
+    return 0;
+}
+
+int64_t aion_test_end(int64_t n) {
+    pthread_mutex_lock(&report_mu);
+    if (live_threads > 0) {
+        pthread_mutex_unlock(&report_mu);
+        report("T", n, "");
+        pthread_mutex_lock(&report_mu);
+    }
+    while (live_threads > 0) pthread_cond_wait(&report_cv, &report_mu);
+    FailedCtx* f = failed_ctxs;
+    failed_ctxs = NULL;
+    pthread_mutex_unlock(&report_mu);
+    while (f) {
+        FailedCtx* next = f->next;
+        report("C", n, f->what);
+        free(f->name); free(f->what); free(f);
+        f = next;
+    }
+    report("E", n, "");
+    return 0;
+}
+`
 
 var rePkgDecl = regexp.MustCompile(`(?m)^(\s*package\s+)([A-Za-z_][A-Za-z0-9_]*)`)
 var reImportLine = regexp.MustCompile(`(?m)^(\s*import\s+)"([^"]+)"`)
@@ -100,17 +275,48 @@ func discoverTestGroups(targets []string) ([][]string, error) {
 type testGroupResult struct {
 	dispDir  string
 	diag     *Diagnostic
-	errMsg   string
+	errMsg   string // text form of a failure without a diagnostic
 	stdout   string
 	stderr   string
-	hasLeak  bool
 	failed   bool
 	skipped  bool
 	numTests int
+	passed   []string
+	failures []Diagnostic // failures seen while the tests ran
 	elapsed  time.Duration
 }
 
-func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, verbose bool) testGroupResult {
+// testFn is one discovered test and where it was declared.
+type testFn struct {
+	name string
+	file string
+	span Span
+}
+
+func isTestName(name string) bool {
+	return strings.HasPrefix(name, "test_") || strings.HasPrefix(name, "Test")
+}
+
+// checkTestSignature refuses a test the runner could not call, or whose result it would drop.
+func checkTestSignature(file string, fn *FnDecl) *Diagnostic {
+	why := ""
+	switch {
+	case fn.ExternABI != "" || fn.Ghost:
+		why = "must be an ordinary function"
+	case len(fn.TypeParams) > 0:
+		why = "must not have type parameters"
+	case len(fn.Params) > 0:
+		why = "must not have parameters"
+	case len(fn.RetTypes) > 0 || (fn.RetType.Name != "" && fn.RetType.Name != "void"):
+		why = "must not return a value; use `assert(...)` to fail"
+	default:
+		return nil
+	}
+	return diagAt(file, fn.NameSpan, "E313_TEST_FAILED",
+		fmt.Sprintf("test function %q %s (rename it if it is only a helper)", fn.Name, why))
+}
+
+func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string) (res testGroupResult) {
 	origDir := filepath.Dir(testFiles[0])
 	dispDir := origDir
 	if cwd, err := os.Getwd(); err == nil {
@@ -118,10 +324,15 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			dispDir = rel
 		}
 	}
-	res := testGroupResult{dispDir: dispDir}
+	res = testGroupResult{dispDir: dispDir}
+	if testRunStopping() {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\tthe test run was interrupted\n", dispDir)
+		return res
+	}
 
 	// Parse test files to discover test functions and package mode (main vs white-box pkg).
-	var testFns []string
+	var tests []testFn
 	isWhiteBox := false
 	for _, tf := range testFiles {
 		raw, err := os.ReadFile(tf)
@@ -140,16 +351,30 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			isWhiteBox = true
 		}
 		for _, fn := range f.Funcs {
-			if fn.Recv == nil && len(fn.Params) == 0 && (strings.HasPrefix(fn.Name, "test_") || strings.HasPrefix(fn.Name, "Test")) {
-				testFns = append(testFns, fn.Name)
+			if fn.Recv != nil || !isTestName(fn.Name) {
+				continue
 			}
+			if sd := checkTestSignature(tf, fn); sd != nil {
+				res.failed = true
+				res.diag = sd
+				return res
+			}
+			tests = append(tests, testFn{fn.Name, tf, fn.NameSpan})
 		}
 	}
-	if len(testFns) == 0 {
+	if len(tests) == 0 {
 		res.skipped = true
 		return res
 	}
-	sort.Strings(testFns)
+	sort.SliceStable(tests, func(i, j int) bool { return tests[i].name < tests[j].name })
+	for i := 1; i < len(tests); i++ {
+		if tests[i].name == tests[i-1].name {
+			res.failed = true
+			res.diag = diagAt(tests[i].file, tests[i].span, "E313_TEST_FAILED",
+				fmt.Sprintf("test function %q is declared twice", tests[i].name))
+			return res
+		}
+	}
 
 	// Stage a synthetic package `main` directory containing the package (if white-box),
 	// the test files, and a generated test harness `main()`.
@@ -168,41 +393,55 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
+	realPath := map[string]string{} // staged copy -> user's file
 	if isWhiteBox {
 		pkgFiles, _ := filepath.Glob(filepath.Join(origDir, "*.ao"))
 		for _, pf := range pkgFiles {
 			if strings.HasSuffix(filepath.Base(pf), "_test.ao") {
 				continue
 			}
-			raw, err := os.ReadFile(pf)
-			if err != nil {
-				continue
+			if err := stageTestSource(pf, filepath.Join(stageDir, filepath.Base(pf)), origDir); err != nil {
+				res.failed = true
+				res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+				return res
 			}
-			rewritten := rewriteTestSource(string(raw), origDir)
-			_ = os.WriteFile(filepath.Join(stageDir, filepath.Base(pf)), []byte(rewritten), 0o644)
+			realPath[filepath.Join(stageDir, filepath.Base(pf))] = pf
 		}
 	}
 	for _, tf := range testFiles {
-		raw, err := os.ReadFile(tf)
-		if err != nil {
-			continue
-		}
-		rewritten := rewriteTestSource(string(raw), origDir)
 		// Avoid suffixing `_test.ao` so loadPackage includes it!
-		dstName := strings.TrimSuffix(filepath.Base(tf), "_test.ao") + "_tests.ao"
-		_ = os.WriteFile(filepath.Join(stageDir, dstName), []byte(rewritten), 0o644)
+		dst := filepath.Join(stageDir, strings.TrimSuffix(filepath.Base(tf), ".ao")+"s.ao")
+		if _, taken := realPath[dst]; taken {
+			dst = strings.TrimSuffix(dst, ".ao") + "_.ao"
+		}
+		if err := stageTestSource(tf, dst, origDir); err != nil {
+			res.failed = true
+			res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+			return res
+		}
+		realPath[dst] = tf
 	}
 
+	harnessPath := filepath.Join(stageDir, "zz_test_harness.ao")
 	var harness bytes.Buffer
 	harness.WriteString("package main\n\nfunc main() {\n")
-	for _, fn := range testFns {
-		fmt.Fprintf(&harness, "    %s()\n", fn)
-		if verbose {
-			fmt.Fprintf(&harness, "    print_str(\"--- PASS: %s\\n\")\n", fn)
-		}
+	for _, t := range tests {
+		fmt.Fprintf(&harness, "    %s()\n", t.name)
 	}
 	harness.WriteString("}\n")
-	_ = os.WriteFile(filepath.Join(stageDir, "zz_test_harness.ao"), harness.Bytes(), 0o644)
+	if err := os.WriteFile(harnessPath, harness.Bytes(), 0o644); err != nil {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		return res
+	}
+	// Positions in messages should name the user's files, not the staged copies.
+	defer func() {
+		if res.diag != nil {
+			if real, ok := realPath[res.diag.File]; ok {
+				res.diag.File = real
+			}
+		}
+	}()
 
 	// Auto-resolve & prove dependencies (reusing aion.mod cache or shared test-run cert cache).
 	cacheDir := sharedCertCache
@@ -236,8 +475,16 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 	// Normalize synthetic staging paths back to origDir so trace lines point to real
 	// source directories and generated C is deterministic for content-addressed caching.
 	u.File.Path = origDir
+	var harnessMain *FnDecl
 	for _, fn := range u.File.Funcs {
-		if strings.HasPrefix(fn.File, stageDir) {
+		if fn.Recv == nil && fn.Name == "main" && fn.File == harnessPath {
+			harnessMain = fn
+		} else if fn.Recv == nil && fn.Name == "main" && !fn.Imported {
+			fn.Name = "main__prog" // the package's own entry point; the harness replaces it
+		}
+		if real, ok := realPath[fn.File]; ok {
+			fn.File = real
+		} else if strings.HasPrefix(fn.File, stageDir) {
 			fn.File = origDir + strings.TrimPrefix(fn.File, stageDir)
 		}
 	}
@@ -252,42 +499,375 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	testBin := filepath.Join(tmpParent, "test_bin")
-	if runtime.GOOS == "windows" {
-		testBin += ".exe"
+	if err := addTestReports(u.File, harnessMain, len(tests)); err != nil {
+		res.failed = true
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+		return res
 	}
-	if err := buildNative(u.File, testBin, cSources); err != nil {
+	reportC := filepath.Join(tmpParent, "aion_test_report.c")
+	if err := os.WriteFile(reportC, []byte(testReportC), 0o644); err != nil {
 		res.failed = true
 		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
 		return res
 	}
 
-	cmd := exec.Command(testBin)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	runErr := cmd.Run()
-	res.elapsed = time.Since(t0)
-	res.stdout = outBuf.String()
-	res.stderr = errBuf.String()
-	res.hasLeak = strings.Contains(strings.ToLower(res.stderr), "leak")
-	if runErr != nil || res.hasLeak {
+	testBin := filepath.Join(tmpParent, "test_bin")
+	if runtime.GOOS == "windows" {
+		testBin += ".exe"
+	}
+	if err := buildNative(u.File, testBin, append([]string{reportC}, cSources...)); err != nil {
 		res.failed = true
-		if res.hasLeak {
-			res.errMsg = fmt.Sprintf("FAIL\t%s\t(Perceus RC leak detected)\n", dispDir)
-		} else {
-			res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, runErr)
-		}
+		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
 		return res
 	}
-	res.numTests = len(testFns)
+
+	run := runTestProgram(testBin, tmpParent, len(tests))
+	res.elapsed = time.Since(t0)
+	res.stdout, res.stderr = run.stdout, run.stderr
+	res.failures = judgeTestRun(run, tests, dispDir)
+	res.failed = len(res.failures) > 0
+	for i, t := range tests {
+		if run.finished[i] && len(run.failedChecks[i]) == 0 {
+			res.passed = append(res.passed, t.name)
+		}
+	}
+	res.numTests = len(tests)
 	return res
 }
 
+func stageTestSource(from, to, origDir string) error {
+	raw, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(to, []byte(rewriteTestSource(string(raw), origDir)), 0o644)
+}
+
+// addTestReports makes the checked program report each test and each failed std/testing context.
+// It runs after checking, so the tests may still use --strict-caps, which bans extern calls.
+func addTestReports(f *File, harnessMain *FnDecl, n int) error {
+	if harnessMain == nil || len(harnessMain.Body) != n {
+		return errors.New("internal error: the generated test program lost a test")
+	}
+	tmpl, d := parseFile("aion_test_report.ao", `package main
+extern "C" func aion_test_begin(n i64) i64
+extern "C" func aion_test_end(n i64) i64
+extern "C" func aion_test_ctx_enter(failed i64) i64
+extern "C" func aion_test_ctx_leave(name str, what str, failed i64) i64
+extern "C" func aion_test_ctx_seen(name str) i64
+func enter(t TestCtx) { _ = aion_test_ctx_enter(t.failed_n) }
+func leave(t TestCtx) {
+    if len(t.failures) > 0 {
+        _ = aion_test_ctx_leave(t.name, t.failures[len(t.failures) - 1], t.failed_n)
+    } else {
+        _ = aion_test_ctx_leave(t.name, t.name, t.failed_n)
+    }
+}
+func seen(t TestCtx) { _ = aion_test_ctx_seen(t.name) }
+`)
+	if d != nil {
+		return errors.New(d.Error())
+	}
+	parts := map[string][]Stmt{}
+	for _, fn := range tmpl.Funcs {
+		if fn.ExternABI != "" {
+			f.Funcs = append(f.Funcs, fn)
+		} else {
+			parts[fn.Name] = fn.Body
+		}
+	}
+	call := func(name string, i int, at Span) Stmt {
+		return &ExprStmt{Span: at, Expr: &CallExpr{Callee: name, Span: at,
+			Args: []CallArg{{Expr: &IntLitExpr{Val: int64(i), Span: at}}}}}
+	}
+	var body []Stmt
+	for i, st := range harnessMain.Body {
+		body = append(body, call("aion_test_begin", i, st.stmtSpan()), st, call("aion_test_end", i, st.stmtSpan()))
+	}
+	harnessMain.Body = body
+
+	ctxDir, _ := filepath.Abs(resolveImportDir(filepath.Dir(f.Path), "std/testing"))
+	for _, fn := range f.Funcs {
+		if fn.Recv == nil || fn.Recv.Type.Name != "TestCtx" || fn.Recv.Name != "t" || fn.File == "" {
+			continue
+		}
+		if dir, _ := filepath.Abs(filepath.Dir(fn.File)); dir != ctxDir && !(fn.Imported && filepath.Base(dir) == "testing") {
+			continue
+		}
+		name := fn.Name[strings.LastIndex(fn.Name, ".")+1:]
+		switch {
+		case name == "failed":
+			fn.Body = append(append([]Stmt{}, parts["seen"]...), fn.Body...)
+		case fn.Recv.Mode == ModeMut:
+			fn.Body = append(append([]Stmt{}, parts["enter"]...), beforeReturns(fn.Body, parts["leave"])...)
+		}
+	}
+	return nil
+}
+
+// beforeReturns adds extra where the body can be left: before every return and at its end.
+func beforeReturns(body, extra []Stmt) []Stmt {
+	out := leaveBeforeReturn(body, extra)
+	if len(body) > 0 {
+		if _, ok := body[len(body)-1].(*ReturnStmt); ok {
+			return out
+		}
+	}
+	return append(out, extra...)
+}
+
+func leaveBeforeReturn(body, extra []Stmt) []Stmt {
+	var out []Stmt
+	for _, st := range body {
+		switch s := st.(type) {
+		case *ReturnStmt:
+			out = append(out, extra...)
+		case *IfStmt:
+			s.Then, s.Else = leaveBeforeReturn(s.Then, extra), leaveBeforeReturn(s.Else, extra)
+		case *WhileStmt:
+			s.Body = leaveBeforeReturn(s.Body, extra)
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// testRun is what one test program did.
+type testRun struct {
+	started, finished []bool
+	waiting           []bool     // the test returned, but a thread it started is still running
+	failedChecks      [][]string // per test: failures of std/testing contexts nobody looked at
+	current           int        // test running when the program ended, or -1
+	timedOut, stopped bool
+	err               error
+	stdout, stderr    string
+}
+
+// runTestProgram runs bin in its own process group and follows its report file.
+func runTestProgram(bin, dir string, n int) *testRun {
+	r := &testRun{started: make([]bool, n), finished: make([]bool, n), waiting: make([]bool, n),
+		failedChecks: make([][]string, n), current: -1}
+	var files [3]*os.File
+	for i, name := range []string{"stdout", "stderr", "report"} {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			r.err = err
+			return r
+		}
+		defer f.Close()
+		files[i] = f
+	}
+	cmd := exec.Command(bin)
+	cmd.Stdout, cmd.Stderr = files[0], files[1]
+	cmd.Env = append(os.Environ(), "AION_TEST_REPORT="+files[2].Name(), "AION_TEST_PARENT="+strconv.Itoa(os.Getpid()))
+	ownProcessGroup(cmd)
+	if err := testGroupStart(cmd); err != nil {
+		r.err = err
+		return r
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	seen, inTest := 0, false
+	stepStart := time.Now()
+	for running := true; running; {
+		select {
+		case r.err = <-done:
+			running = false
+		case <-tick.C:
+		}
+		if text, _ := os.ReadFile(files[2].Name()); len(text) > seen {
+			seen = len(text)
+			inTest = !bytes.HasPrefix(text[bytes.LastIndexByte(text[:seen-1], '\n')+1:], []byte("E "))
+			stepStart = time.Now()
+		}
+		limit := testTimeout
+		if !inTest {
+			limit += time.Minute // a loaded machine can be slow to start a new program
+		}
+		if running && testTimeout > 0 && time.Since(stepStart) > limit {
+			r.timedOut = true
+			killProcessGroup(cmd.Process.Pid)
+			r.err = <-done
+			running = false
+		}
+	}
+	r.stopped = testGroupEnd(cmd)
+	raw, _ := os.ReadFile(files[2].Name())
+	r.read(string(raw))
+	out, _ := os.ReadFile(files[0].Name())
+	errOut, _ := os.ReadFile(files[1].Name())
+	r.stdout, r.stderr = string(out), string(errOut)
+	return r
+}
+
+func (r *testRun) read(report string) {
+	for _, line := range strings.Split(report, "\n") {
+		parts := strings.SplitN(line, " ", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		i, err := strconv.Atoi(parts[1])
+		if err != nil || i < 0 || i >= len(r.started) {
+			continue
+		}
+		switch parts[0] {
+		case "B":
+			r.started[i] = true
+			r.current = i
+		case "T":
+			r.waiting[i] = true
+		case "C":
+			r.failedChecks[i] = append(r.failedChecks[i], parts[2])
+		case "E":
+			r.finished[i] = r.started[i]
+			r.current = -1
+		}
+	}
+}
+
+// judgeTestRun lists every reason why the run is not a pass; an empty list means all tests finished.
+func judgeTestRun(r *testRun, tests []testFn, dispDir string) []Diagnostic {
+	var out []Diagnostic
+	add := func(t testFn, format string, args ...any) {
+		out = append(out, Diagnostic{ErrorCode: "E313_TEST_FAILED", File: t.file, Span: t.span, Message: fmt.Sprintf(format, args...)})
+	}
+	for i, t := range tests {
+		for _, what := range r.failedChecks[i] {
+			add(t, "%s: failed check %s", t.name, what)
+		}
+	}
+	var notRun []string
+	for i, t := range tests {
+		if !r.started[i] {
+			notRun = append(notRun, t.name)
+		}
+	}
+	suite := testFn{name: "the test program", file: tests[0].file, span: Span{Line: 1, Col: 1}}
+	if r.current >= 0 {
+		suite = tests[r.current]
+	}
+	threads := ""
+	if r.current >= 0 && r.waiting[r.current] {
+		threads = " while waiting for a thread it started and did not join"
+	}
+	leak := strings.Contains(strings.ToLower(r.stderr), "leak")
+	switch {
+	case r.stopped:
+		add(suite, "%s: the test run was interrupted", suite.name)
+	case r.timedOut:
+		add(suite, "%s: stopped after the time limit of %s%s", suite.name, testTimeout, threads)
+	case leak:
+		add(suite, "(Perceus RC leak detected)")
+	case r.err != nil:
+		add(suite, "%s: %v%s", suite.name, r.err, threads)
+	case r.current >= 0:
+		add(suite, "%s: the program ended before the test finished", suite.name)
+	case len(notRun) > 0:
+		add(suite, "the program ended before all tests ran")
+	}
+	if len(out) > 0 && len(notRun) > 0 {
+		out[len(out)-1].Message += fmt.Sprintf(" (not run: %s)", strings.Join(notRun, ", "))
+	}
+	return out
+}
+
+// testGroups are the process groups to stop when the runner itself is stopped.
+var testGroups = struct {
+	sync.Mutex
+	pids     map[int]bool
+	stopping bool
+}{pids: map[int]bool{}}
+
+func testGroupStart(cmd *exec.Cmd) error {
+	testGroups.Lock()
+	defer testGroups.Unlock()
+	if testGroups.stopping {
+		return errors.New("the test run was interrupted")
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	testGroups.pids[cmd.Process.Pid] = true
+	return nil
+}
+
+// testGroupEnd stops whatever the finished test left running, and tells if the run was interrupted.
+func testGroupEnd(cmd *exec.Cmd) bool {
+	killProcessGroup(cmd.Process.Pid)
+	testGroups.Lock()
+	defer testGroups.Unlock()
+	delete(testGroups.pids, cmd.Process.Pid)
+	return testGroups.stopping
+}
+
+func testRunStopping() bool {
+	testGroups.Lock()
+	defer testGroups.Unlock()
+	return testGroups.stopping
+}
+
+func stopTestGroups() {
+	testGroups.Lock()
+	defer testGroups.Unlock()
+	testGroups.stopping = true
+	for pid := range testGroups.pids {
+		killProcessGroup(pid)
+	}
+}
+
+// takeTimeoutFlag removes `--timeout D` from the targets; D is "90s", "2m", or whole seconds.
+func takeTimeoutFlag(targets []string) ([]string, error) {
+	var rest []string
+	for i := 0; i < len(targets); i++ {
+		val, ok := strings.CutPrefix(targets[i], "--timeout=")
+		if !ok {
+			if targets[i] != "--timeout" {
+				rest = append(rest, targets[i])
+				continue
+			}
+			if i++; i == len(targets) {
+				return nil, errors.New("aionc test: --timeout needs a value such as 30s or 2m (0 means no limit)")
+			}
+			val = targets[i]
+		}
+		d, err := time.ParseDuration(val)
+		if secs, serr := strconv.Atoi(val); serr == nil {
+			d, err = time.Duration(secs)*time.Second, nil
+		}
+		if err != nil || d < 0 {
+			return nil, fmt.Errorf("aionc test: invalid --timeout %q; use for example 30s or 2m (0 means no limit)", val)
+		}
+		testTimeout = d
+	}
+	return rest, nil
+}
+
 func runTests(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool) int {
+	prevTimeout := testTimeout
+	defer func() { testTimeout = prevTimeout }()
+	targets, err := takeTimeoutFlag(targets)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	if len(targets) == 0 {
 		targets = []string{"./..."}
 	}
+	stop := make(chan os.Signal, 1)
+	notifyStop(stop)
+	defer signal.Stop(stop)
+	runDone := make(chan struct{})
+	defer close(runDone)
+	go func() {
+		select {
+		case <-stop:
+			stopTestGroups()
+		case <-runDone:
+		}
+	}()
 	groups, err := discoverTestGroups(targets)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -330,7 +910,7 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 	results := make([]testGroupResult, len(groups))
 	if workers == 1 {
 		for i, tf := range groups {
-			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, verbose)
+			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache)
 		}
 	} else {
 		jobs := make(chan int, len(groups))
@@ -344,7 +924,7 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 			go func() {
 				defer wg.Done()
 				for idx := range jobs {
-					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, verbose)
+					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache)
 				}
 			}()
 		}
@@ -355,26 +935,49 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 	totalTests := 0
 	for _, r := range results {
 		if r.skipped {
+			fmt.Fprintf(os.Stderr, "?   \t%s\t(no test_* or Test* functions)\n", r.dispDir)
 			continue
 		}
-		if verbose && len(r.stdout) > 0 {
-			fmt.Print(r.stdout)
+		if verbose {
+			text := os.Stdout
+			if asJSON {
+				text = os.Stderr // stdout carries only JSON
+			}
+			fmt.Fprint(text, r.stdout)
+			for _, name := range r.passed {
+				fmt.Fprintf(text, "--- PASS: %s\n", name)
+			}
 		}
 		if r.failed {
-			if r.diag != nil {
+			switch {
+			case r.diag != nil:
 				printDiagnostic(*r.diag, asJSON)
-			} else {
-				if len(r.stderr) > 0 {
-					fmt.Fprint(os.Stderr, r.stderr)
+			case asJSON:
+				for _, d := range r.failures {
+					if out := strings.TrimSpace(r.stderr); out != "" {
+						d.Message += "\n" + out
+					}
+					printDiagnostic(d, true)
 				}
 				if r.errMsg != "" {
-					fmt.Fprint(os.Stderr, r.errMsg)
+					msg := strings.TrimSpace(strings.TrimPrefix(r.errMsg, "FAIL\t"+r.dispDir+"\t"))
+					printDiagnostic(Diagnostic{ErrorCode: "E313_TEST_FAILED", File: r.dispDir, Span: Span{Line: 1, Col: 1}, Message: msg}, true)
+				}
+			default:
+				fmt.Fprint(os.Stderr, r.stderr, r.errMsg)
+				for _, d := range r.failures {
+					fmt.Fprintf(os.Stderr, "FAIL\t%s\t%s\n", r.dispDir, d.Message)
 				}
 			}
 			failedGroups++
 			continue
 		}
 		totalTests += r.numTests
+		if asJSON {
+			b, _ := json.Marshal(map[string]any{"status": "ok", "dir": r.dispDir, "tests": r.numTests, "seconds": r.elapsed.Seconds()})
+			fmt.Println(string(b))
+			continue
+		}
 		fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
 	}
 
