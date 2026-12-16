@@ -340,7 +340,7 @@ static AionSliceF32 aion_cap_gpu_matvec_q8_0(AionCapGPU g, int64_t rows, int64_t
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matvec_q8_0: cols must be positive multiple of 32");
     int64_t nblocks_row = cols / 32;
-    int64_t row_bytes = nblocks_row * 34;
+    int64_t row_bytes = aion_gpu_size("gpu.matvec_q8_0", nblocks_row, 34, 1, 1);
     if (x == NULL || qdata == NULL) aion_fail("gpu.matvec_q8_0: nil slice");
     aion_gpu_need("gpu.matvec_q8_0", "x", x->len, cols);
     aion_gpu_need("gpu.matvec_q8_0", "qdata", qdata->len, aion_gpu_size("gpu.matvec_q8_0", rows, row_bytes, 1, 1));
@@ -402,7 +402,7 @@ static AionSliceF32 aion_cap_gpu_matmul_q8_0(AionCapGPU g, int64_t m, int64_t ro
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (m <= 0 || rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matmul_q8_0: invalid dimensions");
     int64_t nblocks_row = cols / 32;
-    int64_t row_bytes = nblocks_row * 34;
+    int64_t row_bytes = aion_gpu_size("gpu.matmul_q8_0", nblocks_row, 34, 1, 1);
     if (x == NULL || qdata == NULL) aion_fail("gpu.matmul_q8_0: nil slice");
     aion_gpu_need("gpu.matmul_q8_0", "x", x->len, aion_gpu_size("gpu.matmul_q8_0", m, cols, 1, 1));
     aion_gpu_need("gpu.matmul_q8_0", "qdata", qdata->len, aion_gpu_size("gpu.matmul_q8_0", rows, row_bytes, 1, 1));
@@ -464,7 +464,7 @@ static AionSliceF32 aion_cap_gpu_matvec_q4_0(AionCapGPU g, int64_t rows, int64_t
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matvec_q4_0: cols must be positive multiple of 32");
     int64_t nblocks_row = cols / 32;
-    int64_t row_bytes = nblocks_row * 18;
+    int64_t row_bytes = aion_gpu_size("gpu.matvec_q4_0", nblocks_row, 18, 1, 1);
     if (x == NULL || qdata == NULL) aion_fail("gpu.matvec_q4_0: nil slice");
     aion_gpu_need("gpu.matvec_q4_0", "x", x->len, cols);
     aion_gpu_need("gpu.matvec_q4_0", "qdata", qdata->len, aion_gpu_size("gpu.matvec_q4_0", rows, row_bytes, 1, 1));
