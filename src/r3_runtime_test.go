@@ -438,6 +438,16 @@ func (a A) n__k() i64 { return a.x + 2 }
 func A__n__k(a A) i64 { return a.x + 3 }
 func main() i64 { a := A{x: 1} print_i64(a.m()) print_i64(A__m(a)) print_i64(a.n__k()) print_i64(A__n__k(a))
     y := 2.5 print_f64(-(-y)) print_i64(i64(-(-5.0) == 5.0)) return 0 }`, want: "12342.51"},
+		{name: "generic_map_key_and_nested_slices_in_containers", src: `
+type Set[K] struct { m Map[K, i64] }
+func one[K](k K) Set[K] { var s Set[K] = Set[K]{m: make(Map[K, i64])} map_set(mut s.m, k, 1) return s }
+func main() i64 { s := one("a") t := one(7) print_i64(len(s.m) + len(t.m))
+    var m Map[str, [][]i64] = make(Map[str, [][]i64]) var n [][]i64 = make([][]i64, 2) n[1] = make([]i64, 3) map_set(mut m, "a", n)
+    q := map_get(m, "a") print_i64(len(q[1]))
+    ch := make(Chan[[][][]str], 1) var d [][][]str = make([][][]str, 1) push(mut d[0], make([]str, 5)) _ = chan_send(ch, d)
+    e := chan_recv(ch) print_i64(len(e[0][0]))
+    var mm Map[str, []Map[str, i64]] = make(Map[str, []Map[str, i64]]) var ms []Map[str, i64] = make([]Map[str, i64], 6) map_set(mut mm, "z", ms)
+    z := map_get(mm, "z") print_i64(len(z)) return 0 }`, want: "2356"},
 		{name: "captured_container_of_functions", src: `
 func ap(f func() i64) i64 { return f() }
 func mk(n i64) func() i64 { return func() i64 { return n } }

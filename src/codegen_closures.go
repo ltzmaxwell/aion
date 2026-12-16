@@ -125,17 +125,7 @@ func (g *cgen) elemValTyFromKey(v string) string {
 		return "ref:" + strings.TrimPrefix(v, "Ref:")
 	}
 	if strings.HasPrefix(v, "Slice:") {
-		inner := strings.TrimPrefix(v, "Slice:")
-		if strings.HasPrefix(inner, "Ref:") {
-			return "slice:ref:" + strings.TrimPrefix(inner, "Ref:")
-		}
-		if strings.HasPrefix(inner, "Chan:") {
-			return "slice:chan:" + strings.TrimPrefix(inner, "Chan:")
-		}
-		if strings.HasPrefix(inner, "Mutex:") {
-			return "slice:mutex:" + strings.TrimPrefix(inner, "Mutex:")
-		}
-		return "slice:" + inner
+		return g.sliceValTyFromDType(strings.TrimPrefix(v, "Slice:"))
 	}
 	if strings.HasPrefix(v, "Map:") {
 		return "map:" + strings.TrimPrefix(v, "Map:")
@@ -284,11 +274,17 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	}
 
 	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue // only its instances, listed beside it, have concrete field types
+		}
 		for _, fld := range sd.Fields {
 			addType(fld.Type)
 		}
 	}
 	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
 		for _, v := range ed.Variants {
 			if v.HasType {
 				addType(v.Type)
