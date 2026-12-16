@@ -33,7 +33,67 @@ type monomorphizer struct {
 	curPkg    string
 }
 
+// checkDuplicateDecls refuses two declarations of one name; every later pass keeps only the last.
+func checkDuplicateDecls(f *File) *Diagnostic {
+	var found *Diagnostic
+	once := func(file string, seen map[string]Span, what, name string, sp Span) {
+		if file == "" {
+			file = f.Path
+		}
+		if prev, dup := seen[name]; dup && name != "_" && found == nil {
+			found = diagAt(file, sp, "E200_TYPE_ERROR", fmt.Sprintf("duplicate %s %q (first declared at line %d)", what, name, prev.Line))
+		}
+		seen[name] = sp
+	}
+	typeParams := func(file string, names []string, sp Span) {
+		seen := map[string]Span{}
+		for _, n := range names {
+			once(file, seen, "type parameter", n, sp)
+		}
+	}
+	params := func(file string, ps []Param) {
+		seen := map[string]Span{}
+		for _, p := range ps {
+			once(file, seen, "parameter", p.Name, p.Span)
+		}
+	}
+	types, funcs := map[string]Span{}, map[string]Span{}
+	for _, sd := range f.Structs {
+		once(sd.File, types, "type", sd.Name, sd.Span)
+		typeParams(sd.File, sd.TypeParams, sd.Span)
+		seen := map[string]Span{}
+		for _, fld := range sd.Fields {
+			once(sd.File, seen, "field", fld.Name, fld.Span)
+		}
+	}
+	for _, ed := range f.Enums {
+		once(ed.File, types, "type", ed.Name, ed.Span)
+		typeParams(ed.File, ed.TypeParams, ed.Span)
+		seen := map[string]Span{}
+		for _, v := range ed.Variants {
+			once(ed.File, seen, "variant", v.Name, v.Span)
+		}
+	}
+	for _, id := range f.Interfaces {
+		once(id.File, types, "type", id.Name, id.Span)
+		seen := map[string]Span{}
+		for _, im := range id.Methods {
+			once(id.File, seen, "method", im.Name, im.Span)
+			params(id.File, im.Params)
+		}
+	}
+	for _, fn := range f.Funcs {
+		once(fn.File, funcs, "function", fn.Name, fn.Span)
+		typeParams(fn.File, fn.TypeParams, fn.Span)
+		params(fn.File, fn.Params)
+	}
+	return found
+}
+
 func monomorphizeFile(f *File) *Diagnostic {
+	if d := checkDuplicateDecls(f); d != nil {
+		return d
+	}
 	m := &monomorphizer{
 		file:            f,
 		structTemplates: map[string]*StructDecl{},
