@@ -21,3 +21,61 @@ func test_parse_tm2_config_toml() {
     assert(cok && !ce, "create_empty_blocks false")
     assert(get_i64_or(doc, "missing.key", 77) == 77, "fallback on missing key")
 }
+
+func fails(src str) bool {
+    _, err := parse(src)
+    return str_find(err, "toml: ") == 0
+}
+
+func str_of(src str, key str) str {
+    doc, err := parse(src)
+    assert(err == "", src + " -> " + err)
+    return get_str_or(doc, key, "missing")
+}
+
+func test_string_forms() {
+    assert(str_of("a = \"caf\\u00e9 \\U0001F600\\b\"", "a") == "café 😀" + bytes_to_str(one_byte(8)), "unicode escapes")
+    assert(str_of("a = \"\"\"\nx\n\"y\"\"\\\n   z\"\"\"", "a") == "x\n\"y\"\"z", "multi-line string")
+    assert(str_of("a = \"\"\"q\"\"\"\"", "a") == "q\"", "a quote before the closing three")
+    assert(str_of("a = '''\nC:\\n'x''' # c", "a") == "C:\\n'x", "multi-line literal")
+    assert(fails("a = \"\\q\"") && fails("a = \"\\ud800\"") && fails("a = \"\\u12\""), "bad escapes")
+    assert(fails("a = \"x\" junk \"y\"") && fails("a = \"x") && fails("a = \"\"\"x\"\""), "text after a string, unclosed")
+    assert(fails("a = \"x\ny\"") && fails("a = 'x' 'y'"), "newline in a string")
+}
+
+func one_byte(b i64) []u8 {
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(b))
+    return out
+}
+
+func test_string_lists_keep_every_item() {
+    doc, err := parse("a = [\"\"]\nb = []\nc = [ \"x\\u001fy\", '', # note ]\n 'z' ]\n")
+    assert(err == "", err)
+    a, aok := get_str_list(doc, "a")
+    assert(aok && len(a) == 1 && a[0] == "", "one empty string")
+    b, bok := get_str_list(doc, "b")
+    assert(bok && len(b) == 0, "empty list")
+    c, cok := get_str_list(doc, "c")
+    assert(cok && len(c) == 3 && len(c[0]) == 3 && c[1] == "" && c[2] == "z", "separator byte inside an item")
+    assert(fails("a = [\"x\" \"y\"]") && fails("a = [,]") && fails("a = [\"x\"") && fails("a = [1]"), "malformed lists")
+}
+
+func test_numbers_must_fit() {
+    doc, err := parse("hi = 9223372036854775807\nlo = -9223372036854775808\nz = -0")
+    assert(err == "" && get_i64_or(doc, "hi", 0) == 9223372036854775807 && get_i64_or(doc, "z", 1) == 0, "largest")
+    assert(get_i64_or(doc, "lo", 0) + 9223372036854775807 == -1, "smallest")
+    assert(fails("x = 99999999999999999999") && fails("x = 9223372036854775808") && fails("x = -9223372036854775809"), "too large")
+    assert(fails("x = 007") && fails("x = 1__0") && fails("x = _1") && fails("x = 1_") && fails("x = 1.5") && fails("x = -"), "malformed")
+}
+
+func test_duplicates_and_table_rules() {
+    assert(fails("a = 1\na = 2") && fails("[t]\na = 1\n[t]\nb = 1") && fails("a = 1\n\"a\" = 2"), "duplicates")
+    assert(fails("a = 1\n[a]") && fails("a = 1\na.b = 2") && fails("[a.b]\n[a]\nb = 1"), "value and table")
+    assert(fails("[a.b]\n[a]\nb.c = 1") && fails("a.b = 1\n[a]"), "reopened table")
+    assert(fails("[[t]]\nx = 1\n[[t]]\nx = 2"), "arrays of tables are refused, not merged")
+    assert(fails("[t") && fails("[]") && fails("[a..b]") && fails("= 1") && fails("a 1") && fails("a b = 1"), "malformed lines")
+    assert(str_of("[a.b]\n[a]\nc = \"x\"", "a.c") == "x", "a parent defined later")
+    assert(str_of("[s]\nb . \"c\" = \"x\"", "s.b.c") == "x", "dotted key")
+    assert(str_of("\"a.b\" = \"x\"", "\"a.b\"") == "x", "a quoted key keeps its quotes")
+}
