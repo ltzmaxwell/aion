@@ -347,13 +347,14 @@ func constraints(e Expr, env map[string]lin) ([]cons, bool) {
 				return nil, false
 			}
 			return []cons{{dn, ">="}}, true
-		case "<":
-			dn, ok1 := d.safeScale(-1)
-			if !ok1 {
+		case "<": // c - 1 - a, in the order that keeps `n - 1 < <largest i64>` in range
+			c1, ok1 := c.safeAdd(linConst(-1))
+			an, ok2 := a.safeScale(-1)
+			if !ok1 || !ok2 {
 				return nil, false
 			}
-			dn1, ok2 := dn.safeAdd(linConst(-1))
-			if !ok2 {
+			dn1, ok := c1.safeAdd(an)
+			if !ok {
 				return nil, false
 			}
 			return []cons{{dn1, ">="}}, true
@@ -924,10 +925,13 @@ type Obligation struct {
 	Callee  string `json:"callee,omitempty"`
 	Line    int    `json:"line"`
 	Col     int    `json:"col"`
+	Claim   string `json:"claim,omitempty"` // the promise as written; Formula is the prover's own form of it
 	Formula string `json:"formula"`
 	Status  string `json:"status"`
 	Solver  string `json:"solver,omitempty"`
 }
+
+func claimOf(e Expr) string { return sourceNames(formatExprShort(e)) }
 
 // retPath is one way out of a function: the state there and, in env, its parameters and result.
 type retPath struct {
@@ -1111,7 +1115,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			hasOb := false
 			for _, ct := range fn.Contracts {
 				if ct.Kind == "ensures" || ct.Kind == "preserves" {
-					p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: ct.Kind, Line: ct.Span.Line, Col: ct.Span.Col,
+					p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: ct.Kind, Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),
 						Formula: "ghost/lemma (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
 					hasOb = true
 				}
@@ -1143,6 +1147,23 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			f.Nopanic = append(f.Nopanic, p.judgeNopanic(fn)...)
 		}
 	}
+	f.Ends = nil
+	rec := p.recursionOf()
+	for _, fn := range f.Funcs {
+		if fn.ExternABI != "" || fn.Imported || fn.Ghost {
+			continue
+		}
+		if len(fn.TypeParams) > 0 {
+			f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic, so it is judged for each type that it is used with"}}})
+		} else {
+			e, d := p.judgeEnds(fn, rec)
+			if d != nil {
+				return nil, d
+			}
+			f.Ends = append(f.Ends, e)
+		}
+	}
+	p.obs, f.UnprovenCalls = settleUnread(p.obs, f.Ends)
 	// Also collect sound proof-opt elisions for imported package functions in isolated
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
@@ -1357,15 +1378,19 @@ func (p *prover) proveFn(fn *FnDecl) {
 		}
 	}
 	for _, ct := range fn.Contracts {
+		if ct.Kind == "preserves" { // neither this prover nor the running program tests it at the end
+			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "preserves", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),
+				Formula: "still true at the end (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+		}
 		if ct.Kind != "ensures" {
 			continue
 		}
 		if p.isSpecOrGhost(ct.Expr) {
-			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col,
+			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),
 				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
 		}
-		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
+		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr), Status: "unknown"}
 		canCheck := !p.hasUnknownRet && len(p.returns) > 0
 		if canCheck {
 			allProven, mayTrap := p.exactInMath(ct.Expr, clauseLook(fn)), false

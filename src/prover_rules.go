@@ -160,18 +160,33 @@ func (p *prover) checkRule(key ruleKey, v symVal, sp Span, where, also string) {
 	}
 }
 
+func ruleClaim(parts []rulePart) string {
+	var all Expr
+	for _, part := range parts {
+		if all == nil {
+			all = part.expr
+		} else {
+			all = &BinaryExpr{Op: "&&", Left: all, Right: part.expr}
+		}
+	}
+	return claimOf(all)
+}
+
 func (p *prover) ruleObligation(sd *StructDecl, sp Span, formula string, proven bool) {
 	ob := Obligation{Fn: p.fn.Name, Kind: "struct_invariant", Callee: sd.Name, Line: sp.Line, Col: sp.Col, Formula: formula, Status: "unknown"}
 	if proven {
 		ob.Status = "proven"
 	}
-	if len(p.rules.partsOf(sd).run) > 0 {
+	parts := p.rules.partsOf(sd)
+	if len(parts.run) > 0 {
+		ob.Claim = ruleClaim(parts.run)
 		p.obs = append(p.obs, ob)
 		if !proven {
 			p.stop(byViperFn, nil, sp, fmt.Sprintf("the struct invariant of %s is not proven here", sd.Name), addGuard)
 		}
 	}
-	if len(p.rules.partsOf(sd).spec) > 0 {
+	if len(parts.spec) > 0 {
+		ob.Claim = ruleClaim(parts.spec)
 		ob.Formula, ob.Status, ob.Solver = pendingShown, "tier2_pending", "tier2-pending"
 		p.obs = append(p.obs, ob)
 	}

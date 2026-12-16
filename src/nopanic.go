@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -41,7 +42,8 @@ type stopWalk struct {
 	skipped map[any]bool // those that never run
 	entry   map[string]bool
 
-	deferred bool // inside a deferred statement
+	deferred bool     // inside a deferred statement
+	ends     *endWalk // set when the walk looks for ways to run forever instead
 }
 
 func isNopanic(ct Contract) bool { return ct.Kind == "nopanic" || ct.Kind == "nopanic_if" }
@@ -62,24 +64,30 @@ func (p *prover) judgeNopanic(fn *FnDecl) (out []nopanicResult) {
 		if !isNopanic(ct) {
 			continue
 		}
-		pe := &prover{
-			file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
-			fieldSummaries: map[string]map[string]lin{}, elisions: newProofElisions(), fnEff: p.fnEff,
-			lent: p.lent, ghostCache: p.ghostCache, rules: p.rules,
-			np: &stopWalk{given: ct.Expr, noted: map[string]bool{}, reached: map[any]bool{}, skipped: map[any]bool{}, entry: map[string]bool{}},
-		}
-		for k, v := range p.fieldSummaries {
-			pe.fieldSummaries[k] = v
-		}
+		pe := p.sideProver()
+		pe.np = &stopWalk{given: ct.Expr, noted: map[string]bool{}, reached: map[any]bool{}, skipped: map[any]bool{}, entry: map[string]bool{}}
 		pe.proveFn(fn)
 		if d := pe.diag; d != nil {
 			pe.np.gaps = append(pe.np.gaps, stopGap{Span: d.Span, What: d.Message, Add: d.SuggestedEdit})
 		} else {
-			pe.np.unreached(fn)
+			pe.np.gaps = append(pe.np.gaps, pe.np.unreached(fn)...)
 		}
 		out = append(out, nopanicResult{fn: fn, ct: ct, gaps: pe.np.gaps})
 	}
 	return out
+}
+
+// sideProver knows what p knows about the file, but collects its own results.
+func (p *prover) sideProver() *prover {
+	pe := &prover{
+		file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
+		fieldSummaries: map[string]map[string]lin{}, elisions: newProofElisions(), fnEff: p.fnEff,
+		lent: p.lent, ghostCache: p.ghostCache, rules: p.rules,
+	}
+	for k, v := range p.fieldSummaries {
+		pe.fieldSummaries[k] = v
+	}
+	return pe
 }
 
 // beginStops notes which Ref parameters hold an object: the caller must keep the `requires`.
@@ -250,9 +258,9 @@ func (p *prover) never(stmts []Stmt, es ...Expr) {
 	}
 }
 
-// unreached adds a gap for code the walk neither judged nor found dead. It guards against an
+// unreached lists the code the walk neither judged nor found dead. It guards against an
 // expression form that the walk does not know.
-func (w *stopWalk) unreached(fn *FnDecl) {
+func (w *stopWalk) unreached(fn *FnDecl) (gaps []stopGap) {
 	mark, markSt := func(e Expr) { w.skip(e) }, func(s Stmt) { w.skip(s) }
 	visitStmts(fn.Body, func(e Expr) {
 		switch x := e.(type) {
@@ -284,7 +292,7 @@ func (w *stopWalk) unreached(fn *FnDecl) {
 	})
 	miss := func(n any, sp Span) {
 		if !w.reached[n] && !w.skipped[n] {
-			w.gaps = append(w.gaps, stopGap{Span: sp, What: "this code is not understood by the prover", Add: "write it in a simpler form"})
+			gaps = append(gaps, stopGap{Span: sp, What: "this code is not understood by the prover", Add: "write it in a simpler form"})
 		}
 	}
 	visitStmts(fn.Body, func(e Expr) {
@@ -293,6 +301,7 @@ func (w *stopWalk) unreached(fn *FnDecl) {
 			miss(e, e.exprSpan())
 		}
 	}, func(s Stmt) { miss(s, s.stmtSpan()) })
+	return gaps
 }
 
 // calmBuiltins never stop the program, whatever their arguments. Running out of memory is outside
@@ -319,6 +328,10 @@ const addGuard = "add a guard or a `requires` that rules it out"
 // stopBuiltin judges a call of a builtin.
 func (p *prover) stopBuiltin(x *CallExpr, vals []symVal) {
 	if p.np == nil {
+		return
+	}
+	if p.np.ends != nil {
+		p.endBuiltin(x)
 		return
 	}
 	for i, a := range x.Args {
@@ -470,6 +483,11 @@ func (p *prover) stopMutPlace(e Expr) {
 // stopCall judges a call of a function: it must be `nopanic` itself and its `requires` must hold.
 func (p *prover) stopCall(x *CallExpr, fn *FnDecl, vals []symVal, pre map[string]lin) {
 	if p.np == nil {
+		return
+	}
+	if p.np.ends != nil {
+		p.keepsClauses(x, fn, vals, pre)
+		p.endCallee(x, fn, pre)
 		return
 	}
 	name := sourceNames(fn.Name)
@@ -725,8 +743,8 @@ func nopanicObligations(rs []nopanicResult) (obs []Obligation) {
 	return obs
 }
 
-// dischargeNopanic settles gaps with a Viper run. Only a full run counts, and only for what it
-// modelled: an operation that Viper did not look at stays a gap.
+// dischargeNopanic settles the gaps of `nopanic` and `decreases` with a Viper run. Only a full run
+// counts, and only for what it modelled: an operation that Viper did not look at stays a gap.
 func dischargeNopanic(f *File, obs []Obligation, emitted *ViperEmitResult, info *ViperInfo) {
 	if emitted == nil || emitted.SourceMap == nil || info == nil || info.Verdict != "verified" ||
 		!info.CheckOverflow || !info.Vacuity || !info.StrictAI || info.Dropped > 0 {
@@ -736,6 +754,9 @@ func dischargeNopanic(f *File, obs []Obligation, emitted *ViperEmitResult, info 
 	for _, fn := range info.VerifiedFns {
 		verified[fn] = true
 	}
+	dischargeEnds(f, func(fn, kind string, node any) bool {
+		return verified[fn] && slices.ContainsFunc(emitted.SourceMap.ByFunc[fn], func(l ViperSourceLoc) bool { return l.Kind == kind && l.ASTNode == node })
+	})
 	for i := range f.Nopanic {
 		r := &f.Nopanic[i]
 		if len(r.gaps) == 0 || !verified[r.fn.Name] {

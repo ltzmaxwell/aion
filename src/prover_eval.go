@@ -1044,6 +1044,9 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 	if p.diag != nil {
 		return symVal{}
 	}
+	if kind == calleeCap || kind == calleeUnknown {
+		p.endUnknown(x, kind)
+	}
 	switch kind {
 	case calleeFunc:
 		return p.userCall(x, fn, vals)
@@ -1481,21 +1484,26 @@ func joinCons(cs []cons) string {
 	return strings.Join(parts, " && ")
 }
 
+// notLinear marks a requires that is not about whole numbers only; settleUnread may still prove it.
+const notLinear = "outside the built-in prover: tested at run time"
+
 // checkCall records whether each requires of the callee holds for these arguments.
 func (p *prover) checkCall(x *CallExpr, callee *FnDecl, pre map[string]lin) {
 	for _, ct := range callee.Contracts {
 		if ct.Kind != "requires" && ct.Kind != "preserves" {
 			continue
 		}
-		ob := Obligation{Fn: p.fn.Name, Kind: ct.Kind, Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+		ob := Obligation{Fn: p.fn.Name, Kind: ct.Kind, Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Claim: claimOf(ct.Expr), Status: "unknown"}
 		if !p.clauseChecked(ct.Expr, callee) && callee.ExternABI == "" {
 			ob.Formula, ob.Status, ob.Solver = "tier2-spec (requires --viper)", "tier2_pending", "tier2-pending"
 			p.obs = append(p.obs, ob)
 			continue
 		}
 		cs, ok := constraints(ct.Expr, pre)
-		if !ok {
-			continue // mentions dims/floats: left to the runtime check
+		if !ok { // mentions dims/floats: left to the runtime check
+			ob.Formula = notLinear
+			p.obs = append(p.obs, ob)
+			continue
 		}
 		look := clauseLook(callee)
 		ok = p.exactInMath(ct.Expr, look)
@@ -1568,7 +1576,7 @@ func (p *prover) viewEnv(e Expr, n int) map[string]lin {
 
 func (p *prover) proofAssert(x *CallExpr) {
 	arg := x.Args[0].Expr
-	ob := Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+	ob := Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col, Claim: claimOf(arg), Status: "unknown"}
 	if p.isSpecOrGhost(arg) {
 		ob.Formula, ob.Status, ob.Solver = "tier2-spec (requires --viper)", "tier2_pending", "tier2-pending"
 		p.obs = append(p.obs, ob)
