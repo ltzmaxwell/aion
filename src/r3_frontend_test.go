@@ -127,3 +127,25 @@ func TestR3NegationAndFmt(t *testing.T) {
 	}
 	r3Out(t, r3Body("y := 5\nprint_i64(- -y)\nprint_i64(1 - - -y)"), "5-4")
 }
+
+func TestR3IndexTargets(t *testing.T) {
+	next := "func next(mut n i64) i64 {\n\tn = n + 1\n\treturn n - 1\n}\n"
+	p := "type P struct { xs []i64; n i64 }\n"
+	grid := "var g [][]i64 = make([][]i64, 2)\ng[0] = make([]i64, 2)\ng[1] = make([]i64, 2)\n"
+	show := "print_str(i64_to_str(g[0][0]))\nprint_str(i64_to_str(g[0][1]))\nprint_str(i64_to_str(g[1][0]))\nprint_str(i64_to_str(g[1][1]))"
+	for _, c := range []struct{ name, src, want string }{
+		{"plus_assign_once", next + r3Body("var n i64 = 0\nvar xs []i64 = make([]i64, 3)\nxs[next(mut n)] += 5\nprint_i64(xs[0])\nprint_i64(n)"), "51"},
+		{"increment_once", next + r3Body("var n i64 = 1\nvar xs []i64 = make([]i64, 3)\nxs[next(mut n)]++\nprint_i64(xs[1])\nprint_i64(n)"), "12"},
+		{"in_switch_and_match_arm", next + "enum E { A, B }\n" + r3Body("var n i64 = 0\nvar xs []i64 = make([]i64, 3)\nswitch n {\ncase 0: xs[next(mut n)] += 5\n}\nmatch E.B { A => xs[0] = 9, B => xs[next(mut n)] -= 2 }\nprint_i64(xs[0])\nprint_i64(xs[1])\nprint_i64(n)"), "5-22"},
+		{"field_slice", p + r3Body("var p P = P{ xs: make([]i64, 3), n: 1 }\np.xs[p.n] = 7\np.xs[p.n] += p.xs[1]\nprint_i64(p.xs[1])"), "14"},
+		{"nested_slice", r3Body(grid + "g[1][1] = 6\ng[0][1] = g[1][1] - 1\ng[1][g[0][0]] += 2\n" + show), "0526"},
+		{"nested_once", next + r3Body("var n i64 = 0\n" + grid + "g[next(mut n)][next(mut n)] += 4\n" + show + "\nprint_i64(n)"), "04002"},
+	} {
+		t.Run(c.name, func(t *testing.T) { r3Out(t, c.src, c.want) })
+	}
+	r3Run(t, []r3Case{
+		{"immutable_root", p + r3Body("p := P{ xs: make([]i64, 3), n: 0 }\np.xs[1] = 7"), "E103"},
+		{"deferred_call_index", next + r3Body("var n i64 = 0\nvar xs []i64 = make([]i64, 3)\ndefer xs[next(mut n)] += 1"), "E001"},
+		{"call_result_target", p + "func mk() P { return P{ xs: make([]i64, 3), n: 0 } }\n" + r3Body("mk().xs[1] = 7"), "E001"},
+	})
+}
