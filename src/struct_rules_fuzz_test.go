@@ -78,6 +78,7 @@ type rulesGen struct {
 	line  int
 	seq   int
 	depth int
+	gno   bool // leave out what emit-gno refuses: `mut` scalars, `with mut`, closures, Mutex
 }
 
 type rexec func(*rulesModel)
@@ -134,7 +135,11 @@ func (g *rulesGen) stmt(ind string) rexec {
 	i, side := g.r.Intn(2), g.r.Intn(2)
 	fld := []string{"lo", "hi"}[side]
 	uid := g.seq
-	switch k := g.r.Intn(34); k {
+	k := g.r.Intn(34)
+	for g.gno && k >= 16 && k <= 26 && k != 23 {
+		k = g.r.Intn(34)
+	}
+	switch k {
 	case 0, 1:
 		return at(g.emit(ind, "a.x = %s", e), func(s *rulesModel) { s.a = ev(s) })
 	case 2, 3:
@@ -297,10 +302,14 @@ func (g *rulesGen) plainVal(e string, ev func(*rulesModel) int64) func(*rulesMod
 	return ev
 }
 
-func rulesProgram(seed int64) (string, rexec) {
-	g := &rulesGen{r: rand.New(rand.NewSource(seed))}
-	g.sb.WriteString(rulesFuzzHead)
-	g.line = strings.Count(rulesFuzzHead, "\n")
+func rulesProgram(seed int64, gno bool) (string, rexec) {
+	g := &rulesGen{r: rand.New(rand.NewSource(seed)), gno: gno}
+	head, mutex := rulesFuzzHead, "\n    m := make(Mutex[A], A{x: 4})"
+	if gno {
+		head, mutex = strings.Replace(head, "func put(mut v i64, k i64) { v = k }\n", "", 1), ""
+	}
+	g.sb.WriteString(head)
+	g.line = strings.Count(head, "\n")
 	for _, l := range strings.Split(`func body(i0 i64, i1 i64) i64 {
     var t i64 = 0
     var a A = A{x: 1}
@@ -308,18 +317,21 @@ func rulesProgram(seed int64) (string, rexec) {
     var v N = N{a: a, p: p, n: 3}
     var r Ref[P] = new(P{lo: 1, hi: 8})
     var xs []A = make([]A, 2)
-    var ps []P = make([]P, 2)
-    m := make(Mutex[A], A{x: 4})`, "\n") {
+    var ps []P = make([]P, 2)`+mutex, "\n") {
 		g.emit("", "%s", l)
 	}
 	body := g.block("    ", 9)
-	for _, l := range strings.Split(`    print_i64(t + a.x + p.lo * 2 + p.hi * 3 + v.n * 5 + r.lo * 7 + r.hi)
+	tail := `    print_i64(t + a.x + p.lo * 2 + p.hi * 3 + v.n * 5 + r.lo * 7 + r.hi)
     return 0
-}
+}`
+	if !gno {
+		tail += `
 func main() i64 {
     print_i64(body(str_to_i64(args_get(1)), str_to_i64(args_get(2))))
     return 0
-}`, "\n") {
+}`
+	}
+	for _, l := range strings.Split(tail, "\n") {
 		g.emit("", "%s", l)
 	}
 	return g.sb.String(), func(s *rulesModel) {
@@ -354,7 +366,7 @@ func TestStructRulesMatchTheModel(t *testing.T) {
 	lineOf := regexp.MustCompile(`m\.ao:(\d+):`)
 	ran, stops, removed := 0, 0, 0
 	for seed := first; seed < first+int64(count); seed++ {
-		src, model := rulesProgram(seed)
+		src, model := rulesProgram(seed, false)
 		dir := writeTree(t, map[string]string{"m.ao": src})
 		passed := map[int]bool{}
 		type want struct{ out, stop string }
