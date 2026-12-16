@@ -114,7 +114,7 @@ func test_request_body_is_exactly_its_length() {
 
 func test_framer_handles_split_and_pipelined_input() {
     wire := "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPOST /b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nde\r\n1\r\nf\r\n0\r\nT: v\r\n\r\n"
-    var f Framer = request_framer(100)
+    var f HttpFramer = request_framer(100)
     var got str = ""
     var i i64 = 0
     for i < len(wire) {

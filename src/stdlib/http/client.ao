@@ -161,7 +161,7 @@ func concat(parts []str) str {
 
 // decode_chunked decodes a complete RFC 9112 chunked body of at most MAX_RESPONSE_BODY bytes.
 func decode_chunked(raw str) (str, bool) {
-    var f Framer = response_framer(MAX_RESPONSE_BODY, false)
+    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, false)
     f.stage = STAGE_CHUNKED
     f.feed_str(raw)
     if f.advance(true) != 1 {
@@ -261,7 +261,7 @@ func do_request(n Net, host str, port i64, method str, target str, headers Map[s
         _ = n.close(fd)
         return Response{}, false
     }
-    var f Framer = response_framer(MAX_RESPONSE_BODY, method == "HEAD")
+    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, method == "HEAD")
     var r i64 = read_message(n, fd, mut f)
     for r == 1 && !is_final(parse_status_code(f.head)) {
         f.next()

@@ -19,8 +19,8 @@ const (
     STAGE_DONE = 5
 )
 
-// Framer holds the unread bytes of a connection and the message being assembled from them.
-type Framer struct {
+// HttpFramer holds the unread bytes of a connection and the message being assembled from them.
+type HttpFramer struct {
     buf         []u8
     pos         i64
     stage       i64
@@ -35,16 +35,16 @@ type Framer struct {
     body        []u8
 }
 
-func request_framer(max_body i64) Framer {
-    return Framer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), body: make([]u8, 0)}
+func request_framer(max_body i64) HttpFramer {
+    return HttpFramer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), body: make([]u8, 0)}
 }
 
 // response_framer reads a response; `no_body` is set for the answer to a HEAD request.
-func response_framer(max_body i64, no_body bool) Framer {
-    return Framer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), body: make([]u8, 0)}
+func response_framer(max_body i64, no_body bool) HttpFramer {
+    return HttpFramer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), body: make([]u8, 0)}
 }
 
-func (f mut Framer) feed(data []u8) {
+func (f mut HttpFramer) feed(data []u8) {
     var i i64 = 0
     for i < len(data) {
         push(mut f.buf, data[i])
@@ -52,7 +52,7 @@ func (f mut Framer) feed(data []u8) {
     }
 }
 
-func (f mut Framer) feed_str(s str) {
+func (f mut HttpFramer) feed_str(s str) {
     var i i64 = 0
     for i < len(s) {
         push(mut f.buf, u8(str_byte(s, i)))
@@ -65,7 +65,7 @@ func bytes_between(b []u8, lo i64, hi i64) []u8 {
 }
 
 // next drops the finished message and keeps the bytes that follow it.
-func (f mut Framer) next() {
+func (f mut HttpFramer) next() {
     f.buf = bytes_between(f.buf, f.pos, len(f.buf))
     f.pos = 0
     f.stage = STAGE_HEAD
@@ -264,7 +264,7 @@ func parse_chunk_size(line str) i64 {
 }
 
 // read_head parses the start line and headers of buf[0:end] and chooses how the body is framed.
-func (f mut Framer) read_head(end i64) i64 {
+func (f mut HttpFramer) read_head(end i64) i64 {
     head := bytes_to_str(bytes_between(f.buf, 0, end))
     f.head = head
     f.pos = end
@@ -359,7 +359,7 @@ func (f mut Framer) read_head(end i64) i64 {
 }
 
 // read_chunks consumes the complete chunks in buf; it returns 0, or an error status.
-func (f mut Framer) read_chunks() i64 {
+func (f mut HttpFramer) read_chunks() i64 {
     for true {
         eol := find_line_end(f.buf, f.pos)
         if eol < 0 || eol - f.pos > MAX_CHUNK_LINE {
@@ -400,7 +400,7 @@ func (f mut Framer) read_chunks() i64 {
 }
 
 // read_trailer skips trailer lines up to the blank line that ends a chunked message.
-func (f mut Framer) read_trailer() i64 {
+func (f mut HttpFramer) read_trailer() i64 {
     for f.stage == STAGE_TRAILER {
         eol := find_line_end(f.buf, f.pos)
         if len(f.buf) - f.need > MAX_HEAD_BYTES && (eol < 0 || eol - f.need > MAX_HEAD_BYTES) {
@@ -419,7 +419,7 @@ func (f mut Framer) read_trailer() i64 {
 
 // advance works through the buffered bytes. It returns 0 when more input is needed, 1 when a whole
 // message is ready, or the HTTP status describing the error; `eof` says no more bytes will come.
-func (f mut Framer) advance(eof bool) i64 {
+func (f mut HttpFramer) advance(eof bool) i64 {
     if f.stage == STAGE_HEAD {
         if !f.is_response && f.need == 0 && len(f.buf) >= 2 && i64(f.buf[0]) == 13 && i64(f.buf[1]) == 10 {
             // RFC 9112 2.2: ignore one empty line before the request line.
@@ -474,7 +474,7 @@ func (f mut Framer) advance(eof bool) i64 {
     return 0
 }
 
-func (f Framer) request() Request {
+func (f HttpFramer) request() Request {
     tgt := parse_target(f.head)
     return Request{
         method: parse_method(f.head),
@@ -486,7 +486,7 @@ func (f Framer) request() Request {
     }
 }
 
-func (f Framer) response() Response {
+func (f HttpFramer) response() Response {
     return Response{
         status: parse_status_code(f.head),
         reason: parse_reason(f.head),
@@ -498,7 +498,7 @@ func (f Framer) response() Response {
 // parse_request_checked reads exactly one request from raw. The status is 0, or the HTTP status to
 // answer with: 400 malformed or cut off, 413 body too large, 431 head too large, 501, 505.
 func parse_request_checked(raw str) (Request, i64) {
-    var f Framer = request_framer(MAX_REQUEST_BODY)
+    var f HttpFramer = request_framer(MAX_REQUEST_BODY)
     f.feed_str(raw)
     r := f.advance(true)
     if r != 1 {
@@ -515,7 +515,7 @@ func is_final(status i64) bool {
 // parse_response_checked reads one final response from raw (1xx responses before it are skipped);
 // ok is false when it is malformed, cut off or too large.
 func parse_response_checked(raw str, head_request bool) (Response, bool) {
-    var f Framer = response_framer(MAX_RESPONSE_BODY, head_request)
+    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, head_request)
     f.feed_str(raw)
     for true {
         if f.advance(true) != 1 {
@@ -531,7 +531,7 @@ func parse_response_checked(raw str, head_request bool) (Response, bool) {
 
 // read_message reads from the socket until one message is complete: 1, an error status, or 0 when
 // the peer closed before sending anything.
-func read_message(n Net, fd i64, mut f Framer) i64 {
+func read_message(n Net, fd i64, mut f HttpFramer) i64 {
     for true {
         r := f.advance(false)
         if r != 0 {
