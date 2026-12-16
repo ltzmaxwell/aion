@@ -14,7 +14,8 @@ import (
 )
 
 func TestRunnerTimeLimitAndCleanup(t *testing.T) {
-	const c = `#include <stdint.h>
+	const c = `#define _GNU_SOURCE 1
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
