@@ -179,6 +179,20 @@ func (c *Checker) checkIndexValue(e Expr) *Diagnostic {
 	return c.typeErr(e.exprSpan(), "an index must be an integer, not %s", formatTypeRefShort(ty))
 }
 
+// specMap reports a map where contracts and ghost code may write m[k].
+func (c *Checker) specMap(t TypeRef) bool {
+	return t.Name == "Map" && (c.inSpecExpr || c.inGhost)
+}
+
+func (c *Checker) mapIndexType(ex *IndexExpr, m TypeRef) (TypeRef, *Diagnostic) {
+	ty, err := c.checkExpr(ex.Index)
+	if err != nil {
+		return TypeRef{}, err
+	}
+	key, _, _ := strings.Cut(m.DType, ":")
+	return c.mapValType(m.DType, ex.Span), c.checkStore(ex.Index, ty, TypeRef{Name: key}, ex.Span, "map key")
+}
+
 func (c *Checker) nullable(t TypeRef) bool {
 	switch t.Name {
 	case "nil", "Ref", "Slice", "Map", "Chan", "Mutex":
@@ -362,6 +376,11 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		}
 		if len(types) == 2 && types[1].Name != "str" {
 			return c.typeErr(ex.Args[1].Span, "assert message must be a str, not %s", formatTypeRefShort(types[1]))
+		}
+		return nil
+	case "cap":
+		if len(types) != 1 || types[0].Name != "Slice" {
+			return c.typeErr(ex.Span, "cap expects one slice")
 		}
 		return nil
 	case "proof_assert", "unfold", "fold", "chan_select", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "ite":
@@ -4256,6 +4275,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
+			if c.specMap(bty) {
+				return c.mapIndexType(ex, bty)
+			}
 			if err := c.checkIndexValue(ex.Index); err != nil {
 				return TypeRef{}, err
 			}
@@ -4271,6 +4293,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		vi, err := c.indexableVar(ex.Base, ex.Span, false)
 		if err != nil {
 			return TypeRef{}, err
+		}
+		if c.specMap(vi.ty) {
+			return c.mapIndexType(ex, vi.ty)
 		}
 		if err := c.checkIndexValue(ex.Index); err != nil {
 			return TypeRef{}, err
@@ -5253,7 +5278,7 @@ func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Dia
 		return nil, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: sp,
 			Message: fmt.Sprintf("use of moved variable %q (moved at line %d)", name, vi.movedAt.Line)}
 	}
-	if vi.ty.Name == "Slice" || (!write && vi.ty.Name == "str") {
+	if vi.ty.Name == "Slice" || (!write && (vi.ty.Name == "str" || c.specMap(vi.ty))) {
 		return vi, nil
 	}
 	return nil, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
