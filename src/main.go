@@ -74,7 +74,7 @@ var commandArgs = map[string]argSpec{
 	"check":       {sourceFlags, sourceValues, 1, false},
 	"build":       {sourceFlags, sourceValues, 1, false},
 	"run":         {sourceFlags, sourceValues, 1, true},
-	"test":        {sourceFlags, sourceValues, 1 << 30, false},
+	"test":        {sourceFlags, sourceValues + " --timeout", 1 << 30, false},
 	"verify-cert": {sourceFlags, sourceValues, 2, false},
 	"port-eval":   {sourceFlags, sourceValues, 2, false},
 	"emit-smt":    {sourceFlags, sourceValues, 1, false},
@@ -140,7 +140,7 @@ func checkArgs(cmd string, args []string) error {
 			if n, err := strconv.Atoi(args[i]); (a == "-j" || a == "--jobs") && (err != nil || n < 1) {
 				return fmt.Errorf("aionc %s: %s needs a number above 0, got %q", name, a, args[i])
 			}
-		case slices.Contains(strings.Fields(spec.flags), a):
+		case slices.Contains(strings.Fields(spec.flags), a), name == "test" && strings.HasPrefix(a, "--timeout="):
 		case strings.HasPrefix(a, "-") && a != "-":
 			return fmt.Errorf("aionc %s: unknown option %q (see `aionc help`)", name, a)
 		default:

@@ -5,8 +5,23 @@ import (
 	"strings"
 )
 
-// Portable NVIDIA CUDA C Backend lowered directly from Aion Typed SSA IR (M75).
-// Uses `__restrict__` on `mut` slice buffers derived soundly from Aion's MVS `E102_MUT_ALIAS` proof.
+// NVIDIA CUDA C text for `@kernel` functions (`aionc emit-cuda`), built from the same kernel form as
+// the Metal text. `__restrict__` on `mut` slices is sound because E102 keeps them apart from every
+// other argument.
+
+var cudaDialect = &accelDialect{
+	types: map[string]string{"f32": "float", "f64": "double", "bool": "bool", "i8": "signed char", "i16": "short", "i32": "int",
+		"i64": "long long", "u8": "unsigned char", "u16": "unsigned short", "u32": "unsigned int", "u64": "unsigned long long"},
+	i64: "LL", u64: "ULL",
+	fn: func(name, ty string) string {
+		if ty == "f32" {
+			return name + "f"
+		}
+		return name
+	},
+	reserved: wordSet(accelCWords + ` sqrtf expf logf cosf sinf powf blockIdx blockDim threadIdx gridDim warpSize dim3
+min max abs floor ceil round trunc fabs y0 y1 yn j0 j1 jn gamma signgam`),
+}
 
 func emitCUDAFromSSA(mod *SSAModule) string {
 	var b strings.Builder
@@ -18,7 +33,11 @@ func emitCUDAFromSSA(mod *SSAModule) string {
 			continue
 		}
 		emitted++
-		emitCUDAKernel(&b, fn)
+		if why := fn.refusal(true, true); why != "" {
+			fmt.Fprintf(&b, "#error \"kernel %s was not generated: %s\"\n\n", fn.Name, cErrorText(why))
+			continue
+		}
+		emitCUDAKernel(&b, fn.Kernel)
 	}
 	if emitted == 0 {
 		b.WriteString("// (no @kernel functions in module)\n")
@@ -26,49 +45,29 @@ func emitCUDAFromSSA(mod *SSAModule) string {
 	return b.String()
 }
 
-func cudaElemType(ssaTy string) string {
-	switch ssaTy {
-	case "slice:f32", "f32":
-		return "float"
-	case "slice:f64", "f64":
-		return "double"
-	case "slice:u8", "u8":
-		return "unsigned char"
-	case "slice:i64", "i64":
-		return "long long"
-	case "slice:i32", "i32":
-		return "int"
-	default:
-		return "long long"
-	}
-}
-
-func emitCUDAKernel(b *strings.Builder, fn *SSAFunc) {
+func emitCUDAKernel(b *strings.Builder, k *kernelIR) {
+	p := newAccelPrinter(cudaDialect, k)
 	var params []string
-	for _, p := range fn.Params {
-		if strings.HasPrefix(p.Type, "slice:") {
-			et := cudaElemType(p.Type)
-			if p.Mode == ModeMut {
-				params = append(params, fmt.Sprintf("%s* __restrict__ %s", et, p.Name))
-			} else {
-				params = append(params, fmt.Sprintf("const %s* __restrict__ %s", et, p.Name))
-			}
-		} else {
-			params = append(params, fmt.Sprintf("%s %s", cudaElemType(p.Type), p.Name))
+	for _, v := range k.Params {
+		ct := cudaDialect.types[v.Ty]
+		switch {
+		case v.Slice && v.Mut:
+			params = append(params, fmt.Sprintf("%s* __restrict__ %s", ct, p.name(v)))
+		case v.Slice:
+			params = append(params, fmt.Sprintf("const %s* __restrict__ %s", ct, p.name(v)))
+		default:
+			params = append(params, fmt.Sprintf("%s %s", ct, p.name(v)))
 		}
 	}
-	fmt.Fprintf(b, "extern \"C\" __global__ void %s(%s) {\n", fn.Name, strings.Join(params, ", "))
+	for _, v := range k.Params {
+		if v.NeedLen {
+			params = append(params, "long long "+p.lens[v])
+		}
+	}
+	b.WriteString(kernelLimits)
+	fmt.Fprintf(b, "extern \"C\" __global__ void %s(%s) {\n", k.Name, strings.Join(params, ", "))
 	b.WriteString("    long long tid = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;\n")
 	b.WriteString("    long long gsize = (long long)gridDim.x * (long long)blockDim.x;\n")
-	if fn.SourceFn != nil {
-		var parLoop *SSALoop
-		for _, lp := range fn.Loops {
-			if lp.Kind == "parallel" {
-				parLoop = lp
-				break
-			}
-		}
-		emitAccelStmts(b, fn.SourceFn.Body, "    ", parLoop, "cuda")
-	}
+	b.WriteString(p.kernelBody(k))
 	b.WriteString("}\n\n")
 }
