@@ -4280,7 +4280,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		c.lastCapturesCap = vi.capturesCap
 		c.lastMaxCaptureDepth = vi.maxCaptureDepth
-		return vi.ty, nil
+		ty := vi.ty
+		ty.NonSend = ty.NonSend || ty.Name == "Func" && vi.nonSend
+		return ty, nil
 
 	case *QuantExpr:
 		// Typecheck quantifier binders in a nested lexical scope.
@@ -5368,6 +5370,9 @@ func formatPlacePath(root string, segs []string) string {
 func (c *Checker) typeIsNonSend(ty TypeRef, seen map[string]bool) (bool, string) {
 	if ty.Scoped || ty.NonSend {
 		return true, "closure capturing non-thread-safe state"
+	}
+	if ty.Name == "Rand" { // every call updates its state without a lock
+		return true, "Rand"
 	}
 	if ty.Name == "Ref" {
 		if ty.DType != "" {
