@@ -1818,6 +1818,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 			return err
 		}
 	}
+	if err := c.checkExits(fn, fn.Span); err != nil {
+		return err
+	}
 	if err := c.checkSecretFlow(fn); err != nil {
 		return err
 	}
@@ -3587,6 +3590,93 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	return nil
 }
 
+// blockExits reports whether control can never reach the end of stmts.
+func blockExits(stmts []Stmt) bool {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *ReturnStmt:
+			return true
+		case *ExprStmt:
+			if ce, ok := s.Expr.(*CallExpr); ok && ce.Callee == "assert" && len(ce.Args) > 0 {
+				if b, ok := ce.Args[0].Expr.(*BoolLitExpr); ok && !b.Val {
+					return true
+				}
+			}
+		case *IfStmt:
+			if blockExits(s.Then) && blockExits(s.Else) {
+				return true
+			}
+		case *WhileStmt:
+			if b, ok := s.Cond.(*BoolLitExpr); ok && b.Val && !hasBreak(s.Body) {
+				return true
+			}
+		case *RegionStmt:
+			if blockExits(s.Body) {
+				return true
+			}
+		case *WithStmt:
+			if blockExits(s.Body) {
+				return true
+			}
+		case *SwitchStmt:
+			exits, hasDefault := true, false
+			for _, sc := range s.Cases {
+				hasDefault = hasDefault || sc.Default
+				exits = exits && blockExits(sc.Body) && !hasBreak(sc.Body)
+			}
+			if exits && hasDefault {
+				return true
+			}
+		case *MatchStmt:
+			exits := len(s.Arms) > 0
+			for _, arm := range s.Arms {
+				exits = exits && blockExits(arm.Body)
+			}
+			if exits {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasBreak reports a `break` that leaves the loop or switch directly around stmts.
+func hasBreak(stmts []Stmt) bool {
+	for _, st := range stmts {
+		found := false
+		switch s := st.(type) {
+		case *BreakStmt:
+			return true
+		case *IfStmt:
+			found = hasBreak(s.Then) || hasBreak(s.Else)
+		case *RegionStmt:
+			found = hasBreak(s.Body)
+		case *WithStmt:
+			found = hasBreak(s.Body)
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				found = found || hasBreak(arm.Body)
+			}
+		}
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// checkExits refuses a function with a result whose body can end without returning one.
+func (c *Checker) checkExits(fn *FnDecl, sp Span) *Diagnostic {
+	if isVoid(fn.RetType) && len(fn.RetTypes) == 0 || blockExits(fn.Body) {
+		return nil
+	}
+	d := c.typeErr(sp, "missing return: %s can reach its end without returning a value", fn.Name)
+	if d != nil {
+		d.SuggestedEdit = "add a `return` on every path, or end an impossible path with `assert(false)`"
+	}
+	return d
+}
+
 // checkReturnCount checks that a return gives as many values as the function declares.
 // It runs after the value is checked, so a method call already names its function.
 func (c *Checker) checkReturnCount(s *ReturnStmt) *Diagnostic {
@@ -3947,9 +4037,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 		}
+		exitErr := c.checkExits(&FnDecl{Name: "closure", RetType: ex.RetType, Body: ex.Body}, ex.Span)
 		c.vars = savedVars
 		c.cur = savedCur
 		c.blockDecls = savedDecls
+		if exitErr != nil {
+			return TypeRef{}, exitErr
+		}
 		c.lastFnCaptures = caps
 		c.lastCapturesCap = capturesCap
 		c.lastMaxCaptureDepth = maxCapDepth

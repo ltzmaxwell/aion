@@ -344,3 +344,31 @@ func TestR3Types(t *testing.T) {
 		{"float_literals_adapt", r3Body("var x f64 = 2.0\ny := x * 1.5 + 1.0\nprint_f64(y / 2.0)"), ""},
 	})
 }
+
+func TestR3MissingReturn(t *testing.T) {
+	e := "enum E { P(i64), Q }\n"
+	r3Run(t, []r3Case{
+		{"if_only", "func f(x i64) i64 ensures result > 0 { if x > 0 { return 5 } }", "E200"},
+		{"empty", "func f() i64 { }", "E200"},
+		{"else_if_gap", "func f(x i64) i64 { if x > 0 { return 1 } else if x < 0 { return 2 } }", "E200"},
+		{"counted_loop", "func f(n i64) i64 { var i = 0\nfor i < n { return i } }", "E200"},
+		{"loop_with_break", "func f(n i64) i64 { for true { if n > 3 { break }\nreturn 1 } }", "E200"},
+		{"loop_break_in_match", e + "func f(x E) i64 { for true { match x { E.P(v) => { break }\n_ => { return 2 } } } }", "E200"},
+		{"switch_no_default", "func f(n i64) i64 { switch n { case 1: return 1 } }", "E200"},
+		{"switch_break", "func f(n i64) i64 { switch n { case 1: if n > 0 { break }\nreturn 1\ndefault: return 2 } }", "E200"},
+		{"match_one_arm", e + "func f(x E) i64 { match x { E.P(v) => { return v }\nE.Q => { } } }", "E200"},
+		{"second_result", "func f(x i64) (i64, str) { if x > 0 { return 1, \"a\" } }", "E200"},
+		{"closure", r3Body("g := func(x i64) i64 { if x > 0 { return 1 } }\nprint_i64(g(1))"), "E200"},
+		{"main", "func main() i64 { print_i64(1) }", "E200"},
+
+		{"if_else", "func f(x i64) i64 { if x > 0 { return 1 } else if x < 0 { return 2 } else { return 3 } }", ""},
+		{"endless_loop", "func f(x i64) i64 { var i = x\nfor true { i++\nif i > 10 { return i } } }", ""},
+		{"endless_loop_inner_breaks", "func f(x i64) i64 { var i = x\nfor true { i++\nfor true { break }\nswitch i { case 9: break\ndefault: return i } } }", ""},
+		{"switch_default", "func f(n i64) i64 { switch n { case 1: return 1\ndefault: return 2 } }", ""},
+		{"match_all", e + "func f(x E) i64 { match x { E.P(v) => { return v }\nE.Q => { return 2 } } }", ""},
+		{"match_wildcard", e + "func f(x E) i64 { match x { E.P(v) => { return v }\n_ => { return 2 } } }", ""},
+		{"region_and_with", "type A struct { x i64 }\nfunc f(mut a A) i64 { region r { with mut x := a.x { x = 1\nreturn x } } }", ""},
+		{"impossible_path", "func f(x i64) i64 { if x > 0 { return 1 }\nassert(false, \"x must be positive\") }", ""},
+		{"void", "func f(x i64) { if x > 0 { return } }", ""},
+	})
+}
