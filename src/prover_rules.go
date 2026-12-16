@@ -167,6 +167,9 @@ func (p *prover) ruleObligation(sd *StructDecl, sp Span, formula string, proven 
 	}
 	if len(p.rules.partsOf(sd).run) > 0 {
 		p.obs = append(p.obs, ob)
+		if !proven {
+			p.stop(byViperFn, nil, sp, fmt.Sprintf("the struct invariant of %s is not proven here", sd.Name), addGuard)
+		}
 	}
 	if len(p.rules.partsOf(sd).spec) > 0 {
 		ob.Formula, ob.Status, ob.Solver = pendingShown, "tier2_pending", "tier2-pending"
@@ -409,6 +412,9 @@ func (p *prover) litRules(x *StructLitExpr, sd *StructDecl, v symVal) {
 	} else if omitted != "" {
 		p.elisions.recordRule(key, also == ruleProven)
 		p.incomplete = p.incomplete || also != ruleProven
+		if also != ruleProven {
+			p.stop(byViperFn, nil, x.Span, fmt.Sprintf("the struct invariant of %s is not proven for the omitted field %q", inner, omitted), "give the field a value")
+		}
 	}
 }
 

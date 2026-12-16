@@ -18,6 +18,7 @@ type TrustSummary struct {
 	ProvenFns         []string `json:"proven_fns"`
 	RuntimeCheckedFns []string `json:"runtime_checked_fns"`
 	UnsafeFns         []string `json:"unsafe_fns"`
+	TrustedNopanic    []string `json:"trusted_nopanic,omitempty"` // extern functions taken at their word
 }
 
 // ProverInfo reports exact per-tier solver usage and Z3/gnoprove/viper availability (no silent fallback).
@@ -267,6 +268,7 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 		ProvenFns:         []string{},
 		RuntimeCheckedFns: []string{},
 		UnsafeFns:         []string{},
+		TrustedNopanic:    trustedNopanic(f),
 	}
 	for _, fn := range f.Funcs {
 		if fn.Imported {
@@ -368,6 +370,7 @@ func makeSignedCertWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vp
 }
 
 // applyTier2Discharge upgrades unresolved Tier-1 obligations on functions proved by Tier-2.
+// `nopanic` is left to dischargeNopanic: a verified function may hold operations Viper skipped.
 func applyTier2Discharge(obs []Obligation, verifiedFns []string, solverTag string, extraObs []Obligation) []Obligation {
 	out := append([]Obligation(nil), obs...)
 	if len(verifiedFns) > 0 {
@@ -376,7 +379,7 @@ func applyTier2Discharge(obs []Obligation, verifiedFns []string, solverTag strin
 			vset[fn] = true
 		}
 		for i := range out {
-			if out[i].Status != "proven" && vset[out[i].Fn] {
+			if out[i].Status != "proven" && vset[out[i].Fn] && out[i].Kind != "nopanic" {
 				out[i].Status = "proven"
 				out[i].Solver = solverTag
 			}
@@ -479,7 +482,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 				runCfg.Backend = gv.Backend
 			}
 		}
-		vpObs, vpInfo, _, vpDiag := runViperVerify(u.File, runCfg)
+		vpObs, vpInfo, emitted, vpDiag := runViperVerify(u.File, runCfg)
 		if vpDiag != nil {
 			return fmt.Errorf("%s: %s", vpDiag.ErrorCode, vpDiag.Message)
 		}
@@ -487,6 +490,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 			return fmt.Errorf("E305_CERT_UNPROVEN: viper re-verification did not achieve verified verdict")
 		}
 		merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+		dischargeNopanic(u.File, merged, emitted, vpInfo)
 		want := certForWithTier2(u, merged, nil, vpInfo)
 		if got.Package != want.Package {
 			return fmt.Errorf("E304_CERT_INVALID: viper certificate package %q does not match source package %q", got.Package, want.Package)
