@@ -430,6 +430,14 @@ func main() i64 {
     mu := make(Mutex[func() i64], mk(3)) h := mutex_get(mu) print_i64(h())
     var fs []func() i64 = make([]func() i64, 0) push(mut fs, g) push(mut fs, f)
     k := func(q []func() i64, x i64) i64 { return sum(q, x) + x } print_i64(k(fs, 10)) return 0 }`, want: "12333"},
+		{name: "double_negation_and_underscore_names", src: `
+type A struct { x i64 }
+func (a A) m() i64 { return a.x }
+func A__m(a A) i64 { return a.x + 1 }
+func (a A) n__k() i64 { return a.x + 2 }
+func A__n__k(a A) i64 { return a.x + 3 }
+func main() i64 { a := A{x: 1} print_i64(a.m()) print_i64(A__m(a)) print_i64(a.n__k()) print_i64(A__n__k(a))
+    y := 2.5 print_f64(-(-y)) print_i64(i64(-(-5.0) == 5.0)) return 0 }`, want: "12342.51"},
 		{name: "captured_container_of_functions", src: `
 func ap(f func() i64) i64 { return f() }
 func mk(n i64) func() i64 { return func() i64 { return n } }
