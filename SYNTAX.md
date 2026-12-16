@@ -2,7 +2,7 @@
 
 > **Authoritative Specification:** [`SPEC.md`](SPEC.md) is the single authoritative specification of Aion's core language, semantics, diagnostics, and conformance suite (`eval/conformance/`). This page is a concise syntax cheat sheet matching `SPEC.md`.
 
-Aion uses a **Go/Gno-familiar flat surface syntax** with zero-GC Perceus RC, explicit `mut` / capability boundaries, inline SMT-backed contracts, and native C11 codegen. Legacy v0.1 aliases (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted for backward compatibility.
+Aion uses a **Go/Gno-familiar flat surface syntax** with zero-GC Perceus RC, explicit `mut` / capability boundaries, inline SMT-backed contracts, and native C11 codegen. Older aliases (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted for backward compatibility.
 
 ---
 
@@ -132,7 +132,7 @@ Stmt        := Ident ":=" Expr
 | `struct`, `enum`, `interface` | Value records, tagged sum types (exhaustive `match`), structural fat-pointer interfaces |
 | `func(...)`, `scoped func(...)` | Escaping RC closures and stack-allocated non-escaping callbacks |
 | `OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec` | Non-forgeable capability tickets rooted in `func main(os OS) i64` |
-| `Tensor[...]`, `GPU` *(experimental)* | Experimental accelerator/ML types outside the frozen core |
+| `Tensor[...]`, `GPU` *(experimental)* | Experimental accelerator/ML types outside the core |
 
 ---
 
@@ -165,7 +165,7 @@ aionc lsp
 aionc mod graph <target>
 aionc clean [dir]
 
-# Experimental commands & flags (unfrozen / unaudited)
+# Experimental commands & flags (unaudited)
 aionc sim [--seeds 1..N] [--drop-bps N] [--shrink] <file.ao>
 aionc emit-mlir <file.ao>
 aionc emit-metal <file.ao>

@@ -8,7 +8,7 @@ import (
 
 // Build metadata injected via -ldflags in src/Makefile and release workflows.
 var (
-	aionVersion   = "v0.8.0-dev"
+	aionVersion   = "v0.1.0-dev"
 	aionGitCommit = "dev"
 	aionBuildDate = "unknown"
 )
@@ -33,7 +33,7 @@ func runVersionCLI(args []string) int {
 	}
 	info := versionInfo{
 		Version:   aionVersion,
-		Spec:      "v0.8-core",
+		Spec:      "v0.1-core",
 		Commit:    aionGitCommit,
 		BuildDate: aionBuildDate,
 		GoVersion: runtime.Version(),

@@ -4,7 +4,7 @@ AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
 PORT ?= 8080
 
-# --- Frozen Core Targets (zero dependency on experimental packages/llm, packages/nn, GPU, or Docker) ---
+# --- Core Targets (zero dependency on experimental packages/llm, packages/nn, GPU, or Docker) ---
 
 build: aionc
 
@@ -12,7 +12,7 @@ aionc:
 	@$(MAKE) -C src build
 
 core-verify: build fmt-check conformance test-go test-stdlib case-study bench-smoke examples
-	@echo "=== ALL FROZEN-CORE CHECKS PASSED ==="
+	@echo "=== ALL CORE CHECKS PASSED ==="
 
 test: test-go test-stdlib
 
@@ -72,7 +72,7 @@ docs: aionc
 verify:
 	@bash eval/verify.sh
 
-# --- Experimental Targets (unaudited ML/LLM/NN research demos; decoupled from Frozen Core) ---
+# --- Experimental Targets (unaudited ML/LLM/NN research demos; decoupled from the core) ---
 
 llm-verify: aionc
 	@bash eval/verify_llm_evolution.sh

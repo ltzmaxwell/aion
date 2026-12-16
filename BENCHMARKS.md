@@ -1,4 +1,4 @@
-# Aion Benchmarks (`v0.8-core`)
+# Aion Benchmarks (`v0.1-core`)
 
 > **Policy:** Every number below was measured live from reproducible sources in [`benchmarks/`](benchmarks/) via [`scripts/bench_compare.py`](scripts/bench_compare.py). Every target is verified to emit the **exact same deterministic `CHECKSUM`** on every run, and every Aion binary passes both Perceus exit leak detection (`aion_live_allocs == 0`) and `clang -fsanitize=address,undefined` (`--smoke`).
 
@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Host Hardware** | Apple M5 (10 cores, 24 GB unified memory) |
 | **OS / Arch** | `Darwin 25.6.0 (arm64)` |
-| **Aion Compiler** | `aionc` `v0.8.0-dev` (`spec v0.8-core`, commit `88f0479`, C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
+| **Aion Compiler** | `aionc` at commit `88f0479` (then numbered `v0.8.0-dev`, now `v0.1.0-dev`; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
 | **Go** | `go1.26.5 darwin/arm64` (`go build`) |
 | **Rust** | `rustc 1.100.1 (20ddd0171 2026-11-25)` (`-C opt-level=3`, safe Rust, zero `unsafe`) |
 | **C11** | `Apple clang 21.0.0` (`-O2 -std=c11 -ffp-contract=off`) |

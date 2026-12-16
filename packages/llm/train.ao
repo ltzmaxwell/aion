@@ -2,7 +2,7 @@ package llm
 
 import "../nn"
 
-// EXPERIMENTAL (outside Aion's frozen core surface in SPEC.md):
+// EXPERIMENTAL (outside Aion's core surface in SPEC.md):
 // =============================================================================
 // End-to-End Multi-Layer Transformer From-Scratch Trainer (Built on `packages/nn`)
 // =============================================================================

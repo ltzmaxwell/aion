@@ -38,7 +38,7 @@ Core commands (SPEC.md):
   init         Scaffold a new verified Aion project (aion.mod, core contract, tests, CI, MCP hint)
   clean        Remove cached .aion/ build/cert artifacts
 
-Experimental commands & flags (unfrozen / unaudited):
+Experimental commands & flags (unaudited):
   sim          Deterministic chaos simulator & fault shrinker [experimental]
   emit-mlir    Emit experimental MLIR lowering [experimental]
   emit-metal   Emit experimental Apple Metal MSL [experimental]

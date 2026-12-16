@@ -1,6 +1,6 @@
 package llm
 
-// EXPERIMENTAL (outside Aion's frozen core surface in SPEC.md):
+// EXPERIMENTAL (outside Aion's core surface in SPEC.md):
 // Single-Source Verified `@kernel` LLM Ops & Const-Generic Tiled Kernels (M74/M75)
 // The exact same pure-Aion `@kernel` functions compile to:
 //   - Native CPU C11 (`aionc build`)

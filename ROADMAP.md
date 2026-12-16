@@ -1,6 +1,8 @@
-# Aion Roadmap — Historical Milestones & Core Surface Freeze
+# Aion Roadmap — Historical Milestones & Core Surface
 
-> **Core Surface Freeze Policy (Current):** Aion's core language, C11 backend, prover/check-elision pipeline, capability sandbox *(pre-audit)*, and core stdlib are frozen and specified in [`SPEC.md`](SPEC.md). The following areas developed in historical milestones below are explicitly **Experimental (unfrozen / unaudited)**: `std/tls`, `std/crypto`, GPU/MLIR/CUDA/Metal backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm`, `packages/nn`, `packages/rl`, `std/ml`, and `aionc sim`.
+> **Version numbers:** `v0.1.0` to `v0.8.0` in this file are historical. Their tags were removed on 2026-12-16, and numbering restarted at `v0.1.0-dev`.
+
+> **Core Surface (Current):** Aion's core language, C11 backend, prover/check-elision pipeline, capability sandbox *(pre-audit)*, and core stdlib are specified in [`SPEC.md`](SPEC.md); rules may still change, each breaking change with a migration note. The following areas developed in historical milestones below are explicitly **Experimental (unaudited)**: `std/tls`, `std/crypto`, GPU/MLIR/CUDA/Metal backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm`, `packages/nn`, `packages/rl`, `std/ml`, and `aionc sim`.
 
 **Original Historical North Star:** Train a decoder-only Transformer end-to-end in Aion with zero GC, inline verified contracts, compile-time tensor shape proofs, and single-source MLIR lowering (CPU, CUDA, Metal, Ascend NPU).
 

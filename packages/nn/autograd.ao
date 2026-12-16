@@ -1,6 +1,6 @@
 package nn
 
-// EXPERIMENTAL (outside Aion's frozen core surface in SPEC.md):
+// EXPERIMENTAL (outside Aion's core surface in SPEC.md):
 // =============================================================================
 // packages/nn — Minimal PyTorch-Style Reverse-Mode Autograd Engine (Pure Aion)
 // =============================================================================
