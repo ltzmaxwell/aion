@@ -30,13 +30,13 @@ Governed by [`aion.mod`](../case-studies/custody-vault/v2_proven_core/aion.mod) 
 
 | Package | Verification Frontier Demonstrated | Functions | Viper Lines | Zero-Docker Dual-Backend Verdict (`silicon+carbon`) | Offline Cert Verify (CLI Wall) |
 | :--- | :--- | :---: | :---: | :--- | :---: |
-| [`ledger/`](../case-studies/custody-vault/v2_proven_core/ledger/ledger.ao) | `@pure ghost func seq_sum`, inductive `lemma_sum_update`, `apply_transfer` + `settle_batch` global supply conservation, `prove-assist` target | 6 | 259 | `status=proven` (`builtin=15`, `viper=30`, `unknown=0`) | `13.84ms` |
-| [`audit/`](../case-studies/custody-vault/v2_proven_core/audit/audit.ao) | Recursive `Ref[AuditEntry]` Merkle chain, `RefInv_AuditEntry` predicate, `chain_len` ghost spec, explicit `unfold`/`fold`, `sink` transfer | 5 | 147 | `status=proven` (`builtin=2`, `viper=15`, `unknown=0`) | `18.10ms` |
-| [`policy/`](../case-studies/custody-vault/v2_proven_core/policy/policy.ao) | `TransferPolicy` Liskov behavioral subtyping (`RetailPolicy`, `InstitutionalPolicy`), contracted closure `apply_fee_rule`, pure risk kernels (`--export-smt2` / `--export-lean --verify-lean`) | 8 | 223 | `status=proven` (`builtin=9`, `viper=18`, `unknown=0`) | `5.51ms` |
-| [`vault/`](../case-studies/custody-vault/v2_proven_core/vault/vault.ao) | `Mutex[VaultReserve]` floor/ceiling lock invariant, `Chan[i64]` positive-order invariant, `@secret` `TenantSecrets` (`ed25519_sign`, `sha256_hex`, `declassify`) | 9 | 235 | `status=proven` (`builtin=0`, `viper=21`, `unknown=0`) | `17.28ms` |
-| [`gateway/main.ao`](../case-studies/custody-vault/v2_proven_core/gateway/main.ao) | `--strict-caps` (`OS` → `IO`) orchestrator compiled with `--viper --viper-opt` | — | — | `total_elided=53` (`bounds=26/34`, `overflow=13/23`, `divmod=2/3`, `invariants=12/12`) | — |
+| [`ledger/`](../case-studies/custody-vault/v2_proven_core/ledger/ledger.ao) | `@pure ghost func seq_sum`, inductive `lemma_sum_update`, `apply_transfer` + `settle_batch` global supply conservation, `prove-assist` target | 6 | 308 | `status=proven` (`builtin=19`, `viper=26`, `unknown=0`) | `13.84ms` |
+| [`audit/`](../case-studies/custody-vault/v2_proven_core/audit/audit.ao) | Recursive `Ref[AuditEntry]` Merkle chain, `RefInv_AuditEntry` predicate, `chain_len` ghost spec, explicit `unfold`/`fold`, `sink` transfer | 5 | 185 | `status=proven` (`builtin=5`, `viper=14`, `unknown=0`) | `18.10ms` |
+| [`policy/`](../case-studies/custody-vault/v2_proven_core/policy/policy.ao) | `TransferPolicy` Liskov behavioral subtyping (`RetailPolicy`, `InstitutionalPolicy`), contracted closure `apply_fee_rule`, pure risk kernels (`--export-smt2` / `--export-lean --verify-lean`) | 8 | 254 | `status=proven` (`builtin=11`, `viper=18`, `unknown=0`) | `5.51ms` |
+| [`vault/`](../case-studies/custody-vault/v2_proven_core/vault/vault.ao) | `Mutex[VaultReserve]` floor/ceiling lock invariant, `Chan[i64]` positive-order invariant, `@secret` `TenantSecrets` (`ed25519_sign`, `sha256_hex`, `declassify`) | 9 | 298 | `status=proven` (`builtin=5`, `viper=20`, `unknown=0`) | `17.28ms` |
+| [`gateway/main.ao`](../case-studies/custody-vault/v2_proven_core/gateway/main.ao) | `--strict-caps` (`OS` → `IO`) orchestrator compiled with `--viper --viper-opt` | — | — | `total_elided=63` (`bounds=26/34`, `overflow=17/23`, `divmod=2/3`, `invariants=12/12`, `struct_rules=6/6`) | — |
 
-All 4 domain packages cross-verify on **both** zero-Docker native Silicon and native Carbon/Boogie (`viper_backend=silicon+carbon`) with **`overflow=true vacuity=true strict_ai=true unknown=0`** (28 functions, 864 lines of Viper IVL, zero `--viper-fn` filtering).
+All 4 domain packages cross-verify on **both** zero-Docker native Silicon and native Carbon/Boogie (`viper_backend=silicon+carbon`) with **`overflow=true vacuity=true strict_ai=true unknown=0`** (28 functions, 1,045 lines of Viper IVL, zero `--viper-fn` filtering).
 
 ---
 
@@ -82,7 +82,7 @@ Compiling `ledger.apply_transfer` **with** `seq_sum`, `lemma_sum_update`, `ghost
 
 ### 4.5 `--viper-opt` Check Elision, ASan/UBSan Parity & Zero Perceus Leaks
 Building `gateway/main.ao` with `--strict-caps --viper --viper-opt --report-elided`:
-- **Elided checks:** `bounds=26/34 overflow=13/23 divmod=2/3 invariants=12/12 (total_elided=53)`
+- **Elided checks:** `bounds=26/34 overflow=17/23 divmod=2/3 invariants=12/12 struct_rules=6/6 (total_elided=63)`
 - **Deterministic output** (identical across `--viper-opt`, `--no-proof-opt`, and `ASan+UBSan`):
   ```text
   CUSTODY_VAULT_OK settled=3 conserved=1 supply=220000 funded=4 reserve=499140 head_seq=3 head_amt=4950 fees=140 sig_len=128 fp_len=64 tag=421

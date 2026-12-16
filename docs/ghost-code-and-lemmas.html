@@ -317,6 +317,10 @@ function __aion_str_1(): Seq[Int]
   ensures result[7] == 61
 
 // === Aion Builtin, Capability &amp; Abstract Dispatch Contracts ===
+method __aion_read_len_Seq_Int_(_s: Seq[Int]) returns (_n: Int)
+  decreases
+  ensures _n == |_s| &amp;&amp; inI64(_n)
+
 method __aion_rt_print_i64_Int(_a0: Int) returns (_res: Int)
   ensures inI64(_res)
 
@@ -332,6 +336,7 @@ method fn_lemma_sum_update(a: Seq[Int], b: Seq[Int], idx: Int, hi: Int)
   ensures ((((hi) &lt;= (idx))) ==&gt; (((pfn_seq_sum(b, hi)) == (pfn_seq_sum(a, hi)))))
   ensures ((((hi) &gt; (idx))) ==&gt; (((pfn_seq_sum(b, hi)) == (((((pfn_seq_sum(a, hi)) + (b[idx]))) - (a[idx]))))))
 {
+
   var __fndec_1: Int
   __fndec_1 := hi
   assert __fndec_1 &gt;= 0 // termination_measure
@@ -354,6 +359,7 @@ method fn_lemma_swap_preserves_count(a: Seq[Int], b: Seq[Int], p: Int, q: Int, h
   ensures ((((hi) &gt; (q))) ==&gt; (((pfn_count_val(b, hi, target)) == (pfn_count_val(a, hi, target)))))
   ensures ((((((hi) &gt; (p))) &amp;&amp; (((hi) &lt;= (q))))) ==&gt; (((pfn_count_val(b, hi, target)) == (((((pfn_count_val(a, hi, target)) + (((((a[q]) == (target))) ? (1) : (0))))) - (((((a[p]) == (target))) ? (1) : (0))))))))
 {
+
   var __fndec_1: Int
   __fndec_1 := hi
   assert __fndec_1 &gt;= 0 // termination_measure
@@ -384,6 +390,7 @@ method fn_transfer_conserves_supply(accts_in: Seq[Int], from: Int, to: Int, amt:
   ensures ((accts_out[to]) == (((accts_in[to]) + (amt))))
   ensures ((pfn_seq_sum(accts_out, |accts_out|)) == (pfn_seq_sum(accts_in, |accts_in|)))
 {
+
   res0 := 0
   var accts: Seq[Int]
   accts := accts_in
@@ -425,6 +432,7 @@ method fn_swap_two_proven(xs_in: Seq[Int], p: Int, q: Int, target: Int) returns 
   ensures ((((xs_out[p]) == (xs_in[q]))) &amp;&amp; (((xs_out[q]) == (xs_in[p]))))
   ensures ((pfn_count_val(xs_out, |xs_out|, target)) == (pfn_count_val(xs_in, |xs_in|, target)))
 {
+
   res0 := 0
   var xs: Seq[Int]
   xs := xs_in
@@ -456,9 +464,12 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
   ensures (forall a: Int, __adj_a: Int :: { xs_out[a], xs_out[__adj_a] } ((((__adj_a) == (((a) + (1))))) &amp;&amp; (((((a) &gt;= (0))) &amp;&amp; (((__adj_a) &lt; (|xs_out|)))))) ==&gt; (((xs_out[a]) &lt;= (xs_out[__adj_a]))))
   ensures ((pfn_count_val(xs_out, |xs_out|, target)) == (pfn_count_val(xs_in, |xs_in|, target)))
 {
+
   res0 := 0
   var xs: Seq[Int]
   xs := xs_in
+  var __len_1: Int
+  __len_1 := __aion_read_len_Seq_Int_(xs)
   var n: Int
   n := |xs|
   if (((n) &lt;= (1))) {
@@ -467,13 +478,13 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
   }
   var i: Int
   i := 1
-  var __llen_1: Int
-  __llen_1 := |xs|
+  var __llen_2: Int
+  __llen_2 := |xs|
   while (((i) &lt; (n)))
     invariant inI64(i)
     invariant inI64(n)
     invariant (forall __ti: Int :: { xs[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs| ==&gt; inI64(xs[__ti]))
-    invariant |xs| == __llen_1
+    invariant |xs| == __llen_2
     invariant i &gt;= 0
     invariant ((((i) &gt;= (1))) &amp;&amp; (((i) &lt;= (n))))
     invariant ((|xs|) == (n))
@@ -483,14 +494,14 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
   {
     var j: Int
     j := i
-    var __llen_2: Int
-    __llen_2 := |xs|
+    var __llen_3: Int
+    __llen_3 := |xs|
     while (((j) &gt; (0)))
       invariant inI64(i)
       invariant inI64(j)
       invariant inI64(n)
       invariant (forall __ti: Int :: { xs[__ti] } 0 &lt;= __ti &amp;&amp; __ti &lt; |xs| ==&gt; inI64(xs[__ti]))
-      invariant |xs| == __llen_2
+      invariant |xs| == __llen_3
       invariant ((((j) &gt;= (0))) &amp;&amp; (((j) &lt;= (i))))
       invariant ((|xs|) == (n))
       invariant (forall a: Int, __adj_a: Int :: { xs[a], xs[__adj_a] } ((((__adj_a) == (((a) + (1))))) &amp;&amp; (((((a) &gt;= (0))) &amp;&amp; (((__adj_a) &lt; (j)))))) ==&gt; (((xs[a]) &lt;= (xs[__adj_a]))))
@@ -534,6 +545,7 @@ method fn_insertion_sort_proven(xs_in: Seq[Int], target: Int) returns (res0: Int
 method fn_main() returns (res0: Int)
   ensures inI64(res0)
 {
+
   res0 := 0
   assert 3 &gt;= 0 // bounds: negative slice length
   var accts: Seq[Int]
@@ -546,6 +558,8 @@ method fn_main() returns (res0: Int)
   accts := __aion_seq_set_Int(accts, 2, 200)
   var __r_1: Int
   var __mout_2: Seq[Int]
+  var __len_3: Int
+  __len_3 := __aion_read_len_Seq_Int_(accts)
   __r_1, __mout_2 := fn_transfer_conserves_supply(accts, 0, 2, 125)
   accts := __mout_2
   assert 5 &gt;= 0 // bounds: negative slice length
@@ -561,52 +575,54 @@ method fn_main() returns (res0: Int)
   nums := __aion_seq_set_Int(nums, 3, 7)
   assert 0 &lt;= 4 &amp;&amp; 4 &lt; |nums| // bounds
   nums := __aion_seq_set_Int(nums, 4, 3)
-  var __r_3: Int
-  var __mout_4: Seq[Int]
-  __r_3, __mout_4 := fn_insertion_sort_proven(nums, 7)
-  nums := __mout_4
-  var __rt_5: Int
-  __rt_5 := __aion_rt_print_str_Seq_Int_(__aion_str_0())
-  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |accts| // bounds
-  var __rt_6: Int
-  __rt_6 := __aion_rt_print_i64_Int(accts[0])
+  var __r_4: Int
+  var __mout_5: Seq[Int]
+  var __len_6: Int
+  __len_6 := __aion_read_len_Seq_Int_(nums)
+  __r_4, __mout_5 := fn_insertion_sort_proven(nums, 7)
+  nums := __mout_5
   var __rt_7: Int
-  __rt_7 := __aion_rt_print_str_Seq_Int_(Seq(44))
-  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |accts| // bounds
+  __rt_7 := __aion_rt_print_str_Seq_Int_(__aion_str_0())
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |accts| // bounds
   var __rt_8: Int
-  __rt_8 := __aion_rt_print_i64_Int(accts[1])
+  __rt_8 := __aion_rt_print_i64_Int(accts[0])
   var __rt_9: Int
   __rt_9 := __aion_rt_print_str_Seq_Int_(Seq(44))
-  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |accts| // bounds
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |accts| // bounds
   var __rt_10: Int
-  __rt_10 := __aion_rt_print_i64_Int(accts[2])
+  __rt_10 := __aion_rt_print_i64_Int(accts[1])
   var __rt_11: Int
-  __rt_11 := __aion_rt_print_str_Seq_Int_(__aion_str_1())
-  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |nums| // bounds
+  __rt_11 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |accts| // bounds
   var __rt_12: Int
-  __rt_12 := __aion_rt_print_i64_Int(nums[0])
+  __rt_12 := __aion_rt_print_i64_Int(accts[2])
   var __rt_13: Int
-  __rt_13 := __aion_rt_print_str_Seq_Int_(Seq(44))
-  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |nums| // bounds
+  __rt_13 := __aion_rt_print_str_Seq_Int_(__aion_str_1())
+  assert 0 &lt;= 0 &amp;&amp; 0 &lt; |nums| // bounds
   var __rt_14: Int
-  __rt_14 := __aion_rt_print_i64_Int(nums[1])
+  __rt_14 := __aion_rt_print_i64_Int(nums[0])
   var __rt_15: Int
   __rt_15 := __aion_rt_print_str_Seq_Int_(Seq(44))
-  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |nums| // bounds
+  assert 0 &lt;= 1 &amp;&amp; 1 &lt; |nums| // bounds
   var __rt_16: Int
-  __rt_16 := __aion_rt_print_i64_Int(nums[2])
+  __rt_16 := __aion_rt_print_i64_Int(nums[1])
   var __rt_17: Int
   __rt_17 := __aion_rt_print_str_Seq_Int_(Seq(44))
-  assert 0 &lt;= 3 &amp;&amp; 3 &lt; |nums| // bounds
+  assert 0 &lt;= 2 &amp;&amp; 2 &lt; |nums| // bounds
   var __rt_18: Int
-  __rt_18 := __aion_rt_print_i64_Int(nums[3])
+  __rt_18 := __aion_rt_print_i64_Int(nums[2])
   var __rt_19: Int
   __rt_19 := __aion_rt_print_str_Seq_Int_(Seq(44))
-  assert 0 &lt;= 4 &amp;&amp; 4 &lt; |nums| // bounds
+  assert 0 &lt;= 3 &amp;&amp; 3 &lt; |nums| // bounds
   var __rt_20: Int
-  __rt_20 := __aion_rt_print_i64_Int(nums[4])
+  __rt_20 := __aion_rt_print_i64_Int(nums[3])
   var __rt_21: Int
-  __rt_21 := __aion_rt_print_str_Seq_Int_(Seq(10))
+  __rt_21 := __aion_rt_print_str_Seq_Int_(Seq(44))
+  assert 0 &lt;= 4 &amp;&amp; 4 &lt; |nums| // bounds
+  var __rt_22: Int
+  __rt_22 := __aion_rt_print_i64_Int(nums[4])
+  var __rt_23: Int
+  __rt_23 := __aion_rt_print_str_Seq_Int_(Seq(10))
   res0 := 0
   goto __ret_end
   label __ret_end
