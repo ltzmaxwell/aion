@@ -388,7 +388,7 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 				if mfn == nil || (len(m.Contracts) == 0 && !hasRequires(mfn.Contracts) && g.sameResourceSignature(m, mfn)) {
 					continue
 				}
-				if (!g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name]) {
+				if !g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name] {
 					continue
 				}
 				g.emitOneIfaceRefinement(buf, id, sd, m, mfn)
@@ -644,27 +644,99 @@ func (g *vipergen) checkFuncFlow(buf *bytes.Buffer, ind string, sp Span, src Exp
 	}
 }
 
-// viperSkipsMain reports whether a contract-free main can be left out: it must not build a struct or
-// hold a Mutex/Chan whose declared invariant other functions rely on.
+// viperSkipsMain reports whether a contract-free main can be left out: it must not build, change or
+// hand over a value whose declared invariant or promise other functions rely on.
 func viperSkipsMain(f *File, fn *FnDecl) bool {
 	if fn.Name != "main" || len(fn.Contracts) > 0 {
 		return false
 	}
-	hasInv := map[string]bool{}
+	structs, enums := map[string]*StructDecl{}, map[string]*EnumDecl{}
+	guarded := map[string]bool{} // fields of structs with an invariant
 	for _, sd := range f.Structs {
-		hasInv[sd.Name] = len(sd.Invariants) > 0
+		structs[sd.Name] = sd
+		for _, fld := range sd.Fields {
+			guarded[fld.Name] = guarded[fld.Name] || len(sd.Invariants) > 0
+		}
+	}
+	for _, ed := range f.Enums {
+		enums[ed.Name] = ed
+	}
+	// reaches: t holds a promise; with throughStructs also one declared on a struct inside t.
+	var reaches func(t TypeRef, throughStructs bool, seen map[string]bool) bool
+	reaches = func(t TypeRef, throughStructs bool, seen map[string]bool) bool {
+		if t.ResourceInv != nil || len(t.FnContracts) > 0 {
+			return true
+		}
+		for _, in := range t.Inner {
+			if in != nil && reaches(*in, throughStructs, seen) {
+				return true
+			}
+		}
+		for _, ta := range t.TypeArgs {
+			if reaches(ta, throughStructs, seen) {
+				return true
+			}
+		}
+		for _, name := range []string{t.Name, t.DType} {
+			if !throughStructs || name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if sd := structs[name]; sd != nil {
+				if len(sd.Invariants) > 0 {
+					return true
+				}
+				for _, fld := range sd.Fields {
+					if reaches(fld.Type, true, seen) {
+						return true
+					}
+				}
+			}
+			if ed := enums[name]; ed != nil {
+				for _, v := range ed.Variants {
+					if v.HasType && reaches(v.Type, true, seen) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	builds := func(t *TypeRef) bool { return t != nil && reaches(*t, true, map[string]bool{}) }
+	writes := func(place string) bool {
+		for _, part := range strings.Split(place, ".")[1:] {
+			if guarded[part] {
+				return true
+			}
+		}
+		return false
 	}
 	skip := true
 	astWalk{intoClosures: true, stmt: func(st Stmt) {
-		if vd, ok := st.(*VarDeclStmt); ok && vd.Type != nil && vd.Type.ResourceInv != nil {
-			skip = false
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			skip = skip && !builds(s.Type)
+		case *FieldAssignStmt:
+			skip = skip && !guarded[s.Field] && !writes(s.Base)
+		case *IndexAssignStmt:
+			skip = skip && !writes(s.Base)
 		}
 	}, expr: func(e Expr) {
 		switch ex := e.(type) {
 		case *StructLitExpr:
-			skip = skip && !hasInv[ex.TypeName]
+			skip = skip && !builds(&TypeRef{Name: ex.TypeName})
 		case *CallExpr:
-			skip = skip && (ex.MakeType == nil || ex.MakeType.ResourceInv == nil)
+			skip = skip && !builds(ex.MakeType)
+			for _, a := range ex.Args {
+				if fe, ok := a.Expr.(*FieldExpr); ok && a.Mode == ModeMut {
+					skip = skip && !guarded[fe.Field]
+				}
+			}
+			if callee := f.ResolvedCalls[ex]; callee != nil {
+				for _, p := range callee.Params {
+					skip = skip && !reaches(p.Type, false, nil)
+				}
+			}
 		}
 	}}.stmts(fn.Body)
 	return skip
