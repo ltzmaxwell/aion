@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	noProofOptFlag   = false // enabled by default after 1,000,000/1,000,000 differential verification (0 mismatches); pass --no-proof-opt to disable
+	noProofOptFlag   = false // enabled by default; pass --no-proof-opt to disable
 	viperOptFlag     = false // opt-in --viper-opt: feed Viper-verified safety checks into ProofElisions
 	reportElidedFlag bool
 )
