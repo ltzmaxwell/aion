@@ -324,6 +324,9 @@ func isStructLitLBrace(lineToks []fmtTok, lbraceIdx int, isCaseLine bool) bool {
 		return false
 	}
 	first := lineToks[0].Raw
+	if first == "}" && len(lineToks) > 1 { // `} else if a > b {`
+		first = lineToks[1].Raw
+	}
 	if isBlockHeaderKeyword(first) || first == "func" || first == "fn" || first == "lemma" || first == "ghost" || first == "pure" || first == "kernel" ||
 		first == "@" || first == "type" || first == "enum" || isContractKeyword(first) || isCaseLine {
 		return false

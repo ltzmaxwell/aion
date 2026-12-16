@@ -1244,7 +1244,7 @@ func (g *cgen) reachable() map[string]bool {
 			return
 		}
 		reach[name] = true
-		walkRuntimeCalls(fn.Body, g.funcs, func(c *CallExpr) {
+		onCall := func(c *CallExpr) {
 			if callee, ok := g.funcs[c.Callee]; ok {
 				if !callee.Ghost {
 					visit(c.Callee)
@@ -1259,7 +1259,11 @@ func (g *cgen) reachable() map[string]bool {
 					}
 				}
 			}
-		})
+		}
+		walkRuntimeCalls(fn.Body, g.funcs, onCall)
+		for _, ct := range fn.Contracts { // checked at run time when not proven
+			walkExprCalls(ct.Expr, onCall)
+		}
 		// Mark any top-level function referenced as a first-class value anywhere
 		// (variable init, assignment, struct/enum literal, call arg, return, closure).
 		walkIdentRefs(fn.Body, func(idName string) {
