@@ -278,7 +278,7 @@ type effects struct {
 	all    bool            // every Ref field and every variable captured by a closure
 }
 
-func newEffects() *effects {
+func noEffects() *effects {
 	return &effects{places: map[string]bool{}, fields: map[string]bool{}}
 }
 
@@ -670,7 +670,7 @@ func (p *prover) fnEffects(fn *FnDecl) *effects {
 	if p.fnEff == nil {
 		p.fnEff = map[*FnDecl]*effects{}
 		for _, f := range p.funcs {
-			e := newEffects()
+			e := noEffects()
 			if len(f.Body) == 0 && !f.Ghost {
 				e.all = p.reachesHeap(f)
 			}
@@ -682,7 +682,7 @@ func (p *prover) fnEffects(fn *FnDecl) *effects {
 				if len(f.Body) == 0 || f.Ghost {
 					continue
 				}
-				s := &effScan{p: p, eff: newEffects()}
+				s := &effScan{p: p, eff: noEffects()}
 				s.scoped(func() {
 					for _, prm := range f.Params {
 						s.declare(prm.Name, prm.Type)
@@ -851,7 +851,7 @@ func (p *prover) lentFuncs() map[*FnDecl]bool {
 				own[prm.Name] = true
 			}
 		}
-		s := &effScan{p: p, eff: newEffects(), aliases: aliases}
+		s := &effScan{p: p, eff: noEffects(), aliases: aliases}
 		s.onCall = func(s *effScan, x *CallExpr, kind calleeKind, fn *FnDecl) {
 			for i, a := range x.Args {
 				if a.Mode != ModeMut && (fn == nil || fn.Params[i].Mode != ModeMut) {

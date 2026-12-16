@@ -150,20 +150,64 @@ func insertion_sort_by[T](mut xs []T, lo i64, hi i64, less func(T, T) bool) {
     }
 }
 
-func qsort_by[T](mut xs []T, lo i64, hi i64, less func(T, T) bool) {
+// heapsort_by sorts xs[lo..hi]; its time does not depend on the input.
+func heapsort_by[T](mut xs []T, lo i64, hi i64, less func(T, T) bool) {
+    if lo >= hi {
+        return
+    }
+    var root i64 = lo + ((hi - lo) >> 1)
+    var end i64 = hi
+    for end > lo {
+        // First build the heap, then move its largest element to the end.
+        if root >= lo {
+            sift_by[T](mut xs, lo, root, end, less)
+            root--
+        } else {
+            tmp := xs[lo]
+            xs[lo] = xs[end]
+            xs[end] = tmp
+            end--
+            sift_by[T](mut xs, lo, lo, end, less)
+        }
+    }
+}
+
+func sift_by[T](mut xs []T, lo i64, start i64, end i64, less func(T, T) bool) {
+    var at i64 = start
+    for at - lo < end - at {
+        var child i64 = at + (at - lo) + 1
+        if child < end {
+            if less(xs[child], xs[child + 1]) {
+                child++
+            }
+        }
+        if !(less(xs[at], xs[child])) {
+            break
+        }
+        tmp := xs[at]
+        xs[at] = xs[child]
+        xs[child] = tmp
+        at = child
+    }
+}
+
+// qsort_by may split `depth` more times; a range that needs more goes to heapsort.
+func qsort_by[T](mut xs []T, lo i64, hi i64, depth i64, less func(T, T) bool) {
     if lo < hi {
         if hi - lo <= 12 {
             insertion_sort_by[T](mut xs, lo, hi, less)
+        } else if depth <= 0 {
+            heapsort_by[T](mut xs, lo, hi, less)
         } else {
             var mid i64 = lo + (hi - lo) / 2
             pivot := xs[mid]
             var i i64 = lo
             var j i64 = hi
             for i <= j {
-                for less(xs[i], pivot) {
+                for i <= hi && less(xs[i], pivot) {
                     i++
                 }
-                for less(pivot, xs[j]) {
+                for j >= lo && less(pivot, xs[j]) {
                     j = j - 1
                 }
                 if i <= j {
@@ -175,19 +219,26 @@ func qsort_by[T](mut xs []T, lo i64, hi i64, less func(T, T) bool) {
                 }
             }
             if lo < j {
-                qsort_by[T](mut xs, lo, j, less)
+                qsort_by[T](mut xs, lo, j, depth - 1, less)
             }
             if i < hi {
-                qsort_by[T](mut xs, i, hi, less)
+                qsort_by[T](mut xs, i, hi, depth - 1, less)
             }
         }
     }
 }
 
+// sort_by sorts in place, in O(n log n) steps for every input; equal elements may change order.
 func sort_by[T](mut xs []T, less func(T, T) bool) {
     var n i64 = len(xs)
     if n > 1 {
-        qsort_by[T](mut xs, 0, n - 1, less)
+        var depth i64 = 0
+        var m i64 = n
+        for m > 0 {
+            m = m >> 1
+            depth = depth + 2
+        }
+        qsort_by[T](mut xs, 0, n - 1, depth, less)
     }
 }
 

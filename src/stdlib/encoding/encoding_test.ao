@@ -1,0 +1,14 @@
+package encoding
+
+func test_json_map_text() {
+    var m = make(Map[str, str])
+    map_set(mut m, "b", "x\"y\\z\n\r\t")
+    map_set(mut m, "a\"", "")
+    assert(json_map_str(m) == "{\"a\\\"\":\"\",\"b\":\"x\\\"y\\\\z\\n\\r\\t\"}", json_map_str(m))
+    var n = make(Map[str, i64])
+    assert(json_map_i64(n) == "{}", "empty map")
+    map_set(mut n, "k", -5)
+    map_set(mut n, "j", 0)
+    assert(json_map_i64(n) == "{\"j\":0,\"k\":-5}", json_map_i64(n))
+    assert(json_escape("") == "", "empty text")
+}

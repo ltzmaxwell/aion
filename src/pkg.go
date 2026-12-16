@@ -140,6 +140,8 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		pkg.Interfaces = append(pkg.Interfaces, f.Interfaces...)
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
+	uniqueLocalNames(pkg)
+	orderEffects(pkg)
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -180,6 +182,8 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if d != nil {
 			return nil, d, nil
 		}
+		uniqueLocalNames(f)
+		orderEffects(f)
 		h := sha256.Sum256(raw)
 		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
 	}
@@ -339,6 +343,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 					Imported: true,
 				})
 			}
+		}
+		if td := typeNameClash(u.File, dep, imp); td != nil {
+			return td
 		}
 		seenS := map[string]bool{}
 		for _, sd := range u.File.Structs {
@@ -1186,6 +1193,47 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 }
 
 // qualify renames a dependency's fns (and its internal calls, contracts, and invariants) to pkg.fn.
+// typeNameClash refuses a package whose type has the name of one already
+// loaded: types are referenced unqualified, so one would silently replace the other.
+func typeNameClash(into, dep *File, imp Import) *Diagnostic {
+	owner := map[string]string{}
+	for _, t := range typeOwners(into) {
+		owner[t[0]] = t[1]
+	}
+	for _, t := range typeOwners(dep) {
+		first, ok := owner[t[0]]
+		if !ok {
+			continue
+		}
+		d := diagAt(into.Path, imp.Span, "E312_TYPE_NAME_CLASH",
+			fmt.Sprintf("type %q is defined in both package %q and package %q", t[0], first, imp.Name))
+		d.SuggestedEdit = fmt.Sprintf("rename one of the two %q types", t[0])
+		return d
+	}
+	return nil
+}
+
+// typeOwners lists {type name, package} for every type in f.
+func typeOwners(f *File) [][2]string {
+	var out [][2]string
+	add := func(name, pkg string) {
+		if pkg == "" {
+			pkg = f.Package
+		}
+		out = append(out, [2]string{name, pkg})
+	}
+	for _, d := range f.Structs {
+		add(d.Name, d.Pkg)
+	}
+	for _, d := range f.Enums {
+		add(d.Name, d.Pkg)
+	}
+	for _, d := range f.Interfaces {
+		add(d.Name, d.Pkg)
+	}
+	return out
+}
+
 func qualify(dep *File, pkg string) {
 	own := map[string]bool{}
 	for _, fn := range dep.Funcs {

@@ -57,3 +57,9 @@ func test_bigint_divmod_powmod_gcd_hex() {
     g := gcd(mul_small(base, 97), mul_small(base, 101))
     assert(cmp(g, base) == 0, "huge gcd")
 }
+
+func test_from_i64_limits() {
+    assert(to_str(from_i64(-9223372036854775807 - 1)) == "-9223372036854775808", "smallest i64")
+    assert(to_str(from_i64(9223372036854775807)) == "9223372036854775807", "largest i64")
+    assert(to_str(from_i64(-1000000000)) == "-1000000000", "zero group in a negative number")
+}

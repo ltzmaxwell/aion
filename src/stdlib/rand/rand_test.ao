@@ -39,3 +39,26 @@ func test_deterministic_rng_uuid_and_shuffle() {
     var empty []i64 = make([]i64, 0)
     assert(result.is_none(choice_rng(mut r1, empty)), "choice_rng empty")
 }
+
+func test_int_range_wide() {
+    var r = new_seeded(u64(7))
+    lo := -9223372036854775807
+    hi := 9223372036854775807
+    var neg i64 = 0
+    var same i64 = 0
+    var i i64 = 0
+    for i < 1000 {
+        v := r.int_range(lo, hi)
+        assert(v >= lo && v < hi, "inside the range")
+        if v < 0 {
+            neg++
+        }
+        if v == lo {
+            same++
+        }
+        w := r.int_range(-5000000000000000000, 5000000000000000000)
+        assert(w >= -5000000000000000000 && w < 5000000000000000000, "inside a range over half of i64")
+        i++
+    }
+    assert(neg > 400 && neg < 600 && same == 0, "both halves are reached")
+}

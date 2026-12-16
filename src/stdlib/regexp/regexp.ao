@@ -5,6 +5,9 @@ import "std/errors"
 // Certified zero-GC `std/regexp`: linear-time O(n*m) Thompson NFA engine
 // (RE2 / Go `regexp` architecture — guaranteed immune to catastrophic
 // backtracking, zero GC, 0 Perceus RC leaks).
+//
+// Matching is leftmost-longest and works on bytes: `.` and [^x] match one byte. Syntax that has
+// no meaning here (lazy `x*?`, flags, \p{..}, non-ASCII in [...]) is a compile error.
 
 const (
     OP_LITERAL = 0
@@ -15,6 +18,19 @@ const (
     OP_SPLIT   = 5
     OP_JMP     = 6
     OP_MATCH   = 7
+    OP_WORDB   = 8
+    OP_NOWORDB = 9
+)
+
+const (
+    // Parse tree only; never in a program.
+    NODE_CAT = 20
+    NODE_ALT = 21
+    NODE_REP = 22
+
+    MAX_REPEAT = 200
+    MAX_NESTING = 200
+    MAX_PROGRAM = 100000
 )
 
 type CharRange struct {
@@ -47,9 +63,9 @@ type Frag struct {
 }
 
 func valid_op(op i64) bool
-    ensures !result || (op >= 0 && op <= 7)
+    ensures !result || (op >= 0 && op <= 9)
 {
-    if op >= 0 && op <= 7 {
+    if op >= 0 && op <= 9 {
         return true
     }
     return false
@@ -93,464 +109,524 @@ func class_matches(cls CharClass, ch i64) bool {
     return hit
 }
 
-// --- Recursive-Descent Regex Compiler -> Thompson NFA Bytecode ---
+// --- Parser: pattern -> tree ---
+
+type RegexpNode struct {
+    op    i64
+    ch    i64
+    min_r i64
+    max_r i64
+    kids  []i64
+}
 
 type Compiler struct {
     pat     str
     n       i64
     pos     i64
-    prog    []Inst
+    depth   i64
+    nodes   []RegexpNode
     classes []CharClass
 }
 
-func (c mut Compiler) emit(inst Inst) i64 {
-    var idx i64 = len(c.prog)
-    push(mut c.prog, inst)
+func (c mut Compiler) add_node(op i64, ch i64, kids []i64) i64 {
+    idx := len(c.nodes)
+    push(mut c.nodes, RegexpNode{op: op, ch: ch, kids: kids})
     return idx
 }
 
-func (c mut Compiler) add_class(cls CharClass) i64 {
-    var idx i64 = len(c.classes)
-    push(mut c.classes, cls)
-    return idx
+func (c mut Compiler) add_leaf(op i64, ch i64) i64 {
+    return c.add_node(op, ch, make([]i64, 0))
 }
 
-func (c mut Compiler) push_shorthand_ranges(mut ranges []CharRange, esc i64) (bool, bool) {
-    // Returns (handled, negated)
-    if esc == 100 || esc == 68 { // \d \D
-        push(mut ranges, CharRange{lo: 48, hi: 57})
-        return true, esc == 68
-    }
-    if esc == 119 || esc == 87 { // \w \W
-        push(mut ranges, CharRange{lo: 48, hi: 57})
-        push(mut ranges, CharRange{lo: 65, hi: 90})
-        push(mut ranges, CharRange{lo: 97, hi: 122})
-        push(mut ranges, CharRange{lo: 95, hi: 95})
-        return true, esc == 87
-    }
-    if esc == 115 || esc == 83 { // \s \S
-        push(mut ranges, CharRange{lo: 9, hi: 13})
-        push(mut ranges, CharRange{lo: 32, hi: 32})
-        return true, esc == 83
-    }
-    return false, false
+func (c mut Compiler) add_class(negated bool, ranges []CharRange) i64 {
+    idx := len(c.classes)
+    push(mut c.classes, CharClass{negated: negated, ranges: ranges})
+    return c.add_leaf(OP_CLASS, idx)
 }
 
-func (c mut Compiler) emit_class_inst(negated bool, ranges []CharRange) Frag {
-    cid := c.add_class(CharClass{negated: negated, ranges: ranges})
-    idx := c.emit(Inst{op: OP_CLASS, cls_id: cid, out1: -1, out2: -1})
-    return Frag{start: idx, end: idx}
+// peek returns the byte at pos+off, or -1 past the end.
+func (c Compiler) peek(off i64) i64 {
+    if c.pos + off < c.n {
+        return str_byte(c.pat, c.pos + off)
+    }
+    return -1
 }
 
-func (c mut Compiler) parse_class() (Frag, Error) {
-    // Consume '['
+// add_ranges appends the ranges, or everything outside them; `ranges` must be sorted.
+func add_ranges(mut out []CharRange, ranges []CharRange, negated bool) {
+    var next i64 = 0
+    var i i64 = 0
+    for i < len(ranges) {
+        r := ranges[i]
+        if !negated {
+            push(mut out, r)
+        } else if r.lo > next {
+            push(mut out, CharRange{lo: next, hi: r.lo - 1})
+        }
+        next = r.hi + 1
+        i++
+    }
+    if negated && next <= 255 {
+        push(mut out, CharRange{lo: next, hi: 255})
+    }
+}
+
+func pairs(bounds str) []CharRange {
+    var out []CharRange = make([]CharRange, 0)
+    var i i64 = 0
+    for i + 1 < len(bounds) {
+        push(mut out, CharRange{lo: str_byte(bounds, i), hi: str_byte(bounds, i + 1)})
+        i = i + 2
+    }
+    return out
+}
+
+// shorthand returns the ranges of \d \w \s (either case), or an empty list.
+func shorthand(esc i64) []CharRange {
+    if esc == 100 || esc == 68 {
+        return pairs("09")
+    }
+    if esc == 119 || esc == 87 {
+        return pairs("09AZ__az")
+    }
+    if esc == 115 || esc == 83 {
+        return pairs("\t\r  ")
+    }
+    return make([]CharRange, 0)
+}
+
+// named_class returns the ranges of a POSIX class name such as "alpha", or an empty list.
+func named_class(name str) []CharRange {
+    switch name {
+    case "alnum":
+        return pairs("09AZaz")
+    case "alpha":
+        return pairs("AZaz")
+    case "blank":
+        return pairs("\t\t  ")
+    case "digit":
+        return pairs("09")
+    case "graph":
+        return pairs("!~")
+    case "lower":
+        return pairs("az")
+    case "print":
+        return pairs(" ~")
+    case "punct":
+        return pairs("!/:@[`{~")
+    case "space":
+        return pairs("\t\r  ")
+    case "upper":
+        return pairs("AZ")
+    case "word":
+        return pairs("09AZ__az")
+    case "xdigit":
+        return pairs("09AFaf")
+    default:
+        return make([]CharRange, 0)
+    }
+    return make([]CharRange, 0)
+}
+
+func hex_value(b i64) i64 {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    return -1
+}
+
+// parse_escape reads the part after a backslash that stands for one byte.
+func (c mut Compiler) parse_escape() (i64, Error) {
+    b := c.peek(0)
+    if b < 0 {
+        return 0, errors.invalid("trailing backslash")
+    }
+    c.pos = c.pos + 1
+    if b == 110 {
+        return 10, errors.ok()
+    }
+    if b == 116 {
+        return 9, errors.ok()
+    }
+    if b == 114 {
+        return 13, errors.ok()
+    }
+    if b == 102 {
+        return 12, errors.ok()
+    }
+    if b == 118 {
+        return 11, errors.ok()
+    }
+    if b == 97 {
+        return 7, errors.ok()
+    }
+    if b == 120 { // \x41
+        hi := hex_value(c.peek(0))
+        lo := hex_value(c.peek(1))
+        if hi < 0 || lo < 0 {
+            return 0, errors.invalid("\\x needs two hex digits")
+        }
+        c.pos = c.pos + 2
+        return hi * 16 + lo, errors.ok()
+    }
+    if b >= 128 || (is_word_ch(b) && b != 95) {
+        return 0, errors.invalid("unsupported escape \\" + str_slice(c.pat, c.pos - 1, c.pos))
+    }
+    return b, errors.ok()
+}
+
+func (c mut Compiler) class_byte() (i64, Error) {
+    b := c.peek(0)
+    c.pos = c.pos + 1
+    if b == 92 {
+        v, err := c.parse_escape()
+        return v, err
+    }
+    if b >= 128 {
+        return 0, errors.invalid("non-ASCII character in character class")
+    }
+    return b, errors.ok()
+}
+
+func (c mut Compiler) parse_class() (i64, Error) {
     c.pos = c.pos + 1
     var negated bool = false
-    if c.pos < c.n && str_byte(c.pat, c.pos) == 94 {
+    if c.peek(0) == 94 {
         negated = true
         c.pos = c.pos + 1
     }
     var ranges []CharRange = make([]CharRange, 0)
     var first bool = true
     for c.pos < c.n {
-        var b i64 = str_byte(c.pat, c.pos)
+        b := c.peek(0)
         if b == 93 && !first {
             c.pos = c.pos + 1
-            return c.emit_class_inst(negated, ranges), errors.ok()
+            return c.add_class(negated, ranges), errors.ok()
         }
         first = false
-        var lo i64 = b
-        c.pos = c.pos + 1
         if b == 92 {
-            if c.pos >= c.n {
-                return Frag{}, errors.invalid("trailing backslash in character class")
+            sh := shorthand(c.peek(1))
+            if len(sh) > 0 {
+                add_ranges(mut ranges, sh, c.peek(1) < 97)
+                c.pos = c.pos + 2
+                continue
             }
-            var esc i64 = str_byte(c.pat, c.pos)
-            c.pos = c.pos + 1
-            if esc == 110 {
-                lo = 10
-            } else if esc == 116 {
-                lo = 9
-            } else if esc == 114 {
-                lo = 13
-            } else {
-                handled, neg_sh := c.push_shorthand_ranges(mut ranges, esc)
-                if handled && !neg_sh {
-                    continue
+        }
+        if b == 91 && c.peek(1) == 58 { // [:name:]
+            close := str_find(str_slice(c.pat, c.pos, c.n), ":]")
+            if close >= 2 {
+                var from i64 = c.pos + 2
+                not_in := c.peek(2) == 94
+                if not_in {
+                    from++
                 }
-                lo = esc
-            }
-        }
-        if c.pos + 1 < c.n && str_byte(c.pat, c.pos) == 45 && str_byte(c.pat, c.pos + 1) != 93 {
-            c.pos = c.pos + 1
-            var hi i64 = str_byte(c.pat, c.pos)
-            c.pos = c.pos + 1
-            if hi == 92 {
-                if c.pos >= c.n {
-                    return Frag{}, errors.invalid("trailing backslash in range")
+                var set []CharRange = make([]CharRange, 0)
+                if from <= c.pos + close {
+                    set = named_class(str_slice(c.pat, from, c.pos + close))
                 }
-                hi = str_byte(c.pat, c.pos)
-                c.pos = c.pos + 1
+                if len(set) == 0 {
+                    return 0, errors.invalid("unknown character class name")
+                }
+                add_ranges(mut ranges, set, not_in)
+                c.pos = c.pos + close + 2
+                continue
             }
-            if hi < lo {
-                return Frag{}, errors.invalid("invalid character class range")
+        }
+        lo, err := c.class_byte()
+        if errors.is_err(err) {
+            return 0, err
+        }
+        var hi i64 = lo
+        if c.peek(0) == 45 && c.peek(1) >= 0 && c.peek(1) != 93 {
+            c.pos = c.pos + 1
+            h, herr := c.class_byte()
+            if errors.is_err(herr) {
+                return 0, herr
             }
-            push(mut ranges, CharRange{lo: lo, hi: hi})
-        } else {
-            push(mut ranges, CharRange{lo: lo, hi: lo})
+            hi = h
         }
-    }
-    return Frag{}, errors.invalid("unclosed character class '['")
-}
-
-type NfaFrag struct {
-    lo    i64
-    hi    i64
-    entry i64
-}
-
-func (c mut Compiler) set_inst(idx i64, inst Inst) {
-    var p []Inst = c.prog
-    p[idx] = inst
-    c.prog = p
-}
-
-func (c mut Compiler) link_nfa(f NfaFrag, target i64) {
-    var i i64 = f.lo
-    for i <= f.hi {
-        var inst Inst = c.prog[i]
-        var changed bool = false
-        if inst.out1 == -1 {
-            inst.out1 = target
-            changed = true
+        if hi < lo {
+            return 0, errors.invalid("invalid character class range")
         }
-        if inst.op == OP_SPLIT && inst.out2 == -1 {
-            inst.out2 = target
-            changed = true
-        }
-        if changed {
-            c.set_inst(i, inst)
-        }
-        i++
+        push(mut ranges, CharRange{lo: lo, hi: hi})
     }
+    return 0, errors.invalid("unclosed character class '['")
 }
 
-func (c mut Compiler) clone_nfa(f NfaFrag) NfaFrag {
-    var base i64 = len(c.prog)
-    var count i64 = f.hi - f.lo + 1
-    var delta i64 = base - f.lo
-    var i i64 = 0
-    for i < count {
-        orig := c.prog[f.lo + i]
-        var o1 i64 = orig.out1
-        if o1 >= f.lo && o1 <= f.hi {
-            o1 = o1 + delta
-        }
-        var o2 i64 = orig.out2
-        if o2 >= f.lo && o2 <= f.hi {
-            o2 = o2 + delta
-        }
-        _ = c.emit(Inst{op: orig.op, ch: orig.ch, cls_id: orig.cls_id, out1: o1, out2: o2})
-        i++
-    }
-    return NfaFrag{lo: base, hi: base + count - 1, entry: f.entry + delta}
-}
-
-func (c mut Compiler) emit_empty() NfaFrag {
-    idx := c.emit(Inst{op: OP_JMP, out1: -1, out2: -1})
-    return NfaFrag{lo: idx, hi: idx, entry: idx}
-}
-
-func (c mut Compiler) concat_nfa(a NfaFrag, b NfaFrag) NfaFrag {
-    c.link_nfa(a, b.entry)
-    var lo i64 = a.lo
-    if b.lo < lo {
-        lo = b.lo
-    }
-    var hi i64 = a.hi
-    if b.hi > hi {
-        hi = b.hi
-    }
-    return NfaFrag{lo: lo, hi: hi, entry: a.entry}
-}
-
-func (c mut Compiler) alt_nfa(a NfaFrag, b NfaFrag) NfaFrag {
-    sp := c.emit(Inst{op: OP_SPLIT, out1: a.entry, out2: b.entry})
-    var lo i64 = a.lo
-    if b.lo < lo {
-        lo = b.lo
-    }
-    var hi i64 = sp
-    return NfaFrag{lo: lo, hi: hi, entry: sp}
-}
-
-func (c mut Compiler) quest_nfa(a NfaFrag) NfaFrag {
-    sp := c.emit(Inst{op: OP_SPLIT, out1: a.entry, out2: -1})
-    return NfaFrag{lo: a.lo, hi: sp, entry: sp}
-}
-
-func (c mut Compiler) star_nfa(a NfaFrag) NfaFrag {
-    sp := c.emit(Inst{op: OP_SPLIT, out1: a.entry, out2: -1})
-    c.link_nfa(a, sp)
-    return NfaFrag{lo: a.lo, hi: sp, entry: sp}
-}
-
-func (c mut Compiler) plus_nfa(a NfaFrag) NfaFrag {
-    sp := c.emit(Inst{op: OP_SPLIT, out1: a.entry, out2: -1})
-    c.link_nfa(a, sp)
-    return NfaFrag{lo: a.lo, hi: sp, entry: a.entry}
-}
-
-func (c mut Compiler) parse_atom() (NfaFrag, Error) {
-    if c.pos >= c.n {
-        return NfaFrag{}, errors.invalid("unexpected end of pattern")
-    }
-    var b i64 = str_byte(c.pat, c.pos)
+func (c mut Compiler) parse_atom() (i64, Error) {
+    b := c.peek(0)
     if b == 40 { // '('
         c.pos = c.pos + 1
-        // Support non-capturing (?:...)
-        if c.pos + 1 < c.n && str_byte(c.pat, c.pos) == 63 && str_byte(c.pat, c.pos + 1) == 58 {
+        if c.peek(0) == 63 {
+            if c.peek(1) != 58 {
+                return 0, errors.invalid("unsupported group syntax after '(?'")
+            }
             c.pos = c.pos + 2
         }
-        f, err := c.parse_alt()
-        if errors.is_err(err) {
-            return NfaFrag{}, err
+        if c.depth >= MAX_NESTING {
+            return 0, errors.invalid("groups nested too deeply")
         }
-        if c.pos >= c.n || str_byte(c.pat, c.pos) != 41 {
-            return NfaFrag{}, errors.invalid("unclosed '('")
+        c.depth = c.depth + 1
+        f, err := c.parse_alt()
+        c.depth = c.depth - 1
+        if errors.is_err(err) {
+            return 0, err
+        }
+        if c.peek(0) != 41 {
+            return 0, errors.invalid("unclosed '('")
         }
         c.pos = c.pos + 1
         return f, errors.ok()
     }
     if b == 91 { // '['
-        fr, err := c.parse_class()
-        if errors.is_err(err) {
-            return NfaFrag{}, err
-        }
-        return NfaFrag{lo: fr.start, hi: fr.end, entry: fr.start}, errors.ok()
-    }
-    if b == 46 { // '.'
-        c.pos = c.pos + 1
-        idx := c.emit(Inst{op: OP_ANY, out1: -1, out2: -1})
-        return NfaFrag{lo: idx, hi: idx, entry: idx}, errors.ok()
-    }
-    if b == 94 { // '^'
-        c.pos = c.pos + 1
-        idx := c.emit(Inst{op: OP_BOL, out1: -1, out2: -1})
-        return NfaFrag{lo: idx, hi: idx, entry: idx}, errors.ok()
-    }
-    if b == 36 { // '$'
-        c.pos = c.pos + 1
-        idx := c.emit(Inst{op: OP_EOL, out1: -1, out2: -1})
-        return NfaFrag{lo: idx, hi: idx, entry: idx}, errors.ok()
-    }
-    if b == 92 { // '\'
-        c.pos = c.pos + 1
-        if c.pos >= c.n {
-            return NfaFrag{}, errors.invalid("trailing backslash")
-        }
-        var esc i64 = str_byte(c.pat, c.pos)
-        c.pos = c.pos + 1
-        var ranges []CharRange = make([]CharRange, 0)
-        handled, neg := c.push_shorthand_ranges(mut ranges, esc)
-        if handled {
-            fr := c.emit_class_inst(neg, ranges)
-            return NfaFrag{lo: fr.start, hi: fr.end, entry: fr.start}, errors.ok()
-        }
-        var ch i64 = esc
-        if esc == 110 {
-            ch = 10
-        } else if esc == 116 {
-            ch = 9
-        } else if esc == 114 {
-            ch = 13
-        }
-        idx := c.emit(Inst{op: OP_LITERAL, ch: ch, out1: -1, out2: -1})
-        return NfaFrag{lo: idx, hi: idx, entry: idx}, errors.ok()
+        id, err := c.parse_class()
+        return id, err
     }
     if b == 42 || b == 43 || b == 63 {
-        return NfaFrag{}, errors.invalid("nothing to repeat")
+        return 0, errors.invalid("nothing to repeat")
     }
     c.pos = c.pos + 1
-    idx := c.emit(Inst{op: OP_LITERAL, ch: b, out1: -1, out2: -1})
-    return NfaFrag{lo: idx, hi: idx, entry: idx}, errors.ok()
+    if b == 46 { // '.'
+        return c.add_leaf(OP_ANY, 0), errors.ok()
+    }
+    if b == 94 { // '^'
+        return c.add_leaf(OP_BOL, 0), errors.ok()
+    }
+    if b == 36 { // '$'
+        return c.add_leaf(OP_EOL, 0), errors.ok()
+    }
+    if b == 92 { // '\'
+        esc := c.peek(0)
+        sh := shorthand(esc)
+        if len(sh) > 0 {
+            c.pos = c.pos + 1
+            return c.add_class(esc < 97, sh), errors.ok()
+        }
+        var op i64 = -1
+        if esc == 98 {
+            op = OP_WORDB
+        } else if esc == 66 {
+            op = OP_NOWORDB
+        } else if esc == 65 {
+            op = OP_BOL
+        } else if esc == 122 {
+            op = OP_EOL
+        }
+        if op >= 0 {
+            c.pos = c.pos + 1
+            return c.add_leaf(op, 0), errors.ok()
+        }
+        ch, err := c.parse_escape()
+        if errors.is_err(err) {
+            return 0, err
+        }
+        return c.add_leaf(OP_LITERAL, ch), errors.ok()
+    }
+    if b < 192 {
+        return c.add_leaf(OP_LITERAL, b), errors.ok()
+    }
+    // Keep the bytes of one UTF-8 character together, so that a repeat applies to all of it.
+    var kids []i64 = make([]i64, 0)
+    push(mut kids, c.add_leaf(OP_LITERAL, b))
+    for c.peek(0) >= 128 && c.peek(0) < 192 {
+        push(mut kids, c.add_leaf(OP_LITERAL, c.peek(0)))
+        c.pos = c.pos + 1
+    }
+    return c.add_node(NODE_CAT, 0, kids), errors.ok()
 }
 
-func (c mut Compiler) parse_repeat_bounds() (i64, i64, bool, Error) {
-    // Parse {m}, {m,}, or {m,n} starting after '{'
-    var save i64 = c.pos
-    var min_r i64 = 0
-    var has_min bool = false
-    for c.pos < c.n && is_digit_ch(str_byte(c.pat, c.pos)) {
-        has_min = true
-        min_r = min_r * 10 + (str_byte(c.pat, c.pos) - 48)
-        c.pos = c.pos + 1
+// parse_count reads digits; -1 when there are none. Large values stop at 1,000,000.
+func (c mut Compiler) parse_count() i64 {
+    if !is_digit_ch(c.peek(0)) {
+        return -1
     }
-    if !has_min || c.pos >= c.n {
-        c.pos = save
-        return 0, 0, false, errors.ok()
-    }
-    var b i64 = str_byte(c.pat, c.pos)
-    if b == 125 { // '}'
-        c.pos = c.pos + 1
-        if min_r > 200 {
-            return 0, 0, false, errors.invalid("repeat count too large")
+    var v i64 = 0
+    for is_digit_ch(c.peek(0)) {
+        if v < 100000 {
+            v = v * 10 + (c.peek(0) - 48)
+        } else {
+            v = 1000000
         }
-        return min_r, min_r, true, errors.ok()
-    }
-    if b != 44 { // ','
-        c.pos = save
-        return 0, 0, false, errors.ok()
-    }
-    c.pos = c.pos + 1
-    if c.pos < c.n && str_byte(c.pat, c.pos) == 125 {
-        c.pos = c.pos + 1
-        if min_r > 200 {
-            return 0, 0, false, errors.invalid("repeat count too large")
-        }
-        return min_r, -1, true, errors.ok()
-    }
-    var max_r i64 = 0
-    var has_max bool = false
-    for c.pos < c.n && is_digit_ch(str_byte(c.pat, c.pos)) {
-        has_max = true
-        max_r = max_r * 10 + (str_byte(c.pat, c.pos) - 48)
         c.pos = c.pos + 1
     }
-    if !has_max || c.pos >= c.n || str_byte(c.pat, c.pos) != 125 {
-        c.pos = save
-        return 0, 0, false, errors.ok()
-    }
-    c.pos = c.pos + 1
-    if max_r < min_r || max_r > 200 {
-        return 0, 0, false, errors.invalid("invalid repeat range")
-    }
-    return min_r, max_r, true, errors.ok()
+    return v
 }
 
-func (c mut Compiler) parse_factor() (NfaFrag, Error) {
+// parse_repeat_bounds reads {m}, {m,} or {m,n}; ok is false, and nothing is read, when the text
+// is not a repeat and '{' stands for itself.
+func (c mut Compiler) parse_repeat_bounds() (i64, i64, bool) {
+    save := c.pos
+    c.pos = c.pos + 1
+    lo := c.parse_count()
+    var hi i64 = lo
+    if lo >= 0 && c.peek(0) == 44 {
+        c.pos = c.pos + 1
+        hi = c.parse_count()
+    }
+    if lo < 0 || c.peek(0) != 125 {
+        c.pos = save
+        return 0, 0, false
+    }
+    c.pos = c.pos + 1
+    return lo, hi, true
+}
+
+func (c mut Compiler) parse_factor() (i64, Error) {
     base, err := c.parse_atom()
     if errors.is_err(err) {
-        return NfaFrag{}, err
+        return 0, err
     }
-    var cur NfaFrag = base
+    var cur i64 = base
+    var repeated bool = false
     for c.pos < c.n {
-        var b i64 = str_byte(c.pat, c.pos)
-        if b == 42 { // '*'
-            c.pos = c.pos + 1
-            cur = c.star_nfa(cur)
-        } else if b == 43 { // '+'
-            c.pos = c.pos + 1
-            cur = c.plus_nfa(cur)
-        } else if b == 63 { // '?'
-            c.pos = c.pos + 1
-            cur = c.quest_nfa(cur)
-        } else if b == 123 { // '{'
-            c.pos = c.pos + 1
-            min_r, max_r, ok, berr := c.parse_repeat_bounds()
-            if errors.is_err(berr) {
-                return NfaFrag{}, berr
-            }
+        b := c.peek(0)
+        var lo i64 = 0
+        var hi i64 = -1
+        if b == 123 {
+            l, h, ok := c.parse_repeat_bounds()
             if !ok {
-                c.pos = c.pos - 1
                 break
             }
-            var template NfaFrag = cur
-            var built NfaFrag = c.emit_empty()
-            var has_built bool = false
-            var k i64 = 0
-            for k < min_r {
-                var cp NfaFrag = c.clone_nfa(template)
-                if !has_built {
-                    built = cp
-                    has_built = true
-                } else {
-                    built = c.concat_nfa(built, cp)
-                }
-                k++
+            lo = l
+            hi = h
+            if lo > MAX_REPEAT || hi > MAX_REPEAT {
+                return 0, errors.invalid("repeat count too large")
             }
-            if max_r < 0 {
-                var tail NfaFrag = c.star_nfa(c.clone_nfa(template))
-                if !has_built {
-                    built = tail
-                    has_built = true
-                } else {
-                    built = c.concat_nfa(built, tail)
-                }
-            } else {
-                var opt_cnt i64 = max_r - min_r
-                var j i64 = 0
-                for j < opt_cnt {
-                    var q NfaFrag = c.quest_nfa(c.clone_nfa(template))
-                    if !has_built {
-                        built = q
-                        has_built = true
-                    } else {
-                        built = c.concat_nfa(built, q)
-                    }
-                    j++
-                }
+            if hi >= 0 && hi < lo {
+                return 0, errors.invalid("invalid repeat range")
             }
-            cur = built
+        } else if b == 42 || b == 43 || b == 63 {
+            if repeated && b == 63 {
+                return 0, errors.invalid("lazy repeat is not supported; matching is leftmost-longest")
+            }
+            if b == 43 {
+                lo = 1
+            } else if b == 63 {
+                hi = 1
+            }
+            c.pos = c.pos + 1
         } else {
             break
         }
+        if repeated {
+            return 0, errors.invalid("repeat of a repeat; use a group")
+        }
+        repeated = true
+        var kids []i64 = make([]i64, 0)
+        push(mut kids, cur)
+        cur = len(c.nodes)
+        push(mut c.nodes, RegexpNode{op: NODE_REP, min_r: lo, max_r: hi, kids: kids})
     }
     return cur, errors.ok()
 }
 
-func (c mut Compiler) parse_concat() (NfaFrag, Error) {
-    var has_any bool = false
-    var cur NfaFrag = NfaFrag{}
-    for c.pos < c.n {
-        var b i64 = str_byte(c.pat, c.pos)
-        if b == 124 || b == 41 { // '|' or ')'
-            break
-        }
+func (c mut Compiler) parse_concat() (i64, Error) {
+    var kids []i64 = make([]i64, 0)
+    for c.pos < c.n && c.peek(0) != 124 && c.peek(0) != 41 {
         f, err := c.parse_factor()
         if errors.is_err(err) {
-            return NfaFrag{}, err
+            return 0, err
         }
-        if !has_any {
-            cur = f
-            has_any = true
-        } else {
-            cur = c.concat_nfa(cur, f)
-        }
+        push(mut kids, f)
     }
-    if !has_any {
-        return c.emit_empty(), errors.ok()
-    }
-    return cur, errors.ok()
+    return c.add_node(NODE_CAT, 0, kids), errors.ok()
 }
 
-func (c mut Compiler) parse_alt() (NfaFrag, Error) {
-    left, err := c.parse_concat()
-    if errors.is_err(err) {
-        return NfaFrag{}, err
-    }
-    var cur NfaFrag = left
-    for c.pos < c.n && str_byte(c.pat, c.pos) == 124 {
+func (c mut Compiler) parse_alt() (i64, Error) {
+    var kids []i64 = make([]i64, 0)
+    for true {
+        f, err := c.parse_concat()
+        if errors.is_err(err) {
+            return 0, err
+        }
+        push(mut kids, f)
+        if c.peek(0) != 124 {
+            break
+        }
         c.pos = c.pos + 1
-        right, rerr := c.parse_concat()
-        if errors.is_err(rerr) {
-            return NfaFrag{}, rerr
-        }
-        cur = c.alt_nfa(cur, right)
     }
-    return cur, errors.ok()
+    return c.add_node(NODE_ALT, 0, kids), errors.ok()
 }
 
+// --- Code generator: tree -> Thompson NFA ---
+
+func emit(mut prog []Inst, op i64, ch i64, out1 i64, out2 i64) i64 {
+    idx := len(prog)
+    push(mut prog, Inst{op: op, ch: ch, cls_id: ch, out1: out1, out2: out2})
+    return idx
+}
+
+// gen writes the code for a node that continues at `next` and returns its entry. It works from
+// right to left, so every target is known; it stops early once MAX_PROGRAM is passed.
+func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst) i64 {
+    if len(prog) > MAX_PROGRAM {
+        return next
+    }
+    nd := nodes[id]
+    if nd.op == NODE_CAT {
+        var entry i64 = next
+        var i i64 = len(nd.kids) - 1
+        for i >= 0 {
+            entry = gen(nodes, nd.kids[i], entry, mut prog)
+            i = i - 1
+        }
+        return entry
+    }
+    if nd.op == NODE_ALT {
+        var i i64 = len(nd.kids) - 1
+        var entry i64 = gen(nodes, nd.kids[i], next, mut prog)
+        for i > 0 {
+            i = i - 1
+            e := gen(nodes, nd.kids[i], next, mut prog)
+            entry = emit(mut prog, OP_SPLIT, 0, e, entry)
+        }
+        return entry
+    }
+    if nd.op != NODE_REP {
+        return emit(mut prog, nd.op, nd.ch, next, -1)
+    }
+    kid := nd.kids[0]
+    var entry i64 = next
+    var copies i64 = nd.min_r
+    if nd.max_r < 0 {
+        sp := emit(mut prog, OP_SPLIT, 0, -1, next)
+        body := gen(nodes, kid, sp, mut prog)
+        prog[sp] = Inst{op: OP_SPLIT, out1: body, out2: next}
+        entry = sp
+        if copies > 0 {
+            entry = body
+            copies = copies - 1
+        }
+    } else {
+        var j i64 = nd.min_r
+        for j < nd.max_r && len(prog) <= MAX_PROGRAM {
+            body := gen(nodes, kid, entry, mut prog)
+            entry = emit(mut prog, OP_SPLIT, 0, body, next)
+            j++
+        }
+    }
+    for copies > 0 && len(prog) <= MAX_PROGRAM {
+        entry = gen(nodes, kid, entry, mut prog)
+        copies = copies - 1
+    }
+    return entry
+}
+
+// compile rejects patterns with more than 200 nested groups, repeat counts over 200, or more
+// than 100,000 instructions once repeats are written out.
 func compile(pattern str) (Regexp, Error) {
-    var c = new(Compiler{
+    var c Compiler = Compiler{
         pat: pattern,
         n: len(pattern),
-        pos: 0,
-        prog: make([]Inst, 0),
+        nodes: make([]RegexpNode, 0),
         classes: make([]CharClass, 0),
-    })
-    // Reserve index 0 as entry jump to root fragment
-    _ = c.emit(Inst{op: OP_JMP, out1: -1, out2: -1})
+    }
     root, err := c.parse_alt()
     if errors.is_err(err) {
         return Regexp{}, err
@@ -558,102 +634,136 @@ func compile(pattern str) (Regexp, Error) {
     if c.pos != c.n {
         return Regexp{}, errors.invalid("unexpected ')' in pattern")
     }
-    match_pc := c.emit(Inst{op: OP_MATCH, out1: -1, out2: -1})
-    c.link_nfa(root, match_pc)
-    c.set_inst(0, Inst{op: OP_JMP, out1: root.entry, out2: -1})
-    return Regexp{pattern: pattern, prog: c.prog, classes: c.classes}, errors.ok()
+    var prog []Inst = make([]Inst, 0)
+    _ = emit(mut prog, OP_JMP, 0, -1, -1)
+    match_pc := emit(mut prog, OP_MATCH, 0, -1, -1)
+    entry := gen(c.nodes, root, match_pc, mut prog)
+    if len(prog) > MAX_PROGRAM {
+        return Regexp{}, errors.invalid("pattern too large")
+    }
+    prog[0] = Inst{op: OP_JMP, out1: entry, out2: -1}
+    return Regexp{pattern: pattern, prog: prog, classes: c.classes}, errors.ok()
 }
 
 // --- Linear-Time Thompson NFA Lockstep Simulator ---
 
-func add_thread(prog []Inst, pc i64, text_len i64, pos i64, gen i64, mut visited []i64, mut list []i64) {
-    if pc >= 0 && pc < len(prog) && visited[pc] != gen {
-        visited[pc] = gen
-        inst := prog[pc]
-        if inst.op == OP_JMP {
-            add_thread(prog, inst.out1, text_len, pos, gen, mut visited, mut list)
-        } else if inst.op == OP_SPLIT {
-            add_thread(prog, inst.out1, text_len, pos, gen, mut visited, mut list)
-            add_thread(prog, inst.out2, text_len, pos, gen, mut visited, mut list)
-        } else if inst.op == OP_BOL {
-            if pos == 0 {
-                add_thread(prog, inst.out1, text_len, pos, gen, mut visited, mut list)
-            }
-        } else if inst.op == OP_EOL {
-            if pos == text_len {
-                add_thread(prog, inst.out1, text_len, pos, gen, mut visited, mut list)
-            }
-        } else {
-            push(mut list, pc)
-        }
+func at_word_boundary(text str, pos i64) bool {
+    var before bool = false
+    var after bool = false
+    if pos > 0 {
+        before = is_word_ch(str_byte(text, pos - 1))
     }
+    if pos < len(text) {
+        after = is_word_ch(str_byte(text, pos))
+    }
+    return before != after
 }
 
-// match_from returns the longest end index >= start matching the NFA starting at `start`, or -1.
-func (re Regexp) match_from(text str, start i64) i64 {
-    var n i64 = len(text)
-    var m i64 = len(re.prog)
-    if m == 0 {
-        return -1
-    }
-    var visited []i64 = make([]i64, m)
-    var cur []i64 = make([]i64, 0)
-    var gen i64 = 1
-    add_thread(re.prog, 0, n, start, gen, mut visited, mut cur)
-
-    var best_end i64 = -1
-    var pos i64 = start
-    for true {
-        var i i64 = 0
-        for i < len(cur) {
-            if re.prog[cur[i]].op == OP_MATCH {
-                best_end = pos
-                break
-            }
-            i++
+// add_thread follows all jumps from pc at text position pos and lists the instructions that wait
+// for a byte; it returns the new length of the list. `best` is the match found so far.
+func add_thread(prog []Inst, text str, pc i64, start i64, pos i64, count i64, mut visited []i64, mut stack []i64, mut best []i64, mut pcs []i64, mut starts []i64) i64 {
+    var n i64 = count
+    var top i64 = 1
+    stack[0] = pc
+    for top > 0 {
+        top = top - 1
+        at := stack[top]
+        if visited[at] == pos + 1 {
+            continue
         }
-        if pos >= n || len(cur) == 0 {
+        visited[at] = pos + 1
+        inst := prog[at]
+        var follow bool = false
+        if inst.op == OP_JMP {
+            follow = true
+        } else if inst.op == OP_SPLIT {
+            stack[top] = inst.out2
+            top++
+            follow = true
+        } else if inst.op == OP_BOL {
+            follow = pos == 0
+        } else if inst.op == OP_EOL {
+            follow = pos == len(text)
+        } else if inst.op == OP_WORDB {
+            follow = at_word_boundary(text, pos)
+        } else if inst.op == OP_NOWORDB {
+            follow = !at_word_boundary(text, pos)
+        } else if inst.op == OP_MATCH {
+            if best[0] < 0 || start <= best[0] {
+                best[0] = start
+                best[1] = pos
+            }
+        } else {
+            pcs[n] = at
+            starts[n] = start
+            n++
+        }
+        if follow {
+            stack[top] = inst.out1
+            top++
+        }
+    }
+    return n
+}
+
+// find_index_from returns the leftmost-longest match that begins at or after `from`, or (-1, -1).
+// One pass over the text serves all starting points, so the time is O(len(text) * len(prog)).
+func (re Regexp) find_index_from(text str, from i64) (i64, i64) {
+    n := len(text)
+    m := len(re.prog)
+    if m == 0 {
+        return -1, -1
+    }
+    prog := re.prog
+    var visited []i64 = make([]i64, m)
+    var stack []i64 = make([]i64, 2 * m + 2)
+    var best []i64 = make([]i64, 2)
+    best[0] = -1
+    best[1] = -1
+    // Threads are kept in order of start, in one half of these arrays while the other is filled.
+    var pcs []i64 = make([]i64, 2 * m)
+    var starts []i64 = make([]i64, 2 * m)
+    var lo i64 = 0
+    var end i64 = 0
+    var pos i64 = 0
+    if from > 0 {
+        pos = from
+    }
+    for pos <= n {
+        if best[0] < 0 {
+            end = add_thread(prog, text, 0, pos, pos, end, mut visited, mut stack, mut best, mut pcs, mut starts)
+        }
+        if pos == n || (end == lo && best[0] >= 0) {
             break
         }
-        var ch i64 = str_byte(text, pos)
-        var nxt []i64 = make([]i64, 0)
-        gen++
-        i = 0
-        for i < len(cur) {
-            inst := re.prog[cur[i]]
+        ch := str_byte(text, pos)
+        next_lo := m - lo
+        var next_end i64 = next_lo
+        var i i64 = lo
+        for i < end {
+            from_i := starts[i]
+            if best[0] >= 0 && from_i > best[0] {
+                break
+            }
+            inst := prog[pcs[i]]
             var ok bool = false
             if inst.op == OP_LITERAL {
-                ok = (ch == inst.ch)
+                ok = ch == inst.ch
             } else if inst.op == OP_ANY {
-                ok = (ch != 10)
-            } else if inst.op == OP_CLASS {
+                ok = ch != 10
+            } else {
                 ok = class_matches(re.classes[inst.cls_id], ch)
             }
             if ok {
-                add_thread(re.prog, inst.out1, n, pos + 1, gen, mut visited, mut nxt)
+                next_end = add_thread(prog, text, inst.out1, from_i, pos + 1, next_end, mut visited, mut stack, mut best, mut pcs, mut starts)
             }
             i++
         }
-        cur = nxt
+        lo = next_lo
+        end = next_end
         pos++
     }
-    return best_end
-}
-
-func (re Regexp) find_index_from(text str, from i64) (i64, i64) {
-    var n i64 = len(text)
-    var s i64 = from
-    if s < 0 {
-        s = 0
-    }
-    for s <= n {
-        var end i64 = re.match_from(text, s)
-        if end >= 0 {
-            return s, end
-        }
-        s++
-    }
-    return -1, -1
+    return best[0], best[1]
 }
 
 func (re Regexp) find_index(text str) (i64, i64) {
@@ -673,64 +783,87 @@ func (re Regexp) find_str(text str) str {
     return str_slice(text, s, e)
 }
 
+// find_all_index returns start and end of every match, one after the other in a flat list. An
+// empty match right after the previous match is skipped, as in Go.
+func (re Regexp) find_all_index(text str) []i64 {
+    var out []i64 = make([]i64, 0)
+    var pos i64 = 0
+    var prev_end i64 = -1
+    for pos <= len(text) {
+        s, e := re.find_index_from(text, pos)
+        if s < 0 {
+            break
+        }
+        if e > s || s != prev_end {
+            push(mut out, s)
+            push(mut out, e)
+        }
+        prev_end = e
+        if e > pos {
+            pos = e
+        } else {
+            pos++
+        }
+    }
+    return out
+}
+
 func (re Regexp) find_all_str(text str) []str {
+    m := re.find_all_index(text)
     var out []str = make([]str, 0)
-    var n i64 = len(text)
-    var pos i64 = 0
-    for pos <= n {
-        s, e := re.find_index_from(text, pos)
-        if s < 0 {
-            break
-        }
-        push(mut out, str_slice(text, s, e))
-        if e == s {
-            pos = e + 1
-        } else {
-            pos = e
-        }
+    var i i64 = 0
+    for i + 1 < len(m) {
+        push(mut out, str_slice(text, m[i], m[i + 1]))
+        i = i + 2
     }
     return out
 }
 
+func append_range(mut out []u8, s str, lo i64, hi i64) {
+    var i i64 = lo
+    for i < hi {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
+// replace_all puts `repl`, taken literally, in place of every match.
 func (re Regexp) replace_all(text str, repl str) str {
-    var out str = ""
-    var n i64 = len(text)
-    var pos i64 = 0
-    for pos <= n {
-        s, e := re.find_index_from(text, pos)
-        if s < 0 {
-            out = out + str_slice(text, pos, n)
-            break
-        }
-        out = out + str_slice(text, pos, s) + repl
-        if e == s {
-            if e < n {
-                out = out + str_slice(text, e, e + 1)
-            }
-            pos = e + 1
-        } else {
-            pos = e
-        }
+    m := re.find_all_index(text)
+    var out []u8 = make([]u8, 0)
+    var last i64 = 0
+    var i i64 = 0
+    for i + 1 < len(m) {
+        append_range(mut out, text, last, m[i])
+        append_range(mut out, repl, 0, len(repl))
+        last = m[i + 1]
+        i = i + 2
     }
-    return out
+    append_range(mut out, text, last, len(text))
+    return bytes_to_str(out)
 }
 
+// split returns the text between matches; an empty match at either end adds no empty piece.
 func (re Regexp) split(text str) []str {
     var out []str = make([]str, 0)
-    var n i64 = len(text)
-    var pos i64 = 0
-    for pos <= n {
-        s, e := re.find_index_from(text, pos)
-        if s < 0 {
-            push(mut out, str_slice(text, pos, n))
-            break
+    if len(text) == 0 && len(re.pattern) > 0 {
+        push(mut out, "")
+        return out
+    }
+    m := re.find_all_index(text)
+    var beg i64 = 0
+    var end i64 = 0
+    var i i64 = 0
+    for i + 1 < len(m) {
+        end = m[i]
+        if m[i + 1] > 0 {
+            push(mut out, str_slice(text, beg, end))
         }
-        push(mut out, str_slice(text, pos, s))
-        if e == s {
-            pos = e + 1
-        } else {
-            pos = e
-        }
+        beg = m[i + 1]
+        i = i + 2
+    }
+    if len(m) == 0 || end != len(text) {
+        push(mut out, str_slice(text, beg, len(text)))
     }
     return out
 }

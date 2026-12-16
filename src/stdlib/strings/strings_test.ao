@@ -50,3 +50,14 @@ func test_m67_parity_ops() {
     assert(len(fs) == 3 && fs[0] == "one" && fs[1] == "two" && fs[2] == "three", "fields")
     assert(equal_fold("AiOn", "aion") && !equal_fold("aion", "aiox"), "equal_fold")
 }
+
+func test_long_text_is_linear() {
+    big := repeat("ab,", 400000)
+    parts := split(big, ",")
+    assert(len(parts) == 400001, "parts")
+    assert(join(parts, ",") == big, "join undoes split")
+    assert(count(big, "b,a") == 399999, "count")
+    assert(len(replace_all(big, ",", "")) == 800000, "replace_all")
+    assert(len(split("aaaa", "aa")) == 3 && count("aaaa", "aa") == 2, "matches do not overlap")
+    assert(len(split("", ",")) == 1 && len(split("", "")) == 0, "empty text")
+}

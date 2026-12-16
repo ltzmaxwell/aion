@@ -227,7 +227,7 @@ func (p *prover) spread(eff *effects) *effects {
 }
 
 func (p *prover) effectsOf(f func(*effScan)) *effects {
-	s := &effScan{p: p, eff: newEffects(), outer: p.outer}
+	s := &effScan{p: p, eff: noEffects(), outer: p.outer}
 	s.scoped(func() { f(s) })
 	return p.spread(s.eff)
 }

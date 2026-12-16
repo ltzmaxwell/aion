@@ -75,8 +75,13 @@ func (r mut Rng) int_range(lo i64, hi i64) i64 {
         return lo
     }
     var span i64 = wrap_sub(hi, lo)
+    // The range holds more than half of all i64 values: draw until one falls inside.
     if span <= 0 {
-        return lo
+        var v i64 = i64(r.next_u64())
+        for v < lo || v >= hi {
+            v = i64(r.next_u64())
+        }
+        return v
     }
     return wrap_add(lo, r.int_n(span))
 }
