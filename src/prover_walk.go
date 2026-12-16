@@ -267,16 +267,6 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	return ended
 }
 
-func hasIndex(e Expr) bool {
-	switch x := e.(type) {
-	case *IndexExpr:
-		return true
-	case *FieldExpr:
-		return hasIndex(x.X)
-	}
-	return false
-}
-
 func mentions(body []Stmt, name string) bool {
 	found := map[string]bool{}
 	collectAssigned(body, found)

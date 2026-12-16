@@ -8,7 +8,10 @@ import "strings"
 //     removing global side effects inside hot loops so Clang/LLVM can auto-vectorize (NEON/AVX2)
 //     while preserving 100% identical file:line stack traces on every trap or panic.
 
-func isPurePrimitiveCall(callee string, nargs int) bool {
+func (g *cgen) isPurePrimitiveCall(callee string, nargs int) bool {
+	if g.funcs[callee] != nil || g.localNames[callee] {
+		return false
+	}
 	switch callee {
 	case "wrap_add", "wrap_sub", "wrap_mul":
 		return nargs == 2
@@ -29,7 +32,7 @@ func (g *cgen) fnMayCallOrRecurse(fn *FnDecl) bool {
 	for _, ct := range fn.Contracts {
 		if !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
 			walkCalls([]Stmt{&ExprStmt{Expr: ct.Expr}}, func(c *CallExpr) {
-				if !isPurePrimitiveCall(c.Callee, len(c.Args)) {
+				if !g.isPurePrimitiveCall(c.Callee, len(c.Args)) {
 					found = true
 				}
 			})
@@ -39,26 +42,14 @@ func (g *cgen) fnMayCallOrRecurse(fn *FnDecl) bool {
 		}
 	}
 	walkRuntimeCalls(fn.Body, g.funcs, func(c *CallExpr) {
-		if c.Callee == "proof_assert" || c.Callee == "unfold" || c.Callee == "fold" {
+		if callee := g.funcs[c.Callee]; (callee != nil && callee.Ghost) || (callee == nil && isProofStmtCall(c.Callee)) {
 			return
 		}
-		if callee, ok := g.funcs[c.Callee]; ok && callee.Ghost {
-			return
-		}
-		if !isPurePrimitiveCall(c.Callee, len(c.Args)) {
+		if !g.isPurePrimitiveCall(c.Callee, len(c.Args)) {
 			found = true
 		}
 	})
 	return found
-}
-
-func (g *cgen) lookupOpt(name string) (string, bool) {
-	for i := len(g.scopes) - 1; i >= 0; i-- {
-		if ty, ok := g.scopes[i].vars[name]; ok {
-			return ty, true
-		}
-	}
-	return "", false
 }
 
 // exprCanTrapOrCall conservatively returns true if evaluating e may trap via aion_fail*
@@ -136,7 +127,7 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		}
 		return true
 	case *CallExpr:
-		if !isPurePrimitiveCall(ex.Callee, len(ex.Args)) {
+		if !g.isPurePrimitiveCall(ex.Callee, len(ex.Args)) {
 			return true
 		}
 		for _, a := range ex.Args {
@@ -192,7 +183,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		}
 		return s.Init != nil && g.exprCanTrapOrCall(s.Init)
 	case *AssignStmt:
-		if g.ghostVars[s.Name] {
+		if g.isGhostVar(s.Name) {
 			return false
 		}
 		return g.exprCanTrapOrCall(s.Value)
@@ -281,10 +272,7 @@ func (g *cgen) isStableLocalRCArg(e Expr, pt string) bool {
 	if !ok {
 		return false
 	}
-	if g.byRefVars[id.Name] || g.projPtrVars[id.Name] || g.mutHandleParams[id.Name] {
-		return false
-	}
-	if _, found := g.lookupOpt(id.Name); !found {
+	if v := g.find(id.Name); v == nil || v.byRef || v.ptr {
 		return false
 	}
 	return pt == "str" || strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:")

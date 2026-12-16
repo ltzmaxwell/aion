@@ -115,7 +115,7 @@ func main() i64 {
 	if err != nil {
 		t.Fatalf("genC good: %v", err)
 	}
-	if !strings.Contains(csrc, "AionSliceI64_get_unchecked(xs, idx)") {
+	if !strings.Contains(csrc, "AionSliceI64_get_unchecked(v_xs, v_idx)") {
 		t.Fatalf("expected masked index bounds check to be elided")
 	}
 	goodBin := filepath.Join(dir, "good_mask")
@@ -156,7 +156,7 @@ func main() i64 {
 	if err != nil {
 		t.Fatalf("genC bad: %v", err)
 	}
-	if strings.Contains(csrc2, "AionSliceI64_get_unchecked(xs, idx)") {
+	if strings.Contains(csrc2, "AionSliceI64_get_unchecked(v_xs, v_idx)") {
 		t.Fatalf("UNSOUND: negative mask x & -1 must NOT elide bounds check!")
 	}
 	badBin := filepath.Join(dir, "bad_mask")
