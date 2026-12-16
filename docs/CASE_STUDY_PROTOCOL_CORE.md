@@ -41,7 +41,7 @@ Governed by [`aion.mod`](../case-studies/protocol-core/v2_proven_core/aion.mod) 
 | [`bft/`](../case-studies/protocol-core/v2_proven_core/bft/bft.ao) | Accountable Safety quorum intersection (`3*overlap > N`), Polka lock & commit safety, monotonic signing watermark | 15 | 602 | `status=proven` (`builtin=23`, `z3=3`, `viper=58`, `unknown=0`) | `4/4` stock `z3 unsat` + **`8/8` Lean 4 (`0 sorry`)** |
 | [`dex/`](../case-studies/protocol-core/v2_proven_core/dex/dex.ao) | Nonlinear `k' >= k`, zero-drain swaps, batch monotonicity, LP non-dilution & global `total_shares == seq_sum(shares)` | 14 | 776 | `status=proven` (`builtin=25`, `z3=2`, `viper=71`, `unknown=0`) | `3/3` stock `z3 unsat` + **`1/1` Lean 4 (`0 sorry`)** |
 | [`merkle/`](../case-studies/protocol-core/v2_proven_core/merkle/merkle.ao) | Persistent `Ref[AvlNode]` LL/LR/RR/RL balance, strict BST, recursive SHA-256 Merkle root, exact dictionary semantics, inclusion proofs | 41 | 1,389 | `status=proven` (`builtin=1`, `z3=0`, `viper=219`, `unknown=0`) | Dual-backend `silicon+carbon` + 0-byte ghost C11 erasure |
-| [`node/main.ao`](../case-studies/protocol-core/v2_proven_core/node/main.ao) | `--strict-caps` (`OS` → `IO`) deterministic block node executing BFT commit → AMM swaps/LP → persistent Merkle AVL snapshots & proofs | — | — | `total_elided=64` (`bounds=39/60`, `overflow=17/129`, `divmod=0/6`, `invariants=8/18`) | ASan + UBSan exact parity, 0 Perceus leaks |
+| [`node/main.ao`](../case-studies/protocol-core/v2_proven_core/node/main.ao) | `--strict-caps` (`OS` → `IO`) deterministic block node executing BFT commit → AMM swaps/LP → persistent Merkle AVL snapshots & proofs | — | — | `total_elided=70` (`bounds=40/60`, `overflow=18/129`, `divmod=2/6`, `invariants=10/18`) | ASan + UBSan exact parity, 0 Perceus leaks |
 
 ---
 
@@ -72,7 +72,7 @@ Measured end-to-end on macOS ARM64 (zero Docker, native Silicon + native ARM64 B
 | **4/8** | Dual-Backend `silicon+carbon` + Ed25519 Signed Offline Certs + `mod verify` | `bft` (15 fns), `dex` (14 fns), `merkle` (41 fns) ALL `status=proven`, `unknown=0`, `overflow=true`, `vacuity=true`, `strict_ai=true`; offline verify PASS (`10.04ms`–`258.07ms`); wrong-key (`E306_CERT_SIGNATURE_INVALID`) & tampered-cert rejected |
 | **5/8** | Independent Proof Export (`--export-smt2` + `--export-lean --verify-lean`) | **7/7** stock `z3 unsat` (`4` BFT + `3` DEX); **9/9** real Lean 4 kernel proofs (`0 sorry`: `8` BFT + `1` DEX) |
 | **6/8** | Ghost & Lemma 0-Byte C11 Erasure (`merkle` persistent `Ref[AvlNode]` + `ghost` param) | **Byte-identical C11** (`125,449` bytes), `0` ghost symbols/params/lemmas in generated C |
-| **7/8** | `--viper --viper-opt` vs `--no-proof-opt` + ASan/UBSan Parity (`node/main.ao`) | `total_elided=64` (`bounds=39/60`, `overflow=17/129`, `divmod=0/6`, `invariants=8/18`), exact stdout parity (`PROTOCOL_CORE_OK bft_ok=1 height=2 overlap=60 swaps=3 k_monotone=1 minted=9633 burn_x=5190 lp_conserved=1 merkle_ok=1 tree_sz=8 tree_h=4 proof_steps=3`), 0 Perceus leaks |
+| **7/8** | `--viper --viper-opt` vs `--no-proof-opt` + ASan/UBSan Parity (`node/main.ao`) | `total_elided=70` (`bounds=40/60`, `overflow=18/129`, `divmod=2/6`, `invariants=10/18`), exact stdout parity (`PROTOCOL_CORE_OK bft_ok=1 height=2 overlap=60 swaps=3 k_monotone=1 minted=9633 burn_x=5190 lp_conserved=1 merkle_ok=1 tree_sz=8 tree_h=4 proof_steps=3`), 0 Perceus leaks |
 | **8/8** | Unit Tests (`aionc test --strict-caps`) | `bft` (`0.633s`), `dex` (`0.981s`), `merkle` (`0.564s`) — **3/3 packages PASS, 0 leaks** |
 
 ---

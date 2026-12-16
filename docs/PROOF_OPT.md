@@ -43,23 +43,23 @@ python3 scripts/bench_proof_opt.py
 ```text
 BASE: proof_opt: bounds=0/4 overflow=0/7 divmod=0/2 invariants=0/6 (total_elided=0)
 OPT:  proof_opt: bounds=4/4 overflow=7/7 divmod=2/2 invariants=6/6 (total_elided=19)
-Median base (--no-proof-opt): 160.96 ms (out=553679764000)
-Median opt  (proof-guided):   110.39 ms (out=553679764000)
-Speedup: 1.46x (0 Perceus RC leaks verified)
+Median base (--no-proof-opt): 79.62 ms (out=553679764000)
+Median opt  (proof-guided):   68.50 ms (out=553679764000)
+Speedup: 1.16x (0 Perceus RC leaks verified)
 ```
 * **`BASE` (`--no-proof-opt`):** Runs the exact same program with proof-guided check removal turned off — all 19 runtime checks stay in place.
 * **`OPT` (default):** The prover proves all 19 checks (`4` bounds + `7` overflow + `2` div/mod + `6` loop invariants) and deletes them automatically.
-* **Result:** Exact same numeric answer (`553679764000`), **~1.46x faster**, **0 `unsafe`**, **0 memory leaks**.
+* **Result:** Exact same numeric answer (`553679764000`), **about 1.1-1.25x faster** (three runs on an M-series laptop), **0 `unsafe`**, **0 memory leaks**.
 
 ### Inspect Any Real Package
 ```bash
 ./bin/aionc check --report-elided src/stdlib/crypto
-# -> proof_opt: bounds=136/293 overflow=184/451 divmod=26/28 invariants=0/0 (total_elided=346)
+# -> proof_opt: bounds=152/306 overflow=228/467 divmod=27/28 invariants=0/0 (total_elided=407)
 
 ./bin/aionc check --report-elided packages/nn
-# -> proof_opt: bounds=116/212 overflow=35/342 divmod=7/24 invariants=20/20 (total_elided=178)
+# -> proof_opt: bounds=126/212 overflow=81/342 divmod=8/24 invariants=20/20 (total_elided=235)
 ```
-Without editing a single line of `std/crypto`, Aion automatically proves and removes **346 runtime checks** (and **178 checks** inside `packages/nn`).
+Without editing a single line of `std/crypto`, Aion automatically proves and removes **407 runtime checks** (and **235 checks** inside `packages/nn`).
 
 ### Differential Soundness Verification
 Proof-guided check elision is verified by an automated differential tester ([`src/prover_diff_test.go`](../src/prover_diff_test.go)) that synthesizes random Aion programs (covering slices, structs, `Ref[T]`, `mut` calls, `with mut`, `region` scoping, counting loops with `invariant`, `i8`/`u8`/`u64`/`i64` arithmetic, casts, and contracts), compiles each with `-O2 -fno-inline` both with and without check elision, and asserts identical outputs and traps:
@@ -72,8 +72,8 @@ Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `a
 * **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct `invariant` parameters, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants) may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
 * **Trace-Line Linkage (`src/codegen_opt.go`):** When Tier-2 proves a function's runtime `ensures` and body checks safe, redundant per-line TLS trace writes (`aion_trace_set_line`) are also elided.
 * **Measured Elision Gain on `case-studies/clearing-engine/v2_proven_core/clearing`:**
-  * Tier-1 default (`--proof-opt`): `bounds=32/32 overflow=33/36 divmod=5/8 invariants=7/7 (total_elided=77)`
-  * Tier-2 (`--viper --viper-opt`): `bounds=32/32 overflow=36/36 (100%) divmod=8/8 (100%) invariants=7/7 (100%) postcond=7 (total_elided=90, +13 checks eliminated)`
+  * Tier-1 default (`--proof-opt`): `bounds=32/32 overflow=33/36 divmod=8/8 invariants=7/7 (total_elided=80)`
+  * Tier-2 (`--viper --viper-opt`): `bounds=32/32 overflow=36/36 (100%) divmod=8/8 (100%) invariants=7/7 (100%) postcond=7 (total_elided=90, +10 checks eliminated)`
 * Differential equivalence (including boundary-input traps under `ASan + UBSan` with 0 Perceus RC leaks and non-vacuity/spec-precondition negative tests) is continuously verified in [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go).
 
 ---
