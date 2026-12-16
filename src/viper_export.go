@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,22 +24,68 @@ import (
 //     `--lean-manifest` JSON file directly consumable by `loadLeanPremiseManifest`.
 
 type smtExportResult struct {
-	Files   []string
-	Skipped []string
+	Files          []string
+	Skipped        []string
+	Untranslatable []exportSkip
+}
+
+// exportSkip names a function left out of an export and why.
+type exportSkip struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// untranslatableErr makes the command fail when a promise could not be written in the target
+// language. Functions whose body is outside the supported subset are only listed as skipped.
+func untranslatableErr(target string, skips []exportSkip) error {
+	if len(skips) == 0 {
+		return nil
+	}
+	parts := make([]string, len(skips))
+	for i, s := range skips {
+		parts[i] = s.Name + " (" + s.Reason + ")"
+	}
+	return fmt.Errorf("E311_EXPORT_UNTRANSLATABLE: %s export left out %d function(s) whose promises it cannot state: %s",
+		target, len(skips), strings.Join(parts, "; "))
+}
+
+// exportComment makes s safe inside a one-line comment and a Lean block comment.
+func exportComment(s string) string {
+	return strings.NewReplacer("\n", " ", "\r", " ", "-/", "- /", "/-", "/ -").Replace(s)
+}
+
+// uniqueNames hands out names that are not in use yet.
+type uniqueNames map[string]bool
+
+func (u uniqueNames) pick(base string) string {
+	nm := base
+	for i := 2; u[nm]; i++ {
+		nm = fmt.Sprintf("%s__%d", base, i)
+	}
+	u[nm] = true
+	return nm
+}
+
+func (u uniqueNames) clone() uniqueNames {
+	cp := make(uniqueNames, len(u))
+	for k := range u {
+		cp[k] = true
+	}
+	return cp
 }
 
 func smtIntBoundsExpr(varName, tyName string) string {
 	switch tyName {
 	case "i8":
-		return fmt.Sprintf("(and (<= -128 %s) (<= %s 127))", varName, varName)
+		return fmt.Sprintf("(and (<= (- 128) %s) (<= %s 127))", varName, varName)
 	case "u8":
 		return fmt.Sprintf("(and (<= 0 %s) (<= %s 255))", varName, varName)
 	case "i16":
-		return fmt.Sprintf("(and (<= -32768 %s) (<= %s 32767))", varName, varName)
+		return fmt.Sprintf("(and (<= (- 32768) %s) (<= %s 32767))", varName, varName)
 	case "u16":
 		return fmt.Sprintf("(and (<= 0 %s) (<= %s 65535))", varName, varName)
 	case "i32":
-		return fmt.Sprintf("(and (<= -2147483648 %s) (<= %s 2147483647))", varName, varName)
+		return fmt.Sprintf("(and (<= (- 2147483648) %s) (<= %s 2147483647))", varName, varName)
 	case "u32":
 		return fmt.Sprintf("(and (<= 0 %s) (<= %s 4294967295))", varName, varName)
 	case "i64":
@@ -321,7 +368,7 @@ func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
 			return strconv.FormatUint(x.UVal, 10), true
 		}
 		if x.Val < 0 {
-			return fmt.Sprintf("(- %d)", -x.Val), true
+			return fmt.Sprintf("(- %s)", strconv.FormatInt(x.Val, 10)[1:]), true
 		}
 		return fmt.Sprintf("%d", x.Val), true
 	case *BoolLitExpr:
@@ -606,9 +653,11 @@ func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string, checks []string) ([
 	return nil, []smtPath{{conds: append([]string(nil), conds...), checks: curChecks, env: cur}}, true
 }
 
-func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[string]*FnDecl) (string, bool) {
+// emitFnSMT2 writes the query for fn. ok is false when fn is left out; then untranslatable is set
+// if its body is supported but one of its promises is not.
+func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[string]*FnDecl) (smt string, untranslatable string, ok bool) {
 	if fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.RetTypes) > 1 {
-		return "", false
+		return "", "", false
 	}
 	var reqs, enss []Expr
 	for _, ct := range fn.Contracts {
@@ -623,7 +672,7 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 		}
 	}
 	if len(enss) == 0 {
-		return "", false
+		return "", "", false
 	}
 
 	env := &smtEnv{
@@ -638,11 +687,12 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "; Independent SMT-LIB2 Verification Condition exported by Aion\n")
-	fmt.Fprintf(&b, "; Source: %s | Function: %s\n", f.Path, fn.Name)
+	b.WriteString(smtExportHeader)
+	fmt.Fprintf(&b, "; Source: %s | Function: %s\n", exportComment(f.Path), fn.Name)
 	fmt.Fprintf(&b, "; Verify independently: z3 %s.smt2  (expected: unsat)\n", fn.Name)
 	fmt.Fprintf(&b, "(set-logic ALL)\n\n")
 
+	var entryInvs []string
 	for _, p := range fn.Params {
 		if p.Ghost {
 			continue
@@ -660,9 +710,9 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 			for _, fld := range sd.Fields {
 				fsort, fok := smtSortOfType(fld.Type)
 				if !fok {
-					return "", false
+					return "", "", false
 				}
-				sym := fmt.Sprintf("p_%s_%s", p.Name, fld.Name)
+				sym := fmt.Sprintf("p_%s.%s", p.Name, fld.Name) // no source name contains a dot
 				fmt.Fprintf(&b, "(declare-const %s %s)\n", sym, fsort)
 				if bnd := smtIntBoundsExpr(sym, fld.Type.Name); bnd != "" {
 					fmt.Fprintf(&b, "(assert %s)\n", bnd)
@@ -672,42 +722,43 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 				env.oldVars[key] = sym
 			}
 			env.varTypes[p.Name] = p.Type
-			// Assert struct invariants on entry!
 			for _, inv := range sd.Invariants {
-				invEnv := env.clone()
-				for _, fld := range sd.Fields {
-					invEnv.vars[inv.Binder+"."+fld.Name] = env.vars[p.Name+"."+fld.Name]
+				ie, invOK := env.structInvariant(sd, inv, p.Name, nil)
+				if !invOK {
+					untranslatable = "invariant of " + sd.Name
 				}
-				if ie, ok2 := invEnv.evalExpr(inv.Expr, false); ok2 {
-					fmt.Fprintf(&b, "(assert %s)\n", ie)
-				}
+				entryInvs = append(entryInvs, ie)
 			}
 		} else {
-			return "", false
+			return "", "", false
 		}
-	}
-
-	// Preconditions
-	for _, r := range reqs {
-		rs, ok := env.evalExpr(r, false)
-		if !ok {
-			return "", false
-		}
-		fmt.Fprintf(&b, "(assert %s)\n", rs)
 	}
 
 	paths, falls, ok := execSMTStmts(fn.Body, env, nil, nil)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	if len(falls) > 0 {
 		if fn.RetType.Name != "" && fn.RetType.Name != "void" {
-			return "", false
+			return "", "", false
 		}
 		paths = append(paths, falls...)
 	}
 	if len(paths) == 0 {
-		return "", false
+		return "", "", false
+	}
+	if untranslatable != "" {
+		return "", untranslatable, false
+	}
+	for _, ie := range entryInvs {
+		fmt.Fprintf(&b, "(assert %s)\n", ie)
+	}
+	for _, r := range reqs {
+		rs, ok := env.evalExpr(r, false)
+		if !ok {
+			return "", "a requires clause", false
+		}
+		fmt.Fprintf(&b, "(assert %s)\n", rs)
 	}
 
 	// Build negated postcondition across all symbolic paths:
@@ -726,11 +777,11 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 		posts = append(posts, p.checks...)
 		for _, en := range enss {
 			if !pEnv.collectOverflowChecks(en, false, &posts) {
-				return "", false
+				return "", "an ensures clause", false
 			}
 			es, ok := pEnv.evalExpr(en, false)
 			if !ok {
-				return "", false
+				return "", "an ensures clause", false
 			}
 			posts = append(posts, es)
 		}
@@ -741,13 +792,11 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 			}
 			if sd, ok := structs[param.Type.Name]; ok {
 				for _, inv := range sd.Invariants {
-					invEnv := pEnv.clone()
-					for _, fld := range sd.Fields {
-						invEnv.vars[inv.Binder+"."+fld.Name] = pEnv.vars[param.Name+"."+fld.Name]
+					ie, invOK := pEnv.structInvariant(sd, inv, param.Name, &posts)
+					if !invOK {
+						return "", "invariant of " + sd.Name, false
 					}
-					if ie, ok2 := invEnv.evalExpr(inv.Expr, false); ok2 {
-						posts = append(posts, ie)
-					}
+					posts = append(posts, ie)
 				}
 			}
 		}
@@ -772,7 +821,22 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 		fmt.Fprintf(&b, "(assert (or %s))\n", strings.Join(violations, "\n            "))
 	}
 	fmt.Fprintf(&b, "(check-sat)\n")
-	return b.String(), true
+	return b.String(), "", true
+}
+
+// structInvariant evaluates one invariant of sd on the struct variable nm; the overflow checks of
+// the invariant itself are added to checks when given.
+func (e *smtEnv) structInvariant(sd *StructDecl, inv StructInvariant, nm string, checks *[]string) (string, bool) {
+	invEnv := e.clone()
+	invEnv.vars = map[string]string{}
+	invEnv.varTypes = map[string]TypeRef{inv.Binder: {Name: sd.Name}}
+	for _, fld := range sd.Fields {
+		invEnv.vars[inv.Binder+"."+fld.Name] = e.vars[nm+"."+fld.Name]
+	}
+	if checks != nil && !invEnv.collectOverflowChecks(inv.Expr, false, checks) {
+		return "", false
+	}
+	return invEnv.evalExpr(inv.Expr, false)
 }
 
 // exportSMT2Dir writes one standalone `.smt2` VC file per encodable contracted function in f.
@@ -789,18 +853,34 @@ func exportSMT2Dir(f *File, outDir string) (*smtExportResult, error) {
 		funcs[fn.Name] = fn
 	}
 	res := &smtExportResult{}
+	fileNames := uniqueNames{}
 	for _, fn := range f.Funcs {
 		if fn.Imported || fn.ExternABI != "" || fn.Ghost {
 			continue
 		}
-		smt, ok := emitFnSMT2(f, fn, structs, funcs)
+		// Compared in lower case, because some file systems ignore case.
+		base := fn.Name
+		for i := 2; fileNames[strings.ToLower(base)]; i++ {
+			base = fmt.Sprintf("%s__%d", fn.Name, i)
+		}
+		fileNames[strings.ToLower(base)] = true
+		outPath := filepath.Join(outDir, base+".smt2")
+		smt, untranslatable, ok := emitFnSMT2(f, fn, structs, funcs)
 		if !ok {
 			if len(fn.Contracts) > 0 {
 				res.Skipped = append(res.Skipped, fn.Name)
 			}
+			if untranslatable != "" {
+				res.Untranslatable = append(res.Untranslatable, exportSkip{fn.Name, untranslatable})
+			}
+			// A file from an earlier export must not stand for a function that is skipped now.
+			if old, err := os.ReadFile(outPath); err == nil && strings.HasPrefix(string(old), smtExportHeader) {
+				if err := os.Remove(outPath); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
-		outPath := filepath.Join(outDir, fn.Name+".smt2")
 		if err := os.WriteFile(outPath, []byte(smt), 0o644); err != nil {
 			return nil, err
 		}
@@ -808,8 +888,26 @@ func exportSMT2Dir(f *File, outDir string) (*smtExportResult, error) {
 	}
 	sort.Strings(res.Files)
 	sort.Strings(res.Skipped)
-	return res, nil
+	doc := struct {
+		Source         string       `json:"source"`
+		Exported       []string     `json:"exported"`
+		Skipped        []string     `json:"skipped,omitempty"`
+		Untranslatable []exportSkip `json:"untranslatable,omitempty"`
+	}{Source: f.Path, Exported: []string{}, Skipped: res.Skipped, Untranslatable: res.Untranslatable}
+	for _, p := range res.Files {
+		doc.Exported = append(doc.Exported, filepath.Base(p))
+	}
+	mb, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "smt2-manifest.json"), append(mb, '\n'), 0o644); err != nil {
+		return nil, err
+	}
+	return res, untranslatableErr("SMT-LIB2", res.Untranslatable)
 }
+
+const smtExportHeader = "; Independent SMT-LIB2 Verification Condition exported by Aion\n"
 
 func leanSanitizeIdent(name string) string {
 	s := strings.ReplaceAll(name, ".", "_")
@@ -824,7 +922,7 @@ func leanSanitizeIdent(name string) string {
 	return s
 }
 
-func leanTypeOf(t TypeRef) string {
+func (n *leanNames) typeOf(t TypeRef) string {
 	switch t.Name {
 	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
 		return "Int"
@@ -833,11 +931,11 @@ func leanTypeOf(t TypeRef) string {
 	case "str":
 		return "String"
 	case "Slice":
-		return fmt.Sprintf("List %s", leanTypeOf(parseElemKeyToTypeRef(t.DType)))
+		return fmt.Sprintf("(List %s)", n.typeOf(parseElemKeyToTypeRef(t.DType)))
 	case "void", "":
 		return "Unit"
 	default:
-		return leanSanitizeIdent(t.Name)
+		return n.structs[t.Name]
 	}
 }
 
@@ -873,6 +971,57 @@ type leanExprCtx struct {
 	retType     TypeRef // declared return type of current function
 	inEnsures   bool
 	useOld      bool
+	entryMap    map[string]string // names as they were on entry, for contracts and old()
+	postName    string            // Lean name of mutParam's value on exit
+	names       uniqueNames       // every Lean name visible in the current theorem
+	tbl         *leanNames
+}
+
+// leanNames maps source names to Lean names, one to one.
+type leanNames struct {
+	globals    uniqueNames
+	structs    map[string]string // struct -> Lean structure
+	fields     map[string]string // field -> Lean field, shared by all structs
+	invs       map[string]string // struct -> Lean invariant definition
+	opaqueInvs map[string]bool   // structs whose invariant cannot be stated in Lean
+}
+
+func newLeanNames(f *File) *leanNames {
+	t := &leanNames{globals: uniqueNames{"result": true, "__res": true}, structs: map[string]string{},
+		fields: map[string]string{}, invs: map[string]string{}, opaqueInvs: map[string]bool{}}
+	usedFields := uniqueNames{}
+	for _, sd := range f.Structs {
+		if sd.Imported {
+			continue
+		}
+		t.structs[sd.Name] = t.globals.pick(leanSanitizeIdent(sd.Name))
+		t.invs[sd.Name] = t.globals.pick(leanSanitizeIdent(sd.Name) + "_inv")
+		for _, fld := range sd.Fields {
+			if t.fields[fld.Name] == "" {
+				t.fields[fld.Name] = usedFields.pick(leanSanitizeIdent(fld.Name))
+			}
+		}
+	}
+	return t
+}
+
+// mentionsOpaqueInv reports a struct in t whose invariant could not be stated.
+func (t *leanNames) mentionsOpaqueInv(ty TypeRef) string {
+	if t.opaqueInvs[ty.Name] {
+		return ty.Name
+	}
+	if ty.Name == "Slice" {
+		return t.mentionsOpaqueInv(parseElemKeyToTypeRef(ty.DType))
+	}
+	return ""
+}
+
+// invProp is the invariant of struct type ty applied to v, or "".
+func (c *leanExprCtx) invProp(ty TypeRef, v string) string {
+	if sd, ok := c.pureStructs[ty.Name]; ok && len(sd.Invariants) > 0 {
+		return fmt.Sprintf("(%s (%s))", c.tbl.invs[sd.Name], v)
+	}
+	return ""
 }
 
 func leanCoerceNarrowInt(srcExpr Expr, valExpr, srcTy, dstTy string) string {
@@ -919,16 +1068,19 @@ func (c *leanExprCtx) cloneForScope() *leanExprCtx {
 	return &cp
 }
 
-func (c *leanExprCtx) resolveVar(name string) string {
+func (c *leanExprCtx) resolveVar(name string) (string, bool) {
 	if c.inEnsures && !c.useOld && name == c.mutParam {
-		return leanSanitizeIdent(name) + "_post"
+		return c.postName, true
 	}
-	if !c.inEnsures && !c.useOld {
-		if mapped, ok := c.varMap[name]; ok {
-			return mapped
-		}
+	if c.inEnsures && name == "result" {
+		return "result", true
 	}
-	return leanSanitizeIdent(name)
+	names := c.varMap
+	if c.inEnsures || c.useOld {
+		names = c.entryMap
+	}
+	nm, ok := names[name]
+	return nm, ok
 }
 
 func leanIntBoundsProp(tyName, expr string) (string, bool) {
@@ -1104,6 +1256,14 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 				return false
 			}
 		}
+		// A struct must satisfy its invariant as soon as it is built.
+		v, ok := c.emitVal(x)
+		if !ok {
+			return false
+		}
+		if p := c.invProp(TypeRef{Name: x.TypeName}, v); p != "" {
+			*out = append(*out, p)
+		}
 	case *CallExpr:
 		if x.Callee == "old" && len(x.Args) == 1 {
 			saved := c.useOld
@@ -1154,7 +1314,10 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 			varTypes:    map[string]TypeRef{},
 			varMap:      map[string]string{},
 			freshID:     c.freshID,
+			names:       c.names,
+			tbl:         c.tbl,
 		}
+		calleeCtx.entryMap = calleeCtx.varMap
 		argIdx := 0
 		for _, p := range callee.Params {
 			if p.Ghost {
@@ -1177,12 +1340,12 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 			}
 			if sd, isSt := c.pureStructs[p.Type.Name]; isSt {
 				for _, fld := range sd.Fields {
-					if bprop, okB := leanIntBoundsProp(fld.Type.Name, fmt.Sprintf("(%s).%s", av, leanSanitizeIdent(fld.Name))); okB {
+					if bprop, okB := leanIntBoundsProp(fld.Type.Name, fmt.Sprintf("(%s).%s", av, c.tbl.fields[fld.Name])); okB {
 						*out = append(*out, bprop)
 					}
 				}
-				if len(sd.Invariants) > 0 {
-					*out = append(*out, fmt.Sprintf("(%s_inv (%s))", leanSanitizeIdent(sd.Name), av))
+				if p := c.invProp(p.Type, av); p != "" {
+					*out = append(*out, p)
 				}
 			}
 		}
@@ -1239,7 +1402,7 @@ func (c *leanExprCtx) isBoolExpr(ex Expr) bool {
 // emitProp lowers an Aion boolean/contract expression into a Lean 4 `Prop` (decidable).
 func (c *leanExprCtx) emitProp(ex Expr) (string, bool) {
 	if ex == nil {
-		return "True", true
+		return "", false
 	}
 	switch x := ex.(type) {
 	case *BoolLitExpr:
@@ -1248,7 +1411,8 @@ func (c *leanExprCtx) emitProp(ex Expr) (string, bool) {
 		}
 		return "False", true
 	case *IdentExpr:
-		return fmt.Sprintf("(%s = true)", c.resolveVar(x.Name)), true
+		nm, ok := c.resolveVar(x.Name)
+		return fmt.Sprintf("(%s = true)", nm), ok
 	case *FieldExpr:
 		v, ok := c.emitVal(x)
 		if !ok {
@@ -1340,13 +1504,13 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 		}
 		return "false", true
 	case *IdentExpr:
-		return c.resolveVar(x.Name), true
+		return c.resolveVar(x.Name)
 	case *FieldExpr:
 		base, ok := c.emitVal(x.X)
-		if !ok {
+		if !ok || c.tbl.fields[x.Field] == "" {
 			return "", false
 		}
-		return fmt.Sprintf("%s.%s", base, leanSanitizeIdent(x.Field)), true
+		return fmt.Sprintf("%s.%s", base, c.tbl.fields[x.Field]), true
 	case *StructLitExpr:
 		sd, ok := c.pureStructs[x.TypeName]
 		if !ok {
@@ -1371,9 +1535,9 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 			} else {
 				fv = "0"
 			}
-			parts = append(parts, fmt.Sprintf("%s := %s", leanSanitizeIdent(fld.Name), fv))
+			parts = append(parts, fmt.Sprintf("%s := %s", c.tbl.fields[fld.Name], fv))
 		}
-		return fmt.Sprintf("{ %s : %s }", strings.Join(parts, ", "), leanSanitizeIdent(sd.Name)), true
+		return fmt.Sprintf("{ %s : %s }", strings.Join(parts, ", "), c.tbl.structs[sd.Name]), true
 	case *UnaryExpr:
 		if x.Op == "-" {
 			sub, ok := c.emitVal(x.X)
@@ -1561,6 +1725,7 @@ func leanLowerFrames(frames []leanFrame, ind string, branchBudget int) (string, 
 				}
 			}
 		}
+		leanNm = cur.names.pick(leanNm)
 		childCtx.varMap[s.Name] = leanNm
 		if declTy.Name != "" {
 			childCtx.varTypes[s.Name] = declTy
@@ -1578,7 +1743,10 @@ func leanLowerFrames(frames []leanFrame, ind string, branchBudget int) (string, 
 		if dstTy, okT := cur.varTypes[s.Name]; okT {
 			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), dstTy.Name)
 		}
-		leanNm := cur.resolveVar(s.Name)
+		leanNm, known := cur.resolveVar(s.Name)
+		if !known {
+			return "", false
+		}
 		body, ok := leanLowerFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
@@ -1592,19 +1760,22 @@ func leanLowerFrames(frames []leanFrame, ind string, branchBudget int) (string, 
 		if fldTy := cur.structFieldTypeName(s.Base, s.Field); fldTy != "" {
 			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), fldTy)
 		}
-		base := cur.resolveVar(s.Base)
+		base, known := cur.resolveVar(s.Base)
+		if !known || cur.tbl.fields[s.Field] == "" {
+			return "", false
+		}
 		body, ok := leanLowerFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
 		}
-		return fmt.Sprintf("%slet %s := { %s with %s := %s }\n%s", ind, base, base, leanSanitizeIdent(s.Field), val, body), true
+		return fmt.Sprintf("%slet %s := { %s with %s := %s }\n%s", ind, base, base, cur.tbl.fields[s.Field], val, body), true
 	case *ReturnStmt:
 		if len(s.Values) > 1 {
 			return "", false
 		}
 		if s.Value == nil {
 			if cur.mutParam != "" {
-				return fmt.Sprintf("%s%s", ind, cur.resolveVar(cur.mutParam)), true
+				return ind + cur.varMap[cur.mutParam], true
 			}
 			return fmt.Sprintf("%s()", ind), true
 		}
@@ -1614,7 +1785,7 @@ func leanLowerFrames(frames []leanFrame, ind string, branchBudget int) (string, 
 		}
 		rv = leanCoerceNarrowInt(s.Value, rv, cur.exprIntTypeName(s.Value), cur.retType.Name)
 		if cur.mutParam != "" {
-			return fmt.Sprintf("%s(%s, %s)", ind, cur.resolveVar(cur.mutParam), rv), true
+			return fmt.Sprintf("%s(%s, %s)", ind, cur.varMap[cur.mutParam], rv), true
 		}
 		return fmt.Sprintf("%s%s", ind, rv), true
 	case *IfStmt:
@@ -1714,6 +1885,7 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 				leanNm = fmt.Sprintf("%s__ov%d", leanNm, *childCtx.freshID)
 			}
 		}
+		leanNm = cur.names.pick(leanNm)
 		childCtx.varMap[s.Name] = leanNm
 		if declTy.Name != "" {
 			childCtx.varTypes[s.Name] = declTy
@@ -1746,7 +1918,10 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if dstTy, okT := cur.varTypes[s.Name]; okT {
 			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), dstTy.Name)
 		}
-		leanNm := cur.resolveVar(s.Name)
+		leanNm, known := cur.resolveVar(s.Name)
+		if !known {
+			return "", false
+		}
 		tail, ok := leanLowerSafeFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
@@ -1775,7 +1950,10 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if fldTy := cur.structFieldTypeName(s.Base, s.Field); fldTy != "" {
 			val = leanCoerceNarrowInt(s.Value, val, cur.exprIntTypeName(s.Value), fldTy)
 		}
-		base := cur.resolveVar(s.Base)
+		base, known := cur.resolveVar(s.Base)
+		if !known || cur.tbl.fields[s.Field] == "" {
+			return "", false
+		}
 		tail, ok := leanLowerSafeFrames(nextWith(cur), ind, branchBudget)
 		if !ok {
 			return "", false
@@ -1791,7 +1969,7 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if len(checks) > 0 {
 			prefix = strings.Join(checks, " ∧ ") + " ∧ "
 		}
-		return fmt.Sprintf("%s(%s(let %s := { %s with %s := %s }; %s))", ind, prefix, base, base, leanSanitizeIdent(s.Field), val, tailStr), true
+		return fmt.Sprintf("%s(%s(let %s := { %s with %s := %s }; %s))", ind, prefix, base, base, cur.tbl.fields[s.Field], val, tailStr), true
 	case *ReturnStmt:
 		if len(s.Values) > 1 {
 			return "", false
@@ -1800,6 +1978,13 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if s.Value != nil {
 			if !cur.collectExprOverflowProps(s.Value, &checks) {
 				return "", false
+			}
+			rv, ok := cur.emitVal(s.Value)
+			if !ok {
+				return "", false
+			}
+			if p := cur.invProp(cur.retType, rv); p != "" {
+				checks = append(checks, p)
 			}
 		}
 		if len(checks) == 0 {
@@ -1881,84 +2066,150 @@ func stmtsAlwaysReturn(ss []Stmt) bool {
 	return false
 }
 
-func leanExprOf(ex Expr) string {
-	if ex == nil {
-		return "True"
+// skeletonExpr writes a promise for a theorem that is left unproved. It covers a few operations more
+// than emitVal, and fails on anything it cannot state exactly.
+func (c *leanExprCtx) skeletonExpr(ex Expr) (string, bool) {
+	isTrue := func(e Expr, s string) string {
+		if c.isBoolExpr(e) {
+			switch e.(type) {
+			case *BoolLitExpr, *IdentExpr, *FieldExpr:
+				return "(" + s + " = true)"
+			}
+		}
+		return s
+	}
+	switch x := ex.(type) {
+	case *IntLitExpr, *BoolLitExpr, *IdentExpr:
+		return c.emitVal(x)
+	case *FieldExpr:
+		base, ok := c.skeletonExpr(x.X)
+		return base + "." + c.tbl.fields[x.Field], ok && c.tbl.fields[x.Field] != ""
+	case *UnaryExpr:
+		sub, ok := c.skeletonExpr(x.X)
+		switch x.Op {
+		case "!":
+			return fmt.Sprintf("(¬ %s)", isTrue(x.X, sub)), ok
+		case "-":
+			return fmt.Sprintf("(- %s)", sub), ok
+		}
+	case *BinaryExpr:
+		l, lok := c.skeletonExpr(x.Left)
+		r, rok := c.skeletonExpr(x.Right)
+		if !lok || !rok {
+			return "", false
+		}
+		ops := map[string]string{"&&": "∧", "||": "∨", "==>": "→", "==": "=", "!=": "≠"}
+		switch x.Op {
+		case "&&", "||", "==>":
+			return fmt.Sprintf("(%s %s %s)", isTrue(x.Left, l), ops[x.Op], isTrue(x.Right, r)), true
+		case "==", "!=":
+			return fmt.Sprintf("(%s %s %s)", l, ops[x.Op], r), true
+		}
+		if !c.isIntExpr(x.Left) || !c.isIntExpr(x.Right) {
+			return "", false
+		}
+		switch x.Op {
+		case "<", "<=", ">", ">=", "+", "-", "*":
+			return fmt.Sprintf("(%s %s %s)", l, x.Op, r), true
+		case "/":
+			return fmt.Sprintf("(Int.tdiv %s %s)", l, r), true
+		case "%":
+			return fmt.Sprintf("(Int.tmod %s %s)", l, r), true
+		}
+	case *CallExpr:
+		// `len` of a string counts bytes, while Lean counts characters.
+		if x.Callee == "len" && len(x.Args) == 1 {
+			id, isVar := x.Args[0].Expr.(*IdentExpr)
+			if !isVar || c.varTypes[id.Name].Name != "Slice" {
+				return "", false
+			}
+			arg, ok := c.emitVal(id)
+			return fmt.Sprintf("((%s).length : Int)", arg), ok
+		}
+		return c.emitVal(x)
+	}
+	return "", false
+}
+
+// isIntExpr reports whether ex is known to be an integer.
+func (c *leanExprCtx) isIntExpr(ex Expr) bool {
+	if c.file != nil {
+		if ty, ok := c.file.ExprTypes[ex]; ok {
+			return isViperIntType(ty.Name)
+		}
 	}
 	switch x := ex.(type) {
 	case *IntLitExpr:
-		if x.Val < 0 {
-			return fmt.Sprintf("(%d)", x.Val)
-		}
-		return fmt.Sprintf("%d", x.Val)
-	case *BoolLitExpr:
-		if x.Val {
-			return "true"
-		}
-		return "false"
+		return true
 	case *IdentExpr:
-		return leanSanitizeIdent(x.Name)
+		return isViperIntType(c.varTypes[x.Name].Name)
 	case *FieldExpr:
-		return fmt.Sprintf("%s.%s", leanExprOf(x.X), leanSanitizeIdent(x.Field))
+		id, ok := x.X.(*IdentExpr)
+		return ok && isViperIntType(c.structFieldTypeName(id.Name, x.Field))
 	case *UnaryExpr:
-		if x.Op == "!" {
-			return fmt.Sprintf("(¬ %s)", leanExprOf(x.X))
-		}
-		return fmt.Sprintf("(- %s)", leanExprOf(x.X))
+		return x.Op == "-" && c.isIntExpr(x.X)
 	case *BinaryExpr:
-		l := leanExprOf(x.Left)
-		r := leanExprOf(x.Right)
 		switch x.Op {
-		case "&&":
-			return fmt.Sprintf("(%s ∧ %s)", l, r)
-		case "||":
-			return fmt.Sprintf("(%s ∨ %s)", l, r)
-		case "==>":
-			return fmt.Sprintf("(%s → %s)", l, r)
-		case "==":
-			return fmt.Sprintf("(%s = %s)", l, r)
-		case "!=":
-			return fmt.Sprintf("(%s ≠ %s)", l, r)
-		default:
-			return fmt.Sprintf("(%s %s %s)", l, x.Op, r)
+		case "+", "-", "*", "/", "%":
+			return c.isIntExpr(x.Left) && c.isIntExpr(x.Right)
 		}
 	case *CallExpr:
-		if x.Callee == "old" && len(x.Args) == 1 {
-			return leanExprOf(x.Args[0].Expr)
-		}
-		if x.Callee == "len" && len(x.Args) == 1 {
-			return fmt.Sprintf("((%s).length : Int)", leanExprOf(x.Args[0].Expr))
-		}
-		args := make([]string, 0, len(x.Args))
-		for _, a := range x.Args {
-			args = append(args, leanExprOf(a.Expr))
-		}
-		if len(args) == 0 {
-			return leanSanitizeIdent(x.Callee)
-		}
-		return fmt.Sprintf("(%s %s)", leanSanitizeIdent(x.Callee), strings.Join(args, " "))
-	default:
-		return "True"
+		return x.Callee == "len"
 	}
+	return false
 }
 
 type leanExportSummary struct {
-	ManifestPath string
-	ProvedCount  int
-	SorryCount   int
-	SkippedCount int
+	ManifestPath   string
+	ProvedCount    int // theorems with a generated proof; they count once verifyLeanFile accepts the file
+	SorryCount     int
+	SkippedCount   int
+	Untranslatable []exportSkip
+}
+
+type leanManifestPremise struct {
+	Name        string `json:"name"`
+	LeanTheorem string `json:"lean_theorem"`
+	ProofStatus string `json:"proof_status"` // "unchecked" until Lean accepts it, then "proved_no_sorry"; or "skeleton_sorry"
+	SHA256      string `json:"sha256"`
+}
+
+type leanManifest struct {
+	Source         string                `json:"source"`
+	LeanFile       string                `json:"lean_file"`
+	LeanSHA256     string                `json:"lean_sha256"`
+	ProvedCount    int                   `json:"proved_count"`
+	UncheckedCount int                   `json:"unchecked_count"`
+	SorryCount     int                   `json:"sorry_count"`
+	SkippedCount   int                   `json:"skipped_count"`
+	Premises       []leanManifestPremise `json:"premises"`
+	Skipped        []string              `json:"skipped,omitempty"`
+	Untranslatable []exportSkip          `json:"untranslatable,omitempty"`
+	Axioms         []string              `json:"axioms"`
+}
+
+func leanManifestPath(leanPath string) string {
+	return strings.TrimSuffix(leanPath, filepath.Ext(leanPath)) + ".lean-manifest.json"
+}
+
+func writeLeanManifest(path string, doc leanManifest) error {
+	mb, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(mb, '\n'), 0o644)
 }
 
 // exportLeanFile generates a Lean 4 proof file AND a companion `.lean-manifest.json`.
 // For every function in the pure linear fragment, it emits an executable Lean 4 `def`,
-// a real zero-`sorry` `theorem ... := by ...` proved by Lean 4 core (`dsimp`/`split`/`omega`/`decide`,
-// ZERO Mathlib), and `#print axioms <thm>`, recording `"proof_status": "proved_no_sorry"`.
+// a `theorem ... := by ...` with a Lean 4 core proof script (`dsimp`/`split`/`omega`/`decide`, no
+// Mathlib), and `#print axioms <thm>`. The manifest says "unchecked" until verifyLeanFile accepts it.
 func exportLeanFile(f *File, outLeanPath string) (string, error) {
 	sum, err := exportLeanFileWithOptions(f, outLeanPath, false)
-	if err != nil {
+	if sum == nil {
 		return "", err
 	}
-	return sum.ManifestPath, nil
+	return sum.ManifestPath, err
 }
 
 func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*leanExportSummary, error) {
@@ -1986,8 +2237,8 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "/-!\n  Auto-generated Lean 4 proofs exported by Aion (`--export-lean`).\n")
-	fmt.Fprintf(&b, "  Source: %s | Package: %s\n", f.Path, f.Package)
-	fmt.Fprintf(&b, "  Zero Mathlib dependency — independently checkable with `lean %s`.\n-/\n\n", filepath.Base(outLeanPath))
+	fmt.Fprintf(&b, "  Source: %s | Package: %s\n", exportComment(f.Path), f.Package)
+	fmt.Fprintf(&b, "  Zero Mathlib dependency — independently checkable with `lean %s`.\n-/\n\n", exportComment(filepath.Base(outLeanPath)))
 	fmt.Fprintf(&b, "set_option maxRecDepth 2000\n\n")
 	ns := "AionProofs"
 	if f.Package != "" {
@@ -1995,7 +2246,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 	}
 	fmt.Fprintf(&b, "namespace %s\n\n", ns)
 
-	emittedStructs := map[string]bool{}
+	tbl := newLeanNames(f)
 	for _, sd := range f.Structs {
 		if sd.Imported {
 			continue
@@ -2008,43 +2259,49 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 			}
 		}
 		if !canEmitStruct {
+			tbl.opaqueInvs[sd.Name] = len(sd.Invariants) > 0
 			continue
 		}
-		emittedStructs[sd.Name] = true
-		sname := leanSanitizeIdent(sd.Name)
+		sname := tbl.structs[sd.Name]
 		fmt.Fprintf(&b, "structure %s where\n", sname)
 		for _, fld := range sd.Fields {
-			fmt.Fprintf(&b, "  %s : %s\n", leanSanitizeIdent(fld.Name), leanTypeOf(fld.Type))
+			fmt.Fprintf(&b, "  %s : %s\n", tbl.fields[fld.Name], tbl.typeOf(fld.Type))
 		}
 		fmt.Fprintf(&b, "  deriving Repr, DecidableEq\n\n")
-		if len(sd.Invariants) > 0 {
-			invCtx := &leanExprCtx{
-				structs:     structs,
-				pureStructs: pureStructs,
-				varTypes:    map[string]TypeRef{sd.Invariants[0].Binder: {Name: sd.Name}},
+		for _, fld := range sd.Fields {
+			if inner := tbl.mentionsOpaqueInv(fld.Type); inner != "" || len(structInvsOf(structs, fld.Type)) > 0 {
+				tbl.opaqueInvs[sd.Name] = true // the invariant of an inner struct is not carried along
 			}
+		}
+		if len(sd.Invariants) > 0 && !tbl.opaqueInvs[sd.Name] {
 			var clauses []string
-			binder := leanSanitizeIdent(sd.Invariants[0].Binder)
 			for _, inv := range sd.Invariants {
-				if p, ok := invCtx.emitProp(inv.Expr); ok {
-					clauses = append(clauses, p)
-				} else {
-					clauses = append(clauses, leanExprOf(inv.Expr))
+				invCtx := &leanExprCtx{
+					file: f, structs: structs, pureStructs: pureStructs, tbl: tbl, names: uniqueNames{},
+					varTypes: map[string]TypeRef{inv.Binder: {Name: sd.Name}},
+					varMap:   map[string]string{inv.Binder: "self"},
 				}
+				var checks []string // evaluating the invariant must not overflow either
+				p, ok := invCtx.emitProp(inv.Expr)
+				if !ok {
+					p, ok = invCtx.skeletonExpr(inv.Expr)
+				} else if invCtx.collectExprOverflowProps(inv.Expr, &checks) {
+					clauses = append(clauses, checks...)
+				}
+				if !ok {
+					tbl.opaqueInvs[sd.Name] = true
+				}
+				clauses = append(clauses, p)
 			}
-			fmt.Fprintf(&b, "def %s_inv (%s : %s) : Prop :=\n  %s\n\n",
-				sname, binder, sname, strings.Join(clauses, " ∧ "))
+			if !tbl.opaqueInvs[sd.Name] {
+				fmt.Fprintf(&b, "def %s (self : %s) : Prop :=\n  %s\n\n", tbl.invs[sd.Name], sname, strings.Join(clauses, " ∧ "))
+			}
 		}
 	}
 
-	type manifestPremise struct {
-		Name        string `json:"name"`
-		LeanTheorem string `json:"lean_theorem"`
-		ProofStatus string `json:"proof_status"` // "proved_no_sorry" | "skeleton_sorry"
-		SHA256      string `json:"sha256"`
-	}
-	var premises []manifestPremise
+	var premises []leanManifestPremise
 	var skipped []string
+	var untranslatable []exportSkip
 	defNames := map[string]string{}
 	provedFns := map[string]*FnDecl{}
 	provedCnt := 0
@@ -2070,8 +2327,13 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 			continue
 		}
 
-		leanFnName := leanSanitizeIdent(fn.Name)
-		thmName := leanFnName + "_spec"
+		leanFnName := tbl.globals.pick(leanSanitizeIdent(fn.Name))
+		thmName := tbl.globals.pick(leanFnName + "_spec")
+		names := tbl.globals.clone()
+		opaque := ""
+		if inner := tbl.mentionsOpaqueInv(fn.RetType); inner != "" {
+			opaque = "invariant of " + inner
+		}
 
 		// Check if fn is eligible for executable `def` + real zero-`sorry` Lean 4 proof!
 		canProve := len(fn.RetTypes) <= 1 && (fn.RetType.Name == "" || fn.RetType.Name == "void" || leanTypeSupportedForDef(fn.RetType, pureStructs))
@@ -2083,6 +2345,12 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				continue
 			}
 			varTypes[p.Name] = p.Type
+			if inner := tbl.mentionsOpaqueInv(p.Type); inner != "" {
+				opaque = "invariant of " + inner
+			}
+			if p.Name == "result" {
+				opaque = "a parameter named result"
+			}
 			if !leanTypeSupportedForDef(p.Type, pureStructs) {
 				canProve = false
 			}
@@ -2099,14 +2367,19 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 			varTypes["result"] = fn.RetType
 		}
 
+		initVarMap := map[string]string{}
+		for _, p := range fn.Params {
+			if !p.Ghost {
+				initVarMap[p.Name] = names.pick(leanSanitizeIdent(p.Name))
+			}
+		}
+		postName := ""
+		if mutParamName != "" {
+			postName = names.pick(initVarMap[mutParamName] + "_post")
+		}
+		skipReason := ""
 		if canProve {
 			fid := 0
-			initVarMap := map[string]string{}
-			for _, p := range fn.Params {
-				if !p.Ghost {
-					initVarMap[p.Name] = leanSanitizeIdent(p.Name)
-				}
-			}
 			ctx := &leanExprCtx{
 				file:        f,
 				structs:     structs,
@@ -2118,10 +2391,27 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				freshID:     &fid,
 				mutParam:    mutParamName,
 				retType:     fn.RetType,
+				entryMap:    initVarMap,
+				postName:    postName,
+				names:       names.clone(),
+				tbl:         tbl,
 			}
-			bodyExpr, bodyOK := leanLowerStmts(fn.Body, ctx, "  ", 6)
-			ovfProp, ovfOK := leanLowerSafeProp(fn.Body, ctx.cloneForScope(), "", 6)
-			if bodyOK && ovfOK {
+			bodyExpr, bodyOK := leanLowerStmts(fn.Body, ctx.cloneForScope(), "  ", 6)
+			safeCtx := ctx.cloneForScope()
+			safeCtx.names = names.clone()
+			ovfProp, ovfOK := leanLowerSafeProp(fn.Body, safeCtx, "", 6)
+			bodyOK = bodyOK && ovfOK
+			// A struct-valued local also needs its invariant to be known.
+			if bodyOK && opaque == "" {
+				astWalk{expr: func(e Expr) {
+					if lit, isLit := e.(*StructLitExpr); isLit && tbl.opaqueInvs[lit.TypeName] {
+						opaque = "invariant of " + lit.TypeName
+					}
+				}}.stmts(fn.Body)
+			}
+			if bodyOK && opaque != "" {
+				skipReason = opaque
+			} else if bodyOK {
 				var reqProps, ensProps []string
 				contractsOK := true
 				for _, r := range reqExprs {
@@ -2147,6 +2437,9 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					ensProps = append(ensProps, ep)
 				}
 				ctx.inEnsures = false
+				if !contractsOK {
+					skipReason = "a contract clause"
+				}
 				if strings.TrimSpace(ovfProp) != "" && strings.TrimSpace(ovfProp) != "True" {
 					ensProps = append(ensProps, strings.TrimSpace(ovfProp))
 				}
@@ -2180,23 +2473,23 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 						if p.Ghost {
 							continue
 						}
-						pn := leanSanitizeIdent(p.Name)
-						paramDecls = append(paramDecls, fmt.Sprintf("(%s : %s)", pn, leanTypeOf(p.Type)))
+						pn := initVarMap[p.Name]
+						paramDecls = append(paramDecls, fmt.Sprintf("(%s : %s)", pn, tbl.typeOf(p.Type)))
 						paramApps = append(paramApps, pn)
 						// Exact fixed-width integer domain bounds for all scalar parameters.
 						if bprop, okB := leanIntBoundsProp(p.Type.Name, pn); okB {
-							invHyps = append(invHyps, fmt.Sprintf("(h_bounds_%s : %s)", pn, bprop))
+							invHyps = append(invHyps, fmt.Sprintf("(%s : %s)", names.pick("h_bounds_"+pn), bprop))
 						}
 						if sd, ok := pureStructs[p.Type.Name]; ok {
 							for _, fld := range sd.Fields {
-								if bprop, okB := leanIntBoundsProp(fld.Type.Name, pn+"."+leanSanitizeIdent(fld.Name)); okB {
-									invHyps = append(invHyps, fmt.Sprintf("(h_bounds_%s_%s : %s)", pn, leanSanitizeIdent(fld.Name), bprop))
+								if bprop, okB := leanIntBoundsProp(fld.Type.Name, pn+"."+tbl.fields[fld.Name]); okB {
+									invHyps = append(invHyps, fmt.Sprintf("(%s : %s)", names.pick("h_bounds_"+pn+"_"+tbl.fields[fld.Name]), bprop))
 								}
 							}
 						}
 						if sd, ok := pureStructs[p.Type.Name]; ok && len(sd.Invariants) > 0 {
-							invFn := leanSanitizeIdent(sd.Name) + "_inv"
-							invHyps = append(invHyps, fmt.Sprintf("(h_inv_%s : %s %s)", pn, invFn, pn))
+							invFn := tbl.invs[sd.Name]
+							invHyps = append(invHyps, fmt.Sprintf("(%s : %s %s)", names.pick("h_inv_"+pn), invFn, pn))
 							if !seenInv[invFn] {
 								seenInv[invFn] = true
 								dsimpNames = append(dsimpNames, invFn)
@@ -2207,7 +2500,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					var invNames []string
 					for _, sd := range pureStructs {
 						if len(sd.Invariants) > 0 {
-							invNames = append(invNames, leanSanitizeIdent(sd.Name)+"_inv")
+							invNames = append(invNames, tbl.invs[sd.Name])
 						}
 					}
 					sort.Strings(invNames)
@@ -2218,10 +2511,10 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 						}
 					}
 
-					retTy := leanTypeOf(fn.RetType)
+					retTy := tbl.typeOf(fn.RetType)
 					defRetTy := retTy
 					if mutParamName != "" {
-						stTy := leanSanitizeIdent(mutParamStruct)
+						stTy := tbl.structs[mutParamStruct]
 						if fn.RetType.Name == "" || fn.RetType.Name == "void" {
 							defRetTy = stTy
 						} else {
@@ -2238,24 +2531,22 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 						fmt.Fprintf(&block, "\n    %s", ih)
 					}
 					if len(reqProps) > 0 {
-						fmt.Fprintf(&block, "\n    (h_pre : %s)", strings.Join(reqProps, " ∧ "))
+						fmt.Fprintf(&block, "\n    (%s : %s)", names.pick("h_pre"), strings.Join(reqProps, " ∧ "))
 					}
 					app := leanFnName
 					if len(paramApps) > 0 {
 						app = leanFnName + " " + strings.Join(paramApps, " ")
 					}
 					if mutParamName != "" {
-						mp := leanSanitizeIdent(mutParamName)
-						if sd, ok := pureStructs[mutParamStruct]; ok && len(sd.Invariants) > 0 {
-							invFn := leanSanitizeIdent(sd.Name) + "_inv"
-							ensProps = append(ensProps, fmt.Sprintf("%s %s_post", invFn, mp))
+						if p := ctx.invProp(TypeRef{Name: mutParamStruct}, postName); p != "" {
+							ensProps = append(ensProps, p)
 						}
 						if fn.RetType.Name == "" || fn.RetType.Name == "void" {
-							fmt.Fprintf(&block, " :\n    let %s_post := %s\n    %s := by\n",
-								mp, app, strings.Join(ensProps, " ∧ "))
+							fmt.Fprintf(&block, " :\n    let %s := %s\n    %s := by\n",
+								postName, app, strings.Join(ensProps, " ∧ "))
 						} else {
-							fmt.Fprintf(&block, " :\n    let __res := %s\n    let %s_post := __res.1\n    let result := __res.2\n    %s := by\n",
-								app, mp, strings.Join(ensProps, " ∧ "))
+							fmt.Fprintf(&block, " :\n    let __res := %s\n    let %s := __res.1\n    let result := __res.2\n    %s := by\n",
+								app, postName, strings.Join(ensProps, " ∧ "))
 						}
 					} else {
 						fmt.Fprintf(&block, " :\n    let result := %s\n    %s := by\n",
@@ -2274,10 +2565,10 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 					provedCnt++
 
 					h := sha256.Sum256([]byte(stmt))
-					premises = append(premises, manifestPremise{
+					premises = append(premises, leanManifestPremise{
 						Name:        fn.Name,
 						LeanTheorem: ns + "." + thmName,
-						ProofStatus: "proved_no_sorry",
+						ProofStatus: "unchecked",
 						SHA256:      hex.EncodeToString(h[:]),
 					})
 					continue
@@ -2293,8 +2584,45 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				sigValid = false
 			}
 		}
-		if onlyProved || !sigValid {
-			fmt.Fprintf(&b, "-- Skipped (outside pure linear Lean 4 fragment; verified by Viper Silicon/Carbon): %s\n\n", fn.Name)
+		// A skeleton has one value per variable, so it cannot speak about values before and after.
+		skel := &leanExprCtx{file: f, structs: structs, pureStructs: pureStructs, defNames: defNames, provedFns: provedFns,
+			varTypes: varTypes, varMap: initVarMap, entryMap: initVarMap, names: names, tbl: tbl}
+		var reqs, enss []string
+		if !onlyProved && sigValid {
+			for _, p := range fn.Params {
+				if p.Mode == ModeMut || p.Type.Name == "Ref" {
+					skipReason = "a promise about a mut parameter"
+				}
+			}
+			for _, p := range fn.Params {
+				if sd := structs[p.Type.Name]; sd != nil && len(sd.Invariants) > 0 && !tbl.opaqueInvs[sd.Name] {
+					reqs = append(reqs, fmt.Sprintf("(%s %s)", tbl.invs[sd.Name], initVarMap[p.Name]))
+				}
+			}
+			for i, cl := range append(append([]Expr(nil), reqExprs...), ensExprs...) {
+				skel.inEnsures = i >= len(reqExprs)
+				p, ok := skel.skeletonExpr(cl)
+				if !ok {
+					skipReason = "a contract clause"
+					break
+				}
+				if skel.inEnsures {
+					enss = append(enss, p)
+				} else {
+					reqs = append(reqs, p)
+				}
+			}
+			if opaque != "" {
+				skipReason = opaque
+			}
+		}
+		if onlyProved || !sigValid || skipReason != "" {
+			why := "outside pure linear Lean 4 fragment; verified by Viper Silicon/Carbon"
+			if skipReason != "" {
+				why = "cannot state " + skipReason
+				untranslatable = append(untranslatable, exportSkip{fn.Name, skipReason})
+			}
+			fmt.Fprintf(&b, "-- Skipped (%s): %s\n\n", why, fn.Name)
 			skipped = append(skipped, fn.Name)
 			continue
 		}
@@ -2302,20 +2630,13 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 		// Valid Lean signature when skeletons are allowed: emit honest `skeleton_sorry`!
 		var params []string
 		for _, p := range fn.Params {
-			params = append(params, fmt.Sprintf("(%s : %s)", leanSanitizeIdent(p.Name), leanTypeOf(p.Type)))
+			params = append(params, fmt.Sprintf("(%s : %s)", initVarMap[p.Name], tbl.typeOf(p.Type)))
 		}
-		var reqs, enss []string
-		for _, r := range reqExprs {
-			reqs = append(reqs, leanExprOf(r))
-		}
-		for _, e := range ensExprs {
-			enss = append(enss, leanExprOf(e))
-		}
-		retTy := leanTypeOf(fn.RetType)
+		retTy := tbl.typeOf(fn.RetType)
 		var sig strings.Builder
 		fmt.Fprintf(&sig, "theorem %s %s (result : %s)", thmName, strings.Join(params, " "), retTy)
 		if len(reqs) > 0 {
-			fmt.Fprintf(&sig, "\n    (h_pre : %s)", strings.Join(reqs, " ∧ "))
+			fmt.Fprintf(&sig, "\n    (%s : %s)", names.pick("h_pre"), strings.Join(reqs, " ∧ "))
 		}
 		fmt.Fprintf(&sig, " :\n    %s := by\n  sorry\n\n", strings.Join(enss, " ∧ "))
 		stmt := sig.String()
@@ -2323,7 +2644,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 		sorryCnt++
 
 		h := sha256.Sum256([]byte(stmt))
-		premises = append(premises, manifestPremise{
+		premises = append(premises, leanManifestPremise{
 			Name:        fn.Name,
 			LeanTheorem: ns + "." + thmName,
 			ProofStatus: "skeleton_sorry",
@@ -2336,39 +2657,100 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 		return nil, err
 	}
 
-	manifestPath := strings.TrimSuffix(outLeanPath, filepath.Ext(outLeanPath)) + ".lean-manifest.json"
-	manifestDoc := struct {
-		Source       string            `json:"source"`
-		LeanFile     string            `json:"lean_file"`
-		ProvedCount  int               `json:"proved_count"`
-		SorryCount   int               `json:"sorry_count"`
-		SkippedCount int               `json:"skipped_count"`
-		Premises     []manifestPremise `json:"premises"`
-		Skipped      []string          `json:"skipped,omitempty"`
-		Axioms       []string          `json:"axioms"`
-	}{
-		Source:       f.Path,
-		LeanFile:     outLeanPath,
-		ProvedCount:  provedCnt,
-		SorryCount:   sorryCnt,
-		SkippedCount: len(skipped),
-		Premises:     premises,
-		Skipped:      skipped,
-		Axioms:       []string{},
-	}
-	mb, err := json.MarshalIndent(manifestDoc, "", "  ")
+	manifestPath := leanManifestPath(outLeanPath)
+	sum256 := sha256.Sum256([]byte(b.String()))
+	err := writeLeanManifest(manifestPath, leanManifest{
+		Source:         f.Path,
+		LeanFile:       outLeanPath,
+		LeanSHA256:     hex.EncodeToString(sum256[:]),
+		UncheckedCount: provedCnt,
+		SorryCount:     sorryCnt,
+		SkippedCount:   len(skipped),
+		Premises:       premises,
+		Skipped:        skipped,
+		Untranslatable: untranslatable,
+		Axioms:         []string{},
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(manifestPath, append(mb, '\n'), 0o644); err != nil {
-		return nil, err
-	}
 	return &leanExportSummary{
-		ManifestPath: manifestPath,
-		ProvedCount:  provedCnt,
-		SorryCount:   sorryCnt,
-		SkippedCount: len(skipped),
-	}, nil
+		ManifestPath:   manifestPath,
+		ProvedCount:    provedCnt,
+		SorryCount:     sorryCnt,
+		SkippedCount:   len(skipped),
+		Untranslatable: untranslatable,
+	}, untranslatableErr("Lean 4", untranslatable)
+}
+
+// structInvsOf returns the invariants of the struct held by ty, directly or in a slice.
+func structInvsOf(structs map[string]*StructDecl, ty TypeRef) []StructInvariant {
+	if ty.Name == "Slice" {
+		return structInvsOf(structs, parseElemKeyToTypeRef(ty.DType))
+	}
+	if sd := structs[ty.Name]; sd != nil {
+		return sd.Invariants
+	}
+	return nil
+}
+
+var (
+	reLeanPrintAxioms = regexp.MustCompile(`(?m)^#print axioms (\S+)\s*$`)
+	reLeanAxiomsUsed  = regexp.MustCompile(`'([^']+)' depends on axioms: \[([^\]]*)\]`)
+	reLeanNoAxioms    = regexp.MustCompile(`'([^']+)' does not depend on any axioms`)
+)
+
+// leanAxiomReport checks that Lean reported every theorem the file asks about, each resting only on
+// Lean's own standard axioms.
+func leanAxiomReport(src, out string) error {
+	reported := map[string]bool{}
+	for _, m := range reLeanNoAxioms.FindAllStringSubmatch(out, -1) {
+		reported[m[1]] = true
+	}
+	for _, m := range reLeanAxiomsUsed.FindAllStringSubmatch(out, -1) {
+		for _, ax := range strings.Split(m[2], ",") {
+			switch strings.TrimSpace(ax) {
+			case "propext", "Classical.choice", "Quot.sound":
+			default:
+				return fmt.Errorf("theorem %s rests on %s", m[1], strings.TrimSpace(ax))
+			}
+		}
+		reported[m[1]] = true
+	}
+	for _, m := range reLeanPrintAxioms.FindAllStringSubmatch(src, -1) {
+		found := reported[m[1]]
+		for nm := range reported {
+			found = found || strings.HasSuffix(nm, "."+m[1])
+		}
+		if !found {
+			return fmt.Errorf("Lean did not report on theorem %s", m[1])
+		}
+	}
+	return nil
+}
+
+// markLeanProved records in the companion manifest, if it belongs to src, that Lean accepted it.
+func markLeanProved(leanPath string, src []byte) error {
+	raw, err := os.ReadFile(leanManifestPath(leanPath))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc leanManifest
+	sum := sha256.Sum256(src)
+	if err := json.Unmarshal(raw, &doc); err != nil || doc.LeanSHA256 != hex.EncodeToString(sum[:]) {
+		return nil
+	}
+	for i := range doc.Premises {
+		if doc.Premises[i].ProofStatus == "unchecked" {
+			doc.Premises[i].ProofStatus = "proved_no_sorry"
+			doc.ProvedCount++
+			doc.UncheckedCount--
+		}
+	}
+	return writeLeanManifest(leanManifestPath(leanPath), doc)
 }
 
 // verifyLeanFile runs the real Lean 4 kernel (`lean <path>`) and fails closed on ANY
@@ -2394,8 +2776,11 @@ func verifyLeanFile(leanPath, explicitLeanBin string) (string, error) {
 	if runErr != nil {
 		return outStr, fmt.Errorf("E311_VIPER_LEAN_FAILED: Lean 4 kernel rejected %s: %v\n%s", leanPath, runErr, outStr)
 	}
-	if strings.Contains(outStr, "declaration uses 'sorry'") || strings.Contains(outStr, "sorryAx") {
+	if strings.Contains(outStr, "declaration uses 'sorry'") || strings.Contains(outStr, "declaration uses `sorry`") || strings.Contains(outStr, "sorryAx") {
 		return outStr, fmt.Errorf("E311_VIPER_LEAN_FAILED: Lean 4 kernel reported incomplete proof (`sorry` / `sorryAx`) in %s:\n%s", leanPath, outStr)
 	}
-	return outStr, nil
+	if err := leanAxiomReport(src, outStr); err != nil {
+		return outStr, fmt.Errorf("E311_VIPER_LEAN_FAILED: %s: %v\n%s", leanPath, err, outStr)
+	}
+	return outStr, markLeanProved(leanPath, raw)
 }
