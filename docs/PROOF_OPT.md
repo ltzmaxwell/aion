@@ -64,6 +64,7 @@ Without editing a single line of `std/crypto`, Aion automatically proves and rem
 ### Differential Soundness Verification
 Proof-guided check elision is verified by an automated differential tester ([`src/prover_diff_test.go`](../src/prover_diff_test.go)) that synthesizes random Aion programs (covering slices, structs, `Ref[T]`, `mut` calls, `with mut`, `region` scoping, counting loops with `invariant`, `i8`/`u8`/`u64`/`i64` arithmetic, casts, and contracts), compiles each with `-O2 -fno-inline` both with and without check elision, and asserts identical outputs and traps:
 * **1,000,000 / 1,000,000** random programs matched identically (`0` skipped [0.0000%], `595,884` traps matched, `2,113,282` checks elided [`bounds=394,611`, `overflow=1,162,807`, `divmod=185,734`, `invariants=370,130`], `0` mismatches).
+* That run did not generate every language feature: hand-written programs later found checks that were wrongly removed (now fixed, tests in `src/r3_*_test.go`). A clean run is evidence, not a proof.
 * Pass `--no-proof-opt` to force all runtime checks to stay emitted.
 
 ### Opt-In Tier-2 Viper Check Elision (`--viper-opt`)
