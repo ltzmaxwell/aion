@@ -137,9 +137,13 @@ func to_upper(s str) str {
 }
 
 // append_range copies s[lo:hi]; building text this way takes time linear in its length.
-func append_range(mut out []u8, s str, lo i64, hi i64) {
+func append_range(mut out []u8, s str, lo i64, hi i64)
+    requires lo >= 0 && hi <= len(s)
+{
     var i i64 = lo
-    for i < hi {
+    for i < hi
+        invariant i >= lo
+    {
         push(mut out, u8(str_byte(s, i)))
         i++
     }
@@ -160,12 +164,17 @@ func repeat(s str, n i64) str {
 }
 
 // matches_at reports whether sub, which is not empty, starts at s[at].
-func matches_at(s str, sub str, at i64) bool {
+func matches_at(s str, sub str, at i64) bool
+    requires at >= 0
+    ensures !result || at + len(sub) <= len(s)
+{
+    if at > len(s) - len(sub) {
+        return false
+    }
     var j i64 = 0
-    for j < len(sub) {
-        if at + j >= len(s) {
-            return false
-        }
+    for j < len(sub)
+        invariant j >= 0
+    {
         if str_byte(s, at + j) != str_byte(sub, j) {
             return false
         }
@@ -178,7 +187,9 @@ func split(s str, sep str) []str {
     var parts []str = make([]str, 0)
     var start i64 = 0
     var i i64 = 0
-    for i < len(s) {
+    for i < len(s)
+        invariant i >= 0
+    {
         if len(sep) == 0 {
             push(mut parts, str_slice(s, i, i + 1))
             i++
@@ -218,7 +229,9 @@ func count(s str, sub str) i64 {
     }
     var n i64 = 0
     var i i64 = 0
-    for i < len(s) {
+    for i < len(s)
+        invariant i >= 0
+    {
         if matches_at(s, sub, i) {
             if n < 9223372036854775807 {
                 n++
