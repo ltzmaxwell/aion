@@ -116,12 +116,37 @@ func jsonrpc_ok(id_raw str, result_json str) Response {
     return json_response(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result_json + "}")
 }
 
+// json_text escapes s for use inside a JSON string.
+func json_text(s str) str {
+    digits := "0123456789abcdef"
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b < 32 {
+            push(mut out, u8(92))
+            push(mut out, u8(117))
+            push(mut out, u8(48))
+            push(mut out, u8(48))
+            push(mut out, u8(str_byte(digits, b >> 4)))
+            push(mut out, u8(str_byte(digits, b & 15)))
+        } else {
+            if b == 34 || b == 92 {
+                push(mut out, u8(92))
+            }
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
 func jsonrpc_err(id_raw str, code i64, msg str) Response {
     var id str = id_raw
     if len(id) == 0 {
         id = "null"
     }
-    return json_response(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + i64_to_str(code) + ",\"message\":\"" + msg + "\"}}")
+    return json_response(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + i64_to_str(code) + ",\"message\":\"" + json_text(msg) + "\"}}")
 }
 
 func router_dispatch(r Router, req Request) Response {
@@ -147,6 +172,7 @@ func router_dispatch(r Router, req Request) Response {
                     }
                     var req2 Request = Request{
                         method:  req.method,
+                        target:  req.target,
                         path:    req.path,
                         query:   q,
                         headers: req.headers,
@@ -163,61 +189,71 @@ func router_dispatch(r Router, req Request) Response {
 }
 
 func should_keep_alive(req Request) bool {
-    if map_has(req.headers, "Connection") {
-        c := map_get(req.headers, "Connection")
-        if c == "close" || c == "Close" {
-            return false
-        }
-    }
-    if map_has(req.headers, "connection") {
-        c := map_get(req.headers, "connection")
-        if c == "close" || c == "Close" {
-            return false
-        }
-    }
-    return true
+    return !header_has_token(req.headers, "Connection", "close")
 }
 
+// response_wire builds the bytes to send; the answer to HEAD keeps its length but has no body.
+func response_wire(req Request, resp Response, keep bool) str {
+    var hdrs = make(Map[str, str])
+    ks := map_keys(resp.headers)
+    var i i64 = 0
+    for i < len(ks) {
+        if !same_name(ks[i], "Connection") {
+            map_set(mut hdrs, ks[i], map_get(resp.headers, ks[i]))
+        }
+        i++
+    }
+    if keep {
+        map_set(mut hdrs, "Connection", "keep-alive")
+    } else {
+        map_set(mut hdrs, "Connection", "close")
+    }
+    if req.method != "HEAD" {
+        return build_response(resp.status, hdrs, resp.body)
+    }
+    if !has_header(hdrs, "Content-Length") && !has_header(hdrs, "Transfer-Encoding") {
+        map_set(mut hdrs, "Content-Length", i64_to_str(len(resp.body)))
+    }
+    return build_response(resp.status, hdrs, "")
+}
+
+// serve_conn answers one request and closes the connection; it returns false when no valid
+// request arrived (a malformed one is answered with its 4xx/5xx status).
 func serve_conn(n Net, fd i64, r Router) bool {
-    raw := n.read(fd, 65536)
-    if len(raw) == 0 {
-        _ = n.close(fd)
-        return false
-    }
-    req := parse_request(raw)
-    resp := router_dispatch(r, req)
-    wire := build_response(resp.status, resp.headers, resp.body)
-    _ = n.write(fd, wire)
-    _ = n.close(fd)
-    return true
+    return serve_conn_keepalive(n, fd, r, 1) == 1
 }
 
+// serve_conn_keepalive answers up to max_reqs requests, pipelined or not, and returns how many
+// reached the router. Bodies over MAX_REQUEST_BODY and connections idle for 30 s are refused.
 func serve_conn_keepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
     var limit i64 = max_reqs
     if limit <= 0 {
         limit = 1
     }
+    _ = n.set_timeout(fd, IDLE_TIMEOUT_MS)
+    var f HttpFramer = request_framer(MAX_REQUEST_BODY)
     var count i64 = 0
     for count < limit {
-        raw := n.read(fd, 65536)
-        if len(raw) == 0 {
+        got := read_message(n, fd, mut f)
+        if got == 0 {
             break
         }
-        req := parse_request(raw)
-        resp := router_dispatch(r, req)
-        var hdrs = resp.headers
-        var keep bool = should_keep_alive(req) && count + 1 < limit
-        if keep {
-            map_set(mut hdrs, "Connection", "keep-alive")
-        } else {
-            map_set(mut hdrs, "Connection", "close")
+        if got != 1 {
+            refuse(n, fd, got)
+            return count
         }
-        wire := build_response(resp.status, hdrs, resp.body)
-        _ = n.write(fd, wire)
+        req := f.request()
+        resp := router_dispatch(r, req)
         count++
+        var keep bool = should_keep_alive(req) && count < limit
+        if f.http10 && !header_has_token(req.headers, "Connection", "keep-alive") {
+            keep = false
+        }
+        _ = n.write(fd, response_wire(req, resp, keep))
         if !keep {
             break
         }
+        f.next()
     }
     _ = n.close(fd)
     return count

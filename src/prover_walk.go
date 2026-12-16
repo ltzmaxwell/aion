@@ -44,7 +44,7 @@ func (p *prover) beginFn(fn *FnDecl) {
 		v.shared = prm.Mode == ModeMut && prm.Type.Name != "Ref" && p.lent[fn]
 	}
 	// Deferred statements run at every exit, whatever the order they appear in.
-	s := &effScan{p: p, eff: newEffects(), outer: p.outer, deferred: newEffects()}
+	s := &effScan{p: p, eff: noEffects(), outer: p.outer, deferred: noEffects()}
 	s.stmts(fn.Body)
 	p.deferEff = p.spread(s.deferred)
 }
@@ -69,7 +69,7 @@ func (p *prover) walkScoped(stmts []Stmt) bool {
 }
 
 func (p *prover) assignPlace(place string, ty TypeRef, v symVal) {
-	eff := newEffects()
+	eff := noEffects()
 	root, field := splitPlace(place)
 	eff.places[place] = true
 	if field != "" && !p.byValueStruct(root) {
@@ -141,7 +141,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 		}
 	case *MultiAssignStmt:
 		p.evalTop(s.Init)
-		eff := newEffects()
+		eff := noEffects()
 		for _, nm := range s.Names {
 			if v := p.lookVar(nm); v != nil {
 				eff.places[v.key] = true

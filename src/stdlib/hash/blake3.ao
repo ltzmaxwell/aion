@@ -257,7 +257,7 @@ func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8 {
             }
             var co B3Output = b3_chunk_output(key_words, data, pos, clen, chunk_idx, flags)
             var cv []i64 = b3_first8(b3_compress(co.cv, co.block, co.counter, co.block_len, co.flags))
-            var total u64 = wrap_add(chunk_idx, u64(1))
+            var total u64 = u64(wrap_add(i64(chunk_idx), 1))
             for (total & u64(1)) == u64(0) && stack_cnt > 0 {
                 var base i64 = (stack_cnt - 1) * 8
                 var lcv []i64 = make([]i64, 8)
@@ -287,7 +287,7 @@ func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8 {
             }
             stack_cnt++
             pos = end
-            chunk_idx = wrap_add(chunk_idx, u64(1))
+            chunk_idx = u64(wrap_add(i64(chunk_idx), 1))
         }
         for stack_cnt > 0 {
             var rcv []i64 = b3_first8(b3_compress(root.cv, root.block, root.counter, root.block_len, root.flags))
@@ -319,7 +319,7 @@ func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8 {
             if len(out) < want { push(mut out, u8((w >> 24) & 255)) }
             wi++
         }
-        ctr = wrap_add(ctr, u64(1))
+        ctr = u64(wrap_add(i64(ctr), 1))
     }
     return out
 }

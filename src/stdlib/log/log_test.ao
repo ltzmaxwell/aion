@@ -13,3 +13,8 @@ func test_levels_and_logfmt() {
     line := format_line(LEVEL_INFO, "http", "server started", fields)
     assert(line == "level=INFO component=http msg=\"server started\" addr=127.0.0.1 note=\"hello world\" port=8080", "deterministic sorted logfmt")
 }
+
+func test_log_cr_cannot_start_a_line() {
+    assert(format_value("a\r\nlevel=error") == "\"a\\r\\nlevel=error\"", format_value("a\r\nlevel=error"))
+    assert(format_value("x\r") == "\"x\\r\"", "lone CR")
+}

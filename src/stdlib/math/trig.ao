@@ -18,37 +18,65 @@ func tan(x f64) f64 {
 }
 
 func log2(x f64) f64 {
-    return log(x) / LN2
+    frac, exp := frexp(x)
+    // A power of two has an exact logarithm.
+    if frac == 0.5 {
+        return f64(exp - 1)
+    }
+    return log(frac) * (1.0 / LN2) + f64(exp)
 }
 
 func log10(x f64) f64 {
-    return log(x) / LN10
+    var r f64 = log(x) / LN10
+    var n f64 = round(r)
+    // A power of ten has a whole logarithm; the division above can miss it by one bit.
+    if abs(r - n) < 1e-9 && pow(10.0, n) == x {
+        return n
+    }
+    return r
 }
 
 func exp2(x f64) f64 {
-    return exp(x * LN2)
+    return pow(2.0, x)
 }
 
 func sinh(x f64) f64 {
-    if abs(x) < 1e-5 {
-        return x + (x * x * x) / 6.0
+    var a f64 = abs(x)
+    if a > 21.0 {
+        return copysign(exp(a) * 0.5, x)
     }
-    return 0.5 * (exp(x) - exp(-x))
+    if a > 0.5 {
+        var e f64 = exp(a)
+        return copysign((e - 1.0 / e) * 0.5, x)
+    }
+    // Near zero the two exponentials cancel; this ratio of polynomials (Hart & Cheney) does not.
+    var q f64 = x * x
+    var num f64 = ((-26.30563213397497 * q - 2894.211355989564) * q - 89912.72022039509) * q - 630767.3640497717
+    var den f64 = ((q - 173.6789535582337) * q + 15215.17378790019) * q - 630767.3640497717
+    return x * num / den
 }
 
 func cosh(x f64) f64 {
-    return 0.5 * (exp(x) + exp(-x))
+    var e f64 = exp(abs(x))
+    return 0.5 * (e + 1.0 / e)
 }
 
 func tanh(x f64) f64 {
-    if x > 20.0 {
-        return 1.0
+    if x == 0.0 || is_nan(x) {
+        return x
     }
-    if x < -20.0 {
-        return -1.0
+    var a f64 = abs(x)
+    if a > 22.0 {
+        return copysign(1.0, x)
     }
-    var e2 f64 = exp(2.0 * x)
-    return (e2 - 1.0) / (e2 + 1.0)
+    if a >= 0.625 {
+        return copysign(1.0 - 2.0 / (exp(2.0 * a) + 1.0), x)
+    }
+    // Near zero exp(2x) - 1 loses its digits; this ratio of polynomials (Cephes) does not.
+    var q f64 = x * x
+    var num f64 = (-0.9643991794250523 * q - 99.28772310019185) * q - 1614.6876844170845
+    var den f64 = ((q + 112.81167849163293) * q + 2235.4883906010045) * q + 4844.063053251255
+    return x + x * q * num / den
 }
 
 // cbrt computes the real cube root of x to full f64 precision via Newton-Raphson.
@@ -73,8 +101,8 @@ func cbrt(x f64) f64 {
 
 // atan computes arctan(x) in [-pi/2, pi/2] to < 1e-15 accuracy via double range reduction.
 func atan(x f64) f64 {
-    if is_nan(x) {
-        return nan()
+    if is_nan(x) || x == 0.0 {
+        return x
     }
     if is_inf(x, 1) {
         return HALF_PI
@@ -123,26 +151,36 @@ func atan2(y f64, x f64) f64 {
     if is_nan(y) || is_nan(x) {
         return nan()
     }
-    if x > 0.0 {
-        return atan(y / x)
-    }
-    if x < 0.0 {
-        if y >= 0.0 {
-            return atan(y / x) + PI
+    if y == 0.0 {
+        if signbit(x) {
+            return copysign(PI, y)
         }
-        return atan(y / x) - PI
+        return y
     }
-    // x == 0
-    if y > 0.0 {
-        return HALF_PI
+    if x == 0.0 {
+        return copysign(HALF_PI, y)
     }
-    if y < 0.0 {
-        return -HALF_PI
+    if is_inf(x, 0) && is_inf(y, 0) {
+        if x > 0.0 {
+            return copysign(PI / 4.0, y)
+        }
+        return copysign(3.0 * PI / 4.0, y)
     }
-    return 0.0
+    var q f64 = atan(y / x)
+    if x < 0.0 {
+        // The sign comes from y: y / x may have been rounded to zero.
+        if signbit(y) {
+            return q - PI
+        }
+        return q + PI
+    }
+    return q
 }
 
 func asin(x f64) f64 {
+    if x == 0.0 {
+        return x
+    }
     if is_nan(x) || x < -1.0 || x > 1.0 {
         return nan()
     }
@@ -189,8 +227,33 @@ func frexp(f f64) (f64, i64) {
 
 // ldexp computes frac * 2^exp.
 func ldexp(frac f64, exp i64) f64 {
-    if frac == 0.0 || is_nan(frac) || is_inf(frac, 0) || exp == 0 {
+    if frac == 0.0 || is_nan(frac) || is_inf(frac, 0) {
         return frac
     }
-    return frac * pow(2.0, f64(exp))
+    m, e0 := frexp(frac)
+    // Beyond these bounds the result is zero or infinity for every frac.
+    var e i64 = exp
+    if e > 3000 {
+        e = 3000
+    }
+    if e < -3000 {
+        e = -3000
+    }
+    e = e + e0
+    if e > 1024 {
+        return copysign(inf(1), frac)
+    }
+    if e < -1074 {
+        return copysign(0.0, frac)
+    }
+    // Scale the bits directly; a subnormal result gets one final, correctly rounded, product.
+    var rescale f64 = 1.0
+    if e < -1021 {
+        e = e + 60
+        rescale = 8.673617379884035e-19
+    }
+    var bits u64 = float64_bits(m)
+    var mant u64 = bits & ((u64(1) << u64(52)) - u64(1))
+    var sign u64 = bits & (u64(1) << u64(63))
+    return float64_from_bits(sign | (u64(e + 1022) << u64(52)) | mant) * rescale
 }

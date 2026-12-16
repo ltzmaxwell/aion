@@ -381,6 +381,15 @@ func decode_block_huff(mut br Ref[BitReader], litHt HuffTable, distHt HuffTable,
 
 func flate_decompress(src []u8) ([]u8, Error) {
     var br = new_bit_reader(src)
+    return inflate(mut br)
+}
+
+// next_byte_pos returns the index of the first input byte not used so far.
+func next_byte_pos(br Ref[BitReader]) i64 {
+    return br.bytePos - (br.bitCnt / 8)
+}
+
+func inflate(mut br Ref[BitReader]) ([]u8, Error) {
     var out []u8 = make([]u8, 0)
     var bfinal i64 = 0
     for bfinal == 0 {
@@ -732,15 +741,14 @@ func zlib_decompress(src []u8) ([]u8, Error) {
     if (flg & 32) != 0 {
         return make([]u8, 0), errors.invalid("preset zlib dictionary not supported")
     }
-    var body []u8 = make([]u8, 0)
-    var i i64 = 2
-    for i < n - 4 {
-        push(mut body, src[i])
-        i++
-    }
-    out, err := flate_decompress(body)
+    var br = new_bit_reader(src)
+    br.bytePos = 2
+    out, err := inflate(mut br)
     if errors.is_err(err) {
         return out, err
+    }
+    if next_byte_pos(br) != n - 4 {
+        return out, errors.invalid("zlib checksum missing or followed by other bytes")
     }
     var want u32 = u32((u64(src[n - 4]) << u64(24)) | (u64(src[n - 3]) << u64(16)) | (u64(src[n - 2]) << u64(8)) | u64(src[n - 1]))
     var got u32 = hash.adler32(out)
@@ -786,60 +794,81 @@ func gzip_compress(src []u8) []u8 {
     return out
 }
 
-func gzip_decompress(src []u8) ([]u8, Error) {
+// le32_at reads four bytes, lowest first.
+func le32_at(src []u8, at i64) u64 {
+    return u64(src[at]) | (u64(src[at + 1]) << u64(8)) | (u64(src[at + 2]) << u64(16)) | (u64(src[at + 3]) << u64(24))
+}
+
+// gzip_header_end returns the index after the header that starts at `start`, or -1.
+func gzip_header_end(src []u8, start i64) i64 {
     var n i64 = len(src)
-    if n < 18 {
-        return make([]u8, 0), errors.invalid("gzip stream too short")
+    if n - start < 18 {
+        return -1
     }
-    if src[0] != u8(0x1F) || src[1] != u8(0x8B) || src[2] != u8(8) {
-        return make([]u8, 0), errors.invalid("invalid gzip header")
+    if src[start] != u8(0x1F) || src[start + 1] != u8(0x8B) || src[start + 2] != u8(8) {
+        return -1
     }
-    var flg i64 = i64(src[3])
-    var pos i64 = 10
+    var flg i64 = i64(src[start + 3])
+    var pos i64 = start + 10
     if (flg & 4) != 0 {
-        if pos + 2 > n - 8 {
-            return make([]u8, 0), errors.invalid("truncated gzip FEXTRA")
-        }
-        var xlen i64 = i64(src[pos]) | (i64(src[pos + 1]) << 8)
-        pos = pos + 2 + xlen
+        pos = pos + 2 + (i64(src[pos]) | (i64(src[pos + 1]) << 8))
     }
-    if (flg & 8) != 0 {
-        for pos < n - 8 && src[pos] != u8(0) {
+    // File name, then comment: each ends with a zero byte.
+    var texts i64 = ((flg >> 3) & 1) + ((flg >> 4) & 1)
+    for texts > 0 {
+        for pos < n && src[pos] != u8(0) {
             pos++
         }
         pos++
-    }
-    if (flg & 16) != 0 {
-        for pos < n - 8 && src[pos] != u8(0) {
-            pos++
-        }
-        pos++
+        texts = texts - 1
     }
     if (flg & 2) != 0 {
         pos = pos + 2
     }
     if pos > n - 8 {
-        return make([]u8, 0), errors.invalid("corrupt gzip header")
+        return -1
     }
-    var body []u8 = make([]u8, 0)
-    var i i64 = pos
-    for i < n - 8 {
-        push(mut body, src[i])
-        i++
+    return pos
+}
+
+// gzip_decompress returns the contents of all members of the file, joined (RFC 1952 section 2.2).
+func gzip_decompress(src []u8) ([]u8, Error) {
+    var n i64 = len(src)
+    var all []u8 = make([]u8, 0)
+    var start i64 = 0
+    var members i64 = 0
+    for start < n || members == 0 {
+        body := gzip_header_end(src, start)
+        if body < 0 {
+            return all, errors.invalid("invalid or cut-off gzip header")
+        }
+        var br = new_bit_reader(src)
+        br.bytePos = body
+        out, err := inflate(mut br)
+        if errors.is_err(err) {
+            return all, err
+        }
+        tail := next_byte_pos(br)
+        if n - tail < 8 {
+            return all, errors.invalid("gzip checksum is cut off")
+        }
+        if le32_at(src, tail) != u64(hash.crc32_ieee(out)) {
+            return all, errors.invalid("gzip CRC-32 mismatch")
+        }
+        if le32_at(src, tail + 4) != (u64(len(out)) & u64(0xFFFFFFFF)) {
+            return all, errors.invalid("gzip ISIZE mismatch")
+        }
+        if members == 0 {
+            all = out
+        } else {
+            var k i64 = 0
+            for k < len(out) {
+                push(mut all, out[k])
+                k++
+            }
+        }
+        members++
+        start = tail + 8
     }
-    out, err := flate_decompress(body)
-    if errors.is_err(err) {
-        return out, err
-    }
-    var want_crc u32 = u32(u64(src[n - 8]) | (u64(src[n - 7]) << u64(8)) | (u64(src[n - 6]) << u64(16)) | (u64(src[n - 5]) << u64(24)))
-    var got_crc u32 = hash.crc32_ieee(out)
-    if got_crc != want_crc {
-        return out, errors.invalid("gzip CRC-32 mismatch")
-    }
-    var want_sz u32 = u32(u64(src[n - 4]) | (u64(src[n - 3]) << u64(8)) | (u64(src[n - 2]) << u64(16)) | (u64(src[n - 1]) << u64(24)))
-    var got_sz u32 = u32(u64(len(out)) & u64(0xFFFFFFFF))
-    if got_sz != want_sz {
-        return out, errors.invalid("gzip ISIZE mismatch")
-    }
-    return out, errors.ok()
+    return all, errors.ok()
 }
