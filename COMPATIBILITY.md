@@ -24,6 +24,10 @@
 - `aion.lock` (`lock_version: 1`) pins every `require <module> <ref> [url]` dependency in `aion.mod` to its exact 40-char Git commit SHA, deterministic source tree hash (`tree_hash`), and per-package `source_hash` + `cert_hash`. Cache or lockfile tampering fails closed with `E309_LOCK_MISMATCH` across `aionc mod verify`, `check`, `build`, `run`, and `test`.
 - Upgrading `aionc` may strengthen the prover (discharging previously `"unknown"` obligations), which changes `obligations` and requires regenerating cached `.aion/certs/` certificates via `aionc clean` + `aionc check`.
 - `nopanic` used to be a note that only `--viper` looked at. It is now proven or refused (`E314_NOPANIC_UNPROVEN`). To migrate, add the guard or `requires` that the message names, mark the functions it calls `nopanic`, use `--viper`, or remove the word. Certificates of packages that use `nopanic` must be made again.
+- `decreases` used to be ignored without `--viper`. One that is certainly false is now refused (`E315_DECREASES_FALSE`): correct or remove it. One that is not proven gives a warning.
+- Certificates now have `fully_proven`, the `claim` of each obligation, and more lists in `trust_summary`. All certificates must be made again (`aionc clean`, then `aionc check`), and signed ones signed again. `status` means what it did.
+- A `preserves` was tested by nothing without `--viper`, and the certificate did not say so. The function that states it is now `tier2_pending`, so importing its package fails (`E305_CERT_UNPROVEN`) until `--viper` proves it.
+- A `requires` that the built-in prover cannot read at a call, such as one on floats, is now listed in `unproven_calls`, and the caller is no longer in `proven_fns`. Imports still accept it, because it is tested at run time.
 - Upgrading `aionc` will **never** turn a sound runtime-checked `"unknown"` obligation into an unsound `"proven"` claim. Every release validates proof-guided check elision via differential testing (`src/prover_diff_test.go`).
 
 ---
