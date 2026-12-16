@@ -697,8 +697,9 @@ type cgen struct {
 	paramVars      map[string]*cvar // parameters of the function being emitted
 	alwaysGhost    map[string]bool
 	refCaptured    map[string]bool  // variables a closure of this function holds by reference
+	localNames     map[string]bool  // every parameter and local of the function
 	pins           map[Expr]cval    // operands already evaluated in source order
-	fxMemo         map[Expr]effects // per function
+	fxMemo         map[Expr]cfx // per function
 	ioFns          map[string]bool  // functions that do I/O, locking or an unknown call
 	wrFns          map[string]bool  // functions that may change memory reached through a Ref
 	preSnapshotRCs []rcTemp
@@ -707,6 +708,10 @@ type cgen struct {
 
 func (g *cgen) exprUsesGhost(e Expr) bool {
 	return exprHasGhostRef(e, g.funcs, g.ghostNames())
+}
+
+func isProofStmtCall(callee string) bool {
+	return callee == "proof_assert" || callee == "unfold" || callee == "fold"
 }
 
 func (g *cgen) isErasedGhostStmt(st Stmt) bool {
@@ -719,12 +724,10 @@ func (g *cgen) isErasedGhostStmt(st Stmt) bool {
 		return g.isGhostVar(s.Name)
 	case *ExprStmt:
 		if ce, ok := s.Expr.(*CallExpr); ok {
-			if ce.Callee == "proof_assert" || ce.Callee == "unfold" || ce.Callee == "fold" {
-				return true
+			if fn := g.funcs[ce.Callee]; fn != nil {
+				return fn.Ghost
 			}
-			if fn, ok2 := g.funcs[ce.Callee]; ok2 && fn.Ghost {
-				return true
-			}
+			return isProofStmtCall(ce.Callee)
 		}
 	}
 	return false
@@ -1684,6 +1687,9 @@ func (g *cgen) flushTemps(indent string) {
 }
 
 func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
+	if g.localFn(ce.Callee) != nil {
+		return nil, nil, false
+	}
 	if fn, ok := g.funcs[ce.Callee]; ok {
 		return fn, ce.Args, true
 	}
@@ -2244,10 +2250,7 @@ func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr))
 			walkCalls([]Stmt{s}, f)
 		case *ExprStmt:
 			if ce, ok := s.Expr.(*CallExpr); ok {
-				if ce.Callee == "proof_assert" || ce.Callee == "unfold" || ce.Callee == "fold" {
-					continue
-				}
-				if fn, ok2 := funcs[ce.Callee]; ok2 && fn.Ghost {
+				if fn := funcs[ce.Callee]; (fn != nil && fn.Ghost) || (fn == nil && isProofStmtCall(ce.Callee)) {
 					continue
 				}
 			}
@@ -2292,7 +2295,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fn, g.scopes, g.breakTargets, g.contTargets, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, nil, 0, false
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
-	g.resetOrder(fn.Body)
+	g.resetOrder(fn.Params, fn.Body)
 	collectDefers(fn.Body, &g.defers)
 	needsCallGuard := g.fnMayCallOrRecurse(fn)
 	g.traceActive = g.fnNeedsTrace(fn)
@@ -2527,7 +2530,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			ty := dst.ty
 			if strings.HasPrefix(ty, "slice:") {
-				if ce, ok := s.Value.(*CallExpr); ok && ce.Callee == "append" && len(ce.Args) == 2 {
+				if ce, ok := s.Value.(*CallExpr); ok && ce.Callee == "append" && g.isBuiltinCall(ce.Callee) && len(ce.Args) == 2 {
 					if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 && id.Name == s.Name && !g.exprEffects(id).conflicts(g.exprEffects(ce.Args[1].Expr)) {
 						vc, vt := g.expr(ce.Args[1].Expr)
 						var elemC, vcv string
@@ -2895,7 +2898,7 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 		for _, rt := range fn.RetTypes {
 			tys = append(tys, g.valTy(rt))
 		}
-	} else if strings.HasPrefix(ce.Callee, "chan_") && strings.Contains(ce.Callee, "recv") && len(ce.Args) > 0 && n == 2 {
+	} else if g.isBuiltinCall(ce.Callee) && strings.HasPrefix(ce.Callee, "chan_") && strings.Contains(ce.Callee, "recv") && len(ce.Args) > 0 && n == 2 {
 		if unpin := g.pinBuiltinArgs(ce); unpin != nil {
 			defer unpin()
 		}
@@ -3348,7 +3351,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return "0", "i64"
 	case *SliceExpr:
 		base := &IdentExpr{Name: ex.Base, Span: ex.Span}
-		defer g.pinExprs(base, ex.Lo, ex.Hi)()
+		defer g.pinPlaceRead(base, ex.Lo, ex.Hi)()
 		bref, bt := g.expr(base)
 		lo := "0LL"
 		if ex.Lo != nil {
@@ -3419,7 +3422,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 		if base == nil {
 			base = &IdentExpr{Name: ex.Base, Span: ex.Span}
 		}
-		defer g.pinExprs(base, ex.Index)()
+		defer g.pinPlaceRead(base, ex.Index)()
 		if ex.BaseExpr != nil {
 			bc, bt = g.expr(base)
 			if g.isManagedRC(bt) {
@@ -3655,7 +3658,19 @@ func (g *cgen) lazyBool(emit func() string) string {
 	return sb.String()
 }
 
+// isBuiltinCall reports whether callee reaches the language's own function: a local
+// function value or a user function of the same name wins over it.
+func (g *cgen) isBuiltinCall(callee string) bool {
+	return g.localFn(callee) == nil && g.funcs[callee] == nil
+}
+
 func (g *cgen) call(ex *CallExpr) (string, string) {
+	if v := g.localFn(ex.Callee); v != nil {
+		return g.callFnValue(ex, v.ty)
+	}
+	if fn := g.funcs[ex.Callee]; fn != nil {
+		return g.callUser(fn, ex)
+	}
 	if unpin := g.pinBuiltinArgs(ex); unpin != nil {
 		defer unpin()
 	}
@@ -4440,67 +4455,66 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			}
 		}
 	}
-	fn, ok := g.funcs[ex.Callee]
-	if !ok {
-		// Check if calling a first-class function value variable `f(args...)`
-		{
-			if fty, exists := g.lookupOpt(ex.Callee); exists && strings.HasPrefix(fty, "fn:") {
-				ptys, rty := parseFnSig(fty)
-				callee := &IdentExpr{Name: ex.Callee, Span: ex.Span}
-				defer g.pinArgs(callee, ex.Args)()
-				fvar, _ := g.expr(callee)
-				var body bytes.Buffer
-				body.WriteString("({ ")
-				kf := fmt.Sprintf("_kf_%d", g.tempSeq)
-				g.tempSeq++
-				fmt.Fprintf(&body, "%s %s = %s; if (%s.fn == NULL) aion_fail(\"nil function value call\"); %s; ", cType(fty), kf, fvar, kf, g.rcInc(kf, fty))
-				cargs := []string{kf + ".env"}
-				var kept []rcTemp
-				for ai, a := range ex.Args {
-					ac, at := g.expr(a.Expr)
-					want := at
-					if ai < len(ptys) {
-						want = ptys[ai]
-					}
-					coerced := g.coerce(ac, at, want)
-					if g.isManagedRC(want) {
-						ka := fmt.Sprintf("_ka_%d", g.tempSeq)
-						g.tempSeq++
-						fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(want), ka, coerced, g.rcInc(ka, want))
-						kept = append(kept, rcTemp{name: ka, ty: want})
-						cargs = append(cargs, ka)
-					} else {
-						cargs = append(cargs, coerced)
-					}
-				}
-				callStr := fmt.Sprintf("%s.fn(%s)", kf, strings.Join(cargs, ", "))
-				resVar := ""
-				if rty != "void" && rty != "" {
-					resVar = fmt.Sprintf("_rr_%d", g.tempSeq)
-					g.tempSeq++
-					fmt.Fprintf(&body, "%s %s = %s; ", cType(rty), resVar, callStr)
-				} else {
-					fmt.Fprintf(&body, "%s; ", callStr)
-				}
-				for i := len(kept) - 1; i >= 0; i-- {
-					fmt.Fprintf(&body, "%s; ", g.rcDec(kept[i].name, kept[i].ty))
-				}
-				fmt.Fprintf(&body, "%s; ", g.rcDec(kf, fty))
-				if resVar == "" {
-					body.WriteString("0LL; })")
-					return body.String(), "i64"
-				}
-				fmt.Fprintf(&body, "%s; })", resVar)
-				exprStr := body.String()
-				if g.isManagedRC(rty) {
-					return g.hoistTemp(exprStr, rty), rty
-				}
-				return exprStr, rty
-			}
+	g.fail(ex.Span, "unknown function %q", ex.Callee)
+	return "0", "i64"
+}
+
+// callFnValue calls the local function value ex.Callee, holding a reference to it for the whole call.
+func (g *cgen) callFnValue(ex *CallExpr, fty string) (string, string) {
+	ptys, rty := parseFnSig(fty)
+	callee := &IdentExpr{Name: ex.Callee, Span: ex.Span}
+	defer g.pinArgs(callee, ex.Args)()
+	fvar, _ := g.expr(callee)
+	var body bytes.Buffer
+	body.WriteString("({ ")
+	kf := fmt.Sprintf("_kf_%d", g.tempSeq)
+	g.tempSeq++
+	fmt.Fprintf(&body, "%s %s = %s; if (%s.fn == NULL) aion_fail(\"nil function value call\"); %s; ", cType(fty), kf, fvar, kf, g.rcInc(kf, fty))
+	cargs := []string{kf + ".env"}
+	var kept []rcTemp
+	for ai, a := range ex.Args {
+		ac, at := g.expr(a.Expr)
+		want := at
+		if ai < len(ptys) {
+			want = ptys[ai]
 		}
-		g.fail(ex.Span, "unknown function %q", ex.Callee)
-		return "0", "i64"
+		coerced := g.coerce(ac, at, want)
+		if g.isManagedRC(want) {
+			ka := fmt.Sprintf("_ka_%d", g.tempSeq)
+			g.tempSeq++
+			fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(want), ka, coerced, g.rcInc(ka, want))
+			kept = append(kept, rcTemp{name: ka, ty: want})
+			cargs = append(cargs, ka)
+		} else {
+			cargs = append(cargs, coerced)
+		}
 	}
+	callStr := fmt.Sprintf("%s.fn(%s)", kf, strings.Join(cargs, ", "))
+	resVar := ""
+	if rty != "void" && rty != "" {
+		resVar = fmt.Sprintf("_rr_%d", g.tempSeq)
+		g.tempSeq++
+		fmt.Fprintf(&body, "%s %s = %s; ", cType(rty), resVar, callStr)
+	} else {
+		fmt.Fprintf(&body, "%s; ", callStr)
+	}
+	for i := len(kept) - 1; i >= 0; i-- {
+		fmt.Fprintf(&body, "%s; ", g.rcDec(kept[i].name, kept[i].ty))
+	}
+	fmt.Fprintf(&body, "%s; ", g.rcDec(kf, fty))
+	if resVar == "" {
+		body.WriteString("0LL; })")
+		return body.String(), "i64"
+	}
+	fmt.Fprintf(&body, "%s; })", resVar)
+	exprStr := body.String()
+	if g.isManagedRC(rty) {
+		return g.hoistTemp(exprStr, rty), rty
+	}
+	return exprStr, rty
+}
+
+func (g *cgen) callUser(fn *FnDecl, ex *CallExpr) (string, string) {
 	name := cFuncName(fn.Name)
 	if fn.ExternABI == "C" {
 		name = fn.Name

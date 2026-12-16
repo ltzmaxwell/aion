@@ -272,6 +272,30 @@ func main() i64 { var signed i64 = 1 volatile := 5
 	})
 }
 
+func TestR3S4S5OwnFunctionsWin(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "function_over_builtin", src: `
+func str_find(a str, b str) i64 { return 99 }
+func sqrt(x f64) f64 { return 7.0 }
+func push(a i64, b i64) i64 { return a * b }
+func fold(a i64) i64 { print_str("fold") return a }
+func main() i64 { print_i64(str_find("abc", "c")) var x f64 = 4.0 print_f64(sqrt(x)) print_i64(push(6, 7)) fold(1) return 0 }`, want: "99742fold"},
+		{name: "param_and_closure_over_function", src: `
+func foo(x i64) i64 { return 0 }
+func ap(foo func(i64) i64) i64 { return foo(5) }
+func main() i64 { print_i64(ap(func(x i64) i64 { return x * 2 }))
+    if true { foo := func(x i64) i64 { return x + 100 } print_i64(foo(1)) }
+    print_i64(foo(1)) return 0 }`, want: "101010"},
+		{name: "closure_over_builtin", src: `
+func main() i64 { exp := func(x i64) i64 { return x + 100 } len := func(x i64) i64 { return x + 1 }
+    print_i64(i64(exp(1))) print_i64(len(1)) return 0 }`, want: "1012"},
+		{name: "function_value_after_sibling_shadow", src: `
+func foo(x i64) i64 { return x + 1 }
+func ap(f func(i64) i64) i64 { return f(1) }
+func main() i64 { if true { foo := 5 print_i64(foo) } print_i64(ap(foo)) return 0 }`, want: "52"},
+	})
+}
+
 func TestR3S15DiscardedMultiReturn(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "released", src: `

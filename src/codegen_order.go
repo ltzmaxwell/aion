@@ -10,8 +10,8 @@ import (
 // pinOrdered therefore moves an operand into a retained temporary when a later one could change
 // it, or could run visibly before it. Operands that cannot affect each other stay inline.
 
-// effects is what evaluating an expression may read and change.
-type effects struct {
+// cfx is what evaluating an expression may read and change.
+type cfx struct {
 	rd, wr             map[string]bool // this function's own locals
 	rdShared, wrShared bool            // memory others can reach: Ref fields, `mut` parameters, captured variables
 	io                 bool            // output, files, time, threads, locks
@@ -30,7 +30,7 @@ func mergeNames(dst *map[string]bool, src map[string]bool) {
 	}
 }
 
-func (a *effects) add(b effects) {
+func (a *cfx) add(b cfx) {
 	mergeNames(&a.rd, b.rd)
 	mergeNames(&a.wr, b.wr)
 	a.rdShared = a.rdShared || b.rdShared
@@ -39,7 +39,7 @@ func (a *effects) add(b effects) {
 	a.trap = a.trap || b.trap
 }
 
-func (a *effects) addOpaque() { a.rdShared, a.wrShared, a.io, a.trap = true, true, true, true }
+func (a *cfx) addOpaque() { a.rdShared, a.wrShared, a.io, a.trap = true, true, true, true }
 
 func namesMeet(a, b map[string]bool) bool {
 	for n := range a {
@@ -52,7 +52,7 @@ func namesMeet(a, b map[string]bool) bool {
 
 // conflicts reports whether a, written first, must also finish before b starts.
 // Two operands that can only trap are left unordered: either way the program stops.
-func (a effects) conflicts(b effects) bool {
+func (a cfx) conflicts(b cfx) bool {
 	return namesMeet(a.rd, b.wr) || namesMeet(a.wr, b.rd) || namesMeet(a.wr, b.wr) ||
 		(a.rdShared && b.wrShared) || (a.wrShared && (b.rdShared || b.wrShared)) ||
 		(a.io && (b.io || b.trap)) || (a.trap && b.io)
@@ -353,7 +353,7 @@ func (g *cgen) exprTy(e Expr) string {
 	return ""
 }
 
-func (g *cgen) readVar(fx *effects, name string) {
+func (g *cgen) readVar(fx *cfx, name string) {
 	v := g.find(name)
 	if v == nil {
 		return
@@ -366,7 +366,7 @@ func (g *cgen) readVar(fx *effects, name string) {
 }
 
 // writeTo records a change through the `mut` place e.
-func (g *cgen) writeTo(fx *effects, e Expr) {
+func (g *cgen) writeTo(fx *cfx, e Expr) {
 	switch ex := e.(type) {
 	case *IdentExpr:
 		v := g.find(ex.Name)
@@ -391,8 +391,8 @@ func (g *cgen) writeTo(fx *effects, e Expr) {
 	}
 }
 
-func (g *cgen) exprEffects(e Expr) effects {
-	var fx effects
+func (g *cgen) exprEffects(e Expr) cfx {
+	var fx cfx
 	if e == nil {
 		return fx
 	}
@@ -449,14 +449,14 @@ func (g *cgen) exprEffects(e Expr) effects {
 		fx = g.callEffects(ex)
 	}
 	if g.fxMemo == nil {
-		g.fxMemo = map[Expr]effects{}
+		g.fxMemo = map[Expr]cfx{}
 	}
 	g.fxMemo[e] = fx
 	return fx
 }
 
-func (g *cgen) callEffects(ex *CallExpr) effects {
-	var fx effects
+func (g *cgen) callEffects(ex *CallExpr) cfx {
+	var fx cfx
 	recv, meth, dotted := strings.Cut(ex.Callee, ".")
 	if g.localFn(ex.Callee) != nil {
 		g.readVar(&fx, ex.Callee)
@@ -589,7 +589,7 @@ func (g *cgen) isOwnedTemp(c string) bool {
 
 // pinOrdered evaluates the operands that must not be left to C's ordering. tail is what happens
 // after the last operand but before the operation (taking `mut` addresses). The returned func unpins.
-func (g *cgen) pinOrdered(ops []operand, tail effects) func() {
+func (g *cgen) pinOrdered(ops []operand, tail cfx) func() {
 	force := make([]bool, len(ops))
 	later, any := tail, false
 	for i := len(ops) - 1; i >= 0; i-- {
@@ -638,7 +638,25 @@ func (g *cgen) pinExprs(es ...Expr) func() {
 	if len(ops) < 2 {
 		return func() {}
 	}
-	return g.pinOrdered(ops, effects{})
+	return g.pinOrdered(ops, cfx{})
+}
+
+// pinPlaceRead orders an indexed or sliced base and its indices: a base that is a variable, or
+// part of one, is read after them; any other base is a value and comes first.
+func (g *cgen) pinPlaceRead(base Expr, idx ...Expr) func() {
+	if rootIdent(base) == nil {
+		return g.pinExprs(append([]Expr{base}, idx...)...)
+	}
+	ops := placeOperands(base)
+	for i := range ops {
+		ops[i].place = false
+	}
+	for _, e := range idx {
+		if e != nil {
+			ops = append(ops, operand{e: e})
+		}
+	}
+	return g.pinOrdered(ops, g.exprEffects(base))
 }
 
 // pinArgs orders a callee or receiver and its by-value arguments.
@@ -651,9 +669,9 @@ func (g *cgen) pinArgs(first Expr, args []CallArg) func() {
 }
 
 // placeEffects is what taking the address of the `mut` place e does, just before the call.
-func (g *cgen) placeEffects(e Expr) effects {
+func (g *cgen) placeEffects(e Expr) cfx {
 	fx := g.exprEffects(e)
-	out := effects{rd: fx.rd, rdShared: fx.rdShared, trap: fx.trap}
+	out := cfx{rd: fx.rd, rdShared: fx.rdShared, trap: fx.trap}
 	if hasIndex(e) {
 		// An element address bypasses copy-on-write, so earlier readers must hold their own reference.
 		out.rd = nil
@@ -679,7 +697,7 @@ func (g *cgen) pinCallArgs(fn *FnDecl, args []CallArg) func() {
 		return func() {}
 	}
 	var ops []operand
-	var tail effects
+	var tail cfx
 	for i, a := range args {
 		p := fn.Params[i]
 		if p.Ghost {
@@ -690,7 +708,7 @@ func (g *cgen) pinCallArgs(fn *FnDecl, args []CallArg) func() {
 			tail.rdShared = true
 			tail.wrShared = tail.wrShared || p.Mode == ModeMut
 		}
-		if !isMutHandleParam(p, pt) && !isStructPtr(pt) {
+		if !isMutHandleParam(p, pt) && !isStructPtr(pt) && p.Mode != ModeSink {
 			ops = append(ops, operand{e: a.Expr})
 			continue
 		}
@@ -702,12 +720,12 @@ func (g *cgen) pinCallArgs(fn *FnDecl, args []CallArg) func() {
 
 // pinBuiltinArgs orders the arguments of everything g.call handles before user functions.
 func (g *cgen) pinBuiltinArgs(ex *CallExpr) func() {
-	if len(ex.Args) < 2 || ex.Callee == "old" || strings.Contains(ex.Callee, ".") || g.funcs[ex.Callee] != nil || g.localFn(ex.Callee) != nil {
+	if len(ex.Args) < 2 || ex.Callee == "old" || strings.Contains(ex.Callee, ".") || !g.isBuiltinCall(ex.Callee) {
 		return nil
 	}
 	mutates := builtinEffect(ex.Callee) == builtinMutates
 	var ops []operand
-	var tail effects
+	var tail cfx
 	for i, a := range ex.Args {
 		if i == 0 && mutates {
 			ops = append(ops, placeOperands(a.Expr)...)
@@ -719,6 +737,11 @@ func (g *cgen) pinBuiltinArgs(ex *CallExpr) func() {
 	return g.pinOrdered(ops, tail)
 }
 
-func (g *cgen) resetOrder(body []Stmt) {
+// resetOrder starts the per-function facts for a function or closure body.
+func (g *cgen) resetOrder(params []Param, body []Stmt) {
 	g.pins, g.fxMemo, g.refCaptured = nil, nil, refCapturedNames(body)
+	g.localNames = runtimeDecls(body)
+	for _, p := range params {
+		g.localNames[p.Name] = true
+	}
 }

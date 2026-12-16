@@ -307,7 +307,11 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			}
 		}
 	}
-	scanStmts = func(stmts []Stmt, locals map[string]bool) {
+	scanStmts = func(stmts []Stmt, outer map[string]bool) {
+		locals := map[string]bool{}
+		for n := range outer {
+			locals[n] = true
+		}
 		for _, st := range stmts {
 			switch s := st.(type) {
 			case *VarDeclStmt:
@@ -361,7 +365,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			case *MatchStmt:
 				scanExpr(s.Expr, locals)
 				for _, arm := range s.Arms {
-					scanStmts(arm.Body, locals)
+					inner := map[string]bool{arm.Binding: true}
+					mergeNames(&inner, locals)
+					scanStmts(arm.Body, inner)
 				}
 			case *RegionStmt:
 				scanStmts(s.Body, locals)
@@ -369,7 +375,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanStmts([]Stmt{s.Stmt}, locals)
 			case *WithStmt:
 				scanExpr(s.Target, locals)
-				scanStmts(s.Body, locals)
+				inner := map[string]bool{s.Name: true}
+				mergeNames(&inner, locals)
+				scanStmts(s.Body, inner)
 			}
 		}
 	}
@@ -803,7 +811,10 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.deferSeq = 0
 	g.inDefer = false
 	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = nil, nil, alwaysGhostVars(g.fn), nil
-	g.resetOrder(fl.Body)
+	g.resetOrder(fl.Params, fl.Body)
+	for _, ci := range fl.Captures {
+		g.localNames[ci.Name] = true
+	}
 	collectDefers(fl.Body, &g.defers)
 	g.push()
 	for i := range g.defers {
