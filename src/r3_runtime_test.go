@@ -430,6 +430,12 @@ func main() i64 {
     mu := make(Mutex[func() i64], mk(3)) h := mutex_get(mu) print_i64(h())
     var fs []func() i64 = make([]func() i64, 0) push(mut fs, g) push(mut fs, f)
     k := func(q []func() i64, x i64) i64 { return sum(q, x) + x } print_i64(k(fs, 10)) return 0 }`, want: "12333"},
+		{name: "captured_container_of_functions", src: `
+func ap(f func() i64) i64 { return f() }
+func mk(n i64) func() i64 { return func() i64 { return n } }
+func main() i64 { ch := make(Chan[func() i64], 2) c2 := ch _ = chan_send(ch, mk(4)) _ = chan_send(ch, mk(5))
+    print_i64(ap(func() i64 { g := chan_recv(ch) return g() }))
+    print_i64(ap(func() i64 { return ap(func() i64 { g := chan_recv(c2) return g() }) })) return 0 }`, want: "45"},
 		{name: "mut_struct_param_as_value", src: `
 type P struct { s str n i64 }
 func bump(mut p P) P { p.n = p.n + 1 q := p p.n = p.n + 5 print_i64(q.n) return p }
