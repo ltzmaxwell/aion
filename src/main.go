@@ -587,6 +587,11 @@ func main() {
 
 	switch cmd {
 	case "check":
+		if !gpCfg.Enabled && !vpCfg.Enabled {
+			for _, w := range uncheckedNopanic(f) {
+				fmt.Fprintln(os.Stderr, w)
+			}
+		}
 		var gpInfo *GnoproveInfo
 		var vpInfo *ViperInfo
 		if gpCfg.Enabled {
@@ -805,7 +810,7 @@ func main() {
 		tmpBin := filepath.Join(tmpDir, "prog")
 		if err := buildNative(f, tmpBin, cSources); err != nil {
 			_ = os.RemoveAll(tmpDir)
-			fmt.Fprintln(os.Stderr, err)
+			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
 		}
 		if reportElidedFlag && f.Elisions != nil {
@@ -848,7 +853,7 @@ func main() {
 			mergeViperElisions(f, emitted, info)
 		}
 		if err := buildNative(f, outBin, cSources); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
 		}
 		if reportElidedFlag && f.Elisions != nil {

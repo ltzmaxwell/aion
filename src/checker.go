@@ -29,6 +29,7 @@ type varInfo struct {
 var strictCapsFlag bool
 
 type Checker struct {
+	path                string // the file or package given on the command line
 	file                string
 	structs             map[string]*StructDecl
 	generic             map[string]bool // generic types, usable only with type arguments
@@ -64,9 +65,10 @@ func (c *Checker) typeErr(sp Span, format string, args ...any) *Diagnostic {
 
 // inFile makes diagnostics name the file a declaration came from.
 func (c *Checker) inFile(file string) {
-	if file != "" {
-		c.file = file
+	if file == "" { // generated declarations have no file of their own
+		file = c.path
 	}
+	c.file = file
 }
 
 // checkTypeKnown refuses type names that nothing declares and map keys without a C map.
@@ -1047,6 +1049,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	f.ResolvedCalls = make(map[*CallExpr]*FnDecl)
 	c := &Checker{
 		file:          f.Path,
+		path:          f.Path,
 		structs:       make(map[string]*StructDecl),
 		generic:       make(map[string]bool),
 		enums:         make(map[string]*EnumDecl),
@@ -1086,6 +1089,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		c.funcs[fn.Name] = fn
 	}
 	for _, sd := range f.Structs {
+		c.inFile(sd.File)
 		for _, fld := range sd.Fields {
 			if err := c.checkTypeRefContractPurity(fld.Type, "struct field type"); err != nil {
 				return err
@@ -1107,6 +1111,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		}
 	}
 	for _, id := range f.Interfaces {
+		c.inFile(id.File)
 		for _, m := range id.Methods {
 			extra := map[string]TypeRef{"result": m.RetType}
 			for _, p := range m.Params {
@@ -1134,6 +1139,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
+		c.inFile(fn.File)
 		if err := c.checkFn(fn); err != nil {
 			return err
 		}
@@ -1142,6 +1148,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
+		c.inFile(fn.File)
 		if (fn.Attr == "pure" || fn.Attr == "kernel" || fn.Ghost) && !fn.Imported && fn.ExternABI == "" {
 			kindLbl := "@" + fn.Attr
 			if fn.Attr == "" {
@@ -1183,6 +1190,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	if c.strictCaps {
 		reachable := c.reachableImportedFuncs(f)
 		for _, fn := range f.Funcs {
+			c.inFile(fn.File)
 			if activeSandboxPolicy != nil && fn.ExternABI != "" {
 				return &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_MISSING",
@@ -1252,6 +1260,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			}
 		}
 	}
+	c.file = f.Path
 	if (f.Package == "" && c.funcs["main"] == nil) || (f.Package == "main" && len(f.Funcs) == 0) {
 		return &Diagnostic{
 			ErrorCode:     "E200_TYPE_ERROR",

@@ -1,6 +1,10 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -601,4 +605,65 @@ return y }
 		cases = append(cases, r3Case{name, f(b), ""})
 	}
 	r3Run(t, cases)
+}
+
+func TestR3DiagnosticFiles(t *testing.T) {
+	files := map[string]string{
+		"lib/a.ao":  "package lib\nfunc one() i64 { return 1 }\n",
+		"lib/b.ao":  "package lib\n\n\nfunc two() i64 { break\nreturn 2 }\n",
+		"lib2/a.ao": "package lib2\ntype T struct { a i64 }\n",
+		"lib2/b.ao": "package lib2\n\ntype U struct { a Missing }\n",
+		"own.ao":    "package main\ntype I interface { m(x str) i64 requires x > 1 }\nfunc main() i64 { return 1 }\n",
+	}
+	dir := t.TempDir()
+	for name, src := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for target, want := range map[string]string{"lib": "lib/b.ao:4", "lib2": "lib2/b.ao:3", "own.ao": "own.ao:2"} {
+		u, d, err := loadUnit(filepath.Join(dir, target), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil {
+			d = checkFile(u.File)
+		}
+		if d == nil || !strings.HasSuffix(fmt.Sprintf("%s:%d", d.File, d.Span.Line), want) {
+			t.Errorf("%s: got %v, want an error at %s", target, d, want)
+		}
+	}
+}
+
+func TestR3BuildDiagnostic(t *testing.T) {
+	one := &File{Path: "a.ao", Funcs: []*FnDecl{{Name: "main", File: "a.ao"}}}
+	two := &File{Path: "a.ao", Funcs: []*FnDecl{{Name: "main", File: "a.ao"}, {Name: "lib.f", File: "lib/b.ao"}}}
+	for _, tc := range []struct {
+		f    *File
+		err  string
+		want string
+	}{
+		{one, "7:3: codegen: no such thing", "a.ao:7:3: [E210_BUILD_FAILED] no such thing"},
+		{one, "0:0: codegen: no such thing", "a.ao:1:1: [E210_BUILD_FAILED] no such thing"},
+		{one, "clang failed: exit status 1", "a.ao:1:1: [E210_BUILD_FAILED] clang failed: exit status 1"},
+		{two, "7:3: codegen: no such thing", "a.ao:1:1: [E210_BUILD_FAILED] no such thing (line 7, column 3 of one of the program's files)"},
+	} {
+		if got := buildDiagnostic(tc.f, errors.New(tc.err)).Error(); got != tc.want {
+			t.Errorf("got  %s\nwant %s", got, tc.want)
+		}
+	}
+}
+
+func TestR3NopanicIsReported(t *testing.T) {
+	f, d := parseFile("r3.ao", "package main\nfunc f(x i64) i64 nopanic { return x }\nfunc g(x i64) i64 nopanic if x > 0 { return x }\nfunc main() i64 { return f(1) }\n")
+	if d != nil {
+		t.Fatal(d)
+	}
+	if got := uncheckedNopanic(f); len(got) != 2 || !strings.Contains(got[1], `"g"`) {
+		t.Errorf("got %q", got)
+	}
 }
