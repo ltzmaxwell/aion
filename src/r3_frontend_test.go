@@ -373,6 +373,18 @@ func TestR3Types(t *testing.T) {
 	})
 }
 
+func TestR3ContractOnlyForms(t *testing.T) {
+	r3Run(t, []r3Case{
+		{"cap", "func f(xs []i64) i64 ensures result >= len(xs) { return cap(xs) }", ""},
+		{"cap_of_int", "func f(x i64) i64 { return cap(x) }", "E200"},
+		{"map_index", "func f(m Map[str, i64], k str) i64 requires has(m, k) ==> m[k] >= 0 { return 1 }", ""},
+		{"map_index_field", "type S struct { m Map[i64, str] }\nfunc f(s S) i64 requires has(s.m, 1) ==> len(s.m[1]) > 0 { return 1 }", ""},
+		{"map_index_key_type", "func f(m Map[str, i64]) i64 requires m[1] >= 0 { return 1 }", "E200"},
+		{"map_index_value_type", "func f(m Map[str, str]) i64 requires m[\"a\"] >= 0 { return 1 }", "E200"},
+		{"map_index_in_code", "func f(m Map[str, i64]) i64 { return m[\"a\"] }", "E200"},
+	})
+}
+
 func TestR3MissingReturn(t *testing.T) {
 	e := "enum E { P(i64), Q }\n"
 	r3Run(t, []r3Case{
