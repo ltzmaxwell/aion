@@ -13,6 +13,7 @@ type jumpCtx struct {
 	isSwitch bool
 	stmt     *WhileStmt
 	depth    int      // scopes visible at the loop statement itself
+	withs    int      // `with` blocks around the statement
 	exits    []pstate // state at every break
 	atBreak  []bool   // per invariant: proven at every break so far
 	atNext   []bool   // per invariant: proven at every continue so far
@@ -30,7 +31,8 @@ func (p *prover) beginFn(fn *FnDecl) {
 	for k := range p.env {
 		p.inputs[k] = true
 	}
-	p.returns, p.hasUnknownRet, p.jumps = nil, false, nil
+	p.returns, p.hasUnknownRet, p.jumps, p.withEnds = nil, false, nil, nil
+	p.exitSpan = fn.Span
 	p.scopes, p.keySeq, p.byKey, p.unstable = nil, map[string]int{}, map[string]*pvar{}, map[string]bool{}
 	p.byRefCaptured = map[string]bool{}
 	writtenInClosures(fn.Body, p.byRefCaptured)
@@ -109,6 +111,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 		v := p.evalTop(s.Value)
 		if place, ty, ok := p.placeOf(&FieldExpr{X: &IdentExpr{Name: s.Base}, Field: s.Field}); ok {
 			p.assignPlace(place, ty, v)
+			p.refRules(s)
 		} else {
 			p.forget(p.spread(&effects{places: map[string]bool{}, fields: map[string]bool{s.Field: true}}))
 		}
@@ -163,6 +166,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *BreakStmt:
 		if n := len(p.jumps); n > 0 {
 			j := p.jumps[n-1]
+			p.endWiths(j.withs, false, s.Span)
 			if !j.isSwitch {
 				p.checkJump(j, j.atBreak, "break")
 			}
@@ -172,6 +176,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *ContinueStmt:
 		for i := len(p.jumps) - 1; i >= 0; i-- {
 			if j := p.jumps[i]; !j.isSwitch {
+				p.endWiths(j.withs, false, s.Span)
 				p.checkJump(j, j.atNext, "continue")
 				break
 			}
@@ -257,7 +262,23 @@ func (p *prover) walkWith(s *WithStmt) bool {
 			}
 		}
 	}
+	if isMutex {
+		p.assumeRule(p.readPlace(nv.key, ty))
+	}
+	checked := s.IsMut && p.ruled(ty) != nil && p.rules.of(p.fn).vars[s.Name].written
+	if checked {
+		p.withEnds = append(p.withEnds, withEnd{s, nv.key, ty})
+	}
 	ended := p.walkScoped(s.Body)
+	if checked {
+		if !ended {
+			p.endWiths(len(p.withEnds)-1, false, s.Span)
+		}
+		p.withEnds = p.withEnds[:len(p.withEnds)-1]
+	}
+	if s.IsMut {
+		p.aroundRules(s.Target, s.Span)
+	}
 	p.popScope()
 	delete(p.unstable, nv.key)
 	if lends {
@@ -305,9 +326,11 @@ func (p *prover) forgetExcept(eff *effects, key string) {
 
 func (p *prover) walkReturn(s *ReturnStmt) {
 	fn := p.fn
+	p.exitSpan = s.Span
 	if len(s.Values) > 0 {
 		vals := p.evalAll(s.Values...)
 		p.flush()
+		p.endWiths(0, true, s.Span)
 		for i := range vals {
 			if i < len(fn.RetTypes) {
 				vals[i] = p.convert(vals[i], fn.RetTypes[i])
@@ -317,10 +340,12 @@ func (p *prover) walkReturn(s *ReturnStmt) {
 		return
 	}
 	if s.Value == nil {
+		p.endWiths(0, true, s.Span)
 		p.addReturn(nil)
 		return
 	}
 	v := p.evalTop(s.Value)
+	p.endWiths(0, true, s.Span)
 	if p.diag != nil {
 		return
 	}
@@ -352,6 +377,7 @@ func (p *prover) walkReturn(s *ReturnStmt) {
 func (p *prover) addReturn(vals []symVal) {
 	st := p.save()
 	p.forget(p.deferEff)
+	p.exitRules()
 	for i := range vals {
 		if vals[i].ty.Name != "Ref" {
 			continue
@@ -479,7 +505,7 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 		subj = p.evalTop(s.Expr)
 	}
 	orig := p.save()
-	j := &jumpCtx{isSwitch: true}
+	j := &jumpCtx{isSwitch: true, withs: len(p.withEnds)}
 	p.jumps = append(p.jumps, j)
 	var def *SwitchCase
 	// run walks a case body; its normal end and every break inside it leave the switch.
@@ -894,7 +920,7 @@ func (p *prover) assumeCounters(low map[string]int64) {
 
 func (p *prover) walkLoop(s *WhileStmt) bool {
 	n := len(s.Invariants)
-	j := &jumpCtx{stmt: s, depth: len(p.scopes), atBreak: make([]bool, n), atNext: make([]bool, n)}
+	j := &jumpCtx{stmt: s, depth: len(p.scopes), withs: len(p.withEnds), atBreak: make([]bool, n), atNext: make([]bool, n)}
 	// 1. The invariants hold on entry.
 	for i, inv := range s.Invariants {
 		j.atBreak[i], j.atNext[i] = true, true

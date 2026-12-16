@@ -448,6 +448,7 @@ func (g *cgen) exprEffects(e Expr) cfx {
 	case *CallExpr:
 		fx = g.callEffects(ex)
 	}
+	fx.trap = fx.trap || g.ruleMayStop(e)
 	if g.fxMemo == nil {
 		g.fxMemo = map[Expr]cfx{}
 	}
