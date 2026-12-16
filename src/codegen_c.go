@@ -3483,14 +3483,12 @@ func (g *cgen) expr(e Expr) (string, string) {
 		g.fail(ex.Span, "cannot index expression of type %q", bt)
 		return "0", "i64"
 	case *BinaryExpr:
-		if ex.Op == "==>" {
-			lc, _ := g.expr(ex.Left)
-			rc, _ := g.expr(ex.Right)
-			return fmt.Sprintf("(!(%s) || (%s))", lc, rc), "bool"
-		}
-		if ex.Op == "&&" || ex.Op == "||" {
+		if ex.Op == "&&" || ex.Op == "||" || ex.Op == "==>" {
 			lc, _ := g.expr(ex.Left)
 			rc := g.lazyBool(func() string { c, _ := g.expr(ex.Right); return c })
+			if ex.Op == "==>" {
+				return fmt.Sprintf("(!(%s) || (%s))", lc, rc), "bool"
+			}
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
 		defer g.pinExprs(ex.Left, ex.Right)()
