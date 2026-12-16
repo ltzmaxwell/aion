@@ -56,14 +56,16 @@ def expect_fail(cmd, want_code, want_substr=""):
 # Tier-1 SMT immediately catches weak BFT quorum threshold (>1/2 vs >2/3) with a concrete split counterexample
 expect_fail([aionc, "check", "--strict-caps", "--json", f"{cs}/v1_attacks/v1_attack4_bft_weak_quorum.ao"], "E302_POSTCONDITION_UNPROVEN", "weak_quorum_overlap_min")
 
+# The Pool rule is checked by the program now, so Tier-1 may use it and finds both AMM drains itself
+expect_fail([aionc, "check", "--strict-caps", "--json", f"{cs}/v1_attacks/v1_attack1_amm_rounding_drain.ao"], "E302_POSTCONDITION_UNPROVEN", "swap_x_for_y_ceil_drain")
+expect_fail([aionc, "check", "--strict-caps", "--json", f"{cs}/v1_attacks/v1_attack2_amm_fee_bypass.ao"], "E302_POSTCONDITION_UNPROVEN", "swap_x_for_y_fee_skim")
+
 if has_viper:
-    expect_fail([aionc, "check", "--strict-caps", "--viper", "--json", f"{cs}/v1_attacks/v1_attack1_amm_rounding_drain.ao"], "E311_VIPER_FAILED", "swap_x_for_y_ceil_drain")
-    expect_fail([aionc, "check", "--strict-caps", "--viper", "--json", f"{cs}/v1_attacks/v1_attack2_amm_fee_bypass.ao"], "E311_VIPER_FAILED", "swap_x_for_y_fee_skim")
     expect_fail([aionc, "check", "--strict-caps", "--viper", "--json", f"{cs}/v1_attacks/v1_attack3_bft_double_sign.ao"], "E311_VIPER_FAILED", "pfn_vote_strictly_newer")
     expect_fail([aionc, "check", "--strict-caps", "--viper", "--json", f"{cs}/v1_attacks/v1_attack5_avl_bad_rotation.ao"], "E311_VIPER_FAILED", "pfn_avl_balanced")
     expect_fail([aionc, "check", "--strict-caps", "--viper", "--json", f"{cs}/v1_attacks/v1_attack6_lp_inflation_mint.ao"], "E311_VIPER_FAILED", "pfn_seq_sum")
 else:
-    print("  SKIP attacks 1-3, 5-6 (native zero-Docker Viper Silicon not installed)")
+    print("  SKIP attacks 3, 5-6 (native zero-Docker Viper Silicon not installed)")
 PY
 
 if [ "$HAS_VIPER" -eq 1 ]; then

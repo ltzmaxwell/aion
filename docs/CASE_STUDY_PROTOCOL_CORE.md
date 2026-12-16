@@ -47,12 +47,12 @@ Governed by [`aion.mod`](../case-studies/protocol-core/v2_proven_core/aion.mod) 
 
 ## 3. Six Realistic Protocol Exploits Rejected Statically
 
-[`verify.sh`](../case-studies/protocol-core/verify.sh) feeds six real-world DeFi/consensus/data-structure exploits in [`v1_attacks/`](../case-studies/protocol-core/v1_attacks/) into `aionc check --strict-caps --viper`:
+[`verify.sh`](../case-studies/protocol-core/verify.sh) feeds six real-world DeFi/consensus/data-structure exploits in [`v1_attacks/`](../case-studies/protocol-core/v1_attacks/) into `aionc check --strict-caps` (attacks 3, 5 and 6 with `--viper`):
 
 | # | Real-World Exploit Class | File | Static Rejection & Measured Counterexample |
 | :---: | :--- | :--- | :--- |
-| 1 | **AMM Ceil-Division Rounding Drain** (`(num + den - 1) / den`) | [`v1_attack1_amm_rounding_drain.ao`](../case-studies/protocol-core/v1_attacks/v1_attack1_amm_rounding_drain.ao) | `E311_VIPER_FAILED` (`reserve_x * reserve_y >= old(reserve_x) * old(reserve_y)`) — counterexample: `dx=7653, dy=5731, fee_num=9826` |
-| 2 | **AMM Fee / Reserve Skim Bypass** (skimming 10% of `dx` while paying full-`dx` quote) | [`v1_attack2_amm_fee_bypass.ao`](../case-studies/protocol-core/v1_attacks/v1_attack2_amm_fee_bypass.ao) | `E311_VIPER_FAILED` (`reserve_x * reserve_y >= old(reserve_x) * old(reserve_y)`) — counterexample: `dx=9999999, dy=9999999, skim=999999` |
+| 1 | **AMM Ceil-Division Rounding Drain** (`(num + den - 1) / den`) | [`v1_attack1_amm_rounding_drain.ao`](../case-studies/protocol-core/v1_attacks/v1_attack1_amm_rounding_drain.ao) | `E302_POSTCONDITION_UNPROVEN` without `--viper` (`reserve_x * reserve_y >= old(reserve_x) * old(reserve_y)`) — counterexample: `reserve_x=2, reserve_y=13, fee_bps=1000, dx=1`; running it pays out 5 and the product falls from 26 to 24 |
+| 2 | **AMM Fee / Reserve Skim Bypass** (skimming 10% of `dx` while paying full-`dx` quote) | [`v1_attack2_amm_fee_bypass.ao`](../case-studies/protocol-core/v1_attacks/v1_attack2_amm_fee_bypass.ao) | `E302_POSTCONDITION_UNPROVEN` without `--viper` (same promise) — counterexample: `reserve_x=9999900, reserve_y=10000000, fee_bps=0, dx=100`; running it pays out 100 and the product falls from 99999000000000 to 99998900001000 |
 | 3 | **BFT Equivocation / Double-Signing** (`s >= last_signed_step` instead of `>`) | [`v1_attack3_bft_double_sign.ao`](../case-studies/protocol-core/v1_attacks/v1_attack3_bft_double_sign.ao) | `E311_VIPER_FAILED` (`pfn_vote_strictly_newer`) — counterexample: `h=19266, r=999999, s=2` |
 | 4 | **Weak BFT Quorum Threshold** (`> 1/2` majority instead of `> 2/3` supermajority) | [`v1_attack4_bft_weak_quorum.ao`](../case-studies/protocol-core/v1_attacks/v1_attack4_bft_weak_quorum.ao) | `E302_POSTCONDITION_UNPROVEN` — synthesized split: `total=7, byz_bound=2, qa=5, qb=4` (overlap `2 <= byz`) |
 | 5 | **Miswired Persistent AVL Rotation** (swapping `t1` and `t2` in LL rotation) | [`v1_attack5_avl_bad_rotation.ao`](../case-studies/protocol-core/v1_attacks/v1_attack5_avl_bad_rotation.ao) | `E311_VIPER_FAILED` — `Postcondition of broken_rotate_ll might not hold: avl_balanced(result)` |
