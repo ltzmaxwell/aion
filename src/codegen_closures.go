@@ -728,13 +728,14 @@ func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
 	fn := g.funcs[fnName]
 	var ps, args []string
 	ps = append(ps, "void* _env")
-	for _, p := range fn.Params {
+	for i, p := range fn.Params {
 		pt := g.paramValTy(p)
-		ps = append(ps, cType(g.valTy(p.Type))+" "+p.Name)
-		if isMutHandleParam(p, pt) || strings.HasPrefix(pt, "structptr:") {
-			args = append(args, "&"+p.Name)
+		pn := fmt.Sprintf("_a%d", i)
+		ps = append(ps, cType(g.valTy(p.Type))+" "+pn)
+		if isMutHandleParam(p, pt) || isStructPtr(pt) {
+			args = append(args, "&"+pn)
 		} else {
-			args = append(args, p.Name)
+			args = append(args, pn)
 		}
 	}
 	fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) { (void)_env; return %s(%s); }\n",
@@ -755,9 +756,9 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		for _, capInfo := range fl.Captures {
 			ct := cType(g.valTy(capInfo.Ty))
 			if capInfo.ByRef {
-				fmt.Fprintf(out, "    %s* %s;\n", ct, capInfo.Name)
+				fmt.Fprintf(out, "    %s* %s;\n", ct, cIdent(capInfo.Name))
 			} else {
-				fmt.Fprintf(out, "    %s %s;\n", ct, capInfo.Name)
+				fmt.Fprintf(out, "    %s %s;\n", ct, cIdent(capInfo.Name))
 			}
 		}
 		fmt.Fprintf(out, "} AionClosEnv_%d;\n", cid)
@@ -767,7 +768,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	var ps []string
 	ps = append(ps, "void* _env")
 	for _, p := range fl.Params {
-		ps = append(ps, cType(g.valTy(p.Type))+" "+p.Name)
+		ps = append(ps, cType(g.valTy(p.Type))+" "+cIdent(p.Name))
 	}
 	rt := g.valTy(fl.RetType)
 	var bodyBuf bytes.Buffer
@@ -779,25 +780,19 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	savedFn := g.fn
 	savedBuf := g.buf
 	savedScopes := g.scopes
-	savedMutRefs := g.curMutRefParams
-	savedMutHandles := g.mutHandleParams
-	savedProjPtrs := g.projPtrVars
-	g.curMutRefParams = map[string]bool{}
-	g.mutHandleParams = map[string]bool{}
-	g.projPtrVars = map[string]bool{}
+	savedNames, savedParams, savedGhost, savedSnaps := g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs
 	savedBreaks := g.breakTargets
 	savedConts := g.contTargets
 	savedDefers := g.defers
 	savedDeferSeq := g.deferSeq
 	savedInDefer := g.inDefer
-	savedByRef := g.byRefVars
 	savedTrace := g.traceActive
 
 	closFile := "<closure>"
 	if savedFn != nil && savedFn.File != "" {
 		closFile = savedFn.File
 	}
-	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, File: closFile, Span: fl.Span}
+	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
 	g.traceActive = true
 	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), fmt.Sprintf("%q", closFile), fl.Span.Line)
 	g.buf = &bodyBuf
@@ -807,7 +802,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.defers = nil
 	g.deferSeq = 0
 	g.inDefer = false
-	g.byRefVars = map[string]bool{}
+	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = nil, nil, alwaysGhostVars(g.fn), nil
 	collectDefers(fl.Body, &g.defers)
 	g.push()
 	for i := range g.defers {
@@ -815,11 +810,10 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 	for _, capInfo := range fl.Captures {
 		cty := g.valTy(capInfo.Ty)
-		g.declare(capInfo.Name, cty)
-		if capInfo.ByRef {
-			g.byRefVars[capInfo.Name] = true
-		} else {
-			fmt.Fprintf(&bodyBuf, "    %s %s = _e->%s;\n", cType(cty), capInfo.Name, capInfo.Name)
+		v := g.declare(capInfo.Name, cty)
+		v.byRef = capInfo.ByRef
+		if !capInfo.ByRef {
+			fmt.Fprintf(&bodyBuf, "    %s %s = _e->%s;\n", cType(cty), v.c, v.c)
 		}
 	}
 	for _, p := range fl.Params {
@@ -837,15 +831,12 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.fn = savedFn
 	g.buf = savedBuf
 	g.scopes = savedScopes
-	g.curMutRefParams = savedMutRefs
-	g.mutHandleParams = savedMutHandles
-	g.projPtrVars = savedProjPtrs
+	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = savedNames, savedParams, savedGhost, savedSnaps
 	g.breakTargets = savedBreaks
 	g.contTargets = savedConts
 	g.defers = savedDefers
 	g.deferSeq = savedDeferSeq
 	g.inDefer = savedInDefer
-	g.byRefVars = savedByRef
 	g.traceActive = savedTrace
 
 	if len(fl.Captures) > 0 && !hasByRef {
@@ -854,21 +845,21 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		for _, capInfo := range fl.Captures {
 			cty := g.valTy(capInfo.Ty)
 			if g.isManagedRC(cty) {
-				fmt.Fprintf(out, "        %s;\n", g.rcDec("_e->"+capInfo.Name, cty))
+				fmt.Fprintf(out, "        %s;\n", g.rcDec("_e->"+cIdent(capInfo.Name), cty))
 			}
 		}
 		fmt.Fprintf(out, "        aion_rc_free_header(_p);\n    }\n}\n")
 		var cparams []string
 		for _, capInfo := range fl.Captures {
-			cparams = append(cparams, cType(g.valTy(capInfo.Ty))+" "+capInfo.Name)
+			cparams = append(cparams, cType(g.valTy(capInfo.Ty))+" "+cIdent(capInfo.Name))
 		}
 		fmt.Fprintf(out, "static %s aion_clos_new_%d(%s) {\n", cname, cid, strings.Join(cparams, ", "))
 		fmt.Fprintf(out, "    AionClosEnv_%d* _e = (AionClosEnv_%d*)aion_rc_alloc((int64_t)sizeof(AionClosEnv_%d));\n", cid, cid, cid)
 		for _, capInfo := range fl.Captures {
 			cty := g.valTy(capInfo.Ty)
-			fmt.Fprintf(out, "    _e->%s = %s;\n", capInfo.Name, capInfo.Name)
+			fmt.Fprintf(out, "    _e->%s = %s;\n", cIdent(capInfo.Name), cIdent(capInfo.Name))
 			if g.isManagedRC(cty) {
-				fmt.Fprintf(out, "    %s;\n", g.rcInc("_e->"+capInfo.Name, cty))
+				fmt.Fprintf(out, "    %s;\n", g.rcInc("_e->"+cIdent(capInfo.Name), cty))
 			}
 		}
 		fmt.Fprintf(out, "    return (%s){ aion_clos_fn_%d, (void*)_e, aion_clos_env_%d_inc, aion_clos_env_%d_dec };\n}\n\n", cname, cid, cid, cid)
