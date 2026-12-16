@@ -33,6 +33,13 @@ type monomorphizer struct {
 	curPkg    string
 }
 
+func declName(fn *FnDecl) string {
+	if strings.Contains(fn.Name, ".") {
+		return fmt.Sprintf("method %q", fn.Name)
+	}
+	return fmt.Sprintf("function %q", fn.Name)
+}
+
 // checkDuplicateDecls refuses two declarations of one name; every later pass keeps only the last.
 func checkDuplicateDecls(f *File) *Diagnostic {
 	var found *Diagnostic
@@ -58,6 +65,7 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 		}
 	}
 	types, funcs := map[string]Span{}, map[string]Span{}
+	cNames := map[string]*FnDecl{} // by name in the generated C
 	for _, sd := range f.Structs {
 		once(sd.File, types, "type", sd.Name, sd.Span)
 		typeParams(sd.File, sd.TypeParams, sd.Span)
@@ -84,9 +92,15 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 	}
 	for _, fn := range f.Funcs {
 		once(fn.File, funcs, "function", fn.Name, fn.Span)
-		if cName := strings.Replace(fn.Name, ".", "__", 1); cName != fn.Name {
-			once(fn.File, funcs, "function", cName, fn.Span) // the method's name in C
+		cName := strings.Replace(fn.Name, ".", "__", 1)
+		if prev := cNames[cName]; prev != nil && prev.Name != fn.Name && found == nil {
+			file := fn.File
+			if file == "" {
+				file = f.Path
+			}
+			found = diagAt(file, fn.Span, "E200_TYPE_ERROR", fmt.Sprintf("%s clashes with %s (line %d), because both get the same name in the generated code; rename one", declName(fn), declName(prev), prev.Span.Line))
 		}
+		cNames[cName] = fn
 		typeParams(fn.File, fn.TypeParams, fn.Span)
 		params(fn.File, fn.Params)
 	}
