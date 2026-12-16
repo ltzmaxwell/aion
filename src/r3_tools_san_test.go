@@ -15,6 +15,7 @@ func TestRunnerThreadsUnderSanitizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := writeTree(t, map[string]string{"p/p_test.ao": "package p\nfunc test_join() {\n    h := thread_spawn(func() i64 { return 7 })\n    assert(thread_join(h) == 7)\n}\n"})
+	toolsAionc(t) // build the compiler itself without the sanitizer
 	t.Setenv("CC", wrapper)
 	t.Setenv("ASAN_OPTIONS", "detect_leaks=0")
 	_, errOut, code := runAionc(t, dir, "test", "p")
