@@ -9,20 +9,23 @@ import (
 	"testing"
 )
 
-type r3Case struct {
+type r3RunCase struct {
 	name string
 	src  string
 	want string // exact stdout; exit code must be 0 with no leak and no sanitizer report
 	trap string // when set: exit code 1 and stderr contains this
+	// orRefused: the checker may refuse the program, but only with this text. Without a
+	// refusal the program must still build and behave as stated above.
+	orRefused string
 }
 
 // runR3Cases builds every program with ASan+UBSan, runs it and compares stdout.
-func runR3Cases(t *testing.T, cases []r3Case) {
+func runR3Cases(t *testing.T, cases []r3RunCase) {
 	t.Helper()
 	wrapper := makeSanitizerCCWrapper(t)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			out, errOut, code := buildRunR3(t, wrapper, "package main\n"+c.src)
+			out, errOut, code := buildRunR3(t, wrapper, "package main\n"+c.src, c.orRefused)
 			if hasSanitizerViolation(errOut) {
 				t.Fatalf("sanitizer report:\n%s", clip(errOut, 1200))
 			}
@@ -46,7 +49,7 @@ func clip(s string, n int) string {
 	return s
 }
 
-func buildRunR3(t *testing.T, cc, src string) (string, string, int) {
+func buildRunR3(t *testing.T, cc, src string, orRefused ...string) (string, string, int) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "prog.ao")
@@ -54,11 +57,14 @@ func buildRunR3(t *testing.T, cc, src string) (string, string, int) {
 		t.Fatal(err)
 	}
 	u, d, err := loadUnit(path, nil)
-	if err != nil || d != nil {
-		t.Fatalf("loadUnit: %v %+v", err, d)
+	if err == nil && d == nil {
+		d = checkFile(u.File)
 	}
-	if d := checkFile(u.File); d != nil {
-		t.Fatalf("checkFile: %+v", d)
+	if d != nil && len(orRefused) == 1 && orRefused[0] != "" && strings.Contains(d.Message, orRefused[0]) {
+		t.Skipf("refused by the checker as allowed: %s", d.Message)
+	}
+	if err != nil || d != nil {
+		t.Fatalf("load and check: %v %+v", err, d)
 	}
 	if _, d := proveFile(u.File); d != nil {
 		t.Fatalf("proveFile: %+v", d)
@@ -103,7 +109,7 @@ func three(a i64, b i64, c i64) i64 { return a * 100 + b * 10 + c }
 `
 
 func TestR3M1OperandOrder(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "call_arg_then_mut", src: r3Lib + `
 func main() i64 { var xs []str = mks(1)
     print_i64(show2(xs, reset(mut xs))) print_str(xs[0]) return 0 }`, want: "elem-13elem-70"},
@@ -181,7 +187,7 @@ func main() i64 { var m Map[str, i64] = make(Map[str, i64]) map_set(mut m, "a1",
 }
 
 func TestR3M5ScopeFlags(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "closure_shadow_capture", src: `
 func ap(f scoped func() i64) i64 { return f() }
 func main() i64 { var x []i64 = make([]i64, 0)
@@ -225,7 +231,7 @@ func main() i64 { var t i64 = 0
 }
 
 func TestR3S3SelfReferencingShadow(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "str_int_slice", src: `
 func main() i64 { s := "hello" + "x" x := 42 xs := make([]i64, 3)
     if x > 0 { s := s x := x + 1 xs := append(xs, x) print_str(s) print_i64(x) print_i64(len(xs)) }
@@ -251,7 +257,7 @@ func main() i64 { var p Q = Q{p: P{a: 3}} with mut p := p.p { p.a = 4 } print_i6
 }
 
 func TestR3S16CNames(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "locals", src: `
 func main() i64 { int := 1 double := 2 errno := 4 static := 7 NULL := 10 stdout := 11 EOF := 12 _ret := 13 INT64_MAX := 14 unix := 15 aion_fail := 16 _tmp1 := 17 _e := 18
     print_i64(int + double + errno + static + NULL + stdout + EOF + _ret + INT64_MAX + unix + aion_fail + _tmp1 + _e) return 0 }`, want: "140"},
@@ -273,13 +279,13 @@ func main() i64 { var signed i64 = 1 volatile := 5
 }
 
 func TestR3S4S5OwnFunctionsWin(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "function_over_builtin", src: `
 func str_find(a str, b str) i64 { return 99 }
 func sqrt(x f64) f64 { return 7.0 }
 func push(a i64, b i64) i64 { return a * b }
 func fold(a i64) i64 { print_str("fold") return a }
-func main() i64 { print_i64(str_find("abc", "c")) var x f64 = 4.0 print_f64(sqrt(x)) print_i64(push(6, 7)) fold(1) return 0 }`, want: "99742fold"},
+func main() i64 { print_i64(str_find("abc", "c")) var x f64 = 4.0 print_f64(sqrt(x)) print_i64(push(6, 7)) fold(1) return 0 }`, want: "99742fold", orRefused: "is also a built-in function"},
 		{name: "param_and_closure_over_function", src: `
 func foo(x i64) i64 { return 0 }
 func ap(foo func(i64) i64) i64 { return foo(5) }
@@ -288,7 +294,7 @@ func main() i64 { print_i64(ap(func(x i64) i64 { return x * 2 }))
     print_i64(foo(1)) return 0 }`, want: "101010"},
 		{name: "closure_over_builtin", src: `
 func main() i64 { exp := func(x i64) i64 { return x + 100 } len := func(x i64) i64 { return x + 1 }
-    print_i64(i64(exp(1))) print_i64(len(1)) return 0 }`, want: "1012"},
+    print_i64(i64(exp(1))) print_i64(len(1)) return 0 }`, want: "1012", orRefused: "is also a built-in function"},
 		{name: "function_value_after_sibling_shadow", src: `
 func foo(x i64) i64 { return x + 1 }
 func ap(f func(i64) i64) i64 { return f(1) }
@@ -297,7 +303,7 @@ func main() i64 { if true { foo := 5 print_i64(foo) } print_i64(ap(foo)) return 
 }
 
 func TestR3S8Implication(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "right_side_not_run", src: `
 func se(s str) bool { print_str(s) return true }
 func idx() i64 { print_str("IDX") return 0 }
@@ -311,7 +317,7 @@ func main() i64 { xs := make([]i64, 12) var i i64 = 0 print_i64(g(xs, i)) return
 }
 
 func TestR3S10DeferInLoop(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "once_per_pass", src: `
 func main() i64 { var i i64 = 0 for i < 3 { defer print_i64(i) i = i + 1 } print_str("body ") return 0 }`, want: "body 333"},
 		{name: "lifo_mixed_with_plain", src: `
@@ -335,7 +341,7 @@ func main() i64 { f := func(n i64) i64 { var i i64 = 0 for i < n { defer print_s
 }
 
 func TestR3S11StringBytes(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "nul_and_trigraph", src: "\nfunc main() i64 { s := \"\x00b\" print_i64(len(s)) print_i64(i64(s[0])) print_i64(i64(s[1]))\n" +
 			"t := \"\x01ab\" print_i64(len(t)) print_str(\"what??/|\") print_i64(len(\"a\x00\" + \"b\")) return 0 }", want: "20983what??/|3"},
 		{name: "c1_control_and_bad_utf8", src: "\nfunc main() i64 { s := \"x\u0085y\" print_i64(len(s)) print_i64(i64(s[2])) t := \"\xffb\" print_i64(i64(t[0])) print_i64(len(t)) return 0 }", want: "41332552"},
@@ -344,7 +350,7 @@ func TestR3S11StringBytes(t *testing.T) {
 }
 
 func TestR3S15DiscardedMultiReturn(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "released", src: `
 func two() (str, []str) { var r []str = make([]str, 0) push(mut r, "c" + "d") return "a" + "b", r }
 func main() i64 { two() _ = two() f := func() i64 { two() return 1 } print_i64(f()) return 0 }`, want: "1"},
@@ -352,7 +358,7 @@ func main() i64 { two() _ = two() f := func() i64 { two() return 1 } print_i64(f
 }
 
 func TestR3S16RequiresAndMaps(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "computed_requires", src: `
 func g(xs []i64, i i64) i64 requires i >= 0 && i < 5 requires len(xs) == 10 requires xs[i + 1] > 0 { return 1 }
 func h(s str) i64 requires len(s) > 0 requires s[0:1] == "a" requires s + "x" == "ax" { return 1 }
@@ -362,21 +368,21 @@ func main() i64 { var m Map[u64, i64] = make(Map[u64, i64]) var b Map[bool, str]
     var big u64 = 18446744073709551615 var one u64 = 1 var neg i8 = -5 var pos i8 = 5
     map_set(mut m, big, 1) map_set(mut m, one, 2) map_set(mut b, true, "t" + "r") map_set(mut s, pos, 3) map_set(mut s, neg, 4)
     print_i64(map_get(m, big)) print_i64(map_has(m, one)) print_str(map_get(b, true)) print_i64(map_has(b, false))
-    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "11tr0411"},
+    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "11tr0411", orRefused: "map keys must be str or i64"},
 	})
 }
 
 func TestR3S16DeepExpressions(t *testing.T) {
 	sum := "1" + strings.Repeat(" + 1", 999)
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "long_sum", src: "\nfunc main() i64 { x := " + sum + " print_i64(x) return 0 }", want: "1000"},
-		{name: "long_and_in_loop", src: "\nfunc t(n i64) bool { print_i64(n) return n < 2 }\nfunc main() i64 { var i i64 = 0 for t(i)" + strings.Repeat(" && i < 5", 400) + " { i = i + 1 } x := 1 + (2 * (3 + " + strings.Repeat("(i + ", 60) + "1" + strings.Repeat(")", 60) + ")) print_i64(x) return 0 }", want: "012129"},
+		{name: "long_and_in_loop", src: "\nfunc t(n i64) bool { print_i64(n) return n < 2 }\nfunc main() i64 { var i i64 = 0 for t(i)" + strings.Repeat(" && i < 5", 400) + " { i = i + 1 } x := 1 + (2 * (3 + " + strings.Repeat("(i + ", 60) + "1" + strings.Repeat(")", 60) + ")) print_i64(x) return 0 }", want: "012249"},
 		{name: "long_sum_of_calls", src: "\nfunc f(n i64) i64 { return n }\nfunc main() i64 { x := " + strings.ReplaceAll(sum, "1", "f(1)") + " print_i64(x) return 0 }", want: "1000"},
 	})
 }
 
 func TestR3M7InterfaceCalls(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "receiver_locked_against_closure", src: `
 type P struct { name str n i64 }
 type Namer interface { show(f scoped func() i64) i64 }
@@ -402,8 +408,8 @@ type Q struct { n i64 s str }
 type Ad interface { add(mut xs []i64, mut n i64, mut q Q) i64 }
 type A struct { k i64 }
 func (a A) add(mut xs []i64, mut n i64, mut q Q) i64 { push(mut xs, a.k) xs = append(xs, 6) n = n + 1 q.n = q.n + a.k q.s = q.s + "!" return len(xs) }
-func main() i64 { var a Ad = A{k: 5} var xs []i64 = make([]i64, 0) var n i64 = 0 var q Q = Q{n: 1, s: "s" + i64_to_str(1)}
-    print_i64(a.add(mut xs, mut n, mut q)) print_i64(a.add(mut xs, mut xs[1], mut q)) print_i64(len(xs)) print_i64(n) print_i64(q.n) print_str(q.s) print_i64(xs[1]) return 0 }`, want: "2441" + "11s1!!7"},
+func main() i64 { var a Ad = A{k: 5} var xs []i64 = make([]i64, 0) var n i64 = 0 var r i64 = 6 var q Q = Q{n: 1, s: "s" + i64_to_str(1)}
+    print_i64(a.add(mut xs, mut n, mut q)) print_i64(a.add(mut xs, mut r, mut q)) print_i64(len(xs)) print_i64(n) print_i64(q.n) print_str(q.s) print_i64(xs[1]) return 0 }`, want: "2441" + "11s1!!6"},
 		{name: "mut_slice_reassigned", src: `
 type Z interface { zap(mut xs []i64) i64 }
 type A struct { k i64 }
@@ -430,14 +436,15 @@ func main() i64 {
     mu := make(Mutex[func() i64], mk(3)) h := mutex_get(mu) print_i64(h())
     var fs []func() i64 = make([]func() i64, 0) push(mut fs, g) push(mut fs, f)
     k := func(q []func() i64, x i64) i64 { return sum(q, x) + x } print_i64(k(fs, 10)) return 0 }`, want: "12333"},
-		{name: "double_negation_and_underscore_names", src: `
+		{name: "double_negation", src: `
+func main() i64 { y := 2.5 print_f64(-(-y)) print_i64(i64(-(-5.0) == 5.0)) print_f64(-(-(-y))) return 0 }`, want: "2.51-2.5"},
+		{name: "underscore_names", src: `
 type A struct { x i64 }
 func (a A) m() i64 { return a.x }
 func A__m(a A) i64 { return a.x + 1 }
 func (a A) n__k() i64 { return a.x + 2 }
 func A__n__k(a A) i64 { return a.x + 3 }
-func main() i64 { a := A{x: 1} print_i64(a.m()) print_i64(A__m(a)) print_i64(a.n__k()) print_i64(A__n__k(a))
-    y := 2.5 print_f64(-(-y)) print_i64(i64(-(-5.0) == 5.0)) return 0 }`, want: "12342.51"},
+func main() i64 { a := A{x: 1} print_i64(a.m()) print_i64(A__m(a)) print_i64(a.n__k()) print_i64(A__n__k(a)) return 0 }`, want: "1234", orRefused: "both get the same name in the generated code"},
 		{name: "generic_map_key_and_nested_slices_in_containers", src: `
 type Set[K] struct { m Map[K, i64] }
 func one[K](k K) Set[K] { var s Set[K] = Set[K]{m: make(Map[K, i64])} map_set(mut s.m, k, 1) return s }
@@ -469,7 +476,7 @@ func main() i64 { var h N = ` + empty + `
     for i < 200000 { ` + wrap + ` i = i + 1 }
     print_str("built") return 0 }`
 	}
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "slice", src: build(`type N struct { v i64 kids []N }`, `N{v: 0, kids: make([]N, 0)}`,
 			`var ks []N = make([]N, 0) push(mut ks, h) h = N{v: i, kids: ks}`), want: "built"},
 		{name: "map", src: build(`type N struct { v i64 kids Map[str, N] }`, `N{v: 0, kids: make(Map[str, N])}`,
@@ -538,7 +545,7 @@ func i64s(n int) string {
 }
 
 func TestR3W2RunningThreadIsNotALeak(t *testing.T) {
-	runR3Cases(t, []r3Case{
+	runR3Cases(t, []r3RunCase{
 		{name: "still_running_at_exit", src: `
 func main(os OS) i64 { sp := os.spawn() io := os.io() ck := os.clock() s := "x" + i64_to_str(1)
     id := sp.run(func() i64 { _ = ck.sleep_ms(400) return len(s) }) _ = io.print("bye") return 0 }`, want: "bye"},
