@@ -1537,18 +1537,18 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons, i
 	return strings.Join(parts, " && "), status, usedZ3
 }
 
+// pathFactsHold reports whether every fact is true at input pt. A fact about a value that is not an
+// input cannot be checked there, so it counts as false: pt may not reach this exit.
 func pathFactsHold(facts []cons, env map[string]lin, pt map[string]int64) bool {
 	for _, f := range facts {
 		bvars := map[string]bool{}
 		collectBaseVars(f.L, bvars)
-		allKnown := true
 		for v := range bvars {
 			if _, ok := env[v]; !ok {
-				allKnown = false
-				break
+				return false
 			}
 		}
-		if allKnown && !evalCons(f, pt) {
+		if !evalCons(f, pt) {
 			return false
 		}
 	}

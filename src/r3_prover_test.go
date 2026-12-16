@@ -1090,3 +1090,21 @@ func TestR3Z3LimitedByWork(t *testing.T) {
 		t.Errorf("a check ended by the clock must be reported: %v %+v", d, obs)
 	}
 }
+
+// A promise may not be called false because of an assumption about a value that is not an input.
+func TestR3UnknownValueDoesNotRefute(t *testing.T) {
+	st, d := proveSrcStatus(t, `package main
+pure func g(a i64, b i64) i64
+    requires a >= 0 && b >= 0
+    ensures result >= 0
+    ensures (a == 0 && b == 0) || result > 0
+{
+    if b == 0 { return a }
+    return g(b, a % b)
+}
+func main() i64 { return g(12, 18) }
+`)
+	if d != nil {
+		t.Fatalf("true promise refused (%s): %+v", st, d)
+	}
+}
