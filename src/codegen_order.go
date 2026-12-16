@@ -692,12 +692,16 @@ func hasIndex(e Expr) bool {
 }
 
 // pinCallArgs also finishes every read of shared memory before the call locks its Ref arguments.
-func (g *cgen) pinCallArgs(fn *FnDecl, args []CallArg) func() {
+// recv, when set, is a receiver evaluated before the arguments.
+func (g *cgen) pinCallArgs(recv Expr, fn *FnDecl, args []CallArg) func() {
 	if len(args) != len(fn.Params) {
 		return func() {}
 	}
 	var ops []operand
 	var tail cfx
+	if recv != nil {
+		ops = append(ops, operand{e: recv})
+	}
 	for i, a := range args {
 		p := fn.Params[i]
 		if p.Ghost {

@@ -716,12 +716,12 @@ type cgen struct {
 	cnames         map[string]int   // times each name was declared in the C function being emitted
 	paramVars      map[string]*cvar // parameters of the function being emitted
 	alwaysGhost    map[string]bool
-	refCaptured    map[string]bool  // variables a closure of this function holds by reference
-	localNames     map[string]bool  // every parameter and local of the function
-	pins           map[Expr]cval    // operands already evaluated in source order
-	fxMemo         map[Expr]cfx // per function
-	ioFns          map[string]bool  // functions that do I/O, locking or an unknown call
-	wrFns          map[string]bool  // functions that may change memory reached through a Ref
+	refCaptured    map[string]bool // variables a closure of this function holds by reference
+	localNames     map[string]bool // every parameter and local of the function
+	pins           map[Expr]cval   // operands already evaluated in source order
+	fxMemo         map[Expr]cfx    // per function
+	ioFns          map[string]bool // functions that do I/O, locking or an unknown call
+	wrFns          map[string]bool // functions that may change memory reached through a Ref
 	preSnapshotRCs []rcTemp
 	elisions       *ProofElisions
 }
@@ -1751,7 +1751,8 @@ func (g *cgen) implementsIface(structName string, id *InterfaceDecl) bool {
 			return false
 		}
 		for i, p := range m.Params {
-			if cType(g.paramValTy(mfn.Params[i+1])) != cType(g.valTy(p.Type)) {
+			mp := mfn.Params[i+1]
+			if g.cParamType(mp) != g.cParamType(p) || (mp.Mode == ModeMut) != (p.Mode == ModeMut) {
 				return false
 			}
 		}
@@ -1772,7 +1773,7 @@ func (g *cgen) emitIfaceVTable(out *bytes.Buffer, id *InterfaceDecl) {
 	for _, m := range id.Methods {
 		ps := []string{"void*"}
 		for _, p := range m.Params {
-			ps = append(ps, cType(g.valTy(p.Type)))
+			ps = append(ps, g.cParamType(p))
 		}
 		fmt.Fprintf(out, "    %s (*m_%s)(%s);\n", cType(g.valTy(m.RetType)), m.Name, strings.Join(ps, ", "))
 	}
@@ -1807,18 +1808,18 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		}
 		for i, p := range m.Params {
 			pn := fmt.Sprintf("_a%d", i)
-			ps = append(ps, cType(g.valTy(p.Type))+" "+pn)
+			ps = append(ps, g.cParamType(p)+" "+pn)
 			callArgs = append(callArgs, pn)
 		}
-		tname := fmt.Sprintf("aion_tramp_%s_%s_%s", id.Name, sd.Name, m.Name)
+		tname := fmt.Sprintf("aion_trampm_%s_%s_%s", id.Name, sd.Name, m.Name)
 		retCT := cType(g.valTy(m.RetType))
+		// The lock covers the whole call: the body may read the receiver after running the caller's code.
+		lock := "read"
 		if mfn.Params[0].Mode == ModeMut {
-			fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(\"nil Ref[T] dereference\"); aion_ref_borrow_mut(_p); %s _r = %s(%s); aion_ref_release_mut(_p); return _r; }\n",
-				retCT, tname, strings.Join(ps, ", "), retCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "))
-		} else {
-			fmt.Fprintf(out, "static %s %s(%s) { (void)aion_ref_rd(_p); return %s(%s); }\n",
-				retCT, tname, strings.Join(ps, ", "), cFuncName(mfn.Name), strings.Join(callArgs, ", "))
+			lock = "mut"
 		}
+		fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(\"nil Ref[T] dereference\"); aion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return _r; }\n",
+			retCT, tname, strings.Join(ps, ", "), lock, retCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock)
 		entries = append(entries, tname)
 	}
 	fmt.Fprintf(out, "static const AionVTable_%s aion_vt_%s_%s = { %s };\n", id.Name, id.Name, sd.Name, strings.Join(entries, ", "))
@@ -2109,18 +2110,21 @@ func isMutHandleParam(p Param, ty string) bool {
 	return true
 }
 
+func (g *cgen) cParamType(p Param) string {
+	pt := g.paramValTy(p)
+	if isMutHandleParam(p, pt) {
+		return cType(pt) + "*"
+	}
+	return cType(pt)
+}
+
 func (g *cgen) sig(fn *FnDecl, cname string) string {
 	var params []string
 	for _, p := range fn.Params {
 		if p.Ghost {
 			continue
 		}
-		pt := g.paramValTy(p)
-		ct := cType(pt)
-		if isMutHandleParam(p, pt) {
-			ct += "*"
-		}
-		params = append(params, ct+" "+cIdent(p.Name))
+		params = append(params, g.cParamType(p)+" "+cIdent(p.Name))
 	}
 	if len(params) == 0 {
 		params = append(params, "void")
@@ -2867,9 +2871,9 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 			return "", nil, false
 		}
 		retC = "AionRet_" + mangleIdent(fn.Name)
-		defer g.pinCallArgs(fn, args)()
+		defer g.pinCallArgs(nil, fn, args)()
 		if g.needsProtectedCall(fn, args) {
-			callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), args, retC, false)
+			callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), "", args, retC, false)
 		} else {
 			callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, args))
 		}
@@ -3126,6 +3130,11 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 func (g *cgen) coerce(c, t, want string) string {
 	if strings.HasPrefix(want, "iface:") && t != want {
 		iname := strings.TrimPrefix(want, "iface:")
+		base, sn, _ := strings.Cut(t, ":")
+		if id := g.ifaces[iname]; id != nil && (base == "struct" || base == "structptr" || base == "ref") && !g.implementsIface(sn, id) {
+			g.fail(Span{}, "type %s does not implement %s: a method is missing or its signature differs", sn, iname)
+			return "0"
+		}
 		switch {
 		case t == "nil":
 			return fmt.Sprintf("((AionIface_%s){0})", iname)
@@ -4362,54 +4371,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 						if iface, ok2 := g.ifaces[iname]; ok2 {
 							for _, im := range iface.Methods {
 								if im.Name == methName {
-									var body bytes.Buffer
-									body.WriteString("({ ")
-									ki := fmt.Sprintf("_ki_%d", g.tempSeq)
-									g.tempSeq++
-									recv := &IdentExpr{Name: recvName, Span: ex.Span}
-									defer g.pinArgs(recv, ex.Args)()
-									rref, _ := g.expr(recv)
-									fmt.Fprintf(&body, "%s %s = %s; if (%s.vt == NULL) aion_fail(\"nil interface method call\"); %s; ", cType(ty), ki, rref, ki, g.rcInc(ki, ty))
-									margs := []string{ki + ".self"}
-									var kept []rcTemp
-									for ai, a := range ex.Args {
-										ac, at := g.expr(a.Expr)
-										want := g.valTy(im.Params[ai].Type)
-										coerced := g.coerce(ac, at, want)
-										if g.isManagedRC(want) {
-											ka := fmt.Sprintf("_ka_%d", g.tempSeq)
-											g.tempSeq++
-											fmt.Fprintf(&body, "%s %s = %s; %s; ", cType(want), ka, coerced, g.rcInc(ka, want))
-											kept = append(kept, rcTemp{name: ka, ty: want})
-											margs = append(margs, ka)
-										} else {
-											margs = append(margs, coerced)
-										}
-									}
-									retTy := g.valTy(im.RetType)
-									callStr := fmt.Sprintf("%s.vt->m_%s(%s)", ki, methName, strings.Join(margs, ", "))
-									resVar := ""
-									if retTy != "void" && retTy != "" {
-										resVar = fmt.Sprintf("_rr_%d", g.tempSeq)
-										g.tempSeq++
-										fmt.Fprintf(&body, "%s %s = %s; ", cType(retTy), resVar, callStr)
-									} else {
-										fmt.Fprintf(&body, "%s; ", callStr)
-									}
-									for i := len(kept) - 1; i >= 0; i-- {
-										fmt.Fprintf(&body, "%s; ", g.rcDec(kept[i].name, kept[i].ty))
-									}
-									fmt.Fprintf(&body, "%s; ", g.rcDec(ki, ty))
-									if resVar == "" {
-										body.WriteString("0LL; })")
-										return body.String(), "i64"
-									}
-									fmt.Fprintf(&body, "%s; })", resVar)
-									exprStr := body.String()
-									if g.isManagedRC(retTy) {
-										return g.hoistTemp(exprStr, retTy), retTy
-									}
-									return exprStr, retTy
+									return g.callIface(recvName, ty, im, ex)
 								}
 							}
 						}
@@ -4433,6 +4395,34 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	}
 	g.fail(ex.Span, "unknown function %q", ex.Callee)
 	return "0", "i64"
+}
+
+// callIface calls im on the interface variable recvName. The receiver is kept alive for the
+// whole call; arguments follow the same rules as for a direct call.
+func (g *cgen) callIface(recvName, ty string, im IfaceMethod, ex *CallExpr) (string, string) {
+	fn := &FnDecl{Name: strings.TrimPrefix(ty, "iface:") + "." + im.Name, Params: im.Params, RetType: im.RetType}
+	if len(ex.Args) != len(im.Params) {
+		g.fail(ex.Span, "%s expects %d arguments, got %d", fn.Name, len(im.Params), len(ex.Args))
+		return "0", "i64"
+	}
+	recv := &IdentExpr{Name: recvName, Span: ex.Span}
+	defer g.pinCallArgs(recv, fn, ex.Args)()
+	rc, _ := g.expr(recv)
+	g.tempSeq++
+	ki := fmt.Sprintf("_ki_%d", g.tempSeq)
+	retTy := g.valTy(im.RetType)
+	call := g.emitProtectedCallExpr(fn, fmt.Sprintf("%s.vt->m_%s", ki, im.Name), ki+".self", ex.Args, cType(retTy), retTy == "void" || retTy == "")
+	g.tempSeq++
+	rv := fmt.Sprintf("_rr_%d", g.tempSeq)
+	if retTy == "void" || retTy == "" {
+		retTy = "i64"
+	}
+	c := fmt.Sprintf("({ %s %s = %s; if (%s.vt == NULL) aion_fail(\"nil interface method call\"); %s; %s %s = %s; %s; %s; })",
+		cType(ty), ki, rc, ki, g.rcInc(ki, ty), cType(retTy), rv, call, g.rcDec(ki, ty), rv)
+	if g.isManagedRC(retTy) {
+		return g.hoistTemp(c, retTy), retTy
+	}
+	return c, retTy
 }
 
 // callFnValue calls the local function value ex.Callee, holding a reference to it for the whole call.
@@ -4496,9 +4486,9 @@ func (g *cgen) callUser(fn *FnDecl, ex *CallExpr) (string, string) {
 		name = fn.Name
 	}
 	retTy := g.valTy(fn.RetType)
-	defer g.pinCallArgs(fn, ex.Args)()
+	defer g.pinCallArgs(nil, fn, ex.Args)()
 	if fn.ExternABI == "" && len(ex.Args) == len(fn.Params) && g.needsProtectedCall(fn, ex.Args) {
-		exprStr := g.emitProtectedCallExpr(fn, name, ex.Args, cType(retTy), retTy == "void" || retTy == "")
+		exprStr := g.emitProtectedCallExpr(fn, name, "", ex.Args, cType(retTy), retTy == "void" || retTy == "")
 		if retTy == "void" || retTy == "" {
 			return exprStr, "i64"
 		}
@@ -4549,7 +4539,8 @@ func (g *cgen) needsProtectedCall(fn *FnDecl, args []CallArg) bool {
 // the call, enforces runtime Ref[T] exclusivity and pairwise mut-pointer non-aliasing,
 // and releases retained arguments immediately on return. Uses a self-contained statement
 // expression so short-circuit `&&`/`||` and loop conditions are preserved.
-func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, retCType string, isVoid bool) string {
+// self, when set, is an extra leading C argument (the receiver of an interface method).
+func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallArg, retCType string, isVoid bool) string {
 	type refArgInfo struct {
 		tmpVar     string
 		isMut      bool
@@ -4561,6 +4552,9 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name string, args []CallArg, re
 	var body bytes.Buffer
 	body.WriteString("({ ")
 	var cargs []string
+	if self != "" {
+		cargs = append(cargs, self)
+	}
 	var refs []refArgInfo
 	var mutPtrs []string
 	var kept []rcTemp
