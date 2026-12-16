@@ -41,7 +41,7 @@ func sprint_kv(k str, v str) str {
 }
 
 func sprintf(tmpl str, args []str) str {
-    var out str = ""
+    var out []u8 = make([]u8, 0)
     n := len(tmpl)
     nargs := len(args)
     var i i64 = 0
@@ -50,7 +50,7 @@ func sprintf(tmpl str, args []str) str {
         if str_byte(tmpl, i) == 37 && i + 1 < n {
             spec := str_byte(tmpl, i + 1)
             if spec == 37 {
-                out = out + "%"
+                append_text(mut out, "%")
                 i = i + 2
                 continue
             }
@@ -60,9 +60,9 @@ func sprintf(tmpl str, args []str) str {
                     if nargs >= 0 {
                         if arg_slot_in_bounds(ai, nargs) == 1 {
                             if spec == 113 {
-                                out = out + "\"" + args[ai] + "\""
+                                append_text(mut out, "\"" + args[ai] + "\"")
                             } else {
-                                out = out + args[ai]
+                                append_text(mut out, args[ai])
                             }
                             ai = next_arg_index(ai)
                             emitted = 1
@@ -70,16 +70,16 @@ func sprintf(tmpl str, args []str) str {
                     }
                 }
                 if emitted == 0 {
-                    out = out + "%!(MISSING)"
+                    append_text(mut out, "%!(MISSING)")
                 }
                 i = i + 2
                 continue
             }
         }
-        out = out + str_slice(tmpl, i, i + 1)
+        push(mut out, u8(str_byte(tmpl, i)))
         i++
     }
-    return out
+    return bytes_to_str(out)
 }
 
 func sprintf1(tmpl str, a0 str) str {
@@ -163,32 +163,26 @@ func sprint_hex(v i64, upper bool) str {
     return bytes_to_str(out)
 }
 
-func pad_left(s str, width i64, pad_ch str) str {
-    if len(s) >= width || len(pad_ch) == 0 {
-        return s
+// pad_fill returns enough copies of pad_ch to bring s to `width` bytes.
+func pad_fill(s str, width i64, pad_ch str) str {
+    var out []u8 = make([]u8, 0)
+    if len(pad_ch) == 0 {
+        return ""
     }
-    var out str = ""
-    var need i64 = width - len(s)
-    var i i64 = 0
-    for i < need {
-        out = out + pad_ch
+    var i i64 = len(s)
+    for i < width {
+        append_text(mut out, pad_ch)
         i++
     }
-    return out + s
+    return bytes_to_str(out)
+}
+
+func pad_left(s str, width i64, pad_ch str) str {
+    return pad_fill(s, width, pad_ch) + s
 }
 
 func pad_right(s str, width i64, pad_ch str) str {
-    if len(s) >= width || len(pad_ch) == 0 {
-        return s
-    }
-    var out str = s
-    var need i64 = width - len(s)
-    var i i64 = 0
-    for i < need {
-        out = out + pad_ch
-        i++
-    }
-    return out
+    return s + pad_fill(s, width, pad_ch)
 }
 
 func format_arg_spec(arg FmtArg, spec i64) str {
@@ -219,7 +213,7 @@ func format_arg_spec(arg FmtArg, spec i64) str {
 
 // format formats `tmpl` with typed `FmtArg` values supporting `%d`, `%s`, `%q`, `%x`, `%X`, `%t`, `%v`, `%%`.
 func format(tmpl str, args []FmtArg) str {
-    var out str = ""
+    var out []u8 = make([]u8, 0)
     n := len(tmpl)
     nargs := len(args)
     var i i64 = 0
@@ -228,7 +222,7 @@ func format(tmpl str, args []FmtArg) str {
         if str_byte(tmpl, i) == 37 && i + 1 < n {
             spec := str_byte(tmpl, i + 1)
             if spec == 37 {
-                out = out + "%"
+                append_text(mut out, "%")
                 i = i + 2
                 continue
             }
@@ -237,21 +231,21 @@ func format(tmpl str, args []FmtArg) str {
                 if ai >= 0 {
                     if nargs >= 0 {
                         if arg_slot_in_bounds(ai, nargs) == 1 {
-                            out = out + format_arg_spec(args[ai], spec)
+                            append_text(mut out, format_arg_spec(args[ai], spec))
                             ai = next_arg_index(ai)
                             emitted = 1
                         }
                     }
                 }
                 if emitted == 0 {
-                    out = out + "%!(MISSING)"
+                    append_text(mut out, "%!(MISSING)")
                 }
                 i = i + 2
                 continue
             }
         }
-        out = out + str_slice(tmpl, i, i + 1)
+        push(mut out, u8(str_byte(tmpl, i)))
         i = i + 1
     }
-    return out
+    return bytes_to_str(out)
 }
