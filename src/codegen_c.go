@@ -3237,6 +3237,41 @@ func (g *cgen) expr(e Expr) (string, string) {
 	if v, ok := g.pins[e]; ok {
 		return v.c, v.ty
 	}
+	c, t := g.exprText(e)
+	if len(c) > 2*maxCNesting && isScalarTy(t) && cNesting(c) > maxCNesting {
+		v := g.stable(c, t)
+		return v.c, v.ty
+	}
+	return c, t
+}
+
+// maxCNesting is the bracket depth at which a number moves into a temporary; clang rejects
+// more than 256 levels, and the surrounding statement adds some of its own.
+const maxCNesting = 64
+
+func cNesting(c string) int {
+	depth, most := 0, 0
+	for i := 0; i < len(c); i++ {
+		switch c[i] {
+		case '(', '{', '[':
+			depth++
+			most = max(most, depth)
+		case ')', '}', ']':
+			depth--
+		}
+	}
+	return most
+}
+
+func isScalarTy(t string) bool {
+	switch t {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool":
+		return true
+	}
+	return false
+}
+
+func (g *cgen) exprText(e Expr) (string, string) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
 		if ex.Unsigned {
