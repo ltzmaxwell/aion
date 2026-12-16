@@ -116,11 +116,15 @@ type ViperMutateInfo struct {
 	Outcomes  []ViperMutantOutcome `json:"outcomes,omitempty"`
 }
 
-// ViperLeanInfo records verified Lean 4 premise manifest metadata (`--lean-manifest`).
+// ViperLeanInfo records the Lean 4 premise manifest (`--lean-manifest`).
 type ViperLeanInfo struct {
 	ManifestPath string   `json:"manifest_path"`
 	PremiseCount int      `json:"premise_count"`
 	Premises     []string `json:"premises,omitempty"`
+	// CheckedByLean is false for a manifest from another tool: aionc has no record that Lean checked it.
+	CheckedByLean bool `json:"checked_by_lean"`
+
+	manifest *leanManifest // set when `--export-lean` wrote the file
 }
 
 // ViperInfo records exact native Tier-2 Viper verification metadata inside Aion `.cert.json`.
@@ -523,22 +527,44 @@ func buildViperVacuityProbe(vprSrc string) (probeSrc string, probeToFn map[strin
 	return full, probeToFn, probeAssertLine
 }
 
-// loadLeanPremiseManifest parses and validates a `--lean-manifest` JSON file (gnoprove-compatible schema).
+// leanPremisesFor reads a `--lean-manifest` file for f. One written by `--export-lean` must show that
+// Lean checked every premise of f; one from another tool is recorded as not checked.
+func leanPremisesFor(path string, f *File) (*ViperLeanInfo, error) {
+	info, err := loadLeanPremiseManifest(path)
+	if err != nil || info.manifest == nil {
+		return info, err
+	}
+	if err := info.manifest.checkedByLean(f); err != nil {
+		return nil, fmt.Errorf("Lean manifest %s: %w", path, err)
+	}
+	info.CheckedByLean = true
+	return info, nil
+}
+
+// loadLeanPremiseManifest only reads the file; leanPremisesFor decides whether it counts.
 func loadLeanPremiseManifest(path string) (*ViperLeanInfo, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var doc struct {
-		Premises []struct {
-			Name        string `json:"name"`
-			LeanTheorem string `json:"lean_theorem"`
-			SHA256      string `json:"sha256"`
-		} `json:"premises"`
-		Axioms []string `json:"axioms"`
+	var doc leanManifest
+	var keys struct {
+		Premises []map[string]any `json:"premises"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("invalid Lean manifest JSON: %w", err)
+	var top map[string]any
+	for _, v := range []any{&doc, &keys, &top} {
+		if err := json.Unmarshal(raw, v); err != nil {
+			return nil, fmt.Errorf("invalid Lean manifest JSON: %w", err)
+		}
+	}
+	ours := false
+	for _, k := range []string{"source", "lean_file", "lean_sha256", "proved_count", "unchecked_count", "sorry_count", "skipped_count"} {
+		_, has := top[k]
+		ours = ours || has
+	}
+	for _, p := range keys.Premises {
+		_, has := p["proof_status"]
+		ours = ours || has
 	}
 	var names []string
 	for _, p := range doc.Premises {
@@ -556,11 +582,11 @@ func loadLeanPremiseManifest(path string) (*ViperLeanInfo, error) {
 		}
 	}
 	sort.Strings(names)
-	return &ViperLeanInfo{
-		ManifestPath: path,
-		PremiseCount: len(names),
-		Premises:     names,
-	}, nil
+	info := &ViperLeanInfo{ManifestPath: path, PremiseCount: len(names), Premises: names}
+	if ours {
+		info.manifest = &doc
+	}
+	return info, nil
 }
 
 // execViperBackendReal runs Silicon or Carbon on `vprPath` using:
@@ -919,7 +945,7 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 
 	var leanInfo *ViperLeanInfo
 	if cfg.LeanManifest != "" {
-		li, err := loadLeanPremiseManifest(cfg.LeanManifest)
+		li, err := leanPremisesFor(cfg.LeanManifest, f)
 		if err != nil {
 			return nil, nil, nil, &Diagnostic{
 				ErrorCode: "E311_VIPER_LEAN_MANIFEST",
