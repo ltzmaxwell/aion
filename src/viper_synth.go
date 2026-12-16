@@ -1121,12 +1121,14 @@ func loadProveAssistFile(filename, src string, sandboxOnly bool) (*File, error) 
 		}
 	}
 	if len(pf.Imports) == 0 {
+		uniqueLocalNames(pf)
 		if rd := resolveConsts(pf); rd != nil {
 			return nil, fmt.Errorf("%s: %s", rd.ErrorCode, rd.Message)
 		}
 		if md := monomorphizeFile(pf); md != nil {
 			return nil, fmt.Errorf("%s: %s", md.ErrorCode, md.Message)
 		}
+		orderEffects(pf)
 		if cd := checkFileEx(pf, sandboxOnly || strictCapsFlag || hasOSMain(pf)); cd != nil {
 			return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
 		}

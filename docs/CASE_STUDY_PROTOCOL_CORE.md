@@ -27,7 +27,7 @@ Case Study 3 pushes Aion Prove onto **three real-world protocol cores** where me
    - Mirrors Tendermint2 IAVL / `gno.land/p/nt/avl` on immutable persistent `Ref[AvlNode]` trees with **0-byte erased `@pure ghost func` specs and inductive lemmas** proving ALL FOUR invariants across **all 4 AVL rotations (LL, LR, RR, RL)** and recursive insertion (`avl_set`):
      - **True AVL Balance:** `|avl_height(left) - avl_height(right)| <= 1` and exact stored `n.height == avl_height(n)` / `n.size == avl_size(n)` at every node.
      - **True Strict BST Ordering:** `avl_bst(n)` under total lexicographic string order (`str_cmp`), proved via inductive transitivity lemmas (`lemma_all_lt_trans`, `lemma_all_gt_trans`).
-     - **True Cryptographic Merkle Root Integrity:** `avl_merkle_ok(n)` ensuring every node's `hash == sha256_hex("avl|" + k + "|" + v + "|" + avl_hash(left) + "|" + avl_hash(right))`.
+     - **True Cryptographic Merkle Root Integrity:** `avl_merkle_ok(n)` ensuring every node's `hash == sha256_hex("avl|" + sha256_hex(k) + "|" + sha256_hex(v) + "|" + avl_hash(left) + "|" + avl_hash(right))`.
      - **Exact Dictionary Semantics & Termination:** `avl_set` guarantees `avl_has_key(res, k) && avl_val_of(res, k) == v`, `avl_get` proves `result.found == avl_has_key(n, k)` and `result.val == avl_val_of(n, k)`, and every recursive operation proves termination (`decreases avl_height(n)`).
 
 ---

@@ -35,3 +35,10 @@ func test_persistent_merkle_avl() {
     assert(!avl_verify_proof(v2_hash, "val:bob", "999", proof))
     assert(!avl_verify_proof(v1_hash, "val:bob", "250", proof))
 }
+
+func test_field_boundaries_cannot_move() {
+    root := avl_set(nil, "a|b", "c")
+    proof := avl_prove(root, "a|b")
+    assert(avl_verify_proof(tree_hash(root), "a|b", "c", proof))
+    assert(!avl_verify_proof(tree_hash(root), "a", "b|c", proof))
+}

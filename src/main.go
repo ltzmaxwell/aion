@@ -773,7 +773,7 @@ func main() {
 					fmt.Printf("verified Lean 4 proofs (0 sorry, proved=%d, skipped=%d) -> %s (manifest: %s)\n",
 						leanSum.ProvedCount, leanSum.SkippedCount, exportLeanPath, leanSum.ManifestPath)
 				} else {
-					fmt.Printf("exported Lean 4 proofs (proved=%d, sorry=%d, skipped=%d) to %s (manifest: %s)\n",
+					fmt.Printf("exported Lean 4 proofs (unchecked=%d, sorry=%d, skipped=%d) to %s (manifest: %s); add --verify-lean to check them\n",
 						leanSum.ProvedCount, leanSum.SorryCount, leanSum.SkippedCount, exportLeanPath, leanSum.ManifestPath)
 				}
 			}
@@ -823,6 +823,9 @@ func main() {
 					if pi.Viper.Mutation != nil {
 						m := pi.Viper.Mutation
 						mutExtra = fmt.Sprintf(" mutate=%d/%d(%.1f%%)", m.Killed, m.Evaluated, m.KillRate)
+						if m.TimedOut+m.Invalid > 0 {
+							mutExtra += fmt.Sprintf(" timed_out=%d invalid=%d", m.TimedOut, m.Invalid)
+						}
 					}
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d viper=%d unknown=%d viper_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsViper, pi.ObligationsUnknown,
