@@ -4246,6 +4246,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 	case *CallExpr:
 		wholeCall := c.wholeCall == ex
 		c.wholeCall = nil
+		var ifaceCall *IfaceMethod // set for a call through an interface value
+		var ifaceRecv string
 		// Resolve Go/Gno-style struct method calls: `a.deposit(150)` -> `Vault.deposit(mut a, 150)`.
 		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
 			if _, isFn := c.funcs[ex.Callee]; !isFn {
@@ -4344,66 +4346,53 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									Message:   fmt.Sprintf("method %s.%s expects %d arguments, got %d", iface.Name, methName, len(im.Params), len(ex.Args)),
 								}
 							}
-							for ai, a := range ex.Args {
-								aty, err := c.checkExpr(a.Expr)
-								if err != nil {
-									return TypeRef{}, err
-								}
-								if (aty.Scoped || (aty.Name == "Func" && aty.NonSend)) && !im.Params[ai].Type.Scoped {
-									if err := c.checkNotScopedEscape(aty, a.Span, fmt.Sprintf("interface call %s.%s", iface.Name, methName)); err != nil {
-										return TypeRef{}, err
+							ifaceCall, ifaceRecv = im, recvName
+						} else {
+							targetName := vi.ty.Name + "." + methName
+							if vi.ty.Name == "Ref" {
+								targetName = "Ref_" + vi.ty.DType + "." + methName
+							}
+							mfn, ok2 := c.funcs[targetName]
+							if !ok2 && vi.ty.Name == "Ref" {
+								targetName = vi.ty.DType + "." + methName
+								mfn, ok2 = c.funcs[targetName]
+							}
+							if !ok2 {
+								// Also search package-qualified imported methods `<pkg>.<Type>.<method>`.
+								suffix := "." + targetName
+								for fnName, cand := range c.funcs {
+									if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
+										mfn = cand
+										targetName = fnName
+										ok2 = true
+										break
 									}
 								}
-								if err := c.checkStore(a.Expr, aty, im.Params[ai].Type, a.Span, fmt.Sprintf("argument %d of %s.%s", ai+1, iface.Name, methName)); err != nil {
-									return TypeRef{}, err
+							}
+							if !ok2 {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode: "E200_TYPE_ERROR",
+									File:      c.file,
+									Span:      ex.Span,
+									Message:   fmt.Sprintf("type %q has no method %q", vi.ty.Name, methName),
 								}
 							}
-							return im.RetType, nil
-						}
-						targetName := vi.ty.Name + "." + methName
-						if vi.ty.Name == "Ref" {
-							targetName = "Ref_" + vi.ty.DType + "." + methName
-						}
-						mfn, ok2 := c.funcs[targetName]
-						if !ok2 && vi.ty.Name == "Ref" {
-							targetName = vi.ty.DType + "." + methName
-							mfn, ok2 = c.funcs[targetName]
-						}
-						if !ok2 {
-							// Also search package-qualified imported methods `<pkg>.<Type>.<method>`.
-							suffix := "." + targetName
-							for fnName, cand := range c.funcs {
-								if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
-									mfn = cand
-									targetName = fnName
-									ok2 = true
-									break
+							if mfn.Params[0].Mode == ModeMut && !vi.mutable {
+								return TypeRef{}, &Diagnostic{
+									ErrorCode:     "E103_IMMUTABLE_MUT",
+									File:          c.file,
+									Span:          ex.Span,
+									Message:       fmt.Sprintf("cannot call mut method %q on immutable binding %q", methName, recvName),
+									SuggestedEdit: fmt.Sprintf("declare %q with `var` or pass `mut %s`", recvName, recvName),
 								}
 							}
+							ex.Callee = targetName
+							ex.Args = append([]CallArg{{
+								Mode: mfn.Params[0].Mode,
+								Expr: &IdentExpr{Name: recvName, Span: ex.Span},
+								Span: ex.Span,
+							}}, ex.Args...)
 						}
-						if !ok2 {
-							return TypeRef{}, &Diagnostic{
-								ErrorCode: "E200_TYPE_ERROR",
-								File:      c.file,
-								Span:      ex.Span,
-								Message:   fmt.Sprintf("type %q has no method %q", vi.ty.Name, methName),
-							}
-						}
-						if mfn.Params[0].Mode == ModeMut && !vi.mutable {
-							return TypeRef{}, &Diagnostic{
-								ErrorCode:     "E103_IMMUTABLE_MUT",
-								File:          c.file,
-								Span:          ex.Span,
-								Message:       fmt.Sprintf("cannot call mut method %q on immutable binding %q", methName, recvName),
-								SuggestedEdit: fmt.Sprintf("declare %q with `var` or pass `mut %s`", recvName, recvName),
-							}
-						}
-						ex.Callee = targetName
-						ex.Args = append([]CallArg{{
-							Mode: mfn.Params[0].Mode,
-							Expr: &IdentExpr{Name: recvName, Span: ex.Span},
-							Span: ex.Span,
-						}}, ex.Args...)
 					}
 				}
 			}
@@ -4423,13 +4412,20 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		args := ex.Args
 		calleeFn := c.funcs[ex.Callee]
+		var params []Param
+		if ifaceCall != nil {
+			params = ifaceCall.Params
+			anyBorrowed = append(anyBorrowed, borrowedPlace{root: ifaceRecv, span: ex.Span})
+		} else if calleeFn != nil {
+			params = calleeFn.Params
+		}
 
 		for i, arg := range args {
 			effMode := arg.Mode
-			if calleeFn != nil && i < len(calleeFn.Params) {
-				if calleeFn.Params[i].Mode == ModeMut {
+			if i < len(params) {
+				if params[i].Mode == ModeMut {
 					effMode = ModeMut
-				} else if calleeFn.Params[i].Mode == ModeSink {
+				} else if params[i].Mode == ModeSink {
 					effMode = ModeSink
 				}
 			}
@@ -4521,6 +4517,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
+			if i < len(params) && params[i].Mode == ModeMut {
+				if err := c.checkMutArg(arg, ty, params[i], i == 0 && calleeFn != nil && calleeFn.Recv != nil); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			argTypes = append(argTypes, ty)
 			argCapsCap = append(argCapsCap, c.lastCapturesCap)
 
@@ -4533,6 +4534,21 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 				}
 			}
+		}
+
+		if ifaceCall != nil {
+			for ai, a := range args {
+				aty, where := argTypes[ai], fmt.Sprintf("argument %d of %s", ai+1, ex.Callee)
+				if (aty.Scoped || (aty.Name == "Func" && aty.NonSend)) && !params[ai].Type.Scoped {
+					if err := c.checkNotScopedEscape(aty, a.Span, "interface call "+ex.Callee); err != nil {
+						return TypeRef{}, err
+					}
+				}
+				if err := c.checkStore(a.Expr, aty, params[ai].Type, a.Span, where); err != nil {
+					return TypeRef{}, err
+				}
+			}
+			return ifaceCall.RetType, nil
 		}
 
 		if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
@@ -5064,6 +5080,34 @@ func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Dia
 	}
 	return nil, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
 		Message: fmt.Sprintf("cannot index %q of type %s", name, vi.ty.Name)}
+}
+
+// checkMutArg requires a place of exactly the parameter's type: the callee writes through
+// its address, and a write into a converted copy would be lost.
+func (c *Checker) checkMutArg(arg CallArg, got TypeRef, p Param, isRecv bool) *Diagnostic {
+	if c.lenient {
+		return nil
+	}
+	_, _, isPlace := checkerPlacePath(arg.Expr)
+	if ix, ok := arg.Expr.(*IndexExpr); ok {
+		base := c.exprTypes[ix.BaseExpr]
+		if vi := c.vars[ix.Base]; ix.BaseExpr == nil && vi != nil {
+			base = vi.ty
+		}
+		isPlace = isPlace && base.Name != "str" // the bytes of a str cannot be written
+	}
+	if !isPlace {
+		return &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: arg.Span,
+			Message:       fmt.Sprintf("`mut` parameter %q needs a variable, field or element, not a temporary value", p.Name),
+			SuggestedEdit: "store the value in a `var` first and pass that"}
+	}
+	if typeRefExactEqual(got, p.Type) || got.Name == "Func" && p.Type.Name == "Func" && funcSigMatches(got, p.Type) ||
+		isRecv && got.Name == "Ref" && got.DType == p.Type.Name {
+		return nil
+	}
+	d := c.typeErr(arg.Span, "`mut` parameter %q is %s, so the argument must be too, not %s", p.Name, formatTypeRefShort(p.Type), formatTypeRefShort(got))
+	d.SuggestedEdit = fmt.Sprintf("copy the value into a `var` of type %s, pass that, then copy it back", formatTypeRefShort(p.Type))
+	return d
 }
 
 // mutBoundary: a `mut` param of another package's fn needs an explicit

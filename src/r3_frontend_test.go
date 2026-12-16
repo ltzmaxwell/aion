@@ -372,3 +372,30 @@ func TestR3MissingReturn(t *testing.T) {
 		{"void", "func f(x i64) { if x > 0 { return } }", ""},
 	})
 }
+
+func TestR3MutArguments(t *testing.T) {
+	set := "func set(mut x i64) ensures x == 1 { x = 1 }\n"
+	i := "type I interface { v() i64 }\ntype C struct { n i64 }\nfunc (c C) v() i64 { return c.n }\nfunc swap(mut x I) { x = C{n: 5} }\n"
+	m := "type M interface { fill(mut x i64, y i64) i64 }\ntype D struct { n i64 }\nfunc (d D) fill(mut x i64, y i64) i64 { x = d.n + y\nreturn x }\n"
+	r3Run(t, []r3Case{
+		{"narrow_var", set + r3Body("var y i32 = 50\nset(mut y)"), "E200"},
+		{"unsigned_var", set + r3Body("var y u64 = 50\nset(mut y)"), "E200"},
+		{"narrow_field", set + "type N struct { v i32 }\n" + r3Body("var r = N{v: 50}\nset(mut r.v)"), "E200"},
+		{"narrow_element", set + r3Body("var r = make([]u8, 3)\nset(mut r[1])"), "E200"},
+		{"float_width", "func z(mut x f64) { x = 0.5 }\n" + r3Body("var y f32 = 1.5\nz(mut y)"), "E200"},
+		{"struct_as_interface", i + r3Body("var c = C{n: 1}\nswap(mut c)"), "E200"},
+		{"literal", set + r3Body("set(mut 3)"), "E103"},
+		{"constant", set + "const K = 3\n" + r3Body("set(mut K)"), "E103"},
+		{"sum", set + r3Body("var y = 1\nset(mut y + 1)"), "E103"},
+		{"call_result", set + "func g() i64 { return 1 }\n" + r3Body("set(mut g())"), "E103"},
+		{"unmarked_temporary", set + r3Body("set(3)"), "E103"},
+		{"string_byte", set + r3Body("var s = \"abc\"\nset(mut s[0])"), "E103"},
+		{"through_interface_narrow", m + r3Body("var d M = D{n: 1}\nvar y i32 = 5\nprint_i64(d.fill(mut y, 2))"), "E200"},
+		{"through_interface_immutable", m + r3Body("var d M = D{n: 1}\ny := 5\nprint_i64(d.fill(mut y, 2))"), "E103"},
+		{"through_interface_overlap", m + r3Body("var d M = D{n: 1}\nvar y = 5\nprint_i64(d.fill(mut y, y))"), "E102"},
+		{"exact", set + "type N struct { v i64; w []i64 }\n" + r3Body("var r = N{v: 50, w: make([]i64, 2)}\nvar y = 1\nset(mut y)\nset(mut r.v)\nset(mut r.w[1])\nset(y)"), ""},
+		{"exact_interface", i + r3Body("var c I = C{n: 1}\nswap(mut c)\nprint_i64(c.v())"), ""},
+		{"through_interface", m + r3Body("var d M = D{n: 1}\nvar y = 5\nprint_i64(d.fill(mut y, 2))"), ""},
+		{"method_on_ref", "type N struct { v i64 }\nfunc (mut n N) up() { n.v = n.v + 1 }\n" + r3Body("var r = new(N{v: 1})\nr.up()\nprint_i64(r.v)"), ""},
+	})
+}
