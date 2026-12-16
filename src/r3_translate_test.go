@@ -1332,3 +1332,23 @@ func TestR3ViperCrashIsRetriedAndReported(t *testing.T) {
 		t.Fatalf("repeated crash: %+v", d)
 	}
 }
+
+// A function outside the Lean subset is listed as skipped whether or not Lean then checks the file.
+func TestR3LeanExportSkipsTheSameWithoutLean(t *testing.T) {
+	const src = `package main
+type S struct { v i64 }
+func sum(xs []i64) i64
+    ensures forall i, v in xs: v == xs[i]
+{ return 0 }
+func set(mut s S, x i64) ensures s.v == old(s.v) + x * x { s.v = s.v + x * x }
+func big(xs []i64, n i64) i64 ensures result == sum(xs) * n { return sum(xs) * n }
+func one(x i64) i64 ensures result == x { return x }
+`
+	for _, onlyProved := range []bool{true, false} {
+		out := filepath.Join(t.TempDir(), "o.lean")
+		sum, err := exportLeanFileWithOptions(r3File(t, src), out, onlyProved)
+		if err != nil || sum == nil || sum.ProvedCount != 1 || sum.SkippedCount == 0 {
+			t.Errorf("onlyProved=%v: %+v, %v", onlyProved, sum, err)
+		}
+	}
+}
