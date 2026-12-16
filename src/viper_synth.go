@@ -784,20 +784,29 @@ func suggestVerifiedEnsuresForFn(f *File, fn *FnDecl, opts ProveAssistOptions) (
 	}
 
 	// Helper: check if mutant `m` is killed under current `fn.Contracts`.
-	isKilled := func(m viperMutationSite) bool {
+	mutantStatus := func(m viperMutationSite) string {
 		m.apply()
 		defer m.revert()
 		mutCfg := baseCfg
 		mutCfg.Vacuity = false
 		_, mInfo, _, mDiag := runViperVerify(f, mutCfg)
-		return mDiag != nil || mInfo == nil || mInfo.Verdict != "verified"
+		return viperMutantStatus(mInfo, mDiag)
 	}
+	isKilled := func(m viperMutationSite) bool { return mutantStatus(m) == "killed" }
 
 	var survivors []viperMutationSite
+	usable := sites[:0:0]
 	for _, s := range sites {
-		if !isKilled(s) {
+		switch mutantStatus(s) {
+		case "survived":
 			survivors = append(survivors, s)
+			usable = append(usable, s)
+		case "killed":
+			usable = append(usable, s)
 		}
+	}
+	if sites = usable; len(sites) == 0 {
+		return nil, 100, 100
 	}
 	baseKilled := len(sites) - len(survivors)
 	baseRate := 100.0 * float64(baseKilled) / float64(len(sites))
