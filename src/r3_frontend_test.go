@@ -291,6 +291,20 @@ func TestR3NamesTheBuildCannotUse(t *testing.T) {
 	})
 }
 
+func TestR3NameClashMessage(t *testing.T) {
+	const typ, method, fn = "package main\ntype A struct { x i64 }\n", "func (a A) m() i64 { return 1 }\n", "func A__m(a A) i64 { return 2 }\n"
+	for src, want := range map[string]string{
+		typ + method + fn: `function "A__m" clashes with method "A.m" (line 3), because both get the same name in the generated code; rename one`,
+		typ + fn + method: `method "A.m" clashes with function "A__m" (line 3), because both get the same name in the generated code; rename one`,
+		typ + "type A__b struct { x i64 }\nfunc (a A) b__c() i64 { return 1 }\nfunc (a A__b) c() i64 { return 1 }\n": `method "A__b.c" clashes with method "A.b__c" (line 4), because both get the same name in the generated code; rename one`,
+		typ + method + method: `duplicate function "A.m" (first declared at line 3)`,
+	} {
+		if d := r3Diag(src + "func main() i64 { return 0 }\n"); d == nil || d.Message != want || d.Span.Line < 4 {
+			t.Errorf("want %s\ngot  %+v\n%s", want, d, src)
+		}
+	}
+}
+
 func TestR3Types(t *testing.T) {
 	a := "type A struct { v i64 }\nfunc (a A) m(x i64) i64 { return x }\nenum E { P(str), Q }\ntype I interface { m(x i64) i64 }\n"
 	r3Run(t, []r3Case{
