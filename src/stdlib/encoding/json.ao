@@ -3,69 +3,86 @@ package encoding
 // Certified std/encoding: deterministic JSON escaping, canonical sorted-key
 // JSON map serialization, and SHA-256 state root commitments (zero GC, 0 leaks).
 
-func json_escape(s str) str {
-    var out str = ""
+func append_str(mut out []u8, s str) {
     var i i64 = 0
-    n := len(s)
-    for i < n
-        invariant i >= 0 && i <= n
-    {
+    for i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
+func append_escaped(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s) {
         b := str_byte(s, i)
-        if b == 34 {
-            out = out + "\\\""
-        } else if b == 92 {
-            out = out + "\\\\"
+        var letter i64 = 0
+        if b == 34 || b == 92 {
+            letter = b
         } else if b == 10 {
-            out = out + "\\n"
+            letter = 110
         } else if b == 13 {
-            out = out + "\\r"
+            letter = 114
         } else if b == 9 {
-            out = out + "\\t"
+            letter = 116
+        }
+        if letter > 0 {
+            push(mut out, u8(92))
+            push(mut out, u8(letter))
         } else {
-            out = out + str_slice(s, i, i + 1)
+            push(mut out, u8(b))
         }
         i++
     }
-    return out
+}
+
+func json_escape(s str) str {
+    var out []u8 = make([]u8, 0)
+    append_escaped(mut out, s)
+    return bytes_to_str(out)
+}
+
+// append_key writes the comma, if any, and the quoted key with its colon.
+func append_key(mut out []u8, k str, first bool) {
+    if !first {
+        push(mut out, u8(44))
+    }
+    push(mut out, u8(34))
+    append_escaped(mut out, k)
+    append_str(mut out, "\":")
 }
 
 func json_map_i64(m Map[str, i64]) str {
     ks := map_keys(m)
-    var out str = "{"
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(123))
     var i i64 = 0
     for i < len(ks)
         invariant i >= 0 && i <= len(ks)
     {
-        if i > 0 {
-            out = out + ","
-        }
-        k := ks[i]
-        out = out + "\"" + json_escape(k) + "\":" + i64_to_str(map_get(m, k))
+        append_key(mut out, ks[i], i == 0)
+        append_str(mut out, i64_to_str(map_get(m, ks[i])))
         i++
     }
-    return out + "}"
+    push(mut out, u8(125))
+    return bytes_to_str(out)
 }
 
 func json_map_str(m Map[str, str]) str {
     ks := map_keys(m)
-    var out str = "{"
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(123))
     var i i64 = 0
     for i < len(ks)
         invariant i >= 0 && i <= len(ks)
     {
-        if i > 0 {
-            out = out + ","
-        }
-        k := ks[i]
-        v := map_get(m, k)
-        if len(v) <= 9223372036854775807 {
-            out = out + "\"" + json_escape(k) + "\":\"" + json_escape(v) + "\""
-        } else {
-            out = out + "\"" + json_escape(k) + "\":\"" + v + "\""
-        }
+        append_key(mut out, ks[i], i == 0)
+        push(mut out, u8(34))
+        append_escaped(mut out, map_get(m, ks[i]))
+        push(mut out, u8(34))
         i++
     }
-    return out + "}"
+    push(mut out, u8(125))
+    return bytes_to_str(out)
 }
 
 func state_root_i64(m Map[str, i64]) str {

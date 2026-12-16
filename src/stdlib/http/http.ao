@@ -37,22 +37,20 @@ func parse_query(target str) Map[str, str] {
     if q < 0 {
         return out
     }
-    var rem str = str_slice(target, q + 1, len(target))
-    for len(rem) > 0 {
-        amp := str_find(rem, "&")
-        var pair str = rem
-        if amp < 0 {
-            rem = ""
-        } else {
-            pair = str_slice(rem, 0, amp)
-            rem = str_slice(rem, amp + 1, len(rem))
+    var start i64 = q + 1
+    var eq i64 = -1
+    var i i64 = start
+    for i <= len(target) {
+        if i < len(target) && str_byte(target, i) == 61 && eq < 0 {
+            eq = i
+        } else if i == len(target) || str_byte(target, i) == 38 {
+            if eq > start {
+                map_set(mut out, str_slice(target, start, eq), str_slice(target, eq + 1, i))
+            }
+            start = i + 1
+            eq = -1
         }
-        eq := str_find(pair, "=")
-        if eq > 0 {
-            k := str_slice(pair, 0, eq)
-            v := str_slice(pair, eq + 1, len(pair))
-            map_set(mut out, k, v)
-        }
+        i++
     }
     return out
 }
