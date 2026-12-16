@@ -136,8 +136,29 @@ func parse_ipv6(s str) (IpAddr, Error) {
     }
     for pos < n {
         var start i64 = pos
+        var dotted bool = false
         for pos < n && str_byte(s, pos) != 58 {
+            if str_byte(s, pos) == 46 {
+                dotted = true
+            }
             pos++
+        }
+        // The last 32 bits may be written as an IPv4 address: ::ffff:1.2.3.4.
+        if dotted {
+            v4, verr := parse_ipv4(str_slice(s, start, pos))
+            if errors.is_err(verr) || pos != n {
+                return IpAddr{}, errors.invalid("invalid ipv4 part in ipv6: " + s)
+            }
+            hi := i64(v4.octs[0]) * 256 + i64(v4.octs[1])
+            lo := i64(v4.octs[2]) * 256 + i64(v4.octs[3])
+            if saw_dbl {
+                push(mut right, hi)
+                push(mut right, lo)
+            } else {
+                push(mut left, hi)
+                push(mut left, lo)
+            }
+            break
         }
         hv, ok := parse_hextet(s, start, pos)
         if !ok {
