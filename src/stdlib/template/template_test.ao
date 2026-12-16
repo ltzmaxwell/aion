@@ -20,3 +20,60 @@ func test_html_escape_and_conditionals() {
     _, bad := render_html("{{#if admin}}unclosed", vars)
     assert(errors.is_code(bad, errors.ERR_INVALID), "missing {{/if}} rejected")
 }
+
+func render_ok(t str, vars Map[str, str]) str {
+    out, err := render_html(t, vars)
+    if errors.is_err(err) {
+        return "ERR " + err.msg
+    }
+    return out
+}
+
+func rejects(t str) bool {
+    var vars = make(Map[str, str])
+    map_set(mut vars, "on", "1")
+    _, err := render_html(t, vars)
+    return errors.is_err(err)
+}
+
+func test_nested_sections() {
+    var vars = make(Map[str, str])
+    map_set(mut vars, "b", "1")
+    map_set(mut vars, "secret", "TOP")
+    t := "{{#if admin}}{{#if b}}x{{/if}}{{secret}}{{/if}}."
+    assert(render_ok(t, vars) == ".", "hidden outer section hides all of its content")
+    map_set(mut vars, "admin", "1")
+    assert(render_ok(t, vars) == "xTOP.", "both sections shown")
+    map_set(mut vars, "b", "0")
+    assert(render_ok(t, vars) == "TOP.", "inner section hidden")
+    u := "{{#unless b}}1{{#unless admin}}2{{/unless}}{{#if admin}}3{{#unless b}}4{{/unless}}{{/if}}5{{/unless}}6"
+    assert(render_ok(u, vars) == "13456", "mixed if/unless nesting")
+    assert(render_ok("{{#if b}}{{{/if}}}{{secret}}{{/if}}!", vars) == "!", "a raw tag is not a closing tag")
+    assert(render_ok("{{ #if  admin }}y{{ /if }}", vars) == "y", "blanks inside tags")
+    map_set(mut vars, "v", "{{secret}}{{/if}}")
+    assert(render_ok("{{#if admin}}{{v}}{{/if}}", vars) == "{{secret}}{{/if}}", "values are not parsed as template")
+}
+
+func test_malformed_blocks_are_errors() {
+    assert(rejects("{{#if on}}{{#if on}}x{{/if}}"), "outer section never closed")
+    assert(rejects("{{#if off}}{{#if on}}x{{/if}}"), "unclosed while hidden")
+    assert(rejects("{{#if on}}{{#unless off}}x{{/if}}{{/unless}}"), "crossed sections")
+    assert(rejects("x{{/if}}"), "stray close")
+    assert(rejects("{{#if}}secret{{/if}}"), "condition without a key")
+    assert(rejects("{{#iff on}}secret{{/iff}}"), "unknown block")
+    assert(rejects("{{#if on}}a{{else}}b{{/if}}"), "else is not supported")
+    assert(rejects("{{#if off}}{{x"), "unclosed tag while hidden")
+}
+
+func test_nesting_limit() {
+    var open str = ""
+    var close str = ""
+    var i i64 = 0
+    for i < 32 {
+        open = open + "{{#unless off}}"
+        close = close + "{{/unless}}"
+        i++
+    }
+    assert(!rejects(open + "x" + close), "32 levels")
+    assert(rejects(open + "{{#if on}}x{{/if}}" + close), "33 levels")
+}
