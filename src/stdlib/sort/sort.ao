@@ -41,14 +41,19 @@ func sorted_pair_ok(a i64, b i64) i64
 }
 
 // split_limit returns twice the number of halvings of n: enough for any ordinary input.
-func split_limit(n i64) i64 {
+func split_limit(n i64) i64
+    ensures result >= 0 && result <= 126
+{
     var m i64 = n
-    var d i64 = 0
-    for m > 0 {
+    var k i64 = 0
+    // 63 halvings bring any i64 to zero, so k < 63 never ends the loop early.
+    for m > 0 && k < 63
+        invariant k >= 0 && k <= 63
+    {
         m = m >> 1
-        d = d + 2
+        k++
     }
-    return d
+    return 2 * k
 }
 
 func insertion_sort_ints(mut xs []i64, lo i64, hi i64) i64
@@ -82,27 +87,35 @@ func heapsort_ints(mut xs []i64, lo i64, hi i64) i64
     if lo >= hi {
         return 0
     }
-    var root i64 = lo + ((hi - lo) >> 1)
+    // First build the heap, then move its largest element to the end, again and again.
+    var root i64 = midpoint_in_bounds(lo, hi)
+    for root >= lo
+        invariant root >= lo - 1 && root < hi && hi < len(xs) && len(xs) == old(len(xs))
+    {
+        sift_ints(mut xs, lo, root, hi)
+        root--
+    }
     var end i64 = hi
-    for end > lo {
-        // First build the heap, then move its largest element to the end.
-        if root >= lo {
-            sift_ints(mut xs, lo, root, end)
-            root--
-        } else {
-            tmp := xs[lo]
-            xs[lo] = xs[end]
-            xs[end] = tmp
-            end--
-            sift_ints(mut xs, lo, lo, end)
-        }
+    for end > lo
+        invariant end >= lo && end <= hi && hi < len(xs) && len(xs) == old(len(xs))
+    {
+        tmp := xs[lo]
+        xs[lo] = xs[end]
+        xs[end] = tmp
+        end--
+        sift_ints(mut xs, lo, lo, end)
     }
     return 0
 }
 
-func sift_ints(mut xs []i64, lo i64, start i64, end i64) {
+func sift_ints(mut xs []i64, lo i64, start i64, end i64)
+    requires lo >= 0 && start >= lo && start <= end && end < len(xs) && end < 9223372036854775807
+    ensures len(xs) == old(len(xs))
+{
     var at i64 = start
-    for at - lo < end - at {
+    for at - lo < end - at
+        invariant at >= lo && at <= end && end < len(xs)
+    {
         var child i64 = at + (at - lo) + 1
         if child < end {
             if xs[child] < xs[child + 1] {
@@ -247,27 +260,35 @@ func heapsort_strings(mut xs []str, lo i64, hi i64) i64
     if lo >= hi {
         return 0
     }
-    var root i64 = lo + ((hi - lo) >> 1)
+    // First build the heap, then move its largest element to the end, again and again.
+    var root i64 = midpoint_in_bounds(lo, hi)
+    for root >= lo
+        invariant root >= lo - 1 && root < hi && hi < len(xs) && len(xs) == old(len(xs))
+    {
+        sift_strings(mut xs, lo, root, hi)
+        root--
+    }
     var end i64 = hi
-    for end > lo {
-        // First build the heap, then move its largest element to the end.
-        if root >= lo {
-            sift_strings(mut xs, lo, root, end)
-            root--
-        } else {
-            tmp := xs[lo]
-            xs[lo] = xs[end]
-            xs[end] = tmp
-            end--
-            sift_strings(mut xs, lo, lo, end)
-        }
+    for end > lo
+        invariant end >= lo && end <= hi && hi < len(xs) && len(xs) == old(len(xs))
+    {
+        tmp := xs[lo]
+        xs[lo] = xs[end]
+        xs[end] = tmp
+        end--
+        sift_strings(mut xs, lo, lo, end)
     }
     return 0
 }
 
-func sift_strings(mut xs []str, lo i64, start i64, end i64) {
+func sift_strings(mut xs []str, lo i64, start i64, end i64)
+    requires lo >= 0 && start >= lo && start <= end && end < len(xs) && end < 9223372036854775807
+    ensures len(xs) == old(len(xs))
+{
     var at i64 = start
-    for at - lo < end - at {
+    for at - lo < end - at
+        invariant at >= lo && at <= end && end < len(xs)
+    {
         var child i64 = at + (at - lo) + 1
         if child < end {
             if str_cmp(xs[child], xs[child + 1]) < 0 {
