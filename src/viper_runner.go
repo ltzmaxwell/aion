@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,17 +100,18 @@ type ViperMutantOutcome struct {
 	Kind   string `json:"kind"`
 	Before string `json:"before"`
 	After  string `json:"after"`
-	Status string `json:"status"` // "killed", "survived", "timed_out"
+	Status string `json:"status"` // "killed", "survived", "timed_out", "invalid"
 	Reason string `json:"reason,omitempty"`
 }
 
 // ViperMutateInfo summarizes a `--viper-mutate` spec-strength test run.
 type ViperMutateInfo struct {
 	Total     int                  `json:"total"`
-	Evaluated int                  `json:"evaluated"`
+	Evaluated int                  `json:"evaluated"` // killed + survived; the kill rate is over these
 	Killed    int                  `json:"killed"`
 	Survived  int                  `json:"survived"`
 	TimedOut  int                  `json:"timed_out,omitempty"`
+	Invalid   int                  `json:"invalid,omitempty"` // the changed program could not be checked at all
 	KillRate  float64              `json:"kill_rate"`
 	Outcomes  []ViperMutantOutcome `json:"outcomes,omitempty"`
 }
@@ -786,20 +788,66 @@ func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
 
 func viperCacheKey(vprSrc, backend string, cfg ViperConfig) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "backend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
-		backend, cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.SiliconImage, cfg.LocalJar)
+	fmt.Fprintf(h, "v2\nsolver=%s\nbackend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
+		viperSolverIdentity(cfg), backend, cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.SiliconImage, cfg.LocalJar)
 	h.Write([]byte(vprSrc))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// viperSolverIdentity changes whenever the local solver file does.
+func viperSolverIdentity(cfg ViperConfig) string {
+	jar := findViperLocalJar(cfg.LocalJar)
+	st, err := os.Stat(jar)
+	if jar == "" || err != nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s:%d:%d", jar, st.Size(), st.ModTime().UnixNano())
+}
+
+// viperResolveCacheDir returns where results are remembered, or "" for nowhere. Results never live
+// inside the project, because anyone who can supply project files could then supply "verified".
 func viperResolveCacheDir(filePath string, cfg ViperConfig) string {
 	if cfg.CacheDir != "" {
 		return cfg.CacheDir
 	}
-	if mod, ok := findAionMod(filePath); ok {
-		return filepath.Join(mod.Root, ".aion", "viper-cache")
+	root := os.Getenv("AION_CACHE_DIR")
+	if root == "" {
+		uc, err := os.UserCacheDir()
+		if err != nil || uc == "" {
+			return ""
+		}
+		root = filepath.Join(uc, "aion")
 	}
-	return filepath.Join(os.TempDir(), "aion-viper-cache")
+	if !filepath.IsAbs(root) {
+		return "" // it would follow the current directory, often the project itself
+	}
+	dir := filepath.Join(root, "viper")
+	if mod, ok := findAionMod(filePath); ok && pathInside(dir, mod.Root) {
+		return ""
+	}
+	return dir
+}
+
+// pathInside reports whether dir is project or below it, following symbolic links where possible.
+func pathInside(dir, project string) bool {
+	real := func(p string) string {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return p
+		}
+		rest := ""
+		for cur := abs; ; cur = filepath.Dir(cur) {
+			if r, err := filepath.EvalSymlinks(cur); err == nil {
+				return filepath.Join(r, rest)
+			}
+			if cur == filepath.Dir(cur) {
+				return abs
+			}
+			rest = filepath.Join(filepath.Base(cur), rest)
+		}
+	}
+	rel, err := filepath.Rel(real(project), real(dir))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // runViperVerify runs Aion's standalone native Viper verification pipeline on `f`,
@@ -1161,8 +1209,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	// Check content-addressed incremental cache before launching solver.
 	cacheKey := ""
 	cacheFile := ""
-	if cfg.Incremental {
-		cacheDir := viperResolveCacheDir(f.Path, cfg)
+	if cacheDir := viperResolveCacheDir(f.Path, cfg); cfg.Incremental && cacheDir != "" {
 		cacheKey = viperCacheKey(vprSrc, backend, cfg)
 		cacheFile = filepath.Join(cacheDir, cacheKey+".json")
 		if raw, err := os.ReadFile(cacheFile); err == nil {
@@ -1170,7 +1217,8 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				Verdict     string   `json:"verdict"`
 				VerifiedFns []string `json:"verified_fns"`
 			}
-			if jerr := json.Unmarshal(raw, &cached); jerr == nil && cached.Verdict == "verified" {
+			if jerr := json.Unmarshal(raw, &cached); jerr == nil && cached.Verdict == "verified" &&
+				slices.Equal(cached.VerifiedFns, uniqueSorted(emitted.EmittedFns)) {
 				info.Verdict = "verified"
 				info.VerifiedFns = cached.VerifiedFns
 				info.CachedFns = cached.VerifiedFns
@@ -1359,13 +1407,13 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
 	}
 	if cfg.Incremental && cacheFile != "" {
-		_ = os.MkdirAll(filepath.Dir(cacheFile), 0o755)
+		_ = os.MkdirAll(filepath.Dir(cacheFile), 0o700)
 		b, _ := json.Marshal(map[string]any{
 			"verdict":      "verified",
 			"verified_fns": verifiedFns,
 			"cache_key":    cacheKey,
 		})
-		_ = os.WriteFile(cacheFile, b, 0o644)
+		_ = os.WriteFile(cacheFile, b, 0o600)
 	}
 
 	return buildViperObligations(f, verifiedFns, backend, cfg), info, emitted, nil
