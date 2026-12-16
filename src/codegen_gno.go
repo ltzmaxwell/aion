@@ -384,6 +384,7 @@ type gnogen struct {
 	rtResultName    string
 	rtRetNames      []string
 	tmpSeq          int
+	breakLabels     []string // one per enclosing loop or switch; "" when a plain `break` leaves it
 	inSpec          bool
 	inEnsures       bool
 	needMapHas      map[string]bool
@@ -1025,6 +1026,45 @@ func (g *gnogen) emitMutBuiltinStmt(buf *bytes.Buffer, cx *CallExpr, ind string)
 	return false
 }
 
+// openBreak starts a loop or switch. A `match` becomes a Go switch, which would catch a
+// `break` inside its arms, so a body with such a break gets a label.
+func (g *gnogen) openBreak(buf *bytes.Buffer, ind string, body []Stmt) {
+	label := ""
+	if breaksInMatch(body, false) {
+		g.tmpSeq++
+		label = fmt.Sprintf("_brk%d", g.tmpSeq)
+		fmt.Fprintf(buf, "%s%s:\n", ind, label)
+	}
+	g.breakLabels = append(g.breakLabels, label)
+}
+
+func (g *gnogen) closeBreak() { g.breakLabels = g.breakLabels[:len(g.breakLabels)-1] }
+
+// breaksInMatch reports a `break` inside a match arm that leaves the loop or switch around body.
+func breaksInMatch(body []Stmt, inMatch bool) bool {
+	for _, st := range body {
+		found := false
+		switch s := st.(type) {
+		case *BreakStmt:
+			found = inMatch
+		case *IfStmt:
+			found = breaksInMatch(s.Then, inMatch) || breaksInMatch(s.Else, inMatch)
+		case *RegionStmt:
+			found = breaksInMatch(s.Body, inMatch)
+		case *WithStmt:
+			found = breaksInMatch(s.Body, inMatch)
+		case *MatchStmt:
+			for _, arm := range s.Arms {
+				found = found || breaksInMatch(arm.Body, true)
+			}
+		}
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
 func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 	savedTypes := g.cloneVarTypes()
 	defer func() { g.varTypes = savedTypes }()
@@ -1039,6 +1079,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *WhileStmt:
+			g.openBreak(buf, ind, s.Body)
 			// gnoprove expects `// @ invariant ...` and `// @ decreases ...` immediately ABOVE `for ... {`
 			// and needs heap/slice/map parameter permissions carried across loop iterations.
 			for _, perm := range g.curFramePerms {
@@ -1061,6 +1102,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			g.markLine(buf, "fn", fnFile, s.Span, "stmt", fnName)
 			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.expr(s.Cond))
 			g.block(buf, s.Body, ind+"\t")
+			g.closeBreak()
 			fmt.Fprintf(buf, "%s}\n", ind)
 			continue
 		case *ExprStmt:
@@ -1319,6 +1361,11 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 			}
 		case *SwitchStmt:
+			var bodies []Stmt
+			for _, c := range s.Cases {
+				bodies = append(bodies, c.Body...)
+			}
+			g.openBreak(buf, ind, bodies)
 			var swTy TypeRef
 			if s.Expr != nil {
 				swTy = g.exprType(s.Expr)
@@ -1343,12 +1390,17 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.block(buf, c.Body, ind+"\t")
 			}
 			fmt.Fprintf(buf, "%s}\n", ind)
+			g.closeBreak()
 		case *RegionStmt:
 			fmt.Fprintf(buf, "%s{\n", ind)
 			g.block(buf, s.Body, ind+"\t")
 			fmt.Fprintf(buf, "%s}\n", ind)
 		case *BreakStmt:
-			fmt.Fprintf(buf, "%sbreak\n", ind)
+			label := ""
+			if n := len(g.breakLabels); n > 0 && g.breakLabels[n-1] != "" {
+				label = " " + g.breakLabels[n-1]
+			}
+			fmt.Fprintf(buf, "%sbreak%s\n", ind, label)
 		case *ContinueStmt:
 			fmt.Fprintf(buf, "%scontinue\n", ind)
 		case *DeferStmt:

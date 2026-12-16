@@ -134,3 +134,111 @@ func TestEndWithoutResultStops(t *testing.T) {
 		t.Error("a body whose last statement is a return needs no stop")
 	}
 }
+
+// `break` in a case leaves the switch, also when the case values change something.
+func TestBreakLeavesTheSwitchOnly(t *testing.T) {
+	runR3Cases(t, []r3RunCase{{"nested", `
+enum E { A, B }
+func tick(mut n i64) i64 { n = n + 1
+ return n }
+func f(e E) str {
+    var n i64 = 1
+    var out str = ""
+    var i i64 = 0
+    for i < 6 {
+        i++
+        defer_count(mut n)
+        switch i {
+        case tick(mut n): break
+        case 3: 
+            switch n { case tick(mut n), 100: out = out + "x" break default: out = out + "d" if i == 3 { break } out = out + "!" }
+            out = out + "a"
+            if i == 3 { continue }
+        case 4:
+            match e { E.A => { break } E.B => { out = out + "B" } }
+            out = out + "m"
+        default:
+            for true { break }
+            out = out + "D"
+        }
+        out = out + i64_to_str(i) + "," + i64_to_str(n) + ";"
+        if i == 5 { break }
+    }
+    return out
+}
+func defer_count(mut n i64) { if n > 50 { n = 0 } }
+func g(n i64) i64 {
+    var k i64 = n
+    defer print_str("[out]")
+    switch {
+    case tick(mut k) == 3: if n == 2 { break } return 7
+    case k > 5: return 8
+    }
+    return k
+}
+func main() i64 { print_str(f(E.A)) print_str(" ") print_str(f(E.B)) print_i64(g(2)) print_i64(g(1)) print_i64(g(9)) return 0 }
+`, "D1,2;D2,3;da4,6;D5,7; D1,2;D2,3;daBm4,6;D5,7;[out]3[out]2[out]8", "", ""}})
+}
+
+func TestViperBreakLeavesTheSwitchOnly(t *testing.T) {
+	const plain = `package main
+func h(n i64, k i64) i64 requires n >= 0 && n < 100 && k >= 0 && k < 100 ensures n * k != 12 || n != 3 || result == 2 {
+    var x i64 = 1
+    switch n {
+    case 3:
+        if n * k == 12 { break }
+        x = 2
+    default: x = 2
+    }
+    return x
+}
+func main() i64 { print_i64(h(3, 4))
+ return 0 }
+`
+	const inLoop = `package main
+func g(n i64) i64 ensures n != 5 || result == 0 {
+    var i i64 = 0
+    var x i64 = 0
+    for i < 3 invariant i >= 0 && i <= 3 invariant n == 5 ==> i == 0 decreases 3 - i {
+        switch n {
+        case 5: break
+        default: x = 0
+        }
+        x = 7
+        i = i + 1
+    }
+    return i
+}
+func main() i64 { print_i64(g(5))
+ return 0 }
+`
+	r3Reject(t, "rest_of_case_skipped", "Postcondition of h might not hold", plain)
+	r3Accept(t, "switch_alone", strings.Replace(plain, "result == 2", "result == 1", 1))
+	r3Reject(t, "loop_goes_on", "Loop invariant", inLoop)
+	r3Accept(t, "switch_in_loop", strings.NewReplacer("n != 5 || result == 0", "result == 3", " invariant n == 5 ==> i == 0", "").Replace(inLoop))
+}
+
+// A Gno match is a Go switch, so a break in an arm must name the loop it leaves.
+func TestGnoBreakInMatchLeavesTheLoop(t *testing.T) {
+	out, err := runEmittedGnoWithHarness(t, `package main
+enum E { A, B }
+func g(e E, n i64) i64 {
+    var i i64 = 0
+    for i < 5 {
+        switch n {
+        case 1: match e { E.A => { break } E.B => { i = i + 1 } } i = i + 100
+        default: match e { E.A => { i = i + 2 } E.B => { i = i + 1 } }
+        }
+        match e { E.A => { if i > 3 { break } } E.B => { i = i + 1 } }
+        i = i + 10
+    }
+    return i
+}
+func main() i64 { return 0 }
+`, []string{"g"}, `package main
+func main() { println(g(E_A, 0), g(E_A, 1), g(E_B, 0), g(E_B, 1)) }
+`)
+	if err != nil || strings.TrimSpace(out) != "12 10 12 112" {
+		t.Fatalf("got %q, %v", out, err)
+	}
+}
