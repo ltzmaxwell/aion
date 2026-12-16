@@ -4624,3 +4624,57 @@ func (c *Checker) checkRecursiveValueTypes(f *File) *Diagnostic {
 	}
 	return nil
 }
+
+// builtinSig is the shape of a builtin: one word per argument and the result type.
+// Words: a type name, "bytes" ([]u8), "num" (any number), "any" (checked where it is used).
+type builtinSig struct{ args, ret string }
+
+var builtinSigs = map[string]builtinSig{
+	"str_cmp": {"str str", "i64"}, "str_eq": {"str str", "i64"}, "str_concat": {"str str", "str"},
+	"str_slice": {"str i64 i64", "str"}, "str_find": {"str str", "i64"}, "str_byte": {"str i64", "i64"},
+	"i64_to_str": {"i64", "str"}, "str_to_i64": {"str", "i64"},
+	"str_to_bytes": {"str", "bytes"}, "bytes_to_str": {"bytes", "str"},
+	"f32_to_bits": {"f32", "i64"}, "f32_from_bits": {"i64", "f32"}, "f64_to_bits": {"f64", "i64"},
+	"f64_from_bits": {"i64", "f64"}, "f64_to_str": {"f64", "str"}, "str_to_f64": {"str", "f64"},
+	"f64_is_nan": {"f64", "bool"}, "f64_is_inf": {"f64", "bool"}, "f64_nan": {"", "f64"}, "f64_inf": {"i64", "f64"},
+	"print_str": {"str", "i64"}, "print_i64": {"i64", "i64"}, "print_byte": {"i64", "i64"},
+	"print_f32": {"num", "i64"}, "print_f64": {"num", "i64"}, "flush_stdout": {"", "i64"},
+	"wrap_add": {"i64 i64", "i64"}, "wrap_sub": {"i64 i64", "i64"}, "wrap_mul": {"i64 i64", "i64"},
+	"args_len": {"", "i64"}, "args_get": {"i64", "str"}, "env_get": {"str", "str"}, "env_has": {"str", "bool"},
+	"sha256_hex": {"str", "str"}, "ed25519_pubkey": {"str", "str"}, "ed25519_sign": {"str str", "str"},
+	"ed25519_verify": {"str str str", "i64"}, "csprng_bytes": {"i64", "bytes"},
+	"time_ms": {"", "i64"}, "sleep_ms": {"i64", "i64"},
+	"sig_trap_shutdown": {"", "i64"}, "sig_shutdown_requested": {"", "i64"},
+	"tcp_listen": {"i64", "i64"}, "tcp_port": {"i64", "i64"}, "tcp_accept": {"i64", "i64"},
+	"tcp_read": {"i64 i64", "str"}, "tcp_write": {"i64 str", "i64"}, "tcp_close": {"i64", "i64"},
+	"tcp_connect": {"str i64", "i64"}, "tcp_set_timeout": {"i64 i64", "i64"}, "tcp_accept_timeout": {"i64 i64", "i64"},
+	"mutex_new": {"", "i64"}, "mutex_lock": {"i64", "i64"}, "mutex_unlock": {"i64", "i64"}, "mutex_free": {"i64", "i64"},
+	"chan_new": {"i64", "i64"}, "chan_send_str": {"i64 str", "i64"}, "chan_recv_str": {"i64", "str"}, "chan_free": {"i64", "i64"},
+	"thread_spawn": {"any", "i64"}, "thread_join": {"i64", "i64"},
+	"file_open": {"str i64", "i64"}, "file_pread": {"i64 i64 i64", "bytes"}, "file_pwrite": {"i64 i64 bytes", "i64"},
+	"file_fsync": {"i64", "i64"}, "file_size": {"i64", "i64"}, "file_close": {"i64", "i64"}, "file_exists": {"str", "i64"},
+	"file_rename": {"str str", "i64"}, "file_remove": {"str", "i64"}, "file_len": {"str", "i64"},
+	"file_read_text": {"str", "str"}, "file_append_line": {"str str", "i64"},
+	"file_read_bytes": {"str i64 i64", "Slice:i64"}, "dir_mkdir_all": {"str", "i64"}, "dir_list": {"str", "Slice:str"},
+	"make_slice_u8": {"i64", "bytes"}, "make_slice_i64": {"i64", "Slice:i64"}, "make_slice_f32": {"i64", "Slice:f32"}, "make_slice_str": {"i64", "Slice:str"},
+	"make_map_str_i64": {"", "Map:str:i64"}, "make_map_str_str": {"", "Map:str:str"},
+	"is_nil": {"any", "bool"}, "len": {"any", "i64"}, "map_has": {"any any", "i64"}, "map_set": {"any any any", "i64"}, "map_del": {"any any", "i64"},
+	"map_get": {"any any", ""}, "map_keys": {"any", ""}, "push": {"any any", "i64"}, "append": {"any any", ""}, "new": {"any", ""},
+	"chan_send": {"any any", "i64"}, "chan_try_send": {"any any", "i64"}, "chan_recv": {"any", ""}, "chan_try_recv": {"any", ""},
+	"chan_recv_timeout": {"any i64", ""}, "chan_len": {"any", "i64"}, "chan_close": {"any", "i64"},
+	"mutex_get": {"any", ""}, "mutex_set": {"any any", "i64"},
+	"sqrt": {"num", ""}, "rsqrt": {"num", ""}, "exp": {"num", ""}, "log": {"num", ""}, "cos": {"num", ""}, "sin": {"num", ""}, "pow": {"num num", ""},
+	"f32": {"num", "f32"}, "f64": {"num", "f64"}, "i8": {"num", "i8"}, "i16": {"num", "i16"}, "i32": {"num", "i32"}, "i64": {"num", "i64"},
+	"u8": {"num", "u8"}, "u16": {"num", "u16"}, "u32": {"num", "u32"}, "u64": {"num", "u64"},
+	"old": {"any", ""}, "declassify": {"any", ""},
+}
+
+func builtinType(word string) TypeRef {
+	if word == "bytes" {
+		return TypeRef{Name: "Slice", DType: "u8"}
+	}
+	if i := strings.IndexByte(word, ':'); i > 0 {
+		return TypeRef{Name: word[:i], DType: word[i+1:]}
+	}
+	return TypeRef{Name: word}
+}

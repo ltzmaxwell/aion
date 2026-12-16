@@ -993,7 +993,9 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			fnRet = &rt
-		} else if p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures") {
+		} else if p.peek().Span.Line == p.prevLine() && (p.peek().Kind == TokLBracket ||
+			(p.peek().Kind == TokIdent && p.peek().Text == "func" && p.peekAt(1).Kind == TokLParen) ||
+			(p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures")) {
 			prevAllow := p.allowFuncTypeContracts
 			p.allowFuncTypeContracts = false
 			rt, err := p.parseType()
@@ -2067,7 +2069,8 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
-			return &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}, nil
+			expr = &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}
+			break
 		}
 		if (t.Text == "forall" || t.Text == "exists") && p.peek().Kind == TokIdent &&
 			(p.peekAt(1).Kind == TokColon || p.peekAt(1).Kind == TokComma || (p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "in")) {
@@ -2181,8 +2184,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					callTypeArgs = baseID.TypeArgs
 				}
 			}
-			if callee == "" {
+			// A parenthesis on the next line starts a new statement, it does not continue this one.
+			if p.peek().Span.Line != p.prevLine() {
 				return expr, nil
+			}
+			var args []CallArg
+			if callee == "" {
+				recv := expr
+				callee = ".()"
+				if fe, ok := expr.(*FieldExpr); ok {
+					recv, callee, memberSpan = fe.X, "."+fe.Field, fe.FieldSpan
+				}
+				args = []CallArg{{Expr: recv, Span: calleeSpan}}
 			}
 			p.next()
 			prev := p.noStructLit
@@ -2215,7 +2228,6 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					p.next()
 				}
 			}
-			var args []CallArg
 			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 				mode := ModeValue
 				sp := p.peek().Span
@@ -2290,7 +2302,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = &SliceExpr{Base: baseName, Lo: nil, Hi: hi, Span: baseSpan}
+				expr = sliceOf(baseName, baseExpr, nil, hi, baseSpan)
 				continue
 			}
 			idx, err := p.parseExpr()
@@ -2312,7 +2324,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = &SliceExpr{Base: baseName, Lo: idx, Hi: hi, Span: baseSpan}
+				expr = sliceOf(baseName, baseExpr, idx, hi, baseSpan)
 				continue
 			}
 			var rest []Expr
@@ -2374,6 +2386,22 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			return expr, nil
 		}
 	}
+}
+
+// sliceOf builds `base[lo:hi]`; on a base that is not a variable it is a call that
+// monomorphizeFile resolves once types are known, like `.()` and `.method`.
+func sliceOf(base string, baseExpr, lo, hi Expr, sp Span) Expr {
+	if baseExpr == nil {
+		return &SliceExpr{Base: base, Lo: lo, Hi: hi, Span: sp}
+	}
+	if lo == nil {
+		lo = &IntLitExpr{Span: sp}
+	}
+	args := []CallArg{{Expr: baseExpr, Span: sp}, {Expr: lo, Span: sp}}
+	if hi != nil {
+		args = append(args, CallArg{Expr: hi, Span: sp})
+	}
+	return &CallExpr{Callee: ".[:]", Args: args, Span: sp, EndSpan: sp}
 }
 
 func isCapitalizedTypeIdent(name string) bool {
