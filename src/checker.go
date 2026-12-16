@@ -2687,9 +2687,18 @@ func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 				walkExpr(a.Expr)
 			}
 		case *FnLitExpr:
-			// Closures inside defer may contain their own return/locals; still disallow capturing block-locals > depth 1
-			// that wouldn't be alive at function exit if captured by-ref or referenced directly.
-			return
+			for _, capInfo := range c.collectClosureCaptures(ex, c.vars) {
+				checkIdent(capInfo.Name, ex.Span)
+			}
+		case *QuantExpr:
+			walkExpr(ex.Collection)
+			walkExpr(ex.Where)
+			walkExpr(ex.Body)
+		}
+	}
+	walkBlock := func(b []Stmt) {
+		for _, st := range b {
+			walkStmt(st)
 		}
 	}
 	walkStmt = func(s Stmt) {
@@ -2730,17 +2739,46 @@ func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 		case *IndexAssignStmt:
 			checkIdent(x.Base, x.Span)
 			walkExpr(x.Index)
+			for _, r := range x.Rest {
+				walkExpr(r)
+			}
 			walkExpr(x.Value)
+		case *VarDeclStmt:
+			walkExpr(x.Init)
+		case *MultiVarDeclStmt:
+			walkExpr(x.Init)
+		case *MultiAssignStmt:
+			for _, n := range x.Names {
+				checkIdent(n, x.Span)
+			}
+			walkExpr(x.Init)
 		case *ExprStmt:
 			walkExpr(x.Expr)
 		case *IfStmt:
 			walkExpr(x.Cond)
-			for _, b := range x.Then {
-				walkStmt(b)
+			walkBlock(x.Then)
+			walkBlock(x.Else)
+		case *WhileStmt:
+			walkExpr(x.Cond)
+			walkBlock(x.Body)
+		case *SwitchStmt:
+			walkExpr(x.Expr)
+			for _, sc := range x.Cases {
+				for _, v := range sc.Values {
+					walkExpr(v)
+				}
+				walkBlock(sc.Body)
 			}
-			for _, b := range x.Else {
-				walkStmt(b)
+		case *MatchStmt:
+			walkExpr(x.Expr)
+			for _, arm := range x.Arms {
+				walkBlock(arm.Body)
 			}
+		case *WithStmt:
+			walkExpr(x.Target)
+			walkBlock(x.Body)
+		case *RegionStmt:
+			walkBlock(x.Body)
 		case *DeferStmt:
 			walkStmt(x.Stmt)
 		}
