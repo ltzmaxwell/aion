@@ -340,6 +340,15 @@ func main() i64 {
     b := Box[str]{v: "q", n: neg()}
     return b.n * 0
 }`, "", "Box"},
+	{"call without arguments in a generic", `func fresh[T](x T) Map[str, T] {
+    var m Map[str, T] = make(Map[str, T])
+    map_set(mut m, "a", x)
+    return m
+}
+func main() i64 {
+    print_i64(len(fresh(3)))
+    return 0
+}`, "1", ""},
 	{"short circuit", `func main() i64 {
     var a A = A{x: 1}
     a.x = neg()
