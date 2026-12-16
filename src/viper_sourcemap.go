@@ -51,6 +51,9 @@ type ViperEmitResult struct {
 type ViperSkippedFn struct {
 	Func   string `json:"func"`
 	Reason string `json:"reason"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	Col    int    `json:"col,omitempty"`
 }
 
 // ViperMappedDiag represents a Silicon/Carbon diagnostic remapped directly to `.ao`.

@@ -136,6 +136,68 @@ func isViperSignedInt(aionTy string) bool {
 	return false
 }
 
+// viperFloatLitTy marks an untyped float literal: it adapts to f32 or f64 like in the C backend.
+const viperFloatLitTy = "flit"
+
+func isViperFloatType(aionTy string) bool {
+	return aionTy == "f32" || aionTy == "f64" || aionTy == viperFloatLitTy
+}
+
+// viperUnifyFloat gives the type a mixed float operation is computed in (same rule as codegen_c.go `unify`).
+func viperUnifyFloat(a, b string) string {
+	switch {
+	case a == "f64" || b == "f64":
+		return "f64"
+	case a == "f32" || b == "f32":
+		return "f32"
+	case a == viperFloatLitTy && b == viperFloatLitTy:
+		return viperFloatLitTy
+	}
+	return "f32"
+}
+
+// viperToFloat converts a value of type src to float type dst, rounding whenever dst is f32.
+func viperToFloat(v, src, dst string) string {
+	if !isViperFloatType(src) {
+		if dst == "f32" {
+			return fmt.Sprintf("fFromInt32(%s)", v)
+		}
+		return fmt.Sprintf("fFromInt(%s)", v)
+	}
+	if dst == "f32" && src != "f32" && v != "fZero()" {
+		return fmt.Sprintf("fRound32(%s)", v)
+	}
+	return v
+}
+
+// viperFloatBinary lowers a float operation; every f32 result is rounded, so f32 and f64 never mix.
+func viperFloatBinary(op, l, lty, r, rty string) (string, string, bool) {
+	ty := viperUnifyFloat(lty, rty)
+	fn := map[string]string{"+": "fAdd", "-": "fSub", "*": "fMul", "/": "fDiv"}[op]
+	l, r = viperToFloat(l, lty, ty), viperToFloat(r, rty, ty)
+	switch op {
+	case "+", "-", "*", "/":
+		res := fmt.Sprintf("%s(%s, %s)", fn, l, r)
+		if ty == "f32" {
+			res = fmt.Sprintf("fRound32(%s)", res)
+		}
+		return res, ty, true
+	case "==":
+		return fmt.Sprintf("fEq(%s, %s)", l, r), "bool", true
+	case "!=":
+		return fmt.Sprintf("(!fEq(%s, %s))", l, r), "bool", true
+	case "<":
+		return fmt.Sprintf("fLt(%s, %s)", l, r), "bool", true
+	case "<=":
+		return fmt.Sprintf("fLe(%s, %s)", l, r), "bool", true
+	case ">":
+		return fmt.Sprintf("fLt(%s, %s)", r, l), "bool", true
+	case ">=":
+		return fmt.Sprintf("fLe(%s, %s)", r, l), "bool", true
+	}
+	return "", "", false
+}
+
 func viperIntWidthPred(aionTy string) string {
 	switch aionTy {
 	case "i8":
@@ -301,7 +363,7 @@ func (g *vipergen) viperType(t TypeRef) string {
 		return "Int"
 	case "bool":
 		return "Bool"
-	case "f32", "f64":
+	case "f32", "f64", viperFloatLitTy:
 		g.needFloat = true
 		return "Flt"
 	case "str":
@@ -366,7 +428,7 @@ func (g *vipergen) viperDefaultValSeen(t TypeRef, seen map[string]bool) string {
 		return "0"
 	case "bool":
 		return "false"
-	case "f32", "f64":
+	case "f32", "f64", viperFloatLitTy:
 		g.needFloat = true
 		return "fZero()"
 	case "str":
@@ -669,6 +731,7 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  function fEq(a: Flt, b: Flt): Bool\n")
 		buf.WriteString("  function fRound32(a: Flt): Flt\n")
 		buf.WriteString("  function fFromInt(i: Int): Flt\n")
+		buf.WriteString("  function fFromInt32(i: Int): Flt\n")
 		buf.WriteString("  function fToInt(fval: Flt): Int\n")
 		buf.WriteString("  function fIsNaN(fval: Flt): Bool\n")
 		buf.WriteString("  function fIsInf(fval: Flt): Bool\n")
@@ -678,6 +741,10 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  function f64ToBits(fval: Flt): Int\n")
 		buf.WriteString("  function f32FromBits(b: Int): Flt\n")
 		buf.WriteString("  function f64FromBits(b: Int): Flt\n")
+		buf.WriteString("  axiom fltFromInt32Exact {\n")
+		buf.WriteString("    forall i: Int :: { fFromInt32(i) }\n")
+		buf.WriteString("      -16777216 <= i && i <= 16777216 ==> fFromInt32(i) == fFromInt(i)\n")
+		buf.WriteString("  }\n")
 		buf.WriteString("  axiom fltFromIntRoundTrip {\n")
 		buf.WriteString("    forall i: Int :: { fFromInt(i) }\n")
 		buf.WriteString("      -9007199254740992 <= i && i <= 9007199254740992 ==> fToInt(fFromInt(i)) == i\n")

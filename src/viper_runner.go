@@ -766,18 +766,20 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	return out.String(), errB.String(), code, nil
 }
 
+var reViperSuccess = regexp.MustCompile(`(?mi)^\s*(?:(?:silicon|carbon) finished verification successfully\b.*|no errors found\.?)\s*$`)
+
+// viperBackendSucceeded accepts only an explicit success line with exit status 0 and no reported
+// problem. Anything else (crash, empty or unknown output) is not verified.
 func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
 	comb := stdout + "\n" + stderr
-	if exitCode != 0 {
+	if exitCode != 0 || !reViperSuccess.MatchString(comb) {
 		return false
 	}
-	if strings.Contains(comb, "found 0 errors") || strings.Contains(comb, "No errors found") || strings.Contains(comb, "Silicon finished verification successfully") || strings.Contains(comb, "Carbon finished verification successfully") {
-		return true
-	}
-	if strings.Contains(comb, "might not hold") || strings.Contains(comb, "might fail") ||
-		strings.Contains(comb, "Typechecker error") || strings.Contains(comb, "Parse error") ||
-		strings.Contains(comb, "Consistency error") {
-		return false
+	for _, bad := range []string{"might not hold", "might fail", "Typechecker error", "Parse error", "Consistency error",
+		"OutOfMemoryError", "StackOverflowError", "Exception in thread", "timed out", "Timeout", "prover crashed"} {
+		if strings.Contains(comb, bad) {
+			return false
+		}
 	}
 	return true
 }
@@ -899,7 +901,7 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
 			}
-			if fn.Name == "main" && len(fn.Contracts) == 0 {
+			if viperSkipsMain(f, fn) {
 				continue
 			}
 			batchNames = append(batchNames, fn.Name)
@@ -995,7 +997,7 @@ func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obli
 			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
 			}
-			if fn.Name == "main" && len(fn.Contracts) == 0 {
+			if viperSkipsMain(f, fn) {
 				continue
 			}
 			targetFns = append(targetFns, fn.Name)
@@ -1126,11 +1128,24 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	// Refuse silent drops (zero-shrinkage invariant!).
 	if len(emitted.SkippedFns) > 0 {
 		info.Verdict = "failed"
+		first := emitted.SkippedFns[0]
+		file := first.File
+		if file == "" {
+			file = f.Path
+		}
+		names := make([]string, 0, len(emitted.SkippedFns))
+		for _, s := range emitted.SkippedFns {
+			nm := s.Func
+			if nm == "" {
+				nm = "(declarations)"
+			}
+			names = append(names, fmt.Sprintf("%s: %s", nm, s.Reason))
+		}
 		return nil, info, emitted, &Diagnostic{
 			ErrorCode: "E311_VIPER_DROPPED",
-			File:      f.Path,
-			Span:      Span{Line: 1, Col: 1},
-			Message:   fmt.Sprintf("Viper frontend dropped %d function(s): %s (%s)", len(emitted.SkippedFns), emitted.SkippedFns[0].Func, emitted.SkippedFns[0].Reason),
+			File:      file,
+			Span:      Span{Line: maxInt(1, first.Line), Col: maxInt(1, first.Col)},
+			Message:   fmt.Sprintf("not verified by Viper, no faithful translation: %s", strings.Join(names, "; ")),
 		}
 	}
 
@@ -1241,6 +1256,9 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 					comb = runErr.Error()
 				}
 			}
+			if comb == "" {
+				comb = "the solver gave no result"
+			}
 			msgs = append(msgs, sm.rewriteVprRefsInText(comb))
 		}
 		return nil, info, emitted, &Diagnostic{
@@ -1258,68 +1276,75 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		probeSrc, probeToFn, probeAssertLine := buildViperVacuityProbe(vprSrc)
 		if len(probeToFn) > 0 {
 			probePath := filepath.Join(tmpDir, "vacuity.vpr")
-			if err := os.WriteFile(probePath, []byte(probeSrc), 0o644); err == nil {
-				vacCfg := cfg
-				vacCfg.WantCounterexample = false
-				pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, vacCfg)
-				if pRunErr == nil || pCode != 127 {
-					pComb := pOut + "\n" + pErr
-					var vacuousFns []string
-					for pName, vprFn := range probeToFn {
-						// Probe MUST fail `assert false` at its exact probe line or by probe method name.
-						// If Silicon/Carbon reports 0 errors or does not flag this specific probe, its precondition is vacuous!
-						aLine := probeAssertLine[pName]
-						lineMatched := aLine > 0 && (strings.Contains(pComb, fmt.Sprintf("@%d.", aLine)) ||
-							strings.Contains(pComb, fmt.Sprintf("(%d,", aLine)) ||
-							strings.Contains(pComb, fmt.Sprintf(":%d:", aLine)) ||
-							strings.Contains(pComb, fmt.Sprintf("line %d", aLine)))
-						// Fallback when there is only a single probe and solver emitted generic `Assertion false might not hold` without line info.
-						singleGeneric := len(probeToFn) == 1 && strings.Contains(pComb, "Assertion false might not hold")
-						if viperBackendSucceeded(pOut, pErr, pCode) || (!strings.Contains(pComb, pName) && !lineMatched && !singleGeneric) {
-							aionFn := vprFn
-							if orig, ok := sm.VprFnToAion[vprFn]; ok {
-								aionFn = orig
-							}
-							vacuousFns = append(vacuousFns, aionFn)
-						}
+			probeFailed := func(err error) *Diagnostic {
+				info.Verdict = "failed"
+				return &Diagnostic{ErrorCode: "E311_VIPER_FAILED", File: f.Path, Span: Span{Line: 1, Col: 1},
+					Message: fmt.Sprintf("viper (%s) could not check that the preconditions can be met: %v", backend, err)}
+			}
+			if err := os.WriteFile(probePath, []byte(probeSrc), 0o644); err != nil {
+				return nil, info, emitted, probeFailed(err)
+			}
+			vacCfg := cfg
+			vacCfg.WantCounterexample = false
+			pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, vacCfg)
+			if pRunErr != nil {
+				return nil, info, emitted, probeFailed(pRunErr)
+			}
+			pComb := pOut + "\n" + pErr
+			var vacuousFns []string
+			for pName, vprFn := range probeToFn {
+				// Probe MUST fail `assert false` at its exact probe line or by probe method name.
+				// If Silicon/Carbon reports 0 errors or does not flag this specific probe, its precondition is vacuous!
+				aLine := probeAssertLine[pName]
+				lineMatched := aLine > 0 && (strings.Contains(pComb, fmt.Sprintf("@%d.", aLine)) ||
+					strings.Contains(pComb, fmt.Sprintf("(%d,", aLine)) ||
+					strings.Contains(pComb, fmt.Sprintf(":%d:", aLine)) ||
+					strings.Contains(pComb, fmt.Sprintf("line %d", aLine)))
+				// Fallback when there is only a single probe and solver emitted generic `Assertion false might not hold` without line info.
+				singleGeneric := len(probeToFn) == 1 && strings.Contains(pComb, "Assertion false might not hold")
+				if viperBackendSucceeded(pOut, pErr, pCode) || (!strings.Contains(pComb, pName) && !lineMatched && !singleGeneric) {
+					aionFn := vprFn
+					if orig, ok := sm.VprFnToAion[vprFn]; ok {
+						aionFn = orig
 					}
-					if len(vacuousFns) > 0 {
-						sort.Strings(vacuousFns)
-						info.Verdict = "vacuous"
-						vFn := vacuousFns[0]
-						vLoc := ViperSourceLoc{File: f.Path, Line: 1, Col: 1, Func: vFn}
-						if hdr, ok := sm.FnHeader[vFn]; ok {
-							vLoc = hdr
-						}
-						for _, loc := range sm.ByFunc[vFn] {
-							if loc.Kind == "requires" {
-								vLoc = loc
-								break
-							}
-						}
-						vDiag := ViperMappedDiag{
-							Kind:     "vacuity",
-							Category: "vacuity",
-							Rule:     "aion-viper/vacuous-precondition",
-							File:     vLoc.File,
-							Line:     vLoc.Line,
-							Col:      maxInt(1, vLoc.Col),
-							Func:     vFn,
-							Message:  fmt.Sprintf("vacuous precondition in %q: `requires` clauses are contradictory (`assert false` proved reachable)", vFn),
-							Hint:     "fix contradictory `requires` clauses so at least one valid input satisfies the precondition",
-						}
-						info.Diagnostics = []ViperMappedDiag{vDiag}
-						if cfg.SarifOut != "" {
-							_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(info.Diagnostics, f.Path), 0o644)
-						}
-						return nil, info, emitted, &Diagnostic{
-							ErrorCode:     "E311_VIPER_VACUOUS",
-							File:          vDiag.File,
-							Span:          Span{Line: vDiag.Line, Col: vDiag.Col},
-							Message:       vDiag.Message,
-							SuggestedEdit: vDiag.Hint,
-						}
+					vacuousFns = append(vacuousFns, aionFn)
+				}
+			}
+			if len(vacuousFns) > 0 {
+				sort.Strings(vacuousFns)
+				info.Verdict = "vacuous"
+				vFn := vacuousFns[0]
+				vLoc := ViperSourceLoc{File: f.Path, Line: 1, Col: 1, Func: vFn}
+				if hdr, ok := sm.FnHeader[vFn]; ok {
+					vLoc = hdr
+				}
+				for _, loc := range sm.ByFunc[vFn] {
+					if loc.Kind == "requires" {
+						vLoc = loc
+						break
 					}
+				}
+				vDiag := ViperMappedDiag{
+					Kind:     "vacuity",
+					Category: "vacuity",
+					Rule:     "aion-viper/vacuous-precondition",
+					File:     vLoc.File,
+					Line:     vLoc.Line,
+					Col:      maxInt(1, vLoc.Col),
+					Func:     vFn,
+					Message:  fmt.Sprintf("vacuous precondition in %q: `requires` clauses are contradictory (`assert false` proved reachable)", vFn),
+					Hint:     "fix contradictory `requires` clauses so at least one valid input satisfies the precondition",
+				}
+				info.Diagnostics = []ViperMappedDiag{vDiag}
+				if cfg.SarifOut != "" {
+					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(info.Diagnostics, f.Path), 0o644)
+				}
+				return nil, info, emitted, &Diagnostic{
+					ErrorCode:     "E311_VIPER_VACUOUS",
+					File:          vDiag.File,
+					Span:          Span{Line: vDiag.Line, Col: vDiag.Col},
+					Message:       vDiag.Message,
+					SuggestedEdit: vDiag.Hint,
 				}
 			}
 		}

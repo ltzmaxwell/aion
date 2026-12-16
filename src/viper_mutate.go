@@ -32,7 +32,7 @@ func collectViperMutationSites(f *File, onlyFns map[string]bool) []viperMutation
 		if len(onlyFns) > 0 && !onlyFns[fn.Name] {
 			continue
 		}
-		if len(onlyFns) == 0 && fn.Name == "main" && len(fn.Contracts) == 0 {
+		if len(onlyFns) == 0 && viperSkipsMain(f, fn) {
 			continue
 		}
 		fnFile := fn.File
