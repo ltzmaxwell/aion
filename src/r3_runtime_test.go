@@ -553,22 +553,12 @@ func main(os OS) i64 { sp := os.spawn() io := os.io() ck := os.clock() s := "x" 
 }
 
 func TestR3D9ExternRunTrapsLikeBuild(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "e.ao")
-	src := "package main\nextern \"C\" func unused_c(x i64) i64\nfunc add(a i64, b i64) i64 { return a + b }\nfunc main() i64 { var x i64 = add(9223372036854775807, 1) if x < 0 { return 7 } return 3 }\n"
-	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	u, d, err := loadUnit(path, nil)
-	if err != nil || d != nil {
-		t.Fatalf("%v %+v", err, d)
-	}
-	if d := checkFile(u.File); d != nil {
-		t.Fatalf("%+v", d)
-	}
-	code, err := evalFile(u.File)
-	if err != nil || code != 1 {
-		t.Fatalf("overflow must trap with code 1 on the extern route, got code %d err %v", code, err)
+	bin := buildTestAionc(t)
+	src := "package main\nextern \"C\" func unused_c(x i64) i64\nfunc add(a i64, b i64) i64 { return a + b }\nfunc main() i64 { print_i64(7) var x i64 = add(9223372036854775807, 1) if x < 0 { return 7 } return 3 }\n"
+	out, err := runAioncProg(t, bin, nil, src)
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 || !strings.Contains(out, "7") || !strings.Contains(out, "integer overflow") {
+		t.Fatalf("overflow must trap with code 1 in a program with extern declarations, got err %v, output %q", err, out)
 	}
 }
 
@@ -656,5 +646,12 @@ func TestR3T14SameCInAnyFolder(t *testing.T) {
 	}
 	if !strings.Contains(a, `"core/core.ao"`) || !strings.Contains(a, `"main.ao"`) {
 		t.Fatal("traces must still name the source files")
+	}
+}
+
+func TestR3CapPrintKeepsZeroBytes(t *testing.T) {
+	src := "package main\nfunc main(os OS) i64 { io := os.io() var b []u8 = make([]u8, 3) b[0] = 65 b[2] = 66 s := bytes_to_str(b) _ = io.print(s) _ = io.println(s) return 0 }\n"
+	if out, err := runAioncProg(t, buildTestAionc(t), nil, src); err != nil || out != "A\x00BA\x00B\n" {
+		t.Fatalf("got %q, err %v", out, err)
 	}
 }

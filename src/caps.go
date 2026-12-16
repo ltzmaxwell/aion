@@ -495,7 +495,7 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			return fmt.Sprintf("(aion_cap_check_io(%s), aion_cap_io_println(%s))", recvC, sc), "i64"
 		case "print":
 			sc, _ := argv(0)
-			return fmt.Sprintf("(aion_cap_check_io(%s), aion_print_str((%s).data))", recvC, sc), "i64"
+			return fmt.Sprintf("(aion_cap_check_io(%s), aion_print_s(%s))", recvC, sc), "i64"
 		case "args_len":
 			return fmt.Sprintf("(aion_cap_check_io(%s), aion_args_len())", recvC), "i64"
 		case "args_get":
@@ -1606,7 +1606,7 @@ static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, A
 #endif // !AION_SIM_MODE
 
 static inline int64_t aion_cap_io_println(AionStr s) {
-    aion_print_str(s.data);
+    aion_print_s(s);
     aion_print_str("\n");
     fflush(stdout);
     return 0;
