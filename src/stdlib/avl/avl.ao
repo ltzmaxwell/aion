@@ -55,8 +55,17 @@ func max_i64(a, b i64) i64
     return b
 }
 
+// hash_field writes "<byte length>:<bytes>", so no field content can be read as a boundary.
+func hash_field(s str) str {
+    return i64_to_str(len(s)) + ":" + s
+}
+
+// node_hash encodes each (tag, key, val, left, right) tuple uniquely; a node without children is a leaf.
 func node_hash(k, v, lh, rh str) str {
-    return sha256_hex("avl|" + k + "|" + v + "|" + lh + "|" + rh)
+    if len(lh) == 0 && len(rh) == 0 {
+        return sha256_hex("avl2-leaf|" + hash_field(k) + hash_field(v))
+    }
+    return sha256_hex("avl2-inner|" + hash_field(k) + hash_field(v) + hash_field(lh) + hash_field(rh))
 }
 
 func make_node(k, v str, left Ref[AvlNode], right Ref[AvlNode]) Ref[AvlNode] {
