@@ -655,3 +655,9 @@ func TestR3CapPrintKeepsZeroBytes(t *testing.T) {
 		t.Fatalf("got %q, err %v", out, err)
 	}
 }
+
+func TestR3CapBuilds(t *testing.T) {
+	runR3Cases(t, []r3RunCase{{name: "cap", src: `
+func main() i64 { var xs []i64 = make([]i64, 3) var e []str = make([]str, 0) push(mut xs, 4)
+    print_i64(i64(cap(xs) >= len(xs))) print_i64(i64(cap(e) >= 0)) return 0 }`, want: "11"}})
+}
