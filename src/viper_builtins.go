@@ -366,6 +366,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
 			fmt.Fprintf(buf, "%sassert %s >= 0 // bounds: negative slice length\n", ind, nv)
 		}
+		g.assertZero(buf, ind, ex.Span, elemTy, nv+" > 0")
 		hName := g.ensureMakeSeqHelper(elemTy)
 		return fmt.Sprintf("%s(%s)", hName, nv), sliceTy, true
 	}
@@ -518,6 +519,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			vv = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, vv, vty, g.sliceElemTypeRef(sty))
 			newSeq := fmt.Sprintf("(%s ++ Seq(%s))", sv, vv)
 			g.emitWritebackPlace(buf, ind, place, newSeq)
+			g.assertAround(buf, ind, ex.Span, place)
 			return "0", TypeRef{Name: "i64"}, true
 		}
 	case "new":
@@ -541,6 +543,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			mty := ats[0]
 			_, vty := g.mapKeyValTypeRefs(mty)
 			defV := g.viperDefaultVal(vty)
+			if g.checksRules(buf) && !g.fnRules.lazy[ex] {
+				g.assertZero(buf, ind, ex.Span, vty, fmt.Sprintf("!(%s in domain(%s))", kv, mv))
+			}
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", kv, mv, mv, kv, defV), vty, true
 		}
 	case "map_set":
@@ -554,6 +559,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			vv := g.flowInto(buf, ind, ex.Span, ex.Args[2].Expr, avs[1], ats[1], vt)
 			newMap := fmt.Sprintf("(%s[%s := %s])", mv, kv, vv)
 			g.emitWritebackPlace(buf, ind, place, newMap)
+			g.assertAround(buf, ind, ex.Span, place)
 			return "0", TypeRef{Name: "i64"}, true
 		}
 	case "map_del":
@@ -567,6 +573,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			hName := g.ensureMapDelHelper(kt, vt)
 			newMap := fmt.Sprintf("%s(%s, %s)", hName, mv, kv)
 			g.emitWritebackPlace(buf, ind, place, newMap)
+			g.assertAround(buf, ind, ex.Span, place)
 			return "0", TypeRef{Name: "i64"}, true
 		}
 	case "map_keys":
@@ -1092,6 +1099,9 @@ func (g *vipergen) emitChanRecv(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 	tmp, okTmp := g.freshTmp("sync"), g.freshTmp("chok")
 	fmt.Fprintf(buf, "%svar %s: %s\n%svar %s: Bool\n", ind, tmp, vt, ind, okTmp)
 	fmt.Fprintf(buf, "%s%s, %s := %s(%s)\n", ind, tmp, okTmp, sname, strings.Join(avs, ", "))
+	if g.checksRules(buf) && !g.fnRules.lazy[ex] {
+		g.assertZero(buf, ind, ex.Span, elemTy, "!"+okTmp)
+	}
 	return tmp, okTmp, elemTy
 }
 
