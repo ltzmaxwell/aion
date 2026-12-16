@@ -838,6 +838,13 @@ func findCCompiler() (string, error) {
 }
 
 func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []string) error {
+	// The commands refuse this with a better message; no other route may build it either.
+	if d := refuseNopanic(f); d != nil {
+		return *d
+	}
+	if name := unjudgedNopanic(f); name != "" {
+		return fmt.Errorf("%q is `nopanic`, but the prover has not looked at it", name)
+	}
 	src, err := genC(f)
 	if err != nil {
 		return err

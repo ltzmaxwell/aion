@@ -266,7 +266,15 @@ A value that depends on `@secret` data must not reach output, a public variable 
 
   `--viper` is stricter in two places: the rule of every struct variable in scope must also hold at the start of each loop pass, and a rule may not pass the value itself to a function. `emit-gno` refuses what it cannot express (closures, `with mut`, `mut` scalars, channels, mutexes) and a `mut` place or `push` target inside a struct with a rule when its index has a call.
 - `proof_assert(<expr>)`: Inline verification assertion checked statically against the current path facts.
-- **Meaning of *proven*:** a clause reported proven is true whenever the function returns. It does not promise that the function returns, or that it never traps. `nopanic` is checked only with `--viper`.
+- `nopanic` / `nopanic if <expr>`: The function never stops the program (when `<expr>` is true on entry). It is proven, or the program is refused (`E314_NOPANIC_UNPROVEN`); there is no run-time fallback.
+  - **What must be proven:** every check in the body: index, overflow, division, shift, `nil`, object in use elsewhere, `assert`, invariants, its own `ensures`, struct rules, negative `make` size. Every function it calls must be `nopanic` too, with its `requires` (and the condition of its `nopanic if`) proven at the call. Built-ins that can stop (files, network, threads, locks, channels, arguments, random keys) are refused.
+  - **The caller's part:** its own `requires` are assumed. A call that breaks one still stops with `"precondition failed"`; that is the caller's fault, and a `nopanic` caller must prove it.
+  - **Who decides:** the built-in prover; with `--viper` also Viper, for the operations it modelled. `--gnoprove` does not count, because it proves the Gno translation. `sim`, `sandbox` and `mcp-sandbox` use the built-in prover only. `emit-gno`, `emit-vpr` and `emit-smt` only warn.
+  - **Function values and interface methods** cannot carry `nopanic`, so a `nopanic` function cannot call them; use a named function or a type parameter. A generic function is judged for each use. In a `defer`, nothing proven earlier is used.
+  - **`extern "C"`:** `nopanic` there is trusted, not proven. The certificate lists these functions in `trust_summary.trusted_nopanic`.
+  - **Imports:** the certificate of the package must hold the proof (or the trust entry), else `E304_CERT_INVALID`.
+  - **Not promised:** running out of memory (including a `make` larger than the machine), running out of stack, being killed by the system, and a loop or recursion that never ends.
+- **Meaning of *proven*:** an `ensures` reported proven is true whenever the function returns. It does not promise that the function returns, or that it never stops the program; the second promise is `nopanic`.
 
 ### §7.2 Two-Tier Solver & Soundness Rules
 - **Tier 1 (`aion-lia-smt-v2`):** Built-in interval + linear relational arithmetic (`QF_LIA`) + `QF_NIA` Euclidean/stride reasoning + bit-width bounds + constant bitmask bounds + path-sensitive branching + `bool`/implication (`==>`) + struct field summaries.
@@ -280,7 +288,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 
 ### §7.3 Proof Certificates (`.cert.json`)
 `aionc check [--viper | --gnoprove] --emit-cert out.cert.json <target>` produces a content-addressed JSON certificate recording:
-- `prover`, `package`, `file_hash` (SHA-256 of canonical relative filenames + raw bytes), `deps` (pinned dependency `cert_hash` list), `status` (`"proven"` if all obligations discharged, `"tier2_pending"` if spec-only obligations await Tier-2 discharge, else `"partial"`), `obligations`, `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`), `prover_info` (including `obligations_viper` and `viper` metadata when `--viper` ran), `cert_hash`, and optional Ed25519 attestation fields (`signer_pubkey`, `signature`).
+- `prover`, `package`, `file_hash` (SHA-256 of canonical relative filenames + raw bytes), `deps` (pinned dependency `cert_hash` list), `status` (`"proven"` if all obligations discharged, `"tier2_pending"` if spec-only obligations await Tier-2 discharge, else `"partial"`), `obligations`, `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`, and `trusted_nopanic` when there are any), `prover_info` (including `obligations_viper` and `viper` metadata when `--viper` ran), `cert_hash`, and optional Ed25519 attestation fields (`signer_pubkey`, `signature`).
 - `aionc cert keygen [-o <prefix>]` generates an Ed25519 signing keypair (`<prefix>.key` mode `0600`, `<prefix>.pub` mode `0644`); `aionc check --emit-cert <c> --sign-cert <privkey>` signs the certificate.
 - `aionc verify-cert [--viper | --gnoprove] [--pubkey <pub>] [--offline] [--min-obligations N] [--dep-cert ...] <target> <cert.json>` re-checks source, signature, and obligations (`--offline --pubkey` completes cryptographic attestation in sub-millisecond time without JVM/Z3) and rejects stale sources (`E303_CERT_STALE`), tampered/mismatched certificates (`E304_CERT_INVALID`), partial/pending certificates (`E305_CERT_UNPROVEN`), invalid/missing Ed25519 signatures (`E306_CERT_SIGNATURE_INVALID`), missing dep certs (`E306_DEP_CERT_MISSING`), or vacuous certificates (`E308_CERT_VACUOUS`). `aionc mod verify [--viper] [--pubkey <pub>] [--offline] <target>` verifies the full transitive `aion.mod` dependency graph.
 
@@ -361,6 +369,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
+| `E314_NOPANIC_UNPROVEN` | Prover | A `nopanic` function holds an operation that is not proven safe; the message names it and what to add |
 | `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 

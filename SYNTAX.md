@@ -80,7 +80,8 @@ ParamList   := ParamGroup ("," ParamGroup)* ","?
 ParamGroup  := PassMode? Ident ("," Ident)* Type
 PassMode    := "mut" | "move" | "borrow" | "sink"
 RetSpec     := Type | "(" Type ("," Type)+ ")"
-Contract    := ("requires" | "ensures" | "decreases" | "nopanic") Expr?
+Contract    := ("requires" | "ensures" | "decreases") Expr
+             | "nopanic" ("if" Expr)?
 
 Block       := "{" Stmt* "}"
 Stmt        := Ident ":=" Expr
@@ -143,6 +144,7 @@ Stmt        := Ident ":=" Expr
 - **Scoped views & arenas:** `with [mut] v := target { ... }` locks the owner statically (and acquires `Ref[T]` borrow locks at runtime); `region name { ... }` allocates small RC objects in escape-safe bump slabs.
 - **Capabilities & purity:** `--strict-caps` / `caps strict` enforces a fail-closed allowlist (`E107_CAPABILITY_MISSING`); `pure func` forbids impure effects transitively (`E106_IMPURE_EFFECT`).
 - **Contracts & check elision:** `requires`, `ensures` (`result`, `r0`/`r1`, `old(...)`), `invariant`, `proof_assert` discharge via `aion-lia-smt-v2` + optional Z3 into `.cert.json`. Proven bounds/overflow/div-by-0/invariant checks are elided by default (`--no-proof-opt` to disable).
+- **`nopanic`:** the function never stops the program; proven, or refused with `E314_NOPANIC_UNPROVEN` (`SPEC.md` §7.1).
 
 ---
 

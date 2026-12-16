@@ -555,6 +555,9 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
 	obs, d := proveFile(u.File)
+	if d == nil {
+		d = refuseNopanic(u.File)
+	}
 	if d != nil {
 		return map[string]any{"ok": false, "stage": "prove", "diagnostic": d}
 	}
