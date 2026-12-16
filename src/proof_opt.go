@@ -40,18 +40,29 @@ type ProofElisionStats struct {
 	NonNullKept      int `json:"nonnull_kept,omitempty"`
 	PostcondElided   int `json:"postcond_elided,omitempty"`
 	PostcondKept     int `json:"postcond_kept,omitempty"`
+
+	StructRulesElided int `json:"struct_rules_elided,omitempty"`
+	StructRulesKept   int `json:"struct_rules_kept,omitempty"`
 }
 
 func (s ProofElisionStats) TotalElided() int {
-	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided + s.NonNullElided + s.PostcondElided
+	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided + s.NonNullElided + s.PostcondElided + s.StructRulesElided
 }
 
 func (s ProofElisionStats) TotalKept() int {
-	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept + s.NonNullKept + s.PostcondKept
+	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept + s.NonNullKept + s.PostcondKept + s.StructRulesKept
 }
 
 type invKey struct {
 	stmt *WhileStmt
+	idx  int
+}
+
+// ruleKey is one check of a struct rule: the expression, call, `with`, write or function it belongs
+// to, the variable it looks at, and which enclosing struct it tests (0 is the value itself).
+type ruleKey struct {
+	node any
+	name string
 	idx  int
 }
 
@@ -63,6 +74,7 @@ type ProofElisions struct {
 	SafeInvariant map[invKey]elisionState      // proven WhileStmt invariants (keyed by AST node + index, never collides across files)
 	SafeNonNull   map[any]elisionState         // proven non-nil Ref[T] dereferences (*FieldExpr, *FieldAssignStmt)
 	SafePostcond  map[*FnDecl]elisionState     // proven function postconditions (Viper-verified with runtime-guarded requires)
+	SafeRule      map[ruleKey]elisionState     // checks of struct rules
 	Stats         ProofElisionStats
 }
 
@@ -75,6 +87,7 @@ func newProofElisions() *ProofElisions {
 		SafeInvariant: map[invKey]elisionState{},
 		SafeNonNull:   map[any]elisionState{},
 		SafePostcond:  map[*FnDecl]elisionState{},
+		SafeRule:      map[ruleKey]elisionState{},
 	}
 }
 
@@ -154,6 +167,21 @@ func (pe *ProofElisions) recordInvariant(stmt *WhileStmt, idx int, ok bool) {
 	}
 }
 
+func (pe *ProofElisions) recordRule(k ruleKey, ok bool) {
+	if pe == nil || pe.SafeRule[k] == elisionUnsafe {
+		return
+	}
+	if ok {
+		pe.SafeRule[k] = elisionProven
+	} else {
+		pe.SafeRule[k] = elisionUnsafe
+	}
+}
+
+func (pe *ProofElisions) isRuleProven(k ruleKey) bool {
+	return pe != nil && !noProofOptFlag && pe.SafeRule[k] == elisionProven
+}
+
 // mergeFrom combines per-function elision records into pe, preserving elisionUnsafe dominance.
 func (pe *ProofElisions) mergeFrom(src *ProofElisions) {
 	if pe == nil || src == nil {
@@ -173,6 +201,9 @@ func (pe *ProofElisions) mergeFrom(src *ProofElisions) {
 	}
 	for k, st := range src.SafeInvariant {
 		pe.recordInvariant(k.stmt, k.idx, st == elisionProven)
+	}
+	for k, st := range src.SafeRule {
+		pe.recordRule(k, st == elisionProven)
 	}
 }
 
@@ -270,6 +301,13 @@ func (pe *ProofElisions) SummaryStats() ProofElisionStats {
 			s.PostcondKept++
 		}
 	}
+	for _, st := range pe.SafeRule {
+		if st == elisionProven {
+			s.StructRulesElided++
+		} else if st == elisionUnsafe {
+			s.StructRulesKept++
+		}
+	}
 	return s
 }
 
@@ -290,6 +328,9 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 	extra := ""
 	if stats.NonNullElided > 0 || stats.PostcondElided > 0 {
 		extra = fmt.Sprintf(" nonnull=%d postcond=%d", stats.NonNullElided, stats.PostcondElided)
+	}
+	if n := stats.StructRulesElided + stats.StructRulesKept; n > 0 {
+		extra += fmt.Sprintf(" struct_rules=%d/%d", stats.StructRulesElided, n)
 	}
 	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
 		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
@@ -337,6 +378,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 	for _, ed := range f.Enums {
 		enumsByName[ed.Name] = ed
 	}
+	rules := rulesOf(f)
 	var typeHasUncheckedPre func(ty TypeRef, seen map[string]bool) bool
 	typeHasUncheckedPre = func(ty TypeRef, seen map[string]bool) bool {
 		if ty.ResourceInv != nil {
@@ -364,7 +406,8 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 			sn = ""
 		}
 		if sd, ok := structsByName[sn]; ok {
-			if len(sd.Invariants) > 0 {
+			// Every caller checks a struct passed by value, except the parts that cannot run.
+			if len(sd.Invariants) > 0 && (sn != ty.Name || len(rules.partsOf(sd).spec) > 0) {
 				return true
 			}
 			if !seen["struct:"+sd.Name] {
@@ -399,6 +442,9 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		}
 		if fn.Recv != nil && typeHasUncheckedPre(fn.Recv.Type, map[string]bool{}) {
 			return false
+		}
+		if rules.inRule[fn.Name] {
+			return false // a rule calls it before the value is known to keep the rule
 		}
 		for _, p := range fn.Params {
 			if !p.Ghost && typeHasUncheckedPre(p.Type, map[string]bool{}) {
