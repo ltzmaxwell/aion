@@ -256,7 +256,7 @@ func (sm *ViperSourceMap) ParseSiliconCarbonErrors(rawOutput, fallbackFile strin
 
 		cex := sm.ParseViperCounterexample(strings.Join(cexLines, "\n"))
 		cat, rule, hint := classifyViperFailure(ln, loc.Kind)
-		cleanMsg := sm.rewriteVprRefsInText(ln)
+		cleanMsg := sourceNames(sm.rewriteVprRefsInText(ln))
 
 		d := ViperMappedDiag{
 			Kind:           "verification_failure",
