@@ -84,6 +84,9 @@ func checkDuplicateDecls(f *File) *Diagnostic {
 	}
 	for _, fn := range f.Funcs {
 		once(fn.File, funcs, "function", fn.Name, fn.Span)
+		if cName := strings.Replace(fn.Name, ".", "__", 1); cName != fn.Name {
+			once(fn.File, funcs, "function", cName, fn.Span) // the method's name in C
+		}
 		typeParams(fn.File, fn.TypeParams, fn.Span)
 		params(fn.File, fn.Params)
 	}
