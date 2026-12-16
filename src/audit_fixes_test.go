@@ -558,3 +558,53 @@ func main() i64 {
 }
 `)
 }
+
+// Code outside a library may implement its interfaces and change any object it was given.
+func TestLibraryAssumesOutsideWriters(t *testing.T) {
+	const keeper = `package lib
+type Box struct { v i64 }
+type Keeper interface {
+    take(b Ref[Box]) i64
+    run() i64
+}
+`
+	const node = `package lib
+type Node struct { v i64, next Ref[Node] }
+`
+	r3Reject(t, "object_handed_out_before", "keep", keeper+`func keep(k Keeper) i64
+    ensures result == 1
+{
+    var b = new(Box{v: 0})
+    _ = k.take(b)
+    b.v = 1
+    _ = k.run()
+    return b.v
+}
+`)
+	r3Reject(t, "node_the_library_never_changes", "keep", node+`func keep(f func() i64, b Ref[Node]) i64
+    requires !is_nil(b) && b.v == 1
+    ensures result == 1
+{
+    _ = f()
+    return b.v
+}
+`)
+	r3Accept(t, "value_read_before_the_call", keeper+`func keep(k Keeper) i64
+    ensures result == 1
+{
+    var b = new(Box{v: 1})
+    let v = b.v
+    _ = k.take(b)
+    _ = k.run()
+    b.v = v
+    return b.v
+}
+`)
+	r3Accept(t, "no_outside_call", node+`func one(b Ref[Node]) i64
+    requires !is_nil(b) && b.v == 1
+    ensures result == 1
+{
+    return b.v
+}
+`)
+}
