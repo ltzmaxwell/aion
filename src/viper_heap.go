@@ -352,6 +352,7 @@ func (g *vipergen) refReturnPermClauses(fn *FnDecl, rt TypeRef, rn string) []str
 // emitNewRef lowers `new(T{...})` into a Viper `new(...)` heap allocation and initializes all fields.
 func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (string, TypeRef) {
 	if len(ex.Args) != 1 {
+		g.refuse(ex.Span, "new without a single value")
 		return "null", TypeRef{Name: "Ref"}
 	}
 	sl, ok := ex.Args[0].Expr.(*StructLitExpr)
@@ -360,6 +361,7 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 		valExpr, valTy := g.evalExpr(buf, ind, ex.Args[0].Expr)
 		sd := g.structs[valTy.Name]
 		if sd == nil {
+			g.refuse(ex.Span, "new of a value that is not a struct")
 			return "null", TypeRef{Name: "Ref", DType: valTy.Name}
 		}
 		g.refStructs[sd.Name] = true
@@ -384,10 +386,15 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 	}
 	sd := g.structs[sl.TypeName]
 	if sd == nil {
+		g.refuse(ex.Span, "new of unknown struct "+sl.TypeName)
 		return "null", TypeRef{Name: "Ref", DType: sl.TypeName}
 	}
 	g.refStructs[sd.Name] = true
 	fieldVals := g.evalStructLitFieldVals(buf, ind, sd, sl)
+	if !g.refUsesPredicate(sd) {
+		g.keepStructs[sd.Name] = true
+		g.assertStructInv(buf, ind, sl.Span, sd, fmt.Sprintf("%s(%s)", viperADTCtor(sd.Name), strings.Join(fieldVals, ", ")))
+	}
 	tmp := g.freshTmp("ref")
 	fields := make([]string, 0, len(sd.Fields))
 	for _, fld := range sd.Fields {

@@ -96,8 +96,9 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 	evalArgs := make([]string, 0, len(args)+1)
 	stubParams := []viperTypedParam{{name: "_cap", vtype: vCapType}}
 	evalArgs = append(evalArgs, vRecv)
-	for i, a := range args {
-		av, aty := g.evalExpr(buf, ind, a.Expr)
+	avs, atys := g.evalArgsInOrder(buf, ind, args)
+	for i, av := range avs {
+		aty := atys[i]
 		evalArgs = append(evalArgs, av)
 		vt := g.viperType(aty)
 		if vt == "" {
@@ -189,8 +190,9 @@ func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName s
 
 	evalArgs := []string{vRecv}
 	stubParams := []viperTypedParam{{name: "_self", vtype: vIfaceTy}}
-	for i, a := range args {
-		av, aty := g.evalExpr(buf, ind, a.Expr)
+	avs, atys := g.evalArgsInOrder(buf, ind, args)
+	for i, av := range avs {
+		aty := atys[i]
 		evalArgs = append(evalArgs, av)
 		pt := aty
 		if i < len(im.Params) && im.Params[i].Type.Name != "" {
@@ -294,7 +296,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	// 1. Type casts: i8..u64, f32, f64
 	if isViperIntType(name) && len(ex.Args) == 1 {
 		av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
-		if aty.Name == "f32" || aty.Name == "f64" {
+		if isViperFloatType(aty.Name) {
 			g.needFloat = true
 			return fmt.Sprintf("%s(%s)", viperFloatToIntFn(name), av), TypeRef{Name: name}, true
 		}
@@ -308,23 +310,14 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	if (name == "f32" || name == "f64") && len(ex.Args) == 1 {
 		g.needFloat = true
 		av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
-		if aty.Name == "f32" || aty.Name == "f64" {
-			if name == "f32" {
-				return fmt.Sprintf("fRound32(%s)", av), TypeRef{Name: "f32"}, true
-			}
-			return av, TypeRef{Name: "f64"}, true
-		}
-		if name == "f32" {
-			return fmt.Sprintf("fRound32(fFromInt(%s))", av), TypeRef{Name: "f32"}, true
-		}
-		return fmt.Sprintf("fFromInt(%s)", av), TypeRef{Name: "f64"}, true
+		return viperToFloat(av, aty.Name, name), TypeRef{Name: name}, true
 	}
 
 	// 2. Explicit wrapping arithmetic (SPEC.md §3.2)
 	if (name == "wrap_add" || name == "wrap_sub" || name == "wrap_mul") && len(ex.Args) == 2 {
 		g.needWrap = true
-		lv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-		rv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+		avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+		lv, rv := avs[0], avs[1]
 		op := "+"
 		if name == "wrap_sub" {
 			op = "-"
@@ -381,8 +374,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		g.needDomains["AionChan"] = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
 			evalArgs = append(evalArgs, av)
 			vt := g.viperType(aty)
 			if vt == "" {
@@ -399,6 +393,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		tmp := g.freshTmp("ch")
 		fmt.Fprintf(buf, "%svar %s: AionChan\n", ind, tmp)
 		fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
+		if chTy.ResourceInv == nil {
+			g.freshResource[tmp] = ""
+		}
 		return tmp, chTy, true
 	}
 	if strings.HasPrefix(name, "make_mutex:") {
@@ -407,15 +404,12 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if ex.MakeType != nil {
 			muTy = *ex.MakeType
 		}
-		if muTy.ResourceInv == nil && g.pendingMutexInv != nil {
-			muTy.ResourceInv = g.pendingMutexInv
-			g.pendingMutexInvConsumed = true
-		}
 		g.needDomains["AionMutex"] = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
 			evalArgs = append(evalArgs, av)
 			vt := g.viperType(aty)
 			if vt == "" {
@@ -423,16 +417,12 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			}
 			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
 		}
+		initVal := g.viperDefaultVal(g.resourceElemType(muTy))
 		if len(evalArgs) >= 1 {
-			elemTy := parseElemKeyToTypeRef(muTy.DType)
-			if len(muTy.Inner) > 0 && muTy.Inner[0] != nil {
-				elemTy = *muTy.Inner[0]
-			}
-			for _, cl := range g.resourceInvClauses(muTy, elemTy, evalArgs[0]) {
-				g.markVprLine(buf, "fn", ex.Span, "invariant", "", ex)
-				fmt.Fprintf(buf, "%sassert %s // mutex_init_inv\n", ind, cl)
-			}
+			initVal = g.flowInto(buf, ind, ex.Span, ex.Args[0].Expr, evalArgs[0], atys[0], g.resourceElemType(muTy))
+			evalArgs[0] = initVal
 		}
+		g.assertResourceInit(buf, ind, ex.Span, muTy, initVal)
 		sname := "__aion_make_mutex_" + viperSanitizeRaw(dt)
 		g.ensureStub(viperStubDecl{
 			name:    sname,
@@ -442,6 +432,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		tmp := g.freshTmp("mu")
 		fmt.Fprintf(buf, "%svar %s: AionMutex\n", ind, tmp)
 		fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
+		if muTy.ResourceInv == nil {
+			g.freshResource[tmp] = initVal
+		}
 		return tmp, muTy, true
 	}
 
@@ -486,20 +479,25 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 				fmt.Fprintf(buf, "%s%s := __aion_cap_val(|%s|)\n", ind, tmp, av)
 				return tmp, TypeRef{Name: "i64"}, true
 			}
-			return "0", TypeRef{Name: "i64"}, true
+			return g.refuseExpr("cap of a value that is not a slice or string"), TypeRef{Name: "i64"}, true
 		}
 	case "append":
 		if len(ex.Args) == 2 {
-			sv, sty := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			vv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, ats := g.evalArgsInOrder(buf, ind, ex.Args)
+			sv, vv := avs[0], avs[1]
+			sty := ats[0]
+			vv = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, vv, ats[1], g.sliceElemTypeRef(sty))
 			return fmt.Sprintf("(%s ++ Seq(%s))", sv, vv), sty, true
 		}
 	case "push":
 		if len(ex.Args) == 2 {
-			vv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
-			sv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
+			// `mut` container: locate it, evaluate the value, then read and update its current contents.
+			place := g.freezePlace(buf, ind, ex.Args[0].Expr)
+			vv, vty := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			sv, sty := g.evalExpr(buf, ind, place)
+			vv = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, vv, vty, g.sliceElemTypeRef(sty))
 			newSeq := fmt.Sprintf("(%s ++ Seq(%s))", sv, vv)
-			g.emitWritebackPlace(buf, ind, ex.Args[0].Expr, newSeq)
+			g.emitWritebackPlace(buf, ind, place, newSeq)
 			return "0", TypeRef{Name: "i64"}, true
 		}
 	case "new":
@@ -512,35 +510,41 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		}
 	case "map_has":
 		if len(ex.Args) == 2 {
-			mv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			kv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			mv, kv := avs[0], avs[1]
 			return fmt.Sprintf("((%s in domain(%s)) ? 1 : 0)", kv, mv), TypeRef{Name: "i64"}, true
 		}
 	case "map_get":
 		if len(ex.Args) == 2 {
-			mv, mty := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			kv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, ats := g.evalArgsInOrder(buf, ind, ex.Args)
+			mv, kv := avs[0], avs[1]
+			mty := ats[0]
 			_, vty := g.mapKeyValTypeRefs(mty)
 			defV := g.viperDefaultVal(vty)
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", kv, mv, mv, kv, defV), vty, true
 		}
 	case "map_set":
 		if len(ex.Args) == 3 {
-			mv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			kv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
-			vv, _ := g.evalExpr(buf, ind, ex.Args[2].Expr)
+			place := g.freezePlace(buf, ind, ex.Args[0].Expr)
+			avs, ats := g.evalArgsInOrder(buf, ind, ex.Args[1:])
+			mv, mty := g.evalExpr(buf, ind, place)
+			kt, vt := g.mapKeyValTypeRefs(mty)
+			kv := g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, avs[0], ats[0], kt)
+			vv := g.flowInto(buf, ind, ex.Span, ex.Args[2].Expr, avs[1], ats[1], vt)
 			newMap := fmt.Sprintf("(%s[%s := %s])", mv, kv, vv)
-			g.emitWritebackPlace(buf, ind, ex.Args[0].Expr, newMap)
+			g.emitWritebackPlace(buf, ind, place, newMap)
 			return "0", TypeRef{Name: "i64"}, true
 		}
 	case "map_del":
 		if len(ex.Args) == 2 {
-			mv, mty := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			kv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			place := g.freezePlace(buf, ind, ex.Args[0].Expr)
+			kv, kty := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			mv, mty := g.evalExpr(buf, ind, place)
 			kt, vt := g.mapKeyValTypeRefs(mty)
+			kv = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, kv, kty, kt)
 			hName := g.ensureMapDelHelper(kt, vt)
 			newMap := fmt.Sprintf("%s(%s, %s)", hName, mv, kv)
-			g.emitWritebackPlace(buf, ind, ex.Args[0].Expr, newMap)
+			g.emitWritebackPlace(buf, ind, place, newMap)
 			return "0", TypeRef{Name: "i64"}, true
 		}
 	case "map_keys":
@@ -555,29 +559,29 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	case "str_eq":
 		if len(ex.Args) == 2 {
 			g.needStr = true
-			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			bv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			av, bv := avs[0], avs[1]
 			return fmt.Sprintf("((%s == %s) ? 1 : 0)", av, bv), TypeRef{Name: "i64"}, true
 		}
 	case "str_cmp":
 		if len(ex.Args) == 2 {
 			g.needStr = true
-			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			bv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			av, bv := avs[0], avs[1]
 			return fmt.Sprintf("((%s == %s) ? 0 : (strLt(%s, %s) ? -1 : 1))", av, bv, av, bv), TypeRef{Name: "i64"}, true
 		}
 	case "str_concat":
 		if len(ex.Args) == 2 {
 			g.needStr = true
-			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			bv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			av, bv := avs[0], avs[1]
 			return fmt.Sprintf("strCat(%s, %s)", av, bv), TypeRef{Name: "str"}, true
 		}
 	case "str_byte":
 		if len(ex.Args) == 2 {
 			g.needStr = true
-			sv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			iv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			sv, iv := avs[0], avs[1]
 			if g.opts.CheckOverflow {
 				g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
 				fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds: str_byte\n", ind, iv, iv, sv)
@@ -587,9 +591,8 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	case "str_slice":
 		if len(ex.Args) == 3 {
 			g.needStr = true
-			sv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			lo, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
-			hi, _ := g.evalExpr(buf, ind, ex.Args[2].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			sv, lo, hi := avs[0], avs[1], avs[2]
 			// Aion str_slice clamps out-of-range bounds cleanly (never traps).
 			sname := "__aion_str_slice"
 			g.ensureStub(viperStubDecl{
@@ -625,8 +628,8 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	case "str_find":
 		if len(ex.Args) == 2 {
 			g.needStr = true
-			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			bv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+			av, bv := avs[0], avs[1]
 			sname := "__aion_str_find"
 			g.ensureStub(viperStubDecl{
 				name:     sname,
@@ -718,8 +721,8 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	case "f32_to_bits":
 		if len(ex.Args) == 1 {
 			g.needFloat = true
-			av, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-			return fmt.Sprintf("f32ToBits(%s)", av), TypeRef{Name: "i64"}, true
+			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
+			return fmt.Sprintf("f32ToBits(%s)", viperToFloat(av, aty.Name, "f32")), TypeRef{Name: "i64"}, true
 		}
 	case "f64_to_bits":
 		if len(ex.Args) == 1 {
@@ -743,13 +746,12 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		g.needFloat = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
-		retTy := TypeRef{Name: "f64"}
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
-			if i == 0 && aty.Name == "f32" {
-				retTy = TypeRef{Name: "f32"}
-			}
-			evalArgs = append(evalArgs, av)
+		// The runtime computes all of these in f32 (sqrtf, powf, ...), whatever the argument type.
+		retTy := TypeRef{Name: "f32"}
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
+			evalArgs = append(evalArgs, viperToFloat(av, aty.Name, "f32"))
 			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: "Flt"})
 		}
 		sname := "__aion_math_" + name
@@ -778,8 +780,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		g.needStr = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
 			evalArgs = append(evalArgs, av)
 			vt := g.viperType(aty)
 			if vt == "" {
@@ -800,8 +803,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		g.needStr = true
 		evalArgs := make([]string, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
 			evalArgs = append(evalArgs, av)
 			vt := g.viperType(aty)
 			if vt == "" {
@@ -884,8 +888,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		argTypes := make([]TypeRef, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
 		var sigParts []string
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
 			evalArgs = append(evalArgs, av)
 			argTypes = append(argTypes, aty)
 			vt := g.viperType(aty)
@@ -907,6 +912,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			if len(resTy.Inner) > 0 && resTy.Inner[0] != nil {
 				elemTy = *resTy.Inner[0]
 			}
+			evalArgs[1] = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, evalArgs[1], argTypes[1], elemTy)
+			params[1].vtype = g.viperType(elemTy)
+			sigParts[1] = viperTypeTag(params[1].vtype)
 			for _, cl := range g.resourceInvClauses(resTy, elemTy, evalArgs[1]) {
 				g.markVprLine(buf, "fn", ex.Span, "invariant", "", ex)
 				fmt.Fprintf(buf, "%sassert %s // resource_inv\n", ind, cl)
@@ -939,7 +947,10 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		fmt.Fprintf(buf, "%svar %s: Int\n", ind, tmp)
 		fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
 		return tmp, TypeRef{Name: "i64"}, true
-	case "chan_recv", "chan_try_recv", "chan_recv_timeout", "mutex_get":
+	case "chan_recv", "chan_try_recv", "chan_recv_timeout":
+		v, _, ty := g.emitChanRecv(buf, ind, ex)
+		return v, ty, true
+	case "mutex_get":
 		evalArgs := make([]string, 0, len(ex.Args))
 		argTypes := make([]TypeRef, 0, len(ex.Args))
 		params := make([]viperTypedParam, 0, len(ex.Args))
@@ -963,8 +974,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			}
 		}
 		var sigParts []string
-		for i, a := range ex.Args {
-			av, aty := g.evalExpr(buf, ind, a.Expr)
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		for i, av := range avs {
+			aty := atys[i]
 			evalArgs = append(evalArgs, av)
 			argTypes = append(argTypes, aty)
 			if i == 0 && resTy.Name == "" && (aty.Name == "Chan" || aty.Name == "Mutex") {
@@ -1003,18 +1015,62 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 
 	// 6. Spec-only helper calls (when invoked inside expressions/specs)
 	if name == "has" && len(ex.Args) == 2 {
-		mv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-		kv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+		avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+		mv, kv := avs[0], avs[1]
 		return fmt.Sprintf("(%s in domain(%s))", kv, mv), TypeRef{Name: "bool"}, true
 	}
 	if name == "ite" && len(ex.Args) == 3 {
-		cv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-		tv, tty := g.evalExpr(buf, ind, ex.Args[1].Expr)
-		fv, _ := g.evalExpr(buf, ind, ex.Args[2].Expr)
+		if g.anyArgMayMutate(ex.Args[1:]) {
+			g.refuse(ex.Span, "ite with a branch that calls a function")
+		}
+		avs, ats := g.evalArgsInOrder(buf, ind, ex.Args)
+		cv, tv, fv := avs[0], avs[1], avs[2]
+		tty := ats[1]
 		return fmt.Sprintf("((%s) ? (%s) : (%s))", cv, tv, fv), tty, true
 	}
 
 	return "", TypeRef{}, false
+}
+
+// emitChanRecv lowers a receive to (value, ok). The channel's promise holds only when ok; a closed,
+// empty or timed-out channel gives the zero value.
+func (g *vipergen) emitChanRecv(buf *bytes.Buffer, ind string, ex *CallExpr) (string, string, TypeRef) {
+	avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+	if len(atys) == 0 || atys[0].Name != "Chan" {
+		return g.refuseExpr(ex.Callee + " on a value that is not a channel"), "false", g.exprTypeOrI64(ex)
+	}
+	chTy := atys[0]
+	elemTy := g.resourceElemType(chTy)
+	params := make([]viperTypedParam, 0, len(avs))
+	for i := range avs {
+		vt := g.viperType(atys[i])
+		if vt == "" {
+			vt = "Int"
+		}
+		params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
+	}
+	vt := g.viperType(elemTy)
+	if vt == "" {
+		vt = "Int"
+	}
+	enss := []string{fmt.Sprintf("!_ok ==> _res == %s", g.viperDefaultVal(elemTy))}
+	for _, cl := range g.resourceInvClauses(chTy, elemTy, "_res") {
+		enss = append(enss, fmt.Sprintf("_ok ==> (%s)", cl))
+	}
+	sname := fmt.Sprintf("__aion_%s_%s_%s", ex.Callee, viperTypeTag(vt), viperSanitizeRaw(chTy.DType))
+	if chTy.ResourceInv != nil {
+		sname = fmt.Sprintf("__aion_%s_inv_%d", ex.Callee, len(g.stubs)+1)
+	}
+	g.ensureStub(viperStubDecl{
+		name:    sname,
+		params:  params,
+		returns: []viperTypedParam{{name: "_res", vtype: vt}, {name: "_ok", vtype: "Bool"}},
+		ensures: enss,
+	})
+	tmp, okTmp := g.freshTmp("sync"), g.freshTmp("chok")
+	fmt.Fprintf(buf, "%svar %s: %s\n%svar %s: Bool\n", ind, tmp, vt, ind, okTmp)
+	fmt.Fprintf(buf, "%s%s, %s := %s(%s)\n", ind, tmp, okTmp, sname, strings.Join(avs, ", "))
+	return tmp, okTmp, elemTy
 }
 
 // emitOpaqueCallStub generates a well-typed bodiless Viper method call for any ambient/runtime/extern
@@ -1028,8 +1084,9 @@ func (g *vipergen) emitOpaqueCallStub(buf *bytes.Buffer, ind string, ex *CallExp
 	evalArgs := make([]string, 0, len(ex.Args))
 	params := make([]viperTypedParam, 0, len(ex.Args))
 	var sigParts []string
-	for i, a := range ex.Args {
-		av, aty := g.evalExpr(buf, ind, a.Expr)
+	avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+	for i, av := range avs {
+		aty := atys[i]
 		evalArgs = append(evalArgs, av)
 		vt := g.viperType(aty)
 		if vt == "" {

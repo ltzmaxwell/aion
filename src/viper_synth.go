@@ -1185,7 +1185,7 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 		if len(opts.OnlyFns) > 0 && !opts.OnlyFns[fn.Name] {
 			continue
 		}
-		if len(opts.OnlyFns) == 0 && fn.Name == "main" && len(fn.Contracts) == 0 {
+		if len(opts.OnlyFns) == 0 && viperSkipsMain(f, fn) {
 			continue
 		}
 		loops := collectFnLoops(fn)
@@ -1224,7 +1224,7 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 			if len(opts.OnlyFns) > 0 && !opts.OnlyFns[fn.Name] {
 				continue
 			}
-			if len(opts.OnlyFns) == 0 && fn.Name == "main" && len(fn.Contracts) == 0 {
+			if len(opts.OnlyFns) == 0 && viperSkipsMain(f, fn) {
 				continue
 			}
 			sugg, bRate, iRate := suggestVerifiedEnsuresForFn(f, fn, opts)
