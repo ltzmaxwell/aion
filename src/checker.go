@@ -3011,13 +3011,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if vty.Scoped && !vi.ty.Scoped {
 			return c.checkNotScopedEscape(vty, s.Span, fmt.Sprintf("assignment to non-scoped variable %q", s.Name))
 		}
-		if c.lastMaxCaptureDepth > vi.scopeDepth {
+		if c.lastMaxCaptureDepth > c.placeDepth(s.Name) {
 			return &Diagnostic{
 				ErrorCode:     "E105_SCOPED_ESCAPE",
 				File:          c.file,
 				Span:          s.Span,
-				Message:       fmt.Sprintf("scoped closure capturing shorter-lived local cannot be assigned to outer binding %q", s.Name),
-				SuggestedEdit: "declare the captured variable in an outer scope at least as broad as the closure variable, or capture by value",
+				Message:       fmt.Sprintf("scoped closure ends with the block it is created in, so it cannot be assigned to outer binding %q", s.Name),
+				SuggestedEdit: fmt.Sprintf("create the closure in the block that declares %q, or write to no captured variable", s.Name),
 			}
 		}
 		if lit, isLit := s.Value.(*IntLitExpr); isLit && lit.Unsigned && vi.ty.Name != "u64" {
@@ -3028,8 +3028,10 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Message:   fmt.Sprintf("integer literal %d overflows type %q", lit.UVal, vi.ty.Name),
 			}
 		}
-		vi.capturedVars = nil
-		vi.capturedByRef = nil
+		if len(c.blockDecls) <= vi.scopeDepth { // in a branch the old closure may stay
+			vi.capturedVars = nil
+			vi.capturedByRef = nil
+		}
 		vi.capturesCap = c.lastCapturesCap
 		if c.lastMaxCaptureDepth > vi.maxCaptureDepth {
 			vi.maxCaptureDepth = c.lastMaxCaptureDepth
@@ -3990,6 +3992,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 				}
 			}
+			if mode := map[PassMode]string{ModeMut: "mut", ModeSink: "move"}[p.Mode]; mode != "" && !c.lenient {
+				d := c.typeErr(p.Span, "closure parameter %q cannot be `%s`: a function value passes its arguments by value", p.Name, mode)
+				d.SuggestedEdit = "capture the variable instead, return the new value, or declare a named function"
+				return TypeRef{}, d
+			}
 			flExtra[p.Name] = p.Type
 			if err := c.checkTypeRefContractPurity(p.Type, "closure parameter type"); err != nil {
 				return TypeRef{}, err
@@ -4062,6 +4069,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				ex.Scoped = true
 				capturesNonSend = true
 			}
+		}
+		if ex.Scoped && len(caps) > 0 && maxCapDepth < len(c.blockDecls) {
+			maxCapDepth = len(c.blockDecls) // the captures of a scoped closure live in this block
 		}
 		savedVars := c.vars
 		savedCur := c.cur
@@ -4144,6 +4154,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		c.lastFnCaptures = caps
+		for _, capInfo := range caps {
+			c.lastFnCaptures = append(c.lastFnCaptures[:len(c.lastFnCaptures):len(c.lastFnCaptures)], c.heldCaptures(capInfo.Name)...)
+		}
 		c.lastCapturesCap = capturesCap
 		c.lastMaxCaptureDepth = maxCapDepth
 		rt := ex.RetType
@@ -4263,15 +4276,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, err
 		}
 		if len(vi.capturedVars) > 0 {
-			byRefSet := map[string]bool{}
-			for _, r := range vi.capturedByRef {
-				byRefSet[r] = true
-			}
-			var caps []CaptureInfo
-			for _, cn := range vi.capturedVars {
-				caps = append(caps, CaptureInfo{Name: cn, ByRef: byRefSet[cn]})
-			}
-			c.lastFnCaptures = caps
+			c.lastFnCaptures = c.heldCaptures(ex.Name)
 		}
 		c.lastCapturesCap = vi.capturesCap
 		c.lastMaxCaptureDepth = vi.maxCaptureDepth
@@ -4499,10 +4504,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		// Check aliasing across arguments in the same call (handles plain vars,
 		// field projections, and slice/map indexing via place-path overlap).
-		type borrowedPlace struct {
-			root string
-			segs []string
-			span Span
+		// captures of the closures this call can run while it holds its `mut` arguments
+		var callbackWrites []CaptureInfo
+		if vi := c.vars[ex.Callee]; vi != nil && vi.ty.Name == "Func" {
+			callbackWrites = append(callbackWrites, c.heldCaptures(ex.Callee)...)
 		}
 		var mutBorrowed []borrowedPlace
 		var anyBorrowed []borrowedPlace
@@ -4616,6 +4621,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
+			if _, isCall := arg.Expr.(*CallExpr); ty.Name == "Func" && !isCall {
+				callbackWrites = append(callbackWrites, c.lastFnCaptures...)
+			}
 			if i < len(params) && params[i].Mode == ModeMut {
 				if err := c.checkMutArg(arg, ty, params[i], i == 0 && calleeFn != nil && calleeFn.Recv != nil); err != nil {
 					return TypeRef{}, err
@@ -4633,6 +4641,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 				}
 			}
+		}
+
+		if err := c.checkCallbackWrites(callbackWrites, mutBorrowed, ex.Span); err != nil {
+			return TypeRef{}, err
 		}
 
 		if ifaceCall != nil {
@@ -5179,6 +5191,56 @@ func (c *Checker) indexableVar(name string, sp Span, write bool) (*varInfo, *Dia
 	}
 	return nil, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
 		Message: fmt.Sprintf("cannot index %q of type %s", name, vi.ty.Name)}
+}
+
+type borrowedPlace struct {
+	root string
+	segs []string
+	span Span
+}
+
+// placeDepth is the block depth of the variable that a write to name ends up in.
+func (c *Checker) placeDepth(name string) int {
+	vi := c.vars[name]
+	for vi.scopedProj && c.vars[vi.projRoot] != nil && c.vars[vi.projRoot] != vi {
+		vi = c.vars[vi.projRoot]
+	}
+	return vi.scopeDepth
+}
+
+// heldCaptures lists what the closure in variable name captures, also through closures it holds.
+func (c *Checker) heldCaptures(name string) []CaptureInfo {
+	vi := c.vars[name]
+	if vi == nil {
+		return nil
+	}
+	byRef := map[string]bool{}
+	for _, r := range vi.capturedByRef {
+		byRef[r] = true
+	}
+	var out []CaptureInfo
+	for _, n := range vi.capturedVars {
+		out = append(out, CaptureInfo{Name: n, ByRef: byRef[n]})
+	}
+	return out
+}
+
+// checkCallbackWrites refuses a call that holds a variable as `mut` and can also run a
+// closure that writes the same variable.
+func (c *Checker) checkCallbackWrites(caps []CaptureInfo, held []borrowedPlace, sp Span) *Diagnostic {
+	if c.lenient {
+		return nil
+	}
+	for _, ci := range caps {
+		for _, h := range held {
+			if ci.ByRef && h.root == ci.Name {
+				return &Diagnostic{ErrorCode: "E102_MUT_ALIAS", File: c.file, Span: sp,
+					Message:       fmt.Sprintf("%q is passed as `mut` while a closure in the same call also writes it", ci.Name),
+					SuggestedEdit: fmt.Sprintf("let the closure write another variable, or pass %q to it as a parameter", ci.Name)}
+			}
+		}
+	}
+	return nil
 }
 
 // checkMutArg requires a place of exactly the parameter's type: the callee writes through

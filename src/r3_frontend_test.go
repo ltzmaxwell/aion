@@ -421,3 +421,51 @@ func TestR3RepeatedMove(t *testing.T) {
 		{"closure_own_parameter", eat + r3Body(xs+"f := func(v []i64) i64 { return eat(move v) }\nprint_i64(f(xs) + f(xs))"), ""},
 	})
 }
+
+func TestR3ClosureAliasing(t *testing.T) {
+	h := "func hold(mut a []i64, f scoped func() i64) i64 { with mut q := a[0] { q = f() }\nreturn a[0] }\n"
+	xs := "var xs = make([]i64, 2)\n"
+	r3Run(t, []r3Case{
+		{"literal", h + r3Body(xs+"print_i64(hold(mut xs, func() i64 { xs = make([]i64, 0)\nreturn 1 }))"), "E102"},
+		{"closure_first", "func hold(f scoped func() i64, mut a []i64) i64 { a[0] = f()\nreturn 1 }\n" + r3Body(xs+"print_i64(hold(func() i64 { push(mut xs, 1)\nreturn 1 }, mut xs))"), "E102"},
+		{"element", "func set(mut a i64, f scoped func() i64) { a = f() }\n" + r3Body(xs+"set(mut xs[0], func() i64 { push(mut xs, 1)\nreturn 1 })"), "E102"},
+		{"receiver", "type H struct { v []i64 }\nfunc (mut h H) go(f scoped func() i64) i64 { h.v[0] = f()\nreturn 1 }\n" + r3Body("var h = H{v: make([]i64, 1)}\nprint_i64(h.go(func() i64 { h.v = make([]i64, 0)\nreturn 1 }))"), "E102"},
+		{"variable", h + r3Body(xs+"g := func() i64 { xs = make([]i64, 0)\nreturn 1 }\nprint_i64(hold(mut xs, g))"), "E102"},
+		{"copy_of_variable", h + r3Body(xs+"g := func() i64 { xs = make([]i64, 0)\nreturn 1 }\nk := g\nprint_i64(hold(mut xs, k))"), "E102"},
+		{"closure_in_closure", h + r3Body(xs+"g := func() i64 { xs = make([]i64, 0)\nreturn 1 }\nprint_i64(hold(mut xs, func() i64 { return g() }))"), "E102"},
+		{"assigned_in_branch", h + r3Body(xs+"var n = 0\nvar g scoped func() i64 = func() i64 { xs = make([]i64, 0)\nreturn 1 }\nif len(xs) > 5 { g = func() i64 { return 2 } }\nprint_i64(hold(mut xs, g) + n)"), "E102"},
+
+		{"other_variable", h + r3Body(xs+"var n = 0\nprint_i64(hold(mut xs, func() i64 { n = n + 1\nreturn n }))"), ""},
+		{"reading_closure", h + r3Body(xs+"print_i64(hold(mut xs, func() i64 { return len(xs) }))"), ""},
+		{"replaced", h + r3Body(xs+"var g scoped func() i64 = func() i64 { xs = make([]i64, 0)\nreturn 1 }\nprint_i64(g())\ng = func() i64 { return 2 }\nprint_i64(hold(mut xs, g))"), ""},
+	})
+}
+
+func TestR3ClosureParameters(t *testing.T) {
+	r3Run(t, []r3Case{
+		{"mut", r3Body("f := func(mut xs []i64) i64 { push(mut xs, 1)\nreturn len(xs) }\nvar a = make([]i64, 0)\nprint_i64(f(mut a))"), "E200"},
+		{"mut_unused", r3Body("f := func(x i64, mut y i64) i64 { return x }\nprint_i64(1)"), "E200"},
+		{"move", r3Body("f := func(sink xs []i64) i64 { return len(xs) }\nprint_i64(1)"), "E200"},
+		{"as_argument", "func ap(f scoped func(i64) i64) i64 { return f(1) }\n" + r3Body("print_i64(ap(func(mut x i64) i64 { x = 2\nreturn x }))"), "E200"},
+		{"plain", r3Body("f := func(xs []i64) i64 { return len(xs) }\nprint_i64(f(make([]i64, 2)))"), ""},
+	})
+}
+
+func TestR3ClosureLifetime(t *testing.T) {
+	v := "var z = 1\nvar f scoped func() i64 = func() i64 { return 1 }\n"
+	w := "func() i64 { z = z + 1\nreturn z }"
+	r3Run(t, []r3Case{
+		{"branch", r3Body(v + "if z > 0 { f = " + w + " }\nprint_i64(f())"), "E105"},
+		{"loop", r3Body(v + "for z < 3 { z++\nf = " + w + " }\nprint_i64(f())"), "E105"},
+		{"through_inner_variable", r3Body(v + "if z > 0 { g := " + w + "\nf = g }\nprint_i64(f())"), "E105"},
+		{"switch_case", r3Body(v + "switch z { case 1: f = " + w + " }\nprint_i64(f())"), "E105"},
+		{"wrapped", r3Body(v + "g := " + w + "\nif z > 0 { f = func() i64 { return g() } }\nprint_i64(f())"), "E105"},
+		{"with_projection", r3Body(v + "with mut q := f { q = " + w + " }\nprint_i64(f())"), "E105"},
+		{"mut_parameter", "func set(mut f scoped func() i64) { var z = 1\nf = " + w + " }\n" + r3Body("print_i64(1)"), "E105"},
+
+		{"same_block", r3Body(v + "f = " + w + "\nprint_i64(f())"), ""},
+		{"inner_block_only", r3Body("var z = 1\nif z > 0 { var g scoped func() i64 = " + w + "\ng = " + w + "\nprint_i64(g()) }"), ""},
+		{"no_captures", r3Body(v + "if z > 0 { f = func() i64 { return 2 } }\nprint_i64(f())"), ""},
+		{"read_only", r3Body("var z = 1\nvar f = func() i64 { return 1 }\nif z > 0 { f = func() i64 { return z } }\nprint_i64(f())"), ""},
+	})
+}
