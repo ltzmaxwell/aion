@@ -940,7 +940,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
 	g.traceActive = true
-	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), cStrLit(closFile), fl.Span.Line)
+	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), cStrLit(g.traceFile(closFile)), fl.Span.Line)
 	g.buf = &bodyBuf
 	g.scopes = nil
 	g.breakTargets = nil

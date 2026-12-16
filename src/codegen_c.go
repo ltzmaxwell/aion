@@ -691,6 +691,8 @@ type ctrlTarget struct {
 
 // cgen lowers checked Aion to C11.
 type cgen struct {
+	mainPath, root string            // main source file; folder its traces are relative to
+	traceFiles     map[string]string // absolute source path -> name in traces
 	structs        map[string]*StructDecl
 	enums          map[string]*EnumDecl
 	ifaces         map[string]*InterfaceDecl
@@ -804,9 +806,10 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	}
 
 	// Content-addressed native build cache under `AION_CACHE_DIR`, `<mod.Root>/.aion/build`,
-	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds.
+	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds,
+	// and for --c-src: the headers those files include are not part of the key.
 	cachePath := ""
-	if !noCacheFlag && !debugInfoFlag && activeSandboxPolicy == nil {
+	if !noCacheFlag && !debugInfoFlag && activeSandboxPolicy == nil && len(cSources) == 0 {
 		cacheRoot := os.Getenv("AION_CACHE_DIR")
 		if cacheRoot == "" && f != nil && f.Path != "" {
 			if mod, ok := findAionMod(f.Path); ok {
@@ -839,22 +842,11 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 			h.Write([]byte(strings.Join(flags, " ") + "\x00"))
 			h.Write([]byte(strings.Join(linkFlags, " ") + "\x00"))
 			h.Write([]byte(src))
-			for _, cs := range cSources {
-				raw, rerr := os.ReadFile(cs)
-				if rerr != nil {
-					cacheRoot = ""
-					break
-				}
-				h.Write([]byte("\x00" + filepath.Base(cs) + "\x00"))
-				h.Write(raw)
-			}
-			if cacheRoot != "" {
-				key := hex.EncodeToString(h.Sum(nil))[:24]
-				cachePath = filepath.Join(cacheRoot, key+".bin")
-				if raw, rerr := os.ReadFile(cachePath); rerr == nil && len(raw) > 0 {
-					if werr := writeFileAtomic(outBin, raw, 0o755); werr == nil {
-						return nil
-					}
+			key := hex.EncodeToString(h.Sum(nil))[:24]
+			cachePath = filepath.Join(cacheRoot, key+".bin")
+			if raw, rerr := os.ReadFile(cachePath); rerr == nil && len(raw) > 0 {
+				if werr := writeFileAtomic(outBin, raw, 0o755); werr == nil {
+					return nil
 				}
 			}
 		}
@@ -971,6 +963,7 @@ func genC(f *File) (string, error) {
 		ifaces:   make(map[string]*InterfaceDecl),
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
+		mainPath: f.Path,
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -2200,6 +2193,47 @@ func cStrLit(s string) string {
 	return b.String()
 }
 
+// traceFile is the name of a source file in run-time traces. An absolute path depends on
+// where the project lives, so it is cut to the part below its module or the main file's folder.
+func (g *cgen) traceFile(file string) string {
+	if !filepath.IsAbs(file) {
+		return filepath.ToSlash(file)
+	}
+	if n, ok := g.traceFiles[file]; ok {
+		return n
+	}
+	name := filepath.Base(file)
+	if mod, ok := findAionMod(file); ok {
+		if rel, err := filepath.Rel(mod.Root, file); err == nil {
+			name = filepath.ToSlash(rel)
+			if mod.Module != "" && mod.Root != g.mainRoot() {
+				name = mod.Module + "/" + name
+			}
+		}
+	} else if rel, err := filepath.Rel(g.mainRoot(), file); err == nil && !strings.HasPrefix(rel, "..") {
+		name = filepath.ToSlash(rel)
+	} else {
+		name = filepath.Base(filepath.Dir(file)) + "/" + name
+	}
+	if g.traceFiles == nil {
+		g.traceFiles = map[string]string{}
+	}
+	g.traceFiles[file] = name
+	return name
+}
+
+// mainRoot is the module folder of the main file, or the main file's own folder.
+func (g *cgen) mainRoot() string {
+	if g.root == "" {
+		if mod, ok := findAionMod(g.mainPath); ok {
+			g.root = mod.Root
+		} else if abs, err := filepath.Abs(g.mainPath); err == nil {
+			g.root = filepath.Dir(abs)
+		}
+	}
+	return g.root
+}
+
 func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
 	if debugInfoFlag && file != "" && line > 0 {
 		fmt.Fprintf(buf, "#line %d %s\n", line, cStrLit(file))
@@ -2320,7 +2354,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.emitLineDirective(&buf, fnFile, fn.Span.Line)
 	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
 	if g.traceActive {
-		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(fn.Name), cStrLit(fnFile), fn.Span.Line)
+		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(fn.Name), cStrLit(g.traceFile(fnFile)), fn.Span.Line)
 	}
 	g.prologue(&buf, fn, needsCallGuard)
 	g.declareDefers(&buf)
