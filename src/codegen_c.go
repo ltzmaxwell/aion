@@ -1509,16 +1509,16 @@ func (g *cgen) valTy(t TypeRef) string {
 				return "slice:" + g.valTy(in)
 			}
 		}
-		return g.sliceValTyFromDType(t.DType)
+		return g.sliceValTyFromDType(g.containerKey(t))
 	}
 	if t.Name == "Map" {
-		return "map:" + t.DType
+		return "map:" + g.containerKey(t)
 	}
 	if t.Name == "Chan" {
-		return "chan:" + t.DType
+		return "chan:" + g.containerKey(t)
 	}
 	if t.Name == "Mutex" {
-		return "mutex:" + t.DType
+		return "mutex:" + g.containerKey(t)
 	}
 	if t.Name != "" {
 		if _, ok := g.structs[t.Name]; ok {
@@ -3157,6 +3157,9 @@ func (g *cgen) val(c, t, want string) string {
 	if t == "nil" {
 		return "NULL"
 	}
+	if strings.HasPrefix(t, "structptr:") && want == "struct:"+strings.TrimPrefix(t, "structptr:") {
+		return "(*" + c + ")"
+	}
 	if t == want || want == "bool" || (t == "bool" && want == "i64") {
 		return c
 	}
@@ -3231,6 +3234,9 @@ func (g *cgen) expr(e Expr) (string, string) {
 		if v := g.find(ex.Name); v != nil {
 			if g.usePre && g.paramVars[ex.Name] == v {
 				return "_pre_" + ex.Name, v.ty
+			}
+			if isStructPtr(v.ty) {
+				return v.value(), "struct:" + strings.TrimPrefix(v.ty, "structptr:")
 			}
 			return v.ref(), v.ty
 		}
@@ -3312,6 +3318,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 			}
 		}
 		xc, xt := g.expr(ex.X)
+		if id, ok := ex.X.(*IdentExpr); ok {
+			if v := g.find(id.Name); v != nil && isStructPtr(v.ty) && xc == v.value() {
+				xc, xt = v.ref(), v.ty
+			}
+		}
 		if strings.HasPrefix(xt, "structptr:") {
 			sn := strings.TrimPrefix(xt, "structptr:")
 			return fmt.Sprintf("(%s->%s)", xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field)
@@ -3676,12 +3687,18 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		c, t := unary()
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", cType(st), g.val(c, t, "i64")), st), st
 	}
+	madeTy := func(kind, callee string) string {
+		if ex.MakeType != nil {
+			return g.valTy(*ex.MakeType)
+		}
+		return kind + strings.TrimPrefix(ex.Callee, callee)
+	}
 	if strings.HasPrefix(ex.Callee, "make_map:") {
-		mt := "map:" + strings.TrimPrefix(ex.Callee, "make_map:")
+		mt := madeTy("map:", "make_map:")
 		return g.hoistTemp(fmt.Sprintf("%s_new()", cType(mt)), mt), mt
 	}
 	if strings.HasPrefix(ex.Callee, "make_chan:") {
-		cht := "chan:" + strings.TrimPrefix(ex.Callee, "make_chan:")
+		cht := madeTy("chan:", "make_chan:")
 		capExpr := "1LL"
 		if len(ex.Args) >= 1 {
 			cc, ct := argv(0)
@@ -3690,7 +3707,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", chanCType(cht), capExpr), cht), cht
 	}
 	if strings.HasPrefix(ex.Callee, "make_mutex:") {
-		mut := "mutex:" + strings.TrimPrefix(ex.Callee, "make_mutex:")
+		mut := madeTy("mutex:", "make_mutex:")
 		elemTy := g.elemValTyFromKey(strings.TrimPrefix(mut, "mutex:"))
 		initExpr := g.zeroExprFor(elemTy)
 		if len(ex.Args) >= 1 {
