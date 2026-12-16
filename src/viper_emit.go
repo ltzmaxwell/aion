@@ -3349,6 +3349,8 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		cv = g.ensureBoolExpr(cv, cty)
 		lctx.usedBreak = true
 		fmt.Fprintf(buf, "%s  if (!(%s)) { goto %s }\n", ind, cv, lctx.breakLabel)
+	} else {
+		g.readCondLengths(buf, ind+"  ", s.Cond)
 	}
 	if g.inGhost && len(s.Decreases) > 0 && s.Decreases[0].Expr != nil {
 		g.inSpec = true
@@ -3377,6 +3379,9 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 	fmt.Fprintf(buf, "%s}\n", ind)
 	if lctx.usedBreak {
 		fmt.Fprintf(buf, "%slabel %s\n", ind, lctx.breakLabel)
+	}
+	if condIsPure {
+		g.readCondLengths(buf, ind, s.Cond)
 	}
 	forgetOutside()
 	g.loopStack = g.loopStack[:len(g.loopStack)-1]
@@ -5281,6 +5286,11 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 		}
 	}
 
+	for i, p := range callee.Params {
+		if i < len(ex.Args) && !p.Ghost && !callee.Ghost {
+			g.readArgLengths(buf, ind, callee, p, evalArgs[i])
+		}
+	}
 	g.markVprLine(buf, "fn", ex.Span, "callee_pre", "", ex)
 	vFnName := viperFnIdent(callee.Name)
 	if len(allLhs) > 0 {

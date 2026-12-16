@@ -1211,3 +1211,78 @@ func main() i64 {
 }
 `)
 }
+
+// A length read from a value in memory fits i64; nothing more may follow from that.
+func TestR3_ViperLengthReadsFitI64(t *testing.T) {
+	r3Accept(t, "grown_by_call_loop_and_push", `package main
+type Row struct {
+    fields []str
+}
+func fill(mut buf []u8, n i64) {
+    var i i64 = 0
+    for i < n
+        invariant i >= 0
+    {
+        push(mut buf, u8(1))
+        i++
+    }
+}
+func grow(mut buf []u8, n i64) i64
+    ensures result == len(buf)
+{
+    fill(mut buf, n)
+    return len(buf)
+}
+func size(s str) i64
+    ensures result == len(s)
+{
+    return len(s)
+}
+func cells(rows []Row) i64 {
+    var last i64 = 0
+    var i i64 = 0
+    for i < len(rows)
+        invariant i >= 0
+    {
+        fs := rows[i].fields
+        var j i64 = 0
+        for j < len(fs)
+            invariant j >= 0
+        {
+            last = size(fs[j] + "x")
+            j++
+        }
+        i++
+    }
+    return last
+}
+`)
+	r3Reject(t, "one_more_than_a_length", "over", `package main
+func over(mut buf []u8) i64 {
+    push(mut buf, u8(1))
+    return len(buf) + 1
+}
+`)
+	r3Reject(t, "sum_of_two_lengths", "both", `package main
+func both(a str, b str) i64 {
+    return len(a) + len(b)
+}
+`)
+	r3Reject(t, "past_the_last_index", "next", `package main
+func next(s str) i64 {
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        i++
+    }
+    return i + 1
+}
+`)
+	r3Reject(t, "ghost_sequence", "short", `package main
+lemma short(xs []i64)
+    ensures len(xs) <= 9223372036854775807
+{
+}
+`)
+}

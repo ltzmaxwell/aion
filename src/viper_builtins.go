@@ -457,6 +457,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if len(ex.Args) == 1 {
 			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
 			if aty.Name == "Slice" || aty.Name == "str" || aty.Name == "Map" {
+				g.readLength(buf, ind, av, aty)
 				return fmt.Sprintf("|%s|", av), TypeRef{Name: "i64"}, true
 			}
 			// Tensor or opaque: abstract non-negative length
