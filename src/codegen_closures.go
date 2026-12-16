@@ -803,6 +803,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.deferSeq = 0
 	g.inDefer = false
 	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = nil, nil, alwaysGhostVars(g.fn), nil
+	g.resetOrder(fl.Body)
 	collectDefers(fl.Body, &g.defers)
 	g.push()
 	for i := range g.defers {
@@ -906,14 +907,15 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 		caseInd := innerInd + "    "
 		var conds []string
 		for _, v := range sc.Values {
-			vc, vt := g.expr(v)
-			if s.Expr == nil {
-				conds = append(conds, fmt.Sprintf("(%s)", g.val(vc, vt, vt)))
-			} else if swTy == "str" {
-				conds = append(conds, fmt.Sprintf("(aion_str_eq_s(%s, %s) != 0)", swVar, vc))
-			} else {
-				conds = append(conds, fmt.Sprintf("(%s == %s)", swVar, g.val(vc, vt, swTy)))
-			}
+			conds = append(conds, "("+g.lazyBool(func() string {
+				vc, vt := g.expr(v)
+				if s.Expr == nil {
+					return g.val(vc, vt, vt)
+				} else if swTy == "str" {
+					return fmt.Sprintf("aion_str_eq_s(%s, %s) != 0", swVar, vc)
+				}
+				return fmt.Sprintf("%s == %s", swVar, g.val(vc, vt, swTy))
+			})+")")
 		}
 		condExpr := strings.Join(conds, " || ")
 		g.flushPre(caseInd)
