@@ -174,7 +174,15 @@ func viperToFloat(v, src, dst string) string {
 func viperFloatBinary(op, l, lty, r, rty string) (string, string, bool) {
 	ty := viperUnifyFloat(lty, rty)
 	fn := map[string]string{"+": "fAdd", "-": "fSub", "*": "fMul", "/": "fDiv"}[op]
-	l, r = viperToFloat(l, lty, ty), viperToFloat(r, rty, ty)
+	lf, rf := isViperFloatType(lty), isViperFloatType(rty)
+	switch {
+	case fn != "" || lf == rf:
+		l, r = viperToFloat(l, lty, ty), viperToFloat(r, rty, ty)
+	case lf: // a comparison keeps the exact integer
+		r = fmt.Sprintf("fExact(%s)", r)
+	default:
+		l = fmt.Sprintf("fExact(%s)", l)
+	}
 	switch op {
 	case "+", "-", "*", "/":
 		res := fmt.Sprintf("%s(%s, %s)", fn, l, r)
@@ -732,6 +740,7 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  function fRound32(a: Flt): Flt\n")
 		buf.WriteString("  function fFromInt(i: Int): Flt\n")
 		buf.WriteString("  function fFromInt32(i: Int): Flt\n")
+		buf.WriteString("  function fExact(i: Int): Flt\n")
 		buf.WriteString("  function fToInt(fval: Flt): Int\n")
 		buf.WriteString("  function fIsNaN(fval: Flt): Bool\n")
 		buf.WriteString("  function fIsInf(fval: Flt): Bool\n")
@@ -744,6 +753,10 @@ func (g *vipergen) emitViperPrelude(buf *bytes.Buffer) {
 		buf.WriteString("  axiom fltFromInt32Exact {\n")
 		buf.WriteString("    forall i: Int :: { fFromInt32(i) }\n")
 		buf.WriteString("      -16777216 <= i && i <= 16777216 ==> fFromInt32(i) == fFromInt(i)\n")
+		buf.WriteString("  }\n")
+		buf.WriteString("  axiom fltExactInt {\n")
+		buf.WriteString("    forall i: Int :: { fExact(i) }\n")
+		buf.WriteString("      -9007199254740992 <= i && i <= 9007199254740992 ==> fExact(i) == fFromInt(i)\n")
 		buf.WriteString("  }\n")
 		buf.WriteString("  axiom fltFromIntRoundTrip {\n")
 		buf.WriteString("    forall i: Int :: { fFromInt(i) }\n")

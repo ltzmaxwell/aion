@@ -120,12 +120,64 @@ func constFloat(v float64, typ string) (constVal, string) {
 	return constVal{kind: ckFloat, fval: v, ftext: floatText(v), typ: typ}, ""
 }
 
-func (v constVal) float() float64 {
+// float is v in the float type typ; a number that typ cannot hold exactly is rounded once.
+func (v constVal) float(typ string) float64 {
+	f := v.fval
 	if v.kind == ckInt {
-		f, _ := new(big.Float).SetInt(v.num).Float64()
-		return f
+		f = intToFloat(v.num, typ)
+	} else if typ == "f32" {
+		f = float64(float32(f))
 	}
-	return v.fval
+	return f
+}
+
+func intToFloat(n *big.Int, typ string) float64 {
+	x := new(big.Float).SetInt(n)
+	if typ == "f32" {
+		f, _ := x.Float32()
+		return float64(f)
+	}
+	f, _ := x.Float64()
+	return f
+}
+
+// floatHolds reports whether the float type typ has exactly the value n.
+func floatHolds(n *big.Int, typ string) bool {
+	f := intToFloat(n, typ)
+	return !math.IsInf(f, 0) && new(big.Float).SetInt(n).Cmp(big.NewFloat(f)) == 0
+}
+
+// floatLiteral computes an expression of float literals as the compiled program does.
+func floatLiteral(e Expr) float64 {
+	switch x := e.(type) {
+	case *FloatLitExpr:
+		return x.Val
+	case *UnaryExpr:
+		return -floatLiteral(x.X)
+	case *BinaryExpr:
+		l, r := floatLiteral(x.Left), floatLiteral(x.Right)
+		switch x.Op {
+		case "+":
+			return l + r
+		case "-":
+			return l - r
+		case "*":
+			return l * r
+		}
+		return l / r
+	}
+	return 0
+}
+
+// cmpNums compares the exact values of two numbers.
+func cmpNums(l, r constVal) int {
+	rat := func(v constVal) *big.Rat {
+		if v.kind == ckInt {
+			return new(big.Rat).SetInt(v.num)
+		}
+		return new(big.Rat).SetFloat64(v.fval)
+	}
+	return rat(l).Cmp(rat(r))
 }
 
 // constCast applies the cast `typ(v)` the way the compiled program would.
@@ -134,7 +186,7 @@ func constCast(v constVal, typ string) (constVal, string) {
 		return constVal{}, fmt.Sprintf("cannot cast %s to %s", v.typeName(), typ)
 	}
 	if typ[0] == 'f' {
-		return constFloat(v.float(), typ)
+		return constFloat(v.float(typ), typ)
 	}
 	if v.kind == ckInt {
 		return constInt(wrapInt(v.num, typ), typ)
@@ -156,7 +208,10 @@ func constAs(v constVal, ty TypeRef) (constVal, string) {
 		if v.typ == "f64" && ty.Name == "f32" {
 			return constVal{}, bad
 		}
-		return constFloat(v.float(), ty.Name)
+		if v.kind == ckInt && !floatHolds(v.num, ty.Name) {
+			return constVal{}, fmt.Sprintf("%s cannot hold %s exactly", ty.Name, v.num)
+		}
+		return constFloat(v.float(ty.Name), ty.Name)
 	case ty.Name == "str" && v.kind == ckStr, ty.Name == "bool" && v.kind == ckBool:
 		return v, ""
 	case !isNumType(ty.Name) && ty.Name != "str" && ty.Name != "bool":
@@ -229,7 +284,26 @@ func evalConstBinary(op string, l, r constVal) (constVal, string) {
 		} else if l.typ == "f32" || r.typ == "f32" {
 			typ = "f32"
 		}
-		a, b := l.float(), r.float()
+		in := typ
+		if in == "" {
+			in = "f64"
+		}
+		// A float literal takes the type of the other side.
+		for _, v := range []*constVal{&l, &r} {
+			if v.kind == ckFloat && v.typ == "" && in == "f32" && l.kind == r.kind {
+				if v.fval = v.float(in); math.IsInf(v.fval, 0) {
+					return constVal{}, "constant overflows f32"
+				}
+			}
+		}
+		if strings.Contains("+-*/", op) {
+			for _, v := range []constVal{l, r} {
+				if v.kind == ckInt && !floatHolds(v.num, in) {
+					return constVal{}, fmt.Sprintf("%s cannot hold %s exactly", in, v.num)
+				}
+			}
+		}
+		a, b := l.float(in), r.float(in)
 		switch op {
 		case "+":
 			return constFloat(a+b, typ)
@@ -243,12 +317,7 @@ func evalConstBinary(op string, l, r constVal) (constVal, string) {
 			}
 			return constFloat(a/b, typ)
 		}
-		if a < b {
-			return compare(-1)
-		} else if a > b {
-			return compare(1)
-		}
-		return compare(0)
+		return compare(cmpNums(l, r))
 	}
 	return constVal{}, mismatch
 }
@@ -261,6 +330,21 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 		typ = r.typ
 	case r.typ != l.typ && !(r.typ == "" && l.typ != "" && intFits(r.num, l.typ)):
 		typ = "i64"
+	}
+	at := typ
+	switch op {
+	case "&", "|", "^":
+		if at = "i64"; l.typ == "u64" {
+			at = "u64"
+		}
+	case "+", "-", "*", "/", "%":
+	default:
+		at = ""
+	}
+	for _, v := range []constVal{l, r} {
+		if at != "" && !intFits(v.num, at) {
+			return constVal{}, fmt.Sprintf("operator %s works in %s here, which cannot hold %s", op, at, v.num)
+		}
 	}
 	z := new(big.Int)
 	switch op {
