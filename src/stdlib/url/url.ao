@@ -5,12 +5,15 @@ import "std/errors"
 // Certified zero-GC `std/url`: RFC 3986 URL parser, percent-encoding/decoding,
 // and deterministic sorted-key query encoding (0 Perceus RC leaks).
 
+// URL holds `path` decoded. `raw_path` is set by parse when the text used another encoding than
+// path_escape would; to_str prints it as long as it still stands for `path`.
 type URL struct {
     scheme str
     user str
     host str
     port str
     path str
+    raw_path str
     raw_query str
     fragment str
 }
@@ -153,59 +156,167 @@ func path_unescape(s str) (str, Error) {
     return unescape_mode(s, false)
 }
 
+// parse_query decodes "k=v&..."; when a key is repeated, the last value stays.
 func parse_query(raw str) (Map[str, str], Error) {
     var out = make(Map[str, str])
-    var rem str = raw
-    for len(rem) > 0 {
-        var amp i64 = str_find(rem, "&")
-        var pair str = rem
-        if amp < 0 {
-            rem = ""
-        } else {
-            pair = str_slice(rem, 0, amp)
-            rem = str_slice(rem, amp + 1, len(rem))
+    var start i64 = 0
+    var eq i64 = -1
+    var i i64 = 0
+    for i <= len(raw) {
+        if i < len(raw) && str_byte(raw, i) == 61 && eq < 0 {
+            eq = i
+        } else if i == len(raw) || str_byte(raw, i) == 38 {
+            if i > start {
+                if eq < 0 {
+                    eq = i
+                }
+                k, kerr := query_unescape(str_slice(raw, start, eq))
+                if errors.is_err(kerr) {
+                    return out, kerr
+                }
+                var raw_v str = ""
+                if eq < i {
+                    raw_v = str_slice(raw, eq + 1, i)
+                }
+                v, verr := query_unescape(raw_v)
+                if errors.is_err(verr) {
+                    return out, verr
+                }
+                map_set(mut out, k, v)
+            }
+            start = i + 1
+            eq = -1
         }
-        if len(pair) == 0 {
-            continue
-        }
-        var eq i64 = str_find(pair, "=")
-        var raw_k str = pair
-        var raw_v str = ""
-        if eq >= 0 {
-            raw_k = str_slice(pair, 0, eq)
-            raw_v = str_slice(pair, eq + 1, len(pair))
-        }
-        k, kerr := query_unescape(raw_k)
-        if errors.is_err(kerr) {
-            return out, kerr
-        }
-        v, verr := query_unescape(raw_v)
-        if errors.is_err(verr) {
-            return out, verr
-        }
-        map_set(mut out, k, v)
+        i++
     }
     return out, errors.ok()
 }
 
+func append_str(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
 func encode_query(m Map[str, str]) str {
     ks := map_keys(m)
-    var out str = ""
+    var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(ks) {
         if i > 0 {
-            out = out + "&"
+            push(mut out, u8(38))
         }
-        k := ks[i]
-        v := map_get(m, k)
-        if len(v) <= 9223372036854775807 {
-            out = out + query_escape(k) + "=" + query_escape(v)
-        } else {
-            out = out + query_escape(k) + "=" + v
+        append_str(mut out, query_escape(ks[i]))
+        push(mut out, u8(61))
+        append_str(mut out, query_escape(map_get(m, ks[i])))
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+func is_sub_delim(b i64) bool {
+    return b == 33 || b == 36 || (b >= 38 && b <= 44) || b == 59 || b == 61
+}
+
+// check_authority_part checks a user or host name: unreserved bytes, sub-delimiters, non-ASCII
+// bytes, valid %XX escapes and, for a user, ':' and '@'.
+func check_authority_part(s str, is_user bool) bool {
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b == 37 {
+            if i + 2 >= len(s) {
+                return false
+            }
+            hi := hex_val(str_byte(s, i + 1))
+            if hi < 0 || hex_val(str_byte(s, i + 2)) < 0 || (!is_user && hi < 8) {
+                // An escaped ASCII byte in a host name only serves to disguise it.
+                return false
+            }
+            i = i + 2
+        } else if !is_unreserved(b) && !is_sub_delim(b) && b < 128 && !(is_user && (b == 58 || b == 64)) {
+            return false
         }
         i++
     }
-    return out
+    return true
+}
+
+// check_ip_literal checks the text between [ and ]: an IPv6 address with an optional %zone.
+func check_ip_literal(s str) bool {
+    var colons i64 = 0
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b == 37 {
+            return colons >= 2 && i + 1 < len(s) && check_authority_part(str_slice(s, i + 1, len(s)), false)
+        }
+        if b == 58 {
+            colons++
+        } else if b != 46 && hex_val(b) < 0 {
+            return false
+        }
+        i++
+    }
+    return colons >= 2
+}
+
+func check_port(s str) bool {
+    var v i64 = 0
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b < 48 || b > 57 || v > 65535 {
+            return false
+        }
+        v = v * 10 + (b - 48)
+        i++
+    }
+    return v <= 65535
+}
+
+// parse_authority reads [user@]host[:port]. The last '@' ends the user, as in browsers and Go.
+func parse_authority(auth str) (str, str, str, Error) {
+    var at i64 = len(auth) - 1
+    for at >= 0 && str_byte(auth, at) != 64 {
+        at = at - 1
+    }
+    var user str = ""
+    var rest str = auth
+    if at >= 0 {
+        user = str_slice(auth, 0, at)
+        rest = str_slice(auth, at + 1, len(auth))
+    }
+    if !check_authority_part(user, true) {
+        return "", "", "", errors.invalid("invalid user in URL")
+    }
+    if len(rest) > 0 && str_byte(rest, 0) == 91 {
+        close := str_find(rest, "]")
+        if close < 0 || (close + 1 < len(rest) && str_byte(rest, close + 1) != 58) || !check_ip_literal(str_slice(rest, 1, close)) {
+            return "", "", "", errors.invalid("invalid IP address in URL")
+        }
+    }
+    host, port := split_host_port(rest)
+    if str_find(host, ":") < 0 && !check_authority_part(host, false) {
+        return "", "", "", errors.invalid("invalid host in URL")
+    }
+    if !check_port(port) {
+        return "", "", "", errors.invalid("invalid port in URL")
+    }
+    return user, host, port, errors.ok()
+}
+
+func has_control(s str) bool {
+    var i i64 = 0
+    for i < len(s) {
+        if str_byte(s, i) < 32 || str_byte(s, i) == 127 {
+            return true
+        }
+        i++
+    }
+    return false
 }
 
 func split_host_port(hostport str) (str, str) {
@@ -231,7 +342,12 @@ func split_host_port(hostport str) (str, str) {
     return str_slice(hostport, 0, col), str_slice(hostport, col + 1, n)
 }
 
+// parse splits a URL into its parts. Control bytes, a malformed host and a port that is not a
+// number up to 65535 are errors.
 func parse(raw str) (URL, Error) {
+    if has_control(raw) {
+        return URL{}, errors.invalid("control character in URL")
+    }
     var u URL = URL{}
     var rest str = raw
     // 1. Fragment (#...)
@@ -274,12 +390,11 @@ func parse(raw str) (URL, Error) {
         } else {
             rest = ""
         }
-        var at i64 = str_find(auth, "@")
-        if at >= 0 {
-            u.user = str_slice(auth, 0, at)
-            auth = str_slice(auth, at + 1, len(auth))
+        user, h, p, aerr := parse_authority(auth)
+        if errors.is_err(aerr) {
+            return URL{}, aerr
         }
-        h, p := split_host_port(auth)
+        u.user = user
         u.host = h
         u.port = p
     }
@@ -290,6 +405,9 @@ func parse(raw str) (URL, Error) {
             return URL{}, perr
         }
         u.path = p_unesc
+        if path_escape(p_unesc) != rest {
+            u.raw_path = rest
+        }
     }
     return u, errors.ok()
 }
@@ -304,26 +422,77 @@ func (u URL) host_port() str {
     return u.host + ":" + u.port
 }
 
+// escape_bytes percent-encodes blanks, control bytes and the bytes in `unsafe`.
+func escape_bytes(s str, unsafe str) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        var hit bool = b <= 32 || b == 127
+        var j i64 = 0
+        for j < len(unsafe) && !hit {
+            hit = str_byte(unsafe, j) == b
+            j++
+        }
+        if hit {
+            push(mut out, u8(37))
+            push(mut out, upper_hex((b >> 4) & 15))
+            push(mut out, upper_hex(b & 15))
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+// path_text is the path as to_str prints it.
+func (u URL) path_text() str {
+    if len(u.raw_path) > 0 && escape_bytes(u.raw_path, "?#") == u.raw_path {
+        back, err := path_unescape(u.raw_path)
+        if errors.is_ok(err) && back == u.path {
+            return u.raw_path
+        }
+    }
+    return path_escape(u.path)
+}
+
+// to_str prints the URL so that parse gives the same parts back.
 func (u URL) to_str() str {
     var out str = ""
     if len(u.scheme) > 0 {
         out = out + u.scheme + ":"
     }
-    if len(u.host) > 0 || len(u.user) > 0 {
+    authority := len(u.host) > 0 || len(u.user) > 0 || len(u.port) > 0
+    if authority {
         out = out + "//"
         if len(u.user) > 0 {
-            out = out + u.user + "@"
+            out = out + escape_bytes(u.user, "/?#@[]\\") + "@"
         }
-        out = out + u.host_port()
+        out = out + escape_bytes(u.host_port(), "/?#@\\")
     }
-    if len(u.path) > 0 {
-        out = out + path_escape(u.path)
+    var p str = u.path_text()
+    if authority {
+        if len(p) > 0 && str_byte(p, 0) != 47 {
+            p = "/" + p
+        }
+    } else if len(p) >= 2 && str_slice(p, 0, 2) == "//" {
+        // Without this, the first path segment would read as a host.
+        p = "/%2F" + str_slice(p, 2, len(p))
+    } else if len(u.scheme) == 0 {
+        col := str_find(p, ":")
+        slash := str_find(p, "/")
+        if col >= 0 && (slash < 0 || col < slash) {
+            // Without this, the text before the colon would read as a scheme.
+            p = escape_bytes(str_slice(p, 0, col + 1), ":") + str_slice(p, col + 1, len(p))
+        }
     }
+    out = out + p
     if len(u.raw_query) > 0 {
-        out = out + "?" + u.raw_query
+        out = out + "?" + escape_bytes(u.raw_query, "#")
     }
     if len(u.fragment) > 0 {
-        out = out + "#" + u.fragment
+        out = out + "#" + escape_bytes(u.fragment, "")
     }
     return out
 }

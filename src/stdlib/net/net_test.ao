@@ -60,3 +60,27 @@ func test_ip_and_cidr() {
     assert(cidr_contains(c6, ip6), "cidr v6 contains")
     assert(!cidr_contains(c6, ula), "cidr v6 excludes")
 }
+
+func test_ipv6_with_ipv4_part() {
+    a, e1 := parse_ip("::ffff:1.2.3.4")
+    b, _ := parse_ip("::ffff:102:304")
+    assert(errors.is_ok(e1) && format_ip(a) == format_ip(b), format_ip(a))
+    c, e2 := parse_ip("64:ff9b:1:2:3:4:192.0.2.255")
+    assert(errors.is_ok(e2) && format_ip(c) == "64:ff9b:1:2:3:4:c000:2ff", format_ip(c))
+    d, e3 := parse_ip("::0.0.0.1")
+    assert(errors.is_ok(e3) && format_ip(d) == "::1", format_ip(d))
+    var bad []str = make([]str, 0)
+    push(mut bad, "::1.2.3")
+    push(mut bad, "::1.2.3.4:5")
+    push(mut bad, "1.2.3.4::")
+    push(mut bad, "::1.2.3.256")
+    push(mut bad, "1:2:3:4:5:6:7:1.2.3.4")
+    push(mut bad, "1:2:3:4:5:1.2.3.4")
+    push(mut bad, "::1.2.3.4.5")
+    var i i64 = 0
+    for i < len(bad) {
+        _, err := parse_ip(bad[i])
+        assert(errors.is_err(err), "must be refused: " + bad[i])
+        i++
+    }
+}

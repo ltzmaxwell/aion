@@ -53,3 +53,40 @@ func test_rfc8259_rejections() {
     assert(valid("{}"), "empty object valid")
     assert(valid("[]"), "empty array valid")
 }
+
+func as_int(raw str) str {
+    v, err := parse(raw)
+    if errors.is_err(err) {
+        return "parse error"
+    }
+    n, ok := v.as_i64()
+    if !ok {
+        return "no"
+    }
+    return i64_to_str(n)
+}
+
+func test_numbers_that_do_not_fit() {
+    assert(as_int("9223372036854775807") == "9223372036854775807", "maximum")
+    assert(as_int("-9223372036854775808") == "-9223372036854775808", "minimum")
+    assert(as_int("9223372036854775808") == "no" && as_int("-9223372036854775809") == "no", "one past the limits")
+    assert(as_int("1e300") == "no" && as_int("1e400") == "no", "huge exponents")
+    assert(as_int("1e3") == "1000" && as_int("-2.0") == "-2", "whole numbers in float form")
+    assert(as_int("1.9") == "no" && as_int("9007199254740993.0") == "no", "fractions and rounded values")
+    v, _ := parse("[12345678901234567890, 1e400, 0.1]")
+    assert(stringify(v) == "[12345678901234567890,1e400,0.1]", "text of large numbers is kept")
+    big, _ := v.at(1)
+    _, ok := big.as_f64()
+    assert(!ok, "1e400 does not fit f64")
+}
+
+func test_lone_surrogate_keeps_the_next_escape() {
+    v, _ := parse("\"\\ud800\\u0041bc\\ud800\\ud83d\\ude00\"")
+    s, _ := v.as_str()
+    assert(s == "�Abc�😀", "each lone surrogate is one replacement character")
+}
+
+func test_pretty_print_layout() {
+    v, _ := parse("{\"a\":[1,{}],\"b\":[]}")
+    assert(stringify_indent(v, "  ") == "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}", "indentation")
+}

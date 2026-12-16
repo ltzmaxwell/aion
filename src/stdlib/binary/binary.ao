@@ -2,63 +2,77 @@ package binary
 
 // Certified canonical binary codec (LEB128 Uvarint, ZigZag Varint,
 // Amino-style tagged wire fields) for TM2 transactions, blocks & state.
+//
+// Every read returns the position after the value, or -1 when the input is cut off, too large
+// for the result type, or of another wire type. A read at position -1 also fails, so a chain
+// of reads needs only one check at its end.
+
+func append_bits(mut buf []u8, v u64) {
+    var x u64 = v
+    for x >= u64(128) {
+        push(mut buf, u8((x & u64(127)) | u64(128)))
+        x = x >> 7
+    }
+    push(mut buf, u8(x))
+}
+
+func read_bits(buf []u8, pos i64) (u64, i64)
+    ensures r1 >= -1
+{
+    if pos < 0 {
+        return u64(0), -1
+    }
+    var val u64 = u64(0)
+    var shift i64 = 0
+    var i i64 = pos
+    for i < len(buf) && shift <= 63
+        invariant i >= pos && shift >= 0 && shift <= 70
+    {
+        b := i64(buf[i])
+        i++
+        // The tenth byte has room for one bit only.
+        if shift == 63 && b > 1 {
+            return u64(0), -1
+        }
+        val = val | (u64(b & 127) << shift)
+        if b < 128 {
+            return val, i
+        }
+        shift = shift + 7
+    }
+    return u64(0), -1
+}
 
 func append_uvarint(mut buf []u8, v i64) i64
     requires v >= 0
     ensures result == len(buf)
 {
-    if len(buf) > 4611686018427387903 {
-        return len(buf)
-    }
-    var x i64 = v
-    var steps i64 = 0
-    for x >= 128 && steps < 10
-        invariant x >= 0 && steps >= 0 && steps <= 10 && len(buf) <= 4611686018427387903 + steps
-    {
-        push(mut buf, (x & 127) | 128)
-        x = x >> 7
-        steps++
-    }
-    push(mut buf, x & 127)
+    append_bits(mut buf, u64(v))
     return len(buf)
 }
 
 func read_uvarint(buf []u8, pos i64) (i64, i64)
-    requires pos >= 0
+    ensures r0 >= 0
 {
-    if pos >= len(buf) {
-        return 0, pos
+    u, next := read_bits(buf, pos)
+    v := i64(u)
+    if v < 0 {
+        return 0, -1
     }
-    var val i64 = 0
-    var shift i64 = 0
-    var i i64 = pos
-    for i < len(buf)
-        invariant i >= 0 && i <= len(buf) && shift >= 0 && shift <= 56
-    {
-        b := buf[i]
-        val = val | ((b & 127) << shift)
-        i++
-        if (b & 128) == 0 {
-            return val, i
-        }
-        shift = shift + 7
-        if shift > 56 {
-            return 0, i
-        }
-    }
-    return val, i
+    return v, next
 }
 
+// zigzag_encode maps 0, -1, 1, -2, ... to 0, 1, 2, 3, ...; append_varint covers the full i64 range.
 func zigzag_encode(v i64) i64
+    requires v >= -4611686018427387904 && v <= 4611686018427387903
     ensures result >= 0
+    ensures v < 0 || result == 2 * v
+    ensures v >= 0 || result == 2 * (-1 - v) + 1
 {
-    if v > 4611686018427387903 || v < -4611686018427387903 {
-        return 0
-    }
     if v >= 0 {
         return 2 * v
     }
-    return (-2) * v - 1
+    return 2 * (-1 - v) + 1
 }
 
 func zigzag_decode(u i64) i64
@@ -71,66 +85,56 @@ func zigzag_decode(u i64) i64
 }
 
 func append_varint(mut buf []u8, v i64) i64 {
-    z := zigzag_encode(v)
-    if z < 0 {
-        return len(buf)
+    var z u64 = u64(v) << 1
+    if v < 0 {
+        z = z ^ u64(-1)
     }
-    return append_uvarint(mut buf, z)
+    append_bits(mut buf, z)
+    return len(buf)
 }
 
 func read_varint(buf []u8, pos i64) (i64, i64)
-    requires pos >= 0
 {
-    u, next := read_uvarint(buf, pos)
-    if u < 0 {
-        return 0, next
+    u, next := read_bits(buf, pos)
+    half := i64(u >> 1)
+    if (u & u64(1)) == u64(0) {
+        return half, next
     }
-    return zigzag_decode(u), next
+    return -1 - half, next
 }
 
 // Amino-style wire encoding: tag = (field_num * 8) + wire_type
 // wire_type 0 = varint, wire_type 2 = length-delimited bytes/string
 func append_uvarint_field(mut buf []u8, field_num, val i64) i64
-    requires field_num > 0
+    requires field_num > 0 && field_num <= 1152921504606846975
     requires val >= 0
 {
-    if field_num > 1152921504606846975 {
-        return len(buf)
-    }
     append_uvarint(mut buf, field_num * 8)
     return append_uvarint(mut buf, val)
 }
 
 func read_uvarint_field(buf []u8, pos i64) (i64, i64, i64)
-    requires pos >= 0
 {
     tag, p1 := read_uvarint(buf, pos)
-    field_num := tag >> 3
-    if p1 < 0 {
-        return field_num, 0, pos
+    if p1 < 0 || (tag & 7) != 0 {
+        return 0, 0, -1
     }
     val, p2 := read_uvarint(buf, p1)
-    return field_num, val, p2
+    if p2 < 0 {
+        return 0, 0, -1
+    }
+    return tag >> 3, val, p2
 }
 
 func append_str_field(mut buf []u8, field_num i64, s str) i64
-    requires field_num > 0
+    requires field_num > 0 && field_num <= 1152921504606846975
 {
-    if field_num > 1152921504606846975 {
-        return len(buf)
-    }
     append_uvarint(mut buf, field_num * 8 + 2)
     bs := str_to_bytes(s)
-    n := len(bs)
-    if n >= 0 {
-        append_uvarint(mut buf, n)
-    }
-    if len(buf) > 4611686018427387903 || n > 4611686018427387903 {
-        return len(buf)
-    }
+    append_bits(mut buf, u64(len(bs)))
     var i i64 = 0
-    for i < n
-        invariant i >= 0 && i <= n && len(buf) <= 4611686018427387903 + i
+    for i < len(bs)
+        invariant i >= 0
     {
         push(mut buf, bs[i])
         i++
@@ -138,18 +142,14 @@ func append_str_field(mut buf []u8, field_num i64, s str) i64
     return len(buf)
 }
 
-func read_str_field(buf []u8, pos i64) (i64, str, i64)
-    requires pos >= 0
-{
+func read_str_field(buf []u8, pos i64) (i64, str, i64) {
     tag, p1 := read_uvarint(buf, pos)
-    field_num := tag >> 3
-    if p1 < 0 {
-        return field_num, "", pos
+    if p1 < 0 || (tag & 7) != 2 {
+        return 0, "", -1
     }
     slen, p2 := read_uvarint(buf, p1)
-    if slen <= 0 || p2 < 0 || p2 > len(buf) || slen > len(buf) - p2 {
-        return field_num, "", p2
+    if p2 < 0 || p2 > len(buf) || slen > len(buf) - p2 {
+        return 0, "", -1
     }
-    sub := buf[p2:p2 + slen]
-    return field_num, bytes_to_str(sub), p2 + slen
+    return tag >> 3, bytes_to_str(buf[p2:p2 + slen]), p2 + slen
 }

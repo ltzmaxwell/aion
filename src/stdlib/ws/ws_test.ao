@@ -46,3 +46,39 @@ func test_rfc6455_handshake_and_frames() {
     _, _, ok_t := ws_decode_frame(trunc)
     assert(!ok_t, "truncated frame rejected")
 }
+
+func raw_frame(b0 i64, b1 i64, body i64) []u8 {
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(b0))
+    push(mut out, u8(b1))
+    var i i64 = 0
+    for i < body {
+        push(mut out, u8(0))
+        i++
+    }
+    return out
+}
+
+func must_close(b0 i64, b1 i64, body i64, why str) {
+    _, used, ok := ws_decode_frame(raw_frame(b0, b1, body))
+    assert(!ok && used == -1, why)
+}
+
+func test_frames_that_are_not_allowed() {
+    must_close(0xC1, 0, 0, "first reserved bit")
+    must_close(0x91, 0, 0, "third reserved bit")
+    must_close(0x83, 0, 0, "reserved data opcode")
+    must_close(0x8F, 0, 0, "reserved control opcode")
+    must_close(0x09, 0, 0, "ping in pieces")
+    must_close(0x8A, 126, 200, "pong longer than 125 bytes")
+    must_close(0x88, 1, 1, "close code of one byte")
+    must_close(0x82, 126, 5, "length not in its shortest form")
+    must_close(0x82, 127, 20, "64-bit length not in its shortest form")
+
+    _, used, ok := ws_decode_frame(raw_frame(0x82, 10, 3))
+    assert(!ok && used == 0, "a frame not complete yet asks for more bytes")
+    part, n, ok2 := ws_decode_frame(raw_frame(0x01, 4, 4))
+    assert(ok2 && n == 6 && !part.fin, "text may be sent in pieces")
+    _, n3, ok3 := ws_decode_frame(raw_frame(0x89, 125, 125))
+    assert(ok3 && n3 == 127, "longest ping")
+}
