@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 )
 
@@ -2173,9 +2172,35 @@ func (g *cgen) emitScopeCleanup(buf *bytes.Buffer, indent string, sc *cscope) {
 	}
 }
 
+// cStrLit writes s as a C string literal with exactly its bytes. Octal escapes stop after
+// three digits, so a following character never joins them; "?" is escaped against trigraphs.
+func cStrLit(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\n':
+			b.WriteString(`\n`)
+		case c == '\t':
+			b.WriteString(`\t`)
+		case c == '\r':
+			b.WriteString(`\r`)
+		case c == '"' || c == '\\' || c == '?' && i > 0 && s[i-1] == '?':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < 0x20 || c >= 0x7f:
+			fmt.Fprintf(&b, `\%03o`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 func (g *cgen) emitLineDirective(buf *bytes.Buffer, file string, line int) {
 	if debugInfoFlag && file != "" && line > 0 {
-		fmt.Fprintf(buf, "#line %d %s\n", line, strconv.Quote(file))
+		fmt.Fprintf(buf, "#line %d %s\n", line, cStrLit(file))
 	}
 }
 
@@ -2293,7 +2318,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.emitLineDirective(&buf, fnFile, fn.Span.Line)
 	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
 	if g.traceActive {
-		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", strconv.Quote(fn.Name), strconv.Quote(fnFile), fn.Span.Line)
+		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(fn.Name), cStrLit(fnFile), fn.Span.Line)
 	}
 	g.prologue(&buf, fn, needsCallGuard)
 	g.declareDefers(&buf)
@@ -3229,7 +3254,10 @@ func (g *cgen) expr(e Expr) (string, string) {
 	case *NilLitExpr:
 		return "NULL", "nil"
 	case *StrLitExpr:
-		return fmt.Sprintf("aion_str_lit(%s)", strconv.Quote(ex.Val)), "str"
+		if strings.IndexByte(ex.Val, 0) >= 0 {
+			return fmt.Sprintf("aion_str_litn(%s, %dLL)", cStrLit(ex.Val), len(ex.Val)), "str"
+		}
+		return fmt.Sprintf("aion_str_lit(%s)", cStrLit(ex.Val)), "str"
 	case *IdentExpr:
 		if v := g.find(ex.Name); v != nil {
 			if g.usePre && g.paramVars[ex.Name] == v {
@@ -4337,7 +4365,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		return "0", "i64"
 	case "print_str":
 		c, _ := unary()
-		return fmt.Sprintf("aion_print_str((%s).data)", c), "i64"
+		return fmt.Sprintf("aion_print_s(%s)", c), "i64"
 	case "print_i64":
 		c, t := unary()
 		return fmt.Sprintf("aion_print_i64(%s)", g.val(c, t, "i64")), "i64"
