@@ -439,3 +439,68 @@ func test_x509_unknown_and_malformed_extensions() {
     }
     assert(der_decode_oid(big) == "", "huge OID number")
 }
+
+// key_usage_verdict checks a chain whose top CA has this KeyUsage bit string.
+func key_usage_verdict(bits str) str {
+    leaf := two_exts(san("bank.com"), eku("01"))
+    ca := two_exts(ca_bc(""), eku("01"))
+    return chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, hex_to_bytes(bits))))
+}
+
+func test_x509_key_usage_bits() {
+    assert(key_usage_verdict("03020284") == "ok", "six bits, the last is keyCertSign")
+    assert(key_usage_verdict("03020384") == "parse", "keyCertSign sits in an unused bit")
+    assert(key_usage_verdict("03020205") == "parse", "unused bits must be zero")
+    assert(key_usage_verdict("03020780") == "chain", "one bit, no keyCertSign")
+    assert(key_usage_verdict("030100") == "chain", "no bits")
+    assert(key_usage_verdict("030103") == "parse", "unused bits without a byte")
+    assert(key_usage_verdict("03020804") == "parse", "more than seven unused bits")
+}
+
+func names_verdict(tag1 i64, name1 str, tag2 i64, name2 str) str {
+    var lists []u8 = der_encode_tlv(tag1, der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(0x82, str_to_bytes(name1))))
+    der_append(mut lists, der_encode_tlv(tag2, der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(0x82, str_to_bytes(name2)))))
+    rule := ext_item(30, true, der_encode_tlv(ASN1_SEQUENCE, lists))
+    return chain_verdict(two_exts(san("bank.com"), eku("01")), two_exts(ca_bc(""), eku("01")), two_exts(ca_bc(""), rule))
+}
+
+func test_x509_each_name_list_once() {
+    assert(names_verdict(0xA0, "bank.com", 0xA1, "corp.example") == "ok", "both lists")
+    assert(names_verdict(0xA0, "bank.com", 0xA1, "bank.com") == "chain", "excluded wins")
+    assert(names_verdict(0xA0, "corp.example", 0xA0, "bank.com") == "parse", "permitted twice")
+    assert(names_verdict(0xA1, "bank.com", 0xA1, "corp.example") == "parse", "excluded twice")
+    assert(names_verdict(0xA1, "corp.example", 0xA0, "bank.com") == "parse", "wrong order")
+}
+
+// with_byte parses a self-signed certificate after changing one byte, `back` bytes past the last `mark`.
+func with_byte(mark str, back i64, to i64) bool {
+    seed := "1111111111111111111111111111111111111111111111111111111111111111"
+    var der []u8 = x509_self_signed_ed25519(seed, "top", "", 1700000000, 1900000000)
+    m := hex_to_bytes(mark)
+    var at i64 = -1
+    var i i64 = 0
+    for i + len(m) <= len(der) {
+        var j i64 = 0
+        for j < len(m) && der[i + j] == m[j] {
+            j++
+        }
+        if j == len(m) {
+            at = i
+        }
+        i++
+    }
+    assert(at >= 0, "mark not found")
+    der[at + back] = u8(to)
+    _, ok := x509_parse_cert(der)
+    return ok
+}
+
+func test_x509_fields_end_inside_their_parent() {
+    cn := "0603550403" + "0c03" // the CN name and the header of its 3-byte value
+    assert(with_byte(cn, 6, 3), "unchanged")
+    assert(!with_byte(cn, 6, 5), "value runs past its attribute")
+    assert(!with_byte(cn, 6, 2), "byte left over in the attribute")
+    assert(!with_byte(cn, 1, 60), "name identifier runs past its attribute")
+    assert(with_byte("a003020102", 4, 2), "version 3")
+    assert(!with_byte("a003020102", 4, 3), "unknown version")
+}
