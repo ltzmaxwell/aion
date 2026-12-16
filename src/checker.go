@@ -1784,7 +1784,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		prevPol := activeSandboxPolicy
 		c.strictCaps = false
 		c.lenient = true
-		activeSandboxPolicy = nil
+		if prevPol != nil { // units are checked side by side: write only when there is a policy
+			activeSandboxPolicy = nil
+		}
 		c.cur = fn
 		c.vars = make(map[string]*varInfo)
 		c.blockDecls = nil
@@ -1812,7 +1814,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		}
 		c.strictCaps = prevStrict
 		c.lenient = false
-		activeSandboxPolicy = prevPol
+		if prevPol != nil {
+			activeSandboxPolicy = prevPol
+		}
 		return nil
 	}
 	c.cur = fn
