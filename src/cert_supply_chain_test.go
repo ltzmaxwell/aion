@@ -454,30 +454,34 @@ func apply_cap(v VaultLimit, amt i64) i64
 		}
 	}
 
-	// Verify manifest records honest `proof_status: "proved_no_sorry"` for all 3 premises
-	manRaw, err := os.ReadFile(sum.ManifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manDoc struct {
-		ProvedCount int `json:"proved_count"`
-		SorryCount  int `json:"sorry_count"`
-		Premises    []struct {
-			Name        string `json:"name"`
-			ProofStatus string `json:"proof_status"`
-		} `json:"premises"`
-	}
-	if err := json.Unmarshal(manRaw, &manDoc); err != nil {
-		t.Fatalf("manifest json: %v", err)
-	}
-	if manDoc.ProvedCount != 3 || manDoc.SorryCount != 0 || len(manDoc.Premises) != 3 {
-		t.Fatalf("unexpected manifest counts: %+v", manDoc)
-	}
-	for _, pr := range manDoc.Premises {
-		if pr.ProofStatus != "proved_no_sorry" {
-			t.Fatalf("premise %s has proof_status=%q, want proved_no_sorry", pr.Name, pr.ProofStatus)
+	// The manifest claims a proof only once the Lean kernel accepted the file.
+	readManifest := func(wantStatus string, wantProved int) {
+		t.Helper()
+		manRaw, err := os.ReadFile(sum.ManifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var manDoc struct {
+			ProvedCount int `json:"proved_count"`
+			SorryCount  int `json:"sorry_count"`
+			Premises    []struct {
+				Name        string `json:"name"`
+				ProofStatus string `json:"proof_status"`
+			} `json:"premises"`
+		}
+		if err := json.Unmarshal(manRaw, &manDoc); err != nil {
+			t.Fatalf("manifest json: %v", err)
+		}
+		if manDoc.ProvedCount != wantProved || manDoc.SorryCount != 0 || len(manDoc.Premises) != 3 {
+			t.Fatalf("unexpected manifest counts: %+v", manDoc)
+		}
+		for _, pr := range manDoc.Premises {
+			if pr.ProofStatus != wantStatus {
+				t.Fatalf("premise %s has proof_status=%q, want %s", pr.Name, pr.ProofStatus, wantStatus)
+			}
 		}
 	}
+	readManifest("unchecked", 0)
 
 	// LIVE real Lean 4 kernel check (when `lean` is installed)
 	leanBin, _ := findLeanBinary("")
@@ -489,6 +493,7 @@ func apply_cap(v VaultLimit, amt i64) i64
 	if err != nil {
 		t.Fatalf("real Lean 4 kernel rejected valid zero-sorry proofs: %v\nLean source:\n%s", err, leanText)
 	}
+	readManifest("proved_no_sorry", 3)
 	if strings.Contains(axOut, "sorryAx") {
 		t.Fatalf("Lean 4 #print axioms reported sorryAx:\n%s", axOut)
 	}
