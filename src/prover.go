@@ -775,6 +775,11 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 			}
 		}
 	case "!=":
+		for _, f := range facts {
+			if f.op == "!=" && sameOrOpposite(f.L, c.L) {
+				return true
+			}
+		}
 		if l1, ok := c.L.safeAdd(linConst(-1)); ok && provesRelCore(bx, facts, cons{l1, ">="}) {
 			return true
 		}
@@ -785,6 +790,15 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 		}
 	}
 	return false
+}
+
+// sameOrOpposite reports whether a and b, or a and -b, are the same form: one is 0 only when the other is.
+func sameOrOpposite(a, b lin) bool {
+	if d, ok := safeSubLin(a, b); ok && d.isConst() && d.k == 0 {
+		return true
+	}
+	d, ok := a.safeAdd(b)
+	return ok && d.isConst() && d.k == 0
 }
 
 // refutesRel checks whether bx + linear facts imply c is always false.
