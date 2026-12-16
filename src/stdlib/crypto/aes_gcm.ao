@@ -300,7 +300,7 @@ func aes_gcm_ctr_xor(rk []i64, nr i64, sb []u8, nonce []u8, inp []u8) []u8 {
             j++
         }
         off = off + take
-        ctr = wrap_add(ctr, u64(1)) & u64(0xFFFFFFFF)
+        ctr = u64(wrap_add(i64(ctr), 1)) & u64(0xFFFFFFFF)
     }
     return out
 }
