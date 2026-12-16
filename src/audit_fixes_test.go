@@ -559,6 +559,96 @@ func main() i64 {
 `)
 }
 
+// Which arm runs is often not known to the prover; a correct function is not refused for it.
+func TestArmsThatReturnDoNotRefuteTheRest(t *testing.T) {
+	const decls = "package main\ntype E enum { A, B }\n"
+	for _, tc := range []struct{ name, src string }{
+		{"match_on_a_local", `func f() i64
+    ensures result >= 1
+{
+    let e = E.A
+    match e {
+        E.A => { return 1 }
+        E.B => { }
+    }
+    return 0
+}
+`},
+		{"switch_on_text", `func f() i64
+    ensures result >= 1
+{
+    let s = "a"
+    switch s {
+    case "a": return 1
+    }
+    return 0
+}
+`},
+		{"case_with_two_values", `func f() i64
+    ensures result >= 1
+{
+    let s = "a"
+    switch s {
+    case "a", "b": return 1
+    default: print_i64(5)
+    }
+    return 0
+}
+`},
+		{"match_inside_a_match", `func f() i64
+    ensures result >= 1
+{
+    let e = E.A
+    match e {
+        E.A => {
+            match e {
+                E.A => { return 1 }
+                E.B => { }
+            }
+        }
+        E.B => { }
+    }
+    return 0
+}
+`},
+		{"break_from_a_match", `func f() i64
+    ensures result >= 1
+{
+    let e = E.A
+    for true {
+        match e {
+            E.A => { return 1 }
+            E.B => { break }
+        }
+    }
+    return 0
+}
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, d := proveFile(r3File(t, decls+tc.src+"func main() i64 { return f() - 1 }\n")); d != nil {
+				t.Fatalf("refused: %s", d.Message)
+			}
+		})
+	}
+	// A wrong result is still found when it does not depend on the arm.
+	wrong := decls + `func f(e E) i64
+    ensures result >= 1
+{
+    var n i64 = 0
+    match e {
+        E.A => { print_i64(1) }
+        E.B => { print_i64(2) }
+    }
+    return n
+}
+func main() i64 { return f(E.A) }
+`
+	if _, d := proveFile(r3File(t, wrong)); d == nil || d.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
+		t.Fatalf("a function that always breaks its promise is accepted: %v", d)
+	}
+}
+
 // Code outside a library may implement its interfaces and change any object it was given.
 func TestLibraryAssumesOutsideWriters(t *testing.T) {
 	const keeper = `package lib

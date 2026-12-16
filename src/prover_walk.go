@@ -460,12 +460,13 @@ func (p *prover) walkMatch(s *MatchStmt) bool {
 	orig := p.save()
 	var live []pstate
 	covered := map[string]bool{}
-	wild := false
+	wild, allStay := false, true
 	for _, arm := range s.Arms {
 		wild = wild || arm.Wildcard
 		covered[arm.Variant] = true
 		p.restore(orig)
-		p.incomplete = true
+		p.inArm = true
+		p.unsure++ // which arm runs is not known
 		p.pushScope()
 		if arm.Binding != "" && arm.Binding != "_" {
 			ty, _ := p.armPayload(arm)
@@ -479,6 +480,7 @@ func (p *prover) walkMatch(s *MatchStmt) bool {
 		if !ended {
 			live = append(live, p.save())
 		}
+		allStay = allStay && !ended && p.unsure == orig.unsure+1
 	}
 	if !wild {
 		ed := p.enums[v.ty.Name]
@@ -489,13 +491,24 @@ func (p *prover) walkMatch(s *MatchStmt) bool {
 			}
 		}
 		if !all {
-			live = append(live, orig)
+			rest := orig
+			rest.unsure++
+			live = append(live, rest)
 		}
 	}
+	return p.leaveArms(orig, live, allStay)
+}
+
+// leaveArms continues after a match or switch. When every arm gets here, which one ran no longer
+// matters; otherwise the missing condition stays noted.
+func (p *prover) leaveArms(orig pstate, live []pstate, allStay bool) bool {
 	if !p.join(orig, live) {
 		return true
 	}
-	p.incomplete = orig.incomplete
+	p.inArm = orig.inArm
+	if allStay {
+		p.unsure = orig.unsure
+	}
 	return false
 }
 
@@ -508,11 +521,20 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 	j := &jumpCtx{isSwitch: true, withs: len(p.withEnds)}
 	p.jumps = append(p.jumps, j)
 	var def *SwitchCase
+	allStay := true
 	// run walks a case body; its normal end and every break inside it leave the switch.
 	run := func(body []Stmt) {
-		p.incomplete = true
-		if !p.dead() && !p.walkScoped(body) {
+		if p.dead() {
+			return
+		}
+		p.inArm = true
+		unsure, before := p.unsure, len(j.exits)
+		if !p.walkScoped(body) {
 			j.exits = append(j.exits, p.save())
+		}
+		allStay = allStay && len(j.exits) > before
+		for _, st := range j.exits[before:] {
+			allStay = allStay && st.unsure == unsure
 		}
 	}
 	for i := range s.Cases {
@@ -535,22 +557,23 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 		}
 		p.flush()
 		st := p.save()
-		if len(conds) == 1 && conds[0] != nil {
+		known := len(conds) == 1 && conds[0] != nil
+		if known {
 			p.assume(conds[0], true)
 			p.flush()
+		} else {
+			p.unsure++
 		}
 		run(sc.Body)
 		if p.diag != nil {
 			break
 		}
 		p.restore(st)
-		if len(s.Cases) <= 8 {
-			for _, c := range conds {
-				if c != nil && len(conds) == 1 {
-					p.assume(c, false)
-					p.flush()
-				}
-			}
+		if known && len(s.Cases) <= 8 {
+			p.assume(conds[0], false)
+			p.flush()
+		} else {
+			p.unsure++
 		}
 	}
 	if p.diag == nil {
@@ -561,11 +584,10 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 		}
 	}
 	p.jumps = p.jumps[:len(p.jumps)-1]
-	if p.diag != nil || !p.join(orig, j.exits) {
+	if p.diag != nil {
 		return true
 	}
-	p.incomplete = orig.incomplete
-	return false
+	return p.leaveArms(orig, j.exits, allStay)
 }
 
 // join continues from any of the live states, keeping what holds in all; false when there is none.
@@ -839,7 +861,7 @@ func (p *prover) lookAt(depth int) typeLookup {
 
 // invFailure rejects an unproved invariant, unless Tier-1 knows it is missing information here.
 func (p *prover) invFailure(inv Contract, status, failing, where string) {
-	if status == invProven || status == invSpec || status == invMayTrap || p.fnHasTier2Pre() || p.incomplete {
+	if status == invProven || status == invSpec || status == invMayTrap || p.fnHasTier2Pre() || p.incomplete || p.inArm {
 		return
 	}
 	msg := fmt.Sprintf("loop invariant is outside the linear prover core %s", where)

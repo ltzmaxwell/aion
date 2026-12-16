@@ -1348,7 +1348,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 				}
 				p.ranged, p.guards = rp.ranged, rp.guards
 				env := p.ensuresEnv(fn, rp)
-				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts, rp.incomplete || rp.unsure > 0)
+				fStr, st, z3 := p.judgeContractExpr(ct.Expr, env, ct.Span, fn, rp.bx, rp.facts, rp.incomplete || rp.inArm || rp.unsure > 0)
 				if p.diag != nil {
 					return
 				}
