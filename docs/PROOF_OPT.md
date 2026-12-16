@@ -22,11 +22,12 @@ flowchart LR
     B -->|Unproven on ANY path| D["Keep runtime trap<br/>bounds / overflow / div-by-0"]
 ```
 
-**Four categories of checks automatically eliminated when proven:**
+**Five categories of checks automatically eliminated when proven:**
 1. **Slice & string bounds checks** (`xs[i]`, `xs[i] = v`) — still preserves Copy-on-Write and Perceus RC.
 2. **Integer overflow traps** (`+`, `-`, `*`, unary `-`) — checked with exact arbitrary-precision `math/big.Int` intervals across `i8..u64`.
 3. **Division & modulo traps** (`/`, `%`) — eliminated when divisor `!= 0` and `!(MIN / -1)` is proven.
 4. **Loop invariant assertions** — once `invariant` is statically proven at entry and step, no runtime check is emitted.
+5. **Struct rules** (`invariant (x) ...` on a `struct`) — tested where a whole value is built, passed, returned, stored or copied ([SPEC §7.1](../SPEC.md)); reported as `struct_rules=removed/total` when the program has any. Because the rule is tested, the prover may also use it to remove other checks: in `protocol-core/dex`, `overflow` went from 10/39 to 34/39 and `divmod` from 2/7 to 7/7. Function literals are not analysed, so checks inside them stay.
 
 **Strict Soundness Rule:** If a check is safe in one branch (`if`) but unproven in another (`else`), the compiler **keeps the check**. Real bugs (`oob_read`, `MaxInt64 + 1`, `u8(200) + u8(100)`, `INT_MIN / -1`, `x / 0`) still trap cleanly every time.
 
@@ -69,7 +70,7 @@ Proof-guided check elision is verified by an automated differential tester ([`sr
 
 ### Opt-In Tier-2 Viper Check Elision (`--viper-opt`)
 Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `aionc run` feeds safety assertions proven by Aion's standalone Viper IVL Tier-2 frontend (`bounds`, `overflow`, `unary_neg`, `div0`, `invariant`, `nil_ref`, and proven `ensures` postconditions + redundant `old(...)` snapshots) into `ProofElisions` via `mergeViperElisions`:
-* **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct `invariant` parameters, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants) may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry.
+* **Strict Entry-Precondition & Non-Vacuity Soundness Guard:** Only functions verified with `-check-overflow`, `Vacuity == true` (0 vacuous functions), `0` dropped functions, **zero** specification-only (`isSpecOnlyExpr`: `forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct rules that never run or sit behind a `Ref` or container, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants) may elide body checks, guaranteeing every precondition Viper relied on is enforced at runtime on function entry. It never removes `struct_rules` checks; only the built-in prover does.
 * **Trace-Line Linkage (`src/codegen_opt.go`):** When Tier-2 proves a function's runtime `ensures` and body checks safe, redundant per-line TLS trace writes (`aion_trace_set_line`) are also elided.
 * **Measured Elision Gain on `case-studies/clearing-engine/v2_proven_core/clearing`:**
   * Tier-1 default (`--proof-opt`): `bounds=32/32 overflow=33/36 divmod=8/8 invariants=7/7 (total_elided=80)`
