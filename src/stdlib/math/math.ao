@@ -305,7 +305,7 @@ func is_power_of_two(x i64) bool
     return false
 }
 
-func gcd(a i64, b i64) i64
+pure func gcd(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
     ensures result >= 0
@@ -326,10 +326,11 @@ func gcd(a i64, b i64) i64
     return x
 }
 
-// lcm stops the program when the result does not fit in an i64, like any other overflow.
-func lcm(a i64, b i64) i64
+// lcm_or_neg returns the least common multiple, or -1 when it does not fit in an i64.
+pure func lcm_or_neg(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
+    ensures result >= -1
 {
     if a == 0 || b == 0 {
         return 0
@@ -338,5 +339,18 @@ func lcm(a i64, b i64) i64
     if g <= 0 {
         return 0
     }
-    return (a / g) * b
+    var q i64 = a / g
+    if q > 9223372036854775807 / b {
+        return -1
+    }
+    return q * b
+}
+
+// lcm stops the program on entry when the result does not fit in an i64; lcm_or_neg does not.
+func lcm(a i64, b i64) i64
+    requires a >= 0
+    requires b >= 0
+    requires lcm_or_neg(a, b) >= 0
+{
+    return lcm_or_neg(a, b)
 }
