@@ -3421,6 +3421,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
+		live := map[string]*varInfo{}
+		for n, vi := range c.vars {
+			if !vi.moved {
+				live[n] = vi
+			}
+		}
 		if err := c.checkCond(s.Cond, "loop condition"); err != nil {
 			return err
 		}
@@ -3442,7 +3448,10 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		c.loops++
 		c.breakable++
 		defer func() { c.loops--; c.breakable-- }()
-		return c.checkScopedBlock(s.Body, nil)
+		if err := c.checkScopedBlock(s.Body, nil); err != nil {
+			return err
+		}
+		return c.checkLoopMoves(s, live)
 
 	case *BreakStmt:
 		if c.breakable == 0 {
@@ -3663,6 +3672,89 @@ func hasBreak(stmts []Stmt) bool {
 		}
 	}
 	return false
+}
+
+// leavesLoop reports whether stmts always end the loop around them before its next pass.
+// breaks says that a `break` here belongs to that loop and not to a switch.
+func leavesLoop(stmts []Stmt, breaks bool) bool {
+	again := false
+	visitStmts(stmts, func(e Expr) {}, func(st Stmt) {
+		if _, ok := st.(*ContinueStmt); ok {
+			again = true
+		}
+	})
+	if again {
+		return false
+	}
+	for i, st := range stmts {
+		if _, ok := st.(*BreakStmt); ok && breaks || blockExits(stmts[i:i+1]) {
+			return true
+		}
+		if s, ok := st.(*IfStmt); ok && leavesLoop(s.Then, breaks) && leavesLoop(s.Else, breaks) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkLoopMoves refuses a `move` of an outer variable that a second pass of the loop would repeat.
+func (c *Checker) checkLoopMoves(loop *WhileStmt, live map[string]*varInfo) *Diagnostic {
+	var found *Diagnostic
+	moves1 := func(x Expr) {
+		ce, ok := x.(*CallExpr)
+		if !ok {
+			return
+		}
+		fn := c.funcs[ce.Callee]
+		for i, a := range ce.Args {
+			id, isVar := a.Expr.(*IdentExpr)
+			sinks := a.Mode == ModeSink || fn != nil && i < len(fn.Params) && fn.Params[i].Mode == ModeSink
+			if isVar && sinks && found == nil && live[id.Name] != nil && live[id.Name].moved {
+				found = &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: a.Span,
+					Message:       fmt.Sprintf("%q is moved in a loop, so the next pass would use it after the move", id.Name),
+					SuggestedEdit: "declare the variable inside the loop, leave the loop after the move, or drop `move`"}
+			}
+		}
+	}
+	moves := func(e Expr) { visitExpr(e, moves1, nil) }
+	var scan func(stmts []Stmt, breaks bool)
+	scan = func(stmts []Stmt, breaks bool) {
+		for i, st := range stmts {
+			if leavesLoop(stmts[i:], breaks) {
+				return
+			}
+			switch s := st.(type) {
+			case *IfStmt:
+				moves(s.Cond)
+				scan(s.Then, breaks)
+				scan(s.Else, breaks)
+			case *SwitchStmt:
+				moves(s.Expr)
+				for _, sc := range s.Cases {
+					scan(sc.Body, false)
+				}
+			case *MatchStmt:
+				moves(s.Expr)
+				for _, arm := range s.Arms {
+					scan(arm.Body, breaks)
+				}
+			case *RegionStmt:
+				scan(s.Body, breaks)
+			case *WithStmt:
+				scan(s.Body, breaks)
+			case *WhileStmt:
+				moves(s.Cond)
+				scan(s.Body, false)
+			default:
+				visitStmts([]Stmt{st}, moves1, nil)
+			}
+		}
+	}
+	if !c.lenient {
+		moves(loop.Cond)
+		scan(loop.Body, true)
+	}
+	return found
 }
 
 // checkExits refuses a function with a result whose body can end without returning one.
@@ -4043,6 +4135,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		c.blockDecls = savedDecls
 		if exitErr != nil {
 			return TypeRef{}, exitErr
+		}
+		for _, capInfo := range caps {
+			if vi := innerVars[capInfo.Name]; vi != nil && vi.moved && !c.lenient {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E101_USE_AFTER_MOVE", File: c.file, Span: vi.movedAt,
+					Message:       fmt.Sprintf("closure moves captured variable %q, but a closure can run more than once", capInfo.Name),
+					SuggestedEdit: fmt.Sprintf("pass %q to the closure as a parameter, or pass it on without `move`", capInfo.Name)}
+			}
 		}
 		c.lastFnCaptures = caps
 		c.lastCapturesCap = capturesCap

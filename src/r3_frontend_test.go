@@ -399,3 +399,25 @@ func TestR3MutArguments(t *testing.T) {
 		{"method_on_ref", "type N struct { v i64 }\nfunc (mut n N) up() { n.v = n.v + 1 }\n" + r3Body("var r = new(N{v: 1})\nr.up()\nprint_i64(r.v)"), ""},
 	})
 }
+
+func TestR3RepeatedMove(t *testing.T) {
+	eat := "func eat(move x []i64) i64 { return len(x) }\n"
+	xs := "xs := make([]i64, 3)\n"
+	r3Run(t, []r3Case{
+		{"loop", eat + r3Body(xs+"var i = 0\nfor i < 2 { eat(move xs)\ni++ }"), "E101"},
+		{"loop_in_condition", eat + r3Body(xs+"for eat(move xs) > 5 { print_i64(1) }"), "E101"},
+		{"loop_in_branch", eat + r3Body(xs+"var i = 0\nfor i < 2 { if i > 0 { eat(move xs) }\ni++ }"), "E101"},
+		{"loop_then_continue", eat + r3Body(xs+"var i = 0\nfor true { i++\nif i < 5 { eat(move xs)\ncontinue }\nreturn 1 }"), "E101"},
+		{"loop_break_of_switch", eat + r3Body(xs+"var i = 0\nfor i < 2 { i++\nswitch i { case 1: eat(move xs)\nbreak } }"), "E101"},
+		{"inner_loop", eat + r3Body(xs+"var i = 0\nfor i < 2 { for true { eat(move xs)\nbreak }\ni++ }"), "E101"},
+		{"method", "type A struct { v []i64 }\nfunc (a A) eat(move x []i64) i64 { return len(x) }\n" + r3Body("a := A{v: make([]i64, 1)}\n"+xs+"var i = 0\nfor i < 2 { i = i + a.eat(move xs) }"), "E101"},
+		{"closure", eat + r3Body(xs+"f := func() i64 { return eat(move xs) }\nprint_i64(f() + f())"), "E101"},
+		{"scoped_closure", eat + "func ap(f scoped func() i64) i64 { return f() + f() }\n" + r3Body(xs+"print_i64(ap(func() i64 { return eat(move xs) }))"), "E101"},
+
+		{"declared_inside", eat + r3Body("var i = 0\nfor i < 2 { "+xs+"eat(move xs)\ni++ }"), ""},
+		{"then_break", eat + r3Body(xs+"var i = 0\nfor i < 9 { i++\nif i == 3 { eat(move xs)\nbreak } }"), ""},
+		{"return_moved", eat + r3Body(xs+"var i = 0\nfor i < 9 { i++\nif i == 3 { return eat(move xs) } }"), ""},
+		{"inner_loop_leaves_both", eat + r3Body(xs+"var i = 0\nfor i < 2 { for true { return eat(move xs) }\ni++ }"), ""},
+		{"closure_own_parameter", eat + r3Body(xs+"f := func(v []i64) i64 { return eat(move v) }\nprint_i64(f(xs) + f(xs))"), ""},
+	})
+}
