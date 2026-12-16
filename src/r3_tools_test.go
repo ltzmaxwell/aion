@@ -140,6 +140,39 @@ func TestRunnerWorksUnderStrictCapsAndOwnMain(t *testing.T) {
 	}
 }
 
+// A package may have its own main next to the tests, and a test may call it.
+func TestRunnerKeepsOwnMain(t *testing.T) {
+	const prog = "package p\n\nfunc twice(n i64) i64 { return n * 2 }\n\nfunc main() i64 {\n    return twice(2)\n}\n"
+	cases := []struct{ name, src, test, want string }{
+		{"called by a test", prog, "func test_a() { assert(main() == 4) }\n", ""},
+		{"used as a value", prog, "func test_a() {\n    f := main\n    assert(f() == 4)\n}\n", ""},
+		{"a local hides it", prog, "func test_a() {\n    main := func() i64 { return 7 }\n    assert(main() == 7)\n}\n", ""},
+		{"called by package code", "package p\n\nfunc run(n i64) i64 {\n    if n > 0 { return main() }\n    return 1\n}\n\nfunc main() i64 { return run(0) }\n",
+			"func test_a() { assert(run(1) == 1) }\n", ""},
+		{"wrong result", prog, "func test_a() { assert(main() == 5) }\n", "test_a"},
+		{"error inside main", strings.Replace(prog, "twice(2)", "twice(\"x\")", 1), "func test_a() { }\n", ":6:18"},
+		{"called with the wrong arguments", prog, "func test_a() { assert(main(1) == 4) }\n", "argument"},
+		{"needs a ticket", "package p\n\nfunc main(os OS) i64 { return 0 }\n", "func test_a() { assert(1 == 1) }\n", ""},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"p/p.ao": tc.src, "p/p_test.ao": "package p\n\n" + tc.test})
+			out, errOut, code := runAionc(t, dir, "test", "p")
+			all := out + errOut
+			if strings.Contains(all, "main__prog") || strings.Contains(all, "aion_test_main") {
+				t.Errorf("internal name shown:\n%s", all)
+			}
+			if tc.want == "" && code != 0 {
+				t.Errorf("rc=%d\n%s", code, all)
+			}
+			if tc.want != "" && (code == 0 || !strings.Contains(all, tc.want)) {
+				t.Errorf("rc=%d, want %q in\n%s", code, tc.want, all)
+			}
+		})
+	}
+}
+
 func TestRunnerTimeLimitAndCleanup(t *testing.T) {
 	const c = `#include <stdint.h>
 #include <stdio.h>
