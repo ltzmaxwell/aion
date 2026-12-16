@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,8 @@ type LSPServer struct {
 	ws       *LSPWorkspace
 	shutdown bool
 	diagOn   bool
+	pending  []recheck         // files to check once the input is idle
+	sent     map[string]string // URI -> errors last sent for it
 }
 
 func runLSPServer() int {
@@ -29,13 +32,15 @@ func runLSPServer() int {
 func (s *LSPServer) Serve() int {
 	for {
 		msg, err := s.tr.ReadMessage()
+		var bad *badMessage
+		if errors.As(err, &bad) {
+			_ = s.tr.WriteError(json.RawMessage("null"), bad.code, bad.text)
+			continue
+		}
+		if err == io.EOF {
+			return 0
+		}
 		if err != nil {
-			if err == io.EOF {
-				if s.shutdown {
-					return 0
-				}
-				return 0
-			}
 			return 1
 		}
 		if msg.Method == "" {
@@ -48,11 +53,92 @@ func (s *LSPServer) Serve() int {
 			return 1
 		}
 		s.handleMessage(msg)
+		// Check programs only when no further edit is waiting.
+		if s.tr.r.Buffered() == 0 {
+			s.recheckPending()
+		}
 	}
 }
 
+// recheckPending reports the errors of every open file an edit may affect.
+func (s *LSPServer) recheckPending() {
+	todo := s.pending
+	s.pending = nil
+	for _, r := range todo {
+		s.ws.mu.RLock()
+		doc := s.ws.docs[r.path]
+		s.ws.mu.RUnlock()
+		if doc != nil && (doc.Open || r.edited) {
+			s.publishDiagnostics(doc, r.edited)
+		}
+	}
+}
+
+type recheck struct {
+	path   string
+	edited bool // report even if nothing changed
+}
+
+// queueCheck asks for a check of path and of the open files that use it.
+func (s *LSPServer) queueCheck(path string, edited bool) {
+	path = filepath.Clean(path)
+	add := func(p string, ed bool) {
+		for i := range s.pending {
+			if s.pending[i].path == p {
+				s.pending[i].edited = s.pending[i].edited || ed
+				return
+			}
+		}
+		s.pending = append(s.pending, recheck{p, ed})
+	}
+	if edited {
+		add(path, true)
+	}
+	s.ws.mu.RLock()
+	defer s.ws.mu.RUnlock()
+	dir := filepath.Dir(path)
+	var users []string
+	for p, d := range s.ws.docs {
+		if !d.Open || p == path {
+			continue
+		}
+		uses := filepath.Dir(p) == dir
+		seen := map[*LSPPackage]bool{}
+		var walk func(pkg *LSPPackage)
+		walk = func(pkg *LSPPackage) {
+			if pkg == nil || seen[pkg] || uses {
+				return
+			}
+			seen[pkg] = true
+			for _, at := range pkg.ImportDirs {
+				uses = uses || at == dir
+			}
+			for _, dep := range pkg.ImportsByName {
+				walk(dep)
+			}
+		}
+		walk(s.ws.pkgs[s.ws.filePkg[p]])
+		if uses {
+			users = append(users, p)
+		}
+	}
+	sort.Strings(users)
+	for _, p := range users {
+		add(p, false)
+	}
+}
+
+// lspRequestFailed answers a valid request that cannot be carried out; editors
+// show its message to the user.
+const lspRequestFailed = -32803
+
 func (s *LSPServer) handleMessage(msg *rpcMessage) {
 	isReq := len(msg.ID) > 0 && string(msg.ID) != "null"
+	defer func() {
+		if r := recover(); r != nil && isReq {
+			_ = s.tr.WriteError(msg.ID, -32603, fmt.Sprintf("internal error in %s: %v", msg.Method, r))
+		}
+	}()
 	reply := func(res any, errCode int, errMsg string) {
 		if !isReq {
 			return
@@ -114,9 +200,11 @@ func (s *LSPServer) handleMessage(msg *rpcMessage) {
 	case "textDocument/inlayHint":
 		reply(s.handleInlayHint(msg.Params), 0, "")
 	case "textDocument/prepareRename":
-		reply(s.handlePrepareRename(msg.Params), 0, "")
+		res, why := s.handlePrepareRename(msg.Params)
+		reply(res, lspRequestFailed, why)
 	case "textDocument/rename":
-		reply(s.handleRename(msg.Params), 0, "")
+		res, why := s.handleRename(msg.Params)
+		reply(res, lspRequestFailed, why)
 	case "textDocument/foldingRange":
 		reply(s.handleFoldingRange(msg.Params), 0, "")
 	case "textDocument/codeLens":
@@ -210,8 +298,8 @@ func (s *LSPServer) handleDidOpen(raw json.RawMessage) {
 		return
 	}
 	path := uriToPath(p.TextDocument.URI)
-	doc := s.ws.OpenOrUpdateDoc(path, p.TextDocument.Text, p.TextDocument.Version, true)
-	s.publishDiagnostics(doc, true)
+	s.ws.OpenOrUpdateDoc(path, p.TextDocument.Text, p.TextDocument.Version, true)
+	s.queueCheck(path, true)
 }
 
 func (s *LSPServer) handleDidChange(raw json.RawMessage) {
@@ -229,9 +317,8 @@ func (s *LSPServer) handleDidChange(raw json.RawMessage) {
 	}
 	path := uriToPath(p.TextDocument.URI)
 	text := p.ContentChanges[len(p.ContentChanges)-1].Text
-	doc := s.ws.OpenOrUpdateDoc(path, text, p.TextDocument.Version, true)
-	// Always run fast parse diagnostics; run full semantic check on change for smaller files
-	s.publishDiagnostics(doc, len(text) < 150000)
+	s.ws.OpenOrUpdateDoc(path, text, p.TextDocument.Version, true)
+	s.queueCheck(path, true)
 }
 
 func (s *LSPServer) handleDidSave(raw json.RawMessage) {
@@ -246,16 +333,9 @@ func (s *LSPServer) handleDidSave(raw json.RawMessage) {
 	}
 	path := uriToPath(p.TextDocument.URI)
 	if p.Text != nil {
-		doc := s.ws.OpenOrUpdateDoc(path, *p.Text, 0, true)
-		s.publishDiagnostics(doc, true)
-		return
+		s.ws.OpenOrUpdateDoc(path, *p.Text, 0, true)
 	}
-	s.ws.mu.RLock()
-	doc := s.ws.docs[filepath.Clean(path)]
-	s.ws.mu.RUnlock()
-	if doc != nil {
-		s.publishDiagnostics(doc, true)
-	}
+	s.queueCheck(path, true)
 }
 
 func (s *LSPServer) handleDidClose(raw json.RawMessage) {
@@ -269,6 +349,8 @@ func (s *LSPServer) handleDidClose(raw json.RawMessage) {
 	}
 	path := uriToPath(p.TextDocument.URI)
 	s.ws.CloseDoc(path)
+	s.queueCheck(path, false)
+	delete(s.sent, p.TextDocument.URI)
 	_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{
 		URI:         p.TextDocument.URI,
 		Diagnostics: []LSPDiagnostic{},
@@ -286,7 +368,7 @@ func (s *LSPServer) handleDidChangeWatchedFiles(raw json.RawMessage) {
 		return
 	}
 	s.ws.mu.Lock()
-	defer s.ws.mu.Unlock()
+	var changed []string
 	for _, ch := range p.Changes {
 		path := uriToPath(ch.URI)
 		if !strings.HasSuffix(path, ".ao") {
@@ -295,33 +377,47 @@ func (s *LSPServer) handleDidChangeWatchedFiles(raw json.RawMessage) {
 		if doc, ok := s.ws.docs[path]; ok && doc.Open {
 			continue
 		}
+		changed = append(changed, path)
 		if ch.Type == 3 { // Deleted
 			delete(s.ws.docs, path)
-			continue
+		} else {
+			s.ws.loadDocFromDiskLocked(path)
 		}
-		if d := s.ws.loadDocFromDiskLocked(path); d != nil {
-			s.ws.rebuildPackageForFileLocked(path)
-		}
+	}
+	if len(changed) > 0 {
+		s.ws.rebuildAllPackagesLocked()
+	}
+	s.ws.mu.Unlock()
+	for _, path := range changed {
+		s.queueCheck(path, false)
 	}
 }
 
 // Live Diagnostics (parse + cert-free semantic check)
 
-func (s *LSPServer) publishDiagnostics(doc *LSPDoc, runChecker bool) {
+// publishDiagnostics sends doc's errors; unless always is set, only when they
+// differ from the last ones sent.
+func (s *LSPServer) publishDiagnostics(doc *LSPDoc, always bool) {
 	if !s.diagOn || doc == nil {
 		return
 	}
 	diags := make([]LSPDiagnostic, 0)
 	if doc.ParseDiag != nil {
 		diags = append(diags, compilerDiagToLSP(doc.Lines, doc.ParseDiag))
-	} else if runChecker {
-		if cd := s.checkDocCertFree(doc); cd != nil {
-			// Only surface diagnostics belonging to this file (or when file matches/is dir)
-			if cd.File == "" || filepath.Clean(cd.File) == filepath.Clean(doc.Path) || filepath.Clean(cd.File) == filepath.Dir(doc.Path) {
-				diags = append(diags, compilerDiagToLSP(doc.Lines, cd))
-			}
+	} else if cd := s.checkDocCertFree(doc); cd != nil {
+		// Only surface diagnostics belonging to this file (or when file matches/is dir)
+		if cd.File == "" || filepath.Clean(cd.File) == filepath.Clean(doc.Path) || filepath.Clean(cd.File) == filepath.Dir(doc.Path) {
+			diags = append(diags, compilerDiagToLSP(doc.Lines, cd))
 		}
 	}
+	text, _ := json.Marshal(diags)
+	if !always && s.sent[doc.URI] == string(text) {
+		return
+	}
+	if s.sent == nil {
+		s.sent = map[string]string{}
+	}
+	s.sent[doc.URI] = string(text)
 	_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{
 		URI:         doc.URI,
 		Diagnostics: diags,
@@ -1390,7 +1486,7 @@ func (s *LSPServer) handleCompletion(raw json.RawMessage) LSPCompletionList {
 
 	// Check for dot-completion: `...<chain>.<partial>`
 	if chain, partial, isDot := extractDotChain(prefix); isDot && len(chain) > 0 {
-		items := s.dotCompletionsLocked(doc, pkg, p.Position.Line+1, chain, partial)
+		items := s.dotCompletionsLocked(doc, pkg, p.Position, chain, partial)
 		return LSPCompletionList{IsIncomplete: false, Items: items}
 	}
 
@@ -1421,13 +1517,8 @@ func (s *LSPServer) handleCompletion(raw json.RawMessage) LSPCompletionList {
 	}
 
 	// 1. Locals in enclosing function
-	line1 := p.Position.Line + 1
-	if doc.Analysis != nil {
-		for _, lv := range doc.Analysis.Locals {
-			if lv.FnStart <= line1 && (lv.FnEnd == 0 || line1 <= lv.FnEnd) && lv.DeclLine <= line1 {
-				add(lv.Name, CompKindVariable, formatTypeRef(lv.Type), "", "0_")
-			}
-		}
+	for _, lv := range visibleLocals(doc, p.Position) {
+		add(lv.Name, CompKindVariable, formatTypeRef(lv.Type), "", "0_")
 	}
 	// 2. Imported package names
 	for impName, dep := range pkg.ImportsByName {
@@ -1473,7 +1564,7 @@ func (s *LSPServer) handleCompletion(raw json.RawMessage) LSPCompletionList {
 	return LSPCompletionList{IsIncomplete: false, Items: items}
 }
 
-func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, line1 int, chain []string, partial string) []LSPCompletionItem {
+func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPosition, chain []string, partial string) []LSPCompletionItem {
 	lowPartial := strings.ToLower(partial)
 	var items []LSPCompletionItem
 	seen := map[string]bool{}
@@ -1537,17 +1628,8 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, line1 int
 
 	// Case 3: Local variable chain (`m.` or `m.store.`)
 	var curTy TypeRef
-	if doc.Analysis != nil {
-		// Pick closest preceding local declaration of `root` in the enclosing function
-		bestDecl := -1
-		for _, lv := range doc.Analysis.Locals {
-			if lv.Name == root && lv.FnStart <= line1 && (lv.FnEnd == 0 || line1 <= lv.FnEnd) && lv.DeclLine <= line1 {
-				if lv.DeclLine >= bestDecl {
-					bestDecl = lv.DeclLine
-					curTy = lv.Type
-				}
-			}
-		}
+	if lv := visibleLocal(doc, pos, root); lv != nil {
+		curTy = lv.Type
 	}
 	for i := 1; i < len(chain) && curTy.Name != ""; i++ {
 		sn := unwrapRefTypeName(curTy)
@@ -1591,6 +1673,44 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, line1 int
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].SortText < items[j].SortText })
 	return items
+}
+
+// visibleLocals lists the local names usable at pos, innermost first. A name
+// hidden by an inner one is left out.
+func visibleLocals(doc *LSPDoc, pos LSPPosition) []LocalVarRecord {
+	if doc.Analysis == nil {
+		return nil
+	}
+	text := ""
+	if pos.Line >= 0 && pos.Line < len(doc.Lines) {
+		text = doc.Lines[pos.Line]
+	}
+	at := srcPos{pos.Line + 1, utf16ToByteCol1(text, pos.Character)}
+	var in []LocalVarRecord
+	for _, lv := range doc.Analysis.Locals {
+		if lv.From.before(at) && !lv.To.before(at) {
+			in = append(in, lv)
+		}
+	}
+	sort.SliceStable(in, func(i, j int) bool { return in[j].From.before(in[i].From) })
+	seen := map[string]bool{}
+	out := in[:0]
+	for _, lv := range in {
+		if !seen[lv.Name] {
+			seen[lv.Name] = true
+			out = append(out, lv)
+		}
+	}
+	return out
+}
+
+func visibleLocal(doc *LSPDoc, pos LSPPosition, name string) *LocalVarRecord {
+	for _, lv := range visibleLocals(doc, pos) {
+		if lv.Name == name {
+			return &lv
+		}
+	}
+	return nil
 }
 
 func isIdentByte(b byte) bool {
@@ -1713,17 +1833,11 @@ func (s *LSPServer) handleSignatureHelp(raw json.RawMessage) *LSPSignatureHelp {
 		lhs, rhs := chain[0], last
 		if dep, ok := pkg.ImportsByName[lhs]; ok {
 			fnDef = dep.Funcs[rhs]
-		} else if doc.Analysis != nil {
-			line1 := p.Position.Line + 1
-			for _, lv := range doc.Analysis.Locals {
-				if lv.Name == lhs && lv.FnStart <= line1 && (lv.FnEnd == 0 || line1 <= lv.FnEnd) && lv.DeclLine <= line1 {
-					if isCapType(lv.Type.Name) {
-						fnDef = s.ws.capMeths[lv.Type.Name+"."+rhs]
-					} else {
-						fnDef = pkg.lookupMethod(unwrapRefTypeName(lv.Type), rhs)
-					}
-					break
-				}
+		} else if lv := visibleLocal(doc, p.Position, lhs); lv != nil {
+			if isCapType(lv.Type.Name) {
+				fnDef = s.ws.capMeths[lv.Type.Name+"."+rhs]
+			} else {
+				fnDef = pkg.lookupMethod(unwrapRefTypeName(lv.Type), rhs)
 			}
 		}
 	} else {
@@ -1813,81 +1927,40 @@ func (s *LSPServer) handleInlayHint(raw json.RawMessage) []LSPInlayHint {
 
 // 13. Rename (`textDocument/prepareRename`, `textDocument/rename`)
 
-func (s *LSPServer) handlePrepareRename(raw json.RawMessage) *LSPPrepareRenameResult {
+func (s *LSPServer) handlePrepareRename(raw json.RawMessage) (*LSPPrepareRenameResult, string) {
 	var p struct {
 		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
 		Position     LSPPosition                      `json:"position"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return nil
+		return nil, "invalid prepareRename params"
 	}
 	doc, _ := s.getDocAndPkg(p.TextDocument.URI)
 	if doc == nil {
-		return nil
+		return nil, "the file is not part of this workspace"
 	}
 	s.ws.mu.RLock()
 	defer s.ws.mu.RUnlock()
-	occ := findOccAt(doc, p.Position)
-	if occ == nil {
-		return nil
-	}
-	if strings.HasPrefix(occ.SymID, "builtin:") || strings.HasPrefix(occ.SymID, "cap:") ||
-		strings.HasPrefix(occ.SymID, "capmethod:") || strings.HasPrefix(occ.SymID, "import:") {
-		return nil
+	occ, _, why := s.renameTarget(doc, p.Position)
+	if why != "" {
+		return nil, why
 	}
 	return &LSPPrepareRenameResult{
 		Range:       spanToLSPRange(doc.Lines, occ.Span),
 		Placeholder: occ.Name,
-	}
+	}, ""
 }
 
-func (s *LSPServer) handleRename(raw json.RawMessage) *LSPWorkspaceEdit {
+func (s *LSPServer) handleRename(raw json.RawMessage) (*LSPWorkspaceEdit, string) {
 	var p struct {
 		TextDocument struct{ URI string `json:"uri"` } `json:"textDocument"`
 		Position     LSPPosition                      `json:"position"`
 		NewName      string                           `json:"newName"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil || p.NewName == "" {
-		return nil
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, "invalid rename params"
 	}
-	doc, _ := s.getDocAndPkg(p.TextDocument.URI)
-	if doc == nil {
-		return nil
-	}
-	s.ws.mu.RLock()
-	defer s.ws.mu.RUnlock()
-	occ := findOccAt(doc, p.Position)
-	if occ == nil {
-		return nil
-	}
-	targetID := occ.SymID
-	if strings.HasPrefix(targetID, "builtin:") || strings.HasPrefix(targetID, "cap:") ||
-		strings.HasPrefix(targetID, "capmethod:") || strings.HasPrefix(targetID, "import:") {
-		return nil
-	}
-
-	changes := make(map[string][]LSPTextEdit)
-	addFromDoc := func(d *LSPDoc) {
-		if d == nil || d.Analysis == nil {
-			return
-		}
-		for _, o := range d.Analysis.Occs {
-			if o.SymID == targetID {
-				changes[d.URI] = append(changes[d.URI], LSPTextEdit{
-					Range:   spanToLSPRange(d.Lines, o.Span),
-					NewText: p.NewName,
-				})
-			}
-		}
-	}
-	if strings.HasPrefix(targetID, "local:") {
-		addFromDoc(doc)
-	} else {
-		for _, d := range s.ws.docs {
-			addFromDoc(d)
-		}
-	}
-	return &LSPWorkspaceEdit{Changes: changes}
+	return s.rename(p.TextDocument.URI, p.Position, p.NewName)
 }
 
 // 14. Folding Ranges (`textDocument/foldingRange`)
@@ -2120,7 +2193,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 		return map[string]any{"ok": false, "error": "document not open: " + uri}
 	}
 	if doc.ParseDiag != nil {
-		s.publishDiagnostics(doc, false)
+		s.publishDiagnostics(doc, true)
 		return map[string]any{
 			"ok":         false,
 			"verdict":    "parse_error",
