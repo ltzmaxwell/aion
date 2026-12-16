@@ -30,7 +30,13 @@ func valid_status_code(code i64) bool
     return false
 }
 
+// parse_request reads the first request in raw. Use parse_request_checked to learn whether it was
+// complete: on malformed or cut-off input this returns the parts it found, with an empty body.
 func parse_request(raw str) Request {
+    req, bad := parse_request_checked(raw)
+    if bad == 0 {
+        return req
+    }
     tgt := parse_target(raw)
     return Request{
         method: parse_method(raw),
@@ -38,7 +44,7 @@ func parse_request(raw str) Request {
         path: parse_path(tgt),
         query: parse_query(tgt),
         headers: parse_headers(raw),
-        body: parse_body(raw),
+        body: "",
     }
 }
 
@@ -56,6 +62,9 @@ func parse_status_code(raw str) i64 {
         }
         acc = acc * 10 + (b - 48)
         i++
+    }
+    if sp1 + 4 < len(raw) && str_byte(raw, sp1 + 4) != 32 && str_byte(raw, sp1 + 4) != 13 {
+        return 0
     }
     return acc
 }
@@ -120,147 +129,149 @@ func encode_chunked(body str, chunk_size i64) str {
     if cs <= 0 {
         cs = 1024
     }
-    var out str = ""
+    var parts []str = make([]str, 0)
     var n i64 = len(body)
     var pos i64 = 0
     for pos < n {
-        var end i64 = pos + cs
-        if end > n {
-            end = n
+        var end i64 = n
+        if n - pos > cs {
+            end = pos + cs
         }
-        var sz i64 = end - pos
-        out = out + hex_encode_i64(sz) + "\r\n" + str_slice(body, pos, end) + "\r\n"
+        push(mut parts, hex_encode_i64(end - pos) + "\r\n" + str_slice(body, pos, end) + "\r\n")
         pos = end
     }
-    return out + "0\r\n\r\n"
+    push(mut parts, "0\r\n\r\n")
+    return concat(parts)
 }
 
-// decode_chunked decodes an RFC 9112 chunked HTTP body.
+func concat(parts []str) str {
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(parts) {
+        p := parts[i]
+        var j i64 = 0
+        for j < len(p) {
+            push(mut out, u8(str_byte(p, j)))
+            j++
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+// decode_chunked decodes a complete RFC 9112 chunked body of at most MAX_RESPONSE_BODY bytes.
 func decode_chunked(raw str) (str, bool) {
-    var out str = ""
-    var n i64 = len(raw)
-    var pos i64 = 0
-    for pos < n {
-        var rem str = str_slice(raw, pos, n)
-        var crlf i64 = str_find(rem, "\r\n")
-        if crlf <= 0 {
-            return "", false
-        }
-        var size_line str = str_slice(rem, 0, crlf)
-        // Strip optional chunk extensions (;...)
-        var semi i64 = str_find(size_line, ";")
-        if semi >= 0 {
-            size_line = str_slice(size_line, 0, semi)
-        }
-        var sz i64 = 0
-        var i i64 = 0
-        if len(size_line) == 0 {
-            return "", false
-        }
-        for i < len(size_line) {
-            var d i64 = hex_nibble_http(str_byte(size_line, i))
-            if d < 0 {
-                return "", false
-            }
-            sz = (sz << 4) | d
-            i++
-        }
-        pos = pos + crlf + 2
-        if sz == 0 {
-            return out, true
-        }
-        if pos + sz + 2 > n {
-            return "", false
-        }
-        out = out + str_slice(raw, pos, pos + sz)
-        if str_slice(raw, pos + sz, pos + sz + 2) != "\r\n" {
-            return "", false
-        }
-        pos = pos + sz + 2
+    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, false)
+    f.stage = STAGE_CHUNKED
+    f.feed_str(raw)
+    if f.advance(true) != 1 {
+        return "", false
     }
-    return "", false
+    return bytes_to_str(f.body), true
 }
 
+// parse_response returns a Response with status 0 when raw is malformed, cut off or too large.
 func parse_response(raw str) Response {
-    hdrs := parse_headers(raw)
-    var body str = parse_body(raw)
-    if map_has(hdrs, "Transfer-Encoding") == 1 && map_get(hdrs, "Transfer-Encoding") == "chunked" {
-        dec, ok := decode_chunked(body)
-        if ok {
-            body = dec
-        }
-    }
-    return Response{
-        status: parse_status_code(raw),
-        reason: parse_reason(raw),
-        headers: hdrs,
-        body: body,
-    }
+    resp, _ := parse_response_checked(raw, false)
+    return resp
 }
 
+// header_text replaces line breaks and other control bytes, so a value cannot start a new header.
+func header_text(s str) str {
+    if !has_ctl(s, false) {
+        return s
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b < 32 || b == 127 {
+            push(mut out, u8(32))
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+// header_lines writes the headers, leaving out those whose name is not a valid token.
+func header_lines(headers Map[str, str]) str {
+    var parts []str = make([]str, 0)
+    ks := map_keys(headers)
+    var i i64 = 0
+    for i < len(ks) {
+        if is_token(ks[i]) {
+            push(mut parts, ks[i] + ": " + header_text(map_get(headers, ks[i])) + "\r\n")
+        }
+        i++
+    }
+    return concat(parts)
+}
+
+// build_request returns "" when the method, host or target could not be sent as given
+// (blanks or control bytes in them would change the request).
 func build_request(method str, host str, target str, headers Map[str, str], body str) str {
     var tgt str = target
     if len(tgt) == 0 {
         tgt = "/"
     }
-    var out str = method + " " + tgt + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n"
-    if len(body) > 0 {
+    if !is_token(method) || has_ctl(host, true) || has_ctl(tgt, true) {
+        return ""
+    }
+    var out str = method + " " + tgt + " HTTP/1.1\r\n"
+    if !has_header(headers, "Host") {
+        out = out + "Host: " + host + "\r\n"
+    }
+    if !has_header(headers, "Connection") {
+        out = out + "Connection: close\r\n"
+    }
+    expects_body := method == "POST" || method == "PUT" || method == "PATCH"
+    if (len(body) > 0 || expects_body) && !has_header(headers, "Content-Length") && !has_header(headers, "Transfer-Encoding") {
         out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
     }
-    ks := map_keys(headers)
-    var i i64 = 0
-    for i < len(ks) {
-        k := ks[i]
-        out = out + k + ": " + map_get(headers, k) + "\r\n"
-        i++
-    }
-    return out + "\r\n" + body
+    return out + header_lines(headers) + "\r\n" + body
 }
 
 func build_response(status i64, headers Map[str, str], body str) str {
     var out str = "HTTP/1.1 " + status_text(status) + "\r\n"
-    if map_has(headers, "Content-Length") == 0 && map_has(headers, "Transfer-Encoding") == 0 {
+    if !has_header(headers, "Content-Length") && !has_header(headers, "Transfer-Encoding") && status != 204 && status >= 200 {
         out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
     }
-    if map_has(headers, "Connection") == 0 {
+    if !has_header(headers, "Connection") {
         out = out + "Connection: close\r\n"
     }
-    ks := map_keys(headers)
-    var i i64 = 0
-    for i < len(ks) {
-        k := ks[i]
-        out = out + k + ": " + map_get(headers, k) + "\r\n"
-        i++
-    }
-    return out + "\r\n" + body
+    return out + header_lines(headers) + "\r\n" + body
 }
 
 // --- Capability-Gated HTTP/1.1 Client (explicit `Net` ticket) ---
 
+// do_request returns ok only for a complete response: a malformed, cut-off or oversized
+// (MAX_RESPONSE_BODY) one, or a request that build_request refuses, gives false.
 func do_request(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
+    wire := build_request(method, host + ":" + i64_to_str(port), target, headers, body)
+    if len(wire) == 0 {
+        return Response{}, false
+    }
     var fd i64 = n.connect(host, port)
     if fd < 0 {
         return Response{}, false
     }
-    wire := build_request(method, host + ":" + i64_to_str(port), target, headers, body)
-    var wn i64 = n.write(fd, wire)
-    if wn < 0 {
+    if n.write(fd, wire) < 0 {
         _ = n.close(fd)
         return Response{}, false
     }
-    var raw str = ""
-    for true {
-        chunk := n.read(fd, 4096)
-        if len(chunk) == 0 {
-            break
-        }
-        raw = raw + chunk
+    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, method == "HEAD")
+    var r i64 = read_message(n, fd, mut f)
+    for r == 1 && !is_final(parse_status_code(f.head)) {
+        f.next()
+        r = read_message(n, fd, mut f)
     }
     _ = n.close(fd)
-    if len(raw) == 0 {
+    if r != 1 {
         return Response{}, false
     }
-    return parse_response(raw), true
+    return f.response(), true
 }
 
 func get(n Net, host str, port i64, target str) (Response, bool) {

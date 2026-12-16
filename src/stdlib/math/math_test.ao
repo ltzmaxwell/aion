@@ -79,3 +79,47 @@ func test_transcendentals_and_frexp_ldexp() {
     assert(approx_eq(fr, 0.75, 1e-15) && ex == 4, "frexp(12) == (0.75, 4)")
     assert(approx_eq(ldexp(fr, ex), 12.0, 1e-15), "ldexp roundtrip")
 }
+
+func test_math_exact_results() {
+    assert(mod(5.0, 0.1) > 0.09999 && mod(5.0, 0.1) < 0.1, "mod(5, 0.1)")
+    r := mod(1e300, 1e-300)
+    assert(r >= 0.0 && r < 1e-300, "mod with a huge quotient")
+    assert(mod(-7.5, 2.0) == -1.5 && signbit(mod(-4.0, 2.0)), "mod keeps the sign of x")
+    assert(mod(5e-324, 1e300) == 5e-324, "mod of a subnormal")
+
+    var max_f f64 = 1.7976931348623157e308
+    frac, e := frexp(max_f)
+    assert(ldexp(frac, e) == max_f, "frexp and ldexp round trip at the top")
+    f2, e2 := frexp(5e-324)
+    assert(ldexp(f2, e2) == 5e-324, "frexp and ldexp round trip at the bottom")
+    assert(ldexp(1.0, -1075) == 0.0 && is_inf(ldexp(1.0, 1024), 1), "ldexp limits")
+    assert(ldexp(1.0, 9223372036854775807) > max_f && ldexp(1.0, -9223372036854775807) == 0.0, "huge exponents")
+
+    var p f64 = -307.0
+    for p <= 308.0 {
+        assert(log10(pow(10.0, p)) == p, "log10 of a power of ten")
+        p = p + 1.0
+    }
+    assert(log2(8.0) == 3.0 && log2(0.125) == -3.0 && exp2(10.0) == 1024.0, "powers of two")
+    assert(tanh(1e-17) == 1e-17 && tanh(0.25) > 0.244918662 && tanh(0.25) < 0.244918663, "tanh near zero")
+    assert(abs(sinh(2e-5) / 2.0000000001333334e-5 - 1.0) < 1e-14, "sinh near zero")
+    assert(atan2(0.0, -1.0) == PI && atan2(-0.0, -1.0) == -PI && signbit(atan(-0.0)), "signed zeros")
+    assert(atan2(inf(1), inf(-1)) > 2.35 && atan2(inf(1), inf(-1)) < 2.36, "two infinities")
+}
+
+func test_integer_limits() {
+    assert(abs_i64(-9223372036854775807) == 9223372036854775807, "abs of the largest magnitude")
+    assert(lcm(3037000499, 3037000500) == 9223372033963249500, "lcm close to the limit")
+    assert(lcm(21, 6) == 42 && lcm(0, 5) == 0, "small lcm")
+}
+
+func test_lcm_or_neg() {
+    top := 9223372036854775807
+    assert(lcm_or_neg(top, 2) == -1 && lcm_or_neg(3037000500, 3037000501) == -1, "results that do not fit")
+    assert(lcm_or_neg(top, top) == top && lcm_or_neg(top, 1) == top, "results at the limit")
+    assert(lcm_or_neg(1 << 40, 1 << 40) == 1 << 40, "a * b overflows but the answer fits")
+    assert(lcm_or_neg(0, top) == 0 && lcm_or_neg(top, 0) == 0 && lcm_or_neg(0, 0) == 0, "zero")
+    _, low := frexp(5e-324)
+    _, high := frexp(1.7976931348623157e308)
+    assert(low == -1073 && high == 1024, "frexp exponent range")
+}

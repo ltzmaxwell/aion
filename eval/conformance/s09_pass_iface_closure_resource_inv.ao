@@ -59,7 +59,11 @@ func roundtrip_positive_chan(ch Chan[i64] invariant (v) v > 0, msg i64) i64
     ensures result > 0
 {
     _ = chan_send(ch, msg)
-    return chan_recv(ch)
+    v, ok := chan_recv(ch)
+    if !ok {
+        return msg // closed and empty
+    }
+    return v
 }
 
 func main() i64 {

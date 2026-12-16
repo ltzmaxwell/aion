@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+)
+
+// gnoBuiltinSrc defines the Aion builtins that Gno has no equivalent for, with the same results
+// as the C runtime. A builtin that is neither here nor lowered inline is refused.
+var gnoBuiltinSrc = map[string]string{
+	"assert": `func _aion_assert(ok bool) int64 {
+	if !ok {
+		panic("assertion failed")
+	}
+	return 0
+}
+`,
+	"assert_msg": `func _aion_assert_msg(ok bool, msg string) int64 {
+	if !ok {
+		panic(msg)
+	}
+	return 0
+}
+`,
+	"sha256_hex": `func _aion_sha256_hex(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+`,
+	"str_eq": `func _aion_str_eq(a, b string) int64 {
+	if a == b {
+		return 1
+	}
+	return 0
+}
+`,
+	"str_cmp": `func _aion_str_cmp(a, b string) int64 {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+`,
+	"str_concat": `func _aion_str_concat(a, b string) string { return a + b }
+`,
+	"str_find": `func _aion_str_find(s, sub string) int64 {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return int64(i)
+		}
+	}
+	return -1
+}
+`,
+	"str_byte": `func _aion_str_byte(s string, i int64) int64 { return int64(s[i]) }
+`,
+	"str_to_bytes": `func _aion_str_to_bytes(s string) []uint8 { return []uint8(s) }
+`,
+	"bytes_to_str": `func _aion_bytes_to_str(b []uint8) string { return string(b) }
+`,
+	"i64_to_str": `func _aion_i64_to_str(v int64) string {
+	if v == 0 {
+		return "0"
+	}
+	s := ""
+	for x := v; x != 0; x /= 10 {
+		d := x % 10
+		if d < 0 {
+			d = -d
+		}
+		s = string([]byte{byte('0' + d)}) + s
+	}
+	if v < 0 {
+		return "-" + s
+	}
+	return s
+}
+`,
+	"str_to_i64": `func _aion_str_to_i64(s string) int64 {
+	i, neg := 0, false
+	for i < len(s) && (s[i] == ' ' || (s[i] >= 9 && s[i] <= 13)) {
+		i++
+	}
+	if i < len(s) && (s[i] == '-' || s[i] == '+') {
+		neg = s[i] == '-'
+		i++
+	}
+	v := int64(0)
+	for ; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		d := int64(s[i] - '0')
+		if v < (-9223372036854775808+d)/10 {
+			v = -9223372036854775808
+			if !neg {
+				return 9223372036854775807
+			}
+			return v
+		}
+		v = v*10 - d
+	}
+	if neg {
+		return v
+	}
+	if v == -9223372036854775808 {
+		return 9223372036854775807
+	}
+	return -v
+}
+`,
+}
+
+// gnoBuiltinArgTypes gives the parameter types that need a number conversion.
+var gnoBuiltinArgTypes = map[string][]string{
+	"str_byte": {"", "i64"}, "i64_to_str": {"i64"},
+}
+
+// builtinCall lowers a builtin through a helper defined in the output. ok is false when ex is not
+// a builtin; a builtin that Gno cannot express makes the whole emission fail.
+func (g *gnogen) builtinCall(ex *CallExpr) (string, bool) {
+	if g.inSpec || g.opts.ForVerify || g.funcs[ex.Callee] != nil {
+		return "", false
+	}
+	args := make([]string, len(ex.Args))
+	if ex.Callee == "map_keys" && len(ex.Args) == 1 {
+		kTy, vTy := g.mapKeyValTypeRefs(g.exprType(ex.Args[0].Expr))
+		tag := g.typeTag(kTy) + "_" + g.typeTag(vTy)
+		g.needMapKeys[tag] = [2]TypeRef{kTy, vTy}
+		return fmt.Sprintf("_aion_map_keys_%s(%s)", tag, g.expr(ex.Args[0].Expr)), true
+	}
+	nm := ex.Callee
+	if nm == "assert" && len(ex.Args) == 2 {
+		nm = "assert_msg"
+	}
+	if _, ok := gnoBuiltinSrc[nm]; ok {
+		g.needBuiltins[nm] = true
+		tys := gnoBuiltinArgTypes[ex.Callee]
+		for i, a := range ex.Args {
+			if i < len(tys) && tys[i] != "" {
+				args[i] = g.coerceNumeric(a.Expr, tys[i])
+			} else {
+				args[i] = g.expr(a.Expr)
+			}
+		}
+		return fmt.Sprintf("_aion_%s(%s)", nm, strings.Join(args, ", ")), true
+	}
+	if isPureBuiltin(ex.Callee) {
+		g.failf("builtin %q has no Gno equivalent", ex.Callee)
+		return "0", true
+	}
+	return "", false
+}
+
+func (g *gnogen) emitBuiltinHelpers(buf *bytes.Buffer) {
+	for _, nm := range sortedFnNames(g.needBuiltins) {
+		buf.WriteString(gnoBuiltinSrc[nm] + "\n")
+	}
+	tags := map[string]bool{}
+	for tag := range g.needMapKeys {
+		tags[tag] = true
+	}
+	for _, tag := range sortedFnNames(tags) {
+		kv := g.needMapKeys[tag]
+		k, v := g.gnoType(kv[0], false), g.gnoType(kv[1], false)
+		fmt.Fprintf(buf, `// Keys in increasing order, whatever order the map yields them in.
+func _aion_map_keys_%s(m map[%s]%s) []%s {
+	out := make([]%s, 0, len(m))
+	for k := range m {
+		i := len(out)
+		out = append(out, k)
+		for ; i > 0 && k < out[i-1]; i-- {
+			out[i] = out[i-1]
+		}
+		out[i] = k
+	}
+	return out
+}
+
+`, tag, k, v, k, k)
+	}
+}

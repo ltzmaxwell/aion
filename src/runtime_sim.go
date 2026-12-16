@@ -9,11 +9,8 @@ const aionCSimRuntime = `
 
 #define SIM_MAX_FIBERS   128
 #define SIM_MAX_SOCKS    1024
-#define SIM_MAX_PACKETS  4096
 #define SIM_MAX_ACCEPTQ  64
-#define SIM_MAX_RECVQ    128
 #define SIM_MAX_VFS      512
-#define SIM_MAX_MASK     4096
 
 enum {
     SIM_FREE = 0,
@@ -39,9 +36,14 @@ typedef struct {
     pthread_cond_t cv;
 } SimFiber;
 
-typedef struct {
-    uint8_t* data;
+// One write on its way to, or waiting at, a socket. A connection is a first-in first-out queue of
+// these: arrive_ms never goes down along it, so bytes keep their order whatever delays are drawn.
+typedef struct SimChunk {
+    struct SimChunk* next;
+    int64_t arrive_ms;
     int64_t len;
+    int64_t used; // bytes already read
+    uint8_t data[];
 } SimChunk;
 
 typedef struct {
@@ -53,17 +55,9 @@ typedef struct {
     int64_t timeout_ms;
     int accept_q[SIM_MAX_ACCEPTQ];
     int accept_head, accept_tail, accept_cnt;
-    SimChunk recv_q[SIM_MAX_RECVQ];
-    int recv_head, recv_tail, recv_cnt;
+    SimChunk* in_head;
+    SimChunk* in_tail;
 } SimSock;
-
-typedef struct {
-    int in_use;
-    int dst_idx;
-    uint8_t* data;
-    int64_t len;
-    int64_t deliver_ms;
-} SimPacket;
 
 typedef struct {
     char* path;
@@ -72,6 +66,7 @@ typedef struct {
 } SimVfsFile;
 
 static pthread_mutex_t sim_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sim_started_cv = PTHREAD_COND_INITIALIZER; // apart from any fiber's own wait
 static SimFiber sim_fibers[SIM_MAX_FIBERS];
 static int sim_current_fid = 0;
 static int sim_rr_cursor = 0;
@@ -89,11 +84,10 @@ static int64_t sim_next_port = 20000;
 static FILE* sim_trace_fp = NULL;
 
 static int sim_has_fault_mask = 0;
-static int64_t sim_fault_mask[SIM_MAX_MASK];
-static int sim_fault_mask_len = 0;
+static int64_t* sim_fault_mask = NULL;
+static int64_t sim_fault_mask_len = 0;
 
 static SimSock sim_socks[SIM_MAX_SOCKS];
-static SimPacket sim_packets[SIM_MAX_PACKETS];
 static SimVfsFile sim_vfs[SIM_MAX_VFS];
 static int sim_vfs_count = 0;
 
@@ -106,7 +100,7 @@ static uint64_t sim_rng_next_locked(void) {
 
 static int sim_fault_mask_allows_locked(int64_t seq) {
     if (!sim_has_fault_mask) return 1;
-    for (int i = 0; i < sim_fault_mask_len; i++) {
+    for (int64_t i = 0; i < sim_fault_mask_len; i++) {
         if (sim_fault_mask[i] == seq) return 1;
     }
     return 0;
@@ -114,8 +108,13 @@ static int sim_fault_mask_allows_locked(int64_t seq) {
 
 static void sim_log_fault_locked(int64_t seq, const char* kind, const char* target) {
     if (!sim_trace_fp) return;
-    fprintf(sim_trace_fp, "{\"seq\":%lld,\"tick\":%lld,\"kind\":\"%s\",\"target\":\"%s\"}\n",
-        (long long)seq, (long long)sim_now_ms, kind ? kind : "", target ? target : "");
+    fprintf(sim_trace_fp, "{\"seq\":%lld,\"tick\":%lld,\"kind\":\"%s\",\"target\":\"",
+        (long long)seq, (long long)sim_now_ms, kind ? kind : "");
+    for (const unsigned char* c = (const unsigned char*)(target ? target : ""); *c; c++) {
+        if (*c < 0x20 || *c == '"' || *c == '\\') fprintf(sim_trace_fp, "\\u%04x", *c);
+        else fputc(*c, sim_trace_fp);
+    }
+    fputs("\"}\n", sim_trace_fp);
     fflush(sim_trace_fp);
 }
 
@@ -132,28 +131,23 @@ static int sim_fault_roll_locked(const char* kind, const char* target, int64_t b
     return 0;
 }
 
+// The driver hands over plain numbers, one per line; nothing else in a fault file counts as one.
 static void sim_load_fault_file(const char* path) {
     FILE* f = fopen(path, "rb");
-    if (!f) return;
-    sim_has_fault_mask = 1;
-    sim_fault_mask_len = 0;
-    int c;
-    int in_num = 0;
-    int64_t val = 0;
-    while ((c = fgetc(f)) != EOF) {
-        if (c >= '0' && c <= '9') {
-            in_num = 1;
-            val = val * 10 + (c - '0');
-        } else if (in_num) {
-            if (sim_fault_mask_len < SIM_MAX_MASK) {
-                sim_fault_mask[sim_fault_mask_len++] = val;
-            }
-            in_num = 0;
-            val = 0;
-        }
+    if (!f) {
+        fprintf(stderr, "aion sim: cannot read the fault list %s\n", path);
+        exit(2);
     }
-    if (in_num && sim_fault_mask_len < SIM_MAX_MASK) {
-        sim_fault_mask[sim_fault_mask_len++] = val;
+    sim_has_fault_mask = 1;
+    int64_t cap = 0;
+    long long v;
+    while (fscanf(f, "%lld", &v) == 1) {
+        if (sim_fault_mask_len == cap) {
+            cap = cap ? cap * 2 : 64;
+            sim_fault_mask = (int64_t*)realloc(sim_fault_mask, (size_t)cap * sizeof(int64_t));
+            if (!sim_fault_mask) aion_fail("aion sim: out of memory");
+        }
+        sim_fault_mask[sim_fault_mask_len++] = (int64_t)v;
     }
     fclose(f);
 }
@@ -161,7 +155,6 @@ static void sim_load_fault_file(const char* path) {
 static void sim_init(void) {
     memset(sim_fibers, 0, sizeof(sim_fibers));
     memset(sim_socks, 0, sizeof(sim_socks));
-    memset(sim_packets, 0, sizeof(sim_packets));
     memset(sim_vfs, 0, sizeof(sim_vfs));
     sim_vfs_count = 0;
     sim_now_ms = 1000;
@@ -197,30 +190,34 @@ static void sim_init(void) {
     pthread_cond_init(&sim_fibers[0].cv, NULL);
 }
 
+static void sim_drop_input_locked(int idx) {
+    SimChunk* c = sim_socks[idx].in_head;
+    while (c) {
+        SimChunk* next = c->next;
+        free(c);
+        c = next;
+    }
+    sim_socks[idx].in_head = sim_socks[idx].in_tail = NULL;
+}
+
+static int sim_readable_locked(int idx) {
+    return sim_socks[idx].in_head && sim_socks[idx].in_head->arrive_ms <= sim_now_ms;
+}
+
 static void sim_shutdown(void) {
     pthread_mutex_lock(&sim_mu);
-    for (int i = 0; i < SIM_MAX_PACKETS; i++) {
-        if (sim_packets[i].in_use) {
-            free(sim_packets[i].data);
-            sim_packets[i].data = NULL;
-            sim_packets[i].in_use = 0;
-        }
-    }
     for (int i = 0; i < SIM_MAX_SOCKS; i++) {
-        if (sim_socks[i].in_use) {
-            while (sim_socks[i].recv_cnt > 0) {
-                free(sim_socks[i].recv_q[sim_socks[i].recv_head].data);
-                sim_socks[i].recv_head = (sim_socks[i].recv_head + 1) % SIM_MAX_RECVQ;
-                sim_socks[i].recv_cnt--;
-            }
-            sim_socks[i].in_use = 0;
-        }
+        sim_drop_input_locked(i);
+        sim_socks[i].in_use = 0;
     }
     for (int i = 0; i < sim_vfs_count; i++) {
         free(sim_vfs[i].path);
         free(sim_vfs[i].data);
     }
     sim_vfs_count = 0;
+    free(sim_fault_mask);
+    sim_fault_mask = NULL;
+    sim_fault_mask_len = 0;
     if (sim_trace_fp) {
         fclose(sim_trace_fp);
         sim_trace_fp = NULL;
@@ -228,26 +225,11 @@ static void sim_shutdown(void) {
     pthread_mutex_unlock(&sim_mu);
 }
 
-static void sim_deliver_due_packets_locked(void) {
-    for (int i = 0; i < SIM_MAX_PACKETS; i++) {
-        if (!sim_packets[i].in_use || sim_packets[i].deliver_ms > sim_now_ms) continue;
-        int dst = sim_packets[i].dst_idx;
-        if (dst >= 0 && dst < SIM_MAX_SOCKS && sim_socks[dst].in_use && !sim_socks[dst].closed &&
-            sim_socks[dst].recv_cnt < SIM_MAX_RECVQ) {
-            sim_socks[dst].recv_q[sim_socks[dst].recv_tail] = (SimChunk){ sim_packets[i].data, sim_packets[i].len };
-            sim_socks[dst].recv_tail = (sim_socks[dst].recv_tail + 1) % SIM_MAX_RECVQ;
-            sim_socks[dst].recv_cnt++;
-            sim_packets[i].data = NULL;
-            for (int f = 0; f < SIM_MAX_FIBERS; f++) {
-                if (sim_fibers[f].state == SIM_WAIT_READ && sim_fibers[f].wait_fd == (int64_t)(dst + 1000)) {
-                    sim_fibers[f].state = SIM_RUNNABLE;
-                }
-            }
-        } else {
-            free(sim_packets[i].data);
-            sim_packets[i].data = NULL;
+static void sim_wake_readers_locked(void) {
+    for (int f = 0; f < SIM_MAX_FIBERS; f++) {
+        if (sim_fibers[f].state == SIM_WAIT_READ && sim_readable_locked((int)(sim_fibers[f].wait_fd - 1000))) {
+            sim_fibers[f].state = SIM_RUNNABLE;
         }
-        sim_packets[i].in_use = 0;
     }
 }
 
@@ -263,7 +245,7 @@ static void sim_wake_expired_locked(void) {
 
 static int sim_pick_next_locked(void) {
     for (;;) {
-        sim_deliver_due_packets_locked();
+        sim_wake_readers_locked();
         sim_wake_expired_locked();
 
         // Fair deterministic round-robin scan across runnable fibers.
@@ -277,15 +259,12 @@ static int sim_pick_next_locked(void) {
 
         // No fiber currently runnable -> advance virtual clock to earliest pending event!
         int64_t next_t = -1;
-        for (int i = 0; i < SIM_MAX_PACKETS; i++) {
-            if (sim_packets[i].in_use) {
-                if (next_t < 0 || sim_packets[i].deliver_ms < next_t) {
-                    next_t = sim_packets[i].deliver_ms;
-                }
-            }
-        }
         for (int f = 0; f < SIM_MAX_FIBERS; f++) {
             int st = sim_fibers[f].state;
+            if (st == SIM_WAIT_READ) {
+                SimChunk* c = sim_socks[sim_fibers[f].wait_fd - 1000].in_head;
+                if (c && (next_t < 0 || c->arrive_ms < next_t)) next_t = c->arrive_ms;
+            }
             if (st == SIM_SLEEPING || st == SIM_WAIT_ACCEPT || st == SIM_WAIT_READ) {
                 if (next_t < 0 || sim_fibers[f].wake_ms < next_t) {
                     next_t = sim_fibers[f].wake_ms;
@@ -346,7 +325,7 @@ static void* sim_fiber_trampoline(void* raw) {
     sim_tls_fid = fid;
     pthread_mutex_lock(&sim_mu);
     sim_fibers[fid].started = 1;
-    pthread_cond_signal(&sim_fibers[0].cv);
+    pthread_cond_signal(&sim_started_cv);
     while (sim_current_fid != fid) {
         pthread_cond_wait(&sim_fibers[fid].cv, &sim_mu);
     }
@@ -404,7 +383,7 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
         return 0;
     }
     while (!sim_fibers[slot].started) {
-        pthread_cond_wait(&sim_fibers[0].cv, &sim_mu);
+        pthread_cond_wait(&sim_started_cv, &sim_mu);
     }
     pthread_mutex_unlock(&sim_mu);
     return (int64_t)slot;
@@ -458,8 +437,6 @@ static int64_t aion_flush_stdout(void) {
     return 0;
 }
 
-static int sim_has_inflight_for_locked(int dst_idx);
-
 static void sim_gc_closed_socks_locked(void) {
     for (int i = 0; i < SIM_MAX_SOCKS; i++) {
         if (!sim_socks[i].in_use || !sim_socks[i].closed) continue;
@@ -471,12 +448,8 @@ static void sim_gc_closed_socks_locked(void) {
         }
         int peer = sim_socks[i].peer_idx;
         int peer_gone = (peer < 0 || peer >= SIM_MAX_SOCKS || !sim_socks[peer].in_use || sim_socks[peer].closed);
-        if (peer_gone && !sim_has_inflight_for_locked(i)) {
-            while (sim_socks[i].recv_cnt > 0) {
-                free(sim_socks[i].recv_q[sim_socks[i].recv_head].data);
-                sim_socks[i].recv_head = (sim_socks[i].recv_head + 1) % SIM_MAX_RECVQ;
-                sim_socks[i].recv_cnt--;
-            }
+        if (peer_gone) {
+            sim_drop_input_locked(i);
             sim_socks[i].in_use = 0;
         }
     }
@@ -496,15 +469,6 @@ static int sim_alloc_sock_locked(void) {
         sim_gc_closed_socks_locked();
     }
     return -1;
-}
-
-static int sim_has_inflight_for_locked(int dst_idx) {
-    for (int i = 0; i < SIM_MAX_PACKETS; i++) {
-        if (sim_packets[i].in_use && sim_packets[i].dst_idx == dst_idx) {
-            return 1;
-        }
-    }
-    return 0;
 }
 
 static int64_t aion_tcp_listen(int64_t port) {
@@ -645,17 +609,20 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
     }
 
     if (!dropped && data.len > 0) {
-        int slot = -1;
-        for (int i = 0; i < SIM_MAX_PACKETS; i++) {
-            if (!sim_packets[i].in_use) { slot = i; break; }
+        SimChunk* c = (SimChunk*)malloc(sizeof(SimChunk) + (size_t)data.len);
+        if (!c) aion_fail("aion sim: out of memory");
+        int64_t span = sim_delay_max_ms - sim_delay_min_ms + 1;
+        int64_t delay = sim_delay_min_ms + (span > 1 ? (int64_t)(sim_rng_next_locked() % (uint64_t)span) : 0);
+        SimChunk* last = sim_socks[peer].in_tail;
+        *c = (SimChunk){ .arrive_ms = sim_now_ms + delay, .len = data.len };
+        memcpy(c->data, data.data, (size_t)data.len);
+        if (last) {
+            if (c->arrive_ms < last->arrive_ms) c->arrive_ms = last->arrive_ms;
+            last->next = c;
+        } else {
+            sim_socks[peer].in_head = c;
         }
-        if (slot >= 0) {
-            uint8_t* copy = (uint8_t*)malloc((size_t)data.len);
-            memcpy(copy, data.data, (size_t)data.len);
-            int64_t span = sim_delay_max_ms - sim_delay_min_ms + 1;
-            int64_t delay = sim_delay_min_ms + (span > 1 ? (int64_t)(sim_rng_next_locked() % (uint64_t)span) : 0);
-            sim_packets[slot] = (SimPacket){ 1, peer, copy, data.len, sim_now_ms + delay };
-        }
+        sim_socks[peer].in_tail = c;
     }
 
     sim_fibers[sim_tls_fid].state = SIM_RUNNABLE;
@@ -669,35 +636,34 @@ static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
     if (idx < 0 || idx >= SIM_MAX_SOCKS) return aion_str_lit("");
     if (max_bytes <= 0) max_bytes = 65536;
     pthread_mutex_lock(&sim_mu);
-    sim_deliver_due_packets_locked();
     int self = sim_tls_fid;
     int64_t deadline = sim_now_ms + sim_socks[idx].timeout_ms;
-    while (sim_socks[idx].in_use && sim_socks[idx].recv_cnt == 0) {
+    while (sim_socks[idx].in_use && !sim_socks[idx].closed && !sim_readable_locked(idx)) {
         int peer = sim_socks[idx].peer_idx;
-        if (sim_socks[idx].closed) break;
-        if ((peer < 0 || !sim_socks[peer].in_use || sim_socks[peer].closed) && !sim_has_inflight_for_locked(idx)) {
-            break;
-        }
-        if (sim_now_ms >= deadline) break;
+        int peer_gone = peer < 0 || !sim_socks[peer].in_use || sim_socks[peer].closed;
+        if ((peer_gone && !sim_socks[idx].in_head) || sim_now_ms >= deadline) break;
         sim_fibers[self].state = SIM_WAIT_READ;
         sim_fibers[self].wait_fd = fd;
         sim_fibers[self].wake_ms = deadline;
         sim_yield_locked();
-        sim_deliver_due_packets_locked();
     }
-    if (!sim_socks[idx].in_use || sim_socks[idx].recv_cnt == 0) {
+    if (!sim_socks[idx].in_use || sim_socks[idx].closed || !sim_readable_locked(idx)) {
         pthread_mutex_unlock(&sim_mu);
         return aion_str_lit("");
     }
-    SimChunk ch = sim_socks[idx].recv_q[sim_socks[idx].recv_head];
-    sim_socks[idx].recv_head = (sim_socks[idx].recv_head + 1) % SIM_MAX_RECVQ;
-    sim_socks[idx].recv_cnt--;
-    pthread_mutex_unlock(&sim_mu);
-
-    int64_t n = ch.len < max_bytes ? ch.len : max_bytes;
+    // A short read takes what fits and leaves the rest for the next one.
+    SimChunk* ch = sim_socks[idx].in_head;
+    int64_t left = ch->len - ch->used;
+    int64_t n = left < max_bytes ? left : max_bytes;
     AionStr out = aion_str_alloc(n);
-    if (n > 0) memcpy((char*)out.data, ch.data, (size_t)n);
-    free(ch.data);
+    memcpy((char*)out.data, ch->data + ch->used, (size_t)n);
+    ch->used += n;
+    if (ch->used == ch->len) {
+        sim_socks[idx].in_head = ch->next;
+        if (!ch->next) sim_socks[idx].in_tail = NULL;
+        free(ch);
+    }
+    pthread_mutex_unlock(&sim_mu);
     return out;
 }
 
@@ -726,6 +692,12 @@ static int sim_vfs_find_locked(const char* path) {
         if (strcmp(sim_vfs[i].path, path) == 0) return i;
     }
     return -1;
+}
+
+static void sim_vfs_forget_locked(int idx) {
+    free(sim_vfs[idx].path);
+    free(sim_vfs[idx].data);
+    sim_vfs[idx] = sim_vfs[--sim_vfs_count];
 }
 
 static AionStr aion_cap_dir_read_str(AionCapDir d, AionStr rel) {
@@ -908,9 +880,7 @@ static int64_t aion_cap_dir_remove(AionCapDir d, AionStr rel) {
     int idx = sim_vfs_find_locked(full.data);
     int64_t rc = -1;
     if (idx >= 0) {
-        free(sim_vfs[idx].data);
-        sim_vfs[idx] = sim_vfs[sim_vfs_count - 1];
-        sim_vfs_count--;
+        sim_vfs_forget_locked(idx);
         rc = 0;
     }
     pthread_mutex_unlock(&sim_mu);
@@ -928,12 +898,11 @@ static int64_t aion_cap_dir_rename(AionCapDir d, AionStr old_rel, AionStr new_re
     if (idx >= 0) {
         int dst = sim_vfs_find_locked(nf.data);
         if (dst >= 0 && dst != idx) {
-            free(sim_vfs[dst].data);
-            sim_vfs[dst] = sim_vfs[sim_vfs_count - 1];
-            sim_vfs_count--;
+            sim_vfs_forget_locked(dst);
             idx = sim_vfs_find_locked(of.data);
         }
-        snprintf(sim_vfs[idx].path, sizeof(sim_vfs[idx].path), "%.*s", (int)nf.len, nf.data);
+        free(sim_vfs[idx].path);
+        sim_vfs[idx].path = strdup(nf.data);
         rc = 0;
     }
     pthread_mutex_unlock(&sim_mu);

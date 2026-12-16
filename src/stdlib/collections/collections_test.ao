@@ -64,3 +64,54 @@ func test_ordered_set() {
     a.remove("charlie")
     assert(a.count() == 2 && !a.has("charlie"), "remove")
 }
+
+// Both types used to copy all they hold on each write, which made this test take minutes.
+func test_large_deque_and_heap() {
+    var d = deque_new[i64]()
+    var h = heap_new[i64](func(a i64, b i64) bool { return a < b })
+    var i i64 = 0
+    for i < 100000 {
+        if i % 3 == 0 {
+            d.push_front(i)
+        } else {
+            d.push_back(i)
+        }
+        h.push_item((i * 7919) % 100003)
+        i++
+    }
+    assert(d.count() == 100000 && h.count() == 100000, "counts")
+    var last i64 = -1
+    var sum i64 = 0
+    for !h.is_empty() {
+        match h.pop_item() {
+            Option.Some(v) => {
+                assert(v >= last, "heap order")
+                last = v
+            }
+            Option.None => {}
+        }
+        match d.pop_front() {
+            Option.Some(v) => { sum = sum + v }
+            Option.None => {}
+        }
+    }
+    assert(sum == 4999950000, "every element comes out once")
+}
+
+func test_heap_reuse_after_pop() {
+    var h = heap_new[str](func(a str, b str) bool { return str_cmp(a, b) < 0 })
+    h.push_item("b")
+    h.push_item("a")
+    h.push_item("c")
+    _ = h.pop_item()
+    h.push_item("0")
+    assert(h.count() == 3, "count after reuse")
+    var got str = ""
+    for !h.is_empty() {
+        match h.pop_item() {
+            Option.Some(v) => { got = got + v }
+            Option.None => {}
+        }
+    }
+    assert(got == "0bc", got)
+}

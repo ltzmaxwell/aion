@@ -495,7 +495,7 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			return fmt.Sprintf("(aion_cap_check_io(%s), aion_cap_io_println(%s))", recvC, sc), "i64"
 		case "print":
 			sc, _ := argv(0)
-			return fmt.Sprintf("(aion_cap_check_io(%s), aion_print_str((%s).data))", recvC, sc), "i64"
+			return fmt.Sprintf("(aion_cap_check_io(%s), aion_print_s(%s))", recvC, sc), "i64"
 		case "args_len":
 			return fmt.Sprintf("(aion_cap_check_io(%s), aion_args_len())", recvC), "i64"
 		case "args_get":
@@ -755,9 +755,11 @@ static inline int64_t aion_cap_rand_next(AionCapRand r) {
 
 static inline int64_t aion_cap_rand_range(AionCapRand r, int64_t lo, int64_t hi) {
     if (hi <= lo) aion_fail("Rand.range requires hi > lo");
-    uint64_t span = (uint64_t)(hi - lo);
+    // Unsigned throughout: hi - lo may exceed INT64_MAX, and then 63 random bits are too few.
+    uint64_t span = (uint64_t)hi - (uint64_t)lo;
     uint64_t v = (uint64_t)aion_cap_rand_next(r);
-    return lo + (int64_t)(v % span);
+    if (span > (uint64_t)INT64_MAX) v = (v << 1) | ((uint64_t)aion_cap_rand_next(r) & 1);
+    return (int64_t)((uint64_t)lo + v % span);
 }
 
 #include <errno.h>
@@ -1604,7 +1606,7 @@ static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, A
 #endif // !AION_SIM_MODE
 
 static inline int64_t aion_cap_io_println(AionStr s) {
-    aion_print_str(s.data);
+    aion_print_s(s);
     aion_print_str("\n");
     fflush(stdout);
     return 0;

@@ -64,6 +64,10 @@ func format_duration(ns i64) str {
     var v i64 = ns
     if v < 0 {
         sign = "-"
+        // The smallest i64 has no positive counterpart; its neighbour prints the same.
+        if v < -9223372036854775807 {
+            v = -9223372036854775807
+        }
         v = 0 - v
     }
     if v < 1000 {

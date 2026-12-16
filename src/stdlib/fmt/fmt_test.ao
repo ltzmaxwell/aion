@@ -53,3 +53,29 @@ func test_fmt_v2_specifiers_and_display() {
     var pt FmtPoint = FmtPoint{x: 3, y: 4}
     assert(display(pt) == "(3,4)", "Display interface")
 }
+
+func one(spec str, arg str) str {
+    var a []str = make([]str, 0)
+    push(mut a, arg)
+    return sprintf_spec(spec, a)
+}
+
+func test_float_digits_are_exact() {
+    assert(one("%f", "1e13") == "10000000000000.000000", "1e13")
+    assert(one("%.3f", "1e22") == "10000000000000000000000.000", "1e22")
+    assert(format_f64_prec(12345678.5, 12) == "12345678.500000000000", "12 decimals")
+    assert(format_f64_prec(0.1, 20) == "0.10000000000000000555", "exact binary value")
+    assert(format_f64_prec(2.5, 0) == "2" && format_f64_prec(3.5, 0) == "4", "half to even")
+    assert(format_f64_prec(9.995, 2) == "9.99" && format_f64_prec(999.96, 1) == "1000.0", "carry")
+    assert(format_f64_prec(-0.0, 1) == "-0.0" && format_f64_prec(0.0, 0) == "0", "zero")
+}
+
+func test_bad_numbers_are_visible() {
+    assert(one("%d", "9223372036854775808") == "%!d(9223372036854775808)", "i64 + 1")
+    assert(one("%d", "-9223372036854775808") == "-9223372036854775808", "minimum i64 fits")
+    assert(one("%x", "19223372036854775807") == "%!x(19223372036854775807)", "ends like the maximum")
+    assert(one("%d", "12abc") == "%!d(12abc)" && one("%d", "") == "%!d()", "not a number")
+    assert(one("%f", "1e999") == "%!f(1e999)" && one("%f", "1-2") == "%!f(1-2)", "bad float")
+    assert(one("%99999999999999999999d", "5") == "%!(BADWIDTH)5", "20-digit width")
+    assert(one("%.99999999999999999999f", "5") == "%!(BADPREC)5.000000", "20-digit precision")
+}

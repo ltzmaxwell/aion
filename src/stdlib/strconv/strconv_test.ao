@@ -56,3 +56,43 @@ func test_m67_base_float_and_unquote() {
     _, bad_q := unquote("noquotes")
     assert(!bad_q, "unquote rejects bare")
 }
+
+func test_integer_limits() {
+    min := -9223372036854775807 - 1
+    a, aok := atoi("-9223372036854775808")
+    assert(aok && a == min, "atoi minimum")
+    b, bok := parse_int("-8000000000000000", 16)
+    assert(bok && b == min, "parse_int minimum")
+    c, cok := parse_hex(format_hex(min))
+    assert(cok && c == min, "format_hex/parse_hex minimum")
+    d, dok := parse_int("9223372036854775807", 0)
+    assert(dok && d == 9223372036854775807, "maximum")
+    _, e1 := atoi("9223372036854775808")
+    _, e2 := atoi("-9223372036854775809")
+    _, e3 := parse_hex("1ffffffffffffffff")
+    _, e4 := parse_hex("8000000000000000")
+    _, e5 := parse_int("-1000000000000000000000000000000000000000000000000000000000000001", 2)
+    assert(!e1 && !e2 && !e3 && !e4 && !e5, "values that do not fit fail")
+    _, f1 := parse_hex("0x")
+    _, f2 := parse_hex("-")
+    _, f3 := parse_float("1e999")
+    assert(!f1 && !f2 && !f3, "no digits, or too large for f64")
+}
+
+func test_parse_limits_in_every_base() {
+    low := -9223372036854775807 - 1
+    high := 9223372036854775807
+    var base i64 = 2
+    for base <= 36 {
+        a, ok1 := parse_int(format_int(low, base), base)
+        b, ok2 := parse_int(format_int(high, base), base)
+        assert(ok1 && a == low && ok2 && b == high, "limits in base " + itoa(base))
+        _, ok3 := parse_int(format_int(high, base) + "0", base)
+        _, ok4 := parse_int(format_uint(u64(high) + u64(1), base), base)
+        _, ok5 := parse_int("-" + format_uint(u64(high) + u64(2), base), base)
+        assert(!ok3 && !ok4 && !ok5, "past the limits in base " + itoa(base))
+        base++
+    }
+    z, ok6 := parse_int("-0", 10)
+    assert(ok6 && z == 0, "minus zero")
+}

@@ -21,7 +21,7 @@ func test_proto_roundtrip_nested_and_skip() {
     assert(append_string_field(mut msg, 99, "future-unknown-field"), "unknown field")
     assert(append_string_field(mut msg, 7, "chain-aion-1"), "chain_id")
 
-    var r Reader = reader_new(msg)
+    var r ProtoReader = reader_new(msg)
     var got_height i64 = 0
     var got_delta i64 = 0
     var got_flag bool = false
@@ -56,7 +56,7 @@ func test_proto_roundtrip_nested_and_skip() {
         case 5:
             sb, sok := read_bytes(mut r)
             assert(sok, "f5 bytes")
-            var sr Reader = reader_new(sb)
+            var sr ProtoReader = reader_new(sb)
             for !reader_eof(sr) {
                 sf, _, sfok := read_tag(mut sr)
                 assert(sfok, "sub tag")
@@ -96,7 +96,7 @@ func test_proto_roundtrip_nested_and_skip() {
     assert(append_tag(mut bad, 1, WIRE_BYTES), "bad tag")
     _ = append_uvarint(mut bad, 500)
     push(mut bad, u8(65))
-    var br Reader = reader_new(bad)
+    var br ProtoReader = reader_new(bad)
     _, _, tok := read_tag(mut br)
     assert(tok, "bad tag ok")
     _, bok := read_bytes(mut br)

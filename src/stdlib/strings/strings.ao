@@ -136,51 +136,84 @@ func to_upper(s str) str {
     return bytes_to_str(out)
 }
 
-func repeat(s str, n i64) str {
-    cnt := repeat_count_clamp(n)
-    var out str = ""
+// append_str copies s; building text this way takes time linear in its length.
+func append_str(mut out []u8, s str) {
     var i i64 = 0
-    for i < cnt {
-        out = out + s
+    for i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
         i++
     }
-    return out
+}
+
+func repeat(s str, n i64) str {
+    cnt := repeat_count_clamp(n)
+    if cnt == 0 || len(s) == 0 {
+        return ""
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < cnt {
+        append_str(mut out, s)
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+// matches_at reports whether sub, which is not empty, starts at s[at].
+func matches_at(s str, sub str, at i64) bool
+    requires at >= 0
+    ensures !result || at + len(sub) <= len(s)
+{
+    if at > len(s) - len(sub) {
+        return false
+    }
+    var j i64 = 0
+    for j < len(sub)
+        invariant j >= 0
+    {
+        if str_byte(s, at + j) != str_byte(sub, j) {
+            return false
+        }
+        j++
+    }
+    return true
 }
 
 func split(s str, sep str) []str {
     var parts []str = make([]str, 0)
-    if len(sep) == 0 {
-        var i i64 = 0
-        for i < len(s) {
+    var start i64 = 0
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        if len(sep) == 0 {
             push(mut parts, str_slice(s, i, i + 1))
             i++
+        } else if matches_at(s, sep, i) {
+            push(mut parts, str_slice(s, start, i))
+            i = i + len(sep)
+            start = i
+        } else {
+            i++
         }
-        return parts
     }
-    var rest str = s
-    for true {
-        idx := str_find(rest, sep)
-        if idx < 0 {
-            push(mut parts, rest)
-            break
-        }
-        push(mut parts, str_slice(rest, 0, idx))
-        rest = str_slice(rest, idx + len(sep), len(rest))
+    if len(sep) > 0 {
+        push(mut parts, str_slice(s, start, len(s)))
     }
     return parts
 }
 
 func join(parts []str, sep str) str {
-    var out str = ""
+    var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(parts) {
         if i > 0 {
-            out = out + sep
+            append_str(mut out, sep)
         }
-        out = out + parts[i]
+        append_str(mut out, parts[i])
         i++
     }
-    return out
+    return bytes_to_str(out)
 }
 
 func count(s str, sub str) i64 {
@@ -191,16 +224,18 @@ func count(s str, sub str) i64 {
         return len(s) + 1
     }
     var n i64 = 0
-    var rest str = s
-    for true {
-        idx := str_find(rest, sub)
-        if idx < 0 {
-            break
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        if matches_at(s, sub, i) {
+            if n < 9223372036854775807 {
+                n++
+            }
+            i = i + len(sub)
+        } else {
+            i++
         }
-        if n < 9223372036854775807 {
-            n++
-        }
-        rest = str_slice(rest, idx + len(sub), len(rest))
     }
     return n
 }

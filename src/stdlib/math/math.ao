@@ -128,17 +128,27 @@ func mod(x f64, y f64) f64 {
     if is_inf(y, 0) {
         return x
     }
-    var q f64 = trunc(x / y)
-    var r f64 = x - q * y
-    if r == 0.0 {
-        return copysign(0.0, x)
+    // Every step subtracts y times a power of two, which is exact; x / y would be rounded.
+    var d f64 = abs(y)
+    var r f64 = abs(x)
+    dfrac, dexp := frexp(d)
+    for r >= d {
+        rfrac, rexp := frexp(r)
+        var e i64 = rexp - dexp
+        if rfrac < dfrac {
+            e = e - 1
+        }
+        r = r - ldexp(d, e)
     }
-    return r
+    return copysign(r, x)
 }
 
 // --- Comparisons & elementary math ---
 
 func min(x f64, y f64) f64 {
+    if is_inf(x, -1) || is_inf(y, -1) {
+        return inf(-1)
+    }
     if is_nan(x) || is_nan(y) {
         return nan()
     }
@@ -155,6 +165,9 @@ func min(x f64, y f64) f64 {
 }
 
 func max(x f64, y f64) f64 {
+    if is_inf(x, 1) || is_inf(y, 1) {
+        return inf(1)
+    }
     if is_nan(x) || is_nan(y) {
         return nan()
     }
@@ -237,7 +250,7 @@ func pow_f64(x f64, y f64) f64 {
 // --- Proven integer math utilities ---
 
 func abs_i64(x i64) i64
-    requires x > -9223372036854775807
+    requires x >= -9223372036854775807
     ensures result >= 0
 {
     if x < 0 {
@@ -292,7 +305,7 @@ func is_power_of_two(x i64) bool
     return false
 }
 
-func gcd(a i64, b i64) i64
+pure func gcd(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
     ensures result >= 0
@@ -313,9 +326,11 @@ func gcd(a i64, b i64) i64
     return x
 }
 
-func lcm(a i64, b i64) i64
+// lcm_or_neg returns the least common multiple, or -1 when it does not fit in an i64.
+pure func lcm_or_neg(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
+    ensures result >= -1
 {
     if a == 0 || b == 0 {
         return 0
@@ -326,7 +341,16 @@ func lcm(a i64, b i64) i64
     }
     var q i64 = a / g
     if q > 9223372036854775807 / b {
-        return 9223372036854775807
+        return -1
     }
-    return wrap_mul(q, b)
+    return q * b
+}
+
+// lcm stops the program on entry when the result does not fit in an i64; lcm_or_neg does not.
+func lcm(a i64, b i64) i64
+    requires a >= 0
+    requires b >= 0
+    requires lcm_or_neg(a, b) >= 0
+{
+    return lcm_or_neg(a, b)
 }

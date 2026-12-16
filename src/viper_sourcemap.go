@@ -51,6 +51,9 @@ type ViperEmitResult struct {
 type ViperSkippedFn struct {
 	Func   string `json:"func"`
 	Reason string `json:"reason"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	Col    int    `json:"col,omitempty"`
 }
 
 // ViperMappedDiag represents a Silicon/Carbon diagnostic remapped directly to `.ao`.
@@ -253,7 +256,7 @@ func (sm *ViperSourceMap) ParseSiliconCarbonErrors(rawOutput, fallbackFile strin
 
 		cex := sm.ParseViperCounterexample(strings.Join(cexLines, "\n"))
 		cat, rule, hint := classifyViperFailure(ln, loc.Kind)
-		cleanMsg := sm.rewriteVprRefsInText(ln)
+		cleanMsg := sourceNames(sm.rewriteVprRefsInText(ln))
 
 		d := ViperMappedDiag{
 			Kind:           "verification_failure",

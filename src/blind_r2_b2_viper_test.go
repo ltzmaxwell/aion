@@ -128,7 +128,7 @@ func viper_narrow_oob(big i64) i64
     requires big == 255
 {
     var idx i8 = 0
-    idx = big
+    idx = i8(big)
     xs := make([]i64, 300)
     return xs[idx]
 }
@@ -145,7 +145,7 @@ func take_i8(idx i8) i64 {
 func call_narrow(big i64) i64
     requires big == 255
 {
-    return take_i8(big)
+    return take_i8(i8(big))
 }
 `
 	assertViperRejects(t, "r2_c1_12_narrow_arg", srcArg, "wrapI8(")

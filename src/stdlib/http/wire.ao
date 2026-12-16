@@ -1,0 +1,571 @@
+package http
+
+// HTTP/1.1 message framing (RFC 9112): finds where one message ends in a byte stream, with size
+// limits, so that cut-off, oversized or merged messages never reach a handler as complete ones.
+
+const MAX_HEAD_BYTES = 65536
+const MAX_REQUEST_BODY = 16777216
+const MAX_RESPONSE_BODY = 268435456
+const MAX_CHUNK_LINE = 4096
+const READ_SIZE = 65536
+const IDLE_TIMEOUT_MS = 30000
+
+const (
+    STAGE_HEAD = 0
+    STAGE_FIXED = 1
+    STAGE_CHUNKED = 2
+    STAGE_TRAILER = 3
+    STAGE_UNTIL_CLOSE = 4
+    STAGE_DONE = 5
+)
+
+// HttpFramer holds the unread bytes of a connection and the message being assembled from them.
+type HttpFramer struct {
+    buf         []u8
+    pos         i64
+    stage       i64
+    need        i64
+    max_body    i64
+    is_response bool
+    no_body     bool
+    http10      bool
+    expects     bool
+    head        str
+    headers     Map[str, str]
+    body        []u8
+}
+
+func request_framer(max_body i64) HttpFramer {
+    return HttpFramer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), body: make([]u8, 0)}
+}
+
+// response_framer reads a response; `no_body` is set for the answer to a HEAD request.
+func response_framer(max_body i64, no_body bool) HttpFramer {
+    return HttpFramer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), body: make([]u8, 0)}
+}
+
+func (f mut HttpFramer) feed(data []u8) {
+    var i i64 = 0
+    for i < len(data) {
+        push(mut f.buf, data[i])
+        i++
+    }
+}
+
+func (f mut HttpFramer) feed_str(s str) {
+    var i i64 = 0
+    for i < len(s) {
+        push(mut f.buf, u8(str_byte(s, i)))
+        i++
+    }
+}
+
+func bytes_between(b []u8, lo i64, hi i64) []u8 {
+    return b[lo:hi]
+}
+
+// next drops the finished message and keeps the bytes that follow it.
+func (f mut HttpFramer) next() {
+    f.buf = bytes_between(f.buf, f.pos, len(f.buf))
+    f.pos = 0
+    f.stage = STAGE_HEAD
+    f.need = 0
+    f.body = make([]u8, 0)
+}
+
+// find_line_end returns the index of the first CRLF in buf[from:], or -1.
+func find_line_end(buf []u8, from i64) i64 {
+    var i i64 = from
+    for i + 1 < len(buf) {
+        if i64(buf[i]) == 13 && i64(buf[i + 1]) == 10 {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+// find_head_end returns the index just past the blank line that ends the head, or -1; the search
+// may resume at `from` once the bytes before it have been checked.
+func find_head_end(buf []u8, from i64) i64 {
+    var i i64 = 3
+    if from > 3 {
+        i = from
+    }
+    for i < len(buf) {
+        if i64(buf[i]) == 10 && i64(buf[i - 1]) == 13 && i64(buf[i - 2]) == 10 && i64(buf[i - 3]) == 13 {
+            return i + 1
+        }
+        i++
+    }
+    return -1
+}
+
+func lower_byte(b i64) i64 {
+    if b >= 65 && b <= 90 {
+        return b + 32
+    }
+    return b
+}
+
+// same_name compares header names and tokens without regard to ASCII case.
+func same_name(a str, b str) bool {
+    if len(a) != len(b) {
+        return false
+    }
+    var i i64 = 0
+    for i < len(a) {
+        if lower_byte(str_byte(a, i)) != lower_byte(str_byte(b, i)) {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func is_token_byte(b i64) bool {
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 94 && b <= 122) {
+        return true
+    }
+    return b == 33 || (b >= 35 && b <= 39) || b == 42 || b == 43 || b == 45 || b == 46 || b == 124 || b == 126
+}
+
+// is_token reports whether s is a valid method or header name (RFC 9110 "token").
+func is_token(s str) bool {
+    var i i64 = 0
+    for i < len(s) {
+        if !is_token_byte(str_byte(s, i)) {
+            return false
+        }
+        i++
+    }
+    return len(s) > 0
+}
+
+// has_ctl reports control bytes; `and_space` also rejects the blank.
+func has_ctl(s str, and_space bool) bool {
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if (b < 32 && b != 9) || b == 127 || (and_space && (b == 32 || b == 9)) {
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+func trim_blanks(s str) str {
+    var lo i64 = 0
+    var hi i64 = len(s)
+    for lo < hi && (str_byte(s, lo) == 32 || str_byte(s, lo) == 9) {
+        lo++
+    }
+    for hi > lo && (str_byte(s, hi - 1) == 32 || str_byte(s, hi - 1) == 9) {
+        hi = hi - 1
+    }
+    return str_slice(s, lo, hi)
+}
+
+// header returns the value of a header, matching its name without regard to case; "" if absent.
+func header(headers Map[str, str], name str) str {
+    ks := map_keys(headers)
+    var i i64 = 0
+    for i < len(ks) {
+        if same_name(ks[i], name) {
+            return map_get(headers, ks[i])
+        }
+        i++
+    }
+    return ""
+}
+
+func has_header(headers Map[str, str], name str) bool {
+    ks := map_keys(headers)
+    var i i64 = 0
+    for i < len(ks) {
+        if same_name(ks[i], name) {
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+// header_has_token looks for `token` in a comma-separated header such as Connection.
+func header_has_token(headers Map[str, str], name str, token str) bool {
+    v := header(headers, name)
+    var start i64 = 0
+    var i i64 = 0
+    for i <= len(v) {
+        if i == len(v) || str_byte(v, i) == 44 {
+            if same_name(trim_blanks(str_slice(v, start, i)), token) {
+                return true
+            }
+            start = i + 1
+        }
+        i++
+    }
+    return false
+}
+
+// parse_length reads a Content-Length value; -1 when it is not a plain number of at most 18 digits.
+func parse_length(s str) i64
+    ensures result >= -1
+{
+    if len(s) == 0 || len(s) > 18 {
+        return -1
+    }
+    var v i64 = 0
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0 && v >= 0
+    {
+        b := str_byte(s, i)
+        if b < 48 || b > 57 {
+            return -1
+        }
+        if v > 100000000000000000 {
+            return -1
+        }
+        v = v * 10 + (b - 48)
+        i++
+    }
+    return v
+}
+
+// parse_chunk_size reads the hex size before any ";extension"; -1 when malformed or over 15 digits.
+func parse_chunk_size(line str) i64 {
+    var v i64 = 0
+    var digits i64 = 0
+    var i i64 = 0
+    for i < len(line) {
+        b := str_byte(line, i)
+        if b == 59 || b == 32 || b == 9 {
+            break
+        }
+        d := hex_nibble_http(b)
+        if d < 0 || digits >= 15 {
+            return -1
+        }
+        v = v * 16 + d
+        digits++
+        i++
+    }
+    if digits == 0 {
+        return -1
+    }
+    // Only an extension may follow the size.
+    rest := trim_blanks(str_slice(line, i, len(line)))
+    if len(rest) > 0 && str_byte(rest, 0) != 59 {
+        return -1
+    }
+    return v
+}
+
+// read_head parses the start line and headers of buf[0:end] and chooses how the body is framed.
+func (f mut HttpFramer) read_head(end i64) i64 {
+    head := bytes_to_str(bytes_between(f.buf, 0, end))
+    f.head = head
+    f.pos = end
+    f.http10 = false
+    f.expects = false
+    line_end := str_find(head, "\r\n")
+    line := str_slice(head, 0, line_end)
+    var status i64 = 0
+    if f.is_response {
+        status = parse_status_code(line)
+        if str_find(line, "HTTP/1.") != 0 || !valid_status_code(status) {
+            return 400
+        }
+    } else {
+        sp := str_find(line, " ")
+        rest := str_slice(line, sp + 1, len(line))
+        sp2 := str_find(rest, " ")
+        if sp <= 0 || sp2 <= 0 || !is_token(str_slice(line, 0, sp)) || has_ctl(str_slice(rest, 0, sp2), true) {
+            return 400
+        }
+        version := str_slice(rest, sp2 + 1, len(rest))
+        if version == "HTTP/1.0" {
+            f.http10 = true
+        } else if version != "HTTP/1.1" {
+            if str_find(version, "HTTP/") == 0 {
+                return 505
+            }
+            return 400
+        }
+    }
+    var headers = make(Map[str, str])
+    var length i64 = -1
+    var chunked bool = false
+    var start i64 = line_end + 2
+    for start < end - 2 {
+        eol := find_line_end(f.buf, start)
+        if eol < 0 || eol >= end {
+            return 400
+        }
+        hl := str_slice(head, start, eol)
+        start = eol + 2
+        col := str_find(hl, ":")
+        if col <= 0 || has_ctl(hl, false) {
+            return 400
+        }
+        name := str_slice(hl, 0, col)
+        value := trim_blanks(str_slice(hl, col + 1, len(hl)))
+        if !is_token(name) {
+            return 400
+        }
+        if same_name(name, "Content-Length") {
+            v := parse_length(value)
+            // Two different lengths would let two readers disagree on where the message ends.
+            if v < 0 || (length >= 0 && length != v) {
+                return 400
+            }
+            length = v
+        } else if same_name(name, "Transfer-Encoding") {
+            if chunked || !same_name(value, "chunked") {
+                return 501
+            }
+            chunked = true
+        } else if same_name(name, "Expect") && same_name(value, "100-continue") {
+            f.expects = true
+        }
+        map_set(mut headers, name, value)
+    }
+    f.headers = headers
+    if f.no_body || (f.is_response && (status < 200 || status == 204 || status == 304)) {
+        f.stage = STAGE_DONE
+        return 0
+    }
+    if chunked {
+        if length >= 0 && !f.is_response {
+            return 400
+        }
+        f.stage = STAGE_CHUNKED
+        return 0
+    }
+    if length > f.max_body {
+        return 413
+    }
+    if length >= 0 {
+        f.need = length
+        f.stage = STAGE_FIXED
+    } else if f.is_response {
+        f.stage = STAGE_UNTIL_CLOSE
+    } else {
+        f.stage = STAGE_DONE
+    }
+    return 0
+}
+
+// read_chunks consumes the complete chunks in buf; it returns 0, or an error status.
+func (f mut HttpFramer) read_chunks() i64 {
+    for true {
+        eol := find_line_end(f.buf, f.pos)
+        if eol < 0 || eol - f.pos > MAX_CHUNK_LINE {
+            if len(f.buf) - f.pos > MAX_CHUNK_LINE {
+                return 400
+            }
+            return 0
+        }
+        size := parse_chunk_size(bytes_to_str(bytes_between(f.buf, f.pos, eol)))
+        if size < 0 {
+            return 400
+        }
+        if size == 0 {
+            f.pos = eol + 2
+            f.need = f.pos
+            f.stage = STAGE_TRAILER
+            return 0
+        }
+        // The second limit bounds the framing bytes of many tiny chunks.
+        if size > f.max_body - len(f.body) || f.pos > 2 * f.max_body + MAX_HEAD_BYTES {
+            return 413
+        }
+        start := eol + 2
+        if len(f.buf) - start < size + 2 {
+            return 0
+        }
+        if i64(f.buf[start + size]) != 13 || i64(f.buf[start + size + 1]) != 10 {
+            return 400
+        }
+        var i i64 = 0
+        for i < size {
+            push(mut f.body, f.buf[start + i])
+            i++
+        }
+        f.pos = start + size + 2
+    }
+    return 0
+}
+
+// read_trailer skips trailer lines up to the blank line that ends a chunked message.
+func (f mut HttpFramer) read_trailer() i64 {
+    for f.stage == STAGE_TRAILER {
+        eol := find_line_end(f.buf, f.pos)
+        if len(f.buf) - f.need > MAX_HEAD_BYTES && (eol < 0 || eol - f.need > MAX_HEAD_BYTES) {
+            return 431
+        }
+        if eol < 0 {
+            return 0
+        }
+        if eol == f.pos {
+            f.stage = STAGE_DONE
+        }
+        f.pos = eol + 2
+    }
+    return 0
+}
+
+// advance works through the buffered bytes. It returns 0 when more input is needed, 1 when a whole
+// message is ready, or the HTTP status describing the error; `eof` says no more bytes will come.
+func (f mut HttpFramer) advance(eof bool) i64 {
+    if f.stage == STAGE_HEAD {
+        if !f.is_response && f.need == 0 && len(f.buf) >= 2 && i64(f.buf[0]) == 13 && i64(f.buf[1]) == 10 {
+            // RFC 9112 2.2: ignore one empty line before the request line.
+            f.buf = bytes_between(f.buf, 2, len(f.buf))
+            f.need = 3
+        }
+        end := find_head_end(f.buf, f.need)
+        f.need = len(f.buf)
+        if end > MAX_HEAD_BYTES || (end < 0 && len(f.buf) > MAX_HEAD_BYTES) {
+            return 431
+        }
+        if end >= 0 {
+            bad := f.read_head(end)
+            if bad != 0 {
+                return bad
+            }
+        }
+    }
+    if f.stage == STAGE_CHUNKED {
+        bad := f.read_chunks()
+        if bad != 0 {
+            return bad
+        }
+    }
+    if f.stage == STAGE_TRAILER {
+        bad := f.read_trailer()
+        if bad != 0 {
+            return bad
+        }
+    }
+    if f.stage == STAGE_FIXED && len(f.buf) - f.pos >= f.need {
+        f.body = bytes_between(f.buf, f.pos, f.pos + f.need)
+        f.pos = f.pos + f.need
+        f.stage = STAGE_DONE
+    }
+    if f.stage == STAGE_UNTIL_CLOSE {
+        if len(f.buf) - f.pos > f.max_body {
+            return 413
+        }
+        if eof {
+            f.body = bytes_between(f.buf, f.pos, len(f.buf))
+            f.pos = len(f.buf)
+            f.stage = STAGE_DONE
+        }
+    }
+    if f.stage == STAGE_DONE {
+        return 1
+    }
+    if eof {
+        return 400
+    }
+    return 0
+}
+
+func (f HttpFramer) request() Request {
+    tgt := parse_target(f.head)
+    return Request{
+        method: parse_method(f.head),
+        target: tgt,
+        path: parse_path(tgt),
+        query: parse_query(tgt),
+        headers: f.headers,
+        body: bytes_to_str(f.body),
+    }
+}
+
+func (f HttpFramer) response() Response {
+    return Response{
+        status: parse_status_code(f.head),
+        reason: parse_reason(f.head),
+        headers: f.headers,
+        body: bytes_to_str(f.body),
+    }
+}
+
+// parse_request_checked reads exactly one request from raw. The status is 0, or the HTTP status to
+// answer with: 400 malformed or cut off, 413 body too large, 431 head too large, 501, 505.
+func parse_request_checked(raw str) (Request, i64) {
+    var f HttpFramer = request_framer(MAX_REQUEST_BODY)
+    f.feed_str(raw)
+    r := f.advance(true)
+    if r != 1 {
+        return Request{}, r
+    }
+    return f.request(), 0
+}
+
+// is_final is false for interim responses; 101 ends HTTP on the connection, so it is final.
+func is_final(status i64) bool {
+    return status >= 200 || status == 101
+}
+
+// parse_response_checked reads one final response from raw (1xx responses before it are skipped);
+// ok is false when it is malformed, cut off or too large.
+func parse_response_checked(raw str, head_request bool) (Response, bool) {
+    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, head_request)
+    f.feed_str(raw)
+    for true {
+        if f.advance(true) != 1 {
+            return Response{}, false
+        }
+        if is_final(parse_status_code(f.head)) {
+            break
+        }
+        f.next()
+    }
+    return f.response(), true
+}
+
+// read_message reads from the socket until one message is complete: 1, an error status, or 0 when
+// the peer closed before sending anything.
+func read_message(n Net, fd i64, mut f HttpFramer) i64 {
+    for true {
+        r := f.advance(false)
+        if r != 0 {
+            return r
+        }
+        if f.expects && f.stage != STAGE_HEAD {
+            f.expects = false
+            _ = n.write(fd, "HTTP/1.1 100 Continue\r\n\r\n")
+        }
+        data := n.read_bytes(fd, READ_SIZE)
+        if len(data) == 0 {
+            if len(f.buf) == 0 {
+                return 0
+            }
+            return f.advance(true)
+        }
+        f.feed(data)
+    }
+    return 0
+}
+
+// refuse answers an unreadable request, then reads a little more so that the peer gets the answer
+// rather than a connection reset.
+func refuse(n Net, fd i64, status i64) {
+    var h = make(Map[str, str])
+    map_set(mut h, "Content-Type", "text/plain")
+    _ = n.write(fd, build_response(status, h, status_text(status) + "\n"))
+    _ = n.set_timeout(fd, 200)
+    var i i64 = 0
+    for i < 64 {
+        if len(n.read_bytes(fd, READ_SIZE)) == 0 {
+            break
+        }
+        i++
+    }
+    _ = n.close(fd)
+}

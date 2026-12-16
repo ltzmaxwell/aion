@@ -105,8 +105,8 @@ An injected instruction tricks the agent into reading `/etc/passwd` inside the p
   ```json
   {
     "error_code": "E107_CAPABILITY_MISSING",
-    "message": "ambient side-effect builtin \"read_file\" is forbidden in strict capability mode (requires OS ticket)",
-    "suggested_edit": "accept a OS capability parameter in settle_pure instead of calling ambient \"read_file\""
+    "message": "ambient side-effect builtin \"file_read_text\" is forbidden in strict capability mode (requires Dir ticket)",
+    "suggested_edit": "accept a Dir capability parameter in settle_pure instead of calling ambient \"file_read_text\""
   }
   ```
 - **4B (`aionc sandbox --allow-caps=io --json`):** blocked in **`0 ms`** at `"stage": "check"` — before the C compiler or OS kernel is ever invoked:
@@ -183,7 +183,7 @@ All 4 targets verified **100% bit-identical outputs**:
 1. **Where Aion clearly wins:**
    - **Audit surface & bug interception:** A human reviews ~45 lines of contracts instead of hundreds of lines of implementation; 4/4 critical AI bug classes (overdraft, cap bypass, self-transfer aliasing, prompt-injected exfiltration) are blocked at compile time with machine-readable JSON + counterexamples.
    - **Beats Go in throughput, memory & binary size simultaneously:** Aion clears **55.44M orders/sec** (**15% faster than Go's 48.19M ops/s**) while using **2.9× less Peak RSS (`1,392 KB` — even lower than Rust's `1,584 KB`)** and a **67.9 KB** zero-GC binary (**36.6× smaller than Go**, **6.6× smaller than Rust**) backed by a tamper-evident `.cert.json`.
-   - **Cross-package `--proof-opt` elision:** With imported-package elision analysis enabled, `aionc` statically elides **105 runtime checks** across the verified clearing core (`bounds=36/41, overflow=39/100, divmod=8/11, invariants=22/22`) — a **4.2× jump** over single-file elision (`25`) — while never trusting cached certificates to remove checks. On this branch-heavy workload, wall time is within ~1% measurement noise of `--no-proof-opt` (`36.08 ms` vs `35.62 ms`) because the remaining dynamic account-balance checks dominate the hot branch.
+   - **Cross-package `--proof-opt` elision:** With imported-package elision analysis enabled, `aionc` statically elides **109 runtime checks** across the verified clearing core (`bounds=37/41, overflow=39/100, divmod=11/11, invariants=22/22`) while never trusting cached certificates to remove checks. On this branch-heavy workload, wall time is within ~1% measurement noise of `--no-proof-opt` (`36.08 ms` vs `35.62 ms`) because the remaining dynamic account-balance checks dominate the hot branch.
 2. **Where Rust and Go still win today:**
    - **Raw peak throughput:** Rust `-O3` (`107.53M ops/s`) is **1.94× faster** than Aion (`55.44M ops/s`) because Rust release builds use unchecked wrapping arithmetic and avoid Aion's remaining runtime contract checks on dynamically bridged account fields (`overflow=39/100`).
    - **When `--proof-opt` shines most:** On branchy business logic with unproven dynamic balance checks, `--proof-opt` is roughly parity with `--no-proof-opt` (`36.08 ms` vs `35.62 ms`); on linear bounds-proven loops like [`04_compute_checked`](../BENCHMARKS.md#24-04_compute_checked--checked-boundsmath-hot-loop-16384m-iterations), `--proof-opt` unlocks NEON SIMD auto-vectorization for a **5.86× speedup** (matching C11 and Rust `-O3`).

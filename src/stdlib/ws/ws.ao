@@ -269,7 +269,13 @@ func ws_encode_close() []u8 {
     return ws_encode_frame(WS_CLOSE, make([]u8, 0), false, make([]u8, 0))
 }
 
+func ws_is_control(opcode i64) bool {
+    return opcode == WS_CLOSE || opcode == WS_PING || opcode == WS_PONG
+}
+
 // ws_decode_frame decodes one RFC 6455 frame, returning `(frame, bytes_consumed, ok)`.
+// When ok is false, bytes_consumed is 0 if more bytes are needed and -1 if the frame is not
+// allowed and the connection must be closed.
 func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
     empty := WSFrame{fin: false, opcode: 0, masked: false, payload: make([]u8, 0)}
     blen := len(buf)
@@ -283,12 +289,24 @@ func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
     b1 := i64(buf[1])
     fin := (b0 & 0x80) != 0
     opcode := b0 & 0x0f
+    control := ws_is_control(opcode)
+    // No extension is ever agreed on, so the three reserved bits must be zero.
+    if (b0 & 0x70) != 0 {
+        return empty, -1, false
+    }
+    if !control && opcode != WS_CONT && opcode != WS_TEXT && opcode != WS_BIN {
+        return empty, -1, false
+    }
     masked := (b1 & 0x80) != 0
     var mask_i i64 = 0
     if masked {
         mask_i = 1
     }
     len7 := b1 & 0x7f
+    // Control frames are never split and carry at most 125 bytes; a close code takes two.
+    if control && (!fin || len7 > 125 || (opcode == WS_CLOSE && len7 == 1)) {
+        return empty, -1, false
+    }
     var plen i64 = len7
     var off i64 = 2
     if len7 == 126 {
@@ -310,10 +328,14 @@ func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
         off = 10
     }
     if plen < 0 {
-        return empty, 0, false
+        return empty, -1, false
     }
     if plen > WS_MAX_FRAME {
-        return empty, 0, false
+        return empty, -1, false
+    }
+    // The length must use its shortest form.
+    if (len7 == 126 && plen < 126) || (len7 == 127 && plen <= 65535) {
+        return empty, -1, false
     }
     if mask_i < 0 {
         mask_i = 0

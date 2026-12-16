@@ -83,7 +83,7 @@ Aion Source (.ao) + aion.mod
 
 Aion enforces a strict separation between its **Frozen Core** ([`SPEC.md`](SPEC.md)) and **Experimental** components:
 
-- **Frozen Core:** Language syntax & semantics (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision (verified across 1,000,000 differential programs, 0 mismatches), C11 backend, `aionc sandbox`/`mcp-sandbox` *(pre-audit)*, and core pure-Aion stdlib packages.
+- **Frozen Core:** Language syntax & semantics (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision (tested by comparing random programs, see `docs/PROOF_OPT.md`), C11 backend, `aionc sandbox`/`mcp-sandbox` *(pre-audit)*, and core pure-Aion stdlib packages.
 - **Explicitly Experimental (Unfrozen / Unaudited):** `std/tls`, `std/crypto`, GPU/MLIR/CUDA/Metal backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` ticket), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim`.
 
 Building real, complex deterministic systems in Aion — including the standalone [`aion.land`](https://github.com/ltzmaxwell/aion.land) blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland`/`gnoweb`, maintained in its own GNGL/Apache-2.0 repository), the pure-Aion HTTP server (`apps/aion-http`), and the experimental ML/LLM packages (`packages/nn`, `packages/llm`) — keeps the core honest:

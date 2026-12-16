@@ -53,45 +53,42 @@ func itoa(v i64) str {
     return i64_to_str(v)
 }
 
-func atoi(s str) (i64, bool) {
+// parse_digits reads s[from:] as digits of `base`; ok is false on a bad digit or when the value
+// does not fit in i64. It counts in u64, where the size of the smallest i64 fits too.
+func parse_digits(s str, from i64, base i64, neg bool) (i64, bool)
+    requires from >= 0
+{
     n := len(s)
-    if n == 0 {
+    if from >= n || base < 2 || base > 36 {
         return 0, false
     }
-    var idx i64 = 0
-    var neg i64 = 0
-    b0 := str_byte(s, 0)
-    if b0 == 45 {
-        neg = 1
-        idx = 1
-    } else if b0 == 43 {
-        idx = 1
+    var limit u64 = u64(9223372036854775807)
+    if neg {
+        limit = u64(9223372036854775808)
     }
-    if idx >= n {
-        return 0, false
-    }
-    var acc i64 = 0
-    for idx < n
-        invariant acc >= 0
+    var acc u64 = u64(0)
+    var i i64 = from
+    for i < n
+        invariant i >= 0
     {
-        b := str_byte(s, idx)
-        if b < 48 {
+        d := base_digit_val(str_byte(s, i))
+        if d < 0 || d >= base {
             return 0, false
         }
-        if b > 57 {
+        if acc > (limit - u64(d)) / u64(base) {
             return 0, false
         }
-        d := digit_value_valid(b)
-        if acc > (9223372036854775807 - d) / 10 {
-            return 0, false
-        }
-        acc = acc * 10 + d
-        idx++
+        acc = acc * u64(base) + u64(d)
+        i++
     }
-    if neg == 1 {
-        return 0 - acc, true
+    if neg {
+        return wrap_sub(0, i64(acc)), true
     }
-    return acc, true
+    return i64(acc), true
+}
+
+func atoi(s str) (i64, bool) {
+    return parse_int(s, 10)
 }
 
 func format_bool(b bool) str {
@@ -121,61 +118,50 @@ func format_hex(v i64) str {
     return format_uint(u64(v), 16)
 }
 
+// parse_hex reads [-][0x]digits; like parse_int, it fails when the value does not fit in i64.
 func parse_hex(s str) (i64, bool) {
     n := len(s)
     if n == 0 {
         return 0, false
     }
     var idx i64 = 0
-    var neg i64 = 0
+    var neg bool = false
     if str_byte(s, 0) == 45 {
-        neg = 1
+        neg = true
         idx = 1
     }
-    if idx + 2 <= n && str_slice(s, idx, idx + 2) == "0x" {
-        idx = idx + 2
-    } else if idx + 2 <= n && str_slice(s, idx, idx + 2) == "0X" {
+    if idx + 1 < n && str_byte(s, idx) == 48 && (str_byte(s, idx + 1) == 120 || str_byte(s, idx + 1) == 88) {
         idx = idx + 2
     }
-    if idx >= n {
-        return 0, false
-    }
-    var acc i64 = 0
-    for idx < n {
-        nib := hex_nibble_value(str_byte(s, idx))
-        if nib < 0 {
-            return 0, false
-        }
-        acc = (acc << 4) | nib
-        idx++
-    }
-    if neg == 1 {
-        return wrap_sub(0, acc), true
-    }
-    return acc, true
+    return parse_digits(s, idx, 16, neg)
 }
 
 func quote(s str) str {
-    var out str = "\""
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(34))
     var i i64 = 0
     for i < len(s) {
         b := str_byte(s, i)
-        if b == 34 {
-            out = out + "\\\""
-        } else if b == 92 {
-            out = out + "\\\\"
+        var esc i64 = 0
+        if b == 34 || b == 92 {
+            esc = b
         } else if b == 10 {
-            out = out + "\\n"
+            esc = 110
         } else if b == 9 {
-            out = out + "\\t"
+            esc = 116
         } else if b == 13 {
-            out = out + "\\r"
+            esc = 114
+        }
+        if esc != 0 {
+            push(mut out, u8(92))
+            push(mut out, u8(esc))
         } else {
-            out = out + str_slice(s, i, i + 1)
+            push(mut out, u8(b))
         }
         i++
     }
-    return out + "\""
+    push(mut out, u8(34))
+    return bytes_to_str(out)
 }
 
 // --- M67 Go `strconv` parity additions (base 2..36, floats, unquote) ---
@@ -277,27 +263,7 @@ func parse_int(s str, base i64) (i64, bool) {
             }
         }
     }
-    if b < 2 || b > 36 || idx >= n {
-        return 0, false
-    }
-    var acc i64 = 0
-    for idx < n
-        invariant acc >= 0
-    {
-        var d i64 = base_digit_val(str_byte(s, idx))
-        if d < 0 || d >= b {
-            return 0, false
-        }
-        if acc > (9223372036854775807 - d) / b {
-            return 0, false
-        }
-        acc = acc * b + d
-        idx++
-    }
-    if neg {
-        return 0 - acc, true
-    }
-    return acc, true
+    return parse_digits(s, idx, b, neg)
 }
 
 func format_float(v f64) str {
@@ -345,7 +311,11 @@ func parse_float(s str) (f64, bool) {
     if i != n {
         return 0.0, false
     }
-    return str_to_f64(s), true
+    v := str_to_f64(s)
+    if f64_is_inf(v) {
+        return 0.0, false
+    }
+    return v, true
 }
 
 func unquote(s str) (str, bool) {
