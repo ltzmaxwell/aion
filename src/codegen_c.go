@@ -17,6 +17,7 @@ const aionCRuntimeHeader = `#if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE 1
 #endif
 #include <stdint.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +45,8 @@ static _Thread_local AionArenaChunk* aion_cur_arena = NULL;
 
 static int64_t aion_live_allocs = 0;
 static int64_t aion_live_bytes = 0;
+// Spawned threads that have not released everything they own yet.
+static int64_t aion_threads_running = 0;
 
 #if defined(__GNUC__) || defined(__clang__)
 #define AION_NORETURN_COLD __attribute__((noreturn, cold, noinline))
@@ -400,11 +403,40 @@ static void aion_drop_run(void* ptr, void (*fn)(void*)) {
 #ifndef AION_MAX_CALL_DEPTH
 #define AION_MAX_CALL_DEPTH 2048
 #endif
-static _Thread_local int64_t aion_call_depth = 0;
+// One thread-local object, so the two reads below share a single address lookup.
+typedef struct { int64_t depth; uintptr_t low; } AionStackGuard;
+static _Thread_local AionStackGuard aion_stack_guard = { 0, UINTPTR_MAX };
+#define aion_call_depth aion_stack_guard.depth
+
+// Lowest address this thread's frames may reach, leaving room for one large frame and the
+// runtime's own calls. 0 means the limit is unknown and only the depth is checked.
+static AION_NOINLINE_COLD void aion_stack_check_slow(uintptr_t at) {
+    if (aion_stack_guard.low == UINTPTR_MAX) {
+        uintptr_t low = 0;
+        size_t size = 0;
+#if defined(__APPLE__)
+        size = pthread_get_stacksize_np(pthread_self());
+        low = (uintptr_t)pthread_get_stackaddr_np(pthread_self()) - size;
+#elif defined(__linux__)
+        pthread_attr_t attr;
+        void* base = NULL;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            if (pthread_attr_getstack(&attr, &base, &size) == 0) low = (uintptr_t)base;
+            pthread_attr_destroy(&attr);
+        }
+#endif
+        size_t margin = size / 8 < 262144 ? size / 8 : 262144;
+        aion_stack_guard.low = low == 0 ? 0 : low + margin;
+    }
+    if (at < aion_stack_guard.low) aion_fail("stack overflow: thread stack exhausted");
+}
+
 static inline int aion_call_guard_enter(void) {
-    if (++aion_call_depth > AION_MAX_CALL_DEPTH) {
+    if (++aion_stack_guard.depth > AION_MAX_CALL_DEPTH) {
         aion_fail("stack overflow: recursion depth limit exceeded");
     }
+    uintptr_t at = (uintptr_t)__builtin_frame_address(0);
+    if (AION_UNLIKELY(at < aion_stack_guard.low)) aion_stack_check_slow(at);
     return 0;
 }
 static inline void aion_call_guard_exit(int* _unused) {
@@ -1174,7 +1206,8 @@ func genC(f *File) (string, error) {
     aion_argc = argc;
     aion_argv = argv;
 %s    int64_t code = %s;
-%s    if (aion_live_allocs != 0) {
+%s    // A thread that still runs owns memory legitimately, so there is no leak verdict then.
+    if (__atomic_load_n(&aion_threads_running, __ATOMIC_ACQUIRE) == 0 && aion_live_allocs != 0) {
         fprintf(stderr, "aion leak detected: %%lld live allocs\n", (long long)aion_live_allocs);
         return 99;
     }
