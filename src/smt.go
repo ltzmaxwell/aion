@@ -1,7 +1,8 @@
 package main
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -150,32 +152,56 @@ func buildSMTQuery(bx box, facts []cons, target cons) string {
 	return b.String()
 }
 
+// Each stage is limited by work done, so a busy machine gives the same answer as an idle one.
+// z3's default strategy is avoided: it switches methods after a fixed real time.
+var z3Stages = []string{"smt", "(then simplify propagate-values purify-arith qfnra-nlsat)"}
+
+const z3WorkLimit = 5000000 // about 100 times what the hardest known proof needs
+
+// z3TimeLimit is only a safety net; a check it stops is reported as such.
+var z3TimeLimit = 120 * time.Second
+
+var errZ3Time = errors.New("z3 was stopped by the real-time safety limit")
+
+// askZ3 returns z3's answer ("sat", "unsat" or "unknown") and its full output.
+func askZ3(z3, query string) (answer, out string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), z3TimeLimit)
+	defer cancel()
+	answer = "unknown"
+	for _, stage := range z3Stages {
+		cmd := exec.CommandContext(ctx, z3, "-smt2", fmt.Sprintf("rlimit=%d", z3WorkLimit), "-in")
+		cmd.Stdin = strings.NewReader(strings.Replace(query, "(check-sat)", "(check-sat-using "+stage+")", 1))
+		raw, _ := cmd.Output()
+		if ctx.Err() != nil {
+			return "unknown", "", errZ3Time
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(string(raw)), "\n")
+		if first = strings.TrimSpace(first); first == "sat" || first == "unsat" {
+			return first, string(raw), nil
+		}
+	}
+	return answer, "", nil
+}
+
 // tryZ3Check invokes Z3 on (bx, facts) |= target if z3 is installed on the host.
 func tryZ3Check(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool) {
+	proven, refuted, cex, used, _ = checkWithZ3(bx, facts, target)
+	return
+}
+
+func checkWithZ3(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool, err error) {
 	z3 := findZ3Binary()
 	if z3 == "" {
-		return false, false, nil, false
+		return false, false, nil, false, nil
 	}
-	query := buildSMTQuery(bx, facts, target)
-	cmd := exec.Command(z3, "-smt2", "-T:2", "-in")
-	cmd.Stdin = strings.NewReader(query)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	_ = cmd.Run()
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) == 0 {
-		return false, false, nil, false
-	}
-	first := strings.TrimSpace(lines[0])
-	switch first {
+	answer, out, err := askZ3(z3, buildSMTQuery(bx, facts, target))
+	switch answer {
 	case "unsat":
-		return true, false, nil, true
+		return true, false, nil, true, nil
 	case "sat":
-		model := parseZ3Model(out.String())
-		return false, true, model, true
-	default:
-		return false, false, nil, false
+		return false, true, parseZ3Model(out), true, nil
 	}
+	return false, false, nil, false, err
 }
 
 var z3DefRe = regexp.MustCompile(`\(define-fun\s+(\|[^|]+\||[^\s()]+)\s+\(\)\s+Int\s+(\(-\s+\d+\)|\d+)\)`)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"os"
 	"sort"
 	"strings"
 )
@@ -922,6 +923,7 @@ type retPath struct {
 
 type prover struct {
 	pstate
+	z3Stopped      bool // the real-time limit ended a z3 check of the current clause
 	file           string
 	exprTypes      map[Expr]TypeRef
 	structs        map[string]*StructDecl
@@ -1338,6 +1340,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 			allProven, mayTrap := p.exactInMath(ct.Expr, clauseLook(fn)), false
 			var formula string
 			usedZ3 := false
+			p.z3Stopped = false
 			for _, rp := range p.returns {
 				if boxInfeasible(rp.bx, rp.facts) {
 					continue
@@ -1361,6 +1364,11 @@ func (p *prover) proveFn(fn *FnDecl) {
 				}
 			}
 			ob.Formula = formula
+			if p.z3Stopped && !allProven {
+				ob.Formula += z3StoppedNote
+				fmt.Fprintf(os.Stderr, "%s:%d:%d: warning: %v (%v), so this ensures is unproven; a faster or less busy machine may prove it\n",
+					p.file, ct.Span.Line, ct.Span.Col, errZ3Time, z3TimeLimit)
+			}
 			if mayTrap {
 				ob.Formula += mayTrapNote
 			}
@@ -1377,6 +1385,9 @@ func (p *prover) proveFn(fn *FnDecl) {
 		p.obs = append(p.obs, ob)
 	}
 }
+
+// z3StoppedNote marks a clause left unproven by lack of real time, not by a decision of z3.
+const z3StoppedNote = " [z3 stopped by the real-time safety limit]"
 
 // mayTrapNote marks a clause that is never false, but whose own arithmetic can stop the program.
 const mayTrapNote = " [its own arithmetic may trap]"
@@ -1488,7 +1499,11 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons, i
 		if provesRel(bx, facts, c) {
 			continue
 		}
-		if z3Proven, z3Refuted, z3Cex, z3Ran := tryZ3Check(bx, p.withTrapFacts(facts), c); z3Ran {
+		z3Proven, z3Refuted, z3Cex, z3Ran, z3Err := checkWithZ3(bx, p.withTrapFacts(facts), c)
+		if z3Err != nil {
+			p.z3Stopped = true
+		}
+		if z3Ran {
 			if z3Proven {
 				usedZ3 = true
 				continue
