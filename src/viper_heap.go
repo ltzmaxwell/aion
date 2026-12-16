@@ -140,6 +140,11 @@ func (g *vipergen) collectRefStructs(f *File) {
 		}
 		scanMut(fn.Body, refEnv)
 	}
+	for _, fn := range f.Funcs {
+		for nm := range g.scanEffects(fn.Params, nil, fn.Body, true).writes {
+			mutatedOrSunk[nm] = true
+		}
+	}
 	for nm := range g.refStructs {
 		sd := g.structs[nm]
 		if g.isRecursiveRefStruct(sd) && !mutatedOrSunk[nm] {
@@ -382,6 +387,7 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 				fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
 			}
 		}
+		g.trackRefOrigin(buf, ind, tmp, TypeRef{Name: "Ref", DType: sd.Name})
 		return tmp, TypeRef{Name: "Ref", DType: sd.Name}
 	}
 	sd := g.structs[sl.TypeName]
@@ -412,6 +418,7 @@ func (g *vipergen) emitNewRef(buf *bytes.Buffer, ind string, ex *CallExpr) (stri
 			fmt.Fprintf(buf, "%sfold %s(%s)\n", ind, viperRefInvName(sd.Name), tmp)
 		}
 	}
+	g.trackRefOrigin(buf, ind, tmp, TypeRef{Name: "Ref", DType: sd.Name})
 	return tmp, TypeRef{Name: "Ref", DType: sd.Name}
 }
 

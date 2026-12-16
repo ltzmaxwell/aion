@@ -139,6 +139,9 @@ type vipergen struct {
 	inRefPredDef       bool
 	refUnfoldedInScope map[string]bool
 	persistentUnfolded map[string]bool
+	indirectWrites     refFieldSet     // heap fields any interface method or closure may write
+	mayCallIndirect    map[string]bool // functions that may reach an interface or closure call
+	refOrigins         []viperVarEntry // method-wide names for heap objects returned by calls and new
 	closureChecks      []viperClosureCheck
 	closureCovered     map[*FnLitExpr]bool // checked against the contracted type it is passed to
 	tmpCounter         int
@@ -232,6 +235,7 @@ func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, e
 	g.recursiveFns = computeRecursiveFns(f)
 	g.selectTargets(f)
 	g.collectRefStructs(f)
+	g.computeIndirectEffects(f)
 	g.computeTerminationInfo(f)
 
 	// Emit functions into fnBuf FIRST so all on-demand helpers, domains, stubs,
@@ -1846,6 +1850,9 @@ func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	defer func() { g.inGhost = prevGhost }()
 	mutParams, retSpecs := g.emitFnSignature(buf, fn, false)
 	buf.WriteString("{\n")
+	g.refOrigins = nil
+	originsAt := buf.Len()
+	buf.WriteString("  // heap objects returned by calls\n")
 
 	// Initialize default return values so partial/void paths are always well-typed in Viper.
 	if len(fn.RetTypes) > 1 {
@@ -1989,7 +1996,21 @@ func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(buf, "  assert false // unsupported specification expression in %q\n", fn.Name)
 	}
 	buf.WriteString("}\n\n")
+	g.declareRefOrigins(buf, originsAt)
 	g.curFn = nil
+}
+
+// declareRefOrigins fills in the line reserved at the top of the method, keeping the line count.
+func (g *vipergen) declareRefOrigins(buf *bytes.Buffer, at int) {
+	rest := append([]byte(nil), buf.Bytes()[at:]...)
+	nl := bytes.IndexByte(rest, '\n')
+	var decl strings.Builder
+	for _, o := range g.refOrigins {
+		fmt.Fprintf(&decl, "  var %s: Ref; %s := null;", o.vName, o.vName)
+	}
+	buf.Truncate(at)
+	buf.WriteString(decl.String())
+	buf.Write(rest[nl:])
 }
 
 // emitPostcondRuntimeSafetyChecks asserts that every runtime-checked `ensures` clause's
@@ -2673,6 +2694,9 @@ func (g *vipergen) havocByRefCapturedVars(buf *bytes.Buffer, ind string) {
 		if !ok {
 			continue
 		}
+		if entry.isRef && g.curFn != nil && !g.closureReassigns(nm) {
+			continue // only the object's fields change, see forgetAfterIndirect
+		}
 		vt := g.viperType(entry.ty)
 		if vt == "" {
 			vt = "Int"
@@ -2689,6 +2713,17 @@ func (g *vipergen) havocByRefCapturedVars(buf *bytes.Buffer, ind string) {
 		})
 		fmt.Fprintf(buf, "%s%s := %s()\n", ind, entry.vName, sname)
 	}
+}
+
+// closureReassigns reports whether a closure in the current function assigns the named variable.
+func (g *vipergen) closureReassigns(name string) bool {
+	hit := false
+	astWalk{expr: func(e Expr) {
+		if fl, ok := e.(*FnLitExpr); ok {
+			hit = hit || bodyReassigns(fl.Body, name)
+		}
+	}}.stmts(g.curFn.Body)
+	return hit
 }
 
 // resourceInvClauses returns Viper invariant predicates for the value stored in a Mutex[T] or Chan[T]:
@@ -3209,11 +3244,18 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		lenKeeps = append(lenKeeps, lenKeep{vName: entry.vName, lenTmp: lt})
 	}
 
+	heldPerms, forgetOutside := g.loopHeldPerms(buf, ind, s, loopMod)
 	g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 	fmt.Fprintf(buf, "%swhile (%s)\n", ind, condStr)
 
 	// Carry integer width bounds, length-preserving slice invariants, and Ref[T] permissions across loop iterations!
 	for _, entry := range visibleVars {
+		if cls, ok := heldPerms[entry.vName]; ok {
+			for _, cl := range cls {
+				fmt.Fprintf(buf, "%s  invariant %s\n", ind, cl)
+			}
+			continue
+		}
 		if entry.isRef {
 			if sd, ok := g.structs[entry.refType]; ok && len(sd.Fields) > 0 {
 				p := Param{Name: entry.aionName, Type: entry.ty, Mode: ModeBorrow}
@@ -3325,6 +3367,7 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 	if lctx.usedBreak {
 		fmt.Fprintf(buf, "%slabel %s\n", ind, lctx.breakLabel)
 	}
+	forgetOutside()
 	g.loopStack = g.loopStack[:len(g.loopStack)-1]
 	for nm := range loopMod {
 		delete(g.fnLitBindings, nm)
@@ -4234,7 +4277,7 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 		return viperVarIdent(ex.Name), g.exprTypeOrI64(ex)
 
 	case *FnLitExpr:
-		g.recordClosureBody(ex)
+		g.recordClosureBody(buf, ind, ex)
 		g.needDomains["AionFunc"] = true
 		g.needDefaultFns["AionFunc"] = true
 		return "__aion_default_AionFunc()", fnLitAsType(ex)
@@ -4822,19 +4865,6 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 			return fmt.Sprintf("pfn_%s(%s)", viperSanitizeRaw(callee.Name), strings.Join(evalArgs, ", ")), callee.RetType
 		}
 		vals, tys := g.emitFnCallMulti(buf, ind, callee, ex)
-		// If this call accepts a closure/Func argument and outer locals are captured ByRef, havoc them.
-		if len(g.byRefCaptured) > 0 {
-			passesFunc := false
-			for _, p := range callee.Params {
-				if p.Type.Name == "Func" {
-					passesFunc = true
-					break
-				}
-			}
-			if passesFunc {
-				g.havocByRefCapturedVars(buf, ind)
-			}
-		}
 		if len(vals) == 0 {
 			return "", TypeRef{Name: "void"}
 		}
@@ -4866,7 +4896,7 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		}
 		if len(entry.ty.FnContracts) > 0 {
 			rv, rty := g.emitContractedClosureCallStub(buf, ind, entry, ex)
-			g.havocByRefCapturedVars(buf, ind)
+			g.forgetAfterIndirect(buf, ind)
 			return rv, rty
 		}
 		// Conservative abstract indirect call stub.
@@ -4905,13 +4935,13 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		})
 		if retVTy == "" {
 			fmt.Fprintf(buf, "%s%s(%s)\n", ind, sname, strings.Join(evalArgs, ", "))
-			g.havocByRefCapturedVars(buf, ind)
+			g.forgetAfterIndirect(buf, ind)
 			return "", TypeRef{Name: "void"}
 		}
 		tmp := g.freshTmp("fn")
 		fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmp, retVTy)
 		fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, sname, strings.Join(evalArgs, ", "))
-		g.havocByRefCapturedVars(buf, ind)
+		g.forgetAfterIndirect(buf, ind)
 		return tmp, retTy
 	}
 
@@ -4920,7 +4950,11 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		g.markVprLine(buf, "fn", ex.Span, "decreases", "", ex)
 		fmt.Fprintf(buf, "%sassert false // ghost code cannot invoke opaque/unknown function %q\n", ind, ex.Callee)
 	}
-	return g.emitOpaqueCallStub(buf, ind, ex)
+	v, ty := g.emitOpaqueCallStub(buf, ind, ex)
+	if strings.Contains(ex.Callee, ".") {
+		g.forgetAfterIndirect(buf, ind) // a function held in a struct field
+	}
+	return v, ty
 }
 
 func (g *vipergen) tryInlineClosureCall(buf *bytes.Buffer, ind string, fl *FnLitExpr, args []CallArg, byValSnaps map[string]string) (string, TypeRef, bool) {
@@ -5007,44 +5041,7 @@ func (g *vipergen) evalMultiExpr(buf *bytes.Buffer, ind string, e Expr, wantN in
 							g.markVprLine(buf, "fn", cx.Span, "decreases", "", cx)
 							fmt.Fprintf(buf, "%sassert false // ghost code cannot invoke potentially non-terminating interface method %q\n", ind, cx.Callee)
 						}
-						// Emit multi-return interface stub call
-						vRecv := g.lookupVarVName(recvName)
-						vIfaceTy := g.viperType(TypeRef{Name: iface.Name})
-						evalArgs := []string{vRecv}
-						stubParams := []viperTypedParam{{name: "_self", vtype: vIfaceTy}}
-						avs, atys := g.evalArgsInOrder(buf, ind, cx.Args)
-						for i, av := range avs {
-							aty := atys[i]
-							evalArgs = append(evalArgs, av)
-							pt := aty
-							if i < len(im.Params) && im.Params[i].Type.Name != "" {
-								pt = im.Params[i].Type
-							}
-							vt := g.viperType(pt)
-							if vt == "" {
-								vt = "Int"
-							}
-							stubParams = append(stubParams, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
-						}
-						stubName := fmt.Sprintf("__iface_%s_%s", viperSanitizeRaw(iface.Name), viperSanitizeRaw(methName))
-						var stubRets []viperTypedParam
-						var enss []string
-						for i, rt := range im.RetTypes {
-							vt := g.viperType(rt)
-							if vt == "" {
-								vt = "Int"
-							}
-							rn := fmt.Sprintf("_r%d", i)
-							stubRets = append(stubRets, viperTypedParam{name: rn, vtype: vt})
-							enss = append(enss, g.valueTypeBoundsClauses(rt, rn)...)
-						}
-						g.ensureStub(viperStubDecl{name: stubName, params: stubParams, returns: stubRets, ensures: enss})
-						tmps := make([]string, len(stubRets))
-						for i, r := range stubRets {
-							tmps[i] = g.freshTmp("if")
-							fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmps[i], r.vtype)
-						}
-						fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, strings.Join(tmps, ", "), stubName, strings.Join(evalArgs, ", "))
+						tmps, _ := g.emitIfaceCallMulti(buf, ind, recvName, iface, im, cx.Args, cx.Span)
 						return tmps, im.RetTypes
 					}
 				}
@@ -5245,6 +5242,12 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 		if mo.argIdx < len(ex.Args) {
 			g.emitWritebackWithSavedIdx(buf, ind, places[mo.argIdx], mo.tmp, savedMutIdx[mo.argIdx])
 		}
+	}
+	for i, t := range retTmps {
+		g.trackRefOrigin(buf, ind, t, retTys[i])
+	}
+	if g.mayCallIndirect[callee.Name] {
+		g.forgetAfterIndirect(buf, ind)
 	}
 	return retTmps, retTys
 }

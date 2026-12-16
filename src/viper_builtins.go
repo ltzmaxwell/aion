@@ -175,16 +175,20 @@ func (g *vipergen) emitCapMethodCall(buf *bytes.Buffer, ind string, recvName, ca
 // emitIfaceMethodCall lowers an interface method call `x.m(args...)` conservatively
 // via a typed abstract Viper method (preserves pure value frames, never assumes unverified postconditions).
 func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName string, iface *InterfaceDecl, methName string, args []CallArg, sp Span) (string, TypeRef, bool) {
-	var im *IfaceMethod
 	for idx := range iface.Methods {
-		if iface.Methods[idx].Name == methName {
-			im = &iface.Methods[idx]
-			break
+		if im := &iface.Methods[idx]; im.Name == methName {
+			tmps, tys := g.emitIfaceCallMulti(buf, ind, recvName, iface, im, args, sp)
+			if len(tmps) == 0 {
+				return "", TypeRef{Name: "void"}, true
+			}
+			return tmps[0], tys[0], true
 		}
 	}
-	if im == nil {
-		return "", TypeRef{}, false
-	}
+	return "", TypeRef{}, false
+}
+
+func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName string, iface *InterfaceDecl, im *IfaceMethod, args []CallArg, sp Span) ([]string, []TypeRef) {
+	methName := im.Name
 	vRecv := g.lookupVarVName(recvName)
 	vIfaceTy := g.viperType(TypeRef{Name: iface.Name})
 
@@ -192,12 +196,12 @@ func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName s
 	stubParams := []viperTypedParam{{name: "_self", vtype: vIfaceTy}}
 	avs, atys := g.evalArgsInOrder(buf, ind, args)
 	for i, av := range avs {
-		aty := atys[i]
-		evalArgs = append(evalArgs, av)
-		pt := aty
+		pt := atys[i]
 		if i < len(im.Params) && im.Params[i].Type.Name != "" {
 			pt = im.Params[i].Type
+			av = g.flowInto(buf, ind, sp, args[i].Expr, av, atys[i], pt)
 		}
+		evalArgs = append(evalArgs, av)
 		vt := g.viperType(pt)
 		if vt == "" {
 			vt = "Int"
@@ -268,24 +272,23 @@ func (g *vipergen) emitIfaceMethodCall(buf *bytes.Buffer, ind string, recvName s
 		ensures:  enss,
 	})
 
-	if len(stubRets) == 0 {
-		fmt.Fprintf(buf, "%s%s(%s)\n", ind, stubName, strings.Join(evalArgs, ", "))
-		return "", TypeRef{Name: "void"}, true
+	retTys := im.RetTypes
+	if len(retTys) <= 1 {
+		retTys = []TypeRef{im.RetType}
 	}
-	if len(stubRets) == 1 {
-		tmp := g.freshTmp("if")
-		fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmp, stubRets[0].vtype)
-		fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, tmp, stubName, strings.Join(evalArgs, ", "))
-		return tmp, im.RetType, true
-	}
-	// Multi-return interface call
 	tmps := make([]string, len(stubRets))
 	for i, r := range stubRets {
 		tmps[i] = g.freshTmp("if")
 		fmt.Fprintf(buf, "%svar %s: %s\n", ind, tmps[i], r.vtype)
 	}
-	fmt.Fprintf(buf, "%s%s := %s(%s)\n", ind, strings.Join(tmps, ", "), stubName, strings.Join(evalArgs, ", "))
-	return tmps[0], im.RetTypes[0], true
+	lhs := ""
+	if len(tmps) > 0 {
+		lhs = strings.Join(tmps, ", ") + " := "
+	}
+	g.markVprLine(buf, "fn", sp, "callee_pre", "", nil)
+	fmt.Fprintf(buf, "%s%s%s(%s)\n", ind, lhs, stubName, strings.Join(evalArgs, ", "))
+	g.forgetAfterIndirect(buf, ind)
+	return tmps, retTys
 }
 
 // emitBuiltinCall handles all Aion builtins (pure, container, numeric, string, crypto, concurrency, and ambient IO).
