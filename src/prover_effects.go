@@ -42,6 +42,12 @@ func isCBuiltin(name string) bool {
 	return false
 }
 
+// isBuiltinName reports whether some pass gives calls of name a fixed meaning.
+func isBuiltinName(name string) bool {
+	_, sig := builtinSigs[name]
+	return sig || isCBuiltin(name) || isNumType(name) || name == "cap" || name == "view"
+}
+
 type calleeKind int
 
 const (

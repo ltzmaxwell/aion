@@ -4917,9 +4917,11 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		}
 	}
 
-	// 3. Builtins
-	if res, ty, ok := g.emitBuiltinCall(buf, ind, ex); ok {
-		return res, ty
+	// 3. Builtins; a package's own function of that name wins
+	if g.funcs[ex.Callee] == nil {
+		if res, ty, ok := g.emitBuiltinCall(buf, ind, ex); ok {
+			return res, ty
+		}
 	}
 
 	// 4. Known local/imported Aion function or method

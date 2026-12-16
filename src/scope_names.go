@@ -8,8 +8,8 @@ import (
 )
 
 // uniqueLocalNames gives every local that hides an outer local its own name
-// (`x` -> `x__s2`), so later passes may key facts by name. A local that is
-// called while it hides a package function is renamed too, so the local wins.
+// (`x` -> `x__s2`), so later passes may key facts by name. A local that is called
+// while it hides a package function or a built-in is renamed too, so the local wins.
 // It runs per package, before imports are qualified and generics expanded.
 func uniqueLocalNames(f *File) {
 	own := map[string]bool{}
@@ -143,7 +143,7 @@ func (r *nameResolver) store(p *string) {
 
 func (r *nameResolver) apply() {
 	for _, b := range r.all {
-		if !b.hides && !(b.called && r.own[b.name]) {
+		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name))) {
 			continue
 		}
 		if r.imports[b.name] && b.dotted() {

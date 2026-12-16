@@ -2411,6 +2411,17 @@ func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr))
 	}
 }
 
+// stopAtEnd ends a body that promises a result but can run past its last statement.
+// The checker refuses such bodies; this keeps a miss from returning an invented zero.
+func (g *cgen) stopAtEnd(buf *bytes.Buffer, body []Stmt, name string) {
+	if n := len(body); n > 0 {
+		if _, ok := body[n-1].(*ReturnStmt); ok {
+			return
+		}
+	}
+	fmt.Fprintf(buf, "    aion_fail(\"%s ended without returning a value\");\n", name)
+}
+
 // emitFn emits fn as C11.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fn, g.scopes, g.breakTargets, g.contTargets, g.inDefer = fn, nil, nil, nil, false
@@ -2489,6 +2500,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		}
 	}
 	g.block(fn.Body, "    ", "", false)
+	if !isVoidFn(fn) {
+		g.stopAtEnd(&buf, fn.Body, fn.Name)
+	}
 	g.emitDefers("    ")
 	g.emitScopeCleanup(&buf, "    ", g.scopes[0])
 	if isVoidFn(fn) {

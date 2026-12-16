@@ -85,3 +85,52 @@ func TestLeanManifestMustBeCheckedByLean(t *testing.T) {
 		t.Errorf("manifest from another tool: %+v, %v", info, err)
 	}
 }
+
+// Only the built-in `assert` ends a path; a user's own function of that name may return.
+func TestOwnNamesDoNotActAsBuiltins(t *testing.T) {
+	const unclear = "is also a built-in function"
+	r3Run(t, []r3Case{
+		{"local_assert", "func f() i64 {\n let assert = func(b bool) { }\n assert(false)\n}", "E200"},
+		{"param_assert", "func f(assert func(bool)) i64 { assert(false) }", "E200"},
+		{"closure_body", "func f() i64 {\n let assert = func(b bool) { }\n let g = func() i64 { assert(false) }\n return g()\n}", "E200"},
+		{"in_a_loop", "func f() i64 {\n let assert = func(b bool) { }\n for true { assert(false)\n break }\n}", "E200"},
+		{"library", "package lib\nfunc f() i64 {\n let assert = func(b bool) { }\n assert(false)\n}", "E200"},
+		{"builtin_assert", "func f() i64 { assert(false) }", ""},
+		{"own_assert", "func assert(b bool) { }\nfunc f() i64 { assert(false) }", "E200"},
+		{"own_ite", "@pure func ite(c bool, a i64, b i64) i64 { return 7 }\nfunc f() i64 { return ite(true, 1, 2) }", "E200"},
+		{"own_cap", "func cap(xs []i64) i64 { return -1 }\nfunc f(xs []i64) i64 { return cap(xs) }", "E200"},
+		{"library_wrap_add", "package lib\nfunc wrap_add(a i64, b i64) i64 { return 7 }\nfunc f() i64 ensures result == 3 { return wrap_add(1, 2) }", "E200"},
+		{"declared_only", "func has(m Map[str, i64]) bool { return map_has(m, \"a\") }", ""},
+	})
+	runR3Cases(t, []r3RunCase{
+		{"local_wins", `
+func pick(ite func(bool, i64, i64) i64) i64 { return ite(true, 1, 2) }
+func main() i64 {
+    let cap = func(xs []i64) i64 { return -1 }
+    let assert = func(b bool) i64 { return 5 }
+    let has = func(a i64) bool { return a == 3 }
+    print_i64(cap(make([]i64, 2))) print_str(" ")
+    print_i64(assert(false)) print_str(" ")
+    if has(3) { print_i64(pick(func(c bool, a i64, b i64) i64 { return a + b })) }
+    return 0
+}`, "-1 5 3", "", ""},
+		{"own_fold", "func fold(a i64) i64 { print_str(\"fold\") return a }\nfunc main() i64 { fold(1) return 0 }", "fold", "", unclear},
+	})
+}
+
+// A body with a result that runs past its end stops instead of returning a zero.
+func TestEndWithoutResultStops(t *testing.T) {
+	f := r3File(t, "package main\nfunc f(n i64) i64 { if n > 0 { return 1 } else { return 2 } }\nfunc main() i64 {\n let g = func() i64 { if f(1) > 0 { return 1 } else { return 2 } }\n return g()\n}")
+	c, err := genC(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"f ended without returning a value", "a closure ended without returning a value"} {
+		if !strings.Contains(c, want) {
+			t.Errorf("no stop %q in the C output", want)
+		}
+	}
+	if strings.Contains(c, "main ended without") {
+		t.Error("a body whose last statement is a return needs no stop")
+	}
+}
