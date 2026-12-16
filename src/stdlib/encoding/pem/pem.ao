@@ -57,14 +57,21 @@ func encode_block(b PemBlock) str {
     return out + "-----END " + b.kind + "-----\n"
 }
 
-func trim_cr(s str) str
-    ensures len(result) <= len(s)
+// len_without_cr returns the length of s without one trailing CR.
+func len_without_cr(s str) i64
+    ensures result >= 0 && result <= len(s)
 {
-    var n i64 = len(s)
-    if n > 0 && str_byte(s, n - 1) == 13 {
-        return str_slice(s, 0, n - 1)
+    n := len(s)
+    if n > 0 {
+        if str_byte(s, n - 1) == 13 {
+            return n - 1
+        }
     }
-    return s
+    return n
+}
+
+func trim_cr(s str) str {
+    return str_slice(s, 0, len_without_cr(s))
 }
 
 // decode_block finds and decodes the first PEM block in `raw`, returning (block, rest, err).
