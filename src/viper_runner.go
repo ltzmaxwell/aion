@@ -11,10 +11,35 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
+
+func viperParallelCores() int {
+	n := runtime.NumCPU()
+	if n < 1 {
+		return 1
+	}
+	if n > 4 {
+		return 4
+	}
+	return n
+}
+
+func viperExecTimeout(backend string) time.Duration {
+	if s := strings.TrimSpace(os.Getenv("AION_VIPER_TIMEOUT_SEC")); s != "" {
+		if sec, err := strconv.Atoi(s); err == nil && sec > 0 {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	if backend == "carbon" {
+		return 360 * time.Second
+	}
+	return 180 * time.Second
+}
 
 const (
 	defaultViperSiliconImage = "ghcr.io/viperproject/gobra@sha256:866c80ba6435841e106896f414a4a38cda71e4bb85de25e9bd00bc2d718843f4"
@@ -578,14 +603,15 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		}
 
 		// 1b. Single-shot native JVM inside Aion OS confinement (no network, no workspace write, pgid cleanup)
+		cores := viperParallelCores()
 		mainClass := "viper.silicon.SiliconRunner"
-		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--numberOfParallelVerifiers", "4", "--exhaleMode", "2", "--proverArgs", "memory_max_size=2000", "--proverConfigArgs", "smt.arith.solver=6"}
+		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--numberOfParallelVerifiers", strconv.Itoa(cores), "--exhaleMode", "2", "--proverArgs", "memory_max_size=2000", "--proverConfigArgs", "smt.arith.solver=6"}
 		if cfg.WantCounterexample {
 			args = append(args, "--counterexample", "variables")
 		}
 		if backend == "carbon" {
 			mainClass = "viper.carbon.Carbon"
-			args = []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--boogieOpt", "/vcsCores:4 /proverOpt:O:smt.arith.solver=6"}
+			args = []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--boogieOpt", fmt.Sprintf("/vcsCores:%d /proverOpt:O:smt.arith.solver=6", cores)}
 			if nativeBoogie != "" {
 				args = append(args, "--boogieExe", nativeBoogie)
 			}
@@ -602,7 +628,8 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		}
 		args = append(args, absVpr)
 
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		timeout := viperExecTimeout(backend)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		cmd, _, cleanup, err := newConfinedViperCmdWithBoogie(ctx, nativeJava, args, nativeJar, z3, nativeBoogie, filepath.Dir(absVpr), 0, cfg.NoSandbox)
 		if err != nil {
@@ -613,6 +640,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		cmd.Stdout = &out
 		cmd.Stderr = &errB
 		runErr := cmd.Run()
+		if ctx.Err() != nil {
+			return out.String(), errB.String(), 1, fmt.Errorf("viper %s timed out after %v: %w", backend, timeout, ctx.Err())
+		}
 		code := 0
 		if runErr != nil {
 			if ee, ok := runErr.(*exec.ExitError); ok {
@@ -1204,8 +1234,12 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				msgs = append(msgs, m)
 			}
 		} else {
-			if comb == "" && runErr != nil {
-				comb = runErr.Error()
+			if runErr != nil {
+				if comb != "" {
+					comb = comb + " (" + runErr.Error() + ")"
+				} else {
+					comb = runErr.Error()
+				}
 			}
 			msgs = append(msgs, sm.rewriteVprRefsInText(comb))
 		}

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func checkAionUnitFromSrc(t *testing.T, dir, filename, src string) *Unit {
@@ -535,5 +539,47 @@ func broken(x i64) i64
 	_, _, _, badDiag := runViperVerify(uBad.File, vcfg)
 	if badDiag == nil || badDiag.ErrorCode != "E311_VIPER_FAILED" {
 		t.Fatalf("expected live Silicon to reject broken(), got %+v", badDiag)
+	}
+}
+
+func TestViperCarbonTimeoutAndParallelCores(t *testing.T) {
+	cores := viperParallelCores()
+	if cores < 1 || cores > 4 || cores > runtime.NumCPU() {
+		t.Fatalf("unexpected viperParallelCores=%d (NumCPU=%d)", cores, runtime.NumCPU())
+	}
+	t.Setenv("AION_VIPER_TIMEOUT_SEC", "")
+	if got := viperExecTimeout("carbon"); got < 300*time.Second {
+		t.Fatalf("expected carbon timeout >= 300s, got %v", got)
+	}
+	if got := viperExecTimeout("silicon"); got < 120*time.Second {
+		t.Fatalf("expected silicon timeout >= 120s, got %v", got)
+	}
+	t.Setenv("AION_VIPER_TIMEOUT_SEC", "42")
+	if got := viperExecTimeout("carbon"); got != 42*time.Second {
+		t.Fatalf("expected env override 42s, got %v", got)
+	}
+
+	// Ensure partial stdout ("carbon 1.0") does not swallow a timeout error in diagnostics.
+	tmp := t.TempDir()
+	u := checkAionUnitFromSrc(t, tmp, "to.ao", `package to
+func ok(x i64) i64
+	requires x >= 0 && x < 10
+	ensures result == x + 1
+{
+	return x + 1
+}
+`)
+	prevExec := viperExecFn
+	defer func() { viperExecFn = prevExec }()
+	viperExecFn = func(vprPath, backend string, cfg ViperConfig) (string, string, int, error) {
+		return "carbon 1.0\n", "", 1, fmt.Errorf("viper carbon timed out after 360s: %w", context.DeadlineExceeded)
+	}
+	cfg := defaultViperConfig()
+	cfg.Enabled = true
+	cfg.Backend = "carbon"
+	cfg.Vacuity = false
+	_, _, _, diag := runViperVerify(u.File, cfg)
+	if diag == nil || !strings.Contains(diag.Message, "timed out") || !strings.Contains(diag.Message, "carbon 1.0") {
+		t.Fatalf("expected diagnostic to preserve both partial stdout and timeout error, got: %+v", diag)
 	}
 }
