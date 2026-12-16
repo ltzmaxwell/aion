@@ -527,13 +527,13 @@ func isClauseLine(l string) bool {
 const fuzzDriver = `
 
 int main(int argc, char** argv) {
-    int n = atoi(argv[1]);
+    int from = atoi(argv[1]), n = atoi(argv[2]);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = aion_diff_sig_handler;
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGFPE, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
-    for (int i = 0; i < n; i++) {
+    for (int i = from; i < n; i++) {
         aion_trace_depth = 0; aion_call_depth = 0; aion_cur_arena = NULL;
         aion_drop_active = 0; aion_drop_len = 0;
         aion_diff_active = 1;
@@ -659,6 +659,17 @@ type fuzzReport struct {
 	used                            map[string]int
 }
 
+// runFuzzBin returns one line per run, or nil when the process did not finish.
+func runFuzzBin(bin string, from, to int, limit time.Duration) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, strconv.Itoa(from), strconv.Itoa(to)).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+}
+
 func runFuzzBatch(t *testing.T, cc string, seed int64, n int, only string) fuzzReport {
 	t.Helper()
 	dir := t.TempDir()
@@ -707,15 +718,16 @@ func runFuzzBatch(t *testing.T, cc string, seed int64, n int, only string) fuzzR
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		out, err := exec.CommandContext(ctx, bin, strconv.Itoa(len(ids)*fuzzInputs)).Output()
-		cancel()
-		if err != nil {
-			rep.bad = append(rep.bad, fmt.Sprintf("seed %d: the compiled batch crashed: %v", seed, err))
-			rep.badSrc = append(rep.badSrc, "(whole batch)")
-			return rep
+		outs[i] = runFuzzBin(bin, 0, len(ids)*fuzzInputs, time.Minute)
+		if outs[i] == nil { // find the program that broke the process
+			for c := range ids {
+				got := runFuzzBin(bin, c*fuzzInputs, (c+1)*fuzzInputs, 10*time.Second)
+				for k := len(got); k < fuzzInputs; k++ {
+					got = append(got, fmt.Sprintf("%d:CRASH", c*fuzzInputs+k))
+				}
+				outs[i] = append(outs[i], got...)
+			}
 		}
-		outs[i] = strings.Split(strings.TrimSpace(string(out)), "\n")
 	}
 	if len(outs[0]) != len(outs[1]) {
 		t.Fatalf("batch %d: %d results against %d", seed, len(outs[0]), len(outs[1]))
