@@ -18,6 +18,9 @@ type GnoEmitOptions struct {
 	// ForVerify enables strict verification mode: skips unannotated `main` / IO-only
 	// entrypoints and emits `// @aion-loc` source-map comments for diagnostic mapping.
 	ForVerify bool
+	// Complete refuses built-ins that Gno lacks, such as print_i64, and leaves out a main that
+	// uses them. Without it the output calls them by name, for a caller that links its own.
+	Complete bool
 }
 
 // emitGno lowers a checked Aion file to gofmt-clean Gno source annotated with
@@ -322,11 +325,22 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// Emit selected functions in deterministic declaration order into a separate buffer
 	// so any on-demand verified map helpers can be emitted ahead of them cleanly.
 	var fnBuf bytes.Buffer
+	mainLeftOut := ""
 	for _, fn := range f.Funcs {
 		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || !keepFns[fn.Name] {
 			continue
 		}
+		if fn.Name == "main" {
+			mainLeftOut = g.missingIn(fn)
+		}
+		if name := mainLeftOut; fn.Name == "main" && name != "" {
+			fmt.Fprintf(&fnBuf, "// main is left out: Gno has no built-in %q.\n\n", name)
+			continue
+		}
 		g.emitFn(&fnBuf, fn)
+	}
+	if mainLeftOut != "" && callsMain.Match(fnBuf.Bytes()) {
+		g.failf("builtin %q has no Gno equivalent", mainLeftOut)
 	}
 	g.emitRuleHelpers(&buf)
 	if g.err != nil {
@@ -400,6 +414,7 @@ type gnogen struct {
 	needMapKeys     map[string][2]TypeRef
 	rawLocs         []rawGnoLocEntry
 	err             error
+	missing         string // the first built-in that Gno lacks
 }
 
 func (g *gnogen) failf(format string, args ...any) {
