@@ -1295,3 +1295,40 @@ lemma short(xs []i64)
 }
 `)
 }
+
+// A Viper crash says nothing about the program: run once more, then report the crash itself.
+func TestR3ViperCrashIsRetriedAndReported(t *testing.T) {
+	orig := viperExecFn
+	defer func() { viperExecFn = orig }()
+	const good = "Silicon finished verification successfully (found 0 errors)"
+	crash := "  [0] Verification failed: java.util.NoSuchElementException: None.get"
+	run := func(crashes int) (int, *Diagnostic) {
+		f, d := parseFile("c.ao", "package c\nfunc f(x i64) i64 requires x > 0 ensures result > 0 { return x }\n")
+		if d == nil {
+			d = checkFile(f)
+		}
+		if d != nil {
+			t.Fatal(d)
+		}
+		probes := 0
+		viperExecFn = func(path, backend string, cfg ViperConfig) (string, string, int, error) {
+			if !strings.HasSuffix(path, "vacuity.vpr") {
+				return good, "", 0, nil
+			}
+			if probes++; probes <= crashes {
+				return crash, "", 1, nil
+			}
+			return "  [0] Assert might fail. Assertion false might not hold.", "", 1, nil
+		}
+		cfg := defaultViperConfig()
+		cfg.Incremental, cfg.Vacuity = false, true
+		_, _, _, d = runViperVerify(f, cfg)
+		return probes, d
+	}
+	if n, d := run(1); d != nil || n != 2 {
+		t.Fatalf("one crash: %d runs, %+v", n, d)
+	}
+	if _, d := run(9); d == nil || d.ErrorCode != "E311_VIPER_FAILED" || !strings.Contains(d.Message, "crashed") {
+		t.Fatalf("repeated crash: %+v", d)
+	}
+}

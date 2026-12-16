@@ -786,6 +786,21 @@ func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
 	return true
 }
 
+var reViperCrash = regexp.MustCompile(`None\.get|\b(?:java|scala)\.[\w.$]*(?:Exception|Error)\b|(?m)^\s*\[0\] Verification failed: `)
+
+// runViperBackend runs the solver and retries once when Viper itself crashed, which it does at random
+// on a busy machine. crashed means the last run says nothing about the program.
+func runViperBackend(path, backend string, cfg ViperConfig) (stdout, stderr string, code int, crashed bool, err error) {
+	for try := 0; try < 2; try++ {
+		stdout, stderr, code, err = viperExecFn(path, backend, cfg)
+		crashed = err == nil && !viperBackendSucceeded(stdout, stderr, code) && reViperCrash.MatchString(stdout+"\n"+stderr)
+		if !crashed {
+			break
+		}
+	}
+	return
+}
+
 func viperCacheKey(vprSrc, backend string, cfg ViperConfig) string {
 	h := sha256.New()
 	fmt.Fprintf(h, "v2\nsolver=%s\nbackend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
@@ -1243,7 +1258,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		return nil, info, emitted, &Diagnostic{ErrorCode: "E311_VIPER_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
 	}
 
-	stdout, stderr, exitCode, runErr := viperExecFn(vprPath, backend, cfg)
+	stdout, stderr, exitCode, _, runErr := runViperBackend(vprPath, backend, cfg)
 	if runErr != nil && exitCode == 127 {
 		info.Available = false
 		info.Verdict = "unavailable"
@@ -1334,7 +1349,10 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 			}
 			vacCfg := cfg
 			vacCfg.WantCounterexample = false
-			pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, vacCfg)
+			pOut, pErr, pCode, crashed, pRunErr := runViperBackend(probePath, backend, vacCfg)
+			if crashed {
+				pRunErr = fmt.Errorf("the solver crashed twice; run the check again")
+			}
 			if pRunErr != nil {
 				return nil, info, emitted, probeFailed(pRunErr)
 			}
