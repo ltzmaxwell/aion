@@ -845,39 +845,40 @@ func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin,
 // and never mutated anywhere else in `s.Body`).
 func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
 	inferred := map[string]int64{}
-	// Find candidate variables assigned in s.Body.
 	assigned := map[string]bool{}
 	collectAssigned(s.Body, assigned)
-	// Reject variables passed by mut or captured by ref (anywhere in fn!) or modified inside WithStmt.
 	unsafeMut := map[string]bool{}
 	collectUnsafeMutVars(s.Body, p.funcs, unsafeMut)
 	collectUnsafeMutVars([]Stmt{&ExprStmt{Expr: s.Cond}}, p.funcs, unsafeMut)
-	for v := range p.byRefCaptured {
-		unsafeMut[v] = true
-	}
-
-	for v := range assigned {
-		if strings.Contains(v, ".") || unsafeMut[v] {
+	for name := range assigned {
+		v := p.lookVar(name)
+		if v == nil || v.shared || unsafeMut[name] || p.byRefCaptured[name] || p.unstable[v.key] {
 			continue
 		}
-		l, ok := p.env[v]
-		if !ok {
+		l, ok := p.env[v.key]
+		if !ok || !isIntType(v.ty.Name) {
 			continue
 		}
 		lo, _, loInf, _ := p.bx.rng(l)
-		if loInf {
+		if loInf || !onlyMonotonicInc(s.Body, name, v.ty.Name) {
 			continue
 		}
-		if onlyMonotonicInc(s.Body, v) {
-			inferred[v] = lo
+		// Besides those increments, nothing in the loop may write it.
+		others := p.effectsOf(func(es *effScan) {
+			es.skip = name
+			es.expr(s.Cond)
+			es.stmts(s.Body)
+		})
+		if !p.hits(others, v.key) {
+			inferred[v.key] = lo
 		}
 	}
 	return inferred
 }
 
 // onlyMonotonicInc reports whether every write to `v` in `stmts` is strictly `v = v + k`
-// for a non-negative integer literal k >= 0 (and no shadowing VarDeclStmt or MultiAssign).
-func onlyMonotonicInc(stmts []Stmt, v string) bool {
+// for a non-negative literal k of v's integer type ty (and no shadowing VarDeclStmt or MultiAssign).
+func onlyMonotonicInc(stmts []Stmt, v, ty string) bool {
 	sawInc := false
 	var walk func([]Stmt) bool
 	walk = func(ss []Stmt) bool {
@@ -906,13 +907,13 @@ func onlyMonotonicInc(stmts []Stmt, v string) bool {
 						return false
 					}
 					if id, ok := b.Left.(*IdentExpr); ok && id.Name == v {
-						if lit, ok := b.Right.(*IntLitExpr); ok && lit.Val >= 0 {
+						if lit, ok := b.Right.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 && intLitFitsType(lit.Val, ty) {
 							sawInc = true
 							continue
 						}
 					}
 					if id, ok := b.Right.(*IdentExpr); ok && id.Name == v {
-						if lit, ok := b.Left.(*IntLitExpr); ok && lit.Val >= 0 {
+						if lit, ok := b.Left.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 && intLitFitsType(lit.Val, ty) {
 							sawInc = true
 							continue
 						}

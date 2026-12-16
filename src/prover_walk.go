@@ -1,0 +1,983 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Statement walk: each statement's checks and effects, with branches merged explicitly.
+
+// jumpCtx is an enclosing loop or switch that a jump may leave.
+type jumpCtx struct {
+	isSwitch bool
+	stmt     *WhileStmt
+	depth    int      // scopes visible at the loop statement itself
+	exits    []pstate // state at every break
+	atBreak  []bool   // per invariant: proven at every break so far
+	atNext   []bool   // per invariant: proven at every continue so far
+}
+
+// beginFn resets the walker to fn's entry point.
+func (p *prover) beginFn(fn *FnDecl) {
+	p.fn = fn
+	p.ghostVars = collectFnGhostVars(fn)
+	p.pstate = pstate{}
+	p.bx, p.facts = p.requiresState(fn)
+	p.env = p.paramEnv(fn)
+	p.varTypes = p.paramTypes(fn)
+	p.inputs = map[string]bool{}
+	for k := range p.env {
+		p.inputs[k] = true
+	}
+	p.returns, p.hasUnknownRet, p.jumps = nil, false, nil
+	p.scopes, p.keySeq, p.byKey, p.unstable = nil, map[string]int{}, map[string]*pvar{}, map[string]bool{}
+	p.byRefCaptured = map[string]bool{}
+	writtenInClosures(fn.Body, p.byRefCaptured)
+	if p.lent == nil {
+		p.lent = p.lentFuncs()
+	}
+	p.pushScope()
+	for _, prm := range fn.Params {
+		v := p.declare(prm.Name, prm.Type)
+		v.isParam = true
+		v.shared = prm.Mode == ModeMut && prm.Type.Name != "Ref" && p.lent[fn]
+	}
+	// Deferred statements run at every exit, whatever the order they appear in.
+	s := &effScan{p: p, eff: noEffects(), outer: p.outer, deferred: noEffects()}
+	s.stmts(fn.Body)
+	p.deferEff = p.spread(s.deferred)
+}
+
+// walk executes stmts symbolically; true means the end of the list is never reached.
+func (p *prover) walk(stmts []Stmt) bool {
+	for _, st := range stmts {
+		if p.diag != nil {
+			return true
+		}
+		if p.walkStmt(st) {
+			return true
+		}
+	}
+	return p.diag != nil
+}
+
+func (p *prover) walkScoped(stmts []Stmt) bool {
+	p.pushScope()
+	defer p.popScope()
+	return p.walk(stmts)
+}
+
+func (p *prover) assignPlace(place string, ty TypeRef, v symVal) {
+	eff := noEffects()
+	root, field := splitPlace(place)
+	eff.places[place] = true
+	if field != "" && !p.byValueStruct(root) {
+		eff.fields[field] = true
+	}
+	v = p.convert(v, ty)
+	p.forget(p.spread(eff))
+	p.storePlace(place, v)
+}
+
+func (p *prover) walkStmt(st Stmt) bool {
+	switch s := st.(type) {
+	case *GhostBlockStmt, *ConstDeclStmt:
+		// Ghost blocks are erased at run time; constants were already substituted.
+	case *VarDeclStmt:
+		if s.Ghost {
+			p.ghostVars[s.Name] = true
+			p.declare(s.Name, TypeRef{})
+			break
+		}
+		v := p.evalTop(s.Init)
+		ty := v.ty
+		if s.Type != nil {
+			ty = *s.Type
+		}
+		v = p.convert(v, ty)
+		p.storePlace(p.declare(s.Name, ty).key, v)
+	case *AssignStmt:
+		if p.ghostVars[s.Name] {
+			break
+		}
+		v := p.evalTop(s.Value)
+		if t := p.lookVar(s.Name); t != nil {
+			p.assignPlace(t.key, t.ty, v)
+		}
+	case *FieldAssignStmt:
+		v := p.evalTop(s.Value)
+		if place, ty, ok := p.placeOf(&FieldExpr{X: &IdentExpr{Name: s.Base}, Field: s.Field}); ok {
+			p.assignPlace(place, ty, v)
+		} else {
+			p.forget(p.spread(&effects{places: map[string]bool{}, fields: map[string]bool{s.Field: true}}))
+		}
+	case *IndexAssignStmt:
+		base := &IdentExpr{Name: s.Base}
+		vals := p.evalAll(append(append([]Expr{base, s.Index}, s.Rest...), s.Value)...)
+		if len(s.Rest) == 0 {
+			p.elisions.recordBounds(s, p.checkIndex(vals[0], vals[1]))
+		}
+		p.flush()
+		if t := p.lookVar(s.Base); t == nil {
+			p.forget(&effects{all: true})
+		} else if t.ty.Name != "Slice" {
+			p.forget(p.spread(&effects{places: map[string]bool{t.key: true}, fields: map[string]bool{}}))
+		}
+	case *ExprStmt:
+		p.evalTop(s.Expr)
+	case *MultiVarDeclStmt:
+		p.evalTop(s.Init)
+		tys := p.multiTypes(s.Init, p.look)
+		for i, nm := range s.Names {
+			if nm == "_" {
+				continue
+			}
+			ty := TypeRef{}
+			if i < len(tys) {
+				ty = tys[i]
+			}
+			p.declare(nm, ty)
+		}
+	case *MultiAssignStmt:
+		p.evalTop(s.Init)
+		eff := noEffects()
+		for _, nm := range s.Names {
+			if v := p.lookVar(nm); v != nil {
+				eff.places[v.key] = true
+			}
+		}
+		p.forget(p.spread(eff))
+	case *DeferStmt:
+		// It runs at function exit, so nothing known here may be used to check it.
+		saved, jumps := p.save(), p.jumps
+		p.pstate = pstate{bx: box{}, env: map[string]lin{}, incomplete: true}
+		p.jumps = nil
+		p.pushScope()
+		p.walkStmt(s.Stmt)
+		p.popScope()
+		p.restore(saved)
+		p.jumps = jumps
+	case *WithStmt:
+		return p.walkWith(s)
+	case *BreakStmt:
+		if n := len(p.jumps); n > 0 {
+			j := p.jumps[n-1]
+			if !j.isSwitch {
+				p.checkJump(j, j.atBreak, "break")
+			}
+			j.exits = append(j.exits, p.save())
+		}
+		return true
+	case *ContinueStmt:
+		for i := len(p.jumps) - 1; i >= 0; i-- {
+			if j := p.jumps[i]; !j.isSwitch {
+				p.checkJump(j, j.atNext, "continue")
+				break
+			}
+		}
+		return true
+	case *ReturnStmt:
+		p.walkReturn(s)
+		return true
+	case *RegionStmt:
+		return p.walkScoped(s.Body)
+	case *IfStmt:
+		return p.walkIf(s)
+	case *MatchStmt:
+		return p.walkMatch(s)
+	case *SwitchStmt:
+		return p.walkSwitch(s)
+	case *WhileStmt:
+		return p.walkLoop(s)
+	default:
+		p.forget(&effects{all: true})
+		p.env = map[string]lin{}
+	}
+	return false
+}
+
+func (p *prover) walkWith(s *WithStmt) bool {
+	v := p.evalTop(s.Target)
+	ty := p.withType(s, p.look)
+	isMutex := p.typeOf(s.Target, p.look).Name == "Mutex"
+	target, _, isPlace := p.placeOf(s.Target)
+	body := p.effectsOf(func(es *effScan) {
+		es.scoped(func() {
+			es.declare(s.Name, ty)
+			es.stmts(s.Body)
+		})
+	})
+	written := p.effectsOf(func(es *effScan) { es.writePlace(s.Target) })
+	// The binding names the target itself, so a direct write to the target also changes it.
+	moving := body.all && !isMutex
+	for k := range written.places {
+		root, field := splitPlace(k)
+		for b := range body.places {
+			if br, bf := splitPlace(b); br == root && (field == "" || bf == "" || bf == field) {
+				moving = true
+			}
+		}
+	}
+	if root := rootIdent(s.Target); root != nil && hasIndex(s.Target) && mentions(s.Body, root.Name) {
+		moving = true
+	}
+	for f := range written.fields {
+		moving = moving || body.fields[f]
+	}
+	p.pushScope()
+	nv := p.declare(s.Name, ty)
+	nv.shared = !isMutex && ty.Name != "Ref" && p.throughRef(s.Target, p.look)
+	if root := rootIdent(s.Target); root != nil {
+		if rv := p.lookVar(root.Name); rv != nil && rv.shared {
+			nv.shared = ty.Name != "Ref"
+		}
+	}
+	if moving {
+		p.unstable[nv.key] = true
+	} else if !isMutex {
+		p.storePlace(nv.key, p.convert(v, ty))
+	}
+	lends := s.IsMut && !isMutex
+	var after *effects
+	if lends {
+		after = p.effectsOf(func(es *effScan) {
+			es.writePlace(s.Target)
+			es.derefWrite(s.Target, ty)
+		})
+		p.forgetExcept(after, nv.key)
+		if isPlace && ty.Name != "Ref" {
+			p.unstable[target] = true
+		} else if !isPlace {
+			if root := rootIdent(s.Target); root != nil {
+				if rv := p.lookVar(root.Name); rv != nil && rv.ty.Name != "Ref" {
+					target, isPlace = rv.key, true
+					p.unstable[target] = true
+				}
+			}
+		}
+	}
+	ended := p.walkScoped(s.Body)
+	p.popScope()
+	delete(p.unstable, nv.key)
+	if lends {
+		delete(p.unstable, target)
+		p.forget(after)
+	}
+	return ended
+}
+
+func hasIndex(e Expr) bool {
+	switch x := e.(type) {
+	case *IndexExpr:
+		return true
+	case *FieldExpr:
+		return hasIndex(x.X)
+	}
+	return false
+}
+
+func mentions(body []Stmt, name string) bool {
+	found := map[string]bool{}
+	collectAssigned(body, found)
+	for k := range found {
+		if root, _ := splitPlace(k); root == name {
+			return true
+		}
+	}
+	hit := false
+	forEachStmt(body, func(st Stmt) {
+		if ia, ok := st.(*IndexAssignStmt); ok && ia.Base == name {
+			hit = true
+		}
+	})
+	forEachExpr(body, func(e Expr) {
+		if id := rootIdent(e); id != nil && id.Name == name {
+			hit = true
+		}
+	})
+	return hit
+}
+
+// forgetExcept forgets what eff writes but keeps variable key: it already names the new storage.
+func (p *prover) forgetExcept(eff *effects, key string) {
+	kept := map[string]lin{}
+	for k, l := range p.env {
+		if root, _ := splitPlace(k); root == key {
+			kept[k] = l
+		}
+	}
+	p.forget(eff)
+	for k, l := range kept {
+		p.env[k] = l
+	}
+}
+
+func (p *prover) walkReturn(s *ReturnStmt) {
+	fn := p.fn
+	if len(s.Values) > 0 {
+		vals := p.evalAll(s.Values...)
+		p.flush()
+		for i := range vals {
+			if i < len(fn.RetTypes) {
+				vals[i] = p.convert(vals[i], fn.RetTypes[i])
+			}
+		}
+		p.addReturn(vals)
+		return
+	}
+	if s.Value == nil {
+		p.addReturn(nil)
+		return
+	}
+	v := p.evalTop(s.Value)
+	if p.diag != nil {
+		return
+	}
+	if fn.RetType.Name == "bool" && !v.hasNum && v.cond != nil {
+		st := p.save()
+		for _, truth := range []bool{true, false} {
+			p.restore(st)
+			p.assume(v.cond, truth)
+			p.flush()
+			if !p.dead() {
+				r := linConst(0)
+				if truth {
+					r = linConst(1)
+				}
+				p.addReturn([]symVal{numVal(fn.RetType, r)})
+			}
+		}
+		return
+	}
+	known := v.hasNum
+	v = p.convert(v, fn.RetType)
+	if scalarType(fn.RetType.Name) && !known {
+		p.incomplete = true
+	}
+	p.addReturn([]symVal{v})
+}
+
+// addReturn records the state seen by the caller: the result, then deferred writes.
+func (p *prover) addReturn(vals []symVal) {
+	st := p.save()
+	p.forget(p.deferEff)
+	for i := range vals {
+		if vals[i].ty.Name != "Ref" {
+			continue
+		}
+		kept := map[string]lin{}
+		for f, l := range vals[i].flds {
+			if _, name := splitPlace("x." + strings.TrimSuffix(strings.TrimPrefix(f, "len("), ")")); !p.deferEff.all && !p.deferEff.fields[name] {
+				kept[f] = l
+			}
+		}
+		vals[i].flds = kept
+	}
+	rp := retPath{pstate: p.save(), vals: vals}
+	post := map[string]lin{}
+	for _, prm := range p.fn.Params {
+		if v := p.paramVar(prm.Name); v != nil && !prm.Ghost {
+			p.bindArg(post, prm.Name, p.readPlace(v.key, v.ty))
+		}
+	}
+	if len(p.fn.RetTypes) > 0 {
+		for i, v := range vals {
+			p.bindArg(post, fmt.Sprintf("r%d", i), v)
+		}
+	} else if len(vals) == 1 {
+		p.bindArg(post, "result", vals[0])
+	}
+	rp.bx, rp.env = cloneBox(p.bx), post
+	p.returns = append(p.returns, rp)
+	p.restore(st)
+}
+
+func (p *prover) paramVar(name string) *pvar {
+	if len(p.scopes) == 0 {
+		return nil
+	}
+	return p.scopes[0][name]
+}
+
+func (p *prover) walkIf(s *IfStmt) bool {
+	v := p.evalTop(s.Cond)
+	if p.diag != nil {
+		return true
+	}
+	c, orig := condOf(v), p.save()
+	var live []pstate
+	split := true
+	for _, truth := range []bool{true, false} {
+		p.restore(orig)
+		p.assume(c, truth)
+		p.flush()
+		if p.dead() {
+			continue
+		}
+		block := s.Then
+		if !truth {
+			block = s.Else
+		}
+		unsure := p.unsure
+		if p.walkScoped(block) {
+			if p.diag != nil {
+				return true
+			}
+			split = false
+			continue
+		}
+		split = split && p.unsure == unsure
+		live = append(live, p.save())
+	}
+	if !p.join(orig, live) {
+		return true
+	}
+	if split && len(live) == 2 {
+		p.unsure = orig.unsure // both outcomes continue here, so the choice no longer matters
+	}
+	return false
+}
+
+func (p *prover) walkMatch(s *MatchStmt) bool {
+	v := p.evalTop(s.Expr)
+	orig := p.save()
+	var live []pstate
+	covered := map[string]bool{}
+	wild := false
+	for _, arm := range s.Arms {
+		wild = wild || arm.Wildcard
+		covered[arm.Variant] = true
+		p.restore(orig)
+		p.incomplete = true
+		p.pushScope()
+		if arm.Binding != "" && arm.Binding != "_" {
+			ty, _ := p.armPayload(arm)
+			p.declare(arm.Binding, ty)
+		}
+		ended := p.walkScoped(arm.Body)
+		p.popScope()
+		if p.diag != nil {
+			return true
+		}
+		if !ended {
+			live = append(live, p.save())
+		}
+	}
+	if !wild {
+		ed := p.enums[v.ty.Name]
+		all := ed != nil
+		if ed != nil {
+			for _, vr := range ed.Variants {
+				all = all && covered[vr.Name]
+			}
+		}
+		if !all {
+			live = append(live, orig)
+		}
+	}
+	if !p.join(orig, live) {
+		return true
+	}
+	p.incomplete = orig.incomplete
+	return false
+}
+
+func (p *prover) walkSwitch(s *SwitchStmt) bool {
+	var subj symVal
+	if s.Expr != nil {
+		subj = p.evalTop(s.Expr)
+	}
+	orig := p.save()
+	j := &jumpCtx{isSwitch: true}
+	p.jumps = append(p.jumps, j)
+	var def *SwitchCase
+	// run walks a case body; its normal end and every break inside it leave the switch.
+	run := func(body []Stmt) {
+		p.incomplete = true
+		if !p.dead() && !p.walkScoped(body) {
+			j.exits = append(j.exits, p.save())
+		}
+	}
+	for i := range s.Cases {
+		sc := &s.Cases[i]
+		if sc.Default {
+			def = sc
+			continue
+		}
+		conds := make([]*condVal, len(sc.Values))
+		for k, v := range p.evalAll(sc.Values...) {
+			conds[k] = condOf(v)
+			if s.Expr != nil {
+				conds[k] = nil
+				if subj.hasNum && v.hasNum && scalarType(subj.ty.Name) && scalarType(v.ty.Name) {
+					if d, ok := safeSubLin(subj.num, v.num); ok {
+						conds[k] = &condVal{pos: []cons{{d, "=="}}, neg: []cons{{d, "!="}}, posOK: true, negOK: true}
+					}
+				}
+			}
+		}
+		p.flush()
+		st := p.save()
+		if len(conds) == 1 && conds[0] != nil {
+			p.assume(conds[0], true)
+			p.flush()
+		}
+		run(sc.Body)
+		if p.diag != nil {
+			break
+		}
+		p.restore(st)
+		if len(s.Cases) <= 8 {
+			for _, c := range conds {
+				if c != nil && len(conds) == 1 {
+					p.assume(c, false)
+					p.flush()
+				}
+			}
+		}
+	}
+	if p.diag == nil {
+		if def != nil {
+			run(def.Body)
+		} else if !p.dead() {
+			j.exits = append(j.exits, p.save())
+		}
+	}
+	p.jumps = p.jumps[:len(p.jumps)-1]
+	if p.diag != nil || !p.join(orig, j.exits) {
+		return true
+	}
+	p.incomplete = orig.incomplete
+	return false
+}
+
+// join continues from any of the live states, keeping what holds in all; false when there is none.
+func (p *prover) join(orig pstate, live []pstate) bool {
+	if len(live) == 0 {
+		return false
+	}
+	p.restore(live[0])
+	if len(live) == 1 {
+		return true
+	}
+	p.restore(orig)
+	p.env = map[string]lin{}
+	p.incomplete, p.unsure = false, 0
+	for _, s := range live {
+		p.incomplete = p.incomplete || s.incomplete
+		if s.unsure > p.unsure {
+			p.unsure = s.unsure
+		}
+	}
+	var keys, mod, unmod []string
+	for k := range live[0].env {
+		all := true
+		for _, s := range live[1:] {
+			_, ok := s.env[k]
+			all = all && ok
+		}
+		if all {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		same := true
+		for _, s := range live[1:] {
+			same = same && linEqual(s.env[k], live[0].env[k])
+		}
+		if !same {
+			mod = append(mod, k)
+			continue
+		}
+		p.env[k] = live[0].env[k]
+		if o, ok := orig.env[k]; ok && linEqual(o, p.env[k]) {
+			unmod = append(unmod, k)
+		}
+	}
+	for _, k := range mod {
+		p.env[k] = p.joinKey(k, orig, live, unmod, len(mod))
+	}
+	return true
+}
+
+func (p *prover) placeType(k string) string {
+	if strings.HasPrefix(k, "len(") {
+		return lenTy
+	}
+	root, field := splitPlace(k)
+	v := p.byKey[root]
+	if v == nil {
+		return ""
+	}
+	if field == "" {
+		return v.ty.Name
+	}
+	if sd, ok := p.structDeclOf(v.ty); ok {
+		for _, f := range sd.Fields {
+			if f.Name == field {
+				return f.Type.Name
+			}
+		}
+	}
+	return ""
+}
+
+// joinKey finds a value for k that covers each live state.
+func (p *prover) joinKey(k string, orig pstate, live []pstate, unmod []string, nmod int) lin {
+	if len(live) == 2 {
+		a, b := live[0].env[k], live[1].env[k]
+		for i := 1; i >= 0; i-- {
+			// One side's value also describes the other when they are provably equal there.
+			s := live[i]
+			if d, ok := safeSubLin(live[1-i].env[k], s.env[k]); ok && len(s.facts) <= 160 &&
+				provesRelCore(s.bx, s.facts, cons{d, "=="}) {
+				if i == 0 {
+					return b
+				}
+				return a
+			}
+		}
+		atom := p.freshOf(p.placeType(k))
+		o, hasOrig := orig.env[k]
+		p.joinBounds(atom, live[0], live[1], a, b, o, hasOrig, orig, unmod, nmod, !strings.HasPrefix(k, "len("))
+		return atom
+	}
+	atom := p.freshOf(p.placeType(k))
+	iv := ival{}
+	for i, s := range live {
+		lo, hi, li, hinf := s.bx.rng(s.env[k])
+		if i == 0 || lo < iv.lo {
+			iv.lo = lo
+		}
+		if i == 0 || hi > iv.hi {
+			iv.hi = hi
+		}
+		iv.loInf, iv.hiInf = iv.loInf || li, iv.hiInf || hinf
+	}
+	for v := range atom.c {
+		p.bx[v] = meet(p.bx.get(v), iv)
+	}
+	return atom
+}
+
+// joinBounds states what both branches agree on about atom, which is lt in one and le in the other.
+func (p *prover) joinBounds(atom lin, then, els pstate, lt, le, origVal lin, hasOrig bool, orig pstate, unmod []string, nmod int, checkRel bool) {
+	tbx, tf := then.bx, then.facts
+	if hasNIAVar(lt) && len(tf) <= 160 {
+		tbx, tf = augmentNIA(tbx, tf, cons{lt, ">="})
+	}
+	ebx, ef := els.bx, els.facts
+	if hasNIAVar(le) && len(ef) <= 160 {
+		ebx, ef = augmentNIA(ebx, ef, cons{le, ">="})
+	}
+	small := len(tf) <= 160 && len(ef) <= 160
+	// both reports whether a >= 0 holds in the first branch and b >= 0 in the second.
+	both := func(a, b lin) bool {
+		return small && provesRelCore(tbx, tf, cons{a, ">="}) && provesRelCore(ebx, ef, cons{b, ">="})
+	}
+	// bounds of a value that is a in the first branch and b in the second
+	span := func(a, b lin) ival {
+		lo1, hi1, li1, hinf1 := tbx.rng(a)
+		lo2, hi2, li2, hinf2 := ebx.rng(b)
+		if small {
+			// Where the interval alone is weak, try the other branch's bound, then 1 and 0.
+			low := func(bx box, facts []cons, l lin, lo int64, inf bool, other int64, otherInf bool) (int64, bool) {
+				for i, c := range []int64{other, 1, 0} {
+					if (i == 0 && otherInf) || (!inf && lo >= c) {
+						continue
+					}
+					if d, ok := safeSubLin(l, linConst(c)); ok && provesRelCore(bx, facts, cons{d, ">="}) {
+						return c, false
+					}
+				}
+				return lo, inf
+			}
+			lo1, li1 = low(tbx, tf, a, lo1, li1, lo2, li2)
+			lo2, li2 = low(ebx, ef, b, lo2, li2, lo1, li1)
+			high := func(bx box, facts []cons, l lin, hi int64, inf bool, other int64, otherInf bool) (int64, bool) {
+				for i, c := range []int64{other, -1, 0} {
+					if (i == 0 && otherInf) || (!inf && hi <= c) {
+						continue
+					}
+					if d, ok := safeSubLin(linConst(c), l); ok && provesRelCore(bx, facts, cons{d, ">="}) {
+						return c, false
+					}
+				}
+				return hi, inf
+			}
+			hi1, hinf1 = high(tbx, tf, a, hi1, hinf1, hi2, hinf2)
+			hi2, hinf2 = high(ebx, ef, b, hi2, hinf2, hi1, hinf1)
+		}
+		iv := ival{lo: lo1, hi: hi1, loInf: li1 || li2, hiInf: hinf1 || hinf2}
+		if lo2 < iv.lo {
+			iv.lo = lo2
+		}
+		if hi2 > iv.hi {
+			iv.hi = hi2
+		}
+		return iv
+	}
+	add := func(a, b lin, k int64) { // a - b + k >= 0
+		if d, ok := safeSubLin(a, b); ok {
+			if d, ok = d.safeAdd(linConst(k)); ok && !p.bx.proves(cons{d, ">="}) && len(p.facts) < 128 {
+				addFact(p.bx, &p.facts, cons{d, ">="})
+			}
+		}
+	}
+	for v := range atom.c {
+		p.bx[v] = meet(p.bx.get(v), span(lt, le))
+	}
+	if hasOrig {
+		dt, ok1 := safeSubLin(lt, origVal)
+		de, ok2 := safeSubLin(le, origVal)
+		if ok1 && ok2 && len(p.facts) < 128 && small {
+			iv := span(dt, de)
+			if n, ok := safeMul64(iv.lo, -1); ok && !iv.loInf {
+				add(atom, origVal, n)
+			}
+			if !iv.hiInf {
+				add(origVal, atom, iv.hi)
+			}
+		}
+	}
+	// Capped to keep very large functions linear in size.
+	if !checkRel || nmod > 12 || len(unmod) > 24 || len(tf) > 128 || len(ef) > 128 {
+		return
+	}
+	for _, uk := range unmod {
+		if len(p.facts) >= 128 {
+			return
+		}
+		u := orig.env[uk]
+		if u.isConst() || (hasOrig && linEqual(u, origVal)) {
+			continue
+		}
+		for _, sign := range []int64{1, -1} {
+			a, ok1 := safeSubLin(u, lt)
+			b, ok2 := safeSubLin(u, le)
+			if !ok1 || !ok2 {
+				break
+			}
+			a, ok1 = a.safeScale(sign)
+			b, ok2 = b.safeScale(sign)
+			if !ok1 || !ok2 || !both(a, b) {
+				continue
+			}
+			k := int64(0)
+			a1, ok1 := a.safeAdd(linConst(-1))
+			b1, ok2 := b.safeAdd(linConst(-1))
+			if ok1 && ok2 && both(a1, b1) {
+				k = -1
+			}
+			if sign == 1 {
+				add(u, atom, k)
+			} else {
+				add(atom, u, k)
+			}
+		}
+	}
+}
+
+const (
+	invSpec      = "spec"     // checked only by Tier-2
+	invOutside   = "outside"  // not expressible in the linear core
+	invUnproven  = "unproven" // expressible, not proved
+	invMayTrap   = "may trap" // proved, but its own arithmetic can overflow
+	invProven    = "proven"
+	pendingShown = "tier2-spec (requires --viper or --gnoprove)"
+)
+
+// judgeInv checks one invariant at the current point; depth selects the loop's own scope.
+func (p *prover) judgeInv(inv Contract, depth int) (status, formula, failing string) {
+	if p.isTier2Invariant(inv.Expr) {
+		return invSpec, pendingShown, ""
+	}
+	env := p.viewEnv(inv.Expr, depth)
+	cs, ok := constraints(inv.Expr, env)
+	if !ok || !p.exactInMath(inv.Expr, p.lookAt(depth)) {
+		return invOutside, pendingShown, ""
+	}
+	for i, c := range cs {
+		if !provesRel(p.bx, p.facts, c) {
+			return invUnproven, joinCons(cs[:i+1]), joinCons(cs[i : i+1])
+		}
+	}
+	if !p.clauseArithSafe(inv.Expr, env, p.lookAt(depth), p.bx, p.facts) {
+		return invMayTrap, joinCons(cs) + mayTrapNote, ""
+	}
+	return invProven, joinCons(cs), ""
+}
+
+func (p *prover) lookAt(depth int) typeLookup {
+	return func(name string) (TypeRef, bool) {
+		for i := depth - 1; i >= 0; i-- {
+			if v, ok := p.scopes[i][name]; ok {
+				return v.ty, true
+			}
+		}
+		return TypeRef{}, false
+	}
+}
+
+// invFailure rejects an unproved invariant, unless Tier-1 knows it is missing information here.
+func (p *prover) invFailure(inv Contract, status, failing, where string) {
+	if status == invProven || status == invSpec || status == invMayTrap || p.fnHasTier2Pre() || p.incomplete {
+		return
+	}
+	msg := fmt.Sprintf("loop invariant is outside the linear prover core %s", where)
+	if status == invUnproven {
+		switch where {
+		case "at loop entry":
+			msg = fmt.Sprintf("loop invariant cannot be proved at loop entry (%s)", failing)
+		case "after loop body":
+			msg = fmt.Sprintf("loop invariant is not preserved by loop body (%s)", failing)
+		default:
+			msg = fmt.Sprintf("loop invariant is not preserved %s (%s)", where, failing)
+		}
+	}
+	p.fail(&Diagnostic{ErrorCode: "E308_INVARIANT_UNPROVEN", File: p.file, Span: inv.Span, Message: msg})
+}
+
+// checkJump checks the loop's invariants where a break or continue leaves the body.
+func (p *prover) checkJump(j *jumpCtx, held []bool, what string) {
+	for i, inv := range j.stmt.Invariants {
+		status, _, failing := p.judgeInv(inv, j.depth)
+		p.invFailure(inv, status, failing, "before "+what)
+		held[i] = held[i] && (status == invProven || status == invMayTrap)
+		if status != invProven {
+			p.elisions.recordInvariant(j.stmt, i, false)
+		}
+	}
+}
+
+func (p *prover) invObligation(kind string, inv Contract, status, formula string) {
+	ob := Obligation{Fn: p.fn.Name, Kind: kind, Line: inv.Span.Line, Col: inv.Span.Col, Formula: formula}
+	switch status {
+	case invProven:
+		ob.Status = "proven"
+	case invMayTrap:
+		ob.Status = "proven" // never false; its run-time check stays, so both modes trap alike
+	default:
+		ob.Status, ob.Solver = "tier2_pending", "tier2-pending"
+	}
+	p.obs = append(p.obs, ob)
+}
+
+// assumeInvs uses the invariants that the program itself checks at this point.
+func (p *prover) assumeInvs(s *WhileStmt, holds func(int) bool) {
+	for i, inv := range s.Invariants {
+		if p.isTier2Invariant(inv.Expr) || !p.exactInMath(inv.Expr, p.look) {
+			p.incomplete = true
+			continue
+		}
+		if !holds(i) {
+			p.incomplete = true
+			continue
+		}
+		cs, ok := constraints(inv.Expr, p.viewEnv(inv.Expr, len(p.scopes)))
+		if !ok {
+			p.incomplete = true
+			continue
+		}
+		for _, c := range cs {
+			if !p.bx.proves(c) {
+				addFact(p.bx, &p.facts, c)
+			}
+		}
+	}
+}
+
+func (p *prover) assumeCounters(low map[string]int64) {
+	keys := make([]string, 0, len(low))
+	for k := range low {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if d, ok := safeSubLin(p.load(k, p.placeType(k)), linConst(low[k])); ok {
+			addFact(p.bx, &p.facts, cons{d, ">="})
+		}
+	}
+}
+
+func (p *prover) walkLoop(s *WhileStmt) bool {
+	n := len(s.Invariants)
+	j := &jumpCtx{stmt: s, depth: len(p.scopes), atBreak: make([]bool, n), atNext: make([]bool, n)}
+	// 1. The invariants hold on entry.
+	for i, inv := range s.Invariants {
+		j.atBreak[i], j.atNext[i] = true, true
+		status, formula, failing := p.judgeInv(inv, j.depth)
+		p.invFailure(inv, status, failing, "at loop entry")
+		if p.diag != nil {
+			return true
+		}
+		if status != invProven {
+			p.elisions.recordInvariant(s, i, false)
+		}
+		p.invObligation("invariant_base", inv, status, formula)
+	}
+	// 2. Any iteration: forget what the loop changes, then rely on the checked invariants.
+	eff := p.effectsOf(func(es *effScan) {
+		es.expr(s.Cond)
+		es.stmts(s.Body)
+	})
+	low := p.inferCountingLoopFacts(s)
+	before := p.incomplete
+	p.forget(eff)
+	p.assumeCounters(low)
+	p.assumeInvs(s, func(int) bool { return true })
+	head := p.save()
+	c := condOf(p.evalTop(s.Cond))
+	afterCond := p.save()
+	p.assume(c, true)
+	p.flush()
+	p.jumps = append(p.jumps, j)
+	ended := p.dead() || p.walkScoped(s.Body)
+	p.jumps = p.jumps[:len(p.jumps)-1]
+	if p.diag != nil {
+		return true
+	}
+	for i, inv := range s.Invariants {
+		status, formula := invProven, "verified on all jump paths"
+		if p.isTier2Invariant(inv.Expr) {
+			status, formula = invSpec, pendingShown
+		} else if !ended {
+			var failing string
+			status, formula, failing = p.judgeInv(inv, j.depth)
+			p.invFailure(inv, status, failing, "after loop body")
+			if p.diag != nil {
+				return true
+			}
+		}
+		if status == invProven && !(j.atBreak[i] && j.atNext[i]) {
+			status, formula = invUnproven, "not proved on every break/continue path"
+		}
+		p.elisions.recordInvariant(s, i, status == invProven)
+		p.invObligation("invariant_step", inv, status, formula)
+	}
+	// 3. The loop is left when the condition fails, or through a break.
+	exits := j.exits
+	if lit, ok := s.Cond.(*BoolLitExpr); !ok || !lit.Val {
+		p.restore(afterCond)
+		p.assume(c, false)
+		p.flush()
+		if !p.dead() {
+			exits = append([]pstate{p.save()}, exits...)
+		}
+	}
+	if !p.join(head, exits) {
+		return true
+	}
+	if len(j.exits) > 0 {
+		p.assumeCounters(low)
+		p.assumeInvs(s, func(i int) bool { return j.atBreak[i] })
+	}
+	if n > 0 {
+		p.incomplete = p.incomplete || len(j.exits) > 0
+	} else {
+		p.incomplete = before || eff.all
+	}
+	return false
+}
