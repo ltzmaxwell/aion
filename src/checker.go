@@ -30,6 +30,7 @@ var strictCapsFlag bool
 
 type Checker struct {
 	path                string // the file or package given on the command line
+	program             bool   // package main, or no package
 	file                string
 	structs             map[string]*StructDecl
 	generic             map[string]bool // generic types, usable only with type arguments
@@ -513,6 +514,14 @@ func (c *Checker) checkDeclTypes(f *File) *Diagnostic {
 		c.inFile(fn.File)
 		if err := c.checkParamTypes(fn.Params, fn.RetType, fn.RetTypes, fn.Span); err != nil {
 			return err
+		}
+		if fn.Name != "main" || !c.program {
+			continue
+		}
+		if len(fn.Params) > 0 && !hasOSMain(f) || len(fn.RetTypes) > 1 || !isVoid(fn.RetType) && fn.RetType.Name != "i64" {
+			if err := c.typeErr(fn.Span, "main takes nothing or one OS value, and returns nothing or an i64"); err != nil {
+				return err
+			}
 		}
 	}
 	c.file = f.Path
@@ -1050,6 +1059,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	c := &Checker{
 		file:          f.Path,
 		path:          f.Path,
+		program:       f.Package == "" || f.Package == "main",
 		structs:       make(map[string]*StructDecl),
 		generic:       make(map[string]bool),
 		enums:         make(map[string]*EnumDecl),
@@ -4565,6 +4575,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		args := ex.Args
 		calleeFn := c.funcs[ex.Callee]
+		if _, builtin := builtinSigs[ex.Callee]; builtin || isNumType(ex.Callee) {
+			// C calls the built-in; only an imported function gets a longer name.
+			if vi := c.vars[ex.Callee]; vi != nil && vi.ty.Name == "Func" || calleeFn != nil && c.program {
+				if err := c.typeErr(ex.Span, "%s is also a built-in function, so this call is unclear; give your own a different name", ex.Callee); err != nil {
+					return TypeRef{}, err
+				}
+			}
+		}
 		var params []Param
 		if ifaceCall != nil {
 			params = ifaceCall.Params

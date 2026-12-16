@@ -1611,6 +1611,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			if len(sub) != 1 {
 				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a deferred assignment cannot call a function in its target; assign the index to a variable first")
 			}
+			if _, nested := sub[0].(*DeferStmt); nested {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "defer defer: one `defer` is enough")
+			}
 			return &DeferStmt{Stmt: sub[0], Span: t.Span}, nil
 
 		case "region":

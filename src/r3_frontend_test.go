@@ -269,6 +269,28 @@ func TestR3Declarations(t *testing.T) {
 	})
 }
 
+func TestR3NamesTheBuildCannotUse(t *testing.T) {
+	r3Run(t, []r3Case{
+		{"main_parameter", "func main(x i64) i64 { return x }", "E200"},
+		{"main_two_parameters", "func main(o OS, x i64) i64 { return x }", "E200"},
+		{"main_str", "func main() str { return \"x\" }", "E200"},
+		{"main_two_results", "func main() (i64, i64) { return 1, 2 }", "E200"},
+		{"main_bool", "func main() bool { return true }", "E200"},
+		{"call_own_len", "func len(x i64) i64 { return x }\nfunc f() i64 { return len(1) }", "E200"},
+		{"call_own_cast", "func u8(x i64) i64 { return x }\nfunc f() i64 { return u8(1) }", "E200"},
+		{"call_own_same_types", "func str_find(a str, b str) i64 { return 99 }\nfunc f() i64 { return str_find(\"a\", \"b\") }", "E200"},
+		{"call_closure_len", "func f(len func(i64) i64) i64 { return len(4) }", "E200"},
+		{"method_and_function", "type A struct { x i64 }\nfunc (a A) m() i64 { return 1 }\nfunc A__m(a A) i64 { return 2 }", "E200"},
+		{"defer_defer", "func f() i64 {\ndefer defer print_str(\"q\")\nreturn 0 }", "E001"},
+
+		{"main_os", "func main(o OS) i64 { return 0 }", ""},
+		{"main_void", "func main() { print_i64(3) }", ""},
+		{"method_named_len", "type A struct { x i64 }\nfunc (a A) len() i64 { return 1 }\nfunc f(a A) i64 { return a.len() }", ""},
+		{"package_may_reuse_a_name", "package clock\nfunc sleep_ms(x i64) i64 { return x }\nfunc f() i64 { return sleep_ms(1) }", ""},
+		{"variable_named_len", "func f(xs []i64) i64 {\nvar len i64 = 1\nreturn len }", ""},
+	})
+}
+
 func TestR3Types(t *testing.T) {
 	a := "type A struct { v i64 }\nfunc (a A) m(x i64) i64 { return x }\nenum E { P(str), Q }\ntype I interface { m(x i64) i64 }\n"
 	r3Run(t, []r3Case{
