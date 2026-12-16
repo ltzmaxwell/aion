@@ -4622,9 +4622,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		args := ex.Args
 		calleeFn := c.funcs[ex.Callee]
-		if _, builtin := builtinSigs[ex.Callee]; builtin || isNumType(ex.Callee) {
-			// C calls the built-in; only an imported function gets a longer name.
-			if vi := c.vars[ex.Callee]; vi != nil && vi.ty.Name == "Func" || calleeFn != nil && c.program {
+		if isBuiltinName(ex.Callee) {
+			// Later passes know built-ins by name. Locals were renamed, imported functions are qualified;
+			// a package may reuse an outside-world name such as sleep_ms: no proof gives it a value.
+			if vi := c.vars[ex.Callee]; vi != nil && vi.ty.Name == "Func" || calleeFn != nil && (c.program || !isCBuiltin(ex.Callee) || !isAmbientImpureBuiltin(ex.Callee)) {
 				if err := c.typeErr(ex.Span, "%s is also a built-in function, so this call is unclear; give your own a different name", ex.Callee); err != nil {
 					return TypeRef{}, err
 				}

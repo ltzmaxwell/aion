@@ -123,6 +123,7 @@ A `.ao` file contains:
 - There are **no mutable package-level global variables**.
 - An executable program MUST define `func main() i64` or `func main(os OS) i64`. Missing `main` is rejected with `E200_TYPE_ERROR`.
 - Every path through a function with a result MUST end in a `return`, `assert(false)` or a `for true` without `break`.
+- A call whose name is both a package function and a built-in is refused (`E200_TYPE_ERROR`); a local function value of that name hides the built-in.
 - Calling a user function or closure that has the name of a built-in is rejected (`E200_TYPE_ERROR`).
 
 ### §4.2 Constants, Bindings & Scoping
