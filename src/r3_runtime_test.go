@@ -179,3 +179,11 @@ func main() i64 { var signed i64 = 1 volatile := 5
     print_i64(f(2)) print_i64(inc(mut signed, 1, 2)) return 0 }`, want: "75"},
 	})
 }
+
+func TestR3S15DiscardedMultiReturn(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "released", src: `
+func two() (str, []str) { var r []str = make([]str, 0) push(mut r, "c" + "d") return "a" + "b", r }
+func main() i64 { two() _ = two() f := func() i64 { two() return 1 } print_i64(f()) return 0 }`, want: "1"},
+	})
+}
