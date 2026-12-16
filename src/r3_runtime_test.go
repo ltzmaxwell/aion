@@ -341,3 +341,65 @@ func two() (str, []str) { var r []str = make([]str, 0) push(mut r, "c" + "d") re
 func main() i64 { two() _ = two() f := func() i64 { two() return 1 } print_i64(f()) return 0 }`, want: "1"},
 	})
 }
+
+func TestR3M7InterfaceCalls(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "receiver_locked_against_closure", src: `
+type P struct { name str n i64 }
+type Namer interface { show(f scoped func() i64) i64 }
+func (p P) show(f scoped func() i64) i64 { k := f() print_str(p.name) return k }
+func call(a Namer, f scoped func() i64) i64 { return a.show(f) }
+func main() i64 { var r Ref[P] = new(P{name: "hello-" + i64_to_str(42), n: 1})
+    _ = call(r, func() i64 { r.name = "other-" + i64_to_str(7) return 3 }) return 0 }`, trap: "exclusivity violation"},
+		{name: "read_only_reentry_ok", src: `
+type P struct { name str }
+type Namer interface { show(f scoped func() i64) i64 size() i64 }
+func (p P) show(f scoped func() i64) i64 { k := f() print_str(p.name) return k }
+func (p P) size() i64 { return len(p.name) }
+func main() i64 { var a Namer = P{name: "ab" + i64_to_str(1)} var b Namer = a
+    print_i64(a.show(func() i64 { return b.size() })) return 0 }`, want: "ab13"},
+		{name: "receiver_replaced_by_argument", src: `
+type P struct { name str }
+type Namer interface { show(n i64) i64 }
+func (p P) show(n i64) i64 { print_str(p.name) return n }
+func repl(mut a Namer) i64 { a = P{name: "new" + i64_to_str(1)} return 2 }
+func main() i64 { var a Namer = P{name: "old" + i64_to_str(1)} print_i64(a.show(repl(mut a))) print_i64(a.show(3)) return 0 }`, want: "old12new13"},
+		{name: "mut_slice_scalar_struct_params", src: `
+type Q struct { n i64 s str }
+type Ad interface { add(mut xs []i64, mut n i64, mut q Q) i64 }
+type A struct { k i64 }
+func (a A) add(mut xs []i64, mut n i64, mut q Q) i64 { push(mut xs, a.k) xs = append(xs, 6) n = n + 1 q.n = q.n + a.k q.s = q.s + "!" return len(xs) }
+func main() i64 { var a Ad = A{k: 5} var xs []i64 = make([]i64, 0) var n i64 = 0 var q Q = Q{n: 1, s: "s" + i64_to_str(1)}
+    print_i64(a.add(mut xs, mut n, mut q)) print_i64(a.add(mut xs, mut xs[1], mut q)) print_i64(len(xs)) print_i64(n) print_i64(q.n) print_str(q.s) print_i64(xs[1]) return 0 }`, want: "2441" + "11s1!!7"},
+		{name: "mut_slice_reassigned", src: `
+type Z interface { zap(mut xs []i64) i64 }
+type A struct { k i64 }
+func (a A) zap(mut xs []i64) i64 { xs = make([]i64, 1) return 1 }
+func main() i64 { var z Z = A{k: 1} var xs []i64 = make([]i64, 4000) _ = z.zap(mut xs) print_i64(len(xs)) return 0 }`, want: "1"},
+		{name: "methods_named_inc_dec", src: `
+type C interface { inc() i64 dec() i64 get() i64 }
+type A struct { v i64 }
+func (a mut A) inc() i64 { a.v = a.v + 1 return 0 }
+func (a mut A) dec() i64 { a.v = a.v - 10 return 0 }
+func (a A) get() i64 { return a.v }
+func main() i64 { var c C = A{v: 1} _ = c.inc() _ = c.inc() print_i64(c.get()) _ = c.dec() print_i64(c.get()) return 0 }`, want: "3-7"},
+		{name: "nested_fn_types", src: `
+func inc(x i64) i64 { return x + 1 }
+func tw(f func(i64) i64) i64 { return f(f(1)) }
+func ap(g func(func(i64) i64) i64, f func(i64) i64) i64 { return g(f) }
+func main() i64 { print_i64(ap(tw, inc)) return 0 }`, want: "3"},
+		{name: "fn_types_in_containers", src: `
+func mk(n i64) func() i64 { return func() i64 { return n } }
+func sum(fs []func() i64, x i64) i64 { var t i64 = 0 var i i64 = 0 for i < len(fs) { h := fs[i] t = t + h() + x i = i + 1 } return t }
+func main() i64 {
+    ch := make(Chan[func() i64], 2) _ = chan_send(ch, mk(1)) g := chan_recv(ch) print_i64(g())
+    var m Map[str, func() i64] = make(Map[str, func() i64]) map_set(mut m, "a" + i64_to_str(1), mk(2)) f := map_get(m, "a1") print_i64(f())
+    mu := make(Mutex[func() i64], mk(3)) h := mutex_get(mu) print_i64(h())
+    var fs []func() i64 = make([]func() i64, 0) push(mut fs, g) push(mut fs, f)
+    k := func(q []func() i64, x i64) i64 { return sum(q, x) + x } print_i64(k(fs, 10)) return 0 }`, want: "12333"},
+		{name: "mut_struct_param_as_value", src: `
+type P struct { s str n i64 }
+func bump(mut p P) P { p.n = p.n + 1 q := p p.n = p.n + 5 print_i64(q.n) return p }
+func main() i64 { var a P = P{s: "a" + i64_to_str(1), n: 1} b := bump(mut a) print_i64(b.n) print_str(b.s) return 0 }`, want: "27a1"},
+	})
+}

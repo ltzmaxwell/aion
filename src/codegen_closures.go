@@ -8,26 +8,94 @@ import (
 )
 
 func sanitizeCIdent(s string) string {
-	r := strings.NewReplacer(":", "_", "-", "_", ">", "_", ",", "__", ".", "__")
+	r := strings.NewReplacer(":", "_", "-", "_", ">", "_", ",", "__", ".", "__", "(", "L_", ")", "_R")
 	return r.Replace(s)
 }
 
+// fnSigKey spells a function type as "fn:P,P->R". A parameter that is itself built from a
+// function type is put in brackets, so its own "," and "->" are not read as the outer ones.
 func fnSigKey(paramTys []string, retTy string) string {
-	return "fn:" + strings.Join(paramTys, ",") + "->" + retTy
+	ps := make([]string, len(paramTys))
+	for i, p := range paramTys {
+		if strings.Contains(p, "->") {
+			p = "(" + p + ")"
+		}
+		ps[i] = p
+	}
+	return "fn:" + strings.Join(ps, ",") + "->" + retTy
 }
 
 func parseFnSig(ty string) ([]string, string) {
 	body := strings.TrimPrefix(ty, "fn:")
-	idx := strings.Index(body, "->")
-	if idx < 0 {
-		return nil, "i64"
+	var ps []string
+	depth, start := 0, 0
+	add := func(end int) {
+		p := body[start:end]
+		if strings.HasPrefix(p, "(") {
+			p = p[1 : len(p)-1]
+		}
+		ps = append(ps, p)
 	}
-	pstr := body[:idx]
-	rty := body[idx+2:]
-	if pstr == "" {
-		return nil, rty
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				add(i)
+				start = i + 1
+			}
+		case '-':
+			if depth == 0 {
+				if i > 0 {
+					add(i)
+				}
+				return ps, body[i+2:]
+			}
+		}
 	}
-	return strings.Split(pstr, ","), rty
+	return nil, "i64"
+}
+
+// containerKey is the part of a container's type name after "slice:", "map:", "chan:" or
+// "mutex:". DType loses function types and nested maps, so those are rebuilt from Inner.
+func (g *cgen) containerKey(t TypeRef) string {
+	if !lossyDType(t) {
+		return t.DType
+	}
+	key := g.elemKey(*t.Inner[len(t.Inner)-1])
+	if t.Name == "Map" {
+		return t.Inner[0].Name + ":" + key
+	}
+	return key
+}
+
+func (g *cgen) elemKey(t TypeRef) string {
+	switch t.Name {
+	case "Func":
+		return g.fnValTyOf(t)
+	case "Slice", "Map", "Chan", "Mutex":
+		return t.Name + ":" + g.containerKey(t)
+	}
+	return containerElemKey(t)
+}
+
+func lossyDType(t TypeRef) bool {
+	switch t.Name {
+	case "Slice", "Map", "Chan", "Mutex":
+	default:
+		return false
+	}
+	if len(t.Inner) == 0 || t.Inner[len(t.Inner)-1] == nil {
+		return false
+	}
+	in := *t.Inner[len(t.Inner)-1]
+	if in.Name == "Func" || lossyDType(in) {
+		return true
+	}
+	return t.Name == "Map" && (in.Name == "Map" || in.Name == "Chan" || in.Name == "Mutex")
 }
 
 func fnCType(ty string) string {
@@ -184,13 +252,13 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			addSliceValTy(g.valTy(t))
 		}
 		if t.Name == "Map" && t.DType != "" && t.DType != "str:i64" && t.DType != "str:str" {
-			mapSet["map:"+t.DType] = true
+			mapSet[g.valTy(t)] = true
 		}
 		if t.Name == "Chan" && t.DType != "" {
-			chanSet["chan:"+t.DType] = true
+			chanSet[g.valTy(t)] = true
 		}
 		if t.Name == "Mutex" && t.DType != "" {
-			mutexSet["mutex:"+t.DType] = true
+			mutexSet[g.valTy(t)] = true
 		}
 		if t.Name == "Func" {
 			sigSet[g.fnValTyOf(t)] = true
@@ -267,24 +335,20 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanExpr(fld.Value, locals)
 			}
 		case *CallExpr:
-			if strings.HasPrefix(ex.Callee, "make_slice_") {
+			if ex.MakeType != nil {
+				addType(*ex.MakeType)
+			} else if strings.HasPrefix(ex.Callee, "make_slice_") {
 				dt := strings.TrimPrefix(ex.Callee, "make_slice_")
 				addSliceValTy(g.sliceValTyFromDType(dt))
-			}
-			if strings.HasPrefix(ex.Callee, "make_map:") {
+			} else if strings.HasPrefix(ex.Callee, "make_map:") {
 				dt := strings.TrimPrefix(ex.Callee, "make_map:")
 				if dt != "str:i64" && dt != "str:str" {
 					mapSet["map:"+dt] = true
 				}
-			}
-			if strings.HasPrefix(ex.Callee, "make_chan:") {
+			} else if strings.HasPrefix(ex.Callee, "make_chan:") {
 				chanSet["chan:"+strings.TrimPrefix(ex.Callee, "make_chan:")] = true
-			}
-			if strings.HasPrefix(ex.Callee, "make_mutex:") {
+			} else if strings.HasPrefix(ex.Callee, "make_mutex:") {
 				mutexSet["mutex:"+strings.TrimPrefix(ex.Callee, "make_mutex:")] = true
-			}
-			if ex.MakeType != nil {
-				addType(*ex.MakeType)
 			}
 			for _, a := range ex.Args {
 				scanExpr(a.Expr, locals)
@@ -428,7 +492,14 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 		return slices[i] < slices[j]
 	})
-	sort.Strings(sigs)
+	// A signature that mentions another one is defined after it.
+	sort.Slice(sigs, func(i, j int) bool {
+		di, dj := strings.Count(sigs[i], "->"), strings.Count(sigs[j], "->")
+		if di != dj {
+			return di < dj
+		}
+		return sigs[i] < sigs[j]
+	})
 	sort.Strings(wraps)
 	return maps, chans, mutexes, slices, sigs, lits, wraps
 }
