@@ -2431,13 +2431,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		}
 		switch s := st.(type) {
 		case *VarDeclStmt:
-			c, t := g.expr(s.Init)
 			if s.Name == "_" {
-				g.flushPre(indent)
-				fmt.Fprintf(buf, "%s(void)(%s);\n", indent, c)
-				g.flushTemps(indent)
+				g.discard(s.Init, indent)
 				break
 			}
+			c, t := g.expr(s.Init)
 			ty := t
 			if s.Type != nil {
 				ty = g.valTy(*s.Type)
@@ -2462,73 +2460,22 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value declaration requires a function call")
 				break
 			}
-			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") && len(s.Names) == 2 {
-				chC, chT := g.expr(ce.Args[0].Expr)
-				if !strings.HasPrefix(chT, "chan:") {
-					g.fail(s.Span, "%s requires Chan[T], got %q", ce.Callee, chT)
-					break
-				}
-				cname := chanCType(chT)
-				elemTy := g.elemValTyFromKey(strings.TrimPrefix(chT, "chan:"))
-				callC := fmt.Sprintf("%s_%s(%s)", cname, strings.TrimPrefix(ce.Callee, "chan_"), chC)
-				if ce.Callee == "chan_recv_timeout" {
-					tc, tt := g.expr(ce.Args[1].Expr)
-					callC = fmt.Sprintf("%s_recv_timeout(%s, %s)", cname, chC, g.val(tc, tt, "i64"))
-				}
-				g.flushPre(indent)
-				g.tempSeq++
-				mr := fmt.Sprintf("_mr_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%s%s_RecvRes %s = %s;\n", indent, cname, mr, callC)
-				sc := g.scopes[len(g.scopes)-1]
-				retTys := []string{elemTy, "bool"}
-				for i, nm := range s.Names {
-					ti := retTys[i]
-					fld := fmt.Sprintf("%s.r%d", mr, i)
-					if nm == "_" {
-						if g.isManagedRC(ti) {
-							fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
-						}
-						continue
-					}
-					v := g.declare(nm, ti)
-					fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ti), v.c, fld)
-					if g.isManagedRC(ti) {
-						sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: ti})
-					}
-				}
-				g.flushTemps(indent)
-				break
-			}
-			fn, callArgs, ok := g.resolveCall(ce)
-			if !ok || len(fn.RetTypes) != len(s.Names) {
+			mr, tys, ok := g.multiCall(ce, len(s.Names), indent)
+			if !ok {
 				g.fail(s.Span, "multi-value declaration callee mismatch: %q", ce.Callee)
 				break
 			}
-			retCType := "AionRet_" + mangleIdent(fn.Name)
-			var callC string
-			if g.needsProtectedCall(fn, callArgs) {
-				callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), callArgs, retCType, false)
-			} else {
-				callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, callArgs))
-			}
-			g.flushPre(indent)
-			g.tempSeq++
-			mr := fmt.Sprintf("_mr_%d", g.tempSeq)
-			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, retCType, mr, callC)
 			sc := g.scopes[len(g.scopes)-1]
 			for i, nm := range s.Names {
-				ti := g.valTy(fn.RetTypes[i])
 				fld := fmt.Sprintf("%s.r%d", mr, i)
 				if nm == "_" {
-					if g.isManagedRC(ti) {
-						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
-					}
+					g.dropResult(fld, tys[i], indent)
 					continue
 				}
-				v := g.declare(nm, ti)
-				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ti), v.c, fld)
-				if g.isManagedRC(ti) {
-					sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: ti})
+				v := g.declare(nm, tys[i])
+				fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(tys[i]), v.c, fld)
+				if g.isManagedRC(tys[i]) {
+					sc.ownedRC = append(sc.ownedRC, rcTemp{name: v.c, ty: tys[i]})
 				}
 			}
 			g.flushTemps(indent)
@@ -2538,71 +2485,25 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				g.fail(s.Span, "multi-value assignment requires a function call")
 				break
 			}
-			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") && len(s.Names) == 2 {
-				chC, chT := g.expr(ce.Args[0].Expr)
-				if !strings.HasPrefix(chT, "chan:") {
-					g.fail(s.Span, "%s requires Chan[T], got %q", ce.Callee, chT)
-					break
-				}
-				cname := chanCType(chT)
-				elemTy := g.elemValTyFromKey(strings.TrimPrefix(chT, "chan:"))
-				callC := fmt.Sprintf("%s_%s(%s)", cname, strings.TrimPrefix(ce.Callee, "chan_"), chC)
-				if ce.Callee == "chan_recv_timeout" {
-					tc, tt := g.expr(ce.Args[1].Expr)
-					callC = fmt.Sprintf("%s_recv_timeout(%s, %s)", cname, chC, g.val(tc, tt, "i64"))
-				}
-				g.flushPre(indent)
-				g.tempSeq++
-				mr := fmt.Sprintf("_mr_%d", g.tempSeq)
-				fmt.Fprintf(buf, "%s%s_RecvRes %s = %s;\n", indent, cname, mr, callC)
-				retTys := []string{elemTy, "bool"}
-				for i, nm := range s.Names {
-					ti := retTys[i]
-					fld := fmt.Sprintf("%s.r%d", mr, i)
-					if nm == "_" {
-						if g.isManagedRC(ti) {
-							fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
-						}
-						continue
-					}
-					lhs := g.varRef(nm)
-					if g.isManagedRC(ti) {
-						fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(lhs, ti), lhs)
-					} else {
-						fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, fld)
-					}
-				}
-				g.flushTemps(indent)
-				break
-			}
-			fn, callArgs, ok := g.resolveCall(ce)
-			if !ok || len(fn.RetTypes) != len(s.Names) {
+			mr, tys, ok := g.multiCall(ce, len(s.Names), indent)
+			if !ok {
 				g.fail(s.Span, "multi-value assignment callee mismatch: %q", ce.Callee)
 				break
 			}
-			retCType := "AionRet_" + mangleIdent(fn.Name)
-			var callC string
-			if g.needsProtectedCall(fn, callArgs) {
-				callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), callArgs, retCType, false)
-			} else {
-				callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, callArgs))
-			}
-			g.flushPre(indent)
-			g.tempSeq++
-			mr := fmt.Sprintf("_mr_%d", g.tempSeq)
-			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, retCType, mr, callC)
 			for i, nm := range s.Names {
-				ti := g.valTy(fn.RetTypes[i])
 				fld := fmt.Sprintf("%s.r%d", mr, i)
 				if nm == "_" {
-					if g.isManagedRC(ti) {
-						fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(fld, ti))
-					}
+					g.dropResult(fld, tys[i], indent)
 					continue
 				}
-				lhs := g.varRef(nm)
-				if g.isManagedRC(ti) {
-					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(ti), fld, g.rcDec(lhs, ti), lhs)
+				dst := g.find(nm)
+				if dst == nil {
+					g.fail(s.Span, "unknown variable %q", nm)
+					continue
+				}
+				lhs := dst.value()
+				if g.isManagedRC(tys[i]) {
+					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(tys[i]), fld, g.rcDec(lhs, tys[i]), lhs)
 				} else {
 					fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, fld)
 				}
@@ -2610,12 +2511,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.flushTemps(indent)
 		case *AssignStmt:
 			if s.Name == "_" {
-				c, _ := g.expr(s.Value)
-				g.flushPre(indent)
-				if c != "" {
-					fmt.Fprintf(buf, "%s(void)(%s);\n", indent, c)
-				}
-				g.flushTemps(indent)
+				g.discard(s.Value, indent)
 				continue
 			}
 			dst := g.find(s.Name)
@@ -2962,10 +2858,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.scopes = g.scopes[:len(g.scopes)-1]
 			fmt.Fprintf(buf, "%s}\n", indent)
 		case *ExprStmt:
-			c, _ := g.expr(s.Expr)
-			g.flushPre(indent)
-			fmt.Fprintf(buf, "%s(void)(%s);\n", indent, c)
-			g.flushTemps(indent)
+			g.discard(s.Expr, indent)
 		}
 	}
 	if scoped {
@@ -2973,6 +2866,72 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		g.emitScopeCleanup(buf, indent, sc)
 		g.scopes = g.scopes[:len(g.scopes)-1]
 	}
+}
+
+// multiCall evaluates ce, a call with n results, into a new C struct variable with fields r0..rn-1.
+// The caller owns every result and flushes the statement temporaries.
+func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, bool) {
+	var retC, callC string
+	var tys []string
+	if fn, args, ok := g.resolveCall(ce); ok {
+		if len(fn.RetTypes) != n || n < 2 {
+			return "", nil, false
+		}
+		retC = "AionRet_" + mangleIdent(fn.Name)
+		if g.needsProtectedCall(fn, args) {
+			callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), args, retC, false)
+		} else {
+			callC = fmt.Sprintf("%s(%s)", cFuncName(fn.Name), g.args(fn, args))
+		}
+		for _, rt := range fn.RetTypes {
+			tys = append(tys, g.valTy(rt))
+		}
+	} else if strings.HasPrefix(ce.Callee, "chan_") && strings.Contains(ce.Callee, "recv") && len(ce.Args) > 0 && n == 2 {
+		chC, chT := g.expr(ce.Args[0].Expr)
+		if !strings.HasPrefix(chT, "chan:") {
+			return "", nil, false
+		}
+		retC = chanCType(chT) + "_RecvRes"
+		callC = fmt.Sprintf("%s_%s(%s)", chanCType(chT), strings.TrimPrefix(ce.Callee, "chan_"), chC)
+		if ce.Callee == "chan_recv_timeout" {
+			tc, tt := g.expr(ce.Args[1].Expr)
+			callC = fmt.Sprintf("%s_recv_timeout(%s, %s)", chanCType(chT), chC, g.val(tc, tt, "i64"))
+		}
+		tys = []string{g.elemValTyFromKey(strings.TrimPrefix(chT, "chan:")), "bool"}
+	} else {
+		return "", nil, false
+	}
+	g.flushPre(indent)
+	g.tempSeq++
+	mr := fmt.Sprintf("_mr_%d", g.tempSeq)
+	fmt.Fprintf(g.buf, "%s%s %s = %s;\n", indent, retC, mr, callC)
+	return mr, tys, true
+}
+
+func (g *cgen) dropResult(c, ty, indent string) {
+	if g.isManagedRC(ty) {
+		fmt.Fprintf(g.buf, "%s%s;\n", indent, g.rcDec(c, ty))
+	}
+}
+
+// discard evaluates e for its effects and releases every result.
+func (g *cgen) discard(e Expr, indent string) {
+	if ce, ok := e.(*CallExpr); ok {
+		if fn, _, ok := g.resolveCall(ce); ok && len(fn.RetTypes) > 1 {
+			if mr, tys, ok := g.multiCall(ce, len(fn.RetTypes), indent); ok {
+				for i, ty := range tys {
+					g.dropResult(fmt.Sprintf("%s.r%d", mr, i), ty, indent)
+				}
+				fmt.Fprintf(g.buf, "%s(void)%s;\n", indent, mr)
+				g.flushTemps(indent)
+				return
+			}
+		}
+	}
+	c, _ := g.expr(e)
+	g.flushPre(indent)
+	fmt.Fprintf(g.buf, "%s(void)(%s);\n", indent, c)
+	g.flushTemps(indent)
 }
 
 func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
