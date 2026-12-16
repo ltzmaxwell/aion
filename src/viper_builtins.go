@@ -17,6 +17,8 @@ type viperStubDecl struct {
 	returns  []viperTypedParam // for method: named returns; for function: single return type in returns[0].vtype
 	requires []string
 	ensures  []string
+
+	returnsAlways bool // a method that always returns: functions with `decreases` may call it
 }
 
 type viperTypedParam struct {
@@ -78,6 +80,9 @@ func (g *vipergen) emitViperStubs(buf *bytes.Buffer) {
 			}
 			for _, req := range st.requires {
 				fmt.Fprintf(buf, "  requires %s\n", req)
+			}
+			if st.returnsAlways && g.needDecreases {
+				buf.WriteString("  decreases\n")
 			}
 			for _, ens := range st.ensures {
 				fmt.Fprintf(buf, "  ensures %s\n", ens)
@@ -457,6 +462,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if len(ex.Args) == 1 {
 			av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
 			if aty.Name == "Slice" || aty.Name == "str" || aty.Name == "Map" {
+				g.readLength(buf, ind, av, aty)
 				return fmt.Sprintf("|%s|", av), TypeRef{Name: "i64"}, true
 			}
 			// Tensor or opaque: abstract non-negative length
