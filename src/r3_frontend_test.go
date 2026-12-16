@@ -222,3 +222,43 @@ func TestR3Consts(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) { r3Out(t, c.src, c.want) })
 	}
 }
+
+func TestR3Declarations(t *testing.T) {
+	r3Run(t, []r3Case{
+		{"dup_func", "func f() i64 { return 1 }\nfunc f() i64 { return 2 }", "E200"},
+		{"dup_generic_func", "func f[T](x T) T { return x }\nfunc f[T](x T) T { return x }", "E200"},
+		{"dup_method", "type A struct { x i64 }\nfunc (a A) m() i64 { return 1 }\nfunc (a A) m() i64 { return 2 }", "E200"},
+		{"dup_struct", "type A struct { x i64 }\ntype A struct { y i64 }", "E200"},
+		{"dup_struct_enum", "type A struct { x i64 }\nenum A { B }", "E200"},
+		{"dup_struct_interface", "type A struct { x i64 }\ntype A interface { m() i64 }", "E200"},
+		{"dup_field", "type A struct { x i64; x i64 }", "E200"},
+		{"dup_variant", "enum A { B, B(i64) }", "E200"},
+		{"dup_interface_method", "type A interface { m() i64\nm() i64 }", "E200"},
+		{"dup_param", "func f(a i64, a i64) i64 { return a }", "E200"},
+		{"dup_closure_param", r3Body("f := func(a i64, a i64) i64 { return a }\nprint_i64(f(1, 2))"), "E200"},
+		{"dup_type_param", "func f[T, T](x T) T { return x }", "E200"},
+		{"dup_arm", "enum A { B, C }\n" + r3Body("a := A.B\nmatch a {\nA.B => { print_i64(1) }\nA.B => { print_i64(2) }\nA.C => { print_i64(3) }\n}"), "E200"},
+		{"field_given_twice", "type A struct { x i64 }\n" + r3Body("a := A{x: 1, x: 2}\nprint_i64(a.x)"), "E200"},
+		{"named_then_positional", "type A struct { x i64; y i64 }\n" + r3Body("a := A{y: 5, 7}\nprint_i64(a.x)"), "E200"},
+		{"unknown_var_type", r3Body("var x Nope = 5\nprint_i64(x)"), "E200"},
+		{"unknown_param_type", "func f(x Nope) i64 { return 1 }", "E200"},
+		{"unknown_result_type", "func f() Nope { return 1 }", "E200"},
+		{"unknown_second_result", "func f() (i64, Nope) { return 1, 2 }", "E200"},
+		{"unknown_field_type", "type A struct { x Nope }", "E200"},
+		{"unknown_payload_type", "enum A { B(Nope) }", "E200"},
+		{"unknown_element_type", "func f(xs []Nope) i64 { return 1 }", "E200"},
+		{"unknown_nested_type", "func f(xs [][]Nope) i64 { return 1 }", "E200"},
+		{"unknown_map_value", "func f(m Map[str, Nope]) i64 { return 1 }", "E200"},
+		{"unknown_func_param", "func f(g func(Nope) i64) i64 { return 1 }", "E200"},
+		{"unknown_make_type", r3Body("xs := make([]Nope, 1)\nprint_i64(len(xs))"), "E200"},
+		{"unknown_closure_type", r3Body("g := func(x Nope) i64 { return 1 }\nprint_i64(g(1))"), "E200"},
+		{"unknown_interface_type", "type I interface { m(x Nope) i64 }", "E200"},
+		{"generic_without_arguments", "type Box[T] struct { v T }\nfunc f(b Box) i64 { return 1 }", "E200"},
+		{"map_key_bool", r3Body("m := make(Map[bool, i64])\nprint_i64(len(m))"), "E200"},
+		{"map_key_u64", r3Body("m := make(Map[u64, i64])\nprint_i64(len(m))"), "E200"},
+		{"map_key_struct", "type K struct { a i64 }\nfunc f(m Map[K, i64]) i64 { return 1 }", "E200"},
+		{"all_known", "type Box[T] struct { v T }\nenum E { A([]str), B }\ntype I interface { m(x f32) Map[i64, Ref[N]] }\ntype N struct { c Chan[[]u8]; f func([]i64) str }\n" +
+			"func f[T](b Box[T], g scoped func(T) bool) (Mutex[i64], T) { return make(Mutex[i64], 0), b.v }", ""},
+		{"same_method_two_types", "type A struct { x i64 }\ntype B struct { x i64 }\nfunc (a A) m() i64 { return 1 }\nfunc (b B) m() i64 { return 2 }", ""},
+	})
+}

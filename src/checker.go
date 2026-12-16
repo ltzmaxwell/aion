@@ -31,6 +31,7 @@ var strictCapsFlag bool
 type Checker struct {
 	file                string
 	structs             map[string]*StructDecl
+	generic             map[string]bool // generic types, usable only with type arguments
 	enums               map[string]*EnumDecl
 	ifaces              map[string]*InterfaceDecl
 	funcs               map[string]*FnDecl
@@ -45,6 +46,146 @@ type Checker struct {
 	lastMaxCaptureDepth int
 	exprTypes           map[Expr]TypeRef
 	resolvedCalls       map[*CallExpr]*FnDecl
+	// lenient is set while an imported body is walked only to record closure captures.
+	lenient bool
+}
+
+// typeErr reports a broken typing rule. Imported bodies were checked in their own package.
+func (c *Checker) typeErr(sp Span, format string, args ...any) *Diagnostic {
+	if c.lenient {
+		return nil
+	}
+	return diagAt(c.file, sp, "E200_TYPE_ERROR", fmt.Sprintf(format, args...))
+}
+
+// inFile makes diagnostics name the file a declaration came from.
+func (c *Checker) inFile(file string) {
+	if file != "" {
+		c.file = file
+	}
+}
+
+// checkTypeKnown refuses type names that nothing declares and map keys without a C map.
+func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
+	if t.Span.Line > 0 {
+		sp = t.Span
+	}
+	inner := t.Inner
+	if len(inner) == 0 && t.DType != "" {
+		if t.Name == "Map" {
+			m := parseContainerElemKey("Map:"+t.DType, sp)
+			inner = m.Inner
+		} else {
+			el := parseContainerElemKey(t.DType, sp)
+			inner = []*TypeRef{&el}
+		}
+	}
+	switch t.Name {
+	case "", "bool", "str", "f32", "f64":
+		return nil
+	case "Slice", "Ref", "Chan", "Mutex", "Map":
+		if len(inner) == 0 {
+			return c.typeErr(sp, "type %s needs its element type, e.g. `%s[i64]`", t.Name, t.Name)
+		}
+		if t.Name == "Map" && inner[0].Name != "str" && inner[0].Name != "i64" {
+			return c.typeErr(sp, "map keys must be str or i64, not %s", formatTypeRefShort(*inner[0]))
+		}
+		for _, el := range inner {
+			if err := c.checkTypeKnown(*el, sp); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "Func":
+		for _, p := range t.FnParams {
+			if err := c.checkTypeKnown(p, sp); err != nil {
+				return err
+			}
+		}
+		if t.FnRet != nil && !isVoid(*t.FnRet) {
+			return c.checkTypeKnown(*t.FnRet, sp)
+		}
+		return nil
+	}
+	if isIntType(t.Name) || isCapType(t.Name) || c.structs[t.Name] != nil || c.enums[t.Name] != nil || c.ifaces[t.Name] != nil {
+		return nil
+	}
+	if c.generic[t.Name] {
+		return c.typeErr(sp, "generic type %s needs type arguments, e.g. `%s[i64]`", t.Name, t.Name)
+	}
+	return c.typeErr(sp, "unknown type %q", t.Name)
+}
+
+func isVoid(t TypeRef) bool { return t.Name == "" || t.Name == "void" }
+
+func (c *Checker) checkParamTypes(params []Param, ret TypeRef, rets []TypeRef, sp Span) *Diagnostic {
+	for _, p := range params {
+		if err := c.checkTypeKnown(p.Type, p.Span); err != nil {
+			return err
+		}
+	}
+	if len(rets) == 0 {
+		if isVoid(ret) {
+			return nil
+		}
+		return c.checkTypeKnown(ret, sp)
+	}
+	for _, rt := range rets {
+		if err := c.checkTypeKnown(rt, sp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkDeclTypes checks every type named by a declaration of this package.
+func (c *Checker) checkDeclTypes(f *File) *Diagnostic {
+	for _, sd := range f.Structs {
+		if sd.Imported || len(sd.TypeParams) > 0 {
+			continue
+		}
+		c.inFile(sd.File)
+		for _, fld := range sd.Fields {
+			if err := c.checkTypeKnown(fld.Type, fld.Span); err != nil {
+				return err
+			}
+		}
+	}
+	for _, ed := range f.Enums {
+		if ed.Imported || len(ed.TypeParams) > 0 {
+			continue
+		}
+		c.inFile(ed.File)
+		for _, v := range ed.Variants {
+			if v.HasType {
+				if err := c.checkTypeKnown(v.Type, v.Span); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, id := range f.Interfaces {
+		if id.Imported {
+			continue
+		}
+		c.inFile(id.File)
+		for _, im := range id.Methods {
+			if err := c.checkParamTypes(im.Params, im.RetType, im.RetTypes, im.Span); err != nil {
+				return err
+			}
+		}
+	}
+	for _, fn := range f.Funcs {
+		if fn.Imported || len(fn.TypeParams) > 0 {
+			continue
+		}
+		c.inFile(fn.File)
+		if err := c.checkParamTypes(fn.Params, fn.RetType, fn.RetTypes, fn.Span); err != nil {
+			return err
+		}
+	}
+	c.file = f.Path
+	return nil
 }
 
 func hasOSMain(f *File) bool {
@@ -578,6 +719,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	c := &Checker{
 		file:          f.Path,
 		structs:       make(map[string]*StructDecl),
+		generic:       make(map[string]bool),
 		enums:         make(map[string]*EnumDecl),
 		ifaces:        make(map[string]*InterfaceDecl),
 		funcs:         make(map[string]*FnDecl),
@@ -587,12 +729,14 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
+			c.generic[sd.Name] = true
 			continue
 		}
 		c.structs[sd.Name] = sd
 	}
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) > 0 {
+			c.generic[ed.Name] = true
 			continue
 		}
 		c.enums[ed.Name] = ed
@@ -601,6 +745,9 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		c.ifaces[id.Name] = id
 	}
 	if err := c.checkRecursiveValueTypes(f); err != nil {
+		return err
+	}
+	if err := c.checkDeclTypes(f); err != nil {
 		return err
 	}
 	for _, fn := range f.Funcs {
@@ -1241,6 +1388,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		prevStrict := c.strictCaps
 		prevPol := activeSandboxPolicy
 		c.strictCaps = false
+		c.lenient = true
 		activeSandboxPolicy = nil
 		c.cur = fn
 		c.vars = make(map[string]*varInfo)
@@ -1268,6 +1416,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 			_ = c.checkStmt(st)
 		}
 		c.strictCaps = prevStrict
+		c.lenient = false
 		activeSandboxPolicy = prevPol
 		return nil
 	}
@@ -2236,6 +2385,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		caps := c.lastFnCaptures
 		capsCap := c.lastCapturesCap
 		if s.Type != nil {
+			if err := c.checkTypeKnown(*s.Type, s.Span); err != nil {
+				return err
+			}
 			if err := c.checkTypeRefContractPurity(*s.Type, "variable type"); err != nil {
 				return err
 			}
@@ -2712,6 +2864,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 						Message:   fmt.Sprintf("enum %q has no variant %q", ed.Name, arm.Variant),
 					}
 				}
+				if covered[arm.Variant] {
+					if err := c.typeErr(arm.Span, "variant %s.%s is matched twice", ed.Name, arm.Variant); err != nil {
+						return err
+					}
+				}
 				covered[arm.Variant] = true
 				if arm.Binding != "" {
 					if !v.HasType {
@@ -3148,6 +3305,16 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			} else {
 				df = &sd.Fields[i]
 			}
+			if provided[df.Name] {
+				if err := c.typeErr(fld.Span, "field %s.%s is given twice", sd.Name, df.Name); err != nil {
+					return TypeRef{}, err
+				}
+			}
+			if (fld.Name == "") != (ex.Fields[0].Name == "") {
+				if err := c.typeErr(fld.Span, "struct literal %s mixes named and positional fields", sd.Name); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			provided[df.Name] = true
 			ft, err := c.checkExpr(fld.Value)
 			if err != nil {
@@ -3181,7 +3348,17 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 	case *FnLitExpr:
 		flExtra := map[string]TypeRef{"result": ex.RetType}
-		for _, p := range ex.Params {
+		if err := c.checkParamTypes(ex.Params, ex.RetType, nil, ex.Span); err != nil {
+			return TypeRef{}, err
+		}
+		for i, p := range ex.Params {
+			for _, q := range ex.Params[:i] {
+				if q.Name == p.Name && p.Name != "_" {
+					if err := c.typeErr(p.Span, "duplicate parameter %q", p.Name); err != nil {
+						return TypeRef{}, err
+					}
+				}
+			}
 			flExtra[p.Name] = p.Type
 			if err := c.checkTypeRefContractPurity(p.Type, "closure parameter type"); err != nil {
 				return TypeRef{}, err
@@ -3975,6 +4152,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				Span:          ex.Span,
 				Message:       fmt.Sprintf("ghost code cannot call impure builtin %q", ex.Callee),
 				SuggestedEdit: "only call pure builtins or ghost/lemma functions inside ghost code",
+			}
+		}
+		if ex.MakeType != nil {
+			if err := c.checkTypeKnown(*ex.MakeType, ex.Span); err != nil {
+				return TypeRef{}, err
 			}
 		}
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
