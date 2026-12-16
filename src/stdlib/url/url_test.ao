@@ -36,3 +36,52 @@ func test_query_escape_and_sorted_encode() {
     assert(map_get(m, "z") == "last", "decoded z")
     assert(encode_query(m) == "a=hello+world&m=1%2F2&z=last", "deterministic sorted query")
 }
+
+func host_of(raw str) str {
+    u, err := parse(raw)
+    if errors.is_err(err) {
+        return "error"
+    }
+    return u.host
+}
+
+func printed(raw str) str {
+    u, err := parse(raw)
+    if errors.is_err(err) {
+        return "error"
+    }
+    return u.to_str()
+}
+
+func test_the_host_is_never_misread() {
+    assert(host_of("http://a@good.com@evil.com/") == "evil.com", "the last @ ends the user")
+    assert(host_of("http://good.com\r\nX: 1/") == "error" && host_of("http://a b/") == "error", "line break, blank")
+    assert(host_of("http://good.com\\@evil.com/") == "error" && host_of("http://good.com\\.evil.com/") == "error", "backslash")
+    assert(host_of("http://h:abc/") == "error" && host_of("http://h:80x/") == "error" && host_of("http://h:65536/") == "error", "port")
+    assert(host_of("http://h:99999999999999999999/") == "error" && host_of("http://a:b:80/") == "error", "port too long, two colons")
+    assert(host_of("http://[::1/") == "error" && host_of("http://[::1]x/") == "error" && host_of("http://[evil.com]/") == "error", "brackets")
+    assert(host_of("http://ex%61mple.com/") == "error" && host_of("http://h:/") == "h" && host_of("http://bücher.de/") == "bücher.de", "names")
+    assert(host_of("http://[fe80::1%25en0]:80/") == "fe80::1%25en0", "zone")
+}
+
+func test_printing_keeps_the_parts() {
+    assert(printed("/%2Fevil.com/x") == "/%2Fevil.com/x", "an escaped slash stays escaped")
+    assert(printed("http://h/a%2Fb/c%3Fd") == "http://h/a%2Fb/c%3Fd", "escaped delimiters")
+    assert(printed("x%3Ay/z") == "x%3Ay/z", "escaped colon")
+    var u URL = URL{path: "//evil.com/x"}
+    assert(u.to_str() == "/%2Fevil.com/x", "a path never turns into a host")
+    u = URL{path: "a:b/c:d"}
+    assert(u.to_str() == "a%3Ab/c:d", "nor into a scheme")
+    u = URL{scheme: "http", host: "h", path: "x", raw_query: "a#b\r\n", user: "u@v"}
+    assert(u.to_str() == "http://u%40v@h/x?a%23b%0D%0A", "hand-made parts are escaped")
+    v, _ := parse("http://h/a%2Fb")
+    var w URL = v
+    w.path = "/new"
+    assert(w.to_str() == "http://h/new", "a changed path wins over the parsed text")
+}
+
+func test_query_edge_cases() {
+    m, err := parse_query("&a&b=&=c&d=1=2&&a=3&")
+    assert(errors.is_ok(err) && len(map_keys(m)) == 4, "empty pairs skipped")
+    assert(map_get(m, "a") == "3" && map_get(m, "b") == "" && map_get(m, "") == "c" && map_get(m, "d") == "1=2", "values")
+}
