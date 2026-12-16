@@ -908,21 +908,6 @@ func main() {
 			}
 			mergeViperElisions(f, emitted, info)
 		}
-		hasExtern := false
-		for _, fn := range f.Funcs {
-			if fn.ExternABI != "" {
-				hasExtern = true
-				break
-			}
-		}
-		if hasExtern && len(cSources) == 0 {
-			code, err := evalFile(f)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			os.Exit(int(code))
-		}
 		tmpDir, err := os.MkdirTemp("", "aion_run_*")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
