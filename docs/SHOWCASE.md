@@ -49,7 +49,7 @@ Running `make showcase` verifies [`case-studies/clearing-engine/v2_proven_core/c
 - **Zero-GC memory discipline:** `aionc test --strict-caps` runs all unit tests and enforces **`0 leaks`** via Perceus reference counting
 - **Proof-guided optimization (`--report-elided`):**
   ```text
-  proof_opt: bounds=36/41 overflow=39/100 divmod=8/11 invariants=22/22 (total_elided=105) (0 unsafe)
+  proof_opt: bounds=37/41 overflow=39/100 divmod=11/11 invariants=22/22 (total_elided=109) (0 unsafe)
   ```
   *(Full case-study verification in [`case-studies/clearing-engine/verify.sh`](../case-studies/clearing-engine/verify.sh) also compiles and runs the binary under `ASan + UBSan` and verifies 10/10 functions in Tier-2 native Viper Silicon when installed.)*
 
@@ -59,7 +59,7 @@ Measured on Apple Silicon (`Darwin arm64`, median of 5 runs via `bash scripts/sh
 
 | Implementation | Wall (ms) | Throughput | Peak RSS | Parity (`CONSERVED=1`) |
 | :--- | ---: | ---: | ---: | :---: |
-| **Aion (`--proof-opt`, 105 checks elided)** | **40.81 ms** | **49.01 M/s** | **1,392 KB** | **EXACT** |
+| **Aion (`--proof-opt`, 109 checks elided)** | **40.81 ms** | **49.01 M/s** | **1,392 KB** | **EXACT** |
 | Aion (`--no-proof-opt`) | 45.25 ms | 44.20 M/s | 1,392 KB | EXACT |
 | Go (`go build`) | 47.50 ms | 42.11 M/s | 4,208 KB | EXACT |
 | Rust (`rustc -O3`) | 20.77 ms | 96.27 M/s | 1,552 KB | EXACT |

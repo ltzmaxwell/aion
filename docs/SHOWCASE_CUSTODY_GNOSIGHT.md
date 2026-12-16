@@ -48,7 +48,7 @@ Every attack in `case-studies/custody-vault/v1_attacks/` is rejected at compile/
    - Downstream consumers verify SHA-256 source integrity + Ed25519 signatures **completely offline (zero JVM, zero Z3)** in **6–35 ms** via `aionc verify-cert --viper --offline --pubkey org.pub`.
 3. **Fail-Closed Linking:**
    - Without Tier-2 `proven` certificates (e.g., under `--fast` Tier-1 only), building `gateway/main.ao` **fails closed** with `E305_CERT_UNPROVEN: certificate of "audit" has status "partial"`.
-   - With verified dependency certificates, `aionc build --strict-caps --viper --viper-opt --report-elided` safely elides **48 proven runtime checks** (`bounds=22/34 overflow=12/23 divmod=2/3 invariants=12/12`) and executes:
+   - With verified dependency certificates, `aionc build --strict-caps --viper --viper-opt --report-elided` safely elides **53 proven runtime checks** (`bounds=26/34 overflow=13/23 divmod=2/3 invariants=12/12`) and executes:
      ```text
      CUSTODY_VAULT_OK settled=3 conserved=1 supply=220000 funded=4 reserve=499140 head_seq=3 head_amt=4950 fees=140 sig_len=128 fp_len=64 tag=421
      ```
