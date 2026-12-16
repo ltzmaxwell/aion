@@ -65,7 +65,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 | `str` | Perceus-RC UTF-8 byte sequence (`AionStr`) | Immutable value; `len(s)` is byte length |
 
 ### §2.2 Composite, Generic & Reference Types
-- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice.
+- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
 - **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str` or `i64`.
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or zero-initialized `T{}`). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
