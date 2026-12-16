@@ -595,6 +595,17 @@ func TestArmsThatReturnDoNotRefuteTheRest(t *testing.T) {
     return 0
 }
 `},
+		{"two_values_of_an_input", `func pick(n i64) i64
+    requires n == 1
+    ensures result >= 1
+{
+    switch n {
+    case 1, 2: return 1
+    }
+    return 0
+}
+func f() i64 { return pick(1) }
+`},
 		{"match_inside_a_match", `func f() i64
     ensures result >= 1
 {
