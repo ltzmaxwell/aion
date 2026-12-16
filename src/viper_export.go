@@ -63,6 +63,11 @@ func smtIntMinExpr(tyName string) string {
 	return "(- 9223372036854775808)"
 }
 
+// isIntCast reports `u8(x)` and the like on an integer, which wrap as a narrow store does.
+func isIntCast(f *File, x *CallExpr) bool {
+	return isViperIntType(x.Callee) && len(x.Args) == 1 && f != nil && isViperIntType(f.ExprTypes[x.Args[0].Expr].Name)
+}
+
 func smtCoerceNarrowInt(srcExpr Expr, valExpr, srcTy, dstTy string) string {
 	if !isViperIntType(dstTy) {
 		return valExpr
@@ -187,6 +192,9 @@ func (e *smtEnv) exprIntTypeName(ex Expr) string {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return e.exprIntTypeName(x.Args[0].Expr)
 		}
+		if isIntCast(e.file, x) {
+			return x.Callee
+		}
 	}
 	return "i64"
 }
@@ -306,6 +314,9 @@ func (e *smtEnv) collectOverflowChecks(ex Expr, useOld bool, checks *[]string) b
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return e.collectOverflowChecks(x.Args[0].Expr, useOld, checks)
 		}
+		if isIntCast(e.file, x) {
+			return e.collectOverflowChecks(x.Args[0].Expr, useOld, checks)
+		}
 		return false
 	}
 	return true
@@ -420,6 +431,10 @@ func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
 		}
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return e.evalExpr(x.Args[0].Expr, useOld)
+		}
+		if isIntCast(e.file, x) {
+			v, ok := e.evalExpr(x.Args[0].Expr, useOld)
+			return smtCoerceNarrowInt(x.Args[0].Expr, v, e.exprIntTypeName(x.Args[0].Expr), x.Callee), ok
 		}
 		return "", false
 	}
@@ -1011,6 +1026,9 @@ func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return c.exprIntTypeName(x.Args[0].Expr)
 		}
+		if isIntCast(c.file, x) {
+			return x.Callee
+		}
 		if callee, ok := c.provedFns[x.Callee]; ok && isViperIntType(callee.RetType.Name) {
 			return callee.RetType.Name
 		}
@@ -1133,6 +1151,9 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 			return true
 		}
 		if x.Callee == "declassify" && len(x.Args) == 1 {
+			return c.collectExprOverflowProps(x.Args[0].Expr, out)
+		}
+		if isIntCast(c.file, x) {
 			return c.collectExprOverflowProps(x.Args[0].Expr, out)
 		}
 		callee, ok := c.provedFns[x.Callee]
@@ -1454,6 +1475,10 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 		}
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return c.emitVal(x.Args[0].Expr)
+		}
+		if isIntCast(c.file, x) {
+			v, ok := c.emitVal(x.Args[0].Expr)
+			return leanCoerceNarrowInt(x.Args[0].Expr, v, c.exprIntTypeName(x.Args[0].Expr), x.Callee), ok
 		}
 		if defNm, ok := c.defNames[x.Callee]; ok {
 			callee := c.provedFns[x.Callee]
