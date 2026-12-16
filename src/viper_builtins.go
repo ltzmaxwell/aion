@@ -505,8 +505,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 	case "push":
 		if len(ex.Args) == 2 {
 			// `mut` container: locate it, evaluate the value, then read and update its current contents.
-			place := g.freezePlace(buf, ind, ex.Args[0].Expr)
+			place := g.freezeIndexes(buf, ind, ex.Args[0].Expr)
 			vv, vty := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			place = g.freezePlace(buf, ind, place)
 			sv, sty := g.evalExpr(buf, ind, place)
 			vv = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, vv, vty, g.sliceElemTypeRef(sty))
 			newSeq := fmt.Sprintf("(%s ++ Seq(%s))", sv, vv)
@@ -538,8 +539,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		}
 	case "map_set":
 		if len(ex.Args) == 3 {
-			place := g.freezePlace(buf, ind, ex.Args[0].Expr)
+			place := g.freezeIndexes(buf, ind, ex.Args[0].Expr)
 			avs, ats := g.evalArgsInOrder(buf, ind, ex.Args[1:])
+			place = g.freezePlace(buf, ind, place)
 			mv, mty := g.evalExpr(buf, ind, place)
 			kt, vt := g.mapKeyValTypeRefs(mty)
 			kv := g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, avs[0], ats[0], kt)
@@ -550,8 +552,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		}
 	case "map_del":
 		if len(ex.Args) == 2 {
-			place := g.freezePlace(buf, ind, ex.Args[0].Expr)
+			place := g.freezeIndexes(buf, ind, ex.Args[0].Expr)
 			kv, kty := g.evalExpr(buf, ind, ex.Args[1].Expr)
+			place = g.freezePlace(buf, ind, place)
 			mv, mty := g.evalExpr(buf, ind, place)
 			kt, vt := g.mapKeyValTypeRefs(mty)
 			kv = g.flowInto(buf, ind, ex.Span, ex.Args[1].Expr, kv, kty, kt)
