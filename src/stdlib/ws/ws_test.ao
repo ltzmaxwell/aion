@@ -82,3 +82,23 @@ func test_frames_that_are_not_allowed() {
     _, n3, ok3 := ws_decode_frame(raw_frame(0x89, 125, 125))
     assert(ok3 && n3 == 127, "longest ping")
 }
+
+func test_size_limit_is_per_frame() {
+    // A short text frame, then the zero bytes of a large backlog.
+    var buf []u8 = make([]u8, WS_MAX_FRAME + 64)
+    buf[0] = u8(0x81)
+    buf[1] = u8(2)
+    buf[2] = u8(104)
+    buf[3] = u8(105)
+    f, used, ok := ws_decode_frame(buf)
+    assert(ok && used == 4 && len(f.payload) == 2, "the bytes after the frame do not count")
+    // One byte over the limit: 0x04000001.
+    buf[1] = u8(127)
+    buf[2] = u8(0)
+    buf[3] = u8(0)
+    buf[6] = u8(4)
+    buf[9] = u8(1)
+    _, used2, ok2 := ws_decode_frame(buf)
+    assert(!ok2 && used2 == -1, "payload over the limit")
+    assert(ws_frame_fits(14, WS_MAX_FRAME, WS_MAX_FRAME + 14), "the largest masked frame fits")
+}
