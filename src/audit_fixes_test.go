@@ -242,3 +242,60 @@ func main() { println(g(E_A, 0), g(E_A, 1), g(E_B, 0), g(E_B, 1)) }
 		t.Fatalf("got %q, %v", out, err)
 	}
 }
+
+// An index is taken before the value stored there runs, whatever the target looks like.
+func TestStoreTargetRunsBeforeItsValue(t *testing.T) {
+	runR3Cases(t, []r3RunCase{
+		{"all_forms", `
+type B struct { xs []i64, n i64 }
+type C struct { bs []B, m Map[i64, i64] }
+func bump(mut j i64) i64 { j = j + 1
+ return 99 }
+func next(mut j i64) i64 { j = j + 1
+ return j - 1 }
+func mk() C {
+    var c C = C{bs: make([]B, 0), m: make(Map[i64, i64])}
+    push(mut c.bs, B{xs: make([]i64, 3), n: 0})
+    push(mut c.bs, B{xs: make([]i64, 3), n: 0})
+    return c
+}
+func show(c C) {
+    for_all(c.bs[0].xs) print_str("/") for_all(c.bs[1].xs) print_str(" ")
+}
+func for_all(xs []i64) { var i i64 = 0
+ for i < len(xs) { print_i64(xs[i]) print_str(",") i++ } }
+func main() i64 {
+    var b B = B{xs: make([]i64, 3), n: 0}
+    var j i64 = 0
+    b.xs[j] = bump(mut j)
+    b.xs[j] += bump(mut j)
+    b.xs[next(mut j)] -= j
+    for_all(b.xs) print_str(" ")
+    var c C = mk()
+    j = 0
+    c.bs[j].xs[j] = bump(mut j)
+    c.bs[j].xs[next(mut j)] = j
+    j = 0
+    c.bs[j].xs[next(mut j)] += 5
+    c.bs[j].xs[j + 1] = bump(mut j) + j
+    show(c)
+    var xs []i64 = make([]i64, 3)
+    j = 0
+    xs[j] = bump(mut j)
+    xs[j] += bump(mut j)
+    xs[next(mut j)]++
+    for_all(xs)
+    j = 0
+    let f = func() i64 { j = j + 1 return j * 10 }
+    b.xs[j] = f()
+    print_i64(b.xs[0])
+    var m Map[i64, i64] = make(Map[i64, i64])
+    j = 5
+    b.n = bump(mut b.n) + b.n
+    b.n += bump(mut b.n)
+    print_str(" ") print_i64(b.n)
+    return 0
+}
+`, "99,99,-3, 104,0,0,/0,2,101, 99,99,1,10 199", "", ""},
+	})
+}
