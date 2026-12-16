@@ -194,6 +194,22 @@ func should_keep_alive(req Request) bool {
 
 // response_wire builds the bytes to send; the answer to HEAD keeps its length but has no body.
 func response_wire(req Request, resp Response, keep bool) str {
+    wire := response_wire_plain(req, resp, keep)
+    var cookies str = ""
+    last := header(resp.headers, "Set-Cookie")
+    var i i64 = 0
+    for i < len(resp.set_cookies) {
+        // The one in headers is already there.
+        if resp.set_cookies[i] != last {
+            cookies = cookies + "Set-Cookie: " + header_text(resp.set_cookies[i]) + "\r\n"
+        }
+        i++
+    }
+    at := str_find(wire, "\r\n") + 2
+    return str_slice(wire, 0, at) + cookies + str_slice(wire, at, len(wire))
+}
+
+func response_wire_plain(req Request, resp Response, keep bool) str {
     var hdrs = make(Map[str, str])
     ks := map_keys(resp.headers)
     var i i64 = 0
