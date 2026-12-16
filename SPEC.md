@@ -144,7 +144,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 ### §4.4 Control Flow, `defer` & Recursion Guard
 - `if cond { ... } else if cond2 { ... } else { ... }`
 - `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`.
-- `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**).
+- `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
 - **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`.
