@@ -25,7 +25,22 @@ func (d Diagnostic) Error() string {
 	return fmt.Sprintf("%s:%d:%d: [%s] %s", d.File, d.Span.Line, d.Span.Col, d.ErrorCode, d.Message)
 }
 
+// withSourceNames hides the compiler's internal local names (see scope_names.go).
+func (d Diagnostic) withSourceNames() Diagnostic {
+	d.Message = sourceNames(d.Message)
+	d.SuggestedEdit = sourceNames(d.SuggestedEdit)
+	if len(d.Counterexample) > 0 {
+		ce := make(map[string]any, len(d.Counterexample))
+		for k, v := range d.Counterexample {
+			ce[sourceNames(k)] = v
+		}
+		d.Counterexample = ce
+	}
+	return d
+}
+
 func printDiagnostic(d Diagnostic, asJSON bool) {
+	d = d.withSourceNames()
 	if asJSON {
 		b, _ := json.Marshal(d)
 		fmt.Fprintln(os.Stdout, string(b))

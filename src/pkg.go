@@ -140,6 +140,7 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		pkg.Interfaces = append(pkg.Interfaces, f.Interfaces...)
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
+	uniqueLocalNames(pkg)
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -180,6 +181,7 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if d != nil {
 			return nil, d, nil
 		}
+		uniqueLocalNames(f)
 		h := sha256.Sum256(raw)
 		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
 	}
