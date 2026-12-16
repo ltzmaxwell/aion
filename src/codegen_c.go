@@ -3300,6 +3300,14 @@ func unify(a, b string) string {
 	return "i64"
 }
 
+func (g *cgen) unknownVar(sp Span, what, name string) {
+	if g.inDefer {
+		g.fail(sp, "a deferred statement runs when the function returns, where %q no longer exists: declare it outside the inner block", name)
+		return
+	}
+	g.fail(sp, "unknown %s %q", what, name)
+}
+
 func (g *cgen) expr(e Expr) (string, string) {
 	if v, ok := g.pins[e]; ok {
 		return v.c, v.ty
@@ -3376,7 +3384,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			fnTy := g.fnValTyOfDecl(fn)
 			return fmt.Sprintf("((%s){ aion_fnwrap_%s, NULL, NULL, NULL })", fnCType(fnTy), mangleIdent(fn.Name)), fnTy
 		}
-		g.fail(ex.Span, "unknown variable %q", ex.Name)
+		g.unknownVar(ex.Span, "variable", ex.Name)
 		return "0", "i64"
 	case *FnLitExpr:
 		cid := g.closID[ex]
@@ -3398,7 +3406,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			for _, capInfo := range ex.Captures {
 				v := g.find(capInfo.Name)
 				if v == nil {
-					g.fail(ex.Span, "unknown captured variable %q", capInfo.Name)
+					g.unknownVar(ex.Span, "captured variable", capInfo.Name)
 					return "0", "i64"
 				}
 				src := v.value()
@@ -3414,7 +3422,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		for _, capInfo := range ex.Captures {
 			v := g.find(capInfo.Name)
 			if v == nil {
-				g.fail(ex.Span, "unknown captured variable %q", capInfo.Name)
+				g.unknownVar(ex.Span, "captured variable", capInfo.Name)
 				return "0", "i64"
 			}
 			cargs = append(cargs, v.value())

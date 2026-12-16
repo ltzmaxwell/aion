@@ -307,6 +307,28 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 	}
 
+	// Full types of the current function's variables. A capture's type comes from the checker,
+	// which keeps no Inner for an inferred container, so its function type is restored from here.
+	var declared map[string]TypeRef
+	noteDecl := func(s *VarDeclStmt) {
+		switch init := s.Init.(type) {
+		case *CallExpr:
+			if s.Type == nil && init.MakeType != nil {
+				declared[s.Name] = *init.MakeType
+				return
+			}
+		case *IdentExpr:
+			if t, ok := declared[init.Name]; ok && s.Type == nil {
+				declared[s.Name] = t
+				return
+			}
+		}
+		delete(declared, s.Name)
+		if s.Type != nil {
+			declared[s.Name] = *s.Type
+		}
+	}
+
 	var scanExpr func(e Expr, locals map[string]bool)
 	var scanStmts func(stmts []Stmt, locals map[string]bool)
 	scanExpr = func(e Expr, locals map[string]bool) {
@@ -369,8 +391,14 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				for k, v := range locals {
 					inner[k] = v
 				}
+				for i, ci := range ex.Captures {
+					if t, ok := declared[ci.Name]; ok && len(ci.Ty.Inner) == 0 && t.Name == ci.Ty.Name && lossyDType(t) {
+						ex.Captures[i].Ty = t
+					}
+				}
 				for _, p := range ex.Params {
 					addType(p.Type)
+					declared[p.Name] = p.Type
 					inner[p.Name] = true
 				}
 				addType(ex.RetType)
@@ -391,6 +419,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				}
 				scanExpr(s.Init, locals)
 				locals[s.Name] = true
+				noteDecl(s)
 			case *MultiVarDeclStmt:
 				scanExpr(s.Init, locals)
 				for _, nm := range s.Names {
@@ -458,8 +487,10 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			continue
 		}
 		locals := map[string]bool{}
+		declared = map[string]TypeRef{}
 		for _, p := range fn.Params {
 			addType(p.Type)
+			declared[p.Name] = p.Type
 			locals[p.Name] = true
 		}
 		addType(fn.RetType)
