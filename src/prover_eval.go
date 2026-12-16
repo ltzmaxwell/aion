@@ -1428,10 +1428,15 @@ func joinCons(cs []cons) string {
 // checkCall records whether each requires of the callee holds for these arguments.
 func (p *prover) checkCall(x *CallExpr, callee *FnDecl, pre map[string]lin) {
 	for _, ct := range callee.Contracts {
-		if ct.Kind != "requires" {
+		if ct.Kind != "requires" && ct.Kind != "preserves" {
 			continue
 		}
-		ob := Obligation{Fn: p.fn.Name, Kind: "requires", Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+		ob := Obligation{Fn: p.fn.Name, Kind: ct.Kind, Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+		if !p.clauseChecked(ct.Expr, callee) && callee.ExternABI == "" {
+			ob.Formula, ob.Status, ob.Solver = "tier2-spec (requires --viper)", "tier2_pending", "tier2-pending"
+			p.obs = append(p.obs, ob)
+			continue
+		}
 		cs, ok := constraints(ct.Expr, pre)
 		if !ok {
 			continue // mentions dims/floats: left to the runtime check
@@ -1458,7 +1463,7 @@ func (p *prover) checkCall(x *CallExpr, callee *FnDecl, pre map[string]lin) {
 			if !p.clauseArithSafe(ct.Expr, pre, look, p.bx, p.facts) {
 				ob.Formula += mayTrapNote
 			}
-		} else if ok && p.clauseChecked(ct.Expr, callee) {
+		} else if ok && ct.Kind == "requires" && p.clauseChecked(ct.Expr, callee) {
 			p.later = append(p.later, cs...) // the callee's own check traps otherwise
 			p.guards = append(p.guards, cs...)
 		}

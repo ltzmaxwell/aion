@@ -144,6 +144,7 @@ type ViperInfo struct {
 	Dropped       int                 `json:"dropped,omitempty"`
 	VprLines      int                 `json:"vpr_lines,omitempty"`
 	VerifiedFns   []string            `json:"verified_fns,omitempty"`
+	NotChecked    []string            `json:"not_checked_fns,omitempty"` // own functions Viper left out
 	CachedFns     []string            `json:"cached_fns,omitempty"`
 	Timings       []ViperMethodTiming `json:"timings,omitempty"`
 	Diagnostics   []ViperMappedDiag   `json:"diagnostics,omitempty"`
@@ -896,6 +897,19 @@ func pathInside(dir, project string) bool {
 // profiling, incremental caching, vacuity probing, Strict-AI auditing, SARIF, Lean 4 manifests,
 // and native AST mutation testing (`--viper-mutate`).
 func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmitResult, *Diagnostic) {
+	obs, info, emitted, diag := runViperFns(f, cfg)
+	if info != nil && len(cfg.OnlyFns) == 0 {
+		info.NotChecked = nil
+		for _, fn := range f.Funcs {
+			if !fn.Imported && viperSkipsMain(f, fn) {
+				info.NotChecked = append(info.NotChecked, fn.Name)
+			}
+		}
+	}
+	return obs, info, emitted, diag
+}
+
+func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmitResult, *Diagnostic) {
 	if cfg.Backend == "" {
 		cfg.Backend = "silicon"
 	}
