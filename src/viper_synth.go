@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -23,6 +24,7 @@ type SynthesizedLoopInv struct {
 	LoopLine   int      `json:"loop_line"`
 	Invariants []string `json:"invariants"`
 	Verified   bool     `json:"verified"`
+	loopCol    int      // tells loops on one line apart; 0 when unknown
 }
 
 type SynthesizedEnsures struct {
@@ -52,6 +54,8 @@ type ProveAssistResult struct {
 	PatchedSource    string               `json:"patched_source,omitempty"`
 	UnifiedDiff      string               `json:"unified_diff,omitempty"`
 	ElapsedMS        int64                `json:"elapsed_ms"`
+	Applied          bool                 `json:"applied,omitempty"` // the patch was written to the file
+	ApplyNote        string               `json:"apply_note,omitempty"`
 }
 
 // parseSynthExpr parses a single Aion contract expression string into an AST Expr.
@@ -634,6 +638,7 @@ func runHoudiniOnFn(f *File, fn *FnDecl, opts ProveAssistOptions) ([]Synthesized
 			out = append(out, SynthesizedLoopInv{
 				Fn:         fn.Name,
 				LoopLine:   st.loop.Span.Line,
+				loopCol:    st.loop.Span.Col,
 				Invariants: append([]string(nil), st.cands...),
 				Verified:   verified,
 			})
@@ -911,8 +916,8 @@ func suggestVerifiedEnsuresForFn(f *File, fn *FnDecl, opts ProveAssistOptions) (
 	return chosen, baseRate, improvedRate
 }
 
-// applyProveAssistToSource inserts synthesized loop invariants and ensures clauses into source text
-// and returns the canonically formatted patched source plus a clean unified diff.
+// applyProveAssistToSource adds the synthesized clauses to the source text and returns the
+// formatted result plus a diff. It fails when a clause cannot be placed on its own loop or function.
 func applyProveAssistToSource(filename, origSrc string, loopInvs []SynthesizedLoopInv, ensSugg []SynthesizedEnsures) (string, string, error) {
 	if len(loopInvs) == 0 && len(ensSugg) == 0 {
 		return origSrc, "", nil
@@ -921,104 +926,129 @@ func applyProveAssistToSource(filename, origSrc string, loopInvs []SynthesizedLo
 	if d != nil {
 		return "", "", fmt.Errorf("parse %s: %s", filename, d.Message)
 	}
-	lines := strings.Split(origSrc, "\n")
-
-	// Map 1-based line numbers -> lines to insert right BEFORE the `{` on or after that header.
-	// Insertion point map: lineIdx (0-based) -> []string lines to insert before that line (or split before `{`).
-	type insertion struct {
-		lineIdx int // 0-based line containing the opening `{`
-		text    string
-	}
-	var inserts []insertion
-
-	// 1. Loop invariants: locate the `{` opening each target loop starting at LoopLine
+	var places []clausePlace
 	for _, li := range loopInvs {
-		if len(li.Invariants) == 0 || li.LoopLine < 1 || li.LoopLine > len(lines) {
+		if len(li.Invariants) == 0 {
 			continue
 		}
-		braceLine := -1
-		firstInvLine := -1
-		for idx := li.LoopLine - 1; idx < len(lines); idx++ {
-			if firstInvLine < 0 && strings.HasPrefix(strings.TrimSpace(lines[idx]), "invariant ") {
-				firstInvLine = idx
-			}
-			if strings.Contains(lines[idx], "{") {
-				braceLine = idx
-				break
-			}
+		pl, err := findLoopPlace(f, li)
+		if err != nil {
+			return "", "", err
 		}
-		if braceLine < 0 {
-			continue
-		}
-		indent := leadingSpaces(lines[li.LoopLine-1]) + "    "
-		var block strings.Builder
-		for _, inv := range li.Invariants {
-			fmt.Fprintf(&block, "%sinvariant %s\n", indent, inv)
-		}
-		insertLine := braceLine
-		if firstInvLine >= 0 && firstInvLine < braceLine {
-			insertLine = firstInvLine
-		}
-		inserts = append(inserts, insertion{lineIdx: insertLine, text: block.String()})
+		places = append(places, pl)
 	}
-
-	// 2. Ensures clauses: locate the `{` opening each target function
 	ensByFn := map[string][]string{}
 	for _, es := range ensSugg {
 		ensByFn[es.Fn] = append(ensByFn[es.Fn], es.Clause)
 	}
-	for _, fn := range f.Funcs {
-		clauses := ensByFn[fn.Name]
-		if len(clauses) == 0 || fn.Span.Line < 1 || fn.Span.Line > len(lines) {
-			continue
+	for i, fn := range f.Funcs {
+		if len(ensByFn[fn.Name]) > 0 {
+			places = append(places, clausePlace{fn: i, loop: -1, clauses: ensByFn[fn.Name]})
+			delete(ensByFn, fn.Name)
 		}
-		braceLine := -1
-		for idx := fn.Span.Line - 1; idx < len(lines); idx++ {
-			if strings.Contains(lines[idx], "{") {
-				braceLine = idx
-				break
+	}
+	for nm := range ensByFn {
+		return "", "", fmt.Errorf("no function %q in %s to add `ensures` to", nm, filename)
+	}
+	patched := origSrc
+	for _, pl := range places {
+		var err error
+		if patched, err = placeClauses(filename, patched, pl); err != nil {
+			return "", "", err
+		}
+	}
+	if formatted, fdiag := formatAionSource(filename, patched); fdiag == nil {
+		patched = formatted
+	}
+	if _, d := parseFile(filename, patched); d != nil {
+		return "", "", fmt.Errorf("patched source does not parse: %s", d.Message)
+	}
+	return patched, buildSimpleUnifiedDiff(filename, origSrc, patched), nil
+}
+
+// clausePlace names a loop (by its order in a function) or, with loop -1, the function itself.
+type clausePlace struct {
+	fn, loop int
+	clauses  []string
+}
+
+func findLoopPlace(f *File, li SynthesizedLoopInv) (clausePlace, error) {
+	var found []clausePlace
+	for i, fn := range f.Funcs {
+		for j, lp := range collectFnLoops(fn) {
+			if lp.Span.Line == li.LoopLine && (li.loopCol == 0 || lp.Span.Col == li.loopCol) {
+				found = append(found, clausePlace{fn: i, loop: j, clauses: li.Invariants})
 			}
 		}
-		if braceLine < 0 {
-			continue
-		}
-		indent := leadingSpaces(lines[fn.Span.Line-1]) + "    "
-		var block strings.Builder
-		for _, cl := range clauses {
-			fmt.Fprintf(&block, "%sensures %s\n", indent, cl)
-		}
-		inserts = append(inserts, insertion{lineIdx: braceLine, text: block.String()})
 	}
+	if len(found) != 1 {
+		return clausePlace{}, fmt.Errorf("cannot tell which loop on line %d the invariants of %q belong to", li.LoopLine, li.Fn)
+	}
+	return found[0], nil
+}
 
-	// Sort insertions from bottom to top so earlier indices don't shift.
-	sort.SliceStable(inserts, func(i, j int) bool {
-		return inserts[i].lineIdx > inserts[j].lineIdx
-	})
-	for _, ins := range inserts {
-		ln := lines[ins.lineIdx]
-		bracePos := strings.IndexByte(ln, '{')
-		if bracePos < 0 {
-			lines[ins.lineIdx] = strings.TrimSuffix(ins.text, "\n") + "\n" + ln
+// placeClauses inserts the clauses before the body (or first invariant) of their loop or function.
+// Positions are tokens, so comments and strings do not count, and the parser confirms each try.
+func placeClauses(filename, src string, pl clausePlace) (string, error) {
+	// shape is how many clauses and statements the target has, and how many loops each function has.
+	shape := func(text string) (start Span, clauses int, rest string, ok bool) {
+		f, d := parseFile(filename, text)
+		if d != nil || pl.fn >= len(f.Funcs) {
+			return Span{}, 0, "", false
+		}
+		for _, fn := range f.Funcs {
+			loops := collectFnLoops(fn)
+			rest += fmt.Sprintf("%s:%d:%d;", fn.Name, len(fn.Body), len(loops))
+			for _, lp := range loops {
+				rest += fmt.Sprintf("%d,", len(lp.Body))
+			}
+		}
+		fn := f.Funcs[pl.fn]
+		if pl.loop < 0 {
+			return fn.Span, len(fn.Contracts), rest, true
+		}
+		loops := collectFnLoops(fn)
+		if pl.loop >= len(loops) {
+			return Span{}, 0, "", false
+		}
+		return loops[pl.loop].Span, len(loops[pl.loop].Invariants), rest, true
+	}
+	start, had, rest, ok := shape(src)
+	if !ok {
+		return "", fmt.Errorf("cannot find the place for `%s`", pl.clauses[0])
+	}
+	word := "ensures "
+	if pl.loop >= 0 {
+		word = "invariant "
+	}
+	lines := strings.SplitAfter(src, "\n")
+	for _, tok := range lex(src) {
+		ln, col := tok.Span.Line, tok.Span.Col
+		if ln < start.Line || (ln == start.Line && col <= start.Col) || ln > len(lines) || col > len(lines[ln-1]) {
 			continue
 		}
-		before := strings.TrimRight(ln[:bracePos], " \t")
-		after := ln[bracePos:]
-		baseIndent := leadingSpaces(ln)
+		if tok.Kind != TokLBrace && (pl.loop < 0 || tok.Text != "invariant") {
+			continue
+		}
+		indent := leadingSpaces(lines[start.Line-1]) + "    "
+		before, after := strings.TrimRight(lines[ln-1][:col-1], " \t"), lines[ln-1][col-1:]
+		var b strings.Builder
+		b.WriteString(strings.Join(lines[:ln-1], ""))
 		if before != "" {
-			lines[ins.lineIdx] = before + "\n" + strings.TrimSuffix(ins.text, "\n") + "\n" + baseIndent + after
-		} else {
-			lines[ins.lineIdx] = strings.TrimSuffix(ins.text, "\n") + "\n" + ln
+			b.WriteString(before + "\n")
+		}
+		for _, cl := range pl.clauses {
+			b.WriteString(indent + word + cl + "\n")
+		}
+		if tok.Kind == TokLBrace {
+			indent = leadingSpaces(lines[start.Line-1])
+		}
+		b.WriteString(indent + after + strings.Join(lines[ln:], ""))
+		if _, has, r, ok := shape(b.String()); ok && has == had+len(pl.clauses) && r == rest {
+			return b.String(), nil
 		}
 	}
-
-	rawPatched := strings.Join(lines, "\n")
-	formatted, fdiag := formatAionSource(filename, rawPatched)
-	if fdiag != nil {
-		// Fallback to rawPatched if formatting ever declined
-		formatted = rawPatched
-	}
-	diff := buildSimpleUnifiedDiff(filename, origSrc, formatted)
-	return formatted, diff, nil
+	return "", fmt.Errorf("cannot place `%s` without changing the program", pl.clauses[0])
 }
 
 func leadingSpaces(s string) string {
@@ -1210,6 +1240,13 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 		}
 	}
 
+	// Clauses go into the source, so they use the names written there.
+	for i := range res.LoopInvariants {
+		for j, inv := range res.LoopInvariants[i].Invariants {
+			res.LoopInvariants[i].Invariants[j] = sourceNames(inv)
+		}
+	}
+
 	// Apply synthesized loop invariants before running optional mutation-guided ensures suggestion
 	workingSrc := src
 	if len(res.LoopInvariants) > 0 {
@@ -1237,6 +1274,9 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 				continue
 			}
 			sugg, bRate, iRate := suggestVerifiedEnsuresForFn(f, fn, opts)
+			for i := range sugg {
+				sugg[i].Clause = sourceNames(sugg[i].Clause)
+			}
 			res.EnsuresSuggested = append(res.EnsuresSuggested, sugg...)
 			totalBase += bRate
 			totalImp += iRate
@@ -1266,6 +1306,29 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 	}
 	res.ElapsedMS = time.Since(t0).Milliseconds()
 	return res, nil
+}
+
+// applyVerifiedPatch writes the patched source only when that exact text was verified and the file
+// still holds what was read. ApplyNote says what happened.
+func applyVerifiedPatch(path string, raw []byte, res *ProveAssistResult) error {
+	switch {
+	case res.PatchedSource == "" || res.PatchedSource == string(raw):
+		res.ApplyNote = "nothing to apply, file unchanged"
+		return nil
+	case !res.VerifiedAfter:
+		res.ApplyNote = "patch not applied, file unchanged: the patched source does not verify"
+		return nil
+	}
+	if cur, err := os.ReadFile(path); err != nil {
+		return err
+	} else if !bytes.Equal(cur, raw) {
+		return fmt.Errorf("%s changed while the patch was being checked; patch not applied", path)
+	}
+	if err := os.WriteFile(path, []byte(res.PatchedSource), 0o644); err != nil {
+		return err
+	}
+	res.Applied, res.ApplyNote = true, "applied verified patch"
+	return nil
 }
 
 // runProveAssistCLI implements `aionc prove-assist <file.ao> [--fn <name>] [--apply] [--mutate-suggest] [--json]`.
@@ -1324,8 +1387,8 @@ func runProveAssistCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	if applyInPlace && res.PatchedSource != "" && res.PatchedSource != string(raw) {
-		if err := os.WriteFile(filePath, []byte(res.PatchedSource), 0o644); err != nil {
+	if applyInPlace {
+		if err := applyVerifiedPatch(filePath, raw, res); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -1342,8 +1405,8 @@ func runProveAssistCLI(args []string) int {
 		if res.UnifiedDiff != "" {
 			fmt.Println(res.UnifiedDiff)
 		}
-		if applyInPlace && res.PatchedSource != string(raw) {
-			fmt.Printf("applied verified patch to %s\n", filePath)
+		if applyInPlace {
+			fmt.Printf("%s: %s\n", filePath, res.ApplyNote)
 		}
 	}
 	if !res.VerifiedAfter {
