@@ -81,9 +81,7 @@ type LocalVarRecord struct {
 	Type     TypeRef
 	Mutable  bool
 	PassMode PassMode
-	DeclLine int
-	FnStart  int
-	FnEnd    int
+	From, To srcPos // where the name is visible
 }
 
 // FileAnalysis holds all semantic info computed for one `.ao` file.
@@ -108,7 +106,9 @@ type LSPDoc struct {
 	AST       *File
 	LastGood  *File
 	ParseDiag *Diagnostic
+	GoodText  string         // text LastGood was parsed from
 	DocMap    map[int]string // 1-based decl line -> doc comment above it
+	Toks      docTokens      // tokens of Text
 	Analysis  *FileAnalysis
 }
 
@@ -324,8 +324,21 @@ func (ws *LSPWorkspace) IndexWorkspace() {
 	if ws.rootDir == "" {
 		return
 	}
+	aoFiles := aoFilesUnder(ws.rootDir)
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	for _, f := range aoFiles {
+		ws.loadDocFromDiskLocked(f)
+	}
+	ws.rebuildAllPackagesLocked()
+}
+
+func aoFilesUnder(root string) []string {
+	if root == "" {
+		return nil
+	}
 	var aoFiles []string
-	_ = filepath.WalkDir(ws.rootDir, func(p string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -351,12 +364,7 @@ func (ws *LSPWorkspace) IndexWorkspace() {
 		}
 		return nil
 	})
-	ws.mu.Lock()
-	defer ws.mu.Unlock()
-	for _, f := range aoFiles {
-		ws.loadDocFromDiskLocked(f)
-	}
-	ws.rebuildAllPackagesLocked()
+	return aoFiles
 }
 
 func extractDocComments(lines []string) map[int]string {
@@ -386,13 +394,18 @@ func (ws *LSPWorkspace) parseAndUpdateDocLocked(doc *LSPDoc, text string) {
 	doc.Text = text
 	doc.Lines = strings.Split(text, "\n")
 	doc.DocMap = extractDocComments(doc.Lines)
+	doc.Toks = newDocTokens(text)
 	f, d := parseFile(doc.Path, text)
 	doc.ParseDiag = d
 	if d == nil && f != nil {
 		doc.AST = f
 		doc.LastGood = f
+		doc.GoodText = text
 	} else {
 		doc.AST = nil
+		if doc.LastGood != nil {
+			doc.LastGood = moveToText(doc.Path, doc.GoodText, text)
+		}
 	}
 }
 
@@ -480,6 +493,8 @@ func pkgKeyForDoc(doc *LSPDoc) (key, pkgName string) {
 	ast := doc.effectiveAST()
 	if ast != nil && ast.Package != "" {
 		pkgName = ast.Package
+	} else if t := doc.Toks.list; len(t) > 1 && t[0].Text == "package" && t[1].Kind == TokIdent {
+		pkgName = t[1].Text // a file that has never parsed
 	} else {
 		pkgName = filepath.Base(dir)
 	}
@@ -507,14 +522,12 @@ func (ws *LSPWorkspace) rebuildAllPackagesLocked() {
 	ws.pkgs = make(map[string]*LSPPackage)
 	ws.filePkg = make(map[string]string)
 
-	// Group docs by package key
-	groups := make(map[string][]*LSPDoc)
+	dirs := ws.docsByDirLocked()
 	for _, doc := range ws.docs {
 		key, _ := pkgKeyForDoc(doc)
-		groups[key] = append(groups[key], doc)
-	}
-	for key, docs := range groups {
-		ws.buildPackageStructLocked(key, docs)
+		if ws.pkgs[key] == nil {
+			ws.buildPackageStructLocked(key, packageDocs(doc, dirs[filepath.Dir(doc.Path)]))
+		}
 	}
 	// Resolve imports for every package
 	for _, pkg := range ws.pkgs {
@@ -522,10 +535,43 @@ func (ws *LSPWorkspace) rebuildAllPackagesLocked() {
 	}
 	// Analyze every file
 	for _, pkg := range ws.pkgs {
-		for _, doc := range pkg.Files {
-			doc.Analysis = ws.analyzeDocLocked(doc, pkg)
+		ws.analyzePackageLocked(pkg)
+	}
+}
+
+// analyzePackageLocked analyzes the files pkg owns. A test package also holds
+// the files under test, which belong to the package they declare.
+func (ws *LSPWorkspace) analyzePackageLocked(pkg *LSPPackage) {
+	for _, d := range pkg.Files {
+		if key, _ := pkgKeyForDoc(d); key == pkg.Key {
+			d.Analysis = ws.analyzeDocLocked(d, pkg)
 		}
 	}
+}
+
+func (ws *LSPWorkspace) docsByDirLocked() map[string][]*LSPDoc {
+	dirs := make(map[string][]*LSPDoc)
+	for _, d := range ws.docs {
+		dir := filepath.Dir(d.Path)
+		dirs[dir] = append(dirs[dir], d)
+	}
+	return dirs
+}
+
+func isTestFile(path string) bool { return strings.HasSuffix(filepath.Base(path), "_test.ao") }
+
+// packageDocs picks, from the files in doc's directory, those that are
+// compiled together with doc: for a test file, the whole package and its tests.
+func packageDocs(doc *LSPDoc, inDir []*LSPDoc) []*LSPDoc {
+	key, name := pkgKeyForDoc(doc)
+	docs := []*LSPDoc{}
+	for _, d := range inDir {
+		k, n := pkgKeyForDoc(d)
+		if k == key || (isTestFile(doc.Path) && n == name && name != "main") {
+			docs = append(docs, d)
+		}
+	}
+	return docs
 }
 
 func (ws *LSPWorkspace) rebuildPackageForFileLocked(absPath string) {
@@ -536,31 +582,21 @@ func (ws *LSPWorkspace) rebuildPackageForFileLocked(absPath string) {
 	}
 	key, _ := pkgKeyForDoc(doc)
 	dir := filepath.Dir(absPath)
+	inDir := ws.docsByDirLocked()[dir]
 
-	var docs []*LSPDoc
-	if key == absPath {
-		docs = []*LSPDoc{doc}
-		// If this is a `_test.ao` file, also include sibling non-test files from the same package
-		if strings.HasSuffix(filepath.Base(absPath), "_test.ao") {
-			for _, other := range ws.docs {
-				if filepath.Dir(other.Path) == dir && !strings.HasSuffix(filepath.Base(other.Path), "_test.ao") {
-					docs = append(docs, other)
-				}
-			}
-		}
-	} else {
-		for _, other := range ws.docs {
-			if okKey, _ := pkgKeyForDoc(other); okKey == key {
-				docs = append(docs, other)
-			}
-		}
-	}
-
-	pkg := ws.buildPackageStructLocked(key, docs)
+	pkg := ws.buildPackageStructLocked(key, packageDocs(doc, inDir))
 	ws.linkPackageImportsLocked(pkg)
-	// Re-analyze files in this package
-	for _, d := range pkg.Files {
-		d.Analysis = ws.analyzeDocLocked(d, pkg)
+	ws.analyzePackageLocked(pkg)
+	// The test files next to this one see its declarations, and it must be
+	// indexed itself when a test file was opened first.
+	for _, d := range inDir {
+		k, _ := pkgKeyForDoc(d)
+		if k == key || !isTestFile(d.Path) && (!isTestFile(absPath) || ws.pkgs[k] != nil) {
+			continue
+		}
+		other := ws.buildPackageStructLocked(k, packageDocs(d, inDir))
+		ws.linkPackageImportsLocked(other)
+		ws.analyzePackageLocked(other)
 	}
 	if key != dir {
 		return // a main or test file: nothing can import it
@@ -572,9 +608,7 @@ func (ws *LSPWorkspace) rebuildPackageForFileLocked(absPath string) {
 		for impName, impDir := range otherPkg.ImportDirs {
 			if impDir == pkg.Dir {
 				otherPkg.ImportsByName[impName] = pkg
-				for _, d := range otherPkg.Files {
-					d.Analysis = ws.analyzeDocLocked(d, otherPkg)
-				}
+				ws.analyzePackageLocked(otherPkg)
 				break
 			}
 		}
@@ -617,8 +651,8 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 	constEnv := make(map[string]constVal)
 	for _, doc := range docs {
 		pkg.Files[doc.Path] = doc
-		// Only set filePkg to non-test package unless this is the test file itself
-		if key == doc.Path || !strings.HasSuffix(filepath.Base(doc.Path), "_test.ao") {
+		own, _ := pkgKeyForDoc(doc)
+		if own == key {
 			ws.filePkg[doc.Path] = key
 		}
 		ast := doc.effectiveAST()
@@ -633,7 +667,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 		}
 		// Index top-level declarations
 		for _, cd := range ast.Consts {
-			id := fmt.Sprintf("pkg:%s#const:%s", pkg.Key, cd.Name)
+			id := fmt.Sprintf("pkg:%s#const:%s", own, cd.Name)
 			sig := formatConstSig(cd)
 			ty := TypeRef{Name: "i64"}
 			if cd.Type != nil {
@@ -675,7 +709,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			pkg.Consts[cd.Name] = def
 		}
 		for _, sd := range ast.Structs {
-			id := fmt.Sprintf("pkg:%s#struct:%s", pkg.Key, sd.Name)
+			id := fmt.Sprintf("pkg:%s#struct:%s", own, sd.Name)
 			nameSp := sd.NameSpan
 			if nameSp.Line == 0 {
 				nameSp = sd.Span
@@ -699,7 +733,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			pkg.Defs[id] = def
 			pkg.Structs[sd.Name] = def
 			for _, fld := range sd.Fields {
-				fid := fmt.Sprintf("pkg:%s#field:%s.%s", pkg.Key, sd.Name, fld.Name)
+				fid := fmt.Sprintf("pkg:%s#field:%s.%s", own, sd.Name, fld.Name)
 				fdef := &SymDef{
 					ID:        fid,
 					Kind:      SymField,
@@ -720,7 +754,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			}
 		}
 		for _, ed := range ast.Enums {
-			id := fmt.Sprintf("pkg:%s#enum:%s", pkg.Key, ed.Name)
+			id := fmt.Sprintf("pkg:%s#enum:%s", own, ed.Name)
 			nameSp := ed.NameSpan
 			if nameSp.Line == 0 {
 				nameSp = ed.Span
@@ -744,7 +778,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			pkg.Defs[id] = def
 			pkg.Enums[ed.Name] = def
 			for _, v := range ed.Variants {
-				vid := fmt.Sprintf("pkg:%s#variant:%s.%s", pkg.Key, ed.Name, v.Name)
+				vid := fmt.Sprintf("pkg:%s#variant:%s.%s", own, ed.Name, v.Name)
 				vdetail := fmt.Sprintf("%s.%s", ed.Name, v.Name)
 				if v.HasType {
 					vdetail = fmt.Sprintf("%s.%s(%s)", ed.Name, v.Name, formatTypeRef(v.Type))
@@ -769,7 +803,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			}
 		}
 		for _, iface := range ast.Interfaces {
-			id := fmt.Sprintf("pkg:%s#iface:%s", pkg.Key, iface.Name)
+			id := fmt.Sprintf("pkg:%s#iface:%s", own, iface.Name)
 			nameSp := iface.NameSpan
 			if nameSp.Line == 0 {
 				nameSp = iface.Span
@@ -794,7 +828,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 			pkg.Interfaces[iface.Name] = def
 			for idx := range iface.Methods {
 				m := &iface.Methods[idx]
-				mid := fmt.Sprintf("pkg:%s#imethod:%s.%s", pkg.Key, iface.Name, m.Name)
+				mid := fmt.Sprintf("pkg:%s#imethod:%s.%s", own, iface.Name, m.Name)
 				mdef := &SymDef{
 					ID:        mid,
 					Kind:      SymIfaceMethod,
@@ -829,7 +863,7 @@ func (ws *LSPWorkspace) buildPackageStructLocked(key string, docs []*LSPDoc) *LS
 				recvBase = unwrapRefTypeName(fn.Recv.Type)
 				container = recvBase
 			}
-			id := fmt.Sprintf("pkg:%s#func:%s", pkg.Key, fn.Name)
+			id := fmt.Sprintf("pkg:%s#func:%s", own, fn.Name)
 			nameSp := fn.NameSpan
 			if nameSp.Line == 0 {
 				nameSp = fn.Span
@@ -879,9 +913,7 @@ func (ws *LSPWorkspace) linkPackageImportsLocked(pkg *LSPPackage) {
 			if len(depDocs) > 0 {
 				depPkg = ws.buildPackageStructLocked(depDir, depDocs)
 				ws.linkPackageImportsLocked(depPkg)
-				for _, d := range depPkg.Files {
-					d.Analysis = ws.analyzeDocLocked(d, depPkg)
-				}
+				ws.analyzePackageLocked(depPkg)
 			}
 		}
 		if depPkg != nil {
@@ -1099,6 +1131,8 @@ type fileAnalyzer struct {
 	pkg     *LSPPackage
 	res     *FileAnalysis
 	scopes  []map[string]*localBinding
+	tparams map[string]bool // type parameters of the declaration being walked
+	occAt   map[int]int     // token index -> index in res.Occs
 	curFnID string
 	curFn   *FnDecl
 }
@@ -1118,6 +1152,8 @@ func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnal
 		doc: doc,
 		pkg: pkg,
 		res: res,
+
+		occAt: make(map[int]int),
 	}
 
 	// Imports
@@ -1146,7 +1182,7 @@ func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnal
 		if cd.Init != nil {
 			ty := a.walkExpr(cd.Init)
 			if cd.Type == nil && ty.Name != "" {
-				if def, ok := pkg.Consts[cd.Name]; ok {
+				if def, ok := pkg.Consts[cd.Name]; ok && def.Type.Name == "" {
 					def.Type = ty
 				}
 			}
@@ -1164,7 +1200,14 @@ func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnal
 		for _, fld := range sd.Fields {
 			fid := fmt.Sprintf("pkg:%s#field:%s.%s", pkg.Key, sd.Name, fld.Name)
 			a.addOcc(SymOcc{Span: fld.Span, SymID: fid, Name: fld.Name, IsDecl: true, IsWrite: true, Type: fld.Type, Resolved: true})
-			a.walkTypeRef(fld.Type)
+			a.withTypeParams(sd.TypeParams, func() { a.walkTypeRef(fld.Type) })
+		}
+		self := TypeRef{Name: sd.Name}
+		for _, inv := range sd.Invariants {
+			a.pushScope()
+			a.defineLocal(inv.Binder, a.doc.Toks.after(inv.Span, 2), self, false, ModeValue)
+			a.walkExpr(inv.Expr)
+			a.popScope()
 		}
 	}
 
@@ -1180,7 +1223,7 @@ func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnal
 			vid := fmt.Sprintf("pkg:%s#variant:%s.%s", pkg.Key, ed.Name, v.Name)
 			a.addOcc(SymOcc{Span: v.Span, SymID: vid, Name: v.Name, IsDecl: true, IsWrite: true, Type: TypeRef{Name: ed.Name}, Resolved: true})
 			if v.HasType {
-				a.walkTypeRef(v.Type)
+				a.withTypeParams(ed.TypeParams, func() { a.walkTypeRef(v.Type) })
 			}
 		}
 	}
@@ -1205,6 +1248,12 @@ func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnal
 			for _, rt := range m.RetTypes {
 				a.walkTypeRef(rt)
 			}
+			a.pushScope()
+			for _, p := range m.Params {
+				a.defineLocal(p.Name, p.NameSpan, p.Type, p.Mode == ModeMut, p.Mode)
+			}
+			a.walkContracts(m.Contracts, m.Name, m.RetType)
+			a.popScope()
 		}
 	}
 
@@ -1216,14 +1265,66 @@ func (ws *LSPWorkspace) analyzeDocLocked(doc *LSPDoc, pkg *LSPPackage) *FileAnal
 	return res
 }
 
+// addOcc records what one token refers to. It drops spans that do not hold the
+// name (compiler-made nodes) and merges the read and write of `x += 1`.
 func (a *fileAnalyzer) addOcc(occ SymOcc) {
-	if occ.Span.Line <= 0 {
+	i, ok := a.doc.Toks.at(occ.Span)
+	if !ok || occ.SymID == "" {
+		return
+	}
+	if t := a.doc.Toks.list[i]; t.Kind == TokIdent && t.Text != occ.Name {
+		return
+	}
+	if j, dup := a.occAt[i]; dup {
+		old := &a.res.Occs[j]
+		if old.SymID == occ.SymID {
+			old.IsWrite = old.IsWrite || occ.IsWrite
+			old.IsCall = old.IsCall || occ.IsCall
+		}
 		return
 	}
 	if occ.InFnID == "" {
 		occ.InFnID = a.curFnID
 	}
+	a.occAt[i] = len(a.res.Occs)
 	a.res.Occs = append(a.res.Occs, occ)
+}
+
+func (a *fileAnalyzer) withTypeParams(names []string, f func()) {
+	saved := a.tparams
+	a.tparams = make(map[string]bool, len(names)+len(saved))
+	for nm := range saved {
+		a.tparams[nm] = true
+	}
+	for _, nm := range names {
+		a.tparams[nm] = true
+	}
+	f()
+	a.tparams = saved
+}
+
+// walkContracts walks promises; `result` names the returned value in ensures.
+func (a *fileAnalyzer) walkContracts(cs []Contract, fnName string, ret TypeRef) {
+	for _, ct := range cs {
+		if ct.Kind != "ensures" {
+			a.walkExpr(ct.Expr)
+			continue
+		}
+		def := &SymDef{
+			ID:     fmt.Sprintf("local:%s#%s#result", a.doc.Path, fnName),
+			Kind:   SymLocal,
+			Name:   "result",
+			Detail: fmt.Sprintf("(return value) result %s", formatTypeRef(ret)),
+			File:   a.doc.Path,
+			Span:   ct.Span,
+			Type:   ret,
+		}
+		a.res.LocalDefs[def.ID] = def
+		a.pushScope()
+		a.scopes[len(a.scopes)-1]["result"] = &localBinding{def: def}
+		a.walkExpr(ct.Expr)
+		a.popScope()
+	}
 }
 
 func (a *fileAnalyzer) pushScope() {
@@ -1237,15 +1338,20 @@ func (a *fileAnalyzer) popScope() {
 }
 
 func (a *fileAnalyzer) defineLocal(name string, sp Span, ty TypeRef, mutable bool, mode PassMode) *SymDef {
-	if name == "" || name == "_" || sp.Line <= 0 {
+	if name == "" || name == "_" {
+		return nil
+	}
+	ti, ok := a.doc.Toks.at(sp)
+	if !ok || a.doc.Toks.list[ti].Text != name {
+		// The name has no place in the text, but it still hides outer ones.
+		if len(a.scopes) > 0 {
+			a.scopes[len(a.scopes)-1][name] = &localBinding{def: &SymDef{Kind: SymLocal, Name: name, Type: ty}}
+		}
 		return nil
 	}
 	fnName := ""
-	fnStart, fnEnd := 0, 0
 	if a.curFn != nil {
 		fnName = a.curFn.Name
-		fnStart = a.curFn.Span.Line
-		fnEnd = a.curFn.EndSpan.Line
 	}
 	id := fmt.Sprintf("local:%s#%s#%d:%d:%s", a.doc.Path, fnName, sp.Line, sp.Col, name)
 	kindLabel := "var"
@@ -1285,9 +1391,8 @@ func (a *fileAnalyzer) defineLocal(name string, sp Span, ty TypeRef, mutable boo
 		Type:     ty,
 		Mutable:  mutable,
 		PassMode: mode,
-		DeclLine: sp.Line,
-		FnStart:  fnStart,
-		FnEnd:    fnEnd,
+		From:     srcPos{sp.Line, sp.Col},
+		To:       a.doc.Toks.scopeEnd(ti),
 	})
 	a.addOcc(SymOcc{
 		Span:     sp,
@@ -1341,6 +1446,11 @@ func (a *fileAnalyzer) analyzeFn(fn *FnDecl) {
 
 	a.pushScope()
 	defer a.popScope()
+	defer func(saved map[string]bool) { a.tparams = saved }(a.tparams)
+	a.tparams = map[string]bool{}
+	for _, tp := range fn.TypeParams {
+		a.tparams[tp] = true
+	}
 
 	for _, p := range fn.Params {
 		a.walkTypeRef(p.Type)
@@ -1357,27 +1467,7 @@ func (a *fileAnalyzer) analyzeFn(fn *FnDecl) {
 		a.walkTypeRef(rt)
 	}
 
-	// Contracts (`requires`/`ensures`) may reference `result`
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" && fn.RetType.Name != "" {
-			a.pushScope()
-			a.scopes[len(a.scopes)-1]["result"] = &localBinding{
-				def: &SymDef{
-					ID:     fmt.Sprintf("local:%s#%s#result", a.doc.Path, fn.Name),
-					Kind:   SymLocal,
-					Name:   "result",
-					Detail: fmt.Sprintf("(return value) result %s", formatTypeRef(fn.RetType)),
-					File:   a.doc.Path,
-					Span:   nameSp,
-					Type:   fn.RetType,
-				},
-			}
-			a.walkExpr(ct.Expr)
-			a.popScope()
-		} else {
-			a.walkExpr(ct.Expr)
-		}
-	}
+	a.walkContracts(fn.Contracts, fn.Name, fn.RetType)
 
 	a.walkStmts(fn.Body)
 }
@@ -1393,16 +1483,35 @@ func (a *fileAnalyzer) walkTypeRef(tr TypeRef) {
 			}
 		}
 	}
+	for _, ta := range tr.TypeArgs {
+		a.walkTypeRef(ta)
+	}
+	if inv := tr.ResourceInv; inv != nil {
+		a.pushScope()
+		a.defineLocal(inv.Binder, a.doc.Toks.after(inv.Span, 2), elemTypeOfIndexable(TypeRef{Name: "Slice", DType: tr.DType, Inner: tr.Inner}), false, ModeValue)
+		a.walkExpr(inv.Expr)
+		a.popScope()
+	}
 	if tr.Name == "Func" {
 		for _, pt := range tr.FnParams {
 			a.walkTypeRef(pt)
 		}
+		var ret TypeRef
 		if tr.FnRet != nil {
-			a.walkTypeRef(*tr.FnRet)
+			ret = *tr.FnRet
+			a.walkTypeRef(ret)
+		}
+		if len(tr.FnContracts) > 0 {
+			a.pushScope()
+			for i, nm := range tr.FnParamNames {
+				a.defineLocal(nm, Span{}, tr.FnParams[i], false, ModeValue)
+			}
+			a.walkContracts(tr.FnContracts, "", ret)
+			a.popScope()
 		}
 		return
 	}
-	if tr.Span.Line <= 0 || tr.Name == "Slice" || tr.Name == "Map" || tr.Name == "Ref" {
+	if tr.Span.Line <= 0 || tr.Name == "Slice" || tr.Name == "Map" || tr.Name == "Ref" || a.tparams[tr.Name] {
 		return
 	}
 	if isCapType(tr.Name) {
@@ -1546,8 +1655,10 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 
 	case *WhileStmt:
 		a.walkExpr(s.Cond)
-		for _, inv := range s.Invariants {
-			a.walkExpr(inv.Expr)
+		for _, cs := range [][]Contract{s.Invariants, s.Decreases} {
+			for _, ct := range cs {
+				a.walkExpr(ct.Expr)
+			}
 		}
 		a.pushScope()
 		a.walkStmts(s.Body)
@@ -1570,6 +1681,9 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 		scrutTy := a.walkExpr(s.Expr)
 		ed := a.pkg.lookupEnum(scrutTy.Name)
 		for _, arm := range s.Arms {
+			for _, ta := range arm.EnumTypeArgs {
+				a.walkTypeRef(ta)
+			}
 			armEd := ed
 			if arm.EnumName != "" {
 				if e2 := a.pkg.lookupEnum(arm.EnumName); e2 != nil {
@@ -1587,7 +1701,7 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 				if armEd.EnumDecl != nil {
 					for _, v := range armEd.EnumDecl.Variants {
 						if v.Name == arm.Variant && v.HasType {
-							payloadTy = v.Type
+							payloadTy = substTypeParams(v.Type, armEd.EnumDecl.TypeParams, scrutTy.TypeArgs)
 							break
 						}
 					}
@@ -1609,6 +1723,11 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 			nsp = s.Span
 		}
 		a.defineLocal(s.Name, nsp, targetTy, s.IsMut, ModeValue)
+		a.walkStmts(s.Body)
+		a.popScope()
+
+	case *GhostBlockStmt:
+		a.pushScope()
 		a.walkStmts(s.Body)
 		a.popScope()
 
@@ -1712,9 +1831,15 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		return lt
 
 	case *IdentExpr:
+		for _, ta := range ex.TypeArgs {
+			a.walkTypeRef(ta)
+		}
 		if dot := strings.IndexByte(ex.Name, '.'); dot > 0 {
 			lhs := ex.Name[:dot]
 			rhs := ex.Name[dot+1:]
+			if a.lookupLocal(lhs) != nil {
+				return TypeRef{} // the package or the local: not for the editor to guess
+			}
 			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
 				msp := ex.MemberSpan
@@ -1776,7 +1901,10 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 
 	case *FieldExpr:
 		// Check if X is an imported package (multi-file package where another file holds the import)
-		if id, ok := ex.X.(*IdentExpr); ok {
+		if id, ok := ex.X.(*IdentExpr); ok && a.lookupLocal(id.Name) == nil {
+			for _, ta := range id.TypeArgs {
+				a.walkTypeRef(ta)
+			}
 			if dep, ok2 := a.pkg.ImportsByName[id.Name]; ok2 {
 				a.addOcc(SymOcc{Span: id.Span, SymID: "import:" + dep.Dir, Name: id.Name, Resolved: true})
 				if cd, ok3 := dep.Consts[ex.Field]; ok3 {
@@ -1810,13 +1938,20 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		sn := unwrapRefTypeName(xt)
 		if sn != "" {
 			if fd := a.pkg.lookupField(sn, ex.Field); fd != nil {
-				a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: fd.ID, Name: ex.Field, Type: fd.Type, Resolved: true})
-				return fd.Type
+				ty := fd.Type
+				if sd := a.pkg.lookupStruct(sn); sd != nil && sd.StructDecl != nil {
+					ty = substTypeParams(ty, sd.StructDecl.TypeParams, typeArgsOf(xt))
+				}
+				a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: fd.ID, Name: ex.Field, Type: ty, Resolved: true})
+				return ty
 			}
 		}
 		return TypeRef{}
 
 	case *StructLitExpr:
+		for _, ta := range ex.TypeArgs {
+			a.walkTypeRef(ta)
+		}
 		var sd *SymDef
 		if dot := strings.IndexByte(ex.TypeName, '.'); dot > 0 {
 			lhs, rhs := ex.TypeName[:dot], ex.TypeName[dot+1:]
@@ -1846,9 +1981,32 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			a.walkExpr(fld.Value)
 		}
 		if sd != nil {
-			return TypeRef{Name: sd.Name, Span: ex.Span}
+			return TypeRef{Name: sd.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
 		}
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}
+
+	case *QuantExpr:
+		elem := TypeRef{Name: "i64"}
+		if ex.Collection != nil {
+			if ct := a.walkExpr(ex.Collection); ct.Name == "Slice" {
+				elem = elemTypeOfIndexable(ct)
+			}
+		} else if ex.VarType != nil {
+			a.walkTypeRef(*ex.VarType)
+			elem = *ex.VarType
+		}
+		a.pushScope()
+		key := a.doc.Toks.after(ex.Span, 1)
+		if ex.ValVar != "" {
+			a.defineLocal(ex.KeyVar, key, TypeRef{Name: "i64"}, false, ModeValue)
+			a.defineLocal(ex.ValVar, a.doc.Toks.after(ex.Span, 3), elem, false, ModeValue)
+		} else {
+			a.defineLocal(ex.KeyVar, key, elem, false, ModeValue)
+		}
+		a.walkExpr(ex.Where)
+		a.walkExpr(ex.Body)
+		a.popScope()
+		return TypeRef{Name: "bool", Span: ex.Span}
 
 	case *IndexExpr:
 		var bt TypeRef
@@ -1885,9 +2043,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		var ptypes []TypeRef
 		for _, p := range ex.Params {
 			a.walkTypeRef(p.Type)
-			psp := p.NameSpan
-			if psp.Line == 0 {
-				psp = p.Span
+			psp := p.Span // the parser keeps no name span here
+			if p.Mode != ModeValue {
+				psp = a.doc.Toks.after(p.Span, 1)
 			}
 			a.defineLocal(p.Name, psp, p.Type, p.Mode == ModeMut, p.Mode)
 			ptypes = append(ptypes, p.Type)
@@ -1895,6 +2053,7 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		if ex.RetType.Name != "" {
 			a.walkTypeRef(ex.RetType)
 		}
+		a.walkContracts(ex.Contracts, "", ex.RetType)
 		a.walkStmts(ex.Body)
 		a.popScope()
 		rt := ex.RetType
@@ -1903,6 +2062,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 	case *CallExpr:
 		if ex.MakeType != nil {
 			a.walkTypeRef(*ex.MakeType)
+		}
+		for _, ta := range ex.TypeArgs {
+			a.walkTypeRef(ta)
 		}
 		var argTypes []TypeRef
 		for _, arg := range ex.Args {
@@ -1932,12 +2094,17 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			if msp.Line == 0 {
 				msp = ex.Span
 			}
+			local := a.lookupLocal(lhs)
+			if local != nil && (a.pkg.ImportsByName[lhs] != nil || a.pkg.lookupEnum(lhs) != nil) {
+				return TypeRef{} // the package or the local: not for the editor to guess
+			}
 			// 1. Imported package call: `avl.set(...)`
 			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
 				if fn, ok2 := dep.Funcs[rhs]; ok2 {
-					a.addOcc(SymOcc{Span: msp, SymID: fn.ID, Name: rhs, IsCall: true, Type: fn.Type, Resolved: true})
-					return fn.Type
+					ret := callResultType(fn, TypeRef{}, ex.TypeArgs)
+					a.addOcc(SymOcc{Span: msp, SymID: fn.ID, Name: rhs, IsCall: true, Type: ret, Resolved: true})
+					return ret
 				}
 				return TypeRef{}
 			}
@@ -1947,10 +2114,10 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 				if vd := a.pkg.lookupVariant(ed.Name, rhs); vd != nil {
 					a.addOcc(SymOcc{Span: msp, SymID: vd.ID, Name: rhs, Type: ed.Type, Resolved: true})
 				}
-				return ed.Type
+				return TypeRef{Name: ed.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
 			}
 			// 3. Method call on variable: `v.deposit(10)` / `os.dir(".")`
-			if def := a.lookupLocal(lhs); def != nil {
+			if def := local; def != nil {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: lhs, Type: def.Type, Resolved: true})
 				if isCapType(def.Type.Name) {
 					key := def.Type.Name + "." + rhs
@@ -1971,15 +2138,26 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 				}
 				sn := unwrapRefTypeName(def.Type)
 				if mfn := a.pkg.lookupMethod(sn, rhs); mfn != nil {
-					a.addOcc(SymOcc{Span: msp, SymID: mfn.ID, Name: rhs, IsCall: true, Type: mfn.Type, Resolved: true})
-					return mfn.Type
+					ret := callResultType(mfn, def.Type, ex.TypeArgs)
+					a.addOcc(SymOcc{Span: msp, SymID: mfn.ID, Name: rhs, IsCall: true, Type: ret, Resolved: true})
+					return ret
+				}
+				// A call through a field that holds a function.
+				if fd := a.pkg.lookupField(sn, rhs); fd != nil {
+					a.addOcc(SymOcc{Span: msp, SymID: fd.ID, Name: rhs, IsCall: true, Type: fd.Type, Resolved: true})
+					if fd.Type.FnRet != nil {
+						return *fd.Type.FnRet
+					}
 				}
 			}
 			return TypeRef{}
 		}
 
-		// Unqualified call: local Func var, package func, or builtin
-		if def := a.lookupLocal(ex.Callee); def != nil && def.Type.Name == "Func" {
+		// Unqualified call: a local wins over a package func, which wins over a builtin
+		if def := a.lookupLocal(ex.Callee); def != nil {
+			if def.Type.Name != "Func" && a.ws.builtins[ex.Callee] != nil {
+				return TypeRef{}
+			}
 			var rt TypeRef
 			if def.Type.FnRet != nil {
 				rt = *def.Type.FnRet
@@ -1988,8 +2166,9 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			return rt
 		}
 		if fn, ok := a.pkg.Funcs[ex.Callee]; ok {
-			a.addOcc(SymOcc{Span: ex.Span, SymID: fn.ID, Name: ex.Callee, IsCall: true, Type: fn.Type, Resolved: true})
-			return fn.Type
+			ret := callResultType(fn, TypeRef{}, ex.TypeArgs)
+			a.addOcc(SymOcc{Span: ex.Span, SymID: fn.ID, Name: ex.Callee, IsCall: true, Type: ret, Resolved: true})
+			return ret
 		}
 		if b, ok := a.ws.builtins[ex.Callee]; ok {
 			ret := b.Type
@@ -2032,9 +2211,56 @@ func unwrapRefTypeName(ty TypeRef) string {
 	return ty.Name
 }
 
+// typeArgsOf returns the generic arguments of ty, looking through Ref[...].
+func typeArgsOf(ty TypeRef) []TypeRef {
+	if ty.Name == "Ref" && len(ty.Inner) == 1 && ty.Inner[0] != nil {
+		return ty.Inner[0].TypeArgs
+	}
+	return ty.TypeArgs
+}
+
+// substTypeParams replaces type parameters in ty. Without arguments the result
+// is unknown rather than the bare parameter, which could name a real type.
+func substTypeParams(ty TypeRef, params []string, args []TypeRef) TypeRef {
+	for i, p := range params {
+		if ty.Name == p {
+			if i < len(args) {
+				return args[i]
+			}
+			return TypeRef{}
+		}
+	}
+	if len(params) == 0 || len(ty.Inner) == 0 {
+		return ty
+	}
+	inner := make([]*TypeRef, len(ty.Inner))
+	for i, in := range ty.Inner {
+		if in != nil {
+			t := substTypeParams(*in, params, args)
+			inner[i] = &t
+		}
+	}
+	ty.Inner = inner
+	return ty
+}
+
+// callResultType is the result type of calling fn, on recv for a method.
+func callResultType(fn *SymDef, recv TypeRef, args []TypeRef) TypeRef {
+	if fn.FnDecl == nil || len(fn.FnDecl.TypeParams) == 0 {
+		return fn.Type
+	}
+	if fn.Kind == SymMethod {
+		args = append(append([]TypeRef{}, typeArgsOf(recv)...), args...)
+	}
+	return substTypeParams(fn.Type, fn.FnDecl.TypeParams, args)
+}
+
 func elemTypeOfIndexable(bt TypeRef) TypeRef {
 	if bt.Name == "str" {
 		return TypeRef{Name: "i64"}
+	}
+	if bt.Name == "Slice" && len(bt.Inner) == 1 && bt.Inner[0] != nil && bt.DType != "u8" && bt.DType != "i32" {
+		return *bt.Inner[0]
 	}
 	if bt.Name == "Slice" {
 		if strings.HasPrefix(bt.DType, "Ref:") {
