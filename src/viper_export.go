@@ -46,12 +46,12 @@ func untranslatableErr(target string, skips []exportSkip) error {
 		parts[i] = s.Name + " (" + s.Reason + ")"
 	}
 	return fmt.Errorf("E311_EXPORT_UNTRANSLATABLE: %s export left out %d function(s) whose promises it cannot state: %s",
-		target, len(skips), strings.Join(parts, "; "))
+		target, len(skips), sourceNames(strings.Join(parts, "; ")))
 }
 
 // exportComment makes s safe inside a one-line comment and a Lean block comment.
 func exportComment(s string) string {
-	return strings.NewReplacer("\n", " ", "\r", " ", "-/", "- /", "/-", "/ -").Replace(s)
+	return strings.NewReplacer("\n", " ", "\r", " ", "-/", "- /", "/-", "/ -").Replace(sourceNames(s))
 }
 
 // uniqueNames hands out names that are not in use yet.
