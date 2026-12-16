@@ -82,7 +82,7 @@ func narrow_trunc(big i64) i64
     ensures result == 256
 {
     var b u8 = 0
-    b = big
+    b = u8(big)
     return b
 }
 `
@@ -114,7 +114,7 @@ func narrow_trunc_ok(big i64) i64
     ensures result == 0
 {
     var b u8 = 0
-    b = big
+    b = u8(big)
     return b
 }
 `

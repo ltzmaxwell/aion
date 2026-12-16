@@ -29,9 +29,88 @@ type monomorphizer struct {
 	instCount map[string]int // templateName -> instantiation count
 	queue     []*FnDecl      // newly instantiated concrete functions to rewrite
 	err       *Diagnostic
+	curFile   string // file and package of the function being rewritten
+	curPkg    string
+}
+
+func declName(fn *FnDecl) string {
+	if strings.Contains(fn.Name, ".") {
+		return fmt.Sprintf("method %q", fn.Name)
+	}
+	return fmt.Sprintf("function %q", fn.Name)
+}
+
+// checkDuplicateDecls refuses two declarations of one name; every later pass keeps only the last.
+func checkDuplicateDecls(f *File) *Diagnostic {
+	var found *Diagnostic
+	once := func(file string, seen map[string]Span, what, name string, sp Span) {
+		if file == "" {
+			file = f.Path
+		}
+		if prev, dup := seen[name]; dup && name != "_" && found == nil {
+			found = diagAt(file, sp, "E200_TYPE_ERROR", fmt.Sprintf("duplicate %s %q (first declared at line %d)", what, name, prev.Line))
+		}
+		seen[name] = sp
+	}
+	typeParams := func(file string, names []string, sp Span) {
+		seen := map[string]Span{}
+		for _, n := range names {
+			once(file, seen, "type parameter", n, sp)
+		}
+	}
+	params := func(file string, ps []Param) {
+		seen := map[string]Span{}
+		for _, p := range ps {
+			once(file, seen, "parameter", p.Name, p.Span)
+		}
+	}
+	types, funcs := map[string]Span{}, map[string]Span{}
+	cNames := map[string]*FnDecl{} // by name in the generated C
+	for _, sd := range f.Structs {
+		once(sd.File, types, "type", sd.Name, sd.Span)
+		typeParams(sd.File, sd.TypeParams, sd.Span)
+		seen := map[string]Span{}
+		for _, fld := range sd.Fields {
+			once(sd.File, seen, "field", fld.Name, fld.Span)
+		}
+	}
+	for _, ed := range f.Enums {
+		once(ed.File, types, "type", ed.Name, ed.Span)
+		typeParams(ed.File, ed.TypeParams, ed.Span)
+		seen := map[string]Span{}
+		for _, v := range ed.Variants {
+			once(ed.File, seen, "variant", v.Name, v.Span)
+		}
+	}
+	for _, id := range f.Interfaces {
+		once(id.File, types, "type", id.Name, id.Span)
+		seen := map[string]Span{}
+		for _, im := range id.Methods {
+			once(id.File, seen, "method", im.Name, im.Span)
+			params(id.File, im.Params)
+		}
+	}
+	for _, fn := range f.Funcs {
+		once(fn.File, funcs, "function", fn.Name, fn.Span)
+		cName := strings.Replace(fn.Name, ".", "__", 1)
+		if prev := cNames[cName]; prev != nil && prev.Name != fn.Name && found == nil {
+			file := fn.File
+			if file == "" {
+				file = f.Path
+			}
+			found = diagAt(file, fn.Span, "E200_TYPE_ERROR", fmt.Sprintf("%s clashes with %s (line %d), because both get the same name in the generated code; rename one", declName(fn), declName(prev), prev.Span.Line))
+		}
+		cNames[cName] = fn
+		typeParams(fn.File, fn.TypeParams, fn.Span)
+		params(fn.File, fn.Params)
+	}
+	return found
 }
 
 func monomorphizeFile(f *File) *Diagnostic {
+	if d := checkDuplicateDecls(f); d != nil {
+		return d
+	}
 	m := &monomorphizer{
 		file:            f,
 		structTemplates: map[string]*StructDecl{},
@@ -44,7 +123,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		instCount:       map[string]int{},
 	}
 
-	hasGenerics := false
+	hasGenerics := usesPostfixCalls(f)
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
 			m.structTemplates[sd.Name] = sd
@@ -545,6 +624,7 @@ func (m *monomorphizer) rewriteFn(fn *FnDecl, env map[string]TypeRef) {
 	for i := range fn.RetTypes {
 		fn.RetTypes[i] = m.rewriteType(fn.RetTypes[i], env)
 	}
+	m.curFile, m.curPkg = fn.File, fn.Pkg
 	m.rewriteStmts(fn.Body, env, vars)
 }
 
@@ -611,6 +691,9 @@ func (m *monomorphizer) rewriteStmts(stmts []Stmt, env map[string]TypeRef, vars 
 			s.Target = m.rewriteExpr(s.Target, env, vars)
 			sub := cloneVarMap(vars)
 			if ty, ok := m.inferExprType(s.Target, vars); ok {
+				if ty.Name == "Mutex" {
+					ty = sliceElemRef(ty)
+				}
 				sub[s.Name] = ty
 			}
 			m.rewriteStmts(s.Body, env, sub)
@@ -754,6 +837,32 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		for i := range ex.Args {
 			ex.Args[i].Expr = m.rewriteExpr(ex.Args[i].Expr, env, vars)
 		}
+		if len(ex.TypeArgs) == 1 {
+			// `fs[i](x)` parses like a generic call; with a variable `fs` it calls an element.
+			if _, isVar := vars[ex.Callee]; isVar {
+				var idx Expr = &IdentExpr{Name: ex.TypeArgs[0].Name, Span: ex.TypeArgs[0].Span}
+				if n := strings.TrimPrefix(ex.TypeArgs[0].Name, "#const:"); n != ex.TypeArgs[0].Name {
+					v, _ := strconv.ParseInt(n, 0, 64)
+					idx = &IntLitExpr{Val: v, UVal: uint64(v), Span: ex.TypeArgs[0].Span}
+				}
+				fv := &IndexExpr{Base: ex.Callee, Index: idx, Span: ex.Span}
+				ex.Callee, ex.TypeArgs = ".()", nil
+				ex.Args = append([]CallArg{{Expr: fv, Span: ex.Span}}, ex.Args...)
+			}
+		}
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			if ty, isVar := vars[ex.Callee[:dot]]; isVar {
+				if fty, ok := m.fieldType(ty, ex.Callee[dot+1:]); ok && fty.Name == "Func" && m.methodOf(ty, ex.Callee[dot+1:]) == nil {
+					fv := &FieldExpr{X: &IdentExpr{Name: ex.Callee[:dot], Span: ex.Span}, Field: ex.Callee[dot+1:], Span: ex.Span, FieldSpan: ex.MemberSpan}
+					ex.Callee = ".()"
+					ex.Args = append([]CallArg{{Expr: fv, Span: ex.Span}}, ex.Args...)
+				}
+			}
+		}
+		if strings.HasPrefix(ex.Callee, ".") {
+			m.resolvePostfix(ex, vars)
+			return ex
+		}
 		// 3. Generic enum payload constructor: `Option[i64].Some(42)` or `result.Option[i64].Some(42)`
 		if len(ex.TypeArgs) > 0 {
 			if dot := strings.LastIndexByte(ex.Callee, '.'); dot > 0 {
@@ -793,6 +902,163 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		return ex
 	}
 	return e
+}
+
+// usesPostfixCalls reports whether f calls or slices a value that is not a plain variable.
+func usesPostfixCalls(f *File) bool {
+	fields := map[string]bool{}
+	for _, sd := range f.Structs {
+		for _, fld := range sd.Fields {
+			if fld.Type.Name == "Func" {
+				fields[fld.Name] = true
+			}
+		}
+	}
+	found := false
+	for _, fn := range f.Funcs {
+		visitStmts(fn.Body, func(e Expr) {
+			if ce, ok := e.(*CallExpr); ok {
+				dot := strings.LastIndexByte(ce.Callee, '.')
+				found = found || dot == 0 || len(ce.TypeArgs) > 0 || (dot > 0 && fields[ce.Callee[dot+1:]])
+			}
+		}, nil)
+	}
+	return found
+}
+
+func (m *monomorphizer) fieldType(ty TypeRef, name string) (TypeRef, bool) {
+	sn := ty.Name
+	if sn == "Ref" {
+		sn = ty.DType
+	}
+	if sd, ok := m.concreteStructs[sn]; ok {
+		for _, f := range sd.Fields {
+			if f.Name == name {
+				return f.Type, true
+			}
+		}
+	}
+	return TypeRef{}, false
+}
+
+// methodOf finds the method a value of type ty answers to, with or without its package prefix.
+func (m *monomorphizer) methodOf(ty TypeRef, meth string) *FnDecl {
+	names := []string{ty.Name + "." + meth}
+	if ty.Name == "Ref" {
+		names = []string{"Ref_" + ty.DType + "." + meth, ty.DType + "." + meth}
+	}
+	for _, n := range names {
+		if fn, ok := m.concreteFuncs[n]; ok {
+			return fn
+		}
+	}
+	for _, n := range names {
+		for _, fn := range m.file.Funcs {
+			if fn.Recv != nil && strings.HasSuffix(fn.Name, "."+n) {
+				return fn
+			}
+		}
+	}
+	return nil
+}
+
+// resolvePostfix turns a call on an expression into a named call: the receiver's method,
+// or a small generated function that binds the value to a parameter and uses it there.
+func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
+	recv, op := &ex.Args[0], ex.Callee
+	ty, ok := m.inferExprType(recv.Expr, vars)
+	if !ok {
+		m.fail(ex.Span, "E200_TYPE_ERROR", "cannot tell the type of the value used here; assign it to a variable first")
+		return
+	}
+	self := &IdentExpr{Name: "self__", Span: ex.Span}
+	params := []Param{{Name: self.Name, Type: ty, Span: ex.Span}}
+	arg := func(mode PassMode, name string, pty TypeRef) CallArg {
+		params = append(params, Param{Mode: mode, Name: name, Type: pty, Span: ex.Span})
+		return CallArg{Mode: mode, Expr: &IdentExpr{Name: name, Span: ex.Span}, Span: ex.Span}
+	}
+	synth := func(name string, ret TypeRef, rets []TypeRef, cts []Contract, body Expr) {
+		name = strings.ReplaceAll(name, ".", "_")
+		ex.Callee = name
+		if _, done := m.concreteFuncs[name]; done {
+			return
+		}
+		st := []Stmt{&ReturnStmt{Value: body, Span: ex.Span}}
+		if ret.Name == "" && len(rets) == 0 {
+			st = []Stmt{&ExprStmt{Expr: body, Span: ex.Span}}
+		}
+		fn := &FnDecl{Name: name, Params: params, RetType: ret, RetTypes: rets, Contracts: cts, Body: st,
+			Span: ex.Span, NameSpan: ex.Span, EndSpan: ex.Span, File: m.curFile, Pkg: m.curPkg}
+		m.concreteFuncs[name] = fn
+		m.file.Funcs = append(m.file.Funcs, fn)
+	}
+	if fty, isField := m.fieldType(ty, op[1:]); isField && fty.Name == "Func" && m.methodOf(ty, op[1:]) == nil {
+		recv.Expr = &FieldExpr{X: recv.Expr, Field: op[1:], Span: ex.Span, FieldSpan: ex.MemberSpan}
+		op, ty = ".()", fty
+		params[0].Type = fty
+	}
+	switch op {
+	case ".()":
+		if ty.Name != "Func" {
+			m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("cannot call a value of type %s", formatTypeRefShort(ty)))
+			return
+		}
+		params[0].Type.Scoped = true
+		call := &CallExpr{Callee: self.Name, Span: ex.Span, EndSpan: ex.EndSpan}
+		for i, pt := range ty.FnParams {
+			name := fmt.Sprintf("a%d__", i)
+			if i < len(ty.FnParamNames) && ty.FnParamNames[i] != "" {
+				name = ty.FnParamNames[i]
+			}
+			call.Args = append(call.Args, arg(ModeValue, name, pt))
+		}
+		var ret TypeRef
+		if ty.FnRet != nil {
+			ret = *ty.FnRet
+		}
+		name := "call__" + mangleTypeRef(ty)
+		if len(ty.FnContracts) > 0 {
+			name += fmt.Sprintf("_%d_%d", ex.Span.Line, ex.Span.Col)
+		}
+		synth(name, ret, nil, ty.FnContracts, call)
+	case ".[:]":
+		if ty.Name != "Slice" && ty.Name != "str" {
+			m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("cannot slice a value of type %s", formatTypeRefShort(ty)))
+			return
+		}
+		i64 := TypeRef{Name: "i64", Span: ex.Span}
+		sl := &SliceExpr{Base: self.Name, Lo: arg(ModeValue, "lo", i64).Expr, Span: ex.Span}
+		name := "slicefrom__" + mangleTypeRef(ty)
+		if len(ex.Args) == 3 {
+			sl.Hi = arg(ModeValue, "hi", i64).Expr
+			name = "slice__" + mangleTypeRef(ty)
+		}
+		synth(name, ty, nil, nil, sl)
+	default:
+		meth := op[1:]
+		if fn := m.methodOf(ty, meth); fn != nil && len(fn.Params) > 0 {
+			ex.Callee = fn.Name
+			recv.Mode = fn.Params[0].Mode
+			return
+		}
+		for _, id := range m.file.Interfaces {
+			if id.Name != ty.Name {
+				continue
+			}
+			for _, im := range id.Methods {
+				if im.Name != meth {
+					continue
+				}
+				call := &CallExpr{Callee: self.Name + "." + meth, Span: ex.Span, EndSpan: ex.EndSpan}
+				for _, p := range im.Params {
+					call.Args = append(call.Args, arg(p.Mode, p.Name, p.Type))
+				}
+				synth("dyn__"+ty.Name+"_"+meth, im.RetType, im.RetTypes, im.Contracts, call)
+				return
+			}
+		}
+		m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("type %s has no method %q that can be called on an expression; if it has one, assign the value to a variable first", formatTypeRefShort(ty), meth))
+	}
 }
 
 func (m *monomorphizer) inferCallTypeArgs(tmpl *FnDecl, args []CallArg, vars map[string]TypeRef) ([]TypeRef, bool) {
@@ -981,7 +1247,31 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		if ty, ok := vars[ex.Name]; ok {
 			return ty, true
 		}
+		if fn, ok := m.concreteFuncs[ex.Name]; ok {
+			rt := fn.RetType
+			ty := TypeRef{Name: "Func", FnRet: &rt}
+			for _, p := range fn.Params {
+				ty.FnParams = append(ty.FnParams, p.Type)
+			}
+			return ty, true
+		}
 		return TypeRef{}, false
+	case *UnaryExpr:
+		return m.inferExprType(ex.X, vars)
+	case *BinaryExpr:
+		switch ex.Op {
+		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
+			return TypeRef{Name: "bool"}, true
+		}
+		if isLitExpr(ex.Left) {
+			if ty, ok := m.inferExprType(ex.Right, vars); ok {
+				return ty, true
+			}
+		}
+		return m.inferExprType(ex.Left, vars)
+	case *SliceExpr:
+		ty, ok := vars[ex.Base]
+		return ty, ok
 	case *StructLitExpr:
 		return TypeRef{Name: ex.TypeName}, true
 	case *FnLitExpr:
@@ -1025,6 +1315,9 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		}
 		if ok && baseTy.Name == "Slice" {
 			return sliceElemRef(baseTy), true
+		}
+		if ok && baseTy.Name == "str" {
+			return TypeRef{Name: "i64"}, true
 		}
 		return TypeRef{}, false
 	case *CallExpr:
@@ -1087,6 +1380,31 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		switch ex.Callee {
 		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
 			return TypeRef{Name: ex.Callee}, true
+		}
+		if ty, ok := vars[ex.Callee]; ok && ty.Name == "Func" && ty.FnRet != nil {
+			return *ty.FnRet, ty.FnRet.Name != ""
+		}
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			for _, id := range m.file.Interfaces {
+				for _, im := range id.Methods {
+					if id.Name == vars[ex.Callee[:dot]].Name && im.Name == ex.Callee[dot+1:] {
+						return im.RetType, im.RetType.Name != ""
+					}
+				}
+			}
+		}
+		if sig, ok := builtinSigs[ex.Callee]; ok && sig.ret != "" {
+			return builtinType(sig.ret), true
+		}
+		if len(ex.Args) > 0 {
+			switch ex.Callee {
+			case "chan_recv", "chan_try_recv", "chan_recv_timeout", "mutex_get":
+				if ty, ok := m.inferExprType(ex.Args[0].Expr, vars); ok && (ty.Name == "Chan" || ty.Name == "Mutex") {
+					return sliceElemRef(ty), true
+				}
+			case "append", "old", "declassify", "sqrt", "rsqrt", "exp", "log", "cos", "sin", "pow":
+				return m.inferExprType(ex.Args[0].Expr, vars)
+			}
 		}
 	}
 	return TypeRef{}, false
@@ -1392,4 +1710,15 @@ func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 	default:
 		return e
 	}
+}
+
+// isLitExpr reports whether e is a bare number, which takes the type of the other operand.
+func isLitExpr(e Expr) bool {
+	switch x := e.(type) {
+	case *IntLitExpr, *FloatLitExpr:
+		return true
+	case *UnaryExpr:
+		return x.Op == "-" && isLitExpr(x.X)
+	}
+	return false
 }
