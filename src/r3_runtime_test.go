@@ -296,6 +296,20 @@ func main() i64 { if true { foo := 5 print_i64(foo) } print_i64(ap(foo)) return 
 	})
 }
 
+func TestR3S8Implication(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "right_side_not_run", src: `
+func se(s str) bool { print_str(s) return true }
+func idx() i64 { print_str("IDX") return 0 }
+func main() i64 { xs := make([]i64, 2) var f bool = false var g bool = true
+    a := f ==> se("x") b := f ==> xs[idx()] == 0 c := f ==> i64_to_str(idx()) == "0" d := g ==> i64_to_str(idx()) == "1"
+    if a && b && c && !d { print_str("ok") } return 0 }`, want: "IDXok"},
+		{name: "contract_guard", src: `
+func g(xs []i64, i i64) i64 requires i >= 0 && i < 100 requires (i > 0) ==> (len(xs) > 10 / i) { return 1 }
+func main() i64 { xs := make([]i64, 12) var i i64 = 0 print_i64(g(xs, i)) return 0 }`, want: "1"},
+	})
+}
+
 func TestR3S15DiscardedMultiReturn(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "released", src: `
