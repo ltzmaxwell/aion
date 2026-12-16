@@ -299,3 +299,145 @@ func main() i64 {
 `, "99,99,-3, 104,0,0,/0,2,101, 99,99,1,10 199", "", ""},
 	})
 }
+
+// Renaming a local that hides another reaches every use once and takes no name already in use.
+func TestRenamedLocalsKeepTheirMeaning(t *testing.T) {
+	runR3Cases(t, []r3RunCase{
+		{"element_call", `
+func main() i64 {
+    var fs []func(i64) i64 = make([]func(i64) i64, 0)
+    push(mut fs, func(x i64) i64 { return x + 100 })
+    push(mut fs, func(x i64) i64 { return x + 200 })
+    var i i64 = 1
+    if i == 1 {
+        var i i64 = 0
+        print_i64(fs[i](5))
+    }
+    return 0
+}
+`, "105", "", ""},
+		{"constant_has_the_name", `
+const x__s2 = 99
+func main() i64 {
+    var x i64 = 1
+    if x == 1 {
+        var x i64 = 2
+        print_i64(x)
+        print_str(" ")
+        print_i64(x__s2)
+    }
+    return 0
+}
+`, "2 99", "", ""},
+		{"mixed", `
+const K = 1
+const tmp__21_9_0 = 77
+type W struct { fs []func(i64) i64 }
+enum x__s2 { A, B }
+func self__(a i64) i64 { return 5 }
+func inc(x i64) i64 { return x + 1 }
+func dbl(x i64) i64 { return x * 2 }
+func twice[T](f func(T) T, v T) T { return f(f(v)) }
+func pick(mut i i64) i64 { i = i + 1 return i - 1 }
+func main() i64 {
+    var fs []func(i64) i64 = make([]func(i64) i64, 0)
+    push(mut fs, inc)
+    push(mut fs, dbl)
+    print_i64(fs[K](5)) print_str(" ")
+    print_i64(fs[0](5)) print_str(" ")
+    var w W = W{fs: fs}
+    var i i64 = 0
+    if i == 0 {
+        var i i64 = 1
+        var xs []i64 = make([]i64, 3)
+        xs[pick(mut i)] += 5
+        print_i64(xs[1] + tmp__21_9_0) print_str(" ")
+        print_i64(fs[i - 1](5)) print_str(" ")
+        i--
+        print_i64(w.fs[i](5)) print_str(" ")
+        xs[i]++ xs[i + 1] -= 2
+        xs[i64(i)] += 100
+        print_i64(xs[1]) print_str(" ")
+    }
+    print_i64(twice[i64](inc, 3)) print_str(" ")
+    var x i64 = 1
+    if x == 1 { var x i64 = 2 match x__s2.A { x__s2.A => { print_i64(x) } x__s2.B => { print_i64(0) } } }
+    return 0
+}
+`, "10 6 82 10 10 106 5 2", "", ""},
+		{"element_or_generic_call", `
+func fs(x i64) i64 { return x * 1000 }
+func gen[T](v T) T { return v }
+func g(fs []func(i64) i64, i i64) i64 { return fs[i](5) }
+func main() i64 {
+    var a []func(i64) i64 = make([]func(i64) i64, 0)
+    push(mut a, fs)
+    print_i64(g(a, 0))
+    if len(a) == 1 {
+        let gen = a
+        let i64 = 0
+        print_i64(gen[0](2))
+    }
+    print_i64(gen[i64](3))
+    return 0
+}
+`, "500020003", "", ""},
+	})
+}
+
+// A name the compiler makes while parsing is not one the source uses.
+func TestParserTemporariesAvoidSourceNames(t *testing.T) {
+	const src = "package main\nconst TMP = 77\nfunc f(mut i i64) i64 { i = i + 1 return 0 }\nfunc main() i64 {\n var i i64 = 0\n var xs []i64 = make([]i64, 2)\n xs[f(mut i)] += 5\n print_i64(TMP + xs[0])\n return 0\n}"
+	f, d := parseFile("t.ao", src)
+	if d != nil {
+		t.Fatal(d.Message)
+	}
+	name := ""
+	for _, st := range f.Funcs[1].Body {
+		if v, ok := st.(*VarDeclStmt); ok && strings.HasPrefix(v.Name, "tmp__") {
+			name = v.Name
+		}
+	}
+	if name == "" {
+		t.Fatal("no temporary found; the test no longer tests anything")
+	}
+	runR3Cases(t, []r3RunCase{{"same_name", strings.ReplaceAll(strings.Replace(src, "package main\n", "", 1), "TMP", name), "82", "", ""}})
+}
+
+// A package's own function used as a value stays its own, whatever the importer declares.
+func TestImportedFunctionValueIsItsOwn(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"lib/lib.ao": `package lib
+const K = 1
+type T struct { xs []i64 }
+func add1(x i64) i64 { return x + 1 }
+func add2(x i64) i64 { return x + 2 }
+func f() i64 {
+    var xs []i64 = make([]i64, 3)
+    xs[K] += 5
+    xs[K]++
+    var t T = T{xs: make([]i64, 3)}
+    t.xs[K] += 7
+    xs[i64(K)] += 1
+    xs[len("ab")] += K
+    var fs []func(i64) i64 = make([]func(i64) i64, 0)
+    push(mut fs, add1)
+    push(mut fs, add2)
+    let k = 0
+    return xs[K] * 100 + t.xs[K] * 10 + fs[K](5) + fs[k](1) + xs[2]
+}
+`,
+		"main.ao": `package main
+import "./lib"
+func add1(x i64) i64 { return x + 1000 }
+func add2(x i64) i64 { return x + 2000 }
+func main() i64 { print_i64(lib.f()) let g = lib.add2 print_i64(g(1)) return 0 }
+`,
+		"plain.ao": "package main\nimport \"./lib\"\nfunc main() i64 { print_i64(lib.f()) return 0 }\n",
+	})
+	for file, want := range map[string]string{"main.ao": "7803", "plain.ao": "780"} {
+		if out, errOut, code := runAionc(t, dir, "run", file); code != 0 || out != want {
+			t.Errorf("%s: code %d stdout %q stderr %q, want %q", file, code, out, errOut, want)
+		}
+	}
+}

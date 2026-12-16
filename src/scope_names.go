@@ -26,19 +26,19 @@ func uniqueLocalNames(f *File) {
 	for nm := range own {
 		taken[nm] = true
 	}
+	for _, nm := range typeNames(f) {
+		taken[nm] = true
+	}
+	for _, cd := range f.Consts {
+		taken[cd.Name] = true
+	}
+	for nm := range imports {
+		taken[nm] = true
+	}
 	var done []*nameResolver
 	for _, fn := range f.Funcs {
 		r := &nameResolver{own: own, imports: imports, taken: taken, count: map[string]int{}}
-		r.push()
-		if fn.Recv != nil {
-			r.declare(&fn.Recv.Name)
-		}
-		for i := range fn.Params {
-			r.declare(&fn.Params[i].Name)
-		}
-		r.contracts(fn.Contracts)
-		r.stmts(fn.Body)
-		r.pop()
+		r.fn(fn)
 		for _, b := range r.all {
 			taken[b.name] = true
 		}
@@ -47,6 +47,24 @@ func uniqueLocalNames(f *File) {
 	for _, r := range done {
 		r.apply()
 	}
+}
+
+// typeNames lists the names of f's types and their parameters.
+func typeNames(f *File) []string {
+	var out []string
+	for _, d := range f.Structs {
+		out = append(append(out, d.Name), d.TypeParams...)
+	}
+	for _, d := range f.Enums {
+		out = append(append(out, d.Name), d.TypeParams...)
+	}
+	for _, d := range f.Interfaces {
+		out = append(out, d.Name)
+	}
+	for _, fn := range f.Funcs {
+		out = append(out, fn.TypeParams...)
+	}
+	return out
 }
 
 const shadowMark = "__s"
@@ -86,9 +104,22 @@ type nameResolver struct {
 	count   map[string]int
 
 	// When set, these see each outer name read, each one assigned, and each call.
-	visit  func(string)
+	visit  func(*string)
 	assign func(string)
 	call   func(*CallExpr, func(string) bool)
+}
+
+func (r *nameResolver) fn(fn *FnDecl) {
+	r.push()
+	if fn.Recv != nil {
+		r.declare(&fn.Recv.Name)
+	}
+	for i := range fn.Params {
+		r.declare(&fn.Params[i].Name)
+	}
+	r.contracts(fn.Contracts)
+	r.stmts(fn.Body)
+	r.pop()
 }
 
 func (r *nameResolver) push() { r.scopes = append(r.scopes, map[string]*localName{}) }
@@ -129,7 +160,7 @@ func (r *nameResolver) use(p *string) {
 	if b := r.find(head); b != nil {
 		b.refs = append(b.refs, p)
 	} else if r.visit != nil {
-		r.visit(head)
+		r.visit(p)
 	}
 }
 
@@ -325,7 +356,11 @@ func (r *nameResolver) expr(e Expr) {
 		}
 	case *CallExpr:
 		if b := r.find(x.Callee); b != nil {
-			b.called = true
+			if len(x.TypeArgs) == 1 {
+				callElement(x)
+			} else {
+				b.called = true
+			}
 		}
 		if r.call != nil {
 			r.call(x, func(nm string) bool { return r.find(nm) != nil })

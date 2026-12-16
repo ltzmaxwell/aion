@@ -15,6 +15,9 @@ func orderEffects(f *File) {
 	for _, sd := range f.Structs {
 		o.structs[sd.Name] = sd
 	}
+	for _, nm := range typeNames(f) {
+		o.taken[nm] = true
+	}
 	for _, fn := range f.Funcs {
 		o.fns[fn.Name] = fn
 		o.taken[fn.Name] = true
@@ -559,7 +562,9 @@ func (o *orderer) copied(lit *FnLitExpr) map[string]bool {
 			}
 		}
 	}
-	r.visit, r.assign = note(reads), note(writes)
+	read := note(reads)
+	r.visit = func(p *string) { read(head(*p)) }
+	r.assign = note(writes)
 	r.call = func(x *CallExpr, inner func(string) bool) {
 		if h := head(x.Callee); !inner(h) && o.mutReceiver(x) {
 			writes[h] = true
