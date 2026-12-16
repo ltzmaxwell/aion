@@ -1238,6 +1238,15 @@ func size(s str) i64
 {
     return len(s)
 }
+func sum(xs []i64, i i64) i64
+    requires i >= 0 && i <= len(xs)
+    decreases len(xs) - i
+{
+    if i >= len(xs) {
+        return 0
+    }
+    return wrap_add(xs[i], sum(xs, i + 1))
+}
 func cells(rows []Row) i64 {
     var last i64 = 0
     var i i64 = 0

@@ -17,6 +17,8 @@ type viperStubDecl struct {
 	returns  []viperTypedParam // for method: named returns; for function: single return type in returns[0].vtype
 	requires []string
 	ensures  []string
+
+	returnsAlways bool // a method that always returns: functions with `decreases` may call it
 }
 
 type viperTypedParam struct {
@@ -78,6 +80,9 @@ func (g *vipergen) emitViperStubs(buf *bytes.Buffer) {
 			}
 			for _, req := range st.requires {
 				fmt.Fprintf(buf, "  requires %s\n", req)
+			}
+			if st.returnsAlways && g.needDecreases {
+				buf.WriteString("  decreases\n")
 			}
 			for _, ens := range st.ensures {
 				fmt.Fprintf(buf, "  ensures %s\n", ens)
