@@ -57,9 +57,9 @@ Speedup: 1.46x (0 Perceus RC leaks verified)
 # -> proof_opt: bounds=136/293 overflow=184/451 divmod=26/28 invariants=0/0 (total_elided=346)
 
 ./bin/aionc check --report-elided packages/nn
-# -> proof_opt: bounds=99/207 overflow=33/269 divmod=5/21 invariants=20/20 (total_elided=157)
+# -> proof_opt: bounds=116/212 overflow=35/342 divmod=7/24 invariants=20/20 (total_elided=178)
 ```
-Without editing a single line of `std/crypto`, Aion automatically proves and removes **346 runtime checks** (and **157 checks** inside `packages/nn`).
+Without editing a single line of `std/crypto`, Aion automatically proves and removes **346 runtime checks** (and **178 checks** inside `packages/nn`).
 
 ### Differential Soundness Verification
 Proof-guided check elision is verified by an automated differential tester ([`src/prover_diff_test.go`](../src/prover_diff_test.go)) that synthesizes random Aion programs (covering slices, structs, `Ref[T]`, `mut` calls, `with mut`, `region` scoping, counting loops with `invariant`, `i8`/`u8`/`u64`/`i64` arithmetic, casts, and contracts), compiles each with `-O2 -fno-inline` both with and without check elision, and asserts identical outputs and traps:
