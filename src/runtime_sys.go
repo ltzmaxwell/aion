@@ -40,6 +40,15 @@ static inline AionStr aion_str_lit(const char* s) {
     return (AionStr){ s, (int64_t)strlen(s), 0 };
 }
 
+static inline AionStr aion_str_litn(const char* s, int64_t n) {
+    return (AionStr){ s, n, 0 };
+}
+
+static int64_t aion_print_s(AionStr s) {
+    if (s.len > 0) fwrite(s.data, 1, (size_t)s.len, stdout);
+    return 0;
+}
+
 static inline AionStr aion_str_alloc(int64_t n) {
     if (n < 0) n = 0;
     char* p = (char*)aion_rc_alloc(n + 1);

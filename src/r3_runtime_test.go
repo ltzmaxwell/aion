@@ -334,6 +334,15 @@ func main() i64 { f := func(n i64) i64 { var i i64 = 0 for i < n { defer print_s
 	})
 }
 
+func TestR3S11StringBytes(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "nul_and_trigraph", src: "\nfunc main() i64 { s := \"\x00b\" print_i64(len(s)) print_i64(i64(s[0])) print_i64(i64(s[1]))\n" +
+			"t := \"\x01ab\" print_i64(len(t)) print_str(\"what??/|\") print_i64(len(\"a\x00\" + \"b\")) return 0 }", want: "20983what??/|3"},
+		{name: "c1_control_and_bad_utf8", src: "\nfunc main() i64 { s := \"x\u0085y\" print_i64(len(s)) print_i64(i64(s[2])) t := \"\xffb\" print_i64(i64(t[0])) print_i64(len(t)) return 0 }", want: "41332552"},
+		{name: "print_keeps_nul", src: "\nfunc main() i64 { s := \"a\x00b\" print_str(s + \"\x00\") return 0 }", want: "a\x00b\x00"},
+	})
+}
+
 func TestR3S15DiscardedMultiReturn(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "released", src: `
