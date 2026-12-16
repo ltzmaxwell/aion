@@ -271,7 +271,7 @@ func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath stri
 		argParts = append(argParts, "--z3Exe="+z3Path)
 	}
 	if backend == "silicon" {
-		argParts = append(argParts, "--numberOfParallelVerifiers=4", "--exhaleMode=2", "--proverArgs=memory_max_size=2000", "--proverConfigArgs=smt.arith.solver=6")
+		argParts = append(argParts, fmt.Sprintf("--numberOfParallelVerifiers=%d", viperParallelCores()), "--exhaleMode=2", "--proverArgs=memory_max_size=2000", "--proverConfigArgs=smt.arith.solver=6")
 		if withCex {
 			argParts = append(argParts, "--counterexample=variables")
 		}
@@ -285,7 +285,7 @@ func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath stri
 	})
 	client := viperDaemonHTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 120 * time.Second}
+		client = &http.Client{Timeout: viperExecTimeout(backend)}
 	}
 	resp, err := client.Post(strings.TrimRight(baseURL, "/")+"/verify", "application/json", bytes.NewReader(postBody))
 	if err != nil {
