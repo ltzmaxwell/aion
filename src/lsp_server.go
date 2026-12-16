@@ -2272,6 +2272,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 		res["verdict"] = vinfo.Verdict
 		res["backend"] = vinfo.Backend
 		res["verified_fns"] = vinfo.VerifiedFns
+		res["not_checked_fns"] = vinfo.NotChecked
 	}
 	if vdiag != nil {
 		res["error_code"] = vdiag.ErrorCode

@@ -451,13 +451,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 				return false
 			}
 		}
-		gVars := collectFnGhostVars(fn)
-		for _, ct := range fn.Contracts {
-			if (ct.Kind == "requires" || ct.Kind == "preserves") && (isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, fnByName, gVars)) {
-				return false
-			}
-		}
-		return true
+		return !asksUncheckedByCode(fn, fnByName)
 	}
 
 	merged := 0

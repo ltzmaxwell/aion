@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -469,4 +471,90 @@ func f(x i64) i64
 func main() i64 { print_i64(f(str_to_i64("-9223372036854775806"))) return 0 }
 `, "", "integer overflow", ""},
 	})
+}
+
+// A main that Viper leaves out is named as not checked and never counts as proven.
+func TestMainLeftOutIsNotProven(t *testing.T) {
+	const src = `package main
+func first_pos(xs []i64) i64
+    requires len(xs) > 0
+    requires forall k, v in xs: v > 0
+    ensures result > 0
+{
+    return xs[0]
+}
+func main() i64 {
+    xs := make([]i64, 1)
+    return first_pos(xs)
+}
+`
+	const keeps = `package main
+type P struct { n i64 }
+func f(mut p P, n i64) i64
+    preserves n > 0
+{
+    return 100 / n
+}
+func main() i64 {
+    var p = P{n: 1}
+    return f(mut p, args_len())
+}
+`
+	main := func(t *testing.T, src string) map[string]bool {
+		f := r3File(t, src)
+		obs, d := proveFile(f)
+		if d != nil {
+			t.Fatal(d.Message)
+		}
+		got := map[string]bool{}
+		for _, o := range obs {
+			if o.Fn == "main" {
+				got[o.Kind+" "+o.Status] = true
+			}
+		}
+		return got
+	}
+	t.Run("pending_without_viper", func(t *testing.T) {
+		if got := main(t, src); !got["requires tier2_pending"] {
+			t.Fatalf("the forall asked of main is not listed: %v", got)
+		}
+		if got := main(t, keeps); !got["preserves unknown"] {
+			t.Fatalf("the preserves asked of main is not listed: %v", got)
+		}
+	})
+	t.Run("certificate", func(t *testing.T) {
+		needLiveSilicon(t)
+		dir := writeTree(t, map[string]string{"a.ao": src})
+		out, errOut, code := runAionc(t, dir, "check", "--viper", "--report", "--emit-cert", "a.json", "a.ao")
+		if code != 0 || !strings.Contains(out, "status=tier2_pending") || !strings.Contains(out, "not_checked=main") {
+			t.Fatalf("exit %d, report %q %s", code, out, errOut)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, "a.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c Cert
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		if c.Status == "proven" || slices.Contains(c.TrustSummary.ProvenFns, "main") || !slices.Contains(c.TrustSummary.RuntimeCheckedFns, "main") || !slices.Contains(c.TrustSummary.ProvenFns, "first_pos") {
+			t.Fatalf("certificate says %s, %+v", c.Status, c.TrustSummary)
+		}
+	})
+	r3Reject(t, "channel_inside_a_struct", "main", `package main
+type H struct { ch Chan[i64] invariant (v) v >= 0 && v < 4 }
+func mk() H {
+    let c Chan[i64] invariant (v) v >= 0 && v < 4 = make(Chan[i64], 1)
+    return H{ch: c}
+}
+func at(h H) i64 {
+    xs := make([]i64, 4)
+    return xs[chan_recv(h.ch)]
+}
+func main() i64 {
+    h := mk()
+    _ = chan_send(h.ch, 1000000)
+    return at(h)
+}
+`)
 }
