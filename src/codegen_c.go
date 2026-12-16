@@ -122,6 +122,25 @@ static inline void* aion_xrealloc(void* ptr, size_t bytes) {
     return p;
 }
 
+// Defers registered by a function that has a defer inside a loop, one entry per pass.
+typedef struct { int64_t n, cap; int32_t* ids; } AionDefers;
+
+static inline void aion_defers_push(AionDefers* d, int32_t id) {
+    if (d->n == d->cap) {
+        int64_t nc = d->cap ? d->cap * 2 : 16;
+        aion_mem_track_add((nc - d->cap) * (int64_t)sizeof(int32_t));
+        d->ids = (int32_t*)aion_xrealloc(d->ids, aion_checked_mul_size(nc, sizeof(int32_t), "defer list size overflow"));
+        d->cap = nc;
+    }
+    d->ids[d->n++] = id;
+}
+
+static inline void aion_defers_free(AionDefers* d) {
+    aion_mem_track_sub(d->cap * (int64_t)sizeof(int32_t));
+    free(d->ids);
+    *d = (AionDefers){0};
+}
+
 static AION_NOINLINE_COLD AionArenaChunk* aion_arena_grow(AionArenaChunk* cur, size_t need) {
     size_t cap = cur->cap < 262144U ? cur->cap * 2U : 262144U;
     if (cap < need) cap = need;
@@ -689,8 +708,9 @@ type cgen struct {
 	tempSeq        int
 	breakTargets   []*ctrlTarget
 	contTargets    []*ctrlTarget
-	defers         []Stmt
-	deferSeq       int
+	defers         []deferSite
+	deferList      bool // some defer is in a loop: registrations go on a run-time list
+	deferOpen      int  // defers before this index may be registered at the current point
 	inDefer        bool
 	closID         map[*FnLitExpr]int
 	cnames         map[string]int   // times each name was declared in the C function being emitted
@@ -2139,45 +2159,6 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	}
 }
 
-func collectDefers(stmts []Stmt, out *[]Stmt) {
-	for _, st := range stmts {
-		switch s := st.(type) {
-		case *DeferStmt:
-			*out = append(*out, s.Stmt)
-		case *IfStmt:
-			collectDefers(s.Then, out)
-			collectDefers(s.Else, out)
-		case *WhileStmt:
-			collectDefers(s.Body, out)
-		case *RegionStmt:
-			collectDefers(s.Body, out)
-		case *MatchStmt:
-			for _, arm := range s.Arms {
-				collectDefers(arm.Body, out)
-			}
-		case *SwitchStmt:
-			for _, sc := range s.Cases {
-				collectDefers(sc.Body, out)
-			}
-		case *WithStmt:
-			collectDefers(s.Body, out)
-		}
-	}
-}
-
-func (g *cgen) emitDefers(indent string) {
-	if g.inDefer || len(g.defers) == 0 {
-		return
-	}
-	g.inDefer = true
-	for i := len(g.defers) - 1; i >= 0; i-- {
-		fmt.Fprintf(g.buf, "%sif (_def_%d) {\n", indent, i)
-		g.block([]Stmt{g.defers[i]}, indent+"    ", "", true)
-		fmt.Fprintf(g.buf, "%s}\n", indent)
-	}
-	g.inDefer = false
-}
-
 func (g *cgen) emitScopeCleanup(buf *bytes.Buffer, indent string, sc *cscope) {
 	for j := len(sc.cleanupLines) - 1; j >= 0; j-- {
 		fmt.Fprintf(buf, "%s%s\n", indent, sc.cleanupLines[j])
@@ -2292,11 +2273,11 @@ func walkRuntimeCalls(stmts []Stmt, funcs map[string]*FnDecl, f func(*CallExpr))
 
 // emitFn emits fn as C11.
 func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
-	g.fn, g.scopes, g.breakTargets, g.contTargets, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, nil, 0, false
+	g.fn, g.scopes, g.breakTargets, g.contTargets, g.inDefer = fn, nil, nil, nil, false
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
 	g.resetOrder(fn.Params, fn.Body)
-	collectDefers(fn.Body, &g.defers)
+	g.scanDefers(fn.Body)
 	needsCallGuard := g.fnMayCallOrRecurse(fn)
 	g.traceActive = g.fnNeedsTrace(fn)
 	var buf bytes.Buffer
@@ -2311,9 +2292,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", strconv.Quote(fn.Name), strconv.Quote(fnFile), fn.Span.Line)
 	}
 	g.prologue(&buf, fn, needsCallGuard)
-	for i := range g.defers {
-		fmt.Fprintf(&buf, "    int _def_%d = 0;\n", i)
-	}
+	g.declareDefers(&buf)
 	needOldCopy := false
 	if !g.elisions.isPostcondProven(fn) {
 		for _, ct := range fn.Contracts {
@@ -2701,6 +2680,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				fmt.Fprintf(buf, "%swhile (%s) {\n", indent, g.val(c, t, t))
 			}
+			g.openLoopDefers(s)
 			g.tempSeq++
 			loopID := g.tempSeq
 			breakTarget := &ctrlTarget{scopeIdx: len(g.scopes), label: fmt.Sprintf("__aion_break_%d", loopID)}
@@ -2759,9 +2739,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%scontinue;\n", indent)
 			}
 		case *DeferStmt:
-			idx := g.deferSeq
-			g.deferSeq++
-			fmt.Fprintf(buf, "%s_def_%d = 1;\n", indent, idx)
+			g.registerDefer(s, indent)
 		case *RegionStmt:
 			g.tempSeq++
 			arenaVar := fmt.Sprintf("_arena_%d_%s", g.tempSeq, s.Name)
