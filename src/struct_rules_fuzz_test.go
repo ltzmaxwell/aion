@@ -409,6 +409,8 @@ func TestStructRulesMatchTheModel(t *testing.T) {
 				}
 				if stop != "" {
 					stops++
+				} else if strings.Contains(e.String(), "LeakSanitizer") { // a stop frees nothing, a clean end must
+					t.Fatalf("seed %d %s input %v: %s\n%s", seed, mode, in, e.String(), src)
 				}
 			}
 		}
