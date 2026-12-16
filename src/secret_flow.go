@@ -9,15 +9,21 @@ import (
 // Enforces that `@secret`-annotated parameters, local variables, and struct fields cannot leak
 // directly, via variable/struct/slice smuggling, or via implicit control flow (branching on a secret)
 // into capability sinks (`Net`, `Dir`, `Env`), IO/print builtins, public `mut` outputs, or return values
-// without passing through an explicit cryptographic (`sha256`, `ed25519_sign`, `ed25519_pubkey`)
+// without passing through an explicit cryptographic (`sha256_hex`, `ed25519_sign`, `ed25519_pubkey`)
 // or audited `declassify(...)` boundary.
 
 func isSecretDeclassifyBuiltin(name string) bool {
 	switch name {
-	case "declassify", "sha256", "sha256_hex", "sha256_bytes", "ed25519_sign", "ed25519_pubkey":
+	case "declassify", "sha256_hex", "ed25519_sign", "ed25519_pubkey":
 		return true
 	}
 	return false
+}
+
+// declassifies: x runs the built-in itself, not a function value or function of the same name.
+func (sf *secretFlow) declassifies(x *CallExpr) bool {
+	_, local := sf.types[x.Callee]
+	return isSecretDeclassifyBuiltin(x.Callee) && !local && sf.c.funcs[x.Callee] == nil
 }
 
 func isSecretLeakSinkBuiltin(name string) bool {
@@ -179,7 +185,7 @@ func (sf *secretFlow) secret(e Expr) bool {
 	case *SliceExpr:
 		return sf.vars[x.Base] || any(x.Lo, x.Hi)
 	case *CallExpr:
-		if isSecretDeclassifyBuiltin(x.Callee) && sf.c.funcs[x.Callee] == nil {
+		if sf.declassifies(x) {
 			return false
 		}
 		if sf.vars[exprBaseName(x)] {
@@ -195,33 +201,157 @@ func (sf *secretFlow) secret(e Expr) bool {
 	return false
 }
 
-// sharedHandle reports whether copies of a ty value still refer to one shared object.
-func (sf *secretFlow) sharedHandle(ty TypeRef, seen map[string]bool) bool {
+// anyHandle stands for the shared objects an interface or function value may hold.
+const anyHandle = "*"
+
+// handles collects the kinds of shared object that a ty value gives access to.
+func (c *Checker) handles(ty TypeRef, out, seen map[string]bool) {
+	key := ty.Name + ":" + ty.DType
+	if seen[key] {
+		return
+	}
+	seen[key] = true
 	switch ty.Name {
 	case "Ref", "Mutex", "Chan":
-		return true
-	case "Slice":
-		return ty.DType != "" && sf.sharedHandle(sf.c.elemTypeFromKey(ty.DType, ty.Span), seen)
-	case "Map":
-		return ty.DType != "" && sf.sharedHandle(sf.c.mapValType(ty.DType, ty.Span), seen)
+		out[key] = true
 	}
-	if seen[ty.Name] {
+	switch ty.Name {
+	case "Ref", "Mutex", "Chan", "Slice":
+		if ty.DType != "" {
+			c.handles(c.elemTypeFromKey(ty.DType, ty.Span), out, seen)
+		}
+		return
+	case "Map":
+		if ty.DType != "" {
+			c.handles(c.mapValType(ty.DType, ty.Span), out, seen)
+		}
+		return
+	case "Func":
+		out[anyHandle] = true
+		return
+	}
+	if c.ifaces[ty.Name] != nil {
+		out[anyHandle] = true
+	}
+	if sd := c.structs[ty.Name]; sd != nil {
+		for _, f := range sd.Fields {
+			c.handles(f.Type, out, seen)
+		}
+	}
+	if ed := c.enums[ty.Name]; ed != nil {
+		for _, v := range ed.Variants {
+			if v.HasType {
+				c.handles(v.Type, out, seen)
+			}
+		}
+	}
+}
+
+// secretPlace is secret for a place that itself holds `@secret` data; a secret index alone does not count.
+func (sf *secretFlow) secretPlace(e Expr) bool {
+	switch x := e.(type) {
+	case *IdentExpr:
+		return sf.vars[x.Name]
+	case *FieldExpr:
+		return sf.fieldIsSecret(sf.typeOf(x.X), x.Field) || sf.secretPlace(x.X)
+	case *IndexExpr:
+		return sf.vars[x.Base] || x.BaseExpr != nil && sf.secretPlace(x.BaseExpr)
+	case *SliceExpr:
+		return sf.vars[x.Base]
+	}
+	return false
+}
+
+// mayShare reports whether the value of e can give access to a public shared object of a kind in want.
+// A call may pass on any object that its arguments, or the function value itself, can reach.
+func (sf *secretFlow) mayShare(e Expr, want map[string]bool) bool {
+	overlaps := func(ty TypeRef) bool {
+		have := map[string]bool{}
+		sf.c.handles(ty, have, map[string]bool{})
+		for k := range have {
+			if k == anyHandle || want[k] {
+				return true
+			}
+		}
 		return false
 	}
-	next := map[string]bool{ty.Name: true}
-	for k := range seen {
-		next[k] = true
+	switch x := e.(type) {
+	case *IdentExpr, *FieldExpr, *IndexExpr, *SliceExpr:
+		if _, _, isPlace := checkerPlacePath(e); !isPlace {
+			if fe, ok := e.(*FieldExpr); ok {
+				return overlaps(sf.typeOf(e)) && sf.mayShare(fe.X, want)
+			}
+			if ie, ok := e.(*IndexExpr); ok && ie.BaseExpr != nil {
+				return overlaps(sf.typeOf(e)) && sf.mayShare(ie.BaseExpr, want)
+			}
+		}
+		return !sf.secretPlace(e) && overlaps(sf.typeOf(e))
+	case *StructLitExpr:
+		for _, f := range x.Fields {
+			if sf.mayShare(f.Value, want) {
+				return true
+			}
+		}
+	case *CallExpr:
+		for _, a := range x.Args {
+			if sf.mayShare(a.Expr, want) {
+				return true
+			}
+		}
+		from := x.Callee
+		if ty, ok := sf.types[from]; ok && ty.Name == "Func" {
+			return !sf.vars[from]
+		}
+		if dot := strings.IndexByte(from, '.'); dot > 0 {
+			if ty, ok := sf.types[from[:dot]]; ok {
+				return !sf.vars[from[:dot]] && overlaps(ty)
+			}
+		}
 	}
-	if sd := sf.c.structs[ty.Name]; sd != nil {
+	return false
+}
+
+// publicShare reports whether e, of type ty, can give access to a public shared object.
+func (sf *secretFlow) publicShare(e Expr, ty TypeRef) bool {
+	want := map[string]bool{}
+	sf.c.handles(ty, want, map[string]bool{})
+	delete(want, anyHandle) // writing through a function or interface value is refused at the call
+	return len(want) > 0 && sf.mayShare(e, want)
+}
+
+// publicAlias refuses to give a public shared object a secret name: a secret stored
+// through that name could be read back through the public one.
+func (sf *secretFlow) publicAlias(e Expr, ty TypeRef, sp Span, name string) *Diagnostic {
+	if !sf.publicShare(e, ty) {
+		return nil
+	}
+	return sf.leak(sp, "create the shared object as `@secret`, or copy the values out of it",
+		"`@secret` %q would share its contents with a public value", name)
+}
+
+// carriesSecret reports whether a ty value has a `@secret` field somewhere inside.
+func (c *Checker) carriesSecret(ty TypeRef, seen map[string]bool) bool {
+	key := ty.Name + ":" + ty.DType
+	if seen[key] {
+		return false
+	}
+	seen[key] = true
+	switch ty.Name {
+	case "Ref", "Mutex", "Chan", "Slice":
+		return ty.DType != "" && c.carriesSecret(c.elemTypeFromKey(ty.DType, ty.Span), seen)
+	case "Map":
+		return ty.DType != "" && c.carriesSecret(c.mapValType(ty.DType, ty.Span), seen)
+	}
+	if sd := c.structs[ty.Name]; sd != nil {
 		for _, f := range sd.Fields {
-			if sf.sharedHandle(f.Type, next) {
+			if f.Secret || c.carriesSecret(f.Type, seen) {
 				return true
 			}
 		}
 	}
-	if ed := sf.c.enums[ty.Name]; ed != nil {
+	if ed := c.enums[ty.Name]; ed != nil {
 		for _, v := range ed.Variants {
-			if v.HasType && sf.sharedHandle(v.Type, next) {
+			if v.HasType && c.carriesSecret(v.Type, seen) {
 				return true
 			}
 		}
@@ -229,14 +359,24 @@ func (sf *secretFlow) sharedHandle(ty TypeRef, seen map[string]bool) bool {
 	return false
 }
 
-// publicAlias refuses to give a public shared object a secret name: a secret stored
-// through that name could be read back through the public one.
-func (sf *secretFlow) publicAlias(e Expr, sp Span, name string) *Diagnostic {
-	if _, _, isPlace := checkerPlacePath(e); !isPlace || sf.secret(e) || !sf.sharedHandle(sf.typeOf(e), nil) {
-		return nil
+// ownPlace reports whether changing the place e changes only a variable of the function:
+// its type is known and no shared object lies on the way to it.
+func (c *Checker) ownPlace(e Expr, types map[string]TypeRef) bool {
+	own := func(ty TypeRef) bool {
+		return ty.Name != "" && ty.Name != "Ref" && ty.Name != "Mutex" && ty.Name != "Chan"
 	}
-	return sf.leak(sp, "create the shared object as `@secret`, or copy the values out of it",
-		"`@secret` %q would share its contents with a public value", name)
+	switch x := e.(type) {
+	case *IdentExpr:
+		return own(types[x.Name])
+	case *FieldExpr:
+		return c.ownPlace(x.X, types) && own(c.exprTypes[x])
+	case *IndexExpr:
+		if x.BaseExpr != nil {
+			return c.ownPlace(x.BaseExpr, types) && own(c.exprTypes[x])
+		}
+		return own(types[x.Base]) && own(c.exprTypes[x])
+	}
+	return false
 }
 
 // quiet reports whether calling fn can be noticed only through its result and `mut` arguments.
@@ -253,16 +393,22 @@ func (c *Checker) quiet(fn *FnDecl, seen map[*FnDecl]bool) bool {
 		types[p.Name] = p.Type
 	}
 	ok := true
-	shared := func(name string) bool {
-		ty, known := types[name]
-		return !known || ty.Name == "Ref" || ty.Name == "Mutex" || ty.Name == "Chan"
-	}
+	shared := func(name string) bool { return !c.ownPlace(&IdentExpr{Name: name}, types) }
 	visitStmts(fn.Body, func(e Expr) {
 		ce, isCall := e.(*CallExpr)
 		if !isCall || !ok {
 			return
 		}
-		if callee := c.funcs[ce.Callee]; callee != nil {
+		callee := c.funcs[ce.Callee]
+		for i, a := range ce.Args {
+			changes := a.Mode == ModeMut || i == 0 && isContainerWrite(ce.Callee) ||
+				callee != nil && i < len(callee.Params) && callee.Params[i].Mode == ModeMut
+			if changes && !c.ownPlace(a.Expr, types) {
+				ok = false
+				return
+			}
+		}
+		if callee != nil {
 			ok = c.quiet(callee, seen)
 			return
 		}
@@ -341,10 +487,10 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 			}
 			if !sf.c.structFieldIsSecret(x.TypeName, name) {
 				if sf.secret(fld.Value) {
-					return sf.leak(x.Span, fmt.Sprintf("annotate field `%s` with `@secret` or pass through `sha256`/`ed25519_sign`/`declassify`", name),
+					return sf.leak(x.Span, fmt.Sprintf("annotate field `%s` with `@secret` or pass through `sha256_hex`/`ed25519_sign`/`declassify`", name),
 						"cannot smuggle `@secret` value into non-secret field `%s.%s`", x.TypeName, name)
 				}
-			} else if d := sf.publicAlias(fld.Value, fld.Value.exprSpan(), name); d != nil {
+			} else if d := sf.publicAlias(fld.Value, sf.typeOf(fld.Value), fld.Value.exprSpan(), name); d != nil {
 				return d
 			}
 		}
@@ -359,8 +505,14 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 	return nil
 }
 
+// declassified: e is a direct `declassify(...)` call.
+func (sf *secretFlow) declassified(e Expr) bool {
+	x, ok := e.(*CallExpr)
+	return ok && x.Callee == "declassify" && sf.declassifies(x)
+}
+
 func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
-	if isSecretDeclassifyBuiltin(x.Callee) && sf.c.funcs[x.Callee] == nil {
+	if sf.declassifies(x) {
 		return nil
 	}
 	const move = "move the call out of `@secret`-dependent branches or audit with `declassify(...)`"
@@ -387,7 +539,7 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 		recv, meth = x.Callee[:dot], x.Callee[dot+1:]
 	}
 	if rty, ok := sf.types[recv]; ok && isCapType(rty.Name) {
-		return observable(fmt.Sprintf("capability sink `%s.%s`", rty.Name, meth), "hash/sign with `sha256`/`ed25519_sign` or explicitly audit with `declassify(...)`")
+		return observable(fmt.Sprintf("capability sink `%s.%s`", rty.Name, meth), "hash/sign with `sha256_hex`/`ed25519_sign` or explicitly audit with `declassify(...)`")
 	} else if ok && sf.c.ifaces[rty.Name] != nil {
 		if sf.vars[recv] {
 			return sf.leak(x.Span, move, "which `%s.%s` runs depends on a `@secret` value", rty.Name, meth)
@@ -406,7 +558,7 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 		return observable(fmt.Sprintf("`%s`", x.Callee), "declassify the value explicitly")
 	}
 	if callee == nil && isSecretLeakSinkBuiltin(x.Callee) {
-		return observable(fmt.Sprintf("output sink %q", x.Callee), "never log/write raw secrets; use `sha256`/`ed25519_sign` or explicit `declassify(...)`")
+		return observable(fmt.Sprintf("output sink %q", x.Callee), "never log/write raw secrets; use `sha256_hex`/`ed25519_sign` or explicit `declassify(...)`")
 	}
 	if callee == nil && x.Callee == "assert" {
 		if len(x.Args) > 1 && sf.secret(x.Args[1].Expr) {
@@ -425,6 +577,15 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 		return sf.leak(x.Span, fmt.Sprintf("annotate %q with `@secret` or declassify the value explicitly", name),
 			"cannot smuggle `@secret` value into non-secret container %q via %s", name, x.Callee)
 	}
+	if callee == nil && isContainerWrite(x.Callee) {
+		for _, a := range x.Args[min(1, len(x.Args)):] { // the container is secret here, or nothing is
+			if sf.secretPlace(x.Args[0].Expr) {
+				if d := sf.publicAlias(a.Expr, sf.typeOf(a.Expr), a.Span, exprBaseName(x.Args[0].Expr)); d != nil {
+					return d
+				}
+			}
+		}
+	}
 	if callee == nil || callee.Ghost {
 		return nil
 	}
@@ -438,8 +599,12 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 		p, isSecret := callee.Params[i], sf.secret(a.Expr)
 		isMut := p.Mode == ModeMut || a.Mode == ModeMut
 		if isSecret && !p.Secret {
-			return sf.leak(a.Span, fmt.Sprintf("mark parameter %q as `@secret` or pass through `sha256`/`ed25519_sign`/`declassify`", p.Name),
+			return sf.leak(a.Span, fmt.Sprintf("mark parameter %q as `@secret` or pass through `sha256_hex`/`ed25519_sign`/`declassify`", p.Name),
 				"cannot pass `@secret` value to non-secret parameter %q of %q", p.Name, callee.Name)
+		}
+		if callee.ExternABI != "" && !p.Secret && !sf.declassified(a.Expr) && sf.c.carriesSecret(sf.typeOf(a.Expr), map[string]bool{}) {
+			return sf.leak(a.Span, fmt.Sprintf("pass only the fields it needs, mark parameter %q as `@secret`, or audit with `declassify(...)`", p.Name),
+				"C function %q could read the `@secret` fields inside %q", callee.Name, p.Name)
 		}
 		if isMut && !isSecret {
 			name := p.Name
@@ -455,7 +620,7 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 			}
 		}
 		if p.Secret {
-			if d := sf.publicAlias(a.Expr, a.Span, p.Name); d != nil {
+			if d := sf.publicAlias(a.Expr, p.Type, a.Span, p.Name); d != nil {
 				return d
 			}
 		}
@@ -498,7 +663,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 		}
 		secret := s.Secret || pc || sf.secret(s.Init)
 		if secret {
-			if d := sf.publicAlias(s.Init, s.Span, s.Name); d != nil {
+			if d := sf.publicAlias(s.Init, ty, s.Span, s.Name); d != nil {
 				return d
 			}
 		}
@@ -521,6 +686,11 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 			if i < len(rets) {
 				ty = rets[i]
 			}
+			if secret && name != "_" {
+				if d := sf.publicAlias(s.Init, ty, s.Span, name); d != nil {
+					return d
+				}
+			}
 			sf.declare(name, ty, secret)
 		}
 	case *MultiAssignStmt:
@@ -534,12 +704,19 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 				}
 			}
 		}
+		for _, name := range s.Names {
+			if sf.vars[name] {
+				if d := sf.publicAlias(s.Init, sf.types[name], s.Span, name); d != nil {
+					return d
+				}
+			}
+		}
 	case *AssignStmt:
 		if d := sf.sinks(s.Value, pc); d != nil {
 			return d
 		}
 		if sf.vars[s.Name] {
-			return sf.publicAlias(s.Value, s.Span, s.Name)
+			return sf.publicAlias(s.Value, sf.typeOf(s.Value), s.Span, s.Name)
 		}
 		if pc || sf.secret(s.Value) {
 			return toVar(s.Name, s.Span)
@@ -549,7 +726,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 			return d
 		}
 		if sf.vars[s.Base] || sf.fieldIsSecret(sf.types[s.Base], s.Field) {
-			return sf.publicAlias(s.Value, s.Span, s.Base+"."+s.Field)
+			return sf.publicAlias(s.Value, sf.typeOf(s.Value), s.Span, s.Base+"."+s.Field)
 		}
 		if pc || sf.secret(s.Value) {
 			return sf.leak(s.Span, "mark the target field `@secret` or declassify explicitly",
@@ -564,7 +741,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 			secret = secret || sf.secret(e)
 		}
 		if sf.vars[s.Base] {
-			return sf.publicAlias(s.Value, s.Span, s.Base)
+			return sf.publicAlias(s.Value, sf.typeOf(s.Value), s.Span, s.Base)
 		}
 		if secret {
 			return sf.leak(s.Span, fmt.Sprintf("declare %q with `@secret` or declassify explicitly", s.Base),
@@ -580,7 +757,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 				return d
 			}
 			if pc || sf.secret(v) {
-				return sf.leak(s.Span, "return a cryptographic digest/signature (`sha256`/`ed25519_sign`) or explicitly `declassify(...)`",
+				return sf.leak(s.Span, "return a cryptographic digest/signature (`sha256_hex`/`ed25519_sign`) or explicitly `declassify(...)`",
 					"cannot return `@secret` value directly from %q", sf.fn.Name)
 			}
 		}
@@ -618,7 +795,12 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 						ty = ed.Variants[i].Type
 					}
 				}
-				sf.declare(arm.Binding, ty, pc)
+				// A public shared object stays public inside a secret branch, so writing to it is refused.
+				share := arm.Binding != "" && arm.Binding != "_" && sf.publicShare(s.Expr, ty)
+				if share && sf.secret(s.Expr) {
+					return sf.publicAlias(s.Expr, ty, s.Expr.exprSpan(), arm.Binding)
+				}
+				sf.declare(arm.Binding, ty, pc && !share)
 				return sf.stmts(arm.Body, pc)
 			})
 			if d != nil {
