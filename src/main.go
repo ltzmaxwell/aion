@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -48,6 +49,130 @@ Experimental commands & flags (unfrozen / unaudited):
 `)
 }
 
+// argSpec says what a command accepts; runs means arguments after `--` go to a program.
+type argSpec struct {
+	flags, values string
+	max           int
+	runs          bool
+}
+
+const sourceFlags = "--json --report -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
+	"--report-elided -g --debug --dev --release --no-cache --no-auto-certs --target=metal --gnoprove " +
+	"--viper --viper-opt --gnoprove-auto-fold --viper-auto-fold --gnoprove-auto-frame " +
+	"--gnoprove-local --viper-local --viper-daemon --no-viper-daemon --viper-docker " +
+	"--viper-no-sandbox --gnoprove-incremental --viper-incremental --gnoprove-isolate " +
+	"--viper-isolate --viper-profile --gnoprove-mutate --viper-mutate --offline --verify-lean " +
+	"--gnoprove-keep-temp --viper-keep-temp --no-overflow --no-vacuity --no-warm --no-strict-ai"
+
+const sourceValues = "-j --jobs -o --c-src --dep-cert --emit-cert --min-obligations --tol --py-arg --gnoprove-fn " +
+	"--viper-fn --gnoprove-backend --viper-backend --gnoprove-bin --viper-jar --viper-z3 " +
+	"--viper-boogie --boogie-exe --viper-image --viper-image-carbon --gnoprove-mutate-limit " +
+	"--viper-mutate-limit --gnoprove-sarif --viper-sarif --lean-manifest --sign-cert --pubkey " +
+	"--export-smt2 --export-lean --gnoprove-cert"
+
+var commandArgs = map[string]argSpec{
+	"check":       {sourceFlags, sourceValues, 1, false},
+	"build":       {sourceFlags, sourceValues, 1, false},
+	"run":         {sourceFlags, sourceValues, 1, true},
+	"test":        {sourceFlags, sourceValues + " --timeout", 1 << 30, false},
+	"verify-cert": {sourceFlags, sourceValues, 2, false},
+	"port-eval":   {sourceFlags, sourceValues, 2, false},
+	"emit-smt":    {sourceFlags, sourceValues, 1, false},
+	"emit-gno":    {sourceFlags, sourceValues, 1, false},
+	"emit-vpr":    {sourceFlags, sourceValues, 1, false},
+	"emit-ssa":    {sourceFlags, sourceValues, 1, false},
+	"emit-metal":  {sourceFlags, sourceValues, 1, false},
+	"emit-mlir":   {sourceFlags, sourceValues, 1, false},
+	"emit-cuda":   {sourceFlags, sourceValues, 1, false},
+	"sim": {"--json --partition --crash-wal --shrink",
+		"--seed --seeds --workers --drop-bps --delay-ms --fault-file --shrink-out --timeout-ms --dep-cert", 1, true},
+	"sandbox":              {"--json", "--dep-cert", 1, true},
+	"prove-assist":         {"--apply --mutate-suggest --json", "--fn --mutate-limit --backend", 1, false},
+	"mod init":             {"", "", 2, false},
+	"mod get":              {"", "--url", 3, false},
+	"mod tidy":             {"--upgrade", "", 1, false},
+	"mod graph":            {"", "", 1, false},
+	"mod verify":           {"--viper --offline --no-viper-daemon", "--pubkey --backend --viper-backend", 1, false},
+	"cert keygen":          {"", "-o", 0, false},
+	"cert export-gnosight": {"-h --help", "--pkg-path --scope --pubkey -o --out", 1, false},
+	"init":                 {"-h --help", "-m --module", 1, false},
+	"clean":                {"", "", 1, false},
+	"version":              {"--json", "", 0, false},
+	"--version":            {"--json", "", 0, false},
+	"-V":                   {"--json", "", 0, false},
+	"lsp":                  {"--stdio", "", 0, false},
+	"gnoprove-doctor":      {"", "--gnoprove-bin", 0, false},
+	"viper-doctor":         {"", "--viper-jar --viper-z3", 0, false},
+	"viper-daemon":         {"", "", 1, false},
+	"viper-warm-stop":      {"", "", 0, false},
+}
+
+// checkArgs refuses what cmd would otherwise ignore: an unknown option, an option
+// without its value, or an argument too many. Commands not listed check their own.
+func checkArgs(cmd string, args []string) error {
+	name := cmd
+	if (cmd == "mod" || cmd == "cert") && len(args) > 0 {
+		name, args = cmd+" "+args[0], args[1:]
+	}
+	spec, ok := commandArgs[name]
+	if !ok {
+		return nil
+	}
+	count := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if name == "sandbox" {
+			if extra, handled, _ := new(SandboxPolicy).parsePolicyFlag(args, i); handled || strings.HasPrefix(a, "--dep-cert=") {
+				i += extra
+				continue
+			}
+		}
+		switch {
+		case a == "--":
+			if !spec.runs && i+1 < len(args) {
+				return fmt.Errorf("aionc %s: \"--\" passes arguments to a program, but %s does not run one", name, name)
+			}
+			return nil
+		case slices.Contains(strings.Fields(spec.values), a):
+			if i++; i == len(args) {
+				return fmt.Errorf("aionc %s: option %q needs a value", name, a)
+			}
+			if n, err := strconv.Atoi(args[i]); (a == "-j" || a == "--jobs") && (err != nil || n < 1) {
+				return fmt.Errorf("aionc %s: %s needs a number above 0, got %q", name, a, args[i])
+			}
+		case slices.Contains(strings.Fields(spec.flags), a), name == "test" && strings.HasPrefix(a, "--timeout="):
+		case strings.HasPrefix(a, "-") && a != "-":
+			return fmt.Errorf("aionc %s: unknown option %q (see `aionc help`)", name, a)
+		default:
+			if count++; count == 1 && name == "mod get" && strings.LastIndex(a, "@") > 0 {
+				spec.max-- // module@ref is one argument instead of two
+			}
+			if count <= spec.max {
+				continue
+			}
+			switch {
+			case spec.runs:
+				return fmt.Errorf("aionc %s: unexpected argument %q; arguments for the program go after `--`", name, a)
+			case spec.max == 1:
+				return fmt.Errorf("aionc %s: takes only one target, also got %q", name, a)
+			}
+			return fmt.Errorf("aionc %s: unexpected argument %q", name, a)
+		}
+	}
+	return nil
+}
+
+// exitKernels ends an emit command, with an error when a kernel has no form on that target.
+func exitKernels(refused []string) {
+	for _, r := range refused {
+		fmt.Fprintln(os.Stderr, "kernel "+r)
+	}
+	if len(refused) > 0 {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage(os.Stderr)
@@ -57,6 +182,10 @@ func main() {
 	if cmd == "help" || cmd == "--help" || cmd == "-h" {
 		printUsage(os.Stdout)
 		os.Exit(0)
+	}
+	if err := checkArgs(cmd, os.Args[2:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	if cmd == "version" || cmd == "--version" || cmd == "-V" {
 		os.Exit(runVersionCLI(os.Args[2:]))
@@ -587,6 +716,11 @@ func main() {
 
 	switch cmd {
 	case "check":
+		if !gpCfg.Enabled && !vpCfg.Enabled {
+			for _, w := range uncheckedNopanic(f) {
+				fmt.Fprintln(os.Stderr, w)
+			}
+		}
 		var gpInfo *GnoproveInfo
 		var vpInfo *ViperInfo
 		if gpCfg.Enabled {
@@ -650,7 +784,7 @@ func main() {
 					fmt.Printf("verified Lean 4 proofs (0 sorry, proved=%d, skipped=%d) -> %s (manifest: %s)\n",
 						leanSum.ProvedCount, leanSum.SkippedCount, exportLeanPath, leanSum.ManifestPath)
 				} else {
-					fmt.Printf("exported Lean 4 proofs (proved=%d, sorry=%d, skipped=%d) to %s (manifest: %s)\n",
+					fmt.Printf("exported Lean 4 proofs (unchecked=%d, sorry=%d, skipped=%d) to %s (manifest: %s); add --verify-lean to check them\n",
 						leanSum.ProvedCount, leanSum.SorryCount, leanSum.SkippedCount, exportLeanPath, leanSum.ManifestPath)
 				}
 			}
@@ -700,6 +834,9 @@ func main() {
 					if pi.Viper.Mutation != nil {
 						m := pi.Viper.Mutation
 						mutExtra = fmt.Sprintf(" mutate=%d/%d(%.1f%%)", m.Killed, m.Evaluated, m.KillRate)
+						if m.TimedOut+m.Invalid > 0 {
+							mutExtra += fmt.Sprintf(" timed_out=%d invalid=%d", m.TimedOut, m.Invalid)
+						}
 					}
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d viper=%d unknown=%d viper_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsViper, pi.ObligationsUnknown,
@@ -782,21 +919,6 @@ func main() {
 			}
 			mergeViperElisions(f, emitted, info)
 		}
-		hasExtern := false
-		for _, fn := range f.Funcs {
-			if fn.ExternABI != "" {
-				hasExtern = true
-				break
-			}
-		}
-		if hasExtern && len(cSources) == 0 {
-			code, err := evalFile(f)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			os.Exit(int(code))
-		}
 		tmpDir, err := os.MkdirTemp("", "aion_run_*")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -805,15 +927,13 @@ func main() {
 		tmpBin := filepath.Join(tmpDir, "prog")
 		if err := buildNative(f, tmpBin, cSources); err != nil {
 			_ = os.RemoveAll(tmpDir)
-			fmt.Fprintln(os.Stderr, err)
+			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
 		}
 		if reportElidedFlag && f.Elisions != nil {
 			fmt.Fprintln(os.Stderr, formatElisionReport(f.Elisions.Stats, asJSON))
 		}
-		execArgs := append([]string{}, pos[1:]...)
-		execArgs = append(execArgs, runArgs...)
-		c := exec.Command(tmpBin, execArgs...)
+		c := exec.Command(tmpBin, runArgs...)
 		c.Stdin = os.Stdin
 		c.Stdout = os.Stdout
 		c.Stderr = os.Stderr
@@ -848,7 +968,7 @@ func main() {
 			mergeViperElisions(f, emitted, info)
 		}
 		if err := buildNative(f, outBin, cSources); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			printDiagnostic(buildDiagnostic(f, err), asJSON)
 			os.Exit(1)
 		}
 		if reportElidedFlag && f.Elisions != nil {
@@ -886,14 +1006,17 @@ func main() {
 		fmt.Print(FormatSSA(buildSSAModule(f)))
 		os.Exit(0)
 	case "emit-metal":
-		fmt.Print(emitMetalFromSSA(buildSSAModule(f)))
-		os.Exit(0)
+		mod := buildSSAModule(f)
+		fmt.Print(emitMetalFromSSA(mod))
+		exitKernels(mod.refusedKernels(false, true))
 	case "emit-mlir":
-		fmt.Print(emitMLIRFromSSA(buildSSAModule(f)))
-		os.Exit(0)
+		mod := buildSSAModule(f)
+		fmt.Print(emitMLIRFromSSA(mod))
+		exitKernels(mod.refusedKernels(true, false))
 	case "emit-cuda":
-		fmt.Print(emitCUDAFromSSA(buildSSAModule(f)))
-		os.Exit(0)
+		mod := buildSSAModule(f)
+		fmt.Print(emitCUDAFromSSA(mod))
+		exitKernels(mod.refusedKernels(true, true))
 	case "port-eval":
 		if len(pos) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: aionc port-eval [--tol 1e-5] [--dep-cert c.json] [--json] [--py-arg arg] <file.ao> <ref.py>")

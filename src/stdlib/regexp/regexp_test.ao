@@ -36,3 +36,75 @@ func test_linear_time_no_catastrophic_backtracking() {
     assert(re.match("aaaaaaaaaaaaaaaaaaaaaaaaa"), "matches 25 a's in linear time")
     assert(!re.match("aaaaaaaaaaaaaaaaaaaaaaaa"), "rejects 24 a's in linear time")
 }
+
+func found(pattern str, text str) str {
+    re, err := compile(pattern)
+    if errors.is_err(err) {
+        return "error"
+    }
+    s, e := re.find_index(text)
+    return i64_to_str(s) + "-" + i64_to_str(e)
+}
+
+func test_class_escapes_and_word_boundaries() {
+    assert(found("[\\D]+", "abc123") == "0-3" && found("[\\W_]+", "ab-_c") == "2-4", "negated shorthand inside a class")
+    assert(found("[\\s\\S]+", "a b") == "0-3" && found("[^\\D]+", "abc123") == "3-6", "both halves; double negation")
+    assert(found("\\bfoo\\b", "bfoob") == "-1--1" && found("\\bfoo\\b", "a foo b") == "2-5", "word boundary")
+    assert(found("\\Boo\\B", "foob oo") == "1-3", "not a word boundary")
+    assert(found("\\Aa+\\z", "aaa") == "0-3" && found("a\\z", "ab") == "-1--1", "text anchors")
+    assert(found("[[:digit:]a]+", "x1a2") == "1-4" && found("[[:^alpha:]]+", "ab12") == "2-4", "named classes")
+    assert(found("\\x41[\\x42-\\x44]", "xAC") == "1-3" && found("é+", "aéé") == "1-5", "hex, repeat of a two-byte letter")
+}
+
+func test_unsupported_syntax_is_an_error() {
+    bad := "<.+?>,a*?,a??,a{2}?,a**,(?i)a,(?P<n>a),(?=a),\\p{L},\\e,\\1,[\\b],[é],[a-\\d],[[:foo:]],[b-a],[a,\\,\\x4,(a,a),*a,a{3;2}"
+    var i i64 = 0
+    var from i64 = 0
+    for i <= len(bad) {
+        if i == len(bad) || str_byte(bad, i) == 44 {
+            p := str_slice(bad, from, i)
+            assert(p == "a{3;2}" || found(p, "a") == "error", "must not compile: " + p)
+            from = i + 1
+        }
+        i++
+    }
+    assert(found("a{3,2}", "a") == "error" && found("a{,2}", "a{,2}") == "0-5", "repeat bounds")
+}
+
+func test_empty_matches_keep_the_text() {
+    re, _ := compile("x*")
+    p := re.split("axbxc")
+    assert(len(p) == 3 && p[0] == "a" && p[1] == "b" && p[2] == "c", "split")
+    assert(re.replace_all("axbxc", "#") == "#a#b#c#", "replace_all")
+    assert(len(re.find_all_str("ax")) == 2 && len(re.split("")) == 1, "find_all, split of empty text")
+}
+
+func repeat_text(s str, n i64) str {
+    var out str = ""
+    var i i64 = 0
+    for i < n {
+        out = out + s
+        i++
+    }
+    return out
+}
+
+func test_large_patterns_are_bounded() {
+    assert(found("a{99999999999999999999}", "a") == "error" && found("a{1,99999999999999999999}", "a") == "error", "repeat count")
+    assert(found("((a{200}){200}){200}", "a") == "error", "repeats multiplied")
+    assert(found(repeat_text("(", 1500) + "a" + repeat_text(")", 1500), "a") == "error", "nesting")
+    assert(found(repeat_text("(", 150) + "a" + repeat_text(")", 150), "a") == "0-1", "reasonable nesting")
+    assert(found(repeat_text("a|", 3000) + "b", "b") == "0-1", "many alternatives")
+    assert(found(repeat_text("a?", 3000), "aa") == "0-2", "long run of empty moves")
+}
+
+func test_unanchored_search_is_one_pass() {
+    // Restarting at every position needs 10^10 steps here.
+    var b []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < 100000 {
+        push(mut b, u8(97))
+        i++
+    }
+    assert(found("a*b", bytes_to_str(b)) == "-1--1", "no match")
+}

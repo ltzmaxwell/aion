@@ -211,13 +211,13 @@ for want in ("def clamp_withdrawal", "theorem clamp_withdrawal_spec", "def net_a
     assert want in lean_text, f"Lean export missing {want}"
 manifest_path = os.path.splitext(lean_path)[0] + ".lean-manifest.json"
 manifest = json.load(open(manifest_path))
-assert manifest.get("proved_count", 0) >= 3, f"expected >=3 zero-sorry proved Lean theorems, got {manifest}"
+assert manifest.get("proved_count" if has_lean else "unchecked_count", 0) >= 3, f"expected >=3 zero-sorry proved Lean theorems, got {manifest}"
 if has_lean:
     assert "sorry" not in lean_text, f"unexpected `sorry` in kernel-verified Lean output:\n{lean_text}"
     assert manifest.get("sorry_count", 0) == 0, f"expected sorry_count=0 under --verify-lean, got {manifest}"
     print(f"  PASS Lean 4 kernel (0 sorry): {os.path.basename(lean_path)} ({manifest['proved_count']} proved_no_sorry, {manifest.get('skipped_count', 0)} skipped -> Viper)")
 else:
-    print(f"  PASS Lean 4 export: {os.path.basename(lean_path)} ({manifest['proved_count']} proved_no_sorry in manifest)")
+    print(f"  PASS Lean 4 export: {os.path.basename(lean_path)} ({manifest['unchecked_count']} unchecked: no Lean here)")
 PY
 
 echo "=== [6/8] Ghost 0-byte C11 erasure verification (ledger) ==="

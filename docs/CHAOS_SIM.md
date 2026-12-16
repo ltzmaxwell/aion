@@ -51,6 +51,12 @@ aionc sim --seeds 1..100 --drop-bps 1500 --delay-ms 5..40 --partition --shrink a
 ```
 *(The `--inject-bug=skip-quorum` flag simulates committing a block without verifying the `+2/3` Byzantine quorum. With 4 validators, dropping 1 vote still leaves 3/4, so the shrinker automatically discovers the exact 2 dropped packets needed to trigger the consensus failure and emits a 1-line `--fault-file` replay command.)*
 
+### What Is Simulated, and What Is Not
+* **Connections stay in order.** Like TCP, a connection delivers every byte in the order it was written, and a short `read` leaves the rest for the next one. `--delay-ms` moves the arrival time; only `--drop-bps` and `--partition` lose data.
+* **Not simulated:** open file handles (`dir.open`), UDP, Unix sockets and starting other programs. Folders are not entries of their own: `mkdir_all` succeeds, but `exists` answers false for a folder.
+* **`--fault-file`** takes a JSON file with a `seqs` list, the numbers of the faults to inject, as written by `--shrink`. A missing or malformed file stops the run with exit code 2.
+* **Unknown options**, an option without its value and a second program file also stop with exit code 2. Put arguments for your program after `--`.
+
 ---
 
 ## 4. Key Files

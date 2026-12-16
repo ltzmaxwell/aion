@@ -1,0 +1,82 @@
+package binary
+
+func bytes_of(a i64, b i64, n i64) []u8 {
+    // n copies of a, then b
+    var out []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < n {
+        push(mut out, u8(a))
+        i++
+    }
+    push(mut out, u8(b))
+    return out
+}
+
+func varint_roundtrips(v i64) bool {
+    var buf []u8 = make([]u8, 0)
+    n := append_varint(mut buf, v)
+    got, next := read_varint(buf, 0)
+    return got == v && next == n && next == len(buf)
+}
+
+func uvarint_roundtrips(v i64) bool {
+    var buf []u8 = make([]u8, 0)
+    n := append_uvarint(mut buf, v)
+    got, next := read_uvarint(buf, 0)
+    return got == v && next == n && next == len(buf)
+}
+
+func test_full_i64_range_roundtrips() {
+    min := -9223372036854775807 - 1
+    assert(varint_roundtrips(min) && varint_roundtrips(min + 1), "varint near the minimum")
+    assert(varint_roundtrips(9223372036854775807), "varint maximum")
+    assert(varint_roundtrips(4611686018427387904) && varint_roundtrips(-4611686018427387904), "varint 2^62")
+    assert(varint_roundtrips(-4611686018427387905), "varint below -2^62")
+    var shift i64 = 0
+    for shift < 63 {
+        v := 1 << shift
+        assert(varint_roundtrips(v) && varint_roundtrips(v - 1) && varint_roundtrips(-v), "varint power of two")
+        assert(uvarint_roundtrips(v) && uvarint_roundtrips(v - 1), "uvarint power of two")
+        shift++
+    }
+    assert(uvarint_roundtrips(9223372036854775807), "uvarint maximum")
+    assert(zigzag_encode(-4611686018427387904) == 9223372036854775807, "zigzag lower bound")
+    assert(zigzag_decode(zigzag_encode(-77)) == -77, "zigzag inverse")
+}
+
+func test_damaged_input_reports_failure() {
+    _, p1 := read_uvarint(bytes_of(0x80, 0x80, 0), 0)
+    assert(p1 == -1, "cut-off varint")
+    _, p2 := read_uvarint(make([]u8, 0), 0)
+    assert(p2 == -1, "empty input")
+    _, p3 := read_uvarint(bytes_of(0xff, 0x01, 9), 0)
+    assert(p3 == -1, "2^64-1 does not fit in i64")
+    _, p4 := read_varint(bytes_of(0xff, 0x02, 9), 0)
+    assert(p4 == -1, "more than 64 bits")
+    _, p5 := read_varint(bytes_of(0x80, 0x00, 10), 0)
+    assert(p5 == -1, "eleven bytes")
+    v6, p6 := read_varint(bytes_of(0xff, 0x01, 9), 0)
+    assert(v6 == -9223372036854775807 - 1 && p6 == 10, "the minimum i64 is valid")
+    _, p7 := read_uvarint(bytes_of(1, 1, 0), 5)
+    assert(p7 == -1, "position past the end")
+    _, p8 := read_varint(bytes_of(1, 1, 0), -1)
+    assert(p8 == -1, "a failed position stays failed")
+}
+
+func test_fields_check_type_and_length() {
+    var buf []u8 = make([]u8, 0)
+    append_str_field(mut buf, 1, "r/demo")
+    append_uvarint_field(mut buf, 2, 1000)
+    append_str_field(mut buf, 3, "")
+    f1, s1, p1 := read_str_field(buf, 0)
+    f2, v2, p2 := read_uvarint_field(buf, p1)
+    f3, s3, p3 := read_str_field(buf, p2)
+    assert(f1 == 1 && s1 == "r/demo" && f2 == 2 && v2 == 1000 && f3 == 3 && s3 == "" && p3 == len(buf), "round trip")
+    _, _, w1 := read_uvarint_field(buf, 0)
+    _, _, w2 := read_str_field(buf, p1)
+    assert(w1 == -1 && w2 == -1, "wrong wire type")
+    _, _, c1 := read_str_field(buf[0:5], 0)
+    assert(c1 == -1, "string shorter than its length")
+    _, _, c2 := read_uvarint_field(buf[p1:p1 + 2], 0)
+    assert(c2 == -1, "cut-off value")
+}

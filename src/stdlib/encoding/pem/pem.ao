@@ -27,6 +27,14 @@ func wrap_width_ok(w i64) bool
     return false
 }
 
+func append_str(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
 func encode_block(b PemBlock) str {
     var out str = "-----BEGIN " + b.kind + "-----\n"
     ks := map_keys(b.headers)
@@ -40,31 +48,35 @@ func encode_block(b PemBlock) str {
         out = out + "\n"
     }
     enc := base64.encode(b.data)
-    var pos i64 = 0
-    if len(enc) <= 9223372036854775807 {
-        var n i64 = len(enc)
-        for pos < n
-            invariant pos >= 0 && pos <= n
-        {
-            var end i64 = n
-            if n - pos > LINE_LEN {
-                end = pos + LINE_LEN
-            }
-            out = out + str_slice(enc, pos, end) + "\n"
-            pos = end
+    var bs []u8 = make([]u8, 0)
+    append_str(mut bs, out)
+    var i i64 = 0
+    for i < len(enc) {
+        push(mut bs, u8(str_byte(enc, i)))
+        i++
+        if i % LINE_LEN == 0 || i == len(enc) {
+            push(mut bs, u8(10))
         }
     }
-    return out + "-----END " + b.kind + "-----\n"
+    append_str(mut bs, "-----END " + b.kind + "-----\n")
+    return bytes_to_str(bs)
 }
 
-func trim_cr(s str) str
-    ensures len(result) <= len(s)
+// len_without_cr returns the length of s without one trailing CR.
+func len_without_cr(s str) i64
+    ensures result >= 0 && result <= len(s)
 {
-    var n i64 = len(s)
-    if n > 0 && str_byte(s, n - 1) == 13 {
-        return str_slice(s, 0, n - 1)
+    n := len(s)
+    if n > 0 {
+        if str_byte(s, n - 1) == 13 {
+            return n - 1
+        }
     }
-    return s
+    return n
+}
+
+func trim_cr(s str) str {
+    return str_slice(s, 0, len_without_cr(s))
 }
 
 // decode_block finds and decodes the first PEM block in `raw`, returning (block, rest, err).
@@ -100,18 +112,23 @@ func decode_block(raw str) (PemBlock, str, Error) {
     }
 
     var hdrs = make(Map[str, str])
-    var b64 str = ""
+    var b64 []u8 = make([]u8, 0)
     var in_hdrs bool = true
-    var cur str = body
-    for len(cur) > 0 && len(cur) <= 9223372036854775807 {
-        var nl i64 = str_find(cur, "\n")
-        var line str = cur
-        if nl < 0 {
-            cur = ""
-        } else {
-            line = str_slice(cur, 0, nl)
-            cur = str_slice(cur, nl + 1, len(cur))
+    var start i64 = 0
+    for start < len(body)
+        invariant start >= 0
+    {
+        var nl i64 = start
+        for nl < len(body)
+            invariant nl >= start && nl <= len(body)
+        {
+            if str_byte(body, nl) == 10 {
+                break
+            }
+            nl++
         }
+        var line str = str_slice(body, start, nl)
+        start = nl + 1
         line = trim_cr(line)
         if in_hdrs {
             if len(line) == 0 {
@@ -130,12 +147,12 @@ func decode_block(raw str) (PemBlock, str, Error) {
             }
             in_hdrs = false
         }
-        b64 = b64 + line
+        append_str(mut b64, line)
     }
     if len(b64) > 9223372036854775807 {
         return PemBlock{}, raw, errors.overflow("PEM base64 payload too large")
     }
-    dec, ok := base64.decode(b64)
+    dec, ok := base64.decode(bytes_to_str(b64))
     if !ok {
         return PemBlock{}, raw, errors.invalid("invalid base64 payload in PEM block")
     }

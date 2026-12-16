@@ -1,0 +1,154 @@
+// Compares every gradient of packages/nn with finite differences. PACKAGES is
+// replaced by TestNNGradients; each case is one op or one mix of ops.
+package main
+
+import "PACKAGES/nn"
+
+func fabs2(x f32) f32 {
+	if x < 0.0 { return -x }
+	return x
+}
+
+func tgt(n i64) []f32 {
+	var t []f32 = make([]f32, n)
+	var i i64 = 0
+	for i < n { t[i] = f32(i % 3) * 0.4 - 0.3
+		i++ }
+	return t
+}
+
+
+// One label per row; row `keep` is the only one with a label, the others are -1, 8, ...
+func masked(keep i64) []i64 {
+	var ids []i64 = make([]i64, 3)
+	ids[0] = -1
+	ids[1] = 8
+	ids[2] = -100
+	if keep < 3 { ids[keep] = 5 }
+	return ids
+}
+
+func build(mut tape Tape, gpu GPU, ps ParamStore, c i64) i64 {
+	a := nn.param(mut tape, ps, 0)
+	b := nn.param(mut tape, ps, 1)
+	g := nn.param(mut tape, ps, 2)
+	if c == 0 { return nn.mse_loss(mut tape, nn.add(mut tape, a, b), tgt(24)) }
+	if c == 1 { return nn.mse_loss(mut tape, nn.mul(mut tape, a, b), tgt(24)) }
+	if c == 2 { return nn.mse_loss(mut tape, nn.mul(mut tape, a, a), tgt(24)) }
+	if c == 3 { return nn.mse_loss(mut tape, nn.add(mut tape, a, a), tgt(24)) }
+	if c == 4 { return nn.mse_loss(mut tape, nn.scale(mut tape, a, 1.7), tgt(24)) }
+	if c == 5 { return nn.mse_loss(mut tape, nn.bias_add(mut tape, a, g), tgt(24)) }
+	if c == 6 { return nn.mse_loss(mut tape, nn.silu(mut tape, a), tgt(24)) }
+	if c == 7 { return nn.mse_loss(mut tape, nn.relu(mut tape, a), tgt(24)) }
+	if c == 8 { return nn.mse_loss(mut tape, nn.linear_op(mut tape, gpu, a, b), tgt(9)) }
+	if c == 9 { return nn.mse_loss(mut tape, nn.linear_op(mut tape, gpu, a, a), tgt(9)) }
+	if c == 10 { return nn.mse_loss(mut tape, nn.rms_norm_op(mut tape, a, g, 0.00001), tgt(24)) }
+	if c == 11 { return nn.mse_loss(mut tape, nn.rope(mut tape, a, 1, 3, 2, 4, 100.0), tgt(24)) }
+	if c == 12 {
+		v := nn.silu(mut tape, b)
+		return nn.mse_loss(mut tape, nn.causal_attn(mut tape, gpu, a, b, v, 1, 3, 2, 2, 4), tgt(24))
+	}
+	if c == 13 {
+		k := nn.param(mut tape, ps, 3)
+		v := nn.silu(mut tape, k)
+		return nn.mse_loss(mut tape, nn.causal_attn(mut tape, gpu, a, k, v, 1, 3, 2, 1, 4), tgt(24))
+	}
+	if c == 14 {
+		var ids []i64 = make([]i64, 4)
+		ids[0] = 2
+		ids[1] = 0
+		ids[2] = 2
+		ids[3] = 1
+		return nn.mse_loss(mut tape, nn.embed_op(mut tape, a, ids), tgt(32))
+	}
+	if c == 15 {
+		var ids []i64 = make([]i64, 3)
+		ids[0] = 2
+		ids[1] = 7
+		ids[2] = 0
+		return nn.cross_entropy(mut tape, a, ids)
+	}
+	if c == 16 {
+		var ids []i64 = make([]i64, 3)
+		ids[0] = 2
+		ids[1] = -100
+		ids[2] = 0
+		l1 := nn.cross_entropy(mut tape, a, ids)
+		l2 := nn.mse_loss(mut tape, nn.mul(mut tape, a, b), tgt(24))
+		return nn.add(mut tape, nn.scale(mut tape, l1, 0.5), nn.mul(mut tape, l2, l1))
+	}
+	if c == 18 { return nn.cross_entropy(mut tape, nn.bias_add(mut tape, nn.mul(mut tape, a, b), g), masked(3)) }
+	if c == 19 { return nn.cross_entropy(mut tape, nn.rms_norm_op(mut tape, a, g, 0.00001), masked(0)) }
+	if c == 20 {
+		k := nn.param(mut tape, ps, 3)
+		v := nn.silu(mut tape, k)
+		return nn.cross_entropy(mut tape, nn.causal_attn(mut tape, gpu, a, k, v, 1, 3, 4, 2, 2), masked(1))
+	}
+	// 17: one parameter attached twice as separate nodes, in separate branches
+	a2 := nn.param(mut tape, ps, 0)
+	s := nn.silu(mut tape, a2)
+	r := nn.add(mut tape, nn.mul(mut tape, a, s), nn.relu(mut tape, nn.add(mut tape, s, a2)))
+	return nn.mse_loss(mut tape, r, tgt(24))
+}
+
+func lossof(gpu GPU, ps ParamStore, c i64) f32 {
+	var tape Tape = nn.new_tape()
+	l := build(mut tape, gpu, ps, c)
+	return nn.tape_scalar(tape, l)
+}
+
+func fresh() ParamStore {
+	var ps ParamStore = nn.new_param_store()
+	_, r1 := nn.add_param_normal(mut ps, "a", 3, 8, 0, 0.8, 11)
+	_, r2 := nn.add_param_normal(mut ps, "b", 3, 8, 0, 0.8, r1)
+	_, r3 := nn.add_param_normal(mut ps, "g", 1, 8, 0, 0.8, r2)
+	_, _ := nn.add_param_normal(mut ps, "k", 3, 4, 0, 0.8, r3)
+	return ps
+}
+
+func bump(mut ps ParamStore, p i64, i i64, d f32) {
+	with mut items := ps.items {
+		var e ParamEntry = items[p]
+		with mut dd := e.data { dd[i] = dd[i] + d }
+		items[p] = e
+	}
+}
+
+func main(os OS) {
+	gpu := os.gpu()
+	io := os.io()
+	var c i64 = 0
+	var total_bad i64 = 0
+	for c < 21 {
+		var ps ParamStore = fresh()
+		var tape Tape = nn.new_tape()
+		l := build(mut tape, gpu, ps, c)
+		gr := nn.backward(gpu, tape, ps, l)
+		var worst f32 = 0.0
+		var scale f32 = 0.0
+		var bad i64 = 0
+		var p i64 = 0
+		for p < 4 {
+			var i i64 = 0
+			for i < len(ps.items[p].data) {
+				h := 0.01
+				var up ParamStore = fresh()
+				bump(mut up, p, i, f32(h))
+				var dn ParamStore = fresh()
+				bump(mut dn, p, i, f32(-h))
+				fd := (lossof(gpu, up, c) - lossof(gpu, dn, c)) / f32(0.02)
+				an := gr.items[p].data[i]
+				d := fabs2(fd - an)
+				if fabs2(an) > scale { scale = fabs2(an) }
+				if d > worst { worst = d }
+				if d > 0.002 { bad++ }
+				i++
+			}
+			p++
+		}
+		total_bad = total_bad + bad
+		io.println("case " + i64_to_str(c) + " loss*1e4=" + i64_to_str(i64(nn.tape_scalar(tape, l) * 10000.0)) + " maxgrad*1e6=" + i64_to_str(i64(scale * 1000000.0)) + " worst diff*1e6=" + i64_to_str(i64(worst * 1000000.0)) + " bad=" + i64_to_str(bad))
+		c++
+	}
+	io.println("total bad=" + i64_to_str(total_bad))
+}

@@ -615,11 +615,11 @@ func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random
     var flight []u8 = tls_encode_plain_record(REC_HANDSHAKE, sh)
     var s_seq u64 = u64(0)
     r_ee, ok1 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, ee)
-    s_seq = wrap_add(s_seq, u64(1))
+    s_seq = u64(wrap_add(i64(s_seq), 1))
     r_cert, ok2 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, cert_msg)
-    s_seq = wrap_add(s_seq, u64(1))
+    s_seq = u64(wrap_add(i64(s_seq), 1))
     r_cv, ok3 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, cv)
-    s_seq = wrap_add(s_seq, u64(1))
+    s_seq = u64(wrap_add(i64(s_seq), 1))
     r_fin, ok4 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, s_fin)
     if !ok1 || !ok2 || !ok3 || !ok4 {
         return TlsServerState{}, make([]u8, 0), errors.err("server flight encryption failed")
@@ -702,7 +702,7 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
         if !ok_dec || inner_t != REC_HANDSHAKE {
             return TlsSession{}, make([]u8, 0), errors.permission("server handshake record AEAD decryption failed")
         }
-        s_seq = wrap_add(s_seq, u64(1))
+        s_seq = u64(wrap_add(i64(s_seq), 1))
         tls_append(mut hs_buf, pt)
         pos = next_pos
     }
@@ -854,7 +854,7 @@ func (s mut TlsSession) seal_app_data(plaintext []u8) ([]u8, Error) {
     if !ok {
         return make([]u8, 0), errors.err("tls seal_app_data failed")
     }
-    s.send_seq = wrap_add(s.send_seq, u64(1))
+    s.send_seq = u64(wrap_add(i64(s.send_seq), 1))
     return rec, errors.ok()
 }
 
@@ -866,7 +866,7 @@ func (s mut TlsSession) open_app_data(record []u8) ([]u8, Error) {
     if !ok {
         return make([]u8, 0), errors.permission("tls record AEAD verification failed")
     }
-    s.recv_seq = wrap_add(s.recv_seq, u64(1))
+    s.recv_seq = u64(wrap_add(i64(s.recv_seq), 1))
     if inner_t == REC_ALERT {
         s.closed = true
         return make([]u8, 0), errors.eof()
@@ -889,6 +889,6 @@ func (s mut TlsSession) close_notify() ([]u8, Error) {
     if !ok {
         return make([]u8, 0), errors.err("close_notify seal failed")
     }
-    s.send_seq = wrap_add(s.send_seq, u64(1))
+    s.send_seq = u64(wrap_add(i64(s.send_seq), 1))
     return rec, errors.ok()
 }

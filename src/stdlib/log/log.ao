@@ -48,7 +48,7 @@ func format_value(v str) str {
         invariant i >= 0
     {
         var b i64 = str_byte(v, i)
-        if b == 32 || b == 61 || b == 34 || b == 10 || b == 9 {
+        if b == 32 || b == 61 || b == 34 || b == 10 || b == 13 || b == 9 {
             needs_quote = true
             break
         }
@@ -57,24 +57,27 @@ func format_value(v str) str {
     if !needs_quote {
         return v
     }
-    var out str = "\""
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(34))
     i = 0
     for i < len(v)
         invariant i >= 0
     {
         var b i64 = str_byte(v, i)
-        if b == 34 {
-            out = out + "\\\""
-        } else if b == 92 {
-            out = out + "\\\\"
-        } else if b == 10 {
-            out = out + "\\n"
+        if b == 34 || b == 92 || b == 10 || b == 13 {
+            push(mut out, u8(92))
+        }
+        if b == 10 {
+            push(mut out, u8(110))
+        } else if b == 13 {
+            push(mut out, u8(114))
         } else {
-            out = out + str_slice(v, i, i + 1)
+            push(mut out, u8(b))
         }
         i++
     }
-    return out + "\""
+    push(mut out, u8(34))
+    return bytes_to_str(out)
 }
 
 // format_line produces a deterministic sorted-key logfmt line.

@@ -106,7 +106,7 @@ static inline float aion_f16_bits_to_f32(uint16_t h) {
 
 static AionSliceF32 aion_cap_gpu_bf16_to_f32(AionCapGPU g, AionSliceU8 raw, int64_t count) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
-    if (count < 0 || raw == NULL || count * 2 > raw->len) aion_fail("gpu.bf16_to_f32: out of bounds");
+    if (count < 0 || raw == NULL || count > raw->len / 2) aion_fail("gpu.bf16_to_f32: out of bounds");
     AionSliceF32 out = AionSliceF32_new(count);
     const uint8_t* p = raw->data;
     float* dst = out->data;
@@ -119,7 +119,7 @@ static AionSliceF32 aion_cap_gpu_bf16_to_f32(AionCapGPU g, AionSliceU8 raw, int6
 
 static AionSliceF32 aion_cap_gpu_f16_to_f32(AionCapGPU g, AionSliceU8 raw, int64_t count) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
-    if (count < 0 || raw == NULL || count * 2 > raw->len) aion_fail("gpu.f16_to_f32: out of bounds");
+    if (count < 0 || raw == NULL || count > raw->len / 2) aion_fail("gpu.f16_to_f32: out of bounds");
     AionSliceF32 out = AionSliceF32_new(count);
     const uint8_t* p = raw->data;
     float* dst = out->data;
@@ -128,6 +128,29 @@ static AionSliceF32 aion_cap_gpu_f16_to_f32(AionCapGPU g, AionSliceU8 raw, int64
         dst[i] = aion_f16_bits_to_f32(h);
     }
     return out;
+}
+
+// Product of up to four sizes. Stops instead of overflowing, so a length test cannot be fooled;
+// each size must also fit the int arguments of the BLAS calls.
+static int64_t aion_gpu_size(const char* op, int64_t a, int64_t b, int64_t c, int64_t d) {
+    int64_t dims[4] = { a, b, c, d };
+    int64_t n = 1;
+    for (int i = 0; i < 4; i++) {
+        if (dims[i] < 0 || dims[i] > INT32_MAX || __builtin_mul_overflow(n, dims[i], &n)) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "%s: sizes too large: %lld * %lld * %lld * %lld", op, (long long)a, (long long)b, (long long)c, (long long)d);
+            aion_fail(buf);
+        }
+    }
+    return n;
+}
+
+static void aion_gpu_need(const char* op, const char* what, int64_t have, int64_t need) {
+    if (have < need) {
+        char buf[200];
+        snprintf(buf, sizeof(buf), "%s: slice length too small: %s has %lld values, the given sizes need %lld", op, what, (long long)have, (long long)need);
+        aion_fail(buf);
+    }
 }
 
 static int aion_gpu_det_mode = 0;
@@ -148,7 +171,10 @@ static inline int64_t aion_cap_gpu_set_deterministic(AionCapGPU g, int64_t on) {
 static AionSliceF32 aion_cap_gpu_sgemm_impl(AionCapGPU g, int64_t m, int64_t n, int64_t k, AionSliceF32 a, AionSliceF32 b, int mode) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (m <= 0 || n <= 0 || k <= 0) aion_fail("gpu.sgemm: dimensions must be > 0");
-    if (a == NULL || b == NULL || a->len < m * k || b->len < n * k) aion_fail("gpu.sgemm: slice length too small");
+    if (a == NULL || b == NULL) aion_fail("gpu.sgemm: nil slice");
+    aion_gpu_need("gpu.sgemm", "a", a->len, aion_gpu_size("gpu.sgemm", m, k, 1, 1));
+    aion_gpu_need("gpu.sgemm", "b", b->len, aion_gpu_size("gpu.sgemm", n, k, 1, 1));
+    (void)aion_gpu_size("gpu.sgemm", m, n, k, 1);
     AionSliceF32 out = AionSliceF32_new(m * n);
     int det = aion_gpu_is_deterministic();
 #ifdef AION_USE_METAL
@@ -224,9 +250,10 @@ static AionSliceF32 aion_cap_gpu_sgemm_tn(AionCapGPU g, int64_t m, int64_t n, in
 static AionSliceF32 aion_cap_gpu_bf16_matmul_nt(AionCapGPU g, int64_t m, int64_t n, int64_t k, AionSliceF32 a, AionSliceU8 w_bf16) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
     if (m <= 0 || n <= 0 || k <= 0) aion_fail("gpu.bf16_matmul_nt: dimensions must be > 0");
-    if (a == NULL || w_bf16 == NULL || a->len < m * k || w_bf16->len < n * k * 2) {
-        aion_fail("gpu.bf16_matmul_nt: slice length too small");
-    }
+    if (a == NULL || w_bf16 == NULL) aion_fail("gpu.bf16_matmul_nt: nil slice");
+    aion_gpu_need("gpu.bf16_matmul_nt", "a", a->len, aion_gpu_size("gpu.bf16_matmul_nt", m, k, 1, 1));
+    aion_gpu_need("gpu.bf16_matmul_nt", "w", w_bf16->len, aion_gpu_size("gpu.bf16_matmul_nt", n, k, 2, 1));
+    (void)aion_gpu_size("gpu.bf16_matmul_nt", m, n, 1, 1);
     AionSliceF32 out = AionSliceF32_new(m * n);
     int det = aion_gpu_is_deterministic();
 #ifdef AION_USE_METAL
@@ -314,9 +341,9 @@ static AionSliceF32 aion_cap_gpu_matvec_q8_0(AionCapGPU g, int64_t rows, int64_t
     if (rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matvec_q8_0: cols must be positive multiple of 32");
     int64_t nblocks_row = cols / 32;
     int64_t row_bytes = nblocks_row * 34;
-    if (x == NULL || qdata == NULL || x->len < cols || qdata->len < rows * row_bytes) {
-        aion_fail("gpu.matvec_q8_0: slice length too small");
-    }
+    if (x == NULL || qdata == NULL) aion_fail("gpu.matvec_q8_0: nil slice");
+    aion_gpu_need("gpu.matvec_q8_0", "x", x->len, cols);
+    aion_gpu_need("gpu.matvec_q8_0", "qdata", qdata->len, aion_gpu_size("gpu.matvec_q8_0", rows, row_bytes, 1, 1));
     AionSliceF32 out = AionSliceF32_new(rows);
 #ifdef AION_USE_METAL
     if (!aion_gpu_is_deterministic() && aion_metal_is_available() && aion_metal_should_dispatch(rows * cols) && aion_metal_q8_0_matvec(rows, cols, x->data, qdata->data, out->data) == 0) {
@@ -376,9 +403,10 @@ static AionSliceF32 aion_cap_gpu_matmul_q8_0(AionCapGPU g, int64_t m, int64_t ro
     if (m <= 0 || rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matmul_q8_0: invalid dimensions");
     int64_t nblocks_row = cols / 32;
     int64_t row_bytes = nblocks_row * 34;
-    if (x == NULL || qdata == NULL || x->len < m * cols || qdata->len < rows * row_bytes) {
-        aion_fail("gpu.matmul_q8_0: slice length too small");
-    }
+    if (x == NULL || qdata == NULL) aion_fail("gpu.matmul_q8_0: nil slice");
+    aion_gpu_need("gpu.matmul_q8_0", "x", x->len, aion_gpu_size("gpu.matmul_q8_0", m, cols, 1, 1));
+    aion_gpu_need("gpu.matmul_q8_0", "qdata", qdata->len, aion_gpu_size("gpu.matmul_q8_0", rows, row_bytes, 1, 1));
+    (void)aion_gpu_size("gpu.matmul_q8_0", m, rows, cols, 1);
     if (m == 1) {
         return aion_cap_gpu_matvec_q8_0(g, rows, cols, x, qdata);
     }
@@ -437,9 +465,9 @@ static AionSliceF32 aion_cap_gpu_matvec_q4_0(AionCapGPU g, int64_t rows, int64_t
     if (rows <= 0 || cols <= 0 || (cols % 32) != 0) aion_fail("gpu.matvec_q4_0: cols must be positive multiple of 32");
     int64_t nblocks_row = cols / 32;
     int64_t row_bytes = nblocks_row * 18;
-    if (x == NULL || qdata == NULL || x->len < cols || qdata->len < rows * row_bytes) {
-        aion_fail("gpu.matvec_q4_0: slice length too small");
-    }
+    if (x == NULL || qdata == NULL) aion_fail("gpu.matvec_q4_0: nil slice");
+    aion_gpu_need("gpu.matvec_q4_0", "x", x->len, cols);
+    aion_gpu_need("gpu.matvec_q4_0", "qdata", qdata->len, aion_gpu_size("gpu.matvec_q4_0", rows, row_bytes, 1, 1));
     AionSliceF32 out = AionSliceF32_new(rows);
 #ifdef AION_USE_METAL
     if (!aion_gpu_is_deterministic() && aion_metal_is_available() && aion_metal_should_dispatch(rows * cols) && aion_metal_q4_0_matvec(rows, cols, x->data, qdata->data, out->data) == 0) {
@@ -546,6 +574,19 @@ static void aion_attn_fwd_work(void* raw, size_t bh_idx) {
     free(qh); free(kh); free(vh); free(oh);
 }
 
+// Checks the attention sizes. Every key/value head serves n_heads / n_kv_heads query heads, so the
+// division must be exact: otherwise the last query heads would read past the key/value data.
+static void aion_gpu_attn_dims(const char* op, int64_t batch, int64_t seq_len, int64_t n_heads, int64_t n_kv_heads, int64_t head_dim) {
+    if (batch <= 0 || seq_len <= 0 || n_heads <= 0 || n_kv_heads <= 0 || head_dim <= 0 || n_heads % n_kv_heads != 0) {
+        char buf[240];
+        snprintf(buf, sizeof(buf), "%s: invalid dimensions: all sizes must be > 0 and n_heads a multiple of n_kv_heads (batch %lld, seq_len %lld, n_heads %lld, n_kv_heads %lld, head_dim %lld)",
+            op, (long long)batch, (long long)seq_len, (long long)n_heads, (long long)n_kv_heads, (long long)head_dim);
+        aion_fail(buf);
+    }
+    (void)aion_gpu_size(op, batch, seq_len, n_heads, head_dim);
+    (void)aion_gpu_size(op, batch, n_heads, seq_len, seq_len);
+}
+
 // Multi-core Apple Accelerate/AMX Causal Multi-Head / GQA Attention Forward.
 static int64_t aion_cap_gpu_causal_attn_fwd(
     AionCapGPU g,
@@ -554,18 +595,17 @@ static int64_t aion_cap_gpu_causal_attn_fwd(
     int64_t batch, int64_t seq_len, int64_t n_heads, int64_t n_kv_heads, int64_t head_dim
 ) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
-    if (batch <= 0 || seq_len <= 0 || n_heads <= 0 || n_kv_heads <= 0 || head_dim <= 0 || n_heads < n_kv_heads) {
-        aion_fail("gpu.causal_attn_fwd: invalid dimensions");
-    }
+    aion_gpu_attn_dims("gpu.causal_attn_fwd", batch, seq_len, n_heads, n_kv_heads, head_dim);
     int64_t m = batch * seq_len;
     int64_t q_dim = n_heads * head_dim;
     int64_t kv_dim = n_kv_heads * head_dim;
     int64_t total_bh = batch * n_heads;
-    if (!q_rot || !k_rot || !v || !attn_probs || !attn_ctx ||
-        q_rot->len < m * q_dim || k_rot->len < m * kv_dim || v->len < m * kv_dim ||
-        attn_probs->len < total_bh * seq_len * seq_len || attn_ctx->len < m * q_dim) {
-        aion_fail("gpu.causal_attn_fwd: slice length too small");
-    }
+    if (!q_rot || !k_rot || !v || !attn_probs || !attn_ctx) aion_fail("gpu.causal_attn_fwd: nil slice");
+    aion_gpu_need("gpu.causal_attn_fwd", "q", q_rot->len, m * q_dim);
+    aion_gpu_need("gpu.causal_attn_fwd", "k", k_rot->len, m * kv_dim);
+    aion_gpu_need("gpu.causal_attn_fwd", "v", v->len, m * kv_dim);
+    aion_gpu_need("gpu.causal_attn_fwd", "attn_probs", attn_probs->len, total_bh * seq_len * seq_len);
+    aion_gpu_need("gpu.causal_attn_fwd", "attn_ctx", attn_ctx->len, m * q_dim);
     AionAttnFwdCtx ctx = {
         q_rot->data, k_rot->data, v->data, attn_probs->data, attn_ctx->data,
         seq_len, n_heads, q_dim, kv_dim, head_dim, n_heads / n_kv_heads,
@@ -676,20 +716,21 @@ static int64_t aion_cap_gpu_causal_attn_bwd(
     int64_t batch, int64_t seq_len, int64_t n_heads, int64_t n_kv_heads, int64_t head_dim
 ) {
     aion_cap_check_token(g._token, "capability violation: uninitialized GPU ticket");
-    if (batch <= 0 || seq_len <= 0 || n_heads <= 0 || n_kv_heads <= 0 || head_dim <= 0 || n_heads < n_kv_heads) {
-        aion_fail("gpu.causal_attn_bwd: invalid dimensions");
-    }
+    aion_gpu_attn_dims("gpu.causal_attn_bwd", batch, seq_len, n_heads, n_kv_heads, head_dim);
     int64_t m = batch * seq_len;
     int64_t q_dim = n_heads * head_dim;
     int64_t kv_dim = n_kv_heads * head_dim;
     int64_t total_bh = batch * n_heads;
     int64_t total_bkvh = batch * n_kv_heads;
-    if (!d_attn_ctx || !q_rot || !k_rot || !v || !attn_probs || !d_q_rot || !d_k_rot || !d_v ||
-        d_attn_ctx->len < m * q_dim || q_rot->len < m * q_dim || k_rot->len < m * kv_dim || v->len < m * kv_dim ||
-        attn_probs->len < total_bh * seq_len * seq_len ||
-        d_q_rot->len < m * q_dim || d_k_rot->len < m * kv_dim || d_v->len < m * kv_dim) {
-        aion_fail("gpu.causal_attn_bwd: slice length too small");
-    }
+    if (!d_attn_ctx || !q_rot || !k_rot || !v || !attn_probs || !d_q_rot || !d_k_rot || !d_v) aion_fail("gpu.causal_attn_bwd: nil slice");
+    aion_gpu_need("gpu.causal_attn_bwd", "d_ctx", d_attn_ctx->len, m * q_dim);
+    aion_gpu_need("gpu.causal_attn_bwd", "q", q_rot->len, m * q_dim);
+    aion_gpu_need("gpu.causal_attn_bwd", "k", k_rot->len, m * kv_dim);
+    aion_gpu_need("gpu.causal_attn_bwd", "v", v->len, m * kv_dim);
+    aion_gpu_need("gpu.causal_attn_bwd", "attn_probs", attn_probs->len, total_bh * seq_len * seq_len);
+    aion_gpu_need("gpu.causal_attn_bwd", "d_q", d_q_rot->len, m * q_dim);
+    aion_gpu_need("gpu.causal_attn_bwd", "d_k", d_k_rot->len, m * kv_dim);
+    aion_gpu_need("gpu.causal_attn_bwd", "d_v", d_v->len, m * kv_dim);
     AionAttnBwdCtx ctx = {
         d_attn_ctx->data, q_rot->data, k_rot->data, v->data, attn_probs->data,
         d_q_rot->data, d_k_rot->data, d_v->data,

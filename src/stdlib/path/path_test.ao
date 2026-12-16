@@ -49,3 +49,27 @@ func test_glob_match() {
     _, bad := match("[a-", "a")
     assert(errors.is_code(bad, errors.ERR_INVALID), "malformed class error")
 }
+
+func test_glob_is_quick_and_checks_the_whole_pattern() {
+    var pat str = ""
+    var name str = ""
+    var i i64 = 0
+    for i < 60 {
+        pat = pat + "*a"
+        name = name + "aa"
+        i++
+    }
+    no, e := match(pat + "b", name)
+    assert(errors.is_ok(e) && !no, "60 stars")
+    yes, _ := match(pat, name)
+    assert(yes, "60 stars, matching")
+    back, _ := match("*ab*/x?", "aabcab/xy")
+    far, _ := match("*b", "a/b")
+    assert(back && !far, "retry of a star; a star stays inside its segment")
+    _, late := match("b[", "a")
+    _, dash := match("[-a]", "a")
+    _, tail := match("a\\", "b")
+    assert(errors.is_err(late) && errors.is_err(dash) && errors.is_err(tail), "malformed, though the name differs early")
+    esc, _ := match("\\*[\\]x]", "*]")
+    assert(esc, "escapes")
+}

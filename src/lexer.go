@@ -1,10 +1,24 @@
 package main
 
 import (
+	"fmt"
 	"strconv"
-	"unicode"
+	"strings"
 	"unicode/utf8"
 )
+
+const utf8BOM = "\xef\xbb\xbf"
+
+// Identifiers are ASCII; testing single bytes as runes would split UTF-8 letters apart.
+func isIdentStart(ch byte) bool {
+	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+}
+
+func isDigit(ch byte) bool { return ch >= '0' && ch <= '9' }
+
+func isHexDigit(ch byte) bool {
+	return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+}
 
 type TokenKind int
 
@@ -26,8 +40,8 @@ const (
 	TokColonAssign // :=
 	TokDot         // .
 	TokSemi
-	TokArrow      // ->
-	TokFatArrow   // =>
+	TokArrow    // ->
+	TokFatArrow // =>
 	TokPlus
 	TokPlusPlus   // ++
 	TokPlusAssign // +=
@@ -37,22 +51,23 @@ const (
 	TokStar
 	TokSlash
 	TokPercent
-	TokAssign // =
-	TokEq     // ==
-	TokNeq    // !=
-	TokLt     // <
-	TokLe     // <=
-	TokGt     // >
-	TokGe     // >=
-	TokAnd    // &&
-	TokOr     // ||
-	TokBang   // !
-	TokBitAnd // &
-	TokBitOr  // |
-	TokBitXor // ^
+	TokAssign  // =
+	TokEq      // ==
+	TokNeq     // !=
+	TokLt      // <
+	TokLe      // <=
+	TokGt      // >
+	TokGe      // >=
+	TokAnd     // &&
+	TokOr      // ||
+	TokBang    // !
+	TokBitAnd  // &
+	TokBitOr   // |
+	TokBitXor  // ^
 	TokShl     // <<
 	TokShr     // >>
 	TokImplies // ==>
+	TokBad     // malformed input; Text is the message parseFile reports
 )
 
 type Token struct {
@@ -66,7 +81,13 @@ func lex(src string) []Token {
 	line, col := 1, 1
 	i := 0
 	n := len(src)
+	if strings.HasPrefix(src, utf8BOM) {
+		i = len(utf8BOM)
+	}
 
+	bad := func(l, c int, format string, args ...any) {
+		toks = append(toks, Token{Kind: TokBad, Text: fmt.Sprintf(format, args...), Span: Span{Line: l, Col: c, EndCol: c + 1}})
+	}
 	advance := func() byte {
 		ch := src[i]
 		i++
@@ -97,9 +118,9 @@ func lex(src string) []Token {
 		startLine, startCol := line, col
 
 		// Identifier / keyword
-		if unicode.IsLetter(rune(ch)) || ch == '_' {
+		if isIdentStart(ch) {
 			start := i
-			for i < n && (unicode.IsLetter(rune(src[i])) || unicode.IsDigit(rune(src[i])) || src[i] == '_') {
+			for i < n && isIdentByte(src[i]) {
 				advance()
 			}
 			toks = append(toks, Token{
@@ -111,14 +132,21 @@ func lex(src string) []Token {
 		}
 
 		// Integer or float literal (1, 0xff, 1.0, 1e-6, 2.5e3)
-		if unicode.IsDigit(rune(ch)) {
+		if isDigit(ch) {
 			start := i
 			kind := TokInt
 			if ch == '0' && i+1 < n && (src[i+1] == 'x' || src[i+1] == 'X') {
 				advance()
 				advance()
-				for i < n && (unicode.IsDigit(rune(src[i])) || (src[i] >= 'a' && src[i] <= 'f') || (src[i] >= 'A' && src[i] <= 'F')) {
+				for i < n && isHexDigit(src[i]) {
 					advance()
+				}
+				if i == start+2 || (i < n && isIdentByte(src[i])) {
+					for i < n && isIdentByte(src[i]) {
+						advance()
+					}
+					bad(startLine, startCol, "malformed hexadecimal literal %q", src[start:i])
+					continue
 				}
 				toks = append(toks, Token{
 					Kind: TokInt,
@@ -127,13 +155,13 @@ func lex(src string) []Token {
 				})
 				continue
 			}
-			for i < n && unicode.IsDigit(rune(src[i])) {
+			for i < n && isDigit(src[i]) {
 				advance()
 			}
-			if i+1 < n && src[i] == '.' && unicode.IsDigit(rune(src[i+1])) {
+			if i+1 < n && src[i] == '.' && isDigit(src[i+1]) {
 				kind = TokFloat
 				advance()
-				for i < n && unicode.IsDigit(rune(src[i])) {
+				for i < n && isDigit(src[i]) {
 					advance()
 				}
 			}
@@ -142,15 +170,26 @@ func lex(src string) []Token {
 				if j < n && (src[j] == '-' || src[j] == '+') {
 					j++
 				}
-				if j < n && unicode.IsDigit(rune(src[j])) {
+				if j < n && isDigit(src[j]) {
 					kind = TokFloat
 					for i < j {
 						advance()
 					}
-					for i < n && unicode.IsDigit(rune(src[i])) {
+					for i < n && isDigit(src[i]) {
 						advance()
 					}
 				}
+			}
+			if i < n && isIdentByte(src[i]) {
+				for i < n && isIdentByte(src[i]) {
+					advance()
+				}
+				bad(startLine, startCol, "malformed number %q", src[start:i])
+				continue
+			}
+			if kind == TokInt && i-start > 1 && ch == '0' {
+				bad(startLine, startCol, "integer literal %q has a leading zero (octal is not supported)", src[start:i])
+				continue
 			}
 			toks = append(toks, Token{
 				Kind: kind,
@@ -165,7 +204,8 @@ func lex(src string) []Token {
 			advance()
 			var sb []byte
 			for i < n && src[i] != '"' && src[i] != '\n' {
-				if src[i] == '\\' && i+1 < n {
+				if src[i] == '\\' && i+1 < n && src[i+1] != '\n' {
+					escLine, escCol := line, col
 					advance()
 					esc := advance()
 					switch esc {
@@ -180,16 +220,18 @@ func lex(src string) []Token {
 					case '\\':
 						sb = append(sb, '\\')
 					default:
-						sb = append(sb, '\\', esc)
+						bad(escLine, escCol, "unknown escape \\%c in string literal", esc)
 					}
 					continue
 				}
 				sb = append(sb, advance())
 			}
 			text := string(sb)
-			if i < n && src[i] == '"' {
-				advance()
+			if i >= n || src[i] != '"' {
+				bad(startLine, startCol, "string literal is not closed on its line")
+				continue
 			}
+			advance()
 			toks = append(toks, Token{
 				Kind: TokString,
 				Text: text,
@@ -201,11 +243,22 @@ func lex(src string) []Token {
 		// Character / byte literal ('a', '\n', '\\', '\'', '\0', '\xHH', '\uHHHH', UTF-8 rune) -> TokInt
 		if ch == '\'' {
 			advance() // opening '
-			var val int64
-			if i < n && src[i] == '\\' && i+1 < n {
+			val := int64(-1)
+			hex := func(digits int) int64 {
+				for k := 0; k < digits; k++ {
+					if i+k >= n || !isHexDigit(src[i+k]) {
+						return -1
+					}
+				}
+				hv, _ := strconv.ParseInt(src[i:i+digits], 16, 64)
+				for k := 0; k < digits; k++ {
+					advance()
+				}
+				return hv
+			}
+			if i+1 < n && src[i] == '\\' && src[i+1] != '\n' {
 				advance()
-				esc := advance()
-				switch esc {
+				switch advance() {
 				case 'a':
 					val = '\a'
 				case 'b':
@@ -229,37 +282,29 @@ func lex(src string) []Token {
 				case '0':
 					val = 0
 				case 'x':
-					if i+2 <= n {
-						hexStr := src[i : i+2]
-						advance()
-						advance()
-						if hv, err := strconv.ParseInt(hexStr, 16, 64); err == nil {
-							val = hv
-						}
-					}
+					val = hex(2)
 				case 'u':
-					if i+4 <= n {
-						hexStr := src[i : i+4]
-						for k := 0; k < 4; k++ {
-							advance()
-						}
-						if hv, err := strconv.ParseInt(hexStr, 16, 64); err == nil {
-							val = hv
-						}
-					}
-				default:
-					val = int64(esc)
+					val = hex(4)
 				}
-			} else if i < n && src[i] != '\'' && src[i] != '\n' {
-				r, sz := utf8.DecodeRuneInString(src[i:])
-				val = int64(r)
-				for k := 0; k < sz && i < n; k++ {
+			} else if i < n && src[i] != '\'' && src[i] != '\n' && src[i] != '\\' {
+				if r, sz := utf8.DecodeRuneInString(src[i:]); r != utf8.RuneError || sz > 1 {
+					val = int64(r)
+					for k := 0; k < sz; k++ {
+						advance()
+					}
+				}
+			}
+			if val < 0 || i >= n || src[i] != '\'' {
+				for i < n && src[i] != '\'' && src[i] != '\n' {
 					advance()
 				}
+				if i < n && src[i] == '\'' {
+					advance()
+				}
+				bad(startLine, startCol, "malformed character literal (expected one character or a known escape between single quotes)")
+				continue
 			}
-			if i < n && src[i] == '\'' {
-				advance()
-			}
+			advance()
 			toks = append(toks, Token{
 				Kind: TokInt,
 				Text: strconv.FormatInt(val, 10),
@@ -383,6 +428,11 @@ func lex(src string) []Token {
 		case '^':
 			kind = TokBitXor
 		default:
+			r, sz := utf8.DecodeRuneInString(src[i-1:])
+			for k := 1; k < sz; k++ {
+				advance()
+			}
+			bad(startLine, startCol, "unexpected character %q", r)
 			continue
 		}
 		toks = append(toks, Token{

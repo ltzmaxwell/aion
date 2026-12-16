@@ -97,11 +97,17 @@ func main() i64 {
 	// End-to-end live Silicon --viper --viper-opt runtime trap verification when native Silicon is available.
 	if hasLiveNativeSilicon() {
 		bin := buildTestAionc(t)
-		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, structInvSrc); err == nil || !strings.Contains(out, "division by zero") {
-			t.Fatalf("struct invariant --viper-opt must still trap div0, got err=%v out=%q", err, out)
+		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, structInvSrc); err == nil || !strings.Contains(out, "E311_VIPER_FAILED") {
+			t.Fatalf("main breaks the promise, so Viper must refuse it, got err=%v out=%q", err, out)
 		}
-		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, chanInvSrc); err == nil || !strings.Contains(out, "slice index out of bounds") {
-			t.Fatalf("Chan invariant --viper-opt must still trap OOB, got err=%v out=%q", err, out)
+		if out, err := runAioncProg(t, bin, []string{"--no-proof-opt"}, structInvSrc); err == nil || !strings.Contains(out, "division by zero") {
+			t.Fatalf("struct invariant at run time must still trap div0, got err=%v out=%q", err, out)
+		}
+		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, chanInvSrc); err == nil || !strings.Contains(out, "E311_VIPER_FAILED") {
+			t.Fatalf("main breaks the promise, so Viper must refuse it, got err=%v out=%q", err, out)
+		}
+		if out, err := runAioncProg(t, bin, []string{"--no-proof-opt"}, chanInvSrc); err == nil || !strings.Contains(out, "slice index out of bounds") {
+			t.Fatalf("Chan invariant at run time must still trap OOB, got err=%v out=%q", err, out)
 		}
 	}
 

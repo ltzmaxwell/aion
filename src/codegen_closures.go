@@ -8,26 +8,94 @@ import (
 )
 
 func sanitizeCIdent(s string) string {
-	r := strings.NewReplacer(":", "_", "-", "_", ">", "_", ",", "__", ".", "__")
+	r := strings.NewReplacer(":", "_", "-", "_", ">", "_", ",", "__", ".", "__", "(", "L_", ")", "_R")
 	return r.Replace(s)
 }
 
+// fnSigKey spells a function type as "fn:P,P->R". A parameter that is itself built from a
+// function type is put in brackets, so its own "," and "->" are not read as the outer ones.
 func fnSigKey(paramTys []string, retTy string) string {
-	return "fn:" + strings.Join(paramTys, ",") + "->" + retTy
+	ps := make([]string, len(paramTys))
+	for i, p := range paramTys {
+		if strings.Contains(p, "->") {
+			p = "(" + p + ")"
+		}
+		ps[i] = p
+	}
+	return "fn:" + strings.Join(ps, ",") + "->" + retTy
 }
 
 func parseFnSig(ty string) ([]string, string) {
 	body := strings.TrimPrefix(ty, "fn:")
-	idx := strings.Index(body, "->")
-	if idx < 0 {
-		return nil, "i64"
+	var ps []string
+	depth, start := 0, 0
+	add := func(end int) {
+		p := body[start:end]
+		if strings.HasPrefix(p, "(") {
+			p = p[1 : len(p)-1]
+		}
+		ps = append(ps, p)
 	}
-	pstr := body[:idx]
-	rty := body[idx+2:]
-	if pstr == "" {
-		return nil, rty
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				add(i)
+				start = i + 1
+			}
+		case '-':
+			if depth == 0 {
+				if i > 0 {
+					add(i)
+				}
+				return ps, body[i+2:]
+			}
+		}
 	}
-	return strings.Split(pstr, ","), rty
+	return nil, "i64"
+}
+
+// containerKey is the part of a container's type name after "slice:", "map:", "chan:" or
+// "mutex:". DType loses function types and nested maps, so those are rebuilt from Inner.
+func (g *cgen) containerKey(t TypeRef) string {
+	if !lossyDType(t) {
+		return t.DType
+	}
+	key := g.elemKey(*t.Inner[len(t.Inner)-1])
+	if t.Name == "Map" {
+		return t.Inner[0].Name + ":" + key
+	}
+	return key
+}
+
+func (g *cgen) elemKey(t TypeRef) string {
+	switch t.Name {
+	case "Func":
+		return g.fnValTyOf(t)
+	case "Slice", "Map", "Chan", "Mutex":
+		return t.Name + ":" + g.containerKey(t)
+	}
+	return containerElemKey(t)
+}
+
+func lossyDType(t TypeRef) bool {
+	switch t.Name {
+	case "Slice", "Map", "Chan", "Mutex":
+	default:
+		return false
+	}
+	if len(t.Inner) == 0 || t.Inner[len(t.Inner)-1] == nil {
+		return false
+	}
+	in := *t.Inner[len(t.Inner)-1]
+	if in.Name == "Func" || lossyDType(in) {
+		return true
+	}
+	return t.Name == "Map" && (in.Name == "Map" || in.Name == "Chan" || in.Name == "Mutex")
 }
 
 func fnCType(ty string) string {
@@ -57,17 +125,7 @@ func (g *cgen) elemValTyFromKey(v string) string {
 		return "ref:" + strings.TrimPrefix(v, "Ref:")
 	}
 	if strings.HasPrefix(v, "Slice:") {
-		inner := strings.TrimPrefix(v, "Slice:")
-		if strings.HasPrefix(inner, "Ref:") {
-			return "slice:ref:" + strings.TrimPrefix(inner, "Ref:")
-		}
-		if strings.HasPrefix(inner, "Chan:") {
-			return "slice:chan:" + strings.TrimPrefix(inner, "Chan:")
-		}
-		if strings.HasPrefix(inner, "Mutex:") {
-			return "slice:mutex:" + strings.TrimPrefix(inner, "Mutex:")
-		}
-		return "slice:" + inner
+		return g.sliceValTyFromDType(strings.TrimPrefix(v, "Slice:"))
 	}
 	if strings.HasPrefix(v, "Map:") {
 		return "map:" + strings.TrimPrefix(v, "Map:")
@@ -178,19 +236,26 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 	}
 
+	addMap := func(mt string) {
+		mapSet[mt] = true
+		if kt, _ := g.mapKeyValTy(mt); kt != "str" {
+			addSliceValTy("slice:" + kt)
+		}
+	}
+
 	var addType func(t TypeRef)
 	addType = func(t TypeRef) {
 		if t.Name == "Slice" {
 			addSliceValTy(g.valTy(t))
 		}
 		if t.Name == "Map" && t.DType != "" && t.DType != "str:i64" && t.DType != "str:str" {
-			mapSet["map:"+t.DType] = true
+			addMap(g.valTy(t))
 		}
 		if t.Name == "Chan" && t.DType != "" {
-			chanSet["chan:"+t.DType] = true
+			chanSet[g.valTy(t)] = true
 		}
 		if t.Name == "Mutex" && t.DType != "" {
-			mutexSet["mutex:"+t.DType] = true
+			mutexSet[g.valTy(t)] = true
 		}
 		if t.Name == "Func" {
 			sigSet[g.fnValTyOf(t)] = true
@@ -209,11 +274,17 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 	}
 
 	for _, sd := range f.Structs {
+		if len(sd.TypeParams) > 0 {
+			continue // only its instances, listed beside it, have concrete field types
+		}
 		for _, fld := range sd.Fields {
 			addType(fld.Type)
 		}
 	}
 	for _, ed := range f.Enums {
+		if len(ed.TypeParams) > 0 {
+			continue
+		}
 		for _, v := range ed.Variants {
 			if v.HasType {
 				addType(v.Type)
@@ -229,6 +300,28 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			for _, rt := range m.RetTypes {
 				addType(rt)
 			}
+		}
+	}
+
+	// Full types of the current function's variables. A capture's type comes from the checker,
+	// which keeps no Inner for an inferred container, so its function type is restored from here.
+	var declared map[string]TypeRef
+	noteDecl := func(s *VarDeclStmt) {
+		switch init := s.Init.(type) {
+		case *CallExpr:
+			if s.Type == nil && init.MakeType != nil {
+				declared[s.Name] = *init.MakeType
+				return
+			}
+		case *IdentExpr:
+			if t, ok := declared[init.Name]; ok && s.Type == nil {
+				declared[s.Name] = t
+				return
+			}
+		}
+		delete(declared, s.Name)
+		if s.Type != nil {
+			declared[s.Name] = *s.Type
 		}
 	}
 
@@ -267,24 +360,20 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanExpr(fld.Value, locals)
 			}
 		case *CallExpr:
-			if strings.HasPrefix(ex.Callee, "make_slice_") {
-				dt := strings.TrimPrefix(ex.Callee, "make_slice_")
-				addSliceValTy(g.sliceValTyFromDType(dt))
-			}
-			if strings.HasPrefix(ex.Callee, "make_map:") {
-				dt := strings.TrimPrefix(ex.Callee, "make_map:")
-				if dt != "str:i64" && dt != "str:str" {
-					mapSet["map:"+dt] = true
-				}
-			}
-			if strings.HasPrefix(ex.Callee, "make_chan:") {
-				chanSet["chan:"+strings.TrimPrefix(ex.Callee, "make_chan:")] = true
-			}
-			if strings.HasPrefix(ex.Callee, "make_mutex:") {
-				mutexSet["mutex:"+strings.TrimPrefix(ex.Callee, "make_mutex:")] = true
-			}
 			if ex.MakeType != nil {
 				addType(*ex.MakeType)
+			} else if strings.HasPrefix(ex.Callee, "make_slice_") {
+				dt := strings.TrimPrefix(ex.Callee, "make_slice_")
+				addSliceValTy(g.sliceValTyFromDType(dt))
+			} else if strings.HasPrefix(ex.Callee, "make_map:") {
+				dt := strings.TrimPrefix(ex.Callee, "make_map:")
+				if dt != "str:i64" && dt != "str:str" {
+					addMap("map:" + dt)
+				}
+			} else if strings.HasPrefix(ex.Callee, "make_chan:") {
+				chanSet["chan:"+strings.TrimPrefix(ex.Callee, "make_chan:")] = true
+			} else if strings.HasPrefix(ex.Callee, "make_mutex:") {
+				mutexSet["mutex:"+strings.TrimPrefix(ex.Callee, "make_mutex:")] = true
 			}
 			for _, a := range ex.Args {
 				scanExpr(a.Expr, locals)
@@ -298,8 +387,14 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				for k, v := range locals {
 					inner[k] = v
 				}
+				for i, ci := range ex.Captures {
+					if t, ok := declared[ci.Name]; ok && len(ci.Ty.Inner) == 0 && t.Name == ci.Ty.Name && lossyDType(t) {
+						ex.Captures[i].Ty = t
+					}
+				}
 				for _, p := range ex.Params {
 					addType(p.Type)
+					declared[p.Name] = p.Type
 					inner[p.Name] = true
 				}
 				addType(ex.RetType)
@@ -307,7 +402,11 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			}
 		}
 	}
-	scanStmts = func(stmts []Stmt, locals map[string]bool) {
+	scanStmts = func(stmts []Stmt, outer map[string]bool) {
+		locals := map[string]bool{}
+		for n := range outer {
+			locals[n] = true
+		}
 		for _, st := range stmts {
 			switch s := st.(type) {
 			case *VarDeclStmt:
@@ -316,6 +415,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				}
 				scanExpr(s.Init, locals)
 				locals[s.Name] = true
+				noteDecl(s)
 			case *MultiVarDeclStmt:
 				scanExpr(s.Init, locals)
 				for _, nm := range s.Names {
@@ -361,7 +461,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			case *MatchStmt:
 				scanExpr(s.Expr, locals)
 				for _, arm := range s.Arms {
-					scanStmts(arm.Body, locals)
+					inner := map[string]bool{arm.Binding: true}
+					mergeNames(&inner, locals)
+					scanStmts(arm.Body, inner)
 				}
 			case *RegionStmt:
 				scanStmts(s.Body, locals)
@@ -369,7 +471,9 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 				scanStmts([]Stmt{s.Stmt}, locals)
 			case *WithStmt:
 				scanExpr(s.Target, locals)
-				scanStmts(s.Body, locals)
+				inner := map[string]bool{s.Name: true}
+				mergeNames(&inner, locals)
+				scanStmts(s.Body, inner)
 			}
 		}
 	}
@@ -379,8 +483,10 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			continue
 		}
 		locals := map[string]bool{}
+		declared = map[string]TypeRef{}
 		for _, p := range fn.Params {
 			addType(p.Type)
+			declared[p.Name] = p.Type
 			locals[p.Name] = true
 		}
 		addType(fn.RetType)
@@ -420,7 +526,14 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 		return slices[i] < slices[j]
 	})
-	sort.Strings(sigs)
+	// A signature that mentions another one is defined after it.
+	sort.Slice(sigs, func(i, j int) bool {
+		di, dj := strings.Count(sigs[i], "->"), strings.Count(sigs[j], "->")
+		if di != dj {
+			return di < dj
+		}
+		return sigs[i] < sigs[j]
+	})
 	sort.Strings(wraps)
 	return maps, chans, mutexes, slices, sigs, lits, wraps
 }
@@ -436,7 +549,7 @@ func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
 		inc = g.rcInc("_e", et)
 		dec = g.rcDec("_e", et)
 	}
-	fmt.Fprintf(out, "AION_DEFINE_SLICE(%s, %s, %s, %s, %s)\n\n", cname, elemC, z, inc, dec)
+	fmt.Fprintf(out, "%s(%s, %s, %s, %s, %s)\n\n", g.sliceMacro(sliceTy), cname, elemC, z, inc, dec)
 }
 
 func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
@@ -465,22 +578,24 @@ static %s %s_new(int64_t cap) {
     return c;
 }
 static inline void %s_inc(%s c) { if (c != NULL) aion_rc_inc(c); }
-static void %s_dec(%s c) {
-    if (c != NULL && aion_rc_dec_check(c)) {
-        pthread_mutex_lock(&c->hdr.mu);
-        while (c->hdr.count > 0) {
-            %s _v = c->buf[c->hdr.head];
-            (void)_v;
-            %s;
-            c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
-            c->hdr.count--;
-        }
-        pthread_mutex_unlock(&c->hdr.mu);
-        aion_mem_track_sub((int64_t)((size_t)c->hdr.cap * sizeof(%s)));
-        free(c->buf);
-        aion_chan_hdr_destroy(&c->hdr);
-        aion_rc_free_header(c);
+static void %s_destroy(void* _raw) {
+    %s c = (%s)_raw;
+    pthread_mutex_lock(&c->hdr.mu);
+    while (c->hdr.count > 0) {
+        %s _v = c->buf[c->hdr.head];
+        (void)_v;
+        %s;
+        c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
+        c->hdr.count--;
     }
+    pthread_mutex_unlock(&c->hdr.mu);
+    aion_mem_track_sub((int64_t)((size_t)c->hdr.cap * sizeof(%s)));
+    free(c->buf);
+    aion_chan_hdr_destroy(&c->hdr);
+    aion_rc_free_header(c);
+}
+static void %s_dec(%s c) {
+    if (c != NULL && aion_rc_dec_check(c)) aion_drop_run((void*)c, %s_destroy);
 }
 static int64_t %s_send(%s c, %s val) {
     if (!c) return -1;
@@ -590,7 +705,7 @@ static int64_t %s_len(%s c) {
     pthread_mutex_unlock(&c->hdr.mu);
     return n;
 }
-AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
+%s(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 `,
 		cname, ct,
 		ct, cname,
@@ -599,8 +714,9 @@ AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 		cname, cname, cname,
 		ct,
 		cname, cname,
-		cname, cname,
+		cname, cname, cname,
 		ct, dec, ct,
+		cname, cname, cname,
 		cname, cname, ct,
 		ct, inc,
 		cname, cname, ct,
@@ -623,7 +739,7 @@ AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 		cname,
 		cname, cname,
 		cname, cname,
-		cname, cname, cname, cname,
+		g.sliceMacro("slice:"+chanTy), cname, cname, cname, cname,
 	)
 }
 
@@ -650,12 +766,14 @@ static %s %s_new(%s init) {
     return m;
 }
 static inline void %s_inc(%s m) { if (m != NULL) aion_rc_inc(m); }
+static void %s_destroy(void* _raw) {
+    %s m = (%s)_raw;
+    %s _v = m->val; (void)_v; %s;
+    pthread_mutex_destroy(&m->mu);
+    aion_rc_free_header(m);
+}
 static void %s_dec(%s m) {
-    if (m != NULL && aion_rc_dec_check(m)) {
-        %s _v = m->val; (void)_v; %s;
-        pthread_mutex_destroy(&m->mu);
-        aion_rc_free_header(m);
-    }
+    if (m != NULL && aion_rc_dec_check(m)) aion_drop_run((void*)m, %s_destroy);
 }
 static %s %s_get(%s m) {
     if (!m) return %s;
@@ -676,22 +794,70 @@ static int64_t %s_set(%s m, %s val) {
     pthread_mutex_unlock(&m->mu);
     return 0;
 }
-AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
+%s(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 `,
 		cname, ct,
 		cname, cname, ct,
 		cname, cname, cname,
 		ct, inc,
 		cname, cname,
-		cname, cname,
+		cname, cname, cname,
 		ct, dec,
+		cname, cname, cname,
 		ct, cname, cname, z,
 		ct, inc,
 		cname, cname, ct,
 		ct, ct, inc,
 		ct, dec,
-		cname, cname, cname, cname,
+		g.sliceMacro("slice:"+mutexTy), cname, cname, cname, cname,
 	)
+}
+
+// unboundedDrop reports whether a container of type ty can hold itself through value types.
+// Ref, interface and closure drops are always queued, so nesting through them is safe.
+func (g *cgen) unboundedDrop(ty string) bool {
+	seen := map[string]bool{}
+	var reach func(t string) bool
+	reach = func(t string) bool {
+		if t == ty && len(seen) > 0 {
+			return true
+		}
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		kind, name, _ := strings.Cut(t, ":")
+		switch kind {
+		case "slice":
+			return reach(g.sliceElemValTy(t))
+		case "map":
+			_, vt := g.mapKeyValTy(t)
+			return reach(vt)
+		case "chan", "mutex":
+			return reach(g.elemValTyFromKey(name))
+		case "struct":
+			for _, f := range g.structs[name].Fields {
+				if reach(g.valTy(f.Type)) {
+					return true
+				}
+			}
+		case "enum":
+			for _, v := range g.enums[name].Variants {
+				if v.HasType && reach(g.valTy(v.Type)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return reach(ty)
+}
+
+func (g *cgen) sliceMacro(sliceTy string) string {
+	if g.unboundedDrop(sliceTy) {
+		return "AION_DEFINE_SLICE_DEEP"
+	}
+	return "AION_DEFINE_SLICE"
 }
 
 func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
@@ -704,11 +870,19 @@ func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 		inc = g.rcInc("_v", vt)
 		dec = g.rcDec("_v", vt)
 	}
-	macro := "AION_DEFINE_MAP"
-	if kt == "i64" {
-		macro = "AION_DEFINE_MAP_I64"
+	drop := "AION_DROP_NOW"
+	if g.unboundedDrop(mapTy) {
+		drop = "AION_DROP_LATER"
 	}
-	fmt.Fprintf(out, "%s(%s, %s, %s, %s, %s)\n", macro, cname, cType(vt), z, inc, dec)
+	switch kt {
+	case "str":
+		fmt.Fprintf(out, "AION_DEFINE_MAP_X(%s, %s, %s, %s, %s, %s)\n", cname, cType(vt), z, inc, dec, drop)
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool":
+		fmt.Fprintf(out, "AION_DEFINE_MAP_INT(%s, %s, %s, %s, %s, %s, %s, %s)\n",
+			cname, cType(kt), cType("slice:"+kt), cType(vt), z, inc, dec, drop)
+	default:
+		g.fail(Span{}, "map key type %q is not supported: use str, bool or an integer type", kt)
+	}
 }
 
 func (g *cgen) emitFnSigType(out *bytes.Buffer, sigTy string) {
@@ -728,13 +902,14 @@ func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
 	fn := g.funcs[fnName]
 	var ps, args []string
 	ps = append(ps, "void* _env")
-	for _, p := range fn.Params {
+	for i, p := range fn.Params {
 		pt := g.paramValTy(p)
-		ps = append(ps, cType(g.valTy(p.Type))+" "+p.Name)
-		if isMutHandleParam(p, pt) || strings.HasPrefix(pt, "structptr:") {
-			args = append(args, "&"+p.Name)
+		pn := fmt.Sprintf("_a%d", i)
+		ps = append(ps, cType(g.valTy(p.Type))+" "+pn)
+		if isMutHandleParam(p, pt) || isStructPtr(pt) {
+			args = append(args, "&"+pn)
 		} else {
-			args = append(args, p.Name)
+			args = append(args, pn)
 		}
 	}
 	fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) { (void)_env; return %s(%s); }\n",
@@ -755,9 +930,9 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		for _, capInfo := range fl.Captures {
 			ct := cType(g.valTy(capInfo.Ty))
 			if capInfo.ByRef {
-				fmt.Fprintf(out, "    %s* %s;\n", ct, capInfo.Name)
+				fmt.Fprintf(out, "    %s* %s;\n", ct, cIdent(capInfo.Name))
 			} else {
-				fmt.Fprintf(out, "    %s %s;\n", ct, capInfo.Name)
+				fmt.Fprintf(out, "    %s %s;\n", ct, cIdent(capInfo.Name))
 			}
 		}
 		fmt.Fprintf(out, "} AionClosEnv_%d;\n", cid)
@@ -767,7 +942,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	var ps []string
 	ps = append(ps, "void* _env")
 	for _, p := range fl.Params {
-		ps = append(ps, cType(g.valTy(p.Type))+" "+p.Name)
+		ps = append(ps, cType(g.valTy(p.Type))+" "+cIdent(p.Name))
 	}
 	rt := g.valTy(fl.RetType)
 	var bodyBuf bytes.Buffer
@@ -779,47 +954,39 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	savedFn := g.fn
 	savedBuf := g.buf
 	savedScopes := g.scopes
-	savedMutRefs := g.curMutRefParams
-	savedMutHandles := g.mutHandleParams
-	savedProjPtrs := g.projPtrVars
-	g.curMutRefParams = map[string]bool{}
-	g.mutHandleParams = map[string]bool{}
-	g.projPtrVars = map[string]bool{}
+	savedNames, savedParams, savedGhost, savedSnaps := g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs
 	savedBreaks := g.breakTargets
 	savedConts := g.contTargets
-	savedDefers := g.defers
-	savedDeferSeq := g.deferSeq
+	savedDefers, savedDeferList, savedDeferOpen := g.defers, g.deferList, g.deferOpen
 	savedInDefer := g.inDefer
-	savedByRef := g.byRefVars
 	savedTrace := g.traceActive
 
 	closFile := "<closure>"
 	if savedFn != nil && savedFn.File != "" {
 		closFile = savedFn.File
 	}
-	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, File: closFile, Span: fl.Span}
+	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
 	g.traceActive = true
-	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), fmt.Sprintf("%q", closFile), fl.Span.Line)
+	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), cStrLit(g.traceFile(closFile)), fl.Span.Line)
 	g.buf = &bodyBuf
 	g.scopes = nil
 	g.breakTargets = nil
 	g.contTargets = nil
-	g.defers = nil
-	g.deferSeq = 0
 	g.inDefer = false
-	g.byRefVars = map[string]bool{}
-	collectDefers(fl.Body, &g.defers)
-	g.push()
-	for i := range g.defers {
-		fmt.Fprintf(&bodyBuf, "    int _def_%d = 0;\n", i)
+	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = nil, nil, alwaysGhostVars(g.fn), nil
+	g.resetOrder(fl.Params, fl.Body)
+	for _, ci := range fl.Captures {
+		g.localNames[ci.Name] = true
 	}
+	g.scanDefers(fl.Body)
+	g.push()
+	g.declareDefers(&bodyBuf)
 	for _, capInfo := range fl.Captures {
 		cty := g.valTy(capInfo.Ty)
-		g.declare(capInfo.Name, cty)
-		if capInfo.ByRef {
-			g.byRefVars[capInfo.Name] = true
-		} else {
-			fmt.Fprintf(&bodyBuf, "    %s %s = _e->%s;\n", cType(cty), capInfo.Name, capInfo.Name)
+		v := g.declare(capInfo.Name, cty)
+		v.byRef = capInfo.ByRef
+		if !capInfo.ByRef {
+			fmt.Fprintf(&bodyBuf, "    %s %s = _e->%s;\n", cType(cty), v.c, v.c)
 		}
 	}
 	for _, p := range fl.Params {
@@ -837,38 +1004,35 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.fn = savedFn
 	g.buf = savedBuf
 	g.scopes = savedScopes
-	g.curMutRefParams = savedMutRefs
-	g.mutHandleParams = savedMutHandles
-	g.projPtrVars = savedProjPtrs
+	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = savedNames, savedParams, savedGhost, savedSnaps
 	g.breakTargets = savedBreaks
 	g.contTargets = savedConts
-	g.defers = savedDefers
-	g.deferSeq = savedDeferSeq
+	g.defers, g.deferList, g.deferOpen = savedDefers, savedDeferList, savedDeferOpen
 	g.inDefer = savedInDefer
-	g.byRefVars = savedByRef
 	g.traceActive = savedTrace
 
 	if len(fl.Captures) > 0 && !hasByRef {
 		fmt.Fprintf(out, "static void aion_clos_env_%d_inc(void* _p) { if (_p != NULL) aion_rc_inc(_p); }\n", cid)
-		fmt.Fprintf(out, "static void aion_clos_env_%d_dec(void* _p) {\n    if (_p != NULL && aion_rc_dec_check(_p)) {\n        AionClosEnv_%d* _e = (AionClosEnv_%d*)_p;\n        (void)_e;\n", cid, cid, cid)
+		fmt.Fprintf(out, "static void aion_clos_env_%d_destroy(void* _p) {\n    AionClosEnv_%d* _e = (AionClosEnv_%d*)_p;\n    (void)_e;\n", cid, cid, cid)
 		for _, capInfo := range fl.Captures {
 			cty := g.valTy(capInfo.Ty)
 			if g.isManagedRC(cty) {
-				fmt.Fprintf(out, "        %s;\n", g.rcDec("_e->"+capInfo.Name, cty))
+				fmt.Fprintf(out, "    %s;\n", g.rcDec("_e->"+cIdent(capInfo.Name), cty))
 			}
 		}
-		fmt.Fprintf(out, "        aion_rc_free_header(_p);\n    }\n}\n")
+		fmt.Fprintf(out, "    aion_rc_free_header(_p);\n}\n")
+		fmt.Fprintf(out, "static void aion_clos_env_%d_dec(void* _p) {\n    if (_p != NULL && aion_rc_dec_check(_p)) aion_drop_run(_p, aion_clos_env_%d_destroy);\n}\n", cid, cid)
 		var cparams []string
 		for _, capInfo := range fl.Captures {
-			cparams = append(cparams, cType(g.valTy(capInfo.Ty))+" "+capInfo.Name)
+			cparams = append(cparams, cType(g.valTy(capInfo.Ty))+" "+cIdent(capInfo.Name))
 		}
 		fmt.Fprintf(out, "static %s aion_clos_new_%d(%s) {\n", cname, cid, strings.Join(cparams, ", "))
 		fmt.Fprintf(out, "    AionClosEnv_%d* _e = (AionClosEnv_%d*)aion_rc_alloc((int64_t)sizeof(AionClosEnv_%d));\n", cid, cid, cid)
 		for _, capInfo := range fl.Captures {
 			cty := g.valTy(capInfo.Ty)
-			fmt.Fprintf(out, "    _e->%s = %s;\n", capInfo.Name, capInfo.Name)
+			fmt.Fprintf(out, "    _e->%s = %s;\n", cIdent(capInfo.Name), cIdent(capInfo.Name))
 			if g.isManagedRC(cty) {
-				fmt.Fprintf(out, "    %s;\n", g.rcInc("_e->"+capInfo.Name, cty))
+				fmt.Fprintf(out, "    %s;\n", g.rcInc("_e->"+cIdent(capInfo.Name), cty))
 			}
 		}
 		fmt.Fprintf(out, "    return (%s){ aion_clos_fn_%d, (void*)_e, aion_clos_env_%d_inc, aion_clos_env_%d_dec };\n}\n\n", cname, cid, cid, cid)
@@ -915,14 +1079,15 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 		caseInd := innerInd + "    "
 		var conds []string
 		for _, v := range sc.Values {
-			vc, vt := g.expr(v)
-			if s.Expr == nil {
-				conds = append(conds, fmt.Sprintf("(%s)", g.val(vc, vt, vt)))
-			} else if swTy == "str" {
-				conds = append(conds, fmt.Sprintf("(aion_str_eq_s(%s, %s) != 0)", swVar, vc))
-			} else {
-				conds = append(conds, fmt.Sprintf("(%s == %s)", swVar, g.val(vc, vt, swTy)))
-			}
+			conds = append(conds, "("+g.lazyBool(func() string {
+				vc, vt := g.expr(v)
+				if s.Expr == nil {
+					return g.val(vc, vt, vt)
+				} else if swTy == "str" {
+					return fmt.Sprintf("aion_str_eq_s(%s, %s) != 0", swVar, vc)
+				}
+				return fmt.Sprintf("%s == %s", swVar, g.val(vc, vt, swTy))
+			})+")")
 		}
 		condExpr := strings.Join(conds, " || ")
 		g.flushPre(caseInd)

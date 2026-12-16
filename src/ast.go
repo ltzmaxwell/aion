@@ -1,5 +1,7 @@
 package main
 
+import "strings"
+
 type PassMode string
 
 const (
@@ -612,4 +614,140 @@ func exprHasOld(e Expr) bool {
 		}
 	}
 	return false
+}
+
+// visitExpr calls f on e and every expression below it; fs, if set, sees the statements of closures.
+func visitExpr(e Expr, f func(Expr), fs func(Stmt)) {
+	if e == nil {
+		return
+	}
+	f(e)
+	sub := func(x Expr) { visitExpr(x, f, fs) }
+	switch ex := e.(type) {
+	case *UnaryExpr:
+		sub(ex.X)
+	case *BinaryExpr:
+		sub(ex.Left)
+		sub(ex.Right)
+	case *FieldExpr:
+		sub(ex.X)
+	case *IndexExpr:
+		sub(ex.BaseExpr)
+		sub(ex.Index)
+		for _, r := range ex.Rest {
+			sub(r)
+		}
+	case *SliceExpr:
+		sub(ex.Lo)
+		sub(ex.Hi)
+	case *StructLitExpr:
+		for _, fld := range ex.Fields {
+			sub(fld.Value)
+		}
+	case *CallExpr:
+		for _, a := range ex.Args {
+			sub(a.Expr)
+		}
+	case *QuantExpr:
+		sub(ex.Collection)
+		sub(ex.Where)
+		sub(ex.Body)
+	case *FnLitExpr:
+		visitStmts(ex.Body, f, fs)
+	}
+}
+
+// visitStmts walks every statement and expression below stmts in source order.
+func visitStmts(stmts []Stmt, f func(Expr), fs func(Stmt)) {
+	sub := func(x Expr) { visitExpr(x, f, fs) }
+	for _, st := range stmts {
+		if st == nil {
+			continue
+		}
+		if fs != nil {
+			fs(st)
+		}
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			sub(s.Init)
+		case *MultiVarDeclStmt:
+			sub(s.Init)
+		case *MultiAssignStmt:
+			sub(s.Init)
+		case *AssignStmt:
+			sub(s.Value)
+		case *FieldAssignStmt:
+			sub(s.Value)
+		case *IndexAssignStmt:
+			sub(s.Index)
+			for _, r := range s.Rest {
+				sub(r)
+			}
+			sub(s.Value)
+		case *ReturnStmt:
+			sub(s.Value)
+			for _, v := range s.Values {
+				sub(v)
+			}
+		case *ExprStmt:
+			sub(s.Expr)
+		case *IfStmt:
+			sub(s.Cond)
+			visitStmts(s.Then, f, fs)
+			visitStmts(s.Else, f, fs)
+		case *WhileStmt:
+			sub(s.Cond)
+			for _, c := range s.Invariants {
+				sub(c.Expr)
+			}
+			for _, c := range s.Decreases {
+				sub(c.Expr)
+			}
+			visitStmts(s.Body, f, fs)
+		case *MatchStmt:
+			sub(s.Expr)
+			for _, arm := range s.Arms {
+				visitStmts(arm.Body, f, fs)
+			}
+		case *SwitchStmt:
+			sub(s.Expr)
+			for _, sc := range s.Cases {
+				for _, v := range sc.Values {
+					sub(v)
+				}
+				visitStmts(sc.Body, f, fs)
+			}
+		case *RegionStmt:
+			visitStmts(s.Body, f, fs)
+		case *GhostBlockStmt:
+			visitStmts(s.Body, f, fs)
+		case *DeferStmt:
+			visitStmts([]Stmt{s.Stmt}, f, fs)
+		case *WithStmt:
+			sub(s.Target)
+			visitStmts(s.Body, f, fs)
+		}
+	}
+}
+
+// exprBaseName is the variable an expression node names directly, "" if it names none.
+func exprBaseName(e Expr) string {
+	switch ex := e.(type) {
+	case *IdentExpr:
+		return ex.Name
+	case *IndexExpr:
+		return ex.Base
+	case *SliceExpr:
+		return ex.Base
+	case *CallExpr:
+		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
+			return ex.Callee[:dot]
+		}
+		return ex.Callee
+	}
+	return ""
+}
+
+func isNumType(name string) bool {
+	return isIntType(name) || name == "f32" || name == "f64"
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 )
 
 // Phase 4: Native Aion AST Spec Mutation Tester (`--viper-mutate`).
@@ -32,7 +33,7 @@ func collectViperMutationSites(f *File, onlyFns map[string]bool) []viperMutation
 		if len(onlyFns) > 0 && !onlyFns[fn.Name] {
 			continue
 		}
-		if len(onlyFns) == 0 && fn.Name == "main" && len(fn.Contracts) == 0 {
+		if len(onlyFns) == 0 && viperSkipsMain(f, fn) {
 			continue
 		}
 		fnFile := fn.File
@@ -242,6 +243,42 @@ func collectViperMutationSites(f *File, onlyFns map[string]bool) []viperMutation
 	return sites
 }
 
+// viperMutantStatus says what the check of a changed program showed. Only a failed proof counts as
+// "killed"; a program the solver could not read or finish says nothing about the promises.
+func viperMutantStatus(info *ViperInfo, diag *Diagnostic) string {
+	if diag == nil {
+		if info != nil && info.Verdict == "verified" {
+			return "survived"
+		}
+		return "invalid"
+	}
+	if diag.ErrorCode == "E311_VIPER_FAILED" && info != nil && viperProofFailed(info.Diagnostics) {
+		return "killed"
+	}
+	msg := strings.ToLower(diag.Message)
+	if strings.Contains(msg, "timed out") || strings.Contains(msg, "timeout") {
+		return "timed_out"
+	}
+	return "invalid"
+}
+
+// viperProofFailed reports whether the solver understood the program and rejected one of its
+// obligations, as opposed to failing to read or finish it.
+func viperProofFailed(diags []ViperMappedDiag) bool {
+	failed := false
+	for _, d := range diags {
+		for _, bad := range []string{"Typechecker error", "Parse error", "Consistency error"} {
+			if strings.Contains(d.Message, bad) {
+				return false
+			}
+		}
+		for _, ok := range []string{"might not hold", "might fail", "might not be preserved", "might not terminate", "insufficient permission"} {
+			failed = failed || (strings.Contains(d.Message, ok) && (d.VprLine > 0 || d.Func != ""))
+		}
+	}
+	return failed
+}
+
 // runViperMutate runs single-site AST mutation testing on selected functions of `f`
 // and returns kill-rate statistics mapped to exact `.ao` coordinates.
 func runViperMutate(f *File, cfg ViperConfig) (*ViperMutateInfo, *Diagnostic) {
@@ -271,7 +308,6 @@ func runViperMutate(f *File, cfg ViperConfig) (*ViperMutateInfo, *Diagnostic) {
 		_, subInfo, _, subDiag := runViperBatch(f, subCfg, nil)
 		site.revert()
 
-		rep.Evaluated++
 		outcome := ViperMutantOutcome{
 			ID:     fmt.Sprintf("M%03d", i+1),
 			Func:   site.fn,
@@ -286,20 +322,24 @@ func runViperMutate(f *File, cfg ViperConfig) (*ViperMutateInfo, *Diagnostic) {
 			if subDiag.ErrorCode == "E311_VIPER_UNAVAILABLE" {
 				return nil, subDiag
 			}
-			rep.Killed++
-			outcome.Status = "killed"
 			outcome.Reason = subDiag.Message
-		} else if subInfo != nil && subInfo.Verdict == "verified" {
+		}
+		outcome.Status = viperMutantStatus(subInfo, subDiag)
+		switch outcome.Status {
+		case "killed":
+			rep.Killed++
+		case "survived":
 			rep.Survived++
-			outcome.Status = "survived"
 			outcome.Reason = "spec did not reject this mutant (consider strengthening ensures/invariant)"
-		} else {
+		case "timed_out":
 			rep.TimedOut++
-			outcome.Status = "timed_out"
+		default:
+			rep.Invalid++
 		}
 		rep.Outcomes = append(rep.Outcomes, outcome)
 	}
 
+	rep.Evaluated = rep.Killed + rep.Survived
 	if rep.Evaluated > 0 {
 		rep.KillRate = float64(rep.Killed) * 100.0 / float64(rep.Evaluated)
 	}

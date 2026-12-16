@@ -17,3 +17,23 @@ func test_mime_ext_and_media_type() {
     _, bad := parse_media_type("invalid")
     assert(errors.is_code(bad, errors.ERR_INVALID), "invalid rejected")
 }
+
+func test_mime_quoted_values() {
+    mt, err := parse_media_type("multipart/form-data; boundary=\"a;b=c\"; name=\"say \\\"hi\\\"\"; p=\"C:\\dir\"")
+    assert(errors.is_ok(err), "a ';' inside quotes does not end the value")
+    assert(map_get(mt.params, "boundary") == "a;b=c", "boundary")
+    assert(map_get(mt.params, "name") == "say \"hi\"", "escaped quotes")
+    assert(map_get(mt.params, "p") == "C:\\dir", "a backslash before a letter stays")
+
+    again, err2 := parse_media_type(format_media_type(mt))
+    assert(errors.is_ok(err2), "formatted text parses")
+    assert(map_get(again.params, "boundary") == "a;b=c", "boundary survives a round trip")
+    assert(map_get(again.params, "name") == "say \"hi\"", "quotes survive a round trip")
+
+    _, open := parse_media_type("text/plain; a=\"x;y")
+    assert(errors.is_err(open), "quote never closed")
+    _, after := parse_media_type("text/plain; a=\"x\"y")
+    assert(errors.is_err(after), "text after the closing quote")
+    empty, err3 := parse_media_type("text/plain; a=\"\";; b=2;")
+    assert(errors.is_ok(err3) && map_get(empty.params, "a") == "" && map_get(empty.params, "b") == "2", "empty value and empty parts")
+}

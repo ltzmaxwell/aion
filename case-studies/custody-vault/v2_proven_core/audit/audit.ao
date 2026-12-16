@@ -61,6 +61,7 @@ func head_amount(head Ref[AuditEntry]) i64
 
 func entry_digest(prev_digest str, seq i64, amount i64) str
     requires seq >= 0 && amount > 0
+    ensures len(result) == 64
 {
     return sha256_hex(prev_digest + ":" + i64_to_str(seq) + ":" + i64_to_str(amount))
 }

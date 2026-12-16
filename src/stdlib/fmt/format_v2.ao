@@ -72,6 +72,103 @@ func fmt_i64_base(v i64, base i64, upper bool) str {
     return fmt_uint_base(u64(v), base, upper)
 }
 
+// scale_digits multiplies a base-1e9 little-endian number by m (0 < m < 2^31).
+func scale_digits(mut limbs []i64, m i64) {
+    var carry i64 = 0
+    var i i64 = 0
+    for i < len(limbs)
+        invariant i >= 0
+    {
+        t := limbs[i] * m + carry
+        limbs[i] = t % 1000000000
+        carry = t / 1000000000
+        i++
+    }
+    for carry > 0 {
+        push(mut limbs, carry % 1000000000)
+        carry = carry / 1000000000
+    }
+}
+
+// f64_digits returns the exact decimal digits of a finite |v|, and how many follow the point.
+func f64_digits(v f64) ([]u8, i64) {
+    bits := f64_to_bits(v)
+    var mant i64 = bits & 4503599627370495
+    var e i64 = (bits >> 52) & 2047
+    if e == 0 {
+        e = 1
+    } else {
+        mant = mant + 4503599627370496
+    }
+    for mant != 0 && (mant & 1) == 0 && e < 1075 {
+        mant = mant >> 1
+        e++
+    }
+    var limbs []i64 = make([]i64, 0)
+    push(mut limbs, mant % 1000000000)
+    push(mut limbs, mant / 1000000000)
+    var point i64 = 0
+    var left i64 = e - 1075
+    for left > 0 {
+        step := min_i64(left, 30)
+        scale_digits(mut limbs, 1 << step)
+        left = left - step
+    }
+    if left < 0 && mant != 0 {
+        // mant / 2^k == mant * 5^k / 10^k
+        point = 0 - left
+        var k i64 = point
+        for k >= 13 {
+            scale_digits(mut limbs, 1220703125)
+            k = k - 13
+        }
+        for k > 0 {
+            scale_digits(mut limbs, 5)
+            k = k - 1
+        }
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = len(limbs) - 1
+    for i >= 0 {
+        var div i64 = 100000000
+        for div > 0 {
+            push(mut out, u8(48 + (limbs[i] / div) % 10))
+            div = div / 10
+        }
+        i = i - 1
+    }
+    return out, point
+}
+
+func min_i64(a i64, b i64) i64
+    ensures result <= a && result <= b
+{
+    if a < b {
+        return a
+    }
+    return b
+}
+
+// round_up_at reports whether cutting the digits at `keep` must round up (half to even).
+func round_up_at(d []u8, keep i64) bool {
+    if keep < 0 || keep >= len(d) || d[keep] < u8(53) {
+        return false
+    }
+    if d[keep] > u8(53) {
+        return true
+    }
+    var i i64 = keep + 1
+    for i < len(d) {
+        if d[i] != u8(48) {
+            return true
+        }
+        i++
+    }
+    return keep > 0 && (i64(d[keep - 1]) & 1) == 1
+}
+
+// format_f64_prec writes v with `prec` decimals, correctly rounded from its exact value;
+// a negative prec gives the shortest form.
 func format_f64_prec(v f64, prec i64) str {
     if f64_is_nan(v) {
         return "NaN"
@@ -82,36 +179,142 @@ func format_f64_prec(v f64, prec i64) str {
         }
         return "+Inf"
     }
-    var p i64 = prec
-    if p < 0 {
+    if prec < 0 {
         return f64_to_str(v)
     }
-    if p > 12 {
-        p = 12
+    digits, point := f64_digits(v)
+    var d []u8 = make([]u8, 0)
+    push(mut d, u8(48))
+    var i i64 = len(digits)
+    for i <= point {
+        push(mut d, u8(48))
+        i++
     }
-    var neg bool = v < 0.0
-    var x f64 = v
-    if neg {
-        x = -x
+    i = 0
+    for i < len(digits) {
+        push(mut d, digits[i])
+        i++
     }
-    var scale f64 = 1.0
-    var k i64 = 0
-    for k < p {
-        scale = scale * 10.0
-        k++
+    var whole i64 = len(d) - point
+    // Digits after the point that come from d; the rest are zeros.
+    frac := min_i64(prec, point)
+    keep := whole + frac
+    if round_up_at(d, keep) {
+        i = keep - 1
+        for i >= 0 {
+            if d[i] < u8(57) {
+                d[i] = u8(i64(d[i]) + 1)
+                break
+            }
+            d[i] = u8(48)
+            i = i - 1
+        }
     }
-    var scaled i64 = i64(x * scale + 0.5)
-    var iscale i64 = i64(scale)
-    var whole i64 = scaled / iscale
-    var frac i64 = scaled % iscale
-    var prefix str = ""
-    if neg {
-        prefix = "-"
+    var out []u8 = make([]u8, 0)
+    if f64_to_bits(v) < 0 {
+        push(mut out, u8(45))
     }
-    if p == 0 {
-        return prefix + i64_to_str(whole)
+    i = 0
+    for i < whole - 1 && d[i] == u8(48) {
+        i++
     }
-    return prefix + i64_to_str(whole) + "." + pad_left_byte(i64_to_str(frac), p, u8(48))
+    for i < keep {
+        if i == whole {
+            push(mut out, u8(46))
+        }
+        push(mut out, d[i])
+        i++
+    }
+    if prec > 0 && frac == 0 {
+        push(mut out, u8(46))
+    }
+    i = frac
+    for i < prec {
+        push(mut out, u8(48))
+        i++
+    }
+    return bytes_to_str(out)
+}
+
+// text_to_i64 reads a decimal i64; ok is false for other text and for values that do not fit.
+func text_to_i64(s str) (i64, bool) {
+    var digits i64 = 0
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        b := str_byte(s, i)
+        if b >= 48 && b <= 57 {
+            digits = i + 1
+        } else if i > 0 || (b != 45 && b != 43) {
+            return 0, false
+        }
+        i++
+    }
+    v := str_to_i64(s)
+    if digits == 0 {
+        return 0, false
+    }
+    // str_to_i64 clamps on overflow, so a limit value is real only if the text spells it.
+    if v == 9223372036854775807 && !ends_with(s, "9223372036854775807") {
+        return 0, false
+    }
+    if v == -9223372036854775807 - 1 && !ends_with(s, "9223372036854775808") {
+        return 0, false
+    }
+    return v, true
+}
+
+// ends_with accepts only a sign and zeros before `tail`.
+func ends_with(s str, tail str) bool {
+    n := len(s) - len(tail)
+    if n < 0 || str_slice(s, n, len(s)) != tail {
+        return false
+    }
+    var i i64 = 0
+    for i < n {
+        b := str_byte(s, i)
+        if b >= 49 && b <= 57 {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+// text_to_f64 accepts decimal notation and the NaN/+Inf/-Inf spellings of f64_to_str.
+func text_to_f64(s str) (f64, bool) {
+    if s == "NaN" || s == "+Inf" || s == "-Inf" || s == "Inf" {
+        return str_to_f64(s), true
+    }
+    var digits bool = false
+    var dot bool = false
+    var exp bool = false
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        b := str_byte(s, i)
+        if b >= 48 && b <= 57 {
+            digits = true
+        } else if b == 46 && !dot && !exp {
+            dot = true
+        } else if (b == 101 || b == 69) && digits && !exp {
+            exp = true
+            digits = false
+            if i + 1 < len(s) && (str_byte(s, i + 1) == 43 || str_byte(s, i + 1) == 45) {
+                i++
+            }
+        } else if i > 0 || (b != 43 && b != 45) {
+            return 0.0, false
+        }
+        i++
+    }
+    if !digits {
+        return 0.0, false
+    }
+    v := str_to_f64(s)
+    return v, !f64_is_inf(v)
 }
 
 func apply_width(s str, width i64, left_align bool, zero_pad bool) str {
@@ -130,89 +333,140 @@ func apply_width(s str, width i64, left_align bool, zero_pad bool) str {
     return pad_left_byte(s, width, u8(32))
 }
 
+const MAX_WIDTH = 1000000
+
+func append_text(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s)
+        invariant i >= 0
+    {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
+// scan_number reads digits at tmpl[from:]; the value stops growing once it passes MAX_WIDTH.
+func scan_number(tmpl str, from i64) (i64, i64) {
+    var v i64 = 0
+    var j i64 = from
+    for j < len(tmpl)
+        invariant v >= 0 && v <= 10000009
+    {
+        b := str_byte(tmpl, j)
+        if b < 48 || b > 57 {
+            break
+        }
+        if v <= MAX_WIDTH {
+            v = v * 10 + (b - 48)
+        }
+        j++
+    }
+    return v, j
+}
+
+// format_verb formats one argument; ok is false when the text is not a number the verb can show.
+func format_verb(verb i64, raw str, prec i64) (str, bool) {
+    if verb == 113 { // 'q'
+        return "\"" + raw + "\"", true
+    }
+    if verb == 102 { // 'f'
+        x, fok := text_to_f64(raw)
+        if prec < 0 {
+            return format_f64_prec(x, 6), fok
+        }
+        return format_f64_prec(x, prec), fok
+    }
+    if verb != 100 && verb != 120 && verb != 88 && verb != 111 && verb != 98 {
+        return raw, true
+    }
+    v, ok := text_to_i64(raw)
+    if verb == 120 { // 'x'
+        return fmt_i64_base(v, 16, false), ok
+    }
+    if verb == 88 { // 'X'
+        return fmt_i64_base(v, 16, true), ok
+    }
+    if verb == 111 { // 'o'
+        return fmt_i64_base(v, 8, false), ok
+    }
+    if verb == 98 { // 'b'
+        return fmt_i64_base(v, 2, false), ok
+    }
+    return i64_to_str(v), ok
+}
+
 // sprintf_spec supports full Go-style format specifiers:
 // %s, %v, %q, %d, %x, %X, %o, %b, %f, %.Nf, %0Wd, %Wd, %-Ws, %%.
+// Mistakes show in the text, as in Go: %!(MISSING), %!(BADWIDTH), %!(BADPREC), and %!d(text)
+// for an argument that is not a number or does not fit.
 func sprintf_spec(tmpl str, args []str) str {
-    var out str = ""
+    var out []u8 = make([]u8, 0)
     var n i64 = len(tmpl)
     var nargs i64 = len(args)
     var i i64 = 0
     var ai i64 = 0
     for i < n {
         if str_byte(tmpl, i) != 37 || i + 1 >= n {
-            out = out + str_slice(tmpl, i, i + 1)
+            push(mut out, u8(str_byte(tmpl, i)))
             i++
             continue
         }
         if str_byte(tmpl, i + 1) == 37 {
-            out = out + "%"
+            push(mut out, u8(37))
             i = i + 2
             continue
         }
         var j i64 = i + 1
         var left_align bool = false
         var zero_pad bool = false
-        for j < n {
-            var fl i64 = str_byte(tmpl, j)
-            if fl == 45 {
+        for j < n && (str_byte(tmpl, j) == 45 || str_byte(tmpl, j) == 48) {
+            if str_byte(tmpl, j) == 45 {
                 left_align = true
-                j++
-            } else if fl == 48 {
-                zero_pad = true
-                j++
             } else {
-                break
+                zero_pad = true
             }
-        }
-        var width i64 = 0
-        for j < n && str_byte(tmpl, j) >= 48 && str_byte(tmpl, j) <= 57 {
-            width = width * 10 + (str_byte(tmpl, j) - 48)
             j++
         }
+        width, after_width := scan_number(tmpl, j)
+        j = after_width
         var prec i64 = -1
         if j < n && str_byte(tmpl, j) == 46 {
-            j++
-            prec = 0
-            for j < n && str_byte(tmpl, j) >= 48 && str_byte(tmpl, j) <= 57 {
-                prec = prec * 10 + (str_byte(tmpl, j) - 48)
-                j++
-            }
+            pv, after_prec := scan_number(tmpl, j + 1)
+            prec = pv
+            j = after_prec
         }
         if j >= n {
-            out = out + str_slice(tmpl, i, n)
+            append_text(mut out, str_slice(tmpl, i, n))
             break
         }
         var verb i64 = str_byte(tmpl, j)
         j++
+        i = j
+        if width > MAX_WIDTH {
+            append_text(mut out, "%!(BADWIDTH)")
+        }
+        if prec > MAX_WIDTH {
+            append_text(mut out, "%!(BADPREC)")
+            prec = -1
+        }
         if ai >= nargs {
-            out = out + "%!(MISSING)"
-            i = j
+            append_text(mut out, "%!(MISSING)")
             continue
         }
         var raw str = args[ai]
         ai++
-        var formatted str = raw
-        if verb == 113 { // 'q'
-            formatted = "\"" + raw + "\""
-        } else if verb == 120 { // 'x'
-            formatted = fmt_i64_base(str_to_i64(raw), 16, false)
-        } else if verb == 88 { // 'X'
-            formatted = fmt_i64_base(str_to_i64(raw), 16, true)
-        } else if verb == 111 { // 'o'
-            formatted = fmt_i64_base(str_to_i64(raw), 8, false)
-        } else if verb == 98 { // 'b'
-            formatted = fmt_i64_base(str_to_i64(raw), 2, false)
-        } else if verb == 102 { // 'f'
-            var fp i64 = prec
-            if fp < 0 {
-                fp = 6
-            }
-            formatted = format_f64_prec(str_to_f64(raw), fp)
-        } else if verb == 100 { // 'd'
-            formatted = i64_to_str(str_to_i64(raw))
+        formatted, ok := format_verb(verb, raw, prec)
+        if !ok {
+            append_text(mut out, "%!")
+            push(mut out, u8(verb))
+            append_text(mut out, "(" + raw + ")")
+            continue
         }
-        out = out + apply_width(formatted, width, left_align, zero_pad)
-        i = j
+        if width > MAX_WIDTH {
+            append_text(mut out, formatted)
+        } else {
+            append_text(mut out, apply_width(formatted, width, left_align, zero_pad))
+        }
     }
-    return out
+    return bytes_to_str(out)
 }

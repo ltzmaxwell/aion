@@ -90,34 +90,112 @@ func parse_media_type(v str) (MediaType, Error) {
         return MediaType{}, errors.invalid("invalid media type: " + v)
     }
     var params = make(Map[str, str])
-    for len(rest) > 0 {
-        var next_s i64 = str_find(rest, ";")
-        var part str = rest
-        if next_s < 0 {
-            rest = ""
-        } else {
-            part = str_slice(rest, 0, next_s)
-            rest = str_slice(rest, next_s + 1, len(rest))
+    var pos i64 = 0
+    for pos < len(rest)
+        invariant pos >= 0
+    {
+        end := param_end(rest, pos)
+        if end < 0 {
+            return MediaType{}, errors.invalid("unclosed quote in media type: " + v)
         }
-        part = trim_ws(part)
-        if len(part) == 0 || len(part) > 9223372036854775807 {
+        part := trim_ws(str_slice(rest, pos, end))
+        pos = end + 1
+        if len(part) == 0 {
             continue
         }
-        var eq i64 = str_find(part, "=")
+        eq := str_find(part, "=")
         if eq <= 0 {
             return MediaType{}, errors.invalid("malformed media type parameter: " + part)
         }
-        var k str = trim_ws(str_slice(part, 0, eq))
-        if len(k) <= 9223372036854775807 {
-            k = lower_ascii(k)
-        }
-        var val str = trim_ws(str_slice(part, eq + 1, len(part)))
-        if len(val) >= 2 && len(val) <= 9223372036854775807 && str_byte(val, 0) == 34 && str_byte(val, len(val) - 1) == 34 {
-            val = str_slice(val, 1, len(val) - 1)
+        k := lower_ascii(trim_ws(str_slice(part, 0, eq)))
+        val, ok := unquote(trim_ws(str_slice(part, eq + 1, len(part))))
+        if !ok {
+            return MediaType{}, errors.invalid("text after a quoted value: " + part)
         }
         map_set(mut params, k, val)
     }
     return MediaType{kind: base, params: params}, errors.ok()
+}
+
+// param_end returns the index of the ';' that ends the parameter at `from`, or the length of s.
+// A ';' inside quotes does not count; -1 means a quote is never closed.
+func param_end(s str, from i64) i64
+    requires from >= 0
+    ensures result >= -1 && result <= len(s)
+{
+    var quoted bool = false
+    var i i64 = from
+    for i < len(s)
+        invariant i >= 0
+    {
+        b := str_byte(s, i)
+        if b == 34 {
+            quoted = !quoted
+        } else if b == 92 && quoted && i + 1 < len(s) {
+            i++
+        } else if b == 59 && !quoted {
+            return i
+        }
+        i++
+    }
+    if quoted {
+        return -1
+    }
+    return len(s)
+}
+
+// unquote removes the quotes around a value. A backslash is an escape only before a byte that
+// needs one, so that a Windows path written without escapes survives, as in Go.
+func unquote(s str) (str, bool) {
+    if len(s) == 0 || str_byte(s, 0) != 34 {
+        return s, true
+    }
+    var out []u8 = make([]u8, 0)
+    var i i64 = 1
+    for i < len(s) {
+        var b i64 = str_byte(s, i)
+        if b == 34 {
+            return bytes_to_str(out), i + 1 == len(s)
+        }
+        if b == 92 && i + 1 < len(s) {
+            nxt := str_byte(s, i + 1)
+            if nxt > 32 && nxt < 127 && !is_token_byte(nxt) {
+                b = nxt
+                i++
+            }
+        }
+        push(mut out, u8(b))
+        i++
+    }
+    return "", false
+}
+
+// quote_value adds quotes when the value is not a plain token; control bytes become blanks.
+func quote_value(s str) str {
+    var plain bool = len(s) > 0
+    var out []u8 = make([]u8, 0)
+    push(mut out, u8(34))
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if !is_token_byte(b) {
+            plain = false
+        }
+        if b == 34 || b == 92 {
+            push(mut out, u8(92))
+        }
+        if b < 32 || b == 127 {
+            push(mut out, u8(32))
+        } else {
+            push(mut out, u8(b))
+        }
+        i++
+    }
+    push(mut out, u8(34))
+    if plain {
+        return s
+    }
+    return bytes_to_str(out)
 }
 
 func format_media_type(mt MediaType) str {
@@ -127,7 +205,7 @@ func format_media_type(mt MediaType) str {
     for i < len(ks) {
         k := ks[i]
         v := map_get(mt.params, k)
-        out = out + "; " + k + "=" + v
+        out = out + "; " + k + "=" + quote_value(v)
         i++
     }
     return out

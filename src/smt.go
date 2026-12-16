@@ -1,7 +1,8 @@
 package main
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -150,32 +152,56 @@ func buildSMTQuery(bx box, facts []cons, target cons) string {
 	return b.String()
 }
 
+// Each stage is limited by work done, so a busy machine gives the same answer as an idle one.
+// z3's default strategy is avoided: it switches methods after a fixed real time.
+var z3Stages = []string{"smt", "(then simplify propagate-values purify-arith qfnra-nlsat)"}
+
+const z3WorkLimit = 5000000 // about 100 times what the hardest known proof needs
+
+// z3TimeLimit is only a safety net; a check it stops is reported as such.
+var z3TimeLimit = 120 * time.Second
+
+var errZ3Time = errors.New("z3 was stopped by the real-time safety limit")
+
+// askZ3 returns z3's answer ("sat", "unsat" or "unknown") and its full output.
+func askZ3(z3, query string) (answer, out string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), z3TimeLimit)
+	defer cancel()
+	answer = "unknown"
+	for _, stage := range z3Stages {
+		cmd := exec.CommandContext(ctx, z3, "-smt2", fmt.Sprintf("rlimit=%d", z3WorkLimit), "-in")
+		cmd.Stdin = strings.NewReader(strings.Replace(query, "(check-sat)", "(check-sat-using "+stage+")", 1))
+		raw, _ := cmd.Output()
+		if ctx.Err() != nil {
+			return "unknown", "", errZ3Time
+		}
+		first, _, _ := strings.Cut(strings.TrimSpace(string(raw)), "\n")
+		if first = strings.TrimSpace(first); first == "sat" || first == "unsat" {
+			return first, string(raw), nil
+		}
+	}
+	return answer, "", nil
+}
+
 // tryZ3Check invokes Z3 on (bx, facts) |= target if z3 is installed on the host.
 func tryZ3Check(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool) {
+	proven, refuted, cex, used, _ = checkWithZ3(bx, facts, target)
+	return
+}
+
+func checkWithZ3(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool, err error) {
 	z3 := findZ3Binary()
 	if z3 == "" {
-		return false, false, nil, false
+		return false, false, nil, false, nil
 	}
-	query := buildSMTQuery(bx, facts, target)
-	cmd := exec.Command(z3, "-smt2", "-T:2", "-in")
-	cmd.Stdin = strings.NewReader(query)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	_ = cmd.Run()
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) == 0 {
-		return false, false, nil, false
-	}
-	first := strings.TrimSpace(lines[0])
-	switch first {
+	answer, out, err := askZ3(z3, buildSMTQuery(bx, facts, target))
+	switch answer {
 	case "unsat":
-		return true, false, nil, true
+		return true, false, nil, true, nil
 	case "sat":
-		model := parseZ3Model(out.String())
-		return false, true, model, true
-	default:
-		return false, false, nil, false
+		return false, true, parseZ3Model(out), true, nil
 	}
+	return false, false, nil, false, err
 }
 
 var z3DefRe = regexp.MustCompile(`\(define-fun\s+(\|[^|]+\||[^\s()]+)\s+\(\)\s+Int\s+(\(-\s+\d+\)|\d+)\)`)
@@ -277,17 +303,16 @@ func emitSMT(f *File) string {
 		if !hasEnsures {
 			continue
 		}
-		p.fn = fn
-		p.bx, p.facts = p.requiresState(fn)
-		p.env = p.paramEnv(fn)
-		p.varTypes = p.paramTypes(fn)
-		p.returns = nil
-		p.hasUnknownRet = false
-		p.activeLoopStmt = nil
-		p.activeLoopInvs = nil
-		p.loopSawBreak = false
-		p.defers = nil
-		p.walk(fn.Body)
+		p.diag = nil
+		p.beginFn(fn)
+		missingReturn := false
+		if ended := p.walkScoped(fn.Body); !ended {
+			if isVoidFn(fn) {
+				p.addReturn(nil)
+			} else {
+				missingReturn = !p.dead()
+			}
+		}
 
 		fmt.Fprintf(&b, "; === Function: %s ===\n", fn.Name)
 		for pi, rp := range p.returns {
@@ -295,19 +320,15 @@ func emitSMT(f *File) string {
 				if ct.Kind != "ensures" {
 					continue
 				}
-				env := p.paramEnv(fn)
-				if len(rp.rets) > 0 {
-					for i, rl := range rp.rets {
-						env[fmt.Sprintf("r%d", i)] = rl
-					}
-				} else {
-					env["result"] = rp.ret
-				}
+				env := p.ensuresEnv(fn, rp)
 				fmt.Fprintf(&b, "(push 1) ; path %d, ensures #%d (line %d)\n", pi, ei+1, ct.Span.Line)
 				clauses := collectSMTVarsAndAsserts(fn, rp, ct.Expr, env)
 				b.WriteString(clauses)
 				b.WriteString("(check-sat)\n(pop 1)\n\n")
 			}
+		}
+		if missingReturn {
+			b.WriteString("(push 1) ; the body can end without a return, so no clause holds there\n(check-sat)\n(pop 1)\n\n")
 		}
 	}
 	return b.String()
@@ -374,8 +395,13 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 			fmt.Fprintf(&b, "(assert (not (and %s)))\n", strings.Join(parts, " "))
 		}
 	} else {
-		// Disjunctive / boolean contract
-		fmt.Fprintf(&b, "(assert (not %s))\n", smtBoolContract(ensuresExpr, env))
+		goal, ok := smtGoal(ensuresExpr, env)
+		if !ok {
+			// A free boolean keeps the answer "sat": nothing is claimed about this clause.
+			b.WriteString("; this clause has no translation\n(declare-const |clause not translated| Bool)\n")
+			goal = "|clause not translated|"
+		}
+		fmt.Fprintf(&b, "(assert (not %s))\n", goal)
 	}
 	return b.String()
 }
@@ -403,4 +429,34 @@ func smtBoolContract(e Expr, env map[string]lin) string {
 		return "(and " + strings.Join(parts, " ") + ")"
 	}
 	return smtExprFromAST(e)
+}
+
+// smtGoal translates a clause exactly, or reports that it cannot.
+func smtGoal(e Expr, env map[string]lin) (string, bool) {
+	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
+		parts := make([]string, len(cs))
+		for i, c := range cs {
+			parts[i] = smtCons(c)
+		}
+		if len(parts) == 1 {
+			return parts[0], true
+		}
+		return "(and " + strings.Join(parts, " ") + ")", true
+	}
+	switch x := e.(type) {
+	case *UnaryExpr:
+		if x.Op == "!" {
+			g, ok := smtGoal(x.X, env)
+			return "(not " + g + ")", ok
+		}
+	case *BinaryExpr:
+		op := map[string]string{"&&": "and", "||": "or", "==>": "=>"}[x.Op]
+		if op == "" {
+			return "", false
+		}
+		l, okL := smtGoal(x.Left, env)
+		r, okR := smtGoal(x.Right, env)
+		return fmt.Sprintf("(%s %s %s)", op, l, r), okL && okR
+	}
+	return "", false
 }

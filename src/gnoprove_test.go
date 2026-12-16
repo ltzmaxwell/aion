@@ -178,10 +178,10 @@ func main() i64 {
 	if err != nil {
 		t.Fatalf("genC failed: %v", err)
 	}
-	if strings.Contains(csrc, "_pre_st->depth") {
+	if strings.Contains(csrc, "_pre_st->v_depth") {
 		t.Fatalf("ensures without old() must check post-state st->depth, not _pre_st->depth:\n%s", csrc)
 	}
-	if !strings.Contains(csrc, "st->depth") {
+	if !strings.Contains(csrc, "v_st->v_depth") {
 		t.Fatalf("expected post-state st->depth check in C codegen:\n%s", csrc)
 	}
 }

@@ -38,16 +38,17 @@ type SSABlock struct {
 }
 
 type SSALoop struct {
-	IndVar      string
-	InitVal     string
-	UpperVal    string
-	Step        int64
-	Kind        string // "parallel", "reduction", "sequential"
-	ReduceVar   string
-	ReduceOp    string // "add", "max"
-	Reads       []string
-	Writes      []string
-	Stmt        *WhileStmt
+	IndVar    string
+	InitVal   string // start value, "?" when the loop is not preceded by a plain assignment
+	UpperVal  string
+	Step      int64
+	Kind      string // "parallel", "reduction", "sequential"
+	Why       string // why the loop is not parallel, "" when it is
+	ReduceVar string
+	ReduceOp  string // "add"
+	Reads     []string
+	Writes    []string
+	Stmt      *WhileStmt
 }
 
 type SSAFunc struct {
@@ -60,6 +61,8 @@ type SSAFunc struct {
 	Contracts   []Contract
 	SourceFn    *FnDecl
 	HasParallel bool
+	Kernel      *kernelIR // typed per-index form of a @kernel function, nil when refused
+	Refusal     string    // why a @kernel function has no per-index form
 }
 
 func typeRefToSSAType(t TypeRef) string {
@@ -118,6 +121,9 @@ func buildSSAModule(f *File) *SSAModule {
 		}
 		sf := lowerFnToSSA(fn)
 		analyzeSSAMemoryAndLoops(sf)
+		if sf.Attr == "kernel" {
+			sf.Kernel, sf.Refusal = lowerKernel(fn)
+		}
 		mod.Funcs = append(mod.Funcs, sf)
 	}
 	return mod
@@ -159,7 +165,7 @@ func lowerFnToSSA(fn *FnDecl) *SSAFunc {
 }
 
 func (b *ssaBuilder) lowerStmts(stmts []Stmt) {
-	for _, st := range stmts {
+	for si, st := range stmts {
 		switch s := st.(type) {
 		case *VarDeclStmt:
 			v, ty := b.lowerExpr(s.Init)
@@ -209,8 +215,10 @@ func (b *ssaBuilder) lowerStmts(stmts []Stmt) {
 			}
 			b.emit("", "if_end", "void")
 		case *WhileStmt:
-			lp := classifyWhileLoop(s, b.varVals)
+			lp := classifyWhileLoop(s)
 			if lp != nil {
+				lp.InitVal = loopStart(stmts[:si], lp.IndVar)
+				lp.keepUnshared(b.fn.Params)
 				b.fn.Loops = append(b.fn.Loops, lp)
 			}
 			cond, _ := b.lowerExpr(s.Cond)
@@ -361,129 +369,6 @@ func ssaBinOp(op, ty string) string {
 	}
 }
 
-// classifyWhileLoop detects structured counting loops `for i < N { ...; i = i + 1 }`
-// and classifies them as `parallel` (independent element writes `out[i] = ...`) vs `reduction` (`acc = acc + ...`).
-func classifyWhileLoop(ws *WhileStmt, _ map[string]string) *SSALoop {
-	bin, ok := ws.Cond.(*BinaryExpr)
-	if !ok || (bin.Op != "<" && bin.Op != "<=") {
-		return nil
-	}
-	ivIdent, ok := bin.Left.(*IdentExpr)
-	if !ok {
-		return nil
-	}
-	iv := ivIdent.Name
-	step := int64(0)
-	reads := map[string]bool{}
-	writes := map[string]bool{}
-	reduceVar := ""
-	reduceOp := ""
-	hasLoopCarriedDep := false
-
-	var scan func(stmts []Stmt)
-	scan = func(stmts []Stmt) {
-		for _, st := range stmts {
-			switch s := st.(type) {
-			case *AssignStmt:
-				if s.Name == iv {
-					if b, ok := s.Value.(*BinaryExpr); ok && b.Op == "+" {
-						if li, ok := b.Left.(*IdentExpr); ok && li.Name == iv {
-							if k, ok := b.Right.(*IntLitExpr); ok {
-								step = k.Val
-							}
-						}
-					}
-				} else if b, ok := s.Value.(*BinaryExpr); ok && b.Op == "+" {
-					if li, ok := b.Left.(*IdentExpr); ok && li.Name == s.Name {
-						reduceVar = s.Name
-						reduceOp = "add"
-					}
-				}
-				scanExprReads(s.Value, reads)
-			case *IndexAssignStmt:
-				writes[s.Base] = true
-				scanExprReads(s.Index, reads)
-				scanExprReads(s.Value, reads)
-				if reads[s.Base] {
-					// Check if read & write use identical index `iv` (safe in-place elementwise!)
-					if id, ok := s.Index.(*IdentExpr); !ok || id.Name != iv {
-						hasLoopCarriedDep = true
-					}
-				}
-			case *VarDeclStmt:
-				scanExprReads(s.Init, reads)
-			case *IfStmt:
-				scanExprReads(s.Cond, reads)
-				scan(s.Then)
-				scan(s.Else)
-			case *WhileStmt:
-				hasLoopCarriedDep = true
-				scan(s.Body)
-			}
-		}
-	}
-	scan(ws.Body)
-	if step <= 0 {
-		return nil
-	}
-	kind := "sequential"
-	if reduceVar != "" && len(writes) == 0 {
-		kind = "reduction"
-	} else if len(writes) > 0 && !hasLoopCarriedDep {
-		kind = "parallel"
-	}
-	rList := sortedKeys(reads)
-	wList := sortedKeys(writes)
-	return &SSALoop{
-		IndVar:    iv,
-		InitVal:   "0",
-		UpperVal:  exprSummary(bin.Right),
-		Step:      step,
-		Kind:      kind,
-		ReduceVar: reduceVar,
-		ReduceOp:  reduceOp,
-		Reads:     rList,
-		Writes:    wList,
-		Stmt:      ws,
-	}
-}
-
-func scanExprReads(e Expr, reads map[string]bool) {
-	if e == nil {
-		return
-	}
-	switch x := e.(type) {
-	case *IndexExpr:
-		if x.Base != "" {
-			reads[x.Base] = true
-		}
-		scanExprReads(x.BaseExpr, reads)
-		scanExprReads(x.Index, reads)
-	case *BinaryExpr:
-		scanExprReads(x.Left, reads)
-		scanExprReads(x.Right, reads)
-	case *UnaryExpr:
-		scanExprReads(x.X, reads)
-	case *CallExpr:
-		for _, a := range x.Args {
-			scanExprReads(a.Expr, reads)
-		}
-	}
-}
-
-func exprSummary(e Expr) string {
-	switch x := e.(type) {
-	case *IdentExpr:
-		return x.Name
-	case *IntLitExpr:
-		return fmt.Sprintf("%d", x.Val)
-	case *BinaryExpr:
-		return fmt.Sprintf("(%s %s %s)", exprSummary(x.Left), x.Op, exprSummary(x.Right))
-	default:
-		return "N"
-	}
-}
-
 func sortedKeys(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -537,9 +422,15 @@ func FormatSSA(mod *SSAModule) string {
 		}
 		if len(fn.Loops) > 0 {
 			for i, lp := range fn.Loops {
-				fmt.Fprintf(&b, "  ; loop#%d kind=%s iv=%s bound=%s step=%d reads=[%s] writes=[%s]\n",
-					i, lp.Kind, lp.IndVar, lp.UpperVal, lp.Step, strings.Join(lp.Reads, ","), strings.Join(lp.Writes, ","))
+				fmt.Fprintf(&b, "  ; loop#%d kind=%s iv=%s start=%s bound=%s step=%d reads=[%s] writes=[%s]\n",
+					i, lp.Kind, lp.IndVar, lp.InitVal, lp.UpperVal, lp.Step, strings.Join(lp.Reads, ","), strings.Join(lp.Writes, ","))
+				if lp.Why != "" {
+					fmt.Fprintf(&b, "  ;   not parallel: %s\n", lp.Why)
+				}
 			}
+		}
+		if fn.Refusal != "" {
+			fmt.Fprintf(&b, "  ; no GPU kernel: %s\n", fn.Refusal)
 		}
 		b.WriteString("}\n\n")
 	}

@@ -17,6 +17,9 @@ func main(os OS) i64 {
     o1 := vault.dequeue_order(q)
     o2 := vault.dequeue_order(q)
     o3 := vault.dequeue_order(q)
+    if o1 <= 0 || o2 <= 0 || o3 <= 0 {
+        return 1 // the queue was closed
+    }
 
     // 2. Behavioral-subtyping TransferPolicy (Liskov) + contracted fee closure.
     f1 := policy.quote_retail_fee(50, o1)
@@ -53,7 +56,11 @@ func main(os OS) i64 {
 
     // 4. Mutex[VaultReserve] floor/ceiling invariant updates.
     reserve_mu := vault.new_reserve(500000, 100000, 1000000)
-    _ = vault.reserve_deposit(reserve_mu, f1 + f2 + f3)
+    fees := f1 + f2 + f3
+    if fees <= 0 || net1 <= 0 || net2 <= 0 || net3 <= 0 {
+        return 1
+    }
+    _ = vault.reserve_deposit(reserve_mu, fees)
     final_reserve := vault.reserve_withdraw(reserve_mu, 1000)
 
     // 5. Recursive Ref[AuditEntry] Merkle audit log (unfold/fold + sink ownership).

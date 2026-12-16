@@ -77,3 +77,98 @@ func test_router_params_prefix_and_keepalive() {
     var q3 Request = parse_request(build_request("GET", "localhost", "/static/x", ch, ""))
     assert(!should_keep_alive(q3), "Connection: close honored")
 }
+
+func test_status_text_table() {
+    assert(status_text(201) == "201 Created" && status_text(302) == "302 Found", "2xx and 3xx")
+    assert(status_text(403) == "403 Forbidden" && status_text(503) == "503 Service Unavailable", "4xx and 5xx")
+    assert(status_text(299) == "299 Unknown", "an unregistered code keeps its number")
+    assert(status_text(0) == "500 Internal Server Error" && status_text(1000) == "500 Internal Server Error", "not a status")
+    var none = make(Map[str, str])
+    assert(str_find(build_response(201, none, "x"), "HTTP/1.1 201 Created\r\n") == 0, "status line")
+}
+
+func request_status(raw str) i64 {
+    _, st := parse_request_checked(raw)
+    return st
+}
+
+func test_request_body_is_exactly_its_length() {
+    post := "POST /len HTTP/1.1\r\nHost: a\r\n"
+    r1, s1 := parse_request_checked(post + "content-length: 2\r\n\r\nhiGET /admin HTTP/1.1\r\n\r\n")
+    assert(s1 == 0 && r1.body == "hi", "the next request is not part of the body")
+    r2 := parse_request(post + "Content-Length: 2\r\n\r\nhiGET /admin HTTP/1.1\r\n\r\n")
+    assert(r2.body == "hi" && r2.path == "/len", "parse_request too")
+    r3, s3 := parse_request_checked(post + "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\nrest")
+    assert(s3 == 0 && r3.body == "hi", "chunked request")
+    assert(request_status(post + "Content-Length: 5\r\n\r\nhi") == 400, "cut-off body")
+    assert(request_status(post + "Content-Length: 5\r\nContent-Length: 2\r\n\r\nhi") == 400, "two lengths")
+    assert(request_status(post + "Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n") == 400, "length and chunked")
+    assert(request_status(post + "Content-Length: +2\r\n\r\nhi") == 400, "signed length")
+    assert(request_status(post + "Content-Length: 99999999999999999999\r\n\r\nhi") == 400, "length beyond i64")
+    assert(request_status(post + "Content-Length: 999999999999\r\n\r\nhi") == 413, "body over the limit")
+    assert(request_status(post + "Transfer-Encoding: gzip\r\n\r\n") == 501, "unknown coding")
+    assert(request_status(post + " folded: x\r\n\r\n") == 400, "folded header")
+    assert(request_status("GET / HTTP/3.0\r\n\r\n") == 505, "version")
+    assert(request_status("GET /a b HTTP/1.1\r\n\r\n") == 400 && request_status("") == 400, "request line")
+}
+
+func test_framer_handles_split_and_pipelined_input() {
+    wire := "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPOST /b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nde\r\n1\r\nf\r\n0\r\nT: v\r\n\r\n"
+    var f HttpFramer = request_framer(100)
+    var got str = ""
+    var i i64 = 0
+    for i < len(wire) {
+        f.feed_str(str_slice(wire, i, i + 1))
+        r := f.advance(false)
+        assert(r == 0 || r == 1, "no error")
+        if r == 1 {
+            q := f.request()
+            got = got + q.path + "=" + q.body + ";"
+            f.next()
+        }
+        i++
+    }
+    assert(got == "/a=abc;/b=def;", "one byte at a time: " + got)
+}
+
+func response_fails(raw str) bool {
+    _, ok := parse_response_checked(raw, false)
+    return !ok && parse_response(raw).status == 0
+}
+
+func test_hostile_responses_are_errors() {
+    ok := "HTTP/1.1 200 OK\r\n"
+    te := ok + "Transfer-Encoding: chunked\r\n\r\n"
+    assert(response_fails(te + "1\r\nX\r\nffffffffffffffec\r\n"), "chunk size that went backwards")
+    assert(response_fails(te + "7fffffffffffffff\r\nabc"), "chunk size that overflowed")
+    assert(response_fails(te + "fffffffffffffffe\r\n3\r\nabc\r\n0\r\n\r\n"), "negative chunk size")
+    assert(response_fails(te + "00000000000000000003\r\nabc\r\n0\r\n\r\n"), "over-long chunk size")
+    assert(response_fails(te + "3 4\r\nabc\r\n0\r\n\r\n"), "junk after the size")
+    assert(response_fails(te + "3\r\nabcd\r\n0\r\n\r\n"), "chunk longer than its size")
+    assert(response_fails(te + "3\r\nabc\r\n"), "no last chunk")
+    assert(response_fails(ok + "Content-Length: 100\r\n\r\nabc"), "short body")
+    assert(response_fails("HTTP/1.1 20x OK\r\n\r\n") && response_fails("hello\r\n\r\n"), "status line")
+    r := parse_response(ok + "transfer-encoding: Chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")
+    assert(r.status == 200 && r.body == "abc", "header names ignore case")
+    c := parse_response("HTTP/1.1 100 Continue\r\n\r\n" + ok + "\r\nrest")
+    assert(c.status == 200 && c.body == "rest", "interim response skipped")
+    h, hok := parse_response_checked(ok + "Content-Length: 9\r\n\r\n", true)
+    assert(hok && h.body == "", "answer to HEAD has no body")
+}
+
+func test_headers_cannot_inject_lines() {
+    var h = make(Map[str, str])
+    map_set(mut h, "X-A", "1\r\nX-Evil: 1")
+    map_set(mut h, "Bad Name\r\nX", "1")
+    w := build_request("GET", "h", "/", h, "")
+    assert(str_find(w, "X-A: 1  X-Evil: 1\r\n") > 0 && str_find(w, "Bad Name") < 0, "value kept on one line, bad name left out")
+    assert(build_request("GET", "h", "/x HTTP/1.1\r\nX-Evil: 1\r\nA:", h, "") == "", "target with a line break")
+    assert(build_request("GET", "h\r\nX: 1", "/", h, "") == "" && build_request("G T", "h", "/", h, "") == "", "host, method")
+    assert(str_find(build_response(200, h, ""), "\r\nX-Evil") < 0, "response")
+    var q = make(Map[str, str])
+    map_set(mut q, "content-length", "0")
+    assert(str_find(build_response(200, q, ""), "Content-Length") < 0, "no second length header")
+    assert(header(q, "Content-Length") == "0" && !has_header(q, "Content"), "header lookup")
+    e := jsonrpc_err("1", -1, "bad \"x\"\n")
+    assert(str_find(e.body, "\"bad \\\"x\\\"\\u000a\"") > 0, "message is escaped: " + e.body)
+}

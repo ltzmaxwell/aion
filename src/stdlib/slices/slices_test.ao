@@ -49,3 +49,35 @@ func test_generic_struct_slice_sort() {
     names := map_to(items, func(it Item) str { return it.name })
     assert(len(names) == 3 && names[0] == "alice", "map_to struct->str")
 }
+
+func test_sort_by_crafted_order_and_loose_comparison() {
+    n := 6000
+    var at []i64 = make([]i64, n)
+    var xs []i64 = make([]i64, n)
+    var i i64 = 0
+    for i < n {
+        at[i] = i
+        i++
+    }
+    var lo i64 = 0
+    for lo < n {
+        mid := lo + (n - 1 - lo) / 2
+        xs[at[mid]] = lo
+        at[mid] = at[lo]
+        lo++
+    }
+    var ys []i64 = clone[i64](xs)
+    sort_by[i64](mut xs, func(a i64, b i64) bool { return a < b })
+    // "<=" is a common mistake; it must neither read out of bounds nor lose elements.
+    sort_by[i64](mut ys, func(a i64, b i64) bool { return a <= b })
+    i = 0
+    for i < n {
+        assert(xs[i] == i && ys[i] == i, "sorted")
+        ys[i] = i % 3
+        i++
+    }
+    sort_by[i64](mut ys, func(a i64, b i64) bool { return a <= b })
+    assert(ys[0] == 0 && ys[1999] == 0 && ys[2000] == 1 && ys[3999] == 1 && ys[4000] == 2 && ys[5999] == 2, "many equal elements")
+    sort_by[i64](mut ys, func(a i64, b i64) bool { return true })
+    assert(len(ys) == n, "a comparison that is always true ends")
+}

@@ -21,7 +21,8 @@ This document is the **single authoritative specification** of the Aion core lan
   - Values in `2^63 .. 2^64 - 1` are marked unsigned and may only initialize or assign `u64` targets (`E200_TYPE_ERROR` for narrower/signed types).
   - Literals exceeding `2^64 - 1` (or `-x` below `INT64_MIN`) are rejected at parse time with `E001_PARSE_ERROR`.
 - **Floating-point literals:** Decimal with fractional part and/or exponent (`1.0`, `1e-6`, `2.5e3`).
-- **String literals:** Double-quoted (`"..."`), single-line, supporting escapes `\n`, `\r`, `\t`, `\"`, `\\`.
+  - A float literal without a declared type is an `f32`.
+- **String literals:** Double-quoted (`"..."`), single-line, supporting escapes `\n`, `\r`, `\t`, `\"`, `\\`; any other escape is rejected (`E001_PARSE_ERROR`).
 - **Character / byte literals:** Single-quoted (`'A'`, `'\n'`, `'\''`, `'\0'`, `'\xHH'`, `'\uHHHH'`, or a single UTF-8 rune) evaluate to integer code-point values.
 - **Boolean literals:** `true`, `false`.
 
@@ -65,7 +66,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Lega
 
 ### §2.2 Composite, Generic & Reference Types
 - **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice.
-- **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys).
+- **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str` or `i64`.
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or zero-initialized `T{}`). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
 - **Structural Interfaces (`type Name interface { method(...) Ret }`):** Fat pointers `{self, vtable}` managed by Perceus RC. Any struct (or `Ref[Struct]`) implementing all required methods with matching parameter and return signatures satisfies the interface structurally without explicit `implements` declarations; missing methods fail statically with `E209_MISSING_METHOD` and incompatible method signatures fail with `E200_TYPE_ERROR`.
@@ -96,12 +97,16 @@ When modular two's-complement arithmetic is desired (e.g., hashing or sequence c
 
 ### §3.4 Numeric Conversions (Casts)
 Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`, `u32(x)`, `u64(x)`, `f32(x)`, `f64(x)`:
+- A cast is required wherever a value could be lost; widening needs none.
 - **Widening integer casts** (every value of the source type fits in the target type, e.g., `u8 -> i64`, `i32 -> i64`) preserve the exact mathematical value.
 - **Narrowing or sign-changing integer casts** (e.g., `i64 -> u8`, `i64 -> i8`, `i64 -> u64`) wrap/truncate bit patterns to the target width (and the prover conservatively treats them as unknown).
 - **Float-to-integer casts (`f64`/`f32` -> integer):** Deterministic, UB-free softfloat conversion truncating toward zero; `NaN`, `±Inf`, and out-of-range values yield `0`.
 
-### §3.5 Determinism & Short-Circuit Evaluation
+### §3.5 Evaluation Order, Determinism & Short-Circuit Evaluation
+- The parts of an expression are evaluated strictly left to right in source order: operands, call arguments, struct literal fields (as written, not as declared), an index before the value stored there, and multiple return values. Each part sees the changes made by the parts before it, and none made by the parts after it.
+- A value read by an earlier part is kept: in `f(x, inc(mut x))`, `f` receives the old `x`. An indexed variable, a `mut` argument and an assignment target are located last, after their index and all sibling values are known: `xs[f(mut xs)]` reads the new `xs`.
 - `&&`, `||`, and `==>` evaluate left-to-right and short-circuit; the right-hand operand (including any runtime checks or calls inside it) is not evaluated when the left-hand operand determines the result.
+- If two parts of one statement would both trap, which trap is reported is unspecified.
 - C11 code is compiled with `-ffp-contract=off` (no silent FMA contraction, no `-ffast-math`).
 - `Map[K, V]` maintains deterministic lexicographical / ascending key ordering.
 - Any function without `Clock`, `Rand`, `Spawn`, `Net`, `Dir`, `IO`, `Exec`, or `OS` capability tickets is deterministic.
@@ -117,6 +122,8 @@ A `.ao` file contains:
 3. Top-level `const`, `type ... struct`, `enum` / `type ... enum`, `type ... interface`, `func` (and methods `func (recv [mut] T) name(...)`), and `extern "C" func` declarations.
 - There are **no mutable package-level global variables**.
 - An executable program MUST define `func main() i64` or `func main(os OS) i64`. Missing `main` is rejected with `E200_TYPE_ERROR`.
+- Every path through a function with a result MUST end in a `return`, `assert(false)` or a `for true` without `break`.
+- Calling a user function or closure that has the name of a built-in is rejected (`E200_TYPE_ERROR`).
 
 ### §4.2 Constants, Bindings & Scoping
 - `const` supports single declarations and parenthesized blocks with Go-style `iota` (`0, 1, 2, ...`) and implicit repetition of the previous expression.
@@ -138,7 +145,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`.
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**).
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
-- `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely.
+- `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
 - **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`.
 
 ---
@@ -149,7 +156,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - Heap allocations (`str`, `[]T`, `Map[K, V]`, `Ref[T]`, closures, interfaces, `Dir`/`Rand` caps) are managed deterministically by **Perceus reference counting** with zero stop-the-world garbage collection.
 - **Single-threaded fast path:** When the compiler's reachability analysis determines no concurrency primitives (`Spawn`, `thread_*`, `Chan`, `Mutex`) are reachable from `main`, RC operations use non-atomic increments/decrements (`AION_SINGLE_THREADED`). Otherwise (or with `--atomic-rc`), C11 atomics are used automatically.
 - **Iterative drop worklist:** Dropping arbitrarily deep recursive `Ref[T]` graphs uses a thread-local iterative worklist (`aion_drop_run`), preventing C call-stack overflow on teardown.
-- **Zero-leak exit invariant:** Compiled binaries track `aion_live_allocs`; if `aion_live_allocs != 0` at normal exit from `main`, the process prints `"aion leak detected"` and exits with code `99`. `aionc test` enforces `0 leaks` on every test suite.
+- **Zero-leak exit invariant:** Compiled binaries track `aion_live_allocs`; if `aion_live_allocs != 0` at normal exit from `main`, the process prints `"aion leak detected"` and exits with code `99`. `aionc test` enforces `0 leaks` on every test suite, and calls a suite ok only when every `test_*`/`Test*` function reported that it finished. Such functions take no parameters and return nothing; each has a time limit (`--timeout`, default `5m`).
 
 ### §5.2 Parameter Pass Modes & Static Aliasing
 - **Default (read-only borrow):** Arguments are borrowed read-only for the duration of the call and cannot be mutated (`E103_IMMUTABLE_MUT`). Borrows cannot escape a call or be stored in structs (eliminating `'a` lifetime annotations).
@@ -180,6 +187,7 @@ Each `Ref[T]` header stores `borrow_state` (`0` = unlocked, `-1` = exclusive mut
 
 ### §5.7 Closures & `scoped func`
 - Regular `func(...)` closures capture outer bindings by value (or shared cell when needed) and are Perceus-RC managed.
+- A closure's own parameters cannot be `mut` or `move`: a function value takes its arguments by value.
 - `scoped func(...)` parameters accept stack-allocated callbacks that may capture mutable local variables by reference without heap allocation. A `scoped func` value CANNOT escape via `return`, assignment to a non-scoped variable/field, slice/map/enum/struct construction, or non-scoped call (`E105_SCOPED_ESCAPE`).
 
 ### §5.8 Thread Safety (`!Send`) & Checked Concurrency Handles
@@ -230,8 +238,10 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 - `requires <expr>`: Function precondition. Checked statically at call sites (`E301_CONTRACT_VIOLATION` when provably violated) and enforced at runtime on function entry (`"precondition failed"`).
 - `ensures <expr>`: Function postcondition over return value (`result`, or `r0`/`r1`... for multi-return) and entry-state expressions (`old(x)`, `old(len(xs))`). Provably false postconditions fail with `E302_POSTCONDITION_UNPROVEN` and a concrete `counterexample`. Enforced at runtime if not proven.
 - `invariant <expr>` (on `for` loops): Checked inductively (entry + preservation -> `E308_INVARIANT_UNPROVEN` if violated) and enforced at runtime unless proven.
+  It must also hold at every `break` and `continue`.
 - `invariant (x) <expr>` (on `struct` declarations): Type-level invariant associated with struct values.
 - `proof_assert(<expr>)`: Inline verification assertion checked statically against the current path facts.
+- **Meaning of *proven*:** a clause reported proven is true whenever the function returns. It does not promise that the function returns, or that it never traps. `nopanic` and struct invariants are checked only with `--viper`.
 
 ### §7.2 Two-Tier Solver & Soundness Rules
 - **Tier 1 (`aion-lia-smt-v2`):** Built-in interval + linear relational arithmetic (`QF_LIA`) + `QF_NIA` Euclidean/stride reasoning + bit-width bounds + constant bitmask bounds + path-sensitive branching + `bool`/implication (`==>`) + struct field summaries.
@@ -239,6 +249,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 - **Tier 2b (Standalone Native Viper IVL Frontend — `--viper`):** Directly lowers the full frozen Aion core (`§1`–`§8` — MVS + CoW `[]T`/`Map[K,V]`/`struct`/`enum`, `mut` scalars, `with [mut]` writebacks, recursive `Ref[T]` separation-logic predicates with auto/explicit `unfold`/`fold`, zero-cost `ghost` code & `lemma` structural induction with 0-byte C erasure and `E306_GHOST_INTERFERENCE` non-interference, interface behavioral subtyping `__iface_refines_*`, closure/`Func` contracts, `Mutex[T]`/`Chan[T]` resource invariants, `@secret` static non-interference `E109_SECRET_FLOW_LEAK`, `defer`, `match`, quantifiers, monomorphized generics, `scoped func`, capability tickets, and cross-package certified stubs) to Viper IVL (`aionc emit-vpr`) and verifies it with pinned Silicon / Carbon (`--viper-backend silicon|carbon|both`), Z3 counterexample extraction, exact `.ao` line/column source maps, vacuity probing, Strict-AI (`assume`/`inhale` ban), per-method incremental caching (`--viper-incremental`), isolation/profiling (`--viper-isolate`, `--viper-profile`), Lean 4 premise manifests (`--lean-manifest`), independent proof export (`--export-smt2`, `--export-lean`), SARIF 2.1.0 (`--viper-sarif`), native AST spec mutation testing (`--viper-mutate`), and Houdini loop-invariant synthesis / mutation-guided spec strengthening (`aionc prove-assist`). Check local readiness via `aionc viper-doctor` (zero-Docker OS-confined host JVM/ViperServer via `aionc viper-setup` or Docker Silicon/Carbon). Legacy Gno interop remains available via `emit-gno` / `--gnoprove`.
 - **Honest unknown handling:** Any expression outside the decidable core (or involving opaque values, narrowing/sign-changing casts, or unresolved calls) stays `unknown` (or `tier2_pending` for specification-only clauses awaiting Tier-2 discharge) — **never silently assumed `proven`** — and retains its runtime assertion.
 - **Mutation havoc rule:** Any write to a variable, field, slice element, `with mut` target, loop-modified variable, or `mut` call argument invalidates stale facts and lengths mentioning that target before subsequent obligations are judged.
+- **Exported Lean theorems** are *unchecked* until Lean accepts them; an export fails if any function cannot be translated.
 
 ### §7.3 Proof Certificates (`.cert.json`)
 `aionc check [--viper | --gnoprove] --emit-cert out.cert.json <target>` produces a content-addressed JSON certificate recording:
@@ -247,7 +258,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 - `aionc verify-cert [--viper | --gnoprove] [--pubkey <pub>] [--offline] [--min-obligations N] [--dep-cert ...] <target> <cert.json>` re-checks source, signature, and obligations (`--offline --pubkey` completes cryptographic attestation in sub-millisecond time without JVM/Z3) and rejects stale sources (`E303_CERT_STALE`), tampered/mismatched certificates (`E304_CERT_INVALID`), partial/pending certificates (`E305_CERT_UNPROVEN`), invalid/missing Ed25519 signatures (`E306_CERT_SIGNATURE_INVALID`), missing dep certs (`E306_DEP_CERT_MISSING`), or vacuous certificates (`E308_CERT_VACUOUS`). `aionc mod verify [--viper] [--pubkey <pub>] [--offline] <target>` verifies the full transitive `aion.mod` dependency graph.
 
 ### §7.4 Proof-Guided Check Elision (`--proof-opt` / `--no-proof-opt` / `--viper-opt`)
-- **Enabled by default** (verified across 1,000,000 differential programs with `0` mismatches; pass `--no-proof-opt` to retain every runtime check, and `--report-elided` to inspect counts).
+- **Enabled by default** (tested by comparing random programs with and without removed checks, see `docs/PROOF_OPT.md`; testing is not a proof; pass `--no-proof-opt` to retain every runtime check, and `--report-elided` to inspect counts).
 - Elides a runtime check (slice/string bounds, checked `+`/`-`/`*`/unary `-`, checked `/`/`%`, or proven loop `invariant`) **only** when every execution path reaching that AST node proves the check cannot fail (`elisionUnsafe` is sticky).
 - Opt-in `--viper-opt` feeds Viper-proven safety checks into `ProofElisions` strictly for functions verified with overflow checking enabled, `0` dropped functions, **zero** specification-only (`forall`/`exists`/ghost) preconditions, and **zero** unchecked implicit entry assumptions (struct `invariant` parameters, contracted `func`/interface parameters, or `Mutex`/`Chan` resource invariants), guaranteeing every precondition Viper relied upon is enforced at runtime on function entry.
 - Semantics with default elision, `--viper-opt`, and `--no-proof-opt` MUST be observably identical (same stdout, exit code, and trap behavior) for all valid programs.
@@ -262,7 +273,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
   - Relative paths (`"./sub"`, `"../pkg"`) resolve relative to the importing file/directory.
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`).
+- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`).
 - **`aion.mod` directives:**
   - `module <name>` — module identifier
   - `aion <ver>` — language version marker
@@ -320,9 +331,11 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step *(shared `E308_*` prefix)* |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` *(shared `E308_*` prefix)* |
 | `E309_LOCK_MISMATCH` | Modules | `aion.lock` commit/tree/source/cert hash mismatch, symlink escape, or invalid module/git reference |
+| `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
-| `E400`–`E405_PORT_*` | Tooling *(exp)* | `port-eval` differential harness mismatch or leak |
+| `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
+| `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
 ---
 
