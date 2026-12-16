@@ -91,7 +91,9 @@ func parse_media_type(v str) (MediaType, Error) {
     }
     var params = make(Map[str, str])
     var pos i64 = 0
-    for pos < len(rest) {
+    for pos < len(rest)
+        invariant pos >= 0
+    {
         end := param_end(rest, pos)
         if end < 0 {
             return MediaType{}, errors.invalid("unclosed quote in media type: " + v)
@@ -117,14 +119,19 @@ func parse_media_type(v str) (MediaType, Error) {
 
 // param_end returns the index of the ';' that ends the parameter at `from`, or the length of s.
 // A ';' inside quotes does not count; -1 means a quote is never closed.
-func param_end(s str, from i64) i64 {
+func param_end(s str, from i64) i64
+    requires from >= 0
+    ensures result >= -1 && result <= len(s)
+{
     var quoted bool = false
     var i i64 = from
-    for i < len(s) {
+    for i < len(s)
+        invariant i >= 0
+    {
         b := str_byte(s, i)
         if b == 34 {
             quoted = !quoted
-        } else if b == 92 && quoted {
+        } else if b == 92 && quoted && i + 1 < len(s) {
             i++
         } else if b == 59 && !quoted {
             return i
