@@ -426,7 +426,8 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 			beforeP = &lineToks[pi-1]
 		}
 		if isUnaryPredecessor(beforeP) {
-			return false
+			// `- -x` must not become the decrement token `--`.
+			return c.Raw == "-" || c.Raw == "--"
 		}
 		return true
 	}
@@ -536,7 +537,7 @@ func formatAionSource(filename, src string) (string, *Diagnostic) {
 	if _, diag := parseFile(filename, src); diag != nil {
 		return "", diag
 	}
-	toks := lexForFmt(src)
+	toks := lexForFmt(strings.TrimPrefix(src, utf8BOM))
 
 	// Split token stream into lines.
 	var lines [][]fmtTok

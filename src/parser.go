@@ -35,6 +35,11 @@ func (p *Parser) enterDepth(sp Span) *Diagnostic {
 func parseFile(path, src string) (*File, *Diagnostic) {
 	p := &Parser{file: path, toks: lex(src), imports: map[string]bool{}}
 	f := &File{Path: path}
+	for _, t := range p.toks {
+		if t.Kind == TokBad {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", t.Text)
+		}
+	}
 
 	if p.peek().Kind == TokIdent && p.peek().Text == "package" {
 		p.next()
@@ -154,6 +159,30 @@ func (p *Parser) expectKind(k TokenKind, want string) (Token, *Diagnostic) {
 		return t, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("expected %s, got %q", want, t.Text))
 	}
 	return p.next(), nil
+}
+
+// prevLine is the line of the token just consumed.
+func (p *Parser) prevLine() int {
+	if p.pos == 0 {
+		return 0
+	}
+	return p.toks[p.pos-1].Span.Line
+}
+
+// listSep consumes the comma between two list items; only the last item may go without one.
+func (p *Parser) listSep(closing TokenKind) *Diagnostic {
+	if p.peek().Kind == TokComma {
+		p.next()
+		return nil
+	}
+	if p.peek().Kind == closing {
+		return nil
+	}
+	want := "')'"
+	if closing == TokRBracket {
+		want = "']'"
+	}
+	return p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or %s, got %q", want, p.peek().Text))
 }
 
 func (p *Parser) expectIdent() (Token, *Diagnostic) {
@@ -314,8 +343,8 @@ func (p *Parser) parseTypeParams() ([]string, *Diagnostic) {
 				p.next()
 			}
 		}
-		if p.peek().Kind == TokComma {
-			p.next()
+		if err := p.listSep(TokRBracket); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := p.expectKind(TokRBracket, "]"); err != nil {
@@ -536,8 +565,8 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 				}
 			}
 			params = append(params, Param{Mode: pm, Name: pname, Type: pty, Span: psp, NameSpan: pNameSpan})
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRParen); err != nil {
+				return nil, err
 			}
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -556,8 +585,8 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 					return nil, err
 				}
 				m.RetTypes = append(m.RetTypes, rt)
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
 				}
 			}
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -759,8 +788,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			}
 			fn.Params = append(fn.Params, Param{Mode: pm, Ghost: isGhostParam, Secret: isSecretParam, Name: nm.Text, Type: ty, Span: psp, NameSpan: nm.Span})
 		}
-		if p.peek().Kind == TokComma {
-			p.next()
+		if err := p.listSep(TokRParen); err != nil {
+			return nil, err
 		}
 	}
 	rpTok, err := p.expectKind(TokRParen, ")")
@@ -778,8 +807,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 					return nil, err
 				}
 				fn.RetTypes = append(fn.RetTypes, rt)
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
 				}
 			}
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -804,8 +833,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 				return nil, err
 			}
 			fn.RetTypes = append(fn.RetTypes, rt)
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRParen); err != nil {
+				return nil, err
 			}
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -945,8 +974,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			}
 			fnParams = append(fnParams, pt)
 			fnParamNames = append(fnParamNames, pName)
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRParen); err != nil {
+				return TypeRef{}, err
 			}
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -1072,8 +1101,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 				}
 				ref.TypeArgs = append(ref.TypeArgs, ta)
 			}
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRBracket); err != nil {
+				return TypeRef{}, err
 			}
 		}
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
@@ -1843,7 +1872,10 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		}
 	case TokFloat:
 		p.next()
-		v, _ := strconv.ParseFloat(t.Text, 64)
+		v, ferr := strconv.ParseFloat(t.Text, 64)
+		if ferr != nil {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("float literal %q is out of range for f64", t.Text))
+		}
 		return &FloatLitExpr{Val: v, Text: t.Text, Span: t.Span}, nil
 	case TokString:
 		p.next()
@@ -1870,11 +1902,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					Message:   fmt.Sprintf("integer literal -%d overflows i64", lit.UVal),
 				}
 			}
+			if lit.Val == -1<<63 {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "negating -9223372036854775808 overflows i64")
+			}
 			lit.Val = -lit.Val
 			return lit, nil
 		case *FloatLitExpr:
 			lit.Val = -lit.Val
-			lit.Text = "-" + lit.Text
+			if strings.HasPrefix(lit.Text, "-") {
+				lit.Text = lit.Text[1:]
+			} else {
+				lit.Text = "-" + lit.Text
+			}
 			return lit, nil
 		}
 		return &UnaryExpr{Op: "-", X: x, Span: t.Span}, nil
@@ -1915,8 +1954,8 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 				params = append(params, Param{Mode: pm, Name: nm.Text, Type: pty, Span: psp})
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
 				}
 			}
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -2121,8 +2160,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 				args = append(args, CallArg{Mode: mode, Expr: argExpr, Span: sp})
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					p.noStructLit = prev
+					return nil, err
 				}
 			}
 			p.noStructLit = prev
@@ -2242,6 +2282,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				fields = append(fields, StructLitField{Name: fname, Value: val, Span: fsp, NameSpan: fNameSpan})
 				if p.peek().Kind == TokComma {
 					p.next()
+				} else if p.peek().Kind != TokRBrace && p.peek().Span.Line == p.prevLine() {
+					p.noStructLit = prev
+					return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or '}', got %q", p.peek().Text))
 				}
 			}
 			p.noStructLit = prev
