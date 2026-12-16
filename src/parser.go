@@ -17,6 +17,7 @@ type Parser struct {
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
+	pending                []Stmt // temporaries the current statement needs declared before it
 }
 
 func (p *Parser) enterDepth(sp Span) *Diagnostic {
@@ -35,6 +36,11 @@ func (p *Parser) enterDepth(sp Span) *Diagnostic {
 func parseFile(path, src string) (*File, *Diagnostic) {
 	p := &Parser{file: path, toks: lex(src), imports: map[string]bool{}}
 	f := &File{Path: path}
+	for _, t := range p.toks {
+		if t.Kind == TokBad {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", t.Text)
+		}
+	}
 
 	if p.peek().Kind == TokIdent && p.peek().Text == "package" {
 		p.next()
@@ -154,6 +160,30 @@ func (p *Parser) expectKind(k TokenKind, want string) (Token, *Diagnostic) {
 		return t, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("expected %s, got %q", want, t.Text))
 	}
 	return p.next(), nil
+}
+
+// prevLine is the line of the token just consumed.
+func (p *Parser) prevLine() int {
+	if p.pos == 0 {
+		return 0
+	}
+	return p.toks[p.pos-1].Span.Line
+}
+
+// listSep consumes the comma between two list items; only the last item may go without one.
+func (p *Parser) listSep(closing TokenKind) *Diagnostic {
+	if p.peek().Kind == TokComma {
+		p.next()
+		return nil
+	}
+	if p.peek().Kind == closing {
+		return nil
+	}
+	want := "')'"
+	if closing == TokRBracket {
+		want = "']'"
+	}
+	return p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or %s, got %q", want, p.peek().Text))
 }
 
 func (p *Parser) expectIdent() (Token, *Diagnostic) {
@@ -314,8 +344,8 @@ func (p *Parser) parseTypeParams() ([]string, *Diagnostic) {
 				p.next()
 			}
 		}
-		if p.peek().Kind == TokComma {
-			p.next()
+		if err := p.listSep(TokRBracket); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := p.expectKind(TokRBracket, "]"); err != nil {
@@ -536,8 +566,8 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 				}
 			}
 			params = append(params, Param{Mode: pm, Name: pname, Type: pty, Span: psp, NameSpan: pNameSpan})
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRParen); err != nil {
+				return nil, err
 			}
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -556,8 +586,8 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 					return nil, err
 				}
 				m.RetTypes = append(m.RetTypes, rt)
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
 				}
 			}
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -759,8 +789,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 			}
 			fn.Params = append(fn.Params, Param{Mode: pm, Ghost: isGhostParam, Secret: isSecretParam, Name: nm.Text, Type: ty, Span: psp, NameSpan: nm.Span})
 		}
-		if p.peek().Kind == TokComma {
-			p.next()
+		if err := p.listSep(TokRParen); err != nil {
+			return nil, err
 		}
 	}
 	rpTok, err := p.expectKind(TokRParen, ")")
@@ -778,8 +808,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 					return nil, err
 				}
 				fn.RetTypes = append(fn.RetTypes, rt)
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
 				}
 			}
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -804,8 +834,8 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 				return nil, err
 			}
 			fn.RetTypes = append(fn.RetTypes, rt)
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRParen); err != nil {
+				return nil, err
 			}
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -945,8 +975,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			}
 			fnParams = append(fnParams, pt)
 			fnParamNames = append(fnParamNames, pName)
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRParen); err != nil {
+				return TypeRef{}, err
 			}
 		}
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -963,7 +993,9 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			fnRet = &rt
-		} else if p.peek().Kind == TokLBracket || (p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures") {
+		} else if p.peek().Span.Line == p.prevLine() && (p.peek().Kind == TokLBracket ||
+			(p.peek().Kind == TokIdent && p.peek().Text == "func" && p.peekAt(1).Kind == TokLParen) ||
+			(p.peek().Kind == TokIdent && !isReturnStopKeyword(p.peek().Text) && p.peek().Text != "requires" && p.peek().Text != "ensures")) {
 			prevAllow := p.allowFuncTypeContracts
 			p.allowFuncTypeContracts = false
 			rt, err := p.parseType()
@@ -1072,8 +1104,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 				}
 				ref.TypeArgs = append(ref.TypeArgs, ta)
 			}
-			if p.peek().Kind == TokComma {
-				p.next()
+			if err := p.listSep(TokRBracket); err != nil {
+				return TypeRef{}, err
 			}
 		}
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
@@ -1081,6 +1113,80 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		}
 	}
 	return ref, nil
+}
+
+// appendStmt parses one statement and appends it after any temporaries it needs.
+func (p *Parser) appendStmt(list []Stmt) ([]Stmt, *Diagnostic) {
+	saved := p.pending
+	p.pending = nil
+	defer func() { p.pending = saved }()
+	st, err := p.parseStmt()
+	if err != nil {
+		return nil, err
+	}
+	return append(append(list, p.pending...), st), nil
+}
+
+// hoist stores e in a fresh temporary declared before the current statement.
+func (p *Parser) hoist(e Expr) Expr {
+	sp := e.exprSpan()
+	name := fmt.Sprintf("tmp__%d_%d_%d", sp.Line, sp.Col, len(p.pending))
+	p.pending = append(p.pending, &VarDeclStmt{Name: name, Init: e, Span: sp, NameSpan: sp})
+	return &IdentExpr{Name: name, Span: sp}
+}
+
+// exprCalls reports whether evaluating e runs user code (casts and len do not).
+func exprCalls(e Expr) bool {
+	found := false
+	visitExpr(e, func(x Expr) {
+		if ce, ok := x.(*CallExpr); ok && ce.Callee != "len" && !isNumType(ce.Callee) {
+			found = true
+		}
+	}, nil)
+	return found
+}
+
+func exprMentions(e Expr, name string) bool {
+	found := false
+	visitExpr(e, func(x Expr) { found = found || exprBaseName(x) == name }, nil)
+	return found
+}
+
+// onceTarget hoists calls in the indexes of an assignment target that is read and then written.
+func (p *Parser) onceTarget(lhs Expr) {
+	switch x := lhs.(type) {
+	case *IndexExpr:
+		p.onceTarget(x.BaseExpr)
+		if exprCalls(x.Index) {
+			x.Index = p.hoist(x.Index)
+		}
+		for i, r := range x.Rest {
+			if exprCalls(r) {
+				x.Rest[i] = p.hoist(r)
+			}
+		}
+	case *FieldExpr:
+		p.onceTarget(x.X)
+	}
+}
+
+// assignInner lowers `base[i] = v`, where base is itself a field or element, to a `with mut` projection.
+func (p *Parser) assignInner(x *IndexExpr, val Expr, sp Span) (Stmt, *Diagnostic) {
+	root := rootIdent(x.BaseExpr)
+	if root == nil || len(x.Rest) > 0 {
+		return nil, p.fail(sp, "E001_PARSE_ERROR", "invalid assignment target")
+	}
+	p.onceTarget(x)
+	idx := x.Index
+	if exprCalls(idx) || exprMentions(idx, root.Name) {
+		idx = p.hoist(idx)
+	}
+	if exprCalls(val) || exprMentions(val, root.Name) {
+		val = p.hoist(val)
+	}
+	name := fmt.Sprintf("tmp__%d_%d_at", sp.Line, sp.Col)
+	st := &IndexAssignStmt{Base: name, Index: idx, Value: val, Span: x.Span}
+	return &WithStmt{Name: name, IsMut: true, Target: x.BaseExpr, Body: []Stmt{st}, Span: x.Span, NameSpan: x.Span}, nil
 }
 
 func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
@@ -1093,11 +1199,10 @@ func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
 	}
 	var stmts []Stmt
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
-		st, err := p.parseStmt()
-		if err != nil {
+		var err *Diagnostic
+		if stmts, err = p.appendStmt(stmts); err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, st)
 	}
 	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
 		return nil, err
@@ -1118,6 +1223,9 @@ func (p *Parser) makeAssign(lhs Expr, val Expr, sp Span) (Stmt, *Diagnostic) {
 	case *IdentExpr:
 		return &AssignStmt{Name: x.Name, Value: val, Span: x.Span}, nil
 	case *IndexExpr:
+		if x.BaseExpr != nil {
+			return p.assignInner(x, val, sp)
+		}
 		return &IndexAssignStmt{Base: x.Base, Index: x.Index, Rest: x.Rest, Value: val, Span: x.Span}, nil
 	case *FieldExpr:
 		id, ok := x.X.(*IdentExpr)
@@ -1381,11 +1489,10 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					var body []Stmt
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
-						st, err := p.parseStmt()
-						if err != nil {
+						var err *Diagnostic
+						if body, err = p.appendStmt(body); err != nil {
 							return nil, err
 						}
-						body = append(body, st)
 					}
 					cases = append(cases, SwitchCase{Values: vals, Body: body, Span: csp})
 				} else if p.peek().Kind == TokIdent && p.peek().Text == "default" {
@@ -1396,11 +1503,10 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					var body []Stmt
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
-						st, err := p.parseStmt()
-						if err != nil {
+						var err *Diagnostic
+						if body, err = p.appendStmt(body); err != nil {
 							return nil, err
 						}
-						body = append(body, st)
 					}
 					cases = append(cases, SwitchCase{Default: true, Body: body, Span: csp})
 				} else {
@@ -1474,11 +1580,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					}
 					arm.Body = body
 				} else {
-					st, err := p.parseStmt()
-					if err != nil {
+					if arm.Body, err = p.appendStmt(nil); err != nil {
 						return nil, err
 					}
-					arm.Body = []Stmt{st}
 				}
 				if p.peek().Kind == TokComma {
 					p.next()
@@ -1500,11 +1604,17 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 
 		case "defer":
 			p.next()
-			sub, err := p.parseStmt()
+			sub, err := p.appendStmt(nil)
 			if err != nil {
 				return nil, err
 			}
-			return &DeferStmt{Stmt: sub, Span: t.Span}, nil
+			if len(sub) != 1 {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a deferred assignment cannot call a function in its target; assign the index to a variable first")
+			}
+			if _, nested := sub[0].(*DeferStmt); nested {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "defer defer: one `defer` is enough")
+			}
+			return &DeferStmt{Stmt: sub[0], Span: t.Span}, nil
 
 		case "region":
 			p.next()
@@ -1624,6 +1734,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if op.Kind == TokMinusAssign {
 			binOp = "-"
 		}
+		p.onceTarget(e)
 		rhs, err := p.parseExpr()
 		if err != nil {
 			return nil, err
@@ -1636,6 +1747,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if op.Kind == TokMinusMinus {
 			binOp = "-"
 		}
+		p.onceTarget(e)
 		val := &BinaryExpr{Op: binOp, Left: e, Right: &IntLitExpr{Val: 1, Span: op.Span}, Span: op.Span}
 		return p.makeAssign(e, val, op.Span)
 	}
@@ -1843,7 +1955,10 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 		}
 	case TokFloat:
 		p.next()
-		v, _ := strconv.ParseFloat(t.Text, 64)
+		v, ferr := strconv.ParseFloat(t.Text, 64)
+		if ferr != nil {
+			return nil, p.fail(t.Span, "E001_PARSE_ERROR", fmt.Sprintf("float literal %q is out of range for f64", t.Text))
+		}
 		return &FloatLitExpr{Val: v, Text: t.Text, Span: t.Span}, nil
 	case TokString:
 		p.next()
@@ -1870,11 +1985,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					Message:   fmt.Sprintf("integer literal -%d overflows i64", lit.UVal),
 				}
 			}
+			if lit.Val == -1<<63 {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "negating -9223372036854775808 overflows i64")
+			}
 			lit.Val = -lit.Val
 			return lit, nil
 		case *FloatLitExpr:
 			lit.Val = -lit.Val
-			lit.Text = "-" + lit.Text
+			if strings.HasPrefix(lit.Text, "-") {
+				lit.Text = lit.Text[1:]
+			} else {
+				lit.Text = "-" + lit.Text
+			}
 			return lit, nil
 		}
 		return &UnaryExpr{Op: "-", X: x, Span: t.Span}, nil
@@ -1915,8 +2037,8 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 				params = append(params, Param{Mode: pm, Name: nm.Text, Type: pty, Span: psp})
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
 				}
 			}
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
@@ -1950,7 +2072,8 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
-			return &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}, nil
+			expr = &FnLitExpr{Params: params, RetType: rty, Contracts: litContracts, Body: body, Span: t.Span}
+			break
 		}
 		if (t.Text == "forall" || t.Text == "exists") && p.peek().Kind == TokIdent &&
 			(p.peekAt(1).Kind == TokColon || p.peekAt(1).Kind == TokComma || (p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "in")) {
@@ -2064,8 +2187,18 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					callTypeArgs = baseID.TypeArgs
 				}
 			}
-			if callee == "" {
+			// A parenthesis on the next line starts a new statement, it does not continue this one.
+			if p.peek().Span.Line != p.prevLine() {
 				return expr, nil
+			}
+			var args []CallArg
+			if callee == "" {
+				recv := expr
+				callee = ".()"
+				if fe, ok := expr.(*FieldExpr); ok {
+					recv, callee, memberSpan = fe.X, "."+fe.Field, fe.FieldSpan
+				}
+				args = []CallArg{{Expr: recv, Span: calleeSpan}}
 			}
 			p.next()
 			prev := p.noStructLit
@@ -2098,7 +2231,6 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					p.next()
 				}
 			}
-			var args []CallArg
 			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
 				mode := ModeValue
 				sp := p.peek().Span
@@ -2121,8 +2253,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 				args = append(args, CallArg{Mode: mode, Expr: argExpr, Span: sp})
-				if p.peek().Kind == TokComma {
-					p.next()
+				if err := p.listSep(TokRParen); err != nil {
+					p.noStructLit = prev
+					return nil, err
 				}
 			}
 			p.noStructLit = prev
@@ -2172,7 +2305,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = &SliceExpr{Base: baseName, Lo: nil, Hi: hi, Span: baseSpan}
+				expr = sliceOf(baseName, baseExpr, nil, hi, baseSpan)
 				continue
 			}
 			idx, err := p.parseExpr()
@@ -2194,7 +2327,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 					return nil, err
 				}
-				expr = &SliceExpr{Base: baseName, Lo: idx, Hi: hi, Span: baseSpan}
+				expr = sliceOf(baseName, baseExpr, idx, hi, baseSpan)
 				continue
 			}
 			var rest []Expr
@@ -2242,6 +2375,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				fields = append(fields, StructLitField{Name: fname, Value: val, Span: fsp, NameSpan: fNameSpan})
 				if p.peek().Kind == TokComma {
 					p.next()
+				} else if p.peek().Kind != TokRBrace && p.peek().Span.Line == p.prevLine() {
+					p.noStructLit = prev
+					return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected ',' or '}', got %q", p.peek().Text))
 				}
 			}
 			p.noStructLit = prev
@@ -2253,6 +2389,22 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			return expr, nil
 		}
 	}
+}
+
+// sliceOf builds `base[lo:hi]`; on a base that is not a variable it is a call that
+// monomorphizeFile resolves once types are known, like `.()` and `.method`.
+func sliceOf(base string, baseExpr, lo, hi Expr, sp Span) Expr {
+	if baseExpr == nil {
+		return &SliceExpr{Base: base, Lo: lo, Hi: hi, Span: sp}
+	}
+	if lo == nil {
+		lo = &IntLitExpr{Span: sp}
+	}
+	args := []CallArg{{Expr: baseExpr, Span: sp}, {Expr: lo, Span: sp}}
+	if hi != nil {
+		args = append(args, CallArg{Expr: hi, Span: sp})
+	}
+	return &CallExpr{Callee: ".[:]", Args: args, Span: sp, EndSpan: sp}
 }
 
 func isCapitalizedTypeIdent(name string) bool {

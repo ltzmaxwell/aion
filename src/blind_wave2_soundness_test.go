@@ -113,7 +113,7 @@ func main() i64 {
     var s []i64 = make([]i64, 300)
     var idx i8 = 0
     var big i64 = 255
-    idx = big
+    idx = i8(big)
     s[idx] = 42
     return s[0]
 }

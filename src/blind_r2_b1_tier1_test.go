@@ -155,7 +155,7 @@ func narrow_ret(big i64) i8
 	requires big == 255
 	ensures result == 255
 {
-	return big
+	return i8(big)
 }
 `
 	assertNotProvenFn(t, "c1_04_ret.ao", srcRet, "narrow_ret")
@@ -166,7 +166,7 @@ func narrow_multi(big i64) (i8, i64)
 	requires big == 255
 	ensures r0 == 255
 {
-	return big, 0
+	return i8(big), 0
 }
 `
 	assertNotProvenFn(t, "c1_04_multi.ao", srcMultiRet, "narrow_multi")
@@ -180,7 +180,7 @@ type Small struct {
 func oob_struct_narrow(big i64) i64
 	requires big == 255
 {
-	p := Small{idx: big}
+	p := Small{idx: i8(big)}
 	xs := make([]i64, 300)
 	return xs[p.idx]
 }
@@ -269,7 +269,7 @@ func TestBlindR2B1_C1_07_U64MixedUnifyAndShr63(t *testing.T) {
 	src := `package main
 
 func oob_u64_shr63(a u64, b u8) i64 {
-	idx := i64(((a + b) >> 63) * 1000)
+	idx := i64(((a + u64(b)) >> 63) * 1000)
 	xs := make([]i64, 1)
 	return xs[idx]
 }

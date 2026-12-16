@@ -2,7 +2,10 @@ package main
 
 import (
 	"fmt"
+	"math"
+	"math/big"
 	"strconv"
+	"strings"
 )
 
 type constKind int
@@ -14,244 +17,379 @@ const (
 	ckBool
 )
 
+// constVal is a compile-time value. typ is its run-time type; "" is an untyped literal,
+// which is i64 (or f32/f64) unless the other operand or the declaration says otherwise.
 type constVal struct {
-	kind    constKind
-	ival    int64
-	fval    float64
-	ftext   string
-	sval    string
-	bval    bool
-	typeRef *TypeRef // optional explicit type annotation (e.g. `const X u8 = 1`)
+	kind  constKind
+	num   *big.Int // exact integer value
+	ival  int64    // low 64 bits of num
+	fval  float64
+	ftext string
+	sval  string
+	bval  bool
+	typ   string
 }
 
 func (v constVal) toExpr(sp Span) Expr {
 	var base Expr
 	switch v.kind {
 	case ckInt:
-		base = &IntLitExpr{Val: v.ival, Span: sp}
+		lit := &IntLitExpr{Span: sp}
+		if v.num.IsInt64() {
+			lit.Val = v.num.Int64()
+			lit.UVal = uint64(lit.Val)
+		} else {
+			lit.UVal = v.num.Uint64()
+			lit.Val = int64(lit.UVal)
+			lit.Unsigned = true
+		}
+		base = lit
 	case ckFloat:
-		txt := v.ftext
-		if txt == "" {
-			txt = strconv.FormatFloat(v.fval, 'g', -1, 64)
-		}
-		base = &FloatLitExpr{Val: v.fval, Text: txt, Span: sp}
+		base = &FloatLitExpr{Val: v.fval, Text: v.ftext, Span: sp}
 	case ckStr:
-		base = &StrLitExpr{Val: v.sval, Span: sp}
+		return &StrLitExpr{Val: v.sval, Span: sp}
 	case ckBool:
-		base = &BoolLitExpr{Val: v.bval, Span: sp}
+		return &BoolLitExpr{Val: v.bval, Span: sp}
 	}
-	if v.typeRef != nil {
-		switch v.typeRef.Name {
-		case "i8", "i16", "i32", "u8", "u16", "u32", "u64", "f32", "f64":
-			return &CallExpr{
-				Callee: v.typeRef.Name,
-				Args:   []CallArg{{Mode: ModeValue, Expr: base, Span: sp}},
-				Span:   sp,
-			}
-		}
+	if v.typ == "" || v.typ == "i64" {
+		return base
 	}
-	return base
+	return &CallExpr{Callee: v.typ, Args: []CallArg{{Mode: ModeValue, Expr: base, Span: sp}}, Span: sp}
 }
 
-func evalConstExpr(e Expr, env map[string]constVal, iotaVal int64, allowIota bool) (constVal, bool, string) {
-	if e == nil {
-		return constVal{}, false, "nil constant expression"
+func (v constVal) typeName() string {
+	if v.typ != "" {
+		return v.typ
 	}
+	return [...]string{"i64", "f64", "str", "bool"}[v.kind]
+}
+
+// floatText spells v so that it reads back as a float, never as an integer.
+func floatText(v float64) string {
+	txt := strconv.FormatFloat(v, 'g', -1, 64)
+	if !strings.ContainsAny(txt, ".e") {
+		txt += ".0"
+	}
+	return txt
+}
+
+func intBits(typ string) uint {
+	n, _ := strconv.Atoi(typ[1:])
+	return uint(n)
+}
+
+// intFits reports whether v is a value of integer type typ.
+func intFits(v *big.Int, typ string) bool {
+	if typ[0] == 'u' {
+		return v.Sign() >= 0 && v.BitLen() <= int(intBits(typ))
+	}
+	lim := new(big.Int).Lsh(big.NewInt(1), intBits(typ)-1)
+	return v.Cmp(lim) < 0 && v.Cmp(new(big.Int).Neg(lim)) >= 0
+}
+
+// wrapInt keeps the low bits of v that fit in typ, as an integer cast does.
+func wrapInt(v *big.Int, typ string) *big.Int {
+	mod := new(big.Int).Lsh(big.NewInt(1), intBits(typ))
+	r := new(big.Int).Mod(v, mod)
+	if !intFits(r, typ) {
+		r.Sub(r, mod)
+	}
+	return r
+}
+
+func constInt(v *big.Int, typ string) (constVal, string) {
+	if typ == "" && !intFits(v, "i64") {
+		return constVal{}, fmt.Sprintf("constant %s overflows i64", v)
+	}
+	if typ != "" && !intFits(v, typ) {
+		return constVal{}, fmt.Sprintf("constant %s overflows %s", v, typ)
+	}
+	return constVal{kind: ckInt, num: v, ival: int64(wrapInt(v, "u64").Uint64()), typ: typ}, ""
+}
+
+func constFloat(v float64, typ string) (constVal, string) {
+	if typ == "f32" {
+		v = float64(float32(v))
+	}
+	if math.IsInf(v, 0) || math.IsNaN(v) {
+		if typ == "" {
+			typ = "f64"
+		}
+		return constVal{}, "constant overflows " + typ
+	}
+	return constVal{kind: ckFloat, fval: v, ftext: floatText(v), typ: typ}, ""
+}
+
+func (v constVal) float() float64 {
+	if v.kind == ckInt {
+		f, _ := new(big.Float).SetInt(v.num).Float64()
+		return f
+	}
+	return v.fval
+}
+
+// constCast applies the cast `typ(v)` the way the compiled program would.
+func constCast(v constVal, typ string) (constVal, string) {
+	if v.kind != ckInt && v.kind != ckFloat {
+		return constVal{}, fmt.Sprintf("cannot cast %s to %s", v.typeName(), typ)
+	}
+	if typ[0] == 'f' {
+		return constFloat(v.float(), typ)
+	}
+	if v.kind == ckInt {
+		return constInt(wrapInt(v.num, typ), typ)
+	}
+	n, _ := new(big.Float).SetFloat64(v.fval).Int(nil)
+	if !intFits(n, typ) {
+		n = new(big.Int)
+	}
+	return constInt(n, typ)
+}
+
+// constAs gives v the declared type typ, refusing any value that does not fit it.
+func constAs(v constVal, ty TypeRef) (constVal, string) {
+	bad := fmt.Sprintf("cannot use a %s value as %s", v.typeName(), formatTypeRefShort(ty))
+	switch {
+	case isIntType(ty.Name) && v.kind == ckInt:
+		return constInt(v.num, ty.Name)
+	case (ty.Name == "f32" || ty.Name == "f64") && (v.kind == ckInt || v.kind == ckFloat):
+		if v.typ == "f64" && ty.Name == "f32" {
+			return constVal{}, bad
+		}
+		return constFloat(v.float(), ty.Name)
+	case ty.Name == "str" && v.kind == ckStr, ty.Name == "bool" && v.kind == ckBool:
+		return v, ""
+	case !isNumType(ty.Name) && ty.Name != "str" && ty.Name != "bool":
+		return constVal{}, fmt.Sprintf("a constant cannot have type %s", formatTypeRefShort(ty))
+	}
+	return constVal{}, bad
+}
+
+func evalConstUnary(op string, v constVal) (constVal, string) {
+	switch {
+	case op == "-" && v.kind == ckInt:
+		return constInt(new(big.Int).Neg(v.num), v.typ)
+	case op == "-" && v.kind == ckFloat:
+		return constFloat(-v.fval, v.typ)
+	case op == "!" && v.kind == ckBool:
+		return constVal{kind: ckBool, bval: !v.bval}, ""
+	}
+	return constVal{}, fmt.Sprintf("operator %s does not apply to %s", op, v.typeName())
+}
+
+func evalConstBinary(op string, l, r constVal) (constVal, string) {
+	boolean := func(b bool) (constVal, string) { return constVal{kind: ckBool, bval: b}, "" }
+	mismatch := fmt.Sprintf("operator %s does not apply to %s and %s", op, l.typeName(), r.typeName())
+	compare := func(c int) (constVal, string) {
+		switch op {
+		case "==":
+			return boolean(c == 0)
+		case "!=":
+			return boolean(c != 0)
+		case "<":
+			return boolean(c < 0)
+		case "<=":
+			return boolean(c <= 0)
+		case ">":
+			return boolean(c > 0)
+		case ">=":
+			return boolean(c >= 0)
+		}
+		return constVal{}, mismatch
+	}
+	switch {
+	case l.kind == ckStr && r.kind == ckStr:
+		if op == "+" {
+			return constVal{kind: ckStr, sval: l.sval + r.sval}, ""
+		}
+		if op == "==" || op == "!=" {
+			return compare(strings.Compare(l.sval, r.sval))
+		}
+		return constVal{}, mismatch
+	case l.kind == ckBool && r.kind == ckBool:
+		switch op {
+		case "&&":
+			return boolean(l.bval && r.bval)
+		case "||":
+			return boolean(l.bval || r.bval)
+		case "==>":
+			return boolean(!l.bval || r.bval)
+		case "==":
+			return boolean(l.bval == r.bval)
+		case "!=":
+			return boolean(l.bval != r.bval)
+		}
+		return constVal{}, mismatch
+	case l.kind == ckInt && r.kind == ckInt:
+		return evalConstInts(op, l, r, compare, mismatch)
+	case (l.kind == ckInt || l.kind == ckFloat) && (r.kind == ckInt || r.kind == ckFloat):
+		typ := ""
+		if l.typ == "f64" || r.typ == "f64" {
+			typ = "f64"
+		} else if l.typ == "f32" || r.typ == "f32" {
+			typ = "f32"
+		}
+		a, b := l.float(), r.float()
+		switch op {
+		case "+":
+			return constFloat(a+b, typ)
+		case "-":
+			return constFloat(a-b, typ)
+		case "*":
+			return constFloat(a*b, typ)
+		case "/":
+			if b == 0 {
+				return constVal{}, "division by zero in constant expression"
+			}
+			return constFloat(a/b, typ)
+		}
+		if a < b {
+			return compare(-1)
+		} else if a > b {
+			return compare(1)
+		}
+		return compare(0)
+	}
+	return constVal{}, mismatch
+}
+
+func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string), mismatch string) (constVal, string) {
+	// A literal takes the other operand's type when it fits; two different types meet in i64.
+	typ := l.typ
+	switch {
+	case l.typ == "" && r.typ != "" && intFits(l.num, r.typ):
+		typ = r.typ
+	case r.typ != l.typ && !(r.typ == "" && l.typ != "" && intFits(r.num, l.typ)):
+		typ = "i64"
+	}
+	z := new(big.Int)
+	switch op {
+	case "+":
+		return constInt(z.Add(l.num, r.num), typ)
+	case "-":
+		return constInt(z.Sub(l.num, r.num), typ)
+	case "*":
+		return constInt(z.Mul(l.num, r.num), typ)
+	case "/", "%":
+		if r.num.Sign() == 0 {
+			return constVal{}, "division by zero in constant expression"
+		}
+		if op == "/" {
+			return constInt(z.Quo(l.num, r.num), typ)
+		}
+		return constInt(z.Rem(l.num, r.num), typ)
+	case "<<", ">>", "&", "|", "^":
+		bits := "i64"
+		if l.typ == "u64" {
+			bits = "u64"
+		}
+		a, b := wrapInt(l.num, bits), wrapInt(r.num, bits)
+		switch op {
+		case "&":
+			return constInt(z.And(a, b), bits)
+		case "|":
+			return constInt(z.Or(a, b), bits)
+		case "^":
+			return constInt(z.Xor(a, b), bits)
+		}
+		if r.num.Sign() < 0 || r.num.Cmp(big.NewInt(64)) >= 0 {
+			return constVal{}, fmt.Sprintf("shift count %s is outside 0..63", r.num)
+		}
+		if op == "<<" {
+			return constInt(wrapInt(z.Lsh(a, uint(r.num.Int64())), bits), bits)
+		}
+		return constInt(z.Rsh(a, uint(r.num.Int64())), bits)
+	}
+	return compare(l.num.Cmp(r.num))
+}
+
+func evalConst(e Expr, env map[string]constVal, iotaVal int64) (constVal, string) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
-		return constVal{kind: ckInt, ival: ex.Val}, true, ""
+		if ex.Unsigned {
+			return constInt(new(big.Int).SetUint64(ex.UVal), "u64")
+		}
+		return constInt(big.NewInt(ex.Val), "")
 	case *FloatLitExpr:
-		return constVal{kind: ckFloat, fval: ex.Val, ftext: ex.Text}, true, ""
+		return constVal{kind: ckFloat, fval: ex.Val, ftext: ex.Text}, ""
 	case *StrLitExpr:
-		return constVal{kind: ckStr, sval: ex.Val}, true, ""
+		return constVal{kind: ckStr, sval: ex.Val}, ""
 	case *BoolLitExpr:
-		return constVal{kind: ckBool, bval: ex.Val}, true, ""
+		return constVal{kind: ckBool, bval: ex.Val}, ""
 	case *IdentExpr:
-		if ex.Name == "iota" && allowIota {
-			return constVal{kind: ckInt, ival: iotaVal}, true, ""
-		}
-		if ex.Name == "true" {
-			return constVal{kind: ckBool, bval: true}, true, ""
-		}
-		if ex.Name == "false" {
-			return constVal{kind: ckBool, bval: false}, true, ""
+		if ex.Name == "iota" {
+			return constInt(big.NewInt(iotaVal), "")
 		}
 		if cv, ok := env[ex.Name]; ok {
-			return cv, true, ""
+			return cv, ""
 		}
-		return constVal{}, false, fmt.Sprintf("unresolved constant %q", ex.Name)
+		return constVal{}, fmt.Sprintf("unresolved constant %q", ex.Name)
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
 			if cv, ok2 := env[id.Name+"."+ex.Field]; ok2 {
-				return cv, true, ""
+				return cv, ""
 			}
 		}
-		return constVal{}, false, fmt.Sprintf("unresolved qualified constant %q", ex.Field)
+		return constVal{}, fmt.Sprintf("unresolved qualified constant %q", ex.Field)
 	case *UnaryExpr:
-		sub, ok, msg := evalConstExpr(ex.X, env, iotaVal, allowIota)
-		if !ok {
-			return constVal{}, false, msg
+		sub, msg := evalConst(ex.X, env, iotaVal)
+		if msg != "" {
+			return constVal{}, msg
 		}
-		switch ex.Op {
-		case "-":
-			if sub.kind == ckInt {
-				return constVal{kind: ckInt, ival: -sub.ival}, true, ""
-			}
-			if sub.kind == ckFloat {
-				return constVal{kind: ckFloat, fval: -sub.fval}, true, ""
-			}
-		case "+":
-			if sub.kind == ckInt || sub.kind == ckFloat {
-				return sub, true, ""
-			}
-		case "!":
-			if sub.kind == ckBool {
-				return constVal{kind: ckBool, bval: !sub.bval}, true, ""
-			}
-		case "^":
-			if sub.kind == ckInt {
-				return constVal{kind: ckInt, ival: ^sub.ival}, true, ""
-			}
-		}
-		return constVal{}, false, fmt.Sprintf("invalid unary operator %q in const", ex.Op)
+		return evalConstUnary(ex.Op, sub)
 	case *BinaryExpr:
-		lv, lok, lmsg := evalConstExpr(ex.Left, env, iotaVal, allowIota)
-		if !lok {
-			return constVal{}, false, lmsg
+		lv, msg := evalConst(ex.Left, env, iotaVal)
+		if msg != "" {
+			return constVal{}, msg
 		}
-		rv, rok, rmsg := evalConstExpr(ex.Right, env, iotaVal, allowIota)
-		if !rok {
-			return constVal{}, false, rmsg
+		rv, msg := evalConst(ex.Right, env, iotaVal)
+		if msg != "" {
+			return constVal{}, msg
 		}
-		if lv.kind == ckStr && rv.kind == ckStr {
-			switch ex.Op {
-			case "+":
-				return constVal{kind: ckStr, sval: lv.sval + rv.sval}, true, ""
-			case "==":
-				return constVal{kind: ckBool, bval: lv.sval == rv.sval}, true, ""
-			case "!=":
-				return constVal{kind: ckBool, bval: lv.sval != rv.sval}, true, ""
-			}
-		}
-		if lv.kind == ckBool && rv.kind == ckBool {
-			switch ex.Op {
-			case "&&":
-				return constVal{kind: ckBool, bval: lv.bval && rv.bval}, true, ""
-			case "||":
-				return constVal{kind: ckBool, bval: lv.bval || rv.bval}, true, ""
-			case "==":
-				return constVal{kind: ckBool, bval: lv.bval == rv.bval}, true, ""
-			case "!=":
-				return constVal{kind: ckBool, bval: lv.bval != rv.bval}, true, ""
-			}
-		}
-		if lv.kind == ckInt && rv.kind == ckInt {
-			switch ex.Op {
-			case "+":
-				return constVal{kind: ckInt, ival: lv.ival + rv.ival}, true, ""
-			case "-":
-				return constVal{kind: ckInt, ival: lv.ival - rv.ival}, true, ""
-			case "*":
-				return constVal{kind: ckInt, ival: lv.ival * rv.ival}, true, ""
-			case "/":
-				if rv.ival == 0 {
-					return constVal{}, false, "division by zero in constant expression"
-				}
-				return constVal{kind: ckInt, ival: lv.ival / rv.ival}, true, ""
-			case "%":
-				if rv.ival == 0 {
-					return constVal{}, false, "modulo by zero in constant expression"
-				}
-				return constVal{kind: ckInt, ival: lv.ival % rv.ival}, true, ""
-			case "<<":
-				return constVal{kind: ckInt, ival: lv.ival << uint64(rv.ival)}, true, ""
-			case ">>":
-				return constVal{kind: ckInt, ival: lv.ival >> uint64(rv.ival)}, true, ""
-			case "&":
-				return constVal{kind: ckInt, ival: lv.ival & rv.ival}, true, ""
-			case "|":
-				return constVal{kind: ckInt, ival: lv.ival | rv.ival}, true, ""
-			case "^":
-				return constVal{kind: ckInt, ival: lv.ival ^ rv.ival}, true, ""
-			case "==":
-				return constVal{kind: ckBool, bval: lv.ival == rv.ival}, true, ""
-			case "!=":
-				return constVal{kind: ckBool, bval: lv.ival != rv.ival}, true, ""
-			case "<":
-				return constVal{kind: ckBool, bval: lv.ival < rv.ival}, true, ""
-			case "<=":
-				return constVal{kind: ckBool, bval: lv.ival <= rv.ival}, true, ""
-			case ">":
-				return constVal{kind: ckBool, bval: lv.ival > rv.ival}, true, ""
-			case ">=":
-				return constVal{kind: ckBool, bval: lv.ival >= rv.ival}, true, ""
-			}
-		}
-		if (lv.kind == ckFloat || rv.kind == ckFloat) && (lv.kind == ckFloat || lv.kind == ckInt) && (rv.kind == ckFloat || rv.kind == ckInt) {
-			lf := lv.fval
-			if lv.kind == ckInt {
-				lf = float64(lv.ival)
-			}
-			rf := rv.fval
-			if rv.kind == ckInt {
-				rf = float64(rv.ival)
-			}
-			switch ex.Op {
-			case "+":
-				return constVal{kind: ckFloat, fval: lf + rf}, true, ""
-			case "-":
-				return constVal{kind: ckFloat, fval: lf - rf}, true, ""
-			case "*":
-				return constVal{kind: ckFloat, fval: lf * rf}, true, ""
-			case "/":
-				if rf == 0 {
-					return constVal{}, false, "float division by zero in constant expression"
-				}
-				return constVal{kind: ckFloat, fval: lf / rf}, true, ""
-			case "==":
-				return constVal{kind: ckBool, bval: lf == rf}, true, ""
-			case "!=":
-				return constVal{kind: ckBool, bval: lf != rf}, true, ""
-			case "<":
-				return constVal{kind: ckBool, bval: lf < rf}, true, ""
-			case "<=":
-				return constVal{kind: ckBool, bval: lf <= rf}, true, ""
-			case ">":
-				return constVal{kind: ckBool, bval: lf > rf}, true, ""
-			case ">=":
-				return constVal{kind: ckBool, bval: lf >= rf}, true, ""
-			}
-		}
-		return constVal{}, false, fmt.Sprintf("invalid binary operator %q in const", ex.Op)
+		return evalConstBinary(ex.Op, lv, rv)
 	case *CallExpr:
-		if len(ex.Args) == 1 {
-			sub, ok, msg := evalConstExpr(ex.Args[0].Expr, env, iotaVal, allowIota)
-			if !ok {
-				return constVal{}, false, msg
+		if len(ex.Args) == 1 && isNumType(ex.Callee) {
+			sub, msg := evalConst(ex.Args[0].Expr, env, iotaVal)
+			if msg != "" {
+				return constVal{}, msg
 			}
-			switch ex.Callee {
-			case "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8":
-				if sub.kind == ckInt {
-					return constVal{kind: ckInt, ival: sub.ival, typeRef: &TypeRef{Name: ex.Callee, Span: ex.Span}}, true, ""
-				}
-				if sub.kind == ckFloat {
-					return constVal{kind: ckInt, ival: int64(sub.fval), typeRef: &TypeRef{Name: ex.Callee, Span: ex.Span}}, true, ""
-				}
-			case "f64", "f32":
-				if sub.kind == ckFloat {
-					return constVal{kind: ckFloat, fval: sub.fval, ftext: sub.ftext, typeRef: &TypeRef{Name: ex.Callee, Span: ex.Span}}, true, ""
-				}
-				if sub.kind == ckInt {
-					return constVal{kind: ckFloat, fval: float64(sub.ival), typeRef: &TypeRef{Name: ex.Callee, Span: ex.Span}}, true, ""
-				}
-			}
+			return constCast(sub, ex.Callee)
 		}
-		return constVal{}, false, fmt.Sprintf("non-constant call %q in const", ex.Callee)
+		return constVal{}, fmt.Sprintf("non-constant call %q in const", ex.Callee)
 	}
-	return constVal{}, false, "expression is not a compile-time constant"
+	return constVal{}, "expression is not a compile-time constant"
+}
+
+// evalConstExpr is evalConst for callers that only need to know whether e is constant.
+func evalConstExpr(e Expr, env map[string]constVal, iotaVal int64, _ bool) (constVal, bool, string) {
+	v, msg := evalConst(e, env, iotaVal)
+	return v, msg == "", msg
+}
+
+// evalConstDecl evaluates one declaration, applying its declared type.
+func evalConstDecl(cd *ConstDecl, env map[string]constVal) (constVal, string) {
+	cv, msg := evalConst(cd.Init, env, cd.Iota)
+	if msg == "" && cd.Type != nil {
+		cv, msg = constAs(cv, *cd.Type)
+	}
+	return cv, msg
 }
 
 func resolveConsts(f *File) *Diagnostic {
+	constDiag := func(cd *ConstDecl, msg string) *Diagnostic {
+		file := cd.File
+		if file == "" {
+			file = f.Path
+		}
+		return diagAt(file, cd.Span, "E200_TYPE_ERROR", fmt.Sprintf("const %q: %s", cd.Name, msg))
+	}
+	seen := map[string]bool{}
+	for _, cd := range f.Consts {
+		if cd.Name != "_" && seen[cd.Name] {
+			return constDiag(cd, "declared twice")
+		}
+		seen[cd.Name] = true
+	}
 	pkgEnv := map[string]constVal{}
 	done := make([]bool, len(f.Consts))
 	// Multi-pass fixed-point evaluation for forward-referenced package constants
@@ -261,11 +399,7 @@ func resolveConsts(f *File) *Diagnostic {
 			if done[i] {
 				continue
 			}
-			cv, ok, _ := evalConstExpr(cd.Init, pkgEnv, cd.Iota, true)
-			if ok {
-				if cd.Type != nil {
-					cv.typeRef = cd.Type
-				}
+			if cv, msg := evalConstDecl(cd, pkgEnv); msg == "" {
 				pkgEnv[cd.Name] = cv
 				done[i] = true
 				progressed = true
@@ -277,20 +411,48 @@ func resolveConsts(f *File) *Diagnostic {
 	}
 	for i, cd := range f.Consts {
 		if !done[i] {
-			_, _, msg := evalConstExpr(cd.Init, pkgEnv, cd.Iota, true)
-			return diagAt(f.Path, cd.Span, "E200_TYPE_ERROR", fmt.Sprintf("const %q: %s", cd.Name, msg))
+			_, msg := evalConstDecl(cd, pkgEnv)
+			return constDiag(cd, msg)
 		}
 	}
 	// Replace every const's Init with its resolved literal so imported deps carry pre-evaluated values
 	for _, cd := range f.Consts {
-		if cv, ok := pkgEnv[cd.Name]; ok {
-			cd.Init = cv.toExpr(cd.Span)
+		cd.Init = pkgEnv[cd.Name].toExpr(cd.Span)
+	}
+	in := &constInliner{file: f.Path}
+	none := map[string]bool{}
+	for _, sd := range f.Structs {
+		if sd.Imported {
+			continue
+		}
+		for i := range sd.Fields {
+			in.typeRef(&sd.Fields[i].Type, pkgEnv, none)
+		}
+		for i := range sd.Invariants {
+			iv := &sd.Invariants[i]
+			iv.Expr = in.expr(iv.Expr, pkgEnv, map[string]bool{iv.Binder: true})
+		}
+	}
+	for _, id := range f.Interfaces {
+		if id.Imported {
+			continue
+		}
+		for mi := range id.Methods {
+			im := &id.Methods[mi]
+			shadow := map[string]bool{}
+			for _, p := range im.Params {
+				shadow[p.Name] = true
+			}
+			in.contracts(im.Contracts, pkgEnv, shadow)
 		}
 	}
 	// Inline constants into all non-imported function contracts and bodies (and resolve local consts!)
 	for _, fn := range f.Funcs {
 		if fn.Imported {
 			continue
+		}
+		if fn.File != "" {
+			in.file = fn.File
 		}
 		shadow := map[string]bool{}
 		if fn.Recv != nil {
@@ -300,16 +462,72 @@ func resolveConsts(f *File) *Diagnostic {
 			shadow[p.Name] = true
 		}
 		localEnv := cloneConstEnv(pkgEnv)
-		for ci := range fn.Contracts {
-			fn.Contracts[ci].Expr = inlineConstExpr(fn.Contracts[ci].Expr, localEnv, shadow)
+		for i := range fn.Params {
+			in.typeRef(&fn.Params[i].Type, localEnv, shadow)
 		}
-		var err *Diagnostic
-		fn.Body, err = inlineConstStmts(f.Path, fn.Body, localEnv, shadow)
-		if err != nil {
-			return err
+		in.typeRef(&fn.RetType, localEnv, shadow)
+		for i := range fn.RetTypes {
+			in.typeRef(&fn.RetTypes[i], localEnv, shadow)
+		}
+		in.contracts(fn.Contracts, localEnv, shadow)
+		fn.Body = in.stmts(fn.Body, localEnv, shadow)
+		if in.err != nil {
+			return in.err
 		}
 	}
-	return nil
+	return in.err
+}
+
+// constInliner replaces constant names by their values and keeps the first error.
+type constInliner struct {
+	file string
+	err  *Diagnostic
+}
+
+func (in *constInliner) fail(sp Span, msg string) {
+	if in.err == nil {
+		in.err = diagAt(in.file, sp, "E200_TYPE_ERROR", msg)
+	}
+}
+
+func (in *constInliner) contracts(cts []Contract, env map[string]constVal, shadow map[string]bool) {
+	for i := range cts {
+		cts[i].Expr = in.expr(cts[i].Expr, env, shadow)
+	}
+}
+
+// typeRef turns a constant used as a type argument (`Buf[N]`) into its value and
+// resolves constants in contracts written on function types.
+func (in *constInliner) typeRef(t *TypeRef, env map[string]constVal, shadow map[string]bool) {
+	for i := range t.TypeArgs {
+		ta := &t.TypeArgs[i]
+		if cv, ok := env[ta.Name]; ok && cv.kind == ckInt && !shadow[ta.Name] {
+			*ta = TypeRef{Name: "#const:" + cv.num.String(), Span: ta.Span}
+			continue
+		}
+		in.typeRef(ta, env, shadow)
+	}
+	for _, sub := range t.Inner {
+		in.typeRef(sub, env, shadow)
+	}
+	if ri := t.ResourceInv; ri != nil {
+		sh := cloneShadow(shadow)
+		sh[ri.Binder] = true
+		ri.Expr = in.expr(ri.Expr, env, sh)
+	}
+	for i := range t.FnParams {
+		in.typeRef(&t.FnParams[i], env, shadow)
+	}
+	if t.FnRet != nil {
+		in.typeRef(t.FnRet, env, shadow)
+	}
+	if len(t.FnContracts) > 0 {
+		sh := cloneShadow(shadow)
+		for _, n := range t.FnParamNames {
+			sh[n] = true
+		}
+		in.contracts(t.FnContracts, env, sh)
+	}
 }
 
 func cloneConstEnv(src map[string]constVal) map[string]constVal {
@@ -328,18 +546,21 @@ func cloneShadow(src map[string]bool) map[string]bool {
 	return out
 }
 
-func inlineConstStmts(filePath string, stmts []Stmt, env map[string]constVal, shadow map[string]bool) ([]Stmt, *Diagnostic) {
+func (in *constInliner) stmts(stmts []Stmt, env map[string]constVal, shadow map[string]bool) []Stmt {
 	out := make([]Stmt, 0, len(stmts))
+	here := map[string]bool{} // constants declared in this block
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *ConstDeclStmt:
 			for _, cd := range s.Decls {
-				cv, ok, msg := evalConstExpr(cd.Init, env, cd.Iota, true)
-				if !ok {
-					return nil, diagAt(filePath, cd.Span, "E200_TYPE_ERROR", fmt.Sprintf("const %q: %s", cd.Name, msg))
+				if cd.Name != "_" && here[cd.Name] {
+					in.fail(cd.Span, fmt.Sprintf("const %q: declared twice", cd.Name))
 				}
-				if cd.Type != nil {
-					cv.typeRef = cd.Type
+				here[cd.Name] = true
+				cv, msg := evalConstDecl(cd, unshadowed(env, shadow))
+				if msg != "" {
+					in.fail(cd.Span, fmt.Sprintf("const %q: %s", cd.Name, msg))
+					cv, _ = constInt(new(big.Int), "")
 				}
 				env[cd.Name] = cv
 				delete(shadow, cd.Name)
@@ -347,110 +568,88 @@ func inlineConstStmts(filePath string, stmts []Stmt, env map[string]constVal, sh
 			// Local const declarations are fully inlined at compile time
 			continue
 		case *VarDeclStmt:
-			s.Init = inlineConstExpr(s.Init, env, shadow)
+			if here[s.Name] && s.Name != "_" {
+				in.fail(s.Span, fmt.Sprintf("%q is already declared as a constant in this block", s.Name))
+			}
+			if s.Type != nil {
+				in.typeRef(s.Type, env, shadow)
+			}
+			s.Init = in.expr(s.Init, env, shadow)
 			if s.Name != "_" {
 				shadow[s.Name] = true
 			}
 		case *MultiVarDeclStmt:
-			s.Init = inlineConstExpr(s.Init, env, shadow)
+			s.Init = in.expr(s.Init, env, shadow)
 			for _, nm := range s.Names {
 				if nm != "_" {
 					shadow[nm] = true
 				}
 			}
 		case *AssignStmt:
-			s.Value = inlineConstExpr(s.Value, env, shadow)
+			s.Value = in.expr(s.Value, env, shadow)
 		case *MultiAssignStmt:
-			s.Init = inlineConstExpr(s.Init, env, shadow)
+			s.Init = in.expr(s.Init, env, shadow)
 		case *IndexAssignStmt:
-			s.Index = inlineConstExpr(s.Index, env, shadow)
+			s.Index = in.expr(s.Index, env, shadow)
 			for i := range s.Rest {
-				s.Rest[i] = inlineConstExpr(s.Rest[i], env, shadow)
+				s.Rest[i] = in.expr(s.Rest[i], env, shadow)
 			}
-			s.Value = inlineConstExpr(s.Value, env, shadow)
+			s.Value = in.expr(s.Value, env, shadow)
 		case *FieldAssignStmt:
-			s.Value = inlineConstExpr(s.Value, env, shadow)
+			s.Value = in.expr(s.Value, env, shadow)
 		case *ReturnStmt:
-			s.Value = inlineConstExpr(s.Value, env, shadow)
+			s.Value = in.expr(s.Value, env, shadow)
 			for i := range s.Values {
-				s.Values[i] = inlineConstExpr(s.Values[i], env, shadow)
+				s.Values[i] = in.expr(s.Values[i], env, shadow)
 			}
 		case *ExprStmt:
-			s.Expr = inlineConstExpr(s.Expr, env, shadow)
+			s.Expr = in.expr(s.Expr, env, shadow)
 		case *IfStmt:
-			s.Cond = inlineConstExpr(s.Cond, env, shadow)
-			var err *Diagnostic
-			s.Then, err = inlineConstStmts(filePath, s.Then, cloneConstEnv(env), cloneShadow(shadow))
-			if err != nil {
-				return nil, err
-			}
+			s.Cond = in.expr(s.Cond, env, shadow)
+			s.Then = in.stmts(s.Then, cloneConstEnv(env), cloneShadow(shadow))
 			if len(s.Else) > 0 {
-				s.Else, err = inlineConstStmts(filePath, s.Else, cloneConstEnv(env), cloneShadow(shadow))
-				if err != nil {
-					return nil, err
-				}
+				s.Else = in.stmts(s.Else, cloneConstEnv(env), cloneShadow(shadow))
 			}
 		case *WhileStmt:
-			s.Cond = inlineConstExpr(s.Cond, env, shadow)
+			s.Cond = in.expr(s.Cond, env, shadow)
 			for i := range s.Invariants {
-				s.Invariants[i].Expr = inlineConstExpr(s.Invariants[i].Expr, env, shadow)
+				s.Invariants[i].Expr = in.expr(s.Invariants[i].Expr, env, shadow)
 			}
 			for i := range s.Decreases {
-				s.Decreases[i].Expr = inlineConstExpr(s.Decreases[i].Expr, env, shadow)
+				s.Decreases[i].Expr = in.expr(s.Decreases[i].Expr, env, shadow)
 			}
-			var err *Diagnostic
-			s.Body, err = inlineConstStmts(filePath, s.Body, cloneConstEnv(env), cloneShadow(shadow))
-			if err != nil {
-				return nil, err
-			}
+			s.Body = in.stmts(s.Body, cloneConstEnv(env), cloneShadow(shadow))
 		case *SwitchStmt:
-			s.Expr = inlineConstExpr(s.Expr, env, shadow)
+			s.Expr = in.expr(s.Expr, env, shadow)
 			for ci := range s.Cases {
 				for vi := range s.Cases[ci].Values {
-					s.Cases[ci].Values[vi] = inlineConstExpr(s.Cases[ci].Values[vi], env, shadow)
+					s.Cases[ci].Values[vi] = in.expr(s.Cases[ci].Values[vi], env, shadow)
 				}
-				var err *Diagnostic
-				s.Cases[ci].Body, err = inlineConstStmts(filePath, s.Cases[ci].Body, cloneConstEnv(env), cloneShadow(shadow))
-				if err != nil {
-					return nil, err
-				}
+				s.Cases[ci].Body = in.stmts(s.Cases[ci].Body, cloneConstEnv(env), cloneShadow(shadow))
 			}
 		case *MatchStmt:
-			s.Expr = inlineConstExpr(s.Expr, env, shadow)
+			s.Expr = in.expr(s.Expr, env, shadow)
 			for ai := range s.Arms {
 				sh := cloneShadow(shadow)
 				if s.Arms[ai].Binding != "" && s.Arms[ai].Binding != "_" {
 					sh[s.Arms[ai].Binding] = true
 				}
-				var err *Diagnostic
-				s.Arms[ai].Body, err = inlineConstStmts(filePath, s.Arms[ai].Body, cloneConstEnv(env), sh)
-				if err != nil {
-					return nil, err
-				}
+				s.Arms[ai].Body = in.stmts(s.Arms[ai].Body, cloneConstEnv(env), sh)
 			}
 		case *RegionStmt:
-			var err *Diagnostic
-			s.Body, err = inlineConstStmts(filePath, s.Body, cloneConstEnv(env), cloneShadow(shadow))
-			if err != nil {
-				return nil, err
-			}
+			s.Body = in.stmts(s.Body, cloneConstEnv(env), cloneShadow(shadow))
 		case *WithStmt:
-			s.Target = inlineConstExpr(s.Target, env, shadow)
+			s.Target = in.expr(s.Target, env, shadow)
 			sh := cloneShadow(shadow)
 			if s.Name != "" && s.Name != "_" {
 				sh[s.Name] = true
 			}
-			var err *Diagnostic
-			s.Body, err = inlineConstStmts(filePath, s.Body, cloneConstEnv(env), sh)
-			if err != nil {
-				return nil, err
-			}
+			s.Body = in.stmts(s.Body, cloneConstEnv(env), sh)
+		case *GhostBlockStmt:
+			s.Body = in.stmts(s.Body, cloneConstEnv(env), cloneShadow(shadow))
 		case *DeferStmt:
 			if s.Stmt != nil {
-				res, err := inlineConstStmts(filePath, []Stmt{s.Stmt}, cloneConstEnv(env), cloneShadow(shadow))
-				if err != nil {
-					return nil, err
-				}
+				res := in.stmts([]Stmt{s.Stmt}, cloneConstEnv(env), cloneShadow(shadow))
 				if len(res) > 0 {
 					s.Stmt = res[0]
 				}
@@ -458,10 +657,19 @@ func inlineConstStmts(filePath string, stmts []Stmt, env map[string]constVal, sh
 		}
 		out = append(out, st)
 	}
-	return out, nil
+	return out
 }
 
-func inlineConstExpr(e Expr, env map[string]constVal, shadow map[string]bool) Expr {
+// unshadowed drops the constants hidden by a variable of the same name.
+func unshadowed(env map[string]constVal, shadow map[string]bool) map[string]constVal {
+	out := cloneConstEnv(env)
+	for n := range shadow {
+		delete(out, n)
+	}
+	return out
+}
+
+func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]bool) Expr {
 	if e == nil {
 		return nil
 	}
@@ -479,55 +687,65 @@ func inlineConstExpr(e Expr, env map[string]constVal, shadow map[string]bool) Ex
 				return cv.toExpr(ex.Span)
 			}
 		}
-		ex.X = inlineConstExpr(ex.X, env, shadow)
+		ex.X = in.expr(ex.X, env, shadow)
 		return ex
 	case *UnaryExpr:
-		ex.X = inlineConstExpr(ex.X, env, shadow)
+		ex.X = in.expr(ex.X, env, shadow)
 		return ex
 	case *BinaryExpr:
-		ex.Left = inlineConstExpr(ex.Left, env, shadow)
-		ex.Right = inlineConstExpr(ex.Right, env, shadow)
+		ex.Left = in.expr(ex.Left, env, shadow)
+		ex.Right = in.expr(ex.Right, env, shadow)
 		return ex
 	case *CallExpr:
+		in.typeRef(&TypeRef{TypeArgs: ex.TypeArgs}, env, shadow)
 		for i := range ex.Args {
-			ex.Args[i].Expr = inlineConstExpr(ex.Args[i].Expr, env, shadow)
+			ex.Args[i].Expr = in.expr(ex.Args[i].Expr, env, shadow)
 		}
 		return ex
 	case *IndexExpr:
-		ex.BaseExpr = inlineConstExpr(ex.BaseExpr, env, shadow)
-		ex.Index = inlineConstExpr(ex.Index, env, shadow)
+		if cv, ok := env[ex.Base]; ok && !shadow[ex.Base] {
+			ex.Base, ex.BaseExpr = "", cv.toExpr(ex.Span)
+		}
+		ex.BaseExpr = in.expr(ex.BaseExpr, env, shadow)
+		ex.Index = in.expr(ex.Index, env, shadow)
 		for i := range ex.Rest {
-			ex.Rest[i] = inlineConstExpr(ex.Rest[i], env, shadow)
+			ex.Rest[i] = in.expr(ex.Rest[i], env, shadow)
 		}
 		return ex
 	case *SliceExpr:
-		ex.Lo = inlineConstExpr(ex.Lo, env, shadow)
-		ex.Hi = inlineConstExpr(ex.Hi, env, shadow)
+		ex.Lo = in.expr(ex.Lo, env, shadow)
+		ex.Hi = in.expr(ex.Hi, env, shadow)
+		if cv, ok := env[ex.Base]; ok && !shadow[ex.Base] {
+			return sliceOf("", cv.toExpr(ex.Span), ex.Lo, ex.Hi, ex.Span)
+		}
 		return ex
 	case *StructLitExpr:
+		in.typeRef(&TypeRef{TypeArgs: ex.TypeArgs}, env, shadow)
 		for i := range ex.Fields {
-			ex.Fields[i].Value = inlineConstExpr(ex.Fields[i].Value, env, shadow)
+			ex.Fields[i].Value = in.expr(ex.Fields[i].Value, env, shadow)
 		}
 		return ex
 	case *QuantExpr:
-		ex.Collection = inlineConstExpr(ex.Collection, env, shadow)
+		ex.Collection = in.expr(ex.Collection, env, shadow)
 		sh := cloneShadow(shadow)
 		sh[ex.KeyVar] = true
 		if ex.ValVar != "" {
 			sh[ex.ValVar] = true
 		}
-		ex.Where = inlineConstExpr(ex.Where, env, sh)
-		ex.Body = inlineConstExpr(ex.Body, env, sh)
+		ex.Where = in.expr(ex.Where, env, sh)
+		ex.Body = in.expr(ex.Body, env, sh)
 		return ex
 	case *FnLitExpr:
 		sh := cloneShadow(shadow)
 		for _, p := range ex.Params {
 			sh[p.Name] = true
 		}
-		body, err := inlineConstStmts("", ex.Body, cloneConstEnv(env), sh)
-		if err == nil {
-			ex.Body = body
+		for i := range ex.Params {
+			in.typeRef(&ex.Params[i].Type, env, shadow)
 		}
+		in.typeRef(&ex.RetType, env, shadow)
+		in.contracts(ex.Contracts, env, sh)
+		ex.Body = in.stmts(ex.Body, cloneConstEnv(env), sh)
 		return ex
 	}
 	return e
