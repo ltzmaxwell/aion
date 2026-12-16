@@ -1031,7 +1031,7 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		}
 	case x.Callee == "append" && len(vals) == 2 && vals[0].hasLen:
 		p.bx.tighten(cons{vals[0].ln, ">="})
-		return symVal{ty: ty, ln: vals[0].ln.add(linConst(1)), hasLen: true}
+		return symVal{ty: ty, ln: p.oneLonger(vals[0].ln), hasLen: true}
 	case (x.Callee == "str_to_bytes" || x.Callee == "bytes_to_str") && len(vals) == 1 && vals[0].hasLen:
 		return symVal{ty: ty, ln: vals[0].ln, hasLen: true}
 	case x.Callee == "new" && len(vals) == 1:
@@ -1044,12 +1044,23 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 	case x.Callee == "push" && len(vals) == 2:
 		p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 		if place, _, ok := p.placeOf(x.Args[0].Expr); ok && vals[0].hasLen {
-			p.storePlace(place, symVal{ln: vals[0].ln.add(linConst(1)), hasLen: true})
+			p.storePlace(place, symVal{ln: p.oneLonger(vals[0].ln), hasLen: true})
 		}
 		return p.unknownOf(ty)
 	}
 	p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 	return p.unknownOf(ty)
+}
+
+// oneLonger is the length after one more element. A length's linear form may hold a constant
+// near the i64 limit next to a negative variable, so the sum can leave the range.
+func (p *prover) oneLonger(ln lin) lin {
+	if n, ok := ln.safeAdd(linConst(1)); ok {
+		return n
+	}
+	n := p.freshOf(lenTy)
+	p.bx.tighten(cons{n.add(linConst(-1)), ">="})
+	return n
 }
 
 // placeOf names the tracked place an expression denotes: a variable or a field of one.

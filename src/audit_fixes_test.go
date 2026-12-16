@@ -441,3 +441,32 @@ func main() i64 { print_i64(lib.f()) let g = lib.add2 print_i64(g(1)) return 0 }
 		}
 	}
 }
+
+// The length after append or push is never worked out past the i64 range, which removed this stop.
+func TestLongerLengthKeepsTheOverflowStop(t *testing.T) {
+	runR3Cases(t, []r3RunCase{
+		{"append", `
+func f(x i64) i64
+    requires x >= -9223372036854775807
+    requires x <= -9223372036854775805
+{
+    xs := make([]i64, x + 9223372036854775807)
+    ys := append(xs, 5)
+    return len(ys) - x
+}
+func main() i64 { print_i64(f(str_to_i64("-9223372036854775806"))) return 0 }
+`, "", "integer overflow", ""},
+		{"push", `
+func f(x i64) i64
+    requires x >= -9223372036854775807
+    requires x <= -9223372036854775805
+{
+    xs := make([]i64, x + 9223372036854775807)
+    var ys []i64 = xs
+    push(mut ys, 5)
+    return len(ys) - x
+}
+func main() i64 { print_i64(f(str_to_i64("-9223372036854775806"))) return 0 }
+`, "", "integer overflow", ""},
+	})
+}

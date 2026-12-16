@@ -469,7 +469,8 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 	elem := TypeRef{Name: ty.DType}
 	switch {
 	case strings.HasPrefix(x.Callee, "make_slice_") && len(vals) == 1:
-		some := vals[0].hasNum && provesRel(p.bx, p.facts, cons{vals[0].num.add(linConst(-1)), ">="})
+		less, some := vals[0].num.safeAdd(linConst(-1))
+		some = some && vals[0].hasNum && provesRel(p.bx, p.facts, cons{less, ">="})
 		p.checkZero(ruleKey{node: x}, elem, x.Span, some, "in this slice")
 	case ty.Name == "Mutex" && strings.HasPrefix(x.Callee, "make_mutex") && len(vals) == 0:
 		p.checkZero(ruleKey{node: x}, elem, x.Span, true, "in this Mutex")
