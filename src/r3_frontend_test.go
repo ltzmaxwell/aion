@@ -139,7 +139,7 @@ func TestR3IndexTargets(t *testing.T) {
 		{"in_switch_and_match_arm", next + "enum E { A, B }\n" + r3Body("var n i64 = 0\nvar xs []i64 = make([]i64, 3)\nswitch n {\ncase 0: xs[next(mut n)] += 5\n}\nmatch E.B { A => xs[0] = 9, B => xs[next(mut n)] -= 2 }\nprint_i64(xs[0])\nprint_i64(xs[1])\nprint_i64(n)"), "5-22"},
 		{"field_slice", p + r3Body("var p P = P{ xs: make([]i64, 3), n: 1 }\np.xs[p.n] = 7\np.xs[p.n] += p.xs[1]\nprint_i64(p.xs[1])"), "14"},
 		{"nested_slice", r3Body(grid + "g[1][1] = 6\ng[0][1] = g[1][1] - 1\ng[1][g[0][0]] += 2\n" + show), "0526"},
-		{"nested_once", next + r3Body("var n i64 = 0\n" + grid + "g[next(mut n)][next(mut n)] += 4\n" + show + "\nprint_i64(n)"), "04002"},
+		{"nested_once", next + r3Body("var n i64 = 0\n"+grid+"g[next(mut n)][next(mut n)] += 4\n"+show+"\nprint_i64(n)"), "04002"},
 	} {
 		t.Run(c.name, func(t *testing.T) { r3Out(t, c.src, c.want) })
 	}
@@ -148,4 +148,36 @@ func TestR3IndexTargets(t *testing.T) {
 		{"deferred_call_index", next + r3Body("var n i64 = 0\nvar xs []i64 = make([]i64, 3)\ndefer xs[next(mut n)] += 1"), "E001"},
 		{"call_result_target", p + "func mk() P { return P{ xs: make([]i64, 3), n: 0 } }\n" + r3Body("mk().xs[1] = 7"), "E001"},
 	})
+}
+
+func TestR3CallsOnExpressions(t *testing.T) {
+	a := "type A struct { v i64 }\nfunc (a A) g() i64 { return a.v }\nfunc (a A) add(x i64) A { return A{ v: a.v + x } }\n" +
+		"func (a mut A) bump(by i64) { a.v = a.v + by }\nfunc mk(n i64) A { return A{ v: n } }\n"
+	for _, c := range []struct{ name, src, want string }{
+		{"call_call", "func adder(n i64) func(i64) i64 { return func(x i64) i64 { return x + n } }\n" + r3Body("print_i64(adder(3)(4))"), "7"},
+		{"method_chain", a + r3Body("b := A{ v: 1 }.add(2).add(3)\nprint_i64(b.v)\nprint_i64(mk(4).add(1).g())"), "65"},
+		{"method_on_field", a + "type B struct { a A; n i64 }\n" + r3Body("var b B = B{ a: A{ v: 4 }, n: 0 }\nb.a.bump(3)\nprint_i64(b.a.g())"), "7"},
+		{"method_on_element", a + r3Body("var xs []A = make([]A, 2)\nxs[1].bump(3)\nxs[0].bump(1)\nprint_i64(xs[1].g())\nprint_i64(xs[0].g())"), "31"},
+		{"method_on_ref_field", a + "type B struct { a Ref[A]; n i64 }\n" + r3Body("var b B = B{ a: new(A{ v: 4 }), n: 0 }\nb.a.bump(3)\nprint_i64(b.a.g())"), "7"},
+		{"function_field", "type F struct { f func(i64) i64 }\ntype G struct { in F }\n" + r3Body("a := F{ f: func(x i64) i64 { return x + 1 } }\ng := G{ in: a }\nprint_i64(a.f(4))\nprint_i64(g.in.f(5))"), "56"},
+		{"function_element", "func inc(x i64) i64 { return x + 1 }\nfunc dbl(x i64) i64 { return x * 2 }\n" + r3Body("var fs []func(i64) i64 = make([]func(i64) i64, 0)\npush(fs, inc)\npush(fs, dbl)\nvar i i64 = 1\nprint_i64(fs[0](4))\nprint_i64(fs[i](4))\nprint_i64(fs[i - 1](1))"), "582"},
+		{"interface_result", "type I interface { get(k i64) i64 }\ntype V struct { v i64 }\nfunc (a V) get(k i64) i64 { return a.v * k }\nfunc pick(n i64) I { return V{ v: n } }\n" + r3Body("print_i64(pick(3).get(5))"), "15"},
+		{"slice_of_call", "func xs() []i64 {\n\tvar r []i64 = make([]i64, 4)\n\tr[2] = 8\n\treturn r\n}\ntype P struct { s str }\n" + r3Body("p := P{ s: \"hello\" }\nprint_i64(xs()[1:3][1])\nprint_i64(len(xs()[1:]))\nprint_str(p.s[1:3])\nprint_str(p.s[:2])"), "83elhe"},
+		{"called_at_once", r3Body("var n i64 = 1\nfunc() { n = n + 4 }()\nprint_i64(n)\nprint_i64(func(x i64) i64 { return x * 2 }(8))"), "516"},
+		{"void_function_field", "type F struct {\n\tf func(i64)\n\tn i64\n}\n" + r3Body("a := F{ f: func(x i64) { print_i64(x) }, n: 2 }\na.f(a.n)"), "2"},
+		{"generic_receiver", "type Box[T] struct { v T }\nfunc (b Box[T]) get() T { return b.v }\nfunc box[T](v T) Box[T] { return Box[T]{ v: v } }\n" + r3Body("print_i64(box(5).get())\nprint_str(box(\"s\").get())"), "5s"},
+		{"in_condition", a + r3Body("if mk(3).g() == 3 && mk(0).g() != 1 { print_str(\"y\") }\nvar i i64 = 0\nfor i < mk(2).g() { i = i + 1 }\nprint_i64(i)"), "y2"},
+	} {
+		t.Run(c.name, func(t *testing.T) { r3Out(t, c.src, c.want) })
+	}
+	r3Run(t, []r3Case{
+		{"call_thrice", "func two(n i64) func(i64) func(i64) i64 { return func(x i64) func(i64) i64 { return func(y i64) i64 { return x + n + y } } }\n" + r3Body("print_i64(two(1)(2)(4))"), ""},
+		{"unknown_method", a + r3Body("print_i64(mk(1).nope())"), "E200"},
+		{"call_a_number", r3Body("xs := make([]i64, 1)\nprint_i64(xs[0 + 0](1))"), "E200"},
+		{"mut_on_immutable", a + "type B struct { a A; n i64 }\n" + r3Body("b := B{ a: A{ v: 4 }, n: 0 }\nb.a.bump(3)"), "E103"},
+	})
+	// A parenthesis on the next line starts a new statement.
+	if d := r3Diag("package main\ntype P struct { f i64 }\nfunc main() i64 {\np := P{ f: 1 }\nvar x i64 = p.f\n(x) + 1\nreturn 0\n}\n"); d != nil {
+		t.Fatalf("next-line parenthesis: %s", d.Message)
+	}
 }
