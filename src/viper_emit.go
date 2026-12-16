@@ -1610,6 +1610,12 @@ func (g *vipergen) isMutValueParam(p Param) bool {
 }
 
 func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool) (mutParams []Param, retSpecs []viperTypedParam) {
+	clause := func(e Expr, isRequires bool) string {
+		if bodiless {
+			return g.calleeClause(e, isRequires)
+		}
+		return g.specExpr(e)
+	}
 	vFnName := viperFnIdent(fn.Name)
 	g.vprFnToAion[vFnName] = fn.Name
 
@@ -1749,14 +1755,14 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 		case "requires":
 			g.inSpec = true
 			g.inEnsures = false
-			exprStr := g.specExpr(ct.Expr)
+			exprStr := clause(ct.Expr, true)
 			g.inSpec = false
 			g.markVprLine(buf, "fn", ct.Span, "requires", "", ct.Expr)
 			fmt.Fprintf(buf, "  requires %s\n", exprStr)
 		case "preserves":
 			g.inSpec = true
 			g.inEnsures = false
-			preStr := g.specExpr(ct.Expr)
+			preStr := clause(ct.Expr, true)
 			g.inSpec = false
 			g.markVprLine(buf, "fn", ct.Span, "preserves", "", ct.Expr)
 			fmt.Fprintf(buf, "  requires %s\n", preStr)
@@ -1824,7 +1830,7 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 		case "ensures", "preserves":
 			g.inSpec = true
 			g.inEnsures = true
-			exprStr := g.specExpr(ct.Expr)
+			exprStr := clause(ct.Expr, false)
 			g.inSpec = false
 			g.inEnsures = false
 			g.markVprLine(buf, "fn", ct.Span, ct.Kind, "", ct.Expr)
@@ -2797,6 +2803,11 @@ func (g *vipergen) assertResourceInit(buf *bytes.Buffer, ind string, sp Span, re
 // carries. A just-made one has no promise yet: its initial value must satisfy the new one.
 func (g *vipergen) checkResourceFlow(buf *bytes.Buffer, ind string, sp Span, v string, srcTy, dstTy TypeRef) {
 	if srcTy.Name == "nil" || srcTy.Name == "" || buf == nil {
+		return
+	}
+	if srcTy.Name == "Func" && dstTy.Name == "Func" && len(dstTy.FnContracts) == 0 && hasRequires(srcTy.FnContracts) {
+		g.markVprLine(buf, "fn", sp, "requires", "", nil)
+		fmt.Fprintf(buf, "%sassert false // a function with a requires is stored where its callers cannot see it\n", ind)
 		return
 	}
 	srcSh, dstSh := g.resourceShape(srcTy), g.resourceShape(dstTy)
@@ -4905,8 +4916,13 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		var sigParts []string
 		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
 		for i, av := range avs {
+			pt := atys[i]
+			if i < len(entry.ty.FnParams) && entry.ty.FnParams[i].Name != "" {
+				pt = entry.ty.FnParams[i]
+				av = g.flowInto(buf, ind, ex.Span, ex.Args[i].Expr, av, atys[i], pt)
+			}
 			evalArgs = append(evalArgs, av)
-			vt := g.viperType(atys[i])
+			vt := g.viperType(pt)
 			if vt == "" {
 				vt = "Int"
 			}
@@ -4918,7 +4934,7 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 			retTy = *entry.ty.FnRet
 		}
 		retVTy := g.viperType(retTy)
-		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy)
+		sname := "__aion_call_fn_" + strings.Join(sigParts, "_") + "_R_" + viperTypeTag(retVTy) + "_" + viperSanitizeRaw(retTy.Name)
 		var stubRets []viperTypedParam
 		var enss []string
 		if retVTy != "" {
@@ -5497,6 +5513,19 @@ func (g *vipergen) specClause(e Expr) (string, bool) {
 	ok := !g.curFnUnsupportedSp
 	g.curFnUnsupportedSp = saved
 	return s, ok
+}
+
+// calleeClause lowers a clause of code that is only called here. A requires that cannot be stated
+// makes the call fail; an ensures that cannot be stated promises nothing.
+func (g *vipergen) calleeClause(e Expr, isRequires bool) string {
+	s, ok := g.specClause(e)
+	switch {
+	case ok:
+		return s
+	case isRequires:
+		return "false"
+	}
+	return "true"
 }
 
 func (g *vipergen) specQuantExpr(q *QuantExpr) string {

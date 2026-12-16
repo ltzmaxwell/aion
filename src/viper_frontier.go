@@ -25,6 +25,14 @@ func fnDeclAsType(fn *FnDecl) TypeRef {
 	t := TypeRef{Name: "Func"}
 	for _, p := range fn.Params {
 		t.FnParams = append(t.FnParams, p.Type)
+		t.FnParamNames = append(t.FnParamNames, p.Name)
+	}
+	for _, ct := range fn.Contracts {
+		for _, kind := range []string{"requires", "ensures"} {
+			if ct.Kind == kind || ct.Kind == "preserves" {
+				t.FnContracts = append(t.FnContracts, Contract{Kind: kind, Expr: ct.Expr, Span: ct.Span})
+			}
+		}
 	}
 	if fn.RetType.Name != "" {
 		rt := fn.RetType
@@ -360,16 +368,6 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 		if len(g.opts.OnlyFns) > 0 && !g.keepIfaces[id.Name] {
 			continue
 		}
-		hasContract := false
-		for _, m := range id.Methods {
-			if len(m.Contracts) > 0 {
-				hasContract = true
-				break
-			}
-		}
-		if !hasContract {
-			continue
-		}
 		for _, sd := range f.Structs {
 			if len(sd.TypeParams) > 0 {
 				continue
@@ -383,20 +381,40 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 				continue
 			}
 			for _, m := range id.Methods {
-				if len(m.Contracts) == 0 {
-					continue
-				}
 				mfn := g.funcs[sd.Name+"."+m.Name]
 				if mfn == nil {
 					mfn = g.funcs["Ref_"+sd.Name+"."+m.Name]
 				}
-				if mfn == nil || (!g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name]) {
+				if mfn == nil || (len(m.Contracts) == 0 && !hasRequires(mfn.Contracts) && g.sameResourceSignature(m, mfn)) {
+					continue
+				}
+				if (!g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name]) {
 					continue
 				}
 				g.emitOneIfaceRefinement(buf, id, sd, m, mfn)
 			}
 		}
 	}
+}
+
+func hasRequires(cts []Contract) bool {
+	for _, ct := range cts {
+		if ct.Kind == "requires" || ct.Kind == "preserves" {
+			return true
+		}
+	}
+	return false
+}
+
+// sameResourceSignature reports whether an implementation declares the same Mutex/Chan promises as
+// the interface method, for parameters and results.
+func (g *vipergen) sameResourceSignature(m IfaceMethod, mfn *FnDecl) bool {
+	for i, p := range m.Params {
+		if i+1 < len(mfn.Params) && g.resourceShape(p.Type) != g.resourceShape(mfn.Params[i+1].Type) {
+			return false
+		}
+	}
+	return g.resourceShape(m.RetType) == g.resourceShape(mfn.RetType)
 }
 
 func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, sd *StructDecl, m IfaceMethod, mfn *FnDecl) {
@@ -511,6 +529,9 @@ func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, 
 	}
 	buf.WriteString("{\n")
 	g.markVprLine(buf, "fn", mfn.Span, "callee_pre", "", mfn)
+	if !g.sameResourceSignature(m, mfn) {
+		fmt.Fprintf(buf, "  assert false // the interface and %s declare different Mutex/Chan promises\n", mfn.Name)
+	}
 	if len(retNames) > 0 {
 		fmt.Fprintf(buf, "  %s := %s(%s)\n", strings.Join(retNames, ", "), viperFnIdent(mfn.Name), strings.Join(callArgs, ", "))
 	} else {
@@ -655,13 +676,14 @@ func (g *vipergen) emitContractedClosureCallStub(buf *bytes.Buffer, ind string, 
 	evalArgs := []string{entry.vName}
 	params := []viperTypedParam{{name: "_fn", vtype: "AionFunc"}}
 	var sigParts []string
-	for i, a := range ex.Args {
-		av, aty := g.evalExpr(buf, ind, a.Expr)
-		evalArgs = append(evalArgs, av)
-		pt := aty
+	avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+	for i, av := range avs {
+		pt := atys[i]
 		if i < len(entry.ty.FnParams) && entry.ty.FnParams[i].Name != "" {
 			pt = entry.ty.FnParams[i]
+			av = g.flowInto(buf, ind, ex.Span, ex.Args[i].Expr, av, atys[i], pt)
 		}
+		evalArgs = append(evalArgs, av)
 		vt := g.viperType(pt)
 		if vt == "" {
 			vt = "Int"
@@ -705,10 +727,10 @@ func (g *vipergen) emitContractedClosureCallStub(buf *bytes.Buffer, ind string, 
 	for _, ct := range entry.ty.FnContracts {
 		if ct.Kind == "requires" {
 			g.inEnsures = false
-			stubReqs = append(stubReqs, g.specExpr(ct.Expr))
+			stubReqs = append(stubReqs, g.calleeClause(ct.Expr, true))
 		} else if ct.Kind == "ensures" {
 			g.inEnsures = true
-			enss = append(enss, g.specExpr(ct.Expr))
+			enss = append(enss, g.calleeClause(ct.Expr, false))
 		}
 	}
 	g.inSpec, g.inEnsures = prevSpec, prevEns
