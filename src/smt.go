@@ -277,17 +277,11 @@ func emitSMT(f *File) string {
 		if !hasEnsures {
 			continue
 		}
-		p.fn = fn
-		p.bx, p.facts = p.requiresState(fn)
-		p.env = p.paramEnv(fn)
-		p.varTypes = p.paramTypes(fn)
-		p.returns = nil
-		p.hasUnknownRet = false
-		p.activeLoopStmt = nil
-		p.activeLoopInvs = nil
-		p.loopSawBreak = false
-		p.defers = nil
-		p.walk(fn.Body)
+		p.diag = nil
+		p.beginFn(fn)
+		if ended := p.walkScoped(fn.Body); !ended && isVoidFn(fn) {
+			p.addReturn(nil)
+		}
 
 		fmt.Fprintf(&b, "; === Function: %s ===\n", fn.Name)
 		for pi, rp := range p.returns {
@@ -295,14 +289,7 @@ func emitSMT(f *File) string {
 				if ct.Kind != "ensures" {
 					continue
 				}
-				env := p.paramEnv(fn)
-				if len(rp.rets) > 0 {
-					for i, rl := range rp.rets {
-						env[fmt.Sprintf("r%d", i)] = rl
-					}
-				} else {
-					env["result"] = rp.ret
-				}
+				env := p.ensuresEnv(fn, rp)
 				fmt.Fprintf(&b, "(push 1) ; path %d, ensures #%d (line %d)\n", pi, ei+1, ct.Span.Line)
 				clauses := collectSMTVarsAndAsserts(fn, rp, ct.Expr, env)
 				b.WriteString(clauses)
