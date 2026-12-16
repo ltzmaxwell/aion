@@ -366,6 +366,15 @@ func main() i64 { var m Map[u64, i64] = make(Map[u64, i64]) var b Map[bool, str]
 	})
 }
 
+func TestR3S16DeepExpressions(t *testing.T) {
+	sum := "1" + strings.Repeat(" + 1", 999)
+	runR3Cases(t, []r3Case{
+		{name: "long_sum", src: "\nfunc main() i64 { x := " + sum + " print_i64(x) return 0 }", want: "1000"},
+		{name: "long_and_in_loop", src: "\nfunc t(n i64) bool { print_i64(n) return n < 2 }\nfunc main() i64 { var i i64 = 0 for t(i)" + strings.Repeat(" && i < 5", 400) + " { i = i + 1 } x := 1 + (2 * (3 + " + strings.Repeat("(i + ", 60) + "1" + strings.Repeat(")", 60) + ")) print_i64(x) return 0 }", want: "012129"},
+		{name: "long_sum_of_calls", src: "\nfunc f(n i64) i64 { return n }\nfunc main() i64 { x := " + strings.ReplaceAll(sum, "1", "f(1)") + " print_i64(x) return 0 }", want: "1000"},
+	})
+}
+
 func TestR3M7InterfaceCalls(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "receiver_locked_against_closure", src: `
