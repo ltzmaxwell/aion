@@ -238,6 +238,23 @@ func (o *orderer) parts(e Expr) []part {
 			ps = append(ps, part{name: nm, fixed: fixed || !o.mutable(head(*nm)), span: sp})
 		}
 	}
+	// indexes adds the index expressions inside a place, not the place itself.
+	indexes := func(e Expr) {
+		for e != nil {
+			switch pl := e.(type) {
+			case *FieldExpr:
+				e = pl.X
+			case *IndexExpr:
+				add(&pl.Index, false)
+				for k := range pl.Rest {
+					add(&pl.Rest[k], false)
+				}
+				e = pl.BaseExpr
+			default:
+				e = nil
+			}
+		}
+	}
 	switch x := e.(type) {
 	case *BinaryExpr:
 		add(&x.Left, false)
@@ -247,19 +264,26 @@ func (o *orderer) parts(e Expr) []part {
 	case *FieldExpr:
 		add(&x.X, false)
 	case *IndexExpr:
-		if x.BaseExpr != nil {
+		// An indexed variable is a place: it is read after its index is known.
+		place := x.BaseExpr != nil && rootIdent(x.BaseExpr) != nil
+		if place {
+			indexes(x.BaseExpr)
+		} else if x.BaseExpr != nil {
 			add(&x.BaseExpr, false)
-		} else {
-			base(&x.Base, x.Span, false)
 		}
 		add(&x.Index, false)
 		for i := range x.Rest {
 			add(&x.Rest[i], false)
 		}
+		if place {
+			add(&x.BaseExpr, true)
+		} else if x.BaseExpr == nil {
+			base(&x.Base, x.Span, true)
+		}
 	case *SliceExpr:
-		base(&x.Base, x.Span, false)
 		add(&x.Lo, false)
 		add(&x.Hi, false)
+		base(&x.Base, x.Span, true)
 	case *StructLitExpr:
 		for i := range x.Fields {
 			add(&x.Fields[i].Value, false)
@@ -277,20 +301,7 @@ func (o *orderer) parts(e Expr) []part {
 				add(a, false)
 				continue
 			}
-			for e := *a; e != nil; {
-				switch pl := e.(type) {
-				case *FieldExpr:
-					e = pl.X
-				case *IndexExpr:
-					add(&pl.Index, false)
-					for k := range pl.Rest {
-						add(&pl.Rest[k], false)
-					}
-					e = pl.BaseExpr
-				default:
-					e = nil
-				}
-			}
+			indexes(*a)
 		}
 		if mutRecv {
 			base(&x.Callee, x.Span, true)

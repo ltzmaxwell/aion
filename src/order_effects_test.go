@@ -76,6 +76,7 @@ func TestOrderEffectsOnlyOnConflict(t *testing.T) {
 		{"if y == 1 && two(x, inc(mut x)) == 102 { y = 2 }", 2},
 		{"var xs []i64 = make([]i64, 3)\n\txs[2] = cut(mut xs)", 1},                   // the store comes last
 		{"var xs []i64 = make([]i64, 3)\n\tprint_i64(wr(mut xs[1], cut(mut xs)))", 1}, // address taken last
+		{"var xs []i64 = make([]i64, 9)\n\tprint_i64(xs[cut(mut xs)])", 1},            // index first, then the new xs
 		{"while two(x, inc(mut x)) < 506 { y = y + 1 }", 1},
 	}
 	for _, c := range cases {
