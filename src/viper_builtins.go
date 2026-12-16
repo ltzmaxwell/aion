@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -24,8 +25,11 @@ type viperTypedParam struct {
 }
 
 func (g *vipergen) ensureStub(stub viperStubDecl) string {
-	if _, ok := g.stubs[stub.name]; !ok {
+	if old, ok := g.stubs[stub.name]; !ok {
 		g.stubs[stub.name] = stub
+	} else if !reflect.DeepEqual(old, stub) {
+		// Reusing the first description would promise the wrong things about this call.
+		g.refuse(Span{}, "two different calls share the name "+stub.name)
 	}
 	return stub.name
 }
@@ -199,6 +203,9 @@ func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName st
 		pt := atys[i]
 		if i < len(im.Params) && im.Params[i].Type.Name != "" {
 			pt = im.Params[i].Type
+			if g.isMutValueParam(im.Params[i]) {
+				g.refuse(sp, "interface method "+methName+" with a mut parameter")
+			}
 			av = g.flowInto(buf, ind, sp, args[i].Expr, av, atys[i], pt)
 		}
 		evalArgs = append(evalArgs, av)
@@ -210,6 +217,9 @@ func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName st
 	}
 
 	stubName := fmt.Sprintf("__iface_%s_%s", viperSanitizeRaw(iface.Name), viperSanitizeRaw(methName))
+	if strings.Contains(iface.Name+methName, "_") {
+		stubName = fmt.Sprintf("__iface%d_%s_%s", len(iface.Name), viperSanitizeRaw(iface.Name), viperSanitizeRaw(methName))
+	}
 	var stubReqs []string
 	var stubRets []viperTypedParam
 	var enss []string
@@ -249,12 +259,12 @@ func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName st
 			switch ct.Kind {
 			case "requires", "preserves":
 				g.inEnsures = false
-				stubReqs = append(stubReqs, g.specExpr(ct.Expr))
+				stubReqs = append(stubReqs, g.calleeClause(ct.Expr, true))
 			}
 			switch ct.Kind {
 			case "ensures", "preserves":
 				g.inEnsures = true
-				enss = append(enss, g.specExpr(ct.Expr))
+				enss = append(enss, g.calleeClause(ct.Expr, false))
 			}
 		}
 		g.inSpec = prevSpec
