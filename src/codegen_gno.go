@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/format"
 	"sort"
@@ -38,17 +39,18 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 
 func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) {
 	g := &gnogen{
-		file:            f,
-		rootFile:        f.Path,
-		structs:         map[string]*StructDecl{},
-		enums:           map[string]*EnumDecl{},
-		funcs:           map[string]*FnDecl{},
-		consts:          map[string]*ConstDecl{},
-		constVals:       map[string]constVal{},
-		opts:            opts,
-		needMapHas:      map[string]bool{},
-		varMapTypes:     map[string]string{},
-		varTypes:        map[string]TypeRef{},
+		file:         f,
+		rootFile:     f.Path,
+		structs:      map[string]*StructDecl{},
+		enums:        map[string]*EnumDecl{},
+		funcs:        map[string]*FnDecl{},
+		consts:       map[string]*ConstDecl{},
+		constVals:    map[string]constVal{},
+		opts:         opts,
+		needMapHas:   map[string]bool{},
+		varMapTypes:  map[string]string{},
+		varTypes:     map[string]TypeRef{},
+		needBuiltins: map[string]bool{}, needMapKeys: map[string][2]TypeRef{},
 		needHelpers:     map[string]bool{},
 		needSliceClone:  map[string]TypeRef{},
 		needMapClone:    map[string][2]TypeRef{},
@@ -339,6 +341,13 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		fmt.Fprintf(&buf, "\t_, ok := m[k]\n\tif ok {\n\t\treturn 1\n\t}\n\treturn 0\n}\n\n")
 	}
 	g.emitRuntimeHelpers(&buf)
+	g.emitBuiltinHelpers(&buf)
+	if g.needBuiltins["sha256_hex"] {
+		clause := fmt.Sprintf("package %s\n\n", pkg)
+		rest := strings.TrimPrefix(buf.String(), clause)
+		buf.Reset()
+		buf.WriteString(clause + "import (\n\t\"crypto/sha256\"\n\t\"encoding/hex\"\n)\n\n" + rest)
+	}
 	hdrSrc := buf.String()
 	fnSrc := fnBuf.String()
 	buf.Write(fnBuf.Bytes())
@@ -382,13 +391,15 @@ type gnogen struct {
 	needStructClone map[string]bool
 	needSubslice    map[string]TypeRef
 	needStrSlice    bool
+	needBuiltins    map[string]bool
+	needMapKeys     map[string][2]TypeRef
 	rawLocs         []rawGnoLocEntry
 	err             error
 }
 
 func (g *gnogen) failf(format string, args ...any) {
 	if g.err == nil {
-		g.err = fmt.Errorf("emit-gno: "+format, args...)
+		g.err = errors.New(sourceNames(fmt.Sprintf("emit-gno: "+format, args...)))
 	}
 }
 
@@ -2108,6 +2119,9 @@ func (g *gnogen) call(ex *CallExpr) string {
 		}
 		return fmt.Sprintf("%s.%s(%s)", recvExpr, mname, strings.Join(margs, ", "))
 	}
+	if out, ok := g.builtinCall(ex); ok {
+		return out
+	}
 	var args []string
 	for i, a := range ex.Args {
 		if callee != nil && i < len(callee.Params) {
@@ -2376,12 +2390,17 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		switch ex.Callee {
 		case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
 			return TypeRef{Name: ex.Callee}
-		case "len", "cap", "map_has", "push", "str_find", "str_byte", "str_to_i64":
+		case "len", "cap", "map_has", "push", "str_find", "str_byte", "str_to_i64", "str_cmp", "str_eq", "assert":
 			return TypeRef{Name: "i64"}
 		case "is_nil":
 			return TypeRef{Name: "bool"}
-		case "str_slice", "i64_to_str":
+		case "str_slice", "i64_to_str", "str_concat", "bytes_to_str":
 			return TypeRef{Name: "str"}
+		case "map_keys":
+			if len(ex.Args) == 1 {
+				kTy, _ := g.mapKeyValTypeRefs(g.exprType(ex.Args[0].Expr))
+				return TypeRef{Name: "Slice", DType: kTy.Name, Inner: []*TypeRef{&kTy}}
+			}
 		case "str_to_bytes":
 			return TypeRef{Name: "Slice", DType: "u8"}
 		case "make":
