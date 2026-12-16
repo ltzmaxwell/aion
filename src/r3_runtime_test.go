@@ -661,3 +661,19 @@ func TestR3CapBuilds(t *testing.T) {
 func main() i64 { var xs []i64 = make([]i64, 3) var e []str = make([]str, 0) push(mut xs, 4)
     print_i64(i64(cap(xs) >= len(xs))) print_i64(i64(cap(e) >= 0)) return 0 }`, want: "11"}})
 }
+
+func TestR3FunctionUsedOnlyInContractBuilds(t *testing.T) {
+	runR3Cases(t, []r3RunCase{{name: "contracts", src: `
+pure func pos(x i64) bool { return x > 0 }
+pure func small(x i64) bool { return x < 100 }
+func f(x i64) i64 requires pos(x) ensures small(result) { return x }
+func main() i64 { var i i64 = 1 for i < 3 { i++ } print_i64(f(i)) return 0 }`, want: "3"}})
+}
+
+func TestR3FmtKeepsSpaceAfterElseIf(t *testing.T) {
+	src := "package main\n\nfunc main() {\n    i := 1\n    lo := 0\n    if i == 5 {\n        print_i64(1)\n    } else if i > lo {\n        print_i64(2)\n    }\n}\n"
+	out, d := formatAionSource("e.ao", src)
+	if d != nil || out != src {
+		t.Fatalf("got %+v\n%s", d, out)
+	}
+}
