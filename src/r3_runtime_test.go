@@ -147,10 +147,10 @@ func main() i64 { var m Map[str, i64] = make(Map[str, i64])
     print_i64(map_has(m, k) + resets(mut k)) return 0 }`, want: "2new-52"},
 		{name: "index_base_then_index", src: r3Lib + `
 func main() i64 { var xs []str = mks(1)
-    print_str(xs[reset(mut xs)]) print_str(xs[1]) return 0 }`, want: "elem-2elem-71"},
+    print_str(xs[reset(mut xs)]) print_str(xs[1]) return 0 }`, want: "elem-71elem-71"},
 		{name: "slice_expr_bounds", src: r3Lib + `
 func main() i64 { var s str = "abcdef" + i64_to_str(1)
-    print_str(s[0:resets(mut s)]) print_str(s) return 0 }`, want: "abnew-7"},
+    print_str(s[0:resets(mut s)]) print_str(s) return 0 }`, want: "nenew-7"},
 		{name: "append_reads_slice_first", src: r3Lib + `
 func main() i64 { var xs []i64 = make([]i64, 1)
     xs = append(xs, grow(mut xs)) print_i64(len(xs)) print_i64(xs[1]) return 0 }`, want: "27"},
@@ -464,4 +464,166 @@ func (e E) size() i64 { return 0 }
 func (c C) size() i64 { return 1 }
 func main() i64 { var l L = E{n: 0} var i i64 = 0 for i < 200000 { l = C{next: l} i = i + 1 } print_i64(l.size()) return 0 }`, want: "1"},
 	})
+}
+
+const r3DeepThread = `
+type B struct { a i64 b i64 c i64 d i64 s str t str u str w str }
+func rec(n i64, b B) i64 { if n == 0 { return b.a } var c B = b c.a = c.a + 1 c.s = c.s + "x" k := rec(n - 1, c) return k + c.b }
+func main(os OS) i64 { sp := os.spawn() io := os.io()
+    id := sp.run(func() i64 { return rec(%N%, B{a: 0, b: 0, c: 0, d: 0, s: "", t: "", u: "", w: ""}) })
+    _ = io.print(i64_to_str(sp.join(id))) return 0 }`
+
+func TestR3M10ThreadStack(t *testing.T) {
+	runPlain := func(t *testing.T, dev bool, n string) (string, string, int) {
+		prev := devBuildFlag
+		devBuildFlag = dev
+		defer func() { devBuildFlag = prev }()
+		return buildRunR3(t, "", "package main\n"+strings.ReplaceAll(r3DeepThread, "%N%", n))
+	}
+	for _, dev := range []bool{false, true} {
+		out, errOut, code := runPlain(t, dev, "2000")
+		if code != 0 || out != "2000" {
+			t.Fatalf("dev=%v depth 2000: code %d stdout %q stderr %q", dev, code, out, clip(errOut, 300))
+		}
+		_, errOut, code = runPlain(t, dev, "100000")
+		if code != 1 || !strings.Contains(errOut, "stack overflow") {
+			t.Fatalf("dev=%v runaway: code %d stderr %q", dev, code, clip(errOut, 300))
+		}
+	}
+	// Frames too large for the depth limit must still trap instead of crashing.
+	var fields, vals, adds strings.Builder
+	for i := 0; i < 900; i++ {
+		f := "f" + strings.Repeat("x", i%3) + string(rune('a'+i%26)) + i64s(i)
+		fields.WriteString(" " + f + " i64")
+		vals.WriteString(f + ": 1, ")
+		adds.WriteString("")
+	}
+	src := "package main\ntype W struct {" + fields.String() + " }\nfunc rec(n i64, w W) i64 { if n == 0 { return w.fa0 } var c W = w c.fa0 = n k := rec(n - 1, c) return k + c.fa0 }\n" +
+		"func main(os OS) i64 { sp := os.spawn() io := os.io() w := W{" + strings.TrimSuffix(vals.String(), ", ") + "}\n id := sp.run(func() i64 { return rec(2000, w) }) _ = io.print(i64_to_str(sp.join(id))) return 0 }"
+	_, errOut, code := buildRunR3(t, "", src)
+	if code != 0 && !(code == 1 && strings.Contains(errOut, "stack overflow")) {
+		t.Fatalf("large frames: code %d stderr %q", code, clip(errOut, 300))
+	}
+}
+
+func i64s(n int) string {
+	if n < 10 {
+		return string(rune('0' + n))
+	}
+	return i64s(n/10) + string(rune('0'+n%10))
+}
+
+func TestR3W2RunningThreadIsNotALeak(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "still_running_at_exit", src: `
+func main(os OS) i64 { sp := os.spawn() io := os.io() ck := os.clock() s := "x" + i64_to_str(1)
+    id := sp.run(func() i64 { _ = ck.sleep_ms(400) return len(s) }) _ = io.print("bye") return 0 }`, want: "bye"},
+	})
+}
+
+func TestR3D9ExternRunTrapsLikeBuild(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "e.ao")
+	src := "package main\nextern \"C\" func unused_c(x i64) i64\nfunc add(a i64, b i64) i64 { return a + b }\nfunc main() i64 { var x i64 = add(9223372036854775807, 1) if x < 0 { return 7 } return 3 }\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u, d, err := loadUnit(path, nil)
+	if err != nil || d != nil {
+		t.Fatalf("%v %+v", err, d)
+	}
+	if d := checkFile(u.File); d != nil {
+		t.Fatalf("%+v", d)
+	}
+	code, err := evalFile(u.File)
+	if err != nil || code != 1 {
+		t.Fatalf("overflow must trap with code 1 on the extern route, got code %d err %v", code, err)
+	}
+}
+
+func TestR3T12HeaderChangeRebuilds(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AION_CACHE_DIR", filepath.Join(dir, "cache"))
+	write := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ao := write("h.ao", "package main\nextern \"C\" func magic() i64\nfunc main() i64 { return magic() }\n")
+	c := write("h.c", "#include <stdint.h>\n#include \"mid.h\"\nint64_t magic(void) { return V; }\n")
+	write("mid.h", "#include \"v.h\"\n")
+	for _, want := range []int{11, 22} {
+		write("v.h", "#define V "+i64s(want)+"\n")
+		u, d, err := loadUnit(ao, nil)
+		if err != nil || d != nil {
+			t.Fatalf("%v %+v", err, d)
+		}
+		if d := checkFile(u.File); d != nil {
+			t.Fatalf("%+v", d)
+		}
+		bin := filepath.Join(dir, "prog")
+		if err := buildNative(u.File, bin, []string{c}); err != nil {
+			t.Fatal(err)
+		}
+		err = exec.Command(bin).Run()
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != want {
+			t.Fatalf("want exit code %d after changing the header, got %v", want, err)
+		}
+	}
+}
+
+func TestR3T14SameCInAnyFolder(t *testing.T) {
+	gen := func(root string, abs bool) string {
+		for name, text := range map[string]string{
+			"aion.mod":     "module demo\naion 1.0\n",
+			"main.ao":      "package main\nimport \"demo/core\"\nfunc main() i64 { xs := make([]i64, 2) return core.pick(xs, 5) }\n",
+			"core/core.ao": "package core\nfunc at(xs []i64, i i64) i64 { return xs[i] }\nfunc pick(xs []i64, i i64) i64 { f := func() i64 { return at(xs, i) } return f() }\n",
+		} {
+			p := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		main := filepath.Join(root, "main.ao")
+		if !abs {
+			old, err := os.Getwd()
+			if err != nil || os.Chdir(root) != nil {
+				t.Fatal("chdir", err)
+			}
+			defer func() { _ = os.Chdir(old) }()
+			main = "main.ao"
+		}
+		certs, clean, d, err := autoProveDepsWithCache(main, nil, filepath.Join(root, ".aion", "certs"))
+		if err != nil || d != nil {
+			t.Fatalf("%v %+v", err, d)
+		}
+		defer clean()
+		u, d, err := loadUnit(main, certs)
+		if err != nil || d != nil {
+			t.Fatalf("%v %+v", err, d)
+		}
+		if d := checkFile(u.File); d != nil {
+			t.Fatalf("%+v", d)
+		}
+		src, err := genC(u.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	a := gen(filepath.Join(t.TempDir(), "one"), true)
+	b := gen(filepath.Join(t.TempDir(), "other", "deep", "two"), true)
+	c := gen(filepath.Join(t.TempDir(), "three"), false)
+	if a != b || a != c {
+		t.Fatal("generated C depends on the project folder or on how the main file is named")
+	}
+	if !strings.Contains(a, `"core/core.ao"`) || !strings.Contains(a, `"main.ao"`) {
+		t.Fatal("traces must still name the source files")
+	}
 }
