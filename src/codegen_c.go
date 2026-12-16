@@ -4020,6 +4020,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			g.fail(ex.Span, "len() unsupported on type %q", t)
 			return "0LL", "i64"
 		}
+	case "cap":
+		c, t := unary()
+		return fmt.Sprintf("({ %s _cv = (%s); _cv != NULL ? _cv->cap : 0LL; })", cType(t), c), "i64"
 	case "sha256_hex":
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_sha256_hex(%s)", c), "str"), "str"
