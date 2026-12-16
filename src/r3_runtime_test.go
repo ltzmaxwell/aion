@@ -88,6 +88,98 @@ func buildRunR3(t *testing.T, cc, src string) (string, string, int) {
 	return so.String(), se.String(), code
 }
 
+const r3Lib = `
+type P struct { s str xs []str n i64 }
+func mks(n i64) []str { var r []str = make([]str, 0) push(mut r, "elem-" + i64_to_str(n)) push(mut r, "elem-" + i64_to_str(n + 1)) return r }
+func reset(mut xs []str) i64 { xs = mks(70) return 1 }
+func resets(mut s str) i64 { s = "new-" + i64_to_str(len(s)) return 2 }
+func resetm(mut m Map[str, str]) i64 { m = make(Map[str, str]) map_set(mut m, "k", "new" + i64_to_str(1)) return 1 }
+func bump(mut n i64) i64 { n = n + 1 return n }
+func grow(mut xs []i64) i64 { var i i64 = 0 for i < 1000 { push(mut xs, i) i = i + 1 } return 7 }
+func say(s str, n i64) i64 { print_str(s) return n }
+func setx(mut x i64, n i64) i64 { x = n return x }
+func show2(a []str, n i64) i64 { print_str(a[0]) return len(a) + n }
+func three(a i64, b i64, c i64) i64 { return a * 100 + b * 10 + c }
+`
+
+func TestR3M1OperandOrder(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "call_arg_then_mut", src: r3Lib + `
+func main() i64 { var xs []str = mks(1)
+    print_i64(show2(xs, reset(mut xs))) print_str(xs[0]) return 0 }`, want: "elem-13elem-70"},
+		{name: "struct_field_then_mut", src: r3Lib + `
+func main() i64 { var xs []str = mks(1)
+    p := P{s: xs[0], n: reset(mut xs)}
+    print_str(p.s) return 0 }`, want: "elem-1"},
+		{name: "builtin_operand_then_mut", src: r3Lib + `
+func main() i64 { var m Map[str, str] = make(Map[str, str])
+    map_set(mut m, "k", "orig-value-" + i64_to_str(9))
+    print_str(str_slice(map_get(m, "k"), 0, resetm(mut m) + 3)) return 0 }`, want: "orig"},
+		{name: "str_byte_then_mut", src: r3Lib + `
+func main() i64 { var xs []str = mks(1)
+    print_i64(str_byte(xs[0], reset(mut xs))) return 0 }`, want: "108"},
+		{name: "mut_address_taken_last", src: r3Lib + `
+func main() i64 { var xs []i64 = make([]i64, 2)
+    r := setx(mut xs[0], grow(mut xs))
+    print_i64(r) print_i64(xs[0]) print_i64(len(xs)) return 0 }`, want: "771002"},
+		{name: "scalar_operands", src: r3Lib + `
+func main() i64 { var n i64 = 1
+    print_i64(n + bump(mut n)) print_str(" ")
+    print_i64(bump(mut n) * 10 + n) print_str(" ")
+    print_i64(three(n, bump(mut n), n)) return 0 }`, want: "3 33 344"},
+		{name: "print_order_args_fields_operands", src: r3Lib + `
+type T struct { a i64 b i64 c i64 }
+func main() i64 {
+    r := three(say("1", 1), say("2", 2), say("3", 3))
+    t := T{c: say("4", 4), a: say("5", 5), b: say("6", 6)}
+    k := say("7", 7) + say("8", 8) * say("9", 9)
+    print_i64(r) print_i64(t.a * 100 + t.b * 10 + t.c) print_i64(k) return 0 }`, want: "12345678912356479"},
+		{name: "ref_field_behind_call", src: r3Lib + `
+func swap(mut r Ref[P]) i64 { r.s = "swapped" + i64_to_str(r.n) return 5 }
+func cat(a str, n i64) str { return a + i64_to_str(n) }
+func main() i64 { var r Ref[P] = new(P{s: "first-" + i64_to_str(0), n: 1})
+    print_str(cat(r.s, swap(mut r))) print_str(r.s + i64_to_str(swap(mut r))) return 0 }`, want: "first-05swapped15"},
+		{name: "map_key_and_value", src: r3Lib + `
+func main() i64 { var m Map[str, i64] = make(Map[str, i64])
+    var k str = "key-" + i64_to_str(1)
+    map_set(mut m, k, resets(mut k))
+    print_i64(map_get(m, "key-1")) print_str(k)
+    print_i64(map_has(m, k) + resets(mut k)) return 0 }`, want: "2new-52"},
+		{name: "index_base_then_index", src: r3Lib + `
+func main() i64 { var xs []str = mks(1)
+    print_str(xs[reset(mut xs)]) print_str(xs[1]) return 0 }`, want: "elem-2elem-71"},
+		{name: "slice_expr_bounds", src: r3Lib + `
+func main() i64 { var s str = "abcdef" + i64_to_str(1)
+    print_str(s[0:resets(mut s)]) print_str(s) return 0 }`, want: "abnew-7"},
+		{name: "append_reads_slice_first", src: r3Lib + `
+func main() i64 { var xs []i64 = make([]i64, 1)
+    xs = append(xs, grow(mut xs)) print_i64(len(xs)) print_i64(xs[1]) return 0 }`, want: "27"},
+		{name: "multi_return_values", src: r3Lib + `
+func f(mut s str) (str, i64, str) { return s, resets(mut s), s }
+func main() i64 { var s str = "abc" + i64_to_str(1) a, b, c := f(mut s)
+    print_str(a) print_i64(b) print_str(c) return 0 }`, want: "abc12new-4"},
+		{name: "closure_changes_captured", src: r3Lib + `
+func ap(a str, f scoped func() i64) i64 { return len(a) + f() }
+func main() i64 { var s str = "abcdefgh" + i64_to_str(1)
+    f := func() i64 { s = "z" + i64_to_str(2) return 1 }
+    k := str_concat(s, i64_to_str(f()))
+    print_str(k) print_str(s) return 0 }`, want: "abcdefgh11z2"},
+		{name: "method_mut_receiver_last", src: r3Lib + `
+func (p mut P) ed(n i64) i64 { p.s = p.s + i64_to_str(n) return n }
+func repl(mut p P) i64 { p = P{s: "fresh" + i64_to_str(1), xs: mks(3), n: 0} return 4 }
+func main() i64 { var p P = P{s: "old" + i64_to_str(1), xs: mks(1), n: 0}
+    _ = p.ed(repl(mut p)) print_str(p.s) return 0 }`, want: "fresh14"},
+		{name: "trap_after_earlier_print", src: r3Lib + `
+func main() i64 { xs := make([]i64, 1) n := len(xs) + 4
+    print_i64(say("a", 1) + xs[n]) return 0 }`, want: "a", trap: "out of bounds"},
+		{name: "mut_index_hoists_owned_temp", src: r3Lib + `
+func main() i64 { var m Map[str, i64] = make(Map[str, i64]) map_set(mut m, "a1", 1)
+    var xs []i64 = make([]i64, 4)
+    r := bump(mut xs[map_get(m, "a" + i64_to_str(1))]) q := bump(mut xs[len(mks(1))])
+    print_i64(r + q) print_i64(xs[1]) return 0 }`, want: "21"},
+	})
+}
+
 func TestR3M5ScopeFlags(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "closure_shadow_capture", src: `

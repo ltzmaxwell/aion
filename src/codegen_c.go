@@ -696,6 +696,11 @@ type cgen struct {
 	cnames         map[string]int   // times each name was declared in the C function being emitted
 	paramVars      map[string]*cvar // parameters of the function being emitted
 	alwaysGhost    map[string]bool
+	refCaptured    map[string]bool  // variables a closure of this function holds by reference
+	pins           map[Expr]cval    // operands already evaluated in source order
+	fxMemo         map[Expr]effects // per function
+	ioFns          map[string]bool  // functions that do I/O, locking or an unknown call
+	wrFns          map[string]bool  // functions that may change memory reached through a Ref
 	preSnapshotRCs []rcTemp
 	elisions       *ProofElisions
 }
@@ -2287,6 +2292,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fn, g.scopes, g.breakTargets, g.contTargets, g.defers, g.deferSeq, g.inDefer = fn, nil, nil, nil, nil, 0, false
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
+	g.resetOrder(fn.Body)
 	collectDefers(fn.Body, &g.defers)
 	needsCallGuard := g.fnMayCallOrRecurse(fn)
 	g.traceActive = g.fnNeedsTrace(fn)
@@ -2522,7 +2528,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			ty := dst.ty
 			if strings.HasPrefix(ty, "slice:") {
 				if ce, ok := s.Value.(*CallExpr); ok && ce.Callee == "append" && len(ce.Args) == 2 {
-					if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 && id.Name == s.Name {
+					if id, ok2 := ce.Args[0].Expr.(*IdentExpr); ok2 && id.Name == s.Name && !g.exprEffects(id).conflicts(g.exprEffects(ce.Args[1].Expr)) {
 						vc, vt := g.expr(ce.Args[1].Expr)
 						var elemC, vcv string
 						if ty == "slice:u8" {
@@ -2606,8 +2612,10 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 		case *IndexAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
 			if strings.HasPrefix(bt, "slice:") {
+				unpin := g.pinExprs(s.Index, s.Value)
 				ic, it := g.expr(s.Index)
 				vc, vt := g.expr(s.Value)
+				unpin()
 				idx := g.val(ic, it, "i64")
 				addr := g.find(s.Base).addr()
 				elided := g.elisions.isBoundsProven(s)
@@ -2878,6 +2886,7 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 			return "", nil, false
 		}
 		retC = "AionRet_" + mangleIdent(fn.Name)
+		defer g.pinCallArgs(fn, args)()
 		if g.needsProtectedCall(fn, args) {
 			callC = g.emitProtectedCallExpr(fn, cFuncName(fn.Name), args, retC, false)
 		} else {
@@ -2887,6 +2896,9 @@ func (g *cgen) multiCall(ce *CallExpr, n int, indent string) (string, []string, 
 			tys = append(tys, g.valTy(rt))
 		}
 	} else if strings.HasPrefix(ce.Callee, "chan_") && strings.Contains(ce.Callee, "recv") && len(ce.Args) > 0 && n == 2 {
+		if unpin := g.pinBuiltinArgs(ce); unpin != nil {
+			defer unpin()
+		}
 		chC, chT := g.expr(ce.Args[0].Expr)
 		if !strings.HasPrefix(chT, "chan:") {
 			return "", nil, false
@@ -3066,24 +3078,15 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 				g.fail(s.Span, "multi-return forwarding requires a function call")
 				return
 			}
-			callee, callArgs, ok := g.resolveCall(ce)
-			if !ok || len(callee.RetTypes) != len(g.fn.RetTypes) {
+			fmt.Fprintf(buf, "%s{\n", indent)
+			mr, _, ok := g.multiCall(ce, len(g.fn.RetTypes), indent+"    ")
+			if !ok {
 				g.fail(s.Span, "multi-return forwarding callee mismatch: %q", ce.Callee)
 				return
 			}
-			retCType := "AionRet_" + mangleIdent(callee.Name)
-			var callC string
-			if g.needsProtectedCall(callee, callArgs) {
-				callC = g.emitProtectedCallExpr(callee, cFuncName(callee.Name), callArgs, retCType, false)
-			} else {
-				callC = fmt.Sprintf("%s(%s)", cFuncName(callee.Name), g.args(callee, callArgs))
-			}
-			fmt.Fprintf(buf, "%s{\n", indent)
-			g.flushPre(indent + "    ")
-			fmt.Fprintf(buf, "%s    %s _fwd = %s;\n", indent, retCType, callC)
 			fmt.Fprintf(buf, "%s    AionRet_%s _ret;\n", indent, mangleIdent(g.fn.Name))
 			for i := range g.fn.RetTypes {
-				fmt.Fprintf(buf, "%s    _ret.r%d = _fwd.r%d;\n", indent, i, i)
+				fmt.Fprintf(buf, "%s    _ret.r%d = %s.r%d;\n", indent, i, mr, i)
 			}
 			g.flushTemps(indent + "    ")
 			g.emitReturnUnwindAndEnsures(indent+"    ", true)
@@ -3093,6 +3096,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
 			return
 		}
+		defer g.pinExprs(s.Values...)()
 		vcs := make([]string, len(s.Values))
 		for i, v := range s.Values {
 			c, t := g.expr(v)
@@ -3210,6 +3214,9 @@ func unify(a, b string) string {
 }
 
 func (g *cgen) expr(e Expr) (string, string) {
+	if v, ok := g.pins[e]; ok {
+		return v.c, v.ty
+	}
 	switch ex := e.(type) {
 	case *IntLitExpr:
 		if ex.Unsigned {
@@ -3340,7 +3347,9 @@ func (g *cgen) expr(e Expr) (string, string) {
 		g.fail(ex.Span, "field access %q on non-struct type %q", ex.Field, xt)
 		return "0", "i64"
 	case *SliceExpr:
-		bref, bt := g.expr(&IdentExpr{Name: ex.Base, Span: ex.Span})
+		base := &IdentExpr{Name: ex.Base, Span: ex.Span}
+		defer g.pinExprs(base, ex.Lo, ex.Hi)()
+		bref, bt := g.expr(base)
 		lo := "0LL"
 		if ex.Lo != nil {
 			lc, lt := g.expr(ex.Lo)
@@ -3375,6 +3384,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 			g.fail(ex.Span, "unknown struct type %q", ex.TypeName)
 			return "0", "i64"
 		}
+		var vals []Expr
+		for _, fld := range ex.Fields {
+			vals = append(vals, fld.Value)
+		}
+		defer g.pinExprs(vals...)()
 		var inits []string
 		provided := map[string]bool{}
 		for i, fld := range ex.Fields {
@@ -3401,8 +3415,13 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return fmt.Sprintf("(AionStruct_%s){%s}", ex.TypeName, strings.Join(inits, ", ")), "struct:" + ex.TypeName
 	case *IndexExpr:
 		var bc, bt string
+		base := ex.BaseExpr
+		if base == nil {
+			base = &IdentExpr{Name: ex.Base, Span: ex.Span}
+		}
+		defer g.pinExprs(base, ex.Index)()
 		if ex.BaseExpr != nil {
-			bc, bt = g.expr(ex.BaseExpr)
+			bc, bt = g.expr(base)
 			if g.isManagedRC(bt) {
 				g.tempSeq++
 				btmp := fmt.Sprintf("_ib_%d", g.tempSeq)
@@ -3411,7 +3430,7 @@ func (g *cgen) expr(e Expr) (string, string) {
 				bc = btmp
 			}
 		} else {
-			bc, bt = g.expr(&IdentExpr{Name: ex.Base, Span: ex.Span})
+			bc, bt = g.expr(base)
 		}
 		if bt == "str" {
 			ic, it := g.expr(ex.Index)
@@ -3468,40 +3487,11 @@ func (g *cgen) expr(e Expr) (string, string) {
 		}
 		if ex.Op == "&&" || ex.Op == "||" {
 			lc, _ := g.expr(ex.Left)
-			savedPre := g.stmtPre.String()
-			g.stmtPre.Reset()
-			savedTemps := g.stmtTemps
-			g.stmtTemps = nil
-			rc, _ := g.expr(ex.Right)
-			rhsPre := g.stmtPre.String()
-			rhsTemps := g.stmtTemps
-			g.stmtPre.Reset()
-			g.stmtPre.WriteString(savedPre)
-			g.stmtTemps = savedTemps
-			if rhsPre != "" || len(rhsTemps) > 0 {
-				var sb strings.Builder
-				sb.WriteString("({ ")
-				sb.WriteString(rhsPre)
-				g.tempSeq++
-				rv := fmt.Sprintf("_sc_%d", g.tempSeq)
-				fmt.Fprintf(&sb, "int %s = ((%s) != 0); ", rv, rc)
-				for i := len(rhsTemps) - 1; i >= 0; i-- {
-					fmt.Fprintf(&sb, "%s; ", g.rcDec(rhsTemps[i].name, rhsTemps[i].ty))
-				}
-				fmt.Fprintf(&sb, "%s; })", rv)
-				rc = sb.String()
-			}
+			rc := g.lazyBool(func() string { c, _ := g.expr(ex.Right); return c })
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
+		defer g.pinExprs(ex.Left, ex.Right)()
 		lc, lt := g.expr(ex.Left)
-		if lt == "str" && !g.inEnsures {
-			// Retain LHS string across RHS evaluation so `s = s + replace_str(mut s)` cannot UAF `s`.
-			g.tempSeq++
-			lsTmp := fmt.Sprintf("_ls_%d", g.tempSeq)
-			fmt.Fprintf(&g.stmtPre, "AionStr %s = %s;\naion_str_inc(%s);\n", lsTmp, lc, lsTmp)
-			g.stmtTemps = append(g.stmtTemps, rcTemp{name: lsTmp, ty: "str"})
-			lc = lsTmp
-		}
 		rc, rt := g.expr(ex.Right)
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
@@ -3639,7 +3629,36 @@ func (g *cgen) expr(e Expr) (string, string) {
 	return "0", "i64"
 }
 
+// lazyBool emits a condition whose own temporaries are created and released only when C reaches it.
+func (g *cgen) lazyBool(emit func() string) string {
+	savedPre, savedTemps := g.stmtPre.String(), g.stmtTemps
+	g.stmtPre.Reset()
+	g.stmtTemps = nil
+	c := emit()
+	pre, temps := g.stmtPre.String(), g.stmtTemps
+	g.stmtPre.Reset()
+	g.stmtPre.WriteString(savedPre)
+	g.stmtTemps = savedTemps
+	if pre == "" && len(temps) == 0 {
+		return c
+	}
+	var sb strings.Builder
+	sb.WriteString("({ ")
+	sb.WriteString(pre)
+	g.tempSeq++
+	rv := fmt.Sprintf("_sc_%d", g.tempSeq)
+	fmt.Fprintf(&sb, "int %s = ((%s) != 0); ", rv, c)
+	for i := len(temps) - 1; i >= 0; i-- {
+		fmt.Fprintf(&sb, "%s; ", g.rcDec(temps[i].name, temps[i].ty))
+	}
+	fmt.Fprintf(&sb, "%s; })", rv)
+	return sb.String()
+}
+
 func (g *cgen) call(ex *CallExpr) (string, string) {
+	if unpin := g.pinBuiltinArgs(ex); unpin != nil {
+		defer unpin()
+	}
 	argv := func(i int) (string, string) { return g.expr(ex.Args[i].Expr) }
 	unary := func() (string, string) {
 		if len(ex.Args) != 1 {
@@ -4344,6 +4363,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 				ty := recv.ty
 				{
 					if strings.HasPrefix(ty, "cap:") {
+						defer g.pinArgs(nil, ex.Args)()
 						return g.emitCapCall(recvName, ty, methName, ex.Args, ex.Span)
 					}
 					if strings.HasPrefix(ty, "iface:") {
@@ -4355,7 +4375,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 									body.WriteString("({ ")
 									ki := fmt.Sprintf("_ki_%d", g.tempSeq)
 									g.tempSeq++
-									rref := g.varRef(recvName)
+									recv := &IdentExpr{Name: recvName, Span: ex.Span}
+									defer g.pinArgs(recv, ex.Args)()
+									rref, _ := g.expr(recv)
 									fmt.Fprintf(&body, "%s %s = %s; if (%s.vt == NULL) aion_fail(\"nil interface method call\"); %s; ", cType(ty), ki, rref, ki, g.rcInc(ki, ty))
 									margs := []string{ki + ".self"}
 									var kept []rcTemp
@@ -4424,7 +4446,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		{
 			if fty, exists := g.lookupOpt(ex.Callee); exists && strings.HasPrefix(fty, "fn:") {
 				ptys, rty := parseFnSig(fty)
-				fvar := g.varRef(ex.Callee)
+				callee := &IdentExpr{Name: ex.Callee, Span: ex.Span}
+				defer g.pinArgs(callee, ex.Args)()
+				fvar, _ := g.expr(callee)
 				var body bytes.Buffer
 				body.WriteString("({ ")
 				kf := fmt.Sprintf("_kf_%d", g.tempSeq)
@@ -4482,6 +4506,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		name = fn.Name
 	}
 	retTy := g.valTy(fn.RetType)
+	defer g.pinCallArgs(fn, ex.Args)()
 	if fn.ExternABI == "" && len(ex.Args) == len(fn.Params) && g.needsProtectedCall(fn, ex.Args) {
 		exprStr := g.emitProtectedCallExpr(fn, name, ex.Args, cType(retTy), retTy == "void" || retTy == "")
 		if retTy == "void" || retTy == "" {
