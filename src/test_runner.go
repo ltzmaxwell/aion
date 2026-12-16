@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -325,6 +324,40 @@ func checkTestSignature(file string, fn *FnDecl) *Diagnostic {
 		fmt.Sprintf("test function %q %s (rename it if it is only a helper)", fn.Name, why))
 }
 
+// isMainProgram tells if the `package main` files of dir form one program. Separate scripts
+// that each have a main do not, so a test next to them stands alone.
+func isMainProgram(dir string) bool {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
+	mains, n := 0, 0
+	for _, p := range files {
+		if strings.HasSuffix(p, "_test.ao") {
+			continue
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		f, d := parseFile(p, string(raw))
+		if d != nil || f.Package != "main" {
+			return false
+		}
+		n++
+		for _, fn := range f.Funcs {
+			if fn.Recv == nil && fn.Name == "main" {
+				mains++
+			}
+		}
+	}
+	return n > 0 && mains <= 1
+}
+
+// leaked tells if the runtime's own leak check ended the program; the program may print the word itself.
+func leaked(r *testRun) bool {
+	var exit *exec.ExitError
+	return errors.As(r.err, &exit) && exit.ExitCode() == 99 &&
+		strings.Contains("\n"+r.stderr, "\naion leak detected: ")
+}
+
 func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string) (res testGroupResult) {
 	origDir := filepath.Dir(testFiles[0])
 	dispDir := origDir
@@ -340,9 +373,9 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	// Parse test files to discover test functions and package mode (main vs white-box pkg).
 	var tests []testFn
-	isWhiteBox := false
+	// Tests see the files next to them, unless a `package main` test imports the package it tests.
+	isWhiteBox := isMainProgram(origDir)
 	for _, tf := range testFiles {
 		raw, err := os.ReadFile(tf)
 		if err != nil {
@@ -566,8 +599,13 @@ func swapMain(f *File) *FnDecl {
 	if own != nil {
 		own.Name = ownMainName
 		for _, fn := range f.Funcs {
-			if !fn.Imported && !declaresMain(reflect.ValueOf(fn), map[uintptr]bool{}) {
-				renameMainUses(reflect.ValueOf(fn), map[uintptr]bool{})
+			if !fn.Imported {
+				uses := &nameResolver{visit: func(p *string) {
+					if *p == "main" { // a variable or a field of that name is not the function
+						*p = ownMainName
+					}
+				}}
+				uses.fn(fn)
 			}
 		}
 	}
@@ -575,65 +613,6 @@ func swapMain(f *File) *FnDecl {
 		harness.Name = "main"
 	}
 	return harness
-}
-
-// declaresMain tells if v declares or assigns a variable called main, which
-// then is what `main` means there.
-func declaresMain(v reflect.Value, seen map[uintptr]bool) bool {
-	found := false
-	eachStruct(v, seen, func(s reflect.Value) {
-		switch s.Addr().Interface().(type) {
-		case *CallExpr, *IdentExpr, *FnDecl, *StrLitExpr:
-			return
-		}
-		for i := 0; i < s.NumField(); i++ {
-			if s.Field(i).Kind() == reflect.String && s.Field(i).String() == "main" {
-				found = true
-			}
-		}
-	})
-	return found
-}
-
-func renameMainUses(v reflect.Value, seen map[uintptr]bool) {
-	eachStruct(v, seen, func(s reflect.Value) {
-		switch x := s.Addr().Interface().(type) {
-		case *CallExpr:
-			if x.Callee == "main" {
-				x.Callee = ownMainName
-			}
-		case *IdentExpr:
-			if x.Name == "main" {
-				x.Name = ownMainName
-			}
-		}
-	})
-}
-
-// eachStruct visits every syntax node under v once.
-func eachStruct(v reflect.Value, seen map[uintptr]bool, visit func(reflect.Value)) {
-	switch v.Kind() {
-	case reflect.Ptr:
-		if !v.IsNil() && !seen[v.Pointer()] {
-			seen[v.Pointer()] = true
-			eachStruct(v.Elem(), seen, visit)
-		}
-	case reflect.Interface:
-		if !v.IsNil() {
-			eachStruct(v.Elem(), seen, visit)
-		}
-	case reflect.Slice:
-		for i := 0; i < v.Len(); i++ {
-			eachStruct(v.Index(i), seen, visit)
-		}
-	case reflect.Struct:
-		if v.CanAddr() {
-			visit(v)
-		}
-		for i := 0; i < v.NumField(); i++ {
-			eachStruct(v.Field(i), seen, visit)
-		}
-	}
 }
 
 func stageTestSource(from, to, origDir string) error {
@@ -854,13 +833,12 @@ func judgeTestRun(r *testRun, tests []testFn, dispDir string) []Diagnostic {
 	if r.current >= 0 && r.waiting[r.current] {
 		threads = " while waiting for a thread it started and did not join"
 	}
-	leak := strings.Contains(strings.ToLower(r.stderr), "leak")
 	switch {
 	case r.stopped:
 		add(suite, "%s: the test run was interrupted", suite.name)
 	case r.timedOut:
 		add(suite, "%s: stopped after the time limit of %s%s", suite.name, testTimeout, threads)
-	case leak:
+	case leaked(r):
 		add(suite, "(Perceus RC leak detected)")
 	case r.err != nil:
 		add(suite, "%s: %v%s", suite.name, r.err, threads)
