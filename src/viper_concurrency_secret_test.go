@@ -68,7 +68,11 @@ func send_positive_job(ch Chan[i64] invariant (msg) msg > 0, job_id i64) i64
 func recv_positive_job(ch Chan[i64] invariant (msg) msg > 0) i64
     ensures result > 0
 {
-    return chan_recv(ch)
+    v, ok := chan_recv(ch)
+    if ok {
+        return v
+    }
+    return 1
 }
 `
 	// Verify formatter idempotence on resource invariants first.
