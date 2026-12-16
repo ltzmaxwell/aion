@@ -354,11 +354,7 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 			seen[prm.Name] = true
 		}
 	}
-	if cs, ok := constraints(ensuresExpr, env); ok {
-		for _, c := range cs {
-			collectBaseVars(c.L, seen)
-		}
-	}
+	smtGoalVars(ensuresExpr, env, seen)
 	vars := make([]string, 0, len(seen))
 	for v := range seen {
 		vars = append(vars, v)
@@ -430,6 +426,23 @@ func smtBoolContract(e Expr, env map[string]lin) string {
 		return "(and " + strings.Join(parts, " ") + ")"
 	}
 	return smtExprFromAST(e)
+}
+
+// smtGoalVars collects the variables that smtGoal writes for e.
+func smtGoalVars(e Expr, env map[string]lin, out map[string]bool) {
+	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
+		for _, c := range cs {
+			collectBaseVars(c.L, out)
+		}
+		return
+	}
+	switch x := e.(type) {
+	case *UnaryExpr:
+		smtGoalVars(x.X, env, out)
+	case *BinaryExpr:
+		smtGoalVars(x.Left, env, out)
+		smtGoalVars(x.Right, env, out)
+	}
 }
 
 // smtGoal translates a clause exactly, or reports that it cannot.

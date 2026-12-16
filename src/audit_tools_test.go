@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,40 @@ func TestRunnerTellsItsLeakReportFromTheProgramsText(t *testing.T) {
 	})
 	if out, errOut, code := runAionc(t, ring, "test", "p"); code == 0 || !strings.Contains(out+errOut, "Perceus RC leak") {
 		t.Errorf("a real leak must fail: rc=%d\n%s%s", code, out, errOut)
+	}
+}
+
+// A variable that only an `||`, `!` or `==>` clause names must be declared too.
+func TestSMTDeclaresVariablesOfEveryClause(t *testing.T) {
+	t.Parallel()
+	z3, err := exec.LookPath("z3")
+	if err != nil {
+		t.Skip("no z3")
+	}
+	clauses := []struct{ ensures, want string }{
+		{"s.x > 0 || result == n", "unsat"},
+		{"!(s.x > 3 && n > 2) || result == n", "unsat"},
+		{"(s.x > 5 ==> n > 0) || result == n", "unsat"},
+		{"len(xs) > 3 || result == n", "unsat"},
+		{"s.x * n > 3 || s.x / 2 > 3 || result == n", "unsat"},
+		{"s.x > 0 || result == n + 1", "sat"},
+		{"len(xs) > 3 || s.x == result", "sat"},
+	}
+	for _, tc := range clauses {
+		src := "package main\ntype S struct { x i64 }\nfunc f(s S, xs []i64, n i64) i64\n    ensures " + tc.ensures + "\n{ return n }\nfunc main() i64 { return 0 }\n"
+		f, d := parseFile("a.ao", src)
+		if d == nil {
+			d = checkFile(f)
+		}
+		if d != nil {
+			t.Fatalf("%s: %+v", tc.ensures, d)
+		}
+		q := emitSMT(f)
+		cmd := exec.Command(z3, "-in")
+		cmd.Stdin = strings.NewReader(q)
+		ans, _ := cmd.CombinedOutput()
+		if strings.TrimSpace(string(ans)) != tc.want {
+			t.Errorf("%s: z3 says %s, want %s\n%s", tc.ensures, ans, tc.want, q)
+		}
 	}
 }
