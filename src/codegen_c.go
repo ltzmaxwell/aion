@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -583,6 +584,23 @@ static inline uint32_t aion_f64_to_u32(double x) {
     uint64_t v = aion_f64_to_u64(x);
     if (v > 4294967295ULL) return 0;
     return (uint32_t)v;
+}
+// The sign of a - b without rounding; NaN when b is NaN, so every comparison but != is false.
+static inline __attribute__((unused)) double aion_cmp_i64_f64(int64_t a, double b) {
+    if (b != b) return b;
+    if (b >= 9223372036854775808.0) return -1;
+    if (b < -9223372036854775808.0) return 1;
+    int64_t t = (int64_t)b;
+    if (a != t) return a < t ? -1 : 1;
+    return (double)t - b;
+}
+static inline __attribute__((unused)) double aion_cmp_u64_f64(uint64_t a, double b) {
+    if (b != b) return b;
+    if (b >= 18446744073709551616.0) return -1;
+    if (b < 0) return 1;
+    uint64_t t = (uint64_t)b;
+    if (a != t) return a < t ? -1 : 1;
+    return (double)t - b;
 }
 static inline int64_t aion_f32_to_i64(float x) { return aion_f64_to_i64((double)x); }
 static inline uint64_t aion_f32_to_u64(float x) { return aion_f64_to_u64((double)x); }
@@ -3804,6 +3822,12 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if ty == "flit" {
 				ty = "f64"
 			}
+			if isIntType(lt) && isFloatTy(rt) {
+				return g.cmpIntFloat(ex.Left, lc, lt, ex.Op, rc), "bool"
+			}
+			if isFloatTy(lt) && isIntType(rt) {
+				return g.cmpIntFloat(ex.Right, rc, rt, flipCmp(ex.Op), lc), "bool"
+			}
 			// Exact mathematical comparison when mixing u64 with any signed/narrow int or literal:
 			// never cast uint64_t down to signed int64_t (which wraps u64 >= 2^63 negative!).
 			if lt == "u64" || rt == "u64" {
@@ -3865,6 +3889,44 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		return g.call(ex)
 	}
 	return "0", "i64"
+}
+
+// cmpIntFloat compares an integer with a float by their exact values.
+func (g *cgen) cmpIntFloat(e Expr, n, ty, op, f string) string {
+	if f64Holds(e, ty) {
+		return fmt.Sprintf("((double)(%s) %s (double)(%s))", n, op, f)
+	}
+	if ty != "u64" {
+		ty = "i64"
+	}
+	return fmt.Sprintf("(aion_cmp_%s_f64(%s, (double)(%s)) %s 0)", ty, n, f, op)
+}
+
+// f64Holds reports whether every value of the integer e of type ty is exact as an f64.
+func f64Holds(e Expr, ty string) bool {
+	if lit, ok := e.(*IntLitExpr); ok {
+		n := big.NewInt(lit.Val)
+		if lit.Unsigned {
+			n.SetUint64(lit.UVal)
+		}
+		return floatHolds(n, "f64")
+	}
+	return intBits(ty) <= 32
+}
+
+// flipCmp is the comparison that holds for (b, a) when op holds for (a, b).
+func flipCmp(op string) string {
+	switch op {
+	case "<":
+		return ">"
+	case "<=":
+		return ">="
+	case ">":
+		return "<"
+	case ">=":
+		return "<="
+	}
+	return op
 }
 
 // lazyBool emits a condition whose own temporaries are created and released only when C reaches it.
