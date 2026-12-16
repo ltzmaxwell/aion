@@ -34,12 +34,13 @@ type pstate struct {
 	guards     []cons      // other trap conditions, used only to validate counterexamples
 	incomplete bool        // some condition on this path could not be expressed
 	unsure     int         // path conditions that depend on values which are not inputs
+	inArm      bool        // inside a match arm or switch case, whose condition may not be known
 }
 
 func (p *prover) save() pstate {
 	nf, nl, nr, ng, np := len(p.facts), len(p.later), len(p.laterRng), len(p.guards), len(p.ranged)
 	return pstate{bx: cloneBox(p.bx), facts: p.facts[:nf:nf], env: cloneEnv(p.env), later: p.later[:nl:nl],
-		laterRng: p.laterRng[:nr:nr], ranged: p.ranged[:np:np], guards: p.guards[:ng:ng], incomplete: p.incomplete, unsure: p.unsure}
+		laterRng: p.laterRng[:nr:nr], ranged: p.ranged[:np:np], guards: p.guards[:ng:ng], incomplete: p.incomplete, unsure: p.unsure, inArm: p.inArm}
 }
 
 func (p *prover) restore(s pstate) {
