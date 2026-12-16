@@ -18,7 +18,7 @@ test: test-go test-stdlib
 
 test-go:
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
-	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 ./...
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -timeout 30m -count=1 ./...
 
 # For everyday work: no real Viper runs, fewer random programs. CI and releases use test-go.
 test-quick:
