@@ -1127,10 +1127,20 @@ func (p *Parser) appendStmt(list []Stmt) ([]Stmt, *Diagnostic) {
 	return append(append(list, p.pending...), st), nil
 }
 
+// unusedName changes name until the source has no word like it.
+func (p *Parser) unusedName(name string) string {
+	for i := 0; i < len(p.toks); i++ {
+		if p.toks[i].Kind == TokIdent && p.toks[i].Text == name {
+			name, i = name+"_", -1
+		}
+	}
+	return name
+}
+
 // hoist stores e in a fresh temporary declared before the current statement.
 func (p *Parser) hoist(e Expr) Expr {
 	sp := e.exprSpan()
-	name := fmt.Sprintf("tmp__%d_%d_%d", sp.Line, sp.Col, len(p.pending))
+	name := p.unusedName(fmt.Sprintf("tmp__%d_%d_%d", sp.Line, sp.Col, len(p.pending)))
 	p.pending = append(p.pending, &VarDeclStmt{Name: name, Init: e, Span: sp, NameSpan: sp})
 	return &IdentExpr{Name: name, Span: sp}
 }
@@ -1195,7 +1205,7 @@ func (p *Parser) assignInner(x *IndexExpr, val Expr, sp Span) (Stmt, *Diagnostic
 	if exprCalls(val) || exprMentions(val, root.Name) {
 		val = p.hoist(val)
 	}
-	name := fmt.Sprintf("tmp__%d_%d_at", sp.Line, sp.Col)
+	name := p.unusedName(fmt.Sprintf("tmp__%d_%d_at", sp.Line, sp.Col))
 	st := &IndexAssignStmt{Base: name, Index: idx, Value: val, Span: x.Span}
 	return &WithStmt{Name: name, IsMut: true, Target: x.BaseExpr, Body: []Stmt{st}, Span: x.Span, NameSpan: x.Span}, nil
 }
@@ -1750,7 +1760,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if err != nil {
 			return nil, err
 		}
-		val := &BinaryExpr{Op: binOp, Left: e, Right: rhs, Span: op.Span}
+		val := &BinaryExpr{Op: binOp, Left: copyExpr(e), Right: rhs, Span: op.Span}
 		return p.makeAssign(e, val, op.Span)
 	case TokPlusPlus, TokMinusMinus:
 		op := p.next()
@@ -1759,7 +1769,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 			binOp = "-"
 		}
 		p.onceTarget(e, false)
-		val := &BinaryExpr{Op: binOp, Left: e, Right: &IntLitExpr{Val: 1, Span: op.Span}, Span: op.Span}
+		val := &BinaryExpr{Op: binOp, Left: copyExpr(e), Right: &IntLitExpr{Val: 1, Span: op.Span}, Span: op.Span}
 		return p.makeAssign(e, val, op.Span)
 	}
 	return &ExprStmt{Expr: e, Span: e.exprSpan()}, nil
