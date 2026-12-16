@@ -39,3 +39,14 @@ func test_parse_flags_and_positionals() {
     u := fs.usage_text()
     assert(str_find(u, "--port i64") >= 0, "usage_text")
 }
+
+func test_parse_i64_limits() {
+    low, ok1 := parse_i64_strict("-9223372036854775808")
+    assert(ok1 && low == -9223372036854775807 - 1, "smallest i64")
+    high, ok2 := parse_i64_strict("+9223372036854775807")
+    assert(ok2 && high == 9223372036854775807, "largest i64")
+    _, ok3 := parse_i64_strict("9223372036854775808")
+    _, ok4 := parse_i64_strict("-9223372036854775809")
+    _, ok5 := parse_i64_strict("-")
+    assert(!ok3 && !ok4 && !ok5, "one past each limit, and a lone sign")
+}

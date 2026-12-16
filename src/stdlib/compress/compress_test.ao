@@ -68,3 +68,29 @@ func test_roundtrip_and_checksum_errors() {
     _, cerr := gzip_decompress(bad)
     assert(errors.is_code(cerr, errors.ERR_INVALID), "corrupted gzip CRC rejected")
 }
+
+func test_gzip_members_and_trailing_bytes() {
+    a := str_to_bytes("first ")
+    b := str_to_bytes("second")
+    var joined []u8 = gzip_compress(a)
+    tail := gzip_compress(b)
+    var i i64 = 0
+    for i < len(tail) {
+        push(mut joined, tail[i])
+        i++
+    }
+    out, err := gzip_decompress(joined)
+    assert(errors.is_ok(err) && bytes_to_str(out) == "first second", "both members")
+    _, e0 := gzip_decompress(make([]u8, 0))
+    assert(errors.is_err(e0), "empty input")
+    push(mut joined, u8(7))
+    _, e1 := gzip_decompress(joined)
+    assert(errors.is_err(e1), "bytes after the last member")
+
+    var z []u8 = zlib_compress(a)
+    zo, e2 := zlib_decompress(z)
+    assert(errors.is_ok(e2) && bytes_to_str(zo) == "first ", "zlib")
+    push(mut z, u8(0))
+    _, e3 := zlib_decompress(z)
+    assert(errors.is_err(e3), "bytes after the zlib checksum")
+}

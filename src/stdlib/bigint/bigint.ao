@@ -104,15 +104,19 @@ func from_i64(v i64) BigInt {
         return zero()
     }
     var neg i64 = 0
-    var mag i64 = v
     if v < 0 {
         neg = 1
-        mag = 0 - v
     }
+    // The smallest i64 has no positive counterpart, so each group changes sign on its own.
+    var rest i64 = v
     var limbs []i64 = make([]i64, 0)
-    for mag > 0 {
-        push(mut limbs, mag % 1000000000)
-        mag = mag / 1000000000
+    for rest != 0 {
+        var limb i64 = rest % 1000000000
+        if limb < 0 {
+            limb = 0 - limb
+        }
+        push(mut limbs, limb)
+        rest = rest / 1000000000
     }
     return BigInt{neg: neg, limbs: limbs}
 }
