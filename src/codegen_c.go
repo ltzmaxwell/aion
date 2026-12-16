@@ -702,7 +702,14 @@ static int64_t aion_file_len(const char* path) {
 
 `
 
-func mangleIdent(name string) string { return strings.ReplaceAll(name, ".", "__") }
+// mangleIdent writes a dotted name as one C identifier. A name that already holds "__" is
+// escaped, so a function `A__m` and a method `A.m` stay apart.
+func mangleIdent(name string) string {
+	if strings.Contains(name, "__") {
+		return "u_" + strings.NewReplacer("_", "_1", ".", "_2").Replace(name)
+	}
+	return strings.ReplaceAll(name, ".", "__")
+}
 
 type rcTemp struct {
 	name string
@@ -1487,7 +1494,7 @@ func cFuncName(name string) string {
 	if name == "main" {
 		return "aion_main"
 	}
-	return "aion_fn_" + strings.ReplaceAll(name, ".", "__")
+	return "aion_fn_" + mangleIdent(name)
 }
 
 func valTy(t TypeRef) string {
@@ -3357,7 +3364,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		}
 		return fmt.Sprintf("%dLL", ex.Val), "i64"
 	case *FloatLitExpr:
-		return ex.Text, "flit"
+		// The parser folds each minus into Text; C would read "--" as a decrement.
+		return strings.ReplaceAll(ex.Text, "--", ""), "flit"
 	case *BoolLitExpr:
 		if ex.Val {
 			return "1", "bool"
@@ -3446,7 +3454,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		case "u8", "u16", "u32", "u64":
 			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
 		}
-		return fmt.Sprintf("(-%s)", c), t
+		return fmt.Sprintf("(-(%s))", c), t
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
 			if ed, ok2 := g.enums[id.Name]; ok2 {
