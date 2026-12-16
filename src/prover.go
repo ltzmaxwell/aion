@@ -925,6 +925,7 @@ type retPath struct {
 
 type prover struct {
 	file           string
+	exprTypes      map[Expr]TypeRef
 	structs        map[string]*StructDecl
 	enums          map[string]*EnumDecl
 	funcs          map[string]*FnDecl
@@ -1052,6 +1053,7 @@ func (p *prover) fnHasTier2Pre() bool {
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
 	p := &prover{
 		file:           f.Path,
+		exprTypes:      f.ExprTypes,
 		structs:        map[string]*StructDecl{},
 		enums:          map[string]*EnumDecl{},
 		funcs:          map[string]*FnDecl{},
@@ -1254,6 +1256,7 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 func (p *prover) collectImportedElisions(fn *FnDecl) {
 	pe := &prover{
 		file:           fn.File,
+		exprTypes:      p.exprTypes,
 		structs:        p.structs,
 		enums:          p.enums,
 		funcs:          p.funcs,
@@ -1881,10 +1884,20 @@ func (p *prover) exprIntType(e Expr) string {
 		if ty, ok := p.varTypes[x.Name]; ok && isIntType(ty) {
 			return ty
 		}
+		if p.exprTypes != nil {
+			if ty, ok := p.exprTypes[e]; ok && isIntType(ty.Name) {
+				return ty.Name
+			}
+		}
 	case *FieldExpr:
 		if id, ok := x.X.(*IdentExpr); ok {
 			if ty, ok2 := p.varTypes[id.Name+"."+x.Field]; ok2 && isIntType(ty) {
 				return ty
+			}
+		}
+		if p.exprTypes != nil {
+			if ty, ok := p.exprTypes[e]; ok && isIntType(ty.Name) {
+				return ty.Name
 			}
 		}
 	case *UnaryExpr:
