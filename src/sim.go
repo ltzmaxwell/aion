@@ -133,6 +133,41 @@ func buildSimBinary(filePath string, depCerts []string, outBin string) (*File, *
 	return u.File, nil, nil
 }
 
+// readFaultFile returns the fault numbers of a --fault-file: the "seqs" list that --shrink writes.
+func readFaultFile(path string) ([]int64, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the fault file: %w", err)
+	}
+	var doc struct {
+		Seqs *[]int64 `json:"seqs"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("fault file %s is not valid: %w", path, err)
+	}
+	if doc.Seqs == nil {
+		return nil, fmt.Errorf("fault file %s has no \"seqs\" list", path)
+	}
+	return *doc.Seqs, nil
+}
+
+// writeFaultList stores fault numbers in the form the simulated program reads.
+func writeFaultList(path string, seqs []int64) error {
+	var b strings.Builder
+	for _, s := range seqs {
+		fmt.Fprintln(&b, s)
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
+func faultSeqs(events []SimFaultEvent) []int64 {
+	seqs := make([]int64, len(events))
+	for i, e := range events {
+		seqs[i] = e.Seq
+	}
+	return seqs
+}
+
 func parseFaultTrace(path string) []SimFaultEvent {
 	f, err := os.Open(path)
 	if err != nil {
@@ -154,7 +189,7 @@ func parseFaultTrace(path string) []SimFaultEvent {
 	return events
 }
 
-func execSimSeed(binPath string, seed int64, cfg SimConfig, recordTrace bool, faultFileOverride string) SimRunResult {
+func execSimSeed(binPath string, seed int64, cfg SimConfig, recordTrace bool, faultList string) SimRunResult {
 	t0 := time.Now()
 	res := SimRunResult{Seed: seed}
 
@@ -176,7 +211,13 @@ func execSimSeed(binPath string, seed int64, cfg SimConfig, recordTrace bool, fa
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, binPath, cfg.RunArgs...)
-	env := append([]string{}, os.Environ()...)
+	var env []string
+	for _, kv := range os.Environ() {
+		// Only the command line decides what is simulated.
+		if !strings.HasPrefix(kv, "AION_SIM_") {
+			env = append(env, kv)
+		}
+	}
 	env = append(env,
 		fmt.Sprintf("AION_SIM_SEED=%d", seed),
 		fmt.Sprintf("AION_SIM_DROP_BPS=%d", cfg.DropBps),
@@ -192,12 +233,8 @@ func execSimSeed(binPath string, seed int64, cfg SimConfig, recordTrace bool, fa
 	if tracePath != "" {
 		env = append(env, "AION_SIM_TRACE_OUT="+tracePath)
 	}
-	ff := cfg.FaultFile
-	if faultFileOverride != "" {
-		ff = faultFileOverride
-	}
-	if ff != "" {
-		env = append(env, "AION_SIM_FAULT_FILE="+ff)
+	if faultList != "" {
+		env = append(env, "AION_SIM_FAULT_FILE="+faultList)
 	}
 	cmd.Env = env
 
@@ -237,12 +274,8 @@ func execSimSeed(binPath string, seed int64, cfg SimConfig, recordTrace bool, fa
 }
 
 func writeFaultSeqFile(path string, events []SimFaultEvent) error {
-	seqs := make([]int64, len(events))
-	for i, e := range events {
-		seqs[i] = e.Seq
-	}
 	b, err := json.MarshalIndent(map[string]any{
-		"seqs":   seqs,
+		"seqs":   faultSeqs(events),
 		"events": events,
 	}, "", "  ")
 	if err != nil {
@@ -253,9 +286,9 @@ func writeFaultSeqFile(path string, events []SimFaultEvent) error {
 
 // shrinkFaultTrace performs delta debugging (binary halving + 1-minimal pass)
 // to find the smallest subset of injected fault events that still triggers the failure.
-func shrinkFaultTrace(binPath, filePath string, fail SimRunResult, cfg SimConfig) SimShrinkResult {
+func shrinkFaultTrace(binPath, filePath string, fail SimRunResult, cfg SimConfig) (SimShrinkResult, error) {
 	cur := append([]SimFaultEvent{}, fail.Faults...)
-	tmpFile, err := os.CreateTemp("", "aion_sim_shrink_*.json")
+	tmpFile, err := os.CreateTemp("", "aion_sim_shrink_*.txt")
 	tmpPath := ""
 	if err == nil {
 		tmpPath = tmpFile.Name()
@@ -267,7 +300,7 @@ func shrinkFaultTrace(binPath, filePath string, fail SimRunResult, cfg SimConfig
 		if tmpPath == "" {
 			return false
 		}
-		if err := writeFaultSeqFile(tmpPath, cands); err != nil {
+		if err := writeFaultList(tmpPath, faultSeqs(cands)); err != nil {
 			return false
 		}
 		r := execSimSeed(binPath, fail.Seed, cfg, false, tmpPath)
@@ -317,7 +350,9 @@ func shrinkFaultTrace(binPath, filePath string, fail SimRunResult, cfg SimConfig
 	if outPath == "" {
 		outPath = filepath.Join(os.TempDir(), fmt.Sprintf("aion_sim_seed%d_min_faults.json", fail.Seed))
 	}
-	_ = writeFaultSeqFile(outPath, cur)
+	if err := writeFaultSeqFile(outPath, cur); err != nil {
+		return SimShrinkResult{}, fmt.Errorf("cannot save the shrunk faults: %w", err)
+	}
 
 	var replayParts []string
 	replayParts = append(replayParts, "aionc", "sim", "--seed", strconv.FormatInt(fail.Seed, 10))
@@ -344,7 +379,7 @@ func shrinkFaultTrace(binPath, filePath string, fail SimRunResult, cfg SimConfig
 		Faults:          cur,
 		FaultFile:       outPath,
 		ReplayCmd:       strings.Join(replayParts, " "),
-	}
+	}, nil
 }
 
 func runSimSweep(filePath string, cfg SimConfig) (SimSweepReport, *Diagnostic, error) {
@@ -357,6 +392,18 @@ func runSimSweep(filePath string, cfg SimConfig) (SimSweepReport, *Diagnostic, e
 	}
 	defer os.RemoveAll(tmpDir)
 	binPath := filepath.Join(tmpDir, "sim_prog")
+
+	faultList := ""
+	if cfg.FaultFile != "" {
+		seqs, err := readFaultFile(cfg.FaultFile)
+		if err != nil {
+			return rep, nil, err
+		}
+		faultList = filepath.Join(tmpDir, "faults.txt")
+		if err := writeFaultList(faultList, seqs); err != nil {
+			return rep, nil, err
+		}
+	}
 
 	_, diag, err := buildSimBinary(filePath, cfg.DepCerts, binPath)
 	if err != nil || diag != nil {
@@ -392,7 +439,7 @@ func runSimSweep(filePath string, cfg SimConfig) (SimSweepReport, *Diagnostic, e
 		go func() {
 			defer wg.Done()
 			for seed := range seedCh {
-				r := execSimSeed(binPath, seed, cfg, totalSeeds == 1, "")
+				r := execSimSeed(binPath, seed, cfg, totalSeeds == 1, faultList)
 				mu.Lock()
 				if sample == nil && seed == cfg.SeedStart {
 					cp := r
@@ -420,11 +467,14 @@ func runSimSweep(filePath string, cfg SimConfig) (SimSweepReport, *Diagnostic, e
 		first := fails[0]
 		// Re-run first failing seed with trace recording enabled so faults are captured cleanly.
 		if first.FaultCount == 0 && (cfg.DropBps > 0 || cfg.Partition || cfg.CrashWAL) {
-			first = execSimSeed(binPath, first.Seed, cfg, true, "")
+			first = execSimSeed(binPath, first.Seed, cfg, true, faultList)
 		}
 		rep.FirstFail = &first
 		if cfg.Shrink {
-			sh := shrinkFaultTrace(binPath, filePath, first, cfg)
+			sh, err := shrinkFaultTrace(binPath, filePath, first, cfg)
+			if err != nil {
+				return rep, nil, err
+			}
 			rep.Shrunk = &sh
 		}
 	}
@@ -446,6 +496,10 @@ func parseRangeInt64(s string) (int64, int64, error) {
 	return v, v, err
 }
 
+// simValueOptions are the options that take the next argument.
+var simValueOptions = map[string]bool{"--seed": true, "--seeds": true, "--workers": true, "--drop-bps": true,
+	"--delay-ms": true, "--fault-file": true, "--shrink-out": true, "--timeout-ms": true, "--dep-cert": true}
+
 func runSimCLI(args []string) int {
 	cfg := defaultSimConfig()
 	var pos []string
@@ -454,6 +508,10 @@ func runSimCLI(args []string) int {
 		if args[i] == "--" {
 			cfg.RunArgs = append(cfg.RunArgs, args[i+1:]...)
 			break
+		}
+		if simValueOptions[args[i]] && (i+1 >= len(args) || args[i+1] == "--") {
+			fmt.Fprintf(os.Stderr, "%s needs a value\n", args[i])
+			return 2
 		}
 		switch args[i] {
 		case "--json":
@@ -465,81 +523,71 @@ func runSimCLI(args []string) int {
 		case "--shrink":
 			cfg.Shrink = true
 		case "--seed":
-			if i+1 < len(args) {
-				i++
-				v, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "invalid --seed %q\n", args[i])
-					return 2
-				}
-				cfg.SeedStart, cfg.SeedEnd = v, v
+			i++
+			v, err := strconv.ParseInt(args[i], 10, 64)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "invalid --seed %q\n", args[i])
+				return 2
 			}
+			cfg.SeedStart, cfg.SeedEnd = v, v
 		case "--seeds":
-			if i+1 < len(args) {
-				i++
-				a, b, err := parseRangeInt64(args[i])
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "invalid --seeds %q\n", args[i])
-					return 2
-				}
-				cfg.SeedStart, cfg.SeedEnd = a, b
+			i++
+			a, b, err := parseRangeInt64(args[i])
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "invalid --seeds %q\n", args[i])
+				return 2
 			}
+			cfg.SeedStart, cfg.SeedEnd = a, b
 		case "--workers":
-			if i+1 < len(args) {
-				i++
-				w, err := strconv.Atoi(args[i])
-				if err != nil || w < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --workers %q\n", args[i])
-					return 2
-				}
-				cfg.Workers = w
+			i++
+			w, err := strconv.Atoi(args[i])
+			if err != nil || w < 1 {
+				fmt.Fprintf(os.Stderr, "invalid --workers %q\n", args[i])
+				return 2
 			}
+			cfg.Workers = w
 		case "--drop-bps":
-			if i+1 < len(args) {
-				i++
-				v, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || v < 0 || v > 10000 {
-					fmt.Fprintf(os.Stderr, "invalid --drop-bps %q\n", args[i])
-					return 2
-				}
-				cfg.DropBps = v
+			i++
+			v, err := strconv.ParseInt(args[i], 10, 64)
+			if err != nil || v < 0 || v > 10000 {
+				fmt.Fprintf(os.Stderr, "invalid --drop-bps %q\n", args[i])
+				return 2
 			}
+			cfg.DropBps = v
 		case "--delay-ms":
-			if i+1 < len(args) {
-				i++
-				a, b, err := parseRangeInt64(args[i])
-				if err != nil || a < 0 {
-					fmt.Fprintf(os.Stderr, "invalid --delay-ms %q\n", args[i])
-					return 2
-				}
-				cfg.DelayMinMs, cfg.DelayMaxMs = a, b
+			i++
+			a, b, err := parseRangeInt64(args[i])
+			if err != nil || a < 0 {
+				fmt.Fprintf(os.Stderr, "invalid --delay-ms %q\n", args[i])
+				return 2
 			}
+			cfg.DelayMinMs, cfg.DelayMaxMs = a, b
 		case "--fault-file":
-			if i+1 < len(args) {
-				i++
-				cfg.FaultFile = args[i]
-			}
+			i++
+			cfg.FaultFile = args[i]
 		case "--shrink-out":
-			if i+1 < len(args) {
-				i++
-				cfg.ShrinkOut = args[i]
-			}
+			i++
+			cfg.ShrinkOut = args[i]
 		case "--timeout-ms":
-			if i+1 < len(args) {
-				i++
-				v, err := strconv.ParseInt(args[i], 10, 64)
-				if err != nil || v < 1 {
-					fmt.Fprintf(os.Stderr, "invalid --timeout-ms %q\n", args[i])
-					return 2
-				}
-				cfg.TimeoutMs = v
+			i++
+			v, err := strconv.ParseInt(args[i], 10, 64)
+			if err != nil || v < 1 {
+				fmt.Fprintf(os.Stderr, "invalid --timeout-ms %q\n", args[i])
+				return 2
 			}
+			cfg.TimeoutMs = v
 		case "--dep-cert":
-			if i+1 < len(args) {
-				i++
-				cfg.DepCerts = append(cfg.DepCerts, args[i])
-			}
+			i++
+			cfg.DepCerts = append(cfg.DepCerts, args[i])
 		default:
+			if strings.HasPrefix(args[i], "-") {
+				fmt.Fprintf(os.Stderr, "unknown option %q (options for the program itself go after `--`)\n", args[i])
+				return 2
+			}
+			if len(pos) > 0 {
+				fmt.Fprintf(os.Stderr, "unexpected argument %q (arguments for the program itself go after `--`)\n", args[i])
+				return 2
+			}
 			pos = append(pos, args[i])
 		}
 	}

@@ -41,8 +41,19 @@ func newLSPTransport(in io.Reader, out io.Writer) *lspTransport {
 	}
 }
 
+// badMessage is a message that cannot be used; the ones after it still can.
+type badMessage struct {
+	code int
+	text string
+}
+
+func (e *badMessage) Error() string { return e.text }
+
+const maxLSPMessage = 1 << 28
+
 func (t *lspTransport) ReadMessage() (*rpcMessage, error) {
 	contentLength := -1
+	var bad error
 	for {
 		line, err := t.r.ReadString('\n')
 		if err != nil {
@@ -52,20 +63,28 @@ func (t *lspTransport) ReadMessage() (*rpcMessage, error) {
 		if line == "" {
 			break
 		}
+		// After a bad header its body is read as a line that ends in the next header.
+		if i := strings.LastIndex(strings.ToLower(line), "content-length:"); i > 0 {
+			line = line[i:]
+		}
 		if colon := strings.IndexByte(line, ':'); colon > 0 {
 			key := strings.ToLower(strings.TrimSpace(line[:colon]))
 			val := strings.TrimSpace(line[colon+1:])
 			if key == "content-length" {
 				n, err := strconv.Atoi(val)
-				if err != nil {
-					return nil, fmt.Errorf("invalid Content-Length %q: %w", val, err)
+				if err != nil || n < 0 || n > maxLSPMessage {
+					bad = &badMessage{-32700, fmt.Sprintf("invalid Content-Length %q", val)}
+					continue
 				}
-				contentLength = n
+				contentLength, bad = n, nil
 			}
 		}
 	}
+	if bad != nil {
+		return nil, bad
+	}
 	if contentLength < 0 {
-		return nil, fmt.Errorf("missing Content-Length header")
+		return nil, &badMessage{-32700, "missing Content-Length header"}
 	}
 	buf := make([]byte, contentLength)
 	if _, err := io.ReadFull(t.r, buf); err != nil {
@@ -73,7 +92,11 @@ func (t *lspTransport) ReadMessage() (*rpcMessage, error) {
 	}
 	var msg rpcMessage
 	if err := json.Unmarshal(buf, &msg); err != nil {
-		return nil, err
+		code := -32700
+		if json.Valid(buf) {
+			code = -32600 // JSON, but not a request
+		}
+		return nil, &badMessage{code, err.Error()}
 	}
 	return &msg, nil
 }
