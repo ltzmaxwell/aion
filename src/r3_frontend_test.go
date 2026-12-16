@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -665,5 +667,90 @@ func TestR3NopanicIsReported(t *testing.T) {
 	}
 	if got := uncheckedNopanic(f); len(got) != 2 || !strings.Contains(got[1], `"g"`) {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestR3Arguments(t *testing.T) {
+	for line, want := range map[string]string{
+		"check good.ao bad.ao":                        `only one`,
+		"build a.ao b.ao":                             `only one`,
+		"emit-smt a.ao b.ao":                          `only one`,
+		"run a.ao extra":                              "after `--`",
+		"check --vipre a.ao":                          `"--vipre"`,
+		"check a.ao --strict-cap":                     `"--strict-cap"`,
+		"run a.ao --bogus":                            `"--bogus"`,
+		"test --bogus":                                `"--bogus"`,
+		"build --target=ascend a.ao":                  `"--target=ascend"`,
+		"build a.ao -o":                               `needs a value`,
+		"check a.ao --emit-cert":                      `needs a value`,
+		"check a.ao -- x":                             `"--"`,
+		"test -j many":                                `"many"`,
+		"verify-cert a.ao c.json d.json":              `"d.json"`,
+		"port-eval a.ao r.py x":                       `"x"`,
+		"sim a.ao b.ao":                               "after `--`",
+		"sim --sede 4 a.ao":                           `"--sede"`,
+		"sandbox a.ao b.ao":                           "after `--`",
+		"prove-assist a.ao --aply":                    `"--aply"`,
+		"prove-assist a.ao b.ao":                      `only one`,
+		"mod verify --ofline a.ao":                    `"--ofline"`,
+		"mod verify a.ao b.ao":                        `only one`,
+		"mod get m@v1 --url":                          `needs a value`,
+		"mod get m@v1 dir x":                          `"x"`,
+		"mod tidy --upgrad":                           `"--upgrad"`,
+		"mod graph a.ao b.ao":                         `only one`,
+		"cert keygen -p x":                            `"-p"`,
+		"cert export-gnosight a.json b.json":          `"b.json"`,
+		"clean a b":                                   `"b"`,
+		"clean --all":                                 `"--all"`,
+		"version --jsn":                               `"--jsn"`,
+		"init a b":                                    `"b"`,
+		"viper-daemon stop now":                       `"now"`,
+		"viper-doctor --viper-jr x":                   `"--viper-jr"`,
+		"gnoprove-doctor x":                           `"x"`,
+		"lsp x":                                       `"x"`,
+		"viper-warm-stop x":                           `"x"`,
+		"check a.ao --strict-caps --json":             "",
+		"check --viper --viper-fn f,g -- ":            "",
+		"run a.ao -- --bogus x y":                     "",
+		"run --dev a.ao --json":                       "",
+		"build --c-src x.c --c-src y.c a.ao -o out":   "",
+		"build --target=metal a.ao":                   "",
+		"test a b c -j 4 -v":                          "",
+		"test":                                        "",
+		"verify-cert --pubkey k a.ao c.json":          "",
+		"port-eval --py-arg --fast a.ao r.py":         "",
+		"sim --seeds 1..9 a.ao -- --inject-bug=x":     "",
+		"sandbox --allow-caps=io,dir-ro --json -":     "",
+		"mod get m@v1 --url u dir":                    "",
+		"mod get m v1 dir":                            "",
+		"mod init example.com/x dir":                  "",
+		"mod verify --viper --backend both a.ao":      "",
+		"cert keygen -o k":                            "",
+		"cert export-gnosight --scope package a.json": "",
+		"lsp --stdio":                                 "",
+		"viper-daemon start":                          "",
+		"fmt --check a b c":                           "",
+	} {
+		args := strings.Fields(line)
+		err := checkArgs(args[0], args[1:])
+		if want == "" && err != nil {
+			t.Errorf("%s: refused: %v", line, err)
+		} else if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: want an error with %s, got %v", line, want, err)
+		}
+	}
+	// An option main knows must also be in the table, or it can never be used.
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`"(--?[a-z][a-z0-9-]*)"`).FindAllStringSubmatch(string(src), -1) {
+		known := false
+		for _, s := range commandArgs {
+			known = known || slices.Contains(strings.Fields(s.flags+" "+s.values), m[1])
+		}
+		if !known && m[1] != "--help" && m[1] != "--version" && m[1] != "-h" && m[1] != "-V" {
+			t.Errorf("main.go reads %s but commandArgs does not list it", m[1])
+		}
 	}
 }
