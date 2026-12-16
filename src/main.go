@@ -162,6 +162,17 @@ func checkArgs(cmd string, args []string) error {
 	return nil
 }
 
+// exitKernels ends an emit command, with an error when a kernel has no form on that target.
+func exitKernels(refused []string) {
+	for _, r := range refused {
+		fmt.Fprintln(os.Stderr, "kernel "+r)
+	}
+	if len(refused) > 0 {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage(os.Stderr)
@@ -995,14 +1006,17 @@ func main() {
 		fmt.Print(FormatSSA(buildSSAModule(f)))
 		os.Exit(0)
 	case "emit-metal":
-		fmt.Print(emitMetalFromSSA(buildSSAModule(f)))
-		os.Exit(0)
+		mod := buildSSAModule(f)
+		fmt.Print(emitMetalFromSSA(mod))
+		exitKernels(mod.refusedKernels(false, true))
 	case "emit-mlir":
-		fmt.Print(emitMLIRFromSSA(buildSSAModule(f)))
-		os.Exit(0)
+		mod := buildSSAModule(f)
+		fmt.Print(emitMLIRFromSSA(mod))
+		exitKernels(mod.refusedKernels(true, false))
 	case "emit-cuda":
-		fmt.Print(emitCUDAFromSSA(buildSSAModule(f)))
-		os.Exit(0)
+		mod := buildSSAModule(f)
+		fmt.Print(emitCUDAFromSSA(mod))
+		exitKernels(mod.refusedKernels(true, true))
 	case "port-eval":
 		if len(pos) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: aionc port-eval [--tol 1e-5] [--dep-cert c.json] [--json] [--py-arg arg] <file.ao> <ref.py>")

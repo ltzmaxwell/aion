@@ -157,7 +157,7 @@ aionc verify-cert [--min-obligations N] [--dep-cert dep.json]... <target> <cert.
 aionc run [--strict-caps] [--no-proof-opt] [--report-elided] <file.ao> [-- args...]
 aionc build [--strict-caps] [--no-proof-opt] [--atomic-rc] [--c-src f.c] -o <bin> <file.ao>
 aionc test [-v] [--json] <pkgdir...>
-aionc sandbox [--allow-caps=...] [--dir|--dir-ro ...] [--net-allow ...] <file.ao>
+aionc sandbox [--allow-caps=...] [--dir|--dir-ro ...] [--allow-net ...] <file.ao>
 aionc mcp-sandbox [--allow-caps=...] [--dir|--dir-ro ...]
 aionc emit-smt <file.ao>
 aionc emit-gno <file.ao>

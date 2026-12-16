@@ -156,7 +156,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - Heap allocations (`str`, `[]T`, `Map[K, V]`, `Ref[T]`, closures, interfaces, `Dir`/`Rand` caps) are managed deterministically by **Perceus reference counting** with zero stop-the-world garbage collection.
 - **Single-threaded fast path:** When the compiler's reachability analysis determines no concurrency primitives (`Spawn`, `thread_*`, `Chan`, `Mutex`) are reachable from `main`, RC operations use non-atomic increments/decrements (`AION_SINGLE_THREADED`). Otherwise (or with `--atomic-rc`), C11 atomics are used automatically.
 - **Iterative drop worklist:** Dropping arbitrarily deep recursive `Ref[T]` graphs uses a thread-local iterative worklist (`aion_drop_run`), preventing C call-stack overflow on teardown.
-- **Zero-leak exit invariant:** Compiled binaries track `aion_live_allocs`; if `aion_live_allocs != 0` at normal exit from `main`, the process prints `"aion leak detected"` and exits with code `99`. `aionc test` enforces `0 leaks` on every test suite.
+- **Zero-leak exit invariant:** Compiled binaries track `aion_live_allocs`; if `aion_live_allocs != 0` at normal exit from `main`, the process prints `"aion leak detected"` and exits with code `99`. `aionc test` enforces `0 leaks` on every test suite, and calls a suite ok only when every `test_*`/`Test*` function reported that it finished. Such functions take no parameters and return nothing; each has a time limit (`--timeout`, default `5m`).
 
 ### §5.2 Parameter Pass Modes & Static Aliasing
 - **Default (read-only borrow):** Arguments are borrowed read-only for the duration of the call and cannot be mutated (`E103_IMMUTABLE_MUT`). Borrows cannot escape a call or be stored in structs (eliminating `'a` lifetime annotations).
@@ -334,7 +334,8 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
-| `E400`–`E405_PORT_*` | Tooling *(exp)* | `port-eval` differential harness mismatch or leak |
+| `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
+| `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
 ---
 
