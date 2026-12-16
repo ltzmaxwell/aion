@@ -327,3 +327,115 @@ func test_x509_chain_verification_and_negative_cases() {
     _, ok_inv := x509_parse_cert(inv_der)
     assert(!ok_inv, "inverted validity window rejected")
 }
+
+// --- X.509 extensions: what a CA is limited to must hold for everything below it ---
+
+func ext_item(last_oid_byte i64, critical bool, value []u8) []u8 {
+    var oid []u8 = make([]u8, 3)
+    oid[0] = u8(0x55)
+    oid[1] = u8(0x1D)
+    oid[2] = u8(last_oid_byte)
+    var body []u8 = der_encode_tlv(ASN1_OID, oid)
+    if critical {
+        der_append(mut body, hex_to_bytes("0101ff"))
+    }
+    der_append(mut body, der_encode_tlv(ASN1_OCTET_STRING, value))
+    return der_encode_tlv(ASN1_SEQUENCE, body)
+}
+
+func ca_bc(path_len_hex str) []u8 {
+    return ext_item(19, true, der_encode_tlv(ASN1_SEQUENCE, hex_to_bytes("0101ff" + path_len_hex)))
+}
+
+func san(name str) []u8 {
+    return x509_encode_san_ext_item(name)
+}
+
+func name_rule(tag i64, name str) []u8 {
+    subtree := der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(0x82, str_to_bytes(name)))
+    return ext_item(30, true, der_encode_tlv(ASN1_SEQUENCE, der_encode_tlv(tag, subtree)))
+}
+
+func eku(last_byte str) []u8 {
+    return ext_item(37, false, hex_to_bytes("300a06082b060105050703" + last_byte))
+}
+
+func two_exts(a []u8, b []u8) []u8 {
+    var items []u8 = make([]u8, 0)
+    der_append(mut items, a)
+    der_append(mut items, b)
+    return der_encode_tlv(0xA3, der_encode_tlv(ASN1_SEQUENCE, items))
+}
+
+// chain_verdict builds leaf <- mid <- top <- root, with the given extensions, and checks it.
+func chain_verdict(leaf_ext []u8, mid_ext []u8, top_ext []u8) str {
+    s1 := "1111111111111111111111111111111111111111111111111111111111111111"
+    s2 := "2222222222222222222222222222222222222222222222222222222222222222"
+    s3 := "3333333333333333333333333333333333333333333333333333333333333333"
+    pub1 := hex_to_bytes(derive_pubkey(s1))
+    top := x509_issue_with_extensions(s1, "root", hex_to_bytes(derive_pubkey(s2)), "top", top_ext, 1700000000, 1900000000)
+    mid := x509_issue_with_extensions(s2, "top", hex_to_bytes(derive_pubkey(s3)), "mid", mid_ext, 1700000000, 1900000000)
+    leaf := x509_issue_with_extensions(s3, "mid", pub1, "bank.com", leaf_ext, 1700000000, 1900000000)
+    c1, ok1 := x509_parse_cert(leaf)
+    c2, ok2 := x509_parse_cert(mid)
+    c3, ok3 := x509_parse_cert(top)
+    if !ok1 || !ok2 || !ok3 {
+        return "parse"
+    }
+    var chain []X509Cert = make([]X509Cert, 0)
+    push(mut chain, c1)
+    push(mut chain, c2)
+    push(mut chain, c3)
+    if !x509_verify_chain(chain, pub1, 1800000000, false) {
+        return "chain"
+    }
+    if !x509_verify_hostname(c1, "bank.com") {
+        return "host"
+    }
+    return "ok"
+}
+
+func test_x509_ca_limits() {
+    none := san("note.example")
+    leaf := two_exts(san("bank.com"), eku("01"))
+    ca := two_exts(ca_bc(""), none)
+    assert(chain_verdict(leaf, ca, ca) == "ok", "plain chain")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc("020101"), none)) == "ok", "one CA below is allowed")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc("020100"), none)) == "chain", "path length 0 with a CA below")
+    assert(chain_verdict(leaf, two_exts(ca_bc("020100"), none), ca) == "ok", "path length 0 just above the leaf")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, hex_to_bytes("03020780")))) == "chain", "CA without keyCertSign")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, hex_to_bytes("03020204")))) == "ok", "CA with keyCertSign")
+    assert(chain_verdict(two_exts(san("bank.com"), eku("02")), ca, ca) == "chain", "client-only leaf")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), eku("02"))) == "chain", "client-only CA")
+    assert(chain_verdict(two_exts(eku("01"), ext_item(19, true, hex_to_bytes("3000"))), ca, ca) == "host", "the common name is not used")
+}
+
+func test_x509_name_constraints() {
+    leaf := two_exts(san("bank.com"), eku("01"))
+    ca := two_exts(ca_bc(""), eku("01"))
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), name_rule(0xA0, "bank.com"))) == "ok", "permitted")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), name_rule(0xA0, "corp.example"))) == "chain", "not permitted")
+    assert(chain_verdict(leaf, two_exts(ca_bc(""), name_rule(0xA1, "bank.com")), ca) == "chain", "excluded")
+    assert(x509_in_subtree("a.Bank.com", "bank.com", false) && !x509_in_subtree("notbank.com", "bank.com", false), "labels")
+    assert(!x509_in_subtree("bank.com", ".bank.com", false) && x509_in_subtree("a.bank.com.", ".bank.com", false), "leading and trailing dot")
+    assert(x509_in_subtree("*.bank.com", "a.bank.com", true) && !x509_in_subtree("*.bank.com", "a.bank.com", false), "wildcard over one excluded name")
+    assert(!x509_in_subtree("*.bank.com", ".a.bank.com", true), "a wildcard stands for one label")
+    ip_rule := ext_item(30, false, hex_to_bytes("300ea00c300a8708" + "0a000000ff000000"))
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ip_rule)) == "parse", "other kinds of constraint are refused")
+}
+
+func test_x509_unknown_and_malformed_extensions() {
+    ca := two_exts(ca_bc(""), eku("01"))
+    name := san("bank.com")
+    assert(chain_verdict(two_exts(name, ext_item(99, true, hex_to_bytes("0500"))), ca, ca) == "parse", "unknown critical")
+    assert(chain_verdict(two_exts(name, ext_item(99, false, hex_to_bytes("0500"))), ca, ca) == "ok", "unknown, not critical")
+    assert(chain_verdict(two_exts(name, name), ca, ca) == "parse", "repeated extension")
+    assert(chain_verdict(two_exts(name, ext_item(15, true, hex_to_bytes("0500"))), ca, ca) == "parse", "malformed key usage")
+    var big []u8 = make([]u8, 20)
+    var i i64 = 0
+    for i < 19 {
+        big[i] = u8(255)
+        i++
+    }
+    assert(der_decode_oid(big) == "", "huge OID number")
+}

@@ -144,8 +144,9 @@ func der_encode_bit_string(bits []u8) []u8 {
     return der_encode_tlv(ASN1_BIT_STRING, content)
 }
 
+// der_decode_oid returns "" for an OID that is empty, unfinished or unreasonably large.
 func der_decode_oid(raw []u8) str {
-    if len(raw) == 0 {
+    if len(raw) == 0 || len(raw) > 64 || i64(raw[len(raw) - 1]) >= 128 {
         return ""
     }
     var first i64 = i64(raw[0])
@@ -161,6 +162,9 @@ func der_decode_oid(raw []u8) str {
         var val i64 = 0
         for i < len(raw) {
             var c i64 = i64(raw[i])
+            if val >= 36028797018963968 {
+                return ""
+            }
             val = (val << 7) | (c & 127)
             i++
             if (c & 128) == 0 {
@@ -376,6 +380,12 @@ func x509_encode_extensions(dns_san str, include_bc bool, is_ca bool) []u8 {
 }
 
 func x509_issue_ed25519(issuer_seed_hex str, issuer_cn str, subject_pub_bytes []u8, subject_cn str, dns_san str, is_ca bool, not_before_unix i64, not_after_unix i64) []u8 {
+    ext_der := x509_encode_extensions(dns_san, true, is_ca)
+    return x509_issue_with_extensions(issuer_seed_hex, issuer_cn, subject_pub_bytes, subject_cn, ext_der, not_before_unix, not_after_unix)
+}
+
+// x509_issue_with_extensions takes the encoded [3] extensions field, or no bytes for none.
+func x509_issue_with_extensions(issuer_seed_hex str, issuer_cn str, subject_pub_bytes []u8, subject_cn str, ext_der []u8, not_before_unix i64, not_after_unix i64) []u8 {
     var alg_id []u8 = x509_ed25519_alg_id()
 
     // TBSCertificate
@@ -400,8 +410,7 @@ func x509_issue_ed25519(issuer_seed_hex str, issuer_cn str, subject_pub_bytes []
     der_append(mut spki_body, alg_id)
     der_append(mut spki_body, der_encode_bit_string(subject_pub_bytes))
     der_append(mut tbs_body, der_encode_tlv(ASN1_SEQUENCE, spki_body))
-    // extensions [3] EXPLICIT (BasicConstraints + optional SubjectAltName)
-    var ext_der []u8 = x509_encode_extensions(dns_san, true, is_ca)
+    // extensions [3] EXPLICIT
     if len(ext_der) > 0 {
         der_append(mut tbs_body, ext_der)
     }
@@ -425,6 +434,19 @@ func x509_self_signed_ed25519(seed_hex str, common_name str, dns_san str, not_be
 
 // --- X.509 Certificate Parser & Verifier ---
 
+// X509Limits holds what the extensions of a certificate restrict it to.
+type X509Limits struct {
+    has_path_len  bool
+    path_len      i64
+    has_key_usage bool
+    can_sign_cert bool
+    has_ext_usage bool
+    server_auth   bool
+    has_names     bool
+    permitted_dns []str
+    excluded_dns  []str
+}
+
 type X509Cert struct {
     version         i64
     tbs_der         []u8
@@ -434,6 +456,7 @@ type X509Cert struct {
     not_after_unix  i64
     san_dns         []str
     is_ca           bool
+    limits          X509Limits
     pubkey_oid      str
     pubkey          []u8
     sig_oid         str
@@ -475,92 +498,218 @@ func x509_extract_cn(data []u8, start i64, end i64) str {
     return ""
 }
 
-func x509_extract_extensions(data []u8, start i64, end i64) ([]str, bool, bool) {
+type X509Extensions struct {
+    san_dns []str
+    is_ca   bool
+    limits  X509Limits
+}
+
+// x509_read_all reads the TLV at off and requires it to end exactly at `end`.
+func x509_read_all(data []u8, off i64, end i64, tag i64) (i64, i64, bool) {
+    t, start, _, next, ok := der_read_tlv(data, off)
+    if !ok || t != tag || next != end {
+        return 0, 0, false
+    }
+    return start, next, true
+}
+
+// x509_dns_names collects the dNSName entries of a GeneralNames list. `subtrees` is set for name
+// constraints, where each name sits in its own SEQUENCE and any other kind of name is an error.
+func x509_dns_names(data []u8, start i64, end i64, subtrees bool) ([]str, bool) {
     var out []str = make([]str, 0)
-    var is_ca bool = false
-    var seen_bc bool = false
     var pos i64 = start
     for pos < end {
-        t_ext, s_ext, l_ext, next_ext, ok0 := der_read_tlv(data, pos)
+        var t i64 = 0
+        var s i64 = 0
+        var n i64 = 0
+        t0, s0, n0, next, ok := der_read_tlv(data, pos)
+        if !ok || next > end {
+            return out, false
+        }
+        t = t0
+        s = s0
+        n = n0
+        if subtrees {
+            if t != ASN1_SEQUENCE {
+                return out, false
+            }
+            t1, s1, n1, next1, ok1 := der_read_tlv(data, s)
+            if !ok1 || next1 != next || t1 != 0x82 {
+                return out, false
+            }
+            t = t1
+            s = s1
+            n = n1
+        }
+        if t == 0x82 {
+            push(mut out, bytes_to_str(der_slice(data, s, s + n)))
+        }
+        pos = next
+    }
+    return out, true
+}
+
+// x509_read_basic_constraints returns (is_ca, has_path_len, path_len, ok).
+func x509_read_basic_constraints(data []u8, start i64, end i64) (bool, bool, i64, bool) {
+    var pos i64 = start
+    var is_ca bool = false
+    if pos < end {
+        t, s, n, next, ok := der_read_tlv(data, pos)
+        if !ok || next > end {
+            return false, false, 0, false
+        }
+        if t == ASN1_BOOLEAN {
+            if n != 1 {
+                return false, false, 0, false
+            }
+            is_ca = i64(data[s]) != 0
+            pos = next
+        }
+    }
+    if pos == end {
+        return is_ca, false, 0, true
+    }
+    t, s, n, next, ok := der_read_tlv(data, pos)
+    if !ok || next != end || t != ASN1_INTEGER || n < 1 || n > 4 || i64(data[s]) >= 128 {
+        return false, false, 0, false
+    }
+    var v i64 = 0
+    var i i64 = 0
+    for i < n {
+        v = v * 256 + i64(data[s + i])
+        i++
+    }
+    return is_ca, true, v, true
+}
+
+// x509_read_usages reports whether a list of extended key usages allows TLS servers.
+func x509_read_usages(data []u8, start i64, end i64) (bool, bool) {
+    var server bool = false
+    var pos i64 = start
+    for pos < end {
+        t, s, n, next, ok := der_read_tlv(data, pos)
+        if !ok || next > end || t != ASN1_OID {
+            return false, false
+        }
+        oid := der_decode_oid(der_slice(data, s, s + n))
+        if oid == "1.3.6.1.5.5.7.3.1" || oid == "2.5.29.37.0" {
+            server = true
+        }
+        pos = next
+    }
+    return server, true
+}
+
+// x509_read_name_constraints understands DNS names only; any other kind of constraint is an
+// error, because ignoring it would accept names the issuer wanted to rule out.
+func x509_read_name_constraints(data []u8, start i64, end i64) ([]str, []str, bool) {
+    var permitted []str = make([]str, 0)
+    var excluded []str = make([]str, 0)
+    var pos i64 = start
+    for pos < end {
+        t, s, n, next, ok := der_read_tlv(data, pos)
+        if !ok || next > end || (t != 0xA0 && t != 0xA1) {
+            return permitted, excluded, false
+        }
+        names, nok := x509_dns_names(data, s, s + n, true)
+        if !nok || len(names) == 0 {
+            return permitted, excluded, false
+        }
+        if t == 0xA0 {
+            permitted = names
+        } else {
+            excluded = names
+        }
+        pos = next
+    }
+    return permitted, excluded, true
+}
+
+// x509_read_extensions fails on malformed or repeated extensions, and on a critical one it does
+// not know, as RFC 5280 section 4.2 requires.
+func x509_read_extensions(data []u8, start i64, end i64) (X509Extensions, bool) {
+    var ext X509Extensions = X509Extensions{san_dns: make([]str, 0)}
+    var lim X509Limits = X509Limits{permitted_dns: make([]str, 0), excluded_dns: make([]str, 0)}
+    var seen Map[str, i64] = make(Map[str, i64])
+    var pos i64 = start
+    for pos < end {
+        t_ext, s_ext, _, next_ext, ok0 := der_read_tlv(data, pos)
         if !ok0 || t_ext != ASN1_SEQUENCE || next_ext > end {
-            return make([]str, 0), false, false
+            return ext, false
         }
-        var eend i64 = s_ext + l_ext
         t_oid, s_oid, l_oid, after_oid, ok1 := der_read_tlv(data, s_ext)
-        if !ok1 || t_oid != ASN1_OID || after_oid > eend {
-            return make([]str, 0), false, false
+        if !ok1 || t_oid != ASN1_OID || after_oid >= next_ext {
+            return ext, false
         }
-        var oid str = der_decode_oid(der_slice(data, s_oid, s_oid + l_oid))
-        var epos i64 = after_oid
-        t_f0, s_f0, l_f0, next_f0, ok2 := der_read_tlv(data, epos)
-        if !ok2 || next_f0 > eend {
-            return make([]str, 0), false, false
+        oid := der_decode_oid(der_slice(data, s_oid, s_oid + l_oid))
+        if len(oid) == 0 || map_has(seen, oid) == 1 {
+            return ext, false
         }
-        var t_f i64 = t_f0
-        var s_f i64 = s_f0
-        var l_f i64 = l_f0
-        var next_f i64 = next_f0
-        if t_f == ASN1_BOOLEAN {
+        map_set(mut seen, oid, 1)
+        var critical bool = false
+        var vpos i64 = after_oid
+        t_f, s_f, l_f, next_f, ok2 := der_read_tlv(data, vpos)
+        if ok2 && t_f == ASN1_BOOLEAN {
             if l_f != 1 {
-                return make([]str, 0), false, false
+                return ext, false
             }
-            epos = next_f
-            t_f2, s_f2, l_f2, next_f2, ok2b := der_read_tlv(data, epos)
-            if !ok2b || next_f2 > eend {
-                return make([]str, 0), false, false
-            }
-            t_f = t_f2
-            s_f = s_f2
-            l_f = l_f2
-            next_f = next_f2
+            critical = i64(data[s_f]) != 0
+            vpos = next_f
         }
-        if t_f != ASN1_OCTET_STRING || next_f != eend {
-            return make([]str, 0), false, false
+        v, vend, ok3 := x509_read_all(data, vpos, next_ext, ASN1_OCTET_STRING)
+        if !ok3 {
+            return ext, false
         }
-        if oid == "2.5.29.17" {
-            t_gn, s_gn, l_gn, after_gn, ok3 := der_read_tlv(data, s_f)
-            if !ok3 || t_gn != ASN1_SEQUENCE || after_gn != s_f + l_f {
-                return make([]str, 0), false, false
+        var tag i64 = ASN1_SEQUENCE
+        if oid == "2.5.29.15" {
+            tag = ASN1_BIT_STRING
+        }
+        if oid == "2.5.29.15" || oid == "2.5.29.17" || oid == "2.5.29.19" || oid == "2.5.29.30" || oid == "2.5.29.37" {
+            body, bend, okb := x509_read_all(data, v, vend, tag)
+            if !okb {
+                return ext, false
             }
-            var gpos i64 = s_gn
-            var gend i64 = s_gn + l_gn
-            for gpos < gend {
-                t_item, s_item, l_item, next_item, ok4 := der_read_tlv(data, gpos)
-                if !ok4 || next_item > gend {
-                    return make([]str, 0), false, false
+            var good bool = true
+            if oid == "2.5.29.15" {
+                if bend - body < 1 || i64(data[body]) > 7 {
+                    return ext, false
                 }
-                if t_item == 0x82 {
-                    push(mut out, bytes_to_str(der_slice(data, s_item, s_item + l_item)))
-                }
-                gpos = next_item
+                lim.has_key_usage = true
+                // Bit 5, keyCertSign.
+                lim.can_sign_cert = bend - body >= 2 && (i64(data[body + 1]) & 4) != 0
+            } else if oid == "2.5.29.17" {
+                names, nok := x509_dns_names(data, body, bend, false)
+                ext.san_dns = names
+                good = nok
+            } else if oid == "2.5.29.19" {
+                ca, has_len, plen, bok := x509_read_basic_constraints(data, body, bend)
+                ext.is_ca = ca
+                lim.has_path_len = has_len
+                lim.path_len = plen
+                good = bok
+            } else if oid == "2.5.29.30" {
+                permitted, excluded, cok := x509_read_name_constraints(data, body, bend)
+                lim.has_names = true
+                lim.permitted_dns = permitted
+                lim.excluded_dns = excluded
+                good = cok
+            } else {
+                server, uok := x509_read_usages(data, body, bend)
+                lim.has_ext_usage = true
+                lim.server_auth = server
+                good = uok
             }
-        } else if oid == "2.5.29.19" {
-            if seen_bc {
-                return make([]str, 0), false, false
+            if !good {
+                return ext, false
             }
-            seen_bc = true
-            t_bc, s_bc, l_bc, after_bc, ok3 := der_read_tlv(data, s_f)
-            if !ok3 || t_bc != ASN1_SEQUENCE || after_bc != s_f + l_f {
-                return make([]str, 0), false, false
-            }
-            if l_bc > 0 {
-                t_c, s_c, l_c, next_c, ok4 := der_read_tlv(data, s_bc)
-                if !ok4 || next_c > s_bc + l_bc {
-                    return make([]str, 0), false, false
-                }
-                if t_c == ASN1_BOOLEAN {
-                    if l_c != 1 {
-                        return make([]str, 0), false, false
-                    }
-                    is_ca = i64(data[s_c]) != 0
-                } else if t_c != ASN1_INTEGER {
-                    return make([]str, 0), false, false
-                }
-            }
+        } else if critical && oid != "2.5.29.32" {
+            // 2.5.29.32 lists policies, which only matter to a caller that asks for one.
+            return ext, false
         }
         pos = next_ext
     }
-    return out, is_ca, true
+    ext.limits = lim
+    return ext, true
 }
 
 func x509_parse_cert(der []u8) (X509Cert, bool) {
@@ -661,8 +810,8 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
     pos = pos_after_spki
 
     // Optional fields & extensions [3]
-    var san_dns []str = make([]str, 0)
-    var is_ca bool = false
+    var ext X509Extensions = X509Extensions{san_dns: make([]str, 0)}
+    var seen_ext bool = false
     for pos < tbs_end {
         t_opt, s_opt, l_opt, next_opt, oko := der_read_tlv(der, pos)
         if !oko || next_opt > tbs_end {
@@ -673,12 +822,12 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
             if !oke || t_exts != ASN1_SEQUENCE || after_exts != s_opt + l_opt {
                 return empty, false
             }
-            parsed_san, parsed_ca, ok_ext := x509_extract_extensions(der, s_exts, s_exts + l_exts)
-            if !ok_ext {
+            parsed, ok_ext := x509_read_extensions(der, s_exts, s_exts + l_exts)
+            if !ok_ext || seen_ext || version != 3 {
                 return empty, false
             }
-            san_dns = parsed_san
-            is_ca = parsed_ca
+            ext = parsed
+            seen_ext = true
         }
         pos = next_opt
     }
@@ -690,8 +839,9 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
         subject_cn:      subject_cn,
         not_before_unix: nb_unix,
         not_after_unix:  na_unix,
-        san_dns:         san_dns,
-        is_ca:           is_ca,
+        san_dns:         ext.san_dns,
+        is_ca:           ext.is_ca,
+        limits:          ext.limits,
         pubkey_oid:      pubkey_oid,
         pubkey:          pubkey,
         sig_oid:         sig_oid,
@@ -706,10 +856,80 @@ func x509_verify_ed25519(cert X509Cert, issuer_pubkey []u8) bool {
     return verify_sig(bytes_to_hex(issuer_pubkey), bytes_to_str(cert.tbs_der), bytes_to_hex(cert.signature)) == 1
 }
 
+// x509_in_subtree reports whether a DNS name lies in a name constraint: "a.com" covers itself and
+// everything below it, ".a.com" only what is below. "*.a.com" counts as some name below a.com;
+// for an exclusion it also counts when just one of the names it stands for is excluded.
+func x509_in_subtree(name str, constraint str, excluding bool) bool {
+    var c str = x509_lower_ascii(constraint)
+    var n str = x509_lower_ascii(name)
+    if len(n) > 0 && str_byte(n, len(n) - 1) == 46 {
+        n = str_slice(n, 0, len(n) - 1)
+    }
+    if len(c) == 0 {
+        return true
+    }
+    if str_byte(c, 0) != 46 {
+        if n == c {
+            return true
+        }
+        c = "." + c
+        if excluding && len(n) > 2 && str_slice(n, 0, 2) == "*." {
+            below := str_slice(n, 1, len(n))
+            if len(c) > len(below) && str_slice(c, len(c) - len(below), len(c)) == below && str_find(str_slice(c, 1, len(c) - len(below)), ".") < 0 {
+                return true
+            }
+        }
+    }
+    return len(n) > len(c) && str_slice(n, len(n) - len(c), len(n)) == c
+}
+
+// x509_names_allowed checks the DNS names of a certificate against an issuer's constraints.
+func x509_names_allowed(cert X509Cert, lim X509Limits) bool {
+    var i i64 = 0
+    for i < len(cert.san_dns) {
+        var ok bool = len(lim.permitted_dns) == 0
+        var j i64 = 0
+        for j < len(lim.permitted_dns) && !ok {
+            ok = x509_in_subtree(cert.san_dns[i], lim.permitted_dns[j], false)
+            j++
+        }
+        j = 0
+        for j < len(lim.excluded_dns) && ok {
+            ok = !x509_in_subtree(cert.san_dns[i], lim.excluded_dns[j], true)
+            j++
+        }
+        if !ok {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+// x509_may_issue checks that chain[i] may act as the issuer of everything below it.
+func x509_may_issue(chain []X509Cert, i i64) bool {
+    lim := chain[i].limits
+    if !chain[i].is_ca || (lim.has_key_usage && !lim.can_sign_cert) {
+        return false
+    }
+    if lim.has_path_len && i - 1 > lim.path_len {
+        return false
+    }
+    var j i64 = 0
+    for j < i && lim.has_names {
+        if !x509_names_allowed(chain[j], lim) {
+            return false
+        }
+        j++
+    }
+    return true
+}
+
 // Verify an ordered certificate chain [leaf, intermediate_1, ..., top] against a
 // pinned 32-byte Ed25519 trust anchor (fail-closed: rejects empty/short anchors,
 // empty or >8 chains, non-CA intermediates, CN mismatches, bad signatures, and
-// expired/not-yet-valid certs unless skip_time is true).
+// expired/not-yet-valid certs unless skip_time is true). Path length, keyCertSign and DNS name
+// constraints of every issuer are enforced; any extended key usage must include TLS servers.
 func x509_verify_chain(chain []X509Cert, trusted_root_pub []u8, now_unix i64, skip_time bool) bool {
     if len(trusted_root_pub) != 32 {
         return false
@@ -730,8 +950,10 @@ func x509_verify_chain(chain []X509Cert, trusted_root_pub []u8, now_unix i64, sk
         if !skip_time && !x509_is_valid_at(c, now_unix) {
             return false
         }
-        // Every non-leaf issuer certificate in the chain MUST have BasicConstraints cA=TRUE.
-        if i >= 1 && !c.is_ca {
+        if i >= 1 && !x509_may_issue(chain, i) {
+            return false
+        }
+        if c.limits.has_ext_usage && !c.limits.server_auth {
             return false
         }
         if i + 1 < n {
@@ -802,22 +1024,18 @@ func x509_match_dns(pattern str, host str) bool {
     return false
 }
 
+// x509_verify_hostname checks the subjectAltName DNS entries. The common name is not used
+// (RFC 9525), because issuers do not check it and name constraints do not cover it.
 func x509_verify_hostname(cert X509Cert, host str) bool {
     if len(host) == 0 {
         return false
     }
-    if len(cert.san_dns) > 0 {
-        var i i64 = 0
-        for i < len(cert.san_dns) {
-            if x509_match_dns(cert.san_dns[i], host) {
-                return true
-            }
-            i++
+    var i i64 = 0
+    for i < len(cert.san_dns) {
+        if x509_match_dns(cert.san_dns[i], host) {
+            return true
         }
-        return false
-    }
-    if len(cert.subject_cn) > 0 {
-        return x509_match_dns(cert.subject_cn, host)
+        i++
     }
     return false
 }
