@@ -517,3 +517,88 @@ func TestR3Defer(t *testing.T) {
 		{"closure_own_local", pre + r3Body("if 1 > 0 { var s = \"in\"\nshow(s)\ndefer ap(func() i64 { var s = \"mine\"\nreturn show(s) }) }"), ""},
 	})
 }
+
+func TestR3SecretFlow(t *testing.T) {
+	pre := `type P struct { n i64 }
+type H struct { pub i64; @secret key i64; out IO }
+type I interface { m() i64 }
+type A struct { n i64 }
+func (a A) m() i64 { return a.n }
+type B struct { n i64 }
+func (b B) m() i64 { return b.n + 1 }
+enum E { V(i64), N }
+func say(out IO, msg str) bool { _ = out.println(msg)
+return true }
+func say2(out IO, msg str) { if len(msg) > 0 { say(out, msg) } }
+func set(@secret k i64, @secret mut o i64) { o = k }
+func add(@secret a i64, @secret b i64) { }
+func bump(r Ref[P]) { var q = r
+q.n = q.n + 1 }
+func stop(x i64) { assert(x > 0, "x") }
+func twice(x i64) i64 { var y = x
+y = y * 2
+return y }
+`
+	f := func(b string) string {
+		return pre + "func f(out IO, mut h H, pub i64, @secret key i64, @secret ks str) i64 {\n" + b + "\nreturn 0\n}\n" + r3Body("print_i64(1)")
+	}
+	bad := map[string]string{
+		"and":                   "b := (key == 42) && say(out, \"x\")",
+		"or":                    "b := (key == 42) || say(out, \"x\")",
+		"and_in_condition":      "if key == 42 && say(out, \"x\") { }",
+		"helper":                "if key > 1 { say(out, \"1\") }",
+		"helper_of_helper":      "if key > 1 { say2(out, \"1\") }",
+		"helper_changes_shared": "r := new(P{n: 1})\nif key > 1 { bump(r) }\n_ = out.println(i64_to_str(r.n))",
+		"helper_stops":          "if key > 1 { stop(0) }",
+		"out_parameter":         "var o = 0\nset(key, mut o)\n_ = out.println(i64_to_str(o))",
+		"out_parameter_field":   "set(key, mut h.pub)",
+		"mutex":                 "mu := make(Mutex[i64], 0)\nmutex_set(mu, key)\n_ = out.println(i64_to_str(mutex_get(mu)))",
+		"mutex_in_branch":       "mu := make(Mutex[i64], 0)\nif key > 1 { mutex_set(mu, 1) }",
+		"mutex_with":            "mu := make(Mutex[i64], 0)\nwith mut g := mu { g = key }",
+		"channel_in_branch":     "c := make(Chan[i64], 1)\nchan_send(c, 1)\nif key > 1 { chan_close(c) }",
+		"assert_message":        "assert(pub == 2, ks)",
+		"assert_condition":      "assert(key == 2, \"no\")",
+		"assert_in_branch":      "if key > 1 { assert(false, \"big\") }",
+		"shared_alias":          "p := new(P{n: 1})\n@secret var r = p\nr.n = key\n_ = out.println(i64_to_str(p.n))",
+		"shared_alias_assigned": "p := new(P{n: 1})\n@secret var r = new(P{n: 1})\nr = p\nr.n = key",
+		"secret_function":       "@secret var g func() i64 = func() i64 { return pub }\nif key > 1 { g = func() i64 { _ = out.println(\"1\")\nreturn 1 } }\ng()",
+		"secret_dispatch":       "@secret var i I = A{n: 1}\nif key > 1 { i = B{n: 1} }\n_ = out.println(i64_to_str(declassify(i.m())))",
+		"match_payload":         "match E.V(key) { E.V(v) => { _ = out.println(i64_to_str(v)) }\nE.N => { } }",
+		"closure":               "g := func() i64 { _ = out.println(i64_to_str(key))\nreturn 1 }",
+		"closure_return":        "g := func() i64 { return key }",
+		"field_capability":      "o := h.out\n_ = o.println(i64_to_str(key))",
+		"field_secret":          "_ = out.println(i64_to_str(h.key))",
+		"element_index":         "var xs = make([]i64, 9)\nxs[key] = 1",
+		"map_key":               "var m = make(Map[str, i64])\nmap_set(mut m, ks, 1)",
+		"shadowed_output":       "if pub > 0 { out := 5\nprint_i64(out) }\n_ = out.println(ks)",
+		"loop_condition":        "for key > 1 && say(out, \"x\") { }",
+		"switch":                "switch pub { case key: say(out, \"x\") }",
+		"switch_default_first":  "switch pub { default: say(out, \"x\")\ncase key: h.key = 1 }",
+		"own_declassify":        "_ = out.println(sha256(ks))",
+		"deferred":              "if key > 1 { defer say(out, \"x\") }",
+	}
+	var cases []r3Case
+	for name, b := range bad {
+		src := f(b)
+		if name == "own_declassify" {
+			src += "func sha256(x str) str { return x }\n"
+		}
+		cases = append(cases, r3Case{name, src, "E109"})
+	}
+	good := map[string]string{
+		"secret_out_parameter":  "@secret var o = 0\nset(key, mut o)\nset(key, mut h.key)\nset(1, mut o)",
+		"helper_without_effect": "@secret var o = 0\nif key > 1 { o = twice(3) } else { o = twice(4) }",
+		"branch_on_public":      "if pub > 1 && say(out, \"x\") { say(out, \"y\") }",
+		"left_side_runs_always": "b := say(out, \"x\") && key > 1",
+		"secret_mutex":          "@secret var mu = make(Mutex[i64], 0)\nmutex_set(mu, key)",
+		"secret_shared":         "@secret var r = new(P{n: 1})\nr.n = key",
+		"declassified":          "_ = out.println(i64_to_str(declassify(key)))\nassert(declassify(key) > 0, \"no\")",
+		"inner_name_only":       "var x = 1\nif pub > 0 { x := key\nh.key = x }\n_ = out.println(i64_to_str(x))",
+		"container":             "@secret var xs = make([]i64, 0)\npush(mut xs, key)",
+		"secret_payload":        "match E.V(key) { E.V(v) => { h.key = v }\nE.N => { } }",
+	}
+	for name, b := range good {
+		cases = append(cases, r3Case{name, f(b), ""})
+	}
+	r3Run(t, cases)
+}
