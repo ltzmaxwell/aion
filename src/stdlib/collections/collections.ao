@@ -50,6 +50,12 @@ func heap_parent(i i64) i64
     return p
 }
 
+// set_at writes one element in place. Copying a field into a local first would copy the whole
+// slice, because both then refer to it.
+func set_at[T](mut xs []T, i i64, v T) {
+    xs[i] = v
+}
+
 // --- Deque[T]: O(1) amortized circular ring buffer ---
 
 type Deque[T] struct {
@@ -93,9 +99,7 @@ func (d mut Deque[T]) push_back(v T) {
     }
     var cap i64 = len(d.buf)
     var tail i64 = ring_wrap(d.head + d.size, cap)
-    var b []T = d.buf
-    b[tail] = v
-    d.buf = b
+    set_at[T](mut d.buf, tail, v)
     d.size = d.size + 1
 }
 
@@ -105,9 +109,8 @@ func (d mut Deque[T]) push_front(v T) {
     }
     var cap i64 = len(d.buf)
     d.head = ring_wrap(d.head - 1, cap)
-    var b []T = d.buf
-    b[d.head] = v
-    d.buf = b
+    var at i64 = d.head
+    set_at[T](mut d.buf, at, v)
     d.size = d.size + 1
 }
 
@@ -166,90 +169,103 @@ func (d mut Deque[T]) clear() {
     d.size = 0
 }
 
-// --- Heap[T]: Generic Binary Priority Queue ---
+// --- Heap[T]: Generic Binary Priority Queue, O(log n) amortized push and pop ---
 
+// Heap keeps its elements in items[0:size]; what follows is unused and dropped now and then.
 type Heap[T] struct {
     items []T
+    size i64
     less func(T, T) bool
 }
 
 func heap_new[T](less func(T, T) bool) Heap[T] {
-    return Heap[T]{items: make([]T, 0), less: less}
+    return Heap[T]{items: make([]T, 0), size: 0, less: less}
 }
 
 func (h Heap[T]) count() i64 {
-    return len(h.items)
+    return h.size
 }
 
 func (h Heap[T]) is_empty() bool {
-    return len(h.items) == 0
+    return h.size == 0
 }
 
 func (h Heap[T]) peek() Option[T] {
-    if len(h.items) == 0 {
+    if h.size == 0 {
         return Option[T].None
     }
     return Option[T].Some(h.items[0])
 }
 
-func (h mut Heap[T]) push_item(v T) {
-    var xs []T = h.items
-    push(mut xs, v)
-    var i i64 = len(xs) - 1
-    cmp := h.less
+func sift_up[T](mut xs []T, start i64, less func(T, T) bool) {
+    var i i64 = start
     for i > 0 {
         var p i64 = heap_parent(i)
-        if cmp(xs[i], xs[p]) {
-            var tmp T = xs[i]
-            xs[i] = xs[p]
-            xs[p] = tmp
-            i = p
-        } else {
+        if !less(xs[i], xs[p]) {
             break
         }
+        tmp := xs[i]
+        xs[i] = xs[p]
+        xs[p] = tmp
+        i = p
     }
-    h.items = xs
+}
+
+func sift_down[T](mut xs []T, n i64, less func(T, T) bool) {
+    var i i64 = 0
+    for true {
+        var left i64 = 2 * i + 1
+        var right i64 = 2 * i + 2
+        var best i64 = i
+        if left < n && less(xs[left], xs[best]) {
+            best = left
+        }
+        if right < n && less(xs[right], xs[best]) {
+            best = right
+        }
+        if best == i {
+            break
+        }
+        tmp := xs[i]
+        xs[i] = xs[best]
+        xs[best] = tmp
+        i = best
+    }
+}
+
+func (h mut Heap[T]) push_item(v T) {
+    var n i64 = h.size
+    if n < len(h.items) {
+        set_at[T](mut h.items, n, v)
+    } else {
+        push(mut h.items, v)
+    }
+    h.size = n + 1
+    cmp := h.less
+    sift_up[T](mut h.items, n, cmp)
 }
 
 func (h mut Heap[T]) pop_item() Option[T] {
-    var n i64 = len(h.items)
-    if n == 0 {
+    if h.size == 0 {
         return Option[T].None
     }
-    var xs []T = h.items
-    var top T = xs[0]
-    var last T = xs[n - 1]
-    var next []T = make([]T, 0)
-    var k i64 = 0
-    for k < n - 1 {
-        push(mut next, xs[k])
-        k++
-    }
-    var m i64 = len(next)
-    if m > 0 {
-        next[0] = last
-        cmp := h.less
-        var i i64 = 0
-        for true {
-            var left i64 = 2 * i + 1
-            var right i64 = 2 * i + 2
-            var best i64 = i
-            if left < m && cmp(next[left], next[best]) {
-                best = left
-            }
-            if right < m && cmp(next[right], next[best]) {
-                best = right
-            }
-            if best == i {
-                break
-            }
-            var tmp T = next[i]
-            next[i] = next[best]
-            next[best] = tmp
-            i = best
+    var n i64 = h.size - 1
+    var top T = h.items[0]
+    var last T = h.items[n]
+    set_at[T](mut h.items, 0, last)
+    h.size = n
+    cmp := h.less
+    sift_down[T](mut h.items, n, cmp)
+    // Half of the storage is unused: the copy is paid for by the pops that led here.
+    if n * 2 <= len(h.items) {
+        var kept []T = make([]T, 0)
+        var k i64 = 0
+        for k < n {
+            push(mut kept, h.items[k])
+            k++
         }
+        h.items = kept
     }
-    h.items = next
     return Option[T].Some(top)
 }
 
