@@ -102,7 +102,7 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 
 ### §3.5 Evaluation Order, Determinism & Short-Circuit Evaluation
 - The parts of an expression are evaluated strictly left to right in source order: operands, call arguments, struct literal fields (as written, not as declared), an index before the value stored there, and multiple return values. Each part sees the changes made by the parts before it, and none made by the parts after it.
-- A value read by an earlier part is kept: in `f(x, inc(mut x))`, `f` receives the old `x`. The address of a `mut` argument or of an assignment target is taken last, after all values are known.
+- A value read by an earlier part is kept: in `f(x, inc(mut x))`, `f` receives the old `x`. An indexed variable, a `mut` argument and an assignment target are located last, after their index and all sibling values are known: `xs[f(mut xs)]` reads the new `xs`.
 - `&&`, `||`, and `==>` evaluate left-to-right and short-circuit; the right-hand operand (including any runtime checks or calls inside it) is not evaluated when the left-hand operand determines the result.
 - C11 code is compiled with `-ffp-contract=off` (no silent FMA contraction, no `-ffast-math`).
 - `Map[K, V]` maintains deterministic lexicographical / ascending key ordering.
