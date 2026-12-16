@@ -802,3 +802,54 @@ func TestR3Arguments(t *testing.T) {
 		}
 	}
 }
+
+func TestR3Narrowing(t *testing.T) {
+	pre := "type N struct { b u8; w u64 }\nenum E { P(u8), Q }\nfunc take(x u8) i64 { return i64(x) }\nfunc gen(n i64, u u64, b u8, i32v i32, d f64, s f32) i64 {\n"
+	f := func(b string) string { return pre + b + "\nreturn 0\n}\n" }
+	r3Run(t, []r3Case{
+		{"argument", f("take(n)"), "E200"},
+		{"argument_constant", f("take(300)"), "E200"},
+		{"negative_constant", f("var x u8 = -1"), "E200"},
+		{"constant_sum", f("var x u8 = 200 + 100"), "E200"},
+		{"assignment", f("var x u8 = 1\nx = n"), "E200"},
+		{"compound", f("var x u8 = 1\nx += n"), "E200"},
+		{"return", "func g(n i64) u8 { return n }", "E200"},
+		{"returns", "func g(n i64) (i64, u8) { return 1, n }", "E200"},
+		{"returns_passed_on", "func h() (i64, i64) { return 1, 2 }\nfunc g() (i64, u8) { return h() }", "E200"},
+		{"assign_returns", "func h() (i64, i64) { return 1, 2 }\n" + f("var x u8 = 1\nvar y = 1\ny, x = h()"), "E200"},
+		{"field", f("x := N{b: n, w: 1}"), "E200"},
+		{"field_assign", f("var x = N{b: 1, w: 1}\nx.b = n"), "E200"},
+		{"element", f("var xs = make([]u8, 1)\nxs[0] = n"), "E200"},
+		{"push", f("var xs = make([]u8, 1)\npush(mut xs, n)"), "E200"},
+		{"map_value", f("var m = make(Map[str, u8])\nmap_set(mut m, \"a\", n)"), "E200"},
+		{"channel", f("c := make(Chan[u8], 1)\nchan_send(c, n)"), "E200"},
+		{"payload", f("x := E.P(n)"), "E200"},
+		{"closure", f("g := func(x u8) i64 { return 1 }\ng(n)"), "E200"},
+		{"signed_to_unsigned", f("var x u64 = n"), "E200"},
+		{"unsigned_to_signed", f("var x i64 = u"), "E200"},
+		{"small_signed_to_unsigned", f("var x u32 = i32v"), "E200"},
+		{"float_to_int", f("var x i64 = d"), "E200"},
+		{"float_literal_to_int", f("var x i64 = 2.5"), "E200"},
+		{"double_to_single", f("var x f32 = d"), "E200"},
+		{"int_to_single", f("var x f32 = n"), "E200"},
+		{"int_to_double", f("var x f64 = n"), "E200"},
+		{"number_to_bool", f("var x bool = 5"), "E200"},
+		{"int_to_bool", f("var x bool = n"), "E200"},
+		{"mixed_sum", f("x := u + n"), "E200"},
+		{"mixed_small_sum", f("x := u + b"), "E200"},
+		{"mixed_bits", f("x := n | u"), "E200"},
+		{"mixed_float", f("x := n * s"), "E200"},
+		{"mask_too_wide", f("var x u8 = n & 511"), "E200"},
+		{"shift_unknown_sign", f("var x u8 = n >> 60"), "E200"},
+
+		{"fitting_constants", f("take(255)\nvar a i8 = -128\nvar c u64 = 18446744073709551615\nvar e u8 = 200 + 55\nvar g f64 = 3\nvar h f32 = 0.1"), ""},
+		{"named_constant", "const K = 7\nconst M = 1 << 7\n" + f("take(K)\ntake(K | M)"), ""},
+		{"widening", f("var a i64 = b\nvar c i32 = b\nvar e u64 = b\nvar g i64 = i32v\nvar h f64 = i32v\nvar k f64 = s\nvar m f32 = b"), ""},
+		{"cast", f("take(u8(n))\nvar x i64 = i64(u)\nvar y f64 = f64(n)\nvar z = n + i64(u)"), ""},
+		{"mask", f("take(n & 255)\ntake((n >> 8) & 0xff)\ntake(u & 127)\nvar x u64 = n & 1"), ""},
+		{"known_range", f("ab := \"abc\"\ntake(b / 2)\ntake(b % 10)\ntake(ab[1])\nvar x u64 = len(\"abc\")\ntake((b >> 4) | 1)\nvar y i8 = b >> 1"), ""},
+		{"truth_from_builtin", "func has(m Map[str, i64]) bool { return map_has(m, \"a\") }\nfunc one(x bool) i64 { return x }", ""},
+		{"wrapping", f("var x u64 = wrap_add(u, 1)\nvar y = wrap_mul(n, n)\nx = wrap_mul(x ^ (x >> 30), u64(7))"), ""},
+		{"mixed_exact", f("x := u + 1\ny := (u & 255) + n\nz := b + n\nw := u == n\nv := u << n\nq := u | b"), ""},
+	})
+}

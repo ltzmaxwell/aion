@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math/big"
 	"strings"
 )
 
@@ -226,6 +227,15 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 	}
 	nums := isNumType(l) && isNumType(r)
 	ints := isIntType(l) && isIntType(r)
+	mixed := func() *Diagnostic {
+		why := c.mixLoss(ex, l, r)
+		if why == "" || c.lenient || c.inSpecExpr {
+			return nil
+		}
+		d := c.typeErr(ex.Span, "operator %s on %s and %s: %s", ex.Op, l, r, why)
+		d.SuggestedEdit = "convert one operand so that both have the same type"
+		return d
+	}
 	switch ex.Op {
 	case "&&", "||", "==>":
 		if !isCondType(l) || !isCondType(r) {
@@ -258,20 +268,20 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		if !nums {
 			return lt, bad("")
 		}
-		return TypeRef{Name: arithType(ex.Left, ex.Right, l, r), Span: ex.Span}, nil
+		return TypeRef{Name: arithType(ex.Left, ex.Right, l, r), Span: ex.Span}, mixed()
 	case "%":
 		if !ints {
 			return lt, bad("")
 		}
-		return TypeRef{Name: arithType(ex.Left, ex.Right, l, r), Span: ex.Span}, nil
+		return TypeRef{Name: arithType(ex.Left, ex.Right, l, r), Span: ex.Span}, mixed()
 	case "&", "|", "^", "<<", ">>":
 		if !ints {
 			return TypeRef{Name: "i64", Span: ex.Span}, bad("")
 		}
 		if l == "u64" {
-			return TypeRef{Name: "u64", Span: ex.Span}, nil
+			return TypeRef{Name: "u64", Span: ex.Span}, mixed()
 		}
-		return TypeRef{Name: "i64", Span: ex.Span}, nil
+		return TypeRef{Name: "i64", Span: ex.Span}, mixed()
 	}
 	return lt, nil
 }
@@ -286,6 +296,11 @@ func (c *Checker) checkStore(e Expr, got, want TypeRef, sp Span, where string) *
 			return nil
 		}
 		return err
+	}
+	if why := c.numberLoss(e, got.Name, want.Name); why != "" && !c.lenient {
+		d := c.typeErr(sp, "%s: %s", where, why)
+		d.SuggestedEdit = fmt.Sprintf("write the conversion out: `%s(...)`", want.Name)
+		return d
 	}
 	return c.checkIfaceSatisfied(got, want.Name, sp)
 }
@@ -337,6 +352,9 @@ func (c *Checker) checkArgWords(name, words string, args []CallArg, types []Type
 				return c.typeErr(args[i].Span, "%s must be a number, not %s", where, formatTypeRefShort(types[i]))
 			}
 		default:
+			if strings.HasPrefix(name, "wrap_") && types[i].Name == "u64" {
+				continue // works on the 64 bits, signed or not
+			}
 			if err := c.checkStore(args[i].Expr, types[i], builtinType(w), args[i].Span, where); err != nil {
 				return err
 			}
@@ -5733,4 +5751,193 @@ func builtinType(word string) TypeRef {
 		return TypeRef{Name: word[:i], DType: word[i+1:]}
 	}
 	return TypeRef{Name: word}
+}
+
+// span is an inclusive range of integers.
+type span struct{ lo, hi *big.Int }
+
+func typeRange(name string) span {
+	one := big.NewInt(1)
+	if name[0] == 'u' {
+		return span{new(big.Int), new(big.Int).Sub(new(big.Int).Lsh(one, intBits(name)), one)}
+	}
+	lim := new(big.Int).Lsh(one, intBits(name)-1)
+	return span{new(big.Int).Neg(lim), new(big.Int).Sub(lim, one)}
+}
+
+func (r span) within(o span) bool { return r.lo.Cmp(o.lo) >= 0 && r.hi.Cmp(o.hi) <= 0 }
+
+// numberLoss explains why a got value may not survive in a want place, "" when it always does.
+// e may be nil when the expression is not known.
+func (c *Checker) numberLoss(e Expr, got, want string) string {
+	if got == want || !isNumType(want) && want != "bool" || !isNumType(got) && got != "bool" {
+		return ""
+	}
+	if got == "bool" {
+		return ""
+	}
+	if want == "bool" {
+		if isIntType(got) && c.valueRange(e, got).within(span{new(big.Int), big.NewInt(1)}) {
+			return ""
+		}
+		return fmt.Sprintf("%s can be neither true nor false", got)
+	}
+	if want == "f64" || want == "f32" {
+		if isFloatLit(e) || got == "f32" {
+			return ""
+		}
+		digits := uint(53)
+		if want == "f32" {
+			digits = 24
+		}
+		lim := new(big.Int).Lsh(big.NewInt(1), digits)
+		if got != "f64" && c.valueRange(e, got).within(span{new(big.Int).Neg(lim), lim}) {
+			return ""
+		}
+		return fmt.Sprintf("%s may lose digits of %s", want, got)
+	}
+	if !isIntType(got) {
+		return fmt.Sprintf("%s drops the fraction of %s", want, got)
+	}
+	if ce, ok := e.(*CallExpr); ok && want == "u64" && c.isWrapCall(ce) {
+		return "" // its 64 result bits mean the same value modulo 2^64
+	}
+	r := c.valueRange(e, got)
+	if r.within(typeRange(want)) {
+		return ""
+	}
+	if r.lo.Cmp(r.hi) == 0 {
+		return fmt.Sprintf("%s does not fit in %s", r.lo, want)
+	}
+	return fmt.Sprintf("%s may not fit in %s", got, want)
+}
+
+// isWrapCall: wrap_add, wrap_sub and wrap_mul work on 64 bits, signed or not.
+func (c *Checker) isWrapCall(ce *CallExpr) bool {
+	return strings.HasPrefix(ce.Callee, "wrap_") && builtinSigs[ce.Callee].args != "" && c.funcs[ce.Callee] == nil && c.vars[ce.Callee] == nil
+}
+
+// mixLoss explains why `l op r` may compute with a changed operand, "" when it cannot.
+func (c *Checker) mixLoss(ex *BinaryExpr, l, r string) string {
+	at := arithType(ex.Left, ex.Right, l, r)
+	switch ex.Op {
+	case "<<", ">>":
+		return ""
+	case "&", "|", "^":
+		if at = "i64"; l == "u64" {
+			at = "u64"
+		}
+	}
+	if why := c.numberLoss(ex.Left, l, at); why != "" {
+		return why
+	}
+	return c.numberLoss(ex.Right, r, at)
+}
+
+// valueRange bounds integer e of type ty by its types and constants alone. Arithmetic that
+// leaves ty stops the program, so the result is always inside ty.
+func (c *Checker) valueRange(e Expr, ty string) span {
+	all := typeRange(ty)
+	of := func(x Expr) span {
+		t := c.exprTypes[x].Name
+		if !isIntType(t) {
+			t = "i64"
+		}
+		return c.valueRange(x, t)
+	}
+	clamp := func(r span) span {
+		if r.lo.Cmp(all.lo) < 0 {
+			r.lo = all.lo
+		}
+		if r.hi.Cmp(all.hi) > 0 {
+			r.hi = all.hi
+		}
+		if r.lo.Cmp(r.hi) > 0 {
+			return all
+		}
+		return r
+	}
+	switch x := e.(type) {
+	case nil:
+		return all
+	case *IntLitExpr:
+		v := big.NewInt(x.Val)
+		if x.Unsigned {
+			v.SetUint64(x.UVal)
+		}
+		return span{v, v}
+	case *UnaryExpr:
+		if x.Op == "-" {
+			r := of(x.X)
+			return clamp(span{new(big.Int).Neg(r.hi), new(big.Int).Neg(r.lo)})
+		}
+	case *IndexExpr:
+		base := c.exprTypes[x.BaseExpr].Name
+		if vi := c.vars[x.Base]; x.BaseExpr == nil && vi != nil {
+			base = vi.ty.Name
+		}
+		if base == "str" && len(x.Rest) == 0 {
+			return typeRange("u8")
+		}
+	case *CallExpr:
+		if c.funcs[x.Callee] != nil || c.vars[x.Callee] != nil {
+			return all
+		}
+		switch x.Callee {
+		case "len", "chan_len":
+			return span{new(big.Int), all.hi}
+		case "map_has", "str_eq", "file_exists", "ed25519_verify", "chan_send", "chan_try_send":
+			return span{new(big.Int), big.NewInt(1)}
+		}
+		if isIntType(x.Callee) && len(x.Args) == 1 && isIntType(c.exprTypes[x.Args[0].Expr].Name) {
+			if r := of(x.Args[0].Expr); r.within(typeRange(x.Callee)) {
+				return r
+			}
+		}
+	case *BinaryExpr:
+		l, r := of(x.Left), of(x.Right)
+		nonNeg := l.lo.Sign() >= 0 && r.lo.Sign() >= 0
+		switch x.Op {
+		case "+":
+			return clamp(span{new(big.Int).Add(l.lo, r.lo), new(big.Int).Add(l.hi, r.hi)})
+		case "-":
+			return clamp(span{new(big.Int).Sub(l.lo, r.hi), new(big.Int).Sub(l.hi, r.lo)})
+		case "*":
+			if nonNeg {
+				return clamp(span{new(big.Int).Mul(l.lo, r.lo), new(big.Int).Mul(l.hi, r.hi)})
+			}
+		case "/":
+			if l.lo.Sign() >= 0 && r.lo.Sign() > 0 {
+				return span{new(big.Int).Quo(l.lo, r.hi), new(big.Int).Quo(l.hi, r.lo)}
+			}
+		case "%":
+			if l.lo.Sign() >= 0 && r.lo.Sign() > 0 {
+				return span{new(big.Int), new(big.Int).Sub(r.hi, big.NewInt(1))}
+			}
+		case "&": // a non-negative operand bounds the result from both sides
+			if l.lo.Sign() >= 0 || r.lo.Sign() >= 0 {
+				hi := all.hi
+				if l.lo.Sign() >= 0 && l.hi.Cmp(hi) < 0 {
+					hi = l.hi
+				}
+				if r.lo.Sign() >= 0 && r.hi.Cmp(hi) < 0 {
+					hi = r.hi
+				}
+				return span{new(big.Int), hi}
+			}
+		case "|", "^":
+			if nonNeg {
+				bits := l.hi.BitLen()
+				if b := r.hi.BitLen(); b > bits {
+					bits = b
+				}
+				return clamp(span{new(big.Int), new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(bits)), big.NewInt(1))})
+			}
+		case ">>":
+			if l.lo.Sign() >= 0 && r.lo.Sign() >= 0 && r.lo.IsInt64() && r.lo.Int64() < 64 {
+				return span{new(big.Int), new(big.Int).Rsh(l.hi, uint(r.lo.Int64()))}
+			}
+		}
+	}
+	return all
 }
