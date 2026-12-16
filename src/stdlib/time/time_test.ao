@@ -50,3 +50,8 @@ func test_instant_arithmetic() {
     assert(instant_duration_since(a, b) == 0, "duration_since clamps to 0")
     assert(clamp_ticker_ms(0) == 1 && clamp_ticker_ms(50) == 50, "clamp_ticker_ms")
 }
+
+func test_format_duration_limits() {
+    assert(format_duration(-9223372036854775807 - 1) == "-9223372036s", "smallest i64")
+    assert(format_duration(9223372036854775807) == "9223372036s", "largest i64")
+}

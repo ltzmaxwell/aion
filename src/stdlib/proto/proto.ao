@@ -186,27 +186,27 @@ func append_packed_varints(mut buf []u8, field_num i64, vals []i64) bool {
 
 // --- Decoder ---
 
-type Reader struct {
+type ProtoReader struct {
     data []u8
     pos i64
 }
 
-func reader_new(data []u8) Reader {
-    return Reader{data: data, pos: 0}
+func reader_new(data []u8) ProtoReader {
+    return ProtoReader{data: data, pos: 0}
 }
 
-func reader_eof(r Reader) bool {
+func reader_eof(r ProtoReader) bool {
     return r.pos >= len(r.data)
 }
 
-func reader_remaining(r Reader) i64 {
+func reader_remaining(r ProtoReader) i64 {
     if r.pos < 0 || r.pos >= len(r.data) {
         return 0
     }
     return len(r.data) - r.pos
 }
 
-func read_uvarint(mut r Reader) (i64, bool) {
+func read_uvarint(mut r ProtoReader) (i64, bool) {
     if r.pos < 0 {
         return 0, false
     }
@@ -231,7 +231,7 @@ func read_uvarint(mut r Reader) (i64, bool) {
     return 0, false
 }
 
-func read_tag(mut r Reader) (i64, i64, bool) {
+func read_tag(mut r ProtoReader) (i64, i64, bool) {
     tag, ok := read_uvarint(mut r)
     if !ok || tag < 8 {
         return 0, 0, false
@@ -244,7 +244,7 @@ func read_tag(mut r Reader) (i64, i64, bool) {
     return fnum, wtype, true
 }
 
-func read_sint64(mut r Reader) (i64, bool) {
+func read_sint64(mut r ProtoReader) (i64, bool) {
     u, ok := read_uvarint(mut r)
     if !ok {
         return 0, false
@@ -252,7 +252,7 @@ func read_sint64(mut r Reader) (i64, bool) {
     return zigzag_decode(u), true
 }
 
-func read_bool(mut r Reader) (bool, bool) {
+func read_bool(mut r ProtoReader) (bool, bool) {
     u, ok := read_uvarint(mut r)
     if !ok {
         return false, false
@@ -260,7 +260,7 @@ func read_bool(mut r Reader) (bool, bool) {
     return u != 0, true
 }
 
-func read_fixed32(mut r Reader) (i64, bool) {
+func read_fixed32(mut r ProtoReader) (i64, bool) {
     p := r.pos
     tot := len(r.data)
     if p < 0 || tot < 0 {
@@ -274,7 +274,7 @@ func read_fixed32(mut r Reader) (i64, bool) {
     return v, true
 }
 
-func read_fixed64(mut r Reader) (i64, bool) {
+func read_fixed64(mut r ProtoReader) (i64, bool) {
     p := r.pos
     tot := len(r.data)
     if p < 0 || tot < 0 {
@@ -293,7 +293,7 @@ func read_fixed64(mut r Reader) (i64, bool) {
     return i64(acc), true
 }
 
-func read_bytes(mut r Reader) ([]u8, bool) {
+func read_bytes(mut r ProtoReader) ([]u8, bool) {
     n, ok := read_uvarint(mut r)
     if !ok {
         return make([]u8, 0), false
@@ -316,7 +316,7 @@ func read_bytes(mut r Reader) ([]u8, bool) {
     return out, true
 }
 
-func read_string(mut r Reader) (str, bool) {
+func read_string(mut r ProtoReader) (str, bool) {
     bs, ok := read_bytes(mut r)
     if !ok {
         return "", false
@@ -324,12 +324,12 @@ func read_string(mut r Reader) (str, bool) {
     return bytes_to_str(bs), true
 }
 
-func read_packed_varints(mut r Reader) ([]i64, bool) {
+func read_packed_varints(mut r ProtoReader) ([]i64, bool) {
     bs, ok := read_bytes(mut r)
     if !ok || len(bs) > 9223372036854775807 {
         return make([]i64, 0), false
     }
-    var sub Reader = reader_new(bs)
+    var sub ProtoReader = reader_new(bs)
     var out []i64 = make([]i64, 0)
     for len(sub.data) <= 9223372036854775807 && !reader_eof(sub) {
         v, vok := read_uvarint(mut sub)
@@ -341,7 +341,7 @@ func read_packed_varints(mut r Reader) ([]i64, bool) {
     return out, true
 }
 
-func skip_field(mut r Reader, wire_type i64) bool {
+func skip_field(mut r ProtoReader, wire_type i64) bool {
     switch wire_type {
     case WIRE_VARINT:
         _, ok := read_uvarint(mut r)

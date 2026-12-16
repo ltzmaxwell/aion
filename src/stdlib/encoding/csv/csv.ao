@@ -156,31 +156,31 @@ func format_field(s str, delim u8) str {
     return bytes_to_str(out)
 }
 
+func append_str(mut out []u8, s str) {
+    var i i64 = 0
+    for i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
+        i++
+    }
+}
+
 func write_all_delim(rows []Row, delim u8) str {
-    var sep str = bytes_to_str(make([]u8, 0))
-    var sep_bs []u8 = make([]u8, 0)
-    push(mut sep_bs, delim)
-    sep = bytes_to_str(sep_bs)
-    var out str = ""
+    var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(rows) {
         fs := rows[i].fields
-        if len(fs) <= 9223372036854775807 {
-            var j i64 = 0
-            for j < len(fs) {
-                if j > 0 {
-                    out = out + sep
-                }
-                if len(fs[j]) <= 9223372036854775807 {
-                    out = out + format_field(fs[j], delim)
-                }
-                j++
+        var j i64 = 0
+        for j < len(fs) {
+            if j > 0 {
+                push(mut out, delim)
             }
+            append_str(mut out, format_field(fs[j], delim))
+            j++
         }
-        out = out + "\n"
+        push(mut out, u8(10))
         i++
     }
-    return out
+    return bytes_to_str(out)
 }
 
 func write_all(rows []Row) str {

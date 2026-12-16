@@ -37,90 +37,211 @@ func parse_query(target str) Map[str, str] {
     if q < 0 {
         return out
     }
-    var rem str = str_slice(target, q + 1, len(target))
-    for len(rem) > 0 {
-        amp := str_find(rem, "&")
-        var pair str = rem
-        if amp < 0 {
-            rem = ""
-        } else {
-            pair = str_slice(rem, 0, amp)
-            rem = str_slice(rem, amp + 1, len(rem))
+    var start i64 = q + 1
+    var eq i64 = -1
+    var i i64 = start
+    for i <= len(target) {
+        if i < len(target) && str_byte(target, i) == 61 && eq < 0 {
+            eq = i
+        } else if i == len(target) || str_byte(target, i) == 38 {
+            if eq > start {
+                map_set(mut out, str_slice(target, start, eq), str_slice(target, eq + 1, i))
+            }
+            start = i + 1
+            eq = -1
         }
-        eq := str_find(pair, "=")
-        if eq > 0 {
-            k := str_slice(pair, 0, eq)
-            v := str_slice(pair, eq + 1, len(pair))
-            map_set(mut out, k, v)
-        }
+        i++
     }
     return out
 }
 
+// parse_headers returns the headers with names as sent; look them up with header(), which ignores case.
 func parse_headers(raw str) Map[str, str] {
     var out = make(Map[str, str])
-    nl := str_find(raw, "\r\n")
-    if nl < 0 {
+    var start i64 = str_find(raw, "\r\n") + 2
+    if start < 2 {
         return out
     }
-    var end i64 = str_find(raw, "\r\n\r\n")
-    if end < 0 {
-        end = len(raw)
-    }
-    if nl + 2 >= end {
-        return out
-    }
-    var rem str = str_slice(raw, nl + 2, end)
-    for len(rem) > 0 {
-        next_nl := str_find(rem, "\r\n")
-        var line str = rem
-        if next_nl < 0 {
-            rem = ""
-        } else {
-            line = str_slice(rem, 0, next_nl)
-            rem = str_slice(rem, next_nl + 2, len(rem))
+    for start < len(raw) {
+        var eol i64 = start
+        for eol < len(raw) && !(str_byte(raw, eol) == 13 && eol + 1 < len(raw) && str_byte(raw, eol + 1) == 10) {
+            eol++
         }
+        if eol == start {
+            break
+        }
+        line := str_slice(raw, start, eol)
+        start = eol + 2
         col := str_find(line, ":")
         if col > 0 {
-            k := str_slice(line, 0, col)
-            var vstart i64 = col + 1
-            if vstart < len(line) && str_byte(line, vstart) == 32 {
-                vstart++
-            }
-            v := str_slice(line, vstart, len(line))
-            map_set(mut out, k, v)
+            map_set(mut out, str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))))
         }
     }
     return out
 }
 
+// parse_body returns the bytes after the head, without any that follow the Content-Length.
 func parse_body(raw str) str {
     sep := str_find(raw, "\r\n\r\n")
     if sep < 0 {
         return ""
     }
+    n := parse_length(header(parse_headers(raw), "Content-Length"))
+    if n >= 0 && n < len(raw) - sep - 4 {
+        return str_slice(raw, sep + 4, sep + 4 + n)
+    }
     return str_slice(raw, sep + 4, len(raw))
 }
 
+// reason_phrase returns the IANA-registered phrase of a status code, or "".
+func reason_phrase(code i64) str {
+    switch code {
+    case 100:
+        return "Continue"
+    case 101:
+        return "Switching Protocols"
+    case 102:
+        return "Processing"
+    case 103:
+        return "Early Hints"
+    case 200:
+        return "OK"
+    case 201:
+        return "Created"
+    case 202:
+        return "Accepted"
+    case 203:
+        return "Non-Authoritative Information"
+    case 204:
+        return "No Content"
+    case 205:
+        return "Reset Content"
+    case 206:
+        return "Partial Content"
+    case 207:
+        return "Multi-Status"
+    case 208:
+        return "Already Reported"
+    case 226:
+        return "IM Used"
+    case 300:
+        return "Multiple Choices"
+    case 301:
+        return "Moved Permanently"
+    case 302:
+        return "Found"
+    case 303:
+        return "See Other"
+    case 304:
+        return "Not Modified"
+    case 305:
+        return "Use Proxy"
+    case 307:
+        return "Temporary Redirect"
+    case 308:
+        return "Permanent Redirect"
+    case 400:
+        return "Bad Request"
+    case 401:
+        return "Unauthorized"
+    case 402:
+        return "Payment Required"
+    case 403:
+        return "Forbidden"
+    case 404:
+        return "Not Found"
+    case 405:
+        return "Method Not Allowed"
+    case 406:
+        return "Not Acceptable"
+    case 407:
+        return "Proxy Authentication Required"
+    case 408:
+        return "Request Timeout"
+    case 409:
+        return "Conflict"
+    case 410:
+        return "Gone"
+    case 411:
+        return "Length Required"
+    case 412:
+        return "Precondition Failed"
+    case 413:
+        return "Content Too Large"
+    case 414:
+        return "URI Too Long"
+    case 415:
+        return "Unsupported Media Type"
+    case 416:
+        return "Range Not Satisfiable"
+    case 417:
+        return "Expectation Failed"
+    case 418:
+        return "I'm a teapot"
+    case 421:
+        return "Misdirected Request"
+    case 422:
+        return "Unprocessable Content"
+    case 423:
+        return "Locked"
+    case 424:
+        return "Failed Dependency"
+    case 425:
+        return "Too Early"
+    case 426:
+        return "Upgrade Required"
+    case 428:
+        return "Precondition Required"
+    case 429:
+        return "Too Many Requests"
+    case 431:
+        return "Request Header Fields Too Large"
+    case 451:
+        return "Unavailable For Legal Reasons"
+    case 500:
+        return "Internal Server Error"
+    case 501:
+        return "Not Implemented"
+    case 502:
+        return "Bad Gateway"
+    case 503:
+        return "Service Unavailable"
+    case 504:
+        return "Gateway Timeout"
+    case 505:
+        return "HTTP Version Not Supported"
+    case 506:
+        return "Variant Also Negotiates"
+    case 507:
+        return "Insufficient Storage"
+    case 508:
+        return "Loop Detected"
+    case 510:
+        return "Not Extended"
+    case 511:
+        return "Network Authentication Required"
+    default:
+        return ""
+    }
+    return ""
+}
+
+// status_text returns "<code> <phrase>". An unregistered code keeps its number; a number outside
+// 100..599 is not a status, so it becomes a 500.
 func status_text(code i64) str {
-    if code == 200 {
-        return "200 OK"
+    phrase := reason_phrase(code)
+    if len(phrase) > 0 {
+        return i64_to_str(code) + " " + phrase
     }
-    if code == 400 {
-        return "400 Bad Request"
-    }
-    if code == 404 {
-        return "404 Not Found"
-    }
-    if code == 405 {
-        return "405 Method Not Allowed"
+    if valid_status_code(code) {
+        return i64_to_str(code) + " Unknown"
     }
     return "500 Internal Server Error"
 }
 
 func response(status i64, content_type str, body str) str {
     return "HTTP/1.1 " + status_text(status) +
-        "\r\nContent-Type: " + content_type +
+        "\r\nContent-Type: " + header_text(content_type) +
         "\r\nContent-Length: " + i64_to_str(len(body)) +
         "\r\nConnection: close\r\n\r\n" + body
 }

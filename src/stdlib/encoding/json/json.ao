@@ -146,6 +146,8 @@ func (v JsonVal) as_bool() (bool, bool) {
     return v.b, true
 }
 
+// as_i64 succeeds only when the number is exactly an i64. Beyond 2^53 a fraction or exponent
+// form may already have been rounded, so only plain integers are accepted there.
 func (v JsonVal) as_i64() (i64, bool) {
     if v.kind != KIND_NUMBER {
         return 0, false
@@ -153,11 +155,18 @@ func (v JsonVal) as_i64() (i64, bool) {
     if v.has_int {
         return v.iv, true
     }
-    return i64(v.num), true
+    if v.num >= -9007199254740991.0 && v.num <= 9007199254740991.0 {
+        t := i64(v.num)
+        if f64(t) == v.num {
+            return t, true
+        }
+    }
+    return 0, false
 }
 
+// as_f64 fails for a number too large for f64 (it would read as infinity).
 func (v JsonVal) as_f64() (f64, bool) {
-    if v.kind != KIND_NUMBER {
+    if v.kind != KIND_NUMBER || f64_is_inf(v.num) {
         return 0.0, false
     }
     return v.num, true
@@ -281,7 +290,9 @@ func (p mut Parser) parse_string() (str, Error) {
                 var cp i64 = u1
                 // Decode UTF-16 surrogate pair if present
                 if u1 >= 0xD800 && u1 <= 0xDBFF {
+                    cp = utf8.RUNE_ERROR
                     if p.pos + 2 <= p.n && str_byte(p.src, p.pos) == 92 && str_byte(p.src, p.pos + 1) == 117 {
+                        mark := p.pos
                         p.pos = p.pos + 2
                         u2, ok2 := p.parse_hex4()
                         if !ok2 {
@@ -290,10 +301,9 @@ func (p mut Parser) parse_string() (str, Error) {
                         if u2 >= 0xDC00 && u2 <= 0xDFFF {
                             cp = 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00)
                         } else {
-                            cp = utf8.RUNE_ERROR
+                            // Not a pair: the second escape is its own character.
+                            p.pos = mark
                         }
-                    } else {
-                        cp = utf8.RUNE_ERROR
                     }
                 } else if u1 >= 0xDC00 && u1 <= 0xDFFF {
                     cp = utf8.RUNE_ERROR
@@ -368,6 +378,10 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
         if i64_to_str(iv) == raw || raw == "-0" {
             return JsonVal{kind: KIND_NUMBER, num: fv, iv: iv, has_int: true}, errors.ok()
         }
+    }
+    // Keep the text of integers beyond i64 and numbers beyond f64, so stringify does not alter them.
+    if !is_float || f64_is_inf(fv) {
+        return JsonVal{kind: KIND_NUMBER, num: fv, iv: 0, has_int: false, s: raw}, errors.ok()
     }
     return JsonVal{kind: KIND_NUMBER, num: fv, iv: 0, has_int: false}, errors.ok()
 }
@@ -542,8 +556,7 @@ func hex_nibble_char(v i64) u8
     return u8(87 + v)
 }
 
-func escape_string(s str) str {
-    var out []u8 = make([]u8, 0)
+func append_escaped(mut out []u8, s str) {
     push(mut out, u8(34))
     var i i64 = 0
     var n i64 = len(s)
@@ -583,113 +596,104 @@ func escape_string(s str) str {
         i++
     }
     push(mut out, u8(34))
+}
+
+func escape_string(s str) str {
+    var out []u8 = make([]u8, 0)
+    append_escaped(mut out, s)
     return bytes_to_str(out)
 }
 
-func repeat_indent(unit str, level i64) str {
-    var out str = ""
+func append_str(mut out []u8, s str) {
     var i i64 = 0
-    for i < level {
-        out = out + unit
+    for i < len(s)
+        invariant i >= 0
+    {
+        push(mut out, u8(str_byte(s, i)))
         i++
     }
-    return out
 }
 
-func stringify_rec(v JsonVal, indent str, level i64) str {
-    var pretty bool = len(indent) > 0
-    if v.kind == KIND_NULL {
-        return "null"
+func append_newline(mut out []u8, indent str, level i64) {
+    if len(indent) == 0 {
+        return
     }
+    push(mut out, u8(10))
+    var i i64 = 0
+    for i < level {
+        append_str(mut out, indent)
+        i++
+    }
+}
+
+func append_value(mut out []u8, v JsonVal, indent str, level i64) {
     if v.kind == KIND_BOOL {
         if v.b {
-            return "true"
+            append_str(mut out, "true")
+        } else {
+            append_str(mut out, "false")
         }
-        return "false"
-    }
-    if v.kind == KIND_NUMBER {
+    } else if v.kind == KIND_NUMBER {
         if v.has_int {
-            return i64_to_str(v.iv)
+            append_str(mut out, i64_to_str(v.iv))
+        } else if len(v.s) > 0 {
+            append_str(mut out, v.s)
+        } else if f64_is_nan(v.num) || f64_is_inf(v.num) {
+            append_str(mut out, "null")
+        } else {
+            append_str(mut out, f64_to_str(v.num))
         }
-        if f64_is_nan(v.num) || f64_is_inf(v.num) {
-            return "null"
-        }
-        return f64_to_str(v.num)
-    }
-    if v.kind == KIND_STRING {
-        return escape_string(v.s)
-    }
-    if v.kind == KIND_ARRAY {
-        var n i64 = len(v.arr)
-        if n == 0 {
-            return "[]"
-        }
-        var out str = "["
-        if pretty {
-            out = out + "\n"
-        }
+    } else if v.kind == KIND_STRING {
+        append_escaped(mut out, v.s)
+    } else if v.kind == KIND_ARRAY {
+        n := len(v.arr)
+        push(mut out, u8(91))
         var i i64 = 0
         for i < n {
             if i > 0 {
-                if pretty {
-                    out = out + ",\n"
-                } else {
-                    out = out + ","
-                }
+                push(mut out, u8(44))
             }
-            if pretty {
-                out = out + repeat_indent(indent, level + 1)
-            }
-            out = out + stringify_rec(v.arr[i], indent, level + 1)
+            append_newline(mut out, indent, level + 1)
+            append_value(mut out, v.arr[i], indent, level + 1)
             i++
         }
-        if pretty {
-            out = out + "\n" + repeat_indent(indent, level)
+        if n > 0 {
+            append_newline(mut out, indent, level)
         }
-        return out + "]"
-    }
-    if v.kind == KIND_OBJECT {
+        push(mut out, u8(93))
+    } else if v.kind == KIND_OBJECT {
         ks := map_keys(v.obj)
-        var n i64 = len(ks)
-        if n == 0 {
-            return "{}"
-        }
-        var out str = "{"
-        if pretty {
-            out = out + "\n"
-        }
+        n := len(ks)
+        push(mut out, u8(123))
         var i i64 = 0
         for i < n {
             if i > 0 {
-                if pretty {
-                    out = out + ",\n"
-                } else {
-                    out = out + ","
-                }
+                push(mut out, u8(44))
             }
-            if pretty {
-                out = out + repeat_indent(indent, level + 1)
+            append_newline(mut out, indent, level + 1)
+            append_escaped(mut out, ks[i])
+            push(mut out, u8(58))
+            if len(indent) > 0 {
+                push(mut out, u8(32))
             }
-            k := ks[i]
-            if pretty {
-                out = out + escape_string(k) + ": " + stringify_rec(map_get(v.obj, k), indent, level + 1)
-            } else {
-                out = out + escape_string(k) + ":" + stringify_rec(map_get(v.obj, k), indent, level + 1)
-            }
+            append_value(mut out, map_get(v.obj, ks[i]), indent, level + 1)
             i++
         }
-        if pretty {
-            out = out + "\n" + repeat_indent(indent, level)
+        if n > 0 {
+            append_newline(mut out, indent, level)
         }
-        return out + "}"
+        push(mut out, u8(125))
+    } else {
+        append_str(mut out, "null")
     }
-    return "null"
 }
 
 func stringify(v JsonVal) str {
-    return stringify_rec(v, "", 0)
+    return stringify_indent(v, "")
 }
 
 func stringify_indent(v JsonVal, indent str) str {
-    return stringify_rec(v, indent, 0)
+    var out []u8 = make([]u8, 0)
+    append_value(mut out, v, indent, 0)
+    return bytes_to_str(out)
 }
