@@ -62,6 +62,7 @@ type nameResolver struct {
 	scopes  []map[string]*localName
 	all     []*localName
 	count   map[string]int
+	visit   func(string) // when set, called for each name not bound here
 }
 
 func (r *nameResolver) push() { r.scopes = append(r.scopes, map[string]*localName{}) }
@@ -101,6 +102,8 @@ func (r *nameResolver) use(p *string) {
 	}
 	if b := r.find(head); b != nil {
 		b.refs = append(b.refs, p)
+	} else if r.visit != nil {
+		r.visit(head)
 	}
 }
 
