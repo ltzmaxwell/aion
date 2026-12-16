@@ -108,8 +108,8 @@ func test_split_limit_and_heapsort_ranges() {
             for i < 9 {
                 if i < lo || i > hi {
                     assert(xs[i] == before[i], "outside the range nothing moves")
-                } else if i > lo {
-                    assert(xs[i - 1] <= xs[i], "inside the range all is sorted")
+                } else {
+                    assert(i == lo || xs[i - 1] <= xs[i], "inside the range all is sorted")
                 }
                 i++
             }
