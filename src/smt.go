@@ -279,8 +279,13 @@ func emitSMT(f *File) string {
 		}
 		p.diag = nil
 		p.beginFn(fn)
-		if ended := p.walkScoped(fn.Body); !ended && isVoidFn(fn) {
-			p.addReturn(nil)
+		missingReturn := false
+		if ended := p.walkScoped(fn.Body); !ended {
+			if isVoidFn(fn) {
+				p.addReturn(nil)
+			} else {
+				missingReturn = !p.dead()
+			}
 		}
 
 		fmt.Fprintf(&b, "; === Function: %s ===\n", fn.Name)
@@ -295,6 +300,9 @@ func emitSMT(f *File) string {
 				b.WriteString(clauses)
 				b.WriteString("(check-sat)\n(pop 1)\n\n")
 			}
+		}
+		if missingReturn {
+			b.WriteString("(push 1) ; the body can end without a return, so no clause holds there\n(check-sat)\n(pop 1)\n\n")
 		}
 	}
 	return b.String()
@@ -361,8 +369,13 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 			fmt.Fprintf(&b, "(assert (not (and %s)))\n", strings.Join(parts, " "))
 		}
 	} else {
-		// Disjunctive / boolean contract
-		fmt.Fprintf(&b, "(assert (not %s))\n", smtBoolContract(ensuresExpr, env))
+		goal, ok := smtGoal(ensuresExpr, env)
+		if !ok {
+			// A free boolean keeps the answer "sat": nothing is claimed about this clause.
+			b.WriteString("; this clause has no translation\n(declare-const |clause not translated| Bool)\n")
+			goal = "|clause not translated|"
+		}
+		fmt.Fprintf(&b, "(assert (not %s))\n", goal)
 	}
 	return b.String()
 }
@@ -390,4 +403,34 @@ func smtBoolContract(e Expr, env map[string]lin) string {
 		return "(and " + strings.Join(parts, " ") + ")"
 	}
 	return smtExprFromAST(e)
+}
+
+// smtGoal translates a clause exactly, or reports that it cannot.
+func smtGoal(e Expr, env map[string]lin) (string, bool) {
+	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
+		parts := make([]string, len(cs))
+		for i, c := range cs {
+			parts[i] = smtCons(c)
+		}
+		if len(parts) == 1 {
+			return parts[0], true
+		}
+		return "(and " + strings.Join(parts, " ") + ")", true
+	}
+	switch x := e.(type) {
+	case *UnaryExpr:
+		if x.Op == "!" {
+			g, ok := smtGoal(x.X, env)
+			return "(not " + g + ")", ok
+		}
+	case *BinaryExpr:
+		op := map[string]string{"&&": "and", "||": "or", "==>": "=>"}[x.Op]
+		if op == "" {
+			return "", false
+		}
+		l, okL := smtGoal(x.Left, env)
+		r, okR := smtGoal(x.Right, env)
+		return fmt.Sprintf("(%s %s %s)", op, l, r), okL && okR
+	}
+	return "", false
 }

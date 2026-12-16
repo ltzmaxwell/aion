@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -984,5 +985,49 @@ func TestR3Prover(t *testing.T) {
 				checkProverCase(t, c.src+"func main() i64 { return 0 }\n", direct)
 			})
 		}
+	}
+}
+
+// Each exported query must not be "unsat" when the clause is false, missing, or not translated.
+func TestR3ExportedQueries(t *testing.T) {
+	z3 := findZ3Binary()
+	if z3 == "" {
+		t.Skip("z3 is not installed")
+	}
+	for _, c := range []struct {
+		name, src string
+		holds     bool
+	}{
+		{"true_clause", "func f(a i64) i64\n    ensures result == a\n{ return a }\n", true},
+		{"either_or", "func f(a i64) i64\n    ensures result == a || result == 3\n{ return a }\n", true},
+		{"missing_return", "func f(a i64) i64\n    ensures result == a\n{\n    if a > 0 { return a }\n}\n", false},
+		{"array_clause", "func f(xs []i64) i64\n    ensures result == xs[0]\n{ return 4 }\n", false},
+		{"quantified_clause", "func f(xs []i64) i64\n    ensures forall i: i64 where i >= 0 && i < len(xs): xs[i] == result\n{ return 4 }\n", false},
+		{"float_clause", "func f(a f64) f64\n    ensures result > a || result < 0.0\n{ return a }\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "t.ao")
+			if err := os.WriteFile(path, []byte("package main\n"+c.src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			u, d, err := loadUnit(path, nil)
+			if err != nil || d != nil {
+				t.Fatalf("load: %v %v", err, d)
+			}
+			if d := checkFile(u.File); d != nil {
+				t.Skipf("the checker refuses it: %v", d)
+			}
+			query := emitSMT(u.File)
+			cmd := exec.Command(z3, "-smt2", "-T:10", "-in")
+			cmd.Stdin = strings.NewReader(query)
+			out, _ := cmd.CombinedOutput()
+			holds := true
+			for _, l := range strings.Fields(string(out)) {
+				holds = holds && l == "unsat"
+			}
+			if holds != c.holds || len(out) == 0 {
+				t.Errorf("z3 says %q, want all unsat = %v\n%s", out, c.holds, query)
+			}
+		})
 	}
 }
