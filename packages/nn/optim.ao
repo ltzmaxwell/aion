@@ -99,10 +99,29 @@ func cosine_lr(opt AdamW, step i64) f32 {
 	return opt.min_lr + 0.5 * (1.0 + cos(pi * prog)) * (opt.lr - opt.min_lr)
 }
 
+// Stops the program unless `grads` has one gradient of the right length for every parameter in `ps`.
+func nn_check_grads(op str, ps ParamStore, grads GradStore) {
+	if len(ps.items) != len(grads.items) {
+		assert(false, op + ": " + i64_to_str(len(ps.items)) + " parameters but " + i64_to_str(len(grads.items)) + " gradients")
+	}
+	var i i64 = 0
+	for i < len(ps.items) && i < len(grads.items) {
+		p := ps.items[i]
+		if len(p.data) != len(grads.items[i].data) {
+			assert(false, op + ": shape mismatch: parameter " + p.name + " is " + nn_shape(p.rows, p.cols) + ", its gradient has " + i64_to_str(len(grads.items[i].data)) + " values")
+		}
+		i++
+	}
+}
+
 // Executes one fused vectorized AdamW update across all parameters in `ps` using `gpu.adamw_step`.
 // Automatically applies global L2 gradient clipping and respects `ParamEntry.no_decay`.
 // Returns the pre-clip global gradient norm.
 func adamw_step(gpu GPU, mut opt AdamW, mut ps ParamStore, grads GradStore, lr f32) f32 {
+	nn_check_grads("adamw_step", ps, grads)
+	if len(opt.moments) != len(ps.items) {
+		assert(false, "adamw_step: " + i64_to_str(len(ps.items)) + " parameters but " + i64_to_str(len(opt.moments)) + " optimizer states")
+	}
 	if opt.step < 0 {
 		opt.step = 0
 	}
@@ -134,6 +153,7 @@ func adamw_step(gpu GPU, mut opt AdamW, mut ps ParamStore, grads GradStore, lr f
 
 // Executes one plain Stochastic Gradient Descent step (`w -= lr * g`) with optional global L2 clipping.
 func sgd_step(mut ps ParamStore, grads GradStore, lr f32, grad_clip f32) f32 {
+	nn_check_grads("sgd_step", ps, grads)
 	gnorm := grad_norm(grads)
 	var clip_scale f32 = 1.0
 	if grad_clip > 0.0 && gnorm > grad_clip {
@@ -262,10 +282,16 @@ func new_zero_grads(ps ParamStore) GradStore {
 // Adds all gradient elements from `g` into accumulator `acc` in-place (`acc += g`).
 // Call once per micro-batch, then divide by `accum_steps` via `grads_scale` before `adamw_step`.
 func grads_accumulate(mut acc GradStore, g GradStore) {
+	if len(acc.items) != len(g.items) {
+		assert(false, "grads_accumulate: " + i64_to_str(len(acc.items)) + " gradients and " + i64_to_str(len(g.items)) + " gradients do not match")
+	}
 	var i i64 = 0
 	for i < len(acc.items) && i < len(g.items) {
 		var entry GradBuf = acc.items[i]
 		src := g.items[i].data
+		if len(src) != len(entry.data) {
+			assert(false, "grads_accumulate: shape mismatch: gradient " + i64_to_str(i) + " has " + i64_to_str(len(entry.data)) + " and " + i64_to_str(len(src)) + " values")
+		}
 		with mut dst := entry.data {
 			var j i64 = 0
 			for j < len(dst) && j < len(src) {
