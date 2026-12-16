@@ -66,6 +66,8 @@ type viperWriteback struct {
 	mutexType TypeRef
 	varVName  string
 	placeExpr Expr
+	ty        TypeRef
+	stmt      *WithStmt
 	savedIdx  string // captured index temp for `with mut v := xs[i]`
 	savedIdx2 string // reserved for nested index
 }
@@ -118,6 +120,9 @@ type vipergen struct {
 	// Per-function mutable lowering state
 	curFn              *FnDecl
 	curFnFile          string
+	fnRules            *fnRules
+	closureLit         *FnLitExpr      // set while a closure's body is emitted
+	sharedParams       map[string]bool // its by-reference captures
 	scopes             []map[string]viperVarEntry
 	usedVNames         map[string]bool
 	varTypes           map[string]TypeRef // flat lookup for specExpr
@@ -1618,6 +1623,10 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 	}
 	vFnName := viperFnIdent(fn.Name)
 	g.vprFnToAion[vFnName] = fn.Name
+	g.fnRules = nil
+	if !bodiless {
+		g.fnRules = g.rulesFor(fn)
+	}
 
 	g.curFn = fn
 	g.curFnFile = fn.File
@@ -1726,7 +1735,7 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 				fmt.Fprintf(buf, "  requires %s(%s)\n", viperStructInvFn(sd.Name), inName)
 			}
 		} else {
-			for _, cl := range g.valueTypeBoundsClauses(p.Type, inName) {
+			for _, cl := range g.paramClauses(p, inName) {
 				fmt.Fprintf(buf, "  requires %s\n", cl)
 			}
 			if p.Type.Name == "Slice" || p.Type.Name == "str" || p.Type.Name == "Map" {
@@ -1818,7 +1827,7 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 			}
 		} else if g.isMutValueParam(p) {
 			outName := g.mutParamOut[p.Name]
-			for _, cl := range g.valueTypeBoundsClauses(p.Type, outName) {
+			for _, cl := range g.paramClauses(p, outName) {
 				fmt.Fprintf(buf, "  ensures %s\n", cl)
 			}
 		}
@@ -2003,7 +2012,7 @@ func (g *vipergen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	}
 	buf.WriteString("}\n\n")
 	g.declareRefOrigins(buf, originsAt)
-	g.curFn = nil
+	g.curFn, g.fnRules = nil, nil
 }
 
 // declareRefOrigins fills in the line reserved at the top of the method, keeping the line count.
@@ -2710,7 +2719,7 @@ func (g *vipergen) havocByRefCapturedVars(buf *bytes.Buffer, ind string) {
 		sname := "__aion_havoc_" + viperTypeTag(vt)
 		var enss []string
 		if !entry.isGhost && !g.inGhost {
-			enss = g.valueTypeBoundsClauses(entry.ty, "_r")
+			enss = g.sharedClauses(nm, entry.ty, "_r")
 		}
 		g.ensureStub(viperStubDecl{
 			name:    sname,
@@ -2846,7 +2855,15 @@ func (g *vipergen) emitActiveWritebacks(buf *bytes.Buffer, ind string, fromIdx i
 			fmt.Fprintf(buf, "%s%s(%s, %s)\n", ind, sname, wb.mutexExpr, wb.varVName)
 			continue
 		}
+		if g.checksRules(buf) && wb.stmt != nil && g.fnRules.vars[wb.stmt.Name].written {
+			if sd := g.structs[wb.ty.Name]; sd != nil {
+				g.assertStructInv(buf, ind, wb.stmt.Span, sd, wb.varVName)
+			}
+		}
 		g.emitWritebackWithSavedIdx(buf, ind, wb.placeExpr, wb.varVName, wb.savedIdx)
+		if wb.stmt != nil {
+			g.assertAround(buf, ind, wb.stmt.Span, wb.placeExpr)
+		}
 	}
 }
 
@@ -2885,6 +2902,9 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		}
 		if s.Init == nil {
 			valExpr = g.viperDefaultVal(ty)
+			if !s.Ghost {
+				g.assertZero(buf, ind, s.Span, ty, "")
+			}
 		} else {
 			valExpr = g.flowInto(buf, ind, s.Span, s.Init, valExpr, initTy, ty)
 		}
@@ -3011,6 +3031,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 				fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, entry.vName)
 			}
 			fmt.Fprintf(buf, "%s%s.%s := %s\n", ind, entry.vName, viperHeapField(entry.refType, s.Field), valExpr)
+			g.assertRefRun(buf, ind, s)
 		} else if sd, ok2 := g.structs[entry.ty.Name]; ok2 {
 			for _, fld := range sd.Fields {
 				if fld.Name == s.Field {
@@ -4037,6 +4058,7 @@ func (g *vipergen) emitWithStmt(buf *bytes.Buffer, s *WithStmt, ind string) {
 	if valTy.Name == "" {
 		valTy = TypeRef{Name: "i64"}
 	}
+	g.assertWhole(buf, ind, s.Target, valExpr, valTy)
 	vt := g.viperType(valTy)
 	if vt == "" {
 		vt = "Int"
@@ -4051,6 +4073,8 @@ func (g *vipergen) emitWithStmt(buf *bytes.Buffer, s *WithStmt, ind string) {
 		g.writebacks = append(g.writebacks, viperWriteback{
 			varVName:  vn,
 			placeExpr: target,
+			ty:        valTy,
+			stmt:      s,
 			savedIdx:  savedIdx,
 		})
 	}
@@ -4517,6 +4541,7 @@ func (g *vipergen) flowInto(buf *bytes.Buffer, ind string, sp Span, src Expr, v 
 	if dstTy.Name == "" {
 		dstTy = srcTy
 	}
+	g.assertWhole(buf, ind, src, v, srcTy)
 	g.checkResourceFlow(buf, ind, sp, v, srcTy, dstTy)
 	if dstTy.Name == "Func" && len(dstTy.FnContracts) > 0 && src != nil {
 		g.checkFuncFlow(buf, ind, sp, src, dstTy, "value")
@@ -4677,6 +4702,7 @@ func (g *vipergen) evalStructLitFieldVals(buf *bytes.Buffer, ind string, sd *Str
 	for i, fld := range sd.Fields {
 		if !set[i] {
 			vals[i] = g.viperDefaultVal(fld.Type)
+			g.assertZero(buf, ind, sl.Span, fld.Type, "")
 			// A Mutex left out of the literal reads as the zero value, so zero must keep its promise.
 			if fld.Type.Name == "Mutex" && fld.Type.ResourceInv != nil {
 				g.assertResourceInit(buf, ind, sl.Span, fld.Type, g.viperDefaultVal(g.resourceElemType(fld.Type)))
@@ -5191,6 +5217,7 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 		}
 		// Coerce concrete struct/Ref into interface domain if parameter expects an interface.
 		if _, isIf := g.ifaces[p.Type.Name]; isIf && aty.Name != p.Type.Name {
+			g.assertWhole(buf, ind, argExpr, av, aty)
 			av = g.boxInterfaceVal(av, aty, p.Type.Name)
 		}
 		g.checkResourceFlow(buf, ind, ex.Span, av, aty, p.Type)
@@ -5309,6 +5336,11 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 		}
 		if mo.argIdx < len(ex.Args) {
 			g.emitWritebackWithSavedIdx(buf, ind, places[mo.argIdx], mo.tmp, savedMutIdx[mo.argIdx])
+		}
+	}
+	for _, mo := range mutOuts {
+		if mo.argIdx < len(ex.Args) {
+			g.assertAround(buf, ind, ex.Span, places[mo.argIdx])
 		}
 	}
 	for i, t := range retTmps {

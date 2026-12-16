@@ -139,6 +139,7 @@ func closureNonNilCaptures(fl *FnLitExpr) []string {
 
 // recordClosureBody queues a closure literal's body for its own check.
 func (g *vipergen) recordClosureBody(buf *bytes.Buffer, ind string, fl *FnLitExpr) {
+	g.assertCaptures(buf, ind, fl)
 	for _, nm := range closureNonNilCaptures(fl) {
 		if entry, ok := g.lookupVarEntry(nm); ok && buf != nil && g.opts.CheckOverflow {
 			g.markVprLine(buf, "fn", fl.Span, "nil_ref", "", fl)
@@ -888,7 +889,12 @@ func (g *vipergen) emitClosureContractChecks(buf *bytes.Buffer) {
 					Expr: &BinaryExpr{Op: "!=", Left: &IdentExpr{Name: nm, Span: ck.span}, Right: &NilLitExpr{Span: ck.span}, Span: ck.span}})
 			}
 			synthFn.Params = append(synthFn.Params, closureCaptureParams(ck.lit)...)
+			g.closureLit, g.sharedParams = ck.lit, map[string]bool{}
+			for _, c := range ck.lit.Captures {
+				g.sharedParams[c.Name] = c.ByRef
+			}
 			g.emitFn(buf, synthFn)
+			g.closureLit, g.sharedParams = nil, nil
 			g.quantSubst = savedSubst
 			g.quantTypes = savedTypes
 		} else if ck.targetFn != nil && len(ck.paramTy.FnContracts) > 0 {
