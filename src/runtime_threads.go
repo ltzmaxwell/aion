@@ -476,7 +476,25 @@ static void* aion_thread_trampoline(void* raw) {
     if (a->env != NULL && a->dec != NULL) {
         a->dec(a->env);
     }
+    __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
     return NULL;
+}
+
+// The recursion limit times a 32 KB frame. The default is 512 KB on macOS, far too little.
+#define AION_THREAD_STACK ((size_t)64 * 1024 * 1024)
+
+static int aion_thread_create(pthread_t* tid, void* (*fn)(void*), void* arg) {
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (rc != 0) return rc;
+    // Fall back to smaller stacks when address space is short; the guard knows the real size.
+    for (size_t size = AION_THREAD_STACK; size >= 4194304U; size /= 4) {
+        rc = pthread_attr_setstacksize(&attr, size);
+        if (rc == 0) rc = pthread_create(tid, &attr, fn, arg);
+        if (rc == 0) break;
+    }
+    pthread_attr_destroy(&attr);
+    return rc;
 }
 
 static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(void*), void (*dec)(void*)) {
@@ -488,7 +506,8 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
     if (env != NULL && inc != NULL) {
         inc(env);
     }
-    if (pthread_create(&a->tid, NULL, aion_thread_trampoline, a) != 0) {
+    __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
+    if (aion_thread_create(&a->tid, aion_thread_trampoline, a) != 0) {
         if (env != NULL && dec != NULL) dec(env);
         free(a);
         aion_fail("thread_spawn failed");
