@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -19,6 +18,163 @@ type viperClosureCheck struct {
 	lit      *FnLitExpr
 	targetFn *FnDecl
 	paramTy  TypeRef
+	bare     bool // closure without a contract of its own
+}
+
+func fnDeclAsType(fn *FnDecl) TypeRef {
+	t := TypeRef{Name: "Func"}
+	for _, p := range fn.Params {
+		t.FnParams = append(t.FnParams, p.Type)
+		t.FnParamNames = append(t.FnParamNames, p.Name)
+	}
+	for _, ct := range fn.Contracts {
+		for _, kind := range []string{"requires", "ensures"} {
+			if ct.Kind == kind || ct.Kind == "preserves" {
+				t.FnContracts = append(t.FnContracts, Contract{Kind: kind, Expr: ct.Expr, Span: ct.Span})
+			}
+		}
+	}
+	if fn.RetType.Name != "" {
+		rt := fn.RetType
+		t.FnRet = &rt
+	}
+	return t
+}
+
+func fnLitAsType(fl *FnLitExpr) TypeRef {
+	t := TypeRef{Name: "Func", Scoped: fl.Scoped, FnContracts: fl.Contracts}
+	for _, p := range fl.Params {
+		t.FnParams = append(t.FnParams, p.Type)
+		t.FnParamNames = append(t.FnParamNames, p.Name)
+	}
+	if fl.RetType.Name != "" {
+		rt := fl.RetType
+		t.FnRet = &rt
+	}
+	return t
+}
+
+// closureWritesRef reports whether a closure body may write through some Ref.
+func closureWritesRef(fl *FnLitExpr) bool {
+	refs := map[string]bool{}
+	for _, c := range fl.Captures {
+		refs[c.Name] = refs[c.Name] || c.Ty.Name == "Ref"
+	}
+	for _, p := range fl.Params {
+		refs[p.Name] = p.Type.Name == "Ref"
+	}
+	writes := false
+	astWalk{intoClosures: true, stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *FieldAssignStmt:
+			writes = true
+		case *WithStmt:
+			writes = writes || s.IsMut
+		}
+	}, expr: func(e Expr) {
+		if ce, ok := e.(*CallExpr); ok {
+			if dot := strings.IndexByte(ce.Callee, '.'); dot > 0 && refs[ce.Callee[:dot]] {
+				writes = true
+			}
+			for _, a := range ce.Args {
+				if id, isID := a.Expr.(*IdentExpr); isID && refs[id.Name] && (a.Mode == ModeMut || a.Mode == ModeSink) {
+					writes = true
+				}
+			}
+		}
+	}}.stmts(fl.Body)
+	return writes
+}
+
+// closureCaptureParams turns captured variables into parameters with unknown values: the body must
+// hold for whatever they are when the closure runs.
+func closureCaptureParams(fl *FnLitExpr) []Param {
+	var out []Param
+	own := map[string]bool{}
+	for _, p := range fl.Params {
+		own[p.Name] = true
+	}
+	writesRef := closureWritesRef(fl)
+	for _, c := range fl.Captures {
+		if own[c.Name] {
+			continue
+		}
+		p := Param{Name: c.Name, Type: c.Ty, Span: fl.Span}
+		if c.ByRef || (c.Ty.Name == "Ref" && writesRef) {
+			p.Mode = ModeMut
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// bodyReassigns reports whether stmts give the variable a new value (not just change a field of the
+// object it names).
+func bodyReassigns(stmts []Stmt, name string) bool {
+	hit := false
+	astWalk{intoClosures: true, stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *AssignStmt:
+			hit = hit || s.Name == name
+		case *MultiAssignStmt:
+			for _, nm := range s.Names {
+				hit = hit || nm == name
+			}
+		}
+	}}.stmts(stmts)
+	return hit
+}
+
+// closureNonNilCaptures lists captured Refs whose fields the body uses. They are checked when the
+// closure is made, and cannot change after that.
+func closureNonNilCaptures(fl *FnLitExpr) []string {
+	var out []string
+	for _, c := range fl.Captures {
+		if c.Ty.Name == "Ref" && !bodyReassigns(fl.Body, c.Name) && stmtsAccessRefField(fl.Body, c.Name) {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
+// recordClosureBody queues a closure literal's body for its own check.
+func (g *vipergen) recordClosureBody(buf *bytes.Buffer, ind string, fl *FnLitExpr) {
+	for _, nm := range closureNonNilCaptures(fl) {
+		if entry, ok := g.lookupVarEntry(nm); ok && buf != nil && g.opts.CheckOverflow {
+			g.markVprLine(buf, "fn", fl.Span, "nil_ref", "", fl)
+			fmt.Fprintf(buf, "%sassert %s != null // nil_ref: captured by a closure that reads its fields\n", ind, entry.vName)
+		}
+	}
+	if closureWritesRef(fl) {
+		seen := map[string]int{}
+		for _, c := range fl.Captures {
+			if c.Ty.Name == "Ref" {
+				seen[c.Ty.DType]++
+			}
+		}
+		for _, p := range fl.Params {
+			if p.Type.Name == "Ref" && seen[p.Type.DType] > 0 {
+				seen[p.Type.DType]++
+			}
+		}
+		for _, n := range seen {
+			if n > 1 {
+				g.refuse(fl.Span, "closure that writes through one of several Refs of the same type")
+				return
+			}
+		}
+	}
+	fnFile := g.curFnFile
+	if fnFile == "" {
+		fnFile = g.rootFile
+	}
+	g.closureChecks = append(g.closureChecks, viperClosureCheck{
+		name:   fmt.Sprintf("__closure_lit_%s_%d", viperSanitizeRaw(g.curFnName()), len(g.closureChecks)+1),
+		span:   fl.Span,
+		fnFile: fnFile,
+		lit:    fl,
+		bare:   len(fl.Contracts) == 0,
+	})
 }
 
 // stmtsAccessRefField reports whether stmts directly read or assign a field of refVar.
@@ -212,16 +368,6 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 		if len(g.opts.OnlyFns) > 0 && !g.keepIfaces[id.Name] {
 			continue
 		}
-		hasContract := false
-		for _, m := range id.Methods {
-			if len(m.Contracts) > 0 {
-				hasContract = true
-				break
-			}
-		}
-		if !hasContract {
-			continue
-		}
 		for _, sd := range f.Structs {
 			if len(sd.TypeParams) > 0 {
 				continue
@@ -235,20 +381,40 @@ func (g *vipergen) emitIfaceRefinementChecks(buf *bytes.Buffer, f *File) {
 				continue
 			}
 			for _, m := range id.Methods {
-				if len(m.Contracts) == 0 {
-					continue
-				}
 				mfn := g.funcs[sd.Name+"."+m.Name]
 				if mfn == nil {
 					mfn = g.funcs["Ref_"+sd.Name+"."+m.Name]
 				}
-				if mfn == nil || (!g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name]) {
+				if mfn == nil || (len(m.Contracts) == 0 && !hasRequires(mfn.Contracts) && g.sameResourceSignature(m, mfn)) {
+					continue
+				}
+				if !g.keepFns[mfn.Name] && !g.keepImportedFns[mfn.Name] {
 					continue
 				}
 				g.emitOneIfaceRefinement(buf, id, sd, m, mfn)
 			}
 		}
 	}
+}
+
+func hasRequires(cts []Contract) bool {
+	for _, ct := range cts {
+		if ct.Kind == "requires" || ct.Kind == "preserves" {
+			return true
+		}
+	}
+	return false
+}
+
+// sameResourceSignature reports whether an implementation declares the same Mutex/Chan promises as
+// the interface method, for parameters and results.
+func (g *vipergen) sameResourceSignature(m IfaceMethod, mfn *FnDecl) bool {
+	for i, p := range m.Params {
+		if i+1 < len(mfn.Params) && g.resourceShape(p.Type) != g.resourceShape(mfn.Params[i+1].Type) {
+			return false
+		}
+	}
+	return g.resourceShape(m.RetType) == g.resourceShape(mfn.RetType)
 }
 
 func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, sd *StructDecl, m IfaceMethod, mfn *FnDecl) {
@@ -363,6 +529,9 @@ func (g *vipergen) emitOneIfaceRefinement(buf *bytes.Buffer, id *InterfaceDecl, 
 	}
 	buf.WriteString("{\n")
 	g.markVprLine(buf, "fn", mfn.Span, "callee_pre", "", mfn)
+	if !g.sameResourceSignature(m, mfn) {
+		fmt.Fprintf(buf, "  assert false // the interface and %s declare different Mutex/Chan promises\n", mfn.Name)
+	}
 	if len(retNames) > 0 {
 		fmt.Fprintf(buf, "  %s := %s(%s)\n", strings.Join(retNames, ", "), viperFnIdent(mfn.Name), strings.Join(callArgs, ", "))
 	} else {
@@ -390,83 +559,187 @@ func (g *vipergen) recordClosureArgChecks(buf *bytes.Buffer, ind string, callee 
 		if pt.Name != "Func" || len(pt.FnContracts) == 0 {
 			continue
 		}
-		fnFile := g.curFnFile
-		if fnFile == "" {
-			fnFile = g.rootFile
-		}
-		if fl, ok := a.Expr.(*FnLitExpr); ok {
+		g.checkFuncFlow(buf, ind, a.Span, a.Expr, pt, callee.Name)
+	}
+}
+
+// checkFuncFlow requires a closure or function stored under a contracted Func type to keep that
+// contract; a value whose contract is not known to match is rejected.
+func (g *vipergen) checkFuncFlow(buf *bytes.Buffer, ind string, sp Span, src Expr, pt TypeRef, label string) {
+	fnFile := g.curFnFile
+	if fnFile == "" {
+		fnFile = g.rootFile
+	}
+	if fl, ok := src.(*FnLitExpr); ok {
+		g.closureCovered[fl] = true
+		g.closureChecks = append(g.closureChecks, viperClosureCheck{
+			name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(label), len(g.closureChecks)+1),
+			span:    fl.Span,
+			fnFile:  fnFile,
+			lit:     fl,
+			paramTy: pt,
+		})
+		return
+	}
+	if id, ok := src.(*IdentExpr); ok {
+		if fl, okLit := g.fnLitBindings[id.Name]; okLit {
 			g.closureChecks = append(g.closureChecks, viperClosureCheck{
-				name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
-				span:    fl.Span,
+				name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(label), len(g.closureChecks)+1),
+				span:    sp,
 				fnFile:  fnFile,
 				lit:     fl,
 				paramTy: pt,
 			})
-			continue
+			return
 		}
-		if id, ok := a.Expr.(*IdentExpr); ok {
-			if fl, okLit := g.fnLitBindings[id.Name]; okLit {
-				g.closureChecks = append(g.closureChecks, viperClosureCheck{
-					name:    fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
-					span:    a.Span,
-					fnFile:  fnFile,
-					lit:     fl,
-					paramTy: pt,
-				})
-				continue
-			}
-			if targetFn, okFn := g.funcs[id.Name]; okFn {
-				g.closureChecks = append(g.closureChecks, viperClosureCheck{
-					name:     fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(callee.Name), len(g.closureChecks)+1),
-					span:     a.Span,
-					fnFile:   fnFile,
-					targetFn: targetFn,
-					paramTy:  pt,
-				})
-				continue
-			}
-			if entry, okE := g.lookupVarEntry(id.Name); okE && entry.ty.Name == "Func" && len(entry.ty.FnContracts) == len(pt.FnContracts) && len(pt.FnContracts) > 0 {
-				sameContracts := len(entry.ty.FnParamNames) == len(pt.FnParamNames)
-				if sameContracts {
-					for pi := range pt.FnParamNames {
-						if entry.ty.FnParamNames[pi] != pt.FnParamNames[pi] {
-							sameContracts = false
-							break
-						}
-					}
-				}
-				if sameContracts {
-					savedSub := g.quantSubst
-					savedInSpec := g.inSpec
-					sub := map[string]string{"result": "result"}
-					for _, pn := range pt.FnParamNames {
-						if pn != "" {
-							sub[pn] = pn
-						}
-					}
-					g.quantSubst = sub
-					g.inSpec = true
-					for ci := range pt.FnContracts {
-						if entry.ty.FnContracts[ci].Kind != pt.FnContracts[ci].Kind ||
-							g.specExpr(entry.ty.FnContracts[ci].Expr) != g.specExpr(pt.FnContracts[ci].Expr) {
-							sameContracts = false
-							break
-						}
-					}
-					g.quantSubst = savedSub
-					g.inSpec = savedInSpec
-				}
-				if sameContracts {
-					continue
-				}
-			}
+		if targetFn, okFn := g.funcs[id.Name]; okFn {
+			g.closureChecks = append(g.closureChecks, viperClosureCheck{
+				name:     fmt.Sprintf("__closure_refines_%s_%d", viperSanitizeRaw(label), len(g.closureChecks)+1),
+				span:     sp,
+				fnFile:   fnFile,
+				targetFn: targetFn,
+				paramTy:  pt,
+			})
+			return
 		}
-		// Unverified coercion from uncontracted Func (e.g. struct field, helper return, or reassigned closure).
-		if buf != nil {
-			g.markVprLine(buf, "fn", a.Span, "requires", "", a.Expr)
-			fmt.Fprintf(buf, "%sassert false // unverified coercion to contracted Func parameter %q of %s\n", ind, callee.Params[i].Name, callee.Name)
+		if entry, okE := g.lookupVarEntry(id.Name); okE && entry.ty.Name == "Func" && len(entry.ty.FnContracts) == len(pt.FnContracts) && len(pt.FnContracts) > 0 {
+			sameContracts := len(entry.ty.FnParamNames) == len(pt.FnParamNames)
+			if sameContracts {
+				for pi := range pt.FnParamNames {
+					if entry.ty.FnParamNames[pi] != pt.FnParamNames[pi] {
+						sameContracts = false
+						break
+					}
+				}
+			}
+			if sameContracts {
+				savedSub := g.quantSubst
+				savedInSpec := g.inSpec
+				sub := map[string]string{"result": "result"}
+				for _, pn := range pt.FnParamNames {
+					if pn != "" {
+						sub[pn] = pn
+					}
+				}
+				g.quantSubst = sub
+				g.inSpec = true
+				for ci := range pt.FnContracts {
+					if entry.ty.FnContracts[ci].Kind != pt.FnContracts[ci].Kind ||
+						g.specExpr(entry.ty.FnContracts[ci].Expr) != g.specExpr(pt.FnContracts[ci].Expr) {
+						sameContracts = false
+						break
+					}
+				}
+				g.quantSubst = savedSub
+				g.inSpec = savedInSpec
+			}
+			if sameContracts {
+				return
+			}
 		}
 	}
+	if buf != nil {
+		g.markVprLine(buf, "fn", sp, "requires", "", src)
+		fmt.Fprintf(buf, "%sassert false // unverified coercion to contracted Func of %s\n", ind, label)
+	}
+}
+
+// viperSkipsMain reports whether a contract-free main can be left out: it must not build, change or
+// hand over a value whose declared invariant or promise other functions rely on.
+func viperSkipsMain(f *File, fn *FnDecl) bool {
+	if fn.Name != "main" || len(fn.Contracts) > 0 {
+		return false
+	}
+	structs, enums := map[string]*StructDecl{}, map[string]*EnumDecl{}
+	guarded := map[string]bool{} // fields of structs with an invariant
+	for _, sd := range f.Structs {
+		structs[sd.Name] = sd
+		for _, fld := range sd.Fields {
+			guarded[fld.Name] = guarded[fld.Name] || len(sd.Invariants) > 0
+		}
+	}
+	for _, ed := range f.Enums {
+		enums[ed.Name] = ed
+	}
+	// reaches: t holds a promise; with throughStructs also one declared on a struct inside t.
+	var reaches func(t TypeRef, throughStructs bool, seen map[string]bool) bool
+	reaches = func(t TypeRef, throughStructs bool, seen map[string]bool) bool {
+		if t.ResourceInv != nil || len(t.FnContracts) > 0 {
+			return true
+		}
+		for _, in := range t.Inner {
+			if in != nil && reaches(*in, throughStructs, seen) {
+				return true
+			}
+		}
+		for _, ta := range t.TypeArgs {
+			if reaches(ta, throughStructs, seen) {
+				return true
+			}
+		}
+		for _, name := range []string{t.Name, t.DType} {
+			if !throughStructs || name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if sd := structs[name]; sd != nil {
+				if len(sd.Invariants) > 0 {
+					return true
+				}
+				for _, fld := range sd.Fields {
+					if reaches(fld.Type, true, seen) {
+						return true
+					}
+				}
+			}
+			if ed := enums[name]; ed != nil {
+				for _, v := range ed.Variants {
+					if v.HasType && reaches(v.Type, true, seen) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	builds := func(t *TypeRef) bool { return t != nil && reaches(*t, true, map[string]bool{}) }
+	writes := func(place string) bool {
+		for _, part := range strings.Split(place, ".")[1:] {
+			if guarded[part] {
+				return true
+			}
+		}
+		return false
+	}
+	skip := true
+	astWalk{intoClosures: true, stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *VarDeclStmt:
+			skip = skip && !builds(s.Type)
+		case *FieldAssignStmt:
+			skip = skip && !guarded[s.Field] && !writes(s.Base)
+		case *IndexAssignStmt:
+			skip = skip && !writes(s.Base)
+		}
+	}, expr: func(e Expr) {
+		switch ex := e.(type) {
+		case *StructLitExpr:
+			skip = skip && !builds(&TypeRef{Name: ex.TypeName})
+		case *CallExpr:
+			skip = skip && !builds(ex.MakeType)
+			for _, a := range ex.Args {
+				if fe, ok := a.Expr.(*FieldExpr); ok && a.Mode == ModeMut {
+					skip = skip && !guarded[fe.Field]
+				}
+			}
+			if callee := f.ResolvedCalls[ex]; callee != nil {
+				for _, p := range callee.Params {
+					skip = skip && !reaches(p.Type, false, nil)
+				}
+			}
+		}
+	}}.stmts(fn.Body)
+	return skip
 }
 
 // emitContractedClosureCallStub emits a contract-bearing Viper stub for an indirect call `cb(args...)`
@@ -475,13 +748,14 @@ func (g *vipergen) emitContractedClosureCallStub(buf *bytes.Buffer, ind string, 
 	evalArgs := []string{entry.vName}
 	params := []viperTypedParam{{name: "_fn", vtype: "AionFunc"}}
 	var sigParts []string
-	for i, a := range ex.Args {
-		av, aty := g.evalExpr(buf, ind, a.Expr)
-		evalArgs = append(evalArgs, av)
-		pt := aty
+	avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+	for i, av := range avs {
+		pt := atys[i]
 		if i < len(entry.ty.FnParams) && entry.ty.FnParams[i].Name != "" {
 			pt = entry.ty.FnParams[i]
+			av = g.flowInto(buf, ind, ex.Span, ex.Args[i].Expr, av, atys[i], pt)
 		}
+		evalArgs = append(evalArgs, av)
 		vt := g.viperType(pt)
 		if vt == "" {
 			vt = "Int"
@@ -525,10 +799,10 @@ func (g *vipergen) emitContractedClosureCallStub(buf *bytes.Buffer, ind string, 
 	for _, ct := range entry.ty.FnContracts {
 		if ct.Kind == "requires" {
 			g.inEnsures = false
-			stubReqs = append(stubReqs, g.specExpr(ct.Expr))
+			stubReqs = append(stubReqs, g.calleeClause(ct.Expr, true))
 		} else if ct.Kind == "ensures" {
 			g.inEnsures = true
-			enss = append(enss, g.specExpr(ct.Expr))
+			enss = append(enss, g.calleeClause(ct.Expr, false))
 		}
 	}
 	g.inSpec, g.inEnsures = prevSpec, prevEns
@@ -557,10 +831,12 @@ func (g *vipergen) emitClosureContractChecks(buf *bytes.Buffer) {
 	if len(g.closureChecks) == 0 {
 		return
 	}
-	// Deterministic order (copy slice since emitFn could append nested checks).
-	checks := append([]viperClosureCheck(nil), g.closureChecks...)
-	sort.SliceStable(checks, func(i, j int) bool { return checks[i].name < checks[j].name })
-	for _, ck := range checks {
+	// emitFn can append checks for nested closures, so the length is re-read each time.
+	for ci := 0; ci < len(g.closureChecks); ci++ {
+		ck := g.closureChecks[ci]
+		if ck.bare && g.closureCovered[ck.lit] {
+			continue
+		}
 		if ck.lit != nil {
 			// Synthesize a temporary FnDecl for the closure literal checked against target paramTy contracts
 			// (or the literal's own Contracts if standalone).
@@ -568,10 +844,7 @@ func (g *vipergen) emitClosureContractChecks(buf *bytes.Buffer) {
 			if len(ck.paramTy.FnContracts) > 0 {
 				contracts = ck.paramTy.FnContracts
 			}
-			if len(contracts) == 0 {
-				continue
-			}
-			params := make([]Param, len(ck.lit.Params))
+			params := make([]Param, len(ck.lit.Params), len(ck.lit.Params)+len(ck.lit.Captures))
 			copy(params, ck.lit.Params)
 			// Align parameter names with paramTy.FnParamNames so contract expressions resolve cleanly!
 			if len(ck.paramTy.FnContracts) > 0 {
@@ -609,7 +882,12 @@ func (g *vipergen) emitClosureContractChecks(buf *bytes.Buffer) {
 					g.quantTypes[pn] = p.Type
 				}
 			}
-			synthFn.Contracts = contracts
+			synthFn.Contracts = append([]Contract(nil), contracts...)
+			for _, nm := range closureNonNilCaptures(ck.lit) {
+				synthFn.Contracts = append(synthFn.Contracts, Contract{Kind: "requires", Span: ck.span,
+					Expr: &BinaryExpr{Op: "!=", Left: &IdentExpr{Name: nm, Span: ck.span}, Right: &NilLitExpr{Span: ck.span}, Span: ck.span}})
+			}
+			synthFn.Params = append(synthFn.Params, closureCaptureParams(ck.lit)...)
 			g.emitFn(buf, synthFn)
 			g.quantSubst = savedSubst
 			g.quantTypes = savedTypes

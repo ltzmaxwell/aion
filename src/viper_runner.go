@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,17 +100,18 @@ type ViperMutantOutcome struct {
 	Kind   string `json:"kind"`
 	Before string `json:"before"`
 	After  string `json:"after"`
-	Status string `json:"status"` // "killed", "survived", "timed_out"
+	Status string `json:"status"` // "killed", "survived", "timed_out", "invalid"
 	Reason string `json:"reason,omitempty"`
 }
 
 // ViperMutateInfo summarizes a `--viper-mutate` spec-strength test run.
 type ViperMutateInfo struct {
 	Total     int                  `json:"total"`
-	Evaluated int                  `json:"evaluated"`
+	Evaluated int                  `json:"evaluated"` // killed + survived; the kill rate is over these
 	Killed    int                  `json:"killed"`
 	Survived  int                  `json:"survived"`
 	TimedOut  int                  `json:"timed_out,omitempty"`
+	Invalid   int                  `json:"invalid,omitempty"` // the changed program could not be checked at all
 	KillRate  float64              `json:"kill_rate"`
 	Outcomes  []ViperMutantOutcome `json:"outcomes,omitempty"`
 }
@@ -766,38 +768,86 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	return out.String(), errB.String(), code, nil
 }
 
+var reViperSuccess = regexp.MustCompile(`(?mi)^\s*(?:(?:silicon|carbon) finished verification successfully\b.*|no errors found\.?)\s*$`)
+
+// viperBackendSucceeded accepts only an explicit success line with exit status 0 and no reported
+// problem. Anything else (crash, empty or unknown output) is not verified.
 func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
 	comb := stdout + "\n" + stderr
-	if exitCode != 0 {
+	if exitCode != 0 || !reViperSuccess.MatchString(comb) {
 		return false
 	}
-	if strings.Contains(comb, "found 0 errors") || strings.Contains(comb, "No errors found") || strings.Contains(comb, "Silicon finished verification successfully") || strings.Contains(comb, "Carbon finished verification successfully") {
-		return true
-	}
-	if strings.Contains(comb, "might not hold") || strings.Contains(comb, "might fail") ||
-		strings.Contains(comb, "Typechecker error") || strings.Contains(comb, "Parse error") ||
-		strings.Contains(comb, "Consistency error") {
-		return false
+	for _, bad := range []string{"might not hold", "might fail", "Typechecker error", "Parse error", "Consistency error",
+		"OutOfMemoryError", "StackOverflowError", "Exception in thread", "timed out", "Timeout", "prover crashed"} {
+		if strings.Contains(comb, bad) {
+			return false
+		}
 	}
 	return true
 }
 
 func viperCacheKey(vprSrc, backend string, cfg ViperConfig) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "backend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
-		backend, cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.SiliconImage, cfg.LocalJar)
+	fmt.Fprintf(h, "v2\nsolver=%s\nbackend=%s\noverflow=%t\nvacuity=%t\nstrict_ai=%t\nautofold=%t\nimg=%s\njar=%s\n",
+		viperSolverIdentity(cfg), backend, cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.SiliconImage, cfg.LocalJar)
 	h.Write([]byte(vprSrc))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// viperSolverIdentity changes whenever the local solver file does.
+func viperSolverIdentity(cfg ViperConfig) string {
+	jar := findViperLocalJar(cfg.LocalJar)
+	st, err := os.Stat(jar)
+	if jar == "" || err != nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s:%d:%d", jar, st.Size(), st.ModTime().UnixNano())
+}
+
+// viperResolveCacheDir returns where results are remembered, or "" for nowhere. Results never live
+// inside the project, because anyone who can supply project files could then supply "verified".
 func viperResolveCacheDir(filePath string, cfg ViperConfig) string {
 	if cfg.CacheDir != "" {
 		return cfg.CacheDir
 	}
-	if mod, ok := findAionMod(filePath); ok {
-		return filepath.Join(mod.Root, ".aion", "viper-cache")
+	root := os.Getenv("AION_CACHE_DIR")
+	if root == "" {
+		uc, err := os.UserCacheDir()
+		if err != nil || uc == "" {
+			return ""
+		}
+		root = filepath.Join(uc, "aion")
 	}
-	return filepath.Join(os.TempDir(), "aion-viper-cache")
+	if !filepath.IsAbs(root) {
+		return "" // it would follow the current directory, often the project itself
+	}
+	dir := filepath.Join(root, "viper")
+	if mod, ok := findAionMod(filePath); ok && pathInside(dir, mod.Root) {
+		return ""
+	}
+	return dir
+}
+
+// pathInside reports whether dir is project or below it, following symbolic links where possible.
+func pathInside(dir, project string) bool {
+	real := func(p string) string {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return p
+		}
+		rest := ""
+		for cur := abs; ; cur = filepath.Dir(cur) {
+			if r, err := filepath.EvalSymlinks(cur); err == nil {
+				return filepath.Join(r, rest)
+			}
+			if cur == filepath.Dir(cur) {
+				return abs
+			}
+			rest = filepath.Join(filepath.Base(cur), rest)
+		}
+	}
+	rel, err := filepath.Rel(real(project), real(dir))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // runViperVerify runs Aion's standalone native Viper verification pipeline on `f`,
@@ -899,7 +949,7 @@ func runViperVerify(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperE
 			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
 			}
-			if fn.Name == "main" && len(fn.Contracts) == 0 {
+			if viperSkipsMain(f, fn) {
 				continue
 			}
 			batchNames = append(batchNames, fn.Name)
@@ -995,7 +1045,7 @@ func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obli
 			if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 				continue
 			}
-			if fn.Name == "main" && len(fn.Contracts) == 0 {
+			if viperSkipsMain(f, fn) {
 				continue
 			}
 			targetFns = append(targetFns, fn.Name)
@@ -1126,11 +1176,24 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	// Refuse silent drops (zero-shrinkage invariant!).
 	if len(emitted.SkippedFns) > 0 {
 		info.Verdict = "failed"
+		first := emitted.SkippedFns[0]
+		file := first.File
+		if file == "" {
+			file = f.Path
+		}
+		names := make([]string, 0, len(emitted.SkippedFns))
+		for _, s := range emitted.SkippedFns {
+			nm := s.Func
+			if nm == "" {
+				nm = "(declarations)"
+			}
+			names = append(names, fmt.Sprintf("%s: %s", nm, s.Reason))
+		}
 		return nil, info, emitted, &Diagnostic{
 			ErrorCode: "E311_VIPER_DROPPED",
-			File:      f.Path,
-			Span:      Span{Line: 1, Col: 1},
-			Message:   fmt.Sprintf("Viper frontend dropped %d function(s): %s (%s)", len(emitted.SkippedFns), emitted.SkippedFns[0].Func, emitted.SkippedFns[0].Reason),
+			File:      file,
+			Span:      Span{Line: maxInt(1, first.Line), Col: maxInt(1, first.Col)},
+			Message:   fmt.Sprintf("not verified by Viper, no faithful translation: %s", strings.Join(names, "; ")),
 		}
 	}
 
@@ -1146,8 +1209,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	// Check content-addressed incremental cache before launching solver.
 	cacheKey := ""
 	cacheFile := ""
-	if cfg.Incremental {
-		cacheDir := viperResolveCacheDir(f.Path, cfg)
+	if cacheDir := viperResolveCacheDir(f.Path, cfg); cfg.Incremental && cacheDir != "" {
 		cacheKey = viperCacheKey(vprSrc, backend, cfg)
 		cacheFile = filepath.Join(cacheDir, cacheKey+".json")
 		if raw, err := os.ReadFile(cacheFile); err == nil {
@@ -1155,7 +1217,8 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				Verdict     string   `json:"verdict"`
 				VerifiedFns []string `json:"verified_fns"`
 			}
-			if jerr := json.Unmarshal(raw, &cached); jerr == nil && cached.Verdict == "verified" {
+			if jerr := json.Unmarshal(raw, &cached); jerr == nil && cached.Verdict == "verified" &&
+				slices.Equal(cached.VerifiedFns, uniqueSorted(emitted.EmittedFns)) {
 				info.Verdict = "verified"
 				info.VerifiedFns = cached.VerifiedFns
 				info.CachedFns = cached.VerifiedFns
@@ -1241,6 +1304,9 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 					comb = runErr.Error()
 				}
 			}
+			if comb == "" {
+				comb = "the solver gave no result"
+			}
 			msgs = append(msgs, sm.rewriteVprRefsInText(comb))
 		}
 		return nil, info, emitted, &Diagnostic{
@@ -1258,68 +1324,75 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		probeSrc, probeToFn, probeAssertLine := buildViperVacuityProbe(vprSrc)
 		if len(probeToFn) > 0 {
 			probePath := filepath.Join(tmpDir, "vacuity.vpr")
-			if err := os.WriteFile(probePath, []byte(probeSrc), 0o644); err == nil {
-				vacCfg := cfg
-				vacCfg.WantCounterexample = false
-				pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, vacCfg)
-				if pRunErr == nil || pCode != 127 {
-					pComb := pOut + "\n" + pErr
-					var vacuousFns []string
-					for pName, vprFn := range probeToFn {
-						// Probe MUST fail `assert false` at its exact probe line or by probe method name.
-						// If Silicon/Carbon reports 0 errors or does not flag this specific probe, its precondition is vacuous!
-						aLine := probeAssertLine[pName]
-						lineMatched := aLine > 0 && (strings.Contains(pComb, fmt.Sprintf("@%d.", aLine)) ||
-							strings.Contains(pComb, fmt.Sprintf("(%d,", aLine)) ||
-							strings.Contains(pComb, fmt.Sprintf(":%d:", aLine)) ||
-							strings.Contains(pComb, fmt.Sprintf("line %d", aLine)))
-						// Fallback when there is only a single probe and solver emitted generic `Assertion false might not hold` without line info.
-						singleGeneric := len(probeToFn) == 1 && strings.Contains(pComb, "Assertion false might not hold")
-						if viperBackendSucceeded(pOut, pErr, pCode) || (!strings.Contains(pComb, pName) && !lineMatched && !singleGeneric) {
-							aionFn := vprFn
-							if orig, ok := sm.VprFnToAion[vprFn]; ok {
-								aionFn = orig
-							}
-							vacuousFns = append(vacuousFns, aionFn)
-						}
+			probeFailed := func(err error) *Diagnostic {
+				info.Verdict = "failed"
+				return &Diagnostic{ErrorCode: "E311_VIPER_FAILED", File: f.Path, Span: Span{Line: 1, Col: 1},
+					Message: fmt.Sprintf("viper (%s) could not check that the preconditions can be met: %v", backend, err)}
+			}
+			if err := os.WriteFile(probePath, []byte(probeSrc), 0o644); err != nil {
+				return nil, info, emitted, probeFailed(err)
+			}
+			vacCfg := cfg
+			vacCfg.WantCounterexample = false
+			pOut, pErr, pCode, pRunErr := viperExecFn(probePath, backend, vacCfg)
+			if pRunErr != nil {
+				return nil, info, emitted, probeFailed(pRunErr)
+			}
+			pComb := pOut + "\n" + pErr
+			var vacuousFns []string
+			for pName, vprFn := range probeToFn {
+				// Probe MUST fail `assert false` at its exact probe line or by probe method name.
+				// If Silicon/Carbon reports 0 errors or does not flag this specific probe, its precondition is vacuous!
+				aLine := probeAssertLine[pName]
+				lineMatched := aLine > 0 && (strings.Contains(pComb, fmt.Sprintf("@%d.", aLine)) ||
+					strings.Contains(pComb, fmt.Sprintf("(%d,", aLine)) ||
+					strings.Contains(pComb, fmt.Sprintf(":%d:", aLine)) ||
+					strings.Contains(pComb, fmt.Sprintf("line %d", aLine)))
+				// Fallback when there is only a single probe and solver emitted generic `Assertion false might not hold` without line info.
+				singleGeneric := len(probeToFn) == 1 && strings.Contains(pComb, "Assertion false might not hold")
+				if viperBackendSucceeded(pOut, pErr, pCode) || (!strings.Contains(pComb, pName) && !lineMatched && !singleGeneric) {
+					aionFn := vprFn
+					if orig, ok := sm.VprFnToAion[vprFn]; ok {
+						aionFn = orig
 					}
-					if len(vacuousFns) > 0 {
-						sort.Strings(vacuousFns)
-						info.Verdict = "vacuous"
-						vFn := vacuousFns[0]
-						vLoc := ViperSourceLoc{File: f.Path, Line: 1, Col: 1, Func: vFn}
-						if hdr, ok := sm.FnHeader[vFn]; ok {
-							vLoc = hdr
-						}
-						for _, loc := range sm.ByFunc[vFn] {
-							if loc.Kind == "requires" {
-								vLoc = loc
-								break
-							}
-						}
-						vDiag := ViperMappedDiag{
-							Kind:     "vacuity",
-							Category: "vacuity",
-							Rule:     "aion-viper/vacuous-precondition",
-							File:     vLoc.File,
-							Line:     vLoc.Line,
-							Col:      maxInt(1, vLoc.Col),
-							Func:     vFn,
-							Message:  fmt.Sprintf("vacuous precondition in %q: `requires` clauses are contradictory (`assert false` proved reachable)", vFn),
-							Hint:     "fix contradictory `requires` clauses so at least one valid input satisfies the precondition",
-						}
-						info.Diagnostics = []ViperMappedDiag{vDiag}
-						if cfg.SarifOut != "" {
-							_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(info.Diagnostics, f.Path), 0o644)
-						}
-						return nil, info, emitted, &Diagnostic{
-							ErrorCode:     "E311_VIPER_VACUOUS",
-							File:          vDiag.File,
-							Span:          Span{Line: vDiag.Line, Col: vDiag.Col},
-							Message:       vDiag.Message,
-							SuggestedEdit: vDiag.Hint,
-						}
+					vacuousFns = append(vacuousFns, aionFn)
+				}
+			}
+			if len(vacuousFns) > 0 {
+				sort.Strings(vacuousFns)
+				info.Verdict = "vacuous"
+				vFn := vacuousFns[0]
+				vLoc := ViperSourceLoc{File: f.Path, Line: 1, Col: 1, Func: vFn}
+				if hdr, ok := sm.FnHeader[vFn]; ok {
+					vLoc = hdr
+				}
+				for _, loc := range sm.ByFunc[vFn] {
+					if loc.Kind == "requires" {
+						vLoc = loc
+						break
 					}
+				}
+				vDiag := ViperMappedDiag{
+					Kind:     "vacuity",
+					Category: "vacuity",
+					Rule:     "aion-viper/vacuous-precondition",
+					File:     vLoc.File,
+					Line:     vLoc.Line,
+					Col:      maxInt(1, vLoc.Col),
+					Func:     vFn,
+					Message:  fmt.Sprintf("vacuous precondition in %q: `requires` clauses are contradictory (`assert false` proved reachable)", vFn),
+					Hint:     "fix contradictory `requires` clauses so at least one valid input satisfies the precondition",
+				}
+				info.Diagnostics = []ViperMappedDiag{vDiag}
+				if cfg.SarifOut != "" {
+					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(info.Diagnostics, f.Path), 0o644)
+				}
+				return nil, info, emitted, &Diagnostic{
+					ErrorCode:     "E311_VIPER_VACUOUS",
+					File:          vDiag.File,
+					Span:          Span{Line: vDiag.Line, Col: vDiag.Col},
+					Message:       vDiag.Message,
+					SuggestedEdit: vDiag.Hint,
 				}
 			}
 		}
@@ -1334,13 +1407,13 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
 	}
 	if cfg.Incremental && cacheFile != "" {
-		_ = os.MkdirAll(filepath.Dir(cacheFile), 0o755)
+		_ = os.MkdirAll(filepath.Dir(cacheFile), 0o700)
 		b, _ := json.Marshal(map[string]any{
 			"verdict":      "verified",
 			"verified_fns": verifiedFns,
 			"cache_key":    cacheKey,
 		})
-		_ = os.WriteFile(cacheFile, b, 0o644)
+		_ = os.WriteFile(cacheFile, b, 0o600)
 	}
 
 	return buildViperObligations(f, verifiedFns, backend, cfg), info, emitted, nil
