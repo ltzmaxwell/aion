@@ -159,35 +159,41 @@ func path_unescape(s str) (str, Error) {
 // parse_query decodes "k=v&..."; when a key is repeated, the last value stays.
 func parse_query(raw str) (Map[str, str], Error) {
     var out = make(Map[str, str])
-    var start i64 = 0
-    var eq i64 = -1
     var i i64 = 0
-    for i <= len(raw) {
-        if i < len(raw) && str_byte(raw, i) == 61 && eq < 0 {
-            eq = i
-        } else if i == len(raw) || str_byte(raw, i) == 38 {
-            if i > start {
-                if eq < 0 {
-                    eq = i
-                }
-                k, kerr := query_unescape(str_slice(raw, start, eq))
-                if errors.is_err(kerr) {
-                    return out, kerr
-                }
-                var raw_v str = ""
-                if eq < i {
-                    raw_v = str_slice(raw, eq + 1, i)
-                }
-                v, verr := query_unescape(raw_v)
-                if errors.is_err(verr) {
-                    return out, verr
-                }
-                map_set(mut out, k, v)
+    for i < len(raw)
+        invariant i >= 0
+    {
+        // Read one pair: raw[start:i], split at its first '='.
+        start := i
+        var eq i64 = -1
+        for i < len(raw) && str_byte(raw, i) != 38
+            invariant i >= start && i <= len(raw) && eq >= -1 && eq < i
+        {
+            if str_byte(raw, i) == 61 && eq < 0 {
+                eq = i
             }
-            start = i + 1
-            eq = -1
+            i++
         }
-        i++
+        if i > start {
+            var key_end i64 = i
+            var raw_v str = ""
+            if eq >= 0 {
+                key_end = eq
+                raw_v = str_slice(raw, eq + 1, i)
+            }
+            k, kerr := query_unescape(str_slice(raw, start, key_end))
+            if errors.is_err(kerr) {
+                return out, kerr
+            }
+            v, verr := query_unescape(raw_v)
+            if errors.is_err(verr) {
+                return out, verr
+            }
+            map_set(mut out, k, v)
+        }
+        if i < len(raw) {
+            i++
+        }
     }
     return out, errors.ok()
 }
@@ -224,10 +230,12 @@ func is_sub_delim(b i64) bool {
 // bytes, valid %XX escapes and, for a user, ':' and '@'.
 func check_authority_part(s str, is_user bool) bool {
     var i i64 = 0
-    for i < len(s) {
+    for i < len(s)
+        invariant i >= 0
+    {
         b := str_byte(s, i)
         if b == 37 {
-            if i + 2 >= len(s) {
+            if len(s) - i < 3 {
                 return false
             }
             hi := hex_val(str_byte(s, i + 1))
@@ -248,7 +256,9 @@ func check_authority_part(s str, is_user bool) bool {
 func check_ip_literal(s str) bool {
     var colons i64 = 0
     var i i64 = 0
-    for i < len(s) {
+    for i < len(s)
+        invariant colons >= 0 && colons <= i
+    {
         b := str_byte(s, i)
         if b == 37 {
             return colons >= 2 && i + 1 < len(s) && check_authority_part(str_slice(s, i + 1, len(s)), false)
@@ -266,7 +276,9 @@ func check_ip_literal(s str) bool {
 func check_port(s str) bool {
     var v i64 = 0
     var i i64 = 0
-    for i < len(s) {
+    for i < len(s)
+        invariant i >= 0 && v >= 0 && v <= 655359
+    {
         b := str_byte(s, i)
         if b < 48 || b > 57 || v > 65535 {
             return false

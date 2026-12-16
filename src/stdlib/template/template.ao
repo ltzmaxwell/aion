@@ -19,7 +19,7 @@ func depth_within_limit(d i64) bool
 }
 
 func append_range(mut out []u8, s str, lo i64, hi i64)
-    requires lo >= 0
+    requires lo >= 0 && hi <= len(s)
 {
     var i i64 = lo
     for i < hi
@@ -108,6 +108,7 @@ func is_truthy(vars Map[str, str], key str) bool {
 func find_braces(s str, b i64, n i64, from i64) i64
     requires from >= 0
     ensures result == -1 || result >= from
+    ensures result < len(s)
 {
     var run i64 = 0
     var i i64 = from
@@ -201,7 +202,7 @@ func render(tmpl str, vars Map[str, str], escape_html bool) (str, Error) {
             if len(arg) == 0 {
                 return "", errors.invalid("missing key in {{" + tag + "}}")
             }
-            if !depth_within_limit(len(stack) + 1) {
+            if len(stack) >= MAX_TMPL_DEPTH {
                 return "", errors.overflow("template nesting depth exceeded")
             }
             var on bool = is_truthy(vars, arg)
