@@ -94,7 +94,95 @@ func TestOrderEffectsDeepNesting(t *testing.T) {
 	}
 	start := time.Now()
 	orderedMain(t, "print_i64(two("+e+", inc(mut x)))")
+	ix := "x"
+	for i := 0; i < 40; i++ {
+		ix = "xs[" + ix + "]"
+	}
+	orderedMain(t, "var xs []i64 = make([]i64, 3)\n\tprint_i64(two("+ix+", inc(mut x)))")
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("took %v", d)
+	}
+}
+
+// Whole programs: each prints a value that depends on strict source order.
+func TestOrderEffectsPrograms(t *testing.T) {
+	const lib = `package main
+
+func inc(mut x i64) i64 {
+	x = x + 1
+	return x
+}
+
+func two(a i64, b i64) i64 {
+	return a * 100 + b
+}
+
+func app(f func() i64, a i64) i64 {
+	return f() * 100 + a
+}
+
+func gf(ghost g i64, a i64, b i64) i64
+	requires g == 2
+{
+	return a * 100 + b
+}
+
+func show(n i64) i64 {
+	print_str(i64_to_str(n) + ";")
+	return n
+}
+
+func late() i64 {
+	var x i64 = 1
+	defer show(inc(mut x) + x)
+	show(x)
+	x = 10
+	return x
+}
+
+func lateBlock(n i64) i64 {
+	var x i64 = 0
+	if n > 5 {
+		defer show(two(x, inc(mut x)))
+		x = 7
+	}
+	return x
+}
+
+func pick(mut x i64) i64 {
+	switch 102 {
+	case two(x, inc(mut x)):
+		return 1
+	case two(x, inc(mut x)):
+		return 2
+	default:
+		return 3
+	}
+	return 4
+}
+
+func main() i64 {
+	var x i64 = 1
+`
+	cases := []struct{ name, body, want string }{
+		{"defer", "show(late())", "1;22;10;"},
+		{"defer_block", "show(lateBlock(6))", "708;7;"},
+		{"closure_copy", "show(app(func() i64 { return x }, inc(mut x)))", "102;"},
+		{"closure_variable", "f := func() i64 { return x }\n\tshow(two(x, inc(mut x)) + f())", "103;"},
+		{"ghost_arg", "ghost g := 1\n\tshow(gf(g + 1, x, inc(mut x)))", "102;"},
+		{"switch_value", "show(pick(mut x))\n\tshow(x)", "1;2;"},
+		{"user_tmp", "tmp__s1001 := 5\n\tshow(two(x, inc(mut x)) + tmp__s1001)", "107;"},
+	}
+	for _, c := range cases {
+		out, rc := buildAndRunA2(t, "order_"+c.name, lib+"\t"+c.body+"\n\treturn 0\n}\n")
+		if rc != 0 || out != c.want {
+			t.Errorf("%s: rc=%d got %q, want %q", c.name, rc, out, c.want)
+		}
+	}
+}
+
+func TestSourceNamesKeepsUserNames(t *testing.T) {
+	if got := sourceNames("mismatch in argument 1 of user__s3"); got != "mismatch in argument 1 of user__s3" {
+		t.Fatalf("user name was shortened: %q", got)
 	}
 }

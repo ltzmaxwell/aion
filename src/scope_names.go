@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // uniqueLocalNames gives every local that hides an outer local its own name
@@ -21,8 +22,13 @@ func uniqueLocalNames(f *File) {
 	for _, imp := range f.Imports {
 		imports[imp.Name] = true
 	}
+	taken := map[string]bool{}
+	for nm := range own {
+		taken[nm] = true
+	}
+	var done []*nameResolver
 	for _, fn := range f.Funcs {
-		r := &nameResolver{own: own, imports: imports, count: map[string]int{}}
+		r := &nameResolver{own: own, imports: imports, taken: taken, count: map[string]int{}}
 		r.push()
 		if fn.Recv != nil {
 			r.declare(&fn.Recv.Name)
@@ -33,20 +39,35 @@ func uniqueLocalNames(f *File) {
 		r.contracts(fn.Contracts)
 		r.stmts(fn.Body)
 		r.pop()
+		for _, b := range r.all {
+			taken[b.name] = true
+		}
+		done = append(done, r)
+	}
+	for _, r := range done {
 		r.apply()
 	}
 }
 
 const shadowMark = "__s"
 
-var shadowSuffix = regexp.MustCompile(`([A-Za-z0-9_])` + shadowMark + `[0-9]+\b`)
+// internalNames maps each name this compiler made to the one the user wrote,
+// so a user's own `x__s3` is never shortened in a message.
+var internalNames sync.Map
+
+var internalWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*` + shadowMark + `[0-9]+\b`)
 
 // sourceNames restores the names the user wrote in a message.
 func sourceNames(s string) string {
 	if !strings.Contains(s, shadowMark) {
 		return s
 	}
-	return shadowSuffix.ReplaceAllString(s, "$1")
+	return internalWord.ReplaceAllStringFunc(s, func(w string) string {
+		if src, ok := internalNames.Load(w); ok {
+			return src.(string)
+		}
+		return w
+	})
 }
 
 type localName struct {
@@ -61,8 +82,13 @@ type nameResolver struct {
 	imports map[string]bool
 	scopes  []map[string]*localName
 	all     []*localName
+	taken   map[string]bool // names no internal name may reuse
 	count   map[string]int
-	visit   func(string) // when set, called for each name not bound here
+
+	// When set, these see each outer name read, each one assigned, and each call.
+	visit  func(string)
+	assign func(string)
+	call   func(*CallExpr, func(string) bool)
 }
 
 func (r *nameResolver) push() { r.scopes = append(r.scopes, map[string]*localName{}) }
@@ -107,12 +133,20 @@ func (r *nameResolver) use(p *string) {
 	}
 }
 
+// store is use for an assignment target.
+func (r *nameResolver) store(p *string) {
+	if h := head(*p); r.assign != nil && r.find(h) == nil {
+		r.assign(h)
+	}
+	r.use(p)
+}
+
 func (r *nameResolver) apply() {
 	for _, b := range r.all {
 		if !b.hides && !(b.called && r.own[b.name]) {
 			continue
 		}
-		if r.imports[b.name] {
+		if r.imports[b.name] && b.dotted() {
 			continue // `io.f()` may mean the package
 		}
 		fresh := r.fresh(b.name)
@@ -122,24 +156,25 @@ func (r *nameResolver) apply() {
 	}
 }
 
+func (b *localName) dotted() bool {
+	for _, p := range b.refs {
+		if strings.IndexByte(*p, '.') >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // fresh returns an unused internal name for nm.
 func (r *nameResolver) fresh(nm string) string {
 	for {
 		r.count[nm]++
 		s := fmt.Sprintf("%s%s%d", nm, shadowMark, r.count[nm]+1)
-		if !r.own[s] && !r.declared(s) {
+		if !r.taken[s] {
+			internalNames.Store(s, nm)
 			return s
 		}
 	}
-}
-
-func (r *nameResolver) declared(nm string) bool {
-	for _, b := range r.all {
-		if b.name == nm {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *nameResolver) contracts(cs []Contract) {
@@ -200,20 +235,20 @@ func (r *nameResolver) stmt(st Stmt) {
 			r.declare(&s.Names[i])
 		}
 	case *AssignStmt:
-		r.use(&s.Name)
+		r.store(&s.Name)
 		r.expr(s.Value)
 	case *MultiAssignStmt:
 		for i := range s.Names {
-			r.use(&s.Names[i])
+			r.store(&s.Names[i])
 		}
 		r.expr(s.Init)
 	case *IndexAssignStmt:
-		r.use(&s.Base)
+		r.store(&s.Base)
 		r.expr(s.Index)
 		r.exprs(s.Rest)
 		r.expr(s.Value)
 	case *FieldAssignStmt:
-		r.use(&s.Base)
+		r.store(&s.Base)
 		r.expr(s.Value)
 	case *ReturnStmt:
 		r.expr(s.Value)
@@ -291,6 +326,9 @@ func (r *nameResolver) expr(e Expr) {
 	case *CallExpr:
 		if b := r.find(x.Callee); b != nil {
 			b.called = true
+		}
+		if r.call != nil {
+			r.call(x, func(nm string) bool { return r.find(nm) != nil })
 		}
 		r.use(&x.Callee)
 		r.typeRef(x.MakeType)

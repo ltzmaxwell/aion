@@ -22,6 +22,7 @@ type Diagnostic struct {
 }
 
 func (d Diagnostic) Error() string {
+	d = d.withSourceNames()
 	return fmt.Sprintf("%s:%d:%d: [%s] %s", d.File, d.Span.Line, d.Span.Col, d.ErrorCode, d.Message)
 }
 
@@ -39,8 +40,13 @@ func (d Diagnostic) withSourceNames() Diagnostic {
 	return d
 }
 
+// MarshalJSON keeps internal names out of every JSON output (CLI, editor, MCP).
+func (d Diagnostic) MarshalJSON() ([]byte, error) {
+	type plain Diagnostic
+	return json.Marshal(plain(d.withSourceNames()))
+}
+
 func printDiagnostic(d Diagnostic, asJSON bool) {
-	d = d.withSourceNames()
 	if asJSON {
 		b, _ := json.Marshal(d)
 		fmt.Fprintln(os.Stdout, string(b))

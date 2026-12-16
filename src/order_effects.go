@@ -8,32 +8,35 @@ import (
 // orderEffects makes left-to-right evaluation explicit. When one part of an
 // expression changes what another part reads (`f(x, inc(mut x))`), the earlier
 // parts move into temporaries declared just before the statement. Expressions
-// without such a conflict stay as written. It runs after uniqueLocalNames.
+// without such a conflict stay as written. It runs on the whole program, after
+// imports are merged and generics expanded, so every callee's signature is known.
 func orderEffects(f *File) {
-	o := &orderer{fns: map[string]*FnDecl{}, methods: map[string]bool{}, imports: map[string]bool{}, structs: map[string]*StructDecl{}}
-	for _, imp := range f.Imports {
-		o.imports[imp.Name] = true
-	}
+	o := &orderer{fns: map[string]*FnDecl{}, methods: map[string]bool{}, structs: map[string]*StructDecl{}, taken: map[string]bool{}}
 	for _, sd := range f.Structs {
 		o.structs[sd.Name] = sd
 	}
 	for _, fn := range f.Funcs {
-		if fn.Recv == nil {
-			o.fns[fn.Name] = fn
-			continue
+		o.fns[fn.Name] = fn
+		o.taken[fn.Name] = true
+		if fn.Recv != nil {
+			m := fn.Name[strings.LastIndexByte(fn.Name, '.')+1:]
+			o.methods[m] = o.methods[m] || fn.Recv.Mode == ModeMut
 		}
-		m := fn.Name[strings.LastIndexByte(fn.Name, '.')+1:]
-		o.methods[m] = o.methods[m] || fn.Recv.Mode == ModeMut
+		r := &nameResolver{}
+		r.push()
+		for i := range fn.Params {
+			r.declare(&fn.Params[i].Name)
+		}
+		r.stmts(fn.Body)
+		for _, b := range r.all {
+			o.taken[b.name] = true
+		}
 	}
 	for _, fn := range f.Funcs {
 		if fn.Ghost || fn.ExternABI != "" {
 			continue
 		}
 		o.vars = map[string]*orderVar{}
-		o.tmps = 0
-		if fn.Recv != nil {
-			o.param(*fn.Recv)
-		}
 		for _, p := range fn.Params {
 			o.param(p)
 		}
@@ -43,16 +46,21 @@ func orderEffects(f *File) {
 
 type orderVar struct {
 	mutable bool
+	ghost   bool
 	ty      *TypeRef // nil when unknown
 }
 
 type orderer struct {
-	fns     map[string]*FnDecl
-	methods map[string]bool // own method name -> some version has a mut receiver
-	imports map[string]bool
+	fns     map[string]*FnDecl // by full name; methods are `Type.m`
+	methods map[string]bool    // short method name -> some version changes its receiver
 	structs map[string]*StructDecl
 	vars    map[string]*orderVar
+	taken   map[string]bool
 	tmps    int
+
+	// Answers for the current statement; without them nesting costs exponential time.
+	fx   map[Expr]orderFx
+	need map[Expr]bool
 }
 
 // orderFx says what evaluating an expression reads and changes.
@@ -74,6 +82,8 @@ func (a *orderFx) add(b orderFx) {
 	a.writesHeap = a.writesHeap || b.writesHeap
 	a.writesAny = a.writesAny || b.writesAny
 }
+
+func (a orderFx) changes() bool { return a.writesAny || a.writesHeap || len(a.writes) > 0 }
 
 func newEffects() orderFx { return orderFx{reads: map[string]bool{}, writes: map[string]bool{}} }
 
@@ -106,6 +116,7 @@ func (o *orderer) mutable(nm string) bool { v := o.vars[nm]; return v != nil && 
 func (o *orderer) param(p Param) {
 	ty := p.Type
 	o.bind(p.Name, p.Mode == ModeMut, &ty)
+	o.vars[p.Name].ghost = p.Ghost
 }
 
 // bind merges with an earlier variable of the same name in a sibling block.
@@ -203,11 +214,24 @@ func (o *orderer) guess(e Expr) *TypeRef {
 			}
 		}
 	case *IndexExpr:
-		if v := o.vars[x.Base]; x.BaseExpr == nil && v != nil && !o.mayRef(v.ty) {
+		t := o.guess(x.BaseExpr)
+		if v := o.vars[x.Base]; x.BaseExpr == nil && v != nil {
+			t = v.ty
+		}
+		if t == nil || len(x.Rest) > 0 {
+			return nil
+		}
+		if t.Name == "str" {
 			return &TypeRef{Name: "i64"}
 		}
+		if t.Name == "Slice" {
+			el := sliceElemRef(*t)
+			return &el
+		}
+	case *FnLitExpr:
+		return &TypeRef{Name: "Func"}
 	case *CallExpr:
-		if fn := o.fns[x.Callee]; fn != nil && len(fn.RetTypes) == 0 && o.vars[x.Callee] == nil {
+		if fn, _ := o.callee(x); fn != nil && len(fn.RetTypes) == 0 {
 			return &fn.RetType
 		}
 		if x.MakeType != nil {
@@ -217,20 +241,22 @@ func (o *orderer) guess(e Expr) *TypeRef {
 	return nil
 }
 
-// part is one operand, in source order. A fixed part is a place or a constant
-// and never moves into a temporary.
+// part is one operand, in source order. A fixed part never moves into a
+// temporary. A place is a variable, or a field or element of one, whose index
+// expressions are listed as parts of their own.
 type part struct {
 	expr  *Expr
-	name  *string // a base or receiver held by name
+	name  *string // a variable held by name
 	fixed bool
+	place bool
 	span  Span
 }
 
 func (o *orderer) parts(e Expr) []part {
 	var ps []part
-	add := func(x *Expr, fixed bool) {
+	add := func(x *Expr) {
 		if *x != nil {
-			ps = append(ps, part{expr: x, fixed: fixed || o.constant(*x), span: (*x).exprSpan()})
+			ps = append(ps, part{expr: x, fixed: o.constant(*x), span: (*x).exprSpan()})
 		}
 	}
 	base := func(nm *string, sp Span, fixed bool) {
@@ -238,77 +264,87 @@ func (o *orderer) parts(e Expr) []part {
 			ps = append(ps, part{name: nm, fixed: fixed || !o.mutable(head(*nm)), span: sp})
 		}
 	}
-	// indexes adds the index expressions inside a place, not the place itself.
-	indexes := func(e Expr) {
-		for e != nil {
-			switch pl := e.(type) {
-			case *FieldExpr:
-				e = pl.X
-			case *IndexExpr:
-				add(&pl.Index, false)
-				for k := range pl.Rest {
-					add(&pl.Rest[k], false)
-				}
-				e = pl.BaseExpr
-			default:
-				e = nil
+	place := func(x *Expr) { ps = append(ps, part{expr: x, fixed: true, place: true, span: (*x).exprSpan()}) }
+	// indexes adds the index expressions inside a place, outermost variable first.
+	var indexes func(e Expr)
+	indexes = func(e Expr) {
+		switch pl := e.(type) {
+		case *FieldExpr:
+			indexes(pl.X)
+		case *IndexExpr:
+			if pl.BaseExpr != nil {
+				indexes(pl.BaseExpr)
+			}
+			add(&pl.Index)
+			for k := range pl.Rest {
+				add(&pl.Rest[k])
 			}
 		}
 	}
 	switch x := e.(type) {
 	case *BinaryExpr:
-		add(&x.Left, false)
-		add(&x.Right, false)
+		add(&x.Left)
+		add(&x.Right)
 	case *UnaryExpr:
-		add(&x.X, false)
+		add(&x.X)
 	case *FieldExpr:
-		add(&x.X, false)
+		add(&x.X)
 	case *IndexExpr:
 		// An indexed variable is a place: it is read after its index is known.
-		place := x.BaseExpr != nil && rootIdent(x.BaseExpr) != nil
-		if place {
+		inPlace := x.BaseExpr != nil && rootIdent(x.BaseExpr) != nil
+		if inPlace {
 			indexes(x.BaseExpr)
 		} else if x.BaseExpr != nil {
-			add(&x.BaseExpr, false)
+			add(&x.BaseExpr)
 		}
-		add(&x.Index, false)
+		add(&x.Index)
 		for i := range x.Rest {
-			add(&x.Rest[i], false)
+			add(&x.Rest[i])
 		}
-		if place {
-			add(&x.BaseExpr, true)
+		if inPlace {
+			place(&x.BaseExpr)
 		} else if x.BaseExpr == nil {
 			base(&x.Base, x.Span, true)
 		}
 	case *SliceExpr:
-		add(&x.Lo, false)
-		add(&x.Hi, false)
+		add(&x.Lo)
+		add(&x.Hi)
 		base(&x.Base, x.Span, true)
 	case *StructLitExpr:
 		for i := range x.Fields {
-			add(&x.Fields[i].Value, false)
+			add(&x.Fields[i].Value)
 		}
 	case *CallExpr:
+		fn, skip := o.callee(x)
+		if fn != nil && fn.Ghost {
+			return nil // erased, so it has no order
+		}
 		// A `mut` place is located after all values are known, so its address
 		// cannot go stale; its index expressions still run in source order.
 		mutRecv := o.mutReceiver(x)
 		if strings.IndexByte(x.Callee, '.') > 0 && !mutRecv {
 			base(&x.Callee, x.Span, false)
 		}
+		isPlace := func(i int) bool {
+			return o.argMode(x, i) != ModeValue && rootIdent(x.Args[i].Expr) != nil
+		}
+		isGhost := func(i int) bool { return fn != nil && i+skip < len(fn.Params) && fn.Params[i+skip].Ghost }
 		for i := range x.Args {
-			a := &x.Args[i].Expr
-			if o.argMode(x, i) == ModeValue {
-				add(a, false)
+			if isGhost(i) {
 				continue
 			}
-			indexes(*a)
+			if isPlace(i) {
+				indexes(x.Args[i].Expr)
+			} else {
+				add(&x.Args[i].Expr)
+			}
 		}
 		if mutRecv {
 			base(&x.Callee, x.Span, true)
 		}
 		for i := range x.Args {
-			if o.argMode(x, i) != ModeValue {
-				add(&x.Args[i].Expr, true)
+			if !isGhost(i) && isPlace(i) {
+				place(&x.Args[i].Expr)
 			}
 		}
 	}
@@ -324,7 +360,7 @@ func head(nm string) string {
 
 func (o *orderer) constant(e Expr) bool {
 	switch x := e.(type) {
-	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr, *FnLitExpr:
+	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
 		return true
 	case *IdentExpr:
 		return !o.mutable(x.Name)
@@ -337,26 +373,44 @@ func (o *orderer) constant(e Expr) bool {
 	return false
 }
 
+// callee returns the declaration x calls and how many leading parameters are
+// its receiver, or nil for a builtin, a closure or an unknown method.
+func (o *orderer) callee(x *CallExpr) (*FnDecl, int) {
+	h := head(x.Callee)
+	v := o.vars[h]
+	if v == nil {
+		return o.fns[x.Callee], 0
+	}
+	if h == x.Callee || v.ty == nil {
+		return nil, 0
+	}
+	m := x.Callee[len(h):]
+	names := []string{v.ty.Name + m}
+	if v.ty.Name == "Ref" {
+		names = []string{"Ref_" + v.ty.DType + m, v.ty.DType + m}
+	}
+	for _, nm := range names {
+		if fn := o.fns[nm]; fn != nil && fn.Recv != nil {
+			return fn, 1
+		}
+	}
+	return nil, 0
+}
+
 // argMode is ModeMut or ModeSink for a place the call may change or consume,
 // else ModeValue. Across packages `mut` may be left out at the call.
 func (o *orderer) argMode(x *CallExpr, i int) PassMode {
-	a := x.Args[i]
-	if a.Mode == ModeMut || a.Mode == ModeSink {
-		return a.Mode
+	if m := x.Args[i].Mode; m == ModeMut || m == ModeSink {
+		return m
 	}
-	if fn := o.fns[x.Callee]; fn != nil && o.vars[x.Callee] == nil {
-		if i < len(fn.Params) && (fn.Params[i].Mode == ModeMut || fn.Params[i].Mode == ModeSink) {
-			return fn.Params[i].Mode
+	if fn, skip := o.callee(x); fn != nil {
+		if i+skip < len(fn.Params) && (fn.Params[i+skip].Mode == ModeMut || fn.Params[i+skip].Mode == ModeSink) {
+			return fn.Params[i+skip].Mode
 		}
 		return ModeValue
 	}
-	if i == 0 && mutatesFirstArg(x.Callee) {
+	if i == 0 && o.vars[x.Callee] == nil && mutatesFirstArg(x.Callee) {
 		return ModeMut
-	}
-	if h := head(x.Callee); h != x.Callee && o.vars[h] == nil && o.imports[h] {
-		if id := rootIdent(a.Expr); id != nil && o.mutable(id.Name) {
-			return ModeMut
-		}
 	}
 	return ModeValue
 }
@@ -375,15 +429,27 @@ func (o *orderer) mutReceiver(x *CallExpr) bool {
 	if h == x.Callee || !o.mutable(h) {
 		return false
 	}
+	if fn, _ := o.callee(x); fn != nil {
+		return fn.Recv.Mode == ModeMut
+	}
 	mut, known := o.methods[x.Callee[strings.LastIndexByte(x.Callee, '.')+1:]]
 	return mut || !known
 }
 
 func (o *orderer) effects(e Expr) orderFx {
-	ef := newEffects()
 	if e == nil {
+		return newEffects()
+	}
+	if ef, ok := o.fx[e]; ok {
 		return ef
 	}
+	ef := o.findEffects(e)
+	o.fx[e] = ef
+	return ef
+}
+
+func (o *orderer) findEffects(e Expr) orderFx {
+	ef := newEffects()
 	switch x := e.(type) {
 	case *IdentExpr:
 		if o.vars[x.Name] != nil {
@@ -391,11 +457,10 @@ func (o *orderer) effects(e Expr) orderFx {
 		}
 		return ef
 	case *FnLitExpr:
-		walkIdents(x, func(nm string) {
-			if o.vars[nm] != nil {
-				ef.reads[nm] = true
-			}
-		})
+		// A variable the closure only reads is copied when the literal runs.
+		for nm := range o.copied(x) {
+			ef.reads[nm] = true
+		}
 		return ef
 	}
 	for _, p := range o.parts(e) {
@@ -415,27 +480,52 @@ func (o *orderer) effects(e Expr) orderFx {
 }
 
 func (o *orderer) partEffects(p part) orderFx {
-	if p.name == nil {
+	if p.name == nil && !p.place {
 		return o.effects(*p.expr)
 	}
 	ef := newEffects()
-	ef.reads[head(*p.name)] = true
+	if p.name != nil {
+		ef.reads[head(*p.name)] = true
+		return ef
+	}
+	if id := rootIdent(*p.expr); id != nil && o.vars[id.Name] != nil {
+		ef.reads[id.Name] = true
+	}
+	for e := *p.expr; e != nil; {
+		switch pl := e.(type) {
+		case *FieldExpr:
+			ef.readsHeap = ef.readsHeap || o.mayRef(o.guess(pl.X))
+			e = pl.X
+		case *IndexExpr:
+			e = pl.BaseExpr
+		default:
+			e = nil
+		}
+	}
 	return ef
 }
 
 func (o *orderer) callEffects(x *CallExpr, ef *orderFx) {
+	fn, _ := o.callee(x)
+	if fn != nil && fn.Ghost {
+		return
+	}
 	h := head(x.Callee)
 	local := o.vars[h]
-	fn := o.fns[x.Callee]
-	pure := local == nil && fn != nil && fn.Attr == "pure"
-	if local != nil && h == x.Callee {
-		ef.writesAny, ef.readsHeap, ef.writesHeap = true, true, true
-		return
+	if local != nil && fn == nil {
+		// A closure, an interface method, or a method of an unknown type.
+		if h == x.Callee || local.ty == nil || local.ty.Name == "Func" {
+			ef.writesAny = true
+		}
+		if h == x.Callee || o.mayRef(local.ty) {
+			ef.readsHeap, ef.writesHeap = true, true
+		}
 	}
 	shared := local != nil && o.mayRef(local.ty)
 	if local != nil && o.mutReceiver(x) {
 		ef.writes[h] = true
 	}
+	user := fn != nil || local != nil
 	for i := range x.Args {
 		a := x.Args[i].Expr
 		if o.argMode(x, i) == ModeMut {
@@ -444,37 +534,64 @@ func (o *orderer) callEffects(x *CallExpr, ef *orderFx) {
 			}
 		}
 		t := o.guess(a)
-		if _, lit := a.(*FnLitExpr); lit || t != nil && t.Name == "Func" {
+		if t != nil && t.Name == "Func" || t == nil && user {
 			ef.writesAny = true
 		}
 		shared = shared || o.mayRef(t)
 	}
 	if shared {
 		ef.readsHeap = true
-		userCode := fn != nil || local != nil || o.imports[h]
-		ef.writesHeap = ef.writesHeap || userCode && !pure
+		pure := fn != nil && fn.Attr == "pure"
+		queue := strings.HasPrefix(x.Callee, "chan_") || strings.HasPrefix(x.Callee, "mutex_")
+		ef.writesHeap = ef.writesHeap || (user || queue) && !pure
 	}
 }
 
-// walkIdents visits every variable name used inside a closure literal.
-func walkIdents(lit *FnLitExpr, visit func(string)) {
-	r := &nameResolver{own: map[string]bool{}, imports: map[string]bool{}, count: map[string]int{}, visit: visit}
+// copied returns the outer variables a closure literal reads but never changes.
+// The others are captured by reference and are read only when it runs.
+func (o *orderer) copied(lit *FnLitExpr) map[string]bool {
+	reads, writes := map[string]bool{}, map[string]bool{}
+	r := &nameResolver{}
+	note := func(m map[string]bool) func(string) {
+		return func(nm string) {
+			if o.vars[nm] != nil {
+				m[nm] = true
+			}
+		}
+	}
+	r.visit, r.assign = note(reads), note(writes)
+	r.call = func(x *CallExpr, inner func(string) bool) {
+		if h := head(x.Callee); !inner(h) && o.mutReceiver(x) {
+			writes[h] = true
+		}
+		for i := range x.Args {
+			if id := rootIdent(x.Args[i].Expr); id != nil && !inner(id.Name) && o.argMode(x, i) == ModeMut {
+				writes[id.Name] = true
+			}
+		}
+	}
 	r.push()
+	for i := range lit.Params {
+		nm := lit.Params[i].Name
+		r.declare(&nm)
+	}
 	r.stmts(lit.Body)
-	r.pop()
+	for nm := range writes {
+		delete(reads, nm)
+	}
+	return reads
 }
 
 func isShortCircuit(op string) bool { return op == "&&" || op == "||" || op == "==>" }
 
 // split returns how many leading parts must move into temporaries, and whether
-// any part needs lifting itself. It visits each child once: callers must not
-// ask needs() about the children again, or nesting costs exponential time.
+// any part needs lifting itself.
 func (o *orderer) split(ps []part) (int, bool) {
 	n, inner := 0, false
 	effs := make([]orderFx, len(ps))
 	for j, p := range ps {
 		effs[j] = o.partEffects(p)
-		if p.expr != nil && o.needs(*p.expr) {
+		if p.expr != nil && !p.place && o.needs(*p.expr) {
 			n, inner = j, true
 		}
 		for i := j - 1; i >= n; i-- {
@@ -492,16 +609,27 @@ func (o *orderer) needs(e Expr) bool {
 	if e == nil {
 		return false
 	}
-	if b, ok := e.(*BinaryExpr); ok && isShortCircuit(b.Op) {
-		return o.needs(b.Left) || o.needs(b.Right)
+	if v, ok := o.need[e]; ok {
+		return v
 	}
-	n, inner := o.split(o.parts(e))
-	return n > 0 || inner
+	v := false
+	if b, ok := e.(*BinaryExpr); ok && isShortCircuit(b.Op) {
+		v = o.needs(b.Left) || o.needs(b.Right)
+	} else if o.effects(e).changes() {
+		n, inner := o.split(o.parts(e))
+		v = n > 0 || inner
+	}
+	o.need[e] = v
+	return v
 }
 
 func (o *orderer) temp(init Expr, mut bool, sp Span, out *[]Stmt) string {
-	o.tmps++
-	nm := fmt.Sprintf("tmp%s%d", shadowMark, 1000+o.tmps)
+	nm := ""
+	for nm == "" || o.taken[nm] {
+		o.tmps++
+		nm = fmt.Sprintf("tmp%s%d", shadowMark, 1000+o.tmps)
+	}
+	internalNames.Store(nm, "tmp")
 	o.bind(nm, mut, o.guess(init))
 	*out = append(*out, &VarDeclStmt{Mutable: mut, Name: nm, Init: init, Span: sp, NameSpan: sp})
 	return nm
@@ -539,7 +667,7 @@ func (o *orderer) lift(e Expr, out *[]Stmt) Expr {
 func (o *orderer) liftParts(ps []part, out *[]Stmt) {
 	n, _ := o.split(ps)
 	for i, p := range ps {
-		if p.expr != nil {
+		if p.expr != nil && !p.place {
 			*p.expr = o.lift(*p.expr, out)
 		}
 		if i >= n || p.fixed {
@@ -585,8 +713,11 @@ func (o *orderer) lits(es ...Expr) {
 }
 
 func (o *orderer) stmt(st Stmt, out *[]Stmt) {
+	fresh := func() { o.fx, o.need = map[Expr]orderFx{}, map[Expr]bool{} }
+	fresh()
 	one := func(e *Expr) {
 		o.lits(*e)
+		fresh()
 		*e = o.lift(*e, out)
 	}
 	// dest, when set, is the variable stored into after all parts have run.
@@ -595,6 +726,7 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 		for _, e := range es {
 			if *e != nil {
 				o.lits(*e)
+				fresh()
 				ps = append(ps, part{expr: e, fixed: o.constant(*e), span: (*e).exprSpan()})
 			}
 		}
@@ -606,6 +738,8 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 	switch s := st.(type) {
 	case *VarDeclStmt:
 		if s.Ghost {
+			o.bind(s.Name, s.Mutable, s.Type)
+			o.vars[s.Name].ghost = true
 			break
 		}
 		one(&s.Init)
@@ -620,6 +754,9 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 			o.bind(nm, s.Mutable, nil)
 		}
 	case *AssignStmt:
+		if v := o.vars[s.Name]; v != nil && v.ghost {
+			break
+		}
 		one(&s.Value)
 	case *MultiAssignStmt:
 		one(&s.Init)
@@ -649,6 +786,7 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 		s.Else = o.block(s.Else)
 	case *WhileStmt:
 		o.lits(s.Cond)
+		fresh()
 		var pre []Stmt
 		if o.needs(s.Cond) {
 			// The condition becomes `if !cond { break }` at the top of the body.
@@ -661,6 +799,7 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 	case *RegionStmt:
 		s.Body = o.block(s.Body)
 	case *WithStmt:
+		one(&s.Target)
 		o.bind(s.Name, s.IsMut, nil)
 		s.Body = o.block(s.Body)
 	case *MatchStmt:
@@ -672,16 +811,73 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 			s.Arms[i].Body = o.block(s.Arms[i].Body)
 		}
 	case *SwitchStmt:
+		if chain := o.switchChain(s, out); chain != nil {
+			o.stmt(chain, out)
+			return
+		}
 		one(&s.Expr)
 		for i := range s.Cases {
 			o.lits(s.Cases[i].Values...)
 			s.Cases[i].Body = o.block(s.Cases[i].Body)
 		}
 	case *DeferStmt:
-		var pre []Stmt
-		o.stmt(s.Stmt, &pre)
-		*out = append(*out, pre[:len(pre)-1]...)
-		s.Stmt = pre[len(pre)-1]
+		// The whole statement runs at return, so its temporaries do too.
+		var body []Stmt
+		o.stmt(s.Stmt, &body)
+		s.Stmt = body[0]
+		if len(body) > 1 {
+			s.Stmt = &IfStmt{Cond: &BoolLitExpr{Val: true, Span: s.Span}, Then: body, Span: s.Span}
+		}
 	}
 	*out = append(*out, st)
+}
+
+// switchChain rewrites a switch whose case values change something into an
+// equivalent `if` chain, so each value runs only when its turn comes.
+// It returns nil when the switch can stay.
+func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
+	changes := false
+	for _, c := range s.Cases {
+		for _, v := range c.Values {
+			changes = changes || o.effects(v).changes()
+		}
+	}
+	if !changes {
+		return nil
+	}
+	var tag Expr
+	if s.Expr != nil {
+		o.lits(s.Expr)
+		tag = o.lift(s.Expr, out)
+		tag = &IdentExpr{Name: o.temp(tag, false, s.Span, out), Span: s.Span}
+	}
+	var first *IfStmt
+	var last *IfStmt
+	var rest []Stmt
+	for _, c := range s.Cases {
+		if c.Default {
+			rest = c.Body
+			continue
+		}
+		var cond Expr
+		for _, v := range c.Values {
+			if tag != nil {
+				id := *tag.(*IdentExpr)
+				v = &BinaryExpr{Op: "==", Left: &id, Right: v, Span: v.exprSpan()}
+			}
+			if cond != nil {
+				v = &BinaryExpr{Op: "||", Left: cond, Right: v, Span: v.exprSpan()}
+			}
+			cond = v
+		}
+		next := &IfStmt{Cond: cond, Then: c.Body, Span: c.Span}
+		if last == nil {
+			first = next
+		} else {
+			last.Else = []Stmt{next}
+		}
+		last = next
+	}
+	last.Else = rest
+	return first
 }

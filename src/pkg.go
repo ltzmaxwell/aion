@@ -141,7 +141,6 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 		pkg.Funcs = append(pkg.Funcs, f.Funcs...)
 	}
 	uniqueLocalNames(pkg)
-	orderEffects(pkg)
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -183,7 +182,6 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 			return nil, d, nil
 		}
 		uniqueLocalNames(f)
-		orderEffects(f)
 		h := sha256.Sum256(raw)
 		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
 	}
@@ -194,6 +192,7 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if md := monomorphizeFile(u.File); md != nil {
 			return nil, md, nil
 		}
+		orderEffects(u.File)
 		return u, nil, nil
 	}
 	certs, err := loadCerts(depCerts)
@@ -407,6 +406,7 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 	if md := monomorphizeFile(u.File); md != nil {
 		return nil, md, nil
 	}
+	orderEffects(u.File)
 	return u, nil, nil
 }
 
