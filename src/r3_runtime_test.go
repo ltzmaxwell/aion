@@ -22,10 +22,12 @@ type r3RunCase struct {
 // runR3Cases builds every program with ASan+UBSan, runs it and compares stdout.
 func runR3Cases(t *testing.T, cases []r3RunCase) {
 	t.Helper()
-	wrapper := makeSanitizerCCWrapper(t)
+	useSanitizerCC(t) // set once for all cases: they run side by side
 	for _, c := range cases {
+		c := c
 		t.Run(c.name, func(t *testing.T) {
-			out, errOut, code := buildRunR3(t, wrapper, "package main\n"+c.src, c.orRefused)
+			t.Parallel()
+			out, errOut, code := buildRunHere(t, "package main\n"+c.src, c.orRefused)
 			if hasSanitizerViolation(errOut) {
 				t.Fatalf("sanitizer report:\n%s", clip(errOut, 1200))
 			}
@@ -49,7 +51,28 @@ func clip(s string, n int) string {
 	return s
 }
 
-func buildRunR3(t *testing.T, cc, src string, orRefused ...string) (string, string, int) {
+// useSanitizerCC makes builds use ASan+UBSan and no build cache until the test ends.
+func useSanitizerCC(t *testing.T) {
+	t.Helper()
+	t.Setenv("CC", makeSanitizerCCWrapper(t))
+	skipBuildCache(t)
+}
+
+func skipBuildCache(t *testing.T) {
+	prev := noCacheFlag
+	noCacheFlag = true
+	t.Cleanup(func() { noCacheFlag = prev })
+}
+
+// buildRunR3 builds with the machine's own compiler.
+func buildRunR3(t *testing.T, src string) (string, string, int) {
+	t.Helper()
+	skipBuildCache(t)
+	return buildRunHere(t, src)
+}
+
+// buildRunHere changes no shared setting, so cases can run side by side.
+func buildRunHere(t *testing.T, src string, orRefused ...string) (string, string, int) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "prog.ao")
@@ -69,12 +92,6 @@ func buildRunR3(t *testing.T, cc, src string, orRefused ...string) (string, stri
 	if _, d := proveFile(u.File); d != nil {
 		t.Fatalf("proveFile: %+v", d)
 	}
-	if cc != "" {
-		t.Setenv("CC", cc)
-	}
-	prev := noCacheFlag
-	noCacheFlag = true
-	defer func() { noCacheFlag = prev }()
 	bin := filepath.Join(dir, "prog")
 	if err := buildNative(u.File, bin, nil); err != nil {
 		t.Fatalf("build failed: %s", clip(err.Error(), 900))
@@ -509,7 +526,7 @@ func TestR3M10ThreadStack(t *testing.T) {
 		prev := devBuildFlag
 		devBuildFlag = dev
 		defer func() { devBuildFlag = prev }()
-		return buildRunR3(t, "", "package main\n"+strings.ReplaceAll(r3DeepThread, "%N%", n))
+		return buildRunR3(t, "package main\n"+strings.ReplaceAll(r3DeepThread, "%N%", n))
 	}
 	for _, dev := range []bool{false, true} {
 		out, errOut, code := runPlain(t, dev, "2000")
@@ -531,7 +548,7 @@ func TestR3M10ThreadStack(t *testing.T) {
 	}
 	src := "package main\ntype W struct {" + fields.String() + " }\nfunc rec(n i64, w W) i64 { if n == 0 { return w.fa0 } var c W = w c.fa0 = n k := rec(n - 1, c) return k + c.fa0 }\n" +
 		"func main(os OS) i64 { sp := os.spawn() io := os.io() w := W{" + strings.TrimSuffix(vals.String(), ", ") + "}\n id := sp.run(func() i64 { return rec(2000, w) }) _ = io.print(i64_to_str(sp.join(id))) return 0 }"
-	_, errOut, code := buildRunR3(t, "", src)
+	_, errOut, code := buildRunR3(t, src)
 	if code != 0 && !(code == 1 && strings.Contains(errOut, "stack overflow")) {
 		t.Fatalf("large frames: code %d stderr %q", code, clip(errOut, 300))
 	}
@@ -553,7 +570,8 @@ func main(os OS) i64 { sp := os.spawn() io := os.io() ck := os.clock() s := "x" 
 }
 
 func TestR3D9ExternRunTrapsLikeBuild(t *testing.T) {
-	bin := buildTestAionc(t)
+	t.Parallel()
+	bin := toolsAionc(t)
 	src := "package main\nextern \"C\" func unused_c(x i64) i64\nfunc add(a i64, b i64) i64 { return a + b }\nfunc main() i64 { print_i64(7) var x i64 = add(9223372036854775807, 1) if x < 0 { return 7 } return 3 }\n"
 	out, err := runAioncProg(t, bin, nil, src)
 	var ee *exec.ExitError
@@ -650,8 +668,9 @@ func TestR3T14SameCInAnyFolder(t *testing.T) {
 }
 
 func TestR3CapPrintKeepsZeroBytes(t *testing.T) {
+	t.Parallel()
 	src := "package main\nfunc main(os OS) i64 { io := os.io() var b []u8 = make([]u8, 3) b[0] = 65 b[2] = 66 s := bytes_to_str(b) _ = io.print(s) _ = io.println(s) return 0 }\n"
-	if out, err := runAioncProg(t, buildTestAionc(t), nil, src); err != nil || out != "A\x00BA\x00B\n" {
+	if out, err := runAioncProg(t, toolsAionc(t), nil, src); err != nil || out != "A\x00BA\x00B\n" {
 		t.Fatalf("got %q, err %v", out, err)
 	}
 }

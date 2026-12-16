@@ -177,6 +177,7 @@ func main() i64 {
 
 // H1: All 7 proof_opt / prover soundness holes must be closed.
 func TestReviewH1ProofOptSoundness(t *testing.T) {
+	t.Parallel()
 	// Hole 1: Narrowing cast i8(128) wraps to -128 -> must NOT elide bounds check, must trap at runtime!
 	t.Run("narrowing_cast_no_elide", func(t *testing.T) {
 		code := `package main

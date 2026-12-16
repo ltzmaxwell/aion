@@ -1,4 +1,4 @@
-.PHONY: build aionc test test-go test-stdlib conformance fmt-check fuzz bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-quick test-stdlib conformance fmt-check fuzz bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
@@ -19,6 +19,11 @@ test: test-go test-stdlib
 test-go:
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
 	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 ./...
+
+# For everyday work: no real Viper runs, fewer random programs. CI and releases use test-go.
+test-quick:
+	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -short -timeout 20m -count=1 ./...
 
 conformance:
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \

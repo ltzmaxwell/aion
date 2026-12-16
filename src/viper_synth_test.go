@@ -8,9 +8,7 @@ import (
 
 // Phase 16.1: Live Silicon Houdini loop-invariant synthesis on real stripped-invariant functions.
 func TestViperSynthHoudiniLoopInvariants(t *testing.T) {
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable")
-	}
+	needLiveSilicon(t)
 
 	strippedSrc := `package synth_demo
 
@@ -73,9 +71,7 @@ func fill_zero(mut xs []i64) i64
 
 // Phase 16.2: Mutation-guided verified `ensures` suggestion strictly raises mutation kill rate.
 func TestViperSynthMutationGuidedEnsures(t *testing.T) {
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable")
-	}
+	needLiveSilicon(t)
 
 	weakSrc := `package synth_mut
 
@@ -168,9 +164,7 @@ func count_up(n i64) i64
 		t.Fatalf("missing expected Quick-Fix actions: %+v", actions)
 	}
 
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable for MCP/LSP execute smoke")
-	}
+	needLiveSilicon(t)
 
 	// 3. Live MCP `aion_viper_assist` call
 	argsJSON, _ := json.Marshal(map[string]any{"code": src, "fn": "count_up"})

@@ -75,6 +75,7 @@ func exportAndRunZ3Src(t *testing.T, name, src string) map[string]struct {
 
 // R2-C1-22: Narrow-int truncation must be modeled in both Lean 4 and SMT-LIB2 exports.
 func TestBlindR2B3_NarrowIntTruncationLeanAndSMT2(t *testing.T) {
+	t.Parallel()
 	badSrc := `package main
 
 func narrow_trunc(big i64) i64
@@ -130,6 +131,7 @@ func narrow_trunc_ok(big i64) i64
 
 // R2-C1-23: Nested-if shadowing in Lean 4 must not leak block-local variables to outer continuation.
 func TestBlindR2B3_LeanNestedIfShadow(t *testing.T) {
+	t.Parallel()
 	src := `package main
 
 func nested_if_shadow(k i64, c2 bool) i64
@@ -158,6 +160,7 @@ func nested_if_shadow(k i64, c2 bool) i64
 
 // R2-C1-24: Lean 4 emitProp must honor lexical varMap alpha-renaming for shadowed bool locals.
 func TestBlindR2B3_LeanBoolShadow(t *testing.T) {
+	t.Parallel()
 	src := `package main
 
 func bool_shadow(b bool, k i64) i64
@@ -186,6 +189,7 @@ func bool_shadow(b bool, k i64) i64
 
 // R2-C1-25: Lean 4 safety-prop lowering must not leak if-branch shadowing into continuation overflow checks.
 func TestBlindR2B3_LeanShadowOverflow(t *testing.T) {
+	t.Parallel()
 	src := `package main
 
 func shadow_ovf(k i64, x i64) i64
@@ -209,6 +213,7 @@ func shadow_ovf(k i64, x i64) i64
 
 // R2-C1-26: Lean 4 must check callee requires/bounds and postcondition (ensures) overflow.
 func TestBlindR2B3_LeanCalleePreAndEnsuresOverflow(t *testing.T) {
+	t.Parallel()
 	calleeSrc := `package main
 
 func neg_safe(x i64) i64

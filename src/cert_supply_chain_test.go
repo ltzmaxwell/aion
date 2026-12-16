@@ -71,7 +71,7 @@ func clamp_pos(x i64, hi i64) i64
 
 	// Optional Tier-2 Viper info when native Silicon is available.
 	var vpInfo *ViperInfo
-	useViper := hasLiveNativeSilicon()
+	useViper := hasLiveNativeSilicon(t)
 	if useViper {
 		cfg := defaultViperConfig()
 		cfg.Enabled = true
@@ -202,7 +202,7 @@ func run_app() i64 {
 	_ = os.WriteFile(filepath.Join(appDir, "main.ao"), []byte(appSrc), 0o644)
 
 	// 1. Live transitive Viper verification across app -> mid -> leaf
-	if hasLiveNativeSilicon() {
+	if hasLiveNativeSilicon(t) {
 		rc := runModVerifyWithOpts(appDir, ModVerifyOpts{
 			UseViper: true,
 			ViperCfg: defaultViperConfig(),
@@ -377,6 +377,7 @@ func wrong_abs(x i64) i64
 // Phase 24 Gate: Real zero-`sorry` Lean 4 proof generation + real Lean 4 kernel verification
 // (positive proved theorems, negative false-postcondition rejection, negative `sorry` fail-closed).
 func TestExportLeanZeroSorryKernelVerified(t *testing.T) {
+	t.Parallel()
 	src := `package lean_vault_kernel
 
 type VaultLimit struct {

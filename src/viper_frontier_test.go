@@ -5,9 +5,32 @@ import (
 	"testing"
 )
 
-func hasLiveNativeSilicon() bool {
+// noLiveSilicon says why the real Viper is not run, or "" when it is.
+func noLiveSilicon() string {
+	if testing.Short() {
+		return "real Viper runs are left out with -short"
+	}
 	javaBin, _ := findViperJava("")
-	return javaBin != "" && findViperLocalJar("") != "" && findViperZ3("") != ""
+	if javaBin == "" || findViperLocalJar("") == "" || findViperZ3("") == "" {
+		return "native Viper (Silicon) is not installed"
+	}
+	return ""
+}
+
+func hasLiveNativeSilicon(t *testing.T) bool {
+	t.Helper()
+	why := noLiveSilicon()
+	if why != "" {
+		t.Log(why)
+	}
+	return why == ""
+}
+
+func needLiveSilicon(t *testing.T) {
+	t.Helper()
+	if why := noLiveSilicon(); why != "" {
+		t.Skip(why)
+	}
 }
 
 func runLiveSiliconSrc(t *testing.T, filename, src string) (*ViperInfo, *Diagnostic, string) {
@@ -23,7 +46,7 @@ func runLiveSiliconSrc(t *testing.T, filename, src string) (*ViperInfo, *Diagnos
 	if err != nil {
 		t.Fatalf("emitViper(%s): %v", filename, err)
 	}
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		return nil, nil, emitted.Source
 	}
 	cfg := defaultViperConfig()
@@ -96,7 +119,7 @@ func read_head_explicit(r Ref[Node]) i64
 			t.Fatalf("emitted Viper missing %q:\n%s", want, vpr)
 		}
 	}
-	if hasLiveNativeSilicon() {
+	if hasLiveNativeSilicon(t) {
 		if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 			t.Fatalf("live Silicon failed on valid recursive Ref[Node] proofs: diag=%+v info=%+v\n--- VPR ---\n%s", vDiag, vInfo, vpr)
 		}
@@ -158,7 +181,7 @@ func use_scorer(s Scorer, v i64) i64
 			t.Fatalf("emitted Viper missing %q:\n%s", want, vpr)
 		}
 	}
-	if hasLiveNativeSilicon() {
+	if hasLiveNativeSilicon(t) {
 		if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 			t.Fatalf("live Silicon failed on valid interface behavioral subtyping: diag=%+v info=%+v\n--- VPR ---\n%s", vDiag, vInfo, vpr)
 		}
@@ -255,7 +278,7 @@ func main() i64 {
 		t.Fatalf("closure contract program runtime failed: rc=%d stdout=%q stderr=%q", rc, stdout, stderr)
 	}
 
-	if hasLiveNativeSilicon() {
+	if hasLiveNativeSilicon(t) {
 		if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 			t.Fatalf("live Silicon failed on valid closure contracts: diag=%+v info=%+v\n--- VPR ---\n%s", vDiag, vInfo, vpr)
 		}

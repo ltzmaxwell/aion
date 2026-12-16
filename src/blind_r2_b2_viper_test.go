@@ -13,7 +13,7 @@ func assertViperRejects(t *testing.T, name, src string, wantIRSubstr string) {
 	if wantIRSubstr != "" && !strings.Contains(vpr, wantIRSubstr) {
 		t.Fatalf("%s: expected Viper IR to contain %q\nVPR:\n%s", name, wantIRSubstr, vpr)
 	}
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		return
 	}
 	if vDiag == nil && (vInfo != nil && vInfo.Verdict == "verified") {
@@ -24,7 +24,7 @@ func assertViperRejects(t *testing.T, name, src string, wantIRSubstr string) {
 func assertViperAccepts(t *testing.T, name, src string) {
 	t.Helper()
 	vInfo, vDiag, vpr := runLiveSiliconSrc(t, name+".ao", src)
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		return
 	}
 	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
@@ -329,7 +329,7 @@ func oob_imported() i64 {
 	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_pick") {
 		t.Fatalf("expected __iface_refines_Picker_Bad_pick for imported struct Bad implementing local Picker\nVPR:\n%s", emitted.Source)
 	}
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		return
 	}
 	cfg := defaultViperConfig()

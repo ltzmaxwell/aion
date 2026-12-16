@@ -536,6 +536,9 @@ func filterValidDiffBodies(td string, batchIdx int, bodies []string) ([]string, 
 func TestProverDiffOptVsNoOpt(t *testing.T) {
 	batches := 4
 	perBatch := 50
+	if testing.Short() {
+		batches, perBatch = 2, 20
+	}
 	if v := os.Getenv("AION_DIFF_BATCHES"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			batches = n

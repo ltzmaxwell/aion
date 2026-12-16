@@ -9,6 +9,7 @@ import (
 )
 
 func TestInitScaffoldFormatsProvesTestsAndRuns(t *testing.T) {
+	t.Parallel()
 	projDir := filepath.Join(t.TempDir(), "my-vault")
 	if rc := runInitCLI([]string{projDir, "--module", "example.com/my-vault"}); rc != 0 {
 		t.Fatalf("runInitCLI failed with exit %d", rc)
@@ -18,12 +19,8 @@ func TestInitScaffoldFormatsProvesTestsAndRuns(t *testing.T) {
 		t.Fatalf("expected second runInitCLI on same dir to fail")
 	}
 
-	// Build real aionc binary and verify every step a user will run on the scaffolded project.
-	binPath := filepath.Join(t.TempDir(), "aionc")
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build aionc: %v\n%s", err, string(out))
-	}
+	// Use a real aionc binary and verify every step a user will run on the scaffolded project.
+	binPath := toolsAionc(t)
 
 	run := func(args ...string) string {
 		t.Helper()

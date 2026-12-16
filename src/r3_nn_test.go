@@ -19,6 +19,7 @@ func nnPackages(t *testing.T) string {
 // Every gradient must match finite differences, also when some or all rows of
 // a batch carry no label.
 func TestNNGradients(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("testdata/nn_gradcheck.ao")
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +73,7 @@ func main(os OS) {
 // Head counts that do not divide are refused by the contract when they are
 // known, and by the runtime when they are not.
 func TestAttentionHeadCountsMustDivide(t *testing.T) {
+	t.Parallel()
 	prog := func(call string) string {
 		return `package main
 import "` + nnPackages(t) + `/nn"

@@ -35,7 +35,7 @@ func verifyRules(t *testing.T, src string) (vpr, verdict string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		return out.Source, ""
 	}
 	cfg := defaultViperConfig()

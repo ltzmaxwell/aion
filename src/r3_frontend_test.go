@@ -135,6 +135,7 @@ func TestR3NegationAndFmt(t *testing.T) {
 }
 
 func TestR3IndexTargets(t *testing.T) {
+	t.Parallel()
 	next := "func next(mut n i64) i64 {\n\tn = n + 1\n\treturn n - 1\n}\n"
 	p := "type P struct { xs []i64; n i64 }\n"
 	grid := "var g [][]i64 = make([][]i64, 2)\ng[0] = make([]i64, 2)\ng[1] = make([]i64, 2)\n"
@@ -157,6 +158,7 @@ func TestR3IndexTargets(t *testing.T) {
 }
 
 func TestR3CallsOnExpressions(t *testing.T) {
+	t.Parallel()
 	a := "type A struct { v i64 }\nfunc (a A) g() i64 { return a.v }\nfunc (a A) add(x i64) A { return A{ v: a.v + x } }\n" +
 		"func (a mut A) bump(by i64) { a.v = a.v + by }\nfunc mk(n i64) A { return A{ v: n } }\n"
 	for _, c := range []struct{ name, src, want string }{
@@ -189,6 +191,7 @@ func TestR3CallsOnExpressions(t *testing.T) {
 }
 
 func TestR3Consts(t *testing.T) {
+	t.Parallel()
 	use := func(decl string) string { return decl + "\n" + r3Body("print_i64(1)") }
 	r3Run(t, []r3Case{
 		{"add_overflow", use("const X = 9223372036854775807 + 1"), "E200"},

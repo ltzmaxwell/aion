@@ -676,15 +676,23 @@ func runFuzzBatch(t *testing.T, cc string, seed int64, n int, only string) fuzzR
 	rep := fuzzReport{skips: map[string]int{}, used: map[string]int{}}
 	var cases []string
 	var ids []int
-	for i := 0; i < n; i++ {
+	type settled struct {
+		kept, why string
+		used      map[string]bool
+	}
+	all := make([]settled, n)
+	sideBySide(n, func(i int) {
 		body, used := genFuzzCase(seed*100003+int64(i), i, only)
-		kept, why := settleCase(filepath.Join(dir, "case.ao"), body)
-		if why != "" {
-			rep.skips[why]++
+		kept, why := settleCase(filepath.Join(dir, fmt.Sprintf("case%d.ao", i)), body)
+		all[i] = settled{kept, why, used}
+	})
+	for i, s := range all {
+		if s.why != "" {
+			rep.skips[s.why]++
 			continue
 		}
-		cases, ids = append(cases, kept), append(ids, i)
-		for k := range used {
+		cases, ids = append(cases, s.kept), append(ids, i)
+		for k := range s.used {
 			rep.used[k]++
 		}
 	}
@@ -756,14 +764,14 @@ func runFuzzBatch(t *testing.T, cc string, seed int64, n int, only string) fuzzR
 }
 
 func TestR3ProverFuzz(t *testing.T) {
-	if testing.Short() {
-		t.Skip("compiles C")
-	}
 	cc, err := findCCompiler()
 	if err != nil {
 		t.Skip(err)
 	}
 	batches, per, first := 3, 120, 1
+	if testing.Short() {
+		batches, per = 1, 12
+	}
 	for env, v := range map[string]*int{"AION_R3_BATCHES": &batches, "AION_R3_PER_BATCH": &per, "AION_R3_SEED": &first} {
 		if n, err := strconv.Atoi(os.Getenv(env)); err == nil && n > 0 {
 			*v = n

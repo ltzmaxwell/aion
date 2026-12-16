@@ -258,7 +258,7 @@ func TestGhostLemmasViperEmissionAndSoundness(t *testing.T) {
 	}
 
 	// Live solver verification (when local zero-Docker Silicon is available).
-	if javaBin, _ := findViperJava(""); javaBin != "" && findViperLocalJar("") != "" && findViperZ3("") != "" {
+	if hasLiveNativeSilicon(t) {
 		cfg := defaultViperConfig()
 		cfg.Enabled = true
 		vObs, vInfo, _, vDiag := runViperVerify(u.File, cfg)

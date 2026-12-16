@@ -101,9 +101,7 @@ func test_iface_boxing(v i64) i64
 }
 `
 	vInfo, vDiag, vpr := runLiveSiliconSrc(t, "p17_hardening.ao", src)
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable")
-	}
+	needLiveSilicon(t)
 	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 		t.Fatalf("Phase 17 emitter hardening failed in live Silicon: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
 	}
@@ -136,7 +134,7 @@ func push_link(v i64, sink prev Ref[Link]) Ref[Link]
 	if err != nil {
 		t.Fatalf("emitViper: %v", err)
 	}
-	if !hasLiveNativeSilicon() {
+	if !hasLiveNativeSilicon(t) {
 		return
 	}
 	cfg := defaultViperConfig()
@@ -210,9 +208,7 @@ func map_str_keys_roundtrip(m Map[str, i64]) str {
 }
 `
 	vInfo, vDiag, vpr := runLiveSiliconSrc(t, "p21_hardening.ao", src)
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable")
-	}
+	needLiveSilicon(t)
 	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 		t.Fatalf("Phase 21 emitter hardening failed in live Silicon: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
 	}
@@ -340,9 +336,7 @@ func digest(k str, v str) str
 			t.Errorf("expected emitted Viper to contain %q\nVPR:\n%s", want, vpr)
 		}
 	}
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable")
-	}
+	needLiveSilicon(t)
 	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 		t.Fatalf("expected live Silicon verification pass: diag=%+v info=%+v\nVPR:\n%s", vDiag, vInfo, vpr)
 	}
@@ -384,15 +378,14 @@ func swap_k(mut p Pool, dx i64) i64
 	if !strings.Contains(vpr, "domain AionArith") {
 		t.Errorf("expected domain AionArith in emitted Viper")
 	}
-	if !hasLiveNativeSilicon() {
-		t.Skip("live native Silicon unavailable")
-	}
+	needLiveSilicon(t)
 	if vDiag != nil || vInfo == nil || vInfo.Verdict != "verified" {
 		t.Fatalf("expected nonlinear AMM k' >= k to verify in Silicon: diag=%+v info=%+v", vDiag, vInfo)
 	}
 }
 
 func TestProtocolReversePolishLeanHelpersAndProveAssistInsert(t *testing.T) {
+	t.Parallel()
 	// 1. Lean 4 composed pure helper unfolding (0 sorry)
 	src := `package rp_lean
 
