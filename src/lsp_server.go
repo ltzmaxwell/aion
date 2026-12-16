@@ -328,7 +328,8 @@ func (s *LSPServer) publishDiagnostics(doc *LSPDoc, runChecker bool) {
 	})
 }
 
-func compilerDiagToLSP(lines []string, d *Diagnostic) LSPDiagnostic {
+func compilerDiagToLSP(lines []string, cd *Diagnostic) LSPDiagnostic {
+	d := cd.withSourceNames()
 	msg := d.Message
 	if d.SuggestedEdit != "" {
 		msg += "\nHint: " + d.SuggestedEdit
@@ -340,218 +341,6 @@ func compilerDiagToLSP(lines []string, d *Diagnostic) LSPDiagnostic {
 		Source:   "aionc",
 		Message:  msg,
 	}
-}
-
-// checkDocCertFree merges the package and its source imports without requiring `.cert.json`
-// and runs `resolveConsts` + `checkFileEx` on a fresh parsed copy so it never mutates LSP ASTs.
-func (s *LSPServer) checkDocCertFree(doc *LSPDoc) *Diagnostic {
-	_, d := s.checkDocCertFreeWithFile(doc)
-	return d
-}
-
-func (s *LSPServer) checkDocCertFreeWithFile(doc *LSPDoc) (*File, *Diagnostic) {
-	s.ws.mu.RLock()
-	pkgKey := s.ws.filePkg[doc.Path]
-	pkg := s.ws.pkgs[pkgKey]
-	if pkg == nil {
-		s.ws.mu.RUnlock()
-		return nil, nil
-	}
-	// Snapshot source texts of the package and its transitive imports
-	type pkgSnap struct {
-		dir      string
-		name     string
-		isSingle bool
-		files    map[string]string
-		imports  []Import
-	}
-	snaps := make(map[string]*pkgSnap)
-	var snapPkg func(p *LSPPackage)
-	snapPkg = func(p *LSPPackage) {
-		if p == nil || snaps[p.Key] != nil {
-			return
-		}
-		ps := &pkgSnap{
-			dir:      p.Dir,
-			name:     p.Name,
-			isSingle: p.Key == doc.Path,
-			files:    make(map[string]string, len(p.Files)),
-			imports:  append([]Import{}, p.Imports...),
-		}
-		for fpath, fd := range p.Files {
-			ps.files[fpath] = fd.Text
-		}
-		snaps[p.Key] = ps
-		for _, dep := range p.ImportsByName {
-			snapPkg(dep)
-		}
-	}
-	snapPkg(pkg)
-	rootDir := s.ws.rootDir
-	s.ws.mu.RUnlock()
-
-	parseSnap := func(ps *pkgSnap) (*File, *Diagnostic) {
-		merged := &File{Path: doc.Path, Package: ps.name}
-		var paths []string
-		for p := range ps.files {
-			paths = append(paths, p)
-		}
-		sort.Strings(paths)
-		seenImp := map[string]bool{}
-		for _, p := range paths {
-			f, d := parseFile(p, ps.files[p])
-			if d != nil {
-				return nil, d
-			}
-			for _, imp := range f.Imports {
-				if !seenImp[imp.Path] {
-					seenImp[imp.Path] = true
-					merged.Imports = append(merged.Imports, imp)
-				}
-			}
-			merged.Consts = append(merged.Consts, f.Consts...)
-			merged.Structs = append(merged.Structs, f.Structs...)
-			merged.Enums = append(merged.Enums, f.Enums...)
-			merged.Interfaces = append(merged.Interfaces, f.Interfaces...)
-			merged.Funcs = append(merged.Funcs, f.Funcs...)
-		}
-		return merged, nil
-	}
-
-	rootSnap := snaps[pkgKey]
-	if rootSnap == nil {
-		return nil, nil
-	}
-	merged, d := parseSnap(rootSnap)
-	if d != nil {
-		return nil, d
-	}
-
-	loaded := map[string]bool{}
-	var mergeDep func(baseDir string, imp Import) *Diagnostic
-	mergeDep = func(baseDir string, imp Import) *Diagnostic {
-		if loaded[imp.Name] {
-			return nil
-		}
-		depDir := resolveImportDir(baseDir, imp.Path)
-		if strings.HasPrefix(imp.Path, "std/") && rootDir != "" {
-			cand := filepath.Join(rootDir, "src", "stdlib", strings.TrimPrefix(imp.Path, "std/"))
-			if st, err := os.Stat(cand); err == nil && st.IsDir() {
-				depDir = cand
-			}
-		}
-		if abs, err := filepath.Abs(depDir); err == nil {
-			depDir = abs
-		}
-		ds := snaps[depDir]
-		if ds == nil {
-			return nil
-		}
-		dep, dd := parseSnap(ds)
-		if dd != nil {
-			return nil // don't fail current file due to broken dep
-		}
-		loaded[imp.Name] = true
-		for _, sub := range dep.Imports {
-			if sd := mergeDep(depDir, sub); sd != nil {
-				return sd
-			}
-		}
-		origConsts := dep.Consts
-		var withSubConsts []*ConstDecl
-		for _, cd := range merged.Consts {
-			if strings.Contains(cd.Name, ".") {
-				withSubConsts = append(withSubConsts, cd)
-			}
-		}
-		dep.Consts = append(withSubConsts, origConsts...)
-		_ = resolveConsts(dep)
-		dep.Consts = origConsts
-		qualify(dep, imp.Name)
-
-		seenC := map[string]bool{}
-		for _, cd := range merged.Consts {
-			seenC[cd.Name] = true
-		}
-		for _, cd := range dep.Consts {
-			qn := imp.Name + "." + cd.Name
-			if !seenC[qn] {
-				seenC[qn] = true
-				merged.Consts = append(merged.Consts, &ConstDecl{
-					Name: qn, Type: cd.Type, Init: cd.Init, Iota: cd.Iota, Span: cd.Span, Pkg: cd.Pkg, Imported: true,
-				})
-			}
-		}
-		seenS := map[string]bool{}
-		for _, sd := range merged.Structs {
-			seenS[sd.Name] = true
-		}
-		for _, sd := range dep.Structs {
-			sd.Imported = true
-			if !seenS[sd.Name] {
-				seenS[sd.Name] = true
-				merged.Structs = append(merged.Structs, sd)
-			}
-		}
-		seenE := map[string]bool{}
-		for _, ed := range merged.Enums {
-			seenE[ed.Name] = true
-		}
-		for _, ed := range dep.Enums {
-			ed.Imported = true
-			if !seenE[ed.Name] {
-				seenE[ed.Name] = true
-				merged.Enums = append(merged.Enums, ed)
-			}
-		}
-		seenI := map[string]bool{}
-		for _, id := range merged.Interfaces {
-			seenI[id.Name] = true
-		}
-		for _, id := range dep.Interfaces {
-			id.Imported = true
-			if !seenI[id.Name] {
-				seenI[id.Name] = true
-				merged.Interfaces = append(merged.Interfaces, id)
-			}
-		}
-		seenF := map[string]bool{}
-		for _, fn := range merged.Funcs {
-			seenF[fn.Name] = true
-		}
-		for _, fn := range dep.Funcs {
-			if !seenF[fn.Name] {
-				seenF[fn.Name] = true
-				merged.Funcs = append(merged.Funcs, fn)
-			}
-		}
-		return nil
-	}
-
-	for _, imp := range merged.Imports {
-		if dd := mergeDep(rootSnap.dir, imp); dd != nil {
-			return nil, dd
-		}
-	}
-	if cd := resolveConsts(merged); cd != nil {
-		return nil, cd
-	}
-	strict := hasOSMain(merged)
-	if mod, ok := findAionMod(doc.Path); ok && mod.StrictCaps {
-		strict = true
-	}
-	// Check only functions defined in doc.Path to keep diagnostics focused and fast!
-	// Temporarily mark functions from sibling files as Imported so checkFileEx skips re-checking them,
-	// while still making their signatures available for calls from doc.Path.
-	for _, fn := range merged.Funcs {
-		if fn.File != "" && filepath.Clean(fn.File) != filepath.Clean(doc.Path) {
-			fn.Imported = true
-		}
-	}
-	if cd := checkFileEx(merged, strict); cd != nil {
-		return nil, cd
-	}
-	return merged, nil
 }
 
 // Core resolution helpers
@@ -2351,7 +2140,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 			"ok":         false,
 			"verdict":    "check_error",
 			"error_code": cd.ErrorCode,
-			"message":    cd.Message,
+			"message":    sourceNames(cd.Message),
 		}
 	}
 	if checked == nil {
@@ -2387,7 +2176,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 				Severity: 1,
 				Code:     code,
 				Source:   "aionc-viper",
-				Message:  msg,
+				Message:  sourceNames(msg),
 			})
 		}
 	} else if vdiag != nil {
@@ -2413,7 +2202,7 @@ func (s *LSPServer) handleExecuteCommand(raw json.RawMessage) map[string]any {
 	}
 	if vdiag != nil {
 		res["error_code"] = vdiag.ErrorCode
-		res["message"] = vdiag.Message
+		res["message"] = sourceNames(vdiag.Message)
 	}
 	return res
 }

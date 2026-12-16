@@ -562,7 +562,9 @@ func (ws *LSPWorkspace) rebuildPackageForFileLocked(absPath string) {
 	for _, d := range pkg.Files {
 		d.Analysis = ws.analyzeDocLocked(d, pkg)
 	}
-	// Also refresh any packages that import this package
+	if key != dir {
+		return // a main or test file: nothing can import it
+	}
 	for _, otherPkg := range ws.pkgs {
 		if otherPkg == pkg {
 			continue
