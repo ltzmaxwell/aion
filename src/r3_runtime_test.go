@@ -351,6 +351,21 @@ func main() i64 { two() _ = two() f := func() i64 { two() return 1 } print_i64(f
 	})
 }
 
+func TestR3S16RequiresAndMaps(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "computed_requires", src: `
+func g(xs []i64, i i64) i64 requires i >= 0 && i < 5 requires len(xs) == 10 requires xs[i + 1] > 0 { return 1 }
+func h(s str) i64 requires len(s) > 0 requires s[0:1] == "a" requires s + "x" == "ax" { return 1 }
+func main() i64 { var xs []i64 = make([]i64, 10) xs[1] = 5 print_i64(g(xs, 0)) print_i64(h("a")) return 0 }`, want: "11"},
+		{name: "integer_and_bool_map_keys", src: `
+func main() i64 { var m Map[u64, i64] = make(Map[u64, i64]) var b Map[bool, str] = make(Map[bool, str]) var s Map[i8, i64] = make(Map[i8, i64])
+    var big u64 = 18446744073709551615 var one u64 = 1 var neg i8 = -5 var pos i8 = 5
+    map_set(mut m, big, 1) map_set(mut m, one, 2) map_set(mut b, true, "t" + "r") map_set(mut s, pos, 3) map_set(mut s, neg, 4)
+    print_i64(map_get(m, big)) print_i64(map_has(m, one)) print_str(map_get(b, true)) print_i64(map_has(b, false))
+    print_i64(map_get(s, neg)) print_i64(map_del(mut s, pos)) print_i64(len(s)) return 0 }`, want: "11tr0411"},
+	})
+}
+
 func TestR3M7InterfaceCalls(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "receiver_locked_against_closure", src: `
@@ -410,5 +425,34 @@ func main() i64 {
 type P struct { s str n i64 }
 func bump(mut p P) P { p.n = p.n + 1 q := p p.n = p.n + 5 print_i64(q.n) return p }
 func main() i64 { var a P = P{s: "a" + i64_to_str(1), n: 1} b := bump(mut a) print_i64(b.n) print_str(b.s) return 0 }`, want: "27a1"},
+	})
+}
+
+func TestR3M9DeepDrops(t *testing.T) {
+	build := func(typ, empty, wrap string) string {
+		return typ + `
+func main() i64 { var h N = ` + empty + `
+    var i i64 = 1
+    for i < 200000 { ` + wrap + ` i = i + 1 }
+    print_str("built") return 0 }`
+	}
+	runR3Cases(t, []r3Case{
+		{name: "slice", src: build(`type N struct { v i64 kids []N }`, `N{v: 0, kids: make([]N, 0)}`,
+			`var ks []N = make([]N, 0) push(mut ks, h) h = N{v: i, kids: ks}`), want: "built"},
+		{name: "map", src: build(`type N struct { v i64 kids Map[str, N] }`, `N{v: 0, kids: make(Map[str, N])}`,
+			`var ks Map[str, N] = make(Map[str, N]) map_set(mut ks, "c", h) h = N{v: i, kids: ks}`), want: "built"},
+		{name: "enum_in_slice", src: build("enum K { Leaf Node(N) }\ntype N struct { v i64 kids []K }", `N{v: 0, kids: make([]K, 0)}`,
+			`var ks []K = make([]K, 0) push(mut ks, K.Node(h)) h = N{v: i, kids: ks}`), want: "built"},
+		{name: "closure_chain", src: `
+func wrap(f func() i64) func() i64 { return func() i64 { return f() + 1 } }
+func main() i64 { var f func() i64 = func() i64 { return 1 } var i i64 = 0
+    for i < 200000 { f = wrap(f) i = i + 1 } print_str("built") return 0 }`, want: "built"},
+		{name: "interface_chain", src: `
+type L interface { size() i64 }
+type E struct { n i64 }
+type C struct { next L }
+func (e E) size() i64 { return 0 }
+func (c C) size() i64 { return 1 }
+func main() i64 { var l L = E{n: 0} var i i64 = 0 for i < 200000 { l = C{next: l} i = i + 1 } print_i64(l.size()) return 0 }`, want: "1"},
 	})
 }

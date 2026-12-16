@@ -134,7 +134,17 @@ static int64_t aion_str_to_i64(AionStr s) {
 }
 
 // Dynamic RC-owned slices: header is aion_rc_alloc'd, backing array is freed on rc==0.
+// DROP frees a container that reached count zero. AION_DROP_LATER queues it, for element
+// types that can nest to any depth: a direct call would recurse once per level.
+#define AION_DROP_NOW(p, fn) fn((void*)(p))
+#define AION_DROP_LATER(p, fn) aion_drop_run((void*)(p), fn)
+
 #define AION_DEFINE_SLICE(NAME, T, ZERO_EXPR, INC_ELEM, DEC_ELEM) \
+    AION_DEFINE_SLICE_X(NAME, T, ZERO_EXPR, INC_ELEM, DEC_ELEM, AION_DROP_NOW)
+#define AION_DEFINE_SLICE_DEEP(NAME, T, ZERO_EXPR, INC_ELEM, DEC_ELEM) \
+    AION_DEFINE_SLICE_X(NAME, T, ZERO_EXPR, INC_ELEM, DEC_ELEM, AION_DROP_LATER)
+
+#define AION_DEFINE_SLICE_X(NAME, T, ZERO_EXPR, INC_ELEM, DEC_ELEM, DROP) \
 typedef struct NAME##Body { int64_t len; int64_t cap; T* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(int64_t n) { \
@@ -150,18 +160,20 @@ static NAME NAME##_new(int64_t n) { \
     return s; \
 } \
 static inline void NAME##_inc(NAME s) { if (s != NULL) aion_rc_inc(s); } \
-static inline void NAME##_dec(NAME s) { \
-    if (s != NULL && aion_rc_dec_check(s)) { \
-        for (int64_t i = 0; i < s->len; i++) { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
-        if (s->cap < 0) { \
-            aion_mem_track_sub(-s->cap); \
-            munmap((void*)s->data, (size_t)(-s->cap)); \
-        } else { \
-            aion_mem_track_sub((int64_t)((size_t)s->cap * sizeof(T))); \
-            free(s->data); \
-        } \
-        aion_rc_free_header(s); \
+static inline void NAME##_destroy(void* _raw) { \
+    NAME s = (NAME)_raw; \
+    for (int64_t i = 0; i < s->len; i++) { T _e = s->data[i]; (void)_e; DEC_ELEM; } \
+    if (s->cap < 0) { \
+        aion_mem_track_sub(-s->cap); \
+        munmap((void*)s->data, (size_t)(-s->cap)); \
+    } else { \
+        aion_mem_track_sub((int64_t)((size_t)s->cap * sizeof(T))); \
+        free(s->data); \
     } \
+    aion_rc_free_header(s); \
+} \
+static inline void NAME##_dec(NAME s) { \
+    if (s != NULL && aion_rc_dec_check(s)) DROP(s, NAME##_destroy); \
 } \
 static AION_NOINLINE_COLD NAME NAME##_cow_slow(NAME s) { \
     NAME r = NAME##_new(s->len); \
@@ -297,6 +309,9 @@ static int aion_str_cmp(AionStr a, AionStr b) {
 }
 
 #define AION_DEFINE_MAP(NAME, VT, ZERO_V, INC_V, DEC_V) \
+    AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, AION_DROP_NOW)
+
+#define AION_DEFINE_MAP_X(NAME, VT, ZERO_V, INC_V, DEC_V, DROP) \
 typedef struct { AionStr k; VT v; } NAME##Entry; \
 typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
@@ -308,16 +323,18 @@ static NAME NAME##_new(void) { \
     return m; \
 } \
 static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
-static inline void NAME##_dec(NAME m) { \
-    if (m != NULL && aion_rc_dec_check(m)) { \
-        for (int64_t i = 0; i < m->len; i++) { \
-            aion_str_dec(m->data[i].k); \
-            { VT _v = m->data[i].v; (void)_v; DEC_V; } \
-        } \
-        aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-        free(m->data); \
-        aion_rc_free_header(m); \
+static inline void NAME##_destroy(void* _raw) { \
+    NAME m = (NAME)_raw; \
+    for (int64_t i = 0; i < m->len; i++) { \
+        aion_str_dec(m->data[i].k); \
+        { VT _v = m->data[i].v; (void)_v; DEC_V; } \
     } \
+    aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
+    free(m->data); \
+    aion_rc_free_header(m); \
+} \
+static inline void NAME##_dec(NAME m) { \
+    if (m != NULL && aion_rc_dec_check(m)) DROP(m, NAME##_destroy); \
 } \
 static inline NAME NAME##_cow(NAME* mp) { \
     NAME m = *mp; \
@@ -413,8 +430,9 @@ static AionSliceStr NAME##_keys(NAME m) { \
     return ks; \
 }
 
-#define AION_DEFINE_MAP_I64(NAME, VT, ZERO_V, INC_V, DEC_V) \
-typedef struct { int64_t k; VT v; } NAME##Entry; \
+// Integer and bool keys, in ascending order. KSLICE is the slice type of K.
+#define AION_DEFINE_MAP_INT(NAME, K, KSLICE, VT, ZERO_V, INC_V, DEC_V, DROP) \
+typedef struct { K k; VT v; } NAME##Entry; \
 typedef struct NAME##Body { int64_t len; int64_t cap; NAME##Entry* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(void) { \
@@ -425,15 +443,17 @@ static NAME NAME##_new(void) { \
     return m; \
 } \
 static inline void NAME##_inc(NAME m) { if (m != NULL) aion_rc_inc(m); } \
-static inline void NAME##_dec(NAME m) { \
-    if (m != NULL && aion_rc_dec_check(m)) { \
-        for (int64_t i = 0; i < m->len; i++) { \
-            { VT _v = m->data[i].v; (void)_v; DEC_V; } \
-        } \
-        aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
-        free(m->data); \
-        aion_rc_free_header(m); \
+static inline void NAME##_destroy(void* _raw) { \
+    NAME m = (NAME)_raw; \
+    for (int64_t i = 0; i < m->len; i++) { \
+        { VT _v = m->data[i].v; (void)_v; DEC_V; } \
     } \
+    aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(NAME##Entry))); \
+    free(m->data); \
+    aion_rc_free_header(m); \
+} \
+static inline void NAME##_dec(NAME m) { \
+    if (m != NULL && aion_rc_dec_check(m)) DROP(m, NAME##_destroy); \
 } \
 static inline NAME NAME##_cow(NAME* mp) { \
     NAME m = *mp; \
@@ -456,19 +476,19 @@ static inline NAME NAME##_cow(NAME* mp) { \
     *mp = r; \
     return r; \
 } \
-static int64_t NAME##_find(NAME m, int64_t k, int* found) { \
+static int64_t NAME##_find(NAME m, K k, int* found) { \
     if (m == NULL) { *found = 0; return 0; } \
     int64_t lo = 0, hi = m->len; \
     while (lo < hi) { \
         int64_t mid = lo + (hi - lo) / 2; \
-        int64_t mk = m->data[mid].k; \
+        K mk = m->data[mid].k; \
         if (mk == k) { *found = 1; return mid; } \
         if (mk < k) lo = mid + 1; else hi = mid; \
     } \
     *found = 0; \
     return lo; \
 } \
-static int64_t NAME##_set(NAME m, int64_t k, VT v) { \
+static int64_t NAME##_set(NAME m, K k, VT v) { \
     if (m == NULL) aion_fail("map_set on nil map"); \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
@@ -495,18 +515,18 @@ static int64_t NAME##_set(NAME m, int64_t k, VT v) { \
     m->len++; \
     return m->len; \
 } \
-static int64_t NAME##_has(NAME m, int64_t k) { \
+static int64_t NAME##_has(NAME m, K k) { \
     int found = 0; \
     NAME##_find(m, k, &found); \
     return found ? 1 : 0; \
 } \
-static VT NAME##_get(NAME m, int64_t k) { \
+static VT NAME##_get(NAME m, K k) { \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (!found) return (ZERO_V); \
     return m->data[idx].v; \
 } \
-static int64_t NAME##_del(NAME m, int64_t k) { \
+static int64_t NAME##_del(NAME m, K k) { \
     if (m == NULL) return 0; \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
@@ -516,9 +536,9 @@ static int64_t NAME##_del(NAME m, int64_t k) { \
     m->len--; \
     return 1; \
 } \
-static AionSliceI64 NAME##_keys(NAME m) { \
-    if (m == NULL) return AionSliceI64_new(0); \
-    AionSliceI64 ks = AionSliceI64_new(m->len); \
+static KSLICE NAME##_keys(NAME m) { \
+    if (m == NULL) return KSLICE##_new(0); \
+    KSLICE ks = KSLICE##_new(m->len); \
     for (int64_t i = 0; i < m->len; i++) ks->data[i] = m->data[i].k; \
     return ks; \
 }

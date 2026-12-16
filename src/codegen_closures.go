@@ -246,13 +246,20 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 		}
 	}
 
+	addMap := func(mt string) {
+		mapSet[mt] = true
+		if kt, _ := g.mapKeyValTy(mt); kt != "str" {
+			addSliceValTy("slice:" + kt)
+		}
+	}
+
 	var addType func(t TypeRef)
 	addType = func(t TypeRef) {
 		if t.Name == "Slice" {
 			addSliceValTy(g.valTy(t))
 		}
 		if t.Name == "Map" && t.DType != "" && t.DType != "str:i64" && t.DType != "str:str" {
-			mapSet[g.valTy(t)] = true
+			addMap(g.valTy(t))
 		}
 		if t.Name == "Chan" && t.DType != "" {
 			chanSet[g.valTy(t)] = true
@@ -343,7 +350,7 @@ func (g *cgen) collectMapsAndClosures(f *File, reach map[string]bool) ([]string,
 			} else if strings.HasPrefix(ex.Callee, "make_map:") {
 				dt := strings.TrimPrefix(ex.Callee, "make_map:")
 				if dt != "str:i64" && dt != "str:str" {
-					mapSet["map:"+dt] = true
+					addMap("map:" + dt)
 				}
 			} else if strings.HasPrefix(ex.Callee, "make_chan:") {
 				chanSet["chan:"+strings.TrimPrefix(ex.Callee, "make_chan:")] = true
@@ -515,7 +522,7 @@ func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
 		inc = g.rcInc("_e", et)
 		dec = g.rcDec("_e", et)
 	}
-	fmt.Fprintf(out, "AION_DEFINE_SLICE(%s, %s, %s, %s, %s)\n\n", cname, elemC, z, inc, dec)
+	fmt.Fprintf(out, "%s(%s, %s, %s, %s, %s)\n\n", g.sliceMacro(sliceTy), cname, elemC, z, inc, dec)
 }
 
 func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
@@ -544,22 +551,24 @@ static %s %s_new(int64_t cap) {
     return c;
 }
 static inline void %s_inc(%s c) { if (c != NULL) aion_rc_inc(c); }
-static void %s_dec(%s c) {
-    if (c != NULL && aion_rc_dec_check(c)) {
-        pthread_mutex_lock(&c->hdr.mu);
-        while (c->hdr.count > 0) {
-            %s _v = c->buf[c->hdr.head];
-            (void)_v;
-            %s;
-            c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
-            c->hdr.count--;
-        }
-        pthread_mutex_unlock(&c->hdr.mu);
-        aion_mem_track_sub((int64_t)((size_t)c->hdr.cap * sizeof(%s)));
-        free(c->buf);
-        aion_chan_hdr_destroy(&c->hdr);
-        aion_rc_free_header(c);
+static void %s_destroy(void* _raw) {
+    %s c = (%s)_raw;
+    pthread_mutex_lock(&c->hdr.mu);
+    while (c->hdr.count > 0) {
+        %s _v = c->buf[c->hdr.head];
+        (void)_v;
+        %s;
+        c->hdr.head = (c->hdr.head + 1) %% c->hdr.cap;
+        c->hdr.count--;
     }
+    pthread_mutex_unlock(&c->hdr.mu);
+    aion_mem_track_sub((int64_t)((size_t)c->hdr.cap * sizeof(%s)));
+    free(c->buf);
+    aion_chan_hdr_destroy(&c->hdr);
+    aion_rc_free_header(c);
+}
+static void %s_dec(%s c) {
+    if (c != NULL && aion_rc_dec_check(c)) aion_drop_run((void*)c, %s_destroy);
 }
 static int64_t %s_send(%s c, %s val) {
     if (!c) return -1;
@@ -669,7 +678,7 @@ static int64_t %s_len(%s c) {
     pthread_mutex_unlock(&c->hdr.mu);
     return n;
 }
-AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
+%s(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 `,
 		cname, ct,
 		ct, cname,
@@ -678,8 +687,9 @@ AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 		cname, cname, cname,
 		ct,
 		cname, cname,
-		cname, cname,
+		cname, cname, cname,
 		ct, dec, ct,
+		cname, cname, cname,
 		cname, cname, ct,
 		ct, inc,
 		cname, cname, ct,
@@ -702,7 +712,7 @@ AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 		cname,
 		cname, cname,
 		cname, cname,
-		cname, cname, cname, cname,
+		g.sliceMacro("slice:"+chanTy), cname, cname, cname, cname,
 	)
 }
 
@@ -729,12 +739,14 @@ static %s %s_new(%s init) {
     return m;
 }
 static inline void %s_inc(%s m) { if (m != NULL) aion_rc_inc(m); }
+static void %s_destroy(void* _raw) {
+    %s m = (%s)_raw;
+    %s _v = m->val; (void)_v; %s;
+    pthread_mutex_destroy(&m->mu);
+    aion_rc_free_header(m);
+}
 static void %s_dec(%s m) {
-    if (m != NULL && aion_rc_dec_check(m)) {
-        %s _v = m->val; (void)_v; %s;
-        pthread_mutex_destroy(&m->mu);
-        aion_rc_free_header(m);
-    }
+    if (m != NULL && aion_rc_dec_check(m)) aion_drop_run((void*)m, %s_destroy);
 }
 static %s %s_get(%s m) {
     if (!m) return %s;
@@ -755,22 +767,70 @@ static int64_t %s_set(%s m, %s val) {
     pthread_mutex_unlock(&m->mu);
     return 0;
 }
-AION_DEFINE_SLICE(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
+%s(AionSlice_%s, %s, NULL, %s_inc(_e), %s_dec(_e))
 `,
 		cname, ct,
 		cname, cname, ct,
 		cname, cname, cname,
 		ct, inc,
 		cname, cname,
-		cname, cname,
+		cname, cname, cname,
 		ct, dec,
+		cname, cname, cname,
 		ct, cname, cname, z,
 		ct, inc,
 		cname, cname, ct,
 		ct, ct, inc,
 		ct, dec,
-		cname, cname, cname, cname,
+		g.sliceMacro("slice:"+mutexTy), cname, cname, cname, cname,
 	)
+}
+
+// unboundedDrop reports whether a container of type ty can hold itself through value types.
+// Ref, interface and closure drops are always queued, so nesting through them is safe.
+func (g *cgen) unboundedDrop(ty string) bool {
+	seen := map[string]bool{}
+	var reach func(t string) bool
+	reach = func(t string) bool {
+		if t == ty && len(seen) > 0 {
+			return true
+		}
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		kind, name, _ := strings.Cut(t, ":")
+		switch kind {
+		case "slice":
+			return reach(g.sliceElemValTy(t))
+		case "map":
+			_, vt := g.mapKeyValTy(t)
+			return reach(vt)
+		case "chan", "mutex":
+			return reach(g.elemValTyFromKey(name))
+		case "struct":
+			for _, f := range g.structs[name].Fields {
+				if reach(g.valTy(f.Type)) {
+					return true
+				}
+			}
+		case "enum":
+			for _, v := range g.enums[name].Variants {
+				if v.HasType && reach(g.valTy(v.Type)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return reach(ty)
+}
+
+func (g *cgen) sliceMacro(sliceTy string) string {
+	if g.unboundedDrop(sliceTy) {
+		return "AION_DEFINE_SLICE_DEEP"
+	}
+	return "AION_DEFINE_SLICE"
 }
 
 func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
@@ -783,11 +843,19 @@ func (g *cgen) emitCustomMap(out *bytes.Buffer, mapTy string) {
 		inc = g.rcInc("_v", vt)
 		dec = g.rcDec("_v", vt)
 	}
-	macro := "AION_DEFINE_MAP"
-	if kt == "i64" {
-		macro = "AION_DEFINE_MAP_I64"
+	drop := "AION_DROP_NOW"
+	if g.unboundedDrop(mapTy) {
+		drop = "AION_DROP_LATER"
 	}
-	fmt.Fprintf(out, "%s(%s, %s, %s, %s, %s)\n", macro, cname, cType(vt), z, inc, dec)
+	switch kt {
+	case "str":
+		fmt.Fprintf(out, "AION_DEFINE_MAP_X(%s, %s, %s, %s, %s, %s)\n", cname, cType(vt), z, inc, dec, drop)
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "bool":
+		fmt.Fprintf(out, "AION_DEFINE_MAP_INT(%s, %s, %s, %s, %s, %s, %s, %s)\n",
+			cname, cType(kt), cType("slice:"+kt), cType(vt), z, inc, dec, drop)
+	default:
+		g.fail(Span{}, "map key type %q is not supported: use str, bool or an integer type", kt)
+	}
 }
 
 func (g *cgen) emitFnSigType(out *bytes.Buffer, sigTy string) {
@@ -872,7 +940,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
 	g.traceActive = true
-	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), fmt.Sprintf("%q", closFile), fl.Span.Line)
+	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), cStrLit(closFile), fl.Span.Line)
 	g.buf = &bodyBuf
 	g.scopes = nil
 	g.breakTargets = nil
@@ -918,14 +986,15 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 
 	if len(fl.Captures) > 0 && !hasByRef {
 		fmt.Fprintf(out, "static void aion_clos_env_%d_inc(void* _p) { if (_p != NULL) aion_rc_inc(_p); }\n", cid)
-		fmt.Fprintf(out, "static void aion_clos_env_%d_dec(void* _p) {\n    if (_p != NULL && aion_rc_dec_check(_p)) {\n        AionClosEnv_%d* _e = (AionClosEnv_%d*)_p;\n        (void)_e;\n", cid, cid, cid)
+		fmt.Fprintf(out, "static void aion_clos_env_%d_destroy(void* _p) {\n    AionClosEnv_%d* _e = (AionClosEnv_%d*)_p;\n    (void)_e;\n", cid, cid, cid)
 		for _, capInfo := range fl.Captures {
 			cty := g.valTy(capInfo.Ty)
 			if g.isManagedRC(cty) {
-				fmt.Fprintf(out, "        %s;\n", g.rcDec("_e->"+cIdent(capInfo.Name), cty))
+				fmt.Fprintf(out, "    %s;\n", g.rcDec("_e->"+cIdent(capInfo.Name), cty))
 			}
 		}
-		fmt.Fprintf(out, "        aion_rc_free_header(_p);\n    }\n}\n")
+		fmt.Fprintf(out, "    aion_rc_free_header(_p);\n}\n")
+		fmt.Fprintf(out, "static void aion_clos_env_%d_dec(void* _p) {\n    if (_p != NULL && aion_rc_dec_check(_p)) aion_drop_run(_p, aion_clos_env_%d_destroy);\n}\n", cid, cid)
 		var cparams []string
 		for _, capInfo := range fl.Captures {
 			cparams = append(cparams, cType(g.valTy(capInfo.Ty))+" "+cIdent(capInfo.Name))

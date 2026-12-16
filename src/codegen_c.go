@@ -1105,6 +1105,9 @@ func genC(f *File) (string, error) {
 	for _, id := range f.Interfaces {
 		g.emitIfaceVTable(&out, id)
 	}
+	for _, st := range customSlices {
+		g.emitCustomSliceDef(&out, st)
+	}
 	for _, mt := range customMaps {
 		g.emitCustomMap(&out, mt)
 	}
@@ -1113,9 +1116,6 @@ func genC(f *File) (string, error) {
 	}
 	for _, mut := range customMutexes {
 		g.emitMutexDef(&out, mut)
-	}
-	for _, st := range customSlices {
-		g.emitCustomSliceDef(&out, st)
 	}
 	for _, fn := range f.Funcs {
 		if reach[fn.Name] && len(fn.RetTypes) > 1 {
@@ -1877,7 +1877,7 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "static void aion_ref_%s_destroy(void* _raw) {\n    AionStruct_%s* p = (AionStruct_%s*)_raw;\n    aion_struct_%s_dec(*p);\n    aion_rc_free_header(p);\n}\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_dec(AionStruct_%s* p) {\n", sd.Name, sd.Name)
 	fmt.Fprintf(out, "    if (p != NULL && aion_rc_dec_check(p)) {\n        aion_drop_run((void*)p, aion_ref_%s_destroy);\n    }\n}\n", sd.Name)
-	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionStruct_%s, ((AionStruct_%s){0}), aion_struct_%s_inc(_e), aion_struct_%s_dec(_e))\n\n", sd.Name, sd.Name, sd.Name, sd.Name, sd.Name)
+	fmt.Fprintf(out, "%s(AionSlice_%s, AionStruct_%s, ((AionStruct_%s){0}), aion_struct_%s_inc(_e), aion_struct_%s_dec(_e))\n\n", g.sliceMacro("slice:"+sd.Name), sd.Name, sd.Name, sd.Name, sd.Name, sd.Name)
 }
 
 type valueTypeDecl struct {
@@ -1987,7 +1987,7 @@ func (g *cgen) emitEnumHelpers(out *bytes.Buffer, ed *EnumDecl) {
 			fmt.Fprintf(out, "    AionEnum_%s r = {0}; r.tag = %d; r.u.v_%s = val; return r;\n}\n", ed.Name, i, v.Name)
 		}
 	}
-	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionEnum_%s, ((AionEnum_%s){0}), aion_enum_%s_inc(_e), aion_enum_%s_dec(_e))\n\n", ed.Name, ed.Name, ed.Name, ed.Name, ed.Name)
+	fmt.Fprintf(out, "%s(AionSlice_%s, AionEnum_%s, ((AionEnum_%s){0}), aion_enum_%s_inc(_e), aion_enum_%s_dec(_e))\n\n", g.sliceMacro("slice:"+ed.Name), ed.Name, ed.Name, ed.Name, ed.Name, ed.Name)
 }
 
 func (g *cgen) paramValTy(p Param) string {
@@ -2157,7 +2157,9 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	for _, ct := range fn.Contracts {
 		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
 			c, t := g.expr(ct.Expr)
+			g.flushPre("    ")
 			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
+			g.flushTemps("    ")
 		}
 	}
 }
@@ -4029,10 +4031,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 	case "map_keys":
 		mc, mt := unary()
 		kt, _ := g.mapKeyValTy(mt)
-		kslice := "slice:str"
-		if kt == "i64" {
-			kslice = "slice:i64"
-		}
+		kslice := "slice:" + kt
 		return g.hoistTemp(fmt.Sprintf("%s_keys(%s)", cType(mt), mc), kslice), kslice
 	case "flush_stdout":
 		return "aion_flush_stdout()", "i64"
