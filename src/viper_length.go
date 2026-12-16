@@ -32,6 +32,8 @@ func (g *vipergen) readLengths(buf *bytes.Buffer, ind, val string, ty TypeRef, e
 		params:  []viperTypedParam{{name: "_s", vtype: vt}},
 		returns: []viperTypedParam{{name: "_n", vtype: "Int"}},
 		ensures: enss,
+
+		returnsAlways: true,
 	})
 	tmp := g.freshTmp("len")
 	fmt.Fprintf(buf, "%svar %s: Int\n", ind, tmp)
