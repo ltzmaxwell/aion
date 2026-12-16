@@ -63,9 +63,17 @@ static void* thread_main(void* raw) {
     return r;
 }
 
+#if defined(__linux__)
+// Under a sanitizer its own version must be used, or it fails on a thread it has not seen.
+extern int __interceptor_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*) __attribute__((weak));
+#endif
+
 static int real_create(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
     CreateFn real = NULL;
-    *(void**)&real = dlsym(RTLD_NEXT, "pthread_create");
+#if defined(__linux__)
+    real = __interceptor_pthread_create;
+#endif
+    if (!real) *(void**)&real = dlsym(RTLD_NEXT, "pthread_create");
     if (!real) { fputs("aionc test: pthread_create not found\n", stderr); _exit(70); }
     return real(t, a, fn, arg);
 }
