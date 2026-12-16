@@ -52,15 +52,6 @@ func (g *cgen) fnMayCallOrRecurse(fn *FnDecl) bool {
 	return found
 }
 
-func (g *cgen) lookupOpt(name string) (string, bool) {
-	for i := len(g.scopes) - 1; i >= 0; i-- {
-		if ty, ok := g.scopes[i].vars[name]; ok {
-			return ty, true
-		}
-	}
-	return "", false
-}
-
 // exprCanTrapOrCall conservatively returns true if evaluating e may trap via aion_fail*
 // or invoke any user/runtime function that could trap.
 func (g *cgen) exprCanTrapOrCall(e Expr) bool {
@@ -192,7 +183,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		}
 		return s.Init != nil && g.exprCanTrapOrCall(s.Init)
 	case *AssignStmt:
-		if g.ghostVars[s.Name] {
+		if g.isGhostVar(s.Name) {
 			return false
 		}
 		return g.exprCanTrapOrCall(s.Value)
@@ -281,10 +272,7 @@ func (g *cgen) isStableLocalRCArg(e Expr, pt string) bool {
 	if !ok {
 		return false
 	}
-	if g.byRefVars[id.Name] || g.projPtrVars[id.Name] || g.mutHandleParams[id.Name] {
-		return false
-	}
-	if _, found := g.lookupOpt(id.Name); !found {
+	if v := g.find(id.Name); v == nil || v.byRef || v.ptr {
 		return false
 	}
 	return pt == "str" || strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:")
