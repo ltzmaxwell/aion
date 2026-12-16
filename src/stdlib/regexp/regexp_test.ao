@@ -108,3 +108,20 @@ func test_unanchored_search_is_one_pass() {
     }
     assert(found("a*b", bytes_to_str(b)) == "-1--1", "no match")
 }
+
+func test_patterns_without_code_are_bounded() {
+    // Each needs 10^13 steps or more when every repeat is written out.
+    assert(found(repeat_text("(", 10) + "()" + repeat_text("{20})", 10), "x") == "0-0", "empty group repeated")
+    assert(found(repeat_text("(", 9) + "((|){0})" + repeat_text("{20})", 9) + "x", "x") == "0-1", "nothing repeated")
+    // Little code, but far more steps than code.
+    assert(found("(" + repeat_text("()", 20000) + "a?){200}", "a") == "error", "long run of empty groups")
+    assert(found("(a()){3}", "aaa") == "0-3" && found("((){3}b|c{0}){2}", "bb") == "0-2", "empty parts change nothing")
+}
+
+func test_bracket_and_colon_in_a_class() {
+    assert(found("[[:a]b:]", "ab:]") == "0-4" && found("[[:a]b:]", ":b:]") == "0-4" && found("[[:a]b:]", "bb:]") == "-1--1", "not a class name")
+    assert(found("[[:]x[:digit:]]", "[x:]") == "0-4", "the name starts in a later class")
+    assert(found("[[:digit:]a]+", "1a2") == "0-3" && found("[[:^digit:]]", "1a") == "1-2", "class names")
+    assert(found("[[:nope:]]", "n") == "error" && found("[[::]]", ":") == "error" && found("[[:Alpha:]]", "a") == "error", "unknown name")
+    assert(found("[" + repeat_text("[:", 40000) + "]", ":") == "0-1", "many brackets")
+}
