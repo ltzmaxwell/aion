@@ -32,6 +32,20 @@ type aliasGen struct {
 	only   string          // when set, no other pattern is generated
 }
 
+// favor returns a number below n, or often one of the choices when only this pattern is wanted.
+func (g *aliasGen) favor(n int, choices map[string][]int) int {
+	if c := choices[g.only]; len(c) > 0 && g.r.Intn(2) == 0 {
+		return c[g.r.Intn(len(c))]
+	}
+	return g.r.Intn(n)
+}
+
+var favoredStmts = map[string][]int{
+	"storeorder": {18}, "shadow": {2, 3, 8}, "float": {14}, "selfassign": {6}, "refalias": {4, 5, 8},
+	"byvalue": {17}, "closure": {15}, "sibling": {0, 21}, "pack": {19}, "jump": {10}, "push": {10, 13},
+	"shortcircuit": {8}, "interface": {16}, "contractarith": {10}, "old": {0},
+}
+
 // on reports whether a pattern may be generated, and notes its use.
 func (g *aliasGen) on(pattern string) bool {
 	if g.only != "" && g.only != pattern {
@@ -78,6 +92,9 @@ func (g *aliasGen) pick(kind string) string {
 func (g *aliasGen) fresh(p string) string { g.n++; return fmt.Sprintf("%s%d", p, g.n) }
 
 func (g *aliasGen) konst() string {
+	if g.r.Intn(30) == 0 {
+		return []string{"9223372036854775807", "(0 - 9223372036854775807 - 1)"}[g.r.Intn(2)]
+	}
 	return []string{"0", "1", "2", "3", "5", "0 - 1", "4"}[g.r.Intn(7)]
 }
 
@@ -99,7 +116,7 @@ func (g *aliasGen) atom() string {
 }
 
 func (g *aliasGen) expr() string {
-	switch g.r.Intn(8) {
+	switch g.favor(8, map[string][]int{"sibling": {2, 3}, "old": {4}}) {
 	case 0:
 		return g.atom() + " + " + g.konst()
 	case 1:
@@ -132,7 +149,7 @@ func (g *aliasGen) cond() string {
 		"c", "!c",
 		fmt.Sprintf("a > %s", g.konst()),
 	}[g.r.Intn(4)]
-	k := g.r.Intn(7)
+	k := g.favor(7, map[string][]int{"shortcircuit": {0, 1, 2, 3}})
 	if k <= 3 && !g.on("shortcircuit") {
 		return base
 	}
@@ -181,7 +198,7 @@ func (g *aliasGen) observe() {
 }
 
 func (g *aliasGen) stmt() {
-	k := g.r.Intn(24)
+	k := g.favor(24, favoredStmts)
 	if g.depth > 3 && k >= 8 && k <= 12 {
 		k = 0
 	}
@@ -191,6 +208,9 @@ func (g *aliasGen) stmt() {
 	case 2:
 		if g.depth > 0 && g.on("shadow") {
 			v := g.pick("I")
+			if g.r.Intn(2) == 0 {
+				g.line("%s = %s", v, g.konst())
+			}
 			g.line("var %s i64 = %s", v, g.konst())
 			g.add(v, "I")
 		} else {
@@ -268,13 +288,15 @@ func (g *aliasGen) stmt() {
 			break
 		}
 		f := g.pick("F")
-		switch g.r.Intn(3) {
+		switch g.r.Intn(4) {
 		case 0:
-			g.line("if %s > 0.0 && %s < 2.0 { acc = acc + 10 / i64(%s) }", f, f, f)
+			g.line("if %s > 0 && %s < 2 { acc = acc + 10 / i64(%s) }", f, f, f)
 		case 1:
 			g.line("e = %s + 0.25", f)
 		case 2:
-			g.line("if %s > %s { if %s < %s + 1.0 { %s = 0 } }", f, g.pick("F"), f, g.pick("F"), g.pick("I"))
+			g.line("if %s > 0 { if %s < 1 { %s = %s } }", f, f, g.pick("I"), g.konst())
+		case 3:
+			g.line("if !(%s > 1) { if !(%s <= 1) { %s = %s } }", f, f, g.pick("I"), g.konst())
 		}
 	case 15:
 		if !g.on("closure") {
@@ -341,7 +363,7 @@ func (g *aliasGen) loop() {
 	if g.r.Intn(2) == 0 {
 		g.line("invariant %s >= %s", v, []string{"0", "1", "0 - 1"}[g.r.Intn(3)])
 	}
-	if g.r.Intn(6) == 0 {
+	if g.r.Intn(6) == 0 && g.on("contractarith") {
 		g.line("invariant %s + b >= b", k)
 	}
 	g.depth--
@@ -388,9 +410,9 @@ func grow%[1]d(mut x i64) bool
 func two%[1]d(a i64, b i64) i64
     ensures result == a
 { return a }
-func id%[1]d(v i64) i64
-    ensures result == old(v)
-{ return v }
+func id%[1]d(a i64) i64
+    ensures result == old(a)
+{ return a }
 func need%[1]d(n i64) i64
     requires n >= 1
     ensures result >= 1
@@ -415,7 +437,7 @@ func c%[1]d(a i64, b i64, c bool, f f64) i64
 	}
 	g.sb.WriteString("{\n")
 	g.scopes = [][]fuzzVar{nil}
-	ret := []string{"v", "w", "r1.x", "p1.x", "p1.y", "r2.x", "len(s)"}[g.r.Intn(7)]
+	ret := []string{"v", "w", "r1.x", "p1.x", "p1.y", "r2.x", "len(s)"}[g.favor(7, map[string][]int{"push": {6}, "old": {0}, "jump": {0}, "shadow": {0}, "shortcircuit": {0}})]
 	second := "new(N{x: 5, xs: make([]i64, 2)})"
 	if g.r.Intn(2) == 0 && g.on("refalias") {
 		second = "r1"
@@ -566,6 +588,7 @@ func fuzzHarness(cases []string, ids []int) string {
     case 4: return 9223372036854775807
     case 5: return 2
     case 6: return 0 - 40
+    case 7: return 0 - 9223372036854775807 - 1
     }
     return k - 5
 }

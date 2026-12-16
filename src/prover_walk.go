@@ -760,12 +760,15 @@ func (p *prover) joinBounds(atom lin, then, els pstate, lt, le, origVal lin, has
 			if !ok1 || !ok2 {
 				break
 			}
-			a, b = a.scale(sign), b.scale(sign)
-			if !both(a, b) {
+			a, ok1 = a.safeScale(sign)
+			b, ok2 = b.safeScale(sign)
+			if !ok1 || !ok2 || !both(a, b) {
 				continue
 			}
 			k := int64(0)
-			if both(a.add(linConst(-1)), b.add(linConst(-1))) {
+			a1, ok1 := a.safeAdd(linConst(-1))
+			b1, ok2 := b.safeAdd(linConst(-1))
+			if ok1 && ok2 && both(a1, b1) {
 				k = -1
 			}
 			if sign == 1 {
@@ -893,7 +896,7 @@ func (p *prover) assumeCounters(low map[string]int64) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if d, ok := p.load(k, p.placeType(k)).safeAdd(linConst(-low[k])); ok {
+		if d, ok := safeSubLin(p.load(k, p.placeType(k)), linConst(low[k])); ok {
 			addFact(p.bx, &p.facts, cons{d, ">="})
 		}
 	}
