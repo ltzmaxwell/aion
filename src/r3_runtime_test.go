@@ -310,6 +310,30 @@ func main() i64 { xs := make([]i64, 12) var i i64 = 0 print_i64(g(xs, i)) return
 	})
 }
 
+func TestR3S10DeferInLoop(t *testing.T) {
+	runR3Cases(t, []r3Case{
+		{name: "once_per_pass", src: `
+func main() i64 { var i i64 = 0 for i < 3 { defer print_i64(i) i = i + 1 } print_str("body ") return 0 }`, want: "body 333"},
+		{name: "lifo_mixed_with_plain", src: `
+func f(n i64) i64 { var i i64 = 0
+    defer print_str("A")
+    for i < n { if i == 1 { defer print_str("X") } defer print_str("Y") i = i + 1 if i == 5 { return i } }
+    defer print_str("B")
+    return 0 }
+func main() i64 { _ = f(2) print_str("|") _ = f(9) print_str("|") _ = f(0) return 0 }`, want: "BYXYA|YYYYXYA|BA"},
+		{name: "return_before_later_defer", src: `
+func f(b bool) i64 { defer print_str("1") if b { return 1 } s := "x" + i64_to_str(2) defer print_str(s) if b { print_str("no") } return 2 }
+func main() i64 { _ = f(true) _ = f(false) return 0 }`, want: "1x21"},
+		{name: "defer_sees_its_own_variable", src: `
+func f() i64 { var s str = "outer" + i64_to_str(1) defer print_str(s)
+    if true { s := 7 print_i64(s) return s } return 0 }
+func main() i64 { _ = f() return 0 }`, want: "7outer1"},
+		{name: "closure_defer_loop", src: `
+func main() i64 { f := func(n i64) i64 { var i i64 = 0 for i < n { defer print_str("d") i = i + 1 } return i }
+    print_i64(f(20)) return 0 }`, want: "dddddddddddddddddddd20"},
+	})
+}
+
 func TestR3S15DiscardedMultiReturn(t *testing.T) {
 	runR3Cases(t, []r3Case{
 		{name: "released", src: `

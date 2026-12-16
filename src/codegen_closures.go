@@ -791,8 +791,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	savedNames, savedParams, savedGhost, savedSnaps := g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs
 	savedBreaks := g.breakTargets
 	savedConts := g.contTargets
-	savedDefers := g.defers
-	savedDeferSeq := g.deferSeq
+	savedDefers, savedDeferList, savedDeferOpen := g.defers, g.deferList, g.deferOpen
 	savedInDefer := g.inDefer
 	savedTrace := g.traceActive
 
@@ -807,19 +806,15 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.scopes = nil
 	g.breakTargets = nil
 	g.contTargets = nil
-	g.defers = nil
-	g.deferSeq = 0
 	g.inDefer = false
 	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = nil, nil, alwaysGhostVars(g.fn), nil
 	g.resetOrder(fl.Params, fl.Body)
 	for _, ci := range fl.Captures {
 		g.localNames[ci.Name] = true
 	}
-	collectDefers(fl.Body, &g.defers)
+	g.scanDefers(fl.Body)
 	g.push()
-	for i := range g.defers {
-		fmt.Fprintf(&bodyBuf, "    int _def_%d = 0;\n", i)
-	}
+	g.declareDefers(&bodyBuf)
 	for _, capInfo := range fl.Captures {
 		cty := g.valTy(capInfo.Ty)
 		v := g.declare(capInfo.Name, cty)
@@ -846,8 +841,7 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	g.cnames, g.paramVars, g.alwaysGhost, g.preSnapshotRCs = savedNames, savedParams, savedGhost, savedSnaps
 	g.breakTargets = savedBreaks
 	g.contTargets = savedConts
-	g.defers = savedDefers
-	g.deferSeq = savedDeferSeq
+	g.defers, g.deferList, g.deferOpen = savedDefers, savedDeferList, savedDeferOpen
 	g.inDefer = savedInDefer
 	g.traceActive = savedTrace
 
