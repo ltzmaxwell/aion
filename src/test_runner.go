@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -424,7 +425,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 
 	harnessPath := filepath.Join(stageDir, "zz_test_harness.ao")
 	var harness bytes.Buffer
-	harness.WriteString("package main\n\nfunc main() {\n")
+	harness.WriteString("package main\n\nfunc " + harnessMainName + "() {\n")
 	for _, t := range tests {
 		fmt.Fprintf(&harness, "    %s()\n", t.name)
 	}
@@ -440,7 +441,9 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			if real, ok := realPath[res.diag.File]; ok {
 				res.diag.File = real
 			}
+			res.diag.Message = strings.ReplaceAll(res.diag.Message, ownMainName, "main")
 		}
+		res.errMsg = strings.ReplaceAll(res.errMsg, ownMainName, "main")
 	}()
 
 	// Auto-resolve & prove dependencies (reusing aion.mod cache or shared test-run cert cache).
@@ -475,13 +478,8 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 	// Normalize synthetic staging paths back to origDir so trace lines point to real
 	// source directories and generated C is deterministic for content-addressed caching.
 	u.File.Path = origDir
-	var harnessMain *FnDecl
+	harnessMain := swapMain(u.File)
 	for _, fn := range u.File.Funcs {
-		if fn.Recv == nil && fn.Name == "main" && fn.File == harnessPath {
-			harnessMain = fn
-		} else if fn.Recv == nil && fn.Name == "main" && !fn.Imported {
-			fn.Name = "main__prog" // the package's own entry point; the harness replaces it
-		}
 		if real, ok := realPath[fn.File]; ok {
 			fn.File = real
 		} else if strings.HasPrefix(fn.File, stageDir) {
@@ -523,6 +521,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 
 	run := runTestProgram(testBin, tmpParent, len(tests))
 	res.elapsed = time.Since(t0)
+	run.stderr = strings.ReplaceAll(run.stderr, ownMainName, "main")
 	res.stdout, res.stderr = run.stdout, run.stderr
 	res.failures = judgeTestRun(run, tests, dispDir)
 	res.failed = len(res.failures) > 0
@@ -533,6 +532,100 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 	}
 	res.numTests = len(tests)
 	return res
+}
+
+// The generated entry point has its own name while the program is loaded, since
+// the package may have a `main` too. swapMain then makes it the real one.
+const (
+	harnessMainName = "aion_test_main"
+	ownMainName     = "main__prog"
+)
+
+// swapMain renames the package's own main, with every use of it, and turns the
+// generated entry point into `main`. It returns that entry point.
+func swapMain(f *File) *FnDecl {
+	var harness, own *FnDecl
+	for _, fn := range f.Funcs {
+		if fn.Recv == nil && !fn.Imported {
+			switch fn.Name {
+			case harnessMainName:
+				harness = fn
+			case "main":
+				own = fn
+			}
+		}
+	}
+	if own != nil {
+		own.Name = ownMainName
+		for _, fn := range f.Funcs {
+			if !fn.Imported && !declaresMain(reflect.ValueOf(fn), map[uintptr]bool{}) {
+				renameMainUses(reflect.ValueOf(fn), map[uintptr]bool{})
+			}
+		}
+	}
+	if harness != nil {
+		harness.Name = "main"
+	}
+	return harness
+}
+
+// declaresMain tells if v declares or assigns a variable called main, which
+// then is what `main` means there.
+func declaresMain(v reflect.Value, seen map[uintptr]bool) bool {
+	found := false
+	eachStruct(v, seen, func(s reflect.Value) {
+		switch s.Addr().Interface().(type) {
+		case *CallExpr, *IdentExpr, *FnDecl, *StrLitExpr:
+			return
+		}
+		for i := 0; i < s.NumField(); i++ {
+			if s.Field(i).Kind() == reflect.String && s.Field(i).String() == "main" {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+func renameMainUses(v reflect.Value, seen map[uintptr]bool) {
+	eachStruct(v, seen, func(s reflect.Value) {
+		switch x := s.Addr().Interface().(type) {
+		case *CallExpr:
+			if x.Callee == "main" {
+				x.Callee = ownMainName
+			}
+		case *IdentExpr:
+			if x.Name == "main" {
+				x.Name = ownMainName
+			}
+		}
+	})
+}
+
+// eachStruct visits every syntax node under v once.
+func eachStruct(v reflect.Value, seen map[uintptr]bool, visit func(reflect.Value)) {
+	switch v.Kind() {
+	case reflect.Ptr:
+		if !v.IsNil() && !seen[v.Pointer()] {
+			seen[v.Pointer()] = true
+			eachStruct(v.Elem(), seen, visit)
+		}
+	case reflect.Interface:
+		if !v.IsNil() {
+			eachStruct(v.Elem(), seen, visit)
+		}
+	case reflect.Slice:
+		for i := 0; i < v.Len(); i++ {
+			eachStruct(v.Index(i), seen, visit)
+		}
+	case reflect.Struct:
+		if v.CanAddr() {
+			visit(v)
+		}
+		for i := 0; i < v.NumField(); i++ {
+			eachStruct(v.Field(i), seen, visit)
+		}
+	}
 }
 
 func stageTestSource(from, to, origDir string) error {
