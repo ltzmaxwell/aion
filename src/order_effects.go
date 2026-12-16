@@ -55,15 +55,15 @@ type orderer struct {
 	tmps    int
 }
 
-// effects says what evaluating an expression reads and changes.
-type effects struct {
+// orderFx says what evaluating an expression reads and changes.
+type orderFx struct {
 	reads, writes map[string]bool
 	readsHeap     bool // through a Ref
 	writesHeap    bool
 	writesAny     bool // may change any mutable local (closure call)
 }
 
-func (a *effects) add(b effects) {
+func (a *orderFx) add(b orderFx) {
 	for k := range b.reads {
 		a.reads[k] = true
 	}
@@ -75,9 +75,9 @@ func (a *effects) add(b effects) {
 	a.writesAny = a.writesAny || b.writesAny
 }
 
-func newEffects() effects { return effects{reads: map[string]bool{}, writes: map[string]bool{}} }
+func newEffects() orderFx { return orderFx{reads: map[string]bool{}, writes: map[string]bool{}} }
 
-func (o *orderer) disturbs(w, r effects) bool {
+func (o *orderer) disturbs(w, r orderFx) bool {
 	if w.writesHeap && (r.readsHeap || r.writesHeap) {
 		return true
 	}
@@ -379,7 +379,7 @@ func (o *orderer) mutReceiver(x *CallExpr) bool {
 	return mut || !known
 }
 
-func (o *orderer) effects(e Expr) effects {
+func (o *orderer) effects(e Expr) orderFx {
 	ef := newEffects()
 	if e == nil {
 		return ef
@@ -414,7 +414,7 @@ func (o *orderer) effects(e Expr) effects {
 	return ef
 }
 
-func (o *orderer) partEffects(p part) effects {
+func (o *orderer) partEffects(p part) orderFx {
 	if p.name == nil {
 		return o.effects(*p.expr)
 	}
@@ -423,7 +423,7 @@ func (o *orderer) partEffects(p part) effects {
 	return ef
 }
 
-func (o *orderer) callEffects(x *CallExpr, ef *effects) {
+func (o *orderer) callEffects(x *CallExpr, ef *orderFx) {
 	h := head(x.Callee)
 	local := o.vars[h]
 	fn := o.fns[x.Callee]
@@ -471,7 +471,7 @@ func isShortCircuit(op string) bool { return op == "&&" || op == "||" || op == "
 // ask needs() about the children again, or nesting costs exponential time.
 func (o *orderer) split(ps []part) (int, bool) {
 	n, inner := 0, false
-	effs := make([]effects, len(ps))
+	effs := make([]orderFx, len(ps))
 	for j, p := range ps {
 		effs[j] = o.partEffects(p)
 		if p.expr != nil && o.needs(*p.expr) {
