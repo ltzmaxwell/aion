@@ -469,3 +469,33 @@ func TestR3ClosureLifetime(t *testing.T) {
 		{"read_only", r3Body("var z = 1\nvar f = func() i64 { return 1 }\nif z > 0 { f = func() i64 { return z } }\nprint_i64(f())"), ""},
 	})
 }
+
+func TestR3ThreadSafety(t *testing.T) {
+	p := "type P struct { n i64 }\ntype W struct { f func() i64 }\nenum E { F(func() i64) }\nfunc launch(sp Spawn, f func() i64) i64 { return sp.run(f) }\nfunc pack(f func() i64) W { return W{f: f} }\n"
+	body := func(b string) string {
+		return p + "func main(os OS) i64 {\nsp := os.spawn()\nrd := os.rand_seeded(7)\nout := os.io()\nvar r = new(P{n: 1})\nvar f func() i64 = func() i64 { return 1 }\nf = func() i64 { return r.n }\n" + b + "\nreturn rd.next_i64()\n}"
+	}
+	r3Run(t, []r3Case{
+		{"as_argument", body("_ = out.println(i64_to_str(launch(sp, f)))"), "E112"},
+		{"direct", body("_ = out.println(i64_to_str(sp.run(f)))"), "E112"},
+		{"copy", body("g := f\n_ = out.println(i64_to_str(launch(sp, g)))"), "E112"},
+		{"typed_copy", body("var g func() i64 = f\n_ = out.println(i64_to_str(launch(sp, g)))"), "E112"},
+		{"struct", body("w := W{f: f}\n_ = out.println(i64_to_str(sp.run(w.f)))"), "E112"},
+		{"through_function", body("w := pack(f)\n_ = out.println(i64_to_str(sp.run(w.f)))"), "E112"},
+		{"field", body("var w = W{f: func() i64 { return 1 }}\nw.f = f\n_ = out.println(i64_to_str(sp.run(w.f)))"), "E112"},
+		{"slice", body("var fs = make([]func() i64, 1)\nfs[0] = f\n_ = out.println(i64_to_str(sp.run(fs[0])))"), "E112"},
+		{"push", body("var fs = make([]func() i64, 0)\npush(mut fs, f)\n_ = out.println(i64_to_str(sp.run(fs[0])))"), "E112"},
+		{"append", body("var fs = make([]func() i64, 0)\nfs = append(fs, f)\n_ = out.println(i64_to_str(sp.run(fs[0])))"), "E112"},
+		{"map", body("var m = make(Map[str, func() i64])\nmap_set(mut m, \"a\", f)\ng := map_get(m, \"a\")\n_ = out.println(i64_to_str(sp.run(g)))"), "E112"},
+		{"enum", body("e := E.F(f)\nmatch e { E.F(g) => { _ = out.println(i64_to_str(sp.run(g))) } }"), "E112"},
+		{"captured", body("g := func() i64 { return f() }\n_ = out.println(i64_to_str(launch(sp, g)))"), "E112"},
+		{"returned", p + "func mk(r Ref[P]) func() i64 { var f func() i64 = func() i64 { return 1 }\nf = func() i64 { return r.n }\nreturn f }\n" + r3Body("print_i64(mk(new(P{n: 1}))())"), "E112"},
+		{"rand_ticket", body("_ = out.println(i64_to_str(sp.run(func() i64 { return rd.next_i64() })))"), "E112"},
+		{"rand_ticket_stored", body("g := func() i64 { return rd.next_i64() }\n_ = out.println(i64_to_str(launch(sp, g)))"), "E112"},
+
+		{"local_call", body("_ = out.println(i64_to_str(f()))"), ""},
+		{"replaced", body("f = func() i64 { return 2 }\n_ = out.println(i64_to_str(launch(sp, f)))"), ""},
+		{"thread_safe", body("m := make(Mutex[i64], 0)\n_ = out.println(i64_to_str(launch(sp, func() i64 { mutex_set(m, 1)\nreturn 1 })))"), ""},
+		{"rand_on_one_thread", body("g := func() i64 { return rd.next_i64() }\n_ = out.println(i64_to_str(g()))"), ""},
+	})
+}
