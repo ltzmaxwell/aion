@@ -4120,7 +4120,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		}
 	case "cap":
 		c, t := unary()
-		return fmt.Sprintf("({ %s _cv = (%s); _cv != NULL ? _cv->cap : 0LL; })", cType(t), c), "i64"
+		return fmt.Sprintf("({ %s _cv = (%s); _cv == NULL ? 0LL : _cv->cap < 0 ? _cv->len : _cv->cap; })", cType(t), c), "i64"
 	case "sha256_hex":
 		c, _ := unary()
 		return g.hoistTemp(fmt.Sprintf("aion_sha256_hex(%s)", c), "str"), "str"

@@ -581,7 +581,7 @@ func isPureBuiltin(name string) bool {
 		return true
 	}
 	switch name {
-	case "new", "is_nil", "len", "append", "push",
+	case "new", "is_nil", "len", "cap", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
@@ -1068,7 +1068,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 					}
 					return
 				}
-				if isImpureBuiltin(ce.Callee) {
+				// A kernel gets a bare pointer and a length, so it has no capacity to read.
+				if isImpureBuiltin(ce.Callee) || root.Attr == "kernel" && ce.Callee == "cap" {
 					found = &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
@@ -5889,7 +5890,7 @@ func (c *Checker) valueRange(e Expr, ty string) span {
 			return all
 		}
 		switch x.Callee {
-		case "len", "chan_len":
+		case "len", "cap", "chan_len":
 			return span{new(big.Int), all.hi}
 		case "map_has", "str_eq", "file_exists", "ed25519_verify", "chan_send", "chan_try_send":
 			return span{new(big.Int), big.NewInt(1)}
