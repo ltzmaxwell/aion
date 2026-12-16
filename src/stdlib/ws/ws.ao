@@ -10,7 +10,9 @@ const WS_CLOSE i64 = 8
 const WS_PING i64 = 9
 const WS_PONG i64 = 10
 
+// The largest payload of one frame; the bytes of the whole frame are at most 14 more.
 const WS_MAX_FRAME i64 = 67108864
+const WS_MAX_FRAME_BYTES i64 = 67108878
 
 // Verified RFC 6455 frame header length calculator (`2/4/10 + 4*masked`), overflow-free.
 func ws_header_len(payload_len i64, masked i64) i64
@@ -35,7 +37,7 @@ func ws_header_len(payload_len i64, masked i64) i64
 func ws_frame_fits(header_len i64, payload_len i64, buf_len i64) bool
     nopanic
     requires header_len >= 2 && header_len <= 14
-    requires buf_len >= 0 && buf_len <= WS_MAX_FRAME
+    requires buf_len >= 0 && buf_len <= WS_MAX_FRAME_BYTES
     ensures !result || (payload_len >= 0 && header_len <= buf_len && payload_len <= buf_len - header_len)
     ensures result || payload_len < 0 || header_len > buf_len || payload_len > buf_len - header_len
 {
@@ -278,12 +280,13 @@ func ws_is_control(opcode i64) bool {
 // allowed and the connection must be closed.
 func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
     empty := WSFrame{fin: false, opcode: 0, masked: false, payload: make([]u8, 0)}
-    blen := len(buf)
+    // Bytes after the first frame do not count against its size.
+    var blen i64 = len(buf)
     if blen < 2 {
         return empty, 0, false
     }
-    if blen > WS_MAX_FRAME {
-        return empty, 0, false
+    if blen > WS_MAX_FRAME_BYTES {
+        blen = WS_MAX_FRAME_BYTES
     }
     b0 := i64(buf[0])
     b1 := i64(buf[1])
