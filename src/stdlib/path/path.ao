@@ -220,6 +220,9 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
             return matched, i, errors.ok()
         }
         var lo i64 = str_byte(pat, i)
+        if lo == 45 || lo == 93 {
+            return false, i, errors.invalid("syntax error in pattern")
+        }
         if lo == 92 {
             i++
             if i >= n {
@@ -235,6 +238,9 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
                 return false, i, errors.invalid("syntax error in pattern")
             }
             hi = str_byte(pat, i)
+            if hi == 45 || hi == 93 {
+                return false, i, errors.invalid("syntax error in pattern")
+            }
             if hi == 92 {
                 i++
                 if i >= n {
@@ -257,89 +263,102 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
     return false, i, errors.invalid("syntax error in pattern")
 }
 
-func match_rec(pat str, pi i64, name str, ni i64) (bool, Error) {
-    if pi < 0 || ni < 0 {
-        return false, errors.invalid("invalid match offset")
-    }
-    var pn i64 = len(pat)
-    var nn i64 = len(name)
-    var p i64 = pi
-    var s i64 = ni
-    for p < pn
+// check_pattern reports a malformed class or a trailing backslash anywhere in the pattern.
+func check_pattern(pat str) Error {
+    var p i64 = 0
+    for p < len(pat)
         invariant p >= 0
-        invariant s >= 0
     {
-        var pc i64 = str_byte(pat, p)
-        if pc == 42 {
-            // Collapse consecutive '*'
-            for p < pn && str_byte(pat, p) == 42
-                invariant p >= 0
-            {
-                p++
-            }
-            // '*' matches any sequence of non-'/' characters
-            var try_s i64 = s
-            for true
-                invariant try_s >= 0
-            {
-                ok, err := match_rec(pat, p, name, try_s)
-                if errors.is_err(err) {
-                    return false, err
-                }
-                if ok {
-                    return true, errors.ok()
-                }
-                if try_s >= nn || is_slash(str_byte(name, try_s)) {
-                    break
-                }
-                try_s++
-            }
-            return false, errors.ok()
-        }
-        if pc == 63 {
-            if s >= nn || is_slash(str_byte(name, s)) {
-                return false, errors.ok()
-            }
-            p++
-            s++
-            continue
-        }
+        pc := str_byte(pat, p)
         if pc == 91 {
-            if s >= nn || is_slash(str_byte(name, s)) {
-                // Still validate pattern syntax
-                _, _, verr := match_char_class(pat, p, 0)
-                if errors.is_err(verr) {
-                    return false, verr
-                }
-                return false, errors.ok()
+            _, next_p, err := match_char_class(pat, p, 0)
+            if errors.is_err(err) {
+                return err
             }
-            ok, next_p, cerr := match_char_class(pat, p, str_byte(name, s))
-            if errors.is_err(cerr) {
-                return false, cerr
-            }
-            if !ok || next_p < 0 {
-                return false, errors.ok()
+            if next_p <= p {
+                break
             }
             p = next_p
-            s++
             continue
         }
         if pc == 92 {
             p++
-            if p >= pn {
-                return false, errors.invalid("syntax error in pattern")
+            if p >= len(pat) {
+                return errors.invalid("syntax error in pattern")
             }
-            pc = str_byte(pat, p)
-        }
-        if s >= nn || str_byte(name, s) != pc {
-            return false, errors.ok()
         }
         p++
-        s++
     }
-    return s == nn, errors.ok()
+    return errors.ok()
 }
 
+// match_one matches the single pattern element at p, which is not '*', against byte ch; it returns
+// the index after the element.
+func match_one(pat str, p i64, ch i64) (bool, i64) {
+    if p < 0 || p >= len(pat) {
+        return false, 0
+    }
+    pc := str_byte(pat, p)
+    if pc == 63 {
+        return !is_slash(ch), p + 1
+    }
+    if pc == 91 {
+        ok, next_p, _ := match_char_class(pat, p, ch)
+        return ok && !is_slash(ch), next_p
+    }
+    if pc == 92 {
+        if p + 1 < len(pat) {
+            return str_byte(pat, p + 1) == ch, p + 2
+        }
+        return false, 0
+    }
+    return pc == ch, p + 1
+}
+
+// match is Go's path.Match: '*' and '?' do not match '/', and the whole name must match. Only the
+// last '*' is ever retried, so the time is at most len(pattern) * len(name).
 func match (pattern str, name str) (bool, Error) {
-    return match_rec(pattern, 0, name, 0)
+    err := check_pattern(pattern)
+    if errors.is_err(err) {
+        return false, err
+    }
+    var p i64 = 0
+    var s i64 = 0
+    var star_p i64 = -1
+    var star_s i64 = 0
+    for true
+        invariant p >= 0
+        invariant s >= 0
+        invariant star_s >= 0
+    {
+        if p < len(pattern) {
+            if str_byte(pattern, p) == 42 {
+                p++
+                star_p = p
+                star_s = s
+                continue
+            }
+            if s < len(name) {
+                ok, next_p := match_one(pattern, p, str_byte(name, s))
+                if ok && next_p > p {
+                    p = next_p
+                    s++
+                    continue
+                }
+            }
+        } else if s >= len(name) {
+            return true, errors.ok()
+        }
+        // Mismatch: let the last '*' take one more byte.
+        if star_p < 0 || star_s >= len(name) {
+            break
+        }
+        if is_slash(str_byte(name, star_s)) {
+            break
+        }
+        star_s++
+        s = star_s
+        p = star_p
+    }
+    return false, errors.ok()
 }
