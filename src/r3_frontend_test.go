@@ -499,3 +499,21 @@ func TestR3ThreadSafety(t *testing.T) {
 		{"rand_on_one_thread", body("g := func() i64 { return rd.next_i64() }\n_ = out.println(i64_to_str(g()))"), ""},
 	})
 }
+
+func TestR3Defer(t *testing.T) {
+	pre := "func ap(f scoped func() i64) i64 { return f() }\nfunc show(s str) i64 { print_str(s)\nreturn 0 }\nenum E { P(i64), Q }\n"
+	in := "var n = 3\nif n > 0 { var s = \"in\"\n"
+	r3Run(t, []r3Case{
+		{"closure", pre + r3Body(in+"defer ap(func() i64 { return show(s) }) }"), "E200"},
+		{"closure_writes", pre + r3Body(in+"defer ap(func() i64 { s = \"b\"\nreturn 1 }) }"), "E200"},
+		{"closure_in_closure", pre + r3Body(in+"defer ap(func() i64 { return ap(func() i64 { return show(s) }) }) }"), "E200"},
+		{"block_loop", pre + r3Body(in+"defer for len(s) < 3 { s = s + \"x\" } }"), "E200"},
+		{"block_switch", pre + r3Body(in+"defer switch n { case 1: show(s) } }"), "E200"},
+		{"block_match", pre + r3Body(in+"defer match E.Q { E.P(v) => { }\n_ => { show(s) } } }"), "E200"},
+		{"block_with", pre + r3Body(in+"defer with mut q := s { q = \"b\" } }"), "E200"},
+		{"shadowed", pre + r3Body("var s = \"out\"\nif len(s) > 0 { var s = \"in\"\ndefer ap(func() i64 { return show(s) }) }"), "E200"},
+
+		{"closure_over_outer", pre + r3Body("var s = \"out\"\nif len(s) > 0 { defer ap(func() i64 { return show(s) }) }"), ""},
+		{"closure_own_local", pre + r3Body("if 1 > 0 { var s = \"in\"\nshow(s)\ndefer ap(func() i64 { var s = \"mine\"\nreturn show(s) }) }"), ""},
+	})
+}
