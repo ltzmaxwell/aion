@@ -100,7 +100,9 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 - **Narrowing or sign-changing integer casts** (e.g., `i64 -> u8`, `i64 -> i8`, `i64 -> u64`) wrap/truncate bit patterns to the target width (and the prover conservatively treats them as unknown).
 - **Float-to-integer casts (`f64`/`f32` -> integer):** Deterministic, UB-free softfloat conversion truncating toward zero; `NaN`, `±Inf`, and out-of-range values yield `0`.
 
-### §3.5 Determinism & Short-Circuit Evaluation
+### §3.5 Evaluation Order, Determinism & Short-Circuit Evaluation
+- The parts of an expression are evaluated strictly left to right in source order: operands, call arguments, struct literal fields (as written, not as declared), an index before the value stored there, and multiple return values. Each part sees the changes made by the parts before it, and none made by the parts after it.
+- A value read by an earlier part is kept: in `f(x, inc(mut x))`, `f` receives the old `x`. An indexed variable, a `mut` argument and an assignment target are located last, after their index and all sibling values are known: `xs[f(mut xs)]` reads the new `xs`.
 - `&&`, `||`, and `==>` evaluate left-to-right and short-circuit; the right-hand operand (including any runtime checks or calls inside it) is not evaluated when the left-hand operand determines the result.
 - C11 code is compiled with `-ffp-contract=off` (no silent FMA contraction, no `-ffast-math`).
 - `Map[K, V]` maintains deterministic lexicographical / ascending key ordering.
@@ -262,7 +264,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
   - Relative paths (`"./sub"`, `"../pkg"`) resolve relative to the importing file/directory.
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`).
+- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`).
 - **`aion.mod` directives:**
   - `module <name>` — module identifier
   - `aion <ver>` — language version marker
@@ -320,6 +322,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step *(shared `E308_*` prefix)* |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` *(shared `E308_*` prefix)* |
 | `E309_LOCK_MISMATCH` | Modules | `aion.lock` commit/tree/source/cert hash mismatch, symlink escape, or invalid module/git reference |
+| `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E400`–`E405_PORT_*` | Tooling *(exp)* | `port-eval` differential harness mismatch or leak |
