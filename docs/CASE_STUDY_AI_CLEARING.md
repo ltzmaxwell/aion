@@ -105,8 +105,8 @@ An injected instruction tricks the agent into reading `/etc/passwd` inside the p
   ```json
   {
     "error_code": "E107_CAPABILITY_MISSING",
-    "message": "ambient side-effect builtin \"read_file\" is forbidden in strict capability mode (requires OS ticket)",
-    "suggested_edit": "accept a OS capability parameter in settle_pure instead of calling ambient \"read_file\""
+    "message": "ambient side-effect builtin \"file_read_text\" is forbidden in strict capability mode (requires Dir ticket)",
+    "suggested_edit": "accept a Dir capability parameter in settle_pure instead of calling ambient \"file_read_text\""
   }
   ```
 - **4B (`aionc sandbox --allow-caps=io --json`):** blocked in **`0 ms`** at `"stage": "check"` — before the C compiler or OS kernel is ever invoked:
