@@ -111,7 +111,7 @@ func class_matches(cls CharClass, ch i64) bool {
 
 // --- Parser: pattern -> tree ---
 
-type Node struct {
+type RegexpNode struct {
     op    i64
     ch    i64
     min_r i64
@@ -124,13 +124,13 @@ type Compiler struct {
     n       i64
     pos     i64
     depth   i64
-    nodes   []Node
+    nodes   []RegexpNode
     classes []CharClass
 }
 
 func (c mut Compiler) add_node(op i64, ch i64, kids []i64) i64 {
     idx := len(c.nodes)
-    push(mut c.nodes, Node{op: op, ch: ch, kids: kids})
+    push(mut c.nodes, RegexpNode{op: op, ch: ch, kids: kids})
     return idx
 }
 
@@ -521,7 +521,7 @@ func (c mut Compiler) parse_factor() (i64, Error) {
         var kids []i64 = make([]i64, 0)
         push(mut kids, cur)
         cur = len(c.nodes)
-        push(mut c.nodes, Node{op: NODE_REP, min_r: lo, max_r: hi, kids: kids})
+        push(mut c.nodes, RegexpNode{op: NODE_REP, min_r: lo, max_r: hi, kids: kids})
     }
     return cur, errors.ok()
 }
@@ -564,7 +564,7 @@ func emit(mut prog []Inst, op i64, ch i64, out1 i64, out2 i64) i64 {
 
 // gen writes the code for a node that continues at `next` and returns its entry. It works from
 // right to left, so every target is known; it stops early once MAX_PROGRAM is passed.
-func gen(nodes []Node, id i64, next i64, mut prog []Inst) i64 {
+func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst) i64 {
     if len(prog) > MAX_PROGRAM {
         return next
     }
@@ -624,7 +624,7 @@ func compile(pattern str) (Regexp, Error) {
     var c Compiler = Compiler{
         pat: pattern,
         n: len(pattern),
-        nodes: make([]Node, 0),
+        nodes: make([]RegexpNode, 0),
         classes: make([]CharClass, 0),
     }
     root, err := c.parse_alt()

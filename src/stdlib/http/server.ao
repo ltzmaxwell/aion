@@ -231,7 +231,7 @@ func serve_conn_keepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
         limit = 1
     }
     _ = n.set_timeout(fd, IDLE_TIMEOUT_MS)
-    var f Framer = request_framer(MAX_REQUEST_BODY)
+    var f HttpFramer = request_framer(MAX_REQUEST_BODY)
     var count i64 = 0
     for count < limit {
         got := read_message(n, fd, mut f)
