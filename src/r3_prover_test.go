@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Markers on a source line say what the prover must decide about it:
@@ -845,6 +846,26 @@ func h(xs []i64) i64
     return xs[i] // #keep
 }
 `},
+	// The lowest i64 has no positive counterpart, so its bound must not be negated.
+	{"loop/lowest_start", `func f(n i64) i64
+    ensures result >= 0 // #open
+{
+    var i i64 = 0 - 9223372036854775807 - 1
+    for i < n {
+        i = i + 1
+        if i > 0 - 9223372036854775807 - 1 { break }
+    }
+    return i
+}
+func g(xs []i64) i64
+    requires len(xs) > 3
+{
+    var i i64 = 0 - 9223372036854775807 - 1
+    for i < 0 - 9223372036854775807 + 1 { i = i + 1 }
+    if i < 0 { return xs[4] } // #keep
+    return 0
+}
+`},
 	// The order rule: an indexed or sliced variable, a `mut` argument and a target are located last.
 	{"order/index_located_last", `func cut(mut xs []i64) i64 {
     xs = make([]i64, 1)
@@ -1029,5 +1050,33 @@ func TestR3ExportedQueries(t *testing.T) {
 				t.Errorf("z3 says %q, want all unsat = %v\n%s", out, c.holds, query)
 			}
 		})
+	}
+}
+
+const z3OnlyFn = `func f(x i64, y i64) i64
+    requires x >= 0 && y >= 0 && x <= 100000 && y <= 100000
+    ensures result * 2 <= x * x + y * y
+{ return x * y }
+`
+
+// The answer must not depend on speed, and a check cut short by the clock must say so.
+func TestR3Z3LimitedByWork(t *testing.T) {
+	z3 := findZ3Binary()
+	if z3 == "" {
+		t.Skip("z3 is not installed")
+	}
+	if status, _, d := proverVerdicts(t, z3OnlyFn+"func main() i64 { return 0 }\n", false); d != nil || len(status[3]) != 1 || status[3][0] != "proven" {
+		t.Fatalf("status %v, diagnostic %v", status[3], d)
+	}
+	hard := "(declare-const x Int)(declare-const y Int)(declare-const z Int)\n" +
+		"(assert (and (> x 0) (> y 0) (> z 0) (= (+ (* x x x) (* y y y)) (* z z z))))\n(check-sat)\n"
+	if answer, _, err := askZ3(z3, hard); answer != "unknown" || err != nil {
+		t.Errorf("a check ended by the work limit: answer %q, error %v", answer, err)
+	}
+	defer func(d time.Duration) { z3TimeLimit = d }(z3TimeLimit)
+	z3TimeLimit = time.Microsecond
+	obs, d, _ := parseCheckProve(t, "package testz3\n"+z3OnlyFn)
+	if d != nil || len(obs) != 1 || obs[0].Status != "unknown" || !strings.Contains(obs[0].Formula, z3StoppedNote) {
+		t.Errorf("a check ended by the clock must be reported: %v %+v", d, obs)
 	}
 }
