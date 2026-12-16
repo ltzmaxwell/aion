@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 )
 
 type Span struct {
@@ -32,4 +34,49 @@ func printDiagnostic(d Diagnostic, asJSON bool) {
 		return
 	}
 	fmt.Fprintln(os.Stderr, d.Error())
+}
+
+var codegenPos = regexp.MustCompile(`^(\d+):(\d+): (?:codegen: )?(.*)$`)
+
+// buildDiagnostic turns a failed build into a diagnostic, so `--json` covers it too. A position
+// is kept only for a one-file program: the generator does not say which file it means.
+func buildDiagnostic(f *File, err error) Diagnostic {
+	d := Diagnostic{ErrorCode: "E210_BUILD_FAILED", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
+	m := codegenPos.FindStringSubmatch(err.Error())
+	if m == nil {
+		return d
+	}
+	d.Message = m[3]
+	line, _ := strconv.Atoi(m[1])
+	col, _ := strconv.Atoi(m[2])
+	for _, fn := range f.Funcs {
+		if fn.File != "" && fn.File != f.Path {
+			if line > 0 {
+				d.Message += fmt.Sprintf(" (line %d, column %d of one of the program's files)", line, col)
+			}
+			return d
+		}
+	}
+	if line > 0 {
+		d.Span = Span{Line: line, Col: col}
+	}
+	return d
+}
+
+// uncheckedNopanic lists the `nopanic` clauses that the default prover does not look at.
+func uncheckedNopanic(f *File) []string {
+	var out []string
+	for _, fn := range f.Funcs {
+		for _, ct := range fn.Contracts {
+			if !fn.Imported && (ct.Kind == "nopanic" || ct.Kind == "nopanic_if") {
+				file := fn.File
+				if file == "" {
+					file = f.Path
+				}
+				out = append(out, fmt.Sprintf("%s:%d:%d: warning: `nopanic` on %q is not checked here; use --viper or --gnoprove",
+					file, ct.Span.Line, ct.Span.Col, fn.Name))
+			}
+		}
+	}
+	return out
 }
