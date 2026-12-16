@@ -100,8 +100,43 @@ func closureCaptureParams(fl *FnLitExpr) []Param {
 	return out
 }
 
+// bodyReassigns reports whether stmts give the variable a new value (not just change a field of the
+// object it names).
+func bodyReassigns(stmts []Stmt, name string) bool {
+	hit := false
+	astWalk{intoClosures: true, stmt: func(st Stmt) {
+		switch s := st.(type) {
+		case *AssignStmt:
+			hit = hit || s.Name == name
+		case *MultiAssignStmt:
+			for _, nm := range s.Names {
+				hit = hit || nm == name
+			}
+		}
+	}}.stmts(stmts)
+	return hit
+}
+
+// closureNonNilCaptures lists captured Refs whose fields the body uses. They are checked when the
+// closure is made, and cannot change after that.
+func closureNonNilCaptures(fl *FnLitExpr) []string {
+	var out []string
+	for _, c := range fl.Captures {
+		if c.Ty.Name == "Ref" && !bodyReassigns(fl.Body, c.Name) && stmtsAccessRefField(fl.Body, c.Name) {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
 // recordClosureBody queues a closure literal's body for its own check.
-func (g *vipergen) recordClosureBody(fl *FnLitExpr) {
+func (g *vipergen) recordClosureBody(buf *bytes.Buffer, ind string, fl *FnLitExpr) {
+	for _, nm := range closureNonNilCaptures(fl) {
+		if entry, ok := g.lookupVarEntry(nm); ok && buf != nil && g.opts.CheckOverflow {
+			g.markVprLine(buf, "fn", fl.Span, "nil_ref", "", fl)
+			fmt.Fprintf(buf, "%sassert %s != null // nil_ref: captured by a closure that reads its fields\n", ind, entry.vName)
+		}
+	}
 	if closureWritesRef(fl) {
 		seen := map[string]int{}
 		for _, c := range fl.Captures {
@@ -753,7 +788,11 @@ func (g *vipergen) emitClosureContractChecks(buf *bytes.Buffer) {
 					g.quantTypes[pn] = p.Type
 				}
 			}
-			synthFn.Contracts = contracts
+			synthFn.Contracts = append([]Contract(nil), contracts...)
+			for _, nm := range closureNonNilCaptures(ck.lit) {
+				synthFn.Contracts = append(synthFn.Contracts, Contract{Kind: "requires", Span: ck.span,
+					Expr: &BinaryExpr{Op: "!=", Left: &IdentExpr{Name: nm, Span: ck.span}, Right: &NilLitExpr{Span: ck.span}, Span: ck.span}})
+			}
 			synthFn.Params = append(synthFn.Params, closureCaptureParams(ck.lit)...)
 			g.emitFn(buf, synthFn)
 			g.quantSubst = savedSubst
