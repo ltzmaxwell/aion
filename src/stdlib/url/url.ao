@@ -424,14 +424,16 @@ func parse(raw str) (URL, Error) {
     return u, errors.ok()
 }
 
+// host_port is host[:port]; an IPv6 address stands in brackets, so its colons never read as a port.
 func (u URL) host_port() str {
+    var h str = u.host
+    if str_find(h, ":") >= 0 {
+        h = "[" + h + "]"
+    }
     if len(u.port) == 0 {
-        return u.host
+        return h
     }
-    if str_find(u.host, ":") >= 0 {
-        return "[" + u.host + "]:" + u.port
-    }
-    return u.host + ":" + u.port
+    return h + ":" + u.port
 }
 
 // escape_bytes percent-encodes blanks, control bytes and the bytes in `unsafe`.

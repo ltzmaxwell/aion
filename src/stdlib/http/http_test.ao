@@ -239,3 +239,7 @@ func test_repeated_headers() {
     again := parse_response(wire)
     assert(len(again.set_cookies) == 2 && again.status == 200, "both cookies are sent: " + wire)
 }
+
+func test_host_header_of_an_ipv6_server() {
+    assert(host_value("::1", 80) == "[::1]:80" && host_value("[::1]", 80) == "[::1]:80" && host_value("h", 8080) == "h:8080", "brackets")
+}
