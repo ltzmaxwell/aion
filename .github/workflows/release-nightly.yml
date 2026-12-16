@@ -50,7 +50,7 @@ jobs:
         run: |
           COMMIT="$(git rev-parse --short=7 HEAD)"
           DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          VER="v0.8.0-dev"
+          VER="v0.1.0-dev"
           STAGE="/tmp/aion-stage-${{ matrix.goos }}-${{ matrix.goarch }}"
           rm -rf "$STAGE"
           mkdir -p "$STAGE/bin"
@@ -112,7 +112,7 @@ jobs:
         run: |
           $commit = (git rev-parse --short=7 HEAD).Trim()
           $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $ver = "v0.8.0-dev"
+          $ver = "v0.1.0-dev"
           $stage = Join-Path $env:TEMP "aion-stage-windows-amd64"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin") | Out-Null
@@ -158,7 +158,7 @@ jobs:
           ls -la
           cat SHA256SUMS.txt
           COMMIT="$(git rev-parse --short=7 HEAD)"
-          NOTES="Rolling prebuilt \`aionc\` nightly binaries + full 51-package \`stdlib/\` from \`main\` (\`${COMMIT}\`, \`v0.8.0-dev\`).
+          NOTES="Rolling prebuilt \`aionc\` nightly binaries + full 51-package \`stdlib/\` from \`main\` (\`${COMMIT}\`, \`v0.1.0-dev\`).
 
           Install on macOS / Linux (verifies \`SHA256SUMS.txt\` automatically):
           \`\`\`sh
@@ -166,10 +166,11 @@ jobs:
           \`\`\`"
           if gh release view nightly >/dev/null 2>&1; then
             gh release upload nightly --clobber aion-* SHA256SUMS.txt
-            gh release edit nightly --prerelease --latest=false --notes "$NOTES"
+            gh release edit nightly --prerelease --latest=false \
+              --title "Aion Nightly (v0.1.0-dev)" --notes "$NOTES"
           else
             gh release create nightly aion-* SHA256SUMS.txt \
               --prerelease --latest=false \
-              --title "Aion Nightly (v0.8.0-dev)" \
+              --title "Aion Nightly (v0.1.0-dev)" \
               --notes "$NOTES"
           fi

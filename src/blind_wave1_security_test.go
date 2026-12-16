@@ -560,7 +560,7 @@ func TestBlindW1_InstallScriptSameDirNoSelfSymlink(t *testing.T) {
 	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeBin := "#!/bin/sh\necho 'aionc v0.8.0-dev test'\n"
+	fakeBin := "#!/bin/sh\necho 'aionc v0.1.0-dev test'\n"
 	if err := os.WriteFile(filepath.Join(stageDir, "bin", "aionc"), []byte(fakeBin), 0o755); err != nil {
 		t.Fatal(err)
 	}

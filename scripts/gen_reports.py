@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate brutally honest, live-measured CONFORMANCE.md and BENCHMARKS.md for Aion v0.7.0."""
+"""Generate brutally honest, live-measured CONFORMANCE.md and BENCHMARKS.md for Aion."""
 import json
 import os
 import platform
@@ -101,7 +101,7 @@ def generate_conformance_md(pkg_rows):
     st_ok = sum(1 for e in gno_entries if e.get("has_stacktrace") and e["verdict"] == "Clean")
 
     lines = [
-        "# Aion Conformance & Verification Report (`v0.8.0-dev`)",
+        "# Aion Conformance & Verification Report (`v0.1.0-dev`)",
         "",
         "Generated live from `eval/ledger_manifest.json`, `./bin/gnovm`, and `./bin/aionc` (`aion-lia-smt-v2`).",
         "Every number below is measured directly against the **FULL** upstream test suite (`3,251` non-extern GnoVM filetests + `1,229` upstream-Clean `#6344` Go corpus files = `4,480` files) under strict multi-section oracles (`// Output:`, full multi-line `// Error:`, `// TypeCheckError:`, `// Realm:`, `// Gas:`, `// Stacktrace:`).",
@@ -211,14 +211,14 @@ def generate_conformance_md(pkg_rows):
         "4. **`packages/aionland/sdk.ao` (`bank_transfer_calc`):** corrupt balance conservation -> rejected (`E301_CONTRACT_VIOLATION`)",
         "5. **`packages/aionland/sdk.ao` (`bank_can_debit`):** allow debit exceeding balance -> rejected with sound counterexample",
         "",
-        "## 4. Honest Current Limitations (`v0.8.0-dev`)",
+        "## 4. Honest Current Limitations (`v0.1.0-dev`)",
         "",
         "- **Consensus gas (`// Gas:`) is `0 / 48`:** `packages/gnovm/machine.ao` is currently an AST evaluator with rough step metering, not upstream GnoVM's exact OpCode + allocator + store gas schedule (`op_exec.go`).",
         "- **Amino realm state diffs (`// Realm:`) are `0 / 66`:** `packages/gnovm` does not yet emit exact Amino JSON `ObjectID` / `ObjectHash` / `finalizerealm` object diffs.",
         f"- **Panic stack traces (`// Stacktrace:`) are `{st_ok} / {st_tot}`:** `machine.ao` tracks call frames (`pkg/file:line`), while nested multi-panic elision and full AST call-argument printing are tracked for M60.",
         f"- **Static `// TypeCheckError:` coverage is `{tc_ok} / {tc_tot}`**, and `gnovm_types` (`{by_bucket_clean['gnovm_types']}/{by_bucket_total['gnovm_types']}`), `gnovm_assign_unnamed` (`{by_bucket_clean['gnovm_assign_unnamed']}/{by_bucket_total['gnovm_assign_unnamed']}`), and `zrealm_general` (`{by_bucket_clean['zrealm_general']}/{by_bucket_total['zrealm_general']}`) are actively tracked for M59+.",
         "- **Verification scope is QF_LIA + bit-width/bitmask bounds, not full dependent types or heap separation logic.** Most functions in `packages/gnovm` (`runtime_checked_fns`) are checked at runtime rather than statically proven; `trust_summary` reports this ratio openly.",
-        "- **No `v1.0.0` yet:** Language/stdlib APIs remain pre-1.0 (`v0.8.0-dev`) to leave room for future ergonomics improvements.",
+        "- **No `v1.0.0` yet:** Aion is early (`v0.1.0-dev`); language rules and stdlib APIs may still change, each breaking change with a migration note.",
         "",
     ]
     open("CONFORMANCE.md", "w").write("\n".join(lines))
@@ -296,7 +296,7 @@ func main() {
     go_ver = run(["/usr/local/go/bin/go", "version"]).stdout.strip()
 
     lines = [
-        "# Aion Benchmarks (`v0.8.0-dev`)",
+        "# Aion Benchmarks (`v0.1.0-dev`)",
         "",
         "All numbers below were measured live on this host with **0 Perceus RC leaks** verified at process exit.",
         "",

@@ -1,18 +1,19 @@
 # Aion Versioning, Stability & Platform Compatibility Policy (`COMPATIBILITY.md`)
 
-**Current Development Line:** `v0.8.x-dev` (Core Spec `v0.8-core`, [`SPEC.md`](SPEC.md))  
+**Current Development Line:** `v0.1.x-dev` (Core Spec `v0.1-core`, [`SPEC.md`](SPEC.md))  
+**The promise today:** Aion is early. Language rules, flags and APIs may still change; every breaking change gets a migration note.  
 **`v1.0.0` Reserve Policy:** `v1.0.0` remains reserved until Aion completes external security audit of `aionc sandbox` and multi-release real-world soak (`aion.land` and external users).
 
 ---
 
-## 1. Frozen Core vs. Experimental Stability Promise
+## 1. Core vs. Experimental: What to Expect
 
-| Surface | Stability Guarantee (`v0.8.x` → `v1.0`) | CI Verification |
+| Surface | What to Expect (`v0.1.x`) | CI Verification |
 | :--- | :--- | :--- |
-| **Frozen Core Language** (`SPEC.md` `§1`–`§9`) | No silent breaking syntax or semantic changes. Any unavoidable pre-`v1.0` change requires a documented migration note and conformance suite update. | 42-case [`eval/conformance/`](eval/conformance/) suite (`11` pass + `22` compile-fail + `9` runtime-trap) under default `--proof-opt`, `--no-proof-opt`, and `ASan`+`UBSan` on Linux & macOS. |
-| **Core CLI** (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `mod`, `emit-smt`, `emit-gno`, `lsp`, `clean`) | Flags and `--json` diagnostic schema (`error_code`, `file`, `span`, `message`, `counterexample`, `suggested_edit`) remain backward-compatible across `v0.8.x`. | `go test -C src -count=1 ./...` |
-| **Core Stdlib** (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`) | Additive changes preferred; breaking API signatures carry a deprecation release notice. All suites enforce `0` Perceus RC leaks. | `make test-stdlib` (normal + `ASan`+`UBSan`). |
-| **Pre-Audit Hardened** (`aionc sandbox`, `aionc mcp-sandbox`) | Policy flags fail closed (unknown flags rejected); JSON output contract stays stable. **Not yet externally security-audited** — see [`docs/SANDBOX.md`](docs/SANDBOX.md). | OS kernel red-team probes (`TestSandboxTask33OSConfinementAndRedTeam`) + `scripts/demo_sandbox.sh` on Linux & macOS. |
+| **Core Language** (`SPEC.md` `§1`–`§9`) | Rules may still change, never silently: every breaking change comes with a migration note and a conformance suite update. | 42-case [`eval/conformance/`](eval/conformance/) suite (`11` pass + `22` compile-fail + `9` runtime-trap) under default `--proof-opt`, `--no-proof-opt`, and `ASan`+`UBSan` on Linux & macOS. |
+| **Core CLI** (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `mod`, `emit-smt`, `emit-gno`, `lsp`, `clean`) | Flags and `--json` diagnostic schema (`error_code`, `file`, `span`, `message`, `counterexample`, `suggested_edit`) may still change; a breaking change gets a migration note. | `go test -C src -count=1 ./...` |
+| **Core Stdlib** (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`) | Additive changes preferred; a breaking API change gets a migration note. All suites enforce `0` Perceus RC leaks. | `make test-stdlib` (normal + `ASan`+`UBSan`). |
+| **Pre-Audit Hardened** (`aionc sandbox`, `aionc mcp-sandbox`) | Policy flags fail closed (unknown flags rejected); a breaking change to the JSON output gets a migration note. **Not yet externally security-audited** — see [`docs/SANDBOX.md`](docs/SANDBOX.md). | OS kernel red-team probes (`TestSandboxTask33OSConfinementAndRedTeam`) + `scripts/demo_sandbox.sh` on Linux & macOS. |
 | **Experimental** (`std/tls`, `std/crypto`, `std/ml`, `packages/llm`, `packages/nn`, `packages/rl`, `aionc sim`, `port-eval`, `emit-mlir`/`emit-metal`/`emit-cuda`/`emit-ssa`, `--target=metal`, `@kernel`, `Tensor[...]`, `GPU`) | **No stability or security-audit guarantee.** May change or move out of the compiler repository at any time. | Tested on best-effort basis; never marketed as production-ready. |
 
 ---
@@ -37,5 +38,5 @@
 
 ## 4. Release & Deprecation Process
 
-- Releases follow conservative pre-`v1.0` semantic tags (`v0.8.x`) published via `.github/workflows/release.yml` with `SHA256SUMS.txt`.
-- Legacy v0.1 syntax aliases (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted throughout `v0.8.x` and will be revisited prior to `v1.0.0`.
+- Releases use pre-`v1.0` tags (`v0.1.x`) published via `.github/workflows/release.yml` with `SHA256SUMS.txt`.
+- The older spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) are accepted today. They may be removed, with a migration note.

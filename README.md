@@ -116,7 +116,7 @@ bash case-studies/custody-vault/verify.sh
 # Whole-package Tier-2 Silicon verification across 34 core stdlib packages (578 fns, ZERO --viper-fn filtering, incl. std/avl):
 bash scripts/verify_stdlib_viper.sh
 
-# Full Frozen-Core Verification Gate (zero experimental/ML/Docker dependencies)
+# Full Core Verification Gate (zero experimental/ML/Docker dependencies)
 make core-verify
 
 # Reproducible 4-Way Cross-Language Benchmarks: Aion vs Go vs Rust vs C11 (BENCHMARKS.md)
@@ -209,11 +209,11 @@ make playground
 
 ## Core Surface vs. Experimental
 
-Aion freezes a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.md) (backed by an automated conformance suite in `eval/conformance/`), while keeping research/unaudited components explicitly marked **Experimental**:
+Aion keeps a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.md) (backed by an automated conformance suite in `eval/conformance/`), while keeping research/unaudited components explicitly marked **Experimental**:
 
 | Status | Components |
 | :--- | :--- |
-| **Frozen Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init|get|tidy|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init|get|tidy|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
 | **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
 | **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
 
@@ -226,7 +226,7 @@ Aion is under active development. A few honest boundaries to know up front:
 - **Backend:** `aionc` compiles `.ao` to portable C11 (`-O2 -std=c11 -ffp-contract=off`) via your system C compiler rather than LLVM directly. MLIR, Metal, and CUDA emitters are **experimental**.
 - **Verification scope:** Static proofs cover linear integer arithmetic (`QF_LIA`), relational/bit-width bounds, and loop invariants (plus Z3 when installed). Unproven obligations are never silently assumed — they remain runtime-checked and are reported by `aionc check --report`.
 - **Security & crypto status:** `aionc sandbox` / `aionc mcp-sandbox` enforce compile-time policies, hardened runtime handles, and OS-level confinement (macOS Seatbelt; Linux `seccomp-bpf` + Landlock LSM; `setrlimit` + process-group kill), but have **not yet undergone an external security audit** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). `std/tls` (fail-closed certificate & chain verification) and `std/crypto` remain **experimental** and unaudited — do not use them as production TLS/cryptography.
-- **Stability:** Core syntax and semantics are frozen in [`SPEC.md`](SPEC.md) and tested by CI; stdlib APIs and experimental components may still evolve before `v1.0`.
+- **Stability:** Aion is early (`v0.1.0-dev`). Core rules are written down in [`SPEC.md`](SPEC.md) and tested by CI, but they may still change; every breaking change gets a migration note (see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
 
 ## License
 

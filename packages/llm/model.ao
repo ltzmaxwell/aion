@@ -1,6 +1,6 @@
 package llm
 
-// EXPERIMENTAL (outside Aion's frozen core surface in SPEC.md):
+// EXPERIMENTAL (outside Aion's core surface in SPEC.md):
 // =============================================================================
 // Unified Modern Transformer Inference Engine (M72)
 // =============================================================================
