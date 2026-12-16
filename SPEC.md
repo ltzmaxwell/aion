@@ -225,7 +225,12 @@ When `--strict-caps` is passed (or `aion.mod` specifies `caps strict`, or inside
 ### §6.3 Pure Functions (`pure func` / `@pure`)
 Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTransitive`) and MUST NOT accept capability types (directly or inside structs), call any non-pure builtin (including `Chan`/`Mutex` builtins), call `extern "C"`, invoke capability or interface methods, or call indirect function values (`E106_IMPURE_EFFECT`).
 
-### §6.4 Sandbox & MCP Runner (`aionc sandbox`, `aionc mcp-sandbox`)
+### §6.4 `@secret` values
+A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves.
+- **Shared objects:** a public `Ref`, `Mutex` or `Chan` gets no `@secret` name, also not through a container, a literal or a call that takes it and returns its kind of object.
+- **C functions:** a value with a `@secret` field anywhere inside goes to `extern "C"` only through a `@secret` parameter or `declassify(...)`.
+
+### §6.5 Sandbox & MCP Runner (`aionc sandbox`, `aionc mcp-sandbox`)
 *(Pre-audit hardened — see [`docs/SANDBOX.md`](docs/SANDBOX.md).)* Enforces three layers:
 1. Compile-time fail-closed allowlist, capability policy (`E108_SANDBOX_CAP_DENIED`), fixed-root `std/*`-only imports, disabled build cache.
 2. Runtime pinned `O_DIRECTORY|O_NOFOLLOW` `Dir` with generational fd tables, generational `Net` sockets + host:port allowlists (incl. UDP/DNS), Perceus memory limit (`exit(98)`), Unix sockets & signal trapping denied.
