@@ -19,6 +19,8 @@ type Response struct {
     reason  str
     headers Map[str, str]
     body    str
+    // Every Set-Cookie value, in order; headers holds only the last one.
+    set_cookies []str
 }
 
 func valid_status_code(code i64) bool
