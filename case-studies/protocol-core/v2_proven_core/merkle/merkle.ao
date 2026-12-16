@@ -8,7 +8,7 @@ package merkle
 //   2. True Strict BST Ordering: all left-subtree keys `< node.key <` all right-subtree keys
 //      under total string order (`str_cmp`).
 //   3. True Cryptographic Merkle Integrity: every node's `hash` equals
-//      `sha256_hex("avl|" + k + "|" + v + "|" + avl_hash(left) + "|" + avl_hash(right))`.
+//      `sha256_hex("avl|" + sha256_hex(k) + "|" + sha256_hex(v) + "|" + avl_hash(left) + "|" + avl_hash(right))`.
 //   4. Exact Dictionary Semantics: `avl_set` guarantees `avl_has_key(res, k) && avl_val_of(res, k) == v`,
 //      and `avl_get` proves `result.found == avl_has_key(n, k)` and `result.val == avl_val_of(n, k)`.
 
@@ -81,7 +81,7 @@ type AvlProofStep struct {
     if is_nil(n) {
         return true
     }
-    return n.hash == sha256_hex("avl|" + n.key + "|" + n.val + "|" + avl_hash(n.left) + "|" + avl_hash(n.right)) && avl_merkle_ok(n.left) && avl_merkle_ok(n.right)
+    return n.hash == sha256_hex("avl|" + sha256_hex(n.key) + "|" + sha256_hex(n.val) + "|" + avl_hash(n.left) + "|" + avl_hash(n.right)) && avl_merkle_ok(n.left) && avl_merkle_ok(n.right)
 }
 
 @pure ghost func avl_all_lt(n Ref[AvlNode], hi str) bool {
@@ -286,10 +286,11 @@ func max_i64(a i64, b i64) i64
     return b
 }
 
+// Key and value are hashed first: raw ones may contain "|", which would let a proof move a field boundary.
 func node_hash(k str, v str, lh str, rh str) str
-    ensures result == sha256_hex("avl|" + k + "|" + v + "|" + lh + "|" + rh)
+    ensures result == sha256_hex("avl|" + sha256_hex(k) + "|" + sha256_hex(v) + "|" + lh + "|" + rh)
 {
-    return sha256_hex("avl|" + k + "|" + v + "|" + lh + "|" + rh)
+    return sha256_hex("avl|" + sha256_hex(k) + "|" + sha256_hex(v) + "|" + lh + "|" + rh)
 }
 
 // Smart balanced node constructor (`|bf| <= 1`):
@@ -308,7 +309,7 @@ func make_balanced_node(k str, v str, left Ref[AvlNode], right Ref[AvlNode], gho
     ensures avl_merkle_ok(result)
     ensures avl_height(result) == 1 + max_gh(avl_height(left), avl_height(right))
     ensures avl_size(result) == 1 + avl_size(left) + avl_size(right)
-    ensures avl_hash(result) == sha256_hex("avl|" + k + "|" + v + "|" + avl_hash(left) + "|" + avl_hash(right))
+    ensures avl_hash(result) == sha256_hex("avl|" + sha256_hex(k) + "|" + sha256_hex(v) + "|" + avl_hash(left) + "|" + avl_hash(right))
     ensures avl_has_key(result, q) == avl_step_has(k, left, right, q)
     ensures avl_val_of(result, q) == avl_step_val(k, v, left, right, q)
     ensures avl_all_lt(result, hi) == avl_step_lt(k, left, right, hi)
