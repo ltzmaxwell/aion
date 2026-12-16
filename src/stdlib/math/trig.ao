@@ -201,7 +201,9 @@ func acos(x f64) f64 {
 }
 
 // frexp breaks f into a normalized fraction in [0.5, 1.0) and an integral power of two.
-func frexp(f f64) (f64, i64) {
+func frexp(f f64) (f64, i64)
+    ensures r1 >= -1074 && r1 <= 1025
+{
     if f == 0.0 || is_nan(f) || is_inf(f, 0) {
         return f, 0
     }

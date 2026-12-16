@@ -112,3 +112,14 @@ func test_integer_limits() {
     assert(lcm(3037000499, 3037000500) == 9223372033963249500, "lcm close to the limit")
     assert(lcm(21, 6) == 42 && lcm(0, 5) == 0, "small lcm")
 }
+
+func test_lcm_or_neg() {
+    top := 9223372036854775807
+    assert(lcm_or_neg(top, 2) == -1 && lcm_or_neg(3037000500, 3037000501) == -1, "results that do not fit")
+    assert(lcm_or_neg(top, top) == top && lcm_or_neg(top, 1) == top, "results at the limit")
+    assert(lcm_or_neg(1 << 40, 1 << 40) == 1 << 40, "a * b overflows but the answer fits")
+    assert(lcm_or_neg(0, top) == 0 && lcm_or_neg(top, 0) == 0 && lcm_or_neg(0, 0) == 0, "zero")
+    _, low := frexp(5e-324)
+    _, high := frexp(1.7976931348623157e308)
+    assert(low == -1073 && high == 1024, "frexp exponent range")
+}
