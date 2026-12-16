@@ -45,7 +45,7 @@ func hex_to_bytes(hex str) []u8 {
         if hi < 0 || lo < 0 {
             return make([]u8, 0)
         }
-        push(mut out, (hi << 4) | lo)
+        push(mut out, u8((hi << 4) | lo))
         i++
     }
     return out
@@ -132,7 +132,7 @@ func bech32_encode(hrp str, raw []u8) str {
     var bytes_i64 []i64 = make([]i64, 0)
     var i i64 = 0
     for i < len(raw) {
-        push(mut bytes_i64, raw[i])
+        push(mut bytes_i64, i64(raw[i]))
         i++
     }
     data5, ok := convert_bits(bytes_i64, 8, 5, 1)
@@ -210,7 +210,7 @@ func bech32_decode(addr str) (str, []u8, str) {
     var out []u8 = make([]u8, 0)
     i = 0
     for i < len(bytes_i64) {
-        push(mut out, bytes_i64[i])
+        push(mut out, u8(bytes_i64[i]))
         i++
     }
     return hrp, out, ""

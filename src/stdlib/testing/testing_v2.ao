@@ -141,10 +141,10 @@ type PropResult struct {
 }
 
 func splitmix64_next(state u64) (u64, u64) {
-    var s u64 = wrap_add(state, u64(0x9e3779b97f4a7c15))
+    var s u64 = u64(wrap_add(i64(state), i64(u64(0x9e3779b97f4a7c15))))
     var z u64 = s
-    z = wrap_mul(z ^ (z >> u64(30)), u64(0xbf58476d1ce4e5b9))
-    z = wrap_mul(z ^ (z >> u64(27)), u64(0x94d049bb133111eb))
+    z = u64(wrap_mul(i64(z ^ (z >> u64(30))), i64(u64(0xbf58476d1ce4e5b9))))
+    z = u64(wrap_mul(i64(z ^ (z >> u64(27))), i64(u64(0x94d049bb133111eb))))
     z = z ^ (z >> u64(31))
     return s, z
 }
