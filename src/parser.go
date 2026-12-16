@@ -1152,21 +1152,32 @@ func exprMentions(e Expr, name string) bool {
 	return found
 }
 
-// onceTarget hoists calls in the indexes of an assignment target that is read and then written.
-func (p *Parser) onceTarget(lhs Expr) {
-	switch x := lhs.(type) {
-	case *IndexExpr:
-		p.onceTarget(x.BaseExpr)
-		if exprCalls(x.Index) {
-			x.Index = p.hoist(x.Index)
-		}
-		for i, r := range x.Rest {
-			if exprCalls(r) {
-				x.Rest[i] = p.hoist(r)
+// onceTarget hoists the indexes of an assignment target that must run once and in source
+// order: each one that calls, and those before it. later says a call follows the target.
+func (p *Parser) onceTarget(lhs Expr, later bool) {
+	var idx []*Expr
+	var find func(e Expr)
+	find = func(e Expr) {
+		switch x := e.(type) {
+		case *IndexExpr:
+			find(x.BaseExpr)
+			idx = append(idx, &x.Index)
+			for i := range x.Rest {
+				idx = append(idx, &x.Rest[i])
 			}
+		case *FieldExpr:
+			find(x.X)
 		}
-	case *FieldExpr:
-		p.onceTarget(x.X)
+	}
+	find(lhs)
+	last := len(idx) - 1
+	for !later && last >= 0 && !exprCalls(*idx[last]) {
+		last--
+	}
+	for i := 0; i <= last; i++ {
+		if _, lit := (*idx[i]).(*IntLitExpr); !lit {
+			*idx[i] = p.hoist(*idx[i])
+		}
 	}
 }
 
@@ -1176,9 +1187,9 @@ func (p *Parser) assignInner(x *IndexExpr, val Expr, sp Span) (Stmt, *Diagnostic
 	if root == nil || len(x.Rest) > 0 {
 		return nil, p.fail(sp, "E001_PARSE_ERROR", "invalid assignment target")
 	}
-	p.onceTarget(x)
+	p.onceTarget(x, exprCalls(val))
 	idx := x.Index
-	if exprCalls(idx) || exprMentions(idx, root.Name) {
+	if exprMentions(idx, root.Name) {
 		idx = p.hoist(idx)
 	}
 	if exprCalls(val) || exprMentions(val, root.Name) {
@@ -1734,7 +1745,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if op.Kind == TokMinusAssign {
 			binOp = "-"
 		}
-		p.onceTarget(e)
+		p.onceTarget(e, false)
 		rhs, err := p.parseExpr()
 		if err != nil {
 			return nil, err
@@ -1747,7 +1758,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if op.Kind == TokMinusMinus {
 			binOp = "-"
 		}
-		p.onceTarget(e)
+		p.onceTarget(e, false)
 		val := &BinaryExpr{Op: binOp, Left: e, Right: &IntLitExpr{Val: 1, Span: op.Span}, Span: op.Span}
 		return p.makeAssign(e, val, op.Span)
 	}
