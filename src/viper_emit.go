@@ -4079,7 +4079,9 @@ func (g *vipergen) emitWritebackWithSavedIdx(buf *bytes.Buffer, ind string, plac
 		if sd, ok := g.structs[baseTy.Name]; ok {
 			updated := g.structWithFieldUpdated(sd, baseExpr, p.Field, newVal)
 			g.emitWritebackWithSavedIdx(buf, ind, p.X, updated, "")
+			return
 		}
+		g.refuseExpr("write to field ." + p.Field + " of a value that is not a struct")
 	case *IndexExpr:
 		idxV := savedIdx
 		if idxV == "" {
@@ -4391,6 +4393,10 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 		return g.refuseExpr("field ." + ex.Field + " of a value that is not a struct"), g.exprTypeOrI64(ex)
 
 	case *IndexExpr:
+		// An indexed variable is located after its index; any other base is a value, read first.
+		if g.exprMayMutate(ex.Index) && rootIdent(ex) != nil {
+			ex = g.freezeIndexes(buf, ind, ex).(*IndexExpr)
+		}
 		var baseExpr string
 		var baseTy TypeRef
 		if ex.BaseExpr != nil {
@@ -4440,9 +4446,6 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 		baseTy := TypeRef{Name: "Slice", DType: "i64"}
 		if ok {
 			baseTy = baseEntry.ty
-		}
-		if g.exprMayMutate(ex.Lo) || g.exprMayMutate(ex.Hi) {
-			baseExpr = g.snapshotExprVal(buf, ind, "sbase", baseExpr, baseTy)
 		}
 		loExpr := "0"
 		if ex.Lo != nil {
@@ -4573,18 +4576,45 @@ func (g *vipergen) placeNeedsFreeze(place Expr) bool {
 	return true
 }
 
+// holdExpr evaluates e once into a temporary and returns an expression that names it.
+func (g *vipergen) holdExpr(buf *bytes.Buffer, ind, prefix string, e Expr) Expr {
+	if isLiteralExpr(e) {
+		return e
+	}
+	if id, ok := e.(*IdentExpr); ok {
+		if entry, found := g.lookupVarEntry(id.Name); found && entry.isTemp {
+			return e
+		}
+	}
+	v, ty := g.evalExpr(buf, ind, e)
+	tmp := g.snapshotExprVal(buf, ind, prefix, v, ty)
+	g.scopes[len(g.scopes)-1][tmp] = viperVarEntry{aionName: tmp, vName: tmp, ty: ty, isRef: ty.Name == "Ref", refType: ty.DType, isTemp: true}
+	return &IdentExpr{Name: tmp, Span: e.exprSpan()}
+}
+
+// freezeIndexes evaluates only the index expressions of a place, in source order. The place
+// itself is located later, after the remaining operands have run.
+func (g *vipergen) freezeIndexes(buf *bytes.Buffer, ind string, place Expr) Expr {
+	switch p := place.(type) {
+	case *FieldExpr:
+		np := *p
+		np.X = g.freezeIndexes(buf, ind, p.X)
+		return &np
+	case *IndexExpr:
+		np := *p
+		if p.BaseExpr != nil {
+			np.BaseExpr = g.freezeIndexes(buf, ind, p.BaseExpr)
+		}
+		np.Index = g.holdExpr(buf, ind, "pidx", p.Index)
+		return &np
+	}
+	return place
+}
+
 // freezePlace evaluates the index and Ref parts of an assignable place once and returns an
 // equivalent place over temporaries, so reading it and writing it back hit the same location.
 func (g *vipergen) freezePlace(buf *bytes.Buffer, ind string, place Expr) Expr {
-	hold := func(prefix string, e Expr) Expr {
-		if isLiteralExpr(e) {
-			return e
-		}
-		v, ty := g.evalExpr(buf, ind, e)
-		tmp := g.snapshotExprVal(buf, ind, prefix, v, ty)
-		g.scopes[len(g.scopes)-1][tmp] = viperVarEntry{aionName: tmp, vName: tmp, ty: ty, isRef: ty.Name == "Ref", refType: ty.DType, isTemp: true}
-		return &IdentExpr{Name: tmp, Span: e.exprSpan()}
-	}
+	hold := func(prefix string, e Expr) Expr { return g.holdExpr(buf, ind, prefix, e) }
 	switch p := place.(type) {
 	case *FieldExpr:
 		x := p.X
@@ -5105,79 +5135,91 @@ func (g *vipergen) emitFnCallMulti(buf *bytes.Buffer, ind string, callee *FnDecl
 			seenStmt = true
 		}
 	}
+	evalArg := func(i int, p Param) string {
+		argExpr := places[i]
+		if g.isMutValueParam(p) && (laterHasStmt[i] || g.placeNeedsFreeze(argExpr)) {
+			argExpr = g.freezePlace(buf, ind, argExpr)
+		}
+		places[i] = argExpr
+		// Capture index for `f(mut xs[i])` so writeback uses exact index!
+		if g.isMutValueParam(p) {
+			if ix, isIdx := argExpr.(*IndexExpr); isIdx {
+				var baseExpr string
+				var baseTy TypeRef
+				if ix.BaseExpr != nil {
+					baseExpr, baseTy = g.evalExpr(buf, ind, ix.BaseExpr)
+				} else {
+					baseExpr = g.lookupVarVName(ix.Base)
+					if e, ok := g.lookupVarEntry(ix.Base); ok {
+						baseTy = e.ty
+					}
+				}
+				idxV, _ := g.evalExpr(buf, ind, ix.Index)
+				idxTmp := g.freshTmp("cidx")
+				fmt.Fprintf(buf, "%svar %s: Int\n", ind, idxTmp)
+				fmt.Fprintf(buf, "%s%s := %s\n", ind, idxTmp, idxV)
+				savedMutIdx[i] = idxTmp
+				if baseTy.Name != "Map" && g.opts.CheckOverflow {
+					g.markVprLine(buf, "fn", ix.Span, "bounds", "", ix)
+					fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds\n", ind, idxTmp, idxTmp, baseExpr)
+				}
+				return fmt.Sprintf("%s[%s]", baseExpr, idxTmp)
+			}
+		}
+		av, aty := g.evalExpr(buf, ind, argExpr)
+		// Auto-deref `Ref[T]` receiver when calling a value/`mut T` method (`h.write(...)`, `h.sum32()`)!
+		if aty.Name == "Ref" && aty.DType == p.Type.Name {
+			if sd, ok := g.structs[p.Type.Name]; ok {
+				g.refStructs[sd.Name] = true
+				g.keepStructs[sd.Name] = true
+				if g.opts.CheckOverflow {
+					g.markVprLine(buf, "fn", ex.Span, "nil_ref", "", ex)
+					fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, av)
+				}
+				fExprs := make([]string, len(sd.Fields))
+				for fi, fld := range sd.Fields {
+					fExprs[fi] = fmt.Sprintf("%s.%s", av, viperHeapField(sd.Name, fld.Name))
+				}
+				refAutoDeref[i] = refAutoDerefInfo{refExpr: av, sd: sd}
+				av = fmt.Sprintf("%s(%s)", viperADTCtor(sd.Name), strings.Join(fExprs, ", "))
+			}
+		}
+		// Coerce concrete struct/Ref into interface domain if parameter expects an interface.
+		if _, isIf := g.ifaces[p.Type.Name]; isIf && aty.Name != p.Type.Name {
+			av = g.boxInterfaceVal(av, aty, p.Type.Name)
+		}
+		g.checkResourceFlow(buf, ind, ex.Span, av, aty, p.Type)
+		// Narrow-int truncation when passing wider/differently-signed int to narrow formal param.
+		if !g.isMutValueParam(p) && !p.Ghost && !callee.Ghost {
+			av = g.coerceNarrowInt(argExpr, av, aty.Name, p.Type.Name)
+		}
+		// Keep the value an earlier argument had before later arguments changed its source.
+		if laterHasStmt[i] && !g.isMutValueParam(p) {
+			snapTy := p.Type
+			if snapTy.Name == "" {
+				snapTy = aty
+			}
+			av = g.snapshotExprVal(buf, ind, "arg", av, snapTy)
+		}
+		return av
+	}
+	// Values first, left to right; a `mut` place is located after them, only its indexes are not.
 	for i, p := range callee.Params {
-		if i < len(ex.Args) {
-			argExpr := ex.Args[i].Expr
-			if g.isMutValueParam(p) && (laterHasStmt[i] || g.placeNeedsFreeze(argExpr)) {
-				argExpr = g.freezePlace(buf, ind, argExpr)
-			}
-			places[i] = argExpr
-			// Capture index for `f(mut xs[i])` so writeback uses exact index!
-			if g.isMutValueParam(p) {
-				if ix, isIdx := argExpr.(*IndexExpr); isIdx {
-					var baseExpr string
-					var baseTy TypeRef
-					if ix.BaseExpr != nil {
-						baseExpr, baseTy = g.evalExpr(buf, ind, ix.BaseExpr)
-					} else {
-						baseExpr = g.lookupVarVName(ix.Base)
-						if e, ok := g.lookupVarEntry(ix.Base); ok {
-							baseTy = e.ty
-						}
-					}
-					idxV, _ := g.evalExpr(buf, ind, ix.Index)
-					idxTmp := g.freshTmp("cidx")
-					fmt.Fprintf(buf, "%svar %s: Int\n", ind, idxTmp)
-					fmt.Fprintf(buf, "%s%s := %s\n", ind, idxTmp, idxV)
-					savedMutIdx[i] = idxTmp
-					if baseTy.Name != "Map" && g.opts.CheckOverflow {
-						g.markVprLine(buf, "fn", ix.Span, "bounds", "", ix)
-						fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds\n", ind, idxTmp, idxTmp, baseExpr)
-					}
-					elemExpr := fmt.Sprintf("%s[%s]", baseExpr, idxTmp)
-					evalArgs = append(evalArgs, elemExpr)
-					continue
-				}
-			}
-			av, aty := g.evalExpr(buf, ind, argExpr)
-			// Auto-deref `Ref[T]` receiver when calling a value/`mut T` method (`h.write(...)`, `h.sum32()`)!
-			if aty.Name == "Ref" && aty.DType == p.Type.Name {
-				if sd, ok := g.structs[p.Type.Name]; ok {
-					g.refStructs[sd.Name] = true
-					g.keepStructs[sd.Name] = true
-					if g.opts.CheckOverflow {
-						g.markVprLine(buf, "fn", ex.Span, "nil_ref", "", ex)
-						fmt.Fprintf(buf, "%sassert %s != null // nil_ref\n", ind, av)
-					}
-					fExprs := make([]string, len(sd.Fields))
-					for fi, fld := range sd.Fields {
-						fExprs[fi] = fmt.Sprintf("%s.%s", av, viperHeapField(sd.Name, fld.Name))
-					}
-					refAutoDeref[i] = refAutoDerefInfo{refExpr: av, sd: sd}
-					av = fmt.Sprintf("%s(%s)", viperADTCtor(sd.Name), strings.Join(fExprs, ", "))
-				}
-			}
-			// Coerce concrete struct/Ref into interface domain if parameter expects an interface.
-			if _, isIf := g.ifaces[p.Type.Name]; isIf && aty.Name != p.Type.Name {
-				av = g.boxInterfaceVal(av, aty, p.Type.Name)
-			}
-			g.checkResourceFlow(buf, ind, ex.Span, av, aty, p.Type)
-			// Narrow-int truncation when passing wider/differently-signed int to narrow formal param.
-			if !g.isMutValueParam(p) && !p.Ghost && !callee.Ghost {
-				av = g.coerceNarrowInt(argExpr, av, aty.Name, p.Type.Name)
-			}
-			// Preserve left-to-right evaluation order if any later argument may mutate state
-			// (a `mut` argument is passed by address, so it is read when the call starts).
-			if _, deref := refAutoDeref[i]; laterHasStmt[i] && (!g.isMutValueParam(p) || deref) {
-				snapTy := p.Type
-				if snapTy.Name == "" {
-					snapTy = aty
-				}
-				av = g.snapshotExprVal(buf, ind, "arg", av, snapTy)
-			}
-			evalArgs = append(evalArgs, av)
-		} else {
+		if i >= len(ex.Args) {
 			evalArgs = append(evalArgs, g.viperDefaultVal(p.Type))
+			continue
+		}
+		places[i] = ex.Args[i].Expr
+		if g.isMutValueParam(p) && laterHasStmt[i] {
+			places[i] = g.freezeIndexes(buf, ind, places[i])
+			evalArgs = append(evalArgs, "")
+			continue
+		}
+		evalArgs = append(evalArgs, evalArg(i, p))
+	}
+	for i, p := range callee.Params {
+		if i < len(ex.Args) && g.isMutValueParam(p) && laterHasStmt[i] {
+			evalArgs[i] = evalArg(i, p)
 		}
 	}
 
