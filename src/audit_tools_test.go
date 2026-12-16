@@ -97,3 +97,29 @@ func TestSMTDeclaresVariablesOfEveryClause(t *testing.T) {
 		}
 	}
 }
+
+// Gno has no `print_i64` or `time_ms`: output that calls them does not compile.
+func TestEmitGnoRefusesBuiltinsItCannotExpress(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{"print_i64(n)", "print_str(\"x\")", "_ = time_ms()", "_ = args_len()", "_ = flush_stdout()"} {
+		dir := writeTree(t, map[string]string{"a.ao": "package main\nfunc f(n i64) i64 {\n    " + call + "\n    return n\n}\n"})
+		out, errOut, code := runAionc(t, dir, "emit-gno", "a.ao")
+		if code == 0 || !strings.Contains(errOut, "has no Gno equivalent") {
+			t.Errorf("%s: rc=%d\n%s%s", call, code, out, errOut)
+		}
+	}
+	// A main that only prints is left out; the rest still comes.
+	prog := "package main\nfunc f(n i64) i64 { return n }\nfunc main() i64 {\n    print_i64(f(1))\n    return 0\n}\n"
+	out, errOut, code := runAionc(t, writeTree(t, map[string]string{"a.ao": prog}), "emit-gno", "a.ao")
+	if code != 0 || strings.Contains(out, "print_i64(") || !strings.Contains(out, "func f(") || !strings.Contains(out, "// main is left out") {
+		t.Errorf("rc=%d\n%s%s", code, out, errOut)
+	}
+	prog = "package main\nfunc f(n i64) i64 { return main() }\nfunc main() i64 {\n    print_i64(1)\n    return 0\n}\n"
+	if _, errOut, code := runAionc(t, writeTree(t, map[string]string{"a.ao": prog}), "emit-gno", "a.ao"); code == 0 {
+		t.Errorf("a main that is called cannot be left out: %s", errOut)
+	}
+	own := "package main\nfunc print_twice(n i64) i64 { return n * 2 }\nfunc f(n i64) i64 { return print_twice(len(i64_to_str(n))) }\n"
+	if out, errOut, code := runAionc(t, writeTree(t, map[string]string{"a.ao": own}), "emit-gno", "a.ao"); code != 0 {
+		t.Errorf("rc=%d\n%s%s", code, out, errOut)
+	}
+}

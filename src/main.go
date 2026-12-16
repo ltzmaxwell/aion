@@ -993,6 +993,7 @@ func main() {
 		os.Exit(0)
 	case "emit-gno":
 		out, err := emitGnoWithOptions(f, GnoEmitOptions{
+			Complete:  true,
 			OnlyFns:   gpCfg.OnlyFns,
 			ForVerify: false,
 		})
