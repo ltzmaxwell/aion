@@ -1722,11 +1722,18 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if !ok {
 			return "", false
 		}
+		tailStr := strings.TrimSpace(tail)
+		if tailStr == "True" {
+			if len(checks) == 0 {
+				return ind + "True", true
+			}
+			return ind + "(" + strings.Join(checks, " ∧ ") + ")", true
+		}
 		prefix := ""
 		if len(checks) > 0 {
 			prefix = strings.Join(checks, " ∧ ") + " ∧ "
 		}
-		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, strings.TrimSpace(tail)), true
+		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, tailStr), true
 	case *AssignStmt:
 		var checks []string
 		if !cur.collectExprOverflowProps(s.Value, &checks) {
@@ -1744,11 +1751,18 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if !ok {
 			return "", false
 		}
+		tailStr := strings.TrimSpace(tail)
+		if tailStr == "True" {
+			if len(checks) == 0 {
+				return ind + "True", true
+			}
+			return ind + "(" + strings.Join(checks, " ∧ ") + ")", true
+		}
 		prefix := ""
 		if len(checks) > 0 {
 			prefix = strings.Join(checks, " ∧ ") + " ∧ "
 		}
-		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, strings.TrimSpace(tail)), true
+		return fmt.Sprintf("%s(%s(let %s := %s; %s))", ind, prefix, leanNm, val, tailStr), true
 	case *FieldAssignStmt:
 		var checks []string
 		if !cur.collectExprOverflowProps(s.Value, &checks) {
@@ -1766,11 +1780,18 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if !ok {
 			return "", false
 		}
+		tailStr := strings.TrimSpace(tail)
+		if tailStr == "True" {
+			if len(checks) == 0 {
+				return ind + "True", true
+			}
+			return ind + "(" + strings.Join(checks, " ∧ ") + ")", true
+		}
 		prefix := ""
 		if len(checks) > 0 {
 			prefix = strings.Join(checks, " ∧ ") + " ∧ "
 		}
-		return fmt.Sprintf("%s(%s(let %s := { %s with %s := %s }; %s))", ind, prefix, base, base, leanSanitizeIdent(s.Field), val, strings.TrimSpace(tail)), true
+		return fmt.Sprintf("%s(%s(let %s := { %s with %s := %s }; %s))", ind, prefix, base, base, leanSanitizeIdent(s.Field), val, tailStr), true
 	case *ReturnStmt:
 		if len(s.Values) > 1 {
 			return "", false
@@ -1821,11 +1842,26 @@ func leanLowerSafeFrames(frames []leanFrame, ind string, branchBudget int) (stri
 		if !eok {
 			return "", false
 		}
-		prefix := ""
-		if len(condChecks) > 0 {
-			prefix = strings.Join(condChecks, " ∧ ") + " ∧ "
+		tStr := strings.TrimSpace(tProp)
+		eStr := strings.TrimSpace(eProp)
+		var branchStr string
+		switch {
+		case tStr == "True" && eStr == "True":
+			if len(condChecks) == 0 {
+				return ind + "True", true
+			}
+			return ind + "(" + strings.Join(condChecks, " ∧ ") + ")", true
+		case tStr == "True":
+			branchStr = fmt.Sprintf("(¬(%s) → %s)", cond, eStr)
+		case eStr == "True":
+			branchStr = fmt.Sprintf("(%s → %s)", cond, tStr)
+		default:
+			branchStr = fmt.Sprintf("((%s → %s) ∧ (¬(%s) → %s))", cond, tStr, cond, eStr)
 		}
-		return fmt.Sprintf("%s(%s((%s → %s) ∧ (¬(%s) → %s)))", ind, prefix, cond, strings.TrimSpace(tProp), cond, strings.TrimSpace(eProp)), true
+		if len(condChecks) > 0 {
+			return fmt.Sprintf("%s(%s ∧ %s)", ind, strings.Join(condChecks, " ∧ "), branchStr), true
+		}
+		return ind + branchStr, true
 	default:
 		return "", false
 	}
@@ -1952,6 +1988,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 	fmt.Fprintf(&b, "/-!\n  Auto-generated Lean 4 proofs exported by Aion (`--export-lean`).\n")
 	fmt.Fprintf(&b, "  Source: %s | Package: %s\n", f.Path, f.Package)
 	fmt.Fprintf(&b, "  Zero Mathlib dependency — independently checkable with `lean %s`.\n-/\n\n", filepath.Base(outLeanPath))
+	fmt.Fprintf(&b, "set_option maxRecDepth 2000\n\n")
 	ns := "AionProofs"
 	if f.Package != "" {
 		ns = "Aion_" + viperSanitizeRaw(f.Package)
@@ -2224,8 +2261,10 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 						fmt.Fprintf(&block, " :\n    let result := %s\n    %s := by\n",
 							app, strings.Join(ensProps, " ∧ "))
 					}
-					fmt.Fprintf(&block, "  dsimp only [%s] at *\n", strings.Join(dsimpNames, ", "))
-					fmt.Fprintf(&block, "  repeat (first | (split <;> try dsimp only at *) | intro _ | apply And.intro | trivial | omega | decide | (simp_all <;> omega))\n\n")
+					fmt.Fprintf(&block, "  unfold %s\n", leanFnName)
+					fmt.Fprintf(&block, "  repeat (split <;> try dsimp only at *)\n")
+					fmt.Fprintf(&block, "  all_goals try dsimp only [%s] at *\n", strings.Join(dsimpNames, ", "))
+					fmt.Fprintf(&block, "  all_goals repeat (first | trivial | omega | decide | (split <;> try dsimp only at *) | intro _ | apply And.intro | (simp_all <;> omega))\n\n")
 					fmt.Fprintf(&block, "#print axioms %s\n\n", thmName)
 
 					stmt := block.String()
