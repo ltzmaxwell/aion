@@ -17,6 +17,7 @@ type Parser struct {
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
+	pending                []Stmt // temporaries the current statement needs declared before it
 }
 
 func (p *Parser) enterDepth(sp Span) *Diagnostic {
@@ -1112,6 +1113,80 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 	return ref, nil
 }
 
+// appendStmt parses one statement and appends it after any temporaries it needs.
+func (p *Parser) appendStmt(list []Stmt) ([]Stmt, *Diagnostic) {
+	saved := p.pending
+	p.pending = nil
+	defer func() { p.pending = saved }()
+	st, err := p.parseStmt()
+	if err != nil {
+		return nil, err
+	}
+	return append(append(list, p.pending...), st), nil
+}
+
+// hoist stores e in a fresh temporary declared before the current statement.
+func (p *Parser) hoist(e Expr) Expr {
+	sp := e.exprSpan()
+	name := fmt.Sprintf("tmp__%d_%d_%d", sp.Line, sp.Col, len(p.pending))
+	p.pending = append(p.pending, &VarDeclStmt{Name: name, Init: e, Span: sp, NameSpan: sp})
+	return &IdentExpr{Name: name, Span: sp}
+}
+
+// exprCalls reports whether evaluating e runs user code (casts and len do not).
+func exprCalls(e Expr) bool {
+	found := false
+	visitExpr(e, func(x Expr) {
+		if ce, ok := x.(*CallExpr); ok && ce.Callee != "len" && !isNumType(ce.Callee) {
+			found = true
+		}
+	}, nil)
+	return found
+}
+
+func exprMentions(e Expr, name string) bool {
+	found := false
+	visitExpr(e, func(x Expr) { found = found || exprBaseName(x) == name }, nil)
+	return found
+}
+
+// onceTarget hoists calls in the indexes of an assignment target that is read and then written.
+func (p *Parser) onceTarget(lhs Expr) {
+	switch x := lhs.(type) {
+	case *IndexExpr:
+		p.onceTarget(x.BaseExpr)
+		if exprCalls(x.Index) {
+			x.Index = p.hoist(x.Index)
+		}
+		for i, r := range x.Rest {
+			if exprCalls(r) {
+				x.Rest[i] = p.hoist(r)
+			}
+		}
+	case *FieldExpr:
+		p.onceTarget(x.X)
+	}
+}
+
+// assignInner lowers `base[i] = v`, where base is itself a field or element, to a `with mut` projection.
+func (p *Parser) assignInner(x *IndexExpr, val Expr, sp Span) (Stmt, *Diagnostic) {
+	root := rootIdent(x.BaseExpr)
+	if root == nil || len(x.Rest) > 0 {
+		return nil, p.fail(sp, "E001_PARSE_ERROR", "invalid assignment target")
+	}
+	p.onceTarget(x)
+	idx := x.Index
+	if exprCalls(idx) || exprMentions(idx, root.Name) {
+		idx = p.hoist(idx)
+	}
+	if exprCalls(val) || exprMentions(val, root.Name) {
+		val = p.hoist(val)
+	}
+	name := fmt.Sprintf("tmp__%d_%d_at", sp.Line, sp.Col)
+	st := &IndexAssignStmt{Base: name, Index: idx, Value: val, Span: x.Span}
+	return &WithStmt{Name: name, IsMut: true, Target: x.BaseExpr, Body: []Stmt{st}, Span: x.Span, NameSpan: x.Span}, nil
+}
+
 func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
 	if err := p.enterDepth(p.peek().Span); err != nil {
 		return nil, err
@@ -1122,11 +1197,10 @@ func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
 	}
 	var stmts []Stmt
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
-		st, err := p.parseStmt()
-		if err != nil {
+		var err *Diagnostic
+		if stmts, err = p.appendStmt(stmts); err != nil {
 			return nil, err
 		}
-		stmts = append(stmts, st)
 	}
 	if _, err := p.expectKind(TokRBrace, "}"); err != nil {
 		return nil, err
@@ -1147,6 +1221,9 @@ func (p *Parser) makeAssign(lhs Expr, val Expr, sp Span) (Stmt, *Diagnostic) {
 	case *IdentExpr:
 		return &AssignStmt{Name: x.Name, Value: val, Span: x.Span}, nil
 	case *IndexExpr:
+		if x.BaseExpr != nil {
+			return p.assignInner(x, val, sp)
+		}
 		return &IndexAssignStmt{Base: x.Base, Index: x.Index, Rest: x.Rest, Value: val, Span: x.Span}, nil
 	case *FieldExpr:
 		id, ok := x.X.(*IdentExpr)
@@ -1410,11 +1487,10 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					var body []Stmt
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
-						st, err := p.parseStmt()
-						if err != nil {
+						var err *Diagnostic
+						if body, err = p.appendStmt(body); err != nil {
 							return nil, err
 						}
-						body = append(body, st)
 					}
 					cases = append(cases, SwitchCase{Values: vals, Body: body, Span: csp})
 				} else if p.peek().Kind == TokIdent && p.peek().Text == "default" {
@@ -1425,11 +1501,10 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					var body []Stmt
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
-						st, err := p.parseStmt()
-						if err != nil {
+						var err *Diagnostic
+						if body, err = p.appendStmt(body); err != nil {
 							return nil, err
 						}
-						body = append(body, st)
 					}
 					cases = append(cases, SwitchCase{Default: true, Body: body, Span: csp})
 				} else {
@@ -1503,11 +1578,9 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 					}
 					arm.Body = body
 				} else {
-					st, err := p.parseStmt()
-					if err != nil {
+					if arm.Body, err = p.appendStmt(nil); err != nil {
 						return nil, err
 					}
-					arm.Body = []Stmt{st}
 				}
 				if p.peek().Kind == TokComma {
 					p.next()
@@ -1529,11 +1602,14 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 
 		case "defer":
 			p.next()
-			sub, err := p.parseStmt()
+			sub, err := p.appendStmt(nil)
 			if err != nil {
 				return nil, err
 			}
-			return &DeferStmt{Stmt: sub, Span: t.Span}, nil
+			if len(sub) != 1 {
+				return nil, p.fail(t.Span, "E001_PARSE_ERROR", "a deferred assignment cannot call a function in its target; assign the index to a variable first")
+			}
+			return &DeferStmt{Stmt: sub[0], Span: t.Span}, nil
 
 		case "region":
 			p.next()
@@ -1653,6 +1729,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if op.Kind == TokMinusAssign {
 			binOp = "-"
 		}
+		p.onceTarget(e)
 		rhs, err := p.parseExpr()
 		if err != nil {
 			return nil, err
@@ -1665,6 +1742,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 		if op.Kind == TokMinusMinus {
 			binOp = "-"
 		}
+		p.onceTarget(e)
 		val := &BinaryExpr{Op: binOp, Left: e, Right: &IntLitExpr{Val: 1, Span: op.Span}, Span: op.Span}
 		return p.makeAssign(e, val, op.Span)
 	}
