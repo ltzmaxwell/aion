@@ -2613,10 +2613,12 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 		skel := &leanExprCtx{file: f, structs: structs, pureStructs: pureStructs, defNames: defNames, provedFns: provedFns,
 			varTypes: varTypes, varMap: initVarMap, entryMap: initVarMap, names: names, tbl: tbl}
 		var reqs, enss []string
+		// Such a function is only listed as skipped, with or without --verify-lean.
+		noSkeleton := ""
 		if !onlyProved && sigValid {
 			for _, p := range fn.Params {
 				if p.Mode == ModeMut || p.Type.Name == "Ref" {
-					skipReason = "a promise about a mut parameter"
+					noSkeleton = "a promise about a mut parameter"
 				}
 			}
 			for _, p := range fn.Params {
@@ -2628,7 +2630,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				skel.inEnsures = i >= len(reqExprs)
 				p, ok := skel.skeletonExpr(cl)
 				if !ok {
-					skipReason = "a contract clause"
+					noSkeleton = "a contract clause"
 					break
 				}
 				if skel.inEnsures {
@@ -2641,8 +2643,11 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 				skipReason = opaque
 			}
 		}
-		if onlyProved || !sigValid || skipReason != "" {
+		if onlyProved || !sigValid || skipReason != "" || noSkeleton != "" {
 			why := "outside pure linear Lean 4 fragment; verified by Viper Silicon/Carbon"
+			if noSkeleton != "" {
+				why = "cannot state " + noSkeleton
+			}
 			if skipReason != "" {
 				why = "cannot state " + skipReason
 				untranslatable = append(untranslatable, exportSkip{fn.Name, skipReason})
