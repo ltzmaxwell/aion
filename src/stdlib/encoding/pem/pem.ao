@@ -115,9 +115,13 @@ func decode_block(raw str) (PemBlock, str, Error) {
     var b64 []u8 = make([]u8, 0)
     var in_hdrs bool = true
     var start i64 = 0
-    for start < len(body) {
+    for start < len(body)
+        invariant start >= 0
+    {
         var nl i64 = start
-        for nl < len(body) {
+        for nl < len(body)
+            invariant nl >= start && nl <= len(body)
+        {
             if str_byte(body, nl) == 10 {
                 break
             }
