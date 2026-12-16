@@ -181,3 +181,44 @@ func TestR3CallsOnExpressions(t *testing.T) {
 		t.Fatalf("next-line parenthesis: %s", d.Message)
 	}
 }
+
+func TestR3Consts(t *testing.T) {
+	use := func(decl string) string { return decl + "\n" + r3Body("print_i64(1)") }
+	r3Run(t, []r3Case{
+		{"add_overflow", use("const X = 9223372036854775807 + 1"), "E200"},
+		{"sub_overflow", use("const X = -9223372036854775807 - 2"), "E200"},
+		{"mul_overflow", use("const X = 4611686018427387904 * 4"), "E200"},
+		{"min_div_minus_one", use("const M = -9223372036854775808\nconst D = M / -1"), "E200"},
+		{"neg_min", use("const M = -9223372036854775808\nconst D = -M"), "E200"},
+		{"shift_64", use("const X = 1 << 64"), "E200"},
+		{"shift_negative", use("const X = 1 >> (0 - 1)"), "E200"},
+		{"mod_zero", use("const X = 5 % 0"), "E200"},
+		{"float_inf", use("const X = 1e308 * 10.0"), "E200"},
+		{"f32_inf", use("const X f32 = 1e39"), "E200"},
+		{"i64_holds_u64", use("const X i64 = 18446744073709551615"), "E200"},
+		{"u8_300", use("const X u8 = 300"), "E200"},
+		{"typed_overflow", use("const A u8 = 200\nconst B = A + A"), "E200"},
+		{"float_as_int", use("const X i64 = 1.5"), "E200"},
+		{"int_as_str", use("const X str = 5"), "E200"},
+		{"int_as_bool", use("const X bool = 1"), "E200"},
+		{"unknown_type", use("const X Nope = 5"), "E200"},
+		{"mixed_kinds", use("const X = \"a\" + 1"), "E200"},
+		{"duplicate", use("const X = 1\nconst X = 2"), "E200"},
+		{"duplicate_local", r3Body("const X = 1\nconst X = 2\nprint_i64(X)"), "E200"},
+		{"local_in_closure", r3Body("f := func(x i64) i64 {\nconst Q = x\nreturn Q\n}\nprint_i64(f(1))"), "E200"},
+		{"blank_repeats", use("const (\nA = iota\n_\n_\nB\n)"), ""},
+		{"u64_max", use("const X u64 = 18446744073709551615"), ""},
+		{"in_struct_invariant", "const M = 10\ntype A struct { x i64 } invariant (a) a.x < M\n" + r3Body("a := A{ x: 3 }\nprint_i64(a.x)"), ""},
+	})
+	for _, c := range []struct{ name, src, want string }{
+		{"float_result_stays_float", "const X = 2.0 + 3.0\nconst Y = 4.0 - 2.0\n" + r3Body("print_f64(X / Y)"), "2.5"},
+		{"casts_wrap_like_run_time", "const A = i64(u8(300))\nconst B = i64(i8(200))\nconst C = i64(1e30)\n" + r3Body("print_i64(A)\nprint_i64(B)\nprint_i64(C)"), "44-560"},
+		{"f32_rounds", "const X = f64(f32(0.1))\n" + r3Body("if X == f64(f32(0.1)) && X != 0.1 { print_str(\"y\") }"), "y"},
+		{"u64_compare", "const X u64 = 18446744073709551615\nconst B = X > 1\n" + r3Body("var y u64 = X\nif B && y > 1 { print_str(\"y\") }"), "y"},
+		{"string_index_and_slice", "const X = \"abc\"\n" + r3Body("print_i64(X[1])\nprint_str(X[1:])\nprint_i64(len(X))"), "98bc3"},
+		{"generic_argument", "const N = 4\nfunc cap[const K i64]() i64 { return K }\n" + r3Body("print_i64(cap[N]())"), "4"},
+		{"in_ghost_and_closure", "const N = 4\n" + r3Body("f := func(x i64) i64 requires x < N { return x + N }\nghost { assert(N == 4) }\nprint_i64(f(1))"), "5"},
+	} {
+		t.Run(c.name, func(t *testing.T) { r3Out(t, c.src, c.want) })
+	}
+}
