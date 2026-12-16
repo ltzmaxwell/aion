@@ -25,3 +25,66 @@ func test_sort_strings() {
     assert(strings_are_sorted(ss), "strings sorted")
     assert(ss[0] == "alpha" && ss[1] == "mid" && ss[2] == "zeta", "exact string order")
 }
+
+// median_killer builds an order that makes "pivot = middle element" take the smallest one each time.
+func median_killer(n i64) []i64 {
+    var at []i64 = make([]i64, n)
+    var out []i64 = make([]i64, n)
+    var i i64 = 0
+    for i < n {
+        at[i] = i
+        i++
+    }
+    var lo i64 = 0
+    for lo < n {
+        mid := lo + ((n - 1 - lo) >> 1)
+        out[at[mid]] = lo
+        at[mid] = at[lo]
+        lo++
+    }
+    return out
+}
+
+func test_sort_survives_crafted_order() {
+    var xs []i64 = median_killer(20000)
+    var ss []str = make([]str, 0)
+    bad := median_killer(6000)
+    var i i64 = 0
+    for i < 6000 {
+        push(mut ss, i64_to_str(100000 + bad[i]))
+        i++
+    }
+    _ = ints(mut xs)
+    i = 0
+    for i < 20000 {
+        assert(xs[i] == i, "every number in its place")
+        i++
+    }
+    _ = strings(mut ss)
+    assert(len(ss) == 6000 && strings_are_sorted(ss), "strings")
+}
+
+func test_heapsort_ranges() {
+    var n i64 = 0
+    for n < 40 {
+        var xs []i64 = make([]i64, n + 2)
+        var ss []str = make([]str, n + 2)
+        var i i64 = 0
+        for i < n + 2 {
+            xs[i] = (i * 17) % 23
+            ss[i] = i64_to_str(10 + (i * 17) % 23)
+            i++
+        }
+        xs[0] = 100
+        ss[0] = "zz"
+        _ = heapsort_ints(mut xs, 1, n)
+        _ = heapsort_strings(mut ss, 1, n)
+        assert(xs[0] == 100 && ss[0] == "zz" && xs[n + 1] == ((n + 1) * 17) % 23, "outside the range")
+        i = 2
+        for i <= n {
+            assert(xs[i - 1] <= xs[i] && str_cmp(ss[i - 1], ss[i]) <= 0, "sorted")
+            i++
+        }
+        n++
+    }
+}
