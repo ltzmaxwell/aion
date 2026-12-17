@@ -1,0 +1,16 @@
+package main
+
+// SPEC §7.1: A struct rule that is not proven is tested when the value is built.
+type Span struct {
+    lo i64
+    hi i64
+} invariant (s) s.lo <= s.hi
+
+func make_span(a i64) Span {
+    return Span{lo: a, hi: 2}
+}
+
+func main() i64 {
+    s := make_span(9)
+    return s.lo
+}

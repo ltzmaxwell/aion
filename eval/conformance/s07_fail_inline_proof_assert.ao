@@ -1,0 +1,14 @@
+package main
+
+// SPEC §7.1: The body of an inline function is judged; nothing is known about y.
+func outer(n i64) i64 {
+    g := func(y i64) i64 {
+        proof_assert(y > 3)
+        return y
+    }
+    return g(5)
+}
+
+func main() i64 {
+    return 0
+}

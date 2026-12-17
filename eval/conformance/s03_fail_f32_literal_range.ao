@@ -1,0 +1,8 @@
+package main
+
+// SPEC §3.4: A float literal without a type is an f32 and must fit.
+func main() i64 {
+    x := 1e300
+    print_f64(f64(x))
+    return 0
+}

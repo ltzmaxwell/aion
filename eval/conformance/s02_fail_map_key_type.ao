@@ -1,0 +1,7 @@
+package main
+
+// SPEC §2.2: Map keys are str or i64.
+func main() i64 {
+    var m Map[u8, i64] = make(Map[u8, i64])
+    return len(m)
+}

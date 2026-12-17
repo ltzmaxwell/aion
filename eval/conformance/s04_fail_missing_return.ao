@@ -1,0 +1,12 @@
+package main
+
+// SPEC §4.1: Every path of a function with a result ends in a return.
+func sign(a i64) i64 {
+    if a > 0 {
+        return 1
+    }
+}
+
+func main() i64 {
+    return 0
+}
