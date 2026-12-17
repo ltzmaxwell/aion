@@ -84,17 +84,23 @@ func buildDiagnostic(f *File, err error) Diagnostic {
 	return d
 }
 
-// uncheckedNopanic lists the `nopanic` clauses that the default prover does not look at.
+// uncheckedNopanic lists the `nopanic` clauses that are not proven, for commands that only print.
 func uncheckedNopanic(f *File) []string {
 	var out []string
+	proven := map[string]bool{}
+	for _, r := range f.Nopanic {
+		if len(r.gaps) == 0 {
+			proven[fmt.Sprintf("%s:%d:%d", r.fn.Name, r.ct.Span.Line, r.ct.Span.Col)] = true
+		}
+	}
 	for _, fn := range f.Funcs {
 		for _, ct := range fn.Contracts {
-			if !fn.Imported && (ct.Kind == "nopanic" || ct.Kind == "nopanic_if") {
+			if !fn.Imported && isNopanic(ct) && !proven[fmt.Sprintf("%s:%d:%d", fn.Name, ct.Span.Line, ct.Span.Col)] {
 				file := fn.File
 				if file == "" {
 					file = f.Path
 				}
-				out = append(out, fmt.Sprintf("%s:%d:%d: warning: `nopanic` on %q is not checked here; use --viper or --gnoprove",
+				out = append(out, fmt.Sprintf("%s:%d:%d: warning: `nopanic` on %q is not proven; `aionc check` says why",
 					file, ct.Span.Line, ct.Span.Col, fn.Name))
 			}
 		}

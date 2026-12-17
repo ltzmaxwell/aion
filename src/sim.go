@@ -122,6 +122,9 @@ func buildSimBinary(filePath string, depCerts []string, outBin string) (*File, *
 	if _, diag := proveFile(u.File); diag != nil {
 		return nil, diag, nil
 	}
+	if diag := refuseNopanic(u.File); diag != nil {
+		return nil, diag, nil
+	}
 
 	prevSim := simModeFlag
 	simModeFlag = true

@@ -89,6 +89,38 @@ func depContractedFns(f *File) []string {
 	return out
 }
 
+// unprovenNopanicIn names a function of dep whose `nopanic` the certificate does not back up.
+// For an extern function the certificate must say that the word is only trusted.
+func unprovenNopanicIn(dep *File, c Cert) string {
+	backed := map[string]bool{}
+	for _, ob := range c.Obligations {
+		if ob.Kind == "nopanic" && ob.Status == "proven" {
+			backed[fmt.Sprintf("%s:%d:%d", ob.Fn, ob.Line, ob.Col)] = true
+		}
+	}
+	trusted := map[string]bool{}
+	if c.TrustSummary != nil {
+		for _, n := range c.TrustSummary.TrustedNopanic {
+			trusted[n] = true
+		}
+	}
+	for _, fn := range dep.Funcs {
+		if fn.Imported || fn.Ghost || len(fn.TypeParams) > 0 {
+			continue // a generic function is judged again for each use
+		}
+		for _, ct := range fn.Contracts {
+			if !isNopanic(ct) {
+				continue
+			}
+			if fn.ExternABI != "" && !trusted[fn.Name] ||
+				fn.ExternABI == "" && !backed[fmt.Sprintf("%s:%d:%d", fn.Name, ct.Span.Line, ct.Span.Col)] {
+				return fn.Name
+			}
+		}
+	}
+	return ""
+}
+
 func diagAt(file string, sp Span, code, msg string) *Diagnostic {
 	return &Diagnostic{ErrorCode: code, File: file, Span: sp, Message: msg}
 }
@@ -249,6 +281,10 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
 					fmt.Sprintf("certificate of %q contains non-proven obligation on %q (%s)", imp.Name, ob.Fn, ob.Status))
 			}
+		}
+		if fn := unprovenNopanicIn(dep, c); fn != "" {
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("certificate of %q does not prove the `nopanic` of %q; check the package again", imp.Name, fn))
 		}
 		// Reject forged empty/omitted-obligation certs for packages that declare contracts or invariants.
 		if reqFns := depContractedFns(dep); len(reqFns) > 0 {
@@ -536,6 +572,11 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		if pd != nil {
 			return pd, nil
 		}
+		if vpCfg == nil || !vpCfg.Enabled {
+			if nd := refuseNopanic(du.File); nd != nil {
+				return nd, nil
+			}
+		}
 		var certBytes []byte
 		if vpCfg != nil && vpCfg.Enabled {
 			needsTier2 := false
@@ -550,14 +591,18 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 				depCfg.OnlyFns = nil
 				depCfg.Mutate = false
 				depCfg.SarifOut = ""
-				vpObs, vpInfo, _, vpDiag := runViperVerify(du.File, depCfg)
+				vpObs, vpInfo, emitted, vpDiag := runViperVerify(du.File, depCfg)
 				if vpDiag != nil {
 					return vpDiag, nil
 				}
 				if vpInfo != nil && vpInfo.Verdict == "verified" && vpInfo.Dropped == 0 {
 					merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+					dischargeNopanic(du.File, merged, emitted, vpInfo)
 					certBytes = makeCertWithTier2(du, merged, nil, vpInfo)
 				}
+			}
+			if nd := refuseNopanic(du.File); nd != nil {
+				return nd, nil
 			}
 		}
 		if len(certBytes) == 0 {
@@ -1071,7 +1116,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 			if opts.UseViper {
 				vpCfg := opts.ViperCfg
 				vpCfg.Enabled = true
-				vpObs, vpInfo, _, vpDiag := runViperVerify(u.File, vpCfg)
+				vpObs, vpInfo, emitted, vpDiag := runViperVerify(u.File, vpCfg)
 				if vpDiag != nil {
 					printDiagnostic(*vpDiag, false)
 					return 1
@@ -1081,6 +1126,11 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 					return 1
 				}
 				obs = applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
+				dischargeNopanic(u.File, obs, emitted, vpInfo)
+				if nd := refuseNopanic(u.File); nd != nil {
+					printDiagnostic(*nd, false)
+					return 1
+				}
 				c := certForWithTier2(u, obs, nil, vpInfo)
 				if c.Status != "proven" {
 					fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
@@ -1092,6 +1142,10 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				fmt.Printf("ok  %s (%s, viper-%s proven, %d fns)\n", imp.Path, short[:12], vpInfo.Backend, len(vpInfo.VerifiedFns))
 				verified++
 				continue
+			}
+			if nd := refuseNopanic(u.File); nd != nil {
+				printDiagnostic(*nd, false)
+				return 1
 			}
 			c := certFor(u, obs)
 			if c.Status != "proven" {

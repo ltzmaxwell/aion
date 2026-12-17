@@ -23,6 +23,7 @@
 - `.cert.json` files bind `file_hash`, `deps`, `obligations`, `trust_summary`, `prover_info`, and `cert_hash` (`SHA-256`).
 - `aion.lock` (`lock_version: 1`) pins every `require <module> <ref> [url]` dependency in `aion.mod` to its exact 40-char Git commit SHA, deterministic source tree hash (`tree_hash`), and per-package `source_hash` + `cert_hash`. Cache or lockfile tampering fails closed with `E309_LOCK_MISMATCH` across `aionc mod verify`, `check`, `build`, `run`, and `test`.
 - Upgrading `aionc` may strengthen the prover (discharging previously `"unknown"` obligations), which changes `obligations` and requires regenerating cached `.aion/certs/` certificates via `aionc clean` + `aionc check`.
+- `nopanic` used to be a note that only `--viper` looked at. It is now proven or refused (`E314_NOPANIC_UNPROVEN`). To migrate, add the guard or `requires` that the message names, mark the functions it calls `nopanic`, use `--viper`, or remove the word. Certificates of packages that use `nopanic` must be made again.
 - Upgrading `aionc` will **never** turn a sound runtime-checked `"unknown"` obligation into an unsound `"proven"` claim. Every release validates proof-guided check elision via differential testing (`src/prover_diff_test.go`).
 
 ---

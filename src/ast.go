@@ -23,7 +23,8 @@ type File struct {
 	Elisions      *ProofElisions
 	ExprTypes     map[Expr]TypeRef
 	ResolvedCalls map[*CallExpr]*FnDecl
-	rules         *rulePlan // built on first use, after the checks
+	Nopanic       []nopanicResult // verdict on each `nopanic` clause, filled by proveFile
+	rules         *rulePlan       // built on first use, after the checks
 }
 
 type ConstDecl struct {

@@ -775,6 +775,11 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 			}
 		}
 	case "!=":
+		for _, f := range facts {
+			if f.op == "!=" && sameOrOpposite(f.L, c.L) {
+				return true
+			}
+		}
 		if l1, ok := c.L.safeAdd(linConst(-1)); ok && provesRelCore(bx, facts, cons{l1, ">="}) {
 			return true
 		}
@@ -785,6 +790,15 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 		}
 	}
 	return false
+}
+
+// sameOrOpposite reports whether a and b, or a and -b, are the same form: one is 0 only when the other is.
+func sameOrOpposite(a, b lin) bool {
+	if d, ok := safeSubLin(a, b); ok && d.isConst() && d.k == 0 {
+		return true
+	}
+	d, ok := a.safeAdd(b)
+	return ok && d.isConst() && d.k == 0
 }
 
 // refutesRel checks whether bx + linear facts imply c is always false.
@@ -955,6 +969,8 @@ type prover struct {
 	deferEff      *effects
 	byRefCaptured map[string]bool
 	ghostVars     map[string]bool
+	np            *stopWalk // set while judging a `nopanic` clause
+	npAt          Span      // the expression being judged
 }
 
 func (p *prover) isSpecOrGhost(e Expr) bool {
@@ -1121,6 +1137,12 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			return nil, p.diag
 		}
 	}
+	f.Nopanic = nil
+	for _, fn := range f.Funcs {
+		if fn.ExternABI == "" && !fn.Imported && !fn.Ghost && len(fn.TypeParams) == 0 {
+			f.Nopanic = append(f.Nopanic, p.judgeNopanic(fn)...)
+		}
+	}
 	// Also collect sound proof-opt elisions for imported package functions in isolated
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
@@ -1143,7 +1165,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		}
 	}
 	f.Elisions = p.elisions
-	return p.obs, nil
+	return append(p.obs, nopanicObligations(f.Nopanic)...), nil
 }
 
 func (p *prover) structDeclOf(t TypeRef) (*StructDecl, bool) {
@@ -1258,6 +1280,13 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 			}
 		}
 	}
+	if p.np != nil && p.np.given != nil {
+		if cs, ok := p.clauseFacts(p.np.given, fn, env); ok {
+			for _, c := range cs {
+				addFact(bx, &facts, c)
+			}
+		}
+	}
 	return bx, facts
 }
 
@@ -1298,6 +1327,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 			p.addReturn(nil)
 		} else {
 			p.hasUnknownRet = true
+			p.notModelled(fn.EndSpan, "its end can be reached without a `return`", "return a value on every path")
 		}
 	}
 	// Record exact linear post-state summary for mut struct fields when unambiguous.
@@ -1382,6 +1412,13 @@ func (p *prover) proveFn(fn *FnDecl) {
 		}
 		if p.diag != nil {
 			return
+		}
+		if p.np != nil && (p.hasUnknownRet || len(p.returns) > 0) {
+			if ob.Status != "proven" {
+				p.stop(byViperFn, nil, ct.Span, "this `ensures` is not proven", "strengthen the `requires`, or state less")
+			} else if strings.HasSuffix(ob.Formula, mayTrapNote) {
+				p.stop(byViperFn, nil, ct.Span, "this `ensures` may overflow while it is tested", "bound the values it uses with a `requires`")
+			}
 		}
 		p.obs = append(p.obs, ob)
 	}
