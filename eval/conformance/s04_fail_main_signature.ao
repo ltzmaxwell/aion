@@ -1,0 +1,6 @@
+package main
+
+// SPEC §4.1: main returns nothing or an i64.
+func main() bool {
+    return true
+}

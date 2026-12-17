@@ -1,0 +1,12 @@
+package main
+
+// SPEC §7.1: A struct rule that is always broken is refused.
+type Span struct {
+    lo i64
+    hi i64
+} invariant (s) s.lo <= s.hi
+
+func main() i64 {
+    s := Span{lo: 9, hi: 2}
+    return s.lo
+}

@@ -1,0 +1,8 @@
+package main
+
+// SPEC §3.4: A constant that its type cannot hold exactly is refused.
+const BIG f64 = 9007199254740993
+
+func main() i64 {
+    return 0
+}

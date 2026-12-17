@@ -1,0 +1,10 @@
+package main
+
+// SPEC §3.4: A conversion that can lose a value needs a cast.
+func narrow(a i64) i32 {
+    return a
+}
+
+func main() i64 {
+    return 0
+}

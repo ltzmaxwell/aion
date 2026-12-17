@@ -1,0 +1,15 @@
+package main
+
+// SPEC §3.4: Comparing an integer with a float never rounds the integer.
+func main() i64 {
+    var a i64 = 9007199254740993
+    var u u64 = 9007199254740993
+    assert(!(a == 9007199254740992.0) && a > 9007199254740992.0, "i64 against f64")
+    assert(!(u == 9007199254740992.0), "u64 against f64")
+    var g f32 = 0.1
+    assert(g == 0.1, "a literal takes the type beside it")
+    var big f64 = 1e300
+    assert(big > 1e299, "typed literal")
+    print_str("S03_NUM_OK\n")
+    return 0
+}

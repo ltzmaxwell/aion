@@ -1,0 +1,51 @@
+package main
+
+// SPEC §3.5: Parts run left to right, as written; each sees only the changes made before it.
+type Pair struct {
+    a i64
+    b i64
+}
+
+func next(mut x i64) i64 {
+    x = x + 1
+    return x
+}
+
+func join3(a i64, b i64, c i64) i64 {
+    return a * 100 + b * 10 + c
+}
+
+func two() (i64, i64) {
+    var x i64 = 0
+    return next(mut x), next(mut x)
+}
+
+func refill(mut xs []i64) i64 {
+    xs[0] = 7
+    return 0
+}
+
+func main() i64 {
+    var x i64 = 0
+    assert(join3(next(mut x), x, next(mut x)) == 112, "arguments")
+
+    x = 0
+    p := Pair{b: next(mut x), a: next(mut x)}
+    assert(p.b == 1 && p.a == 2, "fields run as written, not as declared")
+
+    x = 0
+    var xs []i64 = make([]i64, 4)
+    xs[next(mut x)] = next(mut x)
+    assert(xs[1] == 2, "the index comes before the value")
+
+    x = 0
+    xs[next(mut x)] += 5
+    assert(x == 1 && xs[1] == 7, "the index of += runs once")
+
+    assert(xs[refill(mut xs)] == 7, "the indexed variable is read last")
+
+    a, b := two()
+    assert(a == 1 && b == 2, "results")
+    print_str("S03_ORDER_OK\n")
+    return 0
+}

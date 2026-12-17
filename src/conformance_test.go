@@ -19,12 +19,13 @@ type confPassCase struct {
 }
 
 type confCompileFailCase struct {
-	section         string
-	file            string
-	wantCode        string
-	strictCaps      bool
-	needsDep        bool
-	wantCounterex   bool
+	section       string
+	file          string
+	wantCode      string
+	wantMsg       string
+	strictCaps    bool
+	needsDep      bool
+	wantCounterex bool
 }
 
 type confRuntimeTrapCase struct {
@@ -45,6 +46,10 @@ var conformancePassCases = []confPassCase{
 	{section: "§9", file: "s09_pass_ghost_lemmas.ao", wantOut: "S09_GHOST_OK"},
 	{section: "§9", file: "s09_pass_secret_boundaries.ao", wantOut: "S09_SECRET_OK", strictCaps: true},
 	{section: "§9", file: "s09_pass_iface_closure_resource_inv.ao", wantOut: "S09_CONTRACTS_OK"},
+	{section: "§3.4", file: "s03_pass_exact_numbers.ao", wantOut: "S03_NUM_OK"},
+	{section: "§3.5", file: "s03_pass_evaluation_order.ao", wantOut: "S03_ORDER_OK"},
+	{section: "§4.4", file: "s04_pass_defer_loop_switch_break.ao", wantOut: "S04_FLOW_OK"},
+	{section: "§7.1", file: "s07_pass_rules_nopanic_decreases.ao", wantOut: "S07_RULES_OK", checkCert: true},
 }
 
 var conformanceCompileFailCases = []confCompileFailCase{
@@ -70,6 +75,26 @@ var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§9", file: "s09_fail_ghost_interference.ao", wantCode: "E306_GHOST_INTERFERENCE"},
 	{section: "§9", file: "s09_fail_secret_direct_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
 	{section: "§9", file: "s09_fail_secret_branch_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
+	{section: "§1.2", file: "s01_fail_unknown_escape.ao", wantCode: "E001_PARSE_ERROR", wantMsg: "unknown escape"},
+	{section: "§2.2", file: "s02_fail_map_key_type.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "map keys must be str or i64"},
+	{section: "§3.4", file: "s03_fail_lossy_conversion.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "may not fit in i32"},
+	{section: "§3.4", file: "s03_fail_lossy_mixed_float.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "may lose digits of i64"},
+	{section: "§3.4", file: "s03_fail_inexact_constant.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "cannot hold 9007199254740993 exactly"},
+	{section: "§3.4", file: "s03_fail_f32_literal_range.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "too large for f32"},
+	{section: "§4.1", file: "s04_fail_missing_return.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "missing return"},
+	{section: "§4.1", file: "s04_fail_main_signature.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "main takes nothing or one OS value"},
+	{section: "§4.2", file: "s04_fail_builtin_name_call.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "is also a built-in"},
+	{section: "§5.2", file: "s05_fail_move_in_loop.ao", wantCode: "E101_USE_AFTER_MOVE", wantMsg: "moved in a loop"},
+	{section: "§5.7", file: "s05_fail_closure_mut_param.ao", wantCode: "E200_TYPE_ERROR", wantMsg: "cannot be `mut`"},
+	{section: "§6.4", file: "s06_fail_secret_shared_object.ao", wantCode: "E109_SECRET_FLOW_LEAK", wantMsg: "share its contents"},
+	{section: "§6.4", file: "s06_fail_secret_to_c.ao", wantCode: "E109_SECRET_FLOW_LEAK", wantMsg: "C function"},
+	{section: "§7.1", file: "s07_fail_struct_rule_static.ao", wantCode: "E301_CONTRACT_VIOLATION", wantMsg: "struct invariant of Span"},
+	{section: "§7.1", file: "s07_fail_nopanic_unproven.ao", wantCode: "E314_NOPANIC_UNPROVEN", wantMsg: "may divide by zero"},
+	{section: "§7.1", file: "s07_fail_nopanic_calls_plain.ao", wantCode: "E314_NOPANIC_UNPROVEN", wantMsg: "is not `nopanic`"},
+	{section: "§7.1", file: "s07_fail_nopanic_function_value.ao", wantCode: "E314_NOPANIC_UNPROVEN", wantMsg: "may run any function"},
+	{section: "§7.1", file: "s07_fail_decreases_false.ao", wantCode: "E315_DECREASES_FALSE", wantMsg: "does not get smaller"},
+	{section: "§7.1", file: "s07_fail_inline_proof_assert.ao", wantCode: "E301_CONTRACT_VIOLATION", wantMsg: "proof_assert failed"},
+	{section: "§7.1", file: "s07_fail_inline_invariant.ao", wantCode: "E308_INVARIANT_UNPROVEN", wantMsg: "loop invariant cannot be proved"},
 }
 
 var conformanceRuntimeTrapCases = []confRuntimeTrapCase{
@@ -82,6 +107,8 @@ var conformanceRuntimeTrapCases = []confRuntimeTrapCase{
 	{section: "§5.5", file: "s05_fail_trap_nil_ref.ao", wantTrap: "nil Ref[T] dereference"},
 	{section: "§5.5", file: "s05_fail_trap_ref_exclusivity.ao", wantTrap: "exclusivity violation"},
 	{section: "§7.1", file: "s07_fail_trap_runtime_contract.ao", wantTrap: "precondition failed"},
+	{section: "§7.1", file: "s07_fail_trap_struct_rule.ao", wantTrap: "struct invariant of Span failed"},
+	{section: "§7.1", file: "s07_fail_trap_struct_rule_mut.ao", wantTrap: "struct invariant of Span failed"},
 }
 
 func buildPkgDemoCert(t *testing.T) string {
@@ -304,10 +331,16 @@ func TestSpecConformanceCompileFail(t *testing.T) {
 				_, d = proveFile(u.File)
 			}
 			if d == nil {
+				d = refuseNopanic(u.File)
+			}
+			if d == nil {
 				t.Fatalf("expected compile-time error %s for %s, but check+prove succeeded", tc.wantCode, tc.file)
 			}
 			if d.ErrorCode != tc.wantCode {
 				t.Fatalf("error code for %s = %q (%s), want %q", tc.file, d.ErrorCode, d.Message, tc.wantCode)
+			}
+			if !strings.Contains(d.Message, tc.wantMsg) {
+				t.Fatalf("message for %s = %q, want %q in it", tc.file, d.Message, tc.wantMsg)
 			}
 			if tc.wantCounterex && len(d.Counterexample) == 0 {
 				t.Fatalf("expected non-empty counterexample for %s, got %+v", tc.file, d)

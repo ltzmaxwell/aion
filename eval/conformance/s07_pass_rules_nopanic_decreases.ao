@@ -1,0 +1,43 @@
+package main
+
+// SPEC §7.1: A struct rule, a `nopanic` and a `decreases`, all proven.
+type Span struct {
+    lo i64
+    hi i64
+} invariant (s) s.lo <= s.hi
+
+func widen(mut s Span)
+    requires s.hi < 1000
+{
+    s.hi = s.hi + 1
+}
+
+func share(x i64) i64 nopanic
+{
+    if x == 0 {
+        return 0
+    }
+    return 10 / x
+}
+
+func count(n i64) i64
+    requires n >= 0
+    ensures result == n
+{
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        i = i + 1
+    }
+    return i
+}
+
+func main() i64 {
+    var s Span = Span{lo: 1, hi: 2}
+    widen(mut s)
+    assert(s.hi == 3 && share(0) == 0 && share(5) == 2 && count(4) == 4, "values")
+    print_str("S07_RULES_OK\n")
+    return 0
+}
