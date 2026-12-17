@@ -650,6 +650,9 @@ func trustLines(c Cert) []string {
 	for _, u := range t.UnprovenCalls {
 		out = append(out, fmt.Sprintf("  tested at run time: %s (line %d) calls %s, which requires %s", sourceNames(u.Fn), u.Line, sourceNames(u.Callee), u.Claim))
 	}
+	for _, h := range t.HiddenPromises {
+		out = append(out, "  not proven: "+h.String())
+	}
 	list("promises nothing to prove", t.NothingStated)
 	list("trusted, not written in Aion", t.UnsafeFns)
 	list("trusted from the certificates of imports", t.AssumedFns)

@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -973,8 +974,13 @@ type prover struct {
 	deferEff      *effects
 	byRefCaptured map[string]bool
 	ghostVars     map[string]bool
-	np            *stopWalk // set while judging a `nopanic` clause
-	npAt          Span      // the expression being judged
+	np            *stopWalk  // set while judging a `nopanic` clause
+	npAt          Span       // the expression being judged
+	lit           *FnLitExpr // the inline function being judged, and the named one around it
+	around        *FnDecl
+	noLits        bool // leave inline functions alone
+	hidden        []HiddenPromise
+	ifaces        map[string]*InterfaceDecl
 }
 
 func (p *prover) isSpecOrGhost(e Expr) bool {
@@ -1085,6 +1091,10 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		fieldSummaries: map[string]map[string]lin{},
 		elisions:       newProofElisions(),
 		rules:          rulesOf(f),
+		ifaces:         map[string]*InterfaceDecl{},
+	}
+	for _, id := range f.Interfaces {
+		p.ifaces[id.Name] = id
 	}
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) > 0 {
@@ -1148,13 +1158,16 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		}
 	}
 	f.Ends = nil
+	used := usedTemplates(f)
 	rec := p.recursionOf()
 	for _, fn := range f.Funcs {
 		if fn.ExternABI != "" || fn.Imported || fn.Ghost {
 			continue
 		}
 		if len(fn.TypeParams) > 0 {
-			f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic, so it is judged for each type that it is used with"}}})
+			if !used[fn] {
+				f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
+			}
 		} else {
 			e, d := p.judgeEnds(fn, rec)
 			if d != nil {
@@ -1164,6 +1177,12 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		}
 	}
 	p.obs, f.UnprovenCalls = settleUnread(p.obs, f.Ends)
+	f.HiddenPromises = p.hidden
+	for _, u := range f.valueUses {
+		if !slices.Contains(f.HiddenPromises, u.HiddenPromise) && !p.follows(u) {
+			f.HiddenPromises = append(f.HiddenPromises, u.HiddenPromise)
+		}
+	}
 	// Also collect sound proof-opt elisions for imported package functions in isolated
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
@@ -1324,6 +1343,7 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 		lent:           p.lent,
 		ghostCache:     p.ghostCache,
 		rules:          p.rules,
+		noLits:         true,
 	}
 	pe.beginFn(fn)
 	pe.walkScoped(fn.Body)
@@ -1377,6 +1397,11 @@ func (p *prover) proveFn(fn *FnDecl) {
 			p.fieldSummaries[fn.Name] = sum
 		}
 	}
+	p.judgeEnsures(fn)
+}
+
+// judgeEnsures judges what fn promises about its end, at every way out of it.
+func (p *prover) judgeEnsures(fn *FnDecl) {
 	for _, ct := range fn.Contracts {
 		if ct.Kind == "preserves" { // neither this prover nor the running program tests it at the end
 			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "preserves", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),

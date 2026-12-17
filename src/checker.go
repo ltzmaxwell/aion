@@ -55,7 +55,9 @@ type Checker struct {
 	// loops and breakable count the loops, and loops or switches, around the current statement.
 	loops, breakable int
 	// lenient is set while an imported body is walked only to record closure captures.
-	lenient bool
+	lenient   bool
+	top       *FnDecl // the named function being checked
+	valueUses *[]valueUse
 }
 
 // typeErr reports a broken typing rule. Imported bodies were checked in their own package.
@@ -306,7 +308,11 @@ func (c *Checker) checkStore(e Expr, got, want TypeRef, sp Span, where string) *
 		d.SuggestedEdit = fmt.Sprintf("write the conversion out: `%s(...)`", want.Name)
 		return d
 	}
-	return c.checkIfaceSatisfied(got, want.Name, sp)
+	if err := c.checkIfaceSatisfied(got, want.Name, sp); err != nil {
+		return err
+	}
+	c.noteStore(e, got, want, sp)
+	return nil
 }
 
 // elemType is the element type of a container, keeping function signatures when they are known.
@@ -1110,7 +1116,9 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		strictCaps:    strictCaps,
 		exprTypes:     f.ExprTypes,
 		resolvedCalls: f.ResolvedCalls,
+		valueUses:     &f.valueUses,
 	}
+	f.valueUses = nil
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
 			c.generic[sd.Name] = true
@@ -1792,7 +1800,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		if prevPol != nil { // units are checked side by side: write only when there is a policy
 			activeSandboxPolicy = nil
 		}
-		c.cur = fn
+		c.cur, c.top = fn, fn
 		c.vars = make(map[string]*varInfo)
 		c.blockDecls = nil
 		for _, p := range fn.Params {
@@ -1824,7 +1832,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		}
 		return nil
 	}
-	c.cur = fn
+	c.cur, c.top = fn, fn
 	c.vars = make(map[string]*varInfo)
 	c.blockDecls = nil
 	prevInGhost := c.inGhost
@@ -4120,6 +4128,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 		}
+		c.noteRef(litSig(ex), inlineName, ex.Span)
 		caps := c.collectClosureCaptures(ex, c.vars)
 		ex.Captures = caps
 		capturesCap := false
@@ -4360,6 +4369,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					}
 					ptypes = append(ptypes, p.Type)
 				}
+				c.noteRef(fn, fn.Name, ex.Span)
 				rt := fn.RetType
 				return TypeRef{Name: "Func", Scoped: false, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 			}

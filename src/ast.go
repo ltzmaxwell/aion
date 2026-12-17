@@ -25,8 +25,10 @@ type File struct {
 	ResolvedCalls map[*CallExpr]*FnDecl
 	Nopanic       []nopanicResult // verdict on each `nopanic` clause, filled by proveFile
 	UnprovenCalls []UnprovenCall  // calls whose `requires` the built-in prover cannot read
+	HiddenPromises []HiddenPromise // those of function values and interfaces that nobody proved
 	Ends          []fnEnd         // for each function, what keeps it from being shown to end
 	rules         *rulePlan       // built on first use, after the checks
+	valueUses     []valueUse      // promises hidden where a function or struct becomes a value
 }
 
 type ConstDecl struct {
@@ -164,6 +166,7 @@ type FnDecl struct {
 	Pkg        string // owning package
 	Imported   bool   // from a certified dependency: trusted, not re-checked or re-proved
 	Ends       bool   // imported, and its certificate says that it always ends
+	Template   *FnDecl // the generic function that this one was made from
 }
 
 type Stmt interface{ stmtSpan() Span }
