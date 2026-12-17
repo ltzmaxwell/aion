@@ -8,17 +8,6 @@ import (
 	"testing"
 )
 
-func buildTestAionc(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "aionc")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	cmd.Dir = "."
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build aionc failed: %v\n%s", err, out)
-	}
-	return bin
-}
-
 func runAioncProg(t *testing.T, bin string, extraArgs []string, src string) (string, error) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "prog.ao")
@@ -53,7 +42,7 @@ func proveSrcStatus(t *testing.T, src string) (string, *Diagnostic) {
 }
 
 func TestBlindW2_U64ComparisonsAndFloatCasts(t *testing.T) {
-	bin := buildTestAionc(t)
+	bin := toolsAionc(t)
 
 	// W2.1: u64 comparisons against non-negative/signed literals must use exact mathematical semantics.
 	u64Src := `package main
@@ -105,7 +94,8 @@ func main() i64 {
 }
 
 func TestBlindW2_Tier1SoundnessNoFalseProofOrOOB(t *testing.T) {
-	bin := buildTestAionc(t)
+	t.Parallel()
+	bin := toolsAionc(t)
 
 	// W2.2: Narrow AssignStmt truncation must NOT elide bounds/overflow/div0.
 	narrowOOB := `package main

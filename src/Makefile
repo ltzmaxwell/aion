@@ -1,5 +1,5 @@
 GO := $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
-VERSION ?= v0.8.0-dev
+VERSION ?= v0.1.0-dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -X main.aionVersion=$(VERSION) -X main.aionGitCommit=$(COMMIT) -X main.aionBuildDate=$(DATE)

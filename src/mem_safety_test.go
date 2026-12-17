@@ -10,6 +10,8 @@ import (
 	"testing"
 )
 
+// makeSanitizerCCWrapper writes the script once for the whole run: macOS takes about half a
+// second to check each new program or script at its first start, one after another.
 func makeSanitizerCCWrapper(t *testing.T) string {
 	t.Helper()
 	cc, err := exec.LookPath("clang")
@@ -19,8 +21,10 @@ func makeSanitizerCCWrapper(t *testing.T) string {
 			t.Skip("neither clang nor gcc found for ASan/UBSan test")
 		}
 	}
-	dir := t.TempDir()
-	wrapper := filepath.Join(dir, "sancc.sh")
+	wrapper := sharedFile(t, "sancc.sh")
+	if _, err := os.Stat(wrapper); err == nil {
+		return wrapper
+	}
 	script := "#!/bin/sh\n" +
 		"args=\"\"\n" +
 		"for a in \"$@\"; do\n" +
@@ -38,13 +42,6 @@ func makeSanitizerCCWrapper(t *testing.T) string {
 
 func runAionUnderSanitizer(t *testing.T, wrapper, srcPath string) (string, error) {
 	t.Helper()
-	u, d, err := loadUnit(srcPath, nil)
-	if err != nil || d != nil {
-		t.Fatalf("loadUnit(%s): err=%v diag=%+v", srcPath, err, d)
-	}
-	if cd := checkFile(u.File); cd != nil {
-		t.Fatalf("checkFile(%s): %+v", srcPath, cd)
-	}
 	origCC := os.Getenv("CC")
 	origNoCache := noCacheFlag
 	_ = os.Setenv("CC", wrapper)
@@ -57,7 +54,19 @@ func runAionUnderSanitizer(t *testing.T, wrapper, srcPath string) (string, error
 		}
 		noCacheFlag = origNoCache
 	}()
+	return runSanitizedHere(t, srcPath)
+}
 
+// runSanitizedHere changes no shared setting; the caller has chosen the sanitizer (useSanitizerCC).
+func runSanitizedHere(t *testing.T, srcPath string) (string, error) {
+	t.Helper()
+	u, d, err := loadUnit(srcPath, nil)
+	if err != nil || d != nil {
+		t.Fatalf("loadUnit(%s): err=%v diag=%+v", srcPath, err, d)
+	}
+	if cd := checkFile(u.File); cd != nil {
+		t.Fatalf("checkFile(%s): %+v", srcPath, cd)
+	}
 	binPath := filepath.Join(t.TempDir(), "test_bin")
 	if bdiag := buildNative(u.File, binPath, nil); bdiag != nil {
 		t.Fatalf("buildNative(%s) under ASan/UBSan failed: %+v", srcPath, bdiag)
@@ -76,7 +85,7 @@ func hasSanitizerViolation(out string) bool {
 }
 
 func TestEvalMemSafetyRegressions(t *testing.T) {
-	wrapper := makeSanitizerCCWrapper(t)
+	useSanitizerCC(t) // set once for all cases: the ones that build run side by side
 
 	// Compile-time rejections (must fail checkFile with expected error code).
 	checkRejects := []struct {
@@ -135,9 +144,11 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		{"fail_mem_r2_1_ref_alias_read_with.ao", "exclusivity violation"},
 	}
 	for _, tc := range runtimeTraps {
+		tc := tc
 		t.Run(tc.file, func(t *testing.T) {
+			t.Parallel()
 			p := filepath.Join("..", "eval", "tests", tc.file)
-			out, err := runAionUnderSanitizer(t, wrapper, p)
+			out, err := runSanitizedHere(t, p)
 			if hasSanitizerViolation(out) {
 				t.Fatalf("ASan/UBSan violation on %s:\n%s", tc.file, out)
 			}
@@ -162,9 +173,11 @@ func TestEvalMemSafetyRegressions(t *testing.T) {
 		"pass_r2_2_mut_number_writeback.ao",
 	}
 	for _, name := range passFiles {
+		name := name
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			p := filepath.Join("..", "eval", "tests", name)
-			out, err := runAionUnderSanitizer(t, wrapper, p)
+			out, err := runSanitizedHere(t, p)
 			if hasSanitizerViolation(out) {
 				t.Fatalf("ASan/UBSan violation on %s:\n%s", name, out)
 			}

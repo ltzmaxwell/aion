@@ -220,7 +220,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    "aion-sandbox",
-					"version": "0.8.0",
+					"version": "0.1.0",
 				},
 			},
 		}

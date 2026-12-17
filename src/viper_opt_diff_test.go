@@ -327,7 +327,7 @@ func main() i64 {
 		t.Fatalf("emitViper: %v", err)
 	}
 	var vInfo *ViperInfo
-	if hasLiveNativeSilicon() {
+	if hasLiveNativeSilicon(t) {
 		cfg := defaultViperConfig()
 		cfg.Enabled = true
 		cfg.AutoFold = false

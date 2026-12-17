@@ -1,10 +1,10 @@
-.PHONY: build aionc test test-go test-stdlib conformance fmt-check fuzz bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
+.PHONY: build aionc test test-go test-quick test-stdlib conformance fmt-check fuzz bench-smoke case-study showcase showcase-sandbox showcase-custody core-verify llm-verify train-llm train-shakespeare nn-demo lsp-test vscode-vsix vscode-install run examples playground docs verify clean
 
 AIONC := ./bin/aionc
 CERT_DIR := ./bin/.certs
 PORT ?= 8080
 
-# --- Frozen Core Targets (zero dependency on experimental packages/llm, packages/nn, GPU, or Docker) ---
+# --- Core Targets (zero dependency on experimental packages/llm, packages/nn, GPU, or Docker) ---
 
 build: aionc
 
@@ -12,13 +12,18 @@ aionc:
 	@$(MAKE) -C src build
 
 core-verify: build fmt-check conformance test-go test-stdlib case-study bench-smoke examples
-	@echo "=== ALL FROZEN-CORE CHECKS PASSED ==="
+	@echo "=== ALL CORE CHECKS PASSED ==="
 
 test: test-go test-stdlib
 
 test-go:
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
-	GOCACHE=/tmp/aion-gocache $$GO test -C src -count=1 ./...
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -timeout 30m -count=1 ./...
+
+# For everyday work: no real Viper runs, fewer random programs. CI and releases use test-go.
+test-quick:
+	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
+	GOCACHE=/tmp/aion-gocache $$GO test -C src -short -timeout 20m -count=1 ./...
 
 conformance:
 	@GO=$$(command -v go 2>/dev/null || echo /usr/local/go/bin/go); \
@@ -72,7 +77,7 @@ docs: aionc
 verify:
 	@bash eval/verify.sh
 
-# --- Experimental Targets (unaudited ML/LLM/NN research demos; decoupled from Frozen Core) ---
+# --- Experimental Targets (unaudited ML/LLM/NN research demos; decoupled from the core) ---
 
 llm-verify: aionc
 	@bash eval/verify_llm_evolution.sh

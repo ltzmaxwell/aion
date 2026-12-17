@@ -262,6 +262,9 @@ func TestViperNativeCarbonAndDualBackend(t *testing.T) {
 	viperDaemonHTTPClient = origClient
 
 	// 5. LIVE zero-Docker dual-backend (`silicon+carbon`) positive + negative soundness check
+	if testing.Short() {
+		t.Skip(noLiveSilicon())
+	}
 	cfg := defaultViperConfig()
 	if _, _, _, _, ok := viperHasNativeCarbon(cfg); !ok {
 		t.Skip("native zero-Docker Carbon (Boogie) not installed; skipping live dual-backend test")

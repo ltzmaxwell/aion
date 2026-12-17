@@ -1,6 +1,6 @@
 # Aion Language Specification (`SPEC.md`)
 
-**Status:** Frozen Core Specification (`v0.8-core`)  
+**Status:** Early Core Specification (`v0.1-core`). Rules may still change; every breaking change gets a migration note.  
 **Authoritative Reference Implementation:** `aionc` (`src/lexer.go`, `src/parser.go`, `src/checker.go`, `src/prover.go`, `src/proof_opt.go`, `src/codegen_c.go`, `src/caps.go`, `src/pkg.go`, `src/cert.go`, `src/sandbox.go`)  
 **Executable Conformance Suite:** [`eval/conformance/`](eval/conformance/) driven by [`src/conformance_test.go`](src/conformance_test.go) (`go test -C src -count=1 ./...`)
 
@@ -49,7 +49,7 @@ From **lowest** (`1`) to **highest** (`11`) precedence, matching `src/parser.go`
 - Expression and block nesting depth is bounded at `maxParseDepth = 256`. Exceeding this limit fails cleanly with `E001_PARSE_ERROR` (never crashing the compiler).
 
 ### §1.5 Legacy Compatibility Aliases
-Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Legacy v0.1 spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted by the parser.
+Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Older spellings (`fn`, `->`, `let`, `while`, `borrow`, `sink`, `@pure`) remain accepted by the parser.
 
 ---
 
@@ -255,7 +255,7 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 ### §7.2 Two-Tier Solver & Soundness Rules
 - **Tier 1 (`aion-lia-smt-v2`):** Built-in interval + linear relational arithmetic (`QF_LIA`) + `QF_NIA` Euclidean/stride reasoning + bit-width bounds + constant bitmask bounds + path-sensitive branching + `bool`/implication (`==>`) + struct field summaries.
 - **Tier 2a (`z3` via SMT-LIB2):** Automatically invoked when `z3` is available in `PATH` (`aionc emit-smt` prints queries). Certificate `prover_info` reports exact `z3_available`, `obligations_builtin`, `obligations_z3`, and `obligations_unknown`.
-- **Tier 2b (Standalone Native Viper IVL Frontend — `--viper`):** Directly lowers the full frozen Aion core (`§1`–`§8` — MVS + CoW `[]T`/`Map[K,V]`/`struct`/`enum`, `mut` scalars, `with [mut]` writebacks, recursive `Ref[T]` separation-logic predicates with auto/explicit `unfold`/`fold`, zero-cost `ghost` code & `lemma` structural induction with 0-byte C erasure and `E306_GHOST_INTERFERENCE` non-interference, interface behavioral subtyping `__iface_refines_*`, closure/`Func` contracts, `Mutex[T]`/`Chan[T]` resource invariants, `@secret` static non-interference `E109_SECRET_FLOW_LEAK`, `defer`, `match`, quantifiers, monomorphized generics, `scoped func`, capability tickets, and cross-package certified stubs) to Viper IVL (`aionc emit-vpr`) and verifies it with pinned Silicon / Carbon (`--viper-backend silicon|carbon|both`), Z3 counterexample extraction, exact `.ao` line/column source maps, vacuity probing, Strict-AI (`assume`/`inhale` ban), per-method incremental caching (`--viper-incremental`), isolation/profiling (`--viper-isolate`, `--viper-profile`), Lean 4 premise manifests (`--lean-manifest`), independent proof export (`--export-smt2`, `--export-lean`), SARIF 2.1.0 (`--viper-sarif`), native AST spec mutation testing (`--viper-mutate`), and Houdini loop-invariant synthesis / mutation-guided spec strengthening (`aionc prove-assist`). Check local readiness via `aionc viper-doctor` (zero-Docker OS-confined host JVM/ViperServer via `aionc viper-setup` or Docker Silicon/Carbon). Legacy Gno interop remains available via `emit-gno` / `--gnoprove`.
+- **Tier 2b (Standalone Native Viper IVL Frontend — `--viper`):** Directly lowers the full Aion core (`§1`–`§8` — MVS + CoW `[]T`/`Map[K,V]`/`struct`/`enum`, `mut` scalars, `with [mut]` writebacks, recursive `Ref[T]` separation-logic predicates with auto/explicit `unfold`/`fold`, zero-cost `ghost` code & `lemma` structural induction with 0-byte C erasure and `E306_GHOST_INTERFERENCE` non-interference, interface behavioral subtyping `__iface_refines_*`, closure/`Func` contracts, `Mutex[T]`/`Chan[T]` resource invariants, `@secret` static non-interference `E109_SECRET_FLOW_LEAK`, `defer`, `match`, quantifiers, monomorphized generics, `scoped func`, capability tickets, and cross-package certified stubs) to Viper IVL (`aionc emit-vpr`) and verifies it with pinned Silicon / Carbon (`--viper-backend silicon|carbon|both`), Z3 counterexample extraction, exact `.ao` line/column source maps, vacuity probing, Strict-AI (`assume`/`inhale` ban), per-method incremental caching (`--viper-incremental`), isolation/profiling (`--viper-isolate`, `--viper-profile`), Lean 4 premise manifests (`--lean-manifest`), independent proof export (`--export-smt2`, `--export-lean`), SARIF 2.1.0 (`--viper-sarif`), native AST spec mutation testing (`--viper-mutate`), and Houdini loop-invariant synthesis / mutation-guided spec strengthening (`aionc prove-assist`). Check local readiness via `aionc viper-doctor` (zero-Docker OS-confined host JVM/ViperServer via `aionc viper-setup` or Docker Silicon/Carbon). Legacy Gno interop remains available via `emit-gno` / `--gnoprove`.
 - **Honest unknown handling:** Any expression outside the decidable core (or involving opaque values, narrowing/sign-changing casts, or unresolved calls) stays `unknown` (or `tier2_pending` for specification-only clauses awaiting Tier-2 discharge) — **never silently assumed `proven`** — and retains its runtime assertion.
 - **Mutation havoc rule:** Any write to a variable, field, slice element, `with mut` target, loop-modified variable, or `mut` call argument invalidates stale facts and lengths mentioning that target before subsequent obligations are judged.
 - **Exported Lean theorems** are *unchecked* until Lean accepts them. Functions outside the Lean subset are listed as skipped; the export fails if a promise or struct invariant of a supported function cannot be stated.
@@ -350,10 +350,10 @@ Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTr
 
 ## §10 Core vs. Experimental Surface & Conformance Suite
 
-### §10.1 Frozen Core vs. Experimental Boundary
-- **Frozen Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
+### §10.1 Core vs. Experimental Boundary
+- **Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
 - **Pre-Audit Hardened:** `aionc sandbox` and `aionc mcp-sandbox` (see [`docs/SANDBOX.md`](docs/SANDBOX.md)).
-- **Explicitly Experimental (unfrozen / unaudited; excluded from core stability guarantees):**
+- **Explicitly Experimental (unaudited; no stability promise):**
   - `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, unaudited)
   - `std/crypto` (RFC/NIST vectors verified, unaudited, no side-channel audit)
   - GPU / accelerator & alternate lowering backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` ticket)

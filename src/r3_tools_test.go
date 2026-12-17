@@ -2,13 +2,32 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 )
+
+// sharedFolder holds files that the whole run uses; TestMain removes it.
+var sharedFolder struct {
+	sync.Once
+	path string
+	err  error
+}
+
+func sharedFile(t *testing.T, name string) string {
+	t.Helper()
+	sharedFolder.Do(func() { sharedFolder.path, sharedFolder.err = os.MkdirTemp("", "aion_tests_*") })
+	if sharedFolder.err != nil {
+		t.Fatal(sharedFolder.err)
+	}
+	return filepath.Join(sharedFolder.path, name)
+}
 
 var toolsBin struct {
 	sync.Once
@@ -16,17 +35,19 @@ var toolsBin struct {
 	err  error
 }
 
-// toolsAionc builds the compiler once; these tests need its real exit codes and output.
+// toolsAionc builds the compiler once for the whole run. No cgo, as in a release build, so a
+// test that changes CC cannot change the compiler.
 func toolsAionc(t *testing.T) string {
 	t.Helper()
+	path := sharedFile(t, "aionc")
 	toolsBin.Do(func() {
-		dir, err := os.MkdirTemp("", "aion_r3_tools_*")
-		if err != nil {
-			toolsBin.err = err
-			return
+		toolsBin.path = path
+		if runtime.GOOS == "windows" {
+			toolsBin.path += ".exe"
 		}
-		toolsBin.path = filepath.Join(dir, "aionc")
-		out, err := exec.Command("go", "build", "-o", toolsBin.path, ".").CombinedOutput()
+		cmd := exec.Command("go", "build", "-o", toolsBin.path, ".")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+		out, err := cmd.CombinedOutput()
 		if err != nil {
 			toolsBin.err = err
 			t.Logf("%s", out)
@@ -36,6 +57,41 @@ func toolsAionc(t *testing.T) string {
 		t.Fatal(toolsBin.err)
 	}
 	return toolsBin.path
+}
+
+// testWorkers leaves half of the processors to the rest of the machine.
+func testWorkers() int { return min(4, max(1, runtime.NumCPU()/2)) }
+
+// sideBySide calls f(0) to f(n-1), a few at a time, and waits. f must not write shared settings.
+// Each call has its own goroutine, so a t.Fatal in one ends only that one.
+func sideBySide(n int, f func(int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, testWorkers())
+	for i := 0; i < n; i++ {
+		i := i
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			f(i)
+		}()
+	}
+	wg.Wait()
+}
+
+// TestMain caps tests that run side by side, unless -parallel is given, and removes the shared files.
+func TestMain(m *testing.M) {
+	flag.Parse()
+	given := false
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "test.parallel" })
+	if !given {
+		_ = flag.Set("test.parallel", strconv.Itoa(testWorkers()))
+	}
+	code := m.Run()
+	if sharedFolder.path != "" {
+		_ = os.RemoveAll(sharedFolder.path)
+	}
+	os.Exit(code)
 }
 
 func writeTree(t *testing.T, files map[string]string) string {
@@ -128,6 +184,7 @@ int64_t kill_self(void) { raise(SIGKILL); return 0; }
 }
 
 func TestRunnerWorksUnderStrictCapsAndOwnMain(t *testing.T) {
+	t.Parallel()
 	dir := writeTree(t, map[string]string{
 		"p/p.ao":      "package p\n\nfunc main() i64 {\n    return 3\n}\n",
 		"p/p_test.ao": "package p\n\nfunc test_a() {\n    assert(1 + 1 == 2)\n}\n",
@@ -139,6 +196,7 @@ func TestRunnerWorksUnderStrictCapsAndOwnMain(t *testing.T) {
 
 // A package may have its own main next to the tests, and a test may call it.
 func TestRunnerKeepsOwnMain(t *testing.T) {
+	t.Parallel()
 	const prog = "package p\n\nfunc twice(n i64) i64 { return n * 2 }\n\nfunc main() i64 {\n    return twice(2)\n}\n"
 	cases := []struct{ name, src, test, want string }{
 		{"called by a test", prog, "func test_a() { assert(main() == 4) }\n", ""},

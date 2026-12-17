@@ -36,7 +36,7 @@
 3. **Deterministic Zero-GC Native Memory Model & Checked Arithmetic**
    - **Perceus Reference Counting + Copy-on-Write (`[]T`, `Map[K, V]`):** deterministic teardown, zero stop-the-world GC pauses, non-atomic RC for single-threaded programs (atomic automatically when concurrency primitives are reachable), and Copy-on-Write detach on shared containers (`rc == 1` mutates in place; `rc > 1` clones on write so slices and maps preserve value semantics).
    - **Checked trapping integer arithmetic (`+`, `-`, `*`, unary `-`, `/`, `%`):** signed/unsigned overflow, division/modulo by zero, and `INT_MIN / -1` trap cleanly at runtime (never silent wraparound or C UB, and never silent `10 / 0 == 0` on ARM64). Every `QF_LIA` proof over $\mathbb{Z}$ is therefore **sound** with respect to machine execution. Explicit wrapping ops (`wrap_add`, `wrap_sub`, `wrap_mul`) exist for hashing/crypto.
-   - **Lexical `region` Arenas** and **Direct Native C ABI (`extern "C"`)** with an explicit `unsafe` trust boundary. C11 is the frozen native backend; MLIR/Metal/CUDA/Ascend lowering remains **experimental** rather than core language surface.
+   - **Lexical `region` Arenas** and **Direct Native C ABI (`extern "C"`)** with an explicit `unsafe` trust boundary. C11 is the core native backend; MLIR/Metal/CUDA/Ascend lowering remains **experimental** rather than core language surface.
 
 ### Design Comparison
 
@@ -79,13 +79,13 @@ Aion Source (.ao) + aion.mod
 
 ---
 
-## 4. Core Surface Freeze & Validation
+## 4. Core Surface & Validation
 
-Aion enforces a strict separation between its **Frozen Core** ([`SPEC.md`](SPEC.md)) and **Experimental** components:
+Aion enforces a strict separation between its **Core** ([`SPEC.md`](SPEC.md)) and **Experimental** components:
 
-- **Frozen Core:** Language syntax & semantics (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision (tested by comparing random programs, see `docs/PROOF_OPT.md`), C11 backend, `aionc sandbox`/`mcp-sandbox` *(pre-audit)*, and core pure-Aion stdlib packages.
-- **Explicitly Experimental (Unfrozen / Unaudited):** `std/tls`, `std/crypto`, GPU/MLIR/CUDA/Metal backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` ticket), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim`.
+- **Core:** Language syntax & semantics (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision (tested by comparing random programs, see `docs/PROOF_OPT.md`), C11 backend, `aionc sandbox`/`mcp-sandbox` *(pre-audit)*, and core pure-Aion stdlib packages.
+- **Explicitly Experimental (unaudited):** `std/tls`, `std/crypto`, GPU/MLIR/CUDA/Metal backends (`--target=metal`, `emit-mlir`, `emit-metal`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` ticket), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim`.
 
 Building real, complex deterministic systems in Aion — including the standalone [`aion.land`](https://github.com/ltzmaxwell/aion.land) blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland`/`gnoweb`, maintained in its own GNGL/Apache-2.0 repository), the pure-Aion HTTP server (`apps/aion-http`), and the experimental ML/LLM packages (`packages/nn`, `packages/llm`) — keeps the core honest:
 - Every missing core guarantee, prover soundness bug, or memory-safety issue exposed by real workloads is fixed in the compiler rather than worked around.
-- **Current honest stage (`v0.8.x-dev`):** Native zero-GC Go → C11 compiler (`aionc`) with `aion-lia-smt-v2` + SMT-LIB2/Z3 backend, proof-guided check elision on by default (`--no-proof-opt` to disable), OS-confined `aionc sandbox`/`mcp-sandbox` (macOS Seatbelt; Linux Landlock + `seccomp-bpf`; pre-audit), `SPEC.md` conformance suite, and 51 stdlib packages (48 with `*_test.ao` suites verified for `0` Perceus RC leaks under normal and ASan+UBSan CI on Linux and macOS; see [BENCHMARKS.md](BENCHMARKS.md)).
+- **Current honest stage (`v0.1.x-dev`):** Native zero-GC Go → C11 compiler (`aionc`) with `aion-lia-smt-v2` + SMT-LIB2/Z3 backend, proof-guided check elision on by default (`--no-proof-opt` to disable), OS-confined `aionc sandbox`/`mcp-sandbox` (macOS Seatbelt; Linux Landlock + `seccomp-bpf`; pre-audit), `SPEC.md` conformance suite, and 51 stdlib packages (48 with `*_test.ao` suites verified for `0` Perceus RC leaks under normal and ASan+UBSan CI on Linux and macOS; see [BENCHMARKS.md](BENCHMARKS.md)).

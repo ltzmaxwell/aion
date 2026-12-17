@@ -53,6 +53,7 @@ func runGnoRules(t *testing.T, src, body string) ([]string, error) {
 
 // The cases of TestStructRulesRun in runnable Gno: the same stop, or a clear refusal.
 func TestStructRulesInGno(t *testing.T) {
+	t.Parallel()
 	// Not about rules: Gno output gives methods a pointer receiver, so a struct cannot be boxed.
 	// Rule arithmetic is 64-bit in Gno.
 	want := map[string]string{"boxed": "", "exact arithmetic": "integer overflow"}
@@ -162,6 +163,7 @@ func bad(mut bs []B, mut xs []A) { push(mut bs[next(mut xs)].xs, A{x: 2}) }
 }
 
 func TestStructRulesGnoMatchesTheModel(t *testing.T) {
+	t.Parallel()
 	first, count := int64(1), 6
 	if v := os.Getenv("AION_RULES_FUZZ"); v != "" {
 		_, _ = fmt.Sscanf(v, "%d,%d", &first, &count)

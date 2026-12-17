@@ -1,6 +1,6 @@
 package llm
 
-// EXPERIMENTAL (outside Aion's frozen core surface in SPEC.md):
+// EXPERIMENTAL (outside Aion's core surface in SPEC.md):
 // Deterministic, Bit-Exact Verifiable AI Inference & Zero-ZK 1-Layer Fraud Proofs.
 //   1. Canonical IEEE-754 f32 bit hashing (normalizing -0.0 -> +0.0) & lossless wire codec
 //   2. Per-layer SHA-256 Merkle Trace Root & Ed25519 signed InferenceReceipt

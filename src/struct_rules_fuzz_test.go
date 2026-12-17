@@ -359,7 +359,11 @@ func runRulesModel(f rexec, i0, i1 int64, passed map[int]bool) (out, stop string
 }
 
 func TestStructRulesMatchTheModel(t *testing.T) {
+	t.Parallel()
 	first, count := int64(1), 12
+	if testing.Short() {
+		count = 4
+	}
 	if v := os.Getenv("AION_RULES_FUZZ"); v != "" { // "first-seed,count"
 		_, _ = fmt.Sscanf(v, "%d,%d", &first, &count)
 	}

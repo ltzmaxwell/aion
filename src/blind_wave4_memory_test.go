@@ -34,7 +34,8 @@ func checkSrcDiag(t *testing.T, src string) *Diagnostic {
 }
 
 func TestBlindW4_ControlFlowAndRC(t *testing.T) {
-	bin := buildTestAionc(t)
+	t.Parallel()
+	bin := toolsAionc(t)
 
 	t.Run("match_break_in_while_no_double_free", func(t *testing.T) {
 		src := `package main
@@ -301,7 +302,8 @@ func main() i64 {
 }
 
 func TestBlindW4_RefBorrowAndOldSnapshotRC(t *testing.T) {
-	bin := buildTestAionc(t)
+	t.Parallel()
+	bin := toolsAionc(t)
 
 	t.Run("ensures_old_struct_str_no_uaf_no_leak", func(t *testing.T) {
 		src := `package main
@@ -406,7 +408,8 @@ func main() i64 {
 }
 
 func TestBlindW4_ZeroInitNullChecksAndAppendCoW(t *testing.T) {
-	bin := buildTestAionc(t)
+	t.Parallel()
+	bin := toolsAionc(t)
 
 	t.Run("zero_init_nested_slice_and_missing_map_slice_safe", func(t *testing.T) {
 		src := `package main

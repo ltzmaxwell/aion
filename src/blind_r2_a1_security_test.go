@@ -213,7 +213,7 @@ func broken(x i64) i64
 	}
 
 	// 4. Optional live-Silicon test: verify policy.TimeoutMs bounds runMCPViperVerify and std/math + const load in assist.
-	if hasLiveNativeSilicon() {
+	if hasLiveNativeSilicon(t) {
 		tPol := defaultSandboxPolicy()
 		tPol.TimeoutMs = 150
 		t0 := time.Now()

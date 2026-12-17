@@ -14,9 +14,7 @@ import (
 func r3Reject(t *testing.T, name, want, src string) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		if !hasLiveNativeSilicon() {
-			t.Skip("no local Silicon")
-		}
+		needLiveSilicon(t)
 		info, diag, vpr := runLiveSiliconSrc(t, "r3.ao", src)
 		if diag == nil {
 			t.Fatalf("expected a failed proof, got %+v\n%s", info, vpr)
@@ -889,6 +887,7 @@ func r3LeanVerdict(t *testing.T, src string) (string, error) {
 
 // X8: wrong programs must not come out of the Lean export as proved.
 func TestR3_LeanExportRejectsWrongPrograms(t *testing.T) {
+	t.Parallel()
 	const ident = `package main
 type P struct {
     v i64
