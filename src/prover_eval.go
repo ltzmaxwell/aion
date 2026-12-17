@@ -16,6 +16,8 @@ type pvar struct {
 	ty      TypeRef
 	shared  bool // the storage may also be reachable through another name
 	isParam bool
+	mutRef  bool // a `mut` Ref parameter: the caller holds the object for this function
+	alias   bool // a `with` name for storage that has another name
 }
 
 type rangedLin struct {
@@ -60,6 +62,8 @@ type symVal struct {
 	hasLen bool
 	flds   map[string]lin // "f" for scalars, "len(f)" for lengths
 	cond   *condVal
+	held   bool // a Ref that is certainly not nil
+	lock   int  // for a Ref, see lockRead
 }
 
 // condVal remembers what a boolean says, so a branch can use exactly that.
@@ -69,6 +73,8 @@ type condVal struct {
 	pos, neg     []cons
 	posOK, negOK bool
 	mid          pstate // state after the right side ran, under the left side's outcome
+	nilVar       string // the Ref variable a nil test looks at
+	nilWhen      bool   // the outcome that means it is nil
 }
 
 func (p *prover) lookVar(name string) *pvar {
@@ -345,7 +351,7 @@ func (p *prover) readPlace(place string, ty TypeRef) symVal {
 			}
 		}
 	}
-	return v
+	return p.refState(v, place)
 }
 
 // storePlace overwrites a place with v, already converted to the place's type.
@@ -360,6 +366,7 @@ func (p *prover) storePlace(place string, v symVal) {
 	if v.hasLen {
 		p.env["len("+place+")"] = v.ln
 	}
+	p.keepRefState(place, v)
 	if strings.Contains(place, ".") {
 		return
 	}
@@ -400,6 +407,13 @@ func (p *prover) convert(v symVal, ty TypeRef) symVal {
 		return v
 	}
 	out := symVal{ty: ty}
+	if v.ty.Name == "Ref" {
+		if ty.Name == "Ref" {
+			out.held, out.lock = v.held, v.lock
+		} else if p.structs[ty.Name] != nil {
+			p.notModelled(p.npAt, fmt.Sprintf("a Ref is used here as a %s, which stops if it is nil or in use elsewhere", ty.Name), "copy its fields to a variable first")
+		}
+	}
 	switch {
 	case isIntType(ty.Name):
 		if v.hasNum && scalarType(v.ty.Name) {
@@ -575,6 +589,10 @@ func meet(a, b ival) ival {
 }
 
 func (p *prover) eval(e Expr) symVal {
+	if p.np != nil && e != nil {
+		p.reach(e)
+		p.npAt = e.exprSpan()
+	}
 	switch x := e.(type) {
 	case nil:
 		return symVal{}
@@ -602,6 +620,9 @@ func (p *prover) eval(e Expr) symVal {
 		return p.evalIndex(x)
 	case *SliceExpr:
 		p.evalAll(x.Lo, x.Hi)
+		if t, ok := p.look(x.Base); p.np != nil && !(ok && (t.Name == "Slice" || t.Name == "str")) {
+			p.notModelled(x.Span, "slicing this value is not understood by the prover", "assign it to a variable first")
+		}
 		return p.unknownOf(p.typeOf(x, p.look))
 	case *StructLitExpr:
 		return p.evalStructLit(x)
@@ -624,11 +645,18 @@ func (p *prover) eval(e Expr) symVal {
 func (p *prover) evalField(x *FieldExpr) symVal {
 	if id, ok := x.X.(*IdentExpr); ok {
 		if v := p.lookVar(id.Name); v != nil {
+			if p.np != nil {
+				p.stopRef(x, id, p.readPlace(v.key, v.ty), false)
+			}
 			return p.readPlace(v.key+"."+x.Field, p.typeOf(x, p.look))
+		}
+		if p.enums[id.Name] == nil {
+			p.notModelled(x.Span, fmt.Sprintf("`%s` is not understood by the prover", formatExprShort(x)), "assign it to a variable first")
 		}
 		return p.unknownOf(p.typeOf(x, p.look))
 	}
 	base := p.eval(x.X)
+	p.stopRef(x, x.X, base, false)
 	ty := TypeRef{}
 	if sd, ok := p.structDeclOf(base.ty); ok {
 		for _, f := range sd.Fields {
@@ -658,6 +686,7 @@ func (p *prover) evalStructLit(x *StructLitExpr) symVal {
 	out := symVal{ty: TypeRef{Name: x.TypeName}}
 	sd, ok := p.structs[x.TypeName]
 	if !ok {
+		p.notModelled(x.Span, "this value is not understood by the prover", "build it outside the `nopanic` function")
 		return out
 	}
 	out.flds = map[string]lin{}
@@ -695,9 +724,11 @@ func (p *prover) evalIndex(x *IndexExpr) symVal {
 		base = &IdentExpr{Name: x.Base, Span: x.Span}
 	}
 	vals := p.evalAll(append([]Expr{base, x.Index}, x.Rest...)...)
+	inside := len(x.Rest) == 0 && p.checkIndex(vals[0], vals[1])
 	if len(x.Rest) == 0 {
-		p.elisions.recordBounds(x, p.checkIndex(vals[0], vals[1]))
+		p.elisions.recordBounds(x, inside)
 	}
+	p.stopUnless(inside, x, "may be out of range", addGuard)
 	ty := p.typeOf(x, p.look)
 	v := p.unknownOf(ty)
 	if bt := vals[0].ty; v.hasNum && (bt.Name == "str" || (bt.Name == "Slice" && bt.DType == "u8")) {
@@ -752,6 +783,7 @@ func (p *prover) evalUnary(x *UnaryExpr) symVal {
 		safe = v.hasNum && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, v.num, ty)
 	}
 	p.elisions.recordUnaryNeg(x, ty, safe)
+	p.stopArith(x, "-", v.ty, safe)
 	if ty == "" {
 		return p.unknownOf(v.ty)
 	}
@@ -779,7 +811,7 @@ func condOf(v symVal) *condVal {
 func (p *prover) evalCompare(x *BinaryExpr) symVal {
 	vals := p.evalAll(x.Left, x.Right)
 	l, r := vals[0], vals[1]
-	out := symVal{ty: TypeRef{Name: "bool"}}
+	out := symVal{ty: TypeRef{Name: "bool"}, cond: p.nilCond(x)}
 	if !l.hasNum || !r.hasNum || !scalarType(l.ty.Name) || !scalarType(r.ty.Name) {
 		return out
 	}
@@ -838,6 +870,7 @@ func (p *prover) assume(c *condVal, truth bool) {
 		p.restore(c.mid)
 		p.assume(c.b, truth)
 	default:
+		p.learnNil(c, truth)
 		cs, ok := c.pos, c.posOK
 		if !truth {
 			cs, ok = c.neg, c.negOK
@@ -880,6 +913,9 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 	isInt := isIntType(ty.Name)
 	a, b := l.num, r.num
 	ok := isInt && l.hasNum && r.hasNum && isIntType(l.ty.Name) && isIntType(r.ty.Name)
+	if x.Op == "<<" || x.Op == ">>" {
+		p.stopShift(x, r)
+	}
 	switch x.Op {
 	case "&":
 		v := p.unknownOf(ty)
@@ -925,9 +961,13 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 			p.later = append(p.later, cons{b, "!="})
 			p.guards = append(p.guards, cons{b, "!="})
 		}
-		p.elisions.recordDivMod(x, opTy, ok && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy))
+		safe := ok && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy)
+		p.elisions.recordDivMod(x, opTy, safe)
+		p.stopArith(x, x.Op, ty, safe)
 	} else {
-		p.elisions.recordArith(x, opTy, ok && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy))
+		safe := ok && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy)
+		p.elisions.recordArith(x, opTy, safe)
+		p.stopArith(x, x.Op, ty, safe)
 	}
 	if ok {
 		if res, okR := linearize(&BinaryExpr{Op: x.Op, Left: &IdentExpr{Name: "l"}, Right: &IdentExpr{Name: "r"}},
@@ -991,6 +1031,9 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 		return numVal(TypeRef{Name: "i64"}, linConst(0))
 	}
 	if kind == calleeFunc && fn.Ghost {
+		for _, a := range x.Args {
+			p.never(nil, a.Expr)
+		}
 		return symVal{ty: fn.RetType}
 	}
 	es := make([]Expr, len(x.Args))
@@ -1006,6 +1049,10 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 		return p.userCall(x, fn, vals)
 	case calleeBuiltin:
 		return p.builtinCall(x, vals)
+	case calleeCap:
+		p.notModelled(x.Span, fmt.Sprintf("`%s` can stop the program", x.Callee), "call it outside the `nopanic` function and pass in the result")
+	case calleeUnknown:
+		p.notModelled(x.Span, fmt.Sprintf("`%s` may run any function, so it may stop", x.Callee), "call a `nopanic` function by name")
 	}
 	p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 	return p.unknownOf(p.typeOf(x, p.look))
@@ -1013,6 +1060,7 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 
 func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 	ty := p.typeOf(x, p.look)
+	p.stopBuiltin(x, vals)
 	if v, done := p.builtinRules(x, vals, ty); done {
 		return v
 	}
@@ -1037,7 +1085,7 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		return symVal{ty: ty, ln: vals[0].ln, hasLen: true}
 	case x.Callee == "new" && len(vals) == 1:
 		out := p.convert(vals[0], vals[0].ty)
-		out.ty = ty
+		out.ty, out.held, out.lock = ty, true, lockWrite
 		return out
 	case x.Callee == "assert" && len(vals) >= 1:
 		p.flush()
@@ -1050,7 +1098,13 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		return p.unknownOf(ty)
 	}
 	p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
-	return p.unknownOf(ty)
+	v := p.unknownOf(ty)
+	if c := p.nilCond(x); c != nil && v.hasNum {
+		is := condOf(v)
+		c.pos, c.neg, c.posOK, c.negOK = is.pos, is.neg, true, true
+		v.cond = c
+	}
+	return v
 }
 
 // oneLonger is the length after one more element. A length's linear form may hold a constant
@@ -1128,6 +1182,7 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 			p.bindArg(pre, prm.Name, p.convert(vals[i], prm.Type))
 		}
 	}
+	p.stopCall(x, fn, vals, pre)
 	p.checkCall(x, fn, pre)
 	if p.diag != nil {
 		return symVal{}

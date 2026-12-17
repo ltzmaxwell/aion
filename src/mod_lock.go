@@ -507,6 +507,9 @@ func certifyModulePackages(modDir, modPath, certCacheDir string) ([]LockedPackag
 		if pd != nil {
 			return nil, fmt.Errorf("%s: [%s] %s", impPath, pd.ErrorCode, pd.Message)
 		}
+		if nd := refuseNopanic(u.File); nd != nil {
+			return nil, fmt.Errorf("%s: [%s] %s", impPath, nd.ErrorCode, nd.Message)
+		}
 		c := certFor(u, obs)
 		if c.Status != "proven" {
 			return nil, fmt.Errorf("E305_CERT_UNPROVEN: dependency package %q is %s (unknown=%d)", impPath, c.Status, c.ProverInfo.ObligationsUnknown)
@@ -672,6 +675,9 @@ func verifyAionLock(mod *AionMod) error {
 			obs, pd := proveFile(u.File)
 			if pd != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q prove failed: %s", lp.ImportPath, pd.Message)
+			}
+			if nd := refuseNopanic(u.File); nd != nil {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q prove failed: %s", lp.ImportPath, nd.Message)
 			}
 			liveCert := certFor(u, obs)
 			if liveCert.Status != "proven" {

@@ -45,6 +45,9 @@ func (p *prover) beginFn(fn *FnDecl) {
 		v.isParam = true
 		v.shared = prm.Mode == ModeMut && prm.Type.Name != "Ref" && p.lent[fn]
 	}
+	if p.np != nil {
+		p.beginStops()
+	}
 	// Deferred statements run at every exit, whatever the order they appear in.
 	s := &effScan{p: p, eff: noEffects(), outer: p.outer, deferred: noEffects()}
 	s.stmts(fn.Body)
@@ -53,11 +56,12 @@ func (p *prover) beginFn(fn *FnDecl) {
 
 // walk executes stmts symbolically; true means the end of the list is never reached.
 func (p *prover) walk(stmts []Stmt) bool {
-	for _, st := range stmts {
+	for i, st := range stmts {
 		if p.diag != nil {
 			return true
 		}
 		if p.walkStmt(st) {
+			p.never(stmts[i+1:])
 			return true
 		}
 	}
@@ -83,6 +87,7 @@ func (p *prover) assignPlace(place string, ty TypeRef, v symVal) {
 }
 
 func (p *prover) walkStmt(st Stmt) bool {
+	p.reach(st)
 	switch s := st.(type) {
 	case *GhostBlockStmt, *ConstDeclStmt:
 		// Ghost blocks are erased at run time; constants were already substituted.
@@ -109,6 +114,9 @@ func (p *prover) walkStmt(st Stmt) bool {
 		}
 	case *FieldAssignStmt:
 		v := p.evalTop(s.Value)
+		if p.np != nil {
+			p.stopWrite(s, s.Base)
+		}
 		if place, ty, ok := p.placeOf(&FieldExpr{X: &IdentExpr{Name: s.Base}, Field: s.Field}); ok {
 			p.assignPlace(place, ty, v)
 			p.refRules(s)
@@ -118,8 +126,13 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *IndexAssignStmt:
 		base := &IdentExpr{Name: s.Base}
 		vals := p.evalAll(append(append([]Expr{base, s.Index}, s.Rest...), s.Value)...)
+		inside := len(s.Rest) == 0 && p.checkIndex(vals[0], vals[1])
 		if len(s.Rest) == 0 {
-			p.elisions.recordBounds(s, p.checkIndex(vals[0], vals[1]))
+			p.elisions.recordBounds(s, inside)
+		}
+		if p.np != nil && !inside {
+			at := fmt.Sprintf("`%s` may be out of range", formatExprShort(&IndexExpr{Base: s.Base, Index: s.Index}))
+			p.stop(byViperAt, s, s.Span, at, addGuard)
 		}
 		p.flush()
 		if t := p.lookVar(s.Base); t == nil {
@@ -157,7 +170,13 @@ func (p *prover) walkStmt(st Stmt) bool {
 		p.pstate = pstate{bx: box{}, env: map[string]lin{}, incomplete: true}
 		p.jumps = nil
 		p.pushScope()
+		if p.np != nil {
+			p.np.deferred = true
+		}
 		p.walkStmt(s.Stmt)
+		if p.np != nil {
+			p.np.deferred = false
+		}
 		p.popScope()
 		p.restore(saved)
 		p.jumps = jumps
@@ -196,6 +215,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *WhileStmt:
 		return p.walkLoop(s)
 	default:
+		p.notModelled(st.stmtSpan(), "this statement is not understood by the prover", "write it in a simpler form")
 		p.forget(&effects{all: true})
 		p.env = map[string]lin{}
 	}
@@ -207,6 +227,9 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	ty := p.withType(s, p.look)
 	isMutex := p.typeOf(s.Target, p.look).Name == "Mutex"
 	target, _, isPlace := p.placeOf(s.Target)
+	if p.np != nil && (isMutex || ty.Name == "Ref" || rootIdent(s.Target) != nil && p.throughRef(s.Target, p.look)) {
+		p.notModelled(s.Span, fmt.Sprintf("`with` on `%s` locks an object that may be in use elsewhere", formatExprShort(s.Target)), "use the fields directly")
+	}
 	body := p.effectsOf(func(es *effScan) {
 		es.scoped(func() {
 			es.declare(s.Name, ty)
@@ -232,6 +255,7 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	}
 	p.pushScope()
 	nv := p.declare(s.Name, ty)
+	nv.alias = true
 	nv.shared = !isMutex && ty.Name != "Ref" && p.throughRef(s.Target, p.look)
 	if root := rootIdent(s.Target); root != nil {
 		if rv := p.lookVar(root.Name); rv != nil && rv.shared {
@@ -378,6 +402,7 @@ func (p *prover) addReturn(vals []symVal) {
 	st := p.save()
 	p.forget(p.deferEff)
 	p.exitRules()
+	p.stopClauses(vals)
 	for i := range vals {
 		if vals[i].ty.Name != "Ref" {
 			continue
@@ -428,12 +453,13 @@ func (p *prover) walkIf(s *IfStmt) bool {
 		p.restore(orig)
 		p.assume(c, truth)
 		p.flush()
-		if p.dead() {
-			continue
-		}
 		block := s.Then
 		if !truth {
 			block = s.Else
+		}
+		if p.dead() {
+			p.never(block)
+			continue
 		}
 		unsure := p.unsure
 		if p.walkScoped(block) {
@@ -525,6 +551,7 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 	// run walks a case body; its normal end and every break inside it leave the switch.
 	run := func(body []Stmt) {
 		if p.dead() {
+			p.never(body)
 			return
 		}
 		p.inArm = true
@@ -829,6 +856,7 @@ const (
 
 // judgeInv checks one invariant at the current point; depth selects the loop's own scope.
 func (p *prover) judgeInv(inv Contract, depth int) (status, formula, failing string) {
+	defer func() { p.stopInvariant(inv, status, depth) }()
 	if p.isTier2Invariant(inv.Expr) {
 		return invSpec, pendingShown, ""
 	}
@@ -972,7 +1000,12 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 	p.assume(c, true)
 	p.flush()
 	p.jumps = append(p.jumps, j)
-	ended := p.dead() || p.walkScoped(s.Body)
+	ended := p.dead()
+	if ended {
+		p.never(s.Body)
+	} else {
+		ended = p.walkScoped(s.Body)
+	}
 	p.jumps = p.jumps[:len(p.jumps)-1]
 	if p.diag != nil {
 		return true

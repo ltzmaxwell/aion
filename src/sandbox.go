@@ -522,6 +522,9 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 
 	res.Stage = "prove"
 	obs, diag := proveFile(u.File)
+	if diag == nil {
+		diag = refuseNopanic(u.File)
+	}
 	if diag != nil {
 		res.Diagnostic = diag
 		res.ExitCode = 1

@@ -358,7 +358,7 @@ func leaked(r *testRun) bool {
 		strings.Contains("\n"+r.stderr, "\naion leak detected: ")
 }
 
-func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string) (res testGroupResult) {
+func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, vpCfg *ViperConfig) (res testGroupResult) {
 	origDir := filepath.Dir(testFiles[0])
 	dispDir := origDir
 	if cwd, err := os.Getwd(); err == nil {
@@ -493,7 +493,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 	}
 	t0 := time.Now()
-	allCerts, cleanCerts, dd, err := autoProveDepsWithCache(stageDir, depCerts, cacheDir)
+	allCerts, cleanCerts, dd, err := autoProveDepsWithCacheEx(stageDir, depCerts, cacheDir, vpCfg)
 	defer cleanCerts()
 	if err != nil {
 		res.failed = true
@@ -532,7 +532,11 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		res.diag = cd
 		return res
 	}
-	if _, pd := proveFile(u.File); pd != nil {
+	obs, pd := proveFile(u.File)
+	if pd == nil {
+		pd = settleNopanic(u.File, obs, vpCfg)
+	}
+	if pd != nil {
 		res.failed = true
 		res.diag = pd
 		return res
@@ -925,6 +929,11 @@ func takeTimeoutFlag(targets []string) ([]string, error) {
 }
 
 func runTests(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool) int {
+	return runTestsWith(targets, depCerts, cSources, verbose, asJSON, nil)
+}
+
+// runTestsWith is runTests with a Viper configuration for what the built-in prover cannot settle.
+func runTestsWith(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool, vpCfg *ViperConfig) int {
 	prevTimeout := testTimeout
 	defer func() { testTimeout = prevTimeout }()
 	targets, err := takeTimeoutFlag(targets)
@@ -989,7 +998,7 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 	results := make([]testGroupResult, len(groups))
 	if workers == 1 {
 		for i, tf := range groups {
-			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache)
+			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, vpCfg)
 		}
 	} else {
 		jobs := make(chan int, len(groups))
@@ -1003,7 +1012,7 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 			go func() {
 				defer wg.Done()
 				for idx := range jobs {
-					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache)
+					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, vpCfg)
 				}
 			}()
 		}

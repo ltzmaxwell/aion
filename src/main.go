@@ -644,7 +644,7 @@ func main() {
 		}
 	}
 	if cmd == "test" {
-		os.Exit(runTests(pos, depCerts, cSources, verbose, asJSON))
+		os.Exit(runTestsWith(pos, depCerts, cSources, verbose, asJSON, &vpCfg))
 	}
 	if len(pos) > 0 {
 		filePath = pos[0]
@@ -713,11 +713,28 @@ func main() {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
 	}
+	switch cmd {
+	case "check":
+		if !gpCfg.Enabled && !vpCfg.Enabled {
+			diag = refuseNopanic(f) // with a second prover, only after that one has looked
+		}
+	case "verify-cert": // judged with the prover the certificate names
+	case "emit-vpr", "emit-gno", "emit-smt":
+		for _, w := range uncheckedNopanic(f) {
+			fmt.Fprintln(os.Stderr, w)
+		}
+	default:
+		diag = settleNopanic(f, obs, &vpCfg)
+	}
+	if diag != nil {
+		printDiagnostic(*diag, asJSON)
+		os.Exit(1)
+	}
 
 	switch cmd {
 	case "check":
 		if !gpCfg.Enabled && !vpCfg.Enabled {
-			for _, w := range append(uncheckedNopanic(f), uncheckedRuleParts(f)...) {
+			for _, w := range uncheckedRuleParts(f) {
 				fmt.Fprintln(os.Stderr, w)
 			}
 		}
@@ -745,12 +762,17 @@ func main() {
 			}
 			if info != nil && info.Verdict == "verified" && len(info.VerifiedFns) > 0 {
 				obs = applyTier2Discharge(obs, info.VerifiedFns, "viper-"+info.Backend, vpObs)
+				dischargeNopanic(f, obs, emitted, info)
 				if viperOptFlag {
 					mergeViperElisions(f, emitted, info)
 				}
 			} else {
 				obs = append(obs, vpObs...)
 			}
+		}
+		if d := refuseNopanic(f); d != nil {
+			printDiagnostic(*d, asJSON)
+			os.Exit(1)
 		}
 		if exportSMT2DirPath != "" {
 			exRes, exErr := exportSMT2Dir(f, exportSMT2DirPath)
