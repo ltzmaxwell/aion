@@ -717,7 +717,7 @@ func main() {
 	switch cmd {
 	case "check":
 		if !gpCfg.Enabled && !vpCfg.Enabled {
-			for _, w := range uncheckedNopanic(f) {
+			for _, w := range append(uncheckedNopanic(f), uncheckedRuleParts(f)...) {
 				fmt.Fprintln(os.Stderr, w)
 			}
 		}

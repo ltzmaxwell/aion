@@ -764,6 +764,13 @@ type cgen struct {
 	wrFns          map[string]bool // functions that may change memory reached through a Ref
 	preSnapshotRCs []rcTemp
 	elisions       *ProofElisions
+	rules          *rulePlan
+	fnRules        *fnRules        // plan of the function being emitted; nil where no rule is checked
+	deepRule       map[string]bool // memo of holdsRule
+	lent           []string        // checks to run after the C call being emitted
+	arounds        *[]around       // when set, collects the structs a `mut` place goes through
+	inRequires     bool
+	wideInts       bool // integer arithmetic is exact: the body of a struct rule
 }
 
 func (g *cgen) exprUsesGhost(e Expr) bool {
@@ -1003,6 +1010,7 @@ func genC(f *File) (string, error) {
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
 		mainPath: f.Path,
+		rules:    rulesOf(f),
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -1046,6 +1054,12 @@ func genC(f *File) (string, error) {
 	head.WriteString(aionCNetRuntime)
 	head.WriteString(aionCThreadsRuntime)
 	head.WriteString(aionCCapsRuntime)
+	for _, sd := range f.Structs {
+		if len(sd.Invariants) > 0 {
+			head.WriteString(wideRuntimeC)
+			break
+		}
+	}
 	if activeSandboxPolicy != nil {
 		head.WriteString(aionCSandboxOSRuntime)
 	}
@@ -1169,6 +1183,7 @@ func genC(f *File) (string, error) {
 		}
 	}
 	out.WriteString("\n")
+	g.emitRuleFns(&out, orderedStructs, orderedEnums, true)
 	// Emit concrete-type vtable trampolines & boxing helpers for every (interface, struct) pair.
 	for _, id := range f.Interfaces {
 		for _, sd := range concreteStructs {
@@ -1182,6 +1197,7 @@ func genC(f *File) (string, error) {
 		g.emitClosure(&out, closures[cid], cid)
 	}
 
+	g.emitRuleFns(&out, orderedStructs, orderedEnums, false)
 	for _, fn := range f.Funcs {
 		if fn.Ghost {
 			continue
@@ -1273,6 +1289,17 @@ func (g *cgen) reachable() map[string]bool {
 		})
 	}
 	visit("main")
+	for _, sd := range g.structs {
+		for _, pt := range g.rules.partsOf(sd).run {
+			visitExpr(pt.expr, func(e Expr) {
+				if ce, ok := e.(*CallExpr); ok {
+					visit(ce.Callee)
+				} else {
+					visit(exprBaseName(e))
+				}
+			}, nil)
+		}
+	}
 	// Mark all methods of concrete structs that structurally implement any interface as reachable.
 	for _, id := range g.ifaces {
 		for _, sd := range g.structs {
@@ -2087,6 +2114,8 @@ func cType(ty string) string {
 		return "AionSlice_" + mutexCType(strings.TrimPrefix(ty, "slice:"))
 	}
 	switch ty {
+	case "wide":
+		return "__int128"
 	case "i8":
 		return "int8_t"
 	case "i16":
@@ -2193,7 +2222,9 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	}
 	for _, ct := range fn.Contracts {
 		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+			g.inRequires = true
 			c, t := g.expr(ct.Expr)
+			g.inRequires = false
 			g.flushPre("    ")
 			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
 			g.flushTemps("    ")
@@ -2386,6 +2417,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.preSnapshotRCs = nil
 	g.cnames, g.paramVars, g.alwaysGhost = nil, nil, alwaysGhostVars(fn)
 	g.resetOrder(fn.Params, fn.Body)
+	g.fnRules = g.rules.of(fn)
 	g.scanDefers(fn.Body)
 	needsCallGuard := g.fnMayCallOrRecurse(fn)
 	g.traceActive = g.fnNeedsTrace(fn)
@@ -2459,6 +2491,9 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.block(fn.Body, "    ", "", false)
 	g.emitDefers("    ")
 	g.emitScopeCleanup(&buf, "    ", g.scopes[0])
+	if isVoidFn(fn) {
+		g.exitRules(&buf, "    ")
+	}
 	if (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 {
 		g.inEnsures = true
 		g.usePre = false
@@ -2699,6 +2734,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			} else {
 				fmt.Fprintf(buf, "%s    %s = _fval;\n%s}\n", indent, target, indent)
 			}
+			g.refRules(s, indent)
 			g.flushTemps(indent)
 		case *IndexAssignStmt:
 			bt := g.lookup(s.Base, s.Span)
@@ -2872,7 +2908,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			tempsLen := len(g.stmtTemps)
 			cleanupLen := len(withScope.cleanupLines)
 			rcLen := len(withScope.ownedRC)
-			if addr, ty, ok := g.lvalueAddrEx(s.Target, s.IsMut, withScope); ok {
+			var addr, ty string
+			var ok bool
+			near := g.collectAround(func() { addr, ty, ok = g.lvalueAddrEx(s.Target, s.IsMut, withScope) })
+			if ok {
+				g.preCheck(g.mutUse(s.Target, addr, ty))
 				if strings.HasPrefix(ty, "mutex:") {
 					g.flushPre(inner)
 					g.tempSeq++
@@ -2951,6 +2991,10 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					g.flushTemps(inner)
 				}
 			}
+			if !ok {
+				near = nil
+			}
+			g.withRules(s, withScope, near)
 			g.block(s.Body, inner, arena, true)
 			g.emitScopeCleanup(buf, inner, withScope)
 			g.scopes = g.scopes[:len(g.scopes)-1]
@@ -3117,6 +3161,7 @@ func (g *cgen) emitReturnUnwindAndEnsures(indent string, isMulti bool) {
 	if len(g.scopes) > 0 {
 		g.emitScopeCleanup(buf, indent, g.scopes[0])
 	}
+	g.exitRules(buf, indent)
 	savedScopes := g.scopes
 	g.scopes = []*cscope{{vars: g.paramVars}}
 	g.push()
@@ -3265,6 +3310,9 @@ func (g *cgen) val(c, t, want string) string {
 	if strings.HasPrefix(t, "structptr:") && want == "struct:"+strings.TrimPrefix(t, "structptr:") {
 		return "(*" + c + ")"
 	}
+	if t == "wide" && isIntType(want) {
+		return fmt.Sprintf("((%s)%s)", cType(want), g.fromWide(c, want))
+	}
 	if t == want || want == "bool" || (t == "bool" && want == "i64") {
 		return c
 	}
@@ -3324,11 +3372,23 @@ func (g *cgen) expr(e Expr) (string, string) {
 		return v.c, v.ty
 	}
 	c, t := g.exprText(e)
+	c = g.checkedValue(e, c, t)
 	if len(c) > 2*maxCNesting && isScalarTy(t) && cNesting(c) > maxCNesting {
 		v := g.stable(c, t)
 		return v.c, v.ty
 	}
 	return c, t
+}
+
+// pathBase evaluates the base of a field access; the rule of a variable read in part is not checked.
+func (g *cgen) pathBase(e Expr) (string, string) {
+	switch e.(type) {
+	case *IdentExpr, *FieldExpr:
+		if _, pinned := g.pins[e]; !pinned {
+			return g.exprText(e)
+		}
+	}
+	return g.expr(e)
 }
 
 // maxCNesting is the bracket depth at which a number moves into a temporary; clang rejects
@@ -3424,6 +3484,8 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				src := v.value()
 				if capInfo.ByRef {
 					src = v.addr()
+				} else {
+					g.captureRule(ex, v)
 				}
 				inits = append(inits, fmt.Sprintf(".%s = %s", cIdent(capInfo.Name), src))
 			}
@@ -3437,6 +3499,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				g.unknownVar(ex.Span, "captured variable", capInfo.Name)
 				return "0", "i64"
 			}
+			g.captureRule(ex, v)
 			cargs = append(cargs, v.value())
 		}
 		return g.hoistTemp(fmt.Sprintf("aion_clos_new_%d(%s)", cid, strings.Join(cargs, ", ")), fnTy), fnTy
@@ -3444,6 +3507,10 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		c, t := g.expr(ex.X)
 		if ex.Op == "!" {
 			return fmt.Sprintf("(!(%s))", g.val(c, t, t)), "bool"
+		}
+		if g.wideInts && isWideOrInt(t) {
+			c, t, _ = g.wideBinary("-", "0", "i64", c, t)
+			return c, t
 		}
 		switch t {
 		case "i8", "i16", "i32", "i64":
@@ -3469,7 +3536,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				}
 			}
 		}
-		xc, xt := g.expr(ex.X)
+		xc, xt := g.pathBase(ex.X)
 		if id, ok := ex.X.(*IdentExpr); ok {
 			if v := g.find(id.Name); v != nil && isStructPtr(v.ty) && xc == v.value() {
 				xc, xt = v.ref(), v.ty
@@ -3562,10 +3629,11 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				}
 			}
 		}
+		lit := fmt.Sprintf("(AionStruct_%s){%s}", ex.TypeName, strings.Join(inits, ", "))
 		if len(inits) == 0 {
-			return fmt.Sprintf("(AionStruct_%s){0}", ex.TypeName), "struct:" + ex.TypeName
+			lit = fmt.Sprintf("(AionStruct_%s){0}", ex.TypeName)
 		}
-		return fmt.Sprintf("(AionStruct_%s){%s}", ex.TypeName, strings.Join(inits, ", ")), "struct:" + ex.TypeName
+		return g.checkedLit(ex, sd, provided, lit), "struct:" + ex.TypeName
 	case *IndexExpr:
 		var bc, bt string
 		base := ex.BaseExpr
@@ -3644,6 +3712,11 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		defer g.pinExprs(ex.Left, ex.Right)()
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
+		if g.wideInts {
+			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
+				return c, t
+			}
+		}
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
 		}
@@ -3837,7 +3910,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			st = g.valTy(*ex.MakeType)
 		}
 		c, t := unary()
-		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", cType(st), g.val(c, t, "i64")), st), st
+		n := g.val(c, t, "i64")
+		if et := g.sliceElemValTy(st); g.holdsRule(et) {
+			n = g.plainTemp(n, "i64")
+			g.checkedZero(ex, et, n+" > 0")
+		}
+		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", cType(st), n), st), st
 	}
 	madeTy := func(kind, callee string) string {
 		if ex.MakeType != nil {
@@ -3865,6 +3943,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		if len(ex.Args) >= 1 {
 			vc, vt := argv(0)
 			initExpr = g.coerce(vc, vt, elemTy)
+		} else {
+			g.checkedZero(ex, elemTy, "")
 		}
 		return g.hoistTemp(fmt.Sprintf("%s_new(%s)", mutexCType(mut), initExpr), mut), mut
 	}
@@ -4070,8 +4150,10 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			kc = ktmp
 		}
 		vc, vct := argv(2)
-		var mc, mt string
-		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && strings.HasPrefix(ty, "map:") {
+		var mc, mt, addr, ty string
+		var ok bool
+		near := g.collectAround(func() { addr, ty, ok = g.lvalueAddr(ex.Args[0].Expr) })
+		if ok && strings.HasPrefix(ty, "map:") {
 			mt = ty
 			mc = fmt.Sprintf("%s_cow(%s)", cType(mt), addr)
 		} else {
@@ -4094,7 +4176,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(vtmp, vt))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: vtmp, ty: vt})
 		}
-		return fmt.Sprintf("%s_set(%s, %s, %s)", cType(mt), mc, kval, vtmp), "i64"
+		return g.afterBuiltin(ex, fmt.Sprintf("%s_set(%s, %s, %s)", cType(mt), mc, kval, vtmp), near), "i64"
 	case "map_get":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "map_get expects (map, key)")
@@ -4114,7 +4196,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ktmp, kt))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: kt})
 		}
-		return fmt.Sprintf("%s_get(%s, %s)", cType(mt), mc, ktmp), vt
+		return g.checkedResult(ex, fmt.Sprintf("%s_get(%s, %s)", cType(mt), mc, ktmp), vt), vt
 	case "map_has":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "map_has expects (map, key)")
@@ -4137,8 +4219,10 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return "0LL", "i64"
 		}
 		kc, kct := argv(1)
-		var mc, mt string
-		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && strings.HasPrefix(ty, "map:") {
+		var mc, mt, addr, ty string
+		var ok bool
+		near := g.collectAround(func() { addr, ty, ok = g.lvalueAddr(ex.Args[0].Expr) })
+		if ok && strings.HasPrefix(ty, "map:") {
 			mt = ty
 			mc = fmt.Sprintf("%s_cow(%s)", cType(mt), addr)
 		} else {
@@ -4152,7 +4236,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ktmp, kt))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ktmp, ty: kt})
 		}
-		return fmt.Sprintf("%s_del(%s, %s)", cType(mt), mc, ktmp), "i64"
+		return g.afterBuiltin(ex, fmt.Sprintf("%s_del(%s, %s)", cType(mt), mc, ktmp), near), "i64"
 	case "map_keys":
 		mc, mt := unary()
 		kt, _ := g.mapKeyValTy(mt)
@@ -4257,9 +4341,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		elemTy := g.elemValTyFromKey(strings.TrimPrefix(ct, "chan:"))
 		resExpr := fmt.Sprintf("%s_%s(%s).r0", chanCType(ct), strings.TrimPrefix(ex.Callee, "chan_"), cc)
 		if g.isManagedRC(elemTy) {
-			return g.hoistTemp(resExpr, elemTy), elemTy
+			resExpr = g.hoistTemp(resExpr, elemTy)
 		}
-		return resExpr, elemTy
+		return g.checkedResult(ex, resExpr, elemTy), elemTy
 	case "chan_recv_timeout":
 		cc, ct := argv(0)
 		if !strings.HasPrefix(ct, "chan:") {
@@ -4270,9 +4354,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		tc, tt := argv(1)
 		resExpr := fmt.Sprintf("%s_recv_timeout(%s, %s).r0", chanCType(ct), cc, g.val(tc, tt, "i64"))
 		if g.isManagedRC(elemTy) {
-			return g.hoistTemp(resExpr, elemTy), elemTy
+			resExpr = g.hoistTemp(resExpr, elemTy)
 		}
-		return resExpr, elemTy
+		return g.checkedResult(ex, resExpr, elemTy), elemTy
 	case "chan_len":
 		cc, ct := argv(0)
 		if !strings.HasPrefix(ct, "chan:") {
@@ -4304,9 +4388,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		elemTy := g.elemValTyFromKey(strings.TrimPrefix(mt, "mutex:"))
 		resExpr := fmt.Sprintf("%s_get(%s)", mutexCType(mt), mc)
 		if g.isManagedRC(elemTy) {
-			return g.hoistTemp(resExpr, elemTy), elemTy
+			resExpr = g.hoistTemp(resExpr, elemTy)
 		}
-		return resExpr, elemTy
+		return g.checkedResult(ex, resExpr, elemTy), elemTy
 	case "mutex_set":
 		mc, mt := argv(0)
 		if !strings.HasPrefix(mt, "mutex:") {
@@ -4417,8 +4501,10 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		// Sequence value evaluation strictly BEFORE CoW on the slice so mutating the slice inside
 		// the pushed expression cannot UAF the CoW handle.
 		vc, vt := argv(1)
-		var sc, st string
-		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && strings.HasPrefix(ty, "slice:") {
+		var sc, st, addr, ty string
+		var ok bool
+		near := g.collectAround(func() { addr, ty, ok = g.lvalueAddr(ex.Args[0].Expr) })
+		if ok && strings.HasPrefix(ty, "slice:") {
 			st = ty
 			sc = fmt.Sprintf("%s_cow(%s)", cType(st), addr)
 		} else {
@@ -4432,7 +4518,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		ptmp := fmt.Sprintf("_pv_%d", g.tempSeq)
 		if st == "slice:u8" {
 			fmt.Fprintf(&g.stmtPre, "uint8_t %s = (uint8_t)%s;\n", ptmp, g.val(vc, vt, "i64"))
-			return fmt.Sprintf("AionSliceU8_push(%s, %s)", sc, ptmp), "i64"
+			return g.afterBuiltin(ex, fmt.Sprintf("AionSliceU8_push(%s, %s)", sc, ptmp), near), "i64"
 		}
 		et := g.sliceElemValTy(st)
 		fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(et), ptmp, g.coerce(vc, vt, et))
@@ -4440,7 +4526,7 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(ptmp, et))
 			g.stmtTemps = append(g.stmtTemps, rcTemp{name: ptmp, ty: et})
 		}
-		return fmt.Sprintf("%s_push(%s, %s)", cType(st), sc, ptmp), "i64"
+		return g.afterBuiltin(ex, fmt.Sprintf("%s_push(%s, %s)", cType(st), sc, ptmp), near), "i64"
 	case "append":
 		if len(ex.Args) != 2 {
 			g.fail(ex.Span, "append expects (slice, val)")
@@ -4666,7 +4752,12 @@ func (g *cgen) callUser(fn *FnDecl, ex *CallExpr) (string, string) {
 		}
 		return exprStr, retTy
 	}
-	callStr := fmt.Sprintf("%s(%s)", name, g.args(fn, ex.Args))
+	var callArgs string
+	near := g.collectAround(func() { callArgs = g.args(fn, ex.Args) })
+	callStr := fmt.Sprintf("%s(%s)", name, callArgs)
+	if fn.ExternABI != "" {
+		return g.externCall(fn, ex, callStr, retTy, near)
+	}
 	if g.isManagedRC(retTy) {
 		return g.hoistTemp(callStr, retTy), retTy
 	}
@@ -4727,6 +4818,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 	var refs []refArgInfo
 	var mutPtrs []string
 	var kept []rcTemp
+	var checks []string // rules of the structs around `mut` places, tested once the call returns
 	onRefForArg := func(argIdx int) func(string, string, Expr) string {
 		return func(refExpr, refTy string, baseExpr Expr) string {
 			kr := fmt.Sprintf("_kr_%d", g.tempSeq)
@@ -4759,7 +4851,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			tempsLen := len(g.stmtTemps)
 			keptLen := len(kept)
 			refsLen := len(refs)
-			if addr, lt, ok := g.lvalueAddrWithRefHook(a.Expr, true, nil, onRefForArg(i)); ok && lt == pt {
+			if addr, lt, near, ok := g.mutPlace(a.Expr, onRefForArg(i)); ok && lt == pt {
 				if g.stmtPre.Len() > 0 {
 					body.WriteString(strings.ReplaceAll(g.stmtPre.String(), "\n", " "))
 				}
@@ -4767,6 +4859,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
 				g.tempSeq++
 				fmt.Fprintf(&body, "%s* %s = %s; ", cType(pt), mp, addr)
+				checks = append(checks, g.aroundChecks(ruleKey{node: a.Expr}, a.Expr.exprSpan(), near)...)
 				mutPtrs = append(mutPtrs, mp)
 				cargs = append(cargs, mp)
 				continue
@@ -4797,14 +4890,15 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			tempsLen := len(g.stmtTemps)
 			keptLen := len(kept)
 			refsLen := len(refs)
-			if addr, lt, ok := g.lvalueAddrWithRefHook(a.Expr, true, nil, onRefForArg(i)); ok && lt == wantStruct {
+			if addr, lt, near, ok := g.mutPlace(a.Expr, onRefForArg(i)); ok && lt == wantStruct {
 				if g.stmtPre.Len() > 0 {
 					body.WriteString(strings.ReplaceAll(g.stmtPre.String(), "\n", " "))
 				}
 				g.stmtPre = savedPre
 				mp := fmt.Sprintf("_mp_%d", g.tempSeq)
 				g.tempSeq++
-				fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), mp, addr)
+				fmt.Fprintf(&body, "%s %s = %s; %s ", cType(pt), mp, addr, g.mutUse(a.Expr, mp, wantStruct))
+				checks = append(checks, g.aroundChecks(ruleKey{node: a.Expr}, a.Expr.exprSpan(), near)...)
 				mutPtrs = append(mutPtrs, mp)
 				cargs = append(cargs, mp)
 				continue
@@ -4914,6 +5008,9 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 	} else {
 		fmt.Fprintf(&body, "%s; ", callExpr)
 	}
+	for _, line := range checks {
+		body.WriteString(line + " ")
+	}
 	// 4. Release borrow_state locks in reverse order immediately after the call returns.
 	for i := len(refs) - 1; i >= 0; i-- {
 		r := refs[i]
@@ -5012,18 +5109,22 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 			switch {
 			case strings.HasPrefix(baseTy, "struct:"):
 				sn := strings.TrimPrefix(baseTy, "struct:")
+				g.noteAround(ex.X, baseAddr, baseTy)
 				return fmt.Sprintf("&((%s)->%s)", baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 			case strings.HasPrefix(baseTy, "ref:"):
 				sn := strings.TrimPrefix(baseTy, "ref:")
 				if onRef != nil {
 					kr := onRef(fmt.Sprintf("*(%s)", baseAddr), baseTy, ex.X)
+					g.noteAround(ex.X, kr, "struct:"+sn)
 					return fmt.Sprintf("&(%s->%s)", kr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 				}
 				if lockScope != nil {
 					wr := g.lockWithRef(fmt.Sprintf("*(%s)", baseAddr), baseTy, ex.X, isMut, lockScope)
+					g.noteAround(ex.X, wr, "struct:"+sn)
 					return fmt.Sprintf("&(%s->%s)", wr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 				}
 				if g.isMutRef(ex.X) {
+					g.noteAround(ex.X, fmt.Sprintf("(*(%s))", baseAddr), "struct:"+sn)
 					if g.elisions.isNonNullProven(ex) {
 						g.elisions.Stats.NonNullElided++
 						return fmt.Sprintf("&((*(%s))->%s)", baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
@@ -5031,6 +5132,11 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 					return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_nonnull(*(%s)))->%s)", sn, baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 				}
 				if isMut {
+					if g.arounds != nil && g.ruledStruct("struct:"+sn) != nil {
+						ptr := g.plainTemp(fmt.Sprintf("(AionStruct_%s*)aion_ref_wr(*(%s))", sn, baseAddr), "structptr:"+sn)
+						g.noteAround(ex.X, ptr, "struct:"+sn)
+						return fmt.Sprintf("&(%s->%s)", ptr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
+					}
 					return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_wr(*(%s)))->%s)", sn, baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 				}
 				return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_rd(*(%s)))->%s)", sn, baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
@@ -5045,10 +5151,12 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 			sn := strings.TrimPrefix(xt, "ref:")
 			if onRef != nil {
 				kr := onRef(xc, xt, ex.X)
+				g.noteAround(ex.X, kr, "struct:"+sn)
 				return fmt.Sprintf("&(%s->%s)", kr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 			}
 			if lockScope != nil {
 				wr := g.lockWithRef(xc, xt, ex.X, isMut, lockScope)
+				g.noteAround(ex.X, wr, "struct:"+sn)
 				return fmt.Sprintf("&(%s->%s)", wr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 			}
 			if g.isMutRef(ex.X) {
@@ -5059,6 +5167,11 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 				return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_nonnull(%s))->%s)", sn, xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 			}
 			if isMut {
+				if g.arounds != nil && g.ruledStruct("struct:"+sn) != nil {
+					ptr := g.plainTemp(fmt.Sprintf("(AionStruct_%s*)aion_ref_wr(%s)", sn, xc), "structptr:"+sn)
+					g.noteAround(ex.X, ptr, "struct:"+sn)
+					return fmt.Sprintf("&(%s->%s)", ptr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
+				}
 				return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_wr(%s))->%s)", sn, xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 			}
 			return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_rd(%s))->%s)", sn, xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
@@ -5135,8 +5248,19 @@ func (g *cgen) args(fn *FnDecl, args []CallArg) string {
 				continue
 			}
 		}
+		if fn.Params[i].Mode == ModeMut && fn.ExternABI != "" && strings.HasPrefix(pt, "structptr:") && g.holdsRule("struct:"+pt[len("structptr:"):]) {
+			if addr, ty, ok := g.lvalueAddr(a.Expr); ok {
+				g.preCheck(g.mutUse(a.Expr, addr, ty))
+				out = append(out, g.lentToC(a.Expr, g.plainTemp(addr, pt), ty))
+				continue
+			}
+		}
 		c, t := g.expr(a.Expr)
-		out = append(out, g.argOne(fn.Params[i], c, t, pt))
+		arg := g.argOne(fn.Params[i], c, t, pt)
+		if fn.ExternABI != "" && strings.HasPrefix(pt, "ref:") {
+			arg = g.lentToC(a.Expr, arg, "struct:"+pt[len("ref:"):])
+		}
+		out = append(out, arg)
 	}
 	return strings.Join(out, ", ")
 }

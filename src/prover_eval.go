@@ -591,10 +591,12 @@ func (p *prover) eval(e Expr) symVal {
 		return symVal{ty: TypeRef{Name: "str"}, ln: linConst(int64(len(x.Val))), hasLen: true}
 	case *IdentExpr:
 		if v := p.lookVar(x.Name); v != nil {
-			return p.readPlace(v.key, v.ty)
+			return p.useWhole(x, ruleKey{node: x}, p.readPlace(v.key, v.ty), x.Span)
 		}
+	case *FnLitExpr:
+		p.captureRules(x)
 	case *FieldExpr:
-		return p.evalField(x)
+		return p.useWhole(x, ruleKey{node: x}, p.evalField(x), x.Span)
 	case *IndexExpr:
 		return p.evalIndex(x)
 	case *SliceExpr:
@@ -663,6 +665,8 @@ func (p *prover) evalStructLit(x *StructLitExpr) symVal {
 		tys[f.Name] = f.Type
 		if scalarType(f.Type.Name) {
 			out.flds[f.Name] = linConst(0)
+		} else if isSeqType(f.Type.Name) {
+			out.flds["len("+f.Name+")"] = linConst(0)
 		}
 	}
 	for i, f := range x.Fields {
@@ -676,8 +680,11 @@ func (p *prover) evalStructLit(x *StructLitExpr) symVal {
 		}
 		if v.hasLen {
 			out.flds["len("+name+")"] = v.ln
+		} else {
+			delete(out.flds, "len("+name+")")
 		}
 	}
+	p.litRules(x, sd, out)
 	return out
 }
 
@@ -696,7 +703,7 @@ func (p *prover) evalIndex(x *IndexExpr) symVal {
 		p.bx.tighten(cons{v.num, ">="})
 		p.bx.tighten(cons{v.num.scale(-1).add(linConst(255)), ">="})
 	}
-	return v
+	return p.assumeRule(v)
 }
 
 // checkIndex reports whether idx is certainly inside seq; otherwise the access traps on a bad one.
@@ -1005,6 +1012,9 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 
 func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 	ty := p.typeOf(x, p.look)
+	if v, done := p.builtinRules(x, vals, ty); done {
+		return v
+	}
 	switch {
 	case isIntType(x.Callee) && len(vals) == 1:
 		return p.convert(vals[0], TypeRef{Name: x.Callee})
@@ -1112,6 +1122,11 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 	}
 	eff := p.effectsOf(func(s *effScan) { s.call(x) })
 	p.forget(eff)
+	for _, a := range x.Args {
+		if a.Mode == ModeMut {
+			p.aroundRules(a.Expr, x.Span)
+		}
+	}
 	post := cloneEnv(pre)
 	for k, l := range pre {
 		post["old:"+k] = l
@@ -1131,6 +1146,9 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 				p.applySummary(fn, prm, sd, place, pre)
 			}
 			after = p.readPlace(place, pty)
+			if lent {
+				p.assumeRule(after)
+			}
 			after.ty = prm.Type
 		case isPlace && !isStruct && sameType(pty, prm.Type):
 			after = p.readPlace(place, pty)
@@ -1160,6 +1178,7 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 				res.flds["len("+f.Name+")"] = l
 			}
 		}
+		p.assumeRule(res)
 	}
 	p.bindArg(post, "result", res)
 	if fn == p.fn {
