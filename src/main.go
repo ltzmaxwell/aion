@@ -740,6 +740,7 @@ func main() {
 		}
 		var gpInfo *GnoproveInfo
 		var vpInfo *ViperInfo
+		removed := removedByBuiltin(f, obs, nil)
 		if gpCfg.Enabled {
 			gpObs, info, gpDiag := runGnoproveVerify(f, gpCfg)
 			gpInfo = info
@@ -763,6 +764,7 @@ func main() {
 			if info != nil && info.Verdict == "verified" && len(info.VerifiedFns) > 0 {
 				obs = applyTier2Discharge(obs, info.VerifiedFns, "viper-"+info.Backend, vpObs)
 				dischargeNopanic(f, obs, emitted, info)
+				removed = removedByBuiltin(f, obs, info)
 				if viperOptFlag {
 					mergeViperElisions(f, emitted, info)
 				}
@@ -843,10 +845,11 @@ func main() {
 			c := certForWithTier2(u, obs, gpInfo, vpInfo)
 			if asJSON {
 				b, _ := json.MarshalIndent(map[string]any{
-					"status":        c.Status,
-					"fully_proven":  c.FullyProven,
-					"prover_info":   c.ProverInfo,
-					"trust_summary": c.TrustSummary,
+					"status":         c.Status,
+					"fully_proven":   c.FullyProven,
+					"prover_info":    c.ProverInfo,
+					"trust_summary":  c.TrustSummary,
+					"removed_checks": removed,
 				}, "", "  ")
 				fmt.Println(string(b))
 			} else {
@@ -883,7 +886,7 @@ func main() {
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
 				}
-				for _, l := range trustLines(c) {
+				for _, l := range append(trustLines(c), removed.lines()...) {
 					fmt.Println(l)
 				}
 			}

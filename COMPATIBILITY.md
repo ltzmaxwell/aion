@@ -36,6 +36,7 @@
 - `trust_summary` has a new list, `hidden_promises`: promises of functions used as values, and of interface methods, that nobody proved. `status` does not count them, so imports still accept the package, but `fully_proven` is false and the function is no longer in `proven_fns`.
 - A `proof_assert` in a `ghost` block, and the `requires` of what such a block calls, are now listed as `tier2_pending`. Nothing looked at them without `--viper`, and the certificate did not say so.
 - A generic function that is used is listed only once for each type it is used with. One that is not used is never judged, and is in `runtime_checked_fns`.
+- `check --viper` now records which built-in proofs Viper confirmed (`confirmed_by` in an obligation) and which it did not (`trust_summary.unconfirmed`). Certificates made with `--viper` must be made again, and signed ones signed again. Nothing is accepted or refused that was not before; a failure under `--viper` at a promise the built-in prover proved now says that the two provers disagree.
 - Upgrading `aionc` will **never** turn a sound runtime-checked `"unknown"` obligation into an unsound `"proven"` claim. Every release validates proof-guided check elision via differential testing (`src/prover_diff_test.go`).
 
 ---

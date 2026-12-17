@@ -26,6 +26,7 @@ type TrustSummary struct {
 	AssumedFns     []string        `json:"assumed_fns,omitempty"`        // imported functions used here: their own certificate answers for them
 	AlwaysEnds     []string        `json:"always_ends_fns,omitempty"`    // never run forever: each call returns or stops with an error
 	NotShownToEnd  []UnshownEnd    `json:"not_shown_to_end,omitempty"`   // the others; what is proven about them holds when they return
+	Unconfirmed    []Unconfirmed   `json:"unconfirmed,omitempty"`        // after a Viper run: what only the built-in prover proved
 }
 
 // ProverInfo reports exact per-tier solver usage and Z3/gnoprove/viper availability (no silent fallback).
@@ -394,6 +395,10 @@ func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *V
 		})
 	}
 	trust.leaveOpen(u.File, gpInfo, vpInfo)
+	obs, unconfirmed := confirm(u.File, obs, vpInfo)
+	if trust != nil {
+		trust.Unconfirmed = unconfirmed
+	}
 	pi := computeProverInfoWithTier2(obs, gpInfo, vpInfo)
 	return buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
 }
