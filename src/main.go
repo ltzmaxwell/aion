@@ -838,6 +838,9 @@ func main() {
 							mutExtra += fmt.Sprintf(" timed_out=%d invalid=%d", m.TimedOut, m.Invalid)
 						}
 					}
+					if len(pi.Viper.NotChecked) > 0 {
+						mutExtra += " not_checked=" + strings.Join(pi.Viper.NotChecked, ",")
+					}
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d viper=%d unknown=%d viper_backend=%s overflow=%t vacuity=%t strict_ai=%t covered=%d vpr_lines=%d%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsViper, pi.ObligationsUnknown,
 						pi.Viper.Backend, pi.Viper.CheckOverflow, pi.Viper.Vacuity, pi.Viper.StrictAI, pi.Viper.Covered, pi.Viper.VprLines, mutExtra)

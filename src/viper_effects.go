@@ -283,6 +283,19 @@ func (g *vipergen) computeIndirectEffects(f *File) {
 			work = append(work, c)
 		}
 	}
+	outside := false
+	for _, e := range byName {
+		outside = outside || (e.indirect && f.Package != "main")
+	}
+	if outside {
+		// Code outside a library may implement its interfaces and pass it closures; such code can
+		// change any field of any object it reaches.
+		for name := range g.refStructs {
+			if sd := g.structs[name]; sd != nil {
+				g.indirectWrites.add(sd, "")
+			}
+		}
+	}
 	for changed := true; changed; {
 		changed = false
 		for nm, e := range byName {

@@ -840,14 +840,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		if len(ex.TypeArgs) == 1 {
 			// `fs[i](x)` parses like a generic call; with a variable `fs` it calls an element.
 			if _, isVar := vars[ex.Callee]; isVar {
-				var idx Expr = &IdentExpr{Name: ex.TypeArgs[0].Name, Span: ex.TypeArgs[0].Span}
-				if n := strings.TrimPrefix(ex.TypeArgs[0].Name, "#const:"); n != ex.TypeArgs[0].Name {
-					v, _ := strconv.ParseInt(n, 0, 64)
-					idx = &IntLitExpr{Val: v, UVal: uint64(v), Span: ex.TypeArgs[0].Span}
-				}
-				fv := &IndexExpr{Base: ex.Callee, Index: idx, Span: ex.Span}
-				ex.Callee, ex.TypeArgs = ".()", nil
-				ex.Args = append([]CallArg{{Expr: fv, Span: ex.Span}}, ex.Args...)
+				callElement(ex)
 			}
 		}
 		if dot := strings.IndexByte(ex.Callee, '.'); dot > 0 {
@@ -964,6 +957,18 @@ func (m *monomorphizer) methodOf(ty TypeRef, meth string) *FnDecl {
 
 // resolvePostfix turns a call on an expression into a named call: the receiver's method,
 // or a small generated function that binds the value to a parameter and uses it there.
+// callElement rewrites `fs[i](x)`, which parses like a generic call, to call an element of fs.
+func callElement(ex *CallExpr) {
+	var idx Expr = &IdentExpr{Name: ex.TypeArgs[0].Name, Span: ex.TypeArgs[0].Span}
+	if n := strings.TrimPrefix(ex.TypeArgs[0].Name, "#const:"); n != ex.TypeArgs[0].Name {
+		v, _ := strconv.ParseInt(n, 0, 64)
+		idx = &IntLitExpr{Val: v, UVal: uint64(v), Span: ex.TypeArgs[0].Span}
+	}
+	fv := &IndexExpr{Base: ex.Callee, Index: idx, Span: ex.Span}
+	ex.Callee, ex.TypeArgs = ".()", nil
+	ex.Args = append([]CallArg{{Expr: fv, Span: ex.Span}}, ex.Args...)
+}
+
 func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 	recv, op := &ex.Args[0], ex.Callee
 	ty, ok := m.inferExprType(recv.Expr, vars)
@@ -1596,6 +1601,9 @@ func (m *monomorphizer) cloneStmt(st Stmt, env map[string]TypeRef) Stmt {
 		return st
 	}
 }
+
+// copyExpr copies e, so that a pass which changes names in place sees each use once.
+func copyExpr(e Expr) Expr { return (&monomorphizer{}).cloneExpr(e, nil) }
 
 func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 	if e == nil {

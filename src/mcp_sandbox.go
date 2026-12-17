@@ -753,6 +753,7 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 		out["verdict"] = vInfo.Verdict
 		out["backend"] = vInfo.Backend
 		out["verified_fns"] = vInfo.VerifiedFns
+		out["not_checked_fns"] = vInfo.NotChecked
 		if len(vInfo.Diagnostics) > 0 {
 			out["diagnostics"] = vInfo.Diagnostics
 		}

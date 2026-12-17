@@ -140,14 +140,17 @@ func (g *vipergen) collectRefStructs(f *File) {
 		}
 		scanMut(fn.Body, refEnv)
 	}
+	outside := false // code outside this library may run in the middle of a function
 	for _, fn := range f.Funcs {
-		for nm := range g.scanEffects(fn.Params, nil, fn.Body, true).writes {
+		eff := g.scanEffects(fn.Params, nil, fn.Body, true)
+		for nm := range eff.writes {
 			mutatedOrSunk[nm] = true
 		}
+		outside = outside || (eff.indirect && f.Package != "main")
 	}
 	for nm := range g.refStructs {
 		sd := g.structs[nm]
-		if g.isRecursiveRefStruct(sd) && !mutatedOrSunk[nm] {
+		if g.isRecursiveRefStruct(sd) && !mutatedOrSunk[nm] && !outside {
 			g.persistentRefStructs[nm] = true
 		}
 	}

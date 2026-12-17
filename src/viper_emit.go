@@ -156,6 +156,7 @@ type vipergen struct {
 	deferByNode        map[*DeferStmt]string
 	writebacks         []viperWriteback
 	loopStack          []*viperLoopCtx
+	breakStack         []*viperLoopCtx // enclosing loops and switches, innermost last
 
 	// Source map & accounting
 	rawLocs     []rawViperLocEntry
@@ -1653,7 +1654,7 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 	g.defers = nil
 	g.deferByNode = map[*DeferStmt]string{}
 	g.writebacks = nil
-	g.loopStack = nil
+	g.loopStack, g.breakStack = nil, nil
 
 	// Reserve return names first so locals never collide with res0..resN / p_out.
 	var ps []string
@@ -3183,8 +3184,8 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 		g.emitWithStmt(buf, s, ind)
 
 	case *BreakStmt:
-		if len(g.loopStack) > 0 {
-			lp := g.loopStack[len(g.loopStack)-1]
+		if len(g.breakStack) > 0 {
+			lp := g.breakStack[len(g.breakStack)-1]
 			g.emitActiveWritebacks(buf, ind, lp.wbMark)
 			lp.usedBreak = true
 			g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
@@ -3249,6 +3250,7 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 		wbMark:     len(g.writebacks),
 	}
 	g.loopStack = append(g.loopStack, lctx)
+	g.breakStack = append(g.breakStack, lctx)
 
 	// If loop condition requires statement-level checks/calls, use `while (true)` + guarded break.
 	condIsPure := !g.exprNeedsStmts(s.Cond)
@@ -3406,6 +3408,7 @@ func (g *vipergen) emitWhileStmt(buf *bytes.Buffer, s *WhileStmt, ind string) {
 	}
 	forgetOutside()
 	g.loopStack = g.loopStack[:len(g.loopStack)-1]
+	g.breakStack = g.breakStack[:len(g.breakStack)-1]
 	for nm := range loopMod {
 		delete(g.fnLitBindings, nm)
 		delete(g.fnLitCaptures, nm)
@@ -3810,6 +3813,9 @@ func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) 
 		fmt.Fprintf(buf, "%s%s := %s\n", ind, scrut, sv)
 	}
 
+	out := &viperLoopCtx{breakLabel: fmt.Sprintf("__switch_break_%d", g.freshLabelID()), wbMark: len(g.writebacks)}
+	g.breakStack = append(g.breakStack, out)
+
 	var defaultCase *SwitchCase
 	var nonDefault []SwitchCase
 	for _, c := range s.Cases {
@@ -3862,6 +3868,10 @@ func (g *vipergen) emitSwitchStmt(buf *bytes.Buffer, s *SwitchStmt, ind string) 
 		fmt.Fprintf(buf, "%s}\n", curInd)
 	}
 	emitChain(0, ind)
+	g.breakStack = g.breakStack[:len(g.breakStack)-1]
+	if out.usedBreak {
+		fmt.Fprintf(buf, "%slabel %s\n", ind, out.breakLabel)
+	}
 	g.fnLitBindings = savedLits
 	g.fnLitCaptures = savedCaps
 	swMod := map[string]bool{}
@@ -4917,9 +4927,11 @@ func (g *vipergen) evalCallExpr(buf *bytes.Buffer, ind string, ex *CallExpr) (st
 		}
 	}
 
-	// 3. Builtins
-	if res, ty, ok := g.emitBuiltinCall(buf, ind, ex); ok {
-		return res, ty
+	// 3. Builtins; a package's own function of that name wins
+	if g.funcs[ex.Callee] == nil {
+		if res, ty, ok := g.emitBuiltinCall(buf, ind, ex); ok {
+			return res, ty
+		}
 	}
 
 	// 4. Known local/imported Aion function or method

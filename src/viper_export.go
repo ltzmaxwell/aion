@@ -2241,6 +2241,25 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 	if err := os.MkdirAll(filepath.Dir(outLeanPath), 0o755); err != nil {
 		return nil, err
 	}
+	text, doc := leanExport(f, f.Path, outLeanPath, onlyProved)
+	if err := os.WriteFile(outLeanPath, []byte(text), 0o644); err != nil {
+		return nil, err
+	}
+	manifestPath := leanManifestPath(outLeanPath)
+	if err := writeLeanManifest(manifestPath, doc); err != nil {
+		return nil, err
+	}
+	return &leanExportSummary{
+		ManifestPath:   manifestPath,
+		ProvedCount:    doc.UncheckedCount,
+		SorryCount:     doc.SorryCount,
+		SkippedCount:   doc.SkippedCount,
+		Untranslatable: doc.Untranslatable,
+	}, untranslatableErr("Lean 4", doc.Untranslatable)
+}
+
+// leanExport returns the Lean text for f and its manifest. `source` is the path written in the header.
+func leanExport(f *File, source, outLeanPath string, onlyProved bool) (string, leanManifest) {
 	structs := map[string]*StructDecl{}
 	pureStructs := map[string]*StructDecl{}
 	for _, sd := range f.Structs {
@@ -2262,7 +2281,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "/-!\n  Auto-generated Lean 4 proofs exported by Aion (`--export-lean`).\n")
-	fmt.Fprintf(&b, "  Source: %s | Package: %s\n", exportComment(f.Path), f.Package)
+	fmt.Fprintf(&b, "  Source: %s | Package: %s\n", exportComment(source), f.Package)
 	fmt.Fprintf(&b, "  Zero Mathlib dependency — independently checkable with `lean %s`.\n-/\n\n", exportComment(filepath.Base(outLeanPath)))
 	fmt.Fprintf(&b, "set_option maxRecDepth 2000\n\n")
 	ns := "AionProofs"
@@ -2683,14 +2702,9 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 	}
 	fmt.Fprintf(&b, "end %s\n", ns)
 
-	if err := os.WriteFile(outLeanPath, []byte(b.String()), 0o644); err != nil {
-		return nil, err
-	}
-
-	manifestPath := leanManifestPath(outLeanPath)
 	sum256 := sha256.Sum256([]byte(b.String()))
-	err := writeLeanManifest(manifestPath, leanManifest{
-		Source:         f.Path,
+	return b.String(), leanManifest{
+		Source:         source,
 		LeanFile:       outLeanPath,
 		LeanSHA256:     hex.EncodeToString(sum256[:]),
 		UncheckedCount: provedCnt,
@@ -2700,17 +2714,7 @@ func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*l
 		Skipped:        skipped,
 		Untranslatable: untranslatable,
 		Axioms:         []string{},
-	})
-	if err != nil {
-		return nil, err
 	}
-	return &leanExportSummary{
-		ManifestPath:   manifestPath,
-		ProvedCount:    provedCnt,
-		SorryCount:     sorryCnt,
-		SkippedCount:   len(skipped),
-		Untranslatable: untranslatable,
-	}, untranslatableErr("Lean 4", untranslatable)
 }
 
 // structInvsOf returns the invariants of the struct held by ty, directly or in a slice.
@@ -2781,6 +2785,33 @@ func markLeanProved(leanPath string, src []byte) error {
 		}
 	}
 	return writeLeanManifest(leanManifestPath(leanPath), doc)
+}
+
+// checkedByLean reports why doc does not show that Lean accepted the proofs exported from f.
+func (doc *leanManifest) checkedByLean(f *File) error {
+	if doc.SorryCount != 0 || doc.UncheckedCount != 0 {
+		return fmt.Errorf("Lean has not checked every premise (unchecked=%d, sorry=%d); export again with --verify-lean", doc.UncheckedCount, doc.SorryCount)
+	}
+	for _, p := range doc.Premises {
+		if p.ProofStatus != "proved_no_sorry" {
+			return fmt.Errorf("Lean has not checked premise %q (proof_status %q); export again with --verify-lean", p.Name, p.ProofStatus)
+		}
+	}
+	for _, onlyProved := range []bool{true, false} {
+		_, want := leanExport(f, doc.Source, doc.LeanFile, onlyProved)
+		if want.LeanSHA256 != doc.LeanSHA256 || len(want.Premises) != len(doc.Premises) {
+			continue
+		}
+		same := doc.ProvedCount == len(doc.Premises) && len(doc.Axioms) == 0
+		for i, p := range want.Premises {
+			q := doc.Premises[i]
+			same = same && p.Name == q.Name && p.LeanTheorem == q.LeanTheorem && p.SHA256 == q.SHA256
+		}
+		if same {
+			return nil
+		}
+	}
+	return fmt.Errorf("the manifest was made from a different source; export again with --verify-lean")
 }
 
 // verifyLeanFile runs the real Lean 4 kernel (`lean <path>`) and fails closed on ANY

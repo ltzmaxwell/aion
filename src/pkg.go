@@ -1162,24 +1162,29 @@ func qualify(dep *File, pkg string) {
 			own[fn.Name] = true
 		}
 	}
-	qualCall := func(c *CallExpr) {
-		if own[c.Callee] {
-			c.Callee = pkg + "." + c.Callee
+	// A package function is named by a call or as a value; a local of that name is neither.
+	r := &nameResolver{visit: func(p *string) {
+		if own[*p] {
+			*p = pkg + "." + *p
 		}
-	}
+	}}
 	for _, sd := range dep.Structs {
 		for _, inv := range sd.Invariants {
-			walkExprCalls(inv.Expr, qualCall)
+			r.push()
+			r.declare(&inv.Binder)
+			r.expr(inv.Expr)
+			r.pop()
 		}
 	}
+	result := "result" // what `ensures` calls the returned value
 	for _, fn := range dep.Funcs {
+		r.push()
+		r.declare(&result)
+		r.fn(fn)
+		r.pop()
 		if fn.Recv == nil {
 			fn.Name = pkg + "." + fn.Name
 		}
 		fn.Imported = true
-		for _, ct := range fn.Contracts {
-			walkExprCalls(ct.Expr, qualCall)
-		}
-		walkCalls(fn.Body, qualCall)
 	}
 }
