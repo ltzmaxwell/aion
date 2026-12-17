@@ -1,0 +1,7 @@
+package main
+
+// SPEC §1.2: An escape that the language does not define is refused.
+func main() i64 {
+    print_str("a\q")
+    return 0
+}

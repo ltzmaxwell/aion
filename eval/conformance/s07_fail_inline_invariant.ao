@@ -1,0 +1,19 @@
+package main
+
+// SPEC §7.1: A loop invariant in an inline function is judged too.
+func outer(n i64) i64 {
+    g := func(y i64) i64 {
+        var i i64 = y
+        for i < 9
+            invariant i <= 9
+        {
+            i = i + 1
+        }
+        return i
+    }
+    return g(5)
+}
+
+func main() i64 {
+    return 0
+}

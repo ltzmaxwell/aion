@@ -52,7 +52,7 @@ func runInitCLI(args []string) int {
 	}
 
 	files := map[string]string{
-		"aion.mod": fmt.Sprintf("module %s\naion 0.8\ncerts auto\ncaps strict\n", modName),
+		"aion.mod": fmt.Sprintf("module %s\naion 0.1\ncerts auto\ncaps strict\n", modName),
 		"core/vault.ao": `package core
 
 // Verified pure accounting core: zero OS/IO/Net capabilities.

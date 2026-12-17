@@ -963,7 +963,7 @@ func runModInit(modulePath, dir string) int {
 		fmt.Fprintf(os.Stderr, "aionc mod init: %s already exists\n", modFile)
 		return 1
 	}
-	content := fmt.Sprintf("module %s\naion 0.8\ncerts auto\ncaps strict\n", strings.TrimSpace(modulePath))
+	content := fmt.Sprintf("module %s\naion 0.1\ncerts auto\ncaps strict\n", strings.TrimSpace(modulePath))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

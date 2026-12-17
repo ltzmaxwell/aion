@@ -1,0 +1,16 @@
+package main
+
+// SPEC §7.1: A `decreases` that certainly grows is refused.
+func count(n i64) i64 {
+    var i i64 = 0
+    for i < n
+        decreases i
+    {
+        i = i + 1
+    }
+    return i
+}
+
+func main() i64 {
+    return 0
+}

@@ -1,0 +1,10 @@
+package main
+
+// SPEC §3.4: An i64 variable needs f64(...) before it meets a float.
+func add(n i64, x f64) f64 {
+    return n + x
+}
+
+func main() i64 {
+    return 0
+}
