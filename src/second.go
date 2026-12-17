@@ -198,6 +198,18 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 	}
 	inline := inlineNodes(f)
 	obs, _ = confirm(f, obs, v)
+	ruled := map[string][]Obligation{}
+	for _, o := range obs {
+		if o.Kind == "struct_invariant" {
+			ruled[o.Fn] = append(ruled[o.Fn], o)
+		}
+	}
+	ruleNodes := map[any]int{}
+	for k, st := range f.Elisions.SafeRule {
+		if st == elisionProven {
+			ruleNodes[k.node]++
+		}
+	}
 	for _, fn := range f.Funcs {
 		looked, rules := map[ViperSourceLoc]bool{}, map[fnPlace]bool{}
 		if v.fullRun() && !fn.Imported {
@@ -206,15 +218,13 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 					looked[ViperSourceLoc{Kind: l.Kind, InvIdx: l.InvIdx, ASTNode: l.ASTNode}] = true
 				}
 			}
-			for _, o := range obs {
-				if o.Fn == fn.Name && o.Kind == "struct_invariant" {
-					k := fnPlace{fn.Name, o.Line, o.Col}
-					if o.atExit {
-						k = fnPlace{fn.Name, fn.Span.Line, fn.Span.Col}
-					}
-					was, seen := rules[k]
-					rules[k] = o.ConfirmedBy != "" && (was || !seen)
+			for _, o := range ruled[fn.Name] {
+				k := fnPlace{fn.Name, o.Line, o.Col}
+				if o.atExit {
+					k = fnPlace{fn.Name, fn.Span.Line, fn.Span.Col}
 				}
+				was, seen := rules[k]
+				rules[k] = o.ConfirmedBy != "" && (was || !seen)
 			}
 		}
 		count := func(ok bool) {
@@ -229,7 +239,9 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 		}
 		ruleAt := map[any]Span{fn: fn.Span}
 		visitStmts(fn.Body, func(e Expr) {
-			ruleAt[e] = e.exprSpan()
+			if ruleNodes[e] > 0 {
+				ruleAt[e] = e.exprSpan()
+			}
 			switch x := e.(type) {
 			case *BinaryExpr:
 				if f.Elisions.SafeArith[x].state == elisionProven {
@@ -247,7 +259,9 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 				check(e, 0, "bounds")
 			}
 		}, func(s Stmt) {
-			ruleAt[s] = s.stmtSpan()
+			if ruleNodes[s] > 0 {
+				ruleAt[s] = s.stmtSpan()
+			}
 			if f.Elisions.SafeBounds[s] == elisionProven {
 				check(s, 0, "bounds")
 			}
@@ -259,9 +273,9 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 				}
 			}
 		})
-		for k, st := range f.Elisions.SafeRule {
-			if sp, here := ruleAt[k.node]; here && st == elisionProven {
-				count(!inline[k.node] && rules[fnPlace{fn.Name, sp.Line, sp.Col}])
+		for node, sp := range ruleAt {
+			for i := 0; i < ruleNodes[node]; i++ {
+				count(!inline[node] && rules[fnPlace{fn.Name, sp.Line, sp.Col}])
 			}
 		}
 	}
