@@ -28,6 +28,7 @@ type constVal struct {
 	sval  string
 	bval  bool
 	typ   string
+	stops bool // computing it fails at run time; see constStop
 }
 
 func (v constVal) toExpr(sp Span) Expr {
@@ -97,12 +98,27 @@ func wrapInt(v *big.Int, typ string) *big.Int {
 	return r
 }
 
+// constStop stands for a value whose computation fails, such as `1 / 0`. It keeps the type,
+// so that an expression which never runs it is still checked.
+func constStop(k constKind, typ string) constVal {
+	return constVal{kind: k, num: big.NewInt(1), ival: 1, fval: 1, typ: typ, stops: true}
+}
+
+// carryStop is the outcome of an operation on a value that failed with the message failed.
+func carryStop(v constVal, msg, failed string) (constVal, string) {
+	if failed == "" || msg != "" && !v.stops {
+		return v, msg
+	}
+	v.stops = true
+	return v, failed
+}
+
 func constInt(v *big.Int, typ string) (constVal, string) {
 	if typ == "" && !intFits(v, "i64") {
-		return constVal{}, fmt.Sprintf("constant %s overflows i64", v)
+		return constStop(ckInt, typ), fmt.Sprintf("constant %s overflows i64", v)
 	}
 	if typ != "" && !intFits(v, typ) {
-		return constVal{}, fmt.Sprintf("constant %s overflows %s", v, typ)
+		return constStop(ckInt, typ), fmt.Sprintf("constant %s overflows %s", v, typ)
 	}
 	return constVal{kind: ckInt, num: v, ival: int64(wrapInt(v, "u64").Uint64()), typ: typ}, ""
 }
@@ -112,10 +128,11 @@ func constFloat(v float64, typ string) (constVal, string) {
 		v = float64(float32(v))
 	}
 	if math.IsInf(v, 0) || math.IsNaN(v) {
-		if typ == "" {
-			typ = "f64"
+		in := typ
+		if in == "" {
+			in = "f64"
 		}
-		return constVal{}, "constant overflows " + typ
+		return constStop(ckFloat, typ), "constant overflows " + in
 	}
 	return constVal{kind: ckFloat, fval: v, ftext: floatText(v), typ: typ}, ""
 }
@@ -313,7 +330,7 @@ func evalConstBinary(op string, l, r constVal) (constVal, string) {
 			return constFloat(a*b, typ)
 		case "/":
 			if b == 0 {
-				return constVal{}, "division by zero in constant expression"
+				return constStop(ckFloat, typ), "division by zero in constant expression"
 			}
 			return constFloat(a/b, typ)
 		}
@@ -356,7 +373,7 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 		return constInt(z.Mul(l.num, r.num), typ)
 	case "/", "%":
 		if r.num.Sign() == 0 {
-			return constVal{}, "division by zero in constant expression"
+			return constStop(ckInt, typ), "division by zero in constant expression"
 		}
 		if op == "/" {
 			return constInt(z.Quo(l.num, r.num), typ)
@@ -377,7 +394,7 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 			return constInt(z.Xor(a, b), bits)
 		}
 		if r.num.Sign() < 0 || r.num.Cmp(big.NewInt(64)) >= 0 {
-			return constVal{}, fmt.Sprintf("shift count %s is outside 0..63", r.num)
+			return constStop(ckInt, bits), fmt.Sprintf("shift count %s is outside 0..63", r.num)
 		}
 		if op == "<<" {
 			return constInt(wrapInt(z.Lsh(a, uint(r.num.Int64())), bits), bits)
@@ -416,28 +433,35 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64) (constVal, string
 		}
 		return constVal{}, fmt.Sprintf("unresolved qualified constant %q", ex.Field)
 	case *UnaryExpr:
-		sub, msg := evalConst(ex.X, env, iotaVal)
-		if msg != "" {
-			return constVal{}, msg
+		sub, failed := evalConst(ex.X, env, iotaVal)
+		if failed != "" && !sub.stops {
+			return sub, failed
 		}
-		return evalConstUnary(ex.Op, sub)
+		v, msg := evalConstUnary(ex.Op, sub)
+		return carryStop(v, msg, failed)
 	case *BinaryExpr:
-		lv, msg := evalConst(ex.Left, env, iotaVal)
-		if msg != "" {
-			return constVal{}, msg
+		lv, failed := evalConst(ex.Left, env, iotaVal)
+		if failed != "" && !lv.stops {
+			return lv, failed
 		}
-		rv, msg := evalConst(ex.Right, env, iotaVal)
-		if msg != "" {
-			return constVal{}, msg
+		rv, rfailed := evalConst(ex.Right, env, iotaVal)
+		if rfailed != "" && !rv.stops {
+			return rv, rfailed
 		}
-		return evalConstBinary(ex.Op, lv, rv)
+		logic := ex.Op == "&&" || ex.Op == "||" || ex.Op == "==>"
+		if failed == "" && !(logic && lv.kind == ckBool && lv.bval == (ex.Op == "||")) {
+			failed = rfailed // the right side runs, so its failure counts
+		}
+		v, msg := evalConstBinary(ex.Op, lv, rv)
+		return carryStop(v, msg, failed)
 	case *CallExpr:
 		if len(ex.Args) == 1 && isNumType(ex.Callee) {
-			sub, msg := evalConst(ex.Args[0].Expr, env, iotaVal)
-			if msg != "" {
-				return constVal{}, msg
+			sub, failed := evalConst(ex.Args[0].Expr, env, iotaVal)
+			if failed != "" && !sub.stops {
+				return sub, failed
 			}
-			return constCast(sub, ex.Callee)
+			v, msg := constCast(sub, ex.Callee)
+			return carryStop(v, msg, failed)
 		}
 		return constVal{}, fmt.Sprintf("non-constant call %q in const", ex.Callee)
 	}
