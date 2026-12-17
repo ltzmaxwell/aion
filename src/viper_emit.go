@@ -1829,6 +1829,9 @@ func (g *vipergen) emitFnSignature(buf *bytes.Buffer, fn *FnDecl, bodiless bool)
 		} else if g.isMutValueParam(p) {
 			outName := g.mutParamOut[p.Name]
 			for _, cl := range g.paramClauses(p, outName) {
+				if cl == fmt.Sprintf("%s(%s)", viperStructInvFn(p.Type.Name), outName) {
+					g.markVprLine(buf, "fn", fn.Span, "exit_rule", "", nil)
+				}
 				fmt.Fprintf(buf, "  ensures %s\n", cl)
 			}
 		}
@@ -2834,11 +2837,13 @@ func (g *vipergen) checkResourceFlow(buf *bytes.Buffer, ind string, sp Span, v s
 	fmt.Fprintf(buf, "%sassert false // %s used with a different invariant than it was declared with\n", ind, dstTy.Name)
 }
 
-func (g *vipergen) emitActiveWritebacks(buf *bytes.Buffer, ind string, fromIdx int) {
+// emitActiveWritebacks ends the open `with mut` blocks; at is the statement that leaves them.
+func (g *vipergen) emitActiveWritebacks(buf *bytes.Buffer, ind string, at Span, fromIdx int) {
 	for i := len(g.writebacks) - 1; i >= fromIdx; i-- {
 		wb := g.writebacks[i]
 		if wb.isMutex {
 			for _, cl := range g.resourceInvClauses(wb.mutexType, wb.mutexElem, wb.varVName) {
+				g.markVprLine(buf, "fn", at, "invariant", "", nil)
 				fmt.Fprintf(buf, "%sassert %s // mutex_inv\n", ind, cl)
 			}
 			vt := g.viperType(wb.mutexElem)
@@ -2858,12 +2863,12 @@ func (g *vipergen) emitActiveWritebacks(buf *bytes.Buffer, ind string, fromIdx i
 		}
 		if g.checksRules(buf) && wb.stmt != nil && g.fnRules.vars[wb.stmt.Name].written {
 			if sd := g.structs[wb.ty.Name]; sd != nil {
-				g.assertStructInv(buf, ind, wb.stmt.Span, sd, wb.varVName)
+				g.assertStructInv(buf, ind, at, sd, wb.varVName)
 			}
 		}
 		g.emitWritebackWithSavedIdx(buf, ind, wb.placeExpr, wb.varVName, wb.savedIdx)
 		if wb.stmt != nil {
-			g.assertAround(buf, ind, wb.stmt.Span, wb.placeExpr)
+			g.assertAround(buf, ind, at, wb.placeExpr)
 		}
 	}
 }
@@ -3102,7 +3107,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 			}
 		}
 		// Flush active with-mut writebacks & LIFO defers before jumping to __ret_end.
-		g.emitActiveWritebacks(buf, ind, 0)
+		g.emitActiveWritebacks(buf, ind, s.Span, 0)
 		g.emitPendingDefers(buf, ind)
 		g.usedRetEnd = true
 		g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
@@ -3186,7 +3191,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *BreakStmt:
 		if len(g.breakStack) > 0 {
 			lp := g.breakStack[len(g.breakStack)-1]
-			g.emitActiveWritebacks(buf, ind, lp.wbMark)
+			g.emitActiveWritebacks(buf, ind, s.Span, lp.wbMark)
 			lp.usedBreak = true
 			g.markVprLine(buf, "fn", s.Span, "stmt", "", s)
 			fmt.Fprintf(buf, "%sgoto %s\n", ind, lp.breakLabel)
@@ -3195,7 +3200,7 @@ func (g *vipergen) emitStmt(buf *bytes.Buffer, st Stmt, ind string) {
 	case *ContinueStmt:
 		if len(g.loopStack) > 0 {
 			lp := g.loopStack[len(g.loopStack)-1]
-			g.emitActiveWritebacks(buf, ind, lp.wbMark)
+			g.emitActiveWritebacks(buf, ind, s.Span, lp.wbMark)
 			if lp.decVar != "" && lp.decExpr != nil {
 				g.inSpec = true
 				decNext := g.specExpr(lp.decExpr)
@@ -4018,7 +4023,7 @@ func (g *vipergen) emitWithStmt(buf *bytes.Buffer, s *WithStmt, ind string) {
 		}
 		g.emitBlock(buf, s.Body, ind)
 		if s.IsMut {
-			g.emitActiveWritebacks(buf, ind, wbMark)
+			g.emitActiveWritebacks(buf, ind, s.Span, wbMark)
 			g.writebacks = g.writebacks[:wbMark]
 		}
 		g.popScope()
@@ -4090,7 +4095,7 @@ func (g *vipergen) emitWithStmt(buf *bytes.Buffer, s *WithStmt, ind string) {
 	}
 	g.emitBlock(buf, s.Body, ind)
 	if s.IsMut {
-		g.emitActiveWritebacks(buf, ind, wbMark)
+		g.emitActiveWritebacks(buf, ind, s.Span, wbMark)
 		g.writebacks = g.writebacks[:wbMark]
 	}
 	g.popScope()
@@ -4454,20 +4459,6 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 			_, vty := g.mapKeyValTypeRefs(baseTy)
 			defV := g.viperDefaultVal(vty)
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", idxExpr, baseExpr, baseExpr, idxExpr, defV), vty
-		}
-		if baseTy.Name == "Tensor" {
-			g.needFloat = true
-			sname := "__aion_tensor_get"
-			g.ensureStub(viperStubDecl{
-				name:     sname,
-				isPureFn: true,
-				params: []viperTypedParam{
-					{name: "_t", vtype: "AionTensor"},
-					{name: "_i", vtype: "Int"},
-				},
-				returns: []viperTypedParam{{name: "_r", vtype: "Flt"}},
-			})
-			return fmt.Sprintf("%s(%s, %s)", sname, baseExpr, idxExpr), TypeRef{Name: "f32"}
 		}
 		if g.opts.CheckOverflow {
 			g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)

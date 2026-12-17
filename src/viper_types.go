@@ -396,9 +396,6 @@ func (g *vipergen) viperType(t TypeRef) string {
 	case "Func":
 		g.needDomains["AionFunc"] = true
 		return "AionFunc"
-	case "Tensor":
-		g.needDomains["AionTensor"] = true
-		return "AionTensor"
 	}
 	if isCapType(t.Name) {
 		dom := "Cap" + t.Name
