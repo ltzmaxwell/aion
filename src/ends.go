@@ -276,6 +276,9 @@ func (w *endWalk) ruleCalls(p *prover, fn *FnDecl) {
 	})
 }
 
+// maxGuesses bounds the measures tried for one loop: each costs more the longer the condition is.
+const maxGuesses = 8
+
 // startLoop picks the measures of a loop, at its top and before the condition runs.
 func (p *prover) startLoop(j *jumpCtx) {
 	if p.np == nil || p.np.ends == nil {
@@ -306,10 +309,15 @@ func (p *prover) startLoop(j *jumpCtx) {
 	kept := j.measures[:0]
 	for _, m := range j.measures {
 		var ok bool
-		if m.from, ok = p.measureNow(m, j.depth); ok {
-			m.proven, m.wrong = true, true
-			kept = append(kept, m)
+		if m.from, ok = p.measureNow(m, j.depth); !ok {
+			continue
 		}
+		same := func(k *measure) bool { return linEqual(k.from, m.from) }
+		if !m.written && (len(kept) == maxGuesses || slices.ContainsFunc(kept, same)) {
+			continue
+		}
+		m.proven, m.wrong = true, true
+		kept = append(kept, m)
 	}
 	j.measures = kept
 }
@@ -335,7 +343,13 @@ func (p *prover) wholeNumber(e Expr, depth int, look typeLookup) (lin, bool) {
 	return linearize(e, p.viewEnv(e, depth))
 }
 
-func (p *prover) notNegative(l lin) bool { return provesRel(p.bx, p.facts, cons{l, ">="}) }
+func (p *prover) notNegative(l lin) bool {
+	if l.isConst() { // looking for help among the facts is slow, and none can change a number
+		return l.k >= 0
+	}
+	last := p.facts[max(0, len(p.facts)-16):] // a loop's own condition is among these
+	return provesRel(p.bx, last, cons{l, ">="}) || provesRel(p.bx, p.facts, cons{l, ">="})
+}
 
 // inLoop notes which measures the condition keeps from going below zero.
 func (p *prover) inLoop(j *jumpCtx) {
@@ -352,31 +366,26 @@ func (p *prover) roundLoop(j *jumpCtx) {
 	j.rounds++
 	for _, m := range j.measures {
 		now, ok := p.measureNow(m, j.depth)
-		good, bad := p.shrinks(m.from, now, ok)
-		m.proven = m.proven && good && (m.floor || p.notNegative(m.from))
-		m.wrong = m.wrong && bad
+		m.proven = m.proven && ok && p.smaller(m.from, now) && (m.floor || p.notNegative(m.from))
+		m.wrong = m.wrong && m.written && ok && p.failsToShrink(m.from, now)
 	}
 }
 
-// shrinks tells whether a measure certainly goes down from `from` to `to`, or certainly fails.
-func (p *prover) shrinks(from, to lin, known bool) (good, bad bool) {
-	if !known {
-		return false, false
+// smaller: going from `from` to `to`, a measure certainly goes down.
+func (p *prover) smaller(from, to lin) bool {
+	d, ok := safeSubLin(from, to)
+	if ok {
+		d, ok = d.safeAdd(linConst(-1))
 	}
-	if d, ok := safeSubLin(from, to); ok {
-		if d, ok = d.safeAdd(linConst(-1)); ok {
-			good = p.notNegative(d)
-		}
+	return ok && p.notNegative(d)
+}
+
+// failsToShrink: it certainly does not go down, or is below zero.
+func (p *prover) failsToShrink(from, to lin) bool {
+	if d, ok := safeSubLin(to, from); ok && p.notNegative(d) {
+		return true
 	}
-	if d, ok := safeSubLin(to, from); ok {
-		bad = p.notNegative(d)
-	}
-	if d, ok := from.safeScale(-1); ok && !bad {
-		if d, ok = d.safeAdd(linConst(-1)); ok {
-			bad = p.notNegative(d)
-		}
-	}
-	return good, bad
+	return p.smaller(linConst(0), from)
 }
 
 func (p *prover) endLoop(j *jumpCtx) {
@@ -459,17 +468,21 @@ func (p *prover) endCallee(x *CallExpr, fn *FnDecl, pre map[string]lin) {
 	if mine != nil && theirs != nil {
 		from, ok1 := p.inputMeasure(mine, p.fn, p.paramEnv(p.fn))
 		to, ok2 := p.inputMeasure(theirs, fn, pre)
-		good, bad := p.shrinks(from, to, ok1 && ok2)
-		ok = good && p.notNegative(from)
-		if bad {
-			w.falseC++
+		if ok1 && ok2 {
+			ok = p.smaller(from, to) && p.notNegative(from)
+			if !ok && p.failsToShrink(from, to) {
+				w.falseC++
+			}
 		}
 	}
 	env := p.paramEnv(p.fn)
 	for _, k := range w.keys {
+		if w.lost[k] {
+			continue
+		}
 		from, ok1 := keyValue(k, env)
 		to, ok2 := keyValue(k, pre)
-		if good, _ := p.shrinks(from, to, ok1 && ok2); !good || !p.notNegative(from) {
+		if !ok1 || !ok2 || !p.smaller(from, to) || !p.notNegative(from) {
 			w.lost[k] = true
 		}
 	}
