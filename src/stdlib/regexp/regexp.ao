@@ -31,6 +31,7 @@ const (
     MAX_REPEAT = 200
     MAX_NESTING = 200
     MAX_PROGRAM = 100000
+    MAX_VISITS = 1000000
 )
 
 type CharRange struct {
@@ -294,6 +295,19 @@ func (c mut Compiler) class_byte() (i64, Error) {
     return b, errors.ok()
 }
 
+// class_name_end returns where the ":]" of a "[:name:]" starts, from pos; -1 when there is none
+// before the next bracket, so that "[" and ":" stand for themselves.
+func (c Compiler) class_name_end() i64 {
+    var i i64 = 2
+    for c.peek(i) >= 0 && c.peek(i) != 91 && c.peek(i) != 93 {
+        i++
+    }
+    if c.peek(i) == 93 && i > 2 && c.peek(i - 1) == 58 {
+        return i - 1
+    }
+    return -1
+}
+
 func (c mut Compiler) parse_class() (i64, Error) {
     c.pos = c.pos + 1
     var negated bool = false
@@ -319,7 +333,7 @@ func (c mut Compiler) parse_class() (i64, Error) {
             }
         }
         if b == 91 && c.peek(1) == 58 { // [:name:]
-            close := str_find(str_slice(c.pat, c.pos, c.n), ":]")
+            close := c.class_name_end()
             if close >= 2 {
                 var from i64 = c.pos + 2
                 not_in := c.peek(2) == 94
@@ -563,27 +577,29 @@ func emit(mut prog []Inst, op i64, ch i64, out1 i64, out2 i64) i64 {
 }
 
 // gen writes the code for a node that continues at `next` and returns its entry. It works from
-// right to left, so every target is known; it stops early once MAX_PROGRAM is passed.
-func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst) i64 {
-    if len(prog) > MAX_PROGRAM {
+// right to left, so every target is known. visits[0] counts the calls, because nodes such as ()
+// cost time without adding code; gen stops early once MAX_PROGRAM or MAX_VISITS is passed.
+func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst, mut visits []i64) i64 {
+    if len(prog) > MAX_PROGRAM || visits[0] > MAX_VISITS {
         return next
     }
+    visits[0] = visits[0] + 1
     nd := nodes[id]
     if nd.op == NODE_CAT {
         var entry i64 = next
         var i i64 = len(nd.kids) - 1
         for i >= 0 {
-            entry = gen(nodes, nd.kids[i], entry, mut prog)
+            entry = gen(nodes, nd.kids[i], entry, mut prog, mut visits)
             i = i - 1
         }
         return entry
     }
     if nd.op == NODE_ALT {
         var i i64 = len(nd.kids) - 1
-        var entry i64 = gen(nodes, nd.kids[i], next, mut prog)
+        var entry i64 = gen(nodes, nd.kids[i], next, mut prog, mut visits)
         for i > 0 {
             i = i - 1
-            e := gen(nodes, nd.kids[i], next, mut prog)
+            e := gen(nodes, nd.kids[i], next, mut prog, mut visits)
             entry = emit(mut prog, OP_SPLIT, 0, e, entry)
         }
         return entry
@@ -596,7 +612,7 @@ func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst) i64 {
     var copies i64 = nd.min_r
     if nd.max_r < 0 {
         sp := emit(mut prog, OP_SPLIT, 0, -1, next)
-        body := gen(nodes, kid, sp, mut prog)
+        body := gen(nodes, kid, sp, mut prog, mut visits)
         prog[sp] = Inst{op: OP_SPLIT, out1: body, out2: next}
         entry = sp
         if copies > 0 {
@@ -606,13 +622,17 @@ func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst) i64 {
     } else {
         var j i64 = nd.min_r
         for j < nd.max_r && len(prog) <= MAX_PROGRAM {
-            body := gen(nodes, kid, entry, mut prog)
+            body := gen(nodes, kid, entry, mut prog, mut visits)
             entry = emit(mut prog, OP_SPLIT, 0, body, next)
             j++
         }
     }
     for copies > 0 && len(prog) <= MAX_PROGRAM {
-        entry = gen(nodes, kid, entry, mut prog)
+        before := len(prog)
+        entry = gen(nodes, kid, entry, mut prog, mut visits)
+        if len(prog) == before {
+            break // the node matches only the empty text and adds no code
+        }
         copies = copies - 1
     }
     return entry
@@ -637,8 +657,9 @@ func compile(pattern str) (Regexp, Error) {
     var prog []Inst = make([]Inst, 0)
     _ = emit(mut prog, OP_JMP, 0, -1, -1)
     match_pc := emit(mut prog, OP_MATCH, 0, -1, -1)
-    entry := gen(c.nodes, root, match_pc, mut prog)
-    if len(prog) > MAX_PROGRAM {
+    var visits []i64 = make([]i64, 1)
+    entry := gen(c.nodes, root, match_pc, mut prog, mut visits)
+    if len(prog) > MAX_PROGRAM || visits[0] > MAX_VISITS {
         return Regexp{}, errors.invalid("pattern too large")
     }
     prog[0] = Inst{op: OP_JMP, out1: entry, out2: -1}

@@ -30,18 +30,20 @@ type HttpFramer struct {
     no_body     bool
     http10      bool
     expects     bool
+    skipped     bool
     head        str
     headers     Map[str, str]
+    cookies     []str
     body        []u8
 }
 
 func request_framer(max_body i64) HttpFramer {
-    return HttpFramer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), body: make([]u8, 0)}
+    return HttpFramer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
 }
 
 // response_framer reads a response; `no_body` is set for the answer to a HEAD request.
 func response_framer(max_body i64, no_body bool) HttpFramer {
-    return HttpFramer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), body: make([]u8, 0)}
+    return HttpFramer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
 }
 
 func (f mut HttpFramer) feed(data []u8) {
@@ -70,6 +72,7 @@ func (f mut HttpFramer) next() {
     f.pos = 0
     f.stage = STAGE_HEAD
     f.need = 0
+    f.skipped = false
     f.body = make([]u8, 0)
 }
 
@@ -167,6 +170,54 @@ func trim_blanks(s str) str {
     return str_slice(s, lo, hi)
 }
 
+// is_single lists the headers that hold one value, which a second line would contradict.
+func is_single(name str) bool {
+    all := "|host|content-length|content-type|content-range|authorization|proxy-authorization|location|origin|" +
+        "referer|from|range|if-range|if-modified-since|if-unmodified-since|last-modified|etag|date|expires|" +
+        "age|max-forwards|retry-after|"
+    var key []u8 = make([]u8, 0)
+    var i i64 = 0
+    for i < len(name) {
+        push(mut key, u8(lower_byte(str_byte(name, i))))
+        i++
+    }
+    return str_find(all, "|" + bytes_to_str(key) + "|") >= 0
+}
+
+// add_header stores one header line; a repeated name joins its values as RFC 9110 5.3 says.
+// Set-Cookie cannot be joined, so its last value stays. False: a second value for a single-value header.
+func add_header(mut headers Map[str, str], name str, value str) bool {
+    ks := map_keys(headers)
+    var i i64 = 0
+    for i < len(ks) && !same_name(ks[i], name) {
+        i++
+    }
+    if i == len(ks) {
+        map_set(mut headers, name, value)
+        return true
+    }
+    if is_single(name) {
+        return false
+    }
+    if same_name(name, "Set-Cookie") {
+        map_set(mut headers, ks[i], value)
+    } else if same_name(name, "Cookie") {
+        map_set(mut headers, ks[i], map_get(headers, ks[i]) + "; " + value)
+    } else {
+        map_set(mut headers, ks[i], map_get(headers, ks[i]) + ", " + value)
+    }
+    return true
+}
+
+// split_field splits a header or trailer line into name and value; false when it is malformed.
+func split_field(line str) (str, str, bool) {
+    col := str_find(line, ":")
+    if col <= 0 || has_ctl(line, false) || !is_token(str_slice(line, 0, col)) {
+        return "", "", false
+    }
+    return str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))), true
+}
+
 // header returns the value of a header, matching its name without regard to case; "" if absent.
 func header(headers Map[str, str], name str) str {
     ks := map_keys(headers)
@@ -236,6 +287,9 @@ func parse_length(s str) i64
 
 // parse_chunk_size reads the hex size before any ";extension"; -1 when malformed or over 15 digits.
 func parse_chunk_size(line str) i64 {
+    if has_ctl(line, false) {
+        return -1
+    }
     var v i64 = 0
     var digits i64 = 0
     var i i64 = 0
@@ -275,7 +329,8 @@ func (f mut HttpFramer) read_head(end i64) i64 {
     var status i64 = 0
     if f.is_response {
         status = parse_status_code(line)
-        if str_find(line, "HTTP/1.") != 0 || !valid_status_code(status) {
+        known := str_find(line, "HTTP/1.1 ") == 0 || str_find(line, "HTTP/1.0 ") == 0
+        if !known || has_ctl(line, false) || !valid_status_code(status) {
             return 400
         }
     } else {
@@ -296,6 +351,7 @@ func (f mut HttpFramer) read_head(end i64) i64 {
         }
     }
     var headers = make(Map[str, str])
+    var cookies []str = make([]str, 0)
     var length i64 = -1
     var chunked bool = false
     var start i64 = line_end + 2
@@ -306,13 +362,8 @@ func (f mut HttpFramer) read_head(end i64) i64 {
         }
         hl := str_slice(head, start, eol)
         start = eol + 2
-        col := str_find(hl, ":")
-        if col <= 0 || has_ctl(hl, false) {
-            return 400
-        }
-        name := str_slice(hl, 0, col)
-        value := trim_blanks(str_slice(hl, col + 1, len(hl)))
-        if !is_token(name) {
+        name, value, good := split_field(hl)
+        if !good {
             return 400
         }
         if same_name(name, "Content-Length") {
@@ -320,6 +371,9 @@ func (f mut HttpFramer) read_head(end i64) i64 {
             // Two different lengths would let two readers disagree on where the message ends.
             if v < 0 || (length >= 0 && length != v) {
                 return 400
+            }
+            if length == v {
+                continue
             }
             length = v
         } else if same_name(name, "Transfer-Encoding") {
@@ -329,10 +383,15 @@ func (f mut HttpFramer) read_head(end i64) i64 {
             chunked = true
         } else if same_name(name, "Expect") && same_name(value, "100-continue") {
             f.expects = true
+        } else if same_name(name, "Set-Cookie") {
+            push(mut cookies, value)
         }
-        map_set(mut headers, name, value)
+        if !add_header(mut headers, name, value) {
+            return 400
+        }
     }
     f.headers = headers
+    f.cookies = cookies
     if f.no_body || (f.is_response && (status < 200 || status == 204 || status == 304)) {
         f.stage = STAGE_DONE
         return 0
@@ -399,7 +458,7 @@ func (f mut HttpFramer) read_chunks() i64 {
     return 0
 }
 
-// read_trailer skips trailer lines up to the blank line that ends a chunked message.
+// read_trailer checks and drops trailer lines up to the blank line that ends a chunked message.
 func (f mut HttpFramer) read_trailer() i64 {
     for f.stage == STAGE_TRAILER {
         eol := find_line_end(f.buf, f.pos)
@@ -411,6 +470,11 @@ func (f mut HttpFramer) read_trailer() i64 {
         }
         if eol == f.pos {
             f.stage = STAGE_DONE
+        } else {
+            _, _, good := split_field(bytes_to_str(bytes_between(f.buf, f.pos, eol)))
+            if !good {
+                return 400
+            }
         }
         f.pos = eol + 2
     }
@@ -421,10 +485,11 @@ func (f mut HttpFramer) read_trailer() i64 {
 // message is ready, or the HTTP status describing the error; `eof` says no more bytes will come.
 func (f mut HttpFramer) advance(eof bool) i64 {
     if f.stage == STAGE_HEAD {
-        if !f.is_response && f.need == 0 && len(f.buf) >= 2 && i64(f.buf[0]) == 13 && i64(f.buf[1]) == 10 {
+        if !f.is_response && !f.skipped && len(f.buf) >= 2 && i64(f.buf[0]) == 13 && i64(f.buf[1]) == 10 {
             // RFC 9112 2.2: ignore one empty line before the request line.
             f.buf = bytes_between(f.buf, 2, len(f.buf))
-            f.need = 3
+            f.need = 0
+            f.skipped = true
         }
         end := find_head_end(f.buf, f.need)
         f.need = len(f.buf)
@@ -491,6 +556,7 @@ func (f HttpFramer) response() Response {
         status: parse_status_code(f.head),
         reason: parse_reason(f.head),
         headers: f.headers,
+        set_cookies: f.cookies,
         body: bytes_to_str(f.body),
     }
 }

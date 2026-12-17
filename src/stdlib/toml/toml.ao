@@ -366,8 +366,10 @@ func (p mut TomlParser) claim_tables(base str, path str, how i64) bool {
             old := map_get(p.tables, t)
             if old == 0 {
                 map_set(mut p.tables, t, how)
-            } else if how == TABLE_DOTTED && old != TABLE_DOTTED {
+            } else if how == TABLE_DOTTED && old == TABLE_HEADER {
                 return false
+            } else if how == TABLE_DOTTED {
+                map_set(mut p.tables, t, how)
             }
         }
         i++

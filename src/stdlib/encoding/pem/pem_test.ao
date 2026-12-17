@@ -17,3 +17,19 @@ func test_pem_encode_decode_bundle() {
     assert(bytes_to_str(blocks[0].data) == bytes_to_str(payload), "block 0 payload")
     assert(blocks[1].kind == "PUBLIC KEY" && bytes_to_str(blocks[1].data) == "ed25519-pub", "block 1 payload")
 }
+
+func test_blocks_on_one_line_are_all_read() {
+    a := str_slice(encode_block(new_block("A", str_to_bytes("first"))), 0, 48)
+    b := encode_block(new_block("B", str_to_bytes("second")))
+    end := str_find(a, "-----END A-----") + 15
+    blocks, err := decode_all(str_slice(a, 0, end) + b)
+    assert(errors.is_ok(err) && len(blocks) == 2 && bytes_to_str(blocks[1].data) == "second", "no newline between the blocks")
+    _, rest, e1 := decode_block(str_slice(a, 0, end) + " \t\r\nmore")
+    assert(errors.is_ok(e1) && rest == "more", "blanks after the END marker")
+    _, rest2, e2 := decode_block(str_slice(a, 0, end) + " more\n")
+    assert(errors.is_ok(e2) && rest2 == " more\n", "text after the END marker is kept")
+    _, _, e3 := decode_block("-----BEGIN A-----Zmly\nc3Q=\n-----END A-----\n")
+    assert(errors.is_err(e3), "text after the BEGIN marker is not dropped")
+    _, _, e4 := decode_block("-----BEGIN A----- \r\nZmlyc3Q=\r\n-----END A-----")
+    assert(errors.is_ok(e4), "blanks after the BEGIN marker")
+}

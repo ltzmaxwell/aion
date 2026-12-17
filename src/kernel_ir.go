@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -364,6 +365,11 @@ func (l *kLower) binary(x *BinaryExpr) *kExpr {
 		if ty == kFloatConst {
 			ty = "f64"
 		}
+		for _, v := range []*kExpr{a, b} {
+			if isIntType(v.Ty) && isFloatTy(ty) && !l.floatKeeps(v, ty) {
+				l.refuse(sp, "compares %s with %s, which may lose digits: convert one side", v.Ty, ty)
+			}
+		}
 		if (a.Ty == "u64") != (b.Ty == "u64") && !isFloatTy(ty) {
 			other, lit := a, x.Left
 			if a.Ty == "u64" {
@@ -379,6 +385,15 @@ func (l *kLower) binary(x *BinaryExpr) *kExpr {
 	}
 	l.refuse(sp, "operator %s has no kernel form", x.Op)
 	return nil
+}
+
+// floatKeeps reports whether the float type ty holds every value of the integer v exactly.
+func (l *kLower) floatKeeps(v *kExpr, ty string) bool {
+	if v.Op == "int" {
+		n := new(big.Int).SetUint64(v.I)
+		return floatHolds(wrapInt(n, v.Ty), ty)
+	}
+	return intBits(v.Ty) <= 16 || intBits(v.Ty) == 32 && ty == "f64"
 }
 
 func (l *kLower) foldFloat(x *BinaryExpr, a, b float64) *kExpr {

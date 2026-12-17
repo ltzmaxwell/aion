@@ -106,6 +106,15 @@ func der_read_tlv(data []u8, off i64) (i64, i64, i64, i64, bool) {
     return tag, pos, clen, pos + clen, true
 }
 
+// der_read_in is der_read_tlv for an item inside another one: it must end at or before `end`.
+func der_read_in(data []u8, off i64, end i64) (i64, i64, i64, i64, bool) {
+    tag, start, n, next, ok := der_read_tlv(data, off)
+    if !ok || next > end {
+        return 0, 0, 0, off, false
+    }
+    return tag, start, n, next, true
+}
+
 func der_encode_int_i64(v i64) []u8 {
     var val i64 = v
     if val < 0 {
@@ -463,39 +472,55 @@ type X509Cert struct {
     signature       []u8
 }
 
-func x509_extract_cn(data []u8, start i64, end i64) str {
+// x509_read_cn returns the first common name of a Name; false if the Name is malformed.
+func x509_read_cn(data []u8, start i64, end i64) (str, bool) {
+    var cn str = ""
+    var found bool = false
     var pos i64 = start
     for pos < end {
-        t_set, s_set, l_set, next_set, ok0 := der_read_tlv(data, pos)
-        if !ok0 {
-            break
+        t_set, s_set, _, next_set, ok0 := der_read_in(data, pos, end)
+        if !ok0 || t_set != ASN1_SET || s_set == next_set {
+            return "", false
         }
-        if t_set == ASN1_SET {
-            var spos i64 = s_set
-            var send i64 = s_set + l_set
-            for spos < send {
-                t_seq, s_seq, l_seq, next_seq, ok1 := der_read_tlv(data, spos)
-                if !ok1 {
-                    break
-                }
-                if t_seq == ASN1_SEQUENCE {
-                    t_oid, s_oid, l_oid, next_oid, ok2 := der_read_tlv(data, s_seq)
-                    if ok2 && t_oid == ASN1_OID {
-                        var oid str = der_decode_oid(der_slice(data, s_oid, s_oid + l_oid))
-                        if oid == "2.5.4.3" {
-                            _, s_val, l_val, _, ok3 := der_read_tlv(data, next_oid)
-                            if ok3 {
-                                return bytes_to_str(der_slice(data, s_val, s_val + l_val))
-                            }
-                        }
-                    }
-                }
-                spos = next_seq
+        var spos i64 = s_set
+        for spos < next_set {
+            t_seq, s_seq, _, next_seq, ok1 := der_read_in(data, spos, next_set)
+            if !ok1 || t_seq != ASN1_SEQUENCE {
+                return "", false
             }
+            t_oid, s_oid, l_oid, next_oid, ok2 := der_read_in(data, s_seq, next_seq)
+            if !ok2 || t_oid != ASN1_OID {
+                return "", false
+            }
+            _, s_val, l_val, next_val, ok3 := der_read_in(data, next_oid, next_seq)
+            if !ok3 || next_val != next_seq {
+                return "", false
+            }
+            if !found && der_decode_oid(der_slice(data, s_oid, s_oid + l_oid)) == "2.5.4.3" {
+                cn = bytes_to_str(der_slice(data, s_val, s_val + l_val))
+                found = true
+            }
+            spos = next_seq
         }
         pos = next_set
     }
-    return ""
+    return cn, true
+}
+
+// x509_read_bits checks a BIT STRING body and returns its number of bits: at most 7 bits are
+// unused, and those are zero.
+func x509_read_bits(data []u8, start i64, end i64) (i64, bool) {
+    if start >= end {
+        return 0, false
+    }
+    unused := i64(data[start])
+    if unused > 7 || (unused > 0 && end - start < 2) {
+        return 0, false
+    }
+    if unused > 0 && (i64(data[end - 1]) & ((1 << unused) - 1)) != 0 {
+        return 0, false
+    }
+    return (end - start - 1) * 8 - unused, true
 }
 
 type X509Extensions struct {
@@ -601,14 +626,16 @@ func x509_read_usages(data []u8, start i64, end i64) (bool, bool) {
 }
 
 // x509_read_name_constraints understands DNS names only; any other kind of constraint is an
-// error, because ignoring it would accept names the issuer wanted to rule out.
+// error, because ignoring it would accept names the issuer wanted to rule out. Each list, the
+// permitted [0] and the excluded [1], comes at most once and in that order.
 func x509_read_name_constraints(data []u8, start i64, end i64) ([]str, []str, bool) {
     var permitted []str = make([]str, 0)
     var excluded []str = make([]str, 0)
+    var last i64 = 0
     var pos i64 = start
     for pos < end {
         t, s, n, next, ok := der_read_tlv(data, pos)
-        if !ok || next > end || (t != 0xA0 && t != 0xA1) {
+        if !ok || next > end || (t != 0xA0 && t != 0xA1) || t <= last {
             return permitted, excluded, false
         }
         names, nok := x509_dns_names(data, s, s + n, true)
@@ -620,6 +647,7 @@ func x509_read_name_constraints(data []u8, start i64, end i64) ([]str, []str, bo
         } else {
             excluded = names
         }
+        last = t
         pos = next
     }
     return permitted, excluded, true
@@ -671,12 +699,11 @@ func x509_read_extensions(data []u8, start i64, end i64) (X509Extensions, bool) 
             }
             var good bool = true
             if oid == "2.5.29.15" {
-                if bend - body < 1 || i64(data[body]) > 7 {
-                    return ext, false
-                }
+                bits, kok := x509_read_bits(data, body, bend)
                 lim.has_key_usage = true
                 // Bit 5, keyCertSign.
-                lim.can_sign_cert = bend - body >= 2 && (i64(data[body + 1]) & 4) != 0
+                lim.can_sign_cert = kok && bits > 5 && (i64(data[body + 1]) & 4) != 0
+                good = kok
             } else if oid == "2.5.29.17" {
                 names, nok := x509_dns_names(data, body, bend, false)
                 ext.san_dns = names
@@ -737,7 +764,7 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
     if !ok2 || t_salg != ASN1_SEQUENCE || after_salg > cert_end {
         return empty, false
     }
-    t_soid, s_soid, l_soid, _, ok2b := der_read_tlv(der, s_salg)
+    t_soid, s_soid, l_soid, _, ok2b := der_read_in(der, s_salg, after_salg)
     if !ok2b || t_soid != ASN1_OID {
         return empty, false
     }
@@ -756,8 +783,8 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
     // Optional [0] version
     t_v, s_v, _, next_v, okv := der_read_tlv(der, pos)
     if okv && t_v == 0xA0 && next_v <= tbs_end {
-        t_vi, s_vi, l_vi, _, okvi := der_read_tlv(der, s_v)
-        if !okvi || t_vi != ASN1_INTEGER || l_vi < 1 {
+        t_vi, s_vi, l_vi, next_vi, okvi := der_read_in(der, s_v, next_v)
+        if !okvi || t_vi != ASN1_INTEGER || l_vi != 1 || next_vi != next_v || i64(der[s_vi]) > 2 {
             return empty, false
         }
         version = i64(der[s_vi]) + 1
@@ -770,7 +797,7 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
     // signature alg inside TBS (must match outer signatureAlgorithm OID per RFC 5280)
     t_talg, s_talg, _, pos_alg, ok_alg := der_read_tlv(der, pos)
     if !ok_alg || t_talg != ASN1_SEQUENCE || pos_alg > tbs_end { return empty, false }
-    t_toid, s_toid, l_toid, _, ok_toid := der_read_tlv(der, s_talg)
+    t_toid, s_toid, l_toid, _, ok_toid := der_read_in(der, s_talg, pos_alg)
     if !ok_toid || t_toid != ASN1_OID { return empty, false }
     var tbs_sig_oid str = der_decode_oid(der_slice(der, s_toid, s_toid + l_toid))
     if tbs_sig_oid != sig_oid { return empty, false }
@@ -778,7 +805,8 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
     // issuer
     t_iss, s_iss, l_iss, pos_after_iss, oki := der_read_tlv(der, pos)
     if !oki || t_iss != ASN1_SEQUENCE || pos_after_iss > tbs_end { return empty, false }
-    var issuer_cn str = x509_extract_cn(der, s_iss, s_iss + l_iss)
+    issuer_cn, ok_iss := x509_read_cn(der, s_iss, s_iss + l_iss)
+    if !ok_iss { return empty, false }
     pos = pos_after_iss
     // validity
     t_val, s_val, l_val, pos_after_val, okval := der_read_tlv(der, pos)
@@ -794,14 +822,15 @@ func x509_parse_cert(der []u8) (X509Cert, bool) {
     // subject
     t_sub, s_sub, l_sub, pos_after_sub, oks := der_read_tlv(der, pos)
     if !oks || t_sub != ASN1_SEQUENCE || pos_after_sub > tbs_end { return empty, false }
-    var subject_cn str = x509_extract_cn(der, s_sub, s_sub + l_sub)
+    subject_cn, ok_sub := x509_read_cn(der, s_sub, s_sub + l_sub)
+    if !ok_sub { return empty, false }
     pos = pos_after_sub
     // subjectPublicKeyInfo
     t_spki, s_spki, l_spki, pos_after_spki, okp := der_read_tlv(der, pos)
     if !okp || t_spki != ASN1_SEQUENCE || pos_after_spki > tbs_end { return empty, false }
     t_palg, s_palg, _, after_palg, okpa := der_read_tlv(der, s_spki)
     if !okpa || t_palg != ASN1_SEQUENCE || after_palg > s_spki + l_spki { return empty, false }
-    t_poid, s_poid, l_poid, _, okpo := der_read_tlv(der, s_palg)
+    t_poid, s_poid, l_poid, _, okpo := der_read_in(der, s_palg, after_palg)
     if !okpo || t_poid != ASN1_OID { return empty, false }
     var pubkey_oid str = der_decode_oid(der_slice(der, s_poid, s_poid + l_poid))
     t_pk, s_pk, l_pk, after_pk, okpk := der_read_tlv(der, after_palg)

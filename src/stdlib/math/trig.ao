@@ -40,10 +40,19 @@ func exp2(x f64) f64 {
     return pow(2.0, x)
 }
 
+// half_exp is exp(a) / 2. Above 709 exp(a) can overflow where its half still fits.
+func half_exp(a f64) f64 {
+    if a > 709.0 {
+        var h f64 = exp(a * 0.5)
+        return h * 0.5 * h
+    }
+    return exp(a) * 0.5
+}
+
 func sinh(x f64) f64 {
     var a f64 = abs(x)
     if a > 21.0 {
-        return copysign(exp(a) * 0.5, x)
+        return copysign(half_exp(a), x)
     }
     if a > 0.5 {
         var e f64 = exp(a)
@@ -57,7 +66,11 @@ func sinh(x f64) f64 {
 }
 
 func cosh(x f64) f64 {
-    var e f64 = exp(abs(x))
+    var a f64 = abs(x)
+    if a > 21.0 {
+        return half_exp(a)
+    }
+    var e f64 = exp(a)
     return 0.5 * (e + 1.0 / e)
 }
 

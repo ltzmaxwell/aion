@@ -65,7 +65,7 @@ Canonical syntax uses `func`, `:=` / `var`, `for`, `move`, and `pure func`. Olde
 | `str` | Perceus-RC UTF-8 byte sequence (`AionStr`) | Immutable value; `len(s)` is byte length |
 
 ### §2.2 Composite, Generic & Reference Types
-- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice.
+- **Slices (`[]T`):** Copy-on-Write Perceus-RC dynamic arrays created with `make([]T, n)`. Negative length or `cap * sizeof(T)` overflow traps at runtime. Indexing `s[i]` is bounds-checked (`0 <= i < len(s)`). Sub-slicing `s[lo:hi]` clamps bounds and produces a fresh slice. `cap(s)` is the number of elements the storage has room for, at least `len(s)` and equal to it for a mapped file (`mmap_bytes`). It needs no ticket and may be used in `@pure` functions, but not in `@kernel` ones. Two slices with equal elements may have different capacities.
 - **Maps (`Map[K, V]`):** Copy-on-Write Perceus-RC ordered maps (`make(Map[K, V])`). Keys are maintained in **canonical deterministic sorted order** (`map_keys` always returns sorted keys). `K` is `str` or `i64`.
 - **Structs (`type Name struct { field Type ... }`):** Product value types with positional or named construction (`T{a: 1, b: 2}`, `T{1, 2}`, or zero-initialized `T{}`). Structs may declare type-level invariants (`invariant (x) <expr>`).
 - **Tagged Enums (`enum Name { Unit, Tagged(T) }` or `type Name enum { ... }`):** Disjoint sum types with zero or one payload per variant, constructed via `Name.Variant` or `Name.Variant(val)`. Inspected with exhaustive `match` (`E208_NON_EXHAUSTIVE_MATCH`).
@@ -85,7 +85,7 @@ For all eight integer types (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64
 - `+`, `-`, `*` trap with `"integer overflow"` on signed overflow/underflow or unsigned wraparound/underflow.
 - Unary `-x` traps with `"integer overflow"` when `x == MIN` (for signed types) or when `x != 0` (for unsigned types).
 - `a / b` traps with `"division by zero"` when `b == 0`, and `"integer overflow"` when signed `a == MIN && b == -1`.
-- `a % b` traps with `"division by zero"` when `b == 0`; for signed types `MIN % -1` evaluates to `0` (no trap).
+- `a % b` traps with `"division by zero"` when `b == 0`; for signed types `MIN % -1` evaluates to `0` (no trap), in a constant too.
 - Because checked integer arithmetic never silently wraps, integer verification over mathematical integers $\mathbb{Z}$ is **sound** with respect to runtime execution.
 
 ### §3.2 Explicit Wrapping Arithmetic
@@ -101,6 +101,16 @@ Explicit cast builtins `i8(x)`, `i16(x)`, `i32(x)`, `i64(x)`, `u8(x)`, `u16(x)`,
 - **Widening integer casts** (every value of the source type fits in the target type, e.g., `u8 -> i64`, `i32 -> i64`) preserve the exact mathematical value.
 - **Narrowing or sign-changing integer casts** (e.g., `i64 -> u8`, `i64 -> i8`, `i64 -> u64`) wrap/truncate bit patterns to the target width (and the prover conservatively treats them as unknown).
 - **Float-to-integer casts (`f64`/`f32` -> integer):** Deterministic, UB-free softfloat conversion truncating toward zero; `NaN`, `±Inf`, and out-of-range values yield `0`.
+
+**Integers and floats in one expression:**
+- An integer becomes a float without a cast only when its value is surely kept: its type or its known value fits (`f64` holds every integer up to 2^53). `n + f` with an `i64` variable `n` needs `f64(n)`.
+- A comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) never rounds an integer: `9007199254740993 == 9007199254740992.0` is false, for `i64` and `u64` variables too. A GPU kernel that cannot compare exactly is refused.
+- A float literal takes the type of the float beside it, so `g == 0.1` is true for an `f32` holding `0.1`. A literal too large for `f32` is refused where an `f32` is needed; write `f32(1e300)` to get `+Inf`.
+
+**Constants** follow the same rules, computed exactly at compile time:
+- Two integer types meet in `i64`, or in `u64` for `&`, `|`, `^` with a `u64` on the left. Both operands and the result must fit: with `u64` `U = 5` and `i64` `N = -3`, `U + N` is `2` and `U & N` is refused.
+- `const F f64 = 9007199254740993` is refused because `f64` cannot hold that number; `f64(9007199254740993)` rounds it.
+- A constant is never `Inf` or `NaN`.
 
 ### §3.5 Evaluation Order, Determinism & Short-Circuit Evaluation
 - The parts of an expression are evaluated strictly left to right in source order: operands, call arguments, struct literal fields (as written, not as declared), an index before the value stored there, and multiple return values. Each part sees the changes made by the parts before it, and none made by the parts after it.
@@ -225,7 +235,12 @@ When `--strict-caps` is passed (or `aion.mod` specifies `caps strict`, or inside
 ### §6.3 Pure Functions (`pure func` / `@pure`)
 Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTransitive`) and MUST NOT accept capability types (directly or inside structs), call any non-pure builtin (including `Chan`/`Mutex` builtins), call `extern "C"`, invoke capability or interface methods, or call indirect function values (`E106_IMPURE_EFFECT`).
 
-### §6.4 Sandbox & MCP Runner (`aionc sandbox`, `aionc mcp-sandbox`)
+### §6.4 `@secret` values
+A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves.
+- **Shared objects:** a public `Ref`, `Mutex` or `Chan` gets no `@secret` name, also not through a container, a literal or a call that takes it and returns its kind of object.
+- **C functions:** a value with a `@secret` field anywhere inside goes to `extern "C"` only through a `@secret` parameter or `declassify(...)`.
+
+### §6.5 Sandbox & MCP Runner (`aionc sandbox`, `aionc mcp-sandbox`)
 *(Pre-audit hardened — see [`docs/SANDBOX.md`](docs/SANDBOX.md).)* Enforces three layers:
 1. Compile-time fail-closed allowlist, capability policy (`E108_SANDBOX_CAP_DENIED`), fixed-root `std/*`-only imports, disabled build cache.
 2. Runtime pinned `O_DIRECTORY|O_NOFOLLOW` `Dir` with generational fd tables, generational `Net` sockets + host:port allowlists (incl. UDP/DNS), Perceus memory limit (`exit(98)`), Unix sockets & signal trapping denied.

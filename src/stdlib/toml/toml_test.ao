@@ -79,3 +79,10 @@ func test_duplicates_and_table_rules() {
     assert(str_of("[s]\nb . \"c\" = \"x\"", "s.b.c") == "x", "dotted key")
     assert(str_of("\"a.b\" = \"x\"", "\"a.b\"") == "x", "a quoted key keeps its quotes")
 }
+
+func test_dotted_key_may_enter_an_implied_table() {
+    doc, err := parse("[a.b.c]\nz = 9\n[a]\nb.q = 1\n[a.b.d]\nw = 2")
+    assert(err == "" && get_i64_or(doc, "a.b.c.z", 0) == 9 && get_i64_or(doc, "a.b.q", 0) == 1 && get_i64_or(doc, "a.b.d.w", 0) == 2, "a.b is only implied by its header")
+    assert(fails("[a.b.c]\n[a]\nb.q = 1\n[a.b]"), "the dotted key defined a.b")
+    assert(fails("[a.b.c]\n[a]\nb.c.q = 1"), "a.b.c has its own header")
+}

@@ -85,3 +85,11 @@ func test_query_edge_cases() {
     assert(errors.is_ok(err) && len(map_keys(m)) == 4, "empty pairs skipped")
     assert(map_get(m, "a") == "3" && map_get(m, "b") == "" && map_get(m, "") == "c" && map_get(m, "d") == "1=2", "values")
 }
+
+func test_ipv6_host_keeps_its_brackets() {
+    assert(printed("http://[::1]/path") == "http://[::1]/path" && printed("http://u@[2001:db8::7]") == "http://u@[2001:db8::7]", "no port")
+    assert(printed("http://[::1]:/path") == "http://[::1]/path" && printed("http://[::1]:80/path") == "http://[::1]:80/path", "port")
+    assert(host_of(printed("http://[fe80::1%25en0]/x")) == "fe80::1%25en0", "zone")
+    u, err := parse("http://[::1]/path")
+    assert(errors.is_ok(err) && u.host == "::1" && u.host_port() == "[::1]", "host_port")
+}

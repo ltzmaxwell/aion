@@ -79,6 +79,22 @@ func trim_cr(s str) str {
     return str_slice(s, 0, len_without_cr(s))
 }
 
+// skip_blank_line drops the rest of a line when it has only blanks; other text stays.
+func skip_blank_line(s str) str {
+    var i i64 = 0
+    for i < len(s) {
+        b := str_byte(s, i)
+        if b == 10 {
+            return str_slice(s, i + 1, len(s))
+        }
+        if b != 32 && b != 9 && b != 13 {
+            return s
+        }
+        i++
+    }
+    return ""
+}
+
 // decode_block finds and decodes the first PEM block in `raw`, returning (block, rest, err).
 func decode_block(raw str) (PemBlock, str, Error) {
     var begin_marker str = "-----BEGIN "
@@ -97,6 +113,9 @@ func decode_block(raw str) (PemBlock, str, Error) {
     if nl0 < 0 {
         return PemBlock{}, raw, errors.invalid("unterminated PEM BEGIN line")
     }
+    if len(skip_blank_line(str_slice(rest, 0, nl0))) > 0 {
+        return PemBlock{}, raw, errors.invalid("text after the PEM BEGIN marker")
+    }
     rest = str_slice(rest, nl0 + 1, len(rest))
 
     var end_marker str = "-----END " + kind + "-----"
@@ -105,11 +124,7 @@ func decode_block(raw str) (PemBlock, str, Error) {
         return PemBlock{}, raw, errors.invalid("missing PEM END marker for " + kind)
     }
     var body str = str_slice(rest, 0, eidx)
-    var tail str = str_slice(rest, eidx + len(end_marker), len(rest))
-    var tnl i64 = str_find(tail, "\n")
-    if tnl >= 0 {
-        tail = str_slice(tail, tnl + 1, len(tail))
-    }
+    var tail str = skip_blank_line(str_slice(rest, eidx + len(end_marker), len(rest)))
 
     var hdrs = make(Map[str, str])
     var b64 []u8 = make([]u8, 0)
