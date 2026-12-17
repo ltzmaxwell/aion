@@ -454,6 +454,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		return !asksUncheckedByCode(fn, fnByName)
 	}
 
+	inline := inlineNodes(f)
 	merged := 0
 	for _, fnName := range info.VerifiedFns {
 		fn := fnByName[fnName]
@@ -473,7 +474,7 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 			merged++
 		}
 		for _, loc := range emitted.SourceMap.ChecksByFn[fnName] {
-			if loc.ASTNode == nil {
+			if loc.ASTNode == nil || inline[loc.ASTNode] {
 				continue
 			}
 			switch loc.Kind {
@@ -520,6 +521,20 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		}
 	}
 	return merged
+}
+
+// inlineNodes is all code inside inline functions. Viper may have judged it for one call only, or
+// under a `requires` that nothing tests, so its checks stay.
+func inlineNodes(f *File) map[any]bool {
+	in := map[any]bool{}
+	for _, fn := range f.Funcs {
+		visitStmts(fn.Body, func(e Expr) {
+			if fl, ok := e.(*FnLitExpr); ok {
+				visitStmts(fl.Body, func(e Expr) { in[e] = true }, func(s Stmt) { in[s] = true })
+			}
+		}, nil)
+	}
+	return in
 }
 
 // Exact arbitrary-precision integer bounds for Aion fixed-width types.

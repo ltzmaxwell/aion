@@ -282,6 +282,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 - **Inline functions** (`func(y i64) i64 { … }`) are judged where they are written, as part of the named function around them.
   - **Known in the body:** what was true of the variables it copied. **Not known:** anything about its parameters (except struct rules), about objects behind a `Ref`, and about variables it shares because it changes them.
   - Its own `ensures` is proven when it speaks only of its parameters and result. Its own `requires` is not assumed, and the running program tests neither.
+  - No run-time check in the body is ever removed.
 - **Functions used as values:** callers of a function value or interface method see only the promises in its type. What the code asks beyond those, what the type promises beyond the code, and a `requires` in the type that a call does not meet are listed as `hidden_promises` (§7.3), unless the prover settles them.
 - **Always ends:** no call of the function runs forever: it returns, or it stops the program with an error. With `nopanic` as well, it always returns. This is information, never a reason to refuse a program.
   - **What must be shown:** each loop, and each call that may come back to the function, has a proven `decreases`, or a measure the prover finds itself (from the loop condition, or from the inputs when a function calls only itself); and every function it calls always ends, also those in its promises and in struct rules.

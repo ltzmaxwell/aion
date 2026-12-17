@@ -178,3 +178,40 @@ func main() i64 { return used(1, 2) }
 		t.Errorf("%+v", c.Trust)
 	}
 }
+
+// No check in an inline function is removed: not for its `requires`, which nobody tests, and not
+// for what holds at one call of it. The one that goes is in main.
+func TestChecksInInlineFunctionsStay(t *testing.T) {
+	const src = `package main
+func f() i64 ensures result == 1 {
+    g := func(y i64) i64 requires y < 10 { return y + 1 }
+    _ = g(1)
+    return 1
+}
+func main() i64 { return f() - 1 }
+`
+	dir := writeTree(t, map[string]string{"a.ao": src})
+	for _, flags := range [][]string{nil, {"--viper", "--viper-opt"}} {
+		if flags != nil {
+			needLiveSilicon(t)
+		}
+		_, errOut, code := runAionc(t, dir, append(append([]string{"run", "--report-elided"}, flags...), "a.ao")...)
+		if code != 0 || !strings.Contains(errOut, "overflow=1/2") {
+			t.Errorf("%v: exit %d: %s", flags, code, errOut)
+		}
+	}
+}
+
+func TestViperAsksForRequiresOfInlineFunction(t *testing.T) {
+	needLiveSilicon(t)
+	for body, ok := range map[string]bool{
+		`_ = g(n)`:              false,
+		`if n > 3 { _ = g(n) }`: true,
+	} {
+		_, errOut := checkValues(t, "package main\nfunc f(n i64) i64 ensures result == 1 { g := func(y i64) i64 requires y > 3 { return y } "+
+			body+" return 1 }\nfunc main() i64 { return f(0 - 4) }\n", "--viper")
+		if ok && errOut != "" || !ok && !strings.Contains(errOut, "E311_VIPER_FAILED") {
+			t.Errorf("%s: %s", body, errOut)
+		}
+	}
+}
