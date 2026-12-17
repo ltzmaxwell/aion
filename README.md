@@ -203,6 +203,7 @@ make playground
 | [`docs/MEMORY_MODEL.md`](docs/MEMORY_MODEL.md) | Stack/heap layout and Go vs. Rust vs. Aion memory management |
 | [`docs/SANDBOX.md`](docs/SANDBOX.md) · [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md) | **Showcase B:** Zero-Docker AI Agent Sandbox, stdio MCP Server (`--print-config`), 3-layer security threat model, and red-team matrix (`make showcase-sandbox`) |
 | [`docs/SHOWCASE_CUSTODY_GNOSIGHT.md`](docs/SHOWCASE_CUSTODY_GNOSIGHT.md) | **Showcase C:** Multi-package Custody Vault proof supply chain, Ed25519 offline verification, and `aionc cert export-gnosight` Radical-Honesty `aion/cert/v1` bridge into [`GnoSight`](https://github.com/ltzmaxwell/gnosight) (`make showcase-custody`) |
+| [`docs/RULE_TABLE.md`](docs/RULE_TABLE.md) | What each tool (compiled C, constants, built-in prover, Viper, Gno, SMT, Lean) answers for each rule of `SPEC.md` |
 | [`docs/PROOF_OPT.md`](docs/PROOF_OPT.md) | Proof-guided check elision (`--report-elided`) |
 | [`docs/CHAOS_SIM.md`](docs/CHAOS_SIM.md) | Built-in deterministic chaos simulator & fault shrinker (`aionc sim`) |
 | [`docs/VERIFIABLE_AI.md`](docs/VERIFIABLE_AI.md) | Deterministic 2-node LLM inference + zero-ZK 1-layer fraud proof |

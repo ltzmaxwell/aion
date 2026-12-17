@@ -1,0 +1,366 @@
+# SPEC §2: types and values. Format: README.md.
+
+== int-ranges
+: Two's-complement signed integers
+: Unsigned integers (8/16/32/64-bit)
+func f(a i16, b u16) i64 {
+    return i64(a) + i64(b)
+}
+> f(-32768, 65535) = 32767
+
+== param-range-known
+func f(a u8) bool {
+    return a >= 0 && a <= 255
+}
+> f(0) = true
+> f(255) = true
+
+== f32-precision
+: IEEE-754 binary32 / binary64
+func f(a i64) bool {
+    var x f32 = 16777216.0
+    var y f64 = 16777216.0
+    return x + 1.0 == x && y + 1.0 != y && a == 0
+}
+> f(0) = true
+
+== bool-values
+: Logical operators and conditions
+func f(a bool, b bool) bool {
+    return (a && !b) || (!a && b)
+}
+> f(true, false) = true
+> f(true, true) = false
+
+== string-length-bytes
+: `len(s)` is byte length
+func f(a i64) i64 {
+    s := "a€"
+    return len(s) + a
+}
+> f(0) = 4
+
+== string-value
+func f(a i64) i64 {
+    var s str = "ab"
+    t := s
+    s = s + "c"
+    if t == "ab" && s == "abc" && t != s { return len(s) * 10 + len(t) + a }
+    return -1
+}
+> f(0) = 32
+
+== string-index-checked
+func f(i i64) i64 {
+    return str_byte("abc", i)
+}
+> f(2) = 99
+> f(3) stops
+
+== make-zero
+: Copy-on-Write Perceus-RC dynamic arrays created with
+func f(n i64) i64 {
+    xs := make([]i64, n)
+    if n > 0 { return len(xs) * 10 + xs[n - 1] }
+    return len(xs)
+}
+> f(0) = 0
+> f(3) = 30
+> f(-1) stops
+
+== index-checked
+func f(i i64) i64 {
+    var xs []i64 = make([]i64, 3)
+    xs[2] = 7
+    return xs[i]
+}
+> f(0) = 0
+> f(2) = 7
+> f(3) stops
+> f(-1) stops
+
+== index-write-checked
+func f(i i64) i64 {
+    var xs []i64 = make([]i64, 3)
+    xs[i] = 7
+    return xs[0] + xs[1] * 10 + xs[2] * 100
+}
+> f(1) = 70
+> f(3) stops
+> f(-1) stops
+
+== subslice-clamps
+func f(lo i64, hi i64) i64 {
+    var xs []i64 = make([]i64, 4)
+    xs[0] = 1
+    xs[1] = 2
+    xs[2] = 3
+    xs[3] = 4
+    ys := xs[lo:hi]
+    if len(ys) == 0 { return 0 }
+    return len(ys) * 10 + ys[0]
+}
+> f(1, 3) = 22
+> f(0, 9) = 41
+> f(-5, 2) = 21
+> f(3, 1) = 0
+> f(4, 9) = 0
+
+== subslice-fresh
+func f(a i64) i64 {
+    var xs []i64 = make([]i64, 3)
+    var ys []i64 = xs[0:2]
+    ys[0] = a
+    return xs[0] * 10 + ys[0]
+}
+> f(5) = 5
+
+== capacity-at-least-length
+func f(n i64) bool {
+    var xs []i64 = make([]i64, 2)
+    push(mut xs, n)
+    return cap(xs) >= len(xs)
+}
+> f(1) = true
+
+== push-appends
+func f(a i64) i64 {
+    var xs []i64 = make([]i64, 1)
+    push(mut xs, a)
+    push(mut xs, a + 1)
+    return len(xs) * 100 + xs[1] * 10 + xs[2]
+}
+> f(4) = 345
+
+== map-get-set
+: `map_keys` always returns sorted keys
+func f(k i64) i64 {
+    var m Map[i64, i64] = make(Map[i64, i64])
+    map_set(mut m, 3, 30)
+    map_set(mut m, 1, 10)
+    map_set(mut m, 3, 31)
+    if map_has(m, k) { return map_get(m, k) }
+    return -len(map_keys(m))
+}
+> f(3) = 31
+> f(1) = 10
+> f(2) = -2
+
+== map-miss-zero
+func f(k i64) i64 {
+    var m Map[i64, i64] = make(Map[i64, i64])
+    map_set(mut m, 3, 30)
+    return map_get(m, k)
+}
+> f(3) = 30
+> f(4) = 0
+
+== map-keys-str-order
+func f(a i64) i64 {
+    var m Map[str, i64] = make(Map[str, i64])
+    map_set(mut m, "b", 2)
+    map_set(mut m, "ab", 1)
+    map_set(mut m, "", 3)
+    ks := map_keys(m)
+    if ks[0] == "" && ks[1] == "ab" && ks[2] == "b" { return a }
+    return -1
+}
+> f(1) = 1
+
+== struct-forms
+: Product value types with positional or named construction
+type P struct { a i64  b i64 }
+func f(v i64) i64 {
+    p := P{a: v, b: 2}
+    q := P{v, 3}
+    z := P{}
+    w := P{b: 9}
+    return p.a * 1000 + q.b * 100 + (z.a + z.b) * 10 + w.b + w.a
+}
+> f(1) = 1309
+
+== struct-copy
+type P struct { a i64  b i64 }
+func f(v i64) i64 {
+    p := P{a: v, b: 2}
+    var q P = p
+    q.a = 9
+    return p.a * 10 + q.a
+}
+> f(1) = 19
+
+== struct-equal-fields
+type P struct { a i64  b bool }
+func f(v i64) bool {
+    p := P{a: v, b: true}
+    return p.a == 3 && p.b
+}
+> f(3) = true
+> f(4) = false
+
+== enum-match
+: Disjoint sum types with zero or one payload
+enum Shape { Dot  Line(i64)  Square(i64) }
+func size(s Shape) i64
+    ensures result >= -1
+{
+    match s {
+        Shape.Dot => return 0
+        Shape.Line(n) => { if n > 0 { return n } return -1 }
+        Shape.Square(n) => { if n > 0 && n < 1000 { return n * n } return -1 }
+    }
+    return -1
+}
+func f(a i64) i64 {
+    var s Shape = Shape.Dot
+    if a > 0 { s = Shape.Line(a) }
+    if a > 10 { s = Shape.Square(a) }
+    return size(s)
+}
+> f(0) = 0
+> f(5) = 5
+> f(11) = 121
+
+== enum-match-inline
+enum Shape { Dot  Line(i64) }
+func f(a i64) i64 {
+    var s Shape = Shape.Line(a)
+    if a == 0 { s = Shape.Dot }
+    match s {
+        Shape.Line(n) => return n + 1
+        _ => return 100
+    }
+    return -1
+}
+> f(0) = 100
+> f(5) = 6
+
+== interface-calls-own-method
+: Fat pointers `{self, vtable}`
+type Sized interface { size() i64 }
+type A struct { n i64 }
+type B struct { n i64 }
+func (a A) size() i64 { return a.n }
+func (b B) size() i64 { return b.n * 2 }
+func get(s Sized) i64 { return s.size() }
+func f(x i64) i64 {
+    if x > 10 { return get(B{n: x}) }
+    return get(A{n: x})
+}
+> f(3) = 3
+> f(11) = 22
+
+== interface-wrong-signature
+type Sized interface { size() i64 }
+type A struct { n i64 }
+func (a A) size() bool { return true }
+func get(s Sized) i64 { return s.size() }
+func main() i64 { return get(A{n: 1}) }
+> refused E200_TYPE_ERROR
+
+== ref-shares
+: Perceus-RC heap-allocated struct pointers
+type C struct { v i64 }
+func f(a i64) i64 {
+    var r Ref[C] = new(C{v: 1})
+    var s Ref[C] = r
+    s.v = a
+    return r.v
+}
+> f(7) = 7
+
+== ref-nil
+~ gno: the same stop, with the message of Go
+type C struct { v i64 }
+func f(a i64) i64 {
+    var r Ref[C] = nil
+    if a > 0 { r = new(C{v: a}) }
+    if a == 0 && is_nil(r) && r == nil { return -1 }
+    return r.v
+}
+> f(7) = 7
+> f(0) = -1
+> f(-1) stops "nil Ref[T] dereference"
+
+== ref-write-nil
+~ gno: the same stop, with the message of Go
+type C struct { v i64 }
+func f(a i64) i64 {
+    var r Ref[C] = nil
+    if a > 0 { r = new(C{v: a}) }
+    r.v = 5
+    return r.v
+}
+> f(7) = 5
+> f(0) stops "nil Ref[T] dereference"
+
+== channel-element-send
+: Their element type `T` MUST be `Send`
+type C struct { v i64 }
+func main() i64 {
+    ch := make(Chan[Ref[C]], 1)
+    return 0
+}
+> refused E112_THREAD_UNSAFE_CAPTURE
+
+== channel-fifo
+func f(a i64) i64 {
+    ch := make(Chan[i64], 2)
+    _ = chan_send(ch, a)
+    _ = chan_send(ch, a + 1)
+    x := chan_recv(ch)
+    y := chan_recv(ch)
+    return x * 10 + y
+}
+> f(3) = 34
+
+== mutex-holds
+func f(a i64) i64 {
+    m := make(Mutex[i64], a)
+    mutex_set(m, mutex_get(m) + 1)
+    return mutex_get(m)
+}
+> f(3) = 4
+
+== function-value
+: First-class closures
+func twice(g func(i64) i64, v i64) i64 { return g(g(v)) }
+func f(a i64) i64 {
+    k := a * 10
+    return twice(func(x i64) i64 { return x + k }, 1)
+}
+> f(2) = 41
+
+== generic-types
+: Functions, structs, and enums support type parameters
+type Pair[A, B] struct { x A  y B }
+func swap[A, B](p Pair[A, B]) Pair[B, A] { return Pair[B, A]{x: p.y, y: p.x} }
+func f(a i64) i64 {
+    p := swap[i64, bool](Pair[i64, bool]{x: a, y: true})
+    if p.x { return p.y }
+    return -1
+}
+> f(5) = 5
+
+== generic-const
+func scale[const N i64](x i64) i64 { return x * N }
+func f(a i64) i64 {
+    return scale[3](a) + scale[10](a)
+}
+> f(2) = 26
+
+== recursive-value-refused
+: Direct infinite-size value cycles
+type A struct { b B }
+type B struct { a A }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR
+
+== recursive-by-slice
+type T struct { v i64  kids []T }
+func f(a i64) i64 {
+    var root T = T{v: a}
+    push(mut root.kids, T{v: a + 1})
+    return root.v * 10 + root.kids[0].v
+}
+> f(1) = 12
