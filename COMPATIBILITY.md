@@ -32,6 +32,7 @@
 - The body of an inline function (`func(y i64) i64 { … }`) used to be skipped. It is now judged like a named function, with nothing known about its parameters.
   - An unproven `proof_assert` (`E301_CONTRACT_VIOLATION`) or loop `invariant` (`E308_INVARIANT_UNPROVEN`) and a false `decreases` (`E315_DECREASES_FALSE`) in it are refused. To migrate, add a guard, or write `assert` to test it at run time.
   - Any other promise that is not proven counts against the named function around it, so a package can become `partial`.
+  - `--viper` also asks for the `requires` of an inline function where it is called by name.
 - `trust_summary` has a new list, `hidden_promises`: promises of functions used as values, and of interface methods, that nobody proved. `status` does not count them, so imports still accept the package, but `fully_proven` is false and the function is no longer in `proven_fns`.
 - A `proof_assert` in a `ghost` block, and the `requires` of what such a block calls, are now listed as `tier2_pending`. Nothing looked at them without `--viper`, and the certificate did not say so.
 - A generic function that is used is listed only once for each type it is used with. One that is not used is never judged, and is in `runtime_checked_fns`.
