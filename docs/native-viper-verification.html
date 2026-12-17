@@ -227,6 +227,9 @@ function __aion_str_2(): Seq[Int]
   ensures result[4] == 61
 
 // === Aion Builtin, Capability &amp; Abstract Dispatch Contracts ===
+method __aion_read_len_Seq_T_Vault_(_s: Seq[T_Vault]) returns (_n: Int)
+  ensures _n == |_s| &amp;&amp; inI64(_n)
+
 method __aion_rt_print_i64_Int(_a0: Int) returns (_res: Int)
   ensures inI64(_res)
 
@@ -242,6 +245,7 @@ method fn_bump_scalar(x_in: Int, delta: Int) returns (res0: Int, x_out: Int)
   ensures ((x_out) == (((x_in) + (delta))))
   ensures ((res0) == (x_out))
 {
+
   res0 := 0
   var x: Int
   x := x_in
@@ -267,11 +271,13 @@ method fn_apply_vault_op(vaults_in: Seq[T_Vault], op: T_Op, amt: Int) returns (r
   ensures (forall i: Int :: { vaults_out[i] } (0 &lt;= i &amp;&amp; i &lt; |vaults_out|) ==&gt; (((vaults_out[i].T_Vault_f_balance) &gt;= (0))))
   ensures ((res0) &gt;= (0))
 {
+
   res0 := 0
   var vaults: Seq[T_Vault]
   vaults := vaults_in
   var snap: Seq[T_Vault]
   snap := vaults
+  assert __aion_inv_Vault(T_Vault_mk(1)) // struct_inv
   snap := (snap ++ Seq(T_Vault_mk(1)))
   var __m_1: T_Op
   __m_1 := op
@@ -283,6 +289,7 @@ method fn_apply_vault_op(vaults_in: Seq[T_Vault], op: T_Op, amt: Int) returns (r
     v := vaults[__widx_2]
     assert inI64(((v.T_Vault_f_balance) + (amt))) // overflow
     v := T_Vault_mk(((v.T_Vault_f_balance) + (amt)))
+    assert __aion_inv_Vault(v) // struct_inv
     vaults := __aion_seq_set_T_Vault(vaults, __widx_2, v)
   } else {
     if (__m_1.isT_Op_Hold) {
@@ -305,6 +312,7 @@ method fn_bump_ref_counter(c: Ref, delta: Int) returns (res0: Int)
   ensures ((c.H_Counter_value) == (((old(c.H_Counter_value)) + (delta))))
   ensures ((res0) == (c.H_Counter_value))
 {
+
   res0 := 0
   assert c != null // nil_ref
   assert inI64(((c.H_Counter_value) + (delta))) // overflow
@@ -321,6 +329,7 @@ method fn_main() returns (res0: Int)
   ensures inI64(res0)
   ensures ((res0) == (0))
 {
+
   res0 := 0
   var x: Int
   x := 10
@@ -331,41 +340,46 @@ method fn_main() returns (res0: Int)
   var r1: Int
   r1 := __r_1
   assert 2 &gt;= 0 // bounds: negative slice length
+  assert (2 &gt; 0 ==&gt; __aion_inv_Vault(T_Vault_mk(0))) // struct_inv
   var vaults: Seq[T_Vault]
   vaults := __aion_make_seq_T_Vault(2)
+  assert __aion_inv_Vault(T_Vault_mk(100)) // struct_inv
   assert 0 &lt;= 0 &amp;&amp; 0 &lt; |vaults| // bounds
   vaults := __aion_seq_set_T_Vault(vaults, 0, T_Vault_mk(100))
+  assert __aion_inv_Vault(T_Vault_mk(200)) // struct_inv
   assert 0 &lt;= 1 &amp;&amp; 1 &lt; |vaults| // bounds
   vaults := __aion_seq_set_T_Vault(vaults, 1, T_Vault_mk(200))
   var __r_3: Int
   var __mout_4: Seq[T_Vault]
+  var __len_5: Int
+  __len_5 := __aion_read_len_Seq_T_Vault_(vaults)
   __r_3, __mout_4 := fn_apply_vault_op(vaults, T_Op_Credit(), 25)
   vaults := __mout_4
   var r2: Int
   r2 := __r_3
-  var __ref_5: Ref
-  __ref_5 := new(H_Counter_value)
-  __ref_5.H_Counter_value := 40
+  var __ref_6: Ref
+  __ref_6 := new(H_Counter_value)
+  __ref_6.H_Counter_value := 40
   var ctr: Ref
-  ctr := __ref_5
-  var __r_6: Int
-  __r_6 := fn_bump_ref_counter(ctr, 2)
+  ctr := __ref_6
+  var __r_7: Int
+  __r_7 := fn_bump_ref_counter(ctr, 2)
   var r3: Int
-  r3 := __r_6
-  var __rt_7: Int
-  __rt_7 := __aion_rt_print_str_Seq_Int_(__aion_str_0())
+  r3 := __r_7
   var __rt_8: Int
-  __rt_8 := __aion_rt_print_i64_Int(r1)
+  __rt_8 := __aion_rt_print_str_Seq_Int_(__aion_str_0())
   var __rt_9: Int
-  __rt_9 := __aion_rt_print_str_Seq_Int_(__aion_str_1())
+  __rt_9 := __aion_rt_print_i64_Int(r1)
   var __rt_10: Int
-  __rt_10 := __aion_rt_print_i64_Int(r2)
+  __rt_10 := __aion_rt_print_str_Seq_Int_(__aion_str_1())
   var __rt_11: Int
-  __rt_11 := __aion_rt_print_str_Seq_Int_(__aion_str_2())
+  __rt_11 := __aion_rt_print_i64_Int(r2)
   var __rt_12: Int
-  __rt_12 := __aion_rt_print_i64_Int(r3)
+  __rt_12 := __aion_rt_print_str_Seq_Int_(__aion_str_2())
   var __rt_13: Int
-  __rt_13 := __aion_rt_print_str_Seq_Int_(Seq(10))
+  __rt_13 := __aion_rt_print_i64_Int(r3)
+  var __rt_14: Int
+  __rt_14 := __aion_rt_print_str_Seq_Int_(Seq(10))
   res0 := 0
   goto __ret_end
   label __ret_end

@@ -38,16 +38,17 @@ func verifyViperMustFail(t *testing.T, name, src string) {
 }
 
 func TestBlindW3_ViperOptImplicitPreconditionsAndPostcondOverflow(t *testing.T) {
-	// W3.1a: --viper-opt must NOT elide checks based on unguarded struct invariant,
-	// contracted Func param, or Chan ResourceInv param.
+	// W3.1a: --viper-opt must NOT elide checks based on a Chan ResourceInv param or on a
+	// struct rule that never runs. A struct rule that runs is tested before the call.
 	structInvSrc := `package main
 type Pos struct { val i64 } invariant (p) p.val > 0
 func div_by_pos(p Pos) i64 { return 100 / p.val }
 func main() i64 {
-    var p = Pos{val: 0}
+    var p = Pos{val: str_to_i64("0")}
     return div_by_pos(p)
 }
 `
+	specInvSrc := strings.Replace(structInvSrc, "p.val > 0", "p.val > 0 && forall k: i64 where k >= 0 && k < 2: p.val > 0", 1)
 	chanInvSrc := `package main
 func read_from_chan(xs []i64, ch Chan[i64] invariant (v) v >= 0 && v < 4) i64
     requires len(xs) == 4
@@ -63,13 +64,14 @@ func main() i64 {
 }
 `
 	// Always verify in-process (works even on CI runners without Viper/Docker):
-	// mergeViperElisions must refuse to elide any check for functions carrying
-	// unguarded struct invariants or Chan resource invariants.
+	// mergeViperElisions may use only what the program itself tests.
 	for _, tc := range []struct {
 		name, src, fnName string
+		want              int
 	}{
-		{"struct_inv", structInvSrc, "div_by_pos"},
-		{"chan_inv", chanInvSrc, "read_from_chan"},
+		{"struct_inv", structInvSrc, "div_by_pos", 1},
+		{"spec_inv", specInvSrc, "div_by_pos", 0},
+		{"chan_inv", chanInvSrc, "read_from_chan", 0},
 	} {
 		f, pdiag := parseFile(tc.name+".ao", tc.src)
 		if pdiag != nil {
@@ -89,8 +91,8 @@ func main() i64 {
 			Vacuity:       true,
 			VerifiedFns:   []string{tc.fnName},
 		}
-		if merged := mergeViperElisions(f, em, info); merged != 0 {
-			t.Fatalf("%s: mergeViperElisions must refuse elision on unguarded implicit pre, got merged=%d", tc.name, merged)
+		if merged := mergeViperElisions(f, em, info); merged != tc.want {
+			t.Fatalf("%s: got merged=%d, want %d", tc.name, merged, tc.want)
 		}
 	}
 
@@ -100,8 +102,8 @@ func main() i64 {
 		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, structInvSrc); err == nil || !strings.Contains(out, "E311_VIPER_FAILED") {
 			t.Fatalf("main breaks the promise, so Viper must refuse it, got err=%v out=%q", err, out)
 		}
-		if out, err := runAioncProg(t, bin, []string{"--no-proof-opt"}, structInvSrc); err == nil || !strings.Contains(out, "division by zero") {
-			t.Fatalf("struct invariant at run time must still trap div0, got err=%v out=%q", err, out)
+		if out, err := runAioncProg(t, bin, []string{"--no-proof-opt"}, structInvSrc); err == nil || !strings.Contains(out, "struct invariant of Pos failed") {
+			t.Fatalf("the struct rule must stop the program, got err=%v out=%q", err, out)
 		}
 		if out, err := runAioncProg(t, bin, []string{"--viper", "--viper-opt"}, chanInvSrc); err == nil || !strings.Contains(out, "E311_VIPER_FAILED") {
 			t.Fatalf("main breaks the promise, so Viper must refuse it, got err=%v out=%q", err, out)

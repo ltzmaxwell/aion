@@ -934,6 +934,9 @@ type prover struct {
 	lent           map[*FnDecl]bool
 	ghostCache     map[*FnDecl]map[string]bool
 	elisions       *ProofElisions
+	rules          *rulePlan
+	exitSpan       Span      // the `return` being walked
+	withEnds       []withEnd // `with mut` blocks around the current statement whose binding has a rule
 	obs            []Obligation
 	diag           *Diagnostic
 	fresh          int
@@ -1033,10 +1036,7 @@ func (p *prover) fnHasTier2Pre() bool {
 		return false
 	}
 	for _, prm := range p.fn.Params {
-		if sd, ok := p.structDeclOf(prm.Type); ok && len(sd.Invariants) > 0 {
-			// Struct parameter invariants are not runtime-checked at callee entry, so Tier-1
-			// deliberately omits them from `requiresState` to keep `--proof-opt` check elision sound.
-			// Defer unproven obligations to `tier2_pending` so `--viper` discharges them.
+		if sd, ok := p.structDeclOf(prm.Type); ok && len(sd.Invariants) > 0 && !p.ruleFullyKnown(p.fn, prm, sd) {
 			return true
 		}
 	}
@@ -1064,6 +1064,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		funcs:          map[string]*FnDecl{},
 		fieldSummaries: map[string]map[string]lin{},
 		elisions:       newProofElisions(),
+		rules:          rulesOf(f),
 	}
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) > 0 {
@@ -1244,11 +1245,9 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 					addFact(bx, &facts, cons{linVar("len(" + k + ")"), ">="})
 				}
 			}
-			// Note: do NOT add `sd.Invariants` to `requiresState` here — struct parameter
-			// invariants are not runtime-checked at callee entry, so assuming them in Tier-1
-			// would unsoundly allow `--proof-opt` to elide div0/bounds checks on unverified callers.
 		}
 	}
+	p.paramRuleFacts(fn, bx, &facts)
 	for _, ct := range fn.Contracts {
 		if ct.Kind != "requires" {
 			continue
@@ -1274,6 +1273,7 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 		fnEff:          p.fnEff,
 		lent:           p.lent,
 		ghostCache:     p.ghostCache,
+		rules:          p.rules,
 	}
 	pe.beginFn(fn)
 	pe.walkScoped(fn.Body)
@@ -1294,6 +1294,7 @@ func (p *prover) proveFn(fn *FnDecl) {
 	}
 	if !ended && !p.dead() {
 		if isVoidFn(fn) {
+			p.exitSpan = fn.Span
 			p.addReturn(nil)
 		} else {
 			p.hasUnknownRet = true
