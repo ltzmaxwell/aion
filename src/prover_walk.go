@@ -17,6 +17,9 @@ type jumpCtx struct {
 	exits    []pstate // state at every break
 	atBreak  []bool   // per invariant: proven at every break so far
 	atNext   []bool   // per invariant: proven at every continue so far
+
+	measures []*measure // see ends.go
+	rounds   int        // ways back to the top of the loop
 }
 
 // beginFn resets the walker to fn's entry point.
@@ -89,12 +92,14 @@ func (p *prover) assignPlace(place string, ty TypeRef, v symVal) {
 func (p *prover) walkStmt(st Stmt) bool {
 	p.reach(st)
 	switch s := st.(type) {
-	case *GhostBlockStmt, *ConstDeclStmt:
-		// Ghost blocks are erased at run time; constants were already substituted.
+	case *ConstDeclStmt: // already substituted
+	case *GhostBlockStmt: // not in the running program
+		visitStmts(s.Body, p.ghostPromise, nil)
 	case *VarDeclStmt:
 		if s.Ghost {
 			p.ghostVars[s.Name] = true
 			p.declare(s.Name, TypeRef{})
+			visitExpr(s.Init, p.ghostPromise, nil)
 			break
 		}
 		v := p.evalTop(s.Init)
@@ -106,6 +111,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 		p.storePlace(p.declare(s.Name, ty).key, v)
 	case *AssignStmt:
 		if p.ghostVars[s.Name] {
+			visitExpr(s.Value, p.ghostPromise, nil)
 			break
 		}
 		v := p.evalTop(s.Value)
@@ -197,6 +203,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 			if j := p.jumps[i]; !j.isSwitch {
 				p.endWiths(j.withs, false, s.Span)
 				p.checkJump(j, j.atNext, "continue")
+				p.roundLoop(j)
 				break
 			}
 		}
@@ -227,6 +234,9 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	ty := p.withType(s, p.look)
 	isMutex := p.typeOf(s.Target, p.look).Name == "Mutex"
 	target, _, isPlace := p.placeOf(s.Target)
+	if isMutex && p.np != nil && p.np.ends != nil {
+		p.np.ends.gap(s.Span, "`with` on a mutex may wait for another thread")
+	}
 	if p.np != nil && (isMutex || ty.Name == "Ref" || rootIdent(s.Target) != nil && p.throughRef(s.Target, p.look)) {
 		p.notModelled(s.Span, fmt.Sprintf("`with` on `%s` locks an object that may be in use elsewhere", formatExprShort(s.Target)), "use the fields directly")
 	}
@@ -289,7 +299,7 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	if isMutex {
 		p.assumeRule(p.readPlace(nv.key, ty))
 	}
-	checked := s.IsMut && p.ruled(ty) != nil && p.rules.of(p.fn).vars[s.Name].written
+	checked := s.IsMut && p.ruled(ty) != nil && p.plan().vars[s.Name].written
 	if checked {
 		p.withEnds = append(p.withEnds, withEnd{s, nv.key, ty})
 	}
@@ -919,7 +929,7 @@ func (p *prover) checkJump(j *jumpCtx, held []bool, what string) {
 }
 
 func (p *prover) invObligation(kind string, inv Contract, status, formula string) {
-	ob := Obligation{Fn: p.fn.Name, Kind: kind, Line: inv.Span.Line, Col: inv.Span.Col, Formula: formula}
+	ob := Obligation{Fn: p.fn.Name, Kind: kind, Line: inv.Span.Line, Col: inv.Span.Col, Claim: claimOf(inv.Expr), Formula: formula}
 	switch status {
 	case invProven:
 		ob.Status = "proven"
@@ -994,11 +1004,13 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 	p.forget(eff)
 	p.assumeCounters(low)
 	p.assumeInvs(s, func(int) bool { return true })
+	p.startLoop(j)
 	head := p.save()
 	c := condOf(p.evalTop(s.Cond))
 	afterCond := p.save()
 	p.assume(c, true)
 	p.flush()
+	p.inLoop(j)
 	p.jumps = append(p.jumps, j)
 	ended := p.dead()
 	if ended {
@@ -1010,6 +1022,10 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 	if p.diag != nil {
 		return true
 	}
+	if !ended {
+		p.roundLoop(j)
+	}
+	p.endLoop(j)
 	for i, inv := range s.Invariants {
 		status, formula := invProven, "verified on all jump paths"
 		if p.isTier2Invariant(inv.Expr) {

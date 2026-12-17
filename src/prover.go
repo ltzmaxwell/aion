@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -347,13 +348,14 @@ func constraints(e Expr, env map[string]lin) ([]cons, bool) {
 				return nil, false
 			}
 			return []cons{{dn, ">="}}, true
-		case "<":
-			dn, ok1 := d.safeScale(-1)
-			if !ok1 {
+		case "<": // c - 1 - a, in the order that keeps `n - 1 < <largest i64>` in range
+			c1, ok1 := c.safeAdd(linConst(-1))
+			an, ok2 := a.safeScale(-1)
+			if !ok1 || !ok2 {
 				return nil, false
 			}
-			dn1, ok2 := dn.safeAdd(linConst(-1))
-			if !ok2 {
+			dn1, ok := c1.safeAdd(an)
+			if !ok {
 				return nil, false
 			}
 			return []cons{{dn1, ">="}}, true
@@ -924,10 +926,13 @@ type Obligation struct {
 	Callee  string `json:"callee,omitempty"`
 	Line    int    `json:"line"`
 	Col     int    `json:"col"`
+	Claim   string `json:"claim,omitempty"` // the promise as written; Formula is the prover's own form of it
 	Formula string `json:"formula"`
 	Status  string `json:"status"`
 	Solver  string `json:"solver,omitempty"`
 }
+
+func claimOf(e Expr) string { return sourceNames(formatExprShort(e)) }
 
 // retPath is one way out of a function: the state there and, in env, its parameters and result.
 type retPath struct {
@@ -969,8 +974,13 @@ type prover struct {
 	deferEff      *effects
 	byRefCaptured map[string]bool
 	ghostVars     map[string]bool
-	np            *stopWalk // set while judging a `nopanic` clause
-	npAt          Span      // the expression being judged
+	np            *stopWalk  // set while judging a `nopanic` clause
+	npAt          Span       // the expression being judged
+	lit           *FnLitExpr // the inline function being judged, and the named one around it
+	around        *FnDecl
+	noLits        bool // leave inline functions alone
+	hidden        []HiddenPromise
+	ifaces        map[string]*InterfaceDecl
 }
 
 func (p *prover) isSpecOrGhost(e Expr) bool {
@@ -1081,6 +1091,10 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		fieldSummaries: map[string]map[string]lin{},
 		elisions:       newProofElisions(),
 		rules:          rulesOf(f),
+		ifaces:         map[string]*InterfaceDecl{},
+	}
+	for _, id := range f.Interfaces {
+		p.ifaces[id.Name] = id
 	}
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) > 0 {
@@ -1111,7 +1125,7 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			hasOb := false
 			for _, ct := range fn.Contracts {
 				if ct.Kind == "ensures" || ct.Kind == "preserves" {
-					p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: ct.Kind, Line: ct.Span.Line, Col: ct.Span.Col,
+					p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: ct.Kind, Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),
 						Formula: "ghost/lemma (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
 					hasOb = true
 				}
@@ -1141,6 +1155,32 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 	for _, fn := range f.Funcs {
 		if fn.ExternABI == "" && !fn.Imported && !fn.Ghost && len(fn.TypeParams) == 0 {
 			f.Nopanic = append(f.Nopanic, p.judgeNopanic(fn)...)
+		}
+	}
+	f.Ends = nil
+	used := usedTemplates(f)
+	rec := p.recursionOf()
+	for _, fn := range f.Funcs {
+		if fn.ExternABI != "" || fn.Imported || fn.Ghost {
+			continue
+		}
+		if len(fn.TypeParams) > 0 {
+			if !used[fn] {
+				f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
+			}
+		} else {
+			e, d := p.judgeEnds(fn, rec)
+			if d != nil {
+				return nil, d
+			}
+			f.Ends = append(f.Ends, e)
+		}
+	}
+	p.obs, f.UnprovenCalls = settleUnread(p.obs, f.Ends)
+	f.HiddenPromises = p.hidden
+	for _, u := range f.valueUses {
+		if !slices.Contains(f.HiddenPromises, u.HiddenPromise) && !p.follows(u) {
+			f.HiddenPromises = append(f.HiddenPromises, u.HiddenPromise)
 		}
 	}
 	// Also collect sound proof-opt elisions for imported package functions in isolated
@@ -1303,6 +1343,7 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 		lent:           p.lent,
 		ghostCache:     p.ghostCache,
 		rules:          p.rules,
+		noLits:         true,
 	}
 	pe.beginFn(fn)
 	pe.walkScoped(fn.Body)
@@ -1356,16 +1397,25 @@ func (p *prover) proveFn(fn *FnDecl) {
 			p.fieldSummaries[fn.Name] = sum
 		}
 	}
+	p.judgeEnsures(fn)
+}
+
+// judgeEnsures judges what fn promises about its end, at every way out of it.
+func (p *prover) judgeEnsures(fn *FnDecl) {
 	for _, ct := range fn.Contracts {
+		if ct.Kind == "preserves" { // neither this prover nor the running program tests it at the end
+			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "preserves", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),
+				Formula: "still true at the end (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+		}
 		if ct.Kind != "ensures" {
 			continue
 		}
 		if p.isSpecOrGhost(ct.Expr) {
-			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col,
+			p.obs = append(p.obs, Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr),
 				Formula: "tier2-spec (requires --viper or --gnoprove)", Status: "tier2_pending", Solver: "tier2-pending"})
 			continue
 		}
-		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Status: "unknown"}
+		ob := Obligation{Fn: fn.Name, Kind: "ensures", Line: ct.Span.Line, Col: ct.Span.Col, Claim: claimOf(ct.Expr), Status: "unknown"}
 		canCheck := !p.hasUnknownRet && len(p.returns) > 0
 		if canCheck {
 			allProven, mayTrap := p.exactInMath(ct.Expr, clauseLook(fn)), false

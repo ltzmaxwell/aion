@@ -836,11 +836,15 @@ func main() {
 				os.Exit(1)
 			}
 		}
+		for _, w := range unprovenDecreases(f) {
+			fmt.Fprintln(os.Stderr, w)
+		}
 		if reportProver {
 			c := certForWithTier2(u, obs, gpInfo, vpInfo)
 			if asJSON {
 				b, _ := json.MarshalIndent(map[string]any{
 					"status":        c.Status,
+					"fully_proven":  c.FullyProven,
 					"prover_info":   c.ProverInfo,
 					"trust_summary": c.TrustSummary,
 				}, "", "  ")
@@ -878,6 +882,9 @@ func main() {
 				} else {
 					fmt.Printf("prover=%s status=%s builtin=%d z3=%d unknown=%d z3_status=%s\n",
 						pi.Builtin, c.Status, pi.ObligationsBuiltin, pi.ObligationsZ3, pi.ObligationsUnknown, z3State)
+				}
+				for _, l := range trustLines(c) {
+					fmt.Println(l)
 				}
 			}
 		}

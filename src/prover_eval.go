@@ -614,6 +614,7 @@ func (p *prover) eval(e Expr) symVal {
 		}
 	case *FnLitExpr:
 		p.captureRules(x)
+		p.walkLit(x)
 	case *FieldExpr:
 		return p.useWhole(x, ruleKey{node: x}, p.evalField(x), x.Span)
 	case *IndexExpr:
@@ -1044,6 +1045,12 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 	if p.diag != nil {
 		return symVal{}
 	}
+	if kind == calleeUnknown {
+		p.checkHidden(x, vals)
+	}
+	if kind == calleeCap || kind == calleeUnknown {
+		p.endUnknown(x, kind)
+	}
 	switch kind {
 	case calleeFunc:
 		return p.userCall(x, fn, vals)
@@ -1248,7 +1255,7 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 		p.assumeRule(res)
 	}
 	p.bindArg(post, "result", res)
-	if fn == p.fn {
+	if fn == p.fn || p.lit != nil && fn == p.around {
 		return res
 	}
 	for _, ct := range fn.Contracts {
@@ -1481,21 +1488,26 @@ func joinCons(cs []cons) string {
 	return strings.Join(parts, " && ")
 }
 
+// notLinear marks a requires that is not about whole numbers only; settleUnread may still prove it.
+const notLinear = "outside the built-in prover: tested at run time"
+
 // checkCall records whether each requires of the callee holds for these arguments.
 func (p *prover) checkCall(x *CallExpr, callee *FnDecl, pre map[string]lin) {
 	for _, ct := range callee.Contracts {
 		if ct.Kind != "requires" && ct.Kind != "preserves" {
 			continue
 		}
-		ob := Obligation{Fn: p.fn.Name, Kind: ct.Kind, Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+		ob := Obligation{Fn: p.fn.Name, Kind: ct.Kind, Callee: callee.Name, Line: x.Span.Line, Col: x.Span.Col, Claim: claimOf(ct.Expr), Status: "unknown"}
 		if !p.clauseChecked(ct.Expr, callee) && callee.ExternABI == "" {
 			ob.Formula, ob.Status, ob.Solver = "tier2-spec (requires --viper)", "tier2_pending", "tier2-pending"
 			p.obs = append(p.obs, ob)
 			continue
 		}
 		cs, ok := constraints(ct.Expr, pre)
-		if !ok {
-			continue // mentions dims/floats: left to the runtime check
+		if !ok { // mentions dims/floats: left to the runtime check
+			ob.Formula = notLinear
+			p.obs = append(p.obs, ob)
+			continue
 		}
 		look := clauseLook(callee)
 		ok = p.exactInMath(ct.Expr, look)
@@ -1566,9 +1578,34 @@ func (p *prover) viewEnv(e Expr, n int) map[string]lin {
 	return out
 }
 
+// ghostPromise lists what e, code for provers only, has to keep: only --viper reads such code.
+func (p *prover) ghostPromise(e Expr) {
+	x, ok := e.(*CallExpr)
+	if !ok || p.np != nil {
+		return
+	}
+	add := func(kind, callee string, claim Expr) {
+		p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: kind, Callee: callee, Line: x.Span.Line, Col: x.Span.Col, Claim: claimOf(claim),
+			Formula: "ghost code (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+	}
+	if x.Callee == "proof_assert" && len(x.Args) == 1 {
+		add("assert", "", x.Args[0].Expr)
+		return
+	}
+	fn := p.funcs[x.Callee]
+	if fn == nil {
+		return
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "requires" || ct.Kind == "preserves" {
+			add(ct.Kind, fn.Name, ct.Expr)
+		}
+	}
+}
+
 func (p *prover) proofAssert(x *CallExpr) {
 	arg := x.Args[0].Expr
-	ob := Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col, Status: "unknown"}
+	ob := Obligation{Fn: p.fn.Name, Kind: "assert", Line: x.Span.Line, Col: x.Span.Col, Claim: claimOf(arg), Status: "unknown"}
 	if p.isSpecOrGhost(arg) {
 		ob.Formula, ob.Status, ob.Solver = "tier2-spec (requires --viper)", "tier2_pending", "tier2-pending"
 		p.obs = append(p.obs, ob)

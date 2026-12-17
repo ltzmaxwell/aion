@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -285,6 +286,11 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		if fn := unprovenNopanicIn(dep, c); fn != "" {
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
 				fmt.Sprintf("certificate of %q does not prove the `nopanic` of %q; check the package again", imp.Name, fn))
+		}
+		if c.TrustSummary != nil {
+			for _, fn := range dep.Funcs {
+				fn.Ends = slices.Contains(c.TrustSummary.AlwaysEnds, fn.Name)
+			}
 		}
 		// Reject forged empty/omitted-obligation certs for packages that declare contracts or invariants.
 		if reqFns := depContractedFns(dep); len(reqFns) > 0 {

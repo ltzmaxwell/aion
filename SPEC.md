@@ -153,7 +153,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 
 ### §4.4 Control Flow, `defer` & Recursion Guard
 - `if cond { ... } else if cond2 { ... } else { ... }`
-- `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`.
+- `for cond [invariant <expr>]* [decreases <expr>]* { ... }` with RC-safe `break` and `continue`. `decreases` is explained in §7.1.
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
@@ -274,7 +274,21 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - **`extern "C"`:** `nopanic` there is trusted, not proven. The certificate lists these functions in `trust_summary.trusted_nopanic`.
   - **Imports:** the certificate of the package must hold the proof (or the trust entry), else `E304_CERT_INVALID`.
   - **Not promised:** running out of memory (including a `make` larger than the machine), running out of stack, being killed by the system, and a loop or recursion that never ends.
-- **Meaning of *proven*:** an `ensures` reported proven is true whenever the function returns. It does not promise that the function returns, or that it never stops the program; the second promise is `nopanic`.
+- `decreases <expr>` (on a loop or a function): a whole number that gets smaller each time round the loop, or at each call that comes back to the function, and is not below zero when that happens. It is not tested at run time.
+  - **Proven:** it helps to show that the function always ends (below). **Not proven:** `check` warns, and the program is accepted. **Certainly false,** each time round or at each such call: the program is refused (`E315_DECREASES_FALSE`).
+  - With several `decreases` on one loop, one proven clause is enough for the built-in prover. Viper accepts only one.
+- **Meaning of *proven*:** an `ensures` reported proven is true whenever the function returns. It does not promise that the function returns, or that it never stops the program. `nopanic` promises the second; the first is reported separately, as follows.
+- **A plain `assert` is not a promise to prove.** It tests the running program, and stops it when false. No prover has to show it (except in a `nopanic` function and with `--viper`), no certificate lists it, and a function whose `assert` can fail may still be proven, and `fully_proven` true. Use `proof_assert` for what must be proven: one that is not is refused.
+- **Inline functions** (`func(y i64) i64 { … }`) are judged where they are written, as part of the named function around them.
+  - **Known in the body:** what was true of the variables it copied. **Not known:** anything about its parameters (except struct rules), about objects behind a `Ref`, and about variables it shares because it changes them.
+  - Its own `ensures` is proven when it speaks only of its parameters and result. Its own `requires` is not assumed, and the running program tests neither.
+  - No run-time check in the body is ever removed.
+- **Functions used as values:** callers of a function value or interface method see only the promises in its type. What the code asks beyond those, what the type promises beyond the code, and a `requires` in the type that a call does not meet are listed as `hidden_promises` (§7.3), unless the prover settles them.
+- **Always ends:** no call of the function runs forever: it returns, or it stops the program with an error. With `nopanic` as well, it always returns. This is information, never a reason to refuse a program.
+  - **What must be shown:** each loop, and each call that may come back to the function, has a proven `decreases`, or a measure the prover finds itself (from the loop condition, or from the inputs when a function calls only itself); and every function it calls always ends, also those in its promises and in struct rules.
+  - **Never shown:** function values, interface methods, `extern`, and built-ins that may wait (files, network, sleep, threads, locks, sending and receiving on a channel).
+  - **Who decides:** the built-in prover; with `--viper` also Viper, for a `decreases` it checked. An imported function counts if the certificate of its package says so. A generic function is judged for each type that it is used with, and not at all when nothing uses it.
+  - **Not covered:** running out of memory or stack, and output that nobody reads.
 
 ### §7.2 Two-Tier Solver & Soundness Rules
 - **Tier 1 (`aion-lia-smt-v2`):** Built-in interval + linear relational arithmetic (`QF_LIA`) + `QF_NIA` Euclidean/stride reasoning + bit-width bounds + constant bitmask bounds + path-sensitive branching + `bool`/implication (`==>`) + struct field summaries.
@@ -288,7 +302,12 @@ A value that depends on `@secret` data must not reach output, a public variable 
 
 ### §7.3 Proof Certificates (`.cert.json`)
 `aionc check [--viper | --gnoprove] --emit-cert out.cert.json <target>` produces a content-addressed JSON certificate recording:
-- `prover`, `package`, `file_hash` (SHA-256 of canonical relative filenames + raw bytes), `deps` (pinned dependency `cert_hash` list), `status` (`"proven"` if all obligations discharged, `"tier2_pending"` if spec-only obligations await Tier-2 discharge, else `"partial"`), `obligations`, `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`, and `trusted_nopanic` when there are any), `prover_info` (including `obligations_viper` and `viper` metadata when `--viper` ran), `cert_hash`, and optional Ed25519 attestation fields (`signer_pubkey`, `signature`).
+- `prover`, `package`, `file_hash` (SHA-256 of canonical relative filenames + raw bytes), `deps` (pinned dependency `cert_hash` list), `status` (`"proven"` if all obligations discharged, `"tier2_pending"` if spec-only obligations await Tier-2 discharge, else `"partial"`), `fully_proven`, `obligations` (each with `claim`, the promise as written, and `formula`, the prover's own form of it), `trust_summary`, `prover_info` (including `obligations_viper` and `viper` metadata when `--viper` ran), `cert_hash`, and optional Ed25519 attestation fields (`signer_pubkey`, `signature`).
+- **`status` speaks of the listed obligations only, not of every function.** A file with a proven `f` and a plain `main` has `status: "proven"`. `fully_proven` is true only if `status` is `"proven"`, every promise was judged, and no function of the file is tested at run time only, or trusted. A plain `assert` does not count (§7.1). Imports, `mod verify` and `verify-cert` need `status: "proven"`.
+- `trust_summary` puts each function in one of `proven_fns` (true whenever it returns), `runtime_checked_fns` and `unsafe_fns` (`extern`, trusted). It also lists, when there are any: `nothing_stated_fns` (those of `runtime_checked_fns` with no promise to prove), `unproven_calls` and `hidden_promises` (next points), `trusted_nopanic`, `assumed_fns` (imported functions used here, which their own certificate answers for), `always_ends_fns`, and `not_shown_to_end` (`fn`, `line`, `why`). `check --report` prints the same lists.
+- A `preserves` is `tier2_pending` in the function that states it: only `--viper` checks that it still holds at the end. A `requires` the built-in prover cannot read at a call (such as one on floats) is in `unproven_calls` (`fn`, `line`, `callee`, `claim`), unless `--viper` verified the caller. It is tested at run time, is not an obligation, and does not change `status`, but its caller is not in `proven_fns`.
+- `hidden_promises` are those that a function type or an interface hides from callers. Each has `fn`, `line`, `use` (`"call"`: `fn` calls `callee`; `"value"`: `fn` makes `callee` a value, or stores it under another type), `callee`, `kind` (`requires` or `ensures`), `claim`, and `tested` (at run time). They are no obligations and do not change `status`, but `fn` is not in `proven_fns`, unless `--viper` verified it.
+- What a `ghost` block states, and the `requires` of what it calls, are `tier2_pending`: only `--viper` reads such code.
 - `aionc cert keygen [-o <prefix>]` generates an Ed25519 signing keypair (`<prefix>.key` mode `0600`, `<prefix>.pub` mode `0644`); `aionc check --emit-cert <c> --sign-cert <privkey>` signs the certificate.
 - `aionc verify-cert [--viper | --gnoprove] [--pubkey <pub>] [--offline] [--min-obligations N] [--dep-cert ...] <target> <cert.json>` re-checks source, signature, and obligations (`--offline --pubkey` completes cryptographic attestation in sub-millisecond time without JVM/Z3) and rejects stale sources (`E303_CERT_STALE`), tampered/mismatched certificates (`E304_CERT_INVALID`), partial/pending certificates (`E305_CERT_UNPROVEN`), invalid/missing Ed25519 signatures (`E306_CERT_SIGNATURE_INVALID`), missing dep certs (`E306_DEP_CERT_MISSING`), or vacuous certificates (`E308_CERT_VACUOUS`). `aionc mod verify [--viper] [--pubkey <pub>] [--offline] <target>` verifies the full transitive `aion.mod` dependency graph.
 
@@ -370,6 +389,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E314_NOPANIC_UNPROVEN` | Prover | A `nopanic` function holds an operation that is not proven safe; the message names it and what to add |
+| `E315_DECREASES_FALSE` | Prover | A `decreases` certainly does not get smaller, or is below zero, each time round the loop or at each call that comes back |
 | `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
