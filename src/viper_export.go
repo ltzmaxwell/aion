@@ -1538,8 +1538,15 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 			return "", false
 		}
 		byName := map[string]Expr{}
-		for _, fl := range x.Fields {
-			byName[fl.Name] = fl.Value
+		for i, fl := range x.Fields {
+			name := fl.Name
+			if name == "" {
+				if i >= len(sd.Fields) {
+					return "", false
+				}
+				name = sd.Fields[i].Name
+			}
+			byName[name] = fl.Value
 		}
 		var parts []string
 		for _, fld := range sd.Fields {
