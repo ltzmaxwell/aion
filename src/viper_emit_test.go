@@ -536,3 +536,19 @@ func fill_zero(mut xs []i64) i64
 		t.Fatalf("expected typed ADT field projection inside forall quantifier:\n%s", res40.Source)
 	}
 }
+
+// `Tensor` is an ordinary struct of std/ml, not a built-in type.
+func TestViperTensorIsAStruct(t *testing.T) {
+	src := `package main
+type Tensor struct { rows i64 cols i64 }
+func area(t Tensor) i64
+  requires t.rows >= 0 && t.rows < 100 && t.cols >= 0 && t.cols < 100
+  ensures result >= 0
+{ return t.rows * t.cols }
+func main() i64 { return area(Tensor{rows: 2, cols: 3}) - 6 }
+`
+	vpr := emitVprFromSrc(t, "tensor.ao", src, ViperEmitOptions{}).Source
+	if strings.Contains(vpr, "AionTensor") || !strings.Contains(vpr, "fn_area(t: T_Tensor)") {
+		t.Errorf("the struct is not translated as one:\n%s", vpr)
+	}
+}

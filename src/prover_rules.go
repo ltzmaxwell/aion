@@ -480,7 +480,11 @@ func (p *prover) exitRules() {
 		if v == nil || prm.Ghost || prm.Mode != ModeMut || !fr.vars[prm.Name].written || p.ruled(prm.Type) == nil {
 			continue
 		}
+		n := len(p.obs)
 		p.checkRule(ruleKey{node: p.fn, name: prm.Name}, p.readPlace(v.key, prm.Type), p.exitSpan, fmt.Sprintf("for %q when %s returns", prm.Name, p.fn.Name), ruleProven)
+		for i := n; i < len(p.obs); i++ {
+			p.obs[i].atExit = true
+		}
 		p.flush()
 	}
 }

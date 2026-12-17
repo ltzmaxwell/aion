@@ -728,12 +728,14 @@ func (p *prover) stopInvariant(inv Contract, status string, depth int) {
 	}
 }
 
+const nopanicAlways = "never stops the program"
+
 // nopanicObligations turns verdicts into certificate entries.
 func nopanicObligations(rs []nopanicResult) (obs []Obligation) {
 	for _, r := range rs {
-		ob := Obligation{Fn: r.fn.Name, Kind: "nopanic", Line: r.ct.Span.Line, Col: r.ct.Span.Col, Formula: "never stops the program", Status: "unknown", Solver: "runtime"}
+		ob := Obligation{Fn: r.fn.Name, Kind: "nopanic", Line: r.ct.Span.Line, Col: r.ct.Span.Col, Formula: nopanicAlways, Status: "unknown", Solver: "runtime"}
 		if r.ct.Expr != nil {
-			ob.Formula = "never stops the program if " + formatExprShort(r.ct.Expr)
+			ob.Formula = nopanicAlways + " if " + formatExprShort(r.ct.Expr)
 		}
 		if len(r.gaps) == 0 {
 			ob.Status, ob.Solver = "proven", "builtin"

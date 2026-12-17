@@ -669,6 +669,7 @@ func trustLines(c Cert) []string {
 	list("promises nothing to prove", t.NothingStated)
 	list("trusted, not written in Aion", t.UnsafeFns)
 	list("trusted from the certificates of imports", t.AssumedFns)
+	out = append(out, confirmLines(c)...)
 	list("always ends", t.AlwaysEnds)
 	for _, u := range t.NotShownToEnd {
 		out = append(out, fmt.Sprintf("  not shown to end: %s (line %d: %s)", sourceNames(u.Fn), u.Line, u.Why))

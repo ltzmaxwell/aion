@@ -17,13 +17,15 @@ type ViperSourceLoc struct {
 	Line      int    `json:"line"`
 	Col       int    `json:"col"`
 	EndCol    int    `json:"end_col,omitempty"`
-	Kind      string `json:"kind"` // "fn", "requires", "ensures", "preserves", "decreases", "invariant", "struct_inv", "proof_assert", "overflow", "unary_neg", "bounds", "div0", "shift", "nil_ref", "callee_pre", "stmt"
+	Kind      string `json:"kind"` // "fn", "requires", "ensures", "preserves", "decreases", "invariant", "struct_inv", "proof_assert", "overflow", "unary_neg", "bounds", "div0", "shift", "nil_ref", "callee_pre", "exit_rule", "stmt"
 	Func      string `json:"func,omitempty"`
 	VprLine   int    `json:"vpr_line"`
 	VprText   string `json:"vpr_text,omitempty"`
 	IntType   string `json:"int_type,omitempty"` // for overflow/div0/unary_neg elision typing
 	InvIdx    int    `json:"inv_idx,omitempty"`  // loop invariant index for ProofElisions
 	ASTNode   any    `json:"-"`                  // exact AST node pointer for safe ProofElisions merging
+
+	assumed bool // a declaration: Viper uses it, and checks nothing here
 }
 
 // ViperSourceMap links every generated `.vpr` line (and Viper identifier) back
@@ -70,6 +72,7 @@ type ViperMappedDiag struct {
 	Message        string         `json:"message"`
 	Counterexample map[string]any `json:"counterexample,omitempty"`
 	Hint           string         `json:"hint,omitempty"`
+	Disputed       bool           `json:"disputed,omitempty"` // the built-in prover proved what fails here
 }
 
 type rawViperLocEntry struct {
@@ -106,6 +109,7 @@ func buildViperSourceMap(preSrc, declSrc, fnSrc string, rawEntries []rawViperLoc
 			line = preLines + declLines + e.rawLine
 		}
 		loc := e.loc
+		loc.assumed = e.section != "fn"
 		loc.VprLine = line
 		if line >= 1 && line <= len(allLines) {
 			loc.VprText = strings.TrimSpace(allLines[line-1])

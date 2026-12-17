@@ -930,6 +930,10 @@ type Obligation struct {
 	Formula string `json:"formula"`
 	Status  string `json:"status"`
 	Solver  string `json:"solver,omitempty"`
+
+	ConfirmedBy string `json:"confirmed_by,omitempty"` // a second prover with its own translation, that proved it too
+
+	atExit bool // the rule of a changed `mut` parameter, when the function returns
 }
 
 func claimOf(e Expr) string { return sourceNames(formatExprShort(e)) }
@@ -1205,7 +1209,9 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 		}
 	}
 	f.Elisions = p.elisions
-	return append(p.obs, nopanicObligations(f.Nopanic)...), nil
+	p.obs = append(p.obs, nopanicObligations(f.Nopanic)...)
+	f.proved = slices.Clone(p.obs)
+	return p.obs, nil
 }
 
 func (p *prover) structDeclOf(t TypeRef) (*StructDecl, bool) {
