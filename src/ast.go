@@ -29,6 +29,7 @@ type File struct {
 	Ends          []fnEnd         // for each function, what keeps it from being shown to end
 	rules         *rulePlan       // built on first use, after the checks
 	valueUses     []valueUse      // promises hidden where a function or struct becomes a value
+	proved        []Obligation    // what the built-in prover said, before any other prover
 }
 
 type ConstDecl struct {

@@ -150,6 +150,8 @@ type ViperInfo struct {
 	Diagnostics   []ViperMappedDiag   `json:"diagnostics,omitempty"`
 	Mutation      *ViperMutateInfo    `json:"mutation,omitempty"`
 	Lean          *ViperLeanInfo      `json:"lean,omitempty"`
+
+	looked map[string][]ViperSourceLoc // in each verified function, the places Viper asserted
 }
 
 func defaultViperConfig() ViperConfig {
@@ -1051,6 +1053,7 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 			allObs = append(allObs, subObs...)
 			if subInfo != nil {
 				aggInfo.VprLines += subInfo.VprLines
+				aggInfo.addLooked(subInfo)
 				allFns = append(allFns, subInfo.VerifiedFns...)
 				allCached = append(allCached, subInfo.CachedFns...)
 			}
@@ -1152,6 +1155,7 @@ func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obli
 		info.Timings = append(info.Timings, ViperMethodTiming{Func: fnName, DurationMs: elapsed, Cached: isCached, Status: "verified"})
 		if subInfo != nil {
 			info.VprLines += subInfo.VprLines
+			info.addLooked(subInfo)
 			for _, c := range subInfo.CachedFns {
 				cachedSet[c] = true
 			}
@@ -1278,6 +1282,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				info.VerifiedFns = cached.VerifiedFns
 				info.CachedFns = cached.VerifiedFns
 				info.Covered = len(cached.VerifiedFns)
+				info.noteLooked(emitted)
 				if cfg.SarifOut != "" {
 					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
 				}
@@ -1330,6 +1335,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 				}
 			}
 		}
+		noteDisputes(f, sm, mapped)
 		info.Diagnostics = mapped
 		if cfg.SarifOut != "" {
 			_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(mapped, f.Path), 0o644)
@@ -1460,6 +1466,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	info.Verdict = "verified"
 	info.VerifiedFns = verifiedFns
 	info.Covered = len(verifiedFns)
+	info.noteLooked(emitted)
 
 	if cfg.SarifOut != "" {
 		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
