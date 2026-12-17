@@ -1,0 +1,435 @@
+# SPEC §3: arithmetic, shifts, conversions, evaluation order. Format: README.md.
+
+== add
+: `+`, `-`, `*` trap with `"integer overflow"`
+func f(a i64, b i64) i64 {
+    return a + b
+}
+> f(2, 3) = 5
+> f(-9223372036854775808, 9223372036854775807) = -1
+> f(9223372036854775807, 1) stops "integer overflow"
+> f(-9223372036854775808, -1) stops "integer overflow"
+
+== sub-mul
+func f(a i64, b i64) i64 {
+    return a * b - a
+}
+> f(7, 3) = 14
+> f(4611686018427387904, 2) stops "integer overflow"
+> f(-2, 4611686018427387905) stops "integer overflow"
+> f(3037000500, 3037000500) stops "integer overflow"
+> f(3037000499, 3037000499) = 9223372027889248502
+
+== narrow-add
+func f(a u8, b u8) i64 {
+    return i64(a + b)
+}
+> f(200, 55) = 255
+> f(200, 56) stops "integer overflow"
+
+== narrow-signed
+func f(a i8, b i8) i64 {
+    return i64(a - b)
+}
+> f(-100, 28) = -128
+> f(-100, 29) stops "integer overflow"
+> f(100, -28) stops "integer overflow"
+
+== unsigned-sub
+func f(a u64, b u64) bool {
+    return a - b == 1
+}
+> f(18446744073709551615, 18446744073709551614) = true
+> f(3, 4) stops "integer overflow"
+
+== negate-signed
+: Unary `-x` traps
+func f(a i64) i64 {
+    return -a
+}
+> f(5) = -5
+> f(-9223372036854775807) = 9223372036854775807
+> f(-9223372036854775808) stops "integer overflow"
+
+== negate-unsigned
+func f(a u32) i64 {
+    return i64(-a)
+}
+> f(0) = 0
+> f(1) stops "integer overflow"
+
+== negate-narrow
+func f(a i32) i64 {
+    return i64(-a)
+}
+> f(-2147483647) = 2147483647
+> f(-2147483648) stops "integer overflow"
+
+== divide
+: `a / b` traps with
+func f(a i64, b i64) i64 {
+    return a / b
+}
+> f(7, 2) = 3
+> f(-7, 2) = -3
+> f(7, -2) = -3
+> f(-7, -2) = 3
+> f(1, 0) stops "division by zero"
+> f(-9223372036854775808, -1) stops "integer overflow"
+> f(-9223372036854775808, 1) = -9223372036854775808
+
+== remainder
+: `a % b` traps with
+func f(a i64, b i64) i64 {
+    return a % b
+}
+> f(7, 2) = 1
+> f(-7, 2) = -1
+> f(7, -2) = 1
+> f(-7, -2) = -1
+> f(-9223372036854775808, -1) = 0
+> f(1, 0) stops "division by zero"
+
+== divide-narrow
+func f(a i8, b i8) i64 {
+    return i64(a / b)
+}
+> f(-128, 2) = -64
+> f(-128, -1) stops "integer overflow"
+
+== wrapping
+: which perform 64-bit two's-complement wrapping
+func f(a i64, b i64) i64 {
+    return wrap_add(a, b)
+}
+> f(1, 2) = 3
+> f(9223372036854775807, 1) = -9223372036854775808
+
+== wrapping-sub-mul
+func f(a i64, b i64) i64 {
+    return wrap_mul(wrap_sub(a, b), b)
+}
+> f(5, 2) = 6
+> f(-9223372036854775808, 1) = 9223372036854775807
+> f(4611686018427387909, 4) = 4
+
+== shift-left
+: the shift count `b` MUST satisfy
+func f(a i64, b i64) i64 {
+    return a << b
+}
+> f(3, 4) = 48
+> f(1, 62) = 4611686018427387904
+> f(1, 64) stops "shift count out of range"
+> f(1, -1) stops "shift count out of range"
+
+== shift-right
+: Signed right shift `>>` is arithmetic
+func f(a i64, b i64) i64 {
+    return a >> b
+}
+> f(48, 4) = 3
+> f(-7, 1) = -4
+> f(-1, 63) = -1
+> f(1, 64) stops "shift count out of range"
+
+== bit-operators
+func f(a i64, b i64) i64 {
+    return ((a & b) * 10000 + (a | b) * 100) + (a ^ b)
+}
+> f(12, 10) = 81406
+> f(0, 5) = 505
+
+== bit-operators-negative
+func f(a i64, b i64) i64 {
+    return a & b
+}
+> f(-8, 13) = 8
+> f(-1, 7) = 7
+
+== cast-needed
+: A cast is required wherever a value could be lost
+func f(a i64) i32 { return a }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "may not fit in i32"
+
+== cast-widen
+: preserve the exact mathematical value
+func f(a i8, b u32) i64 {
+    var x i64 = a
+    return x + b
+}
+> f(-128, 4294967295) = 4294967167
+
+== cast-narrow
+: wrap/truncate bit patterns to the target width
+func f(a i64) i64 {
+    return i64(u8(a)) * 1000 + i64(i8(a))
+}
+> f(5) = 5005
+> f(200) = 199944
+> f(-1) = 254999
+> f(256) = 0
+
+== cast-sign
+func f(a i32) i64 {
+    return i64(u32(a))
+}
+> f(7) = 7
+> f(-1) = 4294967295
+
+== cast-float-to-int
+: Deterministic, UB-free softfloat conversion
+func f(a f64) i64 {
+    return i64(a)
+}
+> f(2.9) = 2
+> f(-2.9) = -2
+> f(1e30) = 0
+> f(-1e30) = 0
+
+== cast-float-narrow
+func f(a f64) i64 {
+    return i64(u8(a))
+}
+> f(255.9) = 255
+> f(256.0) = 0
+> f(-1.0) = 0
+
+== cast-nan
+func f(a f64) i64 {
+    z := a - a
+    return i64(z / z) + i64(a / z)
+}
+> f(1.0) = 0
+
+== mixed-needs-cast
+: An integer becomes a float without a cast only when
+func f(n i64, x f64) f64 { return n + x }
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "may lose digits of i64"
+
+== mixed-small
+func f(n i32, x f64) bool {
+    return n + x == 3.5
+}
+> f(3, 0.5) = true
+> f(4, 0.5) = false
+
+== compare-exact
+: never rounds an integer
+func f(n i64, x f64) bool {
+    return n == x
+}
+> f(9007199254740993, 9007199254740992.0) = false
+> f(9007199254740992, 9007199254740992.0) = true
+
+== compare-exact-less
+func f(n u64, x f64) bool {
+    return x < n
+}
+> f(18446744073709551615, 18446744073709551616.0) = false
+> f(9007199254740993, 9007199254740992.0) = true
+
+== float-literal-type
+: A float literal takes the type of the float beside it
+func f(n i64) bool {
+    var g f32 = 0.1
+    var h f64 = 0.1
+    return g == 0.1 && h == 0.1 && n == 0
+}
+> f(0) = true
+
+== constant-types
+: Two integer types meet in `i64`
+const U u64 = 5
+const N i64 = -3
+func f(a i64) i64 {
+    return U + N + a
+}
+> f(1) = 3
+
+== constant-bits-refused
+const U u64 = 5
+const N i64 = -3
+const X u64 = U & N
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR
+
+== constant-inexact
+: is refused because `f64` cannot hold that number
+const F f64 = 9007199254740993
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR "exactly"
+
+== constant-rounded
+const F f64 = f64(9007199254740993)
+func f(a i64) bool {
+    return F == 9007199254740992.0 && a == 0
+}
+> f(0) = true
+
+== constant-never-inf
+: A constant is never `Inf` or `NaN`
+const F f64 = 1e308 * 10.0
+func main() i64 { return 0 }
+> refused E200_TYPE_ERROR
+
+== order-operands
+: evaluated strictly left to right in source order
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func f(a i64) i64 {
+    var c i64 = a
+    return next(mut c) * 10 - next(mut c)
+}
+> f(0) = 8
+> f(4) = 44
+
+== order-arguments
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func pair(x i64, y i64) i64
+    requires x >= 0 && x < 1000 && y >= 0 && y < 1000
+    ensures result == x * 10 + y
+{ return x * 10 + y }
+func f(a i64) i64 {
+    var c i64 = a
+    return pair(next(mut c), next(mut c))
+}
+> f(0) = 12
+
+== order-fields
+type P struct { a i64  b i64 }
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func f(a i64) i64 {
+    var c i64 = a
+    p := P{b: next(mut c), a: next(mut c)}
+    return p.a * 10 + p.b
+}
+> f(0) = 21
+
+== order-early-read-kept
+: A value read by an earlier part is kept
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func f(a i64) i64 {
+    var c i64 = a
+    return c * 10 + next(mut c)
+}
+> f(1) = 12
+
+== order-index-before-value
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func f(a i64) i64 {
+    var c i64 = a
+    var xs []i64 = make([]i64, 4)
+    xs[next(mut c)] = next(mut c)
+    return xs[1] * 10 + xs[2]
+}
+> f(0) = 20
+
+== order-returns
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func two(a i64) (i64, i64)
+    requires a >= 0 && a < 900
+    ensures r0 == a + 1
+    ensures r1 == a + 2
+{
+    var c i64 = a
+    return next(mut c), next(mut c)
+}
+func f(a i64) i64 {
+    x, y := two(a)
+    return x * 10 + y
+}
+> f(0) = 12
+
+== compound-index-once
+: An indexed variable, a `mut` argument and an assignment target are located last
+func next(mut c i64) i64
+    requires c >= 0 && c < 1000
+    ensures c == old(c) + 1
+    ensures result == c
+{
+    c = c + 1
+    return c
+}
+func f(a i64) i64 {
+    var c i64 = a
+    var xs []i64 = make([]i64, 4)
+    xs[next(mut c)] += 5
+    return xs[1] * 10 + c
+}
+> f(0) = 51
+
+== short-circuit
+: evaluate left-to-right and short-circuit
+func f(a i64) i64 {
+    if a != 0 && 10 / a > 3 { return 1 }
+    if a == 0 || 10 / a < 0 { return 2 }
+    return 3
+}
+> f(0) = 2
+> f(2) = 1
+> f(5) = 3
+> f(-1) = 2
+
+== short-circuit-implies
+func f(a i64) bool {
+    return a != 0 ==> 10 / a == 5
+}
+> f(0) = true
+> f(2) = true
+> f(3) = false
+
+== map-order
+: `Map[K, V]` maintains deterministic
+func f(a i64) i64 {
+    var m Map[i64, i64] = make(Map[i64, i64])
+    map_set(mut m, 7, 1)
+    map_set(mut m, a, 2)
+    ks := map_keys(m)
+    return ks[0] * 10 + ks[1]
+}
+> f(3) = 37
+> f(9) = 79
