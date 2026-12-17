@@ -285,6 +285,22 @@ func TestFullyProvenCannotBeForged(t *testing.T) {
 	}
 }
 
+// Each part of a loop condition may name a measure; trying them all took minutes on a long one.
+func TestLongLoopConditionIsJudgedFast(t *testing.T) {
+	long := ""
+	for i := 0; i < 300; i++ {
+		long += fmt.Sprintf(" && i + %d > 0", i+1)
+	}
+	start := time.Now()
+	ts := certOf(t, "package main\nfunc f(n i64) i64 { var i = 0 for i < n"+long+" { i = i + 1 } return i }\n").TrustSummary
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if !slices.Contains(ts.AlwaysEnds, "f") {
+		t.Error("f is not shown to end")
+	}
+}
+
 // Random loops: each function that is said to end is run, and must finish.
 func TestFunctionsSaidToEndDoEnd(t *testing.T) {
 	r := rand.New(rand.NewSource(7))
