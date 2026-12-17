@@ -160,18 +160,33 @@ func (p *prover) checkRule(key ruleKey, v symVal, sp Span, where, also string) {
 	}
 }
 
+func ruleClaim(parts []rulePart) string {
+	var all Expr
+	for _, part := range parts {
+		if all == nil {
+			all = part.expr
+		} else {
+			all = &BinaryExpr{Op: "&&", Left: all, Right: part.expr}
+		}
+	}
+	return claimOf(all)
+}
+
 func (p *prover) ruleObligation(sd *StructDecl, sp Span, formula string, proven bool) {
 	ob := Obligation{Fn: p.fn.Name, Kind: "struct_invariant", Callee: sd.Name, Line: sp.Line, Col: sp.Col, Formula: formula, Status: "unknown"}
 	if proven {
 		ob.Status = "proven"
 	}
-	if len(p.rules.partsOf(sd).run) > 0 {
+	parts := p.rules.partsOf(sd)
+	if len(parts.run) > 0 {
+		ob.Claim = ruleClaim(parts.run)
 		p.obs = append(p.obs, ob)
 		if !proven {
 			p.stop(byViperFn, nil, sp, fmt.Sprintf("the struct invariant of %s is not proven here", sd.Name), addGuard)
 		}
 	}
-	if len(p.rules.partsOf(sd).spec) > 0 {
+	if len(parts.spec) > 0 {
+		ob.Claim = ruleClaim(parts.spec)
 		ob.Formula, ob.Status, ob.Solver = pendingShown, "tier2_pending", "tier2-pending"
 		p.obs = append(p.obs, ob)
 	}
@@ -360,7 +375,7 @@ func (p *prover) useWhole(e Expr, key ruleKey, v symVal, sp Span) symVal {
 	if !p.hasRule(v.ty, nil) {
 		return v
 	}
-	r := p.rules.of(p.fn).varOf(e, true)
+	r := p.plan().varOf(e, true)
 	switch {
 	case r.missing && !r.written:
 		p.checkZero(key, v.ty, sp, false, "")
@@ -430,7 +445,7 @@ func (p *prover) aroundRules(e Expr, sp Span) {
 
 // refRules judges the object behind a Ref after the last of a run of field writes.
 func (p *prover) refRules(st Stmt) {
-	for _, n := range p.rules.of(p.fn).after[st] {
+	for _, n := range p.plan().after[st] {
 		v := p.lookVar(n)
 		if v == nil || v.ty.Name != "Ref" || p.diag != nil {
 			continue
@@ -459,7 +474,7 @@ func (p *prover) endWiths(depth int, returning bool, sp Span) {
 
 // exitRules judges the `mut` parameters the function changed, at one of its exits.
 func (p *prover) exitRules() {
-	fr := p.rules.of(p.fn)
+	fr := p.plan()
 	for _, prm := range p.fn.Params {
 		v := p.paramVar(prm.Name)
 		if v == nil || prm.Ghost || prm.Mode != ModeMut || !fr.vars[prm.Name].written || p.ruled(prm.Type) == nil {
@@ -484,7 +499,7 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 		if !p.hasRule(ty, nil) {
 			break
 		}
-		lazy := p.rules.of(p.fn).lazy[x]
+		lazy := p.plan().lazy[x]
 		if !lazy {
 			p.checkZero(ruleKey{node: x}, ty, x.Span, false, "")
 		}

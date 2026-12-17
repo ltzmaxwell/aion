@@ -60,7 +60,7 @@
 
 5. **Radical Honesty & Tool-First Diagnostics**
    - Every error emits structured `--json` diagnostics (`error_code`, `span`, sound `counterexample`, `suggested_edit`) designed for both humans and AI coding agents.
-   - Every certificate reports `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`) and `prover_info` (`z3_available`, per-tier counts). Documentation and version numbers stay grounded in live measurements (`v1.0.0` remains reserved until stabilized).
+   - Every certificate reports `trust_summary` (`proven_fns`, `runtime_checked_fns`, `unsafe_fns`, and which functions always end), `fully_proven`, and `prover_info` (`z3_available`, per-tier counts). Documentation and version numbers stay grounded in live measurements (`v1.0.0` remains reserved until stabilized).
 
 ---
 

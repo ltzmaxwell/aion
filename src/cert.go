@@ -19,6 +19,13 @@ type TrustSummary struct {
 	RuntimeCheckedFns []string `json:"runtime_checked_fns"`
 	UnsafeFns         []string `json:"unsafe_fns"`
 	TrustedNopanic    []string `json:"trusted_nopanic,omitempty"` // extern functions taken at their word
+
+	UnprovenCalls  []UnprovenCall  `json:"unproven_calls,omitempty"`     // not among the obligations, so `status` does not show them
+	HiddenPromises []HiddenPromise `json:"hidden_promises,omitempty"`    // of function values and interfaces; not in `status` either
+	NothingStated  []string        `json:"nothing_stated_fns,omitempty"` // of the runtime_checked ones: no promise was proven or left open
+	AssumedFns     []string        `json:"assumed_fns,omitempty"`        // imported functions used here: their own certificate answers for them
+	AlwaysEnds     []string        `json:"always_ends_fns,omitempty"`    // never run forever: each call returns or stops with an error
+	NotShownToEnd  []UnshownEnd    `json:"not_shown_to_end,omitempty"`   // the others; what is proven about them holds when they return
 }
 
 // ProverInfo reports exact per-tier solver usage and Z3/gnoprove/viper availability (no silent fallback).
@@ -43,7 +50,8 @@ type Cert struct {
 	Package      string        `json:"package,omitempty"`
 	FileHash     string        `json:"file_hash"`
 	Deps         []Dep         `json:"deps,omitempty"`
-	Status       string        `json:"status"`
+	Status       string        `json:"status"`       // of the promises listed in Obligations, not of every function
+	FullyProven  bool          `json:"fully_proven"` // Status is proven and no function is only tested at run time or trusted
 	Obligations  []Obligation  `json:"obligations"`
 	TrustSummary *TrustSummary `json:"trust_summary,omitempty"`
 	ProverInfo   *ProverInfo   `json:"prover_info,omitempty"`
@@ -203,6 +211,7 @@ func buildCertFull(fileHash, pkg string, deps []Dep, obs []Obligation, trust *Tr
 	} else if hasTier2Pending {
 		c.Status = "tier2_pending"
 	}
+	c.FullyProven = c.Status == "proven" && trust != nil && len(trust.RuntimeCheckedFns)+len(trust.UnsafeFns) == 0
 	cCanon := normalizeCertForHash(c)
 	body, _ := json.Marshal(cCanon)
 	ch := sha256.Sum256(body)
@@ -270,9 +279,15 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 		UnsafeFns:         []string{},
 		TrustedNopanic:    trustedNopanic(f),
 	}
+	ts.AlwaysEnds, ts.NotShownToEnd = endsOf(f)
+	ts.AssumedFns = importedUses(f)
+	used := usedTemplates(f)
 	for _, fn := range f.Funcs {
-		if fn.Imported {
+		if fn.Imported || used[fn] {
 			continue
+		}
+		if fn.ExternABI == "" && len(fn.TypeParams) == 0 && provenByFn[fn.Name]+nonProvenByFn[fn.Name] == 0 {
+			ts.NothingStated = append(ts.NothingStated, fn.Name)
 		}
 		if fn.ExternABI != "" {
 			ts.UnsafeFns = append(ts.UnsafeFns, fn.Name)
@@ -283,6 +298,43 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 		}
 	}
 	return ts
+}
+
+// usedTemplates are the generic functions that a use here gave types to: each such instance is
+// judged and listed by itself.
+func usedTemplates(f *File) map[*FnDecl]bool {
+	used := map[*FnDecl]bool{}
+	for _, fn := range f.Funcs {
+		if fn.Template != nil {
+			used[fn.Template] = true
+		}
+	}
+	return used
+}
+
+// importedUses lists the imported functions that f's own code and promises call.
+func importedUses(f *File) (out []string) {
+	imported := map[string]bool{}
+	for _, fn := range f.Funcs {
+		imported[fn.Name] = fn.Imported && !fn.Ghost
+	}
+	use := func(e Expr) {
+		if c, ok := e.(*CallExpr); ok && imported[c.Callee] {
+			imported[c.Callee] = false
+			out = append(out, c.Callee)
+		}
+	}
+	for _, fn := range f.Funcs {
+		if fn.Imported || fn.Ghost {
+			continue
+		}
+		for _, ct := range fn.Contracts {
+			visitExpr(ct.Expr, use, nil)
+		}
+		visitStmts(fn.Body, use, nil)
+	}
+	slices.Sort(out)
+	return out
 }
 
 func computeProverInfo(obs []Obligation, gpInfo *GnoproveInfo) *ProverInfo {
@@ -341,8 +393,39 @@ func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *V
 			return out
 		})
 	}
+	trust.leaveOpen(u.File, gpInfo, vpInfo)
 	pi := computeProverInfoWithTier2(obs, gpInfo, vpInfo)
 	return buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
+}
+
+// leaveOpen lists the calls of f that no prover settled; their functions are not proven.
+func (t *TrustSummary) leaveOpen(f *File, gp *GnoproveInfo, vp *ViperInfo) {
+	if t == nil {
+		return
+	}
+	open := map[string]bool{}
+	settled := func(fn string) bool {
+		return vp != nil && vp.Verdict == "verified" && slices.Contains(vp.VerifiedFns, fn) ||
+			gp != nil && gp.Verdict == "verified" && slices.Contains(gp.VerifiedFns, fn)
+	}
+	for _, c := range f.UnprovenCalls {
+		if !settled(c.Fn) {
+			t.UnprovenCalls, open[c.Fn] = append(t.UnprovenCalls, c), true
+		}
+	}
+	for _, h := range f.HiddenPromises {
+		if !settled(h.Fn) {
+			t.HiddenPromises, open[h.Fn] = append(t.HiddenPromises, h), true
+		}
+	}
+	isOpen := func(fn string) bool { return open[fn] }
+	t.NothingStated = slices.DeleteFunc(t.NothingStated, isOpen)
+	for _, fn := range t.ProvenFns {
+		if open[fn] {
+			t.RuntimeCheckedFns = append(t.RuntimeCheckedFns, fn)
+		}
+	}
+	t.ProvenFns = slices.DeleteFunc(t.ProvenFns, isOpen)
 }
 
 func makeCert(u *Unit, obs []Obligation) []byte {
@@ -417,7 +500,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		return fmt.Errorf("E304_CERT_INVALID: unexpected prover %q (expected %q)", got.Prover, proverID)
 	}
 	expectedSelf := buildCertFull(got.FileHash, got.Package, got.Deps, got.Obligations, got.TrustSummary, got.ProverInfo)
-	if expectedSelf.CertHash != got.CertHash || expectedSelf.Status != got.Status {
+	if expectedSelf.CertHash != got.CertHash || expectedSelf.Status != got.Status || expectedSelf.FullyProven != got.FullyProven {
 		return fmt.Errorf("E304_CERT_INVALID: certificate fails its own cert_hash/status integrity check")
 	}
 	if len(opts.PubKey) > 0 {

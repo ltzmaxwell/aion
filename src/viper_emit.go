@@ -5084,6 +5084,12 @@ func (g *vipergen) tryInlineClosureCall(buf *bytes.Buffer, ind string, fl *FnLit
 		fmt.Fprintf(buf, "%svar %s: %s\n", ind, vn, vt)
 		fmt.Fprintf(buf, "%s%s := %s\n", ind, vn, evald[i])
 	}
+	for _, ct := range fl.Contracts { // the body is used in place of the call, so ask what a call would
+		if ct.Kind == "requires" || ct.Kind == "preserves" {
+			g.markVprLine(buf, "fn", ct.Span, "requires", "", ct.Expr)
+			fmt.Fprintf(buf, "%sassert %s\n", ind, g.specExpr(ct.Expr))
+		}
+	}
 	rv, rty := g.evalExpr(buf, ind, rs.Value)
 	g.popScope()
 	if fl.RetType.Name != "" {

@@ -82,6 +82,7 @@ PassMode    := "mut" | "move" | "borrow" | "sink"
 RetSpec     := Type | "(" Type ("," Type)+ ")"
 Contract    := ("requires" | "ensures" | "decreases") Expr
              | "nopanic" ("if" Expr)?
+             ; "decreases" also stands on a loop; see SPEC.md §7.1 for what it proves
 
 Block       := "{" Stmt* "}"
 Stmt        := Ident ":=" Expr
