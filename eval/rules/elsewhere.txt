@@ -1,0 +1,39 @@
+# Entries of SPEC.md §1-§8 that no rule here tests, and why: `words of SPEC.md => reason`.
+# `§7.3 => reason` speaks for every entry of that section.
+
+Source files use UTF-8 encoding => every test file is one
+nesting depth is bounded at `maxParseDepth = 256` => eval/conformance/s01_fail_nesting_depth.ao
+integer verification over mathematical integers => every column of the table tests it
+which trap is reported is unspecified => there is nothing to test
+compiled with `-ffp-contract=off` => a compiler flag; prover_diff_test.go builds with it
+capability tickets is deterministic => the purity rules; the tickets themselves are outside §3
+Zero or more `import => §8
+Top-level `const`, `type ... struct` => every rule uses some of them
+An executable program MUST define => only `run` and `build` refuse; eval/conformance/s04_fail_main_signature.ao
+Local bindings => the items below
+are managed deterministically by **Perceus reference counting** => no result shows it; every program of the table fails when it leaks
+**Single-threaded fast path:** => no result shows it; no test yet
+**Zero-leak exit invariant:** => every program of the table fails when it leaks
+Across package boundaries, the call site MUST => eval/conformance/s08_fail_mut_boundary.ao
+| `Net` | => needs a network; sandbox_test.go
+| `Exec` | => needs another program; sandbox_test.go
+| `GPU` *(experimental)* | => experimental; not tested here
+§6.2 => a compiler flag; eval/conformance/s06_fail_strict_caps_ambient.ao
+§6.5 => the sandbox; sandbox_test.go, mcp_sandbox_redteam_test.go
+`--viper` is stricter in two places => refusals of one tool; no test yet for each of them
+**Who decides:** => which prover counts; nopanic_test.go, ends_test.go
+`nopanic` there is trusted, not proven => a list in the certificate; nopanic_test.go
+the certificate of the package must hold the proof => certificates; nopanic_test.go
+**Not promised:** => there is nothing to test
+a whole number that gets smaller each time => not tested at run time; ends_test.go
+With several `decreases` on one loop => ends_test.go
+**Meaning of *proven*:** => every lie in the table tests it
+**Functions used as values:** => a list in the certificate; values_test.go
+**Always ends:** => a report, not a result; ends_test.go
+**What must be shown:** each loop => a report, not a result; ends_test.go
+**Never shown:** => a report, not a result; ends_test.go
+**Not covered:** => there is nothing to test
+§7.2 => which prover says what: the other columns of the table, second_test.go, second_fuzz_test.go
+§7.3 => certificates; cert_tamper_test.go, cert_supply_chain_test.go
+§7.4 => the "run" column compares with and without removed checks; proof_opt_soundness_test.go
+§8 => packages; eval/conformance/s08_*, mod_cmd_test.go, mod_lock_test.go
