@@ -4455,20 +4455,6 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 			defV := g.viperDefaultVal(vty)
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", idxExpr, baseExpr, baseExpr, idxExpr, defV), vty
 		}
-		if baseTy.Name == "Tensor" {
-			g.needFloat = true
-			sname := "__aion_tensor_get"
-			g.ensureStub(viperStubDecl{
-				name:     sname,
-				isPureFn: true,
-				params: []viperTypedParam{
-					{name: "_t", vtype: "AionTensor"},
-					{name: "_i", vtype: "Int"},
-				},
-				returns: []viperTypedParam{{name: "_r", vtype: "Flt"}},
-			})
-			return fmt.Sprintf("%s(%s, %s)", sname, baseExpr, idxExpr), TypeRef{Name: "f32"}
-		}
 		if g.opts.CheckOverflow {
 			g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
 			fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds\n", ind, idxExpr, idxExpr, baseExpr)
