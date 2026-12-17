@@ -1000,6 +1000,9 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 		g.declare(p.Name, g.valTy(p.Type))
 	}
 	g.block(fl.Body, "    ", "", false)
+	if !isVoidFn(g.fn) {
+		g.stopAtEnd(&bodyBuf, fl.Body, "a closure")
+	}
 	g.emitDefers("    ")
 	g.emitScopeCleanup(&bodyBuf, "    ", g.scopes[0])
 	if g.traceActive {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -328,6 +329,16 @@ func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *V
 		pkg = ""
 	}
 	trust := computeTrustSummary(u.File, obs)
+	if trust != nil && vpInfo != nil {
+		// A function Viper left out is not proven, whatever the built-in prover found in it.
+		trust.ProvenFns = slices.DeleteFunc(trust.ProvenFns, func(fn string) bool {
+			out := slices.Contains(vpInfo.NotChecked, fn)
+			if out {
+				trust.RuntimeCheckedFns = append(trust.RuntimeCheckedFns, fn)
+			}
+			return out
+		})
+	}
 	pi := computeProverInfoWithTier2(obs, gpInfo, vpInfo)
 	return buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
 }

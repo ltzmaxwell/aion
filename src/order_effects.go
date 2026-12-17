@@ -15,6 +15,9 @@ func orderEffects(f *File) {
 	for _, sd := range f.Structs {
 		o.structs[sd.Name] = sd
 	}
+	for _, nm := range typeNames(f) {
+		o.taken[nm] = true
+	}
 	for _, fn := range f.Funcs {
 		o.fns[fn.Name] = fn
 		o.taken[fn.Name] = true
@@ -559,7 +562,9 @@ func (o *orderer) copied(lit *FnLitExpr) map[string]bool {
 			}
 		}
 	}
-	r.visit, r.assign = note(reads), note(writes)
+	read := note(reads)
+	r.visit = func(p *string) { read(head(*p)) }
+	r.assign = note(writes)
 	r.call = func(x *CallExpr, inner func(string) bool) {
 		if h := head(x.Callee); !inner(h) && o.mutReceiver(x) {
 			writes[h] = true
@@ -833,11 +838,13 @@ func (o *orderer) stmt(st Stmt, out *[]Stmt) {
 }
 
 // switchChain rewrites a switch whose case values change something into an
-// equivalent `if` chain, so each value runs only when its turn comes.
+// equivalent `if` chain, so each value runs only when its turn comes. With a
+// `break` in a case the chain only picks the case, and a switch runs its body.
 // It returns nil when the switch can stay.
 func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
-	changes := false
+	changes, breaks := false, false
 	for _, c := range s.Cases {
+		breaks = breaks || hasBreak(c.Body)
 		for _, v := range c.Values {
 			changes = changes || o.effects(v).changes()
 		}
@@ -851,12 +858,18 @@ func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
 		tag = o.lift(s.Expr, out)
 		tag = &IdentExpr{Name: o.temp(tag, false, s.Span, out), Span: s.Span}
 	}
+	pick := ""
+	if breaks {
+		pick = o.temp(&UnaryExpr{Op: "-", X: &IntLitExpr{Val: 1, Span: s.Span}, Span: s.Span}, true, s.Span, out)
+	}
 	var first *IfStmt
 	var last *IfStmt
 	var rest []Stmt
-	for _, c := range s.Cases {
+	for i, c := range s.Cases {
 		if c.Default {
-			rest = c.Body
+			if !breaks {
+				rest = c.Body
+			}
 			continue
 		}
 		var cond Expr
@@ -871,6 +884,10 @@ func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
 			cond = v
 		}
 		next := &IfStmt{Cond: cond, Then: c.Body, Span: c.Span}
+		if breaks {
+			next.Then = []Stmt{&AssignStmt{Name: pick, Value: &IntLitExpr{Val: int64(i), Span: c.Span}, Span: c.Span}}
+			s.Cases[i].Values = []Expr{&IntLitExpr{Val: int64(i), Span: c.Span}}
+		}
 		if last == nil {
 			first = next
 		} else {
@@ -879,5 +896,10 @@ func (o *orderer) switchChain(s *SwitchStmt, out *[]Stmt) Stmt {
 		last = next
 	}
 	last.Else = rest
+	if breaks {
+		o.stmt(first, out)
+		s.Expr = &IdentExpr{Name: pick, Span: s.Span}
+		return s
+	}
 	return first
 }

@@ -646,7 +646,8 @@ func (g *vipergen) checkFuncFlow(buf *bytes.Buffer, ind string, sp Span, src Exp
 }
 
 // viperSkipsMain reports whether a contract-free main can be left out: it must not build, change or
-// hand over a value whose declared invariant or promise other functions rely on.
+// hand over a value whose declared invariant or promise other functions rely on. What its calls ask
+// for is listed as pending by the built-in prover, so a main left out never counts as proven.
 func viperSkipsMain(f *File, fn *FnDecl) bool {
 	if fn.Name != "main" || len(fn.Contracts) > 0 {
 		return false
@@ -712,6 +713,18 @@ func viperSkipsMain(f *File, fn *FnDecl) bool {
 		}
 		return false
 	}
+	byName := map[string]*FnDecl{}
+	for _, fd := range f.Funcs {
+		byName[fd.Name] = fd
+	}
+	unchecked := map[string]bool{} // interface methods that ask for something no code checks
+	for _, id := range f.Interfaces {
+		for _, m := range id.Methods {
+			if asksUncheckedByCode(&FnDecl{Params: m.Params, Contracts: m.Contracts}, byName) {
+				unchecked[m.Name] = true
+			}
+		}
+	}
 	skip := true
 	astWalk{intoClosures: true, stmt: func(st Stmt) {
 		switch s := st.(type) {
@@ -723,6 +736,7 @@ func viperSkipsMain(f *File, fn *FnDecl) bool {
 			skip = skip && !writes(s.Base)
 		}
 	}, expr: func(e Expr) {
+		skip = skip && !reaches(f.ExprTypes[e], false, nil)
 		switch ex := e.(type) {
 		case *StructLitExpr:
 			skip = skip && !builds(&TypeRef{Name: ex.TypeName})
@@ -733,7 +747,10 @@ func viperSkipsMain(f *File, fn *FnDecl) bool {
 					skip = skip && !guarded[fe.Field]
 				}
 			}
-			if callee := f.ResolvedCalls[ex]; callee != nil {
+			callee := f.ResolvedCalls[ex]
+			if callee == nil {
+				skip = skip && !unchecked[ex.Callee[strings.LastIndexByte(ex.Callee, '.')+1:]]
+			} else {
 				for _, p := range callee.Params {
 					skip = skip && !reaches(p.Type, false, nil)
 				}
@@ -741,6 +758,18 @@ func viperSkipsMain(f *File, fn *FnDecl) bool {
 		}
 	}}.stmts(fn.Body)
 	return skip
+}
+
+// asksUncheckedByCode reports whether fn asks its callers for something the built program never
+// checks: a clause only a prover can read, or a `preserves`.
+func asksUncheckedByCode(fn *FnDecl, funcs map[string]*FnDecl) bool {
+	ghosts := collectFnGhostVars(fn)
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "preserves" || (ct.Kind == "requires" && (isSpecOnlyExpr(ct.Expr) || exprHasGhostRef(ct.Expr, funcs, ghosts))) {
+			return true
+		}
+	}
+	return false
 }
 
 // emitContractedClosureCallStub emits a contract-bearing Viper stub for an indirect call `cb(args...)`
