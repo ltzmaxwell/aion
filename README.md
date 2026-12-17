@@ -197,6 +197,7 @@ make playground
 | [`docs/CASE_STUDY_PROTOCOL_CORE.md`](docs/CASE_STUDY_PROTOCOL_CORE.md) | **Flagship Case Study 3:** Formally verified protocol cores (Tendermint2/HotStuff BFT safety + quorum intersection, Uniswap v2 nonlinear AMM DEX `k' >= k` & LP conservation, persistent Merkle AVL tree with LL/LR/RR/RL balance, BST & SHA-256 root proofs) — dual-backend `silicon+carbon` (70 fns, 348 Viper VCs), 9 Lean 4 zero-`sorry` kernel proofs, 7 stock `z3 unsat` VCs, 6 red-team exploits rejected, and 16 compiler/prover UX improvements |
 | [`BENCHMARKS.md`](BENCHMARKS.md) | Honest, reproducible 4-way cross-language benchmarks (`Aion` vs `Go` vs `Rust` vs `C11`) |
 | [`COMPATIBILITY.md`](COMPATIBILITY.md) | Versioning policy, platform support tiers, and pre-`v1.0` compatibility contract |
+| [`docs/MIGRATION.md`](docs/MIGRATION.md) | Moving code from `v0.8.0-dev` or earlier to `v0.1.0-dev` |
 | [`DESIGN.md`](DESIGN.md) | Core design charter, the 5 language laws, and compiler pipeline |
 | [`docs/GUIDE.md`](docs/GUIDE.md) | **Learn Aion** — 9-chapter quick start (`Chapters 0–8`) for Go developers (also interactive via `make playground`) |
 | [`docs/MEMORY_MODEL.md`](docs/MEMORY_MODEL.md) | Stack/heap layout and Go vs. Rust vs. Aion memory management |
@@ -227,7 +228,12 @@ Aion keeps a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.md
 Aion is under active development. A few honest boundaries to know up front:
 
 - **Backend:** `aionc` compiles `.ao` to portable C11 (`-O2 -std=c11 -ffp-contract=off`) via your system C compiler rather than LLVM directly. MLIR, Metal, and CUDA emitters are **experimental**.
-- **Verification scope:** Static proofs cover linear integer arithmetic (`QF_LIA`), relational/bit-width bounds, and loop invariants (plus Z3 when installed). Unproven obligations are never silently assumed — they remain runtime-checked and are reported by `aionc check --report`. "Proven" holds whenever the function returns; the report and the certificate list separately which functions always end, and which are not proven at all, also for functions used as values (`fully_proven` is true only when none are left). With `--viper` they also say which of the built-in prover's proofs a second, separate prover confirmed, and why the others were not.
+- **Verification scope:** Static proofs cover linear integer arithmetic (`QF_LIA`), relational/bit-width bounds, and loop invariants (plus Z3 when installed). What is not proven is never silently assumed: it is tested at run time or listed as open by `aionc check --report`.
+- **What "proven" means:** a proven `ensures` is true *whenever the function returns*.
+  - It does not say that the function returns (the report lists separately which functions always end), nor that it never stops the program (`nopanic` says that).
+  - It is as good as the prover. The built-in one is tested, not itself proven correct. `--viper` asks a second, separate prover, and the report names what it confirmed and what it did not.
+  - `status: "proven"` covers the promises that are written down, not functions without any. `fully_proven` is true only when nothing in the file is left open.
+  - `extern "C"` functions are taken at their word.
 - **`nopanic` scope:** A `nopanic` function is proven never to stop the program, or the program is refused. Not covered: running out of memory or stack, being killed, and loops that never end. `extern "C"` functions are taken at their word, and the certificate says so (`SPEC.md` §7.1).
 - **Security & crypto status:** `aionc sandbox` / `aionc mcp-sandbox` enforce compile-time policies, hardened runtime handles, and OS-level confinement (macOS Seatbelt; Linux `seccomp-bpf` + Landlock LSM; `setrlimit` + process-group kill), but have **not yet undergone an external security audit** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). `std/tls` (fail-closed certificate & chain verification) and `std/crypto` remain **experimental** and unaudited — do not use them as production TLS/cryptography.
 - **Stability:** Aion is early (`v0.1.0-dev`). Core rules are written down in [`SPEC.md`](SPEC.md) and tested by CI, but they may still change; every breaking change gets a migration note (see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
