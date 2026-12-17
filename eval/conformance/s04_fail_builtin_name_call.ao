@@ -1,0 +1,10 @@
+package main
+
+// SPEC §4.2: Calling a function of your own named like a built-in is refused.
+func assert(b bool) {
+}
+
+func main() i64 {
+    assert(true)
+    return 0
+}

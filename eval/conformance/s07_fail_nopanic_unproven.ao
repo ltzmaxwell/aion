@@ -1,0 +1,10 @@
+package main
+
+// SPEC §7.1: `nopanic` is proven or refused.
+func share(x i64) i64 nopanic {
+    return 10 / x
+}
+
+func main() i64 {
+    return 0
+}

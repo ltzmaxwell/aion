@@ -1,0 +1,14 @@
+package main
+
+// SPEC §7.1: A `nopanic` function calls only `nopanic` functions.
+func plain(x i64) i64 {
+    return x
+}
+
+func calm(x i64) i64 nopanic {
+    return plain(x)
+}
+
+func main() i64 {
+    return 0
+}

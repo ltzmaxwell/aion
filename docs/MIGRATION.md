@@ -1,0 +1,100 @@
+# Moving to `v0.1.0-dev`
+
+For code written for Aion `v0.8.0-dev` or earlier. The numbering restarted, so `v0.1.0-dev` is the **newer** version.
+
+The syntax is the same. What changed is what the compiler refuses, a few results, and the certificates.
+
+## Steps
+
+1. Run `aionc check` on each package or file. Each error names the place; find the fix in [Refused now](#refused-now).
+2. Read [Runs differently](#runs-differently). These changes give **no error**, so search your code for them.
+3. Run `aionc test`. A struct rule (`invariant`) that your program breaks now stops it.
+4. Make all certificates again: `aionc clean`, then `aionc check`. Sign the signed ones again.
+
+To compare old and new behaviour, keep the old compiler beside the new one and run both.
+
+## Runs differently
+
+| Code | Before | Now |
+| :--- | :--- | :--- |
+| `P{b: next(mut x), a: next(mut x)}` | fields ran in the order of the `type` | in the order written; everything runs left to right (SPEC §3.5) |
+| `xs[next(mut i)] += 1` | `next` ran twice | once |
+| `defer f(i)` in a loop | ran once | once per pass, last first; all read `i` as it is at the end |
+| `n == 9007199254740992.0`, `n` an `i64` | `n` was rounded first | exact |
+| `P{lo: 9, hi: 2}` against `invariant (p) p.lo <= p.hi` | nothing happened | refused, or the program stops: `struct invariant of P failed` |
+| your own function named like a built-in | the built-in could run instead | calling it is refused |
+
+A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).
+
+## Refused now
+
+| Message | What to do |
+| :--- | :--- |
+| `i64 may not fit in i32`, `f64 may lose digits of i64` | write the cast: `i32(a)`, `f64(n) + x` |
+| `1e+300 is too large for f32` | a float without a type is an `f32`: `var x f64 = 1e300` |
+| `f64 cannot hold 9007199254740993 exactly` | round it yourself: `f64(9007199254740993)` |
+| `missing return` | return on every path, or end with `assert(false)` |
+| `... is also a built-in function` | rename your function |
+| `map keys must be str or i64` | use one of these as the key |
+| `unknown escape \q` | allowed: `\n` `\r` `\t` `\"` `\\` |
+| `expected ',' or ')'` | commas between parameters are no longer optional |
+| `unknown type`, `duplicate function`, `expects 1 argument(s), got 2` | real mistakes that `check` used to miss |
+| `main takes nothing or one OS value ...` | `func main()`, `func main(os OS)`, with no result or `i64` |
+| `closure parameter "x" cannot be mut` | return the new value instead |
+| `"xs" is moved in a loop` (`E101`) | move it once, or pass it without `move` |
+| `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
+| `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
+| `E308` or `E301` inside `func(y i64) ... { }` | inline functions are judged now, with nothing known about `y`: add a guard, or use `assert`, which is tested at run time |
+| `E312_TYPE_NAME_CLASH` | two packages define the same type name: rename one |
+| `E313_TEST_FAILED`: `must not have parameters` | test functions take and return nothing |
+| `E314_NOPANIC_UNPROVEN` | `nopanic` used to be a note. Add the guard or `requires` that the message names, mark called functions `nopanic`, try `--viper`, or remove the word. Function values and interface methods cannot be called there |
+| `E315_DECREASES_FALSE` | the measure must get smaller: `decreases n - i`, not `decreases i` |
+
+## Proofs and certificates
+
+- **All certificates must be made again**, and signed ones signed again: fields were added, and more is judged.
+- **`status` means what it did:** every *listed* promise is proven. For "nothing at all is left open", use the new `fully_proven`.
+- **A package that could be imported may now fail with `E305_CERT_UNPROVEN`**, because something that nobody checked is now listed:
+
+| The package has | Do this |
+| :--- | :--- |
+| `preserves`, or a `proof_assert` in a `ghost` block | make its certificate with `--viper` |
+| a struct rule that the built-in prover cannot show | add a guard or `requires`, or use `--viper` |
+| a `requires` at the very edge of a type, such as `x < 9223372036854775807` | give the argument a limit, test it before the call, or use `--viper` |
+| an open promise in an inline function | add a guard, or use a named function |
+
+- **Lean:** a theorem counts only when Lean checked it. Certificates with a `lean` block must be made again.
+- **`--viper`** refuses `defer` in a loop, and may refuse a library that mixes callbacks from outside with linked `Ref` types. Viper-made certificates also say which built-in proofs Viper confirmed.
+- **Other new lists** in `trust_summary` (SPEC §7.3) need no action. A script that reads certificates must accept fields it does not know.
+
+## Standard library
+
+| Package | Change |
+| :--- | :--- |
+| `avl` | **root hashes differ**; stored roots and proofs must be made again. The Merkle case study too |
+| `crypto` (X.509) | host names match the SAN list only, not the CN; limits in CA certificates are enforced |
+| `http` | bad or unclear messages are refused, a second `Host` gets a 400, other repeated headers are joined (`1, 2`), cookies are in `Response.set_cookies`, 201, 302, 403 and others are no longer sent as 500 |
+| `url` | a wrong port or host is an error; `host_port()` gives `[::1]` with brackets; `URL` has a new field `raw_path` |
+| `toml` | duplicate keys, `[[t]]` and text after a value are errors |
+| `encoding/json`, `strconv` | `as_i64`, `parse_float`, `parse_hex` report a number that does not fit |
+| `encoding/pem` | text on the BEGIN line is refused |
+| `regexp` | lazy repeats (`a+?`), flags, `\p` and unknown escapes are errors |
+| `template` | a block without its end is an error |
+| `math` | `lcm` requires a result that fits (`lcm_or_neg` returns -1 instead); `mod` is exact |
+| `binary` | `zigzag_encode` takes `-2^62` to `2^62 - 1`; field numbers have an upper limit |
+| `proto` | `Reader` is now `ProtoReader` |
+| `packages/nn` | `n_heads % n_kv_heads == 0` is required |
+
+Some helper functions that were never documented are gone, mainly in `regexp`, `toml` and `sort`.
+
+## Commands
+
+- An unknown option or an extra file ends with exit code 2. Arguments for your program go after `--`: `aionc run a.ao -- foo`.
+- `emit-gno` refuses what Gno does not have. A `main` that uses such built-ins is left out, with a comment.
+- `emit-metal`, `emit-cuda`, `emit-mlir`: only loops whose passes are shown to be independent.
+- `sim`: an old seed may give another schedule.
+- `aion 0.8` in `aion.mod` decides nothing; you can leave it. New projects get `aion 0.1`.
+
+## Checked how
+
+Most rows under *Runs differently* and *Refused now* have a test in [`eval/conformance/`](../eval/conformance/). Of the 26 tests added with this note, 25 fail on the old compiler.
