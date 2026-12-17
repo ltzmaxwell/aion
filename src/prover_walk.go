@@ -92,12 +92,14 @@ func (p *prover) assignPlace(place string, ty TypeRef, v symVal) {
 func (p *prover) walkStmt(st Stmt) bool {
 	p.reach(st)
 	switch s := st.(type) {
-	case *GhostBlockStmt, *ConstDeclStmt:
-		// Ghost blocks are erased at run time; constants were already substituted.
+	case *ConstDeclStmt: // already substituted
+	case *GhostBlockStmt: // not in the running program
+		visitStmts(s.Body, p.ghostPromise, nil)
 	case *VarDeclStmt:
 		if s.Ghost {
 			p.ghostVars[s.Name] = true
 			p.declare(s.Name, TypeRef{})
+			visitExpr(s.Init, p.ghostPromise, nil)
 			break
 		}
 		v := p.evalTop(s.Init)
@@ -109,6 +111,7 @@ func (p *prover) walkStmt(st Stmt) bool {
 		p.storePlace(p.declare(s.Name, ty).key, v)
 	case *AssignStmt:
 		if p.ghostVars[s.Name] {
+			visitExpr(s.Value, p.ghostPromise, nil)
 			break
 		}
 		v := p.evalTop(s.Value)
@@ -296,7 +299,7 @@ func (p *prover) walkWith(s *WithStmt) bool {
 	if isMutex {
 		p.assumeRule(p.readPlace(nv.key, ty))
 	}
-	checked := s.IsMut && p.ruled(ty) != nil && p.rules.of(p.fn).vars[s.Name].written
+	checked := s.IsMut && p.ruled(ty) != nil && p.plan().vars[s.Name].written
 	if checked {
 		p.withEnds = append(p.withEnds, withEnd{s, nv.key, ty})
 	}

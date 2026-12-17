@@ -584,6 +584,7 @@ func (m *monomorphizer) cloneAndSubstFn(tmpl *FnDecl, cname string, env map[stri
 		File:      tmpl.File,
 		Pkg:       tmpl.Pkg,
 		Imported:  false,
+		Template:  tmpl,
 	}
 	if tmpl.Recv != nil {
 		rc := *tmpl.Recv

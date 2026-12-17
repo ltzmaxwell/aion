@@ -375,7 +375,7 @@ func (p *prover) useWhole(e Expr, key ruleKey, v symVal, sp Span) symVal {
 	if !p.hasRule(v.ty, nil) {
 		return v
 	}
-	r := p.rules.of(p.fn).varOf(e, true)
+	r := p.plan().varOf(e, true)
 	switch {
 	case r.missing && !r.written:
 		p.checkZero(key, v.ty, sp, false, "")
@@ -445,7 +445,7 @@ func (p *prover) aroundRules(e Expr, sp Span) {
 
 // refRules judges the object behind a Ref after the last of a run of field writes.
 func (p *prover) refRules(st Stmt) {
-	for _, n := range p.rules.of(p.fn).after[st] {
+	for _, n := range p.plan().after[st] {
 		v := p.lookVar(n)
 		if v == nil || v.ty.Name != "Ref" || p.diag != nil {
 			continue
@@ -474,7 +474,7 @@ func (p *prover) endWiths(depth int, returning bool, sp Span) {
 
 // exitRules judges the `mut` parameters the function changed, at one of its exits.
 func (p *prover) exitRules() {
-	fr := p.rules.of(p.fn)
+	fr := p.plan()
 	for _, prm := range p.fn.Params {
 		v := p.paramVar(prm.Name)
 		if v == nil || prm.Ghost || prm.Mode != ModeMut || !fr.vars[prm.Name].written || p.ruled(prm.Type) == nil {
@@ -499,7 +499,7 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 		if !p.hasRule(ty, nil) {
 			break
 		}
-		lazy := p.rules.of(p.fn).lazy[x]
+		lazy := p.plan().lazy[x]
 		if !lazy {
 			p.checkZero(ruleKey{node: x}, ty, x.Span, false, "")
 		}

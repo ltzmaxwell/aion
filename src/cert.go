@@ -20,11 +20,12 @@ type TrustSummary struct {
 	UnsafeFns         []string `json:"unsafe_fns"`
 	TrustedNopanic    []string `json:"trusted_nopanic,omitempty"` // extern functions taken at their word
 
-	UnprovenCalls []UnprovenCall `json:"unproven_calls,omitempty"`     // not among the obligations, so `status` does not show them
-	NothingStated []string       `json:"nothing_stated_fns,omitempty"` // of the runtime_checked ones: no promise was proven or left open
-	AssumedFns    []string       `json:"assumed_fns,omitempty"`        // imported functions used here: their own certificate answers for them
-	AlwaysEnds    []string       `json:"always_ends_fns,omitempty"`    // never run forever: each call returns or stops with an error
-	NotShownToEnd []UnshownEnd   `json:"not_shown_to_end,omitempty"`   // the others; what is proven about them holds when they return
+	UnprovenCalls  []UnprovenCall  `json:"unproven_calls,omitempty"`     // not among the obligations, so `status` does not show them
+	HiddenPromises []HiddenPromise `json:"hidden_promises,omitempty"`    // of function values and interfaces; not in `status` either
+	NothingStated  []string        `json:"nothing_stated_fns,omitempty"` // of the runtime_checked ones: no promise was proven or left open
+	AssumedFns     []string        `json:"assumed_fns,omitempty"`        // imported functions used here: their own certificate answers for them
+	AlwaysEnds     []string        `json:"always_ends_fns,omitempty"`    // never run forever: each call returns or stops with an error
+	NotShownToEnd  []UnshownEnd    `json:"not_shown_to_end,omitempty"`   // the others; what is proven about them holds when they return
 }
 
 // ProverInfo reports exact per-tier solver usage and Z3/gnoprove/viper availability (no silent fallback).
@@ -280,11 +281,12 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 	}
 	ts.AlwaysEnds, ts.NotShownToEnd = endsOf(f)
 	ts.AssumedFns = importedUses(f)
+	used := usedTemplates(f)
 	for _, fn := range f.Funcs {
-		if fn.Imported {
+		if fn.Imported || used[fn] {
 			continue
 		}
-		if fn.ExternABI == "" && provenByFn[fn.Name]+nonProvenByFn[fn.Name] == 0 {
+		if fn.ExternABI == "" && len(fn.TypeParams) == 0 && provenByFn[fn.Name]+nonProvenByFn[fn.Name] == 0 {
 			ts.NothingStated = append(ts.NothingStated, fn.Name)
 		}
 		if fn.ExternABI != "" {
@@ -296,6 +298,18 @@ func computeTrustSummary(f *File, obs []Obligation) *TrustSummary {
 		}
 	}
 	return ts
+}
+
+// usedTemplates are the generic functions that a use here gave types to: each such instance is
+// judged and listed by itself.
+func usedTemplates(f *File) map[*FnDecl]bool {
+	used := map[*FnDecl]bool{}
+	for _, fn := range f.Funcs {
+		if fn.Template != nil {
+			used[fn.Template] = true
+		}
+	}
+	return used
 }
 
 // importedUses lists the imported functions that f's own code and promises call.
@@ -390,12 +404,19 @@ func (t *TrustSummary) leaveOpen(f *File, gp *GnoproveInfo, vp *ViperInfo) {
 		return
 	}
 	open := map[string]bool{}
+	settled := func(fn string) bool {
+		return vp != nil && vp.Verdict == "verified" && slices.Contains(vp.VerifiedFns, fn) ||
+			gp != nil && gp.Verdict == "verified" && slices.Contains(gp.VerifiedFns, fn)
+	}
 	for _, c := range f.UnprovenCalls {
-		if vp != nil && vp.Verdict == "verified" && slices.Contains(vp.VerifiedFns, c.Fn) ||
-			gp != nil && gp.Verdict == "verified" && slices.Contains(gp.VerifiedFns, c.Fn) {
-			continue
+		if !settled(c.Fn) {
+			t.UnprovenCalls, open[c.Fn] = append(t.UnprovenCalls, c), true
 		}
-		t.UnprovenCalls, open[c.Fn] = append(t.UnprovenCalls, c), true
+	}
+	for _, h := range f.HiddenPromises {
+		if !settled(h.Fn) {
+			t.HiddenPromises, open[h.Fn] = append(t.HiddenPromises, h), true
+		}
 	}
 	isOpen := func(fn string) bool { return open[fn] }
 	t.NothingStated = slices.DeleteFunc(t.NothingStated, isOpen)

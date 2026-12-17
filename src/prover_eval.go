@@ -614,6 +614,7 @@ func (p *prover) eval(e Expr) symVal {
 		}
 	case *FnLitExpr:
 		p.captureRules(x)
+		p.walkLit(x)
 	case *FieldExpr:
 		return p.useWhole(x, ruleKey{node: x}, p.evalField(x), x.Span)
 	case *IndexExpr:
@@ -1044,6 +1045,9 @@ func (p *prover) evalCall(x *CallExpr) symVal {
 	if p.diag != nil {
 		return symVal{}
 	}
+	if kind == calleeUnknown {
+		p.checkHidden(x, vals)
+	}
 	if kind == calleeCap || kind == calleeUnknown {
 		p.endUnknown(x, kind)
 	}
@@ -1251,7 +1255,7 @@ func (p *prover) userCall(x *CallExpr, fn *FnDecl, vals []symVal) symVal {
 		p.assumeRule(res)
 	}
 	p.bindArg(post, "result", res)
-	if fn == p.fn {
+	if fn == p.fn || p.lit != nil && fn == p.around {
 		return res
 	}
 	for _, ct := range fn.Contracts {
@@ -1572,6 +1576,31 @@ func (p *prover) viewEnv(e Expr, n int) map[string]lin {
 		}
 	}
 	return out
+}
+
+// ghostPromise lists what e, code for provers only, has to keep: only --viper reads such code.
+func (p *prover) ghostPromise(e Expr) {
+	x, ok := e.(*CallExpr)
+	if !ok || p.np != nil {
+		return
+	}
+	add := func(kind, callee string, claim Expr) {
+		p.obs = append(p.obs, Obligation{Fn: p.fn.Name, Kind: kind, Callee: callee, Line: x.Span.Line, Col: x.Span.Col, Claim: claimOf(claim),
+			Formula: "ghost code (requires --viper)", Status: "tier2_pending", Solver: "tier2-pending"})
+	}
+	if x.Callee == "proof_assert" && len(x.Args) == 1 {
+		add("assert", "", x.Args[0].Expr)
+		return
+	}
+	fn := p.funcs[x.Callee]
+	if fn == nil {
+		return
+	}
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "requires" || ct.Kind == "preserves" {
+			add(ct.Kind, fn.Name, ct.Expr)
+		}
+	}
 }
 
 func (p *prover) proofAssert(x *CallExpr) {
