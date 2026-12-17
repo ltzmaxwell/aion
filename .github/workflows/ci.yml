@@ -119,7 +119,7 @@ jobs:
 
   viper-verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
 
@@ -181,6 +181,9 @@ jobs:
           ./bin/aionc check --export-lean /tmp/viper-ci/BftSafety.lean --verify-lean case-studies/protocol-core/v2_proven_core/bft
           ./bin/aionc check --export-lean /tmp/viper-ci/DexCore.lean --verify-lean case-studies/protocol-core/v2_proven_core/dex
           bash scripts/showcase_custody.sh --out-dir /tmp/viper-ci/showcase-gnosight
+
+      - name: Ask every tool about every rule of SPEC.md
+        run: go test -C src -count=1 -timeout 15m -run 'TestRuleTable$' .
 
       - name: Stop native ViperServer daemon
         if: always()

@@ -1,0 +1,431 @@
+# SPEC §7: promises. Format: README.md.
+
+== requires-at-entry
+: Function precondition
+func g(a i64) i64 requires a > 0 { return a }
+func f(a i64) i64 {
+    return g(a)
+}
+> f(1) = 1
+> f(0) stops "precondition failed"
+
+== requires-certainly-false
+func g(a i64) i64 requires a > 0 { return a }
+func main() i64 { return g(0) }
+> refused E301_CONTRACT_VIOLATION
+
+== ensures-at-return
+: Function postcondition over return value
+func g(a i64, b i64) i64
+    ensures result != 12
+{ return (a ^ b) }
+func f(a i64) i64 {
+    return g(a, 8)
+}
+> f(1) = 9
+> f(4) stops "postcondition failed"
+
+== ensures-certainly-false
+func g(a i64) i64 ensures result == a + 1 { return a }
+func main() i64 { return g(0) }
+> refused E302_POSTCONDITION_UNPROVEN
+
+== old-value
+func g(mut a i64, d i64)
+    requires a >= 0 && a <= 1000 && d >= 0 && d <= 1000
+    ensures a == old(a) + d
+    ensures old(a) == a - d
+{ a = a + d }
+func f(a i64) i64 {
+    var x i64 = a
+    g(mut x, 3)
+    return x
+}
+> f(4) = 7
+
+== old-length
+func g(mut xs []i64)
+    ensures len(xs) == old(len(xs)) + 2
+{
+    push(mut xs, 1)
+    push(mut xs, 2)
+}
+func f(n i64) i64 {
+    var xs []i64 = make([]i64, n)
+    g(mut xs)
+    return len(xs)
+}
+> f(4) = 6
+
+== callee-promise-only
+func g(a i64) i64
+    ensures result >= a
+{
+    if a > 5 { return a }
+    return 5
+}
+func f(a i64) bool {
+    return g(a) >= a
+}
+> f(4) = true
+> f(9) = true
+
+== loop-invariant
+: Checked inductively
+: at every `break` and `continue`
+func f(n i64) i64 {
+    var i i64 = 0
+    var s i64 = 0
+    for i < n
+        invariant i >= 0
+        invariant s == 2 * i
+    {
+        i = i + 1
+        s = s + 2
+    }
+    return s - 2 * i
+}
+> f(3) = 0
+> f(0) = 0
+
+== loop-invariant-broken
+func main() i64 {
+    var i i64 = 0
+    for i < 3 invariant i == 0 { i = i + 1 }
+    return 0
+}
+> refused E308_INVARIANT_UNPROVEN
+
+== loop-invariant-at-break
+func main() i64 {
+    var i i64 = 0
+    var ok i64 = 1
+    for i < 3 invariant ok == 1 {
+        i = i + 1
+        ok = 0
+        if i == 2 { break }
+        ok = 1
+    }
+    return 0
+}
+> refused E308_INVARIANT_UNPROVEN
+
+== loop-forgets
+func f(n i64) i64 {
+    var i i64 = 0
+    var x i64 = 1
+    for i < n {
+        i = i + 1
+        x = i
+    }
+    if x == 1 { return 1 }
+    return 2
+}
+> f(1) = 1
+> f(3) = 2
+> f(0) = 1
+
+== rule-built
+: A rule every whole value of the struct keeps
+: **Built:**
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func f(a i64, b i64) i64 {
+    s := S{lo: a, hi: b}
+    return s.hi - s.lo
+}
+> f(1, 3) = 2
+> f(3, 1) stops "struct invariant of S"
+
+== rule-zero-value
+type S struct { n i64 } invariant (s) s.n > 0
+func main() i64 {
+    s := S{}
+    return s.n
+}
+> refused E301_CONTRACT_VIOLATION
+
+== rule-fields-written
+: its next use as a whole
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func width(s S) i64
+    ensures result >= 0
+{
+    if s.hi > 1000 || s.lo < -1000 { return 0 }
+    return s.hi - s.lo
+}
+func f(a i64, b i64) i64 {
+    var s S = S{lo: 0, hi: 0}
+    s.lo = a
+    s.hi = b
+    return width(s)
+}
+> f(5, 7) = 2
+> f(7, 5) stops "struct invariant of S"
+
+== rule-mut-parameter
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func raise(mut s S, v i64) { s.lo = v }
+func f(v i64) i64 {
+    var s S = S{lo: 0, hi: 5}
+    raise(mut s, v)
+    return s.hi - s.lo
+}
+> f(2) = 3
+> f(6) stops "struct invariant of S"
+
+== rule-with-mut
+: when the block ends, on every exit
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func f(v i64) i64 {
+    var ss []S = make([]S, 1)
+    with mut s := ss[0] {
+        s.lo = v
+        s.hi = 3
+    }
+    x := ss[0]
+    return x.hi - x.lo
+}
+> f(2) = 1
+> f(4) stops "struct invariant of S"
+
+== rule-mut-field
+: each struct around it, right after the call
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func inc(mut x i64, d i64)
+    requires x >= 0 && x <= 1000 && d >= 0 && d <= 1000
+    ensures x == old(x) + d
+{ x = x + d }
+type W struct { s S }
+func inc_first(mut ss []S, d i64)
+    requires len(ss) == 1 && d >= 0 && d <= 1000
+{
+    var w W = W{s: ss[0]}
+    inc(mut w.s.lo, d)
+    ss[0] = w.s
+}
+func f(d i64) i64 {
+    var ss []S = make([]S, 1)
+    ss[0] = S{lo: 0, hi: 5}
+    with mut s := ss[0] { s.hi = 6 }
+    inc_first(mut ss, d)
+    x := ss[0]
+    return x.hi - x.lo
+}
+> f(2) = 4
+> f(7) stops "struct invariant of S"
+
+== rule-ref-field
+: after the last write of a run
+type S struct { lo i64  hi i64 } invariant (s) s.lo <= s.hi
+func f(a i64, b i64) i64 {
+    var r Ref[S] = new(S{lo: 0, hi: 0})
+    r.lo = a
+    r.hi = b
+    return r.hi - r.lo
+}
+> f(5, 7) = 2
+> f(7, 5) stops "struct invariant of S"
+
+== rule-assumed-for-parameters
+: Parameters are assumed to keep the rule
+type S struct { n i64 } invariant (s) s.n > 0 && s.n < 100
+func g(s S) i64
+    ensures result > 0
+{ return 1000 / s.n }
+func f(v i64) bool {
+    return g(S{n: v}) > 0
+}
+> f(5) = true
+> f(0) stops "struct invariant of S"
+
+== rule-exact-arithmetic
+: Arithmetic in a rule is exact
+type S struct { a i64  b i64 } invariant (s) s.a + s.b > 0
+func f(a i64, b i64) i64 {
+    s := S{a: a, b: b}
+    return s.a - s.b
+}
+~ gno: 64-bit there, as the spec says
+> f(9223372036854775807, 9223372036854775807) = 0
+> f(-9223372036854775808, 1) stops
+
+== proof-assert-false
+: Inline verification assertion checked statically
+func g(a i64) i64 {
+    proof_assert(a > 0)
+    return a
+}
+func main() i64 { return g(1) }
+> refused E301_CONTRACT_VIOLATION
+
+== proof-assert-true
+func f(a i64) i64 {
+    if a > 3 {
+        proof_assert(a > 2)
+        return 1
+    }
+    return 0
+}
+> f(4) = 1
+> f(0) = 0
+
+== nopanic-division
+: The function never stops the program
+: every check in the body
+func g(a i64, b i64) i64 nopanic { return a / b }
+func main() i64 { return g(1, 1) }
+> refused E314_NOPANIC_UNPROVEN
+
+== nopanic-if
+func g(a i64, b i64) i64 nopanic if b > 0 { return a / b }
+func f(b i64) i64 {
+    return g(10, b)
+}
+> f(2) = 5
+> f(0) stops "division by zero"
+
+== nopanic-own-requires
+: its own `requires` are assumed
+func g(a i64, b i64) i64
+    requires b > 0
+    nopanic
+{ return a / b }
+func f(b i64) i64 {
+    return g(10, b)
+}
+> f(2) = 5
+> f(0) stops "precondition failed"
+
+== decreases-false
+: it helps to show that the function always ends
+func g(n i64) i64 {
+    var i i64 = 0
+    for i < n decreases i { i = i + 1 }
+    return i
+}
+func main() i64 { return g(1) }
+> refused E315_DECREASES_FALSE
+
+== assert-stops
+: is not a promise to prove
+func f(a i64) i64 {
+    assert(a > 0)
+    return a
+}
+> f(1) = 1
+> f(0) stops
+
+== assert-message
+func f(a i64) i64 {
+    assert(a > 0, "a is small")
+    return a
+}
+> f(1) = 1
+> f(0) stops "a is small"
+
+== inline-function-promise
+: are judged where they are written
+: Its own `ensures` is proven when
+func f(a i64) i64 {
+    g := func(y i64) i64 ensures result == 1 || result == 2 {
+        if y > 0 { return 1 }
+        return 2
+    }
+    return g(a)
+}
+> f(5) = 1
+> f(0) = 2
+
+== write-forgets-facts
+: invalidates stale facts and lengths
+func g(mut x i64)
+{ x = 0 - x }
+func f(a i64) i64 {
+    var x i64 = a
+    if x > 0 {
+        g(mut x)
+        if x > 0 { return 1 }
+        return 2
+    }
+    return 3
+}
+> f(5) = 2
+> f(0) = 3
+
+== write-forgets-length
+func cut(mut xs []i64) { xs = make([]i64, 1) }
+func f(i i64) i64 {
+    var xs []i64 = make([]i64, 5)
+    if i >= 0 && i < len(xs) {
+        cut(mut xs)
+        return xs[i]
+    }
+    return -1
+}
+> f(0) = 0
+> f(9) = -1
+> f(3) stops
+
+== write-forgets-element
+func f(i i64) i64 {
+    var xs []i64 = make([]i64, 3)
+    xs[0] = 1
+    xs[i] = 2
+    return xs[0]
+}
+> f(0) = 2
+> f(1) = 1
+
+== write-forgets-shared-object
+type C struct { v i64 }
+func poke(mut r Ref[C]) { r.v = 7 }
+func f(a i64) i64 {
+    var r Ref[C] = new(C{v: a})
+    if r.v == 1 {
+        poke(mut r)
+        return r.v
+    }
+    return 0
+}
+> f(1) = 7
+> f(2) = 0
+
+== nopanic-function-value
+: cannot carry `nopanic`, so a `nopanic` function cannot call them
+func f(g func(i64) i64, a i64) i64
+  nopanic
+{
+    return g(a)
+}
+func main() i64 { return f(func(x i64) i64 { return x }, 1) }
+> refused E314_NOPANIC_UNPROVEN
+
+== inline-function-knows-copies
+: what was true of the variables it copied
+func f(a i64) i64 {
+    if a < 1 || a > 9 { return 0 }
+    b := a * 2
+    g := func(y i64) i64 { return y * 100 + b }
+    return g(a)
+}
+> f(0) = 0
+> f(4) = 408
+
+== inline-function-check-kept
+: No run-time check in the body is ever removed
+func f(a i64) i64 {
+    var xs []i64 = make([]i64, 3)
+    g := func(i i64) i64 { return xs[i] }
+    return g(a)
+}
+> f(2) = 0
+> f(3) stops
+
+== inline-function-own-requires
+: Its own `requires` is not assumed
+func f(a i64) i64 {
+    g := func(y i64) i64 requires y != 0 { return 10 / y }
+    return g(a)
+}
+> f(5) = 2
+> f(0) stops "division by zero"

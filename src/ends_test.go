@@ -50,6 +50,7 @@ func TestEndsOfEachFunction(t *testing.T) {
 		{`func f() i64 { for true { return 1 } return 2 }`, end},
 		{`func f(mut p P) { for p.n < p.m { p.n = p.n + 1 } }`, end},
 		{`func f(n i64) i64 { var i = 0 for i < 2 * n decreases 2 * n - i { i = i + 1 } return i }`, end},
+		{`func f(n i64, m i64) i64 { var i = 0 for i < n decreases m - i decreases n - i { i = i + 1 } return i }`, end},
 		{`func f(n i64) i64 { if n <= 0 { return 1 } return wrap_mul(n, f(n - 1)) }`, end},
 		{`func f(mut n i64) i64 { if n <= 0 { return 0 } n = n - 1 return f(mut n) }`, end},
 		{`func f(xs []i64, i i64) i64 requires i >= 0 && i <= len(xs) { if i == len(xs) { return 0 } return f(xs, i + 1) }`, end},

@@ -227,6 +227,7 @@ func (g *gnogen) bodyThenRules(buf *bytes.Buffer, fn *FnDecl, ret string, checks
 		buf.WriteString("\tfunc() {\n")
 	}
 	g.block(buf, fn.Body, "\t\t")
+	g.closePath(buf, fn.Body, ret, "\t\t")
 	buf.WriteString("\t}()\n")
 	for _, c := range checks {
 		fmt.Fprintf(buf, "\t%s\n", c)
