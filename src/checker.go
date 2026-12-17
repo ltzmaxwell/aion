@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 )
@@ -250,7 +251,7 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 			}
 			return boolTy, bad(hint)
 		}
-		return boolTy, nil
+		return boolTy, mixed()
 	case "==", "!=":
 		switch {
 		case nums, l == "str" && r == "str", l == "bool" && r == "bool":
@@ -259,6 +260,9 @@ func (c *Checker) binaryType(ex *BinaryExpr, lt, rt TypeRef) (TypeRef, *Diagnost
 		case isCapType(l) && l == r:
 		default:
 			return boolTy, bad("compare the parts (fields, elements, `match` arms) instead")
+		}
+		if nums {
+			return boolTy, mixed()
 		}
 		return boolTy, nil
 	case "+", "-", "*", "/":
@@ -581,7 +585,7 @@ func isPureBuiltin(name string) bool {
 		return true
 	}
 	switch name {
-	case "new", "is_nil", "len", "append", "push",
+	case "new", "is_nil", "len", "cap", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
@@ -1068,7 +1072,8 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 					}
 					return
 				}
-				if isImpureBuiltin(ce.Callee) {
+				// A kernel gets a bare pointer and a length, so it has no capacity to read.
+				if isImpureBuiltin(ce.Callee) || root.Attr == "kernel" && ce.Callee == "cap" {
 					found = &Diagnostic{
 						ErrorCode:     "E106_IMPURE_EFFECT",
 						File:          c.file,
@@ -2906,6 +2911,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		} else if isVoid(ty) || ty.Name == "nil" {
 			if err := c.typeErr(s.Span, "cannot tell the type of %q from its value (%s)", s.Name, formatTypeRefShort(ty)); err != nil {
 				return err
+			}
+		}
+		if s.Type == nil && ty.Name == "f32" && !c.lenient {
+			if why := c.numberLoss(s.Init, "f32", "f32"); why != "" {
+				d := c.typeErr(s.Span, "declaration of %q: %s", s.Name, why)
+				d.SuggestedEdit = fmt.Sprintf("give it a type: `var %s f64 = ...`", s.Name)
+				return d
 			}
 		}
 		if s.Name != "_" {
@@ -5775,6 +5787,11 @@ func (r span) within(o span) bool { return r.lo.Cmp(o.lo) >= 0 && r.hi.Cmp(o.hi)
 // numberLoss explains why a got value may not survive in a want place, "" when it always does.
 // e may be nil when the expression is not known.
 func (c *Checker) numberLoss(e Expr, got, want string) string {
+	if want == "f32" && isFloatLit(e) {
+		if v := floatLiteral(e); !math.IsInf(v, 0) && math.IsInf(float64(float32(v)), 0) {
+			return fmt.Sprintf("%s is too large for f32", floatText(v))
+		}
+	}
 	if got == want || !isNumType(want) && want != "bool" || !isNumType(got) && got != "bool" {
 		return ""
 	}
@@ -5796,8 +5813,17 @@ func (c *Checker) numberLoss(e Expr, got, want string) string {
 			digits = 24
 		}
 		lim := new(big.Int).Lsh(big.NewInt(1), digits)
-		if got != "f64" && c.valueRange(e, got).within(span{new(big.Int).Neg(lim), lim}) {
-			return ""
+		if got != "f64" {
+			r := c.valueRange(e, got)
+			if r.within(span{new(big.Int).Neg(lim), lim}) {
+				return ""
+			}
+			if r.lo.Cmp(r.hi) == 0 {
+				if floatHolds(r.lo, want) {
+					return ""
+				}
+				return fmt.Sprintf("%s cannot hold %s exactly", want, r.lo)
+			}
 		}
 		return fmt.Sprintf("%s may lose digits of %s", want, got)
 	}
@@ -5824,6 +5850,9 @@ func (c *Checker) isWrapCall(ce *CallExpr) bool {
 
 // mixLoss explains why `l op r` may compute with a changed operand, "" when it cannot.
 func (c *Checker) mixLoss(ex *BinaryExpr, l, r string) string {
+	if isFloatLit(ex.Left) && isFloatLit(ex.Right) {
+		return "" // its type comes from where the result goes
+	}
 	at := arithType(ex.Left, ex.Right, l, r)
 	switch ex.Op {
 	case "<<", ">>":
@@ -5831,6 +5860,12 @@ func (c *Checker) mixLoss(ex *BinaryExpr, l, r string) string {
 	case "&", "|", "^":
 		if at = "i64"; l == "u64" {
 			at = "u64"
+		}
+	}
+	switch ex.Op {
+	case "==", "!=", "<", "<=", ">", ">=": // exact, but a float literal takes the other float's type
+		if isIntType(l) || isIntType(r) || at != "f32" {
+			return ""
 		}
 	}
 	if why := c.numberLoss(ex.Left, l, at); why != "" {
@@ -5889,7 +5924,7 @@ func (c *Checker) valueRange(e Expr, ty string) span {
 			return all
 		}
 		switch x.Callee {
-		case "len", "chan_len":
+		case "len", "cap", "chan_len":
 			return span{new(big.Int), all.hi}
 		case "map_has", "str_eq", "file_exists", "ed25519_verify", "chan_send", "chan_try_send":
 			return span{new(big.Int), big.NewInt(1)}

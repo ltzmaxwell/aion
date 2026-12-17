@@ -123,3 +123,13 @@ func test_lcm_or_neg() {
     _, high := frexp(1.7976931348623157e308)
     assert(low == -1073 && high == 1024, "frexp exponent range")
 }
+
+// Expected values are from Python's math module.
+func test_hyperbolic_functions_near_the_largest_f64() {
+    assert(abs(sinh(710.0) / 1.1169973830808555e308 - 1.0) < 1e-15, "sinh(710)")
+    assert(abs(cosh(710.0) / 1.1169973830808555e308 - 1.0) < 1e-15, "cosh(710)")
+    assert(sinh(-710.4758600739439) < -1.797693134862e308 && is_finite(sinh(-710.4758600739439)), "largest argument")
+    assert(is_finite(cosh(-710.4758600739439)) && is_finite(cosh(709.7827128933841)), "cosh at both ends")
+    assert(is_inf(sinh(710.475860073944), 1) && is_inf(sinh(-711.0), -1) && is_inf(cosh(-711.0), 1), "beyond it")
+    assert(tanh(710.0) == 1.0 && tanh(-1e300) == -1.0, "tanh at the limits")
+}

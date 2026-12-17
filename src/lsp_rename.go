@@ -102,9 +102,25 @@ func (ws *LSPWorkspace) compiledTogether() map[string]map[string]bool {
 	return sees
 }
 
+// declares tells if a type or interface of p has a method of this name.
+func (p *LSPPackage) declares(method string) bool {
+	for nm := range p.IfaceMethods {
+		if strings.HasSuffix(nm, "."+method) {
+			return true
+		}
+	}
+	for nm := range p.Funcs {
+		if strings.HasSuffix(nm, "."+method) {
+			return true
+		}
+	}
+	return false
+}
+
 // docsAroundLocked copies the files that a rename of something declared in the
-// package key can touch, with everything they import.
-func (ws *LSPWorkspace) docsAroundLocked(key string) map[string]*LSPDoc {
+// package key can touch, with everything they import. A method (empty for other
+// names) ties packages together through the interfaces and types that have it.
+func (ws *LSPWorkspace) docsAroundLocked(key, method string) map[string]*LSPDoc {
 	sees := ws.compiledTogether()
 	need := map[string]bool{key: true}
 	add := func(set map[string]bool) {
@@ -112,8 +128,16 @@ func (ws *LSPWorkspace) docsAroundLocked(key string) map[string]*LSPDoc {
 			need[k] = true
 		}
 	}
-	for _, set := range sees {
-		if set[key] {
+	for todo := []string{key}; len(todo) > 0; todo = todo[1:] {
+		for _, set := range sees {
+			if !set[todo[0]] {
+				continue
+			}
+			for k := range set {
+				if p := ws.pkgs[k]; method != "" && !need[k] && p != nil && p.declares(method) {
+					todo = append(todo, k)
+				}
+			}
 			add(set)
 		}
 	}
@@ -123,7 +147,8 @@ func (ws *LSPWorkspace) docsAroundLocked(key string) map[string]*LSPDoc {
 		n = len(dirs)
 		for p, d := range ws.docs {
 			own, _ := pkgKeyForDoc(d)
-			if need[own] || dirs[filepath.Dir(p)] {
+			unread := method != "" && d.ParseDiag != nil && d.mentions(method)
+			if need[own] || unread || dirs[filepath.Dir(p)] {
 				dirs[filepath.Dir(p)] = true
 				add(sees[own])
 			}
@@ -137,6 +162,15 @@ func (ws *LSPWorkspace) docsAroundLocked(key string) map[string]*LSPDoc {
 		}
 	}
 	return out
+}
+
+func (d *LSPDoc) mentions(name string) bool {
+	for _, t := range d.Toks.list {
+		if t.Kind == TokIdent && t.Text == name {
+			return true
+		}
+	}
+	return false
 }
 
 func copyDocs(docs map[string]*LSPDoc) map[string]*LSPDoc {
@@ -471,7 +505,11 @@ func (s *LSPServer) rename(uri string, pos LSPPosition, newName string) (*LSPWor
 		home = doc
 	}
 	homeKey, _ := pkgKeyForDoc(home)
-	before := newRenameView(s, s.ws.docsAroundLocked(homeKey))
+	method := ""
+	if target.Kind == SymMethod || target.Kind == SymIfaceMethod {
+		method = target.Name
+	}
+	before := newRenameView(s, s.ws.docsAroundLocked(homeKey, method))
 	s.ws.mu.Unlock()
 
 	doc = before.ws.docs[doc.Path]
@@ -504,12 +542,18 @@ func (s *LSPServer) rename(uri string, pos LSPPosition, newName string) (*LSPWor
 	}
 
 	docs, from, to := before.scopeOf(doc, group)
+	homes := []*LSPDoc{home}
+	for _, def := range group {
+		if h := before.ws.docs[def.File]; h != nil {
+			homes = append(homes, h)
+		}
+	}
 	for _, d := range before.ws.docs {
-		if target.Kind == SymLocal || d.ParseDiag == nil || !mayUse(d, home) {
+		if target.Kind == SymLocal || d.ParseDiag == nil || !d.mentions(oldName) {
 			continue
 		}
-		for _, t := range d.Toks.list {
-			if t.Kind == TokIdent && t.Text == oldName {
+		for _, h := range homes {
+			if mayUse(d, h) {
 				return nil, fmt.Sprintf("%s has a syntax error and may use %q", before.place(d, d.ParseDiag.Span), oldName)
 			}
 		}

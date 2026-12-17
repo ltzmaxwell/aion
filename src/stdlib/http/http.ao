@@ -56,6 +56,7 @@ func parse_query(target str) Map[str, str] {
 }
 
 // parse_headers returns the headers with names as sent; look them up with header(), which ignores case.
+// Repeated names are joined with commas; of a single-value header such as Host the first stays.
 func parse_headers(raw str) Map[str, str] {
     var out = make(Map[str, str])
     var start i64 = str_find(raw, "\r\n") + 2
@@ -74,7 +75,7 @@ func parse_headers(raw str) Map[str, str] {
         start = eol + 2
         col := str_find(line, ":")
         if col > 0 {
-            map_set(mut out, str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))))
+            _ = add_header(mut out, str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))))
         }
     }
     return out

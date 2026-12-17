@@ -172,3 +172,74 @@ func test_headers_cannot_inject_lines() {
     e := jsonrpc_err("1", -1, "bad \"x\"\n")
     assert(str_find(e.body, "\"bad \\\"x\\\"\\u000a\"") > 0, "message is escaped: " + e.body)
 }
+
+// split_everywhere reads raw in two parts, cut at every place, and returns the status when all
+// cuts agree with reading it whole, else -1.
+func split_everywhere(raw str, is_response bool) i64 {
+    var want i64 = -2
+    var cut i64 = 0
+    for cut < len(raw) {
+        var f HttpFramer = request_framer(100)
+        f.is_response = is_response
+        f.feed_str(str_slice(raw, 0, cut))
+        var r i64 = f.advance(false)
+        if r == 0 {
+            f.feed_str(str_slice(raw, cut, len(raw)))
+            r = f.advance(true)
+        }
+        if want == -2 {
+            want = r
+        }
+        if r != want {
+            return -1
+        }
+        cut++
+    }
+    return want
+}
+
+func test_empty_line_before_a_request() {
+    get := "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+    assert(split_everywhere("\r\n" + get, false) == 1, "one empty line, wherever it is split")
+    assert(split_everywhere("\r\n\r\n" + get, false) == 400, "two empty lines")
+    assert(split_everywhere("\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true) == 400, "not before a response")
+}
+
+func test_status_line() {
+    end := "\r\nContent-Length: 0\r\n\r\n"
+    assert(split_everywhere("HTTP/1.1 200 OK" + end, true) == 1 && split_everywhere("HTTP/1.0 404" + end, true) == 1, "valid")
+    assert(split_everywhere("HTTP/1.1 200 all\tgood" + end, true) == 1, "tab in the reason")
+    assert(response_fails("HTTP/1.1 200 OK\nX: 1" + end), "bare line feed")
+    assert(response_fails("HTTP/1.1 200 O\rK" + end), "bare carriage return")
+    assert(response_fails("HTTP/1.999 200 OK" + end) && response_fails("HTTP/1.2 200 OK" + end) && response_fails("HTTP/1.x 200 OK" + end), "version")
+}
+
+func test_chunk_lines() {
+    te := "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    assert(split_everywhere(te + "3;a=b\r\nabc\r\n0;c\r\nT: v\r\nU:\r\n\r\n", true) == 1, "extensions and trailers")
+    assert(response_fails(te + "3;a\nb\r\nabc\r\n0\r\n\r\n"), "line feed in an extension")
+    assert(response_fails(te + "3\r\nabc\r\n0;\n\r\n\r\n"), "line feed after the last size")
+    assert(response_fails(te + "3\r\nabc\r\n0\r\nT: v\nU: w\r\n\r\n"), "line feed in a trailer")
+    assert(response_fails(te + "3\r\nabc\r\n0\r\nnot a header\r\n\r\n"), "trailer without a name")
+    assert(response_fails(te + "3\r\nabc\r\n0\r\n folded: v\r\n\r\n"), "folded trailer")
+}
+
+func test_repeated_headers() {
+    get := "GET / HTTP/1.1\r\nHost: a\r\n"
+    r, st := parse_request_checked(get + "Connection: close\r\nconnection: Upgrade\r\nX-A: 1\r\nx-a: 2\r\nCookie: a=1\r\nCookie: b=2\r\n\r\n")
+    assert(st == 0 && header(r.headers, "Connection") == "close, Upgrade" && header(r.headers, "X-A") == "1, 2", "joined")
+    assert(!should_keep_alive(r) && header(r.headers, "Cookie") == "a=1; b=2", "both lines count")
+    assert(request_status(get + "host: b\r\n\r\n") == 400 && request_status(get + "Host: a\r\n\r\n") == 400, "two hosts")
+    assert(request_status(get + "Authorization: x\r\nAuthorization: y\r\n\r\n") == 400, "two authorizations")
+    assert(request_status(get + "Content-Length: 1\r\ncontent-length: 1\r\n\r\nx") == 0, "the same length twice")
+    assert(header(parse_headers(get + "HOST: b\r\nX: 1\r\nx: 2\r\n\r\n"), "host") == "a", "parse_headers keeps the first")
+    resp := parse_response("HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT\r\nset-cookie: b=2\r\nContent-Length: 0\r\n\r\n")
+    assert(len(resp.set_cookies) == 2 && resp.set_cookies[1] == "b=2" && header(resp.headers, "Set-Cookie") == "b=2", "cookies stay apart")
+    wire := response_wire(r, resp, false)
+    again := parse_response(wire)
+    assert(len(again.set_cookies) == 2 && again.status == 200, "both cookies are sent: " + wire)
+}
+
+func test_host_header_of_an_ipv6_server() {
+    assert(host_value("::1", 80) == "[::1]:80" && host_value("[::1]", 80) == "[::1]:80" && host_value("h", 8080) == "h:8080", "brackets")
+}

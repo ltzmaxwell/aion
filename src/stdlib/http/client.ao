@@ -19,6 +19,8 @@ type Response struct {
     reason  str
     headers Map[str, str]
     body    str
+    // Every Set-Cookie value, in order; headers holds only the last one.
+    set_cookies []str
 }
 
 func valid_status_code(code i64) bool
@@ -246,10 +248,18 @@ func build_response(status i64, headers Map[str, str], body str) str {
 
 // --- Capability-Gated HTTP/1.1 Client (explicit `Net` ticket) ---
 
+// host_value is the Host header for a server; an IPv6 address stands in brackets.
+func host_value(host str, port i64) str {
+    if str_find(host, ":") >= 0 && str_byte(host, 0) != 91 {
+        return "[" + host + "]:" + i64_to_str(port)
+    }
+    return host + ":" + i64_to_str(port)
+}
+
 // do_request returns ok only for a complete response: a malformed, cut-off or oversized
 // (MAX_RESPONSE_BODY) one, or a request that build_request refuses, gives false.
 func do_request(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
-    wire := build_request(method, host + ":" + i64_to_str(port), target, headers, body)
+    wire := build_request(method, host_value(host, port), target, headers, body)
     if len(wire) == 0 {
         return Response{}, false
     }

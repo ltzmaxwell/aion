@@ -18,6 +18,9 @@ type GnoEmitOptions struct {
 	// ForVerify enables strict verification mode: skips unannotated `main` / IO-only
 	// entrypoints and emits `// @aion-loc` source-map comments for diagnostic mapping.
 	ForVerify bool
+	// Complete refuses built-ins that Gno lacks, such as print_i64, and leaves out a main that
+	// uses them. Without it the output calls them by name, for a caller that links its own.
+	Complete bool
 }
 
 // emitGno lowers a checked Aion file to gofmt-clean Gno source annotated with
@@ -322,11 +325,22 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// Emit selected functions in deterministic declaration order into a separate buffer
 	// so any on-demand verified map helpers can be emitted ahead of them cleanly.
 	var fnBuf bytes.Buffer
+	mainLeftOut := ""
 	for _, fn := range f.Funcs {
 		if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 || !keepFns[fn.Name] {
 			continue
 		}
+		if fn.Name == "main" {
+			mainLeftOut = g.missingIn(fn)
+		}
+		if name := mainLeftOut; fn.Name == "main" && name != "" {
+			fmt.Fprintf(&fnBuf, "// main is left out: Gno has no built-in %q.\n\n", name)
+			continue
+		}
 		g.emitFn(&fnBuf, fn)
+	}
+	if mainLeftOut != "" && callsMain.Match(fnBuf.Bytes()) {
+		g.failf("builtin %q has no Gno equivalent", mainLeftOut)
 	}
 	g.emitRuleHelpers(&buf)
 	if g.err != nil {
@@ -400,6 +414,7 @@ type gnogen struct {
 	needMapKeys     map[string][2]TypeRef
 	rawLocs         []rawGnoLocEntry
 	err             error
+	missing         string // the first built-in that Gno lacks
 }
 
 func (g *gnogen) failf(format string, args ...any) {
@@ -1880,6 +1895,12 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 				return fmt.Sprintf("_aion_cmp_i64_u64(%s, %s) %s 0", g.coerceNumeric(ex.Left, "i64"), g.expr(ex.Right), ex.Op)
 			}
 		}
+		if isIntType(lt) && isFloatTy(rt) {
+			return g.cmpIntFloat(ex.Left, lt, ex.Op, ex.Right)
+		}
+		if isFloatTy(lt) && isIntType(rt) {
+			return g.cmpIntFloat(ex.Right, rt, flipCmp(ex.Op), ex.Left)
+		}
 		if (isIntType(lt) || lt == "f32" || lt == "f64" || lt == "flit") &&
 			(isIntType(rt) || rt == "f32" || rt == "f64" || rt == "flit") {
 			ty := unify(lt, rt)
@@ -2546,6 +2567,18 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 		}
 	}
 	return TypeRef{}
+}
+
+// cmpIntFloat compares an integer with a float by their exact values.
+func (g *gnogen) cmpIntFloat(n Expr, ty, op string, f Expr) string {
+	if f64Holds(n, ty) {
+		return fmt.Sprintf("float64(%s) %s float64(%s)", g.expr(n), op, g.expr(f))
+	}
+	if ty != "u64" {
+		ty = "i64"
+	}
+	g.needHelpers["cmp_"+ty+"_f64"] = true
+	return fmt.Sprintf("_aion_cmp_%s_f64(%s, float64(%s)) %s 0", ty, g.coerceNumeric(n, ty), g.expr(f), op)
 }
 
 func (g *gnogen) exprValKind(e Expr) string {
@@ -3282,6 +3315,34 @@ func (g *gnogen) emitScalarHelper(buf *bytes.Buffer, h string) {
 }
 
 `)
+		return
+	case "cmp_i64_f64", "cmp_u64_f64":
+		typ, lo, hi := "int64", "-9223372036854775808.0", "9223372036854775808.0"
+		if h == "cmp_u64_f64" {
+			typ, lo, hi = "uint64", "0.0", "18446744073709551616.0"
+		}
+		buf.WriteString(strings.NewReplacer("NAME", "_aion_"+h, "TYPE", typ, "LOW", lo, "HIGH", hi).Replace(`// NAME is the sign of a - b without rounding; NaN when b is NaN.
+func NAME(a TYPE, b float64) float64 {
+	if b != b {
+		return b
+	}
+	if b >= HIGH {
+		return -1
+	}
+	if b < LOW {
+		return 1
+	}
+	t := TYPE(b)
+	if a < t {
+		return -1
+	}
+	if a > t {
+		return 1
+	}
+	return float64(t) - b
+}
+
+`))
 		return
 	case "cmp_i64_u64":
 		buf.WriteString(`func _aion_cmp_i64_u64(s int64, u uint64) int64 {
