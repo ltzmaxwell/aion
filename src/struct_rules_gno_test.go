@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -24,8 +23,6 @@ func main() {
 %s}
 `
 
-var unusedVar = regexp.MustCompile(`(?m)^\t+var (\w+) .* = .*$`)
-
 // runGnoRules runs f for each body; a nil result is a clear refusal.
 func runGnoRules(t *testing.T, src, body string) ([]string, error) {
 	t.Helper()
@@ -40,7 +37,6 @@ func runGnoRules(t *testing.T, src, body string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	gno = unusedVar.ReplaceAllString(gno, "$0\n_ = $1") // Go refuses a variable that is never read
 	dir := writeTree(t, map[string]string{"u.go": gno, "h.go": fmt.Sprintf(gnoRulesHarness, body)})
 	cmd := exec.Command("go", "run", "u.go", "h.go")
 	cmd.Dir = dir
@@ -54,15 +50,11 @@ func runGnoRules(t *testing.T, src, body string) ([]string, error) {
 // The cases of TestStructRulesRun in runnable Gno: the same stop, or a clear refusal.
 func TestStructRulesInGno(t *testing.T) {
 	t.Parallel()
-	// Not about rules: Gno output gives methods a pointer receiver, so a struct cannot be boxed.
 	// Rule arithmetic is 64-bit in Gno.
-	want := map[string]string{"boxed": "", "exact arithmetic": "integer overflow"}
+	want := map[string]string{"exact arithmetic": "integer overflow"}
 	ran := 0
 	for _, tc := range ruleCases {
 		w, special := want[tc.name]
-		if special && w == "" {
-			continue
-		}
 		head := ruleHead
 		if !strings.Contains(tc.body, "spoil") {
 			head = strings.Replace(head, "func spoil(mut v i64) { v = neg() }\n", "", 1)

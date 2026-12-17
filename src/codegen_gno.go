@@ -51,6 +51,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		constVals:    map[string]constVal{},
 		opts:         opts,
 		needMapHas:   map[string]bool{},
+		ifaces:       map[string]bool{},
 		varMapTypes:  map[string]string{},
 		varTypes:     map[string]TypeRef{},
 		needBuiltins: map[string]bool{}, needMapKeys: map[string][2]TypeRef{},
@@ -72,6 +73,9 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 			continue
 		}
 		g.enums[ed.Name] = ed
+	}
+	for _, id := range f.Interfaces {
+		g.ifaces[id.Name] = true
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
@@ -402,6 +406,8 @@ type gnogen struct {
 	inSpec          bool
 	inEnsures       bool
 	needMapHas      map[string]bool
+	ifaces          map[string]bool
+	read            map[string]bool   // names the current function reads
 	varMapTypes     map[string]string // var/field -> "str:i64", "str:str", "i64:i64", etc.
 	quantSubst      map[string]string // quantifier element binder -> `view(s)[k]`
 	needHelpers     map[string]bool
@@ -766,6 +772,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.oldBindings = nil
 	g.rtResultName = ""
 	g.rtRetNames = nil
+	g.read = g.readNames(fn.Body)
 	if fn.Attr == "pure" {
 		buf.WriteString("// @ pure\n")
 	}
@@ -958,7 +965,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	if !g.opts.ForVerify {
 		for _, ct := range fn.Contracts {
 			if ct.Kind == "requires" && g.isRuntimeCheckableContract(ct.Expr, false) {
-				fmt.Fprintf(buf, "\tif !(%s) {\n\t\tpanic(\"precondition failed\")\n\t}\n", g.expr(ct.Expr))
+				fmt.Fprintf(buf, "\tif !(%s) {\n\t\tpanic(\"precondition failed\")\n\t}\n", g.cond(ct.Expr))
 			}
 		}
 		for _, ct := range fn.Contracts {
@@ -986,6 +993,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		g.bodyThenRules(buf, fn, ret, checks)
 	} else {
 		g.block(buf, fn.Body, "\t")
+		g.closePath(buf, fn.Body, ret, "\t")
 	}
 	if len(checks) == 0 && !g.opts.ForVerify && len(g.curEnsures) > 0 && ret == "" {
 		endsWithRet := false
@@ -1005,9 +1013,95 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.rtRetNames = nil
 }
 
+// keepUnread uses each name that the function never reads, which Go would refuse.
+func (g *gnogen) keepUnread(buf *bytes.Buffer, ind string, names ...string) {
+	for _, n := range names {
+		if n != "_" && !g.read[n] {
+			fmt.Fprintf(buf, "%s_ = %s\n", ind, n)
+		}
+	}
+}
+
+// readNames is every name that the body reads, outside code that only a prover sees.
+func (g *gnogen) readNames(body []Stmt) map[string]bool {
+	read, proofOnly := map[string]bool{}, map[Expr]bool{}
+	hide := func(e Expr) { visitExpr(e, func(x Expr) { proofOnly[x] = true }, nil) }
+	names := func(e Expr) {
+		if proofOnly[e] {
+			return
+		}
+		switch x := e.(type) {
+		case *IdentExpr:
+			read[x.Name] = true
+		case *IndexExpr:
+			read[x.Base] = true
+		case *SliceExpr:
+			read[x.Base] = true
+		case *CallExpr:
+			base, _, _ := strings.Cut(x.Callee, ".")
+			read[base] = true
+		}
+	}
+	visitStmts(body, names, func(st Stmt) {
+		switch s := st.(type) {
+		case *WhileStmt:
+			for _, c := range append(append([]Contract{}, s.Invariants...), s.Decreases...) {
+				hide(c.Expr)
+			}
+		case *ExprStmt:
+			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "proof_assert" && len(cx.Args) == 1 &&
+				(g.opts.ForVerify || !g.isRuntimeCheckableContract(cx.Args[0].Expr, false)) {
+				hide(cx)
+			}
+		case *FieldAssignStmt:
+			read[s.Base] = true
+		case *IndexAssignStmt:
+			read[s.Base] = true
+		}
+	})
+	return read
+}
+
+// closePath ends a body whose last statement Go does not see as an end: a failed assert or `for true`.
+func (g *gnogen) closePath(buf *bytes.Buffer, body []Stmt, ret, ind string) {
+	if ret != "" && !goEnds(body) {
+		fmt.Fprintf(buf, "%spanic(\"unreachable\")\n", ind)
+	}
+}
+
+// goEnds reports whether Go accepts the body without a final return.
+func goEnds(body []Stmt) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch s := body[len(body)-1].(type) {
+	case *ReturnStmt:
+		return true
+	case *IfStmt:
+		return goEnds(s.Then) && goEnds(s.Else)
+	case *RegionStmt:
+		return goEnds(s.Body)
+	case *SwitchStmt:
+		ends, hasDefault := true, false
+		for _, c := range s.Cases {
+			hasDefault = hasDefault || c.Default
+			ends = ends && goEnds(c.Body) && !hasBreak(c.Body)
+		}
+		return ends && hasDefault
+	case *MatchStmt:
+		ends, hasDefault := true, false
+		for _, arm := range s.Arms {
+			hasDefault = hasDefault || arm.Wildcard
+			ends = ends && goEnds(arm.Body)
+		}
+		return ends && hasDefault
+	}
+	return false
+}
+
 func (g *gnogen) emitRuntimeEnsures(buf *bytes.Buffer, ind string) {
 	for _, ct := range g.curEnsures {
-		fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"postcondition failed\")\n%s}\n", ind, g.expr(ct.Expr), ind, ind)
+		fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"postcondition failed\")\n%s}\n", ind, g.cond(ct.Expr), ind, ind)
 	}
 }
 
@@ -1115,7 +1209,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%s// @ decreases %s\n", ind, decStr)
 			}
 			g.markLine(buf, "fn", fnFile, s.Span, "stmt", fnName)
-			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.expr(s.Cond))
+			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.cond(s.Cond))
 			g.block(buf, s.Body, ind+"\t")
 			g.closeBreak()
 			fmt.Fprintf(buf, "%s}\n", ind)
@@ -1128,7 +1222,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.markLine(buf, "fn", fnFile, s.Span, "proof_assert", fnName)
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
 				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.expr(cx.Args[0].Expr), ind, ind)
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, ind)
 				}
 				continue
 			}
@@ -1172,9 +1266,12 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				rhs := g.coerceExpr(s.Init, initTy)
 				if g.isUntypedGoIntExpr(s.Init) {
 					rhs = fmt.Sprintf("int64(%s)", rhs)
+				} else if (initTy.Name == "f32" || initTy.Name == "f64") && g.isGoConstExpr(s.Init) {
+					rhs = fmt.Sprintf("%s(%s)", g.gnoType(initTy, false), rhs) // Go would pick float64
 				}
 				fmt.Fprintf(buf, "%s%s := %s\n", ind, s.Name, rhs)
 			}
+			g.keepUnread(buf, ind, s.Name)
 		case *MultiVarDeclStmt:
 			if cx, ok := s.Init.(*CallExpr); ok {
 				if callee := g.funcs[cx.Callee]; callee != nil {
@@ -1189,6 +1286,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				}
 			}
 			fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
+			g.keepUnread(buf, ind, s.Names...)
 		case *MultiAssignStmt:
 			fmt.Fprintf(buf, "%s%s = %s\n", ind, strings.Join(s.Names, ", "), g.expr(s.Init))
 		case *AssignStmt:
@@ -1234,6 +1332,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					g.tmpSeq++
 					id := g.tmpSeq
 					var names, vals []string
+					var rts []TypeRef
 					for i, v := range s.Values {
 						names = append(names, fmt.Sprintf("_r%d_%d", i, id))
 						var rt TypeRef
@@ -1241,8 +1340,11 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 							rt = g.curFn.RetTypes[i]
 						}
 						vals = append(vals, g.coerceExpr(v, rt))
+						rts = append(rts, rt)
 					}
-					fmt.Fprintf(buf, "%s%s := %s\n", ind, strings.Join(names, ", "), strings.Join(vals, ", "))
+					for i := range names {
+						fmt.Fprintf(buf, "%svar %s %s = %s\n", ind, names[i], g.gnoType(rts[i], false), vals[i])
+					}
 					g.rtRetNames = names
 					g.emitRuntimeEnsures(buf, ind)
 					g.rtRetNames = nil
@@ -1302,7 +1404,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				fmt.Fprintf(buf, "%sreturn\n", ind)
 			}
 		case *IfStmt:
-			fmt.Fprintf(buf, "%sif %s {\n", ind, g.expr(s.Cond))
+			fmt.Fprintf(buf, "%sif %s {\n", ind, g.cond(s.Cond))
 			g.block(buf, s.Then, ind+"\t")
 			if len(s.Else) > 0 {
 				fmt.Fprintf(buf, "%s} else {\n", ind)
@@ -1345,6 +1447,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 									break
 								}
 							}
+							g.keepUnread(buf, ind+"\t", arm.Binding)
 						}
 					}
 					g.block(buf, arm.Body, ind+"\t")
@@ -1459,13 +1562,13 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.inSpec = false
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
 				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.expr(cx.Args[0].Expr), ind, ind)
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, ind)
 				}
 				continue
 			}
 			if !g.opts.ForVerify {
 				if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "assert" && len(cx.Args) == 1 {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.expr(cx.Args[0].Expr), ind, ind)
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, ind)
 					continue
 				}
 			}
@@ -1552,6 +1655,9 @@ func (g *gnogen) expr(e Expr) string {
 				g.needHelpers["neg_"+ty] = true
 				return fmt.Sprintf("_aion_neg_%s(%s)", ty, g.coerceNumeric(ex.X, ty))
 			}
+		}
+		if op == "!" && g.isNumCond(ex.X) {
+			return fmt.Sprintf("(!(%s))", g.cond(ex.X))
 		}
 		if _, isBin := ex.X.(*BinaryExpr); isBin {
 			return fmt.Sprintf("(%s(%s))", op, g.expr(ex.X))
@@ -1656,6 +1762,26 @@ func (g *gnogen) expr(e Expr) string {
 		return g.call(ex)
 	}
 	return "0"
+}
+
+// isNumCond reports an integer used where Go wants a bool; Aion reads non-zero as true.
+func (g *gnogen) isNumCond(e Expr) bool {
+	ty, ok := TypeRef{}, false
+	if g.file != nil {
+		ty, ok = g.file.ExprTypes[e]
+	}
+	if !ok {
+		ty = g.exprType(e)
+	}
+	return !g.inSpec && isIntType(ty.Name)
+}
+
+// cond is e where a condition is expected.
+func (g *gnogen) cond(e Expr) string {
+	if g.isNumCond(e) {
+		return fmt.Sprintf("(%s) != 0", g.expr(e))
+	}
+	return g.expr(e)
 }
 
 func opPrec(op string) int {
@@ -1848,12 +1974,15 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 			}
 			return fmt.Sprintf("%s ==> %s", l, r)
 		}
-		return fmt.Sprintf("(!(%s) || (%s))", g.expr(ex.Left), g.expr(ex.Right))
+		return fmt.Sprintf("(!(%s) || (%s))", g.cond(ex.Left), g.cond(ex.Right))
 	}
 	if g.inSpec {
 		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 	}
 	if ex.Op == "&&" || ex.Op == "||" {
+		if g.isNumCond(ex.Left) || g.isNumCond(ex.Right) {
+			return fmt.Sprintf("(%s) %s (%s)", g.cond(ex.Left), ex.Op, g.cond(ex.Right))
+		}
 		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 	}
 
@@ -2385,7 +2514,7 @@ func (g *gnogen) exprType(e Expr) TypeRef {
 				return ft
 			}
 		}
-		return TypeRef{Name: "f64"}
+		return TypeRef{Name: "f32"}
 	case *BoolLitExpr:
 		return TypeRef{Name: "bool"}
 	case *StrLitExpr:
@@ -2688,6 +2817,10 @@ func (g *gnogen) coerceExpr(e Expr, target TypeRef) string {
 	}
 	if g.enums[target.Name] != nil {
 		return g.checked(e, target, s, false)
+	}
+	// Methods take a pointer, so a struct is boxed as a pointer to its own copy.
+	if from := g.exprType(e); g.ifaces[target.Name] && g.structs[from.Name] != nil {
+		return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", from.Name, from.Name, g.coerceExpr(e, from))
 	}
 	// Preserve Aion copy-on-write value semantics for slices and maps in executable Gno.
 	if !g.opts.ForVerify {
