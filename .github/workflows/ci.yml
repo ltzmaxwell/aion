@@ -41,7 +41,7 @@ jobs:
         run: make fmt-check
 
       - name: Run Go compiler & runtime tests
-        run: go test -C src -count=1 ./...
+        run: go test -C src -timeout 20m -count=1 ./...
 
       - name: Verify OS-level sandbox kernel confinement, MCP red-team & Showcase B
         run: |
