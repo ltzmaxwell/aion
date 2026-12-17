@@ -2843,6 +2843,7 @@ func (g *vipergen) emitActiveWritebacks(buf *bytes.Buffer, ind string, at Span, 
 		wb := g.writebacks[i]
 		if wb.isMutex {
 			for _, cl := range g.resourceInvClauses(wb.mutexType, wb.mutexElem, wb.varVName) {
+				g.markVprLine(buf, "fn", at, "invariant", "", nil)
 				fmt.Fprintf(buf, "%sassert %s // mutex_inv\n", ind, cl)
 			}
 			vt := g.viperType(wb.mutexElem)

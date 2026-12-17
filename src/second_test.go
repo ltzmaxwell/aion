@@ -314,6 +314,9 @@ func some() i64 {
   ps := make([]P, 2)
   return len(ps)
 }
+func locked(m Mutex[P]) {
+  with mut p := m { p.lo = p.lo - p.lo  p.hi = 5 }
+}
 `
 
 // The rule of a changed mut parameter is one Viper promise for every way out, not one per return.
@@ -329,8 +332,8 @@ func TestExitRulesAreConfirmed(t *testing.T) {
 			}
 		}
 	}
-	if rules != 5 { // two ways out with two values each, and the zero value of `make`
-		t.Errorf("%d struct rules, want 5", rules)
+	if rules != 6 { // two ways out with two values each, the zero value of `make`, and the unlock
+		t.Errorf("%d struct rules, want 6", rules)
 	}
 	if r := removedByBuiltin(u.File, obs, info); r.Removed == 0 || r.Confirmed != r.Removed {
 		t.Errorf("removed %d, confirmed %d %v", r.Removed, r.Confirmed, r.Unconfirmed)
@@ -356,7 +359,7 @@ func TestExitRuleDispute(t *testing.T) {
 	u, _ := secondUnit(t, exitRuleSrc)
 	answer(t, func(vpr string) string {
 		return fmt.Sprintf("Silicon found 1 errors:\n  [0] Postcondition of fn_widen might not hold. Assertion __aion_inv_P(a_out) might not hold. (unit.vpr@%d.3)",
-			lineOfVpr(vpr, "ensures __aion_inv_P("))
+			lineOfVpr(vpr, "ensures __aion_inv_P(a_out"))
 	})
 	cfg := defaultViperConfig()
 	cfg.Enabled = true

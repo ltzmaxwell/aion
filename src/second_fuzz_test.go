@@ -32,8 +32,8 @@ var (
 )
 
 // afterChecks asks again with each failing operation that the program still checks at run time taken
-// as passed, as the built-in prover does. It returns how many of fn's proofs Viper then confirms.
-func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg ViperConfig) int {
+// as passed, as the built-in prover does. It counts fn's proofs that Viper then confirms, or does not.
+func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg ViperConfig) (yes, no int) {
 	assumeOnce.Do(func() {
 		real := viperExecFn
 		viperExecFn = func(path, backend string, c ViperConfig) (string, string, int, error) {
@@ -53,7 +53,7 @@ func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg Vipe
 	for try := 0; try < 25; try++ {
 		_, info, em, d := runViperVerify(f, cfg)
 		if d != nil && (d.ErrorCode != "E311_VIPER_FAILED" || info == nil || em == nil || len(info.Diagnostics) == 0) {
-			return 0
+			return 0, 0
 		}
 		own, lines := 0, strings.Split(em.Source, "\n")
 		put := map[int]string{}
@@ -64,10 +64,10 @@ func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg Vipe
 			own++
 			if x.Disputed {
 				s.disputes = append(s.disputes, fmt.Sprintf("%s:%d %s: after checks: %s", f.Path, x.Line, fn, x.Message))
-				return 0
+				return 0, 0
 			}
 			if x.VprLine < 1 || x.VprLine > len(lines) {
-				return 0
+				return 0, 0
 			}
 			switch l := strings.TrimSpace(lines[x.VprLine-1]); {
 			case strings.HasPrefix(l, "assert "):
@@ -75,20 +75,21 @@ func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg Vipe
 			case strings.HasPrefix(l, "ensures ") && strings.HasPrefix(x.Message, "Postcondition"):
 				put[x.VprLine] = "// " + l
 			default:
-				return 0
+				return 0, 0
 			}
 		}
 		if own == 0 {
 			info.Verdict, info.VerifiedFns = "verified", []string{fn}
 			info.noteLooked(em)
-			n := 0
 			got, _ := confirm(f, obs, info)
 			for _, o := range got {
 				if o.Fn == fn && o.ConfirmedBy != "" {
-					n++
+					yes++
+				} else if o.Fn == fn && builtinProved(o) {
+					no++
 				}
 			}
-			return n
+			return yes, no
 		}
 		assumeMu.Lock()
 		old := assumeLines[em.Source]
@@ -103,10 +104,10 @@ func (s *secondTally) afterChecks(f *File, obs []Obligation, fn string, cfg Vipe
 		}
 		assumeMu.Unlock()
 		if !grew {
-			return 0
+			return 0, 0
 		}
 	}
-	return 0
+	return 0, 0
 }
 
 // ask puts f's own functions to Viper: all at once, and one by one when that fails.
@@ -141,8 +142,9 @@ func (s *secondTally) ask(name string, f *File, obs []Obligation, keep func(stri
 				return false
 			}
 			for fn := range set {
-				if n := s.afterChecks(f, obs, fn, c); n > 0 {
-					s.proofs, s.guarded = s.proofs+n, s.guarded+n
+				if yes, no := s.afterChecks(f, obs, fn, c); yes > 0 {
+					s.proofs, s.guarded = s.proofs+yes+no, s.guarded+yes
+					s.why["not looked at, after another failure"] += no
 					continue
 				}
 				why := "the function has another failure in Viper"
@@ -275,8 +277,11 @@ func TestSecondProverOver(t *testing.T) {
 // randomProgram writes a program the built-in prover accepts, and names the function to look at.
 func randomProgram(kind string, seed int64, i int, path string) (src, own string) {
 	switch kind {
-	case "promises":
+	case "promises", "straight":
 		body, _ := genFuzzCase(seed, i, "")
+		if kind == "straight" && strings.Contains(body, " for ") {
+			return "", "" // Viper knows a loop only by its invariant, so it can say less there
+		}
 		if kept, why := settleCase(path, body); why == "" {
 			return fuzzPreamble + kept + "func main() i64 { return 0 }\n", fmt.Sprintf("c%d", i)
 		}
