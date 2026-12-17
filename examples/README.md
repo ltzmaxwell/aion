@@ -1,6 +1,6 @@
 # Aion by Example
 
-Hands-on runnable examples of Aion v0.2 — modeled after [Go by Example](https://gobyexample.com/).
+Hands-on runnable examples of Aion — modeled after [Go by Example](https://gobyexample.com/).
 Open [docs/index.html](../docs/index.html) in a browser for the side-by-side annotated site, or browse the `.ao` files directly below.
 
 | # | Topic | Source | Live Verified Output |

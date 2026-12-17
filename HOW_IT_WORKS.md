@@ -42,7 +42,7 @@ flowchart LR
 Aion keeps Go/Gno's readability (`func`, `:=`, `var`, `type ... struct`) while enforcing **scoped second-class borrows**:
 - Parameters are **read-only borrows by default**.
 - Mutation requires explicit **`mut`** (which passes a C pointer for structs and forbids aliasing within a call).
-- Ownership transfer uses **`move`** (v0.1 alias: `sink`).
+- Ownership transfer uses **`move`** (older alias: `sink`).
 - Heap allocations (slices, strings, maps, `Ref`) are freed deterministically via **Perceus static reference counting** (`aion_rc_dec` at scope exit) and **lexical `region` arenas** — and every compiled binary asserts `aion_live_allocs == 0` on exit.
 
 ```aion
@@ -294,7 +294,7 @@ Built with `aionc build --c-src helper.c -o bench main.ao`. An `extern "C"` call
 
 | File | Role |
 | :--- | :--- |
-| [src/lexer.go](src/lexer.go) · [src/ast.go](src/ast.go) · [src/parser.go](src/parser.go) | Tokenizer, AST, Go/Gno v0.2 + v0.1 parser |
+| [src/lexer.go](src/lexer.go) · [src/ast.go](src/ast.go) · [src/parser.go](src/parser.go) | Tokenizer, AST, Go/Gno-style parser, older spellings included |
 | [src/pkg.go](src/pkg.go) · [src/cert.go](src/cert.go) | Multi-file package loader, `std/*` resolution, SHA-256 proof certificates |
 | [src/checker.go](src/checker.go) · [src/diag.go](src/diag.go) | Types, borrows, moves, aliases and capabilities (`E100`–`E109`, `E200`–`E209`), JSON diagnostics |
 | [src/prover.go](src/prover.go) | Tier-1 linear/interval/relational prover, path-sensitive `if`, inductive loop invariants, struct-field summaries |

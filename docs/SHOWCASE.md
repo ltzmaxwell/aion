@@ -70,7 +70,7 @@ Measured on Apple Silicon (`Darwin arm64`, median of 5 runs via `bash scripts/sh
 
 ## Honest Boundaries & Red-Team Challenge
 
-Aion is **pre-`v1.0`** (`v0.8.0-dev`). Before adopting or judging it, know its real boundaries:
+Aion is **pre-`v1.0`** (`v0.1.0-dev`). Before adopting or judging it, know its real boundaries:
 
 1. **What Tier-1 proves vs. defers:** Built-in Tier-1 handles `QF_LIA`, bit-width/relational bounds, bitmasks, scaled constant division, and loop invariants. Quantifiers (`forall`/`exists`), recursive `Ref[T]` separation-logic predicates, `ghost`/`lemma` inductive proofs, and `Mutex`/`Chan` invariants require Tier-2 native Viper (`aionc viper-setup` + `aionc check --viper`). Unproven obligations are **never silently assumed** — they remain runtime-checked and are reported openly.
 2. **Sandbox audit status:** `aionc sandbox` and `aionc mcp-sandbox` enforce compile-time allowlists, `openat(O_NOFOLLOW)` handles, and OS confinement (macOS Seatbelt / Linux `seccomp-bpf` + Landlock LSM), but **have not yet undergone an external third-party security audit**.

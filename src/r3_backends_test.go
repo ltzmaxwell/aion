@@ -274,6 +274,7 @@ func sameLines(t *testing.T, what, want, got string) {
 }
 
 func TestCUDAKernelsMatchCPU(t *testing.T) {
+	t.Parallel()
 	src := sameKernels + nestedKernel
 	want := cpuKernelOutput(t, src)
 	var c strings.Builder
@@ -358,6 +359,7 @@ func llvmTool(t *testing.T, name string) string {
 }
 
 func TestMLIRKernelsMatchCPU(t *testing.T) {
+	t.Parallel()
 	opt, translate := llvmTool(t, "mlir-opt"), llvmTool(t, "mlir-translate")
 	clang := filepath.Join(filepath.Dir(translate), "clang") // the text must match this LLVM's version
 	if _, err := os.Stat(clang); err != nil {

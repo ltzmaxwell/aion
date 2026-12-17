@@ -336,12 +336,7 @@ func TestBlindW1_SandboxMemoryCapTracksChanAndRegion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("sandbox memory tracking test targets unix")
 	}
-	bin := filepath.Join(t.TempDir(), "aionc")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	build.Dir = "."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build aionc failed: %v\n%s", err, out)
-	}
+	bin := toolsAionc(t)
 
 	dir := t.TempDir()
 	chanSrc := `package main
@@ -560,7 +555,7 @@ func TestBlindW1_InstallScriptSameDirNoSelfSymlink(t *testing.T) {
 	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fakeBin := "#!/bin/sh\necho 'aionc v0.8.0-dev test'\n"
+	fakeBin := "#!/bin/sh\necho 'aionc v0.1.0-dev test'\n"
 	if err := os.WriteFile(filepath.Join(stageDir, "bin", "aionc"), []byte(fakeBin), 0o755); err != nil {
 		t.Fatal(err)
 	}

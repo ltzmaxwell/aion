@@ -8,6 +8,7 @@ import (
 )
 
 func TestPortEvalComparesHonestly(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}

@@ -496,6 +496,9 @@ func use_clamp(v i64) i64
 }
 
 func TestViperLiveSolverSmoke(t *testing.T) {
+	if testing.Short() {
+		t.Skip(noLiveSilicon())
+	}
 	_, dockerRunning := viperDockerAvailable()
 	javaBin := findExecOnCommonPath("java")
 	localJar := findViperLocalJar("")

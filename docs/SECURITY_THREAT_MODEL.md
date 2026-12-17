@@ -1,6 +1,6 @@
 # Aion Security & Sandbox Threat Model (Pre-Audit)
 
-> **Audit Status:** This threat model documents the exact defense-in-depth boundaries implemented in `aionc` (`v0.8.0-dev`). Aion's sandbox (`aionc sandbox` / `aionc mcp-sandbox`), certificate supply chain (`aion.lock`, `.cert.json`), and experimental crypto/TLS packages (`std/crypto`, `std/tls`) have **not yet undergone an external third-party security audit**. For hostile multi-tenant workloads, pair `aionc sandbox` with a VM or container outer perimeter.
+> **Audit Status:** This threat model documents the exact defense-in-depth boundaries implemented in `aionc` (`v0.1.0-dev`). Aion's sandbox (`aionc sandbox` / `aionc mcp-sandbox`), certificate supply chain (`aion.lock`, `.cert.json`), and experimental crypto/TLS packages (`std/crypto`, `std/tls`) have **not yet undergone an external third-party security audit**. For hostile multi-tenant workloads, pair `aionc sandbox` with a VM or container outer perimeter.
 
 ---
 

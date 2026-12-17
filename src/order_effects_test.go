@@ -106,6 +106,7 @@ func TestOrderEffectsDeepNesting(t *testing.T) {
 
 // Whole programs: each prints a value that depends on strict source order.
 func TestOrderEffectsPrograms(t *testing.T) {
+	t.Parallel()
 	const lib = `package main
 
 func inc(mut x i64) i64 {

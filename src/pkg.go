@@ -522,9 +522,13 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		// must not reject valid imports. The root unit's checkFileEx enforces activeSandboxPolicy
 		// on every transitively reachable imported function.
 		savedPolicy := activeSandboxPolicy
-		activeSandboxPolicy = nil
+		if savedPolicy != nil { // packages are checked side by side: write only when there is a policy
+			activeSandboxPolicy = nil
+		}
 		cd := checkFileEx(du.File, false)
-		activeSandboxPolicy = savedPolicy
+		if savedPolicy != nil {
+			activeSandboxPolicy = savedPolicy
+		}
 		if cd != nil {
 			return cd, nil
 		}
