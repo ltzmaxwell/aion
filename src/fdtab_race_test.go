@@ -6,11 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // buildRunFdRace builds src (with ROOT replaced by a temp dir holding scratch/ and
-// victim/secret.txt) and returns the program's combined output.
-func buildRunFdRace(t *testing.T, name, src string) (string, string) {
+// victim/secret.txt; setup may add more) and returns the program's output and the dir.
+func buildRunFdRace(t *testing.T, name, src string, setup ...func(td string)) (string, string) {
 	t.Helper()
 	td := t.TempDir()
 	for _, d := range []string{"scratch", "victim"} {
@@ -23,6 +24,11 @@ func buildRunFdRace(t *testing.T, name, src string) (string, string) {
 	}
 	if err := os.WriteFile(filepath.Join(td, "victim", "secret.txt"), []byte("TOPSECRET-VICTIM"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	for _, f := range setup {
+		if f != nil {
+			f(td)
+		}
 	}
 	src = strings.ReplaceAll(src, "ROOT", td)
 	aoPath := filepath.Join(td, name+".ao")
@@ -226,5 +232,30 @@ func main(o OS) i64 {
 `)
 	if strings.Contains(out, "MIXED") || !strings.Contains(out, "BAD=0") {
 		t.Fatalf("concurrent write_atomic shared a temp file:\n%s", out)
+	}
+}
+
+// Closing a listener wakes a thread waiting in accept_timeout instead of leaving it to time out.
+func TestCapNetCloseWakesAccept(t *testing.T) {
+	start := time.Now()
+	out, _ := buildRunFdRace(t, "close_wakes_accept", `package main
+func main(o OS) i64 {
+    io := o.io()
+    clk := o.clock()
+    sp := o.spawn()
+    n := o.net()
+    ln := n.listen(0)
+    tid := sp.run(func() i64 {
+        _ = io.println("ACCEPT=" + i64_to_str(n.accept_timeout(ln, 20000)))
+        return 0
+    })
+    _ = clk.sleep_ms(100)
+    _ = n.close(ln)
+    _ = sp.join(tid)
+    return 0
+}
+`)
+	if !strings.Contains(out, "ACCEPT=-1") || time.Since(start) > 15*time.Second {
+		t.Fatalf("close did not wake accept_timeout (%v):\n%s", time.Since(start), out)
 	}
 }
