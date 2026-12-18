@@ -640,10 +640,14 @@ static inline AionCapDir aion_cap_dir_alloc(AionStr root_owned, int32_t readonly
 static inline void aion_cap_dir_inc(AionCapDir d) {
     if (d != NULL) aion_rc_inc(d);
 }
+#ifndef AION_SIM_MODE
+static void aion_dir_fd_drop_all(uint64_t dir_id);
+#endif
 static inline void aion_cap_dir_dec(AionCapDir d) {
     if (d != NULL && aion_rc_dec_check(d)) {
         aion_str_dec(d->root);
 #ifndef AION_SIM_MODE
+        aion_dir_fd_drop_all(d->dir_id);
         if (d->root_fd >= 0) close(d->root_fd);
 #endif
         aion_rc_free_header(d);
@@ -910,6 +914,21 @@ static int64_t aion_dir_fd_release(AionCapDir d, int64_t handle) {
     int os_fd = aion_dir_fd_free_locked(s);
     pthread_mutex_unlock(&aion_dir_fd_mu);
     return close(os_fd) == 0 ? 0 : -1;
+}
+
+// Closes every handle still open on a Dir that is being dropped.
+static void aion_dir_fd_drop_all(uint64_t dir_id) {
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    for (int i = 0; i < AION_MAX_DIR_FDS && aion_dir_fd_live > 0; i++) {
+        AionDirFdSlot* s = &aion_dir_fd_tab[i];
+        if (!s->in_use || s->closing || s->dir_id != dir_id) continue;
+        if (s->refs > 0) {
+            s->closing = 1;
+        } else {
+            close(aion_dir_fd_free_locked(s));
+        }
+    }
+    pthread_mutex_unlock(&aion_dir_fd_mu);
 }
 
 // Walk all intermediate components under d.root using openat(..., O_DIRECTORY | O_NOFOLLOW)
