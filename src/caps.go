@@ -1460,29 +1460,39 @@ static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) {
     return aion_dir_fd_release(d, fd);
 }
 
-static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, const char* chdir_root, const char* stdin_data, int64_t stdin_len) {
+static AionSliceStr aion_cap_exec_fail(const char* msg) {
+    AionSliceStr res = AionSliceStr_new(0);
+    AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit(msg));
+    return res;
+}
+
+// chdir_fd >= 0: the child runs in that folder (fchdir); the call closes it.
+static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, int chdir_fd, const char* stdin_data, int64_t stdin_len) {
     aion_cap_check_token(ex._token, "capability violation: uninitialized Exec ticket");
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_EXEC)
-    (void)prog; (void)args; (void)chdir_root; (void)stdin_data; (void)stdin_len;
+    (void)prog; (void)args; (void)stdin_data; (void)stdin_len;
+    if (chdir_fd >= 0) close(chdir_fd);
     aion_fail("sandbox violation: exec capability denied");
 #endif
-    AionSliceStr res = AionSliceStr_new(0);
-    if (prog.len <= 0) {
-        AionStr c = aion_str_lit("-1"); AionSliceStr_push(res, c);
-        AionStr o = aion_str_lit("");   AionSliceStr_push(res, o);
-        AionStr e = aion_str_lit("empty program"); AionSliceStr_push(res, e);
-        return res;
+    int has_nul = prog.len > 0 && memchr(prog.data, 0, (size_t)prog.len) != NULL;
+    for (int64_t i = 0; args != NULL && i < args->len && !has_nul; i++) {
+        if (args->data[i].len > 0 && memchr(args->data[i].data, 0, (size_t)args->data[i].len) != NULL) has_nul = 1;
+    }
+    if (prog.len <= 0 || has_nul) {
+        if (chdir_fd >= 0) close(chdir_fd);
+        return aion_cap_exec_fail(prog.len <= 0 ? "empty program" : "NUL byte in program or argument");
     }
     int out_pipe[2], err_pipe[2], in_pipe[2], exec_err_pipe[2];
-    if (pipe(out_pipe) != 0) { AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
-    if (pipe(err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
-    if (pipe(exec_err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
-    fcntl(exec_err_pipe[1], F_SETFD, FD_CLOEXEC);
     int has_in = (stdin_data != NULL);
-    if (has_in && pipe(in_pipe) != 0) {
+    if (aion_pipe_cloexec(out_pipe) != 0) { if (chdir_fd >= 0) close(chdir_fd); return aion_cap_exec_fail("pipe failed"); }
+    if (aion_pipe_cloexec(err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); if (chdir_fd >= 0) close(chdir_fd); return aion_cap_exec_fail("pipe failed"); }
+    if (aion_pipe_cloexec(exec_err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); if (chdir_fd >= 0) close(chdir_fd); return aion_cap_exec_fail("pipe failed"); }
+    if (has_in && aion_pipe_cloexec(in_pipe) != 0) {
         close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); close(exec_err_pipe[0]); close(exec_err_pipe[1]);
-        AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res;
+        if (chdir_fd >= 0) close(chdir_fd);
+        return aion_cap_exec_fail("pipe failed");
     }
+    AionSliceStr res = AionSliceStr_new(0);
 
     int64_t argc = args ? args->len : 0;
     char** argv = (char**)aion_scratch_alloc(argc + 2, (int64_t)sizeof(char*), 0);
@@ -1501,20 +1511,15 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
 
     pid_t pid = fork();
     if (pid == 0) {
-        if (has_in) {
-            dup2(in_pipe[0], STDIN_FILENO);
-            close(in_pipe[0]); close(in_pipe[1]);
-        }
+        if (has_in) dup2(in_pipe[0], STDIN_FILENO);
         dup2(out_pipe[1], STDOUT_FILENO);
         dup2(err_pipe[1], STDERR_FILENO);
-        close(out_pipe[0]); close(out_pipe[1]);
-        close(err_pipe[0]); close(err_pipe[1]);
-        close(exec_err_pipe[0]);
-        if (chdir_root != NULL && chdir(chdir_root) != 0) {
+        if (chdir_fd >= 0 && fchdir(chdir_fd) != 0) {
             int err = errno;
             ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
             _exit(127);
         }
+        aion_exec_child_close_fds(exec_err_pipe[1]);
         execvp(argv[0], argv);
         int err = errno;
         ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
@@ -1524,6 +1529,7 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     aion_scratch_free(argv[0], prog.len + 1, 1);
     for (int64_t i = 0; i < argc; i++) aion_scratch_free(argv[i + 1], args->data[i].len + 1, 1);
     aion_scratch_free(argv, argc + 2, (int64_t)sizeof(char*));
+    if (chdir_fd >= 0) close(chdir_fd);
 
     close(out_pipe[1]);
     close(err_pipe[1]);
@@ -1658,16 +1664,18 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
 }
 
 static AionSliceStr aion_cap_exec_run_capture(AionCapExec ex, AionStr prog, AionSliceStr args) {
-    return aion_cap_exec_impl(ex, prog, args, NULL, NULL, 0);
+    return aion_cap_exec_impl(ex, prog, args, -1, NULL, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir) {
     aion_cap_dir_check(dir);
-    return aion_cap_exec_impl(ex, prog, args, dir->root.data, NULL, 0);
+    int dfd = aion_cap_dir_open_root(dir);
+    if (dfd < 0) return aion_cap_exec_fail("Dir folder not available");
+    return aion_cap_exec_impl(ex, prog, args, dfd, NULL, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr stdin_data) {
-    return aion_cap_exec_impl(ex, prog, args, NULL, stdin_data.data, stdin_data.len);
+    return aion_cap_exec_impl(ex, prog, args, -1, stdin_data.data, stdin_data.len);
 }
 #endif // !AION_SIM_MODE
 
