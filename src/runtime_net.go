@@ -15,7 +15,74 @@ const aionCNetRuntime = `
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sys/resource.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 ` + aionCNetAddrClass + `
+
+// Close-on-exec from creation: atomic on Linux; elsewhere set at once, and an Exec child
+// also closes every descriptor above stderr (aion_exec_child_close_fds), closing the gap.
+static int aion_socket_cloexec(int domain, int type) {
+#ifdef __linux__
+    return socket(domain, type | SOCK_CLOEXEC, 0);
+#else
+    int fd = socket(domain, type, 0);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
+static int aion_accept_cloexec(int fd) {
+#ifdef __linux__
+    return accept4(fd, NULL, NULL, SOCK_CLOEXEC);
+#else
+    int cfd = accept(fd, NULL, NULL);
+    if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
+    return cfd;
+#endif
+}
+
+static int aion_pipe_cloexec(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC);
+#else
+    if (pipe(fds) != 0) return -1;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+#endif
+}
+
+#ifdef __APPLE__
+static struct proc_fdinfo aion_exec_child_fds[4096];
+#endif
+// In a forked child before exec: close every fd >= 3 but keep (async-signal-safe calls only).
+static void aion_exec_child_close_fds(int keep) {
+#if defined(__linux__) && defined(SYS_close_range)
+    int ok = 1;
+    if (keep > 3 && syscall(SYS_close_range, 3U, (unsigned)(keep - 1), 0U) != 0) ok = 0;
+    if (ok && syscall(SYS_close_range, (unsigned)(keep < 3 ? 3 : keep + 1), ~0U, 0U) == 0) return;
+#elif defined(__APPLE__)
+    int nb = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, aion_exec_child_fds, (int)sizeof(aion_exec_child_fds));
+    if (nb > 0 && (size_t)nb < sizeof(aion_exec_child_fds)) {
+        for (int i = 0; i < nb / (int)sizeof(struct proc_fdinfo); i++) {
+            int fd = aion_exec_child_fds[i].proc_fd;
+            if (fd > 2 && fd != keep) close(fd);
+        }
+        return;
+    }
+#endif
+    struct rlimit rl;
+    long maxfd = 65536;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) maxfd = (long)rl.rlim_cur;
+    for (long fd = 3; fd < maxfd; fd++) {
+        if (fd != keep) close((int)fd);
+    }
+}
 
 static int64_t aion_flush_stdout(void) {
     fflush(stdout);
@@ -242,7 +309,7 @@ static int64_t aion_tcp_listen(int64_t port) {
     (void)port;
     aion_fail("sandbox violation: net listen denied");
 #endif
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = aion_socket_cloexec(AF_INET, SOCK_STREAM);
     if (fd < 0) return -1;
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
@@ -272,7 +339,7 @@ static int64_t aion_tcp_port(int64_t fd) {
 
 static int64_t aion_tcp_accept(int64_t fd) {
     int os_fd = aion_net_fd_lookup(fd);
-    int cfd = accept(os_fd, NULL, NULL);
+    int cfd = aion_accept_cloexec(os_fd);
     return aion_net_fd_alloc(cfd);
 }
 
@@ -285,14 +352,14 @@ static int64_t aion_tcp_accept_timeout(int64_t fd, int64_t ms) {
     int timeout_ms = ms < 0 ? 0 : (ms > 2147483647LL ? 2147483647 : (int)ms);
     int r = poll(&pfd, 1, timeout_ms);
     if (r <= 0) return -1;
-    int cfd = accept(os_fd, NULL, NULL);
+    int cfd = aion_accept_cloexec(os_fd);
     return aion_net_fd_alloc(cfd);
 }
 
 static int64_t aion_tcp_connect(AionStr host, int64_t port) {
     aion_sandbox_check_net_dest(host, port);
     if (!host.data || host.len <= 0 || port < 1 || port > 65535) return -1;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = aion_socket_cloexec(AF_INET, SOCK_STREAM);
     if (fd < 0) return -1;
     struct sockaddr_in addr;
     if (aion_net_resolve4(host, port, &addr) != 0) { close(fd); return -1; }
@@ -451,7 +518,7 @@ static int64_t aion_udp_bind(int64_t port) {
     (void)port;
     aion_fail("sandbox violation: net listen denied");
 #endif
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int fd = aion_socket_cloexec(AF_INET, SOCK_DGRAM);
     if (fd < 0) return -1;
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
@@ -522,7 +589,7 @@ static int64_t aion_unix_listen(AionStr path) {
     aion_fail("sandbox violation: unix domain sockets are denied in sandbox");
 #endif
     if (!path.data || path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = aion_socket_cloexec(AF_UNIX, SOCK_STREAM);
     if (fd < 0) return -1;
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
@@ -547,7 +614,7 @@ static int64_t aion_unix_connect(AionStr path) {
     aion_fail("sandbox violation: unix domain sockets are denied in sandbox");
 #endif
     if (!path.data || path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = aion_socket_cloexec(AF_UNIX, SOCK_STREAM);
     if (fd < 0) return -1;
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
