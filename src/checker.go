@@ -1265,7 +1265,10 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			if !fn.Imported || fn.ExternABI != "" || !reachable[fn.Name] {
 				continue
 			}
-			localNames := collectFnLocalNames(fn)
+			localCalls, externRef := c.importedNameUses(fn)
+			if externRef != nil {
+				return externRef
+			}
 			var found *Diagnostic
 			walkCalls(fn.Body, func(ce *CallExpr) {
 				if found != nil {
@@ -1286,7 +1289,8 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 				if strings.IndexByte(ce.Callee, '.') > 0 {
 					return
 				}
-				if localNames[ce.Callee] {
+				// Built-in names always mean the built-in: a local that hides one was renamed.
+				if localCalls[ce] && !isBuiltinName(ce.Callee) {
 					return
 				}
 				if isAmbientImpureBuiltin(ce.Callee) {
@@ -1490,128 +1494,38 @@ func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
 	return visited
 }
 
-func collectFnLocalNames(fn *FnDecl) map[string]bool {
-	names := make(map[string]bool, len(fn.Params)+8)
-	for _, p := range fn.Params {
-		names[p.Name] = true
-	}
-	var walkExpr func(Expr)
-	var walkStmts func([]Stmt)
-	walkExpr = func(e Expr) {
-		if e == nil {
-			return
+// importedNameUses resolves names in an imported body by scope: it returns the calls whose
+// callee is a local in scope there, and an error for any use of an extern function as a value.
+func (c *Checker) importedNameUses(fn *FnDecl) (map[*CallExpr]bool, *Diagnostic) {
+	local := map[*CallExpr]bool{}
+	idents := map[*string]Span{}
+	forEachExpr(fn.Body, func(e Expr) {
+		if id, ok := e.(*IdentExpr); ok {
+			idents[&id.Name] = id.Span
 		}
-		switch ex := e.(type) {
-		case *CallExpr:
-			for _, a := range ex.Args {
-				walkExpr(a.Expr)
+	})
+	var found *Diagnostic
+	r := &nameResolver{
+		call: func(ce *CallExpr, inScope func(string) bool) {
+			if inScope(ce.Callee) {
+				local[ce] = true
 			}
-		case *BinaryExpr:
-			walkExpr(ex.Left)
-			walkExpr(ex.Right)
-		case *UnaryExpr:
-			walkExpr(ex.X)
-		case *IndexExpr:
-			walkExpr(ex.BaseExpr)
-			walkExpr(ex.Index)
-			for _, r := range ex.Rest {
-				walkExpr(r)
+		},
+		visit: func(p *string) {
+			sp, isIdent := idents[p]
+			if callee := c.funcs[*p]; found == nil && isIdent && callee != nil && callee.ExternABI != "" {
+				found = &Diagnostic{
+					ErrorCode:     "E107_CAPABILITY_MISSING",
+					File:          c.file,
+					Span:          sp,
+					Message:       fmt.Sprintf("imported function %q uses extern %q function %q as a value in strict capability mode", fn.Name, callee.ExternABI, callee.Name),
+					SuggestedEdit: "remove ambient FFI calls from strict-capability packages",
+				}
 			}
-		case *FieldExpr:
-			walkExpr(ex.X)
-		case *SliceExpr:
-			walkExpr(ex.Lo)
-			walkExpr(ex.Hi)
-		case *StructLitExpr:
-			for _, fld := range ex.Fields {
-				walkExpr(fld.Value)
-			}
-		case *FnLitExpr:
-			for _, p := range ex.Params {
-				names[p.Name] = true
-			}
-			walkStmts(ex.Body)
-		}
+		},
 	}
-	walkStmts = func(stmts []Stmt) {
-		for _, st := range stmts {
-			switch s := st.(type) {
-			case *VarDeclStmt:
-				names[s.Name] = true
-				walkExpr(s.Init)
-			case *ConstDeclStmt:
-				for _, cd := range s.Decls {
-					names[cd.Name] = true
-					walkExpr(cd.Init)
-				}
-			case *MultiVarDeclStmt:
-				for _, n := range s.Names {
-					names[n] = true
-				}
-				walkExpr(s.Init)
-			case *MultiAssignStmt:
-				walkExpr(s.Init)
-			case *AssignStmt:
-				walkExpr(s.Value)
-			case *FieldAssignStmt:
-				walkExpr(s.Value)
-			case *IndexAssignStmt:
-				walkExpr(s.Index)
-				for _, r := range s.Rest {
-					walkExpr(r)
-				}
-				walkExpr(s.Value)
-			case *ReturnStmt:
-				for _, v := range s.Values {
-					walkExpr(v)
-				}
-				walkExpr(s.Value)
-			case *ExprStmt:
-				walkExpr(s.Expr)
-			case *IfStmt:
-				walkExpr(s.Cond)
-				walkStmts(s.Then)
-				walkStmts(s.Else)
-			case *WhileStmt:
-				walkExpr(s.Cond)
-				for _, inv := range s.Invariants {
-					walkExpr(inv.Expr)
-				}
-				for _, dec := range s.Decreases {
-					walkExpr(dec.Expr)
-				}
-				walkStmts(s.Body)
-			case *RegionStmt:
-				walkStmts(s.Body)
-			case *GhostBlockStmt:
-				walkStmts(s.Body)
-			case *WithStmt:
-				names[s.Name] = true
-				walkExpr(s.Target)
-				walkStmts(s.Body)
-			case *MatchStmt:
-				walkExpr(s.Expr)
-				for _, arm := range s.Arms {
-					if arm.Binding != "" {
-						names[arm.Binding] = true
-					}
-					walkStmts(arm.Body)
-				}
-			case *SwitchStmt:
-				walkExpr(s.Expr)
-				for _, sc := range s.Cases {
-					for _, v := range sc.Values {
-						walkExpr(v)
-					}
-					walkStmts(sc.Body)
-				}
-			case *DeferStmt:
-				walkStmts([]Stmt{s.Stmt})
-			}
-		}
-	}
-	walkStmts(fn.Body)
-	return names
+	r.fn(fn)
+	return local, found
 }
 
 func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
@@ -4377,6 +4291,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		vi, ok := c.vars[ex.Name]
 		if !ok {
 			if fn, ok2 := c.funcs[ex.Name]; ok2 {
+				if c.strictCaps && fn.ExternABI != "" {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E107_CAPABILITY_MISSING",
+						File:          c.file,
+						Span:          ex.Span,
+						Message:       fmt.Sprintf("ambient extern %q function %q cannot be used as a value in strict capability mode", fn.ExternABI, fn.Name),
+						SuggestedEdit: "use capability tickets instead of ambient FFI in strict capability mode",
+					}
+				}
 				var ptypes []TypeRef
 				for _, p := range fn.Params {
 					if p.Mode == ModeMut || p.Mode == ModeSink {
