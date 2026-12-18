@@ -379,10 +379,7 @@ func certForWithGnoprove(u *Unit, obs []Obligation, gpInfo *GnoproveInfo) Cert {
 }
 
 func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *ViperInfo) Cert {
-	pkg := u.File.Package
-	if pkg == "main" {
-		pkg = ""
-	}
+	pkg := certPackage(u)
 	trust := computeTrustSummary(u.File, obs)
 	if trust != nil && vpInfo != nil {
 		// A function Viper left out is not proven, whatever the built-in prover found in it.
@@ -531,12 +528,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		if got.Status != "proven" {
 			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
 		}
-		if vpCfg.Enabled {
-			if got.ProverInfo == nil || got.ProverInfo.Viper == nil || !got.ProverInfo.Viper.Available || got.ProverInfo.Viper.Verdict != "verified" || got.ProverInfo.Viper.Dropped > 0 {
-				return fmt.Errorf("E305_CERT_UNPROVEN: certificate does not contain a verified Tier-2 Viper attestation")
-			}
-		}
-		return nil
+		return checkOfflineTier2(u, got, gpCfg, vpCfg)
 	}
 
 	// Tier-2 native Viper re-verification path
@@ -672,6 +664,112 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 	}
 	if got.Status != "proven" {
 		return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
+	}
+	return nil
+}
+
+// tier2RunBackend turns a recorded backend into the config value that produces it.
+func tier2RunBackend(recorded string) string {
+	if recorded == "silicon+carbon" {
+		return "both"
+	}
+	return recorded
+}
+
+// tier2BackendIs reports whether a cert's recorded backend is the one the user asked for.
+func tier2BackendIs(requested, recorded string) bool {
+	if requested == "" {
+		requested = "silicon"
+	}
+	return recorded != "" && tier2RunBackend(recorded) == requested
+}
+
+// certPackage is the package name a cert for u records: single-file `main` stays unnamed.
+func certPackage(u *Unit) string {
+	if u.File.Package == "main" {
+		return ""
+	}
+	return u.File.Package
+}
+
+// checkOfflineTier2 holds a signed cert, without running any prover, to what an online
+// re-run would demand: same package, full-strength Tier-2 blocks, requested backend, every function.
+func checkOfflineTier2(u *Unit, got Cert, gpCfg GnoproveConfig, vpCfg ViperConfig) error {
+	if want := certPackage(u); got.Package != want {
+		return fmt.Errorf("E304_CERT_INVALID: certificate package %q does not match source package %q", got.Package, want)
+	}
+	var gv *ViperInfo
+	var gg *GnoproveInfo
+	if got.ProverInfo != nil {
+		gv, gg = got.ProverInfo.Viper, got.ProverInfo.Gnoprove
+	}
+	if vpCfg.Enabled || gv != nil {
+		if gv == nil {
+			return fmt.Errorf("E305_CERT_UNPROVEN: certificate does not contain a verified Tier-2 Viper attestation")
+		}
+		if err := offlineTier2Strength("viper", gv.Available, gv.Verdict, gv.Dropped, gv.CheckOverflow, gv.Vacuity, gv.StrictAI); err != nil {
+			return err
+		}
+		if vpCfg.BackendExplicit && !tier2BackendIs(vpCfg.Backend, gv.Backend) {
+			return fmt.Errorf("E304_CERT_INVALID: --viper-backend %s requested but certificate records viper backend %q", vpCfg.Backend, gv.Backend)
+		}
+		var only map[string]bool
+		if vpCfg.Enabled {
+			only = vpCfg.OnlyFns
+		}
+		emitted, err := emitViperWithSourceMap(u.File, ViperEmitOptions{OnlyFns: only, ForVerify: true, CheckOverflow: true, AutoFold: gv.AutoFold})
+		if err != nil {
+			return fmt.Errorf("E304_CERT_INVALID: cannot lower source to Viper to check coverage: %v", err)
+		}
+		if err := offlineTier2Coverage("viper", emitted.EmittedFns, gv.VerifiedFns); err != nil {
+			return err
+		}
+	}
+	if gpCfg.Enabled || gg != nil {
+		if gg == nil {
+			return fmt.Errorf("E305_CERT_UNPROVEN: certificate does not contain a verified Tier-2 gnoprove attestation")
+		}
+		if err := offlineTier2Strength("gnoprove", gg.Available, gg.Verdict, gg.Dropped, gg.CheckOverflow, gg.Vacuity, gg.StrictAI); err != nil {
+			return err
+		}
+		if gpCfg.BackendExplicit && !tier2BackendIs(gpCfg.Backend, gg.Backend) {
+			return fmt.Errorf("E304_CERT_INVALID: --gnoprove-backend %s requested but certificate records gnoprove backend %q", gpCfg.Backend, gg.Backend)
+		}
+		var only map[string]bool
+		if gpCfg.Enabled {
+			only = gpCfg.OnlyFns
+		}
+		emitted, err := emitGnoWithSourceMap(u.File, GnoEmitOptions{OnlyFns: only, ForVerify: true})
+		if err != nil {
+			return fmt.Errorf("E304_CERT_INVALID: cannot lower source to Gno to check coverage: %v", err)
+		}
+		if err := offlineTier2Coverage("gnoprove", gnoDeclaredFns(emitted.Source), gg.VerifiedFns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func offlineTier2Strength(tool string, available bool, verdict string, dropped int, overflow, vacuity, strictAI bool) error {
+	if !available || verdict != "verified" || dropped > 0 {
+		return fmt.Errorf("E305_CERT_UNPROVEN: certificate does not contain a verified Tier-2 %s attestation (available=%v verdict=%q dropped=%d)", tool, available, verdict, dropped)
+	}
+	if !overflow || !vacuity || !strictAI {
+		return fmt.Errorf("E304_CERT_INVALID: %s certificate disables required verification checks (check_overflow=%v vacuity=%v strict_ai=%v)", tool, overflow, vacuity, strictAI)
+	}
+	return nil
+}
+
+// offlineTier2Coverage requires every function a full run targets to be among those the cert verified.
+func offlineTier2Coverage(tool string, targets, verified []string) error {
+	var missing []string
+	for _, fn := range uniqueSorted(targets) {
+		if !slices.Contains(verified, fn) {
+			missing = append(missing, fn)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("E305_CERT_UNPROVEN: %s certificate does not cover %s (was it made with --%s-fn?)", tool, strings.Join(missing, ", "), tool)
 	}
 	return nil
 }

@@ -33,6 +33,9 @@ type GnoproveConfig struct {
 	SarifOut      string
 	CertOut       string
 	KeepTemp      bool
+
+	// BackendExplicit: the user named Backend, so verify-cert must not take the cert's instead.
+	BackendExplicit bool
 }
 
 // GnoproveMutantOutcome records one single-site mutant mapped back to its `.ao` location.
@@ -673,17 +676,7 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 		}
 	}
 
-	// Collect verified function names from emitted Gno declarations.
-	reFn := regexp.MustCompile(`(?m)^func (?:\([^)]+\) )?([A-Za-z_][A-Za-z0-9_]*)\(`)
-	var verifiedFns []string
-	fnSeen := map[string]bool{}
-	for _, m := range reFn.FindAllStringSubmatch(gnoSrc, -1) {
-		if len(m) == 2 && !fnSeen[m[1]] {
-			fnSeen[m[1]] = true
-			verifiedFns = append(verifiedFns, m[1])
-		}
-	}
-	sort.Strings(verifiedFns)
+	verifiedFns := gnoDeclaredFns(gnoSrc)
 	info.VerifiedFns = verifiedFns
 
 	solverTag := "gnoprove-" + backend
@@ -721,4 +714,20 @@ func runGnoproveBatch(f *File, cfg GnoproveConfig) ([]Obligation, *GnoproveInfo,
 		})
 	}
 	return gpObs, info, nil
+}
+
+var gnoFnDeclRe = regexp.MustCompile(`(?m)^func (?:\([^)]+\) )?([A-Za-z_][A-Za-z0-9_]*)\(`)
+
+// gnoDeclaredFns lists, sorted, the functions declared in emitted Gno: what a gnoprove run verifies.
+func gnoDeclaredFns(gnoSrc string) []string {
+	var fns []string
+	seen := map[string]bool{}
+	for _, m := range gnoFnDeclRe.FindAllStringSubmatch(gnoSrc, -1) {
+		if len(m) == 2 && !seen[m[1]] {
+			seen[m[1]] = true
+			fns = append(fns, m[1])
+		}
+	}
+	sort.Strings(fns)
+	return fns
 }

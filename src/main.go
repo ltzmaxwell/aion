@@ -490,6 +490,7 @@ func main() {
 			if i+1 < len(args) {
 				i++
 				gpCfg.Backend = args[i]
+				gpCfg.BackendExplicit = true
 			}
 		case "--viper-backend":
 			if i+1 < len(args) {
