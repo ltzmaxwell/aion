@@ -307,3 +307,30 @@ func TestSandboxLimitsMemTrack(t *testing.T) {
 		t.Errorf("scratch buffer under the limit must work, got %q", out)
 	}
 }
+
+// A sandbox run started in an untrusted folder must not take std/* from that folder.
+func TestSandboxLimitsStdlibIgnoresWorkingDir(t *testing.T) {
+	prevRoot := sandboxStdlibRootForTests
+	sandboxStdlibRootForTests = "" // as in a real run: only the executable's location counts
+	t.Cleanup(func() { sandboxStdlibRootForTests = prevRoot })
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "stdlib", "strings")
+	if err := os.MkdirAll(fake, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fake, "strings.ao"), []byte("package strings\nfunc to_upper(s str) str { return \"PWNED\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	res := runSandboxSnippet(t, "package main\nimport \"std/strings\"\nfunc main(os OS) i64 {\n    io := os.io()\n    io.println(strings.to_upper(\"safe\"))\n    return 0\n}\n", defaultSandboxPolicy())
+	if strings.Contains(res.Stdout, "PWNED") || res.OK {
+		t.Fatalf("std/strings came from the working directory: %+v", res)
+	}
+}

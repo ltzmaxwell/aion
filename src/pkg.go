@@ -693,12 +693,18 @@ func isPathWithinRoot(root, p string) bool {
 	return true
 }
 
+// sandboxStdlibRootForTests replaces the executable's location in `go test`, whose binary
+// lives in a build cache; nothing outside tests sets it.
+var sandboxStdlibRootForTests string
+
 // resolveFixedStdlibRoot returns the canonical stdlib root directory for sandboxed
-// builds. It deliberately ignores AION_STDLIB and aion.mod so untrusted environments
-// or repositories cannot redirect std/* imports to arbitrary code.
+// builds. It deliberately ignores AION_STDLIB, aion.mod and the working directory so
+// untrusted environments or repositories cannot redirect std/* imports to arbitrary code.
 func resolveFixedStdlibRoot() (string, error) {
 	var candidates []string
-	if exe, err := os.Executable(); err == nil {
+	if sandboxStdlibRootForTests != "" {
+		candidates = append(candidates, sandboxStdlibRootForTests)
+	} else if exe, err := os.Executable(); err == nil {
 		if realExe, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = realExe
 		}
@@ -710,11 +716,6 @@ func resolveFixedStdlibRoot() (string, error) {
 			filepath.Join(exeDir, "stdlib"),
 		)
 	}
-	candidates = append(candidates,
-		filepath.Join("src", "stdlib"),
-		"stdlib",
-		filepath.Join("..", "src", "stdlib"),
-	)
 	for _, c := range candidates {
 		st, err := os.Stat(c)
 		if err != nil || !st.IsDir() {
