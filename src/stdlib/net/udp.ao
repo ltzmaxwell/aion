@@ -89,11 +89,13 @@ type UnixListener struct {
     closed  bool
 }
 
-func unix_listen(n Net, sock_path str) (Ref[UnixListener], Error) {
+// unix_listen creates the socket at sock_path inside the writable Dir d; a stale
+// socket there is replaced, any other file makes it fail.
+func unix_listen(n Net, d Dir, sock_path str) (Ref[UnixListener], Error) {
     if len(sock_path) == 0 {
         return nil, errors.invalid("empty unix socket path")
     }
-    var fd i64 = n.unix_listen(sock_path)
+    var fd i64 = n.unix_listen(d, sock_path)
     if fd < 0 {
         return nil, errors.err("unix listen failed: " + sock_path)
     }
@@ -125,11 +127,12 @@ func (ul mut UnixListener) close() Error {
     return errors.ok()
 }
 
-func unix_connect(n Net, sock_path str) (Ref[Conn], Error) {
+// unix_connect connects to the socket at sock_path inside the writable Dir d.
+func unix_connect(n Net, d Dir, sock_path str) (Ref[Conn], Error) {
     if len(sock_path) == 0 {
         return nil, errors.invalid("empty unix socket path")
     }
-    var fd i64 = n.unix_connect(sock_path)
+    var fd i64 = n.unix_connect(d, sock_path)
     if fd < 0 {
         return nil, errors.err("unix connect failed: " + sock_path)
     }

@@ -568,50 +568,68 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
     return out;
 }
 
-static int64_t aion_unix_listen(AionStr path) {
+#endif // !AION_SIM_MODE
+`
+
+// aionCNetUnixRuntime holds the Unix socket calls. They need a writable Dir (so it comes after
+// the caps runtime): the path is walked from the Dir root without following symlinks, the
+// address names the parent directory by fd, and only a socket file is ever unlinked.
+const aionCNetUnixRuntime = `
+#ifndef AION_SIM_MODE
+#if defined(__APPLE__)
+extern int pthread_fchdir_np(int fd); // per-thread working directory (libSystem, macOS 10.12+)
+#endif
+
+static int64_t aion_unix_open(AionCapDir d, AionStr rel, int listening) {
 #ifdef AION_SANDBOX_MODE
-    (void)path;
+    (void)d; (void)rel; (void)listening;
     aion_fail("sandbox violation: unix domain sockets are denied in sandbox");
 #endif
-    if (!path.data || path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
+    aion_cap_dir_check(d);
+    if (d->readonly) aion_fail("sandbox violation: unix socket on read-only Dir");
+    char leaf[256];
+    int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
+    if (pfd < 0) return -1;
+    struct stat st;
+    int exists = fstatat(pfd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0;
+    if (strcmp(leaf, ".") == 0 || (exists && !S_ISSOCK(st.st_mode)) || (!exists && !listening) ||
+        (exists && listening && unlinkat(pfd, leaf, 0) != 0)) {
+        close(pfd);
+        return -1;
+    }
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, path.data, (size_t)path.len);
-    addr.sun_path[path.len] = '\0';
-    unlink(addr.sun_path);
-    if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int rc = -1;
+    if (fd >= 0) {
+#if defined(__linux__)
+        // /proc/self/fd/N resolves to the inode N names, so no path is walked again.
+        int tfd = listening ? -1 : openat(pfd, leaf, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+        int n = listening ? snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/self/fd/%d/%s", pfd, leaf)
+                          : snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/self/fd/%d", tfd);
+        if ((listening || (tfd >= 0 && fstat(tfd, &st) == 0 && S_ISSOCK(st.st_mode))) &&
+            n > 0 && (size_t)n < sizeof(addr.sun_path)) {
+            rc = listening ? bind(fd, (struct sockaddr*)&addr, sizeof(addr)) : connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+        }
+        if (tfd >= 0) close(tfd);
+#elif defined(__APPLE__)
+        size_t n = strlen(leaf);
+        if (n < sizeof(addr.sun_path) && pthread_fchdir_np(pfd) == 0) {
+            memcpy(addr.sun_path, leaf, n + 1);
+            rc = listening ? bind(fd, (struct sockaddr*)&addr, sizeof(addr)) : connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+            if (pthread_fchdir_np(-1) != 0) aion_fail("runtime: cannot restore the thread working directory");
+        }
+#endif
+        if (rc == 0 && listening) rc = listen(fd, 32);
+        if (rc != 0) { close(fd); fd = -1; }
     }
-    if (listen(fd, 32) < 0) {
-        close(fd);
-        return -1;
-    }
-    return aion_net_fd_alloc(fd);
+    close(pfd);
+    return fd < 0 ? -1 : aion_net_fd_alloc(fd);
 }
 
-static int64_t aion_unix_connect(AionStr path) {
-#ifdef AION_SANDBOX_MODE
-    (void)path;
-    aion_fail("sandbox violation: unix domain sockets are denied in sandbox");
-#endif
-    if (!path.data || path.len <= 0 || (size_t)path.len >= sizeof(((struct sockaddr_un*)0)->sun_path)) return -1;
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return -1;
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, path.data, (size_t)path.len);
-    addr.sun_path[path.len] = '\0';
-    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
-    }
-    return aion_net_fd_alloc(fd);
-}
+static int64_t aion_unix_listen(AionCapDir d, AionStr rel) { return aion_unix_open(d, rel, 1); }
+static int64_t aion_unix_connect(AionCapDir d, AionStr rel) { return aion_unix_open(d, rel, 0); }
 #endif // !AION_SIM_MODE
 `
 
