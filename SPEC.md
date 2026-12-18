@@ -422,3 +422,5 @@ Every section `§1`–`§9` is backed by executable positive (`s0X_pass_*`), com
 - All runtime `fail_trap` tests MUST trap cleanly with their expected message under default `--proof-opt`, `--no-proof-opt`, and `ASan`+`UBSan` with zero sanitizer violations.
 
 **Rule table.** Each rule of §1–§8 also has a small program in [`eval/rules/`](eval/rules/README.md), and every tool is asked about it: the compiled C, constants, the built-in prover, Viper, Gno, SMT and Lean. [`docs/RULE_TABLE.md`](docs/RULE_TABLE.md) shows the answers. A wrong answer fails the test, and so does an entry of §1–§8 that has neither a rule nor a reason in `eval/rules/elsewhere.txt`.
+
+**Random programs.** `TestRandomPrograms` (`src/random_*_test.go`) writes random programs that use the whole language, runs them in a separate interpreter written from this document, and asks every tool the same questions as for the rule table. A disagreement fails the test with the seed and a shrunk program. The default run is short; [`random-programs.yml`](.github/workflows/random-programs.yml) runs thousands each night.

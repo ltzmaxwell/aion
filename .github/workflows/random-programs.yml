@@ -1,0 +1,79 @@
+name: Random programs
+
+# Every night, new random programs go to every tool and each answer is compared with the
+# interpreter in src/random_model_test.go. A failure prints the seed and a shrunk program.
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: "Programs for C, the prover, Gno and SMT"
+        default: "3000"
+      viper_n:
+        description: "Programs for Viper and Lean (slow)"
+        default: "300"
+      seed:
+        description: "First seed (empty: a new one from the run number)"
+        default: ""
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+
+env:
+  SEED: ${{ inputs.seed || format('{0}000000', github.run_number) }}
+
+jobs:
+  fast-tools:
+    runs-on: ubuntu-latest # gcc: it orders C arguments differently from clang
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Install Z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: C, prover, Gno and SMT
+        run: |
+          echo "first seed $SEED"
+          for tool in run prover gno smt; do
+            AION_RANDOM_TOOL=$tool AION_RANDOM_SEED=$SEED AION_RANDOM_N=${{ inputs.n || '3000' }} \
+              go test -C src -count=1 -timeout 80m -run 'TestRandomPrograms$' -v . || fail=1
+          done
+          exit ${fail:-0}
+
+  slow-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - name: Install Z3
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Cache the Viper and Lean solvers
+        uses: actions/cache@v4
+        with:
+          path: ~/.aion/solver
+          key: aion-solver-linux-v2-silicon-carbon-lean4.16.0
+      - name: Set up Viper and Lean
+        run: |
+          make aionc
+          if [ -n "${JAVA_HOME_21_X64:-}" ] && [ -x "${JAVA_HOME_21_X64}/bin/java" ]; then
+            echo "AION_JAVA=${JAVA_HOME_21_X64}/bin/java" >> "$GITHUB_ENV"
+            export AION_JAVA="${JAVA_HOME_21_X64}/bin/java"
+          fi
+          ./bin/aionc viper-setup --download --carbon --lean
+      - name: Viper and Lean
+        run: |
+          echo "first seed $SEED"
+          trap './bin/aionc viper-daemon stop || true' EXIT
+          for tool in viper lean; do
+            AION_RANDOM_TOOL=$tool AION_RANDOM_SEED=$SEED AION_RANDOM_N=${{ inputs.viper_n || '300' }} \
+              go test -C src -count=1 -timeout 120m -run 'TestRandomPrograms$' -v . || fail=1
+          done
+          exit ${fail:-0}
