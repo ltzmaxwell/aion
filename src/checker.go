@@ -1881,6 +1881,53 @@ func (c *Checker) checkRefBuiltinArgs(callee string, args []CallArg, argTypes []
 	return c.checkBuiltinSlots(callee, args, argTypes)
 }
 
+// isNumSlotType: an integer or float type (unknown "" is left to later checks).
+func isNumSlotType(t TypeRef) bool {
+	return t.Name == "" || isIntType(t.Name) || t.Name == "f32" || t.Name == "f64"
+}
+
+// checkOperandTypes: arithmetic, bitwise and ordering take numbers only;
+// `+` also joins two str, and `&`/`|`/`^` also combine two bool.
+func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	switch op {
+	case "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=":
+	default:
+		return nil
+	}
+	if isNumSlotType(lt) && isNumSlotType(rt) {
+		return nil
+	}
+	if op == "+" && lt.Name == "str" && rt.Name == "str" {
+		return nil
+	}
+	if (op == "&" || op == "|" || op == "^") && lt.Name == "bool" && rt.Name == "bool" {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("operator %s needs number operands, got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+}
+
+// builtinSlotSigs declares each builtin's argument slots: 'n' number, 's' str,
+// 'c' Chan[T] or legacy number handle, 'x' checked elsewhere (element/key/value/handle slots, polymorphic args).
+var builtinSlotSigs = map[string]string{
+	"rsqrt": "n", "sqrt": "n", "exp": "n", "log": "n", "cos": "n", "sin": "n", "pow": "nn",
+	"f32_to_bits": "n", "f32_from_bits": "n", "f64_to_bits": "n", "f64_from_bits": "n",
+	"f64_to_str": "n", "f64_is_nan": "n", "f64_is_inf": "n", "f64_inf": "n",
+	"wrap_add": "nn", "wrap_sub": "nn", "wrap_mul": "nn",
+	"i64_to_str": "n", "print_i64": "n", "print_f32": "n", "print_f64": "n", "print_byte": "n",
+	"print_str": "s", "args_get": "n", "sleep_ms": "n",
+	"str_to_f64": "s", "str_to_i64": "s", "str_to_bytes": "s", "str_eq": "ss", "str_cmp": "ss",
+	"str_concat": "ss", "str_find": "ss", "str_slice": "snn", "str_byte": "sn",
+	"tcp_listen": "n", "tcp_port": "n", "tcp_accept": "n", "tcp_close": "n", "tcp_read": "nn",
+	"tcp_write": "nx", "tcp_connect": "xn", "tcp_set_timeout": "nn", "tcp_accept_timeout": "nn",
+	"mutex_lock": "n", "mutex_unlock": "n", "mutex_free": "n",
+	"chan_new": "n", "chan_send_str": "nx", "chan_recv_str": "n", "chan_close": "c", "chan_free": "n",
+	"chan_recv_timeout": "xn", "chan_select": "n", "thread_join": "n",
+	"file_open": "xn", "file_pread": "nnn", "file_pwrite": "nnx", "file_read_bytes": "xnn",
+	"file_fsync": "n", "file_size": "n", "file_close": "n", "csprng_bytes": "n",
+	"idmap_put": "xxn",
+}
+
 // checkIntIndex requires an integer index or length (never an address).
 func (c *Checker) checkIntIndex(ty TypeRef, sp Span, what string) *Diagnostic {
 	if ty.Name == "" || isIntType(ty.Name) {
@@ -1893,6 +1940,27 @@ func (c *Checker) checkIntIndex(ty TypeRef, sp Span, what string) *Diagnostic {
 // checkBuiltinSlots: number conversions take numbers only, and values flowing
 // into a builtin's typed slot (length, element, key, value) must be assignable.
 func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []TypeRef) *Diagnostic {
+	if sig, ok := builtinSlotSigs[callee]; ok {
+		for i, at := range argTypes {
+			if i >= len(sig) {
+				break
+			}
+			var bad bool
+			var want string
+			switch sig[i] {
+			case 'n':
+				bad, want = !isNumSlotType(at), "a number"
+			case 's':
+				bad, want = at.Name != "" && at.Name != "str", "str"
+			case 'c':
+				bad, want = !isNumSlotType(at) && at.Name != "Chan", "a channel"
+			}
+			if bad {
+				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+					Message: fmt.Sprintf("argument %d of %s must be %s, got %s", i+1, callee, want, formatTypeRefShort(at))}
+			}
+		}
+	}
 	switch callee {
 	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
 		for i, at := range argTypes {
@@ -1900,6 +1968,10 @@ func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []Ty
 				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
 					Message: fmt.Sprintf("cannot convert %s to %s: only numbers and bool convert (a heap value's address differs per run)", formatTypeRefShort(at), callee)}
 			}
+		}
+	case "chan_send", "chan_try_send", "mutex_set":
+		if len(argTypes) == 2 && (argTypes[0].Name == "Chan" || argTypes[0].Name == "Mutex") {
+			return c.checkAssignType(argTypes[1], c.elemTypeFromKey(argTypes[0].DType, args[1].Span), args[1].Span, callee+" value")
 		}
 	case "push", "append":
 		if len(argTypes) == 2 && argTypes[0].Name == "Slice" {
@@ -3230,6 +3302,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if ty.Name == "Ref" && ex.Op != "!" {
 			return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
 		}
+		if ex.Op != "!" && !isNumSlotType(ty) {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("operator %s needs a number operand, got %s", ex.Op, formatTypeRefShort(ty))}
+		}
 		if ex.Op == "!" {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		}
@@ -3742,6 +3818,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if !okEq {
 				return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
 			}
+		}
+		if d := c.checkOperandTypes(ex.Op, lt, rt, ex.Span); d != nil {
+			return TypeRef{}, d
 		}
 		switch ex.Op {
 		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
@@ -4261,6 +4340,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_chan:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_chan:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			for i, at := range argTypes {
+				if err := c.checkIntIndex(at, args[i].Span, "channel capacity"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if c.typeContainsCap(elemTy, nil) {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_FORGE",
@@ -4278,6 +4362,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_mutex:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_mutex:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if len(argTypes) >= 1 {
+				if err := c.checkAssignType(argTypes[0], elemTy, args[0].Span, "Mutex initial value"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if len(argTypes) == 0 && c.typeContainsCap(elemTy, nil) {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_FORGE",

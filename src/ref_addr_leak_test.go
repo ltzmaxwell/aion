@@ -248,3 +248,30 @@ func main(os OS) i64 {
 		t.Fatalf("rc=%d out=%q", rc, out)
 	}
 }
+
+// No slice, Map, Chan or Mutex address becomes a number: builtin number slots,
+// operators and typed element slots accept numbers only.
+func TestNoRefAddrLeakHeapNumbers(t *testing.T) {
+	pre := "func main() i64 {\n    var xs []i64 = make([]i64, 2)\n    var ys []i64 = make([]i64, 2)\n" +
+		"    var m Map[str, i64] = make(Map[str, i64])\n    ch := make(Chan[i64], 1)\n    mu := make(Mutex[i64], 0)\n"
+	cases := map[string][2]string{
+		"wrap_add_slice":  {"    k := wrap_add(xs, 0)", "argument 1 of wrap_add must be a number"},
+		"i64_to_str_sl":   {"    s := i64_to_str(xs)", "argument 1 of i64_to_str must be a number"},
+		"order_slices":    {"    t := xs < ys", "operator < needs number operands"},
+		"wrap_mul_slice":  {"    k := wrap_mul(xs, 1) + wrap_sub(xs, 0)", "argument 1 of wrap_mul must be a number"},
+		"wrap_add_chan":   {"    k := wrap_add(ch, 0)", "argument 1 of wrap_add must be a number"},
+		"i64_to_str_mu":   {"    s := i64_to_str(mu)", "argument 1 of i64_to_str must be a number"},
+		"slice_plus_one":  {"    k := xs + 1", "operator + needs number operands"},
+		"str_byte_slice":  {"    k := str_byte(\"abc\", xs)", "argument 2 of str_byte must be a number"},
+		"compound_assign": {"    var k i64 = 0\n    k += xs", "operator + needs number operands"},
+		"wrap_add_map":    {"    k := wrap_add(m, 0)", "argument 1 of wrap_add must be a number"},
+		"chan_send_slice": {"    chan_send(ch, xs)", "chan_send value: cannot assign []i64 to i64"},
+		"mutex_init":      {"    mu2 := make(Mutex[i64], xs)", "Mutex initial value: cannot assign []i64 to i64"},
+		"mutex_set_slice": {"    mutex_set(mu, xs)", "mutex_set value: cannot assign []i64 to i64"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			expectE200(t, map[string]string{name: tc[0]}, tc[1], pre)
+		})
+	}
+}
