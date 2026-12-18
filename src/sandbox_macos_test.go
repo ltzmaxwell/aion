@@ -5,8 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +33,7 @@ func TestSandboxMacOSMissingSeatbeltFailsClosed(t *testing.T) {
 	}
 }
 
-// Hostname entries must not open raw UDP 53, and "*:port" must not reach loopback on that port.
+// Hostname entries must not open raw UDP 53.
 func TestSandboxMacOSNetProfile(t *testing.T) {
 	p := defaultSandboxPolicy()
 	_ = p.applyAllowCaps("io,net")
@@ -44,14 +42,13 @@ func TestSandboxMacOSNetProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"remote udp", `"*:53"`, `(deny network-outbound (remote ip "localhost:80"))`, `(deny network-outbound (remote ip "localhost:8080"))`} {
+	for _, bad := range []string{"remote udp", `"*:53"`} {
 		if strings.Contains(prof, bad) {
 			t.Errorf("profile must not contain %q:\n%s", bad, prof)
 		}
 	}
 	for _, want := range []string{
 		`(allow network-outbound (remote ip "*:443"))`,
-		`(deny network-outbound (remote ip "localhost:443"))`,
 		`(allow network-outbound (literal "/private/var/run/mDNSResponder"))`,
 		`(allow file-read-metadata (literal "/var"))`,
 	} {
@@ -59,59 +56,30 @@ func TestSandboxMacOSNetProfile(t *testing.T) {
 			t.Errorf("profile lacks %q:\n%s", want, prof)
 		}
 	}
-	if strings.Index(prof, `(deny network-outbound (remote ip "localhost:443"))`) < strings.Index(prof, `(allow network-outbound (remote ip "*:443"))`) {
-		t.Errorf("loopback deny must follow the wildcard allow (last match wins):\n%s", prof)
-	}
 }
 
-// Under the real Seatbelt profile for "example.com:P": names resolve without UDP 53,
-// and a raw connect to 127.0.0.1:P is refused by the kernel.
+// Under the real Seatbelt profile for "example.com:P", names resolve without UDP 53.
+// Loopback on P is refused by the runtime (TestSandboxNetResolvedInternalAddrRefused), not here.
 func TestSandboxMacOSNetKernel(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Seatbelt is macOS-only")
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			c, aerr := ln.Accept()
-			if aerr != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	p := defaultSandboxPolicy()
 	_ = p.applyAllowCaps("io,net")
-	p.NetAllow = []string{"example.com:" + port}
-	out := runSeatbeltProbe(t, p, fmt.Sprintf(`#include <stdio.h>
-#include <errno.h>
+	p.NetAllow = []string{"example.com:443"}
+	out := runSeatbeltProbe(t, p, `#include <stdio.h>
 #include <string.h>
 #include <netdb.h>
-#include <arpa/inet.h>
-#include <sys/socket.h>
 int main(void) {
     struct addrinfo h, *r = NULL;
     memset(&h, 0, sizeof h);
     h.ai_family = AF_INET;
-    int gai = getaddrinfo("localhost", NULL, &h, &r);
-    struct sockaddr_in a;
-    memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
-    a.sin_port = htons(%s);
-    inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    int cn = connect(fd, (struct sockaddr*)&a, sizeof a);
-    printf("gai=%%d cn=%%d eperm=%%d\n", gai, cn, cn < 0 && errno == EPERM);
+    printf("gai=%d\n", getaddrinfo("localhost", NULL, &h, &r));
     return 0;
 }
-`, port))
-	if out != "gai=0 cn=-1 eperm=1" {
-		t.Fatalf("want name resolution allowed and loopback connect denied, got %q", out)
+`)
+	if out != "gai=0" {
+		t.Fatalf("want name resolution allowed, got %q", out)
 	}
 }
 
