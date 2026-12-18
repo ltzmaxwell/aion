@@ -15,6 +15,7 @@ const aionCNetRuntime = `
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+` + aionCNetAddrClass + `
 
 static int64_t aion_flush_stdout(void) {
     fflush(stdout);
@@ -28,6 +29,8 @@ typedef struct {
 } AionNetFdSlot;
 
 #define AION_MAX_NET_FDS 1024
+// One read buffer is at most 1 GiB (it is allocated up front), so max_bytes + 1 cannot overflow.
+#define AION_NET_READ_MAX (1LL << 30)
 static AionNetFdSlot aion_net_fd_tab[AION_MAX_NET_FDS];
 static pthread_mutex_t aion_net_fd_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -92,6 +95,20 @@ static int64_t aion_net_fd_close(int64_t handle) {
     return 0;
 }
 
+#ifdef AION_SANDBOX_NET_ALLOW
+static int aion_net_allow_has(const char* target, size_t n) {
+    const char* p = AION_SANDBOX_NET_ALLOW;
+    while (*p) {
+        const char* comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == n && memcmp(p, target, len) == 0) return 1;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return 0;
+}
+#endif
+
 static void aion_sandbox_check_net_dest(AionStr host, int64_t port) {
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_NET)
     (void)host; (void)port;
@@ -105,24 +122,17 @@ static void aion_sandbox_check_net_dest(AionStr host, int64_t port) {
         aion_fail("sandbox violation: NUL byte in net host");
     }
     char target[512];
-    int n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    int n;
+    if (memchr(host.data, ':', (size_t)host.len) != NULL && host.data[0] != '[') {
+        // IPv6 entries are written [addr]:port in the allowlist.
+        n = snprintf(target, sizeof(target), "[%.*s]:%lld", (int)host.len, host.data, (long long)port);
+    } else {
+        n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    }
     if (n <= 0 || (size_t)n >= sizeof(target)) {
         aion_fail("sandbox violation: net destination denied");
     }
-    const char* allow = AION_SANDBOX_NET_ALLOW;
-    int matched = 0;
-    const char* p = allow;
-    while (*p) {
-        const char* comma = strchr(p, ',');
-        size_t len = comma ? (size_t)(comma - p) : strlen(p);
-        if (len == (size_t)n && memcmp(p, target, len) == 0) {
-            matched = 1;
-            break;
-        }
-        if (!comma) break;
-        p = comma + 1;
-    }
-    if (!matched) aion_fail("sandbox violation: net destination denied");
+    if (!aion_net_allow_has(target, (size_t)n)) aion_fail("sandbox violation: net destination denied");
 #else
     (void)host; (void)port;
 #endif
@@ -167,6 +177,64 @@ static void aion_sandbox_check_net_host(AionStr host) {
 #else
     (void)host;
 #endif
+}
+
+// An internal address is used only if "<ip>:<port>" (or "localhost:<port>" for loopback)
+// is itself allowlisted, so an allowed name cannot be pointed at internal services.
+static int aion_net_ip4_permitted(struct in_addr a, int64_t port) {
+#ifdef AION_SANDBOX_NET_ALLOW
+    uint32_t h = ntohl(a.s_addr);
+    if (!aion_net_ip4_internal(h)) return 1;
+    char ip[INET_ADDRSTRLEN];
+    char t[64];
+    if (inet_ntop(AF_INET, &a, ip, sizeof(ip)) == NULL) return 0;
+    int n = snprintf(t, sizeof(t), "%s:%lld", ip, (long long)port);
+    if (n > 0 && (size_t)n < sizeof(t) && aion_net_allow_has(t, (size_t)n)) return 1;
+    if ((h >> 24) == 127U) {
+        n = snprintf(t, sizeof(t), "localhost:%lld", (long long)port);
+        if (n > 0 && (size_t)n < sizeof(t) && aion_net_allow_has(t, (size_t)n)) return 1;
+    }
+    return 0;
+#else
+    (void)a; (void)port;
+    return 1;
+#endif
+}
+
+// Thread-safe IPv4 resolution (getaddrinfo) of an already allowlisted host; the
+// address that passes the check is the one connected to, so nothing is re-resolved.
+static int aion_net_resolve4(AionStr host, int64_t port, struct sockaddr_in* out) {
+    char name[256];
+    if (!host.data || host.len <= 0 || (size_t)host.len >= sizeof(name) || port < 1 || port > 65535) return -1;
+    if (memchr(host.data, '\0', (size_t)host.len) != NULL) return -1;
+    memcpy(name, host.data, (size_t)host.len);
+    name[host.len] = '\0';
+    memset(out, 0, sizeof(*out));
+    out->sin_family = AF_INET;
+    out->sin_port = htons((uint16_t)port);
+    struct in_addr cand[16];
+    int nc = 0;
+    if (strcmp(name, "localhost") == 0) {
+        cand[nc++].s_addr = htonl(INADDR_LOOPBACK);
+    } else {
+        struct addrinfo hints, *res = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(name, NULL, &hints, &res) != 0 || res == NULL) return -1;
+        for (struct addrinfo* p = res; p != NULL && nc < 16; p = p->ai_next) {
+            if (p->ai_family == AF_INET) cand[nc++] = ((struct sockaddr_in*)p->ai_addr)->sin_addr;
+        }
+        freeaddrinfo(res);
+    }
+    for (int i = 0; i < nc; i++) {
+        if (aion_net_ip4_permitted(cand[i], port)) {
+            out->sin_addr = cand[i];
+            return 0;
+        }
+    }
+    if (nc > 0) aion_fail("sandbox violation: net host resolves to an internal (loopback/private/link-local) address that is not allowlisted");
+    return -1;
 }
 
 static int64_t aion_tcp_listen(int64_t port) {
@@ -227,14 +295,7 @@ static int64_t aion_tcp_connect(AionStr host, int64_t port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)port);
-    if (inet_pton(AF_INET, host.data, &addr.sin_addr) <= 0) {
-        struct hostent* he = gethostbyname(host.data);
-        if (!he) { close(fd); return -1; }
-        memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
-    }
+    if (aion_net_resolve4(host, port, &addr) != 0) { close(fd); return -1; }
     if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         close(fd);
         return -1;
@@ -256,6 +317,7 @@ static int64_t aion_tcp_set_timeout(int64_t fd, int64_t ms) {
 static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
     int os_fd = aion_net_fd_lookup(fd);
     if (max_bytes <= 0) max_bytes = 65536;
+    if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     aion_mem_track_add(max_bytes + 1);
     char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
     int64_t total = 0;
@@ -322,6 +384,7 @@ static int64_t aion_tcp_close(int64_t fd) {
 static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {
     int os_fd = aion_net_fd_lookup(fd);
     if (max_bytes <= 0) return AionSliceU8_new(0);
+    if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     AionSliceU8 out = AionSliceU8_new(max_bytes);
     ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
     if (n <= 0) { out->len = 0; return out; }
@@ -409,14 +472,7 @@ static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSlic
     int os_fd = aion_net_fd_lookup(fd);
     if (!host.data || host.len <= 0 || port < 1 || port > 65535 || data == NULL) return -1;
     struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)port);
-    if (inet_pton(AF_INET, host.data, &addr.sin_addr) <= 0) {
-        struct hostent* he = gethostbyname(host.data);
-        if (!he) return -1;
-        memcpy(&addr.sin_addr, he->h_addr_list[0], (size_t)he->h_length);
-    }
+    if (aion_net_resolve4(host, port, &addr) != 0) return -1;
     ssize_t n = sendto(os_fd, data->data, (size_t)data->len, 0, (struct sockaddr*)&addr, sizeof(addr));
     return n < 0 ? -1 : (int64_t)n;
 }
@@ -425,6 +481,7 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
     int os_fd = aion_net_fd_lookup(fd);
     AionSliceStr out = AionSliceStr_new(0);
     if (max_bytes <= 0) max_bytes = 65536;
+    if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     if (timeout_ms >= 0) {
         struct pollfd pfd;
         pfd.fd = os_fd;
@@ -504,4 +561,33 @@ static int64_t aion_unix_connect(AionStr path) {
     return aion_net_fd_alloc(fd);
 }
 #endif // !AION_SIM_MODE
+`
+
+// aionCNetAddrClass flags addresses that are not publicly routable. It needs only
+// <string.h>, <stdint.h> and <netinet/in.h>, so tests compile it on its own.
+const aionCNetAddrClass = `
+/* IPv4 in host byte order: 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12,
+   192.168/16, 224/4 multicast and 240/4 reserved (incl. 255.255.255.255). */
+static inline int aion_net_ip4_internal(uint32_t a) {
+    uint32_t o = a >> 24;
+    return o == 0U || o == 10U || o == 127U || o >= 224U ||
+           (a & 0xFFC00000U) == 0x64400000U ||
+           (a & 0xFFFF0000U) == 0xA9FE0000U ||
+           (a & 0xFFF00000U) == 0xAC100000U ||
+           (a & 0xFFFF0000U) == 0xC0A80000U;
+}
+
+/* IPv6: fc00::/7, fe80::/10, fec0::/10, ff00::/8, and IPv4 embedded in
+   ::/96 (covers :: and ::1), ::ffff:0:0/96 or 64:ff9b::/96 is judged as IPv4. */
+static inline int aion_net_ip6_internal(const unsigned char* b) {
+    static const unsigned char nat64[12] = {0x00, 0x64, 0xFF, 0x9B};
+    static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+    static const unsigned char zero[12] = {0};
+    if ((b[0] & 0xFEU) == 0xFCU || b[0] == 0xFFU) return 1;
+    if (b[0] == 0xFEU && (b[1] & 0x80U) == 0x80U) return 1;
+    if (memcmp(b, zero, 12) == 0 || memcmp(b, mapped, 12) == 0 || memcmp(b, nat64, 12) == 0) {
+        return aion_net_ip4_internal(((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) | (uint32_t)b[15]);
+    }
+    return 0;
+}
 `

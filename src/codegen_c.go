@@ -64,7 +64,8 @@ static int64_t aion_threads_running = 0;
 static AION_NORETURN_COLD void aion_fail(const char* msg);
 
 static inline void aion_mem_track_add(int64_t bytes) {
-    if (bytes <= 0) return;
+    if (AION_UNLIKELY(bytes < 0)) aion_fail("negative allocation size");
+    if (bytes == 0) return;
 #ifdef AION_SINGLE_THREADED
     int64_t cur = (aion_live_bytes += bytes);
 #else
@@ -87,6 +88,31 @@ static inline void aion_mem_track_sub(int64_t bytes) {
 #else
     __atomic_sub_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
 #endif
+}
+
+// Scratch buffers outside the RC heap, counted against AION_MAX_MEM_BYTES. Always atomic:
+// GPU kernels call these from worker threads even in single-threaded programs.
+static inline void* aion_scratch_alloc(int64_t count, int64_t elem, int zero) {
+    if (count < 0 || elem <= 0 || count > INT64_MAX / elem) aion_fail("allocation size overflow");
+    int64_t bytes = count * elem;
+    int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+#ifdef AION_MAX_MEM_BYTES
+    if (cur > AION_MAX_MEM_BYTES) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)cur, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#else
+    (void)cur;
+#endif
+    void* p = zero ? calloc(count ? (size_t)count : 1U, (size_t)elem) : malloc(bytes ? (size_t)bytes : 1U);
+    if (!p) aion_fail("out of memory");
+    return p;
+}
+
+static inline void aion_scratch_free(void* p, int64_t count, int64_t elem) {
+    if (!p) return;
+    free(p);
+    __atomic_sub_fetch(&aion_live_bytes, count * elem, __ATOMIC_RELAXED);
 }
 
 static inline void aion_arena_chunk_release(AionArenaChunk* c) {
@@ -375,6 +401,7 @@ static void aion_drop_run(void* ptr, void (*fn)(void*)) {
         size_t spill_idx = aion_drop_len - 256U;
         if (spill_idx >= aion_drop_cap) {
             size_t nc = aion_drop_cap ? aion_drop_cap * 2U : 256U;
+            aion_mem_track_add((int64_t)((nc - aion_drop_cap) * sizeof(AionDropItem)));
             aion_drop_q = (AionDropItem*)aion_xrealloc(aion_drop_q, nc * sizeof(AionDropItem));
             aion_drop_cap = nc;
         }
@@ -393,6 +420,7 @@ static void aion_drop_run(void* ptr, void (*fn)(void*)) {
         it.fn(it.ptr);
     }
     if (AION_UNLIKELY(aion_drop_q != NULL)) {
+        aion_mem_track_sub((int64_t)(aion_drop_cap * sizeof(AionDropItem)));
         free(aion_drop_q);
         aion_drop_q = NULL;
         aion_drop_cap = 0;
@@ -750,6 +778,7 @@ type ctrlTarget struct {
 type cgen struct {
 	mainPath, root string            // main source file; folder its traces are relative to
 	traceFiles     map[string]string // absolute source path -> name in traces
+	sandbox        *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
 	structs        map[string]*StructDecl
 	enums          map[string]*EnumDecl
 	ifaces         map[string]*InterfaceDecl
@@ -856,7 +885,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	flags := []string{"-O2", "-std=c11", "-ffp-contract=off"}
 	if debugInfoFlag {
 		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off"}
-	} else if devBuildFlag {
+	} else if devBuildFor(f) {
 		flags = []string{"-O0", "-std=c11", "-ffp-contract=off"}
 	}
 	if strings.Contains(filepath.Base(cc), "clang") {
@@ -880,7 +909,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds,
 	// and for --c-src: the headers those files include are not part of the key.
 	cachePath := ""
-	if !noCacheFlag && !debugInfoFlag && activeSandboxPolicy == nil && len(cSources) == 0 {
+	if !noCacheFlag && !debugInfoFlag && (f == nil || f.Sandbox == nil) && len(cSources) == 0 {
 		cacheRoot := os.Getenv("AION_CACHE_DIR")
 		if cacheRoot == "" && f != nil && f.Path != "" {
 			if mod, ok := findAionMod(f.Path); ok {
@@ -995,6 +1024,14 @@ var devBuildFlag bool
 var noCacheFlag bool
 var targetMetalFlag bool
 
+// devBuildFor says whether f is built with -O0: its sandbox policy decides, else --dev.
+func devBuildFor(f *File) bool {
+	if f != nil && f.Sandbox != nil {
+		return f.Sandbox.DevBuild
+	}
+	return devBuildFlag
+}
+
 func usesConcurrency(f *File, reach map[string]bool) bool {
 	found := false
 	for _, fn := range f.Funcs {
@@ -1036,6 +1073,7 @@ func genC(f *File) (string, error) {
 		elisions: f.Elisions,
 		mainPath: f.Path,
 		rules:    rulesOf(f),
+		sandbox:  f.Sandbox,
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -1071,8 +1109,8 @@ func genC(f *File) (string, error) {
 	} else if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
 		head.WriteString("#define AION_SINGLE_THREADED 1\n")
 	}
-	if activeSandboxPolicy != nil {
-		head.WriteString(activeSandboxPolicy.cDefines())
+	if g.sandbox != nil {
+		head.WriteString(g.sandbox.cDefines())
 	}
 	head.WriteString(aionCRuntimeHeader)
 	head.WriteString(aionCSysRuntime)
@@ -1085,7 +1123,7 @@ func genC(f *File) (string, error) {
 			break
 		}
 	}
-	if activeSandboxPolicy != nil {
+	if g.sandbox != nil {
 		head.WriteString(aionCSandboxOSRuntime)
 	}
 	if simModeFlag {
@@ -1247,7 +1285,7 @@ func genC(f *File) (string, error) {
 	if simModeFlag {
 		simInitCall = "    sim_init();\n"
 		simShutdownCall = "    sim_shutdown();\n"
-	} else if activeSandboxPolicy != nil {
+	} else if g.sandbox != nil {
 		simInitCall = "    aion_sandbox_os_init();\n"
 	}
 	fmt.Fprintf(&out, `int main(int argc, char** argv) {

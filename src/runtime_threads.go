@@ -89,7 +89,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
     }
 
     AionSelectWaiter stack_nodes[64];
-    AionSelectWaiter* nodes = (n <= 64) ? stack_nodes : (AionSelectWaiter*)malloc((size_t)n * sizeof(AionSelectWaiter));
+    AionSelectWaiter* nodes = (n <= 64) ? stack_nodes : (AionSelectWaiter*)aion_scratch_alloc(n, (int64_t)sizeof(AionSelectWaiter), 0);
 
     for (;;) {
         pthread_mutex_t sel_mu;
@@ -159,7 +159,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
         pthread_mutex_destroy(&sel_mu);
 
         if (ready_idx >= 0) {
-            if (nodes != stack_nodes) free(nodes);
+            if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
             return ready_idx;
         }
 
@@ -172,12 +172,12 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
             int ready = (h->count > 0 || h->closed);
             pthread_mutex_unlock(&h->mu);
             if (ready) {
-                if (nodes != stack_nodes) free(nodes);
+                if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
                 return idx;
             }
         }
         if (timed_out) {
-            if (nodes != stack_nodes) free(nodes);
+            if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
             return -1;
         }
     }
@@ -470,18 +470,28 @@ typedef struct {
     pthread_t tid;
 } AionThreadArg;
 
+// The recursion limit times a 32 KB frame. The default is 512 KB on macOS, far too little.
+// A sandboxed program gets smaller stacks, counted against its memory limit, and few threads.
+#ifdef AION_SANDBOX_MODE
+#define AION_THREAD_STACK ((size_t)4 * 1024 * 1024)
+#define AION_SANDBOX_MAX_THREADS 64
+#else
+#define AION_THREAD_STACK ((size_t)64 * 1024 * 1024)
+#endif
+
 static void* aion_thread_trampoline(void* raw) {
     AionThreadArg* a = (AionThreadArg*)raw;
     a->result = a->fn(a->env);
     if (a->env != NULL && a->dec != NULL) {
         a->dec(a->env);
     }
+#ifdef AION_SANDBOX_MODE
+    aion_mem_track_sub((int64_t)AION_THREAD_STACK);
+#endif
     __atomic_fetch_sub(&aion_threads_running, 1, __ATOMIC_RELEASE);
     return NULL;
 }
 
-// The recursion limit times a 32 KB frame. The default is 512 KB on macOS, far too little.
-#define AION_THREAD_STACK ((size_t)64 * 1024 * 1024)
 
 static int aion_thread_create(pthread_t* tid, void* (*fn)(void*), void* arg) {
     pthread_attr_t attr;
@@ -506,7 +516,15 @@ static int64_t aion_thread_spawn(int64_t (*fn)(void*), void* env, void (*inc)(vo
     if (env != NULL && inc != NULL) {
         inc(env);
     }
+#ifdef AION_SANDBOX_MODE
+    if (__atomic_add_fetch(&aion_threads_running, 1, __ATOMIC_RELAXED) > AION_SANDBOX_MAX_THREADS) {
+        fprintf(stderr, "sandbox violation: more than %d threads at once\n", AION_SANDBOX_MAX_THREADS);
+        exit(98);
+    }
+    aion_mem_track_add((int64_t)AION_THREAD_STACK);
+#else
     __atomic_fetch_add(&aion_threads_running, 1, __ATOMIC_RELAXED);
+#endif
     if (aion_thread_create(&a->tid, aion_thread_trampoline, a) != 0) {
         if (env != NULL && dec != NULL) dec(env);
         free(a);

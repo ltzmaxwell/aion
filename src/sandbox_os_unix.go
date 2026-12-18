@@ -79,8 +79,10 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	b.WriteString("(allow sysctl-read)\n")
 
 	if policy.AllowExec {
+		// Exec allow list: the program itself and the system tools in /bin and /usr/bin
+		// (the same directories Landlock grants on Linux). Children inherit this profile.
 		b.WriteString("(allow process-fork)\n")
-		b.WriteString("(allow process-exec)\n")
+		fmt.Fprintf(&b, "(allow process-exec (literal %s) (subpath \"/bin\") (subpath \"/usr/bin\"))\n", qBin)
 	} else {
 		fmt.Fprintf(&b, "(allow process-exec (literal %s))\n", qBin)
 	}
@@ -137,6 +139,9 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	}
 
 	// Policy-gated networking: default-deny unless AllowNet + NetAllow / AllowNetListen.
+	// SBPL can only say "localhost" or "*" for a remote host, so "*:port" also reaches loopback:
+	// a later "localhost:port" deny is honoured only for some ports (macOS 26.6). Exact hosts
+	// and the refusal of internal addresses are enforced by the runtime (AION_SANDBOX_NET_ALLOW).
 	if policy.AllowNet {
 		needDNS := false
 		for _, entry := range policy.NetAllow {
@@ -165,8 +170,10 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 			}
 		}
 		if needDNS {
-			b.WriteString("(allow network-outbound (remote udp \"*:53\"))\n")
+			// macOS resolves through mDNSResponder's socket (reached via the /var symlink);
+			// no raw UDP 53, which would let the program talk to any host on that port.
 			b.WriteString("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n")
+			b.WriteString("(allow file-read-metadata (literal \"/var\"))\n")
 			b.WriteString("(allow mach-lookup (global-name \"com.apple.dnssd.service\"))\n")
 		}
 		if policy.AllowNetListen {
@@ -176,31 +183,41 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	}
 
 	if policy.AllowGPU {
-		b.WriteString("(allow iokit-open)\n")
+		// Only the user clients a Metal compute program opens on Apple silicon; Accelerate needs none.
+		b.WriteString("(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\" \"IOSurfaceRootUserClient\"))\n")
 		b.WriteString("(allow mach-lookup (global-name \"com.apple.MTLCompilerService\"))\n")
 	}
 
 	return b.String(), nil
 }
 
+const macOSSandboxExec = "/usr/bin/sandbox-exec"
+
 func prepareSandboxExec(policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
+	return prepareSandboxExecWith(macOSSandboxExec, policy, tmpDir, binPath, runArgs)
+}
+
+// prepareSandboxExecWith takes the sandbox-exec path so tests can simulate its absence.
+func prepareSandboxExecWith(sandboxExec string, policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
 	var cmd *exec.Cmd
 	label := "posix-rlimit+pgid"
 
 	if runtime.GOOS == "darwin" {
-		if _, err := os.Stat("/usr/bin/sandbox-exec"); err == nil {
-			profile, perr := buildMacOSSeatbeltProfile(policy, binPath)
-			if perr != nil {
-				return nil, "", perr
-			}
-			profilePath := filepath.Join(tmpDir, "sandbox.sb")
-			if werr := os.WriteFile(profilePath, []byte(profile), 0o600); werr != nil {
-				return nil, "", werr
-			}
-			sbArgs := append([]string{"-f", profilePath, binPath}, runArgs...)
-			cmd = exec.Command("/usr/bin/sandbox-exec", sbArgs...)
-			label = "macos-seatbelt+rlimit+pgid"
+		// No Seatbelt means no OS confinement: refuse rather than run the program unconfined.
+		if _, err := os.Stat(sandboxExec); err != nil {
+			return nil, "", fmt.Errorf("macOS Seatbelt unavailable (%v); refusing to run the program unconfined", err)
 		}
+		profile, perr := buildMacOSSeatbeltProfile(policy, binPath)
+		if perr != nil {
+			return nil, "", perr
+		}
+		profilePath := filepath.Join(tmpDir, "sandbox.sb")
+		if werr := os.WriteFile(profilePath, []byte(profile), 0o600); werr != nil {
+			return nil, "", werr
+		}
+		sbArgs := append([]string{"-f", profilePath, binPath}, runArgs...)
+		cmd = exec.Command(sandboxExec, sbArgs...)
+		label = "macos-seatbelt+rlimit+pgid"
 	} else if runtime.GOOS == "linux" {
 		label = "linux-seccomp-landlock+rlimit+pgid"
 	}

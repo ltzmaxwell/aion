@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +54,8 @@ func (p *SandboxPolicy) clone() *SandboxPolicy {
 	return &cp
 }
 
+// validate checks the policy and drops grants whose capability is off (a --dir without
+// dir caps, an --allow-net list without net), so no later stage can act on them.
 func (p *SandboxPolicy) validate() error {
 	if p == nil {
 		return fmt.Errorf("nil sandbox policy")
@@ -59,23 +63,87 @@ func (p *SandboxPolicy) validate() error {
 	if p.ForceDirRO {
 		p.AllowDirRW = false
 	}
+	if !p.AllowNet {
+		p.AllowNetListen = false
+		p.NetAllow = nil
+	}
+	if !p.AllowDirRO && !p.AllowDirRW {
+		p.DirRoot = ""
+	}
 	if (p.AllowDirRO || p.AllowDirRW) && p.DirRoot == "" {
 		return fmt.Errorf("sandbox policy grants Dir capability without --dir <root>")
 	}
 	if p.DirRoot != "" {
-		abs, err := filepath.Abs(p.DirRoot)
-		if err != nil {
-			return fmt.Errorf("invalid sandbox --dir: %v", err)
-		}
-		st, err := os.Stat(abs)
-		if err != nil {
-			return fmt.Errorf("invalid sandbox --dir %q: %v", p.DirRoot, err)
-		}
-		if !st.IsDir() {
-			return fmt.Errorf("sandbox --dir %q is not a directory", p.DirRoot)
+		if _, err := canonicalDirRoot(p.DirRoot); err != nil {
+			return err
 		}
 	}
+	for i, entry := range p.NetAllow {
+		c, err := canonicalNetAllow(entry)
+		if err != nil {
+			return err
+		}
+		p.NetAllow[i] = c
+	}
 	return nil
+}
+
+// canonicalDirRoot is dir made absolute with symlinks resolved; it must be a directory.
+func canonicalDirRoot(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("invalid sandbox --dir: %v", err)
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("invalid sandbox --dir %q: %v", dir, err)
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return "", fmt.Errorf("invalid sandbox --dir %q: %v", dir, err)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("sandbox --dir %q is not a directory", dir)
+	}
+	return real, nil
+}
+
+// canonicalNetAllow checks one --allow-net entry and spells it the way the C runtime
+// compares it: host:port, port in decimal, IPv6 in brackets and canonical form.
+func canonicalNetAllow(entry string) (string, error) {
+	bad := func(why string) (string, error) {
+		return "", fmt.Errorf("invalid --allow-net entry %q: %s", entry, why)
+	}
+	host, port, err := net.SplitHostPort(entry)
+	if err != nil {
+		return bad("want host:port, with IPv6 in brackets")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return bad("port must be 1-65535")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return bad("IPv6 zones are not supported")
+		}
+		host = ip.String()
+	} else if !validNetHostName(host) {
+		return bad("host must be an IP address or a DNS name")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(n)), nil
+}
+
+func validNetHostName(h string) bool {
+	if h == "" || len(h) > 253 || h[0] == '.' || h[0] == '-' || strings.Contains(h, "..") {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *SandboxPolicy) summaryMap() map[string]any {
@@ -131,8 +199,6 @@ func (p *SandboxPolicy) summaryMap() map[string]any {
 		"dev_build":        cp.DevBuild,
 	}
 }
-
-var activeSandboxPolicy *SandboxPolicy
 
 func defaultSandboxPolicy() *SandboxPolicy {
 	return &SandboxPolicy{
@@ -320,6 +386,8 @@ func cEscapeString(s string) string {
 			b.WriteString(`\r`)
 		case '\t':
 			b.WriteString(`\t`)
+		case '?':
+			b.WriteString(`\?`) // -std=c11 turns `??/` into a backslash (trigraph)
 		default:
 			if c >= 32 && c < 127 {
 				b.WriteByte(c)
@@ -410,59 +478,70 @@ func (lb *limitedBuffer) Write(p []byte) (int, error) {
 	return lb.buf.Write(p)
 }
 
+// sandboxBuildFloor is the least time a sandboxed build gets; a variable so tests can shrink it.
+var sandboxBuildFloor = 60 * time.Second
+
+// sandboxBuildTimeout bounds the whole build: load, check, prove (every z3 query), C and cc.
+func sandboxBuildTimeout(policy *SandboxPolicy) time.Duration {
+	if policy == nil {
+		return sandboxBuildFloor
+	}
+	const maxMs = int64(24 * time.Hour / time.Millisecond)
+	ms := min(policy.TimeoutMs, maxMs/6) * 6
+	return max(time.Duration(ms)*time.Millisecond, sandboxBuildFloor)
+}
+
 func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, depCerts []string) SandboxResult {
 	t0 := time.Now()
 	res := SandboxResult{Stage: "load"}
 
-	// Validate policy preconditions
-	if policy.ForceDirRO {
-		policy.AllowDirRW = false
-	}
-	if (policy.AllowDirRO || policy.AllowDirRW) && policy.DirRoot == "" {
-		res.Error = "sandbox policy grants Dir capability without --dir <root>"
+	// Every caller's policy is checked here, not only the CLI's.
+	if err := policy.validate(); err != nil {
+		res.Error = err.Error()
 		res.ExitCode = 2
 		res.DurationMs = time.Since(t0).Milliseconds()
 		return res
 	}
 	if policy.DirRoot != "" {
-		abs, err := filepath.Abs(policy.DirRoot)
+		real, err := canonicalDirRoot(policy.DirRoot)
 		if err != nil {
-			res.Error = fmt.Sprintf("invalid sandbox --dir: %v", err)
+			res.Error = err.Error()
 			res.ExitCode = 2
 			res.DurationMs = time.Since(t0).Milliseconds()
 			return res
 		}
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = real
-		}
-		policy.DirRoot = abs
+		policy.DirRoot = real
 	}
 
-	prevStrict := strictCapsFlag
-	prevPolicy := activeSandboxPolicy
-	prevNoCache := noCacheFlag
-	prevDevBuild := devBuildFlag
-	strictCapsFlag = true
-	activeSandboxPolicy = policy
-	noCacheFlag = true
-	devBuildFlag = policy.DevBuild
-	defer func() {
-		strictCapsFlag = prevStrict
-		activeSandboxPolicy = prevPolicy
-		noCacheFlag = prevNoCache
-		devBuildFlag = prevDevBuild
-	}()
+	compileTimeout := sandboxBuildTimeout(policy)
+	buildCtx, buildCancel := context.WithTimeout(context.Background(), compileTimeout)
+	defer buildCancel()
+	buildTimedOut := func() bool {
+		if buildCtx.Err() == nil {
+			return false
+		}
+		res.TimedOut = true
+		res.ExitCode = 124
+		res.Diagnostic = nil
+		res.Error = fmt.Sprintf("sandbox build timeout exceeded (%v)", compileTimeout)
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return true
+	}
 
-	// Auto-prove imported dependencies under the active sandbox policy (never trust
+	// Auto-prove imported dependencies under the sandbox policy (never trust
 	// caller-supplied --dep-cert to bypass sandbox policy or contract verification).
-	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	// The policy is passed down, never set globally: MCP calls may overlap.
+	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(buildCtx, aoPath, policy)
+	if buildTimedOut() {
+		cleanDeps()
+		return res
+	}
 	if err != nil {
 		res.Error = err.Error()
 		res.ExitCode = 2
 		res.DurationMs = time.Since(t0).Milliseconds()
 		return res
 	}
-	defer cleanDeps()
 	if d != nil {
 		res.Stage = "check"
 		res.Diagnostic = d
@@ -498,7 +577,10 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		}
 	}
 
-	u, diag, err := loadUnit(aoPath, autoCerts)
+	u, diag, err := loadUnitIn(aoPath, autoCerts, policy)
+	if buildTimedOut() {
+		return res
+	}
 	if err != nil {
 		res.Error = err.Error()
 		res.ExitCode = 2
@@ -513,7 +595,11 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 
 	res.Stage = "check"
-	if diag := checkFile(u.File); diag != nil {
+	diag = checkFile(u.File)
+	if buildTimedOut() {
+		return res
+	}
+	if diag != nil {
 		res.Diagnostic = diag
 		res.ExitCode = 1
 		res.DurationMs = time.Since(t0).Milliseconds()
@@ -521,7 +607,10 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 
 	res.Stage = "prove"
-	obs, diag := proveFile(u.File)
+	obs, diag := proveFileCtx(buildCtx, u.File)
+	if buildTimedOut() {
+		return res
+	}
 	if diag == nil {
 		diag = refuseNopanic(u.File)
 	}
@@ -560,22 +649,12 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		tmpDir = realTmp
 	}
 	binPath := filepath.Join(tmpDir, "sandbox_prog")
-	compileTimeout := time.Duration(policy.TimeoutMs) * 6 * time.Millisecond
-	if compileTimeout < 30*time.Second {
-		compileTimeout = 30 * time.Second
-	}
-	buildCtx, buildCancel := context.WithTimeout(context.Background(), compileTimeout)
-	defer buildCancel()
 	if err := buildNativeCtx(buildCtx, u.File, binPath, nil); err != nil {
-		if buildCtx.Err() == context.DeadlineExceeded {
-			res.TimedOut = true
-			res.ExitCode = 124
-			res.Error = fmt.Sprintf("sandbox build timeout exceeded (%v)", compileTimeout)
-		} else {
+		if !buildTimedOut() {
 			res.Error = err.Error()
 			res.ExitCode = 1
+			res.DurationMs = time.Since(t0).Milliseconds()
 		}
-		res.DurationMs = time.Since(t0).Milliseconds()
 		return res
 	}
 	if u.File.Elisions != nil {
@@ -807,6 +886,15 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 	return 0, false, nil
 }
 
+// readSandboxStdin reads `aionc sandbox -` input, capped like MCP source code.
+func readSandboxStdin(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxMCPSourceBytes+1))
+	if err == nil && len(data) > maxMCPSourceBytes {
+		err = fmt.Errorf("sandbox source on stdin exceeds max size (%d bytes)", maxMCPSourceBytes)
+	}
+	return data, err
+}
+
 func runSandboxCLI(args []string) int {
 	policy := defaultSandboxPolicy()
 	asJSON := false
@@ -863,7 +951,7 @@ func runSandboxCLI(args []string) int {
 	target := pos[0]
 	var cleanupTmp func()
 	if target == "-" {
-		data, err := io.ReadAll(os.Stdin)
+		data, err := readSandboxStdin(os.Stdin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2

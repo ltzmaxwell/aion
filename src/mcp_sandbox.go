@@ -3,11 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -148,11 +151,38 @@ func runMCPSandboxCLI(args []string) int {
 	return serveMCPSandbox(os.Stdin, os.Stdout, policy)
 }
 
+// errMCPLineTooLong ends a session whose request line goes on past mcpLineHardLimit.
+var errMCPLineTooLong = errors.New("request line exceeds the hard limit; closing the session")
+
+// An oversized line is skipped so the session can go on, but only up to this many bytes.
+func mcpLineHardLimit(maxBytes int) int { return 32 * maxBytes }
+
+// redactHostPaths hides the host's temp folder, which names the user, in tool output.
+func redactHostPaths(s string) string {
+	tmp := filepath.Clean(os.TempDir())
+	roots := []string{tmp}
+	if real, err := filepath.EvalSymlinks(tmp); err == nil && real != tmp {
+		roots = append(roots, real)
+	}
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
+	for _, r := range roots {
+		if len(r) > 1 {
+			s = strings.ReplaceAll(s, r, "$TMPDIR")
+		}
+	}
+	return s
+}
+
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
 	var buf bytes.Buffer
 	exceeded := false
+	total := 0
 	for {
 		frag, isPrefix, err := r.ReadLine()
+		total += len(frag)
+		if isPrefix && err == nil && total > mcpLineHardLimit(maxBytes) {
+			return nil, true, errMCPLineTooLong
+		}
 		if !exceeded {
 			if buf.Len()+len(frag) > maxBytes {
 				exceeded = true
@@ -399,7 +429,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !res.OK,
 				},
@@ -422,7 +452,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -465,7 +495,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -500,7 +530,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -526,35 +556,51 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 	if err := os.WriteFile(aoPath, []byte(code), 0o644); err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	prevStrict := strictCapsFlag
-	prevPolicy := activeSandboxPolicy
-	strictCapsFlag = true
-	activeSandboxPolicy = policy
-	defer func() {
-		strictCapsFlag = prevStrict
-		activeSandboxPolicy = prevPolicy
-	}()
+	// Same whole-build deadline as aion_sandbox_run, z3 queries included.
+	limit := sandboxBuildTimeout(policy)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	timedOut := func(stage string) map[string]any {
+		if ctx.Err() == nil {
+			return nil
+		}
+		msg := fmt.Sprintf("proof check exceeded the sandbox build timeout (%v)", limit)
+		return map[string]any{"ok": false, "stage": stage, "error_code": "E108_SANDBOX_TIMEOUT", "message": msg, "error": msg}
+	}
 
-	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(ctx, aoPath, policy)
+	if r := timedOut("load"); r != nil {
+		cleanDeps()
+		return r
+	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
-	defer cleanDeps()
 	if d != nil {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
 
-	u, diag, err := loadUnit(aoPath, autoCerts)
+	u, diag, err := loadUnitIn(aoPath, autoCerts, policy)
+	if r := timedOut("load"); r != nil {
+		return r
+	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 	if diag != nil {
 		return map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
 	}
-	if d := checkFile(u.File); d != nil {
+	d = checkFile(u.File)
+	if r := timedOut("check"); r != nil {
+		return r
+	}
+	if d != nil {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
-	obs, d := proveFile(u.File)
+	obs, d := proveFileCtx(ctx, u.File)
+	if r := timedOut("prove"); r != nil {
+		return r
+	}
 	if d == nil {
 		d = refuseNopanic(u.File)
 	}
@@ -643,6 +689,47 @@ func validateMCPFnFilter(f *File, fnFilter string) (map[string]bool, *Diagnostic
 	return out, nil
 }
 
+// loadMCPSandboxUnit loads, checks and proves the imports of aoPath under policy.
+// It has the same whole-build deadline as aion_sandbox_run.
+func loadMCPSandboxUnit(aoPath string, policy *SandboxPolicy) (*Unit, map[string]any) {
+	limit := sandboxBuildTimeout(policy)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(ctx, aoPath, policy)
+	if ctx.Err() != nil {
+		cleanDeps()
+		msg := fmt.Sprintf("loading exceeded the sandbox build timeout (%v)", limit)
+		return nil, map[string]any{"ok": false, "stage": "load", "error_code": "E108_SANDBOX_TIMEOUT", "message": msg, "error": msg}
+	}
+	if err != nil {
+		return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+	defer cleanDeps()
+	if d != nil {
+		return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+	}
+	u, diag, err := loadUnitIn(aoPath, autoCerts, policy)
+	if err != nil {
+		return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
+	}
+	if diag != nil {
+		return nil, map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
+	}
+	if d := checkFile(u.File); d != nil {
+		return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
+	}
+	return u, nil
+}
+
+// mcpSolverContext bounds one Viper tool call. The call runs in the caller's goroutine and
+// returns only after its solver processes are gone, so nothing outlives the call or its temp dir.
+func mcpSolverContext(timeoutMs int64) (context.Context, context.CancelFunc) {
+	if timeoutMs > 0 {
+		return context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	}
+	return context.WithCancel(context.Background())
+}
+
 func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit int, policy *SandboxPolicy) map[string]any {
 	td, err := os.MkdirTemp("", "aion_mcp_viper_*")
 	if err != nil {
@@ -654,37 +741,7 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 
-	u, loadErr := func() (*Unit, map[string]any) {
-		prevStrict := strictCapsFlag
-		prevPolicy := activeSandboxPolicy
-		strictCapsFlag = true
-		activeSandboxPolicy = policy
-		defer func() {
-			strictCapsFlag = prevStrict
-			activeSandboxPolicy = prevPolicy
-		}()
-
-		autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
-		if err != nil {
-			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
-		}
-		defer cleanDeps()
-		if d != nil {
-			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
-		}
-
-		u, diag, err := loadUnit(aoPath, autoCerts)
-		if err != nil {
-			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
-		}
-		if diag != nil {
-			return nil, map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
-		}
-		if d := checkFile(u.File); d != nil {
-			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
-		}
-		return u, nil
-	}()
+	u, loadErr := loadMCPSandboxUnit(aoPath, policy)
 	if loadErr != nil {
 		return loadErr
 	}
@@ -704,48 +761,35 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 	vcfg.Enabled = true
 	vcfg.Backend = backend
 	vcfg.BackendExplicit = true
-	vcfg.Incremental = true
+	vcfg.Incremental = false // untrusted input must not read or fill the shared result cache
+	vcfg.RequireConfinement = true
 	vcfg.Mutate = mutate
 	vcfg.MutateLimit = mutateLimit
 	if len(onlyFns) > 0 {
 		vcfg.OnlyFns = onlyFns
 	}
 
-	type viperRes struct {
-		info *ViperInfo
-		diag *Diagnostic
+	var timeoutMs int64
+	if policy != nil {
+		timeoutMs = policy.TimeoutMs
 	}
-	ch := make(chan viperRes, 1)
-	go func() {
-		_, vi, _, vd := runViperVerify(u.File, vcfg)
-		ch <- viperRes{info: vi, diag: vd}
-	}()
-
-	var vInfo *ViperInfo
-	var vDiag *Diagnostic
-	if policy != nil && policy.TimeoutMs > 0 {
-		timer := time.NewTimer(time.Duration(policy.TimeoutMs) * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case r := <-ch:
-			vInfo, vDiag = r.info, r.diag
-		case <-timer.C:
-			tdiag := &Diagnostic{
-				ErrorCode: "E108_SANDBOX_TIMEOUT",
-				File:      aoPath,
-				Message:   fmt.Sprintf("viper verification exceeded sandbox timeout (%dms)", policy.TimeoutMs),
-			}
-			return map[string]any{
-				"ok":         false,
-				"stage":      "viper",
-				"error_code": tdiag.ErrorCode,
-				"message":    sourceNames(tdiag.Message),
-				"diagnostic": tdiag,
-			}
+	ctx, cancel := mcpSolverContext(timeoutMs)
+	defer cancel()
+	vcfg.Ctx = ctx
+	_, vInfo, _, vDiag := runViperVerify(u.File, vcfg)
+	if ctx.Err() == context.DeadlineExceeded {
+		tdiag := &Diagnostic{
+			ErrorCode: "E108_SANDBOX_TIMEOUT",
+			File:      aoPath,
+			Message:   fmt.Sprintf("viper verification exceeded sandbox timeout (%dms)", timeoutMs),
 		}
-	} else {
-		r := <-ch
-		vInfo, vDiag = r.info, r.diag
+		return map[string]any{
+			"ok":         false,
+			"stage":      "viper",
+			"error_code": tdiag.ErrorCode,
+			"message":    sourceNames(tdiag.Message),
+			"diagnostic": tdiag,
+		}
 	}
 
 	out := map[string]any{
@@ -783,36 +827,7 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 
-	u, loadErr := func() (*Unit, map[string]any) {
-		prevStrict := strictCapsFlag
-		prevPolicy := activeSandboxPolicy
-		strictCapsFlag = true
-		activeSandboxPolicy = policy
-		defer func() {
-			strictCapsFlag = prevStrict
-			activeSandboxPolicy = prevPolicy
-		}()
-
-		autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
-		if err != nil {
-			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
-		}
-		defer cleanDeps()
-		if d != nil {
-			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
-		}
-		u, diag, err := loadUnit(aoPath, autoCerts)
-		if err != nil {
-			return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
-		}
-		if diag != nil {
-			return nil, map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
-		}
-		if d := checkFile(u.File); d != nil {
-			return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
-		}
-		return u, nil
-	}()
+	u, loadErr := loadMCPSandboxUnit(aoPath, policy)
 	if loadErr != nil {
 		return loadErr
 	}
@@ -828,57 +843,43 @@ func runMCPViperAssist(code, fnFilter string, mutateSuggest bool, mutateLimit in
 		}
 	}
 
+	var assistTimeoutMs int64
+	if policy != nil && policy.TimeoutMs > 0 {
+		assistTimeoutMs = policy.TimeoutMs
+		// Multi-round Houdini + mutation synthesis needs more headroom than the default 5s
+		// binary-execution budget unless the caller explicitly set --timeout-ms or lowered it.
+		if !policy.TimeoutExplicit && assistTimeoutMs == 5000 {
+			assistTimeoutMs = 30000
+		}
+	}
+	ctx, cancel := mcpSolverContext(assistTimeoutMs)
+	defer cancel()
 	opts := ProveAssistOptions{
 		Backend:       "silicon",
 		MutateSuggest: mutateSuggest,
 		MutateLimit:   mutateLimit,
 		OnlyFns:       onlyFns,
 		SandboxOnly:   true,
+		Sandbox:       policy,
+		Ctx:           ctx,
 	}
 	if opts.OnlyFns == nil {
 		opts.OnlyFns = map[string]bool{}
 	}
-
-	type assistRes struct {
-		res *ProveAssistResult
-		err error
-	}
-	ch := make(chan assistRes, 1)
-	go func() {
-		r, e := runProveAssistSource(aoPath, code, opts)
-		ch <- assistRes{res: r, err: e}
-	}()
-
-	var res *ProveAssistResult
-	if policy != nil && policy.TimeoutMs > 0 {
-		assistTimeoutMs := policy.TimeoutMs
-		// Multi-round Houdini + mutation synthesis needs more headroom than the default 5s
-		// binary-execution budget unless the caller explicitly set --timeout-ms or lowered it.
-		if !policy.TimeoutExplicit && assistTimeoutMs == 5000 {
-			assistTimeoutMs = 30000
+	res, err := runProveAssistSource(aoPath, code, opts)
+	if ctx.Err() == context.DeadlineExceeded {
+		tdiag := &Diagnostic{
+			ErrorCode: "E108_SANDBOX_TIMEOUT",
+			File:      aoPath,
+			Message:   fmt.Sprintf("viper prove-assist exceeded sandbox timeout (%dms)", assistTimeoutMs),
 		}
-		timer := time.NewTimer(time.Duration(assistTimeoutMs) * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case r := <-ch:
-			res, err = r.res, r.err
-		case <-timer.C:
-			tdiag := &Diagnostic{
-				ErrorCode: "E108_SANDBOX_TIMEOUT",
-				File:      aoPath,
-				Message:   fmt.Sprintf("viper prove-assist exceeded sandbox timeout (%dms)", assistTimeoutMs),
-			}
-			return map[string]any{
-				"ok":         false,
-				"stage":      "prove-assist",
-				"error_code": tdiag.ErrorCode,
-				"message":    sourceNames(tdiag.Message),
-				"diagnostic": tdiag,
-			}
+		return map[string]any{
+			"ok":         false,
+			"stage":      "prove-assist",
+			"error_code": tdiag.ErrorCode,
+			"message":    sourceNames(tdiag.Message),
+			"diagnostic": tdiag,
 		}
-	} else {
-		r := <-ch
-		res, err = r.res, r.err
 	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "prove-assist", "error": err.Error()}
