@@ -129,6 +129,7 @@ func (g *gnogen) missingIn(fn *FnDecl) string {
 	t := *g
 	t.needMapHas, t.needBuiltins, t.needHelpers = maps.Clone(g.needMapHas), maps.Clone(g.needBuiltins), maps.Clone(g.needHelpers)
 	t.needSliceClone, t.needMapClone, t.needStructClone = maps.Clone(g.needSliceClone), maps.Clone(g.needMapClone), maps.Clone(g.needStructClone)
+	t.needMapAt, t.needMapFill = maps.Clone(g.needMapAt), maps.Clone(g.needMapFill)
 	t.needSubslice, t.needRules, t.needMapKeys = maps.Clone(g.needSubslice), maps.Clone(g.needRules), maps.Clone(g.needMapKeys)
 	t.varMapTypes, t.varTypes = maps.Clone(g.varMapTypes), maps.Clone(g.varTypes)
 	t.emitFn(&bytes.Buffer{}, fn)
