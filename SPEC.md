@@ -333,7 +333,8 @@ A value that depends on `@secret` data must not reach output, a public variable 
 - **Import resolution:**
   - `"std/<pkg>"` resolves to the Aion standard library (`$AION_STDLIB` or compiler-adjacent `src/stdlib`, except in sandbox mode where only the fixed verified stdlib root is permitted).
   - Relative paths (`"./sub"`, `"../pkg"`) resolve relative to the importing file/directory.
-  - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`.
+  - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`; the part below a `std/`, `replace` or module prefix may not contain `.` or `..` segments (`E307_PKG_INVALID`).
+  - Code of a fetched module (in the package cache) resolves imports only inside its own snapshot or to locked packages: absolute imports, paths leaving the snapshot (also via symlinks) and its own `replace` directives are refused or ignored.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
 - **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`).
 - **`aion.mod` directives:**
