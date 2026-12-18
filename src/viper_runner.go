@@ -134,7 +134,7 @@ type ViperLeanInfo struct {
 	ManifestPath string   `json:"manifest_path"`
 	PremiseCount int      `json:"premise_count"`
 	Premises     []string `json:"premises,omitempty"`
-	// CheckedByLean is false for a manifest from another tool: aionc has no record that Lean checked it.
+	// CheckedByLean is true only when Lean accepted the premises during the run that made this cert.
 	CheckedByLean bool `json:"checked_by_lean"`
 
 	manifest *leanManifest // set when `--export-lean` wrote the file
@@ -543,15 +543,23 @@ func buildViperVacuityProbe(vprSrc string) (probeSrc string, probeToFn map[strin
 	return full, probeToFn, probeAssertLine
 }
 
-// leanPremisesFor reads a `--lean-manifest` file for f. One written by `--export-lean` must show that
-// Lean checked every premise of f; one from another tool is recorded as not checked.
+// leanPremisesFor reads a `--lean-manifest` file for f. One written by `--export-lean` must match f
+// and claim every premise checked; CheckedByLean is set only if Lean accepts it again in this run.
+// Without Lean installed, or for a manifest from another tool, it stays false.
 func leanPremisesFor(path string, f *File) (*ViperLeanInfo, error) {
 	info, err := loadLeanPremiseManifest(path)
 	if err != nil || info.manifest == nil {
 		return info, err
 	}
-	if err := info.manifest.checkedByLean(f); err != nil {
+	text, err := info.manifest.checkedByLean(f)
+	if err != nil {
 		return nil, fmt.Errorf("Lean manifest %s: %w", path, err)
+	}
+	if bin, _ := findLeanBinary(""); bin == "" {
+		return info, nil
+	}
+	if err := leanRecheck(text); err != nil {
+		return nil, fmt.Errorf("Lean manifest %s: Lean rejects the proofs it lists: %w", path, err)
 	}
 	info.CheckedByLean = true
 	return info, nil

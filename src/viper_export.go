@@ -2794,18 +2794,19 @@ func markLeanProved(leanPath string, src []byte) error {
 	return writeLeanManifest(leanManifestPath(leanPath), doc)
 }
 
-// checkedByLean reports why doc does not show that Lean accepted the proofs exported from f.
-func (doc *leanManifest) checkedByLean(f *File) error {
+// checkedByLean reports why doc does not match the proofs exported from f; on a match it returns
+// the Lean text doc describes. Its proof_status is only a claim: leanRecheck must still run Lean.
+func (doc *leanManifest) checkedByLean(f *File) (string, error) {
 	if doc.SorryCount != 0 || doc.UncheckedCount != 0 {
-		return fmt.Errorf("Lean has not checked every premise (unchecked=%d, sorry=%d); export again with --verify-lean", doc.UncheckedCount, doc.SorryCount)
+		return "", fmt.Errorf("Lean has not checked every premise (unchecked=%d, sorry=%d); export again with --verify-lean", doc.UncheckedCount, doc.SorryCount)
 	}
 	for _, p := range doc.Premises {
 		if p.ProofStatus != "proved_no_sorry" {
-			return fmt.Errorf("Lean has not checked premise %q (proof_status %q); export again with --verify-lean", p.Name, p.ProofStatus)
+			return "", fmt.Errorf("Lean has not checked premise %q (proof_status %q); export again with --verify-lean", p.Name, p.ProofStatus)
 		}
 	}
 	for _, onlyProved := range []bool{true, false} {
-		_, want := leanExport(f, doc.Source, doc.LeanFile, onlyProved)
+		text, want := leanExport(f, doc.Source, doc.LeanFile, onlyProved)
 		if want.LeanSHA256 != doc.LeanSHA256 || len(want.Premises) != len(doc.Premises) {
 			continue
 		}
@@ -2815,10 +2816,26 @@ func (doc *leanManifest) checkedByLean(f *File) error {
 			same = same && p.Name == q.Name && p.LeanTheorem == q.LeanTheorem && p.SHA256 == q.SHA256
 		}
 		if same {
-			return nil
+			return text, nil
 		}
 	}
-	return fmt.Errorf("the manifest was made from a different source; export again with --verify-lean")
+	return "", fmt.Errorf("the manifest was made from a different source; export again with --verify-lean")
+}
+
+// leanRecheck runs the Lean kernel now on text, copied to a private temp dir so the file on disk
+// cannot change between the check and the run.
+func leanRecheck(text string) error {
+	dir, err := os.MkdirTemp("", "aion-lean-recheck-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	p := filepath.Join(dir, "Recheck.lean")
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		return err
+	}
+	_, err = verifyLeanFile(p, "")
+	return err
 }
 
 // verifyLeanFile runs the real Lean 4 kernel (`lean <path>`) and fails closed on ANY
