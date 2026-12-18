@@ -1,0 +1,142 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// buildRunFdRace builds src (with ROOT replaced by a temp dir holding scratch/ and
+// victim/secret.txt) and returns the program's combined output.
+func buildRunFdRace(t *testing.T, name, src string) (string, string) {
+	t.Helper()
+	td := t.TempDir()
+	for _, d := range []string{"scratch", "victim"} {
+		if err := os.MkdirAll(filepath.Join(td, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(td, "scratch", "s.txt"), []byte("scratch-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(td, "victim", "secret.txt"), []byte("TOPSECRET-VICTIM"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src = strings.ReplaceAll(src, "ROOT", td)
+	aoPath := filepath.Join(td, name+".ao")
+	binPath := filepath.Join(td, name+"_bin")
+	if err := os.WriteFile(aoPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	u, diag, err := loadUnit(aoPath, nil)
+	if err != nil || diag != nil {
+		t.Fatalf("loadUnit(%s): err=%v diag=%+v", name, err, diag)
+	}
+	if cd := checkFileEx(u.File, false); cd != nil {
+		t.Fatalf("checkFile(%s): %+v", name, cd)
+	}
+	if err := buildNative(u.File, binPath, nil); err != nil {
+		t.Fatalf("buildNative(%s): %v", name, err)
+	}
+	out, _ := exec.Command(binPath).CombinedOutput()
+	return string(out), td
+}
+
+// A handle closed by one thread while another is inside fd_read/read_bytes must never
+// let the in-flight call reach a file opened afterwards through another Dir.
+func TestCapFdTableCloseRaceNoHijack(t *testing.T) {
+	cases := map[string]string{
+		"dir_to_dir": `package main
+func main(o OS) i64 {
+    io := o.io()
+    clk := o.clock()
+    sp := o.spawn()
+    scratch := o.dir("ROOT/scratch")
+    victim := o.dir("ROOT/victim")
+    h := scratch.open("s.txt", 0)
+    tid := sp.run(func() i64 {
+        got := scratch.fd_read(h, 300000000)
+        _ = io.println("GOT=" + bytes_to_str(got))
+        return 0
+    })
+    _ = clk.sleep_ms(20)
+    _ = scratch.fd_close(h)
+    v := victim.open("secret.txt", 0)
+    _ = sp.join(tid)
+    _ = victim.fd_close(v)
+    return 0
+}
+`,
+		"net_to_dir": `package main
+func main(o OS) i64 {
+    io := o.io()
+    clk := o.clock()
+    sp := o.spawn()
+    n := o.net()
+    victim := o.dir("ROOT/victim")
+    scratch := o.dir("ROOT/scratch")
+    h0 := scratch.open("s.txt", 0)
+    ln := n.listen(0)
+    cli := n.connect("127.0.0.1", n.port(ln))
+    acc := n.accept_timeout(ln, 2000)
+    _ = n.write(cli, "net-data")
+    tid := sp.run(func() i64 {
+        got := n.read_bytes(acc, 300000000)
+        _ = io.println("GOT=" + bytes_to_str(got))
+        return 0
+    })
+    _ = clk.sleep_ms(20)
+    _ = scratch.fd_close(h0)
+    _ = n.close(acc)
+    v := victim.open("secret.txt", 0)
+    _ = sp.join(tid)
+    _ = victim.fd_close(v)
+    _ = n.close(cli)
+    _ = n.close(ln)
+    return 0
+}
+`,
+		// Net.read loops over read(); a close while it blocks must not retarget later reads.
+		"net_read_loop": `package main
+func main(o OS) i64 {
+    io := o.io()
+    clk := o.clock()
+    sp := o.spawn()
+    n := o.net()
+    victim := o.dir("ROOT/victim")
+    scratch := o.dir("ROOT/scratch")
+    h0 := scratch.open("s.txt", 0)
+    ln := n.listen(0)
+    cli := n.connect("127.0.0.1", n.port(ln))
+    acc := n.accept_timeout(ln, 2000)
+    _ = n.write(cli, "GET /")
+    tid := sp.run(func() i64 {
+        got := n.read(acc, 4096)
+        _ = io.println("GOT=" + got)
+        return 0
+    })
+    _ = clk.sleep_ms(50)
+    _ = scratch.fd_close(h0)
+    _ = n.close(acc)
+    v := victim.open("secret.txt", 0)
+    _ = n.write(cli, " x")
+    _ = sp.join(tid)
+    _ = victim.fd_close(v)
+    _ = n.close(cli)
+    _ = n.close(ln)
+    return 0
+}
+`,
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, _ := buildRunFdRace(t, name, src)
+			t.Logf("%s: %s", name, out)
+			if strings.Contains(out, "TOPSECRET") {
+				t.Fatalf("in-flight read on a closed handle disclosed a file of another Dir:\n%s", out)
+			}
+		})
+	}
+}
