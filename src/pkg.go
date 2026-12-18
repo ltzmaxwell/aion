@@ -424,7 +424,10 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 				return sd
 			}
 		} else {
-			depDir = resolveImportDir(impBase, imp.Path)
+			var rerr error
+			if depDir, rerr = resolveImportDirChecked(impBase, imp.Path); rerr != nil {
+				return diagAt(u.File.Path, imp.Span, "E307_PKG_INVALID", rerr.Error())
+			}
 		}
 		dep, hash, d := loadPackage(depDir)
 		if d != nil {
@@ -560,6 +563,16 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 	if st, err := os.Stat(abs); err == nil && !st.IsDir() {
 		dir = filepath.Dir(abs)
 	}
+	// A fetched module sees only aion.mod files inside its own snapshot, without their replaces.
+	up := -1
+	snap, inCache := cachedModuleSnapshot(dir)
+	if inCache {
+		rel, _ := filepath.Rel(snap, realPath(dir))
+		up = 0
+		if rel != "." {
+			up = len(strings.Split(rel, string(filepath.Separator)))
+		}
+	}
 	for {
 		cand := filepath.Join(dir, "aion.mod")
 		if raw, err := os.ReadFile(cand); err == nil {
@@ -607,12 +620,16 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 					}
 				}
 			}
+			if inCache {
+				m.Replaces = map[string]string{}
+			}
 			return m, true
 		}
 		parent := filepath.Dir(dir)
-		if parent == dir {
+		if parent == dir || up == 0 {
 			break
 		}
+		up--
 		dir = parent
 	}
 	return nil, false
@@ -740,7 +757,10 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				return sd, nil
 			}
 		} else {
-			depDir = resolveImportDir(impBase, imp.Path)
+			var rerr error
+			if depDir, rerr = resolveImportDirChecked(impBase, imp.Path); rerr != nil {
+				return diagAt(impBase, imp.Span, "E307_PKG_INVALID", rerr.Error()), nil
+			}
 		}
 		depFile, depHash, d := loadPackage(depDir)
 		if d != nil {
@@ -1006,11 +1026,37 @@ func resolveSandboxImportDir(file string, imp Import, pol *SandboxPolicy) (strin
 	return realDep, nil
 }
 
-// resolveImportDir resolves "std/<pkg>" via AION_STDLIB, ./src/stdlib, or <exe>/../src/stdlib;
-// module-prefixed paths via nearest aion.mod; all other imports relative to base.
+// resolveImportDir is resolveImportDirChecked for callers without a diagnostic: a refused
+// import maps to a directory that cannot exist, so loading it fails.
 func resolveImportDir(base, impPath string) string {
+	dir, err := resolveImportDirChecked(base, impPath)
+	if err != nil {
+		return filepath.Join(os.DevNull, "refused-import")
+	}
+	return dir
+}
+
+// cleanSubpath refuses empty, `.` and `..` segments in the part of an import path below a
+// std/, replace or module prefix, so it cannot climb out of the directory it maps to.
+func cleanSubpath(impPath, rel string) error {
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "\\\x00") {
+			return fmt.Errorf("import %q has an invalid path segment %q", impPath, seg)
+		}
+	}
+	return nil
+}
+
+// resolveImportDirChecked resolves "std/<pkg>" via AION_STDLIB, ./src/stdlib, or <exe>/../src/stdlib;
+// module-prefixed paths via nearest aion.mod; all other imports relative to base. An import
+// from a fetched module (in the package cache) must stay inside that module's snapshot or be
+// a locked package; absolute imports and its own replace directives are not honoured there.
+func resolveImportDirChecked(base, impPath string) (string, error) {
 	if strings.HasPrefix(impPath, "std/") {
 		rel := strings.TrimPrefix(impPath, "std/")
+		if err := cleanSubpath(impPath, rel); err != nil {
+			return "", err
+		}
 		var candidates []string
 		if env := os.Getenv("AION_STDLIB"); env != "" {
 			candidates = append(candidates, filepath.Join(env, rel))
@@ -1033,42 +1079,55 @@ func resolveImportDir(base, impPath string) string {
 		}
 		for _, c := range candidates {
 			if st, err := os.Stat(c); err == nil && st.IsDir() {
-				return c
+				return c, nil
 			}
 		}
-		return filepath.Join("src", "stdlib", rel)
+		return filepath.Join("src", "stdlib", rel), nil
 	}
+	snap, inCache := cachedModuleSnapshot(base)
 	if filepath.IsAbs(impPath) {
-		return impPath
+		if inCache {
+			return "", fmt.Errorf("absolute import %q is not allowed in a fetched module", impPath)
+		}
+		return impPath, nil
 	}
+	dir := filepath.Join(base, impPath)
 	if mod, ok := findAionMod(base); ok {
-		// Longest matching `replace` prefix wins.
+		// Longest matching `replace` prefix wins (findAionMod drops them for fetched modules).
 		bestPref := ""
 		bestDir := ""
-		for pref, dir := range mod.Replaces {
+		for pref, d := range mod.Replaces {
 			if impPath == pref || strings.HasPrefix(impPath, pref+"/") {
 				if len(pref) > len(bestPref) {
 					bestPref = pref
-					bestDir = dir
+					bestDir = d
 				}
 			}
 		}
 		if bestPref != "" {
 			if impPath == bestPref {
-				return bestDir
+				return bestDir, nil
 			}
 			rel := strings.TrimPrefix(impPath, bestPref+"/")
-			return filepath.Join(bestDir, filepath.FromSlash(rel))
+			if err := cleanSubpath(impPath, rel); err != nil {
+				return "", err
+			}
+			return filepath.Join(bestDir, filepath.FromSlash(rel)), nil
 		}
 		if mod.Module != "" && strings.HasPrefix(impPath, mod.Module+"/") {
 			rel := strings.TrimPrefix(impPath, mod.Module+"/")
-			return filepath.Join(mod.Root, filepath.FromSlash(rel))
-		}
-		if lockedDir, okL := resolveLockedImportDir(mod, impPath); okL {
-			return lockedDir
+			if err := cleanSubpath(impPath, rel); err != nil {
+				return "", err
+			}
+			dir = filepath.Join(mod.Root, filepath.FromSlash(rel))
+		} else if lockedDir, okL := resolveLockedImportDir(mod, impPath); okL {
+			return lockedDir, nil // confined to its own snapshot by resolveLockedPkgDir
 		}
 	}
-	return filepath.Join(base, impPath)
+	if inCache && !isPathWithinRoot(snap, realPath(dir)) {
+		return "", fmt.Errorf("import %q resolves outside the fetched module (%s)", impPath, snap)
+	}
+	return dir, nil
 }
 
 // printModGraph walks and prints the resolved package DAG for `aionc mod graph <path>`.
@@ -1111,7 +1170,11 @@ func printModGraph(targetPath string) int {
 	var walk func(fromName, fromBase string, imps []Import, depth int) int
 	walk = func(fromName, fromBase string, imps []Import, depth int) int {
 		for _, imp := range imps {
-			depDir := resolveImportDir(fromBase, imp.Path)
+			depDir, rerr := resolveImportDirChecked(fromBase, imp.Path)
+			if rerr != nil {
+				printDiagnostic(*diagAt(fromBase, imp.Span, "E307_PKG_INVALID", rerr.Error()), false)
+				return 1
+			}
 			depFile, depHash, d := loadPackage(depDir)
 			if d != nil {
 				printDiagnostic(*d, false)
@@ -1257,7 +1320,11 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 	var walk func(fromBase string, imps []Import) int
 	walk = func(fromBase string, imps []Import) int {
 		for _, imp := range imps {
-			depDir := resolveImportDir(fromBase, imp.Path)
+			depDir, rerr := resolveImportDirChecked(fromBase, imp.Path)
+			if rerr != nil {
+				printDiagnostic(*diagAt(fromBase, imp.Span, "E307_PKG_INVALID", rerr.Error()), false)
+				return 1
+			}
 			if seen[depDir] {
 				continue
 			}
