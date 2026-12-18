@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +175,36 @@ func TestSandboxLimitsStdinCap(t *testing.T) {
 	}()
 	if rc := runSandboxCLI([]string{"-"}); rc != 2 {
 		t.Fatalf("want exit 2 for oversized stdin, got %d", rc)
+	}
+}
+
+// compileRunC builds src with the flags sandbox builds use and returns its stdout.
+func compileRunC(t *testing.T, src string) string {
+	t.Helper()
+	cc, err := findCCompiler()
+	if err != nil {
+		t.Skip("no C compiler")
+	}
+	dir := t.TempDir()
+	cfile, bin := filepath.Join(dir, "t.c"), filepath.Join(dir, "t")
+	if err := os.WriteFile(cfile, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(cc, "-std=c11", "-O0", "-o", bin, cfile).CombinedOutput(); err != nil {
+		t.Fatalf("cc: %v\n%s", err, out)
+	}
+	out, err := exec.Command(bin).Output()
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	return string(out)
+}
+
+// Policy strings land in #define lines; a trigraph `??/` must not end the C string early.
+func TestSandboxLimitsCEscapeTrigraph(t *testing.T) {
+	val := `/tmp/a??/"); evil(); //??=??(??)??!`
+	src := "#include <stdio.h>\n#define X " + cEscapeString(val) + "\nint main(void) { fputs(X, stdout); return 0; }\n"
+	if got := compileRunC(t, src); got != val {
+		t.Fatalf("C string %q, want %q (escaped as %s)", got, val, cEscapeString(val))
 	}
 }

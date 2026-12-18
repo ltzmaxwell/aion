@@ -320,6 +320,8 @@ func cEscapeString(s string) string {
 			b.WriteString(`\r`)
 		case '\t':
 			b.WriteString(`\t`)
+		case '?':
+			b.WriteString(`\?`) // -std=c11 turns `??/` into a backslash (trigraph)
 		default:
 			if c >= 32 && c < 127 {
 				b.WriteByte(c)
