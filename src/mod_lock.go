@@ -207,18 +207,36 @@ func cachedModuleSnapshot(dir string) (snap string, ok bool) {
 	return real, true
 }
 
+// modCacheDir is the cache entry of modPath at commit, a full 40-digit lowercase SHA. Upper
+// case letters are written as '!' and the lower one, so a case-blind disk keeps two apart.
 func modCacheDir(cacheRoot, modPath, commit string) (string, error) {
 	if err := validateModPath(modPath); err != nil {
 		return "", err
 	}
-	if len(commit) < 12 || strings.HasPrefix(commit, "-") || strings.ContainsAny(commit, "/\\.\x00 ") {
-		return "", fmt.Errorf("E309_LOCK_MISMATCH: invalid commit SHA %q", commit)
+	if !isFullCommitSHA(commit) {
+		return "", fmt.Errorf("E309_LOCK_MISMATCH: invalid commit SHA %q (want 40 lowercase hex digits)", commit)
 	}
-	short := commit
-	if len(short) > 16 {
-		short = short[:16]
+	var enc strings.Builder
+	for _, r := range modPath {
+		if r >= 'A' && r <= 'Z' {
+			enc.WriteByte('!')
+			r += 'a' - 'A'
+		}
+		enc.WriteRune(r)
 	}
-	return filepath.Join(cacheRoot, filepath.FromSlash(modPath)+"@"+short), nil
+	return filepath.Join(cacheRoot, filepath.FromSlash(enc.String())+"@"+commit), nil
+}
+
+func isFullCommitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !(s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // hashModuleTree computes a deterministic SHA-256 digest over all files under root
@@ -284,7 +302,7 @@ func loadAionLock(modRoot string) (*AionLock, bool, error) {
 		return nil, false, err
 	}
 	var lk AionLock
-	if err := json.Unmarshal(raw, &lk); err != nil {
+	if err := decodeStrictJSON(raw, &lk); err != nil {
 		return nil, true, fmt.Errorf("E309_LOCK_MISMATCH: invalid aion.lock JSON: %v", err)
 	}
 	if lk.LockVersion != 1 {
@@ -525,7 +543,7 @@ func fetchGitModule(cacheRoot, modPath, gitURL, ref string, allow []string) (str
 	if err != nil {
 		return "", "", "", err
 	}
-	if len(commit) != 40 {
+	if !isFullCommitSHA(commit) {
 		return "", "", "", fmt.Errorf("E309_LOCK_MISMATCH: unexpected git commit SHA %q", commit)
 	}
 	// Strip .git metadata so cached module is an immutable source snapshot.
@@ -540,15 +558,20 @@ func fetchGitModule(cacheRoot, modPath, gitURL, ref string, allow []string) (str
 	if err != nil {
 		return "", "", "", err
 	}
+	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
+		return "", "", "", err
+	}
+	unlock, err := lockCacheEntry(finalDir)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer unlock()
 	if st, serr := os.Stat(finalDir); serr == nil && st.IsDir() {
 		existingHash, herr := hashModuleTree(finalDir)
 		if herr == nil && existingHash == treeHash {
 			return commit, treeHash, finalDir, nil
 		}
 		_ = os.RemoveAll(finalDir)
-	}
-	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
-		return "", "", "", err
 	}
 	if err := os.Rename(repoDir, finalDir); err != nil {
 		return "", "", "", err
@@ -640,11 +663,7 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 			return nil, fmt.Errorf("E305_CERT_UNPROVEN: dependency package %q is %s (unknown=%d)", impPath, c.Status, c.ProverInfo.ObligationsUnknown)
 		}
 		if certCacheDir != "" {
-			short := strings.TrimPrefix(u.FileHash, "sha256:")
-			if len(short) > 16 {
-				short = short[:16]
-			}
-			cp := filepath.Join(certCacheDir, u.File.Package+"_"+short+".cert.json")
+			cp := certCachePath(certCacheDir, u.File.Package, u.FileHash, dir)
 			if err := writeFileAtomic(cp, makeCert(u, obs), 0o644); err != nil {
 				return nil, err
 			}
@@ -759,13 +778,9 @@ func verifyAionLock(mod *AionMod) error {
 			if srcHash != lp.SourceHash {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q source_hash mismatch (expected %s, got %s)", lp.ImportPath, lp.SourceHash, srcHash)
 			}
-			short := strings.TrimPrefix(srcHash, "sha256:")
-			if len(short) > 16 {
-				short = short[:16]
-			}
 			// If a local cached cert exists, verify it hasn't been tampered with, AND ALWAYS
 			// re-prove live below so an attacker cannot poison both aion.lock and .aion/certs/.
-			cp := filepath.Join(certCacheDir, f.Package+"_"+short+".cert.json")
+			cp := certCachePath(certCacheDir, f.Package, srcHash, pkgDir)
 			if certs, cerr := loadCerts([]string{cp}); cerr == nil {
 				if c, ok := certs[f.Package]; ok {
 					if certSelfCheck(c) != nil || c.FileHash != srcHash || c.Status != "proven" {
