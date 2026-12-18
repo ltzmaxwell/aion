@@ -194,7 +194,8 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	}
 
 	if policy.AllowGPU {
-		b.WriteString("(allow iokit-open)\n")
+		// Only the user clients a Metal compute program opens on Apple silicon; Accelerate needs none.
+		b.WriteString("(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\" \"IOSurfaceRootUserClient\"))\n")
 		b.WriteString("(allow mach-lookup (global-name \"com.apple.MTLCompilerService\"))\n")
 	}
 

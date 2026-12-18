@@ -116,7 +116,12 @@ int main(void) {
 }
 
 // runSeatbeltProbe compiles a C program and runs it under the Seatbelt profile for p.
-func runSeatbeltProbe(t *testing.T, p *SandboxPolicy, src string) string {
+func runSeatbeltProbe(t *testing.T, p *SandboxPolicy, src string, ccFlags ...string) string {
+	t.Helper()
+	return runSeatbeltProbeAs(t, p, "probe.c", src, ccFlags...)
+}
+
+func runSeatbeltProbeAs(t *testing.T, p *SandboxPolicy, name, src string, ccFlags ...string) string {
 	t.Helper()
 	cc, err := findCCompiler()
 	if err != nil {
@@ -126,11 +131,12 @@ func runSeatbeltProbe(t *testing.T, p *SandboxPolicy, src string) string {
 	if real, rerr := filepath.EvalSymlinks(td); rerr == nil {
 		td = real
 	}
-	cPath, bin := filepath.Join(td, "probe.c"), filepath.Join(td, "probe")
+	cPath, bin := filepath.Join(td, name), filepath.Join(td, "probe")
 	if err := os.WriteFile(cPath, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, cerr := exec.Command(cc, "-O2", cPath, "-o", bin).CombinedOutput(); cerr != nil {
+	args := append([]string{"-O2", cPath, "-o", bin}, ccFlags...)
+	if out, cerr := exec.Command(cc, args...).CombinedOutput(); cerr != nil {
 		t.Fatalf("compile probe: %v\n%s", cerr, out)
 	}
 	cmd, _, err := prepareSandboxExec(p, td, bin, nil)
@@ -146,4 +152,69 @@ func runSeatbeltProbe(t *testing.T, p *SandboxPolicy, src string) string {
 		t.Fatalf("probe failed: timedOut=%v err=%v stdout=%q stderr=%q", timedOut, rerr, stdout.String(), stderr.String())
 	}
 	return strings.TrimSpace(stdout.String())
+}
+
+// --allow-caps=gpu opens only the Metal user clients: a Metal kernel still runs, but
+// another IOKit service (AppleSMC) cannot be opened.
+func TestSandboxMacOSGPUIOKitScoped(t *testing.T) {
+	p := defaultSandboxPolicy()
+	_ = p.applyAllowCaps("io,gpu")
+	prof, err := buildMacOSSeatbeltProfile(p, filepath.Join(t.TempDir(), "prog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prof, "(allow iokit-open)") {
+		t.Fatalf("gpu profile must not allow every IOKit user client:\n%s", prof)
+	}
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	out := runSeatbeltProbe(t, p, `#include <stdio.h>
+#include <IOKit/IOKitLib.h>
+int main(void) {
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
+    if (!s) { puts("smc=absent"); return 0; }
+    io_connect_t c = 0;
+    printf("smc=%s\n", IOServiceOpen(s, mach_task_self(), 0, &c) == KERN_SUCCESS ? "opened" : "denied");
+    return 0;
+}
+`, "-framework", "IOKit")
+	if out == "smc=opened" {
+		t.Fatalf("gpu sandbox opened the AppleSMC IOKit service")
+	}
+	metal := `#import <Metal/Metal.h>
+#include <stdio.h>
+int main(void) {
+    @autoreleasepool {
+        id<MTLDevice> d = MTLCreateSystemDefaultDevice();
+        if (!d) { puts("metal=nodevice"); return 0; }
+        NSError* e = nil;
+        id<MTLLibrary> lib = [d newLibraryWithSource:@"kernel void k(device float* x [[buffer(0)]], uint i [[thread_position_in_grid]]) { x[i] = x[i] * 2.0f; }" options:nil error:&e];
+        if (!lib) { puts("metal=nolib"); return 0; }
+        id<MTLComputePipelineState> ps = [d newComputePipelineStateWithFunction:[lib newFunctionWithName:@"k"] error:&e];
+        float v[4] = {1, 2, 3, 4};
+        id<MTLBuffer> b = [d newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared];
+        id<MTLCommandQueue> q = [d newCommandQueue];
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:ps];
+        [enc setBuffer:b offset:0 atIndex:0];
+        [enc dispatchThreads:MTLSizeMake(4, 1, 1) threadsPerThreadgroup:MTLSizeMake(4, 1, 1)];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        float* r = (float*)[b contents];
+        printf("metal=%s\n", r[3] == 8.0f ? "ok" : "wrong");
+    }
+    return 0;
+}
+`
+	// Only Apple-silicon GPUs (AGX) are known to need just these classes; VMs differ.
+	if ioreg, _ := exec.Command("ioreg", "-r", "-c", "AGXAccelerator", "-d", "1").Output(); len(ioreg) == 0 {
+		t.Log("no AGX GPU; skipping the Metal run")
+		return
+	}
+	if got := runSeatbeltProbeAs(t, p, "probe.m", metal, "-fobjc-arc", "-framework", "Metal", "-framework", "Foundation"); got != "metal=ok" {
+		t.Fatalf("Metal compute under the gpu sandbox: got %q, want metal=ok", got)
+	}
 }
