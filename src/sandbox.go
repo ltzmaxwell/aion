@@ -132,8 +132,6 @@ func (p *SandboxPolicy) summaryMap() map[string]any {
 	}
 }
 
-var activeSandboxPolicy *SandboxPolicy
-
 func defaultSandboxPolicy() *SandboxPolicy {
 	return &SandboxPolicy{
 		AllowIO:        true,
@@ -438,24 +436,10 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		policy.DirRoot = abs
 	}
 
-	prevStrict := strictCapsFlag
-	prevPolicy := activeSandboxPolicy
-	prevNoCache := noCacheFlag
-	prevDevBuild := devBuildFlag
-	strictCapsFlag = true
-	activeSandboxPolicy = policy
-	noCacheFlag = true
-	devBuildFlag = policy.DevBuild
-	defer func() {
-		strictCapsFlag = prevStrict
-		activeSandboxPolicy = prevPolicy
-		noCacheFlag = prevNoCache
-		devBuildFlag = prevDevBuild
-	}()
-
-	// Auto-prove imported dependencies under the active sandbox policy (never trust
+	// Auto-prove imported dependencies under the sandbox policy (never trust
 	// caller-supplied --dep-cert to bypass sandbox policy or contract verification).
-	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	// The policy is passed down, never set globally: MCP calls may overlap.
+	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(aoPath, policy)
 	if err != nil {
 		res.Error = err.Error()
 		res.ExitCode = 2
@@ -498,7 +482,7 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		}
 	}
 
-	u, diag, err := loadUnit(aoPath, autoCerts)
+	u, diag, err := loadUnitIn(aoPath, autoCerts, policy)
 	if err != nil {
 		res.Error = err.Error()
 		res.ExitCode = 2

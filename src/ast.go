@@ -30,6 +30,9 @@ type File struct {
 	rules         *rulePlan       // built on first use, after the checks
 	valueUses     []valueUse      // promises hidden where a function or struct becomes a value
 	proved        []Obligation    // what the built-in prover said, before any other prover
+	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
+	// It travels with the unit so concurrent checks never share a mutable global.
+	Sandbox *SandboxPolicy
 }
 
 type ConstDecl struct {

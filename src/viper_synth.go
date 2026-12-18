@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -41,6 +42,23 @@ type ProveAssistOptions struct {
 	Backend       string
 	MaxCandidates int
 	SandboxOnly   bool
+	Sandbox       *SandboxPolicy  // policy the source is loaded and checked under (implies SandboxOnly)
+	Ctx           context.Context // cancels the solver runs; nil means never
+}
+
+// viperConfig is the base Viper configuration of one assist run.
+func (o ProveAssistOptions) viperConfig() ViperConfig {
+	cfg := defaultViperConfig()
+	cfg.Ctx = o.Ctx
+	cfg.RequireConfinement = o.Sandbox != nil
+	return cfg
+}
+
+func (o ProveAssistOptions) cancelled() error {
+	if o.Ctx == nil {
+		return nil
+	}
+	return o.Ctx.Err()
 }
 
 type ProveAssistResult struct {
@@ -562,7 +580,7 @@ func runHoudiniOnFn(f *File, fn *FnDecl, opts ProveAssistOptions) ([]Synthesized
 
 	verifyCurrent := func(vacuity bool) (*ViperInfo, *ViperEmitResult, *Diagnostic) {
 		applyCurrent()
-		cfg := defaultViperConfig()
+		cfg := opts.viperConfig()
 		cfg.Enabled = true
 		cfg.Backend = backend
 		cfg.CheckOverflow = true
@@ -766,7 +784,7 @@ func suggestVerifiedEnsuresForFn(f *File, fn *FnDecl, opts ProveAssistOptions) (
 	if limit <= 0 {
 		limit = 12
 	}
-	baseCfg := defaultViperConfig()
+	baseCfg := opts.viperConfig()
 	baseCfg.Enabled = true
 	baseCfg.Backend = backend
 	baseCfg.CheckOverflow = true
@@ -1108,14 +1126,17 @@ func buildSimpleUnifiedDiff(filename, a, b string) string {
 
 // loadProveAssistFile parses, resolves std/* or package imports, evaluates top-level consts,
 // monomorphizes generics, and type-checks Aion source text for `prove-assist`.
-func loadProveAssistFile(filename, src string, sandboxOnly bool) (*File, error) {
+func loadProveAssistFile(filename, src string, opts ProveAssistOptions) (*File, error) {
+	pol := opts.Sandbox
+	sandboxOnly := opts.SandboxOnly || pol != nil
 	pf, pd := parseFile(filename, src)
 	if pd != nil {
 		return nil, fmt.Errorf("%s: %s", pd.ErrorCode, pd.Message)
 	}
+	pf.Sandbox = pol
 	if sandboxOnly {
 		for _, imp := range pf.Imports {
-			if _, sd := resolveSandboxImportDir(filename, imp); sd != nil {
+			if _, sd := resolveSandboxImportDir(filename, imp, pol); sd != nil {
 				return nil, fmt.Errorf("%s: %s", sd.ErrorCode, sd.Message)
 			}
 		}
@@ -1152,7 +1173,7 @@ func loadProveAssistFile(filename, src string, sandboxOnly bool) (*File, error) 
 	if err := os.WriteFile(loadPath, []byte(src), 0o644); err != nil {
 		return nil, err
 	}
-	autoCerts, cleanDeps, dd, err := autoProveDepsWithCache(loadPath, nil, "")
+	autoCerts, cleanDeps, dd, err := autoProveDepsIn(loadPath, nil, "", nil, pol)
 	if err != nil {
 		return nil, err
 	}
@@ -1160,7 +1181,7 @@ func loadProveAssistFile(filename, src string, sandboxOnly bool) (*File, error) 
 	if dd != nil {
 		return nil, fmt.Errorf("%s: %s", dd.ErrorCode, dd.Message)
 	}
-	u, ld, err := loadUnit(loadPath, autoCerts)
+	u, ld, err := loadUnitIn(loadPath, autoCerts, pol)
 	if err != nil {
 		return nil, err
 	}
@@ -1177,7 +1198,7 @@ func loadProveAssistFile(filename, src string, sandboxOnly bool) (*File, error) 
 // `ensures` suggestion directly on Aion source text.
 func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*ProveAssistResult, error) {
 	t0 := time.Now()
-	f, err := loadProveAssistFile(filename, src, opts.SandboxOnly)
+	f, err := loadProveAssistFile(filename, src, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1202,7 +1223,7 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 	res := &ProveAssistResult{File: filename}
 
 	// Check baseline verification status
-	baseCfg := defaultViperConfig()
+	baseCfg := opts.viperConfig()
 	baseCfg.Enabled = true
 	baseCfg.Backend = backend
 	baseCfg.CheckOverflow = true
@@ -1216,6 +1237,9 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 
 	// 1. Run Houdini loop-invariant synthesis on target functions with loops that don't yet verify
 	for _, fn := range f.Funcs {
+		if err := opts.cancelled(); err != nil {
+			return nil, err
+		}
 		if fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 {
 			continue
 		}
@@ -1251,7 +1275,7 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 		patched, _, err := applyProveAssistToSource(filename, src, res.LoopInvariants, nil)
 		if err == nil && patched != "" {
 			workingSrc = patched
-			if pf, perr := loadProveAssistFile(filename, workingSrc, opts.SandboxOnly); perr == nil {
+			if pf, perr := loadProveAssistFile(filename, workingSrc, opts); perr == nil {
 				f = pf
 			}
 		}
@@ -1262,6 +1286,9 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 		var totalBase, totalImp float64
 		var fnCount int
 		for _, fn := range f.Funcs {
+			if err := opts.cancelled(); err != nil {
+				return nil, err
+			}
 			if fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 {
 				continue
 			}
@@ -1287,6 +1314,9 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 	}
 
 	// 3. Build final formatted patch + diff and verify the final patched source live in Silicon!
+	if err := opts.cancelled(); err != nil {
+		return nil, err
+	}
 	patched, diff, err := applyProveAssistToSource(filename, src, res.LoopInvariants, res.EnsuresSuggested)
 	if err != nil {
 		return nil, err
@@ -1295,7 +1325,7 @@ func runProveAssistSource(filename, src string, opts ProveAssistOptions) (*Prove
 	res.UnifiedDiff = diff
 
 	if patched != src {
-		if pf, perr := loadProveAssistFile(filename, patched, opts.SandboxOnly); perr == nil {
+		if pf, perr := loadProveAssistFile(filename, patched, opts); perr == nil {
 			_, pInfo, _, pDiag := runViperVerify(pf, baseCfg)
 			res.VerifiedAfter = pDiag == nil && pInfo != nil && pInfo.Verdict == "verified" && pInfo.Dropped == 0
 		}

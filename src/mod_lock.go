@@ -305,7 +305,7 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 // resolveLockedImportDir maps an import path against pinned modules in `aion.lock`.
 // Never used in sandbox mode (which resolves only fixed-root std/*).
 func resolveLockedImportDir(mod *AionMod, impPath string) (string, bool) {
-	if mod == nil || activeSandboxPolicy != nil {
+	if mod == nil {
 		return "", false
 	}
 	lk, exists, err := loadAionLock(mod.Root)
