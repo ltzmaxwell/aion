@@ -396,6 +396,10 @@ func main() i64 {
     if helper_elsewhere("a") == "b" || getenv_or("K", d) == d {
         return 1
     }
+    hdrs := parse_headers(d)
+    if map_get(hdrs, "k") == "v" {
+        return 3
+    }
     var xs []i64 = make([]i64, 2)
     if xs == helper_elsewhere(1) {
         return 2
