@@ -167,3 +167,19 @@ func main(o OS) i64 {
 		t.Fatalf("Dir drop did not reclaim its fd slots:\n%s", out)
 	}
 }
+
+// Ports outside 0..65535 are refused instead of wrapping onto another port.
+func TestCapNetListenPortBounds(t *testing.T) {
+	out, _ := buildRunFdRace(t, "port_bounds", `package main
+func main(o OS) i64 {
+    io := o.io()
+    n := o.net()
+    _ = io.println("L=" + i64_to_str(n.listen(65536)) + "," + i64_to_str(n.listen(-1)) + "," + i64_to_str(n.listen(4294967296)))
+    _ = io.println("U=" + i64_to_str(n.udp_bind(65536)) + "," + i64_to_str(n.udp_bind(-5)))
+    return 0
+}
+`)
+	if !strings.Contains(out, "L=-1,-1,-1") || !strings.Contains(out, "U=-1,-1") {
+		t.Fatalf("out-of-range ports must be refused:\n%s", out)
+	}
+}
