@@ -256,8 +256,17 @@ for short_name, pkg_path, _ in packages:
     assert isinstance(gs["result"]["requires"], list)
     r = gs["result"]
     if has_viper:
-        assert r["verdict"] == "PROVED", f"expected PROVED under Viper for {short_name}, got {r}"
-        assert len(r["notCovered"]) == 0
+        # PROVED only when the cert itself claims no gap; otherwise PARTIAL that names each gap.
+        cd = json.load(open(cert_paths[short_name]))
+        ts = cd.get("trust_summary") or {}
+        gaps = [k for k in ("runtime_checked_fns", "unsafe_fns", "trusted_nopanic", "unproven_calls",
+                            "hidden_promises", "not_shown_to_end", "unconfirmed") if ts.get(k)]
+        if cd["fully_proven"] and not gaps:
+            assert r["verdict"] == "PROVED", f"expected PROVED under Viper for {short_name}, got {r}"
+            assert len(r["notCovered"]) == 0
+        else:
+            assert r["verdict"] == "PARTIAL", f"expected PARTIAL for {short_name} (gaps {gaps}), got {r}"
+            assert r["notCovered"] or r["assumed"], f"PARTIAL without a listed gap for {short_name}: {r}"
         assert r["vacuity"]["contracts"] == "PASS" and r["vacuity"]["bodies"] == "PASS"
     else:
         assert r["verdict"] == "PARTIAL", f"expected honest PARTIAL under Tier-1 for {short_name}, got {r}"
