@@ -65,7 +65,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 	// Third-party independent Ed25519 verification using exported SignedPayload:
 	pubBytes, _ := hex.DecodeString(gs.Attestation.SignerPubKey)
 	sigBytes, _ := hex.DecodeString(gs.Attestation.Signature)
-	if !strings.HasPrefix(gs.Attestation.SignedPayload, "aion-cert-v1:") || !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(gs.Attestation.SignedPayload), sigBytes) {
+	if !strings.HasPrefix(gs.Attestation.SignedPayload, certSigDomain) || !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(gs.Attestation.SignedPayload), sigBytes) {
 		t.Fatalf("independent Ed25519 verification of SignedPayload failed: %+v", gs.Attestation)
 	}
 	if gs.Result.Vacuity.Contracts != "PASS" || gs.Result.Vacuity.Bodies != "PASS" || gs.Backends["viper-silicon"].Image == "" {
