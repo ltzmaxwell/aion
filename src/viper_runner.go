@@ -80,6 +80,9 @@ type ViperConfig struct {
 	BoogiePath         string
 	CacheDir           string
 	OptElide           bool // --viper-opt: feed Viper-proven safety checks into ProofElisions
+	// RequireConfinement (mcp-sandbox): run the solver only under Seatbelt or in the hardened
+	// Docker container, never as a plain host process.
+	RequireConfinement bool
 	// Ctx cancels solver runs: their process groups are killed and daemon jobs discarded.
 	Ctx context.Context
 }
@@ -615,7 +618,8 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	_, _, _, nativeBoogie, nativeCarbonOK := viperHasNativeCarbon(cfg)
 
 	// 1. Zero-Docker native host execution (automatic when installed via `viper-setup`, or explicit `--viper-local`)
-	wantNative := !cfg.ForceDocker && (cfg.Local || (backend == "silicon" && nativeOK) || (backend == "carbon" && nativeCarbonOK))
+	nativeConfinable := !cfg.RequireConfinement || viperNativeConfinable(cfg)
+	wantNative := !cfg.ForceDocker && nativeConfinable && (cfg.Local || (backend == "silicon" && nativeOK) || (backend == "carbon" && nativeCarbonOK))
 	if wantNative {
 		if nativeJava == "" {
 			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: native Java 17+ not found (run `aionc viper-setup`)")
@@ -676,7 +680,10 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		timeout := viperExecTimeout(backend)
 		ctx, cancel := context.WithTimeout(cfg.runCtx(), timeout)
 		defer cancel()
-		cmd, _, cleanup, err := newConfinedViperCmdWithBoogie(ctx, nativeJava, args, nativeJar, z3, nativeBoogie, filepath.Dir(absVpr), 0, cfg.NoSandbox)
+		cmd, _, cleanup, err := newConfinedViperCmdWithBoogie(ctx, nativeJava, args, nativeJar, z3, nativeBoogie, filepath.Dir(absVpr), 0, cfg.NoSandbox, cfg.RequireConfinement)
+		if err != nil && cfg.RequireConfinement {
+			return "", "", 127, err
+		}
 		if err != nil {
 			return "", "", 1, err
 		}
@@ -705,6 +712,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	// 2. Docker Silicon / Carbon execution (uses container's native Linux Z3 & Boogie binaries)
 	dockerBin, running := viperDockerAvailable()
 	if !running {
+		if cfg.RequireConfinement && (nativeOK || nativeCarbonOK) {
+			return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: mcp-sandbox runs the solver only under macOS Seatbelt or in the hardened Docker container, and neither is available")
+		}
 		return "", "", 127, fmt.Errorf("E311_VIPER_UNAVAILABLE: Docker daemon is not running (start Docker Desktop or pass --viper-local)")
 	}
 	img := cfg.SiliconImage
@@ -724,17 +734,42 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	}
 	vprDir := filepath.Dir(absVpr)
 	vprBase := filepath.Base(absVpr)
+	ctx := cfg.runCtx()
+	// A killed docker client leaves its container running: remove the container on cancel.
+	runDocker := func(cmd *exec.Cmd, container string) (string, string, int, error) {
+		cmd.Env = gnoproveEnv()
+		var out, errB bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &errB
+		runErr := cmd.Run()
+		if cerr := ctx.Err(); cerr != nil {
+			rmCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = exec.CommandContext(rmCtx, dockerBin, "rm", "-f", container).Run()
+			return out.String(), errB.String(), 1, fmt.Errorf("viper %s cancelled: %w", backend, cerr)
+		}
+		code := 0
+		if runErr != nil {
+			if ee, ok := runErr.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				return out.String(), errB.String(), 1, runErr
+			}
+		}
+		return out.String(), errB.String(), code, nil
+	}
 
 	// Persistent warm Silicon container fast path
 	if backend == "silicon" && cfg.Warm {
 		ensureWarm := func() error {
-			chk := exec.Command(dockerBin, "inspect", "-f", "{{.State.Running}}", warmViperContainerName)
+			chk := exec.Command(dockerBin, "inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"aion.hardened\"}}", warmViperContainerName)
 			chk.Env = gnoproveEnv()
-			if b, err := chk.Output(); err == nil && strings.TrimSpace(string(b)) == "true" {
+			if b, err := chk.Output(); err == nil && strings.TrimSpace(string(b)) == "true "+viperDockerHardenedLabel {
 				return nil
 			}
 			_ = exec.Command(dockerBin, "rm", "-f", warmViperContainerName).Run()
-			startArgs := []string{"run", "-d", "--rm", "--name", warmViperContainerName, "--entrypoint", "sh", img, "-c", "sleep infinity"}
+			startArgs := append([]string{"run", "-d", "--rm", "--name", warmViperContainerName}, viperDockerHardening()...)
+			startArgs = append(startArgs, "--entrypoint", "sh", img, "-c", "sleep infinity")
 			sc := exec.Command(dockerBin, startArgs...)
 			sc.Env = gnoproveEnv()
 			if out, err := sc.CombinedOutput(); err != nil {
@@ -747,37 +782,35 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 			if err := ensureWarm(); err != nil {
 				return "", "", 1, err
 			}
-			// Copy file into container `/tmp/<base>` so arbitrary host dirs work seamlessly.
-			cpCmd := exec.Command(dockerBin, "cp", absVpr, warmViperContainerName+":/tmp/"+vprBase)
+			// Stream the file in (docker cp cannot write the tmpfs /tmp); a unique name keeps
+			// checks that share the container from reading each other's file.
+			job := fmt.Sprintf("job_%d_%s", time.Now().UnixNano(), vprBase)
+			if !reDockerJobName.MatchString(job) {
+				return "", "", 1, fmt.Errorf("unexpected .vpr file name %q", vprBase)
+			}
+			src, err := os.Open(absVpr)
+			if err != nil {
+				return "", "", 1, err
+			}
+			cpCmd := exec.CommandContext(ctx, dockerBin, "exec", "-i", warmViperContainerName, "sh", "-c", "cat > /tmp/"+job)
+			cpCmd.Stdin = src
 			cpCmd.Env = gnoproveEnv()
-			if out, err := cpCmd.CombinedOutput(); err != nil {
-				return "", "", 1, fmt.Errorf("docker cp failed: %v (%s)", err, strings.TrimSpace(string(out)))
+			out, err := cpCmd.CombinedOutput()
+			_ = src.Close()
+			if err != nil {
+				return "", "", 1, fmt.Errorf("copy into warm container failed: %v (%s)", err, strings.TrimSpace(string(out)))
 			}
 			cexFlag := ""
 			if cfg.WantCounterexample {
 				cexFlag = " --counterexample variables"
 			}
-			inner := fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 4 --exhaleMode 2 --proverArgs memory_max_size=2000 --proverConfigArgs smt.arith.solver=6%s /tmp/%s", cexFlag, vprBase)
-			ec := exec.Command(dockerBin, "exec", warmViperContainerName, "sh", "-c", inner)
-			ec.Env = gnoproveEnv()
-			var out, errB bytes.Buffer
-			ec.Stdout = &out
-			ec.Stderr = &errB
-			runErr := ec.Run()
-			code := 0
-			if runErr != nil {
-				if ee, ok := runErr.(*exec.ExitError); ok {
-					code = ee.ExitCode()
-				} else {
-					return out.String(), errB.String(), 1, runErr
-				}
-			}
-			return out.String(), errB.String(), code, nil
+			inner := fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 4 --exhaleMode 2 --proverArgs memory_max_size=2000 --proverConfigArgs smt.arith.solver=6%s /tmp/%s; rc=$?; rm -f /tmp/%s; exit $rc", cexFlag, job, job)
+			return runDocker(exec.CommandContext(ctx, dockerBin, "exec", warmViperContainerName, "sh", "-c", inner), warmViperContainerName)
 		}
 
 		out, errS, code, err := runInWarm()
 		comb := out + errS
-		if err != nil || strings.Contains(comb, "OutOfMemoryError") || strings.Contains(comb, ": EOF") {
+		if ctx.Err() == nil && (err != nil || strings.Contains(comb, "OutOfMemoryError") || strings.Contains(comb, ": EOF")) {
 			_ = exec.Command(dockerBin, "rm", "-f", warmViperContainerName).Run()
 			out, errS, code, err = runInWarm()
 		}
@@ -785,7 +818,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 	}
 
 	// Ephemeral Docker run for Carbon or non-warm Silicon
-	runArgs := []string{"run", "--rm", "-v", vprDir + ":/work:ro"}
+	name := fmt.Sprintf("aion-viper-%d-%d", os.Getpid(), time.Now().UnixNano())
+	runArgs := append([]string{"run", "--rm", "--name", name}, viperDockerHardening()...)
+	runArgs = append(runArgs, "-v", vprDir+":/work:ro")
 	var inner string
 	if backend == "carbon" {
 		inner = fmt.Sprintf("java -Xmx2g -Xss128m -cp /viper/backends/viperserver.jar:/gobra/gobra.jar viper.carbon.Carbon --z3Exe /usr/bin/z3 --boogieExe /boogie/Boogie /work/%s", vprBase)
@@ -797,21 +832,37 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		inner = fmt.Sprintf("java -Xmx2g -Xss128m -cp /gobra/gobra.jar:/viper/backends/viperserver.jar viper.silicon.SiliconRunner --numberOfParallelVerifiers 4 --exhaleMode 2 --proverArgs memory_max_size=2000 --proverConfigArgs smt.arith.solver=6%s /work/%s", cexFlag, vprBase)
 	}
 	runArgs = append(runArgs, "--entrypoint", "sh", img, "-c", inner)
-	cmd := exec.Command(dockerBin, runArgs...)
-	cmd.Env = gnoproveEnv()
-	var out, errB bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errB
-	runErr := cmd.Run()
-	code := 0
-	if runErr != nil {
-		if ee, ok := runErr.(*exec.ExitError); ok {
-			code = ee.ExitCode()
-		} else {
-			return out.String(), errB.String(), 1, runErr
-		}
+	return runDocker(exec.CommandContext(ctx, dockerBin, runArgs...), name)
+}
+
+const viperDockerHardenedLabel = "1"
+
+var reDockerJobName = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// viperDockerHardening confines a solver container: no network, read-only root with a small
+// /tmp, no capabilities or privilege gain, and bounded processes and memory.
+func viperDockerHardening() []string {
+	return []string{
+		"--label", "aion.hardened=" + viperDockerHardenedLabel,
+		"--network=none",
+		"--read-only",
+		"--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m",
+		"--workdir", "/tmp",
+		"--cap-drop=ALL",
+		"--security-opt=no-new-privileges",
+		"--pids-limit=512",
+		"--memory=5g",
+		"--memory-swap=5g",
 	}
-	return out.String(), errB.String(), code, nil
+}
+
+// viperNativeConfinable says whether a native solver run would get OS confinement (Seatbelt).
+func viperNativeConfinable(cfg ViperConfig) bool {
+	if cfg.NoSandbox || os.Getenv("AION_VIPER_NO_SANDBOX") == "1" {
+		return false
+	}
+	_, ok := viperOSSandboxAvailable()
+	return ok
 }
 
 var reViperSuccess = regexp.MustCompile(`(?mi)^\s*(?:(?:silicon|carbon) finished verification successfully\b.*|no errors found\.?)\s*$`)

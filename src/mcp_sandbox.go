@@ -698,7 +698,8 @@ func runMCPViperVerify(code, fnFilter, backend string, mutate bool, mutateLimit 
 	vcfg.Enabled = true
 	vcfg.Backend = backend
 	vcfg.BackendExplicit = true
-	vcfg.Incremental = true
+	vcfg.Incremental = false // untrusted input must not read or fill the shared result cache
+	vcfg.RequireConfinement = true
 	vcfg.Mutate = mutate
 	vcfg.MutateLimit = mutateLimit
 	if len(onlyFns) > 0 {

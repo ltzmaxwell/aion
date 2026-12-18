@@ -50,6 +50,7 @@ type ProveAssistOptions struct {
 func (o ProveAssistOptions) viperConfig() ViperConfig {
 	cfg := defaultViperConfig()
 	cfg.Ctx = o.Ctx
+	cfg.RequireConfinement = o.Sandbox != nil
 	return cfg
 }
 
