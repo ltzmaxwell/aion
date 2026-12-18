@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Dep pins an imported package to the cert its proofs are trusted from.
@@ -27,8 +30,12 @@ type Unit struct {
 	Deps     []Dep
 }
 
-func depContractedFns(f *File) []string {
-	var out []string
+// depRequiredObligations lists what a certificate of package f must hold proven, so it cannot
+// leave a promise out: each ensures and preserves (spec-only, ghost and lemma ones too) and each
+// lemma body by clause, and a struct-invariant check wherever a function builds such a struct.
+// loopFns have loop invariants; they only need some proven obligation.
+func depRequiredObligations(f *File) (keys map[string]string, loopFns []string) {
+	keys = map[string]string{}
 	var hasLinearInv func([]Stmt) bool
 	hasLinearInv = func(stmts []Stmt) bool {
 		for _, st := range stmts {
@@ -70,25 +77,125 @@ func depContractedFns(f *File) []string {
 		}
 		return false
 	}
+	ruled := map[string]bool{}
+	for _, sd := range f.Structs {
+		if !sd.Imported && len(sd.TypeParams) == 0 && len(sd.Invariants) > 0 {
+			ruled[sd.Name] = true
+		}
+	}
 	for _, fn := range f.Funcs {
 		if fn.ExternABI != "" || fn.Imported || len(fn.TypeParams) > 0 {
 			continue
 		}
-		need := false
+		clauses := 0
 		for _, ct := range fn.Contracts {
-			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) {
-				need = true
-				break
+			if ct.Kind == "ensures" || ct.Kind == "preserves" {
+				keys[fmt.Sprintf("%s:%s:%d:%d", fn.Name, ct.Kind, ct.Span.Line, ct.Span.Col)] =
+					fmt.Sprintf("%s of %q at L%d:%d", ct.Kind, fn.Name, ct.Span.Line, ct.Span.Col)
+				clauses++
 			}
 		}
-		if !need && hasLinearInv(fn.Body) {
-			need = true
+		if fn.Ghost {
+			if clauses == 0 {
+				keys[fmt.Sprintf("%s:lemma:%d:%d", fn.Name, fn.Span.Line, fn.Span.Col)] = fmt.Sprintf("lemma body of %q", fn.Name)
+			}
+			continue // the prover does not walk ghost bodies
 		}
-		if need {
-			out = append(out, fn.Name)
+		if hasLinearInv(fn.Body) {
+			loopFns = append(loopFns, fn.Name)
+		}
+		// Literals in ghost code and loop clauses are not checked at run time, so not here either.
+		skip := map[Expr]bool{}
+		mark := func(e Expr) { skip[e] = true }
+		visitStmts(fn.Body, func(e Expr) {
+			if sl, ok := e.(*StructLitExpr); ok && ruled[sl.TypeName] && !skip[e] {
+				keys[fmt.Sprintf("%s:struct_invariant:%s", fn.Name, sl.TypeName)] =
+					fmt.Sprintf("struct invariant of %s built in %q", sl.TypeName, fn.Name)
+			}
+		}, func(st Stmt) {
+			switch s := st.(type) {
+			case *GhostBlockStmt:
+				visitStmts(s.Body, mark, nil)
+			case *WhileStmt:
+				for _, c := range append(append([]Contract{}, s.Invariants...), s.Decreases...) {
+					visitExpr(c.Expr, mark, nil)
+				}
+			}
+		})
+	}
+	return keys, loopFns
+}
+
+// depCoverageGap names a required obligation of dep that certificate c does not hold proven.
+func depCoverageGap(dep *File, c Cert) string {
+	have := map[string]bool{}
+	provenFns := map[string]bool{}
+	for _, ob := range c.Obligations {
+		if ob.Status != "proven" {
+			continue
+		}
+		provenFns[ob.Fn] = true
+		have[fmt.Sprintf("%s:%s:%d:%d", ob.Fn, ob.Kind, ob.Line, ob.Col)] = true
+		if ob.Kind == "struct_invariant" {
+			have[fmt.Sprintf("%s:struct_invariant:%s", ob.Fn, ob.Callee)] = true
 		}
 	}
-	return out
+	keys, loopFns := depRequiredObligations(dep)
+	missing := []string{}
+	for k, what := range keys {
+		if !have[k] {
+			missing = append(missing, what)
+		}
+	}
+	for _, fn := range loopFns {
+		if !provenFns[fn] {
+			missing = append(missing, fmt.Sprintf("loop invariants of %q", fn))
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	sort.Strings(missing)
+	return missing[0]
+}
+
+// depTier2Gap names how a dependency certificate's Tier-2 claim is weaker than this run
+// allows (need: the Viper run of the importing unit, if any), or returns "".
+func depTier2Gap(c Cert, need *ViperConfig) string {
+	var vp *ViperInfo
+	var gp *GnoproveInfo
+	if c.ProverInfo != nil {
+		vp, gp = c.ProverInfo.Viper, c.ProverInfo.Gnoprove
+	}
+	for _, ob := range c.Obligations {
+		if strings.HasPrefix(ob.Solver, "viper-") && vp == nil || strings.HasPrefix(ob.Solver, "gnoprove-") && gp == nil {
+			return fmt.Sprintf("obligation on %q is credited to %s but no such run is recorded", ob.Fn, ob.Solver)
+		}
+	}
+	overflow, vacuity, strictAI := true, true, true
+	if need != nil && need.Enabled {
+		overflow, vacuity, strictAI = need.CheckOverflow, need.Vacuity, need.StrictAI
+	}
+	weak := func(tool string, avail bool, verdict string, dropped int, ov, va, sa bool) string {
+		if !avail || verdict != "verified" || dropped > 0 {
+			return fmt.Sprintf("its %s run is not a complete verified run (available=%v verdict=%q dropped=%d)", tool, avail, verdict, dropped)
+		}
+		if overflow && !ov || vacuity && !va || strictAI && !sa {
+			return fmt.Sprintf("its %s run turned checks off (check_overflow=%v vacuity=%v strict_ai=%v)", tool, ov, va, sa)
+		}
+		return ""
+	}
+	if vp != nil {
+		if w := weak("Viper", vp.Available, vp.Verdict, vp.Dropped, vp.CheckOverflow, vp.Vacuity, vp.StrictAI); w != "" {
+			return w
+		}
+	}
+	if gp != nil {
+		if w := weak("gnoprove", gp.Available, gp.Verdict, gp.Dropped, gp.CheckOverflow, gp.Vacuity, gp.StrictAI); w != "" {
+			return w
+		}
+	}
+	return ""
 }
 
 // unprovenNopanicIn names a function of dep whose `nopanic` the certificate does not back up.
@@ -178,6 +285,52 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// DepTrust says which dependency certificates loadUnit may take without proving them here.
+type DepTrust struct {
+	PubKey ed25519.PublicKey // --pubkey: certificates signed with it are taken as given
+	Viper  *ViperConfig      // the importing unit's Viper run: dep Tier-2 claims must be as strong
+}
+
+// provedHere holds the cert_hash of every proven certificate this process built from its own
+// proof; equal hash means equal content, so such a certificate needs no signature.
+var provedHere sync.Map
+
+func markProvedHere(c Cert) {
+	if c.Status == "proven" && c.CertHash != "" {
+		provedHere.Store(c.CertHash, true)
+	}
+}
+
+func isProvedHere(c Cert) bool {
+	_, ok := provedHere.Load(c.CertHash)
+	return ok
+}
+
+// depCertSignedBy checks c's signature, if it has one: against pub when set, else against the
+// key it names (that only finds corruption). It reports whether pub signed c; errors are E306.
+func depCertSignedBy(c Cert, pub ed25519.PublicKey) (bool, error) {
+	if c.Signature == "" && c.SignerPubKey == "" {
+		if len(pub) > 0 {
+			return false, fmt.Errorf("certificate of %q is unsigned but --pubkey was given", c.Package)
+		}
+		return false, nil
+	}
+	if len(pub) > 0 {
+		if err := verifyCertSignature(c, pub); err != nil {
+			return false, errors.New(strings.TrimPrefix(err.Error(), "E306_CERT_SIGNATURE_INVALID: "))
+		}
+		return true, nil
+	}
+	raw, err := hex.DecodeString(strings.TrimSpace(c.SignerPubKey))
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return false, fmt.Errorf("malformed signer_pubkey")
+	}
+	if err := verifyCertSignature(c, ed25519.PublicKey(raw)); err != nil {
+		return false, errors.New(strings.TrimPrefix(err.Error(), "E306_CERT_SIGNATURE_INVALID: "))
+	}
+	return false, nil
+}
+
 func loadCerts(paths []string) (map[string]Cert, error) {
 	certs := map[string]Cert{}
 	for _, p := range paths {
@@ -194,15 +347,20 @@ func loadCerts(paths []string) (map[string]Cert, error) {
 	return certs, nil
 }
 
-// loadUnit loads path (file or package dir) and each import, trusting the
-// import's dep cert once its hash matches the dependency sources.
+// loadUnit loads path (file or package dir) and each import, taking the import's dep cert
+// once it matches the dependency sources and was proved in this process.
 func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
-	return loadUnitIn(path, depCerts, nil)
+	return loadUnitTrusted(path, depCerts, nil, DepTrust{})
 }
 
 // loadUnitIn is loadUnit under sandbox policy pol (nil: none). Imports then resolve only
 // inside the fixed stdlib, and the unit carries pol into check and codegen.
 func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Diagnostic, error) {
+	return loadUnitTrusted(path, depCerts, pol, DepTrust{})
+}
+
+// loadUnitTrusted is loadUnitIn that also takes dep certs signed with trust.PubKey.
+func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust DepTrust) (*Unit, *Diagnostic, error) {
 	u := &Unit{}
 	if st, err := os.Stat(path); err != nil {
 		return nil, nil, err
@@ -279,6 +437,14 @@ func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Dia
 		if err := certSelfCheck(c); err != nil {
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID", fmt.Sprintf("certificate of %q: %v", imp.Name, err))
 		}
+		if c.Package != dep.Package {
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("certificate names package %q, but the sources of %q are package %q", c.Package, imp.Name, dep.Package))
+		}
+		signed, serr := depCertSignedBy(c, trust.PubKey)
+		if serr != nil && !isProvedHere(c) {
+			return diagAt(u.File.Path, imp.Span, "E306_CERT_SIGNATURE_INVALID", fmt.Sprintf("certificate of %q: %v", imp.Name, serr))
+		}
 		if c.Status != "proven" {
 			return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
 				fmt.Sprintf("certificate of %q has status %q", imp.Name, c.Status))
@@ -298,36 +464,12 @@ func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Dia
 				fn.Ends = slices.Contains(c.TrustSummary.AlwaysEnds, fn.Name)
 			}
 		}
-		// Reject forged empty/omitted-obligation certs for packages that declare contracts or invariants.
-		if reqFns := depContractedFns(dep); len(reqFns) > 0 {
-			provenFns := map[string]bool{}
-			provenByKey := map[string]bool{}
-			for _, ob := range c.Obligations {
-				if ob.Status == "proven" {
-					provenFns[ob.Fn] = true
-					provenByKey[fmt.Sprintf("%s:%s:%d:%d", ob.Fn, ob.Kind, ob.Line, ob.Col)] = true
-				}
-			}
-			for _, fnName := range reqFns {
-				if !provenFns[fnName] {
-					return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
-						fmt.Sprintf("certificate of %q omits required proven obligations for contracted function %q", imp.Name, fnName))
-				}
-			}
-			for _, fn := range dep.Funcs {
-				if fn.Imported || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
-					continue
-				}
-				for _, ct := range fn.Contracts {
-					if ct.Kind == "ensures" {
-						key := fmt.Sprintf("%s:ensures:%d:%d", fn.Name, ct.Span.Line, ct.Span.Col)
-						if !provenByKey[key] {
-							return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
-								fmt.Sprintf("certificate of %q omits proven ensures obligation for %q at L%d:%d", imp.Name, fn.Name, ct.Span.Line, ct.Span.Col))
-						}
-					}
-				}
-			}
+		if gap := depTier2Gap(c, trust.Viper); gap != "" {
+			return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN", fmt.Sprintf("certificate of %q: %s", imp.Name, gap))
+		}
+		if gap := depCoverageGap(dep, c); gap != "" {
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("certificate of %q does not hold the %s proven", imp.Name, gap))
 		}
 		loaded[imp.Name] = true
 		for _, subImp := range dep.Imports {
@@ -354,6 +496,11 @@ func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Dia
 				return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
 					fmt.Sprintf("certificate of %q pins stale or mismatched dependency %q", imp.Name, subImp.Name))
 			}
+		}
+		// Last, so a forged cert is named by what is wrong with it.
+		if !signed && !isProvedHere(c) {
+			return diagAt(u.File.Path, imp.Span, "E306_CERT_SIGNATURE_INVALID",
+				fmt.Sprintf("certificate of %q is neither signed with --pubkey nor proved again here; drop --no-auto-certs or sign it", imp.Name))
 		}
 		if d := mergePackage(u.File, dep, imp); d != nil {
 			return d
@@ -490,6 +637,13 @@ func autoProveDepsSandbox(ctx context.Context, path string, pol *SandboxPolicy) 
 }
 
 func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsKeyed(ctx, path, existingCerts, cacheDir, vpCfg, pol, nil)
+}
+
+// autoProveDepsKeyed proves the imports of path that have no cert signed with pub among
+// existingCerts. Any other given cert only pins its package: the dependency is proved again
+// here, and a cert made for other sources is refused.
+func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig, pol *SandboxPolicy, pub ed25519.PublicKey) ([]string, func(), *Diagnostic, error) {
 	noop := func() {}
 	var rootImports []Import
 	var base string
@@ -526,12 +680,23 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 	}
 
 	have := map[string]bool{}
-	haveCertHash := map[string]string{}
-	if len(existingCerts) > 0 {
-		if certs, err := loadCerts(existingCerts); err == nil {
-			for k, c := range certs {
+	pinned := map[string]Cert{}
+	var trusted []string
+	for _, p := range existingCerts {
+		certs, err := loadCerts([]string{p})
+		if err != nil {
+			return existingCerts, noop, nil, err
+		}
+		for k, c := range certs {
+			signed, serr := depCertSignedBy(c, pub)
+			if serr != nil {
+				return existingCerts, noop, diagAt(p, Span{}, "E306_CERT_SIGNATURE_INVALID", fmt.Sprintf("--dep-cert %s: %v", p, serr)), nil
+			}
+			if signed {
 				have[k] = true
-				haveCertHash[k] = c.CertHash
+				trusted = append(trusted, p)
+			} else {
+				pinned[k] = c
 			}
 		}
 	}
@@ -551,7 +716,7 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 		cleanup = func() { _ = os.RemoveAll(tmpDir) }
 	}
 
-	allCerts := append([]string{}, existingCerts...)
+	allCerts := trusted
 	visiting := map[string]bool{}
 	var ensureDep func(impBase string, imp Import) (*Diagnostic, error)
 	ensureDep = func(impBase string, imp Import) (*Diagnostic, error) {
@@ -581,6 +746,10 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 		if d != nil {
 			return d, nil
 		}
+		if pc, ok := pinned[imp.Name]; ok && pc.FileHash != depHash {
+			return diagAt(impBase, imp.Span, "E303_CERT_STALE",
+				fmt.Sprintf("--dep-cert for %q was made for other sources (%s, now %s)", imp.Name, pc.FileHash, depHash)), nil
+		}
 		for _, sub := range depFile.Imports {
 			if sd, err := ensureDep(depDir, sub); sd != nil || err != nil {
 				return sd, err
@@ -591,7 +760,7 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 			shortHash = shortHash[:16]
 		}
 		certPath := filepath.Join(outDir, imp.Name+"_"+shortHash+".cert.json")
-		du, dd, err := loadUnitIn(depDir, allCerts, pol)
+		du, dd, err := loadUnitTrusted(depDir, allCerts, pol, DepTrust{PubKey: pub, Viper: vpCfg})
 		if err != nil || dd != nil {
 			return dd, err
 		}
@@ -666,7 +835,6 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 			}
 			allCerts = append(allCerts, unprovenPath)
 			have[imp.Name] = true
-			haveCertHash[imp.Name] = written.CertHash
 			return nil, nil
 		}
 		// Preserve an existing matching cert on disk (e.g. Ed25519-signed cert in .aion/certs)
@@ -686,7 +854,6 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 		}
 		allCerts = append(allCerts, certPath)
 		have[imp.Name] = true
-		haveCertHash[imp.Name] = written.CertHash
 		return nil, nil
 	}
 
@@ -1104,7 +1271,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				return rc
 			}
 			// All transitive dependencies of depDir were already verified in post-order above.
-			u, d3, err := loadUnit(depDir, verifiedCerts)
+			u, d3, err := loadUnitTrusted(depDir, verifiedCerts, nil, DepTrust{PubKey: verifyOpts.PubKey})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 2
@@ -1136,6 +1303,11 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 					if verr := verifyCertWithOptions(u, obs, cp, GnoproveConfig{}, vpCfg, verifyOpts); verr != nil {
 						fmt.Fprintf(os.Stderr, "mod verify FAILED for %s (%s): %v\n", imp.Path, cp, verr)
 						return 1
+					}
+					if !opts.Offline { // proved again just now
+						if vc, lerr := loadCerts([]string{cp}); lerr == nil {
+							markProvedHere(vc[imp.Name])
+						}
 					}
 					mode := "cached cert verified"
 					if opts.Offline {

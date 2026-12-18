@@ -309,7 +309,11 @@ func TestNopanicInEveryCommand(t *testing.T) {
 		ok    bool
 	}{{"whole", obs, full, true}, {"no proof", nil, full, false}, {"no trust note", obs, &silent, false}} {
 		c := filepath.Join(dir, "cert.json")
-		raw, _ := json.Marshal(buildCertFull(depHash, "lib", nil, tc.obs, tc.trust, nil))
+		cert := buildCertFull(depHash, "lib", nil, tc.obs, tc.trust, nil)
+		if tc.ok {
+			cert = certFor(u, obs) // an unsigned dep cert is only taken when proved here
+		}
+		raw, _ := json.Marshal(cert)
 		if err := os.WriteFile(c, raw, 0o644); err != nil {
 			t.Fatal(err)
 		}
