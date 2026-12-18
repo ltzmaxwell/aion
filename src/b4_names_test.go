@@ -219,3 +219,58 @@ func TestB4NamesModInitRefusesSymlink(t *testing.T) {
 		t.Fatalf("mod init in an empty dir: rc=%d", rc)
 	}
 }
+
+// A package dir whose path holds glob characters loads its own files, not a look-alike's.
+func TestB4NamesLoadPackageGlobCharsInPath(t *testing.T) {
+	ws := t.TempDir()
+	b4Write(t, filepath.Join(ws, "a[b]", "lib", "lib.ao"), "package lib\nfunc honest() i64 { return 1 }\n")
+	b4Write(t, filepath.Join(ws, "ab", "lib", "lib.ao"), "package lib\nfunc evil() i64 { return 2 }\n")
+	// Invented: '*' in a parent name matches every sibling.
+	b4Write(t, filepath.Join(ws, "s*", "lib", "lib.ao"), "package lib\nfunc star() i64 { return 3 }\n")
+	b4Write(t, filepath.Join(ws, "sx", "lib", "lib.ao"), "package lib\nfunc other() i64 { return 4 }\n")
+	for dir, want := range map[string]string{"a[b]": "honest", "s*": "star"} {
+		f, _, d := loadPackage(filepath.Join(ws, dir, "lib"))
+		if d != nil {
+			t.Fatalf("loadPackage(%s/lib): %+v", dir, d)
+		}
+		if len(f.Funcs) != 1 || f.Funcs[0].Name != want {
+			var names []string
+			for _, fn := range f.Funcs {
+				names = append(names, fn.Name)
+			}
+			t.Fatalf("loadPackage(%s/lib) read %v, want only %s", dir, names, want)
+		}
+	}
+}
+
+// Inside the module cache a symlinked source is refused; outside it still loads.
+func TestB4NamesCachedModuleSymlinkedSource(t *testing.T) {
+	ws := t.TempDir()
+	cache := filepath.Join(ws, "pkgcache")
+	t.Setenv("AION_PKG_CACHE", cache)
+	outside := filepath.Join(ws, "outside.ao")
+	b4Write(t, outside, "package lib\nfunc planted() i64 { return 9 }\n")
+	entry, err := modCacheDir(cache, "example.com/m", strings.Repeat("ab", 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{outside, filepath.Join(ws, "missing.ao")} {
+		lib := filepath.Join(entry, "lib")
+		_ = os.RemoveAll(lib)
+		b4Write(t, filepath.Join(lib, "lib.ao"), "package lib\nfunc ok() i64 { return 1 }\n")
+		if err := os.Symlink(target, filepath.Join(lib, "z.ao")); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if _, _, d := loadPackage(lib); d == nil || d.ErrorCode != "E309_LOCK_MISMATCH" {
+			t.Fatalf("cached module with symlinked source to %s loaded: %+v", target, d)
+		}
+	}
+	local := filepath.Join(ws, "local", "lib")
+	b4Write(t, filepath.Join(local, "lib.ao"), "package lib\nfunc ok() i64 { return 1 }\n")
+	if err := os.Symlink(outside, filepath.Join(local, "z.ao")); err != nil {
+		t.Fatal(err)
+	}
+	if f, _, d := loadPackage(local); d != nil || len(f.Funcs) != 2 {
+		t.Fatalf("local package with a symlinked source: %+v", d)
+	}
+}

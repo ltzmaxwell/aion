@@ -238,13 +238,13 @@ func diagAt(file string, sp Span, code, msg string) *Diagnostic {
 // loadPackage parses every non-test .ao file in dir into one File; the hash covers
 // names relative to dir plus bytes, so a relocated copy hashes the same.
 func loadPackage(dir string) (*File, string, *Diagnostic) {
-	allPaths, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
-	var paths []string
-	for _, p := range allPaths {
-		if strings.HasSuffix(filepath.Base(p), "_test.ao") {
-			continue
+	paths, err := packageSources(dir, false)
+	if err != nil {
+		code := "E307_PKG_INVALID"
+		if errors.Is(err, errCachedSymlink) {
+			code = "E309_LOCK_MISMATCH"
 		}
-		paths = append(paths, p)
+		return nil, "", diagAt(dir, Span{}, code, err.Error())
 	}
 	sort.Strings(paths)
 	if len(paths) == 0 {
@@ -284,6 +284,45 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 	}
 	lowerPackage(pkg)
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+var errCachedSymlink = errors.New("symlinked source file inside a cached module")
+
+// packageSources lists dir's *_test.ao files (tests) or its other .ao files, reading the
+// directory itself: a glob would take [ * ? in dir as a pattern and read another directory.
+// Only regular files count; in the module cache a symlink is refused (it is not hashed).
+func packageSources(dir string, tests bool) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil // as a glob would: no sources
+	}
+	cached := inModuleCache(dir)
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".ao") || strings.HasSuffix(name, "_test.ao") != tests || e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if e.Type()&os.ModeSymlink != 0 {
+			if cached {
+				return nil, fmt.Errorf("%w: %s", errCachedSymlink, p)
+			}
+			if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
+				return nil, fmt.Errorf("source %s is not a regular file", p)
+			}
+		} else if !e.Type().IsRegular() {
+			return nil, fmt.Errorf("source %s is not a regular file", p)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// inModuleCache reports whether dir lies in the cache of fetched modules.
+func inModuleCache(dir string) bool {
+	root, err := aionPkgCacheRoot()
+	return err == nil && isPathWithinRoot(canonicalDir(root), canonicalDir(dir))
 }
 
 // DepTrust says which dependency certificates loadUnit may take without proving them here.
