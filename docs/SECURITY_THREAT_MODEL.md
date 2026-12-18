@@ -23,17 +23,19 @@ Before a C file is even emitted or compiled (`0 ms` rejection):
 - **Non-forgeable capability tickets (`--strict-caps` forced on):** every side effect requires an explicit capability value rooted in `func main(os OS)` and checked against `SandboxPolicy.checkCapMethod`.
 - **Fail-closed capability defaults:** `defaultSandboxPolicy()` grants `IO` only (NO `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `GPU`, `Env`, `Exec`, `trap_shutdown`).
 - **Flag-order safety:** `--dir-ro <path>` sets `ForceDirRO = true`, keeping the directory read-only even if `--allow-caps=io,dir` appears later on the command line.
-- **No FFI or arbitrary local imports:** `extern "C"` declarations and non-`std/*` package imports (`import "../..."` or locked Git deps) are rejected statically with `E107`/`E108_SANDBOX_CAP_DENIED`.
+- **No FFI or arbitrary local imports:** `extern "C"` declarations and non-`std/*` package imports (`import "../..."` or locked Git deps) are rejected statically with `E107`/`E108_SANDBOX_CAP_DENIED`. `std/*` is read only from the stdlib beside the `aionc` executable (never `AION_STDLIB`, `aion.mod` or the working folder).
+- **Policy validation:** each `--allow-net` entry must be `host:port` (port 1–65535, IPv6 bracketed, no zones); `--allow-net`/`--dir` given without the `net`/`dir` capability are dropped; a `--dir` that cannot be resolved fails before the build. Policy strings put into C `#define`s escape `?` (no trigraphs).
+- **Bounded build:** one deadline, `max(60s, 6 × --timeout-ms)`, covers loading, checking, proving (each z3 query included) and the C compile, for `aion_sandbox_run`, `aion_check_proof` and the Viper tools' loading. A compile-time const string is at most 1 MiB, and at most 16 MiB per file. `aionc sandbox -` reads at most 1 MiB of stdin.
 - **MCP JSON-RPC input hardening (`src/mcp_sandbox.go`):**
-  - Bounded request lines (`2 MiB`), bounded source payloads (`1 MiB`), bounded arg count (`128`) and total arg bytes (`64 KiB`), and NUL-byte rejection (`-32602`) on both `code` and `args`.
-  - Ephemeral temp directories per tool call (cleaned immediately) and read-only policy introspection (`aion_sandbox_policy`) — the MCP client can never escalate host-configured capabilities.
+  - Bounded request lines (`2 MiB`; a longer line is skipped, and past `64 MiB` the session ends), bounded source payloads (`1 MiB`), bounded arg count (`128`) and total arg bytes (`64 KiB`), and NUL-byte rejection (`-32602`) on both `code` and `args`.
+  - Ephemeral temp directories per tool call (cleaned immediately) and read-only policy introspection (`aion_sandbox_policy`) — the MCP client can never escalate host-configured capabilities. Each call carries its own policy (no shared global), and host temp paths appear as `$TMPDIR` in tool output.
 
 ### Layer 2 — Hardened C11 Runtime Handles (`src/runtime_sys.go`, `src/codegen_c.go`)
 
 Even if a program is granted `Dir` or `Net`:
 - **Pinned `Dir` handle (`root_fd` + `openat(O_NOFOLLOW)`):** `os.dir(...)` resolves relative to the sandbox root, rejects `..` traversal components, and uses kernel `O_NOFOLLOW` so symlinks pointing outside `--dir` (e.g. `evil_link -> /etc/hosts`) trap at runtime.
 - **Generational fd tables:** `Dir`/`Net` descriptors are never exposed as raw forgeable integers to user code.
-- **Deterministic Perceus memory cap (`AION_MAX_MEM_BYTES`):** every heap allocation updates Perceus live-byte accounting and exits deterministically with `exit_code = 98` upon hitting `--max-mem-mb`.
+- **Deterministic Perceus memory cap (`AION_MAX_MEM_BYTES`):** every heap allocation, including runtime scratch buffers (exec argv, select waiters, GPU, file reads) and thread stacks, updates live-byte accounting (a negative size is an error) and exits deterministically with `exit_code = 98` upon hitting `--max-mem-mb`. Network reads ask for at most 1 GiB per call.
 - **Wall-clock supervision & output caps:** stdout/stderr are capped (`--max-output`, default `64 KiB`), and expired runs receive process-group `SIGKILL` (`exit_code = 124`, `timed_out = true`).
 
 ### Layer 3 — OS Kernel Confinement (`src/sandbox_os_unix.go`, `src/sandbox_os_c.go`)
