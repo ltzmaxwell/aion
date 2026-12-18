@@ -23,7 +23,8 @@ type varInfo struct {
 	maxCaptureDepth int
 	capturedByRef   []string
 	capturedVars    []string
-	capturesCap     bool
+	capturesCap     bool // its function value may run with a captured capability
+	capFixed        bool // it writes back to a caller's place, so it must not take such a value
 	nonSend         bool
 	isKnownSendFn   bool
 }
@@ -47,7 +48,6 @@ type Checker struct {
 	inGhost             bool
 	inSpecExpr          bool
 	lastFnCaptures      []CaptureInfo
-	lastCapturesCap     bool
 	lastMaxCaptureDepth int
 	exprTypes           map[Expr]TypeRef
 	resolvedCalls       map[*CallExpr]*FnDecl
@@ -687,6 +687,55 @@ func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// paramsHaveCap reports whether a signature shows authority: a parameter holds a capability.
+func (c *Checker) paramsHaveCap(ps []Param) bool {
+	for _, p := range ps {
+		if c.typeContainsCap(p.Type, nil) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) typesHaveCap(ts []TypeRef) bool {
+	for _, t := range ts {
+		if c.typeContainsCap(t, nil) {
+			return true
+		}
+	}
+	return false
+}
+
+// capMarked marks a function value read from a place that may hold a capability-capturing closure.
+func capMarked(ty TypeRef, marked bool) TypeRef {
+	ty.CapCapture = ty.Name == "Func" && marked
+	return ty
+}
+
+// refuseCapClosure stops a capability-capturing closure from reaching a place whose type shows
+// no capability: code reading it there would gain authority its signature does not show.
+func (c *Checker) refuseCapClosure(ty TypeRef, sp Span, where string) *Diagnostic {
+	if !c.strictCaps || ty.Name != "Func" || !ty.CapCapture {
+		return nil
+	}
+	return &Diagnostic{
+		ErrorCode:     "E107_CAPABILITY_MISSING",
+		File:          c.file,
+		Span:          sp,
+		Message:       fmt.Sprintf("cannot smuggle capability-capturing closure into %s in strict capability mode", where),
+		SuggestedEdit: "pass the capability explicitly instead of capturing it inside a closure",
+	}
+}
+
+// checkCapReturn lets a capability-capturing closure leave only a closure or a function whose
+// signature shows a capability; a call to either marks its function result.
+func (c *Checker) checkCapReturn(ty TypeRef, sp Span) *Diagnostic {
+	if c.cur == nil || c.cur.Name == "<closure>" || c.paramsHaveCap(c.cur.Params) {
+		return nil
+	}
+	return c.refuseCapClosure(ty, sp, fmt.Sprintf("the result of %q, which takes no capability", c.cur.Name))
 }
 
 func (c *Checker) checkClosureNotLocked(vi *varInfo, varName string, sp Span) *Diagnostic {
@@ -1751,6 +1800,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	c.inGhost = fn.Ghost
 	defer func() { c.inGhost = prevInGhost }()
 	paramDecls := make(map[string]Span, len(fn.Params))
+	sigCap := c.paramsHaveCap(fn.Params)
 	for _, p := range fn.Params {
 		sd := 1
 		if p.Mode == ModeMut {
@@ -1768,6 +1818,8 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 			isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
 			scopeDepth:      sd,
 			maxCaptureDepth: mcd,
+			capturesCap:     sigCap,
+			capFixed:        p.Mode == ModeMut,
 		}
 		paramDecls[p.Name] = p.Span
 	}
@@ -2803,7 +2855,6 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 	switch s := st.(type) {
 	case *VarDeclStmt:
 		c.lastFnCaptures = nil
-		c.lastCapturesCap = false
 		c.lastMaxCaptureDepth = 0
 		isGhostDecl := s.Ghost || c.inGhost
 		if !isGhostDecl {
@@ -2821,7 +2872,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		caps := c.lastFnCaptures
-		capsCap := c.lastCapturesCap
+		capsCap := ty.CapCapture
 		if s.Type != nil {
 			if err := c.checkTypeKnown(*s.Type, s.Span); err != nil {
 				return err
@@ -2907,10 +2958,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Message: "multi-value declaration requires a function call"}
 		}
 		var retTypes []TypeRef
+		retCap := false
 		if bRets, bok := c.builtinMultiRetTypes(ce); bok {
 			retTypes = bRets
 		} else if fn, fok := c.funcs[ce.Callee]; fok {
 			retTypes = fn.RetTypes
+			retCap = c.paramsHaveCap(fn.Params)
 		}
 		if len(retTypes) != len(s.Names) {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
@@ -2925,7 +2978,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err := c.declareInBlock(nm, sp); err != nil {
 					return err
 				}
-				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable, scopeDepth: len(c.blockDecls)}
+				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable, scopeDepth: len(c.blockDecls), capturesCap: retCap}
 			}
 		}
 		return nil
@@ -2941,10 +2994,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				Message: "multi-value assignment requires a function call"}
 		}
 		var retTypes []TypeRef
+		retCap := false
 		if bRets, bok := c.builtinMultiRetTypes(ce); bok {
 			retTypes = bRets
 		} else if fn, fok := c.funcs[ce.Callee]; fok {
 			retTypes = fn.RetTypes
+			retCap = c.paramsHaveCap(fn.Params)
 		}
 		if len(retTypes) != len(s.Names) {
 			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: s.Span,
@@ -2984,6 +3039,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 			if err := c.checkStore(nil, retTypes[i], vi.ty, s.Span, fmt.Sprintf("assignment to %q", nm)); err != nil {
 				return err
+			}
+			if rt := capMarked(retTypes[i], retCap); rt.CapCapture && (!vi.capturesCap || vi.capFixed) {
+				if err := c.refuseCapClosure(rt, s.Span, fmt.Sprintf("variable %q, which was declared without one or belongs to a caller", nm)); err != nil {
+					return err
+				}
+				vi.capturesCap = true
 			}
 		}
 		return nil
@@ -3054,7 +3115,6 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			}
 		}
 		c.lastFnCaptures = nil
-		c.lastCapturesCap = false
 		c.lastMaxCaptureDepth = 0
 		prevGhostAssign := c.inGhost
 		if vi.ghost {
@@ -3089,7 +3149,13 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			vi.capturedVars = nil
 			vi.capturedByRef = nil
 		}
-		vi.capturesCap = c.lastCapturesCap
+		if vty.CapCapture && (!vi.capturesCap || vi.capFixed) {
+			// The binding's mark is fixed where it is declared, so a later read cannot miss it.
+			if err := c.refuseCapClosure(vty, s.Span, fmt.Sprintf("variable %q, which was declared without one or belongs to a caller", s.Name)); err != nil {
+				return err
+			}
+			vi.capturesCap = true
+		}
 		if c.lastMaxCaptureDepth > vi.maxCaptureDepth {
 			vi.maxCaptureDepth = c.lastMaxCaptureDepth
 		}
@@ -3221,6 +3287,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err := c.checkNotScopedEscape(vty, s.Span, "field assignment"); err != nil {
 			return err
 		}
+		if !c.typeContainsCap(TypeRef{Name: sd.Name}, nil) {
+			if err := c.refuseCapClosure(vty, s.Span, fmt.Sprintf("field %s.%s of a struct without a capability", sd.Name, s.Field)); err != nil {
+				return err
+			}
+		}
 		return c.checkStore(s.Value, vty, fldType, s.Span, fmt.Sprintf("assignment to field %s.%s", s.Base, s.Field))
 
 	case *IndexAssignStmt:
@@ -3271,6 +3342,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		if err := c.checkNotScopedEscape(vty, s.Span, "slice element assignment"); err != nil {
+			return err
+		}
+		if err := c.refuseCapClosure(vty, s.Span, fmt.Sprintf("an element of %q", s.Base)); err != nil {
 			return err
 		}
 		return c.checkStore(s.Value, vty, c.elemType(vi.ty, s.Span), s.Span, fmt.Sprintf("element of %q", s.Base))
@@ -3330,7 +3404,8 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 							Message:   fmt.Sprintf("unit variant %s.%s has no payload to bind", ed.Name, v.Name),
 						}
 					}
-					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false, scopeDepth: len(c.blockDecls) + 1}
+					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false, scopeDepth: len(c.blockDecls) + 1,
+						capturesCap: c.typeContainsCap(TypeRef{Name: ed.Name}, nil)}
 				}
 			}
 			armInit := map[string]Span{}
@@ -3383,6 +3458,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err := c.checkNotScopedEscape(vty, s.Span, "return"); err != nil {
 					return err
 				}
+				if err := c.checkCapReturn(vty, s.Span); err != nil {
+					return err
+				}
 				if i < len(c.cur.RetTypes) {
 					if err := c.checkStore(v, vty, c.cur.RetTypes[i], s.Span, "return statement"); err != nil {
 						return err
@@ -3405,6 +3483,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		if err := c.checkNotScopedEscape(vty, s.Span, "return"); err != nil {
+			return err
+		}
+		if err := c.checkCapReturn(vty, s.Span); err != nil {
 			return err
 		}
 		if err := c.checkReturnCount(s); err != nil || len(c.cur.RetTypes) > 1 {
@@ -3617,7 +3698,12 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if rootVar != nil && rootVar.scopeDepth < projDepth {
 			projDepth = rootVar.scopeDepth
 		}
-		c.vars[s.Name] = &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, projRoot: root, scopeDepth: projDepth}
+		wv := &varInfo{ty: boundTy, mutable: s.IsMut, scopedProj: true, projRoot: root, scopeDepth: projDepth}
+		wv.capturesCap = !isMutex && targetTy.CapCapture
+		if _, direct := s.Target.(*IdentExpr); direct && rootVar != nil {
+			wv.capFixed = rootVar.capFixed
+		}
+		c.vars[s.Name] = wv
 		withInit := map[string]Span{s.Name: s.Span}
 		bodyErr := c.checkScopedBlock(s.Body, withInit)
 		if hadPrev {
@@ -3935,7 +4021,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		for _, fld := range sd.Fields {
 			if fld.Name == ex.Field {
-				return fld.Type, nil
+				return capMarked(fld.Type, c.typeContainsCap(ty, nil)), nil
 			}
 		}
 		return TypeRef{}, &Diagnostic{
@@ -4019,6 +4105,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err := c.checkNotScopedEscape(ft, fld.Span, "struct literal"); err != nil {
 				return TypeRef{}, err
 			}
+			if !c.typeContainsCap(TypeRef{Name: sd.Name}, nil) {
+				if err := c.refuseCapClosure(ft, fld.Span, fmt.Sprintf("field %s.%s of a struct without a capability", sd.Name, df.Name)); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if err := c.checkStore(fld.Value, ft, df.Type, fld.Span, fmt.Sprintf("field %s.%s", sd.Name, df.Name)); err != nil {
 				return TypeRef{}, err
 			}
@@ -4093,7 +4184,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						SuggestedEdit: "move closure creation outside the `with` block or capture by value",
 					}
 				}
-				if c.typeContainsCap(capInfo.Ty, nil) || outerVi.capturesCap {
+				if c.typeContainsCap(capInfo.Ty, nil) || capMarked(outerVi.ty, outerVi.capturesCap).CapCapture {
 					capturesCap = true
 				}
 				if outerVi.nonSend {
@@ -4141,17 +4232,20 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			outerDepth := len(savedDecls)
 			outerMCD := 0
 			outerMutRef := false
+			outerFixed := false
 			if ov, ok := savedVars[capInfo.Name]; ok {
 				outerMut = ov.mutable
 				outerCap = ov.capturesCap
 				outerDepth = ov.scopeDepth
 				outerMCD = ov.maxCaptureDepth
 				outerMutRef = ov.isMutRefParam
+				outerFixed = ov.capFixed
 			}
 			innerVars[capInfo.Name] = &varInfo{
 				ty:              capInfo.Ty,
 				mutable:         capInfo.ByRef && outerMut,
 				capturesCap:     outerCap,
+				capFixed:        outerFixed,
 				scopeDepth:      outerDepth,
 				maxCaptureDepth: outerMCD,
 				isMutRefParam:   outerMutRef,
@@ -4160,6 +4254,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		var ptypes []TypeRef
 		closDecls := make(map[string]Span, len(ex.Params))
 		closDepth := len(savedDecls) + 1
+		closSigCap := c.paramsHaveCap(ex.Params)
 		for _, p := range ex.Params {
 			pDepth := closDepth
 			if p.Mode == ModeMut {
@@ -4175,6 +4270,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				isMutRefParam:   p.Mode == ModeMut && p.Type.Name == "Ref",
 				scopeDepth:      pDepth,
 				maxCaptureDepth: pMCD,
+				capturesCap:     closSigCap,
 			}
 			ptypes = append(ptypes, p.Type)
 			closDecls[p.Name] = p.Span
@@ -4215,10 +4311,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		for _, capInfo := range caps {
 			c.lastFnCaptures = append(c.lastFnCaptures[:len(c.lastFnCaptures):len(c.lastFnCaptures)], c.heldCaptures(capInfo.Name)...)
 		}
-		c.lastCapturesCap = capturesCap
 		c.lastMaxCaptureDepth = maxCapDepth
 		rt := ex.RetType
-		return TypeRef{Name: "Func", Scoped: ex.Scoped, NonSend: capturesNonSend, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
+		return TypeRef{Name: "Func", Scoped: ex.Scoped, NonSend: capturesNonSend, CapCapture: capturesCap, FnParams: ptypes, FnRet: &rt, Span: ex.Span}, nil
 
 	case *SliceExpr:
 		vi, ok := c.vars[ex.Base]
@@ -4352,9 +4447,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if len(vi.capturedVars) > 0 {
 			c.lastFnCaptures = c.heldCaptures(ex.Name)
 		}
-		c.lastCapturesCap = vi.capturesCap
 		c.lastMaxCaptureDepth = vi.maxCaptureDepth
-		ty := vi.ty
+		ty := capMarked(vi.ty, vi.capturesCap)
 		ty.NonSend = ty.NonSend || ty.Name == "Func" && vi.nonSend
 		return ty, nil
 
@@ -4568,7 +4662,6 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		var mutBorrowed []borrowedPlace
 		var anyBorrowed []borrowedPlace
 		argTypes := make([]TypeRef, 0, len(ex.Args))
-		argCapsCap := make([]bool, 0, len(ex.Args))
 
 		args := ex.Args
 		calleeFn := c.funcs[ex.Callee]
@@ -4675,7 +4768,6 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			c.lastFnCaptures = nil
-			c.lastCapturesCap = false
 			c.lastMaxCaptureDepth = 0
 			prevArgGhost := c.inGhost
 			if calleeFn != nil && i < len(calleeFn.Params) && calleeFn.Params[i].Ghost {
@@ -4698,7 +4790,6 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			argTypes = append(argTypes, ty)
-			argCapsCap = append(argCapsCap, c.lastCapturesCap)
 
 			// Apply move semantics for `sink`
 			if effMode == ModeSink {
@@ -4726,8 +4817,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				if err := c.checkStore(a.Expr, aty, params[ai].Type, a.Span, where); err != nil {
 					return TypeRef{}, err
 				}
+				if !c.paramsHaveCap(params) {
+					if err := c.refuseCapClosure(aty, a.Span, fmt.Sprintf("interface method %q, which takes no capability", ex.Callee)); err != nil {
+						return TypeRef{}, err
+					}
+				}
 			}
-			return ifaceCall.RetType, nil
+			return capMarked(ifaceCall.RetType, c.paramsHaveCap(params)), nil
 		}
 
 		if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
@@ -4745,6 +4841,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						}
 						if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, fmt.Sprintf("enum payload %s.%s", ed.Name, v.Name)); err != nil {
 							return TypeRef{}, err
+						}
+						if !c.typeContainsCap(TypeRef{Name: ed.Name}, nil) {
+							if err := c.refuseCapClosure(argTypes[0], args[0].Span, fmt.Sprintf("payload of %s.%s, an enum without a capability", ed.Name, v.Name)); err != nil {
+								return TypeRef{}, err
+							}
 						}
 						if err := c.checkStore(args[0].Expr, argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
 							return TypeRef{}, err
@@ -4834,22 +4935,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						SuggestedEdit: fmt.Sprintf("declare parameter %q as `scoped func(...)` or avoid capturing `Ref[T]`", fn.Params[i].Name),
 					}
 				}
-				if c.strictCaps && i < len(argCapsCap) && argCapsCap[i] {
-					calleeHasCap := false
-					for _, cp := range fn.Params {
-						if c.typeContainsCap(cp.Type, nil) {
-							calleeHasCap = true
-							break
-						}
-					}
-					if !calleeHasCap {
-						return TypeRef{}, &Diagnostic{
-							ErrorCode:     "E107_CAPABILITY_MISSING",
-							File:          c.file,
-							Span:          args[i].Span,
-							Message:       fmt.Sprintf("cannot smuggle capability-capturing closure into capability-free function %q in strict capability mode", fn.Name),
-							SuggestedEdit: fmt.Sprintf("pass the capability explicitly to %q instead of capturing it inside a closure", fn.Name),
-						}
+				if !c.paramsHaveCap(fn.Params) {
+					if err := c.refuseCapClosure(at, args[i].Span, fmt.Sprintf("capability-free function %q", fn.Name)); err != nil {
+						return TypeRef{}, err
 					}
 				}
 			}
@@ -4861,7 +4949,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					return TypeRef{}, err
 				}
 			}
-			return fn.RetType, nil
+			return capMarked(fn.RetType, c.paramsHaveCap(fn.Params)), nil
 		}
 		if vi, ok := c.vars[ex.Callee]; ok && vi.ty.Name == "Func" {
 			if c.cur != nil && (c.cur.Attr == "pure" || c.cur.Attr == "kernel") {
@@ -4884,6 +4972,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					Message:   fmt.Sprintf("function value %q expects %d arguments, got %d", ex.Callee, len(vi.ty.FnParams), len(argTypes)),
 				}
 			}
+			// The value's own parameters must show a capability before it may take such a closure.
+			fnCap := vi.ty.DType != "?" && c.typesHaveCap(vi.ty.FnParams)
+			for i, at := range argTypes {
+				if !fnCap {
+					if err := c.refuseCapClosure(at, args[i].Span, fmt.Sprintf("function value %q, which takes no capability", ex.Callee)); err != nil {
+						return TypeRef{}, err
+					}
+				}
+			}
 			if vi.ty.DType == "?" {
 				return TypeRef{Name: "i64", Span: ex.Span}, nil
 			}
@@ -4898,9 +4995,15 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			if vi.ty.FnRet != nil {
-				return *vi.ty.FnRet, nil
+				return capMarked(*vi.ty.FnRet, fnCap || vi.capturesCap), nil
 			}
 			return TypeRef{}, nil
+		}
+		// Built-ins that keep a value (push, map_set, chan_send, new, ...) would hide the closure.
+		for i, at := range argTypes {
+			if err := c.refuseCapClosure(at, args[i].Span, fmt.Sprintf("built-in %q", ex.Callee)); err != nil {
+				return TypeRef{}, err
+			}
 		}
 		if c.inGhost && isImpureBuiltin(ex.Callee) {
 			return TypeRef{}, &Diagnostic{
