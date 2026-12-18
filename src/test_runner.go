@@ -236,7 +236,7 @@ func discoverTestGroups(targets []string) ([][]string, error) {
 		if err != nil || seenDirs[abs] {
 			return
 		}
-		matches, _ := filepath.Glob(filepath.Join(abs, "*_test.ao"))
+		matches, _ := packageSources(abs, true)
 		sort.Strings(matches)
 		if len(matches) > 0 {
 			seenDirs[abs] = true
@@ -329,12 +329,9 @@ func checkTestSignature(file string, fn *FnDecl) *Diagnostic {
 // isMainProgram tells if the `package main` files of dir form one program. Separate scripts
 // that each have a main do not, so a test next to them stands alone.
 func isMainProgram(dir string) bool {
-	files, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
+	files, _ := packageSources(dir, false)
 	mains, n := 0, 0
 	for _, p := range files {
-		if strings.HasSuffix(p, "_test.ao") {
-			continue
-		}
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			return false
@@ -420,6 +417,14 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		}
 	}
 
+	// The staged copy lies outside the module, and staging resolves imports through aion.lock:
+	// check that lock here first.
+	if d := lockGate(origDir); d != nil {
+		res.failed = true
+		res.diag = d
+		return res
+	}
+
 	// Stage a synthetic package `main` directory containing the package (if white-box),
 	// the test files, and a generated test harness `main()`.
 	tmpParent, err := os.MkdirTemp("", "aion_test_*")
@@ -439,11 +444,13 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 
 	realPath := map[string]string{} // staged copy -> user's file
 	if isWhiteBox {
-		pkgFiles, _ := filepath.Glob(filepath.Join(origDir, "*.ao"))
+		pkgFiles, err := packageSources(origDir, false)
+		if err != nil {
+			res.failed = true
+			res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
+			return res
+		}
 		for _, pf := range pkgFiles {
-			if strings.HasSuffix(filepath.Base(pf), "_test.ao") {
-				continue
-			}
 			if err := stageTestSource(pf, filepath.Join(stageDir, filepath.Base(pf)), origDir); err != nil {
 				res.failed = true
 				res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)

@@ -532,7 +532,7 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		return err
 	}
 	var got Cert
-	if err := json.Unmarshal(raw, &got); err != nil {
+	if err := decodeStrictJSON(raw, &got); err != nil {
 		return fmt.Errorf("E304_CERT_INVALID: %v", err)
 	}
 	if got.FileHash != u.FileHash {
