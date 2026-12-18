@@ -40,6 +40,8 @@ type LockedDep struct {
 	Commit       string          `json:"commit"`
 	TreeHash     string          `json:"tree_hash"`
 	Packages     []LockedPackage `json:"packages"`
+	// Indirect: required by a locked module's own aion.mod, not by the root aion.mod.
+	Indirect bool `json:"indirect,omitempty"`
 }
 
 // LockedPackage records the verified source and certificate hash of one package inside a LockedDep.
@@ -348,6 +350,40 @@ func checkLockShape(lk *AionLock) error {
 	return nil
 }
 
+// resolveTransitiveGitURL resolves the URL of a require found in a fetched module's aion.mod;
+// a local path there would name a place on this machine, so only URLs are taken.
+func resolveTransitiveGitURL(modPath, rawURL string) (string, error) {
+	u := strings.TrimSpace(rawURL)
+	if u != "" {
+		isURL := false
+		for _, p := range []string{"https://", "http://", "ssh://", "git@", "file://"} {
+			isURL = isURL || strings.HasPrefix(u, p)
+		}
+		if !isURL {
+			return "", fmt.Errorf("E309_LOCK_MISMATCH: module %q is required by local path %q in a fetched module's aion.mod", modPath, u)
+		}
+	}
+	return resolveGitURL("", modPath, u)
+}
+
+// cachedModRequires returns the aion.mod at the root of a fetched module, or nil if it has none.
+func cachedModRequires(dir string) (*AionMod, error) {
+	if _, err := os.Lstat(filepath.Join(dir, "aion.mod")); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	m, ok := findAionMod(dir)
+	if !ok || !samePath(m.Root, dir) {
+		return nil, fmt.Errorf("E309_LOCK_MISMATCH: cannot read aion.mod of cached module %s", dir)
+	}
+	if err := checkModRequires(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // samePath reports whether a and b name the same directory.
 func samePath(a, b string) bool {
 	if filepath.Clean(a) == filepath.Clean(b) {
@@ -364,7 +400,8 @@ type lockWant struct {
 	direct       bool
 }
 
-// lockWants collects requires in order and rejects two different refs or URLs for one module.
+// lockWants collects requires breadth-first, the root's first, and rejects two different
+// refs or URLs for one module.
 type lockWants struct {
 	m     map[string]lockWant
 	order []string
@@ -385,8 +422,26 @@ func (w *lockWants) add(r ModRequire, url, by string, direct bool) error {
 	return nil
 }
 
-// checkLockClosure checks that lk pins exactly the requires of mod, each at its requested ref
-// and URL, with an intact cached tree.
+// addModuleRequires queues the requires of the fetched module at cachedDir.
+func (w *lockWants) addModuleRequires(cachedDir, module string) error {
+	sub, err := cachedModRequires(cachedDir)
+	if err != nil || sub == nil {
+		return err
+	}
+	for _, r := range sub.Requires {
+		url, uerr := resolveTransitiveGitURL(r.Module, r.URL)
+		if uerr != nil {
+			return uerr
+		}
+		if err := w.add(r, url, module, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkLockClosure checks that lk pins exactly the requires of mod and, transitively, of every
+// locked module's own aion.mod, each at its requested ref and URL, with an intact cached tree.
 func checkLockClosure(mod *AionMod, lk *AionLock, cacheRoot string) error {
 	byMod := map[string]LockedDep{}
 	for _, dep := range lk.Dependencies {
@@ -415,6 +470,9 @@ func checkLockClosure(mod *AionMod, lk *AionLock, cacheRoot string) error {
 		if dep.URL != want.url {
 			return fmt.Errorf("E309_LOCK_MISMATCH: module %q URL mismatch (aion.mod=%q, aion.lock=%q)", name, want.url, dep.URL)
 		}
+		if dep.Indirect == want.direct {
+			return fmt.Errorf("E309_LOCK_MISMATCH: module %q has indirect=%v in aion.lock, but it is required by %s (run `aionc mod tidy`)", name, dep.Indirect, want.by)
+		}
 		cachedDir, err := modCacheDir(cacheRoot, dep.Module, dep.Commit)
 		if err != nil {
 			return err
@@ -428,6 +486,9 @@ func checkLockClosure(mod *AionMod, lk *AionLock, cacheRoot string) error {
 		}
 		if gotTree != dep.TreeHash {
 			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %q tree_hash mismatch (expected %s, got %s)", dep.Module, dep.TreeHash, gotTree)
+		}
+		if err := w.addModuleRequires(cachedDir, name); err != nil {
+			return err
 		}
 	}
 	for _, dep := range lk.Dependencies {
@@ -831,7 +892,8 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 	return locked, nil
 }
 
-// verifyAionLock checks that `aion.lock` pins exactly the requires of `aion.mod`, every cached module matches its `tree_hash`, and every locked package proves
+// verifyAionLock checks that `aion.lock` pins exactly the requires of `aion.mod` and of every
+// locked module, every cached module matches its `tree_hash`, and every locked package proves
 // live to its pinned source/cert hash. It always checks again; loads use ensureAionLock.
 func verifyAionLock(mod *AionMod) error {
 	_, err := lockVerify(mod, true)
@@ -1197,6 +1259,7 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 		Aion:         aionVer,
 		Dependencies: []LockedDep{},
 	}
+	// Lock the requires of aion.mod, then those of every fetched module's own aion.mod.
 	var w lockWants
 	for _, req := range mod.Requires {
 		gitURL, err := resolveGitURL(mod.Root, req.Module, req.URL)
@@ -1233,6 +1296,10 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 				return 1
 			}
 		}
+		if err := w.addModuleRequires(cachedDir, name); err != nil {
+			fmt.Fprintf(os.Stderr, "aionc mod tidy: %s@%s: %v\n", name, want.ref, err)
+			return 1
+		}
 		imps, err := modulePkgPaths(cachedDir, name)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -1249,6 +1316,7 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 			Commit:       commit,
 			TreeHash:     treeHash,
 			Packages:     pkgs,
+			Indirect:     !want.direct,
 		})
 		cachedDirs = append(cachedDirs, cachedDir)
 	}
@@ -1268,7 +1336,11 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 			return 1
 		}
 		dep.Packages = pkgs
-		fmt.Printf("locked  %s@%s (%s, %d pkg(s) proven)\n", dep.Module, dep.RequestedRef, dep.Commit[:12], len(pkgs))
+		note := ""
+		if dep.Indirect {
+			note = ", indirect"
+		}
+		fmt.Printf("locked  %s@%s (%s, %d pkg(s) proven%s)\n", dep.Module, dep.RequestedRef, dep.Commit[:12], len(pkgs), note)
 	}
 	if err := writeAionLock(mod.Root, newLock); err != nil {
 		fmt.Fprintln(os.Stderr, err)
