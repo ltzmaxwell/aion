@@ -65,7 +65,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 	// Third-party independent Ed25519 verification using exported SignedPayload:
 	pubBytes, _ := hex.DecodeString(gs.Attestation.SignerPubKey)
 	sigBytes, _ := hex.DecodeString(gs.Attestation.Signature)
-	if !strings.HasPrefix(gs.Attestation.SignedPayload, "aion-cert-v1:") || !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(gs.Attestation.SignedPayload), sigBytes) {
+	if !strings.HasPrefix(gs.Attestation.SignedPayload, certSigDomain) || !ed25519.Verify(ed25519.PublicKey(pubBytes), []byte(gs.Attestation.SignedPayload), sigBytes) {
 		t.Fatalf("independent Ed25519 verification of SignedPayload failed: %+v", gs.Attestation)
 	}
 	if gs.Result.Vacuity.Contracts != "PASS" || gs.Result.Vacuity.Bodies != "PASS" || gs.Backends["viper-silicon"].Image == "" {
@@ -94,7 +94,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 		{Fn: "lem", Kind: "lemma", Line: 20, Col: 1, Formula: "ghost/lemma", Status: "tier2_pending", Solver: "tier2-pending"},
 	}
 	cPend := buildCertFull("sha256:def456", "vault", nil, pendingObs, nil, computeProverInfoWithTier2(pendingObs, nil, nil))
-	gsPend, err := exportGnoSightCert(cPend, GnoSightExportOpts{PkgPath: "aion/vault"})
+	gsPend, err := exportGnoSightCert(cPend, GnoSightExportOpts{PkgPath: "aion/vault", AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert pending: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestGnoSightCertExportHonestyAndTamperRejection(t *testing.T) {
 
 	// 4. Radical Honesty: unsafe extern "C" function MUST downgrade to PARTIAL
 	cUnsafe := buildCertFull("sha256:aaa111", "ffi", nil, obs[:1], &TrustSummary{ProvenFns: []string{"settle_pair"}, UnsafeFns: []string{"raw_c_call"}}, nil)
-	gsUnsafe, err := exportGnoSightCert(cUnsafe, GnoSightExportOpts{})
+	gsUnsafe, err := exportGnoSightCert(cUnsafe, GnoSightExportOpts{AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert unsafe: %v", err)
 	}

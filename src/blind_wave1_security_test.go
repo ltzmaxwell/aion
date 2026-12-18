@@ -253,7 +253,7 @@ func runtime_div(a i64, b i64) i64 {
 	pi1 := *cleanCert.ProverInfo
 	pi1.Viper = &ViperInfo{Available: false, Verdict: "failed", Dropped: 1}
 	cleanCert = buildCertFull(cleanCert.FileHash, cleanCert.Package, cleanCert.Deps, cleanCert.Obligations, cleanCert.TrustSummary, &pi1)
-	gs1, err := exportGnoSightCert(cleanCert, GnoSightExportOpts{PkgPath: "aion/clean", Scope: "package"})
+	gs1, err := exportGnoSightCert(cleanCert, GnoSightExportOpts{PkgPath: "aion/clean", Scope: "package", AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert unexpected err: %v", err)
 	}
@@ -265,7 +265,7 @@ func runtime_div(a i64, b i64) i64 {
 	pi2 := *cleanCert2.ProverInfo
 	pi2.Gnoprove = &GnoproveInfo{Available: true, Verdict: "failed", Dropped: 1}
 	cleanCert2 = buildCertFull(cleanCert2.FileHash, cleanCert2.Package, cleanCert2.Deps, cleanCert2.Obligations, cleanCert2.TrustSummary, &pi2)
-	gs2, err := exportGnoSightCert(cleanCert2, GnoSightExportOpts{PkgPath: "aion/clean", Scope: "package"})
+	gs2, err := exportGnoSightCert(cleanCert2, GnoSightExportOpts{PkgPath: "aion/clean", Scope: "package", AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert unexpected err: %v", err)
 	}
