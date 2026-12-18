@@ -469,11 +469,13 @@ func discoverModulePackages(modDir, modPath string) ([]string, error) {
 
 // certifyModulePackages proves every library package inside modDir, writes cached certs
 // into certCacheDir, and returns the locked package metadata.
-func certifyModulePackages(modDir, modPath, certCacheDir string) ([]LockedPackage, error) {
+// A strict workspace, or a module declaring `caps strict` itself, certifies its packages strictly.
+func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([]LockedPackage, error) {
 	pkgDirs, err := discoverModulePackages(modDir, modPath)
 	if err != nil {
 		return nil, err
 	}
+	strict = strict || modDeclaresStrictCaps(modDir)
 	var locked []LockedPackage
 	for _, dir := range pkgDirs {
 		rel, rerr := filepath.Rel(modDir, dir)
@@ -500,7 +502,7 @@ func certifyModulePackages(modDir, modPath, certCacheDir string) ([]LockedPackag
 		if ld != nil {
 			return nil, fmt.Errorf("%s: [%s] %s", impPath, ld.ErrorCode, ld.Message)
 		}
-		if cd := checkFile(u.File); cd != nil {
+		if cd := checkFileCaps(u.File, strict); cd != nil {
 			return nil, fmt.Errorf("%s: [%s] %s", impPath, cd.ErrorCode, cd.Message)
 		}
 		obs, pd := proveFile(u.File)
@@ -669,7 +671,7 @@ func verifyAionLock(mod *AionMod) error {
 			if ld != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %s", lp.ImportPath, ld.Message)
 			}
-			if cd := checkFile(u.File); cd != nil {
+			if cd := checkFileCaps(u.File, mod.StrictCaps || modDeclaresStrictCaps(cachedDir)); cd != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q check failed: %s", lp.ImportPath, cd.Message)
 			}
 			obs, pd := proveFile(u.File)
@@ -890,7 +892,7 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 				return 1
 			}
 		}
-		pkgs, err := certifyModulePackages(cachedDir, req.Module, certCacheDir)
+		pkgs, err := certifyModulePackages(cachedDir, req.Module, certCacheDir, mod.StrictCaps)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to verify %s@%s: %v\n", req.Module, req.Ref, err)
 			return 1
