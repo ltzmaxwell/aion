@@ -645,8 +645,7 @@ func verifyAionLock(mod *AionMod) error {
 			cp := filepath.Join(certCacheDir, f.Package+"_"+short+".cert.json")
 			if certs, cerr := loadCerts([]string{cp}); cerr == nil {
 				if c, ok := certs[f.Package]; ok {
-					exp := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
-					if c.Prover != proverID || c.CertHash != exp.CertHash || c.FileHash != srcHash || c.Status != "proven" || exp.Status != "proven" {
+					if certSelfCheck(c) != nil || c.FileHash != srcHash || c.Status != "proven" {
 						return fmt.Errorf("E309_LOCK_MISMATCH: cached cert for %q failed integrity check", lp.ImportPath)
 					}
 					if c.CertHash != lp.CertHash {

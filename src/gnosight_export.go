@@ -93,12 +93,8 @@ type GnoSightExportOpts struct {
 // enforcing Radical Honesty (auto-downgrading excerpt/unknown/pending/unsafe/dropped certs to PARTIAL).
 func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) {
 	// 1. Recompute canonical cert_hash & status (including TrustSummary & ProverInfo) to reject any tampered certificate.
-	if strings.TrimSpace(c.FileHash) == "" {
-		return nil, fmt.Errorf("E304_CERT_INVALID: certificate file_hash is empty (refusing to export unbound cert)")
-	}
-	expected := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
-	if c.Prover != proverID || c.CertHash == "" || c.CertHash != expected.CertHash || c.Status != expected.Status {
-		return nil, fmt.Errorf("E304_CERT_INVALID: certificate hash/status/prover mismatch (refusing to export tampered cert)")
+	if err := certSelfCheck(c); err != nil {
+		return nil, fmt.Errorf("%w (refusing to export)", err)
 	}
 
 	// 2. Verify cryptographic Ed25519 signature when signed or when --pubkey is required.
