@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -272,5 +275,114 @@ func TestB4NamesCachedModuleSymlinkedSource(t *testing.T) {
 	}
 	if f, _, d := loadPackage(local); d != nil || len(f.Funcs) != 2 {
 		t.Fatalf("local package with a symlinked source: %+v", d)
+	}
+}
+
+// b4Fill sets every exported field reachable from v to a non-zero value.
+func b4Fill(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		b4Fill(v.Elem())
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				b4Fill(v.Field(i))
+			}
+		}
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		b4Fill(v.Index(0))
+	case reflect.Map:
+		v.Set(reflect.MakeMap(v.Type()))
+		k, e := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		b4Fill(k)
+		b4Fill(e)
+		v.SetMapIndex(k, e)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64, reflect.Int32:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint64, reflect.Uint32:
+		v.SetUint(1)
+	case reflect.Float64, reflect.Float32:
+		v.SetFloat(1)
+	}
+}
+
+// Everything this compiler writes into a cert or aion.lock decodes strictly.
+func TestB4NamesStrictJSONAcceptsWhatWeWrite(t *testing.T) {
+	ws := t.TempDir()
+	b4Write(t, filepath.Join(ws, "util", "util.ao"), b4UtilOne)
+	u, d, err := loadUnit(filepath.Join(ws, "util"), nil)
+	if err != nil || d != nil {
+		t.Fatalf("loadUnit: %v %+v", err, d)
+	}
+	obs, _ := proveFile(u.File)
+	_, priv, _ := ed25519.GenerateKey(nil)
+	signed, err := makeSignedCertWithTier2(u, obs, nil, nil, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var full Cert
+	b4Fill(reflect.ValueOf(&full).Elem())
+	fullRaw, _ := json.MarshalIndent(full, "", "  ")
+	vi, gi := &ViperInfo{}, &GnoproveInfo{}
+	b4Fill(reflect.ValueOf(vi).Elem())
+	b4Fill(reflect.ValueOf(gi).Elem())
+	for name, raw := range map[string][]byte{
+		"plain": makeCert(u, obs), "signed": signed, "tier2": makeCertWithTier2(u, obs, gi, vi), "every field": fullRaw,
+	} {
+		var c Cert
+		if err := decodeStrictJSON(raw, &c); err != nil {
+			t.Fatalf("%s cert refused: %v", name, err)
+		}
+	}
+	var lk AionLock
+	b4Fill(reflect.ValueOf(&lk).Elem())
+	lk.LockVersion = 1
+	if err := writeAionLock(ws, &lk); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadAionLock(ws); err != nil {
+		t.Fatalf("fresh aion.lock refused: %v", err)
+	}
+}
+
+// Unknown fields, repeated keys (also in another case, also nested) and trailing data are refused.
+func TestB4NamesStrictJSONRefuses(t *testing.T) {
+	ws := t.TempDir()
+	b4Write(t, filepath.Join(ws, "util", "util.ao"), b4UtilOne)
+	good := b4ProveDir(t, filepath.Join(ws, "util"), nil, filepath.Join(ws, "good.cert.json"))
+	raw, _ := os.ReadFile(good)
+	body := strings.TrimSpace(string(raw))
+	inner := body[1 : len(body)-1]
+	bad := map[string]string{
+		"unknown field":  `{"extra": 1,` + inner + `}`,
+		"duplicate":      `{"status": "unknown",` + inner + `}`,
+		"case duplicate": `{"Status": "unknown",` + inner + `}`,
+		"nested":         strings.Replace(body, `"fn": "one",`, `"fn": "one", "fn": "two",`, 1),
+		"trailing":       body + `{}`,
+	}
+	for name, txt := range bad {
+		p := filepath.Join(ws, "bad.cert.json")
+		b4Write(t, p, txt)
+		if _, err := loadCerts([]string{p}); err == nil || !strings.Contains(err.Error(), "E304_CERT_INVALID") {
+			t.Fatalf("%s: cert accepted: %v", name, err)
+		}
+	}
+	if bad["nested"] == body {
+		t.Fatalf("nested case did not apply")
+	}
+	for name, txt := range map[string]string{
+		"lock unknown":   `{"lock_version": 1, "module": "m", "aion": "0.1", "dependencies": [], "replace": {}}`,
+		"lock duplicate": `{"lock_version": 1, "module": "m", "module": "n", "aion": "0.1", "dependencies": []}`,
+	} {
+		b4Write(t, filepath.Join(ws, "aion.lock"), txt)
+		if _, _, err := loadAionLock(ws); err == nil {
+			t.Fatalf("%s: aion.lock accepted", name)
+		}
 	}
 }

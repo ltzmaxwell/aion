@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +26,7 @@ func verifyCertSnapshot(u *Unit, obs []Obligation, path string, gpCfg GnoproveCo
 		return nil, err
 	}
 	var c Cert
-	if err := json.Unmarshal(raw, &c); err != nil {
+	if err := decodeStrictJSON(raw, &c); err != nil {
 		return nil, fmt.Errorf("E304_CERT_INVALID: %v", err)
 	}
 	return &c, nil
