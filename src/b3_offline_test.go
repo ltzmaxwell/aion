@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// Audit batch 3, item 19: offline and online verify-cert downgrade bypasses.
+// Audit batch 3, items 19 (offline / --gnoprove-backend downgrades) and 20 (GnoSight verdicts).
 
 const b3OffSrc = `package b3off
 
@@ -326,5 +327,153 @@ func TestB3OnlineEveryTier2BlockChecked(t *testing.T) {
 	t.Setenv("AION_GNOPROVE", fakeGnoprove(t))
 	if err := verifyCertWithOptions(fx.u, fx.obs, forged, GnoproveConfig{}, ViperConfig{}, CertVerifyOpts{}); err == nil {
 		t.Errorf("online verify accepted an unchecked gnoprove block riding on a Viper cert")
+	}
+}
+
+// --- item 20: GnoSight export ---
+
+func b3GSBase() ([]Obligation, *TrustSummary, *ViperInfo) {
+	obs := []Obligation{
+		{Fn: "settle", Kind: "ensures", Line: 4, Col: 5, Formula: "ok", Status: "proven", Solver: "builtin"},
+		{Fn: "settle", Kind: "viper", Line: 3, Col: 1, Formula: "viper=silicon", Status: "proven", Solver: "viper-silicon"},
+	}
+	ts := &TrustSummary{ProvenFns: []string{"settle"}, RuntimeCheckedFns: []string{}, UnsafeFns: []string{}}
+	vi := &ViperInfo{Available: true, Backend: "silicon", Verdict: "verified", CheckOverflow: true, Vacuity: true, StrictAI: true, Covered: 1, VerifiedFns: []string{"settle"}}
+	return obs, ts, vi
+}
+
+func b3GSSigned(t *testing.T, priv ed25519.PrivateKey, obs []Obligation, ts *TrustSummary, vi *ViperInfo, gi *GnoproveInfo) Cert {
+	t.Helper()
+	c := buildCertFull("sha256:b3b3", "clearing", nil, obs, ts, computeProverInfoWithTier2(obs, gi, vi))
+	if priv != nil {
+		if err := signCert(&c, priv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+func TestB3GnoSightHonestyFieldsDowngrade(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(nil)
+	export := func(c Cert) *GnoSightCert {
+		t.Helper()
+		gs, err := exportGnoSightCert(c, GnoSightExportOpts{PkgPath: "gno.land/r/x/clearing"})
+		if err != nil {
+			t.Fatalf("export: %v", err)
+		}
+		return gs
+	}
+	obs, ts, vi := b3GSBase()
+	if gs := export(b3GSSigned(t, priv, obs, ts, vi, nil)); gs.Result.Verdict != "PROVED" {
+		t.Fatalf("genuine fully proven cert not PROVED: %+v", gs.Result)
+	}
+	if gs := export(b3GSSigned(t, priv, obs, ts, vi, nil)); slices.Contains(gs.Prover.Args, "--strict-caps") {
+		t.Errorf("--strict-caps emitted though the cert does not record it: %v", gs.Prover.Args)
+	}
+
+	cases := []struct {
+		name string
+		edit func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo)
+		mark string
+	}{
+		{"main_runtime_checked", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			ts.RuntimeCheckedFns = []string{"main"}
+			vi.NotChecked = []string{"main"}
+			return ts, nil
+		}, "runtime_checked:main"},
+		{"no_trust_summary", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) { return nil, nil }, "trust_summary"},
+		{"unproven_call", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			ts.UnprovenCalls = []UnprovenCall{{Fn: "settle", Line: 9, Callee: "pay", Claim: "amt > 0"}}
+			return ts, nil
+		}, "unproven_call:settle"},
+		{"hidden_promise", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			ts.HiddenPromises = []HiddenPromise{{Fn: "settle", Line: 9, Use: "call", Callee: "cb", Kind: "requires", Claim: "x > 0"}}
+			return ts, nil
+		}, "hidden_promise:settle"},
+		{"unconfirmed", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			ts.Unconfirmed = []Unconfirmed{{Fn: "settle", Line: 5, Kind: "struct_invariant", Why: "Viper did not look at this place"}}
+			return ts, nil
+		}, "unconfirmed:settle"},
+		{"trusted_nopanic", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			ts.TrustedNopanic = []string{"c_hash"}
+			return ts, nil
+		}, "trusted_nopanic:c_hash"},
+		{"not_shown_to_end", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			ts.NotShownToEnd = []UnshownEnd{{Fn: "settle", Line: 3, Why: "`f` may run any function"}}
+			return ts, nil
+		}, "not_shown_to_end:settle"},
+		{"viper_not_checked", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			vi.NotChecked = []string{"helper"}
+			return ts, nil
+		}, "viper_not_checked:helper"},
+		{"lean_unchecked", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			vi.Lean = &ViperLeanInfo{ManifestPath: "m.json", PremiseCount: 1, Premises: []string{"p1"}}
+			return ts, nil
+		}, "lean_unchecked"},
+		{"gnoprove_no_overflow", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			return ts, &GnoproveInfo{Available: true, Backend: "silicon", Verdict: "verified", Vacuity: true, StrictAI: true, VerifiedFns: []string{"settle"}}
+		}, "gnoprove:no_overflow"},
+		{"gnoprove_fn_missing", func(ts *TrustSummary, vi *ViperInfo) (*TrustSummary, *GnoproveInfo) {
+			return ts, &GnoproveInfo{Available: true, Backend: "silicon", Verdict: "verified", CheckOverflow: true, Vacuity: true, StrictAI: true}
+		}, "gnoprove_unverified:settle"},
+	}
+	for _, tc := range cases {
+		obs, ts, vi := b3GSBase()
+		ts2, gi := tc.edit(ts, vi)
+		gs := export(b3GSSigned(t, priv, obs, ts2, vi, gi))
+		if gs.Result.Verdict != "PARTIAL" {
+			t.Errorf("%s: verdict %s, want PARTIAL", tc.name, gs.Result.Verdict)
+		}
+		all := append(append([]string{}, gs.Result.NotCovered...), gs.Result.Assumed...)
+		found := false
+		for _, s := range all {
+			if strings.HasPrefix(s, tc.mark) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no %q entry in notCovered/assumed %v", tc.name, tc.mark, all)
+		}
+	}
+	// A forged fully_proven=false (or one the prover set) is never exported as PROVED.
+	c := b3GSSigned(t, priv, obs, ts, vi, nil)
+	c.FullyProven = false
+	if err := signCert(&c, priv); err != nil {
+		t.Fatal(err)
+	}
+	if gs, err := exportGnoSightCert(c, GnoSightExportOpts{}); err == nil && gs.Result.Verdict == "PROVED" {
+		t.Errorf("cert with fully_proven=false exported as PROVED")
+	}
+}
+
+func TestB3GnoSightUnsignedNeedsOptIn(t *testing.T) {
+	obs, ts, vi := b3GSBase()
+	c := b3GSSigned(t, nil, obs, ts, vi, nil)
+	if _, err := exportGnoSightCert(c, GnoSightExportOpts{}); err == nil || !strings.Contains(err.Error(), "unsigned") {
+		t.Fatalf("unsigned cert exported without --allow-unsigned: %v", err)
+	}
+	gs, err := exportGnoSightCert(c, GnoSightExportOpts{AllowUnsigned: true})
+	if err != nil {
+		t.Fatalf("export --allow-unsigned: %v", err)
+	}
+	if !gs.Attestation.Unsigned || gs.Attestation.Verified || !strings.Contains(gs.Result.Summary, "UNSIGNED") {
+		t.Fatalf("unsigned export not marked: %+v %q", gs.Attestation, gs.Result.Summary)
+	}
+	td := t.TempDir()
+	in := filepath.Join(td, "u.cert.json")
+	b, _ := json.Marshal(c)
+	if err := os.WriteFile(in, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runCertExportGnoSightCLI([]string{"-o", filepath.Join(td, "a.json"), in}); rc == 0 {
+		t.Fatalf("CLI exported an unsigned cert without --allow-unsigned")
+	}
+	out := filepath.Join(td, "b.json")
+	if rc := runCertExportGnoSightCLI([]string{"--allow-unsigned", "-o", out, in}); rc != 0 {
+		t.Fatalf("CLI --allow-unsigned exited %d", rc)
+	}
+	raw, _ := os.ReadFile(out)
+	if !strings.Contains(string(raw), `"unsigned": true`) {
+		t.Fatalf("CLI output not marked unsigned:\n%s", raw)
 	}
 }
