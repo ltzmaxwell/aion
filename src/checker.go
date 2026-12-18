@@ -2499,6 +2499,25 @@ func (c *Checker) builtinMultiRetTypes(ce *CallExpr) ([]TypeRef, bool) {
 	return nil, false
 }
 
+// methodOf finds a method of ty, also of the struct behind a Ref and of an imported type.
+func (c *Checker) methodOf(ty TypeRef, meth string) (string, *FnDecl) {
+	names := []string{ty.Name + "." + meth}
+	if ty.Name == "Ref" {
+		names = []string{"Ref_" + ty.DType + "." + meth, ty.DType + "." + meth}
+	}
+	for _, n := range names {
+		if fn := c.funcs[n]; fn != nil {
+			return n, fn
+		}
+	}
+	for n, fn := range c.funcs {
+		if fn.Recv != nil && strings.HasSuffix(n, "."+names[len(names)-1]) {
+			return n, fn
+		}
+	}
+	return "", nil
+}
+
 func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInfo) []CaptureInfo {
 	local := map[string]bool{}
 	for _, p := range fl.Params {
@@ -2560,8 +2579,11 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 			if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
 				recv := ex.Callee[:idx]
 				if !local[recv] {
-					if _, ok := outer[recv]; ok {
+					if vi, ok := outer[recv]; ok {
 						used[recv] = true
+						if _, fn := c.methodOf(vi.ty, ex.Callee[idx+1:]); fn != nil && len(fn.Params) > 0 && fn.Params[0].Mode == ModeMut {
+							mutated[recv] = true
+						}
 					}
 				}
 			}
@@ -2651,6 +2673,11 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 				scanStmts(s.Else)
 			case *WhileStmt:
 				scanExpr(s.Cond)
+				for _, cs := range [][]Contract{s.Invariants, s.Decreases} {
+					for _, ct := range cs {
+						scanExpr(ct.Expr)
+					}
+				}
 				scanStmts(s.Body)
 			case *SwitchStmt:
 				scanExpr(s.Expr)
@@ -4580,28 +4607,8 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 							}
 							ifaceCall, ifaceRecv = im, recvName
 						} else {
-							targetName := vi.ty.Name + "." + methName
-							if vi.ty.Name == "Ref" {
-								targetName = "Ref_" + vi.ty.DType + "." + methName
-							}
-							mfn, ok2 := c.funcs[targetName]
-							if !ok2 && vi.ty.Name == "Ref" {
-								targetName = vi.ty.DType + "." + methName
-								mfn, ok2 = c.funcs[targetName]
-							}
-							if !ok2 {
-								// Also search package-qualified imported methods `<pkg>.<Type>.<method>`.
-								suffix := "." + targetName
-								for fnName, cand := range c.funcs {
-									if cand.Recv != nil && strings.HasSuffix(fnName, suffix) {
-										mfn = cand
-										targetName = fnName
-										ok2 = true
-										break
-									}
-								}
-							}
-							if !ok2 {
+							targetName, mfn := c.methodOf(vi.ty, methName)
+							if mfn == nil {
 								return TypeRef{}, &Diagnostic{
 									ErrorCode: "E200_TYPE_ERROR",
 									File:      c.file,
@@ -4752,6 +4759,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			prevArgGhost := c.inGhost
 			if calleeFn != nil && i < len(calleeFn.Params) && calleeFn.Params[i].Ghost {
 				c.inGhost = true
+			}
+			if lit, ok := arg.Expr.(*FnLitExpr); ok && calleeFn != nil && i < len(calleeFn.Params) && calleeFn.Params[i].Type.Scoped {
+				lit.Scoped = true // it cannot outlive the call, so it may use a `with` name
 			}
 			ty, err := c.checkExpr(arg.Expr)
 			c.inGhost = prevArgGhost
