@@ -1488,6 +1488,9 @@ func (g *cgen) valTy(t TypeRef) string {
 	if t.Name == "Map" {
 		return "map:" + t.DType
 	}
+	if t.Name == "IdMap" {
+		return "idmap"
+	}
 	if t.Name == "Chan" {
 		return "chan:" + t.DType
 	}
@@ -1519,7 +1522,7 @@ func (g *cgen) structHasRCSeen(name string, seen map[string]bool) bool {
 	}
 	for _, fld := range sd.Fields {
 		ft := g.valTy(fld.Type)
-		if ft == "str" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "chan:") || strings.HasPrefix(ft, "mutex:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
+		if ft == "str" || ft == "idmap" || isCapManagedRC(ft) || strings.HasPrefix(ft, "slice:") || strings.HasPrefix(ft, "map:") || strings.HasPrefix(ft, "chan:") || strings.HasPrefix(ft, "mutex:") || strings.HasPrefix(ft, "enum:") || strings.HasPrefix(ft, "ref:") || strings.HasPrefix(ft, "iface:") || strings.HasPrefix(ft, "fn:") {
 			return true
 		}
 		if strings.HasPrefix(ft, "struct:") {
@@ -1536,7 +1539,7 @@ func (g *cgen) structHasRC(name string) bool {
 }
 
 func (g *cgen) isManagedRC(ty string) bool {
-	if ty == "str" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
+	if ty == "str" || ty == "idmap" || isCapManagedRC(ty) || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || strings.HasPrefix(ty, "enum:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "iface:") || strings.HasPrefix(ty, "fn:") {
 		return true
 	}
 	if strings.HasPrefix(ty, "struct:") {
@@ -1570,6 +1573,8 @@ func (g *cgen) rcInc(expr, ty string) string {
 	switch {
 	case ty == "str":
 		return fmt.Sprintf("aion_str_inc(%s)", expr)
+	case ty == "idmap":
+		return fmt.Sprintf("AionIdMap_inc(%s)", expr)
 	case ty == "cap:Dir":
 		return fmt.Sprintf("aion_cap_dir_inc(%s)", expr)
 	case ty == "cap:Rand":
@@ -1594,6 +1599,8 @@ func (g *cgen) rcDec(expr, ty string) string {
 	switch {
 	case ty == "str":
 		return fmt.Sprintf("aion_str_dec(%s)", expr)
+	case ty == "idmap":
+		return fmt.Sprintf("AionIdMap_dec(%s)", expr)
 	case ty == "cap:Dir":
 		return fmt.Sprintf("aion_cap_dir_dec(%s)", expr)
 	case ty == "cap:Rand":
@@ -1634,6 +1641,8 @@ func (g *cgen) zeroInitFieldExprSeen(ft string, seen map[string]bool) string {
 		return g.hoistTemp(fmt.Sprintf("%s_new(0)", cType(ft)), ft)
 	case strings.HasPrefix(ft, "map:"):
 		return g.hoistTemp(fmt.Sprintf("%s_new()", cType(ft)), ft)
+	case ft == "idmap":
+		return g.hoistTemp("AionIdMap_new()", ft)
 	case strings.HasPrefix(ft, "struct:"):
 		sn := strings.TrimPrefix(ft, "struct:")
 		sd, ok := g.structs[sn]
@@ -1853,6 +1862,7 @@ func (g *cgen) emitStructHelpers(out *bytes.Buffer, sd *StructDecl) {
 	fmt.Fprintf(out, "static void aion_ref_%s_destroy(void* _raw) {\n    AionStruct_%s* p = (AionStruct_%s*)_raw;\n    aion_struct_%s_dec(*p);\n    aion_rc_free_header(p);\n}\n", sd.Name, sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "static inline void aion_ref_%s_dec(AionStruct_%s* p) {\n", sd.Name, sd.Name)
 	fmt.Fprintf(out, "    if (p != NULL && aion_rc_dec_check(p)) {\n        aion_drop_run((void*)p, aion_ref_%s_destroy);\n    }\n}\n", sd.Name)
+	fmt.Fprintf(out, "static inline void aion_ref_%s_dec_void(void* p) { aion_ref_%s_dec((AionStruct_%s*)p); }\n", sd.Name, sd.Name, sd.Name)
 	fmt.Fprintf(out, "AION_DEFINE_SLICE(AionSlice_%s, AionStruct_%s, ((AionStruct_%s){0}), aion_struct_%s_inc(_e), aion_struct_%s_dec(_e))\n\n", sd.Name, sd.Name, sd.Name, sd.Name, sd.Name)
 }
 
@@ -2050,6 +2060,8 @@ func cType(ty string) string {
 		return "int"
 	case "str":
 		return "AionStr"
+	case "idmap":
+		return "AionIdMap"
 	case "slice:u8":
 		return "AionSliceU8"
 	case "slice:i64":
@@ -2420,7 +2432,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	}
 	if len(fn.RetTypes) > 1 {
 		fmt.Fprintf(&buf, "    return (AionRet_%s){0};\n", mangleIdent(fn.Name))
-	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "chan:") || strings.HasPrefix(rt, "mutex:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" {
+	} else if rt := g.valTy(fn.RetType); strings.HasPrefix(rt, "slice:") || strings.HasPrefix(rt, "map:") || strings.HasPrefix(rt, "chan:") || strings.HasPrefix(rt, "mutex:") || strings.HasPrefix(rt, "ref:") || rt == "cap:Rand" || rt == "idmap" {
 		buf.WriteString("    return NULL;\n")
 	} else if strings.HasPrefix(rt, "struct:") || strings.HasPrefix(rt, "enum:") || strings.HasPrefix(rt, "iface:") || strings.HasPrefix(rt, "fn:") || strings.HasPrefix(rt, "cap:") || rt == "str" {
 		fmt.Fprintf(&buf, "    return (%s){0};\n", cType(rt))
@@ -2485,6 +2497,25 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			ce, ok := s.Init.(*CallExpr)
 			if !ok {
 				g.fail(s.Span, "multi-value declaration requires a function call")
+				break
+			}
+			if ce.Callee == "idmap_get" && len(ce.Args) == 2 && len(s.Names) == 2 {
+				mc, _ := g.expr(ce.Args[0].Expr)
+				kc, _ := g.expr(ce.Args[1].Expr)
+				g.flushPre(indent)
+				g.tempSeq++
+				mr := fmt.Sprintf("_mr_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%sAionIdMap_GetRes %s = AionIdMap_get(%s, (void*)(%s));\n", indent, mr, mc, kc)
+				for i, nm := range s.Names {
+					if nm == "_" {
+						continue
+					}
+					ti := []string{"i64", "bool"}[i]
+					fld := fmt.Sprintf("%s.r%d", mr, i)
+					fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ti), nm, fld)
+					g.declare(nm, ti)
+				}
+				g.flushTemps(indent)
 				break
 			}
 			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") && len(s.Names) == 2 {
@@ -2561,6 +2592,23 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			ce, ok := s.Init.(*CallExpr)
 			if !ok {
 				g.fail(s.Span, "multi-value assignment requires a function call")
+				break
+			}
+			if ce.Callee == "idmap_get" && len(ce.Args) == 2 && len(s.Names) == 2 {
+				mc, _ := g.expr(ce.Args[0].Expr)
+				kc, _ := g.expr(ce.Args[1].Expr)
+				g.flushPre(indent)
+				g.tempSeq++
+				mr := fmt.Sprintf("_mr_%d", g.tempSeq)
+				fmt.Fprintf(buf, "%sAionIdMap_GetRes %s = AionIdMap_get(%s, (void*)(%s));\n", indent, mr, mc, kc)
+				for i, nm := range s.Names {
+					if nm == "_" {
+						continue
+					}
+					fld := fmt.Sprintf("%s.r%d", mr, i)
+					fmt.Fprintf(buf, "%s%s = %s;\n", indent, g.varRef(nm), fld)
+				}
+				g.flushTemps(indent)
 				break
 			}
 			if (ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout") && len(s.Names) == 2 {
@@ -3285,7 +3333,7 @@ func (g *cgen) val(c, t, want string) string {
 	if strings.HasPrefix(want, "map:") || strings.HasPrefix(want, "slice:") || strings.HasPrefix(want, "ref:") ||
 		strings.HasPrefix(want, "chan:") || strings.HasPrefix(want, "mutex:") || strings.HasPrefix(want, "struct:") ||
 		strings.HasPrefix(want, "enum:") || strings.HasPrefix(want, "iface:") || strings.HasPrefix(want, "fn:") ||
-		strings.HasPrefix(want, "cap:") || want == "str" {
+		strings.HasPrefix(want, "cap:") || want == "str" || want == "idmap" || t == "idmap" {
 		g.fail(Span{}, "type mismatch: cannot cast %q to %q", t, want)
 		return c
 	}
@@ -3981,6 +4029,36 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		mc, _ := argv(1)
 		sigc, _ := argv(2)
 		return fmt.Sprintf("aion_ed25519_verify(%s, %s, %s)", pc, mc, sigc), "i64"
+	case "idmap_new":
+		return g.hoistTemp("AionIdMap_new()", "idmap"), "idmap"
+	case "idmap_len":
+		mc, _ := unary()
+		return fmt.Sprintf("AionIdMap_len(%s)", mc), "i64"
+	case "idmap_put":
+		if len(ex.Args) != 3 {
+			g.fail(ex.Span, "idmap_put expects (mut IdMap, Ref[T], i64)")
+			return "0LL", "i64"
+		}
+		// Key and value are evaluated before CoW, as in map_set.
+		kc, kct := argv(1)
+		if !strings.HasPrefix(kct, "ref:") {
+			g.fail(ex.Span, "idmap_put key must be Ref[T], got %q", kct)
+			return "0LL", "i64"
+		}
+		g.tempSeq++
+		ktmp := fmt.Sprintf("_mk_%d", g.tempSeq)
+		fmt.Fprintf(&g.stmtPre, "void* %s = (void*)(%s);\n", ktmp, kc)
+		vc, vct := argv(2)
+		g.tempSeq++
+		vtmp := fmt.Sprintf("_mv_%d", g.tempSeq)
+		fmt.Fprintf(&g.stmtPre, "int64_t %s = %s;\n", vtmp, g.val(vc, vct, "i64"))
+		var mc string
+		if addr, ty, ok := g.lvalueAddr(ex.Args[0].Expr); ok && ty == "idmap" {
+			mc = fmt.Sprintf("AionIdMap_cow(%s)", addr)
+		} else {
+			mc, _ = argv(0)
+		}
+		return fmt.Sprintf("AionIdMap_put(%s, %s, aion_ref_%s_dec_void, %s)", mc, ktmp, strings.TrimPrefix(kct, "ref:"), vtmp), "i64"
 	case "make_map_str_i64":
 		return g.hoistTemp("AionMapStrI64_new()", "map:str:i64"), "map:str:i64"
 	case "make_map_str_str":

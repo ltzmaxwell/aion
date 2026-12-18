@@ -706,6 +706,9 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 	case "Chan", "Mutex":
 		g.failf("concurrency handle type %s[%s] is unsupported in Gno lowering (use --viper / emit-vpr)", t.Name, t.DType)
 		return t.Name
+	case "IdMap":
+		g.failf("IdMap is unsupported in Gno lowering (native C target only)")
+		return t.Name
 	case "Func":
 		g.failf("function/closure type is unsupported in Gno lowering (use --viper / emit-vpr)")
 		return "func()"
@@ -1963,6 +1966,10 @@ func (g *gnogen) call(ex *CallExpr) string {
 			return fmt.Sprintf("make(%s)", g.gnoType(*ex.MakeType, false))
 		}
 		return fmt.Sprintf("make(map[%s]%s)", kTy, vTy)
+	}
+	if strings.HasPrefix(ex.Callee, "idmap_") {
+		g.failf("%s (IdMap) is unsupported in Gno lowering (native C target only)", ex.Callee)
+		return "0"
 	}
 	if strings.HasPrefix(ex.Callee, "make_chan:") || strings.HasPrefix(ex.Callee, "make_mutex:") {
 		g.failf("concurrency constructor %q is unsupported in Gno lowering (use --viper / emit-vpr)", ex.Callee)
