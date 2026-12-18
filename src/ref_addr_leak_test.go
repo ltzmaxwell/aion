@@ -24,14 +24,22 @@ func sameid(m IdMap) IdMap {
 `
 
 // expectE200 asserts each body (inside main) fails the checker with E200 mentioning msg.
-func expectE200(t *testing.T, cases map[string]string, msg string) {
+// pre, if given, replaces the `func main() i64 {` opener (it must end with it).
+func expectE200(t *testing.T, cases map[string]string, msg string, pre ...string) {
 	t.Helper()
+	opener := "func main() i64 {\n"
+	if len(pre) > 0 {
+		opener = pre[0]
+	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
-			src := refLeakPrelude + "func main() i64 {\n" + body + "\n    return 0\n}\n"
+			src := refLeakPrelude + opener + body + "\n    return 0\n}\n"
 			f, pd := parseFile(name+".ao", src)
 			if pd != nil {
 				t.Fatalf("parseFile: %+v", pd)
+			}
+			if md := monomorphizeFile(f); md != nil {
+				t.Fatalf("monomorphize: %+v", md)
 			}
 			cd := checkFileEx(f, false)
 			if cd == nil || cd.ErrorCode != "E200_TYPE_ERROR" || !strings.Contains(cd.Message, msg) {
@@ -134,6 +142,109 @@ func main(os OS) i64 {
 `
 	out, rc := buildAndRunA2(t, "mut_call_user", src)
 	if rc != 0 || !strings.Contains(out, "m 1 xs 0") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+}
+
+// A Ref flowing into an i64 slot is refused on every road, not only declarations.
+func TestNoRefAddrLeakSlots(t *testing.T) {
+	pre := `type B struct {
+    v i64
+}
+
+func (b B) add(v i64) i64 {
+    return b.v + v
+}
+
+type Sh interface {
+    add(v i64) i64
+}
+
+type Box[T] struct {
+    v T
+}
+
+enum E {
+    None,
+    Some(i64)
+}
+
+func h(k i64, j i64) i64 {
+    return k + j
+}
+
+func main() i64 {
+    a := new(Node{x: 1})
+`
+	expectE200(t, map[string]string{
+		"index_set":    "    var xs []i64 = make([]i64, 1)\n    xs[0] = a",
+		"struct_named": "    b := B{v: a}",
+		"struct_pos":   "    b := B{a}",
+		"generic_inst": "    var b Box[i64] = Box[i64]{v: a}",
+		"enum_payload": "    e := E.Some(a)",
+		"closure_call": "    f := func(x i64) i64 { return x }\n    k := f(a)",
+		"func_value":   "    g := h\n    k := g(a, a)",
+		"iface_method": "    var s Sh = B{v: 0}\n    k := s.add(a)",
+	}, "cannot assign Ref[Node] to i64", pre)
+	expectE200(t, map[string]string{
+		"make_len":   "    var xs []i64 = make([]i64, a)",
+		"index_read": "    var xs []i64 = make([]i64, 3)\n    k := xs[a]",
+	}, "must be an integer", pre)
+}
+
+// Number conversions take numbers only: no heap-backed value converts.
+func TestNoRefAddrLeakHeapCasts(t *testing.T) {
+	pre := `type Sh interface {
+    size() i64
+}
+
+type P struct {
+    n i64
+}
+
+func (p P) size() i64 {
+    return p.n
+}
+
+func main() i64 {
+`
+	expectE200(t, map[string]string{
+		"slice":   "    var xs []i64 = make([]i64, 1)\n    k := i64(xs)",
+		"map":     "    var m Map[str, i64] = make(Map[str, i64])\n    k := u64(m)",
+		"closure": "    f := func(x i64) i64 { return x }\n    k := i64(f)",
+		"iface":   "    var s Sh = P{n: 1}\n    k := i64(s)",
+		"str":     "    k := i64(\"abc\")",
+		"nested":  "    var zs []i64 = make([]i64, 1)\n    zs[0] = zs",
+	}, "", pre)
+	expectE200(t, map[string]string{
+		"idmap": "    var m IdMap = idmap_new()\n    k := i64(m)",
+	}, "IdMap", pre)
+}
+
+// A field reached through a Ref returned by a call is a place, and CoW still holds.
+func TestMutCallResultThroughRef(t *testing.T) {
+	src := `type H struct {
+    xs []i64
+    m Map[str, i64]
+}
+
+func geth(h Ref[H]) Ref[H] {
+    return h
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+    h := new(H{xs: make([]i64, 1), m: make(Map[str, i64])})
+    ys := h.xs
+    mm := h.m
+    push(mut geth(h).xs, 4)
+    map_set(mut geth(h).m, "a", 4)
+    io.println("r " + i64_to_str(len(h.xs)) + " " + i64_to_str(len(ys)) + " " + i64_to_str(map_has(mm, "a")) + " " + i64_to_str(map_has(h.m, "a")))
+    return 0
+}
+`
+	out, rc := buildAndRunA2(t, "mut_through_ref", src)
+	if rc != 0 || !strings.Contains(out, "r 2 1 0 1") {
 		t.Fatalf("rc=%d out=%q", rc, out)
 	}
 }
