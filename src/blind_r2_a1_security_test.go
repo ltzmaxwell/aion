@@ -532,7 +532,7 @@ func TestBlindR2A1_LockStrippedPackagesAndModGetRollback(t *testing.T) {
 	if rc := runModInit("example.com/app", ws); rc != 0 {
 		t.Fatalf("runModInit failed: %d", rc)
 	}
-	if rc := runModGet([]string{"example.com/good@HEAD", "--url", repoDir, ws}); rc != 0 {
+	if rc := runModGet([]string{"example.com/good@HEAD", "--url", repoDir, "--allow-git-protocol", "file", ws}); rc != 0 {
 		t.Fatalf("runModGet(good) failed: %d", rc)
 	}
 	origMod, _ := os.ReadFile(filepath.Join(ws, "aion.mod"))
@@ -548,7 +548,7 @@ func TestBlindR2A1_LockStrippedPackagesAndModGetRollback(t *testing.T) {
 	runGit(repoDir, "add", ".")
 	runGit(repoDir, "commit", "-m", "v2")
 
-	if rc := runModGet([]string{"example.com/bad@HEAD", "--url", filepath.Join(tmp, "missing_repo"), ws}); rc == 0 {
+	if rc := runModGet([]string{"example.com/bad@HEAD", "--url", filepath.Join(tmp, "missing_repo"), "--allow-git-protocol", "file", ws}); rc == 0 {
 		t.Fatalf("expected runModGet on missing repo to fail")
 	}
 	afterMod, _ := os.ReadFile(filepath.Join(ws, "aion.mod"))

@@ -343,6 +343,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - `certs auto|manual` — automatic `.aion/certs/` dependency proof caching (default `auto`)
   - `caps strict` — enables `--strict-caps` for all commands in the module
   - `replace <prefix> => <path>` (or `replace <prefix> <path>`) — local path mapping
+  - `require <module> <ref> [git_url]` — pinned Git dependency; `mod get`/`mod tidy` fetch over https only unless `--allow-git-protocol file,ssh,http` is given, and run git without the user's git config, hooks or credential helpers
 - **Cross-package verification:** Importing a package with contracted functions requires a verified matching certificate (`--dep-cert`, or auto-proved when `certs auto` is active); missing or stale dependency certificates fail with `E306_DEP_CERT_MISSING` / `E303_CERT_STALE`.
 
 ---
