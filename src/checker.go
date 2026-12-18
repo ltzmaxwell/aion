@@ -107,6 +107,16 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 				return err
 			}
 		}
+		// A missing key or a closed channel yields a zero value, which would forge a ticket.
+		if val := inner[len(inner)-1]; (t.Name == "Map" || t.Name == "Chan") && !c.lenient && c.typeContainsCap(*val, nil) {
+			return &Diagnostic{
+				ErrorCode:     "E107_CAPABILITY_FORGE",
+				File:          c.file,
+				Span:          sp,
+				Message:       fmt.Sprintf("%s cannot hold capability-bearing type %q: its zero value would forge a ticket", t.Name, formatTypeRefShort(*val)),
+				SuggestedEdit: "keep capability tickets in struct fields or function parameters",
+			}
+		}
 		return nil
 	case "Func":
 		for _, p := range t.FnParams {
@@ -687,6 +697,35 @@ func (c *Checker) typeContainsCap(ty TypeRef, seen map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// zeroHasCap reports whether the zero value of ty holds a (forged) capability ticket.
+// Empty slices, maps and channels and nil refs hold none.
+func (c *Checker) zeroHasCap(ty TypeRef, seen map[string]bool) bool {
+	switch ty.Name {
+	case "Slice", "Map", "Chan", "Ref":
+		return false
+	case "Mutex":
+		return c.typeContainsCap(ty, nil)
+	}
+	if isCapType(ty.Name) {
+		return true
+	}
+	if seen == nil {
+		seen = map[string]bool{}
+	}
+	if seen[ty.Name] {
+		return false
+	}
+	seen[ty.Name] = true
+	if sd, ok := c.structs[ty.Name]; ok {
+		for _, fld := range sd.Fields {
+			if c.zeroHasCap(fld.Type, seen) {
+				return true
+			}
+		}
+	}
+	return c.enums[ty.Name] != nil && c.typeContainsCap(ty, nil)
 }
 
 // paramsHaveCap reports whether a signature shows authority: a parameter holds a capability.
@@ -4115,7 +4154,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		for _, df := range sd.Fields {
-			if isCapType(df.Type.Name) && !provided[df.Name] {
+			if c.zeroHasCap(df.Type, nil) && !provided[df.Name] {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_FORGE",
 					File:          c.file,

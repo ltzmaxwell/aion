@@ -154,3 +154,21 @@ func TestStrictCapsClosureSmuggling(t *testing.T) {
 		})
 	}
 }
+
+// Zero values must not forge tickets: omitted nested capability fields, and maps or
+// channels of capability-bearing types (audit batch 2, item 16).
+func TestStrictCapsZeroValueForgery(t *testing.T) {
+	const inner = "type Inner struct {\n    d Dir\n}\n\n"
+	cases := map[string]string{
+		"omitted nested field": inner + "type Outer struct {\n    x i64\n    in Inner\n}\n\nfunc main(os OS) i64 {\n    o := Outer{x: 1}\n    return o.x\n}\n",
+		"map field":            inner + "type Holder struct {\n    x i64\n    m Map[i64, Inner]\n}\n\nfunc main(os OS) i64 {\n    h := Holder{x: 1}\n    return h.x\n}\n",
+		"chan parameter":       inner + "func get(ch Chan[Inner]) i64 {\n    return 0\n}\n\nfunc main(os OS) i64 {\n    return 0\n}\n",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			if d := checkStrictSrc(t, src); d == nil || d.ErrorCode != "E107_CAPABILITY_FORGE" {
+				t.Fatalf("want E107_CAPABILITY_FORGE, got %+v", d)
+			}
+		})
+	}
+}
