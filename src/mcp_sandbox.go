@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -535,26 +536,51 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 		activeSandboxPolicy = prevPolicy
 	}()
 
-	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	// Same whole-build deadline as aion_sandbox_run, z3 queries included.
+	limit := sandboxBuildTimeout(policy)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	timedOut := func(stage string) map[string]any {
+		if ctx.Err() == nil {
+			return nil
+		}
+		msg := fmt.Sprintf("proof check exceeded the sandbox build timeout (%v)", limit)
+		return map[string]any{"ok": false, "stage": stage, "error_code": "E108_SANDBOX_TIMEOUT", "message": msg, "error": msg}
+	}
+
+	autoCerts, cleanDeps, d, err := autoProveDepsCtx(ctx, aoPath, nil, "", nil)
+	defer cleanDeps()
+	if r := timedOut("load"); r != nil {
+		return r
+	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
-	defer cleanDeps()
 	if d != nil {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
 
 	u, diag, err := loadUnit(aoPath, autoCerts)
+	if r := timedOut("load"); r != nil {
+		return r
+	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 	if diag != nil {
 		return map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
 	}
-	if d := checkFile(u.File); d != nil {
+	d = checkFile(u.File)
+	if r := timedOut("check"); r != nil {
+		return r
+	}
+	if d != nil {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
-	obs, d := proveFile(u.File)
+	obs, d := proveFileCtx(ctx, u.File)
+	if r := timedOut("prove"); r != nil {
+		return r
+	}
 	if d == nil {
 		d = refuseNopanic(u.File)
 	}

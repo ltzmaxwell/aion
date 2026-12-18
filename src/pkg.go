@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -457,6 +458,11 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 }
 
 func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsCtx(context.Background(), path, existingCerts, cacheDir, vpCfg)
+}
+
+// autoProveDepsCtx is autoProveDepsWithCacheEx that stops with ctx's error once ctx is done.
+func autoProveDepsCtx(ctx context.Context, path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig) ([]string, func(), *Diagnostic, error) {
 	noop := func() {}
 	var rootImports []Import
 	var base string
@@ -525,6 +531,9 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		if have[imp.Name] {
 			return nil, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if visiting[imp.Name] {
 			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
 				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
@@ -574,8 +583,11 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		if cd != nil {
 			return cd, nil
 		}
-		obs, pd := proveFile(du.File)
+		obs, pd := proveFileCtx(ctx, du.File)
 		if pd != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return pd, nil
 		}
 		if vpCfg == nil || !vpCfg.Enabled {

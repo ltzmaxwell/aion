@@ -410,6 +410,19 @@ func (lb *limitedBuffer) Write(p []byte) (int, error) {
 	return lb.buf.Write(p)
 }
 
+// sandboxBuildFloor is the least time a sandboxed build gets; a variable so tests can shrink it.
+var sandboxBuildFloor = 60 * time.Second
+
+// sandboxBuildTimeout bounds the whole build: load, check, prove (every z3 query), C and cc.
+func sandboxBuildTimeout(policy *SandboxPolicy) time.Duration {
+	if policy == nil {
+		return sandboxBuildFloor
+	}
+	const maxMs = int64(24 * time.Hour / time.Millisecond)
+	ms := min(policy.TimeoutMs, maxMs/6) * 6
+	return max(time.Duration(ms)*time.Millisecond, sandboxBuildFloor)
+}
+
 func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, depCerts []string) SandboxResult {
 	t0 := time.Now()
 	res := SandboxResult{Stage: "load"}
@@ -453,16 +466,34 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		devBuildFlag = prevDevBuild
 	}()
 
+	compileTimeout := sandboxBuildTimeout(policy)
+	buildCtx, buildCancel := context.WithTimeout(context.Background(), compileTimeout)
+	defer buildCancel()
+	buildTimedOut := func() bool {
+		if buildCtx.Err() == nil {
+			return false
+		}
+		res.TimedOut = true
+		res.ExitCode = 124
+		res.Diagnostic = nil
+		res.Error = fmt.Sprintf("sandbox build timeout exceeded (%v)", compileTimeout)
+		res.DurationMs = time.Since(t0).Milliseconds()
+		return true
+	}
+
 	// Auto-prove imported dependencies under the active sandbox policy (never trust
 	// caller-supplied --dep-cert to bypass sandbox policy or contract verification).
-	autoCerts, cleanDeps, d, err := autoProveDepsWithCache(aoPath, nil, "")
+	autoCerts, cleanDeps, d, err := autoProveDepsCtx(buildCtx, aoPath, nil, "", nil)
+	defer cleanDeps()
+	if buildTimedOut() {
+		return res
+	}
 	if err != nil {
 		res.Error = err.Error()
 		res.ExitCode = 2
 		res.DurationMs = time.Since(t0).Milliseconds()
 		return res
 	}
-	defer cleanDeps()
 	if d != nil {
 		res.Stage = "check"
 		res.Diagnostic = d
@@ -499,6 +530,9 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 
 	u, diag, err := loadUnit(aoPath, autoCerts)
+	if buildTimedOut() {
+		return res
+	}
 	if err != nil {
 		res.Error = err.Error()
 		res.ExitCode = 2
@@ -513,7 +547,11 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 
 	res.Stage = "check"
-	if diag := checkFile(u.File); diag != nil {
+	diag = checkFile(u.File)
+	if buildTimedOut() {
+		return res
+	}
+	if diag != nil {
 		res.Diagnostic = diag
 		res.ExitCode = 1
 		res.DurationMs = time.Since(t0).Milliseconds()
@@ -521,7 +559,10 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 
 	res.Stage = "prove"
-	obs, diag := proveFile(u.File)
+	obs, diag := proveFileCtx(buildCtx, u.File)
+	if buildTimedOut() {
+		return res
+	}
 	if diag == nil {
 		diag = refuseNopanic(u.File)
 	}
@@ -560,22 +601,12 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 		tmpDir = realTmp
 	}
 	binPath := filepath.Join(tmpDir, "sandbox_prog")
-	compileTimeout := time.Duration(policy.TimeoutMs) * 6 * time.Millisecond
-	if compileTimeout < 30*time.Second {
-		compileTimeout = 30 * time.Second
-	}
-	buildCtx, buildCancel := context.WithTimeout(context.Background(), compileTimeout)
-	defer buildCancel()
 	if err := buildNativeCtx(buildCtx, u.File, binPath, nil); err != nil {
-		if buildCtx.Err() == context.DeadlineExceeded {
-			res.TimedOut = true
-			res.ExitCode = 124
-			res.Error = fmt.Sprintf("sandbox build timeout exceeded (%v)", compileTimeout)
-		} else {
+		if !buildTimedOut() {
 			res.Error = err.Error()
 			res.ExitCode = 1
+			res.DurationMs = time.Since(t0).Milliseconds()
 		}
-		res.DurationMs = time.Since(t0).Milliseconds()
 		return res
 	}
 	if u.File.Elisions != nil {
@@ -807,6 +838,15 @@ func (p *SandboxPolicy) parsePolicyFlag(args []string, i int) (int, bool, error)
 	return 0, false, nil
 }
 
+// readSandboxStdin reads `aionc sandbox -` input, capped like MCP source code.
+func readSandboxStdin(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxMCPSourceBytes+1))
+	if err == nil && len(data) > maxMCPSourceBytes {
+		err = fmt.Errorf("sandbox source on stdin exceeds max size (%d bytes)", maxMCPSourceBytes)
+	}
+	return data, err
+}
+
 func runSandboxCLI(args []string) int {
 	policy := defaultSandboxPolicy()
 	asJSON := false
@@ -863,7 +903,7 @@ func runSandboxCLI(args []string) int {
 	target := pos[0]
 	var cleanupTmp func()
 	if target == "-" {
-		data, err := io.ReadAll(os.Stdin)
+		data, err := readSandboxStdin(os.Stdin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2
