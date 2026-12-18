@@ -540,11 +540,7 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 			return nil, fmt.Errorf("E305_CERT_UNPROVEN: dependency package %q is %s (unknown=%d)", impPath, c.Status, c.ProverInfo.ObligationsUnknown)
 		}
 		if certCacheDir != "" {
-			short := strings.TrimPrefix(u.FileHash, "sha256:")
-			if len(short) > 16 {
-				short = short[:16]
-			}
-			cp := filepath.Join(certCacheDir, u.File.Package+"_"+short+".cert.json")
+			cp := certCachePath(certCacheDir, u.File.Package, u.FileHash, dir)
 			if err := writeFileAtomic(cp, makeCert(u, obs), 0o644); err != nil {
 				return nil, err
 			}
@@ -659,13 +655,9 @@ func verifyAionLock(mod *AionMod) error {
 			if srcHash != lp.SourceHash {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q source_hash mismatch (expected %s, got %s)", lp.ImportPath, lp.SourceHash, srcHash)
 			}
-			short := strings.TrimPrefix(srcHash, "sha256:")
-			if len(short) > 16 {
-				short = short[:16]
-			}
 			// If a local cached cert exists, verify it hasn't been tampered with, AND ALWAYS
 			// re-prove live below so an attacker cannot poison both aion.lock and .aion/certs/.
-			cp := filepath.Join(certCacheDir, f.Package+"_"+short+".cert.json")
+			cp := certCachePath(certCacheDir, f.Package, srcHash, pkgDir)
 			if certs, cerr := loadCerts([]string{cp}); cerr == nil {
 				if c, ok := certs[f.Package]; ok {
 					if certSelfCheck(c) != nil || c.FileHash != srcHash || c.Status != "proven" {
