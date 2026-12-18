@@ -89,6 +89,17 @@ func f(i i64) i64 {
 > f(3) stops
 > f(-1) stops
 
+== index-below-zero
+func f(a i64) i64 {
+    var xs []i64 = make([]i64, 2)
+    if a > 0 {
+        return xs[-1]
+    }
+    return xs[0]
+}
+> f(0) = 0
+> f(1) stops
+
 == subslice-clamps
 func f(lo i64, hi i64) i64 {
     var xs []i64 = make([]i64, 4)
@@ -105,6 +116,15 @@ func f(lo i64, hi i64) i64 {
 > f(-5, 2) = 21
 > f(3, 1) = 0
 > f(4, 9) = 0
+
+== subslice-ends-below-zero
+func f(a i64) i64 {
+    var xs []i64 = make([]i64, 3)
+    var ys []i64 = xs[0:a]
+    return len(ys)
+}
+> f(-2) = 0
+> f(2) = 2
 
 == subslice-fresh
 func f(a i64) i64 {

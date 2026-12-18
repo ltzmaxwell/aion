@@ -61,3 +61,5 @@ func killViperProcessGroup(pid int) {
 func viperProcessAlive(pid int) bool {
 	return false
 }
+
+func lockFile(f *os.File) error { return nil }
