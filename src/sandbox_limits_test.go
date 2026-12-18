@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +208,102 @@ func TestSandboxLimitsCEscapeTrigraph(t *testing.T) {
 	src := "#include <stdio.h>\n#define X " + cEscapeString(val) + "\nint main(void) { fputs(X, stdout); return 0; }\n"
 	if got := compileRunC(t, src); got != val {
 		t.Fatalf("C string %q, want %q (escaped as %s)", got, val, cEscapeString(val))
+	}
+}
+
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	c, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Skipf("no loopback UDP: %v", err)
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
+// A huge max_bytes used to overflow max_bytes + 1, skip the memory count and fail in malloc;
+// it is now capped at 1 GiB, which the 64 MiB sandbox limit refuses.
+func TestSandboxLimitsNetReadMaxBytes(t *testing.T) {
+	port := freeUDPPort(t)
+	src := fmt.Sprintf(`package main
+func main(os OS) i64 {
+    io := os.io()
+    n := os.net()
+    fd := n.udp_bind(%[1]d)
+    _ = n.udp_send_to(fd, "127.0.0.1", %[1]d, str_to_bytes("hi"))
+    r := n.udp_recv_from(fd, 9223372036854775807, 2000)
+    io.println(r[2])
+    return 0
+}
+`, port)
+	p := defaultSandboxPolicy()
+	if err := p.applyAllowCaps("io,net-listen"); err != nil {
+		t.Fatal(err)
+	}
+	p.NetAllow = []string{fmt.Sprintf("127.0.0.1:%d", port)}
+	res := runSandboxSnippet(t, src, p)
+	if res.ExitCode != 98 || !strings.Contains(res.Stderr, "memory limit exceeded") {
+		t.Fatalf("want the memory limit to refuse a 1 GiB read buffer, got %+v", res)
+	}
+}
+
+// Buffers outside the RC heap go through aion_scratch_alloc, which counts them and checks NULL.
+func TestSandboxLimitsRuntimeRawAllocs(t *testing.T) {
+	raw := regexp.MustCompile(`[^_a-z](malloc|calloc|realloc)\(`)
+	for name, rt := range map[string]string{"gpu": aionCGPURuntime, "threads": aionCThreadsRuntime,
+		"caps": aionCCapsRuntime, "net": aionCNetRuntime, "sys": aionCSysRuntime} {
+		if m := raw.FindAllString(rt, -1); len(m) > 0 {
+			t.Errorf("%s runtime calls the allocator directly: %q", name, m)
+		}
+	}
+}
+
+// The memory count refuses a negative size and counts scratch buffers.
+func TestSandboxLimitsMemTrack(t *testing.T) {
+	f, d := parseFile("limits.ao", "package main\nfunc main() i64 { return 0 }\n")
+	if d == nil {
+		d = resolveConsts(f)
+	}
+	if d == nil {
+		d = checkFile(f)
+	}
+	if d == nil {
+		_, d = proveFile(f)
+	}
+	if d != nil {
+		t.Fatal(d.Message)
+	}
+	csrc, err := genC(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := func(body string) string {
+		return "#define AION_MAX_MEM_BYTES 1048576LL\n#define main aion_prog_main\n" + csrc +
+			"\n#undef main\nint main(void) {\n" + body + "\n    puts(\"survived\");\n    return 0;\n}\n"
+	}
+	run := func(body string) string {
+		cc, err := findCCompiler()
+		if err != nil {
+			t.Skip("no C compiler")
+		}
+		dir := t.TempDir()
+		cfile, bin := filepath.Join(dir, "t.c"), filepath.Join(dir, "t")
+		if err := os.WriteFile(cfile, []byte(harness(body)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(cc, "-std=c11", "-O0", "-o", bin, cfile, "-lm", "-lpthread").CombinedOutput(); err != nil {
+			t.Fatalf("cc: %v\n%s", err, out)
+		}
+		out, _ := exec.Command(bin).CombinedOutput()
+		return string(out)
+	}
+	if out := run("    aion_mem_track_add(-5);"); strings.Contains(out, "survived") || !strings.Contains(out, "negative allocation size") {
+		t.Errorf("negative count must fail, got %q", out)
+	}
+	if out := run("    void* p = aion_scratch_alloc(2 << 20, 1, 0); (void)p;"); strings.Contains(out, "survived") || !strings.Contains(out, "memory limit exceeded") {
+		t.Errorf("scratch buffer over the limit must fail, got %q", out)
+	}
+	if out := run("    void* p = aion_scratch_alloc(1000, 8, 1); aion_scratch_free(p, 1000, 8);\n    if (aion_live_bytes != 0) return 1;"); !strings.Contains(out, "survived") {
+		t.Errorf("scratch buffer under the limit must work, got %q", out)
 	}
 }

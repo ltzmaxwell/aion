@@ -1420,14 +1420,14 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     }
 
     int64_t argc = args ? args->len : 0;
-    char** argv = (char**)malloc((size_t)(argc + 2) * sizeof(char*));
-    char* prog_c = (char*)malloc((size_t)prog.len + 1);
+    char** argv = (char**)aion_scratch_alloc(argc + 2, (int64_t)sizeof(char*), 0);
+    char* prog_c = (char*)aion_scratch_alloc(prog.len + 1, 1, 0);
     memcpy(prog_c, prog.data, (size_t)prog.len);
     prog_c[prog.len] = '\0';
     argv[0] = prog_c;
     for (int64_t i = 0; i < argc; i++) {
         AionStr a = args->data[i];
-        char* ac = (char*)malloc((size_t)a.len + 1);
+        char* ac = (char*)aion_scratch_alloc(a.len + 1, 1, 0);
         if (a.len > 0) memcpy(ac, a.data, (size_t)a.len);
         ac[a.len] = '\0';
         argv[i + 1] = ac;
@@ -1456,8 +1456,9 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
         _exit(127);
     }
 
-    for (int64_t i = 0; i <= argc; i++) free(argv[i]);
-    free(argv);
+    aion_scratch_free(argv[0], prog.len + 1, 1);
+    for (int64_t i = 0; i < argc; i++) aion_scratch_free(argv[i + 1], args->data[i].len + 1, 1);
+    aion_scratch_free(argv, argc + 2, (int64_t)sizeof(char*));
 
     close(out_pipe[1]);
     close(err_pipe[1]);
