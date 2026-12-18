@@ -1353,9 +1353,18 @@ static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
+    // A fresh name per call and O_EXCL: concurrent calls never share a temp file
+    // and an existing file is never truncated.
+    static uint64_t aion_write_atomic_seq = 0;
     char tmp_leaf[1100];
-    snprintf(tmp_leaf, sizeof(tmp_leaf), ".%s.aion.tmp.%d", leaf, (int)getpid());
-    int fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    int fd = -1;
+    for (int attempt = 0; attempt < 16 && fd < 0; attempt++) {
+        uint64_t seq = __atomic_add_fetch(&aion_write_atomic_seq, 1ULL, __ATOMIC_RELAXED);
+        int n = snprintf(tmp_leaf, sizeof(tmp_leaf), ".%s.aion.tmp.%d.%llu", leaf, (int)getpid(), (unsigned long long)seq);
+        if (n <= 0 || (size_t)n >= sizeof(tmp_leaf)) break;
+        fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0 && errno != EEXIST) break;
+    }
     if (fd < 0) { close(pfd); return -1; }
     int64_t off = 0;
     while (off < data->len) {

@@ -183,3 +183,48 @@ func main(o OS) i64 {
 		t.Fatalf("out-of-range ports must be refused:\n%s", out)
 	}
 }
+
+// Concurrent write_atomic calls on one file each use their own temp file, so every
+// call succeeds and the result is one whole payload, never a mix.
+func TestCapDirWriteAtomicConcurrent(t *testing.T) {
+	out, _ := buildRunFdRace(t, "write_atomic", `package main
+func fill(c str) str {
+    var s str = c
+    var i i64 = 0
+    for i < 20 {
+        s = s + s
+        i = i + 1
+    }
+    return s
+}
+func writer(d Dir, c str) i64 {
+    data := str_to_bytes(fill(c))
+    var bad i64 = 0
+    var i i64 = 0
+    for i < 30 {
+        if d.write_atomic("f.bin", data) != 0 {
+            bad = bad + 1
+        }
+        i = i + 1
+    }
+    return bad
+}
+func main(o OS) i64 {
+    io := o.io()
+    sp := o.spawn()
+    d := o.dir("ROOT/scratch")
+    ta := sp.run(func() i64 { return writer(d, "A") })
+    tb := sp.run(func() i64 { return writer(d, "B") })
+    bad := sp.join(ta) + sp.join(tb)
+    got := d.read_str("f.bin")
+    if got != fill("A") && got != fill("B") {
+        _ = io.println("MIXED")
+    }
+    _ = io.println("BAD=" + i64_to_str(bad))
+    return 0
+}
+`)
+	if strings.Contains(out, "MIXED") || !strings.Contains(out, "BAD=0") {
+		t.Fatalf("concurrent write_atomic shared a temp file:\n%s", out)
+	}
+}
