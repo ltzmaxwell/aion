@@ -4690,6 +4690,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if len(argTypes) >= 1 && argTypes[0].Name == "Map" {
 				return c.mapValType(argTypes[0].DType, ex.Span), nil
 			}
+			if len(argTypes) >= 1 && argTypes[0].Name == "" {
+				return TypeRef{}, nil // map of unknown type (e.g. from an unresolved callee)
+			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "map_keys":
 			if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasPrefix(argTypes[0].DType, "i64:") {
