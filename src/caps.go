@@ -181,7 +181,7 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 		}
 	case "Clock":
 		switch method {
-		case "now_ms":
+		case "now_ms", "wall_ms":
 			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
 		case "sleep_ms":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
@@ -463,6 +463,8 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 		switch methName {
 		case "now_ms":
 			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_time_ms())", recvC), "i64"
+		case "wall_ms":
+			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_wall_ms())", recvC), "i64"
 		case "sleep_ms":
 			mc, mt := argv(0)
 			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_sleep_ms(%s))", recvC, g.val(mc, mt, "i64")), "i64"

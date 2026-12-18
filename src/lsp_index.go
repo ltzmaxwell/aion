@@ -275,6 +275,7 @@ func (ws *LSPWorkspace) initBuiltins() {
 		{"Net", "close", "func (Net) close(fd i64) i64", "Closes a TCP socket.", TypeRef{Name: "i64"}},
 		{"Net", "port", "func (Net) port(fd i64) i64", "Returns bound port of listener `fd`.", TypeRef{Name: "i64"}},
 		{"Clock", "now_ms", "func (Clock) now_ms() i64", "Returns current timestamp in milliseconds.", TypeRef{Name: "i64"}},
+		{"Clock", "wall_ms", "func (Clock) wall_ms() i64", "Returns Unix time (calendar clock) in milliseconds.", TypeRef{Name: "i64"}},
 		{"Clock", "now_ns", "func (Clock) now_ns() i64", "Returns current timestamp in nanoseconds.", TypeRef{Name: "i64"}},
 		{"Clock", "sleep_ms", "func (Clock) sleep_ms(ms i64) i64", "Sleeps for `ms` milliseconds.", TypeRef{Name: "i64"}},
 		{"Rand", "i64", "func (Rand) i64() i64", "Returns next pseudo-random `i64`.", TypeRef{Name: "i64"}},
