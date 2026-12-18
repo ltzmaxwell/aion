@@ -275,3 +275,91 @@ func TestNoRefAddrLeakHeapNumbers(t *testing.T) {
 		})
 	}
 }
+
+const addrEqVars = "    var xs []i64 = make([]i64, 2)\n    var m Map[str, i64] = make(Map[str, i64])\n" +
+	"    ch := make(Chan[i64], 1)\n    mu := make(Mutex[i64], 0)\n    var rs []Ref[Node] = make([]Ref[Node], 1)\n    var k i64 = 5\n"
+
+// == / != between a handle and a number would reveal the handle's address.
+func TestNoAddrEqExpr(t *testing.T) {
+	expectE200(t, map[string]string{
+		"slice_eq_k": addrEqVars + "    t := xs == k",
+		"k_eq_slice": addrEqVars + "    t := k == xs",
+		"slice_lit":  addrEqVars + "    t := xs == 5",
+		"map_ne_k":   addrEqVars + "    t := m != k",
+		"k_ne_map":   addrEqVars + "    t := k != m",
+		"chan_eq_k":  addrEqVars + "    t := ch == k",
+		"mutex_ne_k": addrEqVars + "    t := mu != k",
+		"refs_eq_k":  addrEqVars + "    t := rs == k",
+		"k_ne_refs":  addrEqVars + "    t := k != rs",
+		"if_loop":    addrEqVars + "    var n i64 = 0\n    if xs == k {\n        n = k\n    }",
+	}, "needs operands of one type")
+}
+
+// A switch compares each case value with the scrutinee by the same rule.
+func TestNoAddrEqSwitch(t *testing.T) {
+	sw := func(scr, cv string) string {
+		return addrEqVars + "    switch " + scr + " {\n    case " + cv + ":\n        k = 1\n    default:\n        k = 2\n    }"
+	}
+	expectE200(t, map[string]string{
+		"k_case_slice": sw("k", "xs"),
+		"chan_case_k":  sw("ch", "k"),
+		"k_case_chan":  sw("k", "ch"),
+		"map_case_k":   sw("m", "k"),
+		"k_case_map":   sw("k", "m"),
+		"mutex_case_k": sw("mu", "k"),
+		"k_case_mutex": sw("k", "mu"),
+	}, "needs operands of one type")
+}
+
+// requires / ensures clauses follow the same equality rule.
+func TestNoAddrEqContracts(t *testing.T) {
+	fn := func(params, clause string) string {
+		return "func f(" + params + ") i64\n    " + clause + "\n{\n    return 0\n}\n\nfunc main() i64 {\n"
+	}
+	for name, pre := range map[string]string{
+		"requires_ne":  fn("xs []i64, k i64", "requires xs != k"),
+		"requires_eq":  fn("xs []i64, k i64", "requires xs == k"),
+		"ensures_ne":   fn("xs []i64, k i64", "ensures xs != k"),
+		"requires_map": fn("m Map[str, i64], k i64", "requires k == m"),
+	} {
+		expectE200(t, map[string]string{name: "    var z i64 = 0"}, "needs operands of one type", pre)
+	}
+}
+
+// Same-type identity, nil, mixed numbers, str and bool equality stay legal.
+func TestNoAddrEqAllowed(t *testing.T) {
+	src := refLeakPrelude + `func g(k i64, b u8) i64
+    requires k == 5 && b == 3
+{
+    return k
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+    var xs []i64 = make([]i64, 2)
+    ys := xs
+    var zs []i64 = make([]i64, 2)
+    var m Map[str, i64] = make(Map[str, i64])
+    var b u8 = 3
+    var f f64 = 1.5
+    a := new(Node{x: 1})
+    var n Ref[Node] = nil
+    var cnt i64 = 0
+    if xs == ys && xs != zs && m == m && b == 3 && f == 1.5 && "a" == "a" && true != false && a != n && n == nil {
+        cnt = cnt + 1
+    }
+    switch b {
+    case 3:
+        cnt = cnt + 1
+    default:
+        cnt = cnt + 100
+    }
+    io.println("eq " + i64_to_str(cnt + g(5, b)))
+    return 0
+}
+`
+	out, rc := buildAndRunA2(t, "addr_eq_allowed", src)
+	if rc != 0 || !strings.Contains(out, "eq 7") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+}
