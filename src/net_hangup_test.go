@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -61,5 +62,19 @@ func TestExecInputToChildThatExits(t *testing.T) {
 	out, rc := buildAndRunA2(t, "exec_hangup", src)
 	if rc != 0 || !strings.Contains(out, "alive") {
 		t.Fatalf("caller did not survive the child exiting: rc=%d out=%q", rc, out)
+	}
+}
+
+// Two threads feeding children at once: one child exits early, the other reads late.
+func TestExecInputConcurrentChildren(t *testing.T) {
+	src, err := os.ReadFile("testdata/execrace.ao")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		out, rc := buildAndRunA2(t, "exec_race", string(src))
+		if rc != 0 || !strings.Contains(out, "alive after two concurrent execs") {
+			t.Fatalf("run %d: rc=%d out=%q", i, rc, out)
+		}
 	}
 }
