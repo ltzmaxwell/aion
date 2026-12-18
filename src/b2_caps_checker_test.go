@@ -82,3 +82,75 @@ func TestStrictCapsExternFunctionValue(t *testing.T) {
 		}
 	})
 }
+
+const capFreeHdr = `func cap_free(f func() i64) i64 {
+    return f()
+}
+
+`
+
+// checkStrictSrc parses and checks src; `main(os OS)` turns strict capability mode on.
+func checkStrictSrc(t *testing.T, src string) *Diagnostic {
+	t.Helper()
+	f, pd := parseFile("a.ao", src)
+	if pd != nil {
+		t.Fatalf("parse: %s", pd.Message)
+	}
+	return checkFile(f)
+}
+
+// A closure that captured a capability must not reach code whose signature shows none,
+// whatever route it takes (audit batch 2, item 14).
+func TestStrictCapsClosureSmuggling(t *testing.T) {
+	const cb = `    io := os.io()
+    cb := func() i64 {
+        io.println("EFFECT")
+        return 0
+    }
+`
+	bad := map[string]string{
+		"direct": capFreeHdr + "func main(os OS) i64 {\n" + cb + "    return cap_free(cb)\n}\n",
+		"struct literal": "type Box struct {\n    f func() i64\n    x i64\n}\n\nfunc use_box(b Box) i64 {\n    g := b.f\n    return g()\n}\n\n" +
+			"func main(os OS) i64 {\n" + cb + "    z := 1\n    return use_box(Box{f: cb, x: z})\n}\n",
+		"field assignment": "type Box struct {\n    f func() i64\n}\n\nfunc main(os OS) i64 {\n" + cb +
+			"    var b = Box{f: func() i64 {\n        return 0\n    }}\n    b.f = cb\n    return 0\n}\n",
+		"container": capFreeHdr + "func main(os OS) i64 {\n" + cb +
+			"    var xs []func() i64 = make([]func() i64, 0)\n    push(mut xs, cb)\n    return 0\n}\n",
+		"function result": capFreeHdr + "func wrap(io IO) func() i64 {\n    return func() i64 {\n        io.println(\"EFFECT\")\n        return 0\n    }\n}\n\n" +
+			"func main(os OS) i64 {\n    io := os.io()\n    return cap_free(wrap(io))\n}\n",
+		"indirect call": capFreeHdr + "func main(os OS) i64 {\n" + cb + "    var g = cap_free\n    return g(cb)\n}\n",
+		"closure wrapper": capFreeHdr + "func main(os OS) i64 {\n" + cb +
+			"    var run = func(f func() i64) i64 {\n        return cap_free(f)\n    }\n    return run(cb)\n}\n",
+		"closure result": capFreeHdr + "func main(os OS) i64 {\n" + cb +
+			"    var mk = func() func() i64 {\n        return cb\n    }\n    return cap_free(mk())\n}\n",
+		"reassigned variable": capFreeHdr + "func main(os OS) i64 {\n" + cb +
+			"    var g = func() i64 {\n        return 0\n    }\n    var i = 0\n    while i < 2 {\n        cap_free(g)\n        g = cb\n        i = i + 1\n    }\n    return 0\n}\n",
+		"mut parameter": capFreeHdr + "func set(mut f func() i64, io IO) i64 {\n    f = func() i64 {\n        io.println(\"EFFECT\")\n        return 0\n    }\n    return 0\n}\n\n" +
+			"func main(os OS) i64 {\n    io := os.io()\n    var g = func() i64 {\n        return 0\n    }\n    set(mut g, io)\n    return cap_free(g)\n}\n",
+		"enum payload": "enum Opt {\n    None\n    Some(func() i64)\n}\n\nfunc main(os OS) i64 {\n" + cb + "    o := Opt.Some(cb)\n    return 0\n}\n",
+		"capability struct field": capFreeHdr + "type Holder struct {\n    io IO\n    f func() i64\n}\n\nfunc main(os OS) i64 {\n" + cb +
+			"    h := Holder{io: io, f: cb}\n    f2 := h.f\n    return cap_free(f2)\n}\n",
+	}
+	for name, src := range bad {
+		t.Run(name, func(t *testing.T) {
+			if d := checkStrictSrc(t, src); d == nil || d.ErrorCode != "E107_CAPABILITY_MISSING" {
+				t.Fatalf("want E107_CAPABILITY_MISSING, got %+v", d)
+			}
+		})
+	}
+	good := map[string]string{
+		"to a function taking a capability": "func twice(io IO, f func() i64) i64 {\n    f()\n    return f()\n}\n\nfunc main(os OS) i64 {\n" + cb + "    return twice(io, cb)\n}\n",
+		"closure without capability": capFreeHdr + "func main(os OS) i64 {\n    n := 3\n    var g = func() i64 {\n        return n\n    }\n    return cap_free(g)\n}\n",
+		"capability struct": "type Holder struct {\n    io IO\n    f func() i64\n}\n\nfunc run(h Holder) i64 {\n    g := h.f\n    return g()\n}\n\nfunc main(os OS) i64 {\n" + cb +
+			"    return run(Holder{io: io, f: cb})\n}\n",
+		"returned from a function taking a capability": "func wrap(io IO) func() i64 {\n    return func() i64 {\n        io.println(\"EFFECT\")\n        return 0\n    }\n}\n\n" +
+			"func main(os OS) i64 {\n    io := os.io()\n    g := wrap(io)\n    return g()\n}\n",
+	}
+	for name, src := range good {
+		t.Run("ok "+name, func(t *testing.T) {
+			if d := checkStrictSrc(t, src); d != nil {
+				t.Fatalf("want no error, got %s: %s", d.ErrorCode, d.Message)
+			}
+		})
+	}
+}
