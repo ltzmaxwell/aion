@@ -163,6 +163,49 @@ func aionPkgCacheRoot() (string, error) {
 	return filepath.Join(uc, "aion", "pkg", "mod"), nil
 }
 
+// realPath is p made absolute with symlinks resolved in its longest existing prefix.
+func realPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	rest := ""
+	for cur := abs; ; {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(real, rest)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
+}
+
+// cachedModuleSnapshot reports whether dir lies in the package cache and returns the fetched
+// module snapshot holding it (the first `<module>@<commit>` directory under the cache root),
+// with symlinks resolved; a cache path outside any snapshot is confined to dir itself.
+func cachedModuleSnapshot(dir string) (snap string, ok bool) {
+	cacheRoot, err := aionPkgCacheRoot()
+	if err != nil {
+		return "", false
+	}
+	root, real := realPath(cacheRoot), realPath(dir)
+	if !isPathWithinRoot(root, real) {
+		return "", false
+	}
+	rel, _ := filepath.Rel(root, real)
+	cur := root
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		cur = filepath.Join(cur, seg)
+		if strings.Contains(seg, "@") {
+			return cur, true
+		}
+	}
+	return real, true
+}
+
 func modCacheDir(cacheRoot, modPath, commit string) (string, error) {
 	if err := validateModPath(modPath); err != nil {
 		return "", err
