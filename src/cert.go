@@ -67,30 +67,16 @@ type CertVerifyOpts struct {
 	Offline bool
 }
 
-// certSignPayload produces the canonical byte slice signed by Ed25519.
-// It binds FileHash, CertHash (which covers Obligations/Deps/Status/TrustSummary/ProverInfo),
-// TrustSummary, and ProverInfo metadata so tampering with ANY obligation, FFI/runtime-checked
-// function list, source hash, or Tier-2 backend claim invalidates the signature.
+// certSigDomain starts every signed payload, so a signature over another kind of message
+// (or an older payload layout) never verifies as a certificate signature.
+const certSigDomain = "aion-cert-sig-v2\n"
+
+// certSignPayload is what Ed25519 signs: the whole certificate, signer_pubkey included,
+// with only the signature left out, so every field present or future is bound.
 func certSignPayload(c Cert) []byte {
-	type payload struct {
-		Prover       string        `json:"prover"`
-		Package      string        `json:"package,omitempty"`
-		FileHash     string        `json:"file_hash"`
-		Status       string        `json:"status"`
-		CertHash     string        `json:"cert_hash"`
-		TrustSummary *TrustSummary `json:"trust_summary,omitempty"`
-		ProverInfo   *ProverInfo   `json:"prover_info,omitempty"`
-	}
-	b, _ := json.Marshal(payload{
-		Prover:       c.Prover,
-		Package:      c.Package,
-		FileHash:     c.FileHash,
-		Status:       c.Status,
-		CertHash:     c.CertHash,
-		TrustSummary: c.TrustSummary,
-		ProverInfo:   c.ProverInfo,
-	})
-	return append([]byte("aion-cert-v1:"), b...)
+	c.Signature = ""
+	b, _ := json.Marshal(c)
+	return append([]byte(certSigDomain), b...)
 }
 
 // generateCertKeypair generates an Ed25519 keypair and saves <prefix>.key (0600) and <prefix>.pub (0644).
@@ -218,6 +204,22 @@ func buildCertFull(fileHash, pkg string, deps []Dep, obs []Obligation, trust *Tr
 	ch := sha256.Sum256(body)
 	c.CertHash = "sha256:" + hex.EncodeToString(ch[:])
 	return c
+}
+
+// certSelfCheck rejects a certificate whose prover, cert_hash, status or fully_proven
+// differ from what its own contents give. It says nothing about who made it.
+func certSelfCheck(c Cert) error {
+	if c.Prover != proverID {
+		return fmt.Errorf("E304_CERT_INVALID: unexpected prover %q (expected %q)", c.Prover, proverID)
+	}
+	if strings.TrimSpace(c.FileHash) == "" {
+		return fmt.Errorf("E304_CERT_INVALID: certificate file_hash is empty")
+	}
+	exp := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
+	if c.CertHash != exp.CertHash || c.Status != exp.Status || c.FullyProven != exp.FullyProven {
+		return fmt.Errorf("E304_CERT_INVALID: certificate fails its own cert_hash/status/fully_proven integrity check")
+	}
+	return nil
 }
 
 // normalizeCertForHash strips host-specific filesystem paths (such as Z3Path) and signature
@@ -501,12 +503,8 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 	if got.FileHash != u.FileHash {
 		return fmt.Errorf("E303_CERT_STALE: source hash %s does not match certificate %s", u.FileHash, got.FileHash)
 	}
-	if got.Prover != proverID {
-		return fmt.Errorf("E304_CERT_INVALID: unexpected prover %q (expected %q)", got.Prover, proverID)
-	}
-	expectedSelf := buildCertFull(got.FileHash, got.Package, got.Deps, got.Obligations, got.TrustSummary, got.ProverInfo)
-	if expectedSelf.CertHash != got.CertHash || expectedSelf.Status != got.Status || expectedSelf.FullyProven != got.FullyProven {
-		return fmt.Errorf("E304_CERT_INVALID: certificate fails its own cert_hash/status integrity check")
+	if err := certSelfCheck(got); err != nil {
+		return err
 	}
 	if len(opts.PubKey) > 0 {
 		if err := verifyCertSignature(got, opts.PubKey); err != nil {

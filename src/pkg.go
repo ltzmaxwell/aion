@@ -276,10 +276,8 @@ func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Dia
 			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
 				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash))
 		}
-		expectedDep := buildCertFull(c.FileHash, c.Package, c.Deps, c.Obligations, c.TrustSummary, c.ProverInfo)
-		if c.Prover != proverID || expectedDep.CertHash != c.CertHash || expectedDep.Status != c.Status {
-			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
-				fmt.Sprintf("certificate of %q fails its own cert_hash/status integrity check", imp.Name))
+		if err := certSelfCheck(c); err != nil {
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID", fmt.Sprintf("certificate of %q: %v", imp.Name, err))
 		}
 		if c.Status != "proven" {
 			return diagAt(u.File.Path, imp.Span, "E305_CERT_UNPROVEN",
@@ -676,7 +674,7 @@ func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, c
 		keepExisting := false
 		if cacheDir != "" {
 			if cached, cerr := loadCerts([]string{certPath}); cerr == nil {
-				if c, ok := cached[imp.Name]; ok && c.FileHash == depHash && c.CertHash == written.CertHash && c.Status == "proven" {
+				if c, ok := cached[imp.Name]; ok && c.FileHash == depHash && c.CertHash == written.CertHash && c.Status == "proven" && certSelfCheck(c) == nil {
 					keepExisting = true
 				}
 			}
