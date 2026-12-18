@@ -333,15 +333,18 @@ A value that depends on `@secret` data must not reach output, a public variable 
 - **Import resolution:**
   - `"std/<pkg>"` resolves to the Aion standard library (`$AION_STDLIB` or compiler-adjacent `src/stdlib`, except in sandbox mode where only the fixed verified stdlib root is permitted).
   - Relative paths (`"./sub"`, `"../pkg"`) resolve relative to the importing file/directory.
-  - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`.
+  - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`; the part below a `std/`, `replace` or module prefix may not contain `.` or `..` segments (`E307_PKG_INVALID`).
+  - Code of a fetched module (in the package cache) resolves imports only inside its own snapshot or to locked packages: absolute imports, paths leaving the snapshot (also via symlinks) and its own `replace` directives are refused or ignored.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`).
+- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`). Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
 - **`aion.mod` directives:**
   - `module <name>` — module identifier
   - `aion <ver>` — language version marker
   - `certs auto|manual` — automatic `.aion/certs/` dependency proof caching (default `auto`)
   - `caps strict` — enables `--strict-caps` for all commands in the module
   - `replace <prefix> => <path>` (or `replace <prefix> <path>`) — local path mapping
+  - `require <module> <ref> [git_url]` — pinned Git dependency; `mod get`/`mod tidy` fetch over https only unless `--allow-git-protocol file,ssh,http` is given, and run git without the user's git config, hooks or credential helpers
+- **`aion.lock`:** written by `mod get`/`mod tidy`; one entry per `require` with its full commit, plus `indirect` entries for the requires of fetched modules (the root lock pins them all; a dependency's own lock is ignored). Two requirers asking for different refs or URLs of one module, duplicate `require` lines, or a lock that does not match the requires exactly fail with `E309_LOCK_MISMATCH`. The root may import only modules it requires directly.
 - **Cross-package verification:** Importing a package with contracted functions requires a verified matching certificate (`--dep-cert`, or auto-proved when `certs auto` is active); missing or stale dependency certificates fail with `E306_DEP_CERT_MISSING` / `E303_CERT_STALE`.
 
 ---

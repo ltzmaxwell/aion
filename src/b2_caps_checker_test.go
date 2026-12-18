@@ -226,7 +226,7 @@ func TestStrictCapsModGetRefusesAmbientPackage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errOut, code := runAionc(t, app, "mod", "get", "example.com/amb@v0.1.0", "--url", url)
+	out, errOut, code := runAionc(t, app, "mod", "get", "example.com/amb@v0.1.0", "--url", url, "--allow-git-protocol", "file")
 	if code == 0 || !strings.Contains(out+errOut, "E107_CAPABILITY_MISSING") {
 		t.Fatalf("want E107, got rc=%d\n%s%s", code, out, errOut)
 	}

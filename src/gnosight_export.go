@@ -479,7 +479,7 @@ func runCertExportGnoSightCLI(args []string) int {
 		return 1
 	}
 	var c Cert
-	if err := json.Unmarshal(raw, &c); err != nil {
+	if err := decodeStrictJSON(raw, &c); err != nil {
 		fmt.Fprintf(os.Stderr, "E304_CERT_INVALID: %v\n", err)
 		return 1
 	}

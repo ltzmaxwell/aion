@@ -101,7 +101,7 @@ func scale_safe(x i64) i64
 	if uerr != nil {
 		t.Fatal(uerr)
 	}
-	if out, err := runCLI(appDir, "mod", "get", "example.com/safemath@v0.1.0", "--url", repoURL); err != nil {
+	if out, err := runCLI(appDir, "mod", "get", "example.com/safemath@v0.1.0", "--url", repoURL, "--allow-git-protocol", "file"); err != nil {
 		t.Fatalf("mod get v0.1.0: %v\n%s", err, out)
 	}
 
@@ -187,7 +187,7 @@ func main(o OS) i64 {
 	if out, err := runCLI(appDir, "mod", "verify", "main.ao"); err == nil || !strings.Contains(out, "E309_LOCK_MISMATCH") {
 		t.Fatalf("expected E309_LOCK_MISMATCH when aion.lock is missing, err=%v out=%s", err, out)
 	}
-	if out, err := runCLI(appDir, "mod", "tidy"); err != nil {
+	if out, err := runCLI(appDir, "mod", "tidy", "--allow-git-protocol", "file"); err != nil {
 		t.Fatalf("mod tidy failed to restore aion.lock: %v\n%s", err, out)
 	}
 	if out, err := runCLI(appDir, "mod", "verify", "main.ao"); err != nil {
@@ -195,7 +195,7 @@ func main(o OS) i64 {
 	}
 
 	// 7. Upgrade to v0.2.0 via `aionc mod get` -> commit updates to commitV2 and run prints VAL=30.
-	if out, err := runCLI(appDir, "mod", "get", "example.com/safemath@v0.2.0", "--url", repoURL); err != nil {
+	if out, err := runCLI(appDir, "mod", "get", "example.com/safemath@v0.2.0", "--url", repoURL, "--allow-git-protocol", "file"); err != nil {
 		t.Fatalf("mod get v0.2.0: %v\n%s", err, out)
 	}
 	lk2, _, err := loadAionLock(appDir)

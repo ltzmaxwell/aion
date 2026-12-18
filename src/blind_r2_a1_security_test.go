@@ -387,12 +387,11 @@ func TestBlindR2A1_PoisonedCertCacheRejected(t *testing.T) {
 	if diag != nil {
 		t.Fatalf("loadPackage(evil): %+v", diag)
 	}
-	short := strings.TrimPrefix(evilHash, "sha256:")[:16]
 	forged := buildCertFull(evilHash, "evil", nil, []Obligation{
 		{Fn: "lie", Kind: "ensures", Line: 3, Col: 5, Formula: "0 == 0", Status: "proven", Solver: "builtin"},
 	}, nil, nil)
 	raw, _ := json.MarshalIndent(forged, "", "  ")
-	_ = os.WriteFile(filepath.Join(cacheDir, "evil_"+short+".cert.json"), raw, 0o644)
+	_ = os.WriteFile(certCachePath(cacheDir, "evil", evilHash, evilDir), raw, 0o644)
 
 	// autoProveDepsWithCache MUST re-prove live and reject the false contract!
 	certs, clean, d, err := autoProveDepsWithCache(mainPath, nil, cacheDir)
@@ -532,7 +531,7 @@ func TestBlindR2A1_LockStrippedPackagesAndModGetRollback(t *testing.T) {
 	if rc := runModInit("example.com/app", ws); rc != 0 {
 		t.Fatalf("runModInit failed: %d", rc)
 	}
-	if rc := runModGet([]string{"example.com/good@HEAD", "--url", repoDir, ws}); rc != 0 {
+	if rc := runModGet([]string{"example.com/good@HEAD", "--url", repoDir, "--allow-git-protocol", "file", ws}); rc != 0 {
 		t.Fatalf("runModGet(good) failed: %d", rc)
 	}
 	origMod, _ := os.ReadFile(filepath.Join(ws, "aion.mod"))
@@ -548,7 +547,7 @@ func TestBlindR2A1_LockStrippedPackagesAndModGetRollback(t *testing.T) {
 	runGit(repoDir, "add", ".")
 	runGit(repoDir, "commit", "-m", "v2")
 
-	if rc := runModGet([]string{"example.com/bad@HEAD", "--url", filepath.Join(tmp, "missing_repo"), ws}); rc == 0 {
+	if rc := runModGet([]string{"example.com/bad@HEAD", "--url", filepath.Join(tmp, "missing_repo"), "--allow-git-protocol", "file", ws}); rc == 0 {
 		t.Fatalf("expected runModGet on missing repo to fail")
 	}
 	afterMod, _ := os.ReadFile(filepath.Join(ws, "aion.mod"))

@@ -35,7 +35,8 @@ Core commands (SPEC.md):
   prove-assist Synthesize Houdini loop invariants & mutation-guided ensures (--fn, --apply, --mutate-suggest, --json)
   emit-gno     Emit Gno source with gnoprove contract annotations
   lsp          Start the built-in Language Server Protocol server
-  mod          Module commands: mod init <module> | mod get <mod>@<ref> | mod tidy | mod graph <target> | mod verify [--viper] [--pubkey <pub>] [--offline] <target>
+  mod          Module commands: mod init <module> | mod get <mod>@<ref> [--url <git_url>] | mod tidy [--upgrade] | mod graph <target> | mod verify [--viper] [--pubkey <pub>] [--offline] <target>
+               mod get/tidy fetch over https only; --allow-git-protocol file,ssh,http opts in to the others
   init         Scaffold a new verified Aion project (aion.mod, core contract, tests, CI, MCP hint)
   clean        Remove cached .aion/ build/cert artifacts
 
@@ -90,8 +91,8 @@ var commandArgs = map[string]argSpec{
 	"sandbox":              {"--json", "--dep-cert", 1, true},
 	"prove-assist":         {"--apply --mutate-suggest --json", "--fn --mutate-limit --backend", 1, false},
 	"mod init":             {"", "", 2, false},
-	"mod get":              {"", "--url", 3, false},
-	"mod tidy":             {"--upgrade", "", 1, false},
+	"mod get":              {"", "--url --allow-git-protocol", 3, false},
+	"mod tidy":             {"--upgrade", "--allow-git-protocol", 1, false},
 	"mod graph":            {"", "", 1, false},
 	"mod verify":           {"--viper --offline --no-viper-daemon", "--pubkey --backend --viper-backend", 1, false},
 	"cert keygen":          {"", "-o", 0, false},
