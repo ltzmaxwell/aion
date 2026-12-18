@@ -331,8 +331,9 @@ func depCertSignedBy(c Cert, pub ed25519.PublicKey) (bool, error) {
 	return false, nil
 }
 
-func loadCerts(paths []string) (map[string]Cert, error) {
-	certs := map[string]Cert{}
+// loadCertList reads each certificate in paths.
+func loadCertList(paths []string) ([]Cert, error) {
+	var out []Cert
 	for _, p := range paths {
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -342,9 +343,51 @@ func loadCerts(paths []string) (map[string]Cert, error) {
 		if err := json.Unmarshal(raw, &c); err != nil {
 			return nil, fmt.Errorf("E304_CERT_INVALID: %s: %v", p, err)
 		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// loadCerts reads certificates by package name; two different ones for one name are refused,
+// since either could be taken.
+func loadCerts(paths []string) (map[string]Cert, error) {
+	list, err := loadCertList(paths)
+	if err != nil {
+		return nil, err
+	}
+	certs := map[string]Cert{}
+	for _, c := range list {
+		if prev, ok := certs[c.Package]; ok && prev.CertHash != c.CertHash {
+			return nil, fmt.Errorf("E304_CERT_INVALID: two different certificates name package %q", c.Package)
+		}
 		certs[c.Package] = c
 	}
 	return certs, nil
+}
+
+// canonicalDir is dir made absolute with symlinks resolved: the identity of a package.
+func canonicalDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+
+// pkgNameClash refuses a second directory for package name: calls name a package by its
+// short name only, so two would merge under one qualifier.
+func pkgNameClash(nameDir map[string]string, file string, imp Import, dir string) *Diagnostic {
+	if prev, ok := nameDir[imp.Name]; ok && prev != dir {
+		d := diagAt(file, imp.Span, "E307_PKG_INVALID",
+			fmt.Sprintf("two different packages are named %q: %s and %s", imp.Name, prev, dir))
+		d.SuggestedEdit = fmt.Sprintf("rename one of the two %q packages", imp.Name)
+		return d
+	}
+	nameDir[imp.Name] = dir
+	return nil
 }
 
 // loadUnit loads path (file or package dir) and each import, taking the import's dep cert
@@ -390,29 +433,26 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 		}
 		return u, nil, nil
 	}
-	certs, err := loadCerts(depCerts)
+	certList, err := loadCertList(depCerts)
 	if err != nil {
 		return nil, nil, err
+	}
+	byName := map[string][]Cert{}
+	for _, c := range certList {
+		byName[c.Package] = append(byName[c.Package], c)
 	}
 	base := path
 	if st, _ := os.Stat(path); !st.IsDir() {
 		base = filepath.Dir(path)
 	}
+	// Packages are keyed by directory; certs (one per name, see pkgNameClash) by name.
 	loaded := map[string]bool{}
+	nameDir := map[string]string{}
+	certs := map[string]Cert{}
 	directAdded := map[string]bool{}
 	var loadDep func(impBase string, imp Import, direct bool) *Diagnostic
 	loadDep = func(impBase string, imp Import, direct bool) *Diagnostic {
-		if loaded[imp.Name] {
-			if direct && !directAdded[imp.Name] {
-				if c, ok := certs[imp.Name]; ok {
-					directAdded[imp.Name] = true
-					u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
-				}
-			}
-			return nil
-		}
-		c, ok := certs[imp.Name]
-		if !ok {
+		if len(byName[imp.Name]) == 0 {
 			return diagAt(u.File.Path, imp.Span, "E306_DEP_CERT_MISSING",
 				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name))
 		}
@@ -426,14 +466,41 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 		} else {
 			depDir = resolveImportDir(impBase, imp.Path)
 		}
+		key := canonicalDir(depDir)
+		if cd := pkgNameClash(nameDir, u.File.Path, imp, key); cd != nil {
+			return cd
+		}
+		if loaded[key] {
+			if direct && !directAdded[imp.Name] {
+				if c, ok := certs[imp.Name]; ok {
+					directAdded[imp.Name] = true
+					u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
+				}
+			}
+			return nil
+		}
 		dep, hash, d := loadPackage(depDir)
 		if d != nil {
 			return d
 		}
-		if hash != c.FileHash {
-			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
-				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash))
+		var c Cert
+		var match []Cert
+		for _, cand := range byName[imp.Name] {
+			if cand.FileHash == hash && (len(match) == 0 || cand.CertHash != match[0].CertHash) {
+				match = append(match, cand)
+			}
 		}
+		switch len(match) {
+		case 0:
+			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
+				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, byName[imp.Name][0].FileHash))
+		case 1:
+			c = match[0]
+		default:
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("two different certificates match the sources of package %q", imp.Name))
+		}
+		certs[imp.Name] = c
 		if err := certSelfCheck(c); err != nil {
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID", fmt.Sprintf("certificate of %q: %v", imp.Name, err))
 		}
@@ -471,7 +538,7 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
 				fmt.Sprintf("certificate of %q does not hold the %s proven", imp.Name, gap))
 		}
-		loaded[imp.Name] = true
+		loaded[key] = true
 		for _, subImp := range dep.Imports {
 			if sd := loadDep(depDir, subImp, false); sd != nil {
 				return sd
@@ -717,21 +784,15 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 	}
 
 	allCerts := trusted
+	// have: names with a signed cert; done and visiting: package dirs.
+	done := map[string]bool{}
 	visiting := map[string]bool{}
+	nameDir := map[string]string{}
 	var ensureDep func(impBase string, imp Import) (*Diagnostic, error)
 	ensureDep = func(impBase string, imp Import) (*Diagnostic, error) {
-		if have[imp.Name] {
-			return nil, nil
-		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if visiting[imp.Name] {
-			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
-				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
-		}
-		visiting[imp.Name] = true
-		defer delete(visiting, imp.Name)
 		var depDir string
 		if pol != nil {
 			var sd *Diagnostic
@@ -742,6 +803,19 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		} else {
 			depDir = resolveImportDir(impBase, imp.Path)
 		}
+		key := canonicalDir(depDir)
+		if cd := pkgNameClash(nameDir, impBase, imp, key); cd != nil {
+			return cd, nil
+		}
+		if have[imp.Name] || done[key] {
+			return nil, nil
+		}
+		if visiting[key] {
+			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
+				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
 		depFile, depHash, d := loadPackage(depDir)
 		if d != nil {
 			return d, nil
@@ -834,7 +908,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				return nil, err
 			}
 			allCerts = append(allCerts, unprovenPath)
-			have[imp.Name] = true
+			done[key] = true
 			return nil, nil
 		}
 		// Preserve an existing matching cert on disk (e.g. Ed25519-signed cert in .aion/certs)
@@ -853,7 +927,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 			}
 		}
 		allCerts = append(allCerts, certPath)
-		have[imp.Name] = true
+		done[key] = true
 		return nil, nil
 	}
 

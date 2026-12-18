@@ -335,7 +335,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Relative paths (`"./sub"`, `"../pkg"`) resolve relative to the importing file/directory.
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`).
+- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`). Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
 - **`aion.mod` directives:**
   - `module <name>` — module identifier
   - `aion <ver>` — language version marker
