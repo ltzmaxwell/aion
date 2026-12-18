@@ -402,7 +402,9 @@ func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *V
 		trust.Unconfirmed = unconfirmed
 	}
 	pi := computeProverInfoWithTier2(obs, gpInfo, vpInfo)
-	return buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
+	c := buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
+	markProvedHere(c) // every caller passes obligations this process proved
+	return c
 }
 
 // leaveOpen lists the calls of f that no prover settled; their functions are not proven.

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -358,7 +360,7 @@ func leaked(r *testRun) bool {
 		strings.Contains("\n"+r.stderr, "\naion leak detected: ")
 }
 
-func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, vpCfg *ViperConfig) (res testGroupResult) {
+func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string, sharedCertCache string, vpCfg *ViperConfig, pub ed25519.PublicKey) (res testGroupResult) {
 	origDir := filepath.Dir(testFiles[0])
 	dispDir := origDir
 	if cwd, err := os.Getwd(); err == nil {
@@ -495,7 +497,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		strict = mod.StrictCaps
 	}
 	t0 := time.Now()
-	allCerts, cleanCerts, dd, err := autoProveDepsWithCacheEx(stageDir, depCerts, cacheDir, vpCfg)
+	allCerts, cleanCerts, dd, err := autoProveDepsKeyed(context.Background(), stageDir, depCerts, cacheDir, vpCfg, nil, pub)
 	defer cleanCerts()
 	if err != nil {
 		res.failed = true
@@ -508,7 +510,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	u, ld, err := loadUnit(stageDir, allCerts)
+	u, ld, err := loadUnitTrusted(stageDir, allCerts, nil, DepTrust{PubKey: pub, Viper: vpCfg})
 	if err != nil || ld != nil {
 		res.failed = true
 		if ld != nil {
@@ -931,11 +933,11 @@ func takeTimeoutFlag(targets []string) ([]string, error) {
 }
 
 func runTests(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool) int {
-	return runTestsWith(targets, depCerts, cSources, verbose, asJSON, nil)
+	return runTestsWith(targets, depCerts, cSources, verbose, asJSON, nil, nil)
 }
 
 // runTestsWith is runTests with a Viper configuration for what the built-in prover cannot settle.
-func runTestsWith(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool, vpCfg *ViperConfig) int {
+func runTestsWith(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool, vpCfg *ViperConfig, pub ed25519.PublicKey) int {
 	prevTimeout := testTimeout
 	defer func() { testTimeout = prevTimeout }()
 	targets, err := takeTimeoutFlag(targets)
@@ -1000,7 +1002,7 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 	results := make([]testGroupResult, len(groups))
 	if workers == 1 {
 		for i, tf := range groups {
-			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, vpCfg)
+			results[i] = runSingleTestGroup(tf, depCerts, cSources, sharedCertCache, vpCfg, pub)
 		}
 	} else {
 		jobs := make(chan int, len(groups))
@@ -1014,7 +1016,7 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 			go func() {
 				defer wg.Done()
 				for idx := range jobs {
-					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, vpCfg)
+					results[idx] = runSingleTestGroup(groups[idx], depCerts, cSources, sharedCertCache, vpCfg, pub)
 				}
 			}()
 		}
