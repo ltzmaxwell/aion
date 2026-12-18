@@ -1323,7 +1323,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		if err := c.checkContractExprPurity(ct.Expr, ct.Kind, retExtra); err != nil {
 			return err
 		}
-		if err := c.checkContractEq(ct.Expr, retExtra); err != nil {
+		if err := c.checkContractClause(ct.Expr, retExtra); err != nil {
 			return err
 		}
 	}
@@ -1899,6 +1899,9 @@ func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnos
 	default:
 		return nil
 	}
+	if d := c.specUnknownOperand(op, lt, rt, sp); d != nil {
+		return d
+	}
 	if isNumSlotType(lt) && isNumSlotType(rt) {
 		return nil
 	}
@@ -1915,6 +1918,9 @@ func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnos
 // checkEqTypes: == / != need operands of one type, two numbers, or a nil side;
 // otherwise a handle could be compared with an integer and reveal its address.
 func (c *Checker) checkEqTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	if d := c.specUnknownOperand(op, lt, rt, sp); d != nil {
+		return d
+	}
 	if lt.Name == "" || rt.Name == "" || lt.Name == "nil" || rt.Name == "nil" {
 		return nil
 	}
@@ -1928,58 +1934,34 @@ func (c *Checker) checkEqTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
 		Message: fmt.Sprintf("operator %s needs operands of one type (or two numbers, or nil), got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
 }
 
-// checkContractEq applies checkEqTypes to every == / != in a requires/ensures
-// clause, which is not otherwise type-checked.
-func (c *Checker) checkContractEq(e Expr, extra map[string]TypeRef) *Diagnostic {
-	local := map[string]TypeRef{}
-	for n, vi := range c.vars {
-		local[n] = vi.ty
+// specUnknownOperand: in a contract clause an operand of unknown type is
+// refused rather than skipped (it could be a handle's address).
+func (c *Checker) specUnknownOperand(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	if !c.inSpecExpr || (lt.Name != "" && rt.Name != "") {
+		return nil
 	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("operator %s in a contract clause has an operand of unknown type", op)}
+}
+
+// checkContractClause type-checks a requires/ensures clause with the same
+// expression checker as the body, with `result` / `rN` bound to the results.
+func (c *Checker) checkContractClause(e Expr, extra map[string]TypeRef) *Diagnostic {
+	added := []string{}
 	for n, t := range extra {
-		local[n] = t
-	}
-	typeOf := func(x Expr) TypeRef {
-		switch l := x.(type) {
-		case *IntLitExpr:
-			if l.Unsigned {
-				return TypeRef{Name: "u64"}
-			}
-			return TypeRef{Name: "i64"}
-		case *FloatLitExpr:
-			return TypeRef{Name: "f32"}
-		case *StrLitExpr:
-			return TypeRef{Name: "str"}
-		case *BoolLitExpr:
-			return TypeRef{Name: "bool"}
-		case *NilLitExpr:
-			return TypeRef{Name: "nil"}
-		}
-		t, _ := c.inferExprTypeBestEffort(x, local)
-		return t
-	}
-	var found *Diagnostic
-	var walk func(Expr)
-	walk = func(x Expr) {
-		if x == nil || found != nil {
-			return
-		}
-		switch b := x.(type) {
-		case *BinaryExpr:
-			if b.Op == "==" || b.Op == "!=" {
-				found = c.checkEqTypes(b.Op, typeOf(b.Left), typeOf(b.Right), b.Span)
-			}
-			walk(b.Left)
-			walk(b.Right)
-		case *UnaryExpr:
-			walk(b.X)
-		case *CallExpr:
-			for _, a := range b.Args {
-				walk(a.Expr)
-			}
+		if _, ok := c.vars[n]; !ok && t.Name != "" {
+			c.vars[n] = &varInfo{ty: t, ghost: true}
+			added = append(added, n)
 		}
 	}
-	walk(e)
-	return found
+	prevSpec := c.inSpecExpr
+	c.inSpecExpr = true
+	_, err := c.checkExpr(e)
+	c.inSpecExpr = prevSpec
+	for _, n := range added {
+		delete(c.vars, n)
+	}
+	return err
 }
 
 // builtinSlotSigs declares each builtin's argument slots: 'n' number, 's' str,

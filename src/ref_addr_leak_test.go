@@ -311,19 +311,40 @@ func TestNoAddrEqSwitch(t *testing.T) {
 	}, "needs operands of one type")
 }
 
-// requires / ensures clauses follow the same equality rule.
+// requires / ensures clauses go through the body's full expression checker.
 func TestNoAddrEqContracts(t *testing.T) {
 	fn := func(params, clause string) string {
 		return "func f(" + params + ") i64\n    " + clause + "\n{\n    return 0\n}\n\nfunc main() i64 {\n"
 	}
-	for name, pre := range map[string]string{
-		"requires_ne":  fn("xs []i64, k i64", "requires xs != k"),
-		"requires_eq":  fn("xs []i64, k i64", "requires xs == k"),
-		"ensures_ne":   fn("xs []i64, k i64", "ensures xs != k"),
-		"requires_map": fn("m Map[str, i64], k i64", "requires k == m"),
+	const sk, rk = "xs []i64, k i64", "r Ref[Node], k i64"
+	const eq, ord, ref = "needs operands of one type", "needs number operands", "Ref[T] heap address differs per run"
+	for name, tc := range map[string][2]string{
+		"requires_ne":     {fn(sk, "requires xs != k"), eq},
+		"requires_eq":     {fn(sk, "requires xs == k"), eq},
+		"ensures_ne":      {fn(sk, "ensures xs != k"), eq},
+		"requires_map":    {fn("m Map[str, i64], k i64", "requires k == m"), eq},
+		"slice_k_plus_0":  {fn(sk, "requires xs != k + 0"), eq},
+		"slice_k_times_1": {fn(sk, "requires xs != k * 1"), eq},
+		"slice_neg_neg":   {fn(sk, "requires xs != -(-k)"), eq},
+		"slice_cast":      {fn(sk, "requires xs != i64(k)"), eq},
+		"slice_wrap_add":  {fn(sk, "requires xs != wrap_add(k, 0)"), eq},
+		"ref_k_plus_0":    {fn(rk, "requires r != k + 0"), ref},
+		"ref_order":       {fn(rk, "requires k < r"), ref},
+		"slice_order":     {fn(sk, "requires k < xs"), ord},
+		"slice_minus":     {fn(sk, "requires xs - k != 0"), ord},
+		"ensures_order":   {fn(sk, "ensures result < xs"), ord},
 	} {
-		expectE200(t, map[string]string{name: "    var z i64 = 0"}, "needs operands of one type", pre)
+		expectE200(t, map[string]string{name: "    var z i64 = 0"}, tc[1], tc[0])
 	}
+}
+
+// bool is not a number: bool == number is refused (A25).
+func TestNoAddrEqBoolNumber(t *testing.T) {
+	expectE200(t, map[string]string{
+		"u8_eq_true": "    var u u8 = 3\n    t := u == true",
+		"cmp_eq_one": "    var u u8 = 3\n    t := (u == 3) == 1",
+		"true_ne_k":  "    var k i64 = 1\n    t := true != k",
+	}, "needs operands of one type")
 }
 
 // Same-type identity, nil, mixed numbers, str and bool equality stay legal.
