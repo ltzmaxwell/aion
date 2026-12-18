@@ -197,3 +197,31 @@ func TestB3PrivateKeyHalvesMustMatch(t *testing.T) {
 		t.Fatal("accepted a key file with one public-half bit flipped")
 	}
 }
+
+func TestB3EmitCertDoesNotFollowSymlink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.ao"), []byte(leanClampSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dir, "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(dir, "a.cert.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, e, code := runAionc(t, dir, "check", "--emit-cert", "a.cert.json", "a.ao"); code != 0 {
+		t.Fatalf("check --emit-cert: %d %s", code, e)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep" {
+		t.Fatalf("emit-cert wrote through the symlink: %q", got)
+	}
+	var c Cert
+	raw, _ := os.ReadFile(filepath.Join(dir, "a.cert.json"))
+	if err := json.Unmarshal(raw, &c); err != nil || c.CertHash == "" {
+		t.Fatalf("emitted cert: %v %s", err, raw)
+	}
+	if st, _ := os.Lstat(filepath.Join(dir, "a.cert.json")); st.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("cert path is still a symlink")
+	}
+}
