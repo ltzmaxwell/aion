@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,10 +23,13 @@ func viperOSSandboxAvailable() (name string, ok bool) {
 }
 
 func newConfinedViperCmd(ctx context.Context, javaBin string, javaArgs []string, jarPath, z3Bin, scratchDir string, allowLoopbackPort int, disableSandbox bool) (*exec.Cmd, string, func(), error) {
-	return newConfinedViperCmdWithBoogie(ctx, javaBin, javaArgs, jarPath, z3Bin, "", scratchDir, allowLoopbackPort, disableSandbox)
+	return newConfinedViperCmdWithBoogie(ctx, javaBin, javaArgs, jarPath, z3Bin, "", scratchDir, allowLoopbackPort, disableSandbox, false)
 }
 
-func newConfinedViperCmdWithBoogie(ctx context.Context, javaBin string, javaArgs []string, jarPath, z3Bin, boogieBin, scratchDir string, allowLoopbackPort int, disableSandbox bool) (*exec.Cmd, string, func(), error) {
+func newConfinedViperCmdWithBoogie(ctx context.Context, javaBin string, javaArgs []string, jarPath, z3Bin, boogieBin, scratchDir string, allowLoopbackPort int, disableSandbox, require bool) (*exec.Cmd, string, func(), error) {
+	if require {
+		return nil, "", nil, fmt.Errorf("E311_VIPER_UNAVAILABLE: the solver must run under OS confinement, which this platform does not offer")
+	}
 	cmd := exec.CommandContext(ctx, javaBin, javaArgs...)
 	env := append(os.Environ(), "TMPDIR="+scratchDir)
 	if z3Bin != "" {
@@ -63,3 +67,5 @@ func viperProcessAlive(pid int) bool {
 }
 
 func tryLockFile(f *os.File) (bool, error) { return true, nil }
+
+func ensurePrivateDir(dir string) error { return os.MkdirAll(dir, 0o700) }

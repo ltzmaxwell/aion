@@ -21,7 +21,7 @@ import (
 // wrapped in Aion's OS-level confinement (no external network, no workspace writes),
 // cutting per-method verification from ~2.5s JVM cold start down to sub-second (~0.2-0.4s)!
 
-const viperDaemonProfileVersion = 2
+const viperDaemonProfileVersion = 3
 
 type viperDaemonState struct {
 	PID            int    `json:"pid"`
@@ -42,6 +42,9 @@ func viperDaemonStatePath() string {
 }
 
 func loadViperDaemonState() (*viperDaemonState, bool) {
+	if ensurePrivateDir(viperSolverDir()) != nil {
+		return nil, false
+	}
 	raw, err := os.ReadFile(viperDaemonStatePath())
 	if err != nil {
 		return nil, false
@@ -72,7 +75,7 @@ var viperDaemonMu = make(chan struct{}, 1)
 func lockViperDaemon() func() {
 	unlock, err := lockViperDaemonCtx(context.Background())
 	if err != nil {
-		return func() {}
+		return func() {} // no private state dir: there is no state to guard either
 	}
 	return unlock
 }
@@ -85,8 +88,9 @@ func lockViperDaemonCtx(ctx context.Context) (func(), error) {
 		return nil, ctx.Err()
 	}
 	release := func() { <-viperDaemonMu }
-	if err := os.MkdirAll(viperSolverDir(), 0o700); err != nil {
-		return release, nil
+	if err := ensurePrivateDir(viperSolverDir()); err != nil {
+		release()
+		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(viperSolverDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -177,7 +181,7 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	}
 
 	// Background daemon lives beyond this single function call so use context.Background().
-	cmd, confName, _, err := newConfinedViperCmdWithBoogie(context.Background(), javaBin, javaArgs, jarPath, z3Bin, boogieBin, scratchDir, port, cfg.NoSandbox)
+	cmd, confName, _, err := newConfinedViperCmdWithBoogie(context.Background(), javaBin, javaArgs, jarPath, z3Bin, boogieBin, scratchDir, port, cfg.NoSandbox, cfg.RequireConfinement)
 	if err != nil {
 		_ = logFile.Close()
 		return nil, err
@@ -294,6 +298,10 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	st, err := ensureViperDaemonRunning(cfg)
 	if err != nil {
 		return "", "", 127, err
+	}
+	// ViperServer has no authentication; under mcp-sandbox only a Seatbelt-confined server is used.
+	if cfg.RequireConfinement && st.Confinement != "macos-seatbelt+pgid" {
+		return "", "", 127, fmt.Errorf("ViperServer daemon runs without OS confinement (%s)", st.Confinement)
 	}
 	// Stage the `.vpr` file inside the daemon's allowed scratch dir so Seatbelt confinement stays airtight!
 	stagedPath := filepath.Join(st.ScratchDir, fmt.Sprintf("job_%d_%s", time.Now().UnixNano(), filepath.Base(vprPath)))
