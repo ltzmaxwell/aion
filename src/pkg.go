@@ -388,6 +388,23 @@ type AionMod struct {
 	Requires   []ModRequire      // pinned/remote Git module dependencies
 }
 
+// modDeclaresStrictCaps reports whether the aion.mod of the module rooted at modRoot says
+// `caps strict`; an aion.mod above modRoot does not count.
+func modDeclaresStrictCaps(modRoot string) bool {
+	m, ok := findAionMod(modRoot)
+	if !ok {
+		return false
+	}
+	a, _ := filepath.Abs(modRoot)
+	return m.StrictCaps && filepath.Clean(m.Root) == filepath.Clean(a)
+}
+
+// checkFileCaps checks f in strict capability mode when strict, --strict-caps or f's own
+// shape asks for it.
+func checkFileCaps(f *File, strict bool) *Diagnostic {
+	return checkFileEx(f, strict || strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+}
+
 // findAionMod walks upward from targetPath looking for `aion.mod`.
 func findAionMod(targetPath string) (*AionMod, bool) {
 	abs, err := filepath.Abs(targetPath)
@@ -1026,6 +1043,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 	}
 
 	mod, hasMod := findAionMod(targetPath)
+	strict := hasMod && mod.StrictCaps
 	cacheDir := ""
 	if hasMod {
 		if lerr := verifyAionLock(mod); lerr != nil {
@@ -1097,7 +1115,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				printDiagnostic(*d3, false)
 				return 1
 			}
-			if cd := checkFile(u.File); cd != nil {
+			if cd := checkFileCaps(u.File, strict); cd != nil {
 				printDiagnostic(*cd, false)
 				return 1
 			}

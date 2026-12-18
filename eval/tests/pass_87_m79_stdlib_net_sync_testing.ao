@@ -21,7 +21,8 @@ func main(o OS) i64 {
 
     // Live Unix domain socket echo (works even when TCP loopback is sandboxed)
     var unix_mode str = "skipped"
-    ul0, uerr := net.unix_listen(net_cap, "/tmp/aion_m79_unix.sock")
+    sock_dir := o.dir(o.temp_dir())
+    ul0, uerr := net.unix_listen(net_cap, sock_dir, "aion_m79_unix.sock")
     if errors.is_ok(uerr) {
         var ul Ref[UnixListener] = ul0
         srv_tid := sp.run(func() i64 {
@@ -36,7 +37,7 @@ func main(o OS) i64 {
             }
             return 0
         })
-        cli0, cerr := net.unix_connect(net_cap, "/tmp/aion_m79_unix.sock")
+        cli0, cerr := net.unix_connect(net_cap, sock_dir, "aion_m79_unix.sock")
         if errors.is_ok(cerr) {
             var cli Ref[Conn] = cli0
             _ = cli.set_timeout(1000)

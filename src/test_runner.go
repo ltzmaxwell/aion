@@ -489,8 +489,10 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 
 	// Auto-resolve & prove dependencies (reusing aion.mod cache or shared test-run cert cache).
 	cacheDir := sharedCertCache
+	strict := false
 	if mod, ok := findAionMod(origDir); ok {
 		cacheDir = filepath.Join(mod.Root, ".aion", "certs")
+		strict = mod.StrictCaps
 	}
 	t0 := time.Now()
 	allCerts, cleanCerts, dd, err := autoProveDepsWithCacheEx(stageDir, depCerts, cacheDir, vpCfg)
@@ -527,7 +529,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			fn.File = origDir + strings.TrimPrefix(fn.File, stageDir)
 		}
 	}
-	if cd := checkFile(u.File); cd != nil {
+	if cd := checkFileCaps(u.File, strict); cd != nil {
 		res.failed = true
 		res.diag = cd
 		return res
