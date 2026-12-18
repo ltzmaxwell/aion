@@ -163,18 +163,36 @@ func aionPkgCacheRoot() (string, error) {
 	return filepath.Join(uc, "aion", "pkg", "mod"), nil
 }
 
+// modCacheDir is the cache entry of modPath at commit, a full 40-digit lowercase SHA. Upper
+// case letters are written as '!' and the lower one, so a case-blind disk keeps two apart.
 func modCacheDir(cacheRoot, modPath, commit string) (string, error) {
 	if err := validateModPath(modPath); err != nil {
 		return "", err
 	}
-	if len(commit) < 12 || strings.HasPrefix(commit, "-") || strings.ContainsAny(commit, "/\\.\x00 ") {
-		return "", fmt.Errorf("E309_LOCK_MISMATCH: invalid commit SHA %q", commit)
+	if !isFullCommitSHA(commit) {
+		return "", fmt.Errorf("E309_LOCK_MISMATCH: invalid commit SHA %q (want 40 lowercase hex digits)", commit)
 	}
-	short := commit
-	if len(short) > 16 {
-		short = short[:16]
+	var enc strings.Builder
+	for _, r := range modPath {
+		if r >= 'A' && r <= 'Z' {
+			enc.WriteByte('!')
+			r += 'a' - 'A'
+		}
+		enc.WriteRune(r)
 	}
-	return filepath.Join(cacheRoot, filepath.FromSlash(modPath)+"@"+short), nil
+	return filepath.Join(cacheRoot, filepath.FromSlash(enc.String())+"@"+commit), nil
+}
+
+func isFullCommitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !(s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // hashModuleTree computes a deterministic SHA-256 digest over all files under root
@@ -402,7 +420,7 @@ func fetchGitModule(cacheRoot, modPath, gitURL, ref string) (string, string, str
 	if err != nil {
 		return "", "", "", err
 	}
-	if len(commit) != 40 {
+	if !isFullCommitSHA(commit) {
 		return "", "", "", fmt.Errorf("E309_LOCK_MISMATCH: unexpected git commit SHA %q", commit)
 	}
 	// Strip .git metadata so cached module is an immutable source snapshot.
@@ -417,15 +435,20 @@ func fetchGitModule(cacheRoot, modPath, gitURL, ref string) (string, string, str
 	if err != nil {
 		return "", "", "", err
 	}
+	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
+		return "", "", "", err
+	}
+	unlock, err := lockCacheEntry(finalDir)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer unlock()
 	if st, serr := os.Stat(finalDir); serr == nil && st.IsDir() {
 		existingHash, herr := hashModuleTree(finalDir)
 		if herr == nil && existingHash == treeHash {
 			return commit, treeHash, finalDir, nil
 		}
 		_ = os.RemoveAll(finalDir)
-	}
-	if err := os.MkdirAll(filepath.Dir(finalDir), 0o755); err != nil {
-		return "", "", "", err
 	}
 	if err := os.Rename(repoDir, finalDir); err != nil {
 		return "", "", "", err

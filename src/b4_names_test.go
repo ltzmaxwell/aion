@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func b4Write(t *testing.T, path, src string) {
@@ -97,5 +98,59 @@ func TestB4NamesLoadUnitRefusesSecondDirWithSameName(t *testing.T) {
 	// Two different certs for one package name are refused where a map would keep one.
 	if _, err := loadCerts([]string{ca, cb}); err == nil || !strings.Contains(err.Error(), "two different certificates") {
 		t.Fatalf("loadCerts kept one of two util certs: %v", err)
+	}
+}
+
+// The cache entry names the whole commit, and module paths differing only in case get
+// entries that differ on a case-blind disk too.
+func TestB4NamesModCacheDirFullCommitCaseSafe(t *testing.T) {
+	root := t.TempDir()
+	c1 := "0123456789abcdef0123456789abcdef01234567"
+	c2 := "0123456789abcdef89abcdef0123456701234567" // same first 16 digits
+	d1, err1 := modCacheDir(root, "example.com/lib", c1)
+	d2, err2 := modCacheDir(root, "example.com/lib", c2)
+	if err1 != nil || err2 != nil || d1 == d2 {
+		t.Fatalf("commits sharing a 64-bit prefix share an entry: %q %q (%v %v)", d1, d2, err1, err2)
+	}
+	for _, bad := range []string{c1[:16], c1[:39], c1 + "0", strings.ToUpper(c1), "g" + c1[1:]} {
+		if _, err := modCacheDir(root, "example.com/lib", bad); err == nil {
+			t.Fatalf("modCacheDir accepted commit %q", bad)
+		}
+	}
+	lo, _ := modCacheDir(root, "example.com/lib", c1)
+	up, _ := modCacheDir(root, "Example.com/Lib", c1)
+	if strings.EqualFold(lo, up) {
+		t.Fatalf("case-only module paths share an entry on a case-blind disk: %q %q", lo, up)
+	}
+}
+
+// A second holder of one entry's lock waits for the first to let go.
+func TestB4NamesCacheEntryLock(t *testing.T) {
+	entry := filepath.Join(t.TempDir(), "example.com", "lib@x")
+	if err := os.MkdirAll(filepath.Dir(entry), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockCacheEntry(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan struct{})
+	go func() {
+		u2, err := lockCacheEntry(entry)
+		if err == nil {
+			u2()
+		}
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatalf("second lock taken while the first is held")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("second lock not taken after release")
 	}
 }

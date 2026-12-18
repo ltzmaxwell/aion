@@ -425,7 +425,10 @@ func TestBlindW1_ModLockTraversalUrlInjectionAndMissingCertCache(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	cachedDir := filepath.Join(root, "cache", "example.com", "mod@0123456789abcdef")
+	cachedDir, err := modCacheDir(filepath.Join(root, "cache"), "example.com/mod", "0123456789abcdef0123456789abcdef01234567")
+	if err != nil {
+		t.Fatal(err)
+	}
 	outsideDir := filepath.Join(root, "outside")
 	if err := os.MkdirAll(cachedDir, 0o755); err != nil {
 		t.Fatal(err)
