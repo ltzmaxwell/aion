@@ -228,8 +228,7 @@ func run_app() i64 {
 	}
 	_ = checkFile(uLeaf.File)
 	leafObs, _ := proveFile(uLeaf.File)
-	leafShort := strings.TrimPrefix(uLeaf.FileHash, "sha256:")[:16]
-	leafCertPath := filepath.Join(cacheDir, "leaf_"+leafShort+".cert.json")
+	leafCertPath := certCachePath(cacheDir, "leaf", uLeaf.FileHash, leafDir)
 	leafCertBytes, _ := makeSignedCertWithTier2(uLeaf, leafObs, nil, nil, priv)
 	_ = os.WriteFile(leafCertPath, leafCertBytes, 0o644)
 
@@ -240,8 +239,7 @@ func run_app() i64 {
 	}
 	_ = checkFile(uMid.File)
 	midObs, _ := proveFile(uMid.File)
-	midShort := strings.TrimPrefix(uMid.FileHash, "sha256:")[:16]
-	midCertPath := filepath.Join(cacheDir, "mid_"+midShort+".cert.json")
+	midCertPath := certCachePath(cacheDir, "mid", uMid.FileHash, midDir)
 	midCertBytes, _ := makeSignedCertWithTier2(uMid, midObs, nil, nil, priv)
 	_ = os.WriteFile(midCertPath, midCertBytes, 0o644)
 

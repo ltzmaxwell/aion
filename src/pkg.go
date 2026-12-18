@@ -377,6 +377,14 @@ func canonicalDir(dir string) string {
 	return abs
 }
 
+// certCachePath is where the cert of package pkg (sources srcHash) at dir is kept in cacheDir:
+// the whole source hash and a hash of the canonical dir keep two packages out of one file.
+func certCachePath(cacheDir, pkg, srcHash, dir string) string {
+	key := sha256.Sum256([]byte(canonicalDir(dir)))
+	name := fmt.Sprintf("%s_%s_%s.cert.json", pkg, strings.TrimPrefix(srcHash, "sha256:"), hex.EncodeToString(key[:8]))
+	return filepath.Join(cacheDir, name)
+}
+
 // pkgNameClash refuses a second directory for package name: calls name a package by its
 // short name only, so two would merge under one qualifier.
 func pkgNameClash(nameDir map[string]string, file string, imp Import, dir string) *Diagnostic {
@@ -829,11 +837,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				return sd, err
 			}
 		}
-		shortHash := strings.TrimPrefix(depHash, "sha256:")
-		if len(shortHash) > 16 {
-			shortHash = shortHash[:16]
-		}
-		certPath := filepath.Join(outDir, imp.Name+"_"+shortHash+".cert.json")
+		certPath := certCachePath(outDir, depFile.Package, depHash, depDir)
 		du, dd, err := loadUnitTrusted(depDir, allCerts, pol, DepTrust{PubKey: pub, Viper: vpCfg})
 		if err != nil || dd != nil {
 			return dd, err
@@ -903,7 +907,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				_ = os.RemoveAll(tmpDir)
 				prevClean()
 			}
-			unprovenPath := filepath.Join(tmpDir, imp.Name+"_"+shortHash+".cert.json")
+			unprovenPath := certCachePath(tmpDir, depFile.Package, depHash, depDir)
 			if err := writeFileAtomic(unprovenPath, certBytes, 0o644); err != nil {
 				return nil, err
 			}
@@ -1197,11 +1201,7 @@ func printModGraph(targetPath string) int {
 			}
 			cacheTag := "uncached"
 			if modRoot != "" {
-				fullShort := strings.TrimPrefix(depHash, "sha256:")
-				if len(fullShort) > 16 {
-					fullShort = fullShort[:16]
-				}
-				cp := filepath.Join(modRoot, ".aion", "certs", imp.Name+"_"+fullShort+".cert.json")
+				cp := certCachePath(filepath.Join(modRoot, ".aion", "certs"), depFile.Package, depHash, depDir)
 				if _, err := os.Stat(cp); err == nil {
 					cacheTag = "cert-cached"
 				}
@@ -1364,11 +1364,8 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				return 1
 			}
 			short := strings.TrimPrefix(depHash, "sha256:")
-			if len(short) > 16 {
-				short = short[:16]
-			}
 			if cacheDir != "" {
-				cp := filepath.Join(cacheDir, imp.Name+"_"+short+".cert.json")
+				cp := certCachePath(cacheDir, depFile.Package, depHash, depDir)
 				if _, serr := os.Stat(cp); serr == nil {
 					vpCfg := opts.ViperCfg
 					if opts.UseViper {
@@ -1422,7 +1419,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 					fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
 					return 1
 				}
-				tmpCP := filepath.Join(tmpCertDir, imp.Name+"_"+short+".cert.json")
+				tmpCP := certCachePath(tmpCertDir, depFile.Package, depHash, depDir)
 				_ = writeFileAtomic(tmpCP, makeCertWithTier2(u, obs, nil, vpInfo), 0o644)
 				verifiedCerts = append(verifiedCerts, tmpCP)
 				fmt.Printf("ok  %s (%s, viper-%s proven, %d fns)\n", imp.Path, short[:12], vpInfo.Backend, len(vpInfo.VerifiedFns))
@@ -1438,7 +1435,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
 				return 1
 			}
-			tmpCP := filepath.Join(tmpCertDir, imp.Name+"_"+short+".cert.json")
+			tmpCP := certCachePath(tmpCertDir, depFile.Package, depHash, depDir)
 			_ = writeFileAtomic(tmpCP, makeCert(u, obs), 0o644)
 			verifiedCerts = append(verifiedCerts, tmpCP)
 			fmt.Printf("ok  %s (%s, proven)\n", imp.Path, short[:12])

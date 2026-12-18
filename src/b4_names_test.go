@@ -154,3 +154,44 @@ func TestB4NamesCacheEntryLock(t *testing.T) {
 		t.Fatalf("second lock not taken after release")
 	}
 }
+
+// Two util packages with equal sources but different helpers have different certs; in one
+// .aion/certs the second must not overwrite the first.
+func TestB4NamesCertCacheNoCollision(t *testing.T) {
+	ws := t.TempDir()
+	b4Write(t, filepath.Join(ws, "aion.mod"), "module example.com/ws\n")
+	util := "package util\nimport \"./helper\"\nfunc one() i64 { return helper.v() }\n"
+	for i, side := range []string{"x", "y"} {
+		n := string(rune('1' + i))
+		b4Write(t, filepath.Join(ws, side, "util", "util.ao"), util)
+		b4Write(t, filepath.Join(ws, side, "util", "helper", "helper.ao"),
+			"package helper\nfunc v() i64\n    ensures result == "+n+"\n{\n    return "+n+"\n}\n")
+		b4Write(t, filepath.Join(ws, "app"+n, "main.ao"),
+			"package main\nimport \"../"+side+"/util\"\nfunc main() i64 { return util.one() }\n")
+	}
+	cacheDir := filepath.Join(ws, ".aion", "certs")
+	for _, app := range []string{"app1", "app2"} {
+		_, clean, d, err := autoProveDepsWithCache(filepath.Join(ws, app, "main.ao"), nil, cacheDir)
+		clean()
+		if err != nil || d != nil {
+			t.Fatalf("autoProveDeps(%s): %v %+v", app, err, d)
+		}
+	}
+	for _, app := range []string{"app1", "app2"} {
+		if rc := runModVerify(filepath.Join(ws, app, "main.ao")); rc != 0 {
+			t.Fatalf("mod verify %s: rc=%d (its cached util cert was overwritten)", app, rc)
+		}
+	}
+	if got := certCachePath(cacheDir, "util", "sha256:ab", filepath.Join(ws, "x/util")); got == certCachePath(cacheDir, "util", "sha256:ab", filepath.Join(ws, "y/util")) {
+		t.Fatalf("two dirs share cert file %s", got)
+	}
+}
+
+// The file name carries the whole source hash, not its first 64 bits.
+func TestB4NamesCertCacheFullSourceHash(t *testing.T) {
+	h := "sha256:" + strings.Repeat("0123456789abcdef", 4)
+	if p := certCachePath("/c", "util", h, "/w/util"); !strings.Contains(filepath.Base(p), strings.TrimPrefix(h, "sha256:")) {
+		t.Fatalf("cert file %s drops part of the source hash", p)
+	}
+}
+

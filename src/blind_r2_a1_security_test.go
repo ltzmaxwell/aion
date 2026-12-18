@@ -387,12 +387,11 @@ func TestBlindR2A1_PoisonedCertCacheRejected(t *testing.T) {
 	if diag != nil {
 		t.Fatalf("loadPackage(evil): %+v", diag)
 	}
-	short := strings.TrimPrefix(evilHash, "sha256:")[:16]
 	forged := buildCertFull(evilHash, "evil", nil, []Obligation{
 		{Fn: "lie", Kind: "ensures", Line: 3, Col: 5, Formula: "0 == 0", Status: "proven", Solver: "builtin"},
 	}, nil, nil)
 	raw, _ := json.MarshalIndent(forged, "", "  ")
-	_ = os.WriteFile(filepath.Join(cacheDir, "evil_"+short+".cert.json"), raw, 0o644)
+	_ = os.WriteFile(certCachePath(cacheDir, "evil", evilHash, evilDir), raw, 0o644)
 
 	// autoProveDepsWithCache MUST re-prove live and reject the false contract!
 	certs, clean, d, err := autoProveDepsWithCache(mainPath, nil, cacheDir)
