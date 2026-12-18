@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// Audit batch 4, items 22-23.
+// Audit batch 4, items 22-23 and the transitive-lock part of 24.
 
 // b4lockURL is the one place these tests turn a local repo into a git URL.
 func b4lockURL(dir string) string { return "file://" + filepath.ToSlash(dir) }
@@ -338,5 +338,75 @@ func TestB4Lock_ConcurrentVerifyFailsClosed(t *testing.T) {
 	}
 	if d := lockGate(app); d == nil || d.ErrorCode != "E309_LOCK_MISMATCH" {
 		t.Fatalf("lock gate passed a forged cert_hash: %+v", d)
+	}
+}
+
+// Item 24 (transitive part): the requires of a fetched module are fetched, pinned in the
+// root aion.lock as indirect, and checked there; the root may import only what it requires.
+func TestB4Lock_TransitiveRequiresLocked(t *testing.T) {
+	tmp := b4lockSetup(t)
+	brepo := filepath.Join(tmp, "b-repo")
+	b4lockWrite(t, brepo, map[string]string{
+		"aion.mod": "module example.com/b\naion 0.8\n",
+		"bx/bx.ao": "package bx\n\nfunc inc(x i64) i64\n    requires x >= 0 && x < 1000\n    ensures result == x + 1\n{\n    return x + 1\n}\n",
+	})
+	b4lockCommit(t, brepo, "v1")
+	arepo := filepath.Join(tmp, "a-repo")
+	b4lockWrite(t, arepo, map[string]string{
+		"aion.mod": "module example.com/a\naion 0.8\nrequire example.com/b v1 " + b4lockURL(brepo) + "\n",
+		"ax/ax.ao": "package ax\n\nimport \"example.com/b/bx\"\n\nfunc next(x i64) i64\n    requires x >= 0 && x < 100\n    ensures result == x + 1\n{\n    return bx.inc(x)\n}\n",
+	})
+	b4lockCommit(t, arepo, "v1")
+	app := b4lockApp(t, tmp, "app", [2]string{"example.com/a@v1", arepo})
+	lk := b4lockRead(t, app)
+	if len(lk.Dependencies) != 2 || lk.Dependencies[0].Module != "example.com/a" || lk.Dependencies[0].Indirect ||
+		lk.Dependencies[1].Module != "example.com/b" || !lk.Dependencies[1].Indirect {
+		t.Fatalf("want a (direct) and b (indirect) locked, got %+v", lk.Dependencies)
+	}
+	mod := b4lockMod(t, app)
+	if err := verifyAionLock(mod); err != nil {
+		t.Fatalf("verify transitive lock: %v", err)
+	}
+	if _, ok := resolveLockedImportDir(mod, "example.com/a/ax"); !ok {
+		t.Fatalf("direct require example.com/a/ax did not resolve")
+	}
+	if _, ok := resolveLockedImportDir(mod, "example.com/b/bx"); ok {
+		t.Fatalf("root resolved example.com/b/bx, which it does not require")
+	}
+	b4lockWrite(t, app, map[string]string{
+		"main.ao": "package main\n\nimport \"example.com/a/ax\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(ax.next(4)))\n    return 0\n}\n",
+	})
+	bin := toolsAionc(t)
+	c := exec.Command(bin, "run", "--no-cache", "main.ao")
+	c.Dir = app
+	c.Env = append(os.Environ(), "AION_PKG_CACHE="+filepath.Join(tmp, "pkg"))
+	if out, err := c.CombinedOutput(); err != nil || !strings.Contains("\n"+string(out), "\n5\n") {
+		t.Fatalf("aionc run through a transitive require: %v\n%s", err, out)
+	}
+
+	// The root lock must pin b exactly as a's aion.mod asks.
+	for name, edit := range map[string]func(*AionLock){
+		"dropped":    func(l *AionLock) { l.Dependencies = l.Dependencies[:1] },
+		"ref":        func(l *AionLock) { l.Dependencies[1].RequestedRef = "main" },
+		"not marked": func(l *AionLock) { l.Dependencies[1].Indirect = false },
+	} {
+		bad := b4lockRead(t, app)
+		edit(bad)
+		b4lockWriteLock(t, app, bad)
+		if err := verifyAionLock(b4lockMod(t, app)); err == nil || !strings.Contains(err.Error(), "E309_LOCK_MISMATCH") {
+			t.Fatalf("lock with b %s: want E309_LOCK_MISMATCH, got %v", name, err)
+		}
+		b4lockWriteLock(t, app, lk)
+	}
+
+	// Variant: a fetched module may not require by local path (it names this machine).
+	b4lockWrite(t, arepo, map[string]string{"aion.mod": "module example.com/a\naion 0.8\nrequire example.com/b v1 ../b-repo\n"})
+	b4lockCommit(t, arepo, "v2")
+	modBefore, _ := os.ReadFile(filepath.Join(app, "aion.mod"))
+	if rc := runModGet([]string{"example.com/a@v2", "--url", b4lockURL(arepo), app}); rc == 0 {
+		t.Fatalf("mod get accepted a local-path require inside a fetched module")
+	}
+	if after, _ := os.ReadFile(filepath.Join(app, "aion.mod")); string(after) != string(modBefore) {
+		t.Fatalf("failed mod get did not roll back aion.mod")
 	}
 }
