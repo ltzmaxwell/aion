@@ -329,6 +329,8 @@ func inModuleCache(dir string) bool {
 type DepTrust struct {
 	PubKey ed25519.PublicKey // --pubkey: certificates signed with it are taken as given
 	Viper  *ViperConfig      // the importing unit's Viper run: dep Tier-2 claims must be as strong
+	// inLockCheck: loading a locked package while its aion.lock is checked; skip the lock gate.
+	inLockCheck bool
 }
 
 // provedHere holds the cert_hash of every proven certificate this process built from its own
@@ -481,6 +483,11 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 		}
 		return u, nil, nil
 	}
+	if pol == nil && !trust.inLockCheck {
+		if d := lockGate(path); d != nil {
+			return nil, d, nil
+		}
+	}
 	certList, err := loadCertList(depCerts)
 	if err != nil {
 		return nil, nil, err
@@ -515,6 +522,11 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 			var rerr error
 			if depDir, rerr = resolveImportDirChecked(impBase, imp.Path); rerr != nil {
 				return diagAt(u.File.Path, imp.Span, "E307_PKG_INVALID", rerr.Error())
+			}
+			if !trust.inLockCheck {
+				if d := lockGate(depDir); d != nil {
+					return d
+				}
 			}
 		}
 		key := canonicalDir(depDir)
@@ -649,6 +661,7 @@ type AionMod struct {
 	StrictCaps bool
 	Replaces   map[string]string // import prefix -> absolute local directory
 	Requires   []ModRequire      // pinned/remote Git module dependencies
+	BadRequire string            // first malformed `require` line, refused by lock checks
 }
 
 // modDeclaresStrictCaps reports whether the aion.mod of the module rooted at modRoot says
@@ -725,12 +738,14 @@ func findAionMod(targetPath string) (*AionMod, bool) {
 						}
 					case "require":
 						// Syntax: require <module_path> <ref> [git_url]
-						if len(fields) >= 3 {
+						if len(fields) == 3 || len(fields) == 4 {
 							req := ModRequire{Module: fields[1], Ref: fields[2]}
-							if len(fields) >= 4 {
+							if len(fields) == 4 {
 								req.URL = fields[3]
 							}
 							m.Requires = append(m.Requires, req)
+						} else if m.BadRequire == "" {
+							m.BadRequire = line
 						}
 					}
 				}
@@ -803,11 +818,10 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 	if len(rootImports) == 0 {
 		return existingCerts, noop, nil, nil
 	}
-	if pol == nil {
-		if mod, ok := findAionMod(path); ok {
-			if lerr := verifyAionLock(mod); lerr != nil {
-				return existingCerts, noop, diagAt(path, Span{}, "E309_LOCK_MISMATCH", lerr.Error()), nil
-			}
+	inLockCheck := ctx.Value(lockCheckKey{}) != nil
+	if pol == nil && !inLockCheck {
+		if d := lockGate(path); d != nil {
+			return existingCerts, noop, d, nil
 		}
 	}
 
@@ -870,6 +884,11 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 			if depDir, rerr = resolveImportDirChecked(impBase, imp.Path); rerr != nil {
 				return diagAt(impBase, imp.Span, "E307_PKG_INVALID", rerr.Error()), nil
 			}
+			if !inLockCheck {
+				if d := lockGate(depDir); d != nil {
+					return d, nil
+				}
+			}
 		}
 		key := canonicalDir(depDir)
 		if cd := pkgNameClash(nameDir, impBase, imp, key); cd != nil {
@@ -898,7 +917,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 			}
 		}
 		certPath := certCachePath(outDir, depFile.Package, depHash, depDir)
-		du, dd, err := loadUnitTrusted(depDir, allCerts, pol, DepTrust{PubKey: pub, Viper: vpCfg})
+		du, dd, err := loadUnitTrusted(depDir, allCerts, pol, DepTrust{PubKey: pub, Viper: vpCfg, inLockCheck: inLockCheck})
 		if err != nil || dd != nil {
 			return dd, err
 		}
