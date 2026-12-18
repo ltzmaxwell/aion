@@ -29,5 +29,8 @@ A rule about a whole program has a `main` and one of these instead:
 
 - `TestRulesCoverSpec`: every entry of SPEC.md §1-§8 is quoted by a rule, or listed in `elsewhere.txt` with the reason.
 - Only some rules: `AION_RULES_ONLY='s03|shift' go test -C src -v -run 'TestRuleTable$'`.
+- Random programs instead of these files: `AION_RANDOM_N=500 AION_RANDOM_SEED=1 AION_RANDOM_TOOL=run go test -C src -v -run 'TestRandomPrograms$'`
+  (`AION_RANDOM_TOOL` is one of run, prover, gno, smt, lean, viper; empty asks them all).
+  When a random program finds a fault, add its shrunk form here as a rule.
 - A new rule, or a tool that knows more: write the table again with `AION_RULES_WRITE=1`.
 - `-short` leaves out Lean and Viper, which take most of the time.

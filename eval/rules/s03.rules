@@ -113,6 +113,12 @@ func f(a i64, b i64) i64 {
 > f(-9223372036854775808, 1) = 9223372036854775807
 > f(4611686018427387909, 4) = 4
 
+== wrap-constants
+func f(a i64) i64 {
+    return wrap_add(wrap_add(9223372036854775807, 1), wrap_mul(-1, a))
+}
+> f(-1) = -9223372036854775807
+
 == shift-left
 : the shift count `b` MUST satisfy
 func f(a i64, b i64) i64 {
