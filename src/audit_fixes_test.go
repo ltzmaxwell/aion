@@ -42,7 +42,7 @@ func TestLeanManifestMustBeCheckedByLean(t *testing.T) {
 		t.Errorf("runViperVerify accepted an unchecked manifest: %+v", d)
 	}
 
-	// Stands in for verifyLeanFile, so the test needs no Lean.
+	// Stands in for verifyLeanFile; leanPremisesFor still runs Lean itself, if installed.
 	text, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
@@ -50,9 +50,10 @@ func TestLeanManifestMustBeCheckedByLean(t *testing.T) {
 	if err := markLeanProved(out, text); err != nil {
 		t.Fatal(err)
 	}
+	leanBin, _ := findLeanBinary("")
 	info, err := leanPremisesFor(sum.ManifestPath, f)
-	if err != nil || info.PremiseCount != 1 || !info.CheckedByLean {
-		t.Fatalf("checked manifest: %+v, %v", info, err)
+	if err != nil || info.PremiseCount != 1 || info.CheckedByLean != (leanBin != "") {
+		t.Fatalf("checked manifest (lean %q): %+v, %v", leanBin, info, err)
 	}
 	refuse("other promise", r3File(t, strings.Replace(leanClampSrc, "result >= 1", "result >= 0", 1)), "different source")
 

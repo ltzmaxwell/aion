@@ -833,7 +833,7 @@ func main() {
 			} else {
 				certBytes = makeCertWithTier2(u, obs, gpInfo, vpInfo)
 			}
-			if err := os.WriteFile(certOut, certBytes, 0o644); err != nil {
+			if err := writeFileAtomic(certOut, certBytes, 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
@@ -915,14 +915,12 @@ func main() {
 			}
 			cvOpts.PubKey = pk
 		}
-		if err := verifyCertWithOptions(u, obs, pos[1], gpCfg, vpCfg, cvOpts); err != nil {
+		got, err := verifyCertSnapshot(u, obs, pos[1], gpCfg, vpCfg, cvOpts)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		if minObligations > 0 {
-			raw, _ := os.ReadFile(pos[1])
-			var got Cert
-			_ = json.Unmarshal(raw, &got)
 			provenCnt := 0
 			for _, o := range got.Obligations {
 				if o.Status == "proven" {
