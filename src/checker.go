@@ -30,6 +30,7 @@ var strictCapsFlag bool
 
 type Checker struct {
 	file                string
+	multiInit           Expr // call being bound by a multi-value decl/assign (idmap_get)
 	structs             map[string]*StructDecl
 	enums               map[string]*EnumDecl
 	ifaces              map[string]*InterfaceDecl
@@ -66,6 +67,7 @@ func isPureBuiltin(name string) bool {
 	case "new", "is_nil", "len", "append", "push",
 		"slice_u8", "slice_i64", "slice_f32", "slice_str",
 		"make_map_str_i64", "make_map_str_str", "map_set", "map_get", "map_has", "map_del", "map_keys",
+		"idmap_new", "idmap_put", "idmap_get", "idmap_len",
 		"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
 		"wrap_add", "wrap_sub", "wrap_mul",
 		"rsqrt", "sqrt", "exp", "log", "cos", "sin", "pow",
@@ -1725,7 +1727,7 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
 			return mismatch("")
 		}
-	case "str", "Func":
+	case "str", "Func", "IdMap":
 		if got.Name != want.Name {
 			return mismatch("")
 		}
@@ -1879,6 +1881,8 @@ func (c *Checker) mapValType(mapDType string, sp Span) TypeRef {
 
 func (c *Checker) builtinMultiRetTypes(ce *CallExpr) ([]TypeRef, bool) {
 	switch ce.Callee {
+	case "idmap_get":
+		return []TypeRef{{Name: "i64", Span: ce.Span}, {Name: "bool", Span: ce.Span}}, true
 	case "chan_recv", "chan_try_recv", "chan_recv_timeout":
 		if len(ce.Args) >= 1 {
 			if chTy, err := c.checkExpr(ce.Args[0].Expr); err == nil && chTy.Name == "Chan" {
@@ -2299,7 +2303,10 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *MultiVarDeclStmt:
-		if _, err := c.checkExpr(s.Init); err != nil {
+		c.multiInit = s.Init
+		_, err := c.checkExpr(s.Init)
+		c.multiInit = nil
+		if err != nil {
 			return err
 		}
 		ce, ok := s.Init.(*CallExpr)
@@ -2332,7 +2339,10 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return nil
 
 	case *MultiAssignStmt:
-		if _, err := c.checkExpr(s.Init); err != nil {
+		c.multiInit = s.Init
+		_, err := c.checkExpr(s.Init)
+		c.multiInit = nil
+		if err != nil {
 			return err
 		}
 		ce, ok := s.Init.(*CallExpr)
@@ -4109,6 +4119,50 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, err
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "idmap_new":
+			if len(argTypes) != 0 {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "idmap_new expects no arguments"}
+			}
+			return TypeRef{Name: "IdMap", Span: ex.Span}, nil
+		case "idmap_len":
+			if len(argTypes) != 1 || argTypes[0].Name != "IdMap" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "idmap_len expects (IdMap)"}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		case "idmap_put", "idmap_get":
+			want := 2
+			sig := "idmap_get expects (IdMap, Ref[T])"
+			if ex.Callee == "idmap_put" {
+				want, sig = 3, "idmap_put expects (mut IdMap, Ref[T], i64)"
+			}
+			if len(argTypes) != want || argTypes[0].Name != "IdMap" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span, Message: sig}
+			}
+			if argTypes[1].Name != "Ref" {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[1].Span,
+					Message:       fmt.Sprintf("%s key must be a heap reference Ref[T], got %s", ex.Callee, formatTypeRefShort(argTypes[1])),
+					SuggestedEdit: "allocate the key with new(T{...}); IdMap compares object identity, not values"}
+			}
+			if ex.Callee == "idmap_get" {
+				if c.multiInit == Expr(ex) {
+					return TypeRef{Name: "i64", Span: ex.Span}, nil
+				}
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+					Message: "idmap_get returns (i64, bool); bind both results: v, ok := idmap_get(m, r)"}
+			}
+			if !isIntType(argTypes[2].Name) {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[2].Span,
+					Message: fmt.Sprintf("idmap_put value must be i64, got %s", formatTypeRefShort(argTypes[2]))}
+			}
+			if id := rootIdent(args[0].Expr); id != nil {
+				if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
+					return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
+						Message: fmt.Sprintf("cannot mutate immutable IdMap %q", id.Name)}
+				}
+			}
+			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "chan_recv", "chan_try_recv":
 			if len(argTypes) != 1 || argTypes[0].Name != "Chan" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
@@ -4413,6 +4467,9 @@ func (c *Checker) typeIsNonSend(ty TypeRef, seen map[string]bool) (bool, string)
 			return true, "Ref[" + ty.DType + "]"
 		}
 		return true, "Ref"
+	}
+	if ty.Name == "IdMap" {
+		return true, "IdMap (holds Ref keys)"
 	}
 	if ty.Name == "Slice" && ty.DType != "" {
 		return c.typeIsNonSend(c.elemTypeFromKey(ty.DType, ty.Span), seen)

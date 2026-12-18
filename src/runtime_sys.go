@@ -517,6 +517,98 @@ static AionSliceI64 NAME##_keys(NAME m) { \
 AION_DEFINE_MAP(AionMapStrI64, int64_t, 0,                (void)0,          (void)0)
 AION_DEFINE_MAP(AionMapStrStr, AionStr, aion_str_lit(""), aion_str_inc(_v), aion_str_dec(_v))
 
+// Identity map: Ref keys -> i64 by object identity (SPEC.md §2.2). Each key holds one RC
+// reference; entries stay in insertion order so drops never depend on addresses.
+typedef struct { void* k; void (*dec)(void*); int64_t v; } AionIdMapEntry;
+typedef struct AionIdMapBody { int64_t len; int64_t cap; AionIdMapEntry* data; int64_t icap; int64_t* idx; } AionIdMapBody;
+typedef struct AionIdMapBody* AionIdMap;
+typedef struct { int64_t r0; int r1; } AionIdMap_GetRes;
+static AionIdMap AionIdMap_new(void) {
+    AionIdMap m = (AionIdMap)aion_rc_alloc((int64_t)sizeof(AionIdMapBody));
+    m->len = 0; m->cap = 0; m->data = NULL; m->icap = 0; m->idx = NULL;
+    return m;
+}
+static inline void AionIdMap_inc(AionIdMap m) { if (m != NULL) aion_rc_inc(m); }
+static inline void AionIdMap_dec(AionIdMap m) {
+    if (m != NULL && aion_rc_dec_check(m)) {
+        for (int64_t i = 0; i < m->len; i++) m->data[i].dec(m->data[i].k);
+        aion_mem_track_sub((int64_t)((size_t)m->cap * sizeof(AionIdMapEntry) + (size_t)m->icap * sizeof(int64_t)));
+        free(m->data);
+        free(m->idx);
+        aion_rc_free_header(m);
+    }
+}
+static inline uint64_t aion_idmap_hash(void* k) {
+    uint64_t h = (uint64_t)(uintptr_t)k;
+    h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33;
+    return h;
+}
+// Slot in m->idx holding k, or the empty slot where k belongs (idx stores entry index + 1).
+static int64_t aion_idmap_slot(AionIdMap m, void* k) {
+    uint64_t mask = (uint64_t)m->icap - 1;
+    uint64_t s = aion_idmap_hash(k) & mask;
+    while (m->idx[s] != 0 && m->data[m->idx[s] - 1].k != k) s = (s + 1) & mask;
+    return (int64_t)s;
+}
+static void aion_idmap_reindex(AionIdMap m, int64_t icap) {
+    size_t bytes = aion_checked_mul_size(icap, sizeof(int64_t), "idmap growth overflow");
+    aion_mem_track_add((int64_t)bytes - (int64_t)((size_t)m->icap * sizeof(int64_t)));
+    free(m->idx);
+    m->idx = (int64_t*)aion_xmalloc(bytes);
+    memset(m->idx, 0, bytes);
+    m->icap = icap;
+    for (int64_t i = 0; i < m->len; i++) m->idx[aion_idmap_slot(m, m->data[i].k)] = i + 1;
+}
+static inline AionIdMap AionIdMap_cow(AionIdMap* mp) {
+    AionIdMap m = *mp;
+    if (AION_UNLIKELY(m == NULL)) { *mp = AionIdMap_new(); return *mp; }
+    if (aion_rc_is_unique(m)) return m;
+    AionIdMap r = AionIdMap_new();
+    if (m->len > 0) {
+        size_t bytes = aion_checked_mul_size(m->len, sizeof(AionIdMapEntry), "idmap allocation size overflow");
+        aion_mem_track_add((int64_t)bytes);
+        r->data = (AionIdMapEntry*)aion_xmalloc(bytes);
+        r->cap = m->len;
+        for (int64_t i = 0; i < m->len; i++) { aion_rc_inc(m->data[i].k); r->data[i] = m->data[i]; }
+        r->len = m->len;
+        aion_idmap_reindex(r, m->icap);
+    }
+    AionIdMap_dec(m);
+    *mp = r;
+    return r;
+}
+static int64_t AionIdMap_put(AionIdMap m, void* k, void (*dec)(void*), int64_t v) {
+    if (m == NULL) aion_fail("idmap_put on nil IdMap");
+    if (k == NULL) aion_fail("idmap_put: nil Ref key");
+    if (m->icap > 0) {
+        int64_t s = aion_idmap_slot(m, k);
+        if (m->idx[s] != 0) { m->data[m->idx[s] - 1].v = v; return m->len; }
+    }
+    if (m->len >= m->cap) {
+        int64_t old_cap = m->cap;
+        if (old_cap > INT64_MAX / 4) aion_fail("idmap growth overflow");
+        int64_t new_cap = old_cap > 0 ? old_cap * 2 : 8;
+        size_t new_bytes = aion_checked_mul_size(new_cap, sizeof(AionIdMapEntry), "idmap growth overflow");
+        aion_mem_track_add((int64_t)(new_bytes - (size_t)old_cap * sizeof(AionIdMapEntry)));
+        m->data = (AionIdMapEntry*)aion_xrealloc(m->data, new_bytes);
+        m->cap = new_cap;
+    }
+    if ((m->len + 1) * 2 > m->icap) aion_idmap_reindex(m, m->icap > 0 ? m->icap * 2 : 16);
+    aion_rc_inc(k);
+    m->data[m->len].k = k; m->data[m->len].dec = dec; m->data[m->len].v = v;
+    m->len++;
+    m->idx[aion_idmap_slot(m, k)] = m->len;
+    return m->len;
+}
+static AionIdMap_GetRes AionIdMap_get(AionIdMap m, void* k) {
+    AionIdMap_GetRes r = {0, 0};
+    if (m == NULL || k == NULL || m->icap == 0) return r;
+    int64_t s = aion_idmap_slot(m, k);
+    if (m->idx[s] != 0) { r.r0 = m->data[m->idx[s] - 1].v; r.r1 = 1; }
+    return r;
+}
+static inline int64_t AionIdMap_len(AionIdMap m) { return m == NULL ? 0 : m->len; }
+
 // Self-contained FIPS 180-4 SHA-256 (zero external deps, RC-owned 64-char hex AionStr).
 static uint32_t aion_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
 
