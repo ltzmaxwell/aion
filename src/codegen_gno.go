@@ -58,6 +58,8 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		needHelpers:     map[string]bool{},
 		needSliceClone:  map[string]TypeRef{},
 		needMapClone:    map[string][2]TypeRef{},
+		needMapAt:       map[string][2]TypeRef{},
+		needMapFill:     map[string][2]TypeRef{},
 		needStructClone: map[string]bool{},
 		needSubslice:    map[string]TypeRef{},
 		needRules:       map[string]bool{},
@@ -413,6 +415,9 @@ type gnogen struct {
 	needHelpers     map[string]bool
 	needSliceClone  map[string]TypeRef
 	needMapClone    map[string][2]TypeRef
+	needMapAt       map[string][2]TypeRef // see mapPlace
+	needMapFill     map[string][2]TypeRef
+	mutMapParams    map[string]bool
 	needStructClone map[string]bool
 	needSubslice    map[string]TypeRef
 	needStrSlice    bool
@@ -768,6 +773,7 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 	g.varTypes = map[string]TypeRef{}
 	g.ptrParams = map[string]bool{}
 	g.mutSliceParams = map[string]bool{}
+	g.mutMapParams = map[string]bool{}
 	g.curEnsures = nil
 	g.oldBindings = nil
 	g.rtResultName = ""
@@ -942,6 +948,9 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		}
 		if !g.opts.ForVerify && p.Type.Name == "Slice" && p.Mode == ModeMut {
 			g.mutSliceParams[p.Name] = true
+		}
+		if p.Type.Name == "Map" && p.Mode == ModeMut {
+			g.mutMapParams[p.Name] = true
 		}
 		params = append(params, fmt.Sprintf("%s %s", p.Name, g.gnoParamType(p)))
 	}
@@ -1121,7 +1130,7 @@ func (g *gnogen) emitMutBuiltinStmt(buf *bytes.Buffer, cx *CallExpr, ind string)
 	if cx.Callee == "map_set" && len(cx.Args) == 3 {
 		mTy := g.exprType(cx.Args[0].Expr)
 		kTy, vTy := g.mapKeyValTypeRefs(mTy)
-		fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, g.expr(cx.Args[0].Expr), g.coerceExpr(cx.Args[1].Expr, kTy), g.coerceExpr(cx.Args[2].Expr, vTy))
+		fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, g.mapPlace(cx.Args[0].Expr), g.coerceExpr(cx.Args[1].Expr, kTy), g.coerceExpr(cx.Args[2].Expr, vTy))
 		g.afterBuiltin(buf, cx, ind)
 		return true
 	}
@@ -1298,10 +1307,21 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				continue
 			}
 			lhs := s.Name
-			if g.mutSliceParams[s.Name] {
+			if g.mutSliceParams[s.Name] || g.ptrParams[s.Name] {
 				lhs = "(*" + s.Name + ")"
 			}
 			dstTy := g.varTypes[s.Name]
+			if g.mutMapParams[s.Name] && dstTy.Name == "Map" {
+				// The caller holds the same Go map, so the new entries have to go into that one.
+				if g.opts.ForVerify {
+					g.failf("assigning a whole map to the `mut` parameter %q is not supported", s.Name)
+				}
+				k, v := g.mapKeyValTypeRefs(dstTy)
+				tag := g.typeTag(k) + "_" + g.typeTag(v)
+				g.needMapFill[tag] = [2]TypeRef{k, v}
+				fmt.Fprintf(buf, "%s_aion_map_fill_%s(%s, %s)\n", ind, tag, s.Name, g.coerceExpr(s.Value, dstTy))
+				continue
+			}
 			fmt.Fprintf(buf, "%s%s = %s\n", ind, lhs, g.coerceExpr(s.Value, dstTy))
 		case *FieldAssignStmt:
 			dstTy := g.fieldTypeOf(g.varTypes[s.Base], s.Field)
@@ -1319,10 +1339,10 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				idxExpr = g.coerceExpr(s.Index, kTy)
 				valExpr = g.coerceExpr(s.Value, vTy)
 			} else if baseTy.Name == "Slice" {
-				idxExpr = g.expr(s.Index)
+				idxExpr = g.index(s.Index)
 				valExpr = g.coerceExpr(s.Value, g.sliceElemType(baseTy))
 			} else {
-				idxExpr = g.expr(s.Index)
+				idxExpr = g.index(s.Index)
 				valExpr = g.expr(s.Value)
 			}
 			fmt.Fprintf(buf, "%s%s[%s] = %s\n", ind, baseRef, idxExpr, valExpr)
@@ -1695,7 +1715,7 @@ func (g *gnogen) expr(e Expr) string {
 			kTy, _ := g.mapKeyValTypeRefs(baseTy)
 			return fmt.Sprintf("%s[%s]", baseStr, g.coerceExpr(ex.Index, kTy))
 		}
-		return fmt.Sprintf("%s[%s]", baseStr, g.expr(ex.Index))
+		return fmt.Sprintf("%s[%s]", baseStr, g.index(ex.Index))
 	case *SliceExpr:
 		baseRef := ex.Base
 		if !g.inSpec && g.mutSliceParams[ex.Base] {
@@ -2214,11 +2234,22 @@ func (g *gnogen) call(ex *CallExpr) string {
 	case "wrap_add", "wrap_sub", "wrap_mul":
 		if len(ex.Args) == 2 {
 			op := map[string]string{"wrap_add": "+", "wrap_sub": "-", "wrap_mul": "*"}[ex.Callee]
-			lt := g.exprValKind(ex.Args[0].Expr)
-			if lt == "u64" {
-				return fmt.Sprintf("(uint64(%s) %s uint64(%s))", g.expr(ex.Args[0].Expr), op, g.expr(ex.Args[1].Expr))
+			bits := func(e Expr) string {
+				s, kind := g.expr(e), g.exprValKind(e)
+				if g.inSpec || !g.isGoConstExpr(e) {
+					return fmt.Sprintf("uint64(%s)", s)
+				}
+				if lit, ok := e.(*IntLitExpr); ok && !lit.Unsigned && g.isGoConstExpr(ex.Args[0].Expr) && g.isGoConstExpr(ex.Args[1].Expr) {
+					g.needHelpers["to_u64"] = true // Go would refuse a constant result that is too large
+					return fmt.Sprintf("_aion_to_u64(%s)", s)
+				}
+				return g.emitIntCast(e, s, kind, "u64") // Go refuses uint64(-1)
 			}
-			return fmt.Sprintf("int64(uint64(%s) %s uint64(%s))", g.coerceNumeric(ex.Args[0].Expr, "i64"), op, g.coerceNumeric(ex.Args[1].Expr, "i64"))
+			sum := fmt.Sprintf("(%s %s %s)", bits(ex.Args[0].Expr), op, bits(ex.Args[1].Expr))
+			if g.exprValKind(ex.Args[0].Expr) == "u64" {
+				return sum
+			}
+			return "int64" + sum
 		}
 	case "len":
 		if len(ex.Args) == 1 {
@@ -2280,7 +2311,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 		if len(ex.Args) == 3 {
 			mTy := g.exprType(ex.Args[0].Expr)
 			kTy, vTy := g.mapKeyValTypeRefs(mTy)
-			return fmt.Sprintf("func() int64 { %s[%s] = %s; %sreturn 0 }()", g.expr(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy), g.coerceExpr(ex.Args[2].Expr, vTy), g.inlineAround(ex))
+			return fmt.Sprintf("func() int64 { %s[%s] = %s; %sreturn 0 }()", g.mapPlace(ex.Args[0].Expr), g.coerceExpr(ex.Args[1].Expr, kTy), g.coerceExpr(ex.Args[2].Expr, vTy), g.inlineAround(ex))
 		}
 	case "map_del":
 		if len(ex.Args) == 2 {
@@ -2403,10 +2434,25 @@ func (g *gnogen) passCallArg(arg Expr, p Param) string {
 	// Non-mut slice/map passed to a function: Aion borrow checker forbids mutating non-mut
 	// params directly, and any local copy inside the callee clones on copy. For scalars/values
 	// we still coerce mismatched numeric types or dereference ptrParams.
+	if p.Type.Name == "Map" && p.Mode == ModeMut {
+		return g.mapPlace(arg)
+	}
 	if p.Type.Name == "Slice" || p.Type.Name == "Map" {
 		return g.expr(arg)
 	}
 	return g.coerceExpr(arg, p.Type)
+}
+
+// mapPlace is a map that can be written to. One inside a struct starts as nil, and is made first.
+func (g *gnogen) mapPlace(e Expr) string {
+	ty := g.exprType(e)
+	if _, plain := e.(*IdentExpr); plain || g.opts.ForVerify || ty.Name != "Map" {
+		return g.expr(e)
+	}
+	k, v := g.mapKeyValTypeRefs(ty)
+	tag := g.typeTag(k) + "_" + g.typeTag(v)
+	g.needMapAt[tag] = [2]TypeRef{k, v}
+	return fmt.Sprintf("_aion_map_at_%s(&%s)", tag, g.expr(e))
 }
 
 func (g *gnogen) passStructArg(arg Expr, paramType TypeRef) string {
@@ -2871,6 +2917,16 @@ func (g *gnogen) coerceNumeric(e Expr, want string) string {
 	return fmt.Sprintf("%s(%s)", g.gnoType(TypeRef{Name: want}, false), s)
 }
 
+// index hides a constant from Go, which refuses a negative one; here it stops the program.
+func (g *gnogen) index(e Expr) string {
+	s := g.expr(e)
+	if lit, ok := e.(*IntLitExpr); g.inSpec || !g.isGoConstExpr(e) || ok && lit.Val >= 0 {
+		return s
+	}
+	g.needHelpers["to_i64"] = true
+	return fmt.Sprintf("_aion_to_i64(%s)", s)
+}
+
 func (g *gnogen) isGoConstExpr(e Expr) bool {
 	switch ex := e.(type) {
 	case *IntLitExpr, *FloatLitExpr:
@@ -3130,6 +3186,16 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 			fmt.Fprintf(buf, "\treturn out\n}\n\n")
 		}
 	}
+	for _, tag := range sortedKeys(g.needMapAt) {
+		k, v := g.gnoType(g.needMapAt[tag][0], false), g.gnoType(g.needMapAt[tag][1], false)
+		fmt.Fprintf(buf, "func _aion_map_at_%s(p *map[%s]%s) map[%s]%s {\n", tag, k, v, k, v)
+		fmt.Fprintf(buf, "\tif *p == nil {\n\t\t*p = make(map[%s]%s)\n\t}\n\treturn *p\n}\n\n", k, v)
+	}
+	for _, tag := range sortedKeys(g.needMapFill) {
+		k, v := g.gnoType(g.needMapFill[tag][0], false), g.gnoType(g.needMapFill[tag][1], false)
+		fmt.Fprintf(buf, "func _aion_map_fill_%s(m, from map[%s]%s) {\n", tag, k, v)
+		fmt.Fprintf(buf, "\tfor k := range m {\n\t\tdelete(m, k)\n\t}\n\tfor k, v := range from {\n\t\tm[k] = v\n\t}\n}\n\n")
+	}
 	// Emit CoW map clone helpers.
 	if len(g.needMapClone) > 0 {
 		tags := make([]string, 0, len(g.needMapClone))
@@ -3142,7 +3208,6 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 			kGo := g.gnoType(kv[0], false)
 			vGo := g.gnoType(kv[1], false)
 			fmt.Fprintf(buf, "func _aion_clone_map_%s(m map[%s]%s) map[%s]%s {\n", tag, kGo, vGo, kGo, vGo)
-			fmt.Fprintf(buf, "\tif m == nil {\n\t\treturn nil\n\t}\n")
 			fmt.Fprintf(buf, "\tout := make(map[%s]%s, len(m))\n", kGo, vGo)
 			if kv[1].Name == "Slice" {
 				innerFn := "_aion_clone_slice_" + g.typeTag(g.sliceElemType(kv[1]))
@@ -3192,7 +3257,7 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 			fmt.Fprintf(buf, "\tn := int64(len(s))\n")
 			fmt.Fprintf(buf, "\tif lo < 0 {\n\t\tlo = 0\n\t}\n")
 			fmt.Fprintf(buf, "\tif hi > n {\n\t\thi = n\n\t}\n")
-			fmt.Fprintf(buf, "\tif lo > hi {\n\t\tlo = hi\n\t}\n")
+			fmt.Fprintf(buf, "\tif lo >= hi {\n\t\treturn []%s{}\n\t}\n", goElem)
 			fmt.Fprintf(buf, "\tout := make([]%s, hi-lo)\n", goElem)
 			if elemTy.Name == "Slice" {
 				innerFn := "_aion_clone_slice_" + g.typeTag(g.sliceElemType(elemTy))
