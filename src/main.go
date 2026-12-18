@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -643,8 +644,17 @@ func main() {
 			pos = append(pos, args[i])
 		}
 	}
+	trust := DepTrust{Viper: &vpCfg}
+	if verifyPubKey != "" {
+		pk, kerr := loadEd25519PublicKey(verifyPubKey)
+		if kerr != nil {
+			fmt.Fprintln(os.Stderr, kerr)
+			os.Exit(2)
+		}
+		trust.PubKey = pk
+	}
 	if cmd == "test" {
-		os.Exit(runTestsWith(pos, depCerts, cSources, verbose, asJSON, &vpCfg))
+		os.Exit(runTestsWith(pos, depCerts, cSources, verbose, asJSON, &vpCfg, trust.PubKey))
 	}
 	if len(pos) > 0 {
 		filePath = pos[0]
@@ -658,12 +668,16 @@ func main() {
 	}
 
 	cleanupDeps := func() {}
-	if cmd == "run" {
+	mod, hasMod := findAionMod(filePath)
+	autoMod := hasMod && mod.AutoCerts
+	// A --dep-cert not signed with --pubkey is only taken after its package is proved again.
+	if cmd == "run" || !noAutoCerts && (len(depCerts) > 0 || autoMod &&
+		(cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr")) {
 		cacheDir := ""
-		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
+		if autoMod {
 			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 		}
-		autoCerts, clean, d, err := autoProveDepsWithCacheEx(filePath, depCerts, cacheDir, &vpCfg)
+		autoCerts, clean, d, err := autoProveDepsKeyed(context.Background(), filePath, depCerts, cacheDir, &vpCfg, nil, trust.PubKey)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -674,25 +688,10 @@ func main() {
 		}
 		depCerts = autoCerts
 		cleanupDeps = clean
-	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr") && !noAutoCerts {
-		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
-			cacheDir := filepath.Join(mod.Root, ".aion", "certs")
-			autoCerts, clean, d, err := autoProveDepsWithCacheEx(filePath, depCerts, cacheDir, &vpCfg)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(2)
-			}
-			if d != nil {
-				printDiagnostic(*d, asJSON)
-				os.Exit(1)
-			}
-			depCerts = autoCerts
-			cleanupDeps = clean
-		}
 	}
 	defer cleanupDeps()
 
-	u, diag, err := loadUnit(filePath, depCerts)
+	u, diag, err := loadUnitTrusted(filePath, depCerts, nil, trust)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
