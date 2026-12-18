@@ -1335,7 +1335,34 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 	return nil
 }
 
+// idmapInContainer reports an IdMap used as a slice/map/channel element (unsupported).
+func idmapInContainer(tr TypeRef) bool {
+	switch tr.Name {
+	case "Slice", "Map", "Chan", "Mutex":
+		for _, part := range strings.Split(tr.DType, ":") {
+			if part == "IdMap" {
+				return true
+			}
+		}
+	}
+	for _, in := range tr.Inner {
+		if in != nil && idmapInContainer(*in) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) idmapContainerErr(tr TypeRef) *Diagnostic {
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: tr.Span,
+		Message:       fmt.Sprintf("IdMap cannot be an element of %s", formatTypeRefShort(tr)),
+		SuggestedEdit: "wrap the IdMap in a struct field or keep it in a variable"}
+}
+
 func (c *Checker) checkTypeRefContractPurity(tr TypeRef, where string) *Diagnostic {
+	if idmapInContainer(tr) {
+		return c.idmapContainerErr(tr)
+	}
 	if tr.ResourceInv != nil {
 		extra := map[string]TypeRef{}
 		if tr.ResourceInv.Binder != "" && tr.DType != "" {
@@ -2228,6 +2255,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
+		if s.Type != nil && idmapInContainer(*s.Type) {
+			return c.idmapContainerErr(*s.Type)
+		}
 		prevGhost := c.inGhost
 		if isGhostDecl {
 			c.inGhost = true
@@ -2839,8 +2869,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err := c.checkNoGhostInExpr(s.Cond, "non-ghost `if` condition"); err != nil {
 			return err
 		}
-		if _, err := c.checkExpr(s.Cond); err != nil {
+		if ct, err := c.checkExpr(s.Cond); err != nil {
 			return err
+		} else if ct.Name == "IdMap" {
+			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ct.Span,
+				Message: "IdMap cannot be used as a condition"}
 		}
 		if err := c.checkScopedBlock(s.Then, nil); err != nil {
 			return err
@@ -2864,8 +2897,11 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
-		if _, err := c.checkExpr(s.Cond); err != nil {
+		if ct, err := c.checkExpr(s.Cond); err != nil {
 			return err
+		} else if ct.Name == "IdMap" {
+			return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ct.Span,
+				Message: "IdMap cannot be used as a condition"}
 		}
 		prevSpec := c.inSpecExpr
 		c.inSpecExpr = true
@@ -3022,6 +3058,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 
 func (c *Checker) checkExpr(e Expr) (TypeRef, *Diagnostic) {
 	ty, err := c.checkExprInner(e)
+	if err == nil && idmapInContainer(ty) {
+		return TypeRef{}, c.idmapContainerErr(ty)
+	}
 	if err == nil && c.exprTypes != nil && e != nil {
 		c.exprTypes[e] = ty
 	}
@@ -3052,6 +3091,10 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		ty, err := c.checkExpr(ex.X)
 		if err != nil {
 			return TypeRef{}, err
+		}
+		if ty.Name == "IdMap" {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("operator %s is not defined on IdMap", ex.Op)}
 		}
 		if ex.Op == "!" {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
@@ -3533,8 +3576,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		if _, err := c.checkExpr(ex.Right); err != nil {
+		rt, err := c.checkExpr(ex.Right)
+		if err != nil {
 			return TypeRef{}, err
+		}
+		if lt.Name == "IdMap" || rt.Name == "IdMap" {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("operator %s is not defined on IdMap (no comparison, ordering or arithmetic)", ex.Op)}
 		}
 		switch ex.Op {
 		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
@@ -3978,6 +4026,19 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
+		if !strings.HasPrefix(ex.Callee, "idmap_") {
+			for i, at := range argTypes {
+				if at.Name == "IdMap" {
+					return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+						Message: fmt.Sprintf("IdMap cannot be passed to %s: only idmap_* builtins accept it (no conversion or address)", ex.Callee)}
+				}
+			}
+		}
+		if mk := strings.TrimPrefix(ex.Callee, "make_slice_"); strings.HasPrefix(ex.Callee, "make_") &&
+			idmapInContainer(TypeRef{Name: "Slice", DType: mk[strings.IndexByte(mk, ':')+1:]}) {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+				Message: "IdMap cannot be an element of a slice, map or channel"}
+		}
 		if c.inGhost && isImpureBuiltin(ex.Callee) {
 			return TypeRef{}, &Diagnostic{
 				ErrorCode:     "E306_GHOST_INTERFERENCE",
@@ -4156,11 +4217,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[2].Span,
 					Message: fmt.Sprintf("idmap_put value must be i64, got %s", formatTypeRefShort(argTypes[2]))}
 			}
-			if id := rootIdent(args[0].Expr); id != nil {
-				if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
-					return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
-						Message: fmt.Sprintf("cannot mutate immutable IdMap %q", id.Name)}
-				}
+			id := rootIdent(args[0].Expr)
+			if _, isCall := args[0].Expr.(*CallExpr); id == nil || isCall {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[0].Span,
+					Message: "idmap_put needs a mutable variable or field, not a temporary value"}
+			}
+			if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
+				return TypeRef{}, &Diagnostic{ErrorCode: "E103_IMMUTABLE_MUT", File: c.file, Span: args[0].Span,
+					Message: fmt.Sprintf("cannot mutate immutable IdMap %q", id.Name)}
 			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "chan_recv", "chan_try_recv":
