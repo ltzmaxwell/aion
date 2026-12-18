@@ -140,3 +140,30 @@ func main(o OS) i64 {
 		})
 	}
 }
+
+// Handles left open on a Dir are closed when the Dir is dropped, so the table does not fill.
+func TestCapDirDropReclaimsFdSlots(t *testing.T) {
+	out, _ := buildRunFdRace(t, "dir_drop", `package main
+func leak(d Dir) i64 {
+    s := d.sub("scratch")
+    return s.open("s.txt", 0)
+}
+func main(o OS) i64 {
+    io := o.io()
+    d := o.dir("ROOT")
+    var i i64 = 0
+    for i < 1500 {
+        if leak(d) < 0 {
+            _ = io.println("TABLE FULL at " + i64_to_str(i))
+            return 1
+        }
+        i = i + 1
+    }
+    _ = io.println("OK")
+    return 0
+}
+`)
+	if !strings.Contains(out, "OK") {
+		t.Fatalf("Dir drop did not reclaim its fd slots:\n%s", out)
+	}
+}
