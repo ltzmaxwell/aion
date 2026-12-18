@@ -1985,6 +1985,23 @@ var builtinSlotSigs = map[string]string{
 	"idmap_put": "xxn",
 }
 
+// isKnownBuiltin: a name some backend accepts as a builtin. Any other callee not
+// in c.funcs is unresolved (e.g. a sibling-file function in a one-file check).
+func isKnownBuiltin(name string) bool {
+	if strings.HasPrefix(name, "make_") || isPureBuiltin(name) || isObjectCapBuiltin(name) || otherBuiltins[name] {
+		return true
+	}
+	_, ok := builtinSlotSigs[name]
+	return ok
+}
+
+var otherBuiltins = map[string]bool{
+	"args_len": true, "cap": true, "dir_list": true, "dir_mkdir_all": true, "env_get": true, "env_has": true,
+	"file_append_line": true, "file_exists": true, "file_len": true, "file_read_text": true, "file_remove": true, "file_rename": true,
+	"flush_stdout": true, "make": true, "mutex_new": true, "sig_shutdown_requested": true, "sig_trap_shutdown": true, "str_len": true,
+	"thread_spawn": true, "time_ms": true, "view": true, "waitgroup_new": true,
+}
+
 // checkIntIndex requires an integer index or length (never an address).
 func (c *Checker) checkIntIndex(ty TypeRef, sp Span, what string) *Diagnostic {
 	if ty.Name == "" || isIntType(ty.Name) {
@@ -4747,6 +4764,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "f32_to_bits", "f64_to_bits", "print_f64", "wrap_add", "wrap_sub", "wrap_mul":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		}
+		// Unresolved plain callee (e.g. defined in a sibling file): unknown type.
+		// Codegen refuses it, and contract clauses refuse unknown operands.
+		if !isKnownBuiltin(ex.Callee) && !strings.Contains(ex.Callee, ".") {
+			return TypeRef{}, nil
 		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -382,5 +383,46 @@ func main(os OS) i64 {
 	out, rc := buildAndRunA2(t, "addr_eq_allowed", src)
 	if rc != 0 || !strings.Contains(out, "eq 7") {
 		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+}
+
+// A one-file check of a multi-file package: a callee from a sibling file is
+// unresolved, so == skips it; building still refuses the unknown function.
+func TestNoAddrEqUnresolvedCallee(t *testing.T) {
+	src := `package main
+
+func main() i64 {
+    var d str = "x"
+    if helper_elsewhere("a") == "b" || getenv_or("K", d) == d {
+        return 1
+    }
+    var xs []i64 = make([]i64, 2)
+    if xs == helper_elsewhere(1) {
+        return 2
+    }
+    return 0
+}
+`
+	f, pd := parseFile("unresolved.ao", src)
+	if pd != nil {
+		t.Fatalf("parseFile: %+v", pd)
+	}
+	if md := monomorphizeFile(f); md != nil {
+		t.Fatalf("monomorphize: %+v", md)
+	}
+	if cd := checkFileEx(f, false); cd != nil {
+		t.Fatalf("one-file check: unexpected %+v", cd)
+	}
+	err := buildNative(f, filepath.Join(t.TempDir(), "unresolved_bin"), nil)
+	if err == nil || !strings.Contains(err.Error(), "unknown function") {
+		t.Fatalf("build must refuse the unresolved callee, got %v", err)
+	}
+	// In a contract an unresolved callee is refused outright.
+	cf, pd := parseFile("unresolved_req.ao", "package main\n\nfunc g(k i64) i64\n    requires helper_elsewhere(k) == k\n{\n    return k\n}\n")
+	if pd != nil {
+		t.Fatalf("parseFile: %+v", pd)
+	}
+	if cd := checkFileEx(cf, false); cd == nil {
+		t.Fatalf("contract with an unresolved callee must be refused")
 	}
 }
