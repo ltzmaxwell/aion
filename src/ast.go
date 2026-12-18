@@ -124,6 +124,8 @@ type TypeRef struct {
 	DType    string     // element/value type for Slice/Map/Ref
 	Scoped   bool       // true for PR #6580-style non-escaping `scoped func(...)`
 	NonSend  bool       // true for closures/values capturing non-Send state (e.g. Ref[T])
+	// CapCapture marks a function value that may run with a capability it captured.
+	CapCapture bool
 	FnParams     []TypeRef  // parameter types when Name == "Func"
 	FnParamNames []string   // optional parameter names for contracted Func types
 	FnRet        *TypeRef   // return type when Name == "Func"
