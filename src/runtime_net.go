@@ -325,7 +325,7 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
     int64_t sent = 0;
     while (sent < data.len) {
         ssize_t n = aion_sock_write(os_fd, data.data + sent, (size_t)(data.len - sent));
-        if (n <= 0) break;
+        if (n <= 0) return sent > 0 ? sent : -1;
         sent += (int64_t)n;
     }
     return sent;
