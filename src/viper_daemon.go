@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -22,7 +21,7 @@ import (
 // wrapped in Aion's OS-level confinement (no external network, no workspace writes),
 // cutting per-method verification from ~2.5s JVM cold start down to sub-second (~0.2-0.4s)!
 
-const viperDaemonProfileVersion = 2
+const viperDaemonProfileVersion = 3
 
 type viperDaemonState struct {
 	PID            int    `json:"pid"`
@@ -43,6 +42,9 @@ func viperDaemonStatePath() string {
 }
 
 func loadViperDaemonState() (*viperDaemonState, bool) {
+	if ensurePrivateDir(viperSolverDir()) != nil {
+		return nil, false
+	}
 	raw, err := os.ReadFile(viperDaemonStatePath())
 	if err != nil {
 		return nil, false
@@ -66,25 +68,50 @@ func isViperDaemonHealthy(st *viperDaemonState) bool {
 	return true
 }
 
-var viperDaemonMu sync.Mutex
+var viperDaemonMu = make(chan struct{}, 1)
 
 // lockViperDaemon lets one check at a time, in any process, start or stop the shared server.
 // Without it, checks that start together each start a server, and all but the last one leak.
 func lockViperDaemon() func() {
-	viperDaemonMu.Lock()
-	unlock := func() {}
-	if err := os.MkdirAll(viperSolverDir(), 0o700); err == nil {
-		if f, err := os.OpenFile(filepath.Join(viperSolverDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-			if lockFile(f) == nil {
-				unlock = func() { _ = f.Close() }
-			} else {
-				_ = f.Close()
-			}
-		}
+	unlock, err := lockViperDaemonCtx(context.Background())
+	if err != nil {
+		return func() {} // no private state dir: there is no state to guard either
 	}
-	return func() {
-		unlock()
-		viperDaemonMu.Unlock()
+	return unlock
+}
+
+// lockViperDaemonCtx is lockViperDaemon that gives up when ctx is done.
+func lockViperDaemonCtx(ctx context.Context) (func(), error) {
+	select {
+	case viperDaemonMu <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() { <-viperDaemonMu }
+	if err := ensurePrivateDir(viperSolverDir()); err != nil {
+		release()
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(viperSolverDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return release, nil
+	}
+	for {
+		locked, lerr := tryLockFile(f)
+		if lerr != nil {
+			_ = f.Close()
+			return release, nil
+		}
+		if locked {
+			return func() { _ = f.Close(); release() }, nil
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			release()
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
@@ -110,7 +137,12 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	}
 
 	boogieBin := findViperBoogie(cfg.BoogiePath)
-	defer lockViperDaemon()()
+	ctx := cfg.runCtx()
+	unlock, err := lockViperDaemonCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 
 	if st, exists := loadViperDaemonState(); exists {
 		if st.JarPath == jarPath && st.JavaBin == javaBin && st.Z3Path == z3Bin && st.BoogiePath == boogieBin && st.ProfileVersion == viperDaemonProfileVersion && isViperDaemonHealthy(st) {
@@ -149,7 +181,7 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	}
 
 	// Background daemon lives beyond this single function call so use context.Background().
-	cmd, confName, _, err := newConfinedViperCmdWithBoogie(context.Background(), javaBin, javaArgs, jarPath, z3Bin, boogieBin, scratchDir, port, cfg.NoSandbox)
+	cmd, confName, _, err := newConfinedViperCmdWithBoogie(context.Background(), javaBin, javaArgs, jarPath, z3Bin, boogieBin, scratchDir, port, cfg.NoSandbox, cfg.RequireConfinement)
 	if err != nil {
 		_ = logFile.Close()
 		return nil, err
@@ -181,7 +213,7 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 
 	// Wait up to 20s for ViperServer HTTP listener to come online
 	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if isViperDaemonHealthy(st) {
 			b, _ := json.MarshalIndent(st, "", "  ")
 			_ = os.WriteFile(viperDaemonStatePath(), b, 0o600)
@@ -194,6 +226,9 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 		time.Sleep(120 * time.Millisecond)
 	}
 	killViperProcessGroup(pid)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("ViperServer start cancelled: %w", err)
+	}
 	logBytes, _ := os.ReadFile(logPath)
 	return nil, fmt.Errorf("timed out waiting for ViperServer on 127.0.0.1:%d (%s)", port, strings.TrimSpace(string(logBytes)))
 }
@@ -264,6 +299,10 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	if err != nil {
 		return "", "", 127, err
 	}
+	// ViperServer has no authentication; under mcp-sandbox only a Seatbelt-confined server is used.
+	if cfg.RequireConfinement && st.Confinement != "macos-seatbelt+pgid" {
+		return "", "", 127, fmt.Errorf("ViperServer daemon runs without OS confinement (%s)", st.Confinement)
+	}
 	// Stage the `.vpr` file inside the daemon's allowed scratch dir so Seatbelt confinement stays airtight!
 	stagedPath := filepath.Join(st.ScratchDir, fmt.Sprintf("job_%d_%s", time.Now().UnixNano(), filepath.Base(vprPath)))
 	raw, err := os.ReadFile(vprPath)
@@ -276,7 +315,7 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	defer os.Remove(stagedPath)
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", st.Port)
-	return queryViperServerHTTPFull(baseURL, stagedPath, backend, st.Z3Path, st.BoogiePath, cfg.WantCounterexample)
+	return queryViperServerHTTPCtx(cfg.runCtx(), baseURL, stagedPath, backend, st.Z3Path, st.BoogiePath, cfg.WantCounterexample)
 }
 
 // queryViperServerHTTP executes one verification job against ViperServer 3.x HTTP API
@@ -297,6 +336,11 @@ func queryViperServerHTTPWithBoogie(baseURL, vprPath, backend, z3Path, boogiePat
 }
 
 func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath string, withCex bool) (string, string, int, error) {
+	return queryViperServerHTTPCtx(context.Background(), baseURL, vprPath, backend, z3Path, boogiePath, withCex)
+}
+
+// queryViperServerHTTPCtx runs one job; when ctx ends first the job is discarded on the server.
+func queryViperServerHTTPCtx(ctx context.Context, baseURL, vprPath, backend, z3Path, boogiePath string, withCex bool) (string, string, int, error) {
 	if backend == "" {
 		backend = "silicon"
 	}
@@ -322,7 +366,20 @@ func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath stri
 	if client == nil {
 		client = &http.Client{Timeout: viperExecTimeout(backend)}
 	}
-	resp, err := client.Post(strings.TrimRight(baseURL, "/")+"/verify", "application/json", bytes.NewReader(postBody))
+	base := strings.TrimRight(baseURL, "/")
+	get := func(ctx context.Context, url string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		return client.Do(req)
+	}
+	postReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/verify", bytes.NewReader(postBody))
+	if err != nil {
+		return "", "", 1, err
+	}
+	postReq.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(postReq)
 	if err != nil {
 		return "", "", 1, fmt.Errorf("ViperServer POST /verify: %w", err)
 	}
@@ -343,7 +400,15 @@ func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath stri
 		return "", string(respBytes), 1, fmt.Errorf("ViperServer rejected job: %s", strings.TrimSpace(string(respBytes)))
 	}
 
-	getResp, err := client.Get(fmt.Sprintf("%s/verify/%d", strings.TrimRight(baseURL, "/"), jidResp.ID))
+	// Release the job slot (best effort); after a cancel this also stops the job on the server.
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if delResp, derr := get(dctx, fmt.Sprintf("%s/discard/%d", base, jidResp.ID)); derr == nil {
+			_ = delResp.Body.Close()
+		}
+	}()
+	getResp, err := get(ctx, fmt.Sprintf("%s/verify/%d", base, jidResp.ID))
 	if err != nil {
 		return "", "", 1, fmt.Errorf("ViperServer GET /verify/%d: %w", jidResp.ID, err)
 	}
@@ -351,10 +416,6 @@ func queryViperServerHTTPFull(baseURL, vprPath, backend, z3Path, boogiePath stri
 	streamBytes, err := io.ReadAll(getResp.Body)
 	if err != nil {
 		return "", "", 1, fmt.Errorf("ViperServer stream read: %w", err)
-	}
-	// Release finished job slot cleanly (best-effort)
-	if delResp, derr := client.Get(fmt.Sprintf("%s/discard/%d", strings.TrimRight(baseURL, "/"), jidResp.ID)); derr == nil {
-		_ = delResp.Body.Close()
 	}
 	return parseViperServerEventStream(string(streamBytes), filepath.Base(vprPath), backend)
 }

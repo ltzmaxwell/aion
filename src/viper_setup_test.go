@@ -116,8 +116,8 @@ func TestViperSolverSeatbeltProfileIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildViperSolverSeatbeltProfile(60000): %v", err)
 	}
-	if !strings.Contains(sbDaemon, `(allow network-bind (local ip "localhost:*"))`) {
-		t.Fatalf("daemon profile missing localhost bind:\n%s", sbDaemon)
+	if !strings.Contains(sbDaemon, `(allow network-bind (local ip "localhost:60000"))`) || strings.Contains(sbDaemon, "localhost:*") {
+		t.Fatalf("daemon profile must allow only its own localhost port:\n%s", sbDaemon)
 	}
 	if strings.Contains(sbDaemon, `"*:`) {
 		t.Fatalf("daemon profile must NEVER allow external wildcard network:\n%s", sbDaemon)

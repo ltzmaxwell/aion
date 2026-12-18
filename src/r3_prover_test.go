@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1084,7 +1085,7 @@ func TestR3Z3LimitedByWork(t *testing.T) {
 	version, _ := exec.Command(z3, "--version").Output()
 	if strings.Contains(string(version), " 4.8.") {
 		t.Logf("work limit not tested with %s", version)
-	} else if answer, _, err := askZ3(z3, hard); answer != "unknown" || err != nil {
+	} else if answer, _, err := askZ3(context.Background(), z3, hard); answer != "unknown" || err != nil {
 		t.Errorf("a check ended by the work limit: answer %q, error %v", answer, err)
 	}
 	defer func(d time.Duration) { z3TimeLimit = d }(z3TimeLimit)

@@ -80,7 +80,7 @@ func (p *prover) judgeNopanic(fn *FnDecl) (out []nopanicResult) {
 // sideProver knows what p knows about the file, but collects its own results.
 func (p *prover) sideProver() *prover {
 	pe := &prover{
-		file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
+		ctx: p.ctx, file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
 		fieldSummaries: map[string]map[string]lin{}, elisions: newProofElisions(), fnEff: p.fnEff,
 		lent: p.lent, ghostCache: p.ghostCache, rules: p.rules,
 	}

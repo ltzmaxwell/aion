@@ -171,7 +171,7 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 	if g.isErasedGhostStmt(st) {
 		return false
 	}
-	if debugInfoFlag || activeSandboxPolicy != nil {
+	if debugInfoFlag || g.sandbox != nil {
 		return true
 	}
 	switch s := st.(type) {
@@ -244,7 +244,7 @@ func (g *cgen) stmtsNeedTrace(stmts []Stmt) bool {
 // fnNeedsTrace returns false only for pure, non-trapping, non-calling leaf functions
 // (e.g., lcg_next) that can never invoke aion_fail or push a child frame.
 func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
-	if debugInfoFlag || activeSandboxPolicy != nil || fn == nil {
+	if debugInfoFlag || g.sandbox != nil || fn == nil {
 		return true
 	}
 	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || g.fnMayCallOrRecurse(fn) {

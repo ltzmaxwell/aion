@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -196,6 +197,12 @@ func loadCerts(paths []string) (map[string]Cert, error) {
 // loadUnit loads path (file or package dir) and each import, trusting the
 // import's dep cert once its hash matches the dependency sources.
 func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
+	return loadUnitIn(path, depCerts, nil)
+}
+
+// loadUnitIn is loadUnit under sandbox policy pol (nil: none). Imports then resolve only
+// inside the fixed stdlib, and the unit carries pol into check and codegen.
+func loadUnitIn(path string, depCerts []string, pol *SandboxPolicy) (*Unit, *Diagnostic, error) {
 	u := &Unit{}
 	if st, err := os.Stat(path); err != nil {
 		return nil, nil, err
@@ -218,6 +225,7 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 		h := sha256.Sum256(raw)
 		u.File, u.FileHash = f, "sha256:"+hex.EncodeToString(h[:])
 	}
+	u.File.Sandbox = pol
 	if len(u.File.Imports) == 0 {
 		if d := lowerUnit(u.File); d != nil {
 			return nil, d, nil
@@ -251,9 +259,9 @@ func loadUnit(path string, depCerts []string) (*Unit, *Diagnostic, error) {
 				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name))
 		}
 		var depDir string
-		if activeSandboxPolicy != nil {
+		if pol != nil {
 			var sd *Diagnostic
-			depDir, sd = resolveSandboxImportDir(u.File.Path, imp)
+			depDir, sd = resolveSandboxImportDir(u.File.Path, imp, pol)
 			if sd != nil {
 				return sd
 			}
@@ -457,6 +465,16 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 }
 
 func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsIn(context.Background(), path, existingCerts, cacheDir, vpCfg, nil)
+}
+
+// autoProveDepsSandbox checks and proves the imports of path under sandbox policy pol,
+// stopping with ctx's error once ctx is done.
+func autoProveDepsSandbox(ctx context.Context, path string, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsIn(ctx, path, nil, "", nil, pol)
+}
+
+func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
 	noop := func() {}
 	var rootImports []Import
 	var base string
@@ -484,7 +502,7 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 	if len(rootImports) == 0 {
 		return existingCerts, noop, nil, nil
 	}
-	if activeSandboxPolicy == nil {
+	if pol == nil {
 		if mod, ok := findAionMod(path); ok {
 			if lerr := verifyAionLock(mod); lerr != nil {
 				return existingCerts, noop, diagAt(path, Span{}, "E309_LOCK_MISMATCH", lerr.Error()), nil
@@ -525,6 +543,9 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		if have[imp.Name] {
 			return nil, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if visiting[imp.Name] {
 			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
 				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
@@ -532,9 +553,9 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 		visiting[imp.Name] = true
 		defer delete(visiting, imp.Name)
 		var depDir string
-		if activeSandboxPolicy != nil {
+		if pol != nil {
 			var sd *Diagnostic
-			depDir, sd = resolveSandboxImportDir(path, imp)
+			depDir, sd = resolveSandboxImportDir(path, imp, pol)
 			if sd != nil {
 				return sd, nil
 			}
@@ -555,27 +576,23 @@ func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir stri
 			shortHash = shortHash[:16]
 		}
 		certPath := filepath.Join(outDir, imp.Name+"_"+shortHash+".cert.json")
-		du, dd, err := loadUnit(depDir, allCerts)
+		du, dd, err := loadUnitIn(depDir, allCerts, pol)
 		if err != nil || dd != nil {
 			return dd, err
 		}
-		// Temporarily suspend sandbox policy while checking a dependency package standalone:
-		// unused helpers inside std/* (e.g. std/net.unix_listen or std/fs.write_file under --dir-ro)
-		// must not reject valid imports. The root unit's checkFileEx enforces activeSandboxPolicy
-		// on every transitively reachable imported function.
-		savedPolicy := activeSandboxPolicy
-		if savedPolicy != nil { // packages are checked side by side: write only when there is a policy
-			activeSandboxPolicy = nil
-		}
+		// A dependency is checked standalone without the policy: unused std/* helpers (e.g.
+		// std/fs.write_file under --dir-ro) must not reject the import. The root unit's check
+		// enforces the policy on every transitively reachable imported function.
+		du.File.Sandbox = nil
 		cd := checkFileEx(du.File, false)
-		if savedPolicy != nil {
-			activeSandboxPolicy = savedPolicy
-		}
 		if cd != nil {
 			return cd, nil
 		}
-		obs, pd := proveFile(du.File)
+		obs, pd := proveFileCtx(ctx, du.File)
 		if pd != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return pd, nil
 		}
 		if vpCfg == nil || !vpCfg.Enabled {
@@ -681,12 +698,18 @@ func isPathWithinRoot(root, p string) bool {
 	return true
 }
 
+// sandboxStdlibRootForTests replaces the executable's location in `go test`, whose binary
+// lives in a build cache; nothing outside tests sets it.
+var sandboxStdlibRootForTests string
+
 // resolveFixedStdlibRoot returns the canonical stdlib root directory for sandboxed
-// builds. It deliberately ignores AION_STDLIB and aion.mod so untrusted environments
-// or repositories cannot redirect std/* imports to arbitrary code.
+// builds. It deliberately ignores AION_STDLIB, aion.mod and the working directory so
+// untrusted environments or repositories cannot redirect std/* imports to arbitrary code.
 func resolveFixedStdlibRoot() (string, error) {
 	var candidates []string
-	if exe, err := os.Executable(); err == nil {
+	if sandboxStdlibRootForTests != "" {
+		candidates = append(candidates, sandboxStdlibRootForTests)
+	} else if exe, err := os.Executable(); err == nil {
 		if realExe, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = realExe
 		}
@@ -698,11 +721,6 @@ func resolveFixedStdlibRoot() (string, error) {
 			filepath.Join(exeDir, "stdlib"),
 		)
 	}
-	candidates = append(candidates,
-		filepath.Join("src", "stdlib"),
-		"stdlib",
-		filepath.Join("..", "src", "stdlib"),
-	)
 	for _, c := range candidates {
 		st, err := os.Stat(c)
 		if err != nil || !st.IsDir() {
@@ -723,7 +741,7 @@ func resolveFixedStdlibRoot() (string, error) {
 // resolveSandboxImportDir restricts sandbox imports strictly to clean `std/<pkg>`
 // paths inside the fixed stdlib root, rejecting absolute paths, relative paths,
 // `..` traversal, `aion.mod` replaces, and symlink escapes.
-func resolveSandboxImportDir(file string, imp Import) (string, *Diagnostic) {
+func resolveSandboxImportDir(file string, imp Import, pol *SandboxPolicy) (string, *Diagnostic) {
 	deny := func(msg, fix string) *Diagnostic {
 		return &Diagnostic{
 			ErrorCode:     "E108_SANDBOX_CAP_DENIED",
@@ -739,7 +757,7 @@ func resolveSandboxImportDir(file string, imp Import) (string, *Diagnostic) {
 			"import only `std/...` packages or inline helper functions in sandboxed code",
 		)
 	}
-	if imp.Path == "std/net" && activeSandboxPolicy != nil && !activeSandboxPolicy.AllowNet {
+	if imp.Path == "std/net" && pol != nil && !pol.AllowNet {
 		return "", deny(
 			"sandbox policy denies importing \"std/net\": Net capability not granted",
 			"pass --allow-caps=io,net --allow-net host:port or remove std/net import",

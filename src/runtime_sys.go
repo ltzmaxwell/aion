@@ -290,10 +290,10 @@ static AionSliceI64 aion_file_read_bytes(const char* path, int64_t off, int64_t 
     FILE* f = fopen(path, "rb");
     if (!f || fseek(f, (long)off, SEEK_SET) != 0) aion_fail("file_read_bytes: open/seek failed");
     AionSliceI64 s = AionSliceI64_new(count);
-    uint8_t* raw = (uint8_t*)malloc((size_t)count + 1);
+    uint8_t* raw = (uint8_t*)aion_scratch_alloc(count, 1, 0);
     if (fread(raw, 1, (size_t)count, f) != (size_t)count) aion_fail("file_read_bytes: short read");
     for (int64_t i = 0; i < count; i++) s->data[i] = (int64_t)raw[i];
-    free(raw);
+    aion_scratch_free(raw, count, 1);
     fclose(f);
     return s;
 }
@@ -726,8 +726,7 @@ static int64_t aion_file_remove(AionStr p) {
 
 static int64_t aion_dir_mkdir_all(AionStr p) {
     if (!p.data || p.len <= 0) return -1;
-    char* tmp = (char*)malloc((size_t)p.len + 1);
-    if (!tmp) return -1;
+    char* tmp = (char*)aion_scratch_alloc(p.len + 1, 1, 0);
     memcpy(tmp, p.data, (size_t)p.len);
     tmp[p.len] = '\0';
     for (int64_t i = 1; i < p.len; i++) {
@@ -740,7 +739,7 @@ static int64_t aion_dir_mkdir_all(AionStr p) {
     int rc = mkdir(tmp, 0755);
     struct stat st;
     int ok = (rc == 0 || (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)));
-    free(tmp);
+    aion_scratch_free(tmp, p.len + 1, 1);
     return ok ? 0LL : -1LL;
 }
 
