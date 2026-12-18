@@ -87,7 +87,7 @@ func dial(n Net, clk Clock, o OS, host str, port i64, cfg TlsClientConfig) (Ref[
         tls_append(mut flight, rec)
         k++
     }
-    var now_sec i64 = clk.now_ms() / 1000
+    var now_sec i64 = clk.wall_ms() / 1000
     sess, cfin_rec, perr := tls_client_process_server_flight(cst, flight, now_sec)
     if errors.is_err(perr) {
         _ = c.close()

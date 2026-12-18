@@ -190,6 +190,13 @@ static int64_t aion_time_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
 }
 
+// Unix time in ms (CLOCK_REALTIME): for calendar dates such as certificate validity.
+static int64_t aion_wall_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
 static int64_t aion_sleep_ms(int64_t ms) {
     if (ms <= 0) return 0;
     struct timespec ts;

@@ -175,13 +175,13 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 		case "udp_recv_from":
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		case "unix_listen":
-			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "unix_connect":
-			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	case "Clock":
 		switch method {
-		case "now_ms":
+		case "now_ms", "wall_ms":
 			return capMethodSpec{0, TypeRef{Name: "i64", Span: sp}}, true
 		case "sleep_ms":
 			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
@@ -453,16 +453,20 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			mc, mt := argv(2)
 			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_udp_recv_from(%s, %s, %s))", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64"), g.val(mc, mt, "i64")), "slice:str"), "slice:str"
 		case "unix_listen":
-			pc, _ := argv(0)
-			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_listen(%s))", recvC, pc), "i64"
+			dc, _ := argv(0)
+			pc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_listen(%s, %s))", recvC, dc, pc), "i64"
 		case "unix_connect":
-			pc, _ := argv(0)
-			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_connect(%s))", recvC, pc), "i64"
+			dc, _ := argv(0)
+			pc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_connect(%s, %s))", recvC, dc, pc), "i64"
 		}
 	case "Clock":
 		switch methName {
 		case "now_ms":
 			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_time_ms())", recvC), "i64"
+		case "wall_ms":
+			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_wall_ms())", recvC), "i64"
 		case "sleep_ms":
 			mc, mt := argv(0)
 			return fmt.Sprintf("(aion_cap_check_clock(%s), aion_sleep_ms(%s))", recvC, g.val(mc, mt, "i64")), "i64"
@@ -585,11 +589,15 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 const aionCCapsRuntime = `
 // First-class non-forgeable capability tickets (DESIGN.md Pillars 1 & 3)
 typedef struct { int64_t _token; } AionCapOS;
-typedef struct {
+typedef struct AionCapDirBody {
     AionStr root;
     int32_t readonly;
     int32_t root_fd; // pinned O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC (-1 when unpinned outside sandbox or in sim mode)
     uint64_t dir_id; // unique capability instance identity for Dir-bound fd handles
+    // d.sub() of a folder that did not exist yet: resolved from anchor by sub_rel on each use,
+    // walking every component with O_NOFOLLOW, never by the root path.
+    struct AionCapDirBody* anchor;
+    AionStr sub_rel;
 } AionCapDirBody;
 typedef AionCapDirBody* AionCapDir;
 typedef struct { int64_t _token; } AionCapNet;
@@ -634,18 +642,28 @@ static inline AionCapDir aion_cap_dir_alloc(AionStr root_owned, int32_t readonly
     d->readonly = readonly;
     d->root_fd = root_fd;
     d->dir_id = __atomic_add_fetch(&aion_dir_id_seq, 1ULL, __ATOMIC_RELAXED);
+    d->anchor = NULL;
+    d->sub_rel = aion_str_lit("");
     return d;
 }
 
 static inline void aion_cap_dir_inc(AionCapDir d) {
     if (d != NULL) aion_rc_inc(d);
 }
+#ifndef AION_SIM_MODE
+static void aion_dir_fd_drop_all(uint64_t dir_id);
+#endif
 static inline void aion_cap_dir_dec(AionCapDir d) {
     if (d != NULL && aion_rc_dec_check(d)) {
         aion_str_dec(d->root);
 #ifndef AION_SIM_MODE
+        aion_dir_fd_drop_all(d->dir_id);
         if (d->root_fd >= 0) close(d->root_fd);
 #endif
+        if (d->anchor != NULL) {
+            aion_str_dec(d->sub_rel);
+            aion_cap_dir_dec(d->anchor);
+        }
         aion_rc_free_header(d);
     }
 }
@@ -793,14 +811,45 @@ static AionStr aion_cap_dir_join_safe(AionCapDir d, AionStr rel) {
 }
 
 #ifndef AION_SIM_MODE
+// Open each component of rel below dir fd cur as a directory, never following a symlink.
+// Consumes cur; returns the last directory's fd, or -1 if one is missing.
+static int aion_cap_dir_walk_dirs(int cur, AionStr rel) {
+    int64_t pos = 0;
+    while (pos < rel.len) {
+        while (pos < rel.len && rel.data[pos] == '/') pos++;
+        int64_t start = pos;
+        while (pos < rel.len && rel.data[pos] != '/') pos++;
+        int64_t clen = pos - start;
+        if (clen == 0 || (clen == 1 && rel.data[start] == '.')) continue;
+        char comp[1024];
+        if ((size_t)clen + 1 > sizeof(comp)) { close(cur); aion_fail("capability violation: path component too long"); }
+        memcpy(comp, rel.data + start, (size_t)clen);
+        comp[clen] = '\0';
+        int next_fd = openat(cur, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int saved = errno;
+        close(cur);
+        if (next_fd < 0) {
+            if (saved == ELOOP || saved == ENOTDIR) aion_fail("capability violation: symlink escapes Dir root");
+            return -1;
+        }
+        cur = next_fd;
+    }
+    return cur;
+}
+
 static int aion_cap_dir_open_root(AionCapDir d) {
     aion_cap_dir_check(d);
     if (d->root_fd >= 0) {
         return fcntl(d->root_fd, F_DUPFD_CLOEXEC, 0);
     }
+    if (d->anchor != NULL) {
+        int cur = aion_cap_dir_open_root(d->anchor);
+        return cur < 0 ? -1 : aion_cap_dir_walk_dirs(cur, d->sub_rel);
+    }
 #ifdef AION_SANDBOX_MODE
     return -1;
 #else
+    // Only an os.dir() root reaches here: its path is the grant itself.
     int fd = open(d->root.data, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0 && (errno == ELOOP || errno == ENOTDIR)) {
         aion_fail("capability violation: symlink escapes Dir root");
@@ -817,11 +866,14 @@ typedef struct {
     uint64_t dir_id;
     int32_t writable;
     int32_t in_use;
+    int32_t closing; // closed by the program; the OS fd stays open until refs drops to 0
+    uint32_t refs;   // calls currently using os_fd
 } AionDirFdSlot;
 
 #define AION_MAX_DIR_FDS 1024
 static AionDirFdSlot aion_dir_fd_tab[AION_MAX_DIR_FDS];
 static pthread_mutex_t aion_dir_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t aion_dir_fd_live = 0; // slots in use, so dropping a Dir can skip the scan
 
 static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
     pthread_mutex_lock(&aion_dir_fd_mu);
@@ -834,6 +886,9 @@ static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
             aion_dir_fd_tab[i].dir_id = dir_id;
             aion_dir_fd_tab[i].writable = writable;
             aion_dir_fd_tab[i].in_use = 1;
+            aion_dir_fd_tab[i].closing = 0;
+            aion_dir_fd_tab[i].refs = 0;
+            aion_dir_fd_live++;
             pthread_mutex_unlock(&aion_dir_fd_mu);
             return ((int64_t)g << 20) | (int64_t)(i + 1);
         }
@@ -842,51 +897,83 @@ static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
     return -1;
 }
 
-static int aion_dir_fd_lookup(AionCapDir d, int64_t handle, int need_write) {
-    aion_cap_dir_check(d);
-    if (handle <= 0) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
-    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
-    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
-    if (slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
-    pthread_mutex_lock(&aion_dir_fd_mu);
-    AionDirFdSlot s = aion_dir_fd_tab[slot_num];
-    pthread_mutex_unlock(&aion_dir_fd_mu);
-    if (!s.in_use || s.gen != gen || s.dir_id != d->dir_id) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
-    if (need_write && (d->readonly || !s.writable)) {
-        aion_fail("sandbox violation: write on read-only Dir handle");
-    }
-    return s.os_fd;
+// Frees a slot whose last user is gone; the caller holds the lock and closes the fd it returns.
+static int aion_dir_fd_free_locked(AionDirFdSlot* s) {
+    int os_fd = s->os_fd;
+    s->in_use = 0;
+    s->closing = 0;
+    s->os_fd = -1;
+    s->dir_id = 0;
+    s->writable = 0;
+    aion_dir_fd_live--;
+    return os_fd;
 }
 
-static int64_t aion_dir_fd_release(AionCapDir d, int64_t handle) {
+// Locks the table and returns the live slot of d named by handle, or traps.
+static AionDirFdSlot* aion_dir_fd_slot_locked(AionCapDir d, int64_t handle) {
     aion_cap_dir_check(d);
-    if (handle <= 0) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
     int64_t slot_num = (handle & 0xFFFFFLL) - 1;
     uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
-    if (slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
+    if (handle <= 0 || slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
         aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
     }
     pthread_mutex_lock(&aion_dir_fd_mu);
     AionDirFdSlot* s = &aion_dir_fd_tab[slot_num];
-    if (!s->in_use || s->gen != gen || s->dir_id != d->dir_id) {
+    if (!s->in_use || s->closing || s->gen != gen || s->dir_id != d->dir_id) {
         pthread_mutex_unlock(&aion_dir_fd_mu);
         aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
     }
+    return s;
+}
+
+// Pins the handle's OS fd for one call; every aion_dir_fd_get needs one aion_dir_fd_put.
+static int aion_dir_fd_get(AionCapDir d, int64_t handle, int need_write, AionDirFdSlot** slot_out) {
+    AionDirFdSlot* s = aion_dir_fd_slot_locked(d, handle);
+    if (need_write && (d->readonly || !s->writable)) {
+        pthread_mutex_unlock(&aion_dir_fd_mu);
+        aion_fail("sandbox violation: write on read-only Dir handle");
+    }
+    s->refs++;
     int os_fd = s->os_fd;
-    s->in_use = 0;
-    s->os_fd = -1;
-    s->dir_id = 0;
-    s->writable = 0;
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    *slot_out = s;
+    return os_fd;
+}
+
+static void aion_dir_fd_put(AionDirFdSlot* s) {
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    int os_fd = -1;
+    if (s->refs > 0 && --s->refs == 0 && s->closing) os_fd = aion_dir_fd_free_locked(s);
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    if (os_fd >= 0) close(os_fd);
+}
+
+// A handle closed while in use is closed by its last user, so its fd number is not reused early.
+static int64_t aion_dir_fd_release(AionCapDir d, int64_t handle) {
+    AionDirFdSlot* s = aion_dir_fd_slot_locked(d, handle);
+    if (s->refs > 0) {
+        s->closing = 1;
+        pthread_mutex_unlock(&aion_dir_fd_mu);
+        return 0;
+    }
+    int os_fd = aion_dir_fd_free_locked(s);
     pthread_mutex_unlock(&aion_dir_fd_mu);
     return close(os_fd) == 0 ? 0 : -1;
+}
+
+// Closes every handle still open on a Dir that is being dropped.
+static void aion_dir_fd_drop_all(uint64_t dir_id) {
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    for (int i = 0; i < AION_MAX_DIR_FDS && aion_dir_fd_live > 0; i++) {
+        AionDirFdSlot* s = &aion_dir_fd_tab[i];
+        if (!s->in_use || s->closing || s->dir_id != dir_id) continue;
+        if (s->refs > 0) {
+            s->closing = 1;
+        } else {
+            close(aion_dir_fd_free_locked(s));
+        }
+    }
+    pthread_mutex_unlock(&aion_dir_fd_mu);
 }
 
 // Walk all intermediate components under d.root using openat(..., O_DIRECTORY | O_NOFOLLOW)
@@ -1026,7 +1113,23 @@ static AionCapDir aion_cap_dir_sub(AionCapDir d, AionStr rel) {
         }
     }
     AionStr full = aion_cap_dir_join_safe(d, rel);
-    return aion_cap_dir_alloc(full, d->readonly, sfd);
+    AionCapDir sub = aion_cap_dir_alloc(full, d->readonly, sfd);
+    if (sfd < 0) {
+        // Missing folder: remember (pinned ancestor, relative path), never the path string.
+        AionCapDir anchor = d->anchor != NULL ? d->anchor : d;
+        AionStr srel = rel;
+        aion_str_inc(srel);
+        if (d->anchor != NULL) {
+            AionStr p1 = aion_str_concat(d->sub_rel, aion_str_lit("/"));
+            aion_str_dec(srel);
+            srel = aion_str_concat(p1, rel);
+            aion_str_dec(p1);
+        }
+        aion_cap_dir_inc(anchor);
+        sub->anchor = anchor;
+        sub->sub_rel = srel;
+    }
+    return sub;
 }
 
 static AionSliceStr aion_cap_dir_list_fd(int dirfd) {
@@ -1231,6 +1334,14 @@ static int64_t aion_cap_dir_mkdir_all(AionCapDir d, AionStr rel) {
     if (d->readonly) aion_fail("sandbox violation: read-only Dir");
     aion_cap_dir_validate_rel(rel);
     int cur = aion_cap_dir_open_root(d);
+    if (cur < 0 && d->anchor != NULL) {
+        AionStr p1 = aion_str_concat(d->sub_rel, aion_str_lit("/"));
+        AionStr full = aion_str_concat(p1, rel);
+        aion_str_dec(p1);
+        int64_t rc = aion_cap_dir_mkdir_all(d->anchor, full);
+        aion_str_dec(full);
+        return rc;
+    }
     if (cur < 0) {
 #ifdef AION_SANDBOX_MODE
         return -1;
@@ -1311,9 +1422,18 @@ static int64_t aion_cap_dir_write_atomic(AionCapDir d, AionStr rel, AionSliceU8 
     char leaf[1024];
     int pfd = aion_cap_dir_open_parent(d, rel, leaf, sizeof(leaf));
     if (pfd < 0) return -1;
+    // A fresh name per call and O_EXCL: concurrent calls never share a temp file
+    // and an existing file is never truncated.
+    static uint64_t aion_write_atomic_seq = 0;
     char tmp_leaf[1100];
-    snprintf(tmp_leaf, sizeof(tmp_leaf), ".%s.aion.tmp.%d", leaf, (int)getpid());
-    int fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    int fd = -1;
+    for (int attempt = 0; attempt < 16 && fd < 0; attempt++) {
+        uint64_t seq = __atomic_add_fetch(&aion_write_atomic_seq, 1ULL, __ATOMIC_RELAXED);
+        int n = snprintf(tmp_leaf, sizeof(tmp_leaf), ".%s.aion.tmp.%d.%llu", leaf, (int)getpid(), (unsigned long long)seq);
+        if (n <= 0 || (size_t)n >= sizeof(tmp_leaf)) break;
+        fd = openat(pfd, tmp_leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0 && errno != EEXIST) break;
+    }
     if (fd < 0) { close(pfd); return -1; }
     int64_t off = 0;
     while (off < data->len) {
@@ -1356,68 +1476,87 @@ static int64_t aion_cap_dir_open(AionCapDir d, AionStr rel, int64_t mode) {
 }
 
 static AionSliceU8 aion_cap_dir_fd_read(AionCapDir d, int64_t fd, int64_t max_bytes) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 0);
-    if (max_bytes <= 0) return AionSliceU8_new(0);
+    if (max_bytes < 0) max_bytes = 0;
     AionSliceU8 out = AionSliceU8_new(max_bytes);
-    ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
-    if (n <= 0) { out->len = 0; return out; }
-    out->len = (int64_t)n;
+    out->len = 0;
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 0, &slot);
+    ssize_t n = max_bytes > 0 ? read(os_fd, out->data, (size_t)max_bytes) : 0;
+    aion_dir_fd_put(slot);
+    if (n > 0) out->len = (int64_t)n;
     return out;
 }
 
 static int64_t aion_cap_dir_fd_write(AionCapDir d, int64_t fd, AionSliceU8 data) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 1);
-    if (data == NULL) return -1;
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 1, &slot);
     int64_t total = 0;
-    while (total < data->len) {
+    while (data != NULL && total < data->len) {
         ssize_t n = write(os_fd, data->data + total, (size_t)(data->len - total));
-        if (n <= 0) return total > 0 ? total : -1;
+        if (n <= 0) break;
         total += (int64_t)n;
     }
-    return total;
+    aion_dir_fd_put(slot);
+    if (data == NULL) return -1;
+    return total > 0 || data->len == 0 ? total : -1;
 }
 
 static int64_t aion_cap_dir_fd_seek(AionCapDir d, int64_t fd, int64_t offset, int64_t whence) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 0);
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 0, &slot);
     int w = SEEK_SET;
     if (whence == 1) w = SEEK_CUR;
     else if (whence == 2) w = SEEK_END;
     off_t pos = lseek(os_fd, (off_t)offset, w);
+    aion_dir_fd_put(slot);
     return pos < 0 ? -1 : (int64_t)pos;
 }
 
 static int64_t aion_cap_dir_fd_fsync(AionCapDir d, int64_t fd) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 1);
-    return fsync(os_fd) == 0 ? 0 : -1;
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 1, &slot);
+    int rc = fsync(os_fd);
+    aion_dir_fd_put(slot);
+    return rc == 0 ? 0 : -1;
 }
 
 static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) {
     return aion_dir_fd_release(d, fd);
 }
 
-static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, const char* chdir_root, const char* stdin_data, int64_t stdin_len) {
+static AionSliceStr aion_cap_exec_fail(const char* msg) {
+    AionSliceStr res = AionSliceStr_new(0);
+    AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit(msg));
+    return res;
+}
+
+// chdir_fd >= 0: the child runs in that folder (fchdir); the call closes it.
+static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, int chdir_fd, const char* stdin_data, int64_t stdin_len) {
     aion_cap_check_token(ex._token, "capability violation: uninitialized Exec ticket");
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_EXEC)
-    (void)prog; (void)args; (void)chdir_root; (void)stdin_data; (void)stdin_len;
+    (void)prog; (void)args; (void)stdin_data; (void)stdin_len;
+    if (chdir_fd >= 0) close(chdir_fd);
     aion_fail("sandbox violation: exec capability denied");
 #endif
-    AionSliceStr res = AionSliceStr_new(0);
-    if (prog.len <= 0) {
-        AionStr c = aion_str_lit("-1"); AionSliceStr_push(res, c);
-        AionStr o = aion_str_lit("");   AionSliceStr_push(res, o);
-        AionStr e = aion_str_lit("empty program"); AionSliceStr_push(res, e);
-        return res;
+    int has_nul = prog.len > 0 && memchr(prog.data, 0, (size_t)prog.len) != NULL;
+    for (int64_t i = 0; args != NULL && i < args->len && !has_nul; i++) {
+        if (args->data[i].len > 0 && memchr(args->data[i].data, 0, (size_t)args->data[i].len) != NULL) has_nul = 1;
+    }
+    if (prog.len <= 0 || has_nul) {
+        if (chdir_fd >= 0) close(chdir_fd);
+        return aion_cap_exec_fail(prog.len <= 0 ? "empty program" : "NUL byte in program or argument");
     }
     int out_pipe[2], err_pipe[2], in_pipe[2], exec_err_pipe[2];
-    if (pipe(out_pipe) != 0) { AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
-    if (pipe(err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
-    if (pipe(exec_err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res; }
-    fcntl(exec_err_pipe[1], F_SETFD, FD_CLOEXEC);
     int has_in = (stdin_data != NULL);
-    if (has_in && pipe(in_pipe) != 0) {
+    if (aion_pipe_cloexec(out_pipe) != 0) { if (chdir_fd >= 0) close(chdir_fd); return aion_cap_exec_fail("pipe failed"); }
+    if (aion_pipe_cloexec(err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); if (chdir_fd >= 0) close(chdir_fd); return aion_cap_exec_fail("pipe failed"); }
+    if (aion_pipe_cloexec(exec_err_pipe) != 0) { close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); if (chdir_fd >= 0) close(chdir_fd); return aion_cap_exec_fail("pipe failed"); }
+    if (has_in && aion_pipe_cloexec(in_pipe) != 0) {
         close(out_pipe[0]); close(out_pipe[1]); close(err_pipe[0]); close(err_pipe[1]); close(exec_err_pipe[0]); close(exec_err_pipe[1]);
-        AionSliceStr_push(res, aion_str_lit("-1")); AionSliceStr_push(res, aion_str_lit("")); AionSliceStr_push(res, aion_str_lit("pipe failed")); return res;
+        if (chdir_fd >= 0) close(chdir_fd);
+        return aion_cap_exec_fail("pipe failed");
     }
+    AionSliceStr res = AionSliceStr_new(0);
 
     int64_t argc = args ? args->len : 0;
     char** argv = (char**)aion_scratch_alloc(argc + 2, (int64_t)sizeof(char*), 0);
@@ -1436,20 +1575,15 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
 
     pid_t pid = fork();
     if (pid == 0) {
-        if (has_in) {
-            dup2(in_pipe[0], STDIN_FILENO);
-            close(in_pipe[0]); close(in_pipe[1]);
-        }
+        if (has_in) dup2(in_pipe[0], STDIN_FILENO);
         dup2(out_pipe[1], STDOUT_FILENO);
         dup2(err_pipe[1], STDERR_FILENO);
-        close(out_pipe[0]); close(out_pipe[1]);
-        close(err_pipe[0]); close(err_pipe[1]);
-        close(exec_err_pipe[0]);
-        if (chdir_root != NULL && chdir(chdir_root) != 0) {
+        if (chdir_fd >= 0 && fchdir(chdir_fd) != 0) {
             int err = errno;
             ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
             _exit(127);
         }
+        aion_exec_child_close_fds(exec_err_pipe[1]);
         execvp(argv[0], argv);
         int err = errno;
         ssize_t _w = write(exec_err_pipe[1], &err, sizeof(err)); (void)_w;
@@ -1459,6 +1593,7 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     aion_scratch_free(argv[0], prog.len + 1, 1);
     for (int64_t i = 0; i < argc; i++) aion_scratch_free(argv[i + 1], args->data[i].len + 1, 1);
     aion_scratch_free(argv, argc + 2, (int64_t)sizeof(char*));
+    if (chdir_fd >= 0) close(chdir_fd);
 
     close(out_pipe[1]);
     close(err_pipe[1]);
@@ -1593,16 +1728,18 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
 }
 
 static AionSliceStr aion_cap_exec_run_capture(AionCapExec ex, AionStr prog, AionSliceStr args) {
-    return aion_cap_exec_impl(ex, prog, args, NULL, NULL, 0);
+    return aion_cap_exec_impl(ex, prog, args, -1, NULL, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_dir(AionCapExec ex, AionStr prog, AionSliceStr args, AionCapDir dir) {
     aion_cap_dir_check(dir);
-    return aion_cap_exec_impl(ex, prog, args, dir->root.data, NULL, 0);
+    int dfd = aion_cap_dir_open_root(dir);
+    if (dfd < 0) return aion_cap_exec_fail("Dir folder not available");
+    return aion_cap_exec_impl(ex, prog, args, dfd, NULL, 0);
 }
 
 static AionSliceStr aion_cap_exec_run_capture_in(AionCapExec ex, AionStr prog, AionSliceStr args, AionStr stdin_data) {
-    return aion_cap_exec_impl(ex, prog, args, NULL, stdin_data.data, stdin_data.len);
+    return aion_cap_exec_impl(ex, prog, args, -1, stdin_data.data, stdin_data.len);
 }
 #endif // !AION_SIM_MODE
 
