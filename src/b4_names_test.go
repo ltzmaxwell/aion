@@ -195,3 +195,27 @@ func TestB4NamesCertCacheFullSourceHash(t *testing.T) {
 	}
 }
 
+// mod init never writes through a symlink named aion.mod, dangling or not.
+func TestB4NamesModInitRefusesSymlink(t *testing.T) {
+	for _, dangling := range []bool{true, false} {
+		dir := t.TempDir()
+		victim := filepath.Join(t.TempDir(), "victim.txt")
+		if !dangling {
+			b4Write(t, victim, "keep me\n")
+		}
+		if err := os.Symlink(victim, filepath.Join(dir, "aion.mod")); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+		if rc := runModInit("example.com/m", dir); rc == 0 {
+			t.Fatalf("mod init wrote through a symlink (dangling=%v)", dangling)
+		}
+		raw, err := os.ReadFile(victim)
+		if dangling && err == nil || !dangling && string(raw) != "keep me\n" {
+			t.Fatalf("symlink target written (dangling=%v): %q %v", dangling, raw, err)
+		}
+	}
+	dir := t.TempDir()
+	if rc := runModInit("example.com/m", dir); rc != 0 {
+		t.Fatalf("mod init in an empty dir: rc=%d", rc)
+	}
+}

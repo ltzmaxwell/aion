@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1233,7 +1234,8 @@ func runModInit(modulePath, dir string) int {
 		dir = "."
 	}
 	modFile := filepath.Join(dir, "aion.mod")
-	if _, err := os.Stat(modFile); err == nil {
+	// Lstat and O_EXCL: a symlink named aion.mod, even a dangling one, is never written through.
+	if _, err := os.Lstat(modFile); err == nil {
 		fmt.Fprintf(os.Stderr, "aionc mod init: %s already exists\n", modFile)
 		return 1
 	}
@@ -1242,7 +1244,11 @@ func runModInit(modulePath, dir string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	if err := os.WriteFile(modFile, []byte(content), 0o644); err != nil {
+	if err := writeNewFile(modFile, []byte(content), 0o644); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			fmt.Fprintf(os.Stderr, "aionc mod init: %s already exists\n", modFile)
+			return 1
+		}
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
