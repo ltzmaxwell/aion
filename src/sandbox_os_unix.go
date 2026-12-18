@@ -183,24 +183,33 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	return b.String(), nil
 }
 
+const macOSSandboxExec = "/usr/bin/sandbox-exec"
+
 func prepareSandboxExec(policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
+	return prepareSandboxExecWith(macOSSandboxExec, policy, tmpDir, binPath, runArgs)
+}
+
+// prepareSandboxExecWith takes the sandbox-exec path so tests can simulate its absence.
+func prepareSandboxExecWith(sandboxExec string, policy *SandboxPolicy, tmpDir, binPath string, runArgs []string) (*exec.Cmd, string, error) {
 	var cmd *exec.Cmd
 	label := "posix-rlimit+pgid"
 
 	if runtime.GOOS == "darwin" {
-		if _, err := os.Stat("/usr/bin/sandbox-exec"); err == nil {
-			profile, perr := buildMacOSSeatbeltProfile(policy, binPath)
-			if perr != nil {
-				return nil, "", perr
-			}
-			profilePath := filepath.Join(tmpDir, "sandbox.sb")
-			if werr := os.WriteFile(profilePath, []byte(profile), 0o600); werr != nil {
-				return nil, "", werr
-			}
-			sbArgs := append([]string{"-f", profilePath, binPath}, runArgs...)
-			cmd = exec.Command("/usr/bin/sandbox-exec", sbArgs...)
-			label = "macos-seatbelt+rlimit+pgid"
+		// No Seatbelt means no OS confinement: refuse rather than run the program unconfined.
+		if _, err := os.Stat(sandboxExec); err != nil {
+			return nil, "", fmt.Errorf("macOS Seatbelt unavailable (%v); refusing to run the program unconfined", err)
 		}
+		profile, perr := buildMacOSSeatbeltProfile(policy, binPath)
+		if perr != nil {
+			return nil, "", perr
+		}
+		profilePath := filepath.Join(tmpDir, "sandbox.sb")
+		if werr := os.WriteFile(profilePath, []byte(profile), 0o600); werr != nil {
+			return nil, "", werr
+		}
+		sbArgs := append([]string{"-f", profilePath, binPath}, runArgs...)
+		cmd = exec.Command(sandboxExec, sbArgs...)
+		label = "macos-seatbelt+rlimit+pgid"
 	} else if runtime.GOOS == "linux" {
 		label = "linux-seccomp-landlock+rlimit+pgid"
 	}
