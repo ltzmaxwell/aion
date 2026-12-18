@@ -148,7 +148,8 @@ func loadEd25519PrivateKey(pathOrHex string) (ed25519.PrivateKey, error) {
 	}
 	b, err := hex.DecodeString(s)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Ed25519 private key %q: %w", pathOrHex, err)
+		// Never echo the input: it may be a mistyped secret key.
+		return nil, fmt.Errorf("invalid Ed25519 private key: not a readable key file nor 32/64 hex bytes")
 	}
 	switch len(b) {
 	case ed25519.SeedSize:
