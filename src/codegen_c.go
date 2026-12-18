@@ -750,6 +750,7 @@ type ctrlTarget struct {
 type cgen struct {
 	mainPath, root string            // main source file; folder its traces are relative to
 	traceFiles     map[string]string // absolute source path -> name in traces
+	sandbox        *SandboxPolicy    // the unit's sandbox policy, nil outside sandbox mode
 	structs        map[string]*StructDecl
 	enums          map[string]*EnumDecl
 	ifaces         map[string]*InterfaceDecl
@@ -856,7 +857,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	flags := []string{"-O2", "-std=c11", "-ffp-contract=off"}
 	if debugInfoFlag {
 		flags = []string{"-g", "-O0", "-std=c11", "-ffp-contract=off"}
-	} else if devBuildFlag {
+	} else if devBuildFor(f) {
 		flags = []string{"-O0", "-std=c11", "-ffp-contract=off"}
 	}
 	if strings.Contains(filepath.Base(cc), "clang") {
@@ -880,7 +881,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds,
 	// and for --c-src: the headers those files include are not part of the key.
 	cachePath := ""
-	if !noCacheFlag && !debugInfoFlag && activeSandboxPolicy == nil && len(cSources) == 0 {
+	if !noCacheFlag && !debugInfoFlag && (f == nil || f.Sandbox == nil) && len(cSources) == 0 {
 		cacheRoot := os.Getenv("AION_CACHE_DIR")
 		if cacheRoot == "" && f != nil && f.Path != "" {
 			if mod, ok := findAionMod(f.Path); ok {
@@ -995,6 +996,14 @@ var devBuildFlag bool
 var noCacheFlag bool
 var targetMetalFlag bool
 
+// devBuildFor says whether f is built with -O0: its sandbox policy decides, else --dev.
+func devBuildFor(f *File) bool {
+	if f != nil && f.Sandbox != nil {
+		return f.Sandbox.DevBuild
+	}
+	return devBuildFlag
+}
+
 func usesConcurrency(f *File, reach map[string]bool) bool {
 	found := false
 	for _, fn := range f.Funcs {
@@ -1036,6 +1045,7 @@ func genC(f *File) (string, error) {
 		elisions: f.Elisions,
 		mainPath: f.Path,
 		rules:    rulesOf(f),
+		sandbox:  f.Sandbox,
 	}
 	var concreteStructs []*StructDecl
 	for _, sd := range f.Structs {
@@ -1071,8 +1081,8 @@ func genC(f *File) (string, error) {
 	} else if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
 		head.WriteString("#define AION_SINGLE_THREADED 1\n")
 	}
-	if activeSandboxPolicy != nil {
-		head.WriteString(activeSandboxPolicy.cDefines())
+	if g.sandbox != nil {
+		head.WriteString(g.sandbox.cDefines())
 	}
 	head.WriteString(aionCRuntimeHeader)
 	head.WriteString(aionCSysRuntime)
@@ -1085,7 +1095,7 @@ func genC(f *File) (string, error) {
 			break
 		}
 	}
-	if activeSandboxPolicy != nil {
+	if g.sandbox != nil {
 		head.WriteString(aionCSandboxOSRuntime)
 	}
 	if simModeFlag {
@@ -1247,7 +1257,7 @@ func genC(f *File) (string, error) {
 	if simModeFlag {
 		simInitCall = "    sim_init();\n"
 		simShutdownCall = "    sim_shutdown();\n"
-	} else if activeSandboxPolicy != nil {
+	} else if g.sandbox != nil {
 		simInitCall = "    aion_sandbox_os_init();\n"
 	}
 	fmt.Fprintf(&out, `int main(int argc, char** argv) {

@@ -43,6 +43,7 @@ type Checker struct {
 	blockDecls          []map[string]Span
 	cur                 *FnDecl
 	strictCaps          bool
+	sandbox             *SandboxPolicy // the unit's sandbox policy; nil while checking imported bodies
 	inGhost             bool
 	inSpecExpr          bool
 	lastFnCaptures      []CaptureInfo
@@ -1098,7 +1099,7 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 }
 
 func checkFile(f *File) *Diagnostic {
-	return checkFileEx(f, strictCapsFlag || activeSandboxPolicy != nil || hasOSMain(f))
+	return checkFileEx(f, strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
 }
 
 func checkFileEx(f *File, strictCaps bool) *Diagnostic {
@@ -1114,6 +1115,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		ifaces:        make(map[string]*InterfaceDecl),
 		funcs:         make(map[string]*FnDecl),
 		strictCaps:    strictCaps,
+		sandbox:       f.Sandbox,
 		exprTypes:     f.ExprTypes,
 		resolvedCalls: f.ResolvedCalls,
 		valueUses:     &f.valueUses,
@@ -1251,7 +1253,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 		reachable := c.reachableImportedFuncs(f)
 		for _, fn := range f.Funcs {
 			c.inFile(fn.File)
-			if activeSandboxPolicy != nil && fn.ExternABI != "" {
+			if c.sandbox != nil && fn.ExternABI != "" {
 				return &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_MISSING",
 					File:          c.file,
@@ -1313,7 +1315,7 @@ func checkFileEx(f *File, strictCaps bool) *Diagnostic {
 			}
 			// Under an active sandbox policy, also enforce capability method restrictions on imported packages
 			// so a caller-supplied --dep-cert cannot smuggle denied capability calls past the sandbox.
-			if activeSandboxPolicy != nil {
+			if c.sandbox != nil {
 				if err := c.checkImportedSandboxCaps(fn); err != nil {
 					return err
 				}
@@ -1623,7 +1625,7 @@ func (c *Checker) checkImportedSandboxCaps(fn *FnDecl) *Diagnostic {
 			recv := ce.Callee[:dot]
 			meth := ce.Callee[dot+1:]
 			if rty, ok := localTypes[recv]; ok && isCapType(rty.Name) {
-				if diag := activeSandboxPolicy.checkCapMethod(rty.Name, meth, c.file, ce.Span); diag != nil {
+				if diag := c.sandbox.checkCapMethod(rty.Name, meth, c.file, ce.Span); diag != nil {
 					found = diag
 				}
 			}
@@ -1794,12 +1796,10 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		}
 		// Populate FnLitExpr.Captures for closures inside imported packages.
 		prevStrict := c.strictCaps
-		prevPol := activeSandboxPolicy
+		prevPol := c.sandbox
 		c.strictCaps = false
 		c.lenient = true
-		if prevPol != nil { // units are checked side by side: write only when there is a policy
-			activeSandboxPolicy = nil
-		}
+		c.sandbox = nil
 		c.cur, c.top = fn, fn
 		c.vars = make(map[string]*varInfo)
 		c.blockDecls = nil
@@ -1827,9 +1827,7 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		}
 		c.strictCaps = prevStrict
 		c.lenient = false
-		if prevPol != nil {
-			activeSandboxPolicy = prevPol
-		}
+		c.sandbox = prevPol
 		return nil
 	}
 	c.cur, c.top = fn, fn
@@ -1959,7 +1957,7 @@ func (c *Checker) checkContractExprPurity(e Expr, where string, extraTypes map[s
 			return
 		}
 		code := "E106_IMPURE_EFFECT"
-		if activeSandboxPolicy != nil {
+		if c.sandbox != nil {
 			code = "E108_SANDBOX_CAP_DENIED"
 		} else if c.strictCaps {
 			code = "E107_CAPABILITY_MISSING"
@@ -4541,7 +4539,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									Message:   fmt.Sprintf("capability %q has no method %q", vi.ty.Name, methName),
 								}
 							}
-							if diag := activeSandboxPolicy.checkCapMethod(vi.ty.Name, methName, c.file, ex.Span); diag != nil {
+							if diag := c.sandbox.checkCapMethod(vi.ty.Name, methName, c.file, ex.Span); diag != nil {
 								return TypeRef{}, diag
 							}
 							if len(ex.Args) != spec.nArgs {

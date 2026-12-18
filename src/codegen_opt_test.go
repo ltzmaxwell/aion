@@ -218,10 +218,7 @@ func main() i64 { return spin(0) }
 		t.Fatalf("expected __asm__ volatile barrier inside pure `for true` loop to prevent C11 UB deletion")
 	}
 
-	// 2. Under activeSandboxPolicy, loops must retain aion_trace_set_line so busy loops cannot be DCE'd.
-	prevPol := activeSandboxPolicy
-	activeSandboxPolicy = defaultSandboxPolicy()
-	defer func() { activeSandboxPolicy = prevPol }()
+	// 2. Under a sandbox policy, loops must retain aion_trace_set_line so busy loops cannot be DCE'd.
 
 	busySrc := `package main
 func main(o OS) i64 {
@@ -236,7 +233,7 @@ func main(o OS) i64 {
 	if err := os.WriteFile(p2, []byte(busySrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	u2, diag2, err := loadUnit(p2, nil)
+	u2, diag2, err := loadUnitIn(p2, nil, defaultSandboxPolicy())
 	if err != nil || diag2 != nil {
 		t.Fatalf("loadUnit busy: err=%v diag=%+v", err, diag2)
 	}
