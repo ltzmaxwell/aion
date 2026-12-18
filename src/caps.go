@@ -1394,6 +1394,8 @@ static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) {
 }
 
 #include <signal.h>
+#include <fcntl.h>
+#include <pthread.h>
 static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceStr args, const char* chdir_root, const char* stdin_data, int64_t stdin_len) {
     aion_cap_check_token(ex._token, "capability violation: uninitialized Exec ticket");
 #if defined(AION_SANDBOX_MODE) && !defined(AION_SANDBOX_ALLOW_EXEC)
@@ -1463,18 +1465,28 @@ static AionSliceStr aion_cap_exec_impl(AionCapExec ex, AionStr prog, AionSliceSt
     close(exec_err_pipe[1]);
     if (has_in) {
         close(in_pipe[0]);
-        // A child that exits without reading its input must not kill us with SIGPIPE.
-        struct sigaction ign, old;
-        memset(&ign, 0, sizeof(ign));
-        ign.sa_handler = SIG_IGN;
-        sigaction(SIGPIPE, &ign, &old);
+        // A child that exits without reading its input must not kill us: block SIGPIPE
+        // in this thread only, and consume one raised by our own write before unblocking.
+        sigset_t pipe_set, old_mask;
+        sigemptyset(&pipe_set);
+        sigaddset(&pipe_set, SIGPIPE);
+        pthread_sigmask(SIG_BLOCK, &pipe_set, &old_mask);
+#ifdef F_SETNOSIGPIPE
+        fcntl(in_pipe[1], F_SETNOSIGPIPE, 1);  // macOS may deliver SIGPIPE to another thread
+#endif
         int64_t off = 0;
         while (off < stdin_len) {
             ssize_t nw = write(in_pipe[1], stdin_data + off, (size_t)(stdin_len - off));
             if (nw <= 0) break;
             off += (int64_t)nw;
         }
-        sigaction(SIGPIPE, &old, NULL);
+        sigset_t pend;
+        sigpending(&pend);
+        if (sigismember(&pend, SIGPIPE) && !sigismember(&old_mask, SIGPIPE)) {
+            int got;
+            sigwait(&pipe_set, &got);
+        }
+        pthread_sigmask(SIG_SETMASK, &old_mask, NULL);
         close(in_pipe[1]);
     }
 
