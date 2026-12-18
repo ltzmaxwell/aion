@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -170,5 +172,62 @@ func TestStrictCapsZeroValueForgery(t *testing.T) {
 				t.Fatalf("want E107_CAPABILITY_FORGE, got %+v", d)
 			}
 		})
+	}
+}
+
+const ambientLib = "package lib\n\nfunc peek() i64 {\n    print_str(env_get(\"HOME\"))\n    return 0\n}\n\nfunc one() i64 {\n    return 1\n}\n"
+
+// `caps strict` in aion.mod must reach `aionc test` and `mod verify` (audit batch 2, item 16).
+func TestStrictCapsModFileReachesTestAndVerify(t *testing.T) {
+	t.Run("test", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{
+			"aion.mod":    "module example.com/app\naion 0.1\ncerts auto\ncaps strict\n",
+			"p/p.ao":      "package p\n\nfunc one() i64 {\n    return 1\n}\n",
+			"p/p_test.ao": "package p\n\nfunc test_a() {\n    print_str(env_get(\"HOME\"))\n    assert(one() == 1)\n}\n",
+		})
+		out, errOut, code := runAionc(t, dir, "test", "./p")
+		if code == 0 || !strings.Contains(out+errOut, "E107_CAPABILITY_MISSING") {
+			t.Fatalf("want E107, got rc=%d\n%s%s", code, out, errOut)
+		}
+	})
+	t.Run("mod verify", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{
+			"aion.mod":   "module example.com/app\naion 0.1\ncerts auto\ncaps strict\n",
+			"lib/lib.ao": ambientLib,
+			"main.ao":    "package main\n\nimport \"./lib\"\n\nfunc main() i64 {\n    return lib.one()\n}\n",
+		})
+		t.Setenv("AION_PKG_CACHE", t.TempDir())
+		out, errOut, code := runAionc(t, dir, "mod", "verify", "main.ao")
+		if code == 0 || !strings.Contains(out+errOut, "E107_CAPABILITY_MISSING") {
+			t.Fatalf("want E107, got rc=%d\n%s%s", code, out, errOut)
+		}
+	})
+}
+
+// `mod get` in a strict workspace must refuse to lock a package that uses ambient authority.
+func TestStrictCapsModGetRefusesAmbientPackage(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found in PATH")
+	}
+	tmp := t.TempDir()
+	t.Setenv("AION_PKG_CACHE", filepath.Join(tmp, "pkgcache"))
+	repo := writeTree(t, map[string]string{
+		"aion.mod":   "module example.com/amb\naion 0.1\ncerts auto\n",
+		"lib/lib.ao": ambientLib,
+	})
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "v1")
+	runGitCmd(t, repo, "tag", "v0.1.0")
+	app := writeTree(t, map[string]string{
+		"aion.mod": "module example.com/app\naion 0.1\ncerts auto\ncaps strict\n",
+	})
+	url, err := resolveGitURL(app, "example.com/amb", repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := runAionc(t, app, "mod", "get", "example.com/amb@v0.1.0", "--url", url)
+	if code == 0 || !strings.Contains(out+errOut, "E107_CAPABILITY_MISSING") {
+		t.Fatalf("want E107, got rc=%d\n%s%s", code, out, errOut)
 	}
 }
