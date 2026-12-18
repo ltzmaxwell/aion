@@ -344,6 +344,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - `caps strict` — enables `--strict-caps` for all commands in the module
   - `replace <prefix> => <path>` (or `replace <prefix> <path>`) — local path mapping
   - `require <module> <ref> [git_url]` — pinned Git dependency; `mod get`/`mod tidy` fetch over https only unless `--allow-git-protocol file,ssh,http` is given, and run git without the user's git config, hooks or credential helpers
+- **`aion.lock`:** written by `mod get`/`mod tidy`; one entry per `require` with its full commit, plus `indirect` entries for the requires of fetched modules (the root lock pins them all; a dependency's own lock is ignored). Two requirers asking for different refs or URLs of one module, duplicate `require` lines, or a lock that does not match the requires exactly fail with `E309_LOCK_MISMATCH`. The root may import only modules it requires directly.
 - **Cross-package verification:** Importing a package with contracted functions requires a verified matching certificate (`--dep-cert`, or auto-proved when `certs auto` is active); missing or stale dependency certificates fail with `E306_DEP_CERT_MISSING` / `E303_CERT_STALE`.
 
 ---
