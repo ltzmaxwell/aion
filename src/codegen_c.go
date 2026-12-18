@@ -1117,6 +1117,7 @@ func genC(f *File) (string, error) {
 	head.WriteString(aionCNetRuntime)
 	head.WriteString(aionCThreadsRuntime)
 	head.WriteString(aionCCapsRuntime)
+	head.WriteString(aionCNetUnixRuntime)
 	for _, sd := range f.Structs {
 		if len(sd.Invariants) > 0 {
 			head.WriteString(wideRuntimeC)
