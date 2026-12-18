@@ -75,22 +75,31 @@ Every attack in `case-studies/custody-vault/v1_attacks/` is rejected at compile/
 
 An exported bundle receives `PROVED` **if and only if**:
 - `scope == "package"` (excerpts are **always** downgraded to `PARTIAL`),
-- `cert.Status == "proven"` with `obligations_unknown == 0` and `obligations_tier2_pending == 0`,
-- `notCovered` is empty (no `runtime_checked` non-`main` helpers, no dropped Viper functions),
-- `assumed` is empty (no `extern "C"` FFI functions in the package),
-- `refused` is empty and Viper did not fail.
+- `cert.Status == "proven"`, `cert.FullyProven` is true and the cert has a `trust_summary`,
+- `notCovered` is empty: no `runtime_checked` function (`main` included), unproven call, hidden promise,
+  `unconfirmed` claim, function `not_shown_to_end`, Viper `not_checked` or unverified function, Lean
+  manifest not checked by Lean, dropped function, or Tier-2 run without overflow/vacuity/strict-AI checks,
+- `assumed` is empty (no `extern "C"` FFI function, no `trusted_nopanic` extern),
+- `refused` is empty and no Tier-2 prover failed.
+
+An unsigned cert is refused unless `--allow-unsigned` is given; the bundle is then marked `"unsigned": true`.
+`prover.args` never claims `--strict-caps`, which the cert does not record.
 
 Measured comparison across all 5 packages (`Darwin arm64`):
 
 | Package | Mode | Scope | Verdict | Proved | NotCovered | Vacuity | Ed25519 |
 |---|---|---|---:|---:|---:|---|---|
 | `gno.land/r/ltzmaxwell/custody/ledger` | Tier-2 Viper | `package` | **`PROVED`** | 39 | 0 | `PASS/PASS` | VERIFIED |
-| `gno.land/r/ltzmaxwell/custody/audit` | Tier-2 Viper | `package` | **`PROVED`** | 12 | 0 | `PASS/PASS` | VERIFIED |
-| `gno.land/r/ltzmaxwell/custody/policy` | Tier-2 Viper | `package` | **`PROVED`** | 19 | 0 | `PASS/PASS` | VERIFIED |
-| `gno.land/r/ltzmaxwell/custody/vault` | Tier-2 Viper | `package` | **`PROVED`** | 12 | 0 | `PASS/PASS` | VERIFIED |
+| `gno.land/r/ltzmaxwell/custody/audit` | Tier-2 Viper | `package` | **`PARTIAL`** | 12 | 1 | `PASS/PASS` | VERIFIED |
+| `gno.land/r/ltzmaxwell/custody/policy` | Tier-2 Viper | `package` | **`PARTIAL`** | 19 | 4 | `PASS/PASS` | VERIFIED |
+| `gno.land/r/ltzmaxwell/custody/vault` | Tier-2 Viper | `package` | **`PARTIAL`** | 12 | 4 | `PASS/PASS` | VERIFIED |
 | `gno.land/r/ltzmaxwell/clearing` | Tier-2 Viper | `package` | **`PROVED`** | 75 | 0 | `PASS/PASS` | VERIFIED |
 | `gno.land/r/ltzmaxwell/clearing` | Tier-2 Viper | **`excerpt`** | **`PARTIAL`** | 75 | 0 | `PASS/PASS` | VERIFIED |
 | *All 5 packages combined* | Tier-1 (`--fast`) | `package` | **`PARTIAL`** | 91 | 43 | `not-run/not-run` | VERIFIED |
+
+Under Viper, `audit` stays `PARTIAL` for one struct invariant only the built-in prover confirmed
+(`unconfirmed`), and `policy`/`vault` for functions not shown to end (calls through function values,
+mutex waits and channel operations): what is proven about them holds when they return.
 
 Notice how Tier-1 mode refuses to inflate verdicts: `clearing` stays `PARTIAL` because helper `lcg_next` is contractless (`runtime_checked:lcg_next`), and `ledger`/`audit`/`policy`/`vault` stay `PARTIAL` until Tier-2 Viper Silicon discharges their ghost lemmas, interface refinement, and concurrency invariants.
 

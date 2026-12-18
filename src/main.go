@@ -24,7 +24,7 @@ Core commands (SPEC.md):
   fmt          Format .ao files into canonical style (-w, --check, -d)
   version      Print aionc version, spec, commit, and platform (--json)
   verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --pubkey, --offline, --dep-cert)
-  cert         Certificate tools: cert keygen [-o <prefix>] | cert export-gnosight [--pkg-path <p>] [--pubkey <pub>] [-o <out>] <cert.json>
+  cert         Certificate tools: cert keygen [-o <prefix>] | cert export-gnosight [--pkg-path <p>] [--pubkey <pub>] [--allow-unsigned] [-o <out>] <cert.json>
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
@@ -95,7 +95,7 @@ var commandArgs = map[string]argSpec{
 	"mod graph":            {"", "", 1, false},
 	"mod verify":           {"--viper --offline --no-viper-daemon", "--pubkey --backend --viper-backend", 1, false},
 	"cert keygen":          {"", "-o", 0, false},
-	"cert export-gnosight": {"-h --help", "--pkg-path --scope --pubkey -o --out", 1, false},
+	"cert export-gnosight": {"-h --help --allow-unsigned", "--pkg-path --scope --pubkey -o --out", 1, false},
 	"init":                 {"-h --help", "-m --module", 1, false},
 	"clean":                {"", "", 1, false},
 	"version":              {"--json", "", 0, false},
@@ -263,7 +263,7 @@ func main() {
 		if len(os.Args) >= 3 && os.Args[2] == "export-gnosight" {
 			os.Exit(runCertExportGnoSightCLI(os.Args[3:]))
 		}
-		fmt.Fprintln(os.Stderr, "usage: aionc cert <keygen [-o <prefix>] | export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [-o <out.json>] <cert.json>>")
+		fmt.Fprintln(os.Stderr, "usage: aionc cert <keygen [-o <prefix>] | export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [--allow-unsigned] [-o <out.json>] <cert.json>>")
 		os.Exit(2)
 	}
 	if cmd == "mod" {
@@ -491,6 +491,7 @@ func main() {
 			if i+1 < len(args) {
 				i++
 				gpCfg.Backend = args[i]
+				gpCfg.BackendExplicit = true
 			}
 		case "--viper-backend":
 			if i+1 < len(args) {
