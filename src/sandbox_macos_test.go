@@ -218,3 +218,37 @@ int main(void) {
 		t.Fatalf("Metal compute under the gpu sandbox: got %q, want metal=ok", got)
 	}
 }
+
+// --allow-caps=exec runs tools from /bin and /usr/bin only, not e.g. /usr/sbin or /sbin.
+func TestSandboxMacOSExecAllowList(t *testing.T) {
+	p := defaultSandboxPolicy()
+	_ = p.applyAllowCaps("io,exec")
+	prof, err := buildMacOSSeatbeltProfile(p, filepath.Join(t.TempDir(), "prog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(prof, "(allow process-exec)\n") {
+		t.Fatalf("exec profile must not allow executing any path:\n%s", prof)
+	}
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	out := runSeatbeltProbe(t, p, `#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+static int run(char* path, char* arg) {
+    pid_t pid = fork();
+    if (pid == 0) { char* a[] = {path, "-n", arg, NULL}; execv(path, a); _exit(127); }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+int main(void) {
+    printf("true=%d sysctl=%d\n", run("/usr/bin/true", "x"), run("/usr/sbin/sysctl", "hw.ncpu"));
+    return 0;
+}
+`)
+	if out != "true=0 sysctl=127" {
+		t.Fatalf("want /usr/bin/true to run and /usr/sbin/sysctl to be refused, got %q", out)
+	}
+}
