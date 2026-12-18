@@ -817,11 +817,14 @@ typedef struct {
     uint64_t dir_id;
     int32_t writable;
     int32_t in_use;
+    int32_t closing; // closed by the program; the OS fd stays open until refs drops to 0
+    uint32_t refs;   // calls currently using os_fd
 } AionDirFdSlot;
 
 #define AION_MAX_DIR_FDS 1024
 static AionDirFdSlot aion_dir_fd_tab[AION_MAX_DIR_FDS];
 static pthread_mutex_t aion_dir_fd_mu = PTHREAD_MUTEX_INITIALIZER;
+static int64_t aion_dir_fd_live = 0; // slots in use, so dropping a Dir can skip the scan
 
 static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
     pthread_mutex_lock(&aion_dir_fd_mu);
@@ -834,6 +837,9 @@ static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
             aion_dir_fd_tab[i].dir_id = dir_id;
             aion_dir_fd_tab[i].writable = writable;
             aion_dir_fd_tab[i].in_use = 1;
+            aion_dir_fd_tab[i].closing = 0;
+            aion_dir_fd_tab[i].refs = 0;
+            aion_dir_fd_live++;
             pthread_mutex_unlock(&aion_dir_fd_mu);
             return ((int64_t)g << 20) | (int64_t)(i + 1);
         }
@@ -842,49 +848,66 @@ static int64_t aion_dir_fd_alloc(uint64_t dir_id, int os_fd, int32_t writable) {
     return -1;
 }
 
-static int aion_dir_fd_lookup(AionCapDir d, int64_t handle, int need_write) {
-    aion_cap_dir_check(d);
-    if (handle <= 0) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
-    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
-    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
-    if (slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
-    pthread_mutex_lock(&aion_dir_fd_mu);
-    AionDirFdSlot s = aion_dir_fd_tab[slot_num];
-    pthread_mutex_unlock(&aion_dir_fd_mu);
-    if (!s.in_use || s.gen != gen || s.dir_id != d->dir_id) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
-    if (need_write && (d->readonly || !s.writable)) {
-        aion_fail("sandbox violation: write on read-only Dir handle");
-    }
-    return s.os_fd;
+// Frees a slot whose last user is gone; the caller holds the lock and closes the fd it returns.
+static int aion_dir_fd_free_locked(AionDirFdSlot* s) {
+    int os_fd = s->os_fd;
+    s->in_use = 0;
+    s->closing = 0;
+    s->os_fd = -1;
+    s->dir_id = 0;
+    s->writable = 0;
+    aion_dir_fd_live--;
+    return os_fd;
 }
 
-static int64_t aion_dir_fd_release(AionCapDir d, int64_t handle) {
+// Locks the table and returns the live slot of d named by handle, or traps.
+static AionDirFdSlot* aion_dir_fd_slot_locked(AionCapDir d, int64_t handle) {
     aion_cap_dir_check(d);
-    if (handle <= 0) {
-        aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
-    }
     int64_t slot_num = (handle & 0xFFFFFLL) - 1;
     uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
-    if (slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
+    if (handle <= 0 || slot_num < 0 || slot_num >= AION_MAX_DIR_FDS || gen == 0U) {
         aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
     }
     pthread_mutex_lock(&aion_dir_fd_mu);
     AionDirFdSlot* s = &aion_dir_fd_tab[slot_num];
-    if (!s->in_use || s->gen != gen || s->dir_id != d->dir_id) {
+    if (!s->in_use || s->closing || s->gen != gen || s->dir_id != d->dir_id) {
         pthread_mutex_unlock(&aion_dir_fd_mu);
         aion_fail("capability violation: invalid, closed, or foreign Dir file handle");
     }
+    return s;
+}
+
+// Pins the handle's OS fd for one call; every aion_dir_fd_get needs one aion_dir_fd_put.
+static int aion_dir_fd_get(AionCapDir d, int64_t handle, int need_write, AionDirFdSlot** slot_out) {
+    AionDirFdSlot* s = aion_dir_fd_slot_locked(d, handle);
+    if (need_write && (d->readonly || !s->writable)) {
+        pthread_mutex_unlock(&aion_dir_fd_mu);
+        aion_fail("sandbox violation: write on read-only Dir handle");
+    }
+    s->refs++;
     int os_fd = s->os_fd;
-    s->in_use = 0;
-    s->os_fd = -1;
-    s->dir_id = 0;
-    s->writable = 0;
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    *slot_out = s;
+    return os_fd;
+}
+
+static void aion_dir_fd_put(AionDirFdSlot* s) {
+    pthread_mutex_lock(&aion_dir_fd_mu);
+    int os_fd = -1;
+    if (s->refs > 0 && --s->refs == 0 && s->closing) os_fd = aion_dir_fd_free_locked(s);
+    pthread_mutex_unlock(&aion_dir_fd_mu);
+    if (os_fd >= 0) close(os_fd);
+}
+
+// A handle closed while in use is closed by its last user, so its fd number is not reused early.
+static int64_t aion_dir_fd_release(AionCapDir d, int64_t handle) {
+    AionDirFdSlot* s = aion_dir_fd_slot_locked(d, handle);
+    if (s->refs > 0) {
+        s->closing = 1;
+        pthread_mutex_unlock(&aion_dir_fd_mu);
+        return 0;
+    }
+    int os_fd = aion_dir_fd_free_locked(s);
     pthread_mutex_unlock(&aion_dir_fd_mu);
     return close(os_fd) == 0 ? 0 : -1;
 }
@@ -1356,39 +1379,48 @@ static int64_t aion_cap_dir_open(AionCapDir d, AionStr rel, int64_t mode) {
 }
 
 static AionSliceU8 aion_cap_dir_fd_read(AionCapDir d, int64_t fd, int64_t max_bytes) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 0);
-    if (max_bytes <= 0) return AionSliceU8_new(0);
+    if (max_bytes < 0) max_bytes = 0;
     AionSliceU8 out = AionSliceU8_new(max_bytes);
-    ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
-    if (n <= 0) { out->len = 0; return out; }
-    out->len = (int64_t)n;
+    out->len = 0;
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 0, &slot);
+    ssize_t n = max_bytes > 0 ? read(os_fd, out->data, (size_t)max_bytes) : 0;
+    aion_dir_fd_put(slot);
+    if (n > 0) out->len = (int64_t)n;
     return out;
 }
 
 static int64_t aion_cap_dir_fd_write(AionCapDir d, int64_t fd, AionSliceU8 data) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 1);
-    if (data == NULL) return -1;
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 1, &slot);
     int64_t total = 0;
-    while (total < data->len) {
+    while (data != NULL && total < data->len) {
         ssize_t n = write(os_fd, data->data + total, (size_t)(data->len - total));
-        if (n <= 0) return total > 0 ? total : -1;
+        if (n <= 0) break;
         total += (int64_t)n;
     }
-    return total;
+    aion_dir_fd_put(slot);
+    if (data == NULL) return -1;
+    return total > 0 || data->len == 0 ? total : -1;
 }
 
 static int64_t aion_cap_dir_fd_seek(AionCapDir d, int64_t fd, int64_t offset, int64_t whence) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 0);
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 0, &slot);
     int w = SEEK_SET;
     if (whence == 1) w = SEEK_CUR;
     else if (whence == 2) w = SEEK_END;
     off_t pos = lseek(os_fd, (off_t)offset, w);
+    aion_dir_fd_put(slot);
     return pos < 0 ? -1 : (int64_t)pos;
 }
 
 static int64_t aion_cap_dir_fd_fsync(AionCapDir d, int64_t fd) {
-    int os_fd = aion_dir_fd_lookup(d, fd, 1);
-    return fsync(os_fd) == 0 ? 0 : -1;
+    AionDirFdSlot* slot;
+    int os_fd = aion_dir_fd_get(d, fd, 1, &slot);
+    int rc = fsync(os_fd);
+    aion_dir_fd_put(slot);
+    return rc == 0 ? 0 : -1;
 }
 
 static int64_t aion_cap_dir_fd_close(AionCapDir d, int64_t fd) {

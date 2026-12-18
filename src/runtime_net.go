@@ -14,6 +14,7 @@ const aionCNetRuntime = `
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <errno.h>
 #include <pthread.h>
 ` + aionCNetAddrClass + `
 
@@ -26,6 +27,8 @@ typedef struct {
     int os_fd;
     uint32_t gen;
     int32_t in_use;
+    int32_t closing; // closed by the program; the OS fd stays open until refs drops to 0
+    uint32_t refs;   // calls currently using os_fd
 } AionNetFdSlot;
 
 #define AION_MAX_NET_FDS 1024
@@ -45,6 +48,8 @@ static int64_t aion_net_fd_alloc(int os_fd) {
             aion_net_fd_tab[i].gen = g;
             aion_net_fd_tab[i].os_fd = os_fd;
             aion_net_fd_tab[i].in_use = 1;
+            aion_net_fd_tab[i].closing = 0;
+            aion_net_fd_tab[i].refs = 0;
             pthread_mutex_unlock(&aion_net_fd_mu);
             return ((int64_t)g << 20) | (int64_t)(i + 1);
         }
@@ -54,40 +59,76 @@ static int64_t aion_net_fd_alloc(int os_fd) {
     return -1;
 }
 
-static int aion_net_fd_lookup(int64_t handle) {
-    if (handle <= 0) {
-        aion_fail("capability violation: invalid or closed network socket handle");
-    }
+// Locks the table and returns the live slot named by handle, or traps.
+static AionNetFdSlot* aion_net_fd_slot_locked(int64_t handle) {
     int64_t slot_num = (handle & 0xFFFFFLL) - 1;
     uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
-    if (slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) {
-        aion_fail("capability violation: invalid or closed network socket handle");
-    }
-    pthread_mutex_lock(&aion_net_fd_mu);
-    AionNetFdSlot s = aion_net_fd_tab[slot_num];
-    pthread_mutex_unlock(&aion_net_fd_mu);
-    if (!s.in_use || s.gen != gen) {
-        aion_fail("capability violation: invalid or closed network socket handle");
-    }
-    return s.os_fd;
-}
-
-static int64_t aion_net_fd_close(int64_t handle) {
-    if (handle <= 0) {
-        aion_fail("capability violation: invalid or closed network socket handle");
-    }
-    int64_t slot_num = (handle & 0xFFFFFLL) - 1;
-    uint32_t gen = (uint32_t)((uint64_t)handle >> 20);
-    if (slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) {
+    if (handle <= 0 || slot_num < 0 || slot_num >= AION_MAX_NET_FDS || gen == 0U) {
         aion_fail("capability violation: invalid or closed network socket handle");
     }
     pthread_mutex_lock(&aion_net_fd_mu);
     AionNetFdSlot* s = &aion_net_fd_tab[slot_num];
-    if (!s->in_use || s->gen != gen) {
+    if (!s->in_use || s->closing || s->gen != gen) {
         pthread_mutex_unlock(&aion_net_fd_mu);
         aion_fail("capability violation: invalid or closed network socket handle");
     }
+    return s;
+}
+
+// Pins the handle's OS fd for one call; every aion_net_fd_get needs one aion_net_fd_put.
+static int aion_net_fd_get(int64_t handle, AionNetFdSlot** slot_out) {
+    AionNetFdSlot* s = aion_net_fd_slot_locked(handle);
+    s->refs++;
     int os_fd = s->os_fd;
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    *slot_out = s;
+    return os_fd;
+}
+
+static void aion_net_fd_put(AionNetFdSlot* s) {
+    pthread_mutex_lock(&aion_net_fd_mu);
+    int os_fd = -1;
+    if (s->refs > 0 && --s->refs == 0 && s->closing) {
+        os_fd = s->os_fd;
+        s->os_fd = -1;
+        s->closing = 0;
+        s->in_use = 0;
+    }
+    pthread_mutex_unlock(&aion_net_fd_mu);
+    if (os_fd >= 0) close(os_fd);
+}
+
+// Waits up to timeout_ms (< 0: no limit) for input on a pinned fd. It polls in short steps
+// because shutdown() does not wake a poll/accept on every socket kind on every OS.
+static int aion_net_poll_in(AionNetFdSlot* s, int os_fd, int64_t timeout_ms) {
+    int64_t waited = 0;
+    for (;;) {
+        if (__atomic_load_n(&s->closing, __ATOMIC_ACQUIRE)) return 0;
+        int64_t step = 100;
+        if (timeout_ms >= 0 && timeout_ms - waited < step) step = timeout_ms - waited;
+        struct pollfd pfd;
+        pfd.fd = os_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int r = poll(&pfd, 1, (int)step);
+        if (r > 0) return __atomic_load_n(&s->closing, __ATOMIC_ACQUIRE) ? 0 : 1;
+        if (r < 0 && errno != EINTR) return -1;
+        waited += step;
+        if (timeout_ms >= 0 && waited >= timeout_ms) return 0;
+    }
+}
+
+// Closing a handle in use wakes the users (shutdown) and leaves the close to the last one,
+// so the OS fd number cannot be reused while a call still holds it.
+static int64_t aion_net_fd_close(int64_t handle) {
+    AionNetFdSlot* s = aion_net_fd_slot_locked(handle);
+    int os_fd = s->os_fd;
+    if (s->refs > 0) {
+        s->closing = 1;
+        shutdown(os_fd, SHUT_RDWR);
+        pthread_mutex_unlock(&aion_net_fd_mu);
+        return 0;
+    }
     s->in_use = 0;
     s->os_fd = -1;
     pthread_mutex_unlock(&aion_net_fd_mu);
@@ -263,29 +304,29 @@ static int64_t aion_tcp_listen(int64_t port) {
 }
 
 static int64_t aion_tcp_port(int64_t fd) {
-    int os_fd = aion_net_fd_lookup(fd);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
     struct sockaddr_in addr;
     socklen_t alen = sizeof(addr);
-    if (getsockname(os_fd, (struct sockaddr*)&addr, &alen) < 0) return -1;
+    int rc = getsockname(os_fd, (struct sockaddr*)&addr, &alen);
+    aion_net_fd_put(slot);
+    if (rc < 0) return -1;
     return (int64_t)ntohs(addr.sin_port);
 }
 
 static int64_t aion_tcp_accept(int64_t fd) {
-    int os_fd = aion_net_fd_lookup(fd);
-    int cfd = accept(os_fd, NULL, NULL);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    int cfd = aion_net_poll_in(slot, os_fd, -1) > 0 ? accept(os_fd, NULL, NULL) : -1;
+    aion_net_fd_put(slot);
     return aion_net_fd_alloc(cfd);
 }
 
 static int64_t aion_tcp_accept_timeout(int64_t fd, int64_t ms) {
-    int os_fd = aion_net_fd_lookup(fd);
-    struct pollfd pfd;
-    pfd.fd = os_fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    int timeout_ms = ms < 0 ? 0 : (ms > 2147483647LL ? 2147483647 : (int)ms);
-    int r = poll(&pfd, 1, timeout_ms);
-    if (r <= 0) return -1;
-    int cfd = accept(os_fd, NULL, NULL);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    int cfd = aion_net_poll_in(slot, os_fd, ms < 0 ? 0 : ms) > 0 ? accept(os_fd, NULL, NULL) : -1;
+    aion_net_fd_put(slot);
     return aion_net_fd_alloc(cfd);
 }
 
@@ -304,22 +345,25 @@ static int64_t aion_tcp_connect(AionStr host, int64_t port) {
 }
 
 static int64_t aion_tcp_set_timeout(int64_t fd, int64_t ms) {
-    int os_fd = aion_net_fd_lookup(fd);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
     struct timeval tv;
     tv.tv_sec = (time_t)(ms / 1000LL);
     tv.tv_usec = (suseconds_t)((ms % 1000LL) * 1000LL);
     setsockopt(os_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(os_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    aion_net_fd_put(slot);
     return 0;
 }
 
 // Reads a complete HTTP/1.1 request (headers + Content-Length body) or raw TCP frame up to max_bytes.
 static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
-    int os_fd = aion_net_fd_lookup(fd);
     if (max_bytes <= 0) max_bytes = 65536;
     if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     aion_mem_track_add(max_bytes + 1);
     char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
     int64_t total = 0;
     int64_t want_total = -1;
     int is_http = -1;
@@ -359,6 +403,7 @@ static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
         }
         if (want_total >= 0 && total >= want_total) break;
     }
+    aion_net_fd_put(slot);
     AionStr out = aion_str_alloc(total);
     if (total > 0) memcpy((char*)out.data, buf, (size_t)total);
     free(buf);
@@ -367,13 +412,15 @@ static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
 }
 
 static int64_t aion_tcp_write(int64_t fd, AionStr data) {
-    int os_fd = aion_net_fd_lookup(fd);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
     int64_t sent = 0;
     while (sent < data.len) {
         ssize_t n = write(os_fd, data.data + sent, (size_t)(data.len - sent));
         if (n <= 0) break;
         sent += (int64_t)n;
     }
+    aion_net_fd_put(slot);
     return sent;
 }
 
@@ -382,26 +429,30 @@ static int64_t aion_tcp_close(int64_t fd) {
 }
 
 static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {
-    int os_fd = aion_net_fd_lookup(fd);
-    if (max_bytes <= 0) return AionSliceU8_new(0);
+    if (max_bytes < 0) max_bytes = 0;
     if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     AionSliceU8 out = AionSliceU8_new(max_bytes);
-    ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
-    if (n <= 0) { out->len = 0; return out; }
-    out->len = (int64_t)n;
+    out->len = 0;
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    ssize_t n = max_bytes > 0 ? read(os_fd, out->data, (size_t)max_bytes) : 0;
+    aion_net_fd_put(slot);
+    if (n > 0) out->len = (int64_t)n;
     return out;
 }
 
 static int64_t aion_tcp_write_bytes(int64_t fd, AionSliceU8 data) {
-    int os_fd = aion_net_fd_lookup(fd);
-    if (data == NULL) return -1;
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
     int64_t sent = 0;
-    while (sent < data->len) {
+    while (data != NULL && sent < data->len) {
         ssize_t n = write(os_fd, data->data + sent, (size_t)(data->len - sent));
-        if (n <= 0) return sent > 0 ? sent : -1;
+        if (n <= 0) break;
         sent += (int64_t)n;
     }
-    return sent;
+    aion_net_fd_put(slot);
+    if (data == NULL) return -1;
+    return sent > 0 || data->len == 0 ? sent : -1;
 }
 
 static AionSliceStr aion_net_lookup_host(AionStr host) {
@@ -469,33 +520,32 @@ static int64_t aion_udp_bind(int64_t port) {
 
 static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSliceU8 data) {
     aion_sandbox_check_net_dest(host, port);
-    int os_fd = aion_net_fd_lookup(fd);
-    if (!host.data || host.len <= 0 || port < 1 || port > 65535 || data == NULL) return -1;
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
     struct sockaddr_in addr;
-    if (aion_net_resolve4(host, port, &addr) != 0) return -1;
-    ssize_t n = sendto(os_fd, data->data, (size_t)data->len, 0, (struct sockaddr*)&addr, sizeof(addr));
+    ssize_t n = -1;
+    if (host.data && host.len > 0 && port >= 1 && port <= 65535 && data != NULL &&
+        aion_net_resolve4(host, port, &addr) == 0) {
+        n = sendto(os_fd, data->data, (size_t)data->len, 0, (struct sockaddr*)&addr, sizeof(addr));
+    }
+    aion_net_fd_put(slot);
     return n < 0 ? -1 : (int64_t)n;
 }
 
 static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t timeout_ms) {
-    int os_fd = aion_net_fd_lookup(fd);
     AionSliceStr out = AionSliceStr_new(0);
     if (max_bytes <= 0) max_bytes = 65536;
     if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
-    if (timeout_ms >= 0) {
-        struct pollfd pfd;
-        pfd.fd = os_fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int tms = timeout_ms > 2147483647LL ? 2147483647 : (int)timeout_ms;
-        int r = poll(&pfd, 1, tms);
-        if (r <= 0) return out;
-    }
     aion_mem_track_add(max_bytes + 1);
     char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
+    AionNetFdSlot* slot;
+    int os_fd = aion_net_fd_get(fd, &slot);
+    int ready = aion_net_poll_in(slot, os_fd, timeout_ms) > 0;
     struct sockaddr_in from;
+    memset(&from, 0, sizeof(from));
     socklen_t flen = sizeof(from);
-    ssize_t n = recvfrom(os_fd, buf, (size_t)max_bytes, 0, (struct sockaddr*)&from, &flen);
+    ssize_t n = ready ? recvfrom(os_fd, buf, (size_t)max_bytes, 0, (struct sockaddr*)&from, &flen) : -1;
+    aion_net_fd_put(slot);
     if (n < 0) {
         free(buf);
         aion_mem_track_sub(max_bytes + 1);
