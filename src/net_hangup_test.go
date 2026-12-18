@@ -36,7 +36,30 @@ func TestNetWriteAfterPeerClosed(t *testing.T) {
 	if rc != 0 || !strings.Contains(out, "alive ") {
 		t.Fatalf("writer did not survive the hang-up: rc=%d out=%q", rc, out)
 	}
-	if strings.Contains(out, "alive 1048576") || strings.Contains(out, "alive 65536") {
-		t.Fatalf("write to a closed peer reported full success: %q", out)
+	if !strings.Contains(out, "alive -1") {
+		t.Fatalf("write to a closed peer did not report an error: %q", out)
+	}
+}
+
+// A child that exits without reading its input must not kill the caller with SIGPIPE.
+func TestExecInputToChildThatExits(t *testing.T) {
+	src := `func main(os OS) i64 {
+    var io IO = os.io()
+    ex := os.exec()
+    var big str = "x"
+    var i i64 = 0
+    for i < 20 {
+        big = big + big
+        i++
+    }
+    var args []str = make([]str, 0)
+    _ = ex.run_capture_in("true", args, big)
+    io.println("alive")
+    return 0
+}
+`
+	out, rc := buildAndRunA2(t, "exec_hangup", src)
+	if rc != 0 || !strings.Contains(out, "alive") {
+		t.Fatalf("caller did not survive the child exiting: rc=%d out=%q", rc, out)
 	}
 }
