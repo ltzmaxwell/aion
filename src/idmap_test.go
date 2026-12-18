@@ -172,6 +172,13 @@ func main(os OS) i64 {
 
 // Keys must be heap references; idmap_get must bind both results.
 func TestIdMapRejectsNonRefKey(t *testing.T) {
+	wantMsg := map[string]string{
+		"i64_key":          "idmap_put key must be a heap reference Ref[T], got i64",
+		"str_key":          "idmap_get key must be a heap reference Ref[T], got str",
+		"struct_value_key": "idmap_put key must be a heap reference Ref[T], got Node",
+		"single_value_get": "idmap_get returns (i64, bool)",
+		"assign_i64":       "cannot assign i64 to IdMap",
+	}
 	cases := map[string]string{
 		"i64_key": `func main() i64 {
     var m IdMap = idmap_new()
@@ -211,9 +218,233 @@ func TestIdMapRejectsNonRefKey(t *testing.T) {
 				t.Fatalf("parseFile: %+v", pd)
 			}
 			cd := checkFileEx(f, false)
-			if cd == nil || cd.ErrorCode != "E200_TYPE_ERROR" {
-				t.Fatalf("expected E200_TYPE_ERROR, got %+v", cd)
+			if cd == nil || cd.ErrorCode != "E200_TYPE_ERROR" || !strings.Contains(cd.Message, wantMsg[name]) {
+				t.Fatalf("expected E200_TYPE_ERROR %q, got %+v", wantMsg[name], cd)
 			}
 		})
+	}
+}
+
+// expectIdMapE200 asserts each program fails the checker with E200 mentioning msg.
+func expectIdMapE200(t *testing.T, cases map[string]string, msg string) {
+	t.Helper()
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, pd := parseFile(name+".ao", idmapNode+src)
+			if pd != nil {
+				t.Fatalf("parseFile: %+v", pd)
+			}
+			cd := checkFileEx(f, false)
+			if cd == nil || cd.ErrorCode != "E200_TYPE_ERROR" || !strings.Contains(cd.Message, msg) {
+				t.Fatalf("expected E200_TYPE_ERROR mentioning %q, got %+v", msg, cd)
+			}
+		})
+	}
+}
+
+// An IdMap inside a struct, a Ref, an enum, a closure or an interface keeps its RC.
+func TestIdMapInsideValues(t *testing.T) {
+	src := idmapNode + `type Box struct {
+    m IdMap
+    n i64
+}
+
+enum E {
+    Has(IdMap)
+    No
+}
+
+type Sizer interface {
+    size() i64
+}
+
+func (b Box) size() i64 {
+    return idmap_len(b.m)
+}
+
+func mk(a Ref[Node]) Sizer {
+    var b Box = Box{m: idmap_new(), n: 0}
+    idmap_put(mut b.m, a, 1)
+    return b
+}
+
+func from_enum(e E, a Ref[Node]) i64 {
+    match e {
+        E.Has(m) => {
+            v, ok := idmap_get(m, a)
+            return v
+        }
+        E.No => { return -1 }
+    }
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+    a := new(Node{x: 1})
+    var b Box = Box{m: idmap_new(), n: 0}
+    idmap_put(mut b.m, a, 1)
+    var c Box = b
+    idmap_put(mut c.m, a, 2)
+    v1, ok1 := idmap_get(b.m, a)
+    v2, ok2 := idmap_get(c.m, a)
+    io.println("b " + i64_to_str(v1) + " len " + i64_to_str(idmap_len(b.m)) + " c " + i64_to_str(v2))
+    var r Ref[Box] = new(Box{m: idmap_new(), n: 0})
+    idmap_put(mut r.m, a, 7)
+    var z Box = Box{}
+    idmap_put(mut z.m, a, 8)
+    v3, ok3 := idmap_get(r.m, a)
+    v4, ok4 := idmap_get(z.m, a)
+    var m IdMap = idmap_new()
+    idmap_put(mut m, a, 5)
+    e := E.Has(m)
+    f := func() i64 {
+        v, ok := idmap_get(m, a)
+        return v
+    }
+    m = idmap_new()
+    s := mk(a)
+    io.println("ref " + i64_to_str(v3) + " zero " + i64_to_str(v4) + " enum " + i64_to_str(from_enum(e, a)) + " closure " + i64_to_str(f()) + " iface " + i64_to_str(s.size()))
+    return 0
+}
+`
+	out, rc := buildAndRunA2(t, "idmap_values", src)
+	if rc != 0 || !strings.Contains(out, "b 1 len 1 c 2") || !strings.Contains(out, "ref 7 zero 8 enum 5 closure 5 iface 1") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+}
+
+// No conversion, comparison, ordering or arithmetic can observe an IdMap's address.
+func TestIdMapNoAddressOps(t *testing.T) {
+	expectIdMapE200(t, map[string]string{
+		"cast_i64": `func main() i64 {
+    var m IdMap = idmap_new()
+    return i64(m)
+}
+`,
+		"cast_u64": `func main() i64 {
+    var m IdMap = idmap_new()
+    x := u64(m)
+    return 0
+}
+`,
+		"to_str": `func main() i64 {
+    var m IdMap = idmap_new()
+    s := i64_to_str(m)
+    return 0
+}
+`,
+		"less": `func main() i64 {
+    var m IdMap = idmap_new()
+    var m2 IdMap = idmap_new()
+    if m < m2 {
+        return 1
+    }
+    return 0
+}
+`,
+		"equal": `func main() i64 {
+    var m IdMap = idmap_new()
+    var m2 IdMap = idmap_new()
+    if m == m2 {
+        return 1
+    }
+    return 0
+}
+`,
+		"negate": `func main() i64 {
+    var m IdMap = idmap_new()
+    x := -m
+    return 0
+}
+`,
+		"not": `func main() i64 {
+    var m IdMap = idmap_new()
+    if !m {
+        return 1
+    }
+    return 0
+}
+`,
+		"condition": `func main() i64 {
+    var m IdMap = idmap_new()
+    if m {
+        return 1
+    }
+    return 0
+}
+`,
+	}, "IdMap")
+}
+
+// IdMap is not a slice/map element (rejected before C generation).
+func TestIdMapNotAContainerElement(t *testing.T) {
+	expectIdMapE200(t, map[string]string{
+		"slice_var": `func main() i64 {
+    var xs []IdMap = make([]IdMap, 0)
+    return 0
+}
+`,
+		"make_slice": `func main() i64 {
+    xs := make([]IdMap, 1)
+    return 0
+}
+`,
+		"map_value": `func main() i64 {
+    var mm = make(Map[str, IdMap])
+    return 0
+}
+`,
+		"struct_field": `type B struct {
+    xs []IdMap
+}
+
+func main() i64 {
+    return 0
+}
+`,
+		"param": `func f(xs []IdMap) i64 {
+    return 0
+}
+
+func main() i64 {
+    return 0
+}
+`,
+	}, "IdMap cannot be an element")
+}
+
+// idmap_put must write into a place, never into a temporary that may share storage.
+func TestIdMapPutNeedsPlace(t *testing.T) {
+	expectIdMapE200(t, map[string]string{
+		"call_result": `func same(m IdMap) IdMap {
+    return m
+}
+
+func main() i64 {
+    var m IdMap = idmap_new()
+    idmap_put(mut same(m), new(Node{x: 1}), 2)
+    return 0
+}
+`,
+	}, "idmap_put needs a mutable variable or field")
+}
+
+// emit-gno has no IdMap lowering and must refuse instead of emitting undefined names.
+func TestIdMapEmitGnoRefused(t *testing.T) {
+	f, pd := parseFile("g.ao", idmapNode+`func f(m IdMap, a Ref[Node]) i64 {
+    v, ok := idmap_get(m, a)
+    return v
+}
+
+func main() i64 {
+    var m IdMap = idmap_new()
+    return 0
+}
+`)
+	if pd != nil {
+		t.Fatalf("parseFile: %+v", pd)
+	}
+	if _, err := emitGno(f); err == nil || !strings.Contains(err.Error(), "IdMap") {
+		t.Fatalf("emit-gno accepted IdMap: err=%v", err)
 	}
 }
