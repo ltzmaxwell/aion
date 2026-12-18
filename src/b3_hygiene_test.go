@@ -110,3 +110,16 @@ func TestB3LeanManifestFalsePromiseRealLean(t *testing.T) {
 		t.Fatalf("manifest %+v counted as checked", doc)
 	}
 }
+
+func TestB3CertHashIgnoresLeanManifestPath(t *testing.T) {
+	mk := func(path string, checked bool) string {
+		pi := &ProverInfo{Viper: &ViperInfo{Lean: &ViperLeanInfo{ManifestPath: path, PremiseCount: 1, CheckedByLean: checked}}}
+		return buildCertFull("sha256:00", "p", nil, nil, nil, pi).CertHash
+	}
+	if a, b := mk("/home/a/x.lean-manifest.json", true), mk("/tmp/b/y.json", true); a != b {
+		t.Errorf("CertHash depends on the manifest path: %s vs %s", a, b)
+	}
+	if a, b := mk("/x", true), mk("/x", false); a == b {
+		t.Errorf("CertHash ignores checked_by_lean")
+	}
+}

@@ -232,6 +232,11 @@ func normalizeCertForHash(c Cert) Cert {
 		if pi.Viper != nil {
 			vi := *pi.Viper
 			vi.Z3Path = ""
+			if vi.Lean != nil {
+				li := *vi.Lean
+				li.ManifestPath = ""
+				vi.Lean = &li
+			}
 			pi.Viper = &vi
 		}
 		c.ProverInfo = &pi
