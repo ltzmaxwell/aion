@@ -626,8 +626,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 			if derr == nil {
 				return out, errS, code, nil
 			}
-			// Self-heal once on transport failure, then fall back cleanly to confined one-shot CLI.
-			_ = stopViperDaemon()
+			// Try once more, with a new server when this one is gone, then use a one-shot run.
+			used, _ := loadViperDaemonState()
+			dropViperDaemon(used)
 			if out2, errS2, code2, derr2 := execViperViaDaemon(vprPath, backend, cfg); derr2 == nil {
 				return out2, errS2, code2, nil
 			}
