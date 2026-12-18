@@ -258,7 +258,7 @@ func loadAionLock(modRoot string) (*AionLock, bool, error) {
 		return nil, false, err
 	}
 	var lk AionLock
-	if err := json.Unmarshal(raw, &lk); err != nil {
+	if err := decodeStrictJSON(raw, &lk); err != nil {
 		return nil, true, fmt.Errorf("E309_LOCK_MISMATCH: invalid aion.lock JSON: %v", err)
 	}
 	if lk.LockVersion != 1 {

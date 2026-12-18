@@ -380,7 +380,7 @@ func loadCertList(paths []string) ([]Cert, error) {
 			return nil, err
 		}
 		var c Cert
-		if err := json.Unmarshal(raw, &c); err != nil {
+		if err := decodeStrictJSON(raw, &c); err != nil {
 			return nil, fmt.Errorf("E304_CERT_INVALID: %s: %v", p, err)
 		}
 		out = append(out, c)
