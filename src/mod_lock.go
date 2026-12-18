@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -394,14 +395,88 @@ func resolveLockedImportDir(mod *AionMod, impPath string) (string, bool) {
 	return pkgDir, true
 }
 
+// gitProtocolOf names the transport git would use for u: https, http, ssh, file, or "" if unknown.
+func gitProtocolOf(u string) string {
+	for _, p := range []string{"https", "http", "ssh", "file"} {
+		if strings.HasPrefix(u, p+"://") {
+			return p
+		}
+	}
+	if strings.HasPrefix(u, "git@") {
+		return "ssh" // scp-like git@host:path
+	}
+	return ""
+}
+
+// parseGitProtocols reads the --allow-git-protocol list (comma-separated file, ssh, http).
+func parseGitProtocols(list string) ([]string, error) {
+	var out []string
+	for _, p := range strings.Split(list, ",") {
+		p = strings.TrimSpace(p)
+		switch p {
+		case "file", "ssh", "http":
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		case "https", "":
+		default:
+			return nil, fmt.Errorf("aionc mod: --allow-git-protocol takes file, ssh or http, not %q", p)
+		}
+	}
+	return out, nil
+}
+
+// gitEnv is the whole environment git runs with: no user or system config (so no credential
+// helpers, includeIf, url rewrites or hooks), no GIT_* from the caller, only allowed protocols.
+func gitEnv(home string, allow []string) []string {
+	env := []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + home,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ALLOW_PROTOCOL=" + strings.Join(append([]string{"https"}, allow...), ":"),
+		"LC_ALL=C",
+	}
+	keep := []string{"PATH", "TMPDIR", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
+	if slices.Contains(allow, "ssh") {
+		keep = append(keep, "SSH_AUTH_SOCK")
+	}
+	for _, k := range keep {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+// gitHardening is prepended to every git invocation.
+var gitHardening = []string{
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.symlinks=false",
+	"-c", "submodule.recurse=false",
+	"-c", "core.fsmonitor=false",
+	"-c", "protocol.ext.allow=never",
+	"-c", "credential.helper=",
+}
+
 // fetchGitModule clones a Git repository into the content-addressed cache at the exact commit
 // resolved from ref, strips .git, verifies no symlinks, and returns (commit, treeHash, cachedDir).
-func fetchGitModule(cacheRoot, modPath, gitURL, ref string) (string, string, string, error) {
+// Only https is fetched unless allow names file, ssh or http.
+func fetchGitModule(cacheRoot, modPath, gitURL, ref string, allow []string) (string, string, string, error) {
 	if err := validateModPath(modPath); err != nil {
 		return "", "", "", err
 	}
 	if err := validateGitRef(ref); err != nil {
 		return "", "", "", err
+	}
+	if proto := gitProtocolOf(gitURL); proto != "https" && !slices.Contains(allow, proto) {
+		if proto == "" {
+			return "", "", "", fmt.Errorf("aionc mod: git URL %q uses an unsupported protocol (https, or file/ssh/http with --allow-git-protocol)", gitURL)
+		}
+		return "", "", "", fmt.Errorf("aionc mod: git URL %q uses %s, which is off by default; pass --allow-git-protocol %s to allow it", gitURL, proto, proto)
 	}
 	if err := os.MkdirAll(cacheRoot, 0o755); err != nil {
 		return "", "", "", err
@@ -416,13 +491,18 @@ func fetchGitModule(cacheRoot, modPath, gitURL, ref string) (string, string, str
 	}
 	defer os.RemoveAll(tmpParent)
 	repoDir := filepath.Join(tmpParent, "repo")
+	gitHome := filepath.Join(tmpParent, "home")
+	if err := os.Mkdir(gitHome, 0o700); err != nil {
+		return "", "", "", err
+	}
+	env := gitEnv(gitHome, allow)
 
 	runGit := func(dir string, args ...string) (string, error) {
-		cmd := exec.Command(gitBin, args...)
+		cmd := exec.Command(gitBin, append(slices.Clone(gitHardening), args...)...)
 		if dir != "" {
 			cmd.Dir = dir
 		}
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cmd.Env = env
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &out
@@ -432,7 +512,7 @@ func fetchGitModule(cacheRoot, modPath, gitURL, ref string) (string, string, str
 		return strings.TrimSpace(out.String()), nil
 	}
 
-	if _, err := runGit("", "clone", "--no-checkout", "--", gitURL, repoDir); err != nil {
+	if _, err := runGit("", "clone", "--no-checkout", "--template=", "--", gitURL, repoDir); err != nil {
 		return "", "", "", err
 	}
 	if _, err := runGit(repoDir, "checkout", "--quiet", ref, "--"); err != nil {
@@ -780,7 +860,7 @@ func upsertAionModRequire(modRoot string, req ModRequire) error {
 
 func runModLockCmd(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aionc mod <get <module>@<ref> [--url <git_url>] [dir] | tidy [--upgrade] [dir]>")
+		fmt.Fprintln(os.Stderr, "usage: aionc mod <get <module>@<ref> [--url <git_url>] [--allow-git-protocol <file,ssh,http>] [dir] | tidy [--upgrade] [--allow-git-protocol <file,ssh,http>] [dir]>")
 		return 2
 	}
 	switch args[0] {
@@ -796,17 +876,25 @@ func runModLockCmd(args []string) int {
 
 func runModGet(args []string) int {
 	gitURL := ""
+	var allow []string
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--url" && i+1 < len(args) {
 			i++
 			gitURL = args[i]
+		} else if args[i] == "--allow-git-protocol" && i+1 < len(args) {
+			i++
+			var err error
+			if allow, err = parseGitProtocols(args[i]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 		} else {
 			pos = append(pos, args[i])
 		}
 	}
 	if len(pos) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: aionc mod get <module>@<ref> [--url <git_url>] [dir]")
+		fmt.Fprintln(os.Stderr, "usage: aionc mod get <module>@<ref> [--url <git_url>] [--allow-git-protocol <file,ssh,http>] [dir]")
 		return 2
 	}
 	var modPath, ref, dir string
@@ -823,7 +911,7 @@ func runModGet(args []string) int {
 			dir = pos[2]
 		}
 	} else {
-		fmt.Fprintln(os.Stderr, "usage: aionc mod get <module>@<ref> [--url <git_url>] [dir]")
+		fmt.Fprintln(os.Stderr, "usage: aionc mod get <module>@<ref> [--url <git_url>] [--allow-git-protocol <file,ssh,http>] [dir]")
 		return 2
 	}
 	if dir == "" {
@@ -852,7 +940,7 @@ func runModGet(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	rc := runModTidyScoped(mod.Root, false, modPath)
+	rc := runModTidyScoped(mod.Root, false, modPath, allow)
 	if rc != 0 && origReadErr == nil {
 		_ = writeFileAtomic(modFilePath, origModBytes, 0o644)
 	}
@@ -862,17 +950,27 @@ func runModGet(args []string) int {
 func runModTidy(args []string) int {
 	upgrade := false
 	dir := "."
-	for _, a := range args {
+	var allow []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--upgrade" {
 			upgrade = true
+		} else if a == "--allow-git-protocol" && i+1 < len(args) {
+			i++
+			var err error
+			if allow, err = parseGitProtocols(args[i]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
 		} else {
 			dir = a
 		}
 	}
-	return runModTidyScoped(dir, upgrade, "")
+	return runModTidyScoped(dir, upgrade, "", allow)
 }
 
-func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
+// runModTidyScoped re-locks every require; allow lists the git protocols besides https it may fetch over.
+func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string, allow []string) int {
 	mod, ok := findAionMod(dir)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "aionc mod tidy: no aion.mod found in %s\n", dir)
@@ -928,7 +1026,7 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 			}
 		}
 		if !reused {
-			commit, treeHash, cachedDir, err = fetchGitModule(cacheRoot, req.Module, gitURL, req.Ref)
+			commit, treeHash, cachedDir, err = fetchGitModule(cacheRoot, req.Module, gitURL, req.Ref, allow)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to fetch %s@%s: %v\n", req.Module, req.Ref, err)
 				return 1

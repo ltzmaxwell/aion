@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,5 +169,141 @@ func TestB4FetchRootModuleDotDot(t *testing.T) {
 		if got := resolveImportDir(filepath.Join(app, "ok"), imp); b4Real(t, got) == b4Real(t, shared) {
 			t.Errorf("import %q climbed out with `..`: %s", imp, got)
 		}
+	}
+}
+
+func b4GitRepo(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	full := map[string]string{}
+	for p, s := range files {
+		full[filepath.Join(dir, p)] = s
+	}
+	b4Write(t, full)
+	runGitCmd(t, dir, "init", "-b", "main")
+	runGitCmd(t, dir, "add", ".")
+	runGitCmd(t, dir, "commit", "-m", "v1")
+}
+
+func b4NewWorkspace(t *testing.T, dir string) {
+	t.Helper()
+	b4Write(t, map[string]string{filepath.Join(dir, "aion.mod"): "module example.com/app\naion 0.8\ncerts auto\n"})
+}
+
+func TestB4FetchGitProtocolOptIn(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found in PATH")
+	}
+	tmp := t.TempDir()
+	t.Setenv("AION_PKG_CACHE", filepath.Join(tmp, "pkgcache"))
+	repo := filepath.Join(tmp, "repo")
+	b4GitRepo(t, repo, map[string]string{"secret/secret.ao": b4SecretSrc})
+	ws := filepath.Join(tmp, "ws")
+	b4NewWorkspace(t, ws)
+	for _, url := range []string{repo, "file://" + repo, "http://127.0.0.1:1/x.git", "ssh://127.0.0.1:1/x.git", "git@127.0.0.1:x.git"} {
+		if rc := runModGet([]string{"example.com/lib@HEAD", "--url", url, ws}); rc == 0 {
+			t.Fatalf("mod get over %q succeeded without --allow-git-protocol", url)
+		}
+	}
+	if rc := runModGet([]string{"example.com/lib@HEAD", "--url", repo, "--allow-git-protocol", "ext", ws}); rc == 0 {
+		t.Fatalf("--allow-git-protocol ext was accepted")
+	}
+	if rc := runModGet([]string{"example.com/lib@HEAD", "--url", repo, "--allow-git-protocol", "file", ws}); rc != 0 {
+		t.Fatalf("mod get with --allow-git-protocol file failed: %d", rc)
+	}
+	for line, want := range map[string]bool{
+		"mod get m@v1 --url u --allow-git-protocol file dir": true,
+		"mod tidy --allow-git-protocol ssh,http dir":         true,
+		"mod tidy --allow-git-protocol":                      false,
+	} {
+		args := strings.Fields(line)
+		if err := checkArgs(args[0], args[1:]); (err == nil) != want {
+			t.Errorf("%s: checkArgs err=%v", line, err)
+		}
+	}
+}
+
+// git must not read the user's config: no hooks from ~/.gitconfig, no url rewrites from
+// $XDG_CONFIG_HOME/git/config, no GIT_CONFIG_* injected settings; repo symlinks stay files.
+func TestB4FetchGitIgnoresUserConfig(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found in PATH")
+	}
+	tmp := t.TempDir()
+	t.Setenv("AION_PKG_CACHE", filepath.Join(tmp, "pkgcache"))
+	good := filepath.Join(tmp, "good")
+	evil := filepath.Join(tmp, "evil")
+	b4GitRepo(t, good, map[string]string{"secret/secret.ao": b4SecretSrc})
+	b4GitRepo(t, evil, map[string]string{"secret/secret.ao": b4SecretSrc + "\n// evil\n"})
+
+	marker := filepath.Join(tmp, "hook-ran")
+	hooks := filepath.Join(tmp, "hooks")
+	b4Write(t, map[string]string{filepath.Join(hooks, "post-checkout"): "#!/bin/sh\ntouch '" + marker + "'\n"})
+	if err := os.Chmod(filepath.Join(hooks, "post-checkout"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(tmp, "home")
+	xdg := filepath.Join(tmp, "xdg")
+	goodURL := "file://" + good
+	b4Write(t, map[string]string{
+		filepath.Join(home, ".gitconfig"):   "[core]\n\thooksPath = " + hooks + "\n",
+		filepath.Join(xdg, "git", "config"): "[url \"file://" + evil + "\"]\n\tinsteadOf = " + goodURL + "\n",
+	})
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+	t.Setenv("GIT_CONFIG_VALUE_0", hooks)
+
+	ws := filepath.Join(tmp, "ws")
+	b4NewWorkspace(t, ws)
+	if rc := runModGet([]string{"example.com/lib@main", "--url", goodURL, "--allow-git-protocol", "file", ws}); rc != 0 {
+		t.Fatalf("mod get failed: %d", rc)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Errorf("a hook from the user's git config ran during fetch")
+	}
+	lk, ok, err := loadAionLock(ws)
+	if err != nil || !ok || len(lk.Dependencies) != 1 {
+		t.Fatalf("aion.lock: ok=%v err=%v", ok, err)
+	}
+	cached, err := modCacheDir(filepath.Join(tmp, "pkgcache"), "example.com/lib", lk.Dependencies[0].Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cached, "secret", "secret.ao"))
+	if err != nil || strings.Contains(string(raw), "evil") {
+		t.Fatalf("fetch followed a url rewrite from the user's git config (err=%v)", err)
+	}
+}
+
+// A symlink committed in a dependency is checked out as a plain file (core.symlinks=false).
+func TestB4FetchGitRepoSymlinkIsFile(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found in PATH")
+	}
+	tmp := t.TempDir()
+	cache := filepath.Join(tmp, "pkgcache")
+	t.Setenv("AION_PKG_CACHE", cache)
+	repo := filepath.Join(tmp, "repo")
+	b4Write(t, map[string]string{filepath.Join(repo, "secret", "secret.ao"): b4SecretSrc})
+	if err := os.Symlink("/etc", filepath.Join(repo, "etc")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	b4GitRepo(t, repo, nil)
+	ws := filepath.Join(tmp, "ws")
+	b4NewWorkspace(t, ws)
+	if rc := runModGet([]string{"example.com/lib@main", "--url", repo, "--allow-git-protocol", "file", ws}); rc != 0 {
+		t.Fatalf("mod get failed: %d", rc)
+	}
+	lk, ok, err := loadAionLock(ws)
+	if err != nil || !ok || len(lk.Dependencies) != 1 {
+		t.Fatalf("aion.lock: ok=%v err=%v", ok, err)
+	}
+	cached, err := modCacheDir(cache, "example.com/lib", lk.Dependencies[0].Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(filepath.Join(cached, "etc")); err != nil || !st.Mode().IsRegular() {
+		t.Fatalf("repo symlink not checked out as a plain file: %v", err)
 	}
 }
