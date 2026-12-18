@@ -283,6 +283,7 @@ static int64_t aion_tcp_listen(int64_t port) {
     (void)port;
     aion_fail("sandbox violation: net listen denied");
 #endif
+    if (port < 0 || port > 65535) return -1; // htons would wrap it onto another port
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int yes = 1;
@@ -502,6 +503,7 @@ static int64_t aion_udp_bind(int64_t port) {
     (void)port;
     aion_fail("sandbox violation: net listen denied");
 #endif
+    if (port < 0 || port > 65535) return -1; // htons would wrap it onto another port
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
     int yes = 1;
