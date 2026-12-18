@@ -82,6 +82,10 @@ func sideBySide(n int, f func(int)) {
 // TestMain caps tests that run side by side, unless -parallel is given, and removes the shared files.
 func TestMain(m *testing.M) {
 	flag.Parse()
+	// The test binary is not next to the stdlib; sandbox builds take it from the source tree.
+	if root, err := filepath.Abs("stdlib"); err == nil {
+		sandboxStdlibRootForTests = root
+	}
 	given := false
 	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "test.parallel" })
 	if !given {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/big"
@@ -946,7 +947,8 @@ type retPath struct {
 
 type prover struct {
 	pstate
-	z3Stopped      bool // the real-time limit ended a z3 check of the current clause
+	ctx            context.Context // nil: no deadline
+	z3Stopped      bool            // the real-time limit ended a z3 check of the current clause
 	file           string
 	exprTypes      map[Expr]TypeRef
 	structs        map[string]*StructDecl
@@ -1086,7 +1088,13 @@ func (p *prover) fnHasTier2Pre() bool {
 }
 
 func proveFile(f *File) ([]Obligation, *Diagnostic) {
+	return proveFileCtx(context.Background(), f)
+}
+
+// proveFileCtx is proveFile that stops, with E108_SANDBOX_TIMEOUT, once ctx is done.
+func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 	p := &prover{
+		ctx:            ctx,
 		file:           f.Path,
 		exprTypes:      f.ExprTypes,
 		structs:        map[string]*StructDecl{},
@@ -1144,12 +1152,18 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			mainFn = fn
 			continue
 		}
+		if ctx.Err() != nil {
+			return nil, proveDeadlineDiag(f.Path, ctx)
+		}
 		p.proveFn(fn)
 		if p.diag != nil {
 			return nil, p.diag
 		}
 	}
 	if mainFn != nil {
+		if ctx.Err() != nil {
+			return nil, proveDeadlineDiag(f.Path, ctx)
+		}
 		p.proveFn(mainFn)
 		if p.diag != nil {
 			return nil, p.diag
@@ -1208,10 +1222,18 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 			p.obs[i].Solver = "builtin"
 		}
 	}
+	if ctx.Err() != nil {
+		return nil, proveDeadlineDiag(f.Path, ctx)
+	}
 	f.Elisions = p.elisions
 	p.obs = append(p.obs, nopanicObligations(f.Nopanic)...)
 	f.proved = slices.Clone(p.obs)
 	return p.obs, nil
+}
+
+func proveDeadlineDiag(file string, ctx context.Context) *Diagnostic {
+	return &Diagnostic{ErrorCode: "E108_SANDBOX_TIMEOUT", File: file,
+		Message: fmt.Sprintf("proof stopped: the build deadline passed (%v)", context.Cause(ctx))}
 }
 
 func (p *prover) structDeclOf(t TypeRef) (*StructDecl, bool) {
@@ -1338,6 +1360,7 @@ func (p *prover) requiresState(fn *FnDecl) (box, []cons) {
 
 func (p *prover) collectImportedElisions(fn *FnDecl) {
 	pe := &prover{
+		ctx:            p.ctx,
 		file:           fn.File,
 		exprTypes:      p.exprTypes,
 		structs:        p.structs,
@@ -1593,8 +1616,12 @@ func (p *prover) judgeAt(cs []cons, sp Span, fn *FnDecl, bx box, facts []cons, i
 		if provesRel(bx, facts, c) {
 			continue
 		}
-		z3Proven, z3Refuted, z3Cex, z3Ran, z3Err := checkWithZ3(bx, p.withTrapFacts(facts), c)
-		if z3Err != nil {
+		ctx := p.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		z3Proven, z3Refuted, z3Cex, z3Ran, z3Err := checkWithZ3(ctx, bx, p.withTrapFacts(facts), c)
+		if z3Err != nil && ctx.Err() == nil {
 			p.z3Stopped = true
 		}
 		if z3Ran {

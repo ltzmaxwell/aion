@@ -29,6 +29,8 @@ typedef struct {
 } AionNetFdSlot;
 
 #define AION_MAX_NET_FDS 1024
+// One read buffer is at most 1 GiB (it is allocated up front), so max_bytes + 1 cannot overflow.
+#define AION_NET_READ_MAX (1LL << 30)
 static AionNetFdSlot aion_net_fd_tab[AION_MAX_NET_FDS];
 static pthread_mutex_t aion_net_fd_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -120,7 +122,13 @@ static void aion_sandbox_check_net_dest(AionStr host, int64_t port) {
         aion_fail("sandbox violation: NUL byte in net host");
     }
     char target[512];
-    int n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    int n;
+    if (memchr(host.data, ':', (size_t)host.len) != NULL && host.data[0] != '[') {
+        // IPv6 entries are written [addr]:port in the allowlist.
+        n = snprintf(target, sizeof(target), "[%.*s]:%lld", (int)host.len, host.data, (long long)port);
+    } else {
+        n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    }
     if (n <= 0 || (size_t)n >= sizeof(target)) {
         aion_fail("sandbox violation: net destination denied");
     }
@@ -309,6 +317,7 @@ static int64_t aion_tcp_set_timeout(int64_t fd, int64_t ms) {
 static AionStr aion_tcp_read(int64_t fd, int64_t max_bytes) {
     int os_fd = aion_net_fd_lookup(fd);
     if (max_bytes <= 0) max_bytes = 65536;
+    if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     aion_mem_track_add(max_bytes + 1);
     char* buf = (char*)aion_xmalloc((size_t)max_bytes + 1);
     int64_t total = 0;
@@ -375,6 +384,7 @@ static int64_t aion_tcp_close(int64_t fd) {
 static AionSliceU8 aion_tcp_read_bytes(int64_t fd, int64_t max_bytes) {
     int os_fd = aion_net_fd_lookup(fd);
     if (max_bytes <= 0) return AionSliceU8_new(0);
+    if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     AionSliceU8 out = AionSliceU8_new(max_bytes);
     ssize_t n = read(os_fd, out->data, (size_t)max_bytes);
     if (n <= 0) { out->len = 0; return out; }
@@ -471,6 +481,7 @@ static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t ti
     int os_fd = aion_net_fd_lookup(fd);
     AionSliceStr out = AionSliceStr_new(0);
     if (max_bytes <= 0) max_bytes = 65536;
+    if (max_bytes > AION_NET_READ_MAX) max_bytes = AION_NET_READ_MAX;
     if (timeout_ms >= 0) {
         struct pollfd pfd;
         pfd.fd = os_fd;

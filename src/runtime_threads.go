@@ -89,7 +89,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
     }
 
     AionSelectWaiter stack_nodes[64];
-    AionSelectWaiter* nodes = (n <= 64) ? stack_nodes : (AionSelectWaiter*)malloc((size_t)n * sizeof(AionSelectWaiter));
+    AionSelectWaiter* nodes = (n <= 64) ? stack_nodes : (AionSelectWaiter*)aion_scratch_alloc(n, (int64_t)sizeof(AionSelectWaiter), 0);
 
     for (;;) {
         pthread_mutex_t sel_mu;
@@ -159,7 +159,7 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
         pthread_mutex_destroy(&sel_mu);
 
         if (ready_idx >= 0) {
-            if (nodes != stack_nodes) free(nodes);
+            if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
             return ready_idx;
         }
 
@@ -172,12 +172,12 @@ static int64_t aion_chan_select_hdrs(int64_t timeout_ms, int64_t n, AionChanHead
             int ready = (h->count > 0 || h->closed);
             pthread_mutex_unlock(&h->mu);
             if (ready) {
-                if (nodes != stack_nodes) free(nodes);
+                if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
                 return idx;
             }
         }
         if (timed_out) {
-            if (nodes != stack_nodes) free(nodes);
+            if (nodes != stack_nodes) aion_scratch_free(nodes, n, (int64_t)sizeof(AionSelectWaiter));
             return -1;
         }
     }

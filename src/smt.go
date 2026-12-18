@@ -164,8 +164,9 @@ var z3TimeLimit = 120 * time.Second
 var errZ3Time = errors.New("z3 was stopped by the real-time safety limit")
 
 // askZ3 returns z3's answer ("sat", "unsat" or "unknown") and its full output.
-func askZ3(z3, query string) (answer, out string, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), z3TimeLimit)
+// parent bounds the run too: a sandbox build passes its deadline, so all queries share it.
+func askZ3(parent context.Context, z3, query string) (answer, out string, err error) {
+	ctx, cancel := context.WithTimeout(parent, z3TimeLimit)
 	defer cancel()
 	answer = "unknown"
 	for _, stage := range z3Stages {
@@ -185,16 +186,16 @@ func askZ3(z3, query string) (answer, out string, err error) {
 
 // tryZ3Check invokes Z3 on (bx, facts) |= target if z3 is installed on the host.
 func tryZ3Check(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool) {
-	proven, refuted, cex, used, _ = checkWithZ3(bx, facts, target)
+	proven, refuted, cex, used, _ = checkWithZ3(context.Background(), bx, facts, target)
 	return
 }
 
-func checkWithZ3(bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool, err error) {
+func checkWithZ3(ctx context.Context, bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool, err error) {
 	z3 := findZ3Binary()
 	if z3 == "" {
 		return false, false, nil, false, nil
 	}
-	answer, out, err := askZ3(z3, buildSMTQuery(bx, facts, target))
+	answer, out, err := askZ3(ctx, z3, buildSMTQuery(bx, facts, target))
 	switch answer {
 	case "unsat":
 		return true, false, nil, true, nil
