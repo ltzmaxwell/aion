@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // ModRequire represents a `require <module> <ref> [url]` directive in `aion.mod`.
@@ -231,22 +233,209 @@ func hashModuleTree(root string) (string, error) {
 }
 
 func loadAionLock(modRoot string) (*AionLock, bool, error) {
+	lk, _, exists, err := loadAionLockRaw(modRoot)
+	return lk, exists, err
+}
+
+// loadAionLockRaw is loadAionLock that also returns the bytes it decoded.
+func loadAionLockRaw(modRoot string) (*AionLock, []byte, bool, error) {
 	lockPath := filepath.Join(modRoot, "aion.lock")
 	raw, err := os.ReadFile(lockPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, false, nil
+			return nil, nil, false, nil
 		}
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	var lk AionLock
 	if err := json.Unmarshal(raw, &lk); err != nil {
-		return nil, true, fmt.Errorf("E309_LOCK_MISMATCH: invalid aion.lock JSON: %v", err)
+		return nil, raw, true, fmt.Errorf("E309_LOCK_MISMATCH: invalid aion.lock JSON: %v", err)
 	}
 	if lk.LockVersion != 1 {
-		return nil, true, fmt.Errorf("E309_LOCK_MISMATCH: unsupported aion.lock version %d", lk.LockVersion)
+		return nil, raw, true, fmt.Errorf("E309_LOCK_MISMATCH: unsupported aion.lock version %d", lk.LockVersion)
 	}
-	return &lk, true, nil
+	return &lk, raw, true, nil
+}
+
+// isFullCommitSHA reports whether s is a full 40-character lowercase hex Git commit id.
+func isFullCommitSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// lockOwner returns the index of the lock entry an import path resolves to: the longest
+// module prefix, or -1 when none or two entries match. Resolution and verification both use it.
+func lockOwner(lk *AionLock, impPath string) int {
+	best, bestLen, tie := -1, 0, false
+	for i, dep := range lk.Dependencies {
+		if impPath != dep.Module && !strings.HasPrefix(impPath, dep.Module+"/") {
+			continue
+		}
+		if len(dep.Module) > bestLen {
+			best, bestLen, tie = i, len(dep.Module), false
+		} else if len(dep.Module) == bestLen {
+			tie = true
+		}
+	}
+	if tie {
+		return -1
+	}
+	return best
+}
+
+// checkModRequires rejects malformed, invalid or repeated `require` lines of an aion.mod.
+func checkModRequires(mod *AionMod) error {
+	if mod.BadRequire != "" {
+		return fmt.Errorf("E309_LOCK_MISMATCH: malformed line %q in %s (want `require <module> <ref> [url]`)", mod.BadRequire, filepath.Join(mod.Root, "aion.mod"))
+	}
+	seen := map[string]bool{}
+	for _, r := range mod.Requires {
+		if err := validateModPath(r.Module); err != nil {
+			return err
+		}
+		if err := validateGitRef(r.Ref); err != nil {
+			return err
+		}
+		if err := validateGitURL(r.URL); err != nil {
+			return err
+		}
+		if seen[r.Module] {
+			return fmt.Errorf("E309_LOCK_MISMATCH: module %q is required twice in %s", r.Module, filepath.Join(mod.Root, "aion.mod"))
+		}
+		seen[r.Module] = true
+	}
+	return nil
+}
+
+// checkLockShape checks what needs no module cache: one entry per module, full commit ids,
+// and every listed package owned by its own entry under lockOwner.
+func checkLockShape(lk *AionLock) error {
+	seenMod := map[string]bool{}
+	for _, dep := range lk.Dependencies {
+		if err := validateModPath(dep.Module); err != nil {
+			return err
+		}
+		if seenMod[dep.Module] {
+			return fmt.Errorf("E309_LOCK_MISMATCH: aion.lock pins module %q twice", dep.Module)
+		}
+		seenMod[dep.Module] = true
+		if !isFullCommitSHA(dep.Commit) {
+			return fmt.Errorf("E309_LOCK_MISMATCH: module %q: commit %q is not a full 40-character lowercase hex SHA", dep.Module, dep.Commit)
+		}
+	}
+	seenImp := map[string]bool{}
+	for i, dep := range lk.Dependencies {
+		for _, lp := range dep.Packages {
+			if lp.ImportPath != dep.Module && !strings.HasPrefix(lp.ImportPath, dep.Module+"/") {
+				return fmt.Errorf("E309_LOCK_MISMATCH: locked import path %q is outside module %q", lp.ImportPath, dep.Module)
+			}
+			if seenImp[lp.ImportPath] {
+				return fmt.Errorf("E309_LOCK_MISMATCH: aion.lock lists package %q twice", lp.ImportPath)
+			}
+			seenImp[lp.ImportPath] = true
+			if j := lockOwner(lk, lp.ImportPath); j != i {
+				return fmt.Errorf("E309_LOCK_MISMATCH: package %q of module %q would load from another aion.lock entry", lp.ImportPath, dep.Module)
+			}
+		}
+	}
+	return nil
+}
+
+// samePath reports whether a and b name the same directory.
+func samePath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
+}
+
+// lockWant is one require the lock must pin, and who asked for it.
+type lockWant struct {
+	ref, url, by string
+	direct       bool
+}
+
+// lockWants collects requires in order and rejects two different refs or URLs for one module.
+type lockWants struct {
+	m     map[string]lockWant
+	order []string
+}
+
+func (w *lockWants) add(r ModRequire, url, by string, direct bool) error {
+	if w.m == nil {
+		w.m = map[string]lockWant{}
+	}
+	if prev, ok := w.m[r.Module]; ok {
+		if prev.ref != r.Ref || prev.url != url {
+			return fmt.Errorf("E309_LOCK_MISMATCH: module %q is required as %s (%s) by %s and as %s (%s) by %s", r.Module, prev.ref, prev.url, prev.by, r.Ref, url, by)
+		}
+		return nil
+	}
+	w.m[r.Module] = lockWant{ref: r.Ref, url: url, by: by, direct: direct}
+	w.order = append(w.order, r.Module)
+	return nil
+}
+
+// checkLockClosure checks that lk pins exactly the requires of mod, each at its requested ref
+// and URL, with an intact cached tree.
+func checkLockClosure(mod *AionMod, lk *AionLock, cacheRoot string) error {
+	byMod := map[string]LockedDep{}
+	for _, dep := range lk.Dependencies {
+		byMod[dep.Module] = dep
+	}
+	var w lockWants
+	for _, req := range mod.Requires {
+		url, err := resolveGitURL(mod.Root, req.Module, req.URL)
+		if err != nil {
+			return err
+		}
+		if err := w.add(req, url, "aion.mod", true); err != nil {
+			return err
+		}
+	}
+	for i := 0; i < len(w.order); i++ {
+		name := w.order[i]
+		want := w.m[name]
+		dep, ok := byMod[name]
+		if !ok {
+			return fmt.Errorf("E309_LOCK_MISMATCH: required module %q (required by %s) missing from aion.lock (run `aionc mod tidy`)", name, want.by)
+		}
+		if dep.RequestedRef != want.ref {
+			return fmt.Errorf("E309_LOCK_MISMATCH: module %q ref mismatch (aion.mod=%q, aion.lock=%q; run `aionc mod tidy`)", name, want.ref, dep.RequestedRef)
+		}
+		if dep.URL != want.url {
+			return fmt.Errorf("E309_LOCK_MISMATCH: module %q URL mismatch (aion.mod=%q, aion.lock=%q)", name, want.url, dep.URL)
+		}
+		cachedDir, err := modCacheDir(cacheRoot, dep.Module, dep.Commit)
+		if err != nil {
+			return err
+		}
+		if st, serr := os.Stat(cachedDir); serr != nil || !st.IsDir() {
+			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %s@%s missing at %s (run `aionc mod tidy`)", dep.Module, dep.Commit[:minInt(12, len(dep.Commit))], cachedDir)
+		}
+		gotTree, err := hashModuleTree(cachedDir)
+		if err != nil {
+			return err
+		}
+		if gotTree != dep.TreeHash {
+			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %q tree_hash mismatch (expected %s, got %s)", dep.Module, dep.TreeHash, gotTree)
+		}
+	}
+	for _, dep := range lk.Dependencies {
+		if _, ok := w.m[dep.Module]; !ok {
+			return fmt.Errorf("E309_LOCK_MISMATCH: aion.lock pins module %q, which no require asks for (run `aionc mod tidy`)", dep.Module)
+		}
+	}
+	return nil
 }
 
 func writeAionLock(modRoot string, lk *AionLock) error {
@@ -302,53 +491,159 @@ func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// resolveLockedImportDir maps an import path against pinned modules in `aion.lock`.
+// resolveLockedImportDir maps an import path made from the module rooted at mod.Root through a
+// verified aion.lock: the root's own, or that of every root whose lock pins mod.Root as a
+// fetched module (they must agree). Only modules mod itself requires resolve.
 // Never used in sandbox mode (which resolves only fixed-root std/*).
 func resolveLockedImportDir(mod *AionMod, impPath string) (string, bool) {
 	if mod == nil {
 		return "", false
 	}
-	lk, exists, err := loadAionLock(mod.Root)
-	if err != nil || !exists {
+	allowed := map[string]bool{}
+	required := false
+	for _, r := range mod.Requires {
+		allowed[r.Module] = true
+		required = required || impPath == r.Module || strings.HasPrefix(impPath, r.Module+"/")
+	}
+	if !required {
 		return "", false
 	}
-	cacheRoot, err := aionPkgCacheRoot()
+	locks := activeLocksFor(mod.Root)
+	if len(locks) == 0 {
+		if _, err := ensureAionLock(mod); err != nil {
+			return "", false
+		}
+		locks = activeLocksFor(mod.Root)
+	}
+	got, found := "", false
+	for _, al := range locks {
+		dir, ok := al.pkgDir(impPath, allowed)
+		if !ok || found && dir != got {
+			return "", false
+		}
+		got, found = dir, true
+	}
+	return got, found
+}
+
+// activeLock is an aion.lock that passed verification (or is being written by mod tidy).
+type activeLock struct {
+	lk        *AionLock
+	cacheRoot string
+}
+
+// pkgDir resolves impPath through lockOwner to a package listed in the lock, if its module is allowed.
+func (al activeLock) pkgDir(impPath string, allowed map[string]bool) (string, bool) {
+	i := lockOwner(al.lk, impPath)
+	if i < 0 || !allowed[al.lk.Dependencies[i].Module] {
+		return "", false
+	}
+	dep := al.lk.Dependencies[i]
+	if !slicesContainsPkg(dep.Packages, impPath) {
+		return "", false
+	}
+	cachedDir, err := modCacheDir(al.cacheRoot, dep.Module, dep.Commit)
 	if err != nil {
 		return "", false
 	}
-	bestIdx := -1
-	bestLen := 0
-	for i, dep := range lk.Dependencies {
-		if impPath == dep.Module || strings.HasPrefix(impPath, dep.Module+"/") {
-			if len(dep.Module) > bestLen {
-				bestLen = len(dep.Module)
-				bestIdx = i
-			}
-		}
-	}
-	if bestIdx < 0 {
-		return "", false
-	}
-	dep := lk.Dependencies[bestIdx]
-	listed := false
-	for _, lp := range dep.Packages {
+	dir, err := resolveLockedPkgDir(cachedDir, dep.Module, impPath)
+	return dir, err == nil
+}
+
+func slicesContainsPkg(pkgs []LockedPackage, impPath string) bool {
+	for _, lp := range pkgs {
 		if lp.ImportPath == impPath {
-			listed = true
-			break
+			return true
 		}
 	}
-	if !listed {
-		return "", false
+	return false
+}
+
+// lockState holds the aion.lock files verified in this process: one run per root and content,
+// and the active lock of each root, through which it and its fetched modules resolve imports.
+var lockState = struct {
+	sync.Mutex
+	runs   map[string]*lockRun
+	active map[string]activeLock
+}{runs: map[string]*lockRun{}, active: map[string]activeLock{}}
+
+type lockRun struct {
+	done chan struct{}
+	lk   *AionLock
+	err  error
+}
+
+func setActiveLock(root string, al activeLock) {
+	lockState.Lock()
+	lockState.active[filepath.Clean(root)] = al
+	lockState.Unlock()
+}
+
+func clearActiveLock(root string, lk *AionLock) {
+	lockState.Lock()
+	if cur, ok := lockState.active[filepath.Clean(root)]; ok && cur.lk == lk {
+		delete(lockState.active, filepath.Clean(root))
 	}
-	cachedDir, err := modCacheDir(cacheRoot, dep.Module, dep.Commit)
-	if err != nil {
-		return "", false
+	lockState.Unlock()
+}
+
+// activeLocksFor returns the active lock of root dir, plus every active lock pinning dir as a module.
+func activeLocksFor(dir string) []activeLock {
+	lockState.Lock()
+	defer lockState.Unlock()
+	var out []activeLock
+	for root, al := range lockState.active {
+		if samePath(root, dir) {
+			out = append(out, al)
+			continue
+		}
+		if al.pins(dir) {
+			out = append(out, al)
+		}
 	}
-	pkgDir, err := resolveLockedPkgDir(cachedDir, dep.Module, impPath)
-	if err != nil {
-		return "", false
+	return out
+}
+
+// pinnedModuleDir reports whether some active lock pins dir as a fetched module.
+func pinnedModuleDir(dir string) bool {
+	lockState.Lock()
+	defer lockState.Unlock()
+	for _, al := range lockState.active {
+		if al.pins(dir) {
+			return true
+		}
 	}
-	return pkgDir, true
+	return false
+}
+
+func (al activeLock) pins(dir string) bool {
+	for _, dep := range al.lk.Dependencies {
+		if cd, err := modCacheDir(al.cacheRoot, dep.Module, dep.Commit); err == nil && samePath(cd, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// lockCheckKey marks a context that proves packages of locked modules for verifyAionLock or
+// mod tidy; their loads skip the lock gate, whose root may be the one being checked.
+type lockCheckKey struct{}
+
+func lockCheckCtx() context.Context {
+	return context.WithValue(context.Background(), lockCheckKey{}, true)
+}
+
+// lockGate verifies, once per process and lock content, the aion.lock of the module that
+// holds path. Modules fetched under an active lock are covered by that lock.
+func lockGate(path string) *Diagnostic {
+	mod, ok := findAionMod(path)
+	if !ok || pinnedModuleDir(mod.Root) {
+		return nil
+	}
+	if _, err := ensureAionLock(mod); err != nil {
+		return diagAt(path, Span{}, "E309_LOCK_MISMATCH", err.Error())
+	}
+	return nil
 }
 
 // fetchGitModule clones a Git repository into the content-addressed cache at the exact commit
@@ -486,7 +781,7 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 		if rel != "." {
 			impPath = modPath + "/" + filepath.ToSlash(rel)
 		}
-		depCerts, clean, d, aerr := autoProveDepsWithCache(dir, nil, certCacheDir)
+		depCerts, clean, d, aerr := autoProveDepsKeyed(lockCheckCtx(), dir, nil, certCacheDir, nil, nil, nil)
 		if aerr != nil {
 			return nil, fmt.Errorf("%s: %v", impPath, aerr)
 		}
@@ -494,7 +789,7 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 			clean()
 			return nil, fmt.Errorf("%s: [%s] %s", impPath, d.ErrorCode, d.Message)
 		}
-		u, ld, lerr := loadUnit(dir, depCerts)
+		u, ld, lerr := loadUnitTrusted(dir, depCerts, nil, DepTrust{inLockCheck: true})
 		clean()
 		if lerr != nil {
 			return nil, fmt.Errorf("%s: %v", impPath, lerr)
@@ -536,88 +831,126 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 	return locked, nil
 }
 
-var verifyingLockRoots = map[string]bool{}
-
-// verifyAionLock checks that `aion.lock` matches `aion.mod` requires, every cached module
-// exists and matches its pinned `tree_hash`, and every locked package source/cert hash matches.
+// verifyAionLock checks that `aion.lock` pins exactly the requires of `aion.mod`, every cached module matches its `tree_hash`, and every locked package proves
+// live to its pinned source/cert hash. It always checks again; loads use ensureAionLock.
 func verifyAionLock(mod *AionMod) error {
+	_, err := lockVerify(mod, true)
+	return err
+}
+
+// ensureAionLock is verifyAionLock done once per root, requires and lock content in this
+// process, failures included; concurrent callers wait for the one run.
+func ensureAionLock(mod *AionMod) (*AionLock, error) {
+	return lockVerify(mod, false)
+}
+
+func lockVerify(mod *AionMod, fresh bool) (*AionLock, error) {
 	if mod == nil {
-		return nil
+		return nil, nil
 	}
-	if verifyingLockRoots[mod.Root] {
-		return nil
-	}
-	verifyingLockRoots[mod.Root] = true
-	defer delete(verifyingLockRoots, mod.Root)
-	lk, exists, err := loadAionLock(mod.Root)
+	lk, raw, exists, err := loadAionLockRaw(mod.Root)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	cacheRoot, cerr := aionPkgCacheRoot()
+	reqs, _ := json.Marshal(mod.Requires)
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%d\x00", filepath.Clean(mod.Root), cacheRoot, reqs, mod.BadRequire, len(raw))
+	h.Write(raw)
+	key := hex.EncodeToString(h.Sum(nil))
+
+	lockState.Lock()
+	run, ok := lockState.runs[key]
+	if ok && fresh {
+		select {
+		case <-run.done:
+			ok = false
+		default:
+		}
+	}
+	if ok {
+		lockState.Unlock()
+		<-run.done
+		if run.err == nil && run.lk != nil {
+			setActiveLock(mod.Root, activeLock{run.lk, cacheRoot})
+		}
+		return run.lk, run.err
+	}
+	run = &lockRun{done: make(chan struct{})}
+	lockState.runs[key] = run
+	lockState.Unlock()
+	defer close(run.done)
+	if cerr != nil && exists {
+		run.err = cerr
+	} else {
+		run.lk, run.err = verifyLockNow(mod, lk, exists, cacheRoot)
+	}
+	return run.lk, run.err
+}
+
+func verifyLockNow(mod *AionMod, lk *AionLock, exists bool, cacheRoot string) (*AionLock, error) {
+	if err := checkModRequires(mod); err != nil {
+		return nil, err
 	}
 	if !exists {
 		if len(mod.Requires) > 0 {
-			return fmt.Errorf("E309_LOCK_MISMATCH: aion.mod declares %d require(s) but aion.lock is missing (run `aionc mod tidy`)", len(mod.Requires))
+			return nil, fmt.Errorf("E309_LOCK_MISMATCH: aion.mod declares %d require(s) but aion.lock is missing (run `aionc mod tidy`)", len(mod.Requires))
 		}
-		return nil
+		return nil, nil
 	}
-	byMod := map[string]LockedDep{}
-	for _, dep := range lk.Dependencies {
-		byMod[dep.Module] = dep
+	if err := checkLockShape(lk); err != nil {
+		return nil, err
 	}
-	for _, req := range mod.Requires {
-		dep, ok := byMod[req.Module]
-		if !ok {
-			return fmt.Errorf("E309_LOCK_MISMATCH: required module %q missing from aion.lock (run `aionc mod tidy`)", req.Module)
-		}
-		if dep.RequestedRef != req.Ref {
-			return fmt.Errorf("E309_LOCK_MISMATCH: module %q ref mismatch (aion.mod=%q, aion.lock=%q; run `aionc mod tidy`)", req.Module, req.Ref, dep.RequestedRef)
-		}
-		wantURL, uerr := resolveGitURL(mod.Root, req.Module, req.URL)
-		if uerr != nil {
-			return uerr
-		}
-		if dep.URL != wantURL {
-			return fmt.Errorf("E309_LOCK_MISMATCH: module %q URL mismatch (aion.mod=%q, aion.lock=%q)", req.Module, wantURL, dep.URL)
-		}
+	if err := checkLockClosure(mod, lk, cacheRoot); err != nil {
+		return nil, err
 	}
-	cacheRoot, err := aionPkgCacheRoot()
+	// Fetched modules import their own requires through this lock while being proved.
+	al := activeLock{lk, cacheRoot}
+	setActiveLock(mod.Root, al)
+	if err := proveLockedPackages(mod, lk, cacheRoot); err != nil {
+		clearActiveLock(mod.Root, lk)
+		return nil, err
+	}
+	return lk, nil
+}
+
+// modulePkgPaths lists the import paths of the library packages in the module at cachedDir.
+func modulePkgPaths(cachedDir, module string) ([]string, error) {
+	dirs, err := discoverModulePackages(cachedDir, module)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("E309_LOCK_MISMATCH: failed to enumerate packages in %q: %v", module, err)
 	}
+	var out []string
+	for _, d := range dirs {
+		rel, rerr := filepath.Rel(cachedDir, d)
+		if rerr != nil {
+			return nil, rerr
+		}
+		imp := module
+		if rel != "." {
+			imp = module + "/" + filepath.ToSlash(rel)
+		}
+		out = append(out, imp)
+	}
+	return out, nil
+}
+
+// proveLockedPackages checks that every locked package is listed, loads to its source_hash and
+// proves live to its cert_hash.
+func proveLockedPackages(mod *AionMod, lk *AionLock, cacheRoot string) error {
 	certCacheDir := filepath.Join(mod.Root, ".aion", "certs")
 	for _, dep := range lk.Dependencies {
 		cachedDir, merr := modCacheDir(cacheRoot, dep.Module, dep.Commit)
 		if merr != nil {
 			return merr
 		}
-		if st, serr := os.Stat(cachedDir); serr != nil || !st.IsDir() {
-			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %s@%s missing at %s (run `aionc mod tidy`)", dep.Module, dep.Commit[:minInt(12, len(dep.Commit))], cachedDir)
-		}
-		gotTree, herr := hashModuleTree(cachedDir)
-		if herr != nil {
-			return herr
-		}
-		if gotTree != dep.TreeHash {
-			return fmt.Errorf("E309_LOCK_MISMATCH: cached module %q tree_hash mismatch (expected %s, got %s)", dep.Module, dep.TreeHash, gotTree)
-		}
 		// Reject lockfiles that strip or omit library packages present in the cached module tree.
-		discDirs, derr := discoverModulePackages(cachedDir, dep.Module)
+		imps, derr := modulePkgPaths(cachedDir, dep.Module)
 		if derr != nil {
-			return fmt.Errorf("E309_LOCK_MISMATCH: failed to enumerate packages in %q: %v", dep.Module, derr)
+			return derr
 		}
-		lockedPkgSet := make(map[string]bool, len(dep.Packages))
-		for _, lp := range dep.Packages {
-			lockedPkgSet[lp.ImportPath] = true
-		}
-		for _, ddir := range discDirs {
-			rel, rerr := filepath.Rel(cachedDir, ddir)
-			if rerr != nil {
-				return rerr
-			}
-			wantImp := dep.Module
-			if rel != "." {
-				wantImp = dep.Module + "/" + filepath.ToSlash(rel)
-			}
-			if !lockedPkgSet[wantImp] {
+		for _, wantImp := range imps {
+			if !slicesContainsPkg(dep.Packages, wantImp) {
 				return fmt.Errorf("E309_LOCK_MISMATCH: module %q omits package %q from aion.lock", dep.Module, wantImp)
 			}
 		}
@@ -654,7 +987,7 @@ func verifyAionLock(mod *AionMod) error {
 				}
 			}
 			// Always re-prove locked package live so unsigned local caches can never bypass verification.
-			depCerts, clean, d, aerr := autoProveDepsWithCache(pkgDir, nil, "")
+			depCerts, clean, d, aerr := autoProveDepsKeyed(lockCheckCtx(), pkgDir, nil, "", nil, nil, nil)
 			if aerr != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: failed to verify locked package %q: %v", lp.ImportPath, aerr)
 			}
@@ -662,7 +995,7 @@ func verifyAionLock(mod *AionMod) error {
 				clean()
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q deps failed: %s", lp.ImportPath, d.Message)
 			}
-			u, ld, lerr := loadUnit(pkgDir, depCerts)
+			u, ld, lerr := loadUnitTrusted(pkgDir, depCerts, nil, DepTrust{inLockCheck: true})
 			clean()
 			if lerr != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %v", lp.ImportPath, lerr)
@@ -840,11 +1173,17 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
+	if err := checkModRequires(mod); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	prevLock, hasPrev, _ := loadAionLock(mod.Root)
 	prevByMod := map[string]LockedDep{}
 	if hasPrev && prevLock != nil {
 		for _, d := range prevLock.Dependencies {
-			prevByMod[d.Module] = d
+			if _, dup := prevByMod[d.Module]; !dup {
+				prevByMod[d.Module] = d
+			}
 		}
 	}
 	certCacheDir := filepath.Join(mod.Root, ".aion", "certs")
@@ -858,24 +1197,27 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 		Aion:         aionVer,
 		Dependencies: []LockedDep{},
 	}
+	var w lockWants
 	for _, req := range mod.Requires {
-		if err := validateModPath(req.Module); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		if err := validateGitRef(req.Ref); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
 		gitURL, err := resolveGitURL(mod.Root, req.Module, req.URL)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
+		if err := w.add(req, gitURL, "aion.mod", true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+	}
+	var cachedDirs []string
+	for i := 0; i < len(w.order); i++ {
+		name := w.order[i]
+		want := w.m[name]
 		var commit, treeHash, cachedDir string
+		var err error
 		reused := false
-		if !upgradeAll && req.Module != upgradeOnlyMod {
-			if prev, okP := prevByMod[req.Module]; okP && prev.RequestedRef == req.Ref && prev.URL == gitURL {
+		if !upgradeAll && name != upgradeOnlyMod {
+			if prev, okP := prevByMod[name]; okP && prev.RequestedRef == want.ref && prev.URL == want.url {
 				if cdir, cerr := modCacheDir(cacheRoot, prev.Module, prev.Commit); cerr == nil {
 					if gotTree, herr := hashModuleTree(cdir); herr == nil && gotTree == prev.TreeHash {
 						commit, treeHash, cachedDir = prev.Commit, prev.TreeHash, cdir
@@ -885,26 +1227,48 @@ func runModTidyScoped(dir string, upgradeAll bool, upgradeOnlyMod string) int {
 			}
 		}
 		if !reused {
-			commit, treeHash, cachedDir, err = fetchGitModule(cacheRoot, req.Module, gitURL, req.Ref)
+			commit, treeHash, cachedDir, err = fetchGitModule(cacheRoot, name, want.url, want.ref)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to fetch %s@%s: %v\n", req.Module, req.Ref, err)
+				fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to fetch %s@%s: %v\n", name, want.ref, err)
 				return 1
 			}
 		}
-		pkgs, err := certifyModulePackages(cachedDir, req.Module, certCacheDir, mod.StrictCaps)
+		imps, err := modulePkgPaths(cachedDir, name)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to verify %s@%s: %v\n", req.Module, req.Ref, err)
+			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
+		var pkgs []LockedPackage
+		for _, imp := range imps {
+			pkgs = append(pkgs, LockedPackage{ImportPath: imp})
+		}
 		newLock.Dependencies = append(newLock.Dependencies, LockedDep{
-			Module:       req.Module,
-			URL:          gitURL,
-			RequestedRef: req.Ref,
+			Module:       name,
+			URL:          want.url,
+			RequestedRef: want.ref,
 			Commit:       commit,
 			TreeHash:     treeHash,
 			Packages:     pkgs,
 		})
-		fmt.Printf("locked  %s@%s (%s, %d pkg(s) proven)\n", req.Module, req.Ref, commit[:12], len(pkgs))
+		cachedDirs = append(cachedDirs, cachedDir)
+	}
+	if err := checkLockShape(newLock); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	// Proving a module resolves its own requires through the lock being written.
+	provisional := &AionLock{Dependencies: append([]LockedDep(nil), newLock.Dependencies...)}
+	setActiveLock(mod.Root, activeLock{provisional, cacheRoot})
+	defer clearActiveLock(mod.Root, provisional)
+	for i := range newLock.Dependencies {
+		dep := &newLock.Dependencies[i]
+		pkgs, err := certifyModulePackages(cachedDirs[i], dep.Module, certCacheDir, mod.StrictCaps)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "aionc mod tidy: failed to verify %s@%s: %v\n", dep.Module, dep.RequestedRef, err)
+			return 1
+		}
+		dep.Packages = pkgs
+		fmt.Printf("locked  %s@%s (%s, %d pkg(s) proven)\n", dep.Module, dep.RequestedRef, dep.Commit[:12], len(pkgs))
 	}
 	if err := writeAionLock(mod.Root, newLock); err != nil {
 		fmt.Fprintln(os.Stderr, err)
