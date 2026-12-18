@@ -258,14 +258,12 @@ func FuzzMCPSandboxProtocolAndValidation(f *testing.F) {
 			fmt.Sprintf("package main\nfunc main(os OS) i64 {\n    %s := os.dir(\".\")\n    _ = %s.write_str(\"pwn.txt\", \"x\")\n    return 0\n}\n", cleanIdent, cleanIdent),
 			fmt.Sprintf("package main\nextern \"C\" func %s() i64\nfunc main(os OS) i64 {\n    return %s()\n}\n", cleanIdent, cleanIdent),
 		}
-		prevPolicy := activeSandboxPolicy
-		activeSandboxPolicy = roPolicy
-		defer func() { activeSandboxPolicy = prevPolicy }()
 		for _, snip := range forbiddenSnippets {
 			parsed, pdiag := parseFile("fuzz_sbx.ao", snip)
 			if pdiag != nil {
 				continue // keyword collision (e.g. cleanIdent == "func") is fine
 			}
+			parsed.Sandbox = roPolicy
 			if cdiag := checkFileEx(parsed, true); cdiag == nil {
 				t.Fatalf("SECURITY BUG: forbidden sandbox snippet passed checkFileEx:\n%s", snip)
 			}

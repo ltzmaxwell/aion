@@ -62,4 +62,4 @@ func viperProcessAlive(pid int) bool {
 	return false
 }
 
-func lockFile(f *os.File) error { return nil }
+func tryLockFile(f *os.File) (bool, error) { return true, nil }

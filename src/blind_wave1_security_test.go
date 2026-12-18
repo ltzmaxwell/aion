@@ -110,9 +110,7 @@ func main(os OS) i64 {
 			} else if !strings.Contains(diag.Message, tc.want) {
 				t.Fatalf("expected %q in diagnostic, got: [%s] %s", tc.want, diag.ErrorCode, diag.Message)
 			}
-			pol := defaultSandboxPolicy()
-			activeSandboxPolicy = pol
-			defer func() { activeSandboxPolicy = nil }()
+			f.Sandbox = defaultSandboxPolicy()
 			if diag := checkFileEx(f, true); diag == nil {
 				t.Fatalf("sandbox accepted impure contract in %s", tc.name)
 			} else if diag.ErrorCode != "E108_SANDBOX_CAP_DENIED" && diag.ErrorCode != "E107_CAPABILITY_MISSING" {

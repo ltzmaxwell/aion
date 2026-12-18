@@ -80,6 +80,16 @@ type ViperConfig struct {
 	BoogiePath         string
 	CacheDir           string
 	OptElide           bool // --viper-opt: feed Viper-proven safety checks into ProofElisions
+	// Ctx cancels solver runs: their process groups are killed and daemon jobs discarded.
+	Ctx context.Context
+}
+
+// runCtx is the context solver runs obey; nil means never cancelled.
+func (c ViperConfig) runCtx() context.Context {
+	if c.Ctx == nil {
+		return context.Background()
+	}
+	return c.Ctx
 }
 
 // ViperMethodTiming records per-method verification duration for `--viper-profile`.
@@ -626,6 +636,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 			if derr == nil {
 				return out, errS, code, nil
 			}
+			if err := cfg.runCtx().Err(); err != nil {
+				return "", "", 1, fmt.Errorf("viper %s cancelled: %w", backend, err)
+			}
 			// Try once more, with a new server when this one is gone, then use a one-shot run.
 			used, _ := loadViperDaemonState()
 			dropViperDaemon(used)
@@ -661,7 +674,7 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		args = append(args, absVpr)
 
 		timeout := viperExecTimeout(backend)
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(cfg.runCtx(), timeout)
 		defer cancel()
 		cmd, _, cleanup, err := newConfinedViperCmdWithBoogie(ctx, nativeJava, args, nativeJar, z3, nativeBoogie, filepath.Dir(absVpr), 0, cfg.NoSandbox)
 		if err != nil {
@@ -672,6 +685,9 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		cmd.Stdout = &out
 		cmd.Stderr = &errB
 		runErr := cmd.Run()
+		if err := cfg.runCtx().Err(); err != nil {
+			return out.String(), errB.String(), 1, fmt.Errorf("viper %s cancelled: %w", backend, err)
+		}
 		if ctx.Err() != nil {
 			return out.String(), errB.String(), 1, fmt.Errorf("viper %s timed out after %v: %w", backend, timeout, ctx.Err())
 		}
@@ -816,13 +832,21 @@ func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
 	return true
 }
 
+// viperExec runs one solver job unless cfg's context is already done.
+func viperExec(path, backend string, cfg ViperConfig) (string, string, int, error) {
+	if err := cfg.runCtx().Err(); err != nil {
+		return "", "", 1, fmt.Errorf("viper %s not run: %w", backend, err)
+	}
+	return viperExecFn(path, backend, cfg)
+}
+
 var reViperCrash = regexp.MustCompile(`None\.get|\b(?:java|scala)\.[\w.$]*(?:Exception|Error)\b|(?m)^\s*\[0\] Verification failed: `)
 
 // runViperBackend runs the solver and retries once when Viper itself crashed, which it does at random
 // on a busy machine. crashed means the last run says nothing about the program.
 func runViperBackend(path, backend string, cfg ViperConfig) (stdout, stderr string, code int, crashed bool, err error) {
 	for try := 0; try < 2; try++ {
-		stdout, stderr, code, err = viperExecFn(path, backend, cfg)
+		stdout, stderr, code, err = viperExec(path, backend, cfg)
 		crashed = err == nil && !viperBackendSucceeded(stdout, stderr, code) && reViperCrash.MatchString(stdout+"\n"+stderr)
 		if !crashed {
 			break
@@ -1329,7 +1353,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 			!strings.Contains(comb, "out of memory") && !strings.Contains(comb, "prover crashed") {
 			cexCfg := cfg
 			cexCfg.WantCounterexample = true
-			if cOut, cErr, cCode, cRunErr := viperExecFn(vprPath, backend, cexCfg); cRunErr == nil && !viperBackendSucceeded(cOut, cErr, cCode) {
+			if cOut, cErr, cCode, cRunErr := viperExec(vprPath, backend, cexCfg); cRunErr == nil && !viperBackendSucceeded(cOut, cErr, cCode) {
 				cComb := strings.TrimSpace(cOut + "\n" + cErr)
 				if cMapped := sm.ParseSiliconCarbonErrors(cComb, f.Path); len(cMapped) > 0 && len(cMapped[0].Counterexample) > 0 {
 					mapped = cMapped
