@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -149,11 +151,38 @@ func runMCPSandboxCLI(args []string) int {
 	return serveMCPSandbox(os.Stdin, os.Stdout, policy)
 }
 
+// errMCPLineTooLong ends a session whose request line goes on past mcpLineHardLimit.
+var errMCPLineTooLong = errors.New("request line exceeds the hard limit; closing the session")
+
+// An oversized line is skipped so the session can go on, but only up to this many bytes.
+func mcpLineHardLimit(maxBytes int) int { return 32 * maxBytes }
+
+// redactHostPaths hides the host's temp folder, which names the user, in tool output.
+func redactHostPaths(s string) string {
+	tmp := filepath.Clean(os.TempDir())
+	roots := []string{tmp}
+	if real, err := filepath.EvalSymlinks(tmp); err == nil && real != tmp {
+		roots = append(roots, real)
+	}
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
+	for _, r := range roots {
+		if len(r) > 1 {
+			s = strings.ReplaceAll(s, r, "$TMPDIR")
+		}
+	}
+	return s
+}
+
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
 	var buf bytes.Buffer
 	exceeded := false
+	total := 0
 	for {
 		frag, isPrefix, err := r.ReadLine()
+		total += len(frag)
+		if isPrefix && err == nil && total > mcpLineHardLimit(maxBytes) {
+			return nil, true, errMCPLineTooLong
+		}
 		if !exceeded {
 			if buf.Len()+len(frag) > maxBytes {
 				exceeded = true
@@ -400,7 +429,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !res.OK,
 				},
@@ -423,7 +452,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -466,7 +495,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -501,7 +530,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -527,26 +556,51 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 	if err := os.WriteFile(aoPath, []byte(code), 0o644); err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
-	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(aoPath, policy)
+	// Same whole-build deadline as aion_sandbox_run, z3 queries included.
+	limit := sandboxBuildTimeout(policy)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	timedOut := func(stage string) map[string]any {
+		if ctx.Err() == nil {
+			return nil
+		}
+		msg := fmt.Sprintf("proof check exceeded the sandbox build timeout (%v)", limit)
+		return map[string]any{"ok": false, "stage": stage, "error_code": "E108_SANDBOX_TIMEOUT", "message": msg, "error": msg}
+	}
+
+	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(ctx, aoPath, policy)
+	if r := timedOut("load"); r != nil {
+		cleanDeps()
+		return r
+	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
-	defer cleanDeps()
 	if d != nil {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
 
 	u, diag, err := loadUnitIn(aoPath, autoCerts, policy)
+	if r := timedOut("load"); r != nil {
+		return r
+	}
 	if err != nil {
 		return map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}
 	if diag != nil {
 		return map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
 	}
-	if d := checkFile(u.File); d != nil {
+	d = checkFile(u.File)
+	if r := timedOut("check"); r != nil {
+		return r
+	}
+	if d != nil {
 		return map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
-	obs, d := proveFile(u.File)
+	obs, d := proveFileCtx(ctx, u.File)
+	if r := timedOut("prove"); r != nil {
+		return r
+	}
 	if d == nil {
 		d = refuseNopanic(u.File)
 	}
@@ -636,8 +690,17 @@ func validateMCPFnFilter(f *File, fnFilter string) (map[string]bool, *Diagnostic
 }
 
 // loadMCPSandboxUnit loads, checks and proves the imports of aoPath under policy.
+// It has the same whole-build deadline as aion_sandbox_run.
 func loadMCPSandboxUnit(aoPath string, policy *SandboxPolicy) (*Unit, map[string]any) {
-	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(aoPath, policy)
+	limit := sandboxBuildTimeout(policy)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	autoCerts, cleanDeps, d, err := autoProveDepsSandbox(ctx, aoPath, policy)
+	if ctx.Err() != nil {
+		cleanDeps()
+		msg := fmt.Sprintf("loading exceeded the sandbox build timeout (%v)", limit)
+		return nil, map[string]any{"ok": false, "stage": "load", "error_code": "E108_SANDBOX_TIMEOUT", "message": msg, "error": msg}
+	}
 	if err != nil {
 		return nil, map[string]any{"ok": false, "stage": "load", "error": err.Error()}
 	}

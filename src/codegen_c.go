@@ -64,7 +64,8 @@ static int64_t aion_threads_running = 0;
 static AION_NORETURN_COLD void aion_fail(const char* msg);
 
 static inline void aion_mem_track_add(int64_t bytes) {
-    if (bytes <= 0) return;
+    if (AION_UNLIKELY(bytes < 0)) aion_fail("negative allocation size");
+    if (bytes == 0) return;
 #ifdef AION_SINGLE_THREADED
     int64_t cur = (aion_live_bytes += bytes);
 #else
@@ -87,6 +88,31 @@ static inline void aion_mem_track_sub(int64_t bytes) {
 #else
     __atomic_sub_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
 #endif
+}
+
+// Scratch buffers outside the RC heap, counted against AION_MAX_MEM_BYTES. Always atomic:
+// GPU kernels call these from worker threads even in single-threaded programs.
+static inline void* aion_scratch_alloc(int64_t count, int64_t elem, int zero) {
+    if (count < 0 || elem <= 0 || count > INT64_MAX / elem) aion_fail("allocation size overflow");
+    int64_t bytes = count * elem;
+    int64_t cur = __atomic_add_fetch(&aion_live_bytes, bytes, __ATOMIC_RELAXED);
+#ifdef AION_MAX_MEM_BYTES
+    if (cur > AION_MAX_MEM_BYTES) {
+        fprintf(stderr, "sandbox violation: memory limit exceeded (%lld > %lld bytes)\n", (long long)cur, (long long)AION_MAX_MEM_BYTES);
+        exit(98);
+    }
+#else
+    (void)cur;
+#endif
+    void* p = zero ? calloc(count ? (size_t)count : 1U, (size_t)elem) : malloc(bytes ? (size_t)bytes : 1U);
+    if (!p) aion_fail("out of memory");
+    return p;
+}
+
+static inline void aion_scratch_free(void* p, int64_t count, int64_t elem) {
+    if (!p) return;
+    free(p);
+    __atomic_sub_fetch(&aion_live_bytes, count * elem, __ATOMIC_RELAXED);
 }
 
 static inline void aion_arena_chunk_release(AionArenaChunk* c) {
@@ -375,6 +401,7 @@ static void aion_drop_run(void* ptr, void (*fn)(void*)) {
         size_t spill_idx = aion_drop_len - 256U;
         if (spill_idx >= aion_drop_cap) {
             size_t nc = aion_drop_cap ? aion_drop_cap * 2U : 256U;
+            aion_mem_track_add((int64_t)((nc - aion_drop_cap) * sizeof(AionDropItem)));
             aion_drop_q = (AionDropItem*)aion_xrealloc(aion_drop_q, nc * sizeof(AionDropItem));
             aion_drop_cap = nc;
         }
@@ -393,6 +420,7 @@ static void aion_drop_run(void* ptr, void (*fn)(void*)) {
         it.fn(it.ptr);
     }
     if (AION_UNLIKELY(aion_drop_q != NULL)) {
+        aion_mem_track_sub((int64_t)(aion_drop_cap * sizeof(AionDropItem)));
         free(aion_drop_q);
         aion_drop_q = NULL;
         aion_drop_cap = 0;

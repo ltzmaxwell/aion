@@ -265,8 +265,7 @@ static AionSliceF32 aion_cap_gpu_bf16_matmul_nt(AionCapGPU g, int64_t m, int64_t
     // Tile rows of W into a small f32 tile buffer (64 rows at a time) so Accelerate cblas_sgemm
     // accelerates both prefill (m > 1) and decode (m == 1) with bounded scratch memory.
     const int64_t TILE_N = 64;
-    float* tile = (float*)malloc((size_t)(TILE_N * k) * sizeof(float));
-    if (!tile) aion_fail("gpu.bf16_matmul_nt: OOM");
+    float* tile = (float*)aion_scratch_alloc(TILE_N * k, (int64_t)sizeof(float), 0);
     for (int64_t j0 = 0; j0 < n; j0 += TILE_N) {
         int64_t bn = (j0 + TILE_N <= n) ? TILE_N : (n - j0);
         const uint8_t* src = raw + j0 * k * 2;
@@ -300,7 +299,7 @@ static AionSliceF32 aion_cap_gpu_bf16_matmul_nt(AionCapGPU g, int64_t m, int64_t
             }
         }
     }
-    free(tile);
+    aion_scratch_free(tile, TILE_N * k, (int64_t)sizeof(float));
     return out;
 }
 
@@ -373,7 +372,7 @@ static void aion_q8_matmul_chunk(void* raw, size_t cidx) {
     int64_t r0 = (int64_t)cidx * 16;
     int64_t r1 = r0 + 16;
     if (r1 > ctx->rows) r1 = ctx->rows;
-    float* accs = (float*)malloc((size_t)ctx->m * sizeof(float));
+    float* accs = (float*)aion_scratch_alloc(ctx->m, (int64_t)sizeof(float), 0);
     for (int64_t r = r0; r < r1; r++) {
         const uint8_t* rp = ctx->qd + r * ctx->row_bytes;
         for (int64_t t = 0; t < ctx->m; t++) accs[t] = 0.0f;
@@ -392,7 +391,7 @@ static void aion_q8_matmul_chunk(void* raw, size_t cidx) {
         }
         for (int64_t t = 0; t < ctx->m; t++) ctx->od[t * ctx->rows + r] = accs[t];
     }
-    free(accs);
+    aion_scratch_free(accs, ctx->m, (int64_t)sizeof(float));
 }
 
 // Batched GGUF Q8_0 matrix-matrix multiply: out[m, rows] = x[m, cols] @ Q8_0[rows, cols]^T.
@@ -529,10 +528,11 @@ static void aion_attn_fwd_work(void* raw, size_t bh_idx) {
     int64_t seq_len = ctx->seq_len;
     int64_t head_dim = ctx->head_dim;
 
-    float* qh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-    float* kh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-    float* vh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
-    float* oh = (float*)malloc((size_t)(seq_len * head_dim) * sizeof(float));
+    const int64_t thd = seq_len * head_dim, fsz = (int64_t)sizeof(float);
+    float* qh = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* kh = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* vh = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* oh = (float*)aion_scratch_alloc(thd, fsz, 0);
     float* pb = ctx->pd + bh * seq_len * seq_len;
 
     for (int64_t t = 0; t < seq_len; t++) {
@@ -571,7 +571,8 @@ static void aion_attn_fwd_work(void* raw, size_t bh_idx) {
         memcpy(ctx->od + row * ctx->q_dim + h * head_dim, oh + t * head_dim, (size_t)head_dim * sizeof(float));
     }
 
-    free(qh); free(kh); free(vh); free(oh);
+    aion_scratch_free(qh, thd, fsz); aion_scratch_free(kh, thd, fsz);
+    aion_scratch_free(vh, thd, fsz); aion_scratch_free(oh, thd, fsz);
 }
 
 // Checks the attention sizes. Every key/value head serves n_heads / n_kv_heads query heads, so the
@@ -644,16 +645,15 @@ static void aion_attn_bwd_work(void* raw, size_t bk_idx) {
     int64_t seq_len = ctx->seq_len;
     int64_t head_dim = ctx->head_dim;
 
-    size_t thd_bytes = (size_t)(seq_len * head_dim) * sizeof(float);
-    size_t tt_bytes = (size_t)(seq_len * seq_len) * sizeof(float);
-    float* kh  = (float*)malloc(thd_bytes);
-    float* vh  = (float*)malloc(thd_bytes);
-    float* dkh = (float*)calloc((size_t)(seq_len * head_dim), sizeof(float));
-    float* dvh = (float*)calloc((size_t)(seq_len * head_dim), sizeof(float));
-    float* qh  = (float*)malloc(thd_bytes);
-    float* doh = (float*)malloc(thd_bytes);
-    float* dqh = (float*)malloc(thd_bytes);
-    float* dp  = (float*)malloc(tt_bytes);
+    const int64_t thd = seq_len * head_dim, tt = seq_len * seq_len, fsz = (int64_t)sizeof(float);
+    float* kh  = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* vh  = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* dkh = (float*)aion_scratch_alloc(thd, fsz, 1);
+    float* dvh = (float*)aion_scratch_alloc(thd, fsz, 1);
+    float* qh  = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* doh = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* dqh = (float*)aion_scratch_alloc(thd, fsz, 0);
+    float* dp  = (float*)aion_scratch_alloc(tt, fsz, 0);
 
     for (int64_t t = 0; t < seq_len; t++) {
         int64_t row = b * seq_len + t;
@@ -704,7 +704,10 @@ static void aion_attn_bwd_work(void* raw, size_t bk_idx) {
         memcpy(ctx->dvd + row * ctx->kv_dim + kvh * head_dim, dvh + t * head_dim, (size_t)head_dim * sizeof(float));
     }
 
-    free(kh); free(vh); free(dkh); free(dvh); free(qh); free(doh); free(dqh); free(dp);
+    aion_scratch_free(kh, thd, fsz); aion_scratch_free(vh, thd, fsz);
+    aion_scratch_free(dkh, thd, fsz); aion_scratch_free(dvh, thd, fsz);
+    aion_scratch_free(qh, thd, fsz); aion_scratch_free(doh, thd, fsz);
+    aion_scratch_free(dqh, thd, fsz); aion_scratch_free(dp, tt, fsz);
 }
 
 // Multi-core race-free Apple Accelerate/AMX Causal Multi-Head / GQA Attention Backward.

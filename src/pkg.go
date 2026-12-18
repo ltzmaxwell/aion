@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -464,15 +465,16 @@ func autoProveDepsWithCache(path string, existingCerts []string, cacheDir string
 }
 
 func autoProveDepsWithCacheEx(path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig) ([]string, func(), *Diagnostic, error) {
-	return autoProveDepsIn(path, existingCerts, cacheDir, vpCfg, nil)
+	return autoProveDepsIn(context.Background(), path, existingCerts, cacheDir, vpCfg, nil)
 }
 
-// autoProveDepsSandbox checks and proves the imports of path under sandbox policy pol.
-func autoProveDepsSandbox(path string, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
-	return autoProveDepsIn(path, nil, "", nil, pol)
+// autoProveDepsSandbox checks and proves the imports of path under sandbox policy pol,
+// stopping with ctx's error once ctx is done.
+func autoProveDepsSandbox(ctx context.Context, path string, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
+	return autoProveDepsIn(ctx, path, nil, "", nil, pol)
 }
 
-func autoProveDepsIn(path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
+func autoProveDepsIn(ctx context.Context, path string, existingCerts []string, cacheDir string, vpCfg *ViperConfig, pol *SandboxPolicy) ([]string, func(), *Diagnostic, error) {
 	noop := func() {}
 	var rootImports []Import
 	var base string
@@ -541,6 +543,9 @@ func autoProveDepsIn(path string, existingCerts []string, cacheDir string, vpCfg
 		if have[imp.Name] {
 			return nil, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if visiting[imp.Name] {
 			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
 				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
@@ -583,8 +588,11 @@ func autoProveDepsIn(path string, existingCerts []string, cacheDir string, vpCfg
 		if cd != nil {
 			return cd, nil
 		}
-		obs, pd := proveFile(du.File)
+		obs, pd := proveFileCtx(ctx, du.File)
 		if pd != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return pd, nil
 		}
 		if vpCfg == nil || !vpCfg.Enabled {
@@ -690,12 +698,18 @@ func isPathWithinRoot(root, p string) bool {
 	return true
 }
 
+// sandboxStdlibRootForTests replaces the executable's location in `go test`, whose binary
+// lives in a build cache; nothing outside tests sets it.
+var sandboxStdlibRootForTests string
+
 // resolveFixedStdlibRoot returns the canonical stdlib root directory for sandboxed
-// builds. It deliberately ignores AION_STDLIB and aion.mod so untrusted environments
-// or repositories cannot redirect std/* imports to arbitrary code.
+// builds. It deliberately ignores AION_STDLIB, aion.mod and the working directory so
+// untrusted environments or repositories cannot redirect std/* imports to arbitrary code.
 func resolveFixedStdlibRoot() (string, error) {
 	var candidates []string
-	if exe, err := os.Executable(); err == nil {
+	if sandboxStdlibRootForTests != "" {
+		candidates = append(candidates, sandboxStdlibRootForTests)
+	} else if exe, err := os.Executable(); err == nil {
 		if realExe, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = realExe
 		}
@@ -707,11 +721,6 @@ func resolveFixedStdlibRoot() (string, error) {
 			filepath.Join(exeDir, "stdlib"),
 		)
 	}
-	candidates = append(candidates,
-		filepath.Join("src", "stdlib"),
-		"stdlib",
-		filepath.Join("..", "src", "stdlib"),
-	)
 	for _, c := range candidates {
 		st, err := os.Stat(c)
 		if err != nil || !st.IsDir() {

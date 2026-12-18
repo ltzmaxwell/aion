@@ -1173,7 +1173,11 @@ func loadProveAssistFile(filename, src string, opts ProveAssistOptions) (*File, 
 	if err := os.WriteFile(loadPath, []byte(src), 0o644); err != nil {
 		return nil, err
 	}
-	autoCerts, cleanDeps, dd, err := autoProveDepsIn(loadPath, nil, "", nil, pol)
+	ctx := opts.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	autoCerts, cleanDeps, dd, err := autoProveDepsIn(ctx, loadPath, nil, "", nil, pol)
 	if err != nil {
 		return nil, err
 	}
