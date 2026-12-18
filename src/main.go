@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,7 +24,7 @@ Core commands (SPEC.md):
   fmt          Format .ao files into canonical style (-w, --check, -d)
   version      Print aionc version, spec, commit, and platform (--json)
   verify-cert  Verify a content-addressed .cert.json against source (--min-obligations N, --pubkey, --offline, --dep-cert)
-  cert         Certificate tools: cert keygen [-o <prefix>] | cert export-gnosight [--pkg-path <p>] [--pubkey <pub>] [-o <out>] <cert.json>
+  cert         Certificate tools: cert keygen [-o <prefix>] | cert export-gnosight [--pkg-path <p>] [--pubkey <pub>] [--allow-unsigned] [-o <out>] <cert.json>
   sandbox      Run code in the 3-layer capability + OS kernel sandbox (pre-audit)
   mcp-sandbox  Serve the sandbox over stdio MCP JSON-RPC (pre-audit)
   emit-smt     Emit QF_LIA SMT-LIB2 verification queries
@@ -94,7 +95,7 @@ var commandArgs = map[string]argSpec{
 	"mod graph":            {"", "", 1, false},
 	"mod verify":           {"--viper --offline --no-viper-daemon", "--pubkey --backend --viper-backend", 1, false},
 	"cert keygen":          {"", "-o", 0, false},
-	"cert export-gnosight": {"-h --help", "--pkg-path --scope --pubkey -o --out", 1, false},
+	"cert export-gnosight": {"-h --help --allow-unsigned", "--pkg-path --scope --pubkey -o --out", 1, false},
 	"init":                 {"-h --help", "-m --module", 1, false},
 	"clean":                {"", "", 1, false},
 	"version":              {"--json", "", 0, false},
@@ -262,7 +263,7 @@ func main() {
 		if len(os.Args) >= 3 && os.Args[2] == "export-gnosight" {
 			os.Exit(runCertExportGnoSightCLI(os.Args[3:]))
 		}
-		fmt.Fprintln(os.Stderr, "usage: aionc cert <keygen [-o <prefix>] | export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [-o <out.json>] <cert.json>>")
+		fmt.Fprintln(os.Stderr, "usage: aionc cert <keygen [-o <prefix>] | export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [--allow-unsigned] [-o <out.json>] <cert.json>>")
 		os.Exit(2)
 	}
 	if cmd == "mod" {
@@ -490,6 +491,7 @@ func main() {
 			if i+1 < len(args) {
 				i++
 				gpCfg.Backend = args[i]
+				gpCfg.BackendExplicit = true
 			}
 		case "--viper-backend":
 			if i+1 < len(args) {
@@ -643,8 +645,17 @@ func main() {
 			pos = append(pos, args[i])
 		}
 	}
+	trust := DepTrust{Viper: &vpCfg}
+	if verifyPubKey != "" {
+		pk, kerr := loadEd25519PublicKey(verifyPubKey)
+		if kerr != nil {
+			fmt.Fprintln(os.Stderr, kerr)
+			os.Exit(2)
+		}
+		trust.PubKey = pk
+	}
 	if cmd == "test" {
-		os.Exit(runTestsWith(pos, depCerts, cSources, verbose, asJSON, &vpCfg))
+		os.Exit(runTestsWith(pos, depCerts, cSources, verbose, asJSON, &vpCfg, trust.PubKey))
 	}
 	if len(pos) > 0 {
 		filePath = pos[0]
@@ -658,12 +669,16 @@ func main() {
 	}
 
 	cleanupDeps := func() {}
-	if cmd == "run" {
+	mod, hasMod := findAionMod(filePath)
+	autoMod := hasMod && mod.AutoCerts
+	// A --dep-cert not signed with --pubkey is only taken after its package is proved again.
+	if cmd == "run" || !noAutoCerts && (len(depCerts) > 0 || autoMod &&
+		(cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr")) {
 		cacheDir := ""
-		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
+		if autoMod {
 			cacheDir = filepath.Join(mod.Root, ".aion", "certs")
 		}
-		autoCerts, clean, d, err := autoProveDepsWithCacheEx(filePath, depCerts, cacheDir, &vpCfg)
+		autoCerts, clean, d, err := autoProveDepsKeyed(context.Background(), filePath, depCerts, cacheDir, &vpCfg, nil, trust.PubKey)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
@@ -674,25 +689,10 @@ func main() {
 		}
 		depCerts = autoCerts
 		cleanupDeps = clean
-	} else if (cmd == "check" || cmd == "build" || cmd == "emit-smt" || cmd == "emit-gno" || cmd == "emit-vpr") && !noAutoCerts {
-		if mod, ok := findAionMod(filePath); ok && mod.AutoCerts {
-			cacheDir := filepath.Join(mod.Root, ".aion", "certs")
-			autoCerts, clean, d, err := autoProveDepsWithCacheEx(filePath, depCerts, cacheDir, &vpCfg)
-			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(2)
-			}
-			if d != nil {
-				printDiagnostic(*d, asJSON)
-				os.Exit(1)
-			}
-			depCerts = autoCerts
-			cleanupDeps = clean
-		}
 	}
 	defer cleanupDeps()
 
-	u, diag, err := loadUnit(filePath, depCerts)
+	u, diag, err := loadUnitTrusted(filePath, depCerts, nil, trust)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -833,7 +833,7 @@ func main() {
 			} else {
 				certBytes = makeCertWithTier2(u, obs, gpInfo, vpInfo)
 			}
-			if err := os.WriteFile(certOut, certBytes, 0o644); err != nil {
+			if err := writeFileAtomic(certOut, certBytes, 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
@@ -915,14 +915,12 @@ func main() {
 			}
 			cvOpts.PubKey = pk
 		}
-		if err := verifyCertWithOptions(u, obs, pos[1], gpCfg, vpCfg, cvOpts); err != nil {
+		got, err := verifyCertSnapshot(u, obs, pos[1], gpCfg, vpCfg, cvOpts)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		if minObligations > 0 {
-			raw, _ := os.ReadFile(pos[1])
-			var got Cert
-			_ = json.Unmarshal(raw, &got)
 			provenCnt := 0
 			for _, o := range got.Obligations {
 				if o.Status == "proven" {

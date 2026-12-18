@@ -381,6 +381,7 @@ if [ "$HAS_VIPER" -eq 1 ]; then
         --dep-cert "$TMP_DIR/audit.cert.json"
         --dep-cert "$TMP_DIR/policy.cert.json"
         --dep-cert "$TMP_DIR/vault.cert.json"
+        --pubkey "$TMP_DIR/custody_org.pub"
     )
     ELIDE_OUT="$("$AIONC" build --no-cache --strict-caps --viper --viper-opt --report-elided "${DEP_FLAGS[@]}" -o "$TMP_DIR/custody_opt" "$CS_DIR/v2_proven_core/gateway/main.ao" 2>&1)"
     echo "  $ELIDE_OUT"
