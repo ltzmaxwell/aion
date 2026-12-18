@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// Audit batch 3, item 19: offline verify-cert holds a signed cert to what online demands.
+// Audit batch 3, item 19: offline and online verify-cert downgrade bypasses.
 
 const b3OffSrc = `package b3off
 
@@ -243,5 +243,88 @@ func TestB3OfflineGnoproveIsChecked(t *testing.T) {
 	req.Backend, req.BackendExplicit = "both", true
 	if err := fx.offline(good, req, ViperConfig{}); err == nil {
 		t.Fatalf("offline --gnoprove-backend both accepted a silicon gnoprove cert")
+	}
+}
+
+// fakeGnoprove stands in for the gnoprove binary: every run reports "verified".
+func fakeGnoprove(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "gnoprove")
+	script := "#!/bin/sh\necho '{\"version\":\"fake-1\",\"verdict\":\"verified\",\"covered\":2,\"dropped\":0,\"vpr_lines\":3}'\n"
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestB3OnlineGnoproveBackendNotReplaced(t *testing.T) {
+	fx := newB3Fixture(t)
+	bin := fakeGnoprove(t)
+	t.Setenv("AION_GNOPROVE", bin) // the re-run without --gnoprove finds it here
+	run := GnoproveConfig{Enabled: true, BinPath: bin, Backend: "silicon", CheckOverflow: true, Vacuity: true, StrictAI: true}
+	gpObs, gi, d := runGnoproveVerify(fx.u.File, run)
+	if d != nil {
+		t.Fatalf("fake gnoprove: %+v", d)
+	}
+	merged := applyTier2Discharge(fx.obs, gi.VerifiedFns, "gnoprove-"+gi.Backend, gpObs)
+	c := certForWithGnoprove(fx.u, merged, gi)
+	b, _ := json.Marshal(c)
+	p := filepath.Join(fx.dir, "gp.cert.json")
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyCertWithOptions(fx.u, fx.obs, p, GnoproveConfig{}, ViperConfig{}, CertVerifyOpts{}); err != nil {
+		t.Fatalf("online verify of genuine gnoprove cert failed: %v", err)
+	}
+	if err := verifyCertWithOptions(fx.u, fx.obs, p, run, ViperConfig{}, CertVerifyOpts{}); err != nil {
+		t.Fatalf("online --gnoprove of genuine gnoprove cert failed: %v", err)
+	}
+	for _, want := range []string{"both", "carbon"} {
+		req := run
+		req.Backend, req.BackendExplicit = want, true
+		if err := verifyCertWithOptions(fx.u, fx.obs, p, req, ViperConfig{}, CertVerifyOpts{}); err == nil {
+			t.Errorf("online --gnoprove-backend %s accepted a silicon cert", want)
+		}
+	}
+	// --gnoprove-backend alone (without --gnoprove) still binds the cert's gnoprove block.
+	req := GnoproveConfig{Backend: "both", BackendExplicit: true}
+	if err := verifyCertWithOptions(fx.u, fx.obs, p, req, ViperConfig{}, CertVerifyOpts{}); err == nil {
+		t.Errorf("online --gnoprove-backend both (no --gnoprove) accepted a silicon cert")
+	}
+}
+
+// Online, every Tier-2 block in a cert is re-checked, and --gnoprove is not answered by Viper.
+func TestB3OnlineEveryTier2BlockChecked(t *testing.T) {
+	needLiveSilicon(t)
+	fx := newB3Fixture(t)
+	cfg := defaultViperConfig()
+	cfg.Enabled = true
+	vpObs, vi, emitted, d := runViperVerify(fx.u.File, cfg)
+	if d != nil || vi == nil || vi.Verdict != "verified" {
+		t.Fatalf("live Silicon: %+v %+v", d, vi)
+	}
+	merged := applyTier2Discharge(fx.obs, vi.VerifiedFns, "viper-"+vi.Backend, vpObs)
+	dischargeNopanic(fx.u.File, merged, emitted, vi)
+	write := func(name string, gp *GnoproveInfo) string {
+		c := certForWithTier2(fx.u, merged, gp, vi)
+		b, _ := json.Marshal(c)
+		p := filepath.Join(fx.dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	vOnly := write("v.cert.json", nil)
+	if err := verifyCertWithOptions(fx.u, fx.obs, vOnly, GnoproveConfig{}, cfg, CertVerifyOpts{}); err != nil {
+		t.Fatalf("online --viper of genuine cert failed: %v", err)
+	}
+	if err := verifyCertWithOptions(fx.u, fx.obs, vOnly, b3GnoproveReq(), ViperConfig{}, CertVerifyOpts{}); err == nil {
+		t.Errorf("online --gnoprove accepted a Viper-only cert")
+	}
+	// An unsigned cert carrying a gnoprove claim must not pass on its Viper block alone.
+	forged := write("forged.cert.json", b3StrongGnoprove())
+	t.Setenv("AION_GNOPROVE", fakeGnoprove(t))
+	if err := verifyCertWithOptions(fx.u, fx.obs, forged, GnoproveConfig{}, ViperConfig{}, CertVerifyOpts{}); err == nil {
+		t.Errorf("online verify accepted an unchecked gnoprove block riding on a Viper cert")
 	}
 }

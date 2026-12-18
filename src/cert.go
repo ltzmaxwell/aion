@@ -531,90 +531,26 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 		return checkOfflineTier2(u, got, gpCfg, vpCfg)
 	}
 
-	// Tier-2 native Viper re-verification path
 	hasViperCert := got.ProverInfo != nil && got.ProverInfo.Viper != nil
-	if vpCfg.Enabled || hasViperCert {
-		if !hasViperCert {
-			return fmt.Errorf("E304_CERT_INVALID: --viper verification requested but certificate contains no viper prover_info")
-		}
-		gv := got.ProverInfo.Viper
-		runCfg := vpCfg
-		if !vpCfg.Enabled {
-			if !gv.CheckOverflow || !gv.Vacuity || !gv.StrictAI {
-				return fmt.Errorf("E304_CERT_INVALID: viper certificate disables required verification checks (check_overflow=%v vacuity=%v strict_ai=%v)", gv.CheckOverflow, gv.Vacuity, gv.StrictAI)
-			}
-			runCfg = defaultViperConfig()
-			runCfg.CheckOverflow = gv.CheckOverflow
-			runCfg.Vacuity = gv.Vacuity
-			runCfg.StrictAI = gv.StrictAI
-			runCfg.AutoFold = gv.AutoFold
-			if gv.Backend != "" {
-				if gv.Backend == "silicon+carbon" {
-					runCfg.Backend = "both"
-				} else {
-					runCfg.Backend = gv.Backend
-				}
-			}
-		} else if (!vpCfg.BackendExplicit || runCfg.Backend == "") && gv.Backend != "" {
-			if gv.Backend == "silicon+carbon" {
-				runCfg.Backend = "both"
-			} else {
-				runCfg.Backend = gv.Backend
-			}
-		}
-		vpObs, vpInfo, emitted, vpDiag := runViperVerify(u.File, runCfg)
-		if vpDiag != nil {
-			return fmt.Errorf("%s: %s", vpDiag.ErrorCode, vpDiag.Message)
-		}
-		if vpInfo == nil || vpInfo.Verdict != "verified" || vpInfo.Dropped > 0 {
-			return fmt.Errorf("E305_CERT_UNPROVEN: viper re-verification did not achieve verified verdict")
-		}
-		merged := applyTier2Discharge(obs, vpInfo.VerifiedFns, "viper-"+vpInfo.Backend, vpObs)
-		dischargeNopanic(u.File, merged, emitted, vpInfo)
-		want := certForWithTier2(u, merged, nil, vpInfo)
-		if got.Package != want.Package {
-			return fmt.Errorf("E304_CERT_INVALID: viper certificate package %q does not match source package %q", got.Package, want.Package)
-		}
-		if !jsonEqual(got.TrustSummary, want.TrustSummary) {
-			return fmt.Errorf("E304_CERT_INVALID: viper certificate trust_summary does not match re-verification")
-		}
-		if got.ProverInfo.ObligationsBuiltin != want.ProverInfo.ObligationsBuiltin ||
-			got.ProverInfo.ObligationsZ3 != want.ProverInfo.ObligationsZ3 ||
-			got.ProverInfo.ObligationsViper != want.ProverInfo.ObligationsViper ||
-			got.ProverInfo.ObligationsUnknown != want.ProverInfo.ObligationsUnknown ||
-			got.ProverInfo.ObligationsTier2Pending != want.ProverInfo.ObligationsTier2Pending {
-			return fmt.Errorf("E304_CERT_INVALID: viper certificate obligation counters do not match re-verification")
-		}
-		if gv.Available != vpInfo.Available || gv.Backend != vpInfo.Backend || gv.Verdict != vpInfo.Verdict ||
-			gv.CheckOverflow != vpInfo.CheckOverflow || gv.Vacuity != vpInfo.Vacuity ||
-			gv.StrictAI != vpInfo.StrictAI || gv.AutoFold != vpInfo.AutoFold ||
-			gv.Dropped != vpInfo.Dropped || gv.Covered != vpInfo.Covered ||
-			gv.VprLines != vpInfo.VprLines || gv.ImageOrJar != vpInfo.ImageOrJar ||
-			!jsonEqual(gv.Lean, vpInfo.Lean) || !jsonEqual(gv.Mutation, vpInfo.Mutation) ||
-			len(gv.VerifiedFns) != len(vpInfo.VerifiedFns) {
-			return fmt.Errorf("E304_CERT_INVALID: viper certificate metadata does not match re-verification")
-		}
-		for i := range gv.VerifiedFns {
-			if gv.VerifiedFns[i] != vpInfo.VerifiedFns[i] {
-				return fmt.Errorf("E304_CERT_INVALID: viper verified_fns mismatch")
-			}
-		}
-		if !jsonEqual(got.Obligations, want.Obligations) {
-			return fmt.Errorf("E304_CERT_INVALID: viper certificate obligations do not match re-verified obligations")
-		}
-		if got.Status != "proven" {
-			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
-		}
-		return nil
+	hasGpCert := got.ProverInfo != nil && got.ProverInfo.Gnoprove != nil
+	if vpCfg.Enabled && !hasViperCert {
+		return fmt.Errorf("E304_CERT_INVALID: --viper verification requested but certificate contains no viper prover_info")
+	}
+	if gpCfg.Enabled && !hasGpCert {
+		return fmt.Errorf("E304_CERT_INVALID: --gnoprove verification requested but certificate contains no gnoprove prover_info")
+	}
+	if !hasViperCert && !hasGpCert {
+		return verifyTier1Cert(u, obs, got)
 	}
 
-	// Tier-2 gnoprove re-verification path
-	hasGpCert := got.ProverInfo != nil && got.ProverInfo.Gnoprove != nil
-	if gpCfg.Enabled || hasGpCert {
-		if !hasGpCert {
-			return fmt.Errorf("E304_CERT_INVALID: --gnoprove verification requested but certificate contains no gnoprove prover_info")
-		}
+	// Tier-2: every block the cert carries is re-run, gnoprove first as `check` does.
+	merged := obs
+	var gpInfo *GnoproveInfo
+	if hasGpCert {
 		gg := got.ProverInfo.Gnoprove
+		if gpCfg.BackendExplicit && !tier2BackendIs(gpCfg.Backend, gg.Backend) {
+			return fmt.Errorf("E304_CERT_INVALID: --gnoprove-backend %s requested but certificate records gnoprove backend %q", gpCfg.Backend, gg.Backend)
+		}
 		runCfg := gpCfg
 		if !gpCfg.Enabled {
 			if !gg.CheckOverflow || !gg.Vacuity || !gg.StrictAI {
@@ -630,30 +566,88 @@ func verifyCertWithOptions(u *Unit, obs []Obligation, path string, gpCfg Gnoprov
 				Warm:          true,
 			}
 		}
-		if gg.Backend == "silicon+carbon" {
-			runCfg.Backend = "both"
-		} else if gg.Backend != "" {
-			runCfg.Backend = gg.Backend
+		if gg.Backend != "" { // equal to an explicit request, checked above
+			runCfg.Backend = tier2RunBackend(gg.Backend)
 		}
-		gpObs, gpInfo, gpDiag := runGnoproveVerify(u.File, runCfg)
+		gpObs, info, gpDiag := runGnoproveVerify(u.File, runCfg)
 		if gpDiag != nil {
 			return fmt.Errorf("%s: %s", gpDiag.ErrorCode, gpDiag.Message)
 		}
-		if gpInfo == nil || gpInfo.Verdict != "verified" || gpInfo.Dropped > 0 {
+		if info == nil || info.Verdict != "verified" || info.Dropped > 0 {
 			return fmt.Errorf("E305_CERT_UNPROVEN: gnoprove re-verification did not achieve verified verdict")
 		}
-		merged := applyTier2Discharge(obs, gpInfo.VerifiedFns, "gnoprove-"+gpInfo.Backend, gpObs)
-		want := certForWithGnoprove(u, merged, gpInfo)
-		if got.Package != want.Package || !jsonEqual(got.TrustSummary, want.TrustSummary) || !jsonEqual(got.Obligations, want.Obligations) || !jsonEqual(gg, gpInfo) {
-			return fmt.Errorf("E304_CERT_INVALID: gnoprove certificate obligations/metadata do not match re-verified obligations")
+		if !jsonEqual(gg, info) {
+			return fmt.Errorf("E304_CERT_INVALID: gnoprove certificate metadata does not match re-verification")
 		}
-		if got.Status != "proven" {
-			return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
-		}
-		return nil
+		merged = applyTier2Discharge(merged, info.VerifiedFns, "gnoprove-"+info.Backend, gpObs)
+		gpInfo = info
 	}
 
-	// Pure Tier-1 certificate exact verification (ignore signature envelope and host-local Z3Path)
+	var vpInfo *ViperInfo
+	if hasViperCert {
+		gv := got.ProverInfo.Viper
+		if vpCfg.BackendExplicit && !tier2BackendIs(vpCfg.Backend, gv.Backend) {
+			return fmt.Errorf("E304_CERT_INVALID: --viper-backend %s requested but certificate records viper backend %q", vpCfg.Backend, gv.Backend)
+		}
+		runCfg := vpCfg
+		if !vpCfg.Enabled {
+			if !gv.CheckOverflow || !gv.Vacuity || !gv.StrictAI {
+				return fmt.Errorf("E304_CERT_INVALID: viper certificate disables required verification checks (check_overflow=%v vacuity=%v strict_ai=%v)", gv.CheckOverflow, gv.Vacuity, gv.StrictAI)
+			}
+			runCfg = defaultViperConfig()
+			runCfg.CheckOverflow = gv.CheckOverflow
+			runCfg.Vacuity = gv.Vacuity
+			runCfg.StrictAI = gv.StrictAI
+			runCfg.AutoFold = gv.AutoFold
+		}
+		if gv.Backend != "" { // equal to an explicit request, checked above
+			runCfg.Backend = tier2RunBackend(gv.Backend)
+		}
+		vpObs, info, emitted, vpDiag := runViperVerify(u.File, runCfg)
+		if vpDiag != nil {
+			return fmt.Errorf("%s: %s", vpDiag.ErrorCode, vpDiag.Message)
+		}
+		if info == nil || info.Verdict != "verified" || info.Dropped > 0 {
+			return fmt.Errorf("E305_CERT_UNPROVEN: viper re-verification did not achieve verified verdict")
+		}
+		if gv.Available != info.Available || gv.Backend != info.Backend || gv.Verdict != info.Verdict ||
+			gv.CheckOverflow != info.CheckOverflow || gv.Vacuity != info.Vacuity ||
+			gv.StrictAI != info.StrictAI || gv.AutoFold != info.AutoFold ||
+			gv.Dropped != info.Dropped || gv.Covered != info.Covered ||
+			gv.VprLines != info.VprLines || gv.ImageOrJar != info.ImageOrJar ||
+			!jsonEqual(gv.Lean, info.Lean) || !jsonEqual(gv.Mutation, info.Mutation) ||
+			!slices.Equal(gv.VerifiedFns, info.VerifiedFns) {
+			return fmt.Errorf("E304_CERT_INVALID: viper certificate metadata does not match re-verification")
+		}
+		merged = applyTier2Discharge(merged, info.VerifiedFns, "viper-"+info.Backend, vpObs)
+		dischargeNopanic(u.File, merged, emitted, info)
+		vpInfo = info
+	}
+
+	want := certForWithTier2(u, merged, gpInfo, vpInfo)
+	if got.Package != want.Package {
+		return fmt.Errorf("E304_CERT_INVALID: certificate package %q does not match source package %q", got.Package, want.Package)
+	}
+	if !jsonEqual(got.TrustSummary, want.TrustSummary) {
+		return fmt.Errorf("E304_CERT_INVALID: certificate trust_summary does not match re-verification")
+	}
+	gp, wp := got.ProverInfo, want.ProverInfo
+	if gp.ObligationsBuiltin != wp.ObligationsBuiltin || gp.ObligationsZ3 != wp.ObligationsZ3 ||
+		gp.ObligationsGnoprove != wp.ObligationsGnoprove || gp.ObligationsViper != wp.ObligationsViper ||
+		gp.ObligationsUnknown != wp.ObligationsUnknown || gp.ObligationsTier2Pending != wp.ObligationsTier2Pending {
+		return fmt.Errorf("E304_CERT_INVALID: certificate obligation counters do not match re-verification")
+	}
+	if !jsonEqual(got.Obligations, want.Obligations) {
+		return fmt.Errorf("E304_CERT_INVALID: certificate obligations do not match re-verified obligations")
+	}
+	if got.Status != "proven" {
+		return fmt.Errorf("E305_CERT_UNPROVEN: certificate status is %q", got.Status)
+	}
+	return nil
+}
+
+// verifyTier1Cert requires the cert to equal a fresh Tier-1 cert, ignoring the signature envelope and Z3Path.
+func verifyTier1Cert(u *Unit, obs []Obligation, got Cert) error {
 	want := certFor(u, obs)
 	gotNorm := normalizeCertForHash(got)
 	wantNorm := normalizeCertForHash(want)
