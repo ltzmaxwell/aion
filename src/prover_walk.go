@@ -458,7 +458,7 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	}
 	c, orig := condOf(v), p.save()
 	var live []pstate
-	split := true
+	split, ended := true, false
 	for _, truth := range []bool{true, false} {
 		p.restore(orig)
 		p.assume(c, truth)
@@ -476,7 +476,7 @@ func (p *prover) walkIf(s *IfStmt) bool {
 			if p.diag != nil {
 				return true
 			}
-			split = false
+			split, ended = false, true
 			continue
 		}
 		split = split && p.unsure == unsure
@@ -484,6 +484,9 @@ func (p *prover) walkIf(s *IfStmt) bool {
 	}
 	if !p.join(orig, live) {
 		return true
+	}
+	if len(live) == 1 && ended {
+		p.left++
 	}
 	if split && len(live) == 2 {
 		p.unsure = orig.unsure // both outcomes continue here, so the choice no longer matters
@@ -601,11 +604,15 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 		} else {
 			p.unsure++
 		}
+		before := len(j.exits)
 		run(sc.Body)
 		if p.diag != nil {
 			break
 		}
 		p.restore(st)
+		if len(j.exits) == before {
+			p.left++
+		}
 		if known && len(s.Cases) <= 8 {
 			p.assume(conds[0], false)
 			p.flush()
@@ -640,7 +647,9 @@ func (p *prover) join(orig pstate, live []pstate) bool {
 	p.env = map[string]lin{}
 	p.incomplete, p.unsure = false, 0
 	for _, s := range live {
-		p.incomplete = p.incomplete || s.incomplete
+		// Which inputs left inside one branch is forgotten here, so no input is a sure counterexample.
+		p.incomplete = p.incomplete || s.incomplete || s.left > orig.left
+		p.left = max(p.left, s.left)
 		if s.unsure > p.unsure {
 			p.unsure = s.unsure
 		}
