@@ -1323,6 +1323,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		if err := c.checkContractExprPurity(ct.Expr, ct.Kind, retExtra); err != nil {
 			return err
 		}
+		if err := c.checkContractEq(ct.Expr, retExtra); err != nil {
+			return err
+		}
 	}
 	for _, st := range fn.Body {
 		if err := c.checkStmt(st); err != nil {
@@ -1890,6 +1893,8 @@ func isNumSlotType(t TypeRef) bool {
 // `+` also joins two str, and `&`/`|`/`^` also combine two bool.
 func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
 	switch op {
+	case "==", "!=":
+		return c.checkEqTypes(op, lt, rt, sp)
 	case "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=":
 	default:
 		return nil
@@ -1905,6 +1910,76 @@ func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnos
 	}
 	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
 		Message: fmt.Sprintf("operator %s needs number operands, got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+}
+
+// checkEqTypes: == / != need operands of one type, two numbers, or a nil side;
+// otherwise a handle could be compared with an integer and reveal its address.
+func (c *Checker) checkEqTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	if lt.Name == "" || rt.Name == "" || lt.Name == "nil" || rt.Name == "nil" {
+		return nil
+	}
+	if isNumSlotType(lt) && isNumSlotType(rt) {
+		return nil
+	}
+	if lt.Name == rt.Name && (lt.DType == rt.DType || lt.DType == "" || rt.DType == "") {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("operator %s needs operands of one type (or two numbers, or nil), got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+}
+
+// checkContractEq applies checkEqTypes to every == / != in a requires/ensures
+// clause, which is not otherwise type-checked.
+func (c *Checker) checkContractEq(e Expr, extra map[string]TypeRef) *Diagnostic {
+	local := map[string]TypeRef{}
+	for n, vi := range c.vars {
+		local[n] = vi.ty
+	}
+	for n, t := range extra {
+		local[n] = t
+	}
+	typeOf := func(x Expr) TypeRef {
+		switch l := x.(type) {
+		case *IntLitExpr:
+			if l.Unsigned {
+				return TypeRef{Name: "u64"}
+			}
+			return TypeRef{Name: "i64"}
+		case *FloatLitExpr:
+			return TypeRef{Name: "f32"}
+		case *StrLitExpr:
+			return TypeRef{Name: "str"}
+		case *BoolLitExpr:
+			return TypeRef{Name: "bool"}
+		case *NilLitExpr:
+			return TypeRef{Name: "nil"}
+		}
+		t, _ := c.inferExprTypeBestEffort(x, local)
+		return t
+	}
+	var found *Diagnostic
+	var walk func(Expr)
+	walk = func(x Expr) {
+		if x == nil || found != nil {
+			return
+		}
+		switch b := x.(type) {
+		case *BinaryExpr:
+			if b.Op == "==" || b.Op == "!=" {
+				found = c.checkEqTypes(b.Op, typeOf(b.Left), typeOf(b.Right), b.Span)
+			}
+			walk(b.Left)
+			walk(b.Right)
+		case *UnaryExpr:
+			walk(b.X)
+		case *CallExpr:
+			for _, a := range b.Args {
+				walk(a.Expr)
+			}
+		}
+	}
+	walk(e)
+	return found
 }
 
 // builtinSlotSigs declares each builtin's argument slots: 'n' number, 's' str,
@@ -3045,12 +3120,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return c.checkIfaceSatisfied(vty, c.cur.RetType.Name, s.Span)
 
 	case *SwitchStmt:
+		var swTy TypeRef
 		if s.Expr != nil {
 			if err := c.checkNoGhostInExpr(s.Expr, "non-ghost switch scrutinee"); err != nil {
 				return err
 			}
-			if _, err := c.checkExpr(s.Expr); err != nil {
-				return err
+			var derr *Diagnostic
+			if swTy, derr = c.checkExpr(s.Expr); derr != nil {
+				return derr
 			}
 		}
 		for _, sc := range s.Cases {
@@ -3058,8 +3135,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err := c.checkNoGhostInExpr(v, "non-ghost switch case"); err != nil {
 					return err
 				}
-				if _, err := c.checkExpr(v); err != nil {
+				vty, err := c.checkExpr(v)
+				if err != nil {
 					return err
+				}
+				if s.Expr != nil {
+					if err := c.checkEqTypes("==", swTy, vty, v.exprSpan()); err != nil {
+						return err
+					}
 				}
 			}
 			if err := c.checkScopedBlock(sc.Body, nil); err != nil {
