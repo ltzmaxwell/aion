@@ -1878,6 +1878,44 @@ func (c *Checker) checkRefBuiltinArgs(callee string, args []CallArg, argTypes []
 			return c.refAddrDiag(args[i].Span, fmt.Sprintf("cannot pass Ref[T] to %s", callee))
 		}
 	}
+	return c.checkBuiltinSlots(callee, args, argTypes)
+}
+
+// checkIntIndex requires an integer index or length (never an address).
+func (c *Checker) checkIntIndex(ty TypeRef, sp Span, what string) *Diagnostic {
+	if ty.Name == "" || isIntType(ty.Name) {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("%s must be an integer, got %s", what, formatTypeRefShort(ty))}
+}
+
+// checkBuiltinSlots: number conversions take numbers only, and values flowing
+// into a builtin's typed slot (length, element, key, value) must be assignable.
+func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []TypeRef) *Diagnostic {
+	switch callee {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
+		for i, at := range argTypes {
+			if at.Name != "" && !isIntType(at.Name) && at.Name != "f32" && at.Name != "f64" && at.Name != "bool" {
+				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+					Message: fmt.Sprintf("cannot convert %s to %s: only numbers and bool convert (a heap value's address differs per run)", formatTypeRefShort(at), callee)}
+			}
+		}
+	case "push", "append":
+		if len(argTypes) == 2 && argTypes[0].Name == "Slice" {
+			return c.checkAssignType(argTypes[1], c.elemTypeFromKey(argTypes[0].DType, args[1].Span), args[1].Span, callee+" element")
+		}
+	case "map_set", "map_get", "map_has", "map_del":
+		if len(argTypes) >= 2 && argTypes[0].Name == "Map" {
+			kv := strings.SplitN(argTypes[0].DType, ":", 2)
+			if err := c.checkAssignType(argTypes[1], c.elemTypeFromKey(kv[0], args[1].Span), args[1].Span, callee+" key"); err != nil {
+				return err
+			}
+			if callee == "map_set" && len(argTypes) == 3 {
+				return c.checkAssignType(argTypes[2], c.mapValType(argTypes[0].DType, args[2].Span), args[2].Span, "map_set value")
+			}
+		}
+	}
 	return nil
 }
 
@@ -1889,12 +1927,35 @@ func (c *Checker) checkBuiltinMutTarget(callee string, args []CallArg) *Diagnost
 	default:
 		return nil
 	}
-	if len(args) == 0 || rootIdent(args[0].Expr) != nil {
+	if len(args) == 0 || c.isMutPlace(args[0].Expr) {
 		return nil
 	}
 	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[0].Span,
 		Message:       fmt.Sprintf("%s needs a mutable variable, field or element, not a temporary value", callee),
 		SuggestedEdit: "bind the value to a `var` first, mutate it, and use that variable"}
+}
+
+// isMutPlace: a variable, or a field/element path rooted at one or passing
+// through a Ref[T] (a heap object is shared on purpose, so its field is a place).
+func (c *Checker) isMutPlace(e Expr) bool {
+	for {
+		switch x := e.(type) {
+		case *IdentExpr:
+			return true
+		case *FieldExpr:
+			if ty, ok := c.inferExprTypeBestEffort(x.X, nil); ok && ty.Name == "Ref" {
+				return true
+			}
+			e = x.X
+		case *IndexExpr:
+			if x.BaseExpr == nil {
+				return x.Base != ""
+			}
+			e = x.BaseExpr
+		default:
+			return false
+		}
+	}
 }
 
 func rootIdent(e Expr) *IdentExpr {
@@ -2764,12 +2825,21 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
-		if _, err := c.checkExpr(s.Index); err != nil {
+		ity, err := c.checkExpr(s.Index)
+		if err != nil {
+			return err
+		}
+		if err := c.checkIntIndex(ity, s.Span, "slice index"); err != nil {
 			return err
 		}
 		vty, err := c.checkExpr(s.Value)
 		if err != nil {
 			return err
+		}
+		if vi.ty.Name == "Slice" && len(s.Rest) == 0 {
+			if err := c.checkAssignType(vty, c.elemTypeFromKey(vi.ty.DType, s.Span), s.Span, fmt.Sprintf("element assignment to %q", s.Base)); err != nil {
+				return err
+			}
 		}
 		return c.checkNotScopedEscape(vty, s.Span, "slice element assignment")
 
@@ -3282,6 +3352,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err := c.checkNotScopedEscape(ft, fld.Span, "struct literal"); err != nil {
 				return TypeRef{}, err
 			}
+			if err := c.checkAssignType(ft, df.Type, fld.Span, fmt.Sprintf("field %s.%s", sd.Name, df.Name)); err != nil {
+				return TypeRef{}, err
+			}
 		}
 		for _, df := range sd.Fields {
 			if isCapType(df.Type.Name) && !provided[df.Name] {
@@ -3481,8 +3554,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
-			if _, err := c.checkExpr(ex.Index); err != nil {
+			ity, err := c.checkExpr(ex.Index)
+			if err != nil {
 				return TypeRef{}, err
+			}
+			if bty.Name == "str" || bty.Name == "Slice" {
+				if err := c.checkIntIndex(ity, ex.Span, "index"); err != nil {
+					return TypeRef{}, err
+				}
 			}
 			if bty.Name == "str" {
 				return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -3500,8 +3579,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		if _, err := c.checkExpr(ex.Index); err != nil {
+		ity, err := c.checkExpr(ex.Index)
+		if err != nil {
 			return TypeRef{}, err
+		}
+		if vi.ty.Name == "str" || vi.ty.Name == "Slice" {
+			if err := c.checkIntIndex(ity, ex.Span, "index"); err != nil {
+				return TypeRef{}, err
+			}
 		}
 		if vi.ty.Name == "str" {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -3769,6 +3854,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 								if err := c.checkIfaceSatisfied(aty, im.Params[ai].Type.Name, a.Span); err != nil {
 									return TypeRef{}, err
 								}
+								if err := c.checkAssignType(aty, im.Params[ai].Type, a.Span, fmt.Sprintf("argument %d of %s.%s", ai+1, iface.Name, methName)); err != nil {
+									return TypeRef{}, err
+								}
 							}
 							return im.RetType, nil
 						}
@@ -3966,6 +4054,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						if err := c.checkIfaceSatisfied(argTypes[0], v.Type.Name, args[0].Span); err != nil {
 							return TypeRef{}, err
 						}
+						if err := c.checkAssignType(argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
+							return TypeRef{}, err
+						}
 						return TypeRef{Name: ed.Name, Span: ex.Span}, nil
 					}
 				}
@@ -4094,6 +4185,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				if (at.Scoped || (at.Name == "Func" && at.NonSend)) && !vi.ty.FnParams[i].Scoped {
 					return TypeRef{}, c.checkNotScopedEscape(at, args[i].Span, "non-scoped function call")
 				}
+				if err := c.checkAssignType(at, vi.ty.FnParams[i], args[i].Span, fmt.Sprintf("argument %d of %s", i+1, ex.Callee)); err != nil {
+					return TypeRef{}, err
+				}
 			}
 			if vi.ty.FnRet != nil {
 				return *vi.ty.FnRet, nil
@@ -4125,6 +4219,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_slice_")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			for i, at := range argTypes {
+				if err := c.checkIntIndex(at, args[i].Span, "slice length"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if c.typeContainsCap(elemTy, nil) {
 				// Allow only empty make([]Cap, 0) since zero-length slices create no zero-initialized tickets.
 				isZeroLen := len(args) == 1
