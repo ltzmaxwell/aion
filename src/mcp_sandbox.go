@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -149,11 +151,38 @@ func runMCPSandboxCLI(args []string) int {
 	return serveMCPSandbox(os.Stdin, os.Stdout, policy)
 }
 
+// errMCPLineTooLong ends a session whose request line goes on past mcpLineHardLimit.
+var errMCPLineTooLong = errors.New("request line exceeds the hard limit; closing the session")
+
+// An oversized line is skipped so the session can go on, but only up to this many bytes.
+func mcpLineHardLimit(maxBytes int) int { return 32 * maxBytes }
+
+// redactHostPaths hides the host's temp folder, which names the user, in tool output.
+func redactHostPaths(s string) string {
+	tmp := filepath.Clean(os.TempDir())
+	roots := []string{tmp}
+	if real, err := filepath.EvalSymlinks(tmp); err == nil && real != tmp {
+		roots = append(roots, real)
+	}
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
+	for _, r := range roots {
+		if len(r) > 1 {
+			s = strings.ReplaceAll(s, r, "$TMPDIR")
+		}
+	}
+	return s
+}
+
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, bool, error) {
 	var buf bytes.Buffer
 	exceeded := false
+	total := 0
 	for {
 		frag, isPrefix, err := r.ReadLine()
+		total += len(frag)
+		if isPrefix && err == nil && total > mcpLineHardLimit(maxBytes) {
+			return nil, true, errMCPLineTooLong
+		}
 		if !exceeded {
 			if buf.Len()+len(frag) > maxBytes {
 				exceeded = true
@@ -400,7 +429,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !res.OK,
 				},
@@ -423,7 +452,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -466,7 +495,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
@@ -501,7 +530,7 @@ func handleMCPRequest(req *mcpRequest, policy *SandboxPolicy) *mcpResponse {
 				ID:      req.ID,
 				Result: map[string]any{
 					"content": []map[string]any{
-						{"type": "text", "text": string(b)},
+						{"type": "text", "text": redactHostPaths(string(b))},
 					},
 					"isError": !okVal,
 				},
