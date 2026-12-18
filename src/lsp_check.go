@@ -119,13 +119,10 @@ func parsePackageTexts(path, name string, texts map[string]string) (*File, *Diag
 // each open file.
 func (ws *LSPWorkspace) packageTexts(dir string) map[string]string {
 	out := map[string]string{}
-	paths, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
+	paths, _ := packageSources(dir, false)
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
 	for _, p := range paths {
-		if strings.HasSuffix(p, "_test.ao") {
-			continue
-		}
 		if doc := ws.docs[p]; doc != nil && doc.Open {
 			out[p] = doc.Text
 		} else if raw, err := os.ReadFile(p); err == nil {

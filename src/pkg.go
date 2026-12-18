@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -237,13 +238,13 @@ func diagAt(file string, sp Span, code, msg string) *Diagnostic {
 // loadPackage parses every non-test .ao file in dir into one File; the hash covers
 // names relative to dir plus bytes, so a relocated copy hashes the same.
 func loadPackage(dir string) (*File, string, *Diagnostic) {
-	allPaths, _ := filepath.Glob(filepath.Join(dir, "*.ao"))
-	var paths []string
-	for _, p := range allPaths {
-		if strings.HasSuffix(filepath.Base(p), "_test.ao") {
-			continue
+	paths, err := packageSources(dir, false)
+	if err != nil {
+		code := "E307_PKG_INVALID"
+		if errors.Is(err, errCachedSymlink) {
+			code = "E309_LOCK_MISMATCH"
 		}
-		paths = append(paths, p)
+		return nil, "", diagAt(dir, Span{}, code, err.Error())
 	}
 	sort.Strings(paths)
 	if len(paths) == 0 {
@@ -283,6 +284,45 @@ func loadPackage(dir string) (*File, string, *Diagnostic) {
 	}
 	lowerPackage(pkg)
 	return pkg, "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+var errCachedSymlink = errors.New("symlinked source file inside a cached module")
+
+// packageSources lists dir's *_test.ao files (tests) or its other .ao files, reading the
+// directory itself: a glob would take [ * ? in dir as a pattern and read another directory.
+// Only regular files count; in the module cache a symlink is refused (it is not hashed).
+func packageSources(dir string, tests bool) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil // as a glob would: no sources
+	}
+	cached := inModuleCache(dir)
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".ao") || strings.HasSuffix(name, "_test.ao") != tests || e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if e.Type()&os.ModeSymlink != 0 {
+			if cached {
+				return nil, fmt.Errorf("%w: %s", errCachedSymlink, p)
+			}
+			if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
+				return nil, fmt.Errorf("source %s is not a regular file", p)
+			}
+		} else if !e.Type().IsRegular() {
+			return nil, fmt.Errorf("source %s is not a regular file", p)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// inModuleCache reports whether dir lies in the cache of fetched modules.
+func inModuleCache(dir string) bool {
+	root, err := aionPkgCacheRoot()
+	return err == nil && isPathWithinRoot(canonicalDir(root), canonicalDir(dir))
 }
 
 // DepTrust says which dependency certificates loadUnit may take without proving them here.
@@ -331,20 +371,71 @@ func depCertSignedBy(c Cert, pub ed25519.PublicKey) (bool, error) {
 	return false, nil
 }
 
-func loadCerts(paths []string) (map[string]Cert, error) {
-	certs := map[string]Cert{}
+// loadCertList reads each certificate in paths.
+func loadCertList(paths []string) ([]Cert, error) {
+	var out []Cert
 	for _, p := range paths {
 		raw, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err
 		}
 		var c Cert
-		if err := json.Unmarshal(raw, &c); err != nil {
+		if err := decodeStrictJSON(raw, &c); err != nil {
 			return nil, fmt.Errorf("E304_CERT_INVALID: %s: %v", p, err)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// loadCerts reads certificates by package name; two different ones for one name are refused,
+// since either could be taken.
+func loadCerts(paths []string) (map[string]Cert, error) {
+	list, err := loadCertList(paths)
+	if err != nil {
+		return nil, err
+	}
+	certs := map[string]Cert{}
+	for _, c := range list {
+		if prev, ok := certs[c.Package]; ok && prev.CertHash != c.CertHash {
+			return nil, fmt.Errorf("E304_CERT_INVALID: two different certificates name package %q", c.Package)
 		}
 		certs[c.Package] = c
 	}
 	return certs, nil
+}
+
+// canonicalDir is dir made absolute with symlinks resolved: the identity of a package.
+func canonicalDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+
+// certCachePath is where the cert of package pkg (sources srcHash) at dir is kept in cacheDir:
+// the whole source hash and a hash of the canonical dir keep two packages out of one file.
+func certCachePath(cacheDir, pkg, srcHash, dir string) string {
+	key := sha256.Sum256([]byte(canonicalDir(dir)))
+	name := fmt.Sprintf("%s_%s_%s.cert.json", pkg, strings.TrimPrefix(srcHash, "sha256:"), hex.EncodeToString(key[:8]))
+	return filepath.Join(cacheDir, name)
+}
+
+// pkgNameClash refuses a second directory for package name: calls name a package by its
+// short name only, so two would merge under one qualifier.
+func pkgNameClash(nameDir map[string]string, file string, imp Import, dir string) *Diagnostic {
+	if prev, ok := nameDir[imp.Name]; ok && prev != dir {
+		d := diagAt(file, imp.Span, "E307_PKG_INVALID",
+			fmt.Sprintf("two different packages are named %q: %s and %s", imp.Name, prev, dir))
+		d.SuggestedEdit = fmt.Sprintf("rename one of the two %q packages", imp.Name)
+		return d
+	}
+	nameDir[imp.Name] = dir
+	return nil
 }
 
 // loadUnit loads path (file or package dir) and each import, taking the import's dep cert
@@ -390,29 +481,26 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 		}
 		return u, nil, nil
 	}
-	certs, err := loadCerts(depCerts)
+	certList, err := loadCertList(depCerts)
 	if err != nil {
 		return nil, nil, err
+	}
+	byName := map[string][]Cert{}
+	for _, c := range certList {
+		byName[c.Package] = append(byName[c.Package], c)
 	}
 	base := path
 	if st, _ := os.Stat(path); !st.IsDir() {
 		base = filepath.Dir(path)
 	}
+	// Packages are keyed by directory; certs (one per name, see pkgNameClash) by name.
 	loaded := map[string]bool{}
+	nameDir := map[string]string{}
+	certs := map[string]Cert{}
 	directAdded := map[string]bool{}
 	var loadDep func(impBase string, imp Import, direct bool) *Diagnostic
 	loadDep = func(impBase string, imp Import, direct bool) *Diagnostic {
-		if loaded[imp.Name] {
-			if direct && !directAdded[imp.Name] {
-				if c, ok := certs[imp.Name]; ok {
-					directAdded[imp.Name] = true
-					u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
-				}
-			}
-			return nil
-		}
-		c, ok := certs[imp.Name]
-		if !ok {
+		if len(byName[imp.Name]) == 0 {
 			return diagAt(u.File.Path, imp.Span, "E306_DEP_CERT_MISSING",
 				fmt.Sprintf("no --dep-cert given for imported package %q", imp.Name))
 		}
@@ -429,14 +517,41 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 				return diagAt(u.File.Path, imp.Span, "E307_PKG_INVALID", rerr.Error())
 			}
 		}
+		key := canonicalDir(depDir)
+		if cd := pkgNameClash(nameDir, u.File.Path, imp, key); cd != nil {
+			return cd
+		}
+		if loaded[key] {
+			if direct && !directAdded[imp.Name] {
+				if c, ok := certs[imp.Name]; ok {
+					directAdded[imp.Name] = true
+					u.Deps = append(u.Deps, Dep{Package: imp.Name, CertHash: c.CertHash})
+				}
+			}
+			return nil
+		}
 		dep, hash, d := loadPackage(depDir)
 		if d != nil {
 			return d
 		}
-		if hash != c.FileHash {
-			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
-				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, c.FileHash))
+		var c Cert
+		var match []Cert
+		for _, cand := range byName[imp.Name] {
+			if cand.FileHash == hash && (len(match) == 0 || cand.CertHash != match[0].CertHash) {
+				match = append(match, cand)
+			}
 		}
+		switch len(match) {
+		case 0:
+			return diagAt(u.File.Path, imp.Span, "E303_CERT_STALE",
+				fmt.Sprintf("package %q sources (%s) do not match its certificate (%s)", imp.Name, hash, byName[imp.Name][0].FileHash))
+		case 1:
+			c = match[0]
+		default:
+			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
+				fmt.Sprintf("two different certificates match the sources of package %q", imp.Name))
+		}
+		certs[imp.Name] = c
 		if err := certSelfCheck(c); err != nil {
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID", fmt.Sprintf("certificate of %q: %v", imp.Name, err))
 		}
@@ -474,7 +589,7 @@ func loadUnitTrusted(path string, depCerts []string, pol *SandboxPolicy, trust D
 			return diagAt(u.File.Path, imp.Span, "E304_CERT_INVALID",
 				fmt.Sprintf("certificate of %q does not hold the %s proven", imp.Name, gap))
 		}
-		loaded[imp.Name] = true
+		loaded[key] = true
 		for _, subImp := range dep.Imports {
 			if sd := loadDep(depDir, subImp, false); sd != nil {
 				return sd
@@ -734,21 +849,15 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 	}
 
 	allCerts := trusted
+	// have: names with a signed cert; done and visiting: package dirs.
+	done := map[string]bool{}
 	visiting := map[string]bool{}
+	nameDir := map[string]string{}
 	var ensureDep func(impBase string, imp Import) (*Diagnostic, error)
 	ensureDep = func(impBase string, imp Import) (*Diagnostic, error) {
-		if have[imp.Name] {
-			return nil, nil
-		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if visiting[imp.Name] {
-			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
-				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
-		}
-		visiting[imp.Name] = true
-		defer delete(visiting, imp.Name)
 		var depDir string
 		if pol != nil {
 			var sd *Diagnostic
@@ -762,6 +871,19 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				return diagAt(impBase, imp.Span, "E307_PKG_INVALID", rerr.Error()), nil
 			}
 		}
+		key := canonicalDir(depDir)
+		if cd := pkgNameClash(nameDir, impBase, imp, key); cd != nil {
+			return cd, nil
+		}
+		if have[imp.Name] || done[key] {
+			return nil, nil
+		}
+		if visiting[key] {
+			return diagAt(impBase, imp.Span, "E307_PKG_CYCLE",
+				fmt.Sprintf("circular package import detected involving %q", imp.Path)), nil
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
 		depFile, depHash, d := loadPackage(depDir)
 		if d != nil {
 			return d, nil
@@ -775,11 +897,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				return sd, err
 			}
 		}
-		shortHash := strings.TrimPrefix(depHash, "sha256:")
-		if len(shortHash) > 16 {
-			shortHash = shortHash[:16]
-		}
-		certPath := filepath.Join(outDir, imp.Name+"_"+shortHash+".cert.json")
+		certPath := certCachePath(outDir, depFile.Package, depHash, depDir)
 		du, dd, err := loadUnitTrusted(depDir, allCerts, pol, DepTrust{PubKey: pub, Viper: vpCfg})
 		if err != nil || dd != nil {
 			return dd, err
@@ -849,12 +967,12 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 				_ = os.RemoveAll(tmpDir)
 				prevClean()
 			}
-			unprovenPath := filepath.Join(tmpDir, imp.Name+"_"+shortHash+".cert.json")
+			unprovenPath := certCachePath(tmpDir, depFile.Package, depHash, depDir)
 			if err := writeFileAtomic(unprovenPath, certBytes, 0o644); err != nil {
 				return nil, err
 			}
 			allCerts = append(allCerts, unprovenPath)
-			have[imp.Name] = true
+			done[key] = true
 			return nil, nil
 		}
 		// Preserve an existing matching cert on disk (e.g. Ed25519-signed cert in .aion/certs)
@@ -873,7 +991,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 			}
 		}
 		allCerts = append(allCerts, certPath)
-		have[imp.Name] = true
+		done[key] = true
 		return nil, nil
 	}
 
@@ -1186,11 +1304,7 @@ func printModGraph(targetPath string) int {
 			}
 			cacheTag := "uncached"
 			if modRoot != "" {
-				fullShort := strings.TrimPrefix(depHash, "sha256:")
-				if len(fullShort) > 16 {
-					fullShort = fullShort[:16]
-				}
-				cp := filepath.Join(modRoot, ".aion", "certs", imp.Name+"_"+fullShort+".cert.json")
+				cp := certCachePath(filepath.Join(modRoot, ".aion", "certs"), depFile.Package, depHash, depDir)
 				if _, err := os.Stat(cp); err == nil {
 					cacheTag = "cert-cached"
 				}
@@ -1222,7 +1336,8 @@ func runModInit(modulePath, dir string) int {
 		dir = "."
 	}
 	modFile := filepath.Join(dir, "aion.mod")
-	if _, err := os.Stat(modFile); err == nil {
+	// Lstat and O_EXCL: a symlink named aion.mod, even a dangling one, is never written through.
+	if _, err := os.Lstat(modFile); err == nil {
 		fmt.Fprintf(os.Stderr, "aionc mod init: %s already exists\n", modFile)
 		return 1
 	}
@@ -1231,7 +1346,11 @@ func runModInit(modulePath, dir string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	if err := os.WriteFile(modFile, []byte(content), 0o644); err != nil {
+	if err := writeNewFile(modFile, []byte(content), 0o644); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			fmt.Fprintf(os.Stderr, "aionc mod init: %s already exists\n", modFile)
+			return 1
+		}
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -1357,11 +1476,8 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				return 1
 			}
 			short := strings.TrimPrefix(depHash, "sha256:")
-			if len(short) > 16 {
-				short = short[:16]
-			}
 			if cacheDir != "" {
-				cp := filepath.Join(cacheDir, imp.Name+"_"+short+".cert.json")
+				cp := certCachePath(cacheDir, depFile.Package, depHash, depDir)
 				if _, serr := os.Stat(cp); serr == nil {
 					vpCfg := opts.ViperCfg
 					if opts.UseViper {
@@ -1415,7 +1531,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 					fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
 					return 1
 				}
-				tmpCP := filepath.Join(tmpCertDir, imp.Name+"_"+short+".cert.json")
+				tmpCP := certCachePath(tmpCertDir, depFile.Package, depHash, depDir)
 				_ = writeFileAtomic(tmpCP, makeCertWithTier2(u, obs, nil, vpInfo), 0o644)
 				verifiedCerts = append(verifiedCerts, tmpCP)
 				fmt.Printf("ok  %s (%s, viper-%s proven, %d fns)\n", imp.Path, short[:12], vpInfo.Backend, len(vpInfo.VerifiedFns))
@@ -1431,7 +1547,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				fmt.Fprintf(os.Stderr, "mod verify FAILED for %s: status=%s (unknown=%d)\n", imp.Path, c.Status, c.ProverInfo.ObligationsUnknown)
 				return 1
 			}
-			tmpCP := filepath.Join(tmpCertDir, imp.Name+"_"+short+".cert.json")
+			tmpCP := certCachePath(tmpCertDir, depFile.Package, depHash, depDir)
 			_ = writeFileAtomic(tmpCP, makeCert(u, obs), 0o644)
 			verifiedCerts = append(verifiedCerts, tmpCP)
 			fmt.Printf("ok  %s (%s, proven)\n", imp.Path, short[:12])
