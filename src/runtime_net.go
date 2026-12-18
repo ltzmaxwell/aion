@@ -107,7 +107,13 @@ static void aion_sandbox_check_net_dest(AionStr host, int64_t port) {
         aion_fail("sandbox violation: NUL byte in net host");
     }
     char target[512];
-    int n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    int n;
+    if (memchr(host.data, ':', (size_t)host.len) != NULL && host.data[0] != '[') {
+        // IPv6 entries are written [addr]:port in the allowlist.
+        n = snprintf(target, sizeof(target), "[%.*s]:%lld", (int)host.len, host.data, (long long)port);
+    } else {
+        n = snprintf(target, sizeof(target), "%.*s:%lld", (int)host.len, host.data, (long long)port);
+    }
     if (n <= 0 || (size_t)n >= sizeof(target)) {
         aion_fail("sandbox violation: net destination denied");
     }

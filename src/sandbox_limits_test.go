@@ -334,3 +334,91 @@ func TestSandboxLimitsStdlibIgnoresWorkingDir(t *testing.T) {
 		t.Fatalf("std/strings came from the working directory: %+v", res)
 	}
 }
+
+func parsedPolicy(t *testing.T, args ...string) *SandboxPolicy {
+	t.Helper()
+	p := defaultSandboxPolicy()
+	for i := 0; i < len(args); i++ {
+		extra, ok, err := p.parsePolicyFlag(args, i)
+		if !ok || err != nil {
+			t.Fatalf("flag %q: %v", args[i], err)
+		}
+		i += extra
+	}
+	return p
+}
+
+// Grants whose capability is off are dropped, whatever the flag order.
+func TestSandboxLimitsPolicyDropsUnusedGrants(t *testing.T) {
+	dir := t.TempDir()
+	p := parsedPolicy(t, "--allow-net", "127.0.0.1:80", "--dir", dir, "--allow-caps=io")
+	if err := p.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.NetAllow) != 0 || p.AllowNetListen || p.DirRoot != "" {
+		t.Fatalf("net list or dir kept without their capability: %+v", p)
+	}
+	if s := p.summaryMap(); s["dir_root"] != "" || len(s["net_allow"].([]string)) != 0 {
+		t.Fatalf("summary shows grants that are off: %+v", s)
+	}
+}
+
+func TestSandboxLimitsNetAllowSyntax(t *testing.T) {
+	for in, want := range map[string]string{
+		"127.0.0.1:0080": "127.0.0.1:80",
+		"[0:0::1]:443":   "[::1]:443",
+		"Example.com:80": "Example.com:80",
+		"[::1]:8080":     "[::1]:8080",
+	} {
+		if got, err := canonicalNetAllow(in); err != nil || got != want {
+			t.Errorf("%q: got %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"example.com", "h:0", "h:70000", "h:http", "::1:80", "[fe80::1%en0]:80",
+		"a b:80", ":80", "-x:80", "a..b:80", "x??/:80", "h:-1"} {
+		p := defaultSandboxPolicy()
+		p.AllowNet = true
+		p.NetAllow = []string{bad}
+		if err := p.validate(); err == nil {
+			t.Errorf("%q accepted as %q", bad, p.NetAllow[0])
+		}
+	}
+}
+
+// executeSandboxed checks the policy itself, and a --dir it cannot resolve stops the run.
+func TestSandboxLimitsExecuteValidatesPolicy(t *testing.T) {
+	p := defaultSandboxPolicy()
+	p.AllowDirRO = true
+	p.DirRoot = filepath.Join(t.TempDir(), "gone")
+	res := runSandboxSnippet(t, "package main\nfunc main(os OS) i64 { return 0 }\n", p)
+	if res.ExitCode != 2 || res.Stage != "load" || !strings.Contains(res.Error, "--dir") {
+		t.Fatalf("want the missing --dir refused before the build, got %+v", res)
+	}
+	p = defaultSandboxPolicy()
+	p.AllowNet = true
+	p.NetAllow = []string{"127.0.0.1"}
+	if res := runSandboxSnippet(t, "package main\nfunc main(os OS) i64 { return 0 }\n", p); res.ExitCode != 2 || !strings.Contains(res.Error, "allow-net") {
+		t.Fatalf("want a malformed --allow-net refused, got %+v", res)
+	}
+}
+
+// An IPv6 allowlist entry [::1]:port matches a connect to "::1".
+func TestSandboxLimitsNetAllowIPv6Match(t *testing.T) {
+	p := defaultSandboxPolicy()
+	if err := p.applyAllowCaps("io,net"); err != nil {
+		t.Fatal(err)
+	}
+	p.NetAllow = []string{"[0::1]:9"}
+	res := runSandboxSnippet(t, `package main
+func main(os OS) i64 {
+    io := os.io()
+    n := os.net()
+    fd := n.connect("::1", 9)
+    io.println("connect done")
+    return 0
+}
+`, p)
+	if strings.Contains(res.Stderr, "destination denied") || !strings.Contains(res.Stdout, "connect done") {
+		t.Fatalf("[::1]:9 in the allowlist must admit ::1 port 9, got %+v", res)
+	}
+}

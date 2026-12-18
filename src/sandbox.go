@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +54,8 @@ func (p *SandboxPolicy) clone() *SandboxPolicy {
 	return &cp
 }
 
+// validate checks the policy and drops grants whose capability is off (a --dir without
+// dir caps, an --allow-net list without net), so no later stage can act on them.
 func (p *SandboxPolicy) validate() error {
 	if p == nil {
 		return fmt.Errorf("nil sandbox policy")
@@ -59,23 +63,87 @@ func (p *SandboxPolicy) validate() error {
 	if p.ForceDirRO {
 		p.AllowDirRW = false
 	}
+	if !p.AllowNet {
+		p.AllowNetListen = false
+		p.NetAllow = nil
+	}
+	if !p.AllowDirRO && !p.AllowDirRW {
+		p.DirRoot = ""
+	}
 	if (p.AllowDirRO || p.AllowDirRW) && p.DirRoot == "" {
 		return fmt.Errorf("sandbox policy grants Dir capability without --dir <root>")
 	}
 	if p.DirRoot != "" {
-		abs, err := filepath.Abs(p.DirRoot)
-		if err != nil {
-			return fmt.Errorf("invalid sandbox --dir: %v", err)
-		}
-		st, err := os.Stat(abs)
-		if err != nil {
-			return fmt.Errorf("invalid sandbox --dir %q: %v", p.DirRoot, err)
-		}
-		if !st.IsDir() {
-			return fmt.Errorf("sandbox --dir %q is not a directory", p.DirRoot)
+		if _, err := canonicalDirRoot(p.DirRoot); err != nil {
+			return err
 		}
 	}
+	for i, entry := range p.NetAllow {
+		c, err := canonicalNetAllow(entry)
+		if err != nil {
+			return err
+		}
+		p.NetAllow[i] = c
+	}
 	return nil
+}
+
+// canonicalDirRoot is dir made absolute with symlinks resolved; it must be a directory.
+func canonicalDirRoot(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("invalid sandbox --dir: %v", err)
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("invalid sandbox --dir %q: %v", dir, err)
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return "", fmt.Errorf("invalid sandbox --dir %q: %v", dir, err)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("sandbox --dir %q is not a directory", dir)
+	}
+	return real, nil
+}
+
+// canonicalNetAllow checks one --allow-net entry and spells it the way the C runtime
+// compares it: host:port, port in decimal, IPv6 in brackets and canonical form.
+func canonicalNetAllow(entry string) (string, error) {
+	bad := func(why string) (string, error) {
+		return "", fmt.Errorf("invalid --allow-net entry %q: %s", entry, why)
+	}
+	host, port, err := net.SplitHostPort(entry)
+	if err != nil {
+		return bad("want host:port, with IPv6 in brackets")
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return bad("port must be 1-65535")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return bad("IPv6 zones are not supported")
+		}
+		host = ip.String()
+	} else if !validNetHostName(host) {
+		return bad("host must be an IP address or a DNS name")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(n)), nil
+}
+
+func validNetHostName(h string) bool {
+	if h == "" || len(h) > 253 || h[0] == '.' || h[0] == '-' || strings.Contains(h, "..") {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *SandboxPolicy) summaryMap() map[string]any {
@@ -429,28 +497,22 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	t0 := time.Now()
 	res := SandboxResult{Stage: "load"}
 
-	// Validate policy preconditions
-	if policy.ForceDirRO {
-		policy.AllowDirRW = false
-	}
-	if (policy.AllowDirRO || policy.AllowDirRW) && policy.DirRoot == "" {
-		res.Error = "sandbox policy grants Dir capability without --dir <root>"
+	// Every caller's policy is checked here, not only the CLI's.
+	if err := policy.validate(); err != nil {
+		res.Error = err.Error()
 		res.ExitCode = 2
 		res.DurationMs = time.Since(t0).Milliseconds()
 		return res
 	}
 	if policy.DirRoot != "" {
-		abs, err := filepath.Abs(policy.DirRoot)
+		real, err := canonicalDirRoot(policy.DirRoot)
 		if err != nil {
-			res.Error = fmt.Sprintf("invalid sandbox --dir: %v", err)
+			res.Error = err.Error()
 			res.ExitCode = 2
 			res.DurationMs = time.Since(t0).Milliseconds()
 			return res
 		}
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = real
-		}
-		policy.DirRoot = abs
+		policy.DirRoot = real
 	}
 
 	prevStrict := strictCapsFlag
