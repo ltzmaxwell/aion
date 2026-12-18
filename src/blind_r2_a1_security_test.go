@@ -462,7 +462,7 @@ func TestBlindR2A1_CertPortabilityAndHonesty(t *testing.T) {
 				VerifiedFns:   []string{"safe_fn"},
 			},
 		})
-	gsDown, err := exportGnoSightCert(cDowngraded, GnoSightExportOpts{})
+	gsDown, err := exportGnoSightCert(cDowngraded, GnoSightExportOpts{AllowUnsigned: true})
 	if err != nil {
 		t.Fatalf("exportGnoSightCert downgraded: %v", err)
 	}

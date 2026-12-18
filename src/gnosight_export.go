@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -80,12 +81,15 @@ type GnoSightAttestation struct {
 	Signature     string `json:"signature,omitempty"`
 	SignedPayload string `json:"signed_payload,omitempty"`
 	Verified      bool   `json:"verified"`
+	Unsigned      bool   `json:"unsigned,omitempty"` // exported under --allow-unsigned: nobody vouches for it
 }
 
 type GnoSightExportOpts struct {
 	PkgPath    string
 	Scope      string // defaults to "package"
 	PubKeyPath string
+	// AllowUnsigned exports a cert that carries no signature; anyone can write such a cert.
+	AllowUnsigned bool
 }
 
 // exportGnoSightCert validates an Aion `.cert.json` (fail-closed against tampering or invalid
@@ -118,6 +122,11 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 		if err := verifyCertSignature(c, ed25519.PublicKey(rawPub)); err != nil {
 			return nil, err
 		}
+	}
+
+	unsigned := c.Signature == ""
+	if unsigned && !opts.AllowUnsigned {
+		return nil, fmt.Errorf("E306_CERT_SIGNATURE_INVALID: certificate is unsigned, so anyone could have written it; sign it with --sign-cert, or pass --allow-unsigned to export it marked unsigned")
 	}
 
 	scope := strings.TrimSpace(opts.Scope)
@@ -164,15 +173,30 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 		}
 	}
 
-	if c.TrustSummary != nil {
-		for _, fn := range c.TrustSummary.UnsafeFns {
+	// The cert's own honesty fields (trust_summary) are listed as they are; none is waived here.
+	if ts := c.TrustSummary; ts == nil {
+		notCovSet["trust_summary:missing"] = true
+	} else {
+		for _, fn := range ts.UnsafeFns {
 			assumedSet["extern_c:"+fn] = true
 		}
-		for _, fn := range c.TrustSummary.RuntimeCheckedFns {
-			// Only count runtime-checked non-main helpers if not already proven via Viper.
-			if fn != "main" {
-				notCovSet["runtime_checked:"+fn] = true
-			}
+		for _, fn := range ts.TrustedNopanic {
+			assumedSet["trusted_nopanic:"+fn] = true
+		}
+		for _, fn := range ts.RuntimeCheckedFns {
+			notCovSet["runtime_checked:"+fn] = true
+		}
+		for _, uc := range ts.UnprovenCalls {
+			notCovSet[fmt.Sprintf("unproven_call:%s->%s@L%d", uc.Fn, uc.Callee, uc.Line)] = true
+		}
+		for _, hp := range ts.HiddenPromises {
+			notCovSet[fmt.Sprintf("hidden_promise:%s->%s@L%d (%s)", hp.Fn, hp.Callee, hp.Line, hp.Kind)] = true
+		}
+		for _, un := range ts.Unconfirmed {
+			notCovSet[fmt.Sprintf("unconfirmed:%s:%s@L%d", un.Fn, un.Kind, un.Line)] = true
+		}
+		for _, ne := range ts.NotShownToEnd {
+			notCovSet[fmt.Sprintf("not_shown_to_end:%s@L%d", ne.Fn, ne.Line)] = true
 		}
 	}
 
@@ -197,7 +221,7 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 		Contracts: "not-run",
 		Bodies:    "not-run",
 	}
-	proverArgs := []string{"check", "--strict-caps"}
+	proverArgs := []string{"check"} // the cert does not record --strict-caps, so it is not claimed
 
 	viperDropped := 0
 	viperFailed := false
@@ -257,23 +281,21 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 				proverArgs = append(proverArgs, "--no-strict-ai")
 				notCovSet["viper:no_strict_ai"] = true
 			}
-			// Any function verified by Viper is no longer merely runtime-checked;
-			// conversely, any non-main package function NOT in vi.VerifiedFns was skipped (e.g. --viper-fn).
-			vfnSet := make(map[string]bool, len(vi.VerifiedFns))
-			for _, fn := range vi.VerifiedFns {
-				vfnSet[fn] = true
-				delete(notCovSet, "runtime_checked:"+fn)
+			for _, fn := range vi.NotChecked {
+				notCovSet["viper_not_checked:"+fn] = true
 			}
-			if c.TrustSummary != nil {
-				for _, fn := range c.TrustSummary.ProvenFns {
-					if fn != "main" && !vfnSet[fn] {
-						notCovSet["viper_unverified:"+fn] = true
-					}
+			if vi.Lean != nil {
+				for _, p := range vi.Lean.Premises {
+					premiseSet["lean:"+p] = true
 				}
-				for _, fn := range c.TrustSummary.RuntimeCheckedFns {
-					if fn != "main" && !vfnSet[fn] {
-						notCovSet["viper_unverified:"+fn] = true
-					}
+				if !vi.Lean.CheckedByLean {
+					notCovSet[fmt.Sprintf("lean_unchecked:%d premise(s)", vi.Lean.PremiseCount)] = true
+				}
+			}
+			// A function Viper did not verify (e.g. left out by --viper-fn) is not covered by it.
+			for _, fn := range trustListedFns(c.TrustSummary) {
+				if !slices.Contains(vi.VerifiedFns, fn) {
+					notCovSet["viper_unverified:"+fn] = true
 				}
 			}
 		}
@@ -290,6 +312,25 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 		if gi.Dropped > 0 {
 			viperDropped += gi.Dropped
 			notCovSet[fmt.Sprintf("gnoprove_dropped:%d", gi.Dropped)] = true
+		}
+		proverArgs = append(proverArgs, "--gnoprove", "--gnoprove-backend="+tier2RunBackend(gi.Backend))
+		if !gi.CheckOverflow {
+			proverArgs = append(proverArgs, "--no-overflow")
+			notCovSet["gnoprove:no_overflow"] = true
+		}
+		if !gi.Vacuity {
+			proverArgs = append(proverArgs, "--no-vacuity")
+			notCovSet["gnoprove:no_vacuity"] = true
+		}
+		if !gi.StrictAI {
+			proverArgs = append(proverArgs, "--no-strict-ai")
+			notCovSet["gnoprove:no_strict_ai"] = true
+		}
+		for _, fn := range trustListedFns(c.TrustSummary) {
+			// Gno declares a method `T.m` as `m`.
+			if !slices.Contains(gi.VerifiedFns, fn) && !slices.Contains(gi.VerifiedFns, fn[strings.LastIndex(fn, ".")+1:]) {
+				notCovSet["gnoprove_unverified:"+fn] = true
+			}
 		}
 	}
 
@@ -313,7 +354,8 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 	verdict := "PROVED"
 	if len(refused) > 0 || viperFailed {
 		verdict = "REFUSED"
-	} else if scope != "package" || c.Status != "proven" || len(notCovered) > 0 || len(assumed) > 0 || len(proved) == 0 || viperDropped > 0 {
+	} else if scope != "package" || c.Status != "proven" || !c.FullyProven || c.TrustSummary == nil ||
+		len(notCovered) > 0 || len(assumed) > 0 || len(proved) == 0 || viperDropped > 0 {
 		verdict = "PARTIAL"
 	} else if c.ProverInfo != nil && (c.ProverInfo.ObligationsUnknown > 0 || c.ProverInfo.ObligationsTier2Pending > 0) {
 		verdict = "PARTIAL"
@@ -323,6 +365,9 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 	summary := fmt.Sprintf("aionc %s (%s): %s [%s]", aionVersion, c.Prover, verdict, cov)
 	if sigVerified {
 		summary += " · Ed25519-signed"
+	}
+	if unsigned {
+		summary += " · UNSIGNED (exported with --allow-unsigned)"
 	}
 
 	return &GnoSightCert{
@@ -370,6 +415,7 @@ func exportGnoSightCert(c Cert, opts GnoSightExportOpts) (*GnoSightCert, error) 
 				return ""
 			}(),
 			Verified: sigVerified,
+			Unsigned: unsigned,
 		},
 	}, nil
 }
@@ -401,6 +447,8 @@ func runCertExportGnoSightCLI(args []string) int {
 			}
 			i++
 			opts.PubKeyPath = args[i]
+		case "--allow-unsigned":
+			opts.AllowUnsigned = true
 		case "-o", "--out":
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "missing value for -o")
@@ -409,7 +457,7 @@ func runCertExportGnoSightCLI(args []string) int {
 			i++
 			outPath = args[i]
 		case "-h", "--help":
-			fmt.Println("usage: aionc cert export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [-o <out.json>] <cert.json>")
+			fmt.Println("usage: aionc cert export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [--allow-unsigned] [-o <out.json>] <cert.json>")
 			return 0
 		default:
 			if strings.HasPrefix(args[i], "-") {
@@ -422,7 +470,7 @@ func runCertExportGnoSightCLI(args []string) int {
 		}
 	}
 	if certPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: aionc cert export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [-o <out.json>] <cert.json>")
+		fmt.Fprintln(os.Stderr, "usage: aionc cert export-gnosight [--pkg-path <path>] [--scope package|excerpt] [--pubkey <pub>] [--allow-unsigned] [-o <out.json>] <cert.json>")
 		return 2
 	}
 	raw, err := os.ReadFile(certPath)
@@ -452,4 +500,12 @@ func runCertExportGnoSightCLI(args []string) int {
 	}
 	_, _ = os.Stdout.Write(b)
 	return 0
+}
+
+// trustListedFns are the functions the trust summary judges: proven or only checked at run time.
+func trustListedFns(ts *TrustSummary) []string {
+	if ts == nil {
+		return nil
+	}
+	return append(append([]string{}, ts.ProvenFns...), ts.RuntimeCheckedFns...)
 }
