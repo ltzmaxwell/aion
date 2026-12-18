@@ -1836,6 +1836,200 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 	return nil
 }
 
+// refAddrDiag refuses an operation that would expose a Ref's heap address,
+// which differs per run and must never reach consensus.
+func (c *Checker) refAddrDiag(sp Span, what string) *Diagnostic {
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message:       what + ": a Ref[T] heap address differs per run (only == and != on Refs are allowed)",
+		SuggestedEdit: "compare with == / != (or is_nil); use an IdMap or an explicit id field for identity keys"}
+}
+
+// checkRefBuiltinArgs fails closed: a builtin may take a Ref[T] argument only
+// where the slot holds a heap reference, never a number, bool or str.
+func (c *Checker) checkRefBuiltinArgs(callee string, args []CallArg, argTypes []TypeRef) *Diagnostic {
+	scalarSlot := func(t TypeRef) bool {
+		return isIntType(t.Name) || t.Name == "f32" || t.Name == "f64" || t.Name == "bool" || t.Name == "str"
+	}
+	for i, at := range argTypes {
+		if at.Name != "Ref" {
+			continue
+		}
+		ok := false
+		switch callee {
+		case "is_nil", "thread_spawn", "chan_send", "chan_try_send", "mutex_set", "assert", "proof_assert",
+			"old", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "unfold", "fold", "declassify":
+			ok = true
+		case "idmap_put", "idmap_get":
+			ok = i == 1
+		case "push", "append":
+			ok = i == 1 && len(argTypes) > 0 && argTypes[0].Name == "Slice" &&
+				!scalarSlot(c.elemTypeFromKey(argTypes[0].DType, at.Span))
+		case "map_set", "map_get", "map_has", "map_del":
+			if i >= 1 && i <= 2 && len(argTypes) > 0 && argTypes[0].Name == "Map" {
+				kv := strings.SplitN(argTypes[0].DType, ":", 2)
+				if i == 1 {
+					ok = !scalarSlot(c.elemTypeFromKey(kv[0], at.Span))
+				} else {
+					ok = callee == "map_set" && !scalarSlot(c.mapValType(argTypes[0].DType, at.Span))
+				}
+			}
+		}
+		if !ok {
+			return c.refAddrDiag(args[i].Span, fmt.Sprintf("cannot pass Ref[T] to %s", callee))
+		}
+	}
+	return c.checkBuiltinSlots(callee, args, argTypes)
+}
+
+// isNumSlotType: an integer or float type (unknown "" is left to later checks).
+func isNumSlotType(t TypeRef) bool {
+	return t.Name == "" || isIntType(t.Name) || t.Name == "f32" || t.Name == "f64"
+}
+
+// checkOperandTypes: arithmetic, bitwise and ordering take numbers only;
+// `+` also joins two str, and `&`/`|`/`^` also combine two bool.
+func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	switch op {
+	case "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=":
+	default:
+		return nil
+	}
+	if isNumSlotType(lt) && isNumSlotType(rt) {
+		return nil
+	}
+	if op == "+" && lt.Name == "str" && rt.Name == "str" {
+		return nil
+	}
+	if (op == "&" || op == "|" || op == "^") && lt.Name == "bool" && rt.Name == "bool" {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("operator %s needs number operands, got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+}
+
+// builtinSlotSigs declares each builtin's argument slots: 'n' number, 's' str,
+// 'c' Chan[T] or legacy number handle, 'x' checked elsewhere (element/key/value/handle slots, polymorphic args).
+var builtinSlotSigs = map[string]string{
+	"rsqrt": "n", "sqrt": "n", "exp": "n", "log": "n", "cos": "n", "sin": "n", "pow": "nn",
+	"f32_to_bits": "n", "f32_from_bits": "n", "f64_to_bits": "n", "f64_from_bits": "n",
+	"f64_to_str": "n", "f64_is_nan": "n", "f64_is_inf": "n", "f64_inf": "n",
+	"wrap_add": "nn", "wrap_sub": "nn", "wrap_mul": "nn",
+	"i64_to_str": "n", "print_i64": "n", "print_f32": "n", "print_f64": "n", "print_byte": "n",
+	"print_str": "s", "args_get": "n", "sleep_ms": "n",
+	"str_to_f64": "s", "str_to_i64": "s", "str_to_bytes": "s", "str_eq": "ss", "str_cmp": "ss",
+	"str_concat": "ss", "str_find": "ss", "str_slice": "snn", "str_byte": "sn",
+	"tcp_listen": "n", "tcp_port": "n", "tcp_accept": "n", "tcp_close": "n", "tcp_read": "nn",
+	"tcp_write": "nx", "tcp_connect": "xn", "tcp_set_timeout": "nn", "tcp_accept_timeout": "nn",
+	"mutex_lock": "n", "mutex_unlock": "n", "mutex_free": "n",
+	"chan_new": "n", "chan_send_str": "nx", "chan_recv_str": "n", "chan_close": "c", "chan_free": "n",
+	"chan_recv_timeout": "xn", "chan_select": "n", "thread_join": "n",
+	"file_open": "xn", "file_pread": "nnn", "file_pwrite": "nnx", "file_read_bytes": "xnn",
+	"file_fsync": "n", "file_size": "n", "file_close": "n", "csprng_bytes": "n",
+	"idmap_put": "xxn",
+}
+
+// checkIntIndex requires an integer index or length (never an address).
+func (c *Checker) checkIntIndex(ty TypeRef, sp Span, what string) *Diagnostic {
+	if ty.Name == "" || isIntType(ty.Name) {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("%s must be an integer, got %s", what, formatTypeRefShort(ty))}
+}
+
+// checkBuiltinSlots: number conversions take numbers only, and values flowing
+// into a builtin's typed slot (length, element, key, value) must be assignable.
+func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []TypeRef) *Diagnostic {
+	if sig, ok := builtinSlotSigs[callee]; ok {
+		for i, at := range argTypes {
+			if i >= len(sig) {
+				break
+			}
+			var bad bool
+			var want string
+			switch sig[i] {
+			case 'n':
+				bad, want = !isNumSlotType(at), "a number"
+			case 's':
+				bad, want = at.Name != "" && at.Name != "str", "str"
+			case 'c':
+				bad, want = !isNumSlotType(at) && at.Name != "Chan", "a channel"
+			}
+			if bad {
+				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+					Message: fmt.Sprintf("argument %d of %s must be %s, got %s", i+1, callee, want, formatTypeRefShort(at))}
+			}
+		}
+	}
+	switch callee {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
+		for i, at := range argTypes {
+			if at.Name != "" && !isIntType(at.Name) && at.Name != "f32" && at.Name != "f64" && at.Name != "bool" {
+				return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[i].Span,
+					Message: fmt.Sprintf("cannot convert %s to %s: only numbers and bool convert (a heap value's address differs per run)", formatTypeRefShort(at), callee)}
+			}
+		}
+	case "chan_send", "chan_try_send", "mutex_set":
+		if len(argTypes) == 2 && (argTypes[0].Name == "Chan" || argTypes[0].Name == "Mutex") {
+			return c.checkAssignType(argTypes[1], c.elemTypeFromKey(argTypes[0].DType, args[1].Span), args[1].Span, callee+" value")
+		}
+	case "push", "append":
+		if len(argTypes) == 2 && argTypes[0].Name == "Slice" {
+			return c.checkAssignType(argTypes[1], c.elemTypeFromKey(argTypes[0].DType, args[1].Span), args[1].Span, callee+" element")
+		}
+	case "map_set", "map_get", "map_has", "map_del":
+		if len(argTypes) >= 2 && argTypes[0].Name == "Map" {
+			kv := strings.SplitN(argTypes[0].DType, ":", 2)
+			if err := c.checkAssignType(argTypes[1], c.elemTypeFromKey(kv[0], args[1].Span), args[1].Span, callee+" key"); err != nil {
+				return err
+			}
+			if callee == "map_set" && len(argTypes) == 3 {
+				return c.checkAssignType(argTypes[2], c.mapValType(argTypes[0].DType, args[2].Span), args[2].Span, "map_set value")
+			}
+		}
+	}
+	return nil
+}
+
+// checkBuiltinMutTarget: a builtin that mutates its first argument needs a
+// place (variable, field or element); a temporary may share its buffer (§5.2).
+func (c *Checker) checkBuiltinMutTarget(callee string, args []CallArg) *Diagnostic {
+	switch callee {
+	case "push", "map_set", "map_del":
+	default:
+		return nil
+	}
+	if len(args) == 0 || c.isMutPlace(args[0].Expr) {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[0].Span,
+		Message:       fmt.Sprintf("%s needs a mutable variable, field or element, not a temporary value", callee),
+		SuggestedEdit: "bind the value to a `var` first, mutate it, and use that variable"}
+}
+
+// isMutPlace: a variable, or a field/element path rooted at one or passing
+// through a Ref[T] (a heap object is shared on purpose, so its field is a place).
+func (c *Checker) isMutPlace(e Expr) bool {
+	for {
+		switch x := e.(type) {
+		case *IdentExpr:
+			return true
+		case *FieldExpr:
+			if ty, ok := c.inferExprTypeBestEffort(x.X, nil); ok && ty.Name == "Ref" {
+				return true
+			}
+			e = x.X
+		case *IndexExpr:
+			if x.BaseExpr == nil {
+				return x.Base != ""
+			}
+			e = x.BaseExpr
+		default:
+			return false
+		}
+	}
+}
+
 func rootIdent(e Expr) *IdentExpr {
 	for {
 		switch x := e.(type) {
@@ -2703,12 +2897,21 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				return err
 			}
 		}
-		if _, err := c.checkExpr(s.Index); err != nil {
+		ity, err := c.checkExpr(s.Index)
+		if err != nil {
+			return err
+		}
+		if err := c.checkIntIndex(ity, s.Span, "slice index"); err != nil {
 			return err
 		}
 		vty, err := c.checkExpr(s.Value)
 		if err != nil {
 			return err
+		}
+		if vi.ty.Name == "Slice" && len(s.Rest) == 0 {
+			if err := c.checkAssignType(vty, c.elemTypeFromKey(vi.ty.DType, s.Span), s.Span, fmt.Sprintf("element assignment to %q", s.Base)); err != nil {
+				return err
+			}
 		}
 		return c.checkNotScopedEscape(vty, s.Span, "slice element assignment")
 
@@ -3096,6 +3299,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("operator %s is not defined on IdMap", ex.Op)}
 		}
+		if ty.Name == "Ref" && ex.Op != "!" {
+			return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
+		}
+		if ex.Op != "!" && !isNumSlotType(ty) {
+			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+				Message: fmt.Sprintf("operator %s needs a number operand, got %s", ex.Op, formatTypeRefShort(ty))}
+		}
 		if ex.Op == "!" {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		}
@@ -3216,6 +3426,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			if err := c.checkNotScopedEscape(ft, fld.Span, "struct literal"); err != nil {
+				return TypeRef{}, err
+			}
+			if err := c.checkAssignType(ft, df.Type, fld.Span, fmt.Sprintf("field %s.%s", sd.Name, df.Name)); err != nil {
 				return TypeRef{}, err
 			}
 		}
@@ -3417,8 +3630,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
-			if _, err := c.checkExpr(ex.Index); err != nil {
+			ity, err := c.checkExpr(ex.Index)
+			if err != nil {
 				return TypeRef{}, err
+			}
+			if bty.Name == "str" || bty.Name == "Slice" {
+				if err := c.checkIntIndex(ity, ex.Span, "index"); err != nil {
+					return TypeRef{}, err
+				}
 			}
 			if bty.Name == "str" {
 				return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -3436,8 +3655,14 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if err != nil {
 			return TypeRef{}, err
 		}
-		if _, err := c.checkExpr(ex.Index); err != nil {
+		ity, err := c.checkExpr(ex.Index)
+		if err != nil {
 			return TypeRef{}, err
+		}
+		if vi.ty.Name == "str" || vi.ty.Name == "Slice" {
+			if err := c.checkIntIndex(ity, ex.Span, "index"); err != nil {
+				return TypeRef{}, err
+			}
 		}
 		if vi.ty.Name == "str" {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
@@ -3584,6 +3809,19 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("operator %s is not defined on IdMap (no comparison, ordering or arithmetic)", ex.Op)}
 		}
+		if lt.Name == "Ref" || rt.Name == "Ref" {
+			okEq := (ex.Op == "==" || ex.Op == "!=") &&
+				(lt.Name == "Ref" || lt.Name == "nil") && (rt.Name == "Ref" || rt.Name == "nil")
+			if !okEq && (ex.Op == "==" || ex.Op == "!=") {
+				return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("Ref[T] %s needs another Ref[T] or nil", ex.Op))
+			}
+			if !okEq {
+				return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
+			}
+		}
+		if d := c.checkOperandTypes(ex.Op, lt, rt, ex.Span); d != nil {
+			return TypeRef{}, d
+		}
 		switch ex.Op {
 		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
@@ -3693,6 +3931,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									}
 								}
 								if err := c.checkIfaceSatisfied(aty, im.Params[ai].Type.Name, a.Span); err != nil {
+									return TypeRef{}, err
+								}
+								if err := c.checkAssignType(aty, im.Params[ai].Type, a.Span, fmt.Sprintf("argument %d of %s.%s", ai+1, iface.Name, methName)); err != nil {
 									return TypeRef{}, err
 								}
 							}
@@ -3892,6 +4133,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						if err := c.checkIfaceSatisfied(argTypes[0], v.Type.Name, args[0].Span); err != nil {
 							return TypeRef{}, err
 						}
+						if err := c.checkAssignType(argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
+							return TypeRef{}, err
+						}
 						return TypeRef{Name: ed.Name, Span: ex.Span}, nil
 					}
 				}
@@ -4020,6 +4264,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				if (at.Scoped || (at.Name == "Func" && at.NonSend)) && !vi.ty.FnParams[i].Scoped {
 					return TypeRef{}, c.checkNotScopedEscape(at, args[i].Span, "non-scoped function call")
 				}
+				if err := c.checkAssignType(at, vi.ty.FnParams[i], args[i].Span, fmt.Sprintf("argument %d of %s", i+1, ex.Callee)); err != nil {
+					return TypeRef{}, err
+				}
 			}
 			if vi.ty.FnRet != nil {
 				return *vi.ty.FnRet, nil
@@ -4051,6 +4298,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_slice_") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_slice_")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			for i, at := range argTypes {
+				if err := c.checkIntIndex(at, args[i].Span, "slice length"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if c.typeContainsCap(elemTy, nil) {
 				// Allow only empty make([]Cap, 0) since zero-length slices create no zero-initialized tickets.
 				isZeroLen := len(args) == 1
@@ -4088,6 +4340,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_chan:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_chan:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			for i, at := range argTypes {
+				if err := c.checkIntIndex(at, args[i].Span, "channel capacity"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if c.typeContainsCap(elemTy, nil) {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_FORGE",
@@ -4105,6 +4362,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if strings.HasPrefix(ex.Callee, "make_mutex:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_mutex:")
 			elemTy := c.elemTypeFromKey(elemKey, ex.Span)
+			if len(argTypes) >= 1 {
+				if err := c.checkAssignType(argTypes[0], elemTy, args[0].Span, "Mutex initial value"); err != nil {
+					return TypeRef{}, err
+				}
+			}
 			if len(argTypes) == 0 && c.typeContainsCap(elemTy, nil) {
 				return TypeRef{}, &Diagnostic{
 					ErrorCode:     "E107_CAPABILITY_FORGE",
@@ -4140,6 +4402,12 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				Message:       fmt.Sprintf("ambient side-effect builtin %q is forbidden in strict capability mode (requires %s ticket)", ex.Callee, ticket),
 				SuggestedEdit: fmt.Sprintf("accept a %s capability parameter in %s instead of calling ambient %q", ticket, fnName, ex.Callee),
 			}
+		}
+		if d := c.checkRefBuiltinArgs(ex.Callee, args, argTypes); d != nil {
+			return TypeRef{}, d
+		}
+		if d := c.checkBuiltinMutTarget(ex.Callee, args); d != nil {
+			return TypeRef{}, d
 		}
 		switch ex.Callee {
 		case "new":
