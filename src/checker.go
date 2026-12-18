@@ -1323,6 +1323,9 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		if err := c.checkContractExprPurity(ct.Expr, ct.Kind, retExtra); err != nil {
 			return err
 		}
+		if err := c.checkContractClause(ct.Expr, retExtra); err != nil {
+			return err
+		}
 	}
 	for _, st := range fn.Body {
 		if err := c.checkStmt(st); err != nil {
@@ -1890,9 +1893,14 @@ func isNumSlotType(t TypeRef) bool {
 // `+` also joins two str, and `&`/`|`/`^` also combine two bool.
 func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
 	switch op {
+	case "==", "!=":
+		return c.checkEqTypes(op, lt, rt, sp)
 	case "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=":
 	default:
 		return nil
+	}
+	if d := c.specUnknownOperand(op, lt, rt, sp); d != nil {
+		return d
 	}
 	if isNumSlotType(lt) && isNumSlotType(rt) {
 		return nil
@@ -1905,6 +1913,55 @@ func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnos
 	}
 	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
 		Message: fmt.Sprintf("operator %s needs number operands, got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+}
+
+// checkEqTypes: == / != need operands of one type, two numbers, or a nil side;
+// otherwise a handle could be compared with an integer and reveal its address.
+func (c *Checker) checkEqTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	if d := c.specUnknownOperand(op, lt, rt, sp); d != nil {
+		return d
+	}
+	if lt.Name == "" || rt.Name == "" || lt.Name == "nil" || rt.Name == "nil" {
+		return nil
+	}
+	if isNumSlotType(lt) && isNumSlotType(rt) {
+		return nil
+	}
+	if lt.Name == rt.Name && (lt.DType == rt.DType || lt.DType == "" || rt.DType == "") {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("operator %s needs operands of one type (or two numbers, or nil), got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+}
+
+// specUnknownOperand: in a contract clause an operand of unknown type is
+// refused rather than skipped (it could be a handle's address).
+func (c *Checker) specUnknownOperand(op string, lt, rt TypeRef, sp Span) *Diagnostic {
+	if !c.inSpecExpr || (lt.Name != "" && rt.Name != "") {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message: fmt.Sprintf("operator %s in a contract clause has an operand of unknown type", op)}
+}
+
+// checkContractClause type-checks a requires/ensures clause with the same
+// expression checker as the body, with `result` / `rN` bound to the results.
+func (c *Checker) checkContractClause(e Expr, extra map[string]TypeRef) *Diagnostic {
+	added := []string{}
+	for n, t := range extra {
+		if _, ok := c.vars[n]; !ok && t.Name != "" {
+			c.vars[n] = &varInfo{ty: t, ghost: true}
+			added = append(added, n)
+		}
+	}
+	prevSpec := c.inSpecExpr
+	c.inSpecExpr = true
+	_, err := c.checkExpr(e)
+	c.inSpecExpr = prevSpec
+	for _, n := range added {
+		delete(c.vars, n)
+	}
+	return err
 }
 
 // builtinSlotSigs declares each builtin's argument slots: 'n' number, 's' str,
@@ -1926,6 +1983,23 @@ var builtinSlotSigs = map[string]string{
 	"file_open": "xn", "file_pread": "nnn", "file_pwrite": "nnx", "file_read_bytes": "xnn",
 	"file_fsync": "n", "file_size": "n", "file_close": "n", "csprng_bytes": "n",
 	"idmap_put": "xxn",
+}
+
+// isKnownBuiltin: a name some backend accepts as a builtin. Any other callee not
+// in c.funcs is unresolved (e.g. a sibling-file function in a one-file check).
+func isKnownBuiltin(name string) bool {
+	if strings.HasPrefix(name, "make_") || isPureBuiltin(name) || isObjectCapBuiltin(name) || otherBuiltins[name] {
+		return true
+	}
+	_, ok := builtinSlotSigs[name]
+	return ok
+}
+
+var otherBuiltins = map[string]bool{
+	"args_len": true, "cap": true, "dir_list": true, "dir_mkdir_all": true, "env_get": true, "env_has": true,
+	"file_append_line": true, "file_exists": true, "file_len": true, "file_read_text": true, "file_remove": true, "file_rename": true,
+	"flush_stdout": true, "make": true, "mutex_new": true, "sig_shutdown_requested": true, "sig_trap_shutdown": true, "str_len": true,
+	"thread_spawn": true, "time_ms": true, "view": true, "waitgroup_new": true,
 }
 
 // checkIntIndex requires an integer index or length (never an address).
@@ -3045,12 +3119,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		return c.checkIfaceSatisfied(vty, c.cur.RetType.Name, s.Span)
 
 	case *SwitchStmt:
+		var swTy TypeRef
 		if s.Expr != nil {
 			if err := c.checkNoGhostInExpr(s.Expr, "non-ghost switch scrutinee"); err != nil {
 				return err
 			}
-			if _, err := c.checkExpr(s.Expr); err != nil {
-				return err
+			var derr *Diagnostic
+			if swTy, derr = c.checkExpr(s.Expr); derr != nil {
+				return derr
 			}
 		}
 		for _, sc := range s.Cases {
@@ -3058,8 +3134,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				if err := c.checkNoGhostInExpr(v, "non-ghost switch case"); err != nil {
 					return err
 				}
-				if _, err := c.checkExpr(v); err != nil {
+				vty, err := c.checkExpr(v)
+				if err != nil {
 					return err
+				}
+				if s.Expr != nil {
+					if err := c.checkEqTypes("==", swTy, vty, v.exprSpan()); err != nil {
+						return err
+					}
 				}
 			}
 			if err := c.checkScopedBlock(sc.Body, nil); err != nil {
@@ -3634,6 +3716,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
+			if bty.Name == "Map" && c.inSpecExpr {
+				return c.specMapIndex(bty, ity, ex.Span)
+			}
 			if bty.Name == "str" || bty.Name == "Slice" {
 				if err := c.checkIntIndex(ity, ex.Span, "index"); err != nil {
 					return TypeRef{}, err
@@ -3650,6 +3735,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return TypeRef{}, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("cannot index value of type %s", bty.Name)}
+		}
+		if mv, ok := c.vars[ex.Base]; ok && c.inSpecExpr && mv.ty.Name == "Map" {
+			ity, err := c.checkExpr(ex.Index)
+			if err != nil {
+				return TypeRef{}, err
+			}
+			return c.specMapIndex(mv.ty, ity, ex.Span)
 		}
 		vi, err := c.indexableVar(ex.Base, ex.Span, false)
 		if err != nil {
@@ -4598,6 +4690,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if len(argTypes) >= 1 && argTypes[0].Name == "Map" {
 				return c.mapValType(argTypes[0].DType, ex.Span), nil
 			}
+			if len(argTypes) >= 1 && argTypes[0].Name == "" {
+				return TypeRef{}, nil // map of unknown type (e.g. from an unresolved callee)
+			}
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "map_keys":
 			if len(argTypes) >= 1 && argTypes[0].Name == "Map" && strings.HasPrefix(argTypes[0].DType, "i64:") {
@@ -4673,9 +4768,24 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		case "f32_to_bits", "f64_to_bits", "print_f64", "wrap_add", "wrap_sub", "wrap_mul":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		}
+		// Unresolved plain callee (e.g. defined in a sibling file): unknown type.
+		// Codegen refuses it, and contract clauses refuse unknown operands.
+		if !isKnownBuiltin(ex.Callee) && !strings.Contains(ex.Callee, ".") {
+			return TypeRef{}, nil
+		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 	}
 	return TypeRef{}, nil
+}
+
+// specMapIndex types `m[k]` in a contract clause (spec-only map lookup):
+// the key must be assignable to the map's key type.
+func (c *Checker) specMapIndex(mty, kty TypeRef, sp Span) (TypeRef, *Diagnostic) {
+	kv := strings.SplitN(mty.DType, ":", 2)
+	if err := c.checkAssignType(kty, c.elemTypeFromKey(kv[0], sp), sp, "map key in contract"); err != nil {
+		return TypeRef{}, err
+	}
+	return c.mapValType(mty.DType, sp), nil
 }
 
 // indexableVar resolves a live Slice or (for reads) str binding used with x[i].

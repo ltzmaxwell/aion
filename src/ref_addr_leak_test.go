@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -273,5 +274,159 @@ func TestNoRefAddrLeakHeapNumbers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			expectE200(t, map[string]string{name: tc[0]}, tc[1], pre)
 		})
+	}
+}
+
+const addrEqVars = "    var xs []i64 = make([]i64, 2)\n    var m Map[str, i64] = make(Map[str, i64])\n" +
+	"    ch := make(Chan[i64], 1)\n    mu := make(Mutex[i64], 0)\n    var rs []Ref[Node] = make([]Ref[Node], 1)\n    var k i64 = 5\n"
+
+// == / != between a handle and a number would reveal the handle's address.
+func TestNoAddrEqExpr(t *testing.T) {
+	expectE200(t, map[string]string{
+		"slice_eq_k": addrEqVars + "    t := xs == k",
+		"k_eq_slice": addrEqVars + "    t := k == xs",
+		"slice_lit":  addrEqVars + "    t := xs == 5",
+		"map_ne_k":   addrEqVars + "    t := m != k",
+		"k_ne_map":   addrEqVars + "    t := k != m",
+		"chan_eq_k":  addrEqVars + "    t := ch == k",
+		"mutex_ne_k": addrEqVars + "    t := mu != k",
+		"refs_eq_k":  addrEqVars + "    t := rs == k",
+		"k_ne_refs":  addrEqVars + "    t := k != rs",
+		"if_loop":    addrEqVars + "    var n i64 = 0\n    if xs == k {\n        n = k\n    }",
+	}, "needs operands of one type")
+}
+
+// A switch compares each case value with the scrutinee by the same rule.
+func TestNoAddrEqSwitch(t *testing.T) {
+	sw := func(scr, cv string) string {
+		return addrEqVars + "    switch " + scr + " {\n    case " + cv + ":\n        k = 1\n    default:\n        k = 2\n    }"
+	}
+	expectE200(t, map[string]string{
+		"k_case_slice": sw("k", "xs"),
+		"chan_case_k":  sw("ch", "k"),
+		"k_case_chan":  sw("k", "ch"),
+		"map_case_k":   sw("m", "k"),
+		"k_case_map":   sw("k", "m"),
+		"mutex_case_k": sw("mu", "k"),
+		"k_case_mutex": sw("k", "mu"),
+	}, "needs operands of one type")
+}
+
+// requires / ensures clauses go through the body's full expression checker.
+func TestNoAddrEqContracts(t *testing.T) {
+	fn := func(params, clause string) string {
+		return "func f(" + params + ") i64\n    " + clause + "\n{\n    return 0\n}\n\nfunc main() i64 {\n"
+	}
+	const sk, rk = "xs []i64, k i64", "r Ref[Node], k i64"
+	const eq, ord, ref = "needs operands of one type", "needs number operands", "Ref[T] heap address differs per run"
+	for name, tc := range map[string][2]string{
+		"requires_ne":     {fn(sk, "requires xs != k"), eq},
+		"requires_eq":     {fn(sk, "requires xs == k"), eq},
+		"ensures_ne":      {fn(sk, "ensures xs != k"), eq},
+		"requires_map":    {fn("m Map[str, i64], k i64", "requires k == m"), eq},
+		"slice_k_plus_0":  {fn(sk, "requires xs != k + 0"), eq},
+		"slice_k_times_1": {fn(sk, "requires xs != k * 1"), eq},
+		"slice_neg_neg":   {fn(sk, "requires xs != -(-k)"), eq},
+		"slice_cast":      {fn(sk, "requires xs != i64(k)"), eq},
+		"slice_wrap_add":  {fn(sk, "requires xs != wrap_add(k, 0)"), eq},
+		"ref_k_plus_0":    {fn(rk, "requires r != k + 0"), ref},
+		"ref_order":       {fn(rk, "requires k < r"), ref},
+		"slice_order":     {fn(sk, "requires k < xs"), ord},
+		"slice_minus":     {fn(sk, "requires xs - k != 0"), ord},
+		"ensures_order":   {fn(sk, "ensures result < xs"), ord},
+	} {
+		expectE200(t, map[string]string{name: "    var z i64 = 0"}, tc[1], tc[0])
+	}
+}
+
+// bool is not a number: bool == number is refused (A25).
+func TestNoAddrEqBoolNumber(t *testing.T) {
+	expectE200(t, map[string]string{
+		"u8_eq_true": "    var u u8 = 3\n    t := u == true",
+		"cmp_eq_one": "    var u u8 = 3\n    t := (u == 3) == 1",
+		"true_ne_k":  "    var k i64 = 1\n    t := true != k",
+	}, "needs operands of one type")
+}
+
+// Same-type identity, nil, mixed numbers, str and bool equality stay legal.
+func TestNoAddrEqAllowed(t *testing.T) {
+	src := refLeakPrelude + `func g(k i64, b u8) i64
+    requires k == 5 && b == 3
+{
+    return k
+}
+
+func main(os OS) i64 {
+    var io IO = os.io()
+    var xs []i64 = make([]i64, 2)
+    ys := xs
+    var zs []i64 = make([]i64, 2)
+    var m Map[str, i64] = make(Map[str, i64])
+    var b u8 = 3
+    var f f64 = 1.5
+    a := new(Node{x: 1})
+    var n Ref[Node] = nil
+    var cnt i64 = 0
+    if xs == ys && xs != zs && m == m && b == 3 && f == 1.5 && "a" == "a" && true != false && a != n && n == nil {
+        cnt = cnt + 1
+    }
+    switch b {
+    case 3:
+        cnt = cnt + 1
+    default:
+        cnt = cnt + 100
+    }
+    io.println("eq " + i64_to_str(cnt + g(5, b)))
+    return 0
+}
+`
+	out, rc := buildAndRunA2(t, "addr_eq_allowed", src)
+	if rc != 0 || !strings.Contains(out, "eq 7") {
+		t.Fatalf("rc=%d out=%q", rc, out)
+	}
+}
+
+// A one-file check of a multi-file package: a callee from a sibling file is
+// unresolved, so == skips it; building still refuses the unknown function.
+func TestNoAddrEqUnresolvedCallee(t *testing.T) {
+	src := `package main
+
+func main() i64 {
+    var d str = "x"
+    if helper_elsewhere("a") == "b" || getenv_or("K", d) == d {
+        return 1
+    }
+    hdrs := parse_headers(d)
+    if map_get(hdrs, "k") == "v" {
+        return 3
+    }
+    var xs []i64 = make([]i64, 2)
+    if xs == helper_elsewhere(1) {
+        return 2
+    }
+    return 0
+}
+`
+	f, pd := parseFile("unresolved.ao", src)
+	if pd != nil {
+		t.Fatalf("parseFile: %+v", pd)
+	}
+	if md := monomorphizeFile(f); md != nil {
+		t.Fatalf("monomorphize: %+v", md)
+	}
+	if cd := checkFileEx(f, false); cd != nil {
+		t.Fatalf("one-file check: unexpected %+v", cd)
+	}
+	err := buildNative(f, filepath.Join(t.TempDir(), "unresolved_bin"), nil)
+	if err == nil || !strings.Contains(err.Error(), "unknown function") {
+		t.Fatalf("build must refuse the unresolved callee, got %v", err)
+	}
+	// In a contract an unresolved callee is refused outright.
+	cf, pd := parseFile("unresolved_req.ao", "package main\n\nfunc g(k i64) i64\n    requires helper_elsewhere(k) == k\n{\n    return k\n}\n")
+	if pd != nil {
+		t.Fatalf("parseFile: %+v", pd)
+	}
+	if cd := checkFileEx(cf, false); cd == nil {
+		t.Fatalf("contract with an unresolved callee must be refused")
 	}
 }
