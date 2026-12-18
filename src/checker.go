@@ -1836,6 +1836,67 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 	return nil
 }
 
+// refAddrDiag refuses an operation that would expose a Ref's heap address,
+// which differs per run and must never reach consensus.
+func (c *Checker) refAddrDiag(sp Span, what string) *Diagnostic {
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
+		Message:       what + ": a Ref[T] heap address differs per run (only == and != on Refs are allowed)",
+		SuggestedEdit: "compare with == / != (or is_nil); use an IdMap or an explicit id field for identity keys"}
+}
+
+// checkRefBuiltinArgs fails closed: a builtin may take a Ref[T] argument only
+// where the slot holds a heap reference, never a number, bool or str.
+func (c *Checker) checkRefBuiltinArgs(callee string, args []CallArg, argTypes []TypeRef) *Diagnostic {
+	scalarSlot := func(t TypeRef) bool {
+		return isIntType(t.Name) || t.Name == "f32" || t.Name == "f64" || t.Name == "bool" || t.Name == "str"
+	}
+	for i, at := range argTypes {
+		if at.Name != "Ref" {
+			continue
+		}
+		ok := false
+		switch callee {
+		case "is_nil", "thread_spawn", "chan_send", "chan_try_send", "mutex_set", "assert", "proof_assert",
+			"old", "ite", "unchanged", "has", "owns", "reads", "ownsAll", "readsAll", "unfold", "fold", "declassify":
+			ok = true
+		case "idmap_put", "idmap_get":
+			ok = i == 1
+		case "push", "append":
+			ok = i == 1 && len(argTypes) > 0 && argTypes[0].Name == "Slice" &&
+				!scalarSlot(c.elemTypeFromKey(argTypes[0].DType, at.Span))
+		case "map_set", "map_get", "map_has", "map_del":
+			if i >= 1 && i <= 2 && len(argTypes) > 0 && argTypes[0].Name == "Map" {
+				kv := strings.SplitN(argTypes[0].DType, ":", 2)
+				if i == 1 {
+					ok = !scalarSlot(c.elemTypeFromKey(kv[0], at.Span))
+				} else {
+					ok = callee == "map_set" && !scalarSlot(c.mapValType(argTypes[0].DType, at.Span))
+				}
+			}
+		}
+		if !ok {
+			return c.refAddrDiag(args[i].Span, fmt.Sprintf("cannot pass Ref[T] to %s", callee))
+		}
+	}
+	return nil
+}
+
+// checkBuiltinMutTarget: a builtin that mutates its first argument needs a
+// place (variable, field or element); a temporary may share its buffer (§5.2).
+func (c *Checker) checkBuiltinMutTarget(callee string, args []CallArg) *Diagnostic {
+	switch callee {
+	case "push", "map_set", "map_del":
+	default:
+		return nil
+	}
+	if len(args) == 0 || rootIdent(args[0].Expr) != nil {
+		return nil
+	}
+	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: args[0].Span,
+		Message:       fmt.Sprintf("%s needs a mutable variable, field or element, not a temporary value", callee),
+		SuggestedEdit: "bind the value to a `var` first, mutate it, and use that variable"}
+}
+
 func rootIdent(e Expr) *IdentExpr {
 	for {
 		switch x := e.(type) {
@@ -3096,6 +3157,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("operator %s is not defined on IdMap", ex.Op)}
 		}
+		if ty.Name == "Ref" && ex.Op != "!" {
+			return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
+		}
 		if ex.Op == "!" {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		}
@@ -3583,6 +3647,16 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		if lt.Name == "IdMap" || rt.Name == "IdMap" {
 			return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("operator %s is not defined on IdMap (no comparison, ordering or arithmetic)", ex.Op)}
+		}
+		if lt.Name == "Ref" || rt.Name == "Ref" {
+			okEq := (ex.Op == "==" || ex.Op == "!=") &&
+				(lt.Name == "Ref" || lt.Name == "nil") && (rt.Name == "Ref" || rt.Name == "nil")
+			if !okEq && (ex.Op == "==" || ex.Op == "!=") {
+				return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("Ref[T] %s needs another Ref[T] or nil", ex.Op))
+			}
+			if !okEq {
+				return TypeRef{}, c.refAddrDiag(ex.Span, fmt.Sprintf("operator %s is not defined on Ref[T]", ex.Op))
+			}
 		}
 		switch ex.Op {
 		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
@@ -4140,6 +4214,12 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				Message:       fmt.Sprintf("ambient side-effect builtin %q is forbidden in strict capability mode (requires %s ticket)", ex.Callee, ticket),
 				SuggestedEdit: fmt.Sprintf("accept a %s capability parameter in %s instead of calling ambient %q", ticket, fnName, ex.Callee),
 			}
+		}
+		if d := c.checkRefBuiltinArgs(ex.Callee, args, argTypes); d != nil {
+			return TypeRef{}, d
+		}
+		if d := c.checkBuiltinMutTarget(ex.Callee, args); d != nil {
+			return TypeRef{}, d
 		}
 		switch ex.Callee {
 		case "new":
