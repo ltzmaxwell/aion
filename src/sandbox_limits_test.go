@@ -422,3 +422,42 @@ func main(os OS) i64 {
 		t.Fatalf("[::1]:9 in the allowlist must admit ::1 port 9, got %+v", res)
 	}
 }
+
+type endlessX struct{}
+
+func (endlessX) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+// A request line with no end stops the session instead of being read forever.
+func TestSandboxLimitsMCPLineHardLimit(t *testing.T) {
+	done := make(chan int, 1)
+	var out strings.Builder
+	go func() { done <- serveMCPSandbox(endlessX{}, &out, defaultSandboxPolicy()) }()
+	select {
+	case code := <-done:
+		if code != 1 || !strings.Contains(out.String(), "request exceeds max size") {
+			t.Fatalf("exit %d, output %q", code, out.String())
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatal("serveMCPSandbox kept reading an endless line")
+	}
+}
+
+// Tool output names files as $TMPDIR/..., not by the host's temp folder.
+func TestSandboxLimitsMCPRedactsTempPaths(t *testing.T) {
+	resps := sendMCPJSONRPC(t, defaultSandboxPolicy(),
+		mustMarshalToolCall(1, "aion_check_proof", map[string]any{"code": "package main\nfunc main() i64 { return nope }\n"}))
+	if len(resps) != 1 {
+		t.Fatalf("want one response, got %+v", resps)
+	}
+	text := resps[0].Result.(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	tmp := filepath.Clean(os.TempDir())
+	real, _ := filepath.EvalSymlinks(tmp)
+	if strings.Contains(text, tmp) || (real != "" && strings.Contains(text, real)) || !strings.Contains(text, "$TMPDIR") {
+		t.Fatalf("host temp path in MCP output: %s", text)
+	}
+}
