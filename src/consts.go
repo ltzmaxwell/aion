@@ -249,7 +249,27 @@ func evalConstUnary(op string, v constVal) (constVal, string) {
 	return constVal{}, fmt.Sprintf("operator %s does not apply to %s", op, v.typeName())
 }
 
-func evalConstBinary(op string, l, r constVal) (constVal, string) {
+// Compile-time strings are capped so a short file cannot make the compiler build huge ones
+// (`const b = a + a` doubles). The budget covers concatenations, const values and inlined uses.
+const (
+	maxConstStrBytes    = 1 << 20
+	constStrBudgetBytes = 16 << 20
+)
+
+type constBudget struct{ left int64 }
+
+func newConstBudget() *constBudget { return &constBudget{left: constStrBudgetBytes} }
+
+// take spends n bytes and returns an error message once the budget is gone.
+func (b *constBudget) take(n int) string {
+	b.left -= int64(n)
+	if b.left < 0 {
+		return fmt.Sprintf("constant strings in this file exceed the compile-time budget of %d bytes", constStrBudgetBytes)
+	}
+	return ""
+}
+
+func evalConstBinary(op string, l, r constVal, b *constBudget) (constVal, string) {
 	boolean := func(b bool) (constVal, string) { return constVal{kind: ckBool, bval: b}, "" }
 	mismatch := fmt.Sprintf("operator %s does not apply to %s and %s", op, l.typeName(), r.typeName())
 	compare := func(c int) (constVal, string) {
@@ -272,6 +292,11 @@ func evalConstBinary(op string, l, r constVal) (constVal, string) {
 	switch {
 	case l.kind == ckStr && r.kind == ckStr:
 		if op == "+" {
+			if n := len(l.sval) + len(r.sval); n > maxConstStrBytes {
+				return constVal{}, fmt.Sprintf("constant string longer than %d bytes", maxConstStrBytes)
+			} else if msg := b.take(n); msg != "" {
+				return constVal{}, msg
+			}
 			return constVal{kind: ckStr, sval: l.sval + r.sval}, ""
 		}
 		if op == "==" || op == "!=" {
@@ -404,7 +429,7 @@ func evalConstInts(op string, l, r constVal, compare func(int) (constVal, string
 	return compare(l.num.Cmp(r.num))
 }
 
-func evalConst(e Expr, env map[string]constVal, iotaVal int64) (constVal, string) {
+func evalConst(e Expr, env map[string]constVal, iotaVal int64, b *constBudget) (constVal, string) {
 	switch ex := e.(type) {
 	case *IntLitExpr:
 		if ex.Unsigned {
@@ -433,18 +458,18 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64) (constVal, string
 		}
 		return constVal{}, fmt.Sprintf("unresolved qualified constant %q", ex.Field)
 	case *UnaryExpr:
-		sub, failed := evalConst(ex.X, env, iotaVal)
+		sub, failed := evalConst(ex.X, env, iotaVal, b)
 		if failed != "" && !sub.stops {
 			return sub, failed
 		}
 		v, msg := evalConstUnary(ex.Op, sub)
 		return carryStop(v, msg, failed)
 	case *BinaryExpr:
-		lv, failed := evalConst(ex.Left, env, iotaVal)
+		lv, failed := evalConst(ex.Left, env, iotaVal, b)
 		if failed != "" && !lv.stops {
 			return lv, failed
 		}
-		rv, rfailed := evalConst(ex.Right, env, iotaVal)
+		rv, rfailed := evalConst(ex.Right, env, iotaVal, b)
 		if rfailed != "" && !rv.stops {
 			return rv, rfailed
 		}
@@ -452,11 +477,11 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64) (constVal, string
 		if failed == "" && !(logic && lv.kind == ckBool && lv.bval == (ex.Op == "||")) {
 			failed = rfailed // the right side runs, so its failure counts
 		}
-		v, msg := evalConstBinary(ex.Op, lv, rv)
+		v, msg := evalConstBinary(ex.Op, lv, rv, b)
 		return carryStop(v, msg, failed)
 	case *CallExpr:
 		if len(ex.Args) == 1 && isNumType(ex.Callee) {
-			sub, failed := evalConst(ex.Args[0].Expr, env, iotaVal)
+			sub, failed := evalConst(ex.Args[0].Expr, env, iotaVal, b)
 			if failed != "" && !sub.stops {
 				return sub, failed
 			}
@@ -470,17 +495,43 @@ func evalConst(e Expr, env map[string]constVal, iotaVal int64) (constVal, string
 
 // evalConstExpr is evalConst for callers that only need to know whether e is constant.
 func evalConstExpr(e Expr, env map[string]constVal, iotaVal int64, _ bool) (constVal, bool, string) {
-	v, msg := evalConst(e, env, iotaVal)
+	v, msg := evalConst(e, env, iotaVal, newConstBudget())
 	return v, msg == "", msg
 }
 
 // evalConstDecl evaluates one declaration, applying its declared type.
-func evalConstDecl(cd *ConstDecl, env map[string]constVal) (constVal, string) {
-	cv, msg := evalConst(cd.Init, env, cd.Iota)
+func evalConstDecl(cd *ConstDecl, env map[string]constVal, b *constBudget) (constVal, string) {
+	cv, msg := evalConst(cd.Init, env, cd.Iota, b)
 	if msg == "" && cd.Type != nil {
 		cv, msg = constAs(cv, *cd.Type)
 	}
+	if msg == "" && cv.kind == ckStr {
+		if m := b.take(len(cv.sval)); m != "" {
+			return constVal{}, m
+		}
+	}
 	return cv, msg
+}
+
+// constRefs lists the names e reads, in the forms evalConst looks them up.
+func constRefs(e Expr, out []string) []string {
+	switch ex := e.(type) {
+	case *IdentExpr:
+		out = append(out, ex.Name)
+	case *FieldExpr:
+		if id, ok := ex.X.(*IdentExpr); ok {
+			out = append(out, id.Name+"."+ex.Field)
+		}
+	case *UnaryExpr:
+		out = constRefs(ex.X, out)
+	case *BinaryExpr:
+		out = constRefs(ex.Right, constRefs(ex.Left, out))
+	case *CallExpr:
+		for _, a := range ex.Args {
+			out = constRefs(a.Expr, out)
+		}
+	}
+	return out
 }
 
 func resolveConsts(f *File) *Diagnostic {
@@ -499,27 +550,40 @@ func resolveConsts(f *File) *Diagnostic {
 		seen[cd.Name] = true
 	}
 	pkgEnv := map[string]constVal{}
+	budget := newConstBudget()
+	index := map[string]int{}
+	for i, cd := range f.Consts {
+		if cd.Name != "_" {
+			index[cd.Name] = i
+		}
+	}
+	// Each constant is evaluated once, after the constants it reads (forward references allowed);
+	// a cycle leaves its members unresolved.
+	state := make([]uint8, len(f.Consts)) // 0 new, 1 in progress, 2 evaluated
 	done := make([]bool, len(f.Consts))
-	// Multi-pass fixed-point evaluation for forward-referenced package constants
-	for pass := 0; pass <= len(f.Consts); pass++ {
-		progressed := false
-		for i, cd := range f.Consts {
-			if done[i] {
-				continue
-			}
-			if cv, msg := evalConstDecl(cd, pkgEnv); msg == "" {
-				pkgEnv[cd.Name] = cv
-				done[i] = true
-				progressed = true
+	var resolve func(i int)
+	resolve = func(i int) {
+		if state[i] != 0 {
+			return
+		}
+		state[i] = 1
+		for _, name := range constRefs(f.Consts[i].Init, nil) {
+			if j, ok := index[name]; ok {
+				resolve(j)
 			}
 		}
-		if !progressed {
-			break
+		if cv, msg := evalConstDecl(f.Consts[i], pkgEnv, budget); msg == "" {
+			pkgEnv[f.Consts[i].Name] = cv
+			done[i] = true
 		}
+		state[i] = 2
+	}
+	for i := range f.Consts {
+		resolve(i)
 	}
 	for i, cd := range f.Consts {
 		if !done[i] {
-			_, msg := evalConstDecl(cd, pkgEnv)
+			_, msg := evalConstDecl(cd, pkgEnv, budget)
 			return constDiag(cd, msg)
 		}
 	}
@@ -527,7 +591,7 @@ func resolveConsts(f *File) *Diagnostic {
 	for _, cd := range f.Consts {
 		cd.Init = pkgEnv[cd.Name].toExpr(cd.Span)
 	}
-	in := &constInliner{file: f.Path}
+	in := &constInliner{file: f.Path, budget: budget}
 	none := map[string]bool{}
 	for _, sd := range f.Structs {
 		if sd.Imported {
@@ -588,8 +652,19 @@ func resolveConsts(f *File) *Diagnostic {
 
 // constInliner replaces constant names by their values and keeps the first error.
 type constInliner struct {
-	file string
-	err  *Diagnostic
+	file   string
+	err    *Diagnostic
+	budget *constBudget
+}
+
+// subst is the expression for a use of cv; every copy of a string counts against the budget.
+func (in *constInliner) subst(cv constVal, sp Span) Expr {
+	if cv.kind == ckStr {
+		if msg := in.budget.take(len(cv.sval)); msg != "" {
+			in.fail(sp, msg)
+		}
+	}
+	return cv.toExpr(sp)
 }
 
 func (in *constInliner) fail(sp Span, msg string) {
@@ -665,7 +740,7 @@ func (in *constInliner) stmts(stmts []Stmt, env map[string]constVal, shadow map[
 					in.fail(cd.Span, fmt.Sprintf("const %q: declared twice", cd.Name))
 				}
 				here[cd.Name] = true
-				cv, msg := evalConstDecl(cd, unshadowed(env, shadow))
+				cv, msg := evalConstDecl(cd, unshadowed(env, shadow), in.budget)
 				if msg != "" {
 					in.fail(cd.Span, fmt.Sprintf("const %q: %s", cd.Name, msg))
 					cv, _ = constInt(new(big.Int), "")
@@ -785,14 +860,14 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 	case *IdentExpr:
 		if !shadow[ex.Name] {
 			if cv, ok := env[ex.Name]; ok {
-				return cv.toExpr(ex.Span)
+				return in.subst(cv, ex.Span)
 			}
 		}
 		return ex
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok && !shadow[id.Name] {
 			if cv, ok2 := env[id.Name+"."+ex.Field]; ok2 {
-				return cv.toExpr(ex.Span)
+				return in.subst(cv, ex.Span)
 			}
 		}
 		ex.X = in.expr(ex.X, env, shadow)
@@ -812,7 +887,7 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 		return ex
 	case *IndexExpr:
 		if cv, ok := env[ex.Base]; ok && !shadow[ex.Base] {
-			ex.Base, ex.BaseExpr = "", cv.toExpr(ex.Span)
+			ex.Base, ex.BaseExpr = "", in.subst(cv, ex.Span)
 		}
 		ex.BaseExpr = in.expr(ex.BaseExpr, env, shadow)
 		ex.Index = in.expr(ex.Index, env, shadow)
@@ -824,7 +899,7 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 		ex.Lo = in.expr(ex.Lo, env, shadow)
 		ex.Hi = in.expr(ex.Hi, env, shadow)
 		if cv, ok := env[ex.Base]; ok && !shadow[ex.Base] {
-			return sliceOf("", cv.toExpr(ex.Span), ex.Lo, ex.Hi, ex.Span)
+			return sliceOf("", in.subst(cv, ex.Span), ex.Lo, ex.Hi, ex.Span)
 		}
 		return ex
 	case *StructLitExpr:
