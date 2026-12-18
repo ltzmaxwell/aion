@@ -1915,7 +1915,7 @@ func (c *Checker) checkOperandTypes(op string, lt, rt TypeRef, sp Span) *Diagnos
 		Message: fmt.Sprintf("operator %s needs number operands, got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
 }
 
-// checkEqTypes: == / != need operands of one type, two numbers, or a nil side;
+// checkEqTypes: == / != need operands of one type, two numbers/bools, or a nil side;
 // otherwise a handle could be compared with an integer and reveal its address.
 func (c *Checker) checkEqTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
 	if d := c.specUnknownOperand(op, lt, rt, sp); d != nil {
@@ -1924,14 +1924,15 @@ func (c *Checker) checkEqTypes(op string, lt, rt TypeRef, sp Span) *Diagnostic {
 	if lt.Name == "" || rt.Name == "" || lt.Name == "nil" || rt.Name == "nil" {
 		return nil
 	}
-	if isNumSlotType(lt) && isNumSlotType(rt) {
+	// bool vs number stays legal (as before T9): a bool is never an address.
+	if (isNumSlotType(lt) || lt.Name == "bool") && (isNumSlotType(rt) || rt.Name == "bool") {
 		return nil
 	}
 	if lt.Name == rt.Name && (lt.DType == rt.DType || lt.DType == "" || rt.DType == "") {
 		return nil
 	}
 	return &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: sp,
-		Message: fmt.Sprintf("operator %s needs operands of one type (or two numbers, or nil), got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
+		Message: fmt.Sprintf("operator %s needs operands of one type (or two numbers or bools, or nil), got %s and %s", op, formatTypeRefShort(lt), formatTypeRefShort(rt))}
 }
 
 // specUnknownOperand: in a contract clause an operand of unknown type is

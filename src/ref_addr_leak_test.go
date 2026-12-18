@@ -339,13 +339,37 @@ func TestNoAddrEqContracts(t *testing.T) {
 	}
 }
 
-// bool is not a number: bool == number is refused (A25).
+// A bool compared with a number is accepted (as before T9): a bool is never an address.
 func TestNoAddrEqBoolNumber(t *testing.T) {
-	expectE200(t, map[string]string{
+	cases := map[string]string{
 		"u8_eq_true": "    var u u8 = 3\n    t := u == true",
 		"cmp_eq_one": "    var u u8 = 3\n    t := (u == 3) == 1",
 		"true_ne_k":  "    var k i64 = 1\n    t := true != k",
-	}, "needs operands of one type")
+		"is_nan_eq1": "    var f f64 = 1.5\n    if f64_is_nan(f) == 1 {\n        return 1\n    }",
+		"switch_b":   "    var k i64 = 1\n    switch k {\n    case true:\n        return 1\n    }",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			f, pd := parseFile(name+".ao", refLeakPrelude+"func main() i64 {\n"+body+"\n    return 0\n}\n")
+			if pd != nil {
+				t.Fatalf("parseFile: %+v", pd)
+			}
+			if md := monomorphizeFile(f); md != nil {
+				t.Fatalf("monomorphize: %+v", md)
+			}
+			if cd := checkFileEx(f, false); cd != nil {
+				t.Fatalf("bool vs number must be accepted, got %+v", cd)
+			}
+		})
+	}
+	src := "package main\n\nfunc g(k i64, b bool) i64\n    requires b == 1 && k != true\n{\n    return k\n}\n"
+	f, pd := parseFile("bool_req.ao", src)
+	if pd != nil {
+		t.Fatalf("parseFile: %+v", pd)
+	}
+	if cd := checkFileEx(f, false); cd != nil {
+		t.Fatalf("bool vs number in requires must be accepted, got %+v", cd)
+	}
 }
 
 // Same-type identity, nil, mixed numbers, str and bool equality stay legal.
