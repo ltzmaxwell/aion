@@ -137,8 +137,13 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 	}
 
 	// Policy-gated networking: default-deny unless AllowNet + NetAllow / AllowNetListen.
+	// SBPL can only say "localhost" or "*" for a remote host: exact hosts and the refusal of
+	// private addresses are enforced by the runtime (AION_SANDBOX_NET_ALLOW).
 	if policy.AllowNet {
 		needDNS := false
+		var anyPorts []string
+		anySeen := map[string]bool{}
+		loopPorts := map[string]bool{}
 		for _, entry := range policy.NetAllow {
 			host, port, serr := net.SplitHostPort(strings.TrimSpace(entry))
 			if serr != nil || port == "" {
@@ -156,17 +161,30 @@ func buildMacOSSeatbeltProfile(policy *SandboxPolicy, binPath string) (string, e
 				continue
 			}
 			if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+				loopPorts[port] = true
 				fmt.Fprintf(&b, "(allow network-outbound (remote ip \"localhost:%s\"))\n", port)
 			} else {
+				if !anySeen[port] {
+					anySeen[port] = true
+					anyPorts = append(anyPorts, port)
+				}
 				fmt.Fprintf(&b, "(allow network-outbound (remote ip \"*:%s\"))\n", port)
 				if net.ParseIP(host) == nil {
 					needDNS = true
 				}
 			}
 		}
+		// "*:port" also matches loopback; the later deny keeps local services on that port shut.
+		for _, port := range anyPorts {
+			if !loopPorts[port] {
+				fmt.Fprintf(&b, "(deny network-outbound (remote ip \"localhost:%s\"))\n", port)
+			}
+		}
 		if needDNS {
-			b.WriteString("(allow network-outbound (remote udp \"*:53\"))\n")
+			// macOS resolves through mDNSResponder's socket (reached via the /var symlink);
+			// no raw UDP 53, which would let the program talk to any host on that port.
 			b.WriteString("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n")
+			b.WriteString("(allow file-read-metadata (literal \"/var\"))\n")
 			b.WriteString("(allow mach-lookup (global-name \"com.apple.dnssd.service\"))\n")
 		}
 		if policy.AllowNetListen {
