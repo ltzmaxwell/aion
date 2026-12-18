@@ -309,6 +309,11 @@ static int64_t aion_time_ms(void) {
     return t;
 }
 
+// Simulated wall clock: a fixed date (2026-01-01 UTC) plus virtual time, so runs replay.
+static int64_t aion_wall_ms(void) {
+    return 1767225600000LL + aion_time_ms();
+}
+
 static int64_t aion_sleep_ms(int64_t ms) {
     if (ms < 0) ms = 0;
     pthread_mutex_lock(&sim_mu);
