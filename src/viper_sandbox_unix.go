@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // buildViperSolverSeatbeltProfile builds a strict default-deny macOS Seatbelt (.sb) profile
@@ -236,6 +237,10 @@ func newConfinedViperCmdWithBoogie(ctx context.Context, javaBin string, javaArgs
 	cmd.Dir = scratchDir
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// On cancel kill the whole group (JVM and its Z3 children), not only the leader, and do not
+	// wait forever for pipes a straggler still holds.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 
 	cleanup := func() {
 		if cmd.Process != nil && cmd.Process.Pid > 0 {
@@ -267,7 +272,11 @@ func viperProcessAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-// lockFile waits for the lock on f. Closing f, or the end of the process, gives it back.
-func lockFile(f *os.File) error {
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+// tryLockFile takes the lock on f if it is free. Closing f, or the end of the process, gives it back.
+func tryLockFile(f *os.File) (bool, error) {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == syscall.EWOULDBLOCK {
+		return false, nil
+	}
+	return err == nil, err
 }
