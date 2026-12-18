@@ -420,6 +420,14 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		}
 	}
 
+	// The staged copy lies outside the module, and staging resolves imports through aion.lock:
+	// check that lock here first.
+	if d := lockGate(origDir); d != nil {
+		res.failed = true
+		res.diag = d
+		return res
+	}
+
 	// Stage a synthetic package `main` directory containing the package (if white-box),
 	// the test files, and a generated test harness `main()`.
 	tmpParent, err := os.MkdirTemp("", "aion_test_*")
