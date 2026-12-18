@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -121,5 +124,76 @@ func TestB3CertHashIgnoresLeanManifestPath(t *testing.T) {
 	}
 	if a, b := mk("/x", true), mk("/x", false); a == b {
 		t.Errorf("CertHash ignores checked_by_lean")
+	}
+}
+
+func TestB3KeygenNeverOverwritesOrFollows(t *testing.T) {
+	dir := t.TempDir()
+	prefix := filepath.Join(dir, "k")
+	privPath, pubPath, pubHex, err := generateCertKeypair(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(privPath); st.Mode().Perm() != 0o600 {
+		t.Errorf("private key mode %v, want 0600", st.Mode().Perm())
+	}
+	before, _ := os.ReadFile(privPath)
+	if _, _, _, err := generateCertKeypair(prefix); err == nil {
+		t.Fatal("second keygen overwrote the keypair")
+	}
+	if after, _ := os.ReadFile(privPath); !bytes.Equal(before, after) {
+		t.Fatal("private key changed")
+	}
+	if got, _ := os.ReadFile(pubPath); strings.TrimSpace(string(got)) != pubHex {
+		t.Fatal("public key changed")
+	}
+
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, link, target string }{
+		{"key symlink", "s1.key", victim},
+		{"dangling key symlink", "s2.key", filepath.Join(dir, "created-through-link")},
+		{"pub symlink only", "s3.pub", victim},
+	} {
+		if err := os.Symlink(c.target, filepath.Join(dir, c.link)); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, strings.TrimSuffix(strings.TrimSuffix(c.link, ".key"), ".pub"))
+		if _, _, _, err := generateCertKeypair(p); err == nil {
+			t.Errorf("%s: keygen wrote through a symlink", c.name)
+		}
+		if _, err := os.Lstat(p + ".key"); c.link == "s3.pub" && err == nil {
+			t.Errorf("%s: left a private key behind", c.name)
+		}
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "keep" {
+		t.Errorf("symlink target changed to %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "created-through-link")); err == nil {
+		t.Error("dangling symlink target was created")
+	}
+}
+
+func TestB3PrivateKeyHalvesMustMatch(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(nil)
+	if _, err := loadEd25519PrivateKey(hex.EncodeToString(priv)); err != nil {
+		t.Fatalf("good 64-byte key: %v", err)
+	}
+	if _, err := loadEd25519PrivateKey(hex.EncodeToString(priv.Seed())); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	otherPub, _, _ := ed25519.GenerateKey(nil)
+	bad := append(append([]byte{}, priv.Seed()...), otherPub...)
+	if _, err := loadEd25519PrivateKey(hex.EncodeToString(bad)); err == nil {
+		t.Fatal("accepted a 64-byte key whose public half is not its seed's")
+	}
+	flip := append([]byte{}, priv...)
+	flip[63] ^= 1
+	p := filepath.Join(t.TempDir(), "flip.key")
+	_ = os.WriteFile(p, []byte(hex.EncodeToString(flip)), 0o600)
+	if _, err := loadEd25519PrivateKey(p); err == nil {
+		t.Fatal("accepted a key file with one public-half bit flipped")
 	}
 }

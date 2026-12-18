@@ -94,25 +94,51 @@ func certSignPayload(c Cert) []byte {
 }
 
 // generateCertKeypair generates an Ed25519 keypair and saves <prefix>.key (0600) and <prefix>.pub (0644).
+// It never overwrites or follows an existing file or symlink at either path.
 func generateCertKeypair(prefix string) (string, string, string, error) {
 	if prefix == "" {
 		prefix = "aion-cert"
+	}
+	privPath := prefix + ".key"
+	pubPath := prefix + ".pub"
+	for _, p := range []string{privPath, pubPath} {
+		if _, err := os.Lstat(p); err == nil {
+			return "", "", "", fmt.Errorf("refusing to overwrite existing %s; remove it or pick another -o prefix", p)
+		} else if !os.IsNotExist(err) {
+			return "", "", "", err
+		}
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", "", "", err
 	}
-	privPath := prefix + ".key"
-	pubPath := prefix + ".pub"
 	pubHex := hex.EncodeToString(pub)
-	privHex := hex.EncodeToString(priv)
-	if err := os.WriteFile(privPath, []byte(privHex+"\n"), 0o600); err != nil {
+	if err := writeNewFile(privPath, []byte(hex.EncodeToString(priv)+"\n"), 0o600); err != nil {
 		return "", "", "", err
 	}
-	if err := os.WriteFile(pubPath, []byte(pubHex+"\n"), 0o644); err != nil {
+	if err := writeNewFile(pubPath, []byte(pubHex+"\n"), 0o644); err != nil {
+		_ = os.Remove(privPath)
 		return "", "", "", err
 	}
 	return privPath, pubPath, pubHex, nil
+}
+
+// writeNewFile creates path, failing if anything (a symlink included) is already there.
+func writeNewFile(path string, data []byte, perm os.FileMode) error {
+	fh, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := fh.Write(data); err != nil {
+		_ = fh.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := fh.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
 }
 
 func loadEd25519PrivateKey(pathOrHex string) (ed25519.PrivateKey, error) {
@@ -128,6 +154,10 @@ func loadEd25519PrivateKey(pathOrHex string) (ed25519.PrivateKey, error) {
 	case ed25519.SeedSize:
 		return ed25519.NewKeyFromSeed(b), nil
 	case ed25519.PrivateKeySize:
+		// The last 32 bytes are the public key; signing with a wrong one can leak the secret seed.
+		if want := ed25519.NewKeyFromSeed(b[:ed25519.SeedSize]); !bytes.Equal(b, want) {
+			return nil, fmt.Errorf("invalid Ed25519 private key: public half does not match its seed")
+		}
 		return ed25519.PrivateKey(b), nil
 	default:
 		return nil, fmt.Errorf("invalid Ed25519 private key length %d bytes (expected 32 or 64)", len(b))
