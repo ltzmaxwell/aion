@@ -266,3 +266,8 @@ func viperProcessAlive(pid int) bool {
 	}
 	return syscall.Kill(pid, 0) == nil
 }
+
+// lockFile waits for the lock on f. Closing f, or the end of the process, gives it back.
+func lockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+}

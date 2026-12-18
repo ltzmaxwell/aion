@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,6 +66,28 @@ func isViperDaemonHealthy(st *viperDaemonState) bool {
 	return true
 }
 
+var viperDaemonMu sync.Mutex
+
+// lockViperDaemon lets one check at a time, in any process, start or stop the shared server.
+// Without it, checks that start together each start a server, and all but the last one leak.
+func lockViperDaemon() func() {
+	viperDaemonMu.Lock()
+	unlock := func() {}
+	if err := os.MkdirAll(viperSolverDir(), 0o700); err == nil {
+		if f, err := os.OpenFile(filepath.Join(viperSolverDir(), "daemon.lock"), os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			if lockFile(f) == nil {
+				unlock = func() { _ = f.Close() }
+			} else {
+				_ = f.Close()
+			}
+		}
+	}
+	return func() {
+		unlock()
+		viperDaemonMu.Unlock()
+	}
+}
+
 func pickFreeLoopbackPort() (int, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -87,13 +110,14 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	}
 
 	boogieBin := findViperBoogie(cfg.BoogiePath)
+	defer lockViperDaemon()()
 
 	if st, exists := loadViperDaemonState(); exists {
 		if st.JarPath == jarPath && st.JavaBin == javaBin && st.Z3Path == z3Bin && st.BoogiePath == boogieBin && st.ProfileVersion == viperDaemonProfileVersion && isViperDaemonHealthy(st) {
 			return st, nil
 		}
 		// Stale or mismatched daemon — stop cleanly before restarting.
-		_ = stopViperDaemon()
+		stopLockedViperDaemon(st)
 	}
 
 	port, err := pickFreeLoopbackPort()
@@ -175,17 +199,28 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 }
 
 func stopViperDaemon() error {
-	st, ok := loadViperDaemonState()
-	if !ok {
-		return nil
+	defer lockViperDaemon()()
+	if st, ok := loadViperDaemonState(); ok {
+		stopLockedViperDaemon(st)
 	}
+	return nil
+}
+
+// dropViperDaemon stops the server a check used and lost, unless another check has replaced it.
+func dropViperDaemon(used *viperDaemonState) {
+	defer lockViperDaemon()()
+	if st, ok := loadViperDaemonState(); ok && used != nil && st.PID == used.PID && !isViperDaemonHealthy(st) {
+		stopLockedViperDaemon(st)
+	}
+}
+
+func stopLockedViperDaemon(st *viperDaemonState) {
 	// Attempt graceful HTTP shutdown first
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	_, _ = client.Get(fmt.Sprintf("http://127.0.0.1:%d/exit", st.Port))
 	time.Sleep(150 * time.Millisecond)
 	killViperProcessGroup(st.PID)
 	_ = os.Remove(viperDaemonStatePath())
-	return nil
 }
 
 // runViperDaemonCLI implements `aionc viper-daemon [start|stop|status]`.
@@ -465,6 +500,10 @@ func parseViperServerEventStream(raw, vprBase, backend string) (string, string, 
 				errLines = append(errLines, "  [0] Verification failed: "+msg)
 			}
 		}
+	}
+	if !overallSeen && len(errLines) == 0 {
+		// A cut-off answer lists only some failures: the functions it leaves out are not verified.
+		return "", raw, 1, fmt.Errorf("ViperServer stopped before its overall result")
 	}
 	if len(errLines) == 0 && len(entityErrs) > 0 {
 		for _, eb := range entityErrs {
