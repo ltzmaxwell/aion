@@ -833,7 +833,7 @@ func main() {
 			} else {
 				certBytes = makeCertWithTier2(u, obs, gpInfo, vpInfo)
 			}
-			if err := os.WriteFile(certOut, certBytes, 0o644); err != nil {
+			if err := writeFileAtomic(certOut, certBytes, 0o644); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
