@@ -3699,6 +3699,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err != nil {
 				return TypeRef{}, err
 			}
+			if bty.Name == "Map" && c.inSpecExpr {
+				return c.specMapIndex(bty, ity, ex.Span)
+			}
 			if bty.Name == "str" || bty.Name == "Slice" {
 				if err := c.checkIntIndex(ity, ex.Span, "index"); err != nil {
 					return TypeRef{}, err
@@ -3715,6 +3718,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 			return TypeRef{}, &Diagnostic{ErrorCode: "E205_NOT_A_TENSOR", File: c.file, Span: ex.Span,
 				Message: fmt.Sprintf("cannot index value of type %s", bty.Name)}
+		}
+		if mv, ok := c.vars[ex.Base]; ok && c.inSpecExpr && mv.ty.Name == "Map" {
+			ity, err := c.checkExpr(ex.Index)
+			if err != nil {
+				return TypeRef{}, err
+			}
+			return c.specMapIndex(mv.ty, ity, ex.Span)
 		}
 		vi, err := c.indexableVar(ex.Base, ex.Span, false)
 		if err != nil {
@@ -4741,6 +4751,16 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 	}
 	return TypeRef{}, nil
+}
+
+// specMapIndex types `m[k]` in a contract clause (spec-only map lookup):
+// the key must be assignable to the map's key type.
+func (c *Checker) specMapIndex(mty, kty TypeRef, sp Span) (TypeRef, *Diagnostic) {
+	kv := strings.SplitN(mty.DType, ":", 2)
+	if err := c.checkAssignType(kty, c.elemTypeFromKey(kv[0], sp), sp, "map key in contract"); err != nil {
+		return TypeRef{}, err
+	}
+	return c.mapValType(mty.DType, sp), nil
 }
 
 // indexableVar resolves a live Slice or (for reads) str binding used with x[i].
