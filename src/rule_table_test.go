@@ -419,6 +419,10 @@ func (b *ruleBench) prover() string {
 			}
 			continue
 		}
+		if b.skip[i] {
+			says = append(says, saysNothing)
+			continue
+		}
 		if ok, _ := ask(w.falseClaim()); ok {
 			says = append(says, b.bad("prover", "%s is %s, but %s is proven", b.call(i), w, w.falseClaim()))
 			continue
@@ -439,7 +443,7 @@ func (b *ruleBench) prover() string {
 
 // claims returns a true and a false promise for each want that has a value, and the plain function
 // for each that stops. A second prover must accept neither of the last two.
-func (r *langRule) claims() (src string, functions int) {
+func (r *langRule) claims() string {
 	truth := r.withCopies(func(i int) string { return r.id("truth", i) }, func(i int) string {
 		if r.wants[i].stops {
 			return "ensures true"
@@ -452,8 +456,7 @@ func (r *langRule) claims() (src string, functions int) {
 		}
 		return r.id("lie", i)
 	}, func(i int) string { return r.wants[i].falseClaim() })
-	src = r.code + truth + lies
-	return src, strings.Count(src, "func ")
+	return r.code + truth + lies
 }
 
 // judge turns what a second prover accepted into an answer.
@@ -579,7 +582,7 @@ func (b *ruleBench) whole() string {
 
 // ruleHall runs the tools that take long on programs that hold many rules.
 type ruleHall struct {
-	t   *testing.T
+	t   interface{ Errorf(string, ...any) }
 	dir string
 	all []*ruleBench
 }
@@ -756,8 +759,7 @@ func (h *ruleHall) askViper() {
 	var batches [][]*ruleBench
 	size := most
 	for _, b := range h.accepted() {
-		src, n := b.r.claims()
-		f, d := b.check("viper", src+ruleMain)
+		f, d := b.check("viper", b.r.claims()+ruleMain)
 		if d != nil {
 			b.says["viper"] = b.bad("viper", "%s %s (line %d)", d.ErrorCode, d.Message, d.Span.Line)
 			continue
@@ -771,6 +773,11 @@ func (h *ruleHall) askViper() {
 			b.says["viper"] = saysRefused
 			continue
 		}
+		n := len(f.Funcs) // a generic function counts once for each type
+		if n > most {
+			b.says["viper"] = saysRefused
+			continue
+		}
 		if size+n > most {
 			batches, size = append(batches, nil), 0
 		}
@@ -780,8 +787,7 @@ func (h *ruleHall) askViper() {
 	sideBySide(len(batches), func(k int) {
 		src := ""
 		for _, b := range batches[k] {
-			s, _ := b.r.claims()
-			src += s
+			src += b.r.claims()
 		}
 		f, d := batches[k][0].check("batch", src+ruleMain)
 		if d != nil {
@@ -870,8 +876,7 @@ func TestRuleTable(t *testing.T) {
 		if !b.ok {
 			return
 		}
-		src, _ := b.r.claims()
-		f, d := b.check("claims", src+ruleMain)
+		f, d := b.check("claims", b.r.claims()+ruleMain)
 		if d != nil {
 			b.bad("run", "claims: %s %s (line %d)", d.ErrorCode, d.Message, d.Span.Line)
 			return
