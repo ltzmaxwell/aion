@@ -970,8 +970,8 @@ static AionSliceStr aion_net_lookup_host(AionStr host) {
 static int64_t aion_udp_bind(int64_t port) { (void)port; return -1; }
 static int64_t aion_udp_send_to(int64_t fd, AionStr host, int64_t port, AionSliceU8 data) { (void)fd; (void)host; (void)port; (void)data; return -1; }
 static AionSliceStr aion_udp_recv_from(int64_t fd, int64_t max_bytes, int64_t timeout_ms) { (void)fd; (void)max_bytes; (void)timeout_ms; return AionSliceStr_new(0); }
-static int64_t aion_unix_listen(AionStr path) { (void)path; return -1; }
-static int64_t aion_unix_connect(AionStr path) { (void)path; return -1; }
+static int64_t aion_unix_listen(AionCapDir d, AionStr path) { (void)d; (void)path; return -1; }
+static int64_t aion_unix_connect(AionCapDir d, AionStr path) { (void)d; (void)path; return -1; }
 
 #endif // AION_SIM_MODE
 `

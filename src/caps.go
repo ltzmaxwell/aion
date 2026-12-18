@@ -175,9 +175,9 @@ func capMethodLookup(capName, method string, sp Span) (capMethodSpec, bool) {
 		case "udp_recv_from":
 			return capMethodSpec{3, TypeRef{Name: "Slice", DType: "str", Span: sp}}, true
 		case "unix_listen":
-			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		case "unix_connect":
-			return capMethodSpec{1, TypeRef{Name: "i64", Span: sp}}, true
+			return capMethodSpec{2, TypeRef{Name: "i64", Span: sp}}, true
 		}
 	case "Clock":
 		switch method {
@@ -453,11 +453,13 @@ func (g *cgen) emitCapCall(recvName, capTy, methName string, args []CallArg, sp 
 			mc, mt := argv(2)
 			return g.hoistTemp(fmt.Sprintf("(aion_cap_check_net(%s), aion_udp_recv_from(%s, %s, %s))", recvC, g.val(fc, ft, "i64"), g.val(nc, nt, "i64"), g.val(mc, mt, "i64")), "slice:str"), "slice:str"
 		case "unix_listen":
-			pc, _ := argv(0)
-			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_listen(%s))", recvC, pc), "i64"
+			dc, _ := argv(0)
+			pc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_listen(%s, %s))", recvC, dc, pc), "i64"
 		case "unix_connect":
-			pc, _ := argv(0)
-			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_connect(%s))", recvC, pc), "i64"
+			dc, _ := argv(0)
+			pc, _ := argv(1)
+			return fmt.Sprintf("(aion_cap_check_net(%s), aion_unix_connect(%s, %s))", recvC, dc, pc), "i64"
 		}
 	case "Clock":
 		switch methName {
