@@ -73,8 +73,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | interface-calls-own-method | yes | - | silent | silent | yes | refused | refused |
 | interface-wrong-signature | yes | - | - | - | - | - | - |
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
-| ref-nil | yes | - | part | yes | differs | refused | refused |
-| ref-write-nil | yes | - | yes | yes | differs | refused | refused |
+| ref-nil | yes | - | part | yes | yes | refused | refused |
+| ref-write-nil | yes | - | yes | yes | yes | refused | refused |
 | channel-element-send | yes | - | - | - | - | - | - |
 | channel-fifo | yes | - | silent | silent | refused | refused | refused |
 | mutex-holds | yes | - | silent | silent | refused | refused | refused |
@@ -84,8 +84,6 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
 
-- ref-nil, gno: the same stop, with the message of Go
-- ref-write-nil, gno: the same stop, with the message of Go
 
 ## §3
 
@@ -182,10 +180,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
-| recursion-limit | yes | - | part | differs | differs | refused | refused |
+| recursion-limit | yes | - | part | refused | differs | refused | refused |
 
-- recursion-limit, viper: the size of the stack is not modelled (SPEC §7.1, "Not promised")
-- recursion-limit, gno: Gno has its own stack limit
+- recursion-limit, gno: no depth limit in the Gno output; gas ends a deep recursion there (SPEC §4.4)
 
 ## §5
 
@@ -217,8 +214,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | with-mut-number | yes | - | silent | yes | refused | refused | refused |
 | with-mut-early-return | yes | - | silent | silent | refused | refused | refused |
 | with-locks-owner | yes | - | - | - | - | - | - |
-| with-ref-lock | yes | - | part | differs | refused | refused | refused |
-| with-ref-read-lock | yes | - | yes | differs | refused | refused | refused |
+| with-ref-lock | yes | - | part | part | refused | refused | refused |
+| with-ref-read-lock | yes | - | yes | part | refused | refused | refused |
 | region-escape | yes | - | silent | silent | yes | refused | refused |
 | region-return | yes | - | yes | yes | yes | refused | refused |
 | closure-captures-value | yes | - | silent | silent | refused | refused | refused |
@@ -233,8 +230,6 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | thread-joined-twice | yes | - | - | - | - | - | - |
 | channel-closed | yes | - | silent | silent | refused | refused | refused |
 
-- with-ref-lock, viper: locks are not modelled; a `nopanic` function may not take one
-- with-ref-read-lock, viper: locks are not modelled; a `nopanic` function may not take one
 
 ## §6
 
@@ -299,4 +294,4 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | inline-function-check-kept | yes | - | part | part | refused | refused | refused |
 | inline-function-own-requires | yes | - | part | yes | refused | refused | refused |
 
-- rule-exact-arithmetic, gno: 64-bit there, as the spec says
+- rule-exact-arithmetic, gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" (SPEC §7.1, struct rules)
