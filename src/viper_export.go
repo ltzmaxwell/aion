@@ -2224,6 +2224,21 @@ func leanManifestPath(leanPath string) string {
 	return strings.TrimSuffix(leanPath, filepath.Ext(leanPath)) + ".lean-manifest.json"
 }
 
+// leanLeavesOut are stops of the C program that Lean 4's unbounded Int model does not check.
+var leanLeavesOut = []string{
+	"number too large in a struct invariant",
+}
+
+// leanModelsStop reports whether Lean checks for the stop with this message.
+func leanModelsStop(msg string) bool {
+	for _, s := range leanLeavesOut {
+		if strings.Contains(msg, s) {
+			return false
+		}
+	}
+	return true
+}
+
 func writeLeanManifest(path string, doc leanManifest) error {
 	mb, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -2289,7 +2304,8 @@ func leanExport(f *File, source, outLeanPath string, onlyProved bool) (string, l
 	var b strings.Builder
 	fmt.Fprintf(&b, "/-!\n  Auto-generated Lean 4 proofs exported by Aion (`--export-lean`).\n")
 	fmt.Fprintf(&b, "  Source: %s | Package: %s\n", exportComment(source), f.Package)
-	fmt.Fprintf(&b, "  Zero Mathlib dependency — independently checkable with `lean %s`.\n-/\n\n", exportComment(filepath.Base(outLeanPath)))
+	fmt.Fprintf(&b, "  Zero Mathlib dependency — independently checkable with `lean %s`.\n", exportComment(filepath.Base(outLeanPath)))
+	fmt.Fprintf(&b, "  Not modelled: a verified theorem may still stop with \"%s\".\n-/\n\n", strings.Join(leanLeavesOut, `", "`))
 	fmt.Fprintf(&b, "set_option maxRecDepth 2000\n\n")
 	ns := "AionProofs"
 	if f.Package != "" {
