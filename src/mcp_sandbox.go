@@ -590,7 +590,7 @@ func runMCPCheckProof(code string, policy *SandboxPolicy) map[string]any {
 	if diag != nil {
 		return map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
 	}
-	d = checkFile(u.File)
+	d = checkAndLower(u.File)
 	if r := timedOut("check"); r != nil {
 		return r
 	}
@@ -715,7 +715,7 @@ func loadMCPSandboxUnit(aoPath string, policy *SandboxPolicy) (*Unit, map[string
 	if diag != nil {
 		return nil, map[string]any{"ok": false, "stage": "load", "diagnostic": diag}
 	}
-	if d := checkFile(u.File); d != nil {
+	if d := checkAndLower(u.File); d != nil {
 		return nil, map[string]any{"ok": false, "stage": "check", "diagnostic": d}
 	}
 	return u, nil

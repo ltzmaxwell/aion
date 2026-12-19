@@ -595,7 +595,7 @@ func executeSandboxed(aoPath string, policy *SandboxPolicy, runArgs []string, de
 	}
 
 	res.Stage = "check"
-	diag = checkFile(u.File)
+	diag = checkAndLower(u.File)
 	if buildTimedOut() {
 		return res
 	}

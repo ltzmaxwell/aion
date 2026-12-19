@@ -2224,10 +2224,8 @@ func leanManifestPath(leanPath string) string {
 	return strings.TrimSuffix(leanPath, filepath.Ext(leanPath)) + ".lean-manifest.json"
 }
 
-// leanLeavesOut are stops of the C program that Lean 4's unbounded Int model does not check.
-var leanLeavesOut = []string{
-	"number too large in a struct invariant",
-}
+// leanLeavesOut lists stops from checkKindTable that Lean 4's unbounded Int model omits.
+var leanLeavesOut = checkKindMsgsFor(func(k CheckKindInfo) bool { return k.LeanLeftOut })
 
 // leanModelsStop reports whether Lean checks for the stop with this message.
 func leanModelsStop(msg string) bool {

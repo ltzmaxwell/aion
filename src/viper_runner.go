@@ -167,17 +167,8 @@ type ViperInfo struct {
 	looked map[string][]ViperSourceLoc // in each verified function, the places Viper asserted
 }
 
-// viperLeavesOut are the stops of the C program that no Viper check stands for: the `with` lock on
-// a Ref object, call depth, nil interface dispatch, and __int128 struct-invariant overflow (SPEC §7.2).
-var viperLeavesOut = []string{
-	"exclusivity violation: Ref[T] is already borrowed",
-	"exclusivity violation: cannot read Ref[T] while mutably borrowed",
-	"exclusivity violation: cannot mutate borrowed Ref[T]",
-	"stack overflow: recursion depth limit exceeded",
-	"stack overflow: thread stack exhausted",
-	"nil interface method call",
-	"number too large in a struct invariant",
-}
+// viperLeavesOut lists stops from checkKindTable that no Viper check models (SPEC §7.2).
+var viperLeavesOut = checkKindMsgsFor(func(k CheckKindInfo) bool { return k.ViperLeftOut })
 
 // viperModelsStop reports whether Viper checks for the stop with this message.
 func viperModelsStop(msg string) bool {

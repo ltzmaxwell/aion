@@ -543,7 +543,7 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 			fn.File = origDir + strings.TrimPrefix(fn.File, stageDir)
 		}
 	}
-	if cd := checkFileCaps(u.File, strict); cd != nil {
+	if cd := checkAndLowerCaps(u.File, strict); cd != nil {
 		res.failed = true
 		res.diag = cd
 		return res
@@ -767,6 +767,7 @@ func seen(t TestCtx) { _ = aion_test_ctx_seen(t.name) }
 			fn.Body = append(append([]Stmt{}, parts["enter"]...), beforeReturns(fn.Body, parts["leave"])...)
 		}
 	}
+	lowerMeaningPreserveProven(f)
 	return nil
 }
 

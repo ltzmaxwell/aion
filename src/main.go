@@ -741,7 +741,7 @@ func main() {
 
 	tCheckStart := time.Now()
 	f := u.File
-	if diag := checkFile(f); diag != nil {
+	if diag := checkAndLower(f); diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
 	}

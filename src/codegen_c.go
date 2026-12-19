@@ -262,12 +262,12 @@ static inline void aion_ref_borrow_mut(void* ptr) {
     if (ptr == NULL) return;
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
-    if (h->borrow_state != 0) aion_fail("exclusivity violation: Ref[T] is already borrowed");
+    if (h->borrow_state != 0) aion_fail(AION_MSG_BORROW_DOUBLE);
     h->borrow_state = -1;
 #else
     int64_t expected = 0;
     if (!__atomic_compare_exchange_n(&h->borrow_state, &expected, -1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        aion_fail("exclusivity violation: Ref[T] is already borrowed");
+        aion_fail(AION_MSG_BORROW_DOUBLE);
     }
 #endif
 }
@@ -286,12 +286,12 @@ static inline void aion_ref_borrow_read(void* ptr) {
     if (ptr == NULL) return;
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
-    if (h->borrow_state < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+    if (h->borrow_state < 0) aion_fail(AION_MSG_BORROW_READ);
     h->borrow_state++;
 #else
     int64_t cur = __atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE);
     for (;;) {
-        if (cur < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+        if (cur < 0) aion_fail(AION_MSG_BORROW_READ);
         if (__atomic_compare_exchange_n(&h->borrow_state, &cur, cur + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
     }
 #endif
@@ -337,22 +337,22 @@ static inline void aion_ref_undowngrade_or_release(void* ptr, int was_mut) {
 }
 
 static inline void aion_ref_check_writable(void* ptr) {
-    if (ptr == NULL) aion_fail("nil Ref[T] dereference");
+    if (ptr == NULL) aion_fail(AION_MSG_NIL_REF);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
-    if (h->borrow_state != 0) aion_fail("exclusivity violation: cannot mutate borrowed Ref[T]");
+    if (h->borrow_state != 0) aion_fail(AION_MSG_BORROW_MUTATE);
 #else
-    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) != 0) aion_fail("exclusivity violation: cannot mutate borrowed Ref[T]");
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) != 0) aion_fail(AION_MSG_BORROW_MUTATE);
 #endif
 }
 
 static inline void* aion_ref_rd(void* ptr) {
-    if (ptr == NULL) aion_fail("nil Ref[T] dereference");
+    if (ptr == NULL) aion_fail(AION_MSG_NIL_REF);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
-    if (h->borrow_state < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+    if (h->borrow_state < 0) aion_fail(AION_MSG_BORROW_READ);
 #else
-    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail("exclusivity violation: cannot read Ref[T] while mutably borrowed");
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) < 0) aion_fail(AION_MSG_BORROW_READ);
 #endif
     return ptr;
 }
@@ -363,17 +363,17 @@ static inline void* aion_ref_wr(void* ptr) {
 }
 
 static inline void* aion_ref_nonnull(void* ptr) {
-    if (ptr == NULL) aion_fail("nil Ref[T] dereference");
+    if (ptr == NULL) aion_fail(AION_MSG_NIL_REF);
     return ptr;
 }
 
 static inline void aion_ref_check_reborrow_mut(void* ptr) {
-    if (ptr == NULL) aion_fail("nil Ref[T] dereference");
+    if (ptr == NULL) aion_fail(AION_MSG_NIL_REF);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
-    if (h->borrow_state != -1) aion_fail("exclusivity violation: Ref[T] is already borrowed");
+    if (h->borrow_state != -1) aion_fail(AION_MSG_BORROW_DOUBLE);
 #else
-    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) != -1) aion_fail("exclusivity violation: Ref[T] is already borrowed");
+    if (__atomic_load_n(&h->borrow_state, __ATOMIC_ACQUIRE) != -1) aion_fail(AION_MSG_BORROW_DOUBLE);
 #endif
 }
 
@@ -457,12 +457,12 @@ static AION_NOINLINE_COLD void aion_stack_check_slow(uintptr_t at) {
         size_t margin = size / 8 < 262144 ? size / 8 : 262144;
         aion_stack_guard.low = low == 0 ? 0 : low + margin;
     }
-    if (at < aion_stack_guard.low) aion_fail("stack overflow: thread stack exhausted");
+    if (at < aion_stack_guard.low) aion_fail(AION_MSG_THREAD_STACK);
 }
 
 static inline int aion_call_guard_enter(void) {
     if (++aion_stack_guard.depth > AION_MAX_CALL_DEPTH) {
-        aion_fail("stack overflow: recursion depth limit exceeded");
+        aion_fail(AION_MSG_RECURSION_LIMIT);
     }
     uintptr_t at = (uintptr_t)__builtin_frame_address(0);
     if (AION_UNLIKELY(at < aion_stack_guard.low)) aion_stack_check_slow(at);
@@ -476,20 +476,20 @@ static inline void aion_call_guard_exit(int* _unused) {
 // Checked trapping integer arithmetic (prevents C signed overflow UB, silent wraparound
 // violating Z-integer proofs, and silent ARM64 hardware sdiv-by-zero == 0).
 #define AION_DEFINE_CHECKED_SINT(SUF, CT, MINV) \
-static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
-static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
-static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
-static inline CT aion_neg_##SUF(CT a) { if (a == (MINV)) aion_fail("integer overflow"); return (CT)(-a); } \
-static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); if (a == (MINV) && b == -1) aion_fail("integer overflow"); return (CT)(a / b); } \
-static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); if (a == (MINV) && b == -1) return 0; return (CT)(a % b); }
+static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail(AION_MSG_INT_OVERFLOW); return r; } \
+static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail(AION_MSG_INT_OVERFLOW); return r; } \
+static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail(AION_MSG_INT_OVERFLOW); return r; } \
+static inline CT aion_neg_##SUF(CT a) { if (a == (MINV)) aion_fail(AION_MSG_INT_OVERFLOW); return (CT)(-a); } \
+static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail(AION_MSG_DIV_ZERO); if (a == (MINV) && b == -1) aion_fail(AION_MSG_INT_OVERFLOW); return (CT)(a / b); } \
+static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail(AION_MSG_DIV_ZERO); if (a == (MINV) && b == -1) return 0; return (CT)(a % b); }
 
 #define AION_DEFINE_CHECKED_UINT(SUF, CT) \
-static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
-static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
-static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail("integer overflow"); return r; } \
-static inline CT aion_neg_##SUF(CT a) { if (a != 0) aion_fail("integer overflow"); return 0; } \
-static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); return (CT)(a / b); } \
-static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail("division by zero"); return (CT)(a % b); }
+static inline CT aion_add_##SUF(CT a, CT b) { CT r; if (__builtin_add_overflow(a, b, &r)) aion_fail(AION_MSG_INT_OVERFLOW); return r; } \
+static inline CT aion_sub_##SUF(CT a, CT b) { CT r; if (__builtin_sub_overflow(a, b, &r)) aion_fail(AION_MSG_INT_OVERFLOW); return r; } \
+static inline CT aion_mul_##SUF(CT a, CT b) { CT r; if (__builtin_mul_overflow(a, b, &r)) aion_fail(AION_MSG_INT_OVERFLOW); return r; } \
+static inline CT aion_neg_##SUF(CT a) { if (a != 0) aion_fail(AION_MSG_INT_OVERFLOW); return 0; } \
+static inline CT aion_div_##SUF(CT a, CT b) { if (b == 0) aion_fail(AION_MSG_DIV_ZERO); return (CT)(a / b); } \
+static inline CT aion_mod_##SUF(CT a, CT b) { if (b == 0) aion_fail(AION_MSG_DIV_ZERO); return (CT)(a % b); }
 
 AION_DEFINE_CHECKED_SINT(i8,  int8_t,  INT8_MIN)
 AION_DEFINE_CHECKED_SINT(i16, int16_t, INT16_MIN)
@@ -502,28 +502,28 @@ AION_DEFINE_CHECKED_UINT(u64, uint64_t)
 
 // Checked, UB-free bit shifts: shift count must be in [0, width).
 static inline int64_t aion_shl_i64(int64_t a, int64_t b) {
-    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    if (b < 0 || b >= 64) aion_fail(AION_MSG_SHIFT_RANGE);
     return (int64_t)((uint64_t)a << (unsigned)b);
 }
 static inline int64_t aion_shr_i64(int64_t a, int64_t b) {
-    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    if (b < 0 || b >= 64) aion_fail(AION_MSG_SHIFT_RANGE);
     if (a >= 0) return (int64_t)((uint64_t)a >> (unsigned)b);
     return ~(int64_t)((~(uint64_t)a) >> (unsigned)b);
 }
 static inline uint64_t aion_shl_u64(uint64_t a, uint64_t b) {
-    if (b >= 64) aion_fail("shift count out of range");
+    if (b >= 64) aion_fail(AION_MSG_SHIFT_RANGE);
     return a << (unsigned)b;
 }
 static inline uint64_t aion_shr_u64(uint64_t a, uint64_t b) {
-    if (b >= 64) aion_fail("shift count out of range");
+    if (b >= 64) aion_fail(AION_MSG_SHIFT_RANGE);
     return a >> (unsigned)b;
 }
 static inline uint64_t aion_shl_u64_s(uint64_t a, int64_t b) {
-    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    if (b < 0 || b >= 64) aion_fail(AION_MSG_SHIFT_RANGE);
     return a << (unsigned)b;
 }
 static inline uint64_t aion_shr_u64_s(uint64_t a, int64_t b) {
-    if (b < 0 || b >= 64) aion_fail("shift count out of range");
+    if (b < 0 || b >= 64) aion_fail(AION_MSG_SHIFT_RANGE);
     return a >> (unsigned)b;
 }
 
@@ -811,6 +811,7 @@ type cgen struct {
 	wrFns          map[string]bool // functions that may change memory reached through a Ref
 	preSnapshotRCs []rcTemp
 	elisions       *ProofElisions
+	meaning        *Meaning
 	rules          *rulePlan
 	fnRules        *fnRules        // plan of the function being emitted; nil where no rule is checked
 	deepRule       map[string]bool // memo of holdsRule
@@ -1086,6 +1087,11 @@ func genC(f *File) (string, error) {
 }
 
 func genCSplit(f *File) (string, string, error) {
+	m, err := requireMeaning(f, "genC")
+	if err != nil {
+		return "", "", err
+	}
+	m.SyncFromElisions(f.Elisions)
 	if f.Elisions != nil {
 		f.Elisions.Stats = ProofElisionStats{}
 	}
@@ -1095,6 +1101,7 @@ func genCSplit(f *File) (string, string, error) {
 		ifaces:   make(map[string]*InterfaceDecl),
 		funcs:    make(map[string]*FnDecl),
 		elisions: f.Elisions,
+		meaning:  m,
 		mainPath: f.Path,
 		rules:    rulesOf(f),
 		sandbox:  f.Sandbox,
@@ -1136,17 +1143,22 @@ func genCSplit(f *File) (string, string, error) {
 	if g.sandbox != nil {
 		head.WriteString(g.sandbox.cDefines())
 	}
+	hasStructInvs := false
+	for _, sd := range f.Structs {
+		if len(sd.Invariants) > 0 {
+			hasStructInvs = true
+			break
+		}
+	}
+	emitCheckKindMacrosC(&head, hasStructInvs, false)
 	head.WriteString(aionCRuntimeHeader)
 	head.WriteString(aionCSysRuntime)
 	head.WriteString(aionCNetRuntime)
 	head.WriteString(aionCThreadsRuntime)
 	head.WriteString(aionCCapsRuntime)
 	head.WriteString(aionCNetUnixRuntime)
-	for _, sd := range f.Structs {
-		if len(sd.Invariants) > 0 {
-			head.WriteString(wideRuntimeC)
-			break
-		}
+	if hasStructInvs {
+		head.WriteString(wideRuntimeC)
 	}
 	if g.sandbox != nil {
 		head.WriteString(aionCSandboxOSRuntime)
@@ -1336,6 +1348,11 @@ func genCSplit(f *File) (string, string, error) {
 		head.WriteString(aionCGPURuntime)
 	}
 	if needSimd {
+		for _, info := range checkKindTable {
+			if strings.HasPrefix(info.CMacro, "AION_MSG_SIMD_") {
+				fmt.Fprintf(&head, "#define %s %s\n", info.CMacro, cStrLit(info.Message))
+			}
+		}
 		head.WriteString(aionCSimdRuntime)
 	}
 	return head.String(), string(tailBytes), nil
@@ -1972,7 +1989,7 @@ func (g *cgen) emitIfaceImpl(out *bytes.Buffer, id *InterfaceDecl, sd *StructDec
 		if mfn.Params[0].Mode == ModeMut {
 			lock = "mut"
 		}
-		fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(\"nil Ref[T] dereference\"); aion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return _r; }\n",
+		fmt.Fprintf(out, "static %s %s(%s) { if (_p == NULL) aion_fail(AION_MSG_NIL_REF); aion_ref_borrow_%s(_p); %s _r = %s(%s); aion_ref_release_%s(_p); return _r; }\n",
 			retCT, tname, strings.Join(ps, ", "), lock, retCT, cFuncName(mfn.Name), strings.Join(callArgs, ", "), lock)
 		entries = append(entries, tname)
 	}
@@ -2323,13 +2340,13 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	for n, v := range g.scopes[0].vars {
 		g.paramVars[n] = v
 	}
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+	if fm := g.meaning.Fns[fn]; fm != nil {
+		for _, chk := range fm.Requires {
 			g.inRequires = true
-			c, t := g.expr(ct.Expr)
+			c, t := g.expr(chk.CondExpr)
 			g.inRequires = false
 			g.flushPre("    ")
-			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) aion_fail(\"precondition failed in %s (line %d)\");\n", g.val(c, t, t), fn.Name, ct.Span.Line)
+			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) %s;\n", g.val(c, t, t), formatCheckFailC(chk.Kind, fn.Name, chk.Span.Line))
 			g.flushTemps("    ")
 		}
 	}
@@ -2522,7 +2539,20 @@ func (g *cgen) stopAtEnd(buf *bytes.Buffer, body []Stmt, name string) {
 			return
 		}
 	}
-	fmt.Fprintf(buf, "    aion_fail(\"%s ended without returning a value\");\n", name)
+	fmt.Fprintf(buf, "    %s;\n", formatCheckFailC(CheckFallthroughReturn, name))
+}
+
+func (g *cgen) allEnsuresProven(fn *FnDecl) bool {
+	fm := g.meaning.Fns[fn]
+	if fm == nil || len(fm.Ensures) == 0 {
+		return false
+	}
+	for _, chk := range fm.Ensures {
+		if !chk.IsProven() {
+			return false
+		}
+	}
+	return true
 }
 
 // emitFn emits fn as C11.
@@ -2533,7 +2563,8 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.resetOrder(fn.Params, fn.Body)
 	g.fnRules = g.rules.of(fn)
 	g.scanDefers(fn.Body)
-	needsCallGuard := g.fnMayCallOrRecurse(fn)
+	fm := g.meaning.Fns[fn]
+	needsCallGuard := fm != nil && fm.CallDepthCheck != nil
 	g.traceActive = g.fnNeedsTrace(fn)
 	var buf bytes.Buffer
 	g.buf = &buf
@@ -2549,12 +2580,11 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.prologue(&buf, fn, needsCallGuard)
 	g.declareDefers(&buf)
 	needOldCopy := false
-	if !g.elisions.isPostcondProven(fn) {
-		for _, ct := range fn.Contracts {
-			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-				if exprHasOld(ct.Expr) {
-					needOldCopy = true
-				}
+	if fm != nil && !g.allEnsuresProven(fn) {
+		for _, chk := range fm.Ensures {
+			if exprHasOld(chk.CondExpr) {
+				needOldCopy = true
+				break
 			}
 		}
 	}
@@ -2611,30 +2641,26 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	if isVoidFn(fn) {
 		g.exitRules(&buf, "    ")
 	}
-	if (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 {
+	if (fn.RetType.Name == "" || fn.RetType.Name == "void") && len(fn.RetTypes) == 0 && fm != nil {
 		g.inEnsures = true
 		g.usePre = false
-		if g.elisions.isPostcondProven(fn) && len(g.defers) == 0 {
-			for _, ct := range fn.Contracts {
-				if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-					g.elisions.Stats.PostcondElided++
-				}
-			}
-		} else {
-			g.withParamScope(func() {
-				for _, ct := range fn.Contracts {
-					if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-						if g.elisions != nil {
-							g.elisions.Stats.PostcondKept++
-						}
-						ec, et := g.expr(ct.Expr)
-						g.flushPre("    ")
-						fmt.Fprintf(&buf, "    if (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", g.val(ec, et, et), fn.Name, ct.Span.Line)
-						g.flushTemps("    ")
+		g.withParamScope(func() {
+			for _, chk := range fm.Ensures {
+				if chk.IsProven() && len(g.defers) == 0 {
+					if g.elisions != nil {
+						g.elisions.Stats.PostcondElided++
 					}
+					continue
 				}
-			})
-		}
+				if g.elisions != nil {
+					g.elisions.Stats.PostcondKept++
+				}
+				ec, et := g.expr(chk.CondExpr)
+				g.flushPre("    ")
+				fmt.Fprintf(&buf, "    if (!(%s)) %s;\n", g.val(ec, et, et), formatCheckFailC(chk.Kind, fn.Name, chk.Span.Line))
+				g.flushTemps("    ")
+			}
+		})
 		g.inEnsures = false
 		g.usePre = false
 	}
@@ -2833,14 +2859,19 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc("_fval", ft))
 			}
 			if strings.HasPrefix(bt, "ref:") {
-				if g.find(s.Base).mutRef {
-					if g.elisions.isNonNullProven(s) {
-						g.elisions.Stats.NonNullElided++
+				rm := g.meaning.Refs[s]
+				if rm == nil || rm.NilCheck == nil {
+					g.fail(s.Span, "internal: missing lowered Ref check for field write %s.%s", s.Base, s.Field)
+				} else if rm.IsMutRef {
+					if rm.NilCheck.IsProven() {
+						if g.elisions != nil {
+							g.elisions.Stats.NonNullElided++
+						}
 					} else {
 						if g.elisions != nil {
 							g.elisions.Stats.NonNullKept++
 						}
-						fmt.Fprintf(buf, "%s    if (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", indent, bref)
+						fmt.Fprintf(buf, "%s    if (%s == NULL) %s;\n", indent, bref, formatCheckFailC(rm.NilCheck.Kind))
 					}
 				} else {
 					fmt.Fprintf(buf, "%s    aion_ref_check_writable(%s);\n", indent, bref)
@@ -2862,7 +2893,11 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				unpin()
 				idx := g.val(ic, it, "i64")
 				addr := g.find(s.Base).addr()
-				elided := g.elisions.isBoundsProven(s)
+				im := g.meaning.Indexes[s]
+				if im == nil || im.Check == nil {
+					g.fail(s.Span, "internal: missing lowered bounds check for index assignment")
+				}
+				elided := im != nil && im.Check.IsProven()
 				if g.elisions != nil {
 					if elided {
 						g.elisions.Stats.BoundsElided++
@@ -2915,11 +2950,14 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.emitSwitch(s, indent, arena)
 		case *WhileStmt:
 			for invIdx, inv := range s.Invariants {
-				if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
+				pair, ok := g.meaning.InvLink[invKey{stmt: s, idx: invIdx}]
+				if !ok || pair[0] == nil {
 					continue
 				}
-				if g.elisions.isInvariantProven(s, invIdx) {
-					g.elisions.Stats.InvariantsElided++
+				if pair[0].IsProven() {
+					if g.elisions != nil {
+						g.elisions.Stats.InvariantsElided++
+					}
 					continue
 				}
 				if g.elisions != nil {
@@ -2927,7 +2965,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				ic, it := g.expr(inv.Expr)
 				g.flushPre(indent)
-				fmt.Fprintf(buf, "%sif (!(%s)) aion_fail(\"loop invariant failed at entry (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
+				fmt.Fprintf(buf, "%sif (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[0].Kind, pair[0].Span.Line))
 				g.flushTemps(indent)
 			}
 			c, t := g.expr(s.Cond)
@@ -2956,11 +2994,14 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s    %s: ;\n", indent, contTarget.label)
 			}
 			for invIdx, inv := range s.Invariants {
-				if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
+				pair, ok := g.meaning.InvLink[invKey{stmt: s, idx: invIdx}]
+				if !ok || pair[1] == nil {
 					continue
 				}
-				if g.elisions.isInvariantProven(s, invIdx) {
-					g.elisions.Stats.InvariantsElided++
+				if pair[1].IsProven() {
+					if g.elisions != nil {
+						g.elisions.Stats.InvariantsElided++
+					}
 					continue
 				}
 				if g.elisions != nil {
@@ -2968,7 +3009,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				}
 				ic, it := g.expr(inv.Expr)
 				g.flushPre(indent + "    ")
-				fmt.Fprintf(buf, "%s    if (!(%s)) aion_fail(\"loop invariant failed in body (line %d)\");\n", indent, g.val(ic, it, it), inv.Span.Line)
+				fmt.Fprintf(buf, "%s    if (!(%s)) %s;\n", indent, g.val(ic, it, it), formatCheckFailC(pair[1].Kind, pair[1].Span.Line))
 				g.flushTemps(indent + "    ")
 			}
 			if bl, ok := s.Cond.(*BoolLitExpr); ok && bl.Val && !g.stmtsNeedTrace(s.Body) {
@@ -3036,7 +3077,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					wm := fmt.Sprintf("_wm_%d", g.tempSeq)
 					elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
 					fmt.Fprintf(buf, "%s%s %s = *(%s);\n", inner, cType(ty), wm, addr)
-					fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Mutex[T] dereference\");\n", inner, wm)
+					fmt.Fprintf(buf, "%sif (%s == NULL) %s;\n", inner, wm, formatCheckFailC(CheckNilMutex))
 					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
 					fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
 					v := g.declare(s.Name, elemTy)
@@ -3080,7 +3121,7 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 					wm := fmt.Sprintf("_wm_%d", g.tempSeq)
 					elemTy = g.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
 					fmt.Fprintf(buf, "%s%s %s = %s;\n", inner, cType(ty), wm, tc)
-					fmt.Fprintf(buf, "%sif (%s == NULL) aion_fail(\"nil Mutex[T] dereference\");\n", inner, wm)
+					fmt.Fprintf(buf, "%sif (%s == NULL) %s;\n", inner, wm, formatCheckFailC(CheckNilMutex))
 					fmt.Fprintf(buf, "%s%s;\n", inner, g.rcInc(wm, ty))
 					fmt.Fprintf(buf, "%spthread_mutex_lock(&%s->mu);\n", inner, wm)
 					v := g.declare(s.Name, elemTy)
@@ -3292,23 +3333,21 @@ func (g *cgen) emitReturnUnwindAndEnsures(indent string, isMulti bool) {
 	}
 	g.inEnsures = true
 	g.usePre = false
-	if g.elisions.isPostcondProven(g.fn) && len(g.defers) == 0 {
-		for _, ct := range g.fn.Contracts {
-			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-				g.elisions.Stats.PostcondElided++
-			}
-		}
-	} else {
-		for _, ct := range g.fn.Contracts {
-			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
+	if fm := g.meaning.Fns[g.fn]; fm != nil {
+		for _, chk := range fm.Ensures {
+			if chk.IsProven() && len(g.defers) == 0 {
 				if g.elisions != nil {
-					g.elisions.Stats.PostcondKept++
+					g.elisions.Stats.PostcondElided++
 				}
-				ec, et := g.expr(ct.Expr)
-				g.flushPre(indent)
-				fmt.Fprintf(buf, "%sif (!(%s)) aion_fail(\"postcondition failed in %s (line %d)\");\n", indent, g.val(ec, et, et), g.fn.Name, ct.Span.Line)
-				g.flushTemps(indent)
+				continue
 			}
+			if g.elisions != nil {
+				g.elisions.Stats.PostcondKept++
+			}
+			ec, et := g.expr(chk.CondExpr)
+			g.flushPre(indent)
+			fmt.Fprintf(buf, "%sif (!(%s)) %s;\n", indent, g.val(ec, et, et), formatCheckFailC(chk.Kind, g.fn.Name, chk.Span.Line))
+			g.flushTemps(indent)
 		}
 	}
 	for _, snap := range g.preSnapshotRCs {
@@ -3625,24 +3664,32 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		if ex.Op == "!" {
 			return fmt.Sprintf("(!(%s))", g.val(c, t, t)), "bool"
 		}
-		if g.wideInts && isWideOrInt(t) {
+		am := g.meaning.Arith[ex]
+		if am == nil {
+			g.fail(ex.Span, "internal: missing lowered meaning for unary %q", ex.Op)
+			return fmt.Sprintf("(-(%s))", c), t
+		}
+		switch am.Mode {
+		case ArithExact:
 			c, t, _ = g.wideBinary("-", "0", "i64", c, t)
 			return c, t
-		}
-		switch t {
-		case "i8", "i16", "i32", "i64":
-			if g.elisions.isUnaryNegProven(ex, t) {
-				g.elisions.Stats.OverflowElided++
-				return fmt.Sprintf("((%s)(-(%s)))", cType(t), g.val(c, t, t)), t
+		case ArithChecked:
+			ty := am.IntType
+			if isSignedIntType(ty) {
+				if am.AllChecksProven() {
+					if g.elisions != nil {
+						g.elisions.Stats.OverflowElided++
+					}
+					return fmt.Sprintf("((%s)(-(%s)))", cType(ty), g.val(c, t, ty)), ty
+				}
+				if g.elisions != nil {
+					g.elisions.Stats.OverflowKept++
+				}
 			}
-			if g.elisions != nil {
-				g.elisions.Stats.OverflowKept++
-			}
-			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
-		case "u8", "u16", "u32", "u64":
-			return fmt.Sprintf("aion_neg_%s(%s)", t, g.val(c, t, t)), t
+			return fmt.Sprintf("aion_neg_%s(%s)", ty, g.val(c, t, ty)), ty
+		default:
+			return fmt.Sprintf("(-(%s))", c), t
 		}
-		return fmt.Sprintf("(-(%s))", c), t
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
 			if ed, ok2 := g.enums[id.Name]; ok2 {
@@ -3665,9 +3712,12 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		}
 		if strings.HasPrefix(xt, "ref:") {
 			sn := strings.TrimPrefix(xt, "ref:")
-			if g.isMutRef(ex.X) {
-				if g.elisions.isNonNullProven(ex) {
-					g.elisions.Stats.NonNullElided++
+			rm := g.meaning.Refs[ex]
+			if rm != nil && rm.IsMutRef {
+				if rm.NilCheck.IsProven() {
+					if g.elisions != nil {
+						g.elisions.Stats.NonNullElided++
+					}
 					return fmt.Sprintf("(%s->%s)", xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field)
 				}
 				if g.elisions != nil {
@@ -3781,8 +3831,15 @@ func (g *cgen) exprText(e Expr) (string, string) {
 					idxExpr = ixTmp
 				}
 			}
-			if g.elisions.isBoundsProven(ex) {
-				g.elisions.Stats.BoundsElided++
+			im := g.meaning.Indexes[ex]
+			if im == nil || im.Check == nil {
+				g.fail(ex.Span, "internal: missing lowered str bounds check")
+				return "0", "i64"
+			}
+			if im.Check.IsProven() {
+				if g.elisions != nil {
+					g.elisions.Stats.BoundsElided++
+				}
 				return fmt.Sprintf("aion_str_byte_unchecked(%s, %s)", bc, idxExpr), "i64"
 			}
 			if g.elisions != nil {
@@ -3801,7 +3858,12 @@ func (g *cgen) exprText(e Expr) (string, string) {
 					idxExpr = ixTmp
 				}
 			}
-			elided := g.elisions.isBoundsProven(ex)
+			im := g.meaning.Indexes[ex]
+			if im == nil || im.Check == nil {
+				g.fail(ex.Span, "internal: missing lowered slice bounds check")
+				return "0", "i64"
+			}
+			elided := im.Check.IsProven()
 			if g.elisions != nil {
 				if elided {
 					g.elisions.Stats.BoundsElided++
@@ -3829,7 +3891,11 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		defer g.pinExprs(ex.Left, ex.Right)()
 		lc, lt := g.expr(ex.Left)
 		rc, rt := g.expr(ex.Right)
-		if g.wideInts {
+		if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithExact {
+			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
+				return c, t
+			}
+		} else if g.wideInts {
 			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
 				return c, t
 			}
@@ -3847,33 +3913,34 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				return fmt.Sprintf("(aion_str_eq_s(%s, %s) == 0)", lc, rc), "bool"
 			}
 		}
-		ty := unify(lt, rt)
-		if ex.Op == "+" || ex.Op == "-" || ex.Op == "*" || ex.Op == "/" || ex.Op == "%" {
-			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
-				ty = lt
-			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
-				ty = rt
-			}
-		}
 		switch ex.Op {
 		case "+", "-", "*", "/", "%":
+			am := g.meaning.Arith[ex]
+			if am == nil {
+				g.fail(ex.Span, "internal: missing lowered meaning for binary %q", ex.Op)
+				return "0", "i64"
+			}
+			ty := am.IntType
 			if ty == "flit" {
 				return fmt.Sprintf("(%s %s %s)", lc, ex.Op, rc), "flit"
 			}
-			switch ty {
-			case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+			if am.Mode == ArithChecked {
 				lv, rv := g.val(lc, lt, ty), g.val(rc, rt, ty)
 				if ex.Op == "/" || ex.Op == "%" {
-					if g.elisions.isDivModProven(ex, ty) {
-						g.elisions.Stats.DivModElided++
+					if am.AllChecksProven() {
+						if g.elisions != nil {
+							g.elisions.Stats.DivModElided++
+						}
 						return fmt.Sprintf("((%s)((%s) %s (%s)))", cType(ty), lv, ex.Op, rv), ty
 					}
 					if g.elisions != nil {
 						g.elisions.Stats.DivModKept++
 					}
 				} else {
-					if g.elisions.isArithProven(ex, ty) {
-						g.elisions.Stats.OverflowElided++
+					if am.AllChecksProven() {
+						if g.elisions != nil {
+							g.elisions.Stats.OverflowElided++
+						}
 						return fmt.Sprintf("((%s)((%s) %s (%s)))", cType(ty), lv, ex.Op, rv), ty
 					}
 					if g.elisions != nil {
@@ -3890,12 +3957,17 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			}
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, "i64"), ex.Op, g.val(rc, rt, "i64")), "i64"
 		case "<<", ">>":
+			am := g.meaning.Arith[ex]
+			if am == nil {
+				g.fail(ex.Span, "internal: missing lowered meaning for shift %q", ex.Op)
+				return "0", "i64"
+			}
 			fnOp := "shl"
 			if ex.Op == ">>" {
 				fnOp = "shr"
 			}
-			if lt == "u64" {
-				if rt == "u64" {
+			if am.LeftType == "u64" {
+				if am.RightType == "u64" {
 					return fmt.Sprintf("aion_%s_u64(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "u64")), "u64"
 				}
 				return fmt.Sprintf("aion_%s_u64_s(%s, %s)", fnOp, g.val(lc, lt, "u64"), g.val(rc, rt, "i64")), "u64"
@@ -3904,6 +3976,7 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"
 		default:
+			ty := unify(lt, rt)
 			if ty == "flit" {
 				ty = "f64"
 			}
@@ -4158,12 +4231,24 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			return fmt.Sprintf("pow(%s, %s)", g.val(ac, at, "f64"), g.val(bc, bt, "f64")), "f64"
 		}
 		return fmt.Sprintf("powf(%s, %s)", g.val(ac, at, "f32"), g.val(bc, bt, "f32")), "f32"
-	case "f32":
+	case "f32", "f64", "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64":
 		c, t := unary()
-		return g.val(c, t, "f32"), "f32"
-	case "f64", "i64", "i8", "i16", "i32", "u8", "u16", "u32", "u64":
-		c, t := unary()
-		return g.val(c, t, ex.Callee), ex.Callee
+		cm := g.meaning.Casts[ex]
+		if cm == nil {
+			g.fail(ex.Span, "internal: missing lowered cast meaning for %s", ex.Callee)
+			return g.val(c, t, ex.Callee), ex.Callee
+		}
+		switch cm.Mode {
+		case CastExactFit:
+			return fmt.Sprintf("((%s)%s)", cType(cm.DstType), g.fromWide(c, cm.DstType)), cm.DstType
+		case CastFloatToIntZero:
+			if t == "f32" {
+				return fmt.Sprintf("aion_f32_to_%s(%s)", cm.DstType, c), cm.DstType
+			}
+			return fmt.Sprintf("aion_f64_to_%s((double)(%s))", cm.DstType, c), cm.DstType
+		default:
+			return g.val(c, t, cm.DstType), cm.DstType
+		}
 	case "f32_to_bits":
 		c, t := unary()
 		return fmt.Sprintf("aion_f32_to_bits(%s)", g.val(c, t, "f32")), "i64"
@@ -4719,13 +4804,21 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 			g.fail(ex.Span, "%s expects 2 arguments", ex.Callee)
 			return "0LL", "i64"
 		}
+		if am := g.meaning.Arith[ex]; am == nil || am.Mode != ArithWrapping {
+			g.fail(ex.Span, "internal: missing lowered wrapping meaning for %s", ex.Callee)
+		}
 		ac, at := argv(0)
 		bc, bt := argv(1)
 		return fmt.Sprintf("aion_%s_i64(%s, %s)", ex.Callee, g.val(ac, at, "i64"), g.val(bc, bt, "i64")), "i64"
 	case "assert":
+		cm := g.meaning.Calls[ex]
+		if cm == nil || cm.AssertCheck == nil {
+			g.fail(ex.Span, "internal: missing lowered assert check")
+			return "0", "i64"
+		}
 		if len(ex.Args) == 1 {
 			cc, _ := g.expr(ex.Args[0].Expr)
-			return fmt.Sprintf("((%s) ? 0LL : (aion_fail(\"assertion failed at line %d\"), 0LL))", cc, ex.Span.Line), "i64"
+			return fmt.Sprintf("((%s) ? 0LL : (%s, 0LL))", cc, formatCheckFailC(cm.AssertCheck.Kind, ex.Span.Line)), "i64"
 		}
 		if len(ex.Args) == 2 {
 			cc, _ := g.expr(ex.Args[0].Expr)
@@ -4836,8 +4929,13 @@ func (g *cgen) callIface(recvName, ty string, im IfaceMethod, ex *CallExpr) (str
 	if retTy == "void" || retTy == "" {
 		retTy = "i64"
 	}
-	c := fmt.Sprintf("({ %s %s = %s; if (%s.vt == NULL) aion_fail(\"nil interface method call\"); %s; %s %s = %s; %s; %s; })",
-		cType(ty), ki, rc, ki, g.rcInc(ki, ty), cType(retTy), rv, call, g.rcDec(ki, ty), rv)
+	cm := g.meaning.Calls[ex]
+	if cm == nil || cm.NilIfaceCheck == nil {
+		g.fail(ex.Span, "internal: missing lowered nil interface check")
+		return "0", retTy
+	}
+	c := fmt.Sprintf("({ %s %s = %s; if (%s.vt == NULL) %s; %s; %s %s = %s; %s; %s; })",
+		cType(ty), ki, rc, ki, formatCheckFailC(cm.NilIfaceCheck.Kind), g.rcInc(ki, ty), cType(retTy), rv, call, g.rcDec(ki, ty), rv)
 	if g.isManagedRC(retTy) {
 		return g.hoistTemp(c, retTy), retTy
 	}
@@ -4846,6 +4944,11 @@ func (g *cgen) callIface(recvName, ty string, im IfaceMethod, ex *CallExpr) (str
 
 // callFnValue calls the local function value ex.Callee, holding a reference to it for the whole call.
 func (g *cgen) callFnValue(ex *CallExpr, fty string) (string, string) {
+	cm := g.meaning.Calls[ex]
+	if cm == nil || cm.NilFuncCheck == nil {
+		g.fail(ex.Span, "internal: missing lowered nil func check")
+		return "0", "i64"
+	}
 	ptys, rty := parseFnSig(fty)
 	callee := &IdentExpr{Name: ex.Callee, Span: ex.Span}
 	defer g.pinArgs(callee, ex.Args)()
@@ -4854,7 +4957,7 @@ func (g *cgen) callFnValue(ex *CallExpr, fty string) (string, string) {
 	body.WriteString("({ ")
 	kf := fmt.Sprintf("_kf_%d", g.tempSeq)
 	g.tempSeq++
-	fmt.Fprintf(&body, "%s %s = %s; if (%s.fn == NULL) aion_fail(\"nil function value call\"); %s; ", cType(fty), kf, fvar, kf, g.rcInc(kf, fty))
+	fmt.Fprintf(&body, "%s %s = %s; if (%s.fn == NULL) %s; %s; ", cType(fty), kf, fvar, kf, formatCheckFailC(cm.NilFuncCheck.Kind), g.rcInc(kf, fty))
 	cargs := []string{kf + ".env"}
 	var kept []rcTemp
 	for ai, a := range ex.Args {
@@ -4988,7 +5091,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			kr := fmt.Sprintf("_kr_%d", g.tempSeq)
 			g.tempSeq++
 			fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(refTy), kr, refExpr)
-			fmt.Fprintf(&g.stmtPre, "if (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", kr)
+			fmt.Fprintf(&g.stmtPre, "if (%s == NULL) %s;\n", kr, formatCheckFailC(CheckNilRef))
 			isReb := false
 			if g.isMutRef(baseExpr) {
 				isReb = true
@@ -5079,7 +5182,7 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			val := g.argOne(fn.Params[i], c, t, pt)
 			fmt.Fprintf(&body, "%s %s = %s; ", cType(pt), mp, val)
 			if strings.HasPrefix(t, "ref:") {
-				fmt.Fprintf(&body, "if (%s == NULL) aion_fail(\"nil Ref[T] dereference\"); %s; ", mp, g.rcInc(mp, t))
+				fmt.Fprintf(&body, "if (%s == NULL) %s; %s; ", mp, formatCheckFailC(CheckNilRef), g.rcInc(mp, t))
 				kept = append(kept, rcTemp{name: mp, ty: t})
 				isReb := false
 				if g.isMutRef(a.Expr) {
@@ -5122,15 +5225,15 @@ func (g *cgen) emitProtectedCallExpr(fn *FnDecl, name, self string, args []CallA
 			if i == j || refs[i].argIdx == refs[j].argIdx {
 				continue
 			}
-			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) aion_fail(\"exclusivity violation: aliased Ref[T] in call to %s\"); ",
-				refs[i].tmpVar, refs[i].tmpVar, refs[j].tmpVar, fn.Name)
+			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) %s; ",
+				refs[i].tmpVar, refs[i].tmpVar, refs[j].tmpVar, formatCheckFailC(CheckAliasedRef, fn.Name))
 		}
 	}
 	// 1b. Pairwise check: distinct mut handle/struct pointers must not alias.
 	for i := 0; i < len(mutPtrs); i++ {
 		for j := i + 1; j < len(mutPtrs); j++ {
-			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) aion_fail(\"exclusivity violation: aliased mut arguments in call to %s\"); ",
-				mutPtrs[i], mutPtrs[i], mutPtrs[j], fn.Name)
+			fmt.Fprintf(&body, "if (%s != NULL && (void*)%s == (void*)%s) %s; ",
+				mutPtrs[i], mutPtrs[i], mutPtrs[j], formatCheckFailC(CheckAliasedMut, fn.Name))
 		}
 	}
 	// 2. Acquire borrow_state locks before call (supports reborrow, downgrade reborrow, and multi-hop Ref chains).
@@ -5227,7 +5330,7 @@ func (g *cgen) lockWithRef(refExpr, refTy string, baseExpr Expr, isMut bool, loc
 	g.tempSeq++
 	wr := fmt.Sprintf("_wr_%d", g.tempSeq)
 	fmt.Fprintf(&g.stmtPre, "%s %s = %s;\n", cType(refTy), wr, refExpr)
-	fmt.Fprintf(&g.stmtPre, "if (%s == NULL) aion_fail(\"nil Ref[T] dereference\");\n", wr)
+	fmt.Fprintf(&g.stmtPre, "if (%s == NULL) %s;\n", wr, formatCheckFailC(CheckNilRef))
 	fmt.Fprintf(&g.stmtPre, "%s;\n", g.rcInc(wr, refTy))
 	lockScope.ownedRC = append(lockScope.ownedRC, rcTemp{name: wr, ty: refTy})
 	isReb := false
@@ -5289,8 +5392,10 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 				}
 				if g.isMutRef(ex.X) {
 					g.noteAround(ex.X, fmt.Sprintf("(*(%s))", baseAddr), "struct:"+sn)
-					if g.elisions.isNonNullProven(ex) {
-						g.elisions.Stats.NonNullElided++
+					if rm := g.meaning.Refs[ex]; rm != nil && rm.NilCheck.IsProven() {
+						if g.elisions != nil {
+							g.elisions.Stats.NonNullElided++
+						}
 						return fmt.Sprintf("&((*(%s))->%s)", baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 					}
 					return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_nonnull(*(%s)))->%s)", sn, baseAddr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
@@ -5324,8 +5429,10 @@ func (g *cgen) lvalueAddrWithRefHook(e Expr, isMut bool, lockScope *cscope, onRe
 				return fmt.Sprintf("&(%s->%s)", wr, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 			}
 			if g.isMutRef(ex.X) {
-				if g.elisions.isNonNullProven(ex) {
-					g.elisions.Stats.NonNullElided++
+				if rm := g.meaning.Refs[ex]; rm != nil && rm.NilCheck.IsProven() {
+					if g.elisions != nil {
+						g.elisions.Stats.NonNullElided++
+					}
 					return fmt.Sprintf("&((%s)->%s)", xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true
 				}
 				return fmt.Sprintf("&(((AionStruct_%s*)aion_ref_nonnull(%s))->%s)", sn, xc, cIdent(ex.Field)), g.fieldValTy(sn, ex.Field), true

@@ -148,7 +148,7 @@ static int64_t aion_str_to_i64(AionStr s) {
 typedef struct NAME##Body { int64_t len; int64_t cap; T* data; } NAME##Body; \
 typedef struct NAME##Body* NAME; \
 static NAME NAME##_new(int64_t n) { \
-    if (n < 0) aion_fail("slice length must be >= 0"); \
+    if (n < 0) aion_fail(AION_MSG_MAKE_SLICE_LEN); \
     int64_t cap = n > 0 ? n : 4; \
     size_t bytes = aion_checked_mul_size(cap, sizeof(T), "slice allocation size overflow"); \
     aion_mem_track_add((int64_t)bytes); \
@@ -197,7 +197,7 @@ static inline NAME NAME##_cow(NAME* sp) { \
     return r; \
 } \
 static int64_t NAME##_push(NAME s, T val) { \
-    if (AION_UNLIKELY(s == NULL)) aion_fail("push on nil slice"); \
+    if (AION_UNLIKELY(s == NULL)) aion_fail(AION_MSG_PUSH_NIL_SLICE); \
     if (s->cap < 0) { \
         if (s->len > INT64_MAX / 2) aion_fail("slice growth overflow"); \
         int64_t new_cap = s->len > 0 ? s->len * 2 : 4; \
@@ -371,7 +371,7 @@ static int64_t NAME##_find(NAME m, AionStr k, int* found) { \
     return lo; \
 } \
 static int64_t NAME##_set(NAME m, AionStr k, VT v) { \
-    if (m == NULL) aion_fail("map_set on nil map"); \
+    if (m == NULL) aion_fail(AION_MSG_MAP_SET_NIL_MAP); \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (found) { \
@@ -489,7 +489,7 @@ static int64_t NAME##_find(NAME m, K k, int* found) { \
     return lo; \
 } \
 static int64_t NAME##_set(NAME m, K k, VT v) { \
-    if (m == NULL) aion_fail("map_set on nil map"); \
+    if (m == NULL) aion_fail(AION_MSG_MAP_SET_NIL_MAP); \
     int found = 0; \
     int64_t idx = NAME##_find(m, k, &found); \
     if (found) { \

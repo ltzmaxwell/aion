@@ -1146,7 +1146,7 @@ func loadProveAssistFile(filename, src string, opts ProveAssistOptions) (*File, 
 		if d := lowerUnit(pf); d != nil {
 			return nil, fmt.Errorf("%s: %s", d.ErrorCode, d.Message)
 		}
-		if cd := checkFileEx(pf, sandboxOnly || strictCapsFlag || hasOSMain(pf)); cd != nil {
+		if cd := checkAndLowerEx(pf, sandboxOnly || strictCapsFlag || hasOSMain(pf)); cd != nil {
 			return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
 		}
 		return pf, nil
@@ -1192,7 +1192,7 @@ func loadProveAssistFile(filename, src string, opts ProveAssistOptions) (*File, 
 	if ld != nil {
 		return nil, fmt.Errorf("%s: %s", ld.ErrorCode, ld.Message)
 	}
-	if cd := checkFileEx(u.File, sandboxOnly || strictCapsFlag || hasOSMain(u.File)); cd != nil {
+	if cd := checkAndLowerEx(u.File, sandboxOnly || strictCapsFlag || hasOSMain(u.File)); cd != nil {
 		return nil, fmt.Errorf("%s: %s", cd.ErrorCode, cd.Message)
 	}
 	return u.File, nil

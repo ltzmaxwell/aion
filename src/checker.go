@@ -1187,10 +1187,14 @@ func (c *Checker) checkPureTransitive(root *FnDecl) *Diagnostic {
 }
 
 func checkFile(f *File) *Diagnostic {
-	return checkFileEx(f, strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLower(f)
 }
 
 func checkFileEx(f *File, strictCaps bool) *Diagnostic {
+	return checkAndLowerEx(f, strictCaps)
+}
+
+func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 	f.ExprTypes = make(map[Expr]TypeRef)
 	f.ResolvedCalls = make(map[*CallExpr]*FnDecl)
 	c := &Checker{

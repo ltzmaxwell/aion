@@ -137,14 +137,14 @@ func (g *cgen) ruleFail(test, ty string, sp Span) string {
 // ownRule is the check of the struct at ptr, or "" when it has no rule or the check is proven.
 func (g *cgen) ownRule(ptr, ty string, key ruleKey, sp Span) string {
 	sd := g.ruledStruct(ty)
-	if sd == nil || g.dropRule(key) {
+	if sd == nil || g.dropRule(key, sp) {
 		return ""
 	}
 	return g.ruleFail(fmt.Sprintf("aion_rule_%s(%s)", sd.Name, ptr), "struct:"+sd.Name, sp)
 }
 
 func (g *cgen) deepRuleCheck(ptr, ty string, key ruleKey, sp Span) string {
-	if !g.holdsRule(ty) || g.dropRule(key) {
+	if !g.holdsRule(ty) || g.dropRule(key, sp) {
 		return ""
 	}
 	return g.ruleFail(fmt.Sprintf("%s(%s)", deepRuleFn(ty), ptr), g.firstRuled(ty), sp)
@@ -173,9 +173,12 @@ func (g *cgen) firstRuled(ty string) string {
 	return ty
 }
 
-func (g *cgen) dropRule(key ruleKey) bool {
-	if g.elisions.isRuleProven(key) {
-		g.elisions.Stats.StructRulesElided++
+func (g *cgen) dropRule(key ruleKey, sp Span) bool {
+	chk := g.meaning.EnsureRuleCheck(g.fn, key, sp)
+	if chk.IsProven() {
+		if g.elisions != nil {
+			g.elisions.Stats.StructRulesElided++
+		}
 		return true
 	}
 	if g.elisions != nil {
@@ -253,7 +256,7 @@ func (g *cgen) checkedLit(ex *StructLitExpr, sd *StructDecl, provided map[string
 	if g.fnRules == nil || !g.litNeedsRule(ex, sd, provided) {
 		return c
 	}
-	if g.dropRule(ruleKey{node: ex}) {
+	if g.dropRule(ruleKey{node: ex}, ex.Span) {
 		return c
 	}
 	v := g.plainTemp(c, ty)
@@ -292,7 +295,7 @@ func (g *cgen) litNeedsRule(ex *StructLitExpr, sd *StructDecl, provided map[stri
 
 // checkedResult checks a value that may be a zero value or comes from C code.
 func (g *cgen) checkedResult(ex *CallExpr, c, t string) string {
-	if g.fnRules == nil || g.fnRules.lazy[ex] || !g.holdsRule(t) || g.dropRule(ruleKey{node: ex}) {
+	if g.fnRules == nil || g.fnRules.lazy[ex] || !g.holdsRule(t) || g.dropRule(ruleKey{node: ex}, ex.Span) {
 		return c
 	}
 	if !g.isOwnedTemp(c) {
@@ -304,7 +307,7 @@ func (g *cgen) checkedResult(ex *CallExpr, c, t string) string {
 
 // checkedZero checks the zero value that `make` puts into a container; when guards an empty one.
 func (g *cgen) checkedZero(ex *CallExpr, elemTy, when string) {
-	if g.fnRules == nil || !g.holdsRule(elemTy) || g.dropRule(ruleKey{node: ex}) {
+	if g.fnRules == nil || !g.holdsRule(elemTy) || g.dropRule(ruleKey{node: ex}, ex.Span) {
 		return
 	}
 	z := g.plainTemp(g.zeroExprFor(elemTy), elemTy)
@@ -487,29 +490,29 @@ func (g *cgen) fromWide(c, want string) string {
 const wideRuntimeC = `
 static __attribute__((unused)) __int128 aion_wide_add(__int128 a, __int128 b) {
     __int128 r;
-    if (AION_UNLIKELY(__builtin_add_overflow(a, b, &r))) aion_fail("number too large in a struct invariant");
+    if (AION_UNLIKELY(__builtin_add_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
     return r;
 }
 static __attribute__((unused)) __int128 aion_wide_sub(__int128 a, __int128 b) {
     __int128 r;
-    if (AION_UNLIKELY(__builtin_sub_overflow(a, b, &r))) aion_fail("number too large in a struct invariant");
+    if (AION_UNLIKELY(__builtin_sub_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
     return r;
 }
 static __attribute__((unused)) __int128 aion_wide_mul(__int128 a, __int128 b) {
     __int128 r;
-    if (AION_UNLIKELY(__builtin_mul_overflow(a, b, &r))) aion_fail("number too large in a struct invariant");
+    if (AION_UNLIKELY(__builtin_mul_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
     return r;
 }
 static __attribute__((unused)) __int128 aion_wide_div(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail("division by zero");
+    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
     return b == -1 ? aion_wide_sub(0, a) : a / b;
 }
 static __attribute__((unused)) __int128 aion_wide_mod(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail("division by zero");
+    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
     return b == -1 ? 0 : a % b;
 }
 static __attribute__((unused)) __int128 aion_wide_fit(__int128 v, __int128 lo, __int128 hi) {
-    if (AION_UNLIKELY(v < lo || v > hi)) aion_fail("integer overflow in a struct invariant");
+    if (AION_UNLIKELY(v < lo || v > hi)) aion_fail(AION_MSG_STRUCT_INV_NARROW);
     return v;
 }
 `

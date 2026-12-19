@@ -116,7 +116,7 @@ func buildSimBinary(filePath string, depCerts []string, outBin string) (*File, *
 	if diag != nil {
 		return nil, diag, nil
 	}
-	if diag := checkFile(u.File); diag != nil {
+	if diag := checkAndLower(u.File); diag != nil {
 		return nil, diag, nil
 	}
 	if _, diag := proveFile(u.File); diag != nil {

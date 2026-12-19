@@ -3,10 +3,7 @@ package main
 import "strings"
 
 // Codegen performance analysis helpers (Milestone 6.2):
-//   - Leaf non-calling functions omit redundant recursion-depth guard (aion_call_guard_enter/exit).
-//   - Provably non-trapping, non-calling statements omit aion_trace_set_line(line) TLS stores,
-//     removing global side effects inside hot loops so Clang/LLVM can auto-vectorize (NEON/AVX2)
-//     while preserving 100% identical file:line stack traces on every trap or panic.
+// provably non-trapping statements omit aion_trace_set_line(line) TLS stores.
 
 func (g *cgen) isPurePrimitiveCall(callee string, nargs int) bool {
 	if g.funcs[callee] != nil || g.localNames[callee] {
@@ -21,39 +18,7 @@ func (g *cgen) isPurePrimitiveCall(callee string, nargs int) bool {
 	return false
 }
 
-// fnMayCallOrRecurse conservatively returns true if fn can invoke any user function,
-// closure, interface method, or defer. False guarantees fn is a leaf that cannot cause
-// unbounded recursion, so aion_call_guard_enter/exit can be safely omitted.
-func (g *cgen) fnMayCallOrRecurse(fn *FnDecl) bool {
-	if fn == nil || len(g.defers) > 0 {
-		return true
-	}
-	found := false
-	for _, ct := range fn.Contracts {
-		if !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-			walkCalls([]Stmt{&ExprStmt{Expr: ct.Expr}}, func(c *CallExpr) {
-				if !g.isPurePrimitiveCall(c.Callee, len(c.Args)) {
-					found = true
-				}
-			})
-			if found {
-				return true
-			}
-		}
-	}
-	walkRuntimeCalls(fn.Body, g.funcs, func(c *CallExpr) {
-		if callee := g.funcs[c.Callee]; (callee != nil && callee.Ghost) || (callee == nil && isProofStmtCall(c.Callee)) {
-			return
-		}
-		if !g.isPurePrimitiveCall(c.Callee, len(c.Args)) {
-			found = true
-		}
-	})
-	return found
-}
-
-// exprCanTrapOrCall conservatively returns true if evaluating e may trap via aion_fail*
-// or invoke any user/runtime function that could trap.
+// exprCanTrapOrCall conservatively returns true if evaluating e may trap or call.
 func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 	if e == nil {
 		return false
@@ -69,7 +34,8 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 			return false
 		}
 		if ex.Op == "-" {
-			return g.elisions == nil || g.elisions.SafeUnaryNeg[ex].state != elisionProven
+			am := g.meaning.Arith[ex]
+			return am == nil || (am.Mode != ArithNone && !am.AllChecksProven())
 		}
 		return true
 	case *BinaryExpr:
@@ -79,15 +45,15 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		switch ex.Op {
 		case "==", "!=", "<", "<=", ">", ">=", "&&", "||", "&", "|", "^":
 			return false
-		case "+", "-", "*":
-			return g.elisions == nil || g.elisions.SafeArith[ex].state != elisionProven
-		case "/", "%":
-			return g.elisions == nil || g.elisions.SafeDivMod[ex].state != elisionProven
+		case "+", "-", "*", "/", "%":
+			am := g.meaning.Arith[ex]
+			return am == nil || (am.Mode != ArithNone && !am.AllChecksProven())
 		case "<<", ">>":
 			if k, ok := nonNegBitMask(ex.Right); ok && k < 64 {
 				return false
 			}
-			return true
+			am := g.meaning.Arith[ex]
+			return am == nil || !am.AllChecksProven()
 		default:
 			return true
 		}
@@ -101,7 +67,8 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 		if g.exprCanTrapOrCall(ex.Index) {
 			return true
 		}
-		if g.elisions == nil || g.elisions.SafeBounds[ex] != elisionProven {
+		im := g.meaning.Indexes[ex]
+		if im == nil || im.Check == nil || !im.Check.IsProven() {
 			return true
 		}
 		if ex.BaseExpr == nil && ex.Base != "" {
@@ -142,27 +109,16 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 }
 
 func (g *cgen) fnHasRuntimeRequires(fn *FnDecl) bool {
-	if fn == nil {
-		return false
-	}
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-			return true
-		}
-	}
-	return false
+	fm := g.meaning.Fns[fn]
+	return fm != nil && len(fm.Requires) > 0
 }
 
 func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
-	if fn == nil || g.elisions.isPostcondProven(fn) {
+	fm := g.meaning.Fns[fn]
+	if fm == nil || len(fm.Ensures) == 0 {
 		return false
 	}
-	for _, ct := range fn.Contracts {
-		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !g.exprUsesGhost(ct.Expr) {
-			return true
-		}
-	}
-	return false
+	return !g.allEnsuresProven(fn)
 }
 
 // stmtNeedsTraceLine returns true if aion_trace_set_line(line) must be emitted before st
@@ -193,11 +149,12 @@ func (g *cgen) stmtNeedsTraceLine(st Stmt) bool {
 		if g.exprCanTrapOrCall(s.Cond) {
 			return true
 		}
-		for idx, inv := range s.Invariants {
-			if isSpecOnlyExpr(inv.Expr) || g.exprUsesGhost(inv.Expr) {
+		for idx := range s.Invariants {
+			pair, ok := g.meaning.InvLink[invKey{stmt: s, idx: idx}]
+			if !ok {
 				continue
 			}
-			if !g.elisions.isInvariantProven(s, idx) {
+			if !pair[0].IsProven() || !pair[1].IsProven() {
 				return true
 			}
 		}
@@ -247,7 +204,8 @@ func (g *cgen) fnNeedsTrace(fn *FnDecl) bool {
 	if debugInfoFlag || g.sandbox != nil || fn == nil {
 		return true
 	}
-	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || g.fnMayCallOrRecurse(fn) {
+	fm := g.meaning.Fns[fn]
+	if g.fnHasRuntimeRequires(fn) || g.fnHasRuntimeEnsures(fn) || (fm != nil && fm.CallDepthCheck != nil) {
 		return true
 	}
 	return g.stmtsNeedTrace(fn.Body)

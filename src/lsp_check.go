@@ -205,7 +205,7 @@ func (s *LSPServer) checkDocCertFreeWithFile(doc *LSPDoc) (*File, *Diagnostic) {
 			fn.Imported = true
 		}
 	}
-	if d := checkFileEx(merged, strict); d != nil {
+	if d := checkAndLowerEx(merged, strict); d != nil {
 		return nil, d
 	}
 	return merged, nil
