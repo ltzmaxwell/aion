@@ -58,3 +58,13 @@ func TestProverMutNopanicNeedsProvenEnsures(t *testing.T) {
 		}
 	}
 }
+
+// Calling a by-value method on a Ref copies the struct, which stops if the
+// Ref is nil, so `nopanic` must refuse it.
+func TestProverMutNopanicRefAsValue(t *testing.T) {
+	fn := "func (c Cell) get_v() i64 nopanic { return c.v }\nfunc f(r Ref[Cell]) i64 nopanic { return r.get_v() }\n"
+	_, _, d := judge(t, nopanicHead+fn)
+	if d == nil || d.ErrorCode != "E314_NOPANIC_UNPROVEN" || !strings.Contains(d.Message, "a Ref is used here as a Cell") {
+		t.Errorf("want E314 for a Ref used as a Cell, got %v", d)
+	}
+}
