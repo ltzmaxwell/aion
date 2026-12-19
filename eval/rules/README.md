@@ -24,7 +24,7 @@ A rule about a whole program has a `main` and one of these instead:
 | :--- | :--- |
 | run | The compiled C program, with every check, with the proven checks removed, and with known inputs |
 | constant | The same expression computed by the compiler |
-| prover, viper, smt, lean | To prove the right result, and a false one: proving the false one is an error. For a stop: that the function never stops |
+| prover, viper, smt, lean | To prove the right result, and a false one: proving the false one is an error. For a stop: that the function never stops (Viper: unless it says it leaves that stop out) |
 | gno | The Go program that `emit-gno` writes |
 
 - `TestRulesCoverSpec`: every entry of SPEC.md §1-§8 is quoted by a rule, or listed in `elsewhere.txt` with the reason.
