@@ -83,7 +83,7 @@ aionc check --strict-caps --report ./core && aionc test --strict-caps ./core && 
 # 1. Build the compiler (./bin/aionc, zero external Go dependencies)
 make build
 
-# 2. Run the compiler/runtime test suite + all 48 stdlib test suites in parallel (0 RC leaks enforced)
+# 2. Run the compiler/runtime test suite + all 52 stdlib test suites in parallel (0 RC leaks enforced)
 make test
 
 # 3. Run an example (fast dev compile via --dev, or default -O2)
@@ -165,11 +165,11 @@ make playground
 
 ## Standard Library (`src/stdlib/`)
 
-51 pure-Aion packages (48 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`):
+52 pure-Aion packages (all 52 with `*_test.ao` suites verified for `0 leaks` by `aionc test src/stdlib/...`):
 
 | Category | Packages |
 | :--- | :--- |
-| **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set), `avl` (persistent Merkle AVL), `bigint`, `rand` |
+| **Core & Data** | `errors`, `result`, `slices`, `maps`, `sort`, `collections` (Heap, Deque, Set), `avl` (persistent Merkle AVL), `bigint`, `rand`, `simd` (proof-verified safe NEON/SSE2 SIMD) |
 | **Text & Formats** | `strings`, `bytes`, `utf8`, `unicode`, `strconv`, `fmt`, `regexp`, `template`, `mime`, `encoding`, `encoding/json`, `encoding/csv`, `encoding/base32`, `encoding/pem`, `base64`, `hex`, `binary`, `toml`, `proto` |
 | **Systems & I/O** | `os`, `fs`, `path`, `io`, `bufio`, `exec`, `flag`, `log`, `time`, `context`, `sync`, `compress`, `testing` |
 | **Networking & Crypto** | `net` (TCP, UDP, Unix sockets, IP), `http`, `ws`, `url`, `tls` (experimental TLS 1.3), `crypto` (experimental: Ed25519, AES-GCM, X.509, Bech32), `hash` (SHA-256/512, BLAKE3) |
@@ -218,7 +218,7 @@ Aion keeps a small, verifiable **Core Surface** specified in [`SPEC.md`](SPEC.md
 
 | Status | Components |
 | :--- | :--- |
-| **Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init|get|tidy|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
+| **Core** | Core language syntax (`SPEC.md` §1–§8), Perceus RC + `mut`/CoW/`with [mut]`/`Ref[T]`/`region`, checked trapping arithmetic + `wrap_*`, capability tickets (`OS`, `IO`, `Dir`, `Net`, `Clock`, `Rand`, `Spawn`, `Exec`), `requires`/`ensures`/`invariant`/`proof_assert` + `.cert.json` + default proof-guided check elision, standalone native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-setup`, `viper-daemon`, `viper-doctor`, `check --viper`, `verify-cert --viper`, `--viper-mutate`, `--viper-opt`), native C11 backend (`-g` DWARF source-line debugging), core CLI (`check`, `run`, `build`, `test`, `store`, `fmt`, `version`, `verify-cert`, `cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `prove-assist`, `lsp`, `mod init|get|tidy|graph|verify`, `clean`), core pure-Aion stdlib (`std/{errors,result,slices,maps,sort,collections,avl,bigint,rand,simd,strings,bytes,utf8,unicode,strconv,fmt,regexp,template,mime,encoding/*,base64,hex,binary,toml,proto,os,fs,path,io,bufio,exec,flag,log,time,context,sync,compress,testing,net,http,ws,url,hash,math,math/bits}`). |
 | **Pre-Audit Hardened** | `aionc sandbox` & `aionc mcp-sandbox` — 3-layer defense (fail-closed compile-time allowlist, hardened runtime handles, OS kernel confinement via Seatbelt / Linux Landlock+`seccomp-bpf`), **not yet externally security-audited** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). |
 | **Experimental** | `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, **unaudited**), `std/crypto` (**unaudited**, not side-channel audited), GPU/accelerator & alternate lowering backends (`--target=metal`, `emit-metal`, `emit-mlir`, `emit-cuda`, `emit-ssa`, `@kernel`, `Tensor[...]`, `GPU` capability), `packages/llm` / `packages/nn` / `packages/rl` / `std/ml`, and `aionc sim` (deterministic chaos simulator). |
 

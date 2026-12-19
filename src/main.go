@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func printUsage(w io.Writer) {
@@ -58,7 +59,7 @@ type argSpec struct {
 	runs          bool
 }
 
-const sourceFlags = "--json --report -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
+const sourceFlags = "--json --report --stats -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
 	"--report-elided -g --debug --dev --release --no-cache --no-auto-certs --target=metal --gnoprove " +
 	"--viper --viper-opt --gnoprove-auto-fold --viper-auto-fold --gnoprove-auto-frame " +
 	"--gnoprove-local --viper-local --viper-daemon --no-viper-daemon --viper-docker " +
@@ -98,6 +99,7 @@ var commandArgs = map[string]argSpec{
 	"cert keygen":          {"", "-o", 0, false},
 	"cert export-gnosight": {"-h --help --allow-unsigned", "--pkg-path --scope --pubkey -o --out", 1, false},
 	"init":                 {"-h --help", "-m --module", 1, false},
+	"store":                {"--json", "", 2, false},
 	"clean":                {"", "", 1, false},
 	"version":              {"--json", "", 0, false},
 	"--version":            {"--json", "", 0, false},
@@ -319,6 +321,38 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: aionc mod <init <module> [dir] | get <module>@<ref> [--url <git_url>] [dir] | tidy [--upgrade] [dir] | graph <file.ao|pkgdir> | verify [--viper] [--pubkey <pub>] [--offline] <file.ao|pkgdir>>")
 		os.Exit(2)
 	}
+	if cmd == "store" {
+		sub := "stats"
+		target := "."
+		asJSONStore := false
+		for _, a := range os.Args[2:] {
+			switch a {
+			case "--json":
+				asJSONStore = true
+			case "stats", "clean":
+				sub = a
+			default:
+				target = a
+			}
+		}
+		store := &IncStore{Root: resolveCacheRoot(target)}
+		if sub == "clean" {
+			_ = os.RemoveAll(filepath.Join(store.Root, "store"))
+			_ = os.RemoveAll(filepath.Join(store.Root, "pch"))
+			_ = os.RemoveAll(filepath.Join(store.Root, "build"))
+			fmt.Printf("cleaned incremental store under %s\n", store.Root)
+			os.Exit(0)
+		}
+		st := store.Stats()
+		if asJSONStore {
+			b, _ := json.MarshalIndent(st, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("store=%s prove=%d viper=%d test=%d pch=%d build=%d certs=%d bytes=%d\n",
+				st.Root, st.ProveEntries, st.ViperEntries, st.TestEntries, st.PCHEntries, st.BuildEntries, st.CertEntries, st.TotalBytes)
+		}
+		os.Exit(0)
+	}
 	if cmd == "clean" {
 		target := "."
 		if len(os.Args) >= 3 {
@@ -389,6 +423,8 @@ func main() {
 			noProofOptFlag = true
 		case "--report-elided":
 			reportElidedFlag = true
+		case "--stats":
+			showStatsFlag = true
 		case "-g", "--debug":
 			debugInfoFlag = true
 		case "--dev":
@@ -703,16 +739,26 @@ func main() {
 		os.Exit(1)
 	}
 
+	tCheckStart := time.Now()
 	f := u.File
 	if diag := checkFile(f); diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
 	}
 
-	obs, diag := proveFile(f)
+	needElisions := cmd == "run" || cmd == "build" || cmd == "port-eval" || reportElidedFlag || viperOptFlag
+	var incStore *IncStore
+	if !needElisions && !noCacheFlag {
+		incStore = openIncStore(filePath)
+	}
+	obs, proveStats, diag := proveFileCtxWithCache(context.Background(), f, incStore, needElisions)
 	if diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
+	}
+	if showStatsFlag && cmd == "check" {
+		fmt.Fprintf(os.Stderr, "stats: prove_hits=%d prove_misses=%d elapsed=%.1fms\n",
+			proveStats.Hits, proveStats.Misses, float64(time.Since(tCheckStart).Microseconds())/1000.0)
 	}
 	switch cmd {
 	case "check":

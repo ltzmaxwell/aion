@@ -1,0 +1,386 @@
+package simd
+
+// Certified pure-Aion `std/simd` package (M82: Proof-Verified Safe SIMD).
+// Zero `unsafe`, zero GC, 100% statically proven SIMD & scalar bounds elision.
+// Lowers to ARM64 NEON, x86_64 SSE2, or portable C11 fallback.
+
+// index_byte returns the index of the first occurrence of target in buf, or -1 if absent.
+func index_byte(buf []u8, target u8) i64
+    ensures result >= -1
+    ensures result < len(buf)
+{
+    n := len(buf)
+    var i i64 = 0
+    needle := simd_splat_u8x32(target)
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+    {
+        v := simd_load_u8x32(buf, i)
+        eq := simd_eq_u8x32(v, needle)
+        mask := simd_movemask_u8x32(eq)
+        if mask != 0 {
+            tz := simd_ctz_u32(mask)
+            if tz < 32 {
+                return i + tz
+            }
+        }
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+    {
+        if buf[i] == target {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// index_byte_str returns the byte offset of the first occurrence of target in s, or -1 if absent.
+func index_byte_str(s str, target u8) i64
+    ensures result >= -1
+    ensures result < len(s)
+{
+    n := len(s)
+    var i i64 = 0
+    needle := simd_splat_u8x32(target)
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+    {
+        v := simd_load_str_u8x32(s, i)
+        eq := simd_eq_u8x32(v, needle)
+        mask := simd_movemask_u8x32(eq)
+        if mask != 0 {
+            tz := simd_ctz_u32(mask)
+            if tz < 32 {
+                return i + tz
+            }
+        }
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+    {
+        if str_byte(s, i) == i64(target) {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// count_byte counts how many elements of buf equal target.
+func count_byte(buf []u8, target u8) i64
+    ensures result >= 0
+    ensures result <= len(buf)
+{
+    n := len(buf)
+    var i i64 = 0
+    var total i64 = 0
+    needle := simd_splat_u8x32(target)
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= 0
+        invariant total <= i
+    {
+        v := simd_load_u8x32(buf, i)
+        eq := simd_eq_u8x32(v, needle)
+        mask := simd_movemask_u8x32(eq)
+        total = total + simd_popcount_u32(mask)
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= 0
+        invariant total <= i
+    {
+        if buf[i] == target {
+            total = total + 1
+        }
+        i = i + 1
+    }
+    return total
+}
+
+// count_byte_str counts how many bytes of s equal target.
+func count_byte_str(s str, target u8) i64
+    ensures result >= 0
+    ensures result <= len(s)
+{
+    n := len(s)
+    var i i64 = 0
+    var total i64 = 0
+    needle := simd_splat_u8x32(target)
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= 0
+        invariant total <= i
+    {
+        v := simd_load_str_u8x32(s, i)
+        eq := simd_eq_u8x32(v, needle)
+        mask := simd_movemask_u8x32(eq)
+        total = total + simd_popcount_u32(mask)
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= 0
+        invariant total <= i
+    {
+        if str_byte(s, i) == i64(target) {
+            total = total + 1
+        }
+        i = i + 1
+    }
+    return total
+}
+
+// is_ascii reports whether every byte in buf is strictly less than 128 (MSB clear).
+func is_ascii(buf []u8) bool {
+    n := len(buf)
+    var i i64 = 0
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+    {
+        v := simd_load_u8x32(buf, i)
+        if simd_movemask_u8x32(v) != 0 {
+            return false
+        }
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+    {
+        if buf[i] >= u8(128) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// find_json_special scans s from start and returns the first byte index that is
+// '"' (34), '\\' (92), or a control byte (< 32), or len(s) if none is found.
+func find_json_special(s str, start i64) i64
+    requires start >= 0
+    requires start <= len(s)
+    ensures result >= start
+    ensures result <= len(s)
+{
+    n := len(s)
+    var i i64 = start
+    v_quote := simd_splat_u8x32(u8(34))
+    v_slash := simd_splat_u8x32(u8(92))
+    v_ctrl := simd_splat_u8x32(u8(32))
+    while n - i >= 32
+        invariant i >= start
+        invariant i <= n
+    {
+        v := simd_load_str_u8x32(s, i)
+        m_q := simd_eq_u8x32(v, v_quote)
+        m_s := simd_eq_u8x32(v, v_slash)
+        m_c := simd_lt_u8x32(v, v_ctrl)
+        hit := simd_or_u8x32(simd_or_u8x32(m_q, m_s), m_c)
+        mask := simd_movemask_u8x32(hit)
+        if mask != 0 {
+            tz := simd_ctz_u32(mask)
+            if tz < 32 {
+                return i + tz
+            }
+        }
+        i = i + 32
+    }
+    while i < n
+        invariant i >= start
+        invariant i <= n
+    {
+        b := str_byte(s, i)
+        if b == 34 || b == 92 || b < 32 {
+            return i
+        }
+        i = i + 1
+    }
+    return n
+}
+
+// sum_bytes returns the exact sum of all bytes in buf.
+func sum_bytes(buf []u8) i64
+    requires len(buf) <= 10000000000000000
+    ensures result >= 0
+{
+    n := len(buf)
+    var i i64 = 0
+    var total i64 = 0
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= 0
+        invariant total <= i * 255
+    {
+        v := simd_load_u8x32(buf, i)
+        total = total + simd_sum_u8x32(v)
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= 0
+        invariant total <= i * 255
+    {
+        total = total + i64(buf[i])
+        i = i + 1
+    }
+    return total
+}
+
+// xor_bytes computes dst[k] = a[k] ^ b[k] for all k in [0, len(dst)).
+func xor_bytes(mut dst []u8, a []u8, b []u8) i64
+    requires len(dst) == len(a)
+    requires len(dst) == len(b)
+    ensures result == len(dst)
+{
+    n := len(dst)
+    var i i64 = 0
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+        invariant len(dst) == n
+    {
+        va := simd_load_u8x32(a, i)
+        vb := simd_load_u8x32(b, i)
+        simd_store_u8x32(mut dst, i, simd_xor_u8x32(va, vb))
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+        invariant len(dst) == n
+    {
+        dst[i] = u8(i64(a[i]) ^ i64(b[i]))
+        i = i + 1
+    }
+    return n
+}
+
+// dot_f32 computes the inner product of equal-length f32 slices using dual FMA accumulators.
+func dot_f32(a []f32, b []f32) f32
+    requires len(a) == len(b)
+{
+    n := len(a)
+    var i i64 = 0
+    var acc0 f32x4 = simd_splat_f32x4(0.0)
+    var acc1 f32x4 = simd_splat_f32x4(0.0)
+    while n - i >= 8
+        invariant i >= 0
+        invariant i <= n
+    {
+        a0 := simd_load_f32x4(a, i)
+        b0 := simd_load_f32x4(b, i)
+        a1 := simd_load_f32x4(a, i + 4)
+        b1 := simd_load_f32x4(b, i + 4)
+        acc0 = simd_fma_f32x4(a0, b0, acc0)
+        acc1 = simd_fma_f32x4(a1, b1, acc1)
+        i = i + 8
+    }
+    var acc f32x4 = simd_add_f32x4(acc0, acc1)
+    while n - i >= 4
+        invariant i >= 0
+        invariant i <= n
+    {
+        va := simd_load_f32x4(a, i)
+        vb := simd_load_f32x4(b, i)
+        acc = simd_fma_f32x4(va, vb, acc)
+        i = i + 4
+    }
+    var sum f32 = simd_hsum_f32x4(acc)
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+    {
+        sum = sum + a[i] * b[i]
+        i = i + 1
+    }
+    return sum
+}
+
+// dot_i8 computes the signed int8 dot product over raw byte slices (two's-complement lanes).
+func dot_i8(a []u8, b []u8) i64
+    requires len(a) == len(b)
+    requires len(a) <= 100000000000000
+{
+    n := len(a)
+    var i i64 = 0
+    var total i64 = 0
+    while n - i >= 16
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= -i * 16384
+        invariant total <= i * 16384
+    {
+        va := simd_load_u8x16(a, i)
+        vb := simd_load_u8x16(b, i)
+        total = total + i64(simd_dot_i8x16(va, vb))
+        i = i + 16
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+        invariant total >= -i * 16384
+        invariant total <= i * 16384
+    {
+        var sa i64 = i64(a[i])
+        if sa >= 128 {
+            sa = sa - 256
+        }
+        var sb i64 = i64(b[i])
+        if sb >= 128 {
+            sb = sb - 256
+        }
+        prod := sa * sb
+        if prod >= -16384 && prod <= 16384 {
+            total = total + prod
+        }
+        i = i + 1
+    }
+    return total
+}
+
+// add_i32 computes dst[k] = a[k] + b[k] (wrapping 32-bit lane arithmetic) using i32x4 SIMD.
+func add_i32(mut dst []i32, a []i32, b []i32) i64
+    requires len(dst) == len(a)
+    requires len(dst) == len(b)
+    ensures result == len(dst)
+{
+    n := len(dst)
+    var i i64 = 0
+    while n - i >= 4
+        invariant i >= 0
+        invariant i <= n
+        invariant len(dst) == n
+    {
+        va := simd_load_i32x4(a, i)
+        vb := simd_load_i32x4(b, i)
+        simd_store_i32x4(mut dst, i, simd_add_i32x4(va, vb))
+        i = i + 4
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+        invariant len(dst) == n
+    {
+        dst[i] = i32(i64(a[i]) + i64(b[i]))
+        i = i + 1
+    }
+    return n
+}

@@ -874,10 +874,11 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	if name := unjudgedNopanic(f); name != "" {
 		return fmt.Errorf("%q is `nopanic`, but the prover has not looked at it", name)
 	}
-	src, err := genC(f)
+	prelude, body, err := genCSplit(f)
 	if err != nil {
 		return err
 	}
+	src := prelude + body
 	cc, err := findCCompiler()
 	if err != nil {
 		return err
@@ -896,7 +897,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		linkFlags = append(linkFlags, "-lm", "-lpthread")
 	}
 	useMetal := runtime.GOOS == "darwin" && targetMetalFlag
-	if runtime.GOOS == "darwin" && (strings.Contains(src, "aion_cap_gpu_") || useMetal) {
+	if runtime.GOOS == "darwin" && (strings.Contains(body, "aion_cap_gpu_") || useMetal) {
 		flags = append(flags, "-DAION_USE_ACCELERATE=1")
 		linkFlags = append(linkFlags, "-framework", "Accelerate")
 	}
@@ -905,50 +906,62 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		linkFlags = append(linkFlags, "-framework", "Metal", "-framework", "Foundation")
 	}
 
+	// Resolve persistent cache root (used for both build cache and runtime PCH).
+	hintPath := ""
+	if f != nil {
+		hintPath = f.Path
+	}
+	storeRoot := ""
+	if !noCacheFlag && !debugInfoFlag && (f == nil || f.Sandbox == nil) {
+		storeRoot = resolveCacheRoot(hintPath)
+	}
+
 	// Content-addressed native build cache under `AION_CACHE_DIR`, `<mod.Root>/.aion/build`,
 	// or `<UserCacheDir>/aion/build`. Always bypassed in sandbox mode or debug (-g) builds,
-	// and for --c-src: the headers those files include are not part of the key.
+	// and for --c-src.
 	cachePath := ""
-	if !noCacheFlag && !debugInfoFlag && (f == nil || f.Sandbox == nil) && len(cSources) == 0 {
-		cacheRoot := os.Getenv("AION_CACHE_DIR")
-		if cacheRoot == "" && f != nil && f.Path != "" {
-			if mod, ok := findAionMod(f.Path); ok {
-				cacheRoot = filepath.Join(mod.Root, ".aion", "build")
-			}
-		}
+	if storeRoot != "" && len(cSources) == 0 {
+		cacheRoot := strings.TrimSpace(os.Getenv("AION_CACHE_DIR"))
 		if cacheRoot == "" {
-			if uc, uerr := os.UserCacheDir(); uerr == nil && uc != "" {
-				cacheRoot = filepath.Join(uc, "aion", "build")
+			cacheRoot = filepath.Join(storeRoot, "build")
+		}
+		h := sha256.New()
+		h.Write([]byte("aion-build-v2\x00"))
+		ccResolved, _ := exec.LookPath(cc)
+		if ccResolved == "" {
+			ccResolved = cc
+		}
+		h.Write([]byte(ccResolved + "\x00"))
+		if st, serr := os.Stat(ccResolved); serr == nil {
+			fmt.Fprintf(h, "%d:%d\x00", st.Size(), st.ModTime().UnixNano())
+			// Hash small CC wrapper scripts (e.g. scripts/cc_san.sh) so sanitizer wrappers never collide.
+			if st.Size() > 0 && st.Size() < 65536 {
+				if scriptBytes, rerr := os.ReadFile(ccResolved); rerr == nil {
+					h.Write(scriptBytes)
+					h.Write([]byte{0})
+				}
 			}
 		}
-		if cacheRoot != "" {
-			h := sha256.New()
-			h.Write([]byte("aion-build-v2\x00"))
-			ccResolved, _ := exec.LookPath(cc)
-			if ccResolved == "" {
-				ccResolved = cc
+		h.Write([]byte(strings.Join(flags, " ") + "\x00"))
+		h.Write([]byte(strings.Join(linkFlags, " ") + "\x00"))
+		h.Write([]byte(src))
+		key := hex.EncodeToString(h.Sum(nil))[:24]
+		cachePath = filepath.Join(cacheRoot, key+".bin")
+		if raw, rerr := os.ReadFile(cachePath); rerr == nil && len(raw) > 0 {
+			if werr := writeFileAtomic(outBin, raw, 0o755); werr == nil {
+				return nil
 			}
-			h.Write([]byte(ccResolved + "\x00"))
-			if st, serr := os.Stat(ccResolved); serr == nil {
-				fmt.Fprintf(h, "%d:%d\x00", st.Size(), st.ModTime().UnixNano())
-				// Hash small CC wrapper scripts (e.g. scripts/cc_san.sh) so sanitizer wrappers never collide.
-				if st.Size() > 0 && st.Size() < 65536 {
-					if scriptBytes, rerr := os.ReadFile(ccResolved); rerr == nil {
-						h.Write(scriptBytes)
-						h.Write([]byte{0})
-					}
-				}
-			}
-			h.Write([]byte(strings.Join(flags, " ") + "\x00"))
-			h.Write([]byte(strings.Join(linkFlags, " ") + "\x00"))
-			h.Write([]byte(src))
-			key := hex.EncodeToString(h.Sum(nil))[:24]
-			cachePath = filepath.Join(cacheRoot, key+".bin")
-			if raw, rerr := os.ReadFile(cachePath); rerr == nil && len(raw) > 0 {
-				if werr := writeFileAtomic(outBin, raw, 0o755); werr == nil {
-					return nil
-				}
-			}
+		}
+	}
+
+	// Content-addressed Clang Precompiled Header (PCH) for the C11 runtime prelude so
+	// clang parses only the small generated user body instead of ~160 KB of runtime headers.
+	pchPath := ""
+	cInput := src
+	if storeRoot != "" {
+		if p, perr := ensureRuntimePCH(ctx, cc, flags, prelude, storeRoot); perr == nil && p != "" {
+			pchPath = p
+			cInput = body
 		}
 	}
 
@@ -959,7 +972,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 	defer os.RemoveAll(ccTmpDir)
 
 	tmpC := filepath.Join(ccTmpDir, "prog.c")
-	if err := os.WriteFile(tmpC, []byte(src), 0o600); err != nil {
+	if err := os.WriteFile(tmpC, []byte(cInput), 0o600); err != nil {
 		return err
 	}
 
@@ -999,6 +1012,9 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		}
 	} else {
 		args := append([]string{}, flags...)
+		if pchPath != "" {
+			args = append(args, "-include-pch", pchPath)
+		}
 		args = append(args, tmpC)
 		args = append(args, cSources...)
 		args = append(args, extraObjs...)
@@ -1062,6 +1078,14 @@ func usesConcurrency(f *File, reach map[string]bool) bool {
 }
 
 func genC(f *File) (string, error) {
+	prelude, body, err := genCSplit(f)
+	if err != nil {
+		return "", err
+	}
+	return prelude + body, nil
+}
+
+func genCSplit(f *File) (string, string, error) {
 	if f.Elisions != nil {
 		f.Elisions.Stats = ProofElisionStats{}
 	}
@@ -1271,10 +1295,10 @@ func genC(f *File) (string, error) {
 		}
 	}
 	if g.err != nil {
-		return "", g.err
+		return "", "", g.err
 	}
 	if g.funcs["main"] == nil {
-		return "", fmt.Errorf("missing entry point: func main is not defined")
+		return "", "", fmt.Errorf("missing entry point: func main is not defined")
 	}
 
 	mainCall := "aion_main()"
@@ -1304,14 +1328,17 @@ func genC(f *File) (string, error) {
 	tailBytes := out.Bytes()
 	needCrypto := bytes.Contains(tailBytes, []byte("aion_ed25519_")) || bytes.Contains(tailBytes, []byte("aion_csprng_bytes"))
 	needGPU := targetMetalFlag || bytes.Contains(tailBytes, []byte("aion_cap_gpu_")) || bytes.Contains(tailBytes, []byte("aion_cap_os_gpu("))
+	needSimd := bytes.Contains(tailBytes, []byte("aion_simd_")) || bytes.Contains(tailBytes, []byte("AionU8x")) || bytes.Contains(tailBytes, []byte("AionF32x4")) || bytes.Contains(tailBytes, []byte("AionI32x4"))
 	if needCrypto {
 		head.WriteString(aionCCryptoRuntime)
 	}
 	if needGPU {
 		head.WriteString(aionCGPURuntime)
 	}
-	head.Write(tailBytes)
-	return head.String(), nil
+	if needSimd {
+		head.WriteString(aionCSimdRuntime)
+	}
+	return head.String(), string(tailBytes), nil
 }
 
 // reachable returns the functions called transitively from main; unreachable fns are not emitted.
@@ -1704,7 +1731,7 @@ func (g *cgen) sliceElemValTy(sliceTy string) string {
 		return dt
 	}
 	switch dt {
-	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str":
+	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str", "u8x16", "u8x32", "f32x4", "i32x4":
 		return dt
 	}
 	if _, ok := g.structs[dt]; ok {
@@ -2200,6 +2227,14 @@ func cType(ty string) string {
 		return "float"
 	case "f64":
 		return "double"
+	case "u8x16":
+		return "AionU8x16"
+	case "u8x32":
+		return "AionU8x32"
+	case "f32x4":
+		return "AionF32x4"
+	case "i32x4":
+		return "AionI32x4"
 	case "bool":
 		return "int"
 	case "str":
@@ -2253,7 +2288,11 @@ func (g *cgen) sig(fn *FnDecl, cname string) string {
 		if p.Ghost {
 			continue
 		}
-		params = append(params, g.cParamType(p)+" "+cIdent(p.Name))
+		pt := g.cParamType(p)
+		if fn.ExternABI == "" && p.Mode == ModeMut && !strings.HasPrefix(g.paramValTy(p), "ref:") && strings.HasSuffix(pt, "*") {
+			pt += " restrict"
+		}
+		params = append(params, pt+" "+cIdent(p.Name))
 	}
 	if len(params) == 0 {
 		params = append(params, "void")
@@ -3414,7 +3453,7 @@ func (g *cgen) val(c, t, want string) string {
 	if strings.HasPrefix(want, "map:") || strings.HasPrefix(want, "slice:") || strings.HasPrefix(want, "ref:") ||
 		strings.HasPrefix(want, "chan:") || strings.HasPrefix(want, "mutex:") || strings.HasPrefix(want, "struct:") ||
 		strings.HasPrefix(want, "enum:") || strings.HasPrefix(want, "iface:") || strings.HasPrefix(want, "fn:") ||
-		strings.HasPrefix(want, "cap:") || want == "str" {
+		strings.HasPrefix(want, "cap:") || want == "str" || isSimdType(want) {
 		g.fail(Span{}, "type mismatch: cannot cast %q to %q", t, want)
 		return c
 	}
@@ -4720,6 +4759,9 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 		nc, nt := argv(2)
 		return g.hoistTemp(fmt.Sprintf("aion_file_read_bytes((%s).data, %s, %s)", p, g.val(oc, ot, "i64"), g.val(nc, nt, "i64")), "slice:i64"), "slice:i64"
 	}
+	if isSimdBuiltin(ex.Callee) {
+		return g.emitSimdCall(ex, argv)
+	}
 	if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
 		recvName := ex.Callee[:idx]
 		methName := ex.Callee[idx+1:]
@@ -5171,7 +5213,7 @@ func (g *cgen) lvalueAddr(e Expr) (string, string, bool) {
 func (g *cgen) sliceElemStorageTy(bt string) string {
 	dt := strings.TrimPrefix(bt, "slice:")
 	switch dt {
-	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str":
+	case "u8", "i8", "i16", "i32", "i64", "u16", "u32", "u64", "f32", "f64", "bool", "str", "u8x16", "u8x32", "f32x4", "i32x4":
 		return dt
 	}
 	return g.sliceElemValTy(bt)

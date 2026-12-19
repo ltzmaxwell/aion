@@ -1,0 +1,81 @@
+package main
+
+import "std/simd"
+
+// M82 gate: Proof-Verified Safe SIMD under --strict-caps and nopanic.
+
+func fast_has_zero(buf []u8) bool
+    nopanic
+{
+    n := len(buf)
+    var i i64 = 0
+    z := simd_splat_u8x32(u8(0))
+    while n - i >= 32
+        invariant i >= 0
+        invariant i <= n
+    {
+        v := simd_load_u8x32(buf, i)
+        if simd_any_u8x32(simd_eq_u8x32(v, z)) {
+            return true
+        }
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0
+        invariant i <= n
+    {
+        if buf[i] == u8(0) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+func main(os OS) i64 {
+    var buf []u8 = make([]u8, 129)
+    var i i64 = 0
+    while i < 129 {
+        buf[i] = u8(65 + (i % 26))
+        i = i + 1
+    }
+    assert(!fast_has_zero(buf), "no zero yet")
+    buf[77] = u8(0)
+    assert(fast_has_zero(buf), "found zero via nopanic SIMD")
+    assert(simd.index_byte(buf, u8(0)) == 77, "std/simd index_byte")
+    assert(simd.count_byte(buf, u8(0)) == 1, "std/simd count_byte")
+    assert(simd.is_ascii(buf), "std/simd is_ascii")
+
+    s := "0123456789abcdef0123456789abcdef_hello\"world"
+    assert(simd.find_json_special(s, 0) == 38, "std/simd find_json_special")
+
+    var dst []u8 = make([]u8, 129)
+    n := simd.xor_bytes(mut dst, buf, buf)
+    assert(n == 129 && simd.sum_bytes(dst) == 0, "std/simd xor self is zero")
+
+    var fa []f32 = make([]f32, 20)
+    var fb []f32 = make([]f32, 20)
+    i = 0
+    while i < 20 {
+        fa[i] = f32(1.0)
+        fb[i] = f32(3.0)
+        i = i + 1
+    }
+    d := simd.dot_f32(fa, fb)
+    assert(d > f32(59.99) && d < f32(60.01), "std/simd dot_f32")
+
+    var ia []i32 = make([]i32, 9)
+    var ib []i32 = make([]i32, 9)
+    var idst []i32 = make([]i32, 9)
+    i = 0
+    while i < 9 {
+        ia[i] = i32(i)
+        ib[i] = i32(10)
+        i = i + 1
+    }
+    assert(simd.add_i32(mut idst, ia, ib) == 9 && idst[8] == i32(18), "std/simd add_i32")
+
+    io := os.io()
+    io.println("PASS_M82_SAFE_SIMD")
+    return 0
+}

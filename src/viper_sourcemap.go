@@ -121,7 +121,7 @@ func buildViperSourceMap(preSrc, declSrc, fnSrc string, rawEntries []rawViperLoc
 				sm.FnHeader[loc.Func] = loc
 			}
 			switch loc.Kind {
-			case "overflow", "unary_neg", "bounds", "div0", "shift", "invariant":
+			case "overflow", "unary_neg", "bounds", "div0", "shift", "invariant", "simd":
 				if loc.ASTNode != nil {
 					sm.ChecksByFn[loc.Func] = append(sm.ChecksByFn[loc.Func], loc)
 				}

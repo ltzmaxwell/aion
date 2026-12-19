@@ -1375,6 +1375,62 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		}
 	}
 
+	// M81: Definition-addressed per-function incremental Viper store.
+	// When editing 1 function in a multi-function package, reuse cached verdicts for
+	// unchanged functions and send ONLY dirty functions to Silicon/Carbon, while keeping
+	// full `emitted` intact for `--viper-opt` (`mergeViperElisions`).
+	var viperStore *IncStore
+	var viperFnKeys map[string]string
+	var viperCachedFns []string
+	solveSrc := vprSrc
+	if cfg.Incremental && !noCacheFlag && !cfg.WantCounterexample && len(emitted.EmittedFns) > 0 {
+		viperStore = openIncStore(f.Path)
+		if viperStore != nil {
+			dg := buildDefGraph(f)
+			viperSalt := fmt.Sprintf("backend=%s|solver=%s|z3=%s|ovf=%t|vac=%t|sai=%t|af=%t|lean=%s",
+				backend, viperSolverTag(cfg), findViperZ3(cfg.Z3Path),
+				cfg.CheckOverflow, cfg.Vacuity, cfg.StrictAI, cfg.AutoFold, cfg.LeanManifest)
+			allTargets := uniqueSorted(emitted.EmittedFns)
+			viperFnKeys = make(map[string]string, len(allTargets))
+			var dirtyFns []string
+			for _, fnName := range allTargets {
+				k := dg.ViperKey(fnName, viperSalt)
+				viperFnKeys[fnName] = k
+				if _, hit := viperStore.LookupViper(k); hit {
+					viperCachedFns = append(viperCachedFns, fnName)
+				} else {
+					dirtyFns = append(dirtyFns, fnName)
+				}
+			}
+			if len(dirtyFns) == 0 {
+				info.Verdict = "verified"
+				info.VerifiedFns = allTargets
+				info.CachedFns = allTargets
+				info.Covered = len(allTargets)
+				info.noteLooked(emitted)
+				if cfg.SarifOut != "" {
+					_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(nil, f.Path), 0o644)
+				}
+				return buildViperObligations(f, info.VerifiedFns, backend, cfg), info, emitted, nil
+			}
+			if len(viperCachedFns) > 0 && len(dirtyFns) < len(allTargets) {
+				dirtySet := make(map[string]bool, len(dirtyFns))
+				for _, nm := range dirtyFns {
+					dirtySet[nm] = true
+				}
+				if subEmitted, serr := emitViperWithSourceMap(f, ViperEmitOptions{
+					OnlyFns:       dirtySet,
+					ForVerify:     true,
+					CheckOverflow: cfg.CheckOverflow,
+					AutoFold:      cfg.AutoFold,
+				}); serr == nil && len(subEmitted.SkippedFns) == 0 {
+					solveSrc = subEmitted.Source
+					sm = subEmitted.SourceMap
+				}
+			}
+		}
+	}
+
 	tmpDir, err := os.MkdirTemp("", "aion-viper-*")
 	if err != nil {
 		return nil, info, emitted, &Diagnostic{ErrorCode: "E311_VIPER_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
@@ -1383,7 +1439,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		defer os.RemoveAll(tmpDir)
 	}
 	vprPath := filepath.Join(tmpDir, "unit.vpr")
-	if err := os.WriteFile(vprPath, []byte(vprSrc), 0o644); err != nil {
+	if err := os.WriteFile(vprPath, []byte(solveSrc), 0o644); err != nil {
 		return nil, info, emitted, &Diagnostic{ErrorCode: "E311_VIPER_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
 	}
 
@@ -1549,6 +1605,9 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 	verifiedFns := uniqueSorted(emitted.EmittedFns)
 	info.Verdict = "verified"
 	info.VerifiedFns = verifiedFns
+	if len(viperCachedFns) > 0 {
+		info.CachedFns = uniqueSorted(viperCachedFns)
+	}
 	info.Covered = len(verifiedFns)
 	info.noteLooked(emitted)
 
@@ -1562,7 +1621,18 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 			"verified_fns": verifiedFns,
 			"cache_key":    cacheKey,
 		})
-		_ = os.WriteFile(cacheFile, b, 0o600)
+		_ = writeFileAtomic(cacheFile, b, 0o600)
+	}
+	if viperStore != nil && len(viperFnKeys) > 0 {
+		for _, fnName := range verifiedFns {
+			if k := viperFnKeys[fnName]; k != "" {
+				viperStore.PutViper(k, &CachedViperEntry{
+					Fn:      fnName,
+					Backend: backend,
+					Verdict: "verified",
+				})
+			}
+		}
 	}
 
 	return buildViperObligations(f, verifiedFns, backend, cfg), info, emitted, nil

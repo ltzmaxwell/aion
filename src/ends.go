@@ -545,7 +545,7 @@ func (p *prover) endBuiltin(x *CallExpr) {
 			return
 		}
 	}
-	if !calmBuiltin(n) && !endingBuiltins[n] {
+	if !calmBuiltin(n) && !endingBuiltins[n] && !isSimdBuiltin(n) {
 		p.np.ends.gap(x.Span, fmt.Sprintf("`%s` may wait for something outside this function", n))
 	}
 }

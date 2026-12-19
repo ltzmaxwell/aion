@@ -43,14 +43,16 @@ type ProofElisionStats struct {
 
 	StructRulesElided int `json:"struct_rules_elided,omitempty"`
 	StructRulesKept   int `json:"struct_rules_kept,omitempty"`
+	SimdElided        int `json:"simd_elided,omitempty"`
+	SimdKept          int `json:"simd_kept,omitempty"`
 }
 
 func (s ProofElisionStats) TotalElided() int {
-	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided + s.NonNullElided + s.PostcondElided + s.StructRulesElided
+	return s.BoundsElided + s.OverflowElided + s.DivModElided + s.InvariantsElided + s.NonNullElided + s.PostcondElided + s.StructRulesElided + s.SimdElided
 }
 
 func (s ProofElisionStats) TotalKept() int {
-	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept + s.NonNullKept + s.PostcondKept + s.StructRulesKept
+	return s.BoundsKept + s.OverflowKept + s.DivModKept + s.InvariantsKept + s.NonNullKept + s.PostcondKept + s.StructRulesKept + s.SimdKept
 }
 
 type invKey struct {
@@ -75,6 +77,7 @@ type ProofElisions struct {
 	SafeNonNull   map[any]elisionState         // proven non-nil Ref[T] dereferences (*FieldExpr, *FieldAssignStmt)
 	SafePostcond  map[*FnDecl]elisionState     // proven function postconditions (Viper-verified with runtime-guarded requires)
 	SafeRule      map[ruleKey]elisionState     // checks of struct rules
+	SafeSimd      map[*CallExpr]elisionState   // proven SIMD slice/string load/store bounds (M82)
 	Stats         ProofElisionStats
 }
 
@@ -88,6 +91,7 @@ func newProofElisions() *ProofElisions {
 		SafeNonNull:   map[any]elisionState{},
 		SafePostcond:  map[*FnDecl]elisionState{},
 		SafeRule:      map[ruleKey]elisionState{},
+		SafeSimd:      map[*CallExpr]elisionState{},
 	}
 }
 
@@ -182,6 +186,28 @@ func (pe *ProofElisions) isRuleProven(k ruleKey) bool {
 	return pe != nil && !noProofOptFlag && pe.SafeRule[k] == elisionProven
 }
 
+func (pe *ProofElisions) recordSimd(node *CallExpr, ok bool) {
+	if pe == nil || node == nil {
+		return
+	}
+	if pe.SafeSimd == nil {
+		pe.SafeSimd = map[*CallExpr]elisionState{}
+	}
+	cur := pe.SafeSimd[node]
+	if cur == elisionUnsafe {
+		return
+	}
+	if ok {
+		pe.SafeSimd[node] = elisionProven
+	} else {
+		pe.SafeSimd[node] = elisionUnsafe
+	}
+}
+
+func (pe *ProofElisions) isSimdProven(node *CallExpr) bool {
+	return pe != nil && !noProofOptFlag && node != nil && pe.SafeSimd[node] == elisionProven
+}
+
 // mergeFrom combines per-function elision records into pe, preserving elisionUnsafe dominance.
 func (pe *ProofElisions) mergeFrom(src *ProofElisions) {
 	if pe == nil || src == nil {
@@ -204,6 +230,9 @@ func (pe *ProofElisions) mergeFrom(src *ProofElisions) {
 	}
 	for k, st := range src.SafeRule {
 		pe.recordRule(k, st == elisionProven)
+	}
+	for k, st := range src.SafeSimd {
+		pe.recordSimd(k, st == elisionProven)
 	}
 }
 
@@ -308,6 +337,13 @@ func (pe *ProofElisions) SummaryStats() ProofElisionStats {
 			s.StructRulesKept++
 		}
 	}
+	for _, st := range pe.SafeSimd {
+		if st == elisionProven {
+			s.SimdElided++
+		} else if st == elisionUnsafe {
+			s.SimdKept++
+		}
+	}
 	return s
 }
 
@@ -331,6 +367,9 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 	}
 	if n := stats.StructRulesElided + stats.StructRulesKept; n > 0 {
 		extra += fmt.Sprintf(" struct_rules=%d/%d", stats.StructRulesElided, n)
+	}
+	if n := stats.SimdElided + stats.SimdKept; n > 0 {
+		extra += fmt.Sprintf(" simd=%d/%d", stats.SimdElided, n)
 	}
 	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
 		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
@@ -516,6 +555,16 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 				if f.Elisions.SafeNonNull[loc.ASTNode] != elisionProven {
 					f.Elisions.SafeNonNull[loc.ASTNode] = elisionProven
 					merged++
+				}
+			case "simd":
+				if ce, ok := loc.ASTNode.(*CallExpr); ok {
+					if f.Elisions.SafeSimd == nil {
+						f.Elisions.SafeSimd = map[*CallExpr]elisionState{}
+					}
+					if f.Elisions.SafeSimd[ce] != elisionProven {
+						f.Elisions.SafeSimd[ce] = elisionProven
+						merged++
+					}
 				}
 			}
 		}

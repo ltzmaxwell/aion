@@ -172,6 +172,9 @@ func (o *orderer) mayRefSeen(t *TypeRef, seen map[string]bool) bool {
 }
 
 func isOrderScalar(n string) bool {
+	if isSimdType(n) {
+		return true
+	}
 	switch n {
 	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "str":
 		return true

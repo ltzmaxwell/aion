@@ -165,6 +165,14 @@ func (g *cgen) zeroExprFor(ty string) string {
 		return "0.0f"
 	case ty == "f64":
 		return "0.0"
+	case ty == "u8x16":
+		return "aion_simd_splat_u8x16(0)"
+	case ty == "u8x32":
+		return "aion_simd_splat_u8x32(0)"
+	case ty == "f32x4":
+		return "aion_simd_splat_f32x4(0.0f)"
+	case ty == "i32x4":
+		return "aion_simd_splat_i32x4(0)"
 	case ty == "str":
 		return `aion_str_lit("")`
 	case strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "slice:") || strings.HasPrefix(ty, "map:") || strings.HasPrefix(ty, "chan:") || strings.HasPrefix(ty, "mutex:") || ty == "cap:Dir" || ty == "cap:Rand":
@@ -550,6 +558,9 @@ func (g *cgen) emitCustomSliceDef(out *bytes.Buffer, sliceTy string) {
 		dec = g.rcDec("_e", et)
 	}
 	fmt.Fprintf(out, "%s(%s, %s, %s, %s, %s)\n\n", g.sliceMacro(sliceTy), cname, elemC, z, inc, dec)
+	if sliceTy == "slice:i32" {
+		out.WriteString(aionCSimdI32SliceHelpers)
+	}
 }
 
 func (g *cgen) emitChanDef(out *bytes.Buffer, chanTy string) {
