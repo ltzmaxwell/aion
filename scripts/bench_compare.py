@@ -25,6 +25,7 @@ WORKLOADS = [
     ("03_http_parse", "HTTP/1.1 Header & Length Parser (500k reqs)"),
     ("04_compute_checked", "Checked Bounds/Math Hot Loop (163.8M iters)"),
     ("05_json_map", "Deterministic Sorted-Map JSON (12k rounds)"),
+    ("06_simd_scan", "Proof-Verified Safe SIMD JSON/Escape Scan (786 MB)"),
 ]
 
 

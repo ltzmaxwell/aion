@@ -1,0 +1,190 @@
+package main
+
+// Benchmark 06: Proof-Verified Safe SIMD JSON/Escape Scanner & Telemetry Kernel
+// Zero `unsafe`, zero GC, 100% statically proven SIMD & scalar bounds elision.
+// Runs 3 passes per 64 KB payload (4,000 rounds = 786 MB processed):
+//   1) Multi-predicate JSON special-byte scan (`"`, `\`, `< 32`)
+//   2) Delimiter byte count (`"`)
+//   3) Stream XOR transform + byte checksum
+
+func find_json_special(buf []u8, start i64) i64
+    requires start >= 0 && start <= len(buf)
+    ensures result >= start && result <= len(buf)
+{
+    n := len(buf)
+    var i i64 = start
+    v_quote := simd_splat_u8x32(u8(34))
+    v_slash := simd_splat_u8x32(u8(92))
+    v_ctrl := simd_splat_u8x32(u8(32))
+    while n - i >= 32
+        invariant i >= start && i <= n
+    {
+        v := simd_load_u8x32(buf, i)
+        m_q := simd_eq_u8x32(v, v_quote)
+        m_s := simd_eq_u8x32(v, v_slash)
+        m_c := simd_lt_u8x32(v, v_ctrl)
+        hit := simd_or_u8x32(simd_or_u8x32(m_q, m_s), m_c)
+        mask := simd_movemask_u8x32(hit)
+        if mask != 0 {
+            tz := simd_ctz_u32(mask)
+            if tz < 32 {
+                return i + tz
+            }
+        }
+        i = i + 32
+    }
+    while i < n
+        invariant i >= start && i <= n
+    {
+        b := buf[i]
+        if b == u8(34) || b == u8(92) || b < u8(32) {
+            return i
+        }
+        i = i + 1
+    }
+    return n
+}
+
+func scan_all_json_specials(buf []u8) i64 {
+    n := len(buf)
+    var pos i64 = 0
+    var acc i64 = 0
+    while pos < n
+        invariant pos >= 0 && pos <= n
+    {
+        hit := find_json_special(buf, pos)
+        if hit < n {
+            acc = wrap_add(acc, hit + 1)
+            pos = hit + 1
+        } else {
+            pos = n
+        }
+    }
+    return acc
+}
+
+func count_byte(buf []u8, target u8) i64
+    ensures result >= 0 && result <= len(buf)
+{
+    n := len(buf)
+    var i i64 = 0
+    var total i64 = 0
+    needle := simd_splat_u8x32(target)
+    while n - i >= 32
+        invariant i >= 0 && i <= n
+        invariant total >= 0 && total <= i
+    {
+        v := simd_load_u8x32(buf, i)
+        eq := simd_eq_u8x32(v, needle)
+        mask := simd_movemask_u8x32(eq)
+        total = total + simd_popcount_u32(mask)
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0 && i <= n
+        invariant total >= 0 && total <= i
+    {
+        if buf[i] == target {
+            total = total + 1
+        }
+        i = i + 1
+    }
+    return total
+}
+
+func xor_and_sum(mut dst []u8, a []u8, b []u8) i64
+    requires len(dst) == len(a)
+    requires len(dst) == len(b)
+    requires len(dst) <= 10000000000000000
+    ensures result >= 0
+    ensures len(dst) == len(a)
+{
+    n := len(dst)
+    var i i64 = 0
+    var total i64 = 0
+    while n - i >= 32
+        invariant i >= 0 && i <= n
+        invariant len(dst) == n
+        invariant total >= 0 && total <= i * 255
+    {
+        va := simd_load_u8x32(a, i)
+        vb := simd_load_u8x32(b, i)
+        vx := simd_xor_u8x32(va, vb)
+        simd_store_u8x32(mut dst, i, vx)
+        total = total + simd_sum_u8x32(vx)
+        i = i + 32
+    }
+    while i < n
+        invariant i >= 0 && i <= n
+        invariant len(dst) == n
+        invariant total >= 0 && total <= i * 255
+    {
+        x := u8(i64(a[i]) ^ i64(b[i]))
+        dst[i] = x
+        total = total + i64(x)
+        i = i + 1
+    }
+    return total
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    var n i64 = 65536
+    var rounds i64 = 4000
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        rounds = 100
+    }
+    var buf []u8 = make([]u8, n)
+    var mask []u8 = make([]u8, n)
+    var dst []u8 = make([]u8, n)
+    var i i64 = 0
+    while i < n
+        invariant i >= 0 && i <= n
+    {
+        buf[i] = u8(65 + (i % 26))
+        mask[i] = u8((i * 37 + 11) & 255)
+        i = i + 1
+    }
+    var j i64 = 211
+    while j < n
+        invariant j >= 0 && j <= n + 251
+    {
+        buf[j] = u8(34)
+        j = j + 251
+    }
+    j = 509
+    while j < n
+        invariant j >= 0 && j <= n + 769
+    {
+        buf[j] = u8(92)
+        j = j + 769
+    }
+    j = 1021
+    while j < n
+        invariant j >= 0 && j <= n + 1543
+    {
+        buf[j] = u8(10)
+        j = j + 1543
+    }
+
+    var checksum i64 = 0
+    var r i64 = 0
+    while r < rounds
+        invariant r >= 0 && r <= rounds
+        invariant len(buf) == n && len(mask) == n && len(dst) == n
+    {
+        idx := (r * 997) & 65535
+        old := buf[idx]
+        buf[idx] = u8(34)
+
+        var acc i64 = scan_all_json_specials(buf)
+        acc = wrap_add(acc, count_byte(buf, u8(34)))
+        acc = wrap_add(acc, xor_and_sum(mut dst, buf, mask))
+
+        buf[idx] = old
+        checksum = wrap_add(wrap_mul(checksum, 31), acc)
+        r = r + 1
+    }
+    _ = out.println("CHECKSUM=" + i64_to_str(checksum))
+    return 0
+}

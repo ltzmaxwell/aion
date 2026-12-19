@@ -8,7 +8,7 @@
 | :--- | :--- |
 | **Host Hardware** | Apple M5 (10 cores, 24 GB unified memory) |
 | **OS / Arch** | `Darwin 25.6.0 (arm64)` |
-| **Aion Compiler** | `aionc` at commit `88f0479` (then numbered `v0.8.0-dev`, now `v0.1.0-dev`; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
+| **Aion Compiler** | `aionc` (`v0.1.0-dev`; `01`–`05` at `88f0479`, `06_simd_scan` & M81/M82 at `feat/m81-m82-inc-simd`; C11 backend `Apple clang 21.0.0 -O2 -std=c11 -ffp-contract=off`) |
 | **Go** | `go1.26.5 darwin/arm64` (`go build`) |
 | **Rust** | `rustc 1.100.1 (20ddd0171 2026-11-25)` (`-C opt-level=3`, safe Rust, zero `unsafe`) |
 | **C11** | `Apple clang 21.0.0` (`-O2 -std=c11 -ffp-contract=off`) |
@@ -81,18 +81,34 @@ python3 scripts/bench_compare.py --smoke           # Fast CI parity check (~15s)
 | Rust (`-O3`, safe) | **2.84** | 1,600 | 161.9 | 445.8 | — |
 | C11 (`-O2`) | 3.31 | 1,360 | 63.3 | 32.9 | — |
 
+### 2.6 `06_simd_scan` — Proof-Verified Safe SIMD JSON/Escape Scanner & Telemetry Kernel (786 MB)
+*Checksum verified identical across all 5 targets: `-4391965697253935182`. Passes Perceus 0-leak exit check & `clang -fsanitize=address,undefined` (`--smoke`).*
+
+3 passes per 64 KB JSON-like payload × 4,000 mutated rounds (`786 MB` processed): multi-predicate JSON escape/control scan (`"`, `\`, `< 32`), delimiter count (`"`), and stream XOR + checksum.
+
+| Target | Wall (ms) | Peak RSS (KB) | Compile (ms) | Binary (KB) | Notes |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| **Aion (default, `--proof-opt`, zero `unsafe`)** | **96.20** | **1,600** | 428.5 | **51.0** | **5.68× faster than Go**, **3.56× faster than safe Rust `-O3`**, within **1.13×** of unsafe hand-written C11 NEON; **82/82 (100%) checks elided** (`bounds=13/13 overflow=25/25 divmod=1/1 inv=38/38 simd=5/5`), `status=proven` (`5/5` fns, `unknown=0`), 0 leaks |
+| Aion (`--no-proof-opt`) | 102.64 | 1,600 | 575.2 | 51.9 | Runtime SIMD & bounds checks enabled; 0 leaks |
+| Go (`go1.26.5`) | 545.98 | 4,368 | 309.3 | 2,450.8 | `bytes.Count` (asm SIMD) + safe Go scan/XOR loops; 2.7× higher RSS, 48× larger binary |
+| Rust (`-O3`, safe, zero `unsafe`) | 342.12 | 1,680 | 714.9 | 444.6 | Safe Rust cannot use `std::arch` NEON intrinsics without `unsafe` (`std::simd` is nightly-only); higher Peak RSS than Aion |
+| C11 (`-O2`, hand-written NEON) | **84.76** | 1,504 | 255.4 | 32.8 | Unsafe manual `<arm_neon.h>` intrinsics hardware ceiling |
+
+*Note on Aion vs C11 gap (`96.20 ms` vs `84.76 ms`): both execute identical NEON instructions on all 3 passes; the remaining ~11 ms comes from Aion's safe `AionSliceU8_cow` uniqueness guard on `simd_store_u8x32` inside `xor_and_sum`.*
+
 ---
 
 ## 3. Honest Analysis: Where Aion Wins vs. Where Rust / C11 / Go Still Win
 
 ### Where Aion Wins Today
-1. **Proof-guided SIMD auto-vectorization with zero `unsafe` (`04_compute_checked`):** When Aion's prover discharges every bounds/overflow/invariant check in a hot loop and omits non-trapping trace updates, Clang automatically emits 256-bit unrolled ARM NEON SIMD — achieving **`11.31 ms`**, **5.86× faster than `--no-proof-opt`**, **5.25× faster than Go (`59.41 ms`)**, and matching safe Rust `-O3` (`11.80 ms`) and raw C11 `-O2` (`11.25 ms`).
-2. **Ultra-low memory footprint & tiny zero-GC binaries:**
-   - Process baseline Peak RSS is **`1,392–1,472 KB`** — **lower than Rust (`1,568–1,600 KB`)**, **~3× lower than Go (`4.0–4.7 MB`)**, and within ~50 KB of C11 (`1,344–1,360 KB`).
+1. **Proof-Verified Safe SIMD with zero `unsafe` (`06_simd_scan` & `std/simd`):** On branchy multi-predicate byte scanning where compilers cannot auto-vectorize scalar loops and safe Rust cannot touch `std::arch` intrinsics without `unsafe`, Aion proves `0 <= pos && pos + W <= len(buf)` statically (`82/82 = 100%` checks elided, `5/5` functions proven) and emits raw NEON/SSE2 loads & stores — hitting **`96.20 ms`**, **5.68× faster than Go (`545.98 ms`)**, **3.56× faster than safe Rust `-O3` (`342.12 ms`)**, and within **1.13×** of unsafe hand-written C11 NEON (`84.76 ms`), with lower Peak RSS than Rust (`1,600 KB` vs `1,680 KB`) and a `51.0 KB` binary.
+2. **Proof-guided SIMD auto-vectorization with zero `unsafe` (`04_compute_checked`):** When Aion's prover discharges every bounds/overflow/invariant check in a hot loop and omits non-trapping trace updates, Clang automatically emits 256-bit unrolled ARM NEON SIMD — achieving **`11.31 ms`**, **5.86× faster than `--no-proof-opt`**, **5.25× faster than Go (`59.41 ms`)**, and matching safe Rust `-O3` (`11.80 ms`) and raw C11 `-O2` (`11.25 ms`).
+3. **Ultra-low memory footprint & tiny zero-GC binaries:**
+   - Process baseline Peak RSS is **`1,392–1,600 KB`** — **lower than Rust (`1,568–1,680 KB`)**, **~3× lower than Go (`4.0–4.7 MB`)**, and within ~50–100 KB of C11 (`1,344–1,504 KB`).
    - On heap-heavy workloads (`02_tree_arena`, `01_clearing_p99`), Aion uses **5.1× less** (`2,064 KB` vs `10,432 KB`) and **3.3× less** (`3,072 KB` vs `10,272 KB`) Peak RSS than Go, with `0` Perceus leaks verified at exit.
    - Native binaries are **50.2–51.7 KB** (~48× smaller than Go, ~9× smaller than Rust; ~25 KB on Linux x86_64 CI).
-3. **Competitive HTTP/parsing & compile latency:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). Cold `--no-cache` compile times (`118–165 ms` on single-file benchmarks) are now in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`).
-4. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, 128 runtime checks elided across the 5 workloads), content-addressed `.cert.json` certificates, and capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority).
+4. **Competitive HTTP/parsing & compile latency:** On `03_http_parse`, Aion (`38.57 ms`) beats Go (`46.89 ms`) by **22%** and stays within 4% of Rust (`37.07 ms`). Cold `--no-cache` compile times (`118–165 ms` on single-file benchmarks) are in the same ballpark as `go build` (`102–110 ms`) and `rustc` (`108–162 ms`), and warm M81 PCH / incremental builds cut real recompiles further (`152 ms` `--dev`, `68 ms` warm 5-pkg test run).
+5. **Compile-time guarantees none of Go/Rust/C11 provide natively:** Static arithmetic contract proofs (`requires`/`ensures`/`invariant`, **210 runtime checks elided** across the 6 workloads), content-addressed `.cert.json` certificates, and capability-isolated signatures (`OS`/`IO`/`Net`/`FS` with zero ambient authority).
 
 ### Where Rust, C11, and Go Still Win Today (Known Bottlenecks)
 1. **Branchy integer-overflow-checked clearing loops (`01_clearing_p99`):** Rust (`9.81 ms`, release wrapping arithmetic) and C11 (`10.40 ms`) are **~2.5× faster** than Aion (`25.40 ms`, ~tied with Go `24.42 ms`). Aion keeps trapping overflow checks on unproven account balances (`a_src.balance - debit`, `a_dst.balance + amt`) and `total_fees`, plus per-write CoW uniqueness checks; proving struct-field balance invariants across slice elements is a Track 2 prover goal.
@@ -130,3 +146,26 @@ Measured warm on standalone `src/stdlib/*` packages (`aion-lia-smt-v2` built-in 
 | `std/binary` | 3.9 ms | 19/19 |
 | `std/crypto` | 19.3 ms | 23/23 *(builtin=21, z3=2)* |
 | `std/avl` | 4.4 ms | 4/4 |
+| `std/simd` | 28.4 ms *(warm)* / 98.9 ms *(cold)* | 145/145 *(11/11 fns, Viper Silicon verified)* |
+
+### 4.3 M82 Safe SIMD Kernel Micro-Benchmarks (`scripts/bench_simd.py`)
+320 MB per kernel, median of 3 runs (`-O2`, Apple Silicon NEON), bit-exact parity verified, `0` leaks, `simd=13/13` & `bounds=20/20` elided:
+
+| Kernel | Aion Scalar (ms) | Aion SIMD Checked (`--no-proof-opt`) | Aion SIMD Elided (default) | Speedup vs Scalar | Throughput |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `index_byte` | 142 | 20 | **19** | **7.47×** | 17.25 GB/s |
+| `find_json_special` | 604 | 28 | **28** | **21.57×** | 11.70 GB/s |
+| `count_byte` | 88 | 25 | **23** | **3.83×** | 14.25 GB/s |
+| `xor_bytes` | 609 | 41 | **44** | **13.84×** | 7.45 GB/s |
+| `dot_f32` | 89 | 19 | **16** | **5.56×** | 20.48 GB/s |
+
+### 4.4 M81 Incremental Store, Clang PCH & Affected-Only Verification/Testing
+Live measurements on the same Apple M5 host (`aionc test --stats`, `aionc check --viper --viper-incremental`, and forced source-edit Clang PCH recompiles on `06_simd_scan`):
+
+| Workload | Cold / `--no-cache` | Warm (M81 Incremental / PCH) | Speedup |
+| :--- | ---: | ---: | ---: |
+| `aionc test` — 5 core stdlib pkgs (`strings`, `crypto`, `encoding/json`, `sort`, `math`; 35 tests) | 4.860 s | **0.068 s** | **71.5×** |
+| `aionc test` — all **52** stdlib pkgs (`172` tests, `0` leaks) | 41.094 s | **2.377 s** | **17.3×** |
+| `aionc check --viper --viper-incremental --viper-opt` (`std/simd`, 11 fns, 1,081 `.vpr` lines) | 8.659 s | **0.142 s** | **61.0×** |
+| `aionc build` (`06_simd_scan`, forced source edit → real Clang `-O2` recompile w/ PCH) | 472.2 ms | **313.9 ms** | **1.50×** |
+| `aionc build --dev` (`06_simd_scan`, forced source edit → real Clang `-O0` recompile w/ PCH) | 472.2 ms | **152.0 ms** | **3.11×** |
