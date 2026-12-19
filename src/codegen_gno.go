@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"go/format"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -63,6 +64,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		needStructClone: map[string]bool{},
 		needSubslice:    map[string]TypeRef{},
 		needRules:       map[string]bool{},
+		needDeref:       map[string]string{},
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -420,6 +422,7 @@ type gnogen struct {
 	mutMapParams    map[string]bool
 	needStructClone map[string]bool
 	needSubslice    map[string]TypeRef
+	needDeref       map[string]string // helper tag -> Go pointer type, see deref
 	needStrSlice    bool
 	needBuiltins    map[string]bool
 	needMapKeys     map[string][2]TypeRef
@@ -1325,7 +1328,17 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			fmt.Fprintf(buf, "%s%s = %s\n", ind, lhs, g.coerceExpr(s.Value, dstTy))
 		case *FieldAssignStmt:
 			dstTy := g.fieldTypeOf(g.varTypes[s.Base], s.Field)
-			fmt.Fprintf(buf, "%s%s.%s = %s\n", ind, s.Base, s.Field, g.coerceExpr(s.Value, dstTy))
+			val := g.coerceExpr(s.Value, dstTy)
+			if g.testsNil(g.varTypes[s.Base]) {
+				if !goPlainValueRe.MatchString(val) { // the value first, then the nil test, as in C
+					g.tmpSeq++
+					tmp := fmt.Sprintf("_fv_%d", g.tmpSeq)
+					fmt.Fprintf(buf, "%svar %s %s = %s\n", ind, tmp, g.gnoType(dstTy, false), val)
+					val = tmp
+				}
+				fmt.Fprintf(buf, "%sif %s == nil {\n%s\tpanic(\"nil Ref[T] dereference\")\n%s}\n", ind, s.Base, ind, ind)
+			}
+			fmt.Fprintf(buf, "%s%s.%s = %s\n", ind, s.Base, s.Field, val)
 			g.refRules(buf, s, ind)
 		case *IndexAssignStmt:
 			baseRef := s.Base
@@ -1697,7 +1710,7 @@ func (g *gnogen) expr(e Expr) string {
 				return fmt.Sprintf("%s_%s", ed.Name, ex.Field)
 			}
 		}
-		return fmt.Sprintf("%s.%s", g.expr(ex.X), ex.Field)
+		return fmt.Sprintf("%s.%s", g.deref(ex.X, g.expr(ex.X)), ex.Field)
 	case *IndexExpr:
 		var baseStr string
 		var baseTy TypeRef
@@ -2918,6 +2931,25 @@ func (g *gnogen) coerceNumeric(e Expr, want string) string {
 }
 
 // index hides a constant from Go, which refuses a negative one; here it stops the program.
+// goPlainValueRe matches Go text whose evaluation cannot stop: a name or a number.
+var goPlainValueRe = regexp.MustCompile(`^(-?[0-9][0-9a-fA-FxX._]*|[A-Za-z_][A-Za-z0-9_]*)$`)
+
+// testsNil reports whether a use of a value of type t through `.` needs the nil test of C.
+func (g *gnogen) testsNil(t TypeRef) bool {
+	return t.Name == "Ref" && !g.inSpec && !g.opts.ForVerify
+}
+
+// deref is s, the Go text of x, with the nil test of C when x is a Ref.
+func (g *gnogen) deref(x Expr, s string) string {
+	t := g.exprType(x)
+	if !g.testsNil(t) {
+		return s
+	}
+	tag := g.typeTag(t)
+	g.needDeref[tag] = g.gnoType(t, false)
+	return fmt.Sprintf("_aion_deref_%s(%s)", tag, s)
+}
+
 func (g *gnogen) index(e Expr) string {
 	s := g.expr(e)
 	if lit, ok := e.(*IntLitExpr); g.inSpec || !g.isGoConstExpr(e) || ok && lit.Val >= 0 {
@@ -3185,6 +3217,10 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 			}
 			fmt.Fprintf(buf, "\treturn out\n}\n\n")
 		}
+	}
+	for _, tag := range sortedKeys(g.needDeref) {
+		fmt.Fprintf(buf, "func _aion_deref_%s(p %s) %s {\n", tag, g.needDeref[tag], g.needDeref[tag])
+		fmt.Fprintf(buf, "\tif p == nil {\n\t\tpanic(\"nil Ref[T] dereference\")\n\t}\n\treturn p\n}\n\n")
 	}
 	for _, tag := range sortedKeys(g.needMapAt) {
 		k, v := g.gnoType(g.needMapAt[tag][0], false), g.gnoType(g.needMapAt[tag][1], false)
