@@ -75,6 +75,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
+| ref-val-method-nil | yes | - | part | part | differs | refused | refused |
 | channel-element-send | yes | - | - | - | - | - | - |
 | channel-fifo | yes | - | silent | silent | refused | refused | refused |
 | mutex-holds | yes | - | silent | silent | refused | refused | refused |
@@ -84,6 +85,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
 
+- ref-val-method-nil, gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
 
 ## §3
 

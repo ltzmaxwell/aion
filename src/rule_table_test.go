@@ -541,7 +541,14 @@ func (b *ruleBench) askLean(f *File, lean string) string {
 			failed[top[n]] = true
 		}
 	}
-	return b.judge("lean", func(fn string) (bool, bool) { return !failed[fn], stated[fn] })
+	stop := map[string]string{}
+	for i, w := range b.r.wants {
+		stop[b.r.id("truth", i)] = w.stop
+	}
+	return b.judge("lean", func(fn string) (bool, bool) {
+		yes := !failed[fn]
+		return yes, stated[fn] && (!yes || leanModelsStop(stop[fn]))
+	})
 }
 
 // whole judges a rule about a whole program: it is refused, or prints something.

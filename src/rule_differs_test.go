@@ -1,6 +1,10 @@
 package main
 
 import (
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -68,7 +72,10 @@ func main() {
 // Viper says which stops of the C program it has no check for, in words the C program uses.
 func TestViperSaysWhatItLeavesOut(t *testing.T) {
 	src := `package main
+type I interface { get() i64 }
 type C struct { v i64  w i64 }
+func (c C) get() i64 { return c.v }
+type S struct { a i64 } invariant (s) s.a + s.a >= 0
 func down(n i64) i64 {
     if n <= 0 { return 0 }
     return down(n - 1)
@@ -81,7 +88,9 @@ func f(share bool) i64 {
         s.w = 9
         x = 3
     }
-    return r.v + down(3)
+    var iface I = C{v: 1, w: 2}
+    k := S{a: 1}
+    return r.v + down(3) + k.a + iface.get()
 }
 func main() i64 { return f(false) }
 `
@@ -109,5 +118,118 @@ func main() i64 { return f(false) }
 		if !viperModelsStop(msg) {
 			t.Errorf("viperModelsStop(%q) = false", msg)
 		}
+	}
+}
+
+// Lean says which stops of the C program it has no check for, in words the C program uses.
+func TestLeanSaysWhatItLeavesOut(t *testing.T) {
+	src := `package main
+type S struct { a i64 } invariant (s) s.a + s.a >= 0
+func f(a i64) i64 requires a >= 0 ensures result == a {
+    s := S{a: a}
+    return s.a
+}
+func main() i64 { return f(1) }
+`
+	f := compileAndParseForGnoTest(t, "lean_leaves.ao", src)
+	csrc, err := genC(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(t.TempDir(), "Out.lean")
+	if _, err := exportLeanFileWithOptions(f, outPath, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leanSrc := string(raw)
+	for _, msg := range leanLeavesOut {
+		if !strings.Contains(csrc, `"`+msg) {
+			t.Errorf("the C program never stops with %q", msg)
+		}
+		if !strings.Contains(leanSrc, `"`+msg+`"`) {
+			t.Errorf("export-lean does not say that it leaves out %q", msg)
+		}
+		if leanModelsStop(msg) {
+			t.Errorf("leanModelsStop(%q) = true", msg)
+		}
+	}
+	for _, msg := range []string{"", "division by zero", "integer overflow in a struct invariant"} {
+		if !leanModelsStop(msg) {
+			t.Errorf("leanModelsStop(%q) = false", msg)
+		}
+	}
+}
+
+// Calling a by-value method on a Ref[T] checks both nil and the borrow lock.
+func TestRefValMethodChecksNilAndBorrow(t *testing.T) {
+	src := `package main
+type C struct { v i64  w i64 }
+func (c C) get() i64 { return c.v }
+func run_case(mode i64) i64 {
+    if mode == 1 {
+        var r Ref[C] = nil
+        return r.get()
+    }
+    var r Ref[C] = new(C{v: 7, w: 2})
+    var s Ref[C] = r
+    var got i64 = 0
+    with mut x := r.w {
+        got = s.get()
+        x = 3
+    }
+    return got
+}
+func main() i64 { return run_case(args_len()) }
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ref_val_method.ao")
+	u, _, d, stage := proveSource(path, src)
+	if d != nil {
+		t.Fatalf("%s: %s %s", stage, d.ErrorCode, d.Message)
+	}
+	bin := filepath.Join(dir, "prog")
+	if err := buildNative(u.File, bin, nil); err != nil {
+		t.Fatal(err)
+	}
+	outNil, err := exec.Command(bin).CombinedOutput()
+	if err == nil || !strings.Contains(string(outNil), "nil Ref[T] dereference") {
+		t.Fatalf("nil Ref by-value method: err=%v out=%q", err, outNil)
+	}
+	outBorrow, err := exec.Command(bin, "borrow").CombinedOutput()
+	if err == nil || !strings.Contains(string(outBorrow), "exclusivity violation: cannot read Ref[T] while mutably borrowed") {
+		t.Fatalf("borrowed Ref by-value method: err=%v out=%q", err, outBorrow)
+	}
+}
+
+// An empty divisor interval (rlo >= 1, rhi == 0) in an unreachable branch must not panic proof_opt.
+func TestProofOptEmptyDivisorRangeNoPanic(t *testing.T) {
+	bb := map[string]bigIval{
+		"a": {lo: big.NewInt(0), hi: big.NewInt(10)},
+		"b": {lo: big.NewInt(1), hi: big.NewInt(0)},
+	}
+	vt := map[string]string{"a": "i64", "b": "i64"}
+	divAtom := registerNIAAtom("div", linVar("a"), linVar("b"))
+	modAtom := registerNIAAtom("mod", linVar("a"), linVar("b"))
+	bigLinRange(linVar(divAtom), bb, vt)
+	_, mhi, _, hiInf := bigLinRange(linVar(modAtom), bb, vt)
+	if !hiInf && mhi.Sign() < 0 {
+		t.Fatalf("mod on empty divisor interval produced negative upper bound %v", mhi)
+	}
+	src := `package main
+func f(a i64, b i64) i64 {
+    if a >= 0 && b >= 1 && b <= 0 {
+        return (a / b) + (a % b) + 1
+    }
+    return 0
+}
+func main() i64 { return f(10, 2) }
+`
+	path := filepath.Join(t.TempDir(), "empty_div.ao")
+	_, _, d, stage := proveSource(path, src)
+	if d != nil {
+		t.Fatalf("%s: %s %s", stage, d.ErrorCode, d.Message)
 	}
 }

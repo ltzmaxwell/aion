@@ -775,13 +775,13 @@ func bigLinRangeDepth(L lin, bb map[string]bigIval, varTypes map[string]string, 
 						iv.intersect(mlo, mhi)
 					}
 				case "div":
-					if !lli && !lhiInf && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 {
+					if !lli && !lhiInf && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
 						dlo := new(big.Int).Quo(llo, rhi)
 						dhi := new(big.Int).Quo(lhi, rlo)
 						iv.intersect(dlo, dhi)
 					}
 				case "mod":
-					if !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 {
+					if !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
 						mhi := new(big.Int).Sub(rhi, big.NewInt(1))
 						iv.intersect(bigZero, mhi)
 					}

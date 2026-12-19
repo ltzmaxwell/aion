@@ -5386,7 +5386,10 @@ func (g *cgen) argOne(p Param, c, t, pt string) string {
 		}
 		return "&" + c
 	case strings.HasPrefix(pt, "struct:"):
-		if strings.HasPrefix(t, "structptr:") || strings.HasPrefix(t, "ref:") {
+		if strings.HasPrefix(t, "ref:") {
+			return fmt.Sprintf("(*(%s*)aion_ref_rd(%s))", cType(pt), c)
+		}
+		if strings.HasPrefix(t, "structptr:") {
 			return "(*" + c + ")"
 		}
 		return c
