@@ -204,10 +204,13 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 			ruled[o.Fn] = append(ruled[o.Fn], o)
 		}
 	}
+	m := f.Meaning
 	ruleNodes := map[any]int{}
-	for k, st := range f.Elisions.SafeRule {
-		if st == elisionProven {
-			ruleNodes[k.node]++
+	if m != nil {
+		for k, chk := range m.RuleLink {
+			if chk != nil && chk.State == elisionProven {
+				ruleNodes[k.node]++
+			}
 		}
 	}
 	for _, fn := range f.Funcs {
@@ -242,32 +245,40 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 			if ruleNodes[e] > 0 {
 				ruleAt[e] = e.exprSpan()
 			}
+			if m == nil {
+				return
+			}
 			switch x := e.(type) {
 			case *BinaryExpr:
-				if f.Elisions.SafeArith[x].state == elisionProven {
-					check(x, 0, "overflow")
-				}
-				if f.Elisions.SafeDivMod[x].state == elisionProven {
-					check(x, 0, "div0")
+				if am := m.Arith[x]; am != nil && am.Mode == ArithChecked {
+					if (x.Op == "+" || x.Op == "-" || x.Op == "*") && am.OverflowCheck != nil && am.OverflowCheck.State == elisionProven {
+						check(x, 0, "overflow")
+					}
+					if (x.Op == "/" || x.Op == "%") && len(am.Checks) > 0 && am.AllChecksProven() {
+						check(x, 0, "div0")
+					}
 				}
 			case *UnaryExpr:
-				if f.Elisions.SafeUnaryNeg[x].state == elisionProven {
+				if am := m.Arith[x]; am != nil && am.OverflowCheck != nil && am.OverflowCheck.State == elisionProven {
 					check(x, 0, "unary_neg")
 				}
 			}
-			if f.Elisions.SafeBounds[e] == elisionProven {
+			if im := m.Indexes[e]; im != nil && im.Check != nil && (im.Check.Kind == CheckSliceBounds || im.Check.Kind == CheckStrBounds) && im.Check.State == elisionProven {
 				check(e, 0, "bounds")
 			}
 		}, func(s Stmt) {
 			if ruleNodes[s] > 0 {
 				ruleAt[s] = s.stmtSpan()
 			}
-			if f.Elisions.SafeBounds[s] == elisionProven {
+			if m == nil {
+				return
+			}
+			if im := m.Indexes[s]; im != nil && im.Check != nil && im.Check.State == elisionProven {
 				check(s, 0, "bounds")
 			}
 			if w, ok := s.(*WhileStmt); ok {
 				for i := range w.Invariants {
-					if f.Elisions.SafeInvariant[invKey{w, i}] == elisionProven {
+					if pair, found := m.InvLink[invKey{w, i}]; found && pair[0] != nil && pair[1] != nil && pair[0].State == elisionProven && pair[1].State == elisionProven {
 						check(w, i, "invariant")
 					}
 				}
@@ -354,17 +365,28 @@ func disputed(f *File, loc ViperSourceLoc) bool {
 			}
 		}
 	}
-	pe := f.Elisions
-	if found || pe == nil {
+	m := f.Meaning
+	if found || m == nil {
 		return found
 	}
 	switch x := loc.ASTNode.(type) {
 	case *BinaryExpr:
-		return loc.Kind == "overflow" && pe.SafeArith[x].state == elisionProven || loc.Kind == "div0" && pe.SafeDivMod[x].state == elisionProven
+		if am := m.Arith[x]; am != nil {
+			if loc.Kind == "overflow" && am.OverflowCheck != nil && am.OverflowCheck.State == elisionProven {
+				return true
+			}
+			if loc.Kind == "div0" && len(am.Checks) > 0 && am.AllChecksProven() {
+				return true
+			}
+		}
 	case *UnaryExpr:
-		return loc.Kind == "unary_neg" && pe.SafeUnaryNeg[x].state == elisionProven
+		if am := m.Arith[x]; am != nil && loc.Kind == "unary_neg" && am.OverflowCheck != nil && am.OverflowCheck.State == elisionProven {
+			return true
+		}
 	case *IndexExpr, *IndexAssignStmt:
-		return loc.Kind == "bounds" && pe.SafeBounds[x] == elisionProven
+		if im := m.Indexes[x]; im != nil && loc.Kind == "bounds" && im.Check != nil && im.Check.State == elisionProven {
+			return true
+		}
 	}
 	return false
 }

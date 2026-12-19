@@ -45,6 +45,9 @@ func main() i64 {
 	if err != nil || diag != nil {
 		t.Fatalf("loadUnit: err=%v diag=%+v", err, diag)
 	}
+	if cd := checkAndLower(u.File); cd != nil {
+		t.Fatalf("checkAndLower: %+v", cd)
+	}
 	if _, pdiag := proveFile(u.File); pdiag != nil {
 		t.Fatalf("proveFile: %+v", pdiag)
 	}
@@ -108,6 +111,9 @@ func main() i64 {
 	if err != nil || diag != nil {
 		t.Fatalf("loadUnit good: err=%v diag=%+v", err, diag)
 	}
+	if cd := checkAndLower(u.File); cd != nil {
+		t.Fatalf("checkAndLower good: %+v", cd)
+	}
 	if _, pdiag := proveFile(u.File); pdiag != nil {
 		t.Fatalf("proveFile good: %+v", pdiag)
 	}
@@ -148,6 +154,9 @@ func main() i64 {
 	u2, diag2, err := loadUnit(badPath, nil)
 	if err != nil || diag2 != nil {
 		t.Fatalf("loadUnit bad: err=%v diag=%+v", err, diag2)
+	}
+	if cd := checkAndLower(u2.File); cd != nil {
+		t.Fatalf("checkAndLower bad: %+v", cd)
 	}
 	if _, pdiag := proveFile(u2.File); pdiag != nil {
 		t.Fatalf("proveFile bad: %+v", pdiag)
@@ -210,6 +219,9 @@ func main() i64 { return spin(0) }
 	if err != nil || diag1 != nil {
 		t.Fatalf("loadUnit inf2: err=%v diag=%+v", err, diag1)
 	}
+	if cd := checkAndLower(u1.File); cd != nil {
+		t.Fatalf("checkAndLower inf2: %+v", cd)
+	}
 	csrc1, err := genC(u1.File)
 	if err != nil {
 		t.Fatalf("genC inf2: %v", err)
@@ -236,6 +248,9 @@ func main(o OS) i64 {
 	u2, diag2, err := loadUnitIn(p2, nil, defaultSandboxPolicy())
 	if err != nil || diag2 != nil {
 		t.Fatalf("loadUnit busy: err=%v diag=%+v", err, diag2)
+	}
+	if cd := checkAndLowerCaps(u2.File, false); cd != nil {
+		t.Fatalf("checkAndLower busy: %+v", cd)
 	}
 	csrc2, err := genC(u2.File)
 	if err != nil {

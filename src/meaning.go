@@ -559,73 +559,140 @@ func (m *Meaning) ChecksForOrigin(origin any) []*CheckNode {
 	return m.OriginChecks[origin]
 }
 
-// SyncFromElisions bridges legacy ProofElisions into CheckNode states via explicit links.
-// Used only between Step 2 (C switched) and Step 3 (prover switched); deleted in Step 3.
-func (m *Meaning) SyncFromElisions(pe *ProofElisions) {
+// ResetCheckStates clears per-check proof states before proving f.
+func (m *Meaning) ResetCheckStates() {
 	if m == nil {
 		return
 	}
 	for _, c := range m.AllChecks {
 		c.State = elisionUnseen
 	}
-	if pe == nil {
+}
+
+// CommitMarks merges per-function prover marks onto CheckNodes (unsafe dominates).
+func (m *Meaning) CommitMarks(marks map[CheckID]elisionState) {
+	if m == nil {
 		return
 	}
-	for node, st := range pe.SafeBounds {
-		if im := m.Indexes[node]; im != nil && im.Check != nil {
-			im.Check.State = st
+	for id, st := range marks {
+		if c := m.ByID[id]; c != nil {
+			if st == elisionProven {
+				c.Mark(true)
+			} else if st == elisionUnsafe {
+				c.Mark(false)
+			}
 		}
 	}
-	for bx, te := range pe.SafeArith {
-		if am := m.Arith[bx]; am != nil && am.IntType == te.ty && am.OverflowCheck != nil {
-			am.OverflowCheck.State = te.state
+}
+
+// SummaryStats computes check-removal counts directly from lowered CheckNodes.
+func (m *Meaning) SummaryStats() ProofElisionStats {
+	var s ProofElisionStats
+	if m == nil || noProofOptFlag {
+		return s
+	}
+	for _, im := range m.Indexes {
+		if im == nil || im.Check == nil {
+			continue
+		}
+		switch im.Check.Kind {
+		case CheckSliceBounds, CheckStrBounds:
+			if im.Check.State == elisionProven {
+				s.BoundsElided++
+			} else if im.Check.State == elisionUnsafe {
+				s.BoundsKept++
+			}
+		case CheckSimdLoadU8x16, CheckSimdLoadU8x32, CheckSimdLoadF32x4, CheckSimdLoadI32x4,
+			CheckSimdLoadStrU8x16, CheckSimdLoadStrU8x32,
+			CheckSimdStoreU8x16, CheckSimdStoreU8x32, CheckSimdStoreF32x4, CheckSimdStoreI32x4:
+			if im.Check.State == elisionProven {
+				s.SimdElided++
+			} else if im.Check.State == elisionUnsafe {
+				s.SimdKept++
+			}
 		}
 	}
-	for ux, te := range pe.SafeUnaryNeg {
-		if am := m.Arith[ux]; am != nil && am.IntType == te.ty && am.OverflowCheck != nil {
-			am.OverflowCheck.State = te.state
+	for _, am := range m.Arith {
+		if am == nil || am.Mode != ArithChecked || len(am.Checks) == 0 {
+			continue
 		}
-	}
-	for bx, te := range pe.SafeDivMod {
-		if am := m.Arith[bx]; am != nil && am.IntType == te.ty {
+		switch am.Op {
+		case "+", "-", "*", "neg":
+			if am.OverflowCheck == nil {
+				continue
+			}
+			if am.OverflowCheck.State == elisionProven {
+				s.OverflowElided++
+			} else if am.OverflowCheck.State == elisionUnsafe {
+				s.OverflowKept++
+			}
+		case "/", "%":
+			allProven, anyUnsafe := true, false
 			for _, c := range am.Checks {
-				c.State = te.state
+				if c.State != elisionProven {
+					allProven = false
+				}
+				if c.State == elisionUnsafe {
+					anyUnsafe = true
+				}
+			}
+			if allProven {
+				s.DivModElided++
+			} else if anyUnsafe {
+				s.DivModKept++
 			}
 		}
 	}
-	for k, st := range pe.SafeInvariant {
-		if pair, ok := m.InvLink[k]; ok {
-			if pair[0] != nil {
-				pair[0].State = st
+	for _, pair := range m.InvLink {
+		if pair[0] == nil || pair[1] == nil {
+			continue
+		}
+		if pair[0].State == elisionProven && pair[1].State == elisionProven {
+			s.InvariantsElided++
+		} else if pair[0].State == elisionUnsafe || pair[1].State == elisionUnsafe {
+			s.InvariantsKept++
+		}
+	}
+	for _, rm := range m.Refs {
+		if rm == nil || rm.NilCheck == nil {
+			continue
+		}
+		if rm.NilCheck.State == elisionProven {
+			s.NonNullElided++
+		} else if rm.NilCheck.State == elisionUnsafe {
+			s.NonNullKept++
+		}
+	}
+	for _, checks := range m.FnEnsuresLink {
+		if len(checks) == 0 {
+			continue
+		}
+		allProven, anyUnsafe := true, false
+		for _, c := range checks {
+			if c.State != elisionProven {
+				allProven = false
 			}
-			if pair[1] != nil {
-				pair[1].State = st
+			if c.State == elisionUnsafe {
+				anyUnsafe = true
 			}
 		}
-	}
-	for node, st := range pe.SafeNonNull {
-		if rm := m.Refs[node]; rm != nil && rm.NilCheck != nil {
-			rm.NilCheck.State = st
+		if allProven {
+			s.PostcondElided++
+		} else if anyUnsafe {
+			s.PostcondKept++
 		}
 	}
-	for fn, st := range pe.SafePostcond {
-		for _, c := range m.FnEnsuresLink[fn] {
-			c.State = st
+	for _, c := range m.RuleLink {
+		if c == nil {
+			continue
+		}
+		if c.State == elisionProven {
+			s.StructRulesElided++
+		} else if c.State == elisionUnsafe {
+			s.StructRulesKept++
 		}
 	}
-	for k, st := range pe.SafeRule {
-		if c := m.RuleLink[k]; c != nil {
-			c.State = st
-		} else if st == elisionProven {
-			c := m.EnsureRuleCheck(nil, k, Span{})
-			c.State = st
-		}
-	}
-	for ce, st := range pe.SafeSimd {
-		if im := m.Indexes[ce]; im != nil && im.Check != nil {
-			im.Check.State = st
-		}
-	}
+	return s
 }
 
 // formatCheckFailC formats a C `aion_fail(...)` call from a CheckNode's table entry.

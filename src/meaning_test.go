@@ -213,3 +213,64 @@ func main() i64 { return helper(1, 2, "ab", 1.5, id) }
 		}
 	}
 }
+
+func TestProveFileFailsOnUnloweredFile(t *testing.T) {
+	src := `package main
+func main() i64 { return 1 + 2 }
+`
+	f, d := parseFile("unlowered_prove.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkFileRaw(f, false); d != nil {
+		t.Fatalf("checkFileRaw: %+v", d)
+	}
+	if _, pd := proveFile(f); pd == nil || !strings.Contains(pd.Message, "unlowered") {
+		t.Fatalf("proveFile on unlowered file: want diagnostic mentioning unlowered, got %+v", pd)
+	}
+}
+
+func TestProverElidesExactCheckNodeOnly(t *testing.T) {
+	src := `package main
+func f(a i64, b i64, xs []i64, k i64) i64
+    requires a >= 0 && a <= 10 && len(xs) >= 2
+{
+    safe_sum := a + 1
+    unsafe_sum := b + 1
+    safe_elem := xs[0]
+    unsafe_elem := xs[k]
+    return wrap_add(wrap_add(safe_sum, unsafe_sum), wrap_add(safe_elem, unsafe_elem))
+}
+func main() i64 { return f(1, 2, make([]i64, 2), 0) }
+`
+	f, d := parseFile("elide_exact.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkAndLower(f); d != nil {
+		t.Fatalf("checkAndLower: %+v", d)
+	}
+	if _, pd := proveFile(f); pd != nil {
+		t.Fatalf("proveFile: %+v", pd)
+	}
+	stats := f.Meaning.SummaryStats()
+	if stats.OverflowElided != 1 || stats.OverflowKept != 1 {
+		t.Fatalf("want 1 overflow elided + 1 kept, got %+v", stats)
+	}
+	if stats.BoundsElided != 1 || stats.BoundsKept != 1 {
+		t.Fatalf("want 1 bounds elided + 1 kept, got %+v", stats)
+	}
+	csrc, err := genC(f)
+	if err != nil {
+		t.Fatalf("genC: %v", err)
+	}
+	if !strings.Contains(csrc, "aion_add_i64(") || !strings.Contains(csrc, "AionSliceI64_get_unchecked(") || !strings.Contains(csrc, "AionSliceI64_get(") {
+		t.Fatalf("expected both checked and unchecked ops in C output")
+	}
+}

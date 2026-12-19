@@ -1091,7 +1091,6 @@ func genCSplit(f *File) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	m.SyncFromElisions(f.Elisions)
 	if f.Elisions != nil {
 		f.Elisions.Stats = ProofElisionStats{}
 	}

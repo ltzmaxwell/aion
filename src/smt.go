@@ -283,6 +283,7 @@ func emitSMT(f *File) string {
 		funcs:          map[string]*FnDecl{},
 		structs:        map[string]*StructDecl{},
 		fieldSummaries: map[string]map[string]lin{},
+		meaning:        f.Meaning,
 		rules:          rulesOf(f),
 	}
 	for _, sd := range f.Structs {

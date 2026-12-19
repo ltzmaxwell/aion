@@ -18,6 +18,9 @@ func checkMustProveAll(t *testing.T, name, src string, minProven int) []Obligati
 	if err != nil || diag != nil {
 		t.Fatalf("%s loadUnit: err=%v diag=%+v", name, err, diag)
 	}
+	if cd := checkAndLower(u.File); cd != nil {
+		t.Fatalf("%s checkAndLower: %+v", name, cd)
+	}
 	obs, pdiag := proveFile(u.File)
 	if pdiag != nil {
 		t.Fatalf("%s proveFile failed: %+v", name, pdiag)
@@ -242,6 +245,9 @@ func main() i64 { return inspect_wallet(0) }
 	if err != nil || diag != nil {
 		t.Fatalf("slice_return_compose loadUnit: err=%v diag=%+v", err, diag)
 	}
+	if cd := checkAndLower(u.File); cd != nil {
+		t.Fatalf("slice_return_compose checkAndLower: %+v", cd)
+	}
 	obs, pdiag := proveFile(u.File)
 	if pdiag != nil {
 		t.Fatalf("slice_return_compose proveFile failed: %+v", pdiag)
@@ -253,11 +259,7 @@ func main() i64 { return inspect_wallet(0) }
 	}
 	boundsElided := 0
 	if u.File.Elisions != nil {
-		for _, st := range u.File.Elisions.SafeBounds {
-			if st == elisionProven {
-				boundsElided++
-			}
-		}
+		boundsElided = u.File.Elisions.SummaryStats().BoundsElided
 	}
 	if boundsElided < 1 {
 		t.Fatalf("slice_return_compose: expected ws[k] bounds check to be elided via callee len(result) == 64, got boundsElided=%d", boundsElided)
@@ -318,6 +320,9 @@ func main() i64 { return 0 }
 	if berr != nil || bdiag != nil {
 		t.Fatalf("buggy_struct_ret loadUnit: err=%v diag=%+v", berr, bdiag)
 	}
+	if cd := checkAndLower(bu.File); cd != nil {
+		t.Fatalf("buggy_struct_ret checkAndLower: %+v", cd)
+	}
 	_, pdiagBug := proveFile(bu.File)
 	if pdiagBug == nil || pdiagBug.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
 		t.Fatalf("expected E302_POSTCONDITION_UNPROVEN for buggy struct return, got %+v", pdiagBug)
@@ -334,6 +339,9 @@ func main() i64 { return 0 }
 		u1, d1, e1 := loadUnit(bug1Path, nil)
 		if e1 != nil || d1 != nil {
 			t.Fatalf("v1_bug1 loadUnit: err=%v diag=%+v", e1, d1)
+		}
+		if cd := checkAndLower(u1.File); cd != nil {
+			t.Fatalf("v1_bug1 checkAndLower: %+v", cd)
 		}
 		_, pd1 := proveFile(u1.File)
 		if pd1 == nil || pd1.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
@@ -448,6 +456,9 @@ func main() i64 { return 0 }
 	if err != nil || diag != nil {
 		t.Fatalf("nonneg_shift loadUnit: err=%v diag=%+v", err, diag)
 	}
+	if cd := checkAndLower(u.File); cd != nil {
+		t.Fatalf("nonneg_shift checkAndLower: %+v", cd)
+	}
 	sobs, pdiag := proveFile(u.File)
 	if pdiag != nil {
 		t.Fatalf("nonneg_shift proveFile failed: %+v", pdiag)
@@ -459,11 +470,7 @@ func main() i64 { return 0 }
 	}
 	boundsElided := 0
 	if u.File.Elisions != nil {
-		for _, st := range u.File.Elisions.SafeBounds {
-			if st == elisionProven {
-				boundsElided++
-			}
-		}
+		boundsElided = u.File.Elisions.SummaryStats().BoundsElided
 	}
 	if boundsElided < 2 {
 		t.Fatalf("nonneg_shift: expected both balances[si] and balances[di] bounds checks elided, got %d", boundsElided)
@@ -483,6 +490,9 @@ func main() i64 { return 0 }
 		bu, bd, be := loadUnit(bp, nil)
 		if be != nil || bd != nil {
 			t.Fatalf("%s loadUnit: err=%v diag=%+v", name, be, bd)
+		}
+		if cd := checkAndLower(bu.File); cd != nil {
+			t.Fatalf("%s checkAndLower: %+v", name, cd)
 		}
 		_, pd := proveFile(bu.File)
 		if pd == nil || pd.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
@@ -514,15 +524,14 @@ func main() i64 {
 	if ne != nil || nd != nil {
 		t.Fatalf("neg_shift_trap loadUnit: err=%v diag=%+v", ne, nd)
 	}
+	if cd := checkAndLower(nu.File); cd != nil {
+		t.Fatalf("neg_shift_trap checkAndLower: %+v", cd)
+	}
 	if _, pd := proveFile(nu.File); pd != nil {
 		t.Fatalf("neg_shift_trap proveFile: %+v", pd)
 	}
-	if nu.File.Elisions != nil {
-		for _, st := range nu.File.Elisions.SafeBounds {
-			if st == elisionProven {
-				t.Fatalf("SOUNDNESS BUG: buf[(raw >> 1) %% 63] with unconstrained signed raw was falsely elided!")
-			}
-		}
+	if nu.File.Elisions != nil && nu.File.Elisions.SummaryStats().BoundsElided > 0 {
+		t.Fatalf("SOUNDNESS BUG: buf[(raw >> 1) %% 63] with unconstrained signed raw was falsely elided!")
 	}
 	stdout, stderr, exitCode, stats := compileAndRunAion(t, negShiftSrc, false)
 	if stats.BoundsElided != 0 {
@@ -602,6 +611,9 @@ func sum_fixed(xs []i64) i64
 	if errDep != nil || dDep != nil {
 		t.Fatalf("mathdep loadUnit: err=%v diag=%+v", errDep, dDep)
 	}
+	if cd := checkAndLower(uDep.File); cd != nil {
+		t.Fatalf("mathdep checkAndLower: %+v", cd)
+	}
 	obsDep, pdDep := proveFile(uDep.File)
 	if pdDep != nil {
 		t.Fatalf("mathdep proveFile: %+v", pdDep)
@@ -627,6 +639,9 @@ func main() i64 {
 	if err != nil || diag != nil {
 		t.Fatalf("imported_elisions loadUnit: err=%v diag=%+v", err, diag)
 	}
+	if cd := checkAndLower(u.File); cd != nil {
+		t.Fatalf("imported_elisions checkAndLower: %+v", cd)
+	}
 	obs, pdiag := proveFile(u.File)
 	if pdiag != nil {
 		t.Fatalf("imported_elisions proveFile: %+v", pdiag)
@@ -639,12 +654,7 @@ func main() i64 {
 	if u.File.Elisions == nil {
 		t.Fatalf("expected Elisions to be populated")
 	}
-	boundsElided := 0
-	for _, st := range u.File.Elisions.SafeBounds {
-		if st == elisionProven {
-			boundsElided++
-		}
-	}
+	boundsElided := u.File.Elisions.SummaryStats().BoundsElided
 	if boundsElided < 1 {
 		t.Fatalf("expected imported mathdep.sum_fixed xs[i] bounds check to be elided, got %d", boundsElided)
 	}

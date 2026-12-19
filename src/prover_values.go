@@ -23,7 +23,7 @@ func (p *prover) walkLit(fl *FnLitExpr) {
 		p.obs, p.hidden, p.diag, p.fresh = obs, hidden, diag, fresh
 	}()
 	// Its run-time checks all stay, so what is proven about it here is not recorded.
-	p.elisions = newProofElisions()
+	p.checkMarks = nil
 	fn := &FnDecl{Name: p.fn.Name, File: p.fn.File, Params: fl.Params, RetType: fl.RetType, Body: fl.Body, Span: fl.Span, EndSpan: fl.Span}
 	if p.lit == nil {
 		p.around = p.fn

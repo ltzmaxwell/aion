@@ -958,7 +958,8 @@ type prover struct {
 	fnEff          map[*FnDecl]*effects
 	lent           map[*FnDecl]bool
 	ghostCache     map[*FnDecl]map[string]bool
-	elisions       *ProofElisions
+	meaning        *Meaning
+	checkMarks     map[CheckID]elisionState // nil when check elision recording is disabled (walkLit, nopanic)
 	rules          *rulePlan
 	exitSpan       Span      // the `return` being walked
 	withEnds       []withEnd // `with mut` blocks around the current statement whose binding has a rule
@@ -1097,10 +1098,53 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 	return obs, d
 }
 
+// markCheck records one prover path's verdict for chk (unsafe sticks).
+func (p *prover) markCheck(chk *CheckNode, ok bool) {
+	if p == nil || p.checkMarks == nil || chk == nil || chk.ID == 0 {
+		return
+	}
+	if p.checkMarks[chk.ID] == elisionUnsafe {
+		return
+	}
+	if ok {
+		p.checkMarks[chk.ID] = elisionProven
+	} else {
+		p.checkMarks[chk.ID] = elisionUnsafe
+	}
+}
+
+// mergeCheckMarks folds per-function marks into p.checkMarks preserving unsafe dominance.
+func (p *prover) mergeCheckMarks(src map[CheckID]elisionState) {
+	if p == nil || p.checkMarks == nil {
+		return
+	}
+	for id, st := range src {
+		if p.checkMarks[id] == elisionUnsafe {
+			continue
+		}
+		if st == elisionProven {
+			p.checkMarks[id] = elisionProven
+		} else if st == elisionUnsafe {
+			p.checkMarks[id] = elisionUnsafe
+		}
+	}
+}
+
 // proveFileCtxWithCache proves f, reusing per-function Tier-1 results from store when
 // !needElisions and the function's DefGraph.ProveKey matches.
 func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needElisions bool) ([]Obligation, ProveCacheStats, *Diagnostic) {
 	var stats ProveCacheStats
+	m, err := requireMeaning(f, "proveFile")
+	if err != nil {
+		return nil, stats, &Diagnostic{ErrorCode: "E300_INTERNAL", File: f.Path, Message: err.Error()}
+	}
+	if needElisions {
+		m.ResetCheckStates()
+	}
+	var marks map[CheckID]elisionState
+	if needElisions {
+		marks = map[CheckID]elisionState{}
+	}
 	p := &prover{
 		ctx:            ctx,
 		file:           f.Path,
@@ -1109,7 +1153,8 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 		enums:          map[string]*EnumDecl{},
 		funcs:          map[string]*FnDecl{},
 		fieldSummaries: map[string]map[string]lin{},
-		elisions:       newProofElisions(),
+		meaning:        m,
+		checkMarks:     marks,
 		rules:          rulesOf(f),
 		ifaces:         map[string]*InterfaceDecl{},
 	}
@@ -1352,7 +1397,10 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 	if ctx.Err() != nil {
 		return nil, stats, proveDeadlineDiag(f.Path, ctx)
 	}
-	f.Elisions = p.elisions
+	if needElisions {
+		m.CommitMarks(p.checkMarks)
+	}
+	f.Elisions = newProofElisions(m)
 	p.obs = append(p.obs, nopanicObligations(f.Nopanic)...)
 	f.proved = slices.Clone(p.obs)
 	return p.obs, stats, nil
@@ -1494,7 +1542,8 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 		enums:          p.enums,
 		funcs:          p.funcs,
 		fieldSummaries: map[string]map[string]lin{},
-		elisions:       newProofElisions(),
+		meaning:        p.meaning,
+		checkMarks:     map[CheckID]elisionState{},
 		fnEff:          p.fnEff,
 		lent:           p.lent,
 		ghostCache:     p.ghostCache,
@@ -1504,7 +1553,7 @@ func (p *prover) collectImportedElisions(fn *FnDecl) {
 	pe.beginFn(fn)
 	pe.walkScoped(fn.Body)
 	if pe.diag == nil {
-		p.elisions.mergeFrom(pe.elisions)
+		p.mergeCheckMarks(pe.checkMarks)
 	}
 }
 

@@ -434,7 +434,7 @@ func oob_enum_inv(b Box) i64 {
 		Vacuity:       true,
 		Dropped:       0,
 	})
-	if added > 0 || (f2.Elisions != nil && len(f2.Elisions.SafeBounds) > 0) {
+	if added > 0 || (f2.Elisions != nil && f2.Elisions.SummaryStats().BoundsElided > 0) {
 		t.Fatalf("mergeViperElisions must NOT elide bounds in oob_enum_inv when enum Box carries invariant struct Pos! added=%d", added)
 	}
 }

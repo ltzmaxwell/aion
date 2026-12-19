@@ -84,11 +84,13 @@ func guarded_spec_only(xs []i64, i i64) i64
 
 	// Verify NO AST node inside `guarded_spec_only` was marked proven!
 	for _, loc := range emitted.SourceMap.ChecksByFn["guarded_spec_only"] {
-		if f.Elisions.isBoundsProven(loc.ASTNode) {
+		if im := f.Meaning.Indexes[loc.ASTNode]; im != nil && im.Check.IsProven() {
 			t.Fatalf("SOUNDNESS VIOLATION: elided bounds check in function with spec-only `forall` precondition!")
 		}
-		if bx, ok := loc.ASTNode.(*BinaryExpr); ok && f.Elisions.isArithProven(bx, loc.IntType) {
-			t.Fatalf("SOUNDNESS VIOLATION: elided overflow check in function with spec-only `forall` precondition!")
+		if bx, ok := loc.ASTNode.(*BinaryExpr); ok {
+			if am := f.Meaning.Arith[bx]; am != nil && am.IntType == loc.IntType && am.AllChecksProven() {
+				t.Fatalf("SOUNDNESS VIOLATION: elided overflow check in function with spec-only `forall` precondition!")
+			}
 		}
 	}
 }

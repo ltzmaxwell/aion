@@ -81,7 +81,7 @@ func (p *prover) judgeNopanic(fn *FnDecl) (out []nopanicResult) {
 func (p *prover) sideProver() *prover {
 	pe := &prover{
 		ctx: p.ctx, file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
-		fieldSummaries: map[string]map[string]lin{}, elisions: newProofElisions(), fnEff: p.fnEff,
+		fieldSummaries: map[string]map[string]lin{}, meaning: p.meaning, checkMarks: nil, fnEff: p.fnEff,
 		lent: p.lent, ghostCache: p.ghostCache, rules: p.rules,
 	}
 	for k, v := range p.fieldSummaries {
