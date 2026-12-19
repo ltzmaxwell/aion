@@ -68,3 +68,26 @@ func TestProverMutNopanicRefAsValue(t *testing.T) {
 		t.Errorf("want E314 for a Ref used as a Cell, got %v", d)
 	}
 }
+
+// box.refutes says "this can never hold" only when that is true.
+func TestProverMutBoxRefutesEdges(t *testing.T) {
+	x := lin{c: map[string]int64{"x": 1}}
+	rng := func(lo, hi int64) box { return box{"x": {lo: lo, hi: hi}} }
+	for _, tc := range []struct {
+		bx   box
+		op   string
+		want bool
+	}{
+		{rng(0, 0), "!=", true},
+		{rng(0, 1), "!=", false},
+		{rng(-1, 0), "!=", false},
+		{rng(-5, -1), ">=", true},
+		{rng(-5, 0), ">=", false},
+		{rng(1, 5), "==", true},
+		{rng(0, 5), "==", false},
+	} {
+		if got := tc.bx.refutes(cons{x, tc.op}); got != tc.want {
+			t.Errorf("box %v: refutes(x %s 0)=%v, want %v", tc.bx, tc.op, got, tc.want)
+		}
+	}
+}
