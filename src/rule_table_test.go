@@ -819,6 +819,10 @@ func (h *ruleHall) askViper() {
 						at, line = fn.Name, fn.Span.Line
 					}
 				}
+				if at == "" { // a crash or out-of-memory error belongs to no function: judge nothing
+					h.t.Errorf("viper: error at no function: %.300s", x.Message)
+					return
+				}
 				failed[at] = true
 			}
 		}
