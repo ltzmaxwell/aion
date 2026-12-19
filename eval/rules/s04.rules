@@ -495,7 +495,6 @@ func down(n i64) i64 {
 func f(n i64) i64 {
     return down(n)
 }
-~ gno: Gno has its own stack limit
-~ viper: the size of the stack is not modelled (SPEC §7.1, "Not promised")
+~ gno: no depth limit in the Gno output; gas ends a deep recursion there (SPEC §4.4)
 > f(100) = 0
 > f(5000) stops "stack overflow: recursion depth limit exceeded"

@@ -290,7 +290,6 @@ func f(a i64) i64 {
 > f(7) = 7
 
 == ref-nil
-~ gno: the same stop, with the message of Go
 type C struct { v i64 }
 func f(a i64) i64 {
     var r Ref[C] = nil
@@ -303,7 +302,6 @@ func f(a i64) i64 {
 > f(-1) stops "nil Ref[T] dereference"
 
 == ref-write-nil
-~ gno: the same stop, with the message of Go
 type C struct { v i64 }
 func f(a i64) i64 {
     var r Ref[C] = nil

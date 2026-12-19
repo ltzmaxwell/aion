@@ -821,7 +821,14 @@ func (h *ruleHall) askViper() {
 				own := strings.HasSuffix(fn.Name, strings.TrimPrefix(b.r.fn, "f")) && !claimRe.MatchString(fn.Name)
 				helper = helper || own && fn.Name != b.r.fn && failed[fn.Name]
 			}
-			b.says["viper"] = b.judge("viper", func(fn string) (bool, bool) { return !failed[fn] && !helper, true })
+			stop := map[string]string{} // a verified stop that Viper says it leaves out is not covered
+			for i, w := range b.r.wants {
+				stop[b.r.id("truth", i)] = w.stop
+			}
+			b.says["viper"] = b.judge("viper", func(fn string) (bool, bool) {
+				yes := !failed[fn] && !helper
+				return yes, !yes || viperModelsStop(stop[fn])
+			})
 		}
 	})
 }

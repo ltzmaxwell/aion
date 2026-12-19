@@ -167,6 +167,21 @@ type ViperInfo struct {
 	looked map[string][]ViperSourceLoc // in each verified function, the places Viper asserted
 }
 
+// viperLeavesOut are the stops of the C program that no Viper check stands for: the lock that
+// `with` takes on a Ref object, and the call depth. A verified function may still stop so (SPEC §7.2).
+var viperLeavesOut = []string{
+	"exclusivity violation: Ref[T] is already borrowed",
+	"exclusivity violation: cannot read Ref[T] while mutably borrowed",
+	"exclusivity violation: cannot mutate borrowed Ref[T]",
+	"stack overflow: recursion depth limit exceeded",
+	"stack overflow: thread stack exhausted",
+}
+
+// viperModelsStop reports whether Viper checks for the stop with this message.
+func viperModelsStop(msg string) bool {
+	return !slices.ContainsFunc(viperLeavesOut, func(s string) bool { return strings.Contains(msg, s) })
+}
+
 func defaultViperConfig() ViperConfig {
 	return ViperConfig{
 		Backend:       "silicon",
