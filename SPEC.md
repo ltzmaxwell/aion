@@ -157,7 +157,7 @@ Supported assignment targets (binding MUST be mutable `var` or `mut` param, othe
 - `switch [expr] { case v1, v2: ... default: ... }` (value switch or tagless boolean switch; **no implicit fallthrough**). `break` leaves the innermost loop or switch; a `match` does not count.
 - `match expr { Variant(b) => ..., _ => ... }` (exhaustive over all variants of the scrutinee `enum`; missing variants fail with `E208_NON_EXHAUSTIVE_MATCH`).
 - `defer <stmt>`: schedules `<stmt>` for execution in **LIFO** order when the enclosing function returns (including early `return`), cleaning up RC locals safely. The whole statement, arguments included, is evaluated at that point and reads variables as they are then. Inside a loop it registers once per pass; `--viper` refuses `defer` in a loop.
-- **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`.
+- **Recursion depth guard:** Every function entry checks a thread-local call depth counter bounded by `AION_MAX_CALL_DEPTH = 2048`; exceeding it traps cleanly with `"stack overflow: recursion depth limit exceeded"`. The guard is part of the compiled C program: `emit-gno` output has none (a counter would be stored state in Gno), so there only gas ends a deep recursion.
 
 ---
 
@@ -273,7 +273,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - **Function values and interface methods** cannot carry `nopanic`, so a `nopanic` function cannot call them; use a named function or a type parameter. A generic function is judged for each use. In a `defer`, nothing proven earlier is used.
   - **`extern "C"`:** `nopanic` there is trusted, not proven. The certificate lists these functions in `trust_summary.trusted_nopanic`.
   - **Imports:** the certificate of the package must hold the proof (or the trust entry), else `E304_CERT_INVALID`.
-  - **Not promised:** running out of memory (including a `make` larger than the machine), running out of stack, being killed by the system, and a loop or recursion that never ends.
+  - **Not promised:** running out of memory (including a `make` larger than the machine), running out of stack (the depth limit of §4.4 included), being killed by the system, and a loop or recursion that never ends.
 - `decreases <expr>` (on a loop or a function): a whole number that gets smaller each time round the loop, or at each call that comes back to the function, and is not below zero when that happens. It is not tested at run time.
   - **Proven:** it helps to show that the function always ends (below). **Not proven:** `check` warns, and the program is accepted. **Certainly false,** each time round or at each such call: the program is refused (`E315_DECREASES_FALSE`).
   - With several `decreases` on one loop, one proven clause is enough for the built-in prover. Viper accepts only one.
