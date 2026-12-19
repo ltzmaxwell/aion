@@ -64,3 +64,50 @@ func main() {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+// Viper says which stops of the C program it has no check for, in words the C program uses.
+func TestViperSaysWhatItLeavesOut(t *testing.T) {
+	src := `package main
+type C struct { v i64  w i64 }
+func down(n i64) i64 {
+    if n <= 0 { return 0 }
+    return down(n - 1)
+}
+func f(share bool) i64 {
+    var r Ref[C] = new(C{v: 1, w: 2})
+    var s Ref[C] = r
+    if !share { s = new(C{v: 5, w: 6}) }
+    with mut x := r.v {
+        s.w = 9
+        x = 3
+    }
+    return r.v + down(3)
+}
+func main() i64 { return f(false) }
+`
+	f := compileAndParseForGnoTest(t, "leaves.ao", src)
+	csrc, err := genC(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vpr, err := emitViper(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range viperLeavesOut {
+		if !strings.Contains(csrc, `"`+msg) {
+			t.Errorf("the C program never stops with %q", msg)
+		}
+		if !strings.Contains(vpr, `"`+msg+`"`) {
+			t.Errorf("emit-vpr does not say that it leaves out %q", msg)
+		}
+		if viperModelsStop(msg) {
+			t.Errorf("viperModelsStop(%q) = true", msg)
+		}
+	}
+	for _, msg := range []string{"", "nil Ref[T] dereference", "division by zero", "exclusivity violation", "exclusivity violation: aliased Ref[T] in call to g"} {
+		if !viperModelsStop(msg) {
+			t.Errorf("viperModelsStop(%q) = false", msg)
+		}
+	}
+}
