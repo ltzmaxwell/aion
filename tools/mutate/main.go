@@ -187,6 +187,7 @@ type runner struct {
 	run      string
 	run2     string // survivors of run are tried again with run2
 	timeout1 time.Duration
+	short    bool
 	timeout  time.Duration
 }
 
@@ -216,7 +217,7 @@ func (r runner) try(m *mutant, orig []byte) (string, string) {
 		if i == 0 && r.timeout1 > 0 {
 			limit = r.timeout1
 		}
-		cmd := exec.Command(bin, "-test.short", "-test.count=1", "-test.failfast", "-test.run", run, "-test.timeout", limit.String())
+		cmd := exec.Command(bin, "-test.short="+strconv.FormatBool(r.short), "-test.count=1", "-test.failfast", "-test.run", run, "-test.timeout", limit.String())
 		cmd.Dir = src
 		cmd.Env = append(os.Environ(), "AION_PKG_CACHE="+filepath.Join(r.dir, ".pkgcache"))
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -283,6 +284,8 @@ func main() {
 	timeout := flag.Duration("timeout", 5*time.Minute, "per-mutant test timeout")
 	timeout1 := flag.Duration("timeout1", 0, "timeout of the -run stage when -run2 is set (default -timeout)")
 	list := flag.Bool("list", false, "only list mutants")
+	nobase := flag.Bool("nobase", false, "skip the check that the unmutated tests pass")
+	short := flag.Bool("short", true, "run tests with -test.short (leaves out real Viper and Lean)")
 	only := flag.String("only", "", "run only mutants whose key contains this")
 	keys := flag.String("keys", "", "file of mutant keys (file:line[:col] func kind), one per line; run only those")
 	skip := flag.String("skip", "", "file of mutant keys to leave out")
@@ -389,8 +392,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		r := runner{dir: dir, run: *run, run2: *run2, timeout: *timeout, timeout1: *timeout1}
-		if j == 0 {
+		r := runner{dir: dir, run: *run, run2: *run2, timeout: *timeout, timeout1: *timeout1, short: *short}
+		if j == 0 && !*nobase {
 			if st, why := r.try(nil, nil); st != "survived" {
 				fmt.Fprintf(os.Stderr, "baseline does not pass: %s %s\n", st, why)
 				os.Exit(2)
