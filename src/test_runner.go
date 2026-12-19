@@ -23,6 +23,7 @@ import (
 var (
 	testJobsFlag    int
 	testReleaseFlag bool
+	showStatsFlag   bool
 	// testTimeout limits each test; program start and exit get a minute more. 0 means no limit.
 	testTimeout = defaultTestTimeout
 )
@@ -283,17 +284,21 @@ func discoverTestGroups(targets []string) ([][]string, error) {
 }
 
 type testGroupResult struct {
-	dispDir  string
-	diag     *Diagnostic
-	errMsg   string // text form of a failure without a diagnostic
-	stdout   string
-	stderr   string
-	failed   bool
-	skipped  bool
-	numTests int
-	passed   []string
-	failures []Diagnostic // failures seen while the tests ran
-	elapsed  time.Duration
+	dispDir     string
+	diag        *Diagnostic
+	errMsg      string // text form of a failure without a diagnostic
+	stdout      string
+	stderr      string
+	failed      bool
+	skipped     bool
+	numTests    int
+	ranTests    int
+	cachedTests int
+	proveHits   int
+	proveMisses int
+	passed      []string
+	failures    []Diagnostic // failures seen while the tests ran
+	elapsed     time.Duration
 }
 
 // testFn is one discovered test and where it was declared.
@@ -543,7 +548,10 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		res.diag = cd
 		return res
 	}
-	obs, pd := proveFile(u.File)
+	incStore := openIncStore(origDir)
+	obs, pstats, pd := proveFileCtxWithCache(context.Background(), u.File, incStore, testReleaseFlag)
+	res.proveHits = pstats.Hits
+	res.proveMisses = pstats.Misses
 	if pd == nil {
 		pd = settleNopanic(u.File, obs, vpCfg)
 	}
@@ -553,7 +561,53 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	if err := addTestReports(u.File, harnessMain, len(tests)); err != nil {
+	// M81: Definition-addressed affected-only test selection.
+	// Partition tests into cached (unchanged transitive dependency graph) vs dirty.
+	var cachedTests []testFn
+	var dirtyTests []testFn
+	var dirtyStmts []Stmt
+	testKeys := map[string]string{}
+	if incStore != nil && !noCacheFlag && harnessMain != nil && len(harnessMain.Body) == len(tests) {
+		dg := buildDefGraph(u.File)
+		cfgSalt := fmt.Sprintf("atomic=%t|strict=%t|noproof=%t|rel=%t|dbg=%t|cc=%s",
+			forceAtomicRC, strict, noProofOptFlag, testReleaseFlag, debugInfoFlag, os.Getenv("CC"))
+		for _, cs := range cSources {
+			cfgSalt += "|c:" + filepath.Base(cs)
+			if raw, rerr := os.ReadFile(cs); rerr == nil {
+				cfgSalt += ":" + hashBytes(raw)
+			}
+		}
+		for i, tf := range tests {
+			k := dg.TestKey(tf.name, cfgSalt)
+			testKeys[tf.name] = k
+			if _, hit := incStore.LookupTest(k); hit {
+				cachedTests = append(cachedTests, tf)
+			} else {
+				dirtyTests = append(dirtyTests, tf)
+				dirtyStmts = append(dirtyStmts, harnessMain.Body[i])
+			}
+		}
+	} else {
+		dirtyTests = tests
+		if harnessMain != nil {
+			dirtyStmts = harnessMain.Body
+		}
+	}
+
+	res.numTests = len(tests)
+	res.cachedTests = len(cachedTests)
+	res.ranTests = len(dirtyTests)
+
+	if len(dirtyTests) == 0 {
+		res.elapsed = time.Since(t0)
+		for _, ct := range cachedTests {
+			res.passed = append(res.passed, ct.name)
+		}
+		return res
+	}
+
+	harnessMain.Body = dirtyStmts
+	if err := addTestReports(u.File, harnessMain, len(dirtyTests)); err != nil {
 		res.failed = true
 		res.errMsg = fmt.Sprintf("FAIL\t%s\t%v\n", dispDir, err)
 		return res
@@ -575,18 +629,34 @@ func runSingleTestGroup(testFiles []string, depCerts []string, cSources []string
 		return res
 	}
 
-	run := runTestProgram(testBin, tmpParent, len(tests))
+	run := runTestProgram(testBin, tmpParent, len(dirtyTests))
 	res.elapsed = time.Since(t0)
 	run.stderr = strings.ReplaceAll(run.stderr, ownMainName, "main")
 	res.stdout, res.stderr = run.stdout, run.stderr
-	res.failures = judgeTestRun(run, tests, dispDir)
+	res.failures = judgeTestRun(run, dirtyTests, dispDir)
 	res.failed = len(res.failures) > 0
-	for i, t := range tests {
+	for _, ct := range cachedTests {
+		res.passed = append(res.passed, ct.name)
+	}
+	for i, dt := range dirtyTests {
 		if run.finished[i] && len(run.failedChecks[i]) == 0 {
-			res.passed = append(res.passed, t.name)
+			res.passed = append(res.passed, dt.name)
 		}
 	}
-	res.numTests = len(tests)
+	if !res.failed && incStore != nil && !noCacheFlag {
+		ms := res.elapsed.Milliseconds()
+		for _, dt := range dirtyTests {
+			if k := testKeys[dt.name]; k != "" {
+				incStore.PutTest(k, &CachedTestEntry{
+					Fn:        dt.name,
+					Pkg:       dispDir,
+					Status:    "pass",
+					Leaks:     0,
+					ElapsedMs: ms,
+				})
+			}
+		}
+	}
 	return res
 }
 
@@ -945,6 +1015,7 @@ func runTests(targets []string, depCerts []string, cSources []string, verbose bo
 
 // runTestsWith is runTests with a Viper configuration for what the built-in prover cannot settle.
 func runTestsWith(targets []string, depCerts []string, cSources []string, verbose bool, asJSON bool, vpCfg *ViperConfig, pub ed25519.PublicKey) int {
+	tAll := time.Now()
 	prevTimeout := testTimeout
 	defer func() { testTimeout = prevTimeout }()
 	targets, err := takeTimeoutFlag(targets)
@@ -1032,7 +1103,13 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 
 	failedGroups := 0
 	totalTests := 0
+	totalRan := 0
+	totalCached := 0
+	totalProveHits := 0
+	totalProveMisses := 0
 	for _, r := range results {
+		totalProveHits += r.proveHits
+		totalProveMisses += r.proveMisses
 		if r.skipped {
 			fmt.Fprintf(os.Stderr, "?   \t%s\t(no test_* or Test* functions)\n", r.dispDir)
 			continue
@@ -1072,12 +1149,24 @@ func runTestsWith(targets []string, depCerts []string, cSources []string, verbos
 			continue
 		}
 		totalTests += r.numTests
+		totalRan += r.ranTests
+		totalCached += r.cachedTests
 		if asJSON {
-			b, _ := json.Marshal(map[string]any{"status": "ok", "dir": r.dispDir, "tests": r.numTests, "seconds": r.elapsed.Seconds()})
+			b, _ := json.Marshal(map[string]any{"status": "ok", "dir": r.dispDir, "tests": r.numTests, "cached": r.cachedTests, "seconds": r.elapsed.Seconds()})
 			fmt.Println(string(b))
 			continue
 		}
-		fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
+		if r.cachedTests == r.numTests && r.numTests > 0 {
+			fmt.Printf("ok  \t%s\t%.3fs\t(cached: %d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
+		} else if r.cachedTests > 0 {
+			fmt.Printf("ok  \t%s\t%.3fs\t(%d ran, %d cached, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.ranTests, r.cachedTests)
+		} else {
+			fmt.Printf("ok  \t%s\t%.3fs\t(%d tests, 0 leaks)\n", r.dispDir, r.elapsed.Seconds(), r.numTests)
+		}
+	}
+	if showStatsFlag {
+		fmt.Fprintf(os.Stderr, "stats: pkgs=%d jobs=%d tests_ran=%d tests_cached=%d prove_hits=%d prove_misses=%d elapsed=%.3fs\n",
+			len(groups), workers, totalRan, totalCached, totalProveHits, totalProveMisses, time.Since(tAll).Seconds())
 	}
 
 	if failedGroups > 0 {

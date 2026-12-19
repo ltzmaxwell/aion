@@ -1093,6 +1093,14 @@ func proveFile(f *File) ([]Obligation, *Diagnostic) {
 
 // proveFileCtx is proveFile that stops, with E108_SANDBOX_TIMEOUT, once ctx is done.
 func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
+	obs, _, d := proveFileCtxWithCache(ctx, f, nil, true)
+	return obs, d
+}
+
+// proveFileCtxWithCache proves f, reusing per-function Tier-1 results from store when
+// !needElisions and the function's DefGraph.ProveKey matches.
+func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needElisions bool) ([]Obligation, ProveCacheStats, *Diagnostic) {
+	var stats ProveCacheStats
 	p := &prover{
 		ctx:            ctx,
 		file:           f.Path,
@@ -1126,6 +1134,95 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 		}
 		p.funcs[fn.Name] = fn
 	}
+
+	var dg *DefGraph
+	useStore := store != nil && !noCacheFlag && !needElisions && (f == nil || f.Sandbox == nil)
+	if useStore {
+		dg = buildDefGraph(f)
+	}
+	cachedEnds := map[string]fnEnd{}
+	pendingEntries := map[string]*CachedProveEntry{}
+	pendingKeys := map[string]string{}
+
+	proveOne := func(fn *FnDecl) bool {
+		if useStore {
+			key := dg.ProveKey(fn.Name)
+			if hit, ok := store.LookupProve(key); ok {
+				stats.Hits++
+				p.obs = append(p.obs, hit.Obligations...)
+				p.hidden = append(p.hidden, hit.HiddenPromises...)
+				if len(hit.FieldSummary) > 0 {
+					fs := make(map[string]lin, len(hit.FieldSummary))
+					for fld, cl := range hit.FieldSummary {
+						cMap := make(map[string]int64, len(cl.C))
+						for k, v := range cl.C {
+							cMap[k] = v
+						}
+						fs[fld] = lin{c: cMap, k: cl.K}
+					}
+					p.fieldSummaries[fn.Name] = fs
+				}
+				if hit.EndSummary != nil && hit.EndSummary.Valid {
+					fe := fnEnd{fn: fn, gaps: hit.EndSummary.Gaps}
+					for _, ec := range hit.EndSummary.Calls {
+						if cfn := p.funcs[ec.FnName]; cfn != nil {
+							fe.calls = append(fe.calls, endCall{fn: cfn, sp: ec.Span})
+						}
+					}
+					if len(hit.EndSummary.Kept) > 0 {
+						fe.kept = make(map[callClause]bool, len(hit.EndSummary.Kept))
+						for _, kc := range hit.EndSummary.Kept {
+							fe.kept[callClause{callee: kc.Callee, claim: kc.Claim, line: kc.Line, col: kc.Col}] = kc.Held
+						}
+					}
+					cachedEnds[fn.Name] = fe
+				}
+				return true
+			}
+			stats.Misses++
+			beforeObs := len(p.obs)
+			beforeHidden := len(p.hidden)
+			p.proveFn(fn)
+			if p.diag != nil {
+				return false
+			}
+			fnObs := make([]Obligation, len(p.obs)-beforeObs)
+			copy(fnObs, p.obs[beforeObs:])
+			for i := range fnObs {
+				if fnObs[i].Status != "proven" {
+					fnObs[i].Solver = "runtime"
+				} else if fnObs[i].Solver == "z3-smt2" || fnObs[i].Solver == "z3" {
+					fnObs[i].Solver = "z3"
+				} else {
+					fnObs[i].Solver = "builtin"
+				}
+			}
+			entry := &CachedProveEntry{
+				Fn:          fn.Name,
+				Obligations: fnObs,
+			}
+			if len(p.hidden) > beforeHidden {
+				entry.HiddenPromises = append([]HiddenPromise(nil), p.hidden[beforeHidden:]...)
+			}
+			if fs, ok := p.fieldSummaries[fn.Name]; ok && len(fs) > 0 {
+				entry.FieldSummary = make(map[string]cachedLin, len(fs))
+				for fld, l := range fs {
+					cMap := make(map[string]int64, len(l.c))
+					for k, v := range l.c {
+						cMap[k] = v
+					}
+					entry.FieldSummary[fld] = cachedLin{C: cMap, K: l.k}
+				}
+			}
+			pendingEntries[fn.Name] = entry
+			pendingKeys[fn.Name] = key
+			return true
+		}
+		stats.Misses++
+		p.proveFn(fn)
+		return p.diag == nil
+	}
+
 	var mainFn *FnDecl
 	for _, fn := range f.Funcs {
 		if fn.ExternABI != "" || fn.Imported || len(fn.TypeParams) > 0 {
@@ -1153,20 +1250,18 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 			continue
 		}
 		if ctx.Err() != nil {
-			return nil, proveDeadlineDiag(f.Path, ctx)
+			return nil, stats, proveDeadlineDiag(f.Path, ctx)
 		}
-		p.proveFn(fn)
-		if p.diag != nil {
-			return nil, p.diag
+		if !proveOne(fn) {
+			return nil, stats, p.diag
 		}
 	}
 	if mainFn != nil {
 		if ctx.Err() != nil {
-			return nil, proveDeadlineDiag(f.Path, ctx)
+			return nil, stats, proveDeadlineDiag(f.Path, ctx)
 		}
-		p.proveFn(mainFn)
-		if p.diag != nil {
-			return nil, p.diag
+		if !proveOne(mainFn) {
+			return nil, stats, p.diag
 		}
 	}
 	f.Nopanic = nil
@@ -1187,11 +1282,43 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 				f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
 			}
 		} else {
+			if ce, ok := cachedEnds[fn.Name]; ok {
+				f.Ends = append(f.Ends, ce)
+				continue
+			}
 			e, d := p.judgeEnds(fn, rec)
 			if d != nil {
-				return nil, d
+				return nil, stats, d
 			}
 			f.Ends = append(f.Ends, e)
+			if ent, ok := pendingEntries[fn.Name]; ok {
+				canCacheEnd := true
+				for _, g := range e.gaps {
+					if len(g.clauses) > 0 {
+						canCacheEnd = false
+						break
+					}
+				}
+				if canCacheEnd {
+					cfe := &cachedFnEnd{Valid: true, Gaps: e.gaps}
+					for _, ec := range e.calls {
+						if ec.fn != nil {
+							cfe.Calls = append(cfe.Calls, cachedEndCall{FnName: ec.fn.Name, Span: ec.sp})
+						}
+					}
+					for kc, held := range e.kept {
+						cfe.Kept = append(cfe.Kept, cachedKeptClause{
+							Callee: kc.callee, Claim: kc.claim, Line: kc.line, Col: kc.col, Held: held,
+						})
+					}
+					ent.EndSummary = cfe
+				}
+			}
+		}
+	}
+	if useStore {
+		for fnName, ent := range pendingEntries {
+			store.PutProve(pendingKeys[fnName], ent)
 		}
 	}
 	p.obs, f.UnprovenCalls = settleUnread(p.obs, f.Ends)
@@ -1205,7 +1332,7 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 	// elision-only passes (no Z3 calls, never alters f's certificate obligations, and
 	// re-proves each imported body from its AST + runtime-checked requires/ensures so
 	// forged certs can never bypass runtime checks).
-	if !noProofOptFlag {
+	if needElisions && !noProofOptFlag {
 		for _, fn := range f.Funcs {
 			if !fn.Imported || fn.ExternABI != "" || fn.Ghost || len(fn.TypeParams) > 0 || len(fn.Body) == 0 {
 				continue
@@ -1223,12 +1350,12 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, proveDeadlineDiag(f.Path, ctx)
+		return nil, stats, proveDeadlineDiag(f.Path, ctx)
 	}
 	f.Elisions = p.elisions
 	p.obs = append(p.obs, nopanicObligations(f.Nopanic)...)
 	f.proved = slices.Clone(p.obs)
-	return p.obs, nil
+	return p.obs, stats, nil
 }
 
 func proveDeadlineDiag(file string, ctx context.Context) *Diagnostic {

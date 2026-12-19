@@ -93,7 +93,7 @@ func (c *Checker) checkTypeKnown(t TypeRef, sp Span) *Diagnostic {
 		}
 	}
 	switch t.Name {
-	case "", "bool", "str", "f32", "f64":
+	case "", "bool", "str", "f32", "f64", "u8x16", "u8x32", "f32x4", "i32x4":
 		return nil
 	case "Slice", "Ref", "Chan", "Mutex", "Map":
 		if len(inner) == 0 {
@@ -598,7 +598,7 @@ func hasOSMain(f *File) bool {
 // isPureBuiltin reports whether name is an explicitly allowlisted pure builtin
 // with no ambient OS, IO, or concurrency side effects.
 func isPureBuiltin(name string) bool {
-	if strings.HasPrefix(name, "make_slice_") || strings.HasPrefix(name, "make_map:") {
+	if strings.HasPrefix(name, "make_slice_") || strings.HasPrefix(name, "make_map:") || isSimdBuiltin(name) {
 		return true
 	}
 	switch name {
@@ -5379,6 +5379,32 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "bool", Span: ex.Span}, nil
 		case "f32_to_bits", "f64_to_bits", "print_f64", "wrap_add", "wrap_sub", "wrap_mul":
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
+		}
+		if sig, ok := simdBuiltinSigs[ex.Callee]; ok {
+			if isSimdStoreBuiltin(ex.Callee) && len(args) >= 1 {
+				if args[0].Mode != ModeMut {
+					return TypeRef{}, &Diagnostic{
+						ErrorCode:     "E103_IMMUTABLE_MUT",
+						File:          c.file,
+						Span:          args[0].Span,
+						Message:       fmt.Sprintf("%s requires explicit `mut` on target slice", ex.Callee),
+						SuggestedEdit: "pass `mut` on the destination slice argument",
+					}
+				}
+				if id := rootIdent(args[0].Expr); id != nil {
+					if vi, exists := c.vars[id.Name]; exists && !vi.mutable {
+						return TypeRef{}, &Diagnostic{
+							ErrorCode: "E103_IMMUTABLE_MUT",
+							File:      c.file,
+							Span:      args[0].Span,
+							Message:   fmt.Sprintf("cannot mutate immutable slice %q via %s", id.Name, ex.Callee),
+						}
+					}
+				}
+			}
+			rt := builtinType(sig.ret)
+			rt.Span = ex.Span
+			return rt, nil
 		}
 		return TypeRef{Name: "i64", Span: ex.Span}, nil
 	}

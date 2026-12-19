@@ -762,6 +762,28 @@ func (p *prover) checkIndex(seq, idx symVal) bool {
 	return false
 }
 
+// checkSimdRange reports whether [idx .. idx+width-1] is certainly inside seq.
+func (p *prover) checkSimdRange(seq, idx symVal, width int64) bool {
+	if width <= 0 || !seq.hasLen || !idx.hasNum || (seq.ty.Name != "Slice" && seq.ty.Name != "str") || !isIntType(idx.ty.Name) {
+		return false
+	}
+	low := cons{idx.num, ">="}
+	d, ok := safeSubLin(seq.ln, idx.num)
+	if !ok {
+		return false
+	}
+	if d, ok = d.safeAdd(linConst(-width)); !ok {
+		return false
+	}
+	high := cons{d, ">="}
+	lowOK := provesRel(p.bx, p.facts, low)
+	if lowOK && provesRel(p.bx, p.facts, high) {
+		return true
+	}
+	p.guards = append(p.guards, low, high)
+	return false
+}
+
 func (p *prover) evalUnary(x *UnaryExpr) symVal {
 	v := p.eval(x.X)
 	if x.Op == "!" {
@@ -1102,6 +1124,39 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 		if place, _, ok := p.placeOf(x.Args[0].Expr); ok && vals[0].hasLen {
 			p.storePlace(place, symVal{ln: p.oneLonger(vals[0].ln), hasLen: true})
+		}
+		return p.unknownOf(ty)
+	case isSimdBuiltin(x.Callee):
+		if w, isMem := simdLoadStoreWidth(x.Callee); isMem {
+			inside := len(vals) >= 2 && p.checkSimdRange(vals[0], vals[1], w)
+			p.elisions.recordSimd(x, inside)
+			p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
+			if isSimdStoreBuiltin(x.Callee) {
+				return numVal(TypeRef{Name: "i64"}, linConst(0))
+			}
+			return p.unknownOf(ty)
+		}
+		switch x.Callee {
+		case "simd_ctz_u32", "simd_popcount_u32":
+			v := p.unknownOf(TypeRef{Name: "i64"})
+			p.bx.tighten(cons{v.num, ">="})
+			p.bx.tighten(cons{v.num.scale(-1).add(linConst(32)), ">="})
+			return v
+		case "simd_sum_u8x16":
+			v := p.unknownOf(TypeRef{Name: "i64"})
+			p.bx.tighten(cons{v.num, ">="})
+			p.bx.tighten(cons{v.num.scale(-1).add(linConst(4080)), ">="})
+			return v
+		case "simd_sum_u8x32":
+			v := p.unknownOf(TypeRef{Name: "i64"})
+			p.bx.tighten(cons{v.num, ">="})
+			p.bx.tighten(cons{v.num.scale(-1).add(linConst(8160)), ">="})
+			return v
+		case "simd_dot_i8x16":
+			v := p.unknownOf(TypeRef{Name: "i32"})
+			p.bx.tighten(cons{v.num.add(linConst(262144)), ">="})
+			p.bx.tighten(cons{v.num.scale(-1).add(linConst(262144)), ">="})
+			return v
 		}
 		return p.unknownOf(ty)
 	}

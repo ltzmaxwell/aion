@@ -67,6 +67,12 @@ const (
 )
 
 func builtinEffect(callee string) builtinKind {
+	if isSimdStoreBuiltin(callee) {
+		return builtinMutates
+	}
+	if isSimdBuiltin(callee) {
+		return builtinPure
+	}
 	switch callee {
 	case "push", "map_set", "map_del":
 		return builtinMutates

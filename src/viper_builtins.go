@@ -1058,6 +1058,108 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		return fmt.Sprintf("((%s) ? (%s) : (%s))", cv, tv, fv), tty, true
 	}
 
+	// 7. M82 Safe SIMD builtins
+	if sig, ok := simdBuiltinSigs[name]; ok {
+		retTy := builtinType(sig.ret)
+		if w, isMem := simdLoadStoreWidth(name); isMem {
+			if isSimdStoreBuiltin(name) && len(ex.Args) == 3 {
+				place := g.freezeIndexes(buf, ind, ex.Args[0].Expr)
+				pv, _ := g.evalExpr(buf, ind, ex.Args[1].Expr)
+				vv, vty := g.evalExpr(buf, ind, ex.Args[2].Expr)
+				place = g.freezePlace(buf, ind, place)
+				sv, sty := g.evalExpr(buf, ind, place)
+				g.markVprLine(buf, "fn", ex.Span, "simd", "", ex)
+				fmt.Fprintf(buf, "%sassert 0 <= %s && %s + %d <= |%s| // simd: %s\n", ind, pv, pv, w, sv, name)
+				seqVTy := g.viperType(sty)
+				vecVTy := g.viperType(vty)
+				sname := "__aion_" + name
+				enss := []string{"|result| == |_s|"}
+				if sty.Name == "Slice" {
+					if wp := viperIntWidthPred(sty.DType); wp != "" {
+						enss = append(enss, fmt.Sprintf("(forall __ti: Int :: { result[__ti] } 0 <= __ti && __ti < |result| ==> %s(result[__ti]))", wp))
+					}
+				}
+				g.ensureStub(viperStubDecl{
+					name:     sname,
+					isPureFn: true,
+					params: []viperTypedParam{
+						{name: "_s", vtype: seqVTy},
+						{name: "_pos", vtype: "Int"},
+						{name: "_v", vtype: vecVTy},
+					},
+					returns: []viperTypedParam{{name: "_r", vtype: seqVTy}},
+					ensures: enss,
+				})
+				newSeq := fmt.Sprintf("%s(%s, %s, %s)", sname, sv, pv, vv)
+				g.emitWritebackPlace(buf, ind, place, newSeq)
+				g.assertAround(buf, ind, ex.Span, place)
+				return "0", TypeRef{Name: "i64"}, true
+			}
+			if len(ex.Args) == 2 {
+				avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+				sv, pv := avs[0], avs[1]
+				g.markVprLine(buf, "fn", ex.Span, "simd", "", ex)
+				fmt.Fprintf(buf, "%sassert 0 <= %s && %s + %d <= |%s| // simd: %s\n", ind, pv, pv, w, sv, name)
+				seqVTy := g.viperType(atys[0])
+				retVTy := g.viperType(retTy)
+				sname := "__aion_" + name
+				g.ensureStub(viperStubDecl{
+					name:     sname,
+					isPureFn: true,
+					params: []viperTypedParam{
+						{name: "_s", vtype: seqVTy},
+						{name: "_pos", vtype: "Int"},
+					},
+					returns: []viperTypedParam{{name: "_r", vtype: retVTy}},
+				})
+				return fmt.Sprintf("%s(%s, %s)", sname, sv, pv), retTy, true
+			}
+		}
+		avs, atys := g.evalArgsInOrder(buf, ind, ex.Args)
+		wantArgs := strings.Fields(sig.args)
+		params := make([]viperTypedParam, 0, len(avs))
+		evalArgs := make([]string, 0, len(avs))
+		for i, av := range avs {
+			aty := atys[i]
+			vt := g.viperType(aty)
+			if i < len(wantArgs) && wantArgs[i] == "f32" {
+				g.needFloat = true
+				av = viperToFloat(av, aty.Name, "f32")
+				vt = "Flt"
+			}
+			if vt == "" {
+				vt = "Int"
+			}
+			evalArgs = append(evalArgs, av)
+			params = append(params, viperTypedParam{name: fmt.Sprintf("_a%d", i), vtype: vt})
+		}
+		retVTy := g.viperType(retTy)
+		var enss []string
+		switch name {
+		case "simd_ctz_u32", "simd_popcount_u32":
+			enss = append(enss, "0 <= result && result <= 32")
+		case "simd_sum_u8x16":
+			enss = append(enss, "0 <= result && result <= 4080")
+		case "simd_sum_u8x32":
+			enss = append(enss, "0 <= result && result <= 8160")
+		case "simd_movemask_u8x16":
+			enss = append(enss, "0 <= result && result <= 65535")
+		case "simd_movemask_u8x32":
+			enss = append(enss, "inU32(result)")
+		case "simd_dot_i8x16":
+			enss = append(enss, "-262144 <= result && result <= 262144")
+		}
+		sname := "__aion_" + name
+		g.ensureStub(viperStubDecl{
+			name:     sname,
+			isPureFn: true,
+			params:   params,
+			returns:  []viperTypedParam{{name: "_r", vtype: retVTy}},
+			ensures:  enss,
+		})
+		return fmt.Sprintf("%s(%s)", sname, strings.Join(evalArgs, ", ")), retTy, true
+	}
+
 	return "", TypeRef{}, false
 }
 

@@ -31,7 +31,7 @@ var cBuiltins = func() map[string]bool {
 }()
 
 func isCBuiltin(name string) bool {
-	if cBuiltins[name] {
+	if cBuiltins[name] || isSimdBuiltin(name) {
 		return true
 	}
 	for _, pre := range []string{"make_slice_", "make_map:", "make_chan:", "make_mutex:"} {
@@ -112,6 +112,9 @@ func scalarType(name string) bool { return isIntType(name) || name == "bool" }
 // builtinRetType covers bodies the checker did not annotate (imported packages).
 func builtinRetType(ce *CallExpr, arg func(int) TypeRef) TypeRef {
 	n := ce.Callee
+	if sig, ok := simdBuiltinSigs[n]; ok && sig.ret != "" {
+		return builtinType(sig.ret)
+	}
 	if isIntType(n) || isFloatType(n) {
 		return TypeRef{Name: n}
 	}
@@ -486,6 +489,13 @@ func (s *effScan) call(x *CallExpr) {
 			s.eff.all = true
 		}
 		for i, a := range x.Args {
+			if i == 0 && isSimdStoreBuiltin(x.Callee) {
+				// SIMD store overwrites existing slice elements and never changes len(dst).
+				if s.p.typeOf(a.Expr, s.look).Name != "Slice" || s.p.throughRef(a.Expr, s.look) || s.sharedRoot(a.Expr) {
+					s.writePlace(a.Expr)
+				}
+				continue
+			}
 			if a.Mode == ModeMut || (i == 0 && (x.Callee == "push" || x.Callee == "map_set" || x.Callee == "map_del")) {
 				s.writePlace(a.Expr)
 			}

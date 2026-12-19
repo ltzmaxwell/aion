@@ -42,6 +42,7 @@ PKGS=(
     "strings"
     "strconv"
     "proto"
+    "simd"
     # Tier 1: imports Tier 0 packages (13 packages)
     "collections"
     "rand"
