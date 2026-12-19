@@ -351,9 +351,8 @@ func f(share bool) i64 {
     }
     return r.v * 10 + r.w
 }
-~ viper: locks are not modelled; a `nopanic` function may not take one
 > f(false) = 32
-> f(true) stops "exclusivity violation"
+> f(true) stops "exclusivity violation: cannot mutate borrowed Ref[T]"
 
 == with-ref-read-lock
 : Shared reads require `borrow_state >= 0`
@@ -369,9 +368,8 @@ func f(share bool) i64 {
     }
     return got
 }
-~ viper: locks are not modelled; a `nopanic` function may not take one
 > f(false) = 6
-> f(true) stops "exclusivity violation"
+> f(true) stops "exclusivity violation: cannot read Ref[T] while mutably borrowed"
 
 == region-escape
 : pushes a thread-local bump-allocated slab
