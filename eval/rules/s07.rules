@@ -245,7 +245,7 @@ func f(a i64, b i64) i64 {
     s := S{a: a, b: b}
     return s.a - s.b
 }
-~ gno: 64-bit there, as the spec says
+~ gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" (SPEC §7.1, struct rules)
 > f(9223372036854775807, 9223372036854775807) = 0
 > f(-9223372036854775808, 1) stops
 
