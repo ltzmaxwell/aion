@@ -394,3 +394,97 @@ func f(a i64) i64 {
     return root.v * 10 + root.kids[0].v
 }
 > f(1) = 12
+
+== string-index-negative
+func f(i i64) i64 {
+    return str_byte("abc", i)
+}
+~ gno: Gno relies on Go's native string indexing panic instead of "str index ... out of bounds"
+> f(0) = 97
+> f(-1) stops "str index"
+
+== ref-mut-method-nil
+type C struct { v i64 }
+func (mut c C) bump() i64 {
+    c.v = c.v + 1
+    return c.v
+}
+func f(a i64) i64 {
+    var r Ref[C] = nil
+    if a > 0 { r = new(C{v: a}) }
+    return r.bump()
+}
+~ gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
+> f(7) = 8
+> f(0) stops "nil Ref[T] dereference"
+
+== nil-interface-call
+type I interface { get() i64 }
+type C struct { v i64 }
+func (c C) get() i64 { return c.v }
+type B struct { x I }
+func f(a i64) i64 {
+    var b B = B{}
+    if a > 0 { b.x = C{v: a} }
+    return b.x.get()
+}
+~ gno: Gno emits no explicit nil check on an interface method call, so Go stops with its own nil-pointer panic instead of "nil interface method call"
+> f(7) = 7
+> f(0) stops "nil interface method call"
+
+== nil-func-call
+type B struct { g func(i64) i64 }
+func add1(x i64) i64 { return x + 1 }
+func f(a i64) i64 {
+    var b B = B{}
+    if a > 0 { b.g = add1 }
+    return b.g(a)
+}
+> f(7) = 8
+> f(0) stops "nil function value call"
+
+== mutex-nil
+type B struct { m Mutex[i64] }
+func f(a i64) i64 {
+    var b B = B{}
+    if a > 0 { b.m = make(Mutex[i64], a) }
+    var out i64 = 0
+    with mut x := b.m {
+        x = x + 1
+        out = x
+    }
+    return out
+}
+> f(7) = 8
+> f(0) stops "nil Mutex[T] dereference"
+
+== simd-load-bounds
+func f(pos i64) i64 {
+    var xs []u8 = make([]u8, 16)
+    xs[0] = 255
+    v := simd_load_u8x16(xs, pos)
+    return simd_movemask_u8x16(v)
+}
+> f(0) = 1
+> f(1) stops "simd_load_u8x16 bounds check failed"
+> f(-1) stops "simd_load_u8x16 bounds check failed"
+
+== simd-load-str-bounds
+func f(pos i64) i64 {
+    v := simd_load_str_u8x16("0123456789abcdef", pos)
+    return simd_movemask_u8x16(v)
+}
+> f(0) = 0
+> f(1) stops "simd_load_str_u8x16 bounds check failed"
+> f(-1) stops "simd_load_str_u8x16 bounds check failed"
+
+== simd-store-bounds
+func f(pos i64) i64 {
+    var xs []u8 = make([]u8, 16)
+    v := simd_splat_u8x16(7)
+    simd_store_u8x16(mut xs, pos, v)
+    return i64(xs[0])
+}
+> f(0) = 7
+> f(1) stops "simd_store_u8x16 bounds check failed"
+> f(-1) stops "simd_store_u8x16 bounds check failed"

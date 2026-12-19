@@ -539,3 +539,52 @@ func f(n i64) i64 {
     return -1
 }
 > f(3) = 30
+
+== with-ref-double-lock
+type C struct { v i64  w i64 }
+func f(share bool) i64 {
+    var r Ref[C] = new(C{v: 1, w: 2})
+    var s Ref[C] = r
+    if !share { s = new(C{v: 5, w: 6}) }
+    with mut x := r.v {
+        with mut y := s.w {
+            x = 3
+            y = 4
+        }
+    }
+    return r.v * 10 + s.w
+}
+> f(false) = 34
+> f(true) stops "exclusivity violation: Ref[T] is already borrowed"
+
+== call-aliased-ref
+type C struct { v i64 }
+func bump(mut a Ref[C], b Ref[C]) i64 {
+    a.v = a.v + b.v
+    return a.v
+}
+func f(share bool) i64 {
+    var r Ref[C] = new(C{v: 1})
+    var s Ref[C] = r
+    if !share { s = new(C{v: 2}) }
+    return bump(mut r, s)
+}
+~ gno: Gno emits no runtime aliasing check for mut Ref[T] arguments and returns 2 instead of stopping
+> f(false) = 3
+> f(true) stops "exclusivity violation: aliased Ref[T] in call to"
+
+== call-aliased-ref-field
+type C struct { v i64 }
+func add2(mut a i64, mut b i64) i64 {
+    a = a + 1
+    b = b + 2
+    return a + b
+}
+func f(share bool) i64 {
+    var r Ref[C] = new(C{v: 1})
+    var s Ref[C] = r
+    if !share { s = new(C{v: 2}) }
+    return add2(mut r.v, mut s.v)
+}
+> f(false) = 6
+> f(true) stops "exclusivity violation: aliased Ref[T] in call to"
