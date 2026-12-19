@@ -312,6 +312,18 @@ func f(a i64) i64 {
 > f(7) = 5
 > f(0) stops "nil Ref[T] dereference"
 
+== ref-val-method-nil
+type C struct { v i64 }
+func (c C) get() i64 { return c.v }
+func f(a i64) i64 {
+    var r Ref[C] = nil
+    if a > 0 { r = new(C{v: a}) }
+    return r.get()
+}
+~ gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
+> f(7) = 7
+> f(0) stops "nil Ref[T] dereference"
+
 == channel-element-send
 : Their element type `T` MUST be `Send`
 type C struct { v i64 }
