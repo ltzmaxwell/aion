@@ -253,6 +253,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 ### §7.1 Inline Specification Clauses
 - `requires <expr>`: Function precondition. Checked statically at call sites (`E301_CONTRACT_VIOLATION` when provably violated) and enforced at runtime on function entry (`"precondition failed"`).
 - `ensures <expr>`: Function postcondition over return value (`result`, or `r0`/`r1`... for multi-return) and entry-state expressions (`old(x)`, `old(len(xs))`). Provably false postconditions fail with `E302_POSTCONDITION_UNPROVEN` and a concrete `counterexample`. Enforced at runtime if not proven.
+- `preserves <expr>`: Static preservation clause checked by `--viper` (remains `tier2_pending` in the built-in prover). Not evaluated at runtime and emits no runtime check.
 - `invariant <expr>` (on `for` loops): Checked inductively (entry + preservation -> `E308_INVARIANT_UNPROVEN` if violated) and enforced at runtime unless proven.
   It must also hold at every `break` and `continue`.
 - `invariant (x) <expr>` (on `struct` declarations): A rule every whole value of the struct keeps. No function receives, returns, stores or copies a value that breaks it: the check is proven, or the program stops (`"struct invariant of S failed"`); a rule that is always broken at a check is refused (`E301_CONTRACT_VIOLATION`). `--viper` and runnable `emit-gno` output use the same points:

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,11 +22,21 @@ func TestCheckKindTableIntegrity(t *testing.T) {
 		}
 		seenNames[info.Name] = true
 	}
-	wantViper := checkKindMsgsFor(func(k CheckKindInfo) bool { return k.ViperLeftOut })
+	wantViper := []string{
+		"exclusivity violation: Ref[T] is already borrowed",
+		"exclusivity violation: cannot read Ref[T] while mutably borrowed",
+		"exclusivity violation: cannot mutate borrowed Ref[T]",
+		"stack overflow: recursion depth limit exceeded",
+		"stack overflow: thread stack exhausted",
+		"nil interface method call",
+		"number too large in a struct invariant",
+	}
 	if !slices.Equal(viperLeavesOut, wantViper) {
 		t.Fatalf("viperLeavesOut out of sync with checkKindTable:\ngot:  %v\nwant: %v", viperLeavesOut, wantViper)
 	}
-	wantLean := checkKindMsgsFor(func(k CheckKindInfo) bool { return k.LeanLeftOut })
+	wantLean := []string{
+		"number too large in a struct invariant",
+	}
 	if !slices.Equal(leanLeavesOut, wantLean) {
 		t.Fatalf("leanLeavesOut out of sync with checkKindTable:\ngot:  %v\nwant: %v", leanLeavesOut, wantLean)
 	}
@@ -272,5 +284,139 @@ func main() i64 { return f(1, 2, make([]i64, 2), 0) }
 	}
 	if !strings.Contains(csrc, "aion_add_i64(") || !strings.Contains(csrc, "AionSliceI64_get_unchecked(") || !strings.Contains(csrc, "AionSliceI64_get(") {
 		t.Fatalf("expected both checked and unchecked ops in C output")
+	}
+}
+
+// Regression test: multi-return chan_recv on Chan[u8] must preserve u8 arithmetic width
+// so `v + 1` emits `aion_add_u8` and stops on 255 + 1 instead of widening to i64.
+func TestMeaningMultiReturnChanU8ArithWidth(t *testing.T) {
+	src := `package main
+func main() i64 {
+    ch := make(Chan[u8], 1)
+    chan_send(ch, u8(255))
+    v, ok := chan_recv(ch)
+    if !ok { return 0 }
+    c := v + 1
+    return i64(c)
+}
+`
+	f, d := parseFile("chan_u8.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkAndLower(f); d != nil {
+		t.Fatalf("checkAndLower: %+v", d)
+	}
+	var sawU8Add bool
+	for _, am := range f.Meaning.Arith {
+		if am.Op == "+" && am.IntType == "u8" {
+			sawU8Add = true
+		}
+	}
+	if !sawU8Add {
+		t.Fatalf("expected lowered ArithMeaning for `+` with IntType=u8")
+	}
+	csrc, err := genC(f)
+	if err != nil {
+		t.Fatalf("genC: %v", err)
+	}
+	if !strings.Contains(csrc, "aion_add_u8(") {
+		t.Fatalf("expected aion_add_u8 in generated C, got:\n%s", csrc)
+	}
+	bin := filepath.Join(t.TempDir(), "chan_u8")
+	if err := buildNative(f, bin, nil); err != nil {
+		t.Fatalf("buildNative: %v", err)
+	}
+	out, err := exec.Command(bin).CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected u8 overflow stop on 255 + 1, got exit 0")
+	}
+	if !strings.Contains(string(out), "integer overflow") {
+		t.Fatalf("expected integer overflow message, got: %s", out)
+	}
+}
+
+func TestGenCFailsOnMissingFnMeaningOrLoopInv(t *testing.T) {
+	src := `package main
+func f(n i64) i64
+    requires n >= 0
+    ensures result >= 0
+{
+    var i i64 = 0
+    for i < n
+        invariant i >= 0
+    {
+        i = i + 1
+    }
+    return i
+}
+func main() i64 { return f(3) }
+`
+	parseChecked := func() *File {
+		f, d := parseFile("missing_fn_inv.ao", src)
+		if d != nil {
+			t.Fatalf("parse: %+v", d)
+		}
+		if d := lowerUnit(f); d != nil {
+			t.Fatalf("lowerUnit: %+v", d)
+		}
+		if d := checkAndLower(f); d != nil {
+			t.Fatalf("checkAndLower: %+v", d)
+		}
+		return f
+	}
+	// 1. Missing FnMeaning must fail loudly rather than dropping requires/ensures.
+	f1 := parseChecked()
+	delete(f1.Meaning.Fns, f1.Funcs[0])
+	if _, err := genC(f1); err == nil || !strings.Contains(err.Error(), "missing lowered FnMeaning") {
+		t.Fatalf("expected genC failure on missing FnMeaning, got: %v", err)
+	}
+	// 2. Missing non-spec-only loop invariant check must fail loudly.
+	f2 := parseChecked()
+	for k := range f2.Meaning.InvLink {
+		delete(f2.Meaning.InvLink, k)
+	}
+	if _, err := genC(f2); err == nil || !strings.Contains(err.Error(), "missing lowered loop invariant") {
+		t.Fatalf("expected genC failure on missing loop invariant check, got: %v", err)
+	}
+}
+
+func TestLowerMeaningPreserveProvenAfterSplice(t *testing.T) {
+	src := `package main
+func f(a i64) i64
+    requires a >= 0 && a <= 10
+{
+    return a + 1
+}
+func main() i64 { return f(1) }
+`
+	f, d := parseFile("splice_preserve.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkAndLower(f); d != nil {
+		t.Fatalf("checkAndLower: %+v", d)
+	}
+	if _, pd := proveFile(f); pd != nil {
+		t.Fatalf("proveFile: %+v", pd)
+	}
+	// Splice a new statement at the front of f.Body (mimicking test_runner.go).
+	splicedAdd := &BinaryExpr{Op: "+", Left: &IdentExpr{Name: "a"}, Right: &IntLitExpr{Val: 2}}
+	splicedStmt := &VarDeclStmt{Name: "__spliced", Init: splicedAdd}
+	origRet := f.Funcs[0].Body[0].(*ReturnStmt)
+	origAdd := origRet.Value
+	f.Funcs[0].Body = append([]Stmt{splicedStmt}, f.Funcs[0].Body...)
+	lowerMeaningPreserveProven(f)
+	if am := f.Meaning.Arith[origAdd]; am == nil || !am.AllChecksProven() {
+		t.Fatalf("expected original proven add check to stay proven after splice")
+	}
+	if am := f.Meaning.Arith[splicedAdd]; am == nil || am.AllChecksProven() {
+		t.Fatalf("expected newly spliced add check to remain unproven")
 	}
 }

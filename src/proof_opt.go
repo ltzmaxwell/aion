@@ -113,11 +113,9 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 		stats.TotalElided())
 }
 
-// mergeViperElisions safely merges AST safety checks proven by Viper (Silicon/Carbon)
-// into `f.Elisions` when `--viper-opt` is explicitly enabled.
-// Soundness rule: only functions whose `requires` clauses are ALL runtime-enforced
-// (zero `isSpecOnlyExpr`/ghost preconditions) and that were verified with `-check-overflow`,
-// non-vacuity (`Vacuity=true`), and `0` dropped functions may elide body checks.
+// mergeViperElisions marks lowered CheckNodes proven by Viper (Silicon/Carbon)
+// on `f.Meaning` when `--viper-opt` is explicitly enabled, keeping only functions
+// with all-runtime requires, -check-overflow, Vacuity=true, and 0 dropped fns.
 func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int {
 	if f == nil || f.Meaning == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0

@@ -106,11 +106,14 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 func (g *cgen) emitRuleFn(out *bytes.Buffer, head string, sd *StructDecl) {
 	savedBuf, savedElisions := g.buf, g.elisions
 	var body bytes.Buffer
-	g.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
+	if owner := g.meaning.StructInvOwners[sd]; owner != nil {
+		g.fn = owner
+	} else {
+		g.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
+	}
 	g.buf, g.elisions, g.fnRules, g.traceActive = &body, nil, nil, false
 	g.cnames, g.paramVars, g.alwaysGhost, g.inDefer = nil, nil, nil, false
 	g.resetOrder(nil, nil)
-	g.wideInts = true
 	fmt.Fprintf(&body, "%s {\n", head)
 	for _, pt := range g.rules.partsOf(sd).run {
 		g.scopes = []*cscope{{vars: map[string]*cvar{pt.binder: {name: pt.binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
@@ -123,15 +126,15 @@ func (g *cgen) emitRuleFn(out *bytes.Buffer, head string, sd *StructDecl) {
 	}
 	body.WriteString("    return 1;\n}\n")
 	out.Write(body.Bytes())
-	g.wideInts, g.scopes = false, nil
+	g.scopes = nil
 	g.buf, g.elisions = savedBuf, savedElisions
 }
 
 // ruleFail is the statement that stops the program when test is false.
 func (g *cgen) ruleFail(test, ty string, sp Span) string {
 	_, name, _ := strings.Cut(ty, ":")
-	msg := structRuleMsg(&StructDecl{Name: name}, g.fn.Name, sp.Line)
-	return fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(%s);", test, cStrLit(msg))
+	cleanName := strings.ReplaceAll(name, "\"", "")
+	return fmt.Sprintf("if (AION_UNLIKELY(!%s)) %s;", test, formatCheckFailC(CheckStructRule, cleanName, g.fn.Name, sp.Line))
 }
 
 // ownRule is the check of the struct at ptr, or "" when it has no rule or the check is proven.
@@ -174,7 +177,11 @@ func (g *cgen) firstRuled(ty string) string {
 }
 
 func (g *cgen) dropRule(key ruleKey, sp Span) bool {
-	chk := g.meaning.EnsureRuleCheck(g.fn, key, sp)
+	chk := g.meaning.RuleLink[key]
+	if chk == nil {
+		g.fail(sp, "internal: missing lowered struct rule check (%T %q #%d)", key.node, key.name, key.idx)
+		return false
+	}
 	if chk.IsProven() {
 		if g.elisions != nil {
 			g.elisions.Stats.StructRulesElided++

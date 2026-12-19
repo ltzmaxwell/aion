@@ -818,7 +818,6 @@ type cgen struct {
 	lent           []string        // checks to run after the C call being emitted
 	arounds        *[]around       // when set, collects the structs a `mut` place goes through
 	inRequires     bool
-	wideInts       bool // integer arithmetic is exact: the body of a struct rule
 }
 
 func (g *cgen) exprUsesGhost(e Expr) bool {
@@ -1889,9 +1888,13 @@ func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
 		if ty, ok := g.lookupOpt(recvName); ok && (strings.HasPrefix(ty, "struct:") || isStructPtr(ty) || strings.HasPrefix(ty, "ref:")) {
 			sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
 			if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
+				recvExpr := &IdentExpr{Name: recvName, Span: ce.Span}
+				if cm := g.meaning.Calls[ce]; cm != nil && cm.MethodRecv != nil {
+					recvExpr = cm.MethodRecv
+				}
 				args := append([]CallArg{{
 					Mode: mfn.Params[0].Mode,
-					Expr: &IdentExpr{Name: recvName, Span: ce.Span},
+					Expr: recvExpr,
 					Span: ce.Span,
 				}}, ce.Args...)
 				return mfn, args, true
@@ -2339,15 +2342,18 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 	for n, v := range g.scopes[0].vars {
 		g.paramVars[n] = v
 	}
-	if fm := g.meaning.Fns[fn]; fm != nil {
-		for _, chk := range fm.Requires {
-			g.inRequires = true
-			c, t := g.expr(chk.CondExpr)
-			g.inRequires = false
-			g.flushPre("    ")
-			fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) %s;\n", g.val(c, t, t), formatCheckFailC(chk.Kind, fn.Name, chk.Span.Line))
-			g.flushTemps("    ")
-		}
+	fm := g.meaning.Fns[fn]
+	if fm == nil {
+		g.fail(fn.Span, "internal: missing lowered FnMeaning for %q", fn.Name)
+		return
+	}
+	for _, chk := range fm.Requires {
+		g.inRequires = true
+		c, t := g.expr(chk.CondExpr)
+		g.inRequires = false
+		g.flushPre("    ")
+		fmt.Fprintf(buf, "    if (AION_UNLIKELY(!(%s))) %s;\n", g.val(c, t, t), formatCheckFailC(chk.Kind, fn.Name, chk.Span.Line))
+		g.flushTemps("    ")
 	}
 }
 
@@ -2563,7 +2569,11 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.fnRules = g.rules.of(fn)
 	g.scanDefers(fn.Body)
 	fm := g.meaning.Fns[fn]
-	needsCallGuard := fm != nil && fm.CallDepthCheck != nil
+	if fm == nil {
+		g.fail(fn.Span, "internal: missing lowered FnMeaning for %q", fn.Name)
+		return
+	}
+	needsCallGuard := fm.CallDepthCheck != nil
 	g.traceActive = g.fnNeedsTrace(fn)
 	var buf bytes.Buffer
 	g.buf = &buf
@@ -2949,8 +2959,13 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			g.emitSwitch(s, indent, arena)
 		case *WhileStmt:
 			for invIdx, inv := range s.Invariants {
-				pair, ok := g.meaning.InvLink[invKey{stmt: s, idx: invIdx}]
+				k := invKey{stmt: s, idx: invIdx}
+				if g.meaning.InvSpecOnly[k] {
+					continue
+				}
+				pair, ok := g.meaning.InvLink[k]
 				if !ok || pair[0] == nil {
+					g.fail(inv.Span, "internal: missing lowered loop invariant entry check")
 					continue
 				}
 				if pair[0].IsProven() {
@@ -2993,8 +3008,13 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 				fmt.Fprintf(buf, "%s    %s: ;\n", indent, contTarget.label)
 			}
 			for invIdx, inv := range s.Invariants {
-				pair, ok := g.meaning.InvLink[invKey{stmt: s, idx: invIdx}]
+				k := invKey{stmt: s, idx: invIdx}
+				if g.meaning.InvSpecOnly[k] {
+					continue
+				}
+				pair, ok := g.meaning.InvLink[k]
 				if !ok || pair[1] == nil {
+					g.fail(inv.Span, "internal: missing lowered loop invariant body check")
 					continue
 				}
 				if pair[1].IsProven() {
@@ -3332,7 +3352,10 @@ func (g *cgen) emitReturnUnwindAndEnsures(indent string, isMulti bool) {
 	}
 	g.inEnsures = true
 	g.usePre = false
-	if fm := g.meaning.Fns[g.fn]; fm != nil {
+	fm := g.meaning.Fns[g.fn]
+	if fm == nil {
+		g.fail(g.fn.Span, "internal: missing lowered FnMeaning for %q", g.fn.Name)
+	} else {
 		for _, chk := range fm.Ensures {
 			if chk.IsProven() && len(g.defers) == 0 {
 				if g.elisions != nil {
@@ -3674,6 +3697,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			return c, t
 		case ArithChecked:
 			ty := am.IntType
+			if isIntType(t) && ty != t {
+				g.fail(ex.Span, "internal: lowered unary %q type %q disagrees with %q", ex.Op, ty, t)
+			}
 			if isSignedIntType(ty) {
 				if am.AllChecksProven() {
 					if g.elisions != nil {
@@ -3894,10 +3920,6 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
 				return c, t
 			}
-		} else if g.wideInts {
-			if c, t, ok := g.wideBinary(ex.Op, lc, lt, rc, rt); ok {
-				return c, t
-			}
 		}
 		if (lt == "nil" || rt == "nil") && (ex.Op == "==" || ex.Op == "!=") {
 			return fmt.Sprintf("((%s) %s (%s))", lc, ex.Op, rc), "bool"
@@ -3920,6 +3942,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 				return "0", "i64"
 			}
 			ty := am.IntType
+			if expected := resolveBinArithType(ex.Op, ex.Left, ex.Right, lt, rt); expected != ty {
+				g.fail(ex.Span, "internal: lowered binary %q type %q disagrees with %q", ex.Op, ty, expected)
+			}
 			if ty == "flit" {
 				return fmt.Sprintf("(%s %s %s)", lc, ex.Op, rc), "flit"
 			}
@@ -3960,6 +3985,9 @@ func (g *cgen) exprText(e Expr) (string, string) {
 			if am == nil {
 				g.fail(ex.Span, "internal: missing lowered meaning for shift %q", ex.Op)
 				return "0", "i64"
+			}
+			if (lt == "u64") != (am.LeftType == "u64") {
+				g.fail(ex.Span, "internal: lowered shift %q left type %q disagrees with %q", ex.Op, am.LeftType, lt)
 			}
 			fnOp := "shl"
 			if ex.Op == ">>" {

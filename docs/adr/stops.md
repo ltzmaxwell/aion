@@ -86,7 +86,7 @@ Every stop below is part of the core Aion language semantics (SPEC.md §2–§7)
 | `"assertion failed at line %d"` (`assert(cond)`) | §7.1 | `codegen_c.go:4728` | — | `nopanic.go:349` | `viper_builtins.go:862` | `codegen_gno.go:1237, 1598, 1604`, `codegen_gno_builtins.go:16` | refused | `assert-stops`, `path-ends-in-assert` |
 | `<user msg>` (`assert(cond, msg)`) | §7.1 | `codegen_c.go:4733` | — | `nopanic.go:349` | `viper_builtins.go:862` | `codegen_gno_builtins.go:23` | refused | `assert-message` |
 
-*Note on `preserves`:* SPEC.md:315 currently promises `preserves` only for `--viper` (SPEC §7.1 has no `preserves` entry, and `codegen_c.go` emits runtime checks only for `requires` and `ensures`). Step 2 will decide whether runtime-evaluable `preserves` becomes a check node and add the matching SPEC §7.1 entry.
+*Decision on `preserves`:* `preserves` is Viper-only (no runtime check node; remains `tier2_pending` in the built-in prover). Documented in SPEC §7.1 alongside `requires` and `ensures`.
 
 *Note on Viper-only static proof assertions (no C trap):* `viper_emit.go:1344, 1454, 1535, 1575, 1969, 1980, 2015, 2811-2847, 3208, 3249, 3393-3401, 4902-5157, 5280`, `viper_builtins.go:871, 949`, and `viper_runner.go:532` emit `assert` for `proof_assert`, `decreases` termination measures, ghost-purity guards, `Mutex`/`Chan` resource invariants, and vacuity probes.
 
@@ -101,7 +101,7 @@ These stops live in `codegen_c.go`, `runtime_sys.go`, and `runtime_threads.go` t
 | `"%s ended without returning a value"` | `codegen_c.go:2525` | Statically prevented by `checkExits` (`E200_TYPE_ERROR`); Gno equivalent: `panic("unreachable")` at `codegen_gno.go:1080`. |
 | `"push on nil slice"` | `runtime_sys.go:200` | Unreachable in pure Aion (zero-initialized slices allocate an empty header). |
 | `"map_set on nil map"` | `runtime_sys.go:374, 492` | Unreachable in pure Aion (zero-initialized maps allocate an empty header). |
-| `"negative allocation size"` / `"allocation size overflow"` / `"slice growth overflow"` / `"map growth overflow"` / `"out of memory"` | `codegen_c.go:67, 96, 108, 134, 137, 144, 150, 188, 208`, `runtime_sys.go:202, 214, 385, 503` | Host OOM / size-overflow guards. |
+| `"negative allocation size"` / `"allocation size overflow"` / `"slice allocation size overflow"` / `"slice growth overflow"` / `"map growth overflow"` / `"out of memory"` | `codegen_c.go:67, 96, 108, 134, 137, 144, 150, 188, 208`, `runtime_sys.go:153, 202, 214, 385, 503` | Host OOM / size-overflow guards (`mem_safety_test.go`). |
 | `"sandbox violation: memory limit exceeded (%lld > %lld bytes)"` (`exit(98)`) | `codegen_c.go:76-77, 101-102` | Sandbox memory cap (`sandbox_test.go`, `mcp_sandbox_redteam_test.go`). |
 | `"aion leak detected: %lld live allocs"` | `codegen_c.go:1322` | Test-runner exit invariant (every `TestRuleTable` and `aionc test` run enforces 0 leaks). |
 | `"invalid or already-joined thread handle"` | `runtime_threads.go:546` | Tested by `s05.rules:520` (`thread-joined-twice`). |

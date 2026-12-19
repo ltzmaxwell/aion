@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -30,13 +31,17 @@ type mlVar struct {
 }
 
 type meaningLowerer struct {
-	f         *File
-	m         *Meaning
-	cg        *cgen // read-only type mapper reusing cgen's valTy/fieldValTy rules
-	fn        *FnDecl
-	fm        *FnMeaning
-	scopes    []map[string]mlVar
-	exactMode bool
+	f          *File
+	m          *Meaning
+	cg         *cgen // read-only type mapper reusing cgen's valTy/fieldValTy/rule helpers
+	rp         *rulePlan
+	fn         *FnDecl
+	fm         *FnMeaning
+	fnRules    *fnRules
+	scopes     []map[string]mlVar
+	exactMode  bool
+	inRequires bool
+	inEnsures  bool
 }
 
 // lowerMeaning populates f.Meaning with explicit CheckNodes and semantic modes.
@@ -45,11 +50,13 @@ func lowerMeaning(f *File) *Meaning {
 		return nil
 	}
 	m := newMeaning(f)
+	rp := rulesOf(f)
 	cg := &cgen{
 		structs: map[string]*StructDecl{},
 		enums:   map[string]*EnumDecl{},
 		ifaces:  map[string]*InterfaceDecl{},
 		funcs:   map[string]*FnDecl{},
+		rules:   rp,
 	}
 	for _, sd := range f.Structs {
 		cg.structs[sd.Name] = sd
@@ -63,16 +70,24 @@ func lowerMeaning(f *File) *Meaning {
 	for _, fn := range f.Funcs {
 		cg.funcs[fn.Name] = fn
 	}
-	l := &meaningLowerer{f: f, m: m, cg: cg}
+	l := &meaningLowerer{f: f, m: m, cg: cg, rp: rp}
 
 	// Lower struct invariants in exact arithmetic mode (SPEC §7.1).
-	rp := rulesOf(f)
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 || len(sd.Invariants) == 0 {
 			continue
 		}
-		l.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
-		l.fm = nil
+		owner := &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
+		fm := &FnMeaning{
+			Fn:       owner,
+			LoopInvs: map[invKey][2]*CheckNode{},
+			Rules:    map[ruleKey]*CheckNode{},
+		}
+		m.StructInvOwners[sd] = owner
+		m.Fns[owner] = fm
+		l.fn = owner
+		l.fm = fm
+		l.fnRules = nil
 		l.exactMode = true
 		for _, pt := range rp.partsOf(sd).run {
 			l.scopes = []map[string]mlVar{{pt.binder: {ty: "structptr:" + sd.Name}}}
@@ -112,8 +127,6 @@ func lowerMeaningPreserveProven(f *File) *Meaning {
 	for k, oc := range old.RuleLink {
 		if nc := m.RuleLink[k]; nc != nil {
 			nc.State = oc.State
-		} else if oc.State == elisionProven {
-			m.EnsureRuleCheck(oc.Fn, k, oc.Span).State = oc.State
 		}
 	}
 	return m
@@ -231,6 +244,147 @@ func (l *meaningLowerer) fnNeedsCallGuard(fn *FnDecl) bool {
 	return found
 }
 
+func (l *meaningLowerer) lowerRuleCheck(key ruleKey, sp Span) {
+	l.m.addRuleCheck(l.fn, key, sp)
+}
+
+func (l *meaningLowerer) wholeUseNeedsRule(e Expr, ty string) bool {
+	if l.fnRules == nil || l.inEnsures || l.inRequires {
+		return false
+	}
+	if id, ok := e.(*IdentExpr); ok {
+		if v, ok2 := l.lookup(id.Name); !ok2 || v.ghost {
+			return false
+		}
+	}
+	r := l.fnRules.varOf(e, true)
+	if r.missing {
+		return l.cg.holdsRule(strings.Replace(ty, "structptr:", "struct:", 1))
+	}
+	return r.written && l.cg.ruledStruct(ty) != nil
+}
+
+func (l *meaningLowerer) lowerWholeUseRule(e Expr, ty string) {
+	if l.wholeUseNeedsRule(e, ty) {
+		l.lowerRuleCheck(ruleKey{node: e}, e.exprSpan())
+	}
+}
+
+func (l *meaningLowerer) lowerMutAround(e Expr, owner any, sp Span) {
+	if l.fnRules == nil {
+		return
+	}
+	var count int
+	var walk func(ex Expr) string
+	walk = func(ex Expr) string {
+		switch x := ex.(type) {
+		case *IdentExpr:
+			if v, ok := l.lookup(x.Name); ok {
+				return v.ty
+			}
+			return ""
+		case *FieldExpr:
+			bt := walk(x.X)
+			if strings.HasPrefix(bt, "struct:") || strings.HasPrefix(bt, "structptr:") {
+				sn := strings.TrimPrefix(strings.TrimPrefix(bt, "structptr:"), "struct:")
+				if l.cg.ruledStruct("struct:"+sn) != nil {
+					if _, isVar := x.X.(*IdentExpr); !isVar {
+						count++
+					}
+				}
+				return l.cg.fieldValTy(sn, x.Field)
+			}
+			if sn, isRef := refBaseOf(bt); isRef {
+				if l.cg.ruledStruct("struct:"+sn) != nil {
+					count++
+				}
+				return l.cg.fieldValTy(sn, x.Field)
+			}
+		case *IndexExpr:
+			var bt string
+			if x.BaseExpr != nil {
+				bt = walk(x.BaseExpr)
+			} else if v, ok := l.lookup(x.Base); ok {
+				bt = v.ty
+			}
+			if strings.HasPrefix(bt, "slice:") {
+				bt = l.cg.sliceElemValTy(bt)
+			}
+			for range x.Rest {
+				if strings.HasPrefix(bt, "slice:") {
+					bt = l.cg.sliceElemValTy(bt)
+				}
+			}
+			return bt
+		}
+		return ""
+	}
+	walk(e)
+	for i := 1; i <= count; i++ {
+		l.lowerRuleCheck(ruleKey{node: owner, idx: i}, sp)
+	}
+}
+
+func (l *meaningLowerer) lowerRefAfterRules(st Stmt) {
+	if l.fnRules == nil {
+		return
+	}
+	for _, n := range l.fnRules.after[st] {
+		v, ok := l.lookup(n)
+		if !ok || !strings.HasPrefix(v.ty, "ref:") {
+			continue
+		}
+		if l.cg.ruledStruct("struct:"+strings.TrimPrefix(v.ty, "ref:")) != nil {
+			l.lowerRuleCheck(ruleKey{node: st, name: n}, st.stmtSpan())
+		}
+	}
+}
+
+func (l *meaningLowerer) resolveMultiRetTys(ce *CallExpr) []string {
+	if ce == nil {
+		return nil
+	}
+	if fn := l.resolveDirectFn(ce); fn != nil && len(fn.RetTypes) > 0 {
+		out := make([]string, len(fn.RetTypes))
+		for i, rt := range fn.RetTypes {
+			out[i] = l.cg.valTy(rt)
+		}
+		return out
+	}
+	if strings.HasPrefix(ce.Callee, "chan_") && strings.Contains(ce.Callee, "recv") && len(ce.Args) > 0 {
+		chTy := ""
+		if id, ok := ce.Args[0].Expr.(*IdentExpr); ok {
+			if v, ok2 := l.lookup(id.Name); ok2 {
+				chTy = v.ty
+			}
+		} else if tr, ok := l.f.ExprTypes[ce.Args[0].Expr]; ok && tr.Name != "" {
+			chTy = l.cg.valTy(tr)
+		}
+		if strings.HasPrefix(chTy, "chan:") {
+			return []string{l.cg.elemValTyFromKey(strings.TrimPrefix(chTy, "chan:")), "bool"}
+		}
+	}
+	if idx := strings.IndexByte(ce.Callee, '.'); idx > 0 {
+		recvName, methName := ce.Callee[:idx], ce.Callee[idx+1:]
+		if v, ok := l.lookup(recvName); ok {
+			if strings.HasPrefix(v.ty, "iface:") {
+				if iface := l.cg.ifaces[strings.TrimPrefix(v.ty, "iface:")]; iface != nil {
+					for _, im := range iface.Methods {
+						if im.Name == methName && len(im.RetTypes) > 0 {
+							out := make([]string, len(im.RetTypes))
+							for i, rt := range im.RetTypes {
+								out[i] = l.cg.valTy(rt)
+							}
+							return out
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 	fm := &FnMeaning{
 		Fn:       fn,
@@ -240,6 +394,7 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 	l.m.Fns[fn] = fm
 	l.fn = fn
 	l.fm = fm
+	l.fnRules = l.rp.of(fn)
 	l.scopes = nil
 	l.pushScope()
 	for _, p := range fn.Params {
@@ -258,6 +413,7 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 			Span:   fn.Span,
 		})
 	}
+	l.inRequires = true
 	for ci, ct := range fn.Contracts {
 		if ct.Kind == "requires" && !isSpecOnlyExpr(ct.Expr) && !l.exprUsesGhost(ct.Expr) {
 			l.lowerExpr(ct.Expr)
@@ -272,12 +428,29 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 			fm.Requires = append(fm.Requires, chk)
 		}
 	}
+	l.inRequires = false
 	l.lowerStmts(fn.Body)
+	// Lower exit struct-rule checks for mutated `mut` parameters.
+	if l.fnRules != nil {
+		for _, p := range fn.Params {
+			if p.Mode != ModeMut || p.Ghost || !l.fnRules.vars[p.Name].written {
+				continue
+			}
+			if l.cg.ruledStruct(l.cg.paramValTy(p)) != nil {
+				l.lowerRuleCheck(ruleKey{node: fn, name: p.Name}, fn.Span)
+			}
+		}
+	}
 	// Lower runtime ensures with `result` in scope.
 	l.pushScope()
-	if fn.RetType.Name != "" && fn.RetType.Name != "void" && len(fn.RetTypes) == 0 {
+	if len(fn.RetTypes) > 0 {
+		for i, rt := range fn.RetTypes {
+			l.declare(fmt.Sprintf("r%d", i), mlVar{ty: l.cg.valTy(rt)})
+		}
+	} else if fn.RetType.Name != "" && fn.RetType.Name != "void" {
 		l.declare("result", mlVar{ty: l.cg.valTy(fn.RetType)})
 	}
+	l.inEnsures = true
 	for ci, ct := range fn.Contracts {
 		if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !l.exprUsesGhost(ct.Expr) {
 			l.lowerExpr(ct.Expr)
@@ -293,6 +466,7 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 			l.m.FnEnsuresLink[fn] = append(l.m.FnEnsuresLink[fn], chk)
 		}
 	}
+	l.inEnsures = false
 	l.popScope()
 	l.popScope()
 }
@@ -300,6 +474,7 @@ func (l *meaningLowerer) lowerFn(fn *FnDecl) {
 func (l *meaningLowerer) lowerStmts(stmts []Stmt) {
 	for _, st := range stmts {
 		l.lowerStmt(st)
+		l.lowerRefAfterRules(st)
 	}
 }
 
@@ -330,19 +505,17 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		l.declare(s.Name, mlVar{ty: ty})
 	case *MultiVarDeclStmt:
 		l.lowerExpr(s.Init)
-		var rts []TypeRef
+		var tys []string
 		if ce, ok := s.Init.(*CallExpr); ok {
-			if fn := l.resolveDirectFn(ce); fn != nil {
-				rts = fn.RetTypes
-			}
+			tys = l.resolveMultiRetTys(ce)
 		}
 		for i, name := range s.Names {
 			if name == "_" {
 				continue
 			}
 			ty := "i64"
-			if i < len(rts) {
-				ty = l.cg.valTy(rts[i])
+			if i < len(tys) && tys[i] != "" {
+				ty = tys[i]
 			}
 			l.declare(name, mlVar{ty: ty})
 		}
@@ -383,6 +556,9 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		}
 	case *IndexAssignStmt:
 		l.lowerExpr(s.Index)
+		for _, r := range s.Rest {
+			l.lowerExpr(r)
+		}
 		l.lowerExpr(s.Value)
 		if v, ok := l.lookup(s.Base); ok && strings.HasPrefix(v.ty, "slice:") {
 			chk := l.m.addCheck(&CheckNode{
@@ -419,7 +595,9 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		}
 	case *WhileStmt:
 		for invIdx, inv := range s.Invariants {
+			k := invKey{stmt: s, idx: invIdx}
 			if isSpecOnlyExpr(inv.Expr) || l.exprUsesGhost(inv.Expr) {
+				l.m.InvSpecOnly[k] = true
 				continue
 			}
 			l.lowerExpr(inv.Expr)
@@ -439,7 +617,6 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				ContractIdx: invIdx,
 				CondExpr:    inv.Expr,
 			})
-			k := invKey{stmt: s, idx: invIdx}
 			l.m.InvLink[k] = [2]*CheckNode{entryChk, bodyChk}
 			if l.fm != nil {
 				l.fm.LoopInvs[k] = [2]*CheckNode{entryChk, bodyChk}
@@ -490,6 +667,9 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		}
 	case *WithStmt:
 		ty := l.lowerWithTarget(s.Target, s.IsMut)
+		if s.IsMut {
+			l.lowerMutAround(s.Target, s, s.Span)
+		}
 		if strings.HasPrefix(ty, "mutex:") {
 			l.m.Refs[s] = &RefMeaning{
 				Origin:  s,
@@ -503,6 +683,9 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 				}),
 			}
 			elemTy := l.cg.elemValTyFromKey(strings.TrimPrefix(ty, "mutex:"))
+			if s.IsMut && l.fnRules != nil && l.cg.ruledStruct(elemTy) != nil {
+				l.lowerRuleCheck(ruleKey{node: s}, s.Span)
+			}
 			l.pushScope()
 			l.declare(s.Name, mlVar{ty: elemTy})
 			l.lowerStmts(s.Body)
@@ -532,6 +715,11 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 					Span:   s.Span,
 				}),
 			}
+			if s.IsMut && l.fnRules != nil && l.cg.ruledStruct("struct:"+sn) != nil {
+				l.lowerRuleCheck(ruleKey{node: s}, s.Span)
+			}
+		} else if s.IsMut && l.fnRules != nil && l.cg.ruledStruct(ty) != nil {
+			l.lowerRuleCheck(ruleKey{node: s}, s.Span)
 		}
 		l.pushScope()
 		l.declare(s.Name, mlVar{ty: ty, mutRef: s.IsMut && strings.HasPrefix(ty, "ref:")})
@@ -630,13 +818,16 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		return "str"
 	case *IdentExpr:
 		if v, ok := l.lookup(ex.Name); ok {
+			l.lowerWholeUseRule(ex, v.ty)
 			return v.ty
 		}
 		if fn := l.cg.funcs[ex.Name]; fn != nil {
 			return l.cg.fnValTyOfDecl(fn)
 		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-			return l.cg.valTy(tr)
+			ty := l.cg.valTy(tr)
+			l.lowerWholeUseRule(ex, ty)
+			return ty
 		}
 		return "i64"
 	case *UnaryExpr:
@@ -703,6 +894,16 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		case "&&", "||", "==>":
 			return "bool"
 		case "==", "!=", "<", "<=", ">", ">=":
+			if l.exactMode && isWideOrInt(lt) && isWideOrInt(rt) {
+				l.m.Arith[ex] = &ArithMeaning{
+					Origin:    ex,
+					Op:        ex.Op,
+					Mode:      ArithExact,
+					IntType:   "wide",
+					LeftType:  lt,
+					RightType: rt,
+				}
+			}
 			return "bool"
 		case "&", "|", "^":
 			if lt == "u64" {
@@ -872,10 +1073,14 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		}
 		xt := l.lowerExpr(ex.X)
 		if strings.HasPrefix(xt, "structptr:") {
-			return l.cg.fieldValTy(strings.TrimPrefix(xt, "structptr:"), ex.Field)
+			ty := l.cg.fieldValTy(strings.TrimPrefix(xt, "structptr:"), ex.Field)
+			l.lowerWholeUseRule(ex, ty)
+			return ty
 		}
 		if strings.HasPrefix(xt, "struct:") {
-			return l.cg.fieldValTy(strings.TrimPrefix(xt, "struct:"), ex.Field)
+			ty := l.cg.fieldValTy(strings.TrimPrefix(xt, "struct:"), ex.Field)
+			l.lowerWholeUseRule(ex, ty)
+			return ty
 		}
 		if sn, isRef := refBaseOf(xt); isRef {
 			mutRef := l.isMutRefExpr(ex.X)
@@ -901,10 +1106,14 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 				})
 			}
 			l.m.Refs[ex] = rm
-			return l.cg.fieldValTy(sn, ex.Field)
+			ty := l.cg.fieldValTy(sn, ex.Field)
+			l.lowerWholeUseRule(ex, ty)
+			return ty
 		}
 		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
-			return l.cg.valTy(tr)
+			ty := l.cg.valTy(tr)
+			l.lowerWholeUseRule(ex, ty)
+			return ty
 		}
 		return "i64"
 	case *IndexExpr:
@@ -915,6 +1124,9 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 			bt = v.ty
 		}
 		l.lowerExpr(ex.Index)
+		for _, r := range ex.Rest {
+			l.lowerExpr(r)
+		}
 		if bt == "str" {
 			l.m.Indexes[ex] = &IndexMeaning{
 				Origin:   ex,
@@ -939,7 +1151,16 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 					Span:   ex.Span,
 				}),
 			}
-			return l.cg.sliceElemValTy(bt)
+			et := l.cg.sliceElemValTy(bt)
+			for range ex.Rest {
+				if strings.HasPrefix(et, "slice:") {
+					et = l.cg.sliceElemValTy(et)
+				}
+			}
+			return et
+		}
+		if tr, ok := l.f.ExprTypes[ex]; ok && tr.Name != "" {
+			return l.cg.valTy(tr)
 		}
 		return "i64"
 	case *SliceExpr:
@@ -959,8 +1180,43 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		for _, fld := range ex.Fields {
 			l.lowerExpr(fld.Value)
 		}
+		if l.fnRules != nil {
+			if sd := l.cg.structs[ex.TypeName]; sd != nil && l.cg.litNeedsRule(ex, sd, nil) {
+				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			}
+		}
 		return "struct:" + ex.TypeName
 	case *FnLitExpr:
+		if l.fnRules != nil {
+			for _, ci := range ex.Captures {
+				if ci.ByRef {
+					continue
+				}
+				if v, ok := l.lookup(ci.Name); ok && l.wholeUseNeedsRule(&IdentExpr{Name: ci.Name}, v.ty) {
+					l.lowerRuleCheck(ruleKey{node: ex, name: ci.Name}, ex.Span)
+				}
+			}
+		}
+		closFile := "<closure>"
+		if l.fn != nil && l.fn.File != "" {
+			closFile = l.fn.File
+		}
+		owner := &FnDecl{Name: fmt.Sprintf("clos_%d", len(l.m.ClosureOwners)), Params: ex.Params, RetType: ex.RetType, Body: ex.Body, File: closFile, Span: ex.Span}
+		cfm := &FnMeaning{
+			Fn:       owner,
+			LoopInvs: map[invKey][2]*CheckNode{},
+			Rules:    map[ruleKey]*CheckNode{},
+		}
+		l.m.ClosureOwners[ex] = owner
+		l.m.Fns[owner] = cfm
+		cfm.CallDepthCheck = l.m.addCheck(&CheckNode{
+			Kind:   CheckRecursionLimit,
+			Origin: owner,
+			Fn:     owner,
+			Span:   ex.Span,
+		})
+		savedFn, savedFm, savedRules := l.fn, l.fm, l.fnRules
+		l.fn, l.fm, l.fnRules = owner, cfm, l.rp.ofLit(ex)
 		l.pushScope()
 		for _, p := range ex.Params {
 			ty := l.cg.paramValTy(p)
@@ -973,6 +1229,7 @@ func (l *meaningLowerer) lowerExpr(e Expr) string {
 		}
 		l.lowerStmts(ex.Body)
 		l.popScope()
+		l.fn, l.fm, l.fnRules = savedFn, savedFm, savedRules
 		return l.cg.fnValTyOfLit(ex)
 	case *CallExpr:
 		return l.lowerCall(ex)
@@ -1031,12 +1288,35 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return rty
 	}
 
-	// Direct user function call.
+	// Direct user function call (including extern "C").
 	if fn := l.cg.funcs[ex.Callee]; fn != nil {
+		retTy := l.cg.valTy(fn.RetType)
+		if fn.ExternABI != "" {
+			if l.fnRules != nil {
+				if !l.fnRules.lazy[ex] && l.cg.holdsRule(retTy) {
+					l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+				}
+				for i, a := range ex.Args {
+					if a.Mode == ModeMut {
+						if i < len(argTys) && l.cg.holdsRule(argTys[i]) {
+							l.lowerRuleCheck(ruleKey{node: a.Expr, name: "C"}, a.Expr.exprSpan())
+						}
+						l.lowerMutAround(a.Expr, ex, ex.Span)
+					}
+				}
+			}
+			return retTy
+		}
 		if !fn.Ghost {
 			l.lowerDirectCallChecks(ex, fn, argTys)
+			for i, a := range ex.Args {
+				if i < len(fn.Params) && fn.Params[i].Mode == ModeMut {
+					l.lowerWholeUseRule(a.Expr, argTys[i])
+					l.lowerMutAround(a.Expr, a.Expr, a.Expr.exprSpan())
+				}
+			}
 		}
-		return l.cg.valTy(fn.RetType)
+		return retTy
 	}
 
 	// Builtins (wrapping arith, casts, slices, maps, SIMD, assert, etc.).
@@ -1092,6 +1372,9 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		}
 		return "i64"
 	case "push":
+		if len(ex.Args) > 0 {
+			l.lowerMutAround(ex.Args[0].Expr, ex, ex.Span)
+		}
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "slice:") {
 			l.m.Copies[ex] = &CopyMeaning{
 				Origin: ex,
@@ -1112,10 +1395,16 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				ValType:         vt,
 				MissReturnsZero: true,
 			}
+			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(vt) {
+				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			}
 			return vt
 		}
 		return "i64"
 	case "map_set", "map_del":
+		if len(ex.Args) > 0 {
+			l.lowerMutAround(ex.Args[0].Expr, ex, ex.Span)
+		}
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "map:") {
 			kt, vt := l.cg.mapKeyValTy(argTys[0])
 			l.m.Maps[ex] = &MapMeaning{
@@ -1179,14 +1468,22 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "map:str:i64"
 	case "make_map_str_str":
 		return "map:str:str"
-	case "chan_recv", "chan_try_recv":
+	case "chan_recv", "chan_try_recv", "chan_recv_timeout":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "chan:") {
-			return l.cg.elemValTyFromKey(strings.TrimPrefix(argTys[0], "chan:"))
+			et := l.cg.elemValTyFromKey(strings.TrimPrefix(argTys[0], "chan:"))
+			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(et) {
+				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			}
+			return et
 		}
 		return "i64"
 	case "mutex_get":
 		if len(argTys) > 0 && strings.HasPrefix(argTys[0], "mutex:") {
-			return l.cg.elemValTyFromKey(strings.TrimPrefix(argTys[0], "mutex:"))
+			et := l.cg.elemValTyFromKey(strings.TrimPrefix(argTys[0], "mutex:"))
+			if l.fnRules != nil && !l.fnRules.lazy[ex] && l.cg.holdsRule(et) {
+				l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+			}
+			return et
 		}
 		return "i64"
 	case "str_to_bytes", "csprng_bytes", "file_read_u8", "tcp_read", "tcp_read_n", "tls_read":
@@ -1233,6 +1530,9 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				Span:   ex.Span,
 			}),
 		}
+		if l.fnRules != nil && l.cg.holdsRule(l.cg.sliceElemValTy(st)) {
+			l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+		}
 		return st
 	}
 	if strings.HasPrefix(ex.Callee, "make_map:") {
@@ -1248,10 +1548,14 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "chan:" + strings.TrimPrefix(ex.Callee, "make_chan:")
 	}
 	if strings.HasPrefix(ex.Callee, "make_mutex:") {
+		mt := "mutex:" + strings.TrimPrefix(ex.Callee, "make_mutex:")
 		if ex.MakeType != nil {
-			return l.cg.valTy(*ex.MakeType)
+			mt = l.cg.valTy(*ex.MakeType)
 		}
-		return "mutex:" + strings.TrimPrefix(ex.Callee, "make_mutex:")
+		if l.fnRules != nil && len(ex.Args) == 0 && l.cg.holdsRule(l.cg.elemValTyFromKey(strings.TrimPrefix(mt, "mutex:"))) {
+			l.lowerRuleCheck(ruleKey{node: ex}, ex.Span)
+		}
+		return mt
 	}
 
 	if w, isMem := simdLoadStoreWidth(ex.Callee); isMem {
@@ -1323,6 +1627,20 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 				if mfn := l.cg.findIfaceMethod(sn, methName); mfn != nil {
 					fullArgTys := append([]string{ty}, argTys...)
 					l.lowerDirectCallChecks(ex, mfn, fullArgTys)
+					recvNode := &IdentExpr{Name: recvName, Span: ex.Span}
+					cm := l.m.Calls[ex]
+					if cm == nil {
+						cm = &CallMeaning{Origin: ex}
+						l.m.Calls[ex] = cm
+					}
+					cm.MethodRecv = recvNode
+					l.lowerWholeUseRule(recvNode, ty)
+					for i, a := range ex.Args {
+						if i+1 < len(mfn.Params) && mfn.Params[i+1].Mode == ModeMut {
+							l.lowerWholeUseRule(a.Expr, argTys[i])
+							l.lowerMutAround(a.Expr, a.Expr, a.Expr.exprSpan())
+						}
+					}
 					return l.cg.valTy(mfn.RetType)
 				}
 			}

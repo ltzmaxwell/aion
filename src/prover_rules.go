@@ -151,7 +151,7 @@ func (p *prover) checkRule(key ruleKey, v symVal, sp Span, where, also string) {
 		return
 	}
 	proven := status != ruleUnknown && also == ruleProven
-	p.markCheck(p.meaning.EnsureRuleCheck(p.fn, key, sp), proven)
+	p.markCheck(p.meaning.RuleLink[key], proven)
 	p.ruleObligation(sd, sp, joinCons(stated), proven)
 	if !proven {
 		p.later = append(p.later, stated...) // the run-time check stops the program otherwise
@@ -313,7 +313,7 @@ func (p *prover) checkZero(key ruleKey, ty TypeRef, sp Span, certain bool, what 
 		})
 		return
 	}
-	p.markCheck(p.meaning.EnsureRuleCheck(p.fn, key, sp), st == ruleProven)
+	p.markCheck(p.meaning.RuleLink[key], st == ruleProven)
 	if sd := p.structs[p.firstRuledIn(ty)]; sd != nil {
 		p.ruleObligation(sd, sp, "zero value", st == ruleProven)
 	}
@@ -425,7 +425,7 @@ func (p *prover) litRules(x *StructLitExpr, sd *StructDecl, v symVal) {
 	if p.ruled(v.ty) != nil {
 		p.checkRule(key, v, x.Span, "for this literal", also)
 	} else if omitted != "" {
-		p.markCheck(p.meaning.EnsureRuleCheck(p.fn, key, x.Span), also == ruleProven)
+		p.markCheck(p.meaning.RuleLink[key], also == ruleProven)
 		p.incomplete = p.incomplete || also != ruleProven
 		if also != ruleProven {
 			p.stop(byViperFn, nil, x.Span, fmt.Sprintf("the struct invariant of %s is not proven for the omitted field %q", inner, omitted), "give the field a value")
@@ -463,7 +463,7 @@ func (p *prover) endWiths(depth int, returning bool, sp Span) {
 	for i := len(p.withEnds) - 1; i >= depth; i-- {
 		w := p.withEnds[i]
 		if returning && p.deferEff != nil && !p.deferEff.empty() {
-			p.markCheck(p.meaning.EnsureRuleCheck(p.fn, ruleKey{node: w.stmt}, sp), false)
+			p.markCheck(p.meaning.RuleLink[ruleKey{node: w.stmt}], false)
 			p.keptRule(p.structs[w.ty.Name], sp)
 			continue
 		}

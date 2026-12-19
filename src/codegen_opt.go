@@ -110,12 +110,20 @@ func (g *cgen) exprCanTrapOrCall(e Expr) bool {
 
 func (g *cgen) fnHasRuntimeRequires(fn *FnDecl) bool {
 	fm := g.meaning.Fns[fn]
-	return fm != nil && len(fm.Requires) > 0
+	if fm == nil {
+		g.fail(fn.Span, "internal: missing lowered FnMeaning for %q", fn.Name)
+		return true
+	}
+	return len(fm.Requires) > 0
 }
 
 func (g *cgen) fnHasRuntimeEnsures(fn *FnDecl) bool {
 	fm := g.meaning.Fns[fn]
-	if fm == nil || len(fm.Ensures) == 0 {
+	if fm == nil {
+		g.fail(fn.Span, "internal: missing lowered FnMeaning for %q", fn.Name)
+		return true
+	}
+	if len(fm.Ensures) == 0 {
 		return false
 	}
 	return !g.allEnsuresProven(fn)

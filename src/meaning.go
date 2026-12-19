@@ -150,9 +150,10 @@ type CheckKindInfo struct {
 	Kind         CheckKind
 	Name         string
 	CMacro       string // C preprocessor macro emitted for aion_fail(...), when fixed
-	Message      string // C stop message word for word
+	Message      string // C stop message word for word (or summary label when Summary=true)
 	Spec         string // SPEC.md section or milestone
 	Category     CheckCategory
+	Summary      bool // true for grouped §2/§3 domain rows whose runtime emits multiple messages
 	Arith        ArithMode
 	ViperLeftOut bool
 	LeanLeftOut  bool
@@ -204,7 +205,7 @@ var checkKindTable = []CheckKindInfo{
 	{Kind: CheckEnsures, Name: "ensures", Message: "postcondition failed in %s (line %d)", Spec: "§7.1", Category: CheckCatCore},
 	{Kind: CheckLoopInvEntry, Name: "loop_inv_entry", Message: "loop invariant failed at entry (line %d)", Spec: "§7.1", Category: CheckCatCore},
 	{Kind: CheckLoopInvBody, Name: "loop_inv_body", Message: "loop invariant failed in body (line %d)", Spec: "§7.1", Category: CheckCatCore},
-	{Kind: CheckStructRule, Name: "struct_rule", Message: "struct invariant of %s failed", Spec: "§7.1", Category: CheckCatCore},
+	{Kind: CheckStructRule, Name: "struct_rule", Message: "struct invariant of %s failed in %s (line %d)", Spec: "§7.1", Category: CheckCatCore},
 	{Kind: CheckAssert, Name: "assert", Message: "assertion failed at line %d", Spec: "§7.1", Category: CheckCatCore},
 	{Kind: CheckAssertMsg, Name: "assert_msg", Message: "%s", Spec: "§7.1", Category: CheckCatCore},
 
@@ -223,19 +224,19 @@ var checkKindTable = []CheckKindInfo{
 	{Kind: CheckThreadJoinInvalid, Name: "thread_join_invalid", Message: "invalid or already-joined thread handle", Spec: "§5", Category: CheckCatRuntime},
 	{Kind: CheckThreadSpawnFailed, Name: "thread_spawn_failed", Message: "thread_spawn failed", Spec: "runtime", Category: CheckCatRuntime},
 	{Kind: CheckSandboxThreadLimit, Name: "sandbox_thread_limit", Message: "sandbox violation: more than %d threads at once", Spec: "sandbox", Category: CheckCatRuntime},
-	{Kind: CheckHandleInvalid, Name: "handle_invalid", Message: "invalid concurrency handle", Spec: "§5", Category: CheckCatRuntime},
+	{Kind: CheckHandleInvalid, Name: "handle_invalid", Message: "invalid concurrency handle", Spec: "§5", Category: CheckCatRuntime, Summary: true},
 	{Kind: CheckArgsGetOOB, Name: "args_get_oob", Message: "args_get: index out of bounds", Spec: "runtime", Category: CheckCatRuntime},
-	{Kind: CheckFileIOFail, Name: "file_io_fail", Message: "file_len: open failed", Spec: "runtime", Category: CheckCatRuntime},
+	{Kind: CheckFileIOFail, Name: "file_io_fail", Message: "file_len: open failed", Spec: "runtime", Category: CheckCatRuntime, Summary: true},
 	{Kind: CheckSandboxSignalDenied, Name: "sandbox_signal_denied", Message: "sandbox violation: signal trapping denied", Spec: "sandbox", Category: CheckCatRuntime},
 	{Kind: CheckSandboxEnvDenied, Name: "sandbox_env_denied", Message: "sandbox violation: env capability denied", Spec: "sandbox", Category: CheckCatRuntime},
 
 	// §3 Domain-module runtime stops
-	{Kind: CheckCapRuntime, Name: "cap_runtime", Message: "capability runtime violation", Spec: "§6", Category: CheckCatDomain},
-	{Kind: CheckNetRuntime, Name: "net_runtime", Message: "network runtime violation", Spec: "§6", Category: CheckCatDomain},
-	{Kind: CheckSandboxOS, Name: "sandbox_os", Message: "sandbox OS confinement setup failed", Spec: "sandbox", Category: CheckCatDomain},
-	{Kind: CheckCryptoRuntime, Name: "crypto_runtime", Message: "crypto runtime violation", Spec: "stdlib", Category: CheckCatDomain},
-	{Kind: CheckGpuRuntime, Name: "gpu_runtime", Message: "GPU tensor runtime violation", Spec: "gpu", Category: CheckCatDomain},
-	{Kind: CheckSimRuntime, Name: "sim_runtime", Message: "simulator runtime violation", Spec: "sim", Category: CheckCatDomain},
+	{Kind: CheckCapRuntime, Name: "cap_runtime", Message: "capability runtime violation", Spec: "§6", Category: CheckCatDomain, Summary: true},
+	{Kind: CheckNetRuntime, Name: "net_runtime", Message: "network runtime violation", Spec: "§6", Category: CheckCatDomain, Summary: true},
+	{Kind: CheckSandboxOS, Name: "sandbox_os", Message: "sandbox OS confinement setup failed", Spec: "sandbox", Category: CheckCatDomain, Summary: true},
+	{Kind: CheckCryptoRuntime, Name: "crypto_runtime", Message: "crypto runtime violation", Spec: "stdlib", Category: CheckCatDomain, Summary: true},
+	{Kind: CheckGpuRuntime, Name: "gpu_runtime", Message: "GPU tensor runtime violation", Spec: "gpu", Category: CheckCatDomain, Summary: true},
+	{Kind: CheckSimRuntime, Name: "sim_runtime", Message: "simulator runtime violation", Spec: "sim", Category: CheckCatDomain, Summary: true},
 }
 
 var checkKindIndex = func() map[CheckKind]CheckKindInfo {
@@ -444,6 +445,7 @@ type RefMeaning struct {
 // CallMeaning records checks attached to a call site (nil dispatch, aliasing, assert, Ref args).
 type CallMeaning struct {
 	Origin           *CallExpr
+	MethodRecv       *IdentExpr // canonical receiver node for `x.m(...)` method calls
 	NilIfaceCheck    *CheckNode
 	NilFuncCheck     *CheckNode
 	AliasRefCheck    *CheckNode
@@ -465,41 +467,47 @@ type FnMeaning struct {
 
 // Meaning holds the lowered shared semantics and explicit origin->check links for a File.
 type Meaning struct {
-	File          *File
-	AllChecks     []*CheckNode
-	ByID          map[CheckID]*CheckNode
-	OriginChecks  map[any][]*CheckNode
-	Fns           map[*FnDecl]*FnMeaning
-	Arith         map[Expr]*ArithMeaning
-	Casts         map[*CallExpr]*CastMeaning
-	Slices        map[Expr]*SliceMeaning
-	Maps          map[*CallExpr]*MapMeaning
-	Copies        map[any]*CopyMeaning
-	Indexes       map[any]*IndexMeaning
-	Refs          map[any]*RefMeaning
-	Calls         map[*CallExpr]*CallMeaning
-	InvLink       map[invKey][2]*CheckNode
-	RuleLink      map[ruleKey]*CheckNode
-	FnEnsuresLink map[*FnDecl][]*CheckNode
+	File            *File
+	AllChecks       []*CheckNode
+	ByID            map[CheckID]*CheckNode
+	OriginChecks    map[any][]*CheckNode
+	Fns             map[*FnDecl]*FnMeaning
+	StructInvOwners map[*StructDecl]*FnDecl
+	ClosureOwners   map[*FnLitExpr]*FnDecl
+	Arith           map[Expr]*ArithMeaning
+	Casts           map[*CallExpr]*CastMeaning
+	Slices          map[Expr]*SliceMeaning
+	Maps            map[*CallExpr]*MapMeaning
+	Copies          map[any]*CopyMeaning
+	Indexes         map[any]*IndexMeaning
+	Refs            map[any]*RefMeaning
+	Calls           map[*CallExpr]*CallMeaning
+	InvLink         map[invKey][2]*CheckNode
+	InvSpecOnly     map[invKey]bool
+	RuleLink        map[ruleKey]*CheckNode
+	FnEnsuresLink   map[*FnDecl][]*CheckNode
 }
 
 func newMeaning(f *File) *Meaning {
 	return &Meaning{
-		File:          f,
-		ByID:          map[CheckID]*CheckNode{},
-		OriginChecks:  map[any][]*CheckNode{},
-		Fns:           map[*FnDecl]*FnMeaning{},
-		Arith:         map[Expr]*ArithMeaning{},
-		Casts:         map[*CallExpr]*CastMeaning{},
-		Slices:        map[Expr]*SliceMeaning{},
-		Maps:          map[*CallExpr]*MapMeaning{},
-		Copies:        map[any]*CopyMeaning{},
-		Indexes:       map[any]*IndexMeaning{},
-		Refs:          map[any]*RefMeaning{},
-		Calls:         map[*CallExpr]*CallMeaning{},
-		InvLink:       map[invKey][2]*CheckNode{},
-		RuleLink:      map[ruleKey]*CheckNode{},
-		FnEnsuresLink: map[*FnDecl][]*CheckNode{},
+		File:            f,
+		ByID:            map[CheckID]*CheckNode{},
+		OriginChecks:    map[any][]*CheckNode{},
+		Fns:             map[*FnDecl]*FnMeaning{},
+		StructInvOwners: map[*StructDecl]*FnDecl{},
+		ClosureOwners:   map[*FnLitExpr]*FnDecl{},
+		Arith:           map[Expr]*ArithMeaning{},
+		Casts:           map[*CallExpr]*CastMeaning{},
+		Slices:          map[Expr]*SliceMeaning{},
+		Maps:            map[*CallExpr]*MapMeaning{},
+		Copies:          map[any]*CopyMeaning{},
+		Indexes:         map[any]*IndexMeaning{},
+		Refs:            map[any]*RefMeaning{},
+		Calls:           map[*CallExpr]*CallMeaning{},
+		InvLink:         map[invKey][2]*CheckNode{},
+		InvSpecOnly:     map[invKey]bool{},
+		RuleLink:        map[ruleKey]*CheckNode{},
+		FnEnsuresLink:   map[*FnDecl][]*CheckNode{},
 	}
 }
 
@@ -518,8 +526,8 @@ func (m *Meaning) addCheck(c *CheckNode) *CheckNode {
 	return c
 }
 
-// EnsureRuleCheck returns or creates the CheckStructRule node linked to key.
-func (m *Meaning) EnsureRuleCheck(fn *FnDecl, key ruleKey, sp Span) *CheckNode {
+// addRuleCheck registers the CheckStructRule node linked to key during lowering.
+func (m *Meaning) addRuleCheck(fn *FnDecl, key ruleKey, sp Span) *CheckNode {
 	if c := m.RuleLink[key]; c != nil {
 		return c
 	}
