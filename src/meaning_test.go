@@ -420,3 +420,22 @@ func main() i64 { return f(1) }
 		t.Fatalf("expected newly spliced add check to remain unproven")
 	}
 }
+
+func TestEmitGnoFailsOnUnloweredFile(t *testing.T) {
+	src := `package main
+func main() i64 { return 1 + 2 }
+`
+	f, d := parseFile("unlowered_gno.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkFileRaw(f, false); d != nil {
+		t.Fatalf("checkFileRaw: %+v", d)
+	}
+	if _, err := emitGno(f); err == nil || !strings.Contains(err.Error(), "unlowered") {
+		t.Fatalf("emitGno on unlowered file: want error mentioning unlowered, got %v", err)
+	}
+}

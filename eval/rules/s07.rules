@@ -245,7 +245,6 @@ func f(a i64, b i64) i64 {
     s := S{a: a, b: b}
     return s.a - s.b
 }
-~ gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" (SPEC §7.1, struct rules)
 > f(9223372036854775807, 9223372036854775807) = 0
 > f(-9223372036854775808, 1) stops
 
@@ -444,7 +443,6 @@ func f(a i64) i64 {
     }
     return i
 }
-~ gno: Gno emits loop invariants only as comments, with no runtime check at loop entry
 > f(1) = 2
 > f(0) stops "loop invariant failed at entry"
 
@@ -464,7 +462,6 @@ func f(a i64) i64 {
     }
     return i
 }
-~ gno: Gno emits loop invariants only as comments, with no runtime check in the loop body
 > f(3) = 2
 > f(1) stops "loop invariant failed in body"
 
@@ -483,7 +480,6 @@ func f(a i64) i64 {
     s := S{a: a}
     return s.a
 }
-~ gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" instead of "number too large in a struct invariant"
 > f(2) = 2
 > f(10000000000) stops "number too large in a struct invariant"
 
@@ -493,6 +489,5 @@ func f(a i64) i64 {
     s := S{a: a}
     return s.a
 }
-~ gno: Gno wraps int8(a + a) in a struct invariant instead of trapping with "integer overflow in a struct invariant"
 > f(10) = 10
 > f(100) stops "integer overflow in a struct invariant"

@@ -75,7 +75,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
-| ref-val-method-nil | yes | - | part | part | differs | refused | refused |
+| ref-val-method-nil | yes | - | part | part | yes | refused | refused |
 | channel-element-send | yes | - | - | - | - | - | - |
 | channel-fifo | yes | - | silent | silent | refused | refused | refused |
 | mutex-holds | yes | - | silent | silent | refused | refused | refused |
@@ -84,19 +84,15 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | generic-const | yes | - | silent | silent | yes | refused | refused |
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
-| string-index-negative | yes | - | part | yes | differs | refused | refused |
-| ref-mut-method-nil | yes | - | part | part | differs | refused | refused |
-| nil-interface-call | yes | - | part | refused | differs | refused | refused |
+| string-index-negative | yes | - | part | yes | yes | refused | refused |
+| ref-mut-method-nil | yes | - | part | part | yes | refused | refused |
+| nil-interface-call | yes | - | part | refused | yes | refused | refused |
 | nil-func-call | yes | - | part | part | refused | refused | refused |
 | mutex-nil | yes | - | part | part | refused | refused | refused |
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
 | simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
 | simd-store-bounds | yes | - | part | part | refused | refused | refused |
 
-- ref-val-method-nil, gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
-- string-index-negative, gno: Gno relies on Go's native string indexing panic instead of "str index ... out of bounds"
-- ref-mut-method-nil, gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
-- nil-interface-call, gno: Gno emits no explicit nil check on an interface method call, so Go stops with its own nil-pointer panic instead of "nil interface method call"
 
 ## §3
 
@@ -198,9 +194,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
-| recursion-limit | yes | - | part | refused | differs | refused | refused |
+| recursion-limit | yes | - | part | refused | yes | refused | refused |
 
-- recursion-limit, gno: no depth limit in the Gno output; gas ends a deep recursion there (SPEC §4.4)
 
 ## §5
 
@@ -248,10 +243,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | thread-joined-twice | yes | - | - | - | - | - | - |
 | channel-closed | yes | - | silent | silent | refused | refused | refused |
 | with-ref-double-lock | yes | - | part | part | refused | refused | refused |
-| call-aliased-ref | yes | - | part | part | differs | refused | refused |
+| call-aliased-ref | yes | - | part | part | yes | refused | refused |
 | call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
 
-- call-aliased-ref, gno: Gno emits no runtime aliasing check for mut Ref[T] arguments and returns 2 instead of stopping
 
 ## §6
 
@@ -297,7 +291,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-mut-field | yes | - | part | part | refused | refused | refused |
 | rule-ref-field | yes | - | yes | yes | yes | refused | refused |
 | rule-assumed-for-parameters | yes | - | yes | yes | yes | refused | refused |
-| rule-exact-arithmetic | yes | - | yes | yes | differs | refused | part |
+| rule-exact-arithmetic | yes | - | yes | yes | yes | refused | part |
 | proof-assert-false | yes | - | - | - | - | - | - |
 | proof-assert-true | yes | - | yes | yes | yes | refused | refused |
 | nopanic-division | yes | - | - | - | - | - | - |
@@ -315,14 +309,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | inline-function-knows-copies | yes | - | part | silent | refused | refused | refused |
 | inline-function-check-kept | yes | - | part | part | refused | refused | refused |
 | inline-function-own-requires | yes | - | part | yes | refused | refused | refused |
-| loop-invariant-entry-stops | yes | - | part | part | differs | refused | refused |
-| loop-invariant-body-stops | yes | - | part | part | differs | refused | refused |
+| loop-invariant-entry-stops | yes | - | part | part | yes | refused | refused |
+| loop-invariant-body-stops | yes | - | part | part | yes | refused | refused |
 | rule-invariant-div0 | yes | - | yes | part | yes | refused | yes |
-| rule-invariant-too-large | yes | - | yes | part | differs | refused | part |
-| rule-invariant-narrow | yes | - | yes | yes | differs | refused | yes |
+| rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
+| rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
-- rule-exact-arithmetic, gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" (SPEC §7.1, struct rules)
-- loop-invariant-entry-stops, gno: Gno emits loop invariants only as comments, with no runtime check at loop entry
-- loop-invariant-body-stops, gno: Gno emits loop invariants only as comments, with no runtime check in the loop body
-- rule-invariant-too-large, gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" instead of "number too large in a struct invariant"
-- rule-invariant-narrow, gno: Gno wraps int8(a + a) in a struct invariant instead of trapping with "integer overflow in a struct invariant"

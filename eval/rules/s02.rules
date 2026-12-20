@@ -320,7 +320,6 @@ func f(a i64) i64 {
     if a > 0 { r = new(C{v: a}) }
     return r.get()
 }
-~ gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
 > f(7) = 7
 > f(0) stops "nil Ref[T] dereference"
 
@@ -399,7 +398,6 @@ func f(a i64) i64 {
 func f(i i64) i64 {
     return str_byte("abc", i)
 }
-~ gno: Gno relies on Go's native string indexing panic instead of "str index ... out of bounds"
 > f(0) = 97
 > f(-1) stops "str index"
 
@@ -414,7 +412,6 @@ func f(a i64) i64 {
     if a > 0 { r = new(C{v: a}) }
     return r.bump()
 }
-~ gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
 > f(7) = 8
 > f(0) stops "nil Ref[T] dereference"
 
@@ -428,7 +425,6 @@ func f(a i64) i64 {
     if a > 0 { b.x = C{v: a} }
     return b.x.get()
 }
-~ gno: Gno emits no explicit nil check on an interface method call, so Go stops with its own nil-pointer panic instead of "nil interface method call"
 > f(7) = 7
 > f(0) stops "nil interface method call"
 

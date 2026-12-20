@@ -42,20 +42,26 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 }
 
 func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) {
+	m, err := requireMeaning(f, "emit-gno")
+	if err != nil {
+		return nil, err
+	}
 	g := &gnogen{
-		file:         f,
-		rootFile:     f.Path,
-		structs:      map[string]*StructDecl{},
-		enums:        map[string]*EnumDecl{},
-		funcs:        map[string]*FnDecl{},
-		consts:       map[string]*ConstDecl{},
-		constVals:    map[string]constVal{},
-		opts:         opts,
-		needMapHas:   map[string]bool{},
-		ifaces:       map[string]bool{},
-		varMapTypes:  map[string]string{},
-		varTypes:     map[string]TypeRef{},
-		needBuiltins: map[string]bool{}, needMapKeys: map[string][2]TypeRef{},
+		file:            f,
+		meaning:         m,
+		rootFile:        f.Path,
+		structs:         map[string]*StructDecl{},
+		enums:           map[string]*EnumDecl{},
+		funcs:           map[string]*FnDecl{},
+		consts:          map[string]*ConstDecl{},
+		constVals:       map[string]constVal{},
+		opts:            opts,
+		needMapHas:      map[string]bool{},
+		ifaces:          map[string]bool{},
+		varMapTypes:     map[string]string{},
+		varTypes:        map[string]TypeRef{},
+		needBuiltins:    map[string]bool{},
+		needMapKeys:     map[string][2]TypeRef{},
 		needHelpers:     map[string]bool{},
 		needSliceClone:  map[string]TypeRef{},
 		needMapClone:    map[string][2]TypeRef{},
@@ -65,6 +71,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 		needSubslice:    map[string]TypeRef{},
 		needRules:       map[string]bool{},
 		needDeref:       map[string]string{},
+		needIfaceNonNil: map[string]bool{},
 	}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
@@ -387,6 +394,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 
 type gnogen struct {
 	file            *File
+	meaning         *Meaning
 	rootFile        string
 	structs         map[string]*StructDecl
 	enums           map[string]*EnumDecl
@@ -401,12 +409,13 @@ type gnogen struct {
 	fnRules         *fnRules        // nil outside a function body
 	needRules       map[string]bool // "<kind> <type>" helpers to write
 	curFramePerms   []string        // parameter ownership/readability clauses carried into loop invariants
-	curEnsures      []Contract
+	curEnsures      []*CheckNode
 	oldBindings     map[*CallExpr]string
 	rtResultName    string
 	rtRetNames      []string
 	tmpSeq          int
 	breakLabels     []string // one per enclosing loop or switch; "" when a plain `break` leaves it
+	loopStack       []*WhileStmt
 	inSpec          bool
 	inEnsures       bool
 	needMapHas      map[string]bool
@@ -423,6 +432,10 @@ type gnogen struct {
 	needStructClone map[string]bool
 	needSubslice    map[string]TypeRef
 	needDeref       map[string]string // helper tag -> Go pointer type, see deref
+	needIfaceNonNil map[string]bool
+	needCallDepth   bool
+	needMakeLen     bool
+	needWide        bool
 	needStrSlice    bool
 	needBuiltins    map[string]bool
 	needMapKeys     map[string][2]TypeRef
@@ -972,23 +985,26 @@ func (g *gnogen) emitFn(buf *bytes.Buffer, fn *FnDecl) {
 		fmt.Fprintf(buf, "func %s%s(%s) {\n", recvStr, fnName, strings.Join(params, ", "))
 	}
 
-	// In standalone executable Gno mode (`!ForVerify`), enforce runtime `requires`
-	// and snapshot `old(...)` pre-state for runtime `ensures` checks.
+	// In standalone executable Gno mode (`!ForVerify`), read lowered FnMeaning:
+	// emit call-depth guard, runtime `requires`, and snapshot `old(...)` for `ensures`.
 	if !g.opts.ForVerify {
-		for _, ct := range fn.Contracts {
-			if ct.Kind == "requires" && g.isRuntimeCheckableContract(ct.Expr, false) {
-				fmt.Fprintf(buf, "\tif !(%s) {\n\t\tpanic(\"precondition failed\")\n\t}\n", g.cond(ct.Expr))
-			}
+		fm := g.meaning.Fns[fn]
+		if fm == nil {
+			g.failf("internal: missing lowered FnMeaning for %q", fn.Name)
+			return
 		}
-		for _, ct := range fn.Contracts {
-			if ct.Kind == "ensures" && g.isRuntimeCheckableContract(ct.Expr, true) {
-				g.curEnsures = append(g.curEnsures, ct)
-			}
+		if fm.CallDepthCheck != nil {
+			g.needCallDepth = true
+			buf.WriteString("\t_aion_enter_call()\n\tdefer _aion_exit_call()\n")
 		}
+		for _, chk := range fm.Requires {
+			fmt.Fprintf(buf, "\tif !(%s) {\n\t\tpanic(%q)\n\t}\n", g.cond(chk.CondExpr), gnoPanicMsg(chk.Kind))
+		}
+		g.curEnsures = append(g.curEnsures, fm.Ensures...)
 		if len(g.curEnsures) > 0 {
 			g.oldBindings = map[*CallExpr]string{}
-			for _, ct := range g.curEnsures {
-				for _, oc := range g.collectOldCalls(ct.Expr) {
+			for _, chk := range g.curEnsures {
+				for _, oc := range g.collectOldCalls(chk.CondExpr) {
 					g.tmpSeq++
 					oldVar := fmt.Sprintf("_old_%d", g.tmpSeq)
 					arg := oc.Args[0].Expr
@@ -1057,7 +1073,12 @@ func (g *gnogen) readNames(body []Stmt) map[string]bool {
 	visitStmts(body, names, func(st Stmt) {
 		switch s := st.(type) {
 		case *WhileStmt:
-			for _, c := range append(append([]Contract{}, s.Invariants...), s.Decreases...) {
+			for invIdx, c := range s.Invariants {
+				if g.opts.ForVerify || g.meaning.InvSpecOnly[invKey{stmt: s, idx: invIdx}] {
+					hide(c.Expr)
+				}
+			}
+			for _, c := range s.Decreases {
 				hide(c.Expr)
 			}
 		case *ExprStmt:
@@ -1112,8 +1133,27 @@ func goEnds(body []Stmt) bool {
 }
 
 func (g *gnogen) emitRuntimeEnsures(buf *bytes.Buffer, ind string) {
-	for _, ct := range g.curEnsures {
-		fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"postcondition failed\")\n%s}\n", ind, g.cond(ct.Expr), ind, ind)
+	for _, chk := range g.curEnsures {
+		fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(chk.CondExpr), ind, gnoPanicMsg(chk.Kind), ind)
+	}
+}
+
+func (g *gnogen) emitLoopInvChecks(buf *bytes.Buffer, s *WhileStmt, which int, ind string) {
+	if g.opts.ForVerify {
+		return
+	}
+	for invIdx, inv := range s.Invariants {
+		k := invKey{stmt: s, idx: invIdx}
+		if g.meaning.InvSpecOnly[k] {
+			continue
+		}
+		pair, ok := g.meaning.InvLink[k]
+		if !ok || pair[which] == nil {
+			g.failf("internal: missing lowered loop invariant check")
+			continue
+		}
+		chk := pair[which]
+		fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(inv.Expr), ind, gnoPanicMsg(chk.Kind, chk.Span.Line), ind)
 	}
 }
 
@@ -1200,6 +1240,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 	for _, st := range stmts {
 		switch s := st.(type) {
 		case *WhileStmt:
+			g.emitLoopInvChecks(buf, s, 0, ind)
 			g.openBreak(buf, ind, s.Body)
 			// gnoprove expects `// @ invariant ...` and `// @ decreases ...` immediately ABOVE `for ... {`
 			// and needs heap/slice/map parameter permissions carried across loop iterations.
@@ -1222,7 +1263,10 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			}
 			g.markLine(buf, "fn", fnFile, s.Span, "stmt", fnName)
 			fmt.Fprintf(buf, "%sfor %s {\n", ind, g.cond(s.Cond))
+			g.loopStack = append(g.loopStack, s)
 			g.block(buf, s.Body, ind+"\t")
+			g.emitLoopInvChecks(buf, s, 1, ind+"\t")
+			g.loopStack = g.loopStack[:len(g.loopStack)-1]
 			g.closeBreak()
 			fmt.Fprintf(buf, "%s}\n", ind)
 			continue
@@ -1234,7 +1278,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.markLine(buf, "fn", fnFile, s.Span, "proof_assert", fnName)
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
 				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, ind)
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, gnoPanicMsg(CheckAssert), ind)
 				}
 				continue
 			}
@@ -1336,7 +1380,7 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 					fmt.Fprintf(buf, "%svar %s %s = %s\n", ind, tmp, g.gnoType(dstTy, false), val)
 					val = tmp
 				}
-				fmt.Fprintf(buf, "%sif %s == nil {\n%s\tpanic(\"nil Ref[T] dereference\")\n%s}\n", ind, s.Base, ind, ind)
+				fmt.Fprintf(buf, "%sif %s == nil {\n%s\tpanic(%q)\n%s}\n", ind, s.Base, ind, gnoPanicMsg(CheckNilRef), ind)
 			}
 			fmt.Fprintf(buf, "%s%s.%s = %s\n", ind, s.Base, s.Field, val)
 			g.refRules(buf, s, ind)
@@ -1553,6 +1597,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			}
 			fmt.Fprintf(buf, "%sbreak%s\n", ind, label)
 		case *ContinueStmt:
+			if len(g.loopStack) > 0 {
+				g.emitLoopInvChecks(buf, g.loopStack[len(g.loopStack)-1], 1, ind)
+			}
 			fmt.Fprintf(buf, "%scontinue\n", ind)
 		case *DeferStmt:
 			// Always wrap in an immediate closure so defer arguments evaluate lazily at
@@ -1595,13 +1642,13 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.inSpec = false
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
 				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, ind)
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, gnoPanicMsg(CheckAssert), ind)
 				}
 				continue
 			}
 			if !g.opts.ForVerify {
 				if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "assert" && len(cx.Args) == 1 {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(\"assertion failed\")\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, ind)
+					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, gnoPanicMsg(CheckAssert, cx.Span.Line), ind)
 					continue
 				}
 			}
@@ -1683,10 +1730,17 @@ func (g *gnogen) expr(e Expr) string {
 			op = "^"
 		}
 		if !g.inSpec && !g.opts.ForVerify && op == "-" {
-			ty := g.exprValKind(ex.X)
-			if isIntType(ty) {
-				g.needHelpers["neg_"+ty] = true
-				return fmt.Sprintf("_aion_neg_%s(%s)", ty, g.coerceNumeric(ex.X, ty))
+			am := g.meaning.Arith[ex]
+			if am == nil {
+				g.failf("internal: missing lowered meaning for unary %q", ex.Op)
+				return "0"
+			}
+			if am.Mode == ArithExact {
+				return g.emitWideUnary(ex)
+			}
+			if am.Mode == ArithChecked {
+				g.needHelpers["neg_"+am.IntType] = true
+				return fmt.Sprintf("_aion_neg_%s(%s)", am.IntType, g.coerceNumeric(ex.X, am.IntType))
 			}
 		}
 		if op == "!" && g.isNumCond(ex.X) {
@@ -1727,6 +1781,12 @@ func (g *gnogen) expr(e Expr) string {
 		if !g.inSpec && baseTy.Name == "Map" {
 			kTy, _ := g.mapKeyValTypeRefs(baseTy)
 			return fmt.Sprintf("%s[%s]", baseStr, g.coerceExpr(ex.Index, kTy))
+		}
+		if !g.inSpec && !g.opts.ForVerify {
+			if im := g.meaning.Indexes[ex]; im != nil && im.Check != nil && im.Check.Kind == CheckStrBounds {
+				g.needBuiltins["str_byte"] = true
+				return fmt.Sprintf("byte(_aion_str_byte(%s, %s))", baseStr, g.coerceNumeric(ex.Index, "i64"))
+			}
 		}
 		return fmt.Sprintf("%s[%s]", baseStr, g.index(ex.Index))
 	case *SliceExpr:
@@ -2019,6 +2079,12 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
 	}
 
+	if !g.opts.ForVerify {
+		if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithExact {
+			return g.emitWideBinary(ex)
+		}
+	}
+
 	lt := g.exprValKind(ex.Left)
 	rt := g.exprValKind(ex.Right)
 
@@ -2099,12 +2165,17 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 	// Shifts (`<<`, `>>`): checked bounds [0, 64) in standalone executable Gno (`!ForVerify`).
 	if ex.Op == "<<" || ex.Op == ">>" {
 		if !g.opts.ForVerify {
+			am := g.meaning.Arith[ex]
+			if am == nil {
+				g.failf("internal: missing lowered meaning for shift %q", ex.Op)
+				return "0"
+			}
 			fnOp := "shl"
 			if ex.Op == ">>" {
 				fnOp = "shr"
 			}
-			if lt == "u64" {
-				if rt == "u64" {
+			if am.LeftType == "u64" {
+				if am.RightType == "u64" {
 					g.needHelpers[fnOp+"_u64"] = true
 					return fmt.Sprintf("_aion_%s_u64(%s, %s)", fnOp, g.coerceNumeric(ex.Left, "u64"), g.coerceNumeric(ex.Right, "u64"))
 				}
@@ -2132,22 +2203,31 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 
 	// Arithmetic `+`, `-`, `*`, `/`, `%`.
 	if ex.Op == "+" || ex.Op == "-" || ex.Op == "*" || ex.Op == "/" || ex.Op == "%" {
-		ty := unify(lt, rt)
-		if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
-			ty = lt
-		} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
-			ty = rt
-		}
-		if isIntType(ty) {
-			if !g.opts.ForVerify {
+		if !g.opts.ForVerify {
+			am := g.meaning.Arith[ex]
+			if am == nil {
+				g.failf("internal: missing lowered meaning for binary %q", ex.Op)
+				return "0"
+			}
+			ty := am.IntType
+			if am.Mode == ArithChecked {
 				opName := map[string]string{"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod"}[ex.Op]
 				g.needHelpers[opName+"_"+ty] = true
 				return fmt.Sprintf("_aion_%s_%s(%s, %s)", opName, ty, g.coerceNumeric(ex.Left, ty), g.coerceNumeric(ex.Right, ty))
 			}
-			return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
-		}
-		if ty == "f32" || ty == "f64" {
-			return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
+			if ty == "f32" || ty == "f64" {
+				return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
+			}
+		} else {
+			ty := unify(lt, rt)
+			if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(lt) && intLitFitsType(lit.Val, lt) {
+				ty = lt
+			} else if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && isNarrowOrUnsignedInt(rt) && intLitFitsType(lit.Val, rt) {
+				ty = rt
+			}
+			if isIntType(ty) || ty == "f32" || ty == "f64" {
+				return fmt.Sprintf("%s %s %s", g.coerceBinOperand(ex.Left, lt, ty, ex.Op, false), ex.Op, g.coerceBinOperand(ex.Right, rt, ty, ex.Op, true))
+			}
 		}
 	}
 
@@ -2207,6 +2287,12 @@ func (g *gnogen) call(ex *CallExpr) string {
 		for i, a := range ex.Args {
 			n := g.expr(a.Expr)
 			if i == 0 {
+				if !g.inSpec && !g.opts.ForVerify {
+					if im := g.meaning.Indexes[ex]; im != nil && im.Check != nil && im.Check.Kind == CheckMakeSliceLen {
+						g.needMakeLen = true
+						n = fmt.Sprintf("_aion_make_len(%s)", g.coerceNumeric(a.Expr, "i64"))
+					}
+				}
 				n = g.checkedLen(g.sliceElemType(sliceTy), n)
 			}
 			args = append(args, n)
@@ -2237,6 +2323,16 @@ func (g *gnogen) call(ex *CallExpr) string {
 	case "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8":
 		if len(ex.Args) == 1 {
 			arg := ex.Args[0].Expr
+			if !g.inSpec && !g.opts.ForVerify {
+				if cm := g.meaning.Casts[ex]; cm != nil {
+					if cm.Mode == CastExactFit {
+						return g.emitExactCast(arg, ex.Callee)
+					}
+					if cm.Mode == CastFloatToIntZero {
+						return g.emitFloatToInt(g.expr(arg), cm.SrcType, ex.Callee)
+					}
+				}
+			}
 			srcKind := g.exprValKind(arg)
 			argStr := g.expr(arg)
 			if !g.inSpec && !g.opts.ForVerify && (srcKind == "f64" || srcKind == "f32" || srcKind == "flit") {
@@ -2380,6 +2476,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 	}
 
 	callee := g.funcs[ex.Callee]
+	cm := g.meaning.Calls[ex]
 	if callee != nil && callee.Recv != nil && len(ex.Args) > 0 {
 		recvExpr := g.passRecvArg(ex.Args[0].Expr, callee.Params[0].Type)
 		mname := ex.Callee
@@ -2401,11 +2498,29 @@ func (g *gnogen) call(ex *CallExpr) string {
 	}
 	var args []string
 	for i, a := range ex.Args {
+		var argStr string
 		if callee != nil && i < len(callee.Params) {
-			args = append(args, g.passCallArg(a.Expr, callee.Params[i]))
+			argStr = g.passCallArg(a.Expr, callee.Params[i])
 		} else {
-			args = append(args, g.expr(a.Expr))
+			argStr = g.expr(a.Expr)
 		}
+		if !g.inSpec && !g.opts.ForVerify && cm != nil && cm.RefValRecvChecks != nil && cm.RefValRecvChecks[i] != nil {
+			argStr = g.deref(a.Expr, argStr)
+		}
+		args = append(args, argStr)
+	}
+	if !g.inSpec && !g.opts.ForVerify && callee == nil && cm != nil && cm.NilIfaceCheck != nil {
+		if dot := strings.LastIndexByte(ex.Callee, '.'); dot > 0 {
+			recvName, methName := ex.Callee[:dot], ex.Callee[dot+1:]
+			if it := g.varTypes[recvName].Name; g.ifaces[it] {
+				g.needIfaceNonNil[it] = true
+				return fmt.Sprintf("_aion_iface_%s(%s).%s(%s)", it, recvName, methName, strings.Join(args, ", "))
+			}
+		}
+	}
+	if !g.inSpec && !g.opts.ForVerify && callee != nil && cm != nil && cm.AliasRefCheck != nil {
+		s := g.emitAliasRefCheckedCall(callee, args)
+		return g.callThen(s, fnRets(callee), g.mutAround(callee, ex))
 	}
 	s := fmt.Sprintf("%s(%s)", ex.Callee, strings.Join(args, ", "))
 	if callee != nil {
@@ -2414,11 +2529,56 @@ func (g *gnogen) call(ex *CallExpr) string {
 	return s
 }
 
+func (g *gnogen) emitAliasRefCheckedCall(callee *FnDecl, args []string) string {
+	var pDecls, pNames, checks []string
+	for i, p := range callee.Params {
+		if i >= len(args) {
+			break
+		}
+		nm := fmt.Sprintf("_a%d", i)
+		pNames = append(pNames, nm)
+		pDecls = append(pDecls, fmt.Sprintf("%s %s", nm, g.gnoParamType(p)))
+	}
+	msg := gnoPanicMsg(CheckAliasedRef, callee.Name)
+	for i := 0; i < len(callee.Params) && i < len(args); i++ {
+		if callee.Params[i].Type.Name != "Ref" {
+			continue
+		}
+		for j := i + 1; j < len(callee.Params) && j < len(args); j++ {
+			if callee.Params[j].Type.Name != "Ref" || callee.Params[i].Type.DType != callee.Params[j].Type.DType {
+				continue
+			}
+			if callee.Params[i].Mode != ModeMut && callee.Params[j].Mode != ModeMut {
+				continue
+			}
+			checks = append(checks, fmt.Sprintf("if _a%d != nil && _a%d == _a%d { panic(%q) }", i, i, j, msg))
+		}
+	}
+	if len(checks) == 0 {
+		return fmt.Sprintf("%s(%s)", callee.Name, strings.Join(args, ", "))
+	}
+	var retTys []string
+	for _, r := range fnRets(callee) {
+		if t := g.gnoType(r, false); t != "" {
+			retTys = append(retTys, t)
+		}
+	}
+	checkStr := strings.Join(checks, "; ")
+	callStr := fmt.Sprintf("%s(%s)", callee.Name, strings.Join(pNames, ", "))
+	if len(retTys) == 0 {
+		return fmt.Sprintf("func(%s) { %s; %s }(%s)", strings.Join(pDecls, ", "), checkStr, callStr, strings.Join(args, ", "))
+	}
+	return fmt.Sprintf("func(%s) (%s) { %s; return %s }(%s)", strings.Join(pDecls, ", "), strings.Join(retTys, ", "), checkStr, callStr, strings.Join(args, ", "))
+}
+
 func (g *gnogen) passRecvArg(arg Expr, paramType TypeRef) string {
 	if _, isStruct := g.structs[paramType.Name]; isStruct {
 		switch arg.(type) {
 		case *IdentExpr, *FieldExpr:
-			if g.exprType(arg).Name != "Ref" && g.wholeUse(arg, paramType, true) != "" {
+			if g.exprType(arg).Name == "Ref" {
+				return g.deref(arg, g.expr(arg))
+			}
+			if g.wholeUse(arg, paramType, true) != "" {
 				return g.passStructArg(arg, paramType)
 			}
 			return g.expr(arg)
@@ -2426,7 +2586,7 @@ func (g *gnogen) passRecvArg(arg Expr, paramType TypeRef) string {
 			return fmt.Sprintf("(%s)", g.litPtr(arg))
 		default:
 			if g.exprType(arg).Name == "Ref" {
-				return g.expr(arg)
+				return g.deref(arg, g.expr(arg))
 			}
 			return fmt.Sprintf("func(_v %s) *%s { return &_v }(%s)", paramType.Name, paramType.Name, g.expr(arg))
 		}
@@ -3220,8 +3380,18 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 	}
 	for _, tag := range sortedKeys(g.needDeref) {
 		fmt.Fprintf(buf, "func _aion_deref_%s(p %s) %s {\n", tag, g.needDeref[tag], g.needDeref[tag])
-		fmt.Fprintf(buf, "\tif p == nil {\n\t\tpanic(\"nil Ref[T] dereference\")\n\t}\n\treturn p\n}\n\n")
+		fmt.Fprintf(buf, "\tif p == nil {\n\t\tpanic(%q)\n\t}\n\treturn p\n}\n\n", gnoPanicMsg(CheckNilRef))
 	}
+	for _, iname := range sortedFnNames(g.needIfaceNonNil) {
+		fmt.Fprintf(buf, "func _aion_iface_%s(v %s) %s {\n\tif v == nil {\n\t\tpanic(%q)\n\t}\n\treturn v\n}\n\n", iname, iname, iname, gnoPanicMsg(CheckNilInterface))
+	}
+	if g.needCallDepth {
+		fmt.Fprintf(buf, "var _aionCallDepth int64\n\nfunc _aion_enter_call() {\n\t_aionCallDepth++\n\tif _aionCallDepth > 4096 {\n\t\tpanic(%q)\n\t}\n}\n\nfunc _aion_exit_call() {\n\t_aionCallDepth--\n}\n\n", gnoPanicMsg(CheckRecursionLimit))
+	}
+	if g.needMakeLen {
+		fmt.Fprintf(buf, "func _aion_make_len(n int64) int64 {\n\tif n < 0 {\n\t\tpanic(%q)\n\t}\n\treturn n\n}\n\n", gnoPanicMsg(CheckMakeSliceLen))
+	}
+	g.emitWideHelpers(buf)
 	for _, tag := range sortedKeys(g.needMapAt) {
 		k, v := g.gnoType(g.needMapAt[tag][0], false), g.gnoType(g.needMapAt[tag][1], false)
 		fmt.Fprintf(buf, "func _aion_map_at_%s(p *map[%s]%s) map[%s]%s {\n", tag, k, v, k, v)
@@ -3330,207 +3500,66 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 }
 
 func (g *gnogen) emitScalarHelper(buf *bytes.Buffer, h string) {
+	ov := fmt.Sprintf("%q", gnoPanicMsg(CheckIntOverflow))
+	dz := fmt.Sprintf("%q", gnoPanicMsg(CheckDivZero))
+	sh := fmt.Sprintf("%q", gnoPanicMsg(CheckShiftRange))
 	// Checked 64-bit signed arithmetic.
 	switch h {
 	case "add_i64":
-		buf.WriteString(`func _aion_add_i64(a, b int64) int64 {
-	if (b > 0 && a > 9223372036854775807-b) || (b < 0 && a < -9223372036854775808-b) {
-		panic("integer overflow")
-	}
-	return a + b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_add_i64(a, b int64) int64 {\n\tif (b > 0 && a > 9223372036854775807-b) || (b < 0 && a < -9223372036854775808-b) {\n\t\tpanic(%s)\n\t}\n\treturn a + b\n}\n\n", ov)
 		return
 	case "sub_i64":
-		buf.WriteString(`func _aion_sub_i64(a, b int64) int64 {
-	if (b < 0 && a > 9223372036854775807+b) || (b > 0 && a < -9223372036854775808+b) {
-		panic("integer overflow")
-	}
-	return a - b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_sub_i64(a, b int64) int64 {\n\tif (b < 0 && a > 9223372036854775807+b) || (b > 0 && a < -9223372036854775808+b) {\n\t\tpanic(%s)\n\t}\n\treturn a - b\n}\n\n", ov)
 		return
 	case "mul_i64":
-		buf.WriteString(`func _aion_mul_i64(a, b int64) int64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	if (a == -9223372036854775808 && b == -1) || (b == -9223372036854775808 && a == -1) {
-		panic("integer overflow")
-	}
-	r := a * b
-	if r/a != b {
-		panic("integer overflow")
-	}
-	return r
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_mul_i64(a, b int64) int64 {\n\tif a == 0 || b == 0 {\n\t\treturn 0\n\t}\n\tif (a == -9223372036854775808 && b == -1) || (b == -9223372036854775808 && a == -1) {\n\t\tpanic(%s)\n\t}\n\tr := a * b\n\tif r/a != b {\n\t\tpanic(%s)\n\t}\n\treturn r\n}\n\n", ov, ov)
 		return
 	case "div_i64":
-		buf.WriteString(`func _aion_div_i64(a, b int64) int64 {
-	if b == 0 {
-		panic("division by zero")
-	}
-	if a == -9223372036854775808 && b == -1 {
-		panic("integer overflow")
-	}
-	return a / b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_div_i64(a, b int64) int64 {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\tif a == -9223372036854775808 && b == -1 {\n\t\tpanic(%s)\n\t}\n\treturn a / b\n}\n\n", dz, ov)
 		return
 	case "mod_i64":
-		buf.WriteString(`func _aion_mod_i64(a, b int64) int64 {
-	if b == 0 {
-		panic("division by zero")
-	}
-	if a == -9223372036854775808 && b == -1 {
-		return 0
-	}
-	return a % b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_mod_i64(a, b int64) int64 {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\tif a == -9223372036854775808 && b == -1 {\n\t\treturn 0\n\t}\n\treturn a %% b\n}\n\n", dz)
 		return
 	case "neg_i64":
-		buf.WriteString(`func _aion_neg_i64(a int64) int64 {
-	if a == -9223372036854775808 {
-		panic("integer overflow")
-	}
-	return -a
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_neg_i64(a int64) int64 {\n\tif a == -9223372036854775808 {\n\t\tpanic(%s)\n\t}\n\treturn -a\n}\n\n", ov)
 		return
 	// Checked 64-bit unsigned arithmetic.
 	case "add_u64":
-		buf.WriteString(`func _aion_add_u64(a, b uint64) uint64 {
-	r := a + b
-	if r < a {
-		panic("integer overflow")
-	}
-	return r
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_add_u64(a, b uint64) uint64 {\n\tr := a + b\n\tif r < a {\n\t\tpanic(%s)\n\t}\n\treturn r\n}\n\n", ov)
 		return
 	case "sub_u64":
-		buf.WriteString(`func _aion_sub_u64(a, b uint64) uint64 {
-	if a < b {
-		panic("integer overflow")
-	}
-	return a - b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_sub_u64(a, b uint64) uint64 {\n\tif a < b {\n\t\tpanic(%s)\n\t}\n\treturn a - b\n}\n\n", ov)
 		return
 	case "mul_u64":
-		buf.WriteString(`func _aion_mul_u64(a, b uint64) uint64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	r := a * b
-	if r/a != b {
-		panic("integer overflow")
-	}
-	return r
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_mul_u64(a, b uint64) uint64 {\n\tif a == 0 || b == 0 {\n\t\treturn 0\n\t}\n\tr := a * b\n\tif r/a != b {\n\t\tpanic(%s)\n\t}\n\treturn r\n}\n\n", ov)
 		return
 	case "div_u64":
-		buf.WriteString(`func _aion_div_u64(a, b uint64) uint64 {
-	if b == 0 {
-		panic("division by zero")
-	}
-	return a / b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_div_u64(a, b uint64) uint64 {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\treturn a / b\n}\n\n", dz)
 		return
 	case "mod_u64":
-		buf.WriteString(`func _aion_mod_u64(a, b uint64) uint64 {
-	if b == 0 {
-		panic("division by zero")
-	}
-	return a % b
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_mod_u64(a, b uint64) uint64 {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\treturn a %% b\n}\n\n", dz)
 		return
 	case "neg_u64":
-		buf.WriteString(`func _aion_neg_u64(a uint64) uint64 {
-	if a != 0 {
-		panic("integer overflow")
-	}
-	return 0
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_neg_u64(a uint64) uint64 {\n\tif a != 0 {\n\t\tpanic(%s)\n\t}\n\treturn 0\n}\n\n", ov)
 		return
 	// Checked shifts.
 	case "shl_i64":
-		buf.WriteString(`func _aion_shl_i64(a, b int64) int64 {
-	if b < 0 || b >= 64 {
-		panic("shift count out of range")
-	}
-	return int64(uint64(a) << uint(b))
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_shl_i64(a, b int64) int64 {\n\tif b < 0 || b >= 64 {\n\t\tpanic(%s)\n\t}\n\treturn int64(uint64(a) << uint(b))\n}\n\n", sh)
 		return
 	case "shr_i64":
-		buf.WriteString(`func _aion_shr_i64(a, b int64) int64 {
-	if b < 0 || b >= 64 {
-		panic("shift count out of range")
-	}
-	return a >> uint(b)
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_shr_i64(a, b int64) int64 {\n\tif b < 0 || b >= 64 {\n\t\tpanic(%s)\n\t}\n\treturn a >> uint(b)\n}\n\n", sh)
 		return
 	case "shl_u64":
-		buf.WriteString(`func _aion_shl_u64(a, b uint64) uint64 {
-	if b >= 64 {
-		panic("shift count out of range")
-	}
-	return a << uint(b)
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_shl_u64(a, b uint64) uint64 {\n\tif b >= 64 {\n\t\tpanic(%s)\n\t}\n\treturn a << uint(b)\n}\n\n", sh)
 		return
 	case "shr_u64":
-		buf.WriteString(`func _aion_shr_u64(a, b uint64) uint64 {
-	if b >= 64 {
-		panic("shift count out of range")
-	}
-	return a >> uint(b)
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_shr_u64(a, b uint64) uint64 {\n\tif b >= 64 {\n\t\tpanic(%s)\n\t}\n\treturn a >> uint(b)\n}\n\n", sh)
 		return
 	case "shl_u64_s":
-		buf.WriteString(`func _aion_shl_u64_s(a uint64, b int64) uint64 {
-	if b < 0 || b >= 64 {
-		panic("shift count out of range")
-	}
-	return a << uint(b)
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_shl_u64_s(a uint64, b int64) uint64 {\n\tif b < 0 || b >= 64 {\n\t\tpanic(%s)\n\t}\n\treturn a << uint(b)\n}\n\n", sh)
 		return
 	case "shr_u64_s":
-		buf.WriteString(`func _aion_shr_u64_s(a uint64, b int64) uint64 {
-	if b < 0 || b >= 64 {
-		panic("shift count out of range")
-	}
-	return a >> uint(b)
-}
-
-`)
+		fmt.Fprintf(buf, "func _aion_shr_u64_s(a uint64, b int64) uint64 {\n\tif b < 0 || b >= 64 {\n\t\tpanic(%s)\n\t}\n\treturn a >> uint(b)\n}\n\n", sh)
 		return
 	// Mixed u64 vs signed int exact mathematical comparisons.
 	case "cmp_u64_i64":
@@ -3715,28 +3744,28 @@ func NAME(a TYPE, b float64) float64 {
 				switch op {
 				case "add", "sub", "mul":
 					sym := map[string]string{"add": "+", "sub": "-", "mul": "*"}[op]
-					fmt.Fprintf(buf, "func _aion_%s_%s(a, b %s) %s {\n\tr := int64(a) %s int64(b)\n\tif r < %d || r > %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn %s(r)\n}\n\n", op, ty, sp.goTy, sp.goTy, sym, sp.minV, sp.maxV, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_%s_%s(a, b %s) %s {\n\tr := int64(a) %s int64(b)\n\tif r < %d || r > %d {\n\t\tpanic(%s)\n\t}\n\treturn %s(r)\n}\n\n", op, ty, sp.goTy, sp.goTy, sym, sp.minV, sp.maxV, ov, sp.goTy)
 				case "div":
-					fmt.Fprintf(buf, "func _aion_div_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\tif a == %d && b == -1 {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn a / b\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV)
+					fmt.Fprintf(buf, "func _aion_div_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\tif a == %d && b == -1 {\n\t\tpanic(%s)\n\t}\n\treturn a / b\n}\n\n", ty, sp.goTy, sp.goTy, dz, sp.minV, ov)
 				case "mod":
-					fmt.Fprintf(buf, "func _aion_mod_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\tif a == %d && b == -1 {\n\t\treturn 0\n\t}\n\treturn a %% b\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV)
+					fmt.Fprintf(buf, "func _aion_mod_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\tif a == %d && b == -1 {\n\t\treturn 0\n\t}\n\treturn a %% b\n}\n\n", ty, sp.goTy, sp.goTy, dz, sp.minV)
 				case "neg":
-					fmt.Fprintf(buf, "func _aion_neg_%s(a %s) %s {\n\tif a == %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn -a\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV)
+					fmt.Fprintf(buf, "func _aion_neg_%s(a %s) %s {\n\tif a == %d {\n\t\tpanic(%s)\n\t}\n\treturn -a\n}\n\n", ty, sp.goTy, sp.goTy, sp.minV, ov)
 				}
 			} else {
 				switch op {
 				case "add":
-					fmt.Fprintf(buf, "func _aion_add_%s(a, b %s) %s {\n\tr := uint64(a) + uint64(b)\n\tif r > %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn %s(r)\n}\n\n", ty, sp.goTy, sp.goTy, sp.maxU, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_add_%s(a, b %s) %s {\n\tr := uint64(a) + uint64(b)\n\tif r > %d {\n\t\tpanic(%s)\n\t}\n\treturn %s(r)\n}\n\n", ty, sp.goTy, sp.goTy, sp.maxU, ov, sp.goTy)
 				case "sub":
-					fmt.Fprintf(buf, "func _aion_sub_%s(a, b %s) %s {\n\tif a < b {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn a - b\n}\n\n", ty, sp.goTy, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_sub_%s(a, b %s) %s {\n\tif a < b {\n\t\tpanic(%s)\n\t}\n\treturn a - b\n}\n\n", ty, sp.goTy, sp.goTy, ov)
 				case "mul":
-					fmt.Fprintf(buf, "func _aion_mul_%s(a, b %s) %s {\n\tr := uint64(a) * uint64(b)\n\tif r > %d {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn %s(r)\n}\n\n", ty, sp.goTy, sp.goTy, sp.maxU, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_mul_%s(a, b %s) %s {\n\tr := uint64(a) * uint64(b)\n\tif r > %d {\n\t\tpanic(%s)\n\t}\n\treturn %s(r)\n}\n\n", ty, sp.goTy, sp.goTy, sp.maxU, ov, sp.goTy)
 				case "div":
-					fmt.Fprintf(buf, "func _aion_div_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\treturn a / b\n}\n\n", ty, sp.goTy, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_div_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\treturn a / b\n}\n\n", ty, sp.goTy, sp.goTy, dz)
 				case "mod":
-					fmt.Fprintf(buf, "func _aion_mod_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(\"division by zero\")\n\t}\n\treturn a %% b\n}\n\n", ty, sp.goTy, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_mod_%s(a, b %s) %s {\n\tif b == 0 {\n\t\tpanic(%s)\n\t}\n\treturn a %% b\n}\n\n", ty, sp.goTy, sp.goTy, dz)
 				case "neg":
-					fmt.Fprintf(buf, "func _aion_neg_%s(a %s) %s {\n\tif a != 0 {\n\t\tpanic(\"integer overflow\")\n\t}\n\treturn 0\n}\n\n", ty, sp.goTy, sp.goTy)
+					fmt.Fprintf(buf, "func _aion_neg_%s(a %s) %s {\n\tif a != 0 {\n\t\tpanic(%s)\n\t}\n\treturn 0\n}\n\n", ty, sp.goTy, sp.goTy, ov)
 				}
 			}
 		}

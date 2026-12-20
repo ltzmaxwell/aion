@@ -569,7 +569,6 @@ func f(share bool) i64 {
     if !share { s = new(C{v: 2}) }
     return bump(mut r, s)
 }
-~ gno: Gno emits no runtime aliasing check for mut Ref[T] arguments and returns 2 instead of stopping
 > f(false) = 3
 > f(true) stops "exclusivity violation: aliased Ref[T] in call to"
 

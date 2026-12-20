@@ -8,16 +8,34 @@ import (
 	"strings"
 )
 
+// gnoPanicMsg formats a checkKindTable message for Gno panic(...).
+func gnoPanicMsg(k CheckKind, args ...any) string {
+	msg := checkKindMsg(k)
+	if len(args) > 0 {
+		return fmt.Sprintf(msg, args...)
+	}
+	if strings.Contains(msg, "%lld") {
+		return strings.ReplaceAll(msg, "%lld", "?")
+	}
+	if i := strings.Index(msg, " at line "); i > 0 {
+		return msg[:i]
+	}
+	if i := strings.Index(msg, " in %s"); i > 0 {
+		return msg[:i]
+	}
+	return msg
+}
+
 // gnoBuiltinSrc defines the Aion builtins that Gno has no equivalent for, with the same results
 // as the C runtime. A builtin that is neither here nor lowered inline is refused.
 var gnoBuiltinSrc = map[string]string{
-	"assert": `func _aion_assert(ok bool) int64 {
+	"assert": fmt.Sprintf(`func _aion_assert(ok bool) int64 {
 	if !ok {
-		panic("assertion failed")
+		panic(%q)
 	}
 	return 0
 }
-`,
+`, gnoPanicMsg(CheckAssert)),
 	"assert_msg": `func _aion_assert_msg(ok bool, msg string) int64 {
 	if !ok {
 		panic(msg)
@@ -58,8 +76,13 @@ var gnoBuiltinSrc = map[string]string{
 	return -1
 }
 `,
-	"str_byte": `func _aion_str_byte(s string, i int64) int64 { return int64(s[i]) }
-`,
+	"str_byte": fmt.Sprintf(`func _aion_str_byte(s string, i int64) int64 {
+	if i < 0 || i >= int64(len(s)) {
+		panic(%q)
+	}
+	return int64(s[i])
+}
+`, gnoPanicMsg(CheckStrBounds)),
 	"str_to_bytes": `func _aion_str_to_bytes(s string) []uint8 { return []uint8(s) }
 `,
 	"bytes_to_str": `func _aion_bytes_to_str(b []uint8) string { return string(b) }
@@ -131,6 +154,7 @@ func (g *gnogen) missingIn(fn *FnDecl) string {
 	t.needSliceClone, t.needMapClone, t.needStructClone = maps.Clone(g.needSliceClone), maps.Clone(g.needMapClone), maps.Clone(g.needStructClone)
 	t.needMapAt, t.needMapFill = maps.Clone(g.needMapAt), maps.Clone(g.needMapFill)
 	t.needSubslice, t.needRules, t.needMapKeys = maps.Clone(g.needSubslice), maps.Clone(g.needRules), maps.Clone(g.needMapKeys)
+	t.needDeref, t.needIfaceNonNil = maps.Clone(g.needDeref), maps.Clone(g.needIfaceNonNil)
 	t.varMapTypes, t.varTypes = maps.Clone(g.varMapTypes), maps.Clone(g.varTypes)
 	t.emitFn(&bytes.Buffer{}, fn)
 	return t.missing
