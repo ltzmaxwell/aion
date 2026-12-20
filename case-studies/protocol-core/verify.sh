@@ -129,7 +129,7 @@ PY
     done
 
     python3 - "$AIONC" "$CS_DIR/v2_proven_core" "$TMP_DIR" <<'PY'
-import json, os, shutil, subprocess, sys, time
+import hashlib, json, os, shutil, subprocess, sys, time
 
 aionc, core_dir, tmp_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 pub = os.path.join(tmp_dir, "protocol_org.pub")
@@ -154,8 +154,9 @@ for pkg in ("bft", "dex", "merkle"):
         raise AssertionError(f"offline verify failed for {pkg}:\n{p.stdout}")
     print(f"  PASS offline verify-cert ({pkg}): {dt_ms:.2f}ms (ed25519 + sha256)")
 
-    short = d["file_hash"].removeprefix("sha256:")[:16]
-    shutil.copyfile(cert_path, os.path.join(cache_dir, f"{pkg}_{short}.cert.json"))
+    src_hash = d["file_hash"].removeprefix("sha256:")
+    dir_hash = hashlib.sha256(os.path.realpath(os.path.join(core_dir, pkg)).encode()).hexdigest()[:16]
+    shutil.copyfile(cert_path, os.path.join(cache_dir, f"{pkg}_{src_hash}_{dir_hash}.cert.json"))
 
 # Negative 1: wrong pubkey rejected
 p_wrong = subprocess.run(
