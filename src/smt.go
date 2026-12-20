@@ -274,7 +274,11 @@ func smtExprFromAST(e Expr) string {
 }
 
 // emitSMT renders standard SMT-LIB2 verification scripts for all contracted functions in f.
-func emitSMT(f *File) string {
+func emitSMT(f *File) (string, error) {
+	m, err := requireMeaning(f, "emit-smt")
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
 	b.WriteString("; Aion SMT-LIB2 Verification Obligations (QF_NIA)\n")
 	b.WriteString("(set-logic QF_NIA)\n\n")
@@ -283,7 +287,7 @@ func emitSMT(f *File) string {
 		funcs:          map[string]*FnDecl{},
 		structs:        map[string]*StructDecl{},
 		fieldSummaries: map[string]map[string]lin{},
-		meaning:        f.Meaning,
+		meaning:        m,
 		rules:          rulesOf(f),
 	}
 	for _, sd := range f.Structs {
@@ -334,7 +338,7 @@ func emitSMT(f *File) string {
 			b.WriteString("(push 1) ; the body can end without a return, so no clause holds there\n(check-sat)\n(pop 1)\n\n")
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[string]lin) string {

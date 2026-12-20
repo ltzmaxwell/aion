@@ -88,7 +88,10 @@ func TestSMTDeclaresVariablesOfEveryClause(t *testing.T) {
 		if d != nil {
 			t.Fatalf("%s: %+v", tc.ensures, d)
 		}
-		q := emitSMT(f)
+		q, err := emitSMT(f)
+		if err != nil {
+			t.Fatalf("%s: emitSMT: %v", tc.ensures, err)
+		}
 		cmd := exec.Command(z3, "-in")
 		cmd.Stdin = strings.NewReader(q)
 		ans, _ := cmd.CombinedOutput()

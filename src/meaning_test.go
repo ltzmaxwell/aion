@@ -439,3 +439,30 @@ func main() i64 { return 1 + 2 }
 		t.Fatalf("emitGno on unlowered file: want error mentioning unlowered, got %v", err)
 	}
 }
+
+func TestExportSMTAndLeanFailOnUnloweredFile(t *testing.T) {
+	src := `package main
+func f(x i64) i64 requires x >= 0 && x <= 10 ensures result == x + 1 { return x + 1 }
+func main() i64 { return f(1) }
+`
+	f, d := parseFile("unlowered_export.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkFileRaw(f, false); d != nil {
+		t.Fatalf("checkFileRaw: %+v", d)
+	}
+	if _, err := emitSMT(f); err == nil || !strings.Contains(err.Error(), "unlowered") {
+		t.Fatalf("emitSMT on unlowered file: want error mentioning unlowered, got %v", err)
+	}
+	td := t.TempDir()
+	if _, err := exportSMT2Dir(f, filepath.Join(td, "smt")); err == nil || !strings.Contains(err.Error(), "unlowered") {
+		t.Fatalf("exportSMT2Dir on unlowered file: want error mentioning unlowered, got %v", err)
+	}
+	if _, err := exportLeanFileWithOptions(f, filepath.Join(td, "out.lean"), true); err == nil || !strings.Contains(err.Error(), "unlowered") {
+		t.Fatalf("exportLeanFileWithOptions on unlowered file: want error mentioning unlowered, got %v", err)
+	}
+}

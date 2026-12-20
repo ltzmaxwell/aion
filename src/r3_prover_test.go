@@ -1026,7 +1026,10 @@ func TestR3ExportedQueries(t *testing.T) {
 			if d := checkFile(u.File); d != nil {
 				t.Skipf("the checker refuses it: %v", d)
 			}
-			query := emitSMT(u.File)
+			query, err := emitSMT(u.File)
+			if err != nil {
+				t.Fatalf("emitSMT: %v", err)
+			}
 			cmd := exec.Command(z3, "-smt2", "-T:10", "-in")
 			cmd.Stdin = strings.NewReader(query)
 			out, _ := cmd.CombinedOutput()

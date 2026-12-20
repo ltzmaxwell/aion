@@ -107,7 +107,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | negate-unsigned | yes | yes | part | yes | yes | yes | yes |
 | negate-narrow | yes | yes | yes | yes | yes | yes | yes |
 | divide | yes | yes | part | yes | yes | yes | refused |
-| remainder | yes | yes | part | part | yes | part | refused |
+| remainder | yes | yes | part | part | yes | yes | refused |
 | divide-narrow | yes | yes | yes | yes | yes | yes | refused |
 | wrapping | yes | refused | silent | yes | yes | refused | refused |
 | wrapping-sub-mul | yes | refused | silent | yes | yes | refused | refused |
@@ -291,7 +291,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-mut-field | yes | - | part | part | refused | refused | refused |
 | rule-ref-field | yes | - | yes | yes | yes | refused | refused |
 | rule-assumed-for-parameters | yes | - | yes | yes | yes | refused | refused |
-| rule-exact-arithmetic | yes | - | yes | yes | yes | refused | part |
+| rule-exact-arithmetic | yes | - | yes | yes | yes | refused | yes |
 | proof-assert-false | yes | - | - | - | - | - | - |
 | proof-assert-true | yes | - | yes | yes | yes | refused | refused |
 | nopanic-division | yes | - | - | - | - | - | - |

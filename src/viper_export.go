@@ -110,11 +110,6 @@ func smtIntMinExpr(tyName string) string {
 	return "(- 9223372036854775808)"
 }
 
-// isIntCast reports `u8(x)` and the like on an integer, which wrap as a narrow store does.
-func isIntCast(f *File, x *CallExpr) bool {
-	return isViperIntType(x.Callee) && len(x.Args) == 1 && f != nil && isViperIntType(f.ExprTypes[x.Args[0].Expr].Name)
-}
-
 func smtCoerceNarrowInt(srcExpr Expr, valExpr, srcTy, dstTy string) string {
 	if !isViperIntType(dstTy) {
 		return valExpr
@@ -191,6 +186,16 @@ func (e *smtEnv) exprIntTypeName(ex Expr) string {
 	if ex == nil {
 		return "i64"
 	}
+	if e.file != nil && e.file.Meaning != nil {
+		if am := e.file.Meaning.Arith[ex]; am != nil && isViperIntType(am.IntType) {
+			return am.IntType
+		}
+		if cx, ok := ex.(*CallExpr); ok {
+			if cm := e.file.Meaning.Casts[cx]; cm != nil && isViperIntType(cm.DstType) {
+				return cm.DstType
+			}
+		}
+	}
 	if e.file != nil && e.file.ExprTypes != nil {
 		if ty, ok := e.file.ExprTypes[ex]; ok && isViperIntType(ty.Name) {
 			return ty.Name
@@ -239,9 +244,6 @@ func (e *smtEnv) exprIntTypeName(ex Expr) string {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return e.exprIntTypeName(x.Args[0].Expr)
 		}
-		if isIntCast(e.file, x) {
-			return x.Callee
-		}
 	}
 	return "i64"
 }
@@ -256,12 +258,18 @@ func (e *smtEnv) collectOverflowChecks(ex Expr, useOld bool, checks *[]string) b
 			return false
 		}
 		if x.Op == "-" {
-			val, ok := e.evalExpr(x, useOld)
-			if !ok {
+			am := e.file.Meaning.Arith[x]
+			if am == nil {
 				return false
 			}
-			if bnd := smtIntBoundsExpr(val, e.exprIntTypeName(x.X)); bnd != "" {
-				*checks = append(*checks, bnd)
+			if am.Mode == ArithChecked && am.OverflowCheck != nil {
+				val, ok := e.evalExpr(x, useOld)
+				if !ok {
+					return false
+				}
+				if bnd := smtIntBoundsExpr(val, am.IntType); bnd != "" {
+					*checks = append(*checks, bnd)
+				}
 			}
 		}
 	case *BinaryExpr:
@@ -306,32 +314,35 @@ func (e *smtEnv) collectOverflowChecks(ex Expr, useOld bool, checks *[]string) b
 		if !e.collectOverflowChecks(x.Left, useOld, checks) || !e.collectOverflowChecks(x.Right, useOld, checks) {
 			return false
 		}
-		intTy := e.exprIntTypeName(x)
 		switch x.Op {
-		case "+", "-", "*":
-			val, ok := e.evalExpr(x, useOld)
-			if !ok {
+		case "+", "-", "*", "/", "%":
+			am := e.file.Meaning.Arith[x]
+			if am == nil {
 				return false
 			}
-			if bnd := smtIntBoundsExpr(val, intTy); bnd != "" {
-				*checks = append(*checks, bnd)
+			if am.DivZeroCheck != nil {
+				rStr, rok := e.evalExpr(x.Right, useOld)
+				if !rok {
+					return false
+				}
+				*checks = append(*checks, fmt.Sprintf("(not (= %s 0))", rStr))
 			}
-		case "/", "%":
-			lStr, lok := e.evalExpr(x.Left, useOld)
-			rStr, rok := e.evalExpr(x.Right, useOld)
-			if !lok || !rok {
-				return false
-			}
-			*checks = append(*checks, fmt.Sprintf("(not (= %s 0))", rStr))
-			if isViperSignedInt(intTy) {
-				*checks = append(*checks, fmt.Sprintf("(not (and (= %s %s) (= %s (- 1))))", lStr, smtIntMinExpr(intTy), rStr))
-			}
-			val, ok := e.evalExpr(x, useOld)
-			if !ok {
-				return false
-			}
-			if bnd := smtIntBoundsExpr(val, intTy); bnd != "" {
-				*checks = append(*checks, bnd)
+			if am.Mode == ArithChecked && am.OverflowCheck != nil {
+				if x.Op == "/" && isViperSignedInt(am.IntType) {
+					lStr, lok := e.evalExpr(x.Left, useOld)
+					rStr, rok := e.evalExpr(x.Right, useOld)
+					if !lok || !rok {
+						return false
+					}
+					*checks = append(*checks, fmt.Sprintf("(not (and (= %s %s) (= %s (- 1))))", lStr, smtIntMinExpr(am.IntType), rStr))
+				}
+				val, ok := e.evalExpr(x, useOld)
+				if !ok {
+					return false
+				}
+				if bnd := smtIntBoundsExpr(val, am.IntType); bnd != "" {
+					*checks = append(*checks, bnd)
+				}
 			}
 		}
 	case *CallExpr:
@@ -361,8 +372,23 @@ func (e *smtEnv) collectOverflowChecks(ex Expr, useOld bool, checks *[]string) b
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return e.collectOverflowChecks(x.Args[0].Expr, useOld, checks)
 		}
-		if isIntCast(e.file, x) {
-			return e.collectOverflowChecks(x.Args[0].Expr, useOld, checks)
+		if cm := e.file.Meaning.Casts[x]; cm != nil && len(x.Args) == 1 {
+			if cm.Mode == CastFloatToIntZero || !isViperIntType(cm.DstType) {
+				return false
+			}
+			if !e.collectOverflowChecks(x.Args[0].Expr, useOld, checks) {
+				return false
+			}
+			if cm.Mode == CastExactFit {
+				v, ok := e.evalExpr(x.Args[0].Expr, useOld)
+				if !ok {
+					return false
+				}
+				if bnd := smtIntBoundsExpr(v, cm.DstType); bnd != "" {
+					*checks = append(*checks, bnd)
+				}
+			}
+			return true
 		}
 		return false
 	}
@@ -479,9 +505,12 @@ func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return e.evalExpr(x.Args[0].Expr, useOld)
 		}
-		if isIntCast(e.file, x) {
+		if cm := e.file.Meaning.Casts[x]; cm != nil && len(x.Args) == 1 && isViperIntType(cm.DstType) && cm.Mode != CastFloatToIntZero {
 			v, ok := e.evalExpr(x.Args[0].Expr, useOld)
-			return smtCoerceNarrowInt(x.Args[0].Expr, v, e.exprIntTypeName(x.Args[0].Expr), x.Callee), ok
+			if cm.Mode == CastIntWidening || cm.Mode == CastExactFit {
+				return v, ok
+			}
+			return smtCoerceNarrowInt(x.Args[0].Expr, v, cm.SrcType, cm.DstType), ok
 		}
 		return "", false
 	}
@@ -856,6 +885,9 @@ func (e *smtEnv) structInvariant(sd *StructDecl, inv StructInvariant, nm string,
 
 // exportSMT2Dir writes one standalone `.smt2` VC file per encodable contracted function in f.
 func exportSMT2Dir(f *File, outDir string) (*smtExportResult, error) {
+	if _, err := requireMeaning(f, "export-smt2"); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -1124,6 +1156,16 @@ func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
 	if ex == nil {
 		return "i64"
 	}
+	if c.file != nil && c.file.Meaning != nil {
+		if am := c.file.Meaning.Arith[ex]; am != nil && isViperIntType(am.IntType) {
+			return am.IntType
+		}
+		if cx, ok := ex.(*CallExpr); ok {
+			if cm := c.file.Meaning.Casts[cx]; cm != nil && isViperIntType(cm.DstType) {
+				return cm.DstType
+			}
+		}
+	}
 	if c.file != nil && c.file.ExprTypes != nil {
 		if ty, ok := c.file.ExprTypes[ex]; ok && isViperIntType(ty.Name) {
 			return ty.Name
@@ -1178,9 +1220,6 @@ func (c *leanExprCtx) exprIntTypeName(ex Expr) string {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return c.exprIntTypeName(x.Args[0].Expr)
 		}
-		if isIntCast(c.file, x) {
-			return x.Callee
-		}
 		if callee, ok := c.provedFns[x.Callee]; ok && isViperIntType(callee.RetType.Name) {
 			return callee.RetType.Name
 		}
@@ -1200,12 +1239,18 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 			return false
 		}
 		if x.Op == "-" {
-			val, ok := c.emitVal(x)
-			if !ok {
+			am := c.file.Meaning.Arith[x]
+			if am == nil {
 				return false
 			}
-			if prop, okB := leanIntBoundsProp(c.exprIntTypeName(x.X), val); okB {
-				*out = append(*out, prop)
+			if am.Mode == ArithChecked && am.OverflowCheck != nil {
+				val, ok := c.emitVal(x)
+				if !ok {
+					return false
+				}
+				if prop, okB := leanIntBoundsProp(am.IntType, val); okB {
+					*out = append(*out, prop)
+				}
 			}
 		}
 	case *BinaryExpr:
@@ -1246,26 +1291,26 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 		if !c.collectExprOverflowProps(x.Left, out) || !c.collectExprOverflowProps(x.Right, out) {
 			return false
 		}
-		if x.Op == "+" || x.Op == "-" || x.Op == "*" {
-			val, ok := c.emitVal(x)
-			if !ok {
+		if x.Op == "+" || x.Op == "-" || x.Op == "*" || x.Op == "/" || x.Op == "%" {
+			am := c.file.Meaning.Arith[x]
+			if am == nil {
 				return false
 			}
-			if prop, okB := leanIntBoundsProp(c.exprIntTypeName(x), val); okB {
-				*out = append(*out, prop)
+			if am.DivZeroCheck != nil {
+				rVal, rok := c.emitVal(x.Right)
+				if !rok {
+					return false
+				}
+				*out = append(*out, fmt.Sprintf("(%s ≠ 0)", rVal))
 			}
-		} else if x.Op == "/" || x.Op == "%" {
-			rVal, rok := c.emitVal(x.Right)
-			if !rok {
-				return false
-			}
-			*out = append(*out, fmt.Sprintf("(%s ≠ 0)", rVal))
-			val, ok := c.emitVal(x)
-			if !ok {
-				return false
-			}
-			if prop, okB := leanIntBoundsProp(c.exprIntTypeName(x), val); okB {
-				*out = append(*out, prop)
+			if am.Mode == ArithChecked && am.OverflowCheck != nil {
+				val, ok := c.emitVal(x)
+				if !ok {
+					return false
+				}
+				if prop, okB := leanIntBoundsProp(am.IntType, val); okB {
+					*out = append(*out, prop)
+				}
 			}
 		}
 	case *StructLitExpr:
@@ -1313,8 +1358,23 @@ func (c *leanExprCtx) collectExprOverflowProps(ex Expr, out *[]string) bool {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return c.collectExprOverflowProps(x.Args[0].Expr, out)
 		}
-		if isIntCast(c.file, x) {
-			return c.collectExprOverflowProps(x.Args[0].Expr, out)
+		if cm := c.file.Meaning.Casts[x]; cm != nil && len(x.Args) == 1 {
+			if cm.Mode == CastFloatToIntZero || !isViperIntType(cm.DstType) {
+				return false
+			}
+			if !c.collectExprOverflowProps(x.Args[0].Expr, out) {
+				return false
+			}
+			if cm.Mode == CastExactFit {
+				v, ok := c.emitVal(x.Args[0].Expr)
+				if !ok {
+					return false
+				}
+				if prop, okB := leanIntBoundsProp(cm.DstType, v); okB {
+					*out = append(*out, prop)
+				}
+			}
+			return true
 		}
 		callee, ok := c.provedFns[x.Callee]
 		if !ok || callee == nil {
@@ -1647,9 +1707,12 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 		if x.Callee == "declassify" && len(x.Args) == 1 {
 			return c.emitVal(x.Args[0].Expr)
 		}
-		if isIntCast(c.file, x) {
+		if cm := c.file.Meaning.Casts[x]; cm != nil && len(x.Args) == 1 && isViperIntType(cm.DstType) && cm.Mode != CastFloatToIntZero {
 			v, ok := c.emitVal(x.Args[0].Expr)
-			return leanCoerceNarrowInt(x.Args[0].Expr, v, c.exprIntTypeName(x.Args[0].Expr), x.Callee), ok
+			if cm.Mode == CastIntWidening || cm.Mode == CastExactFit {
+				return v, ok
+			}
+			return leanCoerceNarrowInt(x.Args[0].Expr, v, cm.SrcType, cm.DstType), ok
 		}
 		if defNm, ok := c.defNames[x.Callee]; ok {
 			callee := c.provedFns[x.Callee]
@@ -2258,6 +2321,9 @@ func exportLeanFile(f *File, outLeanPath string) (string, error) {
 }
 
 func exportLeanFileWithOptions(f *File, outLeanPath string, onlyProved bool) (*leanExportSummary, error) {
+	if _, err := requireMeaning(f, "export-lean"); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(outLeanPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -2811,6 +2877,9 @@ func markLeanProved(leanPath string, src []byte) error {
 // checkedByLean reports why doc does not match the proofs exported from f; on a match it returns
 // the Lean text doc describes. Its proof_status is only a claim: leanRecheck must still run Lean.
 func (doc *leanManifest) checkedByLean(f *File) (string, error) {
+	if _, err := requireMeaning(f, "verify-lean"); err != nil {
+		return "", err
+	}
 	if doc.SorryCount != 0 || doc.UncheckedCount != 0 {
 		return "", fmt.Errorf("Lean has not checked every premise (unchecked=%d, sorry=%d); export again with --verify-lean", doc.UncheckedCount, doc.SorryCount)
 	}
