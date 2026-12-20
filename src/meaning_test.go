@@ -466,3 +466,23 @@ func main() i64 { return f(1) }
 		t.Fatalf("exportLeanFileWithOptions on unlowered file: want error mentioning unlowered, got %v", err)
 	}
 }
+
+func TestEmitViperFailsOnUnloweredFile(t *testing.T) {
+	src := `package main
+func f(x i64) i64 requires x >= 0 && x <= 10 ensures result == x + 1 { return x + 1 }
+func main() i64 { return f(1) }
+`
+	f, d := parseFile("unlowered_viper.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkFileRaw(f, false); d != nil {
+		t.Fatalf("checkFileRaw: %+v", d)
+	}
+	if _, err := emitViper(f); err == nil || !strings.Contains(err.Error(), "unlowered") {
+		t.Fatalf("emitViper on unlowered file: want error mentioning unlowered, got %v", err)
+	}
+}

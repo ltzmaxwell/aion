@@ -107,7 +107,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | negate-unsigned | yes | yes | part | yes | yes | yes | yes |
 | negate-narrow | yes | yes | yes | yes | yes | yes | yes |
 | divide | yes | yes | part | yes | yes | yes | refused |
-| remainder | yes | yes | part | part | yes | yes | refused |
+| remainder | yes | yes | part | yes | yes | yes | refused |
 | divide-narrow | yes | yes | yes | yes | yes | yes | refused |
 | wrapping | yes | refused | silent | yes | yes | refused | refused |
 | wrapping-sub-mul | yes | refused | silent | yes | yes | refused | refused |
