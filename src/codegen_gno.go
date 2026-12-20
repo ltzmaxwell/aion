@@ -490,7 +490,20 @@ func gnoMapKeyValTypes(dtype string) (string, string) {
 	if len(parts) != 2 {
 		return "string", "int64"
 	}
-	conv := func(s string) string {
+	var conv func(s string) string
+	conv = func(s string) string {
+		if strings.HasPrefix(s, "Ref:") {
+			return "*" + conv(strings.TrimPrefix(s, "Ref:"))
+		}
+		if strings.HasPrefix(s, "ref:") {
+			return "*" + conv(strings.TrimPrefix(s, "ref:"))
+		}
+		if strings.HasPrefix(s, "Slice:") {
+			return "[]" + conv(strings.TrimPrefix(s, "Slice:"))
+		}
+		if strings.HasPrefix(s, "slice:") {
+			return "[]" + conv(strings.TrimPrefix(s, "slice:"))
+		}
 		switch s {
 		case "str":
 			return "string"
@@ -1082,8 +1095,7 @@ func (g *gnogen) readNames(body []Stmt) map[string]bool {
 				hide(c.Expr)
 			}
 		case *ExprStmt:
-			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "proof_assert" && len(cx.Args) == 1 &&
-				(g.opts.ForVerify || !g.isRuntimeCheckableContract(cx.Args[0].Expr, false)) {
+			if cx, ok := s.Expr.(*CallExpr); ok && cx.Callee == "proof_assert" && len(cx.Args) == 1 {
 				hide(cx)
 			}
 		case *FieldAssignStmt:
@@ -1277,9 +1289,6 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				g.inSpec = false
 				g.markLine(buf, "fn", fnFile, s.Span, "proof_assert", fnName)
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
-				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, gnoPanicMsg(CheckAssert), ind)
-				}
 				continue
 			}
 		}
@@ -1641,9 +1650,6 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				as := g.expr(cx.Args[0].Expr)
 				g.inSpec = false
 				fmt.Fprintf(buf, "%s// @ assert %s\n", ind, as)
-				if !g.opts.ForVerify && g.isRuntimeCheckableContract(cx.Args[0].Expr, false) {
-					fmt.Fprintf(buf, "%sif !(%s) {\n%s\tpanic(%q)\n%s}\n", ind, g.cond(cx.Args[0].Expr), ind, gnoPanicMsg(CheckAssert), ind)
-				}
 				continue
 			}
 			if !g.opts.ForVerify {

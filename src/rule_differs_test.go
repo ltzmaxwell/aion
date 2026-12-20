@@ -258,3 +258,207 @@ func main() i64 { return claim(100, 1) }
 		t.Fatalf("%s: unexpected diagnostic: %s %s", stage, d.ErrorCode, d.Message)
 	}
 }
+
+// Relational overflow guards, b != -1 division guards, and MinInt64 comparisons must prove in nopanic functions.
+func TestProverRelationalOverflowAndMinInt64(t *testing.T) {
+	src := `package main
+const MAX_I64 i64 = 9223372036854775807
+const MIN_I64 i64 = -9223372036854775807 - 1
+
+func gas_charge(used i64, cost i64) (i64, i64)
+    nopanic
+    requires used >= 0
+    requires cost >= 0
+    ensures r1 == 0 ==> r0 == used + cost
+{
+    if used >= MAX_I64 { return used, 1 }
+    if cost > MAX_I64 - used { return MAX_I64, 1 }
+    return used + cost, 0
+}
+
+func uvarint_ok(off i64, n_read i64, buf_len i64) bool
+    nopanic
+    requires buf_len >= 0
+    ensures result ==> (off >= 0 && n_read >= 1 && n_read <= 10 && off + n_read <= buf_len)
+{
+    if off < 0 || off > buf_len || n_read < 1 || n_read > 10 { return false }
+    if n_read > buf_len - off { return false }
+    return true
+}
+
+func safe_div(a i64, b i64) (i64, i64)
+    nopanic
+    ensures (a < -9223372036854775807 && b == -1) ==> (r0 < -9223372036854775807 && r1 == 0)
+{
+    if b == 0 { return 0, 1 }
+    if b == -1 {
+        if a < -9223372036854775807 { return MIN_I64, 0 }
+        return a / b, 0
+    }
+    return a / b, 0
+}
+
+func neg_non_min(a i64) i64
+    nopanic
+    requires a < 0
+{
+    lo := (-9223372036854775807) - 1
+    if a == lo { return MAX_I64 }
+    return 0 - a
+}
+
+func flow_refill(tokens i64, add i64, capacity i64) i64
+    nopanic
+    requires capacity >= 0
+    requires tokens >= 0 && tokens <= capacity
+    requires add >= 0
+    ensures result >= tokens && result <= capacity
+{
+    if add >= capacity - tokens { return capacity }
+    return tokens + add
+}
+
+func send_conserves(from_bal i64, to_bal i64, amount i64) (i64, i64)
+    nopanic
+    requires from_bal >= amount
+    requires to_bal >= 0
+    requires amount >= 1
+    requires from_bal <= MAX_I64 - to_bal
+    ensures r0 >= 0 && r1 >= 0 && r0 + r1 == from_bal + to_bal
+{
+    return from_bal - amount, to_bal + amount
+}
+
+func main() i64 {
+    g, _ := gas_charge(10, 20)
+    q, _ := safe_div(g, 3)
+    a, b := send_conserves(10, 5, 3)
+    if uvarint_ok(0, 2, 10) { return q + neg_non_min(-5) + flow_refill(1, 2, 10) + a + b }
+    return 0
+}
+`
+	path := filepath.Join(t.TempDir(), "rel_overflow.ao")
+	_, obs, d, stage := proveSource(path, src)
+	if d != nil {
+		t.Fatalf("%s: unexpected diagnostic: %s %s", stage, d.ErrorCode, d.Message)
+	}
+	for _, ob := range obs {
+		if ob.Status != "proven" {
+			t.Errorf("unproven obligation %s (%s line %d): %s -> %s", ob.Fn, ob.Kind, ob.Line, ob.Claim, ob.Status)
+		}
+	}
+}
+
+// Hoisting a mut Ref[T] parameter into an orderEffects temporary must preserve mutRef lock downgrade,
+// while an explicit user-written alias must still trap on exclusivity violation.
+func TestOrderEffectsMutRefTempPreservesLock(t *testing.T) {
+	src := `package main
+type C struct { v i64 }
+type M struct { n i64 }
+
+func helper(mut c Ref[C], mut m Ref[M]) i64 {
+    c.v = c.v + 1
+    m.n = m.n + 1
+    return m.n
+}
+
+func use_c(c Ref[C], x i64) i64 {
+    return c.v + x
+}
+
+func outer(mut c Ref[C], mut m Ref[M]) i64 {
+    return use_c(c, helper(mut c, mut m))
+}
+
+func user_alias(mut c Ref[C]) i64 {
+    var alias = c
+    return use_c(alias, 1)
+}
+
+func main() i64 {
+    var c = new(C{v: 10})
+    var m = new(M{n: 3})
+    if args_len() > 1 {
+        return user_alias(mut c)
+    }
+    return outer(mut c, mut m)
+}
+`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "order_mutref.ao")
+	u, _, d, stage := proveSource(path, src)
+	if d != nil {
+		t.Fatalf("%s: %s %s", stage, d.ErrorCode, d.Message)
+	}
+	bin := filepath.Join(dir, "prog")
+	if err := buildNative(u.File, bin, nil); err != nil {
+		t.Fatal(err)
+	}
+	outOk, err := exec.Command(bin).CombinedOutput()
+	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 15 {
+		t.Fatalf("hoisted mutRef temp: err=%v out=%q, want exit 15", err, outOk)
+	}
+	outTrap, err := exec.Command(bin, "alias").CombinedOutput()
+	if err == nil || !strings.Contains(string(outTrap), "exclusivity violation: cannot read Ref[T] while mutably borrowed") {
+		t.Fatalf("user alias: err=%v out=%q, want exclusivity violation trap", err, outTrap)
+	}
+}
+
+// proof_assert is erased at runtime like C and must not fail emit-gno looking for lowered arithmetic.
+func TestEmitGnoErasesProofAssertArithmetic(t *testing.T) {
+	src := `package main
+func ok(a i64, b i64, lim i64) bool
+    nopanic
+    requires lim >= 0
+{
+    if a < 0 || a > lim || b < 1 || b > 10 { return false }
+    if b > lim - a { return false }
+    proof_assert(a + b <= lim)
+    return true
+}
+func main() i64 {
+    if ok(1, 2, 10) { return 1 }
+    return 0
+}
+`
+	harness := `package main
+import "fmt"
+func main() { fmt.Println(ok(1, 2, 10), ok(9, 2, 10)) }
+`
+	out, err := runEmittedGnoWithHarness(t, src, []string{"ok"}, harness)
+	if err != nil {
+		t.Fatalf("emit-gno / go run: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(out) != "true false" {
+		t.Fatalf("got %q, want %q", out, "true false")
+	}
+}
+
+// map_has on a map[str, Ref[T]] must emit valid Go pointer types in _aion_map_has_*.
+func TestEmitGnoMapHasRefValue(t *testing.T) {
+	src := `package main
+type Box struct { v i64 }
+func has_key(m Map[str, Ref[Box]], k str) i64 {
+    return map_has(m, k)
+}
+func main() i64 {
+    var m Map[str, Ref[Box]] = make(Map[str, Ref[Box]])
+    map_set(mut m, "a", new(Box{v: 7}))
+    return has_key(m, "a")
+}
+`
+	harness := `package main
+import "fmt"
+func main() {
+	m := map[string]*Box{"a": {v: 7}}
+	fmt.Println(has_key(m, "a"), has_key(m, "b"))
+}
+`
+	out, err := runEmittedGnoWithHarness(t, src, []string{"has_key"}, harness)
+	if err != nil {
+		t.Fatalf("emit-gno / go run: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(out) != "1 0" {
+		t.Fatalf("got %q, want %q", out, "1 0")
+	}
+}

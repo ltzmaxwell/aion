@@ -929,7 +929,11 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		if cd != nil {
 			return cd, nil
 		}
-		obs, pd := proveFileCtx(ctx, du.File)
+		var depStore *IncStore
+		if pol == nil && !noCacheFlag {
+			depStore = openIncStore(depDir)
+		}
+		obs, _, pd := proveFileCtxWithCache(ctx, du.File, depStore, false)
 		if pd != nil {
 			if err := ctx.Err(); err != nil {
 				return nil, err

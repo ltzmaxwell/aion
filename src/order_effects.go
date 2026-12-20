@@ -639,7 +639,7 @@ func (o *orderer) temp(init Expr, mut bool, sp Span, out *[]Stmt) string {
 	}
 	internalNames.Store(nm, "tmp")
 	o.bind(nm, mut, o.guess(init))
-	*out = append(*out, &VarDeclStmt{Mutable: mut, Name: nm, Init: init, Span: sp, NameSpan: sp})
+	*out = append(*out, &VarDeclStmt{Mutable: mut, OrderTemp: true, Name: nm, Init: init, Span: sp, NameSpan: sp})
 	return nm
 }
 

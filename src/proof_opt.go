@@ -426,6 +426,29 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 	for pass := 0; pass < 3; pass++ {
 		changed := false
 		for _, f := range facts {
+			if f.op == "!=" && len(f.L.c) == 1 {
+				for v, a := range f.L.c {
+					if a != 1 && a != -1 {
+						continue
+					}
+					excl := big.NewInt(f.L.k)
+					if a == 1 {
+						excl.Neg(excl)
+					}
+					iv := ensure(v)
+					if !iv.loInf && excl.Cmp(iv.lo) == 0 {
+						iv.lo = new(big.Int).Add(iv.lo, big.NewInt(1))
+						bb[v] = iv
+						changed = true
+					}
+					if !iv.hiInf && excl.Cmp(iv.hi) == 0 {
+						iv.hi = new(big.Int).Sub(iv.hi, big.NewInt(1))
+						bb[v] = iv
+						changed = true
+					}
+				}
+				continue
+			}
 			if f.op != ">=" && f.op != "==" {
 				continue
 			}
@@ -557,11 +580,14 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 	bb := buildBigBox(bx, facts, varTypes)
 	var rlo, rhi *big.Int
 	var rloInf, rhiInf bool
+	var linRes lin
+	var hasLinRes bool
 	switch op {
 	case "+":
 		// Combine linear forms first so cancellations like (x - 1) + 1 are exact!
 		sum, okAdd := a.safeAdd(b)
 		if okAdd {
+			linRes, hasLinRes = sum, true
 			rlo, rhi, rloInf, rhiInf = bigLinRange(sum, bb, varTypes)
 		} else {
 			alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
@@ -579,6 +605,7 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 		negB, okNeg := b.safeScale(-1)
 		if okNeg {
 			if diff, okSub := a.safeAdd(negB); okSub {
+				linRes, hasLinRes = diff, true
 				rlo, rhi, rloInf, rhiInf = bigLinRange(diff, bb, varTypes)
 				break
 			}
@@ -622,10 +649,96 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 	default:
 		return false
 	}
-	if rloInf || rhiInf {
-		return false
+	loOK := !rloInf && rlo.Cmp(tlo) >= 0
+	hiOK := !rhiInf && rhi.Cmp(thi) <= 0
+	if (!loOK || !hiOK) && hasLinRes {
+		// Try exact big.Int single-fact linear shifts so boundary constants like MAX_I64+1 never overflow int64.
+		tryShift := func(fL lin, sign int64) {
+			if loOK && hiOK {
+				return
+			}
+			// Combine variable coefficients using safeAdd64/safeSub64 and constant term in big.Int.
+			comb := lin{c: map[string]int64{}, k: 0}
+			for v, cf := range linRes.c {
+				comb.c[v] = cf
+			}
+			for v, cf := range fL.c {
+				var nv int64
+				var okC bool
+				if sign > 0 {
+					nv, okC = safeAdd64(comb.c[v], cf)
+				} else {
+					nv, okC = safeSub64(comb.c[v], cf)
+				}
+				if !okC {
+					return
+				}
+				if nv == 0 {
+					delete(comb.c, v)
+				} else {
+					comb.c[v] = nv
+				}
+			}
+			ck := big.NewInt(linRes.k)
+			if sign > 0 {
+				ck.Add(ck, big.NewInt(fL.k))
+			} else {
+				ck.Sub(ck, big.NewInt(fL.k))
+			}
+			slo, shi, sloInf, shiInf := bigLinRange(comb, bb, varTypes)
+			if sign > 0 && !hiOK && !shiInf && new(big.Int).Add(shi, ck).Cmp(thi) <= 0 {
+				hiOK = true
+			}
+			if sign < 0 && !loOK && !sloInf && new(big.Int).Add(slo, ck).Cmp(tlo) >= 0 {
+				loOK = true
+			}
+		}
+		for _, f := range facts {
+			if f.op == ">=" || f.op == "==" {
+				if sharesVar(linRes.c, f.L.c) {
+					tryShift(f.L, 1)  // linRes <= linRes + f.L
+					tryShift(f.L, -1) // linRes >= linRes - f.L
+				}
+			}
+			if f.op == "==" && sharesVar(linRes.c, f.L.c) {
+				if negF, okN := f.L.safeScale(-1); okN {
+					tryShift(negF, 1)
+					tryShift(negF, -1)
+				}
+			}
+			if loOK && hiOK {
+				break
+			}
+		}
 	}
-	return rlo.Cmp(tlo) >= 0 && rhi.Cmp(thi) <= 0
+	if (!loOK || !hiOK) && hasLinRes {
+		tbx := cloneBox(bx)
+		for v, biv := range bb {
+			iv := tbx.get(v)
+			if !biv.loInf && biv.lo.IsInt64() {
+				if iv.loInf || biv.lo.Int64() > iv.lo {
+					iv.lo, iv.loInf = biv.lo.Int64(), false
+				}
+			}
+			if !biv.hiInf && biv.hi.IsInt64() {
+				if iv.hiInf || biv.hi.Int64() < iv.hi {
+					iv.hi, iv.hiInf = biv.hi.Int64(), false
+				}
+			}
+			tbx[v] = iv
+		}
+		if !loOK && tlo.IsInt64() {
+			if d, ok := safeSubLin(linRes, linConst(tlo.Int64())); ok && provesRel(tbx, facts, cons{d, ">="}) {
+				loOK = true
+			}
+		}
+		if !hiOK && thi.IsInt64() {
+			if d, ok := safeSubLin(linConst(thi.Int64()), linRes); ok && provesRel(tbx, facts, cons{d, ">="}) {
+				hiOK = true
+			}
+		}
+	}
+	return loOK && hiOK
 }
 
 // checkUnaryNegSafe proves `-a` cannot overflow signed integer type `ty` (i.e., a >= min(ty)+1).
@@ -678,6 +791,9 @@ func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin,
 		return true
 	}
 	if bMinus1, ok := b.safeAdd(linConst(-1)); ok && provesRel(bx, facts, cons{bMinus1, ">="}) {
+		return true
+	}
+	if bPlus1, ok := b.safeAdd(linConst(1)); ok && provesRel(bx, facts, cons{bPlus1, "!="}) {
 		return true
 	}
 	return false

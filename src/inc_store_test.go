@@ -273,3 +273,30 @@ func main() i64 {
 		t.Fatalf("unexpected output: %q", string(out))
 	}
 }
+
+// Moving a function down/up in a file must hit IncStore and rebase obligation lines for certs.
+func TestIncrementalProveCacheRebasesMovedContractLines(t *testing.T) {
+	store := &IncStore{Root: t.TempDir()}
+	base := `package lib
+func f(x i64) i64
+	requires x >= 0
+	ensures result >= 1
+{
+	return x + 1
+}
+`
+	shifted := "\n\n\n" + base
+	f1 := parseAndCheckForIncTest(t, base)
+	obs1, st1, d1 := proveFileCtxWithCache(context.Background(), f1, store, false)
+	if d1 != nil || st1.Misses != 1 {
+		t.Fatalf("cold prove: diag=%v stats=%+v obs=%d", d1, st1, len(obs1))
+	}
+	f2 := parseAndCheckForIncTest(t, shifted)
+	obs2, st2, d2 := proveFileCtxWithCache(context.Background(), f2, store, false)
+	if d2 != nil || st2.Hits != 1 || st2.Misses != 0 {
+		t.Fatalf("shifted warm prove: diag=%v stats=%+v", d2, st2)
+	}
+	if gap := depCoverageGap(f2, Cert{Obligations: obs2}); gap != "" {
+		t.Fatalf("stale cached line broke depCoverageGap: %s (obs=%+v)", gap, obs2)
+	}
+}

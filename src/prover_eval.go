@@ -995,7 +995,8 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 			p.later = append(p.later, cons{b, "!="})
 			p.guards = append(p.guards, cons{b, "!="})
 		}
-		safe := ok && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy)
+		needSafe := p.np != nil || (p.checkMarks != nil && am != nil && am.Mode == ArithChecked && am.IntType == opTy)
+		safe := needSafe && ok && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy)
 		if am != nil && am.Mode == ArithChecked && am.IntType == opTy {
 			for _, chk := range am.Checks {
 				p.markCheck(chk, safe)
@@ -1003,7 +1004,8 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 		}
 		p.stopArith(x, x.Op, ty, safe)
 	} else {
-		safe := ok && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy)
+		needSafe := p.np != nil || (p.checkMarks != nil && am != nil && am.Mode == ArithChecked && am.IntType == opTy)
+		safe := needSafe && ok && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy)
 		if am != nil && am.Mode == ArithChecked && am.IntType == opTy {
 			p.markCheck(am.OverflowCheck, safe)
 		}

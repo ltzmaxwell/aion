@@ -326,45 +326,69 @@ func constraints(e Expr, env map[string]lin) ([]cons, bool) {
 		if !ok1 || !ok2 {
 			return nil, false
 		}
-		negC, okNeg := c.safeScale(-1)
-		if !okNeg {
+		return cmpConstraints(x.Op, a, c)
+	}
+	return nil, false
+}
+
+// cmpConstraints encodes `a op c` as linear constraints without overflowing on MinInt64 constants.
+func cmpConstraints(op string, a, c lin) ([]cons, bool) {
+	switch op {
+	case ">=":
+		d, ok := safeSubLin(a, c)
+		if !ok {
 			return nil, false
 		}
-		d, okSub := a.safeAdd(negC)
-		if !okSub {
+		return []cons{{d, ">="}}, true
+	case ">": // a - c - 1, or a - (c + 1) so c == MinInt64 does not overflow
+		if d, ok := safeSubLin(a, c); ok {
+			if d1, ok1 := d.safeAdd(linConst(-1)); ok1 {
+				return []cons{{d1, ">="}}, true
+			}
+		}
+		c1, ok1 := c.safeAdd(linConst(1))
+		if !ok1 {
 			return nil, false
 		}
-		switch x.Op {
-		case ">=":
-			return []cons{{d, ">="}}, true
-		case ">":
-			d1, ok := d.safeAdd(linConst(-1))
-			if !ok {
-				return nil, false
-			}
-			return []cons{{d1, ">="}}, true
-		case "<=":
-			dn, ok := d.safeScale(-1)
-			if !ok {
-				return nil, false
-			}
-			return []cons{{dn, ">="}}, true
-		case "<": // c - 1 - a, in the order that keeps `n - 1 < <largest i64>` in range
-			c1, ok1 := c.safeAdd(linConst(-1))
-			an, ok2 := a.safeScale(-1)
-			if !ok1 || !ok2 {
-				return nil, false
-			}
-			dn1, ok := c1.safeAdd(an)
-			if !ok {
-				return nil, false
-			}
-			return []cons{{dn1, ">="}}, true
-		case "==":
-			return []cons{{d, "=="}}, true
-		case "!=":
-			return []cons{{d, "!="}}, true
+		d1, ok := safeSubLin(a, c1)
+		if !ok {
+			return nil, false
 		}
+		return []cons{{d1, ">="}}, true
+	case "<=":
+		dn, ok := safeSubLin(c, a)
+		if !ok {
+			return nil, false
+		}
+		return []cons{{dn, ">="}}, true
+	case "<": // c - 1 - a, using safeSubLin so MinInt64 operands do not overflow negation
+		c1, ok1 := c.safeAdd(linConst(-1))
+		if !ok1 {
+			return nil, false
+		}
+		dn1, ok := safeSubLin(c1, a)
+		if !ok {
+			return nil, false
+		}
+		return []cons{{dn1, ">="}}, true
+	case "==":
+		d, ok := safeSubLin(a, c)
+		if !ok {
+			d, ok = safeSubLin(c, a)
+		}
+		if !ok {
+			return nil, false
+		}
+		return []cons{{d, "=="}}, true
+	case "!=":
+		d, ok := safeSubLin(a, c)
+		if !ok {
+			d, ok = safeSubLin(c, a)
+		}
+		if !ok {
+			return nil, false
+		}
+		return []cons{{d, "!="}}, true
 	}
 	return nil, false
 }
@@ -401,43 +425,19 @@ func negConstraints(e Expr, env map[string]lin) ([]cons, bool) {
 		if !ok1 || !ok2 {
 			return nil, false
 		}
-		negC, okNeg := c.safeScale(-1)
-		if !okNeg {
-			return nil, false
-		}
-		d, okSub := a.safeAdd(negC)
-		if !okSub {
-			return nil, false
-		}
 		switch x.Op {
 		case ">=":
-			dn, ok1 := d.safeScale(-1)
-			if !ok1 {
-				return nil, false
-			}
-			dn1, ok2 := dn.safeAdd(linConst(-1))
-			if !ok2 {
-				return nil, false
-			}
-			return []cons{{dn1, ">="}}, true // a < b
+			return cmpConstraints("<", a, c)
 		case ">":
-			dn, ok := d.safeScale(-1)
-			if !ok {
-				return nil, false
-			}
-			return []cons{{dn, ">="}}, true // a <= b
+			return cmpConstraints("<=", a, c)
 		case "<=":
-			d1, ok := d.safeAdd(linConst(-1))
-			if !ok {
-				return nil, false
-			}
-			return []cons{{d1, ">="}}, true // a > b
+			return cmpConstraints(">", a, c)
 		case "<":
-			return []cons{{d, ">="}}, true // a >= b
+			return cmpConstraints(">=", a, c)
 		case "==":
-			return []cons{{d, "!="}}, true
+			return cmpConstraints("!=", a, c)
 		case "!=":
-			return []cons{{d, "=="}}, true
+			return cmpConstraints("==", a, c)
 		}
 	}
 	return nil, false
@@ -604,12 +604,34 @@ func propagateBox(bx box, facts []cons) {
 	}
 }
 
+func safeSub64(a, b int64) (int64, bool) {
+	if (b < 0 && a > math.MaxInt64+b) || (b > 0 && a < math.MinInt64+b) {
+		return 0, false
+	}
+	return a - b, true
+}
+
 func safeSubLin(a, b lin) (lin, bool) {
-	negB, ok := b.safeScale(-1)
+	k, ok := safeSub64(a.k, b.k)
 	if !ok {
 		return lin{}, false
 	}
-	return a.safeAdd(negB)
+	c := map[string]int64{}
+	for v, cf := range a.c {
+		c[v] = cf
+	}
+	for v, cf := range b.c {
+		nv, ok2 := safeSub64(c[v], cf)
+		if !ok2 {
+			return lin{}, false
+		}
+		if nv == 0 {
+			delete(c, v)
+		} else {
+			c[v] = nv
+		}
+	}
+	return lin{k: k, c: c}, true
 }
 
 func safeAdd64(a, b int64) (int64, bool) {
@@ -1130,6 +1152,55 @@ func (p *prover) mergeCheckMarks(src map[CheckID]elisionState) {
 	}
 }
 
+// rebaseCachedProveHit adjusts cached obligation and contract line numbers when a function moved.
+func rebaseCachedProveHit(fn *FnDecl, hit *CachedProveEntry) ([]Obligation, int, bool) {
+	if hit.FnLine == 0 && fn.Span.Line > 0 && len(hit.Obligations) > 0 {
+		return nil, 0, false
+	}
+	delta := 0
+	if hit.FnLine > 0 && fn.Span.Line > 0 {
+		delta = fn.Span.Line - hit.FnLine
+	}
+	obs := make([]Obligation, len(hit.Obligations))
+	copy(obs, hit.Obligations)
+	for i := range obs {
+		obs[i].Line += delta
+	}
+	// Align ensures/preserves obligations directly to fn.Contracts in case whitespace changed.
+	var ensSpans, presSpans []Span
+	for _, ct := range fn.Contracts {
+		switch ct.Kind {
+		case "ensures":
+			ensSpans = append(ensSpans, ct.Span)
+		case "preserves":
+			presSpans = append(presSpans, ct.Span)
+		}
+	}
+	ei, pi := 0, 0
+	for i := range obs {
+		switch obs[i].Kind {
+		case "ensures":
+			if ei >= len(ensSpans) {
+				return nil, 0, false
+			}
+			obs[i].Line, obs[i].Col = ensSpans[ei].Line, ensSpans[ei].Col
+			ei++
+		case "preserves":
+			if pi >= len(presSpans) {
+				return nil, 0, false
+			}
+			obs[i].Line, obs[i].Col = presSpans[pi].Line, presSpans[pi].Col
+			pi++
+		case "lemma":
+			obs[i].Line, obs[i].Col = fn.Span.Line, fn.Span.Col
+		}
+	}
+	if ei != len(ensSpans) || pi != len(presSpans) {
+		return nil, 0, false
+	}
+	return obs, delta, true
+}
+
 // proveFileCtxWithCache proves f, reusing per-function Tier-1 results from store when
 // !needElisions and the function's DefGraph.ProveKey matches.
 func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needElisions bool) ([]Obligation, ProveCacheStats, *Diagnostic) {
@@ -1193,36 +1264,45 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 		if useStore {
 			key := dg.ProveKey(fn.Name)
 			if hit, ok := store.LookupProve(key); ok {
-				stats.Hits++
-				p.obs = append(p.obs, hit.Obligations...)
-				p.hidden = append(p.hidden, hit.HiddenPromises...)
-				if len(hit.FieldSummary) > 0 {
-					fs := make(map[string]lin, len(hit.FieldSummary))
-					for fld, cl := range hit.FieldSummary {
-						cMap := make(map[string]int64, len(cl.C))
-						for k, v := range cl.C {
-							cMap[k] = v
+				if rebasedObs, lineDelta, okHit := rebaseCachedProveHit(fn, hit); okHit {
+					stats.Hits++
+					p.obs = append(p.obs, rebasedObs...)
+					p.hidden = append(p.hidden, hit.HiddenPromises...)
+					if len(hit.FieldSummary) > 0 {
+						fs := make(map[string]lin, len(hit.FieldSummary))
+						for fld, cl := range hit.FieldSummary {
+							cMap := make(map[string]int64, len(cl.C))
+							for k, v := range cl.C {
+								cMap[k] = v
+							}
+							fs[fld] = lin{c: cMap, k: cl.K}
 						}
-						fs[fld] = lin{c: cMap, k: cl.K}
+						p.fieldSummaries[fn.Name] = fs
 					}
-					p.fieldSummaries[fn.Name] = fs
+					if hit.EndSummary != nil && hit.EndSummary.Valid {
+						gaps := make([]endGap, len(hit.EndSummary.Gaps))
+						copy(gaps, hit.EndSummary.Gaps)
+						for i := range gaps {
+							gaps[i].Span.Line += lineDelta
+						}
+						fe := fnEnd{fn: fn, gaps: gaps}
+						for _, ec := range hit.EndSummary.Calls {
+							if cfn := p.funcs[ec.FnName]; cfn != nil {
+								sp := ec.Span
+								sp.Line += lineDelta
+								fe.calls = append(fe.calls, endCall{fn: cfn, sp: sp})
+							}
+						}
+						if len(hit.EndSummary.Kept) > 0 {
+							fe.kept = make(map[callClause]bool, len(hit.EndSummary.Kept))
+							for _, kc := range hit.EndSummary.Kept {
+								fe.kept[callClause{callee: kc.Callee, claim: kc.Claim, line: kc.Line + lineDelta, col: kc.Col}] = kc.Held
+							}
+						}
+						cachedEnds[fn.Name] = fe
+					}
+					return true
 				}
-				if hit.EndSummary != nil && hit.EndSummary.Valid {
-					fe := fnEnd{fn: fn, gaps: hit.EndSummary.Gaps}
-					for _, ec := range hit.EndSummary.Calls {
-						if cfn := p.funcs[ec.FnName]; cfn != nil {
-							fe.calls = append(fe.calls, endCall{fn: cfn, sp: ec.Span})
-						}
-					}
-					if len(hit.EndSummary.Kept) > 0 {
-						fe.kept = make(map[callClause]bool, len(hit.EndSummary.Kept))
-						for _, kc := range hit.EndSummary.Kept {
-							fe.kept[callClause{callee: kc.Callee, claim: kc.Claim, line: kc.Line, col: kc.Col}] = kc.Held
-						}
-					}
-					cachedEnds[fn.Name] = fe
-				}
-				return true
 			}
 			stats.Misses++
 			beforeObs := len(p.obs)
@@ -1244,6 +1324,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			}
 			entry := &CachedProveEntry{
 				Fn:          fn.Name,
+				FnLine:      fn.Span.Line,
 				Obligations: fnObs,
 			}
 			if len(p.hidden) > beforeHidden {

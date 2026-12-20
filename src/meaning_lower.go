@@ -502,7 +502,8 @@ func (l *meaningLowerer) lowerStmt(st Stmt) {
 		if ty == "" {
 			ty = "i64"
 		}
-		l.declare(s.Name, mlVar{ty: ty})
+		mutRef := s.OrderTemp && strings.HasPrefix(ty, "ref:") && l.isMutRefExpr(s.Init)
+		l.declare(s.Name, mlVar{ty: ty, mutRef: mutRef})
 	case *MultiVarDeclStmt:
 		l.lowerExpr(s.Init)
 		var tys []string
