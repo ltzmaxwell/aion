@@ -3386,7 +3386,7 @@ func (g *gnogen) emitRuntimeHelpers(buf *bytes.Buffer) {
 		fmt.Fprintf(buf, "func _aion_iface_%s(v %s) %s {\n\tif v == nil {\n\t\tpanic(%q)\n\t}\n\treturn v\n}\n\n", iname, iname, iname, gnoPanicMsg(CheckNilInterface))
 	}
 	if g.needCallDepth {
-		fmt.Fprintf(buf, "var _aionCallDepth int64\n\nfunc _aion_enter_call() {\n\t_aionCallDepth++\n\tif _aionCallDepth > 4096 {\n\t\tpanic(%q)\n\t}\n}\n\nfunc _aion_exit_call() {\n\t_aionCallDepth--\n}\n\n", gnoPanicMsg(CheckRecursionLimit))
+		fmt.Fprintf(buf, "var _aionCallDepth int64\n\nfunc _aion_enter_call() {\n\tif _aionCallDepth >= 4096 {\n\t\tpanic(%q)\n\t}\n\t_aionCallDepth++\n}\n\nfunc _aion_exit_call() {\n\t_aionCallDepth--\n}\n\n", gnoPanicMsg(CheckRecursionLimit))
 	}
 	if g.needMakeLen {
 		fmt.Fprintf(buf, "func _aion_make_len(n int64) int64 {\n\tif n < 0 {\n\t\tpanic(%q)\n\t}\n\treturn n\n}\n\n", gnoPanicMsg(CheckMakeSliceLen))

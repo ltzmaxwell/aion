@@ -507,10 +507,13 @@ func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
 		}
 		if cm := e.file.Meaning.Casts[x]; cm != nil && len(x.Args) == 1 && isViperIntType(cm.DstType) && cm.Mode != CastFloatToIntZero {
 			v, ok := e.evalExpr(x.Args[0].Expr, useOld)
-			if cm.Mode == CastIntWidening || cm.Mode == CastExactFit {
-				return v, ok
+			if !ok {
+				return "", false
 			}
-			return smtCoerceNarrowInt(x.Args[0].Expr, v, cm.SrcType, cm.DstType), ok
+			if cm.Mode == CastIntWidening || cm.Mode == CastExactFit {
+				return v, true
+			}
+			return smtCoerceNarrowInt(x.Args[0].Expr, v, cm.SrcType, cm.DstType), true
 		}
 		return "", false
 	}
@@ -1709,10 +1712,13 @@ func (c *leanExprCtx) emitVal(ex Expr) (string, bool) {
 		}
 		if cm := c.file.Meaning.Casts[x]; cm != nil && len(x.Args) == 1 && isViperIntType(cm.DstType) && cm.Mode != CastFloatToIntZero {
 			v, ok := c.emitVal(x.Args[0].Expr)
-			if cm.Mode == CastIntWidening || cm.Mode == CastExactFit {
-				return v, ok
+			if !ok {
+				return "", false
 			}
-			return leanCoerceNarrowInt(x.Args[0].Expr, v, cm.SrcType, cm.DstType), ok
+			if cm.Mode == CastIntWidening || cm.Mode == CastExactFit {
+				return v, true
+			}
+			return leanCoerceNarrowInt(x.Args[0].Expr, v, cm.SrcType, cm.DstType), true
 		}
 		if defNm, ok := c.defNames[x.Callee]; ok {
 			callee := c.provedFns[x.Callee]

@@ -510,3 +510,36 @@ func main() i64 {
 		t.Fatalf("expected genC failure on missing StructInvOwners entry, got: %v", err)
 	}
 }
+
+func TestGnoPanicMsgAndCallDepthGuard(t *testing.T) {
+	if got := gnoPanicMsg(CheckStrBounds, int64(5), int64(3)); got != "str index 5 out of bounds (len 3)" {
+		t.Fatalf("gnoPanicMsg with %%lld args = %q", got)
+	}
+	if got := gnoPanicMsg(CheckStrBounds); strings.Contains(got, "%") {
+		t.Fatalf("gnoPanicMsg without args leaked format verb: %q", got)
+	}
+	src := `package main
+func rec(n i64) i64 {
+    if n <= 0 { return 0 }
+    return rec(n - 1) + 1
+}
+func main() i64 { return rec(3) }
+`
+	f, d := parseFile("gno_depth.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkAndLower(f); d != nil {
+		t.Fatalf("checkAndLower: %+v", d)
+	}
+	gno, err := emitGno(f)
+	if err != nil {
+		t.Fatalf("emitGno: %v", err)
+	}
+	if !strings.Contains(gno, "if _aionCallDepth >= 4096 {") {
+		t.Fatalf("expected _aion_enter_call to check >= 4096 before increment; got:\n%s", gno)
+	}
+}

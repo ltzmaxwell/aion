@@ -405,7 +405,7 @@ func (p *prover) stopArith(x Expr, op string, ty TypeRef, safe bool) {
 		return
 	}
 	if am := p.meaning.Arith[x]; am != nil {
-		if am.Mode != ArithChecked || len(am.Checks) == 0 {
+		if len(am.Checks) == 0 {
 			return
 		}
 		if am.DivZeroCheck != nil {

@@ -10,13 +10,11 @@ import (
 
 // gnoPanicMsg formats a checkKindTable message for Gno panic(...).
 func gnoPanicMsg(k CheckKind, args ...any) string {
-	msg := checkKindMsg(k)
+	msg := strings.ReplaceAll(checkKindMsg(k), "%lld", "%d")
 	if len(args) > 0 {
 		return fmt.Sprintf(msg, args...)
 	}
-	if strings.Contains(msg, "%lld") {
-		return strings.ReplaceAll(msg, "%lld", "?")
-	}
+	msg = strings.ReplaceAll(msg, "%d", "?")
 	if i := strings.Index(msg, " at line "); i > 0 {
 		return msg[:i]
 	}
