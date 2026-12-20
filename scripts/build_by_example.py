@@ -563,7 +563,7 @@ def render_index_page():
   {"".join(sections_html)}
 
   <footer>
-    Rebuild &amp; verify all {len(EXAMPLES)} examples: <code>python3 scripts/build_by_example.py</code>
+    Rebuild &amp; verify all {len(EXAMPLES)} examples: <code>python3 scripts/build_by_example.py</code> &middot; Built on <a href="https://gno.land" rel="noopener noreferrer">gno.land</a>
   </footer>
 </div>
 </body>
