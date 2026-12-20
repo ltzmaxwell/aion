@@ -181,7 +181,7 @@ make playground
 
 ## Built with Aion
 
-- **[`aion.land`](https://github.com/ltzmaxwell/aion.land)** *(standalone repo, GNGL + TM2 Apache-2.0)* — Pure-Aion implementation of the `gno.land` blockchain stack (`GnoVM` + `Tendermint2` BFT2 + `gnoland` / `gnoweb` / `gnokey`), running live 4-node (`2 Go + 2 Aion`) mixed BFT2 consensus with wire-compatible block/state parity.
+- **[`gnoland-aion`](https://github.com/ltzmaxwell/gnoland-aion)** *(formerly `aion.land`, standalone repo, GNGL v6 + TM2 Apache-2.0)* — **The Reth to `gno.land`'s Geth** (not a separate chain or token): a pure-Aion, zero-GC second client & differential testbed for [`gno.land`](https://gno.land) (`GnoVM` + `Tendermint2` BFT2 + `gnoland` / `gnoweb` / `gnokey`), running live 4-node (`2 Go + 2 Aion`) mixed BFT2 consensus.
 - **[`GnoSight`](https://github.com/ltzmaxwell/gnosight)** *(standalone repo)* — GnoVM static IR X-Ray, on-chain honest formal-proof registry (`aion/cert/v1` & `gnoprove/cert/v2`, auto-downgrading unchecked premises to `PARTIAL`), native `GNOT` commit-reveal counterexample bounties, and an interactive **Aion → Gno Certified Lab** web workbench.
 - **[`GnoCast`](https://github.com/ltzmaxwell/gnocast)** *(standalone repo)* — Native `gno.land` prediction market protocol (128-bit FPMM, UMA-style optimistic bond oracle, React + Adena UI) integrating an optional fail-closed **Aion Verifiable AI Proposer** *(uses Aion's experimental deterministic ML/LLM worker with 28-layer Merkle trace receipts)*.
 - **`apps/aion-http/`** *(in this repo)* — Zero-GC HTTP/1.1 webserver built on `std/http` and request-scoped `region` arenas.
