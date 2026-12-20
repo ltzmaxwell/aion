@@ -75,7 +75,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | ref-shares | yes | - | silent | yes | yes | refused | refused |
 | ref-nil | yes | - | part | yes | yes | refused | refused |
 | ref-write-nil | yes | - | yes | yes | yes | refused | refused |
-| ref-val-method-nil | yes | - | part | part | differs | refused | refused |
+| ref-val-method-nil | yes | - | part | part | yes | refused | refused |
 | channel-element-send | yes | - | - | - | - | - | - |
 | channel-fifo | yes | - | silent | silent | refused | refused | refused |
 | mutex-holds | yes | - | silent | silent | refused | refused | refused |
@@ -84,8 +84,15 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | generic-const | yes | - | silent | silent | yes | refused | refused |
 | recursive-value-refused | yes | - | - | - | - | - | - |
 | recursive-by-slice | yes | - | silent | yes | yes | refused | refused |
+| string-index-negative | yes | - | part | yes | yes | refused | refused |
+| ref-mut-method-nil | yes | - | part | part | yes | refused | refused |
+| nil-interface-call | yes | - | part | refused | yes | refused | refused |
+| nil-func-call | yes | - | part | part | refused | refused | refused |
+| mutex-nil | yes | - | part | part | refused | refused | refused |
+| simd-load-bounds | yes | - | part | part | refused | refused | refused |
+| simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
+| simd-store-bounds | yes | - | part | part | refused | refused | refused |
 
-- ref-val-method-nil, gno: Gno emits no explicit nil check before a method call on a Ref, so Go stops with its own nil-pointer panic instead of "nil Ref[T] dereference"
 
 ## §3
 
@@ -100,7 +107,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | negate-unsigned | yes | yes | part | yes | yes | yes | yes |
 | negate-narrow | yes | yes | yes | yes | yes | yes | yes |
 | divide | yes | yes | part | yes | yes | yes | refused |
-| remainder | yes | yes | part | part | yes | part | refused |
+| remainder | yes | yes | part | yes | yes | yes | refused |
 | divide-narrow | yes | yes | yes | yes | yes | yes | refused |
 | wrapping | yes | refused | silent | yes | yes | refused | refused |
 | wrapping-sub-mul | yes | refused | silent | yes | yes | refused | refused |
@@ -136,6 +143,11 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | short-circuit | yes | - | part | yes | yes | yes | refused |
 | short-circuit-implies | yes | yes | part | yes | yes | yes | refused |
 | map-order | yes | - | silent | yes | yes | refused | refused |
+| unsigned-add-mul | yes | yes | yes | yes | yes | yes | refused |
+| unsigned-divide | yes | yes | yes | yes | yes | yes | refused |
+| narrow-mul-div | yes | yes | yes | yes | yes | yes | refused |
+| shift-unsigned | yes | yes | part | part | yes | refused | refused |
+| shift-right-negative | yes | yes | part | part | yes | refused | refused |
 
 
 ## §4
@@ -182,9 +194,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |
 | defer-in-loop | yes | - | silent | refused | yes | refused | refused |
-| recursion-limit | yes | - | part | refused | differs | refused | refused |
+| recursion-limit | yes | - | part | refused | yes | refused | refused |
 
-- recursion-limit, gno: no depth limit in the Gno output; gas ends a deep recursion there (SPEC §4.4)
 
 ## §5
 
@@ -231,6 +242,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | not-send | yes | - | - | - | - | - | - |
 | thread-joined-twice | yes | - | - | - | - | - | - |
 | channel-closed | yes | - | silent | silent | refused | refused | refused |
+| with-ref-double-lock | yes | - | part | part | refused | refused | refused |
+| call-aliased-ref | yes | - | part | part | yes | refused | refused |
+| call-aliased-ref-field | yes | - | part | part | refused | refused | refused |
 
 
 ## §6
@@ -277,7 +291,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | rule-mut-field | yes | - | part | part | refused | refused | refused |
 | rule-ref-field | yes | - | yes | yes | yes | refused | refused |
 | rule-assumed-for-parameters | yes | - | yes | yes | yes | refused | refused |
-| rule-exact-arithmetic | yes | - | yes | yes | differs | refused | part |
+| rule-exact-arithmetic | yes | - | yes | yes | yes | refused | yes |
 | proof-assert-false | yes | - | - | - | - | - | - |
 | proof-assert-true | yes | - | yes | yes | yes | refused | refused |
 | nopanic-division | yes | - | - | - | - | - | - |
@@ -295,5 +309,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | inline-function-knows-copies | yes | - | part | silent | refused | refused | refused |
 | inline-function-check-kept | yes | - | part | part | refused | refused | refused |
 | inline-function-own-requires | yes | - | part | yes | refused | refused | refused |
+| loop-invariant-entry-stops | yes | - | part | part | yes | refused | refused |
+| loop-invariant-body-stops | yes | - | part | part | yes | refused | refused |
+| rule-invariant-div0 | yes | - | yes | part | yes | refused | yes |
+| rule-invariant-too-large | yes | - | yes | part | yes | refused | part |
+| rule-invariant-narrow | yes | - | yes | yes | yes | refused | yes |
 
-- rule-exact-arithmetic, gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" (SPEC §7.1, struct rules)

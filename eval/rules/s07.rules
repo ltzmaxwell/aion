@@ -245,7 +245,6 @@ func f(a i64, b i64) i64 {
     s := S{a: a, b: b}
     return s.a - s.b
 }
-~ gno: rule arithmetic is 64-bit in Gno and stops with "integer overflow" (SPEC §7.1, struct rules)
 > f(9223372036854775807, 9223372036854775807) = 0
 > f(-9223372036854775808, 1) stops
 
@@ -429,3 +428,66 @@ func f(a i64) i64 {
 }
 > f(5) = 2
 > f(0) stops "division by zero"
+
+== loop-invariant-entry-stops
+enum E { Go }
+func f(a i64) i64 {
+    var i i64 = 0
+    e := E.Go
+    match e {
+        Go => {
+            for i < 2 invariant a > 0 {
+                i = i + 1
+            }
+        }
+    }
+    return i
+}
+> f(1) = 2
+> f(0) stops "loop invariant failed at entry"
+
+== loop-invariant-body-stops
+enum E { Go }
+func f(a i64) i64 {
+    var i i64 = 0
+    var x i64 = a
+    e := E.Go
+    match e {
+        Go => {
+            for i < 2 invariant x > 0 {
+                i = i + 1
+                x = x - 1
+            }
+        }
+    }
+    return i
+}
+> f(3) = 2
+> f(1) stops "loop invariant failed in body"
+
+== rule-invariant-div0
+type S struct { a i64  b i64 } invariant (s) s.a / s.b > 0
+func f(a i64, b i64) i64 {
+    s := S{a: a, b: b}
+    return s.a
+}
+> f(4, 2) = 4
+> f(4, 0) stops "division by zero"
+
+== rule-invariant-too-large
+type S struct { a i64 } invariant (s) (s.a * s.a) * (s.a * s.a) > 0
+func f(a i64) i64 {
+    s := S{a: a}
+    return s.a
+}
+> f(2) = 2
+> f(10000000000) stops "number too large in a struct invariant"
+
+== rule-invariant-narrow
+type S struct { a i64 } invariant (s) i8(s.a + s.a) > 0
+func f(a i64) i64 {
+    s := S{a: a}
+    return s.a
+}
+> f(10) = 10
+> f(100) stops "integer overflow in a struct invariant"

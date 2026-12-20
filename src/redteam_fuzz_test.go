@@ -102,9 +102,10 @@ func main() i64 {
 		}
 
 		ba, bb := big.NewInt(valA), big.NewInt(valB)
+		am := file.Meaning.Arith[bin]
 		switch op {
 		case "+", "-", "*":
-			if file.Elisions.isArithProven(bin, "i64") {
+			if am != nil && am.IntType == "i64" && am.AllChecksProven() {
 				var res big.Int
 				switch op {
 				case "+":
@@ -120,7 +121,7 @@ func main() i64 {
 				}
 			}
 		case "/", "%":
-			if file.Elisions.isDivModProven(bin, "i64") {
+			if am != nil && am.IntType == "i64" && am.AllChecksProven() {
 				if valB == 0 || (valA == math.MinInt64 && valB == -1) {
 					t.Fatalf("SOUNDNESS BUG: proof-opt elided divmod check on (%d %s %d) under a in [%d,%d], b in [%d,%d]",
 						valA, op, valB, loA, hiA, loB, hiB)

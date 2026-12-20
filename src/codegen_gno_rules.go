@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Struct rules in runnable Gno output: tested at the same points as in C (struct_rules.go).
-// Gno has no 128-bit numbers, so a rule whose arithmetic leaves 64 bits stops with "integer overflow".
+// Struct rules in runnable Gno output: tested at the same points as in C (struct_rules.go),
+// using exact 128-bit arithmetic (_aion_i128) for ArithExact and CastExactFit nodes.
 
 func (g *gnogen) checksRules() bool {
 	return g.fnRules != nil && !g.inSpec && !g.opts.ForVerify
@@ -295,7 +295,8 @@ func (g *gnogen) emitRuleHelpers(buf *bytes.Buffer) {
 				if pt.binder != "v" {
 					bind = fmt.Sprintf("%s := v; ", pt.binder)
 				}
-				fmt.Fprintf(buf, "\tif %s!(%s) {\n\t\tpanic(\"struct invariant of %s failed\")\n\t}\n", bind, g.expr(pt.expr), t)
+				msg := fmt.Sprintf(gnoPanicMsg(CheckStructRule), t)
+				fmt.Fprintf(buf, "\tif %s!(%s) {\n\t\tpanic(%q)\n\t}\n", bind, g.expr(pt.expr), msg)
 			}
 			buf.WriteString("\treturn v\n}\n\n")
 		}
@@ -333,4 +334,271 @@ func (g *gnogen) afterBuiltin(buf *bytes.Buffer, ex *CallExpr, ind string) {
 	for _, l := range g.aroundChecks(ex.Args[0].Expr) {
 		fmt.Fprintf(buf, "%s%s\n", ind, l)
 	}
+}
+
+func (g *gnogen) isExactExpr(e Expr) bool {
+	if g.meaning == nil {
+		return false
+	}
+	if am := g.meaning.Arith[e]; am != nil && am.Mode == ArithExact && am.IntType == "wide" {
+		if b, ok := e.(*BinaryExpr); ok {
+			switch b.Op {
+			case "+", "-", "*", "/", "%":
+				return true
+			}
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func (g *gnogen) toWideArg(e Expr) string {
+	g.needWide = true
+	if g.isExactExpr(e) {
+		return g.expr(e)
+	}
+	k := g.exprValKind(e)
+	if k == "u64" {
+		return fmt.Sprintf("_aion_w_u(uint64(%s))", g.expr(e))
+	}
+	return fmt.Sprintf("_aion_w_i(int64(%s))", g.coerceNumeric(e, "i64"))
+}
+
+func (g *gnogen) emitWideUnary(ex *UnaryExpr) string {
+	g.needWide = true
+	return fmt.Sprintf("_aion_w_neg(%s)", g.toWideArg(ex.X))
+}
+
+func (g *gnogen) emitWideBinary(ex *BinaryExpr) string {
+	g.needWide = true
+	l, r := g.toWideArg(ex.Left), g.toWideArg(ex.Right)
+	switch ex.Op {
+	case "+":
+		return fmt.Sprintf("_aion_w_add(%s, %s)", l, r)
+	case "-":
+		return fmt.Sprintf("_aion_w_sub(%s, %s)", l, r)
+	case "*":
+		return fmt.Sprintf("_aion_w_mul(%s, %s)", l, r)
+	case "/":
+		return fmt.Sprintf("_aion_w_div(%s, %s)", l, r)
+	case "%":
+		return fmt.Sprintf("_aion_w_mod(%s, %s)", l, r)
+	case "==", "!=", "<", "<=", ">", ">=":
+		return fmt.Sprintf("(_aion_w_cmp(%s, %s) %s 0)", l, r, ex.Op)
+	}
+	return fmt.Sprintf("%s %s %s", g.expr(ex.Left), ex.Op, g.expr(ex.Right))
+}
+
+func (g *gnogen) emitExactCast(arg Expr, dst string) string {
+	g.needWide = true
+	v := g.toWideArg(arg)
+	bounds := map[string][3]string{
+		"i8":  {"int8", "_aion_w_i(-128)", "_aion_w_i(127)"},
+		"i16": {"int16", "_aion_w_i(-32768)", "_aion_w_i(32767)"},
+		"i32": {"int32", "_aion_w_i(-2147483648)", "_aion_w_i(2147483647)"},
+		"i64": {"int64", "_aion_w_i(-9223372036854775808)", "_aion_w_i(9223372036854775807)"},
+		"u8":  {"byte", "_aion_w_i(0)", "_aion_w_i(255)"},
+		"u16": {"uint16", "_aion_w_i(0)", "_aion_w_i(65535)"},
+		"u32": {"uint32", "_aion_w_i(0)", "_aion_w_i(4294967295)"},
+		"u64": {"uint64", "_aion_w_i(0)", "_aion_w_u(18446744073709551615)"},
+	}
+	if b, ok := bounds[dst]; ok {
+		return fmt.Sprintf("%s(_aion_w_fit(%s, %s, %s).lo)", b[0], v, b[1], b[2])
+	}
+	return g.expr(arg)
+}
+
+func (g *gnogen) emitWideHelpers(buf *bytes.Buffer) {
+	if !g.needWide {
+		return
+	}
+	tooLarge := fmt.Sprintf("%q", gnoPanicMsg(CheckStructInvTooLarge))
+	divZero := fmt.Sprintf("%q", gnoPanicMsg(CheckStructInvDivZero))
+	narrow := fmt.Sprintf("%q", gnoPanicMsg(CheckStructInvNarrow))
+	fmt.Fprintf(buf, `type _aion_i128 struct {
+	lo uint64
+	hi int64
+}
+
+func _aion_w_i(v int64) _aion_i128 {
+	if v < 0 {
+		return _aion_i128{uint64(v), -1}
+	}
+	return _aion_i128{uint64(v), 0}
+}
+
+func _aion_w_u(v uint64) _aion_i128 {
+	return _aion_i128{v, 0}
+}
+
+func _aion_w_neg(a _aion_i128) _aion_i128 {
+	if a.hi == -9223372036854775808 && a.lo == 0 {
+		panic(%s)
+	}
+	lo := ^a.lo + 1
+	hi := ^a.hi
+	if lo == 0 {
+		hi++
+	}
+	return _aion_i128{lo, hi}
+}
+
+func _aion_w_add(a, b _aion_i128) _aion_i128 {
+	lo := a.lo + b.lo
+	var c int64
+	if lo < a.lo {
+		c = 1
+	}
+	hi := a.hi + b.hi + c
+	if (a.hi >= 0 && b.hi >= 0 && hi < 0) || (a.hi < 0 && b.hi < 0 && hi >= 0) {
+		panic(%s)
+	}
+	return _aion_i128{lo, hi}
+}
+
+func _aion_w_sub(a, b _aion_i128) _aion_i128 {
+	lo := a.lo - b.lo
+	var bw int64
+	if a.lo < b.lo {
+		bw = 1
+	}
+	hi := a.hi - b.hi - bw
+	if (a.hi >= 0 && b.hi < 0 && hi < 0) || (a.hi < 0 && b.hi >= 0 && hi >= 0) {
+		panic(%s)
+	}
+	return _aion_i128{lo, hi}
+}
+
+func _aion_w_abs(a _aion_i128) (uint64, uint64) {
+	if a.hi >= 0 {
+		return uint64(a.hi), a.lo
+	}
+	lo := ^a.lo + 1
+	hi := ^uint64(a.hi)
+	if lo == 0 {
+		hi++
+	}
+	return hi, lo
+}
+
+func _aion_w_from_abs(hi, lo uint64, neg bool) _aion_i128 {
+	if !neg {
+		if hi >= 1<<63 {
+			panic(%s)
+		}
+		return _aion_i128{lo, int64(hi)}
+	}
+	if hi > 1<<63 || (hi == 1<<63 && lo > 0) {
+		panic(%s)
+	}
+	if hi == 1<<63 && lo == 0 {
+		return _aion_i128{0, -9223372036854775808}
+	}
+	nlo := ^lo + 1
+	nhi := ^int64(hi)
+	if nlo == 0 {
+		nhi++
+	}
+	return _aion_i128{nlo, nhi}
+}
+
+func _aion_w_mul(a, b _aion_i128) _aion_i128 {
+	if (a.hi == 0 && a.lo == 0) || (b.hi == 0 && b.lo == 0) {
+		return _aion_i128{}
+	}
+	neg := (a.hi < 0) != (b.hi < 0)
+	ah, al := _aion_w_abs(a)
+	bh, bl := _aion_w_abs(b)
+	la := [4]uint64{al & 0xffffffff, al >> 32, ah & 0xffffffff, ah >> 32}
+	lb := [4]uint64{bl & 0xffffffff, bl >> 32, bh & 0xffffffff, bh >> 32}
+	var p [8]uint64
+	for i := 0; i < 4; i++ {
+		var carry uint64
+		for j := 0; j < 4; j++ {
+			s := p[i+j] + la[i]*lb[j] + carry
+			p[i+j] = s & 0xffffffff
+			carry = s >> 32
+		}
+		p[i+4] += carry
+	}
+	if p[4] != 0 || p[5] != 0 || p[6] != 0 || p[7] != 0 {
+		panic(%s)
+	}
+	rl := p[0] | (p[1] << 32)
+	rh := p[2] | (p[3] << 32)
+	return _aion_w_from_abs(rh, rl, neg)
+}
+
+func _aion_w_udivmod(ah, al, bh, bl uint64) (qh, ql, rh, rl uint64) {
+	for i := 0; i < 128; i++ {
+		rh = (rh << 1) | (rl >> 63)
+		rl = (rl << 1) | (ah >> 63)
+		ah = (ah << 1) | (al >> 63)
+		al = al << 1
+		qh = (qh << 1) | (ql >> 63)
+		ql = ql << 1
+		if rh > bh || (rh == bh && rl >= bl) {
+			var bw uint64
+			if rl < bl {
+				bw = 1
+			}
+			rl -= bl
+			rh -= bh + bw
+			ql |= 1
+		}
+	}
+	return qh, ql, rh, rl
+}
+
+func _aion_w_div(a, b _aion_i128) _aion_i128 {
+	if b.hi == 0 && b.lo == 0 {
+		panic(%s)
+	}
+	if b.hi == -1 && b.lo == 18446744073709551615 {
+		return _aion_w_neg(a)
+	}
+	ah, al := _aion_w_abs(a)
+	bh, bl := _aion_w_abs(b)
+	qh, ql, _, _ := _aion_w_udivmod(ah, al, bh, bl)
+	return _aion_w_from_abs(qh, ql, (a.hi < 0) != (b.hi < 0))
+}
+
+func _aion_w_mod(a, b _aion_i128) _aion_i128 {
+	if b.hi == 0 && b.lo == 0 {
+		panic(%s)
+	}
+	if b.hi == -1 && b.lo == 18446744073709551615 {
+		return _aion_i128{}
+	}
+	ah, al := _aion_w_abs(a)
+	bh, bl := _aion_w_abs(b)
+	_, _, rh, rl := _aion_w_udivmod(ah, al, bh, bl)
+	return _aion_w_from_abs(rh, rl, a.hi < 0)
+}
+
+func _aion_w_cmp(a, b _aion_i128) int {
+	if a.hi < b.hi {
+		return -1
+	}
+	if a.hi > b.hi {
+		return 1
+	}
+	if a.lo < b.lo {
+		return -1
+	}
+	if a.lo > b.lo {
+		return 1
+	}
+	return 0
+}
+
+func _aion_w_fit(v, lo, hi _aion_i128) _aion_i128 {
+	if _aion_w_cmp(v, lo) < 0 || _aion_w_cmp(v, hi) > 0 {
+		panic(%s)
+	}
+	return v
+}
+
+`, tooLarge, tooLarge, tooLarge, tooLarge, tooLarge, tooLarge, divZero, divZero, narrow)
 }

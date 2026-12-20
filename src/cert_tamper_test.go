@@ -173,6 +173,9 @@ func main() i64 {
 		if err != nil || d != nil {
 			t.Fatalf("reload modified dep: err=%v diag=%+v", err, d)
 		}
+		if cd := checkAndLower(uDepNew.File); cd != nil {
+			t.Fatalf("check modified dep: %+v", cd)
+		}
 		obsDepNew, pd := proveFile(uDepNew.File)
 		if pd != nil {
 			t.Fatalf("reprove modified dep: %+v", pd)

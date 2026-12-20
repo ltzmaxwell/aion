@@ -23,6 +23,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `n == 9007199254740992.0`, `n` an `i64` | `n` was rounded first | exact |
 | `P{lo: 9, hi: 2}` against `invariant (p) p.lo <= p.hi` | nothing happened | refused, or the program stops: `struct invariant of P failed` |
 | your own function named like a built-in | the built-in could run instead | calling it is refused |
+| `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
 
 A struct rule may be broken between two field writes. It is tested when the value is next used as a whole (SPEC §7.1).
 

@@ -741,7 +741,7 @@ func main() {
 
 	tCheckStart := time.Now()
 	f := u.File
-	if diag := checkFile(f); diag != nil {
+	if diag := checkAndLower(f); diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)
 	}
@@ -1081,7 +1081,12 @@ func main() {
 		fmt.Print(out)
 		os.Exit(0)
 	case "emit-smt":
-		fmt.Print(emitSMT(f))
+		out, err := emitSMT(f)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
 		os.Exit(0)
 	case "emit-ssa":
 		fmt.Print(FormatSSA(buildSSAModule(f)))

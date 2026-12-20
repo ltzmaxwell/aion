@@ -74,6 +74,7 @@ type viperWriteback struct {
 
 type vipergen struct {
 	file     *File
+	meaning  *Meaning
 	rootFile string
 	opts     ViperEmitOptions
 
@@ -176,8 +177,13 @@ func emitViper(f *File) (string, error) {
 }
 
 func emitViperWithSourceMap(f *File, opts ViperEmitOptions) (*ViperEmitResult, error) {
+	m, err := requireMeaning(f, "emit-vpr")
+	if err != nil {
+		return nil, err
+	}
 	g := &vipergen{
 		file:                 f,
+		meaning:              m,
 		rootFile:             f.Path,
 		opts:                 opts,
 		structs:              map[string]*StructDecl{},
@@ -2034,7 +2040,7 @@ func (g *vipergen) declareRefOrigins(buf *bytes.Buffer, at int) {
 
 // emitPostcondRuntimeSafetyChecks asserts that every runtime-checked `ensures` clause's
 // fixed-width arithmetic operations (+, -, *, /, %, unary -) cannot trap at runtime, so
-// `--viper-opt` eliding `SafePostcond` can never silence a runtime overflow/div0 trap.
+// `--viper-opt` eliding `CheckEnsures` can never silence a runtime overflow/div0 trap.
 func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl) {
 	gVars := collectFnGhostVars(fn)
 	savedInSpec := g.inSpec
@@ -4349,8 +4355,12 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 				g.needFloat = true
 				return fmt.Sprintf("fNeg(%s)", xv), xty
 			}
+			am := g.meaning.Arith[ex]
 			intTy := g.resolvedIntType(ex, xty)
-			if g.opts.CheckOverflow && !g.inGhost {
+			if am != nil && isViperIntType(am.IntType) {
+				intTy = am.IntType
+			}
+			if g.opts.CheckOverflow && !g.inGhost && (am == nil || (am.Mode == ArithChecked && am.OverflowCheck != nil)) {
 				g.markVprLine(buf, "fn", ex.Span, "unary_neg", intTy, ex)
 				if isViperSignedInt(intTy) {
 					fmt.Fprintf(buf, "%sassert %s != %s // overflow: unary neg\n", ind, xv, viperIntMinLit(intTy))
@@ -4460,7 +4470,7 @@ func (g *vipergen) evalExpr(buf *bytes.Buffer, ind string, e Expr) (string, Type
 			defV := g.viperDefaultVal(vty)
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", idxExpr, baseExpr, baseExpr, idxExpr, defV), vty
 		}
-		if g.opts.CheckOverflow {
+		if im := g.meaning.Indexes[ex]; g.opts.CheckOverflow && (im == nil || im.Check != nil) {
 			g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
 			fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds\n", ind, idxExpr, idxExpr, baseExpr)
 		}
@@ -4795,8 +4805,12 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 		return fmt.Sprintf("((%s) %s (%s))", lv, ex.Op, rv), TypeRef{Name: "bool"}
 	}
 
-	// Checked trapping integer arithmetic & shifts (SPEC.md §3.1 & §3.3)
+	// Checked trapping integer arithmetic & shifts (SPEC.md §3.1 & §3.3), read from f.Meaning.
+	am := g.meaning.Arith[ex]
 	intTy := g.resolvedIntType(ex, lty, rty)
+	if am != nil && isViperIntType(am.IntType) {
+		intTy = am.IntType
+	}
 	wPred := viperIntWidthPred(intTy)
 	if wPred == "" {
 		wPred = "inI64"
@@ -4806,7 +4820,7 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 	switch ex.Op {
 	case "+", "-", "*":
 		exprStr := fmt.Sprintf("((%s) %s (%s))", lv, ex.Op, rv)
-		if g.opts.CheckOverflow && !g.inGhost {
+		if g.opts.CheckOverflow && !g.inGhost && (am == nil || (am.Mode == ArithChecked && am.OverflowCheck != nil)) {
 			g.markVprLine(buf, "fn", ex.Span, "overflow", intTy, ex)
 			fmt.Fprintf(buf, "%sassert %s(%s) // overflow\n", ind, wPred, exprStr)
 		}
@@ -4814,9 +4828,11 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 	case "/":
 		g.needDiv = true
 		if g.opts.CheckOverflow {
-			g.markVprLine(buf, "fn", ex.Span, "div0", intTy, ex)
-			fmt.Fprintf(buf, "%sassert (%s) != 0 // div0\n", ind, rv)
-			if isViperSignedInt(intTy) {
+			if am == nil || am.DivZeroCheck != nil {
+				g.markVprLine(buf, "fn", ex.Span, "div0", intTy, ex)
+				fmt.Fprintf(buf, "%sassert (%s) != 0 // div0\n", ind, rv)
+			}
+			if (am == nil && isViperSignedInt(intTy)) || (am != nil && am.OverflowCheck != nil) {
 				g.markVprLine(buf, "fn", ex.Span, "div0", intTy, ex)
 				fmt.Fprintf(buf, "%sassert !((%s) == %s && (%s) == -1) // overflow: MIN / -1\n", ind, lv, viperIntMinLit(intTy), rv)
 			}
@@ -4825,22 +4841,25 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 	case "%":
 		g.needDiv = true
 		if g.opts.CheckOverflow {
-			g.markVprLine(buf, "fn", ex.Span, "div0", intTy, ex)
-			fmt.Fprintf(buf, "%sassert (%s) != 0 // div0\n", ind, rv)
-			if isViperSignedInt(intTy) {
+			if am == nil || am.DivZeroCheck != nil {
+				g.markVprLine(buf, "fn", ex.Span, "div0", intTy, ex)
+				fmt.Fprintf(buf, "%sassert (%s) != 0 // div0\n", ind, rv)
+			}
+			if am != nil && am.OverflowCheck != nil {
 				g.markVprLine(buf, "fn", ex.Span, "div0", intTy, ex)
 				fmt.Fprintf(buf, "%sassert !((%s) == %s && (%s) == -1) // overflow: MIN %% -1\n", ind, lv, viperIntMinLit(intTy), rv)
 			}
 		}
 		return fmt.Sprintf("aionRem(%s, %s)", lv, rv), TypeRef{Name: intTy}
 	case "<<":
-		// Match C11 codegen (SPEC §3.3): shifts widen narrow ints to i64 (u64 stays u64), shift count in [0, 64).
 		shiftTy := "i64"
-		if lty.Name == "u64" {
+		if am != nil && am.LeftType != "" {
+			shiftTy = am.LeftType
+		} else if lty.Name == "u64" {
 			shiftTy = "u64"
 		}
 		g.needBitwise = true
-		if g.opts.CheckOverflow {
+		if g.opts.CheckOverflow && (am == nil || am.ShiftCheck != nil) {
 			g.markVprLine(buf, "fn", ex.Span, "shift", shiftTy, ex)
 			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < 64 // shift\n", ind, rv, rv)
 		}
@@ -4848,11 +4867,13 @@ func (g *vipergen) evalBinaryExpr(buf *bytes.Buffer, ind string, ex *BinaryExpr)
 		return fmt.Sprintf("%s(aionShl(%s, %s))", viperIntWrapFn(shiftTy), lv, rv), TypeRef{Name: shiftTy}
 	case ">>":
 		shiftTy := "i64"
-		if lty.Name == "u64" {
+		if am != nil && am.LeftType != "" {
+			shiftTy = am.LeftType
+		} else if lty.Name == "u64" {
 			shiftTy = "u64"
 		}
 		g.needBitwise = true
-		if g.opts.CheckOverflow {
+		if g.opts.CheckOverflow && (am == nil || am.ShiftCheck != nil) {
 			g.markVprLine(buf, "fn", ex.Span, "shift", shiftTy, ex)
 			fmt.Fprintf(buf, "%sassert 0 <= (%s) && (%s) < 64 // shift\n", ind, rv, rv)
 		}

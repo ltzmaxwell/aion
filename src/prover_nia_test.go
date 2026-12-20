@@ -77,7 +77,10 @@ func pos_to_page_offset(pos i64, page_size i64) i64
 			t.Errorf("obligation %s (%s line %d) not proven: status=%s formula=%s", ob.Fn, ob.Kind, ob.Line, ob.Status, ob.Formula)
 		}
 	}
-	smt := emitSMT(f)
+	smt, err := emitSMT(f)
+	if err != nil {
+		t.Fatalf("emitSMT: %v", err)
+	}
 	if !strings.Contains(smt, "(set-logic QF_NIA)") {
 		t.Errorf("expected QF_NIA logic in emitSMT output")
 	}

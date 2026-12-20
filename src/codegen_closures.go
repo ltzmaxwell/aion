@@ -924,9 +924,9 @@ func (g *cgen) emitFnWrap(out *bytes.Buffer, fnName string) {
 		}
 	}
 	if rt := g.valTy(fn.RetType); fn.ExternABI != "" && g.holdsRule(rt) {
-		msg := structRuleMsg(&StructDecl{Name: strings.TrimPrefix(g.firstRuled(rt), "struct:")}, fn.Name, fn.Span.Line)
-		fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) {\n    (void)_env;\n    %s _r = %s(%s);\n    if (AION_UNLIKELY(!%s(&_r))) aion_fail(%s);\n    return _r;\n}\n",
-			cType(rt), mangleIdent(fnName), strings.Join(ps, ", "), cType(rt), cFuncName(fnName), strings.Join(args, ", "), deepRuleFn(rt), cStrLit(msg))
+		rname := strings.ReplaceAll(strings.TrimPrefix(g.firstRuled(rt), "struct:"), "\"", "")
+		fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) {\n    (void)_env;\n    %s _r = %s(%s);\n    if (AION_UNLIKELY(!%s(&_r))) %s;\n    return _r;\n}\n",
+			cType(rt), mangleIdent(fnName), strings.Join(ps, ", "), cType(rt), cFuncName(fnName), strings.Join(args, ", "), deepRuleFn(rt), formatCheckFailC(CheckStructRule, rname, fn.Name, fn.Span.Line))
 		return
 	}
 	fmt.Fprintf(out, "static %s aion_fnwrap_%s(%s) { (void)_env; return %s(%s); }\n",
@@ -982,7 +982,12 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	if savedFn != nil && savedFn.File != "" {
 		closFile = savedFn.File
 	}
-	g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
+	if owner := g.meaning.ClosureOwners[fl]; owner != nil {
+		g.fn = owner
+	} else {
+		g.fail(fl.Span, "internal: missing lowered FnMeaning for closure#%d", cid)
+		g.fn = &FnDecl{Name: fmt.Sprintf("clos_%d", cid), Params: fl.Params, RetType: fl.RetType, Body: fl.Body, File: closFile, Span: fl.Span}
+	}
 	g.traceActive = true
 	g.fnRules = g.rules.ofLit(fl)
 	fmt.Fprintf(&bodyBuf, "    aion_trace_push(%s, %s, %dLL);\n", fmt.Sprintf("\"closure#%d\"", cid), cStrLit(g.traceFile(closFile)), fl.Span.Line)

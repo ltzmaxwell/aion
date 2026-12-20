@@ -728,7 +728,9 @@ func (p *prover) evalIndex(x *IndexExpr) symVal {
 	vals := p.evalAll(append([]Expr{base, x.Index}, x.Rest...)...)
 	inside := len(x.Rest) == 0 && p.checkIndex(vals[0], vals[1])
 	if len(x.Rest) == 0 {
-		p.elisions.recordBounds(x, inside)
+		if im := p.meaning.Indexes[x]; im != nil {
+			p.markCheck(im.Check, inside)
+		}
 	}
 	p.stopUnless(inside, x, "may be out of range", addGuard)
 	ty := p.typeOf(x, p.look)
@@ -801,12 +803,16 @@ func (p *prover) evalUnary(x *UnaryExpr) symVal {
 	if x.Op != "-" {
 		return p.unknownOf(p.typeOf(x, p.look))
 	}
+	am := p.meaning.Arith[x]
 	ty, safe := "", false
-	if isIntType(v.ty.Name) {
+	if am != nil && am.Mode == ArithChecked {
+		ty = am.IntType
+		safe = v.hasNum && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, v.num, ty)
+		p.markCheck(am.OverflowCheck, safe)
+	} else if isIntType(v.ty.Name) {
 		ty = v.ty.Name
 		safe = v.hasNum && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, v.num, ty)
 	}
-	p.elisions.recordUnaryNeg(x, ty, safe)
 	p.stopArith(x, "-", v.ty, safe)
 	if ty == "" {
 		return p.unknownOf(v.ty)
@@ -933,7 +939,11 @@ func (p *prover) isInputLin(l lin) bool {
 func (p *prover) evalArith(x *BinaryExpr) symVal {
 	vals := p.evalAll(x.Left, x.Right)
 	l, r := vals[0], vals[1]
+	am := p.meaning.Arith[x]
 	ty := p.binType(x, l.ty, r.ty)
+	if am != nil && am.IntType != "" && am.Mode == ArithChecked {
+		ty = TypeRef{Name: am.IntType}
+	}
 	isInt := isIntType(ty.Name)
 	a, b := l.num, r.num
 	ok := isInt && l.hasNum && r.hasNum && isIntType(l.ty.Name) && isIntType(r.ty.Name)
@@ -986,11 +996,17 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 			p.guards = append(p.guards, cons{b, "!="})
 		}
 		safe := ok && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy)
-		p.elisions.recordDivMod(x, opTy, safe)
+		if am != nil && am.Mode == ArithChecked && am.IntType == opTy {
+			for _, chk := range am.Checks {
+				p.markCheck(chk, safe)
+			}
+		}
 		p.stopArith(x, x.Op, ty, safe)
 	} else {
 		safe := ok && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy)
-		p.elisions.recordArith(x, opTy, safe)
+		if am != nil && am.Mode == ArithChecked && am.IntType == opTy {
+			p.markCheck(am.OverflowCheck, safe)
+		}
 		p.stopArith(x, x.Op, ty, safe)
 	}
 	if ok {
@@ -1096,6 +1112,15 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 	}
 	switch {
 	case isIntType(x.Callee) && len(vals) == 1:
+		if cm := p.meaning.Casts[x]; cm != nil {
+			out := symVal{ty: TypeRef{Name: cm.DstType}, hasNum: true}
+			if vals[0].hasNum && (cm.Mode == CastIntWidening || (cm.Mode == CastIntWrapping && p.linFitsIntType(vals[0].num, cm.DstType))) {
+				out.num = vals[0].num
+				return out
+			}
+			out.num = p.freshOf(cm.DstType)
+			return out
+		}
 		return p.convert(vals[0], TypeRef{Name: x.Callee})
 	case x.Callee == "len" && len(vals) == 1:
 		if vals[0].hasLen {
@@ -1127,9 +1152,9 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		}
 		return p.unknownOf(ty)
 	case isSimdBuiltin(x.Callee):
-		if w, isMem := simdLoadStoreWidth(x.Callee); isMem {
-			inside := len(vals) >= 2 && p.checkSimdRange(vals[0], vals[1], w)
-			p.elisions.recordSimd(x, inside)
+		if im := p.meaning.Indexes[x]; im != nil && im.Width > 0 {
+			inside := len(vals) >= 2 && p.checkSimdRange(vals[0], vals[1], int64(im.Width))
+			p.markCheck(im.Check, inside)
 			p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 			if isSimdStoreBuiltin(x.Callee) {
 				return numVal(TypeRef{Name: "i64"}, linConst(0))

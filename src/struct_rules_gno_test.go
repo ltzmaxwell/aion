@@ -50,11 +50,8 @@ func runGnoRules(t *testing.T, src, body string) ([]string, error) {
 // The cases of TestStructRulesRun in runnable Gno: the same stop, or a clear refusal.
 func TestStructRulesInGno(t *testing.T) {
 	t.Parallel()
-	// Rule arithmetic is 64-bit in Gno.
-	want := map[string]string{"exact arithmetic": "integer overflow"}
 	ran := 0
 	for _, tc := range ruleCases {
-		w, special := want[tc.name]
 		head := ruleHead
 		if !strings.Contains(tc.body, "spoil") {
 			head = strings.Replace(head, "func spoil(mut v i64) { v = neg() }\n", "", 1)
@@ -68,14 +65,12 @@ func TestStructRulesInGno(t *testing.T) {
 			continue
 		}
 		ran++
-		if !special {
-			w = "<nil>"
-			if tc.want != "" {
-				w = "struct invariant of " + tc.want
-			}
+		w := "<nil>"
+		if tc.want != "" {
+			w = "struct invariant of " + tc.want
 		}
 		out, stop, _ := strings.Cut(strings.Join(got, "\n"), " => ")
-		if !strings.HasPrefix(stop, w) || tc.want == "" && !special && strings.TrimSpace(out) != tc.out {
+		if !strings.HasPrefix(stop, w) || tc.want == "" && strings.TrimSpace(out) != tc.out {
 			t.Errorf("%s: got %q stop %q, want %q stop %q", tc.name, out, stop, tc.out, w)
 		}
 	}

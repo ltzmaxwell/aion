@@ -21,6 +21,7 @@ Across package boundaries, the call site MUST => eval/conformance/s08_fail_mut_b
 §6.2 => a compiler flag; eval/conformance/s06_fail_strict_caps_ambient.ao
 §6.5 => the sandbox; sandbox_test.go, mcp_sandbox_redteam_test.go
 `--viper` is stricter in two places => refusals of one tool; no test yet for each of them
+Static preservation clause checked by => not tested at run time; viper_emit_test.go, cert_supply_chain_test.go
 **Who decides:** => which prover counts; nopanic_test.go, ends_test.go
 `nopanic` there is trusted, not proven => a list in the certificate; nopanic_test.go
 the certificate of the package must hold the proof => certificates; nopanic_test.go

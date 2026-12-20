@@ -45,6 +45,9 @@ func proverVerdicts(t *testing.T, src string, direct bool) (map[int][]string, ma
 			t.Fatalf("check: %v", d)
 		}
 		// The checker may refuse these two shapes; the prover must be right about them anyway.
+		if u.File.Meaning == nil {
+			lowerMeaning(u.File)
+		}
 	}
 	obs, d := proveFile(u.File)
 	if d != nil {
@@ -55,35 +58,9 @@ func proverVerdicts(t *testing.T, src string, direct bool) (map[int][]string, ma
 		status[o.Line] = append(status[o.Line], o.Status)
 	}
 	dropped := map[int]bool{}
-	e := u.File.Elisions
-	for n, s := range e.SafeBounds {
-		if s == elisionProven {
-			switch x := n.(type) {
-			case *IndexExpr:
-				dropped[x.Span.Line] = true
-			case *IndexAssignStmt:
-				dropped[x.Span.Line] = true
-			}
-		}
-	}
-	for n, s := range e.SafeArith {
-		if s.state == elisionProven {
-			dropped[n.Span.Line] = true
-		}
-	}
-	for n, s := range e.SafeDivMod {
-		if s.state == elisionProven {
-			dropped[n.Span.Line] = true
-		}
-	}
-	for n, s := range e.SafeUnaryNeg {
-		if s.state == elisionProven {
-			dropped[n.Span.Line] = true
-		}
-	}
-	for n, s := range e.SafeInvariant {
-		if s == elisionProven {
-			dropped[n.stmt.Invariants[n.idx].Span.Line] = true
+	for _, c := range u.File.Meaning.AllChecks {
+		if c.State == elisionProven {
+			dropped[c.Span.Line] = true
 		}
 	}
 	return status, dropped, nil
@@ -1049,7 +1026,10 @@ func TestR3ExportedQueries(t *testing.T) {
 			if d := checkFile(u.File); d != nil {
 				t.Skipf("the checker refuses it: %v", d)
 			}
-			query := emitSMT(u.File)
+			query, err := emitSMT(u.File)
+			if err != nil {
+				t.Fatalf("emitSMT: %v", err)
+			}
 			cmd := exec.Command(z3, "-smt2", "-T:10", "-in")
 			cmd.Stdin = strings.NewReader(query)
 			out, _ := cmd.CombinedOutput()

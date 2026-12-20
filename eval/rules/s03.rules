@@ -439,3 +439,40 @@ func f(a i64) i64 {
 }
 > f(3) = 37
 > f(9) = 79
+
+== unsigned-add-mul
+func f(a u64, b u64) bool {
+    return a + b == a * b
+}
+> f(2, 2) = true
+> f(18446744073709551615, 1) stops "integer overflow"
+> f(4294967296, 4294967296) stops "integer overflow"
+
+== unsigned-divide
+func f(a u64, b u64) bool {
+    return a / b + a % b == 4
+}
+> f(7, 2) = true
+> f(1, 0) stops "division by zero"
+
+== narrow-mul-div
+func f(a u8, b u8) i64 {
+    return i64(a * b / b + a % b)
+}
+> f(10, 3) = 11
+> f(20, 20) stops "integer overflow"
+> f(10, 0) stops "division by zero"
+
+== shift-unsigned
+func f(a u64, b u64) bool {
+    return (a << b) >> b == a
+}
+> f(3, 4) = true
+> f(1, 64) stops "shift count out of range"
+
+== shift-right-negative
+func f(a i64, b i64) i64 {
+    return a >> b
+}
+> f(16, 2) = 4
+> f(1, -1) stops "shift count out of range"

@@ -22,11 +22,6 @@ const (
 	elisionUnsafe // sticky: any unproven path poisons this node
 )
 
-type typedElision struct {
-	state elisionState
-	ty    string
-}
-
 type ProofElisionStats struct {
 	BoundsElided     int `json:"bounds_elided"`
 	BoundsKept       int `json:"bounds_kept"`
@@ -68,283 +63,21 @@ type ruleKey struct {
 	idx  int
 }
 
+// ProofElisions holds check-removal stats and points to the file's lowered Meaning.
 type ProofElisions struct {
-	SafeBounds    map[any]elisionState         // *IndexExpr, *IndexAssignStmt
-	SafeArith     map[*BinaryExpr]typedElision // +, -, *
-	SafeUnaryNeg  map[*UnaryExpr]typedElision  // unary -
-	SafeDivMod    map[*BinaryExpr]typedElision // /, %
-	SafeInvariant map[invKey]elisionState      // proven WhileStmt invariants (keyed by AST node + index, never collides across files)
-	SafeNonNull   map[any]elisionState         // proven non-nil Ref[T] dereferences (*FieldExpr, *FieldAssignStmt)
-	SafePostcond  map[*FnDecl]elisionState     // proven function postconditions (Viper-verified with runtime-guarded requires)
-	SafeRule      map[ruleKey]elisionState     // checks of struct rules
-	SafeSimd      map[*CallExpr]elisionState   // proven SIMD slice/string load/store bounds (M82)
-	Stats         ProofElisionStats
+	Meaning *Meaning
+	Stats   ProofElisionStats
 }
 
-func newProofElisions() *ProofElisions {
-	return &ProofElisions{
-		SafeBounds:    map[any]elisionState{},
-		SafeArith:     map[*BinaryExpr]typedElision{},
-		SafeUnaryNeg:  map[*UnaryExpr]typedElision{},
-		SafeDivMod:    map[*BinaryExpr]typedElision{},
-		SafeInvariant: map[invKey]elisionState{},
-		SafeNonNull:   map[any]elisionState{},
-		SafePostcond:  map[*FnDecl]elisionState{},
-		SafeRule:      map[ruleKey]elisionState{},
-		SafeSimd:      map[*CallExpr]elisionState{},
-	}
-}
-
-func (pe *ProofElisions) recordBounds(node any, ok bool) {
-	if pe == nil {
-		return
-	}
-	cur := pe.SafeBounds[node]
-	if cur == elisionUnsafe {
-		return
-	}
-	if ok {
-		pe.SafeBounds[node] = elisionProven
-	} else {
-		pe.SafeBounds[node] = elisionUnsafe
-	}
-}
-
-func (pe *ProofElisions) recordArith(node *BinaryExpr, ty string, ok bool) {
-	if pe == nil {
-		return
-	}
-	cur := pe.SafeArith[node]
-	if cur.state == elisionUnsafe {
-		return
-	}
-	if ok && ty != "" && (cur.state == elisionUnseen || cur.ty == ty) {
-		pe.SafeArith[node] = typedElision{state: elisionProven, ty: ty}
-	} else {
-		pe.SafeArith[node] = typedElision{state: elisionUnsafe}
-	}
-}
-
-func (pe *ProofElisions) recordDivMod(node *BinaryExpr, ty string, ok bool) {
-	if pe == nil {
-		return
-	}
-	cur := pe.SafeDivMod[node]
-	if cur.state == elisionUnsafe {
-		return
-	}
-	if ok && ty != "" && (cur.state == elisionUnseen || cur.ty == ty) {
-		pe.SafeDivMod[node] = typedElision{state: elisionProven, ty: ty}
-	} else {
-		pe.SafeDivMod[node] = typedElision{state: elisionUnsafe}
-	}
-}
-
-func (pe *ProofElisions) recordUnaryNeg(node *UnaryExpr, ty string, ok bool) {
-	if pe == nil {
-		return
-	}
-	cur := pe.SafeUnaryNeg[node]
-	if cur.state == elisionUnsafe {
-		return
-	}
-	if ok && ty != "" && (cur.state == elisionUnseen || cur.ty == ty) {
-		pe.SafeUnaryNeg[node] = typedElision{state: elisionProven, ty: ty}
-	} else {
-		pe.SafeUnaryNeg[node] = typedElision{state: elisionUnsafe}
-	}
-}
-
-func (pe *ProofElisions) recordInvariant(stmt *WhileStmt, idx int, ok bool) {
-	if pe == nil {
-		return
-	}
-	k := invKey{stmt: stmt, idx: idx}
-	cur := pe.SafeInvariant[k]
-	if cur == elisionUnsafe {
-		return
-	}
-	if ok {
-		pe.SafeInvariant[k] = elisionProven
-	} else {
-		pe.SafeInvariant[k] = elisionUnsafe
-	}
-}
-
-func (pe *ProofElisions) recordRule(k ruleKey, ok bool) {
-	if pe == nil || pe.SafeRule[k] == elisionUnsafe {
-		return
-	}
-	if ok {
-		pe.SafeRule[k] = elisionProven
-	} else {
-		pe.SafeRule[k] = elisionUnsafe
-	}
-}
-
-func (pe *ProofElisions) isRuleProven(k ruleKey) bool {
-	return pe != nil && !noProofOptFlag && pe.SafeRule[k] == elisionProven
-}
-
-func (pe *ProofElisions) recordSimd(node *CallExpr, ok bool) {
-	if pe == nil || node == nil {
-		return
-	}
-	if pe.SafeSimd == nil {
-		pe.SafeSimd = map[*CallExpr]elisionState{}
-	}
-	cur := pe.SafeSimd[node]
-	if cur == elisionUnsafe {
-		return
-	}
-	if ok {
-		pe.SafeSimd[node] = elisionProven
-	} else {
-		pe.SafeSimd[node] = elisionUnsafe
-	}
-}
-
-func (pe *ProofElisions) isSimdProven(node *CallExpr) bool {
-	return pe != nil && !noProofOptFlag && node != nil && pe.SafeSimd[node] == elisionProven
-}
-
-// mergeFrom combines per-function elision records into pe, preserving elisionUnsafe dominance.
-func (pe *ProofElisions) mergeFrom(src *ProofElisions) {
-	if pe == nil || src == nil {
-		return
-	}
-	for k, st := range src.SafeBounds {
-		pe.recordBounds(k, st == elisionProven)
-	}
-	for k, te := range src.SafeArith {
-		pe.recordArith(k, te.ty, te.state == elisionProven)
-	}
-	for k, te := range src.SafeUnaryNeg {
-		pe.recordUnaryNeg(k, te.ty, te.state == elisionProven)
-	}
-	for k, te := range src.SafeDivMod {
-		pe.recordDivMod(k, te.ty, te.state == elisionProven)
-	}
-	for k, st := range src.SafeInvariant {
-		pe.recordInvariant(k.stmt, k.idx, st == elisionProven)
-	}
-	for k, st := range src.SafeRule {
-		pe.recordRule(k, st == elisionProven)
-	}
-	for k, st := range src.SafeSimd {
-		pe.recordSimd(k, st == elisionProven)
-	}
-}
-
-func (pe *ProofElisions) isBoundsProven(node any) bool {
-	return pe != nil && !noProofOptFlag && pe.SafeBounds[node] == elisionProven
-}
-
-func (pe *ProofElisions) isArithProven(node *BinaryExpr, ty string) bool {
-	if pe == nil || noProofOptFlag {
-		return false
-	}
-	e := pe.SafeArith[node]
-	return e.state == elisionProven && e.ty == ty
-}
-
-func (pe *ProofElisions) isDivModProven(node *BinaryExpr, ty string) bool {
-	if pe == nil || noProofOptFlag {
-		return false
-	}
-	e := pe.SafeDivMod[node]
-	return e.state == elisionProven && e.ty == ty
-}
-
-func (pe *ProofElisions) isUnaryNegProven(node *UnaryExpr, ty string) bool {
-	if pe == nil || noProofOptFlag {
-		return false
-	}
-	e := pe.SafeUnaryNeg[node]
-	return e.state == elisionProven && e.ty == ty
-}
-
-func (pe *ProofElisions) isInvariantProven(stmt *WhileStmt, idx int) bool {
-	return pe != nil && !noProofOptFlag && pe.SafeInvariant[invKey{stmt: stmt, idx: idx}] == elisionProven
-}
-
-func (pe *ProofElisions) isNonNullProven(node any) bool {
-	return pe != nil && !noProofOptFlag && pe.SafeNonNull[node] == elisionProven
-}
-
-func (pe *ProofElisions) isPostcondProven(fn *FnDecl) bool {
-	return pe != nil && !noProofOptFlag && fn != nil && pe.SafePostcond[fn] == elisionProven
+func newProofElisions(m *Meaning) *ProofElisions {
+	return &ProofElisions{Meaning: m}
 }
 
 func (pe *ProofElisions) SummaryStats() ProofElisionStats {
-	var s ProofElisionStats
-	if pe == nil || noProofOptFlag {
-		return s
+	if pe == nil || noProofOptFlag || pe.Meaning == nil {
+		return ProofElisionStats{}
 	}
-	for _, st := range pe.SafeBounds {
-		if st == elisionProven {
-			s.BoundsElided++
-		} else if st == elisionUnsafe {
-			s.BoundsKept++
-		}
-	}
-	for _, e := range pe.SafeArith {
-		if e.state == elisionProven {
-			s.OverflowElided++
-		} else if e.state == elisionUnsafe {
-			s.OverflowKept++
-		}
-	}
-	for _, e := range pe.SafeUnaryNeg {
-		if e.state == elisionProven {
-			s.OverflowElided++
-		} else if e.state == elisionUnsafe {
-			s.OverflowKept++
-		}
-	}
-	for _, e := range pe.SafeDivMod {
-		if e.state == elisionProven {
-			s.DivModElided++
-		} else if e.state == elisionUnsafe {
-			s.DivModKept++
-		}
-	}
-	for _, st := range pe.SafeInvariant {
-		if st == elisionProven {
-			s.InvariantsElided++
-		} else if st == elisionUnsafe {
-			s.InvariantsKept++
-		}
-	}
-	for _, st := range pe.SafeNonNull {
-		if st == elisionProven {
-			s.NonNullElided++
-		} else if st == elisionUnsafe {
-			s.NonNullKept++
-		}
-	}
-	for _, st := range pe.SafePostcond {
-		if st == elisionProven {
-			s.PostcondElided++
-		} else if st == elisionUnsafe {
-			s.PostcondKept++
-		}
-	}
-	for _, st := range pe.SafeRule {
-		if st == elisionProven {
-			s.StructRulesElided++
-		} else if st == elisionUnsafe {
-			s.StructRulesKept++
-		}
-	}
-	for _, st := range pe.SafeSimd {
-		if st == elisionProven {
-			s.SimdElided++
-		} else if st == elisionUnsafe {
-			s.SimdKept++
-		}
-	}
-	return s
+	return pe.Meaning.SummaryStats()
 }
 
 func funcMapHasMain(f *File) (*FnDecl, bool) {
@@ -380,26 +113,21 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 		stats.TotalElided())
 }
 
-// mergeViperElisions safely merges AST safety checks proven by Viper (Silicon/Carbon)
-// into `f.Elisions` when `--viper-opt` is explicitly enabled.
-// Soundness rule: only functions whose `requires` clauses are ALL runtime-enforced
-// (zero `isSpecOnlyExpr`/ghost preconditions) and that were verified with `-check-overflow`,
-// non-vacuity (`Vacuity=true`), and `0` dropped functions may elide body checks.
+// mergeViperElisions marks lowered CheckNodes proven by Viper (Silicon/Carbon)
+// on `f.Meaning` when `--viper-opt` is explicitly enabled, keeping only functions
+// with all-runtime requires, -check-overflow, Vacuity=true, and 0 dropped fns.
 func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int {
-	if f == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
+	if f == nil || f.Meaning == nil || emitted == nil || emitted.SourceMap == nil || info == nil {
 		return 0
 	}
 	if info.Verdict != "verified" || !info.CheckOverflow || !info.Vacuity || info.Dropped > 0 || noProofOptFlag {
 		return 0
 	}
+	m := f.Meaning
 	if f.Elisions == nil {
-		f.Elisions = newProofElisions()
-	}
-	if f.Elisions.SafeNonNull == nil {
-		f.Elisions.SafeNonNull = map[any]elisionState{}
-	}
-	if f.Elisions.SafePostcond == nil {
-		f.Elisions.SafePostcond = map[*FnDecl]elisionState{}
+		f.Elisions = newProofElisions(m)
+	} else if f.Elisions.Meaning == nil {
+		f.Elisions.Meaning = m
 	}
 	fnByName := map[string]*FnDecl{}
 	for _, fn := range f.Funcs {
@@ -500,17 +228,17 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 		if !fnHasRuntimeGuardedPre(fn) {
 			continue
 		}
-		hasRuntimeEnsures := false
-		gVars := collectFnGhostVars(fn)
-		for _, ct := range fn.Contracts {
-			if ct.Kind == "ensures" && !isSpecOnlyExpr(ct.Expr) && !exprHasGhostRef(ct.Expr, fnByName, gVars) {
-				hasRuntimeEnsures = true
-				break
+		if checks := m.FnEnsuresLink[fn]; len(checks) > 0 {
+			anyNew := false
+			for _, c := range checks {
+				if c.State != elisionProven {
+					c.MarkProven()
+					anyNew = true
+				}
 			}
-		}
-		if hasRuntimeEnsures && f.Elisions.SafePostcond[fn] != elisionProven {
-			f.Elisions.SafePostcond[fn] = elisionProven
-			merged++
+			if anyNew {
+				merged++
+			}
 		}
 		for _, loc := range emitted.SourceMap.ChecksByFn[fnName] {
 			if loc.ASTNode == nil || inline[loc.ASTNode] {
@@ -518,51 +246,63 @@ func mergeViperElisions(f *File, emitted *ViperEmitResult, info *ViperInfo) int 
 			}
 			switch loc.Kind {
 			case "bounds":
-				if f.Elisions.SafeBounds[loc.ASTNode] != elisionProven {
-					f.Elisions.SafeBounds[loc.ASTNode] = elisionProven
+				if im := m.Indexes[loc.ASTNode]; im != nil && im.Check != nil && im.Check.State != elisionProven {
+					im.Check.MarkProven()
 					merged++
 				}
 			case "overflow":
 				if bx, ok := loc.ASTNode.(*BinaryExpr); ok && loc.IntType != "" {
-					if f.Elisions.SafeArith[bx].state != elisionProven {
-						f.Elisions.SafeArith[bx] = typedElision{state: elisionProven, ty: loc.IntType}
+					if am := m.Arith[bx]; am != nil && am.IntType == loc.IntType && am.OverflowCheck != nil && am.OverflowCheck.State != elisionProven {
+						am.OverflowCheck.MarkProven()
 						merged++
 					}
 				}
 			case "unary_neg":
 				if ux, ok := loc.ASTNode.(*UnaryExpr); ok && loc.IntType != "" {
-					if f.Elisions.SafeUnaryNeg[ux].state != elisionProven {
-						f.Elisions.SafeUnaryNeg[ux] = typedElision{state: elisionProven, ty: loc.IntType}
+					if am := m.Arith[ux]; am != nil && am.IntType == loc.IntType && am.OverflowCheck != nil && am.OverflowCheck.State != elisionProven {
+						am.OverflowCheck.MarkProven()
 						merged++
 					}
 				}
 			case "div0":
 				if bx, ok := loc.ASTNode.(*BinaryExpr); ok && loc.IntType != "" {
-					if f.Elisions.SafeDivMod[bx].state != elisionProven {
-						f.Elisions.SafeDivMod[bx] = typedElision{state: elisionProven, ty: loc.IntType}
-						merged++
+					if am := m.Arith[bx]; am != nil && am.IntType == loc.IntType && len(am.Checks) > 0 {
+						anyNew := false
+						for _, c := range am.Checks {
+							if c.State != elisionProven {
+								c.MarkProven()
+								anyNew = true
+							}
+						}
+						if anyNew {
+							merged++
+						}
 					}
 				}
 			case "invariant":
 				if ws, ok := loc.ASTNode.(*WhileStmt); ok {
-					k := invKey{stmt: ws, idx: loc.InvIdx}
-					if f.Elisions.SafeInvariant[k] != elisionProven {
-						f.Elisions.SafeInvariant[k] = elisionProven
-						merged++
+					if pair, found := m.InvLink[invKey{stmt: ws, idx: loc.InvIdx}]; found {
+						anyNew := false
+						for _, c := range pair {
+							if c != nil && c.State != elisionProven {
+								c.MarkProven()
+								anyNew = true
+							}
+						}
+						if anyNew {
+							merged++
+						}
 					}
 				}
 			case "nil_ref":
-				if f.Elisions.SafeNonNull[loc.ASTNode] != elisionProven {
-					f.Elisions.SafeNonNull[loc.ASTNode] = elisionProven
+				if rm := m.Refs[loc.ASTNode]; rm != nil && rm.NilCheck != nil && rm.NilCheck.State != elisionProven {
+					rm.NilCheck.MarkProven()
 					merged++
 				}
 			case "simd":
 				if ce, ok := loc.ASTNode.(*CallExpr); ok {
-					if f.Elisions.SafeSimd == nil {
-						f.Elisions.SafeSimd = map[*CallExpr]elisionState{}
-					}
-					if f.Elisions.SafeSimd[ce] != elisionProven {
-						f.Elisions.SafeSimd[ce] = elisionProven
+					if im := m.Indexes[ce]; im != nil && im.Check != nil && im.Check.State != elisionProven {
+						im.Check.MarkProven()
 						merged++
 					}
 				}

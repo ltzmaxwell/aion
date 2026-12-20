@@ -991,7 +991,7 @@ func certifyModulePackages(modDir, modPath, certCacheDir string, strict bool) ([
 		if ld != nil {
 			return nil, fmt.Errorf("%s: [%s] %s", impPath, ld.ErrorCode, ld.Message)
 		}
-		if cd := checkFileCaps(u.File, strict); cd != nil {
+		if cd := checkAndLowerCaps(u.File, strict); cd != nil {
 			return nil, fmt.Errorf("%s: [%s] %s", impPath, cd.ErrorCode, cd.Message)
 		}
 		obs, pd := proveFile(u.File)
@@ -1190,7 +1190,7 @@ func proveLockedPackages(mod *AionMod, lk *AionLock, cacheRoot string) error {
 			if ld != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q load failed: %s", lp.ImportPath, ld.Message)
 			}
-			if cd := checkFileCaps(u.File, mod.StrictCaps || modDeclaresStrictCaps(cachedDir)); cd != nil {
+			if cd := checkAndLowerCaps(u.File, mod.StrictCaps || modDeclaresStrictCaps(cachedDir)); cd != nil {
 				return fmt.Errorf("E309_LOCK_MISMATCH: locked package %q check failed: %s", lp.ImportPath, cd.Message)
 			}
 			obs, pd := proveFile(u.File)

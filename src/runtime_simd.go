@@ -224,14 +224,14 @@ static inline void aion_simd_raw_store_i32x4(int32_t* p, AionI32x4 v) {
 // --- Checked & Proof-Elided Slice/String Loads & Stores ---
 
 static inline AionU8x16 aion_simd_load_u8x16(AionSliceU8 s, int64_t pos) {
-    if (s == NULL || s->len < 16 || pos < 0 || pos > s->len - 16) aion_fail("simd_load_u8x16 bounds check failed");
+    if (s == NULL || s->len < 16 || pos < 0 || pos > s->len - 16) aion_fail(AION_MSG_SIMD_LOAD_U8X16);
     return aion_simd_raw_load_u8x16(s->data + pos);
 }
 static inline AionU8x16 aion_simd_load_u8x16_unchecked(AionSliceU8 s, int64_t pos) {
     return aion_simd_raw_load_u8x16(s->data + pos);
 }
 static inline AionU8x16 aion_simd_load_str_u8x16(AionStr s, int64_t pos) {
-    if (s.len < 16 || pos < 0 || pos > s.len - 16) aion_fail("simd_load_str_u8x16 bounds check failed");
+    if (s.len < 16 || pos < 0 || pos > s.len - 16) aion_fail(AION_MSG_SIMD_LOAD_STR_U8X16);
     return aion_simd_raw_load_u8x16((const uint8_t*)s.data + pos);
 }
 static inline AionU8x16 aion_simd_load_str_u8x16_unchecked(AionStr s, int64_t pos) {
@@ -239,7 +239,7 @@ static inline AionU8x16 aion_simd_load_str_u8x16_unchecked(AionStr s, int64_t po
 }
 static inline int64_t aion_simd_store_u8x16(AionSliceU8* sp, int64_t pos, AionU8x16 v) {
     AionSliceU8 s = AionSliceU8_cow(sp);
-    if (s == NULL || s->len < 16 || pos < 0 || pos > s->len - 16) aion_fail("simd_store_u8x16 bounds check failed");
+    if (s == NULL || s->len < 16 || pos < 0 || pos > s->len - 16) aion_fail(AION_MSG_SIMD_STORE_U8X16);
     aion_simd_raw_store_u8x16(s->data + pos, v);
     return 0;
 }
@@ -250,14 +250,14 @@ static inline int64_t aion_simd_store_u8x16_unchecked(AionSliceU8* sp, int64_t p
 }
 
 static inline AionU8x32 aion_simd_load_u8x32(AionSliceU8 s, int64_t pos) {
-    if (s == NULL || s->len < 32 || pos < 0 || pos > s->len - 32) aion_fail("simd_load_u8x32 bounds check failed");
+    if (s == NULL || s->len < 32 || pos < 0 || pos > s->len - 32) aion_fail(AION_MSG_SIMD_LOAD_U8X32);
     return aion_simd_raw_load_u8x32(s->data + pos);
 }
 static inline AionU8x32 aion_simd_load_u8x32_unchecked(AionSliceU8 s, int64_t pos) {
     return aion_simd_raw_load_u8x32(s->data + pos);
 }
 static inline AionU8x32 aion_simd_load_str_u8x32(AionStr s, int64_t pos) {
-    if (s.len < 32 || pos < 0 || pos > s.len - 32) aion_fail("simd_load_str_u8x32 bounds check failed");
+    if (s.len < 32 || pos < 0 || pos > s.len - 32) aion_fail(AION_MSG_SIMD_LOAD_STR_U8X32);
     return aion_simd_raw_load_u8x32((const uint8_t*)s.data + pos);
 }
 static inline AionU8x32 aion_simd_load_str_u8x32_unchecked(AionStr s, int64_t pos) {
@@ -265,7 +265,7 @@ static inline AionU8x32 aion_simd_load_str_u8x32_unchecked(AionStr s, int64_t po
 }
 static inline int64_t aion_simd_store_u8x32(AionSliceU8* sp, int64_t pos, AionU8x32 v) {
     AionSliceU8 s = AionSliceU8_cow(sp);
-    if (s == NULL || s->len < 32 || pos < 0 || pos > s->len - 32) aion_fail("simd_store_u8x32 bounds check failed");
+    if (s == NULL || s->len < 32 || pos < 0 || pos > s->len - 32) aion_fail(AION_MSG_SIMD_STORE_U8X32);
     aion_simd_raw_store_u8x32(s->data + pos, v);
     return 0;
 }
@@ -276,7 +276,7 @@ static inline int64_t aion_simd_store_u8x32_unchecked(AionSliceU8* sp, int64_t p
 }
 
 static inline AionF32x4 aion_simd_load_f32x4(AionSliceF32 s, int64_t pos) {
-    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail("simd_load_f32x4 bounds check failed");
+    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_LOAD_F32X4);
     return aion_simd_raw_load_f32x4(s->data + pos);
 }
 static inline AionF32x4 aion_simd_load_f32x4_unchecked(AionSliceF32 s, int64_t pos) {
@@ -284,7 +284,7 @@ static inline AionF32x4 aion_simd_load_f32x4_unchecked(AionSliceF32 s, int64_t p
 }
 static inline int64_t aion_simd_store_f32x4(AionSliceF32* sp, int64_t pos, AionF32x4 v) {
     AionSliceF32 s = AionSliceF32_cow(sp);
-    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail("simd_store_f32x4 bounds check failed");
+    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_STORE_F32X4);
     aion_simd_raw_store_f32x4(s->data + pos, v);
     return 0;
 }
@@ -712,7 +712,7 @@ static inline int64_t aion_simd_popcount_u32(uint32_t m) {
 const aionCSimdI32SliceHelpers = `
 #ifdef AION_SIMD_RUNTIME_INCLUDED
 static inline AionI32x4 aion_simd_load_i32x4(AionSlice_i32 s, int64_t pos) {
-    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail("simd_load_i32x4 bounds check failed");
+    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_LOAD_I32X4);
     return aion_simd_raw_load_i32x4(s->data + pos);
 }
 static inline AionI32x4 aion_simd_load_i32x4_unchecked(AionSlice_i32 s, int64_t pos) {
@@ -720,7 +720,7 @@ static inline AionI32x4 aion_simd_load_i32x4_unchecked(AionSlice_i32 s, int64_t 
 }
 static inline int64_t aion_simd_store_i32x4(AionSlice_i32* sp, int64_t pos, AionI32x4 v) {
     AionSlice_i32 s = AionSlice_i32_cow(sp);
-    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail("simd_store_i32x4 bounds check failed");
+    if (s == NULL || s->len < 4 || pos < 0 || pos > s->len - 4) aion_fail(AION_MSG_SIMD_STORE_I32X4);
     aion_simd_raw_store_i32x4(s->data + pos, v);
     return 0;
 }
@@ -746,7 +746,12 @@ func (g *cgen) emitSimdCall(ex *CallExpr, argv func(int) (string, string)) (stri
 		return "0LL", "i64"
 	}
 	if _, isMem := simdLoadStoreWidth(ex.Callee); isMem {
-		proven := g.elisions.isSimdProven(ex)
+		im := g.meaning.Indexes[ex]
+		if im == nil || im.Check == nil {
+			g.fail(ex.Span, "internal: missing lowered SIMD check for %s", ex.Callee)
+			return "0LL", "i64"
+		}
+		proven := im.Check.IsProven()
 		if g.elisions != nil {
 			if proven {
 				g.elisions.Stats.SimdElided++

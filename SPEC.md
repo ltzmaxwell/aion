@@ -253,6 +253,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 ### §7.1 Inline Specification Clauses
 - `requires <expr>`: Function precondition. Checked statically at call sites (`E301_CONTRACT_VIOLATION` when provably violated) and enforced at runtime on function entry (`"precondition failed"`).
 - `ensures <expr>`: Function postcondition over return value (`result`, or `r0`/`r1`... for multi-return) and entry-state expressions (`old(x)`, `old(len(xs))`). Provably false postconditions fail with `E302_POSTCONDITION_UNPROVEN` and a concrete `counterexample`. Enforced at runtime if not proven.
+- `preserves <expr>`: Static preservation clause checked by `--viper` (remains `tier2_pending` in the built-in prover). Not evaluated at runtime and emits no runtime check.
 - `invariant <expr>` (on `for` loops): Checked inductively (entry + preservation -> `E308_INVARIANT_UNPROVEN` if violated) and enforced at runtime unless proven.
   It must also hold at every `break` and `continue`.
 - `invariant (x) <expr>` (on `struct` declarations): A rule every whole value of the struct keeps. No function receives, returns, stores or copies a value that breaks it: the check is proven, or the program stops (`"struct invariant of S failed"`); a rule that is always broken at a check is refused (`E301_CONTRACT_VIOLATION`). `--viper` and runnable `emit-gno` output use the same points:
@@ -262,7 +263,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   4. **`mut` argument inside an element, a nested field or a `Ref`:** each struct around it, right after the call.
   5. **`Ref` field writes:** after the last write of a run; a call, branch, loop, jump or the end of the block ends a run.
 
-  Parameters are assumed to keep the rule. Arithmetic in a rule is exact in C, the prover and Viper (no wrap-around, no overflow stop below 2^127); in Gno it is 64-bit and stops with `"integer overflow"`. Parts that use quantifiers or `ghost` code never run: `check` names them, and only `--viper` checks them. A check that is not proven counts in the certificate like an unproven `ensures`. A rule that reads through a `Ref` is not re-checked when the shared object changes elsewhere; elements that `extern "C"` puts inside a container are trusted.
+  Parameters are assumed to keep the rule. Arithmetic in a rule is exact in C, Gno, the prover and Viper (no wrap-around, no overflow stop below 2^127). Parts that use quantifiers or `ghost` code never run: `check` names them, and only `--viper` checks them. A check that is not proven counts in the certificate like an unproven `ensures`. A rule that reads through a `Ref` is not re-checked when the shared object changes elsewhere; elements that `extern "C"` puts inside a container are trusted.
 
   `--viper` is stricter in two places: the rule of every struct variable in scope must also hold at the start of each loop pass, and a rule may not pass the value itself to a function. `emit-gno` refuses what it cannot express (closures, `with mut`, `mut` scalars, channels, mutexes) and a `mut` place or `push` target inside a struct with a rule when its index has a call.
 - `proof_assert(<expr>)`: Inline verification assertion checked statically against the current path facts.

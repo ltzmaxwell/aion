@@ -81,7 +81,7 @@ func (p *prover) judgeNopanic(fn *FnDecl) (out []nopanicResult) {
 func (p *prover) sideProver() *prover {
 	pe := &prover{
 		ctx: p.ctx, file: p.file, exprTypes: p.exprTypes, structs: p.structs, enums: p.enums, funcs: p.funcs,
-		fieldSummaries: map[string]map[string]lin{}, elisions: newProofElisions(), fnEff: p.fnEff,
+		fieldSummaries: map[string]map[string]lin{}, meaning: p.meaning, checkMarks: nil, fnEff: p.fnEff,
 		lent: p.lent, ghostCache: p.ghostCache, rules: p.rules,
 	}
 	for k, v := range p.fieldSummaries {
@@ -401,7 +401,21 @@ func (p *prover) always(c *condVal, truth bool) bool {
 
 // stopArith judges an integer operation after the prover decided whether its check is proven.
 func (p *prover) stopArith(x Expr, op string, ty TypeRef, safe bool) {
-	if p.np == nil || safe || isFloatType(ty.Name) || ty.Name == "str" && op == "+" {
+	if p.np == nil || safe {
+		return
+	}
+	if am := p.meaning.Arith[x]; am != nil {
+		if len(am.Checks) == 0 {
+			return
+		}
+		if am.DivZeroCheck != nil {
+			p.stopUnless(false, x, "may divide by zero or overflow", "add a guard or a `requires` that keeps the divisor from 0 (and from -1 if the left side can be the smallest number)")
+		} else {
+			p.stopUnless(false, x, "may overflow", "bound the operands with a `requires` or a guard")
+		}
+		return
+	}
+	if isFloatType(ty.Name) || ty.Name == "str" && op == "+" {
 		return
 	}
 	switch op {
@@ -414,6 +428,9 @@ func (p *prover) stopArith(x Expr, op string, ty TypeRef, safe bool) {
 
 func (p *prover) stopShift(x *BinaryExpr, by symVal) {
 	if p.np == nil {
+		return
+	}
+	if am := p.meaning.Arith[x]; am != nil && am.ShiftCheck == nil {
 		return
 	}
 	ok := by.hasNum && isIntType(by.ty.Name) && provesRel(p.bx, p.facts, cons{by.num, ">="})

@@ -233,3 +233,28 @@ func main() i64 { return f(10, 2) }
 		t.Fatalf("%s: %s %s", stage, d.ErrorCode, d.Message)
 	}
 }
+
+// A switch whose later default arm returns must mark the joined exit incomplete so it cannot refute a true postcondition.
+func TestProverSwitchLaterDefaultReturnNoSpuriousRefute(t *testing.T) {
+	src := `package main
+func claim(a i64, b i64) i64
+    requires a == 100 && b == 1
+    ensures result == 0
+{
+    c := 1 % a
+    switch c * a {
+    case 1:
+    case 3:
+    default:
+        return 0
+    }
+    return 1
+}
+func main() i64 { return claim(100, 1) }
+`
+	path := filepath.Join(t.TempDir(), "switch_default_ret.ao")
+	_, _, d, stage := proveSource(path, src)
+	if d != nil {
+		t.Fatalf("%s: unexpected diagnostic: %s %s", stage, d.ErrorCode, d.Message)
+	}
+}

@@ -678,7 +678,7 @@ func modDeclaresStrictCaps(modRoot string) bool {
 // checkFileCaps checks f in strict capability mode when strict, --strict-caps or f's own
 // shape asks for it.
 func checkFileCaps(f *File, strict bool) *Diagnostic {
-	return checkFileEx(f, strict || strictCapsFlag || f.Sandbox != nil || hasOSMain(f))
+	return checkAndLowerCaps(f, strict)
 }
 
 // findAionMod walks upward from targetPath looking for `aion.mod`.
@@ -925,7 +925,7 @@ func autoProveDepsKeyed(ctx context.Context, path string, existingCerts []string
 		// std/fs.write_file under --dir-ro) must not reject the import. The root unit's check
 		// enforces the policy on every transitively reachable imported function.
 		du.File.Sandbox = nil
-		cd := checkFileEx(du.File, false)
+		cd := checkAndLowerEx(du.File, false)
 		if cd != nil {
 			return cd, nil
 		}
@@ -1485,7 +1485,7 @@ func runModVerifyWithOpts(targetPath string, opts ModVerifyOpts) int {
 				printDiagnostic(*d3, false)
 				return 1
 			}
-			if cd := checkFileCaps(u.File, strict); cd != nil {
+			if cd := checkAndLowerCaps(u.File, strict); cd != nil {
 				printDiagnostic(*cd, false)
 				return 1
 			}

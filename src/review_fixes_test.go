@@ -421,6 +421,9 @@ func main() i64 {
 	if e1 != nil || d1 != nil {
 		t.Fatalf("loadUnit A: %v %+v", e1, d1)
 	}
+	if cd := checkAndLower(uA.File); cd != nil {
+		t.Fatalf("check A: %+v", cd)
+	}
 	obsA, pdA := proveFile(uA.File)
 	if pdA != nil {
 		t.Fatalf("prove A: %+v", pdA)
@@ -431,6 +434,9 @@ func main() i64 {
 	uB, d2, e2 := loadUnit(dirB, []string{realAPath})
 	if e2 != nil || d2 != nil {
 		t.Fatalf("loadUnit B: %v %+v", e2, d2)
+	}
+	if cd := checkAndLower(uB.File); cd != nil {
+		t.Fatalf("check B: %+v", cd)
 	}
 	obsB, pdB := proveFile(uB.File)
 	if pdB != nil {
@@ -472,6 +478,9 @@ func TestDiamondDepCertPinning(t *testing.T) {
 		u, d, err := loadUnit(dir, deps)
 		if err != nil || d != nil {
 			t.Fatalf("loadUnit %s: err=%v diag=%+v", dir, err, d)
+		}
+		if cd := checkAndLower(u.File); cd != nil {
+			t.Fatalf("check %s: %+v", dir, cd)
 		}
 		obs, pd := proveFile(u.File)
 		if pd != nil {

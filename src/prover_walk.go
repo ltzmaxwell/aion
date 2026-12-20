@@ -134,7 +134,9 @@ func (p *prover) walkStmt(st Stmt) bool {
 		vals := p.evalAll(append(append([]Expr{base, s.Index}, s.Rest...), s.Value)...)
 		inside := len(s.Rest) == 0 && p.checkIndex(vals[0], vals[1])
 		if len(s.Rest) == 0 {
-			p.elisions.recordBounds(s, inside)
+			if im := p.meaning.Indexes[s]; im != nil {
+				p.markCheck(im.Check, inside)
+			}
 		}
 		if p.np != nil && !inside {
 			at := fmt.Sprintf("`%s` may be out of range", formatExprShort(&IndexExpr{Base: s.Base, Index: s.Index}))
@@ -547,6 +549,11 @@ func (p *prover) leaveArms(orig pstate, live []pstate, allStay bool) bool {
 	p.inArm = orig.inArm
 	if allStay {
 		p.unsure = orig.unsure
+	} else {
+		p.left++
+		if len(live) > 1 {
+			p.incomplete = true
+		}
 	}
 	return false
 }
@@ -932,7 +939,10 @@ func (p *prover) checkJump(j *jumpCtx, held []bool, what string) {
 		p.invFailure(inv, status, failing, "before "+what)
 		held[i] = held[i] && (status == invProven || status == invMayTrap)
 		if status != invProven {
-			p.elisions.recordInvariant(j.stmt, i, false)
+			if pair, ok := p.meaning.InvLink[invKey{stmt: j.stmt, idx: i}]; ok {
+				p.markCheck(pair[0], false)
+				p.markCheck(pair[1], false)
+			}
 		}
 	}
 }
@@ -999,7 +1009,10 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 			return true
 		}
 		if status != invProven {
-			p.elisions.recordInvariant(s, i, false)
+			if pair, ok := p.meaning.InvLink[invKey{stmt: s, idx: i}]; ok {
+				p.markCheck(pair[0], false)
+				p.markCheck(pair[1], false)
+			}
 		}
 		p.invObligation("invariant_base", inv, status, formula)
 	}
@@ -1050,7 +1063,10 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		if status == invProven && !(j.atBreak[i] && j.atNext[i]) {
 			status, formula = invUnproven, "not proved on every break/continue path"
 		}
-		p.elisions.recordInvariant(s, i, status == invProven)
+		if pair, ok := p.meaning.InvLink[invKey{stmt: s, idx: i}]; ok {
+			p.markCheck(pair[0], status == invProven)
+			p.markCheck(pair[1], status == invProven)
+		}
 		p.invObligation("invariant_step", inv, status, formula)
 	}
 	// 3. The loop is left when the condition fails, or through a break.

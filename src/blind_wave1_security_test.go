@@ -310,7 +310,13 @@ func main() i64 { return evildep.claim_nonlinear(2) }
 	if err != nil || diag != nil {
 		t.Fatalf("loadUnit dep failed: %v %v", err, diag)
 	}
-	obs, _ := proveFile(uDep.File)
+	if cd := checkAndLower(uDep.File); cd != nil {
+		t.Fatalf("checkAndLower dep failed: %v", cd)
+	}
+	obs, pd := proveFile(uDep.File)
+	if pd != nil {
+		t.Fatalf("proveFile dep failed: %v", pd)
+	}
 	c := certFor(uDep, obs)
 	if c.Status != "partial" {
 		t.Fatalf("expected partial status for risky dep, got %q", c.Status)

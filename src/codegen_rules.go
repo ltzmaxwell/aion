@@ -106,11 +106,15 @@ func (g *cgen) emitRuleFns(out *bytes.Buffer, structs []*StructDecl, enums []*En
 func (g *cgen) emitRuleFn(out *bytes.Buffer, head string, sd *StructDecl) {
 	savedBuf, savedElisions := g.buf, g.elisions
 	var body bytes.Buffer
-	g.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
+	if owner := g.meaning.StructInvOwners[sd]; owner != nil {
+		g.fn = owner
+	} else {
+		g.fail(sd.Span, "internal: missing lowered FnMeaning for struct invariant %q", sd.Name)
+		g.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
+	}
 	g.buf, g.elisions, g.fnRules, g.traceActive = &body, nil, nil, false
 	g.cnames, g.paramVars, g.alwaysGhost, g.inDefer = nil, nil, nil, false
 	g.resetOrder(nil, nil)
-	g.wideInts = true
 	fmt.Fprintf(&body, "%s {\n", head)
 	for _, pt := range g.rules.partsOf(sd).run {
 		g.scopes = []*cscope{{vars: map[string]*cvar{pt.binder: {name: pt.binder, ty: "structptr:" + sd.Name, c: "((AionStruct_" + sd.Name + "*)_self)"}}}}
@@ -123,28 +127,28 @@ func (g *cgen) emitRuleFn(out *bytes.Buffer, head string, sd *StructDecl) {
 	}
 	body.WriteString("    return 1;\n}\n")
 	out.Write(body.Bytes())
-	g.wideInts, g.scopes = false, nil
+	g.scopes = nil
 	g.buf, g.elisions = savedBuf, savedElisions
 }
 
 // ruleFail is the statement that stops the program when test is false.
 func (g *cgen) ruleFail(test, ty string, sp Span) string {
 	_, name, _ := strings.Cut(ty, ":")
-	msg := structRuleMsg(&StructDecl{Name: name}, g.fn.Name, sp.Line)
-	return fmt.Sprintf("if (AION_UNLIKELY(!%s)) aion_fail(%s);", test, cStrLit(msg))
+	cleanName := strings.ReplaceAll(name, "\"", "")
+	return fmt.Sprintf("if (AION_UNLIKELY(!%s)) %s;", test, formatCheckFailC(CheckStructRule, cleanName, g.fn.Name, sp.Line))
 }
 
 // ownRule is the check of the struct at ptr, or "" when it has no rule or the check is proven.
 func (g *cgen) ownRule(ptr, ty string, key ruleKey, sp Span) string {
 	sd := g.ruledStruct(ty)
-	if sd == nil || g.dropRule(key) {
+	if sd == nil || g.dropRule(key, sp) {
 		return ""
 	}
 	return g.ruleFail(fmt.Sprintf("aion_rule_%s(%s)", sd.Name, ptr), "struct:"+sd.Name, sp)
 }
 
 func (g *cgen) deepRuleCheck(ptr, ty string, key ruleKey, sp Span) string {
-	if !g.holdsRule(ty) || g.dropRule(key) {
+	if !g.holdsRule(ty) || g.dropRule(key, sp) {
 		return ""
 	}
 	return g.ruleFail(fmt.Sprintf("%s(%s)", deepRuleFn(ty), ptr), g.firstRuled(ty), sp)
@@ -173,9 +177,16 @@ func (g *cgen) firstRuled(ty string) string {
 	return ty
 }
 
-func (g *cgen) dropRule(key ruleKey) bool {
-	if g.elisions.isRuleProven(key) {
-		g.elisions.Stats.StructRulesElided++
+func (g *cgen) dropRule(key ruleKey, sp Span) bool {
+	chk := g.meaning.RuleLink[key]
+	if chk == nil {
+		g.fail(sp, "internal: missing lowered struct rule check (%T %q #%d)", key.node, key.name, key.idx)
+		return false
+	}
+	if chk.IsProven() {
+		if g.elisions != nil {
+			g.elisions.Stats.StructRulesElided++
+		}
 		return true
 	}
 	if g.elisions != nil {
@@ -253,7 +264,7 @@ func (g *cgen) checkedLit(ex *StructLitExpr, sd *StructDecl, provided map[string
 	if g.fnRules == nil || !g.litNeedsRule(ex, sd, provided) {
 		return c
 	}
-	if g.dropRule(ruleKey{node: ex}) {
+	if g.dropRule(ruleKey{node: ex}, ex.Span) {
 		return c
 	}
 	v := g.plainTemp(c, ty)
@@ -292,7 +303,7 @@ func (g *cgen) litNeedsRule(ex *StructLitExpr, sd *StructDecl, provided map[stri
 
 // checkedResult checks a value that may be a zero value or comes from C code.
 func (g *cgen) checkedResult(ex *CallExpr, c, t string) string {
-	if g.fnRules == nil || g.fnRules.lazy[ex] || !g.holdsRule(t) || g.dropRule(ruleKey{node: ex}) {
+	if g.fnRules == nil || g.fnRules.lazy[ex] || !g.holdsRule(t) || g.dropRule(ruleKey{node: ex}, ex.Span) {
 		return c
 	}
 	if !g.isOwnedTemp(c) {
@@ -304,7 +315,7 @@ func (g *cgen) checkedResult(ex *CallExpr, c, t string) string {
 
 // checkedZero checks the zero value that `make` puts into a container; when guards an empty one.
 func (g *cgen) checkedZero(ex *CallExpr, elemTy, when string) {
-	if g.fnRules == nil || !g.holdsRule(elemTy) || g.dropRule(ruleKey{node: ex}) {
+	if g.fnRules == nil || !g.holdsRule(elemTy) || g.dropRule(ruleKey{node: ex}, ex.Span) {
 		return
 	}
 	z := g.plainTemp(g.zeroExprFor(elemTy), elemTy)
@@ -487,29 +498,29 @@ func (g *cgen) fromWide(c, want string) string {
 const wideRuntimeC = `
 static __attribute__((unused)) __int128 aion_wide_add(__int128 a, __int128 b) {
     __int128 r;
-    if (AION_UNLIKELY(__builtin_add_overflow(a, b, &r))) aion_fail("number too large in a struct invariant");
+    if (AION_UNLIKELY(__builtin_add_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
     return r;
 }
 static __attribute__((unused)) __int128 aion_wide_sub(__int128 a, __int128 b) {
     __int128 r;
-    if (AION_UNLIKELY(__builtin_sub_overflow(a, b, &r))) aion_fail("number too large in a struct invariant");
+    if (AION_UNLIKELY(__builtin_sub_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
     return r;
 }
 static __attribute__((unused)) __int128 aion_wide_mul(__int128 a, __int128 b) {
     __int128 r;
-    if (AION_UNLIKELY(__builtin_mul_overflow(a, b, &r))) aion_fail("number too large in a struct invariant");
+    if (AION_UNLIKELY(__builtin_mul_overflow(a, b, &r))) aion_fail(AION_MSG_STRUCT_INV_TOO_LARGE);
     return r;
 }
 static __attribute__((unused)) __int128 aion_wide_div(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail("division by zero");
+    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
     return b == -1 ? aion_wide_sub(0, a) : a / b;
 }
 static __attribute__((unused)) __int128 aion_wide_mod(__int128 a, __int128 b) {
-    if (AION_UNLIKELY(b == 0)) aion_fail("division by zero");
+    if (AION_UNLIKELY(b == 0)) aion_fail(AION_MSG_STRUCT_INV_DIV_ZERO);
     return b == -1 ? 0 : a % b;
 }
 static __attribute__((unused)) __int128 aion_wide_fit(__int128 v, __int128 lo, __int128 hi) {
-    if (AION_UNLIKELY(v < lo || v > hi)) aion_fail("integer overflow in a struct invariant");
+    if (AION_UNLIKELY(v < lo || v > hi)) aion_fail(AION_MSG_STRUCT_INV_NARROW);
     return v;
 }
 `

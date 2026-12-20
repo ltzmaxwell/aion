@@ -311,9 +311,29 @@ func (g *vipergen) emitIfaceCallMulti(buf *bytes.Buffer, ind string, recvName st
 func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) (string, TypeRef, bool) {
 	name := ex.Callee
 
-	// 1. Type casts: i8..u64, f32, f64
+	// 1. Type casts: i8..u64, f32, f64, read from f.Meaning.Casts.
 	if isViperIntType(name) && len(ex.Args) == 1 {
 		av, aty := g.evalExpr(buf, ind, ex.Args[0].Expr)
+		if cm := g.meaning.Casts[ex]; cm != nil {
+			switch cm.Mode {
+			case CastFloatToIntZero:
+				g.needFloat = true
+				return fmt.Sprintf("%s(%s)", viperFloatToIntFn(cm.DstType), av), TypeRef{Name: cm.DstType}, true
+			case CastIntWidening:
+				return av, TypeRef{Name: cm.DstType}, true
+			case CastExactFit:
+				if g.opts.CheckOverflow && !g.inGhost {
+					if wp := viperIntWidthPred(cm.DstType); wp != "" {
+						g.markVprLine(buf, "fn", ex.Span, "overflow", cm.DstType, ex)
+						fmt.Fprintf(buf, "%sassert %s(%s) // struct_inv narrow\n", ind, wp, av)
+					}
+				}
+				return av, TypeRef{Name: cm.DstType}, true
+			case CastIntWrapping:
+				g.needWrap = true
+				return fmt.Sprintf("%s(%s)", viperIntWrapFn(cm.DstType), av), TypeRef{Name: cm.DstType}, true
+			}
+		}
 		if isViperFloatType(aty.Name) {
 			g.needFloat = true
 			return fmt.Sprintf("%s(%s)", viperFloatToIntFn(name), av), TypeRef{Name: name}, true
@@ -321,7 +341,6 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		if viperIsWideningIntCast(aty.Name, name) {
 			return av, TypeRef{Name: name}, true
 		}
-		// Narrowing or sign-changing cast: wrap cleanly to target width (SPEC.md §3.4)
 		g.needWrap = true
 		return fmt.Sprintf("%s(%s)", viperIntWrapFn(name), av), TypeRef{Name: name}, true
 	}
@@ -331,7 +350,12 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 		return viperToFloat(av, aty.Name, name), TypeRef{Name: name}, true
 	}
 
-	// 2. Explicit wrapping arithmetic (SPEC.md §3.2)
+	// 2. Explicit wrapping arithmetic (SPEC.md §3.2), read from f.Meaning.Arith.
+	if am := g.meaning.Arith[ex]; am != nil && am.Mode == ArithWrapping && len(ex.Args) == 2 {
+		g.needWrap = true
+		avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
+		return fmt.Sprintf("wrapI64((%s) %s (%s))", avs[0], am.Op, avs[1]), TypeRef{Name: am.IntType}, true
+	}
 	if (name == "wrap_add" || name == "wrap_sub" || name == "wrap_mul") && len(ex.Args) == 2 {
 		g.needWrap = true
 		avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
@@ -362,7 +386,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			return "Seq[" + g.viperType(elemTy) + "]()", sliceTy, true
 		}
 		nv, _ := g.evalExpr(buf, ind, ex.Args[0].Expr)
-		if g.opts.CheckOverflow {
+		if im := g.meaning.Indexes[ex]; g.opts.CheckOverflow && (im == nil || im.Check != nil) {
 			g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
 			fmt.Fprintf(buf, "%sassert %s >= 0 // bounds: negative slice length\n", ind, nv)
 		}
@@ -611,7 +635,7 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			g.needStr = true
 			avs, _ := g.evalArgsInOrder(buf, ind, ex.Args)
 			sv, iv := avs[0], avs[1]
-			if g.opts.CheckOverflow {
+			if im := g.meaning.Indexes[ex]; g.opts.CheckOverflow && (im == nil || im.Check != nil) {
 				g.markVprLine(buf, "fn", ex.Span, "bounds", "", ex)
 				fmt.Fprintf(buf, "%sassert 0 <= %s && %s < |%s| // bounds: str_byte\n", ind, iv, iv, sv)
 			}

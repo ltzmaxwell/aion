@@ -21,6 +21,7 @@ type File struct {
 	Interfaces    []*InterfaceDecl
 	Funcs         []*FnDecl
 	Elisions      *ProofElisions
+	Meaning       *Meaning // lowered shared meaning (check nodes, arith/cast/copy modes), filled by checkAndLower
 	ExprTypes     map[Expr]TypeRef
 	ResolvedCalls map[*CallExpr]*FnDecl
 	Nopanic       []nopanicResult // verdict on each `nopanic` clause, filled by proveFile
