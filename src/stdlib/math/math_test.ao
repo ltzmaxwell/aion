@@ -133,3 +133,23 @@ func test_hyperbolic_functions_near_the_largest_f64() {
     assert(is_inf(sinh(710.475860073944), 1) && is_inf(sinh(-711.0), -1) && is_inf(cosh(-711.0), 1), "beyond it")
     assert(tanh(710.0) == 1.0 && tanh(-1e300) == -1.0, "tanh at the limits")
 }
+
+// Expected values are from Python's math module.
+func test_acos_and_asin_precision() {
+    assert(acos(1.0) == 0.0 && !signbit(acos(1.0)), "acos(1) == +0")
+    assert(approx_eq(acos(-1.0), PI, 1e-15), "acos(-1) == pi")
+    assert(approx_eq(acos(0.0), HALF_PI, 1e-15), "acos(0) == pi/2")
+    assert(abs(acos(0.5) / 1.0471975511965976 - 1.0) < 1e-14, "acos(0.5)")
+    assert(abs(acos(-0.5) / 2.0943951023931957 - 1.0) < 1e-14, "acos(-0.5)")
+    assert(abs(acos(0.999999999999) / 1.4141979198683931e-06 - 1.0) < 1e-13, "acos(1 - 1e-12) relative error")
+    assert(abs(acos(-0.999999999999) / 3.1415912393918735 - 1.0) < 1e-14, "acos(-1 + 1e-12) relative error")
+    assert(abs(acos(0.999999) / 0.0014142136802445852 - 1.0) < 1e-14, "acos(1 - 1e-6) relative error")
+    assert(is_nan(acos(nan())) && is_nan(acos(1.0001)) && is_nan(acos(-1.0001)), "acos out of range")
+
+    assert(asin(0.0) == 0.0 && !signbit(asin(0.0)), "asin(+0)")
+    assert(asin(-0.0) == 0.0 && signbit(asin(-0.0)), "asin(-0)")
+    assert(asin(1.0) == HALF_PI && asin(-1.0) == -HALF_PI, "asin(+-1)")
+    assert(abs(asin(0.999999999999) / 1.5707949125969767 - 1.0) < 1e-14, "asin(1 - 1e-12)")
+    assert(abs(asin(-0.999999999999) / -1.5707949125969767 - 1.0) < 1e-14, "asin(-1 + 1e-12)")
+    assert(is_nan(asin(nan())) && is_nan(asin(1.0001)) && is_nan(asin(-1.0001)), "asin out of range")
+}
