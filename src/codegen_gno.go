@@ -2288,9 +2288,12 @@ func (g *gnogen) call(ex *CallExpr) string {
 			n := g.expr(a.Expr)
 			if i == 0 {
 				if !g.inSpec && !g.opts.ForVerify {
-					if im := g.meaning.Indexes[ex]; im != nil && im.Check != nil && im.Check.Kind == CheckMakeSliceLen {
-						g.needMakeLen = true
-						n = fmt.Sprintf("_aion_make_len(%s)", g.coerceNumeric(a.Expr, "i64"))
+					lit, isLit := a.Expr.(*IntLitExpr)
+					if !(isLit && !lit.Unsigned && lit.Val >= 0) {
+						if im := g.meaning.Indexes[ex]; im != nil && im.Check != nil && im.Check.Kind == CheckMakeSliceLen {
+							g.needMakeLen = true
+							n = fmt.Sprintf("_aion_make_len(%s)", g.coerceNumeric(a.Expr, "i64"))
+						}
 					}
 				}
 				n = g.checkedLen(g.sliceElemType(sliceTy), n)
