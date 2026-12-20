@@ -486,3 +486,27 @@ func main() i64 { return f(1) }
 		t.Fatalf("emitViper on unlowered file: want error mentioning unlowered, got %v", err)
 	}
 }
+
+func TestGenCFailsOnMissingStructInvOwner(t *testing.T) {
+	src := `package main
+type Pos struct { x i64 } invariant (p) p.x > 0
+func main() i64 {
+    p := Pos{x: 1}
+    return p.x
+}
+`
+	f, d := parseFile("missing_struct_inv.ao", src)
+	if d != nil {
+		t.Fatalf("parse: %+v", d)
+	}
+	if d := lowerUnit(f); d != nil {
+		t.Fatalf("lowerUnit: %+v", d)
+	}
+	if d := checkAndLower(f); d != nil {
+		t.Fatalf("checkAndLower: %+v", d)
+	}
+	delete(f.Meaning.StructInvOwners, f.Structs[0])
+	if _, err := genC(f); err == nil || !strings.Contains(err.Error(), "missing lowered FnMeaning for struct invariant") {
+		t.Fatalf("expected genC failure on missing StructInvOwners entry, got: %v", err)
+	}
+}

@@ -109,6 +109,7 @@ func (g *cgen) emitRuleFn(out *bytes.Buffer, head string, sd *StructDecl) {
 	if owner := g.meaning.StructInvOwners[sd]; owner != nil {
 		g.fn = owner
 	} else {
+		g.fail(sd.Span, "internal: missing lowered FnMeaning for struct invariant %q", sd.Name)
 		g.fn = &FnDecl{Name: sd.Name, File: sd.File, Span: sd.Span}
 	}
 	g.buf, g.elisions, g.fnRules, g.traceActive = &body, nil, nil, false

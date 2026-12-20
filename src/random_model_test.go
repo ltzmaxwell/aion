@@ -264,6 +264,9 @@ func (p *mprinter) list(es []*mexpr, depth int) string {
 func (p *mprinter) expr(e *mexpr, depth int) string {
 	sub := func(x *mexpr, level int) string {
 		s := p.expr(x, depth)
+		for x.op == "widen" || x.op == "box" || x.op == "truth" {
+			x = x.a[0]
+		}
 		l := 12
 		switch x.op {
 		case "bin":

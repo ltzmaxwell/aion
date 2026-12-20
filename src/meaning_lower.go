@@ -1700,6 +1700,9 @@ func (l *meaningLowerer) lowerDirectCallChecks(ex *CallExpr, fn *FnDecl, argTys 
 func (l *meaningLowerer) attachAliasChecks(cm *CallMeaning, ex *CallExpr, params []Param, argTys []string) bool {
 	refCount, mutRefCount, mutPtrCount := 0, 0, 0
 	for i, p := range params {
+		if p.Ghost {
+			continue
+		}
 		pt := l.cg.paramValTy(p)
 		if strings.HasPrefix(pt, "ref:") {
 			refCount++
@@ -1708,9 +1711,10 @@ func (l *meaningLowerer) attachAliasChecks(cm *CallMeaning, ex *CallExpr, params
 			}
 		} else if isMutHandleParam(p, pt) || isStructPtr(pt) {
 			mutPtrCount++
-		} else if i < len(argTys) && strings.HasPrefix(argTys[i], "ref:") && p.Mode == ModeMut {
-			refCount++
-			mutRefCount++
+			if isStructPtr(pt) && i < len(argTys) && strings.HasPrefix(argTys[i], "ref:") {
+				refCount++
+				mutRefCount++
+			}
 		}
 	}
 	added := false

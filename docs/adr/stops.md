@@ -1,7 +1,7 @@
-# Inventory of Runtime Stops and Non-Stop Semantics Across Aion Tools (ADR 0001 — Step 1)
+# Inventory of Runtime Stops and Non-Stop Semantics Across Aion Tools (ADR 0001)
 
-- **Baseline commit:** `edac240` (`fix/prep-shared-meaning` on top of `origin/main` `e646a9a`)
-- **Purpose:** Complete inventory of every runtime stop and non-stop semantic decision emitted or modeled by each Aion tool before introducing the shared check-kind table and post-`checkFile` lowering (ADR 0001 Step 2). Every previously untested reachable language stop received a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`.
+- **Step 1 baseline commit:** `edac240` (`fix/prep-shared-meaning` on top of `origin/main` `e646a9a`)
+- **Final status (Steps 1–6 complete):** Every core stop in §1 is defined once in `checkKindTable` (`src/meaning_checks.go`) and lowered post-`checkFile` via `checkAndLower` (`src/meaning_lower.go`) into `f.Meaning`. C, the built-in prover/`proof_opt`/`nopanic`, Gno, SMT-LIB2, Lean 4, and Viper all consume `f.Meaning` (and reject unlowered trees). Every previously untested reachable language stop has a row in `eval/rules/*.rules` and `docs/RULE_TABLE.md`, with **0 `differs`** across all 7 tools.
 - **Tools inventoried:**
   - **C (`run`)**: `src/codegen_c.go`, `src/codegen_rules.go`, `src/codegen_closures.go`, `src/runtime_*.go`, `src/caps.go`, `src/sandbox_os_c.go`
   - **Constant evaluator (`constant`)**: `src/consts.go`
@@ -126,15 +126,20 @@ All remaining `aion_fail` / `exit` calls live in domain-specific runtime modules
 
 ---
 
-## 4. Remaining Cross-Tool Mismatches Targeted by Steps 2–6
+## 4. Cross-Tool Mismatches Resolved by Steps 2–6
 
-After the prep fixes (`edac240`: C `argOne` `nil Ref` + borrow check, `proof_opt.go` empty divisor guard, and `viperLeavesOut`/`leanLeavesOut` for nil interface dispatch and `__int128` struct-invariant overflow), the rule table records **11 honest Gno `differs` rows** (2 pre-existing on `origin/main` + 1 from prep `ref-val-method-nil` + 8 surfaced by Step 1, all targeted by Step 4; zero Viper/Lean/Prover/SMT/Constant `differs`):
+At Step 1 (`edac240`), the rule table recorded **11 Gno `differs` rows** plus 3 conservative `part` rows in Viper/SMT/Lean (`remainder` on `MIN % -1 == 0`, `rule-exact-arithmetic` on Lean). All of them are now resolved (**0 `differs` across all 7 tools**):
 
-- `string-index-negative`, `ref-val-method-nil`, `ref-mut-method-nil`, `nil-interface-call`: Gno relies on Go's native runtime panic text instead of Aion's message. *(Note: existing rules `index-checked`, `index-write-checked`, `string-index-checked`, and `make-zero` currently check only that the program stops without pinning the message, so their Gno cell in `docs/RULE_TABLE.md` is `yes`.)*
-- `recursion-limit`: Gno has no explicit call-depth cap matching C's `AION_MAX_RECURSION_DEPTH`.
-- `call-aliased-ref`: Gno emits no runtime aliasing check on `mut Ref[T]` calls (returns `2` instead of stopping).
-- `loop-invariant-entry-stops` & `loop-invariant-body-stops`: Gno emits loop invariants only as comments, with no runtime checks.
-- `rule-exact-arithmetic`, `rule-invariant-too-large`, `rule-invariant-narrow`: Gno evaluates struct invariants in 64-bit arithmetic and wraps narrow casts instead of using wide checked arithmetic (`aion_wide_*`).
+- **Step 2 (`8503467`, `f3b698c`):** Added `checkKindTable` (`src/meaning_checks.go`), `checkAndLower` (`src/meaning_lower.go`), and switched C (`codegen_c.go`, `codegen_rules.go`, `codegen_closures.go`, `runtime_sys.go`, `runtime_simd.go`) to read `f.Meaning` and emit `AION_MSG_*` macros from the table.
+- **Step 3 (`11262b2`):** Switched the built-in prover, `proof_opt.go`, and `nopanic.go` to read lowered `CheckNode`s and `ArithMeaning`/`IndexMeaning`/`CastMeaning`, deleting `SyncFromElisions` and all 9 legacy `Safe*` maps.
+- **Step 4 (`2248415`):** Switched Gno codegen to `f.Meaning` and `gnoPanicMsg` (`checkKindTable`), eliminating all 11 Gno `differs`:
+  - `string-index-negative`, `ref-val-method-nil`, `ref-mut-method-nil`, `nil-interface-call` (`_aion_str_byte`, `_aion_ref_*`, `_aion_iface_*`);
+  - `recursion-limit` (`_aionCallDepth` 4096 guard);
+  - `call-aliased-ref` (pairwise aliased `Ref` guard);
+  - `loop-invariant-entry-stops`, `loop-invariant-body-stops` (runtime loop invariant checks on entry, iteration, and `continue`);
+  - `rule-exact-arithmetic`, `rule-invariant-too-large`, `rule-invariant-narrow` (pure-Go 128-bit `_aion_i128` helpers for `ArithExact` / `CastExactFit`).
+- **Step 5 (`6761ca2`):** Switched SMT-LIB2 and Lean 4 (`src/smt.go`, `src/viper_export.go`) to `f.Meaning`, upgrading `remainder` (SMT `part` → `yes`) and `rule-exact-arithmetic` (Lean `part` → `yes`).
+- **Step 6 (`65701bb`):** Switched Viper (`src/viper_emit.go`, `src/viper_builtins.go`) to `f.Meaning` (keeping Viper's own heap/copy model), upgrading `remainder` (Viper `part` → `yes`).
 
 ---
 

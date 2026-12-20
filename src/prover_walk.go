@@ -549,6 +549,11 @@ func (p *prover) leaveArms(orig pstate, live []pstate, allStay bool) bool {
 	p.inArm = orig.inArm
 	if allStay {
 		p.unsure = orig.unsure
+	} else {
+		p.left++
+		if len(live) > 1 {
+			p.incomplete = true
+		}
 	}
 	return false
 }
