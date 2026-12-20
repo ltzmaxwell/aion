@@ -108,7 +108,15 @@ func (p *prover) walkStmt(st Stmt) bool {
 			ty = *s.Type
 		}
 		v = p.convert(v, ty)
-		p.storePlace(p.declare(s.Name, ty).key, v)
+		dv := p.declare(s.Name, ty)
+		if s.OrderTemp && ty.Name == "Ref" {
+			if id, ok := s.Init.(*IdentExpr); ok {
+				if sv := p.lookVar(id.Name); sv != nil && sv.mutRef {
+					dv.mutRef = true
+				}
+			}
+		}
+		p.storePlace(dv.key, v)
 	case *AssignStmt:
 		if p.ghostVars[s.Name] {
 			visitExpr(s.Value, p.ghostPromise, nil)

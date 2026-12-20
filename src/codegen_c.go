@@ -2729,6 +2729,9 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			cv := g.coerce(c, t, ty)
 			g.flushPre(indent)
 			v := g.declare(s.Name, ty)
+			if s.OrderTemp && strings.HasPrefix(ty, "ref:") && g.isMutRef(s.Init) {
+				v.mutRef = true
+			}
 			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), v.c, cv)
 			if g.isManagedRC(ty) {
 				if !g.takeOwnedTemp(cv, ty) {

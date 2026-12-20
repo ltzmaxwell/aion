@@ -115,6 +115,7 @@ type cachedFnEnd struct {
 type CachedProveEntry struct {
 	Key            string               `json:"key"`
 	Fn             string               `json:"fn"`
+	FnLine         int                  `json:"fn_line,omitempty"`
 	Obligations    []Obligation         `json:"obligations"`
 	FieldSummary   map[string]cachedLin `json:"field_summary,omitempty"`
 	HiddenPromises []HiddenPromise      `json:"hidden_promises,omitempty"`

@@ -180,14 +180,15 @@ type Stmt interface{ stmtSpan() Span }
 type Expr interface{ exprSpan() Span }
 
 type VarDeclStmt struct {
-	Mutable  bool // true for var, false for let
-	Ghost    bool // true for `ghost var`/`ghost let`/`ghost x :=` (erased in C)
-	Secret   bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
-	Name     string
-	Type     *TypeRef
-	Init     Expr
-	Span     Span
-	NameSpan Span
+	Mutable   bool // true for var, false for let
+	Ghost     bool // true for `ghost var`/`ghost let`/`ghost x :=` (erased in C)
+	Secret    bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
+	OrderTemp bool // true for compiler-hoisted evaluation-order temporaries
+	Name      string
+	Type      *TypeRef
+	Init      Expr
+	Span      Span
+	NameSpan  Span
 }
 
 func (s *VarDeclStmt) stmtSpan() Span { return s.Span }

@@ -1141,7 +1141,7 @@ func (p *Parser) unusedName(name string) string {
 func (p *Parser) hoist(e Expr) Expr {
 	sp := e.exprSpan()
 	name := p.unusedName(fmt.Sprintf("tmp__%d_%d_%d", sp.Line, sp.Col, len(p.pending)))
-	p.pending = append(p.pending, &VarDeclStmt{Name: name, Init: e, Span: sp, NameSpan: sp})
+	p.pending = append(p.pending, &VarDeclStmt{OrderTemp: true, Name: name, Init: e, Span: sp, NameSpan: sp})
 	return &IdentExpr{Name: name, Span: sp}
 }
 
