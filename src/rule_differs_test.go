@@ -462,3 +462,43 @@ func main() {
 		t.Fatalf("got %q, want %q", out, "1 0")
 	}
 }
+
+// Imported certified functions indexing file_pread/tcp_read must lower slice/str bounds checks.
+func TestImportedFilePreadIndexLowersBoundsCheck(t *testing.T) {
+	dir := t.TempDir()
+	libDir := filepath.Join(dir, "lib")
+	if err := os.MkdirAll(libDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	libSrc := `package lib
+func read_first(path str) i64 {
+    fd := file_open(path, 0)
+    if fd < 0 { return -1 }
+    chunk := file_pread(fd, 0, 4)
+    _ = file_close(fd)
+    if len(chunk) == 0 { return 0 }
+    return i64(chunk[0])
+}
+`
+	if err := os.WriteFile(filepath.Join(libDir, "lib.ao"), []byte(libSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := `package main
+import "./lib"
+func main() i64 {
+    return lib.read_first("/nonexistent_aion_test_path")
+}
+`
+	mainPath := filepath.Join(dir, "main.ao")
+	if err := os.WriteFile(mainPath, []byte(mainSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, "lib.cert.json")
+	if _, errOut, rc := runAionc(t, dir, "check", "--emit-cert", certPath, libDir); rc != 0 {
+		t.Fatalf("check lib: rc=%d %s", rc, errOut)
+	}
+	bin := filepath.Join(dir, "prog")
+	if _, errOut, rc := runAionc(t, dir, "build", "--dep-cert", certPath, "-o", bin, mainPath); rc != 0 {
+		t.Fatalf("build main importing file_pread: rc=%d %s", rc, errOut)
+	}
+}

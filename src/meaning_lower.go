@@ -1487,7 +1487,7 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			return et
 		}
 		return "i64"
-	case "str_to_bytes", "csprng_bytes", "file_read_u8", "tcp_read", "tcp_read_n", "tls_read":
+	case "str_to_bytes", "csprng_bytes", "file_read_u8", "file_pread", "tcp_read_n", "tls_read":
 		return "slice:u8"
 	case "dir_list":
 		return "slice:str"
@@ -1495,9 +1495,9 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 		return "slice:i64"
 	case "bytes_to_str", "str_concat", "i64_to_str", "f64_to_str", "sha256_hex",
 		"ed25519_pubkey", "ed25519_sign", "args_get", "file_read_text", "env_get",
-		"http_get", "tcp_peer_addr":
+		"http_get", "tcp_peer_addr", "tcp_read", "chan_recv_str":
 		return "str"
-	case "is_nil", "f64_is_nan", "f64_is_inf":
+	case "is_nil", "f64_is_nan", "f64_is_inf", "env_has":
 		return "bool"
 	case "f32_from_bits":
 		return "f32"
