@@ -1,0 +1,31 @@
+func big_str() str {
+    var big str = "x"
+    var i i64 = 0
+    for i < 20 {
+        big = big + big
+        i++
+    }
+    return big
+}
+
+func main(os OS) i64 {
+    var ex Exec = os.exec()
+    var io IO = os.io()
+    var sp Spawn = os.spawn()
+    var clk Clock = os.clock()
+    var a []str = make([]str, 0)
+    a = append(a, "-c")
+    a = append(a, "sleep 0.4; cat >/dev/null")
+    var b []str = make([]str, 0)
+    b = append(b, "-c")
+    b = append(b, "sleep 1")
+    t := sp.run(func() i64 {
+        _ = ex.run_capture_in("sh", a, big_str())
+        return 1
+    })
+    clk.sleep_ms(150)
+    r2 := ex.run_capture_in("sh", b, big_str())
+    _ = sp.join(t)
+    io.println("alive after two concurrent execs, rc=" + r2[0])
+    return 0
+}

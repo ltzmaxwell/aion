@@ -228,6 +228,17 @@ func main() i64 {
 }
 > refused E001_PARSE_ERROR
 
+== ref-slot-refused
+: Every value flowing into a typed slot MUST be assignable
+type N struct { v i64 }
+func main() i64 {
+    a := new(N{v: 1})
+    var xs []i64 = make([]i64, 1)
+    xs[0] = a
+    return 0
+}
+> refused E200_TYPE_ERROR
+
 == if-else-chain
 : `if cond { ... } else if cond2
 func f(a i64) i64 {

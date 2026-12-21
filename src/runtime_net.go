@@ -85,6 +85,21 @@ static void aion_exec_child_close_fds(int keep) {
     }
 }
 
+// Writes to a socket; a peer that hung up yields -1 (EPIPE), never a SIGPIPE that kills the process.
+static ssize_t aion_sock_write(int fd, const void* buf, size_t len) {
+#if defined(MSG_NOSIGNAL)
+    ssize_t n = send(fd, buf, len, MSG_NOSIGNAL);
+#else
+#if defined(SO_NOSIGPIPE)
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    ssize_t n = send(fd, buf, len, 0);
+#endif
+    if (n < 0 && errno == ENOTSOCK) n = write(fd, buf, len);
+    return n;
+}
+
 static int64_t aion_flush_stdout(void) {
     fflush(stdout);
     return 0;
@@ -484,12 +499,12 @@ static int64_t aion_tcp_write(int64_t fd, AionStr data) {
     int os_fd = aion_net_fd_get(fd, &slot);
     int64_t sent = 0;
     while (sent < data.len) {
-        ssize_t n = write(os_fd, data.data + sent, (size_t)(data.len - sent));
+        ssize_t n = aion_sock_write(os_fd, data.data + sent, (size_t)(data.len - sent));
         if (n <= 0) break;
         sent += (int64_t)n;
     }
     aion_net_fd_put(slot);
-    return sent;
+    return sent > 0 || data.len == 0 ? sent : -1;
 }
 
 static int64_t aion_tcp_close(int64_t fd) {
@@ -514,7 +529,7 @@ static int64_t aion_tcp_write_bytes(int64_t fd, AionSliceU8 data) {
     int os_fd = aion_net_fd_get(fd, &slot);
     int64_t sent = 0;
     while (data != NULL && sent < data->len) {
-        ssize_t n = write(os_fd, data->data + sent, (size_t)(data->len - sent));
+        ssize_t n = aion_sock_write(os_fd, data->data + sent, (size_t)(data->len - sent));
         if (n <= 0) break;
         sent += (int64_t)n;
     }

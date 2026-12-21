@@ -92,13 +92,15 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
 | simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
 | simd-store-bounds | yes | - | part | part | refused | refused | refused |
+| idmap-identity | yes | - | part | refused | refused | refused | refused |
+| idmap-no-ops | yes | - | - | - | - | - | - |
 
 
 ## §3
 
 | rule | run | constant | prover | viper | gno | smt | lean |
 | :--- | --- | --- | --- | --- | --- | --- | --- |
-| add | yes | yes | part | yes | yes | yes | yes |
+| add | yes | yes | yes | yes | yes | yes | yes |
 | sub-mul | yes | yes | yes | yes | yes | yes | refused |
 | narrow-add | yes | yes | yes | yes | yes | yes | yes |
 | narrow-signed | yes | yes | yes | yes | yes | yes | yes |
@@ -106,8 +108,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | negate-signed | yes | yes | yes | yes | yes | yes | yes |
 | negate-unsigned | yes | yes | part | yes | yes | yes | yes |
 | negate-narrow | yes | yes | yes | yes | yes | yes | yes |
-| divide | yes | yes | part | yes | yes | yes | refused |
-| remainder | yes | yes | part | yes | yes | yes | refused |
+| divide | yes | yes | yes | yes | yes | yes | refused |
+| remainder | yes | yes | yes | yes | yes | yes | refused |
 | divide-narrow | yes | yes | yes | yes | yes | yes | refused |
 | wrapping | yes | refused | silent | yes | yes | refused | refused |
 | wrapping-sub-mul | yes | refused | silent | yes | yes | refused | refused |
@@ -177,6 +179,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | field-assign-overflow | yes | - | yes | yes | yes | refused | yes |
 | element-assign | yes | - | silent | yes | yes | refused | refused |
 | nested-field-refused | yes | - | - | - | - | - | - |
+| ref-slot-refused | yes | - | - | - | - | - | - |
 | if-else-chain | yes | - | yes | yes | yes | yes | yes |
 | loop-break-continue | yes | - | silent | silent | yes | refused | refused |
 | loop-zero-times | yes | - | silent | silent | yes | refused | refused |
@@ -203,6 +206,7 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | :--- | --- | --- | --- | --- | --- | --- | --- |
 | deep-drop | yes | - | - | - | - | - | - |
 | borrow-read-only | yes | - | - | - | - | - | - |
+| mut-builtin-temp-refused | yes | - | - | - | - | - | - |
 | mut-number | yes | - | yes | yes | refused | refused | refused |
 | mut-struct | yes | - | yes | yes | yes | refused | refused |
 | mut-struct-whole | yes | - | yes | silent | yes | refused | refused |

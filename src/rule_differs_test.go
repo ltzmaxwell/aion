@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"math/big"
 	"os"
 	"os/exec"
@@ -500,5 +501,24 @@ func main() i64 {
 	bin := filepath.Join(dir, "prog")
 	if _, errOut, rc := runAionc(t, dir, "build", "--dep-cert", certPath, "-o", bin, mainPath); rc != 0 {
 		t.Fatalf("build main importing file_pread: rc=%d %s", rc, errOut)
+	}
+}
+
+// box.rng and box.refutes must not depend on Go's randomized map iteration order
+// when intermediate partial sums cross MinInt64/MaxInt64 (e.g. a + b - 1 with a=MinInt64, b=1).
+func TestBoxRngOrderIndependent(t *testing.T) {
+	bx := box{
+		"a": {lo: math.MinInt64, hi: math.MinInt64},
+		"b": {lo: 1, hi: 1},
+	}
+	L := lin{c: map[string]int64{"a": 1, "b": 1}, k: -1}
+	for i := 0; i < 200; i++ {
+		lo, hi, loInf, hiInf := bx.rng(L)
+		if loInf || hiInf || lo != math.MinInt64 || hi != math.MinInt64 {
+			t.Fatalf("iter %d: rng=(%d,%d,%v,%v), want (MinInt64,MinInt64,false,false)", i, lo, hi, loInf, hiInf)
+		}
+		if !bx.refutes(cons{L: L, op: ">="}) {
+			t.Fatalf("iter %d: box.refutes failed on a+b-1 >= 0", i)
+		}
 	}
 }

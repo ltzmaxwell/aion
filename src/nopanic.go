@@ -339,7 +339,7 @@ func (p *prover) stopBuiltin(x *CallExpr, vals []symVal) {
 		return
 	}
 	for i, a := range x.Args {
-		if a.Mode == ModeMut || i == 0 && (x.Callee == "push" || x.Callee == "map_set" || x.Callee == "map_del") {
+		if a.Mode == ModeMut || i == 0 && (x.Callee == "push" || x.Callee == "map_set" || x.Callee == "map_del" || x.Callee == "idmap_put") {
 			p.stopMutPlace(a.Expr)
 		}
 	}
