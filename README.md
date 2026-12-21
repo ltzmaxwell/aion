@@ -1,3 +1,5 @@
+<img src="docs/assets/aion-mascot.png" alt="Aion Mascot" width="148" align="right" />
+
 # Aion
 
 [![CI](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml/badge.svg)](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml)

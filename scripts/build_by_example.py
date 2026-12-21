@@ -468,6 +468,7 @@ def render_example_page(idx, filename, slug, title, src, blocks):
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aion by Example: {html.escape(title)}</title>
+  <link rel="icon" type="image/png" href="assets/aion-favicon.png">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -535,6 +536,7 @@ def render_index_page():
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aion by Example</title>
+  <link rel="icon" type="image/png" href="assets/aion-favicon.png">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>

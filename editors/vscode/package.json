@@ -4,6 +4,7 @@
   "description": "Full Go-like IDE experience for Aion (.ao): syntax highlighting, Go to Definition, Find References, Call Hierarchy, Go to Implementation, Hover, Outline, Workspace Symbols, Inlay Hints, Completion, Rename, and live diagnostics via `aionc lsp`.",
   "version": "0.1.0",
   "publisher": "aion-lang",
+  "icon": "icon.png",
   "license": "SEE LICENSE IN ../../LICENSE.md",
   "engines": {
     "vscode": "^1.75.0"
