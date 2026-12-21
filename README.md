@@ -1,13 +1,19 @@
-<img src="docs/assets/aion-mascot.png" alt="Aion Mascot" width="148" align="right" />
+<p align="center">
+  <img src="docs/assets/aion-mascot.png" alt="Aion Mascot" width="168" />
+</p>
 
-# Aion
+<h1 align="center">Aion</h1>
 
-[![CI](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml/badge.svg)](https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml)
-[![License: GNGL v6](https://img.shields.io/badge/License-GNGL%20v6-blue.svg)](LICENSE.md)
+<p align="center">
+  <a href="https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml"><img src="https://github.com/ltzmaxwell/aion/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/License-GNGL%20v6-blue.svg" alt="License: GNGL v6" /></a>
+</p>
+
+<p align="center">
+  <strong>An AI-era native, zero-GC, capability-isolated, gradually-verified systems language.</strong>
+</p>
 
 > **Attribution & License:** Built on [**gno.land**](https://gno.land) · Licensed under the **GNO Network General Public License (GNGL v6)**, including the **gno.land Strong Attribution** terms — see [`LICENSE.md`](LICENSE.md) and [`NOTICE`](NOTICE).
-
-**An AI-era native, zero-GC, capability-isolated, gradually-verified systems language.**
 
 Aion is built so a function's signature tells both humans and coding agents — and the compiler enforces — **what it can touch**, **how it mutates memory**, and **what mathematical invariants it proves**, bridging Go-like readability and Rust-class memory/alias discipline with zero `'a` lifetime annotations.
 
