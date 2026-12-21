@@ -249,6 +249,17 @@ Aion is under active development. A few honest boundaries to know up front:
 - **Security & crypto status:** `aionc sandbox` / `aionc mcp-sandbox` enforce compile-time policies, hardened runtime handles, and OS-level confinement (macOS Seatbelt; Linux `seccomp-bpf` + Landlock LSM; `setrlimit` + process-group kill), but have **not yet undergone an external security audit** (see [`docs/SANDBOX.md`](docs/SANDBOX.md)). `std/tls` (fail-closed certificate & chain verification) and `std/crypto` remain **experimental** and unaudited — do not use them as production TLS/cryptography.
 - **Stability:** Aion is early (`v0.1.0-dev`). Core rules are written down in [`SPEC.md`](SPEC.md) and tested by CI, but they may still change; every breaking change gets a migration note (see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
 
+## Acknowledgments
+
+Aion builds on foundational programming-language, memory-management, and formal-verification research and open-source tooling:
+
+- **Perceus Reference Counting:** Alex Reinking, Ningning Xie, Leonardo de Moura, and Daan Leijen (*Perceus: Garbage Free Reference Counting with Reuse*, PLDI 2021, Microsoft Research / [Koka](https://koka-lang.github.io)).
+- **Mutable Value Semantics:** Dave Abrahams, Dimitri Racordon, et al. (*Implementation Strategies for Mutable Value Semantics*, JOT 2022; [Hylo](https://www.hylo-lang.org) / Val) and [Swift](https://www.swift.org)'s Copy-on-Write value & exclusivity model.
+- **Viper Verification Infrastructure:** Peter Müller, Malte Schwerhoff, Alexander J. Summers, and the Programming Methodology Group at ETH Zurich ([Viper](https://viper.ethz.ch): Silicon & Carbon/Boogie).
+- **SMT & Proof Checkers:** [Z3](https://github.com/Z3Prover/z3) (Leonardo de Moura & Nikolaj Bjørner, Microsoft Research) and [Lean 4](https://lean-lang.org) (Leonardo de Moura, Sebastian Ullrich, et al.).
+- **Languages & Capability Security:** [Go](https://go.dev), [Gno](https://gno.land) (`gnolang/gno`), and the object-capability security literature (Mark S. Miller et al.).
+- **Embedded Primitives:** Go standard library `softfloat64` (BSD-3-Clause) and TweetNaCl (Daniel J. Bernstein et al., Public Domain) — see [`NOTICE`](NOTICE).
+
 ## License
 
 Licensed under the [GNO Network General Public License (GNGL v6)](LICENSE.md), including the gno.land Strong Attribution terms. Built on [gno.land](https://gno.land). See [NOTICE](NOTICE) for third-party attributions.
