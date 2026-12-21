@@ -731,3 +731,40 @@ func main() {
 		t.Fatalf("C vs Gno mismatch: C=%q Gno=%q", cOut, gOut)
 	}
 }
+
+// map_has over a Map whose value is a Ref or a slice must emit a real Go type
+// in its helper ("Ref:Pkg" once reached the output and broke gofmt).
+func TestEmitGnoMapHasCompositeValue(t *testing.T) {
+	src := `
+type Pkg struct {
+    n i64
+}
+
+func has_pkg(m Map[str, Ref[Pkg]], k str) i64 {
+    return map_has(m, k)
+}
+
+func has_ids(m Map[str, []i64], k str) i64 {
+    return map_has(m, k)
+}
+
+func main() {
+}
+`
+	harness := `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println(has_pkg(map[string]*Pkg{"a": {}}, "a"), has_pkg(nil, "a"))
+	fmt.Println(has_ids(map[string][]int64{"b": nil}, "b"), has_ids(nil, "b"))
+}
+`
+	out, err := runEmittedGnoWithHarness(t, src, []string{"has_pkg", "has_ids"}, harness)
+	if err != nil {
+		t.Fatalf("emitted Go does not run: %v\n%s", err, out)
+	}
+	if want := "1 0\n1 0\n"; out != want {
+		t.Fatalf("got %q, want %q", out, want)
+	}
+}

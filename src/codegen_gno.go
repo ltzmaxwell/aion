@@ -364,7 +364,7 @@ func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) 
 	// Emit verified `_aion_map_has_*` helpers for any `map_has(...)` calls encountered.
 	for _, kind := range sortedFnNames(g.needMapHas) {
 		kTy, vTy := gnoMapKeyValTypes(kind)
-		hName := "_aion_map_has_" + strings.ReplaceAll(kind, ":", "_")
+		hName := gnoMapHasName(kind)
 		fmt.Fprintf(&buf, "// @ nopanic\n")
 		fmt.Fprintf(&buf, "// @ preserves reads(m)\n")
 		fmt.Fprintf(&buf, "// @ ensures result == ite(has(m, k), int64(1), int64(0))\n")
@@ -534,6 +534,11 @@ func gnoMapKeyValTypes(dtype string) (string, string) {
 		}
 	}
 	return conv(parts[0]), conv(parts[1])
+}
+
+// gnoMapHasName turns a map kind ("str:Ref:Pkg", "str:[]int64") into a Go identifier.
+func gnoMapHasName(kind string) string {
+	return "_aion_map_has_" + strings.NewReplacer(":", "_", "[]", "Slice_", "[", "_", "]", "_", "*", "Ref_", ".", "_").Replace(kind)
 }
 
 func (g *gnogen) markTypeRef(t TypeRef, keepStructs, keepEnums map[string]bool) {
@@ -764,6 +769,9 @@ func (g *gnogen) gnoType(t TypeRef, asParam bool) string {
 		return fmt.Sprintf("map[%s]%s", kTy, vTy)
 	case "Chan", "Mutex":
 		g.failf("concurrency handle type %s[%s] is unsupported in Gno lowering (use --viper / emit-vpr)", t.Name, t.DType)
+		return t.Name
+	case "IdMap":
+		g.failf("IdMap is unsupported in Gno lowering (native C target only)")
 		return t.Name
 	case "Func":
 		g.failf("function/closure type is unsupported in Gno lowering (use --viper / emit-vpr)")
@@ -2316,6 +2324,10 @@ func (g *gnogen) call(ex *CallExpr) string {
 		}
 		return fmt.Sprintf("make(map[%s]%s)", kTy, vTy)
 	}
+	if strings.HasPrefix(ex.Callee, "idmap_") {
+		g.failf("%s (IdMap) is unsupported in Gno lowering (native C target only)", ex.Callee)
+		return "0"
+	}
 	if strings.HasPrefix(ex.Callee, "make_chan:") || strings.HasPrefix(ex.Callee, "make_mutex:") {
 		g.failf("concurrency constructor %q is unsupported in Gno lowering (use --viper / emit-vpr)", ex.Callee)
 		return "0"
@@ -2473,7 +2485,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 				dt = "str:i64"
 			}
 			g.needMapHas[dt] = true
-			hName := "_aion_map_has_" + strings.ReplaceAll(dt, ":", "_")
+			hName := gnoMapHasName(dt)
 			return fmt.Sprintf("%s(%s, %s)", hName, mStr, kStr)
 		}
 	case "has", "unchanged", "ite", "owns", "reads", "ownsAll", "readsAll", "view":
@@ -2682,7 +2694,17 @@ func (g *gnogen) mapDType(t TypeRef) string {
 		return t.DType
 	}
 	if len(t.Inner) == 2 && t.Inner[0] != nil && t.Inner[1] != nil {
-		return t.Inner[0].Name + ":" + t.Inner[1].Name
+		// Keep the element of a composite key or value: "str:Ref" names no type.
+		part := func(in TypeRef) string {
+			if in.Name == "Ref" && in.DType != "" {
+				return "Ref:" + in.DType
+			}
+			if in.Name == "Slice" || in.Name == "Map" {
+				return g.gnoType(in, false)
+			}
+			return in.Name
+		}
+		return part(*t.Inner[0]) + ":" + part(*t.Inner[1])
 	}
 	return "str:i64"
 }
@@ -2706,7 +2728,16 @@ func (g *gnogen) mapKeyValTypeRefs(t TypeRef) (TypeRef, TypeRef) {
 	}
 	parts := strings.SplitN(t.DType, ":", 2)
 	if len(parts) == 2 {
-		return TypeRef{Name: parts[0]}, TypeRef{Name: parts[1]}
+		conv := func(s string) TypeRef {
+			if elem, ok := strings.CutPrefix(s, "Ref:"); ok {
+				return TypeRef{Name: "Ref", DType: elem}
+			}
+			if elem, ok := strings.CutPrefix(s, "Slice:"); ok {
+				return TypeRef{Name: "Slice", DType: elem}
+			}
+			return TypeRef{Name: s}
+		}
+		return conv(parts[0]), conv(parts[1])
 	}
 	return TypeRef{Name: "str"}, TypeRef{Name: "i64"}
 }

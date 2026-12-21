@@ -119,6 +119,10 @@ const (
 	CheckFallthroughReturn
 	CheckPushNilSlice
 	CheckMapSetNilMap
+	CheckIdMapNilMap
+	CheckIdMapNilKey
+	CheckIdMapAllocOverflow
+	CheckIdMapGrowthOverflow
 	CheckAllocNegSize
 	CheckAllocOverflow
 	CheckSliceAllocOverflow
@@ -213,6 +217,10 @@ var checkKindTable = []CheckKindInfo{
 	{Kind: CheckFallthroughReturn, Name: "fallthrough_return", Message: "%s ended without returning a value", Spec: "§4", Category: CheckCatRuntime},
 	{Kind: CheckPushNilSlice, Name: "push_nil_slice", CMacro: "AION_MSG_PUSH_NIL_SLICE", Message: "push on nil slice", Spec: "§2.2", Category: CheckCatRuntime},
 	{Kind: CheckMapSetNilMap, Name: "map_set_nil_map", CMacro: "AION_MSG_MAP_SET_NIL_MAP", Message: "map_set on nil map", Spec: "§2.2", Category: CheckCatRuntime},
+	{Kind: CheckIdMapNilMap, Name: "idmap_nil_map", CMacro: "AION_MSG_IDMAP_NIL_MAP", Message: "idmap_put on nil IdMap", Spec: "§2.2", Category: CheckCatRuntime},
+	{Kind: CheckIdMapNilKey, Name: "idmap_nil_key", CMacro: "AION_MSG_IDMAP_NIL_KEY", Message: "idmap_put: nil Ref key", Spec: "§2.2", Category: CheckCatRuntime},
+	{Kind: CheckIdMapAllocOverflow, Name: "idmap_alloc_overflow", Message: "idmap allocation size overflow", Spec: "runtime", Category: CheckCatRuntime},
+	{Kind: CheckIdMapGrowthOverflow, Name: "idmap_growth_overflow", Message: "idmap growth overflow", Spec: "runtime", Category: CheckCatRuntime},
 	{Kind: CheckAllocNegSize, Name: "alloc_neg_size", Message: "negative allocation size", Spec: "runtime", Category: CheckCatRuntime},
 	{Kind: CheckAllocOverflow, Name: "alloc_overflow", Message: "allocation size overflow", Spec: "runtime", Category: CheckCatRuntime},
 	{Kind: CheckSliceAllocOverflow, Name: "slice_alloc_overflow", Message: "slice allocation size overflow", Spec: "runtime", Category: CheckCatRuntime},

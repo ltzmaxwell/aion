@@ -572,6 +572,9 @@ func (g *vipergen) emitBuiltinCall(buf *bytes.Buffer, ind string, ex *CallExpr) 
 			}
 			return fmt.Sprintf("((%s in domain(%s)) ? %s[%s] : %s)", kv, mv, mv, kv, defV), vty, true
 		}
+	case "idmap_new", "idmap_put", "idmap_get", "idmap_len":
+		g.refuse(ex.Span, "IdMap builtin "+ex.Callee)
+		return "0", TypeRef{Name: "i64"}, true
 	case "map_set":
 		if len(ex.Args) == 3 {
 			place := g.freezeIndexes(buf, ind, ex.Args[0].Expr)

@@ -2,6 +2,7 @@
 # `§7.3 => reason` speaks for every entry of that section.
 
 Source files use UTF-8 encoding => every test file is one
+**Determinism rule:** an `IdMap` exposes no iteration => idmap_test.go (no address/iteration API exists; drop order is deterministic)
 nesting depth is bounded at `maxParseDepth = 256` => eval/conformance/s01_fail_nesting_depth.ao
 integer verification over mathematical integers => every column of the table tests it
 which trap is reported is unspecified => there is nothing to test

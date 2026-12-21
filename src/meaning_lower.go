@@ -351,6 +351,9 @@ func (l *meaningLowerer) resolveMultiRetTys(ce *CallExpr) []string {
 		}
 		return out
 	}
+	if ce.Callee == "idmap_get" && len(ce.Args) == 2 {
+		return []string{"i64", "bool"}
+	}
 	if strings.HasPrefix(ce.Callee, "chan_") && strings.Contains(ce.Callee, "recv") && len(ce.Args) > 0 {
 		chTy := ""
 		if id, ok := ce.Args[0].Expr.(*IdentExpr); ok {
@@ -1401,6 +1404,21 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 			}
 			return vt
 		}
+		return "i64"
+	case "idmap_new":
+		return "idmap"
+	case "idmap_len":
+		return "i64"
+	case "idmap_put":
+		if len(ex.Args) > 0 {
+			l.lowerMutAround(ex.Args[0].Expr, ex, ex.Span)
+		}
+		l.m.addCheck(&CheckNode{
+			Kind:   CheckIdMapNilKey,
+			Origin: ex,
+			Fn:     l.fn,
+			Span:   ex.Span,
+		})
 		return "i64"
 	case "map_set", "map_del":
 		if len(ex.Args) > 0 {

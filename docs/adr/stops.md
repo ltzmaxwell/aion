@@ -101,6 +101,7 @@ These stops live in `codegen_c.go`, `runtime_sys.go`, and `runtime_threads.go` t
 | `"%s ended without returning a value"` | `codegen_c.go:2525` | Statically prevented by `checkExits` (`E200_TYPE_ERROR`); Gno equivalent: `panic("unreachable")` at `codegen_gno.go:1080`. |
 | `"push on nil slice"` | `runtime_sys.go:200` | Unreachable in pure Aion (zero-initialized slices allocate an empty header). |
 | `"map_set on nil map"` | `runtime_sys.go:374, 492` | Unreachable in pure Aion (zero-initialized maps allocate an empty header). |
+| `"idmap_put on nil IdMap"` / `"idmap_put: nil Ref key"` / `"idmap allocation size overflow"` / `"idmap growth overflow"` | `runtime_sys.go:597-624` | Tested by `idmap_test.go`; refused in `nopanic`, Viper, SMT, Lean, and `emit-gno`. |
 | `"negative allocation size"` / `"allocation size overflow"` / `"slice allocation size overflow"` / `"slice growth overflow"` / `"map growth overflow"` / `"out of memory"` | `codegen_c.go:67, 96, 108, 134, 137, 144, 150, 188, 208`, `runtime_sys.go:153, 202, 214, 385, 503` | Host OOM / size-overflow guards (`mem_safety_test.go`). |
 | `"sandbox violation: memory limit exceeded (%lld > %lld bytes)"` (`exit(98)`) | `codegen_c.go:76-77, 101-102` | Sandbox memory cap (`sandbox_test.go`, `mcp_sandbox_redteam_test.go`). |
 | `"aion leak detected: %lld live allocs"` | `codegen_c.go:1322` | Test-runner exit invariant (every `TestRuleTable` and `aionc test` run enforces 0 leaks). |

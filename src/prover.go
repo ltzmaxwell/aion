@@ -865,9 +865,10 @@ func (bx box) get(v string) ival {
 	return unbounded
 }
 
-// rng returns the exact min/max of L over the box (soundly widening to Inf on int64 overflow).
-func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
-	lo, hi = L.k, L.k
+// rngBig returns the exact min/max of L over the box without int64 intermediate overflow.
+func (bx box) rngBig(L lin) (lo, hi *big.Int, loInf, hiInf bool) {
+	lo, hi = big.NewInt(L.k), big.NewInt(L.k)
+	var aBig, boundBig, term big.Int
 	for v, a := range L.c {
 		iv := bx.get(v)
 		l, h, li, hi2 := iv.lo, iv.hi, iv.loInf, iv.hiInf
@@ -877,21 +878,67 @@ func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
 		loInf = loInf || li
 		hiInf = hiInf || hi2
 		if !loInf {
+			aBig.SetInt64(a)
+			boundBig.SetInt64(l)
+			term.Mul(&aBig, &boundBig)
+			lo.Add(lo, &term)
+		}
+		if !hiInf {
+			aBig.SetInt64(a)
+			boundBig.SetInt64(h)
+			term.Mul(&aBig, &boundBig)
+			hi.Add(hi, &term)
+		}
+	}
+	return
+}
+
+// rng returns the exact min/max of L over the box, independent of map iteration order.
+func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
+	lo, hi = L.k, L.k
+	ovLo, ovHi := false, false
+	for v, a := range L.c {
+		iv := bx.get(v)
+		l, h, li, hi2 := iv.lo, iv.hi, iv.loInf, iv.hiInf
+		if a < 0 {
+			l, h, li, hi2 = h, l, hi2, li
+		}
+		loInf = loInf || li
+		hiInf = hiInf || hi2
+		if !loInf && !ovLo {
 			p, ok1 := safeMul64(a, l)
 			s, ok2 := safeAdd64(lo, p)
 			if !ok1 || !ok2 {
-				loInf = true
+				ovLo = true
 			} else {
 				lo = s
 			}
 		}
-		if !hiInf {
+		if !hiInf && !ovHi {
 			p, ok1 := safeMul64(a, h)
 			s, ok2 := safeAdd64(hi, p)
 			if !ok1 || !ok2 {
-				hiInf = true
+				ovHi = true
 			} else {
 				hi = s
+			}
+		}
+	}
+	if (!loInf && ovLo) || (!hiInf && ovHi) {
+		blo, bhi, bli, bhi2 := bx.rngBig(L)
+		loInf, hiInf = bli, bhi2
+		if !loInf {
+			if blo.IsInt64() {
+				lo = blo.Int64()
+			} else {
+				loInf = true
+			}
+		}
+		if !hiInf {
+			if bhi.IsInt64() {
+				hi = bhi.Int64()
+			} else {
+				hiInf = true
 			}
 		}
 	}
@@ -899,25 +946,25 @@ func (bx box) rng(L lin) (lo, hi int64, loInf, hiInf bool) {
 }
 
 func (bx box) proves(c cons) bool {
-	lo, hi, li, hinf := bx.rng(c.L)
+	lo, hi, li, hinf := bx.rngBig(c.L)
 	switch c.op {
 	case ">=":
-		return !li && lo >= 0
+		return !li && lo.Sign() >= 0
 	case "==":
-		return !li && !hinf && lo == 0 && hi == 0
+		return !li && !hinf && lo.Sign() == 0 && hi.Sign() == 0
 	}
-	return (!li && lo > 0) || (!hinf && hi < 0)
+	return (!li && lo.Sign() > 0) || (!hinf && hi.Sign() < 0)
 }
 
 func (bx box) refutes(c cons) bool {
-	lo, hi, li, hinf := bx.rng(c.L)
+	lo, hi, li, hinf := bx.rngBig(c.L)
 	switch c.op {
 	case ">=":
-		return !hinf && hi < 0
+		return !hinf && hi.Sign() < 0
 	case "==":
-		return (!li && lo > 0) || (!hinf && hi < 0)
+		return (!li && lo.Sign() > 0) || (!hinf && hi.Sign() < 0)
 	}
-	return !li && !hinf && lo == 0 && hi == 0
+	return !li && !hinf && lo.Sign() == 0 && hi.Sign() == 0
 }
 
 func (bx box) tighten(c cons) {
