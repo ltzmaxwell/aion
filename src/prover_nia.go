@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"sync"
@@ -33,24 +34,29 @@ func cloneLin(l lin) lin {
 	return r
 }
 
+// niaMaxName keeps a name from doubling with every product built on the one before.
+const niaMaxName = 1024
+
+// niaName is the text of the term, or a fingerprint of that text when it is long.
+func niaName(kind, sa, sb string) string {
+	name := kind + "(" + sa + "," + sb + ")"
+	if kind == "mul" {
+		name = "(" + sa + ")*(" + sb + ")"
+	}
+	if len(name) > niaMaxName {
+		return fmt.Sprintf("%s#%x", kind, sha256.Sum256([]byte(name)))
+	}
+	return name
+}
+
 func registerNIAAtom(kind string, a, b lin) string {
 	ca, cb := cloneLin(a), cloneLin(b)
-	var name string
-	switch kind {
-	case "mul":
-		sa, sb := ca.String(), cb.String()
-		if sa > sb {
-			ca, cb = cb, ca
-			sa, sb = sb, sa
-		}
-		name = "(" + sa + ")*(" + sb + ")"
-	case "div":
-		name = "div(" + ca.String() + "," + cb.String() + ")"
-	case "mod":
-		name = "mod(" + ca.String() + "," + cb.String() + ")"
-	default:
-		return ""
+	sa, sb := ca.String(), cb.String()
+	if kind == "mul" && sa > sb {
+		ca, cb = cb, ca
+		sa, sb = sb, sa
 	}
+	name := niaName(kind, sa, sb)
 	niaMu.Lock()
 	if _, exists := niaTable[name]; !exists {
 		niaTable[name] = niaAtom{Kind: kind, Left: ca, Right: cb, Name: name}
@@ -296,7 +302,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 								addSafe(l2, ok2, ">=")
 							}
 							// Link with mod(A,K) if present
-							mName := "mod(" + at.Left.String() + "," + at.Right.String() + ")"
+							mName := niaName("mod", at.Left.String(), at.Right.String())
 							if _, hasMod := lookupNIAAtom(mName); hasMod {
 								if kqm, okM := kq.safeAdd(linVar(mName)); okM {
 									l3, ok3 := safeSubLin(kqm, at.Left)
@@ -410,7 +416,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 								addSafe(l2, ok3, ">=")
 							}
 						}
-						mName := "mod(" + at.Left.String() + "," + at.Right.String() + ")"
+						mName := niaName("mod", at.Left.String(), at.Right.String())
 						if _, hasMod := lookupNIAAtom(mName); hasMod {
 							mVar := linVar(mName)
 							// div(A,B)*B + mod(A,B) == A
@@ -591,13 +597,26 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 // evalLinVal evaluates a linear form at point pt, recursively computing any NIA atoms.
 // Returns (val, true) or (0, false) on division/modulo by zero or overflow.
 func evalLinVal(L lin, pt map[string]int64) (int64, bool) {
+	return evalLinSeen(L, pt, nil)
+}
+
+// evalLinSeen works out each atom once: seen holds the values already known.
+func evalLinSeen(L lin, pt, seen map[string]int64) (int64, bool) {
 	acc := L.k
 	for v, coef := range L.c {
 		var val int64
-		if at, ok := lookupNIAAtom(v); ok {
-			lv, ok1 := evalLinVal(at.Left, pt)
-			rv, ok2 := evalLinVal(at.Right, pt)
-			if !ok1 || !ok2 {
+		if known, ok := seen[v]; ok {
+			val = known
+		} else if at, ok := lookupNIAAtom(v); ok {
+			if seen == nil {
+				seen = map[string]int64{}
+			}
+			lv, ok1 := evalLinSeen(at.Left, pt, seen)
+			if !ok1 {
+				return 0, false // before the right side: a failed value is not in seen
+			}
+			rv, ok2 := evalLinSeen(at.Right, pt, seen)
+			if !ok2 {
 				return 0, false
 			}
 			switch at.Kind {
@@ -618,6 +637,7 @@ func evalLinVal(L lin, pt map[string]int64) (int64, bool) {
 				}
 				val = lv % rv
 			}
+			seen[v] = val
 		} else {
 			val = pt[v]
 		}
@@ -636,38 +656,79 @@ func evalLinVal(L lin, pt map[string]int64) (int64, bool) {
 
 // collectBaseVars collects all non-NIA base variables referenced by L (recursing into NIA atoms).
 func collectBaseVars(L lin, out map[string]bool) {
-	for v := range L.c {
-		if at, ok := lookupNIAAtom(v); ok {
-			collectBaseVars(at.Left, out)
-			collectBaseVars(at.Right, out)
-		} else {
-			out[v] = true
+	seen := map[string]bool{}
+	var walk func(L lin)
+	walk = func(L lin) {
+		for v := range L.c {
+			if at, ok := lookupNIAAtom(v); !ok {
+				out[v] = true
+			} else if !seen[v] {
+				seen[v] = true
+				walk(at.Left)
+				walk(at.Right)
+			}
 		}
 	}
+	walk(L)
 }
 
-// smtExpandAtom renders a variable name as SMT-LIB2, expanding any registered NIA atom recursively.
-func smtExpandVar(v string) string {
-	if at, ok := lookupNIAAtom(v); ok {
-		l := smtLinExpanded(at.Left)
-		r := smtLinExpanded(at.Right)
-		switch at.Kind {
-		case "mul":
-			return fmt.Sprintf("(* %s %s)", l, r)
-		case "div":
-			// Aion / C11 `/` truncates toward zero (NOT SMT-LIB2 Euclidean `div`).
-			return fmt.Sprintf("(ite (>= %s 0) (ite (> %s 0) (div %s %s) (- (div %s (- %s)))) (ite (> %s 0) (- (div (- %s) %s)) (div (- %s) (- %s))))",
-				l, r, l, r, l, r, r, l, r, l, r)
-		case "mod":
-			// Aion / C11 `%` truncates toward zero (sign follows dividend, NOT Euclidean `mod`).
-			return fmt.Sprintf("(ite (>= %s 0) (ite (> %s 0) (mod %s %s) (mod %s (- %s))) (ite (> %s 0) (- (mod (- %s) %s)) (- (mod (- %s) (- %s)))))",
-				l, r, l, r, l, r, r, l, r, l, r)
-		}
+// smtMaxText bounds one z3 question: written out, nested products double at every level.
+const smtMaxText = 4 << 20
+
+// smtText writes terms as SMT-LIB2. Once tooLarge is set, what it wrote must not be used.
+type smtText struct {
+	size     int
+	tooLarge bool
+	atoms    map[string]string
+}
+
+func (w *smtText) add(s string) string {
+	if w.size += len(s); w.size > smtMaxText {
+		w.tooLarge = true
+		return "0"
 	}
-	return smtIdent(v)
+	return s
 }
 
-func smtLinExpanded(L lin) string {
+// expandVar writes a variable, or the whole term when v names a product, division or remainder.
+func (w *smtText) expandVar(v string) string {
+	if w.tooLarge {
+		return "0"
+	}
+	at, ok := lookupNIAAtom(v)
+	if !ok {
+		return smtIdent(v)
+	}
+	s, ok := w.atoms[v]
+	if !ok {
+		s = w.add(w.atomText(at))
+		if w.atoms == nil {
+			w.atoms = map[string]string{}
+		}
+		w.atoms[v] = s
+	}
+	return s
+}
+
+func (w *smtText) atomText(at niaAtom) string {
+	l := w.lin(at.Left)
+	r := w.lin(at.Right)
+	switch at.Kind {
+	case "mul":
+		return fmt.Sprintf("(* %s %s)", l, r)
+	case "div":
+		// Aion / C11 `/` truncates toward zero (NOT SMT-LIB2 Euclidean `div`).
+		return fmt.Sprintf("(ite (>= %s 0) (ite (> %s 0) (div %s %s) (- (div %s (- %s)))) (ite (> %s 0) (- (div (- %s) %s)) (div (- %s) (- %s))))",
+			l, r, l, r, l, r, r, l, r, l, r)
+	case "mod":
+		// Aion / C11 `%` truncates toward zero (sign follows dividend, NOT Euclidean `mod`).
+		return fmt.Sprintf("(ite (>= %s 0) (ite (> %s 0) (mod %s %s) (mod %s (- %s))) (ite (> %s 0) (- (mod (- %s) %s)) (- (mod (- %s) (- %s)))))",
+			l, r, l, r, l, r, r, l, r, l, r)
+	}
+	return smtIdent(at.Name)
+}
+
+func (w *smtText) lin(L lin) string {
 	keys := make([]string, 0, len(L.c))
 	for v := range L.c {
 		keys = append(keys, v)
@@ -676,7 +737,7 @@ func smtLinExpanded(L lin) string {
 	var terms []string
 	for _, v := range keys {
 		a := L.c[v]
-		sv := smtExpandVar(v)
+		sv := w.expandVar(v)
 		switch a {
 		case 1:
 			terms = append(terms, sv)
@@ -692,7 +753,7 @@ func smtLinExpanded(L lin) string {
 	if len(terms) == 1 {
 		return terms[0]
 	}
-	return "(+ " + joinSpace(terms) + ")"
+	return w.add("(+ " + joinSpace(terms) + ")")
 }
 
 func joinSpace(ss []string) string {
