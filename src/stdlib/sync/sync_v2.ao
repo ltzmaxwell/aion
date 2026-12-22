@@ -21,19 +21,19 @@ type MutexBox[T] struct {
     mu Mutex[T]
 }
 
-func mutex_box_new[T](init T) MutexBox[T] {
+func MutexBoxNew[T](init T) MutexBox[T] {
     return MutexBox[T]{mu: make(Mutex[T], init)}
 }
 
-func (m MutexBox[T]) get() T {
+func (m MutexBox[T]) Get() T {
     return mutex_get(m.mu)
 }
 
-func (m MutexBox[T]) set(v T) {
+func (m MutexBox[T]) Set(v T) {
     _ = mutex_set(m.mu, v)
 }
 
-func (m MutexBox[T]) update(fn func(T) T) T {
+func (m MutexBox[T]) Update(fn func(T) T) T {
     var out T = mutex_get(m.mu)
     with mut cur := m.mu {
         var next T = fn(cur)
@@ -50,14 +50,14 @@ type RwLock[T] struct {
     readers Mutex[i64]
 }
 
-func rwlock_new[T](init T) RwLock[T] {
+func RwLockNew[T](init T) RwLock[T] {
     return RwLock[T]{
         mu: make(Mutex[T], init),
         readers: make(Mutex[i64], 0),
     }
 }
 
-func (rw RwLock[T]) read() T {
+func (rw RwLock[T]) Read() T {
     with mut rc := rw.readers {
         rc = rc + 1
     }
@@ -68,11 +68,11 @@ func (rw RwLock[T]) read() T {
     return val
 }
 
-func (rw RwLock[T]) write(v T) {
+func (rw RwLock[T]) Write(v T) {
     _ = mutex_set(rw.mu, v)
 }
 
-func (rw RwLock[T]) update(fn func(T) T) T {
+func (rw RwLock[T]) Update(fn func(T) T) T {
     var out T = mutex_get(rw.mu)
     with mut cur := rw.mu {
         var next T = fn(cur)
@@ -89,7 +89,7 @@ type Semaphore struct {
     permits Chan[i64]
 }
 
-func semaphore_new(max_permits i64) Semaphore {
+func SemaphoreNew(max_permits i64) Semaphore {
     var c i64 = clamp_permits(max_permits)
     var ch Chan[i64] = make(Chan[i64], c)
     var i i64 = 0
@@ -100,26 +100,26 @@ func semaphore_new(max_permits i64) Semaphore {
     return Semaphore{cap: c, permits: ch}
 }
 
-func (s Semaphore) acquire() bool {
+func (s Semaphore) Acquire() bool {
     _, ok := chan_recv(s.permits)
     return ok
 }
 
-func (s Semaphore) try_acquire() bool {
+func (s Semaphore) TryAcquire() bool {
     _, ok := chan_try_recv(s.permits)
     return ok
 }
 
-func (s Semaphore) acquire_timeout(timeout_ms i64) bool {
+func (s Semaphore) AcquireTimeout(timeout_ms i64) bool {
     _, ok := chan_recv_timeout(s.permits, timeout_ms)
     return ok
 }
 
-func (s Semaphore) release() bool {
+func (s Semaphore) Release() bool {
     return chan_try_send(s.permits, 1)
 }
 
-func (s Semaphore) available() i64 {
+func (s Semaphore) Available() i64 {
     return chan_len(s.permits)
 }
 
@@ -130,11 +130,11 @@ type Scope struct {
     tids []i64
 }
 
-func scope_new(sp Spawn) Scope {
+func ScopeNew(sp Spawn) Scope {
     return Scope{sp: sp, tids: make([]i64, 0)}
 }
 
-func (sc mut Scope) spawn_task(task func() i64) {
+func (sc mut Scope) SpawnTask(task func() i64) {
     sp := sc.sp
     var tid i64 = sp.run(task)
     var ts []i64 = sc.tids
@@ -142,11 +142,11 @@ func (sc mut Scope) spawn_task(task func() i64) {
     sc.tids = ts
 }
 
-func (sc Scope) count() i64 {
+func (sc Scope) Count() i64 {
     return len(sc.tids)
 }
 
-func (sc mut Scope) wait() []i64 {
+func (sc mut Scope) Wait() []i64 {
     var results []i64 = make([]i64, 0)
     sp := sc.sp
     var i i64 = 0

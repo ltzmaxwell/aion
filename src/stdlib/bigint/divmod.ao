@@ -1,22 +1,22 @@
 package bigint
 
 // M77 `std/bigint` completion: exact arbitrary-precision division/modulo
-// (`div_mod`, `div`, `mod`), exponentiation (`pow`, `pow_mod`), `gcd`,
-// parity (`is_even`/`is_odd`), and hexadecimal codec (`from_hex`/`to_hex`).
+// (`DivMod`, `Div`, `Mod`), exponentiation (`pow`, `PowMod`), `Gcd`,
+// parity (`IsEven`/`IsOdd`), and hexadecimal codec (`FromHex`/`ToHex`).
 
 func abs_big(a BigInt) BigInt {
     return BigInt{neg: 0, limbs: a.limbs}
 }
 
-func is_even(a BigInt) bool {
+func IsEven(a BigInt) bool {
     if len(a.limbs) == 0 {
         return true
     }
     return (a.limbs[0] & 1) == 0
 }
 
-func is_odd(a BigInt) bool {
-    return !is_even(a)
+func IsOdd(a BigInt) bool {
+    return !IsEven(a)
 }
 
 // div_small divides |a| by a small positive k (0 < k <= 1_000_000_000), returning (quot, rem).
@@ -25,7 +25,7 @@ func div_small_abs(a BigInt, k i64) (BigInt, i64)
 {
     var n i64 = len(a.limbs)
     if n == 0 {
-        return zero(), 0
+        return Zero(), 0
     }
     var qlimbs []i64 = make([]i64, n)
     var rem i64 = 0
@@ -45,19 +45,19 @@ func div_mod_abs(a BigInt, b BigInt) (BigInt, BigInt) {
     var ua BigInt = abs_big(a)
     var ub BigInt = abs_big(b)
     if cmp_abs(ua, ub) < 0 {
-        return zero(), ua
+        return Zero(), ua
     }
     if len(ub.limbs) == 1 {
         var d0 i64 = ub.limbs[0]
         if d0 > 0 {
             q1, r1 := div_small_abs(ua, d0)
-            return q1, from_i64(r1)
+            return q1, FromI64(r1)
         }
     }
     // Limb-by-limb long division in base 1_000_000_000 with 30-step binary search per limb
     var n i64 = len(ua.limbs)
     var qlimbs []i64 = make([]i64, n)
-    var rem BigInt = zero()
+    var rem BigInt = Zero()
     var i i64 = n - 1
     for i >= 0 {
         // Shift rem left by one base-1e9 limb and bring down ua.limbs[i]
@@ -78,7 +78,7 @@ func div_mod_abs(a BigInt, b BigInt) (BigInt, BigInt) {
         if cmp_abs(rem, ub) >= 0 {
             for lo <= hi {
                 var mid i64 = lo + (hi - lo) / 2
-                var prod BigInt = mul_small(ub, mid)
+                var prod BigInt = MulSmall(ub, mid)
                 var c i64 = cmp_abs(prod, rem)
                 if c <= 0 {
                     best = mid
@@ -90,7 +90,7 @@ func div_mod_abs(a BigInt, b BigInt) (BigInt, BigInt) {
         }
         qlimbs[i] = best
         if best > 0 {
-            rem = sub(rem, mul_small(ub, best))
+            rem = Sub(rem, MulSmall(ub, best))
         }
         i = i - 1
     }
@@ -98,88 +98,88 @@ func div_mod_abs(a BigInt, b BigInt) (BigInt, BigInt) {
     return normalize(mut q), normalize(mut rem)
 }
 
-// div_mod computes truncated division (Go/C semantics: a == q*b + r, sign(r) == sign(a)).
-func div_mod(a BigInt, b BigInt) (BigInt, BigInt, bool) {
-    if is_zero(b) {
-        return zero(), zero(), false
+// DivMod computes truncated division (Go/C semantics: a == q*b + r, sign(r) == sign(a)).
+func DivMod(a BigInt, b BigInt) (BigInt, BigInt, bool) {
+    if IsZero(b) {
+        return Zero(), Zero(), false
     }
     q0, r0 := div_mod_abs(a, b)
     var q BigInt = q0
     var r BigInt = r0
-    if a.neg != b.neg && !is_zero(q) {
-        q = neg(q)
+    if a.neg != b.neg && !IsZero(q) {
+        q = Neg(q)
     }
-    if a.neg != 0 && !is_zero(r) {
-        r = neg(r)
+    if a.neg != 0 && !IsZero(r) {
+        r = Neg(r)
     }
     return q, r, true
 }
 
-func div(a BigInt, b BigInt) (BigInt, bool) {
-    q, _, ok := div_mod(a, b)
+func Div(a BigInt, b BigInt) (BigInt, bool) {
+    q, _, ok := DivMod(a, b)
     return q, ok
 }
 
-func mod(a BigInt, b BigInt) (BigInt, bool) {
-    _, r, ok := div_mod(a, b)
+func Mod(a BigInt, b BigInt) (BigInt, bool) {
+    _, r, ok := DivMod(a, b)
     return r, ok
 }
 
-// pow_i64 computes base^exp for exp >= 0 using binary exponentiation.
-func pow_i64(base BigInt, exp i64) BigInt {
+// PowI64 computes base^exp for exp >= 0 using binary exponentiation.
+func PowI64(base BigInt, exp i64) BigInt {
     if exp <= 0 {
-        return from_i64(1)
+        return FromI64(1)
     }
-    var res BigInt = from_i64(1)
+    var res BigInt = FromI64(1)
     var b BigInt = base
     var e i64 = exp
     for e > 0 {
         if (e & 1) != 0 {
-            res = mul(res, b)
+            res = Mul(res, b)
         }
         e = e >> 1
         if e > 0 {
-            b = mul(b, b)
+            b = Mul(b, b)
         }
     }
     return res
 }
 
-// pow_mod computes (base^exp) mod m for exp >= 0, m > 0.
-func pow_mod(base BigInt, exp BigInt, m BigInt) (BigInt, bool) {
-    if is_zero(m) || m.neg != 0 || exp.neg != 0 {
-        return zero(), false
+// PowMod computes (base^exp) mod m for exp >= 0, m > 0.
+func PowMod(base BigInt, exp BigInt, m BigInt) (BigInt, bool) {
+    if IsZero(m) || m.neg != 0 || exp.neg != 0 {
+        return Zero(), false
     }
-    if cmp(m, from_i64(1)) == 0 {
-        return zero(), true
+    if Cmp(m, FromI64(1)) == 0 {
+        return Zero(), true
     }
-    _, b0, _ := div_mod(base, m)
+    _, b0, _ := DivMod(base, m)
     var b BigInt = b0
     if b.neg != 0 {
-        b = add(b, m)
+        b = Add(b, m)
     }
     var e BigInt = exp
-    var res BigInt = from_i64(1)
-    for !is_zero(e) {
-        if is_odd(e) {
-            _, r1, _ := div_mod(mul(res, b), m)
+    var res BigInt = FromI64(1)
+    for !IsZero(e) {
+        if IsOdd(e) {
+            _, r1, _ := DivMod(Mul(res, b), m)
             res = r1
         }
         e2, _ := div_small_abs(e, 2)
         e = e2
-        if !is_zero(e) {
-            _, b2, _ := div_mod(mul(b, b), m)
+        if !IsZero(e) {
+            _, b2, _ := DivMod(Mul(b, b), m)
             b = b2
         }
     }
     return res, true
 }
 
-func gcd(a BigInt, b BigInt) BigInt {
+func Gcd(a BigInt, b BigInt) BigInt {
     var x BigInt = abs_big(a)
     var y BigInt = abs_big(b)
-    for !is_zero(y) {
-        _, r, _ := div_mod(x, y)
+    for !IsZero(y) {
+        _, r, _ := DivMod(x, y)
         x = y
         y = r
     }
@@ -202,10 +202,10 @@ func hex_nib_big(b i64) i64
     return -1
 }
 
-func from_hex(s str) (BigInt, bool) {
+func FromHex(s str) (BigInt, bool) {
     var n i64 = len(s)
     if n == 0 {
-        return zero(), false
+        return Zero(), false
     }
     var i i64 = 0
     var is_neg bool = false
@@ -217,31 +217,31 @@ func from_hex(s str) (BigInt, bool) {
         i = i + 2
     }
     if i >= n {
-        return zero(), false
+        return Zero(), false
     }
-    var acc BigInt = zero()
+    var acc BigInt = Zero()
     for i < n {
         d := hex_nib_big(str_byte(s, i))
         if d < 0 {
-            return zero(), false
+            return Zero(), false
         }
-        acc = add(mul_small(acc, 16), from_i64(d))
+        acc = Add(MulSmall(acc, 16), FromI64(d))
         i++
     }
-    if is_neg && !is_zero(acc) {
-        return neg(acc), true
+    if is_neg && !IsZero(acc) {
+        return Neg(acc), true
     }
     return acc, true
 }
 
-func to_hex(a BigInt) str {
-    if is_zero(a) {
+func ToHex(a BigInt) str {
+    if IsZero(a) {
         return "0"
     }
     digits := "0123456789abcdef"
     var cur BigInt = abs_big(a)
     var rev []u8 = make([]u8, 0)
-    for !is_zero(cur) {
+    for !IsZero(cur) {
         q, r := div_small_abs(cur, 16)
         push(mut rev, u8(str_byte(digits, r)))
         cur = q

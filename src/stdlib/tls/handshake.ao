@@ -52,7 +52,7 @@ func build_client_hello(random32 []u8, server_name str, x25519_pub []u8, preferr
     }
     // legacy_session_id (0 bytes)
     push(mut body, u8(0))
-    // cipher_suites (prefer requested suite, offer both TLS 1.3 suites)
+    // CipherSuites (prefer requested suite, offer both TLS 1.3 suites)
     var cs1 i64 = TLS_CHACHA20_POLY1305_SHA256
     var cs2 i64 = TLS_AES_128_GCM_SHA256
     if preferred_cs == TLS_AES_128_GCM_SHA256 {
@@ -68,7 +68,7 @@ func build_client_hello(random32 []u8, server_name str, x25519_pub []u8, preferr
 
     // Extensions
     var exts []u8 = make([]u8, 0)
-    // 1. server_name (0x0000)
+    // 1. ServerName (0x0000)
     if len(server_name) > 0 {
         var nb []u8 = str_to_bytes(server_name)
         var sn_list []u8 = make([]u8, 0)
@@ -111,16 +111,16 @@ func build_client_hello(random32 []u8, server_name str, x25519_pub []u8, preferr
 }
 
 type ClientHelloInfo struct {
-    server_name     str
-    cipher_suites   []i64
-    peer_x25519_pub []u8
-    supports_tls13  bool
+    ServerName     str
+    CipherSuites   []i64
+    PeerX25519Pub []u8
+    SupportsTls13  bool
 }
 
 func parse_client_hello(hs_msg []u8) (ClientHelloInfo, bool) {
     var empty ClientHelloInfo = ClientHelloInfo{
-        server_name: "", cipher_suites: make([]i64, 0),
-        peer_x25519_pub: make([]u8, 0), supports_tls13: false,
+        ServerName: "", CipherSuites: make([]i64, 0),
+        PeerX25519Pub: make([]u8, 0), SupportsTls13: false,
     }
     htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
     if !ok0 || htype != HS_CLIENT_HELLO || len(body) < 38 {
@@ -202,10 +202,10 @@ func parse_client_hello(hs_msg []u8) (ClientHelloInfo, bool) {
         pos = pos + elen
     }
     return ClientHelloInfo{
-        server_name:     sni,
-        cipher_suites:   suites,
-        peer_x25519_pub: peer_pub,
-        supports_tls13:  has_13,
+        ServerName:     sni,
+        CipherSuites:   suites,
+        PeerX25519Pub: peer_pub,
+        SupportsTls13:  has_13,
     }, true
 }
 
@@ -244,13 +244,13 @@ func build_server_hello(random32 []u8, x25519_pub []u8, cipher_suite i64) []u8 {
 }
 
 type ServerHelloInfo struct {
-    cipher_suite    i64
-    peer_x25519_pub []u8
-    is_tls13        bool
+    CipherSuite    i64
+    PeerX25519Pub []u8
+    IsTls13        bool
 }
 
 func parse_server_hello(hs_msg []u8) (ServerHelloInfo, bool) {
-    var empty ServerHelloInfo = ServerHelloInfo{cipher_suite: 0, peer_x25519_pub: make([]u8, 0), is_tls13: false}
+    var empty ServerHelloInfo = ServerHelloInfo{CipherSuite: 0, PeerX25519Pub: make([]u8, 0), IsTls13: false}
     htype, body, _, ok0 := tls_parse_hs(hs_msg, 0)
     if !ok0 || htype != HS_SERVER_HELLO || len(body) < 40 {
         return empty, false
@@ -262,7 +262,7 @@ func parse_server_hello(hs_msg []u8) (ServerHelloInfo, bool) {
         return empty, false
     }
     var cs i64 = tls_read_u16(body, pos)
-    pos = pos + 3 // cipher_suite (2) + compression (1)
+    pos = pos + 3 // CipherSuite (2) + compression (1)
     var ext_total i64 = tls_read_u16(body, pos)
     pos = pos + 2
     if pos + ext_total > len(body) {
@@ -289,7 +289,7 @@ func parse_server_hello(hs_msg []u8) (ServerHelloInfo, bool) {
         }
         pos = pos + elen
     }
-    return ServerHelloInfo{cipher_suite: cs, peer_x25519_pub: peer_pub, is_tls13: is13}, true
+    return ServerHelloInfo{CipherSuite: cs, PeerX25519Pub: peer_pub, IsTls13: is13}, true
 }
 
 // --- EncryptedExtensions, Certificate, CertificateVerify, Finished ---
@@ -320,7 +320,7 @@ func build_certificate_msg_chain(leaf_der []u8, chain [][]u8) []u8 {
     return tls_wrap_hs(HS_CERTIFICATE, body)
 }
 
-func build_certificate_msg(cert_der []u8) []u8 {
+func BuildCertificateMsg(cert_der []u8) []u8 {
     return build_certificate_msg_chain(cert_der, make([][]u8, 0))
 }
 
@@ -370,7 +370,7 @@ func parse_certificate_msg_chain(hs_msg []u8) ([][]u8, bool) {
     return certs, true
 }
 
-func parse_certificate_msg(hs_msg []u8) ([]u8, bool) {
+func ParseCertificateMsg(hs_msg []u8) ([]u8, bool) {
     certs, ok := parse_certificate_msg_chain(hs_msg)
     if !ok || len(certs) == 0 {
         return make([]u8, 0), false
@@ -395,8 +395,8 @@ func tls_cert_verify_input(transcript_hash []u8) []u8 {
 
 func build_cert_verify_msg(seed_hex str, transcript_hash []u8) []u8 {
     var to_sign []u8 = tls_cert_verify_input(transcript_hash)
-    var sig_hex str = crypto.sign_msg(seed_hex, bytes_to_str(to_sign))
-    var sig []u8 = crypto.hex_to_bytes(sig_hex)
+    var sig_hex str = crypto.SignMsg(seed_hex, bytes_to_str(to_sign))
+    var sig []u8 = crypto.HexToBytes(sig_hex)
     var body []u8 = make([]u8, 0)
     tls_push_u16(mut body, SIG_ED25519)
     tls_push_u16(mut body, len(sig))
@@ -416,7 +416,7 @@ func verify_cert_verify_msg(hs_msg []u8, cert_pubkey []u8, transcript_hash []u8)
     }
     var sig []u8 = tls_slice(body, 4, 4 + slen)
     var to_verify []u8 = tls_cert_verify_input(transcript_hash)
-    return crypto.verify_sig(crypto.bytes_to_hex(cert_pubkey), bytes_to_str(to_verify), crypto.bytes_to_hex(sig)) == 1
+    return crypto.VerifySig(crypto.BytesToHex(cert_pubkey), bytes_to_str(to_verify), crypto.BytesToHex(sig)) == 1
 }
 
 func build_finished_msg(verify_data []u8) []u8 {
@@ -434,28 +434,28 @@ func parse_finished_msg(hs_msg []u8) ([]u8, bool) {
 // --- Full TLS 1.3 Client & Server State Machines ---
 
 type TlsClientConfig struct {
-    server_name        str
-    preferred_cipher   i64
-    trusted_root_pub   []u8 // REQUIRED 32-byte Ed25519 trust anchor pubkey; fail-closed if missing/invalid
-    insecure_skip_time bool
+    ServerName        str
+    PreferredCipher   i64
+    TrustedRootPub   []u8 // REQUIRED 32-byte Ed25519 trust anchor pubkey; fail-closed if missing/invalid
+    InsecureSkipTime bool
 }
 
 type TlsServerConfig struct {
-    cert_der      []u8
-    cert_chain    [][]u8 // optional ordered intermediate/CA DER certs sent after leaf cert_der
-    ed25519_seed  str
-    cipher_suite  i64 // 0 = accept client's preferred supported suite
+    CertDer      []u8
+    CertChain    [][]u8 // optional ordered intermediate/CA DER certs sent after leaf CertDer
+    Ed25519Seed  str
+    CipherSuite  i64 // 0 = accept client's preferred supported suite
 }
 
 type TlsSession struct {
-    cipher_suite i64
+    CipherSuite i64
     send_key     []u8
     send_iv      []u8
     send_seq     u64
     recv_key     []u8
     recv_iv      []u8
     recv_seq     u64
-    peer_cn      str
+    PeerCn      str
     closed       bool
 }
 
@@ -477,138 +477,138 @@ type TlsServerState struct {
     peer_sni      str
 }
 
-func tls_client_config(server_name str, preferred_cipher i64, trusted_root_pub []u8) TlsClientConfig {
+func NewTlsClientConfig(server_name str, preferred_cipher i64, trusted_root_pub []u8) TlsClientConfig {
     return TlsClientConfig{
-        server_name:        server_name,
-        preferred_cipher:   preferred_cipher,
-        trusted_root_pub:   trusted_root_pub,
-        insecure_skip_time: false,
+        ServerName:        server_name,
+        PreferredCipher:   preferred_cipher,
+        TrustedRootPub:   trusted_root_pub,
+        InsecureSkipTime: false,
     }
 }
 
-func tls_server_config(cert_der []u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
+func NewTlsServerConfig(cert_der []u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
     return TlsServerConfig{
-        cert_der:     cert_der,
-        cert_chain:   make([][]u8, 0),
-        ed25519_seed: ed25519_seed,
-        cipher_suite: cipher_suite,
+        CertDer:     cert_der,
+        CertChain:   make([][]u8, 0),
+        Ed25519Seed: ed25519_seed,
+        CipherSuite: cipher_suite,
     }
 }
 
-func tls_server_config_chain(cert_der []u8, cert_chain [][]u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
+func TlsServerConfigChain(cert_der []u8, cert_chain [][]u8, ed25519_seed str, cipher_suite i64) TlsServerConfig {
     return TlsServerConfig{
-        cert_der:     cert_der,
-        cert_chain:   cert_chain,
-        ed25519_seed: ed25519_seed,
-        cipher_suite: cipher_suite,
+        CertDer:     cert_der,
+        CertChain:   cert_chain,
+        Ed25519Seed: ed25519_seed,
+        CipherSuite: cipher_suite,
     }
 }
 
-func tls_client_start(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsClientState, []u8, Error) {
-    if len(cfg.trusted_root_pub) != 32 {
-        return TlsClientState{}, make([]u8, 0), errors.permission("TLS client requires 32-byte trusted_root_pub trust anchor")
+func TLSClientStart(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsClientState, []u8, Error) {
+    if len(cfg.TrustedRootPub) != 32 {
+        return TlsClientState{}, make([]u8, 0), errors.Permission("TLS client requires 32-byte trusted_root_pub trust anchor")
     }
-    if len(cfg.server_name) == 0 {
-        return TlsClientState{}, make([]u8, 0), errors.invalid("TLS client requires non-empty server_name")
+    if len(cfg.ServerName) == 0 {
+        return TlsClientState{}, make([]u8, 0), errors.Invalid("TLS client requires non-empty server_name")
     }
-    priv, pub, ok := crypto.x25519_keypair_from_seed(x25519_seed)
+    priv, pub, ok := crypto.X25519KeypairFromSeed(x25519_seed)
     if !ok {
-        return TlsClientState{}, make([]u8, 0), errors.invalid("invalid x25519 seed")
+        return TlsClientState{}, make([]u8, 0), errors.Invalid("invalid x25519 seed")
     }
-    var pref i64 = cfg.preferred_cipher
+    var pref i64 = cfg.PreferredCipher
     if !tls_cipher_valid(pref) {
         pref = TLS_CHACHA20_POLY1305_SHA256
     }
-    var ch []u8 = build_client_hello(random32, cfg.server_name, pub, pref)
+    var ch []u8 = build_client_hello(random32, cfg.ServerName, pub, pref)
     var rec []u8 = tls_encode_plain_record(REC_HANDSHAKE, ch)
-    return TlsClientState{cfg: cfg, x25519_priv: priv, transcript: ch}, rec, errors.ok()
+    return TlsClientState{cfg: cfg, x25519_priv: priv, transcript: ch}, rec, errors.OK()
 }
 
-func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random32 []u8, x25519_seed []u8) (TlsServerState, []u8, Error) {
+func TLSServerProcessClientHello(cfg TlsServerConfig, ch_record []u8, random32 []u8, x25519_seed []u8) (TlsServerState, []u8, Error) {
     rtype, ch_msg, _, ok_r := tls_decode_record(ch_record, 0)
     if !ok_r || rtype != REC_HANDSHAKE {
-        return TlsServerState{}, make([]u8, 0), errors.invalid("expected ClientHello handshake record")
+        return TlsServerState{}, make([]u8, 0), errors.Invalid("expected ClientHello handshake record")
     }
     ch, ok_ch := parse_client_hello(ch_msg)
-    if !ok_ch || !ch.supports_tls13 || len(ch.peer_x25519_pub) != 32 {
-        return TlsServerState{}, make([]u8, 0), errors.invalid("invalid TLS 1.3 ClientHello")
+    if !ok_ch || !ch.SupportsTls13 || len(ch.PeerX25519Pub) != 32 {
+        return TlsServerState{}, make([]u8, 0), errors.Invalid("invalid TLS 1.3 ClientHello")
     }
     // Select cipher suite
     var chosen i64 = 0
-    if tls_cipher_valid(cfg.cipher_suite) {
-        chosen = cfg.cipher_suite
+    if tls_cipher_valid(cfg.CipherSuite) {
+        chosen = cfg.CipherSuite
     } else {
         var i i64 = 0
-        for i < len(ch.cipher_suites) {
-            if tls_cipher_valid(ch.cipher_suites[i]) {
-                chosen = ch.cipher_suites[i]
+        for i < len(ch.CipherSuites) {
+            if tls_cipher_valid(ch.CipherSuites[i]) {
+                chosen = ch.CipherSuites[i]
                 break
             }
             i++
         }
     }
     if !tls_cipher_valid(chosen) {
-        return TlsServerState{}, make([]u8, 0), errors.invalid("no common TLS 1.3 cipher suite")
+        return TlsServerState{}, make([]u8, 0), errors.Invalid("no common TLS 1.3 cipher suite")
     }
 
-    priv, pub, ok_kp := crypto.x25519_keypair_from_seed(x25519_seed)
+    priv, pub, ok_kp := crypto.X25519KeypairFromSeed(x25519_seed)
     if !ok_kp {
-        return TlsServerState{}, make([]u8, 0), errors.invalid("invalid server x25519 seed")
+        return TlsServerState{}, make([]u8, 0), errors.Invalid("invalid server x25519 seed")
     }
-    shared, ok_dh := crypto.x25519_dh(priv, ch.peer_x25519_pub)
+    shared, ok_dh := crypto.X25519Dh(priv, ch.PeerX25519Pub)
     if !ok_dh {
-        return TlsServerState{}, make([]u8, 0), errors.err("x25519 DH failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("x25519 DH failed")
     }
 
     var sh []u8 = build_server_hello(random32, pub, chosen)
     var transcript []u8 = make([]u8, 0)
     tls_append(mut transcript, ch_msg)
     tls_append(mut transcript, sh)
-    var th_sh []u8 = crypto.sha256_sum(transcript)
+    var th_sh []u8 = crypto.Sha256Sum(transcript)
 
     hs_sec, ok_hs := tls_handshake_secret(shared)
     if !ok_hs {
-        return TlsServerState{}, make([]u8, 0), errors.err("handshake secret derivation failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("handshake secret derivation failed")
     }
     c_hs_sec, ok_c := derive_secret(hs_sec, "c hs traffic", th_sh)
     s_hs_sec, ok_s := derive_secret(hs_sec, "s hs traffic", th_sh)
     if !ok_c || !ok_s {
-        return TlsServerState{}, make([]u8, 0), errors.err("handshake traffic secret failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("handshake traffic secret failed")
     }
     c_hs_key, c_hs_iv, ok_ck := tls_traffic_key_iv(c_hs_sec, chosen)
     s_hs_key, s_hs_iv, ok_sk := tls_traffic_key_iv(s_hs_sec, chosen)
     if !ok_ck || !ok_sk {
-        return TlsServerState{}, make([]u8, 0), errors.err("handshake traffic keys failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("handshake traffic keys failed")
     }
 
     // Build EncryptedExtensions, Certificate, CertificateVerify, Finished
     var ee []u8 = build_encrypted_extensions()
-    var cert_msg []u8 = build_certificate_msg_chain(cfg.cert_der, cfg.cert_chain)
+    var cert_msg []u8 = build_certificate_msg_chain(cfg.CertDer, cfg.CertChain)
     tls_append(mut transcript, ee)
     tls_append(mut transcript, cert_msg)
-    var th_cert []u8 = crypto.sha256_sum(transcript)
+    var th_cert []u8 = crypto.Sha256Sum(transcript)
 
-    var cv []u8 = build_cert_verify_msg(cfg.ed25519_seed, th_cert)
+    var cv []u8 = build_cert_verify_msg(cfg.Ed25519Seed, th_cert)
     tls_append(mut transcript, cv)
-    var th_cv []u8 = crypto.sha256_sum(transcript)
+    var th_cv []u8 = crypto.Sha256Sum(transcript)
 
     s_fin_vd, ok_fv := tls_finished_verify_data(s_hs_sec, th_cv)
     if !ok_fv {
-        return TlsServerState{}, make([]u8, 0), errors.err("server finished MAC failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("server finished MAC failed")
     }
     var s_fin []u8 = build_finished_msg(s_fin_vd)
     tls_append(mut transcript, s_fin)
-    var th_sfin []u8 = crypto.sha256_sum(transcript)
+    var th_sfin []u8 = crypto.Sha256Sum(transcript)
 
     // Master secret & application traffic secrets
     m_sec, ok_ms := tls_master_secret(hs_sec)
     if !ok_ms {
-        return TlsServerState{}, make([]u8, 0), errors.err("master secret failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("master secret failed")
     }
     c_ap_sec, ok_ca := derive_secret(m_sec, "c ap traffic", th_sfin)
     s_ap_sec, ok_sa := derive_secret(m_sec, "s ap traffic", th_sfin)
     if !ok_ca || !ok_sa {
-        return TlsServerState{}, make([]u8, 0), errors.err("app traffic secret failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("app traffic secret failed")
     }
 
     // Assemble server wire flight: plaintext ServerHello + encrypted {EE, Cert, CV, Finished}
@@ -622,7 +622,7 @@ func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random
     s_seq = u64(wrap_add(i64(s_seq), 1))
     r_fin, ok4 := tls_seal_record(chosen, s_hs_key, s_hs_iv, s_seq, REC_HANDSHAKE, s_fin)
     if !ok1 || !ok2 || !ok3 || !ok4 {
-        return TlsServerState{}, make([]u8, 0), errors.err("server flight encryption failed")
+        return TlsServerState{}, make([]u8, 0), errors.Err("server flight encryption failed")
     }
     tls_append(mut flight, r_ee)
     tls_append(mut flight, r_cert)
@@ -638,51 +638,51 @@ func tls_server_process_client_hello(cfg TlsServerConfig, ch_record []u8, random
         transcript:   transcript,
         c_ap_secret:  c_ap_sec,
         s_ap_secret:  s_ap_sec,
-        peer_sni:     ch.server_name,
-    }, flight, errors.ok()
+        peer_sni:     ch.ServerName,
+    }, flight, errors.OK()
 }
 
-func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i64) (TlsSession, []u8, Error) {
+func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) (TlsSession, []u8, Error) {
     // Defense-in-depth fail-closed trust anchor & SNI check (even if TlsClientState was built manually)
-    if len(st.cfg.trusted_root_pub) != 32 {
-        return TlsSession{}, make([]u8, 0), errors.permission("TLS client requires 32-byte trusted_root_pub trust anchor")
+    if len(st.cfg.TrustedRootPub) != 32 {
+        return TlsSession{}, make([]u8, 0), errors.Permission("TLS client requires 32-byte trusted_root_pub trust anchor")
     }
-    if len(st.cfg.server_name) == 0 {
-        return TlsSession{}, make([]u8, 0), errors.permission("TLS client requires non-empty server_name")
+    if len(st.cfg.ServerName) == 0 {
+        return TlsSession{}, make([]u8, 0), errors.Permission("TLS client requires non-empty server_name")
     }
     // 1. Plaintext ServerHello record
     rtype, sh_msg, pos0, ok0 := tls_decode_record(flight, 0)
     if !ok0 || rtype != REC_HANDSHAKE {
-        return TlsSession{}, make([]u8, 0), errors.invalid("expected ServerHello record")
+        return TlsSession{}, make([]u8, 0), errors.Invalid("expected ServerHello record")
     }
     var pos i64 = pos0
     sh, ok_sh := parse_server_hello(sh_msg)
-    if !ok_sh || !sh.is_tls13 || !tls_cipher_valid(sh.cipher_suite) || len(sh.peer_x25519_pub) != 32 {
-        return TlsSession{}, make([]u8, 0), errors.invalid("invalid TLS 1.3 ServerHello")
+    if !ok_sh || !sh.IsTls13 || !tls_cipher_valid(sh.CipherSuite) || len(sh.PeerX25519Pub) != 32 {
+        return TlsSession{}, make([]u8, 0), errors.Invalid("invalid TLS 1.3 ServerHello")
     }
-    var cs i64 = sh.cipher_suite
-    shared, ok_dh := crypto.x25519_dh(st.x25519_priv, sh.peer_x25519_pub)
+    var cs i64 = sh.CipherSuite
+    shared, ok_dh := crypto.X25519Dh(st.x25519_priv, sh.PeerX25519Pub)
     if !ok_dh {
-        return TlsSession{}, make([]u8, 0), errors.err("client x25519 DH failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client x25519 DH failed")
     }
     var transcript []u8 = make([]u8, 0)
     tls_append(mut transcript, st.transcript)
     tls_append(mut transcript, sh_msg)
-    var th_sh []u8 = crypto.sha256_sum(transcript)
+    var th_sh []u8 = crypto.Sha256Sum(transcript)
 
     hs_sec, ok_hs := tls_handshake_secret(shared)
     if !ok_hs {
-        return TlsSession{}, make([]u8, 0), errors.err("client handshake secret failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client handshake secret failed")
     }
     c_hs_sec, ok_c := derive_secret(hs_sec, "c hs traffic", th_sh)
     s_hs_sec, ok_s := derive_secret(hs_sec, "s hs traffic", th_sh)
     if !ok_c || !ok_s {
-        return TlsSession{}, make([]u8, 0), errors.err("client traffic secret failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client traffic secret failed")
     }
     c_hs_key, c_hs_iv, ok_ck := tls_traffic_key_iv(c_hs_sec, cs)
     s_hs_key, s_hs_iv, ok_sk := tls_traffic_key_iv(s_hs_sec, cs)
     if !ok_ck || !ok_sk {
-        return TlsSession{}, make([]u8, 0), errors.err("client traffic keys failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client traffic keys failed")
     }
 
     // 2. Decrypt server encrypted handshake records (EE, Certificate, CertificateVerify, Finished)
@@ -691,7 +691,7 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
     for pos < len(flight) {
         rt, _, next_pos, okr := tls_decode_record(flight, pos)
         if !okr {
-            return TlsSession{}, make([]u8, 0), errors.invalid("truncated server flight record")
+            return TlsSession{}, make([]u8, 0), errors.Invalid("truncated server flight record")
         }
         if rt == REC_CHANGE_CIPHER_SPEC {
             pos = next_pos
@@ -700,7 +700,7 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
         var raw_rec []u8 = tls_slice(flight, pos, next_pos)
         inner_t, pt, ok_dec := tls_open_record(cs, s_hs_key, s_hs_iv, s_seq, raw_rec)
         if !ok_dec || inner_t != REC_HANDSHAKE {
-            return TlsSession{}, make([]u8, 0), errors.permission("server handshake record AEAD decryption failed")
+            return TlsSession{}, make([]u8, 0), errors.Permission("server handshake record AEAD decryption failed")
         }
         s_seq = u64(wrap_add(i64(s_seq), 1))
         tls_append(mut hs_buf, pt)
@@ -712,7 +712,7 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
     // EncryptedExtensions
     t1, _, h1, ok_ee := tls_parse_hs(hs_buf, hpos)
     if !ok_ee || t1 != HS_ENCRYPTED_EXTENSIONS {
-        return TlsSession{}, make([]u8, 0), errors.invalid("missing EncryptedExtensions")
+        return TlsSession{}, make([]u8, 0), errors.Invalid("missing EncryptedExtensions")
     }
     tls_append(mut transcript, tls_slice(hs_buf, hpos, h1))
     hpos = h1
@@ -720,175 +720,175 @@ func tls_client_process_server_flight(st TlsClientState, flight []u8, now_unix i
     // Certificate (full chain verification, fail-closed on missing/invalid trust anchor)
     t2, _, h2, ok_cm := tls_parse_hs(hs_buf, hpos)
     if !ok_cm || t2 != HS_CERTIFICATE {
-        return TlsSession{}, make([]u8, 0), errors.invalid("missing Certificate")
+        return TlsSession{}, make([]u8, 0), errors.Invalid("missing Certificate")
     }
     var cert_msg []u8 = tls_slice(hs_buf, hpos, h2)
     cert_ders, ok_cd := parse_certificate_msg_chain(cert_msg)
     if !ok_cd || len(cert_ders) == 0 {
-        return TlsSession{}, make([]u8, 0), errors.invalid("malformed Certificate message")
+        return TlsSession{}, make([]u8, 0), errors.Invalid("malformed Certificate message")
     }
     var parsed_chain []X509Cert = make([]X509Cert, 0)
     var ci i64 = 0
     for ci < len(cert_ders) {
-        c_parsed, ok_xp := crypto.x509_parse_cert(cert_ders[ci])
+        c_parsed, ok_xp := crypto.X509ParseCert(cert_ders[ci])
         if !ok_xp {
-            return TlsSession{}, make([]u8, 0), errors.invalid("malformed X.509 certificate")
+            return TlsSession{}, make([]u8, 0), errors.Invalid("malformed X.509 certificate")
         }
         push(mut parsed_chain, c_parsed)
         ci++
     }
-    if !crypto.x509_verify_chain(parsed_chain, st.cfg.trusted_root_pub, now_unix, st.cfg.insecure_skip_time) {
-        return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate chain verification failed")
+    if !crypto.X509VerifyChain(parsed_chain, st.cfg.TrustedRootPub, now_unix, st.cfg.InsecureSkipTime) {
+        return TlsSession{}, make([]u8, 0), errors.Permission("X.509 certificate chain verification failed")
     }
     var cert X509Cert = parsed_chain[0]
-    if !crypto.x509_verify_hostname(cert, st.cfg.server_name) {
-        return TlsSession{}, make([]u8, 0), errors.permission("X.509 certificate hostname mismatch: " + st.cfg.server_name)
+    if !crypto.X509VerifyHostname(cert, st.cfg.ServerName) {
+        return TlsSession{}, make([]u8, 0), errors.Permission("X.509 certificate hostname mismatch: " + st.cfg.ServerName)
     }
     tls_append(mut transcript, cert_msg)
-    var th_cert []u8 = crypto.sha256_sum(transcript)
+    var th_cert []u8 = crypto.Sha256Sum(transcript)
     hpos = h2
 
     // CertificateVerify
     t3, _, h3, ok_cv := tls_parse_hs(hs_buf, hpos)
     if !ok_cv || t3 != HS_CERTIFICATE_VERIFY {
-        return TlsSession{}, make([]u8, 0), errors.invalid("missing CertificateVerify")
+        return TlsSession{}, make([]u8, 0), errors.Invalid("missing CertificateVerify")
     }
     var cv_msg []u8 = tls_slice(hs_buf, hpos, h3)
-    if !verify_cert_verify_msg(cv_msg, cert.pubkey, th_cert) {
-        return TlsSession{}, make([]u8, 0), errors.permission("CertificateVerify Ed25519 transcript signature invalid")
+    if !verify_cert_verify_msg(cv_msg, cert.Pubkey, th_cert) {
+        return TlsSession{}, make([]u8, 0), errors.Permission("CertificateVerify Ed25519 transcript signature invalid")
     }
     tls_append(mut transcript, cv_msg)
-    var th_cv []u8 = crypto.sha256_sum(transcript)
+    var th_cv []u8 = crypto.Sha256Sum(transcript)
     hpos = h3
 
     // Server Finished
     t4, _, h4, ok_sf := tls_parse_hs(hs_buf, hpos)
     if !ok_sf || t4 != HS_FINISHED || h4 != len(hs_buf) {
-        return TlsSession{}, make([]u8, 0), errors.invalid("missing Server Finished")
+        return TlsSession{}, make([]u8, 0), errors.Invalid("missing Server Finished")
     }
     var sf_msg []u8 = tls_slice(hs_buf, hpos, h4)
     got_sfin, ok_sfd := parse_finished_msg(sf_msg)
     want_sfin, ok_sfw := tls_finished_verify_data(s_hs_sec, th_cv)
-    if !ok_sfd || !ok_sfw || !crypto.constant_time_eq(got_sfin, want_sfin) {
-        return TlsSession{}, make([]u8, 0), errors.permission("Server Finished HMAC verification failed")
+    if !ok_sfd || !ok_sfw || !crypto.ConstantTimeEq(got_sfin, want_sfin) {
+        return TlsSession{}, make([]u8, 0), errors.Permission("Server Finished HMAC verification failed")
     }
     tls_append(mut transcript, sf_msg)
-    var th_sfin []u8 = crypto.sha256_sum(transcript)
+    var th_sfin []u8 = crypto.Sha256Sum(transcript)
 
     // Derive application traffic keys & build encrypted Client Finished
     m_sec, ok_ms := tls_master_secret(hs_sec)
     if !ok_ms {
-        return TlsSession{}, make([]u8, 0), errors.err("client master secret failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client master secret failed")
     }
     c_ap_sec, ok_ca := derive_secret(m_sec, "c ap traffic", th_sfin)
     s_ap_sec, ok_sa := derive_secret(m_sec, "s ap traffic", th_sfin)
     if !ok_ca || !ok_sa {
-        return TlsSession{}, make([]u8, 0), errors.err("client app traffic secret failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client app traffic secret failed")
     }
     c_ap_key, c_ap_iv, ok_cak := tls_traffic_key_iv(c_ap_sec, cs)
     s_ap_key, s_ap_iv, ok_sak := tls_traffic_key_iv(s_ap_sec, cs)
     if !ok_cak || !ok_sak {
-        return TlsSession{}, make([]u8, 0), errors.err("client app traffic keys failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client app traffic keys failed")
     }
 
     c_fin_vd, ok_cfv := tls_finished_verify_data(c_hs_sec, th_sfin)
     if !ok_cfv {
-        return TlsSession{}, make([]u8, 0), errors.err("client finished MAC failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client finished MAC failed")
     }
     var c_fin_msg []u8 = build_finished_msg(c_fin_vd)
     c_fin_rec, ok_cfr := tls_seal_record(cs, c_hs_key, c_hs_iv, u64(0), REC_HANDSHAKE, c_fin_msg)
     if !ok_cfr {
-        return TlsSession{}, make([]u8, 0), errors.err("client finished encryption failed")
+        return TlsSession{}, make([]u8, 0), errors.Err("client finished encryption failed")
     }
 
     var sess TlsSession = TlsSession{
-        cipher_suite: cs,
+        CipherSuite: cs,
         send_key:     c_ap_key,
         send_iv:      c_ap_iv,
         send_seq:     u64(0),
         recv_key:     s_ap_key,
         recv_iv:      s_ap_iv,
         recv_seq:     u64(0),
-        peer_cn:      cert.subject_cn,
+        PeerCn:      cert.SubjectCn,
         closed:       false,
     }
-    return sess, c_fin_rec, errors.ok()
+    return sess, c_fin_rec, errors.OK()
 }
 
-func tls_server_finish(st TlsServerState, client_fin_rec []u8) (TlsSession, Error) {
+func TLSServerFinish(st TlsServerState, client_fin_rec []u8) (TlsSession, Error) {
     inner_t, pt, ok_dec := tls_open_record(st.cipher_suite, st.c_hs_key, st.c_hs_iv, st.c_hs_seq, client_fin_rec)
     if !ok_dec || inner_t != REC_HANDSHAKE {
-        return TlsSession{}, errors.permission("Client Finished AEAD decryption failed")
+        return TlsSession{}, errors.Permission("Client Finished AEAD decryption failed")
     }
     got_cfin, ok_cf := parse_finished_msg(pt)
-    var th_sfin []u8 = crypto.sha256_sum(st.transcript)
+    var th_sfin []u8 = crypto.Sha256Sum(st.transcript)
     want_cfin, ok_cw := tls_finished_verify_data(st.c_hs_secret, th_sfin)
-    if !ok_cf || !ok_cw || !crypto.constant_time_eq(got_cfin, want_cfin) {
-        return TlsSession{}, errors.permission("Client Finished HMAC verification failed")
+    if !ok_cf || !ok_cw || !crypto.ConstantTimeEq(got_cfin, want_cfin) {
+        return TlsSession{}, errors.Permission("Client Finished HMAC verification failed")
     }
     c_ap_key, c_ap_iv, ok_ck := tls_traffic_key_iv(st.c_ap_secret, st.cipher_suite)
     s_ap_key, s_ap_iv, ok_sk := tls_traffic_key_iv(st.s_ap_secret, st.cipher_suite)
     if !ok_ck || !ok_sk {
-        return TlsSession{}, errors.err("server app keys failed")
+        return TlsSession{}, errors.Err("server app keys failed")
     }
     return TlsSession{
-        cipher_suite: st.cipher_suite,
+        CipherSuite: st.cipher_suite,
         send_key:     s_ap_key,
         send_iv:      s_ap_iv,
         send_seq:     u64(0),
         recv_key:     c_ap_key,
         recv_iv:      c_ap_iv,
         recv_seq:     u64(0),
-        peer_cn:      st.peer_sni,
+        PeerCn:      st.peer_sni,
         closed:       false,
-    }, errors.ok()
+    }, errors.OK()
 }
 
-// --- Encrypted Application Data & close_notify on TlsSession ---
+// --- Encrypted Application Data & CloseNotify on TlsSession ---
 
-func (s mut TlsSession) seal_app_data(plaintext []u8) ([]u8, Error) {
+func (s mut TlsSession) SealAppData(plaintext []u8) ([]u8, Error) {
     if s.closed {
-        return make([]u8, 0), errors.closed()
+        return make([]u8, 0), errors.Closed()
     }
-    rec, ok := tls_seal_record(s.cipher_suite, s.send_key, s.send_iv, s.send_seq, REC_APPLICATION_DATA, plaintext)
+    rec, ok := tls_seal_record(s.CipherSuite, s.send_key, s.send_iv, s.send_seq, REC_APPLICATION_DATA, plaintext)
     if !ok {
-        return make([]u8, 0), errors.err("tls seal_app_data failed")
+        return make([]u8, 0), errors.Err("tls seal_app_data failed")
     }
     s.send_seq = u64(wrap_add(i64(s.send_seq), 1))
-    return rec, errors.ok()
+    return rec, errors.OK()
 }
 
-func (s mut TlsSession) open_app_data(record []u8) ([]u8, Error) {
+func (s mut TlsSession) OpenAppData(record []u8) ([]u8, Error) {
     if s.closed {
-        return make([]u8, 0), errors.closed()
+        return make([]u8, 0), errors.Closed()
     }
-    inner_t, pt, ok := tls_open_record(s.cipher_suite, s.recv_key, s.recv_iv, s.recv_seq, record)
+    inner_t, pt, ok := tls_open_record(s.CipherSuite, s.recv_key, s.recv_iv, s.recv_seq, record)
     if !ok {
-        return make([]u8, 0), errors.permission("tls record AEAD verification failed")
+        return make([]u8, 0), errors.Permission("tls record AEAD verification failed")
     }
     s.recv_seq = u64(wrap_add(i64(s.recv_seq), 1))
     if inner_t == REC_ALERT {
         s.closed = true
-        return make([]u8, 0), errors.eof()
+        return make([]u8, 0), errors.EOF()
     }
     if inner_t != REC_APPLICATION_DATA {
-        return make([]u8, 0), errors.invalid("unexpected TLS record type")
+        return make([]u8, 0), errors.Invalid("unexpected TLS record type")
     }
-    return pt, errors.ok()
+    return pt, errors.OK()
 }
 
-func (s mut TlsSession) close_notify() ([]u8, Error) {
+func (s mut TlsSession) CloseNotify() ([]u8, Error) {
     if s.closed {
-        return make([]u8, 0), errors.ok()
+        return make([]u8, 0), errors.OK()
     }
     s.closed = true
     var alert []u8 = make([]u8, 2)
     alert[0] = u8(1) // warning
-    alert[1] = u8(0) // close_notify
-    rec, ok := tls_seal_record(s.cipher_suite, s.send_key, s.send_iv, s.send_seq, REC_ALERT, alert)
+    alert[1] = u8(0) // CloseNotify
+    rec, ok := tls_seal_record(s.CipherSuite, s.send_key, s.send_iv, s.send_seq, REC_ALERT, alert)
     if !ok {
-        return make([]u8, 0), errors.err("close_notify seal failed")
+        return make([]u8, 0), errors.Err("close_notify seal failed")
     }
     s.send_seq = u64(wrap_add(i64(s.send_seq), 1))
-    return rec, errors.ok()
+    return rec, errors.OK()
 }

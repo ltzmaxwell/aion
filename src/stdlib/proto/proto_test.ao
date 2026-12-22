@@ -3,25 +3,25 @@ package proto
 func test_proto_roundtrip_nested_and_skip() {
     // Encode a nested submessage (e.g. TM2 BlockID)
     var sub []u8 = make([]u8, 0)
-    assert(append_string_field(mut sub, 1, "block-hash-abc"), "sub hash")
-    assert(append_fixed32_field(mut sub, 2, 16), "sub parts")
+    assert(AppendStringField(mut sub, 1, "block-hash-abc"), "sub hash")
+    assert(AppendFixed32Field(mut sub, 2, 16), "sub parts")
 
-    // Encode outer message with all wire types + an unknown field 99 to test skip_field
+    // Encode outer message with all wire types + an unknown field 99 to test SkipField
     var msg []u8 = make([]u8, 0)
-    assert(append_varint_field(mut msg, 1, 42000), "height")
-    assert(append_sint64_field(mut msg, 2, -1337), "delta")
-    assert(append_bool_field(mut msg, 3, true), "commit_flag")
-    assert(append_fixed64_field(mut msg, 4, 0x0102030405060708), "timestamp")
-    assert(append_message_field(mut msg, 5, sub), "nested block_id")
+    assert(AppendVarintField(mut msg, 1, 42000), "height")
+    assert(AppendSint64Field(mut msg, 2, -1337), "delta")
+    assert(AppendBoolField(mut msg, 3, true), "commit_flag")
+    assert(AppendFixed64Field(mut msg, 4, 0x0102030405060708), "timestamp")
+    assert(AppendMessageField(mut msg, 5, sub), "nested block_id")
     var votes []i64 = make([]i64, 0)
     push(mut votes, 10)
     push(mut votes, 20)
     push(mut votes, 300)
-    assert(append_packed_varints(mut msg, 6, votes), "packed votes")
-    assert(append_string_field(mut msg, 99, "future-unknown-field"), "unknown field")
-    assert(append_string_field(mut msg, 7, "chain-aion-1"), "chain_id")
+    assert(AppendPackedVarints(mut msg, 6, votes), "packed votes")
+    assert(AppendStringField(mut msg, 99, "future-unknown-field"), "unknown field")
+    assert(AppendStringField(mut msg, 7, "chain-aion-1"), "chain_id")
 
-    var r ProtoReader = reader_new(msg)
+    var r ProtoReader = ReaderNew(msg)
     var got_height i64 = 0
     var got_delta i64 = 0
     var got_flag bool = false
@@ -31,55 +31,55 @@ func test_proto_roundtrip_nested_and_skip() {
     var got_votes_sum i64 = 0
     var got_chain str = ""
 
-    for !reader_eof(r) {
-        fnum, wtype, ok := read_tag(mut r)
+    for !ReaderEOF(r) {
+        fnum, wtype, ok := ReadTag(mut r)
         assert(ok, "read_tag ok")
         switch fnum {
         case 1:
             assert(wtype == WIRE_VARINT, "f1 varint")
-            v, vok := read_uvarint(mut r)
+            v, vok := ReadUvarint(mut r)
             assert(vok, "f1 read")
             got_height = v
         case 2:
-            v, vok := read_sint64(mut r)
+            v, vok := ReadSint64(mut r)
             assert(vok, "f2 read")
             got_delta = v
         case 3:
-            b, bok := read_bool(mut r)
+            b, bok := ReadBool(mut r)
             assert(bok, "f3 read")
             got_flag = b
         case 4:
             assert(wtype == WIRE_FIXED64, "f4 fixed64")
-            v, vok := read_fixed64(mut r)
+            v, vok := ReadFixed64(mut r)
             assert(vok, "f4 read")
             got_ts = v
         case 5:
-            sb, sok := read_bytes(mut r)
+            sb, sok := ReadBytes(mut r)
             assert(sok, "f5 bytes")
-            var sr ProtoReader = reader_new(sb)
-            for !reader_eof(sr) {
-                sf, _, sfok := read_tag(mut sr)
+            var sr ProtoReader = ReaderNew(sb)
+            for !ReaderEOF(sr) {
+                sf, _, sfok := ReadTag(mut sr)
                 assert(sfok, "sub tag")
                 if sf == 1 {
-                    s, ok2 := read_string(mut sr)
+                    s, ok2 := ReadString(mut sr)
                     assert(ok2, "sub str")
                     got_sub_hash = s
                 } else if sf == 2 {
-                    p, ok2 := read_fixed32(mut sr)
+                    p, ok2 := ReadFixed32(mut sr)
                     assert(ok2, "sub fixed32")
                     got_sub_parts = p
                 }
             }
         case 6:
-            pv, pok := read_packed_varints(mut r)
+            pv, pok := ReadPackedVarints(mut r)
             assert(pok && len(pv) == 3, "packed varints len 3")
             got_votes_sum = pv[0] + pv[1] + pv[2]
         case 7:
-            cs, cok := read_string(mut r)
+            cs, cok := ReadString(mut r)
             assert(cok, "f7 chain_id")
             got_chain = cs
         default:
-            assert(skip_field(mut r, wtype), "skip unknown field 99")
+            assert(SkipField(mut r, wtype), "skip unknown field 99")
         }
     }
 
@@ -93,12 +93,12 @@ func test_proto_roundtrip_nested_and_skip() {
 
     // Truncated length-delimited payload must fail cleanly without panic
     var bad []u8 = make([]u8, 0)
-    assert(append_tag(mut bad, 1, WIRE_BYTES), "bad tag")
-    _ = append_uvarint(mut bad, 500)
+    assert(AppendTag(mut bad, 1, WIRE_BYTES), "bad tag")
+    _ = AppendUvarint(mut bad, 500)
     push(mut bad, u8(65))
-    var br ProtoReader = reader_new(bad)
-    _, _, tok := read_tag(mut br)
+    var br ProtoReader = ReaderNew(bad)
+    _, _, tok := ReadTag(mut br)
     assert(tok, "bad tag ok")
-    _, bok := read_bytes(mut br)
+    _, bok := ReadBytes(mut br)
     assert(!bok, "truncated bytes rejected cleanly")
 }

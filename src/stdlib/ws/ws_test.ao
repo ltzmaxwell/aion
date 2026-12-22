@@ -2,17 +2,17 @@ package ws
 
 func test_rfc6455_handshake_and_frames() {
     // Exact RFC 6455 Section 1.3 handshake vector!
-    acc := ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    acc := WsAcceptKey("dGhlIHNhbXBsZSBub25jZQ==")
     assert(acc == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "RFC 6455 Sec-WebSocket-Accept exact vector")
-    hs := ws_handshake_response("dGhlIHNhbXBsZSBub25jZQ==")
+    hs := WsHandshakeResponse("dGhlIHNhbXBsZSBub25jZQ==")
     assert(str_find(hs, "101 Switching Protocols") >= 0, "101 Switching Protocols")
     assert(str_find(hs, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") >= 0, "accept header")
 
     // Unmasked short server text frame
-    f1 := ws_encode_text("{\"event\":\"NewBlock\",\"height\":42}")
-    dec1, n1, ok1 := ws_decode_frame(f1)
-    assert(ok1 && n1 == len(f1) && dec1.fin && dec1.opcode == WS_TEXT && !dec1.masked, "decode short text frame")
-    assert(bytes_to_str(dec1.payload) == "{\"event\":\"NewBlock\",\"height\":42}", "short text payload")
+    f1 := WsEncodeText("{\"event\":\"NewBlock\",\"height\":42}")
+    dec1, n1, ok1 := WsDecodeFrame(f1)
+    assert(ok1 && n1 == len(f1) && dec1.Fin && dec1.Opcode == WS_TEXT && !dec1.Masked, "decode short text frame")
+    assert(bytes_to_str(dec1.Payload) == "{\"event\":\"NewBlock\",\"height\":42}", "short text payload")
 
     // Masked 16-bit extended client binary frame (300 bytes)
     var big []u8 = make([]u8, 300)
@@ -26,13 +26,13 @@ func test_rfc6455_handshake_and_frames() {
     mkey[1] = u8(0xfa)
     mkey[2] = u8(0x21)
     mkey[3] = u8(0x3d)
-    f2 := ws_encode_frame(WS_BIN, big, true, mkey)
+    f2 := WsEncodeFrame(WS_BIN, big, true, mkey)
     assert(len(f2) == 300 + ws_header_len(300, 1), "16-bit masked frame length == 308")
-    dec2, n2, ok2 := ws_decode_frame(f2)
-    assert(ok2 && n2 == len(f2) && dec2.opcode == WS_BIN && dec2.masked && len(dec2.payload) == 300, "decode 16-bit masked frame")
+    dec2, n2, ok2 := WsDecodeFrame(f2)
+    assert(ok2 && n2 == len(f2) && dec2.Opcode == WS_BIN && dec2.Masked && len(dec2.Payload) == 300, "decode 16-bit masked frame")
     i = 0
     for i < 300 {
-        assert(dec2.payload[i] == u8(i % 251), "unmasked byte match")
+        assert(dec2.Payload[i] == u8(i % 251), "unmasked byte match")
         i++
     }
 
@@ -43,7 +43,7 @@ func test_rfc6455_handshake_and_frames() {
     trunc[2] = f2[2]
     trunc[3] = f2[3]
     trunc[4] = f2[4]
-    _, _, ok_t := ws_decode_frame(trunc)
+    _, _, ok_t := WsDecodeFrame(trunc)
     assert(!ok_t, "truncated frame rejected")
 }
 
@@ -60,7 +60,7 @@ func raw_frame(b0 i64, b1 i64, body i64) []u8 {
 }
 
 func must_close(b0 i64, b1 i64, body i64, why str) {
-    _, used, ok := ws_decode_frame(raw_frame(b0, b1, body))
+    _, used, ok := WsDecodeFrame(raw_frame(b0, b1, body))
     assert(!ok && used == -1, why)
 }
 
@@ -75,11 +75,11 @@ func test_frames_that_are_not_allowed() {
     must_close(0x82, 126, 5, "length not in its shortest form")
     must_close(0x82, 127, 20, "64-bit length not in its shortest form")
 
-    _, used, ok := ws_decode_frame(raw_frame(0x82, 10, 3))
+    _, used, ok := WsDecodeFrame(raw_frame(0x82, 10, 3))
     assert(!ok && used == 0, "a frame not complete yet asks for more bytes")
-    part, n, ok2 := ws_decode_frame(raw_frame(0x01, 4, 4))
-    assert(ok2 && n == 6 && !part.fin, "text may be sent in pieces")
-    _, n3, ok3 := ws_decode_frame(raw_frame(0x89, 125, 125))
+    part, n, ok2 := WsDecodeFrame(raw_frame(0x01, 4, 4))
+    assert(ok2 && n == 6 && !part.Fin, "text may be sent in pieces")
+    _, n3, ok3 := WsDecodeFrame(raw_frame(0x89, 125, 125))
     assert(ok3 && n3 == 127, "longest ping")
 }
 
@@ -90,15 +90,15 @@ func test_size_limit_is_per_frame() {
     buf[1] = u8(2)
     buf[2] = u8(104)
     buf[3] = u8(105)
-    f, used, ok := ws_decode_frame(buf)
-    assert(ok && used == 4 && len(f.payload) == 2, "the bytes after the frame do not count")
+    f, used, ok := WsDecodeFrame(buf)
+    assert(ok && used == 4 && len(f.Payload) == 2, "the bytes after the frame do not count")
     // One byte over the limit: 0x04000001.
     buf[1] = u8(127)
     buf[2] = u8(0)
     buf[3] = u8(0)
     buf[6] = u8(4)
     buf[9] = u8(1)
-    _, used2, ok2 := ws_decode_frame(buf)
+    _, used2, ok2 := WsDecodeFrame(buf)
     assert(!ok2 && used2 == -1, "payload over the limit")
     assert(ws_frame_fits(14, WS_MAX_FRAME, WS_MAX_FRAME + 14), "the largest masked frame fits")
 }

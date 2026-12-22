@@ -12,31 +12,31 @@ import "../nn"
 //
 // Dataflow (Left -> Right, matching `docs/LLM_GUIDE.md`):
 //   input_ids [B*T]
-//     -> nn.Embedding          (`tok_emb`)
-//     -> nn.TransformerBlock   (`layers[0 .. n_layers-1]`: Pre-RMSNorm + RoPE GQA Attn + SwiGLU)
-//     -> nn.RMSNorm            (`final_norm`)
-//     -> nn.Linear             (`lm_head`)
-//     -> logits [B*T, V] -> nn.cross_entropy -> nn.backward -> nn.adamw_step
+//     -> nn.Embedding          (`TokEmb`)
+//     -> nn.TransformerBlock   (`layers[0 .. NLayers-1]`: Pre-RMSNorm + RoPE GQA Attn + SwiGLU)
+//     -> nn.RMSNorm            (`FinalNorm`)
+//     -> nn.Linear             (`LmHead`)
+//     -> logits [B*T, V] -> nn.CrossEntropy -> nn.Backward -> nn.AdamWStep
 //
 // Every tensor stride, GQA head ratio, and KV-cache page bound is mathematically
 // proven at compile time (`--strict-caps`, 0 unknown, 0 Perceus RC leaks), and
 // trained weights bridge with 0.000000 drift into `TransformerModel` + `PagedKVCache`.
 
 // Pure deterministic SplitMix64 PRNG step returning (non-negative rand i64, next_state).
-func train_rng_step(state i64) (i64, i64) {
-	return nn.nn_rng_step(state)
+func TrainRngStep(state i64) (i64, i64) {
+	return nn.NnRngStep(state)
 }
 
 // ---- 1. Pure-Aion Byte/Character Tokenizer ----
-// Maps unique bytes in any plain-text corpus to dense integer token IDs [0 .. vocab_size-1].
+// Maps unique bytes in any plain-text corpus to dense integer token IDs [0 .. VocabSize-1].
 type CharTokenizer struct {
-	vocab_size i64   // Number of unique characters in vocabulary
-	id_to_byte []u8  // [vocab_size] Maps token ID -> original UTF-8 byte
-	byte_to_id []i64 // [256] Reverse lookup: byte value -> token ID (-1 if unseen)
+	VocabSize i64   // Number of unique characters in vocabulary
+	IDToByte []u8  // [VocabSize] Maps token ID -> original UTF-8 byte
+	ByteToID []i64 // [256] Reverse lookup: byte value -> token ID (-1 if unseen)
 }
 
-// Scans `text`, assigns each unique byte an ID in [0, vocab_size), and returns a CharTokenizer.
-func build_char_tokenizer(text str) CharTokenizer {
+// Scans `text`, assigns each unique byte an ID in [0, VocabSize), and returns a CharTokenizer.
+func BuildCharTokenizer(text str) CharTokenizer {
 	raw := str_to_bytes(text)
 	var seen []i64 = make([]i64, 256)
 	var i i64 = 0
@@ -60,14 +60,14 @@ func build_char_tokenizer(text str) CharTokenizer {
 		c++
 	}
 	return CharTokenizer{
-		vocab_size: len(id_to_byte),
-		id_to_byte: id_to_byte,
-		byte_to_id: byte_to_id,
+		VocabSize: len(id_to_byte),
+		IDToByte: id_to_byte,
+		ByteToID: byte_to_id,
 	}
 }
 
 // Reconstructs a CharTokenizer from a saved `.vocab` byte array.
-func char_tokenizer_from_vocab_bytes(vocab []u8) CharTokenizer {
+func CharTokenizerFromVocabBytes(vocab []u8) CharTokenizer {
 	var byte_to_id []i64 = make([]i64, 256)
 	var i i64 = 0
 	for i < 256 {
@@ -83,21 +83,21 @@ func char_tokenizer_from_vocab_bytes(vocab []u8) CharTokenizer {
 		i++
 	}
 	return CharTokenizer{
-		vocab_size: len(vocab),
-		id_to_byte: vocab,
-		byte_to_id: byte_to_id,
+		VocabSize: len(vocab),
+		IDToByte: vocab,
+		ByteToID: byte_to_id,
 	}
 }
 
 // Encodes text into a slice of token IDs (skips bytes not present in the tokenizer's vocab).
-func char_encode(tok CharTokenizer, text str) []i64 {
+func CharEncode(tok CharTokenizer, text str) []i64 {
 	raw := str_to_bytes(text)
 	var ids []i64 = make([]i64, 0)
 	var i i64 = 0
 	for i < len(raw) {
 		b := i64(raw[i])
 		if b >= 0 && b < 256 {
-			id := tok.byte_to_id[b]
+			id := tok.ByteToID[b]
 			if id >= 0 {
 				ids = append(ids, id)
 			}
@@ -108,13 +108,13 @@ func char_encode(tok CharTokenizer, text str) []i64 {
 }
 
 // Decodes token IDs back into a UTF-8 string.
-func char_decode(tok CharTokenizer, ids []i64) str {
+func CharDecode(tok CharTokenizer, ids []i64) str {
 	var out []u8 = make([]u8, 0)
 	var i i64 = 0
 	for i < len(ids) {
 		id := ids[i]
-		if id >= 0 && id < tok.vocab_size {
-			out = append(out, tok.id_to_byte[id])
+		if id >= 0 && id < tok.VocabSize {
+			out = append(out, tok.IDToByte[id])
 		}
 		i++
 	}
@@ -125,95 +125,95 @@ func char_decode(tok CharTokenizer, ids []i64) str {
 
 // Optimizer and learning-rate schedule configuration for training.
 type TrainConfig struct {
-	lr           f32 // Peak learning rate
-	min_lr       f32 // Minimum learning rate at end of cosine decay
-	weight_decay f32 // AdamW decoupled weight decay for 2D matrices
-	beta1        f32 // AdamW 1st moment decay (standard: 0.9)
-	beta2        f32 // AdamW 2nd moment decay (standard: 0.999)
-	eps          f32 // AdamW numerical stability floor (standard: 1e-8)
-	grad_clip    f32 // Max global L2 gradient norm before proportional rescaling
-	warmup_steps i64 // Linear LR warmup steps
-	total_steps  i64 // Total steps for cosine decay curve
+	Lr           f32 // Peak learning rate
+	MinLr       f32 // Minimum learning rate at end of cosine decay
+	WeightDecay f32 // AdamW decoupled weight decay for 2D matrices
+	Beta1        f32 // AdamW 1st moment decay (standard: 0.9)
+	Beta2        f32 // AdamW 2nd moment decay (standard: 0.999)
+	Eps          f32 // AdamW numerical stability floor (standard: 1e-8)
+	GradClip    f32 // Max global L2 gradient norm before proportional rescaling
+	WarmupSteps i64 // Linear LR warmup steps
+	TotalSteps  i64 // Total steps for cosine decay curve
 }
 
 // Complete trainable Transformer LLM: holds all weights in `nn.ParamStore`, optimizer state in `nn.AdamW`,
 // and composable `packages/nn` layer handles matching our Left -> Right architecture diagram.
 type TrainableTransformer struct {
-	cfg        ModelConfig        // Model dimensions and architectural flags
-	ps         ParamStore         // Flat registry of every trainable weight tensor
-	opt        AdamW              // AdamW 1st/2nd moments + step counter aligned with `ps`
-	tok_emb    Embedding          // [V, D] Token embedding lookup table
-	layers     []TransformerBlock // [L]    Stacked Transformer blocks (Attention + SwiGLU MLP)
-	final_norm RMSNorm            // [D]    Final RMSNorm after layer L-1
-	lm_head    Linear             // [V, D] Output classifier projecting hidden state -> vocab logits
+	Cfg        ModelConfig        // Model dimensions and architectural flags
+	Ps         ParamStore         // Flat registry of every trainable weight tensor
+	Opt        AdamW              // AdamW 1st/2nd moments + step counter aligned with `Ps`
+	TokEmb    Embedding          // [V, D] Token embedding lookup table
+	Layers     []TransformerBlock // [L]    Stacked Transformer blocks (Attention + SwiGLU MLP)
+	FinalNorm RMSNorm            // [D]    Final RMSNorm after layer L-1
+	LmHead    Linear             // [V, D] Output classifier projecting hidden state -> vocab logits
 }
 
 // Forward evaluation output wrapper (exposes `logits [B*T, V]`).
 type ForwardCache struct {
-	logits []f32 // [batch * seq_len, vocab_size] Raw next-token prediction scores
+	Logits []f32 // [batch * SeqLen, VocabSize] Raw next-token prediction scores
 }
 
 // Initializes a fresh multi-layer Transformer with deterministic weights and zero AdamW moments.
-func new_trainable_transformer(cfg ModelConfig, seed i64) TrainableTransformer
-	requires cfg.vocab_size > 0 && cfg.hidden_size > 0 && cfg.inter_size > 0
-	requires cfg.n_layers > 0 && cfg.n_heads > 0 && cfg.n_kv_heads > 0 && cfg.head_dim > 0
-	requires cfg.n_heads >= cfg.n_kv_heads
+func NewTrainableTransformer(cfg ModelConfig, seed i64) TrainableTransformer
+	requires cfg.VocabSize > 0 && cfg.HiddenSize > 0 && cfg.InterSize > 0
+	requires cfg.NLayers > 0 && cfg.NHeads > 0 && cfg.NKvHeads > 0 && cfg.HeadDim > 0
+	requires cfg.NHeads >= cfg.NKvHeads
 {
 	var rng i64 = seed
 	if rng == 0 {
 		rng = 1337
 	}
-	V := cfg.vocab_size
-	D := cfg.hidden_size
-	inter := cfg.inter_size
-	H := cfg.n_heads
-	KVH := cfg.n_kv_heads
-	HD := cfg.head_dim
+	V := cfg.VocabSize
+	D := cfg.HiddenSize
+	inter := cfg.InterSize
+	H := cfg.NHeads
+	KVH := cfg.NKvHeads
+	HD := cfg.HeadDim
 
 	var base_std f32 = rsqrt(f32(D)) * 0.5
 	if base_std > 0.08 {
 		base_std = 0.08
 	}
-	resid_std := base_std * rsqrt(f32(2 * cfg.n_layers))
+	resid_std := base_std * rsqrt(f32(2 * cfg.NLayers))
 
-	var ps ParamStore = nn.new_param_store()
-	tok_emb, r1 := nn.new_embedding(mut ps, "model.embed_tokens", V, D, base_std, rng)
+	var ps ParamStore = nn.NewParamStore()
+	tok_emb, r1 := nn.NewEmbedding(mut ps, "model.embed_tokens", V, D, base_std, rng)
 	rng = r1
 
 	var layers []TransformerBlock = make([]TransformerBlock, 0)
 	var l i64 = 0
-	for l < cfg.n_layers
-		invariant l >= 0 && l <= cfg.n_layers
+	for l < cfg.NLayers
+		invariant l >= 0 && l <= cfg.NLayers
 	{
-		blk, nr := nn.new_transformer_block(mut ps, l, D, inter, H, KVH, HD, cfg.rms_eps, cfg.rope_theta, base_std, resid_std, rng)
+		blk, nr := nn.NewTransformerBlock(mut ps, l, D, inter, H, KVH, HD, cfg.RmsEps, cfg.RopeTheta, base_std, resid_std, rng)
 		push(mut layers, blk)
 		rng = nr
 		l++
 	}
-	final_norm := nn.new_rms_norm(mut ps, "model.norm", D, cfg.rms_eps)
-	lm_head, _ := nn.new_linear(mut ps, "lm_head", D, V, 0, base_std, rng)
-	opt := nn.new_adamw(ps, 0.003, 0.0003, 0.01, 1.0, 0, 1)
+	final_norm := nn.NewRMSNorm(mut ps, "model.norm", D, cfg.RmsEps)
+	lm_head, _ := nn.NewLinear(mut ps, "lm_head", D, V, 0, base_std, rng)
+	opt := nn.NewAdamW(ps, 0.003, 0.0003, 0.01, 1.0, 0, 1)
 
 	return TrainableTransformer{
-		cfg:        cfg,
-		ps:         ps,
-		opt:        opt,
-		tok_emb:    tok_emb,
-		layers:     layers,
-		final_norm: final_norm,
-		lm_head:    lm_head,
+		Cfg:        cfg,
+		Ps:         ps,
+		Opt:        opt,
+		TokEmb:    tok_emb,
+		Layers:     layers,
+		FinalNorm: final_norm,
+		LmHead:    lm_head,
 	}
 }
 
 // Returns total number of trainable scalar weights in `tm`.
-func trainable_param_count(tm TrainableTransformer) i64 {
-	return nn.param_count(tm.ps)
+func TrainableParamCount(tm TrainableTransformer) i64 {
+	return nn.ParamCount(tm.Ps)
 }
 
 // ---- 3. Forward Pass, Evaluation & Automatic Reverse-Mode Training Step ----
 
 // Records the entire Transformer forward pass on `tape` (10 readable lines!):
-//   input_ids -> tok_emb -> layers[0..L-1] -> final_norm -> lm_head -> logits node ID.
+//   input_ids -> TokEmb -> layers[0..L-1] -> FinalNorm -> LmHead -> logits node ID.
 func train_forward_tape(
 	mut tape Tape,
 	gpu GPU,
@@ -224,27 +224,27 @@ func train_forward_tape(
 ) i64
 	requires batch > 0 && seq_len > 0
 {
-	var x i64 = nn.embedding_fwd(mut tape, tm.ps, tm.tok_emb, input_ids)
+	var x i64 = nn.EmbeddingFwd(mut tape, tm.Ps, tm.TokEmb, input_ids)
 	var l i64 = 0
-	for l < len(tm.layers) {
-		x = nn.transformer_block_fwd(mut tape, gpu, tm.ps, tm.layers[l], x, batch, seq_len)
+	for l < len(tm.Layers) {
+		x = nn.TransformerBlockFwd(mut tape, gpu, tm.Ps, tm.Layers[l], x, batch, seq_len)
 		l++
 	}
-	x = nn.rms_norm_fwd(mut tape, tm.ps, tm.final_norm, x)
-	return nn.linear_fwd(mut tape, gpu, tm.ps, tm.lm_head, x)
+	x = nn.RMSNormFwd(mut tape, tm.Ps, tm.FinalNorm, x)
+	return nn.LinearFwd(mut tape, gpu, tm.Ps, tm.LmHead, x)
 }
 
 // Computes forward logits [B*T, V] without updating weights.
-func train_forward(gpu GPU, tm TrainableTransformer, input_ids []i64, batch i64, seq_len i64) ForwardCache
+func TrainForward(gpu GPU, tm TrainableTransformer, input_ids []i64, batch i64, seq_len i64) ForwardCache
 	requires batch > 0 && seq_len > 0
 {
-	var tape Tape = nn.new_tape()
+	var tape Tape = nn.NewTape()
 	logits_id := train_forward_tape(mut tape, gpu, tm, input_ids, batch, seq_len)
-	return ForwardCache{logits: nn.tape_values(tape, logits_id)}
+	return ForwardCache{Logits: nn.TapeValues(tape, logits_id)}
 }
 
 // Forward-only Cross-Entropy loss evaluation (used for held-out validation loss).
-func train_eval_loss(
+func TrainEvalLoss(
 	gpu GPU,
 	tm TrainableTransformer,
 	input_ids []i64,
@@ -254,21 +254,21 @@ func train_eval_loss(
 ) f32
 	requires batch > 0 && seq_len > 0
 {
-	var tape Tape = nn.new_tape()
+	var tape Tape = nn.NewTape()
 	logits_id := train_forward_tape(mut tape, gpu, tm, input_ids, batch, seq_len)
-	loss_id := nn.cross_entropy(mut tape, logits_id, target_ids)
-	return nn.tape_scalar(tape, loss_id)
+	loss_id := nn.CrossEntropy(mut tape, logits_id, target_ids)
+	return nn.TapeScalar(tape, loss_id)
 }
 
 // Linear warmup + cosine learning-rate decay schedule.
-func cosine_lr_at_step(tc TrainConfig, step i64) f32 {
-	if tc.warmup_steps > 0 && step < tc.warmup_steps {
-		return tc.lr * f32(step + 1) / f32(tc.warmup_steps)
+func CosineLrAtStep(tc TrainConfig, step i64) f32 {
+	if tc.WarmupSteps > 0 && step < tc.WarmupSteps {
+		return tc.Lr * f32(step + 1) / f32(tc.WarmupSteps)
 	}
-	if tc.total_steps <= tc.warmup_steps {
-		return tc.lr
+	if tc.TotalSteps <= tc.WarmupSteps {
+		return tc.Lr
 	}
-	var prog f32 = f32(step - tc.warmup_steps) / f32(tc.total_steps - tc.warmup_steps)
+	var prog f32 = f32(step - tc.WarmupSteps) / f32(tc.TotalSteps - tc.WarmupSteps)
 	if prog < 0.0 {
 		prog = 0.0
 	}
@@ -276,13 +276,13 @@ func cosine_lr_at_step(tc TrainConfig, step i64) f32 {
 		prog = 1.0
 	}
 	pi := f32(3.1415926535)
-	return tc.min_lr + 0.5 * (1.0 + cos(pi * prog)) * (tc.lr - tc.min_lr)
+	return tc.MinLr + 0.5 * (1.0 + cos(pi * prog)) * (tc.Lr - tc.MinLr)
 }
 
 // Single full training step powered by `packages/nn`:
-//   Forward on Tape -> Cross-Entropy Loss -> Automatic `nn.backward` -> Fused `nn.adamw_step`.
+//   Forward on Tape -> Cross-Entropy Loss -> Automatic `nn.Backward` -> Fused `nn.AdamWStep`.
 // Returns `(loss, global_grad_norm)`.
-func train_step(
+func TrainStep(
 	gpu GPU,
 	mut tm TrainableTransformer,
 	input_ids []i64,
@@ -294,30 +294,30 @@ func train_step(
 ) (f32, f32)
 	requires batch > 0 && seq_len > 0
 {
-	var tape Tape = nn.new_tape()
+	var tape Tape = nn.NewTape()
 	logits_id := train_forward_tape(mut tape, gpu, tm, input_ids, batch, seq_len)
-	loss_id := nn.cross_entropy(mut tape, logits_id, target_ids)
-	grads := nn.backward(gpu, tape, tm.ps, loss_id)
+	loss_id := nn.CrossEntropy(mut tape, logits_id, target_ids)
+	grads := nn.Backward(gpu, tape, tm.Ps, loss_id)
 
 	// Sync optimizer hyperparams from `tc` and step AdamW in-place
-	var opt AdamW = tm.opt
-	opt.weight_decay = tc.weight_decay
-	opt.beta1 = tc.beta1
-	opt.beta2 = tc.beta2
-	opt.eps = tc.eps
-	opt.grad_clip = tc.grad_clip
-	var ps ParamStore = tm.ps
-	gnorm := nn.adamw_step(gpu, mut opt, mut ps, grads, lr)
-	tm.opt = opt
-	tm.ps = ps
+	var opt AdamW = tm.Opt
+	opt.WeightDecay = tc.WeightDecay
+	opt.Beta1 = tc.Beta1
+	opt.Beta2 = tc.Beta2
+	opt.Eps = tc.Eps
+	opt.GradClip = tc.GradClip
+	var ps ParamStore = tm.Ps
+	gnorm := nn.AdamWStep(gpu, mut opt, mut ps, grads, lr)
+	tm.Opt = opt
+	tm.Ps = ps
 
-	return nn.tape_scalar(tape, loss_id), gnorm
+	return nn.TapeScalar(tape, loss_id), gnorm
 }
 
 // Executes one gradient-accumulated training step over `accum_steps` micro-batches drawn from `dl`:
 // averages gradients across all micro-batches (`1 / accum_steps`) and runs a single AdamW update,
 // allowing large effective batch sizes (`batch * accum_steps`) without extra activation memory!
-func train_step_accum(
+func TrainStepAccum(
 	gpu GPU,
 	mut tm TrainableTransformer,
 	mut dl TokenDataLoader,
@@ -327,50 +327,50 @@ func train_step_accum(
 ) (f32, f32)
 	requires accum_steps > 0
 {
-	var acc GradStore = nn.new_zero_grads(tm.ps)
+	var acc GradStore = nn.NewZeroGrads(tm.Ps)
 	var loss_sum f32 = 0.0
 	var k i64 = 0
 	for k < accum_steps {
-		inp, tgt := dataloader_next_batch(mut dl)
-		if dl.batch > 0 && dl.seq_len > 0 {
-			var tape Tape = nn.new_tape()
-			logits_id := train_forward_tape(mut tape, gpu, tm, inp, dl.batch, dl.seq_len)
-			loss_id := nn.cross_entropy(mut tape, logits_id, tgt)
-			grads := nn.backward(gpu, tape, tm.ps, loss_id)
-			nn.grads_accumulate(mut acc, grads)
-			loss_sum = loss_sum + nn.tape_scalar(tape, loss_id)
+		inp, tgt := DataloaderNextBatch(mut dl)
+		if dl.Batch > 0 && dl.SeqLen > 0 {
+			var tape Tape = nn.NewTape()
+			logits_id := train_forward_tape(mut tape, gpu, tm, inp, dl.Batch, dl.SeqLen)
+			loss_id := nn.CrossEntropy(mut tape, logits_id, tgt)
+			grads := nn.Backward(gpu, tape, tm.Ps, loss_id)
+			nn.GradsAccumulate(mut acc, grads)
+			loss_sum = loss_sum + nn.TapeScalar(tape, loss_id)
 		}
 		k++
 	}
 	inv := 1.0 / f32(accum_steps)
-	nn.grads_scale(mut acc, inv)
+	nn.GradsScale(mut acc, inv)
 
-	var opt AdamW = tm.opt
-	opt.weight_decay = tc.weight_decay
-	opt.beta1 = tc.beta1
-	opt.beta2 = tc.beta2
-	opt.eps = tc.eps
-	opt.grad_clip = tc.grad_clip
-	var ps ParamStore = tm.ps
-	gnorm := nn.adamw_step(gpu, mut opt, mut ps, acc, lr)
-	tm.opt = opt
-	tm.ps = ps
+	var opt AdamW = tm.Opt
+	opt.WeightDecay = tc.WeightDecay
+	opt.Beta1 = tc.Beta1
+	opt.Beta2 = tc.Beta2
+	opt.Eps = tc.Eps
+	opt.GradClip = tc.GradClip
+	var ps ParamStore = tm.Ps
+	gnorm := nn.AdamWStep(gpu, mut opt, mut ps, acc, lr)
+	tm.Opt = opt
+	tm.Ps = ps
 	return loss_sum * inv, gnorm
 }
 
 // Saves full resumable training state (`AIONCKP1`: weights + AdamW m/v + step + dataloader RNG) to disk.
-func save_train_checkpoint(dir Dir, rel_path str, tm TrainableTransformer, rng_state i64) bool {
-	return nn.checkpoint_save(dir, rel_path, tm.ps, tm.opt, rng_state)
+func SaveTrainCheckpoint(dir Dir, rel_path str, tm TrainableTransformer, rng_state i64) bool {
+	return nn.CheckpointSave(dir, rel_path, tm.Ps, tm.Opt, rng_state)
 }
 
 // Loads a full resumable `AIONCKP1` training checkpoint into `tm`, returning `(restored_rng, ok)`.
-func load_train_checkpoint(dir Dir, rel_path str, mut tm TrainableTransformer) (i64, bool) {
-	var ps ParamStore = tm.ps
-	var opt AdamW = tm.opt
-	rng_state, ok := nn.checkpoint_load(dir, rel_path, mut ps, mut opt)
+func LoadTrainCheckpoint(dir Dir, rel_path str, mut tm TrainableTransformer) (i64, bool) {
+	var ps ParamStore = tm.Ps
+	var opt AdamW = tm.Opt
+	rng_state, ok := nn.CheckpointLoad(dir, rel_path, mut ps, mut opt)
 	if ok {
-		tm.ps = ps
-		tm.opt = opt
+		tm.Ps = ps
+		tm.Opt = opt
 	}
 	return rng_state, ok
 }
@@ -378,58 +378,58 @@ func load_train_checkpoint(dir Dir, rel_path str, mut tm TrainableTransformer) (
 // ---- 4. Zero-Drift Bridge to M72 PagedKVCache Inference + Safetensors + SHA-256 ----
 
 // Converts trained `packages/nn` weights directly into our M72 `TransformerModel` with 0.000000 drift!
-func trainable_to_inference_model(tm TrainableTransformer) TransformerModel {
-	cfg := tm.cfg
-	V := cfg.vocab_size
-	D := cfg.hidden_size
-	inter := cfg.inter_size
-	q_dim := cfg.n_heads * cfg.head_dim
-	kv_dim := cfg.n_kv_heads * cfg.head_dim
-	items := tm.ps.items
+func TrainableToInferenceModel(tm TrainableTransformer) TransformerModel {
+	cfg := tm.Cfg
+	V := cfg.VocabSize
+	D := cfg.HiddenSize
+	inter := cfg.InterSize
+	q_dim := cfg.NHeads * cfg.HeadDim
+	kv_dim := cfg.NKvHeads * cfg.HeadDim
+	items := tm.Ps.Items
 
 	var inf_layers []LayerWeights = make([]LayerWeights, 0)
 	var l i64 = 0
-	for l < len(tm.layers) {
-		blk := tm.layers[l]
+	for l < len(tm.Layers) {
+		blk := tm.Layers[l]
 		inf_layers = append(inf_layers, LayerWeights{
-			attn_norm: items[blk.norm1.g_id].data,
-			ffn_norm:  items[blk.norm2.g_id].data,
-			q_norm:    make([]f32, 0),
-			k_norm:    make([]f32, 0),
-			wqkv:      make_linear_f32(0, 0, make([]f32, 0)),
-			wq:        make_linear_f32(q_dim, D, items[blk.attn.wq.w_id].data),
-			wk:        make_linear_f32(kv_dim, D, items[blk.attn.wk.w_id].data),
-			wv:        make_linear_f32(kv_dim, D, items[blk.attn.wv.w_id].data),
-			wo:        make_linear_f32(D, q_dim, items[blk.attn.wo.w_id].data),
-			w_gate:    make_linear_f32(inter, D, items[blk.mlp.gate.w_id].data),
-			w_up:      make_linear_f32(inter, D, items[blk.mlp.up.w_id].data),
-			w_down:    make_linear_f32(D, inter, items[blk.mlp.down.w_id].data),
+			AttnNorm: items[blk.Norm1.GID].Data,
+			FfnNorm:  items[blk.Norm2.GID].Data,
+			QNorm:    make([]f32, 0),
+			KNorm:    make([]f32, 0),
+			Wqkv:      MakeLinearF32(0, 0, make([]f32, 0)),
+			Wq:        MakeLinearF32(q_dim, D, items[blk.Attn.Wq.WID].Data),
+			Wk:        MakeLinearF32(kv_dim, D, items[blk.Attn.Wk.WID].Data),
+			Wv:        MakeLinearF32(kv_dim, D, items[blk.Attn.Wv.WID].Data),
+			Wo:        MakeLinearF32(D, q_dim, items[blk.Attn.Wo.WID].Data),
+			WGate:    MakeLinearF32(inter, D, items[blk.Mlp.Gate.WID].Data),
+			WUp:      MakeLinearF32(inter, D, items[blk.Mlp.Up.WID].Data),
+			WDown:    MakeLinearF32(D, inter, items[blk.Mlp.Down.WID].Data),
 		})
 		l++
 	}
 
 	return TransformerModel{
-		cfg:        cfg,
-		tok_emb:    make_linear_f32(V, D, items[tm.tok_emb.w_id].data),
-		pos_emb:    make([]f32, 0),
-		layers:     inf_layers,
-		final_norm: items[tm.final_norm.g_id].data,
-		lm_head:    make_linear_f32(V, D, items[tm.lm_head.w_id].data),
+		Cfg:        cfg,
+		TokEmb:    MakeLinearF32(V, D, items[tm.TokEmb.WID].Data),
+		PosEmb:    make([]f32, 0),
+		Layers:     inf_layers,
+		FinalNorm: items[tm.FinalNorm.GID].Data,
+		LmHead:    MakeLinearF32(V, D, items[tm.LmHead.WID].Data),
 	}
 }
 
 // Saves trained Transformer in standard Qwen3/Llama-3 `.safetensors` format (loadable by Aion & PyTorch).
-func save_trained_safetensors(dir Dir, rel_path str, tm TrainableTransformer) bool {
-	return nn.params_save_safetensors(dir, rel_path, tm.ps)
+func SaveTrainedSafetensors(dir Dir, rel_path str, tm TrainableTransformer) bool {
+	return nn.ParamsSaveSafetensors(dir, rel_path, tm.Ps)
 }
 
 // Cryptographic SHA-256 fingerprint over all trained weights for bit-exact reproducibility checks.
-func trainable_weights_sha256(tm TrainableTransformer) str {
-	return nn.params_sha256(tm.ps)
+func TrainableWeightsSha256(tm TrainableTransformer) str {
+	return nn.ParamsSha256(tm.Ps)
 }
 
 // Generates text continuation using our formally proven M72 `PagedKVCache` inference engine.
-func generate_text_with_kv(
+func GenerateTextWithKv(
 	gpu GPU,
 	m TransformerModel,
 	tok CharTokenizer,
@@ -439,15 +439,15 @@ func generate_text_with_kv(
 	top_k i64,
 	seed i64,
 ) str {
-	prompt_ids := char_encode(tok, prompt)
+	prompt_ids := CharEncode(tok, prompt)
 	if len(prompt_ids) == 0 {
 		return ""
 	}
-	cfg := m.cfg
-	n_layers := cfg.n_layers
-	n_kv := cfg.n_kv_heads
-	head_dim := cfg.head_dim
-	vocab_sz := cfg.vocab_size
+	cfg := m.Cfg
+	n_layers := cfg.NLayers
+	n_kv := cfg.NKvHeads
+	head_dim := cfg.HeadDim
+	vocab_sz := cfg.VocabSize
 	if n_layers <= 0 || n_kv <= 0 || head_dim <= 0 || vocab_sz <= 0 || max_new_tokens <= 0 {
 		return ""
 	}
@@ -457,15 +457,15 @@ func generate_text_with_kv(
 	if num_blocks <= 0 {
 		return ""
 	}
-	var kv PagedKVCache = new_paged_kv_cache(n_layers, n_kv, head_dim, page_size, num_blocks)
-	var seq SeqKVTable = new_seq_kv(1)
+	var kv PagedKVCache = NewPagedKVCache(n_layers, n_kv, head_dim, page_size, num_blocks)
+	var seq SeqKVTable = NewSeqKv(1)
 
 	var logits []f32 = make([]f32, vocab_sz)
 	var pos i64 = 0
 	var i i64 = 0
 	for i < len(prompt_ids) {
-		if pos < cfg.max_seq_len {
-			logits = model_forward_token(gpu, m, mut kv, mut seq, prompt_ids[i], pos)
+		if pos < cfg.MaxSeqLen {
+			logits = ModelForwardToken(gpu, m, mut kv, mut seq, prompt_ids[i], pos)
 			pos++
 		}
 		i++
@@ -476,35 +476,35 @@ func generate_text_with_kv(
 		rng = 42
 	}
 	sp := SamplingParams{
-		temperature: temperature,
-		top_k:       top_k,
-		seed:        rng,
-		max_tokens:  max_new_tokens,
+		Temperature: temperature,
+		TopK:       top_k,
+		Seed:        rng,
+		MaxTokens:  max_new_tokens,
 	}
 
 	var gen_ids []i64 = make([]i64, 0)
 	var step i64 = 0
 	for step < max_new_tokens {
-		if pos >= cfg.max_seq_len {
+		if pos >= cfg.MaxSeqLen {
 			break
 		}
 		if len(logits) <= 0 {
 			break
 		}
-		next_id := sample_next_token(logits, sp, mut rng)
-		_, next_rng := nn.nn_rng_step(rng)
+		next_id := SampleNextToken(logits, sp, mut rng)
+		_, next_rng := nn.NnRngStep(rng)
 		rng = next_rng
 		gen_ids = append(gen_ids, next_id)
-		logits = model_forward_token(gpu, m, mut kv, mut seq, next_id, pos)
+		logits = ModelForwardToken(gpu, m, mut kv, mut seq, next_id, pos)
 		pos++
 		step++
 	}
-	release_seq_kv(mut kv, mut seq)
-	return char_decode(tok, gen_ids)
+	ReleaseSeqKv(mut kv, mut seq)
+	return CharDecode(tok, gen_ids)
 }
 
 // Generates text continuation for a subword BPE model using our formally proven `PagedKVCache`.
-func generate_bpe_text_with_kv(
+func GenerateBpeTextWithKv(
 	gpu GPU,
 	m TransformerModel,
 	tok BPETokenizer,
@@ -514,15 +514,15 @@ func generate_bpe_text_with_kv(
 	top_k i64,
 	seed i64,
 ) str {
-	prompt_ids := bpe_encode_fast(tok, prompt)
+	prompt_ids := BpeEncodeFast(tok, prompt)
 	if len(prompt_ids) == 0 {
 		return ""
 	}
-	cfg := m.cfg
-	n_layers := cfg.n_layers
-	n_kv := cfg.n_kv_heads
-	head_dim := cfg.head_dim
-	vocab_sz := cfg.vocab_size
+	cfg := m.Cfg
+	n_layers := cfg.NLayers
+	n_kv := cfg.NKvHeads
+	head_dim := cfg.HeadDim
+	vocab_sz := cfg.VocabSize
 	if n_layers <= 0 || n_kv <= 0 || head_dim <= 0 || vocab_sz <= 0 || max_new_tokens <= 0 {
 		return ""
 	}
@@ -532,13 +532,13 @@ func generate_bpe_text_with_kv(
 	if n_blocks < 2 {
 		n_blocks = 2
 	}
-	var kv PagedKVCache = new_paged_kv_cache(n_layers, n_kv, head_dim, page_size, n_blocks)
-	var seq SeqKVTable = new_seq_kv(1)
+	var kv PagedKVCache = NewPagedKVCache(n_layers, n_kv, head_dim, page_size, n_blocks)
+	var seq SeqKVTable = NewSeqKv(1)
 
 	var logits []f32 = make([]f32, vocab_sz)
 	var pos i64 = 0
-	for pos < len(prompt_ids) && pos < cfg.max_seq_len {
-		logits = model_forward_token(gpu, m, mut kv, mut seq, prompt_ids[pos], pos)
+	for pos < len(prompt_ids) && pos < cfg.MaxSeqLen {
+		logits = ModelForwardToken(gpu, m, mut kv, mut seq, prompt_ids[pos], pos)
 		pos++
 	}
 
@@ -547,29 +547,29 @@ func generate_bpe_text_with_kv(
 		rng = 42
 	}
 	sp := SamplingParams{
-		temperature: temperature,
-		top_k:       top_k,
-		seed:        rng,
-		max_tokens:  max_new_tokens,
+		Temperature: temperature,
+		TopK:       top_k,
+		Seed:        rng,
+		MaxTokens:  max_new_tokens,
 	}
 
 	var gen_ids []i64 = make([]i64, 0)
 	var step i64 = 0
 	for step < max_new_tokens {
-		if pos >= cfg.max_seq_len {
+		if pos >= cfg.MaxSeqLen {
 			break
 		}
 		if len(logits) <= 0 {
 			break
 		}
-		next_id := sample_next_token(logits, sp, mut rng)
-		_, next_rng := nn.nn_rng_step(rng)
+		next_id := SampleNextToken(logits, sp, mut rng)
+		_, next_rng := nn.NnRngStep(rng)
 		rng = next_rng
 		gen_ids = append(gen_ids, next_id)
-		logits = model_forward_token(gpu, m, mut kv, mut seq, next_id, pos)
+		logits = ModelForwardToken(gpu, m, mut kv, mut seq, next_id, pos)
 		pos++
 		step++
 	}
-	release_seq_kv(mut kv, mut seq)
-	return bpe_decode(tok, gen_ids)
+	ReleaseSeqKv(mut kv, mut seq)
+	return BpeDecode(tok, gen_ids)
 }

@@ -112,7 +112,7 @@ func hkdf_expand_label(secret []u8, label str, context []u8, length i64) ([]u8, 
     tls_append(mut info, full_label)
     push(mut info, u8(len(context)))
     tls_append(mut info, context)
-    return crypto.hkdf_expand_sha256(secret, info, length)
+    return crypto.HkdfExpandSha256(secret, info, length)
 }
 
 func derive_secret(secret []u8, label str, transcript_hash []u8) ([]u8, bool) {
@@ -121,27 +121,27 @@ func derive_secret(secret []u8, label str, transcript_hash []u8) ([]u8, bool) {
 
 func tls_early_secret() []u8 {
     var z []u8 = make([]u8, 32)
-    return crypto.hkdf_extract_sha256(z, z)
+    return crypto.HkdfExtractSha256(z, z)
 }
 
 func tls_handshake_secret(shared_secret []u8) ([]u8, bool) {
     var early []u8 = tls_early_secret()
-    var empty_hash []u8 = crypto.sha256_sum(make([]u8, 0))
+    var empty_hash []u8 = crypto.Sha256Sum(make([]u8, 0))
     derived, ok := derive_secret(early, "derived", empty_hash)
     if !ok {
         return make([]u8, 0), false
     }
-    return crypto.hkdf_extract_sha256(derived, shared_secret), true
+    return crypto.HkdfExtractSha256(derived, shared_secret), true
 }
 
 func tls_master_secret(hs_secret []u8) ([]u8, bool) {
-    var empty_hash []u8 = crypto.sha256_sum(make([]u8, 0))
+    var empty_hash []u8 = crypto.Sha256Sum(make([]u8, 0))
     derived, ok := derive_secret(hs_secret, "derived", empty_hash)
     if !ok {
         return make([]u8, 0), false
     }
     var z []u8 = make([]u8, 32)
-    return crypto.hkdf_extract_sha256(derived, z), true
+    return crypto.HkdfExtractSha256(derived, z), true
 }
 
 func tls_traffic_key_iv(traffic_secret []u8, cipher_suite i64) ([]u8, []u8, bool) {
@@ -165,7 +165,7 @@ func tls_finished_verify_data(base_key []u8, transcript_hash []u8) ([]u8, bool) 
     if !ok {
         return make([]u8, 0), false
     }
-    return crypto.hmac_sha256(fin_key, transcript_hash), true
+    return crypto.HmacSha256(fin_key, transcript_hash), true
 }
 
 // RFC 8446 Section 5.3: per-record nonce = iv XOR left-padded 64-bit big-endian seq.
@@ -236,11 +236,11 @@ func tls_seal_record(cipher_suite i64, key []u8, iv []u8, seq u64, inner_type i6
     var sealed []u8 = make([]u8, 0)
     var ok bool = false
     if cipher_suite == TLS_AES_128_GCM_SHA256 {
-        s1, ok1 := crypto.aes128_gcm_seal(key, nonce, inner, aad)
+        s1, ok1 := crypto.Aes128GcmSeal(key, nonce, inner, aad)
         sealed = s1
         ok = ok1
     } else {
-        s2, ok2 := crypto.chacha20poly1305_seal(key, nonce, inner, aad)
+        s2, ok2 := crypto.Chacha20poly1305Seal(key, nonce, inner, aad)
         sealed = s2
         ok = ok2
     }
@@ -273,11 +273,11 @@ func tls_open_record(cipher_suite i64, key []u8, iv []u8, seq u64, full_record [
     var inner []u8 = make([]u8, 0)
     var ok bool = false
     if cipher_suite == TLS_AES_128_GCM_SHA256 {
-        p1, ok1 := crypto.aes128_gcm_open(key, nonce, ct, aad)
+        p1, ok1 := crypto.Aes128GcmOpen(key, nonce, ct, aad)
         inner = p1
         ok = ok1
     } else {
-        p2, ok2 := crypto.chacha20poly1305_open(key, nonce, ct, aad)
+        p2, ok2 := crypto.Chacha20poly1305Open(key, nonce, ct, aad)
         inner = p2
         ok = ok2
     }

@@ -94,13 +94,13 @@ func main(os OS) i64 {
     io := os.io()
     d := os.dir(".")
     raw := d.read_str("report.json")
-    v, err := json.parse(raw)
+    v, err := json.Parse(raw)
     assert(err.code == 0)
     ev, ok := v.get("engine")
     assert(ok)
     s, ok2 := ev.as_str()
     assert(ok2)
-    io.println("PARSED=" + strings.to_upper(s))
+    io.println("PARSED=" + strings.ToUpper(s))
     return 0
 }
 """

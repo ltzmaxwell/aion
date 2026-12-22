@@ -1,81 +1,81 @@
 package strconv
 
 func test_itoa_atoi() {
-    assert(itoa(0) == "0", "itoa 0")
-    assert(itoa(-42) == "-42", "itoa -42")
-    assert(itoa(123456) == "123456", "itoa 123456")
+    assert(Itoa(0) == "0", "itoa 0")
+    assert(Itoa(-42) == "-42", "itoa -42")
+    assert(Itoa(123456) == "123456", "itoa 123456")
 
-    v1, ok1 := atoi("987")
+    v1, ok1 := Atoi("987")
     assert(ok1 && v1 == 987, "atoi 987")
-    v2, ok2 := atoi("-19")
+    v2, ok2 := Atoi("-19")
     assert(ok2 && v2 == -19, "atoi -19")
-    _, ok3 := atoi("12x")
+    _, ok3 := Atoi("12x")
     assert(!ok3, "atoi invalid")
 }
 
 func test_bool_and_hex() {
-    assert(format_bool(true) == "true", "format_bool true")
-    assert(format_bool(false) == "false", "format_bool false")
+    assert(FormatBool(true) == "true", "format_bool true")
+    assert(FormatBool(false) == "false", "format_bool false")
 
-    b1, ok1 := parse_bool("true")
+    b1, ok1 := ParseBool("true")
     assert(ok1 && b1, "parse_bool true")
-    b2, ok2 := parse_bool("false")
+    b2, ok2 := ParseBool("false")
     assert(ok2 && !b2, "parse_bool false")
-    _, ok3 := parse_bool("maybe")
+    _, ok3 := ParseBool("maybe")
     assert(!ok3, "parse_bool invalid")
 
-    assert(format_hex(255) == "ff", "format_hex 255")
-    hx, hok := parse_hex("1a2b")
+    assert(FormatHex(255) == "ff", "format_hex 255")
+    hx, hok := ParseHex("1a2b")
     assert(hok && hx == 6699, "parse_hex 1a2b")
-    assert(quote("hi") == "\"hi\"", "quote")
+    assert(Quote("hi") == "\"hi\"", "quote")
 }
 
 func test_m67_base_float_and_unquote() {
-    assert(format_int(255, 16) == "ff", "format_int hex")
-    assert(format_int(42, 2) == "101010", "format_int bin")
-    assert(format_int(-35, 36) == "-z", "format_int base36")
-    assert(format_uint(u64(1024), 8) == "2000", "format_uint oct")
+    assert(FormatInt(255, 16) == "ff", "format_int hex")
+    assert(FormatInt(42, 2) == "101010", "format_int bin")
+    assert(FormatInt(-35, 36) == "-z", "format_int base36")
+    assert(FormatUint(u64(1024), 8) == "2000", "format_uint oct")
 
-    v1, ok1 := parse_int("0xff", 0)
+    v1, ok1 := ParseInt("0xff", 0)
     assert(ok1 && v1 == 255, "parse_int auto 0x")
-    v2, ok2 := parse_int("-0b1010", 0)
+    v2, ok2 := ParseInt("-0b1010", 0)
     assert(ok2 && v2 == -10, "parse_int auto 0b")
-    v3, ok3 := parse_int("zz", 36)
+    v3, ok3 := ParseInt("zz", 36)
     assert(ok3 && v3 == 1295, "parse_int base36")
-    _, bad_i := parse_int("129", 8)
+    _, bad_i := ParseInt("129", 8)
     assert(!bad_i, "parse_int rejects invalid digit")
 
-    fv, fok := parse_float("-3.25e2")
+    fv, fok := ParseFloat("-3.25e2")
     assert(fok && fv == -325.0, "parse_float sci")
-    assert(format_float(1.5) == "1.5", "format_float")
-    _, bad_f := parse_float("12.3x")
+    assert(FormatFloat(1.5) == "1.5", "format_float")
+    _, bad_f := ParseFloat("12.3x")
     assert(!bad_f, "parse_float rejects trailing")
 
-    uq, uok := unquote(quote("hi\t\"aion\"\n\\"))
+    uq, uok := Unquote(Quote("hi\t\"aion\"\n\\"))
     assert(uok && uq == "hi\t\"aion\"\n\\", "quote/unquote roundtrip")
-    _, bad_q := unquote("noquotes")
+    _, bad_q := Unquote("noquotes")
     assert(!bad_q, "unquote rejects bare")
 }
 
 func test_integer_limits() {
     min := -9223372036854775807 - 1
-    a, aok := atoi("-9223372036854775808")
+    a, aok := Atoi("-9223372036854775808")
     assert(aok && a == min, "atoi minimum")
-    b, bok := parse_int("-8000000000000000", 16)
+    b, bok := ParseInt("-8000000000000000", 16)
     assert(bok && b == min, "parse_int minimum")
-    c, cok := parse_hex(format_hex(min))
+    c, cok := ParseHex(FormatHex(min))
     assert(cok && c == min, "format_hex/parse_hex minimum")
-    d, dok := parse_int("9223372036854775807", 0)
+    d, dok := ParseInt("9223372036854775807", 0)
     assert(dok && d == 9223372036854775807, "maximum")
-    _, e1 := atoi("9223372036854775808")
-    _, e2 := atoi("-9223372036854775809")
-    _, e3 := parse_hex("1ffffffffffffffff")
-    _, e4 := parse_hex("8000000000000000")
-    _, e5 := parse_int("-1000000000000000000000000000000000000000000000000000000000000001", 2)
+    _, e1 := Atoi("9223372036854775808")
+    _, e2 := Atoi("-9223372036854775809")
+    _, e3 := ParseHex("1ffffffffffffffff")
+    _, e4 := ParseHex("8000000000000000")
+    _, e5 := ParseInt("-1000000000000000000000000000000000000000000000000000000000000001", 2)
     assert(!e1 && !e2 && !e3 && !e4 && !e5, "values that do not fit fail")
-    _, f1 := parse_hex("0x")
-    _, f2 := parse_hex("-")
-    _, f3 := parse_float("1e999")
+    _, f1 := ParseHex("0x")
+    _, f2 := ParseHex("-")
+    _, f3 := ParseFloat("1e999")
     assert(!f1 && !f2 && !f3, "no digits, or too large for f64")
 }
 
@@ -84,15 +84,15 @@ func test_parse_limits_in_every_base() {
     high := 9223372036854775807
     var base i64 = 2
     for base <= 36 {
-        a, ok1 := parse_int(format_int(low, base), base)
-        b, ok2 := parse_int(format_int(high, base), base)
-        assert(ok1 && a == low && ok2 && b == high, "limits in base " + itoa(base))
-        _, ok3 := parse_int(format_int(high, base) + "0", base)
-        _, ok4 := parse_int(format_uint(u64(high) + u64(1), base), base)
-        _, ok5 := parse_int("-" + format_uint(u64(high) + u64(2), base), base)
-        assert(!ok3 && !ok4 && !ok5, "past the limits in base " + itoa(base))
+        a, ok1 := ParseInt(FormatInt(low, base), base)
+        b, ok2 := ParseInt(FormatInt(high, base), base)
+        assert(ok1 && a == low && ok2 && b == high, "limits in base " + Itoa(base))
+        _, ok3 := ParseInt(FormatInt(high, base) + "0", base)
+        _, ok4 := ParseInt(FormatUint(u64(high) + u64(1), base), base)
+        _, ok5 := ParseInt("-" + FormatUint(u64(high) + u64(2), base), base)
+        assert(!ok3 && !ok4 && !ok5, "past the limits in base " + Itoa(base))
         base++
     }
-    z, ok6 := parse_int("-0", 10)
+    z, ok6 := ParseInt("-0", 10)
     assert(ok6 && z == 0, "minus zero")
 }

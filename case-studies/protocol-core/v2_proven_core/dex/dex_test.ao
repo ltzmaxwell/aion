@@ -1,29 +1,29 @@
 package dex
 
 func test_amm_swaps_and_lp_solvency() {
-    var pool Pool = new_pool(100000, 100000, 30, 100000)
-    k0 := pool.reserve_x * pool.reserve_y
+    var pool Pool = NewPool(100000, 100000, 30, 100000)
+    k0 := pool.ReserveX * pool.ReserveY
 
     q := quote_swap_x_for_y(pool, 10000)
     assert(q > 0 && q < 10000)
 
     out_y := swap_x_for_y(mut pool, 10000, 9000)
     assert(out_y == q)
-    assert(pool.reserve_x == 110000)
-    assert(pool.reserve_y == 100000 - out_y)
-    assert(pool.reserve_x * pool.reserve_y >= k0)
+    assert(pool.ReserveX == 110000)
+    assert(pool.ReserveY == 100000 - out_y)
+    assert(pool.ReserveX * pool.ReserveY >= k0)
 
     // Slippage rejection leaves pool completely untouched.
-    rx_before := pool.reserve_x
-    ry_before := pool.reserve_y
+    rx_before := pool.ReserveX
+    ry_before := pool.ReserveY
     bad := swap_y_for_x(mut pool, 1000, 50000)
     assert(bad == 0)
-    assert(pool.reserve_x == rx_before && pool.reserve_y == ry_before)
+    assert(pool.ReserveX == rx_before && pool.ReserveY == ry_before)
 
     // Symmetric Y -> X swap increases k strictly due to 30 bps fee.
     out_x := swap_y_for_x(mut pool, 5000, 1)
     assert(out_x > 0)
-    assert(pool.reserve_x * pool.reserve_y >= rx_before * ry_before)
+    assert(pool.ReserveX * pool.ReserveY >= rx_before * ry_before)
 
     // Batch swaps preserve k' >= k end-to-end.
     var dirs []i64 = make([]i64, 3)
@@ -38,31 +38,31 @@ func test_amm_swaps_and_lp_solvency() {
     mins[0] = 1
     mins[1] = 1
     mins[2] = 1
-    k_batch := pool.reserve_x * pool.reserve_y
-    done := execute_swap_batch(mut pool, dirs, amts, mins)
+    k_batch := pool.ReserveX * pool.ReserveY
+    done := ExecuteSwapBatch(mut pool, dirs, amts, mins)
     assert(done == 3)
-    assert(pool.reserve_x * pool.reserve_y >= k_batch)
+    assert(pool.ReserveX * pool.ReserveY >= k_batch)
 
     // LP share conservation: slot 0 holds dead-shares lock (1000), slot 1 holds 99000.
     var shares []i64 = make([]i64, 3)
     shares[0] = 1000
     shares[1] = 99000
     shares[2] = 0
-    minted := add_liquidity(mut pool, mut shares, 2, 10000, 10000, 1)
+    minted := AddLiquidity(mut pool, mut shares, 2, 10000, 10000, 1)
     assert(minted > 0)
-    assert(pool.total_shares == shares[0] + shares[1] + shares[2])
+    assert(pool.TotalShares == shares[0] + shares[1] + shares[2])
 
     // Burn LP 1 and LP 2 shares down to the 1000 dead-shares floor.
-    b1 := remove_liquidity(mut pool, mut shares, 1, 99000, 0, 0)
-    assert(b1.ok == true)
-    b2 := remove_liquidity(mut pool, mut shares, 2, minted, 0, 0)
-    assert(b2.ok == true)
-    assert(pool.total_shares == 1000)
-    assert(pool.total_shares == shares[0] + shares[1] + shares[2])
+    b1 := RemoveLiquidity(mut pool, mut shares, 1, 99000, 0, 0)
+    assert(b1.OK == true)
+    b2 := RemoveLiquidity(mut pool, mut shares, 2, minted, 0, 0)
+    assert(b2.OK == true)
+    assert(pool.TotalShares == 1000)
+    assert(pool.TotalShares == shares[0] + shares[1] + shares[2])
 
     // Attempt to burn past dead-shares floor must be rejected cleanly.
-    over := remove_liquidity(mut pool, mut shares, 0, 500, 0, 0)
-    assert(over.ok == false)
-    assert(pool.total_shares == 1000)
-    assert(pool.total_shares == shares[0] + shares[1] + shares[2])
+    over := RemoveLiquidity(mut pool, mut shares, 0, 500, 0, 0)
+    assert(over.OK == false)
+    assert(pool.TotalShares == 1000)
+    assert(pool.TotalShares == shares[0] + shares[1] + shares[2])
 }

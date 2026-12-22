@@ -42,16 +42,16 @@ func main(os OS) i64 {
     assert(!fast_has_zero(buf), "no zero yet")
     buf[77] = u8(0)
     assert(fast_has_zero(buf), "found zero via nopanic SIMD")
-    assert(simd.index_byte(buf, u8(0)) == 77, "std/simd index_byte")
-    assert(simd.count_byte(buf, u8(0)) == 1, "std/simd count_byte")
-    assert(simd.is_ascii(buf), "std/simd is_ascii")
+    assert(simd.IndexByte(buf, u8(0)) == 77, "std/simd index_byte")
+    assert(simd.CountByte(buf, u8(0)) == 1, "std/simd count_byte")
+    assert(simd.IsASCII(buf), "std/simd is_ascii")
 
     s := "0123456789abcdef0123456789abcdef_hello\"world"
-    assert(simd.find_json_special(s, 0) == 38, "std/simd find_json_special")
+    assert(simd.FindJSONSpecial(s, 0) == 38, "std/simd find_json_special")
 
     var dst []u8 = make([]u8, 129)
-    n := simd.xor_bytes(mut dst, buf, buf)
-    assert(n == 129 && simd.sum_bytes(dst) == 0, "std/simd xor self is zero")
+    n := simd.XorBytes(mut dst, buf, buf)
+    assert(n == 129 && simd.SumBytes(dst) == 0, "std/simd xor self is zero")
 
     var fa []f32 = make([]f32, 20)
     var fb []f32 = make([]f32, 20)
@@ -61,7 +61,7 @@ func main(os OS) i64 {
         fb[i] = f32(3.0)
         i = i + 1
     }
-    d := simd.dot_f32(fa, fb)
+    d := simd.DotF32(fa, fb)
     assert(d > f32(59.99) && d < f32(60.01), "std/simd dot_f32")
 
     var ia []i32 = make([]i32, 9)
@@ -73,7 +73,7 @@ func main(os OS) i64 {
         ib[i] = i32(10)
         i = i + 1
     }
-    assert(simd.add_i32(mut idst, ia, ib) == 9 && idst[8] == i32(18), "std/simd add_i32")
+    assert(simd.AddI32(mut idst, ia, ib) == 9 && idst[8] == i32(18), "std/simd add_i32")
 
     io := os.io()
     io.println("PASS_M82_SAFE_SIMD")

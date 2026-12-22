@@ -49,8 +49,8 @@ func main(o OS) i64 {
     var tiers []i64 = make([]i64, 64)
     var frozen []i64 = make([]i64, 64)
 
-    _ = clearing.init_ledger(mut balances, mut limits, mut used, mut tiers, mut frozen)
-    var initial_supply i64 = clearing.ledger_total(balances)
+    _ = clearing.InitLedger(mut balances, mut limits, mut used, mut tiers, mut frozen)
+    var initial_supply i64 = clearing.LedgerTotal(balances)
 
     var latencies []i64 = make([]i64, batches)
     var total_accepted i64 = 0
@@ -70,7 +70,7 @@ func main(o OS) i64 {
         if (b % 5) == 0 {
             reset_ep = 1
         }
-        summary, next_rng := clearing.settle_batch(
+        summary, next_rng := clearing.SettleBatch(
             mut balances,
             mut limits,
             mut used,
@@ -84,19 +84,19 @@ func main(o OS) i64 {
         var t1 i64 = clk.now_ms()
         latencies[b] = t1 - t0
 
-        total_accepted = total_accepted + summary.accepted
-        total_rejected = total_rejected + summary.rejected
-        total_rebates = total_rebates + summary.rebates_paid
-        total_fees = wrap_add(total_fees, summary.total_fees)
-        final_checksum = wrap_add(wrap_mul(final_checksum, 131), summary.checksum)
+        total_accepted = total_accepted + summary.Accepted
+        total_rejected = total_rejected + summary.Rejected
+        total_rebates = total_rebates + summary.RebatesPaid
+        total_fees = wrap_add(total_fees, summary.TotalFees)
+        final_checksum = wrap_add(wrap_mul(final_checksum, 131), summary.Checksum)
 
-        if clearing.ledger_total(balances) != initial_supply {
+        if clearing.LedgerTotal(balances) != initial_supply {
             conserved = 0
         }
         b = b + 1
     }
 
-    var final_supply i64 = clearing.ledger_total(balances)
+    var final_supply i64 = clearing.LedgerTotal(balances)
     if final_supply != initial_supply {
         conserved = 0
     }

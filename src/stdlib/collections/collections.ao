@@ -64,15 +64,15 @@ type Deque[T] struct {
     size i64
 }
 
-func deque_new[T]() Deque[T] {
+func DequeNew[T]() Deque[T] {
     return Deque[T]{buf: make([]T, 0), head: 0, size: 0}
 }
 
-func (d Deque[T]) count() i64 {
+func (d Deque[T]) Count() i64 {
     return d.size
 }
 
-func (d Deque[T]) is_empty() bool {
+func (d Deque[T]) IsEmpty() bool {
     return d.size == 0
 }
 
@@ -93,7 +93,7 @@ func (d mut Deque[T]) grow(sample T) {
     d.head = 0
 }
 
-func (d mut Deque[T]) push_back(v T) {
+func (d mut Deque[T]) PushBack(v T) {
     if d.size >= len(d.buf) {
         d.grow(v)
     }
@@ -103,7 +103,7 @@ func (d mut Deque[T]) push_back(v T) {
     d.size = d.size + 1
 }
 
-func (d mut Deque[T]) push_front(v T) {
+func (d mut Deque[T]) PushFront(v T) {
     if d.size >= len(d.buf) {
         d.grow(v)
     }
@@ -114,14 +114,14 @@ func (d mut Deque[T]) push_front(v T) {
     d.size = d.size + 1
 }
 
-func (d Deque[T]) peek_front() Option[T] {
+func (d Deque[T]) PeekFront() Option[T] {
     if d.size == 0 {
         return Option[T].None
     }
     return Option[T].Some(d.buf[d.head])
 }
 
-func (d Deque[T]) peek_back() Option[T] {
+func (d Deque[T]) PeekBack() Option[T] {
     if d.size == 0 {
         return Option[T].None
     }
@@ -129,7 +129,7 @@ func (d Deque[T]) peek_back() Option[T] {
     return Option[T].Some(d.buf[idx])
 }
 
-func (d mut Deque[T]) pop_front() Option[T] {
+func (d mut Deque[T]) PopFront() Option[T] {
     if d.size == 0 {
         return Option[T].None
     }
@@ -139,7 +139,7 @@ func (d mut Deque[T]) pop_front() Option[T] {
     return Option[T].Some(v)
 }
 
-func (d mut Deque[T]) pop_back() Option[T] {
+func (d mut Deque[T]) PopBack() Option[T] {
     if d.size == 0 {
         return Option[T].None
     }
@@ -149,7 +149,7 @@ func (d mut Deque[T]) pop_back() Option[T] {
     return Option[T].Some(v)
 }
 
-func (d Deque[T]) to_slice() []T {
+func (d Deque[T]) ToSlice() []T {
     var out []T = make([]T, 0)
     var cap i64 = len(d.buf)
     if cap == 0 {
@@ -163,7 +163,7 @@ func (d Deque[T]) to_slice() []T {
     return out
 }
 
-func (d mut Deque[T]) clear() {
+func (d mut Deque[T]) Clear() {
     d.buf = make([]T, 0)
     d.head = 0
     d.size = 0
@@ -178,19 +178,19 @@ type Heap[T] struct {
     less func(T, T) bool
 }
 
-func heap_new[T](less func(T, T) bool) Heap[T] {
+func HeapNew[T](less func(T, T) bool) Heap[T] {
     return Heap[T]{items: make([]T, 0), size: 0, less: less}
 }
 
-func (h Heap[T]) count() i64 {
+func (h Heap[T]) Count() i64 {
     return h.size
 }
 
-func (h Heap[T]) is_empty() bool {
+func (h Heap[T]) IsEmpty() bool {
     return h.size == 0
 }
 
-func (h Heap[T]) peek() Option[T] {
+func (h Heap[T]) Peek() Option[T] {
     if h.size == 0 {
         return Option[T].None
     }
@@ -233,7 +233,7 @@ func sift_down[T](mut xs []T, n i64, less func(T, T) bool) {
     }
 }
 
-func (h mut Heap[T]) push_item(v T) {
+func (h mut Heap[T]) PushItem(v T) {
     var n i64 = h.size
     if n < len(h.items) {
         set_at[T](mut h.items, n, v)
@@ -245,7 +245,7 @@ func (h mut Heap[T]) push_item(v T) {
     sift_up[T](mut h.items, n, cmp)
 }
 
-func (h mut Heap[T]) pop_item() Option[T] {
+func (h mut Heap[T]) PopItem() Option[T] {
     if h.size == 0 {
         return Option[T].None
     }
@@ -275,36 +275,36 @@ type Set[K] struct {
     m Map[K, i64]
 }
 
-func set_new[K]() Set[K] {
+func SetNew[K]() Set[K] {
     return Set[K]{m: make(Map[K, i64])}
 }
 
-func (s mut Set[K]) add(k K) {
+func (s mut Set[K]) Add(k K) {
     map_set(mut s.m, k, 1)
 }
 
-func (s mut Set[K]) remove(k K) {
+func (s mut Set[K]) Remove(k K) {
     map_del(mut s.m, k)
 }
 
-func (s Set[K]) has(k K) bool {
+func (s Set[K]) Has(k K) bool {
     return map_has(s.m, k) != 0
 }
 
-func (s Set[K]) count() i64 {
+func (s Set[K]) Count() i64 {
     return len(s.m)
 }
 
-func (s Set[K]) is_empty() bool {
+func (s Set[K]) IsEmpty() bool {
     return len(s.m) == 0
 }
 
-func (s Set[K]) values() []K {
+func (s Set[K]) Values() []K {
     return map_keys(s.m)
 }
 
-func set_union[K](a Set[K], b Set[K]) Set[K] {
-    var out = set_new[K]()
+func SetUnion[K](a Set[K], b Set[K]) Set[K] {
+    var out = SetNew[K]()
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
@@ -320,8 +320,8 @@ func set_union[K](a Set[K], b Set[K]) Set[K] {
     return out
 }
 
-func set_intersect[K](a Set[K], b Set[K]) Set[K] {
-    var out = set_new[K]()
+func SetIntersect[K](a Set[K], b Set[K]) Set[K] {
+    var out = SetNew[K]()
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
@@ -333,8 +333,8 @@ func set_intersect[K](a Set[K], b Set[K]) Set[K] {
     return out
 }
 
-func set_diff[K](a Set[K], b Set[K]) Set[K] {
-    var out = set_new[K]()
+func SetDiff[K](a Set[K], b Set[K]) Set[K] {
+    var out = SetNew[K]()
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
@@ -346,7 +346,7 @@ func set_diff[K](a Set[K], b Set[K]) Set[K] {
     return out
 }
 
-func set_is_subset[K](a Set[K], b Set[K]) bool {
+func SetIsSubset[K](a Set[K], b Set[K]) bool {
     var ka []K = map_keys(a.m)
     var i i64 = 0
     for i < len(ka) {
@@ -358,9 +358,9 @@ func set_is_subset[K](a Set[K], b Set[K]) bool {
     return true
 }
 
-func set_equal[K](a Set[K], b Set[K]) bool {
+func SetEqual[K](a Set[K], b Set[K]) bool {
     if len(a.m) != len(b.m) {
         return false
     }
-    return set_is_subset[K](a, b)
+    return SetIsSubset[K](a, b)
 }

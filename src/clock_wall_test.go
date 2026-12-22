@@ -36,14 +36,14 @@ func main(os OS) i64 {
 	}
 }
 
-// tls.dial checks certificate dates against Unix time: a certificate valid
+// tls.Dial checks certificate dates against Unix time: a certificate valid
 // 2025..2030 is accepted (uptime-based time made every real certificate "not yet valid").
 func TestTLSDialChecksValidityWithWallClock(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
 	const seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-	// Low-level server: tls.accept trips a Ref borrow check of its own, unrelated to dates.
+	// Low-level server: tls.Accept trips a Ref borrow check of its own, unrelated to dates.
 	server := fmt.Sprintf(`package main
 import "std/tls"
 import "std/crypto"
@@ -79,8 +79,8 @@ func read_record(n Net, c i64) []u8 {
 func main(os OS) i64 {
     io := os.io()
     n := os.net()
-    cert := crypto.x509_self_signed_ed25519(%q, "aion.local", "aion.local", 1735689600, 1893456000)
-    cfg := tls.tls_server_config(cert, %q, 0)
+    cert := crypto.X509SelfSignedEd25519(%q, "aion.local", "aion.local", 1735689600, 1893456000)
+    cfg := tls.NewTlsServerConfig(cert, %q, 0)
     l := n.listen(0)
     io.println("PORT=" + i64_to_str(n.port(l)))
     c := n.accept_timeout(l, 20000)
@@ -88,13 +88,13 @@ func main(os OS) i64 {
         return 1
     }
     _ = n.set_timeout(c, 20000)
-    sst, sflight, serr := tls.tls_server_process_client_hello(cfg, read_record(n, c), os.csprng_bytes(32), os.csprng_bytes(32))
-    if errors.is_err(serr) {
+    sst, sflight, serr := tls.TLSServerProcessClientHello(cfg, read_record(n, c), os.csprng_bytes(32), os.csprng_bytes(32))
+    if errors.IsErr(serr) {
         return 2
     }
     _ = n.write_bytes(c, sflight)
-    _, ferr := tls.tls_server_finish(sst, read_record(n, c))
-    if errors.is_err(ferr) {
+    _, ferr := tls.TLSServerFinish(sst, read_record(n, c))
+    if errors.IsErr(ferr) {
         return 3
     }
     return 0
@@ -108,11 +108,11 @@ func main(os OS) i64 {
     io := os.io()
     var args []str = os.args()
     port := str_to_i64(args[len(args) - 1])
-    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(%q))
-    cfg := tls.tls_client_config("aion.local", tls.TLS_AES_128_GCM_SHA256, root_pub)
-    _, err := tls.dial(os.net(), os.clock(), os, "127.0.0.1", port, cfg)
-    if errors.is_err(err) {
-        io.println("DIAL_ERR=" + err.error())
+    root_pub := crypto.HexToBytes(crypto.DerivePubkey(%q))
+    cfg := tls.NewTlsClientConfig("aion.local", tls.TLS_AES_128_GCM_SHA256, root_pub)
+    _, err := tls.Dial(os.net(), os.clock(), os, "127.0.0.1", port, cfg)
+    if errors.IsErr(err) {
+        io.println("DIAL_ERR=" + err.Error())
         return 1
     }
     io.println("DIAL_OK")
@@ -140,7 +140,7 @@ func main(os OS) i64 {
 	cout, cerr := exec.Command(cbin, port).CombinedOutput()
 	if cerr != nil || !strings.Contains(string(cout), "DIAL_OK") {
 		_ = scmd.Wait()
-		t.Fatalf("tls.dial with a currently valid certificate failed: %v %q (server: %v %q)", cerr, cout, scmd.ProcessState, serr.String())
+		t.Fatalf("tls.Dial with a currently valid certificate failed: %v %q (server: %v %q)", cerr, cout, scmd.ProcessState, serr.String())
 	}
 }
 

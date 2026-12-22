@@ -14,7 +14,7 @@ func is_safe_rel_path(rel str) bool {
     if n == 0 {
         return false
     }
-    if path.is_abs(rel) {
+    if path.IsAbs(rel) {
         return false
     }
     var i i64 = 0
@@ -26,7 +26,7 @@ func is_safe_rel_path(rel str) bool {
         }
         i++
     }
-    var c str = path.clean(rel)
+    var c str = path.Clean(rel)
     if c == ".." || len(c) >= 3 && str_slice(c, 0, 3) == "../" {
         return false
     }
@@ -51,139 +51,139 @@ func path_depth_nonneg(rel str) i64
     return d
 }
 
-func exists(d Dir, rel str) bool {
+func Exists(d Dir, rel str) bool {
     if !is_safe_rel_path(rel) {
         return false
     }
     return d.exists(rel) != 0
 }
 
-func read_file(d Dir, rel str) (str, Error) {
+func ReadFile(d Dir, rel str) (str, Error) {
     if !is_safe_rel_path(rel) {
-        return "", errors.permission("unsafe relative path: " + rel)
+        return "", errors.Permission("unsafe relative path: " + rel)
     }
     if d.exists(rel) == 0 {
-        return "", errors.not_found(rel)
+        return "", errors.NotFound(rel)
     }
-    return d.read_str(rel), errors.ok()
+    return d.read_str(rel), errors.OK()
 }
 
-func read_bytes(d Dir, rel str) ([]u8, Error) {
+func ReadBytes(d Dir, rel str) ([]u8, Error) {
     if !is_safe_rel_path(rel) {
-        return make([]u8, 0), errors.permission("unsafe relative path: " + rel)
+        return make([]u8, 0), errors.Permission("unsafe relative path: " + rel)
     }
     if d.exists(rel) == 0 {
-        return make([]u8, 0), errors.not_found(rel)
+        return make([]u8, 0), errors.NotFound(rel)
     }
-    return d.read_bytes(rel), errors.ok()
+    return d.read_bytes(rel), errors.OK()
 }
 
-func write_file(d Dir, rel str, content str) Error {
+func WriteFile(d Dir, rel str, content str) Error {
     if !is_safe_rel_path(rel) {
-        return errors.permission("unsafe relative path: " + rel)
+        return errors.Permission("unsafe relative path: " + rel)
     }
     rc := d.write_str(rel, content)
     if rc < 0 {
-        return errors.err("write failed: " + rel)
+        return errors.Err("write failed: " + rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func write_bytes(d Dir, rel str, data []u8) Error {
+func WriteBytes(d Dir, rel str, data []u8) Error {
     if !is_safe_rel_path(rel) {
-        return errors.permission("unsafe relative path: " + rel)
+        return errors.Permission("unsafe relative path: " + rel)
     }
     rc := d.write_bytes(rel, data)
     if rc < 0 {
-        return errors.err("write_bytes failed: " + rel)
+        return errors.Err("write_bytes failed: " + rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
 type FileInfo struct {
-    name str
-    size i64
-    is_dir bool
-    mtime_ms i64
+    Name str
+    Size i64
+    IsDir bool
+    MtimeMs i64
 }
 
-func stat(d Dir, rel str) (FileInfo, Error) {
+func Stat(d Dir, rel str) (FileInfo, Error) {
     if !is_safe_rel_path(rel) {
-        return FileInfo{}, errors.permission("unsafe relative path: " + rel)
+        return FileInfo{}, errors.Permission("unsafe relative path: " + rel)
     }
     var isd i64 = d.stat_is_dir(rel)
     if isd < 0 {
-        return FileInfo{}, errors.not_found(rel)
+        return FileInfo{}, errors.NotFound(rel)
     }
     var sz i64 = d.file_size(rel)
     var mt i64 = d.stat_mtime_ms(rel)
     return FileInfo{
-        name: path.base(rel),
-        size: sz,
-        is_dir: isd != 0,
-        mtime_ms: mt,
-    }, errors.ok()
+        Name: path.Base(rel),
+        Size: sz,
+        IsDir: isd != 0,
+        MtimeMs: mt,
+    }, errors.OK()
 }
 
-func mkdir_all(d Dir, rel str) Error {
+func MkdirAll(d Dir, rel str) Error {
     if !is_safe_rel_path(rel) {
-        return errors.permission("unsafe relative path: " + rel)
+        return errors.Permission("unsafe relative path: " + rel)
     }
     if d.mkdir_all(rel) < 0 {
-        return errors.err("mkdir_all failed: " + rel)
+        return errors.Err("mkdir_all failed: " + rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func remove(d Dir, rel str) Error {
+func Remove(d Dir, rel str) Error {
     if !is_safe_rel_path(rel) {
-        return errors.permission("unsafe relative path: " + rel)
+        return errors.Permission("unsafe relative path: " + rel)
     }
     if d.remove(rel) < 0 {
-        return errors.err("remove failed: " + rel)
+        return errors.Err("remove failed: " + rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func rename(d Dir, old_rel str, new_rel str) Error {
+func Rename(d Dir, old_rel str, new_rel str) Error {
     if !is_safe_rel_path(old_rel) || !is_safe_rel_path(new_rel) {
-        return errors.permission("unsafe relative path in rename")
+        return errors.Permission("unsafe relative path in rename")
     }
     if d.rename(old_rel, new_rel) < 0 {
-        return errors.err("rename failed: " + old_rel + " -> " + new_rel)
+        return errors.Err("rename failed: " + old_rel + " -> " + new_rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func write_atomic(d Dir, rel str, data []u8) Error {
+func WriteAtomic(d Dir, rel str, data []u8) Error {
     if !is_safe_rel_path(rel) {
-        return errors.permission("unsafe relative path: " + rel)
+        return errors.Permission("unsafe relative path: " + rel)
     }
     if d.write_atomic(rel, data) < 0 {
-        return errors.err("write_atomic failed: " + rel)
+        return errors.Err("write_atomic failed: " + rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func read_dir(d Dir) []str {
+func ReadDir(d Dir) []str {
     return d.list()
 }
 
-func read_dir_at(d Dir, rel str) ([]str, Error) {
+func ReadDirAt(d Dir, rel str) ([]str, Error) {
     if rel == "." || rel == "" {
-        return d.list(), errors.ok()
+        return d.list(), errors.OK()
     }
     if !is_safe_rel_path(rel) {
-        return make([]str, 0), errors.permission("unsafe relative path: " + rel)
+        return make([]str, 0), errors.Permission("unsafe relative path: " + rel)
     }
-    return d.list_dir(rel), errors.ok()
+    return d.list_dir(rel), errors.OK()
 }
 
-func sub(d Dir, rel str) (Dir, Error) {
+func Sub(d Dir, rel str) (Dir, Error) {
     if !is_safe_rel_path(rel) {
-        return d, errors.permission("unsafe sub-dir path: " + rel)
+        return d, errors.Permission("unsafe sub-dir path: " + rel)
     }
-    return d.sub(rel), errors.ok()
+    return d.sub(rel), errors.OK()
 }
 
 func walk_dir_rec(d Dir, prefix str, depth i64, mut out []str) {
@@ -208,7 +208,7 @@ func walk_dir_rec(d Dir, prefix str, depth i64, mut out []str) {
     }
 }
 
-func walk(d Dir) []str {
+func Walk(d Dir) []str {
     var out []str = make([]str, 0)
     walk_dir_rec(d, "", 0, mut out)
     return out

@@ -1,23 +1,23 @@
 package fmt
 
 func test_sprint_and_sprintf() {
-    assert(sprint_i64(-7) == "-7", "sprint_i64")
-    assert(sprint_bool(true) == "true", "sprint_bool true")
-    assert(sprint_bool(false) == "false", "sprint_bool false")
-    assert(sprint_kv("k", "v") == "k=v", "sprint_kv")
-    assert(sprintf1("hello %s!", "aion") == "hello aion!", "sprintf1")
-    assert(sprintf2("%s=%s", "ver", "0.7") == "ver=0.7", "sprintf2")
-    assert(sprintf3("%s:%s:%s", "a", "b", "c") == "a:b:c", "sprintf3")
-    assert(sprint_hex(255, false) == "ff" && sprint_hex(255, true) == "FF", "sprint_hex")
-    assert(pad_left("42", 5, "0") == "00042", "pad_left")
-    assert(pad_right("hi", 5, ".") == "hi...", "pad_right")
+    assert(SprintI64(-7) == "-7", "sprint_i64")
+    assert(SprintBool(true) == "true", "sprint_bool true")
+    assert(SprintBool(false) == "false", "sprint_bool false")
+    assert(SprintKv("k", "v") == "k=v", "sprint_kv")
+    assert(Sprintf1("hello %s!", "aion") == "hello aion!", "sprintf1")
+    assert(Sprintf2("%s=%s", "ver", "0.7") == "ver=0.7", "sprintf2")
+    assert(Sprintf3("%s:%s:%s", "a", "b", "c") == "a:b:c", "sprintf3")
+    assert(SprintHex(255, false) == "ff" && SprintHex(255, true) == "FF", "sprint_hex")
+    assert(PadLeft("42", 5, "0") == "00042", "pad_left")
+    assert(PadRight("hi", 5, ".") == "hi...", "pad_right")
 
     var fa []FmtArg = make([]FmtArg, 0)
     push(mut fa, FmtArg.Str("tm2"))
     push(mut fa, FmtArg.Int(42))
     push(mut fa, FmtArg.Int(255))
     push(mut fa, FmtArg.Bool(true))
-    out := format("node=%q h=%d hex=0x%X ok=%t 100%%", fa)
+    out := Format("node=%q h=%d hex=0x%X ok=%t 100%%", fa)
     assert(out == "node=\"tm2\" h=42 hex=0xFF ok=true 100%", "typed format")
 }
 
@@ -26,7 +26,7 @@ type FmtPoint struct {
     y i64
 }
 
-func (p FmtPoint) to_str() str {
+func (p FmtPoint) ToStr() str {
     return "(" + i64_to_str(p.x) + "," + i64_to_str(p.y) + ")"
 }
 
@@ -39,35 +39,35 @@ func test_fmt_v2_specifiers_and_display() {
     push(mut a1, "5")
     push(mut a1, "3.14159")
     push(mut a1, "hi")
-    var r1 str = sprintf_spec("n=%04d hex=%04x HEX=%X oct=%o bin=%b pi=%.2f pad=[%-5s] 100%%", a1)
+    var r1 str = SprintfSpec("n=%04d hex=%04x HEX=%X oct=%o bin=%b pi=%.2f pad=[%-5s] 100%%", a1)
     assert(r1 == "n=0007 hex=00ff HEX=FF oct=10 bin=101 pi=3.14 pad=[hi   ] 100%", "sprintf_spec: " + r1)
 
     var a2 []str = make([]str, 0)
     push(mut a2, "-7")
     push(mut a2, "ok")
-    assert(sprintf_spec("%04d %q", a2) == "-007 \"ok\"", "sprintf_spec neg zero pad & quote")
+    assert(SprintfSpec("%04d %q", a2) == "-007 \"ok\"", "sprintf_spec neg zero pad & quote")
 
-    assert(format_f64_prec(12.3456, 3) == "12.346", "format_f64_prec")
-    assert(format_f64_prec(-0.5, 1) == "-0.5", "format_f64_prec neg")
+    assert(FormatF64Prec(12.3456, 3) == "12.346", "format_f64_prec")
+    assert(FormatF64Prec(-0.5, 1) == "-0.5", "format_f64_prec neg")
 
     var pt FmtPoint = FmtPoint{x: 3, y: 4}
-    assert(display(pt) == "(3,4)", "Display interface")
+    assert(DisplayText(pt) == "(3,4)", "Display interface")
 }
 
 func one(spec str, arg str) str {
     var a []str = make([]str, 0)
     push(mut a, arg)
-    return sprintf_spec(spec, a)
+    return SprintfSpec(spec, a)
 }
 
 func test_float_digits_are_exact() {
     assert(one("%f", "1e13") == "10000000000000.000000", "1e13")
     assert(one("%.3f", "1e22") == "10000000000000000000000.000", "1e22")
-    assert(format_f64_prec(12345678.5, 12) == "12345678.500000000000", "12 decimals")
-    assert(format_f64_prec(0.1, 20) == "0.10000000000000000555", "exact binary value")
-    assert(format_f64_prec(2.5, 0) == "2" && format_f64_prec(3.5, 0) == "4", "half to even")
-    assert(format_f64_prec(9.995, 2) == "9.99" && format_f64_prec(999.96, 1) == "1000.0", "carry")
-    assert(format_f64_prec(-0.0, 1) == "-0.0" && format_f64_prec(0.0, 0) == "0", "zero")
+    assert(FormatF64Prec(12345678.5, 12) == "12345678.500000000000", "12 decimals")
+    assert(FormatF64Prec(0.1, 20) == "0.10000000000000000555", "exact binary value")
+    assert(FormatF64Prec(2.5, 0) == "2" && FormatF64Prec(3.5, 0) == "4", "half to even")
+    assert(FormatF64Prec(9.995, 2) == "9.99" && FormatF64Prec(999.96, 1) == "1000.0", "carry")
+    assert(FormatF64Prec(-0.0, 1) == "-0.0" && FormatF64Prec(0.0, 0) == "0", "zero")
 }
 
 func test_bad_numbers_are_visible() {

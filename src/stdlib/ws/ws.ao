@@ -191,28 +191,28 @@ func ws_b64_encode(data []u8) str {
     return bytes_to_str(out)
 }
 
-// ws_accept_key computes RFC 6455 Section 1.3 `Sec-WebSocket-Accept`.
-func ws_accept_key(sec_key str) str {
+// WsAcceptKey computes RFC 6455 Section 1.3 `Sec-WebSocket-Accept`.
+func WsAcceptKey(sec_key str) str {
     guid := "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     digest := sha1_sum(str_to_bytes(sec_key + guid))
     return ws_b64_encode(digest)
 }
 
-func ws_handshake_response(sec_key str) str {
-    acc := ws_accept_key(sec_key)
+func WsHandshakeResponse(sec_key str) str {
+    acc := WsAcceptKey(sec_key)
     return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acc + "\r\n\r\n"
 }
 
 // --- RFC 6455 Frame Codec ---
 
 type WSFrame struct {
-    fin     bool
-    opcode  i64
-    masked  bool
-    payload []u8
+    Fin     bool
+    Opcode  i64
+    Masked  bool
+    Payload []u8
 }
 
-func ws_encode_frame(opcode i64, payload []u8, masked bool, mask_key []u8) []u8 {
+func WsEncodeFrame(opcode i64, payload []u8, masked bool, mask_key []u8) []u8 {
     var out []u8 = make([]u8, 0)
     plen := len(payload)
     push(mut out, u8(0x80 | (opcode & 0x0f)))
@@ -259,27 +259,27 @@ func ws_encode_frame(opcode i64, payload []u8, masked bool, mask_key []u8) []u8 
     return out
 }
 
-func ws_encode_text(msg str) []u8 {
-    return ws_encode_frame(WS_TEXT, str_to_bytes(msg), false, make([]u8, 0))
+func WsEncodeText(msg str) []u8 {
+    return WsEncodeFrame(WS_TEXT, str_to_bytes(msg), false, make([]u8, 0))
 }
 
-func ws_encode_pong(payload []u8) []u8 {
-    return ws_encode_frame(WS_PONG, payload, false, make([]u8, 0))
+func WsEncodePong(payload []u8) []u8 {
+    return WsEncodeFrame(WS_PONG, payload, false, make([]u8, 0))
 }
 
-func ws_encode_close() []u8 {
-    return ws_encode_frame(WS_CLOSE, make([]u8, 0), false, make([]u8, 0))
+func WsEncodeClose() []u8 {
+    return WsEncodeFrame(WS_CLOSE, make([]u8, 0), false, make([]u8, 0))
 }
 
 func ws_is_control(opcode i64) bool {
     return opcode == WS_CLOSE || opcode == WS_PING || opcode == WS_PONG
 }
 
-// ws_decode_frame decodes one RFC 6455 frame, returning `(frame, bytes_consumed, ok)`.
+// WsDecodeFrame decodes one RFC 6455 frame, returning `(frame, bytes_consumed, ok)`.
 // When ok is false, bytes_consumed is 0 if more bytes are needed and -1 if the frame is not
 // allowed and the connection must be closed.
-func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
-    empty := WSFrame{fin: false, opcode: 0, masked: false, payload: make([]u8, 0)}
+func WsDecodeFrame(buf []u8) (WSFrame, i64, bool) {
+    empty := WSFrame{Fin: false, Opcode: 0, Masked: false, Payload: make([]u8, 0)}
     // Bytes after the first frame do not count against its size.
     var blen i64 = len(buf)
     if blen < 2 {
@@ -375,5 +375,5 @@ func ws_decode_frame(buf []u8) (WSFrame, i64, bool) {
         payload[i] = u8(v)
         i++
     }
-    return WSFrame{fin: fin, opcode: opcode, masked: masked, payload: payload}, off + plen, true
+    return WSFrame{Fin: fin, Opcode: opcode, Masked: masked, Payload: payload}, off + plen, true
 }

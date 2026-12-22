@@ -3,21 +3,21 @@ package rand
 import "std/result"
 
 func test_deterministic_rng_uuid_and_shuffle() {
-    var r1 = new_seeded(u64(42))
-    var r2 = new_seeded(u64(42))
-    assert(r1.next_u64() == r2.next_u64(), "replayable u64")
-    assert(r1.int_range(10, 20) == r2.int_range(10, 20), "replayable range")
+    var r1 = NewSeeded(u64(42))
+    var r2 = NewSeeded(u64(42))
+    assert(r1.NextU64() == r2.NextU64(), "replayable u64")
+    assert(r1.IntRange(10, 20) == r2.IntRange(10, 20), "replayable range")
 
     var i i64 = 0
     for i < 20 {
-        v := r1.int_range(10, 20)
+        v := r1.IntRange(10, 20)
         assert(v >= 10 && v < 20, "range bounds")
-        fv := r1.next_f64()
+        fv := r1.NextF64()
         assert(fv >= 0.0 && fv < 1.0, "f64 [0, 1)")
         i++
     }
 
-    u := r1.uuid_v4()
+    u := r1.UUIDV4()
     assert(len(u) == 36, "uuid len 36")
     assert(str_byte(u, 8) == 45 && str_byte(u, 13) == 45 && str_byte(u, 14) == 52, "uuid v4 marker '4'")
 
@@ -27,7 +27,7 @@ func test_deterministic_rng_uuid_and_shuffle() {
         push(mut xs, i)
         i++
     }
-    shuffle_rng(mut r1, mut xs)
+    ShuffleRng(mut r1, mut xs)
     var sum i64 = 0
     i = 0
     for i < 10 {
@@ -35,20 +35,20 @@ func test_deterministic_rng_uuid_and_shuffle() {
         i++
     }
     assert(sum == 45, "shuffle preserves elements")
-    assert(result.is_some(choice_rng(mut r1, xs)), "choice_rng non-empty")
+    assert(result.IsSome(ChoiceRng(mut r1, xs)), "choice_rng non-empty")
     var empty []i64 = make([]i64, 0)
-    assert(result.is_none(choice_rng(mut r1, empty)), "choice_rng empty")
+    assert(result.IsNone(ChoiceRng(mut r1, empty)), "choice_rng empty")
 }
 
 func test_int_range_wide() {
-    var r = new_seeded(u64(7))
+    var r = NewSeeded(u64(7))
     lo := -9223372036854775807
     hi := 9223372036854775807
     var neg i64 = 0
     var same i64 = 0
     var i i64 = 0
     for i < 1000 {
-        v := r.int_range(lo, hi)
+        v := r.IntRange(lo, hi)
         assert(v >= lo && v < hi, "inside the range")
         if v < 0 {
             neg++
@@ -56,7 +56,7 @@ func test_int_range_wide() {
         if v == lo {
             same++
         }
-        w := r.int_range(-5000000000000000000, 5000000000000000000)
+        w := r.IntRange(-5000000000000000000, 5000000000000000000)
         assert(w >= -5000000000000000000 && w < 5000000000000000000, "inside a range over half of i64")
         i++
     }

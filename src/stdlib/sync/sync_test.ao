@@ -2,61 +2,61 @@ package sync
 
 func test_waitgroup_once_atomic_and_event() {
     // 1. WaitGroup + AtomicI64 across 4 worker threads
-    wg := wg_new()
-    counter := atomic_i64_new(0)
-    once := once_new()
-    once_runs := atomic_i64_new(0)
+    wg := WgNew()
+    counter := AtomicI64New(0)
+    once := OnceNew()
+    once_runs := AtomicI64New(0)
 
-    assert(wg_add(wg, 4), "wg_add 4")
+    assert(WgAdd(wg, 4), "wg_add 4")
     t1 := thread_spawn(func() i64 {
-        _ = once_do(once, func() i64 {
-            _ = atomic_add(once_runs, 1)
+        _ = OnceDo(once, func() i64 {
+            _ = AtomicAdd(once_runs, 1)
             return 0
         })
-        _ = atomic_add(counter, 10)
-        _ = wg_done(wg)
+        _ = AtomicAdd(counter, 10)
+        _ = WgDone(wg)
         return 0
     })
     t2 := thread_spawn(func() i64 {
-        _ = once_do(once, func() i64 {
-            _ = atomic_add(once_runs, 1)
+        _ = OnceDo(once, func() i64 {
+            _ = AtomicAdd(once_runs, 1)
             return 0
         })
-        _ = atomic_add(counter, 20)
-        _ = wg_done(wg)
+        _ = AtomicAdd(counter, 20)
+        _ = WgDone(wg)
         return 0
     })
     t3 := thread_spawn(func() i64 {
-        _ = atomic_add(counter, 30)
-        _ = wg_done(wg)
+        _ = AtomicAdd(counter, 30)
+        _ = WgDone(wg)
         return 0
     })
     t4 := thread_spawn(func() i64 {
-        _ = atomic_add(counter, 40)
-        _ = wg_done(wg)
+        _ = AtomicAdd(counter, 40)
+        _ = WgDone(wg)
         return 0
     })
 
-    assert(wg_wait_timeout(wg, 2000), "wg_wait_timeout succeeds")
+    assert(WgWaitTimeout(wg, 2000), "wg_wait_timeout succeeds")
     assert(thread_join(t1) == 0 && thread_join(t2) == 0 && thread_join(t3) == 0 && thread_join(t4) == 0, "join workers")
-    assert(atomic_load(counter) == 100, "atomic counter == 100")
-    assert(atomic_load(once_runs) == 1, "once ran exactly once")
-    assert(atomic_cas(counter, 100, 250), "cas 100->250")
-    assert(!atomic_cas(counter, 100, 300), "cas stale rejected")
-    assert(atomic_load(counter) == 250, "atomic counter == 250")
+    assert(AtomicLoad(counter) == 100, "atomic counter == 100")
+    assert(AtomicLoad(once_runs) == 1, "once ran exactly once")
+    assert(AtomicCas(counter, 100, 250), "cas 100->250")
+    assert(!AtomicCas(counter, 100, 300), "cas stale rejected")
+    assert(AtomicLoad(counter) == 250, "atomic counter == 250")
 
-    // 2. Event latch works with chan_select and event_wait
-    ev := event_new()
-    assert(!event_is_set(ev), "event initially unset")
-    assert(!event_wait(ev, 10), "event_wait times out when unset")
+    // 2. Event latch works with chan_select and EventWait
+    ev := EventNew()
+    assert(!EventIsSet(ev), "event initially unset")
+    assert(!EventWait(ev, 10), "event_wait times out when unset")
     setter := thread_spawn(func() i64 {
         _ = sleep_ms(10)
-        _ = event_set(ev)
+        _ = EventSet(ev)
         return 0
     })
     ch_other := make(Chan[i64], 1)
-    idx := chan_select(2000, event_chan(ev), ch_other)
-    assert(idx == 0 && event_is_set(ev), "chan_select woke on event")
+    idx := chan_select(2000, EventChan(ev), ch_other)
+    assert(idx == 0 && EventIsSet(ev), "chan_select woke on event")
     assert(thread_join(setter) == 0, "join setter")
 }
 
@@ -64,30 +64,30 @@ func test_mutex_box_rwlock_and_semaphore() {
     assert(clamp_permits(0) == 1 && clamp_permits(4) == 4, "clamp_permits")
 
     // MutexBox[i64]
-    var mb = mutex_box_new[i64](10)
-    assert(mb.get() == 10, "mutex_box init")
-    mb.set(25)
-    assert(mb.get() == 25, "mutex_box set")
-    var v2 i64 = mb.update(func(x i64) i64 { return x + 17 })
-    assert(v2 == 42 && mb.get() == 42, "mutex_box update")
+    var mb = MutexBoxNew[i64](10)
+    assert(mb.Get() == 10, "mutex_box init")
+    mb.Set(25)
+    assert(mb.Get() == 25, "mutex_box set")
+    var v2 i64 = mb.Update(func(x i64) i64 { return x + 17 })
+    assert(v2 == 42 && mb.Get() == 42, "mutex_box update")
 
     // RwLock[str]
-    var rw = rwlock_new[str]("alpha")
-    assert(rw.read() == "alpha", "rwlock read")
-    rw.write("beta")
-    assert(rw.read() == "beta", "rwlock write")
-    var s2 str = rw.update(func(s str) str { return s + "-v2" })
-    assert(s2 == "beta-v2" && rw.read() == "beta-v2", "rwlock update")
+    var rw = RwLockNew[str]("alpha")
+    assert(rw.Read() == "alpha", "rwlock read")
+    rw.Write("beta")
+    assert(rw.Read() == "beta", "rwlock write")
+    var s2 str = rw.Update(func(s str) str { return s + "-v2" })
+    assert(s2 == "beta-v2" && rw.Read() == "beta-v2", "rwlock update")
 
     // Semaphore
-    var sem = semaphore_new(2)
-    assert(sem.available() == 2, "sem avail 2")
-    assert(sem.try_acquire(), "sem acq 1")
-    assert(sem.try_acquire(), "sem acq 2")
-    assert(!sem.try_acquire(), "sem full")
-    assert(!sem.acquire_timeout(5), "sem timeout when empty")
-    assert(sem.release(), "sem release")
-    assert(sem.available() == 1, "sem avail 1")
-    assert(sem.acquire(), "sem acq after release")
-    assert(sem.release() && sem.release(), "sem restore")
+    var sem = SemaphoreNew(2)
+    assert(sem.Available() == 2, "sem avail 2")
+    assert(sem.TryAcquire(), "sem acq 1")
+    assert(sem.TryAcquire(), "sem acq 2")
+    assert(!sem.TryAcquire(), "sem full")
+    assert(!sem.AcquireTimeout(5), "sem timeout when empty")
+    assert(sem.Release(), "sem release")
+    assert(sem.Available() == 1, "sem avail 1")
+    assert(sem.Acquire(), "sem acq after release")
+    assert(sem.Release() && sem.Release(), "sem restore")
 }

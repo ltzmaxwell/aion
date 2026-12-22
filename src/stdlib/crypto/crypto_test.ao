@@ -1,26 +1,26 @@
 package crypto
 
 func test_subtle_and_sha_vectors() {
-    assert(constant_time_byte_eq(u8(42), u8(42)) == 1, "ct byte eq true")
-    assert(constant_time_byte_eq(u8(42), u8(43)) == 0, "ct byte eq false")
-    assert(constant_time_byte_eq(u8(0), u8(255)) == 0, "ct byte eq 0 vs 255")
-    assert(constant_time_select(1, 100, 200) == 100, "ct select 1")
-    assert(constant_time_select(0, 100, 200) == 200, "ct select 0")
-    assert(constant_time_eq(str_to_bytes("secret"), str_to_bytes("secret")), "ct eq true")
-    assert(!constant_time_eq(str_to_bytes("secret"), str_to_bytes("secrex")), "ct eq false")
+    assert(ConstantTimeByteEq(u8(42), u8(42)) == 1, "ct byte eq true")
+    assert(ConstantTimeByteEq(u8(42), u8(43)) == 0, "ct byte eq false")
+    assert(ConstantTimeByteEq(u8(0), u8(255)) == 0, "ct byte eq 0 vs 255")
+    assert(ConstantTimeSelect(1, 100, 200) == 100, "ct select 1")
+    assert(ConstantTimeSelect(0, 100, 200) == 200, "ct select 0")
+    assert(ConstantTimeEq(str_to_bytes("secret"), str_to_bytes("secret")), "ct eq true")
+    assert(!ConstantTimeEq(str_to_bytes("secret"), str_to_bytes("secrex")), "ct eq false")
 
     // FIPS 180-4 SHA-256 & SHA-512
-    assert(sha256_sum_hex(str_to_bytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 abc")
-    assert(sha512_sum_hex(make([]u8, 0)) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", "SHA-512 empty")
-    assert(sha512_sum_hex(str_to_bytes("abc")) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512 abc")
+    assert(Sha256SumHex(str_to_bytes("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "SHA-256 abc")
+    assert(Sha512SumHex(make([]u8, 0)) == "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e", "SHA-512 empty")
+    assert(Sha512SumHex(str_to_bytes("abc")) == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "SHA-512 abc")
 }
 
 func test_hmac_hkdf_and_chacha20_rfcs() {
     // RFC 4231 Test Case 2 (HMAC-SHA256 & HMAC-SHA512)
-    h256 := bytes_to_hex(hmac_sha256(str_to_bytes("Jefe"), str_to_bytes("what do ya want for nothing?")))
+    h256 := BytesToHex(HmacSha256(str_to_bytes("Jefe"), str_to_bytes("what do ya want for nothing?")))
     assert(h256 == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "RFC 4231 HMAC-SHA256 TC2")
 
-    h512 := bytes_to_hex(hmac_sha512(str_to_bytes("Jefe"), str_to_bytes("what do ya want for nothing?")))
+    h512 := BytesToHex(HmacSha512(str_to_bytes("Jefe"), str_to_bytes("what do ya want for nothing?")))
     assert(h512 == "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737", "RFC 4231 HMAC-SHA512 TC2")
 
     // RFC 5869 Test Case 1 (HKDF-SHA256)
@@ -42,10 +42,10 @@ func test_hmac_hkdf_and_chacha20_rfcs() {
         push(mut info, u8(0xf0 + i))
         i++
     }
-    prk := hkdf_extract_sha256(salt, ikm)
-    assert(bytes_to_hex(prk) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5", "RFC 5869 PRK")
-    okm, ok := hkdf_expand_sha256(prk, info, 42)
-    assert(ok && bytes_to_hex(okm) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "RFC 5869 OKM")
+    prk := HkdfExtractSha256(salt, ikm)
+    assert(BytesToHex(prk) == "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5", "RFC 5869 PRK")
+    okm, ok := HkdfExpandSha256(prk, info, 42)
+    assert(ok && BytesToHex(okm) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", "RFC 5869 OKM")
 
     // RFC 8439 Section 2.4.2 ChaCha20 vector
     var key []u8 = make([]u8, 0)
@@ -54,41 +54,41 @@ func test_hmac_hkdf_and_chacha20_rfcs() {
         push(mut key, u8(i))
         i++
     }
-    nonce := hex_to_bytes("000000000000004a00000000")
+    nonce := HexToBytes("000000000000004a00000000")
     pt := str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
-    ct, cok := chacha20_xor(key, nonce, u32(1), pt)
+    ct, cok := Chacha20Xor(key, nonce, u32(1), pt)
     assert(cok, "chacha20 encrypt ok")
     want_prefix := "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
-    assert(str_slice(bytes_to_hex(ct), 0, 128) == want_prefix, "RFC 8439 ChaCha20 vector")
-    dec, dok := chacha20_xor(key, nonce, u32(1), ct)
-    assert(dok && constant_time_eq(dec, pt), "chacha20 decrypt roundtrip")
+    assert(str_slice(BytesToHex(ct), 0, 128) == want_prefix, "RFC 8439 ChaCha20 vector")
+    dec, dok := Chacha20Xor(key, nonce, u32(1), ct)
+    assert(dok && ConstantTimeEq(dec, pt), "chacha20 decrypt roundtrip")
 }
 
 func test_poly1305_and_aead_rfc8439() {
     // RFC 8439 Section 2.5.2 Poly1305 Test Vector
-    pkey := hex_to_bytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+    pkey := HexToBytes("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
     pmsg := str_to_bytes("Cryptographic Forum Research Group")
-    tag, ok := poly1305_mac(pkey, pmsg)
+    tag, ok := Poly1305Mac(pkey, pmsg)
     assert(ok, "poly1305 ok")
-    assert(bytes_to_hex(tag) == "a8061dc1305136c6c22b8baf0c0127a9", "RFC 8439 Poly1305 vector")
-    assert(poly1305_verify(pkey, pmsg, tag), "poly1305 verify true")
-    var bad_tag []u8 = hex_to_bytes("a8061dc1305136c6c22b8baf0c0127a8")
-    assert(!poly1305_verify(pkey, pmsg, bad_tag), "poly1305 verify tampered")
+    assert(BytesToHex(tag) == "a8061dc1305136c6c22b8baf0c0127a9", "RFC 8439 Poly1305 vector")
+    assert(Poly1305Verify(pkey, pmsg, tag), "poly1305 verify true")
+    var bad_tag []u8 = HexToBytes("a8061dc1305136c6c22b8baf0c0127a8")
+    assert(!Poly1305Verify(pkey, pmsg, bad_tag), "poly1305 verify tampered")
 
     // RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD Test Vector
-    akey := hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
-    anonce := hex_to_bytes("070000004041424344454647")
-    aad := hex_to_bytes("50515253c0c1c2c3c4c5c6c7")
+    akey := HexToBytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    anonce := HexToBytes("070000004041424344454647")
+    aad := HexToBytes("50515253c0c1c2c3c4c5c6c7")
     pt := str_to_bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
-    sealed, sok := chacha20poly1305_seal(akey, anonce, pt, aad)
+    sealed, sok := Chacha20poly1305Seal(akey, anonce, pt, aad)
     assert(sok && len(sealed) == aead_sealed_len(len(pt)), "aead seal ok")
 
     want_ct := "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"
     want_tag := "1ae10b594f09e26a7e902ecbd0600691"
-    assert(bytes_to_hex(sealed) == want_ct + want_tag, "RFC 8439 Section 2.8.2 AEAD vector")
+    assert(BytesToHex(sealed) == want_ct + want_tag, "RFC 8439 Section 2.8.2 AEAD vector")
 
-    opened, ook := chacha20poly1305_open(akey, anonce, sealed, aad)
-    assert(ook && constant_time_eq(opened, pt), "aead open roundtrip")
+    opened, ook := Chacha20poly1305Open(akey, anonce, sealed, aad)
+    assert(ook && ConstantTimeEq(opened, pt), "aead open roundtrip")
 
     // Tamper ciphertext & tamper AAD must both fail authentication
     var bad_sealed []u8 = make([]u8, len(sealed))
@@ -98,123 +98,123 @@ func test_poly1305_and_aead_rfc8439() {
         i++
     }
     bad_sealed[0] = u8(i64(bad_sealed[0]) ^ 1)
-    _, bad_ct_ok := chacha20poly1305_open(akey, anonce, bad_sealed, aad)
+    _, bad_ct_ok := Chacha20poly1305Open(akey, anonce, bad_sealed, aad)
     assert(!bad_ct_ok, "aead rejects tampered ciphertext")
 
-    bad_aad := hex_to_bytes("50515253c0c1c2c3c4c5c6c8")
-    _, bad_aad_ok := chacha20poly1305_open(akey, anonce, sealed, bad_aad)
+    bad_aad := HexToBytes("50515253c0c1c2c3c4c5c6c8")
+    _, bad_aad_ok := Chacha20poly1305Open(akey, anonce, sealed, bad_aad)
     assert(!bad_aad_ok, "aead rejects tampered AAD")
 }
 
 func test_x25519_rfc7748_and_csprng() {
     // RFC 7748 Section 5.2 Test Vector 1
-    s1 := hex_to_bytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
-    u1 := hex_to_bytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
-    out1, ok1 := x25519_scalar_mult(s1, u1)
-    assert(ok1 && bytes_to_hex(out1) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", "RFC 7748 5.2 TV1")
+    s1 := HexToBytes("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+    u1 := HexToBytes("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+    out1, ok1 := X25519ScalarMult(s1, u1)
+    assert(ok1 && BytesToHex(out1) == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552", "RFC 7748 5.2 TV1")
 
     // RFC 7748 Section 5.2 Test Vector 2
-    s2 := hex_to_bytes("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d")
-    u2 := hex_to_bytes("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")
-    out2, ok2 := x25519_scalar_mult(s2, u2)
-    assert(ok2 && bytes_to_hex(out2) == "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957", "RFC 7748 5.2 TV2")
+    s2 := HexToBytes("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d")
+    u2 := HexToBytes("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493")
+    out2, ok2 := X25519ScalarMult(s2, u2)
+    assert(ok2 && BytesToHex(out2) == "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957", "RFC 7748 5.2 TV2")
 
     // RFC 7748 Section 6.1 Diffie-Hellman Test Vector (Alice & Bob)
-    a_priv := hex_to_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
-    b_priv := hex_to_bytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
-    a_pub, aok := x25519_pubkey(a_priv)
-    b_pub, bok := x25519_pubkey(b_priv)
-    assert(aok && bytes_to_hex(a_pub) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "RFC 7748 Alice pub")
-    assert(bok && bytes_to_hex(b_pub) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "RFC 7748 Bob pub")
+    a_priv := HexToBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    b_priv := HexToBytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    a_pub, aok := X25519Pubkey(a_priv)
+    b_pub, bok := X25519Pubkey(b_priv)
+    assert(aok && BytesToHex(a_pub) == "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", "RFC 7748 Alice pub")
+    assert(bok && BytesToHex(b_pub) == "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", "RFC 7748 Bob pub")
 
-    ab, abok := x25519_dh(a_priv, b_pub)
-    ba, baok := x25519_dh(b_priv, a_pub)
+    ab, abok := X25519Dh(a_priv, b_pub)
+    ba, baok := X25519Dh(b_priv, a_pub)
     want_ss := "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
-    assert(abok && baok && bytes_to_hex(ab) == want_ss && constant_time_eq(ab, ba), "RFC 7748 6.1 shared secret")
+    assert(abok && baok && BytesToHex(ab) == want_ss && ConstantTimeEq(ab, ba), "RFC 7748 6.1 shared secret")
 
     // Reject all-zero low-order peer point
     zero32 := make([]u8, 32)
-    _, zok := x25519_dh(a_priv, zero32)
+    _, zok := X25519Dh(a_priv, zero32)
     assert(!zok, "x25519_dh rejects all-zero low-order point")
 
     // Live OS CSPRNG ephemeral keypair agreement + AEAD roundtrip (TM2 SecretConnection pattern!)
-    ep1_priv, ep1_pub, ep1_ok := x25519_keypair_from_seed(csprng_bytes(32))
-    ep2_priv, ep2_pub, ep2_ok := x25519_keypair_from_seed(csprng_bytes(32))
-    assert(ep1_ok && ep2_ok && !constant_time_eq(ep1_priv, ep2_priv), "CSPRNG generates distinct keys")
-    ss1, ok_s1 := x25519_dh(ep1_priv, ep2_pub)
-    ss2, ok_s2 := x25519_dh(ep2_priv, ep1_pub)
-    assert(ok_s1 && ok_s2 && constant_time_eq(ss1, ss2), "ephemeral X25519 DH agreement")
+    ep1_priv, ep1_pub, ep1_ok := X25519KeypairFromSeed(csprng_bytes(32))
+    ep2_priv, ep2_pub, ep2_ok := X25519KeypairFromSeed(csprng_bytes(32))
+    assert(ep1_ok && ep2_ok && !ConstantTimeEq(ep1_priv, ep2_priv), "CSPRNG generates distinct keys")
+    ss1, ok_s1 := X25519Dh(ep1_priv, ep2_pub)
+    ss2, ok_s2 := X25519Dh(ep2_priv, ep1_pub)
+    assert(ok_s1 && ok_s2 && ConstantTimeEq(ss1, ss2), "ephemeral X25519 DH agreement")
 
     nonce := csprng_bytes(12)
     msg := str_to_bytes("tm2-secret-connection-frame")
-    frame, fok := chacha20poly1305_seal(ss1, nonce, msg, str_to_bytes("p2p-v1"))
+    frame, fok := Chacha20poly1305Seal(ss1, nonce, msg, str_to_bytes("p2p-v1"))
     assert(fok, "ephemeral AEAD seal")
-    plain, pok := chacha20poly1305_open(ss2, nonce, frame, str_to_bytes("p2p-v1"))
-    assert(pok && constant_time_eq(plain, msg), "ephemeral AEAD open")
+    plain, pok := Chacha20poly1305Open(ss2, nonce, frame, str_to_bytes("p2p-v1"))
+    assert(pok && ConstantTimeEq(plain, msg), "ephemeral AEAD open")
 }
 
 func test_aes_gcm_nist_sp800_38d_vectors() {
     // NIST SP 800-38D Test Case 1 (AES-128-GCM, empty pt, empty aad)
-    c1, ok1 := aes128_gcm_seal(
-        hex_to_bytes("00000000000000000000000000000000"),
-        hex_to_bytes("000000000000000000000000"),
+    c1, ok1 := Aes128GcmSeal(
+        HexToBytes("00000000000000000000000000000000"),
+        HexToBytes("000000000000000000000000"),
         make([]u8, 0),
         make([]u8, 0),
     )
-    assert(ok1 && bytes_to_hex(c1) == "58e2fccefa7e3061367f1d57a4e7455a", "AES-128-GCM TC1: " + bytes_to_hex(c1))
+    assert(ok1 && BytesToHex(c1) == "58e2fccefa7e3061367f1d57a4e7455a", "AES-128-GCM TC1: " + BytesToHex(c1))
 
     // NIST Test Case 2 (AES-128-GCM, 16B zero pt)
-    c2, ok2 := aes128_gcm_seal(
-        hex_to_bytes("00000000000000000000000000000000"),
-        hex_to_bytes("000000000000000000000000"),
+    c2, ok2 := Aes128GcmSeal(
+        HexToBytes("00000000000000000000000000000000"),
+        HexToBytes("000000000000000000000000"),
         make([]u8, 16),
         make([]u8, 0),
     )
-    assert(ok2 && bytes_to_hex(c2) == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", "AES-128-GCM TC2")
+    assert(ok2 && BytesToHex(c2) == "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf", "AES-128-GCM TC2")
 
     // NIST Test Case 4 (AES-128-GCM, 60B pt + 20B aad)
-    k4 := hex_to_bytes("feffe9928665731c6d6a8f9467308308")
-    n4 := hex_to_bytes("cafebabefacedbaddecaf888")
-    pt4 := hex_to_bytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
-    aad4 := hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
-    c4, ok4 := aes128_gcm_seal(k4, n4, pt4, aad4)
-    assert(ok4 && bytes_to_hex(c4) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47", "AES-128-GCM TC4")
-    p4, dop4 := aes128_gcm_open(k4, n4, c4, aad4)
-    assert(dop4 && constant_time_eq(p4, pt4), "AES-128-GCM TC4 open")
+    k4 := HexToBytes("feffe9928665731c6d6a8f9467308308")
+    n4 := HexToBytes("cafebabefacedbaddecaf888")
+    pt4 := HexToBytes("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    aad4 := HexToBytes("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    c4, ok4 := Aes128GcmSeal(k4, n4, pt4, aad4)
+    assert(ok4 && BytesToHex(c4) == "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47", "AES-128-GCM TC4")
+    p4, dop4 := Aes128GcmOpen(k4, n4, c4, aad4)
+    assert(dop4 && ConstantTimeEq(p4, pt4), "AES-128-GCM TC4 open")
 
     // Tamper rejection
     var bad []u8 = c4
     bad[0] = u8(i64(bad[0]) ^ 1)
-    _, bad_ok := aes128_gcm_open(k4, n4, bad, aad4)
+    _, bad_ok := Aes128GcmOpen(k4, n4, bad, aad4)
     assert(!bad_ok, "AES-GCM rejects tampered ciphertext")
 
     // NIST Test Case 16 (AES-256-GCM, 60B pt + 20B aad)
-    k16 := hex_to_bytes("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
-    c16, ok16 := aes256_gcm_seal(k16, n4, pt4, aad4)
-    assert(ok16 && bytes_to_hex(c16) == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b", "AES-256-GCM TC16")
-    p16, dop16 := aes256_gcm_open(k16, n4, c16, aad4)
-    assert(dop16 && constant_time_eq(p16, pt4), "AES-256-GCM TC16 open")
+    k16 := HexToBytes("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+    c16, ok16 := Aes256GcmSeal(k16, n4, pt4, aad4)
+    assert(ok16 && BytesToHex(c16) == "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b", "AES-256-GCM TC16")
+    p16, dop16 := Aes256GcmOpen(k16, n4, c16, aad4)
+    assert(dop16 && ConstantTimeEq(p16, pt4), "AES-256-GCM TC16 open")
 }
 
 func test_x509_ed25519_self_signed_and_verify() {
     seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-    pub := hex_to_bytes(derive_pubkey(seed))
+    pub := HexToBytes(DerivePubkey(seed))
     // Valid 2025-01-01T00:00:00Z .. 2030-01-01T00:00:00Z
-    der := x509_self_signed_ed25519(seed, "aion.local", "*.aion.local", 1735689600, 1893456000)
-    cert, ok := x509_parse_cert(der)
+    der := X509SelfSignedEd25519(seed, "aion.local", "*.aion.local", 1735689600, 1893456000)
+    cert, ok := X509ParseCert(der)
     assert(ok, "x509_parse_cert")
-    assert(cert.version == 3, "X.509 v3")
-    assert(cert.subject_cn == "aion.local" && cert.issuer_cn == "aion.local", "subject/issuer CN")
-    assert(cert.pubkey_oid == "1.3.101.112" && cert.sig_oid == "1.3.101.112", "Ed25519 OID")
-    assert(constant_time_eq(cert.pubkey, pub), "extracted Ed25519 pubkey matches")
-    assert(x509_verify_ed25519(cert, cert.pubkey), "self-signed Ed25519 signature verifies")
-    assert(x509_is_valid_at(cert, 1765500000), "valid in window")
-    assert(!x509_is_valid_at(cert, 1700000000), "not yet valid rejected")
-    assert(!x509_is_valid_at(cert, 1900000000), "expired rejected")
-    assert(x509_verify_hostname(cert, "api.aion.local"), "wildcard SAN match")
-    assert(!x509_verify_hostname(cert, "a.b.aion.local"), "multi-label wildcard rejected")
-    assert(!x509_verify_hostname(cert, "evil.com"), "wrong host rejected")
-    assert(!cert.is_ca, "self-signed leaf has is_ca=false")
+    assert(cert.Version == 3, "X.509 v3")
+    assert(cert.SubjectCn == "aion.local" && cert.IssuerCn == "aion.local", "subject/issuer CN")
+    assert(cert.PubkeyOid == "1.3.101.112" && cert.SigOid == "1.3.101.112", "Ed25519 OID")
+    assert(ConstantTimeEq(cert.Pubkey, pub), "extracted Ed25519 pubkey matches")
+    assert(X509VerifyEd25519(cert, cert.Pubkey), "self-signed Ed25519 signature verifies")
+    assert(X509IsValidAt(cert, 1765500000), "valid in window")
+    assert(!X509IsValidAt(cert, 1700000000), "not yet valid rejected")
+    assert(!X509IsValidAt(cert, 1900000000), "expired rejected")
+    assert(X509VerifyHostname(cert, "api.aion.local"), "wildcard SAN match")
+    assert(!X509VerifyHostname(cert, "a.b.aion.local"), "multi-label wildcard rejected")
+    assert(!X509VerifyHostname(cert, "evil.com"), "wrong host rejected")
+    assert(!cert.IsCa, "self-signed leaf has is_ca=false")
 }
 
 func test_x509_chain_verification_and_negative_cases() {
@@ -223,60 +223,60 @@ func test_x509_chain_verification_and_negative_cases() {
     leaf_seed := "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
     evil_seed := "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"
 
-    root_pub := hex_to_bytes(derive_pubkey(root_seed))
-    inter_pub := hex_to_bytes(derive_pubkey(inter_seed))
-    leaf_pub := hex_to_bytes(derive_pubkey(leaf_seed))
-    evil_pub := hex_to_bytes(derive_pubkey(evil_seed))
+    root_pub := HexToBytes(DerivePubkey(root_seed))
+    inter_pub := HexToBytes(DerivePubkey(inter_seed))
+    leaf_pub := HexToBytes(DerivePubkey(leaf_seed))
+    evil_pub := HexToBytes(DerivePubkey(evil_seed))
 
     // Valid windows: root 2025..2030, inter 2025..2029, leaf 2025..2028
-    root_der := x509_issue_ed25519(root_seed, "Aion Root CA", root_pub, "Aion Root CA", "", true, 1735689600, 1893456000)
-    inter_der := x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
-    leaf_der := x509_issue_ed25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
+    root_der := X509IssueEd25519(root_seed, "Aion Root CA", root_pub, "Aion Root CA", "", true, 1735689600, 1893456000)
+    inter_der := X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
+    leaf_der := X509IssueEd25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
 
-    root_cert, ok_r := x509_parse_cert(root_der)
-    inter_cert, ok_i := x509_parse_cert(inter_der)
-    leaf_cert, ok_l := x509_parse_cert(leaf_der)
+    root_cert, ok_r := X509ParseCert(root_der)
+    inter_cert, ok_i := X509ParseCert(inter_der)
+    leaf_cert, ok_l := X509ParseCert(leaf_der)
     assert(ok_r && ok_i && ok_l, "parse 3-tier PKI certs")
-    assert(root_cert.is_ca && inter_cert.is_ca && !leaf_cert.is_ca, "BasicConstraints is_ca parsed")
+    assert(root_cert.IsCa && inter_cert.IsCa && !leaf_cert.IsCa, "BasicConstraints is_ca parsed")
 
     // Positive: 2-cert chain [leaf, inter] anchored at root_pub
     var chain2 []X509Cert = make([]X509Cert, 0)
     push(mut chain2, leaf_cert)
     push(mut chain2, inter_cert)
-    assert(x509_verify_chain(chain2, root_pub, 1765500000, false), "2-cert chain verifies")
+    assert(X509VerifyChain(chain2, root_pub, 1765500000, false), "2-cert chain verifies")
 
     // Positive: 3-cert chain [leaf, inter, root] anchored at root_pub
     var chain3 []X509Cert = make([]X509Cert, 0)
     push(mut chain3, leaf_cert)
     push(mut chain3, inter_cert)
     push(mut chain3, root_cert)
-    assert(x509_verify_chain(chain3, root_pub, 1765500000, false), "3-cert chain verifies")
+    assert(X509VerifyChain(chain3, root_pub, 1765500000, false), "3-cert chain verifies")
 
     // Negative 1-4: missing/short/wrong trust anchor and empty chain
-    assert(!x509_verify_chain(chain2, make([]u8, 0), 1765500000, false), "empty trust anchor rejected")
-    assert(!x509_verify_chain(chain2, make([]u8, 16), 1765500000, false), "short trust anchor rejected")
-    assert(!x509_verify_chain(chain2, evil_pub, 1765500000, false), "wrong trust anchor rejected")
-    assert(!x509_verify_chain(make([]X509Cert, 0), root_pub, 1765500000, false), "empty chain rejected")
+    assert(!X509VerifyChain(chain2, make([]u8, 0), 1765500000, false), "empty trust anchor rejected")
+    assert(!X509VerifyChain(chain2, make([]u8, 16), 1765500000, false), "short trust anchor rejected")
+    assert(!X509VerifyChain(chain2, evil_pub, 1765500000, false), "wrong trust anchor rejected")
+    assert(!X509VerifyChain(make([]X509Cert, 0), root_pub, 1765500000, false), "empty chain rejected")
 
     // Negative 5: non-CA leaf trying to act as an intermediate CA
-    non_ca_der := x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
-    forged_sub_der := x509_issue_ed25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
-    non_ca_cert, ok_nc := x509_parse_cert(non_ca_der)
-    forged_sub_cert, ok_fs := x509_parse_cert(forged_sub_der)
-    assert(ok_nc && ok_fs && !non_ca_cert.is_ca, "parse non-CA attack certs")
+    non_ca_der := X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
+    forged_sub_der := X509IssueEd25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    non_ca_cert, ok_nc := X509ParseCert(non_ca_der)
+    forged_sub_cert, ok_fs := X509ParseCert(forged_sub_der)
+    assert(ok_nc && ok_fs && !non_ca_cert.IsCa, "parse non-CA attack certs")
     var bad_ca_chain []X509Cert = make([]X509Cert, 0)
     push(mut bad_ca_chain, forged_sub_cert)
     push(mut bad_ca_chain, non_ca_cert)
-    assert(!x509_verify_chain(bad_ca_chain, root_pub, 1765500000, false), "non-CA intermediate rejected")
+    assert(!X509VerifyChain(bad_ca_chain, root_pub, 1765500000, false), "non-CA intermediate rejected")
 
     // Negative 6: issuer/subject CN mismatch even with valid key
-    bad_iss_der := x509_issue_ed25519(inter_seed, "Different CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
-    bad_iss_cert, ok_bi := x509_parse_cert(bad_iss_der)
+    bad_iss_der := X509IssueEd25519(inter_seed, "Different CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    bad_iss_cert, ok_bi := X509ParseCert(bad_iss_der)
     assert(ok_bi, "parse bad issuer cert")
     var bad_cn_chain []X509Cert = make([]X509Cert, 0)
     push(mut bad_cn_chain, bad_iss_cert)
     push(mut bad_cn_chain, inter_cert)
-    assert(!x509_verify_chain(bad_cn_chain, root_pub, 1765500000, false), "issuer/subject CN mismatch rejected")
+    assert(!X509VerifyChain(bad_cn_chain, root_pub, 1765500000, false), "issuer/subject CN mismatch rejected")
 
     // Negative 7: tampered signature on leaf
     var bad_leaf_der []u8 = make([]u8, len(leaf_der))
@@ -286,28 +286,28 @@ func test_x509_chain_verification_and_negative_cases() {
         k++
     }
     bad_leaf_der[len(bad_leaf_der) - 1] = u8(i64(bad_leaf_der[len(bad_leaf_der) - 1]) ^ 0x01)
-    bad_leaf_cert, ok_bl := x509_parse_cert(bad_leaf_der)
+    bad_leaf_cert, ok_bl := X509ParseCert(bad_leaf_der)
     assert(ok_bl, "parse tampered leaf")
     var bad_sig_chain []X509Cert = make([]X509Cert, 0)
     push(mut bad_sig_chain, bad_leaf_cert)
     push(mut bad_sig_chain, inter_cert)
-    assert(!x509_verify_chain(bad_sig_chain, root_pub, 1765500000, false), "tampered leaf signature rejected")
+    assert(!X509VerifyChain(bad_sig_chain, root_pub, 1765500000, false), "tampered leaf signature rejected")
 
     // Negative 8: expired intermediate (inter expires 2026-01-01 = 1767225600; leaf valid to 2028)
-    short_inter_der := x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1767225600)
-    short_inter, ok_si := x509_parse_cert(short_inter_der)
+    short_inter_der := X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1767225600)
+    short_inter, ok_si := X509ParseCert(short_inter_der)
     assert(ok_si, "parse short-lived inter")
     var exp_inter_chain []X509Cert = make([]X509Cert, 0)
     push(mut exp_inter_chain, leaf_cert)
     push(mut exp_inter_chain, short_inter)
-    assert(!x509_verify_chain(exp_inter_chain, root_pub, 1770000000, false), "expired intermediate rejected")
+    assert(!X509VerifyChain(exp_inter_chain, root_pub, 1770000000, false), "expired intermediate rejected")
 
     // Negative 9: hostname & wildcard hardening
-    assert(!x509_match_dns("*.com", "evil.com"), "TLD wildcard rejected")
-    assert(!x509_match_dns("*.*", "a.b"), "double wildcard rejected")
-    assert(!x509_match_dns("", "api.aion.local"), "empty pattern rejected")
-    assert(!x509_match_dns("api.aion.local", ""), "empty host rejected")
-    assert(!x509_match_dns("api.aion.local", "*.aion.local"), "wildcard in host rejected")
+    assert(!X509MatchDNS("*.com", "evil.com"), "TLD wildcard rejected")
+    assert(!X509MatchDNS("*.*", "a.b"), "double wildcard rejected")
+    assert(!X509MatchDNS("", "api.aion.local"), "empty pattern rejected")
+    assert(!X509MatchDNS("api.aion.local", ""), "empty host rejected")
+    assert(!X509MatchDNS("api.aion.local", "*.aion.local"), "wildcard in host rejected")
 
     // Negative 10: trailing DER garbage, truncated DER, inverted validity
     var trailing_der []u8 = make([]u8, len(leaf_der) + 1)
@@ -317,14 +317,14 @@ func test_x509_chain_verification_and_negative_cases() {
         k++
     }
     trailing_der[len(leaf_der)] = u8(0x00)
-    _, ok_trail := x509_parse_cert(trailing_der)
+    _, ok_trail := X509ParseCert(trailing_der)
     assert(!ok_trail, "trailing DER garbage rejected")
 
-    _, ok_trunc := x509_parse_cert(der_slice(leaf_der, 0, len(leaf_der) - 10))
+    _, ok_trunc := X509ParseCert(der_slice(leaf_der, 0, len(leaf_der) - 10))
     assert(!ok_trunc, "truncated DER rejected")
 
-    inv_der := x509_issue_ed25519(root_seed, "Aion Root CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1893456000, 1735689600)
-    _, ok_inv := x509_parse_cert(inv_der)
+    inv_der := X509IssueEd25519(root_seed, "Aion Root CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1893456000, 1735689600)
+    _, ok_inv := X509ParseCert(inv_der)
     assert(!ok_inv, "inverted validity window rejected")
 }
 
@@ -337,14 +337,14 @@ func ext_item(last_oid_byte i64, critical bool, value []u8) []u8 {
     oid[2] = u8(last_oid_byte)
     var body []u8 = der_encode_tlv(ASN1_OID, oid)
     if critical {
-        der_append(mut body, hex_to_bytes("0101ff"))
+        der_append(mut body, HexToBytes("0101ff"))
     }
     der_append(mut body, der_encode_tlv(ASN1_OCTET_STRING, value))
     return der_encode_tlv(ASN1_SEQUENCE, body)
 }
 
 func ca_bc(path_len_hex str) []u8 {
-    return ext_item(19, true, der_encode_tlv(ASN1_SEQUENCE, hex_to_bytes("0101ff" + path_len_hex)))
+    return ext_item(19, true, der_encode_tlv(ASN1_SEQUENCE, HexToBytes("0101ff" + path_len_hex)))
 }
 
 func san(name str) []u8 {
@@ -357,7 +357,7 @@ func name_rule(tag i64, name str) []u8 {
 }
 
 func eku(last_byte str) []u8 {
-    return ext_item(37, false, hex_to_bytes("300a06082b060105050703" + last_byte))
+    return ext_item(37, false, HexToBytes("300a06082b060105050703" + last_byte))
 }
 
 func two_exts(a []u8, b []u8) []u8 {
@@ -372,13 +372,13 @@ func chain_verdict(leaf_ext []u8, mid_ext []u8, top_ext []u8) str {
     s1 := "1111111111111111111111111111111111111111111111111111111111111111"
     s2 := "2222222222222222222222222222222222222222222222222222222222222222"
     s3 := "3333333333333333333333333333333333333333333333333333333333333333"
-    pub1 := hex_to_bytes(derive_pubkey(s1))
-    top := x509_issue_with_extensions(s1, "root", hex_to_bytes(derive_pubkey(s2)), "top", top_ext, 1700000000, 1900000000)
-    mid := x509_issue_with_extensions(s2, "top", hex_to_bytes(derive_pubkey(s3)), "mid", mid_ext, 1700000000, 1900000000)
-    leaf := x509_issue_with_extensions(s3, "mid", pub1, "bank.com", leaf_ext, 1700000000, 1900000000)
-    c1, ok1 := x509_parse_cert(leaf)
-    c2, ok2 := x509_parse_cert(mid)
-    c3, ok3 := x509_parse_cert(top)
+    pub1 := HexToBytes(DerivePubkey(s1))
+    top := X509IssueWithExtensions(s1, "root", HexToBytes(DerivePubkey(s2)), "top", top_ext, 1700000000, 1900000000)
+    mid := X509IssueWithExtensions(s2, "top", HexToBytes(DerivePubkey(s3)), "mid", mid_ext, 1700000000, 1900000000)
+    leaf := X509IssueWithExtensions(s3, "mid", pub1, "bank.com", leaf_ext, 1700000000, 1900000000)
+    c1, ok1 := X509ParseCert(leaf)
+    c2, ok2 := X509ParseCert(mid)
+    c3, ok3 := X509ParseCert(top)
     if !ok1 || !ok2 || !ok3 {
         return "parse"
     }
@@ -386,10 +386,10 @@ func chain_verdict(leaf_ext []u8, mid_ext []u8, top_ext []u8) str {
     push(mut chain, c1)
     push(mut chain, c2)
     push(mut chain, c3)
-    if !x509_verify_chain(chain, pub1, 1800000000, false) {
+    if !X509VerifyChain(chain, pub1, 1800000000, false) {
         return "chain"
     }
-    if !x509_verify_hostname(c1, "bank.com") {
+    if !X509VerifyHostname(c1, "bank.com") {
         return "host"
     }
     return "ok"
@@ -403,11 +403,11 @@ func test_x509_ca_limits() {
     assert(chain_verdict(leaf, ca, two_exts(ca_bc("020101"), none)) == "ok", "one CA below is allowed")
     assert(chain_verdict(leaf, ca, two_exts(ca_bc("020100"), none)) == "chain", "path length 0 with a CA below")
     assert(chain_verdict(leaf, two_exts(ca_bc("020100"), none), ca) == "ok", "path length 0 just above the leaf")
-    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, hex_to_bytes("03020780")))) == "chain", "CA without keyCertSign")
-    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, hex_to_bytes("03020204")))) == "ok", "CA with keyCertSign")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, HexToBytes("03020780")))) == "chain", "CA without keyCertSign")
+    assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, HexToBytes("03020204")))) == "ok", "CA with keyCertSign")
     assert(chain_verdict(two_exts(san("bank.com"), eku("02")), ca, ca) == "chain", "client-only leaf")
     assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), eku("02"))) == "chain", "client-only CA")
-    assert(chain_verdict(two_exts(eku("01"), ext_item(19, true, hex_to_bytes("3000"))), ca, ca) == "host", "the common name is not used")
+    assert(chain_verdict(two_exts(eku("01"), ext_item(19, true, HexToBytes("3000"))), ca, ca) == "host", "the common name is not used")
 }
 
 func test_x509_name_constraints() {
@@ -420,17 +420,17 @@ func test_x509_name_constraints() {
     assert(!x509_in_subtree("bank.com", ".bank.com", false) && x509_in_subtree("a.bank.com.", ".bank.com", false), "leading and trailing dot")
     assert(x509_in_subtree("*.bank.com", "a.bank.com", true) && !x509_in_subtree("*.bank.com", "a.bank.com", false), "wildcard over one excluded name")
     assert(!x509_in_subtree("*.bank.com", ".a.bank.com", true), "a wildcard stands for one label")
-    ip_rule := ext_item(30, false, hex_to_bytes("300ea00c300a8708" + "0a000000ff000000"))
+    ip_rule := ext_item(30, false, HexToBytes("300ea00c300a8708" + "0a000000ff000000"))
     assert(chain_verdict(leaf, ca, two_exts(ca_bc(""), ip_rule)) == "parse", "other kinds of constraint are refused")
 }
 
 func test_x509_unknown_and_malformed_extensions() {
     ca := two_exts(ca_bc(""), eku("01"))
     name := san("bank.com")
-    assert(chain_verdict(two_exts(name, ext_item(99, true, hex_to_bytes("0500"))), ca, ca) == "parse", "unknown critical")
-    assert(chain_verdict(two_exts(name, ext_item(99, false, hex_to_bytes("0500"))), ca, ca) == "ok", "unknown, not critical")
+    assert(chain_verdict(two_exts(name, ext_item(99, true, HexToBytes("0500"))), ca, ca) == "parse", "unknown critical")
+    assert(chain_verdict(two_exts(name, ext_item(99, false, HexToBytes("0500"))), ca, ca) == "ok", "unknown, not critical")
     assert(chain_verdict(two_exts(name, name), ca, ca) == "parse", "repeated extension")
-    assert(chain_verdict(two_exts(name, ext_item(15, true, hex_to_bytes("0500"))), ca, ca) == "parse", "malformed key usage")
+    assert(chain_verdict(two_exts(name, ext_item(15, true, HexToBytes("0500"))), ca, ca) == "parse", "malformed key usage")
     var big []u8 = make([]u8, 20)
     var i i64 = 0
     for i < 19 {
@@ -444,7 +444,7 @@ func test_x509_unknown_and_malformed_extensions() {
 func key_usage_verdict(bits str) str {
     leaf := two_exts(san("bank.com"), eku("01"))
     ca := two_exts(ca_bc(""), eku("01"))
-    return chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, hex_to_bytes(bits))))
+    return chain_verdict(leaf, ca, two_exts(ca_bc(""), ext_item(15, true, HexToBytes(bits))))
 }
 
 func test_x509_key_usage_bits() {
@@ -475,8 +475,8 @@ func test_x509_each_name_list_once() {
 // with_byte parses a self-signed certificate after changing one byte, `back` bytes past the last `mark`.
 func with_byte(mark str, back i64, to i64) bool {
     seed := "1111111111111111111111111111111111111111111111111111111111111111"
-    var der []u8 = x509_self_signed_ed25519(seed, "top", "", 1700000000, 1900000000)
-    m := hex_to_bytes(mark)
+    var der []u8 = X509SelfSignedEd25519(seed, "top", "", 1700000000, 1900000000)
+    m := HexToBytes(mark)
     var at i64 = -1
     var i i64 = 0
     for i + len(m) <= len(der) {
@@ -491,7 +491,7 @@ func with_byte(mark str, back i64, to i64) bool {
     }
     assert(at >= 0, "mark not found")
     der[at + back] = u8(to)
-    _, ok := x509_parse_cert(der)
+    _, ok := X509ParseCert(der)
     return ok
 }
 

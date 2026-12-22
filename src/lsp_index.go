@@ -2104,7 +2104,7 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			if local != nil && (a.pkg.ImportsByName[lhs] != nil || a.pkg.lookupEnum(lhs) != nil) {
 				return TypeRef{} // the package or the local: not for the editor to guess
 			}
-			// 1. Imported package call: `avl.set(...)`
+			// 1. Imported package call: `avl.Set(...)`
 			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
 				if fn, ok2 := dep.Funcs[rhs]; ok2 {

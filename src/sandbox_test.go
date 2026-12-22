@@ -359,14 +359,14 @@ import "std/encoding/json"
 
 func main(os OS) i64 {
     io := os.io()
-    v, err := json.parse("{\"lang\":\"aion\",\"zero_docker\":true}")
-    assert(err.code == 0)
-    lv, ok := v.get("lang")
+    v, err := json.Parse("{\"lang\":\"aion\",\"zero_docker\":true}")
+    assert(err.Code == 0)
+    lv, ok := v.Get("lang")
     assert(ok)
-    s, ok2 := lv.as_str()
+    s, ok2 := lv.AsStr()
     assert(ok2)
-    name := strings.to_upper(s)
-    io.println(name + ":" + json.stringify(v))
+    name := strings.ToUpper(s)
+    io.println(name + ":" + json.Stringify(v))
     return 0
 }
 `, p)
@@ -385,7 +385,7 @@ func main(os OS) i64 {
 import "std/net"
 
 func main(os OS) i64 {
-    _ = net.join_host_port("127.0.0.1", 80)
+    _ = net.JoinHostPort("127.0.0.1", 80)
     return 0
 }
 `, p)
@@ -476,7 +476,7 @@ func main(os OS) i64 {
 import "std/strings"
 func main(os OS) i64 {
     io := os.io()
-    io.println(strings.to_upper("safe"))
+    io.println(strings.ToUpper("safe"))
     return 0
 }
 `, p)

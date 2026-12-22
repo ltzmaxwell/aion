@@ -761,7 +761,7 @@ func seen(t TestCtx) { _ = aion_test_ctx_seen(t.name) }
 		}
 		name := fn.Name[strings.LastIndex(fn.Name, ".")+1:]
 		switch {
-		case name == "failed":
+		case name == "Failed":
 			fn.Body = append(append([]Stmt{}, parts["seen"]...), fn.Body...)
 		case fn.Recv.Mode == ModeMut:
 			fn.Body = append(append([]Stmt{}, parts["enter"]...), beforeReturns(fn.Body, parts["leave"])...)

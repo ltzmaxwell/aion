@@ -11,10 +11,10 @@ package llm
 // WHY "PAGED" (vLLM / PagedAttention style):
 //   Like virtual memory in an OS, instead of reserving one giant contiguous buffer per
 //   user request, we split the cache into fixed-size physical "blocks" (each holds
-//   `page_size` tokens). Each sequence (`SeqKVTable`) holds a page table mapping
-//   logical page `pos / page_size` -> physical `block_id`.
+//   `PageSize` tokens). Each sequence (`SeqKVTable`) holds a page table mapping
+//   logical page `pos / PageSize` -> physical `block_id`.
 //   Two sequences with the same prompt prefix share the same physical blocks in O(1)
-//   via `refcounts` (`fork_seq_kv`), detaching via Copy-on-Write only when modified!
+//   via `refcounts` (`ForkSeqKv`), detaching via Copy-on-Write only when modified!
 //
 // All indexing, stride, GQA head-mapping, and block-pool conservation invariants
 // are statically proved by Aion's QF_NIA + Euclidean div/mod SMT prover.
@@ -28,9 +28,9 @@ func kv_page_slot(block_id i64, off i64, num_blocks i64, page_size i64) i64
 	return block_id * page_size + off
 }
 
-// Maps (layer, slot, kv_head, dim) -> flat index in [0, n_layers * total_slots * n_kv * head_dim).
+// Maps (layer, slot, kv_head, dim) -> flat index in [0, NLayers * total_slots * n_kv * HeadDim).
 // Proven via nested QF_NIA stride axioms.
-func kv_flat_index(layer i64, slot i64, kv_head i64, d i64, n_layers i64, total_slots i64, n_kv i64, head_dim i64) i64
+func KvFlatIndex(layer i64, slot i64, kv_head i64, d i64, n_layers i64, total_slots i64, n_kv i64, head_dim i64) i64
 	requires layer >= 0 && layer < n_layers && n_layers > 0
 	requires slot >= 0 && slot < total_slots && total_slots > 0
 	requires kv_head >= 0 && kv_head < n_kv && n_kv > 0
@@ -41,15 +41,15 @@ func kv_flat_index(layer i64, slot i64, kv_head i64, d i64, n_layers i64, total_
 }
 
 // Logical token position -> logical page index, proven < max_pages.
-func kv_pos_to_page(pos i64, page_size i64, max_pages i64) i64
+func KvPosToPage(pos i64, page_size i64, max_pages i64) i64
 	requires pos >= 0 && page_size > 0 && max_pages > 0 && pos < max_pages * page_size
 	ensures  result >= 0 && result < max_pages
 {
 	return pos / page_size
 }
 
-// Logical token position -> offset inside page, proven in [0, page_size).
-func kv_pos_to_offset(pos i64, page_size i64) i64
+// Logical token position -> offset inside page, proven in [0, PageSize).
+func KvPosToOffset(pos i64, page_size i64) i64
 	requires pos >= 0 && page_size > 0
 	ensures  result >= 0 && result < page_size
 {
@@ -57,7 +57,7 @@ func kv_pos_to_offset(pos i64, page_size i64) i64
 }
 
 // GQA query-head -> KV-head mapping: proven in [0, n_kv) when n_q % n_kv == 0.
-func gqa_group_ratio(n_q i64, n_kv i64) i64
+func GqaGroupRatio(n_q i64, n_kv i64) i64
 	requires n_q > 0 && n_kv > 0 && n_q >= n_kv && n_q % n_kv == 0
 	ensures  result >= 1 && result * n_kv == n_q
 {
@@ -65,7 +65,7 @@ func gqa_group_ratio(n_q i64, n_kv i64) i64
 }
 
 // Maps query head index `q_head` to its shared KV-head index in Grouped-Query Attention (GQA).
-func gqa_map_head(q_head i64, n_q i64, n_kv i64) i64
+func GqaMapHead(q_head i64, n_q i64, n_kv i64) i64
 	requires n_q > 0 && n_kv > 0 && n_q >= n_kv && n_q % n_kv == 0
 	requires q_head >= 0 && q_head < n_q
 	ensures  result >= 0 && result < n_kv
@@ -108,11 +108,11 @@ func kv_ref_dec_safe(rc i64) i64
 
 // Global physical KV-Cache memory pool shared across all concurrent generation requests.
 // Physical layout of `k_pool` and `v_pool` is a 4D flattened tensor:
-//   [n_layers, num_blocks * page_size, n_kv, head_dim]
+//   [NLayers, num_blocks * PageSize, n_kv, HeadDim]
 type PagedKVCache struct {
 	n_layers   i64   // Number of Transformer layers cached
-	n_kv       i64   // Number of Key/Value heads per layer (`cfg.n_kv_heads`)
-	head_dim   i64   // Channel width per KV head (`cfg.head_dim`)
+	n_kv       i64   // Number of Key/Value heads per layer (`cfg.NKvHeads`)
+	head_dim   i64   // Channel width per KV head (`cfg.HeadDim`)
 	page_size  i64   // Number of consecutive token slots stored inside one physical block (e.g. 16)
 	num_blocks i64   // Total capacity of the physical block pool
 	used_count i64   // Number of currently allocated physical blocks (always satisfies used + free == num_blocks)
@@ -122,15 +122,15 @@ type PagedKVCache struct {
 	v_pool     []f32 // Flat storage for all cached Value vectors across all layers and blocks
 }
 
-// Per-request "page table" mapping logical token positions `0 .. seq_len-1` to physical block IDs.
+// Per-request "page table" mapping logical token positions `0 .. SeqLen-1` to physical block IDs.
 type SeqKVTable struct {
 	seq_id  i64   // Unique identifier for this generation sequence / request
 	seq_len i64   // Number of tokens currently stored in this sequence's KV cache
-	blocks  []i64 // Page table: `blocks[pos / page_size]` gives the physical `block_id` holding `pos`
+	blocks  []i64 // Page table: `blocks[pos / PageSize]` gives the physical `block_id` holding `Pos`
 }
 
-// Allocates a fresh PagedKVCache pool with `num_blocks` free physical pages of `page_size` tokens each.
-func new_paged_kv_cache(n_layers i64, n_kv i64, head_dim i64, page_size i64, num_blocks i64) PagedKVCache
+// Allocates a fresh PagedKVCache pool with `num_blocks` free physical pages of `PageSize` tokens each.
+func NewPagedKVCache(n_layers i64, n_kv i64, head_dim i64, page_size i64, num_blocks i64) PagedKVCache
 	requires n_layers > 0 && n_kv > 0 && head_dim > 0 && page_size > 0 && num_blocks > 0
 {
 	total_slots := num_blocks * page_size
@@ -160,7 +160,7 @@ func new_paged_kv_cache(n_layers i64, n_kv i64, head_dim i64, page_size i64, num
 }
 
 // Returns how many physical KV blocks are currently free (proven: free + used == num_blocks).
-func kv_free_blocks(c PagedKVCache) i64
+func KvFreeBlocks(c PagedKVCache) i64
 	requires c.num_blocks >= 0 && c.used_count >= 0 && c.used_count <= c.num_blocks
 	ensures  result >= 0 && result + c.used_count == c.num_blocks
 {
@@ -226,13 +226,13 @@ func kv_release_block(mut c PagedKVCache, bid i64) bool {
 }
 
 // Creates an empty page table for a new sequence `seq_id` (0 blocks allocated until first token).
-func new_seq_kv(seq_id i64) SeqKVTable {
+func NewSeqKv(seq_id i64) SeqKVTable {
 	var blks []i64 = make([]i64, 0)
 	return SeqKVTable{seq_id: seq_id, seq_len: 0, blocks: blks}
 }
 
 // O(1) prefix-sharing fork: shares all existing physical KV blocks by bumping refcounts.
-func fork_seq_kv(mut c PagedKVCache, src SeqKVTable, new_seq_id i64) SeqKVTable {
+func ForkSeqKv(mut c PagedKVCache, src SeqKVTable, new_seq_id i64) SeqKVTable {
 	var blks []i64 = make([]i64, len(src.blocks))
 	var i i64 = 0
 	for i < len(src.blocks) {
@@ -245,7 +245,7 @@ func fork_seq_kv(mut c PagedKVCache, src SeqKVTable, new_seq_id i64) SeqKVTable 
 }
 
 // Releases all physical blocks held by `seq` (freeing any block whose refcount drops to 0).
-func release_seq_kv(mut c PagedKVCache, mut seq SeqKVTable) {
+func ReleaseSeqKv(mut c PagedKVCache, mut seq SeqKVTable) {
 	var i i64 = 0
 	for i < len(seq.blocks) {
 		_ = kv_release_block(mut c, seq.blocks[i])
@@ -256,7 +256,7 @@ func release_seq_kv(mut c PagedKVCache, mut seq SeqKVTable) {
 	seq.seq_len = 0
 }
 
-// Ensure sequence has a writable physical block for token position `pos` (CoW detach if shared!).
+// Ensure sequence has a writable physical block for token position `Pos` (CoW detach if shared!).
 func kv_ensure_slot(mut c PagedKVCache, mut seq SeqKVTable, pos i64) i64 {
 	if pos < 0 || c.page_size <= 0 || c.num_blocks <= 0 {
 		return -1
@@ -323,7 +323,7 @@ func kv_ensure_slot(mut c PagedKVCache, mut seq SeqKVTable, pos i64) i64 {
 	if bid < 0 || bid >= c.num_blocks || c.num_blocks <= 0 || c.page_size <= 0 {
 		return -1
 	}
-	off := kv_pos_to_offset(pos, c.page_size)
+	off := KvPosToOffset(pos, c.page_size)
 	if off < 0 || off >= c.page_size {
 		return -1
 	}
@@ -333,8 +333,8 @@ func kv_ensure_slot(mut c PagedKVCache, mut seq SeqKVTable, pos i64) i64 {
 	return kv_page_slot(bid, off, c.num_blocks, c.page_size)
 }
 
-// Write one token's K/V vectors (length n_kv * head_dim) for `layer` at `pos`.
-func kv_write_token(mut c PagedKVCache, mut seq SeqKVTable, layer i64, pos i64, k_vec []f32, v_vec []f32) bool {
+// Write one token's K/V vectors (length n_kv * HeadDim) for `layer` at `Pos`.
+func KvWriteToken(mut c PagedKVCache, mut seq SeqKVTable, layer i64, pos i64, k_vec []f32, v_vec []f32) bool {
 	if layer < 0 || layer >= c.n_layers || pos < 0 {
 		return false
 	}
@@ -363,8 +363,8 @@ func kv_write_token(mut c PagedKVCache, mut seq SeqKVTable, layer i64, pos i64, 
 	return true
 }
 
-// Compute physical slot for reading an existing token at `pos`.
-func kv_read_slot(c PagedKVCache, seq SeqKVTable, pos i64) i64 {
+// Compute physical slot for reading an existing token at `Pos`.
+func KvReadSlot(c PagedKVCache, seq SeqKVTable, pos i64) i64 {
 	if pos < 0 || pos >= seq.seq_len || c.page_size <= 0 || c.num_blocks <= 0 {
 		return -1
 	}
@@ -376,7 +376,7 @@ func kv_read_slot(c PagedKVCache, seq SeqKVTable, pos i64) i64 {
 	if bid < 0 || bid >= c.num_blocks {
 		return -1
 	}
-	off := kv_pos_to_offset(pos, c.page_size)
+	off := KvPosToOffset(pos, c.page_size)
 	if off < 0 || off >= c.page_size {
 		return -1
 	}

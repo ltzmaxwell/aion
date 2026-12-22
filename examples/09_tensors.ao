@@ -9,25 +9,25 @@ func main(os OS) i64 {
     var io IO = os.io()
 
     // 2x2 matrix multiplication using certified pure-Aion `std/ml`.
-    var a Tensor = ml.zeros(2, 2)
-    ml.set(mut a, 0, 0, 1.0)
-    ml.set(mut a, 0, 1, 2.0)
-    ml.set(mut a, 1, 0, 3.0)
-    ml.set(mut a, 1, 1, 4.0)
+    var a Tensor = ml.Zeros(2, 2)
+    ml.Set(mut a, 0, 0, 1.0)
+    ml.Set(mut a, 0, 1, 2.0)
+    ml.Set(mut a, 1, 0, 3.0)
+    ml.Set(mut a, 1, 1, 4.0)
 
-    var b Tensor = ml.zeros(2, 2)
-    ml.set(mut b, 0, 0, 2.0)
-    ml.set(mut b, 0, 1, 0.0)
-    ml.set(mut b, 1, 0, 1.0)
-    ml.set(mut b, 1, 1, 2.0)
+    var b Tensor = ml.Zeros(2, 2)
+    ml.Set(mut b, 0, 0, 2.0)
+    ml.Set(mut b, 0, 1, 0.0)
+    ml.Set(mut b, 1, 0, 1.0)
+    ml.Set(mut b, 1, 1, 2.0)
 
-    c := ml.matmul(a, b)
-    probs := ml.softmax_row(c, 1)
-    top := ml.argmax(probs)
+    c := ml.Matmul(a, b)
+    probs := ml.SoftmaxRow(c, 1)
+    top := ml.Argmax(probs)
 
     _ = io.println(
-        "c[0,0]=" + i64_to_str(i64(ml.get(c, 0, 0))) +
-        " c[1,1]=" + i64_to_str(i64(ml.get(c, 1, 1))) +
+        "c[0,0]=" + i64_to_str(i64(ml.Get(c, 0, 0))) +
+        " c[1,1]=" + i64_to_str(i64(ml.Get(c, 1, 1))) +
         " argmax_row1=" + i64_to_str(top),
     )
     return 0

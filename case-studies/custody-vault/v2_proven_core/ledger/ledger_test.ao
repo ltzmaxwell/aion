@@ -5,9 +5,9 @@ func test_transfer_conserves_supply() {
     accts[0] = 50000
     accts[1] = 20000
     accts[2] = 10000
-    before := total_balance(accts)
+    before := TotalBalance(accts)
     _ = apply_transfer(mut accts, 0, 1, 12000)
-    after := total_balance(accts)
+    after := TotalBalance(accts)
     assert(before == after, "supply conserved")
     assert(accts[0] == 38000 && accts[1] == 32000, "balances updated")
 }
@@ -30,10 +30,10 @@ func test_batch_settle_and_funded_count() {
     froms[2] = 2
     tos[2] = 0
     amts[2] = 999999
-    before := total_balance(accts)
-    settled := settle_batch(mut accts, froms, tos, amts)
-    after := total_balance(accts)
-    funded := count_funded_accounts(accts, 4000)
+    before := TotalBalance(accts)
+    settled := SettleBatch(mut accts, froms, tos, amts)
+    after := TotalBalance(accts)
+    funded := CountFundedAccounts(accts, 4000)
     assert(settled == 2, "two orders settled")
     assert(before == after, "batch supply conserved")
     assert(funded == 3, "all three accounts funded >= 4000")

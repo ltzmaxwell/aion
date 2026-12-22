@@ -13,26 +13,26 @@ func test_generic_i64_and_str_ops() {
     push(mut nums, 3)
     push(mut nums, 100)
 
-    evens := filter(nums, func(x i64) bool { return (x % 2) == 0 })
+    evens := Filter(nums, func(x i64) bool { return (x % 2) == 0 })
     assert(len(evens) == 2 && evens[0] == 42 && evens[1] == 100, "filter i64")
 
-    labels := map_to(evens, func(x i64) str { return "#" + i64_to_str(x) })
+    labels := MapTo(evens, func(x i64) str { return "#" + i64_to_str(x) })
     assert(len(labels) == 2 && labels[0] == "#42" && labels[1] == "#100", "map_to i64->str")
 
-    total := fold(nums, 0, func(acc i64, x i64) i64 { return acc + x })
+    total := Fold(nums, 0, func(acc i64, x i64) i64 { return acc + x })
     assert(total == 157, "fold sum")
 
-    sort_by(mut nums, func(a i64, b i64) bool { return a < b })
-    assert(is_sorted_by(nums, func(a i64, b i64) bool { return a < b }), "sorted i64")
+    SortBy(mut nums, func(a i64, b i64) bool { return a < b })
+    assert(IsSortedBy(nums, func(a i64, b i64) bool { return a < b }), "sorted i64")
     assert(nums[0] == -7 && nums[4] == 100, "sort endpoints")
 
-    idx, found := binary_search_by(nums, func(x i64) i64 { return x - 19 })
+    idx, found := BinarySearchBy(nums, func(x i64) i64 { return x - 19 })
     assert(found && idx == 2, "binary_search_by found")
-    _, not_found := binary_search_by(nums, func(x i64) i64 { return x - 50 })
+    _, not_found := BinarySearchBy(nums, func(x i64) i64 { return x - 50 })
     assert(!not_found, "binary_search_by miss")
 
-    var copy_nums = clone(nums)
-    reverse(mut copy_nums)
+    var copy_nums = Clone(nums)
+    Reverse(mut copy_nums)
     assert(copy_nums[0] == 100 && copy_nums[4] == -7, "clone + reverse")
 }
 
@@ -42,11 +42,11 @@ func test_generic_struct_slice_sort() {
     push(mut items, Item{name: "alice", score: 95})
     push(mut items, Item{name: "bob", score: 75})
 
-    sort_by(mut items, func(a Item, b Item) bool { return a.score > b.score })
+    SortBy(mut items, func(a Item, b Item) bool { return a.score > b.score })
     assert(items[0].name == "alice" && items[1].name == "bob" && items[2].name == "charlie", "sort structs desc")
 
-    assert(contains_func(items, func(it Item) bool { return it.name == "bob" }), "contains_func struct")
-    names := map_to(items, func(it Item) str { return it.name })
+    assert(ContainsFunc(items, func(it Item) bool { return it.name == "bob" }), "contains_func struct")
+    names := MapTo(items, func(it Item) str { return it.name })
     assert(len(names) == 3 && names[0] == "alice", "map_to struct->str")
 }
 
@@ -66,18 +66,18 @@ func test_sort_by_crafted_order_and_loose_comparison() {
         at[mid] = at[lo]
         lo++
     }
-    var ys []i64 = clone[i64](xs)
-    sort_by[i64](mut xs, func(a i64, b i64) bool { return a < b })
+    var ys []i64 = Clone[i64](xs)
+    SortBy[i64](mut xs, func(a i64, b i64) bool { return a < b })
     // "<=" is a common mistake; it must neither read out of bounds nor lose elements.
-    sort_by[i64](mut ys, func(a i64, b i64) bool { return a <= b })
+    SortBy[i64](mut ys, func(a i64, b i64) bool { return a <= b })
     i = 0
     for i < n {
         assert(xs[i] == i && ys[i] == i, "sorted")
         ys[i] = i % 3
         i++
     }
-    sort_by[i64](mut ys, func(a i64, b i64) bool { return a <= b })
+    SortBy[i64](mut ys, func(a i64, b i64) bool { return a <= b })
     assert(ys[0] == 0 && ys[1999] == 0 && ys[2000] == 1 && ys[3999] == 1 && ys[4000] == 2 && ys[5999] == 2, "many equal elements")
-    sort_by[i64](mut ys, func(a i64, b i64) bool { return true })
+    SortBy[i64](mut ys, func(a i64, b i64) bool { return true })
     assert(len(ys) == n, "a comparison that is always true ends")
 }

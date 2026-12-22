@@ -6,7 +6,7 @@ import "../../packages/nn"
 // PyTorch-Style Neural Network Showcase Built on `packages/nn`
 // =============================================================================
 // Compare this file to `packages/llm/train.ao` (~1,500 lines of manual calculus):
-// With `packages/nn`, you ONLY write the forward pass — `nn.backward` computes
+// With `packages/nn`, you ONLY write the forward pass — `nn.Backward` computes
 // exact gradients for EVERY layer automatically, with 0 GC and 0 memory leaks!
 //
 // Includes 3 runnable demos:
@@ -58,10 +58,10 @@ func fmt_f32_6(v f32) str {
 // XOR truth table for 200 AdamW steps using only `packages/nn` autograd.
 func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	io.println("=== Demo 1: 2-Layer Nonlinear MLP Solving XOR (Pure Aion `packages/nn`) ===")
-	var ps ParamStore = nn.new_param_store()
-	fc1, r1 := nn.new_linear(mut ps, "fc1", 2, 16, 1, 0.7, 101)
-	fc2, _ := nn.new_linear(mut ps, "fc2", 16, 1, 1, 0.5, r1)
-	var opt AdamW = nn.new_adamw(ps, 0.05, 0.01, 0.0, 1.0, 0, 200)
+	var ps ParamStore = nn.NewParamStore()
+	fc1, r1 := nn.NewLinear(mut ps, "fc1", 2, 16, 1, 0.7, 101)
+	fc2, _ := nn.NewLinear(mut ps, "fc2", 16, 1, 1, 0.5, r1)
+	var opt AdamW = nn.NewAdamW(ps, 0.05, 0.01, 0.0, 1.0, 0, 200)
 
 	// XOR truth table: (0,0)->0, (0,1)->1, (1,0)->1, (1,1)->0
 	var xs []f32 = make([]f32, 8)
@@ -85,17 +85,17 @@ func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	var step i64 = 0
 	for step < 200 {
 		// Forward pass ONLY — Tape records every op automatically!
-		var tape Tape = nn.new_tape()
-		x := nn.const_tensor(mut tape, 4, 2, xs)
-		h := nn.silu(mut tape, nn.linear_fwd(mut tape, gpu, ps, fc1, x))
-		pred := nn.linear_fwd(mut tape, gpu, ps, fc2, h)
-		loss := nn.mse_loss(mut tape, pred, ys)
+		var tape Tape = nn.NewTape()
+		x := nn.ConstTensor(mut tape, 4, 2, xs)
+		h := nn.Silu(mut tape, nn.LinearFwd(mut tape, gpu, ps, fc1, x))
+		pred := nn.LinearFwd(mut tape, gpu, ps, fc2, h)
+		loss := nn.MseLoss(mut tape, pred, ys)
 
 		// Automatic reverse-mode backpropagation + AdamW update
-		grads := nn.backward(gpu, tape, ps, loss)
-		_ = nn.adamw_step(gpu, mut opt, mut ps, grads, 0.05)
+		grads := nn.Backward(gpu, tape, ps, loss)
+		_ = nn.AdamWStep(gpu, mut opt, mut ps, grads, 0.05)
 
-		lv := nn.tape_scalar(tape, loss)
+		lv := nn.TapeScalar(tape, loss)
 		if step == 0 {
 			first_loss = lv
 		}
@@ -105,13 +105,13 @@ func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	dt := clk.now_ms() - t0
 
 	// Final forward predictions
-	var eval_tape Tape = nn.new_tape()
-	ex := nn.const_tensor(mut eval_tape, 4, 2, xs)
-	eh := nn.silu(mut eval_tape, nn.linear_fwd(mut eval_tape, gpu, ps, fc1, ex))
-	ep := nn.linear_fwd(mut eval_tape, gpu, ps, fc2, eh)
-	preds := nn.tape_values(eval_tape, ep)
+	var eval_tape Tape = nn.NewTape()
+	ex := nn.ConstTensor(mut eval_tape, 4, 2, xs)
+	eh := nn.Silu(mut eval_tape, nn.LinearFwd(mut eval_tape, gpu, ps, fc1, ex))
+	ep := nn.LinearFwd(mut eval_tape, gpu, ps, fc2, eh)
+	preds := nn.TapeValues(eval_tape, ep)
 
-	io.println("  Parameters : " + i64_to_str(nn.param_count(ps)) + " | Time: " + i64_to_str(dt) + " ms (200 steps)")
+	io.println("  Parameters : " + i64_to_str(nn.ParamCount(ps)) + " | Time: " + i64_to_str(dt) + " ms (200 steps)")
 	io.println("  MSE Loss   : " + fmt_f32_6(first_loss) + " -> " + fmt_f32_6(last_loss))
 	io.println("  Predictions: (0,0)=" + fmt_f32_4(preds[0]) + " (0,1)=" + fmt_f32_4(preds[1]) +
 		" (1,0)=" + fmt_f32_4(preds[2]) + " (1,1)=" + fmt_f32_4(preds[3]))
@@ -154,32 +154,32 @@ func build_mini_llm(
 	resid_std := base_std * rsqrt(f32(2 * n_layers))
 
 	var rng i64 = seed
-	tok_emb, r1 := nn.new_embedding(mut ps, "model.embed_tokens", vocab, dim, base_std, rng)
+	tok_emb, r1 := nn.NewEmbedding(mut ps, "model.embed_tokens", vocab, dim, base_std, rng)
 	rng = r1
 
 	var layers []TransformerBlock = make([]TransformerBlock, 0)
 	var l i64 = 0
 	for l < n_layers {
-		blk, nr := nn.new_transformer_block(mut ps, l, dim, inter, n_heads, n_kv_heads, head_dim, 0.00001, 10000.0, base_std, resid_std, rng)
+		blk, nr := nn.NewTransformerBlock(mut ps, l, dim, inter, n_heads, n_kv_heads, head_dim, 0.00001, 10000.0, base_std, resid_std, rng)
 		push(mut layers, blk)
 		rng = nr
 		l++
 	}
-	final_norm := nn.new_rms_norm(mut ps, "model.norm", dim, 0.00001)
-	lm_head, _ := nn.new_linear(mut ps, "lm_head", dim, vocab, 0, base_std, rng)
+	final_norm := nn.NewRMSNorm(mut ps, "model.norm", dim, 0.00001)
+	lm_head, _ := nn.NewLinear(mut ps, "lm_head", dim, vocab, 0, base_std, rng)
 	return MiniLLM{tok_emb: tok_emb, layers: layers, final_norm: final_norm, lm_head: lm_head, vocab_size: vocab}
 }
 
 // Entire Transformer forward pass — literally 10 lines matching the Left -> Right flow!
 func mini_llm_forward(mut tape Tape, gpu GPU, ps ParamStore, m MiniLLM, input_ids []i64, batch i64, seq_len i64) i64 {
-	var x i64 = nn.embedding_fwd(mut tape, ps, m.tok_emb, input_ids)
+	var x i64 = nn.EmbeddingFwd(mut tape, ps, m.tok_emb, input_ids)
 	var l i64 = 0
 	for l < len(m.layers) {
-		x = nn.transformer_block_fwd(mut tape, gpu, ps, m.layers[l], x, batch, seq_len)
+		x = nn.TransformerBlockFwd(mut tape, gpu, ps, m.layers[l], x, batch, seq_len)
 		l++
 	}
-	x = nn.rms_norm_fwd(mut tape, ps, m.final_norm, x)
-	return nn.linear_fwd(mut tape, gpu, ps, m.lm_head, x)
+	x = nn.RMSNormFwd(mut tape, ps, m.final_norm, x)
+	return nn.LinearFwd(mut tape, gpu, ps, m.lm_head, x)
 }
 
 // =============================================================================
@@ -190,13 +190,13 @@ func mini_llm_forward(mut tape Tape, gpu GPU, ps ParamStore, m MiniLLM, input_id
 // and prints step losses, gradient norms, final logits, and weight SHA-256 so
 // `eval/verify_nn_parity.py` can check bit-level parity against PyTorch autograd.
 func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
-	var ps ParamStore = nn.new_param_store()
+	var ps ParamStore = nn.NewParamStore()
 	m := build_mini_llm(mut ps, 16, 16, 32, 2, 4, 2, 4, 4242)
-	ok := nn.params_save_safetensors(dir, prefix + "_init.safetensors", ps)
+	ok := nn.ParamsSaveSafetensors(dir, prefix + "_init.safetensors", ps)
 	if !ok {
 		io.println("NN_PARITY_ERR: failed to save init safetensors")
 	} else {
-		var opt AdamW = nn.new_adamw(ps, 0.01, 0.01, 0.01, 1.0, 0, 5)
+		var opt AdamW = nn.NewAdamW(ps, 0.01, 0.01, 0.01, 1.0, 0, 5)
 		batch := i64(2)
 		seq_len := i64(8)
 		M := batch * seq_len
@@ -211,21 +211,21 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
 
 		var step i64 = 0
 		for step < 5 {
-			var tape Tape = nn.new_tape()
+			var tape Tape = nn.NewTape()
 			logits := mini_llm_forward(mut tape, gpu, ps, m, inp, batch, seq_len)
-			loss := nn.cross_entropy(mut tape, logits, tgt)
-			grads := nn.backward(gpu, tape, ps, loss)
-			gnorm := nn.adamw_step(gpu, mut opt, mut ps, grads, 0.01)
-			io.println("NN_PARITY_STEP " + i64_to_str(step) + " loss=" + fmt_f32_6(nn.tape_scalar(tape, loss)) + " gnorm=" + fmt_f32_6(gnorm))
+			loss := nn.CrossEntropy(mut tape, logits, tgt)
+			grads := nn.Backward(gpu, tape, ps, loss)
+			gnorm := nn.AdamWStep(gpu, mut opt, mut ps, grads, 0.01)
+			io.println("NN_PARITY_STEP " + i64_to_str(step) + " loss=" + fmt_f32_6(nn.TapeScalar(tape, loss)) + " gnorm=" + fmt_f32_6(gnorm))
 			step++
 		}
 
-		var etape Tape = nn.new_tape()
+		var etape Tape = nn.NewTape()
 		flogits := mini_llm_forward(mut etape, gpu, ps, m, inp, batch, seq_len)
-		fv := nn.tape_values(etape, flogits)
+		fv := nn.TapeValues(etape, flogits)
 		base := (seq_len - 1) * 16
 		io.println("NN_PARITY_FINAL_LOGITS " + fmt_f32_6(fv[base]) + " " + fmt_f32_6(fv[base + 1]) + " " + fmt_f32_6(fv[base + 2]) + " " + fmt_f32_6(fv[base + 3]))
-		io.println("NN_PARITY_SHA256 " + nn.params_sha256(ps))
+		io.println("NN_PARITY_SHA256 " + nn.ParamsSha256(ps))
 	}
 }
 
@@ -268,14 +268,14 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 		}
 
 		// Build 4-layer Transformer (dim=128, heads=4, SwiGLU=384) via `packages/nn`!
-		var ps ParamStore = nn.new_param_store()
+		var ps ParamStore = nn.NewParamStore()
 		model := build_mini_llm(mut ps, vocab, 128, 384, 4, 4, 4, 32, 2026)
-		var opt AdamW = nn.new_adamw(ps, 0.003, 0.0003, 0.01, 1.0, n_steps / 10, n_steps)
+		var opt AdamW = nn.NewAdamW(ps, 0.003, 0.0003, 0.01, 1.0, n_steps / 10, n_steps)
 
 		batch := i64(4)
 		seq_len := i64(64)
 		io.println("  Backend    : " + gpu.backend_name())
-		io.println("  Parameters : " + i64_to_str(nn.param_count(ps)) + " (4 layers, dim=128, vocab=" + i64_to_str(vocab) + ")")
+		io.println("  Parameters : " + i64_to_str(nn.ParamCount(ps)) + " (4 layers, dim=128, vocab=" + i64_to_str(vocab) + ")")
 		io.println("  Steps      : " + i64_to_str(n_steps) + " x " + i64_to_str(batch * seq_len) + " tok/step")
 
 		var rng i64 = 9999
@@ -294,7 +294,7 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 			var tgt []i64 = make([]i64, batch * seq_len)
 			var b i64 = 0
 			for b < batch {
-				r, nr := nn.nn_rng_step(rng)
+				r, nr := nn.NnRngStep(rng)
 				rng = nr
 				st := r % max_start
 				var t i64 = 0
@@ -307,14 +307,14 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 			}
 
 			// PyTorch-like training step: Forward -> Loss -> Backward -> AdamW!
-			lr := nn.cosine_lr(opt, step)
-			var tape Tape = nn.new_tape()
+			lr := nn.CosineLr(opt, step)
+			var tape Tape = nn.NewTape()
 			logits := mini_llm_forward(mut tape, gpu, ps, model, inp, batch, seq_len)
-			loss := nn.cross_entropy(mut tape, logits, tgt)
-			grads := nn.backward(gpu, tape, ps, loss)
-			gnorm := nn.adamw_step(gpu, mut opt, mut ps, grads, lr)
+			loss := nn.CrossEntropy(mut tape, logits, tgt)
+			grads := nn.Backward(gpu, tape, ps, loss)
+			gnorm := nn.AdamWStep(gpu, mut opt, mut ps, grads, lr)
 
-			lv := nn.tape_scalar(tape, loss)
+			lv := nn.TapeScalar(tape, loss)
 			if step == 0 {
 				first_loss = lv
 			}
@@ -331,7 +331,7 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 			}
 			step++
 		}
-		io.println("  Result     : loss " + fmt_f32_4(first_loss) + " -> " + fmt_f32_4(last_loss) + " | SHA-256=" + nn.params_sha256(ps))
+		io.println("  Result     : loss " + fmt_f32_4(first_loss) + " -> " + fmt_f32_4(last_loss) + " | SHA-256=" + nn.ParamsSha256(ps))
 	}
 }
 

@@ -1,7 +1,7 @@
 package base32
 
 // Certified zero-GC `std/encoding/base32`: RFC 4648 Section 6 standard Base32
-// codec with optional padding (`encode`, `decode`, `encode_no_pad`, `decode_no_pad`).
+// codec with optional padding (`Encode`, `Decode`, `EncodeNoPad`, `decode_no_pad`).
 
 func val_to_b32(v i64) u8
     requires v >= 0
@@ -92,15 +92,15 @@ func encode_opts(src []u8, pad bool) str {
     return bytes_to_str(out)
 }
 
-func encode(src []u8) str {
+func Encode(src []u8) str {
     return encode_opts(src, true)
 }
 
-func encode_no_pad(src []u8) str {
+func EncodeNoPad(src []u8) str {
     return encode_opts(src, false)
 }
 
-func decode(s str) ([]u8, bool) {
+func Decode(s str) ([]u8, bool) {
     var out []u8 = make([]u8, 0)
     var clean []i64 = make([]i64, 0)
     var i i64 = 0

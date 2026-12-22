@@ -9,28 +9,28 @@ import "std/errors"
 const DEFAULT_CHUNK_SIZE = 4096
 
 type ReadResult struct {
-    data []u8
-    err Error
+    Data []u8
+    Err Error
 }
 
 type WriteResult struct {
-    n i64
-    err Error
+    N i64
+    Err Error
 }
 
 type Reader interface {
-    read(max_bytes i64) ReadResult
+    Read(max_bytes i64) ReadResult
 }
 
 type Writer interface {
-    write(data []u8) WriteResult
+    Write(data []u8) WriteResult
 }
 
 type Closer interface {
-    close() Error
+    Close() Error
 }
 
-func clamp_read_len(avail i64, max_bytes i64) i64
+func ClampReadLen(avail i64, max_bytes i64) i64
     requires avail >= 0
     ensures result >= 0
     ensures result <= avail
@@ -60,42 +60,42 @@ type StringReader struct {
     pos i64
 }
 
-func new_string_reader(s str) Ref[StringReader] {
+func NewStringReader(s str) Ref[StringReader] {
     return new(StringReader{s: s, pos: 0})
 }
 
-func (r mut StringReader) read(max_bytes i64) ReadResult {
+func (r mut StringReader) Read(max_bytes i64) ReadResult {
     var total i64 = len(r.s)
     if r.pos < 0 || r.pos >= total {
-        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
     if max_bytes <= 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     var avail i64 = total - r.pos
     if avail <= 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
-    var take i64 = clamp_read_len(avail, max_bytes)
+    var take i64 = ClampReadLen(avail, max_bytes)
     var chunk str = str_slice(r.s, r.pos, r.pos + take)
     r.pos = r.pos + take
-    return ReadResult{data: str_to_bytes(chunk), err: errors.ok()}
+    return ReadResult{Data: str_to_bytes(chunk), Err: errors.OK()}
 }
 
-func (r StringReader) remaining() i64 {
+func (r StringReader) Remaining() i64 {
     if r.pos < 0 || r.pos >= len(r.s) {
         return 0
     }
     return len(r.s) - r.pos
 }
 
-// LimitReader reads from inner but stops with EOF after `remaining` bytes.
+// LimitReader reads from inner but stops with EOF after `Remaining` bytes.
 type LimitReader struct {
     inner Reader
     remaining i64
 }
 
-func limit_reader(r Reader, n i64) Ref[LimitReader] {
+func NewLimitReader(r Reader, n i64) Ref[LimitReader] {
     var lim i64 = n
     if lim < 0 {
         lim = 0
@@ -103,14 +103,14 @@ func limit_reader(r Reader, n i64) Ref[LimitReader] {
     return new(LimitReader{inner: r, remaining: lim})
 }
 
-func (l mut LimitReader) read(max_bytes i64) ReadResult {
+func (l mut LimitReader) Read(max_bytes i64) ReadResult {
     if l.remaining <= 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
-    var take i64 = clamp_read_len(l.remaining, max_bytes)
+    var take i64 = ClampReadLen(l.remaining, max_bytes)
     inner := l.inner
-    res := inner.read(take)
-    var got i64 = len(res.data)
+    res := inner.Read(take)
+    var got i64 = len(res.Data)
     if got > 0 {
         if got <= l.remaining {
             l.remaining = remaining_after(l.remaining, got)
@@ -123,21 +123,21 @@ func (l mut LimitReader) read(max_bytes i64) ReadResult {
 
 // DiscardWriter succeeds on all writes without retaining bytes.
 type DiscardWriter struct {
-    total i64
+    Total i64
 }
 
-func new_discard() Ref[DiscardWriter] {
-    return new(DiscardWriter{total: 0})
+func NewDiscard() Ref[DiscardWriter] {
+    return new(DiscardWriter{Total: 0})
 }
 
-func (d mut DiscardWriter) write(data []u8) WriteResult {
+func (d mut DiscardWriter) Write(data []u8) WriteResult {
     var n i64 = len(data)
-    if d.total <= 9223372036854775807 - n {
-        d.total = d.total + n
+    if d.Total <= 9223372036854775807 - n {
+        d.Total = d.Total + n
     } else {
-        d.total = 9223372036854775807
+        d.Total = 9223372036854775807
     }
-    return WriteResult{n: n, err: errors.ok()}
+    return WriteResult{N: n, Err: errors.OK()}
 }
 
 // MultiWriter duplicates writes to all provided writers in order.
@@ -145,25 +145,25 @@ type MultiWriter struct {
     writers []Writer
 }
 
-func multi_writer(ws []Writer) Ref[MultiWriter] {
+func NewMultiWriter(ws []Writer) Ref[MultiWriter] {
     return new(MultiWriter{writers: ws})
 }
 
-func (m mut MultiWriter) write(data []u8) WriteResult {
+func (m mut MultiWriter) Write(data []u8) WriteResult {
     var i i64 = 0
     var want i64 = len(data)
     for i < len(m.writers) {
         w := m.writers[i]
-        wr := w.write(data)
-        if errors.is_err(wr.err) {
+        wr := w.Write(data)
+        if errors.IsErr(wr.Err) {
             return wr
         }
-        if wr.n != want {
-            return WriteResult{n: wr.n, err: errors.short_write()}
+        if wr.N != want {
+            return WriteResult{N: wr.N, Err: errors.ShortWrite()}
         }
         i++
     }
-    return WriteResult{n: want, err: errors.ok()}
+    return WriteResult{N: want, Err: errors.OK()}
 }
 
 // TeeReader writes to w everything it reads from r.
@@ -172,91 +172,91 @@ type TeeReader struct {
     w Writer
 }
 
-func tee_reader(r Reader, w Writer) Ref[TeeReader] {
+func NewTeeReader(r Reader, w Writer) Ref[TeeReader] {
     return new(TeeReader{r: r, w: w})
 }
 
-func (t mut TeeReader) read(max_bytes i64) ReadResult {
+func (t mut TeeReader) Read(max_bytes i64) ReadResult {
     src := t.r
-    res := src.read(max_bytes)
-    if len(res.data) > 0 {
+    res := src.Read(max_bytes)
+    if len(res.Data) > 0 {
         dst := t.w
-        wr := dst.write(res.data)
-        if errors.is_err(wr.err) {
-            return ReadResult{data: res.data, err: wr.err}
+        wr := dst.Write(res.Data)
+        if errors.IsErr(wr.Err) {
+            return ReadResult{Data: res.Data, Err: wr.Err}
         }
     }
     return res
 }
 
-// read_all reads from r until EOF and returns the accumulated bytes.
-func read_all(r Reader) ([]u8, Error) {
+// ReadAll reads from r until EOF and returns the accumulated bytes.
+func ReadAll(r Reader) ([]u8, Error) {
     var out []u8 = make([]u8, 0)
     for true {
-        res := r.read(DEFAULT_CHUNK_SIZE)
-        if len(res.data) <= 9223372036854775807 {
+        res := r.Read(DEFAULT_CHUNK_SIZE)
+        if len(res.Data) <= 9223372036854775807 {
             var i i64 = 0
-            for i < len(res.data) {
-                push(mut out, res.data[i])
+            for i < len(res.Data) {
+                push(mut out, res.Data[i])
                 i++
             }
         }
-        if errors.is_eof(res.err) {
-            return out, errors.ok()
+        if errors.IsEOF(res.Err) {
+            return out, errors.OK()
         }
-        if errors.is_err(res.err) {
-            return out, res.err
+        if errors.IsErr(res.Err) {
+            return out, res.Err
         }
-        if len(res.data) == 0 {
-            return out, errors.ok()
+        if len(res.Data) == 0 {
+            return out, errors.OK()
         }
     }
-    return out, errors.ok()
+    return out, errors.OK()
 }
 
-// copy copies from src to dst until EOF and returns total bytes written.
-func copy(dst Writer, src Reader) (i64, Error) {
+// Copy copies from src to dst until EOF and returns total bytes written.
+func Copy(dst Writer, src Reader) (i64, Error) {
     var written i64 = 0
     for true {
-        res := src.read(DEFAULT_CHUNK_SIZE)
-        if len(res.data) > 0 {
-            wr := dst.write(res.data)
-            if wr.n > 0 && written <= 9223372036854775807 - wr.n {
-                written = written + wr.n
-            } else if wr.n > 0 {
+        res := src.Read(DEFAULT_CHUNK_SIZE)
+        if len(res.Data) > 0 {
+            wr := dst.Write(res.Data)
+            if wr.N > 0 && written <= 9223372036854775807 - wr.N {
+                written = written + wr.N
+            } else if wr.N > 0 {
                 written = 9223372036854775807
             }
-            if errors.is_err(wr.err) {
-                return written, wr.err
+            if errors.IsErr(wr.Err) {
+                return written, wr.Err
             }
-            if wr.n != len(res.data) {
-                return written, errors.short_write()
+            if wr.N != len(res.Data) {
+                return written, errors.ShortWrite()
             }
         }
-        if errors.is_eof(res.err) {
-            return written, errors.ok()
+        if errors.IsEOF(res.Err) {
+            return written, errors.OK()
         }
-        if errors.is_err(res.err) {
-            return written, res.err
+        if errors.IsErr(res.Err) {
+            return written, res.Err
         }
-        if len(res.data) == 0 {
-            return written, errors.ok()
+        if len(res.Data) == 0 {
+            return written, errors.OK()
         }
     }
-    return written, errors.ok()
+    return written, errors.OK()
 }
 
-// copy_n copies at most n bytes from src to dst.
-func copy_n(dst Writer, src Reader, n i64) (i64, Error) {
+// CopyN copies at most n bytes from src to dst.
+func CopyN(dst Writer, src Reader, n i64) (i64, Error) {
     if n <= 0 {
-        return 0, errors.ok()
+        return 0, errors.OK()
     }
-    lim := limit_reader(src, n)
-    return copy(dst, lim)
+    lim := NewLimitReader(src, n)
+    return Copy(dst, lim)
 }
 
-// write_string writes the bytes of s to w.
-func write_string(w Writer, s str) (i64, Error) {
-    wr := w.write(str_to_bytes(s))
-    return wr.n, wr.err
+// WriteString writes the bytes of s to w.
+func WriteString(w Writer, s str) (i64, Error) {
+    wr := w.Write(str_to_bytes(s))
+    return wr.N, wr.Err
 }

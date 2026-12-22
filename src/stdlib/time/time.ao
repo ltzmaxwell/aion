@@ -2,25 +2,25 @@ package time
 
 // Certified monotonic nanosecond duration arithmetic with real proven invariants.
 
-func nanosecond() i64
+func Nanosecond() i64
     ensures result == 1
 {
     return 1
 }
 
-func microsecond() i64
+func Microsecond() i64
     ensures result == 1000
 {
     return 1000
 }
 
-func millisecond() i64
+func Millisecond() i64
     ensures result == 1000000
 {
     return 1000000
 }
 
-func second() i64
+func Second() i64
     ensures result == 1000000000
 {
     return 1000000000
@@ -35,14 +35,14 @@ func clamp_nonneg(d i64) i64
     return d
 }
 
-func from_seconds(s i64) i64
+func FromSeconds(s i64) i64
     requires s >= 0 && s <= 1000000000
     ensures result >= 0 && result == s * 1000000000
 {
     return s * 1000000000
 }
 
-func from_millis(ms i64) i64
+func FromMillis(ms i64) i64
     requires ms >= 0 && ms <= 1000000000000
     ensures result >= 0 && result == ms * 1000000
 {
@@ -56,7 +56,7 @@ func elapsed_nonneg(start_ns i64, end_ns i64) i64
     return end_ns - start_ns
 }
 
-func format_duration(ns i64) str {
+func FormatDuration(ns i64) str {
     if ns == 0 {
         return "0s"
     }

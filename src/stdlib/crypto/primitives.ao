@@ -11,7 +11,7 @@ package crypto
 
 // --- Constant-time (`subtle`) primitives ---
 
-func constant_time_byte_eq(x u8, y u8) i64
+func ConstantTimeByteEq(x u8, y u8) i64
     ensures result >= 0
     ensures result <= 1
 {
@@ -21,7 +21,7 @@ func constant_time_byte_eq(x u8, y u8) i64
     return eq
 }
 
-func constant_time_select(v i64, x i64, y i64) i64
+func ConstantTimeSelect(v i64, x i64, y i64) i64
     requires v >= 0
     requires v <= 1
 {
@@ -29,7 +29,7 @@ func constant_time_select(v i64, x i64, y i64) i64
     return (x & mask) | (y & (mask ^ -1))
 }
 
-func constant_time_eq(a []u8, b []u8) bool {
+func ConstantTimeEq(a []u8, b []u8) bool {
     var na i64 = len(a)
     if na != len(b) {
         return false
@@ -45,7 +45,7 @@ func constant_time_eq(a []u8, b []u8) bool {
 
 // --- Shared helpers ---
 
-func bytes_to_hex(data []u8) str {
+func BytesToHex(data []u8) str {
     hex := "0123456789abcdef"
     var out []u8 = make([]u8, 0)
     var i i64 = 0
@@ -186,7 +186,7 @@ func sha256_k(i i64) u64 {
     }
 }
 
-func sha256_sum(data []u8) []u8 {
+func Sha256Sum(data []u8) []u8 {
     var msg []u8 = make([]u8, 0)
     var n i64 = len(data)
     var i i64 = 0
@@ -274,8 +274,8 @@ func sha256_sum(data []u8) []u8 {
     return out
 }
 
-func sha256_sum_hex(data []u8) str {
-    return bytes_to_hex(sha256_sum(data))
+func Sha256SumHex(data []u8) str {
+    return BytesToHex(Sha256Sum(data))
 }
 
 // --- Pure-Aion SHA-512 (FIPS 180-4) ---
@@ -365,7 +365,7 @@ func sha512_k(i i64) u64 {
     }
 }
 
-func sha512_sum(data []u8) []u8 {
+func Sha512Sum(data []u8) []u8 {
     var msg []u8 = make([]u8, 0)
     var n i64 = len(data)
     var i i64 = 0
@@ -455,16 +455,16 @@ func sha512_sum(data []u8) []u8 {
     return out
 }
 
-func sha512_sum_hex(data []u8) str {
-    return bytes_to_hex(sha512_sum(data))
+func Sha512SumHex(data []u8) str {
+    return BytesToHex(Sha512Sum(data))
 }
 
 // --- HMAC-SHA256 & HMAC-SHA512 (RFC 2104 / RFC 4231) ---
 
-func hmac_sha256(key []u8, msg []u8) []u8 {
+func HmacSha256(key []u8, msg []u8) []u8 {
     var k []u8 = key
     if len(k) > 64 {
-        k = sha256_sum(k)
+        k = Sha256Sum(k)
     }
     var inner []u8 = make([]u8, 0)
     var outer []u8 = make([]u8, 0)
@@ -483,19 +483,19 @@ func hmac_sha256(key []u8, msg []u8) []u8 {
         push(mut inner, msg[i])
         i++
     }
-    in_hash := sha256_sum(inner)
+    in_hash := Sha256Sum(inner)
     i = 0
     for i < len(in_hash) {
         push(mut outer, in_hash[i])
         i++
     }
-    return sha256_sum(outer)
+    return Sha256Sum(outer)
 }
 
-func hmac_sha512(key []u8, msg []u8) []u8 {
+func HmacSha512(key []u8, msg []u8) []u8 {
     var k []u8 = key
     if len(k) > 128 {
-        k = sha512_sum(k)
+        k = Sha512Sum(k)
     }
     var inner []u8 = make([]u8, 0)
     var outer []u8 = make([]u8, 0)
@@ -514,26 +514,26 @@ func hmac_sha512(key []u8, msg []u8) []u8 {
         push(mut inner, msg[i])
         i++
     }
-    in_hash := sha512_sum(inner)
+    in_hash := Sha512Sum(inner)
     i = 0
     for i < len(in_hash) {
         push(mut outer, in_hash[i])
         i++
     }
-    return sha512_sum(outer)
+    return Sha512Sum(outer)
 }
 
 // --- HKDF-SHA256 (RFC 5869) ---
 
-func hkdf_extract_sha256(salt []u8, ikm []u8) []u8 {
+func HkdfExtractSha256(salt []u8, ikm []u8) []u8 {
     var s []u8 = salt
     if len(s) == 0 {
         s = make([]u8, 32)
     }
-    return hmac_sha256(s, ikm)
+    return HmacSha256(s, ikm)
 }
 
-func hkdf_expand_sha256(prk []u8, info []u8, length i64) ([]u8, bool) {
+func HkdfExpandSha256(prk []u8, info []u8, length i64) ([]u8, bool) {
     if length < 0 || length > 255 * 32 {
         return make([]u8, 0), false
     }
@@ -553,7 +553,7 @@ func hkdf_expand_sha256(prk []u8, info []u8, length i64) ([]u8, bool) {
             i++
         }
         push(mut inp, u8(counter))
-        prev = hmac_sha256(prk, inp)
+        prev = HmacSha256(prk, inp)
         i = 0
         for i < len(prev) && len(okm) < length {
             push(mut okm, prev[i])
@@ -632,7 +632,7 @@ func chacha20_block(key []u8, counter u64, nonce []u8) []u8 {
     return out
 }
 
-func chacha20_xor(key []u8, nonce []u8, counter u32, plaintext []u8) ([]u8, bool) {
+func Chacha20Xor(key []u8, nonce []u8, counter u32, plaintext []u8) ([]u8, bool) {
     if len(key) != 32 || len(nonce) != 12 {
         return make([]u8, 0), false
     }

@@ -26,12 +26,12 @@ type TransferReceipt struct {
 }
 
 type BatchSummary struct {
-    accepted i64
-    rejected i64
-    rebates_paid i64
-    total_volume i64
-    total_fees i64
-    checksum i64
+    Accepted i64
+    Rejected i64
+    RebatesPaid i64
+    TotalVolume i64
+    TotalFees i64
+    Checksum i64
 }
 
 // clamp_fee enforces a floor fee without ever exceeding the transfer principal.
@@ -230,8 +230,8 @@ func reset_daily_window(mut acct Account) i64
     return acct.balance
 }
 
-// ledger_total sums balances across all 64 accounts.
-func ledger_total(balances []i64) i64
+// LedgerTotal sums balances across all 64 accounts.
+func LedgerTotal(balances []i64) i64
     requires len(balances) == 64
 {
     var sum i64 = 0
@@ -245,8 +245,8 @@ func ledger_total(balances []i64) i64
     return sum
 }
 
-// init_ledger initializes 63 customer accounts (3 tiers, 2 frozen for risk testing) + 1 treasury (idx 63).
-func init_ledger(
+// InitLedger initializes 63 customer accounts (3 tiers, 2 frozen for risk testing) + 1 treasury (idx 63).
+func InitLedger(
     mut balances []i64,
     mut limits []i64,
     mut used []i64,
@@ -295,9 +295,9 @@ func lcg_next(state i64) i64 {
     return wrap_add(wrap_mul(state, 6364136223846793005), 1442695040888963407) & 9223372036854775807
 }
 
-// settle_batch runs `batch_size` deterministic orders against the 64-account ledger.
+// SettleBatch runs `batch_size` deterministic orders against the 64-account ledger.
 // Every individual transfer delegates to the formally proven `settle_pair` / `apply_rebate` core.
-func settle_batch(
+func SettleBatch(
     mut balances []i64,
     mut limits []i64,
     mut used []i64,
@@ -419,12 +419,12 @@ func settle_batch(
     }
 
     var summary BatchSummary = BatchSummary{
-        accepted: accepted,
-        rejected: rejected,
-        rebates_paid: rebates_paid,
-        total_volume: total_volume,
-        total_fees: total_fees,
-        checksum: checksum,
+        Accepted: accepted,
+        Rejected: rejected,
+        RebatesPaid: rebates_paid,
+        TotalVolume: total_volume,
+        TotalFees: total_fees,
+        Checksum: checksum,
     }
     return summary, rng
 }

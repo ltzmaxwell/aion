@@ -2,19 +2,19 @@ package base32
 
 func test_rfc4648_base32_vectors() {
     // Official RFC 4648 Section 10 test vectors
-    assert(encode(str_to_bytes("")) == "", "empty")
-    assert(encode(str_to_bytes("f")) == "MY======", "f")
-    assert(encode(str_to_bytes("fo")) == "MZXQ====", "fo")
-    assert(encode(str_to_bytes("foo")) == "MZXW6===", "foo")
-    assert(encode(str_to_bytes("foob")) == "MZXW6YQ=", "foob")
-    assert(encode(str_to_bytes("fooba")) == "MZXW6YTB", "fooba")
-    assert(encode(str_to_bytes("foobar")) == "MZXW6YTBOI======", "foobar")
-    assert(encode_no_pad(str_to_bytes("foobar")) == "MZXW6YTBOI", "no pad")
+    assert(Encode(str_to_bytes("")) == "", "empty")
+    assert(Encode(str_to_bytes("f")) == "MY======", "f")
+    assert(Encode(str_to_bytes("fo")) == "MZXQ====", "fo")
+    assert(Encode(str_to_bytes("foo")) == "MZXW6===", "foo")
+    assert(Encode(str_to_bytes("foob")) == "MZXW6YQ=", "foob")
+    assert(Encode(str_to_bytes("fooba")) == "MZXW6YTB", "fooba")
+    assert(Encode(str_to_bytes("foobar")) == "MZXW6YTBOI======", "foobar")
+    assert(EncodeNoPad(str_to_bytes("foobar")) == "MZXW6YTBOI", "no pad")
 
-    d1, ok1 := decode("MZXW6YTBOI======")
+    d1, ok1 := Decode("MZXW6YTBOI======")
     assert(ok1 && bytes_to_str(d1) == "foobar", "decode padded")
-    d2, ok2 := decode("MZXW6YTBOI")
+    d2, ok2 := Decode("MZXW6YTBOI")
     assert(ok2 && bytes_to_str(d2) == "foobar", "decode unpadded")
-    _, bad := decode("INVALID!9")
+    _, bad := Decode("INVALID!9")
     assert(!bad, "invalid base32 rejected")
 }

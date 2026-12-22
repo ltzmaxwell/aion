@@ -6,77 +6,77 @@ import "std/errors"
 func test_rfc8448_section3_key_schedule_vectors() {
     // Exact RFC 8448 Section 3 golden vectors
     var early []u8 = tls_early_secret()
-    assert(crypto.bytes_to_hex(early) == "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a", "RFC 8448 early secret")
+    assert(crypto.BytesToHex(early) == "33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a", "RFC 8448 early secret")
 
-    var empty_hash []u8 = crypto.sha256_sum(make([]u8, 0))
+    var empty_hash []u8 = crypto.Sha256Sum(make([]u8, 0))
     derived, ok0 := derive_secret(early, "derived", empty_hash)
-    assert(ok0 && crypto.bytes_to_hex(derived) == "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba", "RFC 8448 derived secret")
+    assert(ok0 && crypto.BytesToHex(derived) == "6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba", "RFC 8448 derived secret")
 
-    var shared []u8 = crypto.hex_to_bytes("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d")
+    var shared []u8 = crypto.HexToBytes("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d")
     hs, ok1 := tls_handshake_secret(shared)
-    assert(ok1 && crypto.bytes_to_hex(hs) == "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac", "RFC 8448 handshake secret")
+    assert(ok1 && crypto.BytesToHex(hs) == "1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac", "RFC 8448 handshake secret")
 
-    var th []u8 = crypto.sha256_sum(str_to_bytes("rfc8448-test-transcript"))
+    var th []u8 = crypto.Sha256Sum(str_to_bytes("rfc8448-test-transcript"))
     c_hs, ok2 := derive_secret(hs, "c hs traffic", th)
     s_hs, ok3 := derive_secret(hs, "s hs traffic", th)
-    assert(ok2 && crypto.bytes_to_hex(c_hs) == "6e2b74b1660eb018f15d7ceb880f9caf1e713b650127c667694b90ed83df31e7", "c hs traffic")
-    assert(ok3 && crypto.bytes_to_hex(s_hs) == "d002995fdf11644dd5ac8f11c120464c4cf8bf0e9a3df03a893c8fca1cb2cde2", "s hs traffic")
+    assert(ok2 && crypto.BytesToHex(c_hs) == "6e2b74b1660eb018f15d7ceb880f9caf1e713b650127c667694b90ed83df31e7", "c hs traffic")
+    assert(ok3 && crypto.BytesToHex(s_hs) == "d002995fdf11644dd5ac8f11c120464c4cf8bf0e9a3df03a893c8fca1cb2cde2", "s hs traffic")
 
     sk, siv, ok4 := tls_traffic_key_iv(s_hs, TLS_AES_128_GCM_SHA256)
-    assert(ok4 && crypto.bytes_to_hex(sk) == "2f48763defe336ef5d8b929c44b320d9", "s_key")
-    assert(crypto.bytes_to_hex(siv) == "9c71ad326449585f5ef50052", "s_iv")
+    assert(ok4 && crypto.BytesToHex(sk) == "2f48763defe336ef5d8b929c44b320d9", "s_key")
+    assert(crypto.BytesToHex(siv) == "9c71ad326449585f5ef50052", "s_iv")
 
     ms, ok5 := tls_master_secret(hs)
-    assert(ok5 && crypto.bytes_to_hex(ms) == "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919", "master secret")
+    assert(ok5 && crypto.BytesToHex(ms) == "18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919", "master secret")
     c_ap, ok6 := derive_secret(ms, "c ap traffic", th)
     s_ap, ok7 := derive_secret(ms, "s ap traffic", th)
-    assert(ok6 && crypto.bytes_to_hex(c_ap) == "c63fb6a59b5f032615083b75d847cf1be68a6ee39e9035d979495503c7dc8d85", "c ap traffic")
-    assert(ok7 && crypto.bytes_to_hex(s_ap) == "2dac4a420be7888bd6cb72d43dc326170237d96dfaf303333fe8b396a433a0c0", "s ap traffic")
+    assert(ok6 && crypto.BytesToHex(c_ap) == "c63fb6a59b5f032615083b75d847cf1be68a6ee39e9035d979495503c7dc8d85", "c ap traffic")
+    assert(ok7 && crypto.BytesToHex(s_ap) == "2dac4a420be7888bd6cb72d43dc326170237d96dfaf303333fe8b396a433a0c0", "s ap traffic")
 }
 
 func run_full_handshake_suite(cs i64) {
     seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(seed))
-    cert_der := crypto.x509_self_signed_ed25519(seed, "aion.local", "*.aion.local", 1735689600, 1893456000)
+    root_pub := crypto.HexToBytes(crypto.DerivePubkey(seed))
+    cert_der := crypto.X509SelfSignedEd25519(seed, "aion.local", "*.aion.local", 1735689600, 1893456000)
     ccfg := TlsClientConfig{
-        server_name:        "api.aion.local",
-        preferred_cipher:   cs,
-        trusted_root_pub:   root_pub,
-        insecure_skip_time: false,
+        ServerName:        "api.aion.local",
+        PreferredCipher:   cs,
+        TrustedRootPub:   root_pub,
+        InsecureSkipTime: false,
     }
-    scfg := tls_server_config(cert_der, seed, 0)
-    c_rand := crypto.sha256_sum(str_to_bytes("client-random"))
-    c_seed := crypto.sha256_sum(str_to_bytes("client-x25519"))
-    s_rand := crypto.sha256_sum(str_to_bytes("server-random"))
-    s_seed := crypto.sha256_sum(str_to_bytes("server-x25519"))
+    scfg := NewTlsServerConfig(cert_der, seed, 0)
+    c_rand := crypto.Sha256Sum(str_to_bytes("client-random"))
+    c_seed := crypto.Sha256Sum(str_to_bytes("client-x25519"))
+    s_rand := crypto.Sha256Sum(str_to_bytes("server-random"))
+    s_seed := crypto.Sha256Sum(str_to_bytes("server-x25519"))
 
-    cst, ch_rec, e1 := tls_client_start(ccfg, c_rand, c_seed)
-    assert(errors.is_ok(e1), "client_start")
-    sst, sflight, e2 := tls_server_process_client_hello(scfg, ch_rec, s_rand, s_seed)
-    assert(errors.is_ok(e2), "server_process_ch")
-    csess0, cfin, e3 := tls_client_process_server_flight(cst, sflight, 1765500000)
-    assert(errors.is_ok(e3), "client_process_server_flight")
-    ssess0, e4 := tls_server_finish(sst, cfin)
-    assert(errors.is_ok(e4), "server_finish")
+    cst, ch_rec, e1 := TLSClientStart(ccfg, c_rand, c_seed)
+    assert(errors.IsOK(e1), "client_start")
+    sst, sflight, e2 := TLSServerProcessClientHello(scfg, ch_rec, s_rand, s_seed)
+    assert(errors.IsOK(e2), "server_process_ch")
+    csess0, cfin, e3 := TLSClientProcessServerFlight(cst, sflight, 1765500000)
+    assert(errors.IsOK(e3), "client_process_server_flight")
+    ssess0, e4 := TLSServerFinish(sst, cfin)
+    assert(errors.IsOK(e4), "server_finish")
 
     var csess TlsSession = csess0
     var ssess TlsSession = ssess0
-    assert(csess.cipher_suite == cs && ssess.cipher_suite == cs, "negotiated cipher suite")
-    assert(csess.peer_cn == "aion.local" && ssess.peer_cn == "api.aion.local", "peer identities")
+    assert(csess.CipherSuite == cs && ssess.CipherSuite == cs, "negotiated cipher suite")
+    assert(csess.PeerCn == "aion.local" && ssess.PeerCn == "api.aion.local", "peer identities")
 
     // Encrypted client -> server -> client application data exchange
-    rec1, se1 := csess.seal_app_data(str_to_bytes("GET /health HTTP/1.1\r\nHost: api.aion.local\r\n\r\n"))
-    assert(errors.is_ok(se1), "client seal")
-    pt1, oe1 := ssess.open_app_data(rec1)
-    assert(errors.is_ok(oe1) && bytes_to_str(pt1) == "GET /health HTTP/1.1\r\nHost: api.aion.local\r\n\r\n", "server open")
+    rec1, se1 := csess.SealAppData(str_to_bytes("GET /health HTTP/1.1\r\nHost: api.aion.local\r\n\r\n"))
+    assert(errors.IsOK(se1), "client seal")
+    pt1, oe1 := ssess.OpenAppData(rec1)
+    assert(errors.IsOK(oe1) && bytes_to_str(pt1) == "GET /health HTTP/1.1\r\nHost: api.aion.local\r\n\r\n", "server open")
 
-    rec2, se2 := ssess.seal_app_data(str_to_bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"))
-    assert(errors.is_ok(se2), "server seal")
-    pt2, oe2 := csess.open_app_data(rec2)
-    assert(errors.is_ok(oe2) && bytes_to_str(pt2) == "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK", "client open")
+    rec2, se2 := ssess.SealAppData(str_to_bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"))
+    assert(errors.IsOK(se2), "server seal")
+    pt2, oe2 := csess.OpenAppData(rec2)
+    assert(errors.IsOK(oe2) && bytes_to_str(pt2) == "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK", "client open")
 
     // Verify tamper rejection on encrypted application record (copy before mutating so seq stays synced)
-    rec3, _ := csess.seal_app_data(str_to_bytes("secret-frame"))
+    rec3, _ := csess.SealAppData(str_to_bytes("secret-frame"))
     var tampered []u8 = make([]u8, len(rec3))
     var ti i64 = 0
     for ti < len(rec3) {
@@ -84,17 +84,17 @@ func run_full_handshake_suite(cs i64) {
         ti++
     }
     tampered[6] = u8(i64(tampered[6]) ^ 0xFF)
-    _, terr := ssess.open_app_data(tampered)
-    assert(errors.is_code(terr, errors.ERR_PERMISSION), "tampered TLS record rejected")
+    _, terr := ssess.OpenAppData(tampered)
+    assert(errors.IsCode(terr, errors.ERR_PERMISSION), "tampered TLS record rejected")
     // Valid rec3 still decrypts cleanly at the exact sequence number
-    pt3, oe3 := ssess.open_app_data(rec3)
-    assert(errors.is_ok(oe3) && bytes_to_str(pt3) == "secret-frame", "valid rec3 opens after tamper check")
+    pt3, oe3 := ssess.OpenAppData(rec3)
+    assert(errors.IsOK(oe3) && bytes_to_str(pt3) == "secret-frame", "valid rec3 opens after tamper check")
 
-    // Verify close_notify alert transitions peer to EOF
-    cn_rec, cne := csess.close_notify()
-    assert(errors.is_ok(cne), "close_notify seal")
-    _, eof_err := ssess.open_app_data(cn_rec)
-    assert(errors.is_code(eof_err, errors.ERR_EOF), "close_notify triggers EOF")
+    // Verify CloseNotify alert transitions peer to EOF
+    cn_rec, cne := csess.CloseNotify()
+    assert(errors.IsOK(cne), "close_notify seal")
+    _, eof_err := ssess.OpenAppData(cn_rec)
+    assert(errors.IsCode(eof_err, errors.ERR_EOF), "close_notify triggers EOF")
 }
 
 func test_tls13_full_handshakes_and_security_checks() {
@@ -104,27 +104,27 @@ func test_tls13_full_handshakes_and_security_checks() {
 
     // 2. Hostname mismatch & expired certificate MUST fail handshake
     seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(seed))
-    cert_der := crypto.x509_self_signed_ed25519(seed, "aion.local", "aion.local", 1735689600, 1893456000)
-    scfg := tls_server_config(cert_der, seed, 0)
-    c_rand := crypto.sha256_sum(str_to_bytes("r1"))
-    c_seed := crypto.sha256_sum(str_to_bytes("s1"))
-    s_rand := crypto.sha256_sum(str_to_bytes("r2"))
-    s_seed := crypto.sha256_sum(str_to_bytes("s2"))
+    root_pub := crypto.HexToBytes(crypto.DerivePubkey(seed))
+    cert_der := crypto.X509SelfSignedEd25519(seed, "aion.local", "aion.local", 1735689600, 1893456000)
+    scfg := NewTlsServerConfig(cert_der, seed, 0)
+    c_rand := crypto.Sha256Sum(str_to_bytes("r1"))
+    c_seed := crypto.Sha256Sum(str_to_bytes("s1"))
+    s_rand := crypto.Sha256Sum(str_to_bytes("r2"))
+    s_seed := crypto.Sha256Sum(str_to_bytes("s2"))
 
-    bad_host_cfg := TlsClientConfig{server_name: "evil.example", preferred_cipher: TLS_AES_128_GCM_SHA256, trusted_root_pub: root_pub, insecure_skip_time: false}
-    cst1, ch1, e_bh := tls_client_start(bad_host_cfg, c_rand, c_seed)
-    assert(errors.is_ok(e_bh), "client_start with pinned root")
-    _, sf1, _ := tls_server_process_client_hello(scfg, ch1, s_rand, s_seed)
-    _, _, herr := tls_client_process_server_flight(cst1, sf1, 1765500000)
-    assert(errors.is_code(herr, errors.ERR_PERMISSION), "hostname mismatch rejected")
+    bad_host_cfg := TlsClientConfig{ServerName: "evil.example", PreferredCipher: TLS_AES_128_GCM_SHA256, TrustedRootPub: root_pub, InsecureSkipTime: false}
+    cst1, ch1, e_bh := TLSClientStart(bad_host_cfg, c_rand, c_seed)
+    assert(errors.IsOK(e_bh), "client_start with pinned root")
+    _, sf1, _ := TLSServerProcessClientHello(scfg, ch1, s_rand, s_seed)
+    _, _, herr := TLSClientProcessServerFlight(cst1, sf1, 1765500000)
+    assert(errors.IsCode(herr, errors.ERR_PERMISSION), "hostname mismatch rejected")
 
-    good_cfg := TlsClientConfig{server_name: "aion.local", preferred_cipher: TLS_AES_128_GCM_SHA256, trusted_root_pub: root_pub, insecure_skip_time: false}
-    cst2, ch2, e_gc := tls_client_start(good_cfg, c_rand, c_seed)
-    assert(errors.is_ok(e_gc), "client_start good cfg")
-    _, sf2, _ := tls_server_process_client_hello(scfg, ch2, s_rand, s_seed)
-    _, _, xerr := tls_client_process_server_flight(cst2, sf2, 1999999999)
-    assert(errors.is_code(xerr, errors.ERR_PERMISSION), "expired cert rejected")
+    good_cfg := TlsClientConfig{ServerName: "aion.local", PreferredCipher: TLS_AES_128_GCM_SHA256, TrustedRootPub: root_pub, InsecureSkipTime: false}
+    cst2, ch2, e_gc := TLSClientStart(good_cfg, c_rand, c_seed)
+    assert(errors.IsOK(e_gc), "client_start good cfg")
+    _, sf2, _ := TLSServerProcessClientHello(scfg, ch2, s_rand, s_seed)
+    _, _, xerr := TLSClientProcessServerFlight(cst2, sf2, 1999999999)
+    assert(errors.IsCode(xerr, errors.ERR_PERMISSION), "expired cert rejected")
 }
 
 func test_tls13_certificate_chain_and_fail_closed_security() {
@@ -133,95 +133,95 @@ func test_tls13_certificate_chain_and_fail_closed_security() {
     leaf_seed := "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
     evil_seed := "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5"
 
-    root_pub := crypto.hex_to_bytes(crypto.derive_pubkey(root_seed))
-    inter_pub := crypto.hex_to_bytes(crypto.derive_pubkey(inter_seed))
-    leaf_pub := crypto.hex_to_bytes(crypto.derive_pubkey(leaf_seed))
+    root_pub := crypto.HexToBytes(crypto.DerivePubkey(root_seed))
+    inter_pub := crypto.HexToBytes(crypto.DerivePubkey(inter_seed))
+    leaf_pub := crypto.HexToBytes(crypto.DerivePubkey(leaf_seed))
 
-    inter_der := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
-    leaf_der := crypto.x509_issue_ed25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
+    inter_der := crypto.X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1861920000)
+    leaf_der := crypto.X509IssueEd25519(inter_seed, "Aion Inter CA", leaf_pub, "api.aion.local", "*.aion.local", false, 1735689600, 1830297600)
 
-    c_rand := crypto.sha256_sum(str_to_bytes("chain-cr"))
-    c_seed := crypto.sha256_sum(str_to_bytes("chain-cs"))
-    s_rand := crypto.sha256_sum(str_to_bytes("chain-sr"))
-    s_seed := crypto.sha256_sum(str_to_bytes("chain-ss"))
+    c_rand := crypto.Sha256Sum(str_to_bytes("chain-cr"))
+    c_seed := crypto.Sha256Sum(str_to_bytes("chain-cs"))
+    s_rand := crypto.Sha256Sum(str_to_bytes("chain-sr"))
+    s_seed := crypto.Sha256Sum(str_to_bytes("chain-ss"))
 
     // 1. Positive: 3-tier chain (Server sends [leaf, inter], Client pins only root_pub)
     var chain_ders [][]u8 = make([][]u8, 0)
     push(mut chain_ders, inter_der)
-    scfg_chain := tls_server_config_chain(leaf_der, chain_ders, leaf_seed, 0)
-    ccfg_root := tls_client_config("api.aion.local", TLS_CHACHA20_POLY1305_SHA256, root_pub)
+    scfg_chain := TlsServerConfigChain(leaf_der, chain_ders, leaf_seed, 0)
+    ccfg_root := NewTlsClientConfig("api.aion.local", TLS_CHACHA20_POLY1305_SHA256, root_pub)
 
-    cst, ch_rec, e1 := tls_client_start(ccfg_root, c_rand, c_seed)
-    assert(errors.is_ok(e1), "chain client_start")
-    sst, sflight, e2 := tls_server_process_client_hello(scfg_chain, ch_rec, s_rand, s_seed)
-    assert(errors.is_ok(e2), "chain server_process_ch")
-    csess0, cfin, e3 := tls_client_process_server_flight(cst, sflight, 1765500000)
-    assert(errors.is_ok(e3), "chain client_process_server_flight")
-    ssess0, e4 := tls_server_finish(sst, cfin)
-    assert(errors.is_ok(e4), "chain server_finish")
+    cst, ch_rec, e1 := TLSClientStart(ccfg_root, c_rand, c_seed)
+    assert(errors.IsOK(e1), "chain client_start")
+    sst, sflight, e2 := TLSServerProcessClientHello(scfg_chain, ch_rec, s_rand, s_seed)
+    assert(errors.IsOK(e2), "chain server_process_ch")
+    csess0, cfin, e3 := TLSClientProcessServerFlight(cst, sflight, 1765500000)
+    assert(errors.IsOK(e3), "chain client_process_server_flight")
+    ssess0, e4 := TLSServerFinish(sst, cfin)
+    assert(errors.IsOK(e4), "chain server_finish")
     var csess TlsSession = csess0
     var ssess TlsSession = ssess0
-    assert(csess.peer_cn == "api.aion.local", "chain peer_cn")
-    rec, _ := csess.seal_app_data(str_to_bytes("chain-ok"))
-    pt, oerr := ssess.open_app_data(rec)
-    assert(errors.is_ok(oerr) && bytes_to_str(pt) == "chain-ok", "chain encrypted data")
+    assert(csess.PeerCn == "api.aion.local", "chain peer_cn")
+    rec, _ := csess.SealAppData(str_to_bytes("chain-ok"))
+    pt, oerr := ssess.OpenAppData(rec)
+    assert(errors.IsOK(oerr) && bytes_to_str(pt) == "chain-ok", "chain encrypted data")
 
-    // 2. Negative: Fail-closed when trusted_root_pub is empty or wrong length
-    empty_root_cfg := tls_client_config("api.aion.local", TLS_AES_128_GCM_SHA256, make([]u8, 0))
-    _, _, err_empty := tls_client_start(empty_root_cfg, c_rand, c_seed)
-    assert(errors.is_code(err_empty, errors.ERR_PERMISSION), "empty trusted_root_pub rejected at start")
+    // 2. Negative: Fail-closed when TrustedRootPub is empty or wrong length
+    empty_root_cfg := NewTlsClientConfig("api.aion.local", TLS_AES_128_GCM_SHA256, make([]u8, 0))
+    _, _, err_empty := TLSClientStart(empty_root_cfg, c_rand, c_seed)
+    assert(errors.IsCode(err_empty, errors.ERR_PERMISSION), "empty trusted_root_pub rejected at start")
 
-    short_root_cfg := tls_client_config("api.aion.local", TLS_AES_128_GCM_SHA256, make([]u8, 16))
-    _, _, err_short := tls_client_start(short_root_cfg, c_rand, c_seed)
-    assert(errors.is_code(err_short, errors.ERR_PERMISSION), "short trusted_root_pub rejected at start")
+    short_root_cfg := NewTlsClientConfig("api.aion.local", TLS_AES_128_GCM_SHA256, make([]u8, 16))
+    _, _, err_short := TLSClientStart(short_root_cfg, c_rand, c_seed)
+    assert(errors.IsCode(err_short, errors.ERR_PERMISSION), "short trusted_root_pub rejected at start")
 
-    // 3. Negative: Defense-in-depth — even if caller constructs TlsClientState directly with empty trusted_root_pub
+    // 3. Negative: Defense-in-depth — even if caller constructs TlsClientState directly with empty TrustedRootPub
     var forged_cst TlsClientState = cst
-    forged_cst.cfg = tls_client_config("api.aion.local", TLS_CHACHA20_POLY1305_SHA256, make([]u8, 0))
-    _, _, err_forged_empty := tls_client_process_server_flight(forged_cst, sflight, 1765500000)
-    assert(errors.is_code(err_forged_empty, errors.ERR_PERMISSION), "empty trusted_root_pub rejected in process_server_flight")
+    forged_cst.cfg = NewTlsClientConfig("api.aion.local", TLS_CHACHA20_POLY1305_SHA256, make([]u8, 0))
+    _, _, err_forged_empty := TLSClientProcessServerFlight(forged_cst, sflight, 1765500000)
+    assert(errors.IsCode(err_forged_empty, errors.ERR_PERMISSION), "empty trusted_root_pub rejected in process_server_flight")
 
-    // 4. Negative: Empty server_name rejected both at start and in process_server_flight
-    no_sni_cfg := tls_client_config("", TLS_AES_128_GCM_SHA256, root_pub)
-    _, _, err_nosni := tls_client_start(no_sni_cfg, c_rand, c_seed)
-    assert(errors.is_code(err_nosni, errors.ERR_INVALID), "empty server_name rejected at start")
+    // 4. Negative: Empty ServerName rejected both at start and in process_server_flight
+    no_sni_cfg := NewTlsClientConfig("", TLS_AES_128_GCM_SHA256, root_pub)
+    _, _, err_nosni := TLSClientStart(no_sni_cfg, c_rand, c_seed)
+    assert(errors.IsCode(err_nosni, errors.ERR_INVALID), "empty server_name rejected at start")
     var forged_nosni TlsClientState = cst
-    forged_nosni.cfg = tls_client_config("", TLS_CHACHA20_POLY1305_SHA256, root_pub)
-    _, _, err_forged_nosni := tls_client_process_server_flight(forged_nosni, sflight, 1765500000)
-    assert(errors.is_code(err_forged_nosni, errors.ERR_PERMISSION), "empty server_name rejected in process_server_flight")
+    forged_nosni.cfg = NewTlsClientConfig("", TLS_CHACHA20_POLY1305_SHA256, root_pub)
+    _, _, err_forged_nosni := TLSClientProcessServerFlight(forged_nosni, sflight, 1765500000)
+    assert(errors.IsCode(err_forged_nosni, errors.ERR_PERMISSION), "empty server_name rejected in process_server_flight")
 
     // 5. Negative: Self-signed attacker certificate MUST be rejected when client pins root_pub
-    evil_cert := crypto.x509_self_signed_ed25519(evil_seed, "api.aion.local", "api.aion.local", 1735689600, 1893456000)
-    scfg_evil := tls_server_config(evil_cert, evil_seed, 0)
-    _, evil_flight, ee2 := tls_server_process_client_hello(scfg_evil, ch_rec, s_rand, s_seed)
-    assert(errors.is_ok(ee2), "evil server builds flight")
-    _, _, err_evil := tls_client_process_server_flight(cst, evil_flight, 1765500000)
-    assert(errors.is_code(err_evil, errors.ERR_PERMISSION), "untrusted self-signed attacker cert rejected")
+    evil_cert := crypto.X509SelfSignedEd25519(evil_seed, "api.aion.local", "api.aion.local", 1735689600, 1893456000)
+    scfg_evil := NewTlsServerConfig(evil_cert, evil_seed, 0)
+    _, evil_flight, ee2 := TLSServerProcessClientHello(scfg_evil, ch_rec, s_rand, s_seed)
+    assert(errors.IsOK(ee2), "evil server builds flight")
+    _, _, err_evil := TLSClientProcessServerFlight(cst, evil_flight, 1765500000)
+    assert(errors.IsCode(err_evil, errors.ERR_PERMISSION), "untrusted self-signed attacker cert rejected")
 
     // 6. Negative: Missing intermediate (leaf signed by inter, server omits inter) MUST be rejected
-    scfg_no_inter := tls_server_config(leaf_der, leaf_seed, 0)
-    _, no_inter_flight, _ := tls_server_process_client_hello(scfg_no_inter, ch_rec, s_rand, s_seed)
-    _, _, err_no_inter := tls_client_process_server_flight(cst, no_inter_flight, 1765500000)
-    assert(errors.is_code(err_no_inter, errors.ERR_PERMISSION), "incomplete chain missing intermediate rejected")
+    scfg_no_inter := NewTlsServerConfig(leaf_der, leaf_seed, 0)
+    _, no_inter_flight, _ := TLSServerProcessClientHello(scfg_no_inter, ch_rec, s_rand, s_seed)
+    _, _, err_no_inter := TLSClientProcessServerFlight(cst, no_inter_flight, 1765500000)
+    assert(errors.IsCode(err_no_inter, errors.ERR_PERMISSION), "incomplete chain missing intermediate rejected")
 
     // 7. Negative: Non-CA intermediate leaf trying to sign a sub-leaf MUST be rejected
-    non_ca_inter := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
-    sub_leaf := crypto.x509_issue_ed25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
+    non_ca_inter := crypto.X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
+    sub_leaf := crypto.X509IssueEd25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
     var bad_chain [][]u8 = make([][]u8, 0)
     push(mut bad_chain, non_ca_inter)
-    scfg_non_ca := tls_server_config_chain(sub_leaf, bad_chain, leaf_seed, 0)
-    _, non_ca_flight, _ := tls_server_process_client_hello(scfg_non_ca, ch_rec, s_rand, s_seed)
-    _, _, err_non_ca := tls_client_process_server_flight(cst, non_ca_flight, 1765500000)
-    assert(errors.is_code(err_non_ca, errors.ERR_PERMISSION), "non-CA intermediate rejected in TLS handshake")
+    scfg_non_ca := TlsServerConfigChain(sub_leaf, bad_chain, leaf_seed, 0)
+    _, non_ca_flight, _ := TLSServerProcessClientHello(scfg_non_ca, ch_rec, s_rand, s_seed)
+    _, _, err_non_ca := TLSClientProcessServerFlight(cst, non_ca_flight, 1765500000)
+    assert(errors.IsCode(err_non_ca, errors.ERR_PERMISSION), "non-CA intermediate rejected in TLS handshake")
 
     // 8. Negative: Expired intermediate inside otherwise valid chain MUST be rejected
-    exp_inter := crypto.x509_issue_ed25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1767225600)
+    exp_inter := crypto.X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Aion Inter CA", "", true, 1735689600, 1767225600)
     var exp_chain [][]u8 = make([][]u8, 0)
     push(mut exp_chain, exp_inter)
-    scfg_exp_inter := tls_server_config_chain(leaf_der, exp_chain, leaf_seed, 0)
-    _, exp_inter_flight, _ := tls_server_process_client_hello(scfg_exp_inter, ch_rec, s_rand, s_seed)
-    _, _, err_exp_inter := tls_client_process_server_flight(cst, exp_inter_flight, 1770000000)
-    assert(errors.is_code(err_exp_inter, errors.ERR_PERMISSION), "expired intermediate rejected in TLS handshake")
+    scfg_exp_inter := TlsServerConfigChain(leaf_der, exp_chain, leaf_seed, 0)
+    _, exp_inter_flight, _ := TLSServerProcessClientHello(scfg_exp_inter, ch_rec, s_rand, s_seed)
+    _, _, err_exp_inter := TLSClientProcessServerFlight(cst, exp_inter_flight, 1770000000)
+    assert(errors.IsCode(err_exp_inter, errors.ERR_PERMISSION), "expired intermediate rejected in TLS handshake")
 
     // 9. Negative: Malformed Certificate message (trailing garbage / empty list) rejected
     var good_cm []u8 = build_certificate_msg_chain(leaf_der, chain_ders)

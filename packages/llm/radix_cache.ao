@@ -9,33 +9,33 @@ package llm
 //   prompt prefill compute.
 //
 // HOW IT WORKS ON TOP OF `PagedKVCache`:
-//   - Every full KV page of `page_size` tokens is hashed as a chained SHA-256
+//   - Every full KV page of `PageSize` tokens is hashed as a chained SHA-256
 //     Merkle prefix key:
-//         key_0 = sha256("ROOT|" + tokens[0..page_size])
-//         key_p = sha256(key_{p-1} + "|" + tokens[p*page_size..(p+1)*page_size])
+//         key_0 = sha256("ROOT|" + tokens[0..PageSize])
+//         key_p = sha256(key_{p-1} + "|" + tokens[p*PageSize..(p+1)*PageSize])
 //   - Because keys are chained from the root, two pages have the same key if and
 //     only if EVERY preceding token from position 0 is identical!
 //   - When a new request arrives:
-//       1. `radix_match_prefix` walks full pages from page 0 while keys hit,
+//       1. `RadixMatchPrefix` walks full pages from page 0 while keys hit,
 //          retaining each physical `block_id` (`kv_retain_block`) into `SeqKVTable`.
 //       2. The model ONLY prefills the uncached suffix `[matched_tokens .. prompt_len)`.
-//       3. `radix_insert_prefix` registers the newly computed full pages into the
+//       3. `RadixInsertPrefix` registers the newly computed full pages into the
 //          cache (bumping their KV refcount so they stay resident after the request finishes).
-//   - When KV memory runs low, `radix_evict_lru` evicts ONLY unpinned cached leaves
+//   - When KV memory runs low, `RadixEvictLru` evicts ONLY unpinned cached leaves
 //     whose `kv.refcounts[bid] == 1` (proven safe: zero active requests touch them!).
 
 // ---- SMT-Proven Prefix Cache & Refcount Safety Theorems ----
 
-// Proven count of complete `page_size`-token pages contained in a sequence of `seq_len` tokens.
-func radix_full_pages(seq_len i64, page_size i64) i64
+// Proven count of complete `PageSize`-token pages contained in a sequence of `SeqLen` tokens.
+func RadixFullPages(seq_len i64, page_size i64) i64
 	requires seq_len >= 0 && page_size > 0
 	ensures  result >= 0 && result * page_size <= seq_len
 {
 	return seq_len / page_size
 }
 
-// Proven matched-token bound: returns `min(matched_pages * page_size, seq_len)` guaranteed in `[0, seq_len]`.
-func radix_matched_tokens(matched_pages i64, page_size i64, seq_len i64) i64
+// Proven matched-token bound: returns `min(matched_pages * PageSize, SeqLen)` guaranteed in `[0, SeqLen]`.
+func RadixMatchedTokens(matched_pages i64, page_size i64, seq_len i64) i64
 	requires matched_pages >= 0 && page_size > 0 && seq_len >= 0
 	ensures  result >= 0 && result <= seq_len
 {
@@ -48,7 +48,7 @@ func radix_matched_tokens(matched_pages i64, page_size i64, seq_len i64) i64
 
 // Proven eviction safety guard: a cached physical KV block may ONLY be evicted when
 // its refcount is strictly 1 (meaning ONLY the RadixPrefixCache owns it — zero active requests!).
-func radix_can_evict(refcount i64) bool
+func RadixCanEvict(refcount i64) bool
 	requires refcount >= 0
 	ensures  !result || refcount == 1
 {
@@ -59,7 +59,7 @@ func radix_can_evict(refcount i64) bool
 }
 
 // Proven cache hit-rate calculator in basis points (0..10000, where 10000 = 100.00%).
-func radix_hit_rate_bps(hit_tokens i64, total_tokens i64) i64
+func RadixHitRateBps(hit_tokens i64, total_tokens i64) i64
 	requires hit_tokens >= 0 && total_tokens > 0 && hit_tokens <= total_tokens
 	ensures  result >= 0 && result <= 10000
 {
@@ -77,8 +77,8 @@ func radix_hit_rate_bps(hit_tokens i64, total_tokens i64) i64
 
 // One cached full-page node in the Radix Prefix Tree.
 type RadixNode struct {
-	key         str // Chained SHA-256 prefix hash uniquely identifying tokens[0..(depth+1)*page_size)
-	parent_idx  i64 // Index of parent `RadixNode` in `nodes` (-1 for root-level page 0)
+	key         str // Chained SHA-256 prefix hash uniquely identifying tokens[0..(depth+1)*PageSize)
+	parent_idx  i64 // Index of parent `RadixNode` in `Nodes` (-1 for root-level page 0)
 	block_id    i64 // Physical KV-cache block ID retained by this cache entry
 	child_count i64 // Number of live child pages branching off this prefix (only leaves with 0 are evicted)
 	last_used   i64 // Monotonic LRU tick updated on every hit or insert
@@ -87,31 +87,31 @@ type RadixNode struct {
 
 // Block-level Radix Prefix Cache managing shared prompt prefixes across requests.
 type RadixPrefixCache struct {
-	page_size    i64            // Must match `PagedKVCache.page_size`
-	tick         i64            // Monotonic logical clock for deterministic LRU eviction
-	live_blocks  i64            // Number of currently cached physical KV blocks
-	total_hits   i64            // Cumulative prefix tokens served directly from cache
-	total_lookup i64            // Cumulative prompt tokens looked up across all requests
-	nodes        []RadixNode    // Arena of prefix tree nodes
-	key_to_idx   Map[str, i64]  // Fast O(1) lookup from chained prefix hash -> node index
+	PageSize    i64            // Must match `PagedKVCache.PageSize`
+	Tick         i64            // Monotonic logical clock for deterministic LRU eviction
+	LiveBlocks  i64            // Number of currently cached physical KV blocks
+	TotalHits   i64            // Cumulative prefix tokens served directly from cache
+	TotalLookup i64            // Cumulative prompt tokens looked up across all requests
+	Nodes        []RadixNode    // Arena of prefix tree nodes
+	KeyToIdx   Map[str, i64]  // Fast O(1) lookup from chained prefix hash -> node index
 }
 
-// Creates an empty `RadixPrefixCache` synchronized to `page_size`.
-func new_radix_prefix_cache(page_size i64) RadixPrefixCache
+// Creates an empty `RadixPrefixCache` synchronized to `PageSize`.
+func NewRadixPrefixCache(page_size i64) RadixPrefixCache
 	requires page_size > 0
 {
 	return RadixPrefixCache{
-		page_size:    page_size,
-		tick:         0,
-		live_blocks:  0,
-		total_hits:   0,
-		total_lookup: 0,
-		nodes:        make([]RadixNode, 0),
-		key_to_idx:   make(Map[str, i64]),
+		PageSize:    page_size,
+		Tick:         0,
+		LiveBlocks:  0,
+		TotalHits:   0,
+		TotalLookup: 0,
+		Nodes:        make([]RadixNode, 0),
+		KeyToIdx:   make(Map[str, i64]),
 	}
 }
 
-// Computes the chained SHA-256 prefix hash for a full page of `page_size` tokens starting at `base`.
+// Computes the chained SHA-256 prefix hash for a full page of `PageSize` tokens starting at `base`.
 func radix_page_hash(parent_key str, tokens []i64, base i64, page_size i64) str {
 	var acc str = parent_key + "|"
 	var i i64 = 0
@@ -125,19 +125,19 @@ func radix_page_hash(parent_key str, tokens []i64, base i64, page_size i64) str 
 	return sha256_hex(acc)
 }
 
-// Matches the longest cached full-page prefix of `tokens` against `rc`.
+// Matches the longest cached full-page prefix of `Tokens` against `rc`.
 // For every matched page, retains the physical KV block into `seq` (`kv_retain_block`) and updates LRU.
 // Note: reserves at least 1 uncached token at the end so the caller always computes next-token logits!
-// Returns the number of matched prefix tokens (`matched_pages * page_size`).
-func radix_match_prefix(
+// Returns the number of matched prefix tokens (`matched_pages * PageSize`).
+func RadixMatchPrefix(
 	mut rc RadixPrefixCache,
 	mut kv PagedKVCache,
 	mut seq SeqKVTable,
 	tokens []i64,
 ) i64 {
 	n_tok := len(tokens)
-	rc.total_lookup = rc.total_lookup + n_tok
-	ps := rc.page_size
+	rc.TotalLookup = rc.TotalLookup + n_tok
+	ps := rc.PageSize
 	if ps <= 0 {
 		return 0
 	}
@@ -146,25 +146,25 @@ func radix_match_prefix(
 	}
 	// Leave at least 1 token uncached so prefill always emits fresh logits for the final prompt position
 	usable := n_tok - 1
-	max_pages := radix_full_pages(usable, ps)
+	max_pages := RadixFullPages(usable, ps)
 	if max_pages <= 0 {
 		return 0
 	}
 
-	rc.tick = rc.tick + 1
+	rc.Tick = rc.Tick + 1
 	var cur_key str = "RADIX_ROOT"
 	var matched_pages i64 = 0
 	var p i64 = 0
 	for p < max_pages {
 		pkey := radix_page_hash(cur_key, tokens, p * ps, ps)
-		if !map_has(rc.key_to_idx, pkey) {
+		if !map_has(rc.KeyToIdx, pkey) {
 			break
 		}
-		nid := map_get(rc.key_to_idx, pkey)
-		if nid < 0 || nid >= len(rc.nodes) {
+		nid := map_get(rc.KeyToIdx, pkey)
+		if nid < 0 || nid >= len(rc.Nodes) {
 			break
 		}
-		var node RadixNode = rc.nodes[nid]
+		var node RadixNode = rc.Nodes[nid]
 		if node.alive != 1 {
 			break
 		}
@@ -174,8 +174,8 @@ func radix_match_prefix(
 		with mut blks := seq.blocks {
 			push(mut blks, node.block_id)
 		}
-		node.last_used = rc.tick
-		with mut nodes := rc.nodes {
+		node.last_used = rc.Tick
+		with mut nodes := rc.Nodes {
 			nodes[nid] = node
 		}
 		cur_key = pkey
@@ -185,46 +185,46 @@ func radix_match_prefix(
 
 	var matched_toks i64 = 0
 	if matched_pages >= 0 {
-		matched_toks = radix_matched_tokens(matched_pages, ps, usable)
+		matched_toks = RadixMatchedTokens(matched_pages, ps, usable)
 	}
 	seq.seq_len = matched_toks
-	rc.total_hits = rc.total_hits + matched_toks
+	rc.TotalHits = rc.TotalHits + matched_toks
 	return matched_toks
 }
 
-// Inserts all complete `page_size`-token pages of `tokens` from `seq` into `rc`,
+// Inserts all complete `PageSize`-token pages of `Tokens` from `seq` into `rc`,
 // retaining each physical KV block so future requests can reuse it even after `seq` is released.
 // Returns the number of newly cached pages inserted.
-func radix_insert_prefix(
+func RadixInsertPrefix(
 	mut rc RadixPrefixCache,
 	mut kv PagedKVCache,
 	seq SeqKVTable,
 	tokens []i64,
 ) i64 {
-	if rc.page_size <= 0 {
+	if rc.PageSize <= 0 {
 		return 0
 	}
 	ntok := len(tokens)
-	if ntok < rc.page_size {
+	if ntok < rc.PageSize {
 		return 0
 	}
-	var n_pages i64 = radix_full_pages(ntok, rc.page_size)
+	var n_pages i64 = RadixFullPages(ntok, rc.PageSize)
 	if n_pages > len(seq.blocks) {
 		n_pages = len(seq.blocks)
 	}
-	rc.tick = rc.tick + 1
+	rc.Tick = rc.Tick + 1
 	var cur_key str = "RADIX_ROOT"
 	var parent_idx i64 = -1
 	var inserted i64 = 0
 	var p i64 = 0
 	for p < n_pages {
-		pkey := radix_page_hash(cur_key, tokens, p * rc.page_size, rc.page_size)
-		if map_has(rc.key_to_idx, pkey) {
-			nid := map_get(rc.key_to_idx, pkey)
-			if nid >= 0 && nid < len(rc.nodes) && rc.nodes[nid].alive == 1 {
-				var existing RadixNode = rc.nodes[nid]
-				existing.last_used = rc.tick
-				with mut nodes := rc.nodes {
+		pkey := radix_page_hash(cur_key, tokens, p * rc.PageSize, rc.PageSize)
+		if map_has(rc.KeyToIdx, pkey) {
+			nid := map_get(rc.KeyToIdx, pkey)
+			if nid >= 0 && nid < len(rc.Nodes) && rc.Nodes[nid].alive == 1 {
+				var existing RadixNode = rc.Nodes[nid]
+				existing.last_used = rc.Tick
+				with mut nodes := rc.Nodes {
 					nodes[nid] = existing
 				}
 				parent_idx = nid
@@ -237,9 +237,9 @@ func radix_insert_prefix(
 		if !kv_retain_block(mut kv, bid) {
 			break
 		}
-		new_id := len(rc.nodes)
-		cur_tick := rc.tick
-		with mut nodes := rc.nodes {
+		new_id := len(rc.Nodes)
+		cur_tick := rc.Tick
+		with mut nodes := rc.Nodes {
 			push(mut nodes, RadixNode{
 				key:         pkey,
 				parent_idx:  parent_idx,
@@ -254,10 +254,10 @@ func radix_insert_prefix(
 				nodes[parent_idx] = par
 			}
 		}
-		with mut km := rc.key_to_idx {
+		with mut km := rc.KeyToIdx {
 			map_set(mut km, pkey, new_id)
 		}
-		rc.live_blocks = rc.live_blocks + 1
+		rc.LiveBlocks = rc.LiveBlocks + 1
 		parent_idx = new_id
 		cur_key = pkey
 		inserted++
@@ -269,18 +269,18 @@ func radix_insert_prefix(
 // Evicts up to `need_blocks` least-recently-used unpinned leaf blocks (`child_count == 0`
 // and `kv.refcounts[bid] == 1`) from `rc`, releasing their physical KV pages back to `kv`.
 // Returns how many physical KV blocks were reclaimed.
-func radix_evict_lru(mut rc RadixPrefixCache, mut kv PagedKVCache, need_blocks i64) i64 {
+func RadixEvictLru(mut rc RadixPrefixCache, mut kv PagedKVCache, need_blocks i64) i64 {
 	var evicted i64 = 0
 	for evicted < need_blocks {
 		var victim i64 = -1
 		var oldest_tick i64 = 9223372036854775807
 		var i i64 = 0
-		for i < len(rc.nodes) {
-			nd := rc.nodes[i]
+		for i < len(rc.Nodes) {
+			nd := rc.Nodes[i]
 			if nd.alive == 1 && nd.child_count == 0 && nd.block_id >= 0 && nd.block_id < kv.num_blocks {
 				refc := kv.refcounts[nd.block_id]
 				if refc >= 0 {
-					if radix_can_evict(refc) {
+					if RadixCanEvict(refc) {
 						if nd.last_used < oldest_tick {
 							oldest_tick = nd.last_used
 							victim = i
@@ -293,11 +293,11 @@ func radix_evict_lru(mut rc RadixPrefixCache, mut kv PagedKVCache, need_blocks i
 		if victim < 0 {
 			break
 		}
-		var vnode RadixNode = rc.nodes[victim]
+		var vnode RadixNode = rc.Nodes[victim]
 		_ = kv_release_block(mut kv, vnode.block_id)
 		vnode.alive = 0
 		par_idx := vnode.parent_idx
-		with mut nodes := rc.nodes {
+		with mut nodes := rc.Nodes {
 			nodes[victim] = vnode
 			if par_idx >= 0 && par_idx < len(nodes) {
 				var par RadixNode = nodes[par_idx]
@@ -307,8 +307,8 @@ func radix_evict_lru(mut rc RadixPrefixCache, mut kv PagedKVCache, need_blocks i
 				nodes[par_idx] = par
 			}
 		}
-		if rc.live_blocks > 0 {
-			rc.live_blocks = rc.live_blocks - 1
+		if rc.LiveBlocks > 0 {
+			rc.LiveBlocks = rc.LiveBlocks - 1
 		}
 		evicted++
 	}
@@ -316,18 +316,18 @@ func radix_evict_lru(mut rc RadixPrefixCache, mut kv PagedKVCache, need_blocks i
 }
 
 // Releases every cached physical KV block held by `rc` back into `kv` (for clean zero-leak shutdown).
-func radix_clear(mut rc RadixPrefixCache, mut kv PagedKVCache) {
+func RadixClear(mut rc RadixPrefixCache, mut kv PagedKVCache) {
 	var i i64 = 0
-	for i < len(rc.nodes) {
-		var nd RadixNode = rc.nodes[i]
+	for i < len(rc.Nodes) {
+		var nd RadixNode = rc.Nodes[i]
 		if nd.alive == 1 {
 			_ = kv_release_block(mut kv, nd.block_id)
 			nd.alive = 0
-			with mut nodes := rc.nodes {
+			with mut nodes := rc.Nodes {
 				nodes[i] = nd
 			}
 		}
 		i++
 	}
-	rc.live_blocks = 0
+	rc.LiveBlocks = 0
 }

@@ -54,7 +54,7 @@ func gguf_align_up(off i64, align i64) i64
 	return off + (align - rem)
 }
 
-// Reads a 32-bit little-endian integer from byte buffer `b` at offset `pos`.
+// Reads a 32-bit little-endian integer from byte buffer `b` at offset `Pos`.
 func gguf_read_u32_le(b []u8, pos i64) i64 {
 	if pos < 0 || pos + 4 > len(b) {
 		return 0
@@ -62,7 +62,7 @@ func gguf_read_u32_le(b []u8, pos i64) i64 {
 	return i64(b[pos]) | (i64(b[pos + 1]) << 8) | (i64(b[pos + 2]) << 16) | (i64(b[pos + 3]) << 24)
 }
 
-// Reads a 64-bit little-endian integer from byte buffer `b` at offset `pos`.
+// Reads a 64-bit little-endian integer from byte buffer `b` at offset `Pos`.
 func gguf_read_u64_le(b []u8, pos i64) i64 {
 	if pos < 0 || pos + 8 > len(b) {
 		return 0
@@ -76,7 +76,7 @@ func gguf_read_u64_le(b []u8, pos i64) i64 {
 	return v
 }
 
-// Reads a GGUF length-prefixed UTF-8 string at `pos`, returning `(string, next_offset)`.
+// Reads a GGUF length-prefixed UTF-8 string at `Pos`, returning `(string, next_offset)`.
 func gguf_read_str(b []u8, pos i64) (str, i64) {
 	if pos < 0 || pos + 8 > len(b) {
 		return "", -1
@@ -121,7 +121,7 @@ func encode_f16_bits(v f32) i64 {
 }
 
 // Quantize f32 slice (length multiple of 32) into GGUF Q8_0 bytes.
-func quantize_q8_0(src []f32) []u8 {
+func QuantizeQ80(src []f32) []u8 {
 	n := len(src)
 	if n <= 0 || n % 32 != 0 {
 		return make([]u8, 0)
@@ -176,7 +176,7 @@ func quantize_q8_0(src []f32) []u8 {
 }
 
 // Quantize f32 slice (length multiple of 32) into GGUF Q4_0 bytes.
-func quantize_q4_0(src []f32) []u8 {
+func QuantizeQ40(src []f32) []u8 {
 	n := len(src)
 	if n <= 0 || n % 32 != 0 {
 		return make([]u8, 0)
@@ -236,7 +236,7 @@ func quantize_q4_0(src []f32) []u8 {
 }
 
 // Dequantizes GGUF Q8_0 blocks (34 bytes per 32 weights) back into F32 values.
-func dequantize_q8_0(raw []u8, n_elems i64) []f32 {
+func DequantizeQ80(raw []u8, n_elems i64) []f32 {
 	if n_elems <= 0 || n_elems % 32 != 0 {
 		return make([]f32, 0)
 	}
@@ -266,7 +266,7 @@ func dequantize_q8_0(raw []u8, n_elems i64) []f32 {
 }
 
 // Dequantizes GGUF Q4_0 blocks (18 bytes per 32 weights: 2B f16 scale + 16B packed nibbles) back into F32.
-func dequantize_q4_0(raw []u8, n_elems i64) []f32 {
+func DequantizeQ40(raw []u8, n_elems i64) []f32 {
 	if n_elems <= 0 || n_elems % 32 != 0 {
 		return make([]f32, 0)
 	}
@@ -509,7 +509,7 @@ func gguf_read_raw(dir Dir, gf GGUFFile, name str) ([]u8, GGUFTensorInfo, bool) 
 	return raw, info, true
 }
 
-// One tensor payload entry passed into `gguf_write` when exporting a GGUF v3 file.
+// One tensor payload entry passed into `GgufWrite` when exporting a GGUF v3 file.
 type GGUFWriteTensor struct {
 	name      str   // GGUF tensor key (e.g. "blk.0.attn_q.weight")
 	dims      []i64 // Dimensions in GGUF inner-first order: [cols, rows]
@@ -518,7 +518,7 @@ type GGUFWriteTensor struct {
 }
 
 // Serializes metadata and `tensors` into an aligned GGUF v3 binary file via sandboxed `Dir.write_bytes`.
-func gguf_write(dir Dir, rel_path str, meta_i64 Map[str, i64], meta_str Map[str, str], tensors []GGUFWriteTensor) bool {
+func GgufWrite(dir Dir, rel_path str, meta_i64 Map[str, i64], meta_str Map[str, str], tensors []GGUFWriteTensor) bool {
 	var buf []u8 = make([]u8, 0)
 	st_append_u32_le(mut buf, GGUF_MAGIC)
 	st_append_u32_le(mut buf, 3) // GGUF v3
@@ -790,7 +790,7 @@ func gpt2_codepoint_to_byte(cp i64) i64 {
 
 // Decodes a GPT-2/Qwen3 byte-level BPE token piece (containing glyphs like `Ġ` for space, `Ċ` for newline)
 // back into raw UTF-8 bytes (preserving English, punctuation, and multi-byte Chinese/emoji losslessly!).
-func qwen_decode_piece(piece str) str {
+func QwenDecodePiece(piece str) str {
 	bs := str_to_bytes(piece)
 	n := len(bs)
 	var out []u8 = make([]u8, 0)
@@ -822,13 +822,13 @@ func qwen_decode_piece(piece str) str {
 }
 
 // Decodes a slice of Qwen3/GPT-2 GGUF token IDs into a clean UTF-8 string using `id2p`.
-func qwen_decode_tokens(id2p []str, ids []i64) str {
+func QwenDecodeTokens(id2p []str, ids []i64) str {
 	var out str = ""
 	var i i64 = 0
 	for i < len(ids) {
 		id := ids[i]
 		if id >= 0 && id < len(id2p) {
-			out = out + qwen_decode_piece(id2p[id])
+			out = out + QwenDecodePiece(id2p[id])
 		}
 		i++
 	}
@@ -897,28 +897,28 @@ func gguf_infer_model_config(gf GGUFFile) (ModelConfig, bool) {
 	}
 
 	cfg := ModelConfig{
-		vocab_size:   vocab_size,
-		hidden_size:  hidden,
-		inter_size:   inter,
-		n_layers:     n_layers,
-		n_heads:      n_heads,
-		n_kv_heads:   n_kv,
-		head_dim:     head_dim,
-		max_seq_len:  max_ctx,
-		rms_eps:      rms_eps,
-		rope_theta:   rope_theta,
-		use_rope:     1,
-		use_qk_norm:  use_qk_norm,
-		fused_qkv:    0,
-		resid_scale:  1.0,
-		tie_word_emb: tie_emb,
+		VocabSize:   vocab_size,
+		HiddenSize:  hidden,
+		InterSize:   inter,
+		NLayers:     n_layers,
+		NHeads:      n_heads,
+		NKvHeads:   n_kv,
+		HeadDim:     head_dim,
+		MaxSeqLen:  max_ctx,
+		RmsEps:      rms_eps,
+		RopeTheta:   rope_theta,
+		UseRope:     1,
+		UseQkNorm:  use_qk_norm,
+		FusedQkv:    0,
+		ResidScale:  1.0,
+		TieWordEmb: tie_emb,
 	}
-	if cfg.n_layers <= 0 { return cfg, false }
-	if cfg.hidden_size <= 0 { return cfg, false }
-	if cfg.inter_size <= 0 { return cfg, false }
-	if cfg.n_heads <= 0 { return cfg, false }
-	if cfg.n_kv_heads <= 0 { return cfg, false }
-	if cfg.head_dim <= 0 { return cfg, false }
-	if cfg.vocab_size <= 0 { return cfg, false }
+	if cfg.NLayers <= 0 { return cfg, false }
+	if cfg.HiddenSize <= 0 { return cfg, false }
+	if cfg.InterSize <= 0 { return cfg, false }
+	if cfg.NHeads <= 0 { return cfg, false }
+	if cfg.NKvHeads <= 0 { return cfg, false }
+	if cfg.HeadDim <= 0 { return cfg, false }
+	if cfg.VocabSize <= 0 { return cfg, false }
 	return cfg, model_config_valid(cfg)
 }

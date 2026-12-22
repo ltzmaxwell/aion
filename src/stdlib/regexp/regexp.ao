@@ -246,40 +246,40 @@ func hex_value(b i64) i64 {
 func (c mut Compiler) parse_escape() (i64, Error) {
     b := c.peek(0)
     if b < 0 {
-        return 0, errors.invalid("trailing backslash")
+        return 0, errors.Invalid("trailing backslash")
     }
     c.pos = c.pos + 1
     if b == 110 {
-        return 10, errors.ok()
+        return 10, errors.OK()
     }
     if b == 116 {
-        return 9, errors.ok()
+        return 9, errors.OK()
     }
     if b == 114 {
-        return 13, errors.ok()
+        return 13, errors.OK()
     }
     if b == 102 {
-        return 12, errors.ok()
+        return 12, errors.OK()
     }
     if b == 118 {
-        return 11, errors.ok()
+        return 11, errors.OK()
     }
     if b == 97 {
-        return 7, errors.ok()
+        return 7, errors.OK()
     }
     if b == 120 { // \x41
         hi := hex_value(c.peek(0))
         lo := hex_value(c.peek(1))
         if hi < 0 || lo < 0 {
-            return 0, errors.invalid("\\x needs two hex digits")
+            return 0, errors.Invalid("\\x needs two hex digits")
         }
         c.pos = c.pos + 2
-        return hi * 16 + lo, errors.ok()
+        return hi * 16 + lo, errors.OK()
     }
     if b >= 128 || (is_word_ch(b) && b != 95) {
-        return 0, errors.invalid("unsupported escape \\" + str_slice(c.pat, c.pos - 1, c.pos))
+        return 0, errors.Invalid("unsupported escape \\" + str_slice(c.pat, c.pos - 1, c.pos))
     }
-    return b, errors.ok()
+    return b, errors.OK()
 }
 
 func (c mut Compiler) class_byte() (i64, Error) {
@@ -290,9 +290,9 @@ func (c mut Compiler) class_byte() (i64, Error) {
         return v, err
     }
     if b >= 128 {
-        return 0, errors.invalid("non-ASCII character in character class")
+        return 0, errors.Invalid("non-ASCII character in character class")
     }
-    return b, errors.ok()
+    return b, errors.OK()
 }
 
 // class_name_end returns where the ":]" of a "[:name:]" starts, from pos; -1 when there is none
@@ -321,7 +321,7 @@ func (c mut Compiler) parse_class() (i64, Error) {
         b := c.peek(0)
         if b == 93 && !first {
             c.pos = c.pos + 1
-            return c.add_class(negated, ranges), errors.ok()
+            return c.add_class(negated, ranges), errors.OK()
         }
         first = false
         if b == 92 {
@@ -345,7 +345,7 @@ func (c mut Compiler) parse_class() (i64, Error) {
                     set = named_class(str_slice(c.pat, from, c.pos + close))
                 }
                 if len(set) == 0 {
-                    return 0, errors.invalid("unknown character class name")
+                    return 0, errors.Invalid("unknown character class name")
                 }
                 add_ranges(mut ranges, set, not_in)
                 c.pos = c.pos + close + 2
@@ -353,24 +353,24 @@ func (c mut Compiler) parse_class() (i64, Error) {
             }
         }
         lo, err := c.class_byte()
-        if errors.is_err(err) {
+        if errors.IsErr(err) {
             return 0, err
         }
         var hi i64 = lo
         if c.peek(0) == 45 && c.peek(1) >= 0 && c.peek(1) != 93 {
             c.pos = c.pos + 1
             h, herr := c.class_byte()
-            if errors.is_err(herr) {
+            if errors.IsErr(herr) {
                 return 0, herr
             }
             hi = h
         }
         if hi < lo {
-            return 0, errors.invalid("invalid character class range")
+            return 0, errors.Invalid("invalid character class range")
         }
         push(mut ranges, CharRange{lo: lo, hi: hi})
     }
-    return 0, errors.invalid("unclosed character class '['")
+    return 0, errors.Invalid("unclosed character class '['")
 }
 
 func (c mut Compiler) parse_atom() (i64, Error) {
@@ -379,48 +379,48 @@ func (c mut Compiler) parse_atom() (i64, Error) {
         c.pos = c.pos + 1
         if c.peek(0) == 63 {
             if c.peek(1) != 58 {
-                return 0, errors.invalid("unsupported group syntax after '(?'")
+                return 0, errors.Invalid("unsupported group syntax after '(?'")
             }
             c.pos = c.pos + 2
         }
         if c.depth >= MAX_NESTING {
-            return 0, errors.invalid("groups nested too deeply")
+            return 0, errors.Invalid("groups nested too deeply")
         }
         c.depth = c.depth + 1
         f, err := c.parse_alt()
         c.depth = c.depth - 1
-        if errors.is_err(err) {
+        if errors.IsErr(err) {
             return 0, err
         }
         if c.peek(0) != 41 {
-            return 0, errors.invalid("unclosed '('")
+            return 0, errors.Invalid("unclosed '('")
         }
         c.pos = c.pos + 1
-        return f, errors.ok()
+        return f, errors.OK()
     }
     if b == 91 { // '['
         id, err := c.parse_class()
         return id, err
     }
     if b == 42 || b == 43 || b == 63 {
-        return 0, errors.invalid("nothing to repeat")
+        return 0, errors.Invalid("nothing to repeat")
     }
     c.pos = c.pos + 1
     if b == 46 { // '.'
-        return c.add_leaf(OP_ANY, 0), errors.ok()
+        return c.add_leaf(OP_ANY, 0), errors.OK()
     }
     if b == 94 { // '^'
-        return c.add_leaf(OP_BOL, 0), errors.ok()
+        return c.add_leaf(OP_BOL, 0), errors.OK()
     }
     if b == 36 { // '$'
-        return c.add_leaf(OP_EOL, 0), errors.ok()
+        return c.add_leaf(OP_EOL, 0), errors.OK()
     }
     if b == 92 { // '\'
         esc := c.peek(0)
         sh := shorthand(esc)
         if len(sh) > 0 {
             c.pos = c.pos + 1
-            return c.add_class(esc < 97, sh), errors.ok()
+            return c.add_class(esc < 97, sh), errors.OK()
         }
         var op i64 = -1
         if esc == 98 {
@@ -434,16 +434,16 @@ func (c mut Compiler) parse_atom() (i64, Error) {
         }
         if op >= 0 {
             c.pos = c.pos + 1
-            return c.add_leaf(op, 0), errors.ok()
+            return c.add_leaf(op, 0), errors.OK()
         }
         ch, err := c.parse_escape()
-        if errors.is_err(err) {
+        if errors.IsErr(err) {
             return 0, err
         }
-        return c.add_leaf(OP_LITERAL, ch), errors.ok()
+        return c.add_leaf(OP_LITERAL, ch), errors.OK()
     }
     if b < 192 {
-        return c.add_leaf(OP_LITERAL, b), errors.ok()
+        return c.add_leaf(OP_LITERAL, b), errors.OK()
     }
     // Keep the bytes of one UTF-8 character together, so that a repeat applies to all of it.
     var kids []i64 = make([]i64, 0)
@@ -452,7 +452,7 @@ func (c mut Compiler) parse_atom() (i64, Error) {
         push(mut kids, c.add_leaf(OP_LITERAL, c.peek(0)))
         c.pos = c.pos + 1
     }
-    return c.add_node(NODE_CAT, 0, kids), errors.ok()
+    return c.add_node(NODE_CAT, 0, kids), errors.OK()
 }
 
 // parse_count reads digits; -1 when there are none. Large values stop at 1,000,000.
@@ -493,7 +493,7 @@ func (c mut Compiler) parse_repeat_bounds() (i64, i64, bool) {
 
 func (c mut Compiler) parse_factor() (i64, Error) {
     base, err := c.parse_atom()
-    if errors.is_err(err) {
+    if errors.IsErr(err) {
         return 0, err
     }
     var cur i64 = base
@@ -510,14 +510,14 @@ func (c mut Compiler) parse_factor() (i64, Error) {
             lo = l
             hi = h
             if lo > MAX_REPEAT || hi > MAX_REPEAT {
-                return 0, errors.invalid("repeat count too large")
+                return 0, errors.Invalid("repeat count too large")
             }
             if hi >= 0 && hi < lo {
-                return 0, errors.invalid("invalid repeat range")
+                return 0, errors.Invalid("invalid repeat range")
             }
         } else if b == 42 || b == 43 || b == 63 {
             if repeated && b == 63 {
-                return 0, errors.invalid("lazy repeat is not supported; matching is leftmost-longest")
+                return 0, errors.Invalid("lazy repeat is not supported; matching is leftmost-longest")
             }
             if b == 43 {
                 lo = 1
@@ -529,7 +529,7 @@ func (c mut Compiler) parse_factor() (i64, Error) {
             break
         }
         if repeated {
-            return 0, errors.invalid("repeat of a repeat; use a group")
+            return 0, errors.Invalid("repeat of a repeat; use a group")
         }
         repeated = true
         var kids []i64 = make([]i64, 0)
@@ -537,26 +537,26 @@ func (c mut Compiler) parse_factor() (i64, Error) {
         cur = len(c.nodes)
         push(mut c.nodes, RegexpNode{op: NODE_REP, min_r: lo, max_r: hi, kids: kids})
     }
-    return cur, errors.ok()
+    return cur, errors.OK()
 }
 
 func (c mut Compiler) parse_concat() (i64, Error) {
     var kids []i64 = make([]i64, 0)
     for c.pos < c.n && c.peek(0) != 124 && c.peek(0) != 41 {
         f, err := c.parse_factor()
-        if errors.is_err(err) {
+        if errors.IsErr(err) {
             return 0, err
         }
         push(mut kids, f)
     }
-    return c.add_node(NODE_CAT, 0, kids), errors.ok()
+    return c.add_node(NODE_CAT, 0, kids), errors.OK()
 }
 
 func (c mut Compiler) parse_alt() (i64, Error) {
     var kids []i64 = make([]i64, 0)
     for true {
         f, err := c.parse_concat()
-        if errors.is_err(err) {
+        if errors.IsErr(err) {
             return 0, err
         }
         push(mut kids, f)
@@ -565,7 +565,7 @@ func (c mut Compiler) parse_alt() (i64, Error) {
         }
         c.pos = c.pos + 1
     }
-    return c.add_node(NODE_ALT, 0, kids), errors.ok()
+    return c.add_node(NODE_ALT, 0, kids), errors.OK()
 }
 
 // --- Code generator: tree -> Thompson NFA ---
@@ -638,9 +638,9 @@ func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst, mut visits []i64
     return entry
 }
 
-// compile rejects patterns with more than 200 nested groups, repeat counts over 200, or more
+// Compile rejects patterns with more than 200 nested groups, repeat counts over 200, or more
 // than 100,000 instructions once repeats are written out.
-func compile(pattern str) (Regexp, Error) {
+func Compile(pattern str) (Regexp, Error) {
     var c Compiler = Compiler{
         pat: pattern,
         n: len(pattern),
@@ -648,11 +648,11 @@ func compile(pattern str) (Regexp, Error) {
         classes: make([]CharClass, 0),
     }
     root, err := c.parse_alt()
-    if errors.is_err(err) {
+    if errors.IsErr(err) {
         return Regexp{}, err
     }
     if c.pos != c.n {
-        return Regexp{}, errors.invalid("unexpected ')' in pattern")
+        return Regexp{}, errors.Invalid("unexpected ')' in pattern")
     }
     var prog []Inst = make([]Inst, 0)
     _ = emit(mut prog, OP_JMP, 0, -1, -1)
@@ -660,10 +660,10 @@ func compile(pattern str) (Regexp, Error) {
     var visits []i64 = make([]i64, 1)
     entry := gen(c.nodes, root, match_pc, mut prog, mut visits)
     if len(prog) > MAX_PROGRAM || visits[0] > MAX_VISITS {
-        return Regexp{}, errors.invalid("pattern too large")
+        return Regexp{}, errors.Invalid("pattern too large")
     }
     prog[0] = Inst{op: OP_JMP, out1: entry, out2: -1}
-    return Regexp{pattern: pattern, prog: prog, classes: c.classes}, errors.ok()
+    return Regexp{pattern: pattern, prog: prog, classes: c.classes}, errors.OK()
 }
 
 // --- Linear-Time Thompson NFA Lockstep Simulator ---
@@ -787,26 +787,26 @@ func (re Regexp) find_index_from(text str, from i64) (i64, i64) {
     return best[0], best[1]
 }
 
-func (re Regexp) find_index(text str) (i64, i64) {
+func (re Regexp) FindIndex(text str) (i64, i64) {
     return re.find_index_from(text, 0)
 }
 
-func (re Regexp) match(text str) bool {
-    s, _ := re.find_index(text)
+func (re Regexp) Match(text str) bool {
+    s, _ := re.FindIndex(text)
     return s >= 0
 }
 
-func (re Regexp) find_str(text str) str {
-    s, e := re.find_index(text)
+func (re Regexp) FindStr(text str) str {
+    s, e := re.FindIndex(text)
     if s < 0 {
         return ""
     }
     return str_slice(text, s, e)
 }
 
-// find_all_index returns start and end of every match, one after the other in a flat list. An
+// FindAllIndex returns start and end of every match, one after the other in a flat list. An
 // empty match right after the previous match is skipped, as in Go.
-func (re Regexp) find_all_index(text str) []i64 {
+func (re Regexp) FindAllIndex(text str) []i64 {
     var out []i64 = make([]i64, 0)
     var pos i64 = 0
     var prev_end i64 = -1
@@ -829,8 +829,8 @@ func (re Regexp) find_all_index(text str) []i64 {
     return out
 }
 
-func (re Regexp) find_all_str(text str) []str {
-    m := re.find_all_index(text)
+func (re Regexp) FindAllStr(text str) []str {
+    m := re.FindAllIndex(text)
     var out []str = make([]str, 0)
     var i i64 = 0
     for i + 1 < len(m) {
@@ -848,9 +848,9 @@ func append_range(mut out []u8, s str, lo i64, hi i64) {
     }
 }
 
-// replace_all puts `repl`, taken literally, in place of every match.
-func (re Regexp) replace_all(text str, repl str) str {
-    m := re.find_all_index(text)
+// ReplaceAll puts `repl`, taken literally, in place of every match.
+func (re Regexp) ReplaceAll(text str, repl str) str {
+    m := re.FindAllIndex(text)
     var out []u8 = make([]u8, 0)
     var last i64 = 0
     var i i64 = 0
@@ -864,14 +864,14 @@ func (re Regexp) replace_all(text str, repl str) str {
     return bytes_to_str(out)
 }
 
-// split returns the text between matches; an empty match at either end adds no empty piece.
-func (re Regexp) split(text str) []str {
+// Split returns the text between matches; an empty match at either end adds no empty piece.
+func (re Regexp) Split(text str) []str {
     var out []str = make([]str, 0)
     if len(text) == 0 && len(re.pattern) > 0 {
         push(mut out, "")
         return out
     }
-    m := re.find_all_index(text)
+    m := re.FindAllIndex(text)
     var beg i64 = 0
     var end i64 = 0
     var i i64 = 0
@@ -889,10 +889,10 @@ func (re Regexp) split(text str) []str {
     return out
 }
 
-func match_str(pattern str, text str) (bool, Error) {
-    re, err := compile(pattern)
-    if errors.is_err(err) {
+func MatchStr(pattern str, text str) (bool, Error) {
+    re, err := Compile(pattern)
+    if errors.IsErr(err) {
         return false, err
     }
-    return re.match(text), errors.ok()
+    return re.Match(text), errors.OK()
 }

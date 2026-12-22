@@ -35,7 +35,7 @@ func append_escaped(mut out []u8, s str) {
     }
 }
 
-func json_escape(s str) str {
+func JSONEscape(s str) str {
     var out []u8 = make([]u8, 0)
     append_escaped(mut out, s)
     return bytes_to_str(out)
@@ -51,7 +51,7 @@ func append_key(mut out []u8, k str, first bool) {
     append_str(mut out, "\":")
 }
 
-func json_map_i64(m Map[str, i64]) str {
+func JSONMapI64(m Map[str, i64]) str {
     ks := map_keys(m)
     var out []u8 = make([]u8, 0)
     push(mut out, u8(123))
@@ -67,7 +67,7 @@ func json_map_i64(m Map[str, i64]) str {
     return bytes_to_str(out)
 }
 
-func json_map_str(m Map[str, str]) str {
+func JSONMapStr(m Map[str, str]) str {
     ks := map_keys(m)
     var out []u8 = make([]u8, 0)
     push(mut out, u8(123))
@@ -85,10 +85,10 @@ func json_map_str(m Map[str, str]) str {
     return bytes_to_str(out)
 }
 
-func state_root_i64(m Map[str, i64]) str {
-    return sha256_hex(json_map_i64(m))
+func StateRootI64(m Map[str, i64]) str {
+    return sha256_hex(JSONMapI64(m))
 }
 
-func state_root_str(m Map[str, str]) str {
-    return sha256_hex(json_map_str(m))
+func StateRootStr(m Map[str, str]) str {
+    return sha256_hex(JSONMapStr(m))
 }

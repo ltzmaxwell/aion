@@ -21,28 +21,28 @@ func run_grpo_training(
 	n_steps i64,
 	seed i64,
 ) (f32, f32, i64, str, i64) {
-	cfg := m.cfg
-	var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 8, 32)
-	var seq SeqKVTable = llm.new_seq_kv(1)
-	var xf []f32 = make([]f32, cfg.hidden_size)
+	cfg := m.Cfg
+	var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 8, 32)
+	var seq SeqKVTable = llm.NewSeqKv(1)
+	var xf []f32 = make([]f32, cfg.HiddenSize)
 	var pi i64 = 0
 	for pi < len(prompt) {
-		xf = llm.model_forward_hidden(gpu, m, mut kv, mut seq, prompt[pi], pi)
+		xf = llm.ModelForwardHidden(gpu, m, mut kv, mut seq, prompt[pi], pi)
 		pi++
 	}
-	llm.release_seq_kv(mut kv, mut seq)
+	llm.ReleaseSeqKv(mut kv, mut seq)
 
 	// Base RLVR task environment (persistent Merkle FS + embedded gas-metered VM)
-	var base_env SandboxEnv = rl.new_sandbox_env(0, seed, 8, "out.txt", "ok", "42")
-	var d VirtualDir = base_env.vdir
-	rl.vdir_write(mut d, "task.txt", "emit token matching 6*7=42")
-	base_env.vdir = d
+	var base_env SandboxEnv = rl.NewSandboxEnv(0, seed, 8, "out.txt", "ok", "42")
+	var d VirtualDir = base_env.Vdir
+	rl.VdirWrite(mut d, "task.txt", "emit token matching 6*7=42")
+	base_env.Vdir = d
 
-	var lora LoRAHeadAdapter = llm.new_lora_head_adapter(cfg.hidden_size, cfg.vocab_size, 8, 16.0, seed)
+	var lora LoRAHeadAdapter = llm.NewLoRAHeadAdapter(cfg.HiddenSize, cfg.VocabSize, 8, 16.0, seed)
 
 	// Measure initial policy probability on verified target token (exact base model since B == 0)
-	init_logits, _, _ := llm.lora_head_forward(gpu, m, lora, xf)
-	init_probs, _ := llm.softmax_and_logprob(init_logits, target_tok)
+	init_logits, _, _ := llm.LoraHeadForward(gpu, m, lora, xf)
+	init_probs, _ := llm.SoftmaxAndLogprob(init_logits, target_tok)
 	p_init := init_probs[target_tok]
 
 	var rng i64 = seed + 777
@@ -50,50 +50,50 @@ func run_grpo_training(
 	var step i64 = 0
 	for step < n_steps {
 		region grpo_step_arena {
-			cur_logits, _, _ := llm.lora_head_forward(gpu, m, lora, xf)
+			cur_logits, _, _ := llm.LoraHeadForward(gpu, m, lora, xf)
 			// Group of G=4 rollouts: 3 stochastic samples from live policy + 1 guided exploration candidate
 			var actions []i64 = make([]i64, 4)
 			var rewards []i64 = make([]i64, 4)
-			sp := SamplingParams{temperature: 1.0, top_k: 32, seed: seed + step, max_tokens: 1}
+			sp := SamplingParams{Temperature: 1.0, TopK: 32, Seed: seed + step, MaxTokens: 1}
 			var g i64 = 0
 			for g < 4 {
 				var tok i64 = 0
 				if g == 0 {
 					tok = target_tok
 				} else {
-					tok = llm.sample_next_token(cur_logits, sp, mut rng)
+					tok = llm.SampleNextToken(cur_logits, sp, mut rng)
 				}
 				actions[g] = tok
 				// O(1) CoW/Merkle fork of RLVR sandbox environment
-				var child SandboxEnv = rl.fork_sandbox_env(base_env, step * 10 + g + 1, step * 31 + g)
+				var child SandboxEnv = rl.ForkSandboxEnv(base_env, step * 10 + g + 1, step * 31 + g)
 				var prog []i64 = make([]i64, 0)
 				push(mut prog, rl.VM_PUSH)
 				push(mut prog, tok)
 				push(mut prog, rl.VM_HALT)
-				vm_r := rl.env_step(mut child, AgentAction{kind: rl.ACT_VM_EXEC, arg1: "", arg2: "", code: prog})
-				if vm_r.observation == "42" {
-					_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_FS_WRITE, arg1: "out.txt", arg2: "ok", code: empty_code})
+				vm_r := rl.EnvStep(mut child, AgentAction{Kind: rl.ACT_VM_EXEC, Arg1: "", Arg2: "", Code: prog})
+				if vm_r.Observation == "42" {
+					_ = rl.EnvStep(mut child, AgentAction{Kind: rl.ACT_FS_WRITE, Arg1: "out.txt", Arg2: "ok", Code: empty_code})
 				} else {
-					_ = rl.env_step(mut child, AgentAction{kind: rl.ACT_FS_WRITE, arg1: "out.txt", arg2: "err", code: empty_code})
+					_ = rl.EnvStep(mut child, AgentAction{Kind: rl.ACT_FS_WRITE, Arg1: "out.txt", Arg2: "err", Code: empty_code})
 				}
-				sub_r := rl.env_step(mut child, AgentAction{kind: rl.ACT_SUBMIT, arg1: vm_r.observation, arg2: "", code: empty_code})
-				rewards[g] = sub_r.reward_milli
+				sub_r := rl.EnvStep(mut child, AgentAction{Kind: rl.ACT_SUBMIT, Arg1: vm_r.Observation, Arg2: "", Code: empty_code})
+				rewards[g] = sub_r.RewardMilli
 				g++
 			}
-			advs := rl.grpo_group_advantages(rewards)
-			_ = llm.lora_grpo_update(gpu, m, mut lora, xf, actions, advs, 0.05, 0.01)
+			advs := rl.GrpoGroupAdvantages(rewards)
+			_ = llm.LoraGrpoUpdate(gpu, m, mut lora, xf, actions, advs, 0.05, 0.01)
 		}
 		step++
 	}
 
-	final_logits, _, _ := llm.lora_head_forward(gpu, m, lora, xf)
-	final_probs, _ := llm.softmax_and_logprob(final_logits, target_tok)
+	final_logits, _, _ := llm.LoraHeadForward(gpu, m, lora, xf)
+	final_probs, _ := llm.SoftmaxAndLogprob(final_logits, target_tok)
 	p_final := final_probs[target_tok]
 	var grng i64 = 1
-	greedy := SamplingParams{temperature: 0.0, top_k: 1, seed: 1, max_tokens: 1}
-	top1 := llm.sample_next_token(final_logits, greedy, mut grng)
-	w_hash := llm.lora_weights_sha256(lora)
-	free_kv := llm.kv_free_blocks(kv)
+	greedy := SamplingParams{Temperature: 0.0, TopK: 1, Seed: 1, MaxTokens: 1}
+	top1 := llm.SampleNextToken(final_logits, greedy, mut grng)
+	w_hash := llm.LoraWeightsSha256(lora)
+	free_kv := llm.KvFreeBlocks(kv)
 	return p_init, p_final, top1, w_hash, free_kv
 }
 
@@ -114,12 +114,12 @@ func main(os OS) i64 {
 	dir := os.dir(root)
 
 	cfg := ModelConfig{
-		vocab_size: 128, hidden_size: 64, inter_size: 128,
-		n_layers: 2, n_heads: 8, n_kv_heads: 2, head_dim: 8,
-		max_seq_len: 256, rms_eps: 0.000001, rope_theta: 10000.0,
-		use_rope: 1, use_qk_norm: 1, fused_qkv: 0, resid_scale: 1.0, tie_word_emb: 0,
+		VocabSize: 128, HiddenSize: 64, InterSize: 128,
+		NLayers: 2, NHeads: 8, NKvHeads: 2, HeadDim: 8,
+		MaxSeqLen: 256, RmsEps: 0.000001, RopeTheta: 10000.0,
+		UseRope: 1, UseQkNorm: 1, FusedQkv: 0, ResidScale: 1.0, TieWordEmb: 0,
 	}
-	m, ok := llm.load_qwen_llama_safetensors(dir, gpu, rel, cfg)
+	m, ok := llm.LoadQwenLlamaSafetensors(dir, gpu, rel, cfg)
 	if !ok {
 		_ = io.println("error: failed to load model " + rel)
 		return 1

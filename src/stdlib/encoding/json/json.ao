@@ -19,44 +19,44 @@ const (
 const MAX_DEPTH = 128
 
 type JsonVal struct {
-    kind    i64
+    Kind    i64
     b       bool
     num     f64
     iv      i64
     has_int bool
     s       str
-    arr     []JsonVal
-    obj     Map[str, JsonVal]
+    Arr     []JsonVal
+    Obj     Map[str, JsonVal]
 }
 
 // --- Constructors ---
 
-func null_val() JsonVal {
-    return JsonVal{kind: KIND_NULL}
+func NullVal() JsonVal {
+    return JsonVal{Kind: KIND_NULL}
 }
 
-func bool_val(b bool) JsonVal {
-    return JsonVal{kind: KIND_BOOL, b: b}
+func BoolVal(b bool) JsonVal {
+    return JsonVal{Kind: KIND_BOOL, b: b}
 }
 
-func int_val(v i64) JsonVal {
-    return JsonVal{kind: KIND_NUMBER, num: f64(v), iv: v, has_int: true}
+func IntVal(v i64) JsonVal {
+    return JsonVal{Kind: KIND_NUMBER, num: f64(v), iv: v, has_int: true}
 }
 
-func num_val(v f64) JsonVal {
-    return JsonVal{kind: KIND_NUMBER, num: v, iv: 0, has_int: false}
+func NumVal(v f64) JsonVal {
+    return JsonVal{Kind: KIND_NUMBER, num: v, iv: 0, has_int: false}
 }
 
-func str_val(s str) JsonVal {
-    return JsonVal{kind: KIND_STRING, s: s}
+func StrVal(s str) JsonVal {
+    return JsonVal{Kind: KIND_STRING, s: s}
 }
 
-func array_val(items []JsonVal) JsonVal {
-    return JsonVal{kind: KIND_ARRAY, arr: items}
+func ArrayVal(items []JsonVal) JsonVal {
+    return JsonVal{Kind: KIND_ARRAY, Arr: items}
 }
 
-func object_val(m Map[str, JsonVal]) JsonVal {
-    return JsonVal{kind: KIND_OBJECT, obj: m}
+func ObjectVal(m Map[str, JsonVal]) JsonVal {
+    return JsonVal{Kind: KIND_OBJECT, Obj: m}
 }
 
 // --- Proven helper guards ---
@@ -115,41 +115,41 @@ func is_ws(b i64) bool
 
 // --- Accessors ---
 
-func (v JsonVal) is_null() bool {
-    return v.kind == KIND_NULL
+func (v JsonVal) IsNull() bool {
+    return v.Kind == KIND_NULL
 }
 
-func (v JsonVal) is_bool() bool {
-    return v.kind == KIND_BOOL
+func (v JsonVal) IsBool() bool {
+    return v.Kind == KIND_BOOL
 }
 
-func (v JsonVal) is_number() bool {
-    return v.kind == KIND_NUMBER
+func (v JsonVal) IsNumber() bool {
+    return v.Kind == KIND_NUMBER
 }
 
-func (v JsonVal) is_str() bool {
-    return v.kind == KIND_STRING
+func (v JsonVal) IsStr() bool {
+    return v.Kind == KIND_STRING
 }
 
-func (v JsonVal) is_array() bool {
-    return v.kind == KIND_ARRAY
+func (v JsonVal) IsArray() bool {
+    return v.Kind == KIND_ARRAY
 }
 
-func (v JsonVal) is_object() bool {
-    return v.kind == KIND_OBJECT
+func (v JsonVal) IsObject() bool {
+    return v.Kind == KIND_OBJECT
 }
 
-func (v JsonVal) as_bool() (bool, bool) {
-    if v.kind != KIND_BOOL {
+func (v JsonVal) AsBool() (bool, bool) {
+    if v.Kind != KIND_BOOL {
         return false, false
     }
     return v.b, true
 }
 
-// as_i64 succeeds only when the number is exactly an i64. Beyond 2^53 a fraction or exponent
+// AsI64 succeeds only when the number is exactly an i64. Beyond 2^53 a fraction or exponent
 // form may already have been rounded, so only plain integers are accepted there.
-func (v JsonVal) as_i64() (i64, bool) {
-    if v.kind != KIND_NUMBER {
+func (v JsonVal) AsI64() (i64, bool) {
+    if v.Kind != KIND_NUMBER {
         return 0, false
     }
     if v.has_int {
@@ -164,48 +164,48 @@ func (v JsonVal) as_i64() (i64, bool) {
     return 0, false
 }
 
-// as_f64 fails for a number too large for f64 (it would read as infinity).
-func (v JsonVal) as_f64() (f64, bool) {
-    if v.kind != KIND_NUMBER || f64_is_inf(v.num) {
+// AsF64 fails for a number too large for f64 (it would read as infinity).
+func (v JsonVal) AsF64() (f64, bool) {
+    if v.Kind != KIND_NUMBER || f64_is_inf(v.num) {
         return 0.0, false
     }
     return v.num, true
 }
 
-func (v JsonVal) as_str() (str, bool) {
-    if v.kind != KIND_STRING {
+func (v JsonVal) AsStr() (str, bool) {
+    if v.Kind != KIND_STRING {
         return "", false
     }
     return v.s, true
 }
 
-func (v JsonVal) has(key str) bool {
-    if v.kind != KIND_OBJECT {
+func (v JsonVal) Has(key str) bool {
+    if v.Kind != KIND_OBJECT {
         return false
     }
-    return map_has(v.obj, key) == 1
+    return map_has(v.Obj, key) == 1
 }
 
-func (v JsonVal) get(key str) (JsonVal, bool) {
-    if v.kind != KIND_OBJECT || map_has(v.obj, key) == 0 {
-        return null_val(), false
+func (v JsonVal) Get(key str) (JsonVal, bool) {
+    if v.Kind != KIND_OBJECT || map_has(v.Obj, key) == 0 {
+        return NullVal(), false
     }
-    return map_get(v.obj, key), true
+    return map_get(v.Obj, key), true
 }
 
-func (v JsonVal) at(idx i64) (JsonVal, bool) {
-    if v.kind != KIND_ARRAY || idx < 0 || idx >= len(v.arr) {
-        return null_val(), false
+func (v JsonVal) At(idx i64) (JsonVal, bool) {
+    if v.Kind != KIND_ARRAY || idx < 0 || idx >= len(v.Arr) {
+        return NullVal(), false
     }
-    return v.arr[idx], true
+    return v.Arr[idx], true
 }
 
-func (v JsonVal) count() i64 {
-    if v.kind == KIND_ARRAY {
-        return len(v.arr)
+func (v JsonVal) Count() i64 {
+    if v.Kind == KIND_ARRAY {
+        return len(v.Arr)
     }
-    if v.kind == KIND_OBJECT {
-        return len(v.obj)
+    if v.Kind == KIND_OBJECT {
+        return len(v.Obj)
     }
     return 0
 }
@@ -245,7 +245,7 @@ func (p mut Parser) parse_hex4() (i64, bool) {
 
 func (p mut Parser) parse_string() (str, Error) {
     if p.pos >= p.n || str_byte(p.src, p.pos) != 34 {
-        return "", errors.invalid("expected '\"'")
+        return "", errors.Invalid("expected '\"'")
     }
     p.pos = p.pos + 1
     var out []u8 = make([]u8, 0)
@@ -253,16 +253,16 @@ func (p mut Parser) parse_string() (str, Error) {
         var b i64 = str_byte(p.src, p.pos)
         if b == 34 {
             p.pos = p.pos + 1
-            return bytes_to_str(out), errors.ok()
+            return bytes_to_str(out), errors.OK()
         }
         // RFC 8259 forbids unescaped control characters U+0000..U+001F
         if b < 32 {
-            return "", errors.invalid("unescaped control character in string")
+            return "", errors.Invalid("unescaped control character in string")
         }
         if b == 92 {
             p.pos = p.pos + 1
             if p.pos >= p.n {
-                return "", errors.invalid("unterminated string escape")
+                return "", errors.Invalid("unterminated string escape")
             }
             var esc i64 = str_byte(p.src, p.pos)
             p.pos = p.pos + 1
@@ -285,7 +285,7 @@ func (p mut Parser) parse_string() (str, Error) {
             } else if esc == 117 {
                 u1, ok1 := p.parse_hex4()
                 if !ok1 {
-                    return "", errors.invalid("invalid \\uXXXX escape")
+                    return "", errors.Invalid("invalid \\uXXXX escape")
                 }
                 var cp i64 = u1
                 // Decode UTF-16 surrogate pair if present
@@ -296,7 +296,7 @@ func (p mut Parser) parse_string() (str, Error) {
                         p.pos = p.pos + 2
                         u2, ok2 := p.parse_hex4()
                         if !ok2 {
-                            return "", errors.invalid("invalid low surrogate \\uXXXX")
+                            return "", errors.Invalid("invalid low surrogate \\uXXXX")
                         }
                         if u2 >= 0xDC00 && u2 <= 0xDFFF {
                             cp = 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00)
@@ -308,16 +308,16 @@ func (p mut Parser) parse_string() (str, Error) {
                 } else if u1 >= 0xDC00 && u1 <= 0xDFFF {
                     cp = utf8.RUNE_ERROR
                 }
-                _ = utf8.append_rune(mut out, cp)
+                _ = utf8.AppendRune(mut out, cp)
             } else {
-                return "", errors.invalid("unknown escape sequence")
+                return "", errors.Invalid("unknown escape sequence")
             }
             continue
         }
         push(mut out, u8(b))
         p.pos = p.pos + 1
     }
-    return "", errors.invalid("unterminated string")
+    return "", errors.Invalid("unterminated string")
 }
 
 func (p mut Parser) parse_number() (JsonVal, Error) {
@@ -327,7 +327,7 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
         p.pos = p.pos + 1
     }
     if p.pos >= p.n {
-        return null_val(), errors.invalid("incomplete number")
+        return NullVal(), errors.Invalid("incomplete number")
     }
     var first i64 = str_byte(p.src, p.pos)
     if first == 48 {
@@ -336,7 +336,7 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
         if p.pos < p.n {
             var nxt i64 = str_byte(p.src, p.pos)
             if nxt >= 48 && nxt <= 57 {
-                return null_val(), errors.invalid("leading zero in number")
+                return NullVal(), errors.Invalid("leading zero in number")
             }
         }
     } else if first >= 49 && first <= 57 {
@@ -344,7 +344,7 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
             p.pos = p.pos + 1
         }
     } else {
-        return null_val(), errors.invalid("invalid number")
+        return NullVal(), errors.Invalid("invalid number")
     }
     if p.pos < p.n && str_byte(p.src, p.pos) == 46 {
         is_float = true
@@ -354,7 +354,7 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
             p.pos = p.pos + 1
         }
         if p.pos == fstart {
-            return null_val(), errors.invalid("missing fractional digits")
+            return NullVal(), errors.Invalid("missing fractional digits")
         }
     }
     if p.pos < p.n && (str_byte(p.src, p.pos) == 101 || str_byte(p.src, p.pos) == 69) {
@@ -368,7 +368,7 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
             p.pos = p.pos + 1
         }
         if p.pos == estart {
-            return null_val(), errors.invalid("missing exponent digits")
+            return NullVal(), errors.Invalid("missing exponent digits")
         }
     }
     var raw str = str_slice(p.src, start, p.pos)
@@ -376,49 +376,49 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
     if !is_float {
         var iv i64 = str_to_i64(raw)
         if i64_to_str(iv) == raw || raw == "-0" {
-            return JsonVal{kind: KIND_NUMBER, num: fv, iv: iv, has_int: true}, errors.ok()
+            return JsonVal{Kind: KIND_NUMBER, num: fv, iv: iv, has_int: true}, errors.OK()
         }
     }
     // Keep the text of integers beyond i64 and numbers beyond f64, so stringify does not alter them.
     if !is_float || f64_is_inf(fv) {
-        return JsonVal{kind: KIND_NUMBER, num: fv, iv: 0, has_int: false, s: raw}, errors.ok()
+        return JsonVal{Kind: KIND_NUMBER, num: fv, iv: 0, has_int: false, s: raw}, errors.OK()
     }
-    return JsonVal{kind: KIND_NUMBER, num: fv, iv: 0, has_int: false}, errors.ok()
+    return JsonVal{Kind: KIND_NUMBER, num: fv, iv: 0, has_int: false}, errors.OK()
 }
 
 func (p mut Parser) parse_value() (JsonVal, Error) {
     p.skip_ws()
     if p.pos >= p.n {
-        return null_val(), errors.invalid("unexpected end of JSON")
+        return NullVal(), errors.Invalid("unexpected end of JSON")
     }
     var b i64 = str_byte(p.src, p.pos)
     if b == 110 {
         if p.pos + 4 <= p.n && str_slice(p.src, p.pos, p.pos + 4) == "null" {
             p.pos = p.pos + 4
-            return null_val(), errors.ok()
+            return NullVal(), errors.OK()
         }
-        return null_val(), errors.invalid("invalid literal")
+        return NullVal(), errors.Invalid("invalid literal")
     }
     if b == 116 {
         if p.pos + 4 <= p.n && str_slice(p.src, p.pos, p.pos + 4) == "true" {
             p.pos = p.pos + 4
-            return bool_val(true), errors.ok()
+            return BoolVal(true), errors.OK()
         }
-        return null_val(), errors.invalid("invalid literal")
+        return NullVal(), errors.Invalid("invalid literal")
     }
     if b == 102 {
         if p.pos + 5 <= p.n && str_slice(p.src, p.pos, p.pos + 5) == "false" {
             p.pos = p.pos + 5
-            return bool_val(false), errors.ok()
+            return BoolVal(false), errors.OK()
         }
-        return null_val(), errors.invalid("invalid literal")
+        return NullVal(), errors.Invalid("invalid literal")
     }
     if b == 34 {
         s, err := p.parse_string()
-        if errors.is_err(err) {
-            return null_val(), err
+        if errors.IsErr(err) {
+            return NullVal(), err
         }
-        return str_val(s), errors.ok()
+        return StrVal(s), errors.OK()
     }
     if b == 91 {
         return p.parse_array()
@@ -429,12 +429,12 @@ func (p mut Parser) parse_value() (JsonVal, Error) {
     if b == 45 || (b >= 48 && b <= 57) {
         return p.parse_number()
     }
-    return null_val(), errors.invalid("unexpected character in JSON")
+    return NullVal(), errors.Invalid("unexpected character in JSON")
 }
 
 func (p mut Parser) parse_array() (JsonVal, Error) {
     if !depth_ok(p.depth + 1) {
-        return null_val(), errors.overflow("JSON nesting depth exceeded")
+        return NullVal(), errors.Overflow("JSON nesting depth exceeded")
     }
     p.depth = p.depth + 1
     p.pos = p.pos + 1
@@ -443,39 +443,39 @@ func (p mut Parser) parse_array() (JsonVal, Error) {
     if p.pos < p.n && str_byte(p.src, p.pos) == 93 {
         p.pos = p.pos + 1
         p.depth = p.depth - 1
-        return array_val(items), errors.ok()
+        return ArrayVal(items), errors.OK()
     }
     for true {
         v, err := p.parse_value()
-        if errors.is_err(err) {
+        if errors.IsErr(err) {
             p.depth = p.depth - 1
-            return null_val(), err
+            return NullVal(), err
         }
         push(mut items, v)
         p.skip_ws()
         if p.pos >= p.n {
             p.depth = p.depth - 1
-            return null_val(), errors.invalid("unterminated array")
+            return NullVal(), errors.Invalid("unterminated array")
         }
         var sep i64 = str_byte(p.src, p.pos)
         if sep == 93 {
             p.pos = p.pos + 1
             p.depth = p.depth - 1
-            return array_val(items), errors.ok()
+            return ArrayVal(items), errors.OK()
         }
         if sep != 44 {
             p.depth = p.depth - 1
-            return null_val(), errors.invalid("expected ',' or ']' in array")
+            return NullVal(), errors.Invalid("expected ',' or ']' in array")
         }
         p.pos = p.pos + 1
     }
     p.depth = p.depth - 1
-    return array_val(items), errors.ok()
+    return ArrayVal(items), errors.OK()
 }
 
 func (p mut Parser) parse_object() (JsonVal, Error) {
     if !depth_ok(p.depth + 1) {
-        return null_val(), errors.overflow("JSON nesting depth exceeded")
+        return NullVal(), errors.Overflow("JSON nesting depth exceeded")
     }
     p.depth = p.depth + 1
     p.pos = p.pos + 1
@@ -484,64 +484,64 @@ func (p mut Parser) parse_object() (JsonVal, Error) {
     if p.pos < p.n && str_byte(p.src, p.pos) == 125 {
         p.pos = p.pos + 1
         p.depth = p.depth - 1
-        return object_val(m), errors.ok()
+        return ObjectVal(m), errors.OK()
     }
     for true {
         p.skip_ws()
         key, kerr := p.parse_string()
-        if errors.is_err(kerr) {
+        if errors.IsErr(kerr) {
             p.depth = p.depth - 1
-            return null_val(), errors.wrap(kerr, "object key")
+            return NullVal(), errors.Wrap(kerr, "object key")
         }
         p.skip_ws()
         if p.pos >= p.n || str_byte(p.src, p.pos) != 58 {
             p.depth = p.depth - 1
-            return null_val(), errors.invalid("expected ':' after object key")
+            return NullVal(), errors.Invalid("expected ':' after object key")
         }
         p.pos = p.pos + 1
         val, verr := p.parse_value()
-        if errors.is_err(verr) {
+        if errors.IsErr(verr) {
             p.depth = p.depth - 1
-            return null_val(), verr
+            return NullVal(), verr
         }
         map_set(mut m, key, val)
         p.skip_ws()
         if p.pos >= p.n {
             p.depth = p.depth - 1
-            return null_val(), errors.invalid("unterminated object")
+            return NullVal(), errors.Invalid("unterminated object")
         }
         var sep i64 = str_byte(p.src, p.pos)
         if sep == 125 {
             p.pos = p.pos + 1
             p.depth = p.depth - 1
-            return object_val(m), errors.ok()
+            return ObjectVal(m), errors.OK()
         }
         if sep != 44 {
             p.depth = p.depth - 1
-            return null_val(), errors.invalid("expected ',' or '}' in object")
+            return NullVal(), errors.Invalid("expected ',' or '}' in object")
         }
         p.pos = p.pos + 1
     }
     p.depth = p.depth - 1
-    return object_val(m), errors.ok()
+    return ObjectVal(m), errors.OK()
 }
 
-func parse(raw str) (JsonVal, Error) {
+func Parse(raw str) (JsonVal, Error) {
     var p = new(Parser{src: raw, n: len(raw), pos: 0, depth: 0})
     v, err := p.parse_value()
-    if errors.is_err(err) {
-        return null_val(), err
+    if errors.IsErr(err) {
+        return NullVal(), err
     }
     p.skip_ws()
     if p.pos != p.n {
-        return null_val(), errors.invalid("trailing data after JSON value")
+        return NullVal(), errors.Invalid("trailing data after JSON value")
     }
-    return v, errors.ok()
+    return v, errors.OK()
 }
 
-func valid(raw str) bool {
-    _, err := parse(raw)
-    return errors.is_ok(err)
+func Valid(raw str) bool {
+    _, err := Parse(raw)
+    return errors.IsOK(err)
 }
 
 // --- Canonical Deterministic Serializer & Pretty-Printer ---
@@ -598,7 +598,7 @@ func append_escaped(mut out []u8, s str) {
     push(mut out, u8(34))
 }
 
-func escape_string(s str) str {
+func EscapeString(s str) str {
     var out []u8 = make([]u8, 0)
     append_escaped(mut out, s)
     return bytes_to_str(out)
@@ -627,13 +627,13 @@ func append_newline(mut out []u8, indent str, level i64) {
 }
 
 func append_value(mut out []u8, v JsonVal, indent str, level i64) {
-    if v.kind == KIND_BOOL {
+    if v.Kind == KIND_BOOL {
         if v.b {
             append_str(mut out, "true")
         } else {
             append_str(mut out, "false")
         }
-    } else if v.kind == KIND_NUMBER {
+    } else if v.Kind == KIND_NUMBER {
         if v.has_int {
             append_str(mut out, i64_to_str(v.iv))
         } else if len(v.s) > 0 {
@@ -643,10 +643,10 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64) {
         } else {
             append_str(mut out, f64_to_str(v.num))
         }
-    } else if v.kind == KIND_STRING {
+    } else if v.Kind == KIND_STRING {
         append_escaped(mut out, v.s)
-    } else if v.kind == KIND_ARRAY {
-        n := len(v.arr)
+    } else if v.Kind == KIND_ARRAY {
+        n := len(v.Arr)
         push(mut out, u8(91))
         var i i64 = 0
         for i < n {
@@ -654,15 +654,15 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64) {
                 push(mut out, u8(44))
             }
             append_newline(mut out, indent, level + 1)
-            append_value(mut out, v.arr[i], indent, level + 1)
+            append_value(mut out, v.Arr[i], indent, level + 1)
             i++
         }
         if n > 0 {
             append_newline(mut out, indent, level)
         }
         push(mut out, u8(93))
-    } else if v.kind == KIND_OBJECT {
-        ks := map_keys(v.obj)
+    } else if v.Kind == KIND_OBJECT {
+        ks := map_keys(v.Obj)
         n := len(ks)
         push(mut out, u8(123))
         var i i64 = 0
@@ -676,7 +676,7 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64) {
             if len(indent) > 0 {
                 push(mut out, u8(32))
             }
-            append_value(mut out, map_get(v.obj, ks[i]), indent, level + 1)
+            append_value(mut out, map_get(v.Obj, ks[i]), indent, level + 1)
             i++
         }
         if n > 0 {
@@ -688,11 +688,11 @@ func append_value(mut out []u8, v JsonVal, indent str, level i64) {
     }
 }
 
-func stringify(v JsonVal) str {
-    return stringify_indent(v, "")
+func Stringify(v JsonVal) str {
+    return StringifyIndent(v, "")
 }
 
-func stringify_indent(v JsonVal, indent str) str {
+func StringifyIndent(v JsonVal, indent str) str {
     var out []u8 = make([]u8, 0)
     append_value(mut out, v, indent, 0)
     return bytes_to_str(out)

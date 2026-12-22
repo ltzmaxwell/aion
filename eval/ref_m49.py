@@ -102,7 +102,7 @@ import "std/strings"
 
 func main() {
     var v i64 = mathlib.clamp_pos(-5) + mathlib.clamp_pos(7)
-    if strings.has_prefix("aion-mod", "aion") {
+    if strings.HasPrefix("aion-mod", "aion") {
         print_i64(v)
     }
 }

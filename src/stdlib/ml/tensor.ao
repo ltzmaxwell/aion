@@ -5,98 +5,98 @@ package ml
 // Zero compiler ML syntax required — compiles cleanly under `--strict-caps` with 0 RC leaks.
 
 type Tensor struct {
-    rows i64
-    cols i64
-    data []f32
+    Rows i64
+    Cols i64
+    Data []f32
 }
 
-func flat_index(r i64, c i64, cols i64) i64
+func FlatIndex(r i64, c i64, cols i64) i64
     requires r >= 0 && c >= 0 && cols > 0 && c < cols
 {
     return r * cols + c
 }
 
-func zeros(rows i64, cols i64) Tensor
+func Zeros(rows i64, cols i64) Tensor
     requires rows > 0 && cols > 0
 {
     n := rows * cols
     var d []f32 = make([]f32, n)
-    return Tensor{rows: rows, cols: cols, data: d}
+    return Tensor{Rows: rows, Cols: cols, Data: d}
 }
 
-func from_slice(rows i64, cols i64, data []f32) Tensor
+func FromSlice(rows i64, cols i64, data []f32) Tensor
     requires rows > 0 && cols > 0 && len(data) == rows * cols
 {
-    return Tensor{rows: rows, cols: cols, data: data}
+    return Tensor{Rows: rows, Cols: cols, Data: data}
 }
 
-func numel(t Tensor) i64
-    requires len(t.data) >= 0
+func Numel(t Tensor) i64
+    requires len(t.Data) >= 0
     ensures  result >= 0
 {
-    return len(t.data)
+    return len(t.Data)
 }
 
-func get(t Tensor, r i64, c i64) f32
+func Get(t Tensor, r i64, c i64) f32
     requires r >= 0 && c >= 0
 {
-    if r >= t.rows || c >= t.cols {
+    if r >= t.Rows || c >= t.Cols {
         return 0.0
     }
-    return t.data[r * t.cols + c]
+    return t.Data[r * t.Cols + c]
 }
 
-func set(mut t Tensor, r i64, c i64, v f32)
+func Set(mut t Tensor, r i64, c i64, v f32)
     requires r >= 0 && c >= 0
 {
-    if r < t.rows && c < t.cols {
-        idx := r * t.cols + c
-        with mut d := t.data {
+    if r < t.Rows && c < t.Cols {
+        idx := r * t.Cols + c
+        with mut d := t.Data {
             d[idx] = v
         }
     }
 }
 
-func add(a Tensor, b Tensor) Tensor
-    requires a.rows > 0 && a.cols > 0 && a.rows == b.rows && a.cols == b.cols && len(a.data) >= 0 && len(a.data) == len(b.data)
+func Add(a Tensor, b Tensor) Tensor
+    requires a.Rows > 0 && a.Cols > 0 && a.Rows == b.Rows && a.Cols == b.Cols && len(a.Data) >= 0 && len(a.Data) == len(b.Data)
 {
-    n := len(a.data)
+    n := len(a.Data)
     var out []f32 = make([]f32, n)
     var i i64 = 0
     while i < n
         invariant i >= 0 && i <= n
     {
-        out[i] = a.data[i] + b.data[i]
+        out[i] = a.Data[i] + b.Data[i]
         i = i + 1
     }
-    return Tensor{rows: a.rows, cols: a.cols, data: out}
+    return Tensor{Rows: a.Rows, Cols: a.Cols, Data: out}
 }
 
-func scale(a Tensor, factor f32) Tensor
-    requires a.rows > 0 && a.cols > 0 && len(a.data) >= 0
+func Scale(a Tensor, factor f32) Tensor
+    requires a.Rows > 0 && a.Cols > 0 && len(a.Data) >= 0
 {
-    n := len(a.data)
+    n := len(a.Data)
     var out []f32 = make([]f32, n)
     var i i64 = 0
     while i < n
         invariant i >= 0 && i <= n
     {
-        out[i] = a.data[i] * factor
+        out[i] = a.Data[i] * factor
         i = i + 1
     }
-    return Tensor{rows: a.rows, cols: a.cols, data: out}
+    return Tensor{Rows: a.Rows, Cols: a.Cols, Data: out}
 }
 
-func relu(a Tensor) Tensor
-    requires a.rows > 0 && a.cols > 0 && len(a.data) >= 0
+func Relu(a Tensor) Tensor
+    requires a.Rows > 0 && a.Cols > 0 && len(a.Data) >= 0
 {
-    n := len(a.data)
+    n := len(a.Data)
     var out []f32 = make([]f32, n)
     var i i64 = 0
     while i < n
         invariant i >= 0 && i <= n
     {
-        v := a.data[i]
+        v := a.Data[i]
         if v > 0.0 {
             out[i] = v
         } else {
@@ -104,10 +104,10 @@ func relu(a Tensor) Tensor
         }
         i = i + 1
     }
-    return Tensor{rows: a.rows, cols: a.cols, data: out}
+    return Tensor{Rows: a.Rows, Cols: a.Cols, Data: out}
 }
 
-func dot(a []f32, b []f32) f32
+func Dot(a []f32, b []f32) f32
     requires len(a) == len(b)
 {
     n := len(a)
@@ -122,13 +122,13 @@ func dot(a []f32, b []f32) f32
     return acc
 }
 
-func matmul(a Tensor, b Tensor) Tensor {
-    m := a.rows
-    k := a.cols
-    n := b.cols
-    assert(k == b.rows, "matmul: a.cols must equal b.rows")
+func Matmul(a Tensor, b Tensor) Tensor {
+    m := a.Rows
+    k := a.Cols
+    n := b.Cols
+    assert(k == b.Rows, "matmul: a.cols must equal b.rows")
     if m <= 0 || k <= 0 || n <= 0 {
-        return zeros(1, 1)
+        return Zeros(1, 1)
     }
     var out []f32 = make([]f32, m * n)
     var i i64 = 0
@@ -144,7 +144,7 @@ func matmul(a Tensor, b Tensor) Tensor {
             while p < k
                 invariant p >= 0 && p <= k
             {
-                acc = acc + a.data[i * k + p] * b.data[p * n + j]
+                acc = acc + a.Data[i * k + p] * b.Data[p * n + j]
                 p = p + 1
             }
             out[i * n + j] = acc
@@ -152,24 +152,24 @@ func matmul(a Tensor, b Tensor) Tensor {
         }
         i = i + 1
     }
-    return Tensor{rows: m, cols: n, data: out}
+    return Tensor{Rows: m, Cols: n, Data: out}
 }
 
-func softmax_row(t Tensor, r i64) []f32
+func SoftmaxRow(t Tensor, r i64) []f32
     requires r >= 0
 {
-    n := t.cols
-    if r >= t.rows || n <= 0 {
+    n := t.Cols
+    if r >= t.Rows || n <= 0 {
         return make([]f32, 0)
     }
     base := r * n
-    var max_v f32 = t.data[base]
+    var max_v f32 = t.Data[base]
     var i i64 = 1
     while i < n
         invariant i >= 1 && i <= n
     {
-        if t.data[base + i] > max_v {
-            max_v = t.data[base + i]
+        if t.Data[base + i] > max_v {
+            max_v = t.Data[base + i]
         }
         i = i + 1
     }
@@ -179,7 +179,7 @@ func softmax_row(t Tensor, r i64) []f32
     while i < n
         invariant i >= 0 && i <= n
     {
-        e := exp(t.data[base + i] - max_v)
+        e := exp(t.Data[base + i] - max_v)
         out[i] = e
         sum = sum + e
         i = i + 1
@@ -194,7 +194,7 @@ func softmax_row(t Tensor, r i64) []f32
     return out
 }
 
-func argmax(v []f32) i64
+func Argmax(v []f32) i64
     requires len(v) > 0
     ensures  result >= 0 && result < len(v)
 {

@@ -3,72 +3,72 @@ package net
 import "std/errors"
 
 func test_host_port_helpers() {
-    assert(is_valid_port(0) && is_valid_port(80) && is_valid_port(65535), "valid ports")
-    assert(!is_valid_port(-1) && !is_valid_port(65536), "invalid ports")
+    assert(IsValidPort(0) && IsValidPort(80) && IsValidPort(65535), "valid ports")
+    assert(!IsValidPort(-1) && !IsValidPort(65536), "invalid ports")
 
-    assert(join_host_port("127.0.0.1", 8080) == "127.0.0.1:8080", "join ipv4")
-    assert(join_host_port("::1", 443) == "[::1]:443", "join ipv6")
+    assert(JoinHostPort("127.0.0.1", 8080) == "127.0.0.1:8080", "join ipv4")
+    assert(JoinHostPort("::1", 443) == "[::1]:443", "join ipv6")
 
-    h1, p1, e1 := split_host_port("aion.land:8443")
-    assert(errors.is_ok(e1) && h1 == "aion.land" && p1 == 8443, "split host:port")
+    h1, p1, e1 := SplitHostPort("aion.land:8443")
+    assert(errors.IsOK(e1) && h1 == "aion.land" && p1 == 8443, "split host:port")
 
-    h2, p2, e2 := split_host_port("[::1]:9000")
-    assert(errors.is_ok(e2) && h2 == "::1" && p2 == 9000, "split ipv6:port")
+    h2, p2, e2 := SplitHostPort("[::1]:9000")
+    assert(errors.IsOK(e2) && h2 == "::1" && p2 == 9000, "split ipv6:port")
 
-    _, _, bad1 := split_host_port("no-port")
-    assert(errors.is_code(bad1, errors.ERR_INVALID), "missing port rejected")
+    _, _, bad1 := SplitHostPort("no-port")
+    assert(errors.IsCode(bad1, errors.ERR_INVALID), "missing port rejected")
 
-    _, _, bad2 := split_host_port("host:99999")
-    assert(errors.is_code(bad2, errors.ERR_INVALID), "port overflow rejected")
+    _, _, bad2 := SplitHostPort("host:99999")
+    assert(errors.IsCode(bad2, errors.ERR_INVALID), "port overflow rejected")
 }
 
 func test_ip_and_cidr() {
-    ip4, e4 := parse_ip("192.168.1.42")
-    assert(errors.is_ok(e4) && !ip4.is_v6, "parse ipv4")
-    assert(format_ip(ip4) == "192.168.1.42", "format ipv4")
-    assert(ip_is_private(ip4) && !ip_is_loopback(ip4), "ipv4 private")
+    ip4, e4 := ParseIP("192.168.1.42")
+    assert(errors.IsOK(e4) && !ip4.IsV6, "parse ipv4")
+    assert(FormatIP(ip4) == "192.168.1.42", "format ipv4")
+    assert(IPIsPrivate(ip4) && !IPIsLoopback(ip4), "ipv4 private")
 
-    lo4, elo4 := parse_ip("127.0.0.1")
-    assert(errors.is_ok(elo4) && ip_is_loopback(lo4) && !ip_is_private(lo4), "ipv4 loopback")
+    lo4, elo4 := ParseIP("127.0.0.1")
+    assert(errors.IsOK(elo4) && IPIsLoopback(lo4) && !IPIsPrivate(lo4), "ipv4 loopback")
 
-    _, bad4 := parse_ip("192.168.01.1")
-    assert(errors.is_err(bad4), "leading zero rejected")
-    _, bad4b := parse_ip("256.0.0.1")
-    assert(errors.is_err(bad4b), "octet > 255 rejected")
+    _, bad4 := ParseIP("192.168.01.1")
+    assert(errors.IsErr(bad4), "leading zero rejected")
+    _, bad4b := ParseIP("256.0.0.1")
+    assert(errors.IsErr(bad4b), "octet > 255 rejected")
 
-    ip6, e6 := parse_ip("2001:0db8:0000:0000::1")
-    assert(errors.is_ok(e6) && ip6.is_v6, "parse ipv6")
-    assert(format_ip(ip6) == "2001:db8::1", "canonical RFC 5952 format ipv6: " + format_ip(ip6))
+    ip6, e6 := ParseIP("2001:0db8:0000:0000::1")
+    assert(errors.IsOK(e6) && ip6.IsV6, "parse ipv6")
+    assert(FormatIP(ip6) == "2001:db8::1", "canonical RFC 5952 format ipv6: " + FormatIP(ip6))
 
-    lo6, elo6 := parse_ip("::1")
-    assert(errors.is_ok(elo6) && ip_is_loopback(lo6) && format_ip(lo6) == "::1", "ipv6 loopback")
+    lo6, elo6 := ParseIP("::1")
+    assert(errors.IsOK(elo6) && IPIsLoopback(lo6) && FormatIP(lo6) == "::1", "ipv6 loopback")
 
-    ula, eula := parse_ip("fd12:3456::1")
-    assert(errors.is_ok(eula) && ip_is_private(ula), "ipv6 ULA private")
+    ula, eula := ParseIP("fd12:3456::1")
+    assert(errors.IsOK(eula) && IPIsPrivate(ula), "ipv6 ULA private")
 
     // CIDR IPv4 & IPv6 matching
-    c4, ec4 := parse_cidr("10.20.0.0/16")
-    assert(errors.is_ok(ec4), "parse cidr v4")
-    h_in, _ := parse_ip("10.20.255.1")
-    h_out, _ := parse_ip("10.21.0.1")
-    assert(cidr_contains(c4, h_in), "cidr v4 contains")
-    assert(!cidr_contains(c4, h_out), "cidr v4 excludes")
-    assert(!cidr_contains(c4, lo6), "cidr v4 rejects v6")
+    c4, ec4 := ParseCidr("10.20.0.0/16")
+    assert(errors.IsOK(ec4), "parse cidr v4")
+    h_in, _ := ParseIP("10.20.255.1")
+    h_out, _ := ParseIP("10.21.0.1")
+    assert(CidrContains(c4, h_in), "cidr v4 contains")
+    assert(!CidrContains(c4, h_out), "cidr v4 excludes")
+    assert(!CidrContains(c4, lo6), "cidr v4 rejects v6")
 
-    c6, ec6 := parse_cidr("2001:db8::/32")
-    assert(errors.is_ok(ec6), "parse cidr v6")
-    assert(cidr_contains(c6, ip6), "cidr v6 contains")
-    assert(!cidr_contains(c6, ula), "cidr v6 excludes")
+    c6, ec6 := ParseCidr("2001:db8::/32")
+    assert(errors.IsOK(ec6), "parse cidr v6")
+    assert(CidrContains(c6, ip6), "cidr v6 contains")
+    assert(!CidrContains(c6, ula), "cidr v6 excludes")
 }
 
 func test_ipv6_with_ipv4_part() {
-    a, e1 := parse_ip("::ffff:1.2.3.4")
-    b, _ := parse_ip("::ffff:102:304")
-    assert(errors.is_ok(e1) && format_ip(a) == format_ip(b), format_ip(a))
-    c, e2 := parse_ip("64:ff9b:1:2:3:4:192.0.2.255")
-    assert(errors.is_ok(e2) && format_ip(c) == "64:ff9b:1:2:3:4:c000:2ff", format_ip(c))
-    d, e3 := parse_ip("::0.0.0.1")
-    assert(errors.is_ok(e3) && format_ip(d) == "::1", format_ip(d))
+    a, e1 := ParseIP("::ffff:1.2.3.4")
+    b, _ := ParseIP("::ffff:102:304")
+    assert(errors.IsOK(e1) && FormatIP(a) == FormatIP(b), FormatIP(a))
+    c, e2 := ParseIP("64:ff9b:1:2:3:4:192.0.2.255")
+    assert(errors.IsOK(e2) && FormatIP(c) == "64:ff9b:1:2:3:4:c000:2ff", FormatIP(c))
+    d, e3 := ParseIP("::0.0.0.1")
+    assert(errors.IsOK(e3) && FormatIP(d) == "::1", FormatIP(d))
     var bad []str = make([]str, 0)
     push(mut bad, "::1.2.3")
     push(mut bad, "::1.2.3.4:5")
@@ -79,8 +79,8 @@ func test_ipv6_with_ipv4_part() {
     push(mut bad, "::1.2.3.4.5")
     var i i64 = 0
     for i < len(bad) {
-        _, err := parse_ip(bad[i])
-        assert(errors.is_err(err), "must be refused: " + bad[i])
+        _, err := ParseIP(bad[i])
+        assert(errors.IsErr(err), "must be refused: " + bad[i])
         i++
     }
 }

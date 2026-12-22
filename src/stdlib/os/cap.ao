@@ -2,51 +2,51 @@ package os
 
 // M78 capability-gated `std/os` v2 helpers (`caps strict` clean, 0 ambient
 // authority, 0 Perceus RC leaks). Use these in `main(os OS)` / `--strict-caps`
-// programs instead of ambient `getenv`/`write_atomic`.
+// programs instead of ambient `Getenv`/`WriteAtomic`.
 
-func env_cap(o OS, key str) str {
+func EnvCap(o OS, key str) str {
     return o.env(key)
 }
 
-func has_env_cap(o OS, key str) bool {
+func HasEnvCap(o OS, key str) bool {
     return o.has_env(key)
 }
 
-func env_or_cap(o OS, key str, fallback str) str {
+func EnvOrCap(o OS, key str, fallback str) str {
     if !o.has_env(key) {
         return fallback
     }
     return o.env(key)
 }
 
-func args_cap(o OS) []str {
+func ArgsCap(o OS) []str {
     return o.args()
 }
 
-func temp_dir_cap(o OS) str {
+func TempDirCap(o OS) str {
     return o.temp_dir()
 }
 
-func trap_shutdown_cap(o OS) i64 {
+func TrapShutdownCap(o OS) i64 {
     return o.trap_shutdown()
 }
 
-func shutdown_requested_cap(o OS) bool {
+func ShutdownRequestedCap(o OS) bool {
     return o.shutdown_requested() == 1
 }
 
-func mkdir_all_dir(d Dir, rel str) bool {
+func MkdirAllDir(d Dir, rel str) bool {
     return d.mkdir_all(rel) == 0
 }
 
-func remove_dir(d Dir, rel str) bool {
+func RemoveDir(d Dir, rel str) bool {
     return d.remove(rel) == 0
 }
 
-func rename_dir(d Dir, old_rel str, new_rel str) bool {
+func RenameDir(d Dir, old_rel str, new_rel str) bool {
     return d.rename(old_rel, new_rel) == 0
 }
 
-func write_atomic_dir(d Dir, rel str, data []u8) bool {
+func WriteAtomicDir(d Dir, rel str, data []u8) bool {
     return d.write_atomic(rel, data) == 0
 }

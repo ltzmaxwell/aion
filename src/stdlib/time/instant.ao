@@ -7,15 +7,15 @@ type Instant struct {
     ms i64
 }
 
-func instant_from_ms(ms i64) Instant {
+func InstantFromMs(ms i64) Instant {
     return Instant{ms: ms}
 }
 
-func instant_now(clk Clock) Instant {
+func InstantNow(clk Clock) Instant {
     return Instant{ms: clk.now_ms()}
 }
 
-func instant_duration_since(later Instant, earlier Instant) i64
+func InstantDurationSince(later Instant, earlier Instant) i64
     ensures result >= 0
 {
     if later.ms <= earlier.ms {
@@ -24,18 +24,18 @@ func instant_duration_since(later Instant, earlier Instant) i64
     return later.ms - earlier.ms
 }
 
-func instant_elapsed_ms(start Instant, clk Clock) i64
+func InstantElapsedMs(start Instant, clk Clock) i64
     ensures result >= 0
 {
-    var now Instant = instant_now(clk)
-    return instant_duration_since(now, start)
+    var now Instant = InstantNow(clk)
+    return InstantDurationSince(now, start)
 }
 
-func instant_add_ms(inst Instant, delta_ms i64) Instant {
+func InstantAddMs(inst Instant, delta_ms i64) Instant {
     return Instant{ms: inst.ms + delta_ms}
 }
 
-func instant_is_before(a Instant, b Instant) bool {
+func InstantIsBefore(a Instant, b Instant) bool {
     return a.ms < b.ms
 }
 
@@ -55,7 +55,7 @@ type Ticker struct {
     tid     i64
 }
 
-func ticker_start(sp Spawn, clk Clock, interval_ms i64) Ticker {
+func TickerStart(sp Spawn, clk Clock, interval_ms i64) Ticker {
     var iv i64 = clamp_ticker_ms(interval_ms)
     var ticks Chan[i64] = make(Chan[i64], 8)
     var stop_ch Chan[i64] = make(Chan[i64], 1)
@@ -71,11 +71,11 @@ func ticker_start(sp Spawn, clk Clock, interval_ms i64) Ticker {
     return Ticker{sp: sp, ticks: ticks, stop_ch: stop_ch, tid: tid}
 }
 
-func ticker_chan(t Ticker) Chan[i64] {
+func TickerChan(t Ticker) Chan[i64] {
     return t.ticks
 }
 
-func ticker_stop(t Ticker) {
+func TickerStop(t Ticker) {
     _ = chan_close(t.stop_ch)
     sp := t.sp
     _ = sp.join(t.tid)

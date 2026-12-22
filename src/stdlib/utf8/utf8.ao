@@ -15,7 +15,7 @@ const (
     SURROGATE_MAX = 57343 // 0xDFFF
 )
 
-func is_continuation(b u8) bool
+func IsContinuation(b u8) bool
     ensures !result || (b >= 128 && b <= 191)
 {
     if b >= 128 && b <= 191 {
@@ -24,7 +24,7 @@ func is_continuation(b u8) bool
     return false
 }
 
-func rune_start(b u8) bool
+func RuneStart(b u8) bool
     ensures !result || b < 128 || b >= 192
 {
     if b < 128 {
@@ -36,7 +36,7 @@ func rune_start(b u8) bool
     return false
 }
 
-func valid_rune(r i64) bool
+func ValidRune(r i64) bool
     ensures !result || (r >= 0 && r <= 1114111)
 {
     if r < 0 || r > MAX_RUNE {
@@ -48,7 +48,7 @@ func valid_rune(r i64) bool
     return true
 }
 
-func rune_len(r i64) i64
+func RuneLen(r i64) i64
     ensures result >= -1
     ensures result <= 4
 {
@@ -95,7 +95,7 @@ func first_byte_width(b u8) i64
     return 0
 }
 
-func decode_rune_at(p []u8, pos i64) (i64, i64) {
+func DecodeRuneAt(p []u8, pos i64) (i64, i64) {
     var n i64 = len(p)
     if pos < 0 || pos >= n {
         return RUNE_ERROR, 0
@@ -157,19 +157,19 @@ func decode_rune_at(p []u8, pos i64) (i64, i64) {
     return ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63), 4
 }
 
-func decode_rune(p []u8) (i64, i64) {
-    return decode_rune_at(p, 0)
+func DecodeRune(p []u8) (i64, i64) {
+    return DecodeRuneAt(p, 0)
 }
 
-func decode_rune_in_string_at(s str, pos i64) (i64, i64) {
-    return decode_rune_at(str_to_bytes(s), pos)
+func DecodeRuneInStringAt(s str, pos i64) (i64, i64) {
+    return DecodeRuneAt(str_to_bytes(s), pos)
 }
 
-func decode_rune_in_string(s str) (i64, i64) {
-    return decode_rune_at(str_to_bytes(s), 0)
+func DecodeRuneInString(s str) (i64, i64) {
+    return DecodeRuneAt(str_to_bytes(s), 0)
 }
 
-func decode_last_rune(p []u8) (i64, i64) {
+func DecodeLastRune(p []u8) (i64, i64) {
     var end i64 = len(p)
     if end <= 0 {
         return RUNE_ERROR, 0
@@ -186,21 +186,21 @@ func decode_last_rune(p []u8) (i64, i64) {
     for start > lim
         invariant start >= lim && lim >= 0 && start < end
     {
-        if rune_start(p[start]) {
+        if RuneStart(p[start]) {
             break
         }
         start = start - 1
     }
-    r, size := decode_rune_at(p, start)
+    r, size := DecodeRuneAt(p, start)
     if size > end - start || start + size != end {
         return RUNE_ERROR, 1
     }
     return r, size
 }
 
-func append_rune(mut dst []u8, r i64) i64 {
+func AppendRune(mut dst []u8, r i64) i64 {
     var cp i64 = r
-    if !valid_rune(cp) {
+    if !ValidRune(cp) {
         cp = RUNE_ERROR
     }
     if cp <= 127 {
@@ -225,13 +225,13 @@ func append_rune(mut dst []u8, r i64) i64 {
     return 4
 }
 
-func encode_rune(r i64) []u8 {
+func EncodeRune(r i64) []u8 {
     var out []u8 = make([]u8, 0)
-    _ = append_rune(mut out, r)
+    _ = AppendRune(mut out, r)
     return out
 }
 
-func full_rune(p []u8) bool {
+func FullRune(p []u8) bool {
     var n i64 = len(p)
     if n == 0 {
         return false
@@ -282,7 +282,7 @@ func full_rune(p []u8) bool {
     return false
 }
 
-func valid(p []u8) bool {
+func Valid(p []u8) bool {
     var n i64 = len(p)
     var i i64 = 0
     for i < n
@@ -293,7 +293,7 @@ func valid(p []u8) bool {
             i++
             continue
         }
-        r, sz := decode_rune_at(p, i)
+        r, sz := DecodeRuneAt(p, i)
         if r == RUNE_ERROR && sz == 1 {
             return false
         }
@@ -305,11 +305,11 @@ func valid(p []u8) bool {
     return true
 }
 
-func valid_string(s str) bool {
-    return valid(str_to_bytes(s))
+func ValidString(s str) bool {
+    return Valid(str_to_bytes(s))
 }
 
-func rune_count(p []u8) i64 {
+func RuneCount(p []u8) i64 {
     var n i64 = len(p)
     var i i64 = 0
     var cnt i64 = 0
@@ -321,7 +321,7 @@ func rune_count(p []u8) i64 {
             cnt++
             continue
         }
-        _, sz := decode_rune_at(p, i)
+        _, sz := DecodeRuneAt(p, i)
         if sz <= 0 || sz > n - i {
             break
         }
@@ -331,6 +331,6 @@ func rune_count(p []u8) i64 {
     return cnt
 }
 
-func rune_count_in_string(s str) i64 {
-    return rune_count(str_to_bytes(s))
+func RuneCountInString(s str) i64 {
+    return RuneCount(str_to_bytes(s))
 }

@@ -4,30 +4,30 @@ package dex
 // nonlinear functional correctness:
 //   1. Constant-product monotonicity (`k' >= k`, i.e. `rx' * ry' >= rx * ry`) under
 //      integer floor division and basis-point fees on every swap AND across swap batches.
-//   2. Mathematical zero-drain (`reserve_x >= 1 && reserve_y >= 1`) regardless of trade size.
-//   3. Minimum dead-shares liquidity lock (`total_shares >= 1000`) preventing inflation attacks.
+//   2. Mathematical zero-drain (`ReserveX >= 1 && ReserveY >= 1`) regardless of trade size.
+//   3. Minimum dead-shares liquidity lock (`TotalShares >= 1000`) preventing inflation attacks.
 //   4. LP mint / burn solvency: share-value non-dilution (`rx' * S >= rx * S'` and
-//      `ry' * S >= ry * S'`) AND global LP share conservation (`total_shares == seq_sum(shares)`).
+//      `ry' * S >= ry * S'`) AND global LP share conservation (`TotalShares == SeqSum(shares)`).
 
 // Zero-cost mathematical specification of total LP shares across all liquidity providers.
-@pure ghost func seq_sum(xs []i64, hi i64) i64
+@pure ghost func SeqSum(xs []i64, hi i64) i64
     requires hi >= 0 && hi <= len(xs)
     decreases hi
 {
     if hi == 0 {
         return 0
     }
-    return seq_sum(xs, hi - 1) + xs[hi - 1]
+    return SeqSum(xs, hi - 1) + xs[hi - 1]
 }
 
-// Inductive lemma: updating a single LP slot shifts seq_sum by exactly b[idx] - a[idx].
+// Inductive lemma: updating a single LP slot shifts SeqSum by exactly b[idx] - a[idx].
 lemma lemma_sum_update(a []i64, b []i64, idx i64, hi i64)
     requires len(a) == len(b)
     requires idx >= 0 && idx < len(a)
     requires hi >= 0 && hi <= len(a)
     requires forall k: i64 where k >= 0 && k < len(a) && k != idx: b[k] == a[k]
-    ensures hi <= idx ==> seq_sum(b, hi) == seq_sum(a, hi)
-    ensures hi > idx ==> seq_sum(b, hi) == seq_sum(a, hi) + b[idx] - a[idx]
+    ensures hi <= idx ==> SeqSum(b, hi) == SeqSum(a, hi)
+    ensures hi > idx ==> SeqSum(b, hi) == SeqSum(a, hi) + b[idx] - a[idx]
     decreases hi
 {
     if hi > 0 {
@@ -50,7 +50,7 @@ lemma lemma_div_mul_le(a i64, b i64, q i64)
 }
 
 // Product bound lemma: keeps nonlinear `inI64(a * b)` checks instant even when
-// combined with quantified slice invariants (`seq_sum`) in Z3's AUFNIA solver.
+// combined with quantified slice invariants (`SeqSum`) in Z3's AUFNIA solver.
 lemma lemma_prod_bounded(a i64, b i64)
     requires a >= 0 && a <= 10000000
     requires b >= 0 && b <= 10000000
@@ -119,52 +119,52 @@ lemma lemma_swap_k_monotonic(rx i64, ry i64, dx i64, fee_bps i64, dy i64)
 
 // Constant-product AMM liquidity pool state.
 // Bounds (`<= 10_000_000`) guarantee every intermediate 64-bit fee/reserve product
-// (`dx * 10000 * reserve_y <= 10^18 < INT64_MAX`) is statically overflow-free.
+// (`dx * 10000 * ReserveY <= 10^18 < INT64_MAX`) is statically overflow-free.
 type Pool struct {
-    reserve_x i64
-    reserve_y i64
+    ReserveX i64
+    ReserveY i64
     fee_bps i64
-    total_shares i64
-} invariant (p) p.reserve_x >= 1 && p.reserve_x <= 10000000 && p.reserve_y >= 1 && p.reserve_y <= 10000000 && p.fee_bps >= 0 && p.fee_bps <= 1000 && p.total_shares >= 1000 && p.total_shares <= 10000000
+    TotalShares i64
+} invariant (p) p.ReserveX >= 1 && p.ReserveX <= 10000000 && p.ReserveY >= 1 && p.ReserveY <= 10000000 && p.fee_bps >= 0 && p.fee_bps <= 1000 && p.TotalShares >= 1000 && p.TotalShares <= 10000000
 
 type BurnResult struct {
-    out_x i64
-    out_y i64
-    ok bool
-} invariant (r) r.out_x >= 0 && r.out_y >= 0
+    OutX i64
+    OutY i64
+    OK bool
+} invariant (r) r.OutX >= 0 && r.OutY >= 0
 
-func new_pool(init_x i64, init_y i64, fee_bps i64, init_shares i64) Pool
+func NewPool(init_x i64, init_y i64, fee_bps i64, init_shares i64) Pool
     requires init_x >= 1 && init_x <= 10000000
     requires init_y >= 1 && init_y <= 10000000
     requires fee_bps >= 0 && fee_bps <= 1000
     requires init_shares >= 1000 && init_shares <= 10000000
-    ensures result.reserve_x == init_x
-    ensures result.reserve_y == init_y
+    ensures result.ReserveX == init_x
+    ensures result.ReserveY == init_y
     ensures result.fee_bps == fee_bps
-    ensures result.total_shares == init_shares
+    ensures result.TotalShares == init_shares
 {
     return Pool{
-        reserve_x: init_x,
-        reserve_y: init_y,
+        ReserveX: init_x,
+        ReserveY: init_y,
         fee_bps: fee_bps,
-        total_shares: init_shares,
+        TotalShares: init_shares,
     }
 }
 
 // Pure constant-product quote (X -> Y) with static zero-drain and k' >= k proof.
 func quote_swap_x_for_y(pool Pool, dx i64) i64
     requires dx >= 1 && dx <= 10000000
-    requires pool.reserve_x + dx <= 10000000
-    ensures result >= 0 && result < pool.reserve_y
-    ensures (pool.reserve_x + dx) * (pool.reserve_y - result) >= pool.reserve_x * pool.reserve_y
+    requires pool.ReserveX + dx <= 10000000
+    ensures result >= 0 && result < pool.ReserveY
+    ensures (pool.ReserveX + dx) * (pool.ReserveY - result) >= pool.ReserveX * pool.ReserveY
 {
     fee_num := 10000 - pool.fee_bps
     dx_with_fee := dx * fee_num
-    num := dx_with_fee * pool.reserve_y
-    den := pool.reserve_x * 10000 + dx_with_fee
+    num := dx_with_fee * pool.ReserveY
+    den := pool.ReserveX * 10000 + dx_with_fee
     dy := num / den
     ghost {
-        lemma_swap_k_monotonic(pool.reserve_x, pool.reserve_y, dx, pool.fee_bps, dy)
+        lemma_swap_k_monotonic(pool.ReserveX, pool.ReserveY, dx, pool.fee_bps, dy)
     }
     return dy
 }
@@ -173,100 +173,100 @@ func quote_swap_x_for_y(pool Pool, dx i64) i64
 // Returns 0 (leaving reserves unchanged) if output is below min_dy.
 func swap_x_for_y(mut pool Pool, dx i64, min_dy i64) i64
     requires dx >= 1 && dx <= 10000000
-    requires pool.reserve_x + dx <= 10000000
+    requires pool.ReserveX + dx <= 10000000
     requires min_dy >= 0 && min_dy <= 10000000
-    ensures result >= 0 && result < old(pool.reserve_y)
+    ensures result >= 0 && result < old(pool.ReserveY)
     ensures result == 0 || result >= min_dy
-    ensures pool.total_shares == old(pool.total_shares)
+    ensures pool.TotalShares == old(pool.TotalShares)
     ensures pool.fee_bps == old(pool.fee_bps)
-    ensures pool.reserve_x * pool.reserve_y >= old(pool.reserve_x) * old(pool.reserve_y)
-    ensures result == 0 ==> (pool.reserve_x == old(pool.reserve_x) && pool.reserve_y == old(pool.reserve_y))
-    ensures result > 0 ==> (pool.reserve_x == old(pool.reserve_x) + dx && pool.reserve_y == old(pool.reserve_y) - result)
+    ensures pool.ReserveX * pool.ReserveY >= old(pool.ReserveX) * old(pool.ReserveY)
+    ensures result == 0 ==> (pool.ReserveX == old(pool.ReserveX) && pool.ReserveY == old(pool.ReserveY))
+    ensures result > 0 ==> (pool.ReserveX == old(pool.ReserveX) + dx && pool.ReserveY == old(pool.ReserveY) - result)
 {
     fee_num := 10000 - pool.fee_bps
     dx_with_fee := dx * fee_num
-    num := dx_with_fee * pool.reserve_y
-    den := pool.reserve_x * 10000 + dx_with_fee
+    num := dx_with_fee * pool.ReserveY
+    den := pool.ReserveX * 10000 + dx_with_fee
     dy := num / den
     ghost {
-        lemma_swap_k_monotonic(pool.reserve_x, pool.reserve_y, dx, pool.fee_bps, dy)
+        lemma_swap_k_monotonic(pool.ReserveX, pool.ReserveY, dx, pool.fee_bps, dy)
     }
     if dy == 0 || dy < min_dy {
         return 0
     }
-    pool.reserve_x = pool.reserve_x + dx
-    pool.reserve_y = pool.reserve_y - dy
+    pool.ReserveX = pool.ReserveX + dx
+    pool.ReserveY = pool.ReserveY - dy
     return dy
 }
 
 // Execute a symmetric Y -> X swap with slippage protection, zero-drain, and exact nonlinear k' >= k.
 func swap_y_for_x(mut pool Pool, dy i64, min_dx i64) i64
     requires dy >= 1 && dy <= 10000000
-    requires pool.reserve_y + dy <= 10000000
+    requires pool.ReserveY + dy <= 10000000
     requires min_dx >= 0 && min_dx <= 10000000
-    ensures result >= 0 && result < old(pool.reserve_x)
+    ensures result >= 0 && result < old(pool.ReserveX)
     ensures result == 0 || result >= min_dx
-    ensures pool.total_shares == old(pool.total_shares)
+    ensures pool.TotalShares == old(pool.TotalShares)
     ensures pool.fee_bps == old(pool.fee_bps)
-    ensures pool.reserve_x * pool.reserve_y >= old(pool.reserve_x) * old(pool.reserve_y)
-    ensures result == 0 ==> (pool.reserve_x == old(pool.reserve_x) && pool.reserve_y == old(pool.reserve_y))
-    ensures result > 0 ==> (pool.reserve_y == old(pool.reserve_y) + dy && pool.reserve_x == old(pool.reserve_x) - result)
+    ensures pool.ReserveX * pool.ReserveY >= old(pool.ReserveX) * old(pool.ReserveY)
+    ensures result == 0 ==> (pool.ReserveX == old(pool.ReserveX) && pool.ReserveY == old(pool.ReserveY))
+    ensures result > 0 ==> (pool.ReserveY == old(pool.ReserveY) + dy && pool.ReserveX == old(pool.ReserveX) - result)
 {
     fee_num := 10000 - pool.fee_bps
     dy_with_fee := dy * fee_num
-    num := dy_with_fee * pool.reserve_x
-    den := pool.reserve_y * 10000 + dy_with_fee
+    num := dy_with_fee * pool.ReserveX
+    den := pool.ReserveY * 10000 + dy_with_fee
     dx := num / den
     ghost {
-        lemma_swap_k_monotonic(pool.reserve_y, pool.reserve_x, dy, pool.fee_bps, dx)
-        proof_assert((pool.reserve_x - dx) * (pool.reserve_y + dy) == (pool.reserve_y + dy) * (pool.reserve_x - dx))
-        proof_assert(pool.reserve_x * pool.reserve_y == pool.reserve_y * pool.reserve_x)
+        lemma_swap_k_monotonic(pool.ReserveY, pool.ReserveX, dy, pool.fee_bps, dx)
+        proof_assert((pool.ReserveX - dx) * (pool.ReserveY + dy) == (pool.ReserveY + dy) * (pool.ReserveX - dx))
+        proof_assert(pool.ReserveX * pool.ReserveY == pool.ReserveY * pool.ReserveX)
     }
     if dx == 0 || dx < min_dx {
         return 0
     }
-    pool.reserve_y = pool.reserve_y + dy
-    pool.reserve_x = pool.reserve_x - dx
+    pool.ReserveY = pool.ReserveY + dy
+    pool.ReserveX = pool.ReserveX - dx
     return dx
 }
 
 // Batch swap execution: arbitrarily interleaved X->Y (dir == 0) and Y->X (dir == 1) swaps.
 // Inductively proves k' >= k holds across the entire batch (no multi-hop rounding drain).
-func execute_swap_batch(mut pool Pool, dirs []i64, amounts []i64, min_outs []i64) i64
+func ExecuteSwapBatch(mut pool Pool, dirs []i64, amounts []i64, min_outs []i64) i64
     requires len(dirs) == len(amounts)
     requires len(min_outs) == len(amounts)
     requires len(amounts) <= 100000
     ensures result >= 0 && result <= len(amounts)
-    ensures pool.total_shares == old(pool.total_shares)
+    ensures pool.TotalShares == old(pool.TotalShares)
     ensures pool.fee_bps == old(pool.fee_bps)
-    ensures pool.reserve_x * pool.reserve_y >= old(pool.reserve_x) * old(pool.reserve_y)
+    ensures pool.ReserveX * pool.ReserveY >= old(pool.ReserveX) * old(pool.ReserveY)
 {
     n := len(amounts)
-    ghost var init_k i64 = pool.reserve_x * pool.reserve_y
-    ghost var init_shares i64 = pool.total_shares
+    ghost var init_k i64 = pool.ReserveX * pool.ReserveY
+    ghost var init_shares i64 = pool.TotalShares
     ghost var init_fee i64 = pool.fee_bps
     var executed i64 = 0
     var i i64 = 0
     for i < n
         invariant i >= 0 && i <= n
         invariant executed >= 0 && executed <= i
-        invariant pool.total_shares == init_shares
+        invariant pool.TotalShares == init_shares
         invariant pool.fee_bps == init_fee
-        invariant pool.reserve_x * pool.reserve_y >= init_k
+        invariant pool.ReserveX * pool.ReserveY >= init_k
     {
         dir := dirs[i]
         amt := amounts[i]
         min_out := min_outs[i]
         if amt >= 1 && amt <= 10000000 && min_out >= 0 && min_out <= 10000000 {
             if dir == 0 {
-                if pool.reserve_x + amt <= 10000000 {
+                if pool.ReserveX + amt <= 10000000 {
                     out := swap_x_for_y(mut pool, amt, min_out)
                     if out > 0 {
                         executed = executed + 1
                     }
                 }
             } else if dir == 1 {
-                if pool.reserve_y + amt <= 10000000 {
+                if pool.ReserveY + amt <= 10000000 {
                     out := swap_y_for_x(mut pool, amt, min_out)
                     if out > 0 {
                         executed = executed + 1
@@ -281,58 +281,58 @@ func execute_swap_batch(mut pool Pool, dirs []i64, amounts []i64, min_outs []i64
 
 // Add dual-sided liquidity and mint proportional LP shares.
 // Proves:
-//   1. Global share conservation: `pool.total_shares == seq_sum(shares, len(shares))`
+//   1. Global share conservation: `pool.TotalShares == SeqSum(shares, len(shares))`
 //   2. Share-value non-dilution for existing LPs on BOTH assets:
-//      `pool.reserve_x * old(pool.total_shares) >= old(pool.reserve_x) * pool.total_shares`
-//      `pool.reserve_y * old(pool.total_shares) >= old(pool.reserve_y) * pool.total_shares`
+//      `pool.ReserveX * old(pool.TotalShares) >= old(pool.ReserveX) * pool.TotalShares`
+//      `pool.ReserveY * old(pool.TotalShares) >= old(pool.ReserveY) * pool.TotalShares`
 //   3. Framing: all other LP balances are strictly untouched.
-func add_liquidity(mut pool Pool, mut shares []i64, lp_idx i64, dx i64, dy i64, min_mint i64) i64
+func AddLiquidity(mut pool Pool, mut shares []i64, lp_idx i64, dx i64, dy i64, min_mint i64) i64
     requires len(shares) >= 1 && len(shares) <= 100000
     requires lp_idx >= 0 && lp_idx < len(shares)
     requires forall k: i64 where k >= 0 && k < len(shares): shares[k] >= 0 && shares[k] <= 10000000
-    requires pool.total_shares == seq_sum(shares, len(shares))
+    requires pool.TotalShares == SeqSum(shares, len(shares))
     requires dx >= 1 && dx <= 10000000
     requires dy >= 1 && dy <= 10000000
-    requires pool.reserve_x + dx <= 10000000
-    requires pool.reserve_y + dy <= 10000000
+    requires pool.ReserveX + dx <= 10000000
+    requires pool.ReserveY + dy <= 10000000
     requires min_mint >= 1 && min_mint <= 10000000
     ensures len(shares) == len(old(shares))
     ensures result == 0 || result >= min_mint
-    ensures pool.total_shares == old(pool.total_shares) + result
-    ensures pool.total_shares == seq_sum(shares, len(shares))
+    ensures pool.TotalShares == old(pool.TotalShares) + result
+    ensures pool.TotalShares == SeqSum(shares, len(shares))
     ensures shares[lp_idx] == old(shares)[lp_idx] + result
     ensures forall k: i64 where k >= 0 && k < len(shares) && k != lp_idx: shares[k] == old(shares)[k]
     ensures forall k: i64 where k >= 0 && k < len(shares): shares[k] >= 0 && shares[k] <= 10000000
-    ensures pool.reserve_x * old(pool.total_shares) >= old(pool.reserve_x) * pool.total_shares
-    ensures pool.reserve_y * old(pool.total_shares) >= old(pool.reserve_y) * pool.total_shares
-    ensures pool.reserve_x * pool.reserve_y >= old(pool.reserve_x) * old(pool.reserve_y)
+    ensures pool.ReserveX * old(pool.TotalShares) >= old(pool.ReserveX) * pool.TotalShares
+    ensures pool.ReserveY * old(pool.TotalShares) >= old(pool.ReserveY) * pool.TotalShares
+    ensures pool.ReserveX * pool.ReserveY >= old(pool.ReserveX) * old(pool.ReserveY)
 {
-    num_x := dx * pool.total_shares
-    num_y := dy * pool.total_shares
-    mint_x := num_x / pool.reserve_x
-    mint_y := num_y / pool.reserve_y
+    num_x := dx * pool.TotalShares
+    num_y := dy * pool.TotalShares
+    mint_x := num_x / pool.ReserveX
+    mint_y := num_y / pool.ReserveY
     var minted i64 = mint_x
     if mint_y < minted {
         minted = mint_y
     }
     ghost {
-        lemma_div_mul_le(num_x, pool.reserve_x, mint_x)
-        lemma_div_mul_le(num_y, pool.reserve_y, mint_y)
+        lemma_div_mul_le(num_x, pool.ReserveX, mint_x)
+        lemma_div_mul_le(num_y, pool.ReserveY, mint_y)
         proof_assert(minted >= 0)
-        proof_assert(minted * pool.reserve_x <= dx * pool.total_shares)
-        proof_assert(minted * pool.reserve_y <= dy * pool.total_shares)
+        proof_assert(minted * pool.ReserveX <= dx * pool.TotalShares)
+        proof_assert(minted * pool.ReserveY <= dy * pool.TotalShares)
     }
-    if minted < min_mint || pool.total_shares + minted > 10000000 || shares[lp_idx] + minted > 10000000 {
+    if minted < min_mint || pool.TotalShares + minted > 10000000 || shares[lp_idx] + minted > 10000000 {
         ghost {
-            lemma_prod_bounded(pool.reserve_x, pool.total_shares)
-            lemma_prod_bounded(pool.reserve_y, pool.total_shares)
-            lemma_prod_bounded(pool.reserve_x, pool.reserve_y)
+            lemma_prod_bounded(pool.ReserveX, pool.TotalShares)
+            lemma_prod_bounded(pool.ReserveY, pool.TotalShares)
+            lemma_prod_bounded(pool.ReserveX, pool.ReserveY)
         }
         return 0
     }
-    ghost var old_rx i64 = pool.reserve_x
-    ghost var old_ry i64 = pool.reserve_y
-    ghost var old_shares i64 = pool.total_shares
+    ghost var old_rx i64 = pool.ReserveX
+    ghost var old_ry i64 = pool.ReserveY
+    ghost var old_shares i64 = pool.TotalShares
     ghost var before []i64 = shares
     ghost {
         lemma_add_lp_nondilution(old_rx, dx, old_shares, minted)
@@ -345,65 +345,65 @@ func add_liquidity(mut pool Pool, mut shares []i64, lp_idx i64, dx i64, dy i64, 
         lemma_prod_bounded(old_ry, old_shares + minted)
         proof_assert((old_rx + dx) * (old_ry + dy) >= old_rx * old_ry)
     }
-    pool.reserve_x = pool.reserve_x + dx
-    pool.reserve_y = pool.reserve_y + dy
-    pool.total_shares = pool.total_shares + minted
+    pool.ReserveX = pool.ReserveX + dx
+    pool.ReserveY = pool.ReserveY + dy
+    pool.TotalShares = pool.TotalShares + minted
     shares[lp_idx] = shares[lp_idx] + minted
     ghost {
         lemma_sum_update(before, shares, lp_idx, len(shares))
-        proof_assert(seq_sum(shares, len(shares)) == seq_sum(before, len(before)) + minted)
+        proof_assert(SeqSum(shares, len(shares)) == SeqSum(before, len(before)) + minted)
     }
     return minted
 }
 
 // Burn LP shares and withdraw proportional reserves while preserving:
-//   1. Global share conservation (`pool.total_shares == seq_sum(shares, len(shares))`)
-//   2. Dead-shares minimum liquidity lock (`pool.total_shares >= 1000`) & zero-drain (`rx, ry >= 1`)
+//   1. Global share conservation (`pool.TotalShares == SeqSum(shares, len(shares))`)
+//   2. Dead-shares minimum liquidity lock (`pool.TotalShares >= 1000`) & zero-drain (`rx, ry >= 1`)
 //   3. Remaining LP share-value non-dilution (integer floor rounding strictly favors remaining LPs!)
-func remove_liquidity(mut pool Pool, mut shares []i64, lp_idx i64, burn i64, min_x i64, min_y i64) BurnResult
+func RemoveLiquidity(mut pool Pool, mut shares []i64, lp_idx i64, burn i64, min_x i64, min_y i64) BurnResult
     requires len(shares) >= 1 && len(shares) <= 100000
     requires lp_idx >= 0 && lp_idx < len(shares)
     requires forall k: i64 where k >= 0 && k < len(shares): shares[k] >= 0 && shares[k] <= 10000000
-    requires pool.total_shares == seq_sum(shares, len(shares))
+    requires pool.TotalShares == SeqSum(shares, len(shares))
     requires burn >= 1 && burn <= 10000000
     requires min_x >= 0 && min_x <= 10000000
     requires min_y >= 0 && min_y <= 10000000
     ensures len(shares) == len(old(shares))
-    ensures pool.total_shares == seq_sum(shares, len(shares))
+    ensures pool.TotalShares == SeqSum(shares, len(shares))
     ensures forall k: i64 where k >= 0 && k < len(shares) && k != lp_idx: shares[k] == old(shares)[k]
     ensures forall k: i64 where k >= 0 && k < len(shares): shares[k] >= 0 && shares[k] <= 10000000
-    ensures !result.ok ==> (result.out_x == 0 && result.out_y == 0 && pool.total_shares == old(pool.total_shares) && shares[lp_idx] == old(shares)[lp_idx])
-    ensures result.ok ==> (result.out_x >= min_x && result.out_y >= min_y && pool.total_shares == old(pool.total_shares) - burn && shares[lp_idx] == old(shares)[lp_idx] - burn)
-    ensures pool.reserve_x * old(pool.total_shares) >= old(pool.reserve_x) * pool.total_shares
-    ensures pool.reserve_y * old(pool.total_shares) >= old(pool.reserve_y) * pool.total_shares
+    ensures !result.OK ==> (result.OutX == 0 && result.OutY == 0 && pool.TotalShares == old(pool.TotalShares) && shares[lp_idx] == old(shares)[lp_idx])
+    ensures result.OK ==> (result.OutX >= min_x && result.OutY >= min_y && pool.TotalShares == old(pool.TotalShares) - burn && shares[lp_idx] == old(shares)[lp_idx] - burn)
+    ensures pool.ReserveX * old(pool.TotalShares) >= old(pool.ReserveX) * pool.TotalShares
+    ensures pool.ReserveY * old(pool.TotalShares) >= old(pool.ReserveY) * pool.TotalShares
 {
-    if burn > shares[lp_idx] || pool.total_shares - burn < 1000 {
+    if burn > shares[lp_idx] || pool.TotalShares - burn < 1000 {
         ghost {
-            lemma_prod_bounded(pool.reserve_x, pool.total_shares)
-            lemma_prod_bounded(pool.reserve_y, pool.total_shares)
+            lemma_prod_bounded(pool.ReserveX, pool.TotalShares)
+            lemma_prod_bounded(pool.ReserveY, pool.TotalShares)
         }
-        return BurnResult{out_x: 0, out_y: 0, ok: false}
+        return BurnResult{OutX: 0, OutY: 0, OK: false}
     }
-    num_x := burn * pool.reserve_x
-    num_y := burn * pool.reserve_y
-    out_x := num_x / pool.total_shares
-    out_y := num_y / pool.total_shares
+    num_x := burn * pool.ReserveX
+    num_y := burn * pool.ReserveY
+    out_x := num_x / pool.TotalShares
+    out_y := num_y / pool.TotalShares
     ghost {
-        lemma_div_mul_le(num_x, pool.total_shares, out_x)
-        lemma_div_mul_le(num_y, pool.total_shares, out_y)
-        proof_assert(out_x * pool.total_shares <= burn * pool.reserve_x)
-        proof_assert(out_y * pool.total_shares <= burn * pool.reserve_y)
+        lemma_div_mul_le(num_x, pool.TotalShares, out_x)
+        lemma_div_mul_le(num_y, pool.TotalShares, out_y)
+        proof_assert(out_x * pool.TotalShares <= burn * pool.ReserveX)
+        proof_assert(out_y * pool.TotalShares <= burn * pool.ReserveY)
     }
-    if out_x < min_x || out_y < min_y || out_x >= pool.reserve_x || out_y >= pool.reserve_y {
+    if out_x < min_x || out_y < min_y || out_x >= pool.ReserveX || out_y >= pool.ReserveY {
         ghost {
-            lemma_prod_bounded(pool.reserve_x, pool.total_shares)
-            lemma_prod_bounded(pool.reserve_y, pool.total_shares)
+            lemma_prod_bounded(pool.ReserveX, pool.TotalShares)
+            lemma_prod_bounded(pool.ReserveY, pool.TotalShares)
         }
-        return BurnResult{out_x: 0, out_y: 0, ok: false}
+        return BurnResult{OutX: 0, OutY: 0, OK: false}
     }
-    ghost var old_rx i64 = pool.reserve_x
-    ghost var old_ry i64 = pool.reserve_y
-    ghost var old_shares i64 = pool.total_shares
+    ghost var old_rx i64 = pool.ReserveX
+    ghost var old_ry i64 = pool.ReserveY
+    ghost var old_shares i64 = pool.TotalShares
     ghost var before []i64 = shares
     ghost {
         lemma_remove_lp_nondilution(old_rx, out_x, old_shares, burn)
@@ -413,13 +413,13 @@ func remove_liquidity(mut pool Pool, mut shares []i64, lp_idx i64, burn i64, min
         lemma_prod_bounded(old_ry - out_y, old_shares)
         lemma_prod_bounded(old_ry, old_shares - burn)
     }
-    pool.reserve_x = pool.reserve_x - out_x
-    pool.reserve_y = pool.reserve_y - out_y
-    pool.total_shares = pool.total_shares - burn
+    pool.ReserveX = pool.ReserveX - out_x
+    pool.ReserveY = pool.ReserveY - out_y
+    pool.TotalShares = pool.TotalShares - burn
     shares[lp_idx] = shares[lp_idx] - burn
     ghost {
         lemma_sum_update(before, shares, lp_idx, len(shares))
-        proof_assert(seq_sum(shares, len(shares)) == seq_sum(before, len(before)) - burn)
+        proof_assert(SeqSum(shares, len(shares)) == SeqSum(before, len(before)) - burn)
     }
-    return BurnResult{out_x: out_x, out_y: out_y, ok: true}
+    return BurnResult{OutX: out_x, OutY: out_y, OK: true}
 }

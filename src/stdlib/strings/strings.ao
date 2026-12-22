@@ -45,7 +45,7 @@ func index_found_nonneg(pos i64) i64
     return 1
 }
 
-func has_prefix(s str, prefix str) bool {
+func HasPrefix(s str, prefix str) bool {
     ns := len(s)
     np := len(prefix)
     if np > ns {
@@ -54,7 +54,7 @@ func has_prefix(s str, prefix str) bool {
     return str_slice(s, 0, np) == prefix
 }
 
-func has_suffix(s str, suffix str) bool {
+func HasSuffix(s str, suffix str) bool {
     ns := len(s)
     nf := len(suffix)
     if nf > ns {
@@ -63,26 +63,26 @@ func has_suffix(s str, suffix str) bool {
     return str_slice(s, ns - nf, ns) == suffix
 }
 
-func index(s str, sub str) i64 {
+func Index(s str, sub str) i64 {
     return str_find(s, sub)
 }
 
-func contains(s str, sub str) bool {
+func Contains(s str, sub str) bool {
     if len(sub) == 0 {
         return true
     }
     return str_find(s, sub) >= 0
 }
 
-func trim_prefix(s str, prefix str) str {
-    if has_prefix(s, prefix) {
+func TrimPrefix(s str, prefix str) str {
+    if HasPrefix(s, prefix) {
         return str_slice(s, len(prefix), len(s))
     }
     return s
 }
 
-func trim_suffix(s str, suffix str) str {
-    if has_suffix(s, suffix) {
+func TrimSuffix(s str, suffix str) str {
+    if HasSuffix(s, suffix) {
         return str_slice(s, 0, len(s) - len(suffix))
     }
     return s
@@ -92,7 +92,7 @@ func is_ascii_space(b i64) bool {
     return b == 32 || b == 9 || b == 10 || b == 13
 }
 
-func trim_space(s str) str {
+func TrimSpace(s str) str {
     var lo i64 = 0
     var hi i64 = len(s)
     for lo < hi && is_ascii_space(str_byte(s, lo)) {
@@ -104,7 +104,7 @@ func trim_space(s str) str {
     return str_slice(s, lo, hi)
 }
 
-func to_lower(s str) str {
+func ToLower(s str) str {
     bs := str_to_bytes(s)
     var out []u8 = make([]u8, 0)
     var i i64 = 0
@@ -120,7 +120,7 @@ func to_lower(s str) str {
     return bytes_to_str(out)
 }
 
-func to_upper(s str) str {
+func ToUpper(s str) str {
     bs := str_to_bytes(s)
     var out []u8 = make([]u8, 0)
     var i i64 = 0
@@ -145,7 +145,7 @@ func append_str(mut out []u8, s str) {
     }
 }
 
-func repeat(s str, n i64) str {
+func Repeat(s str, n i64) str {
     cnt := repeat_count_clamp(n)
     if cnt == 0 || len(s) == 0 {
         return ""
@@ -179,7 +179,7 @@ func matches_at(s str, sub str, at i64) bool
     return true
 }
 
-func split(s str, sep str) []str {
+func Split(s str, sep str) []str {
     var parts []str = make([]str, 0)
     var start i64 = 0
     var i i64 = 0
@@ -203,7 +203,7 @@ func split(s str, sep str) []str {
     return parts
 }
 
-func join(parts []str, sep str) str {
+func Join(parts []str, sep str) str {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(parts) {
@@ -216,7 +216,7 @@ func join(parts []str, sep str) str {
     return bytes_to_str(out)
 }
 
-func count(s str, sub str) i64 {
+func Count(s str, sub str) i64 {
     if len(sub) == 0 {
         if len(s) >= 9223372036854775807 {
             return 9223372036854775807
@@ -240,20 +240,20 @@ func count(s str, sub str) i64 {
     return n
 }
 
-func replace_all(s str, old str, rep str) str {
+func ReplaceAll(s str, old str, rep str) str {
     if len(old) == 0 {
         return s
     }
-    parts := split(s, old)
+    parts := Split(s, old)
     if len(parts) <= 9223372036854775807 {
-        return join(parts, rep)
+        return Join(parts, rep)
     }
     return s
 }
 
 // --- M67 Go `strings` parity additions ---
 
-func compare(a str, b str) i64
+func Compare(a str, b str) i64
     ensures result >= -1
     ensures result <= 1
 {
@@ -267,7 +267,7 @@ func compare(a str, b str) i64
     return 0
 }
 
-func index_byte(s str, c u8) i64
+func IndexByte(s str, c u8) i64
     ensures result >= -1
 {
     var n i64 = len(s)
@@ -283,7 +283,7 @@ func index_byte(s str, c u8) i64
     return -1
 }
 
-func last_index_byte(s str, c u8) i64
+func LastIndexByte(s str, c u8) i64
     ensures result >= -1
 {
     var i i64 = len(s) - 1
@@ -298,7 +298,7 @@ func last_index_byte(s str, c u8) i64
     return -1
 }
 
-func last_index(s str, sub str) i64 {
+func LastIndex(s str, sub str) i64 {
     var ns i64 = len(s)
     var nsub i64 = len(sub)
     if nsub == 0 {
@@ -319,7 +319,7 @@ func last_index(s str, sub str) i64 {
     return -1
 }
 
-func index_any(s str, chars str) i64 {
+func IndexAny(s str, chars str) i64 {
     var n i64 = len(s)
     var nc i64 = len(chars)
     if nc == 0 {
@@ -340,7 +340,7 @@ func index_any(s str, chars str) i64 {
     return -1
 }
 
-func cut(s str, sep str) (str, str, bool) {
+func Cut(s str, sep str) (str, str, bool) {
     var idx i64 = str_find(s, sep)
     if idx < 0 {
         return s, "", false
@@ -348,21 +348,21 @@ func cut(s str, sep str) (str, str, bool) {
     return str_slice(s, 0, idx), str_slice(s, idx + len(sep), len(s)), true
 }
 
-func cut_prefix(s str, prefix str) (str, bool) {
-    if !has_prefix(s, prefix) {
+func CutPrefix(s str, prefix str) (str, bool) {
+    if !HasPrefix(s, prefix) {
         return s, false
     }
     return str_slice(s, len(prefix), len(s)), true
 }
 
-func cut_suffix(s str, suffix str) (str, bool) {
-    if !has_suffix(s, suffix) {
+func CutSuffix(s str, suffix str) (str, bool) {
+    if !HasSuffix(s, suffix) {
         return s, false
     }
     return str_slice(s, 0, len(s) - len(suffix)), true
 }
 
-func trim_left_space(s str) str {
+func TrimLeftSpace(s str) str {
     var lo i64 = 0
     var n i64 = len(s)
     for lo < n && is_ascii_space(str_byte(s, lo)) {
@@ -371,7 +371,7 @@ func trim_left_space(s str) str {
     return str_slice(s, lo, n)
 }
 
-func trim_right_space(s str) str {
+func TrimRightSpace(s str) str {
     var hi i64 = len(s)
     for hi > 0 && is_ascii_space(str_byte(s, hi - 1)) {
         hi = hi - 1
@@ -379,7 +379,7 @@ func trim_right_space(s str) str {
     return str_slice(s, 0, hi)
 }
 
-func fields(s str) []str {
+func Fields(s str) []str {
     var out []str = make([]str, 0)
     var n i64 = len(s)
     var i i64 = 0
@@ -399,7 +399,7 @@ func fields(s str) []str {
     return out
 }
 
-func equal_fold(a str, b str) bool {
+func EqualFold(a str, b str) bool {
     var na i64 = len(a)
     if na != len(b) {
         return false

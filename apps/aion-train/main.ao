@@ -123,7 +123,7 @@ func sample_batch_range(tokens []i64, range_lo i64, range_hi i64, batch i64, seq
 	var st i64 = rng_in
 	var b i64 = 0
 	for b < batch {
-		r, ns := llm.train_rng_step(st)
+		r, ns := llm.TrainRngStep(st)
 		st = ns
 		start := range_lo + (r % span)
 		var t i64 = 0
@@ -149,7 +149,7 @@ func eval_val_loss(gpu GPU, tm TrainableTransformer, tokens []i64, val_lo i64, v
 	for k < n_batches {
 		vinp, vtgt, nr := sample_batch_range(tokens, val_lo, val_hi, batch, seq_len, vrng)
 		vrng = nr
-		total = total + llm.train_eval_loss(gpu, tm, vinp, vtgt, batch, seq_len)
+		total = total + llm.TrainEvalLoss(gpu, tm, vinp, vtgt, batch, seq_len)
 		k++
 	}
 	return total / f32(n_batches)
@@ -161,24 +161,24 @@ func eval_val_loss(gpu GPU, tm TrainableTransformer, tokens []i64, val_lo i64, v
 func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 	// Small 2-layer GQA/MHA Transformer: exact numerical parity vs PyTorch autograd
 	cfg := ModelConfig{
-		vocab_size:   16,
-		hidden_size:  16,
-		inter_size:   32,
-		n_layers:     2,
-		n_heads:      4,
-		n_kv_heads:   2, // Tests GQA backward as well!
-		head_dim:     4,
-		max_seq_len:  32,
-		rms_eps:      0.00001,
-		rope_theta:   10000.0,
-		use_rope:     1,
-		use_qk_norm:  0,
-		fused_qkv:    0,
-		resid_scale:  1.0,
-		tie_word_emb: 0,
+		VocabSize:   16,
+		HiddenSize:  16,
+		InterSize:   32,
+		NLayers:     2,
+		NHeads:      4,
+		NKvHeads:   2, // Tests GQA backward as well!
+		HeadDim:     4,
+		MaxSeqLen:  32,
+		RmsEps:      0.00001,
+		RopeTheta:   10000.0,
+		UseRope:     1,
+		UseQkNorm:  0,
+		FusedQkv:    0,
+		ResidScale:  1.0,
+		TieWordEmb: 0,
 	}
-	var tm TrainableTransformer = llm.new_trainable_transformer(cfg, 4242)
-	ok_save := llm.save_trained_safetensors(dir, out_prefix + "_init.safetensors", tm)
+	var tm TrainableTransformer = llm.NewTrainableTransformer(cfg, 4242)
+	ok_save := llm.SaveTrainedSafetensors(dir, out_prefix + "_init.safetensors", tm)
 	if !ok_save {
 		io.println("PARITY_ERR: failed to save init safetensors")
 	} else {
@@ -195,42 +195,42 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 		}
 
 		tc := TrainConfig{
-			lr:           0.01,
-			min_lr:       0.01,
-			weight_decay: 0.01,
-			beta1:        0.9,
-			beta2:        0.999,
-			eps:          0.00000001,
-			grad_clip:    1.0,
-			warmup_steps: 0,
-			total_steps:  5,
+			Lr:           0.01,
+			MinLr:       0.01,
+			WeightDecay: 0.01,
+			Beta1:        0.9,
+			Beta2:        0.999,
+			Eps:          0.00000001,
+			GradClip:    1.0,
+			WarmupSteps: 0,
+			TotalSteps:  5,
 		}
 
 		var step i64 = 0
 		for step < 5 {
-			loss, gnorm := llm.train_step(gpu, mut tm, inp, tgt, batch, seq_len, tc, tc.lr)
+			loss, gnorm := llm.TrainStep(gpu, mut tm, inp, tgt, batch, seq_len, tc, tc.Lr)
 			io.println("PARITY_STEP " + i64_to_str(step) + " loss=" + fmt_f32_6(loss) + " gnorm=" + fmt_f32_6(gnorm))
 			step++
 		}
 
 		// Verify zero-drift forward logits between TrainableTransformer and M72 PagedKVCache TransformerModel
-		fc := llm.train_forward(gpu, tm, inp, batch, seq_len)
-		inf_m := llm.trainable_to_inference_model(tm)
-		var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 8, 8)
-		var seq SeqKVTable = llm.new_seq_kv(1)
-		var last_logits []f32 = make([]f32, cfg.vocab_size)
+		fc := llm.TrainForward(gpu, tm, inp, batch, seq_len)
+		inf_m := llm.TrainableToInferenceModel(tm)
+		var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 8, 8)
+		var seq SeqKVTable = llm.NewSeqKv(1)
+		var last_logits []f32 = make([]f32, cfg.VocabSize)
 		var pos i64 = 0
 		for pos < seq_len {
-			last_logits = llm.model_forward_token(gpu, inf_m, mut kv, mut seq, inp[pos], pos)
+			last_logits = llm.ModelForwardToken(gpu, inf_m, mut kv, mut seq, inp[pos], pos)
 			pos++
 		}
-		llm.release_seq_kv(mut kv, mut seq)
+		llm.ReleaseSeqKv(mut kv, mut seq)
 
 		var max_drift f32 = 0.0
-		base_row := (seq_len - 1) * cfg.vocab_size
+		base_row := (seq_len - 1) * cfg.VocabSize
 		var v i64 = 0
-		for v < cfg.vocab_size {
-			var diff f32 = fc.logits[base_row + v] - last_logits[v]
+		for v < cfg.VocabSize {
+			var diff f32 = fc.Logits[base_row + v] - last_logits[v]
 			if diff < 0.0 {
 				diff = -diff
 			}
@@ -239,7 +239,7 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 			}
 			v++
 		}
-		sha := llm.trainable_weights_sha256(tm)
+		sha := llm.TrainableWeightsSha256(tm)
 		io.println("PARITY_FINAL_LOGITS " + fmt_f32_6(last_logits[0]) + " " + fmt_f32_6(last_logits[1]) + " " + fmt_f32_6(last_logits[2]) + " " + fmt_f32_6(last_logits[3]))
 		io.println("PARITY_TRAIN_INFER_DRIFT " + fmt_f32_6(max_drift))
 		io.println("PARITY_SHA256 " + sha)
@@ -249,14 +249,14 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 // save_model_meta writes sidecar `<meta_path>.cfg` (hyperparameters) and `<meta_path>.vocab`
 // (character lookup table) alongside the `.safetensors` checkpoint for later inference.
 func save_model_meta(dir Dir, meta_path str, cfg ModelConfig, vocab []u8) bool {
-	meta := "vocab_size=" + i64_to_str(cfg.vocab_size) + "\n" +
-		"hidden_size=" + i64_to_str(cfg.hidden_size) + "\n" +
-		"inter_size=" + i64_to_str(cfg.inter_size) + "\n" +
-		"n_layers=" + i64_to_str(cfg.n_layers) + "\n" +
-		"n_heads=" + i64_to_str(cfg.n_heads) + "\n" +
-		"n_kv_heads=" + i64_to_str(cfg.n_kv_heads) + "\n" +
-		"head_dim=" + i64_to_str(cfg.head_dim) + "\n" +
-		"max_seq_len=" + i64_to_str(cfg.max_seq_len) + "\n"
+	meta := "vocab_size=" + i64_to_str(cfg.VocabSize) + "\n" +
+		"hidden_size=" + i64_to_str(cfg.HiddenSize) + "\n" +
+		"inter_size=" + i64_to_str(cfg.InterSize) + "\n" +
+		"n_layers=" + i64_to_str(cfg.NLayers) + "\n" +
+		"n_heads=" + i64_to_str(cfg.NHeads) + "\n" +
+		"n_kv_heads=" + i64_to_str(cfg.NKvHeads) + "\n" +
+		"head_dim=" + i64_to_str(cfg.HeadDim) + "\n" +
+		"max_seq_len=" + i64_to_str(cfg.MaxSeqLen) + "\n"
 	ok1 := dir.write_bytes(meta_path + ".cfg", str_to_bytes(meta)) == 0
 	ok2 := dir.write_bytes(meta_path + ".vocab", vocab) == 0
 	return ok1 && ok2
@@ -311,23 +311,23 @@ func load_model_meta(dir Dir, meta_path str) (ModelConfig, CharTokenizer, bool) 
 	}
 	lines := split_lines(bytes_to_str(cfg_bytes))
 	cfg := ModelConfig{
-		vocab_size:   parse_cfg_field(lines, "vocab_size", 64),
-		hidden_size:  parse_cfg_field(lines, "hidden_size", 128),
-		inter_size:   parse_cfg_field(lines, "inter_size", 384),
-		n_layers:     parse_cfg_field(lines, "n_layers", 4),
-		n_heads:      parse_cfg_field(lines, "n_heads", 4),
-		n_kv_heads:   parse_cfg_field(lines, "n_kv_heads", 4),
-		head_dim:     parse_cfg_field(lines, "head_dim", 32),
-		max_seq_len:  parse_cfg_field(lines, "max_seq_len", 256),
-		rms_eps:      0.00001,
-		rope_theta:   10000.0,
-		use_rope:     1,
-		use_qk_norm:  0,
-		fused_qkv:    0,
-		resid_scale:  1.0,
-		tie_word_emb: 0,
+		VocabSize:   parse_cfg_field(lines, "vocab_size", 64),
+		HiddenSize:  parse_cfg_field(lines, "hidden_size", 128),
+		InterSize:   parse_cfg_field(lines, "inter_size", 384),
+		NLayers:     parse_cfg_field(lines, "n_layers", 4),
+		NHeads:      parse_cfg_field(lines, "n_heads", 4),
+		NKvHeads:   parse_cfg_field(lines, "n_kv_heads", 4),
+		HeadDim:     parse_cfg_field(lines, "head_dim", 32),
+		MaxSeqLen:  parse_cfg_field(lines, "max_seq_len", 256),
+		RmsEps:      0.00001,
+		RopeTheta:   10000.0,
+		UseRope:     1,
+		UseQkNorm:  0,
+		FusedQkv:    0,
+		ResidScale:  1.0,
+		TieWordEmb: 0,
 	}
-	tok := llm.char_tokenizer_from_vocab_bytes(vocab_bytes)
+	tok := llm.CharTokenizerFromVocabBytes(vocab_bytes)
 	return cfg, tok, true
 }
 
@@ -338,12 +338,12 @@ func run_infer_mode(io IO, clk Clock, dir Dir, gpu GPU, save_base str, prompt st
 	if !ok_meta {
 		io.println("ERROR: could not load model metadata at " + save_base + ".cfg/.vocab")
 	} else {
-		inf_m, ok_m := llm.load_qwen_llama_safetensors(dir, gpu, save_base + ".safetensors", cfg)
+		inf_m, ok_m := llm.LoadQwenLlamaSafetensors(dir, gpu, save_base + ".safetensors", cfg)
 		if !ok_m {
 			io.println("ERROR: could not load weights at " + save_base + ".safetensors")
 		} else {
 			t0 := clk.now_ms()
-			gen := llm.generate_text_with_kv(gpu, inf_m, tok, prompt, max_new_tokens, temp, top_k, seed)
+			gen := llm.GenerateTextWithKv(gpu, inf_m, tok, prompt, max_new_tokens, temp, top_k, seed)
 			dt := clk.now_ms() - t0
 			io.println("Prompt: " + prompt)
 			io.println("Output: " + prompt + gen)
@@ -396,22 +396,22 @@ func run_train_mode(
 
 	// 1. Load tokens either from a pre-tokenized AIONTOK1 binary shard or by tokenizing raw text
 	var use_bpe bool = (bpe_vocab >= 258)
-	var tok CharTokenizer = llm.build_char_tokenizer(" ")
-	var bpe_tok BPETokenizer = llm.new_byte_bpe_tokenizer(make([]str, 0))
+	var tok CharTokenizer = llm.BuildCharTokenizer(" ")
+	var bpe_tok BPETokenizer = llm.NewByteBPETokenizer(make([]str, 0))
 	var tokens []i64 = make([]i64, 0)
 	var vocab_sz i64 = 0
 	var tok_label str = "char"
 
 	if len(shard_path) > 0 {
-		sh, ok_sh := llm.load_token_shard(dir, shard_path)
-		if !ok_sh || len(sh.tokens) < seq_len + 2 {
+		sh, ok_sh := llm.LoadTokenShard(dir, shard_path)
+		if !ok_sh || len(sh.Tokens) < seq_len + 2 {
 			io.println("ERROR: failed to load token shard at " + shard_path)
 		} else {
-			tokens = sh.tokens
-			vocab_sz = sh.vocab_size
+			tokens = sh.Tokens
+			vocab_sz = sh.VocabSize
 			tok_label = "shard(" + shard_path + ")"
 			// Also load matching BPE tokenizer if present beside save_base
-			bt, ok_bt := llm.load_bpe_tokenizer(dir, save_base + ".bpe")
+			bt, ok_bt := llm.LoadBPETokenizer(dir, save_base + ".bpe")
 			if ok_bt {
 				bpe_tok = bt
 				use_bpe = true
@@ -425,19 +425,19 @@ func run_train_mode(
 			corpus_text := bytes_to_str(raw_data)
 			if use_bpe {
 				t_bpe := clk.now_ms()
-				bpe_tok = llm.train_bpe(corpus_text, bpe_vocab, 2)
-				tokens = llm.bpe_encode_fast(bpe_tok, corpus_text)
-				vocab_sz = bpe_tok.vocab_size
-				_ = llm.save_bpe_tokenizer(dir, save_base + ".bpe", bpe_tok)
+				bpe_tok = llm.TrainBpe(corpus_text, bpe_vocab, 2)
+				tokens = llm.BpeEncodeFast(bpe_tok, corpus_text)
+				vocab_sz = bpe_tok.VocabSize
+				_ = llm.SaveBPETokenizer(dir, save_base + ".bpe", bpe_tok)
 				dt_bpe := clk.now_ms() - t_bpe
 				tok_label = "BPE(vocab=" + i64_to_str(vocab_sz) + ", " + i64_to_str(len(raw_data)) + "B->" + i64_to_str(len(tokens)) + " tok in " + i64_to_str(dt_bpe) + "ms)"
 			} else {
-				tok = llm.build_char_tokenizer(corpus_text)
-				tokens = llm.char_encode(tok, corpus_text)
-				vocab_sz = tok.vocab_size
+				tok = llm.BuildCharTokenizer(corpus_text)
+				tokens = llm.CharEncode(tok, corpus_text)
+				vocab_sz = tok.VocabSize
 			}
 			if len(tokenize_to) > 0 {
-				ok_wr := llm.save_token_shard(dir, tokenize_to, vocab_sz, tokens)
+				ok_wr := llm.SaveTokenShard(dir, tokenize_to, vocab_sz, tokens)
 				if ok_wr {
 					io.println("Saved token shard: " + tokenize_to + " (" + i64_to_str(len(tokens)) + " tokens, vocab=" + i64_to_str(vocab_sz) + ")")
 				}
@@ -450,7 +450,7 @@ func run_train_mode(
 	} else {
 		// Split 90% training / 10% held-out validation so we can observe real generalization
 		n_total := len(tokens)
-		var split_idx i64 = llm.shard_train_split(n_total, 90)
+		var split_idx i64 = llm.ShardTrainSplit(n_total, 90)
 		if n_total - split_idx <= seq_len + 2 {
 			split_idx = n_total
 		}
@@ -463,38 +463,38 @@ func run_train_mode(
 			max_ctx = seq_len * 2
 		}
 		cfg := ModelConfig{
-			vocab_size:   vocab_sz,
-			hidden_size:  hidden_size,
-			inter_size:   inter_size,
-			n_layers:     n_layers,
-			n_heads:      n_heads,
-			n_kv_heads:   n_kv_heads,
-			head_dim:     head_dim,
-			max_seq_len:  max_ctx,
-			rms_eps:      0.00001,
-			rope_theta:   10000.0,
-			use_rope:     1,
-			use_qk_norm:  0,
-			fused_qkv:    0,
-			resid_scale:  1.0,
-			tie_word_emb: 0,
+			VocabSize:   vocab_sz,
+			HiddenSize:  hidden_size,
+			InterSize:   inter_size,
+			NLayers:     n_layers,
+			NHeads:      n_heads,
+			NKvHeads:   n_kv_heads,
+			HeadDim:     head_dim,
+			MaxSeqLen:  max_ctx,
+			RmsEps:      0.00001,
+			RopeTheta:   10000.0,
+			UseRope:     1,
+			UseQkNorm:  0,
+			FusedQkv:    0,
+			ResidScale:  1.0,
+			TieWordEmb: 0,
 		}
 
 		// 4. Allocate and deterministically initialize all layer weights & AdamW optimizer buffers
-		var tm TrainableTransformer = llm.new_trainable_transformer(cfg, seed)
-		var dl TokenDataLoader = llm.new_token_dataloader(tokens, 0, split_idx, batch, seq_len, seed + 9999, 1)
+		var tm TrainableTransformer = llm.NewTrainableTransformer(cfg, seed)
+		var dl TokenDataLoader = llm.NewTokenDataLoader(tokens, 0, split_idx, batch, seq_len, seed + 9999, 1)
 		var start_step i64 = 0
 		if len(resume_ckpt) > 0 {
-			r_rng, ok_res := llm.load_train_checkpoint(dir, resume_ckpt, mut tm)
+			r_rng, ok_res := llm.LoadTrainCheckpoint(dir, resume_ckpt, mut tm)
 			if ok_res {
-				dl.rng = r_rng
-				start_step = tm.opt.step
-				io.println("Resumed ckpt     : " + resume_ckpt + " (step=" + i64_to_str(start_step) + ", SHA-256=" + llm.trainable_weights_sha256(tm) + ")")
+				dl.Rng = r_rng
+				start_step = tm.Opt.Step
+				io.println("Resumed ckpt     : " + resume_ckpt + " (step=" + i64_to_str(start_step) + ", SHA-256=" + llm.TrainableWeightsSha256(tm) + ")")
 			} else {
 				io.println("WARN: could not resume checkpoint at " + resume_ckpt)
 			}
 		}
-		n_params := llm.trainable_param_count(tm)
+		n_params := llm.TrainableParamCount(tm)
 
 		io.println("Hardware backend : " + gpu.backend_name())
 		io.println("Tokenizer        : " + tok_label)
@@ -506,15 +506,15 @@ func run_train_mode(
 
 		base_lr := f32(lr_milli) / 1000.0
 		tc := TrainConfig{
-			lr:           base_lr,
-			min_lr:       base_lr * 0.1,
-			weight_decay: 0.01,
-			beta1:        0.9,
-			beta2:        0.999,
-			eps:          0.00000001,
-			grad_clip:    1.0,
-			warmup_steps: total_steps / 10,
-			total_steps:  total_steps,
+			Lr:           base_lr,
+			MinLr:       base_lr * 0.1,
+			WeightDecay: 0.01,
+			Beta1:        0.9,
+			Beta2:        0.999,
+			Eps:          0.00000001,
+			GradClip:    1.0,
+			WarmupSteps: total_steps / 10,
+			TotalSteps:  total_steps,
 		}
 
 		var log_every i64 = (total_steps - start_step) / 12
@@ -537,8 +537,8 @@ func run_train_mode(
 			end_step = stop_step
 		}
 		for step < end_step {
-			lr := llm.cosine_lr_at_step(tc, step)
-			loss, gnorm := llm.train_step_accum(gpu, mut tm, mut dl, accum, tc, lr)
+			lr := llm.CosineLrAtStep(tc, step)
+			loss, gnorm := llm.TrainStepAccum(gpu, mut tm, mut dl, accum, tc, lr)
 			if step == start_step {
 				first_loss = loss
 			}
@@ -583,7 +583,7 @@ func run_train_mode(
 		avg_tok_sec := (steps_done * batch * accum * seq_len * 1000) / total_ms
 		print_loss_curve(io, hist_steps, hist_losses)
 
-		sha := llm.trainable_weights_sha256(tm)
+		sha := llm.TrainableWeightsSha256(tm)
 		io.println("")
 		io.println("=== Training Complete ===")
 		io.println("Train Loss       : " + fmt_f32_4(first_loss) + " -> " + fmt_f32_4(last_loss))
@@ -594,22 +594,22 @@ func run_train_mode(
 		io.println("Weights SHA-256  : " + sha)
 
 		// 6. Export trained weights as standard `.safetensors` (+ optional full AIONCKP1 checkpoint)
-		ok_st := llm.save_trained_safetensors(dir, save_base + ".safetensors", tm)
-		ok_meta := save_model_meta(dir, save_base, cfg, tok.id_to_byte)
+		ok_st := llm.SaveTrainedSafetensors(dir, save_base + ".safetensors", tm)
+		ok_meta := save_model_meta(dir, save_base, cfg, tok.IDToByte)
 		if ok_st && ok_meta {
 			io.println("Saved checkpoint : " + save_base + ".safetensors (+ .cfg, .vocab)")
 		} else {
 			io.println("WARN: could not save checkpoint to " + save_base)
 		}
 		if len(save_ckpt) > 0 {
-			if llm.save_train_checkpoint(dir, save_ckpt, tm, dl.rng) {
-				io.println("Saved full ckpt  : " + save_ckpt + " (step=" + i64_to_str(tm.opt.step) + ")")
+			if llm.SaveTrainCheckpoint(dir, save_ckpt, tm, dl.Rng) {
+				io.println("Saved full ckpt  : " + save_ckpt + " (step=" + i64_to_str(tm.Opt.Step) + ")")
 			}
 		}
 
 		// 7. Reload weights from disk into our M72 PagedKVCache inference engine and generate text!
-		var inf_m TransformerModel = llm.trainable_to_inference_model(tm)
-		reloaded_m, ok_reload := llm.load_qwen_llama_safetensors(dir, gpu, save_base + ".safetensors", cfg)
+		var inf_m TransformerModel = llm.TrainableToInferenceModel(tm)
+		reloaded_m, ok_reload := llm.LoadQwenLlamaSafetensors(dir, gpu, save_base + ".safetensors", cfg)
 		if ok_reload {
 			inf_m = reloaded_m
 		}
@@ -625,22 +625,22 @@ func run_train_mode(
 			p3 = "First Citizen:\n"
 		}
 		if use_bpe {
-			g1 := llm.generate_bpe_text_with_kv(gpu, inf_m, bpe_tok, p1, max_new_tokens, temp, top_k, seed + 1)
+			g1 := llm.GenerateBpeTextWithKv(gpu, inf_m, bpe_tok, p1, max_new_tokens, temp, top_k, seed + 1)
 			io.println("[Prompt 1]\n" + p1 + g1)
 			io.println("")
-			g2 := llm.generate_bpe_text_with_kv(gpu, inf_m, bpe_tok, p2, max_new_tokens, temp, top_k, seed + 2)
+			g2 := llm.GenerateBpeTextWithKv(gpu, inf_m, bpe_tok, p2, max_new_tokens, temp, top_k, seed + 2)
 			io.println("[Prompt 2]\n" + p2 + g2)
 			io.println("")
-			g3 := llm.generate_bpe_text_with_kv(gpu, inf_m, bpe_tok, p3, max_new_tokens, temp, top_k, seed + 3)
+			g3 := llm.GenerateBpeTextWithKv(gpu, inf_m, bpe_tok, p3, max_new_tokens, temp, top_k, seed + 3)
 			io.println("[Prompt 3]\n" + p3 + g3)
 		} else {
-			g1 := llm.generate_text_with_kv(gpu, inf_m, tok, p1, max_new_tokens, temp, top_k, seed + 1)
+			g1 := llm.GenerateTextWithKv(gpu, inf_m, tok, p1, max_new_tokens, temp, top_k, seed + 1)
 			io.println("[Prompt 1]\n" + p1 + g1)
 			io.println("")
-			g2 := llm.generate_text_with_kv(gpu, inf_m, tok, p2, max_new_tokens, temp, top_k, seed + 2)
+			g2 := llm.GenerateTextWithKv(gpu, inf_m, tok, p2, max_new_tokens, temp, top_k, seed + 2)
 			io.println("[Prompt 2]\n" + p2 + g2)
 			io.println("")
-			g3 := llm.generate_text_with_kv(gpu, inf_m, tok, p3, max_new_tokens, temp, top_k, seed + 3)
+			g3 := llm.GenerateTextWithKv(gpu, inf_m, tok, p3, max_new_tokens, temp, top_k, seed + 3)
 			io.println("[Prompt 3]\n" + p3 + g3)
 		}
 	}

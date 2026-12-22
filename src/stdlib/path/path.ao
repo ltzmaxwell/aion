@@ -3,7 +3,7 @@ package path
 import "std/errors"
 
 // Certified zero-GC `std/path`: slash-separated POSIX/URL path operations
-// (`clean`, `join`, `dir`, `base`, `ext`, `split`, `is_abs`, `match`)
+// (`Clean`, `Join`, `Dir`, `Base`, `Ext`, `Split`, `IsAbs`, `Match`)
 // matching Go's `path` package semantics (0 Perceus RC leaks).
 
 func is_slash(b i64) bool
@@ -15,11 +15,11 @@ func is_slash(b i64) bool
     return false
 }
 
-func is_abs(p str) bool {
+func IsAbs(p str) bool {
     return len(p) > 0 && is_slash(str_byte(p, 0))
 }
 
-func clean(p str) str {
+func Clean(p str) str {
     var n i64 = len(p)
     if n == 0 {
         return "."
@@ -84,7 +84,7 @@ func clean(p str) str {
     return out
 }
 
-func join(elems []str) str {
+func Join(elems []str) str {
     var raw str = ""
     var has_any bool = false
     var i i64 = 0
@@ -103,24 +103,24 @@ func join(elems []str) str {
         return ""
     }
     if len(raw) <= 9223372036854775807 {
-        return clean(raw)
+        return Clean(raw)
     }
     return raw
 }
 
-func join2(a str, b str) str {
+func Join2(a str, b str) str {
     var xs []str = make([]str, 0)
     push(mut xs, a)
     push(mut xs, b)
-    return join(xs)
+    return Join(xs)
 }
 
-func join3(a str, b str, c str) str {
+func Join3(a str, b str, c str) str {
     var xs []str = make([]str, 0)
     push(mut xs, a)
     push(mut xs, b)
     push(mut xs, c)
-    return join(xs)
+    return Join(xs)
 }
 
 func last_slash(p str) i64
@@ -140,9 +140,9 @@ func last_slash(p str) i64
     return -1
 }
 
-// split splits path immediately following the final slash, separating it into a
+// Split splits path immediately following the final slash, separating it into a
 // directory and file name component.
-func split(p str) (str, str) {
+func Split(p str) (str, str) {
     var idx i64 = last_slash(p)
     if idx < 0 {
         return "", p
@@ -150,15 +150,15 @@ func split(p str) (str, str) {
     return str_slice(p, 0, idx + 1), str_slice(p, idx + 1, len(p))
 }
 
-func dir(p str) str {
-    d, _ := split(p)
+func Dir(p str) str {
+    d, _ := Split(p)
     if len(d) <= 9223372036854775807 {
-        return clean(d)
+        return Clean(d)
     }
     return d
 }
 
-func base(p str) str {
+func Base(p str) str {
     if len(p) == 0 {
         return "."
     }
@@ -177,7 +177,7 @@ func base(p str) str {
     return trimmed
 }
 
-func ext(p str) str {
+func Ext(p str) str {
     var i i64 = len(p) - 1
     for i >= 0 && !is_slash(str_byte(p, i)) {
         if str_byte(p, i) == 46 {
@@ -193,11 +193,11 @@ func ext(p str) str {
 func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
     var n i64 = len(pat)
     if pi < 0 || pi >= n {
-        return false, 0, errors.invalid("syntax error in pattern")
+        return false, 0, errors.Invalid("syntax error in pattern")
     }
     var i i64 = pi + 1
     if i >= n {
-        return false, i, errors.invalid("syntax error in pattern")
+        return false, i, errors.Invalid("syntax error in pattern")
     }
     var negated bool = false
     if str_byte(pat, i) == 94 {
@@ -210,23 +210,23 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
         invariant i >= 0
     {
         if i >= n {
-            return false, i, errors.invalid("syntax error in pattern")
+            return false, i, errors.Invalid("syntax error in pattern")
         }
         if str_byte(pat, i) == 93 && nrange > 0 {
             i++
             if negated {
-                return !matched, i, errors.ok()
+                return !matched, i, errors.OK()
             }
-            return matched, i, errors.ok()
+            return matched, i, errors.OK()
         }
         var lo i64 = str_byte(pat, i)
         if lo == 45 || lo == 93 {
-            return false, i, errors.invalid("syntax error in pattern")
+            return false, i, errors.Invalid("syntax error in pattern")
         }
         if lo == 92 {
             i++
             if i >= n {
-                return false, i, errors.invalid("syntax error in pattern")
+                return false, i, errors.Invalid("syntax error in pattern")
             }
             lo = str_byte(pat, i)
         }
@@ -235,21 +235,21 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
         if i < n && str_byte(pat, i) == 45 {
             i++
             if i >= n {
-                return false, i, errors.invalid("syntax error in pattern")
+                return false, i, errors.Invalid("syntax error in pattern")
             }
             hi = str_byte(pat, i)
             if hi == 45 || hi == 93 {
-                return false, i, errors.invalid("syntax error in pattern")
+                return false, i, errors.Invalid("syntax error in pattern")
             }
             if hi == 92 {
                 i++
                 if i >= n {
-                    return false, i, errors.invalid("syntax error in pattern")
+                    return false, i, errors.Invalid("syntax error in pattern")
                 }
                 hi = str_byte(pat, i)
             }
             if hi < lo {
-                return false, i, errors.invalid("syntax error in pattern")
+                return false, i, errors.Invalid("syntax error in pattern")
             }
             i++
         }
@@ -260,7 +260,7 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
             nrange++
         }
     }
-    return false, i, errors.invalid("syntax error in pattern")
+    return false, i, errors.Invalid("syntax error in pattern")
 }
 
 // check_pattern reports a malformed class or a trailing backslash anywhere in the pattern.
@@ -272,7 +272,7 @@ func check_pattern(pat str) Error {
         pc := str_byte(pat, p)
         if pc == 91 {
             _, next_p, err := match_char_class(pat, p, 0)
-            if errors.is_err(err) {
+            if errors.IsErr(err) {
                 return err
             }
             if next_p <= p {
@@ -284,12 +284,12 @@ func check_pattern(pat str) Error {
         if pc == 92 {
             p++
             if p >= len(pat) {
-                return errors.invalid("syntax error in pattern")
+                return errors.Invalid("syntax error in pattern")
             }
         }
         p++
     }
-    return errors.ok()
+    return errors.OK()
 }
 
 // match_one matches the single pattern element at p, which is not '*', against byte ch; it returns
@@ -315,11 +315,11 @@ func match_one(pat str, p i64, ch i64) (bool, i64) {
     return pc == ch, p + 1
 }
 
-// match is Go's path.Match: '*' and '?' do not match '/', and the whole name must match. Only the
+// Match is Go's path.Match: '*' and '?' do not match '/', and the whole name must match. Only the
 // last '*' is ever retried, so the time is at most len(pattern) * len(name).
-func match (pattern str, name str) (bool, Error) {
+func Match (pattern str, name str) (bool, Error) {
     err := check_pattern(pattern)
-    if errors.is_err(err) {
+    if errors.IsErr(err) {
         return false, err
     }
     var p i64 = 0
@@ -347,7 +347,7 @@ func match (pattern str, name str) (bool, Error) {
                 }
             }
         } else if s >= len(name) {
-            return true, errors.ok()
+            return true, errors.OK()
         }
         // Mismatch: let the last '*' take one more byte.
         if star_p < 0 || star_s >= len(name) {
@@ -360,5 +360,5 @@ func match (pattern str, name str) (bool, Error) {
         s = star_s
         p = star_p
     }
-    return false, errors.ok()
+    return false, errors.OK()
 }
