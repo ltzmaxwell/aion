@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -393,7 +394,6 @@ type DefGraph struct {
 	FnCallees    map[string]map[string]bool
 	FnMutCallees map[string]map[string]bool // callees receiving a ModeMut arg (may affect fieldSummary)
 	FnTypes      map[string]map[string]bool
-	FnConsts     map[string]map[string]bool
 
 	// Interface -> implementing struct methods (for sound dynamic dispatch invalidation).
 	IfaceImplMethods map[string][]string
@@ -411,7 +411,6 @@ func buildDefGraph(f *File) *DefGraph {
 		FnCallees:        map[string]map[string]bool{},
 		FnMutCallees:     map[string]map[string]bool{},
 		FnTypes:          map[string]map[string]bool{},
-		FnConsts:         map[string]map[string]bool{},
 		IfaceImplMethods: map[string][]string{},
 	}
 
@@ -419,10 +418,8 @@ func buildDefGraph(f *File) *DefGraph {
 	knownStructs := map[string]*StructDecl{}
 	knownEnums := map[string]*EnumDecl{}
 	knownIfaces := map[string]*InterfaceDecl{}
-	knownConsts := map[string]*ConstDecl{}
 
 	for _, cd := range f.Consts {
-		knownConsts[cd.Name] = cd
 		dg.ConstHash[cd.Name] = hashConstDecl(cd)
 	}
 	for _, sd := range f.Structs {
@@ -487,7 +484,6 @@ func buildDefGraph(f *File) *DefGraph {
 		callees := map[string]bool{}
 		mutCallees := map[string]bool{}
 		types := map[string]bool{}
-		consts := map[string]bool{}
 
 		recordType := func(t TypeRef) {
 			var walkT func(TypeRef)
@@ -551,9 +547,6 @@ func buildDefGraph(f *File) *DefGraph {
 			}
 			switch x := e.(type) {
 			case *IdentExpr:
-				if _, ok := knownConsts[x.Name]; ok {
-					consts[x.Name] = true
-				}
 				if _, ok := knownFns[x.Name]; ok {
 					callees[x.Name] = true
 				}
@@ -591,6 +584,9 @@ func buildDefGraph(f *File) *DefGraph {
 					recordType(p.Type)
 				}
 				recordType(x.RetType)
+				for _, ct := range x.Contracts {
+					walkExpr(ct.Expr)
+				}
 				walkStmts(x.Body)
 			case *QuantExpr:
 				if x.VarType != nil {
@@ -736,10 +732,25 @@ func buildDefGraph(f *File) *DefGraph {
 		dg.FnCallees[fn.Name] = callees
 		dg.FnMutCallees[fn.Name] = mutCallees
 		dg.FnTypes[fn.Name] = types
-		dg.FnConsts[fn.Name] = consts
 	}
 
 	return dg
+}
+
+// writeDecls adds every type and constant of the file: one can matter to a function that does not
+// name it, through a field, a callee's result or another rule.
+func (dg *DefGraph) writeDecls(h io.Writer) {
+	for _, m := range []map[string]string{dg.StructHash, dg.EnumHash, dg.IfaceHash, dg.ConstHash} {
+		names := make([]string, 0, len(m))
+		for name := range m {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Fprintf(h, "%s:%s\x00", name, m[name])
+		}
+		fmt.Fprint(h, "\x00")
+	}
 }
 
 // ProveKey returns the content-addressed Tier-1 proof key for fnName.
@@ -759,26 +770,24 @@ func (dg *DefGraph) ProveKey(fnName string) string {
 		if c == fnName {
 			continue
 		}
-		if mutCallees[c] {
-			h.Write([]byte("mutcall:" + c + ":" + dg.FnBodyHash[c] + "\x00"))
-		} else {
+		if !mutCallees[c] {
 			h.Write([]byte("call:" + c + ":" + dg.FnSigHash[c] + "\x00"))
 		}
 	}
-	for _, t := range sortedBoolKeys(dg.FnTypes[fnName]) {
-		if sh, ok := dg.StructHash[t]; ok {
-			h.Write([]byte("struct:" + t + ":" + sh + "\x00"))
-		}
-		if eh, ok := dg.EnumHash[t]; ok {
-			h.Write([]byte("enum:" + t + ":" + eh + "\x00"))
-		}
-		if ih, ok := dg.IfaceHash[t]; ok {
-			h.Write([]byte("iface:" + t + ":" + ih + "\x00"))
+	// What a callee does to a `mut` argument is read from its body, and so on down.
+	seen, queue := map[string]bool{}, sortedBoolKeys(mutCallees)
+	for len(queue) > 0 {
+		c := queue[0]
+		queue = queue[1:]
+		if !seen[c] {
+			seen[c] = true
+			queue = append(queue, sortedBoolKeys(dg.FnMutCallees[c])...)
 		}
 	}
-	for _, c := range sortedBoolKeys(dg.FnConsts[fnName]) {
-		h.Write([]byte("const:" + c + ":" + dg.ConstHash[c] + "\x00"))
+	for _, c := range sortedBoolKeys(seen) {
+		h.Write([]byte("mutcall:" + c + ":" + dg.FnBodyHash[c] + "\x00"))
 	}
+	dg.writeDecls(h)
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -793,14 +802,6 @@ func (dg *DefGraph) ViperKey(fnName, viperSalt string) string {
 
 	// Walk direct callees; expand transitive closure for ghost functions/lemmas.
 	seenGhost := map[string]bool{}
-	seenTypes := map[string]bool{}
-	seenConsts := map[string]bool{}
-	for t := range dg.FnTypes[fnName] {
-		seenTypes[t] = true
-	}
-	for c := range dg.FnConsts[fnName] {
-		seenConsts[c] = true
-	}
 
 	var ghostQ []string
 	for _, c := range sortedBoolKeys(dg.FnCallees[fnName]) {
@@ -825,30 +826,11 @@ func (dg *DefGraph) ViperKey(fnName, viperSalt string) string {
 				ghostQ = append(ghostQ, c)
 			}
 		}
-		for t := range dg.FnTypes[g] {
-			seenTypes[t] = true
-		}
-		for c := range dg.FnConsts[g] {
-			seenConsts[c] = true
-		}
 	}
 	for _, g := range sortedBoolKeys(seenGhost) {
 		h.Write([]byte("ghost:" + g + ":" + dg.FnBodyHash[g] + "\x00"))
 	}
-	for _, t := range sortedBoolKeys(seenTypes) {
-		if sh, ok := dg.StructHash[t]; ok {
-			h.Write([]byte("struct:" + t + ":" + sh + "\x00"))
-		}
-		if eh, ok := dg.EnumHash[t]; ok {
-			h.Write([]byte("enum:" + t + ":" + eh + "\x00"))
-		}
-		if ih, ok := dg.IfaceHash[t]; ok {
-			h.Write([]byte("iface:" + t + ":" + ih + "\x00"))
-		}
-	}
-	for _, c := range sortedBoolKeys(seenConsts) {
-		h.Write([]byte("const:" + c + ":" + dg.ConstHash[c] + "\x00"))
-	}
+	dg.writeDecls(h)
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -856,7 +838,6 @@ func (dg *DefGraph) ViperKey(fnName, viperSalt string) string {
 func (dg *DefGraph) TestKey(testFn, cfgSalt string) string {
 	visitedFns := map[string]bool{}
 	visitedTypes := map[string]bool{}
-	visitedConsts := map[string]bool{}
 
 	queue := []string{testFn}
 	visitedFns[testFn] = true
@@ -883,9 +864,6 @@ func (dg *DefGraph) TestKey(testFn, cfgSalt string) string {
 				}
 			}
 		}
-		for c := range dg.FnConsts[cur] {
-			visitedConsts[c] = true
-		}
 	}
 
 	h := sha256.New()
@@ -893,20 +871,7 @@ func (dg *DefGraph) TestKey(testFn, cfgSalt string) string {
 	for _, fn := range sortedBoolKeys(visitedFns) {
 		h.Write([]byte("fn:" + fn + ":" + dg.FnBodyHash[fn] + "\x00"))
 	}
-	for _, t := range sortedBoolKeys(visitedTypes) {
-		if sh, ok := dg.StructHash[t]; ok {
-			h.Write([]byte("struct:" + t + ":" + sh + "\x00"))
-		}
-		if eh, ok := dg.EnumHash[t]; ok {
-			h.Write([]byte("enum:" + t + ":" + eh + "\x00"))
-		}
-		if ih, ok := dg.IfaceHash[t]; ok {
-			h.Write([]byte("iface:" + t + ":" + ih + "\x00"))
-		}
-	}
-	for _, c := range sortedBoolKeys(visitedConsts) {
-		h.Write([]byte("const:" + c + ":" + dg.ConstHash[c] + "\x00"))
-	}
+	dg.writeDecls(h)
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
@@ -1046,12 +1011,28 @@ func writeCanonFnSig(buf *bytes.Buffer, fn *FnDecl) {
 		buf.WriteByte(',')
 		writeCanonType(buf, rt)
 	}
+	writeCanonContracts(buf, fn.Contracts)
+}
+
+func writeCanonContracts(buf *bytes.Buffer, cts []Contract) {
 	buf.WriteByte('[')
-	for _, ct := range fn.Contracts {
+	for _, ct := range cts {
 		buf.WriteString(ct.Kind)
 		buf.WriteByte(':')
 		writeCanonExpr(buf, ct.Expr)
 		buf.WriteByte(';')
+	}
+	buf.WriteByte(']')
+}
+
+func writeCanonTypeArgs(buf *bytes.Buffer, args []TypeRef) {
+	if len(args) == 0 {
+		return
+	}
+	buf.WriteByte('[')
+	for _, ta := range args {
+		writeCanonType(buf, ta)
+		buf.WriteByte(',')
 	}
 	buf.WriteByte(']')
 }
@@ -1101,15 +1082,13 @@ func writeCanonType(buf *bytes.Buffer, t TypeRef) {
 		buf.WriteString(t.DType)
 		buf.WriteByte('>')
 	}
-	if len(t.TypeArgs) > 0 {
-		buf.WriteByte('[')
-		for i, ta := range t.TypeArgs {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeCanonType(buf, ta)
+	writeCanonTypeArgs(buf, t.TypeArgs)
+	for _, in := range t.Inner {
+		if in != nil {
+			buf.WriteString("of ")
+			writeCanonType(buf, *in)
+			buf.WriteByte(';')
 		}
-		buf.WriteByte(']')
 	}
 	if len(t.FnParams) > 0 || t.FnRet != nil || len(t.FnContracts) > 0 {
 		buf.WriteByte('(')
@@ -1282,6 +1261,7 @@ func writeCanonStmts(buf *bytes.Buffer, stmts []Stmt) {
 					buf.WriteString("_:")
 				} else {
 					buf.WriteString(arm.EnumName)
+					writeCanonTypeArgs(buf, arm.EnumTypeArgs)
 					buf.WriteByte('.')
 					buf.WriteString(arm.Variant)
 					buf.WriteByte('(')
@@ -1357,14 +1337,7 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 	case *IdentExpr:
 		buf.WriteString("id:")
 		buf.WriteString(x.Name)
-		if len(x.TypeArgs) > 0 {
-			buf.WriteByte('[')
-			for _, ta := range x.TypeArgs {
-				writeCanonType(buf, ta)
-				buf.WriteByte(',')
-			}
-			buf.WriteByte(']')
-		}
+		writeCanonTypeArgs(buf, x.TypeArgs)
 	case *BinaryExpr:
 		buf.WriteByte('(')
 		writeCanonExpr(buf, x.Left)
@@ -1407,6 +1380,7 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 	case *StructLitExpr:
 		buf.WriteString("slit:")
 		buf.WriteString(x.TypeName)
+		writeCanonTypeArgs(buf, x.TypeArgs)
 		buf.WriteByte('{')
 		for _, f := range x.Fields {
 			buf.WriteString(f.Name)
@@ -1418,6 +1392,7 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 	case *CallExpr:
 		buf.WriteString("call:")
 		buf.WriteString(x.Callee)
+		writeCanonTypeArgs(buf, x.TypeArgs)
 		if x.MakeType != nil {
 			buf.WriteString("<make:")
 			writeCanonType(buf, *x.MakeType)
@@ -1442,6 +1417,7 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		}
 		buf.WriteString(")->")
 		writeCanonType(buf, x.RetType)
+		writeCanonContracts(buf, x.Contracts)
 		buf.WriteByte('{')
 		writeCanonStmts(buf, x.Body)
 		buf.WriteByte('}')

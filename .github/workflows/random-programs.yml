@@ -27,6 +27,10 @@ jobs:
   fast-tools:
     runs-on: ubuntu-latest # gcc: it orders C arguments differently from clang
     timeout-minutes: 90
+    strategy:
+      fail-fast: false # a failure in one tool must not hide the others
+      matrix:
+        tool: [run, prover, gno, smt]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -35,14 +39,11 @@ jobs:
           cache: false
       - name: Install Z3
         run: sudo apt-get update && sudo apt-get install -y z3
-      - name: C, prover, Gno and SMT
+      - name: ${{ matrix.tool }}
         run: |
           echo "first seed $SEED"
-          for tool in run prover gno smt; do
-            AION_RANDOM_TOOL=$tool AION_RANDOM_SEED=$SEED AION_RANDOM_N=${{ inputs.n || '3000' }} \
-              go test -C src -count=1 -timeout 80m -run 'TestRandomPrograms$' -v . || fail=1
-          done
-          exit ${fail:-0}
+          AION_RANDOM_TOOL=${{ matrix.tool }} AION_RANDOM_SEED=$SEED AION_RANDOM_N=${{ inputs.n || '3000' }} \
+            go test -C src -count=1 -timeout 80m -run 'TestRandomPrograms$' -v .
 
   slow-tools:
     runs-on: ubuntu-latest

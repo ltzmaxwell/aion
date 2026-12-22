@@ -255,6 +255,7 @@ type part struct {
 	name  *string // a variable held by name
 	fixed bool
 	place bool
+	lent  bool // for a `scoped func` parameter
 	span  Span
 }
 
@@ -341,8 +342,8 @@ func (o *orderer) parts(e Expr) []part {
 			}
 			if isPlace(i) {
 				indexes(x.Args[i].Expr)
-			} else {
-				add(&x.Args[i].Expr)
+			} else if add(&x.Args[i].Expr); o.lentParam(x, i) {
+				ps[len(ps)-1].lent = true
 			}
 		}
 		if mutRecv {
@@ -401,6 +402,30 @@ func (o *orderer) callee(x *CallExpr) (*FnDecl, int) {
 		}
 	}
 	return nil, 0
+}
+
+// lentParam reports whether argument i goes to a `scoped func` parameter. If the receiver's
+// type is not known here, every method of that name must have one there.
+func (o *orderer) lentParam(x *CallExpr, i int) bool {
+	lent := func(fn *FnDecl, i int) bool { return i < len(fn.Params) && fn.Params[i].Type.Scoped }
+	if fn, skip := o.callee(x); fn != nil {
+		return lent(fn, i+skip)
+	}
+	h := head(x.Callee)
+	if h == x.Callee || o.vars[h] == nil {
+		return false
+	}
+	short, found := x.Callee[strings.LastIndexByte(x.Callee, '.'):], false
+	for nm, fn := range o.fns {
+		if fn.Recv == nil || !strings.HasSuffix(nm, short) {
+			continue
+		}
+		if !lent(fn, i+1) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // argMode is ModeMut or ModeSink for a place the call may change or consume,
@@ -686,6 +711,9 @@ func (o *orderer) liftParts(ps []part, out *[]Stmt) {
 			nm := o.temp(&IdentExpr{Name: h, Span: p.span}, false, p.span, out)
 			*p.name = nm + strings.TrimPrefix(*p.name, h)
 			continue
+		}
+		if lit, ok := (*p.expr).(*FnLitExpr); ok && p.lent {
+			lit.Scoped = true // it still cannot outlive the call, so it may use a `with` name
 		}
 		*p.expr = &IdentExpr{Name: o.temp(*p.expr, false, p.span, out), Span: p.span}
 	}
