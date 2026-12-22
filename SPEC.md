@@ -203,6 +203,7 @@ Each `Ref[T]` header stores `borrow_state` (`0` = unlocked, `-1` = exclusive mut
 
 ### §5.7 Closures & `scoped func`
 - Regular `func(...)` closures capture outer bindings by value (or shared cell when needed) and are Perceus-RC managed.
+- A captured variable that the closure only reads is copied when the closure is created: it does not see a later change (for a `Ref` or an interface the copy points to the same object, so a change to the object is seen). One that the closure changes is shared with the code around it.
 - A closure's own parameters cannot be `mut` or `move`: a function value takes its arguments by value.
 - `scoped func(...)` parameters accept stack-allocated callbacks that may capture mutable local variables by reference without heap allocation. A `scoped func` value CANNOT escape via `return`, assignment to a non-scoped variable/field, slice/map/enum/struct construction, or non-scoped call (`E105_SCOPED_ESCAPE`).
 

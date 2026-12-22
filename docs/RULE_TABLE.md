@@ -236,6 +236,12 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | region-escape | yes | - | silent | silent | yes | refused | refused |
 | region-return | yes | - | yes | yes | yes | refused | refused |
 | closure-captures-value | yes | - | silent | silent | refused | refused | refused |
+| closure-copies-before-later-change | yes | - | silent | silent | refused | refused | refused |
+| with-name-in-lent-closure | yes | - | silent | silent | refused | refused | refused |
+| with-name-in-lent-closure-method | yes | - | silent | silent | refused | refused | refused |
+| with-name-in-lent-closure-receiver-from-field | yes | - | silent | silent | refused | refused | refused |
+| closure-copies-the-ref-not-the-object | yes | - | silent | yes | refused | refused | refused |
+| with-name-in-kept-closure | yes | - | - | - | - | - | - |
 | closure-mut-param-refused | yes | - | - | - | - | - | - |
 | scoped-changes-outer | yes | - | silent | silent | refused | refused | refused |
 | scoped-calls-mut-method | yes | - | silent | silent | refused | refused | refused |
