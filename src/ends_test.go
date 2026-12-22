@@ -196,15 +196,15 @@ func readCert(t *testing.T, path string) (c Cert) {
 func TestEndsFollowsImports(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"lib/lib.ao": `package lib
-func spin(n i64) i64 ensures result == n { for n > 0 { } return n }
-func good(n i64) i64 ensures result == n { return n }
-func gspin[T](x T) i64 { for true { } return 1 }
+func Spin(n i64) i64 ensures result == n { for n > 0 { } return n }
+func Good(n i64) i64 ensures result == n { return n }
+func Gspin[T](x T) i64 { for true { } return 1 }
 `,
 		"main.ao": `package main
 import "./lib"
-func a() i64 { return lib.spin(1) }
-func b() i64 { return lib.good(1) }
-func c() i64 { return lib.gspin[i64](1) }
+func a() i64 { return lib.Spin(1) }
+func b() i64 { return lib.Good(1) }
+func c() i64 { return lib.Gspin[i64](1) }
 func main() i64 { return 0 }
 `})
 	for _, args := range [][]string{
@@ -220,7 +220,7 @@ func main() i64 { return 0 }
 	if got := strings.Join(ts.AlwaysEnds, " "); got != "b main" {
 		t.Errorf("always ends: %q, want b and main", got)
 	}
-	if got := strings.Join(ts.AssumedFns, " "); got != "lib.good lib.spin" {
+	if got := strings.Join(ts.AssumedFns, " "); got != "lib.Good lib.Spin" {
 		t.Errorf("assumed from imports: %q", got)
 	}
 }

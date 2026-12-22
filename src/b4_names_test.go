@@ -39,8 +39,8 @@ func b4ProveDir(t *testing.T, dir string, deps []string, out string) string {
 	return out
 }
 
-const b4UtilOne = "package util\n\nfunc one() i64\n    ensures result == 1\n{\n    return 1\n}\n"
-const b4EvilOne = "package util\n\nfunc one() i64\n    ensures result == 2\n{\n    return 2\n}\n"
+const b4UtilOne = "package util\n\nfunc One() i64\n    ensures result == 1\n{\n    return 1\n}\n"
+const b4EvilOne = "package util\n\nfunc One() i64\n    ensures result == 2\n{\n    return 2\n}\n"
 
 // Two directories both named util reached from one program: the second must not be
 // dropped or merged under the first's qualifier.
@@ -52,14 +52,14 @@ func TestB4NamesShortNameShadowing(t *testing.T) {
 		{"direct", map[string]string{
 			"a/util/util.ao": b4UtilOne,
 			"b/util/util.ao": b4EvilOne,
-			"main.ao":        "package main\nimport \"./a/util\"\nimport \"./b/util\"\nfunc main() i64 { return util.one() }\n",
+			"main.ao":        "package main\nimport \"./a/util\"\nimport \"./b/util\"\nfunc main() i64 { return util.One() }\n",
 		}},
 		// Invented: lib's own import of another util shadows the one main imports itself.
 		{"transitive", map[string]string{
-			"lib/lib.ao":        "package lib\nimport \"../evil/util\"\nfunc two() i64\n    ensures result == 2\n{\n    return util.one()\n}\n",
+			"lib/lib.ao":        "package lib\nimport \"../evil/util\"\nfunc two() i64\n    ensures result == 2\n{\n    return util.One()\n}\n",
 			"evil/util/util.ao": b4EvilOne,
 			"util/util.ao":      b4UtilOne,
-			"main.ao":           "package main\nimport \"./lib\"\nimport \"./util\"\nfunc main() i64\n    ensures result == 1\n{\n    return util.one()\n}\n",
+			"main.ao":           "package main\nimport \"./lib\"\nimport \"./util\"\nfunc main() i64\n    ensures result == 1\n{\n    return util.One()\n}\n",
 		}},
 	}
 	for _, tc := range cases {
@@ -86,7 +86,7 @@ func TestB4NamesLoadUnitRefusesSecondDirWithSameName(t *testing.T) {
 	ws := t.TempDir()
 	b4WriteFile(t, filepath.Join(ws, "a/util/util.ao"), b4UtilOne)
 	b4WriteFile(t, filepath.Join(ws, "b/util/util.ao"), b4EvilOne)
-	b4WriteFile(t, filepath.Join(ws, "main.ao"), "package main\nimport \"./a/util\"\nimport \"./b/util\"\nfunc main() i64 { return util.one() }\n")
+	b4WriteFile(t, filepath.Join(ws, "main.ao"), "package main\nimport \"./a/util\"\nimport \"./b/util\"\nfunc main() i64 { return util.One() }\n")
 	ca := b4ProveDir(t, filepath.Join(ws, "a/util"), nil, filepath.Join(ws, "certs/a.cert.json"))
 	cb := b4ProveDir(t, filepath.Join(ws, "b/util"), nil, filepath.Join(ws, "certs/b.cert.json"))
 	_, d, err := loadUnit(filepath.Join(ws, "main.ao"), []string{ca, cb})
@@ -94,7 +94,7 @@ func TestB4NamesLoadUnitRefusesSecondDirWithSameName(t *testing.T) {
 		t.Fatalf("want E307 name clash, got err=%v diag=%+v", err, d)
 	}
 	// One util reached by two spellings of the same directory is one package.
-	b4WriteFile(t, filepath.Join(ws, "main.ao"), "package main\nimport \"./a/util\"\nimport \"./a/../a/util\"\nfunc main() i64 { return util.one() }\n")
+	b4WriteFile(t, filepath.Join(ws, "main.ao"), "package main\nimport \"./a/util\"\nimport \"./a/../a/util\"\nfunc main() i64 { return util.One() }\n")
 	if _, d, err := loadUnit(filepath.Join(ws, "main.ao"), []string{ca}); err != nil || d != nil {
 		t.Fatalf("same dir twice: %v %+v", err, d)
 	}
@@ -163,14 +163,14 @@ func TestB4NamesCacheEntryLock(t *testing.T) {
 func TestB4NamesCertCacheNoCollision(t *testing.T) {
 	ws := t.TempDir()
 	b4WriteFile(t, filepath.Join(ws, "aion.mod"), "module example.com/ws\n")
-	util := "package util\nimport \"./helper\"\nfunc one() i64 { return helper.v() }\n"
+	util := "package util\nimport \"./helper\"\nfunc One() i64 { return helper.V() }\n"
 	for i, side := range []string{"x", "y"} {
 		n := string(rune('1' + i))
 		b4WriteFile(t, filepath.Join(ws, side, "util", "util.ao"), util)
 		b4WriteFile(t, filepath.Join(ws, side, "util", "helper", "helper.ao"),
-			"package helper\nfunc v() i64\n    ensures result == "+n+"\n{\n    return "+n+"\n}\n")
+			"package helper\nfunc V() i64\n    ensures result == "+n+"\n{\n    return "+n+"\n}\n")
 		b4WriteFile(t, filepath.Join(ws, "app"+n, "main.ao"),
-			"package main\nimport \"../"+side+"/util\"\nfunc main() i64 { return util.one() }\n")
+			"package main\nimport \"../"+side+"/util\"\nfunc main() i64 { return util.One() }\n")
 	}
 	cacheDir := filepath.Join(ws, ".aion", "certs")
 	for _, app := range []string{"app1", "app2"} {
@@ -363,7 +363,7 @@ func TestB4NamesStrictJSONRefuses(t *testing.T) {
 		"unknown field":  `{"extra": 1,` + inner + `}`,
 		"duplicate":      `{"status": "unknown",` + inner + `}`,
 		"case duplicate": `{"Status": "unknown",` + inner + `}`,
-		"nested":         strings.Replace(body, `"fn": "one",`, `"fn": "one", "fn": "two",`, 1),
+		"nested":         strings.Replace(body, `"fn": "One",`, `"fn": "One", "fn": "two",`, 1),
 		"trailing":       body + `{}`,
 	}
 	for name, txt := range bad {

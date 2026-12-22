@@ -117,6 +117,13 @@ func (r *nameResolver) fn(fn *FnDecl) {
 	for i := range fn.Params {
 		r.declare(&fn.Params[i].Name)
 	}
+	for i := range fn.Params {
+		r.typeRef(&fn.Params[i].Type)
+	}
+	r.typeRef(&fn.RetType)
+	for i := range fn.RetTypes {
+		r.typeRef(&fn.RetTypes[i])
+	}
 	r.contracts(fn.Contracts)
 	r.stmts(fn.Body)
 	r.pop()
@@ -234,6 +241,39 @@ func (r *nameResolver) typeRef(t *TypeRef) {
 	}
 	for _, in := range t.Inner {
 		r.typeRef(in)
+	}
+	for i := range t.FnParams {
+		r.typeRef(&t.FnParams[i])
+	}
+	r.typeRef(t.FnRet)
+}
+
+func (r *nameResolver) structDecl(sd *StructDecl) {
+	for i := range sd.Fields {
+		r.typeRef(&sd.Fields[i].Type)
+	}
+	for i := range sd.Invariants {
+		r.push()
+		r.declare(&sd.Invariants[i].Binder)
+		r.expr(sd.Invariants[i].Expr)
+		r.pop()
+	}
+}
+
+func (r *nameResolver) ifaceDecl(id *InterfaceDecl) {
+	for i := range id.Methods {
+		m := &id.Methods[i]
+		r.push()
+		for j := range m.Params {
+			r.declare(&m.Params[j].Name)
+			r.typeRef(&m.Params[j].Type)
+		}
+		r.typeRef(&m.RetType)
+		for j := range m.RetTypes {
+			r.typeRef(&m.RetTypes[j])
+		}
+		r.contracts(m.Contracts)
+		r.pop()
 	}
 }
 

@@ -50,7 +50,7 @@ func b4lockCommit(t *testing.T, repo, tag string) string {
 	return runGitCmd(t, repo, "rev-parse", "HEAD")
 }
 
-const b4lockMath = "package mathx\n\nfunc id(x i64) i64\n    ensures result == x\n{\n    return x\n}\n"
+const b4lockMath = "package mathx\n\nfunc Id(x i64) i64\n    ensures result == x\n{\n    return x\n}\n"
 
 // b4lockLibRepo makes module example.com/lib with packages mathx and auth/x, tagged v1 and v2.
 func b4lockLibRepo(t *testing.T, tmp string) string {
@@ -252,21 +252,21 @@ func TestB4Lock_GateOnEveryLoadPath(t *testing.T) {
 	repo := b4lockLibRepo(t, tmp)
 	app := b4lockApp(t, tmp, "app", [2]string{"example.com/lib@v1", repo})
 	b4lockWrite(t, app, map[string]string{
-		"main.ao":      "package main\n\nimport \"example.com/lib/mathx\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(mathx.id(7)))\n    return 0\n}\n",
-		"main_test.ao": "package main\n\nimport \"example.com/lib/mathx\"\n\nfunc test_id() {\n    assert(mathx.id(3) == 3, \"id\")\n}\n",
+		"main.ao":      "package main\n\nimport \"example.com/lib/mathx\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(mathx.Id(7)))\n    return 0\n}\n",
+		"main_test.ao": "package main\n\nimport \"example.com/lib/mathx\"\n\nfunc test_id() {\n    assert(mathx.Id(3) == 3, \"id\")\n}\n",
 	})
 	// Variant: a module reached through `replace` has its own aion.lock, which nothing checked.
 	xdir := filepath.Join(tmp, "x")
 	b4lockWrite(t, xdir, map[string]string{
 		"aion.mod": "module example.com/x\naion 0.8\nrequire example.com/lib v1 " + b4lockURL(repo) + "\n",
-		"y/y.ao":   "package y\n\nimport \"example.com/lib/mathx\"\n\nfunc two() i64\n    ensures result == 2\n{\n    return mathx.id(2)\n}\n",
+		"y/y.ao":   "package y\n\nimport \"example.com/lib/mathx\"\n\nfunc Two() i64\n    ensures result == 2\n{\n    return mathx.Id(2)\n}\n",
 	})
 	lockRaw, _ := os.ReadFile(filepath.Join(app, "aion.lock"))
 	b4lockWrite(t, xdir, map[string]string{"aion.lock": string(lockRaw)})
 	app2 := filepath.Join(tmp, "app2")
 	b4lockWrite(t, app2, map[string]string{
 		"aion.mod": "module example.com/app2\naion 0.8\nreplace example.com/x => ../x\n",
-		"main.ao":  "package main\n\nimport \"example.com/x/y\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(y.two()))\n    return 0\n}\n",
+		"main.ao":  "package main\n\nimport \"example.com/x/y\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(y.Two()))\n    return 0\n}\n",
 	})
 
 	bin := toolsAionc(t)
@@ -348,13 +348,13 @@ func TestB4Lock_TransitiveRequiresLocked(t *testing.T) {
 	brepo := filepath.Join(tmp, "b-repo")
 	b4lockWrite(t, brepo, map[string]string{
 		"aion.mod": "module example.com/b\naion 0.8\n",
-		"bx/bx.ao": "package bx\n\nfunc inc(x i64) i64\n    requires x >= 0 && x < 1000\n    ensures result == x + 1\n{\n    return x + 1\n}\n",
+		"bx/bx.ao": "package bx\n\nfunc Inc(x i64) i64\n    requires x >= 0 && x < 1000\n    ensures result == x + 1\n{\n    return x + 1\n}\n",
 	})
 	b4lockCommit(t, brepo, "v1")
 	arepo := filepath.Join(tmp, "a-repo")
 	b4lockWrite(t, arepo, map[string]string{
 		"aion.mod": "module example.com/a\naion 0.8\nrequire example.com/b v1 " + b4lockURL(brepo) + "\n",
-		"ax/ax.ao": "package ax\n\nimport \"example.com/b/bx\"\n\nfunc next(x i64) i64\n    requires x >= 0 && x < 100\n    ensures result == x + 1\n{\n    return bx.inc(x)\n}\n",
+		"ax/ax.ao": "package ax\n\nimport \"example.com/b/bx\"\n\nfunc Next(x i64) i64\n    requires x >= 0 && x < 100\n    ensures result == x + 1\n{\n    return bx.Inc(x)\n}\n",
 	})
 	b4lockCommit(t, arepo, "v1")
 	app := b4lockApp(t, tmp, "app", [2]string{"example.com/a@v1", arepo})
@@ -374,7 +374,7 @@ func TestB4Lock_TransitiveRequiresLocked(t *testing.T) {
 		t.Fatalf("root resolved example.com/b/bx, which it does not require")
 	}
 	b4lockWrite(t, app, map[string]string{
-		"main.ao": "package main\n\nimport \"example.com/a/ax\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(ax.next(4)))\n    return 0\n}\n",
+		"main.ao": "package main\n\nimport \"example.com/a/ax\"\n\nfunc main(o OS) i64 {\n    io := o.io()\n    _ = io.println(i64_to_str(ax.Next(4)))\n    return 0\n}\n",
 	})
 	bin := toolsAionc(t)
 	c := exec.Command(bin, "run", "--no-cache", "main.ao")

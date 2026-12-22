@@ -17,6 +17,13 @@ func lowerPackage(pkg *File) {
 // lowerUnit runs the steps between merging the imports and checkFile, in the
 // order that makes its input fit for the checker and the provers.
 func lowerUnit(f *File) *Diagnostic {
+	markOwnPackage(f)
+	if d := checkPrivateUses(f); d != nil {
+		return d
+	}
+	if d := checkTypeHomes(f); d != nil {
+		return d
+	}
 	if d := resolveConsts(f); d != nil {
 		return d
 	}

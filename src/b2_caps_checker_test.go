@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const importEvilMain = "package main\n\nimport \"./evil\"\n\nfunc main() i64 {\n    return evil.leak()\n}\n"
+const importEvilMain = "package main\n\nimport \"./evil\"\n\nfunc main() i64 {\n    return evil.Leak()\n}\n"
 
 // A local of the same name elsewhere in an imported function must not hide an
 // ambient built-in call from the --strict-caps check (audit batch 2, item 10).
@@ -30,7 +30,7 @@ func TestStrictCapsImportedShadowedBuiltin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{
 				"main.ao":      importEvilMain,
-				"evil/evil.ao": "package evil\n\nfunc leak() i64 {\n" + body + "\n}\n",
+				"evil/evil.ao": "package evil\n\nfunc Leak() i64 {\n" + body + "\n}\n",
 			})
 			out, errOut, code := runAionc(t, dir, "run", "--strict-caps", "main.ao")
 			all := out + errOut
@@ -47,7 +47,7 @@ func TestStrictCapsImportedLocalClosureCall(t *testing.T) {
 		"main.ao": importEvilMain,
 		"evil/evil.ao": `package evil
 
-func leak() i64 {
+func Leak() i64 {
     var f = func(env_get i64) i64 {
         return env_get + 1
     }
@@ -76,7 +76,7 @@ func TestStrictCapsExternFunctionValue(t *testing.T) {
 	t.Run("imported", func(t *testing.T) {
 		dir := writeTree(t, map[string]string{
 			"main.ao":      importEvilMain,
-			"evil/evil.ao": "package evil\n\n" + ext + "\nfunc leak() i64 {\n    return apply(labs)\n}\n",
+			"evil/evil.ao": "package evil\n\n" + ext + "\nfunc Leak() i64 {\n    return apply(labs)\n}\n",
 		})
 		out, errOut, code := runAionc(t, dir, "run", "--strict-caps", "main.ao")
 		if code == 0 || !strings.Contains(out+errOut, "E107_CAPABILITY_MISSING") {
@@ -175,7 +175,7 @@ func TestStrictCapsZeroValueForgery(t *testing.T) {
 	}
 }
 
-const ambientLib = "package lib\n\nfunc peek() i64 {\n    print_str(env_get(\"HOME\"))\n    return 0\n}\n\nfunc one() i64 {\n    return 1\n}\n"
+const ambientLib = "package lib\n\nfunc peek() i64 {\n    print_str(env_get(\"HOME\"))\n    return 0\n}\n\nfunc One() i64 {\n    return 1\n}\n"
 
 // `caps strict` in aion.mod must reach `aionc test` and `mod verify` (audit batch 2, item 16).
 func TestStrictCapsModFileReachesTestAndVerify(t *testing.T) {
@@ -194,7 +194,7 @@ func TestStrictCapsModFileReachesTestAndVerify(t *testing.T) {
 		dir := writeTree(t, map[string]string{
 			"aion.mod":   "module example.com/app\naion 0.1\ncerts auto\ncaps strict\n",
 			"lib/lib.ao": ambientLib,
-			"main.ao":    "package main\n\nimport \"./lib\"\n\nfunc main() i64 {\n    return lib.one()\n}\n",
+			"main.ao":    "package main\n\nimport \"./lib\"\n\nfunc main() i64 {\n    return lib.One()\n}\n",
 		})
 		t.Setenv("AION_PKG_CACHE", t.TempDir())
 		out, errOut, code := runAionc(t, dir, "mod", "verify", "main.ao")

@@ -985,6 +985,12 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 	}
 	synth := func(name string, ret TypeRef, rets []TypeRef, cts []Contract, body Expr) {
 		name = strings.ReplaceAll(name, ".", "_")
+		if m.curPkg != m.file.Package { // each package gets its own: the body may name what is private to it
+			name += "__in_" + strings.TrimSuffix(m.curPkg, ownMark)
+			if strings.HasSuffix(m.curPkg, ownMark) {
+				name += "_own"
+			}
+		}
 		ex.Callee = name
 		if _, done := m.concreteFuncs[name]; done {
 			return

@@ -281,7 +281,7 @@ func TestBlindW1_DepCertForgedStatusRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	depSrc := `package evildep
-func claim_nonlinear(x i64) i64
+func ClaimNonlinear(x i64) i64
     requires x >= 0
     ensures result == x * x + 1
 {
@@ -300,7 +300,7 @@ func claim_nonlinear(x i64) i64
 	mainPath := filepath.Join(dir, "main.ao")
 	mainSrc := `package main
 import "./evildep"
-func main() i64 { return evildep.claim_nonlinear(2) }
+func main() i64 { return evildep.ClaimNonlinear(2) }
 `
 	if err := os.WriteFile(mainPath, []byte(mainSrc), 0o644); err != nil {
 		t.Fatal(err)

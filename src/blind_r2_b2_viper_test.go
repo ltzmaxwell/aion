@@ -274,11 +274,11 @@ type Bad struct {
     n i64
 }
 
-func (b Bad) pick() i64 {
+func (b Bad) Pick() i64 {
     return b.n
 }
 
-func make_bad() Bad {
+func MakeBad() Bad {
     return Bad{n: 1000}
 }
 `
@@ -287,14 +287,14 @@ func make_bad() Bad {
 import "dep"
 
 type Picker interface {
-    pick() i64
+    Pick() i64
         ensures result >= 0 && result < 1
 }
 
 func oob_imported() i64 {
-    var p Picker = dep.make_bad()
+    var p Picker = dep.MakeBad()
     xs := make([]i64, 1)
-    idx := p.pick()
+    idx := p.Pick()
     return xs[idx]
 }
 `
@@ -326,8 +326,8 @@ func oob_imported() i64 {
 	if err != nil {
 		t.Fatalf("emitViper: %v", err)
 	}
-	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_pick") {
-		t.Fatalf("expected __iface_refines_Picker_Bad_pick for imported struct Bad implementing local Picker\nVPR:\n%s", emitted.Source)
+	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_Pick") {
+		t.Fatalf("expected __iface_refines_Picker_Bad_Pick for imported struct Bad implementing local Picker\nVPR:\n%s", emitted.Source)
 	}
 	if !hasLiveNativeSilicon(t) {
 		return
@@ -346,7 +346,7 @@ func TestBlindR2B2_EnumViperOptElision(t *testing.T) {
 	srcIface := `package main
 
 type Picker interface {
-    pick() i64
+    Pick() i64
         ensures result >= 0 && result < 1
 }
 
@@ -354,7 +354,7 @@ type Bad struct {
     n i64
 }
 
-func (b Bad) pick() i64 {
+func (b Bad) Pick() i64 {
     return b.n
 }
 
@@ -366,7 +366,7 @@ type Wrap enum {
 func oob_enum_iface(w Wrap) i64 {
     xs := make([]i64, 1)
     match w {
-        Hold(p) => { return xs[p.pick()] }
+        Hold(p) => { return xs[p.Pick()] }
         Empty => { return 0 }
     }
     return 0
@@ -387,8 +387,8 @@ func oob_enum_iface(w Wrap) i64 {
 	if err != nil {
 		t.Fatalf("emitViper: %v", err)
 	}
-	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_pick") {
-		t.Fatalf("expected --viper-fn on enum-wrapped interface to emit __iface_refines_Picker_Bad_pick\nVPR:\n%s", emitted.Source)
+	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_Pick") {
+		t.Fatalf("expected --viper-fn on enum-wrapped interface to emit __iface_refines_Picker_Bad_Pick\nVPR:\n%s", emitted.Source)
 	}
 
 	// Also verify mergeViperElisions blocks elision for enum payloads containing invariant structs under --viper-fn!

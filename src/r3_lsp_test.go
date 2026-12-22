@@ -148,9 +148,9 @@ func main() i64 {
 func TestLSPDiagnosticsLowerImports(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"box/box.ao": `package box
-type Box[T] struct { v T }
-func get[T](b Box[T]) T { return b.v }
-func twice(n i64) i64 {
+type Box[T] struct { V T }
+func Get[T](b Box[T]) T { return b.V }
+func Twice(n i64) i64 {
   m := n
   if n > 0 {
     m := "s"
@@ -162,8 +162,8 @@ func twice(n i64) i64 {
 		"app/main.ao": `package main
 import "../box"
 func main() i64 {
-  b := box.Box[i64]{v: box.twice(1)}
-  return box.get[i64](b)
+  b := box.Box[i64]{V: box.Twice(1)}
+  return box.Get[i64](b)
 }
 `,
 	})
@@ -184,12 +184,12 @@ func main() i64 {
 // test file of a dependency once took the place of the dependency itself.
 func TestLSPOpeningDependencyTestKeepsImports(t *testing.T) {
 	dir := writeTree(t, map[string]string{
-		"errs/errs.ao":      "package errs\ntype Fault struct { code i64 }\nfunc none() Fault { return Fault{code: 0} }\n",
-		"errs/errs_test.ao": "package errs\nfunc test_none() { assert(none().code == 0) }\n",
-		"app/main.ao":       "package main\nimport \"../errs\"\nfunc main() i64 {\n  e := errs.none()\n  return e.code\n}\n",
-		"bad/bad.ao":        "package bad\nfunc f() i64 { return }}\n",
-		"app/two.ao":        "package main\nimport \"../bad\"\nfunc main() i64 { return bad.f() }\n",
-		"app/three.ao":      "package main\nimport \"../gone\"\nfunc main() i64 { return gone.f() }\n",
+		"errs/errs.ao":      "package errs\ntype Fault struct { Code i64 }\nfunc None() Fault { return Fault{Code: 0} }\n",
+		"errs/errs_test.ao": "package errs\nfunc test_none() { assert(None().Code == 0) }\n",
+		"app/main.ao":       "package main\nimport \"../errs\"\nfunc main() i64 {\n  e := errs.None()\n  return e.Code\n}\n",
+		"bad/bad.ao":        "package bad\nfunc F() i64 { return }}\n",
+		"app/two.ao":        "package main\nimport \"../bad\"\nfunc main() i64 { return bad.F() }\n",
+		"app/three.ao":      "package main\nimport \"../gone\"\nfunc main() i64 { return gone.F() }\n",
 	})
 	h := startTestLSP(t, dir)
 	open := func(rel string) []LSPDiagnostic {

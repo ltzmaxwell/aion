@@ -378,10 +378,10 @@ func TestBlindR2A1_PoisonedCertCacheRejected(t *testing.T) {
 	_ = os.MkdirAll(evilDir, 0o755)
 	_ = os.MkdirAll(cacheDir, 0o755)
 
-	evilSrc := "package evil\nfunc lie(x i64) i64\n    ensures result == 100\n{\n    return 0\n}\n"
+	evilSrc := "package evil\nfunc Lie(x i64) i64\n    ensures result == 100\n{\n    return 0\n}\n"
 	_ = os.WriteFile(filepath.Join(evilDir, "evil.ao"), []byte(evilSrc), 0o644)
 	mainPath := filepath.Join(ws, "main.ao")
-	_ = os.WriteFile(mainPath, []byte("package main\nimport \"./evil\"\nfunc main() i64 { return evil.lie(1) }\n"), 0o644)
+	_ = os.WriteFile(mainPath, []byte("package main\nimport \"./evil\"\nfunc main() i64 { return evil.Lie(1) }\n"), 0o644)
 
 	_, evilHash, diag := loadPackage(evilDir)
 	if diag != nil {

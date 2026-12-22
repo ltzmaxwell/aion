@@ -46,10 +46,12 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
 | `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
 | `E308` or `E301` inside `func(y i64) ... { }` | inline functions are judged now, with nothing known about `y`: add a guard, or use `assert`, which is tested at run time |
-| `E312_TYPE_NAME_CLASH` | two packages define the same type name: rename one |
+| `E312_TYPE_NAME_CLASH` | two packages define the same type name, or a type has the name of a package in use: rename one |
 | `E313_TEST_FAILED`: `must not have parameters` | test functions take and return nothing |
 | `E314_NOPANIC_UNPROVEN` | `nopanic` used to be a note. Add the guard or `requires` that the message names, mark called functions `nopanic`, try `--viper`, or remove the word. Function values and interface methods cannot be called there |
 | `E315_DECREASES_FALSE` | the measure must get smaller: `decreases n - i`, not `decreases i` |
+| `E316_PRIVATE_NAME`, `undefined function "strings.to_upper"` | only names that start with a capital can be used outside their package. The library follows: `strings.ToUpper`, `err.Code`. The message names the new spelling when there is one. In your own packages, rename what others use |
+| `E317_FOREIGN_METHOD` | a method on a type of another package: write a function that takes the value, or wrap the value in a type of your own |
 
 ## Proofs and certificates
 

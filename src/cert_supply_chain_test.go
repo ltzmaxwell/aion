@@ -170,7 +170,7 @@ func TestModVerifyTransitiveViperAndSignedCache(t *testing.T) {
 	}
 	leafSrc := `package leaf
 
-func safe_inc(x i64) i64
+func SafeInc(x i64) i64
     requires x >= 0 && x <= 1000
     ensures result == x + 1 && result >= 1
 {
@@ -181,12 +181,12 @@ func safe_inc(x i64) i64
 
 import "../leaf"
 
-func double_inc(x i64) i64
+func DoubleInc(x i64) i64
     requires x >= 0 && x <= 500
     ensures result == x + 2 && result >= 2
 {
-    a := leaf.safe_inc(x)
-    return leaf.safe_inc(a)
+    a := leaf.SafeInc(x)
+    return leaf.SafeInc(a)
 }
 `
 	appSrc := `package app
@@ -194,7 +194,7 @@ func double_inc(x i64) i64
 import "../mid"
 
 func run_app() i64 {
-    return mid.double_inc(10) - 12
+    return mid.DoubleInc(10) - 12
 }
 `
 	_ = os.WriteFile(filepath.Join(leafDir, "leaf.ao"), []byte(leafSrc), 0o644)

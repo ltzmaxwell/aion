@@ -239,12 +239,12 @@ func TestNopanicViperNeedsAMarkForEachGap(t *testing.T) {
 
 // No command that runs or builds code may accept it, and an import needs its certificate.
 func TestNopanicInEveryCommand(t *testing.T) {
-	const bad = "func div(x i64) i64 nopanic { return 10 / x }\n"
-	const good = "func div(x i64) i64 nopanic if x > 0 { return 10 / x }\n"
-	user := "package main\nimport \"./lib\"\nfunc main() i64 { print_i64(lib.div(5)) return 0 }\n"
+	const bad = "func Div(x i64) i64 nopanic { return 10 / x }\n"
+	const good = "func Div(x i64) i64 nopanic if x > 0 { return 10 / x }\n"
+	user := "package main\nimport \"./lib\"\nfunc main() i64 { print_i64(lib.Div(5)) return 0 }\n"
 	dir := writeTree(t, map[string]string{
-		"bad.ao":        "package main\n" + bad + "func main() i64 { print_i64(div(2)) return 0 }\n",
-		"quiet.ao":      "package main\n" + bad + "func main() i64 { return div(2) - 5 }\n",
+		"bad.ao":        "package main\n" + bad + "func main() i64 { print_i64(Div(2)) return 0 }\n",
+		"quiet.ao":      "package main\n" + bad + "func main() i64 { return Div(2) - 5 }\n",
 		"use/lib/l.ao":  "package lib\n" + bad,
 		"use/main.ao":   user,
 		"ok/lib/l.ao":   "package lib\n" + good,
@@ -252,9 +252,9 @@ func TestNopanicInEveryCommand(t *testing.T) {
 		"ext/lib/l.ao":  "package lib\n" + good + "extern \"C\" func labs(x i64) i64 nopanic\n",
 		"ext/main.ao":   user,
 		"ts/p.ao":       "package p\n" + bad,
-		"ts/p_test.ao":  "package p\nfunc test_a() { assert(div(2) == 5) }\n",
+		"ts/p_test.ao":  "package p\nfunc test_a() { assert(Div(2) == 5) }\n",
 		"tok/p.ao":      "package p\n" + good,
-		"tok/p_test.ao": "package p\nfunc test_a() { assert(div(2) == 5) }\n",
+		"tok/p_test.ao": "package p\nfunc test_a() { assert(Div(2) == 5) }\n",
 	})
 	for _, args := range [][]string{
 		{"check", "bad.ao"}, {"run", "bad.ao"}, {"build", "bad.ao", "-o", "x"}, {"test", "ts"},
