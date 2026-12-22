@@ -1455,7 +1455,10 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 				f.Ends = append(f.Ends, fnEnd{fn: fn, gaps: []endGap{{Span: fn.Span, Why: "it is generic and is not used here, so it is not judged"}}})
 			}
 		} else {
-			if ce, ok := cachedEnds[fn.Name]; ok {
+			// Whether a function in a cycle, or run by a struct's rule, ends also depends on the bodies
+			// of others, which its key does not cover: those are judged each time.
+			alone := !rec.self[fn] && !p.rules.inRule[fn.Name]
+			if ce, ok := cachedEnds[fn.Name]; ok && alone {
 				f.Ends = append(f.Ends, ce)
 				continue
 			}
@@ -1465,7 +1468,7 @@ func proveFileCtxWithCache(ctx context.Context, f *File, store *IncStore, needEl
 			}
 			f.Ends = append(f.Ends, e)
 			if ent, ok := pendingEntries[fn.Name]; ok {
-				canCacheEnd := true
+				canCacheEnd := alone
 				for _, g := range e.gaps {
 					if len(g.clauses) > 0 {
 						canCacheEnd = false
