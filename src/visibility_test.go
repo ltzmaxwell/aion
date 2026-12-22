@@ -199,6 +199,8 @@ func TestPrivateNamesStayInTheirPackage(t *testing.T) {
 		{"write a constant", "", "    box.limit = 4", `constant "limit"`},
 		{"write into a constant", "", "    box.limit[0] = 4", `constant "limit"`},
 		{"bare case of a private enum", "", "    match box.Mode() { on => { out.println(\"on\") } off => { } }", `case "on" of mode`},
+		{"constant in the rule of an enum's value", "enum E { a(Mutex[i64] invariant (v) v > box.limit), b }", "", `constant "limit"`},
+		{"field in the rule of an enum's value", "enum E { a(Mutex[Gate] invariant (v) v.n > 0), b }", "", `field "n" of Gate`},
 		{"private method called on a call in my generic", "func g[T](x T, c Closer) i64 { return me(c).detach() }\nfunc me(c Closer) Closer { return c }", "    out.println(i64_to_str(g[i64](1, box.NewShy())))", `method "detach" of Closer`},
 	} {
 		c := c
@@ -305,5 +307,132 @@ func TestOldNameGetsAHint(t *testing.T) {
 		if d == nil || !strings.Contains(d.SuggestedEdit, "`"+c.hint+"`") {
 			t.Errorf("%s: got %+v, want a hint to use %s", c.body, d, c.hint)
 		}
+	}
+}
+
+// As in Go, a local hides the package or type of the same name.
+func TestLocalHidesPackageAndType(t *testing.T) {
+	t.Parallel()
+	const mine = "type T struct {\n    limit i64\n    Limit i64\n    helper i64\n}\nfunc (t T) Helper(x i64) i64 { return x + t.limit }\n"
+	for _, c := range []struct{ name, decls, body, want string }{
+		{"field", mine + "func f(box T) i64 { return box.limit * 100 + box.Limit * 10 + box.helper }", "f(T{limit: 1, Limit: 2, helper: 3})", "123"},
+		{"method", mine + "func f(box T) i64 { return box.Helper(4) }", "f(T{limit: 1, Limit: 2, helper: 3})", "5"},
+		{"assignment", mine + "func f(x T) i64 {\n    var box = x\n    box.limit = 8\n    return box.limit\n}", "f(T{limit: 1, Limit: 2, helper: 3})", "8"},
+		{"after the block", mine + "func f(x T) i64 {\n    if true {\n        box := x\n        assert(box.limit == 1)\n    }\n    return box.Limit\n}", "f(T{limit: 1, Limit: 2, helper: 3})", "9"},
+		{"closure", mine + "func f(x T) i64 {\n    g := func(box T) i64 { return box.limit }\n    return g(x) + box.Limit\n}", "f(T{limit: 1, Limit: 2, helper: 3})", "10"},
+		{"with", mine + "type W struct { t T }\nfunc f(x T) i64 {\n    var w = W{t: x}\n    with mut box := w.t { box.limit = 6 }\n    return w.t.limit + box.Limit\n}", "f(T{limit: 1, Limit: 2, helper: 3})", "15"},
+		{"match", mine + "enum E { some(T), none }\nfunc f(x T) i64 {\n    match E.some(x) {\n        some(box) => { return box.limit }\n        none => { return 0 }\n    }\n}", "f(T{limit: 1, Limit: 2, helper: 3})", "1"},
+		{"private enum of the package", "type P struct { on i64 }\nfunc f(mode P) i64 { return mode.on }", "f(P{on: 4})", "4"},
+		{"own type", "enum light { on, off }\ntype P struct { on i64 }\nfunc f(light P) i64 { return light.on }", "f(P{on: 3})", "3"},
+		{"rule", "type P struct { limit i64 }\ninvariant (box) box.limit > 0\nfunc f(p P) i64 { return p.limit }", "f(P{limit: 2})", "2"},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeTree(t, map[string]string{
+				"aion.mod":   "module demo\ncerts auto\n",
+				"box/box.ao": boxPkg,
+				"main.ao":    "package main\n\nimport \"./box\"\n\n" + c.decls + "\n\nfunc main(os OS) {\n    out := os.io()\n    out.println(i64_to_str(" + c.body + "))\n}\n",
+			})
+			if out, errs, code := runAionc(t, dir, "run", "main.ao"); code != 0 || strings.TrimSpace(out) != c.want {
+				t.Fatalf("exit %d, got %q want %q\n%s", code, out, c.want, errs)
+			}
+		})
+	}
+}
+
+func TestHiddenNameDoesNotOpenThePackage(t *testing.T) {
+	const mine = "type T struct { Limit i64 }\n"
+	for _, c := range []struct{ name, decls, body, want string }{
+		{"constant through a number", "func f(box i64) i64 { return box.limit }", "", `cannot access field "limit"`},
+		{"constant in a promise", mine + "func f(box i64) i64\n    ensures result == box.Limit\n{ return 9 }", "", `cannot access field "Limit"`},
+		{"enum case through a number", "func f(mode i64) mode { return mode.on }", "", `"mode" is private`},
+		{"enum case through a local", "", "    mode := 1\n    _ = box.Flip(mode.on)", `cannot access field "on"`},
+		{"literal of a type parameter", "func f[secret](x secret) i64 {\n    s := secret{}\n    return 1\n}", "", `"secret" is a type parameter`},
+		{"case of a type parameter", "func f[mode](x mode) i64 { return box.Flip(mode.on) }", "", `"mode" is a type parameter`},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if d := checkBox(t, c.decls, c.body); d == nil || !strings.Contains(d.Message, c.want) {
+				t.Fatalf("got %v, want %q", d, c.want)
+			}
+		})
+	}
+}
+
+// The compiler's names for copies of generics cannot be written, or they would open the package.
+func TestMadeNamesAreReserved(t *testing.T) {
+	for _, c := range []struct{ name, decls, body string }{
+		{"literal", "", "    p := Pair__i64{a: 1, B: 2}"},
+		{"variable", "", "    var p Pair__i64 = box.MakePair(1, 2)"},
+		{"method", "func (p Pair__i64) First() i64 { return 99 }", ""},
+		{"method on a reference", "func (p Ref[Pair__i64]) First() i64 { return 99 }", ""},
+		{"type", "type Pair__i64 struct { a i64 }", ""},
+		{"enum", "enum Pair__i64 { a, b }", ""},
+		{"call of a copy", "", "    p := box.MakePair__i64(1, 2)"},
+		{"call of a method", "", "    out.println(i64_to_str(Pair__i64.First(box.MakePair(1, 2))))"},
+		{"own generic", "func pick[T](x T) T { return x }\nfunc pick__i64(x i64) i64 { return 9 }", ""},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if d := checkBox(t, c.decls, c.body); d == nil || !strings.Contains(d.Message, "is a name the compiler keeps") {
+				t.Fatalf("got %v", d)
+			}
+		})
+	}
+	if d := checkBox(t, "type Box__i64 struct { n i64 }\nfunc a__b(x i64) i64 { return x }", "    out.println(i64_to_str(a__b(Box__i64{n: 1}.n)))"); d != nil {
+		t.Fatalf("names of no generic: %v", d)
+	}
+}
+
+// Helper functions the compiler makes are apart for each file, and from names in the source.
+func TestMadeHelpersAreApart(t *testing.T) {
+	t.Parallel()
+	half := func(name, rule string) string {
+		return "package pk\n\nfunc " + name + "(p []func(x i64) i64 ensures " + rule + ") i64\n    requires len(p) == 1\n{\n    return p[0](1)\n}\n"
+	}
+	dir := writeTree(t, map[string]string{
+		"aion.mod":   "module demo\ncerts auto\n",
+		"box/box.ao": boxPkg,
+		"pk/a.ao":    half("G", "result > 0"),
+		"pk/b.ao":    half("H", "result < 0") + "\nfunc down(x i64) i64\n    ensures result < 0\n{ return 0 - 5 }\n\nfunc main(os OS) {\n    out := os.io()\n    var fs []func(i64) i64 = make([]func(i64) i64, 0)\n    push(mut fs, down)\n    out.println(i64_to_str(H(fs)))\n}\n",
+		"take.ao":    "package main\n\nimport \"./box\"\n\nfunc dyn__Door_Shut(self__ Door) i64 { return 99 }\n\nfunc dyn__Door_Shut__2(self__ Door) i64 { return 98 }\n\nfunc main(os OS) {\n    out := os.io()\n    out.println(i64_to_str(box.OpenDoor().Shut() + box.GenDoor(1)))\n}\n",
+	})
+	if out, errs, code := runAionc(t, dir, "run", "pk"); code != 0 || strings.TrimSpace(out) != "-5" {
+		t.Errorf("two files: exit %d\n%s%s", code, out, errs)
+	}
+	if out, errs, code := runAionc(t, dir, "run", "take.ao"); code != 0 || strings.TrimSpace(out) != "4" {
+		t.Errorf("taken name: exit %d\n%s%s", code, out, errs)
+	}
+}
+
+func TestLibraryTypeNamedLikeAPackage(t *testing.T) {
+	t.Parallel()
+	dir := writeTree(t, map[string]string{
+		"aion.mod":   "module demo\n",
+		"web/web.ao": "package web\n\ntype url struct { n i64 }\n\nfunc F() i64 { return url{n: 3}.n }\n",
+		"url/url.ao": "package url\n\nfunc Encode() i64 { return 9 }\n",
+		"main.ao":    "package main\n\nimport \"./web\"\nimport \"./url\"\n\nfunc main() i64 { return web.F() + url.Encode() }\n",
+	})
+	out, errs, code := runAionc(t, dir, "check", "main.ao")
+	if code == 0 || !strings.Contains(out+errs, `main.ao:3:1: [E312_TYPE_NAME_CLASH] package "web" has a type "url"`) {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+}
+
+// Constants of the package are known in every rule, wherever the type is written.
+func TestConstantsInRulesOfTypes(t *testing.T) {
+	t.Parallel()
+	const rule = " invariant (v) v < lim"
+	dir := writeTree(t, map[string]string{
+		"aion.mod": "module demo\ncerts auto\n",
+		"lib/lib.ao": "package lib\n\nconst lim = 10\nconst Lim = 20\n\ntype I interface { Go(m Mutex[i64]" + rule + ") i64 }\n\nenum E { a(Mutex[i64]" + rule + "), b }\n\n" +
+			"func Send() i64 {\n    c := make(Chan[i64]" + rule + ", 3)\n    chan_send(c, 4)\n    return chan_recv(c)\n}\n",
+		"main.ao": "package main\n\nimport \"./lib\"\n\nfunc main(os OS) {\n    const top = 15\n    out := os.io()\n    c := make(Chan[i64] invariant (v) v < top && v < lib.Lim, 3)\n    chan_send(c, 5)\n    out.println(i64_to_str(chan_recv(c) + lib.Send()))\n}\n",
+	})
+	if out, errs, code := runAionc(t, dir, "run", "main.ao"); code != 0 || strings.TrimSpace(out) != "9" {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
 }

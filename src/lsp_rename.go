@@ -575,7 +575,7 @@ func (s *LSPServer) rename(uri string, pos LSPPosition, newName string) (*LSPWor
 		own, _ := pkgKeyForDoc(d)
 		for _, o := range d.Analysis.Occs {
 			if i, ok := d.Toks.at(o.Span); ok && group[o.SymID] != nil {
-				if k := group[o.SymID].Kind; k != SymLocal && k != SymVariant && isPublic(oldName) && !isPublic(newName) && own != symPkgKey(o.SymID) {
+				if k := group[o.SymID].Kind; k != SymLocal && k != SymVariant && isPublic(oldName) && !isPublic(newName) && own != symPkgKey(o.SymID) && !before.ws.testsPackage(d, symPkgKey(o.SymID)) {
 					return nil, fmt.Sprintf("%s uses it from another package, so the name must start with a capital letter", before.place(d, o.Span))
 				}
 				at = append(at, i)

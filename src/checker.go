@@ -1283,6 +1283,17 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 			}
 		}
 	}
+	for _, ed := range f.Enums {
+		c.inFile(ed.File)
+		c.pkg = ed.Pkg
+		c.typeRulesDone = ed.Imported || len(ed.TypeParams) > 0
+		for _, v := range ed.Variants {
+			if err := c.checkTypeRefContractPurity(v.Type, "enum payload type"); err != nil {
+				return err
+			}
+		}
+		c.typeRulesDone = false
+	}
 	for _, id := range f.Interfaces {
 		c.inFile(id.File)
 		c.pkg = id.Pkg

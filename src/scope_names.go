@@ -18,10 +18,6 @@ func uniqueLocalNames(f *File) {
 			own[fn.Name] = true
 		}
 	}
-	imports := map[string]bool{}
-	for _, imp := range f.Imports {
-		imports[imp.Name] = true
-	}
 	taken := map[string]bool{}
 	for nm := range own {
 		taken[nm] = true
@@ -32,17 +28,63 @@ func uniqueLocalNames(f *File) {
 	for _, cd := range f.Consts {
 		taken[cd.Name] = true
 	}
-	for nm := range imports {
+	for _, imp := range f.Imports {
+		taken[imp.Name] = true
+	}
+	renameLocals(f, own, nil, taken)
+}
+
+// apartFromOuterNames does the same once the imports are merged: a local `box` with
+// `box.n` or `box.f()` must not mean the package or type `box` of any package.
+func apartFromOuterNames(f *File) {
+	own, outer := map[string]bool{}, map[string]bool{}
+	for _, fn := range f.Funcs {
+		if i := strings.IndexByte(fn.Name, '.'); i >= 0 {
+			outer[fn.Name[:i]] = true
+		} else {
+			own[fn.Name] = true
+		}
+	}
+	for _, nm := range typeNames(f) {
+		outer[nm] = true
+	}
+	for _, cd := range f.Consts {
+		outer[head(cd.Name)] = true
+	}
+	for _, imp := range f.Imports {
+		outer[imp.Name] = true
+	}
+	taken := map[string]bool{}
+	for nm := range own {
 		taken[nm] = true
 	}
+	for nm := range outer {
+		taken[nm] = true
+	}
+	renameLocals(f, own, outer, taken)
+}
+
+func renameLocals(f *File, own, outer, taken map[string]bool) {
 	var done []*nameResolver
-	for _, fn := range f.Funcs {
-		r := &nameResolver{own: own, imports: imports, taken: taken, count: map[string]int{}}
-		r.fn(fn)
+	each := func(visit func(*nameResolver)) {
+		r := &nameResolver{own: own, outer: outer, taken: taken, count: map[string]int{}, scopes: []map[string]*localName{{}}}
+		visit(r)
 		for _, b := range r.all {
 			taken[b.name] = true
 		}
 		done = append(done, r)
+	}
+	for _, fn := range f.Funcs {
+		each(func(r *nameResolver) { r.fn(fn) })
+	}
+	for _, sd := range f.Structs {
+		each(func(r *nameResolver) { r.structDecl(sd) })
+	}
+	for _, ed := range f.Enums {
+		each(func(r *nameResolver) { r.enumDecl(ed) })
+	}
+	for _, id := range f.Interfaces {
+		each(func(r *nameResolver) { r.ifaceDecl(id) })
 	}
 	for _, r := range done {
 		r.apply()
@@ -92,16 +134,17 @@ type localName struct {
 	name   string
 	hides  bool
 	called bool
+	member bool // used as `name.x`
 	refs   []*string
 }
 
 type nameResolver struct {
-	own     map[string]bool
-	imports map[string]bool
-	scopes  []map[string]*localName
-	all     []*localName
-	taken   map[string]bool // names no internal name may reuse
-	count   map[string]int
+	own    map[string]bool
+	outer  map[string]bool // packages and types
+	scopes []map[string]*localName
+	all    []*localName
+	taken  map[string]bool // names no internal name may reuse
+	count  map[string]int
 
 	// When set, these see each outer name read, each one assigned, and each call.
 	visit  func(*string)
@@ -166,6 +209,7 @@ func (r *nameResolver) use(p *string) {
 	}
 	if b := r.find(head); b != nil {
 		b.refs = append(b.refs, p)
+		b.member = b.member || head != *p
 	} else if r.visit != nil {
 		r.visit(p)
 	}
@@ -181,11 +225,8 @@ func (r *nameResolver) store(p *string) {
 
 func (r *nameResolver) apply() {
 	for _, b := range r.all {
-		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name))) {
+		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name))) && !(b.member && r.outer[b.name]) {
 			continue
-		}
-		if r.imports[b.name] && b.dotted() {
-			continue // `io.f()` may mean the package
 		}
 		fresh := r.fresh(b.name)
 		for _, p := range b.refs {
@@ -194,22 +235,13 @@ func (r *nameResolver) apply() {
 	}
 }
 
-func (b *localName) dotted() bool {
-	for _, p := range b.refs {
-		if strings.IndexByte(*p, '.') >= 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // fresh returns an unused internal name for nm.
 func (r *nameResolver) fresh(nm string) string {
 	for {
 		r.count[nm]++
 		s := fmt.Sprintf("%s%s%d", nm, shadowMark, r.count[nm]+1)
 		if !r.taken[s] {
-			internalNames.Store(s, nm)
+			internalNames.Store(s, sourceNames(nm))
 			return s
 		}
 	}
@@ -257,6 +289,12 @@ func (r *nameResolver) structDecl(sd *StructDecl) {
 		r.declare(&sd.Invariants[i].Binder)
 		r.expr(sd.Invariants[i].Expr)
 		r.pop()
+	}
+}
+
+func (r *nameResolver) enumDecl(ed *EnumDecl) {
+	for i := range ed.Variants {
+		r.typeRef(&ed.Variants[i].Type)
 	}
 }
 
@@ -319,6 +357,9 @@ func (r *nameResolver) stmt(st Stmt) {
 		r.exprs(s.Rest)
 		r.expr(s.Value)
 	case *FieldAssignStmt:
+		if b := r.find(s.Base); b != nil {
+			b.member = true
+		}
 		r.store(&s.Base)
 		r.expr(s.Value)
 	case *ReturnStmt:
@@ -380,6 +421,11 @@ func (r *nameResolver) expr(e Expr) {
 	case *UnaryExpr:
 		r.expr(x.X)
 	case *FieldExpr:
+		if id, ok := x.X.(*IdentExpr); ok {
+			if b := r.find(id.Name); b != nil {
+				b.member = true
+			}
+		}
 		r.expr(x.X)
 	case *IndexExpr:
 		r.use(&x.Base)

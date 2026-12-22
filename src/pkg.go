@@ -1643,6 +1643,9 @@ func qualify(dep *File, pkg string) {
 	for _, sd := range dep.Structs {
 		r.structDecl(sd)
 	}
+	for _, ed := range dep.Enums {
+		r.enumDecl(ed)
+	}
 	for _, id := range dep.Interfaces {
 		r.ifaceDecl(id)
 	}

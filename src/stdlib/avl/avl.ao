@@ -4,13 +4,13 @@ package avl
 // Built on Perceus-RC `Ref[AvlNode]`: structural sharing across versions with 0 GC & 0 leaks.
 
 type AvlNode struct {
-    key str
-    val str
-    height i64
-    size i64
-    hash str
-    left Ref[AvlNode]
-    right Ref[AvlNode]
+    Key str
+    Val str
+    Height i64
+    Size i64
+    Hash str
+    Left Ref[AvlNode]
+    Right Ref[AvlNode]
 }
 
 // Merkle inclusion proof step:
@@ -28,21 +28,21 @@ func TreeHeight(n Ref[AvlNode]) i64 {
     if is_nil(n) {
         return 0
     }
-    return n.height
+    return n.Height
 }
 
 func TreeSize(n Ref[AvlNode]) i64 {
     if is_nil(n) {
         return 0
     }
-    return n.size
+    return n.Size
 }
 
 func TreeHash(n Ref[AvlNode]) str {
     if is_nil(n) {
         return ""
     }
-    return n.hash
+    return n.Hash
 }
 
 func max_i64(a, b i64) i64
@@ -91,15 +91,15 @@ func make_node(k, v str, left Ref[AvlNode], right Ref[AvlNode]) Ref[AvlNode] {
     if len(dg) > 1000000 {
         dg = ""
     }
-    return new(AvlNode{key: k, val: v, height: h, size: sz, hash: dg, left: left, right: right})
+    return new(AvlNode{Key: k, Val: v, Height: h, Size: sz, Hash: dg, Left: left, Right: right})
 }
 
 func balance_factor(n Ref[AvlNode]) i64 {
     if is_nil(n) {
         return 0
     }
-    lh := TreeHeight(n.left)
-    rh := TreeHeight(n.right)
+    lh := TreeHeight(n.Left)
+    rh := TreeHeight(n.Right)
     if lh >= 0 && rh >= 0 && lh <= 1000000000 && rh <= 1000000000 {
         return lh - rh
     }
@@ -110,26 +110,26 @@ func rotate_right(y Ref[AvlNode]) Ref[AvlNode] {
     if is_nil(y) {
         return y
     }
-    x := y.left
+    x := y.Left
     if is_nil(x) {
         return y
     }
-    t2 := x.right
-    ny := make_node(y.key, y.val, t2, y.right)
-    return make_node(x.key, x.val, x.left, ny)
+    t2 := x.Right
+    ny := make_node(y.Key, y.Val, t2, y.Right)
+    return make_node(x.Key, x.Val, x.Left, ny)
 }
 
 func rotate_left(x Ref[AvlNode]) Ref[AvlNode] {
     if is_nil(x) {
         return x
     }
-    y := x.right
+    y := x.Right
     if is_nil(y) {
         return x
     }
-    t2 := y.left
-    nx := make_node(x.key, x.val, x.left, t2)
-    return make_node(y.key, y.val, nx, y.right)
+    t2 := y.Left
+    nx := make_node(x.Key, x.Val, x.Left, t2)
+    return make_node(y.Key, y.Val, nx, y.Right)
 }
 
 func rebalance(n Ref[AvlNode]) Ref[AvlNode] {
@@ -138,16 +138,16 @@ func rebalance(n Ref[AvlNode]) Ref[AvlNode] {
     }
     bf := balance_factor(n)
     if bf > 1 {
-        if balance_factor(n.left) < 0 {
-            nl := rotate_left(n.left)
-            return rotate_right(make_node(n.key, n.val, nl, n.right))
+        if balance_factor(n.Left) < 0 {
+            nl := rotate_left(n.Left)
+            return rotate_right(make_node(n.Key, n.Val, nl, n.Right))
         }
         return rotate_right(n)
     }
     if bf < -1 {
-        if balance_factor(n.right) > 0 {
-            nr := rotate_right(n.right)
-            return rotate_left(make_node(n.key, n.val, n.left, nr))
+        if balance_factor(n.Right) > 0 {
+            nr := rotate_right(n.Right)
+            return rotate_left(make_node(n.Key, n.Val, n.Left, nr))
         }
         return rotate_left(n)
     }
@@ -158,30 +158,30 @@ func Set(n Ref[AvlNode], k, v str) Ref[AvlNode] {
     if is_nil(n) {
         return make_node(k, v, nil, nil)
     }
-    c := str_cmp(k, n.key)
+    c := str_cmp(k, n.Key)
     if c < 0 {
-        nl := Set(n.left, k, v)
-        return rebalance(make_node(n.key, n.val, nl, n.right))
+        nl := Set(n.Left, k, v)
+        return rebalance(make_node(n.Key, n.Val, nl, n.Right))
     }
     if c > 0 {
-        nr := Set(n.right, k, v)
-        return rebalance(make_node(n.key, n.val, n.left, nr))
+        nr := Set(n.Right, k, v)
+        return rebalance(make_node(n.Key, n.Val, n.Left, nr))
     }
-    return make_node(k, v, n.left, n.right)
+    return make_node(k, v, n.Left, n.Right)
 }
 
 func Get(n Ref[AvlNode], k str) (str, i64) {
     if is_nil(n) {
         return "", 0
     }
-    c := str_cmp(k, n.key)
+    c := str_cmp(k, n.Key)
     if c == 0 {
-        return n.val, 1
+        return n.Val, 1
     }
     if c < 0 {
-        return Get(n.left, k)
+        return Get(n.Left, k)
     }
-    return Get(n.right, k)
+    return Get(n.Right, k)
 }
 
 func Has(n Ref[AvlNode], k str) i64 {
@@ -198,7 +198,7 @@ func min_node(n Ref[AvlNode]) Ref[AvlNode] {
         if is_nil(cur) {
             break
         }
-        nxt := cur.left
+        nxt := cur.Left
         if is_nil(nxt) {
             break
         }
@@ -211,27 +211,27 @@ func Remove(n Ref[AvlNode], k str) Ref[AvlNode] {
     if is_nil(n) {
         return nil
     }
-    c := str_cmp(k, n.key)
+    c := str_cmp(k, n.Key)
     if c < 0 {
-        nl := Remove(n.left, k)
-        return rebalance(make_node(n.key, n.val, nl, n.right))
+        nl := Remove(n.Left, k)
+        return rebalance(make_node(n.Key, n.Val, nl, n.Right))
     }
     if c > 0 {
-        nr := Remove(n.right, k)
-        return rebalance(make_node(n.key, n.val, n.left, nr))
+        nr := Remove(n.Right, k)
+        return rebalance(make_node(n.Key, n.Val, n.Left, nr))
     }
-    if is_nil(n.left) {
-        return n.right
+    if is_nil(n.Left) {
+        return n.Right
     }
-    if is_nil(n.right) {
-        return n.left
+    if is_nil(n.Right) {
+        return n.Left
     }
-    succ := min_node(n.right)
+    succ := min_node(n.Right)
     if is_nil(succ) {
-        return n.left
+        return n.Left
     }
-    nr := Remove(n.right, succ.key)
-    return rebalance(make_node(succ.key, succ.val, n.left, nr))
+    nr := Remove(n.Right, succ.Key)
+    return rebalance(make_node(succ.Key, succ.Val, n.Left, nr))
 }
 
 func IsBalanced(n Ref[AvlNode]) i64 {
@@ -242,7 +242,7 @@ func IsBalanced(n Ref[AvlNode]) i64 {
     if bf < -1 || bf > 1 {
         return 0
     }
-    if IsBalanced(n.left) == 0 || IsBalanced(n.right) == 0 {
+    if IsBalanced(n.Left) == 0 || IsBalanced(n.Right) == 0 {
         return 0
     }
     return 1
@@ -252,10 +252,10 @@ func collect_keys(n Ref[AvlNode], mut out []str) i64 {
     if is_nil(n) {
         return 0
     }
-    collect_keys(n.left, mut out)
-    push(mut out, n.key)
+    collect_keys(n.Left, mut out)
+    push(mut out, n.Key)
     if len(out) < 9223372036854775807 {
-        collect_keys(n.right, mut out)
+        collect_keys(n.Right, mut out)
     }
     if len(out) > 9223372036854775807 {
         return 9223372036854775807
@@ -273,22 +273,22 @@ func build_proof(n Ref[AvlNode], k str, mut steps []AvlProofStep) i64 {
     if is_nil(n) {
         return 0
     }
-    c := str_cmp(k, n.key)
+    c := str_cmp(k, n.Key)
     if c == 0 {
-        push(mut steps, AvlProofStep{Key: TreeHash(n.left), Val: TreeHash(n.right), SiblingHash: "", Dir: 0})
+        push(mut steps, AvlProofStep{Key: TreeHash(n.Left), Val: TreeHash(n.Right), SiblingHash: "", Dir: 0})
         return 1
     }
     if c < 0 {
-        if build_proof(n.left, k, mut steps) == 0 {
+        if build_proof(n.Left, k, mut steps) == 0 {
             return 0
         }
-        push(mut steps, AvlProofStep{Key: n.key, Val: n.val, SiblingHash: TreeHash(n.right), Dir: 1})
+        push(mut steps, AvlProofStep{Key: n.Key, Val: n.Val, SiblingHash: TreeHash(n.Right), Dir: 1})
         return 1
     }
-    if build_proof(n.right, k, mut steps) == 0 {
+    if build_proof(n.Right, k, mut steps) == 0 {
         return 0
     }
-    push(mut steps, AvlProofStep{Key: n.key, Val: n.val, SiblingHash: TreeHash(n.left), Dir: 2})
+    push(mut steps, AvlProofStep{Key: n.Key, Val: n.Val, SiblingHash: TreeHash(n.Left), Dir: 2})
     return 1
 }
 

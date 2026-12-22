@@ -605,6 +605,14 @@ func resolveConsts(f *File) *Diagnostic {
 			iv.Expr = in.expr(iv.Expr, pkgEnv, map[string]bool{iv.Binder: true})
 		}
 	}
+	for _, ed := range f.Enums {
+		if ed.Imported {
+			continue
+		}
+		for i := range ed.Variants {
+			in.typeRef(&ed.Variants[i].Type, pkgEnv, none)
+		}
+	}
 	for _, id := range f.Interfaces {
 		if id.Imported {
 			continue
@@ -614,6 +622,13 @@ func resolveConsts(f *File) *Diagnostic {
 			shadow := map[string]bool{}
 			for _, p := range im.Params {
 				shadow[p.Name] = true
+			}
+			for i := range im.Params {
+				in.typeRef(&im.Params[i].Type, pkgEnv, shadow)
+			}
+			in.typeRef(&im.RetType, pkgEnv, shadow)
+			for i := range im.RetTypes {
+				in.typeRef(&im.RetTypes[i], pkgEnv, shadow)
 			}
 			in.contracts(im.Contracts, pkgEnv, shadow)
 		}
@@ -881,6 +896,9 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 		return ex
 	case *CallExpr:
 		in.typeRef(&TypeRef{TypeArgs: ex.TypeArgs}, env, shadow)
+		if ex.MakeType != nil {
+			in.typeRef(ex.MakeType, env, shadow)
+		}
 		for i := range ex.Args {
 			ex.Args[i].Expr = in.expr(ex.Args[i].Expr, env, shadow)
 		}

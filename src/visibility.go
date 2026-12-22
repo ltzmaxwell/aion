@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -188,28 +189,29 @@ func checkPrivateUses(f *File) *Diagnostic {
 			constNames = append(constNames, d.Name)
 		}
 	}
-	if len(types)+len(consts) == 0 {
-		return nil
-	}
-	u := &privateUses{types: types, consts: consts, typeNames: typeNames, constNames: constNames}
+	u := &privateUses{types: types, consts: consts, typeNames: typeNames, constNames: constNames, generic: genericNames(f)}
 	for _, d := range f.Structs {
 		if !d.Imported {
 			u.decl(f, d.File, d.TypeParams, d, func(r *nameResolver) { r.structDecl(d) })
+			u.made(d.Name, d.NameSpan)
 		}
 	}
 	for _, d := range f.Enums {
 		if !d.Imported {
-			u.decl(f, d.File, d.TypeParams, d, nil)
+			u.decl(f, d.File, d.TypeParams, d, func(r *nameResolver) { r.enumDecl(d) })
+			u.made(d.Name, d.NameSpan)
 		}
 	}
 	for _, d := range f.Interfaces {
 		if !d.Imported {
 			u.decl(f, d.File, nil, d, func(r *nameResolver) { r.ifaceDecl(d) })
+			u.made(d.Name, d.NameSpan)
 		}
 	}
 	for _, d := range f.Funcs {
 		if !d.Imported {
 			u.decl(f, d.File, d.TypeParams, d, func(r *nameResolver) { r.fn(d) })
+			u.made(d.Name, d.NameSpan)
 		}
 	}
 	for _, d := range f.Consts {
@@ -220,28 +222,35 @@ func checkPrivateUses(f *File) *Diagnostic {
 	return u.err
 }
 
-// checkTypeHomes keeps methods beside their type, as Go does, and a type apart from an imported
-// package of the same name: `box.F` would mean both a method and a function.
-func checkTypeHomes(f *File) *Diagnostic {
-	home, pkgs := map[string]string{}, map[string]bool{}
+func eachType(f *File, do func(imported bool, name, pkg, file string, sp Span)) {
+	for _, d := range f.Structs {
+		do(d.Imported, d.Name, d.Pkg, d.File, d.NameSpan)
+	}
+	for _, d := range f.Enums {
+		do(d.Imported, d.Name, d.Pkg, d.File, d.NameSpan)
+	}
+	for _, d := range f.Interfaces {
+		do(d.Imported, d.Name, d.Pkg, d.File, d.NameSpan)
+	}
+}
+
+func fileOr(file string, f *File) string {
+	if file == "" {
+		return f.Path
+	}
+	return file
+}
+
+// checkTypesApartFromPackages refuses a type named like a package in use: `box.F` would mean
+// both a method and a function.
+func checkTypesApartFromPackages(f *File) *Diagnostic {
+	pkgs, at := map[string]bool{}, map[string]Span{}
 	for _, imp := range f.Imports {
-		pkgs[imp.Name] = true
+		pkgs[imp.Name], at[imp.Name] = true, imp.Span
 	}
-	var clash *Diagnostic
-	each := func(do func(imported bool, name, pkg, file string, sp Span)) {
-		for _, d := range f.Structs {
-			do(d.Imported, d.Name, d.Pkg, d.File, d.NameSpan)
-		}
-		for _, d := range f.Enums {
-			do(d.Imported, d.Name, d.Pkg, d.File, d.NameSpan)
-		}
-		for _, d := range f.Interfaces {
-			do(d.Imported, d.Name, d.Pkg, d.File, d.NameSpan)
-		}
-	}
-	each(func(imported bool, name, pkg, _ string, _ Span) {
+	eachType(f, func(imported bool, _, pkg, _ string, _ Span) {
 		if imported {
-			home[name], pkgs[pkg] = pkg, true
+			pkgs[pkg] = true
 		}
 	})
 	for _, fn := range f.Funcs {
@@ -249,21 +258,34 @@ func checkTypeHomes(f *File) *Diagnostic {
 			pkgs[fn.Pkg] = true
 		}
 	}
-	at := func(file string) string {
-		if file == "" {
-			return f.Path
+	var clash *Diagnostic
+	eachType(f, func(imported bool, name, pkg, file string, sp Span) {
+		if !pkgs[name] || clash != nil {
+			return
 		}
-		return file
-	}
-	each(func(imported bool, name, _, file string, sp Span) {
-		if !imported && pkgs[name] && clash == nil {
-			clash = diagAt(at(file), sp, "E312_TYPE_NAME_CLASH", fmt.Sprintf("type %q has the name of a package this program uses", name))
+		if !imported {
+			clash = diagAt(fileOr(file, f), sp, "E312_TYPE_NAME_CLASH", fmt.Sprintf("type %q has the name of a package this program uses", name))
 			clash.SuggestedEdit = "rename the type"
+			return
+		}
+		sp, direct := at[pkg]
+		if !direct {
+			sp = at[name]
+		}
+		clash = diagAt(f.Path, sp, "E312_TYPE_NAME_CLASH", fmt.Sprintf("package %q has a type %q, so it cannot be used together with the package %q", pkg, name, name))
+		clash.SuggestedEdit = "rename the type or the package"
+	})
+	return clash
+}
+
+// checkMethodHomes keeps methods beside their type, as Go does.
+func checkMethodHomes(f *File) *Diagnostic {
+	home := map[string]string{}
+	eachType(f, func(imported bool, name, pkg, _ string, _ Span) {
+		if imported {
+			home[name] = pkg
 		}
 	})
-	if clash != nil {
-		return clash
-	}
 	for _, fn := range f.Funcs {
 		if fn.Recv == nil || fn.Imported {
 			continue
@@ -273,7 +295,7 @@ func checkTypeHomes(f *File) *Diagnostic {
 			ty = fn.Recv.Type.DType
 		}
 		if pkg, ok := home[ty]; ok {
-			d := diagAt(at(fn.File), fn.NameSpan, "E317_FOREIGN_METHOD", fmt.Sprintf("type %q belongs to package %q, so its methods can only be written there", ty, pkg))
+			d := diagAt(fileOr(fn.File, f), fn.NameSpan, "E317_FOREIGN_METHOD", fmt.Sprintf("type %q belongs to package %q, so its methods can only be written there", ty, pkg))
 			d.SuggestedEdit = "write a function that takes the value as a parameter"
 			return d
 		}
@@ -284,6 +306,7 @@ func checkTypeHomes(f *File) *Diagnostic {
 type privateUses struct {
 	types, consts         map[string]string // private name -> its package
 	typeNames, constNames []string
+	generic               map[string]bool
 	file                  string
 	params                []string
 	places                map[*string]namePlace
@@ -294,6 +317,39 @@ type privateUses struct {
 type namePlace struct {
 	span   Span
 	member string
+}
+
+func genericNames(f *File) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range f.Structs {
+		out[d.Name] = len(d.TypeParams) > 0
+	}
+	for _, d := range f.Enums {
+		out[d.Name] = len(d.TypeParams) > 0
+	}
+	for _, d := range f.Funcs {
+		out[d.Name] = out[d.Name] || len(d.TypeParams) > 0
+	}
+	return out
+}
+
+// made refuses a name the compiler gives to a copy of a generic, such as `Pair__i64`.
+func (u *privateUses) made(name string, sp Span) {
+	for i := range name {
+		if i > 0 && strings.HasPrefix(name[i:], "__") && u.generic[name[:i]] && u.err == nil {
+			u.err = diagAt(u.file, sp, "E200_TYPE_ERROR", fmt.Sprintf("%q is a name the compiler keeps for copies of the generic %q", name, name[:i]))
+			u.err.SuggestedEdit = "write the type arguments in brackets, or choose another name"
+		}
+	}
+}
+
+// value refuses a type parameter where a value of a named type is built or matched: `T{…}`, `T.on`.
+func (u *privateUses) value(name string, sp Span) {
+	if slices.Contains(u.params, name) && u.err == nil {
+		u.err = diagAt(u.file, sp, "E200_TYPE_ERROR", fmt.Sprintf("%q is a type parameter here, so its fields and cases are not known", name))
+		u.err.SuggestedEdit = "take the value as a parameter"
+	}
+	u.typeName(name, sp)
 }
 
 func (u *privateUses) decl(f *File, file string, params []string, d any, resolve func(*nameResolver)) {
@@ -316,12 +372,13 @@ func (u *privateUses) decl(f *File, file string, params []string, d any, resolve
 		}
 		u.constant(full, at.span)
 		if i := strings.IndexByte(full, '.'); i > 0 {
-			u.typeName(full[:i], at.span)
+			u.value(full[:i], at.span)
 		}
 	}, scopes: []map[string]*localName{{}}})
 }
 
 func (u *privateUses) typeName(name string, sp Span) {
+	u.made(name, sp)
 	pkg, ok := u.types[name]
 	for _, p := range u.params {
 		ok = ok && p != name
@@ -332,6 +389,7 @@ func (u *privateUses) typeName(name string, sp Span) {
 }
 
 func (u *privateUses) constant(full string, sp Span) {
+	u.made(full, sp)
 	if pkg, ok := u.consts[full]; ok && u.err == nil {
 		u.err = withNearName(privateName(u.file, sp, "constant", full[strings.IndexByte(full, '.')+1:], "", pkg, nil), full, u.constNames)
 	}
@@ -363,7 +421,7 @@ func (u *privateUses) walk(v reflect.Value) {
 		case *IndexAssignStmt:
 			u.at(&x.Base, x.Span, "")
 		case *StructLitExpr:
-			u.typeName(x.TypeName, x.Span)
+			u.value(x.TypeName, x.Span)
 		}
 		u.walk(v.Elem())
 	case reflect.Slice:
@@ -381,7 +439,7 @@ func (u *privateUses) walk(v reflect.Value) {
 				u.typeName(x.DType, x.Span)
 			}
 		case MatchArm:
-			u.typeName(x.EnumName, x.EnumSpan)
+			u.value(x.EnumName, x.EnumSpan)
 		}
 		for i := 0; i < v.NumField(); i++ {
 			u.walk(v.Field(i))

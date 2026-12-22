@@ -95,10 +95,10 @@ func main(os OS) i64 {
     d := os.dir(".")
     raw := d.read_str("report.json")
     v, err := json.Parse(raw)
-    assert(err.code == 0)
-    ev, ok := v.get("engine")
+    assert(err.Code == 0)
+    ev, ok := v.Get("engine")
     assert(ok)
-    s, ok2 := ev.as_str()
+    s, ok2 := ev.AsStr()
     assert(ok2)
     io.println("PARSED=" + strings.ToUpper(s))
     return 0

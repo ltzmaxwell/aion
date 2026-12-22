@@ -30,9 +30,9 @@ Governed by [`aion.mod`](../case-studies/custody-vault/v2_proven_core/aion.mod) 
 
 | Package | Verification Frontier Demonstrated | Functions | Viper Lines | Zero-Docker Dual-Backend Verdict (`silicon+carbon`) | Offline Cert Verify (CLI Wall) |
 | :--- | :--- | :---: | :---: | :--- | :---: |
-| [`ledger/`](../case-studies/custody-vault/v2_proven_core/ledger/ledger.ao) | `@pure ghost func seq_sum`, inductive `lemma_sum_update`, `apply_transfer` + `settle_batch` global supply conservation, `prove-assist` target | 6 | 308 | `status=proven` (`builtin=19`, `viper=26`, `unknown=0`) | `13.84ms` |
+| [`ledger/`](../case-studies/custody-vault/v2_proven_core/ledger/ledger.ao) | `@pure ghost func seq_sum`, inductive `lemma_sum_update`, `apply_transfer` + `SettleBatch` global supply conservation, `prove-assist` target | 6 | 308 | `status=proven` (`builtin=19`, `viper=26`, `unknown=0`) | `13.84ms` |
 | [`audit/`](../case-studies/custody-vault/v2_proven_core/audit/audit.ao) | Recursive `Ref[AuditEntry]` Merkle chain, `RefInv_AuditEntry` predicate, `chain_len` ghost spec, explicit `unfold`/`fold`, `sink` transfer | 5 | 185 | `status=proven` (`builtin=5`, `viper=14`, `unknown=0`) | `18.10ms` |
-| [`policy/`](../case-studies/custody-vault/v2_proven_core/policy/policy.ao) | `TransferPolicy` Liskov behavioral subtyping (`RetailPolicy`, `InstitutionalPolicy`), contracted closure `apply_fee_rule`, pure risk kernels (`--export-smt2` / `--export-lean --verify-lean`) | 8 | 254 | `status=proven` (`builtin=11`, `viper=18`, `unknown=0`) | `5.51ms` |
+| [`policy/`](../case-studies/custody-vault/v2_proven_core/policy/policy.ao) | `TransferPolicy` Liskov behavioral subtyping (`RetailPolicy`, `InstitutionalPolicy`), contracted closure `ApplyFeeRule`, pure risk kernels (`--export-smt2` / `--export-lean --verify-lean`) | 8 | 254 | `status=proven` (`builtin=11`, `viper=18`, `unknown=0`) | `5.51ms` |
 | [`vault/`](../case-studies/custody-vault/v2_proven_core/vault/vault.ao) | `Mutex[VaultReserve]` floor/ceiling lock invariant, `Chan[i64]` positive-order invariant, `@secret` `TenantSecrets` (`ed25519_sign`, `sha256_hex`, `declassify`) | 9 | 298 | `status=proven` (`builtin=5`, `viper=20`, `unknown=0`) | `17.28ms` |
 | [`gateway/main.ao`](../case-studies/custody-vault/v2_proven_core/gateway/main.ao) | `--strict-caps` (`OS` → `IO`) orchestrator compiled with `--viper --viper-opt` | — | — | `total_elided=63` (`bounds=26/34`, `overflow=17/23`, `divmod=2/3`, `invariants=12/12`, `struct_rules=6/6`) | — |
 
@@ -60,7 +60,7 @@ All 4 domain packages cross-verify on **both** zero-Docker native Silicon and na
 Every claim below is directly asserted on every run of `bash case-studies/custody-vault/verify.sh` (Apple Silicon `darwin/arm64`, zero-Docker native Silicon + Carbon/Boogie + Lean 4):
 
 ### 4.1 Live Houdini Loop-Invariant Synthesis (`aionc prove-assist`)
-Stripping all loop invariants from `ledger.count_funded_accounts` and running `aionc prove-assist --fn count_funded_accounts --json`:
+Stripping all loop invariants from `ledger.CountFundedAccounts` and running `aionc prove-assist --fn CountFundedAccounts --json`:
 - **Before:** `verified_before = false`
 - **Synthesized invariants:** `['i <= n', 'count <= i']`
 - **After:** `verified_after = true`
@@ -74,8 +74,8 @@ Stripping all loop invariants from `ledger.count_funded_accounts` and running `a
 
 ### 4.3 Solver-Independent Proof Export (`--export-smt2` + `--export-lean --verify-lean`)
 Exporting [`policy/`](../case-studies/custody-vault/v2_proven_core/policy/policy.ao) produces:
-- **4 self-contained SMT-LIB2 files** (`InstitutionalPolicy.fee.smt2`, `RetailPolicy.fee.smt2`, `clamp_withdrawal.smt2`, `net_after_fee.smt2`), all verified **`unsat`** directly by standalone stock `z3` (zero JVM, zero Viper).
-- **Real zero-`sorry` Lean 4 proofs** (`CustodyPolicy.lean`, zero Mathlib) with executable `def`s (`InstitutionalPolicy_fee`, `clamp_withdrawal`, `net_after_fee`), `omega`/`decide` proofs, `#print axioms` audit (`[propext, Classical.choice, Quot.sound]`, zero `sorryAx`), and companion manifest (`CustodyPolicy.lean-manifest.json`: **3 `proved_no_sorry`**, 5 interface/closure/nonlinear functions transparently marked `skipped` and verified by Viper Silicon+Carbon), independently accepted by the live Lean 4 kernel via `--verify-lean`.
+- **4 self-contained SMT-LIB2 files** (`InstitutionalPolicy.fee.smt2`, `RetailPolicy.fee.smt2`, `clamp_withdrawal.smt2`, `NetAfterFee.smt2`), all verified **`unsat`** directly by standalone stock `z3` (zero JVM, zero Viper).
+- **Real zero-`sorry` Lean 4 proofs** (`CustodyPolicy.lean`, zero Mathlib) with executable `def`s (`InstitutionalPolicy_fee`, `clamp_withdrawal`, `NetAfterFee`), `omega`/`decide` proofs, `#print axioms` audit (`[propext, Classical.choice, Quot.sound]`, zero `sorryAx`), and companion manifest (`CustodyPolicy.lean-manifest.json`: **3 `proved_no_sorry`**, 5 interface/closure/nonlinear functions transparently marked `skipped` and verified by Viper Silicon+Carbon), independently accepted by the live Lean 4 kernel via `--verify-lean`.
 
 ### 4.4 Zero-Byte Ghost C11 Erasure
 Compiling `ledger.apply_transfer` **with** `seq_sum`, `lemma_sum_update`, `ghost var before/after_debit`, and `ghost { ... }` blocks vs. **without** them produces **byte-for-byte identical C11 output (`122,370 bytes == 122,370 bytes`)** with **0 ghost identifiers** in the generated C.

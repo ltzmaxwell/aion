@@ -47,5 +47,7 @@ The rule also holds in contracts, invariants => needs two packages; visibility_t
 Generic code belongs to the package => needs two packages; visibility_test.go
 A private method satisfies only an interface => needs two packages; visibility_test.go
 The methods of a type are declared => needs two packages; visibility_test.go
+A local, a parameter or the name in a rule hides => needs two packages; visibility_test.go
+The name of a generic followed by `__` => needs two packages; visibility_test.go
 A generic function is checked where it is used => needs two packages; visibility_test.go
 Built-in functions and the methods of capability tickets => every program of the table uses them

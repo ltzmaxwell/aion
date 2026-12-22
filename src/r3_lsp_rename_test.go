@@ -311,6 +311,20 @@ func TestRenameAcrossFiles(t *testing.T) {
 	}
 }
 
+// A test file belongs to its package, so a name only they use may become private.
+func TestRenameToPrivateKeepsTestFiles(t *testing.T) {
+	tree := map[string]string{}
+	for name, text := range shopTree {
+		if name != "main.ao" {
+			tree[name] = text
+		}
+	}
+	got, why := renameIn(t, writeTree(t, tree), nil, "util/util.ao", "Double(x", "twice")
+	if why != "" || !strings.Contains(got["util/util_test.ao"], "assert(twice(2)") {
+		t.Fatalf("%s\n%s", why, got["util/util_test.ao"])
+	}
+}
+
 func TestRenameRefusalsAcrossFiles(t *testing.T) {
 	with := func(extra map[string]string) map[string]string {
 		m := map[string]string{}

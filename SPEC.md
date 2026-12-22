@@ -343,7 +343,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`; the part below a `std/`, `replace` or module prefix may not contain `.` or `..` segments (`E307_PKG_INVALID`).
   - Code of a fetched module (in the package cache) resolves imports only inside its own snapshot or to locked packages: absolute imports, paths leaving the snapshot (also via symlinks) and its own `replace` directives are refused or ignored.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.Fn(...)`, `pkg.Const`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`). Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
+- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.Fn(...)`, `pkg.Const`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name, or a type named like a package in use, are rejected (`E312_TYPE_NAME_CLASH`), also when the type is private. Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
 - **Public and private names:** A name that starts with a capital letter `A`-`Z` is public; any other name is private to its package (`E316_PRIVATE_NAME`). The rule covers functions, methods, fields, types, constants and interface methods.
   - Another package cannot read, write, borrow (`with`) or set a private field in `T{...}`. A literal without field names sets every field, so it is refused when one is private.
   - `T{}` and `make([]T, n)` work from any package; private fields are then zero. A type that holds a capability ticket has no zero value (`E107_CAPABILITY_FORGE`).
@@ -352,6 +352,8 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Generic code belongs to the package that wrote it, whichever package uses it.
   - A private method satisfies only an interface of its own package.
   - The methods of a type are declared in the package of the type (`E317_FOREIGN_METHOD`).
+  - A local, a parameter or the name in a rule hides the package or type of the same name: `box.x` is then a field or method of the local. A type parameter hides the type of its name, and `T{...}` and `T.case` of a type parameter are refused (`E200_TYPE_ERROR`).
+  - The name of a generic followed by `__` is kept for the compiler (`Pair__i64`), and refused in a program (`E200_TYPE_ERROR`).
   - A generic function is checked where it is used, so a private name in one that nobody uses is not reported.
   - Built-in functions and the methods of capability tickets are not declared in a package and stay lower case (`len`, `d.write_str(...)`).
 - **`aion.mod` directives:**

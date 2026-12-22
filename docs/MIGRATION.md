@@ -52,6 +52,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E315_DECREASES_FALSE` | the measure must get smaller: `decreases n - i`, not `decreases i` |
 | `E316_PRIVATE_NAME`, `undefined function "strings.to_upper"` | only names that start with a capital can be used outside their package. The library follows: `strings.ToUpper`, `err.Code`. The message names the new spelling when there is one. In your own packages, rename what others use |
 | `E317_FOREIGN_METHOD` | a method on a type of another package: write a function that takes the value, or wrap the value in a type of your own |
+| "is a name the compiler keeps for copies of the generic" | `Pair__i64` and the like cannot be written: use `Pair[i64]`, or choose another name |
 
 ## Proofs and certificates
 
