@@ -73,11 +73,15 @@ func numOf(l lin) proofcheck.Num {
 		names = append(names, v)
 	}
 	sort.Strings(names)
-	n := proofcheck.Int(l.k)
+	parts := make([]proofcheck.Num, 0, len(names))
 	for _, v := range names {
-		n = n.Plus(numOfVar(v).Times(proofcheck.Int(l.c[v])))
+		n := numOfVar(v)
+		if c := l.c[v]; c != 1 {
+			n = n.Times(proofcheck.Int(c))
+		}
+		parts = append(parts, n)
 	}
-	return n
+	return proofcheck.Int(l.k).Plus(parts...)
 }
 
 func numOfVar(v string) proofcheck.Num {

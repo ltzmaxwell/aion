@@ -303,7 +303,13 @@ func TestReadingOfOperations(t *testing.T) {
 func TestDivisionIsTrue(t *testing.T) {
 	a, b := Name("a"), Name("b")
 	d := Division(a, b, Given(a), Given(b.Minus(Int(1))))
-	q, r := Quo(a, b).list()[0].names[0], Rem(a, b).list()[0].names[0]
+	only := func(n Num) string {
+		for _, t := range n.terms {
+			return t.names[0]
+		}
+		return ""
+	}
+	q, r := only(Quo(a, b)), only(Rem(a, b))
 	for av := int64(0); av < 40; av++ {
 		for bv := int64(1); bv < 40; bv++ {
 			p := point{"va": av, "vb": bv, q: av / bv, r: av % bv}

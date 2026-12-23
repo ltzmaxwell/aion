@@ -18,6 +18,7 @@ type Num struct {
 }
 
 type term struct {
+	key   string   // of names
 	names []string // sorted
 	times *big.Int // never 0, never changed
 }
@@ -28,8 +29,18 @@ const (
 	maxBits  = 2048
 )
 
+func named(times *big.Int, names ...string) term { return term{key(names), names, times} }
+
 func key(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
 	var b strings.Builder
+	size := 0
+	for _, n := range names {
+		size += len(n) + 5
+	}
+	b.Grow(size)
 	for _, n := range names {
 		b.WriteString(strconv.Itoa(len(n)))
 		b.WriteByte(':')
@@ -39,21 +50,19 @@ func key(names []string) string {
 }
 
 func build(ts []term) Num {
-	out := Num{terms: map[string]term{}}
+	out := Num{terms: make(map[string]term, len(ts))}
 	for _, t := range ts {
-		k := key(t.names)
-		sum := new(big.Int).Set(t.times)
-		if old, ok := out.terms[k]; ok {
-			sum.Add(sum, old.times)
+		if old, ok := out.terms[t.key]; ok {
+			t.times = new(big.Int).Add(t.times, old.times)
 		}
-		if sum.Sign() == 0 {
-			delete(out.terms, k)
+		if t.times.Sign() == 0 {
+			delete(out.terms, t.key)
 			continue
 		}
-		if len(k) > maxKey || sum.BitLen() > maxBits {
+		if len(t.key) > maxKey || t.times.BitLen() > maxBits {
 			return Num{bad: true}
 		}
-		out.terms[k] = term{t.names, sum}
+		out.terms[t.key] = t
 	}
 	if len(out.terms) > maxTerms {
 		return Num{bad: true}
@@ -61,37 +70,42 @@ func build(ts []term) Num {
 	return out
 }
 
-func Big(k *big.Int) Num { return build([]term{{nil, k}}) }
-func Int(k int64) Num    { return Big(big.NewInt(k)) }
+func Big(k *big.Int) Num { return build([]term{named(new(big.Int).Set(k))}) }
+func Int(k int64) Num    { return build([]term{named(big.NewInt(k))}) }
 
 // Name is the value the program calls name.
-func Name(name string) Num { return build([]term{{[]string{"v" + name}, big.NewInt(1)}}) }
+func Name(name string) Num { return build([]term{named(big.NewInt(1), "v"+name)}) }
 
-func (a Num) list() []term {
-	out := make([]term, 0, len(a.terms))
-	for _, t := range a.terms {
-		out = append(out, t)
+func (a Num) Plus(more ...Num) Num {
+	var all []term
+	for _, n := range append([]Num{a}, more...) {
+		if n.bad {
+			return Num{bad: true}
+		}
+		for _, t := range n.terms {
+			all = append(all, t)
+		}
 	}
-	return out
-}
-
-func (a Num) Plus(b Num) Num {
-	if a.bad || b.bad {
-		return Num{bad: true}
-	}
-	return build(append(a.list(), b.list()...))
+	return build(all)
 }
 
 func (a Num) Times(b Num) Num {
 	if a.bad || b.bad || len(a.terms)*len(b.terms) > maxTerms*8 {
 		return Num{bad: true}
 	}
-	var out []term
+	out := make([]term, 0, len(a.terms)*len(b.terms))
 	for _, x := range a.terms {
 		for _, y := range b.terms {
-			names := append(append([]string{}, x.names...), y.names...)
-			sort.Strings(names)
-			out = append(out, term{names, new(big.Int).Mul(x.times, y.times)})
+			t, times := x, new(big.Int).Mul(x.times, y.times)
+			if len(x.names) == 0 {
+				t = y
+			} else if len(y.names) > 0 {
+				names := append(append([]string{}, x.names...), y.names...)
+				sort.Strings(names)
+				t = named(nil, names...)
+			}
+			t.times = times
+			out = append(out, t)
 		}
 	}
 	return build(out)
@@ -122,7 +136,7 @@ func divided(op string, a, b Num) Num {
 	if a.bad || b.bad {
 		return Num{bad: true}
 	}
-	return build([]term{{[]string{op + key([]string{a.text(), b.text()})}, big.NewInt(1)}})
+	return build([]term{named(big.NewInt(1), op+key([]string{a.text(), b.text()}))})
 }
 
 func same(a, b Num) bool {
