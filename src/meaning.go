@@ -345,13 +345,16 @@ type CheckNode struct {
 
 // Mark records one prover path's verdict; any unproven path sticks as unsafe.
 func (c *CheckNode) Mark(ok bool) {
-	if c == nil || c.State == elisionUnsafe {
-		return
-	}
 	if ok {
-		c.State = elisionProven
+		c.markAs(elisionProven)
 	} else {
-		c.State = elisionUnsafe
+		c.markAs(elisionUnsafe)
+	}
+}
+
+func (c *CheckNode) markAs(st elisionState) {
+	if c != nil {
+		c.State = max(c.State, st)
 	}
 }
 
@@ -591,13 +594,7 @@ func (m *Meaning) CommitMarks(marks map[CheckID]elisionState) {
 		return
 	}
 	for id, st := range marks {
-		if c := m.ByID[id]; c != nil {
-			if st == elisionProven {
-				c.Mark(true)
-			} else if st == elisionUnsafe {
-				c.Mark(false)
-			}
-		}
+		m.ByID[id].markAs(st)
 	}
 }
 
@@ -615,7 +612,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		case CheckSliceBounds, CheckStrBounds:
 			if im.Check.State == elisionProven {
 				s.BoundsElided++
-			} else if im.Check.State == elisionUnsafe {
+			} else if im.Check.State.kept() {
 				s.BoundsKept++
 			}
 		case CheckSimdLoadU8x16, CheckSimdLoadU8x32, CheckSimdLoadF32x4, CheckSimdLoadI32x4,
@@ -623,7 +620,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 			CheckSimdStoreU8x16, CheckSimdStoreU8x32, CheckSimdStoreF32x4, CheckSimdStoreI32x4:
 			if im.Check.State == elisionProven {
 				s.SimdElided++
-			} else if im.Check.State == elisionUnsafe {
+			} else if im.Check.State.kept() {
 				s.SimdKept++
 			}
 		}
@@ -639,7 +636,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 			}
 			if am.OverflowCheck.State == elisionProven {
 				s.OverflowElided++
-			} else if am.OverflowCheck.State == elisionUnsafe {
+			} else if am.OverflowCheck.State.kept() {
 				s.OverflowKept++
 			}
 		case "/", "%":
@@ -648,7 +645,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 				if c.State != elisionProven {
 					allProven = false
 				}
-				if c.State == elisionUnsafe {
+				if c.State.kept() {
 					anyUnsafe = true
 				}
 			}
@@ -665,7 +662,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		}
 		if pair[0].State == elisionProven && pair[1].State == elisionProven {
 			s.InvariantsElided++
-		} else if pair[0].State == elisionUnsafe || pair[1].State == elisionUnsafe {
+		} else if pair[0].State.kept() || pair[1].State.kept() {
 			s.InvariantsKept++
 		}
 	}
@@ -675,7 +672,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		}
 		if rm.NilCheck.State == elisionProven {
 			s.NonNullElided++
-		} else if rm.NilCheck.State == elisionUnsafe {
+		} else if rm.NilCheck.State.kept() {
 			s.NonNullKept++
 		}
 	}
@@ -688,7 +685,7 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 			if c.State != elisionProven {
 				allProven = false
 			}
-			if c.State == elisionUnsafe {
+			if c.State.kept() {
 				anyUnsafe = true
 			}
 		}
@@ -704,11 +701,45 @@ func (m *Meaning) SummaryStats() ProofElisionStats {
 		}
 		if c.State == elisionProven {
 			s.StructRulesElided++
-		} else if c.State == elisionUnsafe {
+		} else if c.State.kept() {
 			s.StructRulesKept++
 		}
 	}
+	s.NotConfirmed = m.notConfirmed()
 	return s
+}
+
+// notConfirmed counts the checks that stay only because the separate checker did not confirm the proof.
+func (m *Meaning) notConfirmed() int {
+	n := 0
+	count := func(checks ...*CheckNode) {
+		worst := elisionUnseen
+		for _, c := range checks {
+			if c != nil {
+				worst = max(worst, c.State)
+			}
+		}
+		if worst == elisionUnconfirmed {
+			n++
+		}
+	}
+	for _, im := range m.Indexes {
+		if im != nil {
+			count(im.Check)
+		}
+	}
+	for _, am := range m.Arith {
+		if am != nil {
+			count(append([]*CheckNode{am.OverflowCheck}, am.Checks...)...)
+		}
+	}
+	for _, pair := range m.InvLink {
+		count(pair[0], pair[1])
+	}
+	for _, c := range m.RuleLink {
+		count(c)
+	}
+	return n
 }
 
 // formatCheckFailC formats a C `aion_fail(...)` call from a CheckNode's table entry.

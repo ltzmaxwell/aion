@@ -1091,7 +1091,7 @@ func genCSplit(f *File) (string, string, error) {
 		return "", "", err
 	}
 	if f.Elisions != nil {
-		f.Elisions.Stats = ProofElisionStats{}
+		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.notConfirmed()}
 	}
 	g := &cgen{
 		structs:  make(map[string]*StructDecl),

@@ -775,6 +775,10 @@ func main() {
 		incStore = openIncStore(filePath)
 	}
 	obs, proveStats, diag := proveFileCtxWithCache(context.Background(), f, incStore, needElisions)
+	if cmd == "check" && reportProver && !needElisions && diag == nil {
+		// Saved results do not say which checks are removed; the report counts them.
+		_, _, diag = proveFileCtxWithCache(context.Background(), f, nil, true)
+	}
 	if diag != nil {
 		printDiagnostic(*diag, asJSON)
 		os.Exit(1)

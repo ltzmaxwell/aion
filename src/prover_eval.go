@@ -6,6 +6,8 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+
+	"aionc/proofcheck"
 )
 
 // Expression evaluation: one walk yields an expression's checks, its value and its condition.
@@ -52,7 +54,11 @@ func (p *prover) restore(s pstate) {
 }
 
 // dead reports that the current point cannot be reached.
-func (p *prover) dead() bool { return boxInfeasibleNIA(p.bx, p.facts) }
+// dead reports that no run gets here. A path the checker does not confirm to be dead is walked.
+func (p *prover) dead() bool {
+	r, ok := contradictionNIA(p.bx, p.facts)
+	return ok && proofcheck.Impossible(r.get())
+}
 
 // symVal is the value of an expression at the moment it was evaluated.
 type symVal struct {
@@ -385,12 +391,16 @@ func (p *prover) linFitsIntType(l lin, dstTy string) bool {
 	if !okD {
 		return false
 	}
-	if lo, hi, loInf, hiInf := p.bx.rng(l); !loInf && !hiInf && big.NewInt(lo).Cmp(dlo) >= 0 && big.NewInt(hi).Cmp(dhi) <= 0 {
+	fits := func(low, high []share) bool { // the value is kept only when the checker agrees
+		return proofcheck.Fits("+", numOf(l), proofcheck.Int(0), dstTy, aboveBig(l, dlo, low...).get(), belowBig(l, dhi, high...).get())
+	}
+	if lo, hi, loInf, hiInf := p.bx.rng(l); !loInf && !hiInf && big.NewInt(lo).Cmp(dlo) >= 0 && big.NewInt(hi).Cmp(dhi) <= 0 &&
+		fits(p.bx.lowest(l), p.bx.highest(l)) {
 		return true
 	}
-	bb := buildBigBox(p.bx, p.facts, p.varTypes)
-	lo, hi, loInf, hiInf := bigLinRange(l, bb, p.varTypes)
-	return !loInf && !hiInf && lo.Cmp(dlo) >= 0 && hi.Cmp(dhi) <= 0
+	r := newBigRanger(buildBigBox(p.bx, p.facts, p.varTypes), p.varTypes)
+	lo, hi, loInf, hiInf := r.lin(l, 0)
+	return !loInf && !hiInf && lo.Cmp(dlo) >= 0 && hi.Cmp(dhi) <= 0 && fits(r.lowest(l, 0), r.highest(l, 0))
 }
 
 // toInt is l after conversion to integer type dst; a value that may not fit becomes unknown.
@@ -489,12 +499,16 @@ func (p *prover) tightenToType(r rangedLin) {
 		if a == -1 {
 			min, max = new(big.Int).Neg(max), new(big.Int).Neg(min)
 		}
+		low, high := typed(r.L, r.ty)
+		if a == -1 {
+			low, high = high, low
+		}
 		iv := p.bx.get(v)
 		if min.IsInt64() && (iv.loInf || min.Int64() > iv.lo) {
-			iv.lo, iv.loInf = min.Int64(), false
+			iv.lo, iv.loInf, iv.loWhy = min.Int64(), false, low
 		}
 		if max.IsInt64() && (iv.hiInf || max.Int64() < iv.hi) {
-			iv.hi, iv.hiInf = max.Int64(), false
+			iv.hi, iv.hiInf, iv.hiWhy = max.Int64(), false, high
 		}
 		p.bx[v] = iv
 	}
@@ -581,10 +595,10 @@ func (p *prover) learns(e Expr) bool {
 
 func meet(a, b ival) ival {
 	if !b.loInf && (a.loInf || b.lo > a.lo) {
-		a.lo, a.loInf = b.lo, false
+		a.lo, a.loInf, a.loWhy = b.lo, false, b.loWhy
 	}
 	if !b.hiInf && (a.hiInf || b.hi < a.hi) {
-		a.hi, a.hiInf = b.hi, false
+		a.hi, a.hiInf, a.hiWhy = b.hi, false, b.hiWhy
 	}
 	return a
 }
@@ -726,10 +740,11 @@ func (p *prover) evalIndex(x *IndexExpr) symVal {
 		base = &IdentExpr{Name: x.Base, Span: x.Span}
 	}
 	vals := p.evalAll(append([]Expr{base, x.Index}, x.Rest...)...)
-	inside := len(x.Rest) == 0 && p.checkIndex(vals[0], vals[1])
+	inside, sure := false, false
 	if len(x.Rest) == 0 {
+		inside, sure = p.checkIndex(vals[0], vals[1])
 		if im := p.meaning.Indexes[x]; im != nil {
-			p.markCheck(im.Check, inside)
+			p.markCheck(im.Check, inside, sure)
 		}
 	}
 	p.stopUnless(inside, x, "may be out of range", addGuard)
@@ -742,48 +757,33 @@ func (p *prover) evalIndex(x *IndexExpr) symVal {
 	return p.assumeRule(v)
 }
 
-// checkIndex reports whether idx is certainly inside seq; otherwise the access traps on a bad one.
-func (p *prover) checkIndex(seq, idx symVal) bool {
-	if !seq.hasLen || !idx.hasNum || (seq.ty.Name != "Slice" && seq.ty.Name != "str") || !isIntType(idx.ty.Name) {
-		return false
-	}
-	low := cons{idx.num, ">="}
-	d, ok := safeSubLin(seq.ln, idx.num)
-	if !ok {
-		return false
-	}
-	if d, ok = d.safeAdd(linConst(-1)); !ok {
-		return false
-	}
-	high := cons{d, ">="}
-	lowOK := provesRel(p.bx, p.facts, low)
-	if lowOK && provesRel(p.bx, p.facts, high) {
-		return true
-	}
-	p.guards = append(p.guards, low, high)
-	return false
+// checkIndex reports whether idx is certainly inside seq, and whether the checker confirms it;
+// otherwise the access traps on a bad one.
+func (p *prover) checkIndex(seq, idx symVal) (inside, confirmed bool) {
+	return p.checkSimdRange(seq, idx, 1)
 }
 
-// checkSimdRange reports whether [idx .. idx+width-1] is certainly inside seq.
-func (p *prover) checkSimdRange(seq, idx symVal, width int64) bool {
+// checkSimdRange does the same for [idx .. idx+width-1].
+func (p *prover) checkSimdRange(seq, idx symVal, width int64) (inside, confirmed bool) {
 	if width <= 0 || !seq.hasLen || !idx.hasNum || (seq.ty.Name != "Slice" && seq.ty.Name != "str") || !isIntType(idx.ty.Name) {
-		return false
+		return false, false
 	}
 	low := cons{idx.num, ">="}
 	d, ok := safeSubLin(seq.ln, idx.num)
 	if !ok {
-		return false
+		return false, false
 	}
 	if d, ok = d.safeAdd(linConst(-width)); !ok {
-		return false
+		return false, false
 	}
 	high := cons{d, ">="}
-	lowOK := provesRel(p.bx, p.facts, low)
-	if lowOK && provesRel(p.bx, p.facts, high) {
-		return true
+	if lowWhy, ok := prove(p.bx, p.facts, low); ok {
+		if highWhy, ok := prove(p.bx, p.facts, high); ok {
+			return true, proofcheck.InBounds(numOf(idx.num), numOf(seq.ln), width, lowWhy.get(), highWhy.get())
+		}
 	}
 	p.guards = append(p.guards, low, high)
-	return false
+	return false, false
 }
 
 func (p *prover) evalUnary(x *UnaryExpr) symVal {
@@ -804,14 +804,17 @@ func (p *prover) evalUnary(x *UnaryExpr) symVal {
 		return p.unknownOf(p.typeOf(x, p.look))
 	}
 	am := p.meaning.Arith[x]
-	ty, safe := "", false
+	ty, safe, sure := "", false, false
 	if am != nil && am.Mode == ArithChecked {
 		ty = am.IntType
-		safe = v.hasNum && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, v.num, ty)
-		p.markCheck(am.OverflowCheck, safe)
 	} else if isIntType(v.ty.Name) {
 		ty = v.ty.Name
-		safe = v.hasNum && checkUnaryNegSafe(p.bx, p.facts, p.varTypes, v.num, ty)
+	}
+	if ty != "" && v.hasNum {
+		safe, sure = checkUnaryNegSafe(p.bx, p.facts, p.varTypes, v.num, ty)
+	}
+	if am != nil && am.Mode == ArithChecked {
+		p.markCheck(am.OverflowCheck, safe, sure)
 	}
 	p.stopArith(x, "-", v.ty, safe)
 	if ty == "" {
@@ -996,18 +999,24 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 			p.guards = append(p.guards, cons{b, "!="})
 		}
 		needSafe := p.np != nil || (p.checkMarks != nil && am != nil && am.Mode == ArithChecked && am.IntType == opTy)
-		safe := needSafe && ok && checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy)
+		safe, sure := false, false
+		if needSafe && ok {
+			safe, sure = checkDivModSafe(p.bx, p.facts, p.varTypes, a, b, opTy)
+		}
 		if am != nil && am.Mode == ArithChecked && am.IntType == opTy {
 			for _, chk := range am.Checks {
-				p.markCheck(chk, safe)
+				p.markCheck(chk, safe, sure)
 			}
 		}
 		p.stopArith(x, x.Op, ty, safe)
 	} else {
 		needSafe := p.np != nil || (p.checkMarks != nil && am != nil && am.Mode == ArithChecked && am.IntType == opTy)
-		safe := needSafe && ok && checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy)
+		safe, sure := false, false
+		if needSafe && ok {
+			safe, sure = checkArithNoOverflow(p.bx, p.facts, p.varTypes, x.Op, a, b, opTy)
+		}
 		if am != nil && am.Mode == ArithChecked && am.IntType == opTy {
-			p.markCheck(am.OverflowCheck, safe)
+			p.markCheck(am.OverflowCheck, safe, sure)
 		}
 		p.stopArith(x, x.Op, ty, safe)
 	}
@@ -1023,7 +1032,8 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 
 // shiftRight models a >> s for a >= 0, where it equals division by 2^s.
 func (p *prover) shiftRight(a lin, s int64, leftTy string) (lin, bool) {
-	if !provesRel(p.bx, p.facts, cons{a, ">="}) {
+	aNot, ok := proveSure(p.bx, p.facts, cons{a, ">="})
+	if !ok {
 		return lin{}, false
 	}
 	if a.isConst() {
@@ -1045,18 +1055,33 @@ func (p *prover) shiftRight(a lin, s int64, leftTy string) (lin, bool) {
 	if d, ok := safeSubLin(a, v); ok {
 		addFact(p.bx, &p.facts, cons{d, ">="})
 	}
+	// v is a / 2^s. For s = 63 that number is too large to write down here, so nothing is confirmed.
+	q := quotient{}
+	if s < 63 {
+		q = divide(a, linConst(int64(1)<<uint(s)), aNot, sum(linConst(int64(1)<<uint(s)-1)))
+	}
+	isQuo := func(goal lin, why *reason) lin {
+		if s < 63 {
+			name := registerNIAAtom("div", a, q.b)
+			goal.why = joined(goal, v, way{is: linVar(name), why: why})
+		}
+		return goal
+	}
 	lo, hi, loInf, hiInf := p.bx.rng(a)
 	if !loInf && lo >= 0 {
-		p.bx.tighten(cons{v.add(linConst(-(lo >> uint(s)))), ">="})
+		least := lo >> uint(s)
+		p.bx.narrow(cons{isQuo(v.add(linConst(-least)), q.atLeast(func() proofcheck.Num { return proofcheck.Int(least) }, p.bx.lowest(a)...)), ">="})
 	}
+	_, top := typed(a, leftTy)
+	tops := []share{one(top)}
 	max := int64(math.MaxInt64) >> uint(s)
 	if leftTy == "u64" {
 		max = int64(^uint64(0) >> uint(s))
 	}
 	if !hiInf && hi >= 0 && hi>>uint(s) < max {
-		max = hi >> uint(s)
+		max, tops = hi>>uint(s), p.bx.highest(a)
 	}
-	p.bx.tighten(cons{v.scale(-1).add(linConst(max)), ">="})
+	p.bx.narrow(cons{isQuo(v.scale(-1).add(linConst(max)), q.atMost(func() proofcheck.Num { return proofcheck.Int(max) }, tops...)), ">="})
 	return v, true
 }
 
@@ -1155,8 +1180,11 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 		return p.unknownOf(ty)
 	case isSimdBuiltin(x.Callee):
 		if im := p.meaning.Indexes[x]; im != nil && im.Width > 0 {
-			inside := len(vals) >= 2 && p.checkSimdRange(vals[0], vals[1], int64(im.Width))
-			p.markCheck(im.Check, inside)
+			inside, sure := false, false
+			if len(vals) >= 2 {
+				inside, sure = p.checkSimdRange(vals[0], vals[1], int64(im.Width))
+			}
+			p.markCheck(im.Check, inside, sure)
 			p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 			if isSimdStoreBuiltin(x.Callee) {
 				return numVal(TypeRef{Name: "i64"}, linConst(0))
@@ -1466,6 +1494,22 @@ func (p *prover) keepsValue(e Expr, ty string, look typeLookup) bool {
 	return isWideningIntCast(p.typeOf(e, look).Name, ty)
 }
 
+// sure records in p.doubts a proof that the checker does not confirm; it returns proven unchanged.
+func (p *prover) sure(proven, confirmed bool) bool {
+	if proven && !confirmed {
+		p.doubts++
+	}
+	return proven
+}
+
+// clauseArithOK is clauseArithSafe for a clause that removes no check by itself.
+func (p *prover) clauseArithOK(e Expr, env map[string]lin, look typeLookup, bx box, facts []cons) bool {
+	doubts := p.doubts
+	ok := p.clauseArithSafe(e, env, look, bx, facts)
+	p.doubts = doubts
+	return ok
+}
+
 // clauseArithSafe reports whether evaluating a clause at this point can never trap.
 func (p *prover) clauseArithSafe(e Expr, env map[string]lin, look typeLookup, bx box, facts []cons) bool {
 	switch x := e.(type) {
@@ -1478,7 +1522,7 @@ func (p *prover) clauseArithSafe(e Expr, env map[string]lin, look typeLookup, bx
 				return true
 			}
 			l, ok := linearize(x.X, env)
-			return ok && checkUnaryNegSafe(bx, facts, p.varTypes, l, p.typeOf(x.X, look).Name)
+			return ok && p.sure(checkUnaryNegSafe(bx, facts, p.varTypes, l, p.typeOf(x.X, look).Name))
 		}
 	case *BinaryExpr:
 		if !p.clauseArithSafe(x.Left, env, look, bx, facts) {
@@ -1495,8 +1539,8 @@ func (p *prover) clauseArithSafe(e Expr, env map[string]lin, look typeLookup, bx
 				for _, c := range cs {
 					addFact(bx, &facts, c)
 				}
-				if boxInfeasible(bx, facts) {
-					return true
+				if why, never := contradiction(bx, facts); never {
+					return p.sure(true, proofcheck.Impossible(why.get()))
 				}
 			}
 		}
@@ -1512,13 +1556,13 @@ func (p *prover) clauseArithSafe(e Expr, env map[string]lin, look typeLookup, bx
 				return false
 			}
 			if x.Op == "/" || x.Op == "%" {
-				return checkDivModSafe(bx, facts, p.varTypes, a, b, ty)
+				return p.sure(checkDivModSafe(bx, facts, p.varTypes, a, b, ty))
 			}
-			if checkArithNoOverflow(bx, facts, p.varTypes, x.Op, a, b, ty) {
+			if p.sure(checkArithNoOverflow(bx, facts, p.varTypes, x.Op, a, b, ty)) {
 				return true
 			}
 			res, ok := linearize(x, env)
-			return ok && p.knownInRange(res, ty, bx, facts)
+			return ok && p.sure(p.knownInRange(res, ty, bx, facts))
 		}
 	case *CallExpr:
 		for _, a := range x.Args {
@@ -1532,35 +1576,60 @@ func (p *prover) clauseArithSafe(e Expr, env map[string]lin, look typeLookup, bx
 
 // knownInRange uses results the program itself already computed without trapping:
 // l is in range when it lies between two such values of the same type.
-func (p *prover) knownInRange(l lin, ty string, bx box, facts []cons) bool {
+func (p *prover) knownInRange(l lin, ty string, bx box, facts []cons) (proven, confirmed bool) {
+	tlo, thi, _, ok := intTypeBigBounds(ty)
+	if !ok {
+		return false, false
+	}
+	fits := func(low, high *reason) (bool, bool) {
+		return true, proofcheck.Fits("+", numOf(l), proofcheck.Int(0), ty, low.get(), high.get())
+	}
+	var low, high *reason
 	lo, hi := false, false
 	for _, r := range p.ranged {
 		if r.ty != ty {
 			continue
 		}
+		least, most := typed(r.L, ty)
 		if linEqual(r.L, l) {
-			return true
+			return fits(least, most)
 		}
 		if !hi {
 			if d, ok := safeSubLin(r.L, l); ok {
-				hi = provesRel(bx, facts, cons{d, ">="})
+				var why *reason
+				why, hi = prove(bx, facts, cons{d, ">="})
+				high = belowBig(l, thi, one(why), one(most))
 			}
 		}
 		if !lo {
 			if d, ok := safeSubLin(l, r.L); ok {
-				lo = provesRel(bx, facts, cons{d, ">="})
+				var why *reason
+				why, lo = prove(bx, facts, cons{d, ">="})
+				low = aboveBig(l, tlo, one(why), one(least))
 			}
 		}
 	}
 	if lo && hi {
-		return true
+		return fits(low, high)
 	}
-	tlo, thi, _, ok := intTypeBigBounds(ty)
-	if !ok || (!lo && !hi) {
-		return false
+	if !lo && !hi {
+		return false, false
 	}
-	blo, bhi, loInf, hiInf := bigLinRange(l, buildBigBox(bx, facts, p.varTypes), p.varTypes)
-	return (lo || (!loInf && blo.Cmp(tlo) >= 0)) && (hi || (!hiInf && bhi.Cmp(thi) <= 0))
+	r := newBigRanger(buildBigBox(bx, facts, p.varTypes), p.varTypes)
+	blo, bhi, loInf, hiInf := r.lin(l, 0)
+	if !lo {
+		if loInf || blo.Cmp(tlo) < 0 {
+			return false, false
+		}
+		low = aboveBig(l, tlo, r.lowest(l, 0)...)
+	}
+	if !hi {
+		if hiInf || bhi.Cmp(thi) > 0 {
+			return false, false
+		}
+		high = belowBig(l, thi, r.highest(l, 0)...)
+	}
+	return fits(low, high)
 }
 
 func joinCons(cs []cons) string {
@@ -1611,7 +1680,7 @@ func (p *prover) checkCall(x *CallExpr, callee *FnDecl, pre map[string]lin) {
 		}
 		if proven {
 			ob.Status = "proven"
-			if !p.clauseArithSafe(ct.Expr, pre, look, p.bx, p.facts) {
+			if !p.clauseArithOK(ct.Expr, pre, look, p.bx, p.facts) {
 				ob.Formula += mayTrapNote
 			}
 		} else if ok && ct.Kind == "requires" && p.clauseChecked(ct.Expr, callee) {
@@ -1704,8 +1773,9 @@ func (p *prover) proofAssert(x *CallExpr) {
 		return
 	}
 	ob.Formula = joinCons(cs)
-	for _, c := range cs {
-		if !provesRel(p.bx, p.facts, c) {
+	for i, c := range cs {
+		// The program does not test this clause, so what follows from it rests on its proof.
+		if cs[i].L.why, ok = prove(p.bx, p.facts, c); !ok {
 			p.fail(&Diagnostic{ErrorCode: "E301_CONTRACT_VIOLATION", File: p.file, Span: x.Span,
 				Message: fmt.Sprintf("proof_assert failed in %q: cannot prove (%s)", p.fn.Name, ob.Formula)})
 			p.obs = append(p.obs, ob)
@@ -1713,7 +1783,7 @@ func (p *prover) proofAssert(x *CallExpr) {
 		}
 	}
 	for _, c := range cs {
-		addFact(p.bx, &p.facts, c)
+		learn(p.bx, &p.facts, c)
 	}
 	ob.Status = "proven" // erased at run time, so its own arithmetic cannot trap
 	p.obs = append(p.obs, ob)

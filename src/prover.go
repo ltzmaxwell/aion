@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"aionc/proofcheck"
 )
 
 // Decidable core: contracts are linearized over i64 params and checked
@@ -16,8 +18,9 @@ import (
 // two non-constant forms become opaque atoms; anything else is "unknown".
 
 type lin struct {
-	c map[string]int64
-	k int64
+	c   map[string]int64
+	k   int64
+	why *reason // in a fact: why it holds; empty elsewhere
 }
 
 func linConst(k int64) lin  { return lin{c: map[string]int64{}, k: k} }
@@ -458,9 +461,16 @@ func negConstraints(e Expr, env map[string]lin) ([]cons, bool) {
 
 // boxInfeasible reports whether (bx, facts) is statically contradictory (unreachable branch).
 func boxInfeasible(bx box, facts []cons) bool {
+	_, ok := contradiction(bx, facts)
+	return ok
+}
+
+// contradiction is boxInfeasible with the reason, which says that -1 >= 0.
+func contradiction(bx box, facts []cons) (*reason, bool) {
+	never := linConst(-1)
 	for _, iv := range bx {
 		if !iv.loInf && !iv.hiInf && iv.lo > iv.hi {
-			return true
+			return sum(never, one(iv.loWhy), one(iv.hiWhy)), true
 		}
 	}
 	for _, f := range facts {
@@ -468,15 +478,18 @@ func boxInfeasible(bx box, facts []cons) bool {
 			switch f.op {
 			case ">=":
 				if f.L.k < 0 {
-					return true
+					return sum(never, one(f.L.why)), true
 				}
 			case "==":
-				if f.L.k != 0 {
-					return true
+				if f.L.k < 0 {
+					return sum(never, one(f.L.why)), true
+				}
+				if f.L.k > 0 {
+					return sum(never, one(f.L.why.other())), true
 				}
 			case "!=":
 				if f.L.k == 0 {
-					return true
+					return sum(never, one(offZero(sum(f.L), f.L.why))), true
 				}
 			}
 		} else {
@@ -484,20 +497,24 @@ func boxInfeasible(bx box, facts []cons) bool {
 			switch f.op {
 			case ">=":
 				if !hiInf && hi < 0 {
-					return true
+					return sum(never, append(bx.highest(f.L), one(f.L.why))...), true
 				}
 			case "==":
-				if (!li && lo > 0) || (!hiInf && hi < 0) {
-					return true
+				if !hiInf && hi < 0 {
+					return sum(never, append(bx.highest(f.L), one(f.L.why))...), true
+				}
+				if !li && lo > 0 {
+					return sum(never, append(bx.lowest(f.L), one(f.L.why.other()))...), true
 				}
 			case "!=":
 				if !li && !hiInf && lo == 0 && hi == 0 {
-					return true
+					atLeast1 := offZero(sum(f.L, bx.lowest(f.L)...), f.L.why)
+					return sum(never, append(bx.highest(f.L), one(atLeast1))...), true
 				}
 			}
 		}
 	}
-	return false
+	return nil, false
 }
 
 func hasNIAVar(l lin) bool {
@@ -509,17 +526,14 @@ func hasNIAVar(l lin) bool {
 	return false
 }
 
-func boxInfeasibleNIA(bx box, facts []cons) bool {
-	if boxInfeasible(bx, facts) {
-		return true
+func contradictionNIA(bx box, facts []cons) (*reason, bool) {
+	if r, ok := contradiction(bx, facts); ok {
+		return r, true
 	}
 	if len(facts) <= 160 && hasAnyNIA(bx, facts, cons{}) {
-		nbx, nfacts := augmentNIA(bx, facts, cons{})
-		if boxInfeasible(nbx, nfacts) {
-			return true
-		}
+		return contradiction(augmentNIA(bx, facts, cons{}))
 	}
-	return false
+	return nil, false
 }
 
 func cloneBox(b box) box {
@@ -547,22 +561,32 @@ func cloneEnv(e map[string]lin) map[string]lin {
 	return r
 }
 
+// addFact adds what the program itself says at this point.
 func addFact(bx box, facts *[]cons, c cons) {
+	c.L.why = given(c)
+	learn(bx, facts, c)
+}
+
+// learn adds a fact with the reason it carries; without one, nothing built on it is confirmed.
+func learn(bx box, facts *[]cons, c cons) {
 	if c.op == "!=" {
 		// A value that cannot be 0 and cannot be on one side of 0 is on the other side.
 		lo, hi, loInf, hiInf := bx.rng(c.L)
 		if d, ok := c.L.safeAdd(linConst(-1)); ok && !loInf && lo == 0 {
+			d.why = offZero(sum(c.L, bx.lowest(c.L)...), c.L.why)
 			c = cons{d, ">="}
 		} else if n, ok := c.L.safeScale(-1); ok && !hiInf && hi == 0 {
 			if d, ok := n.safeAdd(linConst(-1)); ok {
+				d.why = offZero(sum(n, bx.highest(c.L)...), c.L.why)
 				c = cons{d, ">="}
 			}
 		}
 	}
-	bx.tighten(c)
+	bx.narrow(c)
 	if c.op == "==" {
 		*facts = append(*facts, cons{c.L, ">="}, c)
 		if neg, ok := c.L.safeScale(-1); ok {
+			neg.why = c.L.why.other()
 			*facts = append(*facts, cons{neg, ">="})
 		}
 	} else {
@@ -601,11 +625,13 @@ func propagateBox(bx box, facts []cons) {
 				iv := bx.get(v)
 				if a == 1 && (iv.loInf || bound > iv.lo) {
 					iv.lo, iv.loInf = bound, false
+					iv.loWhy = above(linVar(v), bound, append(bx.highest(rest), one(f.L.why))...)
 					bx[v] = iv
 					changed = true
 				}
 				if a == -1 && (iv.hiInf || bound < iv.hi) {
 					iv.hi, iv.hiInf = bound, false
+					iv.hiWhy = below(linVar(v), bound, append(bx.highest(rest), one(f.L.why))...)
 					bx[v] = iv
 					changed = true
 				}
@@ -711,19 +737,28 @@ func (a lin) safeAdd(b lin) (lin, bool) {
 
 // provesRel soundly checks whether bx + facts imply c (fast QF_LIA core + sound QF_NIA/div/mod axioms).
 func provesRel(bx box, facts []cons, c cons) bool {
-	if provesRelCore(bx, facts, c) {
-		return true
+	_, ok := prove(bx, facts, c)
+	return ok
+}
+
+// prove is provesRel with the reason.
+func prove(bx box, facts []cons, c cons) (*reason, bool) {
+	if r, ok := proveCore(bx, facts, c); ok {
+		return r, true
 	}
 	if hasAnyNIA(bx, facts, c) {
 		nbx, nfacts := augmentNIA(bx, facts, c)
-		if provesRelCore(nbx, nfacts, c) {
-			return true
-		}
+		return proveCore(nbx, nfacts, c)
 	}
-	return false
+	return nil, false
 }
 
-// provesRelCore soundly checks whether bx + linear facts imply c.
+// proveSure is prove that also asks the checker, for a proof that changes how the rest is read.
+func proveSure(bx box, facts []cons, c cons) (*reason, bool) {
+	r, ok := prove(bx, facts, c)
+	return r, ok && confirms(c, r)
+}
+
 func sharesVar(a, b map[string]int64) bool {
 	if len(a) > len(b) {
 		a, b = b, a
@@ -737,13 +772,27 @@ func sharesVar(a, b map[string]int64) bool {
 }
 
 func provesRelCore(bx box, facts []cons, c cons) bool {
-	if bx.proves(c) {
-		return true
+	_, ok := proveCore(bx, facts, c)
+	return ok
+}
+
+// proveCore soundly checks whether bx + linear facts imply c.
+func proveCore(bx box, facts []cons, c cons) (*reason, bool) {
+	if r, ok := bx.why(c); ok {
+		return r, true
 	}
 	switch c.op {
 	case "==":
 		neg, ok := c.L.safeScale(-1)
-		return ok && provesRelCore(bx, facts, cons{c.L, ">="}) && provesRelCore(bx, facts, cons{neg, ">="})
+		if !ok {
+			return nil, false
+		}
+		ge, ok := proveCore(bx, facts, cons{c.L, ">="})
+		if !ok {
+			return nil, false
+		}
+		le, ok := proveCore(bx, facts, cons{neg, ">="})
+		return equal(ge, le), ok
 	case ">=":
 		// Sound integer rounding cut (Chvatal-Gomory): for integer L, k*L + (k-1) >= 0 <=> L >= 0.
 		for _, scale := range []int64{1, 2, 3, 4} {
@@ -755,8 +804,13 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 			if !ok2 {
 				continue
 			}
+			// c.L times scale, plus scale-1, is left over the parts and what the box says of the rest.
+			found := func(rest lin, parts ...share) (*reason, bool) {
+				goal := func() proofcheck.Num { return numOf(c.L) }
+				return sumAs(goal, big.NewInt(scale), append(bx.lowest(rest), parts...)...), true
+			}
 			if scale > 1 && bx.proves(cons{target, ">="}) {
-				return true
+				return found(target)
 			}
 			for _, f := range facts {
 				if f.op != ">=" || (len(target.c) > 0 && !sharesVar(target.c, f.L.c)) {
@@ -791,7 +845,7 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 						continue
 					}
 					if bx.proves(cons{rem, ">="}) {
-						return true
+						return found(rem, share{n: mult, why: f.L.why})
 					}
 					if mult != 1 {
 						continue
@@ -806,7 +860,7 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 						}
 						rem2, ok6 := rem.safeAdd(negG)
 						if ok6 && bx.proves(cons{rem2, ">="}) {
-							return true
+							return found(rem2, one(f.L.why), one(g.L.why))
 						}
 					}
 				}
@@ -815,19 +869,23 @@ func provesRelCore(bx box, facts []cons, c cons) bool {
 	case "!=":
 		for _, f := range facts {
 			if f.op == "!=" && sameOrOpposite(f.L, c.L) {
-				return true
+				return f.L.why, true
 			}
 		}
-		if l1, ok := c.L.safeAdd(linConst(-1)); ok && provesRelCore(bx, facts, cons{l1, ">="}) {
-			return true
+		if l1, ok := c.L.safeAdd(linConst(-1)); ok {
+			if r, ok := proveCore(bx, facts, cons{l1, ">="}); ok {
+				return outside(c.L, r), true
+			}
 		}
 		if neg, ok := c.L.safeScale(-1); ok {
-			if l2, ok2 := neg.safeAdd(linConst(-1)); ok2 && provesRelCore(bx, facts, cons{l2, ">="}) {
-				return true
+			if l2, ok2 := neg.safeAdd(linConst(-1)); ok2 {
+				if r, ok := proveCore(bx, facts, cons{l2, ">="}); ok {
+					return outside(c.L, r), true
+				}
 			}
 		}
 	}
-	return false
+	return nil, false
 }
 
 // sameOrOpposite reports whether a and b, or a and -b, are the same form: one is 0 only when the other is.
@@ -865,6 +923,7 @@ func refutesRel(bx box, facts []cons, c cons) bool {
 type ival struct {
 	lo, hi       int64
 	loInf, hiInf bool
+	loWhy, hiWhy *reason // why the value is at least lo, at most hi
 }
 
 var unbounded = ival{loInf: true, hiInf: true}
@@ -980,7 +1039,14 @@ func (bx box) refutes(c cons) bool {
 	return !li && !hinf && lo.Sign() == 0 && hi.Sign() == 0
 }
 
+// tighten narrows the range of a value by what the program itself says of it.
 func (bx box) tighten(c cons) {
+	c.L.why = given(c)
+	bx.narrow(c)
+}
+
+// narrow does the same with the reason c carries.
+func (bx box) narrow(c cons) {
 	if len(c.L.c) != 1 || c.op == "!=" {
 		return
 	}
@@ -993,11 +1059,15 @@ func (bx box) tighten(c cons) {
 			return
 		}
 		iv := bx.get(v)
+		low, high := c.L.why, c.L.why.other()
+		if a == -1 {
+			low, high = high, low
+		}
 		if (a == 1 || c.op == "==") && (iv.loInf || bound > iv.lo) {
-			iv.lo, iv.loInf = bound, false
+			iv.lo, iv.loInf, iv.loWhy = bound, false, low
 		}
 		if (a == -1 || c.op == "==") && (iv.hiInf || bound < iv.hi) {
-			iv.hi, iv.hiInf = bound, false
+			iv.hi, iv.hiInf, iv.hiWhy = bound, false, high
 		}
 		bx[v] = iv
 	}
@@ -1048,6 +1118,7 @@ type prover struct {
 	obs            []Obligation
 	diag           *Diagnostic
 	fresh          int
+	doubts         int // proofs the separate checker did not confirm, see sure
 
 	// Current function.
 	fn            *FnDecl
@@ -1180,19 +1251,19 @@ func proveFileCtx(ctx context.Context, f *File) ([]Obligation, *Diagnostic) {
 	return obs, d
 }
 
-// markCheck records one prover path's verdict for chk (unsafe sticks).
-func (p *prover) markCheck(chk *CheckNode, ok bool) {
+// markCheck records one prover path's verdict for chk: the check is removed only when every path
+// proves it and the separate checker confirms each of those proofs.
+func (p *prover) markCheck(chk *CheckNode, proven, confirmed bool) {
 	if p == nil || p.checkMarks == nil || chk == nil || chk.ID == 0 {
 		return
 	}
-	if p.checkMarks[chk.ID] == elisionUnsafe {
-		return
+	st := elisionUnsafe
+	if proven && confirmed {
+		st = elisionProven
+	} else if proven {
+		st = elisionUnconfirmed
 	}
-	if ok {
-		p.checkMarks[chk.ID] = elisionProven
-	} else {
-		p.checkMarks[chk.ID] = elisionUnsafe
-	}
+	p.checkMarks[chk.ID] = max(p.checkMarks[chk.ID], st)
 }
 
 // mergeCheckMarks folds per-function marks into p.checkMarks preserving unsafe dominance.
@@ -1201,14 +1272,7 @@ func (p *prover) mergeCheckMarks(src map[CheckID]elisionState) {
 		return
 	}
 	for id, st := range src {
-		if p.checkMarks[id] == elisionUnsafe {
-			continue
-		}
-		if st == elisionProven {
-			p.checkMarks[id] = elisionProven
-		} else if st == elisionUnsafe {
-			p.checkMarks[id] = elisionUnsafe
-		}
+		p.checkMarks[id] = max(p.checkMarks[id], st)
 	}
 }
 
@@ -1789,7 +1853,7 @@ func (p *prover) judgeEnsures(fn *FnDecl) {
 				}
 				if st != "proven" {
 					allProven = false
-				} else if !p.clauseArithSafe(ct.Expr, env, clauseLook(fn), rp.bx, rp.facts) {
+				} else if !p.clauseArithOK(ct.Expr, env, clauseLook(fn), rp.bx, rp.facts) {
 					mayTrap = true
 				}
 			}

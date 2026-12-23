@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"aionc/proofcheck"
 )
 
 // Struct rules in the built-in prover: each check of codegen_rules.go is judged at the same point.
@@ -42,7 +44,7 @@ func (p *prover) judgePart(e Expr, env map[string]lin, bx box, facts []cons) (st
 			if refutesRel(bx, facts, c) {
 				return ruleBroken, cs
 			}
-			if !provesRel(bx, facts, c) {
+			if r, ok := prove(bx, facts, c); !p.sure(ok, ok && confirms(c, r)) {
 				status = ruleUnknown
 			}
 		}
@@ -74,8 +76,8 @@ func (p *prover) judgePart(e Expr, env map[string]lin, bx box, facts []cons) (st
 		for _, c := range given {
 			addFact(sb, &sf, c)
 		}
-		if boxInfeasible(sb, sf) {
-			return true
+		if why, never := contradiction(sb, sf); never {
+			return p.sure(true, proofcheck.Impossible(why.get()))
 		}
 		st, _ := p.judgePart(goal, env, sb, sf)
 		return st == ruleProven
@@ -133,6 +135,13 @@ func worseRule(a, b string) string {
 	return ruleProven
 }
 
+// markRule removes the check of a rule when no proof since the last mark was left in doubt: the
+// caller may have judged other parts first. Doubts about something else only keep a check.
+func (p *prover) markRule(chk *CheckNode, proven bool) {
+	p.markCheck(chk, proven, p.doubts == 0)
+	p.doubts = 0
+}
+
 // checkRule judges one check of v's rule. also is the verdict on everything else the check covers.
 func (p *prover) checkRule(key ruleKey, v symVal, sp Span, where, also string) {
 	sd := p.structs[v.ty.Name]
@@ -151,7 +160,7 @@ func (p *prover) checkRule(key ruleKey, v symVal, sp Span, where, also string) {
 		return
 	}
 	proven := status != ruleUnknown && also == ruleProven
-	p.markCheck(p.meaning.RuleLink[key], proven)
+	p.markRule(p.meaning.RuleLink[key], proven)
 	p.ruleObligation(sd, sp, joinCons(stated), proven)
 	if !proven {
 		p.later = append(p.later, stated...) // the run-time check stops the program otherwise
@@ -313,7 +322,7 @@ func (p *prover) checkZero(key ruleKey, ty TypeRef, sp Span, certain bool, what 
 		})
 		return
 	}
-	p.markCheck(p.meaning.RuleLink[key], st == ruleProven)
+	p.markRule(p.meaning.RuleLink[key], st == ruleProven)
 	if sd := p.structs[p.firstRuledIn(ty)]; sd != nil {
 		p.ruleObligation(sd, sp, "zero value", st == ruleProven)
 	}
@@ -425,7 +434,7 @@ func (p *prover) litRules(x *StructLitExpr, sd *StructDecl, v symVal) {
 	if p.ruled(v.ty) != nil {
 		p.checkRule(key, v, x.Span, "for this literal", also)
 	} else if omitted != "" {
-		p.markCheck(p.meaning.RuleLink[key], also == ruleProven)
+		p.markRule(p.meaning.RuleLink[key], also == ruleProven)
 		p.incomplete = p.incomplete || also != ruleProven
 		if also != ruleProven {
 			p.stop(byViperFn, nil, x.Span, fmt.Sprintf("the struct invariant of %s is not proven for the omitted field %q", inner, omitted), "give the field a value")
@@ -463,7 +472,7 @@ func (p *prover) endWiths(depth int, returning bool, sp Span) {
 	for i := len(p.withEnds) - 1; i >= depth; i-- {
 		w := p.withEnds[i]
 		if returning && p.deferEff != nil && !p.deferEff.empty() {
-			p.markCheck(p.meaning.RuleLink[ruleKey{node: w.stmt}], false)
+			p.markRule(p.meaning.RuleLink[ruleKey{node: w.stmt}], false)
 			p.keptRule(p.structs[w.ty.Name], sp)
 			continue
 		}
