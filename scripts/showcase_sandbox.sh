@@ -94,13 +94,18 @@ func main(os OS) i64 {
     io := os.io()
     d := os.dir(".")
     raw := d.read_str("report.json")
-    v, err := json.Parse(raw)
-    assert(err.Code == 0)
-    ev, ok := v.Get("engine")
-    assert(ok)
-    s, ok2 := ev.AsStr()
-    assert(ok2)
-    io.println("PARSED=" + strings.ToUpper(s))
+    match json.Parse(raw) {
+        Ok(v) => {
+            ev, ok := v.Get("engine")
+            assert(ok)
+            s, ok2 := ev.AsStr()
+            assert(ok2)
+            io.println("PARSED=" + strings.ToUpper(s))
+        }
+        Err(_) => {
+            assert(false)
+        }
+    }
     return 0
 }
 """
