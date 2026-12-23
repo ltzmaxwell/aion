@@ -7,6 +7,7 @@ func arg_slot_in_bounds(idx i64, nargs i64) i64
     requires nargs >= 0
     ensures result >= 0
     ensures result <= 1
+    ensures result == 0 || idx < nargs
 {
     if idx < nargs {
         proof_assert(idx < nargs)
@@ -17,6 +18,7 @@ func arg_slot_in_bounds(idx i64, nargs i64) i64
 
 func next_arg_index(idx i64) i64
     requires idx >= 0
+    requires idx < 9223372036854775807
     ensures result == idx + 1
     ensures result >= 1
 {
@@ -156,7 +158,9 @@ func SprintHex(v i64, upper bool) str {
     }
     var out []u8 = make([]u8, 0)
     var i i64 = len(rev) - 1
-    for i >= 0 {
+    for i >= 0
+        invariant i < len(rev)
+    {
         push(mut out, rev[i])
         i = i - 1
     }

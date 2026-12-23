@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"sort"
 	"strings"
 )
 
@@ -822,18 +823,46 @@ func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin,
 	return false
 }
 
-// inferCountingLoopFacts soundly infers lower-bound invariants (v >= c) for loops without
-// explicit `invariant` clauses when `v` has a proven lower bound `c` at loop entry and is
-// strictly monotonically non-decreasing inside the loop body (`v = v + k` with k >= 0,
-// and never mutated anywhere else in `s.Body`).
-func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
-	inferred := map[string]int64{}
+type inferredRelUpper struct {
+	varKey  string
+	target  lin   // immutable entry linear expression for loop-invariant target
+	minDiff int64 // target - var >= minDiff
+}
+
+type inferredLoopFacts struct {
+	low  map[string]int64   // var >= c (strictly monotonically non-decreasing)
+	high map[string]int64   // var <= c (strictly monotonically non-increasing)
+	rel  []inferredRelUpper // target - var >= minDiff (monotonically non-increasing var, unmodified target)
+}
+
+// inferCountingLoopFacts soundly infers monotonic loop bounds for loops without explicit `invariant` clauses:
+//   - lower bounds `v >= c` when `v` only executes checked `v = v + k` (k >= 0)
+//   - upper bounds `v <= c` and symbolic `target - v >= minDiff` (e.g. `len(xs) - i >= 1`)
+//     when `v` only executes checked `v = v - k` (k >= 0) and `target` is unmodified in the loop.
+func (p *prover) inferCountingLoopFacts(s *WhileStmt, eff *effects) inferredLoopFacts {
+	out := inferredLoopFacts{
+		low:  map[string]int64{},
+		high: map[string]int64{},
+	}
 	assigned := map[string]bool{}
 	collectAssigned(s.Body, assigned)
 	unsafeMut := map[string]bool{}
 	collectUnsafeMutVars(s.Body, p.funcs, unsafeMut)
 	collectUnsafeMutVars([]Stmt{&ExprStmt{Expr: s.Cond}}, p.funcs, unsafeMut)
+
+	var envKeys []string
+	for k := range p.env {
+		envKeys = append(envKeys, k)
+	}
+	sort.Strings(envKeys)
+
+	var names []string
 	for name := range assigned {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
 		v := p.lookVar(name)
 		if v == nil || v.shared || unsafeMut[name] || p.byRefCaptured[name] || p.unstable[v.key] {
 			continue
@@ -842,21 +871,148 @@ func (p *prover) inferCountingLoopFacts(s *WhileStmt) map[string]int64 {
 		if !ok || !isIntType(v.ty.Name) {
 			continue
 		}
-		lo, _, loInf, _ := p.bx.rng(l)
-		if loInf || !onlyMonotonicInc(s.Body, name, v.ty.Name) {
+		isInc := onlyMonotonicInc(s.Body, name, v.ty.Name)
+		isDec := !isInc && onlyMonotonicDec(s.Body, name, v.ty.Name)
+		if !isInc && !isDec {
 			continue
 		}
-		// Besides those increments, nothing in the loop may write it.
+		// Besides those monotonic updates, nothing in the loop may write it.
 		others := p.effectsOf(func(es *effScan) {
 			es.skip = name
 			es.expr(s.Cond)
 			es.stmts(s.Body)
 		})
-		if !p.hits(others, v.key) {
-			inferred[v.key] = lo
+		if p.hits(others, v.key) {
+			continue
+		}
+		if isInc {
+			lo, _, loInf, _ := p.bx.rng(l)
+			if !loInf {
+				out.low[v.key] = lo
+			}
+			continue
+		}
+		// Monotonically decreasing checked counter: v = v - k (k >= 0).
+		_, hi, _, hiInf := p.bx.rng(l)
+		if !hiInf {
+			out.high[v.key] = hi
+		}
+		// Also infer symbolic relational upper bounds `target - v >= minDiff` against
+		// any loop-invariant local integer or sequence length `len(xs)` untouched by `eff`.
+		for _, tk := range envKeys {
+			if tk == v.key || p.unstable[tk] || p.hits(eff, tk) || strings.Contains(tk, "[") {
+				continue
+			}
+			root := tk
+			if strings.HasPrefix(root, "len(") && strings.HasSuffix(root, ")") {
+				root = root[4 : len(root)-1]
+			}
+			if dot := strings.IndexByte(root, '.'); dot >= 0 {
+				root = root[:dot]
+			}
+			tv := p.lookVar(root)
+			if tv == nil || tv.shared || unsafeMut[root] || p.byRefCaptured[root] || p.unstable[tv.key] || p.hits(eff, tv.key) {
+				continue
+			}
+			tl := p.env[tk]
+			diff, ok := safeSubLin(tl, l)
+			if !ok {
+				continue
+			}
+			minDiff, _, loInf, _ := p.bx.rng(diff)
+			if !loInf {
+				out.rel = append(out.rel, inferredRelUpper{
+					varKey:  v.key,
+					target:  tl,
+					minDiff: minDiff,
+				})
+			}
 		}
 	}
-	return inferred
+	return out
+}
+
+// onlyMonotonicDec reports whether every write to `v` in `stmts` is strictly checked `v = v - k`
+// for a non-negative signed literal k of v's integer type ty (and no shadowing or MultiAssign).
+func onlyMonotonicDec(stmts []Stmt, v, ty string) bool {
+	sawDec := false
+	var walk func([]Stmt) bool
+	walk = func(ss []Stmt) bool {
+		for _, st := range ss {
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Name == v {
+					return false
+				}
+			case *MultiVarDeclStmt:
+				for _, nm := range s.Names {
+					if nm == v {
+						return false
+					}
+				}
+			case *MultiAssignStmt:
+				for _, nm := range s.Names {
+					if nm == v {
+						return false
+					}
+				}
+			case *AssignStmt:
+				if s.Name == v {
+					b, ok := s.Value.(*BinaryExpr)
+					if !ok || b.Op != "-" {
+						return false
+					}
+					if id, ok := b.Left.(*IdentExpr); ok && id.Name == v {
+						if lit, ok := b.Right.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 && intLitFitsType(lit.Val, ty) {
+							sawDec = true
+							continue
+						}
+					}
+					return false
+				}
+			case *IfStmt:
+				if !walk(s.Then) || !walk(s.Else) {
+					return false
+				}
+			case *WhileStmt:
+				if !walk(s.Body) {
+					return false
+				}
+			case *RegionStmt:
+				if !walk(s.Body) {
+					return false
+				}
+			case *WithStmt:
+				if s.Name == v || !walk(s.Body) {
+					return false
+				}
+			case *MatchStmt:
+				for _, arm := range s.Arms {
+					if arm.Binding == v || !walk(arm.Body) {
+						return false
+					}
+				}
+			case *SwitchStmt:
+				for _, sc := range s.Cases {
+					if !walk(sc.Body) {
+						return false
+					}
+				}
+			case *DeferStmt:
+				if !walk([]Stmt{s.Stmt}) {
+					return false
+				}
+			default:
+				as := map[string]bool{}
+				collectAssigned([]Stmt{st}, as)
+				if as[v] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return walk(stmts) && sawDec
 }
 
 // onlyMonotonicInc reports whether every write to `v` in `stmts` is strictly `v = v + k`
@@ -933,6 +1089,12 @@ func onlyMonotonicInc(stmts []Stmt, v, ty string) bool {
 				}
 			case *DeferStmt:
 				if !walk([]Stmt{s.Stmt}) {
+					return false
+				}
+			default:
+				as := map[string]bool{}
+				collectAssigned([]Stmt{st}, as)
+				if as[v] {
 					return false
 				}
 			}
