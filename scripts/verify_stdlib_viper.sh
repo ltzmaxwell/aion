@@ -17,11 +17,11 @@ fi
 TMP_CERTS="$(mktemp -d)"
 trap 'rm -rf "$TMP_CERTS"' EXIT
 
-# Topological order across 40 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
+# Topological order across 45 whole stdlib packages (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3).
 # Each package emits its Viper-verified certificate into $TMP_CERTS so downstream
 # packages consume genuine Silicon-certified `--dep-cert` contracts.
 PKGS=(
-    # Tier 0: zero stdlib dependencies (22 packages)
+    # Tier 0: zero stdlib dependencies (25 packages)
     "slices"
     "result"
     "errors"
@@ -44,7 +44,10 @@ PKGS=(
     "simd"
     "time"
     "fmt"
-    # Tier 1: imports Tier 0 packages (13 packages)
+    "ws"
+    "hash"
+    "bigint"
+    # Tier 1: imports Tier 0 packages (14 packages)
     "collections"
     "rand"
     "context"
@@ -58,11 +61,13 @@ PKGS=(
     "path"
     "url"
     "template"
-    # Tier 2: imports Tier 0 + Tier 1 packages (4 packages)
+    "toml"
+    # Tier 2: imports Tier 0 + Tier 1 packages (5 packages)
     "fs"
     "sync"
     "bytes"
     "bufio"
+    "net"
     # Tier 3: imports Tier 0 + Tier 1 + Tier 2 packages (1 package)
     "cap"
 )

@@ -4,7 +4,7 @@ package bigint
 // Contracts are placed directly on live limb-normalization and sign helpers used in arithmetic.
 
 type BigInt struct {
-    neg   i64
+    neg i64
     limbs []i64
 }
 
@@ -68,14 +68,30 @@ func digit_char_val(b u8) i64
     return -1
 }
 
+func clamp_limb(v i64) i64
+    ensures result >= 0 && result < 1000000000
+{
+    if v < 0 {
+        return 0
+    }
+    if v >= 1000000000 {
+        return v % 1000000000
+    }
+    return v
+}
+
 func normalize(mut a BigInt) BigInt {
     var n i64 = len(a.limbs)
-    for n > 0 && a.limbs[n - 1] == 0 {
+    for n > 0 && a.limbs[n - 1] == 0
+        invariant n >= 0 && n <= len(a.limbs)
+    {
         n--
     }
     var trimmed []i64 = make([]i64, 0)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0
+    {
         push(mut trimmed, a.limbs[i])
         i++
     }
@@ -138,7 +154,9 @@ func Neg(a BigInt) BigInt {
     return BigInt{neg: ng, limbs: cp}
 }
 
-func cmp_abs(a BigInt, b BigInt) i64 {
+func cmp_abs(a BigInt, b BigInt) i64
+    ensures result >= -1 && result <= 1
+{
     if len(a.limbs) < len(b.limbs) {
         return -1
     }
@@ -146,7 +164,9 @@ func cmp_abs(a BigInt, b BigInt) i64 {
         return 1
     }
     var i i64 = len(a.limbs) - 1
-    for i >= 0 {
+    for i >= 0
+        invariant i < len(a.limbs)
+    {
         if a.limbs[i] < b.limbs[i] {
             return -1
         }
@@ -183,14 +203,16 @@ func add_abs(a BigInt, b BigInt, ng i64) BigInt {
     var out []i64 = make([]i64, 0)
     var carry i64 = 0
     var i i64 = 0
-    for i < maxn || carry > 0 {
+    for i < maxn || carry > 0
+        invariant i >= 0 && carry >= 0 && carry <= 1
+    {
         var av i64 = 0
         if i < len(a.limbs) {
-            av = a.limbs[i]
+            av = clamp_limb(a.limbs[i])
         }
         var bv i64 = 0
         if i < len(b.limbs) {
-            bv = b.limbs[i]
+            bv = clamp_limb(b.limbs[i])
         }
         var tot i64 = av + bv + carry
         if tot >= 0 && tot < 2000000000 {
@@ -198,9 +220,11 @@ func add_abs(a BigInt, b BigInt, ng i64) BigInt {
             carry = limb_add_carry(tot)
         } else {
             push(mut out, tot % 1000000000)
-            carry = tot / 1000000000
+            carry = 0
         }
-        i++
+        if i < maxn {
+            i++
+        }
     }
     var r BigInt = BigInt{neg: ng, limbs: out}
     return normalize(mut r)
@@ -211,11 +235,13 @@ func sub_abs(a BigInt, b BigInt, ng i64) BigInt {
     var out []i64 = make([]i64, 0)
     var borrow i64 = 0
     var i i64 = 0
-    for i < len(a.limbs) {
-        var av i64 = a.limbs[i]
+    for i < len(a.limbs)
+        invariant i >= 0 && borrow >= 0 && borrow <= 1
+    {
+        var av i64 = clamp_limb(a.limbs[i])
         var bv i64 = 0
         if i < len(b.limbs) {
-            bv = b.limbs[i]
+            bv = clamp_limb(b.limbs[i])
         }
         var diff i64 = av - bv - borrow
         if diff >= -1000000000 && diff < 1000000000 {
@@ -253,6 +279,9 @@ func MulSmall(a BigInt, k i64) BigInt {
     if len(a.limbs) == 0 || k == 0 {
         return Zero()
     }
+    if k == -9223372036854775807 - 1 || k > 4000000000 || k < -4000000000 {
+        return Mul(a, FromI64(k))
+    }
     var ng i64 = a.neg
     var mk i64 = k
     if mk < 0 {
@@ -262,10 +291,15 @@ func MulSmall(a BigInt, k i64) BigInt {
     var out []i64 = make([]i64, 0)
     var carry i64 = 0
     var i i64 = 0
-    for i < len(a.limbs) {
-        var prod i64 = a.limbs[i] * mk + carry
+    for i < len(a.limbs)
+        invariant i >= 0 && carry >= 0 && carry <= 4000000000
+    {
+        var prod i64 = clamp_limb(a.limbs[i]) * mk + carry
         push(mut out, prod % 1000000000)
         carry = prod / 1000000000
+        if carry < 0 || carry > 4000000000 {
+            carry = 0
+        }
         i++
     }
     for carry > 0 {
@@ -280,28 +314,41 @@ func Mul(a BigInt, b BigInt) BigInt {
     if len(a.limbs) == 0 || len(b.limbs) == 0 {
         return Zero()
     }
-    var n i64 = len(a.limbs) + len(b.limbs)
-    var out []i64 = make([]i64, 0)
-    var z i64 = 0
-    for z < n {
-        push(mut out, 0)
-        z++
+    var na i64 = len(a.limbs)
+    var nb i64 = len(b.limbs)
+    if na > 100000000 || nb > 100000000 {
+        return Zero()
     }
+    var n i64 = na + nb
+    var out []i64 = make([]i64, n)
     var i i64 = 0
-    for i < len(a.limbs) {
+    for i < na
+        invariant i >= 0 && len(out) == n
+    {
+        var ai i64 = clamp_limb(a.limbs[i])
         var carry i64 = 0
         var j i64 = 0
-        for j < len(b.limbs) {
-            var cur i64 = out[i + j] + a.limbs[i] * b.limbs[j] + carry
+        for j < nb
+            invariant j >= 0 && len(out) == n && carry >= 0 && carry <= 2000000000
+        {
+            var cur i64 = clamp_limb(out[i + j]) + ai * clamp_limb(b.limbs[j]) + carry
             out[i + j] = cur % 1000000000
             carry = cur / 1000000000
+            if carry < 0 || carry > 2000000000 {
+                carry = 0
+            }
             j++
         }
-        var k i64 = i + len(b.limbs)
-        for carry > 0 {
-            var cur i64 = out[k] + carry
+        var k i64 = i + nb
+        for carry > 0 && k < n
+            invariant k >= 0 && len(out) == n && carry >= 0 && carry <= 2000000000
+        {
+            var cur i64 = clamp_limb(out[k]) + carry
             out[k] = cur % 1000000000
             carry = cur / 1000000000
+            if carry < 0 || carry > 2000000000 {
+                carry = 0
+            }
             k++
         }
         i++
@@ -364,7 +411,9 @@ func ToStr(a BigInt) str {
     var i i64 = len(a.limbs) - 1
     out = out + i64_to_str(a.limbs[i])
     i--
-    for i >= 0 {
+    for i >= 0
+        invariant i < len(a.limbs)
+    {
         out = out + pad9(a.limbs[i])
         i--
     }

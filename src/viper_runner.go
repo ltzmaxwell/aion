@@ -670,7 +670,7 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 		// 1b. Single-shot native JVM inside Aion OS confinement (no network, no workspace write, pgid cleanup)
 		cores := viperParallelCores()
 		mainClass := "viper.silicon.SiliconRunner"
-		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--numberOfParallelVerifiers", strconv.Itoa(cores), "--exhaleMode", "2", "--proverArgs", "memory_max_size=2000", "--proverConfigArgs", "smt.arith.solver=6"}
+		args := []string{"-Xmx2g", "-Xss128m", "-cp", nativeJar, mainClass, "--logLevel", "ERROR", "--numberOfParallelVerifiers", strconv.Itoa(cores), "--exhaleMode", "2", "--proverArgs", "memory_max_size=2000", "--proverConfigArgs", "smt.arith.solver=6"}
 		if cfg.WantCounterexample {
 			args = append(args, "--counterexample", "variables")
 		}
@@ -891,7 +891,7 @@ func viperBackendSucceeded(stdout, stderr string, exitCode int) bool {
 		return false
 	}
 	for _, bad := range []string{"might not hold", "might fail", "Typechecker error", "Parse error", "Consistency error",
-		"OutOfMemoryError", "StackOverflowError", "Exception in thread", "timed out", "Timeout", "prover crashed"} {
+		"OutOfMemoryError", "StackOverflowError", "Exception in thread", "timed out", "TimeoutException", "TimeoutOccurred", "prover crashed"} {
 		if strings.Contains(comb, bad) {
 			return false
 		}

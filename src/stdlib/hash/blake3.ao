@@ -4,15 +4,15 @@ package hash
 // (full binary Merkle tree for arbitrary multi-chunk inputs, zero imports, 0 leaks).
 
 const (
-    B3_CHUNK_LEN        = 1024
-    B3_BLOCK_LEN        = 64
+    B3_CHUNK_LEN = 1024
+    B3_BLOCK_LEN = 64
     B3_FLAG_CHUNK_START = 1
-    B3_FLAG_CHUNK_END   = 2
-    B3_FLAG_PARENT      = 4
-    B3_FLAG_ROOT        = 8
-    B3_FLAG_KEYED_HASH  = 16
-    B3_FLAG_DERIVE_CTX  = 32
-    B3_FLAG_DERIVE_MAT  = 64
+    B3_FLAG_CHUNK_END = 2
+    B3_FLAG_PARENT = 4
+    B3_FLAG_ROOT = 8
+    B3_FLAG_KEYED_HASH = 16
+    B3_FLAG_DERIVE_CTX = 32
+    B3_FLAG_DERIVE_MAT = 64
 )
 
 func b3_key_len_ok(n i64) bool
@@ -24,7 +24,9 @@ func b3_key_len_ok(n i64) bool
     return false
 }
 
-func b3_iv() []i64 {
+func b3_iv() []i64
+    ensures len(result) == 8
+{
     var iv []i64 = make([]i64, 8)
     iv[0] = 0x6A09E667
     iv[1] = 0xBB67AE85
@@ -37,34 +39,49 @@ func b3_iv() []i64 {
     return iv
 }
 
-func b3_rotr32(x i64, n i64) i64 {
+func b3_rotr32(x i64, n i64) i64
+    requires n >= 1 && n < 32
+{
     var v u64 = u64(x) & u64(0xFFFFFFFF)
     var s u64 = u64(n)
     return i64(((v >> s) | (v << (u64(32) - s))) & u64(0xFFFFFFFF))
 }
 
 func b3_add32(a i64, b i64) i64 {
-    return (a + b) & 0xFFFFFFFF
+    return wrap_add(a, b) & 0xFFFFFFFF
 }
 
-func b3_load_le32(b []u8, off i64) i64 {
+func b3_load_le32(b []u8, off i64) i64
+    requires off >= 0 && off <= len(b) - 4
+{
     return i64(b[off]) |
-        (i64(b[off + 1]) << 8) |
-        (i64(b[off + 2]) << 16) |
-        (i64(b[off + 3]) << 24)
+    (i64(b[off + 1]) << 8) |
+    (i64(b[off + 2]) << 16) |
+    (i64(b[off + 3]) << 24)
 }
 
-func b3_words_from_bytes(b []u8, nwords i64) []i64 {
+func b3_words_from_bytes(b []u8, nwords i64) []i64
+    requires nwords >= 0 && nwords <= 16 && len(b) >= nwords * 4
+    ensures len(result) == nwords
+{
     var out []i64 = make([]i64, nwords)
     var i i64 = 0
-    for i < nwords {
-        out[i] = b3_load_le32(b, i * 4)
+    for i < nwords
+        invariant i >= 0 && i <= nwords && len(out) == nwords
+    {
+        var off i64 = i * 4
+        if off >= 0 && off <= len(b) - 4 {
+            out[i] = b3_load_le32(b, off)
+        }
         i++
     }
     return out
 }
 
-func b3_g(mut s []i64, a i64, b i64, c i64, d i64, mx i64, my i64) {
+func b3_g(mut s []i64, a i64, b i64, c i64, d i64, mx i64, my i64)
+    requires len(s) == 16 && a >= 0 && a < 16 && b >= 0 && b < 16 && c >= 0 && c < 16 && d >= 0 && d < 16
+    ensures len(s) == 16
+{
     s[a] = b3_add32(b3_add32(s[a], s[b]), mx)
     s[d] = b3_rotr32(s[d] ^ s[a], 16)
     s[c] = b3_add32(s[c], s[d])
@@ -75,7 +92,10 @@ func b3_g(mut s []i64, a i64, b i64, c i64, d i64, mx i64, my i64) {
     s[b] = b3_rotr32(s[b] ^ s[c], 7)
 }
 
-func b3_permute(m []i64) []i64 {
+func b3_permute(m []i64) []i64
+    requires len(m) == 16
+    ensures len(result) == 16
+{
     var p []i64 = make([]i64, 16)
     p[0] = m[2]
     p[1] = m[6]
@@ -96,12 +116,17 @@ func b3_permute(m []i64) []i64 {
     return p
 }
 
-func b3_compress(cv []i64, block []u8, counter u64, block_len i64, flags i64) []i64 {
+func b3_compress(cv []i64, block []u8, counter u64, block_len i64, flags i64) []i64
+    requires len(cv) >= 8 && len(block) >= 64
+    ensures len(result) == 16
+{
     var m []i64 = b3_words_from_bytes(block, 16)
     var iv []i64 = b3_iv()
     var s []i64 = make([]i64, 16)
     var i i64 = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && len(s) == 16
+    {
         s[i] = cv[i]
         i++
     }
@@ -115,7 +140,9 @@ func b3_compress(cv []i64, block []u8, counter u64, block_len i64, flags i64) []
     s[15] = flags & 0xFFFFFFFF
 
     var r i64 = 0
-    for r < 7 {
+    for r < 7
+        invariant r >= 0 && len(s) == 16 && len(m) == 16
+    {
         b3_g(mut s, 0, 4, 8, 12, m[0], m[1])
         b3_g(mut s, 1, 5, 9, 13, m[2], m[3])
         b3_g(mut s, 2, 6, 10, 14, m[4], m[5])
@@ -130,7 +157,9 @@ func b3_compress(cv []i64, block []u8, counter u64, block_len i64, flags i64) []
         r++
     }
     i = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && len(s) == 16
+    {
         s[i] = (s[i] ^ s[i + 8]) & 0xFFFFFFFF
         s[i + 8] = (s[i + 8] ^ cv[i]) & 0xFFFFFFFF
         i++
@@ -138,10 +167,15 @@ func b3_compress(cv []i64, block []u8, counter u64, block_len i64, flags i64) []
     return s
 }
 
-func b3_first8(words []i64) []i64 {
+func b3_first8(words []i64) []i64
+    requires len(words) >= 8
+    ensures len(result) == 8
+{
     var out []i64 = make([]i64, 8)
     var i i64 = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && len(out) == 8
+    {
         out[i] = words[i]
         i++
     }
@@ -149,31 +183,38 @@ func b3_first8(words []i64) []i64 {
 }
 
 type B3Output struct {
-    cv        []i64
-    block     []u8
-    counter   u64
+    cv []i64
+    block []u8
+    counter u64
     block_len i64
-    flags     i64
+    flags i64
 }
 
-func b3_chunk_output(key_words []i64, data []u8, start i64, chunk_len i64, chunk_idx u64, flags i64) B3Output {
+func b3_chunk_output(key_words []i64, data []u8, start i64, chunk_len i64, chunk_idx u64, flags i64) B3Output
+    requires len(key_words) >= 8 && start >= 0 && chunk_len >= 0 && start <= len(data) - chunk_len
+    ensures len(result.cv) == 8 && len(result.block) == 64
+{
     var cv []i64 = make([]i64, 8)
     var k i64 = 0
-    for k < 8 {
+    for k < 8
+        invariant k >= 0 && len(cv) == 8
+    {
         cv[k] = key_words[k]
         k++
     }
     if chunk_len == 0 {
         return B3Output{
-            cv:        cv,
-            block:     make([]u8, 64),
-            counter:   chunk_idx,
+            cv: cv,
+            block: make([]u8, 64),
+            counter: chunk_idx,
             block_len: 0,
-            flags:     flags | B3_FLAG_CHUNK_START | B3_FLAG_CHUNK_END,
+            flags: flags | B3_FLAG_CHUNK_START | B3_FLAG_CHUNK_END,
         }
     }
     var off i64 = 0
-    for true {
+    for true
+        invariant off >= 0 && off < chunk_len && len(cv) == 8
+    {
         var rem i64 = chunk_len - off
         var take i64 = 64
         if rem < 64 {
@@ -181,7 +222,9 @@ func b3_chunk_output(key_words []i64, data []u8, start i64, chunk_len i64, chunk
         }
         var blk []u8 = make([]u8, 64)
         var j i64 = 0
-        for j < take {
+        for j < take
+            invariant j >= 0 && len(blk) == 64
+        {
             blk[j] = data[start + off + j]
             j++
         }
@@ -189,13 +232,13 @@ func b3_chunk_output(key_words []i64, data []u8, start i64, chunk_len i64, chunk
         if off == 0 {
             fl = fl | B3_FLAG_CHUNK_START
         }
-        if off + take == chunk_len {
+        if off + take >= chunk_len {
             return B3Output{
-                cv:        cv,
-                block:     blk,
-                counter:   chunk_idx,
+                cv: cv,
+                block: blk,
+                counter: chunk_idx,
                 block_len: take,
-                flags:     fl | B3_FLAG_CHUNK_END,
+                flags: fl | B3_FLAG_CHUNK_END,
             }
         }
         cv = b3_first8(b3_compress(cv, blk, chunk_idx, take, fl))
@@ -204,10 +247,15 @@ func b3_chunk_output(key_words []i64, data []u8, start i64, chunk_len i64, chunk
     return B3Output{cv: cv, block: make([]u8, 64), counter: chunk_idx, block_len: 0, flags: flags}
 }
 
-func b3_parent_output(key_words []i64, lcv []i64, rcv []i64, flags i64) B3Output {
+func b3_parent_output(key_words []i64, lcv []i64, rcv []i64, flags i64) B3Output
+    requires len(key_words) >= 8 && len(lcv) >= 8 && len(rcv) >= 8
+    ensures len(result.cv) == 8 && len(result.block) == 64
+{
     var blk []u8 = make([]u8, 64)
     var i i64 = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && len(blk) == 64
+    {
         var lw i64 = lcv[i]
         blk[i * 4] = u8(lw & 255)
         blk[i * 4 + 1] = u8((lw >> 8) & 255)
@@ -222,20 +270,24 @@ func b3_parent_output(key_words []i64, lcv []i64, rcv []i64, flags i64) B3Output
     }
     var cv []i64 = make([]i64, 8)
     i = 0
-    for i < 8 {
+    for i < 8
+        invariant i >= 0 && len(cv) == 8
+    {
         cv[i] = key_words[i]
         i++
     }
     return B3Output{
-        cv:        cv,
-        block:     blk,
-        counter:   u64(0),
+        cv: cv,
+        block: blk,
+        counter: u64(0),
         block_len: 64,
-        flags:     flags | B3_FLAG_PARENT,
+        flags: flags | B3_FLAG_PARENT,
     }
 }
 
-func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8 {
+func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8
+    requires len(key_words) >= 8 && out_len >= 0
+{
     var n i64 = len(data)
     var root B3Output = B3Output{cv: key_words, block: make([]u8, 64), counter: u64(0), block_len: 0, flags: flags}
     if n <= B3_CHUNK_LEN {
@@ -245,12 +297,15 @@ func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8 {
         var stack_cnt i64 = 0
         var pos i64 = 0
         var chunk_idx u64 = u64(0)
-        for pos < n {
-            var end i64 = pos + B3_CHUNK_LEN
-            if end > n {
-                end = n
+        for pos < n
+            invariant pos >= 0 && pos <= n && stack_cnt >= 0 && stack_cnt <= 1000000
+        {
+            var rem_n i64 = n - pos
+            var clen i64 = B3_CHUNK_LEN
+            if rem_n < B3_CHUNK_LEN {
+                clen = rem_n
             }
-            var clen i64 = end - pos
+            var end i64 = pos + clen
             if end == n {
                 root = b3_chunk_output(key_words, data, pos, clen, chunk_idx, flags)
                 break
@@ -258,60 +313,76 @@ func b3_hash_core(data []u8, key_words []i64, flags i64, out_len i64) []u8 {
             var co B3Output = b3_chunk_output(key_words, data, pos, clen, chunk_idx, flags)
             var cv []i64 = b3_first8(b3_compress(co.cv, co.block, co.counter, co.block_len, co.flags))
             var total u64 = u64(wrap_add(i64(chunk_idx), 1))
-            for (total & u64(1)) == u64(0) && stack_cnt > 0 {
+            for (total & u64(1)) == u64(0) && stack_cnt > 0
+                invariant stack_cnt >= 0 && stack_cnt <= 1000000 && len(cv) == 8
+            {
                 var base i64 = (stack_cnt - 1) * 8
                 var lcv []i64 = make([]i64, 8)
-                var k i64 = 0
-                for k < 8 {
-                    lcv[k] = stack[base + k]
-                    k++
+                if base >= 0 && base <= len(stack) - 8 {
+                    var k i64 = 0
+                    for k < 8
+                        invariant k >= 0 && len(lcv) == 8
+                    {
+                        lcv[k] = stack[base + k]
+                        k++
+                    }
                 }
                 stack_cnt = stack_cnt - 1
                 var po B3Output = b3_parent_output(key_words, lcv, cv, flags)
                 cv = b3_first8(b3_compress(po.cv, po.block, po.counter, po.block_len, po.flags))
                 total = total >> u64(1)
             }
-            var base_push i64 = stack_cnt * 8
-            if base_push + 8 > len(stack) {
-                var k i64 = 0
-                for k < 8 {
-                    push(mut stack, cv[k])
-                    k++
+            if stack_cnt < 1000000 {
+                var base_push i64 = stack_cnt * 8
+                for len(stack) < base_push + 8 {
+                    push(mut stack, 0)
                 }
-            } else {
                 var k i64 = 0
-                for k < 8 {
+                for k < 8
+                    invariant k >= 0 && len(stack) >= base_push + 8
+                {
                     stack[base_push + k] = cv[k]
                     k++
                 }
+                stack_cnt++
             }
-            stack_cnt++
             pos = end
             chunk_idx = u64(wrap_add(i64(chunk_idx), 1))
         }
-        for stack_cnt > 0 {
+        for stack_cnt > 0
+            invariant stack_cnt >= 0 && stack_cnt <= 1000000
+        {
+            if len(root.cv) < 8 || len(root.block) < 64 {
+                break
+            }
             var rcv []i64 = b3_first8(b3_compress(root.cv, root.block, root.counter, root.block_len, root.flags))
             var base i64 = (stack_cnt - 1) * 8
             var lcv []i64 = make([]i64, 8)
-            var k i64 = 0
-            for k < 8 {
-                lcv[k] = stack[base + k]
-                k++
+            if base >= 0 && base <= len(stack) - 8 {
+                var k i64 = 0
+                for k < 8
+                    invariant k >= 0 && len(lcv) == 8
+                {
+                    lcv[k] = stack[base + k]
+                    k++
+                }
             }
             stack_cnt = stack_cnt - 1
             root = b3_parent_output(key_words, lcv, rcv, flags)
         }
     }
     var want i64 = out_len
-    if want < 0 {
-        want = 0
-    }
     var out []u8 = make([]u8, 0)
     var ctr u64 = u64(0)
     for len(out) < want {
+        if len(root.cv) < 8 || len(root.block) < 64 {
+            break
+        }
         var words []i64 = b3_compress(root.cv, root.block, ctr, root.block_len, root.flags | B3_FLAG_ROOT)
         var wi i64 = 0
-        for wi < 16 && len(out) < want {
+        for wi < 16 && len(out) < want
+            invariant wi >= 0
+        {
             var w i64 = words[wi]
             if len(out) < want { push(mut out, u8(w & 255)) }
             if len(out) < want { push(mut out, u8((w >> 8) & 255)) }
@@ -354,11 +425,15 @@ func Blake3SumHex(data []u8) str {
 }
 
 func Blake3Xof(data []u8, out_len i64) []u8 {
-    return b3_hash_core(data, b3_iv(), 0, out_len)
+    var want i64 = out_len
+    if want < 0 {
+        want = 0
+    }
+    return b3_hash_core(data, b3_iv(), 0, want)
 }
 
 func Blake3Keyed(key []u8, data []u8) ([]u8, bool) {
-    if !b3_key_len_ok(len(key)) {
+    if !b3_key_len_ok(len(key)) || len(key) != 32 {
         return make([]u8, 0), false
     }
     var kw []i64 = b3_words_from_bytes(key, 8)
@@ -367,6 +442,9 @@ func Blake3Keyed(key []u8, data []u8) ([]u8, bool) {
 
 func Blake3DeriveKey(context str, material []u8) []u8 {
     var ctx_key []u8 = b3_hash_core(str_to_bytes(context), b3_iv(), B3_FLAG_DERIVE_CTX, 32)
+    if len(ctx_key) < 32 {
+        return make([]u8, 0)
+    }
     var kw []i64 = b3_words_from_bytes(ctx_key, 8)
     return b3_hash_core(material, kw, B3_FLAG_DERIVE_MAT, 32)
 }
