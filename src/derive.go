@@ -181,10 +181,30 @@ func _aion_json_parse_str(s str, mut pos i64) Result[str, str] {
                 }
                 pos = pos + 4
                 cp := ((h0 * 16 + h1) * 16 + h2) * 16 + h3
-                if cp >= 55296 && cp <= 57343 {
-                    return Result[str, str].Err("lone UTF-16 surrogate in json string")
-                }
-                if cp < 128 {
+                if cp >= 55296 && cp <= 56319 {
+                    if pos + 6 > len(s) || str_byte(s, pos) != 92 || str_byte(s, pos + 1) != 117 {
+                        return Result[str, str].Err("unpaired high UTF-16 surrogate in json string")
+                    }
+                    l0 := _aion_json_hex_val(str_byte(s, pos + 2))
+                    l1 := _aion_json_hex_val(str_byte(s, pos + 3))
+                    l2 := _aion_json_hex_val(str_byte(s, pos + 4))
+                    l3 := _aion_json_hex_val(str_byte(s, pos + 5))
+                    if l0 < 0 || l1 < 0 || l2 < 0 || l3 < 0 {
+                        return Result[str, str].Err("invalid hex digit in low UTF-16 surrogate")
+                    }
+                    lo_cp := ((l0 * 16 + l1) * 16 + l2) * 16 + l3
+                    if lo_cp < 56320 || lo_cp > 57343 {
+                        return Result[str, str].Err("invalid low UTF-16 surrogate in json string")
+                    }
+                    pos = pos + 6
+                    full := 65536 + (cp - 55296) * 1024 + (lo_cp - 56320)
+                    push(mut out, u8(240 + full / 262144))
+                    push(mut out, u8(128 + (full / 4096) % 64))
+                    push(mut out, u8(128 + (full / 64) % 64))
+                    push(mut out, u8(128 + full % 64))
+                } else if cp >= 56320 && cp <= 57343 {
+                    return Result[str, str].Err("unpaired low UTF-16 surrogate in json string")
+                } else if cp < 128 {
                     push(mut out, u8(cp))
                 } else if cp < 2048 {
                     push(mut out, u8(192 + cp / 64))
@@ -397,6 +417,13 @@ func _aion_json_parse_null(s str, mut pos i64) Result[Unit, str] {
     }
     return Result[Unit, str].Err("expected json null")
 }
+
+func _aion_json_short_key(k str) str {
+    if len(k) > 64 {
+        return _aion_drv_quote(str_slice(k, 0, 64)) + "..."
+    }
+    return _aion_drv_quote(k)
+}
 `
 
 type deriveExpander struct {
@@ -606,16 +633,68 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 		de.funcs[fn.Name] = fn
 	}
 
+	// Eagerly validate generic templates so invalid `@derive` annotations are rejected
+	// even if the generic type is never instantiated (L2).
+	for _, sd := range f.Structs {
+		if len(sd.Derives) == 0 || len(sd.TypeParams) == 0 {
+			continue
+		}
+		file := sd.File
+		if file == "" {
+			file = f.Path
+		}
+		for _, target := range sd.Derives {
+			for _, fld := range sd.Fields {
+				if fld.Secret {
+					return de.addedFns, &Diagnostic{
+						ErrorCode:     "E109_SECRET_FLOW_LEAK",
+						File:          file,
+						Span:          fld.Span,
+						Message:       fmt.Sprintf("@derive(%s) on %s cannot expose `@secret` field %q", target, sd.Name, fld.Name),
+						SuggestedEdit: fmt.Sprintf("remove %s from @derive or write a manual method that omits or hashes %q", target, fld.Name),
+					}
+				}
+				if isCapType(fld.Type.Name) {
+					return de.addedFns, &Diagnostic{
+						ErrorCode:     "E107_CAPABILITY_FORGE",
+						File:          file,
+						Span:          fld.Span,
+						Message:       fmt.Sprintf("@derive(%s) on %s cannot serialize or construct capability field %q of type %s", target, sd.Name, fld.Name, fld.Type.Name),
+						SuggestedEdit: "keep capability tickets out of derived data structs",
+					}
+				}
+			}
+		}
+	}
+	for _, ed := range f.Enums {
+		if len(ed.Derives) == 0 || len(ed.TypeParams) == 0 {
+			continue
+		}
+		file := ed.File
+		if file == "" {
+			file = f.Path
+		}
+		for _, target := range ed.Derives {
+			if target == "Json" {
+				return de.addedFns, &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          file,
+					Span:          ed.DeriveSpan,
+					Message:       fmt.Sprintf("@derive(Json) is only supported on structs, not enum %q", ed.Name),
+					SuggestedEdit: "use @derive(Debug) on enums or write custom JSON helpers",
+				}
+			}
+		}
+	}
+
 	// Expand concrete structs.
 	for _, sd := range f.Structs {
 		if len(sd.Derives) == 0 || sd.DeriveExpanded || len(sd.TypeParams) > 0 {
 			continue
 		}
-		if !postMono && structRefsGenericType(sd) {
-			// Defer until monomorphizeFile instantiates generic field types (e.g. Option[i64]).
-			// Wait: non-generic structs with Option[i64] CAN expand before monomorphization because
-			// we emit `Option[i64]` in source and monomorphizeFile will rewrite it!
-			// Only defer if a field references a generic template that hasn't been expanded yet.
+		if !postMono && de.structRefsGenericTemplate(sd) {
+			// Defer until monomorphizeFile rewrites generic fields (e.g. Box[i64] -> Box__i64) (M1).
+			continue
 		}
 		file := sd.File
 		if file == "" {
@@ -641,6 +720,9 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 	// Expand concrete enums.
 	for _, ed := range f.Enums {
 		if len(ed.Derives) == 0 || ed.DeriveExpanded || len(ed.TypeParams) > 0 {
+			continue
+		}
+		if !postMono && de.enumRefsGenericTemplate(ed) {
 			continue
 		}
 		file := ed.File
@@ -669,18 +751,25 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 	}
 
 	// Inject shared pure-Aion helper functions once per compilation unit when needed.
+	// Never allow user code to hijack reserved `_aion_drv_*` / `_aion_json_*` helpers (M6).
 	var helperSnippets []string
-	if (de.needFmt || de.needJson) && de.funcs["_aion_drv_quote"] == nil {
-		if err := de.injectSource("<derive:fmt>", deriveFmtHelpersSrc, true); err != nil {
-			return de.addedFns, err
+	if de.needFmt || de.needJson {
+		already := de.funcs["_aion_drv_quote"] != nil && de.funcs["_aion_drv_quote"].File == "<derive:fmt>"
+		if !already {
+			if err := de.injectSource("<derive:fmt>", deriveFmtHelpersSrc, true); err != nil {
+				return de.addedFns, err
+			}
+			helperSnippets = append(helperSnippets, stripPackageHeader(deriveFmtHelpersSrc))
 		}
-		helperSnippets = append(helperSnippets, stripPackageHeader(deriveFmtHelpersSrc))
 	}
-	if de.needJson && de.funcs["_aion_json_skip_ws"] == nil {
-		if err := de.injectSource("<derive:json>", deriveJsonHelpersSrc, true); err != nil {
-			return de.addedFns, err
+	if de.needJson {
+		already := de.funcs["_aion_json_skip_ws"] != nil && de.funcs["_aion_json_skip_ws"].File == "<derive:json>"
+		if !already {
+			if err := de.injectSource("<derive:json>", deriveJsonHelpersSrc, true); err != nil {
+				return de.addedFns, err
+			}
+			helperSnippets = append(helperSnippets, stripPackageHeader(deriveJsonHelpersSrc))
 		}
-		helperSnippets = append(helperSnippets, stripPackageHeader(deriveJsonHelpersSrc))
 	}
 
 	if outSnippets != nil {
@@ -690,9 +779,35 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 	return de.addedFns, nil
 }
 
-func structRefsGenericType(sd *StructDecl) bool {
+func (de *deriveExpander) typeRefsGenericTemplate(ty TypeRef) bool {
+	if len(ty.TypeArgs) > 0 {
+		if ty.Name != "Option" && ty.Name != "Result" {
+			return true
+		}
+		for _, ta := range ty.TypeArgs {
+			if de.typeRefsGenericTemplate(ta) {
+				return true
+			}
+		}
+	}
+	if elem, ok := de.sliceElemType(ty); ok {
+		return de.typeRefsGenericTemplate(elem)
+	}
+	return false
+}
+
+func (de *deriveExpander) structRefsGenericTemplate(sd *StructDecl) bool {
 	for _, fld := range sd.Fields {
-		if len(fld.Type.TypeArgs) > 0 {
+		if de.typeRefsGenericTemplate(fld.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+func (de *deriveExpander) enumRefsGenericTemplate(ed *EnumDecl) bool {
+	for _, v := range ed.Variants {
+		if v.HasType && de.typeRefsGenericTemplate(v.Type) {
 			return true
 		}
 	}
@@ -717,10 +832,24 @@ func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *
 		}
 	}
 	for _, fn := range pf.Funcs {
-		fn.File = file
-		if isHelper {
-			fn.Imported = true
+		if existing := de.funcs[fn.Name]; existing != nil {
+			if isHelper && existing.File != file {
+				eFile := existing.File
+				if eFile == "" {
+					eFile = de.f.Path
+				}
+				return &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          eFile,
+					Span:          existing.Span,
+					Message:       fmt.Sprintf("reserved @derive helper name %q cannot be redefined by user code", fn.Name),
+					SuggestedEdit: fmt.Sprintf("rename user function %q", fn.Name),
+				}
+			}
 		}
+		fn.File = file
+		// Keep fn.Imported = false so the full downstream checker & secret-flow pass
+		// strictly verifies every line of generated @derive helper and method code!
 		de.f.Funcs = append(de.f.Funcs, fn)
 		de.funcs[fn.Name] = fn
 		de.addedFns++
@@ -1017,7 +1146,11 @@ func (de *deriveExpander) jsonDecodeValueStmts(destVar string, ty TypeRef, owner
 		return fmt.Sprintf("%s%s := _aion_json_parse_f64(s, mut pos)?\n", indent, destVar), nil
 	case "f32":
 		tmp := de.fresh("fv")
-		return fmt.Sprintf("%s%s := _aion_json_parse_f64(s, mut pos)?\n%s%s := f32(%s)\n", indent, tmp, indent, destVar, tmp), nil
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "%s%s := _aion_json_parse_f64(s, mut pos)?\n", indent, tmp)
+		fmt.Fprintf(&sb, "%sif %s > 3.4028234663852886e38 || %s < -3.4028234663852886e38 {\n%s    return %s.Err(\"json number out of f32 range\")\n%s}\n", indent, tmp, tmp, indent, retTy, indent)
+		fmt.Fprintf(&sb, "%s%s := f32(%s)\n", indent, destVar, tmp)
+		return sb.String(), nil
 	case "bool":
 		return fmt.Sprintf("%s%s := _aion_json_parse_bool(s, mut pos)?\n", indent, destVar), nil
 	case "str":
@@ -1136,9 +1269,24 @@ func fieldZeroLiteral(de *deriveExpander, ty TypeRef) string {
 	return "Option[" + typeSourceSpell(ty) + "].None"
 }
 
+func isPureLiteralExpr(e Expr) bool {
+	switch x := e.(type) {
+	case *IntLitExpr, *FloatLitExpr, *BoolLitExpr, *StrLitExpr:
+		return true
+	case *UnaryExpr:
+		return (x.Op == "-" || x.Op == "+") && isPureLiteralExpr(x.X)
+	}
+	return false
+}
+
 // formatInvariantExpr renders a struct invariant expression with `<binder>.<field>` replaced
-// by the corresponding local variable name. Returns ok=false if `<binder>` is used bare or an
-// unsupported spec-only construct is encountered.
+// by the corresponding local variable name.
+//
+// Security (H1): ONLY provably trap-free expressions are accepted (comparisons, boolean ops,
+// `len(...)`, literal type casts, field accesses, and literals). Arithmetic (`+`, `-`, `*`,
+// `/`, `%`, shifts), slice indexing, and arbitrary calls are REFUSED at compile time so
+// hostile JSON inputs can NEVER trigger an overflow, divide-by-zero, or OOB trap inside the
+// derived invariant pre-check.
 func formatInvariantExpr(e Expr, binder string, fieldLocals map[string]string) (string, bool) {
 	if e == nil {
 		return "", false
@@ -1179,55 +1327,55 @@ func formatInvariantExpr(e Expr, binder string, fieldLocals map[string]string) (
 		}
 		return "(" + lhs + ")." + x.Field, true
 	case *UnaryExpr:
-		sub, ok := formatInvariantExpr(x.X, binder, fieldLocals)
-		if !ok {
-			return "", false
+		if x.Op == "!" {
+			sub, ok := formatInvariantExpr(x.X, binder, fieldLocals)
+			if !ok {
+				return "", false
+			}
+			return "(!" + sub + ")", true
 		}
-		return "(" + x.Op + sub + ")", true
+		// Only allow unary minus/plus on pure numeric literals (never on a variable, since `-i64_min` traps!).
+		if (x.Op == "-" || x.Op == "+") && isPureLiteralExpr(x.X) {
+			sub, ok := formatInvariantExpr(x.X, binder, fieldLocals)
+			if !ok {
+				return "", false
+			}
+			return "(" + x.Op + sub + ")", true
+		}
+		return "", false
 	case *BinaryExpr:
-		l, ok1 := formatInvariantExpr(x.Left, binder, fieldLocals)
-		r, ok2 := formatInvariantExpr(x.Right, binder, fieldLocals)
-		if !ok1 || !ok2 {
+		switch x.Op {
+		case "==", "!=", "<", "<=", ">", ">=", "&&", "||":
+			l, ok1 := formatInvariantExpr(x.Left, binder, fieldLocals)
+			r, ok2 := formatInvariantExpr(x.Right, binder, fieldLocals)
+			if !ok1 || !ok2 {
+				return "", false
+			}
+			return "(" + l + " " + x.Op + " " + r + ")", true
+		default:
+			// Refuse +, -, *, /, %, <<, >>, etc. — hostile JSON could trigger overflow/div-by-zero traps (H1).
 			return "", false
 		}
-		return "(" + l + " " + x.Op + " " + r + ")", true
-	case *IndexExpr:
-		var base string
-		if x.BaseExpr != nil {
-			b, ok := formatInvariantExpr(x.BaseExpr, binder, fieldLocals)
-			if !ok {
-				return "", false
-			}
-			base = b
-		} else {
-			if x.Base == binder {
-				return "", false
-			}
-			base = x.Base
-		}
-		idx, ok := formatInvariantExpr(x.Index, binder, fieldLocals)
-		if !ok {
-			return "", false
-		}
-		out := base + "[" + idx + "]"
-		for _, r := range x.Rest {
-			rs, ok := formatInvariantExpr(r, binder, fieldLocals)
-			if !ok {
-				return "", false
-			}
-			out += "[" + rs + "]"
-		}
-		return out, true
 	case *CallExpr:
-		args := make([]string, len(x.Args))
-		for i, a := range x.Args {
-			as, ok := formatInvariantExpr(a.Expr, binder, fieldLocals)
+		// Allow only trap-free `len(x)` and numeric literal width casts like `u16(0)` / `i8(-5)`.
+		if x.Callee == "len" && len(x.Args) == 1 {
+			as, ok := formatInvariantExpr(x.Args[0].Expr, binder, fieldLocals)
 			if !ok {
 				return "", false
 			}
-			args[i] = as
+			return "len(" + as + ")", true
 		}
-		return x.Callee + "(" + strings.Join(args, ", ") + ")", true
+		if len(x.Args) == 1 && isPureLiteralExpr(x.Args[0].Expr) {
+			switch x.Callee {
+			case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
+				as, ok := formatInvariantExpr(x.Args[0].Expr, binder, fieldLocals)
+				if !ok {
+					return "", false
+				}
+				return x.Callee + "(" + as + ")", true
+			}
+		}
+		return "", false
 	}
 	return "", false
 }
@@ -1244,6 +1392,9 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	}
 	if de.funcs[fromJsonName] != nil {
 		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) conflicts with existing function %q", fromJsonName))
+	}
+	if de.funcs[posFnName] != nil {
+		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("reserved @derive helper name %q cannot be redefined by user code", posFnName))
 	}
 	for _, fld := range sd.Fields {
 		if d := de.checkDeriveSecurity(file, fld.Span, "Json", sd.Name, fld.Type, fld.Name, fld.Secret, map[string]bool{}); d != nil {
@@ -1276,8 +1427,8 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 				ErrorCode:     "E200_TYPE_ERROR",
 				File:          file,
 				Span:          inv.Span,
-				Message:       fmt.Sprintf("@derive(Json) on %s requires field-based invariants (e.g. `%s.x > 0`)", sd.Name, inv.Binder),
-				SuggestedEdit: "rewrite the invariant to reference struct fields directly or write a custom parser",
+				Message:       fmt.Sprintf("@derive(Json) on %s only supports trap-free field invariants (comparisons, boolean ops, and `len(...)`)", sd.Name),
+				SuggestedEdit: "avoid arithmetic/indexing in derived invariants or write a custom JSON parser",
 			}
 		}
 		invChecks = append(invChecks, rendered)
@@ -1351,7 +1502,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("        pos = _aion_json_skip_ws(s, pos + 1)\n")
 
 	if len(sd.Fields) == 0 {
-		fmt.Fprintf(&dec, "        return %s.Err(\"unknown json field: \" + _key)\n", retTy)
+		fmt.Fprintf(&dec, "        return %s.Err(\"unknown json field: \" + _aion_json_short_key(_key))\n", retTy)
 	} else {
 		for i, fld := range sd.Fields {
 			kw := "if"
@@ -1376,7 +1527,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 			}
 		}
 		dec.WriteString("        } else {\n")
-		fmt.Fprintf(&dec, "            return %s.Err(\"unknown json field: \" + _key)\n", retTy)
+		fmt.Fprintf(&dec, "            return %s.Err(\"unknown json field: \" + _aion_json_short_key(_key))\n", retTy)
 		dec.WriteString("        }\n")
 	}
 	dec.WriteString("        pos = _aion_json_skip_ws(s, pos)\n")
@@ -1440,7 +1591,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	fmt.Fprintf(&pub, "        return %s.Err(\"json input exceeds maximum size of %d bytes\")\n", retTy, deriveMaxJSONBytes)
 	pub.WriteString("    }\n")
 	pub.WriteString("    var pos i64 = 0\n")
-	fmt.Fprintf(&pub, "    val := %s(raw, mut pos, 0)?\n", posFnName)
+	fmt.Fprintf(&pub, "    val := %s(raw, mut pos, 1)?\n", posFnName)
 	pub.WriteString("    pos = _aion_json_skip_ws(raw, pos)\n")
 	pub.WriteString("    if pos != len(raw) {\n")
 	fmt.Fprintf(&pub, "        return %s.Err(\"trailing garbage after json value\")\n", retTy)
@@ -1463,6 +1614,75 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	return nil
 }
 
+// stripDeriveAnnotations uses the Aion lexer to remove exact `@derive(...)` token spans
+// without ever modifying comments, string literals, or adjacent declarations (M3).
+func stripDeriveAnnotations(raw string) string {
+	toks := lex(raw)
+	lineStarts := []int{0}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	byteOffset := func(line, col int) int {
+		if line < 1 || line > len(lineStarts) {
+			return len(raw)
+		}
+		off := lineStarts[line-1] + (col - 1)
+		if off < 0 {
+			return 0
+		}
+		if off > len(raw) {
+			return len(raw)
+		}
+		return off
+	}
+	type cut struct{ start, end int }
+	var cuts []cut
+	for i := 0; i < len(toks); i++ {
+		if toks[i].Kind == TokAt && i+2 < len(toks) && toks[i+1].Kind == TokIdent && toks[i+1].Text == "derive" && toks[i+2].Kind == TokLParen {
+			start := byteOffset(toks[i].Span.Line, toks[i].Span.Col)
+			depth := 0
+			j := i + 2
+			for ; j < len(toks); j++ {
+				if toks[j].Kind == TokLParen {
+					depth++
+				} else if toks[j].Kind == TokRParen {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			if j < len(toks) && toks[j].Kind == TokRParen {
+				end := byteOffset(toks[j].Span.Line, toks[j].Span.EndCol)
+				cuts = append(cuts, cut{start: start, end: end})
+				i = j
+			}
+		}
+	}
+	if len(cuts) == 0 {
+		return raw
+	}
+	var sb strings.Builder
+	cur := 0
+	for _, c := range cuts {
+		if c.start > cur {
+			sb.WriteString(raw[cur:c.start])
+		}
+		// Replace the exact `@derive(...)` token span with whitespace (never commenting out
+		// same-line tokens like `@derive(Json) type Foo struct`).
+		if c.end >= len(raw) || raw[c.end] == '\n' || raw[c.end] == '\r' {
+			sb.WriteString("// expanded @derive")
+		}
+		cur = c.end
+	}
+	if cur < len(raw) {
+		sb.WriteString(raw[cur:])
+	}
+	return sb.String()
+}
+
 // expandFileToSource implements `aionc expand <file.ao>`: returns valid, readable pure-Aion
 // source with all `@derive(...)` annotations replaced by their exact expanded pure-Aion code.
 func expandFileToSource(path string) (string, *Diagnostic) {
@@ -1482,7 +1702,9 @@ func expandFileToSource(path string) (string, *Diagnostic) {
 	if f.DeriveDiag != nil {
 		return "", f.DeriveDiag
 	}
-	injectPrelude(f)
+	if d := injectPrelude(f); d != nil {
+		return "", d
+	}
 	if d := resolveConsts(f); d != nil {
 		return "", d
 	}
@@ -1501,27 +1723,9 @@ func expandFileToSource(path string) (string, *Diagnostic) {
 		}
 	}
 
-	// Strip `@derive(...)` annotations from the original source while keeping everything else intact.
-	lines := strings.Split(raw, "\n")
-	outLines := make([]string, 0, len(lines))
-	for _, ln := range lines {
-		trimmed := strings.TrimSpace(ln)
-		if strings.HasPrefix(trimmed, "@derive(") {
-			if closeIdx := strings.IndexByte(trimmed, ')'); closeIdx > 0 {
-				rest := strings.TrimSpace(trimmed[closeIdx+1:])
-				if rest == "" {
-					outLines = append(outLines, "// expanded: "+trimmed)
-				} else {
-					outLines = append(outLines, "// expanded: "+trimmed[:closeIdx+1])
-					outLines = append(outLines, rest)
-				}
-				continue
-			}
-		}
-		outLines = append(outLines, ln)
-	}
+	stripped := stripDeriveAnnotations(raw)
 	var sb strings.Builder
-	sb.WriteString(strings.TrimRight(strings.Join(outLines, "\n"), "\n"))
+	sb.WriteString(strings.TrimRight(stripped, "\n"))
 	sb.WriteString("\n")
 	if len(snippets) > 0 {
 		sb.WriteString("\n// === Expanded by aionc expand (@derive) ===\n\n")

@@ -1251,6 +1251,19 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
+		if fn.Recv != nil {
+			if ed := c.enums[fn.Recv.Type.Name]; ed != nil {
+				if dot := strings.LastIndexByte(fn.Name, '.'); dot > 0 {
+					mName := fn.Name[dot+1:]
+					for _, v := range ed.Variants {
+						if v.Name == mName {
+							c.inFile(fn.File)
+							return c.typeErr(fn.NameSpan, "method %q conflicts with variant %q of enum %q", fn.Name, v.Name, ed.Name)
+						}
+					}
+				}
+			}
+		}
 		c.funcs[fn.Name] = fn
 	}
 	for _, sd := range f.Structs {

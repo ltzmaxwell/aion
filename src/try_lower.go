@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -50,7 +51,7 @@ func isBuiltinOption(ed *EnumDecl) bool {
 
 // sameTypeRef reports exact structural type equality (no implicit widening or conversion).
 func sameTypeRef(a, b TypeRef) bool {
-	if a.Name != b.Name {
+	if a.Name != b.Name || (a.ResourceInv == nil) != (b.ResourceInv == nil) {
 		return false
 	}
 	if a.Name == "Func" {
@@ -67,6 +68,9 @@ func sameTypeRef(a, b TypeRef) bool {
 		}
 		return true
 	}
+	if a.DType != b.DType || mangleTypeRef(a) != mangleTypeRef(b) {
+		return false
+	}
 	if len(a.Inner) > 0 && len(b.Inner) > 0 {
 		if len(a.Inner) != len(b.Inner) {
 			return false
@@ -76,35 +80,185 @@ func sameTypeRef(a, b TypeRef) bool {
 				return false
 			}
 		}
-		return true
 	}
-	return a.DType == b.DType && mangleTypeRef(a) == mangleTypeRef(b)
+	return true
+}
+
+func isStdResultOptionDecl(ed *EnumDecl) bool {
+	if ed == nil || len(ed.TypeParams) != 1 || len(ed.Variants) != 2 {
+		return false
+	}
+	if stripPkgPrefix(ed.Name) != "Option" {
+		return false
+	}
+	v0, v1 := ed.Variants[0], ed.Variants[1]
+	return v0.Name == "None" && !v0.HasType && v1.Name == "Some" && v1.HasType && v1.Type.Name == ed.TypeParams[0]
+}
+
+func isStdResultResultDecl(ed *EnumDecl) bool {
+	if ed == nil || len(ed.TypeParams) != 2 || len(ed.Variants) != 2 {
+		return false
+	}
+	if stripPkgPrefix(ed.Name) != "Result" {
+		return false
+	}
+	v0, v1 := ed.Variants[0], ed.Variants[1]
+	return v0.Name == "Ok" && v0.HasType && v0.Type.Name == ed.TypeParams[0] &&
+		v1.Name == "Err" && v1.HasType && v1.Type.Name == ed.TypeParams[1]
+}
+
+func isStdResultFile(path string) bool {
+	sl := filepath.ToSlash(path)
+	return sl == "stdlib/result/result.ao" || strings.HasSuffix(sl, "/stdlib/result/result.ao")
+}
+
+// importedUsesPreludeType reports whether any imported declaration in f references bare `name`.
+func importedUsesPreludeType(f *File, name string) bool {
+	var checkTR func(tr TypeRef) bool
+	checkTR = func(tr TypeRef) bool {
+		if tr.Name == name {
+			return true
+		}
+		for _, ta := range tr.TypeArgs {
+			if checkTR(ta) {
+				return true
+			}
+		}
+		for _, in := range tr.Inner {
+			if in != nil && checkTR(*in) {
+				return true
+			}
+		}
+		for _, fp := range tr.FnParams {
+			if checkTR(fp) {
+				return true
+			}
+		}
+		if tr.FnRet != nil && checkTR(*tr.FnRet) {
+			return true
+		}
+		return false
+	}
+	for _, sd := range f.Structs {
+		if !sd.Imported {
+			continue
+		}
+		for _, fld := range sd.Fields {
+			if checkTR(fld.Type) {
+				return true
+			}
+		}
+	}
+	for _, ed := range f.Enums {
+		if !ed.Imported {
+			continue
+		}
+		for _, v := range ed.Variants {
+			if v.HasType && checkTR(v.Type) {
+				return true
+			}
+		}
+	}
+	for _, fn := range f.Funcs {
+		if !fn.Imported {
+			continue
+		}
+		if fn.Recv != nil && checkTR(fn.Recv.Type) {
+			return true
+		}
+		for _, p := range fn.Params {
+			if checkTR(p.Type) {
+				return true
+			}
+		}
+		if checkTR(fn.RetType) {
+			return true
+		}
+		for _, rt := range fn.RetTypes {
+			if checkTR(rt) {
+				return true
+			}
+		}
+		used := false
+		visitStmts(fn.Body, func(e Expr) {
+			if used {
+				return
+			}
+			switch x := e.(type) {
+			case *StructLitExpr:
+				if x.TypeName == name {
+					used = true
+				}
+			case *IdentExpr:
+				if x.Name == name {
+					used = true
+				}
+			case *CallExpr:
+				if strings.HasPrefix(x.Callee, name+".") {
+					used = true
+				}
+			}
+		}, func(st Stmt) {
+			if vd, ok := st.(*VarDeclStmt); ok && vd.Type != nil && checkTR(*vd.Type) {
+				used = true
+			}
+		})
+		if used {
+			return true
+		}
+	}
+	return false
 }
 
 // injectPrelude stamps std/result enums and injects prelude Unit, Option[T], and Result[T, E]
-// unless the unit already declares types with those names.
-func injectPrelude(f *File) {
+// unless the unit already declares types with those names. Refuses local shadowing when an
+// imported package relies on the built-in prelude type (H3).
+func injectPrelude(f *File) *Diagnostic {
 	if f == nil {
-		return
+		return nil
 	}
 	hasType := map[string]bool{}
+	localDeclSpan := map[string]Span{}
+	localDeclFile := map[string]string{}
+	recordLocal := func(name, file string, sp Span, imported bool) {
+		hasType[name] = true
+		if !imported {
+			localDeclSpan[name] = sp
+			if file == "" {
+				file = f.Path
+			}
+			localDeclFile[name] = file
+		}
+	}
 	for _, sd := range f.Structs {
-		hasType[sd.Name] = true
+		recordLocal(sd.Name, sd.File, sd.Span, sd.Imported)
 	}
 	for _, id := range f.Interfaces {
-		hasType[id.Name] = true
+		recordLocal(id.Name, id.File, id.Span, id.Imported)
 	}
 	for _, ed := range f.Enums {
-		hasType[ed.Name] = true
-		// Stamp std/result's Option[T] and Result[T, E] templates by origin.
-		if ed.OriginName == "" && (ed.Pkg == "result" || strings.HasSuffix(ed.File, "/stdlib/result/result.ao") || strings.HasSuffix(ed.File, "\\stdlib\\result\\result.ao")) {
-			base := stripPkgPrefix(ed.Name)
-			if base == "Option" && len(ed.TypeParams) == 1 {
+		// Stamp std/result's Option[T] and Result[T, E] strictly by canonical file path + exact variants (M1).
+		if ed.OriginName == "" && isStdResultFile(ed.File) {
+			if isStdResultOptionDecl(ed) {
 				ed.OriginPkg = stdResultPkg
 				ed.OriginName = "Option"
-			} else if base == "Result" && len(ed.TypeParams) == 2 {
+			} else if isStdResultResultDecl(ed) {
 				ed.OriginPkg = stdResultPkg
 				ed.OriginName = "Result"
+			}
+		}
+		recordLocal(ed.Name, ed.File, ed.Span, ed.Imported || ed.OriginPkg == stdResultPkg)
+	}
+	for _, pname := range []string{"Unit", "Option", "Result"} {
+		if sp, shadowedLocally := localDeclSpan[pname]; shadowedLocally {
+			if importedUsesPreludeType(f, pname) {
+				return &Diagnostic{
+					ErrorCode:     "E312_TYPE_NAME_CLASH",
+					File:          localDeclFile[pname],
+					Span:          sp,
+					Message:       fmt.Sprintf("local type %q shadows built-in prelude type used by an imported package", pname),
+					SuggestedEdit: fmt.Sprintf("rename local type %q so imported packages continue to bind the built-in prelude %s", pname, pname),
+				}
 			}
 		}
 	}
@@ -143,6 +297,7 @@ func injectPrelude(f *File) {
 			},
 		})
 	}
+	return nil
 }
 
 func exprHasTryOrCoalesce(e Expr) bool {
@@ -275,6 +430,27 @@ func validateTryPositions(f *File) *Diagnostic {
 				return
 			}
 			for _, a := range x.Args {
+				if a.Mode == ModeMut {
+					var checkMutPlace func(Expr)
+					checkMutPlace = func(pe Expr) {
+						switch px := pe.(type) {
+						case *FieldExpr:
+							checkMutPlace(px.X)
+						case *IndexExpr:
+							if px.BaseExpr != nil {
+								checkMutPlace(px.BaseExpr)
+							}
+							checkExpr(file, px.Index)
+							for _, r := range px.Rest {
+								checkExpr(file, r)
+							}
+						default:
+							forbidExpr(file, pe, "a `mut` argument place")
+						}
+					}
+					checkMutPlace(a.Expr)
+					continue
+				}
 				checkExpr(file, a.Expr)
 			}
 		case *TryExpr:
@@ -422,8 +598,9 @@ func hoistTryAndCoalesce(f *File) {
 }
 
 type tryHoister struct {
-	taken map[string]bool
-	seq   int
+	taken     map[string]bool
+	exprTypes map[Expr]TypeRef // optional: populated during late lowering inside None arms (M3)
+	seq       int
 }
 
 func (h *tryHoister) fresh(prefix string) string {
@@ -464,16 +641,24 @@ func (h *tryHoister) stmt(st Stmt) []Stmt {
 	case *FieldAssignStmt:
 		s.Value = h.hoistSub(s.Value, &pre)
 	case *IndexAssignStmt:
-		// Preserve left-to-right: index(es) before value.
-		if exprHasTryOrCoalesce(s.Value) {
-			s.Index = h.forceTempIfComplex(h.hoistSub(s.Index, &pre), &pre)
-			for i := range s.Rest {
-				s.Rest[i] = h.forceTempIfComplex(h.hoistSub(s.Rest[i], &pre), &pre)
+		// Preserve strict left-to-right order: Index -> Rest[0..k] -> Value (M2).
+		valHasTry := exprHasTryOrCoalesce(s.Value)
+		anyRestTry := false
+		lastRestTry := -1
+		for i, r := range s.Rest {
+			if exprHasTryOrCoalesce(r) {
+				anyRestTry = true
+				lastRestTry = i
 			}
-		} else {
-			s.Index = h.hoistSub(s.Index, &pre)
-			for i := range s.Rest {
-				s.Rest[i] = h.hoistSub(s.Rest[i], &pre)
+		}
+		s.Index = h.hoistSub(s.Index, &pre)
+		if anyRestTry || valHasTry {
+			s.Index = h.forceTempIfComplex(s.Index, &pre)
+		}
+		for i := range s.Rest {
+			s.Rest[i] = h.hoistSub(s.Rest[i], &pre)
+			if i < lastRestTry || valHasTry {
+				s.Rest[i] = h.forceTempIfComplex(s.Rest[i], &pre)
 			}
 		}
 		s.Value = h.hoistSub(s.Value, &pre)
@@ -539,11 +724,21 @@ func (h *tryHoister) hoistClosuresInExpr(e Expr) {
 }
 
 func (h *tryHoister) isTrivialPure(e Expr) bool {
-	switch e.(type) {
+	switch x := e.(type) {
 	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
 		return true
+	case *UnaryExpr:
+		return (x.Op == "-" || x.Op == "+") && h.isTrivialPure(x.X)
 	}
 	return false
+}
+
+func (h *tryHoister) recordExprType(id *IdentExpr, orig Expr) {
+	if h.exprTypes != nil {
+		if ty, ok := h.exprTypes[orig]; ok {
+			h.exprTypes[id] = ty
+		}
+	}
 }
 
 func (h *tryHoister) forceTempIfComplex(e Expr, pre *[]Stmt) Expr {
@@ -556,7 +751,9 @@ func (h *tryHoister) forceTempIfComplex(e Expr, pre *[]Stmt) Expr {
 		Init: e,
 		Span: e.exprSpan(),
 	})
-	return &IdentExpr{Name: nm, Span: e.exprSpan()}
+	id := &IdentExpr{Name: nm, Span: e.exprSpan()}
+	h.recordExprType(id, e)
+	return id
 }
 
 func (h *tryHoister) hoistSlice(es []Expr, pre *[]Stmt) {
@@ -574,17 +771,31 @@ func (h *tryHoister) hoistSlice(es []Expr, pre *[]Stmt) {
 	}
 }
 
-func (h *tryHoister) hoistMutPlaceIndexes(e Expr, pre *[]Stmt) {
+func (h *tryHoister) hoistMutPlaceIndexes(e Expr, pre *[]Stmt, forceAll bool) {
 	switch x := e.(type) {
 	case *FieldExpr:
-		h.hoistMutPlaceIndexes(x.X, pre)
+		h.hoistMutPlaceIndexes(x.X, pre, forceAll)
 	case *IndexExpr:
 		if x.BaseExpr != nil {
-			h.hoistMutPlaceIndexes(x.BaseExpr, pre)
+			h.hoistMutPlaceIndexes(x.BaseExpr, pre, forceAll)
+		}
+		anyRestTry := false
+		lastRestTry := -1
+		for i, r := range x.Rest {
+			if exprHasTryOrCoalesce(r) {
+				anyRestTry = true
+				lastRestTry = i
+			}
 		}
 		x.Index = h.hoistSub(x.Index, pre)
+		if forceAll || anyRestTry {
+			x.Index = h.forceTempIfComplex(x.Index, pre)
+		}
 		for i := range x.Rest {
 			x.Rest[i] = h.hoistSub(x.Rest[i], pre)
+			if forceAll || i < lastRestTry {
+				x.Rest[i] = h.forceTempIfComplex(x.Rest[i], pre)
+			}
 		}
 	}
 }
@@ -612,7 +823,9 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 			Init: x,
 			Span: x.Span,
 		})
-		return &IdentExpr{Name: nm, Span: x.Span}
+		id := &IdentExpr{Name: nm, Span: x.Span}
+		h.recordExprType(id, x)
+		return id
 	case *CoalesceExpr:
 		x.Left = h.hoistSub(x.Left, pre)
 		h.hoistClosuresInExpr(x.Right)
@@ -622,7 +835,9 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 			Init: x,
 			Span: x.Span,
 		})
-		return &IdentExpr{Name: nm, Span: x.Span}
+		id := &IdentExpr{Name: nm, Span: x.Span}
+		h.recordExprType(id, x)
+		return id
 	case *UnaryExpr:
 		x.X = h.hoistSub(x.X, pre)
 		return x
@@ -637,17 +852,29 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 		x.X = h.hoistSub(x.X, pre)
 		return x
 	case *IndexExpr:
-		hasIdxTry := exprHasTryOrCoalesce(x.Index)
+		anyRestTry := false
 		for _, r := range x.Rest {
-			hasIdxTry = hasIdxTry || exprHasTryOrCoalesce(r)
+			if exprHasTryOrCoalesce(r) {
+				anyRestTry = true
+			}
 		}
+		hasIdxTry := exprHasTryOrCoalesce(x.Index) || anyRestTry
 		if x.BaseExpr != nil {
 			x.BaseExpr = h.hoistSub(x.BaseExpr, pre)
 			if hasIdxTry {
 				x.BaseExpr = h.forceTempIfComplex(x.BaseExpr, pre)
 			}
+		} else if x.Base != "" && hasIdxTry {
+			// Save named base before evaluating an index that may mutate it (e.g. xs[g(mut xs)?]) (M2).
+			savedBase := h.forceTempIfComplex(&IdentExpr{Name: x.Base, Span: x.Span}, pre)
+			if id, ok := savedBase.(*IdentExpr); ok {
+				x.Base = id.Name
+			}
 		}
 		x.Index = h.hoistSub(x.Index, pre)
+		if anyRestTry {
+			x.Index = h.forceTempIfComplex(x.Index, pre)
+		}
 		if len(x.Rest) > 0 {
 			h.hoistSlice(x.Rest, pre)
 		}
@@ -682,8 +909,9 @@ func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
 		}
 		for i := range x.Args {
 			if x.Args[i].Mode == ModeMut {
-				// Never hoist a `mut` place itself — only hoist indices inside `mut xs[i()?]`.
-				h.hoistMutPlaceIndexes(x.Args[i].Expr, pre)
+				// Never hoist a `mut` place itself — only hoist indices inside `mut xs[i]`.
+				// If a later arg has `?`/`??`, freeze indices now so later args cannot alter them (M2).
+				h.hoistMutPlaceIndexes(x.Args[i].Expr, pre, i < lastTry)
 				continue
 			}
 			x.Args[i].Expr = h.hoistSub(x.Args[i].Expr, pre)
@@ -723,7 +951,7 @@ func lowerTry(f *File) *Diagnostic {
 		enums:   map[string]*EnumDecl{},
 		structs: map[string]*StructDecl{},
 		taken:   taken,
-		hoister: &tryHoister{taken: taken},
+		hoister: &tryHoister{taken: taken, exprTypes: f.ExprTypes},
 	}
 	for _, ed := range f.Enums {
 		if len(ed.TypeParams) == 0 {
@@ -739,6 +967,7 @@ func lowerTry(f *File) *Diagnostic {
 		if fn.Ghost || fn.ExternABI != "" {
 			continue
 		}
+		lt.secretVars = collectFnSecretVars(fn)
 		retEd := lt.enums[fn.RetType.Name]
 		fn.Body = lt.lowerBlock(fn.Body, retEd, fn.File)
 		if lt.err != nil {
@@ -748,14 +977,71 @@ func lowerTry(f *File) *Diagnostic {
 	return assertNoTryOrCoalesce(f)
 }
 
+func collectFnSecretVars(fn *FnDecl) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range fn.Params {
+		if p.Secret {
+			out[p.Name] = true
+		}
+	}
+	visitStmts(fn.Body, func(e Expr) {
+		if fl, ok := e.(*FnLitExpr); ok {
+			for _, p := range fl.Params {
+				if p.Secret {
+					out[p.Name] = true
+				}
+			}
+		}
+	}, func(st Stmt) {
+		if vd, ok := st.(*VarDeclStmt); ok && vd.Secret {
+			out[vd.Name] = true
+		}
+	})
+	return out
+}
+
 type tryLowerer struct {
-	f       *File
-	enums   map[string]*EnumDecl
-	structs map[string]*StructDecl
-	taken   map[string]bool
-	hoister *tryHoister
-	seq     int
-	err     *Diagnostic
+	f          *File
+	enums      map[string]*EnumDecl
+	structs    map[string]*StructDecl
+	secretVars map[string]bool
+	taken      map[string]bool
+	hoister    *tryHoister
+	seq        int
+	err        *Diagnostic
+}
+
+func (lt *tryLowerer) exprTouchesSecret(e Expr) bool {
+	if e == nil {
+		return false
+	}
+	found := false
+	visitExpr(e, func(in Expr) {
+		if found {
+			return
+		}
+		switch x := in.(type) {
+		case *IdentExpr:
+			if lt.secretVars[x.Name] {
+				found = true
+			}
+		case *FieldExpr:
+			ty := lt.f.ExprTypes[x.X]
+			sn := ty.Name
+			if sn == "Ref" {
+				sn = ty.DType
+			}
+			if sd := lt.structs[sn]; sd != nil {
+				for _, fld := range sd.Fields {
+					if fld.Name == x.Field && fld.Secret {
+						found = true
+						return
+					}
+				}
+			}
+		}
+	}, nil)
+	return found
 }
 
 func (lt *tryLowerer) fresh(prefix string) string {
@@ -863,11 +1149,11 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 				}
 				valTy := lt.f.ExprTypes[tx]
 				if z := lt.zeroExprForType(valTy, tx.Span, map[string]bool{}); z != nil {
-					out = append(out, lt.buildTryFlat(tx, vd.Name, vd.Mutable, vd.Type, valTy, z, retEd, file)...)
+					out = append(out, lt.buildTryFlat(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
 				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
-				m := lt.buildTryMatch(tx, vd.Name, vd.Mutable, vd.Type, rest, retEd, file)
+				m := lt.buildTryMatch(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, rest, retEd, file)
 				if m != nil {
 					out = append(out, m)
 				}
@@ -877,12 +1163,16 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 				lt.lowerClosuresInExpr(cx.Left, file)
 				lt.lowerClosuresInExpr(cx.Right, file)
 				valTy := lt.f.ExprTypes[cx]
+				if vd.Name == "" || vd.Name == "_" {
+					out = append(out, lt.buildCoalesceDiscard(cx, retEd, file))
+					continue
+				}
 				if z := lt.zeroExprForType(valTy, cx.Span, map[string]bool{}); z != nil {
-					out = append(out, lt.buildCoalesceSafeZero(cx, vd.Name, vd.Mutable, valTy, z, retEd, file)...)
+					out = append(out, lt.buildCoalesceSafeZero(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
 				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
-				out = append(out, lt.buildCoalesceNested(cx, vd.Name, vd.Mutable, valTy, rest, retEd, file))
+				out = append(out, lt.buildCoalesceSingleTail(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, rest, retEd, file)...)
 				return out
 			}
 		}
@@ -895,14 +1185,8 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 			if cx, isCoal := es.Expr.(*CoalesceExpr); isCoal {
 				lt.lowerClosuresInExpr(cx.Left, file)
 				lt.lowerClosuresInExpr(cx.Right, file)
-				valTy := lt.f.ExprTypes[cx]
-				if z := lt.zeroExprForType(valTy, cx.Span, map[string]bool{}); z != nil {
-					out = append(out, lt.buildCoalesceSafeZero(cx, "_", false, valTy, z, retEd, file)...)
-					continue
-				}
-				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
-				out = append(out, lt.buildCoalesceNested(cx, "_", false, valTy, rest, retEd, file))
-				return out
+				out = append(out, lt.buildCoalesceDiscard(cx, retEd, file))
+				continue
 			}
 		}
 		// 3. Recurse into nested statement blocks and closures
@@ -961,10 +1245,10 @@ func (lt *tryLowerer) lowerNested(st Stmt, retEd *EnumDecl, file string) {
 }
 
 func (lt *tryLowerer) buildTryDiscard(tx *TryExpr, retEd *EnumDecl, file string) *MatchStmt {
-	return lt.buildTryMatch(tx, "", false, nil, nil, retEd, file)
+	return lt.buildTryMatch(tx, "", false, false, nil, nil, retEd, file)
 }
 
-func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable bool, explicitTy *TypeRef, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {
+func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {
 	lt.lowerClosuresInExpr(tx.X, file)
 	opTy := lt.f.ExprTypes[tx.X]
 	opEd := lt.enums[opTy.Name]
@@ -983,6 +1267,7 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable bool, e
 		Name:    tmp,
 		Type:    &tyCopy,
 		Mutable: true,
+		Secret:  isSecret,
 		Init:    zeroExpr,
 		Span:    tx.Span,
 	}
@@ -1047,13 +1332,14 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable bool, e
 		Name:    bindName,
 		Type:    explicitTy,
 		Mutable: mutable,
+		Secret:  isSecret,
 		Init:    &IdentExpr{Name: tmp, Span: tx.Span},
 		Span:    tx.Span,
 	}
 	return []Stmt{decl, ms, bind}
 }
 
-func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable bool, explicitTy *TypeRef, rest []Stmt, retEd *EnumDecl, file string) *MatchStmt {
+func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, rest []Stmt, retEd *EnumDecl, file string) *MatchStmt {
 	lt.lowerClosuresInExpr(tx.X, file)
 	opTy := lt.f.ExprTypes[tx.X]
 	opEd := lt.enums[opTy.Name]
@@ -1070,13 +1356,14 @@ func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable bool, 
 	armBind := bindName
 	if bindName == "" || bindName == "_" {
 		armBind = ""
-	} else if mutable || explicitTy != nil {
+	} else if mutable || isSecret || explicitTy != nil {
 		tmpBind := lt.fresh("try_ok")
 		armBind = tmpBind
 		okBody = append(okBody, &VarDeclStmt{
 			Name:    bindName,
 			Type:    explicitTy,
 			Mutable: mutable,
+			Secret:  isSecret,
 			Init:    &IdentExpr{Name: tmpBind, Span: tx.Span},
 			Span:    tx.Span,
 		})
@@ -1141,7 +1428,39 @@ func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable bool, 
 	return nil
 }
 
-func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, mutable bool, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {
+func (lt *tryLowerer) buildCoalesceDiscard(cx *CoalesceExpr, retEd *EnumDecl, file string) *MatchStmt {
+	opTy := lt.f.ExprTypes[cx.Left]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil || !isBuiltinOption(opEd) {
+		lt.fail(file, cx.Span, fmt.Sprintf("missing Option enum for `??` operand (%q)", opTy.Name))
+		return nil
+	}
+	// Use `_ = cx.Right` (AssignStmt) so discarding a Result value via `_ := opt ?? res()` never triggers must-use E200 in pass #2 (M7).
+	noneBody := []Stmt{&AssignStmt{Name: "_", Value: cx.Right, Span: cx.Span}}
+	if exprHasTryOrCoalesce(cx.Right) {
+		noneBody = lt.lowerBlock(lt.hoister.block(noneBody), retEd, file)
+	}
+	return &MatchStmt{
+		Expr: cx.Left,
+		Span: cx.Span,
+		Arms: []MatchArm{
+			{
+				EnumName: opEd.Name,
+				Variant:  "Some",
+				Body:     nil,
+				Span:     cx.Span,
+			},
+			{
+				EnumName: opEd.Name,
+				Variant:  "None",
+				Body:     noneBody,
+				Span:     cx.Span,
+			},
+		},
+	}
+}
+
+func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {
 	opTy := lt.f.ExprTypes[cx.Left]
 	opEd := lt.enums[opTy.Name]
 	if opEd == nil || !isBuiltinOption(opEd) {
@@ -1151,10 +1470,12 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 	tmp := lt.fresh("coal_res")
 	cv := lt.fresh("coal_val")
 	tyCopy := valTy
+	tmpSecret := isSecret || lt.exprTouchesSecret(cx)
 	decl := &VarDeclStmt{
 		Name:    tmp,
 		Type:    &tyCopy,
 		Mutable: true,
+		Secret:  tmpSecret,
 		Init:    zeroExpr,
 		Span:    cx.Span,
 	}
@@ -1186,66 +1507,73 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 	}
 	bind := &VarDeclStmt{
 		Name:    bindName,
+		Type:    explicitTy,
 		Mutable: mutable,
+		Secret:  isSecret,
 		Init:    &IdentExpr{Name: tmp, Span: cx.Span},
 		Span:    cx.Span,
 	}
 	return []Stmt{decl, ms, bind}
 }
 
-func (lt *tryLowerer) buildCoalesceNested(cx *CoalesceExpr, bindName string, mutable bool, valTy TypeRef, rest []Stmt, retEd *EnumDecl, file string) *MatchStmt {
+// buildCoalesceSingleTail lowers `x := opt ?? rhs` for types without a safe zero value
+// (invariant structs, slices, capabilities, Result, secret structs) in O(1) AST size:
+// wraps the result in `Option[T]` (`opEd`, already present and safely zero-initialized to `None`)
+// so `rest` is emitted ONCE (eliminating exponential 2^N tail cloning, H1).
+func (lt *tryLowerer) buildCoalesceSingleTail(cx *CoalesceExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, valTy TypeRef, rest []Stmt, retEd *EnumDecl, file string) []Stmt {
 	opTy := lt.f.ExprTypes[cx.Left]
 	opEd := lt.enums[opTy.Name]
 	if opEd == nil || !isBuiltinOption(opEd) {
 		lt.fail(file, cx.Span, fmt.Sprintf("missing Option enum for `??` operand (%q)", opTy.Name))
 		return nil
 	}
-	tyCopy := valTy
-	var someBody, noneBody []Stmt
-	armBind := bindName
-	if bindName == "" || bindName == "_" {
-		armBind = ""
-	} else if mutable {
-		cv := lt.fresh("coal_val")
-		armBind = cv
-		someBody = append(someBody, &VarDeclStmt{
-			Name:    bindName,
-			Type:    &tyCopy,
-			Mutable: true,
-			Init:    &IdentExpr{Name: cv, Span: cx.Span},
-			Span:    cx.Span,
-		})
+	optTmp := lt.fresh("coal_opt")
+	cv := lt.fresh("coal_val")
+	optTy := TypeRef{Name: opEd.Name, Span: cx.Span}
+	tmpSecret := isSecret || lt.exprTouchesSecret(cx)
+	decl := &VarDeclStmt{
+		Name:    optTmp,
+		Type:    &optTy,
+		Mutable: true,
+		Secret:  tmpSecret,
+		Init: &FieldExpr{
+			X:     &IdentExpr{Name: opEd.Name, Span: cx.Span},
+			Field: "None",
+			Span:  cx.Span,
+		},
+		Span: cx.Span,
 	}
-	someBody = append(someBody, rest...)
-	if bindName != "" && bindName != "_" {
-		noneBody = append(noneBody, &VarDeclStmt{
-			Name:    bindName,
-			Type:    &tyCopy,
-			Mutable: mutable,
-			Init:    cx.Right,
-			Span:    cx.Span,
-		})
-	} else {
-		noneBody = append(noneBody, &ExprStmt{Expr: cx.Right, Span: cx.Span})
+	noneAssign := &AssignStmt{
+		Name: optTmp,
+		Value: &CallExpr{
+			Callee: opEd.Name + ".Some",
+			Args:   []CallArg{{Expr: cx.Right, Span: cx.Span}},
+			Span:   cx.Span,
+		},
+		Span: cx.Span,
 	}
-	cloner := &monomorphizer{}
+	noneBody := []Stmt{noneAssign}
 	if exprHasTryOrCoalesce(cx.Right) {
-		noneBody = lt.hoister.block(noneBody)
-		noneBody = append(noneBody, cloner.cloneStmts(rest, nil)...)
-		noneBody = lt.lowerBlock(noneBody, retEd, file)
-	} else {
-		noneBody = append(noneBody, cloner.cloneStmts(rest, nil)...)
+		noneBody = lt.lowerBlock(lt.hoister.block(noneBody), retEd, file)
 	}
-	return &MatchStmt{
+	fillMatch := &MatchStmt{
 		Expr: cx.Left,
 		Span: cx.Span,
 		Arms: []MatchArm{
 			{
 				EnumName: opEd.Name,
 				Variant:  "Some",
-				Binding:  armBind,
-				Body:     someBody,
-				Span:     cx.Span,
+				Binding:  cv,
+				Body: []Stmt{&AssignStmt{
+					Name: optTmp,
+					Value: &CallExpr{
+						Callee: opEd.Name + ".Some",
+						Args:   []CallArg{{Expr: &IdentExpr{Name: cv, Span: cx.Span}, Span: cx.Span}},
+						Span:   cx.Span,
+					},
+					Span: cx.Span,
+				}},
+				Span: cx.Span,
 			},
 			{
 				EnumName: opEd.Name,
@@ -1255,6 +1583,53 @@ func (lt *tryLowerer) buildCoalesceNested(cx *CoalesceExpr, bindName string, mut
 			},
 		},
 	}
+
+	var unwrapBody []Stmt
+	armBind := bindName
+	if mutable || isSecret || explicitTy != nil {
+		uv := lt.fresh("coal_u")
+		armBind = uv
+		unwrapBody = append(unwrapBody, &VarDeclStmt{
+			Name:    bindName,
+			Type:    explicitTy,
+			Mutable: mutable,
+			Secret:  isSecret,
+			Init:    &IdentExpr{Name: uv, Span: cx.Span},
+			Span:    cx.Span,
+		})
+	}
+	unwrapBody = append(unwrapBody, rest...)
+
+	unwrapMatch := &MatchStmt{
+		Expr: &IdentExpr{Name: optTmp, Span: cx.Span},
+		Span: cx.Span,
+		Arms: []MatchArm{
+			{
+				EnumName: opEd.Name,
+				Variant:  "Some",
+				Binding:  armBind,
+				Body:     unwrapBody,
+				Span:     cx.Span,
+			},
+			{
+				EnumName: opEd.Name,
+				Variant:  "None",
+				Body: []Stmt{&ExprStmt{
+					Expr: &CallExpr{
+						Callee: "assert",
+						Args: []CallArg{
+							{Expr: &BoolLitExpr{Val: false, Span: cx.Span}, Span: cx.Span},
+							{Expr: &StrLitExpr{Val: "unreachable coalesce", Span: cx.Span}, Span: cx.Span},
+						},
+						Span: cx.Span,
+					},
+					Span: cx.Span,
+				}},
+				Span: cx.Span,
+			},
+		},
+	}
+	return []Stmt{decl, fillMatch, unwrapMatch}
 }
 
 func assertNoTryOrCoalesce(f *File) *Diagnostic {

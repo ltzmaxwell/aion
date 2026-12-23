@@ -20,7 +20,9 @@ func lowerUnit(f *File) *Diagnostic {
 	if f != nil && f.DeriveDiag != nil {
 		return f.DeriveDiag
 	}
-	injectPrelude(f)
+	if d := injectPrelude(f); d != nil {
+		return d
+	}
 	if d := resolveConsts(f); d != nil {
 		return d
 	}

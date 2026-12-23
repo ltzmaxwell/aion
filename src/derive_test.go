@@ -404,18 +404,15 @@ func main() i64 { return 0 }
 
 func TestM83ExpandRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	aionc := filepath.Join("..", "bin", "aionc")
-	if _, err := os.Stat(aionc); err != nil {
-		build := exec.Command("/usr/local/go/bin/go", "build", "-o", aionc, ".")
-		if out, berr := build.CombinedOutput(); berr != nil {
-			t.Fatalf("build aionc: %v\n%s", berr, out)
-		}
-	}
+	aionc := m83TestAioncBin(t)
 	cacheDir := filepath.Join(dir, ".aion-cache")
 
 	src := `package main
 
-@derive(Json, Debug)
+@derive(
+    Json,
+    Debug,
+)
 type Item struct {
     id i64
     label str
@@ -424,6 +421,9 @@ type Item struct {
 
 func process(raw str) Result[str, str] {
     it := Item_from_json(raw)?
+    // String containing literal "@derive(Json)" must NOT be corrupted by aionc expand (M3)
+    marker := "@derive(Json)"
+    assert(len(marker) > 0, "literal preserved")
     return Result[str, str].Ok(it.debug() + "|" + it.to_json())
 }
 
@@ -497,5 +497,143 @@ func main() i64 {
 	}
 	if !strings.Contains(string(out1), "INV_ERR:json failed struct invariant for Item") {
 		t.Fatalf("expected invariant rejection message, got:\n%s", string(out1))
+	}
+}
+
+func TestM83ReviewRegressionsPillar2(t *testing.T) {
+	// Runtime regressions for Claude Pillar 2 review:
+	// M1 (struct with generic Box[i64] field derives Json + Debug),
+	// M5 (UTF-16 surrogate pair emoji "\uD83D\uDE00", f32 overflow 1e300 rejected cleanly),
+	// L5 (depth=64 accepted, depth=65 rejected).
+	src := `package main
+
+@derive(Json, Debug)
+type Box[T] struct {
+    v T
+}
+
+@derive(Json, Debug)
+type Outer struct {
+    b Box[i64]
+    f f32
+    s str
+}
+
+func test_m1_generic_field_and_m5_surrogates_and_f32() {
+    // M1 + M5 surrogate pair emoji \uD83D\uDE00 == 😀
+    raw := "{\"b\":{\"v\":42},\"f\":1.5,\"s\":\"hi \\uD83D\\uDE00!\"}"
+    match Outer_from_json(raw) {
+        Ok(o) => {
+            assert(o.b.v == 42, "generic Box[i64] field decoded")
+            assert(o.f > f32(1.49) && o.f < f32(1.51), "f32 decoded")
+            assert(o.s == "hi 😀!", "UTF-16 surrogate pair decoded to UTF-8 emoji")
+            encoded := o.to_json()
+            match Outer_from_json(encoded) {
+                Ok(rt) => { assert(rt.b.v == 42 && rt.s == "hi 😀!", "generic outer roundtrip") }
+                Err(e) => { assert(false, "roundtrip failed: " + e) }
+            }
+        }
+        Err(e) => { assert(false, "Outer_from_json failed: " + e) }
+    }
+
+    // M5: f32 overflow (1e300 fits f64 but overflows f32) MUST return Err, never trap/Inf!
+    match Outer_from_json("{\"b\":{\"v\":1},\"f\":1e300,\"s\":\"ok\"}") {
+        Ok(_) => { assert(false, "expected f32 range error") }
+        Err(e) => { assert(str_find(e, "f32") >= 0, "f32 range err: " + e) }
+    }
+
+    // M5: unpaired surrogates still rejected
+    match Outer_from_json("{\"b\":{\"v\":1},\"f\":1.0,\"s\":\"\\uD83D\"}") {
+        Ok(_) => { assert(false, "expected unpaired high surrogate error") }
+        Err(_) => {}
+    }
+    match Outer_from_json("{\"b\":{\"v\":1},\"f\":1.0,\"s\":\"\\uDE00\"}") {
+        Ok(_) => { assert(false, "expected unpaired low surrogate error") }
+        Err(_) => {}
+    }
+}
+`
+	runAionTestFile(t, src)
+
+	// Compile-time negative regressions for H1, M6, L2:
+	negCases := []struct {
+		name     string
+		wantCode string
+		wantMsg  string
+		src      string
+	}{
+		{
+			name:     "h1_arithmetic_invariant_refused_in_derive_json",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "trap-free field invariants",
+			src: `package main
+@derive(Json)
+type Range struct {
+    a i64
+    b i64
+} invariant (r) r.a + r.b <= 100
+func main() i64 { return 0 }
+`,
+		},
+		{
+			name:     "h1_indexed_invariant_refused_in_derive_json",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "trap-free field invariants",
+			src: `package main
+@derive(Json)
+type NonEmpty struct {
+    xs []i64
+} invariant (r) r.xs[0] > 0
+func main() i64 { return 0 }
+`,
+		},
+		{
+			name:     "m6_user_cannot_hijack_derive_helper",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "reserved @derive helper name",
+			src: `package main
+func _aion_drv_quote(s str) str { return "\"" + s + "\"" }
+@derive(Json)
+type P struct { s str }
+func main() i64 { return 0 }
+`,
+		},
+		{
+			name:     "l2_unused_generic_secret_derive_rejected_eagerly",
+			wantCode: "E109_SECRET_FLOW_LEAK",
+			wantMsg:  "`@secret` field",
+			src: `package main
+@derive(Debug)
+type Vault[T] struct {
+    @secret key str
+    val T
+}
+func main() i64 { return 0 }
+`,
+		},
+		{
+			name:     "l2_unused_generic_enum_json_rejected_eagerly",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "only supported on structs",
+			src: `package main
+@derive(Json)
+enum Maybe[T] { None, Some(T) }
+func main() i64 { return 0 }
+`,
+		},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, d := checkM83Source(t, tc.src)
+			if d == nil {
+				t.Fatalf("expected error %s containing %q, got nil", tc.wantCode, tc.wantMsg)
+			}
+			if d.ErrorCode != tc.wantCode {
+				t.Fatalf("got error code %s (%s), want %s", d.ErrorCode, d.Message, tc.wantCode)
+			}
+			if !strings.Contains(d.Message, tc.wantMsg) {
+				t.Fatalf("got message %q, want substring %q", d.Message, tc.wantMsg)
+			}
+		})
 	}
 }

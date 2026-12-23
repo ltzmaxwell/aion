@@ -15,6 +15,8 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 		if d := lowerTry(f); d != nil {
 			return d
 		}
+		// Order any multi-operand side effects that were previously deferred on the lazy RHS of `??`.
+		orderEffects(f)
 		if d := checkFileRaw(f, strictCaps); d != nil {
 			if d.ErrorCode != "E900_INTERNAL_ERROR" {
 				d = &Diagnostic{

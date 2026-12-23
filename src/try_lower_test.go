@@ -5,8 +5,40 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var (
+	m83AioncOnce sync.Once
+	m83AioncPath string
+	m83AioncErr  error
+)
+
+// m83TestAioncBin always builds a fresh aionc binary from the current source tree
+// once per `go test` invocation so tests never silently run against a stale `../bin/aionc` (L4).
+func m83TestAioncBin(t *testing.T) string {
+	t.Helper()
+	m83AioncOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "aionc-m83-test-*")
+		if err != nil {
+			m83AioncErr = err
+			return
+		}
+		bin := filepath.Join(dir, "aionc")
+		cmd := exec.Command("/usr/local/go/bin/go", "build", "-o", bin, ".")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			m83AioncErr = &os.PathError{Op: "build", Path: bin, Err: err}
+			_ = out
+			return
+		}
+		m83AioncPath = bin
+	})
+	if m83AioncErr != nil {
+		t.Fatalf("failed to build fresh aionc test binary: %v", m83AioncErr)
+	}
+	return m83AioncPath
+}
 
 func checkM83Source(t *testing.T, src string) (*File, *Diagnostic) {
 	t.Helper()
@@ -31,13 +63,7 @@ func runAionTestFile(t *testing.T, src string) string {
 	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 		t.Fatalf("write test file: %v", err)
 	}
-	aionc := filepath.Join("..", "bin", "aionc")
-	if _, err := os.Stat(aionc); err != nil {
-		build := exec.Command("/usr/local/go/bin/go", "build", "-o", aionc, ".")
-		if out, berr := build.CombinedOutput(); berr != nil {
-			t.Fatalf("build aionc: %v\n%s", berr, out)
-		}
-	}
+	aionc := m83TestAioncBin(t)
 	cmd := exec.Command(aionc, "test", p)
 	cmd.Env = append(os.Environ(), "AION_CACHE_DIR="+filepath.Join(dir, ".aion-cache"))
 	out, err := cmd.CombinedOutput()
@@ -544,8 +570,8 @@ func main() i64 {
 				vcfg.Local = true
 				vcfg.LocalJar = localJar
 			}
-			if _, _, _, vdiag := runViperVerify(f, vcfg); vdiag == nil {
-				t.Fatalf("live Viper Silicon failed to reject broken ensures on Err path!")
+			if _, _, _, vdiag := runViperVerify(f, vcfg); vdiag == nil || vdiag.ErrorCode != "E311_VIPER_FAILED" {
+				t.Fatalf("expected live Viper Silicon E311_VIPER_FAILED on broken ensures on Err path, got %+v", vdiag)
 			}
 		}
 	}
@@ -553,13 +579,7 @@ func main() i64 {
 
 func TestM83ViperAndIncStoreWithTry(t *testing.T) {
 	dir := t.TempDir()
-	aionc := filepath.Join("..", "bin", "aionc")
-	if _, err := os.Stat(aionc); err != nil {
-		build := exec.Command("/usr/local/go/bin/go", "build", "-o", aionc, ".")
-		if out, berr := build.CombinedOutput(); berr != nil {
-			t.Fatalf("build aionc: %v\n%s", berr, out)
-		}
-	}
+	aionc := m83TestAioncBin(t)
 	cacheDir := filepath.Join(dir, ".aion-cache")
 
 	// 1. Valid Viper-verified module using Result[i64, i64], Result[Unit, i64], and `?`.
@@ -650,5 +670,205 @@ func main() i64 {
 				t.Fatalf("live Viper Silicon failed on good_viper.ao: diag=%+v info=%+v", vdiag, info)
 			}
 		}
+	}
+}
+
+func TestM83ReviewRegressionsPillar1(t *testing.T) {
+	// Runtime regressions for Claude Review findings:
+	// H1 (25 sequential ?? on invariant struct Pos without exponential blowup),
+	// H2 (side effects ordered left-to-right on lazy RHS of ??),
+	// M2 (mut xs[i] with later ? mutating i),
+	// M3 (nested a ?? ((b ?? c) ?? d)),
+	// M4 (var s Shape = optCircle ?? c preserving declared interface type),
+	// M5 (@secret k := secretOpt ?? 0),
+	// M6 (take_i32(-1, ok_i64()?)),
+	// M7 (_ := opt ?? ok_result()).
+	src := `package main
+
+type Pos struct {
+    x i64
+} invariant (p) p.x > 0
+
+type Shape interface {
+    area() i64
+}
+
+type Circle struct { r i64 }
+func (self Circle) area() i64 { return self.r * self.r }
+
+type Square struct { s i64 }
+func (self Square) area() i64 { return self.s * self.s }
+
+func step_num(mut log []i64, v i64) i64 {
+    push(mut log, v)
+    return v
+}
+
+func combine2(a i64, b i64) i64 {
+    return a * 10 + b
+}
+
+func set_and_bump(mut slot i64, val i64) {
+    slot = val
+}
+
+func bump_idx(mut i i64) Result[i64, str] {
+    i = i + 1
+    return Result[i64, str].Ok(77)
+}
+
+func take_i32(a i32, b i64) i64 {
+    return i64(a) + b
+}
+
+func ok_i64(v i64) Result[i64, str] {
+    return Result[i64, str].Ok(v)
+}
+
+func test_h1_linear_coalesce_on_invariant_struct() {
+    n := Option[Pos].None
+    p01 := n ?? Pos{x: 1}
+    p02 := n ?? Pos{x: 1}
+    p03 := n ?? Pos{x: 1}
+    p04 := n ?? Pos{x: 1}
+    p05 := n ?? Pos{x: 1}
+    p06 := n ?? Pos{x: 1}
+    p07 := n ?? Pos{x: 1}
+    p08 := n ?? Pos{x: 1}
+    p09 := n ?? Pos{x: 1}
+    p10 := n ?? Pos{x: 1}
+    p11 := n ?? Pos{x: 1}
+    p12 := n ?? Pos{x: 1}
+    p13 := n ?? Pos{x: 1}
+    p14 := n ?? Pos{x: 1}
+    p15 := n ?? Pos{x: 1}
+    p16 := n ?? Pos{x: 1}
+    p17 := n ?? Pos{x: 1}
+    p18 := n ?? Pos{x: 1}
+    p19 := n ?? Pos{x: 1}
+    p20 := n ?? Pos{x: 1}
+    p21 := n ?? Pos{x: 1}
+    p22 := n ?? Pos{x: 1}
+    p23 := n ?? Pos{x: 1}
+    p24 := n ?? Pos{x: 1}
+    p25 := n ?? Pos{x: 1}
+    sum := p01.x + p02.x + p03.x + p04.x + p05.x + p06.x + p07.x + p08.x + p09.x + p10.x + p11.x + p12.x + p13.x + p14.x + p15.x + p16.x + p17.x + p18.x + p19.x + p20.x + p21.x + p22.x + p23.x + p24.x + p25.x
+    assert(sum == 25, "25 sequential ?? on Pos")
+}
+
+func test_h2_m2_m3_m4_m5_m6_m7() {
+    // H2: left-to-right side-effect order inside lazy RHS of ??
+    var log []i64 = make([]i64, 0)
+    v := Option[i64].None ?? combine2(step_num(mut log, 1), step_num(mut log, 2))
+    assert(v == 12 && len(log) == 2 && log[0] == 1 && log[1] == 2, "H2 lazy RHS left-to-right")
+
+    // M3: nested a ?? ((b ?? c) ?? d)
+    a := Option[i64].None
+    b := Option[Option[i64]].Some(Option[i64].Some(55))
+    c := Option[i64].Some(66)
+    resM3 := a ?? ((b ?? c) ?? 99)
+    assert(resM3 == 55, "M3 nested coalesce")
+
+    // M4: var sh Shape = optCircle ?? Circle{r: 2}; sh = Square{s: 3}
+    var sh Shape = Option[Circle].None ?? Circle{r: 2}
+    assert(sh.area() == 4, "M4 circle area")
+    sh = Square{s: 3}
+    assert(sh.area() == 9, "M4 reassigned to Square")
+
+    // M5: @secret k := secretOpt ?? 0
+    @secret so := Option[i64].Some(42)
+    @secret k := so ?? 0
+    assert(declassify(k) == 42, "M5 secret coalesce")
+
+    // M7: _ := opt ?? ok_i64(5) (discarding Result via ??)
+    _ := Option[Result[i64, str]].None ?? ok_i64(5)
+}
+
+func run_m2_and_m6() Result[i64, str] {
+    // M2: mut xs[i] frozen before bump_idx(mut i)? modifies i
+    var xs []i64 = make([]i64, 2)
+    var idx i64 = 0
+    set_and_bump(mut xs[idx], bump_idx(mut idx)?)
+    assert(idx == 1 && xs[0] == 77 && xs[1] == 0, "M2 mut index frozen before ?")
+
+    // M6: negative literal -1 keeps target i32 type across ?
+    got := take_i32(-1, ok_i64(10)?)
+    return Result[i64, str].Ok(got)
+}
+
+func test_m2_and_m6() {
+    match run_m2_and_m6() {
+        Ok(v) => { assert(v == 9, "M2 and M6 ok") }
+        Err(e) => { assert(false, "unexpected err: " + e) }
+    }
+}
+`
+	runAionTestFile(t, src)
+
+	// Compile-time negative regressions for M1, M8, L2:
+	negCases := []struct {
+		name     string
+		wantCode string
+		wantMsg  string
+		src      string
+	}{
+		{
+			name:     "m1_fake_package_result_not_stamped",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "built-in `Result[T, E]` or `Option[T]`",
+			src: `package result
+enum Result[T, E] { Ok(T), Err(E), Pending }
+func f(r Result[i64, str]) Result[i64, str] {
+    x := r?
+    return Result[i64, str].Ok(x)
+}
+func main() i64 {
+    _ = f(Result[i64, str].Pending)
+    return 0
+}
+`,
+		},
+		{
+			name:     "m8_enum_method_conflicts_with_variant",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "conflicts with variant",
+			src: `package main
+enum Status { Idle, Busy(i64) }
+func (self Status) Idle() i64 { return 0 }
+func main() i64 { return 0 }
+`,
+		},
+		{
+			name:     "l2_try_inside_mut_place_base_rejected_cleanly",
+			wantCode: "E200_TYPE_ERROR",
+			wantMsg:  "inside a `mut` argument place",
+			src: `package main
+type Box struct { x i64 }
+func get_box() Result[Box, str] { return Result[Box, str].Ok(Box{x: 1}) }
+func inc(mut v i64) { v = v + 1 }
+func f() Result[i64, str] {
+    inc(mut get_box()?.x)
+    return Result[i64, str].Ok(0)
+}
+func main() i64 {
+    _ = f()
+    return 0
+}
+`,
+		},
+	}
+	for _, tc := range negCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, d := checkM83Source(t, tc.src)
+			if d == nil {
+				t.Fatalf("expected error %s containing %q, got nil", tc.wantCode, tc.wantMsg)
+			}
+			if d.ErrorCode != tc.wantCode {
+				t.Fatalf("got error code %s (%s), want %s", d.ErrorCode, d.Message, tc.wantCode)
+			}
+			if !strings.Contains(d.Message, tc.wantMsg) {
+				t.Fatalf("got message %q, want substring %q", d.Message, tc.wantMsg)
+			}
+		})
 	}
 }
