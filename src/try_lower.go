@@ -31,6 +31,9 @@ const (
 	stdResultPkg     = "std/result"
 )
 
+// isPreludeType: these names mean the built-in type wherever the package has no type of that name.
+func isPreludeType(name string) bool { return name == "Unit" || name == "Option" || name == "Result" }
+
 // isBuiltinResult reports whether ed is a stamped instance of prelude or std/result Result[T, E].
 func isBuiltinResult(ed *EnumDecl) bool {
 	if ed == nil {
@@ -88,7 +91,7 @@ func isStdResultOptionDecl(ed *EnumDecl) bool {
 	if ed == nil || len(ed.TypeParams) != 1 || len(ed.Variants) != 2 {
 		return false
 	}
-	if stripPkgPrefix(ed.Name) != "Option" {
+	if plainTypeName(ed.Name) != "Option" {
 		return false
 	}
 	v0, v1 := ed.Variants[0], ed.Variants[1]
@@ -99,7 +102,7 @@ func isStdResultResultDecl(ed *EnumDecl) bool {
 	if ed == nil || len(ed.TypeParams) != 2 || len(ed.Variants) != 2 {
 		return false
 	}
-	if stripPkgPrefix(ed.Name) != "Result" {
+	if plainTypeName(ed.Name) != "Result" {
 		return false
 	}
 	v0, v1 := ed.Variants[0], ed.Variants[1]

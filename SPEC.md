@@ -345,6 +345,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
 - **Names of another package:** Functions, constants and types of an imported package are written with the package name: `pkg.Fn(...)`, `pkg.Const`, `pkg.Type`, `pkg.Type{...}`, `pkg.Enum.Case`. The last word of the import path is the package name. A type of another package without it is rejected (`E318_TYPE_NEEDS_PACKAGE`).
   - Two packages in one program may define types with the same name; they are different types. A package cannot give its own type the name of a package it uses (`E312_TYPE_NAME_CLASH`).
+  - `Option[T]`, `Result[T, E]` and `Unit` are built in and need no import. `result.Option` and `result.Result` of `std/result` are the same types. A package may define its own type with one of these names; there the bare name means its own type, and the program is rejected (`E312_TYPE_NAME_CLASH`) when a package it imports uses the built-in one.
   - Messages and certificates call a type of another package `pkg.Type`. In generated C, Viper, Lean and Gno text it is `Type_in_pkg`, with a number added when that name is taken.
   - Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
 - **Public and private names:** A name that starts with a capital letter `A`-`Z` is public; any other name is private to its package (`E316_PRIVATE_NAME`). The rule covers functions, methods, fields, types, constants and interface methods.

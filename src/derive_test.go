@@ -404,7 +404,7 @@ func main() i64 { return 0 }
 
 func TestM83ExpandRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	aionc := m83TestAioncBin(t)
+	aionc := toolsAionc(t)
 	cacheDir := filepath.Join(dir, ".aion-cache")
 
 	src := `package main

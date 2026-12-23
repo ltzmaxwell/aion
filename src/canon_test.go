@@ -23,7 +23,7 @@ func canonSkip(owner, name string) bool {
 
 var (
 	canonExprs = []Expr{&IntLitExpr{}, &FloatLitExpr{}, &StrLitExpr{}, &BoolLitExpr{}, &NilLitExpr{}, &IdentExpr{}, &BinaryExpr{},
-		&UnaryExpr{}, &IndexExpr{}, &FieldExpr{}, &SliceExpr{}, &StructLitExpr{}, &CallExpr{}, &FnLitExpr{}, &QuantExpr{}}
+		&UnaryExpr{}, &IndexExpr{}, &FieldExpr{}, &SliceExpr{}, &StructLitExpr{}, &CallExpr{}, &FnLitExpr{}, &QuantExpr{}, &TryExpr{}, &CoalesceExpr{}}
 	canonStmts = []Stmt{&VarDeclStmt{}, &ConstDeclStmt{}, &AssignStmt{}, &FieldAssignStmt{}, &IndexAssignStmt{}, &MultiVarDeclStmt{},
 		&MultiAssignStmt{}, &ReturnStmt{}, &IfStmt{}, &WhileStmt{}, &RegionStmt{}, &GhostBlockStmt{}, &WithStmt{}, &MatchStmt{},
 		&SwitchStmt{}, &BreakStmt{}, &ContinueStmt{}, &DeferStmt{}, &ExprStmt{}}

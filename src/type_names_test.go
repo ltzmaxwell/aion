@@ -438,3 +438,67 @@ func main(os OS) {
 		t.Errorf("exit %d, got %q\n%s", code, out, errs)
 	}
 }
+
+// `Option`, `Result` and `Unit` are built in; std/result's are the same types.
+func TestBuiltInResultTypes(t *testing.T) {
+	const lib = `package lib
+
+enum Fault { Bad, Worse }
+
+func Find(n i64) Option[i64] {
+    if n == 0 { return Option[i64].None }
+    return Option[i64].Some(n)
+}
+
+func Load(n i64) Result[i64, Fault] {
+    if n < 0 { return Result[i64, Fault].Err(Fault.Bad) }
+    return Result[i64, Fault].Ok(n)
+}
+`
+	const mixed = `package main
+
+import "lib"
+import "std/result"
+
+func sum(n i64) Result[i64, lib.Fault] {
+    x := lib.Load(n)?
+    y := lib.Load(x + 1)?
+    return result.Result[i64, lib.Fault].Ok(x + y)
+}
+
+func pick(o result.Option[i64]) i64 {
+    return o ?? 9
+}
+
+func main(os OS) {
+    out := os.io()
+    match sum(3) {
+        Result[i64, lib.Fault].Ok(v) => { out.println(i64_to_str(v + pick(lib.Find(0)))) }
+        result.Result[i64, lib.Fault].Err(_) => { out.println("bad") }
+    }
+}
+`
+	const rest = "\nfunc half(n i64) result.Option[i64] {\n    if n % 2 == 1 { return result.Option[i64].None }\n    return result.Option[i64].Some(n / 2)\n}\n\nfunc main(os OS) {\n    out := os.io()\n    out.println(i64_to_str(half(8) ?? 1))\n}\n"
+	for _, c := range []struct{ name, src, want string }{
+		{"with std/result", mixed, "16"},
+		{"without it", strings.ReplaceAll(strings.Replace(mixed, "import \"std/result\"\n", "", 1), "result.", ""), "16"},
+		{"own type of that name", "package main\n\nimport \"std/result\"\n\nenum Option { Left, Right }\n\nfunc side() Option { return Option.Left }\n" + rest, "4"},
+		{"a library's own", "package main\n\nimport \"own\"\nimport \"std/result\"\n\nfunc f(r own.Result) Result[i64, i64] { return Result[i64, i64].Ok(r.N) }\n" + rest, "4"},
+		{"name of a copy", "package main\n\nimport \"std/result\"\n\nfunc f(o Option__i64) i64 { return 1 }\n" + rest, "E200_TYPE_ERROR"},
+		{"method on it", "package main\n\nimport \"std/result\"\n\nfunc (o Option[i64]) Mine() i64 { return 1 }\n" + rest, "E317_FOREIGN_METHOD"},
+	} {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeTree(t, map[string]string{"lib/lib.ao": lib, "own/own.ao": "package own\n\ntype Result struct { N i64 }\n", "main.ao": c.src})
+			out, errs, code := runAionc(t, dir, "run", "main.ao")
+			if strings.HasPrefix(c.want, "E") {
+				if code == 0 || !strings.Contains(errs, c.want) {
+					t.Errorf("exit %d, want %s\n%s%s", code, c.want, out, errs)
+				}
+			} else if code != 0 || strings.TrimSpace(out) != c.want {
+				t.Errorf("exit %d, got %q, want %q\n%s", code, out, c.want, errs)
+			}
+		})
+	}
+}
