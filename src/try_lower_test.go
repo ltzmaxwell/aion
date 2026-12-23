@@ -5,40 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 )
-
-var (
-	m83AioncOnce sync.Once
-	m83AioncPath string
-	m83AioncErr  error
-)
-
-// m83TestAioncBin always builds a fresh aionc binary from the current source tree
-// once per `go test` invocation so tests never silently run against a stale `../bin/aionc` (L4).
-func m83TestAioncBin(t *testing.T) string {
-	t.Helper()
-	m83AioncOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "aionc-m83-test-*")
-		if err != nil {
-			m83AioncErr = err
-			return
-		}
-		bin := filepath.Join(dir, "aionc")
-		cmd := exec.Command("/usr/local/go/bin/go", "build", "-o", bin, ".")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			m83AioncErr = &os.PathError{Op: "build", Path: bin, Err: err}
-			_ = out
-			return
-		}
-		m83AioncPath = bin
-	})
-	if m83AioncErr != nil {
-		t.Fatalf("failed to build fresh aionc test binary: %v", m83AioncErr)
-	}
-	return m83AioncPath
-}
 
 func checkM83Source(t *testing.T, src string) (*File, *Diagnostic) {
 	t.Helper()
@@ -63,7 +31,7 @@ func runAionTestFile(t *testing.T, src string) string {
 	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 		t.Fatalf("write test file: %v", err)
 	}
-	aionc := m83TestAioncBin(t)
+	aionc := toolsAionc(t)
 	cmd := exec.Command(aionc, "test", p)
 	cmd.Env = append(os.Environ(), "AION_CACHE_DIR="+filepath.Join(dir, ".aion-cache"))
 	out, err := cmd.CombinedOutput()
@@ -579,7 +547,7 @@ func main() i64 {
 
 func TestM83ViperAndIncStoreWithTry(t *testing.T) {
 	dir := t.TempDir()
-	aionc := m83TestAioncBin(t)
+	aionc := toolsAionc(t)
 	cacheDir := filepath.Join(dir, ".aion-cache")
 
 	// 1. Valid Viper-verified module using Result[i64, i64], Result[Unit, i64], and `?`.

@@ -33,8 +33,9 @@ type File struct {
 	proved         []Obligation    // what the built-in prover said, before any other prover
 	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
 	// It travels with the unit so concurrent checks never share a mutable global.
-	Sandbox    *SandboxPolicy
-	DeriveDiag *Diagnostic // deferred error from @derive expansion during lowerPackage
+	Sandbox     *SandboxPolicy
+	preludeUses map[string]bool // built-in types that imported packages use
+	DeriveDiag  *Diagnostic     // deferred error from @derive expansion during lowerPackage
 }
 
 type ConstDecl struct {
@@ -186,6 +187,7 @@ type FnDecl struct {
 	Imported   bool    // from a certified dependency: trusted, not re-checked or re-proved
 	Ends       bool    // imported, and its certificate says that it always ends
 	Template   *FnDecl // the generic function that this one was made from
+	Derived    bool    // written by @derive
 }
 
 type Stmt interface{ stmtSpan() Span }

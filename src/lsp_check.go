@@ -100,6 +100,9 @@ func mergePackage(into, dep *File, imp Import) *Diagnostic {
 	}
 	for _, ed := range dep.Enums {
 		ed.Imported = true
+		if imp.Path == stdResultPkg {
+			markStdResult(ed)
+		}
 	}
 	for _, id := range dep.Interfaces {
 		id.Imported = true

@@ -927,10 +927,15 @@ func hashConstDecl(cd *ConstDecl) string {
 	return hashBytes(buf.Bytes())
 }
 
+func writeCanonDerives(buf *bytes.Buffer, names []string, expanded bool) {
+	fmt.Fprintf(buf, "derive:%q:%v", names, expanded)
+}
+
 func hashStructDecl(sd *StructDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("struct:")
 	buf.WriteString(sd.Name)
+	writeCanonDerives(&buf, sd.Derives, sd.DeriveExpanded)
 	buf.WriteByte('{')
 	for _, f := range sd.Fields {
 		if f.Secret {
@@ -956,6 +961,12 @@ func hashEnumDecl(ed *EnumDecl) string {
 	var buf bytes.Buffer
 	buf.WriteString("enum:")
 	buf.WriteString(ed.Name)
+	writeCanonDerives(&buf, ed.Derives, ed.DeriveExpanded)
+	fmt.Fprintf(&buf, "from:%q.%q", ed.OriginPkg, ed.OriginName) // `?` and `??` go by it
+	for _, a := range ed.OriginArgs {
+		writeCanonType(&buf, a)
+		buf.WriteByte(',')
+	}
 	buf.WriteByte('{')
 	for _, v := range ed.Variants {
 		buf.WriteString(v.Name)

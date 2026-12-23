@@ -14,7 +14,7 @@ import (
 
 // Fields that cannot change an answer: places in the source, what the checker works out itself,
 // and what another field already says (a float's text, the list that a loop's promise is in).
-var canonSkips = []string{"File", "Pkg", "Imported", "Ends", "TypeParams", "OrderTemp", "Captures", "Template",
+var canonSkips = []string{"File", "Pkg", "Imported", "Ends", "TypeParams", "OrderTemp", "TryContinuation", "Captures", "Template", "Derived",
 	"FloatLitExpr.Val", "WhileStmt.Invariants.Kind", "WhileStmt.Decreases.Kind"}
 
 func canonSkip(owner, name string) bool {
@@ -23,7 +23,7 @@ func canonSkip(owner, name string) bool {
 
 var (
 	canonExprs = []Expr{&IntLitExpr{}, &FloatLitExpr{}, &StrLitExpr{}, &BoolLitExpr{}, &NilLitExpr{}, &IdentExpr{}, &BinaryExpr{},
-		&UnaryExpr{}, &IndexExpr{}, &FieldExpr{}, &SliceExpr{}, &StructLitExpr{}, &CallExpr{}, &FnLitExpr{}, &QuantExpr{}}
+		&UnaryExpr{}, &IndexExpr{}, &FieldExpr{}, &SliceExpr{}, &StructLitExpr{}, &CallExpr{}, &FnLitExpr{}, &QuantExpr{}, &TryExpr{}, &CoalesceExpr{}}
 	canonStmts = []Stmt{&VarDeclStmt{}, &ConstDeclStmt{}, &AssignStmt{}, &FieldAssignStmt{}, &IndexAssignStmt{}, &MultiVarDeclStmt{},
 		&MultiAssignStmt{}, &ReturnStmt{}, &IfStmt{}, &WhileStmt{}, &RegionStmt{}, &GhostBlockStmt{}, &WithStmt{}, &MatchStmt{},
 		&SwitchStmt{}, &BreakStmt{}, &ContinueStmt{}, &DeferStmt{}, &ExprStmt{}}

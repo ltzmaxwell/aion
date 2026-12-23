@@ -56,8 +56,8 @@ func test_debug_struct_enum_and_generic() {
 
     b1 := Box[i64]{val: 99}
     b2 := Box[str]{val: "hi"}
-    assert(b1.debug() == "Box__i64{val: 99}", "generic struct debug i64")
-    assert(b2.debug() == "Box__str{val: \"hi\"}", "generic struct debug str")
+    assert(b1.debug() == "Box{val: 99}", "generic struct debug i64")
+    assert(b2.debug() == "Box{val: \"hi\"}", "generic struct debug str")
 }
 
 func test_json_roundtrip_all_types() {
@@ -404,7 +404,7 @@ func main() i64 { return 0 }
 
 func TestM83ExpandRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	aionc := m83TestAioncBin(t)
+	aionc := toolsAionc(t)
 	cacheDir := filepath.Join(dir, ".aion-cache")
 
 	src := `package main

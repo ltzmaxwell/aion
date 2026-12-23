@@ -155,7 +155,7 @@ func lexForFmt(src string) []fmtTok {
 		if i+1 < n {
 			two := src[i : i+2]
 			switch two {
-			case ":=", "++", "--", "+=", "-=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>":
+			case ":=", "??", "++", "--", "+=", "-=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>":
 				toks = append(toks, fmtTok{Kind: fTokOp, Raw: two, Line: line})
 				i += 2
 				continue
@@ -177,7 +177,7 @@ func lexForFmt(src string) []fmtTok {
 func isBinaryOpStr(s string) bool {
 	switch s {
 	case "+", "*", "/", "%", "=", ":=", "+=", "-=", "==", "!=", "<", "<=", ">", ">=",
-		"&&", "||", "==>", "=>", "->", "|", "^", "&", "<<", ">>":
+		"&&", "||", "??", "==>", "=>", "->", "|", "^", "&", "<<", ">>":
 		return true
 	}
 	return false
@@ -188,7 +188,7 @@ func isUnaryPredecessor(prev *fmtTok) bool {
 		return true
 	}
 	if prev.Kind == fTokOp {
-		return prev.Raw != "++" && prev.Raw != "--"
+		return prev.Raw != "++" && prev.Raw != "--" && prev.Raw != "?"
 	}
 	if prev.Kind == fTokPunct {
 		switch prev.Raw {
@@ -412,8 +412,8 @@ func shouldSpaceBetween(lineToks []fmtTok, pi, ci int, braceDepth int, stack []b
 		return true
 	}
 
-	// Postfix `++` / `--`: no space before
-	if c.Raw == "++" || c.Raw == "--" {
+	// Postfix `++` / `--` / `?`: no space before, but `x? ?` must not become `x??`
+	if c.Raw == "++" || c.Raw == "--" || c.Raw == "?" && p.Raw != "?" {
 		return false
 	}
 

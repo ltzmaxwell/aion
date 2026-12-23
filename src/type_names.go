@@ -23,6 +23,8 @@ type typeNamer struct {
 	owners map[string][]string // name of an imported type -> the packages that have one
 	made   map[string]bool     // the long names, which no source may use
 
+	prelude map[string]bool // set for each built-in type that is used, when not nil
+
 	file   string
 	params []string          // type parameters of the declaration
 	homes  map[*TypeRef]bool // receivers: checkMethodHomes explains those of other packages
@@ -69,8 +71,10 @@ func settleTypes(f *File) *Diagnostic {
 	}
 	n := newTypeNamer(f, f)
 	n.full, n.made = lastTypeNames(f), map[string]bool{}
-	for _, long := range n.full {
-		n.made[long] = true
+	for name, long := range n.full {
+		if long != plainTypeName(name) {
+			n.made[long] = true
+		}
 	}
 	eachType(f, func(imported bool, name, _, _ string, _ Span) {
 		if !imported {
@@ -79,6 +83,8 @@ func settleTypes(f *File) *Diagnostic {
 	})
 	n.unit(func(imported bool) bool { return !imported })
 	n.own, n.owners = nil, nil // in a library each type is `pkg.T` by now
+	f.preludeUses = map[string]bool{}
+	n.prelude = f.preludeUses
 	n.unit(func(imported bool) bool { return imported })
 	return n.err
 }
@@ -101,9 +107,19 @@ func lastTypeNames(f *File) map[string]string {
 		taken[head(nm)] = true
 		taken[sourceType(nm)] = true // `T__i64` looks like a copy of the generic T
 	}
+	own, std := map[string]bool{}, map[string]bool{}
+	eachType(f, func(imported bool, name, _, _ string, _ Span) { own[name] = own[name] || !imported })
+	for _, ed := range f.Enums {
+		std[ed.Name] = ed.Imported && ed.OriginPkg == stdResultPkg
+	}
 	out := map[string]string{}
 	eachType(f, func(_ bool, name, _, _ string, _ Span) {
 		if !strings.Contains(name, ".") {
+			return
+		}
+		// std/result's Option and Result are the built-in ones, so they share the name.
+		if base := plainTypeName(name); std[name] && !own[base] {
+			out[name] = base
 			return
 		}
 		first := longTypeName(name)
@@ -137,7 +153,7 @@ func isBuiltinType(name string) bool {
 	return isNumType(name) || isCapType(name)
 }
 
-// plainTypeName is T for the last name of `pkg.T`.
+// plainTypeName is T for `pkg.T` and for its last name.
 func plainTypeName(name string) string {
 	src := sourceNames(name)
 	return src[strings.LastIndexByte(src, '.')+1:]
@@ -255,6 +271,12 @@ func (n *typeNamer) name(name string, sp Span, receiver bool) string {
 	if to, ok := n.own[name]; ok {
 		return to
 	}
+	if isPreludeType(name) {
+		if n.prelude != nil {
+			n.prelude[name] = true
+		}
+		return name
+	}
 	if n.madeName(name, sp) {
 		return name
 	}
@@ -319,7 +341,7 @@ func (n *typeNamer) value(p *string) {
 		return
 	}
 	first, rest := parts[0], (*p)[len(parts[0]):]
-	if _, own := n.own[first]; !own && (n.pkgs[first] || len(n.owners[first]) == 0) {
+	if _, own := n.own[first]; !own && !isPreludeType(first) && (n.pkgs[first] || len(n.owners[first]) == 0) {
 		if n.madeName(first, at.span) || typed < 2 {
 			return
 		}

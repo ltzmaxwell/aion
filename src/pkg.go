@@ -1593,6 +1593,11 @@ func qualify(dep *File, pkg string) {
 			own[fn.Name] = true
 		}
 	}
+	for _, sd := range dep.Structs {
+		if hasDerive(sd.Derives, "Json") { // @derive writes it later
+			own[plainTypeName(sd.Name)+"_from_json"] = true
+		}
+	}
 	// A package function is named by a call or as a value; a local of that name is neither.
 	r := &nameResolver{visit: func(p *string) {
 		if own[*p] {

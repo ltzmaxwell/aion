@@ -110,12 +110,18 @@ func RunOutput(ex Exec, prog str, argv []str) Result[str, errors.Error] {
         var detail str = res.Stderr
         if len(res.Stdout) > 0 {
             if len(detail) > 0 {
-                detail = detail + " (stdout: " + res.Stdout + ")"
+                var sep str = detail + " (stdout: "
+                var with_out str = sep + res.Stdout
+                detail = with_out + ")"
             } else {
                 detail = res.Stdout
             }
         }
-        return Result[str, errors.Error].Err(errors.Err("command exited with code " + i64_to_str(res.ExitCode) + ": " + detail))
+        var code_s str = i64_to_str(res.ExitCode)
+        var head str = "command exited with code " + code_s
+        var prefix str = head + ": "
+        var msg str = prefix + detail
+        return Result[str, errors.Error].Err(errors.Err(msg))
     }
     return Result[str, errors.Error].Ok(res.Stdout)
 }

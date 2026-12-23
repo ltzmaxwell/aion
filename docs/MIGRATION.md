@@ -46,7 +46,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
 | `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
 | `E308` or `E301` inside `func(y i64) ... { }` | inline functions are judged now, with nothing known about `y`: add a guard, or use `assert`, which is tested at run time |
-| `E312_TYPE_NAME_CLASH` | a type has the name of a package you use: rename the type |
+| `E312_TYPE_NAME_CLASH` | a type has the name of a package you use, or is called `Option`, `Result` or `Unit` while an imported package or `@derive(Json)` uses the built-in one: rename the type |
 | `E313_TEST_FAILED`: `must not have parameters` | test functions take and return nothing |
 | `E314_NOPANIC_UNPROVEN` | `nopanic` used to be a note. Add the guard or `requires` that the message names, mark called functions `nopanic`, try `--viper`, or remove the word. Function values and interface methods cannot be called there |
 | `E315_DECREASES_FALSE` | the measure must get smaller: `decreases n - i`, not `decreases i` |

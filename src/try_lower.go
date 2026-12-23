@@ -31,6 +31,9 @@ const (
 	stdResultPkg     = "std/result"
 )
 
+// isPreludeType: these names mean the built-in type wherever the package has no type of that name.
+func isPreludeType(name string) bool { return name == "Unit" || name == "Option" || name == "Result" }
+
 // isBuiltinResult reports whether ed is a stamped instance of prelude or std/result Result[T, E].
 func isBuiltinResult(ed *EnumDecl) bool {
 	if ed == nil {
@@ -107,107 +110,16 @@ func isStdResultResultDecl(ed *EnumDecl) bool {
 		v1.Name == "Err" && v1.HasType && v1.Type.Name == ed.TypeParams[1]
 }
 
+// markStdResult makes std/result's Option and Result the built-in ones.
+func markStdResult(ed *EnumDecl) {
+	if ed.OriginName == "" && (isStdResultOptionDecl(ed) || isStdResultResultDecl(ed)) {
+		ed.OriginPkg, ed.OriginName = stdResultPkg, plainTypeName(ed.Name)
+	}
+}
+
 func isStdResultFile(path string) bool {
 	sl := filepath.ToSlash(path)
 	return sl == "stdlib/result/result.ao" || strings.HasSuffix(sl, "/stdlib/result/result.ao")
-}
-
-// importedUsesPreludeType reports whether any imported declaration in f references bare `name`.
-func importedUsesPreludeType(f *File, name string) bool {
-	var checkTR func(tr TypeRef) bool
-	checkTR = func(tr TypeRef) bool {
-		if tr.Name == name {
-			return true
-		}
-		for _, ta := range tr.TypeArgs {
-			if checkTR(ta) {
-				return true
-			}
-		}
-		for _, in := range tr.Inner {
-			if in != nil && checkTR(*in) {
-				return true
-			}
-		}
-		for _, fp := range tr.FnParams {
-			if checkTR(fp) {
-				return true
-			}
-		}
-		if tr.FnRet != nil && checkTR(*tr.FnRet) {
-			return true
-		}
-		return false
-	}
-	for _, sd := range f.Structs {
-		if !sd.Imported {
-			continue
-		}
-		for _, fld := range sd.Fields {
-			if checkTR(fld.Type) {
-				return true
-			}
-		}
-	}
-	for _, ed := range f.Enums {
-		if !ed.Imported {
-			continue
-		}
-		for _, v := range ed.Variants {
-			if v.HasType && checkTR(v.Type) {
-				return true
-			}
-		}
-	}
-	for _, fn := range f.Funcs {
-		if !fn.Imported {
-			continue
-		}
-		if fn.Recv != nil && checkTR(fn.Recv.Type) {
-			return true
-		}
-		for _, p := range fn.Params {
-			if checkTR(p.Type) {
-				return true
-			}
-		}
-		if checkTR(fn.RetType) {
-			return true
-		}
-		for _, rt := range fn.RetTypes {
-			if checkTR(rt) {
-				return true
-			}
-		}
-		used := false
-		visitStmts(fn.Body, func(e Expr) {
-			if used {
-				return
-			}
-			switch x := e.(type) {
-			case *StructLitExpr:
-				if x.TypeName == name {
-					used = true
-				}
-			case *IdentExpr:
-				if x.Name == name {
-					used = true
-				}
-			case *CallExpr:
-				if strings.HasPrefix(x.Callee, name+".") {
-					used = true
-				}
-			}
-		}, func(st Stmt) {
-			if vd, ok := st.(*VarDeclStmt); ok && vd.Type != nil && checkTR(*vd.Type) {
-				used = true
-			}
-		})
-		if used {
-			return true
-		}
-	}
-	return false
 }
 
 // injectPrelude stamps std/result enums and injects prelude Unit, Option[T], and Result[T, E]
@@ -237,21 +149,23 @@ func injectPrelude(f *File) *Diagnostic {
 		recordLocal(id.Name, id.File, id.Span, id.Imported)
 	}
 	for _, ed := range f.Enums {
-		// Stamp std/result's Option[T] and Result[T, E] strictly by canonical file path + exact variants (M1).
-		if ed.OriginName == "" && isStdResultFile(ed.File) {
-			if isStdResultOptionDecl(ed) {
-				ed.OriginPkg = stdResultPkg
-				ed.OriginName = "Option"
-			} else if isStdResultResultDecl(ed) {
-				ed.OriginPkg = stdResultPkg
-				ed.OriginName = "Result"
-			}
+		if !ed.Imported && isStdResultFile(ed.File) { // std/result itself is being checked
+			markStdResult(ed)
 		}
 		recordLocal(ed.Name, ed.File, ed.Span, ed.Imported || ed.OriginPkg == stdResultPkg)
 	}
+	if sp, own := localDeclSpan["Result"]; own {
+		for _, sd := range f.Structs {
+			if !sd.Imported && hasDerive(sd.Derives, "Json") {
+				d := diagAt(localDeclFile["Result"], sp, "E312_TYPE_NAME_CLASH", "local type \"Result\" shadows the built-in type that @derive(Json) uses")
+				d.SuggestedEdit = "rename local type \"Result\""
+				return d
+			}
+		}
+	}
 	for _, pname := range []string{"Unit", "Option", "Result"} {
 		if sp, shadowedLocally := localDeclSpan[pname]; shadowedLocally {
-			if importedUsesPreludeType(f, pname) {
+			if f.preludeUses[pname] {
 				return &Diagnostic{
 					ErrorCode:     "E312_TYPE_NAME_CLASH",
 					File:          localDeclFile[pname],
@@ -311,7 +225,19 @@ func exprHasTryOrCoalesce(e Expr) bool {
 	return found
 }
 
-func stmtsHaveTryOrCoalesce(stmts []Stmt) bool {
+func fileHasTryOrCoalesce(f *File) bool {
+	if f == nil {
+		return false
+	}
+	for _, fn := range f.Funcs {
+		if !fn.Ghost && fn.ExternABI == "" && len(fn.TypeParams) == 0 && stmtsHaveTry(fn.Body) {
+			return true
+		}
+	}
+	return false
+}
+
+func stmtsHaveTry(stmts []Stmt) bool {
 	found := false
 	visitStmts(stmts, func(e Expr) {
 		switch e.(type) {
@@ -320,21 +246,6 @@ func stmtsHaveTryOrCoalesce(stmts []Stmt) bool {
 		}
 	}, nil)
 	return found
-}
-
-func fileHasTryOrCoalesce(f *File) bool {
-	if f == nil {
-		return false
-	}
-	for _, fn := range f.Funcs {
-		if fn.Ghost || fn.ExternABI != "" {
-			continue
-		}
-		if stmtsHaveTryOrCoalesce(fn.Body) {
-			return true
-		}
-	}
-	return false
 }
 
 // validateTryPositions enforces where `?` and `??` are syntactically/semantically permitted.
@@ -594,7 +505,7 @@ func hoistTryAndCoalesce(f *File) {
 		}
 	}
 	for _, fn := range f.Funcs {
-		if fn.Ghost || fn.ExternABI != "" {
+		if fn.Ghost || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 			continue
 		}
 		fn.Body = h.block(fn.Body)
@@ -968,11 +879,10 @@ func lowerTry(f *File) *Diagnostic {
 		}
 	}
 	for _, fn := range f.Funcs {
-		if fn.Ghost || fn.ExternABI != "" {
+		if fn.Ghost || fn.ExternABI != "" || len(fn.TypeParams) > 0 {
 			continue
 		}
-		lt.curPkg = fn.Pkg
-		lt.secretVars = collectFnSecretVars(fn)
+		lt.secretVars, lt.pkg = collectFnSecretVars(fn), fn.Pkg
 		retEd := lt.enums[fn.RetType.Name]
 		fn.Body = lt.lowerBlockTop(fn.Body, retEd, fn.File, true)
 		if lt.err != nil {
@@ -1007,10 +917,10 @@ func collectFnSecretVars(fn *FnDecl) map[string]bool {
 
 type tryLowerer struct {
 	f          *File
-	curPkg     string
 	enums      map[string]*EnumDecl
 	structs    map[string]*StructDecl
 	secretVars map[string]bool
+	pkg        string // the package of the function at hand
 	taken      map[string]bool
 	hoister    *tryHoister
 	seq        int
@@ -1096,7 +1006,7 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		if len(sd.Invariants) > 0 {
 			return nil
 		}
-		if !isPublic(sourceType(sd.Name)) && sd.Pkg != lt.curPkg {
+		if !isPublic(sourceType(sd.Name)) && sd.Pkg != lt.pkg {
 			return nil
 		}
 		if seen[sd.Name] {
@@ -1106,11 +1016,7 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		defer delete(seen, sd.Name)
 		fields := make([]StructLitField, 0, len(sd.Fields))
 		for _, fld := range sd.Fields {
-			if fld.Secret {
-				return nil
-			}
-			// Never synthesize a struct literal referencing private fields from another package.
-			if !isPublic(fld.Name) && sd.Pkg != lt.curPkg {
+			if fld.Secret || !isPublic(fld.Name) && sd.Pkg != lt.pkg {
 				return nil
 			}
 			fe := lt.zeroExprForType(fld.Type, sp, seen)
@@ -1125,11 +1031,11 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		if len(ed.Variants) == 0 {
 			return nil
 		}
-		if !isPublic(sourceType(ed.Name)) && ed.Pkg != lt.curPkg {
+		if !isPublic(sourceType(ed.Name)) && ed.Pkg != lt.pkg {
 			return nil
 		}
 		v0 := ed.Variants[0]
-		if !v0.HasType && (isPublic(v0.Name) || ed.Pkg == lt.curPkg) {
+		if !v0.HasType && (isPublic(v0.Name) || ed.Pkg == lt.pkg) {
 			return &FieldExpr{
 				X:     &IdentExpr{Name: ed.Name, Span: sp},
 				Field: v0.Name,
@@ -1138,6 +1044,30 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		}
 	}
 	return nil
+}
+
+// emptyValue is what a variable of type ty holds until `?` or `??` gives its value, or nil: then
+// rest moves into a match arm. A `defer` in rest could not use names from there, so a slice
+// starts empty in that case.
+func (lt *tryLowerer) emptyValue(ty TypeRef, sp Span, rest []Stmt) Expr {
+	seen := map[string]bool{}
+	if z := lt.zeroExprForType(ty, sp, seen); z != nil || ty.Name != "Slice" || len(ty.Inner) != 1 || !hasDefer(rest) {
+		return z
+	}
+	if lt.zeroExprForType(*ty.Inner[0], sp, seen) == nil {
+		return nil
+	}
+	mt := ty
+	return &CallExpr{Callee: makeCallee(mt), MakeType: &mt, Args: []CallArg{{Expr: &IntLitExpr{Span: sp}, Span: sp}}, Span: sp}
+}
+
+func hasDefer(stmts []Stmt) bool {
+	found := false
+	visitStmts(stmts, func(Expr) {}, func(st Stmt) {
+		_, ok := st.(*DeferStmt)
+		found = found || ok
+	})
+	return found
 }
 
 func (lt *tryLowerer) lowerClosuresInExpr(e Expr, file string) {
@@ -1168,7 +1098,7 @@ func (lt *tryLowerer) lowerBlockTop(stmts []Stmt, retEd *EnumDecl, file string, 
 					continue
 				}
 				valTy := lt.f.ExprTypes[tx]
-				if z := lt.zeroExprForType(valTy, tx.Span, map[string]bool{}); z != nil {
+				if z := lt.emptyValue(valTy, tx.Span, stmts[i+1:]); z != nil {
 					out = append(out, lt.buildTryFlat(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
@@ -1188,7 +1118,7 @@ func (lt *tryLowerer) lowerBlockTop(stmts []Stmt, retEd *EnumDecl, file string, 
 					out = append(out, lt.buildCoalesceDiscard(cx, retEd, file))
 					continue
 				}
-				if z := lt.zeroExprForType(valTy, cx.Span, map[string]bool{}); z != nil {
+				if z := lt.emptyValue(valTy, cx.Span, stmts[i+1:]); z != nil {
 					out = append(out, lt.buildCoalesceSafeZero(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
@@ -1660,6 +1590,9 @@ func assertNoTryOrCoalesce(f *File) *Diagnostic {
 	}
 	var bad *Diagnostic
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue // only its copies are compiled
+		}
 		file := fn.File
 		if file == "" {
 			file = f.Path
