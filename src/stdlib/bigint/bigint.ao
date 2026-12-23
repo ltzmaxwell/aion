@@ -91,17 +91,17 @@ func normalize(mut a BigInt) BigInt {
     return BigInt{neg: ng, limbs: trimmed}
 }
 
-func zero() BigInt {
+func Zero() BigInt {
     return BigInt{neg: 0, limbs: make([]i64, 0)}
 }
 
-func is_zero(a BigInt) bool {
+func IsZero(a BigInt) bool {
     return len(a.limbs) == 0
 }
 
-func from_i64(v i64) BigInt {
+func FromI64(v i64) BigInt {
     if v == 0 {
-        return zero()
+        return Zero()
     }
     var neg i64 = 0
     if v < 0 {
@@ -121,9 +121,9 @@ func from_i64(v i64) BigInt {
     return BigInt{neg: neg, limbs: limbs}
 }
 
-func neg(a BigInt) BigInt {
+func Neg(a BigInt) BigInt {
     if len(a.limbs) == 0 {
-        return zero()
+        return Zero()
     }
     var ng i64 = 1
     if a.neg == 1 {
@@ -158,7 +158,7 @@ func cmp_abs(a BigInt, b BigInt) i64 {
     return 0
 }
 
-func cmp(a BigInt, b BigInt) i64 {
+func Cmp(a BigInt, b BigInt) i64 {
     if len(a.limbs) == 0 && len(b.limbs) == 0 {
         return 0
     }
@@ -231,13 +231,13 @@ func sub_abs(a BigInt, b BigInt, ng i64) BigInt {
     return normalize(mut r)
 }
 
-func add(a BigInt, b BigInt) BigInt {
+func Add(a BigInt, b BigInt) BigInt {
     if a.neg == b.neg {
         return add_abs(a, b, a.neg)
     }
     var c i64 = cmp_abs(a, b)
     if c == 0 {
-        return zero()
+        return Zero()
     }
     if c > 0 {
         return sub_abs(a, b, a.neg)
@@ -245,13 +245,13 @@ func add(a BigInt, b BigInt) BigInt {
     return sub_abs(b, a, b.neg)
 }
 
-func sub(a BigInt, b BigInt) BigInt {
-    return add(a, neg(b))
+func Sub(a BigInt, b BigInt) BigInt {
+    return Add(a, Neg(b))
 }
 
-func mul_small(a BigInt, k i64) BigInt {
+func MulSmall(a BigInt, k i64) BigInt {
     if len(a.limbs) == 0 || k == 0 {
-        return zero()
+        return Zero()
     }
     var ng i64 = a.neg
     var mk i64 = k
@@ -276,9 +276,9 @@ func mul_small(a BigInt, k i64) BigInt {
     return normalize(mut r)
 }
 
-func mul(a BigInt, b BigInt) BigInt {
+func Mul(a BigInt, b BigInt) BigInt {
     if len(a.limbs) == 0 || len(b.limbs) == 0 {
-        return zero()
+        return Zero()
     }
     var n i64 = len(a.limbs) + len(b.limbs)
     var out []i64 = make([]i64, 0)
@@ -314,10 +314,10 @@ func mul(a BigInt, b BigInt) BigInt {
     return normalize(mut r)
 }
 
-func from_str(s str) (BigInt, bool) {
+func FromStr(s str) (BigInt, bool) {
     var n i64 = len(s)
     if n == 0 {
-        return zero(), false
+        return Zero(), false
     }
     var i i64 = 0
     var ng i64 = 0
@@ -328,15 +328,15 @@ func from_str(s str) (BigInt, bool) {
         i = 1
     }
     if i >= n {
-        return zero(), false
+        return Zero(), false
     }
-    var acc BigInt = zero()
+    var acc BigInt = Zero()
     for i < n {
         var d i64 = digit_char_val(u8(str_byte(s, i)))
         if d < 0 {
-            return zero(), false
+            return Zero(), false
         }
-        acc = add(mul_small(acc, 10), from_i64(d))
+        acc = Add(MulSmall(acc, 10), FromI64(d))
         i++
     }
     if len(acc.limbs) > 0 {
@@ -353,7 +353,7 @@ func pad9(v i64) str {
     return s
 }
 
-func to_str(a BigInt) str {
+func ToStr(a BigInt) str {
     if len(a.limbs) == 0 {
         return "0"
     }

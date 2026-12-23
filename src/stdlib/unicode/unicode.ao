@@ -6,7 +6,7 @@ import "std/utf8"
 // (ASCII, Latin-1 Supplement, Greek, Cyrillic), CJK/symbol ranges, and
 // UTF-8-aware string utilities (0 Perceus RC leaks).
 
-func is_ascii_rune(r i64) bool
+func IsASCIIRune(r i64) bool
     ensures !result || (r >= 0 && r <= 127)
 {
     if r >= 0 && r <= 127 {
@@ -15,7 +15,7 @@ func is_ascii_rune(r i64) bool
     return false
 }
 
-func is_digit(r i64) bool
+func IsDigit(r i64) bool
     ensures !result || r >= 48
 {
     if r >= 48 && r <= 57 {
@@ -28,7 +28,7 @@ func is_digit(r i64) bool
     return false
 }
 
-func is_upper(r i64) bool {
+func IsUpper(r i64) bool {
     if r >= 65 && r <= 90 {
         return true
     }
@@ -47,7 +47,7 @@ func is_upper(r i64) bool {
     return false
 }
 
-func is_lower(r i64) bool {
+func IsLower(r i64) bool {
     if r >= 97 && r <= 122 {
         return true
     }
@@ -66,8 +66,8 @@ func is_lower(r i64) bool {
     return false
 }
 
-func is_letter(r i64) bool {
-    if is_upper(r) || is_lower(r) {
+func IsLetter(r i64) bool {
+    if IsUpper(r) || IsLower(r) {
         return true
     }
     // CJK Unified Ideographs, Hiragana, Katakana, Hangul Syllables
@@ -83,7 +83,7 @@ func is_letter(r i64) bool {
     return false
 }
 
-func is_space(r i64) bool {
+func IsSpace(r i64) bool {
     if r == 9 || r == 10 || r == 11 || r == 12 || r == 13 || r == 32 {
         return true
     }
@@ -100,14 +100,14 @@ func is_space(r i64) bool {
     return false
 }
 
-func is_control(r i64) bool {
+func IsControl(r i64) bool {
     if (r >= 0 && r <= 0x1F) || (r >= 0x7F && r <= 0x9F) {
         return true
     }
     return false
 }
 
-func is_punct(r i64) bool {
+func IsPunct(r i64) bool {
     if (r >= 33 && r <= 47) || (r >= 58 && r <= 64) || (r >= 91 && r <= 96) || (r >= 123 && r <= 126) {
         return true
     }
@@ -118,14 +118,14 @@ func is_punct(r i64) bool {
     return false
 }
 
-func is_print(r i64) bool {
-    if r < 32 || is_control(r) {
+func IsPrint(r i64) bool {
+    if r < 32 || IsControl(r) {
         return false
     }
-    return utf8.valid_rune(r)
+    return utf8.ValidRune(r)
 }
 
-func to_lower_rune(r i64) i64 {
+func ToLowerRune(r i64) i64 {
     if r >= 65 && r <= 90 {
         return r + 32
     }
@@ -141,7 +141,7 @@ func to_lower_rune(r i64) i64 {
     return r
 }
 
-func to_upper_rune(r i64) i64 {
+func ToUpperRune(r i64) i64 {
     if r >= 97 && r <= 122 {
         return r - 32
     }
@@ -157,7 +157,7 @@ func to_upper_rune(r i64) i64 {
     return r
 }
 
-func to_lower_utf8(s str) str {
+func ToLowerUTF8(s str) str {
     raw := str_to_bytes(s)
     var out []u8 = make([]u8, 0)
     var i i64 = 0
@@ -165,20 +165,20 @@ func to_lower_utf8(s str) str {
     for i < n
         invariant i >= 0
     {
-        r, w := utf8.decode_rune_at(raw, i)
+        r, w := utf8.DecodeRuneAt(raw, i)
         if w <= 0 {
             break
         }
         if w > n - i {
             break
         }
-        _ = utf8.append_rune(mut out, to_lower_rune(r))
+        _ = utf8.AppendRune(mut out, ToLowerRune(r))
         i = i + w
     }
     return bytes_to_str(out)
 }
 
-func to_upper_utf8(s str) str {
+func ToUpperUTF8(s str) str {
     raw := str_to_bytes(s)
     var out []u8 = make([]u8, 0)
     var i i64 = 0
@@ -186,31 +186,31 @@ func to_upper_utf8(s str) str {
     for i < n
         invariant i >= 0
     {
-        r, w := utf8.decode_rune_at(raw, i)
+        r, w := utf8.DecodeRuneAt(raw, i)
         if w <= 0 {
             break
         }
         if w > n - i {
             break
         }
-        _ = utf8.append_rune(mut out, to_upper_rune(r))
+        _ = utf8.AppendRune(mut out, ToUpperRune(r))
         i = i + w
     }
     return bytes_to_str(out)
 }
 
-func trim_space_utf8(s str) str {
+func TrimSpaceUTF8(s str) str {
     raw := str_to_bytes(s)
     var n i64 = len(raw)
     var lo i64 = 0
     for lo < n
         invariant lo >= 0
     {
-        r, w := utf8.decode_rune_at(raw, lo)
+        r, w := utf8.DecodeRuneAt(raw, lo)
         if w <= 0 {
             break
         }
-        if w > n - lo || !is_space(r) {
+        if w > n - lo || !IsSpace(r) {
             break
         }
         lo = lo + w
@@ -231,11 +231,11 @@ func trim_space_utf8(s str) str {
         if len(pre) > 9223372036854775807 {
             break
         }
-        r, w := utf8.decode_last_rune(pre)
+        r, w := utf8.DecodeLastRune(pre)
         if w <= 0 {
             break
         }
-        if w > hi - lo || !is_space(r) {
+        if w > hi - lo || !IsSpace(r) {
             break
         }
         hi = hi - w
@@ -243,7 +243,7 @@ func trim_space_utf8(s str) str {
     return str_slice(s, lo, hi)
 }
 
-func fields_utf8(s str) []str {
+func FieldsUTF8(s str) []str {
     raw := str_to_bytes(s)
     var n i64 = len(raw)
     var out []str = make([]str, 0)
@@ -254,11 +254,11 @@ func fields_utf8(s str) []str {
         for i < n
             invariant i >= 0
         {
-            r, w := utf8.decode_rune_at(raw, i)
+            r, w := utf8.DecodeRuneAt(raw, i)
             if w <= 0 {
                 break
             }
-            if w > n - i || !is_space(r) {
+            if w > n - i || !IsSpace(r) {
                 break
             }
             i = i + w
@@ -270,11 +270,11 @@ func fields_utf8(s str) []str {
         for i < n
             invariant i >= 0
         {
-            r, w := utf8.decode_rune_at(raw, i)
+            r, w := utf8.DecodeRuneAt(raw, i)
             if w <= 0 {
                 break
             }
-            if w > n - i || is_space(r) {
+            if w > n - i || IsSpace(r) {
                 break
             }
             i = i + w

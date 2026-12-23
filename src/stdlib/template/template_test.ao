@@ -10,21 +10,21 @@ func test_html_escape_and_conditionals() {
     map_set(mut vars, "guest", "")
 
     t := "Hi {{ user }}! {{{ raw_badge }}}{{#if admin}} [ADMIN]{{/if}}{{#unless guest}} (signed in){{/unless}}"
-    html, err := render_html(t, vars)
-    assert(errors.is_ok(err), "render_html ok")
+    html, err := RenderHTML(t, vars)
+    assert(errors.IsOK(err), "render_html ok")
     assert(html == "Hi &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;! <b>OK</b> [ADMIN] (signed in)", "escaped html + conditionals")
 
-    txt, terr := render_text("Hello {{user}}", vars)
-    assert(errors.is_ok(terr) && txt == "Hello <script>alert('xss')</script>", "render_text unescaped")
+    txt, terr := RenderText("Hello {{user}}", vars)
+    assert(errors.IsOK(terr) && txt == "Hello <script>alert('xss')</script>", "render_text unescaped")
 
-    _, bad := render_html("{{#if admin}}unclosed", vars)
-    assert(errors.is_code(bad, errors.ERR_INVALID), "missing {{/if}} rejected")
+    _, bad := RenderHTML("{{#if admin}}unclosed", vars)
+    assert(errors.IsCode(bad, errors.ERR_INVALID), "missing {{/if}} rejected")
 }
 
 func render_ok(t str, vars Map[str, str]) str {
-    out, err := render_html(t, vars)
-    if errors.is_err(err) {
-        return "ERR " + err.msg
+    out, err := RenderHTML(t, vars)
+    if errors.IsErr(err) {
+        return "ERR " + err.Msg
     }
     return out
 }
@@ -32,8 +32,8 @@ func render_ok(t str, vars Map[str, str]) str {
 func rejects(t str) bool {
     var vars = make(Map[str, str])
     map_set(mut vars, "on", "1")
-    _, err := render_html(t, vars)
-    return errors.is_err(err)
+    _, err := RenderHTML(t, vars)
+    return errors.IsErr(err)
 }
 
 func test_nested_sections() {

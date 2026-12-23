@@ -1,7 +1,7 @@
 package testing
 
-// M79 `std/testing` v2: structured `TestCtx` with subtests, `bench` harness
-// over `Clock`, and deterministic property-based testing `for_all` (SplitMix64).
+// M79 `std/testing` v2: structured `TestCtx` with subtests, `Bench` harness
+// over `Clock`, and deterministic property-based testing `ForAll` (SplitMix64).
 
 type TestCtx struct {
     name     str
@@ -10,7 +10,7 @@ type TestCtx struct {
     failures []str
 }
 
-func new_ctx(name str) TestCtx {
+func NewCtx(name str) TestCtx {
     return TestCtx{
         name:     name,
         passed:   0,
@@ -19,7 +19,7 @@ func new_ctx(name str) TestCtx {
     }
 }
 
-func (t mut TestCtx) check_true(cond bool, label str) {
+func (t mut TestCtx) CheckTrue(cond bool, label str) {
     if cond {
         t.passed = t.passed + 1
     } else {
@@ -30,7 +30,7 @@ func (t mut TestCtx) check_true(cond bool, label str) {
     }
 }
 
-func (t mut TestCtx) check_eq_i64(got i64, want i64, label str) {
+func (t mut TestCtx) CheckEqI64(got i64, want i64, label str) {
     if got == want {
         t.passed = t.passed + 1
     } else {
@@ -41,7 +41,7 @@ func (t mut TestCtx) check_eq_i64(got i64, want i64, label str) {
     }
 }
 
-func (t mut TestCtx) check_eq_str(got str, want str, label str) {
+func (t mut TestCtx) CheckEqStr(got str, want str, label str) {
     if got == want {
         t.passed = t.passed + 1
     } else {
@@ -52,8 +52,8 @@ func (t mut TestCtx) check_eq_str(got str, want str, label str) {
     }
 }
 
-func (t mut TestCtx) subtest(sub_name str, fn func(TestCtx) TestCtx) {
-    var sub TestCtx = fn(new_ctx(t.name + "/" + sub_name))
+func (t mut TestCtx) Subtest(sub_name str, fn func(TestCtx) TestCtx) {
+    var sub TestCtx = fn(NewCtx(t.name + "/" + sub_name))
     t.passed = t.passed + sub.passed
     t.failed_n = t.failed_n + sub.failed_n
     var fs []str = t.failures
@@ -65,11 +65,11 @@ func (t mut TestCtx) subtest(sub_name str, fn func(TestCtx) TestCtx) {
     t.failures = fs
 }
 
-func (t TestCtx) failed() bool {
+func (t TestCtx) Failed() bool {
     return t.failed_n > 0
 }
 
-func (t TestCtx) summary() str {
+func (t TestCtx) Summary() str {
     var st str = "PASS"
     if t.failed_n > 0 {
         st = "FAIL"
@@ -80,10 +80,10 @@ func (t TestCtx) summary() str {
 // --- Micro-benchmark harness over explicit Clock ---
 
 type BenchResult struct {
-    name       str
-    iters      i64
-    elapsed_ms i64
-    ns_per_op  i64
+    Name       str
+    Iters      i64
+    ElapsedMs i64
+    NsPerOp  i64
 }
 
 func calc_ns_per_op(elapsed_ms i64, iters i64) i64
@@ -98,7 +98,7 @@ func calc_ns_per_op(elapsed_ms i64, iters i64) i64
     return q
 }
 
-func bench(clk Clock, name str, iters i64, fn func() i64) BenchResult {
+func Bench(clk Clock, name str, iters i64, fn func() i64) BenchResult {
     var n i64 = iters
     if n < 1 {
         n = 1
@@ -124,20 +124,20 @@ func bench(clk Clock, name str, iters i64, fn func() i64) BenchResult {
         ns_op = calc_ns_per_op(elapsed, n)
     }
     return BenchResult{
-        name:       name,
-        iters:      n,
-        elapsed_ms: elapsed,
-        ns_per_op:  ns_op,
+        Name:       name,
+        Iters:      n,
+        ElapsedMs: elapsed,
+        NsPerOp:  ns_op,
     }
 }
 
 // --- Deterministic Property-Based Testing (SplitMix64) ---
 
 type PropResult struct {
-    passed       bool
-    trials_run   i64
-    failed_input u64
-    seed         u64
+    Passed       bool
+    TrialsRun   i64
+    FailedInput u64
+    Seed         u64
 }
 
 func splitmix64_next(state u64) (u64, u64) {
@@ -149,7 +149,7 @@ func splitmix64_next(state u64) (u64, u64) {
     return s, z
 }
 
-func for_all(seed u64, trials i64, prop func(u64) bool) PropResult {
+func ForAll(seed u64, trials i64, prop func(u64) bool) PropResult {
     var n i64 = trials
     if n < 0 {
         n = 0
@@ -161,18 +161,18 @@ func for_all(seed u64, trials i64, prop func(u64) bool) PropResult {
         st = s1
         if !prop(val) {
             return PropResult{
-                passed:       false,
-                trials_run:   i + 1,
-                failed_input: val,
-                seed:         seed,
+                Passed:       false,
+                TrialsRun:   i + 1,
+                FailedInput: val,
+                Seed:         seed,
             }
         }
         i++
     }
     return PropResult{
-        passed:       true,
-        trials_run:   n,
-        failed_input: u64(0),
-        seed:         seed,
+        Passed:       true,
+        TrialsRun:   n,
+        FailedInput: u64(0),
+        Seed:         seed,
     }
 }

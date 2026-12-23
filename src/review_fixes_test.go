@@ -371,7 +371,7 @@ func TestReviewH2CertValidation(t *testing.T) {
 	_ = os.MkdirAll(dirB, 0o755)
 
 	srcA := `package pkga
-func pos(x i64) i64
+func Pos(x i64) i64
 	requires x > 0
 	ensures  result > 0
 {
@@ -380,17 +380,17 @@ func pos(x i64) i64
 `
 	srcB := `package pkgb
 import "../pkga"
-func use_a(x i64) i64
+func UseA(x i64) i64
 	requires x > 0
 	ensures  result > 0
 {
-	return pkga.pos(x)
+	return pkga.Pos(x)
 }
 `
 	srcMain := `package main
 import "./pkgb"
 func main() i64 {
-	return pkgb.use_a(5) - 5
+	return pkgb.UseA(5) - 5
 }
 `
 	_ = os.WriteFile(filepath.Join(dirA, "a.ao"), []byte(srcA), 0o644)

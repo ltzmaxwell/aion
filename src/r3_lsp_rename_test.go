@@ -271,27 +271,27 @@ func main() i64 {
 }
 
 var shopTree = map[string]string{
-	"util/util.ao":      "package util\nfunc double(x i64) i64 { return x * 2 }\nfunc quad(x i64) i64 { return double(double(x)) }\n",
-	"util/more.ao":      "package util\nfunc six(x i64) i64 { return double(x) * 3 }\n",
-	"util/util_test.ao": "package util\nfunc test_double() {\n    assert(double(2) == 4)\n}\n",
-	"util/more_test.ao": "package util\nfunc test_six() {\n    assert(six(2) == double(6))\n}\n",
-	"main.ao":           "package main\nimport \"./util\"\nfunc main() i64 {\n    doubled := 1\n    print_i64(util.double(4) + doubled)\n    return 0\n}\n",
+	"util/util.ao":      "package util\nfunc Double(x i64) i64 { return x * 2 }\nfunc quad(x i64) i64 { return Double(Double(x)) }\n",
+	"util/more.ao":      "package util\nfunc six(x i64) i64 { return Double(x) * 3 }\n",
+	"util/util_test.ao": "package util\nfunc test_double() {\n    assert(Double(2) == 4)\n}\n",
+	"util/more_test.ao": "package util\nfunc test_six() {\n    assert(six(2) == Double(6))\n}\n",
+	"main.ao":           "package main\nimport \"./util\"\nfunc main() i64 {\n    doubled := 1\n    print_i64(util.Double(4) + doubled)\n    return 0\n}\n",
 }
 
 // A package function is used by sibling files, test files and importers, and
 // must be renamed in all of them whichever file the editor has open.
 func TestRenameAcrossFiles(t *testing.T) {
 	for _, from := range []struct{ file, at string }{
-		{"util/util.ao", "double(x"}, {"util/more.ao", "double(x"},
-		{"util/util_test.ao", "double(2"}, {"util/more_test.ao", "double(6"}, {"main.ao", "double(4"},
+		{"util/util.ao", "Double(x"}, {"util/more.ao", "Double(x"},
+		{"util/util_test.ao", "Double(2"}, {"util/more_test.ao", "Double(6"}, {"main.ao", "Double(4"},
 	} {
 		dir := writeTree(t, shopTree)
-		got, why := renameIn(t, dir, map[string]string{from.file: shopTree[from.file]}, from.file, from.at, "twice")
+		got, why := renameIn(t, dir, map[string]string{from.file: shopTree[from.file]}, from.file, from.at, "Twice")
 		if why != "" {
 			t.Fatalf("from %s: %s", from.file, why)
 		}
 		for name, text := range shopTree {
-			want := strings.ReplaceAll(strings.ReplaceAll(text, "test_double(", "@"), "double(", "twice(")
+			want := strings.ReplaceAll(strings.ReplaceAll(text, "test_double(", "@"), "Double(", "Twice(")
 			want = strings.ReplaceAll(want, "@", "test_double(")
 			if got[name] != want {
 				t.Fatalf("from %s: %s is\n%s\nwant\n%s", from.file, name, got[name], want)
@@ -311,6 +311,20 @@ func TestRenameAcrossFiles(t *testing.T) {
 	}
 }
 
+// A test file belongs to its package, so a name only they use may become private.
+func TestRenameToPrivateKeepsTestFiles(t *testing.T) {
+	tree := map[string]string{}
+	for name, text := range shopTree {
+		if name != "main.ao" {
+			tree[name] = text
+		}
+	}
+	got, why := renameIn(t, writeTree(t, tree), nil, "util/util.ao", "Double(x", "twice")
+	if why != "" || !strings.Contains(got["util/util_test.ao"], "assert(twice(2)") {
+		t.Fatalf("%s\n%s", why, got["util/util_test.ao"])
+	}
+}
+
 func TestRenameRefusalsAcrossFiles(t *testing.T) {
 	with := func(extra map[string]string) map[string]string {
 		m := map[string]string{}
@@ -322,24 +336,25 @@ func TestRenameRefusalsAcrossFiles(t *testing.T) {
 		}
 		return m
 	}
-	typeA, typeB := "package util\ntype Item struct { n i64 }\n", "package other\ntype Thing struct { n i64 }\nfunc mk() Thing { return Thing{n: 1} }\n"
+	typeA, typeB := "package util\ntype Item struct { n i64 }\n", "package other\ntype Thing struct { N i64 }\nfunc Mk() Thing { return Thing{N: 1} }\n"
 	cases := []struct {
 		name         string
 		tree         map[string]string
 		file, at, to string
 		why          string
 	}{
-		{"name used by a sibling", shopTree, "util/util.ao", "double(x", "six", "already exists"},
-		{"name used by a test", shopTree, "util/util.ao", "double(x", "test_six", ""},
+		{"name used by a sibling", shopTree, "util/util.ao", "Double(x", "six", "already exists"},
+		{"private name for a use in another package", shopTree, "util/util.ao", "Double(x", "twice", "must start with a capital"},
+		{"name used by a test", shopTree, "util/util.ao", "Double(x", "test_six", ""},
 		{"test stops being a test", shopTree, "util/util_test.ao", "test_double", "check_double", "run as tests"},
-		{"broken sibling uses it", with(map[string]string{"util/bad.ao": "package util\nfunc b() i64 { return double( }\n"}),
-			"util/util.ao", "double(x", "twice", "syntax error"},
-		{"broken importer uses it", with(map[string]string{"app.ao": "package main\nimport \"./util\"\nfunc main() i64 { return util.double( }\n"}),
-			"util/util.ao", "double(x", "twice", "syntax error"},
+		{"broken sibling uses it", with(map[string]string{"util/bad.ao": "package util\nfunc b() i64 { return Double( }\n"}),
+			"util/util.ao", "Double(x", "Twice", "syntax error"},
+		{"broken importer uses it", with(map[string]string{"app.ao": "package main\nimport \"./util\"\nfunc main() i64 { return util.Double( }\n"}),
+			"util/util.ao", "Double(x", "Twice", "syntax error"},
 		{"type of another package in the same program", with(map[string]string{"util/item.ao": typeA, "other/other.ao": typeB,
-			"both.ao": "package main\nimport \"./util\"\nimport \"./other\"\nfunc main() i64 { return util.double(other.mk().n) }\n"}),
+			"both.ao": "package main\nimport \"./util\"\nimport \"./other\"\nfunc main() i64 { return util.Double(other.Mk().N) }\n"}),
 			"util/item.ao", "Item", "Thing", "already exists"},
-		{"import name", with(map[string]string{"two.ao": "package main\nimport \"./util\"\nfunc main() i64 {\n    q := 2\n    return util.double(q)\n}\n"}),
+		{"import name", with(map[string]string{"two.ao": "package main\nimport \"./util\"\nfunc main() i64 {\n    q := 2\n    return util.Double(q)\n}\n"}),
 			"two.ao", "q := 2", "util", "import"},
 	}
 	for _, tc := range cases {

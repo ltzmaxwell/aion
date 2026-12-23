@@ -5,13 +5,13 @@ import "std/http"
 // M22 Gate 76: Certified `std/http` request parser & HTTP/1.1 wire formatter (0 leaks).
 func main() i64 {
     raw := "POST /kv?key=alpha&env=prod HTTP/1.1\r\nHost: aion.land\r\nContent-Type: text/plain\r\n\r\nhello-world"
-    method := http.parse_method(raw)
-    target := http.parse_target(raw)
-    path := http.parse_path(target)
-    q := http.parse_query(target)
-    hdrs := http.parse_headers(raw)
-    body := http.parse_body(raw)
-    resp := http.response(200, "application/json", "{\"ok\":true}")
+    method := http.ParseMethod(raw)
+    target := http.ParseTarget(raw)
+    path := http.ParsePath(target)
+    q := http.ParseQuery(target)
+    hdrs := http.ParseHeaders(raw)
+    body := http.ParseBody(raw)
+    resp := http.NewResponse(200, "application/json", "{\"ok\":true}")
 
     print_str("method=")
     print_str(method)

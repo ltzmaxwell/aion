@@ -14,71 +14,71 @@ const (
 
 // --- IEEE-754 bit-level helpers ---
 
-func float64_bits(x f64) u64 {
+func Float64Bits(x f64) u64 {
     return u64(f64_to_bits(x))
 }
 
-func float64_from_bits(b u64) f64 {
+func Float64FromBits(b u64) f64 {
     return f64_from_bits(i64(b))
 }
 
-func nan() f64 {
+func Nan() f64 {
     return f64_nan()
 }
 
-func inf(sign i64) f64 {
+func Inf(sign i64) f64 {
     if sign < 0 {
         return f64_inf(-1)
     }
     return f64_inf(1)
 }
 
-func is_nan(x f64) bool {
+func IsNan(x f64) bool {
     return f64_is_nan(x)
 }
 
-// is_inf reports whether x is an infinity according to sign:
+// IsInf reports whether x is an infinity according to sign:
 // sign > 0: +Inf, sign < 0: -Inf, sign == 0: either infinity.
-func is_inf(x f64, sign i64) bool {
+func IsInf(x f64, sign i64) bool {
     if !f64_is_inf(x) {
         return false
     }
     if sign == 0 {
         return true
     }
-    var neg bool = signbit(x)
+    var neg bool = Signbit(x)
     if sign > 0 {
         return !neg
     }
     return neg
 }
 
-func signbit(x f64) bool {
-    var b u64 = float64_bits(x)
+func Signbit(x f64) bool {
+    var b u64 = Float64Bits(x)
     return (b >> u64(63)) != u64(0)
 }
 
-func abs(x f64) f64 {
+func Abs(x f64) f64 {
     var mask u64 = (u64(1) << u64(63)) - u64(1)
-    return float64_from_bits(float64_bits(x) & mask)
+    return Float64FromBits(Float64Bits(x) & mask)
 }
 
-func copysign(f f64, sign f64) f64 {
+func Copysign(f f64, sign f64) f64 {
     var sign_bit u64 = u64(1) << u64(63)
     var mag_mask u64 = sign_bit - u64(1)
-    return float64_from_bits((float64_bits(f) & mag_mask) | (float64_bits(sign) & sign_bit))
+    return Float64FromBits((Float64Bits(f) & mag_mask) | (Float64Bits(sign) & sign_bit))
 }
 
 // --- Rounding & remainder (IEEE-754 exact via bit manipulation) ---
 
-func trunc(x f64) f64 {
-    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+func Trunc(x f64) f64 {
+    if IsNan(x) || IsInf(x, 0) || x == 0.0 {
         return x
     }
-    var b u64 = float64_bits(x)
+    var b u64 = Float64Bits(x)
     var exp i64 = i64((b >> u64(52)) & u64(0x7FF)) - 1023
     if exp < 0 {
-        return copysign(0.0, x)
+        return Copysign(0.0, x)
     }
     if exp >= 52 {
         return x
@@ -87,33 +87,33 @@ func trunc(x f64) f64 {
     var clear_mask u64 = (u64(1) << frac_bits) - u64(1)
     var all_ones u64 = u64(wrap_sub(0, 1))
     var keep_mask u64 = all_ones ^ clear_mask
-    return float64_from_bits(b & keep_mask)
+    return Float64FromBits(b & keep_mask)
 }
 
-func floor(x f64) f64 {
-    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+func Floor(x f64) f64 {
+    if IsNan(x) || IsInf(x, 0) || x == 0.0 {
         return x
     }
-    var t f64 = trunc(x)
+    var t f64 = Trunc(x)
     if x < t {
         return t - 1.0
     }
     return t
 }
 
-func ceil(x f64) f64 {
-    return -floor(-x)
+func Ceil(x f64) f64 {
+    return -Floor(-x)
 }
 
-// round rounds half away from zero (matching Go `math.Round`).
-func round(x f64) f64 {
-    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+// Round rounds half away from zero (matching Go `math.Round`).
+func Round(x f64) f64 {
+    if IsNan(x) || IsInf(x, 0) || x == 0.0 {
         return x
     }
-    var t f64 = trunc(x)
-    var diff f64 = abs(x - t)
+    var t f64 = Trunc(x)
+    var diff f64 = Abs(x - t)
     if diff >= 0.5 {
-        if signbit(x) {
+        if Signbit(x) {
             return t - 1.0
         }
         return t + 1.0
@@ -121,39 +121,39 @@ func round(x f64) f64 {
     return t
 }
 
-func mod(x f64, y f64) f64 {
-    if is_nan(x) || is_nan(y) || is_inf(x, 0) || y == 0.0 {
-        return nan()
+func Mod(x f64, y f64) f64 {
+    if IsNan(x) || IsNan(y) || IsInf(x, 0) || y == 0.0 {
+        return Nan()
     }
-    if is_inf(y, 0) {
+    if IsInf(y, 0) {
         return x
     }
     // Every step subtracts y times a power of two, which is exact; x / y would be rounded.
-    var d f64 = abs(y)
-    var r f64 = abs(x)
-    dfrac, dexp := frexp(d)
+    var d f64 = Abs(y)
+    var r f64 = Abs(x)
+    dfrac, dexp := Frexp(d)
     for r >= d {
-        rfrac, rexp := frexp(r)
+        rfrac, rexp := Frexp(r)
         var e i64 = rexp - dexp
         if rfrac < dfrac {
             e = e - 1
         }
-        r = r - ldexp(d, e)
+        r = r - Ldexp(d, e)
     }
-    return copysign(r, x)
+    return Copysign(r, x)
 }
 
 // --- Comparisons & elementary math ---
 
-func min(x f64, y f64) f64 {
-    if is_inf(x, -1) || is_inf(y, -1) {
-        return inf(-1)
+func Min(x f64, y f64) f64 {
+    if IsInf(x, -1) || IsInf(y, -1) {
+        return Inf(-1)
     }
-    if is_nan(x) || is_nan(y) {
-        return nan()
+    if IsNan(x) || IsNan(y) {
+        return Nan()
     }
     if x == 0.0 && y == 0.0 {
-        if signbit(x) {
+        if Signbit(x) {
             return x
         }
         return y
@@ -164,15 +164,15 @@ func min(x f64, y f64) f64 {
     return y
 }
 
-func max(x f64, y f64) f64 {
-    if is_inf(x, 1) || is_inf(y, 1) {
-        return inf(1)
+func Max(x f64, y f64) f64 {
+    if IsInf(x, 1) || IsInf(y, 1) {
+        return Inf(1)
     }
-    if is_nan(x) || is_nan(y) {
-        return nan()
+    if IsNan(x) || IsNan(y) {
+        return Nan()
     }
     if x == 0.0 && y == 0.0 {
-        if signbit(x) {
+        if Signbit(x) {
             return y
         }
         return x
@@ -183,7 +183,7 @@ func max(x f64, y f64) f64 {
     return y
 }
 
-func dim(x f64, y f64) f64 {
+func Dim(x f64, y f64) f64 {
     var d f64 = x - y
     if d <= 0.0 {
         return 0.0
@@ -191,7 +191,7 @@ func dim(x f64, y f64) f64 {
     return d
 }
 
-func clamp(x f64, lo f64, hi f64) f64 {
+func Clamp(x f64, lo f64, hi f64) f64 {
     if x < lo {
         return lo
     }
@@ -201,16 +201,16 @@ func clamp(x f64, lo f64, hi f64) f64 {
     return x
 }
 
-// hypot computes sqrt(p*p + q*q) without unnecessary overflow or underflow.
-func hypot(p f64, q f64) f64 {
-    if is_inf(p, 0) || is_inf(q, 0) {
-        return inf(1)
+// Hypot computes sqrt(p*p + q*q) without unnecessary overflow or underflow.
+func Hypot(p f64, q f64) f64 {
+    if IsInf(p, 0) || IsInf(q, 0) {
+        return Inf(1)
     }
-    if is_nan(p) || is_nan(q) {
-        return nan()
+    if IsNan(p) || IsNan(q) {
+        return Nan()
     }
-    var a f64 = abs(p)
-    var b f64 = abs(q)
+    var a f64 = Abs(p)
+    var b f64 = Abs(q)
     if a < b {
         var tmp f64 = a
         a = b
@@ -223,33 +223,33 @@ func hypot(p f64, q f64) f64 {
     return a * sqrt(1.0 + r * r)
 }
 
-func sqrt_f64(x f64) f64 {
+func SqrtF64(x f64) f64 {
     return sqrt(x)
 }
 
-func exp_f64(x f64) f64 {
+func ExpF64(x f64) f64 {
     return exp(x)
 }
 
-func log_f64(x f64) f64 {
+func LogF64(x f64) f64 {
     return log(x)
 }
 
-func cos_f64(x f64) f64 {
+func CosF64(x f64) f64 {
     return cos(x)
 }
 
-func sin_f64(x f64) f64 {
+func SinF64(x f64) f64 {
     return sin(x)
 }
 
-func pow_f64(x f64, y f64) f64 {
+func PowF64(x f64, y f64) f64 {
     return pow(x, y)
 }
 
 // --- Proven integer math utilities ---
 
-func abs_i64(x i64) i64
+func AbsI64(x i64) i64
     requires x >= -9223372036854775807
     ensures result >= 0
 {
@@ -259,7 +259,7 @@ func abs_i64(x i64) i64
     return x
 }
 
-func min_i64(a i64, b i64) i64
+func MinI64(a i64, b i64) i64
     ensures result <= a
     ensures result <= b
 {
@@ -269,7 +269,7 @@ func min_i64(a i64, b i64) i64
     return b
 }
 
-func max_i64(a i64, b i64) i64
+func MaxI64(a i64, b i64) i64
     ensures result >= a
     ensures result >= b
 {
@@ -279,7 +279,7 @@ func max_i64(a i64, b i64) i64
     return b
 }
 
-func clamp_i64(x i64, lo i64, hi i64) i64
+func ClampI64(x i64, lo i64, hi i64) i64
     requires lo <= hi
     ensures result >= lo
     ensures result <= hi
@@ -293,7 +293,7 @@ func clamp_i64(x i64, lo i64, hi i64) i64
     return x
 }
 
-func is_power_of_two(x i64) bool
+func IsPowerOfTwo(x i64) bool
     ensures !result || x >= 1
 {
     if x <= 0 {
@@ -305,7 +305,7 @@ func is_power_of_two(x i64) bool
     return false
 }
 
-pure func gcd(a i64, b i64) i64
+pure func Gcd(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
     ensures result >= 0
@@ -326,8 +326,8 @@ pure func gcd(a i64, b i64) i64
     return x
 }
 
-// lcm_or_neg returns the least common multiple, or -1 when it does not fit in an i64.
-pure func lcm_or_neg(a i64, b i64) i64
+// LcmOrNeg returns the least common multiple, or -1 when it does not fit in an i64.
+pure func LcmOrNeg(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
     ensures result >= -1
@@ -335,7 +335,7 @@ pure func lcm_or_neg(a i64, b i64) i64
     if a == 0 || b == 0 {
         return 0
     }
-    var g i64 = gcd(a, b)
+    var g i64 = Gcd(a, b)
     if g <= 0 {
         return 0
     }
@@ -346,11 +346,11 @@ pure func lcm_or_neg(a i64, b i64) i64
     return q * b
 }
 
-// lcm stops the program on entry when the result does not fit in an i64; lcm_or_neg does not.
-func lcm(a i64, b i64) i64
+// Lcm stops the program on entry when the result does not fit in an i64; LcmOrNeg does not.
+func Lcm(a i64, b i64) i64
     requires a >= 0
     requires b >= 0
-    requires lcm_or_neg(a, b) >= 0
+    requires LcmOrNeg(a, b) >= 0
 {
-    return lcm_or_neg(a, b)
+    return LcmOrNeg(a, b)
 }

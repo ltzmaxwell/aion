@@ -97,12 +97,12 @@ func TestOwnNamesDoNotActAsBuiltins(t *testing.T) {
 		{"param_assert", "func f(assert func(bool)) i64 { assert(false) }", "E200"},
 		{"closure_body", "func f() i64 {\n let assert = func(b bool) { }\n let g = func() i64 { assert(false) }\n return g()\n}", "E200"},
 		{"in_a_loop", "func f() i64 {\n let assert = func(b bool) { }\n for true { assert(false)\n break }\n}", "E200"},
-		{"library", "package lib\nfunc f() i64 {\n let assert = func(b bool) { }\n assert(false)\n}", "E200"},
+		{"library", "package lib\nfunc F() i64 {\n let assert = func(b bool) { }\n assert(false)\n}", "E200"},
 		{"builtin_assert", "func f() i64 { assert(false) }", ""},
 		{"own_assert", "func assert(b bool) { }\nfunc f() i64 { assert(false) }", "E200"},
 		{"own_ite", "@pure func ite(c bool, a i64, b i64) i64 { return 7 }\nfunc f() i64 { return ite(true, 1, 2) }", "E200"},
 		{"own_cap", "func cap(xs []i64) i64 { return -1 }\nfunc f(xs []i64) i64 { return cap(xs) }", "E200"},
-		{"library_wrap_add", "package lib\nfunc wrap_add(a i64, b i64) i64 { return 7 }\nfunc f() i64 ensures result == 3 { return wrap_add(1, 2) }", "E200"},
+		{"library_wrap_add", "package lib\nfunc wrap_add(a i64, b i64) i64 { return 7 }\nfunc F() i64 ensures result == 3 { return wrap_add(1, 2) }", "E200"},
 		{"declared_only", "func has(m Map[str, i64]) bool { return map_has(m, \"a\") }", ""},
 	})
 	runR3Cases(t, []r3RunCase{
@@ -414,8 +414,8 @@ func TestImportedFunctionValueIsItsOwn(t *testing.T) {
 const K = 1
 type T struct { xs []i64 }
 func add1(x i64) i64 { return x + 1 }
-func add2(x i64) i64 { return x + 2 }
-func f() i64 {
+func Add2(x i64) i64 { return x + 2 }
+func F() i64 {
     var xs []i64 = make([]i64, 3)
     xs[K] += 5
     xs[K]++
@@ -425,7 +425,7 @@ func f() i64 {
     xs[len("ab")] += K
     var fs []func(i64) i64 = make([]func(i64) i64, 0)
     push(mut fs, add1)
-    push(mut fs, add2)
+    push(mut fs, Add2)
     let k = 0
     return xs[K] * 100 + t.xs[K] * 10 + fs[K](5) + fs[k](1) + xs[2]
 }
@@ -434,9 +434,9 @@ func f() i64 {
 import "./lib"
 func add1(x i64) i64 { return x + 1000 }
 func add2(x i64) i64 { return x + 2000 }
-func main() i64 { print_i64(lib.f()) let g = lib.add2 print_i64(g(1)) return 0 }
+func main() i64 { print_i64(lib.F()) let g = lib.Add2 print_i64(g(1)) return 0 }
 `,
-		"plain.ao": "package main\nimport \"./lib\"\nfunc main() i64 { print_i64(lib.f()) return 0 }\n",
+		"plain.ao": "package main\nimport \"./lib\"\nfunc main() i64 { print_i64(lib.F()) return 0 }\n",
 	})
 	for file, want := range map[string]string{"main.ao": "7803", "plain.ao": "780"} {
 		if out, errOut, code := runAionc(t, dir, "run", file); code != 0 || out != want {

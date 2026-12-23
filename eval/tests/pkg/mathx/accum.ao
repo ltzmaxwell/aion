@@ -1,7 +1,7 @@
 package mathx
 
 // M11 dependency package `mathx` (file 2 of 2): explicit `mut` state boundary.
-fn bump(mut acc: i64, by: i64) -> i64
+fn Bump(mut acc: i64, by: i64) -> i64
     requires by >= 1
     ensures  result >= old(acc) + 1
 {

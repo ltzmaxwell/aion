@@ -26,8 +26,9 @@ type monomorphizer struct {
 	concreteEnums   map[string]*EnumDecl
 	concreteFuncs   map[string]*FnDecl
 
-	instCount map[string]int // templateName -> instantiation count
-	queue     []*FnDecl      // newly instantiated concrete functions to rewrite
+	helpers   map[string]string // file, package and purpose -> name of the made function
+	instCount map[string]int    // templateName -> instantiation count
+	queue     []*FnDecl         // newly instantiated concrete functions to rewrite
 	err       *Diagnostic
 	curFile   string // file and package of the function being rewritten
 	curPkg    string
@@ -121,6 +122,7 @@ func monomorphizeFile(f *File) *Diagnostic {
 		concreteEnums:   map[string]*EnumDecl{},
 		concreteFuncs:   map[string]*FnDecl{},
 		instCount:       map[string]int{},
+		helpers:         map[string]string{},
 	}
 
 	hasGenerics := usesPostfixCalls(f)
@@ -984,11 +986,14 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 		return CallArg{Mode: mode, Expr: &IdentExpr{Name: name, Span: ex.Span}, Span: ex.Span}
 	}
 	synth := func(name string, ret TypeRef, rets []TypeRef, cts []Contract, body Expr) {
-		name = strings.ReplaceAll(name, ".", "_")
-		ex.Callee = name
-		if _, done := m.concreteFuncs[name]; done {
+		// Each file gets its own: names hold only line and column, and bodies may use private names.
+		key := m.curFile + "|" + m.curPkg + "|" + name
+		if made, done := m.helpers[key]; done {
+			ex.Callee = made
 			return
 		}
+		name = m.freeFuncName(strings.ReplaceAll(name, ".", "_"))
+		m.helpers[key], ex.Callee = name, name
 		st := []Stmt{&ReturnStmt{Value: body, Span: ex.Span}}
 		if ret.Name == "" && len(rets) == 0 {
 			st = []Stmt{&ExprStmt{Expr: body, Span: ex.Span}}
@@ -1065,6 +1070,19 @@ func (m *monomorphizer) resolvePostfix(ex *CallExpr, vars map[string]TypeRef) {
 		}
 		m.fail(ex.Span, "E200_TYPE_ERROR", fmt.Sprintf("type %s has no method %q that can be called on an expression; if it has one, assign the value to a variable first", formatTypeRefShort(ty), meth))
 	}
+}
+
+// freeFuncName numbers name until no function has it, here or in the generated C.
+func (m *monomorphizer) freeFuncName(name string) string {
+	used := map[string]bool{}
+	for _, fn := range m.file.Funcs {
+		used[strings.ReplaceAll(fn.Name, ".", "__")] = true
+	}
+	free := name
+	for i := 2; used[free]; i++ {
+		free = fmt.Sprintf("%s__%d", name, i)
+	}
+	return free
 }
 
 func (m *monomorphizer) inferCallTypeArgs(tmpl *FnDecl, args []CallArg, vars map[string]TypeRef) ([]TypeRef, bool) {

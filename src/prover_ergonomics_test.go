@@ -586,7 +586,7 @@ func main() i64 {
 	}
 	depSrc := `package mathdep
 
-func sum_fixed(xs []i64) i64
+func SumFixed(xs []i64) i64
     requires len(xs) == 8
     ensures result >= 0
 {
@@ -628,7 +628,7 @@ import "./mathdep"
 
 func main() i64 {
     var xs []i64 = make([]i64, 8)
-    return mathdep.sum_fixed(xs)
+    return mathdep.SumFixed(xs)
 }
 `
 	mainPath := filepath.Join(dir, "main.ao")
@@ -656,7 +656,7 @@ func main() i64 {
 	}
 	boundsElided := u.File.Elisions.SummaryStats().BoundsElided
 	if boundsElided < 1 {
-		t.Fatalf("expected imported mathdep.sum_fixed xs[i] bounds check to be elided, got %d", boundsElided)
+		t.Fatalf("expected imported mathdep.SumFixed xs[i] bounds check to be elided, got %d", boundsElided)
 	}
 
 	// 3. Void function implicit fallthrough MUST enforce runtime ensures check when violated.

@@ -56,34 +56,34 @@ func main() i64 {
                     running = 0
                 } else {
                     req_count++
-                    method := http.parse_method(raw)
-                    target := http.parse_target(raw)
-                    path := http.parse_path(target)
-                    query := http.parse_query(target)
-                    body := http.parse_body(raw)
+                    method := http.ParseMethod(raw)
+                    target := http.ParseTarget(raw)
+                    path := http.ParsePath(target)
+                    query := http.ParseQuery(target)
+                    body := http.ParseBody(raw)
 
                     var resp str = ""
                     if method == "GET" && path == "/health" {
                         jb := "{\"status\":\"ok\",\"requests\":" + i64_to_str(req_count) + "}"
-                        resp = http.response(200, "application/json", jb)
+                        resp = http.NewResponse(200, "application/json", jb)
                     } else if method == "GET" && path == "/echo" {
                         msg := map_get(query, "msg")
-                        jb := "{\"echo\":\"" + encoding.json_escape(msg) + "\"}"
-                        resp = http.response(200, "application/json", jb)
+                        jb := "{\"echo\":\"" + encoding.JSONEscape(msg) + "\"}"
+                        resp = http.NewResponse(200, "application/json", jb)
                     } else if method == "POST" && path == "/kv" {
                         key := map_get(query, "key")
                         map_set(mut kv, key, body)
-                        root := encoding.state_root_str(kv)
+                        root := encoding.StateRootStr(kv)
                         jb := "{\"ok\":true,\"state_root\":\"" + root + "\"}"
-                        resp = http.response(200, "application/json", jb)
+                        resp = http.NewResponse(200, "application/json", jb)
                     } else if method == "GET" && path == "/kv" {
-                        jb := encoding.json_map_str(kv)
-                        resp = http.response(200, "application/json", jb)
+                        jb := encoding.JSONMapStr(kv)
+                        resp = http.NewResponse(200, "application/json", jb)
                     } else if method == "POST" && path == "/shutdown" {
-                        resp = http.response(200, "application/json", "{\"status\":\"bye\"}")
+                        resp = http.NewResponse(200, "application/json", "{\"status\":\"bye\"}")
                         running = 0
                     } else {
-                        resp = http.response(404, "application/json", "{\"error\":\"not_found\"}")
+                        resp = http.NewResponse(404, "application/json", "{\"error\":\"not_found\"}")
                     }
 
                     tcp_write(wfd, resp)

@@ -25,7 +25,7 @@ flowchart LR
 ```
 
 * **Inference (generation):** flows **Left → Right** one token at a time (caching past `K/V` vectors in `PagedKVCache`).
-* **Training (backpropagation):** runs **Left → Right** to compute loss, then walks **Right → Left** via the chain rule (`nn.backward`) to update every layer's weights (`nn.adamw_step`).
+* **Training (backpropagation):** runs **Left → Right** to compute loss, then walks **Right → Left** via the chain rule (`nn.Backward`) to update every layer's weights (`nn.AdamWStep`).
 
 ### Inside ONE Hidden Layer (`TransformerBlock` / `LayerWeights`)
 
@@ -78,6 +78,6 @@ python3 eval/verify_nn_parity.py
 * **SwiGLU MLP (`w_gate`, `w_up`, `w_down`)**: Per-token nonlinear processing: `down(SiLU(gate(x)) * up(x))`.
 * **Logits & Softmax**: Raw per-token scores converted into probabilities summing to 1.
 * **Cross-Entropy Loss**: `-log(probability assigned to the true next token)`. Lower = better predictions.
-* **Backpropagation (`nn.backward`)**: Chain-rule reverse pass computing how each weight should move to reduce loss.
+* **Backpropagation (`nn.Backward`)**: Chain-rule reverse pass computing how each weight should move to reduce loss.
 * **AdamW & Grad Clipping**: Adaptive momentum optimizer with weight decay and global L2 norm safety cap.
 * **LoRA (`LoRALinear`)**: Freezes base weights and trains tiny low-rank matrices `A` and `B` for fast adaptation.

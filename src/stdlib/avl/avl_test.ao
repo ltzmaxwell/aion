@@ -4,7 +4,7 @@ func sample_tree() Ref[AvlNode] {
     var root Ref[AvlNode] = nil
     var i i64 = 0
     for i < 40 {
-        root = set(root, "acct" + i64_to_str(i), i64_to_str(i * 10))
+        root = Set(root, "acct" + i64_to_str(i), i64_to_str(i * 10))
         i++
     }
     return root
@@ -12,58 +12,58 @@ func sample_tree() Ref[AvlNode] {
 
 func test_every_key_proves_only_its_own_value() {
     root := sample_tree()
-    rh := tree_hash(root)
-    ks := keys_inorder(root)
-    assert(len(ks) == 40 && is_balanced(root) == 1, "40 balanced keys")
+    rh := TreeHash(root)
+    ks := KeysInorder(root)
+    assert(len(ks) == 40 && IsBalanced(root) == 1, "40 balanced keys")
     var i i64 = 0
     for i < len(ks) {
-        v, _ := get(root, ks[i])
-        steps, ok := prove(root, ks[i])
-        assert(ok == 1 && verify_proof(rh, ks[i], v, steps) == 1, "honest proof verifies")
-        assert(verify_proof(rh, ks[i], v + "0", steps) == 0, "wrong value rejected")
-        assert(verify_proof(rh, ks[i] + "x", v, steps) == 0, "wrong key rejected")
+        v, _ := Get(root, ks[i])
+        steps, ok := Prove(root, ks[i])
+        assert(ok == 1 && VerifyProof(rh, ks[i], v, steps) == 1, "honest proof verifies")
+        assert(VerifyProof(rh, ks[i], v + "0", steps) == 0, "wrong value rejected")
+        assert(VerifyProof(rh, ks[i] + "x", v, steps) == 0, "wrong key rejected")
         i++
     }
-    _, absent := prove(root, "nobody")
+    _, absent := Prove(root, "nobody")
     assert(absent == 0, "no proof for an absent key")
 }
 
 func test_field_boundaries_cannot_move() {
-    root := set(nil, "a|b", "c")
-    steps, _ := prove(root, "a|b")
-    rh := tree_hash(root)
-    assert(verify_proof(rh, "a|b", "c", steps) == 1, "honest proof")
-    assert(verify_proof(rh, "a", "b|c", steps) == 0, "separator moved from key to value")
+    root := Set(nil, "a|b", "c")
+    steps, _ := Prove(root, "a|b")
+    rh := TreeHash(root)
+    assert(VerifyProof(rh, "a|b", "c", steps) == 1, "honest proof")
+    assert(VerifyProof(rh, "a", "b|c", steps) == 0, "separator moved from key to value")
     // Same idea against the length prefix itself.
-    r2 := set(nil, "k", "1:x1:y")
-    s2, _ := prove(r2, "k")
-    assert(verify_proof(tree_hash(r2), "k1:x", "1:y", s2) == 0, "length text inside a value is data")
-    assert(tree_hash(set(nil, "a", "bc")) != tree_hash(set(nil, "ab", "c")), "distinct pairs, distinct hashes")
+    r2 := Set(nil, "k", "1:x1:y")
+    s2, _ := Prove(r2, "k")
+    assert(VerifyProof(TreeHash(r2), "k1:x", "1:y", s2) == 0, "length text inside a value is data")
+    assert(TreeHash(Set(nil, "a", "bc")) != TreeHash(Set(nil, "ab", "c")), "distinct pairs, distinct hashes")
 }
 
 // forge tries to pass `fake_leaf` off as the left child of a node whose value is attacker controlled.
 func forge(root Ref[AvlNode], k, v str, owner, owner_val str) i64 {
-    real, _ := prove(root, owner)
+    real, _ := Prove(root, owner)
     var f []AvlProofStep = make([]AvlProofStep, 0)
-    push(mut f, AvlProofStep{key: "", val: "", sibling_hash: "", dir: 0})
-    push(mut f, AvlProofStep{key: owner, val: owner_val, sibling_hash: real[0].key + "|" + real[0].val, dir: 1})
+    push(mut f, AvlProofStep{Key: "", Val: "", SiblingHash: "", Dir: 0})
+    push(mut f, AvlProofStep{Key: owner, Val: owner_val, SiblingHash: real[0].Key + "|" + real[0].Val, Dir: 1})
     var i i64 = 1
     for i < len(real) {
         push(mut f, real[i])
         i++
     }
-    return verify_proof(tree_hash(root), k, v, f)
+    return VerifyProof(TreeHash(root), k, v, f)
 }
 
 func test_value_cannot_embed_a_fake_subtree() {
     base := sample_tree()
     old_leaf := sha256_hex("avl|treasury|mallory||")
-    r1 := set(base, "mallory", "x|" + old_leaf)
+    r1 := Set(base, "mallory", "x|" + old_leaf)
     assert(forge(r1, "treasury", "mallory", "mallory", "x") == 0, "fake leaf in the previous format")
     leaf := node_hash("treasury", "mallory", "", "")
-    r2 := set(base, "mallory", "x|" + leaf)
+    r2 := Set(base, "mallory", "x|" + leaf)
     assert(forge(r2, "treasury", "mallory", "mallory", "x") == 0, "fake leaf behind a separator")
-    r3 := set(base, "mallory", "1:x64:" + leaf + "0:")
+    r3 := Set(base, "mallory", "1:x64:" + leaf + "0:")
     assert(forge(r3, "treasury", "mallory", "mallory", "x") == 0, "fake leaf behind length prefixes")
 }
 

@@ -2,43 +2,43 @@ package merkle
 
 func test_persistent_merkle_avl() {
     var root Ref[AvlNode] = nil
-    root = avl_set(root, "val:charlie", "300")
-    root = avl_set(root, "val:alice", "100")
-    root = avl_set(root, "val:bob", "200")
-    root = avl_set(root, "val:dave", "400")
-    root = avl_set(root, "val:eve", "500")
-    root = avl_set(root, "val:frank", "600")
+    root = AvlSet(root, "val:charlie", "300")
+    root = AvlSet(root, "val:alice", "100")
+    root = AvlSet(root, "val:bob", "200")
+    root = AvlSet(root, "val:dave", "400")
+    root = AvlSet(root, "val:eve", "500")
+    root = AvlSet(root, "val:frank", "600")
 
     // Snapshot persistence: updating "val:bob" creates a new version without mutating v1!
-    v1_hash := tree_hash(root)
-    v2 := avl_set(root, "val:bob", "250")
-    v2_hash := tree_hash(v2)
+    v1_hash := TreeHash(root)
+    v2 := AvlSet(root, "val:bob", "250")
+    v2_hash := TreeHash(v2)
     assert(str_eq(v1_hash, v2_hash) == 0)
 
-    r1 := avl_get(root, "val:bob")
-    assert(r1.found && str_eq(r1.val, "200") == 1)
+    r1 := AvlGet(root, "val:bob")
+    assert(r1.Found && str_eq(r1.Val, "200") == 1)
 
-    r2 := avl_get(v2, "val:bob")
-    assert(r2.found && str_eq(r2.val, "250") == 1)
+    r2 := AvlGet(v2, "val:bob")
+    assert(r2.Found && str_eq(r2.Val, "250") == 1)
 
-    miss := avl_get(v2, "val:zoe")
-    assert(!miss.found)
+    miss := AvlGet(v2, "val:zoe")
+    assert(!miss.Found)
 
-    assert(tree_size(v2) == 6)
-    assert(tree_height(v2) <= 4)
+    assert(TreeSize(v2) == 6)
+    assert(TreeHeight(v2) <= 4)
 
     // Cryptographic Merkle inclusion proof verification
-    proof := avl_prove(v2, "val:bob")
+    proof := AvlProve(v2, "val:bob")
     assert(len(proof) > 0)
-    assert(avl_verify_proof(v2_hash, "val:bob", "250", proof))
+    assert(AvlVerifyProof(v2_hash, "val:bob", "250", proof))
     // Forged value or wrong root must fail verification!
-    assert(!avl_verify_proof(v2_hash, "val:bob", "999", proof))
-    assert(!avl_verify_proof(v1_hash, "val:bob", "250", proof))
+    assert(!AvlVerifyProof(v2_hash, "val:bob", "999", proof))
+    assert(!AvlVerifyProof(v1_hash, "val:bob", "250", proof))
 }
 
 func test_field_boundaries_cannot_move() {
-    root := avl_set(nil, "a|b", "c")
-    proof := avl_prove(root, "a|b")
-    assert(avl_verify_proof(tree_hash(root), "a|b", "c", proof))
-    assert(!avl_verify_proof(tree_hash(root), "a", "b|c", proof))
+    root := AvlSet(nil, "a|b", "c")
+    proof := AvlProve(root, "a|b")
+    assert(AvlVerifyProof(TreeHash(root), "a|b", "c", proof))
+    assert(!AvlVerifyProof(TreeHash(root), "a", "b|c", proof))
 }

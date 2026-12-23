@@ -9,13 +9,13 @@ import "std/errors"
 const LINE_LEN = 64
 
 type PemBlock struct {
-    kind str
-    headers Map[str, str]
-    data []u8
+    Kind str
+    Headers Map[str, str]
+    Data []u8
 }
 
-func new_block(kind str, data []u8) PemBlock {
-    return PemBlock{kind: kind, headers: make(Map[str, str]), data: data}
+func NewBlock(kind str, data []u8) PemBlock {
+    return PemBlock{Kind: kind, Headers: make(Map[str, str]), Data: data}
 }
 
 func wrap_width_ok(w i64) bool
@@ -35,19 +35,19 @@ func append_str(mut out []u8, s str) {
     }
 }
 
-func encode_block(b PemBlock) str {
-    var out str = "-----BEGIN " + b.kind + "-----\n"
-    ks := map_keys(b.headers)
+func EncodeBlock(b PemBlock) str {
+    var out str = "-----BEGIN " + b.Kind + "-----\n"
+    ks := map_keys(b.Headers)
     if len(ks) > 0 {
         var i i64 = 0
         for i < len(ks) {
             k := ks[i]
-            out = out + k + ": " + map_get(b.headers, k) + "\n"
+            out = out + k + ": " + map_get(b.Headers, k) + "\n"
             i++
         }
         out = out + "\n"
     }
-    enc := base64.encode(b.data)
+    enc := base64.Encode(b.Data)
     var bs []u8 = make([]u8, 0)
     append_str(mut bs, out)
     var i i64 = 0
@@ -58,7 +58,7 @@ func encode_block(b PemBlock) str {
             push(mut bs, u8(10))
         }
     }
-    append_str(mut bs, "-----END " + b.kind + "-----\n")
+    append_str(mut bs, "-----END " + b.Kind + "-----\n")
     return bytes_to_str(bs)
 }
 
@@ -95,33 +95,33 @@ func skip_blank_line(s str) str {
     return ""
 }
 
-// decode_block finds and decodes the first PEM block in `raw`, returning (block, rest, err).
-func decode_block(raw str) (PemBlock, str, Error) {
+// DecodeBlock finds and decodes the first PEM block in `raw`, returning (block, rest, err).
+func DecodeBlock(raw str) (PemBlock, str, Error) {
     var begin_marker str = "-----BEGIN "
     var bidx i64 = str_find(raw, begin_marker)
     if bidx < 0 {
-        return PemBlock{}, raw, errors.not_found("no PEM BEGIN marker found")
+        return PemBlock{}, raw, errors.NotFound("no PEM BEGIN marker found")
     }
     var after_begin str = str_slice(raw, bidx + len(begin_marker), len(raw))
     var dash_end i64 = str_find(after_begin, "-----")
     if dash_end <= 0 {
-        return PemBlock{}, raw, errors.invalid("malformed PEM BEGIN line")
+        return PemBlock{}, raw, errors.Invalid("malformed PEM BEGIN line")
     }
     var kind str = str_slice(after_begin, 0, dash_end)
     var rest str = str_slice(after_begin, dash_end + 5, len(after_begin))
     var nl0 i64 = str_find(rest, "\n")
     if nl0 < 0 {
-        return PemBlock{}, raw, errors.invalid("unterminated PEM BEGIN line")
+        return PemBlock{}, raw, errors.Invalid("unterminated PEM BEGIN line")
     }
     if len(skip_blank_line(str_slice(rest, 0, nl0))) > 0 {
-        return PemBlock{}, raw, errors.invalid("text after the PEM BEGIN marker")
+        return PemBlock{}, raw, errors.Invalid("text after the PEM BEGIN marker")
     }
     rest = str_slice(rest, nl0 + 1, len(rest))
 
     var end_marker str = "-----END " + kind + "-----"
     var eidx i64 = str_find(rest, end_marker)
     if eidx < 0 {
-        return PemBlock{}, raw, errors.invalid("missing PEM END marker for " + kind)
+        return PemBlock{}, raw, errors.Invalid("missing PEM END marker for " + kind)
     }
     var body str = str_slice(rest, 0, eidx)
     var tail str = skip_blank_line(str_slice(rest, eidx + len(end_marker), len(rest)))
@@ -165,28 +165,28 @@ func decode_block(raw str) (PemBlock, str, Error) {
         append_str(mut b64, line)
     }
     if len(b64) > 9223372036854775807 {
-        return PemBlock{}, raw, errors.overflow("PEM base64 payload too large")
+        return PemBlock{}, raw, errors.Overflow("PEM base64 payload too large")
     }
-    dec, ok := base64.decode(bytes_to_str(b64))
+    dec, ok := base64.Decode(bytes_to_str(b64))
     if !ok {
-        return PemBlock{}, raw, errors.invalid("invalid base64 payload in PEM block")
+        return PemBlock{}, raw, errors.Invalid("invalid base64 payload in PEM block")
     }
-    return PemBlock{kind: kind, headers: hdrs, data: dec}, tail, errors.ok()
+    return PemBlock{Kind: kind, Headers: hdrs, Data: dec}, tail, errors.OK()
 }
 
-func decode_all(raw str) ([]PemBlock, Error) {
+func DecodeAll(raw str) ([]PemBlock, Error) {
     var out []PemBlock = make([]PemBlock, 0)
     var rem str = raw
     for len(rem) <= 9223372036854775807 {
         if str_find(rem, "-----BEGIN ") < 0 {
             break
         }
-        blk, next, err := decode_block(rem)
-        if errors.is_err(err) {
+        blk, next, err := DecodeBlock(rem)
+        if errors.IsErr(err) {
             return out, err
         }
         push(mut out, blk)
         rem = next
     }
-    return out, errors.ok()
+    return out, errors.OK()
 }

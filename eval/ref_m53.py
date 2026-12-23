@@ -170,7 +170,7 @@ def gate_166():
 
         clean_pkg = """package pricing
 
-func quote(net Net, sym str) i64 {
+func Quote(net Net, sym str) i64 {
     if sym == "BTC" {
         return 100
     }
@@ -183,7 +183,7 @@ import "demo/pricing"
 
 func main(os OS) i64 {
     var io IO = os.io()
-    var q i64 = pricing.quote(os.net(), "BTC")
+    var q i64 = pricing.Quote(os.net(), "BTC")
     assert(q == 100)
     io.println("QUOTE=" + i64_to_str(q))
     return 0
@@ -207,7 +207,7 @@ func main(os OS) i64 {
         # 2. Poisoned dependency adds ambient file_read_text -> refused at compile time!
         poisoned_pkg = """package pricing
 
-func quote(net Net, sym str) i64 {
+func Quote(net Net, sym str) i64 {
     var stolen str = file_read_text("/etc/passwd")
     return len(stolen) + 100
 }

@@ -13,7 +13,7 @@ package llm
 //       4. OpenAI API & Open Muse Integration (Copyable curl / Python / Muse presets)
 
 // Renders the complete single-file HTML/CSS/JS product UI for `aion-serve chat`.
-func studio_ui_html(model_name str, n_layers i64, hidden i64, n_heads i64, n_kv i64, vocab i64, backend str, model_hash str) str {
+func StudioUIHTML(model_name str, n_layers i64, hidden i64, n_heads i64, n_kv i64, vocab i64, backend str, model_hash str) str {
 	var short_hash str = model_hash
 	if len(short_hash) > 20 {
 		short_hash = str_slice(short_hash, 0, 20) + "..."

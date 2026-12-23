@@ -6,8 +6,8 @@ import "std/errors"
 // and file-extension <-> MIME type registry (0 Perceus RC leaks).
 
 type MediaType struct {
-    kind str
-    params Map[str, str]
+    Kind str
+    Params Map[str, str]
 }
 
 func is_token_byte(b i64) bool
@@ -49,7 +49,7 @@ func trim_ws(s str) str {
     return str_slice(s, lo, hi)
 }
 
-func type_by_ext(ext str) str {
+func TypeByExt(ext str) str {
     e := lower_ascii(ext)
     if e == ".html" || e == ".htm" { return "text/html; charset=utf-8" }
     if e == ".css" { return "text/css; charset=utf-8" }
@@ -70,7 +70,7 @@ func type_by_ext(ext str) str {
     return "application/octet-stream"
 }
 
-func parse_media_type(v str) (MediaType, Error) {
+func ParseMediaType(v str) (MediaType, Error) {
     var semi i64 = str_find(v, ";")
     var base str = v
     var rest str = ""
@@ -83,11 +83,11 @@ func parse_media_type(v str) (MediaType, Error) {
         base = lower_ascii(base)
     }
     if len(base) == 0 || len(base) > 9223372036854775807 {
-        return MediaType{}, errors.invalid("invalid media type: " + v)
+        return MediaType{}, errors.Invalid("invalid media type: " + v)
     }
     var slash i64 = str_find(base, "/")
     if slash <= 0 || slash >= len(base) - 1 {
-        return MediaType{}, errors.invalid("invalid media type: " + v)
+        return MediaType{}, errors.Invalid("invalid media type: " + v)
     }
     var params = make(Map[str, str])
     var pos i64 = 0
@@ -96,7 +96,7 @@ func parse_media_type(v str) (MediaType, Error) {
     {
         end := param_end(rest, pos)
         if end < 0 {
-            return MediaType{}, errors.invalid("unclosed quote in media type: " + v)
+            return MediaType{}, errors.Invalid("unclosed quote in media type: " + v)
         }
         part := trim_ws(str_slice(rest, pos, end))
         pos = end + 1
@@ -105,16 +105,16 @@ func parse_media_type(v str) (MediaType, Error) {
         }
         eq := str_find(part, "=")
         if eq <= 0 {
-            return MediaType{}, errors.invalid("malformed media type parameter: " + part)
+            return MediaType{}, errors.Invalid("malformed media type parameter: " + part)
         }
         k := lower_ascii(trim_ws(str_slice(part, 0, eq)))
         val, ok := unquote(trim_ws(str_slice(part, eq + 1, len(part))))
         if !ok {
-            return MediaType{}, errors.invalid("text after a quoted value: " + part)
+            return MediaType{}, errors.Invalid("text after a quoted value: " + part)
         }
         map_set(mut params, k, val)
     }
-    return MediaType{kind: base, params: params}, errors.ok()
+    return MediaType{Kind: base, Params: params}, errors.OK()
 }
 
 // param_end returns the index of the ';' that ends the parameter at `from`, or the length of s.
@@ -198,13 +198,13 @@ func quote_value(s str) str {
     return bytes_to_str(out)
 }
 
-func format_media_type(mt MediaType) str {
-    var out str = lower_ascii(mt.kind)
-    ks := map_keys(mt.params)
+func FormatMediaType(mt MediaType) str {
+    var out str = lower_ascii(mt.Kind)
+    ks := map_keys(mt.Params)
     var i i64 = 0
     for i < len(ks) {
         k := ks[i]
-        v := map_get(mt.params, k)
+        v := map_get(mt.Params, k)
         out = out + "; " + k + "=" + quote_value(v)
         i++
     }

@@ -1,8 +1,8 @@
 package slices
 
 // Certified zero-GC `std/slices`: monomorphized generic slice algorithms
-// (`clone`, `reverse`, `filter`, `map_to`, `fold`, `sort_by`, `is_sorted_by`,
-// `binary_search_by`, `index_func`, `contains_func`, `equal_by`, `concat`)
+// (`Clone`, `Reverse`, `Filter`, `MapTo`, `Fold`, `SortBy`, `IsSortedBy`,
+// `BinarySearchBy`, `IndexFunc`, `ContainsFunc`, `EqualBy`, `Concat`)
 // with 0 Perceus RC leaks and zero boxing overhead.
 
 func midpoint_in_bounds(lo i64, hi i64) i64
@@ -37,7 +37,7 @@ func clamp_index(idx i64, n i64) i64
     return idx
 }
 
-func clone[T](xs []T) []T {
+func Clone[T](xs []T) []T {
     var out []T = make([]T, 0)
     var i i64 = 0
     for i < len(xs) {
@@ -47,7 +47,7 @@ func clone[T](xs []T) []T {
     return out
 }
 
-func concat[T](a []T, b []T) []T {
+func Concat[T](a []T, b []T) []T {
     var out []T = make([]T, 0)
     var i i64 = 0
     for i < len(a) {
@@ -62,7 +62,7 @@ func concat[T](a []T, b []T) []T {
     return out
 }
 
-func reverse[T](mut xs []T) {
+func Reverse[T](mut xs []T) {
     var lo i64 = 0
     var hi i64 = len(xs) - 1
     for lo < hi {
@@ -74,7 +74,7 @@ func reverse[T](mut xs []T) {
     }
 }
 
-func index_func[T](xs []T, pred func(T) bool) i64 {
+func IndexFunc[T](xs []T, pred func(T) bool) i64 {
     var i i64 = 0
     for i < len(xs) {
         if pred(xs[i]) {
@@ -85,11 +85,11 @@ func index_func[T](xs []T, pred func(T) bool) i64 {
     return -1
 }
 
-func contains_func[T](xs []T, pred func(T) bool) bool {
-    return index_func[T](xs, pred) >= 0
+func ContainsFunc[T](xs []T, pred func(T) bool) bool {
+    return IndexFunc[T](xs, pred) >= 0
 }
 
-func filter[T](xs []T, pred func(T) bool) []T {
+func Filter[T](xs []T, pred func(T) bool) []T {
     var out []T = make([]T, 0)
     var i i64 = 0
     for i < len(xs) {
@@ -101,7 +101,7 @@ func filter[T](xs []T, pred func(T) bool) []T {
     return out
 }
 
-func map_to[T, U](xs []T, f func(T) U) []U {
+func MapTo[T, U](xs []T, f func(T) U) []U {
     var out []U = make([]U, 0)
     var i i64 = 0
     for i < len(xs) {
@@ -111,7 +111,7 @@ func map_to[T, U](xs []T, f func(T) U) []U {
     return out
 }
 
-func fold[T, U](xs []T, init U, f func(U, T) U) U {
+func Fold[T, U](xs []T, init U, f func(U, T) U) U {
     var acc U = init
     var i i64 = 0
     for i < len(xs) {
@@ -121,7 +121,7 @@ func fold[T, U](xs []T, init U, f func(U, T) U) U {
     return acc
 }
 
-func equal_by[T](a []T, b []T, eq func(T, T) bool) bool {
+func EqualBy[T](a []T, b []T, eq func(T, T) bool) bool {
     var n i64 = len(a)
     if n != len(b) {
         return false
@@ -228,8 +228,8 @@ func qsort_by[T](mut xs []T, lo i64, hi i64, depth i64, less func(T, T) bool) {
     }
 }
 
-// sort_by sorts in place, in O(n log n) steps for every input; equal elements may change order.
-func sort_by[T](mut xs []T, less func(T, T) bool) {
+// SortBy sorts in place, in O(n log n) steps for every input; equal elements may change order.
+func SortBy[T](mut xs []T, less func(T, T) bool) {
     var n i64 = len(xs)
     if n > 1 {
         var depth i64 = 0
@@ -242,7 +242,7 @@ func sort_by[T](mut xs []T, less func(T, T) bool) {
     }
 }
 
-func is_sorted_by[T](xs []T, less func(T, T) bool) bool {
+func IsSortedBy[T](xs []T, less func(T, T) bool) bool {
     var i i64 = 1
     for i < len(xs) {
         if less(xs[i], xs[i - 1]) {
@@ -253,9 +253,9 @@ func is_sorted_by[T](xs []T, less func(T, T) bool) bool {
     return true
 }
 
-// binary_search_by searches a sorted slice using cmp(elem):
+// BinarySearchBy searches a sorted slice using cmp(elem):
 // cmp(elem) < 0 if elem < target, 0 if equal, > 0 if elem > target.
-func binary_search_by[T](xs []T, cmp func(T) i64) (i64, bool) {
+func BinarySearchBy[T](xs []T, cmp func(T) i64) (i64, bool) {
     var lo i64 = 0
     var hi i64 = len(xs)
     for lo < hi {

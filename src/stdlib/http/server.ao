@@ -4,26 +4,26 @@ package http
 // for TM2 RPC endpoints. Self-contained (zero imports).
 
 type Route struct {
-    method    str
-    path      str
-    is_prefix bool
-    handler   func(Request) Response
+    Method    str
+    Path      str
+    IsPrefix bool
+    Handler   func(Request) Response
 }
 
 type Router struct {
     routes []Route
 }
 
-func router_new() Router {
+func RouterNew() Router {
     return Router{routes: make([]Route, 0)}
 }
 
-func router_handle(mut r Router, method str, path str, h func(Request) Response) {
-    push(mut r.routes, Route{method: method, path: path, is_prefix: false, handler: h})
+func RouterHandle(mut r Router, method str, path str, h func(Request) Response) {
+    push(mut r.routes, Route{Method: method, Path: path, IsPrefix: false, Handler: h})
 }
 
-func router_handle_prefix(mut r Router, method str, prefix str, h func(Request) Response) {
-    push(mut r.routes, Route{method: method, path: prefix, is_prefix: true, handler: h})
+func RouterHandlePrefix(mut r Router, method str, prefix str, h func(Request) Response) {
+    push(mut r.routes, Route{Method: method, Path: prefix, IsPrefix: true, Handler: h})
 }
 
 func split_path_segs(p str) []str {
@@ -82,38 +82,38 @@ func has_path_prefix(path str, prefix str) bool {
     return str_slice(path, 0, pn) == prefix
 }
 
-func route_param(req Request, name str) str {
-    return map_get(req.query, "param:" + name)
+func RouteParam(req Request, name str) str {
+    return map_get(req.Query, "param:" + name)
 }
 
-func json_response(status i64, body str) Response {
+func JSONResponse(status i64, body str) Response {
     var hdrs = make(Map[str, str])
     map_set(mut hdrs, "Content-Type", "application/json")
     return Response{
-        status: status,
-        reason: status_text(status),
-        headers: hdrs,
-        body: body,
+        Status: status,
+        Reason: StatusText(status),
+        Headers: hdrs,
+        Body: body,
     }
 }
 
-func text_response(status i64, body str) Response {
+func TextResponse(status i64, body str) Response {
     var hdrs = make(Map[str, str])
     map_set(mut hdrs, "Content-Type", "text/plain")
     return Response{
-        status: status,
-        reason: status_text(status),
-        headers: hdrs,
-        body: body,
+        Status: status,
+        Reason: StatusText(status),
+        Headers: hdrs,
+        Body: body,
     }
 }
 
-func jsonrpc_ok(id_raw str, result_json str) Response {
+func JsonrpcOK(id_raw str, result_json str) Response {
     var id str = id_raw
     if len(id) == 0 {
         id = "null"
     }
-    return json_response(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result_json + "}")
+    return JSONResponse(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result_json + "}")
 }
 
 // json_text escapes s for use inside a JSON string.
@@ -141,28 +141,28 @@ func json_text(s str) str {
     return bytes_to_str(out)
 }
 
-func jsonrpc_err(id_raw str, code i64, msg str) Response {
+func JsonrpcErr(id_raw str, code i64, msg str) Response {
     var id str = id_raw
     if len(id) == 0 {
         id = "null"
     }
-    return json_response(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + i64_to_str(code) + ",\"message\":\"" + json_text(msg) + "\"}}")
+    return JSONResponse(200, "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":" + i64_to_str(code) + ",\"message\":\"" + json_text(msg) + "\"}}")
 }
 
-func router_dispatch(r Router, req Request) Response {
+func RouterDispatch(r Router, req Request) Response {
     var i i64 = 0
     for i < len(r.routes) {
         rt := r.routes[i]
-        if len(rt.method) == 0 || rt.method == req.method {
-            if rt.is_prefix {
-                if has_path_prefix(req.path, rt.path) {
-                    h := rt.handler
+        if len(rt.Method) == 0 || rt.Method == req.Method {
+            if rt.IsPrefix {
+                if has_path_prefix(req.Path, rt.Path) {
+                    h := rt.Handler
                     return h(req)
                 }
             } else {
-                ok, params := match_route_pattern(rt.path, req.path)
+                ok, params := match_route_pattern(rt.Path, req.Path)
                 if ok {
-                    var q = req.query
+                    var q = req.Query
                     ks := map_keys(params)
                     var k i64 = 0
                     for k < len(ks) {
@@ -171,37 +171,37 @@ func router_dispatch(r Router, req Request) Response {
                         k++
                     }
                     var req2 Request = Request{
-                        method:  req.method,
-                        target:  req.target,
-                        path:    req.path,
-                        query:   q,
-                        headers: req.headers,
-                        body:    req.body,
+                        Method:  req.Method,
+                        Target:  req.Target,
+                        Path:    req.Path,
+                        Query:   q,
+                        Headers: req.Headers,
+                        Body:    req.Body,
                     }
-                    h := rt.handler
+                    h := rt.Handler
                     return h(req2)
                 }
             }
         }
         i = i + 1
     }
-    return json_response(404, "{\"error\":\"not found\"}")
+    return JSONResponse(404, "{\"error\":\"not found\"}")
 }
 
-func should_keep_alive(req Request) bool {
-    return !header_has_token(req.headers, "Connection", "close")
+func ShouldKeepAlive(req Request) bool {
+    return !header_has_token(req.Headers, "Connection", "close")
 }
 
-// response_wire builds the bytes to send; the answer to HEAD keeps its length but has no body.
-func response_wire(req Request, resp Response, keep bool) str {
+// ResponseWire builds the bytes to send; the answer to HEAD keeps its length but has no body.
+func ResponseWire(req Request, resp Response, keep bool) str {
     wire := response_wire_plain(req, resp, keep)
     var cookies str = ""
-    last := header(resp.headers, "Set-Cookie")
+    last := Header(resp.Headers, "Set-Cookie")
     var i i64 = 0
-    for i < len(resp.set_cookies) {
+    for i < len(resp.SetCookies) {
         // The one in headers is already there.
-        if resp.set_cookies[i] != last {
-            cookies = cookies + "Set-Cookie: " + header_text(resp.set_cookies[i]) + "\r\n"
+        if resp.SetCookies[i] != last {
+            cookies = cookies + "Set-Cookie: " + header_text(resp.SetCookies[i]) + "\r\n"
         }
         i++
     }
@@ -211,11 +211,11 @@ func response_wire(req Request, resp Response, keep bool) str {
 
 func response_wire_plain(req Request, resp Response, keep bool) str {
     var hdrs = make(Map[str, str])
-    ks := map_keys(resp.headers)
+    ks := map_keys(resp.Headers)
     var i i64 = 0
     for i < len(ks) {
         if !same_name(ks[i], "Connection") {
-            map_set(mut hdrs, ks[i], map_get(resp.headers, ks[i]))
+            map_set(mut hdrs, ks[i], map_get(resp.Headers, ks[i]))
         }
         i++
     }
@@ -224,30 +224,30 @@ func response_wire_plain(req Request, resp Response, keep bool) str {
     } else {
         map_set(mut hdrs, "Connection", "close")
     }
-    if req.method != "HEAD" {
-        return build_response(resp.status, hdrs, resp.body)
+    if req.Method != "HEAD" {
+        return BuildResponse(resp.Status, hdrs, resp.Body)
     }
-    if !has_header(hdrs, "Content-Length") && !has_header(hdrs, "Transfer-Encoding") {
-        map_set(mut hdrs, "Content-Length", i64_to_str(len(resp.body)))
+    if !HasHeader(hdrs, "Content-Length") && !HasHeader(hdrs, "Transfer-Encoding") {
+        map_set(mut hdrs, "Content-Length", i64_to_str(len(resp.Body)))
     }
-    return build_response(resp.status, hdrs, "")
+    return BuildResponse(resp.Status, hdrs, "")
 }
 
-// serve_conn answers one request and closes the connection; it returns false when no valid
+// ServeConn answers one request and closes the connection; it returns false when no valid
 // request arrived (a malformed one is answered with its 4xx/5xx status).
-func serve_conn(n Net, fd i64, r Router) bool {
-    return serve_conn_keepalive(n, fd, r, 1) == 1
+func ServeConn(n Net, fd i64, r Router) bool {
+    return ServeConnKeepalive(n, fd, r, 1) == 1
 }
 
-// serve_conn_keepalive answers up to max_reqs requests, pipelined or not, and returns how many
+// ServeConnKeepalive answers up to max_reqs requests, pipelined or not, and returns how many
 // reached the router. Bodies over MAX_REQUEST_BODY and connections idle for 30 s are refused.
-func serve_conn_keepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
+func ServeConnKeepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
     var limit i64 = max_reqs
     if limit <= 0 {
         limit = 1
     }
     _ = n.set_timeout(fd, IDLE_TIMEOUT_MS)
-    var f HttpFramer = request_framer(MAX_REQUEST_BODY)
+    var f HttpFramer = RequestFramer(MAX_REQUEST_BODY)
     var count i64 = 0
     for count < limit {
         got := read_message(n, fd, mut f)
@@ -258,26 +258,26 @@ func serve_conn_keepalive(n Net, fd i64, r Router, max_reqs i64) i64 {
             refuse(n, fd, got)
             return count
         }
-        req := f.request()
-        resp := router_dispatch(r, req)
+        req := f.Request()
+        resp := RouterDispatch(r, req)
         count++
-        var keep bool = should_keep_alive(req) && count < limit
-        if f.http10 && !header_has_token(req.headers, "Connection", "keep-alive") {
+        var keep bool = ShouldKeepAlive(req) && count < limit
+        if f.http10 && !header_has_token(req.Headers, "Connection", "keep-alive") {
             keep = false
         }
-        _ = n.write(fd, response_wire(req, resp, keep))
+        _ = n.write(fd, ResponseWire(req, resp, keep))
         if !keep {
             break
         }
-        f.next()
+        f.Next()
     }
     _ = n.close(fd)
     return count
 }
 
-// serve_until accepts HTTP/1.1 connections on `listen_fd` using the `Net` capability until `stop_ch`
+// ServeUntil accepts HTTP/1.1 connections on `listen_fd` using the `Net` capability until `stop_ch`
 // is closed or signaled, returning the number of requests served.
-func serve_until(n Net, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
+func ServeUntil(n Net, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
     var served i64 = 0
     for true {
         if chan_select(0, stop_ch) == 0 {
@@ -287,7 +287,7 @@ func serve_until(n Net, listen_fd i64, r Router, stop_ch Chan[i64]) i64 {
         if cfd < 0 {
             continue
         }
-        if serve_conn(n, cfd, r) {
+        if ServeConn(n, cfd, r) {
             served = served + 1
         }
     }

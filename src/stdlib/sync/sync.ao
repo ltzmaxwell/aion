@@ -37,14 +37,14 @@ type WaitGroup struct {
     done_ch Chan[i64]
 }
 
-func wg_new() WaitGroup {
+func WgNew() WaitGroup {
     return WaitGroup{
         mu: make(Mutex[WgState], WgState{count: 0, closed: 0}),
         done_ch: make(Chan[i64], 1),
     }
 }
 
-func wg_add(wg WaitGroup, delta i64) bool {
+func WgAdd(wg WaitGroup, delta i64) bool {
     if delta < -SYNC_MAX_COUNT || delta > SYNC_MAX_COUNT {
         return false
     }
@@ -74,16 +74,16 @@ func wg_add(wg WaitGroup, delta i64) bool {
     return ok_out
 }
 
-func wg_done(wg WaitGroup) bool {
-    return wg_add(wg, -1)
+func WgDone(wg WaitGroup) bool {
+    return WgAdd(wg, -1)
 }
 
-func wg_count(wg WaitGroup) i64 {
+func WgCount(wg WaitGroup) i64 {
     st := mutex_get(wg.mu)
     return st.count
 }
 
-func wg_wait(wg WaitGroup) i64 {
+func WgWait(wg WaitGroup) i64 {
     st := mutex_get(wg.mu)
     if st.count == 0 {
         return 0
@@ -92,7 +92,7 @@ func wg_wait(wg WaitGroup) i64 {
     return 0
 }
 
-func wg_wait_timeout(wg WaitGroup, timeout_ms i64) bool {
+func WgWaitTimeout(wg WaitGroup, timeout_ms i64) bool {
     st := mutex_get(wg.mu)
     if st.count == 0 {
         return true
@@ -106,11 +106,11 @@ type Once struct {
     mu Mutex[i64]
 }
 
-func once_new() Once {
+func OnceNew() Once {
     return Once{mu: make(Mutex[i64], 0)}
 }
 
-func once_claim(o Once) bool {
+func OnceClaim(o Once) bool {
     var won bool = false
     with mut done := o.mu {
         if done == 0 {
@@ -121,7 +121,7 @@ func once_claim(o Once) bool {
     return won
 }
 
-func once_do(o Once, fn func() i64) bool {
+func OnceDo(o Once, fn func() i64) bool {
     var ran bool = false
     with mut done := o.mu {
         if done == 0 {
@@ -137,19 +137,19 @@ type AtomicI64 struct {
     mu Mutex[i64]
 }
 
-func atomic_i64_new(init i64) AtomicI64 {
+func AtomicI64New(init i64) AtomicI64 {
     return AtomicI64{mu: make(Mutex[i64], init)}
 }
 
-func atomic_load(a AtomicI64) i64 {
+func AtomicLoad(a AtomicI64) i64 {
     return mutex_get(a.mu)
 }
 
-func atomic_store(a AtomicI64, val i64) i64 {
+func AtomicStore(a AtomicI64, val i64) i64 {
     return mutex_set(a.mu, val)
 }
 
-func atomic_add(a AtomicI64, delta i64) i64 {
+func AtomicAdd(a AtomicI64, delta i64) i64 {
     var out i64 = 0
     with mut v := a.mu {
         v = wrap_add(v, delta)
@@ -158,7 +158,7 @@ func atomic_add(a AtomicI64, delta i64) i64 {
     return out
 }
 
-func atomic_cas(a AtomicI64, expected i64, desired i64) bool {
+func AtomicCas(a AtomicI64, expected i64, desired i64) bool {
     var swapped bool = false
     with mut v := a.mu {
         if v == expected {
@@ -174,14 +174,14 @@ type Event struct {
     ch Chan[i64]
 }
 
-func event_new() Event {
+func EventNew() Event {
     return Event{
         mu: make(Mutex[i64], 0),
         ch: make(Chan[i64], 1),
     }
 }
 
-func event_set(e Event) bool {
+func EventSet(e Event) bool {
     var changed bool = false
     with mut flag := e.mu {
         if flag == 0 {
@@ -195,18 +195,18 @@ func event_set(e Event) bool {
     return changed
 }
 
-func event_is_set(e Event) bool {
+func EventIsSet(e Event) bool {
     return mutex_get(e.mu) == 1
 }
 
-func event_chan(e Event) Chan[i64] {
+func EventChan(e Event) Chan[i64] {
     return e.ch
 }
 
-func event_wait(e Event, timeout_ms i64) bool {
-    if event_is_set(e) {
+func EventWait(e Event, timeout_ms i64) bool {
+    if EventIsSet(e) {
         return true
     }
     _, _ = chan_recv_timeout(e.ch, timeout_ms)
-    return event_is_set(e)
+    return EventIsSet(e)
 }

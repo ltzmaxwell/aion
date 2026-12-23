@@ -3,19 +3,19 @@ package main
 import "pkg/mathx"
 
 // M11: multi-file package import + proof composition through a certified dependency.
-// `result >= 3` is provable only from mathx.inc_pos's certified `ensures result >= 2`.
+// `result >= 3` is provable only from mathx.IncPos's certified `ensures result >= 2`.
 fn step2(x: i64) -> i64
     requires x >= 1
     ensures  result >= 3
 {
-    return mathx.inc_pos(x) + 1
+    return mathx.IncPos(x) + 1
 }
 
 fn main() -> i64 {
     var total: i64 = 10
-    total = mathx.bump(mut total, 5)
+    total = mathx.Bump(mut total, 5)
     let a = step2(4)
-    let b = mathx.add_margin(a, 2)
+    let b = mathx.AddMargin(a, 2)
     print_i64(total)
     print_str(" ")
     print_i64(a)

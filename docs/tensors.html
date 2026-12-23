@@ -29,25 +29,25 @@
 <span class="kw">import</span> <span class="st">&quot;std/ml&quot;</span>
 
 <span class="kw">func</span> main(os <span class="ty">OS</span>) <span class="ty">i64</span> {
-    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>2x2 matrix multiplication using certified pure-Aion <code>std/ml</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> a Tensor = ml.zeros(<span class="nm">2</span>, <span class="nm">2</span>)
-    ml.set(<span class="kw">mut</span> a, <span class="nm">0</span>, <span class="nm">0</span>, <span class="nm">1.0</span>)
-    ml.set(<span class="kw">mut</span> a, <span class="nm">0</span>, <span class="nm">1</span>, <span class="nm">2.0</span>)
-    ml.set(<span class="kw">mut</span> a, <span class="nm">1</span>, <span class="nm">0</span>, <span class="nm">3.0</span>)
-    ml.set(<span class="kw">mut</span> a, <span class="nm">1</span>, <span class="nm">1</span>, <span class="nm">4.0</span>)
+    <span class="kw">var</span> io <span class="ty">IO</span> = os.io()</pre></td></tr><tr><td class="docs"><p>2x2 matrix multiplication using certified pure-Aion <code>std/ml</code>.</p></td><td class="code"><pre>    <span class="kw">var</span> a Tensor = ml.Zeros(<span class="nm">2</span>, <span class="nm">2</span>)
+    ml.Set(<span class="kw">mut</span> a, <span class="nm">0</span>, <span class="nm">0</span>, <span class="nm">1.0</span>)
+    ml.Set(<span class="kw">mut</span> a, <span class="nm">0</span>, <span class="nm">1</span>, <span class="nm">2.0</span>)
+    ml.Set(<span class="kw">mut</span> a, <span class="nm">1</span>, <span class="nm">0</span>, <span class="nm">3.0</span>)
+    ml.Set(<span class="kw">mut</span> a, <span class="nm">1</span>, <span class="nm">1</span>, <span class="nm">4.0</span>)
 
-    <span class="kw">var</span> b Tensor = ml.zeros(<span class="nm">2</span>, <span class="nm">2</span>)
-    ml.set(<span class="kw">mut</span> b, <span class="nm">0</span>, <span class="nm">0</span>, <span class="nm">2.0</span>)
-    ml.set(<span class="kw">mut</span> b, <span class="nm">0</span>, <span class="nm">1</span>, <span class="nm">0.0</span>)
-    ml.set(<span class="kw">mut</span> b, <span class="nm">1</span>, <span class="nm">0</span>, <span class="nm">1.0</span>)
-    ml.set(<span class="kw">mut</span> b, <span class="nm">1</span>, <span class="nm">1</span>, <span class="nm">2.0</span>)
+    <span class="kw">var</span> b Tensor = ml.Zeros(<span class="nm">2</span>, <span class="nm">2</span>)
+    ml.Set(<span class="kw">mut</span> b, <span class="nm">0</span>, <span class="nm">0</span>, <span class="nm">2.0</span>)
+    ml.Set(<span class="kw">mut</span> b, <span class="nm">0</span>, <span class="nm">1</span>, <span class="nm">0.0</span>)
+    ml.Set(<span class="kw">mut</span> b, <span class="nm">1</span>, <span class="nm">0</span>, <span class="nm">1.0</span>)
+    ml.Set(<span class="kw">mut</span> b, <span class="nm">1</span>, <span class="nm">1</span>, <span class="nm">2.0</span>)
 
-    c := ml.matmul(a, b)
-    probs := ml.softmax_row(c, <span class="nm">1</span>)
-    top := ml.argmax(probs)
+    c := ml.Matmul(a, b)
+    probs := ml.SoftmaxRow(c, <span class="nm">1</span>)
+    top := ml.Argmax(probs)
 
     _ = io.println(
-        <span class="st">&quot;c[0,0]=&quot;</span> + i64_to_str(<span class="ty">i64</span>(ml.get(c, <span class="nm">0</span>, <span class="nm">0</span>))) +
-        <span class="st">&quot; c[1,1]=&quot;</span> + i64_to_str(<span class="ty">i64</span>(ml.get(c, <span class="nm">1</span>, <span class="nm">1</span>))) +
+        <span class="st">&quot;c[0,0]=&quot;</span> + i64_to_str(<span class="ty">i64</span>(ml.Get(c, <span class="nm">0</span>, <span class="nm">0</span>))) +
+        <span class="st">&quot; c[1,1]=&quot;</span> + i64_to_str(<span class="ty">i64</span>(ml.Get(c, <span class="nm">1</span>, <span class="nm">1</span>))) +
         <span class="st">&quot; argmax_row1=&quot;</span> + i64_to_str(top),
     )
     <span class="kw">return</span> <span class="nm">0</span>
@@ -69,7 +69,7 @@ c[0,0]=4 c[1,1]=8 argmax_row1=0</pre></div>
   </footer>
 </div>
 <script>
-const RAW_CODE = "// ML & Tensors live in the pure-Aion `std/ml` library \u2014 NOT in core\n// compiler syntax! `ml.Tensor` is an ordinary value struct wrapping `[]f32`\n// with proven shape/index contracts and CoW value semantics.\npackage main\n\nimport \"std/ml\"\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // 2x2 matrix multiplication using certified pure-Aion `std/ml`.\n    var a Tensor = ml.zeros(2, 2)\n    ml.set(mut a, 0, 0, 1.0)\n    ml.set(mut a, 0, 1, 2.0)\n    ml.set(mut a, 1, 0, 3.0)\n    ml.set(mut a, 1, 1, 4.0)\n\n    var b Tensor = ml.zeros(2, 2)\n    ml.set(mut b, 0, 0, 2.0)\n    ml.set(mut b, 0, 1, 0.0)\n    ml.set(mut b, 1, 0, 1.0)\n    ml.set(mut b, 1, 1, 2.0)\n\n    c := ml.matmul(a, b)\n    probs := ml.softmax_row(c, 1)\n    top := ml.argmax(probs)\n\n    _ = io.println(\n        \"c[0,0]=\" + i64_to_str(i64(ml.get(c, 0, 0))) +\n        \" c[1,1]=\" + i64_to_str(i64(ml.get(c, 1, 1))) +\n        \" argmax_row1=\" + i64_to_str(top),\n    )\n    return 0\n}\n";
+const RAW_CODE = "// ML & Tensors live in the pure-Aion `std/ml` library \u2014 NOT in core\n// compiler syntax! `ml.Tensor` is an ordinary value struct wrapping `[]f32`\n// with proven shape/index contracts and CoW value semantics.\npackage main\n\nimport \"std/ml\"\n\nfunc main(os OS) i64 {\n    var io IO = os.io()\n\n    // 2x2 matrix multiplication using certified pure-Aion `std/ml`.\n    var a Tensor = ml.Zeros(2, 2)\n    ml.Set(mut a, 0, 0, 1.0)\n    ml.Set(mut a, 0, 1, 2.0)\n    ml.Set(mut a, 1, 0, 3.0)\n    ml.Set(mut a, 1, 1, 4.0)\n\n    var b Tensor = ml.Zeros(2, 2)\n    ml.Set(mut b, 0, 0, 2.0)\n    ml.Set(mut b, 0, 1, 0.0)\n    ml.Set(mut b, 1, 0, 1.0)\n    ml.Set(mut b, 1, 1, 2.0)\n\n    c := ml.Matmul(a, b)\n    probs := ml.SoftmaxRow(c, 1)\n    top := ml.Argmax(probs)\n\n    _ = io.println(\n        \"c[0,0]=\" + i64_to_str(i64(ml.Get(c, 0, 0))) +\n        \" c[1,1]=\" + i64_to_str(i64(ml.Get(c, 1, 1))) +\n        \" argmax_row1=\" + i64_to_str(top),\n    )\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

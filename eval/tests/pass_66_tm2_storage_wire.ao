@@ -62,7 +62,7 @@ func main() i64 {
     c_val, c_ok := tm2.iavl_get(st2, "acct/charlie")
     b_val, b_ok := tm2.iavl_get(st2, "acct/bob")
     steps, p_ok := tm2.iavl_prove(st2, "acct/bob")
-    p_ver := avl.verify_proof(h_rec, "acct/bob", b_val, steps)
+    p_ver := avl.VerifyProof(h_rec, "acct/bob", b_val, steps)
     tm2.iavl_close(mut st2)
 
     var crash_ok i64 = 0
@@ -77,7 +77,7 @@ func main() i64 {
     if p_ok == 1 && p_ver == 1 {
         proof_ok = 1
     }
-    _ = crypto.hex_to_bytes("00")
+    _ = crypto.HexToBytes("00")
     print_str("wal_crash_recover_ok=" + i64_to_str(crash_ok) +
         " iavl_v1_ok=" + i64_to_str(iavl_v1_ok) +
         " iavl_v2_ok=" + i64_to_str(iavl_v2_ok) +

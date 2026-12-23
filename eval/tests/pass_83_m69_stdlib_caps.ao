@@ -14,87 +14,87 @@ func main(os OS) i64 {
     clk := os.clock()
     net_cap := os.net()
     sp := os.spawn()
-    logger := log.new_logger(io_cap, log.LEVEL_INFO, "m69")
+    logger := log.NewLogger(io_cap, log.LEVEL_INFO, "m69")
 
     // 1. std/flag (pure, explicit args)
-    var fset = flag.new_flag_set("m69-demo")
-    fset.define_str("mode", "strict", "capability mode")
-    fset.define_int("port", 0, "ephemeral port")
+    var fset = flag.NewFlagSet("m69-demo")
+    fset.DefineStr("mode", "strict", "capability mode")
+    fset.DefineInt("port", 0, "ephemeral port")
     var argv []str = make([]str, 0)
     push(mut argv, "--mode=caps-strict")
     push(mut argv, "--port=0")
-    assert(errors.is_ok(fset.parse(argv)), "flag.parse ok")
-    assert(fset.get_str("mode") == "caps-strict", "flag mode")
+    assert(errors.IsOK(fset.Parse(argv)), "flag.parse ok")
+    assert(fset.GetStr("mode") == "caps-strict", "flag mode")
 
     // 2. std/fs over sandboxed Dir capability
     dir := os.dir("/tmp/aion_m69_fs")
-    assert(errors.is_ok(fs.write_file(dir, "hello.txt", "capability-isolated")), "fs.write_file")
-    assert(fs.exists(dir, "hello.txt"), "fs.exists")
-    got_txt, rerr := fs.read_file(dir, "hello.txt")
-    assert(errors.is_ok(rerr) && got_txt == "capability-isolated", "fs.read_file")
-    _, perr := fs.read_file(dir, "../escape.txt")
-    assert(errors.is_code(perr, errors.ERR_PERMISSION), "fs blocks .. traversal")
+    assert(errors.IsOK(fs.WriteFile(dir, "hello.txt", "capability-isolated")), "fs.WriteFile")
+    assert(fs.Exists(dir, "hello.txt"), "fs.Exists")
+    got_txt, rerr := fs.ReadFile(dir, "hello.txt")
+    assert(errors.IsOK(rerr) && got_txt == "capability-isolated", "fs.ReadFile")
+    _, perr := fs.ReadFile(dir, "../escape.txt")
+    assert(errors.IsCode(perr, errors.ERR_PERMISSION), "fs blocks .. traversal")
 
     // 3. std/time v2 (pure calendar + Clock ticket)
-    t0 := time.now_ms(clk)
+    t0 := time.NowMs(clk)
     assert(t0 > 0, "Clock.now_ms > 0")
-    dt, dok := time.parse_rfc3339("2026-12-08T11:30:00+08:00")
-    assert(dok && dt.format_rfc3339() == "2026-12-08T03:30:00Z", "time rfc3339")
+    dt, dok := time.ParseRfc3339("2026-12-08T11:30:00+08:00")
+    assert(dok && dt.FormatRfc3339() == "2026-12-08T03:30:00Z", "time rfc3339")
 
     // 4. std/net + std/http v2 over Net + Spawn (uses live TCP loopback when
     //    network sockets are permitted, or falls back cleanly in network-isolated sandboxes)
-    ln0, lerr := net.listen(net_cap, fset.get_int("port"))
-    assert(errors.is_ok(lerr), "net.listen ephemeral")
+    ln0, lerr := net.Listen(net_cap, fset.GetInt("port"))
+    assert(errors.IsOK(lerr), "net.Listen ephemeral")
     var ln = ln0
-    port := ln.bound_port()
+    port := ln.BoundPort()
     assert(port > 0, "bound ephemeral port")
 
     tid := sp.run(func() i64 {
-        conn0, aerr := ln.accept_timeout(200)
-        if errors.is_err(aerr) {
+        conn0, aerr := ln.AcceptTimeout(200)
+        if errors.IsErr(aerr) {
             return 0
         }
         var conn = conn0
-        res := conn.read(4096)
-        if errors.is_err(res.err) {
-            _ = conn.close()
+        res := conn.Read(4096)
+        if errors.IsErr(res.Err) {
+            _ = conn.Close()
             return 2
         }
-        req := http.parse_request(bytes_to_str(res.data))
+        req := http.ParseRequest(bytes_to_str(res.Data))
         var hdrs = make(Map[str, str])
         map_set(mut hdrs, "Transfer-Encoding", "chunked")
-        body := http.encode_chunked("pong:" + req.path + ":" + map_get(req.query, "v"), 5)
-        wire := http.build_response(200, hdrs, body)
-        _, _ = io.write_string(conn, wire)
-        _ = conn.close()
+        body := http.EncodeChunked("pong:" + req.Path + ":" + map_get(req.Query, "v"), 5)
+        wire := http.BuildResponse(200, hdrs, body)
+        _, _ = io.WriteString(conn, wire)
+        _ = conn.Close()
         return 0
     })
 
     var final_body str = ""
-    resp, hok := http.get(net_cap, "127.0.0.1", port, "/ping?v=69")
+    resp, hok := http.Get(net_cap, "127.0.0.1", port, "/ping?v=69")
     if hok {
-        assert(resp.status == 200, "http status 200")
-        final_body = resp.body
+        assert(resp.Status == 200, "http status 200")
+        final_body = resp.Body
     } else {
         // Network-isolated sandbox fallback: exercise identical HTTP/1.1 chunked wire codec
-        req_wire := http.build_request("GET", "127.0.0.1:" + i64_to_str(port), "/ping?v=69", make(Map[str, str]), "")
-        req := http.parse_request(req_wire)
+        req_wire := http.BuildRequest("GET", "127.0.0.1:" + i64_to_str(port), "/ping?v=69", make(Map[str, str]), "")
+        req := http.ParseRequest(req_wire)
         var hdrs = make(Map[str, str])
         map_set(mut hdrs, "Transfer-Encoding", "chunked")
-        chunked := http.encode_chunked("pong:" + req.path + ":" + map_get(req.query, "v"), 5)
-        resp_wire := http.build_response(200, hdrs, chunked)
-        parsed := http.parse_response(resp_wire)
-        assert(parsed.status == 200, "fallback http status 200")
-        final_body = parsed.body
+        chunked := http.EncodeChunked("pong:" + req.Path + ":" + map_get(req.Query, "v"), 5)
+        resp_wire := http.BuildResponse(200, hdrs, chunked)
+        parsed := http.ParseResponse(resp_wire)
+        assert(parsed.Status == 200, "fallback http status 200")
+        final_body = parsed.Body
     }
     assert(final_body == "pong:/ping:69", "chunked http body decoded")
 
     assert(sp.join(tid) == 0, "server thread exited 0")
-    _ = ln.close()
+    _ = ln.Close()
 
     var fields = make(Map[str, str])
     map_set(mut fields, "body", final_body)
-    map_set(mut fields, "mode", fset.get_str("mode"))
-    _ = logger.info_fields("M69_OK", fields)
+    map_set(mut fields, "mode", fset.GetStr("mode"))
+    _ = logger.InfoFields("M69_OK", fields)
     return 0
 }

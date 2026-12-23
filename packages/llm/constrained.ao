@@ -63,7 +63,7 @@ const (
 // ---- SMT-Proven Grammar Safety Invariants ----
 
 // Proven nesting-depth guard preventing stack overflow on deeply nested JSON objects/arrays.
-func fsm_depth_safe(depth i64, max_depth i64) bool
+func FsmDepthSafe(depth i64, max_depth i64) bool
 	requires depth >= 0 && max_depth > 0
 	ensures  !result || depth < max_depth
 {
@@ -73,8 +73,8 @@ func fsm_depth_safe(depth i64, max_depth i64) bool
 	return false
 }
 
-// Proven allowed-token count bound: `allowed` never exceeds `vocab_size` and stays non-negative.
-func fsm_allowed_valid(allowed i64, vocab_size i64) bool
+// Proven allowed-token count bound: `allowed` never exceeds `VocabSize` and stays non-negative.
+func FsmAllowedValid(allowed i64, vocab_size i64) bool
 	requires vocab_size > 0
 	ensures  !result || (allowed >= 0 && allowed <= vocab_size)
 {
@@ -96,7 +96,7 @@ type GrammarFSM struct {
 }
 
 // Creates a strict RFC-8259 JSON Object constrained-decoding FSM with nesting limit `max_depth`.
-func new_json_object_fsm(max_depth i64) GrammarFSM
+func NewJSONObjectFsm(max_depth i64) GrammarFSM
 	requires max_depth > 0
 {
 	return GrammarFSM{
@@ -110,7 +110,7 @@ func new_json_object_fsm(max_depth i64) GrammarFSM
 }
 
 // Creates an exact-choice constrained-decoding FSM allowing ONLY strings in `choices`.
-func new_choice_fsm(choices []str) GrammarFSM {
+func NewChoiceFsm(choices []str) GrammarFSM {
 	return GrammarFSM{
 		mode:      FSM_MODE_CHOICE,
 		state:     0,
@@ -143,7 +143,7 @@ func fsm_clone_stack(src []i64) []i64 {
 }
 
 // Returns true when `fsm` has reached a valid complete accepting state (e.g., closed top-level JSON object).
-func fsm_is_complete(fsm GrammarFSM) bool {
+func FsmIsComplete(fsm GrammarFSM) bool {
 	if fsm.mode == FSM_MODE_JSON_OBJ {
 		return fsm.state == JS_DONE
 	}
@@ -175,7 +175,7 @@ func fsm_step_json_byte(fsm GrammarFSM, b i64) (GrammarFSM, bool) {
 			return fsm, true
 		}
 		if b == 123 { // '{'
-			if fsm_depth_safe(depth, fsm.max_depth) {
+			if FsmDepthSafe(depth, fsm.max_depth) {
 				push(mut ns, CTR_OBJ)
 				return GrammarFSM{mode: fsm.mode, state: JS_OBJ_KEY_OR_E, max_depth: fsm.max_depth, stack: ns, choices: fsm.choices, prefix: fsm.prefix}, true
 			}
@@ -280,13 +280,13 @@ func fsm_step_json_byte(fsm GrammarFSM, b i64) (GrammarFSM, bool) {
 			return GrammarFSM{mode: fsm.mode, state: JS_LIT_N1, max_depth: fsm.max_depth, stack: ns, choices: fsm.choices, prefix: fsm.prefix}, true
 		}
 		if b == 123 { // '{'
-			if fsm_depth_safe(depth, fsm.max_depth) {
+			if FsmDepthSafe(depth, fsm.max_depth) {
 				push(mut ns, CTR_OBJ)
 				return GrammarFSM{mode: fsm.mode, state: JS_OBJ_KEY_OR_E, max_depth: fsm.max_depth, stack: ns, choices: fsm.choices, prefix: fsm.prefix}, true
 			}
 		}
 		if b == 91 { // '['
-			if fsm_depth_safe(depth, fsm.max_depth) {
+			if FsmDepthSafe(depth, fsm.max_depth) {
 				push(mut ns, CTR_ARR)
 				return GrammarFSM{mode: fsm.mode, state: JS_ARR_OR_E, max_depth: fsm.max_depth, stack: ns, choices: fsm.choices, prefix: fsm.prefix}, true
 			}
@@ -402,7 +402,7 @@ func fsm_step_json_byte(fsm GrammarFSM, b i64) (GrammarFSM, bool) {
 
 // Advances `fsm` across all bytes of a candidate token piece `piece`.
 // Returns `(next_fsm, legal)`.
-func fsm_advance_piece(fsm GrammarFSM, piece str) (GrammarFSM, bool) {
+func FsmAdvancePiece(fsm GrammarFSM, piece str) (GrammarFSM, bool) {
 	if len(piece) == 0 {
 		return fsm, false
 	}
@@ -444,7 +444,7 @@ func fsm_advance_piece(fsm GrammarFSM, piece str) (GrammarFSM, bool) {
 	return cur, true
 }
 
-// Applies grammar constraints to raw model `logits`: keeps the original logit for every token
+// Applies grammar constraints to raw model `Logits`: keeps the original logit for every token
 // whose piece legally advances `fsm`, and sets all illegal tokens to `-1e9`.
 // Returns `(masked_logits, allowed_token_count)`.
 func fsm_mask_logits(logits []f32, fsm GrammarFSM, id_to_piece []str) ([]f32, i64) {
@@ -454,7 +454,7 @@ func fsm_mask_logits(logits []f32, fsm GrammarFSM, id_to_piece []str) ([]f32, i6
 	var i i64 = 0
 	for i < V {
 		if i < len(id_to_piece) {
-			_, ok := fsm_advance_piece(fsm, id_to_piece[i])
+			_, ok := FsmAdvancePiece(fsm, id_to_piece[i])
 			if ok {
 				out[i] = logits[i]
 				allowed++
@@ -471,7 +471,7 @@ func fsm_mask_logits(logits []f32, fsm GrammarFSM, id_to_piece []str) ([]f32, i6
 
 // Samples the next token subject to `fsm`, automatically masking illegal vocabulary tokens
 // and advancing `fsm` to its post-token state. Returns `(token_id, next_fsm, ok)`.
-func sample_constrained_token(
+func SampleConstrainedToken(
 	logits []f32,
 	fsm GrammarFSM,
 	id_to_piece []str,
@@ -486,16 +486,16 @@ func sample_constrained_token(
 	if allowed <= 0 {
 		return 0, fsm, false
 	}
-	if !fsm_allowed_valid(allowed, n_logits) {
+	if !FsmAllowedValid(allowed, n_logits) {
 		return 0, fsm, false
 	}
 	if len(masked) <= 0 {
 		return 0, fsm, false
 	}
-	tok := sample_next_token(masked, params, mut rng_state)
+	tok := SampleNextToken(masked, params, mut rng_state)
 	if tok < 0 || tok >= len(id_to_piece) {
 		return tok, fsm, false
 	}
-	next_fsm, ok := fsm_advance_piece(fsm, id_to_piece[tok])
+	next_fsm, ok := FsmAdvancePiece(fsm, id_to_piece[tok])
 	return tok, next_fsm, ok
 }

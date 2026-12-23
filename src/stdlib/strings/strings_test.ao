@@ -1,63 +1,63 @@
 package strings
 
 func test_prefix_suffix() {
-    assert(has_prefix("aion-native", "aion"), "has_prefix true")
-    assert(!has_prefix("aion-native", "rust"), "has_prefix false")
-    assert(has_suffix("aion-native", "native"), "has_suffix true")
-    assert(!has_suffix("aion-native", "wasm"), "has_suffix false")
-    assert(trim_prefix("aion-native", "aion-") == "native", "trim_prefix")
-    assert(trim_suffix("aion-native", "-native") == "aion", "trim_suffix")
+    assert(HasPrefix("aion-native", "aion"), "has_prefix true")
+    assert(!HasPrefix("aion-native", "rust"), "has_prefix false")
+    assert(HasSuffix("aion-native", "native"), "has_suffix true")
+    assert(!HasSuffix("aion-native", "wasm"), "has_suffix false")
+    assert(TrimPrefix("aion-native", "aion-") == "native", "trim_prefix")
+    assert(TrimSuffix("aion-native", "-native") == "aion", "trim_suffix")
 }
 
 func test_case_and_trim() {
-    assert(trim_space("  \t aion \n ") == "aion", "trim_space")
-    assert(to_lower("AiOn-0.7") == "aion-0.7", "to_lower")
-    assert(to_upper("AiOn-0.7") == "AION-0.7", "to_upper")
-    assert(repeat("ab", 3) == "ababab", "repeat")
-    assert(repeat("ab", 0) == "", "repeat zero")
+    assert(TrimSpace("  \t aion \n ") == "aion", "trim_space")
+    assert(ToLower("AiOn-0.7") == "aion-0.7", "to_lower")
+    assert(ToUpper("AiOn-0.7") == "AION-0.7", "to_upper")
+    assert(Repeat("ab", 3) == "ababab", "repeat")
+    assert(Repeat("ab", 0) == "", "repeat zero")
 }
 
 func test_split_join_replace() {
-    parts := split("a,b,c", ",")
+    parts := Split("a,b,c", ",")
     assert(len(parts) == 3, "split len")
-    assert(join(parts, ":") == "a:b:c", "join")
-    assert(count("banana", "an") == 2, "count")
-    assert(replace_all("foo-bar-foo", "foo", "baz") == "baz-bar-baz", "replace_all")
-    assert(contains("hello world", "world"), "contains")
-    assert(index("hello world", "world") == 6, "index")
+    assert(Join(parts, ":") == "a:b:c", "join")
+    assert(Count("banana", "an") == 2, "count")
+    assert(ReplaceAll("foo-bar-foo", "foo", "baz") == "baz-bar-baz", "replace_all")
+    assert(Contains("hello world", "world"), "contains")
+    assert(Index("hello world", "world") == 6, "index")
 }
 
 func test_m67_parity_ops() {
-    assert(compare("abc", "abd") == -1, "compare lt")
-    assert(compare("abc", "abc") == 0, "compare eq")
-    assert(compare("abd", "abc") == 1, "compare gt")
+    assert(Compare("abc", "abd") == -1, "compare lt")
+    assert(Compare("abc", "abc") == 0, "compare eq")
+    assert(Compare("abd", "abc") == 1, "compare gt")
 
-    assert(index_byte("abacad", u8('a')) == 0, "index_byte")
-    assert(last_index_byte("abacad", u8('a')) == 4, "last_index_byte")
-    assert(last_index("foo-bar-foo", "foo") == 8, "last_index")
-    assert(index_any("hello:world", ":,;") == 5, "index_any")
+    assert(IndexByte("abacad", u8('a')) == 0, "index_byte")
+    assert(LastIndexByte("abacad", u8('a')) == 4, "last_index_byte")
+    assert(LastIndex("foo-bar-foo", "foo") == 8, "last_index")
+    assert(IndexAny("hello:world", ":,;") == 5, "index_any")
 
-    bef, aft, found := cut("key=val=2", "=")
+    bef, aft, found := Cut("key=val=2", "=")
     assert(found && bef == "key" && aft == "val=2", "cut")
-    tp, okp := cut_prefix("std/io", "std/")
+    tp, okp := CutPrefix("std/io", "std/")
     assert(okp && tp == "io", "cut_prefix")
-    ts, oks := cut_suffix("main.ao", ".ao")
+    ts, oks := CutSuffix("main.ao", ".ao")
     assert(oks && ts == "main", "cut_suffix")
 
-    assert(trim_left_space("  hi ") == "hi ", "trim_left_space")
-    assert(trim_right_space(" hi  ") == " hi", "trim_right_space")
-    fs := fields("  one\t two\nthree  ")
+    assert(TrimLeftSpace("  hi ") == "hi ", "trim_left_space")
+    assert(TrimRightSpace(" hi  ") == " hi", "trim_right_space")
+    fs := Fields("  one\t two\nthree  ")
     assert(len(fs) == 3 && fs[0] == "one" && fs[1] == "two" && fs[2] == "three", "fields")
-    assert(equal_fold("AiOn", "aion") && !equal_fold("aion", "aiox"), "equal_fold")
+    assert(EqualFold("AiOn", "aion") && !EqualFold("aion", "aiox"), "equal_fold")
 }
 
 func test_long_text_is_linear() {
-    big := repeat("ab,", 400000)
-    parts := split(big, ",")
+    big := Repeat("ab,", 400000)
+    parts := Split(big, ",")
     assert(len(parts) == 400001, "parts")
-    assert(join(parts, ",") == big, "join undoes split")
-    assert(count(big, "b,a") == 399999, "count")
-    assert(len(replace_all(big, ",", "")) == 800000, "replace_all")
-    assert(len(split("aaaa", "aa")) == 3 && count("aaaa", "aa") == 2, "matches do not overlap")
-    assert(len(split("", ",")) == 1 && len(split("", "")) == 0, "empty text")
+    assert(Join(parts, ",") == big, "join undoes split")
+    assert(Count(big, "b,a") == 399999, "count")
+    assert(len(ReplaceAll(big, ",", "")) == 800000, "replace_all")
+    assert(len(Split("aaaa", "aa")) == 3 && Count("aaaa", "aa") == 2, "matches do not overlap")
+    assert(len(Split("", ",")) == 1 && len(Split("", "")) == 0, "empty text")
 }

@@ -303,15 +303,15 @@ func TestViperEmitCrossPackageCertifiedStubs(t *testing.T) {
 
 	depSrc := `package mathx
 type Pair struct {
-	lo i64
-	hi i64
+	Lo i64
+	Hi i64
 }
-func clamp(x i64, p Pair) i64
-	requires p.lo <= p.hi
-	ensures result >= p.lo && result <= p.hi
+func Clamp(x i64, p Pair) i64
+	requires p.Lo <= p.Hi
+	ensures result >= p.Lo && result <= p.Hi
 {
-	if x < p.lo { return p.lo }
-	if x > p.hi { return p.hi }
+	if x < p.Lo { return p.Lo }
+	if x > p.Hi { return p.Hi }
 	return x
 }
 `
@@ -320,7 +320,7 @@ import "../mathx"
 func clamp01(x i64) i64
 	ensures result >= 0 && result <= 1
 {
-	return mathx.clamp(x, Pair{lo: 0, hi: 1})
+	return mathx.Clamp(x, Pair{Lo: 0, Hi: 1})
 }
 `
 	_ = os.WriteFile(filepath.Join(depDir, "mathx.ao"), []byte(depSrc), 0o644)
@@ -352,21 +352,21 @@ func clamp01(x i64) i64
 	if err != nil {
 		t.Fatalf("emitViperWithSourceMap app: %v", err)
 	}
-	// Must include imported Pair ADT + bodiless certified contract stub for mathx.clamp!
+	// Must include imported Pair ADT + bodiless certified contract stub for mathx.Clamp!
 	wants := []string{
 		"adt T_Pair {",
-		"method fn_mathx_clamp(x: Int, p: T_Pair) returns (res0: Int)",
-		"requires ((p.T_Pair_f_lo) <= (p.T_Pair_f_hi))",
-		"ensures ((((res0) >= (p.T_Pair_f_lo))) && (((res0) <= (p.T_Pair_f_hi))))",
-		"fn_mathx_clamp(x, T_Pair_mk(0, 1))",
+		"method fn_mathx_Clamp(x: Int, p: T_Pair) returns (res0: Int)",
+		"requires ((p.T_Pair_f_Lo) <= (p.T_Pair_f_Hi))",
+		"ensures ((((res0) >= (p.T_Pair_f_Lo))) && (((res0) <= (p.T_Pair_f_Hi))))",
+		"fn_mathx_Clamp(x, T_Pair_mk(0, 1))",
 	}
 	for _, w := range wants {
 		if !strings.Contains(res.Source, w) {
 			t.Errorf("cross-package Viper output missing %q:\n%s", w, res.Source)
 		}
 	}
-	if len(res.ImportedFns) != 1 || res.ImportedFns[0] != "mathx.clamp" {
-		t.Errorf("expected ImportedFns=[mathx.clamp], got %v", res.ImportedFns)
+	if len(res.ImportedFns) != 1 || res.ImportedFns[0] != "mathx.Clamp" {
+		t.Errorf("expected ImportedFns=[mathx.Clamp], got %v", res.ImportedFns)
 	}
 }
 

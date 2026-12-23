@@ -2,7 +2,7 @@ package testing
 
 // Ergonomic test assertion helpers with clear diff diagnostics for `*_test.ao` suites.
 
-func eq_i64(got i64, want i64, label str) i64 {
+func EqI64(got i64, want i64, label str) i64 {
     if got != want {
         msg := "FAIL " + label + ": got " + i64_to_str(got) + ", want " + i64_to_str(want)
         assert(false, msg)
@@ -10,7 +10,7 @@ func eq_i64(got i64, want i64, label str) i64 {
     return 0
 }
 
-func ne_i64(got i64, unwanted i64, label str) i64 {
+func NeI64(got i64, unwanted i64, label str) i64 {
     if got == unwanted {
         msg := "FAIL " + label + ": did not want " + i64_to_str(unwanted)
         assert(false, msg)
@@ -18,7 +18,7 @@ func ne_i64(got i64, unwanted i64, label str) i64 {
     return 0
 }
 
-func eq_str(got str, want str, label str) i64 {
+func EqStr(got str, want str, label str) i64 {
     if got != want {
         msg := "FAIL " + label + ": got \"" + got + "\", want \"" + want + "\""
         assert(false, msg)
@@ -26,7 +26,7 @@ func eq_str(got str, want str, label str) i64 {
     return 0
 }
 
-func eq_bool(got bool, want bool, label str) i64 {
+func EqBool(got bool, want bool, label str) i64 {
     if got != want {
         var gs str = "false"
         var ws str = "false"
@@ -38,7 +38,7 @@ func eq_bool(got bool, want bool, label str) i64 {
     return 0
 }
 
-func eq_bytes(got []u8, want []u8, label str) i64 {
+func EqBytes(got []u8, want []u8, label str) i64 {
     if len(got) != len(want) {
         msg := "FAIL " + label + ": byte len got " + i64_to_str(len(got)) + ", want " + i64_to_str(len(want))
         assert(false, msg)
@@ -54,7 +54,7 @@ func eq_bytes(got []u8, want []u8, label str) i64 {
     return 0
 }
 
-func contains(haystack str, needle str, label str) i64 {
+func Contains(haystack str, needle str, label str) i64 {
     if str_find(haystack, needle) < 0 {
         msg := "FAIL " + label + ": \"" + haystack + "\" does not contain \"" + needle + "\""
         assert(false, msg)
@@ -62,7 +62,7 @@ func contains(haystack str, needle str, label str) i64 {
     return 0
 }
 
-func ok(cond bool, label str) i64 {
+func OK(cond bool, label str) i64 {
     assert(cond, "FAIL " + label)
     return 0
 }

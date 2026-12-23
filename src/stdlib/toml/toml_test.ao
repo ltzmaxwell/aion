@@ -2,35 +2,35 @@ package toml
 
 func test_parse_tm2_config_toml() {
     cfg := "# TM2 Node Configuration\nmoniker = \"aion-val-1\"\nfast_sync = true\n\n[rpc]\nladdr = \"tcp://127.0.0.1:26657\" # RPC bind\nmax_open_connections = 1_000\n\n[p2p]\nladdr = 'tcp://0.0.0.0:26656'\nseeds = [\n  \"peer1@10.0.0.1:26656\",\n  \"peer2@10.0.0.2:26656\",\n]\n\n[consensus]\ntimeout_propose_ms = 3000\ncreate_empty_blocks = false\n"
-    doc, err := parse(cfg)
+    doc, err := Parse(cfg)
     assert(err == "", "parse config.toml succeeded")
-    assert(has_key(doc, "moniker"), "has moniker")
-    assert(get_str_or(doc, "moniker", "") == "aion-val-1", "moniker")
-    assert(get_bool_or(doc, "fast_sync", false), "fast_sync true")
-    assert(get_str_or(doc, "rpc.laddr", "") == "tcp://127.0.0.1:26657", "rpc.laddr")
-    assert(get_i64_or(doc, "rpc.max_open_connections", 0) == 1000, "underscore int 1_000")
-    assert(get_str_or(doc, "p2p.laddr", "") == "tcp://0.0.0.0:26656", "literal string p2p.laddr")
+    assert(HasKey(doc, "moniker"), "has moniker")
+    assert(GetStrOr(doc, "moniker", "") == "aion-val-1", "moniker")
+    assert(GetBoolOr(doc, "fast_sync", false), "fast_sync true")
+    assert(GetStrOr(doc, "rpc.laddr", "") == "tcp://127.0.0.1:26657", "rpc.laddr")
+    assert(GetI64Or(doc, "rpc.max_open_connections", 0) == 1000, "underscore int 1_000")
+    assert(GetStrOr(doc, "p2p.laddr", "") == "tcp://0.0.0.0:26656", "literal string p2p.laddr")
 
-    seeds, sok := get_str_list(doc, "p2p.seeds")
+    seeds, sok := GetStrList(doc, "p2p.seeds")
     assert(sok && len(seeds) == 2, "2 multiline seeds")
     assert(seeds[0] == "peer1@10.0.0.1:26656", "seed 0")
     assert(seeds[1] == "peer2@10.0.0.2:26656", "seed 1")
 
-    assert(get_i64_or(doc, "consensus.timeout_propose_ms", 0) == 3000, "timeout_propose_ms")
-    ce, cok := get_bool(doc, "consensus.create_empty_blocks")
+    assert(GetI64Or(doc, "consensus.timeout_propose_ms", 0) == 3000, "timeout_propose_ms")
+    ce, cok := GetBool(doc, "consensus.create_empty_blocks")
     assert(cok && !ce, "create_empty_blocks false")
-    assert(get_i64_or(doc, "missing.key", 77) == 77, "fallback on missing key")
+    assert(GetI64Or(doc, "missing.key", 77) == 77, "fallback on missing key")
 }
 
 func fails(src str) bool {
-    _, err := parse(src)
+    _, err := Parse(src)
     return str_find(err, "toml: ") == 0
 }
 
 func str_of(src str, key str) str {
-    doc, err := parse(src)
+    doc, err := Parse(src)
     assert(err == "", src + " -> " + err)
-    return get_str_or(doc, key, "missing")
+    return GetStrOr(doc, key, "missing")
 }
 
 func test_string_forms() {
@@ -50,21 +50,21 @@ func one_byte(b i64) []u8 {
 }
 
 func test_string_lists_keep_every_item() {
-    doc, err := parse("a = [\"\"]\nb = []\nc = [ \"x\\u001fy\", '', # note ]\n 'z' ]\n")
+    doc, err := Parse("a = [\"\"]\nb = []\nc = [ \"x\\u001fy\", '', # note ]\n 'z' ]\n")
     assert(err == "", err)
-    a, aok := get_str_list(doc, "a")
+    a, aok := GetStrList(doc, "a")
     assert(aok && len(a) == 1 && a[0] == "", "one empty string")
-    b, bok := get_str_list(doc, "b")
+    b, bok := GetStrList(doc, "b")
     assert(bok && len(b) == 0, "empty list")
-    c, cok := get_str_list(doc, "c")
+    c, cok := GetStrList(doc, "c")
     assert(cok && len(c) == 3 && len(c[0]) == 3 && c[1] == "" && c[2] == "z", "separator byte inside an item")
     assert(fails("a = [\"x\" \"y\"]") && fails("a = [,]") && fails("a = [\"x\"") && fails("a = [1]"), "malformed lists")
 }
 
 func test_numbers_must_fit() {
-    doc, err := parse("hi = 9223372036854775807\nlo = -9223372036854775808\nz = -0")
-    assert(err == "" && get_i64_or(doc, "hi", 0) == 9223372036854775807 && get_i64_or(doc, "z", 1) == 0, "largest")
-    assert(get_i64_or(doc, "lo", 0) + 9223372036854775807 == -1, "smallest")
+    doc, err := Parse("hi = 9223372036854775807\nlo = -9223372036854775808\nz = -0")
+    assert(err == "" && GetI64Or(doc, "hi", 0) == 9223372036854775807 && GetI64Or(doc, "z", 1) == 0, "largest")
+    assert(GetI64Or(doc, "lo", 0) + 9223372036854775807 == -1, "smallest")
     assert(fails("x = 99999999999999999999") && fails("x = 9223372036854775808") && fails("x = -9223372036854775809"), "too large")
     assert(fails("x = 007") && fails("x = 1__0") && fails("x = _1") && fails("x = 1_") && fails("x = 1.5") && fails("x = -"), "malformed")
 }
@@ -81,8 +81,8 @@ func test_duplicates_and_table_rules() {
 }
 
 func test_dotted_key_may_enter_an_implied_table() {
-    doc, err := parse("[a.b.c]\nz = 9\n[a]\nb.q = 1\n[a.b.d]\nw = 2")
-    assert(err == "" && get_i64_or(doc, "a.b.c.z", 0) == 9 && get_i64_or(doc, "a.b.q", 0) == 1 && get_i64_or(doc, "a.b.d.w", 0) == 2, "a.b is only implied by its header")
+    doc, err := Parse("[a.b.c]\nz = 9\n[a]\nb.q = 1\n[a.b.d]\nw = 2")
+    assert(err == "" && GetI64Or(doc, "a.b.c.z", 0) == 9 && GetI64Or(doc, "a.b.q", 0) == 1 && GetI64Or(doc, "a.b.d.w", 0) == 2, "a.b is only implied by its header")
     assert(fails("[a.b.c]\n[a]\nb.q = 1\n[a.b]"), "the dotted key defined a.b")
     assert(fails("[a.b.c]\n[a]\nb.c.q = 1"), "a.b.c has its own header")
 }

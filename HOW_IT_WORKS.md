@@ -251,14 +251,14 @@ A kernel that breaks a rule is replaced by an error with the line and the reason
 The compiler has no built-in derivatives. [`packages/nn`](packages/nn/) is an ordinary Aion package: it records each operation of the forward pass on a list (the *tape*), then walks the list backwards to get the gradient of every parameter. One training step from [`apps/aion-nn-demo/main.ao`](apps/aion-nn-demo/main.ao):
 
 ```aion
-var tape Tape = nn.new_tape()
-x := nn.const_tensor(mut tape, 4, 2, xs)
-h := nn.silu(mut tape, nn.linear_fwd(mut tape, gpu, ps, fc1, x))
-pred := nn.linear_fwd(mut tape, gpu, ps, fc2, h)
-loss := nn.mse_loss(mut tape, pred, ys)
+var tape Tape = nn.NewTape()
+x := nn.ConstTensor(mut tape, 4, 2, xs)
+h := nn.Silu(mut tape, nn.LinearFwd(mut tape, gpu, ps, fc1, x))
+pred := nn.LinearFwd(mut tape, gpu, ps, fc2, h)
+loss := nn.MseLoss(mut tape, pred, ys)
 
-grads := nn.backward(gpu, tape, ps, loss)
-_ = nn.adamw_step(gpu, mut opt, mut ps, grads, 0.05)
+grads := nn.Backward(gpu, tape, ps, loss)
+_ = nn.AdamWStep(gpu, mut opt, mut ps, grads, 0.05)
 ```
 
 Run it with `./bin/aionc run apps/aion-nn-demo/main.ao`; it trains a small network and then a 4-layer Transformer.

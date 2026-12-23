@@ -59,17 +59,17 @@ func runInitCLI(args []string) int {
 // Every return path is proven statically against integer overflow and conservation.
 
 type Account struct {
-    balance i64
+    Balance i64
 }
 
-func new_account(initial i64) Account
+func NewAccount(initial i64) Account
     requires initial >= 0 && initial <= 1000000000
-    ensures result.balance == initial
+    ensures result.Balance == initial
 {
-    return Account{balance: initial}
+    return Account{Balance: initial}
 }
 
-func clamp_transfer(amount i64, max_limit i64) i64
+func ClampTransfer(amount i64, max_limit i64) i64
     requires max_limit >= 0
     ensures result >= 0 && result <= max_limit
 {
@@ -82,35 +82,35 @@ func clamp_transfer(amount i64, max_limit i64) i64
     return amount
 }
 
-func transfer(mut src Account, mut dst Account, amount i64) i64
-    requires src.balance >= 0 && src.balance <= 1000000000
-    requires dst.balance >= 0 && dst.balance <= 1000000000
-    requires amount >= 0 && amount <= src.balance
-    ensures src.balance >= 0 && dst.balance >= 0
-    ensures src.balance + dst.balance == old(src.balance) + old(dst.balance)
+func Transfer(mut src Account, mut dst Account, amount i64) i64
+    requires src.Balance >= 0 && src.Balance <= 1000000000
+    requires dst.Balance >= 0 && dst.Balance <= 1000000000
+    requires amount >= 0 && amount <= src.Balance
+    ensures src.Balance >= 0 && dst.Balance >= 0
+    ensures src.Balance + dst.Balance == old(src.Balance) + old(dst.Balance)
     ensures result == amount
 {
-    src.balance = src.balance - amount
-    dst.balance = dst.balance + amount
+    src.Balance = src.Balance - amount
+    dst.Balance = dst.Balance + amount
     return amount
 }
 `,
 		"core/vault_test.ao": `package core
 
 func test_clamp_transfer() {
-    assert(clamp_transfer(-5, 100) == 0)
-    assert(clamp_transfer(42, 100) == 42)
-    assert(clamp_transfer(250, 100) == 100)
+    assert(ClampTransfer(-5, 100) == 0)
+    assert(ClampTransfer(42, 100) == 42)
+    assert(ClampTransfer(250, 100) == 100)
 }
 
 func test_transfer_conserves_supply() {
-    var a Account = new_account(500)
-    var b Account = new_account(200)
-    moved := transfer(mut a, mut b, 125)
+    var a Account = NewAccount(500)
+    var b Account = NewAccount(200)
+    moved := Transfer(mut a, mut b, 125)
     assert(moved == 125)
-    assert(a.balance == 375)
-    assert(b.balance == 325)
-    assert(a.balance + b.balance == 700)
+    assert(a.Balance == 375)
+    assert(b.Balance == 325)
+    assert(a.Balance + b.Balance == 700)
 }
 `,
 		"main.ao": fmt.Sprintf(`package main
@@ -119,11 +119,11 @@ import "%s/core"
 
 func main(os OS) i64 {
     io := os.io()
-    var alice = core.new_account(1000)
-    var bob = core.new_account(250)
-    amt := core.clamp_transfer(300, alice.balance)
-    moved := core.transfer(mut alice, mut bob, amt)
-    _ = io.println("moved=" + i64_to_str(moved) + " alice=" + i64_to_str(alice.balance) + " bob=" + i64_to_str(bob.balance))
+    var alice = core.NewAccount(1000)
+    var bob = core.NewAccount(250)
+    amt := core.ClampTransfer(300, alice.Balance)
+    moved := core.Transfer(mut alice, mut bob, amt)
+    _ = io.println("moved=" + i64_to_str(moved) + " alice=" + i64_to_str(alice.Balance) + " bob=" + i64_to_str(bob.Balance))
     return 0
 }
 `, modName),

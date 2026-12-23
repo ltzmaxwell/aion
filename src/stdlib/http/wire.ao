@@ -37,16 +37,16 @@ type HttpFramer struct {
     body        []u8
 }
 
-func request_framer(max_body i64) HttpFramer {
+func RequestFramer(max_body i64) HttpFramer {
     return HttpFramer{buf: make([]u8, 0), max_body: max_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
 }
 
-// response_framer reads a response; `no_body` is set for the answer to a HEAD request.
-func response_framer(max_body i64, no_body bool) HttpFramer {
+// ResponseFramer reads a response; `no_body` is set for the answer to a HEAD request.
+func ResponseFramer(max_body i64, no_body bool) HttpFramer {
     return HttpFramer{buf: make([]u8, 0), max_body: max_body, is_response: true, no_body: no_body, headers: make(Map[str, str]), cookies: make([]str, 0), body: make([]u8, 0)}
 }
 
-func (f mut HttpFramer) feed(data []u8) {
+func (f mut HttpFramer) Feed(data []u8) {
     var i i64 = 0
     for i < len(data) {
         push(mut f.buf, data[i])
@@ -54,7 +54,7 @@ func (f mut HttpFramer) feed(data []u8) {
     }
 }
 
-func (f mut HttpFramer) feed_str(s str) {
+func (f mut HttpFramer) FeedStr(s str) {
     var i i64 = 0
     for i < len(s) {
         push(mut f.buf, u8(str_byte(s, i)))
@@ -66,8 +66,8 @@ func bytes_between(b []u8, lo i64, hi i64) []u8 {
     return b[lo:hi]
 }
 
-// next drops the finished message and keeps the bytes that follow it.
-func (f mut HttpFramer) next() {
+// Next drops the finished message and keeps the bytes that follow it.
+func (f mut HttpFramer) Next() {
     f.buf = bytes_between(f.buf, f.pos, len(f.buf))
     f.pos = 0
     f.stage = STAGE_HEAD
@@ -184,9 +184,9 @@ func is_single(name str) bool {
     return str_find(all, "|" + bytes_to_str(key) + "|") >= 0
 }
 
-// add_header stores one header line; a repeated name joins its values as RFC 9110 5.3 says.
+// AddHeader stores one header line; a repeated name joins its values as RFC 9110 5.3 says.
 // Set-Cookie cannot be joined, so its last value stays. False: a second value for a single-value header.
-func add_header(mut headers Map[str, str], name str, value str) bool {
+func AddHeader(mut headers Map[str, str], name str, value str) bool {
     ks := map_keys(headers)
     var i i64 = 0
     for i < len(ks) && !same_name(ks[i], name) {
@@ -218,8 +218,8 @@ func split_field(line str) (str, str, bool) {
     return str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))), true
 }
 
-// header returns the value of a header, matching its name without regard to case; "" if absent.
-func header(headers Map[str, str], name str) str {
+// Header returns the value of a header, matching its name without regard to case; "" if absent.
+func Header(headers Map[str, str], name str) str {
     ks := map_keys(headers)
     var i i64 = 0
     for i < len(ks) {
@@ -231,7 +231,7 @@ func header(headers Map[str, str], name str) str {
     return ""
 }
 
-func has_header(headers Map[str, str], name str) bool {
+func HasHeader(headers Map[str, str], name str) bool {
     ks := map_keys(headers)
     var i i64 = 0
     for i < len(ks) {
@@ -245,7 +245,7 @@ func has_header(headers Map[str, str], name str) bool {
 
 // header_has_token looks for `token` in a comma-separated header such as Connection.
 func header_has_token(headers Map[str, str], name str, token str) bool {
-    v := header(headers, name)
+    v := Header(headers, name)
     var start i64 = 0
     var i i64 = 0
     for i <= len(v) {
@@ -386,7 +386,7 @@ func (f mut HttpFramer) read_head(end i64) i64 {
         } else if same_name(name, "Set-Cookie") {
             push(mut cookies, value)
         }
-        if !add_header(mut headers, name, value) {
+        if !AddHeader(mut headers, name, value) {
             return 400
         }
     }
@@ -481,9 +481,9 @@ func (f mut HttpFramer) read_trailer() i64 {
     return 0
 }
 
-// advance works through the buffered bytes. It returns 0 when more input is needed, 1 when a whole
+// Advance works through the buffered bytes. It returns 0 when more input is needed, 1 when a whole
 // message is ready, or the HTTP status describing the error; `eof` says no more bytes will come.
-func (f mut HttpFramer) advance(eof bool) i64 {
+func (f mut HttpFramer) Advance(eof bool) i64 {
     if f.stage == STAGE_HEAD {
         if !f.is_response && !f.skipped && len(f.buf) >= 2 && i64(f.buf[0]) == 13 && i64(f.buf[1]) == 10 {
             // RFC 9112 2.2: ignore one empty line before the request line.
@@ -539,38 +539,38 @@ func (f mut HttpFramer) advance(eof bool) i64 {
     return 0
 }
 
-func (f HttpFramer) request() Request {
-    tgt := parse_target(f.head)
+func (f HttpFramer) Request() Request {
+    tgt := ParseTarget(f.head)
     return Request{
-        method: parse_method(f.head),
-        target: tgt,
-        path: parse_path(tgt),
-        query: parse_query(tgt),
-        headers: f.headers,
-        body: bytes_to_str(f.body),
+        Method: ParseMethod(f.head),
+        Target: tgt,
+        Path: ParsePath(tgt),
+        Query: ParseQuery(tgt),
+        Headers: f.headers,
+        Body: bytes_to_str(f.body),
     }
 }
 
-func (f HttpFramer) response() Response {
+func (f HttpFramer) Response() Response {
     return Response{
-        status: parse_status_code(f.head),
-        reason: parse_reason(f.head),
-        headers: f.headers,
-        set_cookies: f.cookies,
-        body: bytes_to_str(f.body),
+        Status: parse_status_code(f.head),
+        Reason: parse_reason(f.head),
+        Headers: f.headers,
+        SetCookies: f.cookies,
+        Body: bytes_to_str(f.body),
     }
 }
 
-// parse_request_checked reads exactly one request from raw. The status is 0, or the HTTP status to
+// ParseRequestChecked reads exactly one request from raw. The status is 0, or the HTTP status to
 // answer with: 400 malformed or cut off, 413 body too large, 431 head too large, 501, 505.
-func parse_request_checked(raw str) (Request, i64) {
-    var f HttpFramer = request_framer(MAX_REQUEST_BODY)
-    f.feed_str(raw)
-    r := f.advance(true)
+func ParseRequestChecked(raw str) (Request, i64) {
+    var f HttpFramer = RequestFramer(MAX_REQUEST_BODY)
+    f.FeedStr(raw)
+    r := f.Advance(true)
     if r != 1 {
         return Request{}, r
     }
-    return f.request(), 0
+    return f.Request(), 0
 }
 
 // is_final is false for interim responses; 101 ends HTTP on the connection, so it is final.
@@ -578,28 +578,28 @@ func is_final(status i64) bool {
     return status >= 200 || status == 101
 }
 
-// parse_response_checked reads one final response from raw (1xx responses before it are skipped);
+// ParseResponseChecked reads one final response from raw (1xx responses before it are skipped);
 // ok is false when it is malformed, cut off or too large.
-func parse_response_checked(raw str, head_request bool) (Response, bool) {
-    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, head_request)
-    f.feed_str(raw)
+func ParseResponseChecked(raw str, head_request bool) (Response, bool) {
+    var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, head_request)
+    f.FeedStr(raw)
     for true {
-        if f.advance(true) != 1 {
+        if f.Advance(true) != 1 {
             return Response{}, false
         }
         if is_final(parse_status_code(f.head)) {
             break
         }
-        f.next()
+        f.Next()
     }
-    return f.response(), true
+    return f.Response(), true
 }
 
 // read_message reads from the socket until one message is complete: 1, an error status, or 0 when
 // the peer closed before sending anything.
 func read_message(n Net, fd i64, mut f HttpFramer) i64 {
     for true {
-        r := f.advance(false)
+        r := f.Advance(false)
         if r != 0 {
             return r
         }
@@ -612,9 +612,9 @@ func read_message(n Net, fd i64, mut f HttpFramer) i64 {
             if len(f.buf) == 0 {
                 return 0
             }
-            return f.advance(true)
+            return f.Advance(true)
         }
-        f.feed(data)
+        f.Feed(data)
     }
     return 0
 }
@@ -624,7 +624,7 @@ func read_message(n Net, fd i64, mut f HttpFramer) i64 {
 func refuse(n Net, fd i64, status i64) {
     var h = make(Map[str, str])
     map_set(mut h, "Content-Type", "text/plain")
-    _ = n.write(fd, build_response(status, h, status_text(status) + "\n"))
+    _ = n.write(fd, BuildResponse(status, h, StatusText(status) + "\n"))
     _ = n.set_timeout(fd, 200)
     var i i64 = 0
     for i < 64 {

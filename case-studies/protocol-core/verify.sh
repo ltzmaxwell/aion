@@ -77,17 +77,17 @@ aionc, src_path, dst_path = sys.argv[1], sys.argv[2], sys.argv[3]
 src = open(src_path).read()
 target = """    for i < n
         invariant i >= 0 && i <= n
-        invariant acc == power_sum(powers, i)
+        invariant acc == PowerSum(powers, i)
         invariant acc >= 0 && acc <= i * 100000000
     {"""
 replacement = """    for i < n
-        invariant acc == power_sum(powers, i)
+        invariant acc == PowerSum(powers, i)
     {"""
-assert target in src, "expected loop invariants in total_voting_power"
+assert target in src, "expected loop invariants in TotalVotingPower"
 open(dst_path, "w").write(src.replace(target, replacement, 1))
 
 p = subprocess.run(
-    [aionc, "prove-assist", "--fn", "total_voting_power", "--json", dst_path],
+    [aionc, "prove-assist", "--fn", "TotalVotingPower", "--json", dst_path],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
 )
 if p.returncode != 0:
@@ -217,13 +217,13 @@ for name, min_smt in (("bft", 4), ("dex", 3)):
         print(f"  PASS exported {len(smt_files)} .smt2 files ({name}; stock z3 not on PATH)")
 
 bft_lean = open(os.path.join(tmp_dir, "BftSafety.lean")).read()
-for want in ("theorem is_supermajority_spec", "theorem quorum_overlap_min_spec", "theorem sign_vote_spec", "theorem lock_on_polka_spec", "theorem commit_block_spec"):
+for want in ("theorem is_supermajority_spec", "theorem quorum_overlap_min_spec", "theorem SignVote_spec", "theorem LockOnPolka_spec", "theorem CommitBlock_spec"):
     assert want in bft_lean, f"BftSafety.lean missing {want}"
 bft_m = json.load(open(os.path.join(tmp_dir, "BftSafety.lean-manifest.json")))
 assert bft_m.get("proved_count" if has_lean else "unchecked_count", 0) >= 8, f"expected >=8 zero-sorry BFT Lean theorems, got {bft_m}"
 
 dex_lean = open(os.path.join(tmp_dir, "DexCore.lean")).read()
-assert "theorem new_pool_spec" in dex_lean, "DexCore.lean missing theorem new_pool_spec"
+assert "theorem NewPool_spec" in dex_lean, "DexCore.lean missing theorem NewPool_spec"
 dex_m = json.load(open(os.path.join(tmp_dir, "DexCore.lean-manifest.json")))
 assert dex_m.get("proved_count" if has_lean else "unchecked_count", 0) >= 1, f"expected >=1 zero-sorry DEX Lean theorem, got {dex_m}"
 

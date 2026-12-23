@@ -156,7 +156,7 @@ func TestModLockMutConflictingTransitiveRequires(t *testing.T) {
 		repo := filepath.Join(tmp, name+"-repo")
 		b4lockWrite(t, repo, map[string]string{
 			"aion.mod":                  "module example.com/" + name + "\naion 0.8\nrequire example.com/c " + ref + " " + b4lockURL(crepo) + "\n",
-			name + "x/" + name + "x.ao": "package " + name + "x\n\nimport \"example.com/c/cx\"\n\nfunc f(x i64) i64\n    ensures result == x\n{\n    return cx.id(x)\n}\n",
+			name + "x/" + name + "x.ao": "package " + name + "x\n\nimport \"example.com/c/cx\"\n\nfunc f(x i64) i64\n    ensures result == x\n{\n    return cx.Id(x)\n}\n",
 		})
 		b4lockCommit(t, repo, "v1")
 		return repo

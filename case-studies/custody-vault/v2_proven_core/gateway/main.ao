@@ -10,24 +10,24 @@ func main(os OS) i64 {
 
     // 1. Concurrency-invariant order queue (Chan[i64] invariant amt > 0 && amt <= 10000000).
     var q Chan[i64] invariant (amt) amt > 0 && amt <= 10000000 = make(Chan[i64] invariant (amt) amt > 0 && amt <= 10000000, 8)
-    _ = vault.enqueue_order(q, 10000)
-    _ = vault.enqueue_order(q, 25000)
-    _ = vault.enqueue_order(q, 5000)
+    _ = vault.EnqueueOrder(q, 10000)
+    _ = vault.EnqueueOrder(q, 25000)
+    _ = vault.EnqueueOrder(q, 5000)
 
-    o1 := vault.dequeue_order(q)
-    o2 := vault.dequeue_order(q)
-    o3 := vault.dequeue_order(q)
+    o1 := vault.DequeueOrder(q)
+    o2 := vault.DequeueOrder(q)
+    o3 := vault.DequeueOrder(q)
     if o1 <= 0 || o2 <= 0 || o3 <= 0 {
         return 1 // the queue was closed
     }
 
     // 2. Behavioral-subtyping TransferPolicy (Liskov) + contracted fee closure.
-    f1 := policy.quote_retail_fee(50, o1)
-    f2 := policy.quote_institutional_fee(40, o2)
-    f3 := policy.apply_fee_rule(func(a i64) i64 { return a / 100 }, o3)
-    net1 := policy.net_after_fee(o1, f1)
-    net2 := policy.net_after_fee(o2, f2)
-    net3 := policy.net_after_fee(o3, f3)
+    f1 := policy.QuoteRetailFee(50, o1)
+    f2 := policy.QuoteInstitutionalFee(40, o2)
+    f3 := policy.ApplyFeeRule(func(a i64) i64 { return a / 100 }, o3)
+    net1 := policy.NetAfterFee(o1, f1)
+    net2 := policy.NetAfterFee(o2, f2)
+    net3 := policy.NetAfterFee(o3, f3)
 
     // 3. Multi-tenant custody ledger with ghost+lemma global supply conservation.
     var balances []i64 = make([]i64, 4)
@@ -35,7 +35,7 @@ func main(os OS) i64 {
     balances[1] = 60000
     balances[2] = 40000
     balances[3] = 20000
-    supply_before := ledger.total_balance(balances)
+    supply_before := ledger.TotalBalance(balances)
 
     var froms []i64 = make([]i64, 3)
     var tos []i64 = make([]i64, 3)
@@ -50,39 +50,39 @@ func main(os OS) i64 {
     tos[2] = 3
     amts[2] = net3
 
-    settled := ledger.settle_batch(mut balances, froms, tos, amts)
-    supply_after := ledger.total_balance(balances)
-    funded := ledger.count_funded_accounts(balances, 20000)
+    settled := ledger.SettleBatch(mut balances, froms, tos, amts)
+    supply_after := ledger.TotalBalance(balances)
+    funded := ledger.CountFundedAccounts(balances, 20000)
 
     // 4. Mutex[VaultReserve] floor/ceiling invariant updates.
-    reserve_mu := vault.new_reserve(500000, 100000, 1000000)
+    reserve_mu := vault.NewReserve(500000, 100000, 1000000)
     fees := f1 + f2 + f3
     if fees <= 0 || net1 <= 0 || net2 <= 0 || net3 <= 0 {
         return 1
     }
-    _ = vault.reserve_deposit(reserve_mu, fees)
-    final_reserve := vault.reserve_withdraw(reserve_mu, 1000)
+    _ = vault.ReserveDeposit(reserve_mu, fees)
+    final_reserve := vault.ReserveWithdraw(reserve_mu, 1000)
 
     // 5. Recursive Ref[AuditEntry] Merkle audit log (unfold/fold + sink ownership).
-    d1 := audit.entry_digest("genesis", 1, net1)
-    c1 := audit.append_entry(1, net1, d1, nil)
-    d2 := audit.entry_digest(d1, 2, net2)
-    c2 := audit.append_entry(2, net2, d2, move c1)
-    d3 := audit.entry_digest(d2, 3, net3)
-    c3 := audit.append_entry(3, net3, d3, move c2)
-    top_seq := audit.head_seq(c3)
-    top_amt := audit.head_amount(c3)
+    d1 := audit.EntryDigest("genesis", 1, net1)
+    c1 := audit.AppendEntry(1, net1, d1, nil)
+    d2 := audit.EntryDigest(d1, 2, net2)
+    c2 := audit.AppendEntry(2, net2, d2, move c1)
+    d3 := audit.EntryDigest(d2, 3, net3)
+    c3 := audit.AppendEntry(3, net3, d3, move c2)
+    top_seq := audit.HeadSeq(c3)
+    top_amt := audit.HeadAmount(c3)
 
     // 6. @secret non-interference boundary: Ed25519 receipt signing & SHA-256 key fingerprint.
-    creds := vault.new_tenant_secrets(
+    creds := vault.NewTenantSecrets(
         "custody-prod-01",
         "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         "whsec-prod-vault-do-not-exfiltrate",
     )
-    fp := vault.key_fingerprint(creds)
+    fp := vault.KeyFingerprint(creds)
     receipt := "seq=" + i64_to_str(top_seq) + ";settled=" + i64_to_str(settled) + ";supply=" + i64_to_str(supply_after) + ";digest=" + d3
-    sig := vault.sign_settlement_receipt(creds, receipt)
-    tag := vault.masked_audit_tag(90421)
+    sig := vault.SignSettlementReceipt(creds, receipt)
+    tag := vault.MaskedAuditTag(90421)
 
     var conserved i64 = 0
     if supply_before == supply_after {

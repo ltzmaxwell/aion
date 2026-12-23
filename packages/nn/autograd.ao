@@ -9,30 +9,30 @@ package nn
 //
 // In `packages/llm/train.ao`, every layer's backward derivative had to be written
 // by hand (~1,500 lines). Here, you ONLY write the FORWARD pass — the Tape records
-// every operation automatically, and `backward(gpu, tape, ps, loss_id)` computes
+// every operation automatically, and `Backward(gpu, tape, ps, loss_id)` computes
 // exact gradients for EVERY trainable parameter in reverse order!
 //
 //   1. Register all model weights once in a `ParamStore` (like PyTorch `nn.Module.parameters()`):
-//        var ps ParamStore = nn.new_param_store()
-//        w1 := nn.add_param_normal(mut ps, "fc1.weight", 16, 2, 0, 0.5, rng)
+//        var ps ParamStore = nn.NewParamStore()
+//        w1 := nn.AddParamNormal(mut ps, "fc1.weight", 16, 2, 0, 0.5, rng)
 //
 //   2. On each training step, create a fresh `Tape`, run your forward pass:
-//        var tape Tape = nn.new_tape()
-//        x := nn.const_tensor(mut tape, 4, 2, inputs)
-//        h := nn.relu(mut tape, nn.linear_bias(mut tape, gpu, ps, w1, b1, x))
+//        var tape Tape = nn.NewTape()
+//        x := nn.ConstTensor(mut tape, 4, 2, inputs)
+//        h := nn.Relu(mut tape, nn.linear_bias(mut tape, gpu, ps, w1, b1, x))
 //        pred := nn.linear_bias(mut tape, gpu, ps, w2, b2, h)
-//        loss := nn.mse_loss(mut tape, pred, targets)
+//        loss := nn.MseLoss(mut tape, pred, targets)
 //
-//   3. Call `backward` once — it walks the tape in reverse using the chain rule:
-//        grads := nn.backward(gpu, tape, ps, loss)
+//   3. Call `Backward` once — it walks the tape in reverse using the chain rule:
+//        grads := nn.Backward(gpu, tape, ps, loss)
 //
 //   4. Update all weights in one line:
-//        gnorm := nn.adamw_step(gpu, mut opt, mut ps, grads, lr)
+//        gnorm := nn.AdamWStep(gpu, mut opt, mut ps, grads, lr)
 //
 // When `tape` goes out of scope at the end of the step, Aion's Perceus reference
 // counting frees every intermediate activation deterministically (0 GC, 0 leaks).
 
-// Operation tags recorded on `TapeNode.op` so `backward` knows which chain-rule derivative to apply.
+// Operation tags recorded on `TapeNode.op` so `Backward` knows which chain-rule derivative to apply.
 const (
 	OP_CONST         i64 = 0  // Non-trainable input or constant tensor
 	OP_PARAM         i64 = 1  // Reference to a trainable parameter in `ParamStore`
@@ -56,7 +56,7 @@ const (
 // and tape/parameter ID check is mathematically proven at compile time by Aion's SMT solver.
 
 // Proven 2D row-major flat index: maps (r, c) in [0..rows) x [0..cols) -> [0..rows*cols).
-func nn_idx_2d(r i64, c i64, rows i64, cols i64) i64
+func NnIdx2d(r i64, c i64, rows i64, cols i64) i64
 	requires r >= 0 && r < rows && c >= 0 && c < cols && rows > 0 && cols > 0
 	ensures  result >= 0 && result < rows * cols
 {
@@ -64,7 +64,7 @@ func nn_idx_2d(r i64, c i64, rows i64, cols i64) i64
 }
 
 // Proven 3D attention tensor index: maps (token row, head h, channel d) -> flat offset.
-func nn_idx_3d_head(row i64, h i64, d i64, n_rows i64, n_heads i64, head_dim i64) i64
+func NnIdx3dHead(row i64, h i64, d i64, n_rows i64, n_heads i64, head_dim i64) i64
 	requires row >= 0 && row < n_rows && h >= 0 && h < n_heads && d >= 0 && d < head_dim
 	requires n_rows > 0 && n_heads > 0 && head_dim > 0
 	ensures  result >= 0 && result < n_rows * n_heads * head_dim
@@ -73,7 +73,7 @@ func nn_idx_3d_head(row i64, h i64, d i64, n_rows i64, n_heads i64, head_dim i64
 }
 
 // Proven causal attention probability table index: (bh, tq, tk) -> [0, total_bh * seq_len * seq_len).
-func nn_attn_prob_idx(bh i64, tq i64, tk i64, total_bh i64, seq_len i64) i64
+func NnAttnProbIdx(bh i64, tq i64, tk i64, total_bh i64, seq_len i64) i64
 	requires bh >= 0 && bh < total_bh && tq >= 0 && tq < seq_len && tk >= 0 && tk < seq_len
 	requires total_bh > 0 && seq_len > 0
 	ensures  result >= 0 && result < total_bh * seq_len * seq_len
@@ -81,16 +81,16 @@ func nn_attn_prob_idx(bh i64, tq i64, tk i64, total_bh i64, seq_len i64) i64
 	return (bh * seq_len + tq) * seq_len + tk
 }
 
-// Proven LoRA A-matrix index: A[r, c] in [0, rank * in_dim).
-func nn_lora_a_idx(r i64, c i64, rank i64, in_dim i64) i64
+// Proven LoRA A-matrix index: A[r, c] in [0, rank * InDim).
+func NnLoraAIdx(r i64, c i64, rank i64, in_dim i64) i64
 	requires r >= 0 && r < rank && c >= 0 && c < in_dim && rank > 0 && in_dim > 0
 	ensures  result >= 0 && result < rank * in_dim
 {
 	return r * in_dim + c
 }
 
-// Proven LoRA B-matrix index: B[o, r] in [0, out_dim * rank).
-func nn_lora_b_idx(o i64, r i64, out_dim i64, rank i64) i64
+// Proven LoRA B-matrix index: B[o, r] in [0, OutDim * rank).
+func NnLoraBIdx(o i64, r i64, out_dim i64, rank i64) i64
 	requires o >= 0 && o < out_dim && r >= 0 && r < rank && out_dim > 0 && rank > 0
 	ensures  result >= 0 && result < out_dim * rank
 {
@@ -98,7 +98,7 @@ func nn_lora_b_idx(o i64, r i64, out_dim i64, rank i64) i64
 }
 
 // Proven 1D element count: ensures rows * cols > 0 for positive dimensions.
-func nn_numel(rows i64, cols i64) i64
+func NnNumel(rows i64, cols i64) i64
 	requires rows > 0 && cols > 0
 	ensures  result >= 1 && result == rows * cols
 {
@@ -106,7 +106,7 @@ func nn_numel(rows i64, cols i64) i64
 }
 
 // Proven linear projection shape compatibility: X[m, k] @ W[n, k]^T -> Y[m, n].
-func nn_linear_shapes_valid(x_rows i64, x_cols i64, w_rows i64, w_cols i64) bool
+func NnLinearShapesValid(x_rows i64, x_cols i64, w_rows i64, w_cols i64) bool
 	ensures !result || (x_rows > 0 && x_cols > 0 && w_rows > 0 && w_cols > 0 && x_cols == w_cols)
 {
 	if x_rows <= 0 || x_cols <= 0 || w_rows <= 0 || w_cols <= 0 {
@@ -118,8 +118,8 @@ func nn_linear_shapes_valid(x_rows i64, x_cols i64, w_rows i64, w_cols i64) bool
 	return true
 }
 
-// Proven GQA + RoPE geometry validator: enforces n_heads % n_kv_heads == 0 and even head_dim.
-func nn_gqa_geometry_valid(n_heads i64, n_kv_heads i64, head_dim i64) bool
+// Proven GQA + RoPE geometry validator: enforces NHeads % NKvHeads == 0 and even HeadDim.
+func NnGqaGeometryValid(n_heads i64, n_kv_heads i64, head_dim i64) bool
 	ensures !result || (n_heads > 0 && n_kv_heads > 0 && head_dim > 0 && n_heads >= n_kv_heads && n_heads % n_kv_heads == 0 && head_dim % 2 == 0)
 {
 	if n_heads <= 0 || n_kv_heads <= 0 || head_dim <= 0 {
@@ -135,7 +135,7 @@ func nn_gqa_geometry_valid(n_heads i64, n_kv_heads i64, head_dim i64) bool
 }
 
 // Proven ID bounds guard for ParamID and TapeNode ID lookups.
-func nn_id_valid(id i64, count i64) bool
+func NnIDValid(id i64, count i64) bool
 	requires count >= 0
 	ensures  !result || (id >= 0 && id < count)
 {
@@ -146,7 +146,7 @@ func nn_id_valid(id i64, count i64) bool
 }
 
 // Proven monotonic optimizer step counter (ensures step >= 1 for AdamW bias correction).
-func nn_next_step(step i64) i64
+func NnNextStep(step i64) i64
 	requires step >= 0
 	ensures  result == step + 1 && result >= 1
 {
@@ -165,7 +165,7 @@ func nn_same_shape(op str, a str, a_rows i64, a_cols i64, b str, b_rows i64, b_c
 	}
 }
 
-// Stops the program unless `data` holds exactly rows * cols values.
+// Stops the program unless `Data` holds exactly rows * cols values.
 func nn_check_data(op str, name str, rows i64, cols i64, n i64) {
 	if rows < 0 || cols < 0 || n != rows * cols {
 		assert(false, op + ": " + name + " has shape " + nn_shape(rows, cols) + " but " + i64_to_str(n) + " values")
@@ -173,7 +173,7 @@ func nn_check_data(op str, name str, rows i64, cols i64, n i64) {
 }
 
 // Pure functional SplitMix64 PRNG step returning (non-negative random i64, next_state).
-func nn_rng_step(state i64) (i64, i64) {
+func NnRngStep(state i64) (i64, i64) {
 	s := wrap_add(state, -7046029254386353131)
 	var z i64 = s ^ ((s >> 30) & 17179869183)
 	z = wrap_mul(z, -4658895280553007687)
@@ -202,7 +202,7 @@ func nn_randn(n i64, std f32, seed i64) ([]f32, i64)
 		for k < 6
 			invariant k >= 0 && k <= 6
 		{
-			r, ns := nn_rng_step(st)
+			r, ns := NnRngStep(st)
 			st = ns
 			acc = acc + f32(r % 16777216) / 16777216.0
 			k++
@@ -232,70 +232,70 @@ func nn_full(n i64, val f32) []f32
 
 // One trainable parameter tensor stored inside `ParamStore`.
 type ParamEntry struct {
-	name     str   // Human-readable name (e.g. "layers.0.self_attn.q_proj.weight")
-	rows     i64   // Logical row count (1 for 1D vectors like RMSNorm gain or bias)
-	cols     i64   // Logical column count
-	no_decay i64   // 1 = exempt from AdamW weight decay (norms, biases, embeddings); 0 = apply decay
-	data     []f32 // Live parameter values of length `rows * cols`
+	Name     str   // Human-readable name (e.g. "layers.0.self_attn.q_proj.weight")
+	Rows     i64   // Logical row count (1 for 1D vectors like RMSNorm gain or bias)
+	Cols     i64   // Logical column count
+	NoDecay i64   // 1 = exempt from AdamW weight decay (norms, biases, embeddings); 0 = apply decay
+	Data     []f32 // Live parameter values of length `rows * cols`
 }
 
 // Flat registry of ALL trainable parameters in a model (analogous to PyTorch `model.parameters()`).
 // Layers only store integer `ParamID` handles pointing into this store, so optimizers, gradient
 // clipping, SHA-256 hashing, and checkpointing work generically for ANY neural network architecture.
 type ParamStore struct {
-	items []ParamEntry // All registered parameters indexed by `param_id` in [0, len(items))
+	Items []ParamEntry // All registered parameters indexed by `param_id` in [0, len(items))
 }
 
 // Creates an empty parameter store.
-func new_param_store() ParamStore {
-	return ParamStore{items: make([]ParamEntry, 0)}
+func NewParamStore() ParamStore {
+	return ParamStore{Items: make([]ParamEntry, 0)}
 }
 
-// Registers a parameter initialized with given `data` and returns its non-negative `ParamID`.
+// Registers a parameter initialized with given `Data` and returns its non-negative `ParamID`.
 func add_param(mut ps ParamStore, name str, rows i64, cols i64, no_decay i64, data []f32) i64
 	requires rows > 0 && cols > 0
 	ensures  result >= 0
 {
 	nn_check_data("add_param", name, rows, cols, len(data))
-	pid := len(ps.items)
+	pid := len(ps.Items)
 	entry := ParamEntry{
-		name:     name,
-		rows:     rows,
-		cols:     cols,
-		no_decay: no_decay,
-		data:     data,
+		Name:     name,
+		Rows:     rows,
+		Cols:     cols,
+		NoDecay: no_decay,
+		Data:     data,
 	}
-	with mut items := ps.items {
+	with mut items := ps.Items {
 		push(mut items, entry)
 	}
 	return pid
 }
 
 // Registers a normally initialized parameter [rows, cols] and returns (param_id, next_rng_state).
-func add_param_normal(mut ps ParamStore, name str, rows i64, cols i64, no_decay i64, std f32, rng i64) (i64, i64)
+func AddParamNormal(mut ps ParamStore, name str, rows i64, cols i64, no_decay i64, std f32, rng i64) (i64, i64)
 	requires rows > 0 && cols > 0
 {
-	n := nn_numel(rows, cols)
+	n := NnNumel(rows, cols)
 	w, next_rng := nn_randn(n, std, rng)
 	pid := add_param(mut ps, name, rows, cols, no_decay, w)
 	return pid, next_rng
 }
 
 // Registers a constant-initialized parameter [rows, cols] (e.g. ones for RMSNorm, zeros for bias/LoRA B).
-func add_param_const(mut ps ParamStore, name str, rows i64, cols i64, no_decay i64, val f32) i64
+func AddParamConst(mut ps ParamStore, name str, rows i64, cols i64, no_decay i64, val f32) i64
 	requires rows > 0 && cols > 0
 	ensures  result >= 0
 {
-	n := nn_numel(rows, cols)
+	n := NnNumel(rows, cols)
 	return add_param(mut ps, name, rows, cols, no_decay, nn_full(n, val))
 }
 
 // Returns total number of trainable scalar weights across all parameters in `ps`.
-func param_count(ps ParamStore) i64 {
+func ParamCount(ps ParamStore) i64 {
 	var total i64 = 0
 	var i i64 = 0
-	for i < len(ps.items) {
-		total = total + len(ps.items[i].data)
+	for i < len(ps.Items) {
+		total = total + len(ps.Items[i].Data)
 		i++
 	}
 	return total
@@ -307,7 +307,7 @@ type TapeNode struct {
 	in0        i64   // First parent node ID on the tape (-1 if none)
 	in1        i64   // Second parent node ID on the tape (-1 if none)
 	in2        i64   // Third parent node ID on the tape (-1 if none, used by OP_CAUSAL_ATTN)
-	param_id   i64   // Index into `ParamStore.items` when `op == OP_PARAM` (-1 otherwise)
+	param_id   i64   // Index into `ParamStore.Items` when `op == OP_PARAM` (-1 otherwise)
 	rows       i64   // Output tensor row count
 	cols       i64   // Output tensor column count
 	val        []f32 // Forward output tensor values [rows * cols]
@@ -317,13 +317,13 @@ type TapeNode struct {
 }
 
 // Forward computation tape (Wengert list). Every differentiable op appends one `TapeNode`
-// and returns its integer node ID (`VarID`). Calling `backward` traverses `nodes` in reverse.
+// and returns its integer node ID (`VarID`). Calling `Backward` traverses `nodes` in reverse.
 type Tape struct {
 	nodes []TapeNode // Ordered list of recorded forward ops (node ID = index in `nodes`)
 }
 
 // Creates a fresh empty forward tape for one training step.
-func new_tape() Tape {
+func NewTape() Tape {
 	return Tape{nodes: make([]TapeNode, 0)}
 }
 
@@ -339,7 +339,7 @@ func tape_push(mut tape Tape, node TapeNode) i64
 }
 
 // Reads the forward scalar value of a [1, 1] loss node (e.g. to print `loss`).
-func tape_scalar(tape Tape, id i64) f32 {
+func TapeScalar(tape Tape, id i64) f32 {
 	if id < 0 || id >= len(tape.nodes) || len(tape.nodes[id].val) == 0 {
 		return 0.0
 	}
@@ -347,7 +347,7 @@ func tape_scalar(tape Tape, id i64) f32 {
 }
 
 // Reads the forward output slice `[rows * cols]` of any node on the tape.
-func tape_values(tape Tape, id i64) []f32 {
+func TapeValues(tape Tape, id i64) []f32 {
 	if id < 0 || id >= len(tape.nodes) {
 		return make([]f32, 0)
 	}
@@ -356,19 +356,19 @@ func tape_values(tape Tape, id i64) []f32 {
 
 // Holds accumulated gradient values (`dLoss / dTensor`) for one node or parameter.
 type GradBuf struct {
-	data     []f32 // Gradient values matching tensor shape
-	has_grad i64   // 1 if at least one backward branch has contributed a gradient here
+	Data    []f32 // Gradient values matching tensor shape
+	HasGrad i64   // 1 if at least one backward branch has contributed a gradient here
 }
 
-// Collection of parameter gradients returned by `backward`, aligned 1-to-1 with `ParamStore.items`.
+// Collection of parameter gradients returned by `Backward`, aligned 1-to-1 with `ParamStore.Items`.
 type GradStore struct {
-	items []GradBuf // Per-parameter gradients aligned 1-to-1 with `ParamStore.items`
+	Items []GradBuf // Per-parameter gradients aligned 1-to-1 with `ParamStore.Items`
 }
 
 // ---- Forward Differentiable Operations (Record on Tape & Compute Output) ----
 
 // Places a non-trainable input or constant tensor [rows, cols] onto the tape.
-func const_tensor(mut tape Tape, rows i64, cols i64, data []f32) i64 {
+func ConstTensor(mut tape Tape, rows i64, cols i64, data []f32) i64 {
 	nn_check_data("const_tensor", "data", rows, cols, len(data))
 	return tape_push(mut tape, TapeNode{
 		op: OP_CONST, in0: -1, in1: -1, in2: -1, param_id: -1,
@@ -377,18 +377,18 @@ func const_tensor(mut tape Tape, rows i64, cols i64, data []f32) i64 {
 	})
 }
 
-// Attaches trainable parameter `pid` from `ParamStore` onto the tape so `backward` computes its gradient.
-func param(mut tape Tape, ps ParamStore, pid i64) i64 {
-	p := ps.items[pid]
+// Attaches trainable parameter `pid` from `ParamStore` onto the tape so `Backward` computes its gradient.
+func Param(mut tape Tape, ps ParamStore, pid i64) i64 {
+	p := ps.Items[pid]
 	return tape_push(mut tape, TapeNode{
 		op: OP_PARAM, in0: -1, in1: -1, in2: -1, param_id: pid,
-		rows: p.rows, cols: p.cols, val: p.data,
+		rows: p.Rows, cols: p.Cols, val: p.Data,
 		aux_f: make([]f32, 0), aux_i: make([]i64, 0), aux_scalar: 0.0,
 	})
 }
 
 // Elementwise addition: `out = a + b` (used for residual skip connections `x + attn_out`).
-func add(mut tape Tape, a_id i64, b_id i64) i64 {
+func Add(mut tape Tape, a_id i64, b_id i64) i64 {
 	a := tape.nodes[a_id]
 	b := tape.nodes[b_id]
 	nn_same_shape("add", "a", a.rows, a.cols, "b", b.rows, b.cols)
@@ -406,8 +406,8 @@ func add(mut tape Tape, a_id i64, b_id i64) i64 {
 	})
 }
 
-// Elementwise multiplication: `out = a * b` (used in SwiGLU `silu(gate) * up`).
-func mul(mut tape Tape, a_id i64, b_id i64) i64 {
+// Elementwise multiplication: `out = a * b` (used in SwiGLU `Silu(gate) * up`).
+func Mul(mut tape Tape, a_id i64, b_id i64) i64 {
 	a := tape.nodes[a_id]
 	b := tape.nodes[b_id]
 	nn_same_shape("mul", "a", a.rows, a.cols, "b", b.rows, b.cols)
@@ -426,7 +426,7 @@ func mul(mut tape Tape, a_id i64, b_id i64) i64 {
 }
 
 // Scalar multiplication: `out = x * factor` (used e.g. for LoRA scaling `alpha / rank`).
-func scale(mut tape Tape, x_id i64, factor f32) i64 {
+func Scale(mut tape Tape, x_id i64, factor f32) i64 {
 	x := tape.nodes[x_id]
 	n := len(x.val)
 	var out []f32 = make([]f32, n)
@@ -443,7 +443,7 @@ func scale(mut tape Tape, x_id i64, factor f32) i64 {
 }
 
 // Row-broadcast bias addition: `out[r, c] = x[r, c] + b[c]` for `x: [M, N]`, `b: [1, N]`.
-func bias_add(mut tape Tape, x_id i64, b_id i64) i64 {
+func BiasAdd(mut tape Tape, x_id i64, b_id i64) i64 {
 	x := tape.nodes[x_id]
 	b := tape.nodes[b_id]
 	m := x.rows
@@ -459,7 +459,7 @@ func bias_add(mut tape Tape, x_id i64, b_id i64) i64 {
 			for c < n
 				invariant c >= 0 && c <= n
 			{
-				idx := nn_idx_2d(r, c, m, n)
+				idx := NnIdx2d(r, c, m, n)
 				out[idx] = x.val[idx] + b.val[c]
 				c++
 			}
@@ -474,7 +474,7 @@ func bias_add(mut tape Tape, x_id i64, b_id i64) i64 {
 }
 
 // ReLU activation: `out = max(0, x)`.
-func relu(mut tape Tape, x_id i64) i64 {
+func Relu(mut tape Tape, x_id i64) i64 {
 	x := tape.nodes[x_id]
 	n := len(x.val)
 	var out []f32 = make([]f32, n)
@@ -494,7 +494,7 @@ func relu(mut tape Tape, x_id i64) i64 {
 }
 
 // SiLU / Swish activation: `out = x / (1 + exp(-x))` (used inside Transformer SwiGLU MLPs).
-func silu(mut tape Tape, x_id i64) i64 {
+func Silu(mut tape Tape, x_id i64) i64 {
 	x := tape.nodes[x_id]
 	n := len(x.val)
 	var out []f32 = make([]f32, n)
@@ -512,7 +512,7 @@ func silu(mut tape Tape, x_id i64) i64 {
 }
 
 // Differentiable linear projection `Y[M, N] = X[M, K] @ W[N, K]^T` via Apple Accelerate/Metal `sgemm_nt`.
-func linear_op(mut tape Tape, gpu GPU, x_id i64, w_id i64) i64 {
+func LinearOp(mut tape Tape, gpu GPU, x_id i64, w_id i64) i64 {
 	x := tape.nodes[x_id]
 	w := tape.nodes[w_id]
 	m := x.rows
@@ -530,7 +530,7 @@ func linear_op(mut tape Tape, gpu GPU, x_id i64, w_id i64) i64 {
 }
 
 // Differentiable RMSNorm: normalizes each row of `x [M, D]` by its root-mean-square and scales by `gamma [1, D]`.
-func rms_norm_op(mut tape Tape, x_id i64, gamma_id i64, eps f32) i64 {
+func RmsNormOp(mut tape Tape, x_id i64, gamma_id i64, eps f32) i64 {
 	x := tape.nodes[x_id]
 	g := tape.nodes[gamma_id]
 	m := x.rows
@@ -548,7 +548,7 @@ func rms_norm_op(mut tape Tape, x_id i64, gamma_id i64, eps f32) i64 {
 			for c < d
 				invariant c >= 0 && c <= d
 			{
-				idx := nn_idx_2d(r, c, m, d)
+				idx := NnIdx2d(r, c, m, d)
 				v := x.val[idx]
 				ss = ss + v * v
 				c++
@@ -559,7 +559,7 @@ func rms_norm_op(mut tape Tape, x_id i64, gamma_id i64, eps f32) i64 {
 			for c < d
 				invariant c >= 0 && c <= d
 			{
-				idx := nn_idx_2d(r, c, m, d)
+				idx := NnIdx2d(r, c, m, d)
 				out[idx] = x.val[idx] * ir * g.val[c]
 				c++
 			}
@@ -574,11 +574,11 @@ func rms_norm_op(mut tape Tape, x_id i64, gamma_id i64, eps f32) i64 {
 }
 
 // Internal split-half RoPE rotation (`dir == +1.0` forward, `dir == -1.0` exact backward adjoint).
-// Uses QF_NIA-proven 3D head indexing (`nn_idx_3d_head`) across [batch * seq_len, n_heads, head_dim].
-func nn_rope_apply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i64, theta f32, dir f32) []f32
+// Uses QF_NIA-proven 3D head indexing (`NnIdx3dHead`) across [batch * seq_len, NHeads, HeadDim].
+func NnRopeApply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i64, theta f32, dir f32) []f32
 	requires batch > 0 && seq_len > 0 && n_heads > 0 && head_dim > 0
 {
-	m := nn_numel(batch, seq_len)
+	m := NnNumel(batch, seq_len)
 	total := m * n_heads * head_dim
 	var out []f32 = make([]f32, total)
 	if head_dim % 2 != 0 {
@@ -610,7 +610,7 @@ func nn_rope_apply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i64,
 		{
 			angle := f32(t) * freqs[j]
 			if half > 0 {
-				tidx := nn_idx_2d(t, j, seq_len, half)
+				tidx := NnIdx2d(t, j, seq_len, half)
 				cos_tab[tidx] = cos(angle)
 				sin_tab[tidx] = sin(angle) * dir
 			}
@@ -626,7 +626,7 @@ func nn_rope_apply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i64,
 		for t < seq_len
 			invariant t >= 0 && t <= seq_len
 		{
-			row := nn_idx_2d(b, t, batch, seq_len)
+			row := NnIdx2d(b, t, batch, seq_len)
 			var h i64 = 0
 			for h < n_heads
 				invariant h >= 0 && h <= n_heads
@@ -636,10 +636,10 @@ func nn_rope_apply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i64,
 					invariant j >= 0 && j <= half
 				{
 					if half > 0 {
-						tidx := nn_idx_2d(t, j, seq_len, half)
+						tidx := NnIdx2d(t, j, seq_len, half)
 						c := cos_tab[tidx]
 						s := sin_tab[tidx]
-						i0 := nn_idx_3d_head(row, h, j, m, n_heads, head_dim)
+						i0 := NnIdx3dHead(row, h, j, m, n_heads, head_dim)
 						i1 := i0 + half
 						x0 := src[i0]
 						x1 := src[i1]
@@ -657,13 +657,13 @@ func nn_rope_apply(src []f32, batch i64, seq_len i64, n_heads i64, head_dim i64,
 	return out
 }
 
-// Differentiable Rotary Positional Embedding (RoPE) over `x [batch * seq_len, n_heads * head_dim]`.
-func rope(mut tape Tape, x_id i64, batch i64, seq_len i64, n_heads i64, head_dim i64, theta f32) i64
+// Differentiable Rotary Positional Embedding (RoPE) over `x [batch * seq_len, NHeads * HeadDim]`.
+func Rope(mut tape Tape, x_id i64, batch i64, seq_len i64, n_heads i64, head_dim i64, theta f32) i64
 	requires batch > 0 && seq_len > 0 && n_heads > 0 && head_dim > 0
 {
 	x := tape.nodes[x_id]
 	nn_same_shape("rope", "x", x.rows, x.cols, "[batch * seq_len, n_heads * head_dim]", batch * seq_len, n_heads * head_dim)
-	out := nn_rope_apply(x.val, batch, seq_len, n_heads, head_dim, theta, 1.0)
+	out := NnRopeApply(x.val, batch, seq_len, n_heads, head_dim, theta, 1.0)
 	var meta []i64 = make([]i64, 4)
 	meta[0] = batch
 	meta[1] = seq_len
@@ -678,7 +678,7 @@ func rope(mut tape Tape, x_id i64, batch i64, seq_len i64, n_heads i64, head_dim
 
 // Differentiable Causal Multi-Head / GQA Self-Attention backed by multi-core Apple Accelerate/AMX.
 // Inputs: `q [B*T, H*HD]`, `k [B*T, KVH*HD]`, `v [B*T, KVH*HD]`. Output: `ctx [B*T, H*HD]`.
-func causal_attn(
+func CausalAttn(
 	mut tape Tape,
 	gpu GPU,
 	q_id i64,
@@ -719,7 +719,7 @@ func causal_attn(
 }
 
 // Differentiable token embedding lookup: maps `input_ids [M]` through `table [V, D]` -> `[M, D]`.
-func embed_op(mut tape Tape, table_id i64, input_ids []i64) i64 {
+func EmbedOp(mut tape Tape, table_id i64, input_ids []i64) i64 {
 	tab := tape.nodes[table_id]
 	v_sz := tab.rows
 	d := tab.cols
@@ -750,7 +750,7 @@ func embed_op(mut tape Tape, table_id i64, input_ids []i64) i64 {
 // A row whose target is outside [0, V), such as the usual -100, has no label: it adds nothing to the
 // loss and gets a zero gradient. The loss is the sum over labelled rows divided by all M rows.
 // Returns a scalar [1, 1] loss node whose exact `dlogits` is cached for instant backward pass.
-func cross_entropy(mut tape Tape, logits_id i64, target_ids []i64) i64 {
+func CrossEntropy(mut tape Tape, logits_id i64, target_ids []i64) i64 {
 	lg := tape.nodes[logits_id]
 	m := lg.rows
 	v_sz := lg.cols
@@ -803,7 +803,7 @@ func cross_entropy(mut tape Tape, logits_id i64, target_ids []i64) i64 {
 }
 
 // Differentiable Mean Squared Error loss: `mean((pred - target)^2)` (handy for regression & XOR demos).
-func mse_loss(mut tape Tape, pred_id i64, target []f32) i64 {
+func MseLoss(mut tape Tape, pred_id i64, target []f32) i64 {
 	pr := tape.nodes[pred_id]
 	n := len(pr.val)
 	if len(target) != n {
@@ -831,26 +831,26 @@ func mse_loss(mut tape Tape, pred_id i64, target []f32) i64 {
 	})
 }
 
-// ---- Reverse-Mode Automatic Differentiation (`backward`) ----
+// ---- Reverse-Mode Automatic Differentiation (`Backward`) ----
 
 // Internal helper: accumulates `delta` into `bufs[idx]` (handles fan-out / residual branches!).
 func accum_grad(mut bufs []GradBuf, idx i64, delta []f32) {
 	if idx >= 0 && idx < len(bufs) {
 		var gb GradBuf = bufs[idx]
-		if gb.has_grad == 0 {
+		if gb.HasGrad == 0 {
 			var copy_d []f32 = make([]f32, len(delta))
 			var i i64 = 0
 			for i < len(delta) {
 				copy_d[i] = delta[i]
 				i++
 			}
-			gb.data = copy_d
-			gb.has_grad = 1
+			gb.Data = copy_d
+			gb.HasGrad = 1
 		} else {
-			if len(delta) != len(gb.data) {
-				assert(false, "accum_grad: shape mismatch: gradient has " + i64_to_str(len(gb.data)) + " values, new part has " + i64_to_str(len(delta)))
+			if len(delta) != len(gb.Data) {
+				assert(false, "accum_grad: shape mismatch: gradient has " + i64_to_str(len(gb.Data)) + " values, new part has " + i64_to_str(len(delta)))
 			}
-			with mut dst := gb.data {
+			with mut dst := gb.Data {
 				var i i64 = 0
 				for i < len(delta) {
 					dst[i] = dst[i] + delta[i]
@@ -864,25 +864,25 @@ func accum_grad(mut bufs []GradBuf, idx i64, delta []f32) {
 
 // Runs exact reverse-mode backpropagation from scalar node `loss_id` all the way back to every
 // parameter in `ps`. Returns a `GradStore` containing one gradient slice per parameter in `ps`.
-func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
+func Backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 	n_nodes := len(tape.nodes)
-	n_params := len(ps.items)
+	n_params := len(ps.Items)
 
 	// Allocate node gradient buffers & zero-initialized parameter gradient buffers
 	var ngrads []GradBuf = make([]GradBuf, n_nodes)
 	var i i64 = 0
 	for i < n_nodes {
-		ngrads[i] = GradBuf{data: make([]f32, 0), has_grad: 0}
+		ngrads[i] = GradBuf{Data: make([]f32, 0), HasGrad: 0}
 		i++
 	}
 	var pgrads []GradBuf = make([]GradBuf, n_params)
 	i = 0
 	for i < n_params {
-		pgrads[i] = GradBuf{data: make([]f32, len(ps.items[i].data)), has_grad: 1}
+		pgrads[i] = GradBuf{Data: make([]f32, len(ps.Items[i].Data)), HasGrad: 1}
 		i++
 	}
 	if loss_id < 0 || loss_id >= n_nodes {
-		return GradStore{items: pgrads}
+		return GradStore{Items: pgrads}
 	}
 
 	nn_same_shape("backward", "loss", tape.nodes[loss_id].rows, tape.nodes[loss_id].cols, "a scalar", 1, 1)
@@ -896,9 +896,9 @@ func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 	var idx i64 = loss_id
 	for idx >= 0 {
 		gb := ngrads[idx]
-		if gb.has_grad == 1 {
+		if gb.HasGrad == 1 {
 			node := tape.nodes[idx]
-			dy := gb.data
+			dy := gb.Data
 			op := node.op
 
 			if op == OP_PARAM {
@@ -947,7 +947,7 @@ func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 						for c < cols
 							invariant c >= 0 && c <= cols
 						{
-							db[c] = db[c] + dy[nn_idx_2d(r, c, m, cols)]
+							db[c] = db[c] + dy[NnIdx2d(r, c, m, cols)]
 							c++
 						}
 						r++
@@ -1009,7 +1009,7 @@ func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 						for c < d
 							invariant c >= 0 && c <= d
 						{
-							pidx := nn_idx_2d(r, c, m, d)
+							pidx := NnIdx2d(r, c, m, d)
 							xh := x_node.val[pidx] * ir
 							dyi := dy[pidx]
 							dg[c] = dg[c] + dyi * xh
@@ -1021,7 +1021,7 @@ func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 						for c < d
 							invariant c >= 0 && c <= d
 						{
-							pidx := nn_idx_2d(r, c, m, d)
+							pidx := NnIdx2d(r, c, m, d)
 							xh := x_node.val[pidx] * ir
 							dx[pidx] = ir * (dy[pidx] * g_node.val[c] - xh * mean_dot)
 							c++
@@ -1039,7 +1039,7 @@ func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 					rh := meta[2]
 					rhd := meta[3]
 					if rb > 0 && rt > 0 && rh > 0 && rhd > 0 {
-						dx := nn_rope_apply(dy, rb, rt, rh, rhd, node.aux_scalar, -1.0)
+						dx := NnRopeApply(dy, rb, rt, rh, rhd, node.aux_scalar, -1.0)
 						accum_grad(mut ngrads, node.in0, dx)
 					}
 				}
@@ -1098,5 +1098,5 @@ func backward(gpu GPU, tape Tape, ps ParamStore, loss_id i64) GradStore {
 		idx = idx - 1
 	}
 
-	return GradStore{items: pgrads}
+	return GradStore{Items: pgrads}
 }

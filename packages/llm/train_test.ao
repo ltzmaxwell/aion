@@ -4,66 +4,66 @@ import "../nn"
 
 func test_char_tokenizer_and_nn_geometry() {
 	sample := "The lantern burns bright and true!"
-	tok := build_char_tokenizer(sample)
-	assert(tok.vocab_size > 10)
-	ids := char_encode(tok, sample)
+	tok := BuildCharTokenizer(sample)
+	assert(tok.VocabSize > 10)
+	ids := CharEncode(tok, sample)
 	assert(len(ids) == len(str_to_bytes(sample)))
-	decoded := char_decode(tok, ids)
+	decoded := CharDecode(tok, ids)
 	assert(decoded == sample)
 
 	// Verify QF_NIA certified indexing helpers from `packages/nn`
-	assert(nn.nn_idx_2d(1, 3, 2, 8) == 11)
-	assert(nn.nn_idx_3d_head(2, 3, 1, 4, 4, 4) == 45)
-	assert(nn.nn_attn_prob_idx(1, 2, 3, 4, 8) == 83)
-	assert(nn.nn_gqa_geometry_valid(4, 2, 4))
-	assert(nn.nn_next_step(0) == 1)
+	assert(nn.NnIdx2d(1, 3, 2, 8) == 11)
+	assert(nn.NnIdx3dHead(2, 3, 1, 4, 4, 4) == 45)
+	assert(nn.NnAttnProbIdx(1, 2, 3, 4, 8) == 83)
+	assert(nn.NnGqaGeometryValid(4, 2, 4))
+	assert(nn.NnNextStep(0) == 1)
 }
 
 func test_trainable_transformer_init_and_inference_bridge() {
 	cfg := ModelConfig{
-		vocab_size:   16,
-		hidden_size:  16,
-		inter_size:   32,
-		n_layers:     2,
-		n_heads:      4,
-		n_kv_heads:   2,
-		head_dim:     4,
-		max_seq_len:  32,
-		rms_eps:      0.00001,
-		rope_theta:   10000.0,
-		use_rope:     1,
-		use_qk_norm:  0,
-		fused_qkv:    0,
-		resid_scale:  1.0,
-		tie_word_emb: 0,
+		VocabSize:   16,
+		HiddenSize:  16,
+		InterSize:   32,
+		NLayers:     2,
+		NHeads:      4,
+		NKvHeads:   2,
+		HeadDim:     4,
+		MaxSeqLen:  32,
+		RmsEps:      0.00001,
+		RopeTheta:   10000.0,
+		UseRope:     1,
+		UseQkNorm:  0,
+		FusedQkv:    0,
+		ResidScale:  1.0,
+		TieWordEmb: 0,
 	}
-	tm1 := new_trainable_transformer(cfg, 999)
-	tm2 := new_trainable_transformer(cfg, 999)
-	assert(trainable_param_count(tm1) > 0)
-	assert(trainable_weights_sha256(tm1) == trainable_weights_sha256(tm2))
+	tm1 := NewTrainableTransformer(cfg, 999)
+	tm2 := NewTrainableTransformer(cfg, 999)
+	assert(TrainableParamCount(tm1) > 0)
+	assert(TrainableWeightsSha256(tm1) == TrainableWeightsSha256(tm2))
 
 	// Verify zero-drift bridge into M72 TransformerModel
-	inf := trainable_to_inference_model(tm1)
-	assert(len(inf.layers) == 2)
-	assert(len(inf.final_norm) == 16)
+	inf := TrainableToInferenceModel(tm1)
+	assert(len(inf.Layers) == 2)
+	assert(len(inf.FinalNorm) == 16)
 }
 
 func test_bpe_trainer_and_token_shard_dataloader() {
 	corpus := "To be, or not to be, that is the question: To be, or not to be, the lantern burns bright and the lantern burns true. The king and the queen and the lantern!"
-	tok := train_bpe(corpus, 290, 2)
-	assert(tok.vocab_size > 260 && tok.vocab_size <= 290)
+	tok := TrainBpe(corpus, 290, 2)
+	assert(tok.VocabSize > 260 && tok.VocabSize <= 290)
 
 	// Subword BPE must compress text strictly shorter than raw bytes and round-trip losslessly!
-	ids := bpe_encode_fast(tok, corpus)
+	ids := BpeEncodeFast(tok, corpus)
 	assert(len(ids) > 0 && len(ids) < len(str_to_bytes(corpus)))
-	assert(bpe_decode(tok, ids) == corpus)
+	assert(BpeDecode(tok, ids) == corpus)
 
 	// Binary AIONBPE1 round-trip must produce identical token IDs
-	bin_tok := bpe_encode_binary(tok)
-	tok2, ok_bpe := bpe_decode_binary(bin_tok)
+	bin_tok := BpeEncodeBinary(tok)
+	tok2, ok_bpe := BpeDecodeBinary(bin_tok)
 	assert(ok_bpe)
-	assert(tok2.vocab_size == tok.vocab_size)
-	ids2 := bpe_encode_fast(tok2, corpus)
+	assert(tok2.VocabSize == tok.VocabSize)
+	ids2 := BpeEncodeFast(tok2, corpus)
 	assert(len(ids2) == len(ids))
 	var i i64 = 0
 	for i < len(ids) {
@@ -72,17 +72,17 @@ func test_bpe_trainer_and_token_shard_dataloader() {
 	}
 
 	// TokenShard AIONTOK1 round-trip + deterministic DataLoader
-	assert(shard_byte_size(len(ids)) == 24 + len(ids) * 4)
-	assert(shard_train_split(100, 90) == 90)
-	raw_shard := token_shard_encode_bytes(tok.vocab_size, ids)
-	shard, ok_sh := token_shard_decode_bytes(raw_shard)
+	assert(ShardByteSize(len(ids)) == 24 + len(ids) * 4)
+	assert(ShardTrainSplit(100, 90) == 90)
+	raw_shard := TokenShardEncodeBytes(tok.VocabSize, ids)
+	shard, ok_sh := TokenShardDecodeBytes(raw_shard)
 	assert(ok_sh)
-	assert(shard.vocab_size == tok.vocab_size && len(shard.tokens) == len(ids))
+	assert(shard.VocabSize == tok.VocabSize && len(shard.Tokens) == len(ids))
 
-	var dl1 TokenDataLoader = new_token_dataloader(shard.tokens, 0, len(shard.tokens), 2, 8, 42, 1)
-	var dl2 TokenDataLoader = new_token_dataloader(shard.tokens, 0, len(shard.tokens), 2, 8, 42, 1)
-	in1, tg1 := dataloader_next_batch(mut dl1)
-	in2, tg2 := dataloader_next_batch(mut dl2)
+	var dl1 TokenDataLoader = NewTokenDataLoader(shard.Tokens, 0, len(shard.Tokens), 2, 8, 42, 1)
+	var dl2 TokenDataLoader = NewTokenDataLoader(shard.Tokens, 0, len(shard.Tokens), 2, 8, 42, 1)
+	in1, tg1 := DataloaderNextBatch(mut dl1)
+	in2, tg2 := DataloaderNextBatch(mut dl2)
 	assert(len(in1) == 16 && len(tg1) == 16)
 	i = 0
 	for i < 16 {

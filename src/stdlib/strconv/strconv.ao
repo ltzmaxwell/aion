@@ -49,7 +49,7 @@ func base_valid(base i64) i64
     return 1
 }
 
-func itoa(v i64) str {
+func Itoa(v i64) str {
     return i64_to_str(v)
 }
 
@@ -87,18 +87,18 @@ func parse_digits(s str, from i64, base i64, neg bool) (i64, bool)
     return i64(acc), true
 }
 
-func atoi(s str) (i64, bool) {
-    return parse_int(s, 10)
+func Atoi(s str) (i64, bool) {
+    return ParseInt(s, 10)
 }
 
-func format_bool(b bool) str {
+func FormatBool(b bool) str {
     if b {
         return "true"
     }
     return "false"
 }
 
-func parse_bool(s str) (bool, bool) {
+func ParseBool(s str) (bool, bool) {
     if s == "true" || s == "1" || s == "t" || s == "T" || s == "TRUE" || s == "True" {
         return true, true
     }
@@ -108,18 +108,18 @@ func parse_bool(s str) (bool, bool) {
     return false, false
 }
 
-func format_hex(v i64) str {
+func FormatHex(v i64) str {
     if v == 0 {
         return "0"
     }
     if v < 0 {
-        return "-" + format_uint(u64(wrap_sub(0, v)), 16)
+        return "-" + FormatUint(u64(wrap_sub(0, v)), 16)
     }
-    return format_uint(u64(v), 16)
+    return FormatUint(u64(v), 16)
 }
 
-// parse_hex reads [-][0x]digits; like parse_int, it fails when the value does not fit in i64.
-func parse_hex(s str) (i64, bool) {
+// ParseHex reads [-][0x]digits; like ParseInt, it fails when the value does not fit in i64.
+func ParseHex(s str) (i64, bool) {
     n := len(s)
     if n == 0 {
         return 0, false
@@ -136,7 +136,7 @@ func parse_hex(s str) (i64, bool) {
     return parse_digits(s, idx, 16, neg)
 }
 
-func quote(s str) str {
+func Quote(s str) str {
     var out []u8 = make([]u8, 0)
     push(mut out, u8(34))
     var i i64 = 0
@@ -182,7 +182,7 @@ func base_digit_val(b i64) i64
     return -1
 }
 
-func format_uint(v u64, base i64) str {
+func FormatUint(v u64, base i64) str {
     if base < 2 || base > 36 {
         return ""
     }
@@ -212,7 +212,7 @@ func format_uint(v u64, base i64) str {
     return bytes_to_str(out)
 }
 
-func format_int(v i64, base i64) str {
+func FormatInt(v i64, base i64) str {
     if base < 2 || base > 36 {
         return ""
     }
@@ -225,12 +225,12 @@ func format_int(v i64, base i64) str {
     if v < 0 {
         // Handle INT64_MIN safely via unsigned negation
         var mag u64 = u64(wrap_sub(0, v))
-        return "-" + format_uint(mag, base)
+        return "-" + FormatUint(mag, base)
     }
-    return format_uint(u64(v), base)
+    return FormatUint(u64(v), base)
 }
 
-func parse_int(s str, base i64) (i64, bool) {
+func ParseInt(s str, base i64) (i64, bool) {
     var n i64 = len(s)
     if n == 0 {
         return 0, false
@@ -266,11 +266,11 @@ func parse_int(s str, base i64) (i64, bool) {
     return parse_digits(s, idx, b, neg)
 }
 
-func format_float(v f64) str {
+func FormatFloat(v f64) str {
     return f64_to_str(v)
 }
 
-func parse_float(s str) (f64, bool) {
+func ParseFloat(s str) (f64, bool) {
     var n i64 = len(s)
     if n == 0 {
         return 0.0, false
@@ -318,7 +318,7 @@ func parse_float(s str) (f64, bool) {
     return v, true
 }
 
-func unquote(s str) (str, bool) {
+func Unquote(s str) (str, bool) {
     var n i64 = len(s)
     if n < 2 || str_byte(s, 0) != 34 || str_byte(s, n - 1) != 34 {
         return "", false

@@ -7,7 +7,7 @@ import "std/io"
 // implementing `io.Reader` and `io.Writer` (0 Perceus RC leaks).
 
 type ByteChunk struct {
-    data []u8
+    Data []u8
 }
 
 func clamp_index(pos i64, n i64) i64
@@ -24,7 +24,7 @@ func clamp_index(pos i64, n i64) i64
     return pos
 }
 
-func compare_bytes(a u8, b u8) i64
+func CompareBytes(a u8, b u8) i64
     ensures result >= -1
     ensures result <= 1
 {
@@ -37,7 +37,7 @@ func compare_bytes(a u8, b u8) i64
     return 0
 }
 
-func compare_lens(a i64, b i64) i64
+func CompareLens(a i64, b i64) i64
     ensures result >= -1
     ensures result <= 1
 {
@@ -82,7 +82,7 @@ func to_upper_byte(b u8) u8
     return b
 }
 
-func equal(a []u8, b []u8) bool {
+func Equal(a []u8, b []u8) bool {
     var na i64 = len(a)
     if na != len(b) {
         return false
@@ -97,7 +97,7 @@ func equal(a []u8, b []u8) bool {
     return true
 }
 
-func compare(a []u8, b []u8) i64
+func Compare(a []u8, b []u8) i64
     ensures result >= -1
     ensures result <= 1
 {
@@ -126,7 +126,7 @@ func compare(a []u8, b []u8) i64
     return 0
 }
 
-func clone(b []u8) []u8 {
+func Clone(b []u8) []u8 {
     var n i64 = len(b)
     var out []u8 = make([]u8, 0)
     var i i64 = 0
@@ -137,7 +137,7 @@ func clone(b []u8) []u8 {
     return out
 }
 
-func slice_range(b []u8, lo i64, hi i64) []u8 {
+func SliceRange(b []u8, lo i64, hi i64) []u8 {
     var n i64 = len(b)
     if n <= 0 {
         return make([]u8, 0)
@@ -153,7 +153,7 @@ func slice_range(b []u8, lo i64, hi i64) []u8 {
     return out
 }
 
-func has_prefix(s []u8, prefix []u8) bool {
+func HasPrefix(s []u8, prefix []u8) bool {
     var np i64 = len(prefix)
     if len(s) < np {
         return false
@@ -168,7 +168,7 @@ func has_prefix(s []u8, prefix []u8) bool {
     return true
 }
 
-func has_suffix(s []u8, suffix []u8) bool {
+func HasSuffix(s []u8, suffix []u8) bool {
     var ns i64 = len(s)
     var np i64 = len(suffix)
     if ns < np {
@@ -185,7 +185,7 @@ func has_suffix(s []u8, suffix []u8) bool {
     return true
 }
 
-func index_byte(s []u8, c u8) i64 {
+func IndexByte(s []u8, c u8) i64 {
     var n i64 = len(s)
     var i i64 = 0
     for i < n {
@@ -197,7 +197,7 @@ func index_byte(s []u8, c u8) i64 {
     return -1
 }
 
-func last_index_byte(s []u8, c u8) i64 {
+func LastIndexByte(s []u8, c u8) i64 {
     var i i64 = len(s) - 1
     for i >= 0 {
         if s[i] == c {
@@ -208,7 +208,7 @@ func last_index_byte(s []u8, c u8) i64 {
     return -1
 }
 
-func index_from(s []u8, sep []u8, start i64) i64 {
+func IndexFrom(s []u8, sep []u8, start i64) i64 {
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     var pos i64 = start
@@ -244,15 +244,15 @@ func index_from(s []u8, sep []u8, start i64) i64 {
     return -1
 }
 
-func index(s []u8, sep []u8) i64 {
-    return index_from(s, sep, 0)
+func Index(s []u8, sep []u8) i64 {
+    return IndexFrom(s, sep, 0)
 }
 
-func contains(s []u8, sub []u8) bool {
-    return index(s, sub) >= 0
+func Contains(s []u8, sub []u8) bool {
+    return Index(s, sub) >= 0
 }
 
-func count(s []u8, sep []u8) i64 {
+func Count(s []u8, sep []u8) i64 {
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     if nsep == 0 {
@@ -261,7 +261,7 @@ func count(s []u8, sep []u8) i64 {
     var total i64 = 0
     var pos i64 = 0
     for pos <= ns {
-        var idx i64 = index_from(s, sep, pos)
+        var idx i64 = IndexFrom(s, sep, pos)
         if idx < 0 {
             break
         }
@@ -271,7 +271,7 @@ func count(s []u8, sep []u8) i64 {
     return total
 }
 
-func repeat(b []u8, n i64) []u8 {
+func Repeat(b []u8, n i64) []u8 {
     var out []u8 = make([]u8, 0)
     if n <= 0 || len(b) == 0 {
         return out
@@ -288,21 +288,21 @@ func repeat(b []u8, n i64) []u8 {
     return out
 }
 
-func trim_prefix(s []u8, prefix []u8) []u8 {
-    if has_prefix(s, prefix) {
-        return slice_range(s, len(prefix), len(s))
+func TrimPrefix(s []u8, prefix []u8) []u8 {
+    if HasPrefix(s, prefix) {
+        return SliceRange(s, len(prefix), len(s))
     }
-    return clone(s)
+    return Clone(s)
 }
 
-func trim_suffix(s []u8, suffix []u8) []u8 {
-    if has_suffix(s, suffix) {
-        return slice_range(s, 0, len(s) - len(suffix))
+func TrimSuffix(s []u8, suffix []u8) []u8 {
+    if HasSuffix(s, suffix) {
+        return SliceRange(s, 0, len(s) - len(suffix))
     }
-    return clone(s)
+    return Clone(s)
 }
 
-func trim_space(s []u8) []u8 {
+func TrimSpace(s []u8) []u8 {
     var lo i64 = 0
     var hi i64 = len(s)
     for lo < hi && is_ascii_space(s[lo]) {
@@ -311,10 +311,10 @@ func trim_space(s []u8) []u8 {
     for hi > lo && is_ascii_space(s[hi - 1]) {
         hi = hi - 1
     }
-    return slice_range(s, lo, hi)
+    return SliceRange(s, lo, hi)
 }
 
-func to_lower(s []u8) []u8 {
+func ToLower(s []u8) []u8 {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(s) {
@@ -324,7 +324,7 @@ func to_lower(s []u8) []u8 {
     return out
 }
 
-func to_upper(s []u8) []u8 {
+func ToUpper(s []u8) []u8 {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(s) {
@@ -334,7 +334,7 @@ func to_upper(s []u8) []u8 {
     return out
 }
 
-func split(s []u8, sep []u8) []ByteChunk {
+func Split(s []u8, sep []u8) []ByteChunk {
     var out []ByteChunk = make([]ByteChunk, 0)
     var ns i64 = len(s)
     var nsep i64 = len(sep)
@@ -343,25 +343,25 @@ func split(s []u8, sep []u8) []ByteChunk {
         for i < ns {
             var ch []u8 = make([]u8, 0)
             push(mut ch, s[i])
-            push(mut out, ByteChunk{data: ch})
+            push(mut out, ByteChunk{Data: ch})
             i++
         }
         return out
     }
     var pos i64 = 0
     for true {
-        var idx i64 = index_from(s, sep, pos)
+        var idx i64 = IndexFrom(s, sep, pos)
         if idx < 0 {
-            push(mut out, ByteChunk{data: slice_range(s, pos, ns)})
+            push(mut out, ByteChunk{Data: SliceRange(s, pos, ns)})
             break
         }
-        push(mut out, ByteChunk{data: slice_range(s, pos, idx)})
+        push(mut out, ByteChunk{Data: SliceRange(s, pos, idx)})
         pos = idx + nsep
     }
     return out
 }
 
-func join(parts []ByteChunk, sep []u8) []u8 {
+func Join(parts []ByteChunk, sep []u8) []u8 {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(parts) {
@@ -372,7 +372,7 @@ func join(parts []ByteChunk, sep []u8) []u8 {
                 k++
             }
         }
-        part := parts[i].data
+        part := parts[i].Data
         var j i64 = 0
         for j < len(part) {
             push(mut out, part[j])
@@ -383,12 +383,12 @@ func join(parts []ByteChunk, sep []u8) []u8 {
     return out
 }
 
-func replace_all(s []u8, old []u8, rep []u8) []u8 {
+func ReplaceAll(s []u8, old []u8, rep []u8) []u8 {
     if len(old) == 0 {
-        return clone(s)
+        return Clone(s)
     }
-    parts := split(s, old)
-    return join(parts, rep)
+    parts := Split(s, old)
+    return Join(parts, rep)
 }
 
 // Buffer is a variable-sized buffer of bytes implementing io.Reader and io.Writer.
@@ -397,15 +397,15 @@ type Buffer struct {
     off  i64
 }
 
-func new_buffer(init []u8) Ref[Buffer] {
-    return new(Buffer{data: clone(init), off: 0})
+func NewBuffer(init []u8) Ref[Buffer] {
+    return new(Buffer{data: Clone(init), off: 0})
 }
 
-func new_buffer_string(s str) Ref[Buffer] {
+func NewBufferString(s str) Ref[Buffer] {
     return new(Buffer{data: str_to_bytes(s), off: 0})
 }
 
-func (b Buffer) unread_len() i64 {
+func (b Buffer) UnreadLen() i64 {
     var rem i64 = len(b.data) - b.off
     if rem < 0 {
         return 0
@@ -413,63 +413,63 @@ func (b Buffer) unread_len() i64 {
     return rem
 }
 
-func (b Buffer) bytes() []u8 {
-    return slice_range(b.data, b.off, len(b.data))
+func (b Buffer) Bytes() []u8 {
+    return SliceRange(b.data, b.off, len(b.data))
 }
 
-func (b Buffer) to_str() str {
-    return bytes_to_str(slice_range(b.data, b.off, len(b.data)))
+func (b Buffer) ToStr() str {
+    return bytes_to_str(SliceRange(b.data, b.off, len(b.data)))
 }
 
-func (b mut Buffer) reset() {
+func (b mut Buffer) Reset() {
     b.data = make([]u8, 0)
     b.off = 0
 }
 
-func (b mut Buffer) write(p []u8) WriteResult {
+func (b mut Buffer) Write(p []u8) WriteResult {
     var n i64 = len(p)
     var i i64 = 0
     for i < n {
         push(mut b.data, p[i])
         i++
     }
-    return WriteResult{n: n, err: errors.ok()}
+    return WriteResult{N: n, Err: errors.OK()}
 }
 
-func (b mut Buffer) write_byte(c u8) Error {
+func (b mut Buffer) WriteByte(c u8) Error {
     push(mut b.data, c)
-    return errors.ok()
+    return errors.OK()
 }
 
-func (b mut Buffer) write_string(s str) WriteResult {
-    return b.write(str_to_bytes(s))
+func (b mut Buffer) WriteString(s str) WriteResult {
+    return b.Write(str_to_bytes(s))
 }
 
-func (b mut Buffer) read(max_bytes i64) ReadResult {
+func (b mut Buffer) Read(max_bytes i64) ReadResult {
     var total i64 = len(b.data)
     if b.off >= total {
-        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
     if max_bytes <= 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     var avail i64 = total - b.off
     if avail <= 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
-    var take i64 = io.clamp_read_len(avail, max_bytes)
-    var chunk []u8 = slice_range(b.data, b.off, b.off + take)
+    var take i64 = io.ClampReadLen(avail, max_bytes)
+    var chunk []u8 = SliceRange(b.data, b.off, b.off + take)
     b.off = b.off + take
     if b.off >= total {
         b.data = make([]u8, 0)
         b.off = 0
     }
-    return ReadResult{data: chunk, err: errors.ok()}
+    return ReadResult{Data: chunk, Err: errors.OK()}
 }
 
-func (b mut Buffer) read_byte() (u8, Error) {
+func (b mut Buffer) ReadByte() (u8, Error) {
     if b.off >= len(b.data) {
-        return u8(0), errors.eof()
+        return u8(0), errors.EOF()
     }
     var c u8 = b.data[b.off]
     b.off = b.off + 1
@@ -477,5 +477,5 @@ func (b mut Buffer) read_byte() (u8, Error) {
         b.data = make([]u8, 0)
         b.off = 0
     }
-    return c, errors.ok()
+    return c, errors.OK()
 }

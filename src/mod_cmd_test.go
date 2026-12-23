@@ -38,7 +38,7 @@ func TestVersionAndModInitVerify(t *testing.T) {
 	}
 	depSrc := `package mathlib
 
-func add_pos(a i64, b i64) i64
+func AddPos(a i64, b i64) i64
     requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000
     ensures result == a + b && result >= 0
 {
@@ -54,7 +54,7 @@ import "./mathlib"
 
 func main(o OS) i64 {
     out := o.io()
-    _ = out.println(i64_to_str(mathlib.add_pos(20, 22)))
+    _ = out.println(i64_to_str(mathlib.AddPos(20, 22)))
     return 0
 }
 `

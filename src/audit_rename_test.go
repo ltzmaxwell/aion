@@ -9,11 +9,11 @@ import (
 func TestRenameMethodReachesEveryImplementer(t *testing.T) {
 	t.Parallel()
 	tree := map[string]string{
-		"iface/iface.ao": "package iface\ntype Greeter interface { greet() i64 }\nfunc call(g Greeter) i64 { return g.greet() }\n",
-		"impl1/impl1.ao": "package impl1\nimport \"../iface\"\ntype Dog struct { n i64 }\nfunc (d Dog) greet() i64 { return d.n }\nfunc go1() i64 { return iface.call(Dog{n: 1}) }\n",
-		"impl2/impl2.ao": "package impl2\nimport \"../iface\"\nimport \"../other\"\ntype Cat struct { n i64 }\nfunc (c Cat) greet() i64 { return c.n }\nfunc go2() i64 { return iface.call(Cat{n: 2}) + other.ask(Cat{n: 3}) }\n",
-		"other/other.ao": "package other\ntype Polite interface { greet() i64 }\nfunc ask(p Polite) i64 { return p.greet() }\n",
-		"impl3/impl3.ao": "package impl3\nimport \"../other\"\ntype Owl struct { n i64 }\nfunc (o Owl) greet() i64 { return o.n }\nfunc go3() i64 { return other.ask(Owl{n: 4}) }\n",
+		"iface/iface.ao": "package iface\ntype Greeter interface { greet() i64 }\nfunc Call(g Greeter) i64 { return g.greet() }\n",
+		"impl1/impl1.ao": "package impl1\nimport \"../iface\"\ntype Dog struct { n i64 }\nfunc (d Dog) greet() i64 { return d.n }\nfunc go1() i64 { return iface.Call(Dog{n: 1}) }\n",
+		"impl2/impl2.ao": "package impl2\nimport \"../iface\"\nimport \"../other\"\ntype Cat struct { n i64 }\nfunc (c Cat) greet() i64 { return c.n }\nfunc go2() i64 { return iface.Call(Cat{n: 2}) + other.Ask(Cat{n: 3}) }\n",
+		"other/other.ao": "package other\ntype Polite interface { greet() i64 }\nfunc Ask(p Polite) i64 { return p.greet() }\n",
+		"impl3/impl3.ao": "package impl3\nimport \"../other\"\ntype Owl struct { n i64 }\nfunc (o Owl) greet() i64 { return o.n }\nfunc go3() i64 { return other.Ask(Owl{n: 4}) }\n",
 		"user/user.ao":   "package user\nimport \"../impl3\"\nfunc u() i64 {\n    o := impl3.Owl{n: 1}\n    return o.greet()\n}\n",
 		"far/far.ao":     "package far\ntype Cow struct { n i64 }\nfunc (c Cow) greet() i64 { return c.n }\n",
 	}

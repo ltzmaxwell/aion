@@ -110,7 +110,7 @@ type Logger struct {
     prefix str
 }
 
-func new_logger(out IO, min_level i64, prefix str) Logger {
+func NewLogger(out IO, min_level i64, prefix str) Logger {
     return Logger{out: out, min_level: clamp_level(min_level), prefix: prefix}
 }
 
@@ -123,27 +123,27 @@ func (l Logger) emit(level i64, msg str, fields Map[str, str]) i64 {
     return 1
 }
 
-func (l Logger) debug(msg str) i64 {
+func (l Logger) Debug(msg str) i64 {
     return l.emit(LEVEL_DEBUG, msg, make(Map[str, str]))
 }
 
-func (l Logger) info(msg str) i64 {
+func (l Logger) Info(msg str) i64 {
     return l.emit(LEVEL_INFO, msg, make(Map[str, str]))
 }
 
-func (l Logger) warn(msg str) i64 {
+func (l Logger) Warn(msg str) i64 {
     return l.emit(LEVEL_WARN, msg, make(Map[str, str]))
 }
 
-func (l Logger) error(msg str) i64 {
+func (l Logger) Error(msg str) i64 {
     return l.emit(LEVEL_ERROR, msg, make(Map[str, str]))
 }
 
-func (l Logger) info_fields(msg str, fields Map[str, str]) i64 {
+func (l Logger) InfoFields(msg str, fields Map[str, str]) i64 {
     return l.emit(LEVEL_INFO, msg, fields)
 }
 
-func (l Logger) info_timed(clk Clock, msg str) i64 {
+func (l Logger) InfoTimed(clk Clock, msg str) i64 {
     var f = make(Map[str, str])
     map_set(mut f, "ts_ms", i64_to_str(clk.now_ms()))
     return l.emit(LEVEL_INFO, msg, f)

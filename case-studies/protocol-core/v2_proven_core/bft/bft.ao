@@ -8,17 +8,17 @@ package bft
 //  3. Monotonic `(height, round, step)` vote watermark + Polka lock safety state machine.
 //  4. Pure safety & watermark kernels independently verified ZERO-`sorry` by Lean 4.
 
-@pure ghost func power_sum(powers []i64, hi i64) i64
+@pure ghost func PowerSum(powers []i64, hi i64) i64
     requires hi >= 0 && hi <= len(powers)
     decreases hi
 {
     if hi == 0 {
         return 0
     }
-    return power_sum(powers, hi - 1) + powers[hi - 1]
+    return PowerSum(powers, hi - 1) + powers[hi - 1]
 }
 
-@pure ghost func voted_power(powers []i64, votes []i64, hi i64) i64
+@pure ghost func VotedPower(powers []i64, votes []i64, hi i64) i64
     requires len(powers) == len(votes)
     requires hi >= 0 && hi <= len(powers)
     decreases hi
@@ -26,7 +26,7 @@ package bft
     if hi == 0 {
         return 0
     }
-    return voted_power(powers, votes, hi - 1) + ite(votes[hi - 1] == 1, powers[hi - 1], 0)
+    return VotedPower(powers, votes, hi - 1) + ite(votes[hi - 1] == 1, powers[hi - 1], 0)
 }
 
 @pure ghost func overlap_power(powers []i64, va []i64, vb []i64, hi i64) i64
@@ -46,10 +46,10 @@ lemma lemma_quorum_intersection(powers []i64, va []i64, vb []i64, hi i64)
     requires len(powers) == len(va) && len(powers) == len(vb)
     requires hi >= 0 && hi <= len(powers)
     requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0
-    ensures voted_power(powers, va, hi) + voted_power(powers, vb, hi) <= power_sum(powers, hi) + overlap_power(powers, va, vb, hi)
+    ensures VotedPower(powers, va, hi) + VotedPower(powers, vb, hi) <= PowerSum(powers, hi) + overlap_power(powers, va, vb, hi)
     ensures overlap_power(powers, va, vb, hi) >= 0
-    ensures voted_power(powers, va, hi) >= 0 && voted_power(powers, va, hi) <= power_sum(powers, hi)
-    ensures voted_power(powers, vb, hi) >= 0 && voted_power(powers, vb, hi) <= power_sum(powers, hi)
+    ensures VotedPower(powers, va, hi) >= 0 && VotedPower(powers, va, hi) <= PowerSum(powers, hi)
+    ensures VotedPower(powers, vb, hi) >= 0 && VotedPower(powers, vb, hi) <= PowerSum(powers, hi)
     decreases hi
 {
     if hi > 0 {
@@ -58,11 +58,11 @@ lemma lemma_quorum_intersection(powers []i64, va []i64, vb []i64, hi i64)
 }
 
 // Computes exact voted voting power and checks supermajority (`3 * voted > 2 * total`).
-func tally_votes(powers []i64, votes []i64) i64
+func TallyVotes(powers []i64, votes []i64) i64
     requires len(powers) == len(votes)
     requires len(powers) <= 10000
     requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0 && powers[k] <= 100000000
-    ensures result == voted_power(powers, votes, len(powers))
+    ensures result == VotedPower(powers, votes, len(powers))
     ensures result >= 0 && result <= len(powers) * 100000000
 {
     n := len(powers)
@@ -70,7 +70,7 @@ func tally_votes(powers []i64, votes []i64) i64
     var i i64 = 0
     for i < n
         invariant i >= 0 && i <= n
-        invariant acc == voted_power(powers, votes, i)
+        invariant acc == VotedPower(powers, votes, i)
         invariant acc >= 0 && acc <= i * 100000000
     {
         if votes[i] == 1 {
@@ -82,10 +82,10 @@ func tally_votes(powers []i64, votes []i64) i64
 }
 
 // Computes total voting power of the validator set.
-func total_voting_power(powers []i64) i64
+func TotalVotingPower(powers []i64) i64
     requires len(powers) <= 10000
     requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0 && powers[k] <= 100000000
-    ensures result == power_sum(powers, len(powers))
+    ensures result == PowerSum(powers, len(powers))
     ensures result >= 0 && result <= len(powers) * 100000000
 {
     n := len(powers)
@@ -93,7 +93,7 @@ func total_voting_power(powers []i64) i64
     var i i64 = 0
     for i < n
         invariant i >= 0 && i <= n
-        invariant acc == power_sum(powers, i)
+        invariant acc == PowerSum(powers, i)
         invariant acc >= 0 && acc <= i * 100000000
     {
         acc = acc + powers[i]
@@ -106,16 +106,16 @@ func total_voting_power(powers []i64) i64
 // If two vote sets `va` and `vb` BOTH achieve a >2/3 supermajority over `powers`,
 // their intersecting validators strictly exceed 1/3 of `total_power` (`3 * overlap > total`),
 // guaranteeing at least one honest validator in `va ∩ vb` whenever `3 * byz < total`.
-func check_quorum_overlap(powers []i64, va []i64, vb []i64, byz_bound i64) i64
+func CheckQuorumOverlap(powers []i64, va []i64, vb []i64, byz_bound i64) i64
     requires len(powers) == len(va) && len(powers) == len(vb)
     requires len(powers) >= 1 && len(powers) <= 10000
     requires forall k: i64 where k >= 0 && k < len(powers): powers[k] >= 0 && powers[k] <= 100000000
     requires byz_bound >= 0
-    requires 3 * byz_bound < power_sum(powers, len(powers))
-    requires 3 * voted_power(powers, va, len(powers)) > 2 * power_sum(powers, len(powers))
-    requires 3 * voted_power(powers, vb, len(powers)) > 2 * power_sum(powers, len(powers))
+    requires 3 * byz_bound < PowerSum(powers, len(powers))
+    requires 3 * VotedPower(powers, va, len(powers)) > 2 * PowerSum(powers, len(powers))
+    requires 3 * VotedPower(powers, vb, len(powers)) > 2 * PowerSum(powers, len(powers))
     ensures result == overlap_power(powers, va, vb, len(powers))
-    ensures 3 * result > power_sum(powers, len(powers))
+    ensures 3 * result > PowerSum(powers, len(powers))
     ensures result > byz_bound
 {
     n := len(powers)
@@ -187,7 +187,7 @@ func vote_strictly_newer(h i64, r i64, s i64, last_h i64, last_r i64, last_s i64
 
 // Step encoding: 0 = Propose, 1 = Prevote, 2 = Precommit, 3 = Commit.
 type ConsensusState struct {
-    height i64
+    Height i64
     round i64
     step i64
     locked_round i64
@@ -195,20 +195,20 @@ type ConsensusState struct {
     valid_round i64
     valid_block i64
     committed_height i64
-    committed_block i64
+    CommittedBlock i64
     last_signed_height i64
     last_signed_round i64
     last_signed_step i64
-} invariant (c) c.height >= 1 && c.height <= 1000000000 && c.round >= 0 && c.round <= 1000000 && c.step >= 0 && c.step <= 3 && c.locked_round >= -1 && c.locked_round <= c.round && (c.locked_round == -1 || c.locked_block > 0) && c.valid_round >= -1 && c.valid_round <= c.round && (c.valid_round == -1 || c.valid_block > 0) && c.committed_height >= 0 && c.committed_height < c.height && c.committed_block >= 0 && c.last_signed_height >= 0 && c.last_signed_height <= c.height && c.last_signed_round >= 0 && c.last_signed_round <= 1000000 && c.last_signed_step >= 0 && c.last_signed_step <= 3
+} invariant (c) c.Height >= 1 && c.Height <= 1000000000 && c.round >= 0 && c.round <= 1000000 && c.step >= 0 && c.step <= 3 && c.locked_round >= -1 && c.locked_round <= c.round && (c.locked_round == -1 || c.locked_block > 0) && c.valid_round >= -1 && c.valid_round <= c.round && (c.valid_round == -1 || c.valid_block > 0) && c.committed_height >= 0 && c.committed_height < c.Height && c.CommittedBlock >= 0 && c.last_signed_height >= 0 && c.last_signed_height <= c.Height && c.last_signed_round >= 0 && c.last_signed_round <= 1000000 && c.last_signed_step >= 0 && c.last_signed_step <= 3
 
-func new_consensus_state() ConsensusState
-    ensures result.height == 1
+func NewConsensusState() ConsensusState
+    ensures result.Height == 1
     ensures result.round == 0
     ensures result.committed_height == 0
     ensures result.locked_round == -1
 {
     return ConsensusState{
-        height: 1,
+        Height: 1,
         round: 0,
         step: 0,
         locked_round: -1,
@@ -216,7 +216,7 @@ func new_consensus_state() ConsensusState
         valid_round: -1,
         valid_block: 0,
         committed_height: 0,
-        committed_block: 0,
+        CommittedBlock: 0,
         last_signed_height: 0,
         last_signed_round: 0,
         last_signed_step: 0,
@@ -225,8 +225,8 @@ func new_consensus_state() ConsensusState
 
 // Records a consensus vote ONLY if `(h, r, s)` strictly advances the monotonic
 // double-sign watermark, and respects any active Polka lock on precommits (`s == 2`).
-func sign_vote(mut st ConsensusState, h i64, r i64, s i64, block_hash i64) bool
-    requires h >= 1 && h == st.height
+func SignVote(mut st ConsensusState, h i64, r i64, s i64, block_hash i64) bool
+    requires h >= 1 && h == st.Height
     requires r >= 0 && r == st.round
     requires s >= 1 && s <= 2
     requires block_hash >= 0
@@ -249,7 +249,7 @@ func sign_vote(mut st ConsensusState, h i64, r i64, s i64, block_hash i64) bool
 }
 
 // Locks the validator on `block_hash` upon observing a >2/3 prevote Polka in the current round.
-func lock_on_polka(mut st ConsensusState, block_hash i64, voted_pwr i64, total_pwr i64) bool
+func LockOnPolka(mut st ConsensusState, block_hash i64, voted_pwr i64, total_pwr i64) bool
     requires block_hash > 0
     requires total_pwr > 0 && total_pwr <= 1000000000000
     requires voted_pwr >= 0 && voted_pwr <= total_pwr
@@ -277,19 +277,19 @@ func advance_round(mut st ConsensusState) bool
 }
 
 // Commits a block upon >2/3 precommits, advancing height monotonically and clearing round locks.
-func commit_block(mut st ConsensusState, block_hash i64, voted_pwr i64, total_pwr i64) bool
+func CommitBlock(mut st ConsensusState, block_hash i64, voted_pwr i64, total_pwr i64) bool
     requires block_hash > 0
-    requires st.height < 1000000000
+    requires st.Height < 1000000000
     requires total_pwr > 0 && total_pwr <= 1000000000000
     requires voted_pwr >= 0 && voted_pwr <= total_pwr
-    ensures !result || (3 * voted_pwr > 2 * total_pwr && st.committed_height == old(st.height) && st.committed_block == block_hash && st.height == old(st.height) + 1 && st.round == 0 && st.locked_round == -1)
+    ensures !result || (3 * voted_pwr > 2 * total_pwr && st.committed_height == old(st.Height) && st.CommittedBlock == block_hash && st.Height == old(st.Height) + 1 && st.round == 0 && st.locked_round == -1)
 {
     if !is_supermajority(voted_pwr, total_pwr) {
         return false
     }
-    st.committed_height = st.height
-    st.committed_block = block_hash
-    st.height = st.height + 1
+    st.committed_height = st.Height
+    st.CommittedBlock = block_hash
+    st.Height = st.Height + 1
     st.round = 0
     st.step = 0
     st.locked_round = -1

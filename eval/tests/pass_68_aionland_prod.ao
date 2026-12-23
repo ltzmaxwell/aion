@@ -11,8 +11,8 @@ func main() i64 {
     s_bob   := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     pub_alice := ed25519_pubkey(s_alice)
     pub_bob := ed25519_pubkey(s_bob)
-    addr_alice := crypto.pubkey_to_addr(pub_alice)
-    addr_bob := crypto.pubkey_to_addr(pub_bob)
+    addr_alice := crypto.PubkeyToAddr(pub_alice)
+    addr_bob := crypto.PubkeyToAddr(pub_bob)
 
     // 4-validator set for BFT2 block finality
     v1 := "1111111111111111111111111111111111111111111111111111111111111111"
@@ -111,7 +111,7 @@ func main() i64 {
     bob_v, bob_ok := tm2.iavl_get(app.store, bob_key)
     steps, p_ok := tm2.iavl_prove(app.store, bob_key)
     var proof_ok i64 = 0
-    if bob_ok == 1 && p_ok == 1 && avl.verify_proof(rh, bob_key, bob_v, steps) == 1 {
+    if bob_ok == 1 && p_ok == 1 && avl.VerifyProof(rh, bob_key, bob_v, steps) == 1 {
         proof_ok = 1
     }
 

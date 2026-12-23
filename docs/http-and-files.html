@@ -30,14 +30,14 @@
 
 <span class="kw">func</span> main() <span class="ty">i64</span> {
     raw := <span class="st">&quot;GET /r/bank?addr=alice&amp;format=json HTTP/1.1\r\nHost: aion.land\r\n\r\n&quot;</span>
-    method := http.parse_method(raw)
-    target := http.parse_target(raw)
-    path := http.parse_path(target)
-    q := http.parse_query(target)
-    hdrs := http.parse_headers(raw)
+    method := http.ParseMethod(raw)
+    target := http.ParseTarget(raw)
+    path := http.ParsePath(target)
+    q := http.ParseQuery(target)
+    hdrs := http.ParseHeaders(raw)
 
     body := <span class="st">&quot;{\&quot;addr\&quot;:\&quot;&quot;</span> + map_get(q, <span class="st">&quot;addr&quot;</span>) + <span class="st">&quot;\&quot;,\&quot;balance\&quot;:825}&quot;</span>
-    resp := http.response(<span class="nm">200</span>, <span class="st">&quot;application/json&quot;</span>, body)
+    resp := http.NewResponse(<span class="nm">200</span>, <span class="st">&quot;application/json&quot;</span>, body)
 
     print_str(method)
     print_str(<span class="st">&quot; &quot;</span>)
@@ -72,7 +72,7 @@ Connection: close
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Certified `std/http` parses HTTP/1.1 requests (method, path, query map,\n// headers, body) and builds HTTP/1.1 wire responses \u2014 powering zero-GC\n// servers like `apps/aion-http` and `apps/aion-land` (`aionweb`).\npackage main\n\nimport \"std/http\"\n\nfunc main() i64 {\n    raw := \"GET /r/bank?addr=alice&format=json HTTP/1.1\\r\\nHost: aion.land\\r\\n\\r\\n\"\n    method := http.parse_method(raw)\n    target := http.parse_target(raw)\n    path := http.parse_path(target)\n    q := http.parse_query(target)\n    hdrs := http.parse_headers(raw)\n\n    body := \"{\\\"addr\\\":\\\"\" + map_get(q, \"addr\") + \"\\\",\\\"balance\\\":825}\"\n    resp := http.response(200, \"application/json\", body)\n\n    print_str(method)\n    print_str(\" \")\n    print_str(path)\n    print_str(\" host=\")\n    print_str(map_get(hdrs, \"Host\"))\n    print_str(\"\\n\")\n    print_str(resp)\n    print_str(\"\\n\")\n    return 0\n}\n";
+const RAW_CODE = "// Certified `std/http` parses HTTP/1.1 requests (method, path, query map,\n// headers, body) and builds HTTP/1.1 wire responses \u2014 powering zero-GC\n// servers like `apps/aion-http` and `apps/aion-land` (`aionweb`).\npackage main\n\nimport \"std/http\"\n\nfunc main() i64 {\n    raw := \"GET /r/bank?addr=alice&format=json HTTP/1.1\\r\\nHost: aion.land\\r\\n\\r\\n\"\n    method := http.ParseMethod(raw)\n    target := http.ParseTarget(raw)\n    path := http.ParsePath(target)\n    q := http.ParseQuery(target)\n    hdrs := http.ParseHeaders(raw)\n\n    body := \"{\\\"addr\\\":\\\"\" + map_get(q, \"addr\") + \"\\\",\\\"balance\\\":825}\"\n    resp := http.NewResponse(200, \"application/json\", body)\n\n    print_str(method)\n    print_str(\" \")\n    print_str(path)\n    print_str(\" host=\")\n    print_str(map_get(hdrs, \"Host\"))\n    print_str(\"\\n\")\n    print_str(resp)\n    print_str(\"\\n\")\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

@@ -42,102 +42,102 @@ type File struct {
     rel     str
 }
 
-func open_mode(d Dir, rel str, mode i64) (Ref[File], Error) {
+func OpenMode(d Dir, rel str, mode i64) (Ref[File], Error) {
     if !valid_open_mode(mode) {
-        return nil, errors.invalid("invalid file open mode")
+        return nil, errors.Invalid("invalid file open mode")
     }
     if !is_safe_rel_path(rel) {
-        return nil, errors.permission("unsafe relative path: " + rel)
+        return nil, errors.Permission("unsafe relative path: " + rel)
     }
     var fd i64 = d.open(rel, mode)
     if fd < 0 {
         if mode == OPEN_READ {
-            return nil, errors.not_found(rel)
+            return nil, errors.NotFound(rel)
         }
-        return nil, errors.err("open failed: " + rel)
+        return nil, errors.Err("open failed: " + rel)
     }
-    return new(File{dir_cap: d, fd: fd, closed: false, rel: rel}), errors.ok()
+    return new(File{dir_cap: d, fd: fd, closed: false, rel: rel}), errors.OK()
 }
 
-func open(d Dir, rel str) (Ref[File], Error) {
-    return open_mode(d, rel, OPEN_READ)
+func Open(d Dir, rel str) (Ref[File], Error) {
+    return OpenMode(d, rel, OPEN_READ)
 }
 
-func create(d Dir, rel str) (Ref[File], Error) {
-    return open_mode(d, rel, OPEN_WRITE)
+func Create(d Dir, rel str) (Ref[File], Error) {
+    return OpenMode(d, rel, OPEN_WRITE)
 }
 
-func open_rw(d Dir, rel str) (Ref[File], Error) {
-    return open_mode(d, rel, OPEN_RDWR)
+func OpenRw(d Dir, rel str) (Ref[File], Error) {
+    return OpenMode(d, rel, OPEN_RDWR)
 }
 
-func open_append(d Dir, rel str) (Ref[File], Error) {
-    return open_mode(d, rel, OPEN_APPEND)
+func OpenAppend(d Dir, rel str) (Ref[File], Error) {
+    return OpenMode(d, rel, OPEN_APPEND)
 }
 
-func (f mut File) read(max_bytes i64) ReadResult {
+func (f mut File) Read(max_bytes i64) ReadResult {
     if f.closed || f.fd < 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.closed()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
     }
     if max_bytes <= 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.ok()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     d := f.dir_cap
     chunk := d.fd_read(f.fd, max_bytes)
     if len(chunk) == 0 {
-        return ReadResult{data: make([]u8, 0), err: errors.eof()}
+        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
-    return ReadResult{data: chunk, err: errors.ok()}
+    return ReadResult{Data: chunk, Err: errors.OK()}
 }
 
-func (f mut File) write(data []u8) WriteResult {
+func (f mut File) Write(data []u8) WriteResult {
     if f.closed || f.fd < 0 {
-        return WriteResult{n: 0, err: errors.closed()}
+        return WriteResult{N: 0, Err: errors.Closed()}
     }
     if len(data) == 0 {
-        return WriteResult{n: 0, err: errors.ok()}
+        return WriteResult{N: 0, Err: errors.OK()}
     }
     d := f.dir_cap
     var wn i64 = d.fd_write(f.fd, data)
     if wn < 0 {
-        return WriteResult{n: 0, err: errors.err("file write failed: " + f.rel)}
+        return WriteResult{N: 0, Err: errors.Err("file write failed: " + f.rel)}
     }
-    return WriteResult{n: wn, err: errors.ok()}
+    return WriteResult{N: wn, Err: errors.OK()}
 }
 
-func (f mut File) seek(offset i64, whence i64) (i64, Error) {
+func (f mut File) Seek(offset i64, whence i64) (i64, Error) {
     if f.closed || f.fd < 0 {
-        return -1, errors.closed()
+        return -1, errors.Closed()
     }
     if !valid_seek_whence(whence) {
-        return -1, errors.invalid("invalid seek whence")
+        return -1, errors.Invalid("invalid seek whence")
     }
     d := f.dir_cap
     var pos i64 = d.fd_seek(f.fd, offset, whence)
     if pos < 0 {
-        return -1, errors.err("file seek failed: " + f.rel)
+        return -1, errors.Err("file seek failed: " + f.rel)
     }
-    return pos, errors.ok()
+    return pos, errors.OK()
 }
 
-func (f mut File) pos() (i64, Error) {
-    return f.seek(0, SEEK_CURRENT)
+func (f mut File) Pos() (i64, Error) {
+    return f.Seek(0, SEEK_CURRENT)
 }
 
-func (f mut File) fsync() Error {
+func (f mut File) Fsync() Error {
     if f.closed || f.fd < 0 {
-        return errors.closed()
+        return errors.Closed()
     }
     d := f.dir_cap
     if d.fd_fsync(f.fd) < 0 {
-        return errors.err("file fsync failed: " + f.rel)
+        return errors.Err("file fsync failed: " + f.rel)
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func (f mut File) close() Error {
+func (f mut File) Close() Error {
     if f.closed {
-        return errors.ok()
+        return errors.OK()
     }
     f.closed = true
     if f.fd >= 0 {
@@ -145,5 +145,5 @@ func (f mut File) close() Error {
         _ = d.fd_close(f.fd)
         f.fd = -1
     }
-    return errors.ok()
+    return errors.OK()
 }

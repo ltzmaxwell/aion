@@ -80,7 +80,7 @@ func st_append_u16_le(mut buf []u8, v i64) {
 }
 
 // Returns the element byte width for a Safetensors dtype tag ("F32"->4, "BF16"/"F16"->2, "I64"/"F64"->8).
-func st_dtype_bytes(dtype str) i64 {
+func StDtypeBytes(dtype str) i64 {
 	if dtype == "F32" || dtype == "I32" || dtype == "U32" {
 		return 4
 	}
@@ -97,7 +97,7 @@ func st_dtype_bytes(dtype str) i64 {
 }
 
 // Open a Safetensors file under capability-isolated `Dir` and parse only its JSON header.
-func safetensors_open(dir Dir, rel_path str) (SafeTensorsFile, bool) {
+func SafetensorsOpen(dir Dir, rel_path str) (SafeTensorsFile, bool) {
 	var empty_names []str = make([]str, 0)
 	var empty_map Map[str, SafeTensorInfo] = make(Map[str, SafeTensorInfo])
 	empty := SafeTensorsFile{
@@ -121,40 +121,40 @@ func safetensors_open(dir Dir, rel_path str) (SafeTensorsFile, bool) {
 		return empty, false
 	}
 	hdr_str := bytes_to_str(hdr_bytes)
-	root, err := json.parse(hdr_str)
-	if err.code != 0 || !root.is_object() {
+	root, err := json.Parse(hdr_str)
+	if err.Code != 0 || !root.IsObject() {
 		return empty, false
 	}
 	data_base := 8 + hdr_len
 	var names []str = make([]str, 0)
 	var tmap Map[str, SafeTensorInfo] = make(Map[str, SafeTensorInfo])
-	keys := map_keys(root.obj)
+	keys := map_keys(root.Obj)
 	var i i64 = 0
 	for i < len(keys) {
 		k := keys[i]
 		if k != "__metadata__" {
-			tv, ok := root.get(k)
-			if ok && tv.is_object() {
-				dt_v, ok_dt := tv.get("dtype")
-				sh_v, ok_sh := tv.get("shape")
-				of_v, ok_of := tv.get("data_offsets")
+			tv, ok := root.Get(k)
+			if ok && tv.IsObject() {
+				dt_v, ok_dt := tv.Get("dtype")
+				sh_v, ok_sh := tv.Get("shape")
+				of_v, ok_of := tv.Get("data_offsets")
 				if ok_dt && ok_sh && ok_of {
-					dtype_s, _ := dt_v.as_str()
+					dtype_s, _ := dt_v.AsStr()
 					var shape []i64 = make([]i64, 0)
 					var si i64 = 0
-					for si < sh_v.count() {
-						ev, ok_e := sh_v.at(si)
+					for si < sh_v.Count() {
+						ev, ok_e := sh_v.At(si)
 						if ok_e {
-							d, _ := ev.as_i64()
+							d, _ := ev.AsI64()
 							push(mut shape, d)
 						}
 						si++
 					}
-					if of_v.count() == 2 {
-						s0v, _ := of_v.at(0)
-						s1v, _ := of_v.at(1)
-						start_off, _ := s0v.as_i64()
-						end_off, _ := s1v.as_i64()
+					if of_v.Count() == 2 {
+						s0v, _ := of_v.At(0)
+						s1v, _ := of_v.At(1)
+						start_off, _ := s0v.AsI64()
+						end_off, _ := s1v.AsI64()
 						if st_range_valid(data_base, start_off, end_off, fsize) {
 							info := SafeTensorInfo{
 								name:     k,
@@ -183,7 +183,7 @@ func safetensors_open(dir Dir, rel_path str) (SafeTensorsFile, bool) {
 }
 
 // Returns true if tensor `name` is present in the opened Safetensors header.
-func safetensors_has(sf SafeTensorsFile, name str) bool {
+func SafetensorsHas(sf SafeTensorsFile, name str) bool {
 	return map_has(sf.tensors, name)
 }
 
@@ -210,7 +210,7 @@ func safetensors_read_raw(dir Dir, sf SafeTensorsFile, name str) ([]u8, bool) {
 }
 
 // Pure-Aion bf16 -> f32 decoder (usable even without GPU ticket).
-func decode_bf16_slice(raw []u8, count i64) []f32
+func DecodeBf16Slice(raw []u8, count i64) []f32
 	requires count >= 0
 {
 	if count * 2 > len(raw) {
@@ -277,7 +277,7 @@ func decode_f16_bits(h i64) f32 {
 }
 
 // Decodes `count` little-endian IEEE-754 F16 values from raw bytes into an F32 slice.
-func decode_f16_slice(raw []u8, count i64) []f32
+func DecodeF16Slice(raw []u8, count i64) []f32
 	requires count >= 0
 {
 	if count * 2 > len(raw) {
@@ -294,7 +294,7 @@ func decode_f16_slice(raw []u8, count i64) []f32
 }
 
 // Load any F32, BF16, or F16 tensor as []f32 (using GPU ticket for fast vectorized bf16/f16 decode).
-func safetensors_load_f32(dir Dir, gpu GPU, sf SafeTensorsFile, name str) ([]f32, []i64, bool) {
+func SafetensorsLoadF32(dir Dir, gpu GPU, sf SafeTensorsFile, name str) ([]f32, []i64, bool) {
 	info, ok := safetensors_info(sf, name)
 	if !ok {
 		return make([]f32, 0), make([]i64, 0), false
@@ -321,7 +321,7 @@ func safetensors_load_f32(dir Dir, gpu GPU, sf SafeTensorsFile, name str) ([]f32
 	return make([]f32, 0), make([]i64, 0), false
 }
 
-// One tensor payload entry passed into `safetensors_write` when exporting a checkpoint.
+// One tensor payload entry passed into `SafetensorsWrite` when exporting a checkpoint.
 type SafeTensorWriteEntry struct {
 	name  str   // Tensor key name (e.g. "model.layers.0.self_attn.q_proj.weight")
 	dtype str   // Output encoding: "F32" or "BF16"
@@ -330,7 +330,7 @@ type SafeTensorWriteEntry struct {
 }
 
 // Serializes `entries` into a valid `.safetensors` file (8-byte header length + JSON header + raw tensor bytes).
-func safetensors_write(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bool {
+func SafetensorsWrite(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bool {
 	var hdr_obj Map[str, JsonVal] = make(Map[str, JsonVal])
 	var payload []u8 = make([]u8, 0)
 	var cur_off i64 = 0
@@ -359,20 +359,20 @@ func safetensors_write(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bo
 		var sh_items []JsonVal = make([]JsonVal, len(e.shape))
 		var si i64 = 0
 		for si < len(e.shape) {
-			sh_items[si] = json.int_val(e.shape[si])
+			sh_items[si] = json.IntVal(e.shape[si])
 			si++
 		}
 		var off_items []JsonVal = make([]JsonVal, 2)
-		off_items[0] = json.int_val(start)
-		off_items[1] = json.int_val(cur_off)
+		off_items[0] = json.IntVal(start)
+		off_items[1] = json.IntVal(cur_off)
 		var tobj Map[str, JsonVal] = make(Map[str, JsonVal])
-		map_set(mut tobj, "dtype", json.str_val(e.dtype))
-		map_set(mut tobj, "shape", json.array_val(sh_items))
-		map_set(mut tobj, "data_offsets", json.array_val(off_items))
-		map_set(mut hdr_obj, e.name, json.object_val(tobj))
+		map_set(mut tobj, "dtype", json.StrVal(e.dtype))
+		map_set(mut tobj, "shape", json.ArrayVal(sh_items))
+		map_set(mut tobj, "data_offsets", json.ArrayVal(off_items))
+		map_set(mut hdr_obj, e.name, json.ObjectVal(tobj))
 		i++
 	}
-	hdr_json := json.stringify(json.object_val(hdr_obj))
+	hdr_json := json.Stringify(json.ObjectVal(hdr_obj))
 	hdr_bytes := str_to_bytes(hdr_json)
 	var out []u8 = make([]u8, 0)
 	st_append_u64_le(mut out, len(hdr_bytes))
@@ -397,33 +397,33 @@ func safetensors_write(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bo
 
 // Handle to a memory-mapped Safetensors file combining parsed metadata with the zero-copy `mmap` buffer.
 type SafeTensorsMMap struct {
-	file   SafeTensorsFile // Parsed JSON tensor index (names, dtypes, shapes, byte offsets)
-	mapped []u8            // Read-only OS `mmap` byte view (auto-`munmap` when refcount reaches 0)
+	File   SafeTensorsFile // Parsed JSON tensor index (names, dtypes, shapes, byte offsets)
+	Mapped []u8            // Read-only OS `mmap` byte view (auto-`munmap` when refcount reaches 0)
 }
 
 // Opens a `.safetensors` file via zero-copy `dir.mmap_bytes`, parsing its JSON header directly
 // without copying the full weight payload into heap RAM.
-func safetensors_open_mmap(dir Dir, rel_path str) (SafeTensorsMMap, bool) {
-	sf, ok := safetensors_open(dir, rel_path)
+func SafetensorsOpenMmap(dir Dir, rel_path str) (SafeTensorsMMap, bool) {
+	sf, ok := SafetensorsOpen(dir, rel_path)
 	if !ok {
-		return SafeTensorsMMap{file: sf, mapped: make([]u8, 0)}, false
+		return SafeTensorsMMap{File: sf, Mapped: make([]u8, 0)}, false
 	}
 	mm := dir.mmap_bytes(rel_path)
 	if len(mm) < sf.data_base {
-		return SafeTensorsMMap{file: sf, mapped: make([]u8, 0)}, false
+		return SafeTensorsMMap{File: sf, Mapped: make([]u8, 0)}, false
 	}
-	return SafeTensorsMMap{file: sf, mapped: mm}, true
+	return SafeTensorsMMap{File: sf, Mapped: mm}, true
 }
 
 // Extracts the raw bytes for tensor `name` directly from the `mmap` region (no extra `openat`/`pread` syscalls).
 func safetensors_mmap_read_raw(mm SafeTensorsMMap, name str) ([]u8, bool) {
-	info, ok := safetensors_info(mm.file, name)
+	info, ok := safetensors_info(mm.File, name)
 	if !ok {
 		return make([]u8, 0), false
 	}
 	lo := info.data_off
 	hi := lo + info.data_len
-	m := mm.mapped
+	m := mm.Mapped
 	if lo < 0 || hi < lo || hi > len(m) {
 		return make([]u8, 0), false
 	}
@@ -431,8 +431,8 @@ func safetensors_mmap_read_raw(mm SafeTensorsMMap, name str) ([]u8, bool) {
 }
 
 // Decodes tensor `name` (F32, BF16, or F16) into an `[]f32` slice directly from `SafeTensorsMMap`.
-func safetensors_mmap_load_f32(gpu GPU, mm SafeTensorsMMap, name str) ([]f32, []i64, bool) {
-	info, ok := safetensors_info(mm.file, name)
+func SafeTensorsMMapLoadF32(gpu GPU, mm SafeTensorsMMap, name str) ([]f32, []i64, bool) {
+	info, ok := safetensors_info(mm.File, name)
 	if !ok {
 		return make([]f32, 0), make([]i64, 0), false
 	}

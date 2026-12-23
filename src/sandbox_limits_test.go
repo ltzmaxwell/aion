@@ -329,7 +329,7 @@ func TestSandboxLimitsStdlibIgnoresWorkingDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(wd) })
-	res := runSandboxSnippet(t, "package main\nimport \"std/strings\"\nfunc main(os OS) i64 {\n    io := os.io()\n    io.println(strings.to_upper(\"safe\"))\n    return 0\n}\n", defaultSandboxPolicy())
+	res := runSandboxSnippet(t, "package main\nimport \"std/strings\"\nfunc main(os OS) i64 {\n    io := os.io()\n    io.println(strings.ToUpper(\"safe\"))\n    return 0\n}\n", defaultSandboxPolicy())
 	if strings.Contains(res.Stdout, "PWNED") || res.OK {
 		t.Fatalf("std/strings came from the working directory: %+v", res)
 	}

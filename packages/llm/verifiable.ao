@@ -9,25 +9,25 @@ package llm
 
 // InferenceReceipt is a cryptographically signed proof of a single-token LLM
 // forward pass. A verifier can check the signature and trace root, or bisect
-// `layer_hashes` in O(log2(L)) steps to pinpoint a dishonest layer.
+// `LayerHashes` in O(log2(L)) steps to pinpoint a dishonest layer.
 type InferenceReceipt struct {
-	model_hash   str   // SHA-256 commitment to the model weights and config
-	prompt_hash  str   // SHA-256 hash of the prompt / input context
-	token_in     i64   // input token ID processed at `pos`
-	pos          i64   // 0-based sequence position of `token_in`
-	out_token    i64   // predicted next token ID (argmax of logits)
-	embed_hash   str   // SHA-256 hash of the initial token embedding vector
-	layer_hashes []str // SHA-256 hash of the hidden state after each layer [n_layers]
-	logits_hash  str   // SHA-256 hash of the final output logits vector
-	trace_root   str   // top-level SHA-256 commitment binding inputs, layers, and output
-	worker_pub   str   // Ed25519 public key (hex) of the worker that ran inference
-	sig_hex      str   // Ed25519 signature (hex) over `receipt_sign_payload`
+	ModelHash   str   // SHA-256 commitment to the model weights and config
+	PromptHash  str   // SHA-256 hash of the prompt / input context
+	TokenIn     i64   // input token ID processed at `Pos`
+	Pos          i64   // 0-based sequence position of `TokenIn`
+	OutToken    i64   // predicted next token ID (argmax of logits)
+	EmbedHash   str   // SHA-256 hash of the initial token embedding vector
+	LayerHashes []str // SHA-256 hash of the hidden state after each layer [NLayers]
+	LogitsHash  str   // SHA-256 hash of the final output logits vector
+	TraceRoot   str   // top-level SHA-256 commitment binding inputs, layers, and output
+	WorkerPub   str   // Ed25519 public key (hex) of the worker that ran inference
+	SigHex      str   // Ed25519 signature (hex) over `receipt_sign_payload`
 }
 
 // Normalize IEEE-754 f32 bit pattern:
 //   - map -0.0 (0x80000000) to +0.0 (0x00000000)
 //   - fold any NaN payload to canonical qNaN (0x7FC00000) for cross-hardware determinism.
-func f32_canonical_bits(v f32) i64 {
+func F32CanonicalBits(v f32) i64 {
 	b := f32_to_bits(v) & 4294967295
 	if b == 2147483648 {
 		return 0
@@ -64,12 +64,12 @@ func v_hex_val(ch i64) i64 {
 }
 
 // Lossless big-endian hex wire encoding of IEEE-754 f32 slice (8 hex chars per f32).
-func encode_f32_hex(xs []f32) str {
+func EncodeF32Hex(xs []f32) str {
 	n := len(xs)
 	var buf []u8 = make([]u8, n * 8)
 	var i i64 = 0
 	for i < n {
-		b := f32_canonical_bits(xs[i])
+		b := F32CanonicalBits(xs[i])
 		base := i * 8
 		buf[base] = v_hex_char((b >> 28) & 15)
 		buf[base + 1] = v_hex_char((b >> 24) & 15)
@@ -84,8 +84,8 @@ func encode_f32_hex(xs []f32) str {
 	return bytes_to_str(buf)
 }
 
-// Lossless decoder matching `encode_f32_hex` bit-for-bit.
-func decode_f32_hex(s str) []f32 {
+// Lossless decoder matching `EncodeF32Hex` bit-for-bit.
+func DecodeF32Hex(s str) []f32 {
 	n := len(s) / 8
 	var out []f32 = make([]f32, n)
 	var i i64 = 0
@@ -104,39 +104,39 @@ func decode_f32_hex(s str) []f32 {
 }
 
 // Canonical SHA-256 commitment over exact IEEE-754 bits of an f32 activation vector.
-func hash_f32_bits(xs []f32) str {
-	return sha256_hex("F32V1:" + i64_to_str(len(xs)) + ":" + encode_f32_hex(xs))
+func HashF32Bits(xs []f32) str {
+	return sha256_hex("F32V1:" + i64_to_str(len(xs)) + ":" + EncodeF32Hex(xs))
 }
 
 // hash_linear_weight computes a deterministic SHA-256 digest of a LinearWeight's
 // shape, storage mode, and raw weight values (f32 bits or quantized bytes).
 func hash_linear_weight(w LinearWeight) str {
-	var body str = i64_to_str(w.rows) + "x" + i64_to_str(w.cols) + ":" + i64_to_str(w.mode) + ":"
-	if w.mode == WMODE_F32 {
-		body = body + hash_f32_bits(w.f32_w)
+	var body str = i64_to_str(w.Rows) + "x" + i64_to_str(w.Cols) + ":" + i64_to_str(w.Mode) + ":"
+	if w.Mode == WMODE_F32 {
+		body = body + HashF32Bits(w.F32W)
 	} else {
-		body = body + sha256_hex(bytes_to_str(w.raw_w))
+		body = body + sha256_hex(bytes_to_str(w.RawW))
 	}
 	return sha256_hex("LW:" + body)
 }
 
 // Deterministic cryptographic commitment to all weights & config of a TransformerModel.
-func hash_model_weights(m TransformerModel) str {
-	var acc str = sha256_hex("CFG:" + i64_to_str(m.cfg.vocab_size) + ":" + i64_to_str(m.cfg.hidden_size) + ":" +
-		i64_to_str(m.cfg.n_layers) + ":" + i64_to_str(m.cfg.n_heads) + ":" + i64_to_str(m.cfg.n_kv_heads) + ":" +
-		i64_to_str(m.cfg.head_dim) + ":" + i64_to_str(m.cfg.inter_size))
-	acc = sha256_hex(acc + "|EMB:" + hash_linear_weight(m.tok_emb))
+func HashModelWeights(m TransformerModel) str {
+	var acc str = sha256_hex("CFG:" + i64_to_str(m.Cfg.VocabSize) + ":" + i64_to_str(m.Cfg.HiddenSize) + ":" +
+		i64_to_str(m.Cfg.NLayers) + ":" + i64_to_str(m.Cfg.NHeads) + ":" + i64_to_str(m.Cfg.NKvHeads) + ":" +
+		i64_to_str(m.Cfg.HeadDim) + ":" + i64_to_str(m.Cfg.InterSize))
+	acc = sha256_hex(acc + "|EMB:" + hash_linear_weight(m.TokEmb))
 	var l i64 = 0
-	for l < len(m.layers) {
-		lw := m.layers[l]
-		lh := sha256_hex("L" + i64_to_str(l) + ":" + hash_f32_bits(lw.attn_norm) + ":" +
-			hash_linear_weight(lw.wq) + ":" + hash_linear_weight(lw.wk) + ":" + hash_linear_weight(lw.wv) + ":" +
-			hash_linear_weight(lw.wo) + ":" + hash_f32_bits(lw.ffn_norm) + ":" +
-			hash_linear_weight(lw.w_gate) + ":" + hash_linear_weight(lw.w_up) + ":" + hash_linear_weight(lw.w_down))
+	for l < len(m.Layers) {
+		lw := m.Layers[l]
+		lh := sha256_hex("L" + i64_to_str(l) + ":" + HashF32Bits(lw.AttnNorm) + ":" +
+			hash_linear_weight(lw.Wq) + ":" + hash_linear_weight(lw.Wk) + ":" + hash_linear_weight(lw.Wv) + ":" +
+			hash_linear_weight(lw.Wo) + ":" + HashF32Bits(lw.FfnNorm) + ":" +
+			hash_linear_weight(lw.WGate) + ":" + hash_linear_weight(lw.WUp) + ":" + hash_linear_weight(lw.WDown))
 		acc = sha256_hex(acc + "|" + lh)
 		l = l + 1
 	}
-	acc = sha256_hex(acc + "|FN:" + hash_f32_bits(m.final_norm) + "|LM:" + hash_linear_weight(m.lm_head))
+	acc = sha256_hex(acc + "|FN:" + HashF32Bits(m.FinalNorm) + "|LM:" + hash_linear_weight(m.LmHead))
 	return acc
 }
 
@@ -172,7 +172,7 @@ func compute_merkle_root(leaves []str) str {
 }
 
 // Deterministic argmax over logits (strict `>` guarantees lowest index wins ties).
-func argmax_logits(logits []f32) i64 {
+func ArgmaxLogits(logits []f32) i64 {
 	n := len(logits)
 	if n <= 0 {
 		return 0
@@ -190,47 +190,47 @@ func argmax_logits(logits []f32) i64 {
 	return best_idx
 }
 
-// Embedding lookup matching `model_forward_hidden` bit-for-bit.
-func model_embed_token(m TransformerModel, token_id i64, pos i64) []f32 {
-	cfg := m.cfg
-	C := cfg.hidden_size
-	var x []f32 = embed_lookup(m.tok_emb, token_id, C)
-	if cfg.use_rope == 0 && pos >= 0 && (pos + 1) * C <= len(m.pos_emb) {
+// Embedding lookup matching `ModelForwardHidden` bit-for-bit.
+func ModelEmbedToken(m TransformerModel, token_id i64, pos i64) []f32 {
+	cfg := m.Cfg
+	C := cfg.HiddenSize
+	var x []f32 = embed_lookup(m.TokEmb, token_id, C)
+	if cfg.UseRope == 0 && pos >= 0 && (pos + 1) * C <= len(m.PosEmb) {
 		pbase := pos * C
 		var i i64 = 0
 		for i < C {
-			x[i] = x[i] + m.pos_emb[pbase + i]
+			x[i] = x[i] + m.PosEmb[pbase + i]
 			i = i + 1
 		}
 	}
 	return x
 }
 
-// Single Transformer layer forward pass (bit-identical to `model_forward_hidden` layer `l`).
+// Single Transformer layer forward pass (bit-identical to `ModelForwardHidden` layer `l`).
 // Runs under deterministic IEEE-754 GPU mode so macOS and Linux produce bit-identical hashes.
 func model_forward_layer(gpu GPU, m TransformerModel, l i64, mut kv PagedKVCache, mut seq SeqKVTable, x_in []f32, pos i64) []f32 {
 	prev_det := gpu.set_deterministic(1)
-	cfg := m.cfg
-	C := cfg.hidden_size
+	cfg := m.Cfg
+	C := cfg.HiddenSize
 	var x []f32 = make([]f32, C)
 	var ci i64 = 0
 	for ci < C && ci < len(x_in) {
 		x[ci] = x_in[ci]
 		ci = ci + 1
 	}
-	q_dim := cfg.n_heads * cfg.head_dim
-	kv_dim := cfg.n_kv_heads * cfg.head_dim
+	q_dim := cfg.NHeads * cfg.HeadDim
+	kv_dim := cfg.NKvHeads * cfg.HeadDim
 	total_slots := kv.num_blocks * kv.page_size
-	scale := rsqrt(f32(cfg.head_dim))
+	scale := rsqrt(f32(cfg.HeadDim))
 
-	lw := m.layers[l]
-	h := rms_norm_vec(x, lw.attn_norm, cfg.rms_eps)
+	lw := m.Layers[l]
+	h := rms_norm_vec(x, lw.AttnNorm, cfg.RmsEps)
 
 	var q []f32 = make([]f32, q_dim)
 	var k []f32 = make([]f32, kv_dim)
 	var v []f32 = make([]f32, kv_dim)
-	if cfg.fused_qkv == 1 {
-		qkv := linear_forward(gpu, lw.wqkv, h, 1)
+	if cfg.FusedQkv == 1 {
+		qkv := linear_forward(gpu, lw.Wqkv, h, 1)
 		var i i64 = 0
 		for i < q_dim {
 			q[i] = qkv[i]
@@ -239,21 +239,21 @@ func model_forward_layer(gpu GPU, m TransformerModel, l i64, mut kv PagedKVCache
 			i = i + 1
 		}
 	} else {
-		q = linear_forward(gpu, lw.wq, h, 1)
-		k = linear_forward(gpu, lw.wk, h, 1)
-		v = linear_forward(gpu, lw.wv, h, 1)
+		q = linear_forward(gpu, lw.Wq, h, 1)
+		k = linear_forward(gpu, lw.Wk, h, 1)
+		v = linear_forward(gpu, lw.Wv, h, 1)
 	}
 
-	if cfg.use_qk_norm == 1 {
-		qk_rms_norm_inplace(mut q, lw.q_norm, cfg.n_heads, cfg.head_dim, cfg.rms_eps)
-		qk_rms_norm_inplace(mut k, lw.k_norm, cfg.n_kv_heads, cfg.head_dim, cfg.rms_eps)
+	if cfg.UseQkNorm == 1 {
+		qk_rms_norm_inplace(mut q, lw.QNorm, cfg.NHeads, cfg.HeadDim, cfg.RmsEps)
+		qk_rms_norm_inplace(mut k, lw.KNorm, cfg.NKvHeads, cfg.HeadDim, cfg.RmsEps)
 	}
-	if cfg.use_rope == 1 {
-		rope_apply_inplace(mut q, cfg.n_heads, cfg.head_dim, pos, cfg.rope_theta)
-		rope_apply_inplace(mut k, cfg.n_kv_heads, cfg.head_dim, pos, cfg.rope_theta)
+	if cfg.UseRope == 1 {
+		rope_apply_inplace(mut q, cfg.NHeads, cfg.HeadDim, pos, cfg.RopeTheta)
+		rope_apply_inplace(mut k, cfg.NKvHeads, cfg.HeadDim, pos, cfg.RopeTheta)
 	}
 
-	_ = kv_write_token(mut kv, mut seq, l, pos, k, v)
+	_ = KvWriteToken(mut kv, mut seq, l, pos, k, v)
 
 	seq_n := pos + 1
 	var attn_out []f32 = make([]f32, q_dim)
@@ -261,27 +261,27 @@ func model_forward_layer(gpu GPU, m TransformerModel, l i64, mut kv PagedKVCache
 	var slots []i64 = make([]i64, seq_n)
 	var t i64 = 0
 	for t < seq_n {
-		slots[t] = kv_read_slot(kv, seq, t)
+		slots[t] = KvReadSlot(kv, seq, t)
 		t = t + 1
 	}
 
-	nq := cfg.n_heads
-	nkv := cfg.n_kv_heads
+	nq := cfg.NHeads
+	nkv := cfg.NKvHeads
 	var hq i64 = 0
 	for hq < nq {
 		var hkv i64 = 0
 		if nq > 0 && nkv > 0 && nq >= nkv && nq % nkv == 0 && hq >= 0 && hq < nq {
-			hkv = gqa_map_head(hq, nq, nkv)
+			hkv = GqaMapHead(hq, nq, nkv)
 		}
-		qbase := hq * cfg.head_dim
+		qbase := hq * cfg.HeadDim
 		var max_s f32 = -1000000000.0
 		t = 0
 		for t < seq_n {
 			slot := slots[t]
-			kbase := ((l * total_slots + slot) * cfg.n_kv_heads + hkv) * cfg.head_dim
+			kbase := ((l * total_slots + slot) * cfg.NKvHeads + hkv) * cfg.HeadDim
 			var dot f32 = 0.0
 			var d i64 = 0
-			for d < cfg.head_dim {
+			for d < cfg.HeadDim {
 				dot = dot + q[qbase + d] * kv.k_pool[kbase + d]
 				d = d + 1
 			}
@@ -305,9 +305,9 @@ func model_forward_layer(gpu GPU, m TransformerModel, l i64, mut kv PagedKVCache
 		for t < seq_n {
 			prob := scores[t] * inv_sum
 			slot := slots[t]
-			vbase := ((l * total_slots + slot) * cfg.n_kv_heads + hkv) * cfg.head_dim
+			vbase := ((l * total_slots + slot) * cfg.NKvHeads + hkv) * cfg.HeadDim
 			var d i64 = 0
-			for d < cfg.head_dim {
+			for d < cfg.HeadDim {
 				attn_out[qbase + d] = attn_out[qbase + d] + prob * kv.v_pool[vbase + d]
 				d = d + 1
 			}
@@ -316,26 +316,26 @@ func model_forward_layer(gpu GPU, m TransformerModel, l i64, mut kv PagedKVCache
 		hq = hq + 1
 	}
 
-	proj := linear_forward(gpu, lw.wo, attn_out, 1)
+	proj := linear_forward(gpu, lw.Wo, attn_out, 1)
 	var i i64 = 0
 	for i < C {
-		x[i] = x[i] + proj[i] * cfg.resid_scale
+		x[i] = x[i] + proj[i] * cfg.ResidScale
 		i = i + 1
 	}
 
-	h2 := rms_norm_vec(x, lw.ffn_norm, cfg.rms_eps)
-	gate := linear_forward(gpu, lw.w_gate, h2, 1)
-	up := linear_forward(gpu, lw.w_up, h2, 1)
-	var mid []f32 = make([]f32, cfg.inter_size)
+	h2 := rms_norm_vec(x, lw.FfnNorm, cfg.RmsEps)
+	gate := linear_forward(gpu, lw.WGate, h2, 1)
+	up := linear_forward(gpu, lw.WUp, h2, 1)
+	var mid []f32 = make([]f32, cfg.InterSize)
 	i = 0
-	for i < cfg.inter_size {
+	for i < cfg.InterSize {
 		mid[i] = silu_f32(gate[i]) * up[i]
 		i = i + 1
 	}
-	down := linear_forward(gpu, lw.w_down, mid, 1)
+	down := linear_forward(gpu, lw.WDown, mid, 1)
 	i = 0
 	for i < C {
-		x[i] = x[i] + down[i] * cfg.resid_scale
+		x[i] = x[i] + down[i] * cfg.ResidScale
 		i = i + 1
 	}
 	_ = gpu.set_deterministic(prev_det)
@@ -344,36 +344,36 @@ func model_forward_layer(gpu GPU, m TransformerModel, l i64, mut kv PagedKVCache
 
 // Run a contiguous range of layers `[start_l, end_l)` for pipeline parallelism,
 // returning `(hidden_out, stage_layer_hashes)`.
-func model_forward_layer_range(gpu GPU, m TransformerModel, start_l i64, end_l i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64) ([]f32, []str) {
+func ModelForwardLayerRange(gpu GPU, m TransformerModel, start_l i64, end_l i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64) ([]f32, []str) {
 	var h []f32 = h_in
 	var hashes []str = make([]str, 0)
 	var l i64 = start_l
-	for l < end_l && l < m.cfg.n_layers {
+	for l < end_l && l < m.Cfg.NLayers {
 		h = model_forward_layer(gpu, m, l, mut kv, mut seq, h, pos)
-		hashes = append(hashes, hash_f32_bits(h))
+		hashes = append(hashes, HashF32Bits(h))
 		l = l + 1
 	}
 	return h, hashes
 }
 
-// Final RMSNorm + lm_head projection to logits (deterministic IEEE-754 GPU mode).
-func model_final_logits(gpu GPU, m TransformerModel, x []f32) []f32 {
+// Final RMSNorm + LmHead projection to logits (deterministic IEEE-754 GPU mode).
+func ModelFinalLogits(gpu GPU, m TransformerModel, x []f32) []f32 {
 	prev_det := gpu.set_deterministic(1)
-	xf := rms_norm_vec(x, m.final_norm, m.cfg.rms_eps)
+	xf := rms_norm_vec(x, m.FinalNorm, m.Cfg.RmsEps)
 	var out []f32 = make([]f32, 0)
-	if m.cfg.tie_word_emb == 1 {
-		out = linear_forward(gpu, m.tok_emb, xf, 1)
+	if m.Cfg.TieWordEmb == 1 {
+		out = linear_forward(gpu, m.TokEmb, xf, 1)
 	} else {
-		out = linear_forward(gpu, m.lm_head, xf, 1)
+		out = linear_forward(gpu, m.LmHead, xf, 1)
 	}
 	_ = gpu.set_deterministic(prev_det)
 	return out
 }
 
-// compute_trace_root binds the model, prompt, input token/position, embedding hash,
+// ComputeTraceRoot binds the model, prompt, input token/position, embedding hash,
 // Merkle root of all per-layer hidden-state hashes, logits hash, and predicted token
 // into one single SHA-256 fingerprint.
-func compute_trace_root(model_hash str, prompt_hash str, token_in i64, pos i64, embed_hash str, layer_hashes []str, logits_hash str, out_token i64) str {
+func ComputeTraceRoot(model_hash str, prompt_hash str, token_in i64, pos i64, embed_hash str, layer_hashes []str, logits_hash str, out_token i64) str {
 	mroot := compute_merkle_root(layer_hashes)
 	return sha256_hex("TRACEV1|" + model_hash + "|" + prompt_hash + "|" + i64_to_str(token_in) + "|" +
 		i64_to_str(pos) + "|" + embed_hash + "|" + mroot + "|" + logits_hash + "|" + i64_to_str(out_token))
@@ -381,61 +381,61 @@ func compute_trace_root(model_hash str, prompt_hash str, token_in i64, pos i64, 
 
 // receipt_sign_payload builds the canonical domain-separated string that the worker signs with Ed25519.
 func receipt_sign_payload(r InferenceReceipt) str {
-	return "AION_INFER_RECEIPT_V1|" + r.model_hash + "|" + r.prompt_hash + "|" +
-		i64_to_str(r.token_in) + "|" + i64_to_str(r.pos) + "|" + i64_to_str(r.out_token) + "|" + r.trace_root
+	return "AION_INFER_RECEIPT_V1|" + r.ModelHash + "|" + r.PromptHash + "|" +
+		i64_to_str(r.TokenIn) + "|" + i64_to_str(r.Pos) + "|" + i64_to_str(r.OutToken) + "|" + r.TraceRoot
 }
 
-// sign_inference_receipt attaches the worker's Ed25519 public key and signature to an InferenceReceipt.
-func sign_inference_receipt(r InferenceReceipt, seed_hex str) InferenceReceipt {
+// SignInferenceReceipt attaches the worker's Ed25519 public key and signature to an InferenceReceipt.
+func SignInferenceReceipt(r InferenceReceipt, seed_hex str) InferenceReceipt {
 	pub := ed25519_pubkey(seed_hex)
 	sig := ed25519_sign(seed_hex, receipt_sign_payload(r))
 	return InferenceReceipt{
-		model_hash:   r.model_hash,
-		prompt_hash:  r.prompt_hash,
-		token_in:     r.token_in,
-		pos:          r.pos,
-		out_token:    r.out_token,
-		embed_hash:   r.embed_hash,
-		layer_hashes: r.layer_hashes,
-		logits_hash:  r.logits_hash,
-		trace_root:   r.trace_root,
-		worker_pub:   pub,
-		sig_hex:      sig,
+		ModelHash:   r.ModelHash,
+		PromptHash:  r.PromptHash,
+		TokenIn:     r.TokenIn,
+		Pos:          r.Pos,
+		OutToken:    r.OutToken,
+		EmbedHash:   r.EmbedHash,
+		LayerHashes: r.LayerHashes,
+		LogitsHash:  r.LogitsHash,
+		TraceRoot:   r.TraceRoot,
+		WorkerPub:   pub,
+		SigHex:      sig,
 	}
 }
 
-// verify_inference_receipt recomputes the Merkle trace root and verifies the worker's Ed25519 signature.
-func verify_inference_receipt(r InferenceReceipt) bool {
-	want_root := compute_trace_root(r.model_hash, r.prompt_hash, r.token_in, r.pos, r.embed_hash, r.layer_hashes, r.logits_hash, r.out_token)
-	if want_root != r.trace_root {
+// VerifyInferenceReceipt recomputes the Merkle trace root and verifies the worker's Ed25519 signature.
+func VerifyInferenceReceipt(r InferenceReceipt) bool {
+	want_root := ComputeTraceRoot(r.ModelHash, r.PromptHash, r.TokenIn, r.Pos, r.EmbedHash, r.LayerHashes, r.LogitsHash, r.OutToken)
+	if want_root != r.TraceRoot {
 		return false
 	}
-	return ed25519_verify(r.worker_pub, receipt_sign_payload(r), r.sig_hex) == 1
+	return ed25519_verify(r.WorkerPub, receipt_sign_payload(r), r.SigHex) == 1
 }
 
 // Full single-token verifiable forward pass returning `(logits, signed_receipt)`.
-func forward_with_receipt(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut seq SeqKVTable, token_id i64, pos i64, model_hash str, prompt_hash str, worker_seed str) ([]f32, InferenceReceipt) {
-	h0 := model_embed_token(m, token_id, pos)
-	eh := hash_f32_bits(h0)
-	h_out, lhashes := model_forward_layer_range(gpu, m, 0, m.cfg.n_layers, mut kv, mut seq, h0, pos)
-	logits := model_final_logits(gpu, m, h_out)
-	lh := hash_f32_bits(logits)
-	tok := argmax_logits(logits)
-	troot := compute_trace_root(model_hash, prompt_hash, token_id, pos, eh, lhashes, lh, tok)
+func ForwardWithReceipt(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut seq SeqKVTable, token_id i64, pos i64, model_hash str, prompt_hash str, worker_seed str) ([]f32, InferenceReceipt) {
+	h0 := ModelEmbedToken(m, token_id, pos)
+	eh := HashF32Bits(h0)
+	h_out, lhashes := ModelForwardLayerRange(gpu, m, 0, m.Cfg.NLayers, mut kv, mut seq, h0, pos)
+	logits := ModelFinalLogits(gpu, m, h_out)
+	lh := HashF32Bits(logits)
+	tok := ArgmaxLogits(logits)
+	troot := ComputeTraceRoot(model_hash, prompt_hash, token_id, pos, eh, lhashes, lh, tok)
 	r := InferenceReceipt{
-		model_hash:   model_hash,
-		prompt_hash:  prompt_hash,
-		token_in:     token_id,
-		pos:          pos,
-		out_token:    tok,
-		embed_hash:   eh,
-		layer_hashes: lhashes,
-		logits_hash:  lh,
-		trace_root:   troot,
-		worker_pub:   "",
-		sig_hex:      "",
+		ModelHash:   model_hash,
+		PromptHash:  prompt_hash,
+		TokenIn:     token_id,
+		Pos:          pos,
+		OutToken:    tok,
+		EmbedHash:   eh,
+		LayerHashes: lhashes,
+		LogitsHash:  lh,
+		TraceRoot:   troot,
+		WorkerPub:   "",
+		SigHex:      "",
 	}
-	return logits, sign_inference_receipt(r, worker_seed)
+	return logits, SignInferenceReceipt(r, worker_seed)
 }
 
 // Formally proven midpoint helper for O(log2(L)) bisection over layer hashes.
@@ -462,7 +462,7 @@ func bisect_step(lo i64, hi i64, n i64, mid_matches i64) (i64, i64)
 // Zero-ZK interactive dispute bisection: given two per-layer hash arrays of equal length L > 0,
 // finds the EXACT first layer index `k` where they diverge in O(log2(L)) comparisons.
 // Returns `(-1, steps)` if all layers match.
-func bisect_dispute_layer(hashes_a []str, hashes_b []str) (i64, i64)
+func BisectDisputeLayer(hashes_a []str, hashes_b []str) (i64, i64)
 	requires len(hashes_a) == len(hashes_b) && len(hashes_a) > 0
 	ensures  r0 >= -1 && r0 < len(hashes_a) && r1 >= 1
 {
@@ -508,7 +508,7 @@ func bisect_dispute_layer(hashes_a []str, hashes_b []str) (i64, i64)
 }
 
 // Deterministic SHA-256 commitment of a single layer's KV cache prefix over positions [0..pos-1].
-func hash_kv_layer(kv PagedKVCache, seq SeqKVTable, layer i64, pos i64) str {
+func HashKvLayer(kv PagedKVCache, seq SeqKVTable, layer i64, pos i64) str {
 	if pos <= 0 || layer < 0 || layer >= kv.n_layers {
 		return sha256_hex("KV_EMPTY")
 	}
@@ -518,7 +518,7 @@ func hash_kv_layer(kv PagedKVCache, seq SeqKVTable, layer i64, pos i64) str {
 	var out_i i64 = 0
 	var t i64 = 0
 	for t < pos {
-		slot := kv_read_slot(kv, seq, t)
+		slot := KvReadSlot(kv, seq, t)
 		if slot >= 0 {
 			base := (layer * total_slots + slot) * kv_dim
 			var j i64 = 0
@@ -538,23 +538,23 @@ func hash_kv_layer(kv PagedKVCache, seq SeqKVTable, layer i64, pos i64) str {
 		}
 		t = t + 1
 	}
-	return hash_f32_bits(buf)
+	return HashF32Bits(buf)
 }
 
 // Committed single-layer fraud adjudicator:
-// 1. Verifies `hash_f32_bits(h_in) == expected_in_hash` (rejecting bogus/forged input activations with -1).
-// 2. When `len(expected_kv_hash) > 0`, verifies `hash_kv_layer(kv, seq, k, pos) == expected_kv_hash` (rejecting tampered KV with -2).
+// 1. Verifies `HashF32Bits(h_in) == expected_in_hash` (rejecting bogus/forged input activations with -1).
+// 2. When `len(expected_kv_hash) > 0`, verifies `HashKvLayer(kv, seq, k, pos) == expected_kv_hash` (rejecting tampered KV with -2).
 // 3. Re-runs ONLY disputed layer `k` under deterministic IEEE-754 matmul and returns:
 //    0 = both honest, 1 = A honest / B cheated, 2 = B honest / A cheated, 3 = both cheated.
-func verify_single_layer_fraud_committed(gpu GPU, m TransformerModel, k i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64, expected_in_hash str, expected_kv_hash str, claim_a_hash str, claim_b_hash str) i64 {
-	if hash_f32_bits(h_in) != expected_in_hash {
+func VerifySingleLayerFraudCommitted(gpu GPU, m TransformerModel, k i64, mut kv PagedKVCache, mut seq SeqKVTable, h_in []f32, pos i64, expected_in_hash str, expected_kv_hash str, claim_a_hash str, claim_b_hash str) i64 {
+	if HashF32Bits(h_in) != expected_in_hash {
 		return -1
 	}
-	if len(expected_kv_hash) > 0 && hash_kv_layer(kv, seq, k, pos) != expected_kv_hash {
+	if len(expected_kv_hash) > 0 && HashKvLayer(kv, seq, k, pos) != expected_kv_hash {
 		return -2
 	}
 	truth := model_forward_layer(gpu, m, k, mut kv, mut seq, h_in, pos)
-	truth_hash := hash_f32_bits(truth)
+	truth_hash := HashF32Bits(truth)
 	a_ok := truth_hash == claim_a_hash
 	b_ok := truth_hash == claim_b_hash
 	if a_ok && b_ok {
@@ -596,58 +596,58 @@ func ones_f32_vec(n i64) []f32 {
 }
 
 // Builds a deterministic multi-layer GQA + RoPE + QK-Norm + SwiGLU TransformerModel
-// (vocab=64, hidden=16, inter=32, n_heads=4, n_kv_heads=2, head_dim=4).
-func build_verifiable_demo_model(n_layers i64, seed i64) TransformerModel {
+// (vocab=64, hidden=16, inter=32, NHeads=4, NKvHeads=2, HeadDim=4).
+func BuildVerifiableDemoModel(n_layers i64, seed i64) TransformerModel {
 	cfg := ModelConfig{
-		vocab_size:   64,
-		hidden_size:  16,
-		inter_size:   32,
-		n_layers:     n_layers,
-		n_heads:      4,
-		n_kv_heads:   2,
-		head_dim:     4,
-		max_seq_len:  64,
-		rms_eps:      0.00001,
-		rope_theta:   10000.0,
-		use_rope:     1,
-		use_qk_norm:  1,
-		fused_qkv:    0,
-		resid_scale:  1.0,
-		tie_word_emb: 0,
+		VocabSize:   64,
+		HiddenSize:  16,
+		InterSize:   32,
+		NLayers:     n_layers,
+		NHeads:      4,
+		NKvHeads:   2,
+		HeadDim:     4,
+		MaxSeqLen:  64,
+		RmsEps:      0.00001,
+		RopeTheta:   10000.0,
+		UseRope:     1,
+		UseQkNorm:  1,
+		FusedQkv:    0,
+		ResidScale:  1.0,
+		TieWordEmb: 0,
 	}
-	C := cfg.hidden_size
-	I := cfg.inter_size
-	kv_dim := cfg.n_kv_heads * cfg.head_dim
-	tok_emb := make_linear_f32(cfg.vocab_size, C, det_f32_vec(cfg.vocab_size * C, seed + 1, 0.25))
-	lm_head := make_linear_f32(cfg.vocab_size, C, det_f32_vec(cfg.vocab_size * C, seed + 2, 0.25))
+	C := cfg.HiddenSize
+	I := cfg.InterSize
+	kv_dim := cfg.NKvHeads * cfg.HeadDim
+	tok_emb := MakeLinearF32(cfg.VocabSize, C, det_f32_vec(cfg.VocabSize * C, seed + 1, 0.25))
+	lm_head := MakeLinearF32(cfg.VocabSize, C, det_f32_vec(cfg.VocabSize * C, seed + 2, 0.25))
 	var layers []LayerWeights = make([]LayerWeights, 0)
 	var l i64 = 0
 	for l < n_layers {
 		base := seed + (l + 1) * 97
 		lw := LayerWeights{
-			attn_norm: ones_f32_vec(C),
-			ffn_norm:  ones_f32_vec(C),
-			q_norm:    ones_f32_vec(cfg.head_dim),
-			k_norm:    ones_f32_vec(cfg.head_dim),
-			wqkv:      make_linear_f32(0, 0, make([]f32, 0)),
-			wq:        make_linear_f32(C, C, det_f32_vec(C * C, base + 1, 0.2)),
-			wk:        make_linear_f32(kv_dim, C, det_f32_vec(kv_dim * C, base + 2, 0.2)),
-			wv:        make_linear_f32(kv_dim, C, det_f32_vec(kv_dim * C, base + 3, 0.2)),
-			wo:        make_linear_f32(C, C, det_f32_vec(C * C, base + 4, 0.2)),
-			w_gate:    make_linear_f32(I, C, det_f32_vec(I * C, base + 5, 0.2)),
-			w_up:      make_linear_f32(I, C, det_f32_vec(I * C, base + 6, 0.2)),
-			w_down:    make_linear_f32(C, I, det_f32_vec(C * I, base + 7, 0.2)),
+			AttnNorm: ones_f32_vec(C),
+			FfnNorm:  ones_f32_vec(C),
+			QNorm:    ones_f32_vec(cfg.HeadDim),
+			KNorm:    ones_f32_vec(cfg.HeadDim),
+			Wqkv:      MakeLinearF32(0, 0, make([]f32, 0)),
+			Wq:        MakeLinearF32(C, C, det_f32_vec(C * C, base + 1, 0.2)),
+			Wk:        MakeLinearF32(kv_dim, C, det_f32_vec(kv_dim * C, base + 2, 0.2)),
+			Wv:        MakeLinearF32(kv_dim, C, det_f32_vec(kv_dim * C, base + 3, 0.2)),
+			Wo:        MakeLinearF32(C, C, det_f32_vec(C * C, base + 4, 0.2)),
+			WGate:    MakeLinearF32(I, C, det_f32_vec(I * C, base + 5, 0.2)),
+			WUp:      MakeLinearF32(I, C, det_f32_vec(I * C, base + 6, 0.2)),
+			WDown:    MakeLinearF32(C, I, det_f32_vec(C * I, base + 7, 0.2)),
 		}
 		push(mut layers, lw)
 		l = l + 1
 	}
 	return TransformerModel{
-		cfg:        cfg,
-		tok_emb:    tok_emb,
-		pos_emb:    make([]f32, 0),
-		layers:     layers,
-		final_norm: ones_f32_vec(C),
-		lm_head:    lm_head,
+		Cfg:        cfg,
+		TokEmb:    tok_emb,
+		PosEmb:    make([]f32, 0),
+		Layers:     layers,
+		FinalNorm: ones_f32_vec(C),
+		LmHead:    lm_head,
 	}
 }
 

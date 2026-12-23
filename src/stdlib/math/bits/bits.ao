@@ -3,7 +3,7 @@ package bits
 // Certified zero-GC `std/math/bits`: bit counting, manipulation, rotation,
 // reversal, and carry-preserving arithmetic matching Go's `math/bits` (0 leaks).
 
-func leading_zeros64(x u64) i64
+func LeadingZeros64(x u64) i64
     ensures result >= 0
     ensures result <= 64
 {
@@ -38,7 +38,7 @@ func leading_zeros64(x u64) i64
     return n
 }
 
-func trailing_zeros64(x u64) i64
+func TrailingZeros64(x u64) i64
     ensures result >= 0
     ensures result <= 64
 {
@@ -73,7 +73,7 @@ func trailing_zeros64(x u64) i64
     return n
 }
 
-func ones_count64(x u64) i64
+func OnesCount64(x u64) i64
     ensures result >= 0
     ensures result <= 64
 {
@@ -94,11 +94,11 @@ func ones_count64(x u64) i64
     return cnt
 }
 
-func len64(x u64) i64
+func Len64(x u64) i64
     ensures result >= 0
     ensures result <= 64
 {
-    var r i64 = 64 - leading_zeros64(x)
+    var r i64 = 64 - LeadingZeros64(x)
     if r < 0 {
         return 0
     }
@@ -108,7 +108,7 @@ func len64(x u64) i64
     return r
 }
 
-func rotate_left64(x u64, k i64) u64 {
+func RotateLeft64(x u64, k i64) u64 {
     var s i64 = k & 63
     if s == 0 {
         return x
@@ -116,7 +116,7 @@ func rotate_left64(x u64, k i64) u64 {
     return (x << u64(s)) | (x >> u64(64 - s))
 }
 
-func reverse_bytes64(x u64) u64 {
+func ReverseBytes64(x u64) u64 {
     var b0 u64 = (x & u64(0xFF)) << u64(56)
     var b1 u64 = ((x >> u64(8)) & u64(0xFF)) << u64(48)
     var b2 u64 = ((x >> u64(16)) & u64(0xFF)) << u64(40)
@@ -128,7 +128,7 @@ func reverse_bytes64(x u64) u64 {
     return b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7
 }
 
-func reverse64(x u64) u64 {
+func Reverse64(x u64) u64 {
     var v u64 = x
     var out u64 = u64(0)
     var i i64 = 0
@@ -140,11 +140,11 @@ func reverse64(x u64) u64 {
     return out
 }
 
-func leading_zeros32(x u32) i64
+func LeadingZeros32(x u32) i64
     ensures result >= 0
     ensures result <= 32
 {
-    var z i64 = leading_zeros64(u64(x)) - 32
+    var z i64 = LeadingZeros64(u64(x)) - 32
     if z < 0 {
         return 0
     }
@@ -154,14 +154,14 @@ func leading_zeros32(x u32) i64
     return z
 }
 
-func trailing_zeros32(x u32) i64
+func TrailingZeros32(x u32) i64
     ensures result >= 0
     ensures result <= 32
 {
     if x == u32(0) {
         return 32
     }
-    var z i64 = trailing_zeros64(u64(x))
+    var z i64 = TrailingZeros64(u64(x))
     if z < 0 {
         return 0
     }
@@ -171,11 +171,11 @@ func trailing_zeros32(x u32) i64
     return z
 }
 
-func ones_count32(x u32) i64
+func OnesCount32(x u32) i64
     ensures result >= 0
     ensures result <= 32
 {
-    var c i64 = ones_count64(u64(x))
+    var c i64 = OnesCount64(u64(x))
     if c < 0 {
         return 0
     }
@@ -185,11 +185,11 @@ func ones_count32(x u32) i64
     return c
 }
 
-func len32(x u32) i64
+func Len32(x u32) i64
     ensures result >= 0
     ensures result <= 32
 {
-    var r i64 = 32 - leading_zeros32(x)
+    var r i64 = 32 - LeadingZeros32(x)
     if r < 0 {
         return 0
     }
@@ -199,7 +199,7 @@ func len32(x u32) i64
     return r
 }
 
-func rotate_left32(x u32, k i64) u32 {
+func RotateLeft32(x u32, k i64) u32 {
     var s i64 = k & 31
     if s == 0 {
         return x
@@ -209,7 +209,7 @@ func rotate_left32(x u32, k i64) u32 {
     return u32(r)
 }
 
-func reverse_bytes32(x u32) u32 {
+func ReverseBytes32(x u32) u32 {
     var v u64 = u64(x)
     var b0 u64 = (v & u64(0xFF)) << u64(24)
     var b1 u64 = ((v >> u64(8)) & u64(0xFF)) << u64(16)
@@ -218,11 +218,11 @@ func reverse_bytes32(x u32) u32 {
     return u32(b0 | b1 | b2 | b3)
 }
 
-func ones_count8(x u8) i64
+func OnesCount8(x u8) i64
     ensures result >= 0
     ensures result <= 8
 {
-    var c i64 = ones_count64(u64(x))
+    var c i64 = OnesCount64(u64(x))
     if c < 0 {
         return 0
     }
@@ -232,7 +232,7 @@ func ones_count8(x u8) i64
     return c
 }
 
-func reverse8(x u8) u8 {
+func Reverse8(x u8) u8 {
     var v u64 = u64(x)
     var out u64 = u64(0)
     var i i64 = 0
@@ -244,9 +244,9 @@ func reverse8(x u8) u8 {
     return u8(out)
 }
 
-// add64 returns the sum with carry of x, y and carry: sum = x + y + carry.
+// Add64 returns the sum with carry of x, y and carry: sum = x + y + carry.
 // The carry input must be 0 or 1.
-func add64(x u64, y u64, carry u64) (u64, u64) {
+func Add64(x u64, y u64, carry u64) (u64, u64) {
     var s1 u64 = u64(wrap_add(i64(x), i64(y)))
     var c1 u64 = u64(0)
     if s1 < x {
@@ -260,9 +260,9 @@ func add64(x u64, y u64, carry u64) (u64, u64) {
     return sum, c1 | c2
 }
 
-// sub64 returns the difference of x, y and borrow b: diff = x - y - b.
+// Sub64 returns the difference of x, y and borrow b: diff = x - y - b.
 // The borrow input b must be 0 or 1.
-func sub64(x u64, y u64, b u64) (u64, u64) {
+func Sub64(x u64, y u64, b u64) (u64, u64) {
     var d1 u64 = u64(wrap_sub(i64(x), i64(y)))
     var b1 u64 = u64(0)
     if x < y {

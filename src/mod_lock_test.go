@@ -45,7 +45,7 @@ func TestModLockGetTidyVerifyAndTamper(t *testing.T) {
 	}
 	v1Src := `package mathx
 
-func scale_safe(x i64) i64
+func ScaleSafe(x i64) i64
     requires x >= 0 && x <= 100000
     ensures result == x + 5
 {
@@ -64,7 +64,7 @@ func scale_safe(x i64) i64
 	// Add v0.2.0 commit and tag.
 	v2Src := `package mathx
 
-func scale_safe(x i64) i64
+func ScaleSafe(x i64) i64
     requires x >= 0 && x <= 100000
     ensures result == x * 3
 {
@@ -125,7 +125,7 @@ import "example.com/safemath/mathx"
 
 func main(o OS) i64 {
     io := o.io()
-    v := mathx.scale_safe(10)
+    v := mathx.ScaleSafe(10)
     _ = io.println("VAL=" + i64_to_str(v))
     return 0
 }

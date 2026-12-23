@@ -1,57 +1,57 @@
 package time
 
 func test_time_durations() {
-    assert(from_seconds(3) == 3000000000, "from_seconds")
-    assert(from_millis(250) == 250000000, "from_millis")
+    assert(FromSeconds(3) == 3000000000, "from_seconds")
+    assert(FromMillis(250) == 250000000, "from_millis")
     assert(elapsed_nonneg(100, 350) == 250, "elapsed")
     assert(clamp_nonneg(-50) == 0 && clamp_nonneg(42) == 42, "clamp_nonneg")
-    assert(format_duration(0) == "0s", "fmt 0")
-    assert(format_duration(500) == "500ns", "fmt ns")
-    assert(format_duration(25000) == "25us", "fmt us")
-    assert(format_duration(42000000) == "42ms", "fmt ms")
-    assert(format_duration(5000000000) == "5s", "fmt s")
-    assert(format_duration(-2000000) == "-2ms", "fmt neg")
+    assert(FormatDuration(0) == "0s", "fmt 0")
+    assert(FormatDuration(500) == "500ns", "fmt ns")
+    assert(FormatDuration(25000) == "25us", "fmt us")
+    assert(FormatDuration(42000000) == "42ms", "fmt ms")
+    assert(FormatDuration(5000000000) == "5s", "fmt s")
+    assert(FormatDuration(-2000000) == "-2ms", "fmt neg")
 }
 
 func test_civil_calendar_and_rfc3339() {
     // Unix epoch 1970-01-01T00:00:00Z (Thursday = 4)
-    ep := from_unix(0, 0)
-    assert(ep.year == 1970 && ep.month == 1 && ep.day == 1, "epoch date")
-    assert(ep.weekday() == 4, "epoch Thursday")
-    assert(ep.format_rfc3339() == "1970-01-01T00:00:00Z", "epoch rfc3339")
-    assert(ep.unix() == 0, "epoch unix 0")
+    ep := FromUnix(0, 0)
+    assert(ep.Year == 1970 && ep.Month == 1 && ep.Day == 1, "epoch date")
+    assert(ep.Weekday() == 4, "epoch Thursday")
+    assert(ep.FormatRfc3339() == "1970-01-01T00:00:00Z", "epoch rfc3339")
+    assert(ep.Unix() == 0, "epoch unix 0")
 
     // Leap years
-    assert(is_leap_year(2000) && is_leap_year(2024) && !is_leap_year(1900) && !is_leap_year(2026), "leap years")
-    assert(days_in_month(2024, 2) == 29 && days_in_month(2026, 2) == 28, "feb days")
+    assert(IsLeapYear(2000) && IsLeapYear(2024) && !IsLeapYear(1900) && !IsLeapYear(2026), "leap years")
+    assert(DaysInMonth(2024, 2) == 29 && DaysInMonth(2026, 2) == 28, "feb days")
 
     // Known timestamp: 2026-12-08T03:00:00Z -> parse + timezone offset normalization
-    dt, ok := parse_rfc3339("2026-12-08T11:00:00+08:00")
+    dt, ok := ParseRfc3339("2026-12-08T11:00:00+08:00")
     assert(ok, "parse rfc3339 +08:00")
-    assert(dt.format_rfc3339() == "2026-12-08T03:00:00Z", "normalized to UTC")
-    rt := from_unix(dt.unix(), 0)
-    assert(rt.format_rfc3339() == "2026-12-08T03:00:00Z", "unix roundtrip")
+    assert(dt.FormatRfc3339() == "2026-12-08T03:00:00Z", "normalized to UTC")
+    rt := FromUnix(dt.Unix(), 0)
+    assert(rt.FormatRfc3339() == "2026-12-08T03:00:00Z", "unix roundtrip")
 
     // Pre-1970 negative timestamp: 1969-12-31T23:59:59Z == -1
-    pre := from_unix(-1, 0)
-    assert(pre.format_rfc3339() == "1969-12-31T23:59:59Z" && pre.unix() == -1, "pre-1970 roundtrip")
+    pre := FromUnix(-1, 0)
+    assert(pre.FormatRfc3339() == "1969-12-31T23:59:59Z" && pre.Unix() == -1, "pre-1970 roundtrip")
 
     // Invalid dates rejected
-    _, bad_feb := parse_rfc3339("2026-02-29T00:00:00Z")
+    _, bad_feb := ParseRfc3339("2026-02-29T00:00:00Z")
     assert(!bad_feb, "non-leap Feb 29 rejected")
 }
 
 func test_instant_arithmetic() {
-    var a Instant = instant_from_ms(1000)
-    var b Instant = instant_add_ms(a, 250)
-    assert(instant_is_before(a, b), "a before b")
-    assert(!instant_is_before(b, a), "b not before a")
-    assert(instant_duration_since(b, a) == 250, "duration_since 250ms")
-    assert(instant_duration_since(a, b) == 0, "duration_since clamps to 0")
+    var a Instant = InstantFromMs(1000)
+    var b Instant = InstantAddMs(a, 250)
+    assert(InstantIsBefore(a, b), "a before b")
+    assert(!InstantIsBefore(b, a), "b not before a")
+    assert(InstantDurationSince(b, a) == 250, "duration_since 250ms")
+    assert(InstantDurationSince(a, b) == 0, "duration_since clamps to 0")
     assert(clamp_ticker_ms(0) == 1 && clamp_ticker_ms(50) == 50, "clamp_ticker_ms")
 }
 
 func test_format_duration_limits() {
-    assert(format_duration(-9223372036854775807 - 1) == "-9223372036s", "smallest i64")
-    assert(format_duration(9223372036854775807) == "9223372036s", "largest i64")
+    assert(FormatDuration(-9223372036854775807 - 1) == "-9223372036s", "smallest i64")
+    assert(FormatDuration(9223372036854775807) == "9223372036s", "largest i64")
 }

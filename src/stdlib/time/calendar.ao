@@ -11,16 +11,16 @@ const (
 )
 
 type DateTime struct {
-    year    i64
-    month   i64
-    day     i64
-    hour    i64
-    minute  i64
-    second  i64
-    nanosec i64
+    Year    i64
+    Month   i64
+    Day     i64
+    Hour    i64
+    Minute  i64
+    Second  i64
+    Nanosec i64
 }
 
-func is_leap_year(y i64) bool {
+func IsLeapYear(y i64) bool {
     if (y % 400) == 0 {
         return true
     }
@@ -30,7 +30,7 @@ func is_leap_year(y i64) bool {
     return (y % 4) == 0
 }
 
-func days_in_month(y i64, m i64) i64
+func DaysInMonth(y i64, m i64) i64
     ensures result >= 0
     ensures result <= 31
 {
@@ -38,7 +38,7 @@ func days_in_month(y i64, m i64) i64
         return 0
     }
     if m == 2 {
-        if is_leap_year(y) {
+        if IsLeapYear(y) {
             return 29
         }
         return 28
@@ -112,7 +112,7 @@ func civil_from_days(z i64) (i64, i64, i64) {
     return y, m, d
 }
 
-func from_unix(sec i64, nsec i64) DateTime {
+func FromUnix(sec i64, nsec i64) DateTime {
     var days i64 = floor_div(sec, SECONDS_PER_DAY)
     var sod i64 = floor_mod(sec, SECONDS_PER_DAY)
     y, m, d := civil_from_days(days)
@@ -120,24 +120,24 @@ func from_unix(sec i64, nsec i64) DateTime {
     var rem i64 = sod % SECONDS_PER_HOUR
     var min i64 = rem / SECONDS_PER_MINUTE
     var s i64 = rem % SECONDS_PER_MINUTE
-    return DateTime{year: y, month: m, day: d, hour: h, minute: min, second: s, nanosec: nsec}
+    return DateTime{Year: y, Month: m, Day: d, Hour: h, Minute: min, Second: s, Nanosec: nsec}
 }
 
-func (dt DateTime) unix() i64 {
-    var days i64 = days_from_civil(dt.year, dt.month, dt.day)
-    return days * SECONDS_PER_DAY + dt.hour * SECONDS_PER_HOUR + dt.minute * SECONDS_PER_MINUTE + dt.second
+func (dt DateTime) Unix() i64 {
+    var days i64 = days_from_civil(dt.Year, dt.Month, dt.Day)
+    return days * SECONDS_PER_DAY + dt.Hour * SECONDS_PER_HOUR + dt.Minute * SECONDS_PER_MINUTE + dt.Second
 }
 
-func (dt DateTime) unix_millis() i64 {
-    return dt.unix() * 1000 + dt.nanosec / 1000000
+func (dt DateTime) UnixMillis() i64 {
+    return dt.Unix() * 1000 + dt.Nanosec / 1000000
 }
 
-// weekday returns 0=Sunday, 1=Monday, ..., 6=Saturday (1970-01-01 was Thursday = 4).
-func (dt DateTime) weekday() i64
+// Weekday returns 0=Sunday, 1=Monday, ..., 6=Saturday (1970-01-01 was Thursday = 4).
+func (dt DateTime) Weekday() i64
     ensures result >= 0
     ensures result <= 6
 {
-    var days i64 = days_from_civil(dt.year, dt.month, dt.day)
+    var days i64 = days_from_civil(dt.Year, dt.Month, dt.Day)
     var w i64 = floor_mod(days + 4, 7)
     if w < 0 {
         return 0
@@ -148,8 +148,8 @@ func (dt DateTime) weekday() i64
     return w
 }
 
-func (dt DateTime) add_seconds(delta i64) DateTime {
-    return from_unix(dt.unix() + delta, dt.nanosec)
+func (dt DateTime) AddSeconds(delta i64) DateTime {
+    return FromUnix(dt.Unix() + delta, dt.Nanosec)
 }
 
 func pad2(v i64) str {
@@ -168,9 +168,9 @@ func pad4(v i64) str {
     return s
 }
 
-func (dt DateTime) format_rfc3339() str {
-    return pad4(dt.year) + "-" + pad2(dt.month) + "-" + pad2(dt.day) +
-        "T" + pad2(dt.hour) + ":" + pad2(dt.minute) + ":" + pad2(dt.second) + "Z"
+func (dt DateTime) FormatRfc3339() str {
+    return pad4(dt.Year) + "-" + pad2(dt.Month) + "-" + pad2(dt.Day) +
+        "T" + pad2(dt.Hour) + ":" + pad2(dt.Minute) + ":" + pad2(dt.Second) + "Z"
 }
 
 func parse_digits(s str, off i64, width i64) (i64, bool) {
@@ -190,8 +190,8 @@ func parse_digits(s str, off i64, width i64) (i64, bool) {
     return acc, true
 }
 
-// parse_rfc3339 parses "YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DDTHH:MM:SS±HH:MM" into UTC DateTime.
-func parse_rfc3339(s str) (DateTime, bool) {
+// ParseRfc3339 parses "YYYY-MM-DDTHH:MM:SSZ" or "YYYY-MM-DDTHH:MM:SS±HH:MM" into UTC DateTime.
+func ParseRfc3339(s str) (DateTime, bool) {
     var n i64 = len(s)
     if n < 20 {
         return DateTime{}, false
@@ -215,7 +215,7 @@ func parse_rfc3339(s str) (DateTime, bool) {
     if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
         return DateTime{}, false
     }
-    if m < 1 || m > 12 || d < 1 || d > days_in_month(y, m) || h > 23 || min > 59 || sec > 59 {
+    if m < 1 || m > 12 || d < 1 || d > DaysInMonth(y, m) || h > 23 || min > 59 || sec > 59 {
         return DateTime{}, false
     }
     var pos i64 = 19
@@ -262,27 +262,27 @@ func parse_rfc3339(s str) (DateTime, bool) {
     } else {
         return DateTime{}, false
     }
-    var base DateTime = DateTime{year: y, month: m, day: d, hour: h, minute: min, second: sec, nanosec: nsec}
+    var base DateTime = DateTime{Year: y, Month: m, Day: d, Hour: h, Minute: min, Second: sec, Nanosec: nsec}
     if tz_off != 0 {
-        return from_unix(base.unix() - tz_off, nsec), true
+        return FromUnix(base.Unix() - tz_off, nsec), true
     }
     return base, true
 }
 
 // --- Capability-Gated Wall-Clock Operations (`Clock` ticket) ---
 
-func now_ms(clk Clock) i64 {
+func NowMs(clk Clock) i64 {
     return clk.now_ms()
 }
 
-func sleep_ms(clk Clock, ms i64) i64 {
+func SleepMs(clk Clock, ms i64) i64 {
     if ms <= 0 {
         return 0
     }
     return clk.sleep_ms(ms)
 }
 
-func since_ms(clk Clock, start_ms i64) i64 {
+func SinceMs(clk Clock, start_ms i64) i64 {
     var now i64 = clk.now_ms()
     if now < start_ms {
         return 0

@@ -113,7 +113,7 @@ func main() i64 {
     steps, pok := aionvm.prove_key(app.vm, "r/counter/count")
     var pvalid i64 = 0
     if pok == 1 {
-        pvalid = avl.verify_proof(b3.header.app_hash, "r/counter/count", "40", steps)
+        pvalid = avl.VerifyProof(b3.header.app_hash, "r/counter/count", "40", steps)
     }
 
     // Independent BFT2 chain verification (heights, prev_hash, block_hash, validator Ed25519 commit sigs)

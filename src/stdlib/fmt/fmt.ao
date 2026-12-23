@@ -25,22 +25,22 @@ func next_arg_index(idx i64) i64
     return n
 }
 
-func sprint_i64(v i64) str {
+func SprintI64(v i64) str {
     return i64_to_str(v)
 }
 
-func sprint_bool(b bool) str {
+func SprintBool(b bool) str {
     if b {
         return "true"
     }
     return "false"
 }
 
-func sprint_kv(k str, v str) str {
+func SprintKv(k str, v str) str {
     return k + "=" + v
 }
 
-func sprintf(tmpl str, args []str) str {
+func Sprintf(tmpl str, args []str) str {
     var out []u8 = make([]u8, 0)
     n := len(tmpl)
     nargs := len(args)
@@ -82,52 +82,52 @@ func sprintf(tmpl str, args []str) str {
     return bytes_to_str(out)
 }
 
-func sprintf1(tmpl str, a0 str) str {
+func Sprintf1(tmpl str, a0 str) str {
     var args []str = make([]str, 0)
     push(mut args, a0)
-    return sprintf(tmpl, args)
+    return Sprintf(tmpl, args)
 }
 
-func sprintf2(tmpl str, a0 str, a1 str) str {
+func Sprintf2(tmpl str, a0 str, a1 str) str {
     var args []str = make([]str, 0)
     push(mut args, a0)
     push(mut args, a1)
-    return sprintf(tmpl, args)
+    return Sprintf(tmpl, args)
 }
 
-func sprintf3(tmpl str, a0 str, a1 str, a2 str) str {
+func Sprintf3(tmpl str, a0 str, a1 str, a2 str) str {
     var args []str = make([]str, 0)
     push(mut args, a0)
     push(mut args, a1)
     push(mut args, a2)
-    return sprintf(tmpl, args)
+    return Sprintf(tmpl, args)
 }
 
-func println(s str) i64
+func Println(s str) i64
     ensures result == 0
 {
     print_str(s + "\n")
     return 0
 }
 
-func printf(tmpl str, args []str) i64
+func Printf(tmpl str, args []str) i64
     ensures result == 0
 {
-    print_str(sprintf(tmpl, args))
+    print_str(Sprintf(tmpl, args))
     return 0
 }
 
-func fprintln(io IO, s str) i64
+func Fprintln(io IO, s str) i64
     ensures result == 0
 {
     _ = io.println(s)
     return 0
 }
 
-func fprintf(io IO, tmpl str, args []str) i64
+func Fprintf(io IO, tmpl str, args []str) i64
     ensures result == 0
 {
-    _ = io.print(sprintf(tmpl, args))
+    _ = io.print(Sprintf(tmpl, args))
     return 0
 }
 
@@ -139,7 +139,7 @@ enum FmtArg {
     Bool(bool)
 }
 
-func sprint_hex(v i64, upper bool) str {
+func SprintHex(v i64, upper bool) str {
     if v == 0 {
         return "0"
     }
@@ -177,11 +177,11 @@ func pad_fill(s str, width i64, pad_ch str) str {
     return bytes_to_str(out)
 }
 
-func pad_left(s str, width i64, pad_ch str) str {
+func PadLeft(s str, width i64, pad_ch str) str {
     return pad_fill(s, width, pad_ch) + s
 }
 
-func pad_right(s str, width i64, pad_ch str) str {
+func PadRight(s str, width i64, pad_ch str) str {
     return s + pad_fill(s, width, pad_ch)
 }
 
@@ -190,9 +190,9 @@ func format_arg_spec(arg FmtArg, spec i64) str {
     match arg {
         FmtArg.Int(v) => {
             if spec == 120 {
-                out = sprint_hex(v, false)
+                out = SprintHex(v, false)
             } else if spec == 88 {
-                out = sprint_hex(v, true)
+                out = SprintHex(v, true)
             } else {
                 out = i64_to_str(v)
             }
@@ -205,14 +205,14 @@ func format_arg_spec(arg FmtArg, spec i64) str {
             }
         }
         FmtArg.Bool(b) => {
-            out = sprint_bool(b)
+            out = SprintBool(b)
         }
     }
     return out
 }
 
-// format formats `tmpl` with typed `FmtArg` values supporting `%d`, `%s`, `%q`, `%x`, `%X`, `%t`, `%v`, `%%`.
-func format(tmpl str, args []FmtArg) str {
+// Format formats `tmpl` with typed `FmtArg` values supporting `%d`, `%s`, `%q`, `%x`, `%X`, `%t`, `%v`, `%%`.
+func Format(tmpl str, args []FmtArg) str {
     var out []u8 = make([]u8, 0)
     n := len(tmpl)
     nargs := len(args)

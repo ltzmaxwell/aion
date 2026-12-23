@@ -44,11 +44,11 @@ type Rng struct {
     state u64
 }
 
-func new_seeded(seed u64) Rng {
+func NewSeeded(seed u64) Rng {
     return Rng{state: seed}
 }
 
-func (r mut Rng) next_u64() u64 {
+func (r mut Rng) NextU64() u64 {
     var inc u64 = u64_hl_rand(0x9E3779B9, 0x7F4A7C15)
     r.state = u64(wrap_add(i64(r.state), i64(inc)))
     var z u64 = r.state
@@ -59,44 +59,44 @@ func (r mut Rng) next_u64() u64 {
     return z ^ (z >> u64(31))
 }
 
-func (r mut Rng) next_i64() i64 {
-    return i64(r.next_u64() & u64_hl_rand(0x7FFFFFFF, 0xFFFFFFFF))
+func (r mut Rng) NextI64() i64 {
+    return i64(r.NextU64() & u64_hl_rand(0x7FFFFFFF, 0xFFFFFFFF))
 }
 
-func (r mut Rng) int_n(n i64) i64 {
+func (r mut Rng) IntN(n i64) i64 {
     if n <= 1 {
         return 0
     }
-    return clamp_range_bound(r.next_i64(), n)
+    return clamp_range_bound(r.NextI64(), n)
 }
 
-func (r mut Rng) int_range(lo i64, hi i64) i64 {
+func (r mut Rng) IntRange(lo i64, hi i64) i64 {
     if hi <= lo {
         return lo
     }
     var span i64 = wrap_sub(hi, lo)
     // The range holds more than half of all i64 values: draw until one falls inside.
     if span <= 0 {
-        var v i64 = i64(r.next_u64())
+        var v i64 = i64(r.NextU64())
         for v < lo || v >= hi {
-            v = i64(r.next_u64())
+            v = i64(r.NextU64())
         }
         return v
     }
-    return wrap_add(lo, r.int_n(span))
+    return wrap_add(lo, r.IntN(span))
 }
 
-func (r mut Rng) next_bool() bool {
-    return (r.next_u64() & u64(1)) != u64(0)
+func (r mut Rng) NextBool() bool {
+    return (r.NextU64() & u64(1)) != u64(0)
 }
 
-// next_f64 returns a uniform f64 in [0.0, 1.0) with 53 bits of precision.
-func (r mut Rng) next_f64() f64 {
-    var u u64 = r.next_u64() >> u64(11)
+// NextF64 returns a uniform f64 in [0.0, 1.0) with 53 bits of precision.
+func (r mut Rng) NextF64() f64 {
+    var u u64 = r.NextU64() >> u64(11)
     return f64(u) / 9007199254740992.0
 }
 
-func (r mut Rng) bytes(n i64) []u8
+func (r mut Rng) Bytes(n i64) []u8
     ensures n <= 0 || len(result) == n
 {
     var out []u8 = make([]u8, 0)
@@ -107,7 +107,7 @@ func (r mut Rng) bytes(n i64) []u8
     for i < n
         invariant i >= 0 && i <= n && len(out) == i
     {
-        var w u64 = r.next_u64()
+        var w u64 = r.NextU64()
         var k i64 = 0
         for k < 8 && i < n
             invariant k >= 0 && k <= 8 && i >= 0 && i <= n && len(out) == i
@@ -152,15 +152,15 @@ func format_uuid_v4(raw []u8) str {
     return bytes_to_str(out)
 }
 
-func (r mut Rng) uuid_v4() str {
-    return format_uuid_v4(r.bytes(16))
+func (r mut Rng) UUIDV4() str {
+    return format_uuid_v4(r.Bytes(16))
 }
 
-func shuffle_rng[T](mut r Rng, mut xs []T) {
+func ShuffleRng[T](mut r Rng, mut xs []T) {
     var n i64 = len(xs)
     var i i64 = n - 1
     for i > 0 {
-        var j i64 = r.int_n(i + 1)
+        var j i64 = r.IntN(i + 1)
         var tmp T = xs[i]
         xs[i] = xs[j]
         xs[j] = tmp
@@ -168,35 +168,35 @@ func shuffle_rng[T](mut r Rng, mut xs []T) {
     }
 }
 
-func choice_rng[T](mut r Rng, xs []T) Option[T] {
+func ChoiceRng[T](mut r Rng, xs []T) Option[T] {
     var n i64 = len(xs)
     if n == 0 {
         return Option[T].None
     }
-    return Option[T].Some(xs[r.int_n(n)])
+    return Option[T].Some(xs[r.IntN(n)])
 }
 
 // --- Capability-Gated Helpers (`Rand` & `OS` CSPRNG tickets) ---
 
-func int_n(r Rand, n i64) i64 {
+func IntN(r Rand, n i64) i64 {
     if n <= 1 {
         return 0
     }
     return r.range(0, n)
 }
 
-func int_range(r Rand, lo i64, hi i64) i64 {
+func IntRange(r Rand, lo i64, hi i64) i64 {
     if hi <= lo {
         return lo
     }
     return r.range(lo, hi)
 }
 
-func bool_cap(r Rand) bool {
+func BoolCap(r Rand) bool {
     return (r.next_i64() & 1) != 0
 }
 
-func f64_cap(r Rand) f64 {
+func F64Cap(r Rand) f64 {
     var v i64 = r.next_i64() & 9007199254740991
     return f64(v) / 9007199254740992.0
 }
@@ -225,22 +225,22 @@ func bytes_cap(r Rand, n i64) []u8
     return out
 }
 
-func uuid_v4_cap(r Rand) str {
+func UUIDV4Cap(r Rand) str {
     return format_uuid_v4(bytes_cap(r, 16))
 }
 
-func csprng_bytes(os OS, n i64) []u8 {
+func CsprngBytes(os OS, n i64) []u8 {
     if n <= 0 {
         return make([]u8, 0)
     }
     return os.csprng_bytes(n)
 }
 
-func uuid_v4_crypto(os OS) str {
+func UUIDV4Crypto(os OS) str {
     return format_uuid_v4(os.csprng_bytes(16))
 }
 
-func shuffle[T](r Rand, mut xs []T) {
+func Shuffle[T](r Rand, mut xs []T) {
     var n i64 = len(xs)
     var i i64 = n - 1
     for i > 0 {
@@ -252,7 +252,7 @@ func shuffle[T](r Rand, mut xs []T) {
     }
 }
 
-func choice[T](r Rand, xs []T) Option[T] {
+func Choice[T](r Rand, xs []T) Option[T] {
     var n i64 = len(xs)
     if n == 0 {
         return Option[T].None

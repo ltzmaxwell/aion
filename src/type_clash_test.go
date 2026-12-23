@@ -19,9 +19,9 @@ func TestTypeNameClashRefused(t *testing.T) {
 		}
 		return p
 	}
-	write("aa/aa.ao", "package aa\n\ntype Limits struct {\n\thi i64\n}\n\nfunc one() i64 {\n\treturn 1\n}\n")
-	write("bb/bb.ao", "package bb\n\ntype Limits struct {\n\tlo i64\n\thi i64\n}\n\nfunc two() i64 {\n\treturn 2\n}\n")
-	m := write("main.ao", "package main\n\nimport \"./aa\"\nimport \"./bb\"\n\nfunc main() i64 {\n\treturn aa.one() + bb.two()\n}\n")
+	write("aa/aa.ao", "package aa\n\ntype Limits struct {\n\thi i64\n}\n\nfunc One() i64 {\n\treturn 1\n}\n")
+	write("bb/bb.ao", "package bb\n\ntype Limits struct {\n\tlo i64\n\thi i64\n}\n\nfunc Two() i64 {\n\treturn 2\n}\n")
+	m := write("main.ao", "package main\n\nimport \"./aa\"\nimport \"./bb\"\n\nfunc main() i64 {\n\treturn aa.One() + bb.Two()\n}\n")
 	certs, cleanup, d, err := autoProveDeps(m, nil)
 	if err != nil || d != nil {
 		t.Fatalf("certs: %v %v", err, d)

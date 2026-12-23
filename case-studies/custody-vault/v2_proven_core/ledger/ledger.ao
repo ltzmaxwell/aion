@@ -56,7 +56,7 @@ func apply_transfer(mut balances []i64, from i64, to i64, amount i64) i64
 
 // Batch settlement: processes an arbitrary sequence of custody orders while
 // proving global supply conservation across the entire batch.
-func settle_batch(mut balances []i64, froms []i64, tos []i64, amounts []i64) i64
+func SettleBatch(mut balances []i64, froms []i64, tos []i64, amounts []i64) i64
     requires len(balances) >= 2
     requires len(froms) == len(amounts)
     requires len(tos) == len(amounts)
@@ -89,7 +89,7 @@ func settle_batch(mut balances []i64, froms []i64, tos []i64, amounts []i64) i64
 }
 
 // Counts tenant accounts meeting a minimum reserve threshold.
-func count_funded_accounts(balances []i64, min_bal i64) i64
+func CountFundedAccounts(balances []i64, min_bal i64) i64
     requires len(balances) <= 1000000
     ensures result >= 0 && result <= len(balances)
 {
@@ -109,7 +109,7 @@ func count_funded_accounts(balances []i64, min_bal i64) i64
 }
 
 // Runtime checksum helper for deterministic supply reporting.
-func total_balance(balances []i64) i64
+func TotalBalance(balances []i64) i64
     requires len(balances) <= 1000000
     ensures result >= 0
 {

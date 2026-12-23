@@ -17,13 +17,13 @@ const (
 )
 
 type Error struct {
-    code  i64
-    msg   str
-    cause str
+    Code  i64
+    Msg   str
+    Cause str
 }
 
 type Errorer interface {
-    error() str
+    Error() str
 }
 
 func normalize_code(code i64) i64
@@ -35,120 +35,120 @@ func normalize_code(code i64) i64
     return code
 }
 
-func ok() Error {
-    return Error{code: ERR_OK, msg: "", cause: ""}
+func OK() Error {
+    return Error{Code: ERR_OK, Msg: "", Cause: ""}
 }
 
-func err(message str) Error {
-    return Error{code: ERR_GENERIC, msg: message, cause: ""}
+func Err(message str) Error {
+    return Error{Code: ERR_GENERIC, Msg: message, Cause: ""}
 }
 
-func coded(code i64, message str) Error {
-    return Error{code: normalize_code(code), msg: message, cause: ""}
+func Coded(code i64, message str) Error {
+    return Error{Code: normalize_code(code), Msg: message, Cause: ""}
 }
 
-func eof() Error {
-    return Error{code: ERR_EOF, msg: "EOF", cause: ""}
+func EOF() Error {
+    return Error{Code: ERR_EOF, Msg: "EOF", Cause: ""}
 }
 
-func invalid(message str) Error {
-    return Error{code: ERR_INVALID, msg: message, cause: ""}
+func Invalid(message str) Error {
+    return Error{Code: ERR_INVALID, Msg: message, Cause: ""}
 }
 
-func not_found(message str) Error {
-    return Error{code: ERR_NOT_FOUND, msg: message, cause: ""}
+func NotFound(message str) Error {
+    return Error{Code: ERR_NOT_FOUND, Msg: message, Cause: ""}
 }
 
-func permission(message str) Error {
-    return Error{code: ERR_PERMISSION, msg: message, cause: ""}
+func Permission(message str) Error {
+    return Error{Code: ERR_PERMISSION, Msg: message, Cause: ""}
 }
 
-func closed() Error {
-    return Error{code: ERR_CLOSED, msg: "use of closed resource", cause: ""}
+func Closed() Error {
+    return Error{Code: ERR_CLOSED, Msg: "use of closed resource", Cause: ""}
 }
 
-func short_write() Error {
-    return Error{code: ERR_SHORT_WRITE, msg: "short write", cause: ""}
+func ShortWrite() Error {
+    return Error{Code: ERR_SHORT_WRITE, Msg: "short write", Cause: ""}
 }
 
-func overflow(message str) Error {
-    return Error{code: ERR_OVERFLOW, msg: message, cause: ""}
+func Overflow(message str) Error {
+    return Error{Code: ERR_OVERFLOW, Msg: message, Cause: ""}
 }
 
-func timeout(message str) Error {
-    return Error{code: ERR_TIMEOUT, msg: message, cause: ""}
+func Timeout(message str) Error {
+    return Error{Code: ERR_TIMEOUT, Msg: message, Cause: ""}
 }
 
-func wrap(e Error, ctx str) Error {
-    if e.code == ERR_OK {
-        return Error{code: ERR_OK, msg: "", cause: ""}
+func Wrap(e Error, ctx str) Error {
+    if e.Code == ERR_OK {
+        return Error{Code: ERR_OK, Msg: "", Cause: ""}
     }
-    var orig str = e.cause
+    var orig str = e.Cause
     if len(orig) == 0 {
-        orig = e.msg
+        orig = e.Msg
     }
-    var combined str = ctx + ": " + e.msg
+    var combined str = ctx + ": " + e.Msg
     if len(ctx) == 0 {
-        combined = e.msg
+        combined = e.Msg
     }
-    return Error{code: e.code, msg: combined, cause: orig}
+    return Error{Code: e.Code, Msg: combined, Cause: orig}
 }
 
-func is_ok(e Error) bool
-    ensures !result || e.code == 0
-    ensures result || e.code != 0
+func IsOK(e Error) bool
+    ensures !result || e.Code == 0
+    ensures result || e.Code != 0
 {
-    return e.code == ERR_OK
+    return e.Code == ERR_OK
 }
 
-func is_err(e Error) bool
-    ensures !result || e.code != 0
-    ensures result || e.code == 0
+func IsErr(e Error) bool
+    ensures !result || e.Code != 0
+    ensures result || e.Code == 0
 {
-    return e.code != ERR_OK
+    return e.Code != ERR_OK
 }
 
-func is_eof(e Error) bool
-    ensures !result || e.code == 2
-    ensures result || e.code != 2
+func IsEOF(e Error) bool
+    ensures !result || e.Code == 2
+    ensures result || e.Code != 2
 {
-    return e.code == ERR_EOF
+    return e.Code == ERR_EOF
 }
 
-func is_code(e Error, code i64) bool
-    ensures !result || e.code == code
+func IsCode(e Error, code i64) bool
+    ensures !result || e.Code == code
 {
-    return e.code == code
+    return e.Code == code
 }
 
-func (e Error) is_ok() bool
-    ensures !result || e.code == 0
-    ensures result || e.code != 0
+func (e Error) IsOK() bool
+    ensures !result || e.Code == 0
+    ensures result || e.Code != 0
 {
-    return e.code == ERR_OK
+    return e.Code == ERR_OK
 }
 
-func (e Error) is_err() bool
-    ensures !result || e.code != 0
-    ensures result || e.code == 0
+func (e Error) IsErr() bool
+    ensures !result || e.Code != 0
+    ensures result || e.Code == 0
 {
-    return e.code != ERR_OK
+    return e.Code != ERR_OK
 }
 
-func (e Error) is_eof() bool
-    ensures !result || e.code == 2
-    ensures result || e.code != 2
+func (e Error) IsEOF() bool
+    ensures !result || e.Code == 2
+    ensures result || e.Code != 2
 {
-    return e.code == ERR_EOF
+    return e.Code == ERR_EOF
 }
 
-func (e Error) error() str {
-    return e.msg
+func (e Error) Error() str {
+    return e.Msg
 }
 
-func (e Error) root_cause() str {
-    if len(e.cause) > 0 {
-        return e.cause
+func (e Error) RootCause() str {
+    if len(e.Cause) > 0 {
+        return e.Cause
     }
-    return e.msg
+    return e.Msg
 }

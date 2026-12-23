@@ -2,27 +2,27 @@ package context
 
 func test_context_cancel_deadline_and_select() {
     // 1. Explicit cancellation across threads wakes chan_select immediately
-    c1 := ctx_with_cancel()
-    assert(!ctx_is_done(c1) && ctx_err(c1) == "", "fresh ctx active")
-    assert(ctx_remaining(c1) == -1, "no deadline => -1")
+    c1 := CtxWithCancel()
+    assert(!CtxIsDone(c1) && CtxErr(c1) == "", "fresh ctx active")
+    assert(CtxRemaining(c1) == -1, "no deadline => -1")
 
     canceler := thread_spawn(func() i64 {
         _ = sleep_ms(10)
-        _ = ctx_cancel(c1, "node shutdown")
+        _ = CtxCancel(c1, "node shutdown")
         return 0
     })
     work_ch := make(Chan[i64], 1)
-    idx := chan_select(2000, ctx_done(c1), work_ch)
+    idx := chan_select(2000, CtxDone(c1), work_ch)
     assert(idx == 0, "select woke on ctx_done")
-    assert(ctx_is_done(c1) && ctx_err(c1) == "node shutdown", "ctx canceled with reason")
+    assert(CtxIsDone(c1) && CtxErr(c1) == "node shutdown", "ctx canceled with reason")
     assert(thread_join(canceler) == 0, "join canceler")
 
     // 2. Timeout context expires cleanly without background threads
-    c2 := ctx_with_timeout(20)
-    assert(!ctx_is_done(c2), "timeout ctx initially active")
-    assert(ctx_wait(c2, 500), "ctx_wait observes deadline expiry")
-    assert(ctx_err(c2) == "context deadline exceeded", "deadline exceeded error")
-    assert(ctx_remaining(c2) == 0, "remaining == 0 after expiry")
+    c2 := CtxWithTimeout(20)
+    assert(!CtxIsDone(c2), "timeout ctx initially active")
+    assert(CtxWait(c2, 500), "ctx_wait observes deadline expiry")
+    assert(CtxErr(c2) == "context deadline exceeded", "deadline exceeded error")
+    assert(CtxRemaining(c2) == 0, "remaining == 0 after expiry")
 }
 
 func test_context_parent_child_propagation() {
@@ -30,19 +30,19 @@ func test_context_parent_child_propagation() {
     assert(clamp_deadline(1, 200, 100) == 100, "keeps earlier child deadline")
     assert(clamp_deadline(0, 50, 100) == 100, "no parent deadline")
 
-    parent := ctx_with_cancel()
-    child_a := ctx_with_child(parent)
-    child_b := ctx_with_child(parent)
+    parent := CtxWithCancel()
+    child_a := CtxWithChild(parent)
+    child_b := CtxWithChild(parent)
 
     // Canceling child_a does not cancel parent or child_b
-    assert(ctx_child_cancel(child_a, "worker cancelled"), "cancel child_a")
-    assert(ctx_is_done(child_a.child), "child_a done")
-    assert(!ctx_is_done(parent), "parent still active")
-    assert(!ctx_is_done(child_b.child), "child_b still active")
+    assert(CtxChildCancel(child_a, "worker cancelled"), "cancel child_a")
+    assert(CtxIsDone(child_a.Child), "child_a done")
+    assert(!CtxIsDone(parent), "parent still active")
+    assert(!CtxIsDone(child_b.Child), "child_b still active")
 
     // Canceling parent propagates to child_b
-    assert(ctx_cancel(parent, "parent shutdown"), "cancel parent")
-    assert(ctx_is_done(parent), "parent done")
-    child_c := ctx_with_child(parent)
-    assert(ctx_is_done(child_c.child) && ctx_err(child_c.child) == "parent shutdown", "pre-canceled parent propagates")
+    assert(CtxCancel(parent, "parent shutdown"), "cancel parent")
+    assert(CtxIsDone(parent), "parent done")
+    child_c := CtxWithChild(parent)
+    assert(CtxIsDone(child_c.Child) && CtxErr(child_c.Child) == "parent shutdown", "pre-canceled parent propagates")
 }

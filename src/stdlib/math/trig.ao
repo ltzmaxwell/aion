@@ -1,24 +1,24 @@
 package math
 
 // M77 `std/math` transcendental & IEEE-754 completion:
-// `tan`, `atan`, `atan2`, `asin`, `acos`, `log2`, `log10`, `exp2`, `cbrt`,
-// `sinh`, `cosh`, `tanh`, `frexp`, `ldexp`, `is_finite`.
+// `Tan`, `Atan`, `Atan2`, `Asin`, `Acos`, `Log2`, `Log10`, `Exp2`, `Cbrt`,
+// `Sinh`, `Cosh`, `Tanh`, `Frexp`, `Ldexp`, `IsFinite`.
 
 const (
     HALF_PI = 1.57079632679489661923
     SQRT3 = 1.73205080756887729353
 )
 
-func is_finite(x f64) bool {
-    return !is_nan(x) && !is_inf(x, 0)
+func IsFinite(x f64) bool {
+    return !IsNan(x) && !IsInf(x, 0)
 }
 
-func tan(x f64) f64 {
+func Tan(x f64) f64 {
     return sin(x) / cos(x)
 }
 
-func log2(x f64) f64 {
-    frac, exp := frexp(x)
+func Log2(x f64) f64 {
+    frac, exp := Frexp(x)
     // A power of two has an exact logarithm.
     if frac == 0.5 {
         return f64(exp - 1)
@@ -26,17 +26,17 @@ func log2(x f64) f64 {
     return log(frac) * (1.0 / LN2) + f64(exp)
 }
 
-func log10(x f64) f64 {
+func Log10(x f64) f64 {
     var r f64 = log(x) / LN10
-    var n f64 = round(r)
+    var n f64 = Round(r)
     // A power of ten has a whole logarithm; the division above can miss it by one bit.
-    if abs(r - n) < 1e-9 && pow(10.0, n) == x {
+    if Abs(r - n) < 1e-9 && pow(10.0, n) == x {
         return n
     }
     return r
 }
 
-func exp2(x f64) f64 {
+func Exp2(x f64) f64 {
     return pow(2.0, x)
 }
 
@@ -49,14 +49,14 @@ func half_exp(a f64) f64 {
     return exp(a) * 0.5
 }
 
-func sinh(x f64) f64 {
-    var a f64 = abs(x)
+func Sinh(x f64) f64 {
+    var a f64 = Abs(x)
     if a > 21.0 {
-        return copysign(half_exp(a), x)
+        return Copysign(half_exp(a), x)
     }
     if a > 0.5 {
         var e f64 = exp(a)
-        return copysign((e - 1.0 / e) * 0.5, x)
+        return Copysign((e - 1.0 / e) * 0.5, x)
     }
     // Near zero the two exponentials cancel; this ratio of polynomials (Hart & Cheney) does not.
     var q f64 = x * x
@@ -65,8 +65,8 @@ func sinh(x f64) f64 {
     return x * num / den
 }
 
-func cosh(x f64) f64 {
-    var a f64 = abs(x)
+func Cosh(x f64) f64 {
+    var a f64 = Abs(x)
     if a > 21.0 {
         return half_exp(a)
     }
@@ -74,16 +74,16 @@ func cosh(x f64) f64 {
     return 0.5 * (e + 1.0 / e)
 }
 
-func tanh(x f64) f64 {
-    if x == 0.0 || is_nan(x) {
+func Tanh(x f64) f64 {
+    if x == 0.0 || IsNan(x) {
         return x
     }
-    var a f64 = abs(x)
+    var a f64 = Abs(x)
     if a > 22.0 {
-        return copysign(1.0, x)
+        return Copysign(1.0, x)
     }
     if a >= 0.625 {
-        return copysign(1.0 - 2.0 / (exp(2.0 * a) + 1.0), x)
+        return Copysign(1.0 - 2.0 / (exp(2.0 * a) + 1.0), x)
     }
     // Near zero exp(2x) - 1 loses its digits; this ratio of polynomials (Cephes) does not.
     var q f64 = x * x
@@ -92,13 +92,13 @@ func tanh(x f64) f64 {
     return x + x * q * num / den
 }
 
-// cbrt computes the real cube root of x to full f64 precision via Newton-Raphson.
-func cbrt(x f64) f64 {
-    if is_nan(x) || is_inf(x, 0) || x == 0.0 {
+// Cbrt computes the real cube root of x to full f64 precision via Newton-Raphson.
+func Cbrt(x f64) f64 {
+    if IsNan(x) || IsInf(x, 0) || x == 0.0 {
         return x
     }
     var neg bool = x < 0.0
-    var ax f64 = abs(x)
+    var ax f64 = Abs(x)
     var y f64 = exp(log(ax) / 3.0)
     // 3 Halley/Newton refinement steps to full 53-bit IEEE-754 accuracy
     var i i64 = 0
@@ -112,19 +112,19 @@ func cbrt(x f64) f64 {
     return y
 }
 
-// atan computes arctan(x) in [-pi/2, pi/2] to < 1e-15 accuracy via double range reduction.
-func atan(x f64) f64 {
-    if is_nan(x) || x == 0.0 {
+// Atan computes arctan(x) in [-pi/2, pi/2] to < 1e-15 accuracy via double range reduction.
+func Atan(x f64) f64 {
+    if IsNan(x) || x == 0.0 {
         return x
     }
-    if is_inf(x, 1) {
+    if IsInf(x, 1) {
         return HALF_PI
     }
-    if is_inf(x, -1) {
+    if IsInf(x, -1) {
         return -HALF_PI
     }
     var neg bool = x < 0.0
-    var a f64 = abs(x)
+    var a f64 = Abs(x)
     var invert bool = false
     if a > 1.0 {
         a = 1.0 / a
@@ -160,29 +160,29 @@ func atan(x f64) f64 {
     return sum
 }
 
-func atan2(y f64, x f64) f64 {
-    if is_nan(y) || is_nan(x) {
-        return nan()
+func Atan2(y f64, x f64) f64 {
+    if IsNan(y) || IsNan(x) {
+        return Nan()
     }
     if y == 0.0 {
-        if signbit(x) {
-            return copysign(PI, y)
+        if Signbit(x) {
+            return Copysign(PI, y)
         }
         return y
     }
     if x == 0.0 {
-        return copysign(HALF_PI, y)
+        return Copysign(HALF_PI, y)
     }
-    if is_inf(x, 0) && is_inf(y, 0) {
+    if IsInf(x, 0) && IsInf(y, 0) {
         if x > 0.0 {
-            return copysign(PI / 4.0, y)
+            return Copysign(PI / 4.0, y)
         }
-        return copysign(3.0 * PI / 4.0, y)
+        return Copysign(3.0 * PI / 4.0, y)
     }
-    var q f64 = atan(y / x)
+    var q f64 = Atan(y / x)
     if x < 0.0 {
         // The sign comes from y: y / x may have been rounded to zero.
-        if signbit(y) {
+        if Signbit(y) {
             return q - PI
         }
         return q + PI
@@ -190,12 +190,12 @@ func atan2(y f64, x f64) f64 {
     return q
 }
 
-func asin(x f64) f64 {
+func Asin(x f64) f64 {
     if x == 0.0 {
         return x
     }
-    if is_nan(x) || x < -1.0 || x > 1.0 {
-        return nan()
+    if IsNan(x) || x < -1.0 || x > 1.0 {
+        return Nan()
     }
     if x == 1.0 {
         return HALF_PI
@@ -203,12 +203,12 @@ func asin(x f64) f64 {
     if x == -1.0 {
         return -HALF_PI
     }
-    return atan2(x, sqrt((1.0 - x) * (1.0 + x)))
+    return Atan2(x, sqrt((1.0 - x) * (1.0 + x)))
 }
 
-func acos(x f64) f64 {
-    if is_nan(x) || x < -1.0 || x > 1.0 {
-        return nan()
+func Acos(x f64) f64 {
+    if IsNan(x) || x < -1.0 || x > 1.0 {
+        return Nan()
     }
     if x == 1.0 {
         return 0.0
@@ -216,42 +216,42 @@ func acos(x f64) f64 {
     if x == -1.0 {
         return PI
     }
-    return 2.0 * atan2(sqrt(1.0 - x), sqrt(1.0 + x))
+    return 2.0 * Atan2(sqrt(1.0 - x), sqrt(1.0 + x))
 }
 
-// frexp breaks f into a normalized fraction in [0.5, 1.0) and an integral power of two.
-func frexp(f f64) (f64, i64)
+// Frexp breaks f into a normalized fraction in [0.5, 1.0) and an integral power of two.
+func Frexp(f f64) (f64, i64)
     ensures r1 >= -1074 && r1 <= 1025
 {
-    if f == 0.0 || is_nan(f) || is_inf(f, 0) {
+    if f == 0.0 || IsNan(f) || IsInf(f, 0) {
         return f, 0
     }
-    var neg bool = signbit(f)
-    var x f64 = abs(f)
+    var neg bool = Signbit(f)
+    var x f64 = Abs(f)
     var shift i64 = 0
     // Handle subnormals
     if x < 2.2250738585072014e-308 {
         x = x * 4503599627370496.0 // 2^52
         shift = -52
     }
-    var bits u64 = float64_bits(x)
+    var bits u64 = Float64Bits(x)
     var exp i64 = i64((bits >> u64(52)) & u64(0x7FF)) - 1022 + shift
     // Set exponent to 1022 -> value in [0.5, 1.0)
     var mant_mask u64 = (u64(1) << u64(52)) - u64(1)
     var frac_bits u64 = (bits & mant_mask) | (u64(1022) << u64(52))
-    var frac f64 = float64_from_bits(frac_bits)
+    var frac f64 = Float64FromBits(frac_bits)
     if neg {
         frac = -frac
     }
     return frac, exp
 }
 
-// ldexp computes frac * 2^exp.
-func ldexp(frac f64, exp i64) f64 {
-    if frac == 0.0 || is_nan(frac) || is_inf(frac, 0) {
+// Ldexp computes frac * 2^exp.
+func Ldexp(frac f64, exp i64) f64 {
+    if frac == 0.0 || IsNan(frac) || IsInf(frac, 0) {
         return frac
     }
-    m, e0 := frexp(frac)
+    m, e0 := Frexp(frac)
     // Beyond these bounds the result is zero or infinity for every frac.
     var e i64 = exp
     if e > 3000 {
@@ -262,10 +262,10 @@ func ldexp(frac f64, exp i64) f64 {
     }
     e = e + e0
     if e > 1024 {
-        return copysign(inf(1), frac)
+        return Copysign(Inf(1), frac)
     }
     if e < -1074 {
-        return copysign(0.0, frac)
+        return Copysign(0.0, frac)
     }
     // Scale the bits directly; a subnormal result gets one final, correctly rounded, product.
     var rescale f64 = 1.0
@@ -273,8 +273,8 @@ func ldexp(frac f64, exp i64) f64 {
         e = e + 60
         rescale = 8.673617379884035e-19
     }
-    var bits u64 = float64_bits(m)
+    var bits u64 = Float64Bits(m)
     var mant u64 = bits & ((u64(1) << u64(52)) - u64(1))
     var sign u64 = bits & (u64(1) << u64(63))
-    return float64_from_bits(sign | (u64(e + 1022) << u64(52)) | mant) * rescale
+    return Float64FromBits(sign | (u64(e + 1022) << u64(52)) | mant) * rescale
 }

@@ -7,7 +7,7 @@ package llm
 // Request lifecycle states inside `BatchScheduler`:
 //   SEQ_WAITING  -> queued, waiting for free KV-cache blocks & active sequence slot
 //   SEQ_RUNNING  -> actively prefilling prompt tokens or decoding new tokens
-//   SEQ_FINISHED -> hit EOS or max_new_tokens; its KV blocks have been released
+//   SEQ_FINISHED -> hit EOS or MaxNewTokens; its KV blocks have been released
 const (
 	SEQ_WAITING  i64 = 0
 	SEQ_RUNNING  i64 = 1
@@ -15,7 +15,7 @@ const (
 )
 
 // Proven scheduler token-budget admission invariant:
-// accepting `need_tokens` never exceeds `max_batch_tokens`.
+// accepting `need_tokens` never exceeds `MaxBatchTokens`.
 func sched_can_admit(used_tokens i64, need_tokens i64, max_batch_tokens i64) bool
 	requires used_tokens >= 0 && need_tokens >= 1 && max_batch_tokens >= 1 && used_tokens <= max_batch_tokens
 	ensures  !result || (used_tokens + need_tokens <= max_batch_tokens)
@@ -42,7 +42,7 @@ func sched_finish_conserves(waiting i64, running i64, finished i64, total i64) (
 	return running - 1, finished + 1
 }
 
-// Proven KV-blocks required for a sequence of `seq_len` tokens with `page_size`.
+// Proven KV-blocks required for a sequence of `SeqLen` tokens with `PageSize`.
 func sched_blocks_needed(seq_len i64, page_size i64) i64
 	requires seq_len >= 0 && page_size > 0
 	ensures  result >= 0
@@ -53,16 +53,16 @@ func sched_blocks_needed(seq_len i64, page_size i64) i64
 	return (seq_len + page_size - 1) / page_size
 }
 
-// Controls how the next token is selected from the model's raw output scores (`logits`).
+// Controls how the next token is selected from the model's raw output scores (`Logits`).
 type SamplingParams struct {
-	temperature f32 // 0.0 = always pick highest-scoring token (greedy); >0 = softer, more creative sampling
-	top_k       i64 // Restrict sampling to the top-K most likely tokens (<= 0 uses full vocabulary)
-	seed        i64 // Deterministic RNG seed so identical requests replay bit-for-bit
-	max_tokens  i64 // Maximum number of new tokens to generate before stopping
+	Temperature f32 // 0.0 = always pick highest-scoring token (greedy); >0 = softer, more creative sampling
+	TopK       i64 // Restrict sampling to the top-K most likely tokens (<= 0 uses full vocabulary)
+	Seed        i64 // Deterministic RNG seed so identical requests replay bit-for-bit
+	MaxTokens  i64 // Maximum number of new tokens to generate before stopping
 }
 
 // Pure deterministic SplitMix64 PRNG step (replayable without ambient Rand ticket).
-func det_rng_next(mut state i64) i64 {
+func DetRngNext(mut state i64) i64 {
 	s := wrap_add(state, -7046029254386353131) // 0x9e3779b97f4a7c15
 	state = s
 	var z i64 = s ^ ((s >> 30) & 17179869183)
@@ -77,19 +77,19 @@ func det_rng_next(mut state i64) i64 {
 }
 
 // Converts one SplitMix64 RNG step into a uniform float in [0.0, 1.0).
-func det_rng_f32(mut state i64) f32 {
-	r := det_rng_next(mut state)
+func DetRngF32(mut state i64) f32 {
+	r := DetRngNext(mut state)
 	return f32(r % 16777216) / 16777216.0
 }
 
 // Deterministic greedy or top-k temperature sampling over logits.
-func sample_next_token(logits []f32, params SamplingParams, mut rng_state i64) i64
+func SampleNextToken(logits []f32, params SamplingParams, mut rng_state i64) i64
 	requires len(logits) > 0
 	ensures  result >= 0 && result < len(logits)
 {
 	n := len(logits)
 	// Fast path: greedy argmax
-	if params.temperature <= 0.0 || params.top_k == 1 {
+	if params.Temperature <= 0.0 || params.TopK == 1 {
 		var best_i i64 = 0
 		var best_v f32 = logits[0]
 		var i i64 = 1
@@ -109,7 +109,7 @@ func sample_next_token(logits []f32, params SamplingParams, mut rng_state i64) i
 	}
 
 	// Temperature + Top-K deterministic sampling
-	var k i64 = params.top_k
+	var k i64 = params.TopK
 	if k <= 0 || k > n {
 		k = n
 	}
@@ -145,12 +145,12 @@ func sample_next_token(logits []f32, params SamplingParams, mut rng_state i64) i
 	var sum_p f32 = 0.0
 	ki = 0
 	for ki < k {
-		e := exp((top_val[ki] - max_v) / params.temperature)
+		e := exp((top_val[ki] - max_v) / params.Temperature)
 		probs[ki] = e
 		sum_p = sum_p + e
 		ki++
 	}
-	u := det_rng_f32(mut rng_state) * sum_p
+	u := DetRngF32(mut rng_state) * sum_p
 	var cdf f32 = 0.0
 	var chosen i64 = top_idx[0]
 	ki = 0
@@ -170,101 +170,101 @@ func sample_next_token(logits []f32, params SamplingParams, mut rng_state i64) i
 
 // Tracks the complete state of a single user generation request inside the continuous batcher.
 type GenRequest struct {
-	req_id         i64            // Unique monotonically increasing request ID
-	status         i64            // Current lifecycle state: SEQ_WAITING, SEQ_RUNNING, or SEQ_FINISHED
-	prompt_tokens  []i64          // Encoded input prompt token IDs to feed during prefill
-	prefill_cursor i64            // Index of the next prompt token to feed (when == len(prompt_tokens), decoding begins)
-	output_tokens  []i64          // Newly generated output token IDs accumulated so far
-	max_new_tokens i64            // Generation cap copied from `params.max_tokens`
-	params         SamplingParams // Temperature, top-k, and seed for next-token sampling
-	rng_state      i64            // Per-request deterministic PRNG state
-	kv_seq         SeqKVTable     // This request's page table inside the shared `PagedKVCache`
+	ReqID         i64            // Unique monotonically increasing request ID
+	Status         i64            // Current lifecycle state: SEQ_WAITING, SEQ_RUNNING, or SEQ_FINISHED
+	PromptTokens  []i64          // Encoded input prompt token IDs to feed during prefill
+	PrefillCursor i64            // Index of the next prompt token to feed (when == len(PromptTokens), decoding begins)
+	OutputTokens  []i64          // Newly generated output token IDs accumulated so far
+	MaxNewTokens i64            // Generation cap copied from `params.MaxTokens`
+	Params         SamplingParams // Temperature, top-k, and seed for next-token sampling
+	RngState      i64            // Per-request deterministic PRNG state
+	KvSeq         SeqKVTable     // This request's page table inside the shared `PagedKVCache`
 }
 
 // Continuous-batching inference scheduler: interleaves prefill and decode steps across multiple
 // concurrent requests without waiting for the longest request in a batch to finish.
 type BatchScheduler struct {
-	max_batch_tokens i64          // Maximum total tokens processed in a single `sched_step` call
-	max_active_seqs  i64          // Maximum number of requests allowed in SEQ_RUNNING simultaneously
-	next_req_id      i64          // Counter assigning unique `req_id` values
-	waiting_cnt      i64          // Number of requests currently in SEQ_WAITING
-	running_cnt      i64          // Number of requests currently in SEQ_RUNNING
-	finished_cnt     i64          // Number of requests currently in SEQ_FINISHED
-	requests         []GenRequest // All enqueued requests (waiting, running, and completed)
+	MaxBatchTokens i64          // Maximum total tokens processed in a single `sched_step` call
+	MaxActiveSeqs  i64          // Maximum number of requests allowed in SEQ_RUNNING simultaneously
+	NextReqID      i64          // Counter assigning unique `ReqID` values
+	WaitingCnt      i64          // Number of requests currently in SEQ_WAITING
+	RunningCnt      i64          // Number of requests currently in SEQ_RUNNING
+	FinishedCnt     i64          // Number of requests currently in SEQ_FINISHED
+	Requests         []GenRequest // All enqueued requests (waiting, running, and completed)
 }
 
 // Initializes an empty BatchScheduler with proven positive token and concurrency limits.
-func new_batch_scheduler(max_batch_tokens i64, max_active_seqs i64) BatchScheduler
+func NewBatchScheduler(max_batch_tokens i64, max_active_seqs i64) BatchScheduler
 	requires max_batch_tokens > 0 && max_active_seqs > 0
 {
 	return BatchScheduler{
-		max_batch_tokens: max_batch_tokens,
-		max_active_seqs:  max_active_seqs,
-		next_req_id:      1,
-		waiting_cnt:      0,
-		running_cnt:      0,
-		finished_cnt:     0,
-		requests:         make([]GenRequest, 0),
+		MaxBatchTokens: max_batch_tokens,
+		MaxActiveSeqs:  max_active_seqs,
+		NextReqID:      1,
+		WaitingCnt:      0,
+		RunningCnt:      0,
+		FinishedCnt:     0,
+		Requests:         make([]GenRequest, 0),
 	}
 }
 
-// Enqueues a new prompt into the scheduler in SEQ_WAITING state and returns its unique `req_id`.
-func sched_enqueue(mut s BatchScheduler, prompt []i64, params SamplingParams) i64 {
-	rid := s.next_req_id
-	s.next_req_id = s.next_req_id + 1
-	var rng i64 = params.seed
+// Enqueues a new prompt into the scheduler in SEQ_WAITING state and returns its unique `ReqID`.
+func SchedEnqueue(mut s BatchScheduler, prompt []i64, params SamplingParams) i64 {
+	rid := s.NextReqID
+	s.NextReqID = s.NextReqID + 1
+	var rng i64 = params.Seed
 	if rng == 0 {
 		rng = 123456789
 	}
 	req := GenRequest{
-		req_id:         rid,
-		status:         SEQ_WAITING,
-		prompt_tokens:  prompt,
-		prefill_cursor: 0,
-		output_tokens:  make([]i64, 0),
-		max_new_tokens: params.max_tokens,
-		params:         params,
-		rng_state:      rng,
-		kv_seq:         new_seq_kv(rid),
+		ReqID:         rid,
+		Status:         SEQ_WAITING,
+		PromptTokens:  prompt,
+		PrefillCursor: 0,
+		OutputTokens:  make([]i64, 0),
+		MaxNewTokens: params.MaxTokens,
+		Params:         params,
+		RngState:      rng,
+		KvSeq:         NewSeqKv(rid),
 	}
-	with mut rs := s.requests {
+	with mut rs := s.Requests {
 		push(mut rs, req)
 	}
-	s.waiting_cnt = s.waiting_cnt + 1
+	s.WaitingCnt = s.WaitingCnt + 1
 	return rid
 }
 
-// Run one continuous-batching step across all active requests (respecting max_batch_tokens & KV pool).
+// Run one continuous-batching step across all active requests (respecting MaxBatchTokens & KV pool).
 // Returns number of tokens processed in this step.
 func sched_step(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s BatchScheduler, eos_id i64) i64 {
-	if s.max_batch_tokens <= 0 {
+	if s.MaxBatchTokens <= 0 {
 		return 0
 	}
-	total_reqs := s.waiting_cnt + s.running_cnt + s.finished_cnt
+	total_reqs := s.WaitingCnt + s.RunningCnt + s.FinishedCnt
 	// 1. Admit waiting requests if slots & KV blocks allow
 	var idx i64 = 0
-	for idx < len(s.requests) {
-		if s.running_cnt >= s.max_active_seqs {
+	for idx < len(s.Requests) {
+		if s.RunningCnt >= s.MaxActiveSeqs {
 			break
 		}
-		var req GenRequest = s.requests[idx]
-		if req.status == SEQ_WAITING {
+		var req GenRequest = s.Requests[idx]
+		if req.Status == SEQ_WAITING {
 			ps := kv.page_size
-			plen := len(req.prompt_tokens)
+			plen := len(req.PromptTokens)
 			if ps > 0 && plen >= 0 {
 				need_blocks := sched_blocks_needed(plen + 1, ps)
 				if kv.num_blocks >= 0 && kv.used_count >= 0 && kv.used_count <= kv.num_blocks {
-					if kv_free_blocks(kv) >= need_blocks {
-						wc := s.waiting_cnt
-						rc := s.running_cnt
-						fc := s.finished_cnt
+					if KvFreeBlocks(kv) >= need_blocks {
+						wc := s.WaitingCnt
+						rc := s.RunningCnt
+						fc := s.FinishedCnt
 						tot := wc + rc + fc
 						if wc >= 1 && rc >= 0 && fc >= 0 {
 							nw, nr := sched_promote_conserves(wc, rc, fc, tot)
-							s.waiting_cnt = nw
-							s.running_cnt = nr
-							req.status = SEQ_RUNNING
-							with mut rs := s.requests {
+							s.WaitingCnt = nw
+							s.RunningCnt = nr
+							req.Status = SEQ_RUNNING
+							with mut rs := s.Requests {
 								rs[idx] = req
 							}
 						}
@@ -275,51 +275,51 @@ func sched_step(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s BatchSch
 		idx++
 	}
 
-	// 2. Step running requests within `max_batch_tokens` budget
+	// 2. Step running requests within `MaxBatchTokens` budget
 	var step_tokens i64 = 0
 	idx = 0
-	for idx < len(s.requests) {
-		var req GenRequest = s.requests[idx]
-		if req.status == SEQ_RUNNING {
-			if step_tokens >= 0 && step_tokens <= s.max_batch_tokens {
-				if !sched_can_admit(step_tokens, 1, s.max_batch_tokens) {
+	for idx < len(s.Requests) {
+		var req GenRequest = s.Requests[idx]
+		if req.Status == SEQ_RUNNING {
+			if step_tokens >= 0 && step_tokens <= s.MaxBatchTokens {
+				if !sched_can_admit(step_tokens, 1, s.MaxBatchTokens) {
 					break
 				}
 				var tok_in i64 = 0
-				var pos i64 = req.kv_seq.seq_len
+				var pos i64 = req.KvSeq.seq_len
 				var is_last_prefill bool = false
-				if req.prefill_cursor < len(req.prompt_tokens) {
-					tok_in = req.prompt_tokens[req.prefill_cursor]
-					req.prefill_cursor = req.prefill_cursor + 1
-					is_last_prefill = req.prefill_cursor == len(req.prompt_tokens)
-				} else if len(req.output_tokens) > 0 {
-					tok_in = req.output_tokens[len(req.output_tokens) - 1]
+				if req.PrefillCursor < len(req.PromptTokens) {
+					tok_in = req.PromptTokens[req.PrefillCursor]
+					req.PrefillCursor = req.PrefillCursor + 1
+					is_last_prefill = req.PrefillCursor == len(req.PromptTokens)
+				} else if len(req.OutputTokens) > 0 {
+					tok_in = req.OutputTokens[len(req.OutputTokens) - 1]
 					is_last_prefill = true
 				}
-				var seq_tbl SeqKVTable = req.kv_seq
-				logits := model_forward_token(gpu, m, mut kv, mut seq_tbl, tok_in, pos)
-				req.kv_seq = seq_tbl
+				var seq_tbl SeqKVTable = req.KvSeq
+				logits := ModelForwardToken(gpu, m, mut kv, mut seq_tbl, tok_in, pos)
+				req.KvSeq = seq_tbl
 				step_tokens = step_tokens + 1
 				if is_last_prefill && len(logits) > 0 {
-					var rng i64 = req.rng_state
-					next_tok := sample_next_token(logits, req.params, mut rng)
-					req.rng_state = rng
-					with mut outs := req.output_tokens {
+					var rng i64 = req.RngState
+					next_tok := SampleNextToken(logits, req.Params, mut rng)
+					req.RngState = rng
+					with mut outs := req.OutputTokens {
 						push(mut outs, next_tok)
 					}
-					if next_tok == eos_id || len(req.output_tokens) >= req.max_new_tokens || req.kv_seq.seq_len >= m.cfg.max_seq_len - 1 {
-						req.status = SEQ_FINISHED
-						var seq_rel SeqKVTable = req.kv_seq
-						release_seq_kv(mut kv, mut seq_rel)
-						req.kv_seq = seq_rel
-						if s.waiting_cnt >= 0 && s.running_cnt >= 1 && s.finished_cnt >= 0 && s.waiting_cnt + s.running_cnt + s.finished_cnt == total_reqs {
-							nr2, nf2 := sched_finish_conserves(s.waiting_cnt, s.running_cnt, s.finished_cnt, total_reqs)
-							s.running_cnt = nr2
-							s.finished_cnt = nf2
+					if next_tok == eos_id || len(req.OutputTokens) >= req.MaxNewTokens || req.KvSeq.seq_len >= m.Cfg.MaxSeqLen - 1 {
+						req.Status = SEQ_FINISHED
+						var seq_rel SeqKVTable = req.KvSeq
+						ReleaseSeqKv(mut kv, mut seq_rel)
+						req.KvSeq = seq_rel
+						if s.WaitingCnt >= 0 && s.RunningCnt >= 1 && s.FinishedCnt >= 0 && s.WaitingCnt + s.RunningCnt + s.FinishedCnt == total_reqs {
+							nr2, nf2 := sched_finish_conserves(s.WaitingCnt, s.RunningCnt, s.FinishedCnt, total_reqs)
+							s.RunningCnt = nr2
+							s.FinishedCnt = nf2
 						}
 					}
 				}
-				with mut rs := s.requests {
+				with mut rs := s.Requests {
 					rs[idx] = req
 				}
 			}
@@ -330,10 +330,10 @@ func sched_step(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s BatchSch
 }
 
 // Run scheduler until all enqueued requests complete; returns total token steps.
-func sched_run_all(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s BatchScheduler, eos_id i64) i64 {
+func SchedRunAll(gpu GPU, m TransformerModel, mut kv PagedKVCache, mut s BatchScheduler, eos_id i64) i64 {
 	var total i64 = 0
 	var guard i64 = 0
-	for (s.waiting_cnt > 0 || s.running_cnt > 0) && guard < 1000000 {
+	for (s.WaitingCnt > 0 || s.RunningCnt > 0) && guard < 1000000 {
 		n := sched_step(gpu, m, mut kv, mut s, eos_id)
 		if n <= 0 {
 			break

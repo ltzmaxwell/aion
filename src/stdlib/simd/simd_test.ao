@@ -2,8 +2,8 @@ package simd
 
 func test_index_and_count_byte() {
     empty := make([]u8, 0)
-    assert(index_byte(empty, u8(65)) == -1, "empty index_byte")
-    assert(count_byte(empty, u8(65)) == 0, "empty count_byte")
+    assert(IndexByte(empty, u8(65)) == -1, "empty index_byte")
+    assert(CountByte(empty, u8(65)) == 0, "empty count_byte")
 
     // Exact boundary lengths: 15, 16, 31, 32, 33, 97
     var buf []u8 = make([]u8, 97)
@@ -16,22 +16,22 @@ func test_index_and_count_byte() {
     buf[31] = u8(42)
     buf[32] = u8(42)
     buf[96] = u8(42)
-    assert(index_byte(buf, u8(42)) == 0, "index_byte first")
-    assert(count_byte(buf, u8(42)) == 4, "count_byte 4 hits")
-    assert(index_byte(buf, u8(255)) == -1, "index_byte absent")
+    assert(IndexByte(buf, u8(42)) == 0, "index_byte first")
+    assert(CountByte(buf, u8(42)) == 4, "count_byte 4 hits")
+    assert(IndexByte(buf, u8(255)) == -1, "index_byte absent")
 
     buf[0] = u8(65)
-    assert(index_byte(buf, u8(42)) == 31, "index_byte lane 31")
+    assert(IndexByte(buf, u8(42)) == 31, "index_byte lane 31")
     buf[31] = u8(65)
-    assert(index_byte(buf, u8(42)) == 32, "index_byte lane 32")
+    assert(IndexByte(buf, u8(42)) == 32, "index_byte lane 32")
     buf[32] = u8(65)
-    assert(index_byte(buf, u8(42)) == 96, "index_byte tail 96")
+    assert(IndexByte(buf, u8(42)) == 96, "index_byte tail 96")
 
     s := "0123456789abcdef0123456789abcdefXYZ!"
-    assert(index_byte_str(s, u8(33)) == 35, "index_byte_str tail")
-    assert(index_byte_str(s, u8(48)) == 0, "index_byte_str lane 0")
-    assert(index_byte_str(s, u8(122)) == -1, "index_byte_str absent")
-    assert(count_byte_str(s, u8(48)) == 2, "count_byte_str 2 zeros")
+    assert(IndexByteStr(s, u8(33)) == 35, "index_byte_str tail")
+    assert(IndexByteStr(s, u8(48)) == 0, "index_byte_str lane 0")
+    assert(IndexByteStr(s, u8(122)) == -1, "index_byte_str absent")
+    assert(CountByteStr(s, u8(48)) == 2, "count_byte_str 2 zeros")
 }
 
 func test_is_ascii_and_json_special() {
@@ -41,23 +41,23 @@ func test_is_ascii_and_json_special() {
         buf[i] = u8(65 + (i % 26))
         i = i + 1
     }
-    assert(is_ascii(buf), "pure ascii")
+    assert(IsASCII(buf), "pure ascii")
     buf[31] = u8(128)
-    assert(!is_ascii(buf), "non-ascii at 31")
+    assert(!IsASCII(buf), "non-ascii at 31")
     buf[31] = u8(65)
     buf[69] = u8(255)
-    assert(!is_ascii(buf), "non-ascii in tail")
+    assert(!IsASCII(buf), "non-ascii in tail")
 
     s := "abcdefghijklmnopqrstuvwxyz0123456789_plain_text\"after\\end"
-    p1 := find_json_special(s, 0)
+    p1 := FindJSONSpecial(s, 0)
     assert(p1 == 47, "find_json_special quote")
-    p2 := find_json_special(s, p1 + 1)
+    p2 := FindJSONSpecial(s, p1 + 1)
     assert(p2 == 53, "find_json_special backslash")
-    p3 := find_json_special(s, p2 + 1)
+    p3 := FindJSONSpecial(s, p2 + 1)
     assert(p3 == len(s), "find_json_special end")
 
     ctrl := "01234567890123456789012345678901\nrest"
-    assert(find_json_special(ctrl, 0) == 32, "find_json_special newline")
+    assert(FindJSONSpecial(ctrl, 0) == 32, "find_json_special newline")
 }
 
 func test_sum_and_xor_bytes() {
@@ -72,8 +72,8 @@ func test_sum_and_xor_bytes() {
         want_sum = want_sum + i64(a[i])
         i = i + 1
     }
-    assert(sum_bytes(a) == want_sum, "sum_bytes parity")
-    n := xor_bytes(mut dst, a, b)
+    assert(SumBytes(a) == want_sum, "sum_bytes parity")
+    n := XorBytes(mut dst, a, b)
     assert(n == 100, "xor_bytes len")
     i = 0
     while i < 100 {
@@ -93,11 +93,11 @@ func test_dot_f32_and_dot_i8() {
         want = want + fa[i] * fb[i]
         i = i + 1
     }
-    got := dot_f32(fa, fb)
+    got := DotF32(fa, fb)
     diff := got - want
     assert(diff > f32(-0.001) && diff < f32(0.001), "dot_f32 parity")
 
-    // dot_i8 with positive and negative two's-complement bytes (including -128 * -128 = +16384!)
+    // DotI8 with positive and negative two's-complement bytes (including -128 * -128 = +16384!)
     var ia []u8 = make([]u8, 37)
     var ib []u8 = make([]u8, 37)
     i = 0
@@ -122,7 +122,7 @@ func test_dot_f32_and_dot_i8() {
         want_i8 = want_i8 + va * vb
         i = i + 1
     }
-    assert(dot_i8(ia, ib) == want_i8, "dot_i8 parity incl -128*-128")
+    assert(DotI8(ia, ib) == want_i8, "dot_i8 parity incl -128*-128")
 }
 
 func test_add_i32_and_registers() {
@@ -135,7 +135,7 @@ func test_add_i32_and_registers() {
         b[i] = i32(i * 3 + 5)
         i = i + 1
     }
-    n := add_i32(mut dst, a, b)
+    n := AddI32(mut dst, a, b)
     assert(n == 11, "add_i32 len")
     i = 0
     while i < 11 {

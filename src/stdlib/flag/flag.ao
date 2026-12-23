@@ -36,7 +36,7 @@ func valid_flag_kind(k i64) bool
     return false
 }
 
-func new_flag_set(prog str) Ref[FlagSet] {
+func NewFlagSet(prog str) Ref[FlagSet] {
     return new(FlagSet{
         prog: prog,
         defs: make([]FlagDef, 0),
@@ -48,19 +48,19 @@ func new_flag_set(prog str) Ref[FlagSet] {
     })
 }
 
-func (fs mut FlagSet) define_str(name str, def str, usage str) {
+func (fs mut FlagSet) DefineStr(name str, def str, usage str) {
     push(mut fs.defs, FlagDef{name: name, kind: FLAG_STR, usage: usage})
     map_set(mut fs.kinds, name, FLAG_STR)
     map_set(mut fs.str_vals, name, def)
 }
 
-func (fs mut FlagSet) define_int(name str, def i64, usage str) {
+func (fs mut FlagSet) DefineInt(name str, def i64, usage str) {
     push(mut fs.defs, FlagDef{name: name, kind: FLAG_INT, usage: usage})
     map_set(mut fs.kinds, name, FLAG_INT)
     map_set(mut fs.int_vals, name, def)
 }
 
-func (fs mut FlagSet) define_bool(name str, def bool, usage str) {
+func (fs mut FlagSet) DefineBool(name str, def bool, usage str) {
     push(mut fs.defs, FlagDef{name: name, kind: FLAG_BOOL, usage: usage})
     map_set(mut fs.kinds, name, FLAG_BOOL)
     if def {
@@ -121,7 +121,7 @@ func parse_bool_strict(s str) (bool, bool) {
     return false, false
 }
 
-func (fs mut FlagSet) parse(args []str) Error {
+func (fs mut FlagSet) Parse(args []str) Error {
     fs.pos_args = make([]str, 0)
     var i i64 = 0
     var n i64 = len(args)
@@ -155,14 +155,14 @@ func (fs mut FlagSet) parse(args []str) Error {
             has_val = true
         }
         if map_has(fs.kinds, name) == 0 {
-            return errors.invalid("unknown flag: -" + name)
+            return errors.Invalid("unknown flag: -" + name)
         }
         var kind i64 = map_get(fs.kinds, name)
         if kind == FLAG_BOOL {
             if has_val {
                 bv, ok := parse_bool_strict(val)
                 if !ok {
-                    return errors.invalid("invalid bool value for -" + name + ": " + val)
+                    return errors.Invalid("invalid bool value for -" + name + ": " + val)
                 }
                 if bv {
                     map_set(mut fs.bool_vals, name, 1)
@@ -177,7 +177,7 @@ func (fs mut FlagSet) parse(args []str) Error {
         }
         if !has_val {
             if i + 1 >= n {
-                return errors.invalid("flag needs an argument: -" + name)
+                return errors.Invalid("flag needs an argument: -" + name)
             }
             i++
             val = args[i]
@@ -187,41 +187,41 @@ func (fs mut FlagSet) parse(args []str) Error {
         } else {
             iv, ok := parse_i64_strict(val)
             if !ok {
-                return errors.invalid("invalid int value for -" + name + ": " + val)
+                return errors.Invalid("invalid int value for -" + name + ": " + val)
             }
             map_set(mut fs.int_vals, name, iv)
         }
         i++
     }
-    return errors.ok()
+    return errors.OK()
 }
 
-func (fs FlagSet) get_str(name str) str {
+func (fs FlagSet) GetStr(name str) str {
     if map_has(fs.str_vals, name) == 0 {
         return ""
     }
     return map_get(fs.str_vals, name)
 }
 
-func (fs FlagSet) get_int(name str) i64 {
+func (fs FlagSet) GetInt(name str) i64 {
     if map_has(fs.int_vals, name) == 0 {
         return 0
     }
     return map_get(fs.int_vals, name)
 }
 
-func (fs FlagSet) get_bool(name str) bool {
+func (fs FlagSet) GetBool(name str) bool {
     if map_has(fs.bool_vals, name) == 0 {
         return false
     }
     return map_get(fs.bool_vals, name) != 0
 }
 
-func (fs FlagSet) args() []str {
+func (fs FlagSet) Args() []str {
     return fs.pos_args
 }
 
-func (fs FlagSet) usage_text() str {
+func (fs FlagSet) UsageText() str {
     var out str = "Usage: " + fs.prog + " [flags]\n"
     var i i64 = 0
     for i < len(fs.defs) {

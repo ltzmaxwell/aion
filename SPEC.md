@@ -343,7 +343,19 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`; the part below a `std/`, `replace` or module prefix may not contain `.` or `..` segments (`E307_PKG_INVALID`).
   - Code of a fetched module (in the package cache) resolves imports only inside its own snapshot or to locked packages: absolute imports, paths leaving the snapshot (also via symlinks) and its own `replace` directives are refused or ignored.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name are rejected (`E312_TYPE_NAME_CLASH`). Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
+- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.Fn(...)`, `pkg.Const`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name, or a type named like a package in use, are rejected (`E312_TYPE_NAME_CLASH`), also when the type is private. Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
+- **Public and private names:** A name that starts with a capital letter `A`-`Z` is public; any other name is private to its package (`E316_PRIVATE_NAME`). The rule covers functions, methods, fields, types, constants and interface methods.
+  - Another package cannot read, write, borrow (`with`) or set a private field in `T{...}`. A literal without field names sets every field, so it is refused when one is private.
+  - `T{}` and `make([]T, n)` work from any package; private fields are then zero. A type that holds a capability ticket has no zero value (`E107_CAPABILITY_FORGE`).
+  - The cases of an enum are as public as the enum.
+  - The rule also holds in contracts, invariants, rules written inside a type and `ghost` code. The promises of a package's own functions may name its private fields.
+  - Generic code belongs to the package that wrote it, whichever package uses it.
+  - A private method satisfies only an interface of its own package.
+  - The methods of a type are declared in the package of the type (`E317_FOREIGN_METHOD`).
+  - A local, a parameter or the name in a rule hides the package or type of the same name: `box.x` is then a field or method of the local. A type parameter hides the type of its name, and `T{...}` and `T.case` of a type parameter are refused (`E200_TYPE_ERROR`).
+  - The name of a generic followed by `__` is kept for the compiler (`Pair__i64`), and refused in a program (`E200_TYPE_ERROR`).
+  - A generic function is checked where it is used, so a private name in one that nobody uses is not reported.
+  - Built-in functions and the methods of capability tickets are not declared in a package and stay lower case (`len`, `d.write_str(...)`).
 - **`aion.mod` directives:**
   - `module <name>` — module identifier
   - `aion <ver>` — language version marker
@@ -403,12 +415,14 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step *(shared `E308_*` prefix)* |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` *(shared `E308_*` prefix)* |
 | `E309_LOCK_MISMATCH` | Modules | `aion.lock` commit/tree/source/cert hash mismatch, symlink escape, or invalid module/git reference |
-| `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name |
+| `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name, or a type has the name of a package in use |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E314_NOPANIC_UNPROVEN` | Prover | A `nopanic` function holds an operation that is not proven safe; the message names it and what to add |
 | `E315_DECREASES_FALSE` | Prover | A `decreases` certainly does not get smaller, or is below zero, each time round the loop or at each call that comes back |
 | `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
+| `E316_PRIVATE_NAME` | Packages | A name that does not start with a capital letter is used outside its package |
+| `E317_FOREIGN_METHOD` | Packages | A method is declared on a type of another package |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
 ---

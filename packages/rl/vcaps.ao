@@ -27,25 +27,25 @@ func new_virtual_dir() VirtualDir {
 	return VirtualDir{root: r}
 }
 
-func vdir_write(mut d VirtualDir, path str, content str) {
-	d.root = avl.set(d.root, path, content)
+func VdirWrite(mut d VirtualDir, path str, content str) {
+	d.root = avl.Set(d.root, path, content)
 }
 
 func vdir_read(d VirtualDir, path str) (str, bool) {
-	v, ok := avl.get(d.root, path)
+	v, ok := avl.Get(d.root, path)
 	return v, ok == 1
 }
 
-func vdir_exists(d VirtualDir, path str) bool {
-	return avl.has(d.root, path) == 1
+func VdirExists(d VirtualDir, path str) bool {
+	return avl.Has(d.root, path) == 1
 }
 
 func vdir_delete(mut d VirtualDir, path str) {
-	d.root = avl.remove(d.root, path)
+	d.root = avl.Remove(d.root, path)
 }
 
 func vdir_root_hash(d VirtualDir) str {
-	return avl.tree_hash(d.root)
+	return avl.TreeHash(d.root)
 }
 
 func new_virtual_net() VirtualNet {
@@ -53,17 +53,17 @@ func new_virtual_net() VirtualNet {
 	return VirtualNet{routes: r}
 }
 
-func vnet_register(mut n VirtualNet, endpoint str, response str) {
-	n.routes = avl.set(n.routes, endpoint, response)
+func VnetRegister(mut n VirtualNet, endpoint str, response str) {
+	n.routes = avl.Set(n.routes, endpoint, response)
 }
 
 func vnet_request(n VirtualNet, endpoint str) (str, bool) {
-	v, ok := avl.get(n.routes, endpoint)
+	v, ok := avl.Get(n.routes, endpoint)
 	return v, ok == 1
 }
 
 func vnet_root_hash(n VirtualNet) str {
-	return avl.tree_hash(n.routes)
+	return avl.TreeHash(n.routes)
 }
 
 func new_virtual_clock(start_ms i64) VirtualClock
@@ -110,7 +110,7 @@ func vrand_next(mut r VirtualRand) i64 {
 	return z
 }
 
-func vrand_range(mut r VirtualRand, lo i64, hi i64) i64
+func VrandRange(mut r VirtualRand, lo i64, hi i64) i64
 	requires hi > lo
 	ensures  result >= lo && result < hi
 {

@@ -5,7 +5,7 @@ import "pkg/mathx"
 // Must fail with E104_MUT_BOUNDARY at line 9: a cross-package `mut` param needs an explicit `mut` arg.
 fn main() -> i64 {
     var total: i64 = 10
-    // Invalid: mathx.bump declares `mut acc`, but the call site hides the mutation.
-    total = mathx.bump(total, 5)
+    // Invalid: mathx.Bump declares `mut acc`, but the call site hides the mutation.
+    total = mathx.Bump(total, 5)
     return total
 }

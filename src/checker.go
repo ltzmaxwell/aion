@@ -32,6 +32,8 @@ type varInfo struct {
 var strictCapsFlag bool
 
 type Checker struct {
+	unit                *File
+	pkg                 string // the package of the declaration being checked, when no function is
 	path                string // the file or package given on the command line
 	program             bool   // package main, or no package
 	file                string
@@ -57,9 +59,11 @@ type Checker struct {
 	// loops and breakable count the loops, and loops or switches, around the current statement.
 	loops, breakable int
 	// lenient is set while an imported body is walked only to record closure captures.
-	lenient   bool
-	top       *FnDecl // the named function being checked
-	valueUses *[]valueUse
+	lenient bool
+	// typeRulesDone skips the types of rules inside a type: imported, or a generic pattern.
+	typeRulesDone bool
+	top           *FnDecl // the named function being checked
+	valueUses     *[]valueUse
 }
 
 // typeErr reports a broken typing rule. Imported bodies were checked in their own package.
@@ -440,7 +444,7 @@ func (c *Checker) checkBuiltinArgs(ex *CallExpr, types []TypeRef) *Diagnostic {
 		if c.lenient {
 			return nil
 		}
-		return &Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span, Message: fmt.Sprintf("undefined function %q", name)}
+		return withNearName(&Diagnostic{ErrorCode: "E100_UNBOUND_VAR", File: c.file, Span: ex.Span, Message: fmt.Sprintf("undefined function %q", name)}, name, c.fnNames(head(name)))
 	}
 	if err := c.checkArgWords(name, sig.args, ex.Args, types, ex.Span); err != nil || c.lenient {
 		return err
@@ -1209,6 +1213,7 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 	f.ExprTypes = make(map[Expr]TypeRef)
 	f.ResolvedCalls = make(map[*CallExpr]*FnDecl)
 	c := &Checker{
+		unit:          f,
 		file:          f.Path,
 		path:          f.Path,
 		program:       f.Package == "" || f.Package == "main",
@@ -1255,11 +1260,14 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 	}
 	for _, sd := range f.Structs {
 		c.inFile(sd.File)
+		c.pkg = sd.Pkg
+		c.typeRulesDone = sd.Imported || len(sd.TypeParams) > 0
 		for _, fld := range sd.Fields {
 			if err := c.checkTypeRefContractPurity(fld.Type, "struct field type"); err != nil {
 				return err
 			}
 		}
+		c.typeRulesDone = false
 		for _, inv := range sd.Invariants {
 			extra := map[string]TypeRef{}
 			if inv.Binder != "" {
@@ -1275,8 +1283,21 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 			}
 		}
 	}
+	for _, ed := range f.Enums {
+		c.inFile(ed.File)
+		c.pkg = ed.Pkg
+		c.typeRulesDone = ed.Imported || len(ed.TypeParams) > 0
+		for _, v := range ed.Variants {
+			if err := c.checkTypeRefContractPurity(v.Type, "enum payload type"); err != nil {
+				return err
+			}
+		}
+		c.typeRulesDone = false
+	}
 	for _, id := range f.Interfaces {
 		c.inFile(id.File)
+		c.pkg = id.Pkg
+		c.typeRulesDone = id.Imported
 		for _, m := range id.Methods {
 			extra := map[string]TypeRef{"result": m.RetType}
 			for _, p := range m.Params {
@@ -1299,6 +1320,7 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 				}
 			}
 		}
+		c.typeRulesDone = false
 	}
 	for _, fn := range f.Funcs {
 		if len(fn.TypeParams) > 0 {
@@ -1954,7 +1976,13 @@ func (c *Checker) checkTypeRefContractPurity(tr TypeRef, where string) *Diagnost
 		if tr.ResourceInv.Binder != "" && tr.DType != "" {
 			extra[tr.ResourceInv.Binder] = TypeRef{Name: tr.DType}
 		}
+		if len(tr.Inner) > 0 && tr.Inner[0] != nil {
+			extra[tr.ResourceInv.Binder] = *tr.Inner[0]
+		}
 		if err := c.checkContractExprPurity(tr.ResourceInv.Expr, where+" invariant", extra); err != nil {
+			return err
+		}
+		if err := c.checkRulesInType([]Contract{{Kind: "invariant", Expr: tr.ResourceInv.Expr}}, extra); err != nil {
 			return err
 		}
 	}
@@ -1972,6 +2000,9 @@ func (c *Checker) checkTypeRefContractPurity(tr TypeRef, where string) *Diagnost
 			if err := c.checkContractExprPurity(ct.Expr, where+" "+ct.Kind, extra); err != nil {
 				return err
 			}
+		}
+		if err := c.checkRulesInType(tr.FnContracts, extra); err != nil {
+			return err
 		}
 	}
 	for _, fp := range tr.FnParams {
@@ -1992,6 +2023,23 @@ func (c *Checker) checkTypeRefContractPurity(tr TypeRef, where string) *Diagnost
 		}
 	}
 	return nil
+}
+
+// checkRulesInType type-checks rules written inside a type; their own names hide outer ones.
+func (c *Checker) checkRulesInType(cts []Contract, own map[string]TypeRef) *Diagnostic {
+	if c.lenient || c.typeRulesDone {
+		return nil
+	}
+	saved := c.vars
+	c.vars = make(map[string]*varInfo, len(saved)+len(own))
+	for n, vi := range saved {
+		c.vars[n] = vi
+	}
+	for n, ty := range own {
+		c.vars[n] = &varInfo{ty: ty}
+	}
+	defer func() { c.vars = saved }()
+	return c.checkContractTypes(cts, nil)
 }
 
 // checkContractExprPurity ensures specification/contract expressions (`requires`, `ensures`,
@@ -2418,6 +2466,15 @@ func (c *Checker) checkIfaceSatisfied(concrete TypeRef, ifaceName string, sp Spa
 	}
 	for _, m := range id.Methods {
 		mfn := c.findMethod(sn, m.Name)
+		// A private method counts only for an interface of the same package.
+		if !isPublic(m.Name) && (mfn == nil || mfn.Pkg != id.Pkg) {
+			if err := c.checkIfaceMethodVisible(id, m.Name, sp); err != nil {
+				return err
+			}
+			if err := c.checkFnVisible(mfn, sp); err != nil {
+				return err
+			}
+		}
 		if mfn == nil || len(mfn.Params)-1 != len(m.Params) {
 			return &Diagnostic{
 				ErrorCode:     "E209_MISSING_METHOD",
@@ -3574,17 +3631,20 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		for _, fld := range sd.Fields {
 			if fld.Name == s.Field {
 				found = true
+				if err := c.checkFieldVisible(sd, fld.Name, s.Span); err != nil {
+					return err
+				}
 				fldType = fld.Type
 				break
 			}
 		}
 		if !found {
-			return &Diagnostic{
+			return withNearName(&Diagnostic{
 				ErrorCode: "E200_TYPE_ERROR",
 				File:      c.file,
 				Span:      s.Span,
 				Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, s.Field),
-			}
+			}, s.Field, fieldNames(sd))
 		}
 		vty, err := c.checkExpr(s.Value)
 		if err != nil {
@@ -3679,6 +3739,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		covered := make(map[string]bool)
 		hasWild := false
 		for _, arm := range s.Arms {
+			if name := sourceType(ed.Name); !arm.Wildcard && c.hidden(name, ed.Pkg) {
+				return privateName(c.file, arm.Span, "case", arm.Variant, name, ed.Pkg, nil)
+			}
 			saved := make(map[string]*varInfo, len(c.vars))
 			for k, v := range c.vars {
 				saved[k] = v
@@ -4330,15 +4393,18 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 		for _, fld := range sd.Fields {
 			if fld.Name == ex.Field {
+				if err := c.checkFieldVisible(sd, fld.Name, ex.Span); err != nil {
+					return TypeRef{}, err
+				}
 				return capMarked(fld.Type, c.typeContainsCap(ty, nil)), nil
 			}
 		}
-		return TypeRef{}, &Diagnostic{
+		return TypeRef{}, withNearName(&Diagnostic{
 			ErrorCode: "E200_TYPE_ERROR",
 			File:      c.file,
 			Span:      ex.Span,
 			Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, ex.Field),
-		}
+		}, ex.Field, fieldNames(sd))
 
 	case *StructLitExpr:
 		if isCapType(ex.TypeName) {
@@ -4370,12 +4436,12 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				var exists bool
 				df, exists = fieldSet[fld.Name]
 				if !exists {
-					return TypeRef{}, &Diagnostic{
+					return TypeRef{}, withNearName(&Diagnostic{
 						ErrorCode: "E200_TYPE_ERROR",
 						File:      c.file,
 						Span:      fld.Span,
 						Message:   fmt.Sprintf("struct %q has no field %q", sd.Name, fld.Name),
-					}
+					}, fld.Name, fieldNames(sd))
 				}
 			} else if i >= len(sd.Fields) {
 				return TypeRef{}, &Diagnostic{
@@ -4398,6 +4464,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			provided[df.Name] = true
+			if err := c.checkFieldVisible(sd, df.Name, fld.Span); err != nil {
+				return TypeRef{}, err
+			}
 			ft, err := c.checkExpr(fld.Value)
 			if err != nil {
 				return TypeRef{}, err
@@ -4704,6 +4773,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 						SuggestedEdit: "use capability tickets instead of ambient FFI in strict capability mode",
 					}
 				}
+				if err := c.checkFnVisible(fn, ex.Span); err != nil {
+					return TypeRef{}, err
+				}
 				var ptypes []TypeRef
 				for _, p := range fn.Params {
 					if p.Mode == ModeMut || p.Mode == ModeSink {
@@ -4914,12 +4986,12 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 								}
 							}
 							if im == nil {
-								return TypeRef{}, &Diagnostic{
+								return TypeRef{}, withNearName(&Diagnostic{
 									ErrorCode: "E200_TYPE_ERROR",
 									File:      c.file,
 									Span:      ex.Span,
 									Message:   fmt.Sprintf("interface %q has no method %q", iface.Name, methName),
-								}
+								}, methName, methodNames(iface))
 							}
 							if len(ex.Args) != len(im.Params) {
 								return TypeRef{}, &Diagnostic{
@@ -4929,16 +5001,19 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 									Message:   fmt.Sprintf("method %s.%s expects %d arguments, got %d", iface.Name, methName, len(im.Params), len(ex.Args)),
 								}
 							}
+							if err := c.checkIfaceMethodVisible(iface, im.Name, ex.Span); err != nil {
+								return TypeRef{}, err
+							}
 							ifaceCall, ifaceRecv = im, recvName
 						} else {
 							targetName, mfn := c.methodOf(vi.ty, methName)
 							if mfn == nil {
-								return TypeRef{}, &Diagnostic{
+								return TypeRef{}, withNearName(&Diagnostic{
 									ErrorCode: "E200_TYPE_ERROR",
 									File:      c.file,
 									Span:      ex.Span,
 									Message:   fmt.Sprintf("type %q has no method %q", vi.ty.Name, methName),
-								}
+								}, methName, c.methodsOf(vi.ty.Name))
 							}
 							if mfn.Params[0].Mode == ModeMut && !vi.mutable {
 								return TypeRef{}, &Diagnostic{
@@ -4974,6 +5049,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 
 		args := ex.Args
 		calleeFn := c.funcs[ex.Callee]
+		if err := c.checkFnVisible(calleeFn, ex.Span); err != nil {
+			return TypeRef{}, err
+		}
 		if isBuiltinName(ex.Callee) {
 			// Later passes know built-ins by name. Locals were renamed, imported functions are qualified;
 			// a package may reuse an outside-world name such as sleep_ms: no proof gives it a value.
@@ -5343,6 +5421,9 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			}
 		}
 		if ex.MakeType != nil {
+			if err := c.checkTypeRefContractPurity(*ex.MakeType, "`make` type"); err != nil {
+				return TypeRef{}, err
+			}
 			if err := c.checkTypeKnown(*ex.MakeType, ex.Span); err != nil {
 				return TypeRef{}, err
 			}

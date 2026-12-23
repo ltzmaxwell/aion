@@ -2,21 +2,21 @@ package os
 
 func test_os_env_signals_and_atomic_write() {
     // 1. Signal trap initializes cleanly to false
-    _ = trap_shutdown()
-    assert(!shutdown_requested(), "shutdown initially false")
+    _ = TrapShutdown()
+    assert(!ShutdownRequested(), "shutdown initially false")
 
     // 2. Environment lookup (PATH is always set on POSIX)
-    assert(has_env("PATH"), "PATH exists")
-    assert(len(getenv("PATH")) > 0, "PATH non-empty")
-    assert(!has_env("AION_NONEXISTENT_ENV_VAR_987654"), "missing env false")
-    assert(getenv_or("AION_NONEXISTENT_ENV_VAR_987654", "default-val") == "default-val", "getenv_or fallback")
+    assert(HasEnv("PATH"), "PATH exists")
+    assert(len(Getenv("PATH")) > 0, "PATH non-empty")
+    assert(!HasEnv("AION_NONEXISTENT_ENV_VAR_987654"), "missing env false")
+    assert(GetenvOr("AION_NONEXISTENT_ENV_VAR_987654", "default-val") == "default-val", "getenv_or fallback")
 
-    // 3. mkdir_all + atomic fsync+rename write + read back + cleanup
+    // 3. MkdirAll + atomic fsync+rename write + read back + cleanup
     dir := "/tmp/aion_std_os_test_dir/sub"
-    assert(mkdir_all(dir), "mkdir_all ok")
+    assert(MkdirAll(dir), "mkdir_all ok")
     target := dir + "/genesis.json"
     payload := str_to_bytes("{\"chain_id\":\"aion-1\"}")
-    assert(write_atomic(target, payload), "write_atomic ok")
+    assert(WriteAtomic(target, payload), "write_atomic ok")
     assert(file_exists(target) == 1, "target exists")
     assert(file_exists(target + ".tmp") == 0, "tmp cleaned by rename")
     got := file_read_text(target)
@@ -24,7 +24,7 @@ func test_os_env_signals_and_atomic_write() {
 
     // Overwrite atomically
     payload2 := str_to_bytes("{\"chain_id\":\"aion-2\"}")
-    assert(write_atomic(target, payload2), "atomic overwrite ok")
+    assert(WriteAtomic(target, payload2), "atomic overwrite ok")
     assert(file_read_text(target) == "{\"chain_id\":\"aion-2\"}", "atomic overwrite content matches")
-    assert(remove_file(target), "remove_file cleanup ok")
+    assert(RemoveFile(target), "remove_file cleanup ok")
 }

@@ -3,51 +3,51 @@ package path
 import "std/errors"
 
 func test_clean_join_dir_base_ext() {
-    assert(clean("") == ".", "clean empty")
-    assert(clean("/") == "/", "clean root")
-    assert(clean("/a/b/../c/./d//") == "/a/c/d", "clean abs")
-    assert(clean("a/b/../../..") == "..", "clean rel escapes")
-    assert(clean("/a/../../b") == "/b", "clean root clamps ..")
-    assert(clean("./a/b/") == "a/b", "clean leading dot")
+    assert(Clean("") == ".", "clean empty")
+    assert(Clean("/") == "/", "clean root")
+    assert(Clean("/a/b/../c/./d//") == "/a/c/d", "clean abs")
+    assert(Clean("a/b/../../..") == "..", "clean rel escapes")
+    assert(Clean("/a/../../b") == "/b", "clean root clamps ..")
+    assert(Clean("./a/b/") == "a/b", "clean leading dot")
 
-    assert(join2("a", "b") == "a/b", "join2")
-    assert(join3("/a/", "b/..", "c.ao") == "/a/c.ao", "join3")
-    assert(join2("", "") == "", "join empty")
+    assert(Join2("a", "b") == "a/b", "join2")
+    assert(Join3("/a/", "b/..", "c.ao") == "/a/c.ao", "join3")
+    assert(Join2("", "") == "", "join empty")
 
-    assert(is_abs("/a/b"), "is_abs true")
-    assert(!is_abs("a/b"), "is_abs false")
+    assert(IsAbs("/a/b"), "is_abs true")
+    assert(!IsAbs("a/b"), "is_abs false")
 
-    d, f := split("/a/b/file.ao")
+    d, f := Split("/a/b/file.ao")
     assert(d == "/a/b/" && f == "file.ao", "split")
-    assert(dir("/a/b/file.ao") == "/a/b", "dir")
-    assert(dir("file.ao") == ".", "dir bare")
-    assert(base("/a/b/file.ao") == "file.ao", "base")
-    assert(base("/a/b///") == "b", "base trailing slashes")
-    assert(base("/") == "/", "base root")
-    assert(base("") == ".", "base empty")
+    assert(Dir("/a/b/file.ao") == "/a/b", "dir")
+    assert(Dir("file.ao") == ".", "dir bare")
+    assert(Base("/a/b/file.ao") == "file.ao", "base")
+    assert(Base("/a/b///") == "b", "base trailing slashes")
+    assert(Base("/") == "/", "base root")
+    assert(Base("") == ".", "base empty")
 
-    assert(ext("a.b/c.tar.gz") == ".gz", "ext gz")
-    assert(ext("a.b/noext") == "", "ext ignores dir dot")
+    assert(Ext("a.b/c.tar.gz") == ".gz", "ext gz")
+    assert(Ext("a.b/noext") == "", "ext ignores dir dot")
 }
 
 func test_glob_match() {
-    ok1, e1 := match("*.ao", "main.ao")
-    assert(errors.is_ok(e1) && ok1, "*.ao matches main.ao")
+    ok1, e1 := Match("*.ao", "main.ao")
+    assert(errors.IsOK(e1) && ok1, "*.ao matches main.ao")
 
-    ok2, e2 := match("*.ao", "dir/main.ao")
-    assert(errors.is_ok(e2) && !ok2, "* does not cross /")
+    ok2, e2 := Match("*.ao", "dir/main.ao")
+    assert(errors.IsOK(e2) && !ok2, "* does not cross /")
 
-    ok3, e3 := match("src/*/test_[0-9]?.ao", "src/math/test_4a.ao")
-    assert(errors.is_ok(e3) && ok3, "class + ? match")
+    ok3, e3 := Match("src/*/test_[0-9]?.ao", "src/math/test_4a.ao")
+    assert(errors.IsOK(e3) && ok3, "class + ? match")
 
-    ok4, e4 := match("[^a-z]*", "9abc")
-    assert(errors.is_ok(e4) && ok4, "negated class match")
+    ok4, e4 := Match("[^a-z]*", "9abc")
+    assert(errors.IsOK(e4) && ok4, "negated class match")
 
-    ok5, e5 := match("[^a-z]*", "abc")
-    assert(errors.is_ok(e5) && !ok5, "negated class reject")
+    ok5, e5 := Match("[^a-z]*", "abc")
+    assert(errors.IsOK(e5) && !ok5, "negated class reject")
 
-    _, bad := match("[a-", "a")
-    assert(errors.is_code(bad, errors.ERR_INVALID), "malformed class error")
+    _, bad := Match("[a-", "a")
+    assert(errors.IsCode(bad, errors.ERR_INVALID), "malformed class error")
 }
 
 func test_glob_is_quick_and_checks_the_whole_pattern() {
@@ -59,17 +59,17 @@ func test_glob_is_quick_and_checks_the_whole_pattern() {
         name = name + "aa"
         i++
     }
-    no, e := match(pat + "b", name)
-    assert(errors.is_ok(e) && !no, "60 stars")
-    yes, _ := match(pat, name)
+    no, e := Match(pat + "b", name)
+    assert(errors.IsOK(e) && !no, "60 stars")
+    yes, _ := Match(pat, name)
     assert(yes, "60 stars, matching")
-    back, _ := match("*ab*/x?", "aabcab/xy")
-    far, _ := match("*b", "a/b")
+    back, _ := Match("*ab*/x?", "aabcab/xy")
+    far, _ := Match("*b", "a/b")
     assert(back && !far, "retry of a star; a star stays inside its segment")
-    _, late := match("b[", "a")
-    _, dash := match("[-a]", "a")
-    _, tail := match("a\\", "b")
-    assert(errors.is_err(late) && errors.is_err(dash) && errors.is_err(tail), "malformed, though the name differs early")
-    esc, _ := match("\\*[\\]x]", "*]")
+    _, late := Match("b[", "a")
+    _, dash := Match("[-a]", "a")
+    _, tail := Match("a\\", "b")
+    assert(errors.IsErr(late) && errors.IsErr(dash) && errors.IsErr(tail), "malformed, though the name differs early")
+    esc, _ := Match("\\*[\\]x]", "*]")
     assert(esc, "escapes")
 }

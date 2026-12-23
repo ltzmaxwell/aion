@@ -14,15 +14,15 @@ func main() i64 {
     map_set(mut m2, "m", 2)
     map_set(mut m2, "z", 3)
 
-    j1 := encoding.json_map_i64(m1)
-    r1 := encoding.state_root_i64(m1)
-    r2 := encoding.state_root_i64(m2)
+    j1 := encoding.JSONMapI64(m1)
+    r1 := encoding.StateRootI64(m1)
+    r2 := encoding.StateRootI64(m2)
 
     var meta = make(Map[str, str])
     map_set(mut meta, "quote", "hi \"aion\"\nline2")
     map_set(mut meta, "app", "aion.land")
-    jmeta := encoding.json_map_str(meta)
-    rmeta := encoding.state_root_str(meta)
+    jmeta := encoding.JSONMapStr(meta)
+    rmeta := encoding.StateRootStr(meta)
 
     var same i64 = 0
     if r1 == r2 {
