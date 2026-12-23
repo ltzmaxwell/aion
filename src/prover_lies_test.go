@@ -35,16 +35,17 @@ func main() { print_i64(at(make_slice_i64(1), 1, 2)) }`, "out of bounds"},
 		{"largest sum too small", "proof_opt.go", "rlo, rhi, rloInf, rhiInf = r.lin(sum, 0)", "rlo, rhi, rloInf, rhiInf = r.lin(sum, 0)\n\t\t\trhi = bigZero",
 			`func add(a i64, b i64) i64 requires a >= 1 && b >= 1 { return a + b }
 func main() { print_i64(add(9223372036854775807, 1)) }`, "overflow"},
-		{"zero is not zero", "prover.go", "return (!li && lo.Sign() > 0) ||", "return (!li && lo.Sign() >= 0) ||",
+		{"zero is not zero", "prover.go", "lo.Sign() > 0) || (!hinf && hi.Sign() < 0)\n}", "lo.Sign() >= 0) || (!hinf && hi.Sign() < 0)\n}",
 			`func div(a i64, b i64) i64 requires a >= 0 && b >= 0 { return a / b }
 func main() { print_i64(div(1, 0)) }`, "division by zero"},
 		{"one branch forgotten", "prover_walk.go", "iv.hi = hi2\n", "iv.hi = hi1\n",
-			`func at(xs []i64, up bool) i64 requires len(xs) == 1 { var i i64 = 0 if !up { i = 1 } return xs[i] }
+			`func at(xs []i64, up bool) i64 requires len(xs) == 1 { var i i64 = 1 if up { i = 0 } return xs[i] }
 func main() { print_i64(at(make_slice_i64(1), false)) }`, "out of bounds"},
 		{"a claim nobody tests", "prover.go", "return !li && lo.Sign() >= 0", "return !li && lo.Cmp(big.NewInt(-1)) >= 0",
 			`func at(xs []i64, i i64) i64 requires i >= 0 && i <= len(xs) { proof_assert(i < len(xs)) return xs[i] }
 func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 	} {
+		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			prog := filepath.Join(t.TempDir(), "main.ao")
