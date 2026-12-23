@@ -303,6 +303,19 @@ func getPCHLock(key string) *sync.Mutex {
 	return m
 }
 
+var ccVersions sync.Map
+
+// ccVersion is what the compiler says about itself: on a Mac /usr/bin/clang stays the
+// same file when Xcode, and with it the real compiler, is updated.
+func ccVersion(cc string) string {
+	if v, ok := ccVersions.Load(cc); ok {
+		return v.(string)
+	}
+	out, _ := exec.Command(cc, "--version").Output()
+	ccVersions.Store(cc, string(out))
+	return string(out)
+}
+
 func ensureRuntimePCH(ctx context.Context, cc string, flags []string, prelude string, cacheRoot string) (string, error) {
 	if noCacheFlag || cacheRoot == "" || prelude == "" {
 		return "", nil
@@ -316,8 +329,8 @@ func ensureRuntimePCH(ctx context.Context, cc string, flags []string, prelude st
 		ccResolved = cc
 	}
 	h := sha256.New()
-	h.Write([]byte("aion-pch-v3\x00"))
-	h.Write([]byte(ccResolved + "\x00"))
+	h.Write([]byte("aion-pch-v4\x00"))
+	h.Write([]byte(ccResolved + "\x00" + ccVersion(ccResolved) + "\x00"))
 	if st, err := os.Stat(ccResolved); err == nil {
 		fmt.Fprintf(h, "%d:%d\x00", st.Size(), st.ModTime().UnixNano())
 		if st.Size() > 0 && st.Size() < 65536 {
