@@ -55,13 +55,15 @@ func ws_frame_fits(header_len i64, payload_len i64, buf_len i64) bool
 
 // --- Pure-Aion RFC 3174 SHA-1 (for RFC 6455 Sec-WebSocket-Accept) ---
 
-func sha1_rotl32(x u64, n u64) u64 {
+func sha1_rotl32(x u64, n u64) u64
+    requires n >= u64(1) && n < u64(32)
+{
     v := x & u64(0xffffffff)
     return ((v << n) | (v >> (u64(32) - n))) & u64(0xffffffff)
 }
 
 func sha1_add32(a u64, b u64) u64 {
-    return (a + b) & u64(0xffffffff)
+    return ((a & u64(0xffffffff)) + (b & u64(0xffffffff))) & u64(0xffffffff)
 }
 
 func sha1_sum(data []u8) []u8 {
@@ -71,13 +73,19 @@ func sha1_sum(data []u8) []u8 {
         push(mut msg, data[i])
         i++
     }
-    bit_len := u64(len(data)) * u64(8)
+    var data_len i64 = len(data)
+    if data_len > 1000000000000000 {
+        data_len = 0
+    }
+    bit_len := u64(data_len) * u64(8)
     push(mut msg, u8(0x80))
     for (len(msg) % 64) != 56 {
         push(mut msg, u8(0))
     }
     var sh i64 = 56
-    for sh >= 0 {
+    for sh >= 0
+        invariant sh <= 56
+    {
         push(mut msg, u8(i64((bit_len >> u64(sh)) & u64(0xff))))
         sh = sh - 8
     }
@@ -89,7 +97,9 @@ func sha1_sum(data []u8) []u8 {
     var h4 u64 = u64(0xc3d2e1f0)
 
     var off i64 = 0
-    for off < len(msg) {
+    for off <= len(msg) - 64
+        invariant off >= 0
+    {
         var w []i64 = make([]i64, 80)
         var j i64 = 0
         for j < 16 {
@@ -98,7 +108,9 @@ func sha1_sum(data []u8) []u8 {
             j++
         }
         j = 16
-        for j < 80 {
+        for j < 80
+            invariant j >= 16
+        {
             xv := u64(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16])
             w[j] = i64(sha1_rotl32(xv, u64(1)))
             j++
@@ -186,6 +198,9 @@ func ws_b64_encode(data []u8) str {
         } else {
             push(mut out, u8(61))
         }
+        if rem < 3 {
+            break
+        }
         i = i + 3
     }
     return bytes_to_str(out)
@@ -206,9 +221,9 @@ func WsHandshakeResponse(sec_key str) str {
 // --- RFC 6455 Frame Codec ---
 
 type WSFrame struct {
-    Fin     bool
-    Opcode  i64
-    Masked  bool
+    Fin bool
+    Opcode i64
+    Masked bool
     Payload []u8
 }
 
@@ -229,7 +244,9 @@ func WsEncodeFrame(opcode i64, payload []u8, masked bool, mask_key []u8) []u8 {
     } else {
         push(mut out, u8(mbit | 127))
         var sh i64 = 56
-        for sh >= 0 {
+        for sh >= 0
+            invariant sh <= 56
+        {
             push(mut out, u8((plen >> sh) & 0xff))
             sh = sh - 8
         }

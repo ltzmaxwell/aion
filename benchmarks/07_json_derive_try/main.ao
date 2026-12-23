@@ -1,0 +1,84 @@
+package main
+
+// Benchmark 07: Typed RFC 8259 JSON Round-Trip + Invariant Validation + `?` Error Propagation
+// Aion uses compiler-generated `@derive(Json)` + struct `invariant` + `?` (zero hand-written JSON code),
+// benchmarked head-to-head against type-specific zero-reflection parsers/writers in Go, Rust, and C11.
+
+@derive(Json)
+type Order struct {
+    id i64
+    symbol str
+    qty i64
+    price_cents i64
+    urgent bool
+} invariant (o) o.qty > 0 && o.price_cents >= 0
+
+func roundtrip_valid(ord Order) Result[i64, str] {
+    raw := ord.to_json()
+    dec := Order_from_json(raw)?
+    var u i64 = 0
+    if dec.urgent {
+        u = 1
+    }
+    return Result[i64, str].Ok(wrap_add(wrap_add(dec.id, dec.qty * 31), wrap_add(dec.price_cents * 7, len(raw) * 13 + len(dec.symbol) * 5 + u)))
+}
+
+func decode_checked(raw str) Result[i64, str] {
+    dec := Order_from_json(raw)?
+    return Result[i64, str].Ok(dec.id)
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    var rounds i64 = 100000
+    if out.args_len() >= 2 && out.args_get(1) == "--smoke" {
+        rounds = 2000
+    }
+
+    var syms []str = make([]str, 4)
+    syms[0] = "BTC/USD"
+    syms[1] = "ETH\"X"
+    syms[2] = "SOL\\1"
+    syms[3] = "AION-V1"
+
+    var bad []str = make([]str, 5)
+    bad[0] = "{\"id\":1,\"symbol\":\"A\",\"qty\":0,\"price_cents\":100,\"urgent\":true}"
+    bad[1] = "{\"id\":1,\"symbol\":\"A\",\"qty\":2,\"price_cents\":-5,\"urgent\":false}"
+    bad[2] = "{\"id\":1,\"symbol\":\"A\",\"qty\":2,\"price_cents\":10,\"urgent\":true,\"extra\":1}"
+    bad[3] = "{\"id\":1,\"id\":2,\"symbol\":\"A\",\"qty\":2,\"price_cents\":10,\"urgent\":true}"
+    bad[4] = "{\"id\":1,\"symbol\":\"A\",\"qty\":2,\"price_cents\":10,\"urgent\":true} trailing"
+
+    var checksum i64 = 0
+    var err_count i64 = 0
+    var r i64 = 0
+    for r < rounds
+        invariant r >= 0 && r <= rounds
+    {
+        if r % 10 == 9 {
+            var bidx i64 = (r / 10) % 5
+            match decode_checked(bad[bidx]) {
+                Ok(v) => { checksum = wrap_add(checksum, v) }
+                Err(_) => {
+                    err_count = err_count + 1
+                    checksum = wrap_add(checksum, 17 + bidx)
+                }
+            }
+        } else {
+            var ord Order = Order{
+                id: r + 1,
+                symbol: syms[r & 3],
+                qty: (r % 97) + 1,
+                price_cents: (r * 37) % 100000,
+                urgent: (r & 1) == 0,
+            }
+            match roundtrip_valid(ord) {
+                Ok(v) => { checksum = wrap_add(checksum, v) }
+                Err(_) => { err_count = err_count + 1 }
+            }
+        }
+        r = r + 1
+    }
+    checksum = wrap_add(checksum, err_count * 1009)
+    _ = out.println("CHECKSUM=" + i64_to_str(checksum))
+    return 0
+}

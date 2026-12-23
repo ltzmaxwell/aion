@@ -42,7 +42,7 @@ func SplitHostPort(addr str) Result[HostPort, errors.Error] {
     var port_str str = ""
     if str_byte(addr, 0) == 91 { // '[' IPv6
         var close i64 = str_find(addr, "]")
-        if close <= 0 || close + 2 > n || str_byte(addr, close + 1) != 58 {
+        if close <= 0 || n - close < 2 || str_byte(addr, close + 1) != 58 {
             return Result[HostPort, errors.Error].Err(errors.Invalid("invalid IPv6 host:port"))
         }
         host = str_slice(addr, 1, close)
@@ -60,7 +60,9 @@ func SplitHostPort(addr str) Result[HostPort, errors.Error] {
     }
     var port i64 = 0
     var i i64 = 0
-    for i < len(port_str) {
+    for i < len(port_str)
+        invariant i >= 0 && port >= 0 && port <= MAX_PORT
+    {
         var b i64 = str_byte(port_str, i)
         if b < 48 || b > 57 {
             return Result[HostPort, errors.Error].Err(errors.Invalid("non-numeric port"))
@@ -78,8 +80,8 @@ func SplitHostPort(addr str) Result[HostPort, errors.Error] {
 
 type Conn struct {
     net_cap Net
-    fd      i64
-    closed  bool
+    fd i64
+    closed bool
 }
 
 func Dial(n Net, host str, port i64) Result[Ref[Conn], errors.Error] {
@@ -184,9 +186,9 @@ func (c mut Conn) Close() Result[Unit, errors.Error] {
 
 type Listener struct {
     net_cap Net
-    fd      i64
-    Port    i64
-    closed  bool
+    fd i64
+    Port i64
+    closed bool
 }
 
 func Listen(n Net, port i64) Result[Ref[Listener], errors.Error] {

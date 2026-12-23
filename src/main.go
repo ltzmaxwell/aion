@@ -19,6 +19,7 @@ func printUsage(w io.Writer) {
 
 Core commands (SPEC.md):
   check        Type-check, borrow-check, and prove contracts (--report, --emit-cert, --dep-cert, --strict-caps, --json)
+  audit        Machine-auditable capability, FFI/extern, @secret, @derive, proof & elision report (--json, --strict-caps, --viper, --require-proven, --forbid-extern, --forbid-caps)
   run          Compile to C11 and execute with zero-GC Perceus RC (--dev, --no-proof-opt, --report-elided, --strict-caps)
   build        Compile to a native executable (-o <out>, --dev, -g, --c-src <file.c>, --no-proof-opt, --atomic-rc)
   test         Run *_test.ao suites in parallel and enforce 0 Perceus RC leaks (-j N, --release, -v, --json)
@@ -353,6 +354,9 @@ func main() {
 				st.Root, st.ProveEntries, st.ViperEntries, st.TestEntries, st.PCHEntries, st.BuildEntries, st.CertEntries, st.TotalBytes)
 		}
 		os.Exit(0)
+	}
+	if cmd == "audit" {
+		os.Exit(runAuditCLI(os.Args[2:]))
 	}
 	if cmd == "expand" {
 		asJSONExp := false
