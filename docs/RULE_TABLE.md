@@ -193,6 +193,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | continue-inside-switch | yes | - | silent | silent | yes | refused | refused |
 | break-inside-match | yes | - | silent | silent | yes | refused | refused |
 | match-all-variants | yes | - | - | - | - | - | - |
+| error-dropped | yes | - | - | - | - | - | - |
+| error-never-read | yes | - | - | - | - | - | - |
+| error-dropped-on-purpose | yes | - | silent | silent | yes | refused | refused |
+| error-behind-ref | yes | - | silent | silent | yes | refused | refused |
 | defer-last-first | yes | - | silent | silent | yes | refused | refused |
 | defer-reads-late | yes | - | silent | silent | yes | refused | refused |
 | defer-after-result | yes | - | yes | yes | refused | refused | refused |

@@ -474,6 +474,7 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		Pkg:        tmpl.Pkg,
 		Imported:   false,
 	}
+	m.nameCopy(cname, tmpl.Name, args)
 	// Register before rewriting fields to allow recursive Ref[Node[T]]!
 	m.concreteStructs[cname] = inst
 	for _, fld := range tmpl.Fields {
@@ -498,6 +499,13 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		m.instantiateMethod(mtmpl, cname, env, sp)
 	}
 	return cname
+}
+
+func (m *monomorphizer) nameCopy(cname, name string, args []TypeRef) {
+	if m.file.copyNames == nil {
+		m.file.copyNames = map[string]TypeRef{}
+	}
+	m.file.copyNames[cname] = TypeRef{Name: name, TypeArgs: args}
 }
 
 func (m *monomorphizer) instantiateMethod(tmpl *FnDecl, concreteStruct string, env map[string]TypeRef, sp Span) string {
@@ -556,6 +564,7 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 		Imported:   false,
 	}
 	m.concreteEnums[cname] = inst
+	m.nameCopy(cname, tmpl.Name, args)
 	for _, v := range tmpl.Variants {
 		vc := EnumVariant{Name: v.Name, HasType: v.HasType, Span: v.Span}
 		if v.HasType {

@@ -60,6 +60,7 @@ var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§2.2", file: "s02_fail_missing_iface_method.ao", wantCode: "E209_MISSING_METHOD"},
 	{section: "§2.2", file: "s02_fail_recursive_value_struct.ao", wantCode: "E200_TYPE_ERROR"},
 	{section: "§4.2", file: "s04_fail_dup_var_same_block.ao", wantCode: "E200_TYPE_ERROR"},
+	{section: "§4.2", file: "s04_fail_error_dropped.ao", wantCode: "E319_ERROR_DROPPED"},
 	{section: "§4.2", file: "s04_fail_immutable_assign.ao", wantCode: "E103_IMMUTABLE_MUT"},
 	{section: "§5.2", file: "s05_fail_use_after_move.ao", wantCode: "E101_USE_AFTER_MOVE"},
 	{section: "§5.2", file: "s05_fail_mut_alias.ao", wantCode: "E102_MUT_ALIAS"},
