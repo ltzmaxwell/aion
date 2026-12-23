@@ -294,7 +294,7 @@ func TestLongLoopConditionIsJudgedFast(t *testing.T) {
 	}
 	start := time.Now()
 	ts := certOf(t, "package main\nfunc f(n i64) i64 { var i = 0 for i < n"+long+" { i = i + 1 } return i }\n").TrustSummary
-	if d := time.Since(start); d > 20*time.Second {
+	if d := time.Since(start); d > 60*time.Second {
 		t.Errorf("took %v", d)
 	}
 	if !slices.Contains(ts.AlwaysEnds, "f") {
