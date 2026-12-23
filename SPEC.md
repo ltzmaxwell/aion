@@ -345,6 +345,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
 - **Names of another package:** Functions, constants and types of an imported package are written with the package name: `pkg.Fn(...)`, `pkg.Const`, `pkg.Type`, `pkg.Type{...}`, `pkg.Enum.Case`. The last word of the import path is the package name. A type of another package without it is rejected (`E318_TYPE_NEEDS_PACKAGE`).
   - Two packages in one program may define types with the same name; they are different types. A package cannot give its own type the name of a package it uses (`E312_TYPE_NAME_CLASH`).
+  - `Option[T]`, `Result[T, E]` and `Unit` are built in and need no import. `result.Option` and `result.Result` of `std/result` are the same types. A package may define its own type with one of these names; there the bare name means its own type, and the program is rejected (`E312_TYPE_NAME_CLASH`) when a package it imports uses the built-in one.
   - Messages and certificates call a type of another package `pkg.Type`. In generated C, Viper, Lean and Gno text it is `Type_in_pkg`, with a number added when that name is taken.
   - Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
 - **Public and private names:** A name that starts with a capital letter `A`-`Z` is public; any other name is private to its package (`E316_PRIVATE_NAME`). The rule covers functions, methods, fields, types, constants and interface methods.
@@ -354,6 +355,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - The rule also holds in contracts, invariants, rules written inside a type and `ghost` code. The promises of a package's own functions may name its private fields.
   - Generic code belongs to the package that wrote it, whichever package uses it.
   - A private method satisfies only an interface of its own package.
+  - What `@derive` writes for a type is as public as the type: `p.debug()`, `p.to_json()`, `pkg.P_from_json(...)`.
   - The methods of a type are declared in the package of the type (`E317_FOREIGN_METHOD`).
   - A local, a parameter or the name in a rule hides the package or type of the same name: `box.x` is then a field or method of the local. A type parameter hides the type of its name, and `T{...}` and `T.case` of a type parameter are refused (`E200_TYPE_ERROR`).
   - The name of a generic followed by `__` is kept for the compiler (`Pair__i64`), and refused in a program (`E200_TYPE_ERROR`).
