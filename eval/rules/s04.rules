@@ -428,6 +428,65 @@ func main() i64 {
 }
 > refused E208_NON_EXHAUSTIVE_MATCH
 
+== error-dropped
+: **Errors are not dropped silently (`E319_ERROR_DROPPED`):**
+: A statement, `defer` included, may not ignore
+func save(n i64) Result[i64, str] {
+    if n < 0 { return Result[i64, str].Err("disk full") }
+    return Result[i64, str].Ok(n)
+}
+func main() i64 {
+    save(-1)
+    return 0
+}
+> refused E319_ERROR_DROPPED "the error in this value (Result[i64, str]) is dropped"
+
+== error-never-read
+: A variable that holds such a value must be read
+func save(n i64) Result[i64, str] {
+    if n < 0 { return Result[i64, str].Err("disk full") }
+    return Result[i64, str].Ok(n)
+}
+func main() i64 {
+    r := save(-1)
+    return 0
+}
+> refused E319_ERROR_DROPPED "is never read"
+
+== error-dropped-on-purpose
+: drop an error on purpose
+func save(n i64) Result[i64, str] {
+    if n < 0 { return Result[i64, str].Err("disk full") }
+    return Result[i64, str].Ok(n)
+}
+func f(n i64) i64 {
+    _ = save(n)
+    match save(n) {
+        Ok(v) => { return v }
+        Err(_) => {}
+    }
+    return -1
+}
+> f(3) = 3
+> f(-3) = -1
+
+== error-behind-ref
+: What is behind a `Ref`, `Chan` or `Mutex` does not count
+type Box struct { R Result[i64, str] }
+func fill(mut b Ref[Box]) Ref[Box] {
+    b.R = Result[i64, str].Err("disk full")
+    return b
+}
+func f() i64 {
+    var b Ref[Box] = new(Box{R: Result[i64, str].Ok(1)})
+    fill(mut b)
+    match b.R {
+        Ok(v) => { return v }
+        Err(_) => { return -1 }
+    }
+}
+> f() = -1
+
 == defer-last-first
 : in **LIFO** order when the enclosing function returns
 func fill(mut xs []i64, early bool) i64

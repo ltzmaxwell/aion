@@ -145,6 +145,11 @@ A `.ao` file contains:
   - `x := expr` (immutable; cannot be reassigned or passed as `mut` -> `E103_IMMUTABLE_MUT`).
   - `var x [Type] = expr` (mutable).
   - Multi-return destructuring `a, b := call(...)` and reassignment `a, b = call(...)` (exact arity checked -> `E200_TYPE_ERROR`); `_` discards a result and immediately releases any RC value.
+- **Errors are not dropped silently (`E319_ERROR_DROPPED`):** An error is a built-in `Result`, or a value of a type with the method `Error() str`, such as `errors.Error`.
+  - A statement, `defer` included, may not ignore a value that is an error or has one inside: in a field, an enum case, a slice, a map or one of several results.
+  - A variable that holds such a value must be read somewhere. Giving it a new value is not reading it; a second value that is never read is not reported.
+  - `_ = save(x)`, `defer _ = f.Close()` and `n, _ := parse(s)` drop an error on purpose. So does a `match` with an empty case for it.
+  - What is behind a `Ref`, `Chan` or `Mutex` does not count: others may still look at it.
 - **Lexical block scoping:** Declaring two variables with the same name in the **same lexical block** (including shadowing a function parameter at function top level) is rejected statically with `E200_TYPE_ERROR`. Inner blocks (`if`, `else`, `for`, `switch`, `match`, `region`, `with`) MAY shadow outer bindings without mutating them.
 
 ### §4.3 Assignments
@@ -429,6 +434,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E316_PRIVATE_NAME` | Packages | A name that does not start with a capital letter is used outside its package |
 | `E317_FOREIGN_METHOD` | Packages | A method is declared on a type of another package |
 | `E318_TYPE_NEEDS_PACKAGE` | Packages | A type of another package is written without its package: `Config` instead of `netlib.Config` |
+| `E319_ERROR_DROPPED` | Checker | A value that is or holds an error is ignored by a statement, or kept in a variable that is never read |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
 ---
