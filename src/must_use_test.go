@@ -31,6 +31,8 @@ func mine() Mine { return Mine.Good(1) }
 func gen[T](x T) T { return x }
 type S struct { N i64 }
 func (s S) Save() Result[i64, str] { return res(s.N) }
+type Saver interface { Save() Result[i64, str] }
+func saver() Saver { return S{N: 0 - 1} }
 
 type Oops struct { N i64 }
 func (o Oops) Error() str { return "oops" }
@@ -59,6 +61,9 @@ func TestErrorsAreNotDropped(t *testing.T) {
 		{"closure result", dropped, "f := func() Result[i64, str] { return res(1) }\nf()"},
 		{"inside a closure", dropped, "f := func() { res(1) }\nf()"},
 		{"method", dropped, "S{N: 1}.Save()"},
+		{"interface method", dropped, "saver().Save()"},
+		{"interface method of a variable", dropped, "s := saver()\ns.Save()"},
+		{"interface method, unread", unread, "r := saver().Save()"},
 		{"defer", dropped, "defer S{N: 1}.Save()"},
 		{"generic", dropped, "gen(res(1))"},
 		{"after ??", dropped, "opt() ?? res(1)"},
@@ -117,6 +122,8 @@ func TestErrorsUsedOrDroppedOnPurpose(t *testing.T) {
 		"var r errors.Error = e()\nvar i i64 = 0\nfor i < 2 {\n    if r.IsErr() { out.println(\"bad\") }\n    r = e()\n    i++\n}",
 		"x := opt() ?? res(3)\nmatch x { Ok(_) => {} Err(_) => {} }",
 		"_ = try_it()",
+		"s := saver()\n_ = s.Save()",
+		"match saver().Save() { Ok(_) => {} Err(m) => { out.println(m) } }",
 	} {
 		body := body
 		t.Run("", func(t *testing.T) {
