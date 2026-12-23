@@ -27,9 +27,9 @@ func valid_delim(d u8) bool
     return true
 }
 
-func ParseAllDelim(raw str, delim u8) ([]Row, errors.Error) {
+func ParseAllDelim(raw str, delim u8) Result[[]Row, errors.Error] {
     if !valid_delim(delim) {
-        return make([]Row, 0), errors.Invalid("invalid CSV delimiter")
+        return Result[[]Row, errors.Error].Err(errors.Invalid("invalid CSV delimiter"))
     }
     var rows []Row = make([]Row, 0)
     var n i64 = len(raw)
@@ -69,12 +69,12 @@ func ParseAllDelim(raw str, delim u8) ([]Row, errors.Error) {
                     }
                 }
                 if !closed {
-                    return rows, errors.Invalid("unterminated quoted CSV field")
+                    return Result[[]Row, errors.Error].Err(errors.Invalid("unterminated quoted CSV field"))
                 }
                 if i < n {
                     var nxt i64 = str_byte(raw, i)
                     if nxt != d_i64 && nxt != 10 && nxt != 13 {
-                        return rows, errors.Invalid("extraneous characters after closing quote")
+                        return Result[[]Row, errors.Error].Err(errors.Invalid("extraneous characters after closing quote"))
                     }
                 }
             } else {
@@ -85,7 +85,7 @@ func ParseAllDelim(raw str, delim u8) ([]Row, errors.Error) {
                         break
                     }
                     if b == 34 {
-                        return rows, errors.Invalid("bare quote in unquoted CSV field")
+                        return Result[[]Row, errors.Error].Err(errors.Invalid("bare quote in unquoted CSV field"))
                     }
                     push(mut field, u8(b))
                     i++
@@ -115,10 +115,10 @@ func ParseAllDelim(raw str, delim u8) ([]Row, errors.Error) {
         }
         push(mut rows, Row{Fields: fields})
     }
-    return rows, errors.OK()
+    return Result[[]Row, errors.Error].Ok(rows)
 }
 
-func ParseAll(raw str) ([]Row, errors.Error) {
+func ParseAll(raw str) Result[[]Row, errors.Error] {
     return ParseAllDelim(raw, u8(44))
 }
 

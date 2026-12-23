@@ -65,27 +65,31 @@ func GradeAionCertJSON(cert_json str, caps_ok bool, tests_passed i64, tests_tota
 	}
 	var prov i64 = 0
 	var tot i64 = 0
-	jv, err := json.Parse(cert_json)
-	if err.Code == 0 && jv.IsObject() {
-		cok = 1
-		obs_v, ok_o := jv.Get("obligations")
-		if ok_o && obs_v.IsArray() {
-			tot = obs_v.Count()
-			var i i64 = 0
-			for i < tot {
-				item, ok_i := obs_v.At(i)
-				if ok_i && item.IsObject() {
-					sv, ok_s := item.Get("status")
-					if ok_s {
-						st, _ := sv.AsStr()
-						if st == "proven" {
-							prov = prov + 1
+	match json.Parse(cert_json) {
+		Ok(jv) => {
+			if jv.IsObject() {
+				cok = 1
+				obs_v, ok_o := jv.Get("obligations")
+				if ok_o && obs_v.IsArray() {
+					tot = obs_v.Count()
+					var i i64 = 0
+					for i < tot {
+						item, ok_i := obs_v.At(i)
+						if ok_i && item.IsObject() {
+							sv, ok_s := item.Get("status")
+							if ok_s {
+								st, _ := sv.AsStr()
+								if st == "proven" {
+									prov = prov + 1
+								}
+							}
 						}
+						i++
 					}
 				}
-				i++
 			}
 		}
+		Err(_) => {}
 	}
 	var tp i64 = tests_passed
 	var tt i64 = tests_total

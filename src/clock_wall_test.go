@@ -88,14 +88,19 @@ func main(os OS) i64 {
         return 1
     }
     _ = n.set_timeout(c, 20000)
-    sst, sflight, serr := tls.TLSServerProcessClientHello(cfg, read_record(n, c), os.csprng_bytes(32), os.csprng_bytes(32))
-    if errors.IsErr(serr) {
-        return 2
+    var sst tls.TlsServerState = tls.TlsServerState{}
+    var sflight []u8 = make([]u8, 0)
+    match tls.TLSServerProcessClientHello(cfg, read_record(n, c), os.csprng_bytes(32), os.csprng_bytes(32)) {
+        Ok(res) => {
+            sst = res.State
+            sflight = res.Flight
+        }
+        Err(_) => { return 2 }
     }
     _ = n.write_bytes(c, sflight)
-    _, ferr := tls.TLSServerFinish(sst, read_record(n, c))
-    if errors.IsErr(ferr) {
-        return 3
+    match tls.TLSServerFinish(sst, read_record(n, c)) {
+        Ok(_) => {}
+        Err(_) => { return 3 }
     }
     return 0
 }
@@ -103,17 +108,18 @@ func main(os OS) i64 {
 	client := fmt.Sprintf(`package main
 import "std/tls"
 import "std/crypto"
-import "std/errors"
 func main(os OS) i64 {
     io := os.io()
     var args []str = os.args()
     port := str_to_i64(args[len(args) - 1])
     root_pub := crypto.HexToBytes(crypto.DerivePubkey(%q))
     cfg := tls.NewTlsClientConfig("aion.local", tls.TLS_AES_128_GCM_SHA256, root_pub)
-    _, err := tls.Dial(os.net(), os.clock(), os, "127.0.0.1", port, cfg)
-    if errors.IsErr(err) {
-        io.println("DIAL_ERR=" + err.Error())
-        return 1
+    match tls.Dial(os.net(), os.clock(), os, "127.0.0.1", port, cfg) {
+        Ok(_) => {}
+        Err(err) => {
+            io.println("DIAL_ERR=" + err.Error())
+            return 1
+        }
     }
     io.println("DIAL_OK")
     return 0

@@ -325,18 +325,22 @@ type P struct { X i64 }
 func main(os OS) { out := os.io() 
  out.println(P{X: 1}.debug()) }
 `, "lib/lib.ao": deriveLib, "deep/deep.ao": deriveDeep}},
-		{"defer after ? without an empty value", "the code after a `?`", map[string]string{"main.ao": `package main
+		{"defer after ? without an empty value", "2\n1\n7", map[string]string{"main.ao": `package main
 
 import "deep"
 
-func g() Option[deep.Even] { return Option[deep.Even].Some(deep.Even{N: 2}) }
-func f(out IO) Option[i64] {
-  a := g()?
+func g(ok bool) Option[deep.Even] {
+  if !ok { return Option[deep.Even].None }
+  return Option[deep.Even].Some(deep.Even{N: 2})
+}
+func f(out IO, ok bool) Option[i64] {
+  a := g(ok)?
   defer out.println(i64_to_str(a.N))
   return Option[i64].Some(1)
 }
 func main(os OS) { out := os.io() 
- out.println(i64_to_str(f(out) ?? 7)) }
+ out.println(i64_to_str(f(out, true) ?? 7))
+ out.println(i64_to_str(f(out, false) ?? 7)) }
 `, "lib/lib.ao": deriveLib, "deep/deep.ao": deriveDeep}},
 	} {
 		c := c

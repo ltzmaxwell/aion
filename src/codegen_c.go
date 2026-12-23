@@ -3340,6 +3340,59 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	ed := g.enums[en]
 	g.tempSeq++
 	mv := fmt.Sprintf("_m_%d", g.tempSeq)
+	if s.TryContinuation && len(s.Arms) == 2 && !s.Arms[0].Wildcard && !s.Arms[1].Wildcard {
+		okArm, errArm := s.Arms[0], s.Arms[1]
+		okTag, errTag := -1, -1
+		var okDecl, errDecl EnumVariant
+		for i, v := range ed.Variants {
+			if v.Name == okArm.Variant {
+				okTag, okDecl = i, v
+			}
+			if v.Name == errArm.Variant {
+				errTag, errDecl = i, v
+			}
+		}
+		if okTag >= 0 && errTag >= 0 {
+			g.flushPre(indent)
+			mvOwned := g.takeOwnedTemp(sc, st)
+			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(st), mv, sc)
+			if !mvOwned {
+				fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(mv, st))
+			}
+			g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
+			g.flushTemps(indent)
+			fmt.Fprintf(buf, "%sif (%s.tag == %d) {\n", indent, mv, errTag)
+			g.push()
+			if errArm.Binding != "" && errDecl.HasType {
+				bt := g.valTy(errDecl.Type)
+				v := g.declare(errArm.Binding, bt)
+				fmt.Fprintf(buf, "%s    %s %s = %s.u.v_%s;\n", indent, cType(bt), v.c, mv, errDecl.Name)
+				if g.isManagedRC(bt) {
+					fmt.Fprintf(buf, "%s    %s.tag = -1;\n", indent, mv)
+					g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: v.c, ty: bt})
+				}
+			}
+			g.block(errArm.Body, indent+"    ", arena, false)
+			errScope := g.scopes[len(g.scopes)-1]
+			for i := len(errScope.ownedRC) - 1; i >= 0; i-- {
+				rc := errScope.ownedRC[i]
+				fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcDec(rc.name, rc.ty))
+			}
+			g.scopes = g.scopes[:len(g.scopes)-1]
+			fmt.Fprintf(buf, "%s}\n", indent)
+			if okArm.Binding != "" && okDecl.HasType {
+				bt := g.valTy(okDecl.Type)
+				v := g.declare(okArm.Binding, bt)
+				fmt.Fprintf(buf, "%s%s %s = %s.u.v_%s;\n", indent, cType(bt), v.c, mv, okDecl.Name)
+				if g.isManagedRC(bt) {
+					fmt.Fprintf(buf, "%s%s.tag = -1;\n", indent, mv)
+					g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: v.c, ty: bt})
+				}
+			}
+			g.block(okArm.Body, indent, arena, false)
+			return
+		}
+	}
 	fmt.Fprintf(buf, "%s{\n", indent)
 	g.push()
 	g.flushPre(indent + "    ")

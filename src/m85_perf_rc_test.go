@@ -759,14 +759,12 @@ func TestM85GnoBackendJsonAndExpandCompatible(t *testing.T) {
 	dir := t.TempDir()
 	gnoSrc := `package gnojson
 import "std/encoding/json"
-import "std/errors"
 
 func ParseCheck(raw str) bool {
-    v, err := json.Parse(raw)
-    if errors.IsErr(err) {
-        return false
+    match json.Parse(raw) {
+        Ok(v) => { return v.IsObject() }
+        Err(_) => { return false }
     }
-    return v.IsObject()
 }
 `
 	gnoPath := filepath.Join(dir, "gnojson.ao")

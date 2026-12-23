@@ -14,49 +14,65 @@ func main(o OS) i64 {
     net_cap := o.net()
 
     // 1. std/net v2: IpAddr + Cidr + DNS lookup_host + UDP/Unix sockets
-    ip6, e6 := net.ParseIP("2001:0db8::1")
-    assert(errors.IsOK(e6) && net.FormatIP(ip6) == "2001:db8::1", "ipv6 canonical")
-    cidr, ec := net.ParseCidr("2001:db8::/32")
-    assert(errors.IsOK(ec) && net.CidrContains(cidr, ip6), "ipv6 cidr")
+    var ip6 net.IpAddr = net.IpAddr{}
+    match net.ParseIP("2001:0db8::1") {
+        Ok(ip) => {
+            ip6 = ip
+            assert(net.FormatIP(ip6) == "2001:db8::1", "ipv6 canonical")
+        }
+        Err(_) => { assert(false, "ipv6 canonical") }
+    }
+    match net.ParseCidr("2001:db8::/32") {
+        Ok(cidr) => { assert(net.CidrContains(cidr, ip6), "ipv6 cidr") }
+        Err(_) => { assert(false, "ipv6 cidr") }
+    }
 
     // Live Unix domain socket echo (works even when TCP loopback is sandboxed)
     var unix_mode str = "skipped"
     sock_dir := o.dir(o.temp_dir())
-    ul0, uerr := net.UnixListen(net_cap, sock_dir, "aion_m79_unix.sock")
-    if errors.IsOK(uerr) {
-        var ul Ref[net.UnixListener] = ul0
-        srv_tid := sp.run(func() i64 {
-            c0, aerr := ul.AcceptTimeout(1000)
-            if errors.IsOK(aerr) {
-                var c Ref[net.Conn] = c0
-                rr := c.ReadRaw(64)
-                if errors.IsOK(rr.Err) {
-                    _ = c.WriteRaw(rr.Data)
+    match net.UnixListen(net_cap, sock_dir, "aion_m79_unix.sock") {
+        Ok(ul0) => {
+            var ul Ref[net.UnixListener] = ul0
+            srv_tid := sp.run(func() i64 {
+                match ul.AcceptTimeout(1000) {
+                    Ok(c0) => {
+                        var c Ref[net.Conn] = c0
+                        rr := c.ReadRaw(64)
+                        if errors.IsOK(rr.Err) {
+                            _ = c.WriteRaw(rr.Data)
+                        }
+                        _ = c.Close()
+                    }
+                    Err(_) => {}
                 }
-                _ = c.Close()
+                return 0
+            })
+            match net.UnixConnect(net_cap, sock_dir, "aion_m79_unix.sock") {
+                Ok(cli0) => {
+                    var cli Ref[net.Conn] = cli0
+                    _ = cli.SetTimeout(1000)
+                    _ = cli.WriteRaw(str_to_bytes("unix-ping-79"))
+                    rr := cli.ReadRaw(64)
+                    assert(errors.IsOK(rr.Err) && bytes_to_str(rr.Data) == "unix-ping-79", "unix echo")
+                    _ = cli.Close()
+                    unix_mode = "live"
+                }
+                Err(_) => {}
             }
-            return 0
-        })
-        cli0, cerr := net.UnixConnect(net_cap, sock_dir, "aion_m79_unix.sock")
-        if errors.IsOK(cerr) {
-            var cli Ref[net.Conn] = cli0
-            _ = cli.SetTimeout(1000)
-            _ = cli.WriteRaw(str_to_bytes("unix-ping-79"))
-            rr := cli.ReadRaw(64)
-            assert(errors.IsOK(rr.Err) && bytes_to_str(rr.Data) == "unix-ping-79", "unix echo")
-            _ = cli.Close()
-            unix_mode = "live"
+            _ = sp.join(srv_tid)
+            _ = ul.Close()
         }
-        _ = sp.join(srv_tid)
-        _ = ul.Close()
+        Err(_) => {}
     }
 
     // UDP bind check
-    u1, ub1 := net.UDPBind(net_cap, 0)
-    if errors.IsOK(ub1) {
-        var us Ref[net.UdpSocket] = u1
-        assert(us.Port() > 0, "udp ephemeral port")
-        _ = us.Close()
+    match net.UDPBind(net_cap, 0) {
+        Ok(u1) => {
+            var us Ref[net.UdpSocket] = u1
+            assert(us.Port() > 0, "udp ephemeral port")
+            _ = us.Close()
+        }
+        Err(_) => {}
     }
 
     // 2. std/http v2.5: :param + prefix routes

@@ -30,24 +30,27 @@ func test_clean_join_dir_base_ext() {
     assert(Ext("a.b/noext") == "", "ext ignores dir dot")
 }
 
+func expect_match(pat str, name str, want bool, msg str) {
+    match Match(pat, name) {
+        Ok(got) => { assert(got == want, msg) }
+        Err(e) => { assert(false, msg + ": " + e.Msg) }
+    }
+}
+
+func expect_match_err(pat str, name str, code i64, msg str) {
+    match Match(pat, name) {
+        Ok(_) => { assert(false, msg + ": expected error") }
+        Err(e) => { assert(code < 0 || errors.IsCode(e, code), msg) }
+    }
+}
+
 func test_glob_match() {
-    ok1, e1 := Match("*.ao", "main.ao")
-    assert(errors.IsOK(e1) && ok1, "*.ao matches main.ao")
-
-    ok2, e2 := Match("*.ao", "dir/main.ao")
-    assert(errors.IsOK(e2) && !ok2, "* does not cross /")
-
-    ok3, e3 := Match("src/*/test_[0-9]?.ao", "src/math/test_4a.ao")
-    assert(errors.IsOK(e3) && ok3, "class + ? match")
-
-    ok4, e4 := Match("[^a-z]*", "9abc")
-    assert(errors.IsOK(e4) && ok4, "negated class match")
-
-    ok5, e5 := Match("[^a-z]*", "abc")
-    assert(errors.IsOK(e5) && !ok5, "negated class reject")
-
-    _, bad := Match("[a-", "a")
-    assert(errors.IsCode(bad, errors.ERR_INVALID), "malformed class error")
+    expect_match("*.ao", "main.ao", true, "*.ao matches main.ao")
+    expect_match("*.ao", "dir/main.ao", false, "* does not cross /")
+    expect_match("src/*/test_[0-9]?.ao", "src/math/test_4a.ao", true, "class + ? match")
+    expect_match("[^a-z]*", "9abc", true, "negated class match")
+    expect_match("[^a-z]*", "abc", false, "negated class reject")
+    expect_match_err("[a-", "a", errors.ERR_INVALID, "malformed class error")
 }
 
 func test_glob_is_quick_and_checks_the_whole_pattern() {
@@ -59,17 +62,12 @@ func test_glob_is_quick_and_checks_the_whole_pattern() {
         name = name + "aa"
         i++
     }
-    no, e := Match(pat + "b", name)
-    assert(errors.IsOK(e) && !no, "60 stars")
-    yes, _ := Match(pat, name)
-    assert(yes, "60 stars, matching")
-    back, _ := Match("*ab*/x?", "aabcab/xy")
-    far, _ := Match("*b", "a/b")
-    assert(back && !far, "retry of a star; a star stays inside its segment")
-    _, late := Match("b[", "a")
-    _, dash := Match("[-a]", "a")
-    _, tail := Match("a\\", "b")
-    assert(errors.IsErr(late) && errors.IsErr(dash) && errors.IsErr(tail), "malformed, though the name differs early")
-    esc, _ := Match("\\*[\\]x]", "*]")
-    assert(esc, "escapes")
+    expect_match(pat + "b", name, false, "60 stars")
+    expect_match(pat, name, true, "60 stars, matching")
+    expect_match("*ab*/x?", "aabcab/xy", true, "retry of a star")
+    expect_match("*b", "a/b", false, "a star stays inside its segment")
+    expect_match_err("b[", "a", -1, "malformed late")
+    expect_match_err("[-a]", "a", -1, "malformed dash")
+    expect_match_err("a\\", "b", -1, "malformed tail")
+    expect_match("\\*[\\]x]", "*]", true, "escapes")
 }

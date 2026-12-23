@@ -1,5 +1,7 @@
 package toml
 
+import "std/errors"
+
 // Practical TOML v1.0 parser for TM2/GnoVM node configuration (`config.toml`).
 // Supports [section] / [section.sub] tables, dotted and quoted keys, # comments, all four string
 // forms, decimal integers (with `_` separators), booleans, and string arrays. The rest of TOML
@@ -602,9 +604,8 @@ func line_of(src str, pos i64) i64 {
     return line
 }
 
-// Parse decodes a TOML document into `TomlDoc`, returning `(doc, "")` on success. After an error
-// the document holds only what came before it.
-func Parse(src str) (TomlDoc, str) {
+// Parse decodes a TOML document into `TomlDoc`.
+func Parse(src str) Result[TomlDoc, errors.Error] {
     var p TomlParser = TomlParser{
         src: src,
         strs: make(Map[str, str]),
@@ -616,9 +617,9 @@ func Parse(src str) (TomlDoc, str) {
     }
     var err str = p.run()
     if len(err) > 0 {
-        err = "toml: " + err + " at line " + i64_to_str(line_of(src, p.pos))
+        return Result[TomlDoc, errors.Error].Err(errors.Invalid("toml: " + err + " at line " + i64_to_str(line_of(src, p.pos))))
     }
-    return TomlDoc{strs: p.strs, ints: p.ints, bools: p.bools, lists: p.lists, kinds: p.kinds}, err
+    return Result[TomlDoc, errors.Error].Ok(TomlDoc{strs: p.strs, ints: p.ints, bools: p.bools, lists: p.lists, kinds: p.kinds})
 }
 
 func HasKey(doc TomlDoc, key str) bool {

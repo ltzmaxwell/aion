@@ -121,8 +121,12 @@ func SafetensorsOpen(dir Dir, rel_path str) (SafeTensorsFile, bool) {
 		return empty, false
 	}
 	hdr_str := bytes_to_str(hdr_bytes)
-	root, err := json.Parse(hdr_str)
-	if err.Code != 0 || !root.IsObject() {
+	var root json.JsonVal = json.NullVal()
+	match json.Parse(hdr_str) {
+		Ok(v) => { root = v }
+		Err(_) => { return empty, false }
+	}
+	if !root.IsObject() {
 		return empty, false
 	}
 	data_base := 8 + hdr_len

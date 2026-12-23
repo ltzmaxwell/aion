@@ -95,12 +95,12 @@ func (b mut BufReader) compact() {
     }
 }
 
-func (b mut BufReader) fill() errors.Error {
+func (b mut BufReader) fill() Result[Unit, errors.Error] {
     if b.eof {
-        return errors.EOF()
+        return Result[Unit, errors.Error].Err(errors.EOF())
     }
     if errors.IsErr(b.last_err) {
-        return b.last_err
+        return Result[Unit, errors.Error].Err(b.last_err)
     }
     if b.r > 0 && b.r >= len(b.buf) {
         b.buf = make([]u8, 0)
@@ -115,17 +115,17 @@ func (b mut BufReader) fill() errors.Error {
     }
     if errors.IsEOF(res.Err) {
         b.eof = true
-        return errors.EOF()
+        return Result[Unit, errors.Error].Err(errors.EOF())
     }
     if errors.IsErr(res.Err) {
         b.last_err = res.Err
-        return res.Err
+        return Result[Unit, errors.Error].Err(res.Err)
     }
     if len(res.Data) == 0 {
         b.eof = true
-        return errors.EOF()
+        return Result[Unit, errors.Error].Err(errors.EOF())
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func (b mut BufReader) Read(max_bytes i64) io.ReadResult {
@@ -133,9 +133,13 @@ func (b mut BufReader) Read(max_bytes i64) io.ReadResult {
         return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     if b.r >= len(b.buf) {
-        ferr := b.fill()
-        if b.r >= len(b.buf) {
-            return io.ReadResult{Data: make([]u8, 0), Err: ferr}
+        match b.fill() {
+            Ok(_) => {}
+            Err(ferr) => {
+                if b.r >= len(b.buf) {
+                    return io.ReadResult{Data: make([]u8, 0), Err: ferr}
+                }
+            }
         }
     }
     var avail i64 = len(b.buf) - b.r
@@ -152,11 +156,15 @@ func (b mut BufReader) Read(max_bytes i64) io.ReadResult {
     return io.ReadResult{Data: out, Err: errors.OK()}
 }
 
-func (b mut BufReader) ReadByte() (u8, errors.Error) {
+func (b mut BufReader) ReadByte() Result[u8, errors.Error] {
     if b.r >= len(b.buf) {
-        ferr := b.fill()
-        if b.r >= len(b.buf) {
-            return u8(0), ferr
+        match b.fill() {
+            Ok(_) => {}
+            Err(ferr) => {
+                if b.r >= len(b.buf) {
+                    return Result[u8, errors.Error].Err(ferr)
+                }
+            }
         }
     }
     var c u8 = b.buf[b.r]
@@ -165,34 +173,48 @@ func (b mut BufReader) ReadByte() (u8, errors.Error) {
         b.buf = make([]u8, 0)
         b.r = 0
     }
-    return c, errors.OK()
+    return Result[u8, errors.Error].Ok(c)
 }
 
-func (b mut BufReader) Peek(n i64) ([]u8, errors.Error) {
+func (b mut BufReader) Peek(n i64) Result[[]u8, errors.Error] {
     if n <= 0 {
-        return make([]u8, 0), errors.OK()
+        return Result[[]u8, errors.Error].Ok(make([]u8, 0))
     }
     for len(b.buf) - b.r < n {
-        ferr := b.fill()
-        if errors.IsErr(ferr) {
-            var avail i64 = len(b.buf) - b.r
-            if avail <= 0 {
-                return make([]u8, 0), ferr
+        match b.fill() {
+            Ok(_) => {}
+            Err(ferr) => {
+                if len(b.buf) - b.r < n {
+                    return Result[[]u8, errors.Error].Err(ferr)
+                }
             }
-            var take i64 = clamp_peek(avail, n)
-            return bytes.SliceRange(b.buf, b.r, b.r + take), ferr
         }
     }
-    return bytes.SliceRange(b.buf, b.r, b.r + n), errors.OK()
+    return Result[[]u8, errors.Error].Ok(bytes.SliceRange(b.buf, b.r, b.r + n))
 }
 
-func (b mut BufReader) ReadBytes(delim u8) ([]u8, errors.Error) {
+// ReadBytes reads until the first occurrence of delim in the input, returning
+// a slice containing the data up to and including the delimiter. If EOF is
+// reached after accumulating bytes without finding delim, those trailing bytes
+// are returned as Ok and EOF is returned on the next call.
+func (b mut BufReader) ReadBytes(delim u8) Result[[]u8, errors.Error] {
     var out []u8 = make([]u8, 0)
     for true {
         if b.r >= len(b.buf) {
-            ferr := b.fill()
-            if b.r >= len(b.buf) {
-                return out, ferr
+            match b.fill() {
+                Ok(_) => {}
+                Err(ferr) => {
+                    if b.r >= len(b.buf) {
+                        if errors.IsEOF(ferr) && len(out) > 0 {
+                            return Result[[]u8, errors.Error].Ok(out)
+                        }
+                        if len(out) > 0 {
+                            b.buf = out
+                            b.r = 0
+                        }
+                        return Result[[]u8, errors.Error].Err(ferr)
+                    }
+                }
             }
         }
         var found i64 = -1
@@ -215,7 +237,7 @@ func (b mut BufReader) ReadBytes(delim u8) ([]u8, errors.Error) {
                 b.buf = make([]u8, 0)
                 b.r = 0
             }
-            return out, errors.OK()
+            return Result[[]u8, errors.Error].Ok(out)
         }
         var j i64 = b.r
         for j < len(b.buf) {
@@ -225,12 +247,12 @@ func (b mut BufReader) ReadBytes(delim u8) ([]u8, errors.Error) {
         b.buf = make([]u8, 0)
         b.r = 0
     }
-    return out, errors.OK()
+    return Result[[]u8, errors.Error].Ok(out)
 }
 
-func (b mut BufReader) ReadString(delim u8) (str, errors.Error) {
-    raw, err := b.ReadBytes(delim)
-    return bytes_to_str(raw), err
+func (b mut BufReader) ReadString(delim u8) Result[str, errors.Error] {
+    raw := b.ReadBytes(delim)?
+    return Result[str, errors.Error].Ok(bytes_to_str(raw))
 }
 
 // --- Buffered Writer ---
@@ -259,26 +281,26 @@ func (w BufWriter) Buffered() i64 {
     return len(w.buf)
 }
 
-func (w mut BufWriter) Flush() errors.Error {
+func (w mut BufWriter) Flush() Result[Unit, errors.Error] {
     if errors.IsErr(w.err) {
-        return w.err
+        return Result[Unit, errors.Error].Err(w.err)
     }
     if len(w.buf) == 0 {
-        return errors.OK()
+        return Result[Unit, errors.Error].Ok(Unit{})
     }
     dst := w.wr
     res := dst.Write(w.buf)
     if errors.IsErr(res.Err) {
         w.err = res.Err
-        return res.Err
+        return Result[Unit, errors.Error].Err(res.Err)
     }
     if res.N < len(w.buf) {
         w.buf = bytes.SliceRange(w.buf, res.N, len(w.buf))
         w.err = errors.ShortWrite()
-        return w.err
+        return Result[Unit, errors.Error].Err(w.err)
     }
     w.buf = make([]u8, 0)
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func (w mut BufWriter) Write(p []u8) io.WriteResult {
@@ -291,9 +313,9 @@ func (w mut BufWriter) Write(p []u8) io.WriteResult {
         push(mut w.buf, p[i])
         i++
         if len(w.buf) >= w.buf_size {
-            ferr := w.Flush()
-            if errors.IsErr(ferr) {
-                return io.WriteResult{N: i, Err: ferr}
+            match w.Flush() {
+                Ok(_) => {}
+                Err(ferr) => { return io.WriteResult{N: i, Err: ferr} }
             }
         }
     }
@@ -304,11 +326,14 @@ func (w mut BufWriter) WriteString(s str) io.WriteResult {
     return w.Write(str_to_bytes(s))
 }
 
-func (w mut BufWriter) WriteByte(c u8) errors.Error {
+func (w mut BufWriter) WriteByte(c u8) Result[Unit, errors.Error] {
     var one []u8 = make([]u8, 0)
     push(mut one, c)
     wr := w.Write(one)
-    return wr.Err
+    if errors.IsErr(wr.Err) {
+        return Result[Unit, errors.Error].Err(wr.Err)
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 // --- Scanner (lines / words / bytes) ---
@@ -343,8 +368,11 @@ func (s Scanner) TokenBytes() []u8 {
     return bytes.Clone(s.tok)
 }
 
-func (s Scanner) ScanErr() errors.Error {
-    return s.err
+func (s Scanner) ScanErr() Result[Unit, errors.Error] {
+    if errors.IsErr(s.err) {
+        return Result[Unit, errors.Error].Err(s.err)
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func (s mut Scanner) Scan() bool {
@@ -353,87 +381,100 @@ func (s mut Scanner) Scan() bool {
     }
     var rd = s.rd
     if s.mode == SCAN_BYTES {
-        c, err := rd.ReadByte()
-        if errors.IsEOF(err) {
-            s.done = true
-            s.tok = make([]u8, 0)
-            return false
+        match rd.ReadByte() {
+            Ok(c) => {
+                var one []u8 = make([]u8, 0)
+                push(mut one, c)
+                s.tok = one
+                return true
+            }
+            Err(err) => {
+                s.done = true
+                if !errors.IsEOF(err) {
+                    s.err = err
+                }
+                s.tok = make([]u8, 0)
+                return false
+            }
         }
-        if errors.IsErr(err) {
-            s.done = true
-            s.err = err
-            s.tok = make([]u8, 0)
-            return false
-        }
-        var one []u8 = make([]u8, 0)
-        push(mut one, c)
-        s.tok = one
-        return true
     }
     if s.mode == SCAN_WORDS {
         var out []u8 = make([]u8, 0)
         // Skip leading whitespace
         for true {
-            c, err := rd.ReadByte()
-            if errors.IsEOF(err) {
-                s.done = true
-                s.tok = make([]u8, 0)
-                return false
-            }
-            if errors.IsErr(err) {
-                s.done = true
-                s.err = err
-                s.tok = make([]u8, 0)
-                return false
-            }
-            if !is_space_byte(c) {
-                push(mut out, c)
-                break
+            match rd.ReadByte() {
+                Ok(c) => {
+                    if !is_space_byte(c) {
+                        push(mut out, c)
+                        break
+                    }
+                }
+                Err(err) => {
+                    s.done = true
+                    if !errors.IsEOF(err) {
+                        s.err = err
+                    }
+                    s.tok = make([]u8, 0)
+                    return false
+                }
             }
         }
         for true {
-            c, err := rd.ReadByte()
-            if errors.IsEOF(err) {
-                s.done = true
-                s.tok = out
-                return true
+            match rd.ReadByte() {
+                Ok(c) => {
+                    if is_space_byte(c) {
+                        s.tok = out
+                        return true
+                    }
+                    push(mut out, c)
+                }
+                Err(err) => {
+                    s.done = true
+                    if !errors.IsEOF(err) {
+                        s.err = err
+                    }
+                    s.tok = out
+                    return true
+                }
             }
-            if errors.IsErr(err) {
-                s.done = true
-                s.err = err
-                s.tok = out
-                return true
-            }
-            if is_space_byte(c) {
-                s.tok = out
-                return true
-            }
-            push(mut out, c)
         }
     }
     // SCAN_LINES (default): strips trailing \n and optional \r\n
-    raw, err := rd.ReadBytes(u8(10))
-    if len(raw) == 0 {
-        s.done = true
-        if !errors.IsEOF(err) && errors.IsErr(err) {
-            s.err = err
+    match rd.ReadBytes(u8(10)) {
+        Ok(raw) => {
+            if len(raw) == 0 {
+                s.done = true
+                s.tok = make([]u8, 0)
+                return false
+            }
+            var end i64 = len(raw)
+            if end > 0 && raw[end - 1] == u8(10) {
+                end = end - 1
+                if end > 0 && raw[end - 1] == u8(13) {
+                    end = end - 1
+                }
+            }
+            s.tok = bytes.SliceRange(raw, 0, end)
+            return true
         }
-        s.tok = make([]u8, 0)
-        return false
-    }
-    var end i64 = len(raw)
-    if end > 0 && raw[end - 1] == u8(10) {
-        end = end - 1
-        if end > 0 && raw[end - 1] == u8(13) {
-            end = end - 1
+        Err(err) => {
+            s.done = true
+            if !errors.IsEOF(err) {
+                s.err = err
+            }
+            if rd.Buffered() > 0 {
+                var rem []u8 = bytes.SliceRange(rd.buf, rd.r, len(rd.buf))
+                rd.buf = make([]u8, 0)
+                rd.r = 0
+                var end i64 = len(rem)
+                if end > 0 && rem[end - 1] == u8(13) {
+                    end = end - 1
+                }
+                s.tok = bytes.SliceRange(rem, 0, end)
+                return true
+            }
+            s.tok = make([]u8, 0)
+            return false
         }
     }
-    s.tok = bytes.SliceRange(raw, 0, end)
-    if errors.IsEOF(err) {
-        s.done = true
-    } else if errors.IsErr(err) {
-        s.err = err
-        s.done = true
-    }
-    return true
 }

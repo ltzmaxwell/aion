@@ -9,7 +9,7 @@ import "std/time"
 import "std/flag"
 import "std/log"
 
-func main(os OS) i64 {
+func run_m69(os OS) Result[Unit, errors.Error] {
     io_cap := os.io()
     clk := os.clock()
     net_cap := os.net()
@@ -23,17 +23,19 @@ func main(os OS) i64 {
     var argv []str = make([]str, 0)
     push(mut argv, "--mode=caps-strict")
     push(mut argv, "--port=0")
-    assert(errors.IsOK(fset.Parse(argv)), "flag.parse ok")
+    fset.Parse(argv)?
     assert(fset.GetStr("mode") == "caps-strict", "flag mode")
 
     // 2. std/fs over sandboxed Dir capability
     dir := os.dir("/tmp/aion_m69_fs")
-    assert(errors.IsOK(fs.WriteFile(dir, "hello.txt", "capability-isolated")), "fs.WriteFile")
+    fs.WriteFile(dir, "hello.txt", "capability-isolated")?
     assert(fs.Exists(dir, "hello.txt"), "fs.Exists")
-    got_txt, rerr := fs.ReadFile(dir, "hello.txt")
-    assert(errors.IsOK(rerr) && got_txt == "capability-isolated", "fs.ReadFile")
-    _, perr := fs.ReadFile(dir, "../escape.txt")
-    assert(errors.IsCode(perr, errors.ERR_PERMISSION), "fs blocks .. traversal")
+    got_txt := fs.ReadFile(dir, "hello.txt")?
+    assert(got_txt == "capability-isolated", "fs.ReadFile")
+    match fs.ReadFile(dir, "../escape.txt") {
+        Ok(_) => { assert(false, "fs blocks .. traversal") }
+        Err(perr) => { assert(errors.IsCode(perr, errors.ERR_PERMISSION), "fs blocks .. traversal") }
+    }
 
     // 3. std/time v2 (pure calendar + Clock ticket)
     t0 := time.NowMs(clk)
@@ -43,31 +45,30 @@ func main(os OS) i64 {
 
     // 4. std/net + std/http v2 over Net + Spawn (uses live TCP loopback when
     //    network sockets are permitted, or falls back cleanly in network-isolated sandboxes)
-    ln0, lerr := net.Listen(net_cap, fset.GetInt("port"))
-    assert(errors.IsOK(lerr), "net.Listen ephemeral")
-    var ln = ln0
+    var ln = net.Listen(net_cap, fset.GetInt("port"))?
     port := ln.BoundPort()
     assert(port > 0, "bound ephemeral port")
 
     tid := sp.run(func() i64 {
-        conn0, aerr := ln.AcceptTimeout(200)
-        if errors.IsErr(aerr) {
-            return 0
+        match ln.AcceptTimeout(200) {
+            Err(_) => { return 0 }
+            Ok(conn0) => {
+                var conn = conn0
+                res := conn.Read(4096)
+                if errors.IsErr(res.Err) {
+                    _ = conn.Close()
+                    return 2
+                }
+                req := http.ParseRequest(bytes_to_str(res.Data))
+                var hdrs = make(Map[str, str])
+                map_set(mut hdrs, "Transfer-Encoding", "chunked")
+                body := http.EncodeChunked("pong:" + req.Path + ":" + map_get(req.Query, "v"), 5)
+                wire := http.BuildResponse(200, hdrs, body)
+                _ = io.WriteString(conn, wire)
+                _ = conn.Close()
+                return 0
+            }
         }
-        var conn = conn0
-        res := conn.Read(4096)
-        if errors.IsErr(res.Err) {
-            _ = conn.Close()
-            return 2
-        }
-        req := http.ParseRequest(bytes_to_str(res.Data))
-        var hdrs = make(Map[str, str])
-        map_set(mut hdrs, "Transfer-Encoding", "chunked")
-        body := http.EncodeChunked("pong:" + req.Path + ":" + map_get(req.Query, "v"), 5)
-        wire := http.BuildResponse(200, hdrs, body)
-        _, _ = io.WriteString(conn, wire)
-        _ = conn.Close()
-        return 0
     })
 
     var final_body str = ""
@@ -90,11 +91,21 @@ func main(os OS) i64 {
     assert(final_body == "pong:/ping:69", "chunked http body decoded")
 
     assert(sp.join(tid) == 0, "server thread exited 0")
-    _ = ln.Close()
+    ln.Close()?
 
     var fields = make(Map[str, str])
     map_set(mut fields, "body", final_body)
     map_set(mut fields, "mode", fset.GetStr("mode"))
     _ = logger.InfoFields("M69_OK", fields)
-    return 0
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func main(os OS) i64 {
+    match run_m69(os) {
+        Ok(_) => { return 0 }
+        Err(e) => {
+            assert(false, "m69 failed: " + e.Error())
+            return 1
+        }
+    }
 }

@@ -146,7 +146,8 @@ func longTypeName(name string) string {
 func isBuiltinType(name string) bool {
 	switch name {
 	case "bool", "str", "IdMap", "Slice", "Ref", "Chan", "Mutex", "Map", "Func",
-		"u8x16", "u8x32", "f32x4", "i32x4":
+		"u8x16", "u8x32", "f32x4", "i32x4",
+		"Unit", "Option", "Result":
 		return true
 	}
 	return isNumType(name) || isCapType(name)
