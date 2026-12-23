@@ -58,7 +58,7 @@ func Sprintf(tmpl str, args []str) str {
             }
             if spec == 115 || spec == 118 || spec == 100 || spec == 113 {
                 var emitted i64 = 0
-                if ai >= 0 {
+                if ai >= 0 && ai < 9223372036854775807 {
                     if nargs >= 0 {
                         if arg_slot_in_bounds(ai, nargs) == 1 {
                             if spec == 113 {
@@ -232,7 +232,7 @@ func Format(tmpl str, args []FmtArg) str {
             }
             if spec == 100 || spec == 115 || spec == 113 || spec == 120 || spec == 88 || spec == 116 || spec == 118 {
                 var emitted i64 = 0
-                if ai >= 0 {
+                if ai >= 0 && ai < 9223372036854775807 {
                     if nargs >= 0 {
                         if arg_slot_in_bounds(ai, nargs) == 1 {
                             append_text(mut out, format_arg_spec(args[ai], spec))

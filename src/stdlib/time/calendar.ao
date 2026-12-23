@@ -285,8 +285,9 @@ func ParseRfc3339(s str) (DateTime, bool) {
         {
             if scale > 0 {
                 var dig i64 = str_byte(s, pos) - 48
-                if nsec <= 1000000000 - dig * scale {
-                    nsec = nsec + dig * scale
+                var add i64 = dig * scale
+                if add >= 0 && nsec <= 1000000000 - add {
+                    nsec = nsec + add
                 }
                 scale = scale / 10
             }
