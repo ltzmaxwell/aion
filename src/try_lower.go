@@ -1,0 +1,1293 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+// M83: Prelude Option[T] / Result[T, E] / Unit, position validation,
+// left-to-right hoisting, and single-point AST lowering (`lowerTry`) for
+// postfix `?` and lazy fallback `??`.
+//
+// Pipeline contract:
+//   1. injectPrelude(f)          — injects Unit, Option[T], Result[T, E] if not locally shadowed,
+//                                  and stamps std/result declarations with identity metadata.
+//   2. monomorphizeFile(f)       — stamps concrete instances with OriginName/OriginPkg/OriginArgs.
+//   3. validateTryPositions(f)   — rejects `?`/`??` in illegal positions (defer, contracts,
+//                                  invariants, ghost, while cond, RHS of &&/||).
+//   4. orderEffects(f)           — makes general left-to-right side-effect order explicit.
+//   5. hoistTryAndCoalesce(f)    — hoists every nested `?`/`??` (and all preceding sub-expressions
+//                                  to its left, preserving `mut` places) to statement roots.
+//   6. checkFileRaw (pass #1)    — checks `?`/`??` operand/return types, exact E match, must-use
+//                                  Result, and `@secret` non-interference; populates f.ExprTypes.
+//   7. lowerTry(f)               — single lowering point rewriting `?`/`??` into standard
+//                                  MatchStmt + ReturnStmt (+ VarDeclStmt), then asserts 0 remain.
+//   8. checkFileRaw (pass #2)    — re-verifies the lowered AST; everything downstream (prover,
+//                                  nopanic, ends, Viper, C11, IncStore) sees ONLY match + return.
+
+const (
+	preludeOriginPkg = "prelude"
+	stdResultPkg     = "std/result"
+)
+
+// isBuiltinResult reports whether ed is a stamped instance of prelude or std/result Result[T, E].
+func isBuiltinResult(ed *EnumDecl) bool {
+	if ed == nil {
+		return false
+	}
+	return (ed.OriginPkg == preludeOriginPkg || ed.OriginPkg == stdResultPkg) &&
+		ed.OriginName == "Result" && len(ed.OriginArgs) == 2
+}
+
+// isBuiltinOption reports whether ed is a stamped instance of prelude or std/result Option[T].
+func isBuiltinOption(ed *EnumDecl) bool {
+	if ed == nil {
+		return false
+	}
+	return (ed.OriginPkg == preludeOriginPkg || ed.OriginPkg == stdResultPkg) &&
+		ed.OriginName == "Option" && len(ed.OriginArgs) == 1
+}
+
+// sameTypeRef reports exact structural type equality (no implicit widening or conversion).
+func sameTypeRef(a, b TypeRef) bool {
+	if a.Name != b.Name {
+		return false
+	}
+	if a.Name == "Func" {
+		if len(a.FnParams) != len(b.FnParams) || (a.FnRet == nil) != (b.FnRet == nil) {
+			return false
+		}
+		for i := range a.FnParams {
+			if !sameTypeRef(a.FnParams[i], b.FnParams[i]) {
+				return false
+			}
+		}
+		if a.FnRet != nil && !sameTypeRef(*a.FnRet, *b.FnRet) {
+			return false
+		}
+		return true
+	}
+	if len(a.Inner) > 0 && len(b.Inner) > 0 {
+		if len(a.Inner) != len(b.Inner) {
+			return false
+		}
+		for i := range a.Inner {
+			if !sameTypeRef(*a.Inner[i], *b.Inner[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	return a.DType == b.DType && mangleTypeRef(a) == mangleTypeRef(b)
+}
+
+// injectPrelude stamps std/result enums and injects prelude Unit, Option[T], and Result[T, E]
+// unless the unit already declares types with those names.
+func injectPrelude(f *File) {
+	if f == nil {
+		return
+	}
+	hasType := map[string]bool{}
+	for _, sd := range f.Structs {
+		hasType[sd.Name] = true
+	}
+	for _, id := range f.Interfaces {
+		hasType[id.Name] = true
+	}
+	for _, ed := range f.Enums {
+		hasType[ed.Name] = true
+		// Stamp std/result's Option[T] and Result[T, E] templates by origin.
+		if ed.OriginName == "" && (ed.Pkg == "result" || strings.HasSuffix(ed.File, "/stdlib/result/result.ao") || strings.HasSuffix(ed.File, "\\stdlib\\result\\result.ao")) {
+			base := stripPkgPrefix(ed.Name)
+			if base == "Option" && len(ed.TypeParams) == 1 {
+				ed.OriginPkg = stdResultPkg
+				ed.OriginName = "Option"
+			} else if base == "Result" && len(ed.TypeParams) == 2 {
+				ed.OriginPkg = stdResultPkg
+				ed.OriginName = "Result"
+			}
+		}
+	}
+	if !hasType["Unit"] {
+		f.Structs = append(f.Structs, &StructDecl{
+			Name:     "Unit",
+			Pkg:      preludeOriginPkg,
+			Imported: true,
+		})
+	}
+	if !hasType["Option"] {
+		f.Enums = append(f.Enums, &EnumDecl{
+			Name:       "Option",
+			TypeParams: []string{"T"},
+			OriginPkg:  preludeOriginPkg,
+			OriginName: "Option",
+			Pkg:        preludeOriginPkg,
+			Imported:   true,
+			Variants: []EnumVariant{
+				{Name: "None", HasType: false},
+				{Name: "Some", HasType: true, Type: TypeRef{Name: "T"}},
+			},
+		})
+	}
+	if !hasType["Result"] {
+		f.Enums = append(f.Enums, &EnumDecl{
+			Name:       "Result",
+			TypeParams: []string{"T", "E"},
+			OriginPkg:  preludeOriginPkg,
+			OriginName: "Result",
+			Pkg:        preludeOriginPkg,
+			Imported:   true,
+			Variants: []EnumVariant{
+				{Name: "Ok", HasType: true, Type: TypeRef{Name: "T"}},
+				{Name: "Err", HasType: true, Type: TypeRef{Name: "E"}},
+			},
+		})
+	}
+}
+
+func exprHasTryOrCoalesce(e Expr) bool {
+	found := false
+	visitExpr(e, func(in Expr) {
+		switch in.(type) {
+		case *TryExpr, *CoalesceExpr:
+			found = true
+		}
+	}, nil)
+	return found
+}
+
+func fileHasTryOrCoalesce(f *File) bool {
+	if f == nil {
+		return false
+	}
+	found := false
+	for _, fn := range f.Funcs {
+		if fn.Ghost || fn.ExternABI != "" {
+			continue
+		}
+		visitStmts(fn.Body, func(e Expr) {
+			switch e.(type) {
+			case *TryExpr, *CoalesceExpr:
+				found = true
+			}
+		}, nil)
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// validateTryPositions enforces where `?` and `??` are syntactically/semantically permitted.
+func validateTryPositions(f *File) *Diagnostic {
+	if f == nil {
+		return nil
+	}
+	var fail *Diagnostic
+	bad := func(file string, sp Span, msg, edit string) {
+		if fail == nil {
+			fail = &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          file,
+				Span:          sp,
+				Message:       msg,
+				SuggestedEdit: edit,
+			}
+		}
+	}
+	forbidExpr := func(file string, e Expr, where string) {
+		visitExpr(e, func(in Expr) {
+			switch x := in.(type) {
+			case *TryExpr:
+				bad(file, x.Span, fmt.Sprintf("`?` cannot be used inside %s", where), "evaluate the fallible call in a normal statement before "+where)
+			case *CoalesceExpr:
+				bad(file, x.Span, fmt.Sprintf("`??` cannot be used inside %s", where), "evaluate the fallback expression in a normal statement before "+where)
+			}
+		}, nil)
+	}
+	for _, sd := range f.Structs {
+		file := sd.File
+		if file == "" {
+			file = f.Path
+		}
+		for _, inv := range sd.Invariants {
+			forbidExpr(file, inv.Expr, "a struct invariant")
+		}
+	}
+	for _, id := range f.Interfaces {
+		file := id.File
+		if file == "" {
+			file = f.Path
+		}
+		for _, m := range id.Methods {
+			for _, ct := range m.Contracts {
+				forbidExpr(file, ct.Expr, "an interface contract")
+			}
+		}
+	}
+
+	var checkExpr func(file string, e Expr)
+	var checkStmts func(file string, stmts []Stmt)
+
+	checkExpr = func(file string, e Expr) {
+		if e == nil || fail != nil {
+			return
+		}
+		switch x := e.(type) {
+		case *UnaryExpr:
+			checkExpr(file, x.X)
+		case *BinaryExpr:
+			checkExpr(file, x.Left)
+			if x.Op == "&&" || x.Op == "||" || x.Op == "==>" {
+				visitExpr(x.Right, func(in Expr) {
+					if tx, ok := in.(*TryExpr); ok {
+						bad(file, tx.Span, fmt.Sprintf("`?` is not allowed on the right-hand side of `%s`", x.Op),
+							"evaluate the `?` expression in a statement inside an `if` branch instead")
+					}
+					if cx, ok := in.(*CoalesceExpr); ok {
+						bad(file, cx.Span, fmt.Sprintf("`??` is not allowed on the right-hand side of `%s`", x.Op),
+							"bind the `??` expression in a variable before the condition")
+					}
+				}, nil)
+			} else {
+				checkExpr(file, x.Right)
+			}
+		case *FieldExpr:
+			checkExpr(file, x.X)
+		case *IndexExpr:
+			checkExpr(file, x.BaseExpr)
+			checkExpr(file, x.Index)
+			for _, r := range x.Rest {
+				checkExpr(file, r)
+			}
+		case *SliceExpr:
+			checkExpr(file, x.Lo)
+			checkExpr(file, x.Hi)
+		case *StructLitExpr:
+			for _, fld := range x.Fields {
+				checkExpr(file, fld.Value)
+			}
+		case *CallExpr:
+			if x.Callee == "proof_assert" {
+				for _, a := range x.Args {
+					forbidExpr(file, a.Expr, "proof_assert")
+				}
+				return
+			}
+			for _, a := range x.Args {
+				checkExpr(file, a.Expr)
+			}
+		case *TryExpr:
+			checkExpr(file, x.X)
+		case *CoalesceExpr:
+			checkExpr(file, x.Left)
+			// Right side of `??` is lazy; `?` on RHS is allowed only if evaluated inside the None branch,
+			// which we disallow for now so hoisting never eagerly evaluates the fallback.
+			visitExpr(x.Right, func(in Expr) {
+				if tx, ok := in.(*TryExpr); ok {
+					bad(file, tx.Span, "`?` is not allowed on the right-hand side of `??`",
+						"match the Option explicitly when the fallback itself can fail")
+				}
+			}, nil)
+			checkExpr(file, x.Right)
+		case *FnLitExpr:
+			checkStmts(file, x.Body)
+		}
+	}
+
+	checkStmts = func(file string, stmts []Stmt) {
+		for _, st := range stmts {
+			if st == nil || fail != nil {
+				continue
+			}
+			switch s := st.(type) {
+			case *VarDeclStmt:
+				if s.Ghost {
+					forbidExpr(file, s.Init, "ghost code")
+				} else {
+					checkExpr(file, s.Init)
+				}
+			case *MultiVarDeclStmt:
+				checkExpr(file, s.Init)
+			case *MultiAssignStmt:
+				checkExpr(file, s.Init)
+			case *AssignStmt:
+				checkExpr(file, s.Value)
+			case *FieldAssignStmt:
+				checkExpr(file, s.Value)
+			case *IndexAssignStmt:
+				checkExpr(file, s.Index)
+				for _, r := range s.Rest {
+					checkExpr(file, r)
+				}
+				checkExpr(file, s.Value)
+			case *ReturnStmt:
+				checkExpr(file, s.Value)
+				for _, v := range s.Values {
+					checkExpr(file, v)
+				}
+			case *ExprStmt:
+				checkExpr(file, s.Expr)
+			case *IfStmt:
+				checkExpr(file, s.Cond)
+				checkStmts(file, s.Then)
+				checkStmts(file, s.Else)
+			case *WhileStmt:
+				forbidExpr(file, s.Cond, "a loop condition")
+				for _, inv := range s.Invariants {
+					forbidExpr(file, inv.Expr, "a loop invariant")
+				}
+				for _, dec := range s.Decreases {
+					forbidExpr(file, dec.Expr, "a decreases clause")
+				}
+				checkStmts(file, s.Body)
+			case *MatchStmt:
+				checkExpr(file, s.Expr)
+				for _, arm := range s.Arms {
+					checkStmts(file, arm.Body)
+				}
+			case *SwitchStmt:
+				checkExpr(file, s.Expr)
+				for _, sc := range s.Cases {
+					for _, v := range sc.Values {
+						forbidExpr(file, v, "a switch case expression")
+					}
+					checkStmts(file, sc.Body)
+				}
+			case *RegionStmt:
+				checkStmts(file, s.Body)
+			case *GhostBlockStmt:
+				visitStmts(s.Body, func(in Expr) {
+					forbidExpr(file, in, "a ghost block")
+				}, nil)
+			case *DeferStmt:
+				visitStmts([]Stmt{s.Stmt}, func(in Expr) {
+					forbidExpr(file, in, "a defer statement")
+				}, nil)
+			case *WithStmt:
+				forbidExpr(file, s.Target, "a `with` target")
+				checkStmts(file, s.Body)
+			}
+		}
+	}
+
+	for _, fn := range f.Funcs {
+		file := fn.File
+		if file == "" {
+			file = f.Path
+		}
+		for _, ct := range fn.Contracts {
+			forbidExpr(file, ct.Expr, "a function contract")
+		}
+		if fn.Ghost {
+			visitStmts(fn.Body, func(in Expr) {
+				forbidExpr(file, in, "a ghost function")
+			}, nil)
+			continue
+		}
+		checkStmts(file, fn.Body)
+	}
+	return fail
+}
+
+// hoistTryAndCoalesce lifts every nested TryExpr and CoalesceExpr into statement-root
+// VarDeclStmts while preserving strict left-to-right evaluation order for sibling operands
+// and never hoisting a `mut` argument place itself.
+func hoistTryAndCoalesce(f *File) {
+	if !fileHasTryOrCoalesce(f) {
+		return
+	}
+	h := &tryHoister{taken: map[string]bool{}}
+	for _, nm := range typeNames(f) {
+		h.taken[nm] = true
+	}
+	for _, fn := range f.Funcs {
+		h.taken[fn.Name] = true
+		r := &nameResolver{}
+		r.push()
+		for i := range fn.Params {
+			r.declare(&fn.Params[i].Name)
+		}
+		r.stmts(fn.Body)
+		for _, b := range r.all {
+			h.taken[b.name] = true
+		}
+	}
+	for _, fn := range f.Funcs {
+		if fn.Ghost || fn.ExternABI != "" {
+			continue
+		}
+		fn.Body = h.block(fn.Body)
+	}
+}
+
+type tryHoister struct {
+	taken map[string]bool
+	seq   int
+}
+
+func (h *tryHoister) fresh(prefix string) string {
+	for {
+		h.seq++
+		nm := fmt.Sprintf("_%s_%d", prefix, h.seq)
+		if !h.taken[nm] {
+			h.taken[nm] = true
+			return nm
+		}
+	}
+}
+
+func (h *tryHoister) block(stmts []Stmt) []Stmt {
+	out := make([]Stmt, 0, len(stmts))
+	for _, st := range stmts {
+		out = append(out, h.stmt(st)...)
+	}
+	return out
+}
+
+func (h *tryHoister) stmt(st Stmt) []Stmt {
+	if st == nil {
+		return nil
+	}
+	var pre []Stmt
+	switch s := st.(type) {
+	case *VarDeclStmt:
+		if !s.Ghost {
+			s.Init = h.hoistRoot(s.Init, &pre)
+		}
+	case *MultiVarDeclStmt:
+		s.Init = h.hoistSub(s.Init, &pre)
+	case *MultiAssignStmt:
+		s.Init = h.hoistSub(s.Init, &pre)
+	case *AssignStmt:
+		s.Value = h.hoistSub(s.Value, &pre)
+	case *FieldAssignStmt:
+		s.Value = h.hoistSub(s.Value, &pre)
+	case *IndexAssignStmt:
+		// Preserve left-to-right: index(es) before value.
+		if exprHasTryOrCoalesce(s.Value) {
+			s.Index = h.forceTempIfComplex(h.hoistSub(s.Index, &pre), &pre)
+			for i := range s.Rest {
+				s.Rest[i] = h.forceTempIfComplex(h.hoistSub(s.Rest[i], &pre), &pre)
+			}
+		} else {
+			s.Index = h.hoistSub(s.Index, &pre)
+			for i := range s.Rest {
+				s.Rest[i] = h.hoistSub(s.Rest[i], &pre)
+			}
+		}
+		s.Value = h.hoistSub(s.Value, &pre)
+	case *ReturnStmt:
+		if s.Value != nil {
+			s.Value = h.hoistSub(s.Value, &pre)
+		}
+		if len(s.Values) > 0 {
+			h.hoistSlice(s.Values, &pre)
+		}
+	case *ExprStmt:
+		s.Expr = h.hoistRoot(s.Expr, &pre)
+	case *IfStmt:
+		s.Cond = h.hoistSub(s.Cond, &pre)
+		s.Then = h.block(s.Then)
+		s.Else = h.block(s.Else)
+	case *WhileStmt:
+		s.Body = h.block(s.Body)
+	case *MatchStmt:
+		s.Expr = h.hoistSub(s.Expr, &pre)
+		for i := range s.Arms {
+			s.Arms[i].Body = h.block(s.Arms[i].Body)
+		}
+	case *SwitchStmt:
+		s.Expr = h.hoistSub(s.Expr, &pre)
+		for i := range s.Cases {
+			s.Cases[i].Body = h.block(s.Cases[i].Body)
+		}
+	case *RegionStmt:
+		s.Body = h.block(s.Body)
+	case *WithStmt:
+		s.Body = h.block(s.Body)
+	}
+	return append(pre, st)
+}
+
+// hoistRoot allows a single TryExpr or CoalesceExpr to stay at the statement root,
+// while hoisting any nested `?`/`??` inside its operands.
+func (h *tryHoister) hoistRoot(e Expr, pre *[]Stmt) Expr {
+	if e == nil {
+		return nil
+	}
+	switch x := e.(type) {
+	case *TryExpr:
+		x.X = h.hoistSub(x.X, pre)
+		return x
+	case *CoalesceExpr:
+		x.Left = h.hoistSub(x.Left, pre)
+		// Right is lazy: only rewrite closures inside it, do not hoist eagerly.
+		h.hoistClosuresInExpr(x.Right)
+		return x
+	default:
+		return h.hoistSub(e, pre)
+	}
+}
+
+func (h *tryHoister) hoistClosuresInExpr(e Expr) {
+	visitExpr(e, func(in Expr) {
+		if fl, ok := in.(*FnLitExpr); ok {
+			fl.Body = h.block(fl.Body)
+		}
+	}, nil)
+}
+
+func (h *tryHoister) isTrivialPure(e Expr) bool {
+	switch e.(type) {
+	case *IntLitExpr, *FloatLitExpr, *StrLitExpr, *BoolLitExpr, *NilLitExpr:
+		return true
+	}
+	return false
+}
+
+func (h *tryHoister) forceTempIfComplex(e Expr, pre *[]Stmt) Expr {
+	if e == nil || h.isTrivialPure(e) {
+		return e
+	}
+	nm := h.fresh("aion_seq")
+	*pre = append(*pre, &VarDeclStmt{
+		Name: nm,
+		Init: e,
+		Span: e.exprSpan(),
+	})
+	return &IdentExpr{Name: nm, Span: e.exprSpan()}
+}
+
+func (h *tryHoister) hoistSlice(es []Expr, pre *[]Stmt) {
+	lastTry := -1
+	for i, e := range es {
+		if exprHasTryOrCoalesce(e) {
+			lastTry = i
+		}
+	}
+	for i := range es {
+		es[i] = h.hoistSub(es[i], pre)
+		if i < lastTry {
+			es[i] = h.forceTempIfComplex(es[i], pre)
+		}
+	}
+}
+
+func (h *tryHoister) hoistMutPlaceIndexes(e Expr, pre *[]Stmt) {
+	switch x := e.(type) {
+	case *FieldExpr:
+		h.hoistMutPlaceIndexes(x.X, pre)
+	case *IndexExpr:
+		if x.BaseExpr != nil {
+			h.hoistMutPlaceIndexes(x.BaseExpr, pre)
+		}
+		x.Index = h.hoistSub(x.Index, pre)
+		for i := range x.Rest {
+			x.Rest[i] = h.hoistSub(x.Rest[i], pre)
+		}
+	}
+}
+
+// hoistSub rewrites e so NO TryExpr or CoalesceExpr remains inside e; any found are lifted
+// into statement-root temporaries appended to pre in strict left-to-right order.
+func (h *tryHoister) hoistSub(e Expr, pre *[]Stmt) Expr {
+	if e == nil {
+		return nil
+	}
+	if fl, ok := e.(*FnLitExpr); ok {
+		fl.Body = h.block(fl.Body)
+		return fl
+	}
+	if !exprHasTryOrCoalesce(e) {
+		h.hoistClosuresInExpr(e)
+		return e
+	}
+	switch x := e.(type) {
+	case *TryExpr:
+		x.X = h.hoistSub(x.X, pre)
+		nm := h.fresh("aion_try")
+		*pre = append(*pre, &VarDeclStmt{
+			Name: nm,
+			Init: x,
+			Span: x.Span,
+		})
+		return &IdentExpr{Name: nm, Span: x.Span}
+	case *CoalesceExpr:
+		x.Left = h.hoistSub(x.Left, pre)
+		h.hoistClosuresInExpr(x.Right)
+		nm := h.fresh("aion_coal")
+		*pre = append(*pre, &VarDeclStmt{
+			Name: nm,
+			Init: x,
+			Span: x.Span,
+		})
+		return &IdentExpr{Name: nm, Span: x.Span}
+	case *UnaryExpr:
+		x.X = h.hoistSub(x.X, pre)
+		return x
+	case *BinaryExpr:
+		x.Left = h.hoistSub(x.Left, pre)
+		if exprHasTryOrCoalesce(x.Right) {
+			x.Left = h.forceTempIfComplex(x.Left, pre)
+			x.Right = h.hoistSub(x.Right, pre)
+		}
+		return x
+	case *FieldExpr:
+		x.X = h.hoistSub(x.X, pre)
+		return x
+	case *IndexExpr:
+		hasIdxTry := exprHasTryOrCoalesce(x.Index)
+		for _, r := range x.Rest {
+			hasIdxTry = hasIdxTry || exprHasTryOrCoalesce(r)
+		}
+		if x.BaseExpr != nil {
+			x.BaseExpr = h.hoistSub(x.BaseExpr, pre)
+			if hasIdxTry {
+				x.BaseExpr = h.forceTempIfComplex(x.BaseExpr, pre)
+			}
+		}
+		x.Index = h.hoistSub(x.Index, pre)
+		if len(x.Rest) > 0 {
+			h.hoistSlice(x.Rest, pre)
+		}
+		return x
+	case *SliceExpr:
+		x.Lo = h.hoistSub(x.Lo, pre)
+		if exprHasTryOrCoalesce(x.Hi) {
+			x.Lo = h.forceTempIfComplex(x.Lo, pre)
+			x.Hi = h.hoistSub(x.Hi, pre)
+		}
+		return x
+	case *StructLitExpr:
+		lastTry := -1
+		for i, fld := range x.Fields {
+			if exprHasTryOrCoalesce(fld.Value) {
+				lastTry = i
+			}
+		}
+		for i := range x.Fields {
+			x.Fields[i].Value = h.hoistSub(x.Fields[i].Value, pre)
+			if i < lastTry {
+				x.Fields[i].Value = h.forceTempIfComplex(x.Fields[i].Value, pre)
+			}
+		}
+		return x
+	case *CallExpr:
+		lastTry := -1
+		for i, a := range x.Args {
+			if exprHasTryOrCoalesce(a.Expr) {
+				lastTry = i
+			}
+		}
+		for i := range x.Args {
+			if x.Args[i].Mode == ModeMut {
+				// Never hoist a `mut` place itself — only hoist indices inside `mut xs[i()?]`.
+				h.hoistMutPlaceIndexes(x.Args[i].Expr, pre)
+				continue
+			}
+			x.Args[i].Expr = h.hoistSub(x.Args[i].Expr, pre)
+			if i < lastTry {
+				x.Args[i].Expr = h.forceTempIfComplex(x.Args[i].Expr, pre)
+			}
+		}
+		return x
+	}
+	return e
+}
+
+// lowerTry rewrites every hoisted TryExpr and CoalesceExpr in f into standard
+// MatchStmt + ReturnStmt (+ VarDeclStmt) using the resolved types from checkFileRaw pass #1.
+func lowerTry(f *File) *Diagnostic {
+	if !fileHasTryOrCoalesce(f) {
+		return nil
+	}
+	taken := map[string]bool{}
+	for _, nm := range typeNames(f) {
+		taken[nm] = true
+	}
+	for _, fn := range f.Funcs {
+		taken[fn.Name] = true
+		r := &nameResolver{}
+		r.push()
+		for i := range fn.Params {
+			r.declare(&fn.Params[i].Name)
+		}
+		r.stmts(fn.Body)
+		for _, b := range r.all {
+			taken[b.name] = true
+		}
+	}
+	lt := &tryLowerer{
+		f:       f,
+		enums:   map[string]*EnumDecl{},
+		structs: map[string]*StructDecl{},
+		taken:   taken,
+		hoister: &tryHoister{taken: taken},
+	}
+	for _, ed := range f.Enums {
+		if len(ed.TypeParams) == 0 {
+			lt.enums[ed.Name] = ed
+		}
+	}
+	for _, sd := range f.Structs {
+		if len(sd.TypeParams) == 0 {
+			lt.structs[sd.Name] = sd
+		}
+	}
+	for _, fn := range f.Funcs {
+		if fn.Ghost || fn.ExternABI != "" {
+			continue
+		}
+		retEd := lt.enums[fn.RetType.Name]
+		fn.Body = lt.lowerBlock(fn.Body, retEd, fn.File)
+		if lt.err != nil {
+			return lt.err
+		}
+	}
+	return assertNoTryOrCoalesce(f)
+}
+
+type tryLowerer struct {
+	f       *File
+	enums   map[string]*EnumDecl
+	structs map[string]*StructDecl
+	taken   map[string]bool
+	hoister *tryHoister
+	seq     int
+	err     *Diagnostic
+}
+
+func (lt *tryLowerer) fresh(prefix string) string {
+	for {
+		lt.seq++
+		nm := fmt.Sprintf("_%s_%d", prefix, lt.seq)
+		if !lt.taken[nm] {
+			lt.taken[nm] = true
+			return nm
+		}
+	}
+}
+
+func (lt *tryLowerer) fail(file string, sp Span, msg string) {
+	if lt.err == nil {
+		if file == "" {
+			file = lt.f.Path
+		}
+		lt.err = &Diagnostic{
+			ErrorCode: "E900_INTERNAL_ERROR",
+			File:      file,
+			Span:      sp,
+			Message:   "lowerTry: " + msg,
+		}
+	}
+}
+
+// zeroExprForType returns a pure, zero-allocation Aion literal expression of type ty
+// if ty can safely be zero-initialized without forging a capability ticket, violating
+// a struct invariant, or allocating on the heap. Returns nil otherwise.
+func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool) Expr {
+	if isCapType(ty.Name) || ty.Name == "Func" || ty.ResourceInv != nil {
+		return nil
+	}
+	switch ty.Name {
+	case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64":
+		return &IntLitExpr{Val: 0, Span: sp}
+	case "f32", "f64":
+		return &FloatLitExpr{Val: 0.0, Text: "0.0", Span: sp}
+	case "bool":
+		return &BoolLitExpr{Val: false, Span: sp}
+	case "str":
+		return &StrLitExpr{Val: "", Span: sp}
+	}
+	if sd, ok := lt.structs[ty.Name]; ok {
+		if len(sd.Invariants) > 0 {
+			return nil
+		}
+		if seen[sd.Name] {
+			return nil
+		}
+		seen[sd.Name] = true
+		defer delete(seen, sd.Name)
+		fields := make([]StructLitField, 0, len(sd.Fields))
+		for _, fld := range sd.Fields {
+			if fld.Secret {
+				return nil
+			}
+			fe := lt.zeroExprForType(fld.Type, sp, seen)
+			if fe == nil {
+				return nil
+			}
+			fields = append(fields, StructLitField{Name: fld.Name, Value: fe, Span: sp})
+		}
+		return &StructLitExpr{TypeName: sd.Name, Fields: fields, Span: sp}
+	}
+	if ed, ok := lt.enums[ty.Name]; ok {
+		if len(ed.Variants) == 0 {
+			return nil
+		}
+		v0 := ed.Variants[0]
+		if !v0.HasType {
+			return &FieldExpr{
+				X:     &IdentExpr{Name: ed.Name, Span: sp},
+				Field: v0.Name,
+				Span:  sp,
+			}
+		}
+	}
+	return nil
+}
+
+func (lt *tryLowerer) lowerClosuresInExpr(e Expr, file string) {
+	visitExpr(e, func(in Expr) {
+		if fl, ok := in.(*FnLitExpr); ok {
+			retEd := lt.enums[fl.RetType.Name]
+			fl.Body = lt.lowerBlock(fl.Body, retEd, file)
+		}
+	}, nil)
+}
+
+func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []Stmt {
+	var out []Stmt
+	for i := 0; i < len(stmts); i++ {
+		st := stmts[i]
+		if st == nil {
+			continue
+		}
+		// 1. VarDeclStmt with root TryExpr or CoalesceExpr
+		if vd, ok := st.(*VarDeclStmt); ok && !vd.Ghost {
+			if tx, isTry := vd.Init.(*TryExpr); isTry {
+				if vd.Name == "" || vd.Name == "_" {
+					out = append(out, lt.buildTryDiscard(tx, retEd, file))
+					continue
+				}
+				valTy := lt.f.ExprTypes[tx]
+				if z := lt.zeroExprForType(valTy, tx.Span, map[string]bool{}); z != nil {
+					out = append(out, lt.buildTryFlat(tx, vd.Name, vd.Mutable, vd.Type, valTy, z, retEd, file)...)
+					continue
+				}
+				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
+				m := lt.buildTryMatch(tx, vd.Name, vd.Mutable, vd.Type, rest, retEd, file)
+				if m != nil {
+					out = append(out, m)
+				}
+				return out
+			}
+			if cx, isCoal := vd.Init.(*CoalesceExpr); isCoal {
+				lt.lowerClosuresInExpr(cx.Left, file)
+				lt.lowerClosuresInExpr(cx.Right, file)
+				valTy := lt.f.ExprTypes[cx]
+				if z := lt.zeroExprForType(valTy, cx.Span, map[string]bool{}); z != nil {
+					out = append(out, lt.buildCoalesceSafeZero(cx, vd.Name, vd.Mutable, valTy, z, retEd, file)...)
+					continue
+				}
+				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
+				out = append(out, lt.buildCoalesceNested(cx, vd.Name, vd.Mutable, valTy, rest, retEd, file))
+				return out
+			}
+		}
+		// 2. Bare ExprStmt with root TryExpr or CoalesceExpr
+		if es, ok := st.(*ExprStmt); ok {
+			if tx, isTry := es.Expr.(*TryExpr); isTry {
+				out = append(out, lt.buildTryDiscard(tx, retEd, file))
+				continue
+			}
+			if cx, isCoal := es.Expr.(*CoalesceExpr); isCoal {
+				lt.lowerClosuresInExpr(cx.Left, file)
+				lt.lowerClosuresInExpr(cx.Right, file)
+				valTy := lt.f.ExprTypes[cx]
+				if z := lt.zeroExprForType(valTy, cx.Span, map[string]bool{}); z != nil {
+					out = append(out, lt.buildCoalesceSafeZero(cx, "_", false, valTy, z, retEd, file)...)
+					continue
+				}
+				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
+				out = append(out, lt.buildCoalesceNested(cx, "_", false, valTy, rest, retEd, file))
+				return out
+			}
+		}
+		// 3. Recurse into nested statement blocks and closures
+		lt.lowerNested(st, retEd, file)
+		out = append(out, st)
+	}
+	return out
+}
+
+func (lt *tryLowerer) lowerNested(st Stmt, retEd *EnumDecl, file string) {
+	switch s := st.(type) {
+	case *VarDeclStmt:
+		lt.lowerClosuresInExpr(s.Init, file)
+	case *MultiVarDeclStmt:
+		lt.lowerClosuresInExpr(s.Init, file)
+	case *MultiAssignStmt:
+		lt.lowerClosuresInExpr(s.Init, file)
+	case *AssignStmt:
+		lt.lowerClosuresInExpr(s.Value, file)
+	case *FieldAssignStmt:
+		lt.lowerClosuresInExpr(s.Value, file)
+	case *IndexAssignStmt:
+		lt.lowerClosuresInExpr(s.Index, file)
+		for _, r := range s.Rest {
+			lt.lowerClosuresInExpr(r, file)
+		}
+		lt.lowerClosuresInExpr(s.Value, file)
+	case *ReturnStmt:
+		lt.lowerClosuresInExpr(s.Value, file)
+		for _, v := range s.Values {
+			lt.lowerClosuresInExpr(v, file)
+		}
+	case *ExprStmt:
+		lt.lowerClosuresInExpr(s.Expr, file)
+	case *IfStmt:
+		lt.lowerClosuresInExpr(s.Cond, file)
+		s.Then = lt.lowerBlock(s.Then, retEd, file)
+		s.Else = lt.lowerBlock(s.Else, retEd, file)
+	case *WhileStmt:
+		s.Body = lt.lowerBlock(s.Body, retEd, file)
+	case *MatchStmt:
+		lt.lowerClosuresInExpr(s.Expr, file)
+		for i := range s.Arms {
+			s.Arms[i].Body = lt.lowerBlock(s.Arms[i].Body, retEd, file)
+		}
+	case *SwitchStmt:
+		lt.lowerClosuresInExpr(s.Expr, file)
+		for i := range s.Cases {
+			s.Cases[i].Body = lt.lowerBlock(s.Cases[i].Body, retEd, file)
+		}
+	case *RegionStmt:
+		s.Body = lt.lowerBlock(s.Body, retEd, file)
+	case *WithStmt:
+		s.Body = lt.lowerBlock(s.Body, retEd, file)
+	}
+}
+
+func (lt *tryLowerer) buildTryDiscard(tx *TryExpr, retEd *EnumDecl, file string) *MatchStmt {
+	return lt.buildTryMatch(tx, "", false, nil, nil, retEd, file)
+}
+
+func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable bool, explicitTy *TypeRef, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {
+	lt.lowerClosuresInExpr(tx.X, file)
+	opTy := lt.f.ExprTypes[tx.X]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil {
+		lt.fail(file, tx.Span, fmt.Sprintf("missing resolved enum type for `?` operand (%q)", opTy.Name))
+		return nil
+	}
+	if retEd == nil {
+		lt.fail(file, tx.Span, "missing resolved enclosing return enum for `?`")
+		return nil
+	}
+	tmp := lt.fresh("try_res")
+	okBind := lt.fresh("try_ok")
+	tyCopy := valTy
+	decl := &VarDeclStmt{
+		Name:    tmp,
+		Type:    &tyCopy,
+		Mutable: true,
+		Init:    zeroExpr,
+		Span:    tx.Span,
+	}
+	var ms *MatchStmt
+	if isBuiltinResult(opEd) {
+		errBind := lt.fresh("try_err")
+		retExpr := &CallExpr{
+			Callee: retEd.Name + ".Err",
+			Args:   []CallArg{{Expr: &IdentExpr{Name: errBind, Span: tx.Span}, Span: tx.Span}},
+			Span:   tx.Span,
+		}
+		ms = &MatchStmt{
+			Expr: tx.X,
+			Span: tx.Span,
+			Arms: []MatchArm{
+				{
+					EnumName: opEd.Name,
+					Variant:  "Ok",
+					Binding:  okBind,
+					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+				{
+					EnumName: opEd.Name,
+					Variant:  "Err",
+					Binding:  errBind,
+					Body:     []Stmt{&ReturnStmt{Value: retExpr, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+			},
+		}
+	} else if isBuiltinOption(opEd) {
+		retExpr := &FieldExpr{
+			X:     &IdentExpr{Name: retEd.Name, Span: tx.Span},
+			Field: "None",
+			Span:  tx.Span,
+		}
+		ms = &MatchStmt{
+			Expr: tx.X,
+			Span: tx.Span,
+			Arms: []MatchArm{
+				{
+					EnumName: opEd.Name,
+					Variant:  "Some",
+					Binding:  okBind,
+					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+				{
+					EnumName: opEd.Name,
+					Variant:  "None",
+					Body:     []Stmt{&ReturnStmt{Value: retExpr, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+			},
+		}
+	} else {
+		lt.fail(file, tx.Span, fmt.Sprintf("unsupported enum %q in lowerTry", opEd.Name))
+		return nil
+	}
+	bind := &VarDeclStmt{
+		Name:    bindName,
+		Type:    explicitTy,
+		Mutable: mutable,
+		Init:    &IdentExpr{Name: tmp, Span: tx.Span},
+		Span:    tx.Span,
+	}
+	return []Stmt{decl, ms, bind}
+}
+
+func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable bool, explicitTy *TypeRef, rest []Stmt, retEd *EnumDecl, file string) *MatchStmt {
+	lt.lowerClosuresInExpr(tx.X, file)
+	opTy := lt.f.ExprTypes[tx.X]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil {
+		lt.fail(file, tx.Span, fmt.Sprintf("missing resolved enum type for `?` operand (%q)", opTy.Name))
+		return nil
+	}
+	if retEd == nil {
+		lt.fail(file, tx.Span, "missing resolved enclosing return enum for `?`")
+		return nil
+	}
+
+	var okBody []Stmt
+	armBind := bindName
+	if bindName == "" || bindName == "_" {
+		armBind = ""
+	} else if mutable || explicitTy != nil {
+		tmpBind := lt.fresh("try_ok")
+		armBind = tmpBind
+		okBody = append(okBody, &VarDeclStmt{
+			Name:    bindName,
+			Type:    explicitTy,
+			Mutable: mutable,
+			Init:    &IdentExpr{Name: tmpBind, Span: tx.Span},
+			Span:    tx.Span,
+		})
+	}
+	okBody = append(okBody, rest...)
+
+	if isBuiltinResult(opEd) {
+		errBind := lt.fresh("try_err")
+		retExpr := &CallExpr{
+			Callee: retEd.Name + ".Err",
+			Args:   []CallArg{{Expr: &IdentExpr{Name: errBind, Span: tx.Span}, Span: tx.Span}},
+			Span:   tx.Span,
+		}
+		return &MatchStmt{
+			Expr: tx.X,
+			Span: tx.Span,
+			Arms: []MatchArm{
+				{
+					EnumName: opEd.Name,
+					Variant:  "Ok",
+					Binding:  armBind,
+					Body:     okBody,
+					Span:     tx.Span,
+				},
+				{
+					EnumName: opEd.Name,
+					Variant:  "Err",
+					Binding:  errBind,
+					Body:     []Stmt{&ReturnStmt{Value: retExpr, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+			},
+		}
+	}
+	if isBuiltinOption(opEd) {
+		retExpr := &FieldExpr{
+			X:     &IdentExpr{Name: retEd.Name, Span: tx.Span},
+			Field: "None",
+			Span:  tx.Span,
+		}
+		return &MatchStmt{
+			Expr: tx.X,
+			Span: tx.Span,
+			Arms: []MatchArm{
+				{
+					EnumName: opEd.Name,
+					Variant:  "Some",
+					Binding:  armBind,
+					Body:     okBody,
+					Span:     tx.Span,
+				},
+				{
+					EnumName: opEd.Name,
+					Variant:  "None",
+					Body:     []Stmt{&ReturnStmt{Value: retExpr, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+			},
+		}
+	}
+	lt.fail(file, tx.Span, fmt.Sprintf("unsupported enum %q in lowerTry", opEd.Name))
+	return nil
+}
+
+func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, mutable bool, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {
+	opTy := lt.f.ExprTypes[cx.Left]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil || !isBuiltinOption(opEd) {
+		lt.fail(file, cx.Span, fmt.Sprintf("missing Option enum for `??` operand (%q)", opTy.Name))
+		return nil
+	}
+	tmp := lt.fresh("coal_res")
+	cv := lt.fresh("coal_val")
+	tyCopy := valTy
+	decl := &VarDeclStmt{
+		Name:    tmp,
+		Type:    &tyCopy,
+		Mutable: true,
+		Init:    zeroExpr,
+		Span:    cx.Span,
+	}
+	noneBody := []Stmt{&AssignStmt{Name: tmp, Value: cx.Right, Span: cx.Span}}
+	if exprHasTryOrCoalesce(cx.Right) {
+		noneBody = lt.lowerBlock(lt.hoister.block(noneBody), retEd, file)
+	}
+	ms := &MatchStmt{
+		Expr: cx.Left,
+		Span: cx.Span,
+		Arms: []MatchArm{
+			{
+				EnumName: opEd.Name,
+				Variant:  "Some",
+				Binding:  cv,
+				Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: cv, Span: cx.Span}, Span: cx.Span}},
+				Span:     cx.Span,
+			},
+			{
+				EnumName: opEd.Name,
+				Variant:  "None",
+				Body:     noneBody,
+				Span:     cx.Span,
+			},
+		},
+	}
+	if bindName == "" || bindName == "_" {
+		return []Stmt{decl, ms}
+	}
+	bind := &VarDeclStmt{
+		Name:    bindName,
+		Mutable: mutable,
+		Init:    &IdentExpr{Name: tmp, Span: cx.Span},
+		Span:    cx.Span,
+	}
+	return []Stmt{decl, ms, bind}
+}
+
+func (lt *tryLowerer) buildCoalesceNested(cx *CoalesceExpr, bindName string, mutable bool, valTy TypeRef, rest []Stmt, retEd *EnumDecl, file string) *MatchStmt {
+	opTy := lt.f.ExprTypes[cx.Left]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil || !isBuiltinOption(opEd) {
+		lt.fail(file, cx.Span, fmt.Sprintf("missing Option enum for `??` operand (%q)", opTy.Name))
+		return nil
+	}
+	tyCopy := valTy
+	var someBody, noneBody []Stmt
+	armBind := bindName
+	if bindName == "" || bindName == "_" {
+		armBind = ""
+	} else if mutable {
+		cv := lt.fresh("coal_val")
+		armBind = cv
+		someBody = append(someBody, &VarDeclStmt{
+			Name:    bindName,
+			Type:    &tyCopy,
+			Mutable: true,
+			Init:    &IdentExpr{Name: cv, Span: cx.Span},
+			Span:    cx.Span,
+		})
+	}
+	someBody = append(someBody, rest...)
+	if bindName != "" && bindName != "_" {
+		noneBody = append(noneBody, &VarDeclStmt{
+			Name:    bindName,
+			Type:    &tyCopy,
+			Mutable: mutable,
+			Init:    cx.Right,
+			Span:    cx.Span,
+		})
+	} else {
+		noneBody = append(noneBody, &ExprStmt{Expr: cx.Right, Span: cx.Span})
+	}
+	cloner := &monomorphizer{}
+	if exprHasTryOrCoalesce(cx.Right) {
+		noneBody = lt.hoister.block(noneBody)
+		noneBody = append(noneBody, cloner.cloneStmts(rest, nil)...)
+		noneBody = lt.lowerBlock(noneBody, retEd, file)
+	} else {
+		noneBody = append(noneBody, cloner.cloneStmts(rest, nil)...)
+	}
+	return &MatchStmt{
+		Expr: cx.Left,
+		Span: cx.Span,
+		Arms: []MatchArm{
+			{
+				EnumName: opEd.Name,
+				Variant:  "Some",
+				Binding:  armBind,
+				Body:     someBody,
+				Span:     cx.Span,
+			},
+			{
+				EnumName: opEd.Name,
+				Variant:  "None",
+				Body:     noneBody,
+				Span:     cx.Span,
+			},
+		},
+	}
+}
+
+func assertNoTryOrCoalesce(f *File) *Diagnostic {
+	if f == nil {
+		return nil
+	}
+	var bad *Diagnostic
+	for _, fn := range f.Funcs {
+		file := fn.File
+		if file == "" {
+			file = f.Path
+		}
+		visitStmts(fn.Body, func(e Expr) {
+			if bad != nil {
+				return
+			}
+			switch x := e.(type) {
+			case *TryExpr:
+				bad = &Diagnostic{
+					ErrorCode: "E900_INTERNAL_ERROR",
+					File:      file,
+					Span:      x.Span,
+					Message:   "internal compiler error: unlowered `?` expression survived lowerTry",
+				}
+			case *CoalesceExpr:
+				bad = &Diagnostic{
+					ErrorCode: "E900_INTERNAL_ERROR",
+					File:      file,
+					Span:      x.Span,
+					Message:   "internal compiler error: unlowered `??` expression survived lowerTry",
+				}
+			}
+		}, nil)
+	}
+	return bad
+}

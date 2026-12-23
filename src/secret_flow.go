@@ -176,6 +176,10 @@ func (sf *secretFlow) secret(e Expr) bool {
 		return sf.vars[x.Name]
 	case *UnaryExpr:
 		return any(x.X)
+	case *TryExpr:
+		return any(x.X)
+	case *CoalesceExpr:
+		return any(x.Left, x.Right)
 	case *BinaryExpr:
 		return any(x.Left, x.Right)
 	case *FieldExpr:
@@ -460,6 +464,20 @@ func (sf *secretFlow) sinks(e Expr, pc bool) *Diagnostic {
 		})
 	case *UnaryExpr:
 		return each(x.X)
+	case *TryExpr:
+		if d := each(x.X); d != nil {
+			return d
+		}
+		if pc || sf.secret(x.X) {
+			return sf.leak(x.Span, "handle the `@secret` Result/Option explicitly without early return or `declassify(...)` first",
+				"cannot propagate `@secret` Result/Option with `?`: early return would leak secret control flow")
+		}
+		return nil
+	case *CoalesceExpr:
+		if d := each(x.Left); d != nil {
+			return d
+		}
+		return sf.sinks(x.Right, pc || sf.secret(x.Left))
 	case *BinaryExpr:
 		if d := each(x.Left); d != nil {
 			return d

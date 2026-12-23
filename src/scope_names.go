@@ -339,6 +339,11 @@ func (r *nameResolver) expr(e Expr) {
 		r.expr(x.Right)
 	case *UnaryExpr:
 		r.expr(x.X)
+	case *TryExpr:
+		r.expr(x.X)
+	case *CoalesceExpr:
+		r.expr(x.Left)
+		r.expr(x.Right)
 	case *FieldExpr:
 		r.expr(x.X)
 	case *IndexExpr:

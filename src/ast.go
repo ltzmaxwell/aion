@@ -33,7 +33,8 @@ type File struct {
 	proved        []Obligation    // what the built-in prover said, before any other prover
 	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
 	// It travels with the unit so concurrent checks never share a mutable global.
-	Sandbox *SandboxPolicy
+	Sandbox    *SandboxPolicy
+	DeriveDiag *Diagnostic // deferred error from @derive expansion during lowerPackage
 }
 
 type ConstDecl struct {
@@ -75,9 +76,16 @@ type EnumVariant struct {
 }
 
 type EnumDecl struct {
-	Name       string
-	TypeParams []string
-	Variants   []EnumVariant
+	Name           string
+	TypeParams     []string
+	Variants       []EnumVariant
+	Derives        []string
+	DeriveSpan     Span
+	DeriveExpanded bool
+	// OriginName/OriginPkg/OriginArgs stamp identity on prelude/std/result generic enum instances (M83).
+	OriginName string
+	OriginPkg  string
+	OriginArgs []TypeRef
 	Span       Span
 	NameSpan   Span
 	EndSpan    Span
@@ -100,16 +108,19 @@ type StructInvariant struct {
 }
 
 type StructDecl struct {
-	Name       string
-	TypeParams []string
-	Fields     []StructField
-	Invariants []StructInvariant
-	Span       Span
-	NameSpan   Span
-	EndSpan    Span
-	File       string
-	Pkg        string
-	Imported   bool
+	Name           string
+	TypeParams     []string
+	Fields         []StructField
+	Invariants     []StructInvariant
+	Derives        []string
+	DeriveSpan     Span
+	DeriveExpanded bool
+	Span           Span
+	NameSpan       Span
+	EndSpan        Span
+	File           string
+	Pkg            string
+	Imported       bool
 }
 
 // Import is `import "<path>"`; Name is the path's last segment (the call qualifier).
@@ -525,6 +536,23 @@ type QuantExpr struct {
 
 func (e *QuantExpr) exprSpan() Span { return e.Span }
 
+// TryExpr is postfix `X?` propagating `Err(e)` / `None` to the enclosing function or closure.
+type TryExpr struct {
+	X    Expr
+	Span Span
+}
+
+func (e *TryExpr) exprSpan() Span { return e.Span }
+
+// CoalesceExpr is lazy fallback `Left ?? Right` on `Option[T]`.
+type CoalesceExpr struct {
+	Left  Expr
+	Right Expr
+	Span  Span
+}
+
+func (e *CoalesceExpr) exprSpan() Span { return e.Span }
+
 // isSpecOnlyExpr reports whether e uses specification-only constructs (quantifiers,
 // unchanged, has, ite, owns/reads, or implication over spec terms) that should not
 // be emitted as C runtime checks or forced through Tier-1 linear arithmetic.
@@ -537,6 +565,10 @@ func isSpecOnlyExpr(e Expr) bool {
 		return true
 	case *UnaryExpr:
 		return isSpecOnlyExpr(x.X)
+	case *TryExpr:
+		return isSpecOnlyExpr(x.X)
+	case *CoalesceExpr:
+		return isSpecOnlyExpr(x.Left) || isSpecOnlyExpr(x.Right)
 	case *BinaryExpr:
 		return isSpecOnlyExpr(x.Left) || isSpecOnlyExpr(x.Right)
 	case *FieldExpr:
@@ -567,6 +599,10 @@ func exprHasGhostRef(e Expr, funcs map[string]*FnDecl, ghostVars map[string]bool
 		return ghostVars[x.Name]
 	case *UnaryExpr:
 		return exprHasGhostRef(x.X, funcs, ghostVars)
+	case *TryExpr:
+		return exprHasGhostRef(x.X, funcs, ghostVars)
+	case *CoalesceExpr:
+		return exprHasGhostRef(x.Left, funcs, ghostVars) || exprHasGhostRef(x.Right, funcs, ghostVars)
 	case *BinaryExpr:
 		return exprHasGhostRef(x.Left, funcs, ghostVars) || exprHasGhostRef(x.Right, funcs, ghostVars)
 	case *FieldExpr:
@@ -611,6 +647,10 @@ func exprHasOld(e Expr) bool {
 	switch x := e.(type) {
 	case *UnaryExpr:
 		return exprHasOld(x.X)
+	case *TryExpr:
+		return exprHasOld(x.X)
+	case *CoalesceExpr:
+		return exprHasOld(x.Left) || exprHasOld(x.Right)
 	case *BinaryExpr:
 		return exprHasOld(x.Left) || exprHasOld(x.Right)
 	case *FieldExpr:
@@ -642,6 +682,11 @@ func visitExpr(e Expr, f func(Expr), fs func(Stmt)) {
 	switch ex := e.(type) {
 	case *UnaryExpr:
 		sub(ex.X)
+	case *TryExpr:
+		sub(ex.X)
+	case *CoalesceExpr:
+		sub(ex.Left)
+		sub(ex.Right)
 	case *BinaryExpr:
 		sub(ex.Left)
 		sub(ex.Right)

@@ -415,7 +415,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 ## §10 Core vs. Experimental Surface & Conformance Suite
 
 ### §10.1 Core vs. Experimental Boundary
-- **Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
+- **Core (covered by `§1`–`§9`):** Core syntax, types, checked arithmetic, Perceus RC, `mut`/CoW/`with`/`Ref[T]`/`region`, `!Send`, capability tickets (`OS`/`IO`/`Dir`/`Net`/`Clock`/`Rand`/`Spawn`/`Exec`), prelude `Option[T]`/`Result[T, E]`/`Unit` with `?` propagation, lazy `Option[T]` `??` fallback, and built-in `@derive(Json, Debug)`, inline contracts + `.cert.json` + default proof-guided check elision, native Viper IVL Tier-2 frontend (`emit-vpr`, `viper-doctor`, `viper-daemon`, `--viper*`, `--viper-opt`), C11 backend, core CLI (`check`, `run`, `build`, `test`, `expand`, `verify-cert`, `emit-smt`, `emit-vpr`, `emit-gno`, `lsp`, `mod`, `clean`), and core pure-Aion stdlib packages.
 - **Pre-Audit Hardened:** `aionc sandbox` and `aionc mcp-sandbox` (see [`docs/SANDBOX.md`](docs/SANDBOX.md)).
 - **Explicitly Experimental (unaudited; no stability promise):**
   - `std/tls` (fail-closed pinned trust anchor & X.509 chain verification enforced, unaudited)

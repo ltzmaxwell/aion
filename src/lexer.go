@@ -65,9 +65,11 @@ const (
 	TokBitOr   // |
 	TokBitXor  // ^
 	TokShl     // <<
-	TokShr     // >>
-	TokImplies // ==>
-	TokBad     // malformed input; Text is the message parseFile reports
+	TokShr              // >>
+	TokImplies          // ==>
+	TokQuestion         // ?
+	TokQuestionQuestion // ??
+	TokBad              // malformed input; Text is the message parseFile reports
 )
 
 type Token struct {
@@ -362,6 +364,8 @@ func lex(src string) []Token {
 				kind = TokShl
 			case ">>":
 				kind = TokShr
+			case "??":
+				kind = TokQuestionQuestion
 			default:
 				matched = false
 			}
@@ -427,6 +431,8 @@ func lex(src string) []Token {
 			kind = TokBitOr
 		case '^':
 			kind = TokBitXor
+		case '?':
+			kind = TokQuestion
 		default:
 			r, sz := utf8.DecodeRuneInString(src[i-1:])
 			for k := 1; k < sz; k++ {

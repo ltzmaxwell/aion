@@ -1232,6 +1232,9 @@ func genCSplit(f *File) (string, string, error) {
 		if item.sd != nil {
 			sd := item.sd
 			fmt.Fprintf(&out, "struct AionStruct_%s {\n", sd.Name)
+			if len(sd.Fields) == 0 {
+				fmt.Fprintf(&out, "    uint8_t _empty;\n")
+			}
 			for _, fld := range sd.Fields {
 				fmt.Fprintf(&out, "    %s %s;\n", cType(g.valTy(fld.Type)), cIdent(fld.Name))
 			}
@@ -1894,8 +1897,8 @@ func (g *cgen) resolveCall(ce *CallExpr) (*FnDecl, []CallArg, bool) {
 	if idx := strings.IndexByte(ce.Callee, '.'); idx > 0 {
 		recvName := ce.Callee[:idx]
 		methName := ce.Callee[idx+1:]
-		if ty, ok := g.lookupOpt(recvName); ok && (strings.HasPrefix(ty, "struct:") || isStructPtr(ty) || strings.HasPrefix(ty, "ref:")) {
-			sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
+		if ty, ok := g.lookupOpt(recvName); ok && (strings.HasPrefix(ty, "struct:") || isStructPtr(ty) || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:")) {
+			sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
 			if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
 				recvExpr := &IdentExpr{Name: recvName, Span: ce.Span}
 				if cm := g.meaning.Calls[ce]; cm != nil && cm.MethodRecv != nil {
@@ -4969,8 +4972,8 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 							}
 						}
 					}
-					if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") {
-						sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
+					if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:") {
+						sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
 						if mfn := g.findIfaceMethod(sn, methName); mfn != nil {
 							desugared := *ex
 							desugared.Callee = mfn.Name

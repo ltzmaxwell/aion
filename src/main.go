@@ -101,6 +101,7 @@ var commandArgs = map[string]argSpec{
 	"init":                 {"-h --help", "-m --module", 1, false},
 	"store":                {"--json", "", 2, false},
 	"clean":                {"", "", 1, false},
+	"expand":               {"--json", "", 1, false},
 	"version":              {"--json", "", 0, false},
 	"--version":            {"--json", "", 0, false},
 	"-V":                   {"--json", "", 0, false},
@@ -351,6 +352,28 @@ func main() {
 			fmt.Printf("store=%s prove=%d viper=%d test=%d pch=%d build=%d certs=%d bytes=%d\n",
 				st.Root, st.ProveEntries, st.ViperEntries, st.TestEntries, st.PCHEntries, st.BuildEntries, st.CertEntries, st.TotalBytes)
 		}
+		os.Exit(0)
+	}
+	if cmd == "expand" {
+		asJSONExp := false
+		target := ""
+		for _, a := range os.Args[2:] {
+			if a == "--json" {
+				asJSONExp = true
+			} else if target == "" {
+				target = a
+			}
+		}
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "usage: aionc expand <file.ao>")
+			os.Exit(2)
+		}
+		expanded, diag := expandFileToSource(target)
+		if diag != nil {
+			printDiagnostic(*diag, asJSONExp)
+			os.Exit(1)
+		}
+		fmt.Print(expanded)
 		os.Exit(0)
 	}
 	if cmd == "clean" {

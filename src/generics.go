@@ -451,13 +451,15 @@ func (m *monomorphizer) instantiateStruct(tmpl *StructDecl, args []TypeRef, sp S
 		env[tp] = args[i]
 	}
 	inst := &StructDecl{
-		Name:     cname,
-		Span:     tmpl.Span,
-		NameSpan: tmpl.NameSpan,
-		EndSpan:  tmpl.EndSpan,
-		File:     tmpl.File,
-		Pkg:      tmpl.Pkg,
-		Imported: false,
+		Name:       cname,
+		Derives:    tmpl.Derives,
+		DeriveSpan: tmpl.DeriveSpan,
+		Span:       tmpl.Span,
+		NameSpan:   tmpl.NameSpan,
+		EndSpan:    tmpl.EndSpan,
+		File:       tmpl.File,
+		Pkg:        tmpl.Pkg,
+		Imported:   false,
 	}
 	// Register before rewriting fields to allow recursive Ref[Node[T]]!
 	m.concreteStructs[cname] = inst
@@ -524,14 +526,21 @@ func (m *monomorphizer) instantiateEnum(tmpl *EnumDecl, args []TypeRef, sp Span)
 	for i, tp := range tmpl.TypeParams {
 		env[tp] = args[i]
 	}
+	origArgs := make([]TypeRef, len(args))
+	copy(origArgs, args)
 	inst := &EnumDecl{
-		Name:     cname,
-		Span:     tmpl.Span,
-		NameSpan: tmpl.NameSpan,
-		EndSpan:  tmpl.EndSpan,
-		File:     tmpl.File,
-		Pkg:      tmpl.Pkg,
-		Imported: false,
+		Name:       cname,
+		Derives:    tmpl.Derives,
+		DeriveSpan: tmpl.DeriveSpan,
+		OriginName: tmpl.OriginName,
+		OriginPkg:  tmpl.OriginPkg,
+		OriginArgs: origArgs,
+		Span:       tmpl.Span,
+		NameSpan:   tmpl.NameSpan,
+		EndSpan:    tmpl.EndSpan,
+		File:       tmpl.File,
+		Pkg:        tmpl.Pkg,
+		Imported:   false,
 	}
 	m.concreteEnums[cname] = inst
 	for _, v := range tmpl.Variants {
@@ -626,6 +635,18 @@ func (m *monomorphizer) rewriteFn(fn *FnDecl, env map[string]TypeRef) {
 		fn.RetTypes[i] = m.rewriteType(fn.RetTypes[i], env)
 	}
 	m.curFile, m.curPkg = fn.File, fn.Pkg
+	if len(fn.Contracts) > 0 {
+		contractVars := make(map[string]TypeRef, len(vars)+1)
+		for k, v := range vars {
+			contractVars[k] = v
+		}
+		if !isVoid(fn.RetType) {
+			contractVars["result"] = fn.RetType
+		}
+		for i := range fn.Contracts {
+			fn.Contracts[i].Expr = m.rewriteExpr(fn.Contracts[i].Expr, env, contractVars)
+		}
+	}
 	m.rewriteStmts(fn.Body, env, vars)
 }
 
@@ -757,6 +778,13 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		return ex
 	case *UnaryExpr:
 		ex.X = m.rewriteExpr(ex.X, env, vars)
+		return ex
+	case *TryExpr:
+		ex.X = m.rewriteExpr(ex.X, env, vars)
+		return ex
+	case *CoalesceExpr:
+		ex.Left = m.rewriteExpr(ex.Left, env, vars)
+		ex.Right = m.rewriteExpr(ex.Right, env, vars)
 		return ex
 	case *IndexExpr:
 		if ex.BaseExpr != nil {
@@ -1264,6 +1292,26 @@ func (m *monomorphizer) inferExprType(e Expr, vars map[string]TypeRef) (TypeRef,
 		return TypeRef{}, false
 	case *UnaryExpr:
 		return m.inferExprType(ex.X, vars)
+	case *TryExpr:
+		if ty, ok := m.inferExprType(ex.X, vars); ok {
+			if ed, ok2 := m.concreteEnums[ty.Name]; ok2 && len(ed.OriginArgs) >= 1 && (isBuiltinResult(ed) || isBuiltinOption(ed)) {
+				return ed.OriginArgs[0], true
+			}
+			if len(ty.TypeArgs) >= 1 {
+				return ty.TypeArgs[0], true
+			}
+		}
+		return TypeRef{}, false
+	case *CoalesceExpr:
+		if ty, ok := m.inferExprType(ex.Left, vars); ok {
+			if ed, ok2 := m.concreteEnums[ty.Name]; ok2 && len(ed.OriginArgs) == 1 && isBuiltinOption(ed) {
+				return ed.OriginArgs[0], true
+			}
+			if len(ty.TypeArgs) >= 1 {
+				return ty.TypeArgs[0], true
+			}
+		}
+		return m.inferExprType(ex.Right, vars)
 	case *BinaryExpr:
 		switch ex.Op {
 		case "==>", "==", "!=", "<", "<=", ">", ">=", "&&", "||":
@@ -1650,6 +1698,15 @@ func (m *monomorphizer) cloneExpr(e Expr, env map[string]TypeRef) Expr {
 	case *UnaryExpr:
 		cp := *ex
 		cp.X = m.cloneExpr(ex.X, env)
+		return &cp
+	case *TryExpr:
+		cp := *ex
+		cp.X = m.cloneExpr(ex.X, env)
+		return &cp
+	case *CoalesceExpr:
+		cp := *ex
+		cp.Left = m.cloneExpr(ex.Left, env)
+		cp.Right = m.cloneExpr(ex.Right, env)
 		return &cp
 	case *IndexExpr:
 		cp := *ex

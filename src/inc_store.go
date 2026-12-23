@@ -33,7 +33,7 @@ func nextIncSuffix() string {
 func aionCompilerFingerprint() string {
 	compilerFPOnce.Do(func() {
 		h := sha256.New()
-		h.Write([]byte("aion-inc-v2\x00" + proverID + "\x00"))
+		h.Write([]byte("aion-inc-v3\x00" + proverID + "\x00"))
 		if exe, err := os.Executable(); err == nil {
 			if raw, rerr := os.ReadFile(exe); rerr == nil {
 				h.Write(raw)
@@ -568,6 +568,11 @@ func buildDefGraph(f *File) *DefGraph {
 				walkExpr(x.Right)
 			case *UnaryExpr:
 				walkExpr(x.X)
+			case *TryExpr:
+				walkExpr(x.X)
+			case *CoalesceExpr:
+				walkExpr(x.Left)
+				walkExpr(x.Right)
 			case *IndexExpr:
 				walkExpr(x.BaseExpr)
 				walkExpr(x.Index)
@@ -1375,6 +1380,16 @@ func writeCanonExpr(buf *bytes.Buffer, e Expr) {
 		buf.WriteString("(")
 		buf.WriteString(x.Op)
 		writeCanonExpr(buf, x.X)
+		buf.WriteByte(')')
+	case *TryExpr:
+		buf.WriteString("try(")
+		writeCanonExpr(buf, x.X)
+		buf.WriteByte(')')
+	case *CoalesceExpr:
+		buf.WriteString("coalesce(")
+		writeCanonExpr(buf, x.Left)
+		buf.WriteByte(',')
+		writeCanonExpr(buf, x.Right)
 		buf.WriteByte(')')
 	case *IndexExpr:
 		buf.WriteString("idx(")
