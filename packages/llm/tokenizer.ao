@@ -150,8 +150,12 @@ func LoadSpmVocab(dir Dir, rel_path str) (BPETokenizer, bool) {
 
 // Load a HuggingFace-style JSON vocab + merges object (`{"vocab": {...}, "merges": [...]}`).
 func LoadHfBpeJSON(raw_json str) (BPETokenizer, bool) {
-	root, err := json.Parse(raw_json)
-	if err.Code != 0 || !root.IsObject() {
+	var root json.JsonVal = json.NullVal()
+	match json.Parse(raw_json) {
+		Ok(v) => { root = v }
+		Err(_) => { return NewByteBPETokenizer(make([]str, 0)), false }
+	}
+	if !root.IsObject() {
 		return NewByteBPETokenizer(make([]str, 0)), false
 	}
 	var merges []str = make([]str, 0)

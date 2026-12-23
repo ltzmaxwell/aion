@@ -7,7 +7,7 @@ import "std/exec"
 import "std/os"
 import "std/context"
 
-func main(o OS) i64 {
+func run_m78(o OS) Result[Unit, errors.Error] {
     out := o.io()
     clk := o.clock()
     ex := o.exec()
@@ -22,9 +22,9 @@ func main(o OS) i64 {
 
     // 2. std/fs v2: Dir mkdir_all, stat, write_atomic, rename, remove, streaming seekable File (io.{Reader,Writer,Closer})
     root := o.dir("/tmp/aion_m78_fs_test")
-    assert(errors.IsOK(fs.MkdirAll(root, "sub/nested")), "mkdir_all")
-    st_dir, derr := fs.Stat(root, "sub/nested")
-    assert(errors.IsOK(derr) && st_dir.IsDir && st_dir.Name == "nested", "stat dir")
+    fs.MkdirAll(root, "sub/nested")?
+    st_dir := fs.Stat(root, "sub/nested")?
+    assert(st_dir.IsDir && st_dir.Name == "nested", "stat dir")
 
     // Atomic binary write with embedded NUL byte
     var bin []u8 = make([]u8, 5)
@@ -33,61 +33,58 @@ func main(o OS) i64 {
     bin[2] = u8(66)
     bin[3] = u8(67)
     bin[4] = u8(68)
-    assert(errors.IsOK(fs.WriteAtomic(root, "sub/nested/data.bin", bin)), "write_atomic")
-    got_bin, berr := fs.ReadBytes(root, "sub/nested/data.bin")
-    assert(errors.IsOK(berr) && len(got_bin) == 5 && got_bin[1] == u8(0) && got_bin[4] == u8(68), "binary NUL roundtrip")
+    fs.WriteAtomic(root, "sub/nested/data.bin", bin)?
+    got_bin := fs.ReadBytes(root, "sub/nested/data.bin")?
+    assert(len(got_bin) == 5 && got_bin[1] == u8(0) && got_bin[4] == u8(68), "binary NUL roundtrip")
 
-    st_f, ferr := fs.Stat(root, "sub/nested/data.bin")
-    assert(errors.IsOK(ferr) && !st_f.IsDir && st_f.Size == 5 && st_f.MtimeMs > 0, "stat file")
+    st_f := fs.Stat(root, "sub/nested/data.bin")?
+    assert(!st_f.IsDir && st_f.Size == 5 && st_f.MtimeMs > 0, "stat file")
 
     // Streaming File implementing io.{Reader,Writer,Closer} + seek + fsync
-    wf0, cerr := fs.Create(root, "sub/stream.txt")
-    assert(errors.IsOK(cerr), "fs.Create")
-    var wf Ref[fs.File] = wf0
+    var wf Ref[fs.File] = fs.Create(root, "sub/stream.txt")?
     var wr = wf.Write(str_to_bytes("hello world"))
     assert(errors.IsOK(wr.Err) && wr.N == 11, "file write")
-    assert(errors.IsOK(wf.Fsync()), "file fsync")
-    assert(errors.IsOK(wf.Close()), "file close")
+    wf.Fsync()?
+    wf.Close()?
 
-    rf0, oerr := fs.Open(root, "sub/stream.txt")
-    assert(errors.IsOK(oerr), "fs.Open")
-    var rf Ref[fs.File] = rf0
-    new_pos, serr := rf.Seek(6, fs.SEEK_START)
-    assert(errors.IsOK(serr) && new_pos == 6, "file seek")
-    cur_pos, perr := rf.Pos()
-    assert(errors.IsOK(perr) && cur_pos == 6, "file pos")
+    var rf Ref[fs.File] = fs.Open(root, "sub/stream.txt")?
+    new_pos := rf.Seek(6, fs.SEEK_START)?
+    assert(new_pos == 6, "file seek")
+    cur_pos := rf.Pos()?
+    assert(cur_pos == 6, "file pos")
     var rr = rf.Read(64)
     assert(errors.IsOK(rr.Err) && bytes_to_str(rr.Data) == "world", "file read after seek")
-    assert(errors.IsOK(rf.Close()), "file close read")
+    rf.Close()?
 
     // Verify File satisfies std/io.Reader via io.ReadAll!
-    rf20, oerr2 := fs.Open(root, "sub/stream.txt")
-    assert(errors.IsOK(oerr2), "fs.Open 2")
-    var rf2 Ref[fs.File] = rf20
-    all_bytes, aerr := io.ReadAll(mut rf2)
-    assert(errors.IsOK(aerr) && bytes_to_str(all_bytes) == "hello world", "io.ReadAll on File")
-    assert(errors.IsOK(rf2.Close()), "file close 2")
+    var rf2 Ref[fs.File] = fs.Open(root, "sub/stream.txt")?
+    all_bytes := io.ReadAll(mut rf2)?
+    assert(bytes_to_str(all_bytes) == "hello world", "io.ReadAll on File")
+    rf2.Close()?
 
     // Rename & remove & traversal rejection
-    assert(errors.IsOK(fs.Rename(root, "sub/stream.txt", "sub/renamed.txt")), "fs.Rename")
+    fs.Rename(root, "sub/stream.txt", "sub/renamed.txt")?
     assert(!fs.Exists(root, "sub/stream.txt") && fs.Exists(root, "sub/renamed.txt"), "renamed exists")
-    assert(errors.IsOK(fs.Remove(root, "sub/renamed.txt")), "fs.Remove file")
-    assert(errors.IsOK(fs.Remove(root, "sub/nested/data.bin")), "fs.Remove bin")
-    assert(errors.IsOK(fs.Remove(root, "sub/nested")), "fs.Remove nested dir")
-    assert(errors.IsOK(fs.Remove(root, "sub")), "fs.Remove sub dir")
-    assert(errors.IsCode(fs.Remove(root, "../escape"), errors.ERR_PERMISSION), "fs blocks .. remove")
+    fs.Remove(root, "sub/renamed.txt")?
+    fs.Remove(root, "sub/nested/data.bin")?
+    fs.Remove(root, "sub/nested")?
+    fs.Remove(root, "sub")?
+    match fs.Remove(root, "../escape") {
+        Ok(_) => { assert(false, "fs blocks .. remove") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_PERMISSION), "fs blocks .. remove") }
+    }
 
     // 3. std/exec over explicit Exec capability ticket (fork/execvp, zero /bin/sh)
     var c1 = exec.Cmd("/bin/echo")
     c1.Arg("-n")
     c1.Arg("aion;echo_not_shell")
-    r1, exerr1 := c1.Run(ex)
-    assert(errors.IsOK(exerr1) && r1.ExitCode == 0 && r1.Stdout == "aion;echo_not_shell", "exec zero shell injection")
+    r1 := c1.Run(ex)?
+    assert(r1.ExitCode == 0 && r1.Stdout == "aion;echo_not_shell", "exec zero shell injection")
 
     var c2 = exec.Cmd("/bin/cat")
     c2.Stdin("piped-stdin-78")
-    r2, exerr2 := c2.Run(ex)
-    assert(errors.IsOK(exerr2) && r2.ExitCode == 0 && r2.Stdout == "piped-stdin-78", "exec stdin pipe")
+    r2 := c2.Run(ex)?
+    assert(r2.ExitCode == 0 && r2.Stdout == "piped-stdin-78", "exec stdin pipe")
 
     // 4. std/context v2 with Clock + parent->child cancellation
     parent := context.CtxWithTimeoutClock(clk, 5000)
@@ -97,5 +94,15 @@ func main(o OS) i64 {
     assert(context.CtxChildIsDone(child, clk) && context.CtxChildErr(child, clk) == "m78_stop", "parent->child cancel")
 
     _ = out.println("M78_OK:" + r1.Stdout + ":" + r2.Stdout)
-    return 0
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func main(o OS) i64 {
+    match run_m78(o) {
+        Ok(_) => { return 0 }
+        Err(e) => {
+            assert(false, "m78 failed: " + e.Error())
+            return 1
+        }
+    }
 }

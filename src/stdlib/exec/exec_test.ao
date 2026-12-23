@@ -1,7 +1,5 @@
 package exec
 
-import "std/errors"
-
 func test_command_builder_and_validation() {
     assert(is_valid_prog("/bin/echo"), "valid prog")
     assert(!is_valid_prog(""), "empty prog rejected")
@@ -21,13 +19,17 @@ func test_command_builder_and_validation() {
     push(mut raw, "0")
     push(mut raw, "ok\n")
     push(mut raw, "")
-    res, err := parse_capture_result(raw, "/bin/echo")
-    assert(errors.IsOK(err) && res.ExitCode == 0 && res.Stdout == "ok\n", "parse ok")
+    match parse_capture_result(raw, "/bin/echo") {
+        Ok(res) => { assert(res.ExitCode == 0 && res.Stdout == "ok\n", "parse ok") }
+        Err(_) => { assert(false, "parse ok") }
+    }
 
     var raw_fail []str = make([]str, 0)
     push(mut raw_fail, "-1")
     push(mut raw_fail, "")
     push(mut raw_fail, "No such file or directory")
-    _, ferr := parse_capture_result(raw_fail, "/no/such/bin")
-    assert(errors.IsErr(ferr), "parse fail")
+    match parse_capture_result(raw_fail, "/no/such/bin") {
+        Ok(_) => { assert(false, "parse fail") }
+        Err(_) => {}
+    }
 }

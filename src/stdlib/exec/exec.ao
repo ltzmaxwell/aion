@@ -65,22 +65,22 @@ func (c mut Command) Stdin(data str) {
     c.HasStdin = true
 }
 
-func parse_capture_result(raw []str, prog str) (CmdResult, errors.Error) {
+func parse_capture_result(raw []str, prog str) Result[CmdResult, errors.Error] {
     if len(raw) < 3 {
-        return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Err("exec internal failure: " + prog)
+        return Result[CmdResult, errors.Error].Err(errors.Err("exec internal failure: " + prog))
     }
     var code i64 = str_to_i64(raw[0])
     var out str = raw[1]
     var err_s str = raw[2]
     if code < 0 {
-        return CmdResult{ExitCode: code, Stdout: out, Stderr: err_s}, errors.Err("exec failed (" + prog + "): " + err_s)
+        return Result[CmdResult, errors.Error].Err(errors.Err("exec failed (" + prog + "): " + err_s))
     }
-    return CmdResult{ExitCode: code, Stdout: out, Stderr: err_s}, errors.OK()
+    return Result[CmdResult, errors.Error].Ok(CmdResult{ExitCode: code, Stdout: out, Stderr: err_s})
 }
 
-func (c Command) Run(ex Exec) (CmdResult, errors.Error) {
+func (c Command) Run(ex Exec) Result[CmdResult, errors.Error] {
     if !is_valid_prog(c.Prog) {
-        return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Invalid("invalid command program")
+        return Result[CmdResult, errors.Error].Err(errors.Invalid("invalid command program"))
     }
     var raw []str = make([]str, 0)
     if c.HasStdin {
@@ -91,26 +91,31 @@ func (c Command) Run(ex Exec) (CmdResult, errors.Error) {
     return parse_capture_result(raw, c.Prog)
 }
 
-func (c Command) RunIn(ex Exec, dir Dir) (CmdResult, errors.Error) {
+func (c Command) RunIn(ex Exec, dir Dir) Result[CmdResult, errors.Error] {
     if !is_valid_prog(c.Prog) {
-        return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Invalid("invalid command program")
+        return Result[CmdResult, errors.Error].Err(errors.Invalid("invalid command program"))
     }
     raw := ex.run_capture_dir(c.Prog, c.Argv, dir)
     return parse_capture_result(raw, c.Prog)
 }
 
-func RunOutput(ex Exec, prog str, argv []str) (str, errors.Error) {
+func RunOutput(ex Exec, prog str, argv []str) Result[str, errors.Error] {
     var c Command = Cmd(prog)
     c.Args(argv)
     if len(c.Prog) > 9223372036854775807 {
-        return "", errors.Invalid("invalid command program")
+        return Result[str, errors.Error].Err(errors.Invalid("invalid command program"))
     }
-    res, err := c.Run(ex)
-    if errors.IsErr(err) {
-        return "", err
-    }
+    res := c.Run(ex)?
     if res.ExitCode != 0 {
-        return res.Stdout, errors.Err("command exited with code " + i64_to_str(res.ExitCode) + ": " + res.Stderr)
+        var detail str = res.Stderr
+        if len(res.Stdout) > 0 {
+            if len(detail) > 0 {
+                detail = detail + " (stdout: " + res.Stdout + ")"
+            } else {
+                detail = res.Stdout
+            }
+        }
+        return Result[str, errors.Error].Err(errors.Err("command exited with code " + i64_to_str(res.ExitCode) + ": " + detail))
     }
-    return res.Stdout, errors.OK()
+    return Result[str, errors.Error].Ok(res.Stdout)
 }

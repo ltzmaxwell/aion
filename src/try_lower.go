@@ -88,7 +88,7 @@ func isStdResultOptionDecl(ed *EnumDecl) bool {
 	if ed == nil || len(ed.TypeParams) != 1 || len(ed.Variants) != 2 {
 		return false
 	}
-	if stripPkgPrefix(ed.Name) != "Option" {
+	if plainTypeName(ed.Name) != "Option" {
 		return false
 	}
 	v0, v1 := ed.Variants[0], ed.Variants[1]
@@ -99,7 +99,7 @@ func isStdResultResultDecl(ed *EnumDecl) bool {
 	if ed == nil || len(ed.TypeParams) != 2 || len(ed.Variants) != 2 {
 		return false
 	}
-	if stripPkgPrefix(ed.Name) != "Result" {
+	if plainTypeName(ed.Name) != "Result" {
 		return false
 	}
 	v0, v1 := ed.Variants[0], ed.Variants[1]
@@ -311,22 +311,26 @@ func exprHasTryOrCoalesce(e Expr) bool {
 	return found
 }
 
+func stmtsHaveTryOrCoalesce(stmts []Stmt) bool {
+	found := false
+	visitStmts(stmts, func(e Expr) {
+		switch e.(type) {
+		case *TryExpr, *CoalesceExpr:
+			found = true
+		}
+	}, nil)
+	return found
+}
+
 func fileHasTryOrCoalesce(f *File) bool {
 	if f == nil {
 		return false
 	}
-	found := false
 	for _, fn := range f.Funcs {
 		if fn.Ghost || fn.ExternABI != "" {
 			continue
 		}
-		visitStmts(fn.Body, func(e Expr) {
-			switch e.(type) {
-			case *TryExpr, *CoalesceExpr:
-				found = true
-			}
-		}, nil)
-		if found {
+		if stmtsHaveTryOrCoalesce(fn.Body) {
 			return true
 		}
 	}
@@ -969,7 +973,7 @@ func lowerTry(f *File) *Diagnostic {
 		}
 		lt.secretVars = collectFnSecretVars(fn)
 		retEd := lt.enums[fn.RetType.Name]
-		fn.Body = lt.lowerBlock(fn.Body, retEd, fn.File)
+		fn.Body = lt.lowerBlockTop(fn.Body, retEd, fn.File, true)
 		if lt.err != nil {
 			return lt.err
 		}
@@ -1085,6 +1089,8 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		return &BoolLitExpr{Val: false, Span: sp}
 	case "str":
 		return &StrLitExpr{Val: "", Span: sp}
+	case "Ref":
+		return &NilLitExpr{Span: sp}
 	}
 	if sd, ok := lt.structs[ty.Name]; ok {
 		if len(sd.Invariants) > 0 {
@@ -1128,12 +1134,110 @@ func (lt *tryLowerer) lowerClosuresInExpr(e Expr, file string) {
 	visitExpr(e, func(in Expr) {
 		if fl, ok := in.(*FnLitExpr); ok {
 			retEd := lt.enums[fl.RetType.Name]
-			fl.Body = lt.lowerBlock(fl.Body, retEd, file)
+			fl.Body = lt.lowerBlockTop(fl.Body, retEd, file, true)
 		}
 	}, nil)
 }
 
+// hoistDeferVars pre-declares top-level variables in rest that are referenced by a
+// `defer` statement and admit a safe zero-initializer (such as `Ref[T]` handles or
+// primitives), rewriting their declaration in rest to an assignment so they remain
+// at function scopeDepth == 1 even when a preceding non-zeroable `?`/`??` (such as
+// `Dir` or `[]u8`) wraps rest inside a MatchStmt continuation arm.
+func (lt *tryLowerer) hoistDeferVars(rest []Stmt) ([]Stmt, []Stmt) {
+	deferUsed := map[string]bool{}
+	visitStmts(rest, func(Expr) {}, func(st Stmt) {
+		ds, ok := st.(*DeferStmt)
+		if !ok || ds.Stmt == nil {
+			return
+		}
+		visitStmts([]Stmt{ds.Stmt}, func(e Expr) {
+			if id, ok := e.(*IdentExpr); ok && id.Name != "" && id.Name != "_" {
+				deferUsed[id.Name] = true
+			}
+			if ix, ok := e.(*IndexExpr); ok && ix.BaseExpr == nil && ix.Base != "" {
+				deferUsed[ix.Base] = true
+			}
+			if sx, ok := e.(*SliceExpr); ok && sx.Base != "" {
+				deferUsed[sx.Base] = true
+			}
+		}, func(in Stmt) {
+			switch s := in.(type) {
+			case *AssignStmt:
+				if s.Name != "" && s.Name != "_" {
+					deferUsed[s.Name] = true
+				}
+			case *FieldAssignStmt:
+				if s.Base != "" {
+					deferUsed[s.Base] = true
+				}
+			case *IndexAssignStmt:
+				if s.Base != "" {
+					deferUsed[s.Base] = true
+				}
+			}
+		})
+	})
+	if len(deferUsed) == 0 {
+		return nil, rest
+	}
+	closureUsed := map[string]bool{}
+	visitStmts(rest, func(e Expr) {
+		fl, ok := e.(*FnLitExpr)
+		if !ok {
+			return
+		}
+		visitStmts(fl.Body, func(in Expr) {
+			if id, ok := in.(*IdentExpr); ok {
+				closureUsed[id.Name] = true
+			}
+		}, nil)
+	}, nil)
+
+	var preDecls []Stmt
+	outRest := make([]Stmt, 0, len(rest))
+	for _, st := range rest {
+		if vd, ok := st.(*VarDeclStmt); ok && !vd.Ghost && vd.Name != "" && vd.Name != "_" && deferUsed[vd.Name] {
+			if !vd.Mutable && closureUsed[vd.Name] {
+				outRest = append(outRest, st)
+				continue
+			}
+			var valTy TypeRef
+			if vd.Type != nil {
+				valTy = *vd.Type
+			} else if vd.Init != nil {
+				valTy = lt.f.ExprTypes[vd.Init]
+			}
+			if valTy.Name != "" {
+				if z := lt.zeroExprForType(valTy, vd.Span, map[string]bool{}); z != nil {
+					tyCopy := valTy
+					preDecls = append(preDecls, &VarDeclStmt{
+						Name:    vd.Name,
+						Type:    &tyCopy,
+						Mutable: true,
+						Secret:  vd.Secret,
+						Init:    z,
+						Span:    vd.Span,
+					})
+					outRest = append(outRest, &AssignStmt{
+						Name:  vd.Name,
+						Value: vd.Init,
+						Span:  vd.Span,
+					})
+					continue
+				}
+			}
+		}
+		outRest = append(outRest, st)
+	}
+	return preDecls, outRest
+}
+
 func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []Stmt {
+	return lt.lowerBlockTop(stmts, retEd, file, false)
+}
+
+func (lt *tryLowerer) lowerBlockTop(stmts []Stmt, retEd *EnumDecl, file string, topLevel bool) []Stmt {
 	var out []Stmt
 	for i := 0; i < len(stmts); i++ {
 		st := stmts[i]
@@ -1152,7 +1256,13 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 					out = append(out, lt.buildTryFlat(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
-				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
+				tail := stmts[i+1:]
+				if topLevel {
+					pre, rw := lt.hoistDeferVars(tail)
+					out = append(out, pre...)
+					tail = rw
+				}
+				rest := lt.lowerBlock(tail, retEd, file)
 				m := lt.buildTryMatch(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, rest, retEd, file)
 				if m != nil {
 					out = append(out, m)
@@ -1171,9 +1281,32 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 					out = append(out, lt.buildCoalesceSafeZero(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
-				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
+				tail := stmts[i+1:]
+				if topLevel {
+					pre, rw := lt.hoistDeferVars(tail)
+					out = append(out, pre...)
+					tail = rw
+				}
+				rest := lt.lowerBlock(tail, retEd, file)
 				out = append(out, lt.buildCoalesceSingleTail(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, rest, retEd, file)...)
 				return out
+			}
+		}
+		// 1b. AssignStmt with root TryExpr or CoalesceExpr (produced e.g. by hoistDeferVars)
+		if as, ok := st.(*AssignStmt); ok {
+			if tx, isTry := as.Value.(*TryExpr); isTry {
+				if m := lt.buildTryAssign(tx, as.Name, retEd, file); m != nil {
+					out = append(out, m)
+				}
+				continue
+			}
+			if cx, isCoal := as.Value.(*CoalesceExpr); isCoal {
+				lt.lowerClosuresInExpr(cx.Left, file)
+				lt.lowerClosuresInExpr(cx.Right, file)
+				if m := lt.buildCoalesceAssign(cx, as.Name, retEd, file); m != nil {
+					out = append(out, m)
+				}
+				continue
 			}
 		}
 		// 2. Bare ExprStmt with root TryExpr or CoalesceExpr
@@ -1246,6 +1379,110 @@ func (lt *tryLowerer) lowerNested(st Stmt, retEd *EnumDecl, file string) {
 
 func (lt *tryLowerer) buildTryDiscard(tx *TryExpr, retEd *EnumDecl, file string) *MatchStmt {
 	return lt.buildTryMatch(tx, "", false, false, nil, nil, retEd, file)
+}
+
+func (lt *tryLowerer) buildTryAssign(tx *TryExpr, targetName string, retEd *EnumDecl, file string) *MatchStmt {
+	lt.lowerClosuresInExpr(tx.X, file)
+	opTy := lt.f.ExprTypes[tx.X]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil {
+		lt.fail(file, tx.Span, fmt.Sprintf("missing resolved enum type for `?` operand (%q)", opTy.Name))
+		return nil
+	}
+	if retEd == nil {
+		lt.fail(file, tx.Span, "missing resolved enclosing return enum for `?`")
+		return nil
+	}
+	okBind := lt.fresh("try_ok")
+	if isBuiltinResult(opEd) {
+		errBind := lt.fresh("try_err")
+		retExpr := &CallExpr{
+			Callee: retEd.Name + ".Err",
+			Args:   []CallArg{{Expr: &IdentExpr{Name: errBind, Span: tx.Span}, Span: tx.Span}},
+			Span:   tx.Span,
+		}
+		return &MatchStmt{
+			Expr: tx.X,
+			Span: tx.Span,
+			Arms: []MatchArm{
+				{
+					EnumName: opEd.Name,
+					Variant:  "Ok",
+					Binding:  okBind,
+					Body:     []Stmt{&AssignStmt{Name: targetName, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+				{
+					EnumName: opEd.Name,
+					Variant:  "Err",
+					Binding:  errBind,
+					Body:     []Stmt{&ReturnStmt{Value: retExpr, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+			},
+		}
+	}
+	if isBuiltinOption(opEd) {
+		retExpr := &FieldExpr{
+			X:     &IdentExpr{Name: retEd.Name, Span: tx.Span},
+			Field: "None",
+			Span:  tx.Span,
+		}
+		return &MatchStmt{
+			Expr: tx.X,
+			Span: tx.Span,
+			Arms: []MatchArm{
+				{
+					EnumName: opEd.Name,
+					Variant:  "Some",
+					Binding:  okBind,
+					Body:     []Stmt{&AssignStmt{Name: targetName, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+				{
+					EnumName: opEd.Name,
+					Variant:  "None",
+					Body:     []Stmt{&ReturnStmt{Value: retExpr, Span: tx.Span}},
+					Span:     tx.Span,
+				},
+			},
+		}
+	}
+	lt.fail(file, tx.Span, fmt.Sprintf("unsupported enum %q in lowerTry", opEd.Name))
+	return nil
+}
+
+func (lt *tryLowerer) buildCoalesceAssign(cx *CoalesceExpr, targetName string, retEd *EnumDecl, file string) *MatchStmt {
+	opTy := lt.f.ExprTypes[cx.Left]
+	opEd := lt.enums[opTy.Name]
+	if opEd == nil || !isBuiltinOption(opEd) {
+		lt.fail(file, cx.Span, fmt.Sprintf("missing Option enum for `??` operand (%q)", opTy.Name))
+		return nil
+	}
+	cv := lt.fresh("coal_val")
+	noneBody := []Stmt{&AssignStmt{Name: targetName, Value: cx.Right, Span: cx.Span}}
+	if exprHasTryOrCoalesce(cx.Right) {
+		noneBody = lt.lowerBlock(lt.hoister.block(noneBody), retEd, file)
+	}
+	return &MatchStmt{
+		Expr: cx.Left,
+		Span: cx.Span,
+		Arms: []MatchArm{
+			{
+				EnumName: opEd.Name,
+				Variant:  "Some",
+				Binding:  cv,
+				Body:     []Stmt{&AssignStmt{Name: targetName, Value: &IdentExpr{Name: cv, Span: cx.Span}, Span: cx.Span}},
+				Span:     cx.Span,
+			},
+			{
+				EnumName: opEd.Name,
+				Variant:  "None",
+				Body:     noneBody,
+				Span:     cx.Span,
+			},
+		},
+	}
 }
 
 func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, valTy TypeRef, zeroExpr Expr, retEd *EnumDecl, file string) []Stmt {

@@ -27,8 +27,10 @@ func main(o OS) i64 {
 
     // 1. Fail-closed when trusted_root_pub is empty
     empty_cfg := tls.NewTlsClientConfig("api.aion.local", tls.TLS_AES_128_GCM_SHA256, make([]u8, 0))
-    _, _, e_empty := tls.TLSClientStart(empty_cfg, c_rand, c_seed)
-    assert(errors.IsCode(e_empty, errors.ERR_PERMISSION), "empty trust anchor must fail closed")
+    match tls.TLSClientStart(empty_cfg, c_rand, c_seed) {
+        Ok(_) => { assert(false, "empty trust anchor must fail closed") }
+        Err(e_empty) => { assert(errors.IsCode(e_empty, errors.ERR_PERMISSION), "empty trust anchor must fail closed") }
+    }
 
     // 2. Valid 3-tier chain handshake (server sends [leaf, inter], client pins root_pub)
     var chain [][]u8 = make([][]u8, 0)
@@ -36,30 +38,63 @@ func main(o OS) i64 {
     scfg := tls.TlsServerConfigChain(leaf_der, chain, leaf_seed, 0)
     ccfg := tls.NewTlsClientConfig("api.aion.local", tls.TLS_AES_128_GCM_SHA256, root_pub)
 
-    cst, ch, e1 := tls.TLSClientStart(ccfg, c_rand, c_seed)
-    assert(errors.IsOK(e1), "client start")
-    sst, flight, e2 := tls.TLSServerProcessClientHello(scfg, ch, s_rand, s_seed)
-    assert(errors.IsOK(e2), "server process ch")
-    csess0, cfin, e3 := tls.TLSClientProcessServerFlight(cst, flight, now_sec)
-    assert(errors.IsOK(e3), "client verify chain")
-    _, e4 := tls.TLSServerFinish(sst, cfin)
-    assert(errors.IsOK(e4), "server finish")
-    assert(csess0.PeerCn == "api.aion.local", "peer_cn")
+    var cst tls.TlsClientState = tls.TlsClientState{}
+    var ch []u8 = make([]u8, 0)
+    match tls.TLSClientStart(ccfg, c_rand, c_seed) {
+        Ok(r) => {
+            cst = r.State
+            ch = r.Record
+        }
+        Err(_) => { assert(false, "client start") }
+    }
+    var sst tls.TlsServerState = tls.TlsServerState{}
+    var flight []u8 = make([]u8, 0)
+    match tls.TLSServerProcessClientHello(scfg, ch, s_rand, s_seed) {
+        Ok(r) => {
+            sst = r.State
+            flight = r.Flight
+        }
+        Err(_) => { assert(false, "server process ch") }
+    }
+    var cfin []u8 = make([]u8, 0)
+    match tls.TLSClientProcessServerFlight(cst, flight, now_sec) {
+        Ok(r) => {
+            assert(r.Session.PeerCn == "api.aion.local", "peer_cn")
+            cfin = r.Finished
+        }
+        Err(_) => { assert(false, "client verify chain") }
+    }
+    match tls.TLSServerFinish(sst, cfin) {
+        Ok(_) => {}
+        Err(_) => { assert(false, "server finish") }
+    }
 
     // 3. Untrusted self-signed attacker cert must be rejected
     evil_cert := crypto.X509SelfSignedEd25519(evil_seed, "api.aion.local", "api.aion.local", 1735689600, 1893456000)
-    _, evil_flight, _ := tls.TLSServerProcessClientHello(tls.NewTlsServerConfig(evil_cert, evil_seed, 0), ch, s_rand, s_seed)
-    _, _, e_evil := tls.TLSClientProcessServerFlight(cst, evil_flight, now_sec)
-    assert(errors.IsCode(e_evil, errors.ERR_PERMISSION), "untrusted self-signed rejected")
+    match tls.TLSServerProcessClientHello(tls.NewTlsServerConfig(evil_cert, evil_seed, 0), ch, s_rand, s_seed) {
+        Ok(r) => {
+            match tls.TLSClientProcessServerFlight(cst, r.Flight, now_sec) {
+                Ok(_) => { assert(false, "untrusted self-signed rejected") }
+                Err(e_evil) => { assert(errors.IsCode(e_evil, errors.ERR_PERMISSION), "untrusted self-signed rejected") }
+            }
+        }
+        Err(_) => { assert(false, "evil server hello") }
+    }
 
     // 4. Non-CA leaf acting as intermediate must be rejected
     non_ca := crypto.X509IssueEd25519(root_seed, "Aion Root CA", inter_pub, "Not A CA", "", false, 1735689600, 1861920000)
     forged := crypto.X509IssueEd25519(inter_seed, "Not A CA", leaf_pub, "api.aion.local", "api.aion.local", false, 1735689600, 1830297600)
     var bad_chain [][]u8 = make([][]u8, 0)
     push(mut bad_chain, non_ca)
-    _, bad_flight, _ := tls.TLSServerProcessClientHello(tls.TlsServerConfigChain(forged, bad_chain, leaf_seed, 0), ch, s_rand, s_seed)
-    _, _, e_nonca := tls.TLSClientProcessServerFlight(cst, bad_flight, now_sec)
-    assert(errors.IsCode(e_nonca, errors.ERR_PERMISSION), "non-CA intermediate rejected")
+    match tls.TLSServerProcessClientHello(tls.TlsServerConfigChain(forged, bad_chain, leaf_seed, 0), ch, s_rand, s_seed) {
+        Ok(r) => {
+            match tls.TLSClientProcessServerFlight(cst, r.Flight, now_sec) {
+                Ok(_) => { assert(false, "non-CA intermediate rejected") }
+                Err(e_nonca) => { assert(errors.IsCode(e_nonca, errors.ERR_PERMISSION), "non-CA intermediate rejected") }
+            }
+        }
+        Err(_) => { assert(false, "bad chain server hello") }
+    }
 
     _ = out.println("TLS_4_1_OK")
     return 0

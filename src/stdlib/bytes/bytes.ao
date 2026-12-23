@@ -436,9 +436,9 @@ func (b mut Buffer) Write(p []u8) io.WriteResult {
     return io.WriteResult{N: n, Err: errors.OK()}
 }
 
-func (b mut Buffer) WriteByte(c u8) errors.Error {
+func (b mut Buffer) WriteByte(c u8) Result[Unit, errors.Error] {
     push(mut b.data, c)
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func (b mut Buffer) WriteString(s str) io.WriteResult {
@@ -467,9 +467,9 @@ func (b mut Buffer) Read(max_bytes i64) io.ReadResult {
     return io.ReadResult{Data: chunk, Err: errors.OK()}
 }
 
-func (b mut Buffer) ReadByte() (u8, errors.Error) {
+func (b mut Buffer) ReadByte() Result[u8, errors.Error] {
     if b.off >= len(b.data) {
-        return u8(0), errors.EOF()
+        return Result[u8, errors.Error].Err(errors.EOF())
     }
     var c u8 = b.data[b.off]
     b.off = b.off + 1
@@ -477,5 +477,5 @@ func (b mut Buffer) ReadByte() (u8, errors.Error) {
         b.data = make([]u8, 0)
         b.off = 0
     }
-    return c, errors.OK()
+    return Result[u8, errors.Error].Ok(c)
 }

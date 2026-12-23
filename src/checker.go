@@ -1853,10 +1853,10 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return nil
 	}
 	if fn.Imported {
-		if !fnHasClosure(fn.Body) {
+		if !fnHasClosure(fn.Body) && !stmtsHaveTryOrCoalesce(fn.Body) {
 			return nil
 		}
-		// Populate FnLitExpr.Captures for closures inside imported packages.
+		// Populate FnLitExpr.Captures and f.ExprTypes for closures and `?`/`??` inside imported packages.
 		prevStrict := c.strictCaps
 		prevPol := c.sandbox
 		c.strictCaps = false

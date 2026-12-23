@@ -8,16 +8,28 @@ func test_buf_reader_and_writer() {
     src := io.NewStringReader("alpha\nbeta\ngamma")
     var br = NewReaderSize(src, 16)
 
-    pk, pkerr := br.Peek(5)
-    assert(errors.IsOK(pkerr) && bytes_to_str(pk) == "alpha", "peek 5")
+    match br.Peek(5) {
+        Ok(pk) => { assert(bytes_to_str(pk) == "alpha", "peek 5") }
+        Err(_) => { assert(false, "peek 5") }
+    }
     assert(br.Buffered() >= 5, "buffered after peek")
 
-    l1, e1 := br.ReadString(u8(10))
-    assert(errors.IsOK(e1) && l1 == "alpha\n", "read_string line 1")
-    l2, e2 := br.ReadString(u8(10))
-    assert(errors.IsOK(e2) && l2 == "beta\n", "read_string line 2")
-    l3, e3 := br.ReadString(u8(10))
-    assert(errors.IsEOF(e3) && l3 == "gamma", "read_string tail EOF")
+    match br.ReadString(u8(10)) {
+        Ok(l1) => { assert(l1 == "alpha\n", "read_string line 1") }
+        Err(_) => { assert(false, "read_string line 1") }
+    }
+    match br.ReadString(u8(10)) {
+        Ok(l2) => { assert(l2 == "beta\n", "read_string line 2") }
+        Err(_) => { assert(false, "read_string line 2") }
+    }
+    match br.ReadString(u8(10)) {
+        Ok(l3) => { assert(l3 == "gamma", "read_string trailing line preserved before EOF") }
+        Err(_) => { assert(false, "read_string trailing line preserved before EOF") }
+    }
+    match br.ReadString(u8(10)) {
+        Ok(_) => { assert(false, "read_string EOF after trailing line") }
+        Err(e4) => { assert(errors.IsEOF(e4), "read_string EOF after trailing line") }
+    }
 
     // Buffered writer flushing to bytes.Buffer
     var dst = bytes.NewBuffer(make([]u8, 0))
@@ -29,8 +41,10 @@ func test_buf_reader_and_writer() {
     // Total 22 bytes >= 16 triggers auto-flush of first 16 bytes
     assert(dst.UnreadLen() == 16, "auto-flushed 16 bytes")
     assert(bw.Buffered() == 6, "remaining 6 bytes buffered")
-    ferr := bw.Flush()
-    assert(errors.IsOK(ferr), "flush ok")
+    match bw.Flush() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "flush ok") }
+    }
     assert(dst.ToStr() == "hello buffered world!!", "full flushed content")
 }
 
@@ -40,7 +54,10 @@ func test_scanner_lines_and_words() {
     for sc.Scan() {
         push(mut lines, sc.Text())
     }
-    assert(errors.IsOK(sc.ScanErr()), "scan lines ok")
+    match sc.ScanErr() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "scan lines ok") }
+    }
     assert(len(lines) == 3, "3 lines")
     assert(lines[0] == "one" && lines[1] == "two" && lines[2] == "three", "CRLF stripped")
 
@@ -50,7 +67,10 @@ func test_scanner_lines_and_words() {
     for wsc.Scan() {
         push(mut words, wsc.Text())
     }
-    assert(errors.IsOK(wsc.ScanErr()), "scan words ok")
+    match wsc.ScanErr() {
+        Ok(_) => {}
+        Err(_) => { assert(false, "scan words ok") }
+    }
     assert(len(words) == 4, "4 words")
     assert(words[0] == "aion" && words[1] == "zero" && words[2] == "gc" && words[3] == "stdlib", "words match")
 }

@@ -2,6 +2,26 @@ package net
 
 import "std/errors"
 
+func parse_ip_ok(s str) IpAddr {
+    match ParseIP(s) {
+        Ok(ip) => { return ip }
+        Err(err) => {
+            assert(false, "parse ip " + s + ": " + err.Msg)
+            return IpAddr{}
+        }
+    }
+}
+
+func parse_cidr_ok(s str) Cidr {
+    match ParseCidr(s) {
+        Ok(c) => { return c }
+        Err(err) => {
+            assert(false, "parse cidr " + s + ": " + err.Msg)
+            return Cidr{}
+        }
+    }
+}
+
 func test_host_port_helpers() {
     assert(IsValidPort(0) && IsValidPort(80) && IsValidPort(65535), "valid ports")
     assert(!IsValidPort(-1) && !IsValidPort(65536), "invalid ports")
@@ -9,66 +29,76 @@ func test_host_port_helpers() {
     assert(JoinHostPort("127.0.0.1", 8080) == "127.0.0.1:8080", "join ipv4")
     assert(JoinHostPort("::1", 443) == "[::1]:443", "join ipv6")
 
-    h1, p1, e1 := SplitHostPort("aion.land:8443")
-    assert(errors.IsOK(e1) && h1 == "aion.land" && p1 == 8443, "split host:port")
+    match SplitHostPort("aion.land:8443") {
+        Ok(hp1) => { assert(hp1.Host == "aion.land" && hp1.Port == 8443, "split host:port") }
+        Err(_) => { assert(false, "split host:port") }
+    }
 
-    h2, p2, e2 := SplitHostPort("[::1]:9000")
-    assert(errors.IsOK(e2) && h2 == "::1" && p2 == 9000, "split ipv6:port")
+    match SplitHostPort("[::1]:9000") {
+        Ok(hp2) => { assert(hp2.Host == "::1" && hp2.Port == 9000, "split ipv6:port") }
+        Err(_) => { assert(false, "split ipv6:port") }
+    }
 
-    _, _, bad1 := SplitHostPort("no-port")
-    assert(errors.IsCode(bad1, errors.ERR_INVALID), "missing port rejected")
+    match SplitHostPort("no-port") {
+        Ok(_) => { assert(false, "missing port rejected") }
+        Err(bad1) => { assert(errors.IsCode(bad1, errors.ERR_INVALID), "missing port rejected") }
+    }
 
-    _, _, bad2 := SplitHostPort("host:99999")
-    assert(errors.IsCode(bad2, errors.ERR_INVALID), "port overflow rejected")
+    match SplitHostPort("host:99999") {
+        Ok(_) => { assert(false, "port overflow rejected") }
+        Err(bad2) => { assert(errors.IsCode(bad2, errors.ERR_INVALID), "port overflow rejected") }
+    }
 }
 
 func test_ip_and_cidr() {
-    ip4, e4 := ParseIP("192.168.1.42")
-    assert(errors.IsOK(e4) && !ip4.IsV6, "parse ipv4")
+    ip4 := parse_ip_ok("192.168.1.42")
+    assert(!ip4.IsV6, "parse ipv4")
     assert(FormatIP(ip4) == "192.168.1.42", "format ipv4")
     assert(IPIsPrivate(ip4) && !IPIsLoopback(ip4), "ipv4 private")
 
-    lo4, elo4 := ParseIP("127.0.0.1")
-    assert(errors.IsOK(elo4) && IPIsLoopback(lo4) && !IPIsPrivate(lo4), "ipv4 loopback")
+    lo4 := parse_ip_ok("127.0.0.1")
+    assert(IPIsLoopback(lo4) && !IPIsPrivate(lo4), "ipv4 loopback")
 
-    _, bad4 := ParseIP("192.168.01.1")
-    assert(errors.IsErr(bad4), "leading zero rejected")
-    _, bad4b := ParseIP("256.0.0.1")
-    assert(errors.IsErr(bad4b), "octet > 255 rejected")
+    match ParseIP("192.168.01.1") {
+        Ok(_) => { assert(false, "leading zero rejected") }
+        Err(_) => {}
+    }
+    match ParseIP("256.0.0.1") {
+        Ok(_) => { assert(false, "octet > 255 rejected") }
+        Err(_) => {}
+    }
 
-    ip6, e6 := ParseIP("2001:0db8:0000:0000::1")
-    assert(errors.IsOK(e6) && ip6.IsV6, "parse ipv6")
+    ip6 := parse_ip_ok("2001:0db8:0000:0000::1")
+    assert(ip6.IsV6, "parse ipv6")
     assert(FormatIP(ip6) == "2001:db8::1", "canonical RFC 5952 format ipv6: " + FormatIP(ip6))
 
-    lo6, elo6 := ParseIP("::1")
-    assert(errors.IsOK(elo6) && IPIsLoopback(lo6) && FormatIP(lo6) == "::1", "ipv6 loopback")
+    lo6 := parse_ip_ok("::1")
+    assert(IPIsLoopback(lo6) && FormatIP(lo6) == "::1", "ipv6 loopback")
 
-    ula, eula := ParseIP("fd12:3456::1")
-    assert(errors.IsOK(eula) && IPIsPrivate(ula), "ipv6 ULA private")
+    ula := parse_ip_ok("fd12:3456::1")
+    assert(IPIsPrivate(ula), "ipv6 ULA private")
 
     // CIDR IPv4 & IPv6 matching
-    c4, ec4 := ParseCidr("10.20.0.0/16")
-    assert(errors.IsOK(ec4), "parse cidr v4")
-    h_in, _ := ParseIP("10.20.255.1")
-    h_out, _ := ParseIP("10.21.0.1")
+    c4 := parse_cidr_ok("10.20.0.0/16")
+    h_in := parse_ip_ok("10.20.255.1")
+    h_out := parse_ip_ok("10.21.0.1")
     assert(CidrContains(c4, h_in), "cidr v4 contains")
     assert(!CidrContains(c4, h_out), "cidr v4 excludes")
     assert(!CidrContains(c4, lo6), "cidr v4 rejects v6")
 
-    c6, ec6 := ParseCidr("2001:db8::/32")
-    assert(errors.IsOK(ec6), "parse cidr v6")
+    c6 := parse_cidr_ok("2001:db8::/32")
     assert(CidrContains(c6, ip6), "cidr v6 contains")
     assert(!CidrContains(c6, ula), "cidr v6 excludes")
 }
 
 func test_ipv6_with_ipv4_part() {
-    a, e1 := ParseIP("::ffff:1.2.3.4")
-    b, _ := ParseIP("::ffff:102:304")
-    assert(errors.IsOK(e1) && FormatIP(a) == FormatIP(b), FormatIP(a))
-    c, e2 := ParseIP("64:ff9b:1:2:3:4:192.0.2.255")
-    assert(errors.IsOK(e2) && FormatIP(c) == "64:ff9b:1:2:3:4:c000:2ff", FormatIP(c))
-    d, e3 := ParseIP("::0.0.0.1")
-    assert(errors.IsOK(e3) && FormatIP(d) == "::1", FormatIP(d))
+    a := parse_ip_ok("::ffff:1.2.3.4")
+    b := parse_ip_ok("::ffff:102:304")
+    assert(FormatIP(a) == FormatIP(b), FormatIP(a))
+    c := parse_ip_ok("64:ff9b:1:2:3:4:192.0.2.255")
+    assert(FormatIP(c) == "64:ff9b:1:2:3:4:c000:2ff", FormatIP(c))
+    d := parse_ip_ok("::0.0.0.1")
+    assert(FormatIP(d) == "::1", FormatIP(d))
     var bad []str = make([]str, 0)
     push(mut bad, "::1.2.3")
     push(mut bad, "::1.2.3.4:5")
@@ -79,8 +109,10 @@ func test_ipv6_with_ipv4_part() {
     push(mut bad, "::1.2.3.4.5")
     var i i64 = 0
     for i < len(bad) {
-        _, err := ParseIP(bad[i])
-        assert(errors.IsErr(err), "must be refused: " + bad[i])
+        match ParseIP(bad[i]) {
+            Ok(_) => { assert(false, "must be refused: " + bad[i]) }
+            Err(_) => {}
+        }
         i++
     }
 }

@@ -42,36 +42,36 @@ type File struct {
     rel     str
 }
 
-func OpenMode(d Dir, rel str, mode i64) (Ref[File], errors.Error) {
+func OpenMode(d Dir, rel str, mode i64) Result[Ref[File], errors.Error] {
     if !valid_open_mode(mode) {
-        return nil, errors.Invalid("invalid file open mode")
+        return Result[Ref[File], errors.Error].Err(errors.Invalid("invalid file open mode"))
     }
     if !is_safe_rel_path(rel) {
-        return nil, errors.Permission("unsafe relative path: " + rel)
+        return Result[Ref[File], errors.Error].Err(errors.Permission("unsafe relative path: " + rel))
     }
     var fd i64 = d.open(rel, mode)
     if fd < 0 {
         if mode == OPEN_READ {
-            return nil, errors.NotFound(rel)
+            return Result[Ref[File], errors.Error].Err(errors.NotFound(rel))
         }
-        return nil, errors.Err("open failed: " + rel)
+        return Result[Ref[File], errors.Error].Err(errors.Err("open failed: " + rel))
     }
-    return new(File{dir_cap: d, fd: fd, closed: false, rel: rel}), errors.OK()
+    return Result[Ref[File], errors.Error].Ok(new(File{dir_cap: d, fd: fd, closed: false, rel: rel}))
 }
 
-func Open(d Dir, rel str) (Ref[File], errors.Error) {
+func Open(d Dir, rel str) Result[Ref[File], errors.Error] {
     return OpenMode(d, rel, OPEN_READ)
 }
 
-func Create(d Dir, rel str) (Ref[File], errors.Error) {
+func Create(d Dir, rel str) Result[Ref[File], errors.Error] {
     return OpenMode(d, rel, OPEN_WRITE)
 }
 
-func OpenRw(d Dir, rel str) (Ref[File], errors.Error) {
+func OpenRw(d Dir, rel str) Result[Ref[File], errors.Error] {
     return OpenMode(d, rel, OPEN_RDWR)
 }
 
-func OpenAppend(d Dir, rel str) (Ref[File], errors.Error) {
+func OpenAppend(d Dir, rel str) Result[Ref[File], errors.Error] {
     return OpenMode(d, rel, OPEN_APPEND)
 }
 
@@ -105,39 +105,39 @@ func (f mut File) Write(data []u8) io.WriteResult {
     return io.WriteResult{N: wn, Err: errors.OK()}
 }
 
-func (f mut File) Seek(offset i64, whence i64) (i64, errors.Error) {
+func (f mut File) Seek(offset i64, whence i64) Result[i64, errors.Error] {
     if f.closed || f.fd < 0 {
-        return -1, errors.Closed()
+        return Result[i64, errors.Error].Err(errors.Closed())
     }
     if !valid_seek_whence(whence) {
-        return -1, errors.Invalid("invalid seek whence")
+        return Result[i64, errors.Error].Err(errors.Invalid("invalid seek whence"))
     }
     d := f.dir_cap
     var pos i64 = d.fd_seek(f.fd, offset, whence)
     if pos < 0 {
-        return -1, errors.Err("file seek failed: " + f.rel)
+        return Result[i64, errors.Error].Err(errors.Err("file seek failed: " + f.rel))
     }
-    return pos, errors.OK()
+    return Result[i64, errors.Error].Ok(pos)
 }
 
-func (f mut File) Pos() (i64, errors.Error) {
+func (f mut File) Pos() Result[i64, errors.Error] {
     return f.Seek(0, SEEK_CURRENT)
 }
 
-func (f mut File) Fsync() errors.Error {
+func (f mut File) Fsync() Result[Unit, errors.Error] {
     if f.closed || f.fd < 0 {
-        return errors.Closed()
+        return Result[Unit, errors.Error].Err(errors.Closed())
     }
     d := f.dir_cap
     if d.fd_fsync(f.fd) < 0 {
-        return errors.Err("file fsync failed: " + f.rel)
+        return Result[Unit, errors.Error].Err(errors.Err("file fsync failed: " + f.rel))
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
-func (f mut File) Close() errors.Error {
+func (f mut File) Close() Result[Unit, errors.Error] {
     if f.closed {
-        return errors.OK()
+        return Result[Unit, errors.Error].Ok(Unit{})
     }
     f.closed = true
     if f.fd >= 0 {
@@ -145,5 +145,5 @@ func (f mut File) Close() errors.Error {
         _ = d.fd_close(f.fd)
         f.fd = -1
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }

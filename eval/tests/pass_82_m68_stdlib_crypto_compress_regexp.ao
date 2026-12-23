@@ -7,12 +7,9 @@ import "std/compress"
 import "std/regexp"
 import "std/hex"
 
-func main(os OS) i64 {
-    out := os.io()
-
+func run_m68() Result[str, errors.Error] {
     // 1. std/regexp extraction
-    re, rerr := regexp.Compile("aion-[a-z]+-[0-9]{2}")
-    assert(errors.IsOK(rerr), "regexp compile")
+    re := regexp.Compile("aion-[a-z]+-[0-9]{2}")?
     tok := re.FindStr("release: aion-stdlib-68 ready!")
     assert(tok == "aion-stdlib-68", "regexp find_str")
 
@@ -33,9 +30,20 @@ func main(os OS) i64 {
     // 3. std/compress gzip roundtrip + emit hex for Python gzip.decompress check
     gz := compress.GzipCompress(raw)
     assert(len(gz) < len(raw), "gzip compressed")
-    dec, derr := compress.GzipDecompress(gz)
-    assert(errors.IsOK(derr) && bytes_to_str(dec) == payload, "gzip roundtrip")
+    dec := compress.GzipDecompress(gz)?
+    assert(bytes_to_str(dec) == payload, "gzip roundtrip")
 
-    _ = out.println(hex.Encode(gz))
+    return Result[str, errors.Error].Ok(hex.Encode(gz))
+}
+
+func main(os OS) i64 {
+    out := os.io()
+    match run_m68() {
+        Ok(h) => { _ = out.println(h) }
+        Err(e) => {
+            assert(false, "m68 failed: " + e.Error())
+            return 1
+        }
+    }
     return 0
 }

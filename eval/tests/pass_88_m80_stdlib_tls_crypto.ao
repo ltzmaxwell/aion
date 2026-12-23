@@ -6,6 +6,36 @@ import "std/crypto"
 import "std/http"
 import "std/tls"
 
+func run_m80_tls(o OS, ccfg tls.TlsClientConfig, scfg tls.TlsServerConfig, now_sec i64) Result[str, errors.Error] {
+    cs_res := tls.TLSClientStart(ccfg, o.csprng_bytes(32), o.csprng_bytes(32))?
+    sf_res := tls.TLSServerProcessClientHello(scfg, cs_res.Record, o.csprng_bytes(32), o.csprng_bytes(32))?
+    cf_res := tls.TLSClientProcessServerFlight(cs_res.State, sf_res.Flight, now_sec)?
+    ssess0 := tls.TLSServerFinish(sf_res.State, cf_res.Finished)?
+
+    var csess tls.TlsSession = cf_res.Session
+    var ssess tls.TlsSession = ssess0
+    assert(csess.CipherSuite == tls.TLS_AES_128_GCM_SHA256, "negotiated TLS_AES_128_GCM_SHA256")
+
+    // Encrypted HTTPS over TLS 1.3 with std/http router
+    var router = http.RouterNew()
+    http.RouterHandle(mut router, "GET", "/v1/vault/:name", func(req http.Request) http.Response {
+        return http.JSONResponse(200, "{\"vault\":\"" + http.RouteParam(req, "name") + "\",\"tls\":\"1.3\"}")
+    })
+
+    req_wire := http.BuildRequest("GET", "api.aion.local", "/v1/vault/alpha", make(Map[str, str]), "")
+    enc_req := csess.SealAppData(str_to_bytes(req_wire))?
+    dec_req_bytes := ssess.OpenAppData(enc_req)?
+    http_req := http.ParseRequest(bytes_to_str(dec_req_bytes))
+    http_resp := http.RouterDispatch(router, http_req)
+    resp_wire := http.BuildResponse(http_resp.Status, http_resp.Headers, http_resp.Body)
+
+    enc_resp := ssess.SealAppData(str_to_bytes(resp_wire))?
+    dec_resp_bytes := csess.OpenAppData(enc_resp)?
+    parsed_resp := http.ParseResponse(bytes_to_str(dec_resp_bytes))
+    assert(parsed_resp.Status == 200 && parsed_resp.Body == "{\"vault\":\"alpha\",\"tls\":\"1.3\"}", "HTTPS body: " + parsed_resp.Body)
+    return Result[str, errors.Error].Ok(parsed_resp.Body)
+}
+
 func main(o OS) i64 {
     out := o.io()
     clk := o.clock()
@@ -33,41 +63,12 @@ func main(o OS) i64 {
     // 3. std/tls: Full RFC 8446 TLS 1.3 Client <-> Server Handshake + Encrypted HTTPS Exchange
     ccfg := tls.NewTlsClientConfig("api.aion.local", tls.TLS_AES_128_GCM_SHA256, parsed.Pubkey)
     scfg := tls.NewTlsServerConfig(cert_der, srv_seed, 0)
-    cst, ch_rec, e1 := tls.TLSClientStart(ccfg, o.csprng_bytes(32), o.csprng_bytes(32))
-    assert(errors.IsOK(e1), "tls_client_start")
-    sst, sflight, e2 := tls.TLSServerProcessClientHello(scfg, ch_rec, o.csprng_bytes(32), o.csprng_bytes(32))
-    assert(errors.IsOK(e2), "tls_server_process_client_hello")
-    csess0, cfin, e3 := tls.TLSClientProcessServerFlight(cst, sflight, now_sec)
-    assert(errors.IsOK(e3), "tls_client_process_server_flight")
-    ssess0, e4 := tls.TLSServerFinish(sst, cfin)
-    assert(errors.IsOK(e4), "tls_server_finish")
-
-    var csess tls.TlsSession = csess0
-    var ssess tls.TlsSession = ssess0
-    assert(csess.CipherSuite == tls.TLS_AES_128_GCM_SHA256, "negotiated TLS_AES_128_GCM_SHA256")
-
-    // Encrypted HTTPS over TLS 1.3 with std/http router
-    var router = http.RouterNew()
-    http.RouterHandle(mut router, "GET", "/v1/vault/:name", func(req http.Request) http.Response {
-        return http.JSONResponse(200, "{\"vault\":\"" + http.RouteParam(req, "name") + "\",\"tls\":\"1.3\"}")
-    })
-
-    req_wire := http.BuildRequest("GET", "api.aion.local", "/v1/vault/alpha", make(Map[str, str]), "")
-    enc_req, er1 := csess.SealAppData(str_to_bytes(req_wire))
-    assert(errors.IsOK(er1), "encrypt HTTPS request")
-    dec_req_bytes, er2 := ssess.OpenAppData(enc_req)
-    assert(errors.IsOK(er2), "decrypt HTTPS request")
-    http_req := http.ParseRequest(bytes_to_str(dec_req_bytes))
-    http_resp := http.RouterDispatch(router, http_req)
-    resp_wire := http.BuildResponse(http_resp.Status, http_resp.Headers, http_resp.Body)
-
-    enc_resp, er3 := ssess.SealAppData(str_to_bytes(resp_wire))
-    assert(errors.IsOK(er3), "encrypt HTTPS response")
-    dec_resp_bytes, er4 := csess.OpenAppData(enc_resp)
-    assert(errors.IsOK(er4), "decrypt HTTPS response")
-    parsed_resp := http.ParseResponse(bytes_to_str(dec_resp_bytes))
-    assert(parsed_resp.Status == 200 && parsed_resp.Body == "{\"vault\":\"alpha\",\"tls\":\"1.3\"}", "HTTPS body: " + parsed_resp.Body)
-
-    _ = out.println("M80_OK:tls13=0x1301:https=" + parsed_resp.Body)
+    match run_m80_tls(o, ccfg, scfg, now_sec) {
+        Ok(body) => { _ = out.println("M80_OK:tls13=0x1301:https=" + body) }
+        Err(e) => {
+            assert(false, "m80 tls failed: " + e.Error())
+            return 1
+        }
+    }
     return 0
 }
