@@ -27,7 +27,7 @@ type Writer interface {
 }
 
 type Closer interface {
-    Close() errors.Error
+    Close() Result[Unit, errors.Error]
 }
 
 func ClampReadLen(avail i64, max_bytes i64) i64
@@ -190,7 +190,7 @@ func (t mut TeeReader) Read(max_bytes i64) ReadResult {
 }
 
 // ReadAll reads from r until EOF and returns the accumulated bytes.
-func ReadAll(r Reader) ([]u8, errors.Error) {
+func ReadAll(r Reader) Result[[]u8, errors.Error] {
     var out []u8 = make([]u8, 0)
     for true {
         res := r.Read(DEFAULT_CHUNK_SIZE)
@@ -202,20 +202,20 @@ func ReadAll(r Reader) ([]u8, errors.Error) {
             }
         }
         if errors.IsEOF(res.Err) {
-            return out, errors.OK()
+            return Result[[]u8, errors.Error].Ok(out)
         }
         if errors.IsErr(res.Err) {
-            return out, res.Err
+            return Result[[]u8, errors.Error].Err(res.Err)
         }
         if len(res.Data) == 0 {
-            return out, errors.OK()
+            return Result[[]u8, errors.Error].Ok(out)
         }
     }
-    return out, errors.OK()
+    return Result[[]u8, errors.Error].Ok(out)
 }
 
 // Copy copies from src to dst until EOF and returns total bytes written.
-func Copy(dst Writer, src Reader) (i64, errors.Error) {
+func Copy(dst Writer, src Reader) Result[i64, errors.Error] {
     var written i64 = 0
     for true {
         res := src.Read(DEFAULT_CHUNK_SIZE)
@@ -227,36 +227,39 @@ func Copy(dst Writer, src Reader) (i64, errors.Error) {
                 written = 9223372036854775807
             }
             if errors.IsErr(wr.Err) {
-                return written, wr.Err
+                return Result[i64, errors.Error].Err(wr.Err)
             }
             if wr.N != len(res.Data) {
-                return written, errors.ShortWrite()
+                return Result[i64, errors.Error].Err(errors.ShortWrite())
             }
         }
         if errors.IsEOF(res.Err) {
-            return written, errors.OK()
+            return Result[i64, errors.Error].Ok(written)
         }
         if errors.IsErr(res.Err) {
-            return written, res.Err
+            return Result[i64, errors.Error].Err(res.Err)
         }
         if len(res.Data) == 0 {
-            return written, errors.OK()
+            return Result[i64, errors.Error].Ok(written)
         }
     }
-    return written, errors.OK()
+    return Result[i64, errors.Error].Ok(written)
 }
 
 // CopyN copies at most n bytes from src to dst.
-func CopyN(dst Writer, src Reader, n i64) (i64, errors.Error) {
+func CopyN(dst Writer, src Reader, n i64) Result[i64, errors.Error] {
     if n <= 0 {
-        return 0, errors.OK()
+        return Result[i64, errors.Error].Ok(0)
     }
     lim := NewLimitReader(src, n)
     return Copy(dst, lim)
 }
 
 // WriteString writes the bytes of s to w.
-func WriteString(w Writer, s str) (i64, errors.Error) {
+func WriteString(w Writer, s str) Result[i64, errors.Error] {
     wr := w.Write(str_to_bytes(s))
-    return wr.N, wr.Err
+    if errors.IsErr(wr.Err) {
+        return Result[i64, errors.Error].Err(wr.Err)
+    }
+    return Result[i64, errors.Error].Ok(wr.N)
 }

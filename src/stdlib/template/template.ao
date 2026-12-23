@@ -153,13 +153,13 @@ func section_visible(stack []Section) bool {
     return stack[len(stack) - 1].visible
 }
 
-func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) {
+func Render(tmpl str, vars Map[str, str], escape_html bool) Result[str, errors.Error] {
     var out []u8 = make([]u8, 0)
     var stack []Section = make([]Section, 0)
     var pos i64 = 0
     var n i64 = len(tmpl)
     if n > 1000000000000 {
-        return "", errors.Overflow("template too large")
+        return Result[str, errors.Error].Err(errors.Overflow("template too large"))
     }
     for pos < n
         invariant pos >= 0
@@ -179,7 +179,7 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) 
         if open + 2 < n && str_byte(tmpl, open + 2) == 123 {
             close3 := find_braces(tmpl, 125, 3, open + 3)
             if close3 < 0 {
-                return "", errors.Invalid("unclosed '}}}' in template")
+                return Result[str, errors.Error].Err(errors.Invalid("unclosed '}}}' in template"))
             }
             rk := trim_key(str_slice(tmpl, open + 3, close3))
             if show && map_has(vars, rk) != 0 {
@@ -190,20 +190,20 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) 
         }
         close2 := find_braces(tmpl, 125, 2, open + 2)
         if close2 < 0 {
-            return "", errors.Invalid("unclosed '}}' in template")
+            return Result[str, errors.Error].Err(errors.Invalid("unclosed '}}' in template"))
         }
         tag := trim_key(str_slice(tmpl, open + 2, close2))
         pos = close2 + 2
         if len(tag) > 0 && str_byte(tag, 0) == 35 {
             word, arg := split_word(tag)
             if word != "#if" && word != "#unless" {
-                return "", errors.Invalid("unknown block tag {{" + tag + "}}")
+                return Result[str, errors.Error].Err(errors.Invalid("unknown block tag {{" + tag + "}}"))
             }
             if len(arg) == 0 {
-                return "", errors.Invalid("missing key in {{" + tag + "}}")
+                return Result[str, errors.Error].Err(errors.Invalid("missing key in {{" + tag + "}}"))
             }
             if len(stack) >= MAX_TMPL_DEPTH {
-                return "", errors.Overflow("template nesting depth exceeded")
+                return Result[str, errors.Error].Err(errors.Overflow("template nesting depth exceeded"))
             }
             var on bool = is_truthy(vars, arg)
             if word == "#unless" {
@@ -214,12 +214,12 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) 
         }
         if len(tag) > 0 && str_byte(tag, 0) == 47 {
             if len(stack) == 0 {
-                return "", errors.Invalid("unexpected {{" + tag + "}}")
+                return Result[str, errors.Error].Err(errors.Invalid("unexpected {{" + tag + "}}"))
             }
             top := stack[len(stack) - 1]
             want := "/" + str_slice(top.word, 1, len(top.word))
             if tag != want {
-                return "", errors.Invalid("missing {{" + want + "}} for " + top.key + ", found {{" + tag + "}}")
+                return Result[str, errors.Error].Err(errors.Invalid("missing {{" + want + "}} for " + top.key + ", found {{" + tag + "}}"))
             }
             stack = stack[0:len(stack) - 1]
             continue
@@ -227,7 +227,7 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) 
         if map_has(vars, tag) == 0 {
             // An unsupported {{else}} would show both branches, so it must not be ignored.
             if tag == "else" && len(stack) > 0 {
-                return "", errors.Invalid("{{else}} is not supported; use {{#unless}}")
+                return Result[str, errors.Error].Err(errors.Invalid("{{else}} is not supported; use {{#unless}}"))
             }
             continue
         }
@@ -241,15 +241,15 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) 
     }
     if len(stack) > 0 {
         last := stack[len(stack) - 1]
-        return "", errors.Invalid("missing {{/" + str_slice(last.word, 1, len(last.word)) + "}} for " + last.key)
+        return Result[str, errors.Error].Err(errors.Invalid("missing {{/" + str_slice(last.word, 1, len(last.word)) + "}} for " + last.key))
     }
-    return bytes_to_str(out), errors.OK()
+    return Result[str, errors.Error].Ok(bytes_to_str(out))
 }
 
-func RenderText(tmpl str, vars Map[str, str]) (str, errors.Error) {
+func RenderText(tmpl str, vars Map[str, str]) Result[str, errors.Error] {
     return Render(tmpl, vars, false)
 }
 
-func RenderHTML(tmpl str, vars Map[str, str]) (str, errors.Error) {
+func RenderHTML(tmpl str, vars Map[str, str]) Result[str, errors.Error] {
     return Render(tmpl, vars, true)
 }

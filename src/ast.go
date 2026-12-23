@@ -422,9 +422,10 @@ type MatchArm struct {
 }
 
 type MatchStmt struct {
-	Expr Expr
-	Arms []MatchArm
-	Span Span
+	Expr            Expr
+	Arms            []MatchArm
+	TryContinuation bool // synthetic top-level `?`/`??` lowering: Arms[0] continues enclosing top-level scope, Arms[1] exits
+	Span            Span
 }
 
 func (s *MatchStmt) stmtSpan() Span { return s.Span }

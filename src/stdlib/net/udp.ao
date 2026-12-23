@@ -17,15 +17,15 @@ type UdpSocket struct {
     closed  bool
 }
 
-func UDPBind(n Net, port i64) (Ref[UdpSocket], errors.Error) {
+func UDPBind(n Net, port i64) Result[Ref[UdpSocket], errors.Error] {
     if !IsValidPort(port) {
-        return nil, errors.Invalid("invalid udp port")
+        return Result[Ref[UdpSocket], errors.Error].Err(errors.Invalid("invalid udp port"))
     }
     var fd i64 = n.udp_bind(port)
     if fd < 0 {
-        return nil, errors.Err("udp bind failed on port " + i64_to_str(port))
+        return Result[Ref[UdpSocket], errors.Error].Err(errors.Err("udp bind failed on port " + i64_to_str(port)))
     }
-    return new(UdpSocket{net_cap: n, fd: fd, closed: false}), errors.OK()
+    return Result[Ref[UdpSocket], errors.Error].Ok(new(UdpSocket{net_cap: n, fd: fd, closed: false}))
 }
 
 func (u UdpSocket) Port() i64 {
@@ -36,40 +36,40 @@ func (u UdpSocket) Port() i64 {
     return n.port(u.fd)
 }
 
-func (u UdpSocket) SendTo(host str, port i64, data []u8) (i64, errors.Error) {
+func (u UdpSocket) SendTo(host str, port i64, data []u8) Result[i64, errors.Error] {
     if u.closed || u.fd < 0 {
-        return 0, errors.Closed()
+        return Result[i64, errors.Error].Err(errors.Closed())
     }
     if !IsValidPort(port) || port == 0 {
-        return 0, errors.Invalid("invalid udp target port")
+        return Result[i64, errors.Error].Err(errors.Invalid("invalid udp target port"))
     }
     n := u.net_cap
     var sent i64 = n.udp_send_to(u.fd, host, port, data)
     if sent < 0 {
-        return 0, errors.Err("udp send_to failed")
+        return Result[i64, errors.Error].Err(errors.Err("udp send_to failed"))
     }
-    return sent, errors.OK()
+    return Result[i64, errors.Error].Ok(sent)
 }
 
-func (u UdpSocket) RecvFrom(max_bytes i64, timeout_ms i64) (Datagram, errors.Error) {
+func (u UdpSocket) RecvFrom(max_bytes i64, timeout_ms i64) Result[Datagram, errors.Error] {
     if u.closed || u.fd < 0 {
-        return Datagram{}, errors.Closed()
+        return Result[Datagram, errors.Error].Err(errors.Closed())
     }
     n := u.net_cap
     parts := n.udp_recv_from(u.fd, max_bytes, timeout_ms)
     if len(parts) < 3 {
-        return Datagram{}, errors.Timeout("udp recv_from timeout")
+        return Result[Datagram, errors.Error].Err(errors.Timeout("udp recv_from timeout"))
     }
-    return Datagram{
+    return Result[Datagram, errors.Error].Ok(Datagram{
         Host: parts[0],
         Port: str_to_i64(parts[1]),
         Data: str_to_bytes(parts[2]),
-    }, errors.OK()
+    })
 }
 
-func (u mut UdpSocket) Close() errors.Error {
+func (u mut UdpSocket) Close() Result[Unit, errors.Error] {
     if u.closed {
-        return errors.OK()
+        return Result[Unit, errors.Error].Ok(Unit{})
     }
     u.closed = true
     if u.fd >= 0 {
@@ -77,7 +77,7 @@ func (u mut UdpSocket) Close() errors.Error {
         _ = n.close(u.fd)
         u.fd = -1
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 // --- Unix Domain Sockets ---
@@ -91,32 +91,32 @@ type UnixListener struct {
 
 // UnixListen creates the socket at sock_path inside the writable Dir d; a stale
 // socket there is replaced, any other file makes it fail.
-func UnixListen(n Net, d Dir, sock_path str) (Ref[UnixListener], errors.Error) {
+func UnixListen(n Net, d Dir, sock_path str) Result[Ref[UnixListener], errors.Error] {
     if len(sock_path) == 0 {
-        return nil, errors.Invalid("empty unix socket path")
+        return Result[Ref[UnixListener], errors.Error].Err(errors.Invalid("empty unix socket path"))
     }
     var fd i64 = n.unix_listen(d, sock_path)
     if fd < 0 {
-        return nil, errors.Err("unix listen failed: " + sock_path)
+        return Result[Ref[UnixListener], errors.Error].Err(errors.Err("unix listen failed: " + sock_path))
     }
-    return new(UnixListener{net_cap: n, fd: fd, path: sock_path, closed: false}), errors.OK()
+    return Result[Ref[UnixListener], errors.Error].Ok(new(UnixListener{net_cap: n, fd: fd, path: sock_path, closed: false}))
 }
 
-func (ul UnixListener) AcceptTimeout(timeout_ms i64) (Ref[Conn], errors.Error) {
+func (ul UnixListener) AcceptTimeout(timeout_ms i64) Result[Ref[Conn], errors.Error] {
     if ul.closed || ul.fd < 0 {
-        return nil, errors.Closed()
+        return Result[Ref[Conn], errors.Error].Err(errors.Closed())
     }
     n := ul.net_cap
     var cfd i64 = n.accept_timeout(ul.fd, timeout_ms)
     if cfd < 0 {
-        return nil, errors.Timeout("unix accept timeout")
+        return Result[Ref[Conn], errors.Error].Err(errors.Timeout("unix accept timeout"))
     }
-    return new(Conn{net_cap: n, fd: cfd, closed: false}), errors.OK()
+    return Result[Ref[Conn], errors.Error].Ok(new(Conn{net_cap: n, fd: cfd, closed: false}))
 }
 
-func (ul mut UnixListener) Close() errors.Error {
+func (ul mut UnixListener) Close() Result[Unit, errors.Error] {
     if ul.closed {
-        return errors.OK()
+        return Result[Unit, errors.Error].Ok(Unit{})
     }
     ul.closed = true
     if ul.fd >= 0 {
@@ -124,28 +124,28 @@ func (ul mut UnixListener) Close() errors.Error {
         _ = n.close(ul.fd)
         ul.fd = -1
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 // UnixConnect connects to the socket at sock_path inside the writable Dir d.
-func UnixConnect(n Net, d Dir, sock_path str) (Ref[Conn], errors.Error) {
+func UnixConnect(n Net, d Dir, sock_path str) Result[Ref[Conn], errors.Error] {
     if len(sock_path) == 0 {
-        return nil, errors.Invalid("empty unix socket path")
+        return Result[Ref[Conn], errors.Error].Err(errors.Invalid("empty unix socket path"))
     }
     var fd i64 = n.unix_connect(d, sock_path)
     if fd < 0 {
-        return nil, errors.Err("unix connect failed: " + sock_path)
+        return Result[Ref[Conn], errors.Error].Err(errors.Err("unix connect failed: " + sock_path))
     }
-    return new(Conn{net_cap: n, fd: fd, closed: false}), errors.OK()
+    return Result[Ref[Conn], errors.Error].Ok(new(Conn{net_cap: n, fd: fd, closed: false}))
 }
 
-func LookupHost(n Net, host str) ([]str, errors.Error) {
+func LookupHost(n Net, host str) Result[[]str, errors.Error] {
     if len(host) == 0 {
-        return make([]str, 0), errors.Invalid("empty host")
+        return Result[[]str, errors.Error].Err(errors.Invalid("empty host"))
     }
     addrs := n.lookup_host(host)
     if len(addrs) == 0 {
-        return addrs, errors.NotFound("host not found: " + host)
+        return Result[[]str, errors.Error].Err(errors.NotFound("host not found: " + host))
     }
-    return addrs, errors.OK()
+    return Result[[]str, errors.Error].Ok(addrs)
 }

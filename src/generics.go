@@ -181,6 +181,17 @@ func monomorphizeFile(f *File) *Diagnostic {
 			}
 		}
 	}
+	for _, id := range f.Interfaces {
+		for i := range id.Methods {
+			for j := range id.Methods[i].Params {
+				id.Methods[i].Params[j].Type = m.rewriteType(id.Methods[i].Params[j].Type, nil)
+			}
+			id.Methods[i].RetType = m.rewriteType(id.Methods[i].RetType, nil)
+			for j := range id.Methods[i].RetTypes {
+				id.Methods[i].RetTypes[j] = m.rewriteType(id.Methods[i].RetTypes[j], nil)
+			}
+		}
+	}
 
 	// 2. Rewrite all existing concrete functions (they may trigger template instantiations)
 	for _, fn := range f.Funcs {

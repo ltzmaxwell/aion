@@ -10,15 +10,12 @@ import "std/url"
 import "std/strings"
 import "std/strconv"
 
-func main(os OS) i64 {
-    out := os.io()
-
+func run_m67() Result[str, errors.Error] {
     // 1. bufio.Scanner over std/io feeding std/encoding/json
     var sc = bufio.NewScanner(io.NewStringReader("{\"url\":\"https://aion.land/a/../r/demo?q=hi+aion\",\"n\":42}\n"))
     assert(sc.Scan(), "scanner got line 1")
     line := sc.Text()
-    v, jerr := json.Parse(line)
-    assert(errors.IsOK(jerr), "json.Parse ok")
+    v := json.Parse(line)?
 
     uv, _ := v.Get("url")
     raw_url, _ := uv.AsStr()
@@ -26,15 +23,13 @@ func main(os OS) i64 {
     num, _ := nv.AsI64()
 
     // 2. std/url + std/path + std/strings + std/strconv
-    u, uerr := url.Parse(raw_url)
-    assert(errors.IsOK(uerr), "url.Parse ok")
+    u := url.Parse(raw_url)?
     clean_p := path.Clean(u.Path)
     assert(clean_p == "/r/demo", "path.Clean")
-    ok_glob, merr := path.Match("/r/*", clean_p)
-    assert(errors.IsOK(merr) && ok_glob, "path.Match")
+    ok_glob := path.Match("/r/*", clean_p)?
+    assert(ok_glob, "path.Match")
 
-    qm, qerr := url.ParseQuery(u.RawQuery)
-    assert(errors.IsOK(qerr), "parse_query ok")
+    qm := url.ParseQuery(u.RawQuery)?
     qval := map_get(qm, "q")
     bef, aft, found := strings.Cut(qval, " ")
     assert(found && bef == "hi" && aft == "aion", "strings.Cut")
@@ -46,7 +41,18 @@ func main(os OS) i64 {
     var dst = bytes.NewBuffer(make([]u8, 0))
     var bw = bufio.NewWriter(dst)
     _ = bw.WriteString("M67_OK:" + clean_p + ":" + hex_n)
-    assert(errors.IsOK(bw.Flush()), "bufio flush")
-    _ = out.println(dst.ToStr())
+    bw.Flush()?
+    return Result[str, errors.Error].Ok(dst.ToStr())
+}
+
+func main(os OS) i64 {
+    out := os.io()
+    match run_m67() {
+        Ok(msg) => { _ = out.println(msg) }
+        Err(e) => {
+            assert(false, "m67 failed: " + e.Error())
+            return 1
+        }
+    }
     return 0
 }

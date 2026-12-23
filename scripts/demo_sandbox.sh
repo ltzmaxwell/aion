@@ -18,13 +18,18 @@ import "std/strings"
 import "std/encoding/json"
 func main(os OS) i64 {
     io := os.io()
-    v, err := json.Parse("{\"status\":\"safe\",\"engine\":\"aion\"}")
-    assert(err.Code == 0)
-    ev, ok := v.Get("engine")
-    assert(ok)
-    s, ok2 := ev.AsStr()
-    assert(ok2)
-    io.println("RESULT=" + strings.ToUpper(s))
+    match json.Parse("{\"status\":\"safe\",\"engine\":\"aion\"}") {
+        Ok(v) => {
+            ev, ok := v.Get("engine")
+            assert(ok)
+            s, ok2 := ev.AsStr()
+            assert(ok2)
+            io.println("RESULT=" + strings.ToUpper(s))
+        }
+        Err(_) => {
+            assert(false)
+        }
+    }
     return 0
 }
 EOF

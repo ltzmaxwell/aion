@@ -10,30 +10,38 @@ func test_html_escape_and_conditionals() {
     map_set(mut vars, "guest", "")
 
     t := "Hi {{ user }}! {{{ raw_badge }}}{{#if admin}} [ADMIN]{{/if}}{{#unless guest}} (signed in){{/unless}}"
-    html, err := RenderHTML(t, vars)
-    assert(errors.IsOK(err), "render_html ok")
-    assert(html == "Hi &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;! <b>OK</b> [ADMIN] (signed in)", "escaped html + conditionals")
+    match RenderHTML(t, vars) {
+        Ok(html) => {
+            assert(html == "Hi &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;! <b>OK</b> [ADMIN] (signed in)", "escaped html + conditionals")
+        }
+        Err(_) => { assert(false, "render_html ok") }
+    }
 
-    txt, terr := RenderText("Hello {{user}}", vars)
-    assert(errors.IsOK(terr) && txt == "Hello <script>alert('xss')</script>", "render_text unescaped")
+    match RenderText("Hello {{user}}", vars) {
+        Ok(txt) => { assert(txt == "Hello <script>alert('xss')</script>", "render_text unescaped") }
+        Err(_) => { assert(false, "render_text unescaped") }
+    }
 
-    _, bad := RenderHTML("{{#if admin}}unclosed", vars)
-    assert(errors.IsCode(bad, errors.ERR_INVALID), "missing {{/if}} rejected")
+    match RenderHTML("{{#if admin}}unclosed", vars) {
+        Ok(_) => { assert(false, "missing {{/if}} rejected") }
+        Err(bad) => { assert(errors.IsCode(bad, errors.ERR_INVALID), "missing {{/if}} rejected") }
+    }
 }
 
 func render_ok(t str, vars Map[str, str]) str {
-    out, err := RenderHTML(t, vars)
-    if errors.IsErr(err) {
-        return "ERR " + err.Msg
+    match RenderHTML(t, vars) {
+        Ok(out) => { return out }
+        Err(err) => { return "ERR " + err.Msg }
     }
-    return out
 }
 
 func rejects(t str) bool {
     var vars = make(Map[str, str])
     map_set(mut vars, "on", "1")
-    _, err := RenderHTML(t, vars)
-    return errors.IsErr(err)
+    match RenderHTML(t, vars) {
+        Ok(_) => { return false }
+        Err(_) => { return true }
+    }
 }
 
 func test_nested_sections() {

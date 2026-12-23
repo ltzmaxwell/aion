@@ -1,11 +1,18 @@
 package json
 
-import "std/errors"
+func parse_ok(raw str) JsonVal {
+    match Parse(raw) {
+        Ok(v) => { return v }
+        Err(err) => {
+            assert(false, "parse ok: " + raw + " -> " + err.Msg)
+            return NullVal()
+        }
+    }
+}
 
 func test_parse_nested_and_roundtrip() {
     raw := "{\"z\": true, \"a\": [1, -2.5, null, \"hi\\n\\u4E16\\uD83D\\uDE00\"], \"obj\": {\"k\": 42}}"
-    v, err := Parse(raw)
-    assert(errors.IsOK(err), "parse ok")
+    v := parse_ok(raw)
     assert(v.IsObject(), "root object")
     assert(v.Count() == 3, "3 keys")
 
@@ -34,8 +41,7 @@ func test_parse_nested_and_roundtrip() {
 
     // Pretty print round-trips identically
     pretty := StringifyIndent(v, "  ")
-    v2, err2 := Parse(pretty)
-    assert(errors.IsOK(err2), "parse pretty ok")
+    v2 := parse_ok(pretty)
     assert(Stringify(v2) == canon, "pretty roundtrip exact")
 }
 
@@ -55,15 +61,16 @@ func test_rfc8259_rejections() {
 }
 
 func as_int(raw str) str {
-    v, err := Parse(raw)
-    if errors.IsErr(err) {
-        return "parse error"
+    match Parse(raw) {
+        Ok(v) => {
+            n, ok := v.AsI64()
+            if !ok {
+                return "no"
+            }
+            return i64_to_str(n)
+        }
+        Err(_) => { return "parse error" }
     }
-    n, ok := v.AsI64()
-    if !ok {
-        return "no"
-    }
-    return i64_to_str(n)
 }
 
 func test_numbers_that_do_not_fit() {
@@ -73,7 +80,7 @@ func test_numbers_that_do_not_fit() {
     assert(as_int("1e300") == "no" && as_int("1e400") == "no", "huge exponents")
     assert(as_int("1e3") == "1000" && as_int("-2.0") == "-2", "whole numbers in float form")
     assert(as_int("1.9") == "no" && as_int("9007199254740993.0") == "no", "fractions and rounded values")
-    v, _ := Parse("[12345678901234567890, 1e400, 0.1]")
+    v := parse_ok("[12345678901234567890, 1e400, 0.1]")
     assert(Stringify(v) == "[12345678901234567890,1e400,0.1]", "text of large numbers is kept")
     big, _ := v.At(1)
     _, ok := big.AsF64()
@@ -81,12 +88,12 @@ func test_numbers_that_do_not_fit() {
 }
 
 func test_lone_surrogate_keeps_the_next_escape() {
-    v, _ := Parse("\"\\ud800\\u0041bc\\ud800\\ud83d\\ude00\"")
+    v := parse_ok("\"\\ud800\\u0041bc\\ud800\\ud83d\\ude00\"")
     s, _ := v.AsStr()
     assert(s == "�Abc�😀", "each lone surrogate is one replacement character")
 }
 
 func test_pretty_print_layout() {
-    v, _ := Parse("{\"a\":[1,{}],\"b\":[]}")
+    v := parse_ok("{\"a\":[1,{}],\"b\":[]}")
     assert(StringifyIndent(v, "  ") == "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}", "indentation")
 }

@@ -52,16 +52,22 @@ func test_buffer_as_io_reader_and_writer() {
     assert(buf.UnreadLen() == 10, "unread_len")
     assert(buf.ToStr() == "aion bytes", "to_str")
 
-    c0, e0 := buf.ReadByte()
-    assert(errors.IsOK(e0) && c0 == u8('a'), "read_byte")
+    match buf.ReadByte() {
+        Ok(c0) => { assert(c0 == u8('a'), "read_byte") }
+        Err(_) => { assert(false, "read_byte") }
+    }
 
-    // Use Buffer polymorphically through std/io.copy as both Reader and Writer!
+    // Use Buffer polymorphically through std/io.Copy as both Reader and Writer!
     var dst = NewBuffer(make([]u8, 0))
-    copied, cerr := io.Copy(dst, buf)
-    assert(errors.IsOK(cerr) && copied == 9, "io.Copy between Buffers")
+    match io.Copy(dst, buf) {
+        Ok(copied) => { assert(copied == 9, "io.Copy between Buffers") }
+        Err(_) => { assert(false, "io.Copy between Buffers") }
+    }
     assert(dst.ToStr() == "ion bytes", "dst contents")
     assert(buf.UnreadLen() == 0, "src drained")
 
-    _, eof_err := buf.ReadByte()
-    assert(errors.IsEOF(eof_err), "read_byte eof")
+    match buf.ReadByte() {
+        Ok(_) => { assert(false, "read_byte eof") }
+        Err(eof_err) => { assert(errors.IsEOF(eof_err), "read_byte eof") }
+    }
 }

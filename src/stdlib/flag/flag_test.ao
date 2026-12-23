@@ -17,8 +17,10 @@ func test_parse_flags_and_positionals() {
     push(mut argv, "--not-a-flag")
     push(mut argv, "file.ao")
 
-    err := fs.Parse(argv)
-    assert(errors.IsOK(err), "parse ok")
+    match fs.Parse(argv) {
+        Ok(_) => {}
+        Err(e) => { assert(false, "parse ok: " + e.Msg) }
+    }
     assert(fs.GetStr("host") == "0.0.0.0", "host flag")
     assert(fs.GetInt("port") == 9090, "port flag")
     assert(fs.GetBool("verbose"), "verbose flag")
@@ -28,13 +30,17 @@ func test_parse_flags_and_positionals() {
 
     var bad []str = make([]str, 0)
     push(mut bad, "--nope")
-    berr := fs.Parse(bad)
-    assert(errors.IsCode(berr, errors.ERR_INVALID), "unknown flag rejected")
+    match fs.Parse(bad) {
+        Ok(_) => { assert(false, "unknown flag rejected") }
+        Err(berr) => { assert(errors.IsCode(berr, errors.ERR_INVALID), "unknown flag rejected") }
+    }
 
     var bad_int []str = make([]str, 0)
     push(mut bad_int, "--port=abc")
-    ierr := fs.Parse(bad_int)
-    assert(errors.IsCode(ierr, errors.ERR_INVALID), "invalid int rejected")
+    match fs.Parse(bad_int) {
+        Ok(_) => { assert(false, "invalid int rejected") }
+        Err(ierr) => { assert(errors.IsCode(ierr, errors.ERR_INVALID), "invalid int rejected") }
+    }
 
     u := fs.UsageText()
     assert(str_find(u, "--port i64") >= 0, "usage_text")
