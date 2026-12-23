@@ -14,6 +14,7 @@ unset AION_CACHE_DIR
 /tmp/mutate -repo . -scratch /tmp/mut -files "$CF" -lines "$CL" -run "$C" -short=false -n 110 -seed 1 > cert.tsv
 /tmp/mutate -repo . -scratch /tmp/mut -files "$SF" -lines "$SL" -run "$S" -n 120 -seed 1 > sandbox.tsv
 /tmp/mutate -repo . -scratch /tmp/mut -files "$PF" -run "$P1" -run2 "$P2" -cover cov.out -n 60 -seed 1 > prover.tsv
+/tmp/mutate -repo . -scratch /tmp/mut -files "$KF" -pkg ./proofcheck -run . > checker.tsv
 ```
 
 Each output line is `killed|survived|uncovered|invalid <file:line:col func kind> <test>`.
@@ -21,6 +22,18 @@ Recheck a list of survivors with `-keys file`. `-cover` skips lines no test
 reaches in-process; many tests run a freshly built `aionc` as a subprocess, so
 recheck "uncovered" with `-keys` before trusting it. `-short=false` runs the
 live Viper tests (cert Tier-2 checks need them).
+
+**Prover bugs, quickly.** The tests take minutes for each prover bug; a judge takes seconds. It
+asks one thing: does the broken compiler remove a check that can really fail?
+`nearmiss/nearmiss.ao` holds functions that are wrong by one step.
+
+```sh
+eval/mutation/judge.py base bin/aionc
+/tmp/mutate -repo . -scratch /tmp/mut -files "$PF" -n 520 -seed 7 -jobs 5 -judge "$PWD/eval/mutation/judge.py" > judged.tsv
+```
+
+The third column starts with `BAD`, `MORE`, `REFUSED`, `LESS`, `LOST` or `SAME` (see `judge.py`).
+Recheck `BAD` and `MORE` with `-keys` and the tests: a bug in reading the program is for them to notice.
 
 Kinds: flip `<`/`<=`, `>`/`>=`, `==`/`!=`, `&&`/`||`; negate an `if`; return
 nil for the error; drop `return`/`continue`/`break`; swap integer 0 and 1.
@@ -33,6 +46,19 @@ nil for the error; drop `return`/`continue`/`break`; swap integer 0 and 1.
 | certs (`cert.go`, `loadUnitTrusted`, GnoSight export) | 110 (1 invalid) | 100 | 24 |
 | sandbox policy (`sandbox.go`, `caps.go`, checker cap rules) | 120 | 115 | 5 |
 | prover + check removal (`prover*.go`, `proof_opt.go`) | 43 (1 invalid) | 28 | 14 |
+| separate checker (`proofcheck/`) | 165, all (1 invalid) | 158 | 6 |
+
+The prover again with the judge, 979 different bugs in two samples:
+
+| what the broken compiler does | bugs |
+|---|---|
+| no check less in the programs tried | 581 |
+| a wrong proof is refused by the separate checker | 144 |
+| removes fewer checks, refuses a valid program, or is far too slow | 210 |
+| removes a check that the good compiler keeps | 44 |
+
+Of the 44, two are now refused by the checker (shifts), two find more limits that are true
+(`tightenToType`), and the tests notice the other 40.
 
 Rechecks expand a key without a column to every mutant of that kind on the
 line, so the lock and cert rows count a few more mutants than were sampled.
@@ -69,6 +95,8 @@ counts kills by tests outside the regex (`TestRandRangeWide`,
 - `proof_opt.go:401` a Map type string never starts with `:`.
 - `proof_opt.go:1115` `collectUnsafeMutVarsWithClosures` has no callers (dead code).
 
+- `proofcheck/num.go:53,58,86` size limits off by one; `num.go:154,167` only refuse more.
+
 ## Gaps left open (c)
 
 - `cert.go:646` online `--gnoprove` re-run: needs a live gnoprove, not in tests.
@@ -81,4 +109,4 @@ counts kills by tests outside the regex (`TestRandRangeWide`,
 - `proof_opt.go:516` Viper nil-check elisions lost: fewer checks removed, never more.
 - `prover_eval.go:817` a compared value with no number: not reachable in six tries.
 - `prover_eval.go:1240` a one-element return list: not checked whether the parser can make one.
-- The prover sample is small (43 of 3820): the machine was heavily loaded and one prover mutant takes 2-5 minutes.
+- The judge sees only its 21 programs and the near misses; `SAME` does not prove a planted bug harmless.

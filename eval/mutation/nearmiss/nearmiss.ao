@@ -99,3 +99,13 @@ func F95(a i64, n i64) i64 requires n >= 0 && n <= 100 { var i i64 = 0 var s i64
 func F96(a i64, n i64) i64 requires n >= 0 && n <= 1000 { var i i64 = 0 var s i64 = a for i < n { s = s + 1 i = i + 1 } return s } // 1 of 2 may go
 func F97(a u8) i64 requires a <= 200 { return i64(a + 56) } // 0 of 1 may go
 func F98(a u8) i64 requires a >= 1 { return i64(a - 2) } // 0 of 1 may go
+func F99(xs []i64, ys []i64) i64 requires len(xs) == 256 && len(ys) == 1 { return xs[ys[0]] } // 1 of 2 may go
+func F100(xs []i64, ys []i32) i64 requires len(xs) == 256 && len(ys) == 1 { return xs[i64(ys[0])] } // 1 of 2 may go
+func F101(xs []i64, ys []u8) i64 requires len(xs) == 255 && len(ys) == 1 { return xs[i64(ys[0])] } // 1 of 2 may go
+func F102(xs []i64, s str) i64 requires len(xs) == 255 && len(s) == 1 { return xs[i64(s[0])] } // 1 of 2 may go
+type R0 struct { on bool n i64 } invariant (r) r.on ==> r.n >= 1 func F103(n i64) R0 requires n >= 0 { return R0{on: true, n: n} } // 0 of 1 may go
+type R1 struct { on bool n i64 } invariant (r) r.on ==> r.n >= 1 func F104(b bool, n i64) R1 requires n >= 0 { return R1{on: b, n: n} } // 0 of 1 may go
+type R2 struct { a i64 b i64 } invariant (r) r.a >= 1 || r.b >= 1 func F105(n i64, m i64) R2 requires n + m >= 1 && n >= 0 { return R2{a: n, b: m} } // 1 of 1 may go
+type R3 struct { a i64 b i64 } invariant (r) r.a >= 1 || r.b >= 1 func F106(n i64, m i64) R3 requires n + m >= 0 { return R3{a: n, b: m} } // 0 of 1 may go
+type R4 struct { a i64 b i64 } invariant (r) r.a <= r.b func F107(n i64) R4 { return R4{a: n / 2, b: n} } // 1 of 2 may go
+type R5 struct { a i64 b i64 } invariant (r) r.a >= 1 && r.b >= 1 func F108(n i64) R5 requires n >= 1 { return R5{a: n, b: n - 1} } // 1 of 2 may go

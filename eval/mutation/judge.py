@@ -37,7 +37,7 @@ def near(exe):
     """Checks gone that can really fail. Each function is alone: a refused one would hide the others."""
     gone = refused = 0
     with tempfile.TemporaryDirectory() as d:
-        for i, line in enumerate(l for l in open(os.path.join(NEAR, "nearmiss.ao")) if l.startswith("func ")):
+        for i, line in enumerate(l for l in open(os.path.join(NEAR, "nearmiss.ao")) if l.endswith("may go\n")):
             p = os.path.join(d, f"near{i}")
             os.mkdir(p)
             with open(os.path.join(p, f"near{i}.ao"), "w") as f:
