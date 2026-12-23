@@ -207,8 +207,8 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 				bPos := (!loBInf && loB >= 1) || provesPos(at.Right)
 				if aNonNeg && bNonNeg {
 					addUnique(cons{vAt, ">="})
-					if !loAInf && !loBInf {
-						if p, ok := safeMul64(loA, loB); ok && p > 0 {
+					if !loAInf && !loBInf && loA > 0 && loB > 0 { // A >= 0 may come from a fact while loA < 0
+						if p, ok := safeMul64(loA, loB); ok {
 							if np, okN := safeMul64(p, -1); okN {
 								l, okA := vAt.safeAdd(linConst(np))
 								addSafe(l, okA, ">=")
