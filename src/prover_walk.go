@@ -992,15 +992,33 @@ func (p *prover) assumeInvs(s *WhileStmt, holds func(int) bool) {
 	}
 }
 
-func (p *prover) assumeCounters(low map[string]int64) {
-	keys := make([]string, 0, len(low))
-	for k := range low {
+func (p *prover) assumeCounters(inferred inferredLoopFacts) {
+	keys := make([]string, 0, len(inferred.low))
+	for k := range inferred.low {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		if d, ok := safeSubLin(p.load(k, p.placeType(k)), linConst(low[k])); ok {
+		if d, ok := safeSubLin(p.load(k, p.placeType(k)), linConst(inferred.low[k])); ok {
 			addFact(p.bx, &p.facts, cons{d, ">="})
+		}
+	}
+	hkeys := make([]string, 0, len(inferred.high))
+	for k := range inferred.high {
+		hkeys = append(hkeys, k)
+	}
+	sort.Strings(hkeys)
+	for _, k := range hkeys {
+		if d, ok := safeSubLin(linConst(inferred.high[k]), p.load(k, p.placeType(k))); ok {
+			addFact(p.bx, &p.facts, cons{d, ">="})
+		}
+	}
+	for _, r := range inferred.rel {
+		vl := p.load(r.varKey, p.placeType(r.varKey))
+		if d1, ok1 := safeSubLin(r.target, vl); ok1 {
+			if d2, ok2 := safeSubLin(d1, linConst(r.minDiff)); ok2 {
+				addFact(p.bx, &p.facts, cons{d2, ">="})
+			}
 		}
 	}
 }
@@ -1029,10 +1047,10 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		es.expr(s.Cond)
 		es.stmts(s.Body)
 	})
-	low := p.inferCountingLoopFacts(s)
+	inferred := p.inferCountingLoopFacts(s, eff)
 	before := p.incomplete
 	p.forget(eff)
-	p.assumeCounters(low)
+	p.assumeCounters(inferred)
 	p.assumeInvs(s, func(int) bool { return true })
 	p.startLoop(j)
 	head := p.save()
@@ -1091,7 +1109,7 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		return true
 	}
 	if len(j.exits) > 0 {
-		p.assumeCounters(low)
+		p.assumeCounters(inferred)
 		p.assumeInvs(s, func(i int) bool { return j.atBreak[i] })
 	}
 	if n > 0 {
