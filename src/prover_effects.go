@@ -101,7 +101,7 @@ func elemTypeOfKey(key string) TypeRef {
 }
 
 func isSeqType(name string) bool {
-	return name == "Slice" || name == "str" || name == "Map" || name == "Tensor"
+	return name == "Slice" || name == "str" || name == "Map" || plainTypeName(name) == "Tensor"
 }
 
 func isFloatType(name string) bool { return name == "f32" || name == "f64" }

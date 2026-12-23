@@ -3,7 +3,7 @@ package main
 import "./pkg_demo"
 
 // SPEC §8: Cross-package import with explicit `mut` boundary and pinned dep-cert composition.
-func credit_and_check(mut w Wallet, amt i64) i64
+func credit_and_check(mut w pkg_demo.Wallet, amt i64) i64
     requires w.Balance >= 0 && w.Balance <= 1000
     requires amt >= 0 && amt <= 1000
     ensures result >= 0
@@ -12,7 +12,7 @@ func credit_and_check(mut w Wallet, amt i64) i64
 }
 
 func main() i64 {
-    var w Wallet = Wallet{Balance: 100}
+    var w pkg_demo.Wallet = pkg_demo.Wallet{Balance: 100}
     res := credit_and_check(mut w, 250)
     assert(res == 350 && w.Balance == 350, "cross-pkg mut deposit")
     print_str("S08_OK\n")

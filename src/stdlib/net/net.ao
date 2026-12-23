@@ -28,7 +28,7 @@ func JoinHostPort(host str, port i64) str {
     return host + ":" + i64_to_str(port)
 }
 
-func SplitHostPort(addr str) (str, i64, Error) {
+func SplitHostPort(addr str) (str, i64, errors.Error) {
     var n i64 = len(addr)
     if n == 0 {
         return "", 0, errors.Invalid("empty address")
@@ -77,7 +77,7 @@ type Conn struct {
     closed  bool
 }
 
-func Dial(n Net, host str, port i64) (Ref[Conn], Error) {
+func Dial(n Net, host str, port i64) (Ref[Conn], errors.Error) {
     if !IsValidPort(port) || port == 0 {
         return nil, errors.Invalid("invalid dial port")
     }
@@ -88,37 +88,37 @@ func Dial(n Net, host str, port i64) (Ref[Conn], Error) {
     return new(Conn{net_cap: n, fd: fd, closed: false}), errors.OK()
 }
 
-func (c mut Conn) Read(max_bytes i64) ReadResult {
+func (c mut Conn) Read(max_bytes i64) io.ReadResult {
     if c.closed || c.fd < 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
     }
     if max_bytes <= 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     n := c.net_cap
     chunk := n.read(c.fd, max_bytes)
     if len(chunk) == 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
-    return ReadResult{Data: str_to_bytes(chunk), Err: errors.OK()}
+    return io.ReadResult{Data: str_to_bytes(chunk), Err: errors.OK()}
 }
 
-func (c mut Conn) Write(data []u8) WriteResult {
+func (c mut Conn) Write(data []u8) io.WriteResult {
     if c.closed || c.fd < 0 {
-        return WriteResult{N: 0, Err: errors.Closed()}
+        return io.WriteResult{N: 0, Err: errors.Closed()}
     }
     if len(data) == 0 {
-        return WriteResult{N: 0, Err: errors.OK()}
+        return io.WriteResult{N: 0, Err: errors.OK()}
     }
     n := c.net_cap
     var wn i64 = n.write(c.fd, bytes_to_str(data))
     if wn < 0 {
-        return WriteResult{N: 0, Err: errors.Err("tcp write failed")}
+        return io.WriteResult{N: 0, Err: errors.Err("tcp write failed")}
     }
-    return WriteResult{N: wn, Err: errors.OK()}
+    return io.WriteResult{N: wn, Err: errors.OK()}
 }
 
-func (c mut Conn) SetTimeout(timeout_ms i64) Error {
+func (c mut Conn) SetTimeout(timeout_ms i64) errors.Error {
     if c.closed || c.fd < 0 {
         return errors.Closed()
     }
@@ -132,37 +132,37 @@ func (c mut Conn) SetTimeout(timeout_ms i64) Error {
     return errors.OK()
 }
 
-func (c mut Conn) ReadRaw(max_bytes i64) ReadResult {
+func (c mut Conn) ReadRaw(max_bytes i64) io.ReadResult {
     if c.closed || c.fd < 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.Closed()}
     }
     if max_bytes <= 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     n := c.net_cap
     chunk := n.read_bytes(c.fd, max_bytes)
     if len(chunk) == 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
-    return ReadResult{Data: chunk, Err: errors.OK()}
+    return io.ReadResult{Data: chunk, Err: errors.OK()}
 }
 
-func (c mut Conn) WriteRaw(data []u8) WriteResult {
+func (c mut Conn) WriteRaw(data []u8) io.WriteResult {
     if c.closed || c.fd < 0 {
-        return WriteResult{N: 0, Err: errors.Closed()}
+        return io.WriteResult{N: 0, Err: errors.Closed()}
     }
     if len(data) == 0 {
-        return WriteResult{N: 0, Err: errors.OK()}
+        return io.WriteResult{N: 0, Err: errors.OK()}
     }
     n := c.net_cap
     var wn i64 = n.write_bytes(c.fd, data)
     if wn < 0 {
-        return WriteResult{N: 0, Err: errors.Err("tcp write_bytes failed")}
+        return io.WriteResult{N: 0, Err: errors.Err("tcp write_bytes failed")}
     }
-    return WriteResult{N: wn, Err: errors.OK()}
+    return io.WriteResult{N: wn, Err: errors.OK()}
 }
 
-func (c mut Conn) Close() Error {
+func (c mut Conn) Close() errors.Error {
     if c.closed {
         return errors.OK()
     }
@@ -184,7 +184,7 @@ type Listener struct {
     closed  bool
 }
 
-func Listen(n Net, port i64) (Ref[Listener], Error) {
+func Listen(n Net, port i64) (Ref[Listener], errors.Error) {
     if !IsValidPort(port) {
         return nil, errors.Invalid("invalid listen port")
     }
@@ -200,7 +200,7 @@ func (l Listener) BoundPort() i64 {
     return l.Port
 }
 
-func (l Listener) AcceptTimeout(timeout_ms i64) (Ref[Conn], Error) {
+func (l Listener) AcceptTimeout(timeout_ms i64) (Ref[Conn], errors.Error) {
     if l.closed || l.fd < 0 {
         return nil, errors.Closed()
     }
@@ -212,7 +212,7 @@ func (l Listener) AcceptTimeout(timeout_ms i64) (Ref[Conn], Error) {
     return new(Conn{net_cap: n, fd: cfd, closed: false}), errors.OK()
 }
 
-func (l mut Listener) Close() Error {
+func (l mut Listener) Close() errors.Error {
     if l.closed {
         return errors.OK()
     }

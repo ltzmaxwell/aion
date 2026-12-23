@@ -28,7 +28,7 @@ func masked(keep i64) []i64 {
 	return ids
 }
 
-func build(mut tape Tape, gpu GPU, ps ParamStore, c i64) i64 {
+func build(mut tape nn.Tape, gpu GPU, ps nn.ParamStore, c i64) i64 {
 	a := nn.Param(mut tape, ps, 0)
 	b := nn.Param(mut tape, ps, 1)
 	g := nn.Param(mut tape, ps, 2)
@@ -91,14 +91,14 @@ func build(mut tape Tape, gpu GPU, ps ParamStore, c i64) i64 {
 	return nn.MseLoss(mut tape, r, tgt(24))
 }
 
-func lossof(gpu GPU, ps ParamStore, c i64) f32 {
-	var tape Tape = nn.NewTape()
+func lossof(gpu GPU, ps nn.ParamStore, c i64) f32 {
+	var tape nn.Tape = nn.NewTape()
 	l := build(mut tape, gpu, ps, c)
 	return nn.TapeScalar(tape, l)
 }
 
-func fresh() ParamStore {
-	var ps ParamStore = nn.NewParamStore()
+func fresh() nn.ParamStore {
+	var ps nn.ParamStore = nn.NewParamStore()
 	_, r1 := nn.AddParamNormal(mut ps, "a", 3, 8, 0, 0.8, 11)
 	_, r2 := nn.AddParamNormal(mut ps, "b", 3, 8, 0, 0.8, r1)
 	_, r3 := nn.AddParamNormal(mut ps, "g", 1, 8, 0, 0.8, r2)
@@ -106,9 +106,9 @@ func fresh() ParamStore {
 	return ps
 }
 
-func bump(mut ps ParamStore, p i64, i i64, d f32) {
+func bump(mut ps nn.ParamStore, p i64, i i64, d f32) {
 	with mut items := ps.Items {
-		var e ParamEntry = items[p]
+		var e nn.ParamEntry = items[p]
 		with mut dd := e.Data { dd[i] = dd[i] + d }
 		items[p] = e
 	}
@@ -120,8 +120,8 @@ func main(os OS) {
 	var c i64 = 0
 	var total_bad i64 = 0
 	for c < 21 {
-		var ps ParamStore = fresh()
-		var tape Tape = nn.NewTape()
+		var ps nn.ParamStore = fresh()
+		var tape nn.Tape = nn.NewTape()
 		l := build(mut tape, gpu, ps, c)
 		gr := nn.Backward(gpu, tape, ps, l)
 		var worst f32 = 0.0
@@ -132,9 +132,9 @@ func main(os OS) {
 			var i i64 = 0
 			for i < len(ps.Items[p].Data) {
 				h := 0.01
-				var up ParamStore = fresh()
+				var up nn.ParamStore = fresh()
 				bump(mut up, p, i, f32(h))
-				var dn ParamStore = fresh()
+				var dn nn.ParamStore = fresh()
 				bump(mut dn, p, i, f32(-h))
 				fd := (lossof(gpu, up, c) - lossof(gpu, dn, c)) / f32(0.02)
 				an := gr.Items[p].Data[i]

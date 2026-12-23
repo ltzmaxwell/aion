@@ -295,7 +295,7 @@ func (g *gnogen) emitRuleHelpers(buf *bytes.Buffer) {
 				if pt.binder != "v" {
 					bind = fmt.Sprintf("%s := v; ", pt.binder)
 				}
-				msg := fmt.Sprintf(gnoPanicMsg(CheckStructRule), t)
+				msg := sourceNames(fmt.Sprintf(gnoPanicMsg(CheckStructRule), t))
 				fmt.Fprintf(buf, "\tif %s!(%s) {\n\t\tpanic(%q)\n\t}\n", bind, g.expr(pt.expr), msg)
 			}
 			buf.WriteString("\treturn v\n}\n\n")

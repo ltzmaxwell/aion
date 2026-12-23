@@ -65,7 +65,7 @@ func (c mut Command) Stdin(data str) {
     c.HasStdin = true
 }
 
-func parse_capture_result(raw []str, prog str) (CmdResult, Error) {
+func parse_capture_result(raw []str, prog str) (CmdResult, errors.Error) {
     if len(raw) < 3 {
         return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Err("exec internal failure: " + prog)
     }
@@ -78,7 +78,7 @@ func parse_capture_result(raw []str, prog str) (CmdResult, Error) {
     return CmdResult{ExitCode: code, Stdout: out, Stderr: err_s}, errors.OK()
 }
 
-func (c Command) Run(ex Exec) (CmdResult, Error) {
+func (c Command) Run(ex Exec) (CmdResult, errors.Error) {
     if !is_valid_prog(c.Prog) {
         return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Invalid("invalid command program")
     }
@@ -91,7 +91,7 @@ func (c Command) Run(ex Exec) (CmdResult, Error) {
     return parse_capture_result(raw, c.Prog)
 }
 
-func (c Command) RunIn(ex Exec, dir Dir) (CmdResult, Error) {
+func (c Command) RunIn(ex Exec, dir Dir) (CmdResult, errors.Error) {
     if !is_valid_prog(c.Prog) {
         return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Invalid("invalid command program")
     }
@@ -99,7 +99,7 @@ func (c Command) RunIn(ex Exec, dir Dir) (CmdResult, Error) {
     return parse_capture_result(raw, c.Prog)
 }
 
-func RunOutput(ex Exec, prog str, argv []str) (str, Error) {
+func RunOutput(ex Exec, prog str, argv []str) (str, errors.Error) {
     var c Command = Cmd(prog)
     c.Args(argv)
     if len(c.Prog) > 9223372036854775807 {

@@ -1,0 +1,9 @@
+package main
+
+import "./pkg_demo"
+
+// SPEC §8: a type of another package is written `pkg.Type`; the bare name fails with E318_TYPE_NEEDS_PACKAGE.
+func main() i64 {
+    var w Wallet = pkg_demo.Wallet{Balance: 100}
+    return w.Balance
+}

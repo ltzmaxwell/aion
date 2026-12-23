@@ -426,36 +426,36 @@ func (b mut Buffer) Reset() {
     b.off = 0
 }
 
-func (b mut Buffer) Write(p []u8) WriteResult {
+func (b mut Buffer) Write(p []u8) io.WriteResult {
     var n i64 = len(p)
     var i i64 = 0
     for i < n {
         push(mut b.data, p[i])
         i++
     }
-    return WriteResult{N: n, Err: errors.OK()}
+    return io.WriteResult{N: n, Err: errors.OK()}
 }
 
-func (b mut Buffer) WriteByte(c u8) Error {
+func (b mut Buffer) WriteByte(c u8) errors.Error {
     push(mut b.data, c)
     return errors.OK()
 }
 
-func (b mut Buffer) WriteString(s str) WriteResult {
+func (b mut Buffer) WriteString(s str) io.WriteResult {
     return b.Write(str_to_bytes(s))
 }
 
-func (b mut Buffer) Read(max_bytes i64) ReadResult {
+func (b mut Buffer) Read(max_bytes i64) io.ReadResult {
     var total i64 = len(b.data)
     if b.off >= total {
-        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
     if max_bytes <= 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     var avail i64 = total - b.off
     if avail <= 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
     var take i64 = io.ClampReadLen(avail, max_bytes)
     var chunk []u8 = SliceRange(b.data, b.off, b.off + take)
@@ -464,10 +464,10 @@ func (b mut Buffer) Read(max_bytes i64) ReadResult {
         b.data = make([]u8, 0)
         b.off = 0
     }
-    return ReadResult{Data: chunk, Err: errors.OK()}
+    return io.ReadResult{Data: chunk, Err: errors.OK()}
 }
 
-func (b mut Buffer) ReadByte() (u8, Error) {
+func (b mut Buffer) ReadByte() (u8, errors.Error) {
     if b.off >= len(b.data) {
         return u8(0), errors.EOF()
     }

@@ -331,7 +331,7 @@ type SafeTensorWriteEntry struct {
 
 // Serializes `entries` into a valid `.safetensors` file (8-byte header length + JSON header + raw tensor bytes).
 func SafetensorsWrite(dir Dir, rel_path str, entries []SafeTensorWriteEntry) bool {
-	var hdr_obj Map[str, JsonVal] = make(Map[str, JsonVal])
+	var hdr_obj Map[str, json.JsonVal] = make(Map[str, json.JsonVal])
 	var payload []u8 = make([]u8, 0)
 	var cur_off i64 = 0
 	var i i64 = 0
@@ -356,16 +356,16 @@ func SafetensorsWrite(dir Dir, rel_path str, entries []SafeTensorWriteEntry) boo
 			}
 			cur_off = cur_off + len(e.data) * 4
 		}
-		var sh_items []JsonVal = make([]JsonVal, len(e.shape))
+		var sh_items []json.JsonVal = make([]json.JsonVal, len(e.shape))
 		var si i64 = 0
 		for si < len(e.shape) {
 			sh_items[si] = json.IntVal(e.shape[si])
 			si++
 		}
-		var off_items []JsonVal = make([]JsonVal, 2)
+		var off_items []json.JsonVal = make([]json.JsonVal, 2)
 		off_items[0] = json.IntVal(start)
 		off_items[1] = json.IntVal(cur_off)
-		var tobj Map[str, JsonVal] = make(Map[str, JsonVal])
+		var tobj Map[str, json.JsonVal] = make(Map[str, json.JsonVal])
 		map_set(mut tobj, "dtype", json.StrVal(e.dtype))
 		map_set(mut tobj, "shape", json.ArrayVal(sh_items))
 		map_set(mut tobj, "data_offsets", json.ArrayVal(off_items))

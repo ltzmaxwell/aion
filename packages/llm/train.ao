@@ -140,12 +140,12 @@ type TrainConfig struct {
 // and composable `packages/nn` layer handles matching our Left -> Right architecture diagram.
 type TrainableTransformer struct {
 	Cfg        ModelConfig        // Model dimensions and architectural flags
-	Ps         ParamStore         // Flat registry of every trainable weight tensor
-	Opt        AdamW              // AdamW 1st/2nd moments + step counter aligned with `Ps`
-	TokEmb    Embedding          // [V, D] Token embedding lookup table
-	Layers     []TransformerBlock // [L]    Stacked Transformer blocks (Attention + SwiGLU MLP)
-	FinalNorm RMSNorm            // [D]    Final RMSNorm after layer L-1
-	LmHead    Linear             // [V, D] Output classifier projecting hidden state -> vocab logits
+	Ps         nn.ParamStore         // Flat registry of every trainable weight tensor
+	Opt        nn.AdamW              // AdamW 1st/2nd moments + step counter aligned with `Ps`
+	TokEmb    nn.Embedding          // [V, D] Token embedding lookup table
+	Layers     []nn.TransformerBlock // [L]    Stacked Transformer blocks (Attention + SwiGLU MLP)
+	FinalNorm nn.RMSNorm            // [D]    Final RMSNorm after layer L-1
+	LmHead    nn.Linear             // [V, D] Output classifier projecting hidden state -> vocab logits
 }
 
 // Forward evaluation output wrapper (exposes `logits [B*T, V]`).
@@ -176,11 +176,11 @@ func NewTrainableTransformer(cfg ModelConfig, seed i64) TrainableTransformer
 	}
 	resid_std := base_std * rsqrt(f32(2 * cfg.NLayers))
 
-	var ps ParamStore = nn.NewParamStore()
+	var ps nn.ParamStore = nn.NewParamStore()
 	tok_emb, r1 := nn.NewEmbedding(mut ps, "model.embed_tokens", V, D, base_std, rng)
 	rng = r1
 
-	var layers []TransformerBlock = make([]TransformerBlock, 0)
+	var layers []nn.TransformerBlock = make([]nn.TransformerBlock, 0)
 	var l i64 = 0
 	for l < cfg.NLayers
 		invariant l >= 0 && l <= cfg.NLayers
@@ -215,7 +215,7 @@ func TrainableParamCount(tm TrainableTransformer) i64 {
 // Records the entire Transformer forward pass on `tape` (10 readable lines!):
 //   input_ids -> TokEmb -> layers[0..L-1] -> FinalNorm -> LmHead -> logits node ID.
 func train_forward_tape(
-	mut tape Tape,
+	mut tape nn.Tape,
 	gpu GPU,
 	tm TrainableTransformer,
 	input_ids []i64,
@@ -238,7 +238,7 @@ func train_forward_tape(
 func TrainForward(gpu GPU, tm TrainableTransformer, input_ids []i64, batch i64, seq_len i64) ForwardCache
 	requires batch > 0 && seq_len > 0
 {
-	var tape Tape = nn.NewTape()
+	var tape nn.Tape = nn.NewTape()
 	logits_id := train_forward_tape(mut tape, gpu, tm, input_ids, batch, seq_len)
 	return ForwardCache{Logits: nn.TapeValues(tape, logits_id)}
 }
@@ -254,7 +254,7 @@ func TrainEvalLoss(
 ) f32
 	requires batch > 0 && seq_len > 0
 {
-	var tape Tape = nn.NewTape()
+	var tape nn.Tape = nn.NewTape()
 	logits_id := train_forward_tape(mut tape, gpu, tm, input_ids, batch, seq_len)
 	loss_id := nn.CrossEntropy(mut tape, logits_id, target_ids)
 	return nn.TapeScalar(tape, loss_id)
@@ -294,19 +294,19 @@ func TrainStep(
 ) (f32, f32)
 	requires batch > 0 && seq_len > 0
 {
-	var tape Tape = nn.NewTape()
+	var tape nn.Tape = nn.NewTape()
 	logits_id := train_forward_tape(mut tape, gpu, tm, input_ids, batch, seq_len)
 	loss_id := nn.CrossEntropy(mut tape, logits_id, target_ids)
 	grads := nn.Backward(gpu, tape, tm.Ps, loss_id)
 
 	// Sync optimizer hyperparams from `tc` and step AdamW in-place
-	var opt AdamW = tm.Opt
+	var opt nn.AdamW = tm.Opt
 	opt.WeightDecay = tc.WeightDecay
 	opt.Beta1 = tc.Beta1
 	opt.Beta2 = tc.Beta2
 	opt.Eps = tc.Eps
 	opt.GradClip = tc.GradClip
-	var ps ParamStore = tm.Ps
+	var ps nn.ParamStore = tm.Ps
 	gnorm := nn.AdamWStep(gpu, mut opt, mut ps, grads, lr)
 	tm.Opt = opt
 	tm.Ps = ps
@@ -327,13 +327,13 @@ func TrainStepAccum(
 ) (f32, f32)
 	requires accum_steps > 0
 {
-	var acc GradStore = nn.NewZeroGrads(tm.Ps)
+	var acc nn.GradStore = nn.NewZeroGrads(tm.Ps)
 	var loss_sum f32 = 0.0
 	var k i64 = 0
 	for k < accum_steps {
 		inp, tgt := DataloaderNextBatch(mut dl)
 		if dl.Batch > 0 && dl.SeqLen > 0 {
-			var tape Tape = nn.NewTape()
+			var tape nn.Tape = nn.NewTape()
 			logits_id := train_forward_tape(mut tape, gpu, tm, inp, dl.Batch, dl.SeqLen)
 			loss_id := nn.CrossEntropy(mut tape, logits_id, tgt)
 			grads := nn.Backward(gpu, tape, tm.Ps, loss_id)
@@ -345,13 +345,13 @@ func TrainStepAccum(
 	inv := 1.0 / f32(accum_steps)
 	nn.GradsScale(mut acc, inv)
 
-	var opt AdamW = tm.Opt
+	var opt nn.AdamW = tm.Opt
 	opt.WeightDecay = tc.WeightDecay
 	opt.Beta1 = tc.Beta1
 	opt.Beta2 = tc.Beta2
 	opt.Eps = tc.Eps
 	opt.GradClip = tc.GradClip
-	var ps ParamStore = tm.Ps
+	var ps nn.ParamStore = tm.Ps
 	gnorm := nn.AdamWStep(gpu, mut opt, mut ps, acc, lr)
 	tm.Opt = opt
 	tm.Ps = ps
@@ -365,8 +365,8 @@ func SaveTrainCheckpoint(dir Dir, rel_path str, tm TrainableTransformer, rng_sta
 
 // Loads a full resumable `AIONCKP1` training checkpoint into `tm`, returning `(restored_rng, ok)`.
 func LoadTrainCheckpoint(dir Dir, rel_path str, mut tm TrainableTransformer) (i64, bool) {
-	var ps ParamStore = tm.Ps
-	var opt AdamW = tm.Opt
+	var ps nn.ParamStore = tm.Ps
+	var opt nn.AdamW = tm.Opt
 	rng_state, ok := nn.CheckpointLoad(dir, rel_path, mut ps, mut opt)
 	if ok {
 		tm.Ps = ps

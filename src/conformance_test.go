@@ -72,6 +72,7 @@ var conformanceCompileFailCases = []confCompileFailCase{
 	{section: "§7.1", file: "s07_fail_postcondition_static.ao", wantCode: "E302_POSTCONDITION_UNPROVEN", wantCounterex: true},
 	{section: "§7.1", file: "s07_fail_invariant_static.ao", wantCode: "E308_INVARIANT_UNPROVEN"},
 	{section: "§8", file: "s08_fail_mut_boundary.ao", wantCode: "E104_MUT_BOUNDARY", needsDep: true},
+	{section: "§8", file: "s08_fail_type_without_package.ao", wantCode: "E318_TYPE_NEEDS_PACKAGE", needsDep: true},
 	{section: "§9", file: "s09_fail_ghost_interference.ao", wantCode: "E306_GHOST_INTERFERENCE"},
 	{section: "§9", file: "s09_fail_secret_direct_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},
 	{section: "§9", file: "s09_fail_secret_branch_leak.ao", wantCode: "E109_SECRET_FLOW_LEAK"},

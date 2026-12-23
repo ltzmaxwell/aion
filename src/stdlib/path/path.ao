@@ -190,7 +190,7 @@ func Ext(p str) str {
 
 // --- Shell-style glob matching (Go `path.Match`) ---
 
-func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
+func match_char_class(pat str, pi i64, ch i64) (bool, i64, errors.Error) {
     var n i64 = len(pat)
     if pi < 0 || pi >= n {
         return false, 0, errors.Invalid("syntax error in pattern")
@@ -264,7 +264,7 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, Error) {
 }
 
 // check_pattern reports a malformed class or a trailing backslash anywhere in the pattern.
-func check_pattern(pat str) Error {
+func check_pattern(pat str) errors.Error {
     var p i64 = 0
     for p < len(pat)
         invariant p >= 0
@@ -317,7 +317,7 @@ func match_one(pat str, p i64, ch i64) (bool, i64) {
 
 // Match is Go's path.Match: '*' and '?' do not match '/', and the whole name must match. Only the
 // last '*' is ever retried, so the time is at most len(pattern) * len(name).
-func Match (pattern str, name str) (bool, Error) {
+func Match (pattern str, name str) (bool, errors.Error) {
     err := check_pattern(pattern)
     if errors.IsErr(err) {
         return false, err

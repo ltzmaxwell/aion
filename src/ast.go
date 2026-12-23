@@ -12,25 +12,25 @@ const (
 )
 
 type File struct {
-	Path          string
-	Package       string
-	Imports       []Import
-	Consts        []*ConstDecl
-	Structs       []*StructDecl
-	Enums         []*EnumDecl
-	Interfaces    []*InterfaceDecl
-	Funcs         []*FnDecl
-	Elisions      *ProofElisions
-	Meaning       *Meaning // lowered shared meaning (check nodes, arith/cast/copy modes), filled by checkAndLower
-	ExprTypes     map[Expr]TypeRef
-	ResolvedCalls map[*CallExpr]*FnDecl
-	Nopanic       []nopanicResult // verdict on each `nopanic` clause, filled by proveFile
-	UnprovenCalls []UnprovenCall  // calls whose `requires` the built-in prover cannot read
+	Path           string
+	Package        string
+	Imports        []Import
+	Consts         []*ConstDecl
+	Structs        []*StructDecl
+	Enums          []*EnumDecl
+	Interfaces     []*InterfaceDecl
+	Funcs          []*FnDecl
+	Elisions       *ProofElisions
+	Meaning        *Meaning // lowered shared meaning (check nodes, arith/cast/copy modes), filled by checkAndLower
+	ExprTypes      map[Expr]TypeRef
+	ResolvedCalls  map[*CallExpr]*FnDecl
+	Nopanic        []nopanicResult // verdict on each `nopanic` clause, filled by proveFile
+	UnprovenCalls  []UnprovenCall  // calls whose `requires` the built-in prover cannot read
 	HiddenPromises []HiddenPromise // those of function values and interfaces that nobody proved
-	Ends          []fnEnd         // for each function, what keeps it from being shown to end
-	rules         *rulePlan       // built on first use, after the checks
-	valueUses     []valueUse      // promises hidden where a function or struct becomes a value
-	proved        []Obligation    // what the built-in prover said, before any other prover
+	Ends           []fnEnd         // for each function, what keeps it from being shown to end
+	rules          *rulePlan       // built on first use, after the checks
+	valueUses      []valueUse      // promises hidden where a function or struct becomes a value
+	proved         []Obligation    // what the built-in prover said, before any other prover
 	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
 	// It travels with the unit so concurrent checks never share a mutable global.
 	Sandbox *SandboxPolicy
@@ -121,20 +121,21 @@ type Import struct {
 }
 
 type TypeRef struct {
-	Name     string     // e.g. "i64", "f32", "Slice", "Map", "Ref", "Func"
-	DType    string     // element/value type for Slice/Map/Ref
-	Scoped   bool       // true for PR #6580-style non-escaping `scoped func(...)`
-	NonSend  bool       // true for closures/values capturing non-Send state (e.g. Ref[T])
+	Name    string // e.g. "i64", "f32", "Slice", "Map", "Ref", "Func"
+	DType   string // element/value type for Slice/Map/Ref
+	Scoped  bool   // true for PR #6580-style non-escaping `scoped func(...)`
+	NonSend bool   // true for closures/values capturing non-Send state (e.g. Ref[T])
 	// CapCapture marks a function value that may run with a capability it captured.
-	CapCapture bool
-	FnParams     []TypeRef  // parameter types when Name == "Func"
-	FnParamNames []string   // optional parameter names for contracted Func types
-	FnRet        *TypeRef   // return type when Name == "Func"
-	FnContracts  []Contract // optional requires/ensures contracts on Func types
-	TypeArgs    []TypeRef        // generic type arguments e.g. Pair[str, i64], Option[i64]
-	Inner       []*TypeRef       // child TypeRefs with exact spans (e.g. []T -> [T], Ref[T] -> [T], Map[K,V] -> [K,V])
-	ResourceInv *StructInvariant // optional concurrency invariant on Mutex[T] / Chan[T]: `Mutex[i64] invariant (v) v >= 0`
-	Span        Span
+	CapCapture   bool
+	FnParams     []TypeRef        // parameter types when Name == "Func"
+	FnParamNames []string         // optional parameter names for contracted Func types
+	FnRet        *TypeRef         // return type when Name == "Func"
+	FnContracts  []Contract       // optional requires/ensures contracts on Func types
+	TypeArgs     []TypeRef        // generic type arguments e.g. Pair[str, i64], Option[i64]
+	Inner        []*TypeRef       // child TypeRefs with exact spans (e.g. []T -> [T], Ref[T] -> [T], Map[K,V] -> [K,V])
+	ResourceInv  *StructInvariant // optional concurrency invariant on Mutex[T] / Chan[T]: `Mutex[i64] invariant (v) v >= 0`
+	Span         Span
+	MemberSpan   Span // non-zero for `pkg.T`: Span is `pkg`, MemberSpan is `T`
 }
 
 type Param struct {
@@ -154,11 +155,11 @@ type Contract struct {
 }
 
 type FnDecl struct {
-	Attr       string   // "", "pure"
-	Ghost      bool     // true for `ghost func` and `lemma` (zero-cost proof-only, erased in C)
-	IsLemma    bool     // true for `lemma` declarations (verified proof helper method)
-	ExternABI  string   // e.g. "C" for extern "C" declarations
-	Recv       *Param   // optional method receiver: func (v mut Vault) deposit(...)
+	Attr       string // "", "pure"
+	Ghost      bool   // true for `ghost func` and `lemma` (zero-cost proof-only, erased in C)
+	IsLemma    bool   // true for `lemma` declarations (verified proof helper method)
+	ExternABI  string // e.g. "C" for extern "C" declarations
+	Recv       *Param // optional method receiver: func (v mut Vault) deposit(...)
 	Name       string
 	TypeParams []string // generic type parameters e.g. [T, U]
 	Params     []Param
@@ -170,9 +171,9 @@ type FnDecl struct {
 	NameSpan   Span
 	EndSpan    Span
 	File       string
-	Pkg        string // owning package
-	Imported   bool   // from a certified dependency: trusted, not re-checked or re-proved
-	Ends       bool   // imported, and its certificate says that it always ends
+	Pkg        string  // owning package
+	Imported   bool    // from a certified dependency: trusted, not re-checked or re-proved
+	Ends       bool    // imported, and its certificate says that it always ends
 	Template   *FnDecl // the generic function that this one was made from
 }
 
@@ -296,7 +297,7 @@ type CallExpr struct {
 	TypeArgs   []TypeRef // explicit generic type arguments e.g. sort_by[i64](...) or Option[i64].Some(x)
 	Args       []CallArg
 	Span       Span
-	MemberSpan Span     // non-zero for `x.m(...)` or `pkg.fn(...)`: Span is `x`/`pkg`, MemberSpan is `m`/`fn`
+	MemberSpan Span // non-zero for `x.m(...)` or `pkg.fn(...)`: Span is `x`/`pkg`, MemberSpan is `m`/`fn`
 	EndSpan    Span
 	MakeType   *TypeRef // non-nil for `make([]T, n)` / `make(Map[K, V])`
 }
@@ -394,16 +395,17 @@ type SliceExpr struct {
 func (e *SliceExpr) exprSpan() Span { return e.Span }
 
 type MatchArm struct {
-	Wildcard     bool
-	EnumName     string
-	EnumTypeArgs []TypeRef
-	Variant      string
-	Binding      string
-	Body         []Stmt
-	Span         Span
-	EnumSpan     Span
-	VariantSpan  Span
-	BindingSpan  Span
+	Wildcard       bool
+	EnumName       string
+	EnumTypeArgs   []TypeRef
+	Variant        string
+	Binding        string
+	Body           []Stmt
+	Span           Span
+	EnumSpan       Span
+	EnumMemberSpan Span // non-zero for `pkg.E.V`: EnumSpan is `pkg`, EnumMemberSpan is `E`
+	VariantSpan    Span
+	BindingSpan    Span
 }
 
 type MatchStmt struct {

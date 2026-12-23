@@ -17,7 +17,7 @@ type UdpSocket struct {
     closed  bool
 }
 
-func UDPBind(n Net, port i64) (Ref[UdpSocket], Error) {
+func UDPBind(n Net, port i64) (Ref[UdpSocket], errors.Error) {
     if !IsValidPort(port) {
         return nil, errors.Invalid("invalid udp port")
     }
@@ -36,7 +36,7 @@ func (u UdpSocket) Port() i64 {
     return n.port(u.fd)
 }
 
-func (u UdpSocket) SendTo(host str, port i64, data []u8) (i64, Error) {
+func (u UdpSocket) SendTo(host str, port i64, data []u8) (i64, errors.Error) {
     if u.closed || u.fd < 0 {
         return 0, errors.Closed()
     }
@@ -51,7 +51,7 @@ func (u UdpSocket) SendTo(host str, port i64, data []u8) (i64, Error) {
     return sent, errors.OK()
 }
 
-func (u UdpSocket) RecvFrom(max_bytes i64, timeout_ms i64) (Datagram, Error) {
+func (u UdpSocket) RecvFrom(max_bytes i64, timeout_ms i64) (Datagram, errors.Error) {
     if u.closed || u.fd < 0 {
         return Datagram{}, errors.Closed()
     }
@@ -67,7 +67,7 @@ func (u UdpSocket) RecvFrom(max_bytes i64, timeout_ms i64) (Datagram, Error) {
     }, errors.OK()
 }
 
-func (u mut UdpSocket) Close() Error {
+func (u mut UdpSocket) Close() errors.Error {
     if u.closed {
         return errors.OK()
     }
@@ -91,7 +91,7 @@ type UnixListener struct {
 
 // UnixListen creates the socket at sock_path inside the writable Dir d; a stale
 // socket there is replaced, any other file makes it fail.
-func UnixListen(n Net, d Dir, sock_path str) (Ref[UnixListener], Error) {
+func UnixListen(n Net, d Dir, sock_path str) (Ref[UnixListener], errors.Error) {
     if len(sock_path) == 0 {
         return nil, errors.Invalid("empty unix socket path")
     }
@@ -102,7 +102,7 @@ func UnixListen(n Net, d Dir, sock_path str) (Ref[UnixListener], Error) {
     return new(UnixListener{net_cap: n, fd: fd, path: sock_path, closed: false}), errors.OK()
 }
 
-func (ul UnixListener) AcceptTimeout(timeout_ms i64) (Ref[Conn], Error) {
+func (ul UnixListener) AcceptTimeout(timeout_ms i64) (Ref[Conn], errors.Error) {
     if ul.closed || ul.fd < 0 {
         return nil, errors.Closed()
     }
@@ -114,7 +114,7 @@ func (ul UnixListener) AcceptTimeout(timeout_ms i64) (Ref[Conn], Error) {
     return new(Conn{net_cap: n, fd: cfd, closed: false}), errors.OK()
 }
 
-func (ul mut UnixListener) Close() Error {
+func (ul mut UnixListener) Close() errors.Error {
     if ul.closed {
         return errors.OK()
     }
@@ -128,7 +128,7 @@ func (ul mut UnixListener) Close() Error {
 }
 
 // UnixConnect connects to the socket at sock_path inside the writable Dir d.
-func UnixConnect(n Net, d Dir, sock_path str) (Ref[Conn], Error) {
+func UnixConnect(n Net, d Dir, sock_path str) (Ref[Conn], errors.Error) {
     if len(sock_path) == 0 {
         return nil, errors.Invalid("empty unix socket path")
     }
@@ -139,7 +139,7 @@ func UnixConnect(n Net, d Dir, sock_path str) (Ref[Conn], Error) {
     return new(Conn{net_cap: n, fd: fd, closed: false}), errors.OK()
 }
 
-func LookupHost(n Net, host str) ([]str, Error) {
+func LookupHost(n Net, host str) ([]str, errors.Error) {
     if len(host) == 0 {
         return make([]str, 0), errors.Invalid("empty host")
     }

@@ -156,7 +156,7 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	vocab := str_to_i64(io.args_get(11))
 	toks := parse_csv_i64(io.args_get(12))
 
-	cfg := ModelConfig{
+	cfg := llm.ModelConfig{
 		VocabSize:   vocab,
 		HiddenSize:  hidden,
 		InterSize:   inter,
@@ -175,9 +175,9 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	}
 
 	t0 := clk.now_ms()
-	var m TransformerModel = TransformerModel{
+	var m llm.TransformerModel = llm.TransformerModel{
 		Cfg: cfg, TokEmb: llm.MakeLinearF32(0, 0, make([]f32, 0)),
-		PosEmb: make([]f32, 0), Layers: make([]LayerWeights, 0),
+		PosEmb: make([]f32, 0), Layers: make([]llm.LayerWeights, 0),
 		FinalNorm: make([]f32, 0), LmHead: llm.MakeLinearF32(0, 0, make([]f32, 0)),
 	}
 	var ok bool = false
@@ -193,8 +193,8 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	t_load := clk.now_ms() - t0
 
 	// 1. Run exact forward pass across prompt tokens via formally proven PagedKVCache
-	var kv PagedKVCache = llm.NewPagedKVCache(n_layers, n_kv, head_dim, 8, 32)
-	var seq SeqKVTable = llm.NewSeqKv(1)
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(n_layers, n_kv, head_dim, 8, 32)
+	var seq llm.SeqKVTable = llm.NewSeqKv(1)
 	var last_logits []f32 = make([]f32, 0)
 	t1 := clk.now_ms()
 	var i i64 = 0
@@ -205,12 +205,12 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	t_fwd := clk.now_ms() - t1
 
 	var rng i64 = 42
-	greedy_p := SamplingParams{Temperature: 0.0, TopK: 1, Seed: 42, MaxTokens: 4}
+	greedy_p := llm.SamplingParams{Temperature: 0.0, TopK: 1, Seed: 42, MaxTokens: 4}
 	top1 := llm.SampleNextToken(last_logits, greedy_p, mut rng)
 	llm.ReleaseSeqKv(mut kv, mut seq)
 
 	// 2. Run continuous batching scheduler with 2 concurrent sequences (verifying KV conservation)
-	var sched BatchScheduler = llm.NewBatchScheduler(8, 4)
+	var sched llm.BatchScheduler = llm.NewBatchScheduler(8, 4)
 	_ = llm.SchedEnqueue(mut sched, toks, greedy_p)
 	_ = llm.SchedEnqueue(mut sched, toks, greedy_p)
 	steps := llm.SchedRunAll(gpu, m, mut kv, mut sched, -1)
@@ -244,7 +244,7 @@ func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 
 	// Exact Lyra-326M-Instruct config from config.json & model.py:
 	// vocab=16384, block=1024, n_layer=24, n_head=16, n_embd=1024, hidden=2816, rms_eps=1e-5, resid_scale=1/sqrt(24)
-	cfg := ModelConfig{
+	cfg := llm.ModelConfig{
 		VocabSize:   16384,
 		HiddenSize:  1024,
 		InterSize:   2816,
@@ -270,8 +270,8 @@ func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	}
 	t_load := clk.now_ms() - t0
 
-	var kv PagedKVCache = llm.NewPagedKVCache(24, 16, 64, 16, 8)
-	var seq SeqKVTable = llm.NewSeqKv(1)
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(24, 16, 64, 16, 8)
+	var seq llm.SeqKVTable = llm.NewSeqKv(1)
 	var last_logits []f32 = make([]f32, 0)
 	t1 := clk.now_ms()
 	var i i64 = 0
@@ -284,7 +284,7 @@ func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	var first_logits []f32 = last_logits
 	var gen []i64 = make([]i64, 0)
 	var rng i64 = 42
-	greedy_p := SamplingParams{Temperature: 0.0, TopK: 1, Seed: 42, MaxTokens: max_new}
+	greedy_p := llm.SamplingParams{Temperature: 0.0, TopK: 1, Seed: 42, MaxTokens: max_new}
 	t2 := clk.now_ms()
 	var step i64 = 0
 	var cur_pos i64 = len(toks)
@@ -327,7 +327,7 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	head_dim := str_to_i64(io.args_get(10))
 	vocab := str_to_i64(io.args_get(11))
 
-	cfg := ModelConfig{
+	cfg := llm.ModelConfig{
 		VocabSize: vocab, HiddenSize: hidden, InterSize: inter,
 		NLayers: n_layers, NHeads: n_heads, NKvHeads: n_kv, HeadDim: head_dim,
 		MaxSeqLen: 256, RmsEps: 0.000001, RopeTheta: 10000.0,
@@ -339,8 +339,8 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 		return 1
 	}
 	tok := llm.NewByteBPETokenizer(make([]str, 0))
-	var kv PagedKVCache = llm.NewPagedKVCache(n_layers, n_kv, head_dim, 8, 64)
-	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(8)
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(n_layers, n_kv, head_dim, 8, 64)
+	var rcache llm.RadixPrefixCache = llm.NewRadixPrefixCache(8)
 
 	var lfd i64 = -1
 	var pipe_mode bool = (port < 0)
@@ -451,7 +451,7 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						}
 
 						// 1. Match shared prefix via RadixPrefixCache -> skip recomputing cached pages!
-						var seq SeqKVTable = llm.NewSeqKv(req_count)
+						var seq llm.SeqKVTable = llm.NewSeqKv(req_count)
 						matched := llm.RadixMatchPrefix(mut rcache, mut kv, mut seq, clamped)
 						var suffix []i64 = make([]i64, len(clamped) - matched)
 						var si i64 = 0
@@ -470,10 +470,10 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 							_ = net.write(wfd, http_sse_headers())
 							streamed = true
 						}
-						var fsm GrammarFSM = llm.NewJSONObjectFsm(6)
+						var fsm llm.GrammarFSM = llm.NewJSONObjectFsm(6)
 						var out_ids []i64 = make([]i64, 0)
 						var rng i64 = seed
-						sp := SamplingParams{Temperature: 0.0, TopK: 1, Seed: seed, MaxTokens: max_toks}
+						sp := llm.SamplingParams{Temperature: 0.0, TopK: 1, Seed: seed, MaxTokens: max_toks}
 						var cur_pos i64 = len(clamped)
 						var step i64 = 0
 						for step < max_toks && cur_pos < cfg.MaxSeqLen {
@@ -552,8 +552,8 @@ func run_verify_infra(io IO, gpu GPU, clk Clock) i64 {
 	}
 
 	// 1. Token-by-token cold prefill baseline
-	var kv1 PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 32)
-	var seq1 SeqKVTable = llm.NewSeqKv(1)
+	var kv1 llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 32)
+	var seq1 llm.SeqKVTable = llm.NewSeqKv(1)
 	t0 := clk.now_ms()
 	var logits_tok []f32 = make([]f32, m.Cfg.VocabSize)
 	i = 0
@@ -565,9 +565,9 @@ func run_verify_infra(io IO, gpu GPU, clk Clock) i64 {
 	llm.ReleaseSeqKv(mut kv1, mut seq1)
 
 	// 2. Batched GEMM prefill (`model_forward_prefill`)
-	var kv2 PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 32)
-	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(8)
-	var seq2 SeqKVTable = llm.NewSeqKv(2)
+	var kv2 llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 32)
+	var rcache llm.RadixPrefixCache = llm.NewRadixPrefixCache(8)
+	var seq2 llm.SeqKVTable = llm.NewSeqKv(2)
 	t1 := clk.now_ms()
 	logits_batch := llm.ModelForwardPrefill(gpu, m, mut kv2, mut seq2, prompt, 0)
 	dt_batch := clk.now_ms() - t1
@@ -575,7 +575,7 @@ func run_verify_infra(io IO, gpu GPU, clk Clock) i64 {
 	llm.ReleaseSeqKv(mut kv2, mut seq2)
 
 	// 3. Warm Radix Prefix Cache hit: 24/32 tokens served from cache, only 8-token suffix prefilled!
-	var seq3 SeqKVTable = llm.NewSeqKv(3)
+	var seq3 llm.SeqKVTable = llm.NewSeqKv(3)
 	matched := llm.RadixMatchPrefix(mut rcache, mut kv2, mut seq3, prompt)
 	var suf []i64 = make([]i64, len(prompt) - matched)
 	i = 0
@@ -682,7 +682,7 @@ func run_verify_metal_qlora(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 		i++
 	}
 	q8_head := llm.QuantizeF32ToQ80(base_f32, 64, 128)
-	var qt QLoRATrainer = llm.NewQLoRATrainer(q8_head, 4, 8.0, 0.05, 2026)
+	var qt llm.QLoRATrainer = llm.NewQLoRATrainer(q8_head, 4, 8.0, 0.05, 2026)
 
 	var h_batch []f32 = make([]f32, 4 * 128)
 	var targets []i64 = make([]i64, 4)
@@ -745,13 +745,13 @@ func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 		" heads=" + i64_to_str(cfg.NHeads) + "/" + i64_to_str(cfg.NKvHeads) +
 		" vocab=" + i64_to_str(cfg.VocabSize) + " load_ms=" + i64_to_str(dt_load))
 
-	var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 16, 48)
-	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(16)
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 16, 48)
+	var rcache llm.RadixPrefixCache = llm.NewRadixPrefixCache(16)
 
 	sys_p := "You are Aion, a concise AI assistant running natively in zero-GC compiled code with formal verification."
 	t_cold := clk.now_ms()
 	toks1 := llm.BuildQwen3ChatTokens(p2id, sys_p, "What is 6 multiplied by 7? Answer briefly.")
-	var s1 SeqKVTable = llm.NewSeqKv(1)
+	var s1 llm.SeqKVTable = llm.NewSeqKv(1)
 	m1 := llm.RadixMatchPrefix(mut rcache, mut kv, mut s1, toks1)
 	var logits1 []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut s1, toks1[m1 : len(toks1)], m1)
 	_ = llm.RadixInsertPrefix(mut rcache, mut kv, s1, toks1)
@@ -785,7 +785,7 @@ func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	// Warm turn 2: shares identical system prompt -> RadixPrefixCache skips cached pages!
 	t_warm := clk.now_ms()
 	toks2 := llm.BuildQwen3ChatTokens(p2id, sys_p, "Name the capital of Japan in one word.")
-	var s2 SeqKVTable = llm.NewSeqKv(2)
+	var s2 llm.SeqKVTable = llm.NewSeqKv(2)
 	m2 := llm.RadixMatchPrefix(mut rcache, mut kv, mut s2, toks2)
 	var logits2 []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut s2, toks2[m2 : len(toks2)], m2)
 	_ = llm.RadixInsertPrefix(mut rcache, mut kv, s2, toks2)
@@ -852,8 +852,8 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	dt_load := clk.now_ms() - t0
 	cfg := m.Cfg
 	model_hash := llm.QwenModelCommitment(m)
-	var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 16, 64)
-	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(16)
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 16, 64)
+	var rcache llm.RadixPrefixCache = llm.NewRadixPrefixCache(16)
 
 	lfd := net.listen(port)
 	if lfd < 0 {
@@ -1027,7 +1027,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						_ = llm.RadixEvictLru(mut rcache, mut kv, need_pages - llm.KvFreeBlocks(kv))
 					}
 
-					var seq SeqKVTable = llm.NewSeqKv(req_count)
+					var seq llm.SeqKVTable = llm.NewSeqKv(req_count)
 					matched := llm.RadixMatchPrefix(mut rcache, mut kv, mut seq, toks)
 					var logits []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut seq, toks[matched : len(toks)], matched)
 					_ = llm.RadixInsertPrefix(mut rcache, mut kv, seq, toks)
@@ -1038,7 +1038,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						_ = net.write(cfd, "data: {\"id\":\"aion-" + i64_to_str(req_count) + "\",\"cached_prefix_tokens\":" + i64_to_str(matched) + ",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}]}\n\n")
 						streamed = true
 					}
-					var fsm GrammarFSM = llm.NewJSONObjectFsm(6)
+					var fsm llm.GrammarFSM = llm.NewJSONObjectFsm(6)
 					var out_ids []i64 = make([]i64, 0)
 					var cur_pos i64 = len(toks)
 					var step i64 = 0

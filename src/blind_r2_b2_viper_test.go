@@ -326,8 +326,8 @@ func oob_imported() i64 {
 	if err != nil {
 		t.Fatalf("emitViper: %v", err)
 	}
-	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_Pick") {
-		t.Fatalf("expected __iface_refines_Picker_Bad_Pick for imported struct Bad implementing local Picker\nVPR:\n%s", emitted.Source)
+	if !strings.Contains(emitted.Source, "__iface_refines_Picker_Bad_in_dep_Pick") {
+		t.Fatalf("expected __iface_refines_Picker_Bad_in_dep_Pick for imported struct Bad implementing local Picker\nVPR:\n%s", emitted.Source)
 	}
 	if !hasLiveNativeSilicon(t) {
 		return

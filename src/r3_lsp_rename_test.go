@@ -336,7 +336,6 @@ func TestRenameRefusalsAcrossFiles(t *testing.T) {
 		}
 		return m
 	}
-	typeA, typeB := "package util\ntype Item struct { n i64 }\n", "package other\ntype Thing struct { N i64 }\nfunc Mk() Thing { return Thing{N: 1} }\n"
 	cases := []struct {
 		name         string
 		tree         map[string]string
@@ -351,9 +350,6 @@ func TestRenameRefusalsAcrossFiles(t *testing.T) {
 			"util/util.ao", "Double(x", "Twice", "syntax error"},
 		{"broken importer uses it", with(map[string]string{"app.ao": "package main\nimport \"./util\"\nfunc main() i64 { return util.Double( }\n"}),
 			"util/util.ao", "Double(x", "Twice", "syntax error"},
-		{"type of another package in the same program", with(map[string]string{"util/item.ao": typeA, "other/other.ao": typeB,
-			"both.ao": "package main\nimport \"./util\"\nimport \"./other\"\nfunc main() i64 { return util.Double(other.Mk().N) }\n"}),
-			"util/item.ao", "Item", "Thing", "already exists"},
 		{"import name", with(map[string]string{"two.ao": "package main\nimport \"./util\"\nfunc main() i64 {\n    q := 2\n    return util.Double(q)\n}\n"}),
 			"two.ao", "q := 2", "util", "import"},
 	}

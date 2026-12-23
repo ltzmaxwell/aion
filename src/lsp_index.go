@@ -628,7 +628,7 @@ func (ws *LSPWorkspace) rebuildPackageForFileLocked(absPath string) {
 		}
 		for impName, impDir := range otherPkg.ImportDirs {
 			if impDir == pkg.Dir {
-				otherPkg.ImportsByName[impName] = pkg
+				otherPkg.ImportsByName[impName] = pkg.fromOutside()
 				ws.analyzePackageLocked(otherPkg)
 				break
 			}
@@ -938,206 +938,203 @@ func (ws *LSPWorkspace) linkPackageImportsLocked(pkg *LSPPackage) {
 			}
 		}
 		if depPkg != nil {
-			pkg.ImportsByName[imp.Name] = depPkg
+			pkg.ImportsByName[imp.Name] = depPkg.fromOutside()
 		}
 	}
 }
 
 // Package lookup helpers (current package + direct & transitive imports)
 
-func (pkg *LSPPackage) lookupStruct(name string) *SymDef {
-	if sd, ok := pkg.Structs[name]; ok {
-		return sd
+// lookup finds a name of the type `T` of pkg or `dep.T` of a package it is built with.
+func (pkg *LSPPackage) lookup(typeName string, get func(p *LSPPackage, base string) *SymDef) *SymDef {
+	dep, base, qualified := strings.Cut(typeName, ".")
+	if !qualified {
+		return get(pkg, typeName)
+	}
+	if p := pkg.ImportsByName[dep]; p != nil {
+		return get(p, base)
 	}
 	visited := map[string]bool{pkg.Key: true}
 	var walk func(p *LSPPackage) *SymDef
 	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
+		for name, d := range p.ImportsByName {
+			if visited[d.Key] {
 				continue
 			}
-			visited[dep.Key] = true
-			if sd, ok := dep.Structs[name]; ok {
-				return sd
+			visited[d.Key] = true
+			if name == dep {
+				return get(d, base)
 			}
-			if sd := walk(dep); sd != nil {
-				return sd
+			if def := walk(d); def != nil {
+				return def
 			}
 		}
 		return nil
 	}
 	return walk(pkg)
+}
+
+func (pkg *LSPPackage) lookupStruct(name string) *SymDef {
+	return pkg.lookup(name, func(p *LSPPackage, t string) *SymDef { return p.Structs[t] })
 }
 
 func (pkg *LSPPackage) lookupField(structName, fieldName string) *SymDef {
-	if fd, ok := pkg.Fields[structName+"."+fieldName]; ok {
-		return fd
-	}
-	visited := map[string]bool{pkg.Key: true}
-	var walk func(p *LSPPackage) *SymDef
-	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
-				continue
-			}
-			visited[dep.Key] = true
-			if fd, ok := dep.Fields[structName+"."+fieldName]; ok {
-				return fd
-			}
-			if fd := walk(dep); fd != nil {
-				return fd
-			}
-		}
-		return nil
-	}
-	return walk(pkg)
+	return pkg.lookup(structName, func(p *LSPPackage, t string) *SymDef { return p.Fields[t+"."+fieldName] })
 }
 
 func (pkg *LSPPackage) lookupEnum(name string) *SymDef {
-	if ed, ok := pkg.Enums[name]; ok {
-		return ed
-	}
-	visited := map[string]bool{pkg.Key: true}
-	var walk func(p *LSPPackage) *SymDef
-	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
-				continue
-			}
-			visited[dep.Key] = true
-			if ed, ok := dep.Enums[name]; ok {
-				return ed
-			}
-			if ed := walk(dep); ed != nil {
-				return ed
-			}
-		}
-		return nil
-	}
-	return walk(pkg)
+	return pkg.lookup(name, func(p *LSPPackage, t string) *SymDef { return p.Enums[t] })
 }
 
 func (pkg *LSPPackage) lookupVariant(enumName, varName string) *SymDef {
-	if vd, ok := pkg.Variants[enumName+"."+varName]; ok {
-		return vd
-	}
-	visited := map[string]bool{pkg.Key: true}
-	var walk func(p *LSPPackage) *SymDef
-	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
-				continue
-			}
-			visited[dep.Key] = true
-			if vd, ok := dep.Variants[enumName+"."+varName]; ok {
-				return vd
-			}
-			if vd := walk(dep); vd != nil {
-				return vd
-			}
-		}
-		return nil
-	}
-	return walk(pkg)
+	return pkg.lookup(enumName, func(p *LSPPackage, t string) *SymDef { return p.Variants[t+"."+varName] })
 }
 
 func (pkg *LSPPackage) lookupInterface(name string) *SymDef {
-	if id, ok := pkg.Interfaces[name]; ok {
-		return id
-	}
-	visited := map[string]bool{pkg.Key: true}
-	var walk func(p *LSPPackage) *SymDef
-	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
-				continue
-			}
-			visited[dep.Key] = true
-			if id, ok := dep.Interfaces[name]; ok {
-				return id
-			}
-			if id := walk(dep); id != nil {
-				return id
-			}
-		}
-		return nil
-	}
-	return walk(pkg)
+	return pkg.lookup(name, func(p *LSPPackage, t string) *SymDef { return p.Interfaces[t] })
 }
 
 func (pkg *LSPPackage) lookupIfaceMethod(ifaceName, methName string) *SymDef {
-	if md, ok := pkg.IfaceMethods[ifaceName+"."+methName]; ok {
-		return md
-	}
-	visited := map[string]bool{pkg.Key: true}
-	var walk func(p *LSPPackage) *SymDef
-	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
-				continue
-			}
-			visited[dep.Key] = true
-			if md, ok := dep.IfaceMethods[ifaceName+"."+methName]; ok {
-				return md
-			}
-			if md := walk(dep); md != nil {
-				return md
-			}
-		}
-		return nil
-	}
-	return walk(pkg)
+	return pkg.lookup(ifaceName, func(p *LSPPackage, t string) *SymDef { return p.IfaceMethods[t+"."+methName] })
 }
 
 func (pkg *LSPPackage) lookupMethod(typeName, methName string) *SymDef {
-	tryPkg := func(p *LSPPackage) *SymDef {
-		if fn, ok := p.Funcs[typeName+"."+methName]; ok {
+	return pkg.lookup(typeName, func(p *LSPPackage, t string) *SymDef {
+		if fn, ok := p.Funcs[t+"."+methName]; ok {
 			return fn
 		}
-		if fn, ok := p.Funcs["Ref_"+typeName+"."+methName]; ok {
-			return fn
-		}
-		return nil
-	}
-	if fn := tryPkg(pkg); fn != nil {
-		return fn
-	}
-	visited := map[string]bool{pkg.Key: true}
-	var walk func(p *LSPPackage) *SymDef
-	walk = func(p *LSPPackage) *SymDef {
-		for _, dep := range p.ImportsByName {
-			if visited[dep.Key] {
-				continue
-			}
-			visited[dep.Key] = true
-			if fn := tryPkg(dep); fn != nil {
-				return fn
-			}
-			if fn := walk(dep); fn != nil {
-				return fn
-			}
-		}
-		return nil
-	}
-	return walk(pkg)
+		return p.Funcs["Ref_"+t+"."+methName]
+	})
 }
 
-func (pkg *LSPPackage) methodsForType(typeName string) []*SymDef {
-	var out []*SymDef
-	seen := map[string]bool{}
-	collect := func(p *LSPPackage) {
-		for _, m := range p.MethodsByType[typeName] {
-			if !seen[m.Name] {
-				seen[m.Name] = true
-				out = append(out, m)
-			}
+func (pkg *LSPPackage) lookupType(name string) *SymDef {
+	if sd := pkg.lookupStruct(name); sd != nil {
+		return sd
+	}
+	if ed := pkg.lookupEnum(name); ed != nil {
+		return ed
+	}
+	return pkg.lookupInterface(name)
+}
+
+func (pkg *LSPPackage) methodsForType(typeName string) (out []*SymDef) {
+	pkg.lookup(typeName, func(p *LSPPackage, t string) *SymDef {
+		out = p.MethodsByType[t]
+		return nil
+	})
+	return out
+}
+
+// fromOutside is pkg as its importers see it: its own types are called `pkg.T`.
+func (pkg *LSPPackage) fromOutside() *LSPPackage {
+	out := *pkg
+	made := map[*SymDef]*SymDef{}
+	seen := func(d *SymDef) *SymDef {
+		if made[d] == nil {
+			made[d] = pkg.outsideDef(d)
+		}
+		return made[d]
+	}
+	for _, m := range []*map[string]*SymDef{&out.Funcs, &out.Structs, &out.Fields, &out.Enums, &out.Variants, &out.Interfaces, &out.IfaceMethods, &out.Consts} {
+		in := *m
+		*m = make(map[string]*SymDef, len(in))
+		for name, d := range in {
+			(*m)[name] = seen(d)
 		}
 	}
-	collect(pkg)
-	for _, dep := range pkg.ImportsByName {
-		collect(dep)
+	out.MethodsByType = make(map[string][]*SymDef, len(pkg.MethodsByType))
+	for t, ds := range pkg.MethodsByType {
+		for _, d := range ds {
+			out.MethodsByType[t] = append(out.MethodsByType[t], seen(d))
+		}
 	}
-	return out
+	return &out
+}
+
+func (pkg *LSPPackage) outsideDef(d *SymDef) *SymDef {
+	c := *d
+	var params []string
+	ty := func(t TypeRef) TypeRef { return pkg.outsideType(t, params) }
+	types := func(in []TypeRef) (out []TypeRef) {
+		for _, t := range in {
+			out = append(out, ty(t))
+		}
+		return out
+	}
+	ps := func(in []Param) (out []Param) {
+		for _, p := range in {
+			p.Type = ty(p.Type)
+			out = append(out, p)
+		}
+		return out
+	}
+	method := func(m IfaceMethod) IfaceMethod {
+		m.Params, m.RetType, m.RetTypes = ps(m.Params), ty(m.RetType), types(m.RetTypes)
+		return m
+	}
+	switch {
+	case d.FnDecl != nil:
+		fn := *d.FnDecl
+		params = fn.TypeParams
+		fn.Params, fn.RetType, fn.RetTypes = ps(fn.Params), ty(fn.RetType), types(fn.RetTypes)
+		c.FnDecl = &fn
+	case d.StructDecl != nil:
+		sd := *d.StructDecl
+		params = sd.TypeParams
+		sd.Fields = slices.Clone(sd.Fields)
+		for i := range sd.Fields {
+			sd.Fields[i].Type = ty(sd.Fields[i].Type)
+		}
+		c.StructDecl = &sd
+	case d.EnumDecl != nil:
+		ed := *d.EnumDecl
+		params = ed.TypeParams
+		ed.Variants = slices.Clone(ed.Variants)
+		for i := range ed.Variants {
+			ed.Variants[i].Type = ty(ed.Variants[i].Type)
+		}
+		c.EnumDecl = &ed
+	case d.IfaceMeth != nil:
+		m := method(*d.IfaceMeth)
+		c.IfaceMeth = &m
+	case d.IfaceDecl != nil:
+		id := *d.IfaceDecl
+		id.Methods = slices.Clone(id.Methods)
+		for i := range id.Methods {
+			id.Methods[i] = method(id.Methods[i])
+		}
+		c.IfaceDecl = &id
+	case d.Kind == SymField && pkg.Structs[d.Container] != nil:
+		params = pkg.Structs[d.Container].StructDecl.TypeParams
+	}
+	c.Type = ty(d.Type)
+	return &c
+}
+
+func (pkg *LSPPackage) outsideType(t TypeRef, params []string) TypeRef {
+	some := func(in []*TypeRef) (out []*TypeRef) {
+		for _, p := range in {
+			q := pkg.outsideType(*p, params)
+			out = append(out, &q)
+		}
+		return out
+	}
+	list := func(in []TypeRef) (out []TypeRef) {
+		for _, p := range in {
+			out = append(out, pkg.outsideType(p, params))
+		}
+		return out
+	}
+	if !slices.Contains(params, t.Name) && !strings.Contains(t.Name, ".") && pkg.lookupType(t.Name) != nil {
+		t.Name = pkg.Name + "." + t.Name
+	}
+	t.Inner, t.TypeArgs, t.FnParams = some(t.Inner), list(t.TypeArgs), list(t.FnParams)
+	if t.FnRet != nil {
+		ret := pkg.outsideType(*t.FnRet, params)
+		t.FnRet = &ret
+	}
+	t.DType = innerKey(t)
+	return t
 }
 
 // Per-file AST semantic analyzer
@@ -1539,20 +1536,25 @@ func (a *fileAnalyzer) walkTypeRef(tr TypeRef) {
 		a.addOcc(SymOcc{Span: tr.Span, SymID: "cap:" + tr.Name, Name: tr.Name, Type: tr, Resolved: true})
 		return
 	}
-	if sd := a.pkg.lookupStruct(tr.Name); sd != nil {
-		a.addOcc(SymOcc{Span: tr.Span, SymID: sd.ID, Name: tr.Name, Type: TypeRef{Name: sd.Name}, Resolved: true})
-		return
-	}
-	if ed := a.pkg.lookupEnum(tr.Name); ed != nil {
-		a.addOcc(SymOcc{Span: tr.Span, SymID: ed.ID, Name: tr.Name, Type: TypeRef{Name: ed.Name}, Resolved: true})
-		return
-	}
-	if id := a.pkg.lookupInterface(tr.Name); id != nil {
-		a.addOcc(SymOcc{Span: tr.Span, SymID: id.ID, Name: tr.Name, Type: TypeRef{Name: id.Name}, Resolved: true})
+	if def := a.pkg.lookupType(tr.Name); def != nil {
+		a.typeOcc(def, tr.Name, tr.Span, tr.MemberSpan)
 		return
 	}
 	if b, ok := a.ws.builtins[tr.Name]; ok {
 		a.addOcc(SymOcc{Span: tr.Span, SymID: b.ID, Name: tr.Name, Type: tr, Resolved: true})
+	}
+}
+
+// typeOcc records the name of the type def, written `T` or `pkg.T`.
+func (a *fileAnalyzer) typeOcc(def *SymDef, name string, sp, member Span) {
+	if pkg, base, ok := strings.Cut(name, "."); ok {
+		if dep := a.pkg.ImportsByName[pkg]; dep != nil {
+			a.addOcc(SymOcc{Span: sp, SymID: "import:" + dep.Dir, Name: pkg, Resolved: true})
+		}
+		name, sp = base, member
+	}
+	if sp.Line > 0 {
+		a.addOcc(SymOcc{Span: sp, SymID: def.ID, Name: name, Type: def.Type, Resolved: true})
 	}
 }
 
@@ -1709,15 +1711,13 @@ func (a *fileAnalyzer) walkStmt(st Stmt) {
 			if arm.EnumName != "" {
 				if e2 := a.pkg.lookupEnum(arm.EnumName); e2 != nil {
 					armEd = e2
-					if arm.EnumSpan.Line > 0 {
-						a.addOcc(SymOcc{Span: arm.EnumSpan, SymID: e2.ID, Name: arm.EnumName, Type: TypeRef{Name: e2.Name}, Resolved: true})
-					}
+					a.typeOcc(e2, arm.EnumName, arm.EnumSpan, arm.EnumMemberSpan)
 				}
 			}
 			var payloadTy TypeRef
 			if armEd != nil && !arm.Wildcard && arm.Variant != "" {
-				if vd := a.pkg.lookupVariant(armEd.Name, arm.Variant); vd != nil && arm.VariantSpan.Line > 0 {
-					a.addOcc(SymOcc{Span: arm.VariantSpan, SymID: vd.ID, Name: arm.Variant, Type: TypeRef{Name: armEd.Name}, Resolved: true})
+				if vd := a.pkg.lookupVariant(armEd.Type.Name, arm.Variant); vd != nil && arm.VariantSpan.Line > 0 {
+					a.addOcc(SymOcc{Span: arm.VariantSpan, SymID: vd.ID, Name: arm.Variant, Type: armEd.Type, Resolved: true})
 				}
 				if armEd.EnumDecl != nil {
 					for _, v := range armEd.EnumDecl.Variants {
@@ -1948,8 +1948,8 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			}
 			// Check if X is an Enum (`MyEnum.Variant`)
 			if ed := a.pkg.lookupEnum(id.Name); ed != nil {
-				a.addOcc(SymOcc{Span: id.Span, SymID: ed.ID, Name: id.Name, Type: ed.Type, Resolved: true})
-				if vd := a.pkg.lookupVariant(ed.Name, ex.Field); vd != nil {
+				a.typeOcc(ed, id.Name, id.Span, id.MemberSpan)
+				if vd := a.pkg.lookupVariant(ed.Type.Name, ex.Field); vd != nil {
 					a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: vd.ID, Name: ex.Field, Type: ed.Type, Resolved: true})
 				}
 				return ed.Type
@@ -1957,6 +1957,10 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		}
 		xt := a.walkExpr(ex.X)
 		sn := unwrapRefTypeName(xt)
+		if vd := a.pkg.lookupVariant(sn, ex.Field); vd != nil { // `pkg.E.v`
+			a.addOcc(SymOcc{Span: ex.FieldSpan, SymID: vd.ID, Name: ex.Field, Type: vd.Type, Resolved: true})
+			return vd.Type
+		}
 		if sn != "" {
 			if fd := a.pkg.lookupField(sn, ex.Field); fd != nil {
 				ty := fd.Type
@@ -1995,14 +1999,14 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 		}
 		for _, fld := range ex.Fields {
 			if sd != nil && fld.Name != "" && fld.NameSpan.Line > 0 {
-				if fd := a.pkg.lookupField(sd.Name, fld.Name); fd != nil {
+				if fd := a.pkg.lookupField(sd.Type.Name, fld.Name); fd != nil {
 					a.addOcc(SymOcc{Span: fld.NameSpan, SymID: fd.ID, Name: fld.Name, IsWrite: true, Type: fd.Type, Resolved: true})
 				}
 			}
 			a.walkExpr(fld.Value)
 		}
 		if sd != nil {
-			return TypeRef{Name: sd.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
+			return TypeRef{Name: sd.Type.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
 		}
 		return TypeRef{Name: ex.TypeName, Span: ex.Span}
 
@@ -2127,51 +2131,33 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 					a.addOcc(SymOcc{Span: msp, SymID: fn.ID, Name: rhs, IsCall: true, Type: ret, Resolved: true})
 					return ret
 				}
+				if e, v, ok := strings.Cut(rhs, "."); ok { // `pkg.E.v(…)`
+					if vd := dep.Variants[e+"."+v]; vd != nil {
+						a.typeOcc(dep.Enums[e], lhs+"."+e, ex.Span, a.doc.Toks.after(ex.Span, 2))
+						a.addOcc(SymOcc{Span: msp, SymID: vd.ID, Name: v, Type: vd.Type, Resolved: true})
+						return TypeRef{Name: vd.Type.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
+					}
+				}
 				return TypeRef{}
 			}
 			// 2. Enum variant constructor: `Result.Ok(val)`
 			if ed := a.pkg.lookupEnum(lhs); ed != nil {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: ed.ID, Name: lhs, Type: ed.Type, Resolved: true})
-				if vd := a.pkg.lookupVariant(ed.Name, rhs); vd != nil {
+				if vd := a.pkg.lookupVariant(ed.Type.Name, rhs); vd != nil {
 					a.addOcc(SymOcc{Span: msp, SymID: vd.ID, Name: rhs, Type: ed.Type, Resolved: true})
 				}
-				return TypeRef{Name: ed.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
+				return TypeRef{Name: ed.Type.Name, TypeArgs: ex.TypeArgs, Span: ex.Span}
 			}
 			// 3. Method call on variable: `v.deposit(10)` / `os.dir(".")`
 			if def := local; def != nil {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: def.ID, Name: lhs, Type: def.Type, Resolved: true})
-				if isCapType(def.Type.Name) {
-					key := def.Type.Name + "." + rhs
-					if cm, ok := a.ws.capMeths[key]; ok {
-						a.addOcc(SymOcc{Span: msp, SymID: cm.ID, Name: rhs, IsCall: true, Type: cm.Type, Resolved: true})
-						return cm.Type
-					}
-					if spec, ok := capMethodLookup(def.Type.Name, rhs, ex.Span); ok {
-						return spec.ret
-					}
-					return TypeRef{}
-				}
-				if iface := a.pkg.lookupInterface(def.Type.Name); iface != nil {
-					if im := a.pkg.lookupIfaceMethod(iface.Name, rhs); im != nil {
-						a.addOcc(SymOcc{Span: msp, SymID: im.ID, Name: rhs, IsCall: true, Type: im.Type, Resolved: true})
-						return im.Type
-					}
-				}
-				sn := unwrapRefTypeName(def.Type)
-				if mfn := a.pkg.lookupMethod(sn, rhs); mfn != nil {
-					ret := callResultType(mfn, def.Type, ex.TypeArgs)
-					a.addOcc(SymOcc{Span: msp, SymID: mfn.ID, Name: rhs, IsCall: true, Type: ret, Resolved: true})
-					return ret
-				}
-				// A call through a field that holds a function.
-				if fd := a.pkg.lookupField(sn, rhs); fd != nil {
-					a.addOcc(SymOcc{Span: msp, SymID: fd.ID, Name: rhs, IsCall: true, Type: fd.Type, Resolved: true})
-					if fd.Type.FnRet != nil {
-						return *fd.Type.FnRet
-					}
-				}
+				return a.methodCall(ex, def.Type, rhs, msp)
 			}
 			return TypeRef{}
+		}
+
+		if name, ok := strings.CutPrefix(ex.Callee, "."); ok && len(argTypes) > 0 { // `a.b.m()`
+			return a.methodCall(ex, argTypes[0], name, ex.MemberSpan)
 		}
 
 		// Unqualified call: a local wins over a package func, which wins over a builtin
@@ -2219,6 +2205,37 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			return ret
 		}
 		return TypeRef{}
+	}
+	return TypeRef{}
+}
+
+// methodCall records the call of the method (or function field) name on a value of type recv.
+func (a *fileAnalyzer) methodCall(ex *CallExpr, recv TypeRef, name string, sp Span) TypeRef {
+	call := func(def *SymDef, ty TypeRef) TypeRef {
+		a.addOcc(SymOcc{Span: sp, SymID: def.ID, Name: name, IsCall: true, Type: ty, Resolved: true})
+		return ty
+	}
+	if isCapType(recv.Name) {
+		if cm, ok := a.ws.capMeths[recv.Name+"."+name]; ok {
+			return call(cm, cm.Type)
+		}
+		if spec, ok := capMethodLookup(recv.Name, name, ex.Span); ok {
+			return spec.ret
+		}
+		return TypeRef{}
+	}
+	if im := a.pkg.lookupIfaceMethod(recv.Name, name); im != nil {
+		return call(im, im.Type)
+	}
+	sn := unwrapRefTypeName(recv)
+	if mfn := a.pkg.lookupMethod(sn, name); mfn != nil {
+		return call(mfn, callResultType(mfn, recv, ex.TypeArgs))
+	}
+	if fd := a.pkg.lookupField(sn, name); fd != nil {
+		call(fd, fd.Type)
+		if fd.Type.FnRet != nil {
+			return *fd.Type.FnRet
+		}
 	}
 	return TypeRef{}
 }

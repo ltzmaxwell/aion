@@ -721,7 +721,7 @@ func formatCheckFailC(kind CheckKind, args ...any) string {
 	if len(args) > 0 {
 		msg = fmt.Sprintf(msg, args...)
 	}
-	return fmt.Sprintf("aion_fail(%s)", cStrLit(msg))
+	return fmt.Sprintf("aion_fail(%s)", cStrLit(sourceNames(msg)))
 }
 
 // isCastBuiltin reports whether callee is a scalar numeric conversion builtin.

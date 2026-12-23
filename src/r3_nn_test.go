@@ -52,11 +52,11 @@ func TestNNShapeErrors(t *testing.T) {
 			dir := writeTree(t, map[string]string{"m.ao": `package main
 import "` + nnPackages(t) + `/nn"
 func full(n i64) []f32 { return make([]f32, n) }
-func c(mut t Tape, r i64, k i64) i64 { return nn.ConstTensor(mut t, r, k, full(r * k)) }
+func c(mut t nn.Tape, r i64, k i64) i64 { return nn.ConstTensor(mut t, r, k, full(r * k)) }
 func main(os OS) {
 	gpu := os.gpu()
 	_ = gpu.is_available()
-	var t Tape = nn.NewTape()
+	var t nn.Tape = nn.NewTape()
 	` + tc.stmt + `
 	io := os.io()
 	io.println("no error")
@@ -83,7 +83,7 @@ func raw(gpu GPU, nh i64, nkv i64) i64 {
 }
 func main(os OS) {
 	gpu := os.gpu()
-	var t Tape = nn.NewTape()
+	var t nn.Tape = nn.NewTape()
 	` + call + `
 }
 `

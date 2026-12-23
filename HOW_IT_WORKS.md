@@ -251,7 +251,7 @@ A kernel that breaks a rule is replaced by an error with the line and the reason
 The compiler has no built-in derivatives. [`packages/nn`](packages/nn/) is an ordinary Aion package: it records each operation of the forward pass on a list (the *tape*), then walks the list backwards to get the gradient of every parameter. One training step from [`apps/aion-nn-demo/main.ao`](apps/aion-nn-demo/main.ao):
 
 ```aion
-var tape Tape = nn.NewTape()
+var tape nn.Tape = nn.NewTape()
 x := nn.ConstTensor(mut tape, 4, 2, xs)
 h := nn.Silu(mut tape, nn.LinearFwd(mut tape, gpu, ps, fc1, x))
 pred := nn.LinearFwd(mut tape, gpu, ps, fc2, h)

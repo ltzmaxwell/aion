@@ -11,7 +11,7 @@ func key_name(i i64) str {
 
 func main() i64 {
     // Insert 25 keys in a scrambled order triggering LL, RR, LR, RL rotations.
-    var root Ref[AvlNode] = nil
+    var root Ref[avl.AvlNode] = nil
     var i i64 = 0
     for i < 25 {
         idx := (i * 11 + 3) % 25
@@ -63,7 +63,7 @@ func main() i64 {
     print_str("proof_k07=" + i64_to_str(ver7) + " proof_k22=" + i64_to_str(ver22) + " proof_tamper_val=" + i64_to_str(bad_val) + " proof_tamper_root=" + i64_to_str(bad_root) + "\n")
 
     // Deletion preserving AVL balance & Merkle proofs
-    var v3 Ref[AvlNode] = avl.Remove(v2, "k00")
+    var v3 Ref[avl.AvlNode] = avl.Remove(v2, "k00")
     v3 = avl.Remove(v3, "k12")
     v3 = avl.Remove(v3, "k24")
     _, found12 := avl.Get(v3, "k12")

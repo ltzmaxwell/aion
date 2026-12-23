@@ -138,42 +138,42 @@ func checkBox(t *testing.T, decls, body string) *Diagnostic {
 }
 
 func TestPrivateNamesStayInTheirPackage(t *testing.T) {
-	const open = "    var b LogBox = box.Open(dir)\n"
-	const bag = "    var b Bag = box.NewBag(dir)\n"
+	const open = "    var b box.LogBox = box.Open(dir)\n"
+	const bag = "    var b box.Bag = box.NewBag(dir)\n"
 	for _, c := range []struct{ name, decls, body, want string }{
-		{"read a field", "", open + "    _ = b.d", `field "d" of LogBox is private to package "box"`},
-		{"copy a field out", "", open + "    var stolen Dir = b.d\n    out.println(i64_to_str(b.Written))", `field "d" of LogBox`},
-		{"write a field", "", open + "    b.d = dir", `field "d" of LogBox`},
-		{"set a field by name", "", "    b := LogBox{d: dir, Written: 0}", `field "d" of LogBox`},
-		{"set a field by place", "", "    b := LogBox{dir, 0}", `field "d" of LogBox`},
-		{"field through with", "", open + "    with mut v := b { v.d = dir }", `field "d" of LogBox`},
-		{"element read", "", bag + "    out.println(i64_to_str(b.items[0]))", `field "items" of Bag`},
-		{"element write", "", bag + "    b.items[0] = 1", `field "items" of Bag`},
-		{"element add", "", bag + "    b.items[0] += 1", `field "items" of Bag`},
-		{"slice of a field", "", bag + "    s := b.items[0:1]", `field "items" of Bag`},
-		{"push to a field", "", bag + "    push(mut b.items, 1)", `field "items" of Bag`},
-		{"map field", "", bag + "    map_set(mut b.m, \"k\", 1)", `field "m" of Bag`},
-		{"length of a field", "", bag + "    out.println(i64_to_str(len(b.items)))", `field "items" of Bag`},
-		{"read through a private one", "", bag + "    out.println(i64_to_str(b.inner.Written))", `field "inner" of Bag`},
-		{"method of a private field", "", bag + "    out.println(i64_to_str(b.inner.Flush()))", `field "inner" of Bag`},
-		{"call a function field", "", bag + "    out.println(i64_to_str(b.call(1)))", `field "call" of Bag`},
-		{"with on a private field", "", bag + "    with mut v := b.inner { v.Written = 1 }", `field "inner" of Bag`},
-		{"add to a field", "", open + "    b.d = b.d", `field "d" of LogBox`},
-		{"field in a deferred call", "", bag + "    defer push(mut b.items, 1)", `field "items" of Bag`},
-		{"field in ghost code", "", bag + "    ghost { ghost var g i64 = len(b.items) }", `field "items" of Bag`},
-		{"field in an assertion", "", bag + "    proof_assert(len(b.items) >= 0)", `field "items" of Bag`},
-		{"field in a loop rule", "", bag + "    var i i64 = 0\n    for i < 3\n        invariant len(b.items) >= 0\n    { i = i + 1 }", `field "items" of Bag`},
-		{"field in a struct rule", "type T struct { b Bag }\ninvariant (t) len(t.b.items) >= 0", "", `field "items" of Bag`},
-		{"field of a call", "", "    out.println(i64_to_str(len(box.NewBag(dir).items)))", `field "items" of Bag`},
-		{"method in a closure", "", open + "    f := func() i64 { return b.flush() }\n    out.println(i64_to_str(f()))", `method "flush" of LogBox`},
-		{"field in a closure", "", open + "    f := func() i64 { _ = b.d\n        return 1 }\n    out.println(i64_to_str(f()))", `field "d" of LogBox`},
-		{"field in a promise", "func g(p Pair[i64]) i64\n    ensures result == p.a\n{ return p.B }", "", `field "a" of Pair`},
-		{"field in my generic", "func g[T](p Pair[T]) T { return p.a }", "    out.println(i64_to_str(g[i64](box.MakePair(1, 2))))", `field "a" of Pair is`},
-		{"field of a private type", "", "    s := box.Make()\n    out.println(i64_to_str(s.n))", `field "n" of secret`},
-		{"method", "", open + "    out.println(i64_to_str(b.flush()))", `method "flush" of LogBox`},
-		{"method of a generic", "", "    p := box.MakePair(1, 2)\n    out.println(i64_to_str(p.first()))", `method "first" of Pair is`},
-		{"interface method", "func g(c Closer) i64 { return c.detach() }", "", `method "detach" of Closer`},
-		{"interface with a private method", "type T struct { x i64 }\nfunc (t T) Close() i64 { return 1 }\nfunc (t T) detach() i64 { return 1 }\nfunc g(c Closer) i64 { return c.Close() }", "    out.println(i64_to_str(g(T{x: 1})))", `method "detach" of Closer`},
+		{"read a field", "", open + "    _ = b.d", `field "d" of box.LogBox is private to package "box"`},
+		{"copy a field out", "", open + "    var stolen Dir = b.d\n    out.println(i64_to_str(b.Written))", `field "d" of box.LogBox`},
+		{"write a field", "", open + "    b.d = dir", `field "d" of box.LogBox`},
+		{"set a field by name", "", "    b := box.LogBox{d: dir, Written: 0}", `field "d" of box.LogBox`},
+		{"set a field by place", "", "    b := box.LogBox{dir, 0}", `field "d" of box.LogBox`},
+		{"field through with", "", open + "    with mut v := b { v.d = dir }", `field "d" of box.LogBox`},
+		{"element read", "", bag + "    out.println(i64_to_str(b.items[0]))", `field "items" of box.Bag`},
+		{"element write", "", bag + "    b.items[0] = 1", `field "items" of box.Bag`},
+		{"element add", "", bag + "    b.items[0] += 1", `field "items" of box.Bag`},
+		{"slice of a field", "", bag + "    s := b.items[0:1]", `field "items" of box.Bag`},
+		{"push to a field", "", bag + "    push(mut b.items, 1)", `field "items" of box.Bag`},
+		{"map field", "", bag + "    map_set(mut b.m, \"k\", 1)", `field "m" of box.Bag`},
+		{"length of a field", "", bag + "    out.println(i64_to_str(len(b.items)))", `field "items" of box.Bag`},
+		{"read through a private one", "", bag + "    out.println(i64_to_str(b.inner.Written))", `field "inner" of box.Bag`},
+		{"method of a private field", "", bag + "    out.println(i64_to_str(b.inner.Flush()))", `field "inner" of box.Bag`},
+		{"call a function field", "", bag + "    out.println(i64_to_str(b.call(1)))", `field "call" of box.Bag`},
+		{"with on a private field", "", bag + "    with mut v := b.inner { v.Written = 1 }", `field "inner" of box.Bag`},
+		{"add to a field", "", open + "    b.d = b.d", `field "d" of box.LogBox`},
+		{"field in a deferred call", "", bag + "    defer push(mut b.items, 1)", `field "items" of box.Bag`},
+		{"field in ghost code", "", bag + "    ghost { ghost var g i64 = len(b.items) }", `field "items" of box.Bag`},
+		{"field in an assertion", "", bag + "    proof_assert(len(b.items) >= 0)", `field "items" of box.Bag`},
+		{"field in a loop rule", "", bag + "    var i i64 = 0\n    for i < 3\n        invariant len(b.items) >= 0\n    { i = i + 1 }", `field "items" of box.Bag`},
+		{"field in a struct rule", "type T struct { b box.Bag }\ninvariant (t) len(t.b.items) >= 0", "", `field "items" of box.Bag`},
+		{"field of a call", "", "    out.println(i64_to_str(len(box.NewBag(dir).items)))", `field "items" of box.Bag`},
+		{"method in a closure", "", open + "    f := func() i64 { return b.flush() }\n    out.println(i64_to_str(f()))", `method "flush" of box.LogBox`},
+		{"field in a closure", "", open + "    f := func() i64 { _ = b.d\n        return 1 }\n    out.println(i64_to_str(f()))", `field "d" of box.LogBox`},
+		{"field in a promise", "func g(p box.Pair[i64]) i64\n    ensures result == p.a\n{ return p.B }", "", `field "a" of box.Pair`},
+		{"field in my generic", "func g[T](p box.Pair[T]) T { return p.a }", "    out.println(i64_to_str(g[i64](box.MakePair(1, 2))))", `field "a" of box.Pair is`},
+		{"field of a private type", "", "    s := box.Make()\n    out.println(i64_to_str(s.n))", `field "n" of box.secret`},
+		{"method", "", open + "    out.println(i64_to_str(b.flush()))", `method "flush" of box.LogBox`},
+		{"method of a generic", "", "    p := box.MakePair(1, 2)\n    out.println(i64_to_str(p.first()))", `method "first" of box.Pair is`},
+		{"interface method", "func g(c box.Closer) i64 { return c.detach() }", "", `method "detach" of box.Closer`},
+		{"interface with a private method", "type T struct { x i64 }\nfunc (t T) Close() i64 { return 1 }\nfunc (t T) detach() i64 { return 1 }\nfunc g(c box.Closer) i64 { return c.Close() }", "    out.println(i64_to_str(g(T{x: 1})))", `method "detach" of box.Closer`},
 		{"function", "", "    out.println(i64_to_str(box.helper(1)))", `function "helper" is private to package "box"`},
 		{"function as a value", "", "    out.println(i64_to_str(box.Apply(box.helper)))", `function "helper"`},
 		{"function in a promise", "func g(x i64) i64\n    requires box.helper2(x)\n{ return x }", "", `function "helper2"`},
@@ -187,27 +187,27 @@ func TestPrivateNamesStayInTheirPackage(t *testing.T) {
 		{"constant", "", "    out.println(i64_to_str(box.limit))", `constant "limit" is private to package "box"`},
 		{"constant in a constant", "const mine = box.limit + 1", "    out.println(i64_to_str(mine))", `constant "limit"`},
 		{"constant in a promise", "func g(x i64) i64\n    requires x < box.limit\n{ return x }", "", `constant "limit"`},
-		{"my own interface with a private method of theirs", "type W interface { ticket() Dir }\nfunc g(h W) Dir { return h.ticket() }", open + "    _ = g(b)", `method "ticket" of LogBox`},
-		{"promise about a field in a function type", "func g(f func(p Bag) i64 requires len(p.items) > 0) i64 { return 1 }", "", `field "items" of Bag`},
-		{"result in a function type", "func g(f func() Bag ensures len(result.items) > 0) i64 { return 1 }", "", `field "items" of Bag`},
+		{"my own interface with a private method of theirs", "type W interface { ticket() Dir }\nfunc g(h W) Dir { return h.ticket() }", open + "    _ = g(b)", `method "ticket" of box.LogBox`},
+		{"promise about a field in a function type", "func g(f func(p box.Bag) i64 requires len(p.items) > 0) i64 { return 1 }", "", `field "items" of box.Bag`},
+		{"result in a function type", "func g(f func() box.Bag ensures len(result.items) > 0) i64 { return 1 }", "", `field "items" of box.Bag`},
 		{"constant in a function type", "func g(f func(a i64) i64 requires a > box.limit) i64 { return 1 }", "", `constant "limit"`},
 		{"function in a function type", "func g(f func(a i64) i64 requires box.helper2(a)) i64 { return 1 }", "", `function "helper2"`},
-		{"rule of a lock", "func g(m Mutex[Gate] invariant (v) v.n > 0) i64 { return 1 }", "", `field "n" of Gate`},
-		{"rule of a lock in a field", "type T struct { m Mutex[Gate] invariant (v) v.n > 0 }", "", `field "n" of Gate`},
+		{"rule of a lock", "func g(m Mutex[box.Gate] invariant (v) v.n > 0) i64 { return 1 }", "", `field "n" of box.Gate`},
+		{"rule of a lock in a field", "type T struct { m Mutex[box.Gate] invariant (v) v.n > 0 }", "", `field "n" of box.Gate`},
 		{"constant in the rule of a lock", "func g(m Mutex[i64] invariant (v) v > box.limit) i64 { return 1 }", "", `constant "limit"`},
-		{"rule of a new channel", "", "    c := make(Chan[Gate] invariant (v) v.n > 0, 1)", `field "n" of Gate`},
+		{"rule of a new channel", "", "    c := make(Chan[box.Gate] invariant (v) v.n > 0, 1)", `field "n" of box.Gate`},
 		{"write a constant", "", "    box.limit = 4", `constant "limit"`},
 		{"write into a constant", "", "    box.limit[0] = 4", `constant "limit"`},
-		{"bare case of a private enum", "", "    match box.Mode() { on => { out.println(\"on\") } off => { } }", `case "on" of mode`},
+		{"bare case of a private enum", "", "    match box.Mode() { on => { out.println(\"on\") } off => { } }", `case "on" of box.mode`},
 		{"constant in the rule of an enum's value", "enum E { a(Mutex[i64] invariant (v) v > box.limit), b }", "", `constant "limit"`},
-		{"field in the rule of an enum's value", "enum E { a(Mutex[Gate] invariant (v) v.n > 0), b }", "", `field "n" of Gate`},
-		{"private method called on a call in my generic", "func g[T](x T, c Closer) i64 { return me(c).detach() }\nfunc me(c Closer) Closer { return c }", "    out.println(i64_to_str(g[i64](1, box.NewShy())))", `method "detach" of Closer`},
+		{"field in the rule of an enum's value", "enum E { a(Mutex[box.Gate] invariant (v) v.n > 0), b }", "", `field "n" of box.Gate`},
+		{"private method called on a call in my generic", "func g[T](x T, c box.Closer) i64 { return me(c).detach() }\nfunc me(c box.Closer) box.Closer { return c }", "    out.println(i64_to_str(g[i64](1, box.NewShy())))", `method "detach" of box.Closer`},
 	} {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			d := checkBox(t, c.decls, c.body)
-			if d == nil || d.ErrorCode != "E316_PRIVATE_NAME" || !strings.Contains(d.Message, c.want) {
+			if d == nil || d.ErrorCode != "E316_PRIVATE_NAME" || !strings.Contains(sourceNames(d.Message), c.want) {
 				t.Fatalf("got %v, want E316_PRIVATE_NAME with %q", d, c.want)
 			}
 			if !strings.HasSuffix(d.File, "main.ao") || d.Span.Line < 4 {
@@ -219,17 +219,17 @@ func TestPrivateNamesStayInTheirPackage(t *testing.T) {
 
 func TestPublicNamesAreUsable(t *testing.T) {
 	for _, c := range []struct{ name, decls, body string }{
-		{"public names", "", "    var b LogBox = box.Open(dir)\n    b.Written = b.Written + box.Limit\n    out.println(i64_to_str(b.Flush() + box.Read_all(1)))"},
+		{"public names", "", "    var b box.LogBox = box.Open(dir)\n    b.Written = b.Written + box.Limit\n    out.println(i64_to_str(b.Flush() + box.Read_all(1)))"},
 		{"a value of a private type", "", "    s := box.Make()\n    t := s"},
-		{"cases of a public enum", "", "    c := Color.red\n    match c { Color.red => { out.println(\"r\") } Color.green => { } }"},
+		{"cases of a public enum", "", "    c := box.Color.red\n    match c { box.Color.red => { out.println(\"r\") } box.Color.green => { } }"},
 		{"generic of the library", "", "    p := box.MakePair(1, 2)\n    out.println(i64_to_str(p.First() + p.B))"},
-		{"zero value", "", "    var p Pair[i64] = Pair[i64]{}\n    ps := make([]Pair[i64], 2)\n    out.println(i64_to_str(p.B + ps[0].B))"},
+		{"zero value", "", "    var p box.Pair[i64] = box.Pair[i64]{}\n    ps := make([]box.Pair[i64], 2)\n    out.println(i64_to_str(p.B + ps[0].B))"},
 		{"my own private names", "const limit = 3\ntype thing struct { n i64 }\nfunc (t thing) first() i64 { return t.n }\nfunc helper(x i64) i64 { return x + limit }", "    out.println(i64_to_str(helper(thing{n: 1}.first())))"},
 		{"a variable named like a private type", "", "    secret := box.MakePair(1, 2)\n    out.println(i64_to_str(secret.B))"},
 		{"library helper code beside mine", "func mine() []i64 { return make([]i64, 7) }\nfunc g[T](x T) i64 { return len(mine()[1:3]) }", "    out.println(i64_to_str(g[i64](1) + box.Mid()))"},
 		{"calling a returned function in both", "func mine() func(i64) i64 { return func(x i64) i64 { return x } }\nfunc g[T](x T) i64 { return mine()(1) }", "    out.println(i64_to_str(g[i64](1) + box.Added()))"},
 		{"generic of the library beside mine", "func mine() []i64 { return make([]i64, 7) }\nfunc g[T](x T) i64 { return len(mine()[1:3]) + box.OpenDoor().Shut() }", "    out.println(i64_to_str(g[i64](1) + box.Half[i64](1, box.NewShy()) + box.GenDoor[i64](1)))"},
-		{"public interface of theirs for my type", "type T struct { n i64 }\nfunc (t T) Shut() i64 { return t.n }\nfunc g(d Door) i64 { return d.Shut() }", "    out.println(i64_to_str(g(T{n: 1})))"},
+		{"public interface of theirs for my type", "type T struct { n i64 }\nfunc (t T) Shut() i64 { return t.n }\nfunc g(d box.Door) i64 { return d.Shut() }", "    out.println(i64_to_str(g(T{n: 1})))"},
 		{"rules in my own types", "type T struct { n i64 }\nfunc g(n str, f func(n T) i64 requires n.n > 0) i64 { return 1 }", "    c := make(Chan[T] invariant (v) v.n > 0, 1)"},
 		{"a type parameter named like a private type", "func id[secret](x secret) secret { return x }", "    out.println(i64_to_str(id[i64](4)))"},
 	} {
@@ -248,7 +248,7 @@ func TestSameNameIsNotTheSamePackage(t *testing.T) {
 	t.Parallel()
 	dir := writeTree(t, map[string]string{
 		"aion.mod":   "module demo\ncerts auto\n",
-		"url/url.ao": "package url\n\nimport \"std/url\"\n\nfunc F(u URL) i64 { return i64(url.upper_hex(3)) }\n",
+		"url/url.ao": "package url\n\nimport \"std/url\"\n\nfunc F(u url.URL) i64 { return i64(url.upper_hex(3)) }\n",
 	})
 	out, errs, code := runAionc(t, dir, "check", "url")
 	if code == 0 || !strings.Contains(out+errs, "E316_PRIVATE_NAME") {
@@ -260,11 +260,11 @@ func TestSameNameIsNotTheSamePackage(t *testing.T) {
 // outside could take the place of a private one.
 func TestMethodsLiveWithTheirType(t *testing.T) {
 	for _, c := range []struct{ name, decls, want, why string }{
-		{"takes the place of a private method", "func (b LogBox) flush() i64 { return 9 }", "E317_FOREIGN_METHOD", `"LogBox" belongs to package "box"`},
-		{"takes the place of a public method", "func (b LogBox) Flush() i64 { return 9 }", "E317_FOREIGN_METHOD", `"LogBox" belongs to package "box"`},
-		{"a new method", "func (b LogBox) Mine() i64 { return b.Written }", "E317_FOREIGN_METHOD", `"LogBox" belongs to package "box"`},
-		{"on a generic type", "func (p Pair[T]) Mine() T { return p.B }", "E317_FOREIGN_METHOD", `"Pair" belongs to package "box"`},
-		{"on a reference", "func (b Ref[LogBox]) Mine() i64 { return 1 }", "E317_FOREIGN_METHOD", `"LogBox" belongs to package "box"`},
+		{"takes the place of a private method", "func (b box.LogBox) flush() i64 { return 9 }", "E317_FOREIGN_METHOD", `"box.LogBox" belongs to package "box"`},
+		{"takes the place of a public method", "func (b box.LogBox) Flush() i64 { return 9 }", "E317_FOREIGN_METHOD", `"box.LogBox" belongs to package "box"`},
+		{"a new method", "func (b box.LogBox) Mine() i64 { return b.Written }", "E317_FOREIGN_METHOD", `"box.LogBox" belongs to package "box"`},
+		{"on a generic type", "func (p box.Pair[T]) Mine() T { return p.B }", "E317_FOREIGN_METHOD", `"box.Pair" belongs to package "box"`},
+		{"on a reference", "func (b Ref[box.LogBox]) Mine() i64 { return 1 }", "E317_FOREIGN_METHOD", `"box.LogBox" belongs to package "box"`},
 		{"on a private type", "func (s secret) Mine() i64 { return 1 }", "E316_PRIVATE_NAME", `type "secret"`},
 		{"a type named like the package", "type box struct { n i64 }\nfunc (b box) helper(x i64) i64 { return 9 }", "E312_TYPE_NAME_CLASH", `"box"`},
 	} {
@@ -272,7 +272,7 @@ func TestMethodsLiveWithTheirType(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			d := checkBox(t, c.decls, "")
-			if d == nil || d.ErrorCode != c.want || !strings.Contains(d.Message, c.why) || d.Span.Line < 4 {
+			if d == nil || d.ErrorCode != c.want || !strings.Contains(sourceNames(d.Message), c.why) || d.Span.Line < 4 {
 				t.Fatalf("got %v, want %s with %q", d, c.want, c.why)
 			}
 		})
@@ -354,7 +354,7 @@ func TestHiddenNameDoesNotOpenThePackage(t *testing.T) {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if d := checkBox(t, c.decls, c.body); d == nil || !strings.Contains(d.Message, c.want) {
+			if d := checkBox(t, c.decls, c.body); d == nil || !strings.Contains(sourceNames(d.Message), c.want) {
 				t.Fatalf("got %v, want %q", d, c.want)
 			}
 		})
@@ -363,27 +363,36 @@ func TestHiddenNameDoesNotOpenThePackage(t *testing.T) {
 
 // The compiler's names for copies of generics cannot be written, or they would open the package.
 func TestMadeNamesAreReserved(t *testing.T) {
-	for _, c := range []struct{ name, decls, body string }{
-		{"literal", "", "    p := Pair__i64{a: 1, B: 2}"},
-		{"variable", "", "    var p Pair__i64 = box.MakePair(1, 2)"},
-		{"method", "func (p Pair__i64) First() i64 { return 99 }", ""},
-		{"method on a reference", "func (p Ref[Pair__i64]) First() i64 { return 99 }", ""},
-		{"type", "type Pair__i64 struct { a i64 }", ""},
-		{"enum", "enum Pair__i64 { a, b }", ""},
-		{"call of a copy", "", "    p := box.MakePair__i64(1, 2)"},
-		{"call of a method", "", "    out.println(i64_to_str(Pair__i64.First(box.MakePair(1, 2))))"},
-		{"own generic", "func pick[T](x T) T { return x }\nfunc pick__i64(x i64) i64 { return 9 }", ""},
+	const keeps, unknown = "is a name the compiler keeps", "unknown type"
+	const own = "type Two[T] struct { A T }\nfunc pick[T](x T) T { return x }\n"
+	for _, c := range []struct{ name, decls, body, want string }{
+		{"literal", own, "    p := Two__i64{A: 1}", keeps},
+		{"variable", own, "    var p Two__i64 = Two[i64]{A: 1}", keeps},
+		{"method", own + "func (p Two__i64) First() i64 { return 99 }", "", keeps},
+		{"method on a reference", own + "func (p Ref[Two__i64]) First() i64 { return 99 }", "", keeps},
+		{"type", own + "type Two__i64 struct { a i64 }", "", keeps},
+		{"enum", own + "enum Two__i64 { a, b }", "", keeps},
+		{"own generic", own + "func pick__i64(x i64) i64 { return 9 }", "", keeps},
+		{"call of a copy", "", "    p := box.MakePair__i64(1, 2)", keeps},
+		{"long name", "", "    p := Pair_in_box[i64]{B: 2}", unknown},
+		{"long name of a copy", "", "    p := Pair_in_box__i64{B: 2}", unknown},
+		{"long name of a private type", "func f(s secret_in_box) i64 { return 1 }", "", unknown},
+		{"literal of a private type", "", "    s := secret_in_box{}", unknown},
+		{"case of a private enum", "", "    m := mode_in_box.on", unknown},
+		{"match on a private enum", "func f(m box.Color) i64 {\n    match m {\n        Color_in_box.red => { return 1 }\n        _ => { return 2 }\n    }\n}", "", unknown},
+		{"call of a method", "", "    out.println(i64_to_str(Pair_in_box__i64.First(box.MakePair(1, 2))))", unknown},
+		{"receiver", "func (b LogBox_in_box) Mine() i64 { return 9 }", "", unknown},
 	} {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if d := checkBox(t, c.decls, c.body); d == nil || !strings.Contains(d.Message, "is a name the compiler keeps") {
-				t.Fatalf("got %v", d)
+			if d := checkBox(t, c.decls, c.body); d == nil || !strings.Contains(sourceNames(d.Message), c.want) {
+				t.Fatalf("got %v, want %q", d, c.want)
 			}
 		})
 	}
-	if d := checkBox(t, "type Box__i64 struct { n i64 }\nfunc a__b(x i64) i64 { return x }", "    out.println(i64_to_str(a__b(Box__i64{n: 1}.n)))"); d != nil {
-		t.Fatalf("names of no generic: %v", d)
+	if d := checkBox(t, "type Pair__i64 struct { n i64 }\nfunc a__b(x i64) i64 { return x }", "    out.println(i64_to_str(a__b(Pair__i64{n: 1}.n)))"); d != nil {
+		t.Fatalf("names of no generic here: %v", d)
 	}
 }
 
@@ -398,7 +407,7 @@ func TestMadeHelpersAreApart(t *testing.T) {
 		"box/box.ao": boxPkg,
 		"pk/a.ao":    half("G", "result > 0"),
 		"pk/b.ao":    half("H", "result < 0") + "\nfunc down(x i64) i64\n    ensures result < 0\n{ return 0 - 5 }\n\nfunc main(os OS) {\n    out := os.io()\n    var fs []func(i64) i64 = make([]func(i64) i64, 0)\n    push(mut fs, down)\n    out.println(i64_to_str(H(fs)))\n}\n",
-		"take.ao":    "package main\n\nimport \"./box\"\n\nfunc dyn__Door_Shut(self__ Door) i64 { return 99 }\n\nfunc dyn__Door_Shut__2(self__ Door) i64 { return 98 }\n\nfunc main(os OS) {\n    out := os.io()\n    out.println(i64_to_str(box.OpenDoor().Shut() + box.GenDoor(1)))\n}\n",
+		"take.ao":    "package main\n\nimport \"./box\"\n\nfunc dyn__Door_Shut(self__ box.Door) i64 { return 99 }\n\nfunc dyn__Door_Shut__2(self__ box.Door) i64 { return 98 }\n\nfunc main(os OS) {\n    out := os.io()\n    out.println(i64_to_str(box.OpenDoor().Shut() + box.GenDoor(1)))\n}\n",
 	})
 	if out, errs, code := runAionc(t, dir, "run", "pk"); code != 0 || strings.TrimSpace(out) != "-5" {
 		t.Errorf("two files: exit %d\n%s%s", code, out, errs)
@@ -416,8 +425,8 @@ func TestLibraryTypeNamedLikeAPackage(t *testing.T) {
 		"url/url.ao": "package url\n\nfunc Encode() i64 { return 9 }\n",
 		"main.ao":    "package main\n\nimport \"./web\"\nimport \"./url\"\n\nfunc main() i64 { return web.F() + url.Encode() }\n",
 	})
-	out, errs, code := runAionc(t, dir, "check", "main.ao")
-	if code == 0 || !strings.Contains(out+errs, `main.ao:3:1: [E312_TYPE_NAME_CLASH] package "web" has a type "url"`) {
+	out, errs, code := runAionc(t, dir, "run", "main.ao")
+	if code != 12 {
 		t.Fatalf("exit %d\n%s%s", code, out, errs)
 	}
 }

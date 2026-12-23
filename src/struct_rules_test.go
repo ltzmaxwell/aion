@@ -491,9 +491,9 @@ func TestStructRulesInImportedPackage(t *testing.T) {
 }
 `
 	for _, tc := range []struct{ name, pkg, expr, want string }{
-		{"proven body", proven, "q.Half(T{N: 6}).N - 3", ""},
-		{"broken in the importer", proven, "q.Half(T{N: str_to_i64(\"-5\")}).N * 0", "struct invariant of"},
-		{"unproven body", unproven, "q.Sub(T{N: 3}, 5).N * 0", "E305_CERT_UNPROVEN"},
+		{"proven body", proven, "q.Half(q.T{N: 6}).N - 3", ""},
+		{"broken in the importer", proven, "q.Half(q.T{N: str_to_i64(\"-5\")}).N * 0", "struct invariant of"},
+		{"unproven body", unproven, "q.Sub(q.T{N: 3}, 5).N * 0", "E305_CERT_UNPROVEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"aion.mod": "module m\n", "q/q.ao": tc.pkg,

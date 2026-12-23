@@ -704,20 +704,16 @@ func (s *LSPServer) handleTypeDefinition(raw json.RawMessage) []LSPLocationLink 
 	if ty.Name == "" {
 		if def := s.resolveSymDefLocked(doc, occ.SymID); def != nil {
 			ty = def.Type
+			if own := s.ws.pkgs[def.PkgDir]; own != nil {
+				pkg = own
+			}
 		}
 	}
 	typeName := unwrapNamedType(ty)
 	if typeName == "" {
 		return nil
 	}
-	var target *SymDef
-	if sd := pkg.lookupStruct(typeName); sd != nil {
-		target = sd
-	} else if ed := pkg.lookupEnum(typeName); ed != nil {
-		target = ed
-	} else if id := pkg.lookupInterface(typeName); id != nil {
-		target = id
-	}
+	target := pkg.lookupType(typeName)
 	if target == nil {
 		return nil
 	}
@@ -763,8 +759,8 @@ func (s *LSPServer) structSatisfiesInterfaceLocked(structDef *SymDef, ifaceDef *
 			}
 		}
 		if !found {
-			for _, pkg := range s.ws.pkgs {
-				if mfn := pkg.lookupMethod(structDef.Name, im.Name); mfn != nil && mfn.FnDecl != nil && len(mfn.FnDecl.Params)-1 == len(im.Params) {
+			for _, pkg := range s.ws.pkgs { // a package of tests holds the files under test
+				if mfn := pkg.lookupMethod(structDef.Name, im.Name); pkg.Files[structDef.File] != nil && mfn != nil && mfn.FnDecl != nil && len(mfn.FnDecl.Params)-1 == len(im.Params) {
 					found = true
 					break
 				}
@@ -1568,8 +1564,9 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 	lowPartial := strings.ToLower(partial)
 	var items []LSPCompletionItem
 	seen := map[string]bool{}
+	outside := false // private names of another package are not offered
 	add := func(label string, kind int, detail, docStr, sortPfx string) {
-		if seen[label] {
+		if seen[label] || outside && !isPublic(label) {
 			return
 		}
 		if lowPartial != "" && !strings.Contains(strings.ToLower(label), lowPartial) {
@@ -1590,9 +1587,20 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 	}
 
 	root := chain[0]
+	cases := func(ed *SymDef) []LSPCompletionItem {
+		for _, v := range ed.EnumDecl.Variants {
+			detail := ed.Name + "." + v.Name
+			if v.HasType {
+				detail += "(" + formatTypeRef(v.Type) + ")"
+			}
+			add(v.Name, CompKindEnumMem, detail, "", "0_")
+		}
+		return items
+	}
 	// Case 1: Imported package (`avl.`)
 	if len(chain) == 1 {
 		if dep, ok := pkg.ImportsByName[root]; ok {
+			outside = true
 			for _, fn := range dep.Funcs {
 				if fn.Kind == SymFunc {
 					add(fn.Name, CompKindFunction, fn.Detail, fn.Doc, "0_")
@@ -1615,14 +1623,11 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 		}
 		// Case 2: Enum (`MyEnum.`)
 		if ed := pkg.lookupEnum(root); ed != nil && ed.EnumDecl != nil {
-			for _, v := range ed.EnumDecl.Variants {
-				detail := ed.Name + "." + v.Name
-				if v.HasType {
-					detail += "(" + formatTypeRef(v.Type) + ")"
-				}
-				add(v.Name, CompKindEnumMem, detail, "", "0_")
-			}
-			return items
+			return cases(ed)
+		}
+	} else if len(chain) == 2 && visibleLocal(doc, pos, root) == nil {
+		if ed := pkg.lookupEnum(root + "." + chain[1]); ed != nil {
+			return cases(ed)
 		}
 	}
 
@@ -1652,6 +1657,8 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 		sort.Slice(items, func(i, j int) bool { return items[i].SortText < items[j].SortText })
 		return items
 	}
+	sn := unwrapRefTypeName(curTy)
+	outside = strings.Contains(sn, ".")
 	// Interface methods
 	if iface := pkg.lookupInterface(curTy.Name); iface != nil && iface.IfaceDecl != nil {
 		for idx := range iface.IfaceDecl.Methods {
@@ -1662,7 +1669,6 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 		return items
 	}
 	// Struct fields + methods (auto-deref Ref[T])
-	sn := unwrapRefTypeName(curTy)
 	if sd := pkg.lookupStruct(sn); sd != nil && sd.StructDecl != nil {
 		for _, fld := range sd.StructDecl.Fields {
 			add(fld.Name, CompKindField, formatTypeRef(fld.Type), "", "0_")

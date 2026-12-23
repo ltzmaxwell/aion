@@ -18,6 +18,9 @@ func lowerPackage(pkg *File) {
 // order that makes its input fit for the checker and the provers.
 func lowerUnit(f *File) *Diagnostic {
 	apartFromOuterNames(f)
+	if d := settleTypes(f); d != nil {
+		return d
+	}
 	markOwnPackage(f)
 	if d := checkTypesApartFromPackages(f); d != nil {
 		return d
@@ -53,6 +56,11 @@ func mergePackage(into, dep *File, imp Import) *Diagnostic {
 		return d
 	}
 	dep.Consts = own
+	// A local with the package's name would catch the names that get it as prefix.
+	renameLocals(dep, nil, nil, map[string]bool{}, nil, imp.Name)
+	if d := qualifyTypes(into, dep, imp.Name); d != nil {
+		return d
+	}
 	qualify(dep, imp.Name)
 
 	have := map[string]bool{}
@@ -67,10 +75,6 @@ func mergePackage(into, dep *File, imp Import) *Diagnostic {
 			})
 		}
 	}
-	if d := typeNameClash(into, dep, imp); d != nil {
-		return d
-	}
-	// No type of dep exists in into: typeNameClash has just refused that.
 	for _, sd := range dep.Structs {
 		sd.Imported = true
 	}

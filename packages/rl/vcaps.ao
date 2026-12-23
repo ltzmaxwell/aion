@@ -7,11 +7,11 @@ import "std/avl"
 // for ultra-dense deterministic in-process RLVR & agent rollouts under `caps strict`.
 
 type VirtualDir struct {
-	root Ref[AvlNode]
+	root Ref[avl.AvlNode]
 }
 
 type VirtualNet struct {
-	routes Ref[AvlNode]
+	routes Ref[avl.AvlNode]
 }
 
 type VirtualClock struct {
@@ -23,7 +23,7 @@ type VirtualRand struct {
 }
 
 func new_virtual_dir() VirtualDir {
-	var r Ref[AvlNode] = nil
+	var r Ref[avl.AvlNode] = nil
 	return VirtualDir{root: r}
 }
 
@@ -49,7 +49,7 @@ func vdir_root_hash(d VirtualDir) str {
 }
 
 func new_virtual_net() VirtualNet {
-	var r Ref[AvlNode] = nil
+	var r Ref[avl.AvlNode] = nil
 	return VirtualNet{routes: r}
 }
 

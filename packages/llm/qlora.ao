@@ -132,7 +132,7 @@ type QLoRALinear struct {
 // Creates a `QLoRALinear` adapter in `Ps` on top of frozen quantized `base_w`:
 // `A` is Kaiming-normal initialized and `B` starts at all zeros so step 0 matches the base model bit-for-bit!
 func new_qlora_linear(
-	mut ps ParamStore,
+	mut ps nn.ParamStore,
 	name str,
 	base_w LinearWeight,
 	rank i64,
@@ -162,9 +162,9 @@ func new_qlora_linear(
 //   2. Records `y_base` as a non-trainable constant on `tape` (zero memory for base gradients!)
 //   3. Adds differentiable low-rank delta `scale * ((x @ A^T) @ B^T)` so `nn.Backward` trains ONLY `A` and `B`!
 func qlora_linear_fwd(
-	mut tape Tape,
+	mut tape nn.Tape,
 	gpu GPU,
-	ps ParamStore,
+	ps nn.ParamStore,
 	ql QLoRALinear,
 	x_id i64,
 ) i64 {
@@ -189,8 +189,8 @@ func qlora_linear_fwd(
 // Complete QLoRA fine-tuning wrapper over a frozen quantized `LmHead` (and optional hidden adapter)
 // with its own lightweight `ParamStore` and `AdamW` optimizer state.
 type QLoRATrainer struct {
-	ps      ParamStore  // Stores ONLY the tiny trainable LoRA A & B matrices
-	opt     AdamW       // AdamW momentum/variance ONLY for LoRA parameters
+	ps      nn.ParamStore  // Stores ONLY the tiny trainable LoRA A & B matrices
+	opt     nn.AdamW       // AdamW momentum/variance ONLY for LoRA parameters
 	ql_head QLoRALinear // QLoRA adapter attached to the frozen quantized LM head
 }
 
@@ -198,7 +198,7 @@ type QLoRATrainer struct {
 func NewQLoRATrainer(base_head LinearWeight, rank i64, alpha f32, lr f32, seed i64) QLoRATrainer
 	requires base_head.Cols > 0 && base_head.Rows > 0 && rank > 0
 {
-	var ps ParamStore = nn.NewParamStore()
+	var ps nn.ParamStore = nn.NewParamStore()
 	ql, _ := new_qlora_linear(mut ps, "qlora_head", base_head, rank, alpha, seed)
 	opt := nn.NewAdamW(ps, lr, lr * 0.1, 0.01, 1.0, 0, 100)
 	return QLoRATrainer{ps: ps, opt: opt, ql_head: ql}
@@ -217,13 +217,13 @@ func QloraTrainStep(
 ) (f32, f32)
 	requires m_rows > 0
 {
-	var tape Tape = nn.NewTape()
+	var tape nn.Tape = nn.NewTape()
 	x_id := nn.ConstTensor(mut tape, m_rows, qt.ql_head.in_dim, h_batch)
 	logits_id := qlora_linear_fwd(mut tape, gpu, qt.ps, qt.ql_head, x_id)
 	loss_id := nn.CrossEntropy(mut tape, logits_id, targets)
 	grads := nn.Backward(gpu, tape, qt.ps, loss_id)
-	var opt AdamW = qt.opt
-	var ps ParamStore = qt.ps
+	var opt nn.AdamW = qt.opt
+	var ps nn.ParamStore = qt.ps
 	gnorm := nn.AdamWStep(gpu, mut opt, mut ps, grads, lr)
 	qt.opt = opt
 	qt.ps = ps

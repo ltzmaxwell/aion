@@ -356,6 +356,10 @@ func (v *renameView) clash(def *SymDef, newName string) string {
 		if !v.sees[pkg.Key][key] && !(def.Kind == SymLocal && v.ws.filePkg[def.File] == pkg.Key) {
 			continue
 		}
+		own := pkg.Key == key || pkg.Files[def.File] != nil
+		if !own {
+			continue // names of a package are its own
+		}
 		switch def.Kind {
 		case SymField, SymMethod:
 			for _, c := range []string{def.Container, "Ref_" + def.Container} {
@@ -378,20 +382,17 @@ func (v *renameView) clash(def *SymDef, newName string) string {
 			if pkg.ImportsByName[newName] != nil || pkg.ImportDirs[newName] != "" {
 				return taken("an import named")
 			}
-			if pkg.lookupStruct(newName) != nil || pkg.lookupEnum(newName) != nil || pkg.lookupInterface(newName) != nil {
+			if pkg.lookupType(newName) != nil {
 				return taken("a type named")
 			}
 		default:
-			own := pkg.Key == key || pkg.Files[def.File] != nil
-			isType := def.Kind == SymStruct || def.Kind == SymEnum || def.Kind == SymInterface
-			if own && (pkg.ImportsByName[newName] != nil || pkg.ImportDirs[newName] != "") {
+			if pkg.ImportsByName[newName] != nil || pkg.ImportDirs[newName] != "" {
 				return taken("an import named")
 			}
-			if own && (pkg.Funcs[newName] != nil || pkg.Consts[newName] != nil) {
+			if pkg.Funcs[newName] != nil || pkg.Consts[newName] != nil {
 				return taken("a declaration named")
 			}
-			// Types of all packages in a program share one set of names.
-			if (own || isType) && (pkg.lookupStruct(newName) != nil || pkg.lookupEnum(newName) != nil || pkg.lookupInterface(newName) != nil) {
+			if pkg.lookupType(newName) != nil {
 				return taken("a type named")
 			}
 		}

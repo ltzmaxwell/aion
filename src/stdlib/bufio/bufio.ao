@@ -52,15 +52,15 @@ func is_space_byte(b u8) bool
 // --- Buffered Reader ---
 
 type BufReader struct {
-    rd       Reader
+    rd       io.Reader
     buf      []u8
     r        i64
     buf_size i64
     eof      bool
-    last_err Error
+    last_err errors.Error
 }
 
-func NewReaderSize(rd Reader, size i64) Ref[BufReader] {
+func NewReaderSize(rd io.Reader, size i64) Ref[BufReader] {
     return new(BufReader{
         rd: rd,
         buf: make([]u8, 0),
@@ -71,7 +71,7 @@ func NewReaderSize(rd Reader, size i64) Ref[BufReader] {
     })
 }
 
-func NewReader(rd Reader) Ref[BufReader] {
+func NewReader(rd io.Reader) Ref[BufReader] {
     return NewReaderSize(rd, DEFAULT_BUF_SIZE)
 }
 
@@ -95,7 +95,7 @@ func (b mut BufReader) compact() {
     }
 }
 
-func (b mut BufReader) fill() Error {
+func (b mut BufReader) fill() errors.Error {
     if b.eof {
         return errors.EOF()
     }
@@ -128,19 +128,19 @@ func (b mut BufReader) fill() Error {
     return errors.OK()
 }
 
-func (b mut BufReader) Read(max_bytes i64) ReadResult {
+func (b mut BufReader) Read(max_bytes i64) io.ReadResult {
     if max_bytes <= 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.OK()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.OK()}
     }
     if b.r >= len(b.buf) {
         ferr := b.fill()
         if b.r >= len(b.buf) {
-            return ReadResult{Data: make([]u8, 0), Err: ferr}
+            return io.ReadResult{Data: make([]u8, 0), Err: ferr}
         }
     }
     var avail i64 = len(b.buf) - b.r
     if avail <= 0 {
-        return ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
+        return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
     var take i64 = io.ClampReadLen(avail, max_bytes)
     var out []u8 = bytes.SliceRange(b.buf, b.r, b.r + take)
@@ -149,10 +149,10 @@ func (b mut BufReader) Read(max_bytes i64) ReadResult {
         b.buf = make([]u8, 0)
         b.r = 0
     }
-    return ReadResult{Data: out, Err: errors.OK()}
+    return io.ReadResult{Data: out, Err: errors.OK()}
 }
 
-func (b mut BufReader) ReadByte() (u8, Error) {
+func (b mut BufReader) ReadByte() (u8, errors.Error) {
     if b.r >= len(b.buf) {
         ferr := b.fill()
         if b.r >= len(b.buf) {
@@ -168,7 +168,7 @@ func (b mut BufReader) ReadByte() (u8, Error) {
     return c, errors.OK()
 }
 
-func (b mut BufReader) Peek(n i64) ([]u8, Error) {
+func (b mut BufReader) Peek(n i64) ([]u8, errors.Error) {
     if n <= 0 {
         return make([]u8, 0), errors.OK()
     }
@@ -186,7 +186,7 @@ func (b mut BufReader) Peek(n i64) ([]u8, Error) {
     return bytes.SliceRange(b.buf, b.r, b.r + n), errors.OK()
 }
 
-func (b mut BufReader) ReadBytes(delim u8) ([]u8, Error) {
+func (b mut BufReader) ReadBytes(delim u8) ([]u8, errors.Error) {
     var out []u8 = make([]u8, 0)
     for true {
         if b.r >= len(b.buf) {
@@ -228,7 +228,7 @@ func (b mut BufReader) ReadBytes(delim u8) ([]u8, Error) {
     return out, errors.OK()
 }
 
-func (b mut BufReader) ReadString(delim u8) (str, Error) {
+func (b mut BufReader) ReadString(delim u8) (str, errors.Error) {
     raw, err := b.ReadBytes(delim)
     return bytes_to_str(raw), err
 }
@@ -236,13 +236,13 @@ func (b mut BufReader) ReadString(delim u8) (str, Error) {
 // --- Buffered Writer ---
 
 type BufWriter struct {
-    wr       Writer
+    wr       io.Writer
     buf      []u8
     buf_size i64
-    err      Error
+    err      errors.Error
 }
 
-func NewWriterSize(wr Writer, size i64) Ref[BufWriter] {
+func NewWriterSize(wr io.Writer, size i64) Ref[BufWriter] {
     return new(BufWriter{
         wr: wr,
         buf: make([]u8, 0),
@@ -251,7 +251,7 @@ func NewWriterSize(wr Writer, size i64) Ref[BufWriter] {
     })
 }
 
-func NewWriter(wr Writer) Ref[BufWriter] {
+func NewWriter(wr io.Writer) Ref[BufWriter] {
     return NewWriterSize(wr, DEFAULT_BUF_SIZE)
 }
 
@@ -259,7 +259,7 @@ func (w BufWriter) Buffered() i64 {
     return len(w.buf)
 }
 
-func (w mut BufWriter) Flush() Error {
+func (w mut BufWriter) Flush() errors.Error {
     if errors.IsErr(w.err) {
         return w.err
     }
@@ -281,9 +281,9 @@ func (w mut BufWriter) Flush() Error {
     return errors.OK()
 }
 
-func (w mut BufWriter) Write(p []u8) WriteResult {
+func (w mut BufWriter) Write(p []u8) io.WriteResult {
     if errors.IsErr(w.err) {
-        return WriteResult{N: 0, Err: w.err}
+        return io.WriteResult{N: 0, Err: w.err}
     }
     var n i64 = len(p)
     var i i64 = 0
@@ -293,18 +293,18 @@ func (w mut BufWriter) Write(p []u8) WriteResult {
         if len(w.buf) >= w.buf_size {
             ferr := w.Flush()
             if errors.IsErr(ferr) {
-                return WriteResult{N: i, Err: ferr}
+                return io.WriteResult{N: i, Err: ferr}
             }
         }
     }
-    return WriteResult{N: n, Err: errors.OK()}
+    return io.WriteResult{N: n, Err: errors.OK()}
 }
 
-func (w mut BufWriter) WriteString(s str) WriteResult {
+func (w mut BufWriter) WriteString(s str) io.WriteResult {
     return w.Write(str_to_bytes(s))
 }
 
-func (w mut BufWriter) WriteByte(c u8) Error {
+func (w mut BufWriter) WriteByte(c u8) errors.Error {
     var one []u8 = make([]u8, 0)
     push(mut one, c)
     wr := w.Write(one)
@@ -317,11 +317,11 @@ type Scanner struct {
     rd    Ref[BufReader]
     mode  i64
     tok   []u8
-    err   Error
+    err   errors.Error
     done  bool
 }
 
-func NewScanner(r Reader) Ref[Scanner] {
+func NewScanner(r io.Reader) Ref[Scanner] {
     return new(Scanner{
         rd: NewReader(r),
         mode: SCAN_LINES,
@@ -343,7 +343,7 @@ func (s Scanner) TokenBytes() []u8 {
     return bytes.Clone(s.tok)
 }
 
-func (s Scanner) ScanErr() Error {
+func (s Scanner) ScanErr() errors.Error {
     return s.err
 }
 
