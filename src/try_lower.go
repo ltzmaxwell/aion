@@ -884,7 +884,7 @@ func lowerTry(f *File) *Diagnostic {
 		}
 		lt.secretVars, lt.pkg = collectFnSecretVars(fn), fn.Pkg
 		retEd := lt.enums[fn.RetType.Name]
-		fn.Body = lt.lowerBlock(fn.Body, retEd, fn.File)
+		fn.Body = lt.lowerBlockTop(fn.Body, retEd, fn.File, true)
 		if lt.err != nil {
 			return lt.err
 		}
@@ -1006,6 +1006,9 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		if len(sd.Invariants) > 0 {
 			return nil
 		}
+		if !isPublic(sourceType(sd.Name)) && sd.Pkg != lt.pkg {
+			return nil
+		}
 		if seen[sd.Name] {
 			return nil
 		}
@@ -1028,8 +1031,11 @@ func (lt *tryLowerer) zeroExprForType(ty TypeRef, sp Span, seen map[string]bool)
 		if len(ed.Variants) == 0 {
 			return nil
 		}
+		if !isPublic(sourceType(ed.Name)) && ed.Pkg != lt.pkg {
+			return nil
+		}
 		v0 := ed.Variants[0]
-		if !v0.HasType {
+		if !v0.HasType && (isPublic(v0.Name) || ed.Pkg == lt.pkg) {
 			return &FieldExpr{
 				X:     &IdentExpr{Name: ed.Name, Span: sp},
 				Field: v0.Name,
@@ -1068,12 +1074,16 @@ func (lt *tryLowerer) lowerClosuresInExpr(e Expr, file string) {
 	visitExpr(e, func(in Expr) {
 		if fl, ok := in.(*FnLitExpr); ok {
 			retEd := lt.enums[fl.RetType.Name]
-			fl.Body = lt.lowerBlock(fl.Body, retEd, file)
+			fl.Body = lt.lowerBlockTop(fl.Body, retEd, file, true)
 		}
 	}, nil)
 }
 
 func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []Stmt {
+	return lt.lowerBlockTop(stmts, retEd, file, false)
+}
+
+func (lt *tryLowerer) lowerBlockTop(stmts []Stmt, retEd *EnumDecl, file string, topLevel bool) []Stmt {
 	var out []Stmt
 	for i := 0; i < len(stmts); i++ {
 		st := stmts[i]
@@ -1092,9 +1102,10 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 					out = append(out, lt.buildTryFlat(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
-				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
+				rest := lt.lowerBlockTop(stmts[i+1:], retEd, file, topLevel)
 				m := lt.buildTryMatch(tx, vd.Name, vd.Mutable, vd.Secret, vd.Type, rest, retEd, file)
 				if m != nil {
+					m.TryContinuation = topLevel
 					out = append(out, m)
 				}
 				return out
@@ -1111,8 +1122,8 @@ func (lt *tryLowerer) lowerBlock(stmts []Stmt, retEd *EnumDecl, file string) []S
 					out = append(out, lt.buildCoalesceSafeZero(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, z, retEd, file)...)
 					continue
 				}
-				rest := lt.lowerBlock(stmts[i+1:], retEd, file)
-				out = append(out, lt.buildCoalesceSingleTail(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, rest, retEd, file)...)
+				rest := lt.lowerBlockTop(stmts[i+1:], retEd, file, topLevel)
+				out = append(out, lt.buildCoalesceSingleTail(cx, vd.Name, vd.Mutable, vd.Secret, vd.Type, valTy, rest, retEd, file, topLevel)...)
 				return out
 			}
 		}
@@ -1227,7 +1238,7 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecr
 					EnumName: opEd.Name,
 					Variant:  "Ok",
 					Binding:  okBind,
-					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, MoveTemp: true, Span: tx.Span}},
 					Span:     tx.Span,
 				},
 				{
@@ -1253,7 +1264,7 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecr
 					EnumName: opEd.Name,
 					Variant:  "Some",
 					Binding:  okBind,
-					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, MoveTemp: true, Span: tx.Span}},
 					Span:     tx.Span,
 				},
 				{
@@ -1269,12 +1280,13 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecr
 		return nil
 	}
 	bind := &VarDeclStmt{
-		Name:    bindName,
-		Type:    explicitTy,
-		Mutable: mutable,
-		Secret:  isSecret,
-		Init:    &IdentExpr{Name: tmp, Span: tx.Span},
-		Span:    tx.Span,
+		Name:     bindName,
+		Type:     explicitTy,
+		Mutable:  mutable,
+		Secret:   isSecret,
+		MoveTemp: true,
+		Init:     &IdentExpr{Name: tmp, Span: tx.Span},
+		Span:     tx.Span,
 	}
 	return []Stmt{decl, ms, bind}
 }
@@ -1300,12 +1312,13 @@ func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable, isSec
 		tmpBind := lt.fresh("try_ok")
 		armBind = tmpBind
 		okBody = append(okBody, &VarDeclStmt{
-			Name:    bindName,
-			Type:    explicitTy,
-			Mutable: mutable,
-			Secret:  isSecret,
-			Init:    &IdentExpr{Name: tmpBind, Span: tx.Span},
-			Span:    tx.Span,
+			Name:     bindName,
+			Type:     explicitTy,
+			Mutable:  mutable,
+			Secret:   isSecret,
+			MoveTemp: true,
+			Init:     &IdentExpr{Name: tmpBind, Span: tx.Span},
+			Span:     tx.Span,
 		})
 	}
 	okBody = append(okBody, rest...)
@@ -1431,7 +1444,7 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 				EnumName: opEd.Name,
 				Variant:  "Some",
 				Binding:  cv,
-				Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: cv, Span: cx.Span}, Span: cx.Span}},
+				Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: cv, Span: cx.Span}, MoveTemp: true, Span: cx.Span}},
 				Span:     cx.Span,
 			},
 			{
@@ -1446,12 +1459,13 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 		return []Stmt{decl, ms}
 	}
 	bind := &VarDeclStmt{
-		Name:    bindName,
-		Type:    explicitTy,
-		Mutable: mutable,
-		Secret:  isSecret,
-		Init:    &IdentExpr{Name: tmp, Span: cx.Span},
-		Span:    cx.Span,
+		Name:     bindName,
+		Type:     explicitTy,
+		Mutable:  mutable,
+		Secret:   isSecret,
+		MoveTemp: true,
+		Init:     &IdentExpr{Name: tmp, Span: cx.Span},
+		Span:     cx.Span,
 	}
 	return []Stmt{decl, ms, bind}
 }
@@ -1460,7 +1474,7 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 // (invariant structs, slices, capabilities, Result, secret structs) in O(1) AST size:
 // wraps the result in `Option[T]` (`opEd`, already present and safely zero-initialized to `None`)
 // so `rest` is emitted ONCE (eliminating exponential 2^N tail cloning, H1).
-func (lt *tryLowerer) buildCoalesceSingleTail(cx *CoalesceExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, valTy TypeRef, rest []Stmt, retEd *EnumDecl, file string) []Stmt {
+func (lt *tryLowerer) buildCoalesceSingleTail(cx *CoalesceExpr, bindName string, mutable, isSecret bool, explicitTy *TypeRef, valTy TypeRef, rest []Stmt, retEd *EnumDecl, file string, topLevel bool) []Stmt {
 	opTy := lt.f.ExprTypes[cx.Left]
 	opEd := lt.enums[opTy.Name]
 	if opEd == nil || !isBuiltinOption(opEd) {
@@ -1530,19 +1544,21 @@ func (lt *tryLowerer) buildCoalesceSingleTail(cx *CoalesceExpr, bindName string,
 		uv := lt.fresh("coal_u")
 		armBind = uv
 		unwrapBody = append(unwrapBody, &VarDeclStmt{
-			Name:    bindName,
-			Type:    explicitTy,
-			Mutable: mutable,
-			Secret:  isSecret,
-			Init:    &IdentExpr{Name: uv, Span: cx.Span},
-			Span:    cx.Span,
+			Name:     bindName,
+			Type:     explicitTy,
+			Mutable:  mutable,
+			Secret:   isSecret,
+			MoveTemp: true,
+			Init:     &IdentExpr{Name: uv, Span: cx.Span},
+			Span:     cx.Span,
 		})
 	}
 	unwrapBody = append(unwrapBody, rest...)
 
 	unwrapMatch := &MatchStmt{
-		Expr: &IdentExpr{Name: optTmp, Span: cx.Span},
-		Span: cx.Span,
+		Expr:            &IdentExpr{Name: optTmp, Span: cx.Span},
+		TryContinuation: topLevel,
+		Span:            cx.Span,
 		Arms: []MatchArm{
 			{
 				EnumName: opEd.Name,

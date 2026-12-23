@@ -1,9 +1,18 @@
 package toml
 
+func parse_ok(src str) TomlDoc {
+    match Parse(src) {
+        Ok(doc) => { return doc }
+        Err(err) => {
+            assert(false, src + " -> " + err.Msg)
+            return DocNew()
+        }
+    }
+}
+
 func test_parse_tm2_config_toml() {
     cfg := "# TM2 Node Configuration\nmoniker = \"aion-val-1\"\nfast_sync = true\n\n[rpc]\nladdr = \"tcp://127.0.0.1:26657\" # RPC bind\nmax_open_connections = 1_000\n\n[p2p]\nladdr = 'tcp://0.0.0.0:26656'\nseeds = [\n  \"peer1@10.0.0.1:26656\",\n  \"peer2@10.0.0.2:26656\",\n]\n\n[consensus]\ntimeout_propose_ms = 3000\ncreate_empty_blocks = false\n"
-    doc, err := Parse(cfg)
-    assert(err == "", "parse config.toml succeeded")
+    doc := parse_ok(cfg)
     assert(HasKey(doc, "moniker"), "has moniker")
     assert(GetStrOr(doc, "moniker", "") == "aion-val-1", "moniker")
     assert(GetBoolOr(doc, "fast_sync", false), "fast_sync true")
@@ -23,13 +32,14 @@ func test_parse_tm2_config_toml() {
 }
 
 func fails(src str) bool {
-    _, err := Parse(src)
-    return str_find(err, "toml: ") == 0
+    match Parse(src) {
+        Ok(_) => { return false }
+        Err(err) => { return str_find(err.Msg, "toml: ") == 0 }
+    }
 }
 
 func str_of(src str, key str) str {
-    doc, err := Parse(src)
-    assert(err == "", src + " -> " + err)
+    doc := parse_ok(src)
     return GetStrOr(doc, key, "missing")
 }
 
@@ -50,8 +60,7 @@ func one_byte(b i64) []u8 {
 }
 
 func test_string_lists_keep_every_item() {
-    doc, err := Parse("a = [\"\"]\nb = []\nc = [ \"x\\u001fy\", '', # note ]\n 'z' ]\n")
-    assert(err == "", err)
+    doc := parse_ok("a = [\"\"]\nb = []\nc = [ \"x\\u001fy\", '', # note ]\n 'z' ]\n")
     a, aok := GetStrList(doc, "a")
     assert(aok && len(a) == 1 && a[0] == "", "one empty string")
     b, bok := GetStrList(doc, "b")
@@ -62,8 +71,8 @@ func test_string_lists_keep_every_item() {
 }
 
 func test_numbers_must_fit() {
-    doc, err := Parse("hi = 9223372036854775807\nlo = -9223372036854775808\nz = -0")
-    assert(err == "" && GetI64Or(doc, "hi", 0) == 9223372036854775807 && GetI64Or(doc, "z", 1) == 0, "largest")
+    doc := parse_ok("hi = 9223372036854775807\nlo = -9223372036854775808\nz = -0")
+    assert(GetI64Or(doc, "hi", 0) == 9223372036854775807 && GetI64Or(doc, "z", 1) == 0, "largest")
     assert(GetI64Or(doc, "lo", 0) + 9223372036854775807 == -1, "smallest")
     assert(fails("x = 99999999999999999999") && fails("x = 9223372036854775808") && fails("x = -9223372036854775809"), "too large")
     assert(fails("x = 007") && fails("x = 1__0") && fails("x = _1") && fails("x = 1_") && fails("x = 1.5") && fails("x = -"), "malformed")
@@ -81,8 +90,8 @@ func test_duplicates_and_table_rules() {
 }
 
 func test_dotted_key_may_enter_an_implied_table() {
-    doc, err := Parse("[a.b.c]\nz = 9\n[a]\nb.q = 1\n[a.b.d]\nw = 2")
-    assert(err == "" && GetI64Or(doc, "a.b.c.z", 0) == 9 && GetI64Or(doc, "a.b.q", 0) == 1 && GetI64Or(doc, "a.b.d.w", 0) == 2, "a.b is only implied by its header")
+    doc := parse_ok("[a.b.c]\nz = 9\n[a]\nb.q = 1\n[a.b.d]\nw = 2")
+    assert(GetI64Or(doc, "a.b.c.z", 0) == 9 && GetI64Or(doc, "a.b.q", 0) == 1 && GetI64Or(doc, "a.b.d.w", 0) == 2, "a.b is only implied by its header")
     assert(fails("[a.b.c]\n[a]\nb.q = 1\n[a.b]"), "the dotted key defined a.b")
     assert(fails("[a.b.c]\n[a]\nb.c.q = 1"), "a.b.c has its own header")
 }

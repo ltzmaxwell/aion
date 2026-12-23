@@ -110,7 +110,7 @@ func escape_mode(s str, is_query bool) str {
     return bytes_to_str(out)
 }
 
-func unescape_mode(s str, is_query bool) (str, errors.Error) {
+func unescape_mode(s str, is_query bool) Result[str, errors.Error] {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     var n i64 = len(s)
@@ -118,12 +118,12 @@ func unescape_mode(s str, is_query bool) (str, errors.Error) {
         var b i64 = str_byte(s, i)
         if b == 37 {
             if n - i <= 2 {
-                return "", errors.Invalid("invalid percent-encoding")
+                return Result[str, errors.Error].Err(errors.Invalid("invalid percent-encoding"))
             }
             hi := hex_val(str_byte(s, i + 1))
             lo := hex_val(str_byte(s, i + 2))
             if hi < 0 || lo < 0 {
-                return "", errors.Invalid("invalid hex escape in URL")
+                return Result[str, errors.Error].Err(errors.Invalid("invalid hex escape in URL"))
             }
             push(mut out, u8((hi << 4) | lo))
             i = i + 3
@@ -137,14 +137,14 @@ func unescape_mode(s str, is_query bool) (str, errors.Error) {
         push(mut out, u8(b))
         i++
     }
-    return bytes_to_str(out), errors.OK()
+    return Result[str, errors.Error].Ok(bytes_to_str(out))
 }
 
 func QueryEscape(s str) str {
     return escape_mode(s, true)
 }
 
-func QueryUnescape(s str) (str, errors.Error) {
+func QueryUnescape(s str) Result[str, errors.Error] {
     return unescape_mode(s, true)
 }
 
@@ -152,12 +152,12 @@ func PathEscape(s str) str {
     return escape_mode(s, false)
 }
 
-func PathUnescape(s str) (str, errors.Error) {
+func PathUnescape(s str) Result[str, errors.Error] {
     return unescape_mode(s, false)
 }
 
 // ParseQuery decodes "k=v&..."; when a key is repeated, the last value stays.
-func ParseQuery(raw str) (Map[str, str], errors.Error) {
+func ParseQuery(raw str) Result[Map[str, str], errors.Error] {
     var out = make(Map[str, str])
     var i i64 = 0
     for i < len(raw)
@@ -181,21 +181,15 @@ func ParseQuery(raw str) (Map[str, str], errors.Error) {
                 key_end = eq
                 raw_v = str_slice(raw, eq + 1, i)
             }
-            k, kerr := QueryUnescape(str_slice(raw, start, key_end))
-            if errors.IsErr(kerr) {
-                return out, kerr
-            }
-            v, verr := QueryUnescape(raw_v)
-            if errors.IsErr(verr) {
-                return out, verr
-            }
+            k := QueryUnescape(str_slice(raw, start, key_end))?
+            v := QueryUnescape(raw_v)?
             map_set(mut out, k, v)
         }
         if i < len(raw) {
             i++
         }
     }
-    return out, errors.OK()
+    return Result[Map[str, str], errors.Error].Ok(out)
 }
 
 func append_str(mut out []u8, s str) {
@@ -289,8 +283,14 @@ func check_port(s str) bool {
     return v <= 65535
 }
 
+type parsedAuthority struct {
+    user str
+    host str
+    port str
+}
+
 // parse_authority reads [user@]host[:port]. The last '@' ends the user, as in browsers and Go.
-func parse_authority(auth str) (str, str, str, errors.Error) {
+func parse_authority(auth str) Result[parsedAuthority, errors.Error] {
     var at i64 = len(auth) - 1
     for at >= 0 && str_byte(auth, at) != 64 {
         at = at - 1
@@ -302,22 +302,22 @@ func parse_authority(auth str) (str, str, str, errors.Error) {
         rest = str_slice(auth, at + 1, len(auth))
     }
     if !check_authority_part(user, true) {
-        return "", "", "", errors.Invalid("invalid user in URL")
+        return Result[parsedAuthority, errors.Error].Err(errors.Invalid("invalid user in URL"))
     }
     if len(rest) > 0 && str_byte(rest, 0) == 91 {
         close := str_find(rest, "]")
         if close < 0 || (close + 1 < len(rest) && str_byte(rest, close + 1) != 58) || !check_ip_literal(str_slice(rest, 1, close)) {
-            return "", "", "", errors.Invalid("invalid IP address in URL")
+            return Result[parsedAuthority, errors.Error].Err(errors.Invalid("invalid IP address in URL"))
         }
     }
     host, port := SplitHostPort(rest)
     if str_find(host, ":") < 0 && !check_authority_part(host, false) {
-        return "", "", "", errors.Invalid("invalid host in URL")
+        return Result[parsedAuthority, errors.Error].Err(errors.Invalid("invalid host in URL"))
     }
     if !check_port(port) {
-        return "", "", "", errors.Invalid("invalid port in URL")
+        return Result[parsedAuthority, errors.Error].Err(errors.Invalid("invalid port in URL"))
     }
-    return user, host, port, errors.OK()
+    return Result[parsedAuthority, errors.Error].Ok(parsedAuthority{user: user, host: host, port: port})
 }
 
 func has_control(s str) bool {
@@ -356,9 +356,9 @@ func SplitHostPort(hostport str) (str, str) {
 
 // Parse splits a URL into its parts. Control bytes, a malformed host and a port that is not a
 // number up to 65535 are errors.
-func Parse(raw str) (URL, errors.Error) {
+func Parse(raw str) Result[URL, errors.Error] {
     if has_control(raw) {
-        return URL{}, errors.Invalid("control character in URL")
+        return Result[URL, errors.Error].Err(errors.Invalid("control character in URL"))
     }
     var u URL = URL{}
     var rest str = raw
@@ -402,26 +402,20 @@ func Parse(raw str) (URL, errors.Error) {
         } else {
             rest = ""
         }
-        user, h, p, aerr := parse_authority(auth)
-        if errors.IsErr(aerr) {
-            return URL{}, aerr
-        }
-        u.User = user
-        u.Host = h
-        u.Port = p
+        pa := parse_authority(auth)?
+        u.User = pa.user
+        u.Host = pa.host
+        u.Port = pa.port
     }
     // 5. Path
     if len(rest) > 0 {
-        p_unesc, perr := PathUnescape(rest)
-        if errors.IsErr(perr) {
-            return URL{}, perr
-        }
+        p_unesc := PathUnescape(rest)?
         u.Path = p_unesc
         if PathEscape(p_unesc) != rest {
             u.RawPath = rest
         }
     }
-    return u, errors.OK()
+    return Result[URL, errors.Error].Ok(u)
 }
 
 // HostPort is host[:port]; an IPv6 address stands in brackets, so its colons never read as a port.
@@ -463,9 +457,13 @@ func escape_bytes(s str, unsafe str) str {
 // path_text is the path as ToStr prints it.
 func (u URL) path_text() str {
     if len(u.RawPath) > 0 && escape_bytes(u.RawPath, "?#") == u.RawPath {
-        back, err := PathUnescape(u.RawPath)
-        if errors.IsOK(err) && back == u.Path {
-            return u.RawPath
+        match PathUnescape(u.RawPath) {
+            Ok(back) => {
+                if back == u.Path {
+                    return u.RawPath
+                }
+            }
+            Err(_) => {}
         }
     }
     return PathEscape(u.Path)

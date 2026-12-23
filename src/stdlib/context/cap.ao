@@ -1,7 +1,8 @@
 package context
 
-// M78 `caps strict` capability-gated `std/context` v2: Clock-parameterized
-// deadlines/timeouts and parent->child cancellation trees (0 ambient calls, 0 leaks).
+// M78/M86 `caps strict` capability-gated `std/context`: Clock-parameterized
+// deadlines/timeouts and atomic single-locked-table parent->child cancellation trees
+// (0 ambient calls, 0 background threads, 0 RC cycles, 0 leaks).
 
 func clamp_deadline(parent_has i64, parent_dl i64, child_dl i64) i64
     requires parent_dl >= 0 && child_dl >= 0
@@ -30,43 +31,29 @@ func CtxWithTimeoutClock(clk Clock, timeout_ms i64) Context {
     return CtxWithDeadline(sat_add_ms(now, t))
 }
 
+// Explicit-timestamp queries (for deterministic testing with virtual/fake clocks).
+func CtxRemainingAt(ctx Context, now_ms i64) i64 {
+    return ctx_remaining_at(ctx, now_ms)
+}
+
+func CtxIsDoneAt(ctx Context, now_ms i64) bool {
+    return ctx_is_done_at(ctx, now_ms)
+}
+
+func CtxErrAt(ctx Context, now_ms i64) str {
+    return ctx_err_at(ctx, now_ms)
+}
+
 func CtxRemainingClock(ctx Context, clk Clock) i64 {
-    st := mutex_get(ctx.mu)
-    if st.canceled == 1 {
-        return 0
-    }
-    if st.has_deadline == 0 {
-        return -1
-    }
-    now := clk.now_ms()
-    dl := st.deadline_ms
-    if now < 0 || dl < 0 {
-        return 0
-    }
-    return remaining_ms_calc(now, dl)
+    return ctx_remaining_at(ctx, clk.now_ms())
 }
 
 func CtxIsDoneClock(ctx Context, clk Clock) bool {
-    st := mutex_get(ctx.mu)
-    if st.canceled == 1 {
-        return true
-    }
-    if st.has_deadline == 1 {
-        now := clk.now_ms()
-        if now >= st.deadline_ms {
-            _ = CtxCancel(ctx, "context deadline exceeded")
-            return true
-        }
-    }
-    return false
+    return ctx_is_done_at(ctx, clk.now_ms())
 }
 
 func CtxErrClock(ctx Context, clk Clock) str {
-    if CtxIsDoneClock(ctx, clk) {
-        st := mutex_get(ctx.mu)
-        return st.err
-    }
-    return ""
+    return ctx_err_at(ctx, clk.now_ms())
 }
 
 func CtxWaitClock(ctx Context, clk Clock, max_wait_ms i64) bool {
@@ -82,27 +69,138 @@ func CtxWaitClock(ctx Context, clk Clock, max_wait_ms i64) bool {
     return CtxIsDoneClock(ctx, clk)
 }
 
-// --- Parent -> Child Cancellation Tree ---
+// --- Atomic Parent -> Child Active Cancellation Tree ---
 
+// ctx_derive atomically registers a child node under `parent`'s single lock.
+// If `parent` is already canceled or pruned, returns a standalone already-canceled Context
+// without growing the parent table.
+func ctx_derive(parent Context, child_has_dl i64, child_dl_ms i64) Context {
+    var cdl i64 = child_dl_ms
+    if cdl < 0 {
+        cdl = 0
+    }
+    var child_done Chan[i64] = make(Chan[i64], 1)
+    var pre_canceled bool = false
+    var pre_err str = "context canceled"
+    var cid i64 = 0
+    var pid i64 = parent.id
+    with mut tr := parent.tree {
+        pnd, ok := find_node(tr.nodes, pid)
+        if !ok || pnd.canceled != 0 {
+            pre_canceled = true
+            if ok && len(pnd.err) > 0 {
+                pre_err = pnd.err
+            }
+        } else {
+            var eff_has i64 = 0
+            var eff_dl i64 = 0
+            var pdl i64 = pnd.deadline_ms
+            if pdl < 0 {
+                pdl = 0
+            }
+            if child_has_dl != 0 {
+                eff_has = 1
+                eff_dl = clamp_deadline(pnd.has_deadline, pdl, cdl)
+            } else if pnd.has_deadline != 0 {
+                eff_has = 1
+                eff_dl = pdl
+            }
+            cid = tr.next_id
+            if tr.next_id < 9223372036854775806 {
+                tr.next_id = tr.next_id + 1
+            }
+            var nodes []CtxNode = tr.nodes
+            push(mut nodes, CtxNode{
+                id:           cid,
+                parent_id:    pid,
+                canceled:     0,
+                err:          "",
+                has_deadline: eff_has,
+                deadline_ms:  eff_dl,
+                done:         child_done,
+            })
+            tr.nodes = nodes
+        }
+    }
+    if pre_canceled {
+        return make_root_ctx(0, 0, 1, pre_err)
+    }
+    return Context{
+        tree: parent.tree,
+        id:   cid,
+        done: child_done,
+    }
+}
+
+// CtxDeriveCancel atomically derives a child Context linked into `parent`'s cancellation table.
+// Prefer `WithChildCancel` (or `sync.WithScope`) so the child subtree is always pruned on exit.
+func CtxDeriveCancel(parent Context) Context {
+    return ctx_derive(parent, 0, 0)
+}
+
+// CtxDeriveDeadline atomically derives a child Context clamped to `deadline_ms`.
+func CtxDeriveDeadline(parent Context, deadline_ms i64) Context {
+    return ctx_derive(parent, 1, deadline_ms)
+}
+
+// CtxPrune cancels `ctx`'s subtree and removes its nodes from the shared table.
+func CtxPrune(ctx Context, reason str) {
+    ctx_release(ctx, reason)
+}
+
+// WithChildCancel runs `body` with a derived child Context whose subtree is
+// automatically canceled and pruned from the parent's table on return (including `?`).
+func WithChildCancel[T](parent Context, body func(Context) T) T {
+    child := ctx_derive(parent, 0, 0)
+    res := body(child)
+    ctx_release(child, "context canceled")
+    return res
+}
+
+// WithChildCancelEnv passes an explicit capability-bearing environment `env` into `body`,
+// keeping `--strict-caps` authority visible in the monomorphized signature.
+func WithChildCancelEnv[E, T](parent Context, env E, body func(Context, E) T) T {
+    child := ctx_derive(parent, 0, 0)
+    res := body(child, env)
+    ctx_release(child, "context canceled")
+    return res
+}
+
+// WithChildDeadline runs `body` with a derived child Context clamped to `deadline_ms`,
+// automatically canceling and pruning its subtree on return.
+func WithChildDeadline[T](parent Context, deadline_ms i64, body func(Context) T) T {
+    child := ctx_derive(parent, 1, deadline_ms)
+    res := body(child)
+    ctx_release(child, "context canceled")
+    return res
+}
+
+// WithChildTimeoutClock runs `body` with a derived child Context clamped to `clk.now_ms() + timeout_ms`,
+// automatically canceling and pruning its subtree on return.
+func WithChildTimeoutClock[T](parent Context, clk Clock, timeout_ms i64, body func(Context) T) T {
+    var t i64 = timeout_ms
+    if t < 0 {
+        t = 0
+    }
+    var now i64 = clk.now_ms()
+    if now < 0 {
+        now = 0
+    }
+    child := ctx_derive(parent, 1, sat_add_ms(now, t))
+    res := body(child)
+    ctx_release(child, "context canceled")
+    return res
+}
+
+// ChildContext retains backward compatibility with M78 callers while using the
+// active single-locked-table tree underneath.
 type ChildContext struct {
     Parent Context
-    Child Context
+    Child  Context
 }
 
 func CtxWithChild(parent Context) ChildContext {
-    pst := mutex_get(parent.mu)
-    var child Context = CtxBackground()
-    if pst.has_deadline == 1 {
-        child = CtxWithDeadline(pst.deadline_ms)
-    }
-    if pst.canceled == 1 {
-        if len(pst.err) <= 9223372036854775807 {
-            _ = CtxCancel(child, pst.err)
-        } else {
-            _ = CtxCancel(child, "context canceled")
-        }
-    }
-    return ChildContext{Parent: parent, Child: child}
+    return ChildContext{Parent: parent, Child: ctx_derive(parent, 0, 0)}
 }
 
 func CtxWithChildTimeout(parent Context, clk Clock, timeout_ms i64) ChildContext {
@@ -114,22 +212,7 @@ func CtxWithChildTimeout(parent Context, clk Clock, timeout_ms i64) ChildContext
     if now < 0 {
         now = 0
     }
-    var child_dl i64 = sat_add_ms(now, t)
-    pst := mutex_get(parent.mu)
-    var pdl i64 = pst.deadline_ms
-    if pdl < 0 {
-        pdl = 0
-    }
-    var eff_dl i64 = clamp_deadline(pst.has_deadline, pdl, child_dl)
-    var child Context = CtxWithDeadline(eff_dl)
-    if pst.canceled == 1 {
-        if len(pst.err) <= 9223372036854775807 {
-            _ = CtxCancel(child, pst.err)
-        } else {
-            _ = CtxCancel(child, "context canceled")
-        }
-    }
-    return ChildContext{Parent: parent, Child: child}
+    return ChildContext{Parent: parent, Child: ctx_derive(parent, 1, sat_add_ms(now, t))}
 }
 
 func CtxChildCancel(cc ChildContext, reason str) bool {
@@ -138,21 +221,14 @@ func CtxChildCancel(cc ChildContext, reason str) bool {
 
 func CtxChildIsDone(cc ChildContext, clk Clock) bool {
     if CtxIsDoneClock(cc.Parent, clk) {
-        perr := CtxErrClock(cc.Parent, clk)
-        if len(perr) <= 9223372036854775807 {
-            _ = CtxCancel(cc.Child, perr)
-        } else {
-            _ = CtxCancel(cc.Child, "context canceled")
-        }
         return true
     }
     return CtxIsDoneClock(cc.Child, clk)
 }
 
 func CtxChildErr(cc ChildContext, clk Clock) str {
-    if CtxChildIsDone(cc, clk) {
-        st := mutex_get(cc.Child.mu)
-        return st.err
+    if CtxIsDoneClock(cc.Parent, clk) {
+        return CtxErrClock(cc.Parent, clk)
     }
-    return ""
+    return CtxErrClock(cc.Child, clk)
 }

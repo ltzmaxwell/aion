@@ -2169,6 +2169,10 @@ func (g *vipergen) emitPostcondRuntimeSafetyChecks(buf *bytes.Buffer, fn *FnDecl
 }
 
 func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
+	return g.valueTypeBoundsClausesSeen(t, expr, map[string]bool{})
+}
+
+func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[string]bool) []string {
 	var out []string
 	if wp := viperIntWidthPred(t.Name); wp != "" {
 		out = append(out, fmt.Sprintf("%s(%s)", wp, expr))
@@ -2210,6 +2214,11 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 		return out
 	}
 	if sd, ok := g.structs[t.Name]; ok {
+		if seen["S:"+sd.Name] {
+			return out
+		}
+		seen["S:"+sd.Name] = true
+		defer delete(seen, "S:"+sd.Name)
 		for _, fld := range sd.Fields {
 			fe := fmt.Sprintf("%s.%s", expr, viperADTField(sd.Name, fld.Name))
 			if wp := viperIntWidthPred(fld.Type.Name); wp != "" {
@@ -2217,13 +2226,33 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 			} else if fld.Type.Name == "str" {
 				out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| ==> inU8(%s[__ti]))", fe, fe, fe))
 			} else if fld.Type.Name == "Slice" || fld.Type.Name == "Map" {
-				out = append(out, g.valueTypeBoundsClauses(fld.Type, fe)...)
+				out = append(out, g.valueTypeBoundsClausesSeen(fld.Type, fe, seen)...)
 			} else if _, isSub := g.structs[fld.Type.Name]; isSub {
-				out = append(out, g.valueTypeBoundsClauses(fld.Type, fe)...)
+				out = append(out, g.valueTypeBoundsClausesSeen(fld.Type, fe, seen)...)
+			} else if _, isEnum := g.enums[fld.Type.Name]; isEnum {
+				out = append(out, g.valueTypeBoundsClausesSeen(fld.Type, fe, seen)...)
 			}
 		}
 		if len(sd.Invariants) > 0 {
 			out = append(out, fmt.Sprintf("%s(%s)", viperStructInvFn(sd.Name), expr))
+		}
+		return out
+	}
+	if ed, ok := g.enums[t.Name]; ok {
+		if seen["E:"+ed.Name] {
+			return out
+		}
+		seen["E:"+ed.Name] = true
+		defer delete(seen, "E:"+ed.Name)
+		for _, v := range ed.Variants {
+			if !v.HasType {
+				continue
+			}
+			ctor := viperEnumCtor(ed.Name, v.Name)
+			pe := fmt.Sprintf("%s.%s", expr, viperEnumPayload(ed.Name, v.Name))
+			for _, sub := range g.valueTypeBoundsClausesSeen(v.Type, pe, seen) {
+				out = append(out, fmt.Sprintf("(%s.is%s ==> %s)", expr, ctor, sub))
+			}
 		}
 	}
 	return out

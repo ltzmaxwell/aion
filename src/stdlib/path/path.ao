@@ -264,7 +264,7 @@ func match_char_class(pat str, pi i64, ch i64) (bool, i64, errors.Error) {
 }
 
 // check_pattern reports a malformed class or a trailing backslash anywhere in the pattern.
-func check_pattern(pat str) errors.Error {
+func check_pattern(pat str) Result[Unit, errors.Error] {
     var p i64 = 0
     for p < len(pat)
         invariant p >= 0
@@ -273,7 +273,7 @@ func check_pattern(pat str) errors.Error {
         if pc == 91 {
             _, next_p, err := match_char_class(pat, p, 0)
             if errors.IsErr(err) {
-                return err
+                return Result[Unit, errors.Error].Err(err)
             }
             if next_p <= p {
                 break
@@ -284,12 +284,12 @@ func check_pattern(pat str) errors.Error {
         if pc == 92 {
             p++
             if p >= len(pat) {
-                return errors.Invalid("syntax error in pattern")
+                return Result[Unit, errors.Error].Err(errors.Invalid("syntax error in pattern"))
             }
         }
         p++
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 // match_one matches the single pattern element at p, which is not '*', against byte ch; it returns
@@ -317,11 +317,8 @@ func match_one(pat str, p i64, ch i64) (bool, i64) {
 
 // Match is Go's path.Match: '*' and '?' do not match '/', and the whole name must match. Only the
 // last '*' is ever retried, so the time is at most len(pattern) * len(name).
-func Match (pattern str, name str) (bool, errors.Error) {
-    err := check_pattern(pattern)
-    if errors.IsErr(err) {
-        return false, err
-    }
+func Match(pattern str, name str) Result[bool, errors.Error] {
+    check_pattern(pattern)?
     var p i64 = 0
     var s i64 = 0
     var star_p i64 = -1
@@ -347,7 +344,7 @@ func Match (pattern str, name str) (bool, errors.Error) {
                 }
             }
         } else if s >= len(name) {
-            return true, errors.OK()
+            return Result[bool, errors.Error].Ok(true)
         }
         // Mismatch: let the last '*' take one more byte.
         if star_p < 0 || star_s >= len(name) {
@@ -360,5 +357,5 @@ func Match (pattern str, name str) (bool, errors.Error) {
         s = star_s
         p = star_p
     }
-    return false, errors.OK()
+    return Result[bool, errors.Error].Ok(false)
 }

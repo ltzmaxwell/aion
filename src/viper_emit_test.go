@@ -438,6 +438,7 @@ func TestViperEmitStdlibAndExamplesConsistency(t *testing.T) {
 	targets := []string{
 		"../src/stdlib/avl",
 		"../src/stdlib/sync",
+		"../src/stdlib/cap",
 		"../src/stdlib/proto",
 		"../src/stdlib/slices",
 		"../src/stdlib/bigint",
@@ -450,13 +451,18 @@ func TestViperEmitStdlibAndExamplesConsistency(t *testing.T) {
 	}
 	for _, tgt := range targets {
 		t.Run(filepath.Base(tgt), func(t *testing.T) {
-			u, diag, err := loadUnit(tgt, nil)
+			certs, clean, depDiag, depErr := autoProveDeps(tgt, nil)
+			if depErr != nil || depDiag != nil {
+				t.Fatalf("autoProveDeps(%s): err=%v diag=%+v", tgt, depErr, depDiag)
+			}
+			t.Cleanup(clean)
+			u, diag, err := loadUnit(tgt, certs)
 			if err != nil || diag != nil {
 				t.Fatalf("loadUnit(%s): err=%v diag=%+v", tgt, err, diag)
 			}
 			strict := hasOSMain(u.File)
-			if cd := checkFileEx(u.File, strict); cd != nil {
-				t.Fatalf("checkFileEx(%s): %+v", tgt, cd)
+			if cd := checkAndLowerEx(u.File, strict); cd != nil {
+				t.Fatalf("checkAndLowerEx(%s): %+v", tgt, cd)
 			}
 			res, err := emitViperWithSourceMap(u.File, ViperEmitOptions{CheckOverflow: true})
 			if err != nil {

@@ -3788,7 +3788,21 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		}
 		covered := make(map[string]bool)
 		hasWild := false
-		for _, arm := range s.Arms {
+		// For synthetic top-level `?`/`??` continuation matches, check the early-exit arm
+		// (Arms[1]) first in a nested block scope, then check the continuation arm (Arms[0])
+		// in the enclosing block scope so top-level bindings and statements remain at
+		// scopeDepth == 1 for `defer`.
+		armOrder := make([]int, len(s.Arms))
+		if s.TryContinuation && len(s.Arms) == 2 {
+			armOrder[0], armOrder[1] = 1, 0
+		} else {
+			for i := range s.Arms {
+				armOrder[i] = i
+			}
+		}
+		for _, ai := range armOrder {
+			arm := s.Arms[ai]
+			flatCont := s.TryContinuation && len(s.Arms) == 2 && ai == 0
 			if name := sourceType(ed.Name); !arm.Wildcard && c.hidden(name, ed.Pkg) {
 				return privateName(c.file, arm.Span, "case", arm.Variant, name, ed.Pkg, nil)
 			}
@@ -3831,9 +3845,26 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 							Message:   fmt.Sprintf("unit variant %s.%s has no payload to bind", ed.Name, v.Name),
 						}
 					}
-					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false, scopeDepth: len(c.blockDecls) + 1,
+					sd := len(c.blockDecls) + 1
+					if flatCont {
+						sd = len(c.blockDecls)
+					}
+					c.vars[arm.Binding] = &varInfo{ty: v.Type, mutable: false, scopeDepth: sd,
 						capturesCap: c.typeContainsCap(TypeRef{Name: ed.Name}, nil)}
 				}
+			}
+			if flatCont {
+				if arm.Binding != "" && len(c.blockDecls) > 0 {
+					c.blockDecls[len(c.blockDecls)-1][arm.Binding] = arm.Span
+				}
+				for _, b := range arm.Body {
+					if err := c.checkStmt(b); err != nil {
+						c.vars = saved
+						return err
+					}
+				}
+				c.vars = saved
+				continue
 			}
 			armInit := map[string]Span{}
 			if arm.Binding != "" {

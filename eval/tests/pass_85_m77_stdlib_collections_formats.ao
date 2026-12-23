@@ -41,18 +41,24 @@ func main(os OS) i64 {
 
     // 3. std/unicode + csv + base32 + pem + mime + template + fmt v2
     assert(unicode.ToLowerUTF8("CAFÉ") == "café", "unicode lower")
-    rows, cerr := csv.ParseAll("k,v\na,\"1,2\"\n")
-    assert(errors.IsOK(cerr) && len(rows) == 2 && rows[1].Fields[1] == "1,2", "csv")
+    match csv.ParseAll("k,v\na,\"1,2\"\n") {
+        Ok(rows) => { assert(len(rows) == 2 && rows[1].Fields[1] == "1,2", "csv") }
+        Err(_) => { assert(false, "csv") }
+    }
     assert(base32.Encode(str_to_bytes("foo")) == "MZXW6===", "base32")
     pblk := pem.EncodeBlock(pem.NewBlock("TEST", str_to_bytes("ok")))
-    pb, _, perr := pem.DecodeBlock(pblk)
-    assert(errors.IsOK(perr) && bytes_to_str(pb.Data) == "ok", "pem")
+    match pem.DecodeBlock(pblk) {
+        Ok(db) => { assert(bytes_to_str(db.Block.Data) == "ok", "pem") }
+        Err(_) => { assert(false, "pem") }
+    }
     assert(mime.TypeByExt(".json") == "application/json", "mime")
 
     var tvars = make(Map[str, str])
     map_set(mut tvars, "name", "<Aion>")
-    rendered, terr := template.RenderHTML("Hello {{name}}", tvars)
-    assert(errors.IsOK(terr) && rendered == "Hello &lt;Aion&gt;", "template")
+    match template.RenderHTML("Hello {{name}}", tvars) {
+        Ok(rendered) => { assert(rendered == "Hello &lt;Aion&gt;", "template") }
+        Err(_) => { assert(false, "template") }
+    }
 
     var fargs []str = make([]str, 0)
     push(mut fargs, "77")

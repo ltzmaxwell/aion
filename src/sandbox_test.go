@@ -359,8 +359,11 @@ import "std/encoding/json"
 
 func main(os OS) i64 {
     io := os.io()
-    v, err := json.Parse("{\"lang\":\"aion\",\"zero_docker\":true}")
-    assert(err.Code == 0)
+    var v json.JsonVal = json.NullVal()
+    match json.Parse("{\"lang\":\"aion\",\"zero_docker\":true}") {
+        Ok(parsed) => { v = parsed }
+        Err(_) => { return 1 }
+    }
     lv, ok := v.Get("lang")
     assert(ok)
     s, ok2 := lv.AsStr()

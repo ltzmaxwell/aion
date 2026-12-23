@@ -7,33 +7,52 @@ func test_mime_ext_and_media_type() {
     assert(TypeByExt(".HTML") == "text/html; charset=utf-8", "ext HTML case-insensitive")
     assert(TypeByExt(".bin") == "application/octet-stream", "ext fallback")
 
-    mt, err := ParseMediaType("Text/HTML; Charset=\"utf-8\"; boundary=abc")
-    assert(errors.IsOK(err), "parse ok")
-    assert(mt.Kind == "text/html", "lowercased kind")
-    assert(map_get(mt.Params, "charset") == "utf-8", "unquoted param")
-    assert(map_get(mt.Params, "boundary") == "abc", "plain param")
-    assert(FormatMediaType(mt) == "text/html; boundary=abc; charset=utf-8", "sorted format")
+    match ParseMediaType("Text/HTML; Charset=\"utf-8\"; boundary=abc") {
+        Ok(mt) => {
+            assert(mt.Kind == "text/html", "lowercased kind")
+            assert(map_get(mt.Params, "charset") == "utf-8", "unquoted param")
+            assert(map_get(mt.Params, "boundary") == "abc", "plain param")
+            assert(FormatMediaType(mt) == "text/html; boundary=abc; charset=utf-8", "sorted format")
+        }
+        Err(e) => { assert(false, "parse ok: " + e.Msg) }
+    }
 
-    _, bad := ParseMediaType("invalid")
-    assert(errors.IsCode(bad, errors.ERR_INVALID), "invalid rejected")
+    match ParseMediaType("invalid") {
+        Ok(_) => { assert(false, "invalid rejected") }
+        Err(bad) => { assert(errors.IsCode(bad, errors.ERR_INVALID), "invalid rejected") }
+    }
 }
 
 func test_mime_quoted_values() {
-    mt, err := ParseMediaType("multipart/form-data; boundary=\"a;b=c\"; name=\"say \\\"hi\\\"\"; p=\"C:\\dir\"")
-    assert(errors.IsOK(err), "a ';' inside quotes does not end the value")
-    assert(map_get(mt.Params, "boundary") == "a;b=c", "boundary")
-    assert(map_get(mt.Params, "name") == "say \"hi\"", "escaped quotes")
-    assert(map_get(mt.Params, "p") == "C:\\dir", "a backslash before a letter stays")
+    match ParseMediaType("multipart/form-data; boundary=\"a;b=c\"; name=\"say \\\"hi\\\"\"; p=\"C:\\dir\"") {
+        Ok(mt) => {
+            assert(map_get(mt.Params, "boundary") == "a;b=c", "boundary")
+            assert(map_get(mt.Params, "name") == "say \"hi\"", "escaped quotes")
+            assert(map_get(mt.Params, "p") == "C:\\dir", "a backslash before a letter stays")
 
-    again, err2 := ParseMediaType(FormatMediaType(mt))
-    assert(errors.IsOK(err2), "formatted text parses")
-    assert(map_get(again.Params, "boundary") == "a;b=c", "boundary survives a round trip")
-    assert(map_get(again.Params, "name") == "say \"hi\"", "quotes survive a round trip")
+            match ParseMediaType(FormatMediaType(mt)) {
+                Ok(again) => {
+                    assert(map_get(again.Params, "boundary") == "a;b=c", "boundary survives a round trip")
+                    assert(map_get(again.Params, "name") == "say \"hi\"", "quotes survive a round trip")
+                }
+                Err(e) => { assert(false, "formatted text parses: " + e.Msg) }
+            }
+        }
+        Err(e) => { assert(false, "a ';' inside quotes does not end the value: " + e.Msg) }
+    }
 
-    _, open := ParseMediaType("text/plain; a=\"x;y")
-    assert(errors.IsErr(open), "quote never closed")
-    _, after := ParseMediaType("text/plain; a=\"x\"y")
-    assert(errors.IsErr(after), "text after the closing quote")
-    empty, err3 := ParseMediaType("text/plain; a=\"\";; b=2;")
-    assert(errors.IsOK(err3) && map_get(empty.Params, "a") == "" && map_get(empty.Params, "b") == "2", "empty value and empty parts")
+    match ParseMediaType("text/plain; a=\"x;y") {
+        Ok(_) => { assert(false, "quote never closed") }
+        Err(_) => {}
+    }
+    match ParseMediaType("text/plain; a=\"x\"y") {
+        Ok(_) => { assert(false, "text after the closing quote") }
+        Err(_) => {}
+    }
+    match ParseMediaType("text/plain; a=\"\";; b=2;") {
+        Ok(empty) => {
+            assert(map_get(empty.Params, "a") == "" && map_get(empty.Params, "b") == "2", "empty value and empty parts")
+        }
+        Err(e) => { assert(false, "empty value and empty parts: " + e.Msg) }
+    }
 }

@@ -275,7 +275,11 @@ func TestBlindR2A1_StdlibSandboxUTF8AndMemAccounting(t *testing.T) {
 import "std/fs"
 func main(o OS) i64 {
     d := o.dir(".")
-    s, _ := fs.ReadFile(d, "a.txt")
+    var s str = ""
+    match fs.ReadFile(d, "a.txt") {
+        Ok(v) => { s = v }
+        Err(_) => { return 1 }
+    }
     io := o.io()
     _ = io.println("READ:" + s)
     return 0

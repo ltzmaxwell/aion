@@ -40,9 +40,89 @@ func test_context_parent_child_propagation() {
     assert(!CtxIsDone(parent), "parent still active")
     assert(!CtxIsDone(child_b.Child), "child_b still active")
 
-    // Canceling parent propagates to child_b
+    // Canceling parent actively propagates to child_b without polling
     assert(CtxCancel(parent, "parent shutdown"), "cancel parent")
     assert(CtxIsDone(parent), "parent done")
+    assert(CtxIsDone(child_b.Child), "child_b actively canceled by parent")
+    assert(CtxErr(child_b.Child) == "parent shutdown", "child_b inherits parent err")
     child_c := CtxWithChild(parent)
     assert(CtxIsDone(child_c.Child) && CtxErr(child_c.Child) == "parent shutdown", "pre-canceled parent propagates")
+}
+
+func test_context_active_grandchild_wakeup_and_concurrent_cancel() {
+    // 1. Canceling parent wakes a blocked grandchild immediately via chan_select
+    root := CtxWithCancel()
+    mid := CtxWithChild(root)
+    leaf := CtxWithChild(mid.Child)
+    started := make(Chan[i64], 1)
+
+    worker := thread_spawn(func() i64 {
+        _ = chan_send(started, 1)
+        never := make(Chan[i64], 1)
+        idx := chan_select(3000, CtxDone(leaf.Child), never)
+        return idx
+    })
+    _, ok := chan_recv(started)
+    assert(ok, "worker started")
+    assert(CtxCancel(root, "root abort"), "cancel root")
+    assert(thread_join(worker) == 0, "grandchild woke on CtxDone")
+    assert(CtxErr(leaf.Child) == "root abort", "grandchild err matches root")
+
+    // 2. Concurrent parent cancel + child cancel + child creation (zero race, zero hang)
+    var round i64 = 0
+    for round < 32 {
+        p := CtxWithCancel()
+        c := CtxWithChild(p)
+        t1 := thread_spawn(func() i64 {
+            _ = CtxCancel(p, "p-stop")
+            return 1
+        })
+        t2 := thread_spawn(func() i64 {
+            _ = CtxCancel(c.Child, "c-stop")
+            return 1
+        })
+        t3 := thread_spawn(func() i64 {
+            sub := CtxWithChild(p)
+            // Must be woken either immediately (pre-canceled) or by t1's cancel
+            never := make(Chan[i64], 1)
+            idx := chan_select(2000, CtxDone(sub.Child), never)
+            return idx
+        })
+        assert(thread_join(t1) == 1, "t1 joined")
+        assert(thread_join(t2) == 1, "t2 joined")
+        assert(thread_join(t3) == 0, "racing child never hangs")
+        round++
+    }
+}
+
+func test_context_scoped_pruning_and_explicit_clock() {
+    // 1. Short-lived scoped children leave the root table empty (only root node remains)
+    root := CtxWithCancel()
+    assert(CtxNodeCount(root) == 1, "root starts with 1 node")
+    var i i64 = 0
+    for i < 2000 {
+        got := WithChildCancel[i64](root, func(c Context) i64 {
+            assert(!CtxIsDone(c), "child active inside scope")
+            return 42
+        })
+        assert(got == 42, "callback returned value")
+        i++
+    }
+    assert(CtxNodeCount(root) == 1, "all 2000 short-lived children pruned cleanly")
+
+    // 2. Deterministic explicit-timestamp deadline expiry without real sleep
+    c := CtxWithDeadline(500)
+    assert(!CtxIsDoneAt(c, 499), "active at t=499")
+    assert(CtxRemainingAt(c, 400) == 100, "100ms remaining at t=400")
+    assert(CtxIsDoneAt(c, 500), "expired at t=500")
+    assert(CtxErrAt(c, 500) == "context deadline exceeded", "deadline exceeded reason")
+    assert(CtxRemainingAt(c, 500) == 0, "0ms remaining after expiry")
+
+    // 3. WithChildDeadline clamps to earlier parent deadline
+    parent_dl := CtxWithDeadline(300)
+    rem := WithChildDeadline[i64](parent_dl, 900, func(ch Context) i64 {
+        return CtxRemainingAt(ch, 100)
+    })
+    assert(rem == 200, "child deadline clamped to parent's 300ms")
+    assert(CtxNodeCount(parent_dl) == 1, "deadline child pruned")
 }

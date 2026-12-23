@@ -2,48 +2,61 @@ package regexp
 
 import "std/errors"
 
+func compile_ok(pattern str) Regexp {
+    match Compile(pattern) {
+        Ok(re) => { return re }
+        Err(err) => {
+            assert(false, "compile " + pattern + ": " + err.Msg)
+            return Regexp{}
+        }
+    }
+}
+
 func test_compile_match_find_and_replace() {
-    ok1, e1 := MatchStr("^[a-z]+_[0-9]{2,4}$", "aion_2026")
-    assert(errors.IsOK(e1) && ok1, "anchored class + bounded repeat")
+    match MatchStr("^[a-z]+_[0-9]{2,4}$", "aion_2026") {
+        Ok(ok1) => { assert(ok1, "anchored class + bounded repeat") }
+        Err(_) => { assert(false, "anchored class + bounded repeat") }
+    }
 
-    ok2, e2 := MatchStr("^[a-z]+_[0-9]{2,4}$", "aion_1")
-    assert(errors.IsOK(e2) && !ok2, "too few digits rejected")
+    match MatchStr("^[a-z]+_[0-9]{2,4}$", "aion_1") {
+        Ok(ok2) => { assert(!ok2, "too few digits rejected") }
+        Err(_) => { assert(false, "too few digits rejected") }
+    }
 
-    re_num, rerr := Compile("\\d+")
-    assert(errors.IsOK(rerr), "compile \\d+")
+    re_num := compile_ok("\\d+")
     nums := re_num.FindAllStr("ports: 80, 443, 8080!")
     assert(len(nums) == 3 && nums[0] == "80" && nums[1] == "443" && nums[2] == "8080", "find_all_str")
     assert(re_num.ReplaceAll("v1.2.3", "X") == "vX.X.X", "replace_all")
 
-    re_sep, serr := Compile("[,;\\s]+")
-    assert(errors.IsOK(serr), "compile sep")
+    re_sep := compile_ok("[,;\\s]+")
     parts := re_sep.Split("a, b;  c\td")
     assert(len(parts) == 4 && parts[0] == "a" && parts[1] == "b" && parts[2] == "c" && parts[3] == "d", "split")
 
-    re_alt, aerr := Compile("(cat|dog|aion)s?")
-    assert(errors.IsOK(aerr), "compile alt")
+    re_alt := compile_ok("(cat|dog|aion)s?")
     assert(re_alt.FindStr("I love dogs!") == "dogs", "alternation + ?")
 
-    _, bad := Compile("[unclosed")
-    assert(errors.IsCode(bad, errors.ERR_INVALID), "invalid regex rejected")
+    match Compile("[unclosed") {
+        Ok(_) => { assert(false, "invalid regex rejected") }
+        Err(bad) => { assert(errors.IsCode(bad, errors.ERR_INVALID), "invalid regex rejected") }
+    }
 }
 
 func test_linear_time_no_catastrophic_backtracking() {
     // Classic exponential-backtracking killer: (a?){25}a{25} against 25 'a's
     // Backtracking engines take 2^25 steps; Thompson NFA finishes in microseconds!
-    re, err := Compile("^(a?){25}a{25}$")
-    assert(errors.IsOK(err), "compile pathological regex")
+    re := compile_ok("^(a?){25}a{25}$")
     assert(re.Match("aaaaaaaaaaaaaaaaaaaaaaaaa"), "matches 25 a's in linear time")
     assert(!re.Match("aaaaaaaaaaaaaaaaaaaaaaaa"), "rejects 24 a's in linear time")
 }
 
 func found(pattern str, text str) str {
-    re, err := Compile(pattern)
-    if errors.IsErr(err) {
-        return "error"
+    match Compile(pattern) {
+        Ok(re) => {
+            s, e := re.FindIndex(text)
+            return i64_to_str(s) + "-" + i64_to_str(e)
+        }
+        Err(_) => { return "error" }
     }
-    s, e := re.FindIndex(text)
-    return i64_to_str(s) + "-" + i64_to_str(e)
 }
 
 func test_class_escapes_and_word_boundaries() {
@@ -72,7 +85,7 @@ func test_unsupported_syntax_is_an_error() {
 }
 
 func test_empty_matches_keep_the_text() {
-    re, _ := Compile("x*")
+    re := compile_ok("x*")
     p := re.Split("axbxc")
     assert(len(p) == 3 && p[0] == "a" && p[1] == "b" && p[2] == "c", "split")
     assert(re.ReplaceAll("axbxc", "#") == "#a#b#c#", "replace_all")

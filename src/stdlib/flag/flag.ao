@@ -121,7 +121,7 @@ func parse_bool_strict(s str) (bool, bool) {
     return false, false
 }
 
-func (fs mut FlagSet) Parse(args []str) errors.Error {
+func (fs mut FlagSet) Parse(args []str) Result[Unit, errors.Error] {
     fs.pos_args = make([]str, 0)
     var i i64 = 0
     var n i64 = len(args)
@@ -155,14 +155,14 @@ func (fs mut FlagSet) Parse(args []str) errors.Error {
             has_val = true
         }
         if map_has(fs.kinds, name) == 0 {
-            return errors.Invalid("unknown flag: -" + name)
+            return Result[Unit, errors.Error].Err(errors.Invalid("unknown flag: -" + name))
         }
         var kind i64 = map_get(fs.kinds, name)
         if kind == FLAG_BOOL {
             if has_val {
                 bv, ok := parse_bool_strict(val)
                 if !ok {
-                    return errors.Invalid("invalid bool value for -" + name + ": " + val)
+                    return Result[Unit, errors.Error].Err(errors.Invalid("invalid bool value for -" + name + ": " + val))
                 }
                 if bv {
                     map_set(mut fs.bool_vals, name, 1)
@@ -177,7 +177,7 @@ func (fs mut FlagSet) Parse(args []str) errors.Error {
         }
         if !has_val {
             if i + 1 >= n {
-                return errors.Invalid("flag needs an argument: -" + name)
+                return Result[Unit, errors.Error].Err(errors.Invalid("flag needs an argument: -" + name))
             }
             i++
             val = args[i]
@@ -187,13 +187,13 @@ func (fs mut FlagSet) Parse(args []str) errors.Error {
         } else {
             iv, ok := parse_i64_strict(val)
             if !ok {
-                return errors.Invalid("invalid int value for -" + name + ": " + val)
+                return Result[Unit, errors.Error].Err(errors.Invalid("invalid int value for -" + name + ": " + val))
             }
             map_set(mut fs.int_vals, name, iv)
         }
         i++
     }
-    return errors.OK()
+    return Result[Unit, errors.Error].Ok(Unit{})
 }
 
 func (fs FlagSet) GetStr(name str) str {
