@@ -518,7 +518,13 @@ func (p *prover) builtinRules(x *CallExpr, vals []symVal, ty TypeRef) (symVal, b
 		}
 		p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 		v := p.unknownOf(ty)
-		if !lazy || p.zeroRule(ty) == ruleProven {
+		if lazy {
+			p.doubts = 0
+			lazy = p.zeroRule(ty) != ruleProven
+			p.rely(lazy || p.doubts == 0) // the program does not test it
+			p.doubts = 0
+		}
+		if !lazy {
 			v = p.assumeRule(v)
 		}
 		return v, true

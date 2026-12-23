@@ -25,7 +25,7 @@ type jumpCtx struct {
 // beginFn resets the walker to fn's entry point.
 func (p *prover) beginFn(fn *FnDecl) {
 	p.fn = fn
-	p.ghostVars = collectFnGhostVars(fn)
+	p.ghostVars, p.shaken = collectFnGhostVars(fn), false
 	p.pstate = pstate{}
 	p.bx, p.facts = p.requiresState(fn)
 	p.env = p.paramEnv(fn)
@@ -991,6 +991,7 @@ func (p *prover) checkJump(j *jumpCtx, held []bool, what string) {
 		status, _, failing := p.judgeInv(inv, j.depth)
 		p.invFailure(inv, status, failing, "before "+what)
 		held[i] = held[i] && (status == invProven || status == invMayTrap)
+		p.rely(!held[i] || p.doubts == 0) // the program does not test it here
 		p.markInvariant(j.stmt, i, status == invProven)
 	}
 }

@@ -31,7 +31,7 @@ flowchart LR
 4. **Loop invariant assertions** — once `invariant` is statically proven at entry and step, no runtime check is emitted.
 5. **Struct rules** (`invariant (x) ...` on a `struct`) — tested where a whole value is built, passed, returned, stored or copied ([SPEC §7.1](../SPEC.md)); reported as `struct_rules=removed/total` when the program has any. Because the rule is tested, the prover may also use it to remove other checks: in `protocol-core/dex`, `overflow` went from 10/39 to 34/39 and `divmod` from 2/7 to 7/7. Function literals are not analysed, so checks inside them stay.
 
-**A second program checks every proof.** For each check, the prover hands over its reasons, and a small separate checker ([`src/proofcheck`](../src/proofcheck), about 400 lines, no code shared with the prover) adds them up again. For `xs[i]` after `if i < n` with `n <= len(xs)`:
+**A second program checks every proof.** For each check, the prover hands over its reasons, and a small separate checker ([`src/proofcheck`](../src/proofcheck), about 450 lines, no code shared with the prover) adds them up again. For `xs[i]` after `if i < n` with `n <= len(xs)`:
 
 ```text
 wanted:   len(xs) - i - 1 >= 0
@@ -40,7 +40,7 @@ reasons:  1 x (n - i - 1 >= 0)      from the `if`
 sum:      len(xs) - i - 1           the same, so the check may go
 ```
 
-If the sum is not right, the check stays, and `check --report` counts it as "proven but kept". This confirms the arithmetic, not that the prover read the program correctly (that the `if` really says `i < n` at this point): the rule table, random programs and Viper cover that part. Checks that `--viper-opt` removes rest on Viper instead.
+If the sum is not right, the check stays, and `check --report` counts it as "proven but kept". This confirms the arithmetic, not that the prover read the program correctly (that this `if` was passed at this point, or that a loop counter only grows): the rule table, random programs and Viper cover that part. Checks that `--viper-opt` removes rest on Viper instead.
 
 **Strict Soundness Rule:** If a check is safe in one branch (`if`) but unproven in another (`else`), the compiler **keeps the check**. Real bugs (`oob_read`, `MaxInt64 + 1`, `u8(200) + u8(100)`, `INT_MIN / -1`, `x / 0`) still trap cleanly every time.
 

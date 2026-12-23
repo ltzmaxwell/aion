@@ -95,7 +95,7 @@ Some helper functions that were never documented are gone, mainly in `regexp`, `
 ## Commands
 
 - An unknown option or an extra file ends with exit code 2. Arguments for your program go after `--`: `aionc run a.ao -- foo`.
-- `check --report` now always prints the line about removed run-time checks, with a new count: "proven but kept (not confirmed by the separate checker)". Before, it needed `--report-elided`. In the JSON report the count is `proven_but_kept`.
+- `check --report` now prints how many run-time checks were removed, with a new count: "proven but kept (not confirmed by the separate checker)". The line is left out when both are 0. Before, it needed `--report-elided`. In the JSON report the count is `proven_but_kept`.
 - `emit-gno` refuses what Gno does not have. A `main` that uses such built-ins is left out, with a comment.
 - `emit-metal`, `emit-cuda`, `emit-mlir`: only loops whose passes are shown to be independent.
 - `sim`: an old seed may give another schedule.

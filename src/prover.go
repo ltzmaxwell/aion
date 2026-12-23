@@ -232,18 +232,14 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 			if !ok {
 				return lin{}, false
 			}
-			return l.safeScale(-1)
+			return negated(l, 0)
 		}
 		if x.Op == "!" {
 			l, ok := linearize(x.X, env)
 			if !ok {
 				return lin{}, false
 			}
-			neg, okN := l.safeScale(-1)
-			if !okN {
-				return lin{}, false
-			}
-			return linConst(1).safeAdd(neg)
+			return negated(l, 1)
 		}
 		return lin{}, false
 	case *BinaryExpr:
@@ -255,52 +251,72 @@ func linearize(e Expr, env map[string]lin) (lin, bool) {
 		if !ok1 || !ok2 {
 			return lin{}, false
 		}
-		switch x.Op {
-		case "+":
-			return a.safeAdd(b)
-		case "-":
-			negB, okN := b.safeScale(-1)
-			if !okN {
-				return lin{}, false
-			}
-			return a.safeAdd(negB)
-		case "*":
-			if b.isConst() {
-				return a.safeScale(b.k)
-			}
-			if a.isConst() {
-				return b.safeScale(a.k)
-			}
-			return linVar(registerNIAAtom("mul", a, b)), true
-		case "/":
-			if a.isConst() && b.isConst() {
-				if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
-					return lin{}, false
-				}
-				return linConst(a.k / b.k), true
-			}
-			if b.isConst() && b.k == 1 {
-				return a, true
-			}
-			if b.isConst() && b.k == 0 {
-				return lin{}, false
-			}
-			return linVar(registerNIAAtom("div", a, b)), true
-		case "%":
-			if a.isConst() && b.isConst() {
-				if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
-					return lin{}, false
-				}
-				return linConst(a.k % b.k), true
-			}
-			if b.isConst() && b.k == 1 {
-				return linConst(0), true
-			}
-			if b.isConst() && b.k == 0 {
-				return lin{}, false
-			}
-			return linVar(registerNIAAtom("mod", a, b)), true
+		// The separate checker does it again; a result it does not get is unknown.
+		res, ok := arith(x.Op, a, b)
+		if !ok || !proofcheck.Result(x.Op, numOf(a), numOf(b), numOf(res)) {
+			return lin{}, false
 		}
+		return res, true
+	}
+	return lin{}, false
+}
+
+// negated is from - l, confirmed as in linearize.
+func negated(l lin, from int64) (lin, bool) {
+	res, ok := l.safeScale(-1)
+	if ok && from != 0 {
+		res, ok = linConst(from).safeAdd(res)
+	}
+	return res, ok && proofcheck.Result("-", proofcheck.Int(from), numOf(l), numOf(res))
+}
+
+// arith is a op b when it can be written down; op is one of + - * / %.
+func arith(op string, a, b lin) (lin, bool) {
+	switch op {
+	case "+":
+		return a.safeAdd(b)
+	case "-":
+		negB, okN := b.safeScale(-1)
+		if !okN {
+			return lin{}, false
+		}
+		return a.safeAdd(negB)
+	case "*":
+		if b.isConst() {
+			return a.safeScale(b.k)
+		}
+		if a.isConst() {
+			return b.safeScale(a.k)
+		}
+		return linVar(registerNIAAtom("mul", a, b)), true
+	case "/":
+		if a.isConst() && b.isConst() {
+			if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
+				return lin{}, false
+			}
+			return linConst(a.k / b.k), true
+		}
+		if b.isConst() && b.k == 1 {
+			return a, true
+		}
+		if b.isConst() && b.k == 0 {
+			return lin{}, false
+		}
+		return linVar(registerNIAAtom("div", a, b)), true
+	case "%":
+		if a.isConst() && b.isConst() {
+			if b.k == 0 || (a.k == math.MinInt64 && b.k == -1) {
+				return lin{}, false
+			}
+			return linConst(a.k % b.k), true
+		}
+		if b.isConst() && b.k == 1 {
+			return linConst(0), true
+		}
+		if b.isConst() && b.k == 0 {
+			return lin{}, false
+		}
+		return linVar(registerNIAAtom("mod", a, b)), true
 	}
 	return lin{}, false
 }
@@ -347,8 +363,17 @@ func constraints(e Expr, env map[string]lin) ([]cons, bool) {
 	return nil, false
 }
 
-// cmpConstraints encodes `a op c` as linear constraints without overflowing on MinInt64 constants.
+// cmpConstraints encodes `a op c`; what the separate checker reads differently is unknown.
 func cmpConstraints(op string, a, c lin) ([]cons, bool) {
+	cs, ok := compared(op, a, c)
+	if !ok || len(cs) != 1 || !proofcheck.Compares(op, numOf(a), numOf(c), numOf(cs[0].L), cs[0].op) {
+		return nil, false
+	}
+	return cs, true
+}
+
+// compared is `a op c` as linear constraints, without overflowing on MinInt64 constants.
+func compared(op string, a, c lin) ([]cons, bool) {
 	switch op {
 	case ">=":
 		d, ok := safeSubLin(a, c)
@@ -1118,7 +1143,8 @@ type prover struct {
 	obs            []Obligation
 	diag           *Diagnostic
 	fresh          int
-	doubts         int // proofs the separate checker did not confirm, see sure
+	doubts         int  // proofs the separate checker did not confirm, see sure
+	shaken         bool // what the prover believes here rests on such a proof: nothing more is confirmed
 
 	// Current function.
 	fn            *FnDecl
@@ -1258,7 +1284,7 @@ func (p *prover) markCheck(chk *CheckNode, proven, confirmed bool) {
 		return
 	}
 	st := elisionUnsafe
-	if proven && confirmed {
+	if proven && confirmed && !p.shaken {
 		st = elisionProven
 	} else if proven {
 		st = elisionUnconfirmed

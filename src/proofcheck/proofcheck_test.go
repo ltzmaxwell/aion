@@ -253,6 +253,52 @@ func TestConfirmedStepsAreTrue(t *testing.T) {
 	}
 }
 
+// Result and Compares agree with real arithmetic: right answers pass, and near misses do not.
+func TestReadingOfOperations(t *testing.T) {
+	x, y, k := Name("x"), Name("y"), Int
+	for _, c := range []struct {
+		op      string
+		a, b    Num
+		is, not Num
+	}{
+		{"+", x, y, x.Plus(y), x.Plus(y).Plus(k(1))}, {"-", x, y, x.Minus(y), y.Minus(x)}, {"*", x, y, x.Times(y), x.Plus(y)},
+		{"/", x, y, Quo(x, y), Rem(x, y)}, {"%", x, y, Rem(x, y), Quo(x, y)},
+		{"/", x, k(1), x, k(1)}, {"%", x, k(1), k(0), x},
+		{"/", k(-7), k(2), k(-3), k(-4)}, {"%", k(-7), k(2), k(-1), k(1)},
+		{"/", x, k(2), Quo(x, k(2)), x},
+	} {
+		if !Result(c.op, c.a, c.b, c.is) || Result(c.op, c.a, c.b, c.not) || Result(c.op, c.a, c.b, Num{bad: true}) {
+			t.Errorf("result of %s %s %s", c.a.text(), c.op, c.b.text())
+		}
+	}
+	if Result("/", x, k(0), Quo(x, k(0))) || Result("%", k(1), k(0), k(0)) || Result("&", x, y, x) || Compares("&", x, y, x, ">=") {
+		t.Error("an operation that has no result here")
+	}
+	for a := int64(-3); a <= 3; a++ {
+		for b := int64(-3); b <= 3; b++ {
+			for op, says := range map[string]bool{"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b, "==": a == b, "!=": a != b} {
+				for n := int64(-8); n <= 8; n++ {
+					for rel, holds := range map[string]bool{">=": n >= 0, "==": n == 0, "!=": n != 0} {
+						if Compares(op, k(a), k(b), k(n), rel) && holds != says {
+							t.Fatalf("%d %s %d read as %d %s 0", a, op, b, n, rel)
+						}
+					}
+				}
+			}
+		}
+	}
+	for op, n := range map[string]Num{"<": y.Minus(x).Minus(k(1)), "<=": y.Minus(x), ">": x.Minus(y).Minus(k(1)), ">=": x.Minus(y)} {
+		if !Compares(op, x, y, n, ">=") || Compares(op, x, y, n, "==") || Compares(op, x, y, n.Plus(k(1)), ">=") {
+			t.Errorf("x %s y", op)
+		}
+	}
+	for _, op := range []string{"==", "!="} {
+		if !Compares(op, x, y, x.Minus(y), op) || !Compares(op, x, y, y.Minus(x), op) || Compares(op, x, y, x, op) || Compares(op, x, y, x.Minus(y), ">=") {
+			t.Errorf("x %s y", op)
+		}
+	}
+}
+
 // Division says only what whole-number division does, for every small a and b.
 func TestDivisionIsTrue(t *testing.T) {
 	a, b := Name("a"), Name("b")

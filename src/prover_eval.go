@@ -57,7 +57,14 @@ func (p *prover) restore(s pstate) {
 // dead reports that no run gets here. A path the checker does not confirm to be dead is walked.
 func (p *prover) dead() bool {
 	r, ok := contradictionNIA(p.bx, p.facts)
-	return ok && proofcheck.Impossible(r.get())
+	p.rely(!ok || proofcheck.Impossible(r.get()))
+	return ok
+}
+
+// rely is told whether the checker confirms a proof that later code of the function rests on
+// although the program does not test it.
+func (p *prover) rely(confirmed bool) {
+	p.shaken = p.shaken || !confirmed
 }
 
 // symVal is the value of an expression at the moment it was evaluated.
@@ -391,16 +398,20 @@ func (p *prover) linFitsIntType(l lin, dstTy string) bool {
 	if !okD {
 		return false
 	}
-	fits := func(low, high []share) bool { // the value is kept only when the checker agrees
+	fits := func(low, high []share) bool {
 		return proofcheck.Fits("+", numOf(l), proofcheck.Int(0), dstTy, aboveBig(l, dlo, low...).get(), belowBig(l, dhi, high...).get())
 	}
-	if lo, hi, loInf, hiInf := p.bx.rng(l); !loInf && !hiInf && big.NewInt(lo).Cmp(dlo) >= 0 && big.NewInt(hi).Cmp(dhi) <= 0 &&
-		fits(p.bx.lowest(l), p.bx.highest(l)) {
-		return true
+	inBox := false
+	if lo, hi, loInf, hiInf := p.bx.rng(l); !loInf && !hiInf && big.NewInt(lo).Cmp(dlo) >= 0 && big.NewInt(hi).Cmp(dhi) <= 0 {
+		if inBox = true; fits(p.bx.lowest(l), p.bx.highest(l)) {
+			return true
+		}
 	}
 	r := newBigRanger(buildBigBox(p.bx, p.facts, p.varTypes), p.varTypes)
 	lo, hi, loInf, hiInf := r.lin(l, 0)
-	return !loInf && !hiInf && lo.Cmp(dlo) >= 0 && hi.Cmp(dhi) <= 0 && fits(r.lowest(l, 0), r.highest(l, 0))
+	inBig := !loInf && !hiInf && lo.Cmp(dlo) >= 0 && hi.Cmp(dhi) <= 0
+	p.rely(!inBox && !inBig || inBig && fits(r.lowest(l, 0), r.highest(l, 0)))
+	return inBox || inBig
 }
 
 // toInt is l after conversion to integer type dst; a value that may not fit becomes unknown.
@@ -791,9 +802,7 @@ func (p *prover) evalUnary(x *UnaryExpr) symVal {
 	if x.Op == "!" {
 		out := symVal{ty: TypeRef{Name: "bool"}}
 		if v.hasNum && v.ty.Name == "bool" {
-			if neg, ok := v.num.safeScale(-1); ok {
-				out.num, out.hasNum = linConst(1).safeAdd(neg)
-			}
+			out.num, out.hasNum = negated(v.num, 1)
 		}
 		if c := condOf(v); c != nil {
 			out.cond = &condVal{op: "!", a: c}
@@ -821,7 +830,7 @@ func (p *prover) evalUnary(x *UnaryExpr) symVal {
 		return p.unknownOf(v.ty)
 	}
 	if v.hasNum {
-		if r, ok := v.num.safeScale(-1); ok && !isUnsignedInt(ty) {
+		if r, ok := negated(v.num, 0); ok && !isUnsignedInt(ty) {
 			p.laterRng = append(p.laterRng, rangedLin{r, ty})
 			return numVal(v.ty, r)
 		}
@@ -1032,10 +1041,11 @@ func (p *prover) evalArith(x *BinaryExpr) symVal {
 
 // shiftRight models a >> s for a >= 0, where it equals division by 2^s.
 func (p *prover) shiftRight(a lin, s int64, leftTy string) (lin, bool) {
-	aNot, ok := proveSure(p.bx, p.facts, cons{a, ">="})
+	aNot, ok := prove(p.bx, p.facts, cons{a, ">="})
 	if !ok {
 		return lin{}, false
 	}
+	p.rely(confirms(cons{a, ">="}, aNot))
 	if a.isConst() {
 		return linConst(a.k >> uint(s)), true
 	}
@@ -1052,9 +1062,6 @@ func (p *prover) shiftRight(a lin, s int64, leftTy string) (lin, bool) {
 		return linConst(0), true
 	}
 	v := p.freshOf(lenTy)
-	if d, ok := safeSubLin(a, v); ok {
-		addFact(p.bx, &p.facts, cons{d, ">="})
-	}
 	// v is a / 2^s. For s = 63 that number is too large to write down here, so nothing is confirmed.
 	q := quotient{}
 	if s < 63 {
@@ -1066,6 +1073,14 @@ func (p *prover) shiftRight(a lin, s int64, leftTy string) (lin, bool) {
 			goal.why = joined(goal, v, way{is: linVar(name), why: why})
 		}
 		return goal
+	}
+	if d, ok := safeSubLin(a, v); ok { // a - q is (a - b*q - r) + r + (b-1)*q
+		why := (*reason)(nil)
+		if s < 63 {
+			why = sumAs(func() proofcheck.Num { return numOf(a).Minus(proofcheck.Quo(numOf(a), numOf(q.b))) }, big.NewInt(1),
+				one(q.most), one(q.rem), one(product(q.bPos, q.quo)))
+		}
+		learn(p.bx, &p.facts, cons{isQuo(d, why), ">="})
 	}
 	lo, hi, loInf, hiInf := p.bx.rng(a)
 	if !loInf && lo >= 0 {

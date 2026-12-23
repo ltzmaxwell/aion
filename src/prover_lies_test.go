@@ -44,6 +44,26 @@ func main() { print_i64(at(make_slice_i64(1), false)) }`, "out of bounds"},
 		{"a claim nobody tests", "prover.go", "return !li && lo.Sign() >= 0", "return !li && lo.Cmp(big.NewInt(-1)) >= 0",
 			`func at(xs []i64, i i64) i64 requires i >= 0 && i <= len(xs) { proof_assert(i < len(xs)) return xs[i] }
 func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
+		{"an invariant at a break", "prover.go", "return !li && lo.Sign() >= 0", "return !li && lo.Cmp(big.NewInt(-1)) >= 0",
+			`func at(xs []i64, n i64) i64 requires n >= 0 && n <= len(xs) && len(xs) == 1 {
+  var i i64 = 0
+  while true invariant i >= 0 && i < len(xs) { i = n break }
+  return xs[i]
+}
+func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
+		{"the rule of a missing value", "prover.go", "return !li && lo.Sign() >= 0", "return !li && lo.Cmp(big.NewInt(-1)) >= 0",
+			`type Pos struct { x i64 } invariant (p) p.x >= 1
+func f(m Map[str, Pos], xs []i64) i64 { v := map_get(m, "a") if v.x < len(xs) { return xs[v.x - 1] } return 7 }
+func main() {
+  var m Map[str, Pos] = make(Map[str, Pos])
+  print_i64(f(m, make_slice_i64(1)))
+}`, "out of bounds"},
+		{"a sum that wraps", "prover.go", "return a.safeAdd(b)\n", "return a.add(b), true\n",
+			`func f(x i64) i64 requires x >= -1 && x <= -1 { y := (x + 9223372036854775807) + 1 return y + 1 }
+func main() { print_i64(f(-1)) }`, "integer overflow"},
+		{"a comparison read wrongly", "prover.go", "dn, ok := safeSubLin(c, a)", "dn, ok := safeSubLin(c.add(linConst(-1)), a)",
+			`func at(xs []i64, i i64) i64 { if i >= 0 && i <= len(xs) { return xs[i] } return 7 }
+func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 	} {
 		c := c
 		t.Run(c.name, func(t *testing.T) {
@@ -57,10 +77,13 @@ func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 			if out := run(lie); !strings.Contains(out, c.stop) {
 				t.Errorf("the check is gone: %s", out)
 			}
-			if out, _ := exec.Command(lie, "check", "--report", prog).CombinedOutput(); strings.Contains(string(out), "separate checker): 0") {
-				t.Errorf("the report does not say that a proof was refused:\n%s", out)
+			if out, _ := exec.Command(lie, "check", "--report", prog).CombinedOutput(); !strings.Contains(string(out), "separate checker): ") || strings.Contains(string(out), "separate checker): 0") {
+				if !strings.HasPrefix(c.name, "a sum") && !strings.HasPrefix(c.name, "a comparison") { // there nothing is proven at all
+					t.Errorf("the report does not say that a proof was refused:\n%s", out)
+				}
 			}
-			trust := [2]string{"if proven && confirmed {", "if proven {"}
+			trust := [2]string{"if proven && confirmed && !p.shaken {\x00!proofcheck.Result(x.Op, numOf(a), numOf(b), numOf(res))\x00!proofcheck.Compares(op, numOf(a), numOf(c), numOf(cs[0].L), cs[0].op)",
+				"if proven {\x00false\x00false"}
 			both := map[string][2]string{c.file: {c.old, c.new}, "prover.go": trust}
 			if c.file == "prover.go" {
 				both = map[string][2]string{c.file: {c.old + "\x00" + trust[0], c.new + "\x00" + trust[1]}}
@@ -69,6 +92,26 @@ func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 				t.Errorf("this bug removes no check, so the case shows nothing: %s", out)
 			}
 		})
+	}
+}
+
+// A proof too large for the checker leaves checks in the program; it never makes a program refused.
+func TestUnconfirmedProofsRefuseNothing(t *testing.T) {
+	for _, src := range []string{
+		"func f(x u64) i64 { t := x >> 63 if t > 1 { return 10 / 0 } return 2 }\nfunc main() { print_i64(f(3)) }",
+		`func f(a i64, b i64, c i64, d i64) i64
+  requires a >= 0 && a <= 9 && b >= 0 && b <= 9 && c >= 0 && c <= 9 && d >= 0 && d <= 9
+{ s := a + b + c + d p := s * s q := p * p t := q * q if t < 0 { return 10 / 0 } return 2 }
+func main() { print_i64(f(1, 1, 1, 1)) }`,
+	} {
+		bin := planted(t, nil)
+		prog := filepath.Join(t.TempDir(), "main.ao")
+		if err := os.WriteFile(prog, []byte("package main\n"+src+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, _ := exec.Command(bin, "run", prog).CombinedOutput(); strings.TrimSpace(string(out)) != "2" {
+			t.Errorf("got %s", out)
+		}
 	}
 }
 

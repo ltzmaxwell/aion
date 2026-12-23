@@ -75,6 +75,63 @@ func Divides(a, b Num, ty string, not0, edge Not0) bool {
 	return lo.Sign() == 0 || edge.is(b.Plus(Int(1))) || edge.is(a.Minus(Big(lo)))
 }
 
+// Result reports that is stands for a op b, rounded toward zero as in the program.
+func Result(op string, a, b, is Num) bool {
+	x, y := big.NewInt(0), big.NewInt(0)
+	fixed := false
+	if op == "/" || op == "%" {
+		var okA, okB bool
+		x, okA = a.constant()
+		y, okB = b.constant()
+		if okB && y.Sign() == 0 {
+			return false
+		}
+		if one := okB && y.IsInt64() && y.Int64() == 1; one && op == "/" {
+			return is.is(a)
+		} else if one {
+			return is.is(Int(0))
+		}
+		fixed = okA && okB
+	}
+	switch {
+	case op == "+":
+		return is.is(a.Plus(b))
+	case op == "-":
+		return is.is(a.Minus(b))
+	case op == "*":
+		return is.is(a.Times(b))
+	case op == "/" && fixed:
+		return is.is(Big(new(big.Int).Quo(x, y)))
+	case op == "%" && fixed:
+		return is.is(Big(new(big.Int).Rem(x, y)))
+	case op == "/":
+		return is.is(Quo(a, b))
+	case op == "%":
+		return is.is(Rem(a, b))
+	}
+	return false
+}
+
+// is also holds for two numbers too large to work with: no step about either is ever confirmed.
+func (a Num) is(b Num) bool { return a.bad && b.bad || same(a, b) }
+
+// Compares reports that `a op b` says "n rel 0", with rel one of ">=", "==" and "!=".
+func Compares(op string, a, b, n Num, rel string) bool {
+	switch op {
+	case "<", "<=":
+		op, a, b = map[string]string{"<": ">", "<=": ">="}[op], b, a
+	case "==", "!=":
+		return rel == op && (n.is(a.Minus(b)) || n.is(b.Minus(a)))
+	}
+	switch op {
+	case ">":
+		return rel == ">=" && n.is(a.Minus(b).Minus(Int(1)))
+	case ">=":
+		return rel == ">=" && n.is(a.Minus(b))
+	}
+	return false
+}
+
 // Says reports that s is "n >= 0", Zero that n is 0, Never0 that n is not 0.
 func Says(n Num, s Step) bool { return s.says(n) }
 

@@ -185,6 +185,7 @@ func copyTree(from, to string) error {
 type runner struct {
 	dir      string // scratch copy of the repo
 	pkg      string // package of the tests, seen from src
+	judge    string // run instead of the tests
 	run      string
 	run2     string // survivors of run are tried again with run2
 	timeout1 time.Duration
@@ -204,6 +205,13 @@ func (r runner) try(m *mutant, orig []byte) (string, string) {
 			return "error", err.Error()
 		}
 		defer os.WriteFile(path, orig, 0o644)
+	}
+	if r.judge != "" {
+		out, err := exec.Command(r.judge, r.dir).CombinedOutput()
+		if err != nil {
+			return "killed", firstLine(string(out))
+		}
+		return "survived", firstLine(string(out))
 	}
 	src := filepath.Join(r.dir, "src")
 	bin := filepath.Join(r.dir, "aion.test")
@@ -277,6 +285,7 @@ func main() {
 	files := flag.String("files", "", "comma list of files relative to repo, each optionally file@funcregexp")
 	funcs := flag.String("funcs", "", "regexp of enclosing func names (Type.Name for methods)")
 	run := flag.String("run", "", "test regexp")
+	judge := flag.String("judge", "", "program run with the scratch copy as its argument, instead of the tests; exit code 0 means survived")
 	pkg := flag.String("pkg", ".", "package of the tests, seen from src")
 	run2 := flag.String("run2", "", "slower test regexp, run only on survivors of -run")
 	n := flag.Int("n", 0, "sample size (0 = all)")
@@ -394,7 +403,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		r := runner{dir: dir, pkg: *pkg, run: *run, run2: *run2, timeout: *timeout, timeout1: *timeout1, short: *short}
+		r := runner{dir: dir, pkg: *pkg, judge: *judge, run: *run, run2: *run2, timeout: *timeout, timeout1: *timeout1, short: *short}
 		if j == 0 && !*nobase {
 			if st, why := r.try(nil, nil); st != "survived" {
 				fmt.Fprintf(os.Stderr, "baseline does not pass: %s %s\n", st, why)
