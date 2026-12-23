@@ -254,6 +254,119 @@ func main(o OS) i64 {
 	}
 }
 
+// TestM85ReturnLocalMovePreservesStructInvariant verifies that `canMoveReturnLocal`
+// never bypasses deferred struct invariant checks on either `return a` or
+// `return Result.Ok(a)` when a local ruled struct with RC fields was mutated.
+func TestM85ReturnLocalMovePreservesStructInvariant(t *testing.T) {
+	wrapper := makeSanitizerCCWrapper(t)
+	checkTrap := func(name, src string, wantTrap bool) {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "main.ao")
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		certs, cleanup, d, err := autoProveDeps(path, nil)
+		if err != nil {
+			t.Fatalf("%s: autoProveDeps: %v", name, err)
+		}
+		if d != nil {
+			t.Fatalf("%s: unexpected diag: %s: %s", name, d.ErrorCode, d.Message)
+		}
+		t.Cleanup(cleanup)
+		out, runErr, _, _ := compileAndRunConformance(t, path, certs, true, false, wrapper)
+		if wantTrap {
+			if runErr == nil {
+				t.Fatalf("%s: expected runtime struct invariant trap, but program succeeded:\n%s", name, out)
+			}
+			if !strings.Contains(out, "invariant") && !strings.Contains(out, "rule") {
+				t.Fatalf("%s: expected invariant failure message, got err=%v output:\n%s", name, runErr, out)
+			}
+		} else {
+			if runErr != nil {
+				t.Fatalf("%s: expected success, got err=%v output:\n%s", name, runErr, out)
+			}
+		}
+	}
+
+	directTrap := `package main
+
+type Acct struct {
+    bal  i64
+    name str
+} invariant (a) a.bal >= 0
+
+func make_acct(d i64) Acct {
+    var a Acct = Acct{bal: 0, name: "x"}
+    a.bal = d
+    return a
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    a := make_acct(-5)
+    _ = out.println(i64_to_str(a.bal))
+    return 0
+}
+`
+	checkTrap("direct_return_violated_invariant", directTrap, true)
+
+	enumTrap := `package main
+
+type Acct struct {
+    bal  i64
+    name str
+} invariant (a) a.bal >= 0
+
+func make_acct_res(d i64) Result[Acct, str] {
+    var a Acct = Acct{bal: 0, name: "x"}
+    a.bal = d
+    return Result[Acct, str].Ok(a)
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    match make_acct_res(-5) {
+        Ok(a) => { _ = out.println(i64_to_str(a.bal)) }
+        Err(_) => {}
+    }
+    return 0
+}
+`
+	checkTrap("enum_return_violated_invariant", enumTrap, true)
+
+	validBoth := `package main
+
+type Acct struct {
+    bal  i64
+    name str
+} invariant (a) a.bal >= 0
+
+func make_acct(d i64) Acct {
+    var a Acct = Acct{bal: 0, name: "x"}
+    a.bal = d
+    return a
+}
+
+func make_acct_res(d i64) Result[Acct, str] {
+    var a Acct = Acct{bal: 0, name: "y"}
+    a.bal = d
+    return Result[Acct, str].Ok(a)
+}
+
+func main(o OS) i64 {
+    a := make_acct(10)
+    assert(a.bal == 10, "direct valid")
+    match make_acct_res(20) {
+        Ok(b) => { assert(b.bal == 20, "enum valid") }
+        Err(_) => { return 1 }
+    }
+    return 0
+}
+`
+	checkTrap("valid_both", validBoth, false)
+}
+
 // TestM85ReadOnlyStructAndEnumArgsZeroInc verifies that passing a non-shared struct/enum
 // local to a read-only callee avoids redundant protected-call RC inc/dec pairs.
 func TestM85ReadOnlyStructAndEnumArgsZeroInc(t *testing.T) {
@@ -310,10 +423,12 @@ func main(o OS) i64 {
 
 // TestM85DeriveJsonSingleBufferAndZeroAllocKeys verifies:
 //   1. Byte-for-byte JSON fidelity across primitives (including i64_min, u64_max, NaN/Inf),
-//      escapes, Unit, Option, slices, nested @derive(Json), hand-written to_json(), and cross-package @derive(Json).
-//   2. Escaped keys ("\u0061"), unknown plain & escaped keys, and plain+escaped duplicate key rejection.
-//   3. Single-buffer O(N) encoding uses <= 10 total RC allocations for 500 records, and decoding
-//      500 records (2,500 keys) performs zero per-key string allocations.
+//      escapes, slices, Unit, Option, generic Box[i64], empty struct, nested @derive(Json),
+//      hand-written to_json(), and cross-package @derive(Json).
+//   2. Escaped keys ("\u0061"), empty key "", control char in key, unknown plain & escaped keys,
+//      and plain+escaped duplicate key rejection.
+//   3. Single-buffer O(N) encoding uses <= 10 total RC allocations for 500 records, and encoding +
+//      decoding 500 records (2,000 keys) uses <= 550 total RC allocations (zero per-key allocations).
 func TestM85DeriveJsonSingleBufferAndZeroAllocKeys(t *testing.T) {
 	dir := t.TempDir()
 	subDir := filepath.Join(dir, "subpkg")
@@ -352,30 +467,28 @@ func _aion_json_from_pos_CustomTag(s str, mut pos i64, depth_in i64) Result[Cust
 }
 
 @derive(Json)
+type Box[T] struct {
+    val T
+}
+
+@derive(Json)
+type Empty struct {
+}
+
+@derive(Json)
 type AllTypes struct {
     a   i64
     u   u64
     f   f64
+    inf f64
     ok  bool
     s   str
+    xs  []i64
     opt Option[i64]
+    bx  Box[i64]
     rem subpkg.Remote
     tag CustomTag
     u0  Unit
-}
-
-@derive(Json)
-type Rec struct {
-    id     i64
-    name   str
-    active bool
-    score  f64
-    tag    str
-}
-
-@derive(Json)
-type Batch struct {
-    items []Rec
 }
 
 func main(o OS) i64 {
@@ -388,40 +501,74 @@ func main(o OS) i64 {
     push(mut sb, u8(10))
     push(mut sb, u8(9))
     push(mut sb, u8(1))
+    var xs []i64 = make([]i64, 0)
+    push(mut xs, 1)
+    push(mut xs, -2)
     v := AllTypes{
         a: -9223372036854775807 - 1,
         u: u64(18446744073709551615),
         f: 0.0 / 0.0,
+        inf: 1.0 / 0.0,
         ok: true,
         s: bytes_to_str(sb),
+        xs: xs,
         opt: Option[i64].None,
+        bx: Box[i64]{val: 99},
         rem: subpkg.Remote{K: "r", V: 7},
         tag: CustomTag{raw: "ok"},
         u0: Unit{},
     }
     j := v.to_json()
-    want := "{\"a\":-9223372036854775808,\"u\":18446744073709551615,\"f\":null,\"ok\":true,\"s\":\"hi\\\"\\\\\\n\\t\\u0001\",\"opt\":null,\"rem\":{\"K\":\"r\",\"V\":7},\"tag\":{\"custom\":\"ok\"},\"u0\":{}}"
+    want := "{\"a\":-9223372036854775808,\"u\":18446744073709551615,\"f\":null,\"inf\":null,\"ok\":true,\"s\":\"hi\\\"\\\\\\n\\t\\u0001\",\"xs\":[1,-2],\"opt\":null,\"bx\":{\"val\":99},\"rem\":{\"K\":\"r\",\"V\":7},\"tag\":{\"custom\":\"ok\"},\"u0\":{}}"
     assert(j == want, "byte-for-byte JSON mismatch: got " + j)
 
+    // Empty struct encode/decode + reject unknown key
+    em := Empty{}
+    assert(em.to_json() == "{}", "empty struct json")
+    match Empty_from_json("{}") {
+        Ok(_) => {}
+        Err(e) => { assert(false, "empty struct decode: " + e) }
+    }
+    match Empty_from_json("{\"a\":1}") {
+        Ok(_) => { assert(false, "empty struct must reject key") }
+        Err(_) => {}
+    }
+
     // Escaped key "\u0061" matches field "a"
-    esc_json := "{\"\\u0061\":42,\"u\":0,\"f\":1.5,\"ok\":false,\"s\":\"plain\",\"opt\":9,\"rem\":{\"K\":\"x\",\"V\":1},\"tag\":{\"custom\":\"ok\"},\"u0\":{}}"
+    esc_json := "{\"\\u0061\":42,\"u\":0,\"f\":1.5,\"inf\":2.5,\"ok\":false,\"s\":\"plain\",\"xs\":[3],\"opt\":9,\"bx\":{\"val\":5},\"rem\":{\"K\":\"x\",\"V\":1},\"tag\":{\"custom\":\"ok\"},\"u0\":{}}"
     match AllTypes_from_json(esc_json) {
         Ok(d) => {
-            assert(d.a == 42 && d.u == u64(0) && !d.ok && d.s == "plain" && d.rem.K == "x", "escaped key decoded")
+            assert(d.a == 42 && d.u == u64(0) && !d.ok && d.s == "plain" && len(d.xs) == 1 && d.xs[0] == 3 && d.bx.val == 5 && d.rem.K == "x", "escaped key decoded")
         }
         Err(e) => { assert(false, "escaped key failed: " + e) }
     }
 
     // Duplicate key across plain "a" and escaped "\u0061" must be rejected
-    dup_json := "{\"a\":1,\"\\u0061\":2,\"u\":0,\"f\":1.0,\"ok\":true,\"s\":\"x\",\"opt\":null,\"rem\":{\"K\":\"x\",\"V\":1},\"tag\":{\"custom\":\"ok\"},\"u0\":{}}"
+    dup_json := "{\"a\":1,\"\\u0061\":2,\"u\":0,\"f\":1.0,\"inf\":1.0,\"ok\":true,\"s\":\"x\",\"xs\":[],\"opt\":null,\"bx\":{\"val\":1},\"rem\":{\"K\":\"x\",\"V\":1},\"tag\":{\"custom\":\"ok\"},\"u0\":{}}"
     match AllTypes_from_json(dup_json) {
         Ok(_) => { assert(false, "duplicate escaped key must fail") }
         Err(_) => {}
     }
 
-    // Unknown plain key and unknown escaped key must both be rejected
+    // Unknown plain key, empty key "", control char in key, and unknown escaped key must all be rejected
     match AllTypes_from_json("{\"nope\":1}") {
         Ok(_) => { assert(false, "unknown plain key must fail") }
+        Err(_) => {}
+    }
+    match AllTypes_from_json("{\"\":1}") {
+        Ok(_) => { assert(false, "empty key must fail") }
+        Err(_) => {}
+    }
+    var ctrl_key []u8 = make([]u8, 0)
+    push(mut ctrl_key, u8(123))
+    push(mut ctrl_key, u8(34))
+    push(mut ctrl_key, u8(1))
+    push(mut ctrl_key, u8(34))
+    push(mut ctrl_key, u8(58))
+    push(mut ctrl_key, u8(49))
+    push(mut ctrl_key, u8(125))
+    match AllTypes_from_json(bytes_to_str(ctrl_key)) {
+        Ok(_) => { assert(false, "control char in key must fail") }
         Err(_) => {}
     }
     match AllTypes_from_json("{\"\\u007a\":1}") {
@@ -455,9 +602,49 @@ func main(o OS) i64 {
 		t.Fatalf("expected DERIVE_JSON_ALL_OK, got:\n%s", out)
 	}
 
-	// Verify allocation budget: encoding 500 records (no f64 to keep pure buffer allocs visible)
-	// uses <= 10 total RC allocations (single []u8 buffer + final bytes_to_str), and decoding
-	// 500 records with 4 fields (2000 keys, 1 string value per record) allocates 0 strings for keys.
+	// Verify encode-only allocation budget: encoding 500 records uses <= 10 total RC allocations
+	// (1 items slice + 1 single []u8 encode buffer + 1 final bytes_to_str).
+	encOnlySrc := `package main
+
+@derive(Json)
+type FastRec struct {
+    id     i64
+    name   str
+    active bool
+    count  u64
+}
+
+@derive(Json)
+type FastBatch struct {
+    items []FastRec
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    var items []FastRec = make([]FastRec, 0)
+    var i i64 = 0
+    while i < 500 {
+        push(mut items, FastRec{id: i, name: "alpha", active: true, count: u64(i)})
+        i = i + 1
+    }
+    b := FastBatch{items: items}
+    encoded := b.to_json()
+    assert(len(encoded) > 20000, "encoded non-empty")
+    _ = out.println("ENCODE_ALLOC_OK")
+    return 0
+}
+`
+	outEnc, stEnc := runM85Sanitized(t, encOnlySrc, true)
+	if !strings.Contains(outEnc, "ENCODE_ALLOC_OK") {
+		t.Fatalf("expected ENCODE_ALLOC_OK, got:\n%s", outEnc)
+	}
+	if stEnc.allocs > 10 {
+		t.Fatalf("expected <= 10 total RC allocs for 500-record encode, got %+v", stEnc)
+	}
+	t.Logf("500-record FastBatch encode-only stats: %+v", stEnc)
+
+	// Verify encode+decode allocation budget: 500 records * 1 string value (`name`) = 500 string
+	// allocs + ~5 container allocs (0 per-key allocs, <= 550 total RC allocs).
 	allocSrc := `package main
 
 @derive(Json)

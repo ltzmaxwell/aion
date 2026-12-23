@@ -267,6 +267,10 @@ func (g *cgen) canMoveReturnLocal(e Expr, wantTy string) (string, bool) {
 	if g.paramVars[id.Name] == v {
 		return "", false
 	}
+	// Never bypass deferred struct-invariant checks when returning a mutated ruled struct.
+	if own, deep := g.wholeUse(e, v.ty); own || deep {
+		return "", false
+	}
 	for i := len(g.scopes) - 1; i >= 0; i-- {
 		for _, rc := range g.scopes[i].ownedRC {
 			if rc.name == v.c && rc.ty == wantTy {
