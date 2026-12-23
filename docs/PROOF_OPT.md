@@ -18,8 +18,10 @@ Aion's compiler already runs a fast math prover ([`src/prover.go`](../src/prover
 ```mermaid
 flowchart LR
     A["Aion Code (.ao)<br/>for i &lt; len(xs) { acc += xs[i] }"] --> B["Prover (QF_LIA + QF_NIA + BigInt)<br/>Proves 0 &lt;= i &lt; len(xs) &amp; i+1 safe"]
-    B -->|Proven on ALL paths| C["Delete runtime check<br/>xs->data[i], raw i + 1"]
+    B -->|Proven on ALL paths| K["Separate checker<br/>adds up the reasons again"]
+    K -->|Agrees| C["Delete runtime check<br/>xs->data[i], raw i + 1"]
     B -->|Unproven on ANY path| D["Keep runtime trap<br/>bounds / overflow / div-by-0"]
+    K -->|Does not agree| D
 ```
 
 **Five categories of checks automatically eliminated when proven:**
@@ -28,6 +30,17 @@ flowchart LR
 3. **Division & modulo traps** (`/`, `%`) — eliminated when divisor `!= 0` and `!(MIN / -1)` is proven.
 4. **Loop invariant assertions** — once `invariant` is statically proven at entry and step, no runtime check is emitted.
 5. **Struct rules** (`invariant (x) ...` on a `struct`) — tested where a whole value is built, passed, returned, stored or copied ([SPEC §7.1](../SPEC.md)); reported as `struct_rules=removed/total` when the program has any. Because the rule is tested, the prover may also use it to remove other checks: in `protocol-core/dex`, `overflow` went from 10/39 to 34/39 and `divmod` from 2/7 to 7/7. Function literals are not analysed, so checks inside them stay.
+
+**A second program checks every proof.** For each check, the prover hands over its reasons, and a small separate checker ([`src/proofcheck`](../src/proofcheck), about 400 lines, no code shared with the prover) adds them up again. For `xs[i]` after `if i < n` with `n <= len(xs)`:
+
+```text
+wanted:   len(xs) - i - 1 >= 0
+reasons:  1 x (n - i - 1 >= 0)      from the `if`
+          1 x (len(xs) - n >= 0)    from the `requires`
+sum:      len(xs) - i - 1           the same, so the check may go
+```
+
+If the sum is not right, the check stays, and `check --report` counts it as "proven but kept". This confirms the arithmetic, not that the prover read the program correctly (that the `if` really says `i < n` at this point): the rule table, random programs and Viper cover that part. Checks that `--viper-opt` removes rest on Viper instead.
 
 **Strict Soundness Rule:** If a check is safe in one branch (`if`) but unproven in another (`else`), the compiler **keeps the check**. Real bugs (`oob_read`, `MaxInt64 + 1`, `u8(200) + u8(100)`, `INT_MIN / -1`, `x / 0`) still trap cleanly every time.
 
@@ -81,6 +94,7 @@ Passing `--viper-opt` alongside `--viper` to `aionc check`, `aionc build`, or `a
 
 ## 4. Key Files
 * [`src/proof_opt.go`](../src/proof_opt.go) — Monotone safety lattice, `math/big.Int` interval engine, counting-loop invariant inference, and `mergeViperElisions` (`--viper-opt`).
+* [`src/reasons.go`](../src/reasons.go) — What the prover hands over; [`src/proofcheck`](../src/proofcheck) — the separate checker; [`src/prover_lies_test.go`](../src/prover_lies_test.go) — compilers with a bug planted in the prover, which must still stop where they should.
 * [`src/proof_opt_test.go`](../src/proof_opt_test.go) & [`src/proof_opt_soundness_test.go`](../src/proof_opt_soundness_test.go) & [`src/viper_opt_diff_test.go`](../src/viper_opt_diff_test.go) — Positive elision tests, boundary trap tests, and ASan+UBSan `--viper-opt` differential tests.
 * [`src/prover_diff_test.go`](../src/prover_diff_test.go) — Scalable differential soundness tester (`AION_DIFF_BATCHES=N AION_DIFF_PER_BATCH=M`).
 * [`scripts/bench_proof_opt.py`](../scripts/bench_proof_opt.py) — A/B benchmark harness (`--no-proof-opt` vs default).

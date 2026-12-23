@@ -184,6 +184,7 @@ func copyTree(from, to string) error {
 
 type runner struct {
 	dir      string // scratch copy of the repo
+	pkg      string // package of the tests, seen from src
 	run      string
 	run2     string // survivors of run are tried again with run2
 	timeout1 time.Duration
@@ -206,7 +207,7 @@ func (r runner) try(m *mutant, orig []byte) (string, string) {
 	}
 	src := filepath.Join(r.dir, "src")
 	bin := filepath.Join(r.dir, "aion.test")
-	if out, err := exec.Command("go", "test", "-C", src, "-c", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "test", "-C", src, "-c", "-o", bin, r.pkg).CombinedOutput(); err != nil {
 		return "invalid", firstLine(string(out))
 	}
 	for i, run := range []string{r.run, r.run2} {
@@ -218,7 +219,7 @@ func (r runner) try(m *mutant, orig []byte) (string, string) {
 			limit = r.timeout1
 		}
 		cmd := exec.Command(bin, "-test.short="+strconv.FormatBool(r.short), "-test.count=1", "-test.failfast", "-test.run", run, "-test.timeout", limit.String())
-		cmd.Dir = src
+		cmd.Dir = filepath.Join(src, r.pkg)
 		cmd.Env = append(os.Environ(), "AION_PKG_CACHE="+filepath.Join(r.dir, ".pkgcache"))
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "killed", failedTest(string(out))
@@ -276,6 +277,7 @@ func main() {
 	files := flag.String("files", "", "comma list of files relative to repo, each optionally file@funcregexp")
 	funcs := flag.String("funcs", "", "regexp of enclosing func names (Type.Name for methods)")
 	run := flag.String("run", "", "test regexp")
+	pkg := flag.String("pkg", ".", "package of the tests, seen from src")
 	run2 := flag.String("run2", "", "slower test regexp, run only on survivors of -run")
 	n := flag.Int("n", 0, "sample size (0 = all)")
 	seed := flag.Int64("seed", 1, "sample seed")
@@ -392,7 +394,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
-		r := runner{dir: dir, run: *run, run2: *run2, timeout: *timeout, timeout1: *timeout1, short: *short}
+		r := runner{dir: dir, pkg: *pkg, run: *run, run2: *run2, timeout: *timeout, timeout1: *timeout1, short: *short}
 		if j == 0 && !*nobase {
 			if st, why := r.try(nil, nil); st != "survived" {
 				fmt.Fprintf(os.Stderr, "baseline does not pass: %s %s\n", st, why)

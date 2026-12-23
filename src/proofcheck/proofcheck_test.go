@@ -3,6 +3,7 @@ package proofcheck
 import (
 	"math/big"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -101,6 +102,71 @@ func TestWhatEachCheckNeeds(t *testing.T) {
 		if lo, hi, _ := limits(ty); lo.String() != want[0] || hi.String() != want[1] {
 			t.Errorf("%s: %s..%s", ty, lo, hi)
 		}
+	}
+}
+
+// Each confirmed step says exactly this and nothing else, and nothing is said without its reasons.
+func TestWhatEachStepSays(t *testing.T) {
+	x, y, z, k := Name("x"), Name("y"), Name("z"), Int
+	xs, less := Given(x), Given(y.Minus(k(1)))
+	d := Division(x, y, xs, less)
+	left := x.Minus(y.Times(Quo(x, y))).Minus(Rem(x, y))
+	low, high := OfType(x, "i8")
+	from0, upTo := OfType(x, "len")
+	for i, c := range []struct {
+		s    Step
+		want Num
+	}{
+		{Combine(x, one(), Part{one(), xs}, Part{new(big.Int), Given(y)}), x},
+		{Product(xs, less), x.Times(y.Minus(k(1)))},
+		{d.Quo, Quo(x, y)}, {d.Rem, Rem(x, y)}, {d.Below, y.Minus(Rem(x, y)).Minus(k(1))},
+		{d.Most, left}, {d.Less, k(0).Minus(left)},
+		{Cancel(y, xs, Given(x.Times(y).Plus(x).Minus(k(1)))), y},
+		{OffZero(xs, GivenNot0(x)), x.Minus(k(1))}, {OffZero(xs, GivenNot0(k(0).Minus(x))), x.Minus(k(1))},
+		{OffZero(xs, Outside(x, Given(x.Minus(k(1))))), x.Minus(k(1))},
+		{OffZero(xs, Outside(x, Given(k(-1).Minus(x)))), x.Minus(k(1))},
+		{OnEvery(y.Plus(z).Plus(k(1)), "y", Way{x, Given(x.Plus(z).Plus(k(1)))}), y.Plus(z).Plus(k(1))},
+		{OnEvery(y.Plus(Quo(z, x)), "y", Way{k(2), Given(k(2).Plus(Quo(z, x)))}), y.Plus(Quo(z, x))},
+		{low, x.Plus(k(128))}, {high, k(127).Minus(x)},
+		{from0, x}, {upTo, k(9223372036854775807).Minus(x)},
+	} {
+		if !Says(c.want, c.s) || Says(c.want.Plus(k(1)), c.s) {
+			t.Errorf("step %d does not say what it should", i)
+		}
+	}
+	bad := Num{bad: true}
+	for i, n := range []Num{bad.Plus(x), x.Plus(bad), bad.Times(x), x.Times(bad), x.Minus(bad), Quo(bad, x), Quo(x, bad),
+		Rem(bad, x), Rem(x, bad), Name(strings.Repeat("n", maxKey+1)), Big(new(big.Int).Lsh(one(), maxBits+1))} {
+		if !n.bad || same(n, n) || Given(n).OK() || GivenNot0(n).OK() {
+			t.Errorf("number %d is too large, and used", i)
+		}
+	}
+	if zero := Given(k(0)); InBounds(bad, bad, 1, zero, zero) || Never0(bad, GivenNot0(k(1))) || same(k(0), bad) {
+		t.Error("a check about a number too large to work with counts as confirmed")
+	}
+	if _, ok := bad.constant(); ok {
+		t.Error("a number too large to work with counts as 0")
+	}
+	yes := Given(k(1))
+	for i, s := range []Step{
+		Product(Step{}, xs), Cancel(y, Step{}, xs), Cancel(y, xs, Step{}), OffZero(Step{}, GivenNot0(x)),
+		OffZero(xs, GivenNot0(k(1).Minus(x))), OffZero(xs, Outside(x, Step{})), OffZero(xs, Outside(x, xs)),
+		OffZero(xs, Outside(x, Given(k(0).Minus(x)))), OffZero(xs, Outside(x, Given(x.Minus(k(2))))),
+		Combine(x, new(big.Int), Part{one(), Given(k(-1))}), Combine(bad, one(), Part{one(), yes}),
+		Division(x, y, Step{}, less).Quo, Division(x, y, xs, Step{}).Quo,
+		OnEvery(bad, "y", Way{k(1), yes}), OnEvery(y, "y", Way{bad, yes}), OnEvery(y.Plus(z), "y", Way{k(1), yes}),
+		OnEvery(z, "y", Way{k(1), yes}), OnEvery(y.Times(z), "y", Way{k(1), Given(y.Times(z))}),
+	} {
+		if s.OK() {
+			t.Errorf("wrong reason %d confirmed", i)
+		}
+	}
+	if a, b := OfType(x, "f64"); a.OK() || b.OK() {
+		t.Error("limits for a type that has none")
+	}
+	if !Zero(x, xs, Given(k(0).Minus(x))) || Zero(x, xs, xs) || Zero(x, less, Given(k(0).Minus(x))) || Zero(x, xs, Given(k(1).Minus(x))) ||
+		!Never0(x, GivenNot0(x)) || Never0(x, GivenNot0(y)) || Never0(x, Not0{}) {
+		t.Error("Zero or Never0 is wrong")
 	}
 }
 
