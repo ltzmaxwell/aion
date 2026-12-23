@@ -14,8 +14,12 @@ type errVar struct {
 	sp         Span
 }
 
-// isError: a Result, or a value with the method `Error() str`.
+// isError: a Result, or a value with the method `Error() str`. A Ref has the methods of its type.
 func (c *Checker) isError(ty TypeRef) bool {
+	if ty.Name == "Ref" && ty.DType != "" {
+		elem := c.elemTypeFromKey(ty.DType, ty.Span)
+		return !isBuiltinResult(c.enums[elem.Name]) && elem.Name != "Ref" && c.isError(elem)
+	}
 	if isBuiltinResult(c.enums[ty.Name]) {
 		return true
 	}
@@ -68,22 +72,34 @@ func (c *Checker) holdsError(ty TypeRef, seen map[string]bool) bool {
 
 // errorText is ty as the source writes it.
 func (c *Checker) errorText(ty TypeRef) string {
-	if ed := c.enums[ty.Name]; ed != nil && len(ed.OriginArgs) > 0 {
+	if src, ok := c.unit.copyNames[ty.Name]; ok {
 		var args []string
-		for _, a := range ed.OriginArgs {
+		for _, a := range src.TypeArgs {
 			args = append(args, c.errorText(a))
 		}
-		return ed.OriginName + "[" + strings.Join(args, ", ") + "]"
+		return sourceNames(src.Name) + "[" + strings.Join(args, ", ") + "]"
 	}
-	if ty.Name == "Slice" && ty.DType != "" {
-		return "[]" + c.errorText(c.elemTypeFromKey(ty.DType, ty.Span))
+	if ty.DType != "" {
+		switch key, _, _ := strings.Cut(ty.DType, ":"); ty.Name {
+		case "Slice":
+			return "[]" + c.errorText(c.elemTypeFromKey(ty.DType, ty.Span))
+		case "Ref":
+			return "Ref[" + c.errorText(c.elemTypeFromKey(ty.DType, ty.Span)) + "]"
+		case "Map":
+			return "Map[" + key + ", " + c.errorText(c.mapValType(ty.DType, ty.Span)) + "]"
+		}
 	}
 	return sourceNames(formatTypeRefShort(ty))
 }
 
+// judgesErrors: a package is judged on its own, so not its bodies or generic copies in a user of it.
+func (c *Checker) judgesErrors() bool {
+	return !c.lenient && !c.inGhost && (c.top == nil || c.top.Template == nil || !c.top.Template.Imported)
+}
+
 // checkErrorDropped refuses a statement whose value, of type ty, is or holds an error.
 func (c *Checker) checkErrorDropped(s *ExprStmt, ty TypeRef) *Diagnostic {
-	if c.lenient || c.inGhost {
+	if !c.judgesErrors() {
 		return nil
 	}
 	tys := []TypeRef{ty}
@@ -96,12 +112,16 @@ func (c *Checker) checkErrorDropped(s *ExprStmt, ty TypeRef) *Diagnostic {
 	}
 	for _, ty := range tys {
 		if c.holdsError(ty, nil) {
+			pass := ""
+			if isBuiltinResult(c.enums[ty.Name]) {
+				pass = " with `?`"
+			}
 			return &Diagnostic{
 				ErrorCode:     "E319_ERROR_DROPPED",
 				File:          c.file,
 				Span:          s.Span,
 				Message:       fmt.Sprintf("the error in this value (%s) is dropped", c.errorText(ty)),
-				SuggestedEdit: "look at it, pass it on with `?`, or write `_ = ...` to drop it on purpose",
+				SuggestedEdit: "look at it, pass it on" + pass + ", or write `_ = ...` to drop it on purpose",
 			}
 		}
 	}
@@ -110,7 +130,7 @@ func (c *Checker) checkErrorDropped(s *ExprStmt, ty TypeRef) *Diagnostic {
 
 // noteErrorVar records the variable that decl declares, for checkErrorsRead.
 func (c *Checker) noteErrorVar(decl Stmt, name string, sp Span, ty TypeRef) {
-	if !c.lenient && !c.inGhost && c.holdsError(ty, nil) {
+	if c.judgesErrors() && c.holdsError(ty, nil) {
 		c.unit.errVars[decl] = append(c.unit.errVars[decl], errVar{name, c.errorText(ty), sp})
 	}
 }

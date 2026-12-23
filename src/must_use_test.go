@@ -36,6 +36,12 @@ type Oops struct { N i64 }
 func (o Oops) Error() str { return "oops" }
 func oops() Oops { return Oops{N: 1} }
 func opts() Option[i64] { return Option[i64].Some(1) }
+type Bad struct { N i64 }
+func (b Ref[Bad]) Error() str { return "bad" }
+func bad() Ref[Bad] { return new(Bad{N: 1}) }
+type Keep[T] struct { V T }
+func keep() Keep[errors.Error] { return Keep[errors.Error]{V: e()} }
+func by_name() Map[str, []errors.Error] { return make(Map[str, []errors.Error]) }
 func fix(mut r errors.Error) { r = errors.OK() }
 func shared() Ref[Pair] { return new(pair()) }
 func try_it() Result[i64, str] {
@@ -60,6 +66,10 @@ func TestErrorsAreNotDropped(t *testing.T) {
 		{"Error", dropped, "e()"},
 		{"own error type", dropped, "oops()"},
 		{"one of two results", dropped, "two()"},
+		{"own error behind a Ref", "(Ref[Bad]) is dropped", "bad()"},
+		{"own error behind a Ref, unread", unread, "b := bad()"},
+		{"generic type", "(Keep[errors.Error]) is dropped", "keep()"},
+		{"map", "(Map[str, []errors.Error]) is dropped", "by_name()"},
 		{"field", dropped, "pair()"},
 		{"enum case", dropped, "mine()"},
 		{"option", dropped, "oe()"},
@@ -115,6 +125,49 @@ func TestErrorsUsedOrDroppedOnPurpose(t *testing.T) {
 				t.Errorf("exit %d for\n%s\n%s", code, body, errs)
 			}
 		})
+	}
+}
+
+// A generic function is judged in its own package, with the types that it is used with there.
+func TestImportedGenericIsNotJudgedByItsUser(t *testing.T) {
+	const lib = `package lib
+
+type Box[T] struct { V T }
+func (b Box[T]) Skip() i64 { w := b.V
+    return 1 }
+func Each[T, U](xs []T, f func(T) U) i64 {
+    var i i64 = 0
+    for i < len(xs) {
+        f(xs[i])
+        i++
+    }
+    return i
+}
+`
+	dir := writeTree(t, map[string]string{
+		"aion.mod":   "module demo\n",
+		"lib/lib.ao": lib,
+		"main.ao": `package main
+import "std/errors"
+import "demo/lib"
+func main() i64 {
+    b := lib.Box[errors.Error]{V: errors.Err("x")}
+    n := lib.Each[i64, errors.Error](make([]i64, 3), func(x i64) errors.Error { return errors.Err("x") })
+    return n + b.Skip() - 4
+}
+`,
+		"lib/lib_test.ao": `package lib
+func test_each() {
+    n := Each[i64, Result[i64, str]](make([]i64, 3), func(x i64) Result[i64, str] { return Result[i64, str].Ok(x) })
+    assert(n == 3, "n")
+}
+`,
+	})
+	if _, errs, code := runAionc(t, dir, "run", "main.ao"); code != 0 {
+		t.Errorf("exit %d\n%s", code, errs)
+	}
+	if out, errs, code := runAionc(t, dir, "test", "lib"); code == 0 || !strings.Contains(out+errs, "E319_ERROR_DROPPED") {
+		t.Errorf("exit %d, want E319 for the package itself\n%s%s", code, out, errs)
 	}
 }
 

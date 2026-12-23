@@ -12,6 +12,7 @@ Zero or more `import => §8
 Top-level `const`, `type ... struct` => every rule uses some of them
 An executable program MUST define => only `run` and `build` refuse; eval/conformance/s04_fail_main_signature.ao
 Local bindings => the items below
+A generic function is judged with the types it is used with in its own package => needs two packages; must_use_test.go
 are managed deterministically by **Perceus reference counting** => no result shows it; every program of the table fails when it leaks
 **Single-threaded fast path:** => no result shows it; no test yet
 **Zero-leak exit invariant:** => every program of the table fails when it leaks
