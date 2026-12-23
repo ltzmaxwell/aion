@@ -18,7 +18,10 @@ func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 		// Order any multi-operand side effects that were previously deferred on the lazy RHS of `??`.
 		orderEffects(f)
 		if d := checkFileRaw(f, strictCaps); d != nil {
-			if d.ErrorCode != "E900_INTERNAL_ERROR" {
+			if strings.HasPrefix(d.Message, deferScope) {
+				d.Message += ": the code after a `?` or `??` that gives a value of this type is one"
+				d.SuggestedEdit = "move the code after the `?` or `??` into a function of its own, and `defer` there"
+			} else if d.ErrorCode != "E900_INTERNAL_ERROR" {
 				d = &Diagnostic{
 					ErrorCode:     "E900_INTERNAL_ERROR",
 					File:          d.File,

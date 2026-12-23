@@ -23,6 +23,8 @@ type typeNamer struct {
 	owners map[string][]string // name of an imported type -> the packages that have one
 	made   map[string]bool     // the long names, which no source may use
 
+	prelude map[string]bool // set for each built-in type that is used, when not nil
+
 	file   string
 	params []string          // type parameters of the declaration
 	homes  map[*TypeRef]bool // receivers: checkMethodHomes explains those of other packages
@@ -81,6 +83,8 @@ func settleTypes(f *File) *Diagnostic {
 	})
 	n.unit(func(imported bool) bool { return !imported })
 	n.own, n.owners = nil, nil // in a library each type is `pkg.T` by now
+	f.preludeUses = map[string]bool{}
+	n.prelude = f.preludeUses
 	n.unit(func(imported bool) bool { return imported })
 	return n.err
 }
@@ -103,15 +107,18 @@ func lastTypeNames(f *File) map[string]string {
 		taken[head(nm)] = true
 		taken[sourceType(nm)] = true // `T__i64` looks like a copy of the generic T
 	}
-	own := map[string]bool{}
+	own, std := map[string]bool{}, map[string]bool{}
 	eachType(f, func(imported bool, name, _, _ string, _ Span) { own[name] = own[name] || !imported })
+	for _, ed := range f.Enums {
+		std[ed.Name] = ed.Imported && ed.OriginPkg == stdResultPkg
+	}
 	out := map[string]string{}
-	eachType(f, func(_ bool, name, _, file string, _ Span) {
+	eachType(f, func(_ bool, name, _, _ string, _ Span) {
 		if !strings.Contains(name, ".") {
 			return
 		}
 		// std/result's Option and Result are the built-in ones, so they share the name.
-		if base := plainTypeName(name); isPreludeType(base) && isStdResultFile(file) && !own[base] {
+		if base := plainTypeName(name); std[name] && !own[base] {
 			out[name] = base
 			return
 		}
@@ -263,7 +270,13 @@ func (n *typeNamer) name(name string, sp Span, receiver bool) string {
 	if to, ok := n.own[name]; ok {
 		return to
 	}
-	if isPreludeType(name) || n.madeName(name, sp) {
+	if isPreludeType(name) {
+		if n.prelude != nil {
+			n.prelude[name] = true
+		}
+		return name
+	}
+	if n.madeName(name, sp) {
 		return name
 	}
 	owners := n.owners[name]
@@ -327,7 +340,7 @@ func (n *typeNamer) value(p *string) {
 		return
 	}
 	first, rest := parts[0], (*p)[len(parts[0]):]
-	if _, own := n.own[first]; !own && (n.pkgs[first] || len(n.owners[first]) == 0) {
+	if _, own := n.own[first]; !own && !isPreludeType(first) && (n.pkgs[first] || len(n.owners[first]) == 0) {
 		if n.madeName(first, at.span) || typed < 2 {
 			return
 		}

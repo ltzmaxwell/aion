@@ -438,6 +438,17 @@ type deriveExpander struct {
 	tmpSeq    int
 }
 
+// label is a type's name in the text that derived code writes: `Box` for a.Box[i64].
+func (de *deriveExpander) label(name string) string {
+	base := sourceType(name)
+	if sd := de.structs[base]; sd != nil && len(sd.TypeParams) > 0 {
+		name = base
+	} else if ed := de.enums[base]; ed != nil && len(ed.TypeParams) > 0 {
+		name = base
+	}
+	return plainTypeName(name)
+}
+
 func (de *deriveExpander) fresh(prefix string) string {
 	de.tmpSeq++
 	return fmt.Sprintf("_%s_%d", prefix, de.tmpSeq)
@@ -571,6 +582,9 @@ func (de *deriveExpander) checkDeriveSecurity(file string, sp Span, target, owne
 		return de.checkDeriveSecurity(file, sp, target, ownerName, elem, fieldName, false, seen)
 	}
 	if elem, ok := de.unwrapOptionType(ty); ok {
+		if _, twice := de.unwrapOptionType(elem); twice && target == "Json" {
+			return diagAt(file, sp, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) on %s: field %q is an Option of an Option, and Json has one null for both", ownerName, fieldName))
+		}
 		return de.checkDeriveSecurity(file, sp, target, ownerName, elem, fieldName, false, seen)
 	}
 	if tOk, tErr, ok := de.unwrapResultType(ty); ok {
@@ -756,7 +770,7 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 	if de.needFmt || de.needJson {
 		already := de.funcs["_aion_drv_quote"] != nil && de.funcs["_aion_drv_quote"].File == "<derive:fmt>"
 		if !already {
-			if err := de.injectSource("<derive:fmt>", deriveFmtHelpersSrc, true); err != nil {
+			if err := de.injectSource("<derive:fmt>", "", deriveFmtHelpersSrc, true); err != nil {
 				return de.addedFns, err
 			}
 			helperSnippets = append(helperSnippets, stripPackageHeader(deriveFmtHelpersSrc))
@@ -765,7 +779,7 @@ func expandDerivesWithRecord(f *File, postMono bool, outSnippets *[]string) (int
 	if de.needJson {
 		already := de.funcs["_aion_json_skip_ws"] != nil && de.funcs["_aion_json_skip_ws"].File == "<derive:json>"
 		if !already {
-			if err := de.injectSource("<derive:json>", deriveJsonHelpersSrc, true); err != nil {
+			if err := de.injectSource("<derive:json>", "", deriveJsonHelpersSrc, true); err != nil {
 				return de.addedFns, err
 			}
 			helperSnippets = append(helperSnippets, stripPackageHeader(deriveJsonHelpersSrc))
@@ -830,7 +844,7 @@ func (de *deriveExpander) ownPkg() string {
 	return de.f.Package
 }
 
-func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *Diagnostic {
+func (de *deriveExpander) injectSource(file, pkg, src string, isHelper bool) *Diagnostic {
 	pf, d := parseFile(file, src)
 	if d != nil {
 		return &Diagnostic{
@@ -840,7 +854,9 @@ func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *
 			Message:   fmt.Sprintf("internal error parsing @derive expansion: %s", d.Message),
 		}
 	}
-	pkg := de.ownPkg()
+	if pkg == "" {
+		pkg = de.ownPkg()
+	}
 	for _, fn := range pf.Funcs {
 		if existing := de.funcs[fn.Name]; existing != nil {
 			if isHelper && existing.File != file {
@@ -858,7 +874,7 @@ func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *
 			}
 		}
 		fn.File = file
-		fn.Pkg = pkg
+		fn.Pkg, fn.Derived = pkg, true
 		// Keep fn.Imported = false so the full downstream checker & secret-flow pass
 		// strictly verifies every line of generated @derive helper and method code!
 		de.f.Funcs = append(de.f.Funcs, fn)
@@ -972,7 +988,7 @@ func (de *deriveExpander) expandStructDebug(sd *StructDecl, file string) *Diagno
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "func (self %s) debug() str {\n", sd.Name)
-	fmt.Fprintf(&sb, "    var _out str = %q\n", sd.Name+"{")
+	fmt.Fprintf(&sb, "    var _out str = %q\n", de.label(sd.Name)+"{")
 	for i, fld := range sd.Fields {
 		if i > 0 {
 			sb.WriteString("    _out = _out + \", \"\n")
@@ -990,7 +1006,7 @@ func (de *deriveExpander) expandStructDebug(sd *StructDecl, file string) *Diagno
 
 	fnSrc := sb.String()
 	de.snippets = append(de.snippets, strings.TrimSpace(fnSrc))
-	return de.injectSource(file, "package _derive\n\n"+fnSrc, false)
+	return de.injectSource(file, sd.Pkg, "package _derive\n\n"+fnSrc, false)
 }
 
 func (de *deriveExpander) expandEnumDebug(ed *EnumDecl, file string) *Diagnostic {
@@ -1011,7 +1027,7 @@ func (de *deriveExpander) expandEnumDebug(ed *EnumDecl, file string) *Diagnostic
 	sb.WriteString("    match self {\n")
 	for _, v := range ed.Variants {
 		if !v.HasType {
-			fmt.Fprintf(&sb, "        %s => {\n            _out = %q\n        }\n", v.Name, ed.Name+"."+v.Name)
+			fmt.Fprintf(&sb, "        %s => {\n            _out = %q\n        }\n", v.Name, de.label(ed.Name)+"."+v.Name)
 			continue
 		}
 		bv := de.fresh("ev")
@@ -1020,7 +1036,7 @@ func (de *deriveExpander) expandEnumDebug(ed *EnumDecl, file string) *Diagnostic
 			return err
 		}
 		fmt.Fprintf(&sb, "        %s(%s) => {\n", v.Name, bv)
-		fmt.Fprintf(&sb, "            _out = %q\n", ed.Name+"."+v.Name+"(")
+		fmt.Fprintf(&sb, "            _out = %q\n", de.label(ed.Name)+"."+v.Name+"(")
 		sb.WriteString(code)
 		sb.WriteString("            _out = _out + \")\"\n")
 		sb.WriteString("        }\n")
@@ -1031,7 +1047,7 @@ func (de *deriveExpander) expandEnumDebug(ed *EnumDecl, file string) *Diagnostic
 
 	fnSrc := sb.String()
 	de.snippets = append(de.snippets, strings.TrimSpace(fnSrc))
-	return de.injectSource(file, "package _derive\n\n"+fnSrc, false)
+	return de.injectSource(file, ed.Pkg, "package _derive\n\n"+fnSrc, false)
 }
 
 func (de *deriveExpander) jsonEncodeStmts(valExpr string, ty TypeRef, outVar string, file string, sp Span, ownerName, fieldName string, indent string) (string, *Diagnostic) {
@@ -1394,8 +1410,8 @@ func formatInvariantExpr(e Expr, binder string, fieldLocals map[string]string) (
 func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnostic {
 	toJsonName := sd.Name + ".to_json"
 	fromJsonName := sd.Name + "_from_json"
-	if sd.Imported && sd.Pkg != "" && sd.Pkg != de.f.Package {
-		fromJsonName = sd.Pkg + "." + sd.Name + "_from_json"
+	if sd.Imported {
+		fromJsonName = sourceNames(sd.Name) + "_from_json"
 	}
 	posFnName := "_aion_json_from_pos_" + sd.Name
 	if de.funcs[toJsonName] != nil {
@@ -1478,7 +1494,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("    }\n")
 	dec.WriteString("    pos = _aion_json_skip_ws(s, pos)\n")
 	dec.WriteString("    if pos >= len(s) || str_byte(s, pos) != 123 {\n")
-	fmt.Fprintf(&dec, "        return %s.Err(\"expected '{' for json object %s\")\n", retTy, sd.Name)
+	fmt.Fprintf(&dec, "        return %s.Err(\"expected '{' for json object %s\")\n", retTy, de.label(sd.Name))
 	dec.WriteString("    }\n")
 	dec.WriteString("    pos = _aion_json_skip_ws(s, pos + 1)\n")
 
@@ -1497,11 +1513,11 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("    while pos < len(s) && str_byte(s, pos) != 125 {\n")
 	dec.WriteString("        if !_first {\n")
 	dec.WriteString("            if str_byte(s, pos) != 44 {\n")
-	fmt.Fprintf(&dec, "                return %s.Err(\"expected ',' or '}' in json object %s\")\n", retTy, sd.Name)
+	fmt.Fprintf(&dec, "                return %s.Err(\"expected ',' or '}' in json object %s\")\n", retTy, de.label(sd.Name))
 	dec.WriteString("            }\n")
 	dec.WriteString("            pos = _aion_json_skip_ws(s, pos + 1)\n")
 	dec.WriteString("            if pos >= len(s) || str_byte(s, pos) == 125 {\n")
-	fmt.Fprintf(&dec, "                return %s.Err(\"trailing comma in json object %s\")\n", retTy, sd.Name)
+	fmt.Fprintf(&dec, "                return %s.Err(\"trailing comma in json object %s\")\n", retTy, de.label(sd.Name))
 	dec.WriteString("            }\n")
 	dec.WriteString("        }\n")
 	dec.WriteString("        _first = false\n")
@@ -1544,7 +1560,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("        pos = _aion_json_skip_ws(s, pos)\n")
 	dec.WriteString("    }\n")
 	dec.WriteString("    if pos >= len(s) || str_byte(s, pos) != 125 {\n")
-	fmt.Fprintf(&dec, "        return %s.Err(\"unterminated json object %s\")\n", retTy, sd.Name)
+	fmt.Fprintf(&dec, "        return %s.Err(\"unterminated json object %s\")\n", retTy, de.label(sd.Name))
 	dec.WriteString("    }\n")
 	dec.WriteString("    pos = pos + 1\n")
 
@@ -1581,7 +1597,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 		// Validate struct invariants BEFORE constructing T{...} so invalid JSON returns Err without trapping!
 		for _, invExpr := range invChecks {
 			fmt.Fprintf(&dec, "%sif !(%s) {\n", indent, invExpr)
-			fmt.Fprintf(&dec, "%s    return %s.Err(%q)\n", indent, retTy, "json failed struct invariant for "+sd.Name)
+			fmt.Fprintf(&dec, "%s    return %s.Err(%q)\n", indent, retTy, "json failed struct invariant for "+de.label(sd.Name))
 			fmt.Fprintf(&dec, "%s}\n", indent)
 		}
 		var inits []string
@@ -1612,7 +1628,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 
 	combined := enc.String() + "\n" + dec.String() + "\n" + pub.String()
 	de.snippets = append(de.snippets, strings.TrimSpace(combined))
-	if err := de.injectSource(file, "package _derive\n\n"+combined, false); err != nil {
+	if err := de.injectSource(file, sd.Pkg, "package _derive\n\n"+combined, false); err != nil {
 		return err
 	}
 	if fromJsonName != localFromName {
@@ -1713,27 +1729,29 @@ func expandFileToSource(path string) (string, *Diagnostic) {
 	if f.DeriveDiag != nil {
 		return "", f.DeriveDiag
 	}
-	if d := injectPrelude(f); d != nil {
-		return "", d
+	generic := func(params, derives []string, name string, sp Span) *Diagnostic {
+		if len(params) == 0 || len(derives) == 0 {
+			return nil
+		}
+		return diagAt(path, sp, "E200_TYPE_ERROR", fmt.Sprintf("`aionc expand` cannot write out @derive for the generic type %q", name))
 	}
-	if d := resolveConsts(f); d != nil {
-		return "", d
-	}
-	var snippets []string
-	if _, d := expandDerivesWithRecord(f, false, &snippets); d != nil {
-		return "", d
-	}
-	if d := monomorphizeFile(f); d != nil {
-		return "", d
-	}
-	if added, d := expandDerivesWithRecord(f, true, &snippets); d != nil {
-		return "", d
-	} else if added > 0 {
-		if d := monomorphizeFile(f); d != nil {
+	for _, sd := range f.Structs {
+		if d := generic(sd.TypeParams, sd.Derives, sd.Name, sd.DeriveSpan); d != nil {
 			return "", d
 		}
 	}
-
+	for _, ed := range f.Enums {
+		if d := generic(ed.TypeParams, ed.Derives, ed.Name, ed.DeriveSpan); d != nil {
+			return "", d
+		}
+	}
+	snippets, d := expandedSnippets(f)
+	if d != nil {
+		if len(f.Imports) > 0 {
+			d.Message += " (`aionc expand` reads this file only, not the packages it imports)"
+		}
+		return "", d
+	}
 	stripped := stripDeriveAnnotations(raw)
 	var sb strings.Builder
 	sb.WriteString(strings.TrimRight(stripped, "\n"))
@@ -1749,4 +1767,21 @@ func expandFileToSource(path string) (string, *Diagnostic) {
 		sb.WriteString("\n")
 	}
 	return sb.String(), nil
+}
+
+func expandedSnippets(f *File) (snippets []string, d *Diagnostic) {
+	if d := injectPrelude(f); d != nil {
+		return nil, d
+	}
+	if d := resolveConsts(f); d != nil {
+		return nil, d
+	}
+	if _, d := expandDerivesWithRecord(f, false, &snippets); d != nil {
+		return nil, d
+	}
+	if d := monomorphizeFile(f); d != nil {
+		return nil, d
+	}
+	_, d = expandDerivesWithRecord(f, true, &snippets)
+	return snippets, d
 }

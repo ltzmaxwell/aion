@@ -56,8 +56,8 @@ func test_debug_struct_enum_and_generic() {
 
     b1 := Box[i64]{val: 99}
     b2 := Box[str]{val: "hi"}
-    assert(b1.debug() == "Box__i64{val: 99}", "generic struct debug i64")
-    assert(b2.debug() == "Box__str{val: \"hi\"}", "generic struct debug str")
+    assert(b1.debug() == "Box{val: 99}", "generic struct debug i64")
+    assert(b2.debug() == "Box{val: \"hi\"}", "generic struct debug str")
 }
 
 func test_json_roundtrip_all_types() {

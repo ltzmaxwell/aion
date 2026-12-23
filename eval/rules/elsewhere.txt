@@ -45,6 +45,7 @@ are built in and need no import => needs two packages; type_names_test.go
 Messages and certificates call a type of another package => needs two packages; type_names_test.go
 Two different package directories with the same name => needs two packages; b4_names_test.go
 **Public and private names:** => needs two packages; visibility_test.go
+What `@derive` writes for a type is as public as the type => needs two packages; try_packages_test.go
 Another package cannot read, write, borrow => needs two packages; visibility_test.go
 `T{}` and `make([]T, n)` work from any package => needs two packages; visibility_test.go
 The cases of an enum are as public => needs two packages; visibility_test.go

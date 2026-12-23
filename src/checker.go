@@ -1853,10 +1853,10 @@ func (c *Checker) checkFn(fn *FnDecl) *Diagnostic {
 		return nil
 	}
 	if fn.Imported {
-		if !fnHasClosure(fn.Body) {
+		if !fnHasClosure(fn.Body) && !stmtsHaveTry(fn.Body) {
 			return nil
 		}
-		// Populate FnLitExpr.Captures for closures inside imported packages.
+		// Closures need their captures, and `?` and `??` the types of their values.
 		prevStrict := c.strictCaps
 		prevPol := c.sandbox
 		c.strictCaps = false
@@ -3079,6 +3079,8 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 	return caps
 }
 
+const deferScope = "defer statement cannot reference block-scoped variable"
+
 func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 	if st == nil {
 		return nil
@@ -3094,7 +3096,7 @@ func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 				ErrorCode:     "E200_TYPE_ERROR",
 				File:          c.file,
 				Span:          sp,
-				Message:       fmt.Sprintf("defer statement cannot reference block-scoped variable %q declared inside a nested block", name),
+				Message:       fmt.Sprintf(deferScope+" %q declared inside a nested block", name),
 				SuggestedEdit: fmt.Sprintf("declare %q in function top-level scope so it remains in scope when defer runs on return", name),
 			}
 		}

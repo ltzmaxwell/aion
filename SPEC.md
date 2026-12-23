@@ -355,6 +355,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - The rule also holds in contracts, invariants, rules written inside a type and `ghost` code. The promises of a package's own functions may name its private fields.
   - Generic code belongs to the package that wrote it, whichever package uses it.
   - A private method satisfies only an interface of its own package.
+  - What `@derive` writes for a type is as public as the type: `p.debug()`, `p.to_json()`, `pkg.P_from_json(...)`.
   - The methods of a type are declared in the package of the type (`E317_FOREIGN_METHOD`).
   - A local, a parameter or the name in a rule hides the package or type of the same name: `box.x` is then a field or method of the local. A type parameter hides the type of its name, and `T{...}` and `T.case` of a type parameter are refused (`E200_TYPE_ERROR`).
   - The name of a generic followed by `__` is kept for the compiler (`Pair__i64`), and refused in a program (`E200_TYPE_ERROR`).

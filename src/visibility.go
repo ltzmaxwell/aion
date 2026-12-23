@@ -92,6 +92,10 @@ func (c *Checker) checkFnVisible(fn *FnDecl, sp Span) *Diagnostic {
 	if !c.hidden(name, fn.Pkg) {
 		return nil
 	}
+	// What @derive writes is as public as its type; its helpers call each other.
+	if fn.Derived && (fn.Recv != nil && isPublic(owner) || strings.HasPrefix(name, "_aion_")) {
+		return nil
+	}
 	if fn.Recv == nil {
 		d := privateName(c.file, sp, "function", name, "", fn.Pkg, nil)
 		return withNearName(d, full, c.fnNames(owner))
