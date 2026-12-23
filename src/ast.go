@@ -34,8 +34,10 @@ type File struct {
 	// Sandbox is the policy this unit is checked and built under (nil outside sandbox mode).
 	// It travels with the unit so concurrent checks never share a mutable global.
 	Sandbox     *SandboxPolicy
-	preludeUses map[string]bool // built-in types that imported packages use
-	DeriveDiag  *Diagnostic     // deferred error from @derive expansion during lowerPackage
+	preludeUses map[string]bool    // built-in types that imported packages use
+	errVars     map[Stmt][]errVar  // variables that hold an error, by their declaration
+	copyNames   map[string]TypeRef // a copy of a generic type -> the type as the source writes it
+	DeriveDiag  *Diagnostic        // deferred error from @derive expansion during lowerPackage
 }
 
 type ConstDecl struct {

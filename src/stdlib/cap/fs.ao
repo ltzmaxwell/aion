@@ -1,0 +1,329 @@
+package cap
+
+import "std/errors"
+import "std/fs"
+
+// M86 Testable Capability Model — FSCap, SystemFS (Dir-backed), and MemFS (in-memory VFS).
+// Byte primitives live on the interface; `ReadStr`/`WriteStr` are thin helpers over any `FSCap`.
+
+type FSCap interface {
+    ReadBytes(path str) Result[[]u8, errors.Error]
+    WriteBytes(path str, data []u8) Result[Unit, errors.Error]
+    Exists(path str) bool
+    Remove(path str) Result[Unit, errors.Error]
+    ListDir(path str) Result[[]str, errors.Error]
+}
+
+// ReadStr reads a UTF-8 file through any `FSCap` implementation.
+func ReadStr(f FSCap, rel str) Result[str, errors.Error] {
+    data := f.ReadBytes(rel)?
+    return Result[str, errors.Error].Ok(bytes_to_str(data))
+}
+
+// WriteStr writes a UTF-8 file through any `FSCap` implementation.
+func WriteStr(f FSCap, rel str, content str) Result[Unit, errors.Error] {
+    return f.WriteBytes(rel, str_to_bytes(content))
+}
+
+// normalize_rel_path validates and normalizes a relative path so MemFS and SystemFS
+// enforce identical confinement rules (rejects empty, leading `/`, NUL bytes, and `..` segments).
+func normalize_rel_path(rel str) Result[str, errors.Error] {
+    var n i64 = len(rel)
+    if n == 0 {
+        return Result[str, errors.Error].Err(errors.Invalid("empty path"))
+    }
+    if str_byte(rel, 0) == 47 {
+        return Result[str, errors.Error].Err(errors.Invalid("absolute path not allowed"))
+    }
+    var segs []str = make([]str, 0)
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        if str_byte(rel, i) == 0 {
+            return Result[str, errors.Error].Err(errors.Invalid("NUL byte in path"))
+        }
+        if str_byte(rel, i) == 92 {
+            return Result[str, errors.Error].Err(errors.Invalid("backslash not allowed in path"))
+        }
+        if str_byte(rel, i) == 47 {
+            i++
+            continue
+        }
+        var start i64 = i
+        for i < n && str_byte(rel, i) != 47
+            invariant i >= start && i <= n
+        {
+            if str_byte(rel, i) == 0 {
+                return Result[str, errors.Error].Err(errors.Invalid("NUL byte in path"))
+            }
+            if str_byte(rel, i) == 92 {
+                return Result[str, errors.Error].Err(errors.Invalid("backslash not allowed in path"))
+            }
+            i++
+        }
+        seg := str_slice(rel, start, i)
+        if seg == ".." {
+            return Result[str, errors.Error].Err(errors.Invalid("path traversal '..' not allowed"))
+        }
+        if seg != "." {
+            push(mut segs, seg)
+        }
+    }
+    if len(segs) == 0 {
+        return Result[str, errors.Error].Ok(".")
+    }
+    var out str = segs[0]
+    var k i64 = 1
+    for k < len(segs)
+        invariant k >= 1 && k <= len(segs)
+    {
+        out = out + "/" + segs[k]
+        k++
+    }
+    return Result[str, errors.Error].Ok(out)
+}
+
+// --- SystemFS (production wrapper around non-forgeable OS Dir ticket + std/fs) ---
+
+type SystemFS struct {
+    d Dir
+}
+
+func SystemFSNew(d Dir) SystemFS {
+    return SystemFS{d: d}
+}
+
+func (s SystemFS) ReadBytes(rel str) Result[[]u8, errors.Error] {
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[[]u8, errors.Error].Err(errors.Invalid("cannot read directory as file"))
+    }
+    return fs.ReadBytes(s.d, norm)
+}
+
+func str_last_slash(s str) i64 {
+    var n i64 = len(s)
+    var last i64 = -1
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        if str_byte(s, i) == 47 {
+            last = i
+        }
+        i++
+    }
+    return last
+}
+
+func (s SystemFS) WriteBytes(rel str, data []u8) Result[Unit, errors.Error] {
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot write directory as file"))
+    }
+    slash := str_last_slash(norm)
+    if slash > 0 {
+        parent := str_slice(norm, 0, slash)
+        fs.MkdirAll(s.d, parent)?
+    }
+    return fs.WriteBytes(s.d, norm, data)
+}
+
+func (s SystemFS) Exists(rel str) bool {
+    match normalize_rel_path(rel) {
+        Ok(norm) => {
+            if norm == "." {
+                return true
+            }
+            return fs.Exists(s.d, norm)
+        }
+        Err(_) => {
+            return false
+        }
+    }
+}
+
+func (s SystemFS) Remove(rel str) Result[Unit, errors.Error] {
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot remove root directory"))
+    }
+    return fs.Remove(s.d, norm)
+}
+
+func (s SystemFS) ListDir(rel str) Result[[]str, errors.Error] {
+    if len(rel) == 0 || rel == "." {
+        return Result[[]str, errors.Error].Ok(fs.ReadDir(s.d))
+    }
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[[]str, errors.Error].Ok(fs.ReadDir(s.d))
+    }
+    return fs.ReadDirAt(s.d, norm)
+}
+
+// --- MemFS (deterministic, Send-safe in-memory VFS for unit tests) ---
+
+type memFSState struct {
+    files Map[str, str]
+}
+
+type MemFS struct {
+    st Mutex[memFSState]
+}
+
+func MemFSNew() MemFS {
+    return MemFS{
+        st: make(Mutex[memFSState], memFSState{
+            files: make(Map[str, str]),
+        }),
+    }
+}
+
+func (m MemFS) ReadBytes(rel str) Result[[]u8, errors.Error] {
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[[]u8, errors.Error].Err(errors.Invalid("cannot read directory as file"))
+    }
+    s := mutex_get(m.st)
+    if !map_has(s.files, norm) {
+        return Result[[]u8, errors.Error].Err(errors.NotFound("file not found: " + norm))
+    }
+    val := map_get(s.files, norm)
+    return Result[[]u8, errors.Error].Ok(str_to_bytes(val))
+}
+
+func (m MemFS) WriteBytes(rel str, data []u8) Result[Unit, errors.Error] {
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot write directory as file"))
+    }
+    encoded := bytes_to_str(data)
+    with mut s := m.st {
+        var fs_map Map[str, str] = s.files
+        map_set(mut fs_map, norm, encoded)
+        s.files = fs_map
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func (m MemFS) Exists(rel str) bool {
+    match normalize_rel_path(rel) {
+        Ok(norm) => {
+            if norm == "." {
+                return true
+            }
+            s := mutex_get(m.st)
+            return map_has(s.files, norm) != 0
+        }
+        Err(_) => {
+            return false
+        }
+    }
+}
+
+func (m MemFS) Remove(rel str) Result[Unit, errors.Error] {
+    norm := normalize_rel_path(rel)?
+    if norm == "." {
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot remove root directory"))
+    }
+    var removed bool = false
+    with mut s := m.st {
+        if map_has(s.files, norm) {
+            var fs_map Map[str, str] = s.files
+            _ = map_del(mut fs_map, norm)
+            s.files = fs_map
+            removed = true
+        }
+    }
+    if !removed {
+        return Result[Unit, errors.Error].Err(errors.NotFound("file not found: " + norm))
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func str_has_prefix(s str, pref str) bool {
+    var n i64 = len(s)
+    var p i64 = len(pref)
+    if p > n {
+        return false
+    }
+    var i i64 = 0
+    for i < p
+        invariant i >= 0 && i <= p
+    {
+        if str_byte(s, i) != str_byte(pref, i) {
+            return false
+        }
+        i++
+    }
+    return true
+}
+
+func str_index_slash(s str) i64 {
+    var n i64 = len(s)
+    var i i64 = 0
+    for i < n
+        invariant i >= 0 && i <= n
+    {
+        if str_byte(s, i) == 47 {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+func str_in_slice(xs []str, target str) bool {
+    var i i64 = 0
+    for i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+    {
+        if xs[i] == target {
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+func (m MemFS) ListDir(rel str) Result[[]str, errors.Error] {
+    var prefix str = ""
+    if len(rel) > 0 && rel != "." {
+        norm := normalize_rel_path(rel)?
+        if norm != "." {
+            prefix = norm + "/"
+        }
+    }
+    s := mutex_get(m.st)
+    keys := map_keys(s.files)
+    var out []str = make([]str, 0)
+    var i i64 = 0
+    for i < len(keys)
+        invariant i >= 0 && i <= len(keys)
+    {
+        var k str = keys[i]
+        var rest str = k
+        var matched bool = true
+        if len(prefix) > 0 {
+            if !str_has_prefix(k, prefix) {
+                matched = false
+            } else {
+                rest = str_slice(k, len(prefix), len(k))
+            }
+        }
+        if matched && len(rest) > 0 {
+            var slash i64 = str_index_slash(rest)
+            var entry str = rest
+            if slash >= 0 {
+                entry = str_slice(rest, 0, slash)
+            }
+            if len(entry) > 0 && !str_in_slice(out, entry) {
+                push(mut out, entry)
+            }
+        }
+        i++
+    }
+    return Result[[]str, errors.Error].Ok(out)
+}

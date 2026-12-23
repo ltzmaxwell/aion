@@ -1229,6 +1229,7 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		valueUses:     &f.valueUses,
 	}
 	f.valueUses = nil
+	f.errVars = map[Stmt][]errVar{}
 	for _, sd := range f.Structs {
 		if len(sd.TypeParams) > 0 {
 			c.generic[sd.Name] = true
@@ -3346,6 +3347,9 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 				}
 			}
 			c.vars[s.Name] = vi
+			if !isGhostDecl {
+				c.noteErrorVar(s, s.Name, s.Span, ty)
+			}
 		}
 		return nil
 
@@ -3384,6 +3388,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 					return err
 				}
 				c.vars[nm] = &varInfo{ty: retTypes[i], mutable: s.Mutable, scopeDepth: len(c.blockDecls), capturesCap: retCap}
+				c.noteErrorVar(s, nm, sp, retTypes[i])
 			}
 		}
 		return nil
@@ -4195,16 +4200,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		if err != nil {
 			return err
 		}
-		if !c.lenient && isBuiltinResult(c.enums[ty.Name]) {
-			return &Diagnostic{
-				ErrorCode:     "E200_TYPE_ERROR",
-				File:          c.file,
-				Span:          s.Span,
-				Message:       fmt.Sprintf("unused Result value of type %q", formatTypeRefShort(ty)),
-				SuggestedEdit: "propagate with `?`, handle with `match`, or discard explicitly with `_ = ...`",
-			}
-		}
-		return nil
+		return c.checkErrorDropped(s, ty)
 	}
 	return nil
 }

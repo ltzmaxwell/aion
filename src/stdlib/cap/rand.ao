@@ -1,0 +1,112 @@
+package cap
+
+// M86 Testable Capability Model — RandCap, SystemRand, and deterministic FakeRand.
+// Security note: `RandCap` is for non-cryptographic randomness (jitter, backoff, simulations, tests).
+// Cryptographic secrets MUST take the concrete non-forgeable `OS` (`csprng_bytes`) or `Rand` ticket.
+
+type RandCap interface {
+    NextI64() i64
+    Range(lo i64, hi i64) i64
+        requires lo < hi
+        ensures result >= lo && result < hi
+}
+
+func clamp_range(v i64, lo i64, hi i64) i64
+    nopanic
+    requires lo < hi
+    ensures result >= lo && result < hi
+{
+    if v < lo {
+        return lo
+    }
+    if v >= hi {
+        return hi - 1
+    }
+    return v
+}
+
+// --- SystemRand (production wrapper around non-forgeable OS Rand ticket) ---
+
+type SystemRand struct {
+    r Rand
+}
+
+func SystemRandNew(r Rand) SystemRand {
+    return SystemRand{r: r}
+}
+
+func (sr SystemRand) NextI64() i64 {
+    r := sr.r
+    return r.next_i64()
+}
+
+func (sr SystemRand) Range(lo i64, hi i64) i64
+    requires lo < hi
+    ensures result >= lo && result < hi
+{
+    r := sr.r
+    return clamp_range(r.range(lo, hi), lo, hi)
+}
+
+// --- FakeRand (deterministic, Send-safe SplitMix64 PRNG) ---
+
+type FakeRand struct {
+    st Mutex[u64]
+}
+
+func FakeRandNew(seed u64) FakeRand {
+    return FakeRand{st: make(Mutex[u64], seed)}
+}
+
+func splitmix_step(state u64) (u64, i64) {
+    var s u64 = u64(wrap_add(i64(state), i64(u64(0x9e3779b97f4a7c15))))
+    var z u64 = s
+    z = u64(wrap_mul(i64(z ^ (z >> u64(30))), i64(u64(0xbf58476d1ce4e5b9))))
+    z = u64(wrap_mul(i64(z ^ (z >> u64(27))), i64(u64(0x94d049bb133111eb))))
+    z = z ^ (z >> u64(31))
+    return s, i64(z)
+}
+
+func (fr FakeRand) NextI64() i64
+    ensures result >= 0
+{
+    var out i64 = 0
+    with mut s := fr.st {
+        next_s, val := splitmix_step(s)
+        s = next_s
+        out = val & 9223372036854775807
+    }
+    if out < 0 {
+        return 0
+    }
+    return out
+}
+
+func (fr FakeRand) Range(lo i64, hi i64) i64
+    requires lo < hi
+    ensures result >= lo && result < hi
+{
+    var raw i64 = fr.NextI64()
+    var mag i64 = raw & 9223372036854775807
+    // Handle INT64_MIN..0 without signed overflow in `hi - lo`.
+    if lo == -9223372036854775807 - 1 && hi == 0 {
+        return clamp_range(lo + mag, lo, hi)
+    }
+    // Handle full i64 spans without signed overflow when lo < 0 && hi > 0.
+    if lo < 0 && hi > 0 && hi > 9223372036854775807 + lo {
+        // Pick from [lo, -1] or [0, hi-1] using the low bit of `raw`.
+        if (raw & 1) == 0 {
+            if lo == -9223372036854775807 - 1 {
+                return clamp_range(lo + mag, lo, hi)
+            }
+            var neg_span i64 = -lo
+            var off i64 = mag % neg_span
+            return clamp_range(lo + off, lo, hi)
+        }
+        var pos_off i64 = mag % hi
+        return clamp_range(pos_off, lo, hi)
+    }
+    var span i64 = hi - lo
+    var off i64 = mag % span
+    return clamp_range(lo + off, lo, hi)
+}

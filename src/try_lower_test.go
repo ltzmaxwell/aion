@@ -292,8 +292,8 @@ func TestM83TryNegativeChecks(t *testing.T) {
 	}{
 		{
 			name:     "must_use_result_bare_call",
-			wantCode: "E200_TYPE_ERROR",
-			wantMsg:  "unused Result value",
+			wantCode: "E319_ERROR_DROPPED",
+			wantMsg:  "the error in this value (Result[i64, str]) is dropped",
 			src: `package main
 func f() Result[i64, str] { return Result[i64, str].Ok(1) }
 func main() i64 {
