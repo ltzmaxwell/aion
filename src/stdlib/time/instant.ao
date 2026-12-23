@@ -18,10 +18,7 @@ func InstantNow(clk Clock) Instant {
 func InstantDurationSince(later Instant, earlier Instant) i64
     ensures result >= 0
 {
-    if later.ms <= earlier.ms {
-        return 0
-    }
-    return later.ms - earlier.ms
+    return sat_sub_nonneg(later.ms, earlier.ms)
 }
 
 func InstantElapsedMs(start Instant, clk Clock) i64
@@ -32,7 +29,7 @@ func InstantElapsedMs(start Instant, clk Clock) i64
 }
 
 func InstantAddMs(inst Instant, delta_ms i64) Instant {
-    return Instant{ms: inst.ms + delta_ms}
+    return Instant{ms: sat_add_i64(inst.ms, delta_ms)}
 }
 
 func InstantIsBefore(a Instant, b Instant) bool {
@@ -49,10 +46,10 @@ func clamp_ticker_ms(interval_ms i64) i64
 }
 
 type Ticker struct {
-    sp      Spawn
-    ticks   Chan[i64]
+    sp Spawn
+    ticks Chan[i64]
     stop_ch Chan[i64]
-    tid     i64
+    tid i64
 }
 
 func TickerStart(sp Spawn, clk Clock, interval_ms i64) Ticker {

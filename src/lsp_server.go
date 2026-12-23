@@ -401,27 +401,52 @@ func (s *LSPServer) publishDiagnostics(doc *LSPDoc, always bool) {
 	if !s.diagOn || doc == nil {
 		return
 	}
+	s.ws.mu.RLock()
+	docVer := doc.Version
+	parseDiag := doc.ParseDiag
+	docPath := doc.Path
+	docURI := doc.URI
+	docLines := doc.Lines
+	s.ws.mu.RUnlock()
+
 	diags := make([]LSPDiagnostic, 0)
-	if doc.ParseDiag != nil {
-		diags = append(diags, compilerDiagToLSP(doc.Lines, doc.ParseDiag))
-	} else if cd := s.checkDocCertFree(doc); cd != nil {
-		// Only surface diagnostics belonging to this file (or when file matches/is dir)
-		if cd.File == "" || filepath.Clean(cd.File) == filepath.Clean(doc.Path) || filepath.Clean(cd.File) == filepath.Dir(doc.Path) {
-			diags = append(diags, compilerDiagToLSP(doc.Lines, cd))
+	var merged *File
+	var checkDiag *Diagnostic
+	if parseDiag != nil {
+		diags = append(diags, compilerDiagToLSP(docLines, parseDiag))
+	} else {
+		merged, checkDiag = s.checkDocCertFreeWithFile(doc)
+		if checkDiag != nil {
+			// Only surface diagnostics belonging to this file (or when file matches/is dir)
+			if checkDiag.File == "" || filepath.Clean(checkDiag.File) == filepath.Clean(docPath) || filepath.Clean(checkDiag.File) == filepath.Dir(docPath) {
+				diags = append(diags, compilerDiagToLSP(docLines, checkDiag))
+			}
 		}
 	}
 	text, _ := json.Marshal(diags)
-	if !always && s.sent[doc.URI] == string(text) {
-		return
+	if always || s.sent[docURI] != string(text) {
+		if s.sent == nil {
+			s.sent = map[string]string{}
+		}
+		s.sent[docURI] = string(text)
+		_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{
+			URI:         docURI,
+			Diagnostics: diags,
+		})
 	}
-	if s.sent == nil {
-		s.sent = map[string]string{}
+
+	// Publish Tier-1 proof & check-elision summary after diagnostics (private copy, no Z3).
+	if parseDiag == nil && checkDiag == nil && merged != nil {
+		hints := computeLSPProofHints(merged, docPath)
+		if hints != nil {
+			s.ws.mu.Lock()
+			if cur := s.ws.docs[docPath]; cur == doc && cur.Version == docVer {
+				cur.ProofHints = hints
+				cur.ProofVersion = docVer
+			}
+			s.ws.mu.Unlock()
+		}
 	}
-	s.sent[doc.URI] = string(text)
-	_ = s.tr.WriteNotification("textDocument/publishDiagnostics", LSPPublishDiagnosticsParams{
-		URI:         doc.URI,
-		Diagnostics: diags,
-	})
 }
 
 func compilerDiagToLSP(lines []string, cd *Diagnostic) LSPDiagnostic {
@@ -543,6 +568,13 @@ func (s *LSPServer) resolveSymDefLocked(doc *LSPDoc, symID string) *SymDef {
 	if strings.HasPrefix(symID, "capmethod:") {
 		key := strings.TrimPrefix(symID, "capmethod:")
 		return s.ws.capMeths[key]
+	}
+	if strings.HasPrefix(symID, "prelude:") {
+		name := strings.TrimPrefix(symID, "prelude:")
+		if d := preludeEnumSym(name); d != nil {
+			return d
+		}
+		return preludeStructSym(name)
 	}
 	return nil
 }
@@ -965,6 +997,17 @@ func (s *LSPServer) handleHover(raw json.RawMessage) *LSPHover {
 	if def.Doc != "" {
 		md.WriteString("\n\n---\n\n")
 		md.WriteString(def.Doc)
+	}
+
+	// Tier-1 proof & check-elision telemetry for functions/methods (only from the declaring file)
+	if (def.Kind == SymFunc || def.Kind == SymMethod) && def.FnDecl != nil && !def.Derived && def.File != "" {
+		if proofDoc := s.ws.docs[def.File]; proofDoc != nil && proofDoc.ProofHints != nil && proofDoc.ProofVersion == proofDoc.Version {
+			if sum, ok := proofDoc.ProofHints[def.FnDecl.Name]; ok {
+				if extra := formatFnProofMarkdown(sum); extra != "" {
+					md.WriteString(extra)
+				}
+			}
+		}
 	}
 
 	// For structs, list methods defined on this type
@@ -1621,9 +1664,12 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 			sort.Slice(items, func(i, j int) bool { return items[i].SortText < items[j].SortText })
 			return items
 		}
-		// Case 2: Enum (`MyEnum.`)
+		// Case 2: Enum (`MyEnum.`, or prelude `Result.` / `Option.`)
 		if ed := pkg.lookupEnum(root); ed != nil && ed.EnumDecl != nil {
 			return cases(ed)
+		}
+		if ped := preludeEnumSym(root); ped != nil && ped.EnumDecl != nil {
+			return cases(ped)
 		}
 	} else if len(chain) == 2 && visibleLocal(doc, pos, root) == nil {
 		if ed := pkg.lookupEnum(root + "." + chain[1]); ed != nil {
@@ -1669,12 +1715,25 @@ func (s *LSPServer) dotCompletionsLocked(doc *LSPDoc, pkg *LSPPackage, pos LSPPo
 		return items
 	}
 	// Struct fields + methods (auto-deref Ref[T])
+	addMethod := func(m *SymDef) {
+		savedOutside := outside
+		// Derived methods (to_json, debug) on public types are accessible cross-package.
+		if m.Derived && isPublic(m.Container) {
+			outside = false
+		}
+		add(m.Name, CompKindMethod, m.Detail, m.Doc, "1_")
+		outside = savedOutside
+	}
 	if sd := pkg.lookupStruct(sn); sd != nil && sd.StructDecl != nil {
 		for _, fld := range sd.StructDecl.Fields {
 			add(fld.Name, CompKindField, formatTypeRef(fld.Type), "", "0_")
 		}
 		for _, m := range pkg.methodsForType(sn) {
-			add(m.Name, CompKindMethod, m.Detail, m.Doc, "1_")
+			addMethod(m)
+		}
+	} else if ed := pkg.lookupEnum(sn); ed != nil && ed.EnumDecl != nil {
+		for _, m := range pkg.methodsForType(sn) {
+			addMethod(m)
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].SortText < items[j].SortText })
@@ -1745,14 +1804,40 @@ func extractDotChain(prefix string) (chain []string, partial string, ok bool) {
 	end := i - 1
 	var rev []string
 	for {
-		j := end
+		segEnd := end
+		// Skip balanced generic type arguments `[...]` on type names (e.g. `Result[T, E].`, `Option[i64].`).
+		if segEnd > 0 && prefix[segEnd-1] == ']' {
+			depth := 0
+			k := segEnd - 1
+			for k >= 0 {
+				if prefix[k] == ']' {
+					depth++
+				} else if prefix[k] == '[' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				k--
+			}
+			if depth == 0 && k > 0 && isIdentByte(prefix[k-1]) {
+				identStart := k
+				for identStart > 0 && isIdentByte(prefix[identStart-1]) {
+					identStart--
+				}
+				if identStart < k && prefix[identStart] >= 'A' && prefix[identStart] <= 'Z' {
+					segEnd = k
+				}
+			}
+		}
+		j := segEnd
 		for j > 0 && isIdentByte(prefix[j-1]) {
 			j--
 		}
-		if j == end {
+		if j == segEnd {
 			break
 		}
-		rev = append(rev, prefix[j:end])
+		rev = append(rev, prefix[j:segEnd])
 		if j > 0 && prefix[j-1] == '.' {
 			end = j - 1
 			continue
@@ -1928,6 +2013,38 @@ func (s *LSPServer) handleInlayHint(raw json.RawMessage) []LSPInlayHint {
 			PaddingLeft: false,
 		})
 	}
+	// Function-level Tier-1 proof & check-elision inlay hints (only when non-trivial).
+	if len(doc.ProofHints) > 0 && doc.ProofVersion == doc.Version {
+		if ast := doc.effectiveAST(); ast != nil {
+			for _, fn := range ast.Funcs {
+				if fn.Derived || fn.Span.Line <= 0 || fn.Span.Line < startLine1 || fn.Span.Line > endLine1 {
+					continue
+				}
+				sum, ok := doc.ProofHints[fn.Name]
+				if !ok {
+					continue
+				}
+				pill := formatFnProofPill(sum)
+				if pill == "" {
+					continue
+				}
+				lineIdx := fn.Span.Line - 1
+				if lineIdx < 0 || lineIdx >= len(doc.Lines) {
+					continue
+				}
+				colUTF16 := 0
+				for _, rn := range strings.TrimRight(doc.Lines[lineIdx], "\r") {
+					colUTF16 += utf16RuneLen(rn)
+				}
+				hints = append(hints, LSPInlayHint{
+					Position:    LSPPosition{Line: lineIdx, Character: colUTF16},
+					Label:       "  // " + pill,
+					Kind:        1,
+					PaddingLeft: true,
+				})
+			}
+		}
+	}
 	return hints
 }
 
@@ -1945,8 +2062,13 @@ func (s *LSPServer) handlePrepareRename(raw json.RawMessage) (*LSPPrepareRenameR
 	if doc == nil {
 		return nil, "the file is not part of this workspace"
 	}
-	s.ws.mu.RLock()
-	defer s.ws.mu.RUnlock()
+	s.ws.mu.Lock()
+	defer s.ws.mu.Unlock()
+	s.ws.refreshFromDiskLocked()
+	doc = s.ws.docs[doc.Path]
+	if doc == nil {
+		return nil, "the file is not part of this workspace"
+	}
 	occ, _, why := s.renameTarget(doc, p.Position)
 	if why != "" {
 		return nil, why
@@ -2109,14 +2231,30 @@ func (s *LSPServer) handleCodeLens(raw json.RawMessage) []LSPCodeLens {
 	}
 	lenses := make([]LSPCodeLens, 0)
 	for _, fn := range ast.Funcs {
-		if !fnHasViperSpec(fn) {
+		if fn.Derived {
+			continue
+		}
+		hasSpec := fnHasViperSpec(fn)
+		pill := ""
+		if doc.ProofHints != nil && doc.ProofVersion == doc.Version {
+			if sum, ok := doc.ProofHints[fn.Name]; ok {
+				pill = formatFnProofPill(sum)
+			}
+		}
+		if !hasSpec && pill == "" {
 			continue
 		}
 		r := spanToLSPRange(doc.Lines, fn.Span)
+		title := "Verify with Viper"
+		if pill != "" && hasSpec {
+			title = pill + " · Verify with Viper"
+		} else if pill != "" {
+			title = pill
+		}
 		lenses = append(lenses, LSPCodeLens{
 			Range: r,
 			Command: &LSPCommand{
-				Title:     "Verify with Viper",
+				Title:     title,
 				Command:   "aion.viperVerifyFn",
 				Arguments: []any{doc.URI, fn.Name},
 			},

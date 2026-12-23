@@ -2196,8 +2196,25 @@ func (g *vipergen) valueTypeBoundsClausesSeen(t TypeRef, expr string, seen map[s
 					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s } 0 <= __ti && __ti < |%s| ==> %s(%s))", fe, expr, wp, fe))
 				} else if fld.Type.Name == "str" {
 					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", fe, expr, fe, fe))
-				} else if fld.Type.Name == "Slice" && fld.Type.DType == "str" {
-					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && 0 <= __tk && __tk < |%s[__tj]| ==> inU8(%s[__tj][__tk]))", fe, expr, fe, fe, fe))
+				} else if fld.Type.Name == "Slice" {
+					if wp := viperIntWidthPred(fld.Type.DType); wp != "" {
+						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| ==> %s(%s[__tj]))", fe, expr, fe, wp, fe))
+					} else if fld.Type.DType == "str" {
+						out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int, __tk: Int :: { %s[__tj][__tk] } 0 <= __ti && __ti < |%s| && 0 <= __tj && __tj < |%s| && 0 <= __tk && __tk < |%s[__tj]| ==> inU8(%s[__tj][__tk]))", fe, expr, fe, fe, fe))
+					}
+				}
+			}
+		} else if elemED, ok := g.enums[t.DType]; ok {
+			for _, v := range elemED.Variants {
+				if !v.HasType {
+					continue
+				}
+				ctor := viperEnumCtor(elemED.Name, v.Name)
+				pe := fmt.Sprintf("%s[__ti].%s", expr, viperEnumPayload(elemED.Name, v.Name))
+				if wp := viperIntWidthPred(v.Type.Name); wp != "" {
+					out = append(out, fmt.Sprintf("(forall __ti: Int :: { %s[__ti] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s ==> %s(%s))", expr, expr, expr, ctor, wp, pe))
+				} else if v.Type.Name == "str" {
+					out = append(out, fmt.Sprintf("(forall __ti: Int, __tj: Int :: { %s[__tj] } 0 <= __ti && __ti < |%s| && %s[__ti].is%s && 0 <= __tj && __tj < |%s| ==> inU8(%s[__tj]))", pe, expr, expr, ctor, pe, pe))
 				}
 			}
 		}

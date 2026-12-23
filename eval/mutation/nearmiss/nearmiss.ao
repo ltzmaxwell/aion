@@ -112,3 +112,7 @@ type R5 struct { a i64 b i64 } invariant (r) r.a >= 1 && r.b >= 1 func F108(n i6
 func F109(x i64, y i64) i64 requires y >= 0 { switch x { case 1, 10 / y: return 100 / y default: return 3 } } // 0 of 2 may go
 func F110(x i64, y i64) i64 { switch x { case 1, y + 9223372036854775800: return y + 9223372036854775800 default: return 3 } } // 0 of 2 may go
 func F111(y i64) i64 requires y >= 0 { switch { case y < 5, 10 / y > 0: return 100 / y default: return 3 } } // 0 of 2 may go
+func F112(xs []i64) i64 { var r i64 = 0 var i i64 = len(xs) - 1 for i >= 0 { r = xs[i] i = i - 1 } return r } // 3 of 3 may go
+func F113(xs []i64) i64 { var r i64 = 0 var i i64 = len(xs) for i > 0 { r = xs[i] i = i - 1 } return r } // 1 of 2 may go
+func F114(xs []i64, n i64) i64 requires n < len(xs) { var r i64 = 0 var i i64 = n for i >= -1 { r = xs[i] i = i - 1 } return r } // 1 of 2 may go
+func F115(n i64) i64 requires n >= 0 && n < 100 { var i i64 = n for i >= 0 { i = i - 2 } return 100 / (i + 1) } // 2 of 3 may go

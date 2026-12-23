@@ -1055,17 +1055,40 @@ func (p *prover) assumeInvs(s *WhileStmt, holds func(int) bool) {
 	}
 }
 
-func (p *prover) assumeCounters(low map[string]counter) {
-	keys := make([]string, 0, len(low))
-	for k := range low {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		now := p.load(k, p.placeType(k))
-		if d, ok := safeSubLin(now, linConst(low[k].low)); ok && !p.bx.proves(cons{d, ">="}) {
-			d.why = joined(d, now, way{low[k].start, low[k].why})
+// assumeCounters adds what the loop keeps true of its counters, whatever their value is now.
+func (p *prover) assumeCounters(inferred inferredLoopFacts) {
+	keep := func(d, now lin, start lin, why *reason) {
+		if !p.bx.proves(cons{d, ">="}) {
+			d.why = joined(d, now, way{start, why})
 			learn(p.bx, &p.facts, cons{d, ">="})
+		}
+	}
+	sorted := func(m map[string]counter) []string {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return keys
+	}
+	for _, k := range sorted(inferred.low) {
+		c, now := inferred.low[k], p.load(k, p.placeType(k))
+		if d, ok := safeSubLin(now, linConst(c.edge)); ok {
+			keep(d, now, c.start, c.why)
+		}
+	}
+	for _, k := range sorted(inferred.high) {
+		c, now := inferred.high[k], p.load(k, p.placeType(k))
+		if d, ok := safeSubLin(linConst(c.edge), now); ok {
+			keep(d, now, c.start, c.why)
+		}
+	}
+	for _, r := range inferred.rel {
+		now := p.load(r.varKey, p.placeType(r.varKey))
+		if d1, ok1 := safeSubLin(r.target, now); ok1 {
+			if d2, ok2 := safeSubLin(d1, linConst(r.minDiff)); ok2 {
+				keep(d2, now, r.start, r.why)
+			}
 		}
 	}
 }
@@ -1089,10 +1112,10 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		es.expr(s.Cond)
 		es.stmts(s.Body)
 	})
-	low := p.inferCountingLoopFacts(s)
+	inferred := p.inferCountingLoopFacts(s, eff)
 	before := p.incomplete
 	p.forget(eff)
-	p.assumeCounters(low)
+	p.assumeCounters(inferred)
 	p.assumeInvs(s, func(int) bool { return true })
 	p.startLoop(j)
 	head := p.save()
@@ -1149,7 +1172,7 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		return true
 	}
 	if len(j.exits) > 0 {
-		p.assumeCounters(low)
+		p.assumeCounters(inferred)
 		p.assumeInvs(s, func(i int) bool { return j.atBreak[i] })
 	}
 	if n > 0 {

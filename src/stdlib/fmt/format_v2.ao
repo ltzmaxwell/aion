@@ -40,7 +40,9 @@ func pad_right_byte(s str, width i64, pad_ch u8) str {
     return s + bytes_to_str(p)
 }
 
-func fmt_uint_base(v u64, base i64, upper bool) str {
+func fmt_uint_base(v u64, base i64, upper bool) str
+    requires base >= 2 && base <= 16
+{
     if v == u64(0) {
         return "0"
     }
@@ -53,19 +55,25 @@ func fmt_uint_base(v u64, base i64, upper bool) str {
     var rev []u8 = make([]u8, 0)
     for x > u64(0) {
         var rem i64 = i64(x % b)
-        push(mut rev, u8(str_byte(digits, rem)))
+        if rem >= 0 && rem < 16 {
+            push(mut rev, u8(str_byte(digits, rem)))
+        }
         x = x / b
     }
     var out []u8 = make([]u8, 0)
     var i i64 = len(rev) - 1
-    for i >= 0 {
+    for i >= 0
+        invariant i < len(rev)
+    {
         push(mut out, rev[i])
         i = i - 1
     }
     return bytes_to_str(out)
 }
 
-func fmt_i64_base(v i64, base i64, upper bool) str {
+func fmt_i64_base(v i64, base i64, upper bool) str
+    requires base >= 2 && base <= 16
+{
     if v < 0 {
         return "-" + fmt_uint_base(u64(wrap_sub(0, v)), base, upper)
     }
@@ -73,15 +81,24 @@ func fmt_i64_base(v i64, base i64, upper bool) str {
 }
 
 // scale_digits multiplies a base-1e9 little-endian number by m (0 < m < 2^31).
-func scale_digits(mut limbs []i64, m i64) {
+func scale_digits(mut limbs []i64, m i64)
+    requires m > 0 && m <= 2000000000
+{
     var carry i64 = 0
     var i i64 = 0
     for i < len(limbs)
-        invariant i >= 0
+        invariant i >= 0 && carry >= 0 && carry <= 2000000000
     {
-        t := limbs[i] * m + carry
+        var li i64 = limbs[i]
+        if li < 0 || li > 1000000000 {
+            li = 0
+        }
+        t := li * m + carry
         limbs[i] = t % 1000000000
         carry = t / 1000000000
+        if carry < 0 || carry > 2000000000 {
+            carry = 0
+        }
         i++
     }
     for carry > 0 {
@@ -100,7 +117,9 @@ func f64_digits(v f64) ([]u8, i64) {
     } else {
         mant = mant + 4503599627370496
     }
-    for mant != 0 && (mant & 1) == 0 && e < 1075 {
+    for mant != 0 && (mant & 1) == 0 && e < 1075
+        invariant e >= 0 && e <= 2048
+    {
         mant = mant >> 1
         e++
     }
@@ -109,9 +128,14 @@ func f64_digits(v f64) ([]u8, i64) {
     push(mut limbs, mant / 1000000000)
     var point i64 = 0
     var left i64 = e - 1075
-    for left > 0 {
+    for left > 0
+        invariant left >= -2048
+    {
         step := min_i64(left, 30)
-        scale_digits(mut limbs, 1 << step)
+        mul := 1 << step
+        if mul > 0 && mul <= 2000000000 {
+            scale_digits(mut limbs, mul)
+        }
         left = left - step
     }
     if left < 0 && mant != 0 {
@@ -129,10 +153,16 @@ func f64_digits(v f64) ([]u8, i64) {
     }
     var out []u8 = make([]u8, 0)
     var i i64 = len(limbs) - 1
-    for i >= 0 {
+    for i >= 0
+        invariant i < len(limbs)
+    {
         var div i64 = 100000000
         for div > 0 {
-            push(mut out, u8(48 + (limbs[i] / div) % 10))
+            var d i64 = (limbs[i] / div) % 10
+            if d < 0 || d > 9 {
+                d = 0
+            }
+            push(mut out, u8(48 + d))
             div = div / 10
         }
         i = i - 1
@@ -142,6 +172,7 @@ func f64_digits(v f64) ([]u8, i64) {
 
 func min_i64(a i64, b i64) i64
     ensures result <= a && result <= b
+    ensures result == a || result == b
 {
     if a < b {
         return a
@@ -158,7 +189,9 @@ func round_up_at(d []u8, keep i64) bool {
         return true
     }
     var i i64 = keep + 1
-    for i < len(d) {
+    for i < len(d)
+        invariant i >= 0
+    {
         if d[i] != u8(48) {
             return true
         }
@@ -183,25 +216,43 @@ func FormatF64Prec(v f64, prec i64) str {
         return f64_to_str(v)
     }
     digits, point := f64_digits(v)
+    if point < 0 || point > 4096 {
+        return f64_to_str(v)
+    }
     var d []u8 = make([]u8, 0)
     push(mut d, u8(48))
     var i i64 = len(digits)
-    for i <= point {
+    for i <= point
+        invariant i >= 0
+    {
         push(mut d, u8(48))
         i++
     }
     i = 0
-    for i < len(digits) {
+    for i < len(digits)
+        invariant i >= 0
+    {
         push(mut d, digits[i])
         i++
     }
+    if len(d) <= point {
+        return f64_to_str(v)
+    }
     var whole i64 = len(d) - point
     // Digits after the point that come from d; the rest are zeros.
-    frac := min_i64(prec, point)
-    keep := whole + frac
+    var frac i64 = min_i64(prec, point)
+    if frac < 0 {
+        frac = 0
+    }
+    var keep i64 = whole + frac
+    if keep > len(d) {
+        keep = len(d)
+    }
     if round_up_at(d, keep) {
         i = keep - 1
-        for i >= 0 {
+        for i >= 0
+            invariant i < len(d)
+        {
             if d[i] < u8(57) {
                 d[i] = u8(i64(d[i]) + 1)
                 break
@@ -215,10 +266,14 @@ func FormatF64Prec(v f64, prec i64) str {
         push(mut out, u8(45))
     }
     i = 0
-    for i < whole - 1 && d[i] == u8(48) {
+    for i < whole - 1 && i < len(d) && d[i] == u8(48)
+        invariant i >= 0
+    {
         i++
     }
-    for i < keep {
+    for i < keep && i < len(d)
+        invariant i >= 0
+    {
         if i == whole {
             push(mut out, u8(46))
         }
@@ -229,7 +284,9 @@ func FormatF64Prec(v f64, prec i64) str {
         push(mut out, u8(46))
     }
     i = frac
-    for i < prec {
+    for i < prec
+        invariant i >= 0
+    {
         push(mut out, u8(48))
         i++
     }
@@ -349,8 +406,11 @@ func append_text(mut out []u8, s str) {
 func scan_number(tmpl str, from i64) (i64, i64) {
     var v i64 = 0
     var j i64 = from
+    if j < 0 {
+        j = 0
+    }
     for j < len(tmpl)
-        invariant v >= 0 && v <= 10000009
+        invariant j >= 0 && v >= 0 && v <= 10000009
     {
         b := str_byte(tmpl, j)
         if b < 48 || b > 57 {
@@ -405,7 +465,9 @@ func SprintfSpec(tmpl str, args []str) str {
     var nargs i64 = len(args)
     var i i64 = 0
     var ai i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && ai >= 0
+    {
         if str_byte(tmpl, i) != 37 || i + 1 >= n {
             push(mut out, u8(str_byte(tmpl, i)))
             i++
@@ -419,7 +481,9 @@ func SprintfSpec(tmpl str, args []str) str {
         var j i64 = i + 1
         var left_align bool = false
         var zero_pad bool = false
-        for j < n && (str_byte(tmpl, j) == 45 || str_byte(tmpl, j) == 48) {
+        for j < n && (str_byte(tmpl, j) == 45 || str_byte(tmpl, j) == 48)
+            invariant j >= 0
+        {
             if str_byte(tmpl, j) == 45 {
                 left_align = true
             } else {
@@ -429,11 +493,17 @@ func SprintfSpec(tmpl str, args []str) str {
         }
         width, after_width := scan_number(tmpl, j)
         j = after_width
+        if j < 0 {
+            j = n
+        }
         var prec i64 = -1
         if j < n && str_byte(tmpl, j) == 46 {
             pv, after_prec := scan_number(tmpl, j + 1)
             prec = pv
             j = after_prec
+            if j < 0 {
+                j = n
+            }
         }
         if j >= n {
             append_text(mut out, str_slice(tmpl, i, n))

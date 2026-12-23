@@ -146,7 +146,9 @@ func SliceRange(b []u8, lo i64, hi i64) []u8 {
     var e i64 = clamp_index(hi, n)
     var out []u8 = make([]u8, 0)
     var i i64 = s
-    for i < e {
+    for i < e
+        invariant i >= 0 && i <= n
+    {
         push(mut out, b[i])
         i++
     }
@@ -208,7 +210,9 @@ func LastIndexByte(s []u8, c u8) i64 {
     return -1
 }
 
-func IndexFrom(s []u8, sep []u8, start i64) i64 {
+func IndexFrom(s []u8, sep []u8, start i64) i64
+    ensures result == -1 || (result >= 0 && result <= len(s) - len(sep))
+{
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     var pos i64 = start
@@ -226,10 +230,14 @@ func IndexFrom(s []u8, sep []u8, start i64) i64 {
     }
     var limit i64 = ns - nsep
     var i i64 = pos
-    for i <= limit {
+    for i <= limit
+        invariant i >= 0
+    {
         var j i64 = 0
         var matched bool = true
-        for j < nsep {
+        for j < nsep
+            invariant j >= 0 && j <= nsep
+        {
             if s[i + j] != sep[j] {
                 matched = false
                 break
@@ -238,6 +246,9 @@ func IndexFrom(s []u8, sep []u8, start i64) i64 {
         }
         if matched {
             return i
+        }
+        if i == limit {
+            break
         }
         i++
     }
@@ -256,6 +267,9 @@ func Count(s []u8, sep []u8) i64 {
     var ns i64 = len(s)
     var nsep i64 = len(sep)
     if nsep == 0 {
+        if ns == 9223372036854775807 {
+            return ns
+        }
         return ns + 1
     }
     var total i64 = 0
@@ -265,7 +279,9 @@ func Count(s []u8, sep []u8) i64 {
         if idx < 0 {
             break
         }
-        total++
+        if total < 9223372036854775807 {
+            total++
+        }
         pos = idx + nsep
     }
     return total
@@ -394,7 +410,7 @@ func ReplaceAll(s []u8, old []u8, rep []u8) []u8 {
 // Buffer is a variable-sized buffer of bytes implementing io.Reader and io.Writer.
 type Buffer struct {
     data []u8
-    off  i64
+    off i64
 }
 
 func NewBuffer(init []u8) Ref[Buffer] {
@@ -406,11 +422,10 @@ func NewBufferString(s str) Ref[Buffer] {
 }
 
 func (b Buffer) UnreadLen() i64 {
-    var rem i64 = len(b.data) - b.off
-    if rem < 0 {
+    if b.off < 0 || b.off >= len(b.data) {
         return 0
     }
-    return rem
+    return len(b.data) - b.off
 }
 
 func (b Buffer) Bytes() []u8 {
@@ -447,6 +462,9 @@ func (b mut Buffer) WriteString(s str) io.WriteResult {
 
 func (b mut Buffer) Read(max_bytes i64) io.ReadResult {
     var total i64 = len(b.data)
+    if b.off < 0 {
+        b.off = 0
+    }
     if b.off >= total {
         return io.ReadResult{Data: make([]u8, 0), Err: errors.EOF()}
     }
@@ -468,6 +486,9 @@ func (b mut Buffer) Read(max_bytes i64) io.ReadResult {
 }
 
 func (b mut Buffer) ReadByte() Result[u8, errors.Error] {
+    if b.off < 0 {
+        b.off = 0
+    }
     if b.off >= len(b.data) {
         return Result[u8, errors.Error].Err(errors.EOF())
     }

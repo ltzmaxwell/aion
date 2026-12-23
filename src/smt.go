@@ -192,7 +192,17 @@ func tryZ3Check(bx box, facts []cons, target cons) (proven bool, refuted bool, c
 	return
 }
 
+type noZ3CtxKey struct{}
+
+// withNoZ3 returns a context that skips Z3 subprocess invocations (built-in Tier-1 only).
+func withNoZ3(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noZ3CtxKey{}, true)
+}
+
 func checkWithZ3(ctx context.Context, bx box, facts []cons, target cons) (proven bool, refuted bool, cex map[string]any, used bool, err error) {
+	if ctx != nil && ctx.Value(noZ3CtxKey{}) != nil {
+		return false, false, nil, false, nil
+	}
 	z3 := findZ3Binary()
 	if z3 == "" {
 		return false, false, nil, false, nil
