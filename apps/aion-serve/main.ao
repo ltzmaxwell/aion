@@ -157,34 +157,34 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	toks := parse_csv_i64(io.args_get(12))
 
 	cfg := ModelConfig{
-		vocab_size:   vocab,
-		hidden_size:  hidden,
-		inter_size:   inter,
-		n_layers:     n_layers,
-		n_heads:      n_heads,
-		n_kv_heads:   n_kv,
-		head_dim:     head_dim,
-		max_seq_len:  256,
-		rms_eps:      0.000001,
-		rope_theta:   10000.0,
-		use_rope:     1,
-		use_qk_norm:  1,
-		fused_qkv:    0,
-		resid_scale:  1.0,
-		tie_word_emb: 0,
+		VocabSize:   vocab,
+		HiddenSize:  hidden,
+		InterSize:   inter,
+		NLayers:     n_layers,
+		NHeads:      n_heads,
+		NKvHeads:   n_kv,
+		HeadDim:     head_dim,
+		MaxSeqLen:  256,
+		RmsEps:      0.000001,
+		RopeTheta:   10000.0,
+		UseRope:     1,
+		UseQkNorm:  1,
+		FusedQkv:    0,
+		ResidScale:  1.0,
+		TieWordEmb: 0,
 	}
 
 	t0 := clk.now_ms()
 	var m TransformerModel = TransformerModel{
-		cfg: cfg, tok_emb: llm.make_linear_f32(0, 0, make([]f32, 0)),
-		pos_emb: make([]f32, 0), layers: make([]LayerWeights, 0),
-		final_norm: make([]f32, 0), lm_head: llm.make_linear_f32(0, 0, make([]f32, 0)),
+		Cfg: cfg, TokEmb: llm.MakeLinearF32(0, 0, make([]f32, 0)),
+		PosEmb: make([]f32, 0), Layers: make([]LayerWeights, 0),
+		FinalNorm: make([]f32, 0), LmHead: llm.MakeLinearF32(0, 0, make([]f32, 0)),
 	}
 	var ok bool = false
 	if fmt_kind == "gguf" {
-		m, ok = llm.load_qwen_llama_gguf(dir, rel, cfg)
+		m, ok = llm.LoadQwenLlamaGguf(dir, rel, cfg)
 	} else {
-		m, ok = llm.load_qwen_llama_safetensors(dir, gpu, rel, cfg)
+		m, ok = llm.LoadQwenLlamaSafetensors(dir, gpu, rel, cfg)
 	}
 	if !ok {
 		_ = io.println("error: failed to load model " + rel)
@@ -193,36 +193,36 @@ func run_verify_qwen(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	t_load := clk.now_ms() - t0
 
 	// 1. Run exact forward pass across prompt tokens via formally proven PagedKVCache
-	var kv PagedKVCache = llm.new_paged_kv_cache(n_layers, n_kv, head_dim, 8, 32)
-	var seq SeqKVTable = llm.new_seq_kv(1)
+	var kv PagedKVCache = llm.NewPagedKVCache(n_layers, n_kv, head_dim, 8, 32)
+	var seq SeqKVTable = llm.NewSeqKv(1)
 	var last_logits []f32 = make([]f32, 0)
 	t1 := clk.now_ms()
 	var i i64 = 0
 	for i < len(toks) {
-		last_logits = llm.model_forward_token(gpu, m, mut kv, mut seq, toks[i], i)
+		last_logits = llm.ModelForwardToken(gpu, m, mut kv, mut seq, toks[i], i)
 		i++
 	}
 	t_fwd := clk.now_ms() - t1
 
 	var rng i64 = 42
-	greedy_p := SamplingParams{temperature: 0.0, top_k: 1, seed: 42, max_tokens: 4}
-	top1 := llm.sample_next_token(last_logits, greedy_p, mut rng)
-	llm.release_seq_kv(mut kv, mut seq)
+	greedy_p := SamplingParams{Temperature: 0.0, TopK: 1, Seed: 42, MaxTokens: 4}
+	top1 := llm.SampleNextToken(last_logits, greedy_p, mut rng)
+	llm.ReleaseSeqKv(mut kv, mut seq)
 
 	// 2. Run continuous batching scheduler with 2 concurrent sequences (verifying KV conservation)
-	var sched BatchScheduler = llm.new_batch_scheduler(8, 4)
-	_ = llm.sched_enqueue(mut sched, toks, greedy_p)
-	_ = llm.sched_enqueue(mut sched, toks, greedy_p)
-	steps := llm.sched_run_all(gpu, m, mut kv, mut sched, -1)
+	var sched BatchScheduler = llm.NewBatchScheduler(8, 4)
+	_ = llm.SchedEnqueue(mut sched, toks, greedy_p)
+	_ = llm.SchedEnqueue(mut sched, toks, greedy_p)
+	steps := llm.SchedRunAll(gpu, m, mut kv, mut sched, -1)
 
-	r0_out := sched.requests[0].output_tokens
-	r1_out := sched.requests[1].output_tokens
+	r0_out := sched.Requests[0].OutputTokens
+	r1_out := sched.Requests[1].OutputTokens
 
 	_ = io.println("backend=" + gpu.backend_name())
 	_ = io.println("load_ms=" + i64_to_str(t_load) + " fwd_ms=" + i64_to_str(t_fwd))
 	_ = io.println("top1=" + i64_to_str(top1))
 	_ = io.println("logits=" + format_f32_csv(last_logits, 16))
-	_ = io.println("batch_steps=" + i64_to_str(steps) + " free_kv_blocks=" + i64_to_str(llm.kv_free_blocks(kv)))
+	_ = io.println("batch_steps=" + i64_to_str(steps) + " free_kv_blocks=" + i64_to_str(llm.KvFreeBlocks(kv)))
 	_ = io.println("seq0_gen=" + format_i64_csv(r0_out))
 	_ = io.println("seq1_gen=" + format_i64_csv(r1_out))
 	return 0
@@ -245,38 +245,38 @@ func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	// Exact Lyra-326M-Instruct config from config.json & model.py:
 	// vocab=16384, block=1024, n_layer=24, n_head=16, n_embd=1024, hidden=2816, rms_eps=1e-5, resid_scale=1/sqrt(24)
 	cfg := ModelConfig{
-		vocab_size:   16384,
-		hidden_size:  1024,
-		inter_size:   2816,
-		n_layers:     24,
-		n_heads:      16,
-		n_kv_heads:   16,
-		head_dim:     64,
-		max_seq_len:  1024,
-		rms_eps:      0.00001,
-		rope_theta:   10000.0,
-		use_rope:     0,
-		use_qk_norm:  1,
-		fused_qkv:    1,
-		resid_scale:  rsqrt(24.0),
-		tie_word_emb: 1,
+		VocabSize:   16384,
+		HiddenSize:  1024,
+		InterSize:   2816,
+		NLayers:     24,
+		NHeads:      16,
+		NKvHeads:   16,
+		HeadDim:     64,
+		MaxSeqLen:  1024,
+		RmsEps:      0.00001,
+		RopeTheta:   10000.0,
+		UseRope:     0,
+		UseQkNorm:  1,
+		FusedQkv:    1,
+		ResidScale:  rsqrt(24.0),
+		TieWordEmb: 1,
 	}
 
 	t0 := clk.now_ms()
-	m, ok := llm.load_lyra_safetensors(dir, gpu, rel, cfg)
+	m, ok := llm.LoadLyraSafetensors(dir, gpu, rel, cfg)
 	if !ok {
 		_ = io.println("error: failed to load Lyra-326M from " + rel)
 		return 1
 	}
 	t_load := clk.now_ms() - t0
 
-	var kv PagedKVCache = llm.new_paged_kv_cache(24, 16, 64, 16, 8)
-	var seq SeqKVTable = llm.new_seq_kv(1)
+	var kv PagedKVCache = llm.NewPagedKVCache(24, 16, 64, 16, 8)
+	var seq SeqKVTable = llm.NewSeqKv(1)
 	var last_logits []f32 = make([]f32, 0)
 	t1 := clk.now_ms()
 	var i i64 = 0
 	for i < len(toks) {
-		last_logits = llm.model_forward_token(gpu, m, mut kv, mut seq, toks[i], i)
+		last_logits = llm.ModelForwardToken(gpu, m, mut kv, mut seq, toks[i], i)
 		i++
 	}
 	t_prefill := clk.now_ms() - t1
@@ -284,28 +284,28 @@ func run_verify_lyra(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	var first_logits []f32 = last_logits
 	var gen []i64 = make([]i64, 0)
 	var rng i64 = 42
-	greedy_p := SamplingParams{temperature: 0.0, top_k: 1, seed: 42, max_tokens: max_new}
+	greedy_p := SamplingParams{Temperature: 0.0, TopK: 1, Seed: 42, MaxTokens: max_new}
 	t2 := clk.now_ms()
 	var step i64 = 0
 	var cur_pos i64 = len(toks)
 	for step < max_new {
-		nxt := llm.sample_next_token(last_logits, greedy_p, mut rng)
+		nxt := llm.SampleNextToken(last_logits, greedy_p, mut rng)
 		push(mut gen, nxt)
 		if step + 1 < max_new {
-			last_logits = llm.model_forward_token(gpu, m, mut kv, mut seq, nxt, cur_pos)
+			last_logits = llm.ModelForwardToken(gpu, m, mut kv, mut seq, nxt, cur_pos)
 			cur_pos = cur_pos + 1
 		}
 		step++
 	}
 	t_gen := clk.now_ms() - t2
-	llm.release_seq_kv(mut kv, mut seq)
+	llm.ReleaseSeqKv(mut kv, mut seq)
 
 	_ = io.println("model=Lyra-326M-Instruct backend=" + gpu.backend_name())
 	_ = io.println("load_ms=" + i64_to_str(t_load) + " prefill_ms=" + i64_to_str(t_prefill) + " decode_ms=" + i64_to_str(t_gen))
 	_ = io.println("top1=" + i64_to_str(gen[0]))
 	_ = io.println("logits=" + format_f32_csv(first_logits, 16))
 	_ = io.println("gen=" + format_i64_csv(gen))
-	_ = io.println("free_kv_blocks=" + i64_to_str(llm.kv_free_blocks(kv)))
+	_ = io.println("free_kv_blocks=" + i64_to_str(llm.KvFreeBlocks(kv)))
 	return 0
 }
 
@@ -328,19 +328,19 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	vocab := str_to_i64(io.args_get(11))
 
 	cfg := ModelConfig{
-		vocab_size: vocab, hidden_size: hidden, inter_size: inter,
-		n_layers: n_layers, n_heads: n_heads, n_kv_heads: n_kv, head_dim: head_dim,
-		max_seq_len: 256, rms_eps: 0.000001, rope_theta: 10000.0,
-		use_rope: 1, use_qk_norm: 1, fused_qkv: 0, resid_scale: 1.0, tie_word_emb: 0,
+		VocabSize: vocab, HiddenSize: hidden, InterSize: inter,
+		NLayers: n_layers, NHeads: n_heads, NKvHeads: n_kv, HeadDim: head_dim,
+		MaxSeqLen: 256, RmsEps: 0.000001, RopeTheta: 10000.0,
+		UseRope: 1, UseQkNorm: 1, FusedQkv: 0, ResidScale: 1.0, TieWordEmb: 0,
 	}
-	m, ok := llm.load_qwen_llama_safetensors(dir, gpu, rel, cfg)
+	m, ok := llm.LoadQwenLlamaSafetensors(dir, gpu, rel, cfg)
 	if !ok {
 		_ = io.println("error: failed to load model " + rel)
 		return 1
 	}
-	tok := llm.new_byte_bpe_tokenizer(make([]str, 0))
-	var kv PagedKVCache = llm.new_paged_kv_cache(n_layers, n_kv, head_dim, 8, 64)
-	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(8)
+	tok := llm.NewByteBPETokenizer(make([]str, 0))
+	var kv PagedKVCache = llm.NewPagedKVCache(n_layers, n_kv, head_dim, 8, 64)
+	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(8)
 
 	var lfd i64 = -1
 	var pipe_mode bool = (port < 0)
@@ -385,7 +385,7 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 					var resp str = ""
 					var streamed bool = false
 					if method == "GET" && path == "/health" {
-						jb := "{\"status\":\"ok\",\"backend\":\"" + gpu.backend_name() + "\",\"requests\":" + i64_to_str(req_count) + ",\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) + ",\"radix_cached_blocks\":" + i64_to_str(rcache.live_blocks) + ",\"radix_hit_tokens\":" + i64_to_str(rcache.total_hits) + "}"
+						jb := "{\"status\":\"ok\",\"backend\":\"" + gpu.backend_name() + "\",\"requests\":" + i64_to_str(req_count) + ",\"free_kv_blocks\":" + i64_to_str(llm.KvFreeBlocks(kv)) + ",\"radix_cached_blocks\":" + i64_to_str(rcache.LiveBlocks) + ",\"radix_hit_tokens\":" + i64_to_str(rcache.TotalHits) + "}"
 						resp = http_json_response(200, jb)
 					} else if method == "GET" && path == "/v1/models" {
 						jb := "{\"object\":\"list\",\"data\":[{\"id\":\"" + rel + "\",\"object\":\"model\",\"owned_by\":\"aion\"}]}"
@@ -396,43 +396,43 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						var seed i64 = 42
 						var want_stream bool = false
 						var want_json bool = false
-						jv, jerr := json.parse(body)
-						if jerr.code == 0 && jv.is_object() {
-							pv, okp := jv.get("prompt")
+						jv, jerr := json.Parse(body)
+						if jerr.Code == 0 && jv.IsObject() {
+							pv, okp := jv.Get("prompt")
 							if okp {
-								ps, okps := pv.as_str()
+								ps, okps := pv.AsStr()
 								if okps { prompt_s = ps }
 							}
-							mv, okm := jv.get("max_tokens")
+							mv, okm := jv.Get("max_tokens")
 							if okm {
-								mi, okmi := mv.as_i64()
+								mi, okmi := mv.AsI64()
 								if okmi && mi > 0 && mi <= 64 { max_toks = mi }
 							}
-							sv, oks := jv.get("seed")
+							sv, oks := jv.Get("seed")
 							if oks {
-								si, oksi := sv.as_i64()
+								si, oksi := sv.AsI64()
 								if oksi { seed = si }
 							}
-							stv, okst := jv.get("stream")
+							stv, okst := jv.Get("stream")
 							if okst {
-								sb, oksb := stv.as_bool()
+								sb, oksb := stv.AsBool()
 								if oksb { want_stream = sb }
 							}
-							jmv, okjm := jv.get("json_mode")
+							jmv, okjm := jv.Get("json_mode")
 							if okjm {
-								jb_flag, okjbf := jmv.as_bool()
+								jb_flag, okjbf := jmv.AsBool()
 								if okjbf { want_json = jb_flag }
 							}
-							rfv, okrf := jv.get("response_format")
-							if okrf && rfv.is_object() {
-								rtv, okrt := rfv.get("type")
+							rfv, okrf := jv.Get("response_format")
+							if okrf && rfv.IsObject() {
+								rtv, okrt := rfv.Get("type")
 								if okrt {
-									rts, okrts := rtv.as_str()
+									rts, okrts := rtv.AsStr()
 									if okrts && rts == "json_object" { want_json = true }
 								}
 							}
 						}
-						pids := llm.bpe_encode(tok, prompt_s)
+						pids := llm.BpeEncode(tok, prompt_s)
 						// Clamp token ids into model vocab
 						var clamped []i64 = make([]i64, len(pids))
 						var ci i64 = 0
@@ -446,13 +446,13 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 
 						// Evict LRU cached prefix blocks if free KV pool is getting low
 						need_pages := (len(clamped) + max_toks + 7) / 8 + 2
-						if llm.kv_free_blocks(kv) < need_pages {
-							_ = llm.radix_evict_lru(mut rcache, mut kv, need_pages - llm.kv_free_blocks(kv))
+						if llm.KvFreeBlocks(kv) < need_pages {
+							_ = llm.RadixEvictLru(mut rcache, mut kv, need_pages - llm.KvFreeBlocks(kv))
 						}
 
 						// 1. Match shared prefix via RadixPrefixCache -> skip recomputing cached pages!
-						var seq SeqKVTable = llm.new_seq_kv(req_count)
-						matched := llm.radix_match_prefix(mut rcache, mut kv, mut seq, clamped)
+						var seq SeqKVTable = llm.NewSeqKv(req_count)
+						matched := llm.RadixMatchPrefix(mut rcache, mut kv, mut seq, clamped)
 						var suffix []i64 = make([]i64, len(clamped) - matched)
 						var si i64 = 0
 						for si < len(clamped) - matched {
@@ -461,8 +461,8 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						}
 
 						// 2. Batched GEMM prefill over ONLY the uncached prompt suffix!
-						var logits []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut seq, suffix, matched)
-						_ = llm.radix_insert_prefix(mut rcache, mut kv, seq, clamped)
+						var logits []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut seq, suffix, matched)
+						_ = llm.RadixInsertPrefix(mut rcache, mut kv, seq, clamped)
 
 						// 3. Decode `max_toks` (optionally streaming SSE chunks and/or constrained JSON FSM)
 						ts := clk.now_ms()
@@ -470,49 +470,49 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 							_ = net.write(wfd, http_sse_headers())
 							streamed = true
 						}
-						var fsm GrammarFSM = llm.new_json_object_fsm(6)
+						var fsm GrammarFSM = llm.NewJSONObjectFsm(6)
 						var out_ids []i64 = make([]i64, 0)
 						var rng i64 = seed
-						sp := SamplingParams{temperature: 0.0, top_k: 1, seed: seed, max_tokens: max_toks}
+						sp := SamplingParams{Temperature: 0.0, TopK: 1, Seed: seed, MaxTokens: max_toks}
 						var cur_pos i64 = len(clamped)
 						var step i64 = 0
-						for step < max_toks && cur_pos < cfg.max_seq_len {
+						for step < max_toks && cur_pos < cfg.MaxSeqLen {
 							var nxt i64 = 0
 							if want_json {
-								tid, nf, ok_c := llm.sample_constrained_token(logits, fsm, tok.id_to_piece, sp, mut rng)
+								tid, nf, ok_c := llm.SampleConstrainedToken(logits, fsm, tok.IDToPiece, sp, mut rng)
 								if !ok_c {
 									break
 								}
 								nxt = tid
 								fsm = nf
 							} else {
-								nxt = llm.sample_next_token(logits, sp, mut rng)
+								nxt = llm.SampleNextToken(logits, sp, mut rng)
 							}
 							push(mut out_ids, nxt)
 							if want_stream {
 								var piece_s str = ""
-								if nxt >= 0 && nxt < len(tok.id_to_piece) {
-									piece_s = sse_json_esc(tok.id_to_piece[nxt])
+								if nxt >= 0 && nxt < len(tok.IDToPiece) {
+									piece_s = sse_json_esc(tok.IDToPiece[nxt])
 								}
 								chunk := "data: {\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"chat.completion.chunk\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + piece_s + "\",\"token_id\":" + i64_to_str(nxt) + "},\"finish_reason\":null}]}\n\n"
 								_ = net.write(wfd, chunk)
 							}
-							if want_json && llm.fsm_is_complete(fsm) {
+							if want_json && llm.FsmIsComplete(fsm) {
 								break
 							}
-							if step + 1 < max_toks && cur_pos < cfg.max_seq_len {
-								logits = llm.model_forward_token(gpu, m, mut kv, mut seq, nxt, cur_pos)
+							if step + 1 < max_toks && cur_pos < cfg.MaxSeqLen {
+								logits = llm.ModelForwardToken(gpu, m, mut kv, mut seq, nxt, cur_pos)
 								cur_pos = cur_pos + 1
 							}
 							step++
 						}
-						llm.release_seq_kv(mut kv, mut seq)
+						llm.ReleaseSeqKv(mut kv, mut seq)
 
 						if want_stream {
 							_ = net.write(wfd, "data: [DONE]\n\n")
 						} else {
 							out_csv := format_i64_csv(out_ids)
-							out_txt := sse_json_esc(llm.bpe_decode(tok, out_ids))
+							out_txt := sse_json_esc(llm.BpeDecode(tok, out_ids))
 							jb := "{\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"text_completion\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"text\":\"" + out_txt + "\",\"token_ids\":[" + out_csv + "],\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":" + i64_to_str(len(clamped)) + ",\"cached_prefix_tokens\":" + i64_to_str(matched) + ",\"completion_tokens\":" + i64_to_str(len(out_ids)) + "}}"
 							resp = http_json_response(200, jb)
 						}
@@ -532,7 +532,7 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 			}
 		}
 	}
-	llm.radix_clear(mut rcache, mut kv)
+	llm.RadixClear(mut rcache, mut kv)
 	if !pipe_mode {
 		_ = net.close(lfd)
 	}
@@ -543,55 +543,55 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 // token-by-token (`model_forward_token`) parity, Radix Prefix Cache reuse & KV conservation,
 // and Constrained JSON decoding on a live deterministic 4-layer GQA Transformer.
 func run_verify_infra(io IO, gpu GPU, clk Clock) i64 {
-	m := llm.build_verifiable_demo_model(4, 2026)
+	m := llm.BuildVerifiableDemoModel(4, 2026)
 	var prompt []i64 = make([]i64, 32)
 	var i i64 = 0
 	for i < 32 {
-		prompt[i] = (i * 7 + 3) % m.cfg.vocab_size
+		prompt[i] = (i * 7 + 3) % m.Cfg.VocabSize
 		i++
 	}
 
 	// 1. Token-by-token cold prefill baseline
-	var kv1 PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 32)
-	var seq1 SeqKVTable = llm.new_seq_kv(1)
+	var kv1 PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 32)
+	var seq1 SeqKVTable = llm.NewSeqKv(1)
 	t0 := clk.now_ms()
-	var logits_tok []f32 = make([]f32, m.cfg.vocab_size)
+	var logits_tok []f32 = make([]f32, m.Cfg.VocabSize)
 	i = 0
 	for i < len(prompt) {
-		logits_tok = llm.model_forward_token(gpu, m, mut kv1, mut seq1, prompt[i], i)
+		logits_tok = llm.ModelForwardToken(gpu, m, mut kv1, mut seq1, prompt[i], i)
 		i++
 	}
 	dt_tok := clk.now_ms() - t0
-	llm.release_seq_kv(mut kv1, mut seq1)
+	llm.ReleaseSeqKv(mut kv1, mut seq1)
 
 	// 2. Batched GEMM prefill (`model_forward_prefill`)
-	var kv2 PagedKVCache = llm.new_paged_kv_cache(4, 2, 4, 8, 32)
-	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(8)
-	var seq2 SeqKVTable = llm.new_seq_kv(2)
+	var kv2 PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 32)
+	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(8)
+	var seq2 SeqKVTable = llm.NewSeqKv(2)
 	t1 := clk.now_ms()
-	logits_batch := llm.model_forward_prefill(gpu, m, mut kv2, mut seq2, prompt, 0)
+	logits_batch := llm.ModelForwardPrefill(gpu, m, mut kv2, mut seq2, prompt, 0)
 	dt_batch := clk.now_ms() - t1
-	_ = llm.radix_insert_prefix(mut rcache, mut kv2, seq2, prompt)
-	llm.release_seq_kv(mut kv2, mut seq2)
+	_ = llm.RadixInsertPrefix(mut rcache, mut kv2, seq2, prompt)
+	llm.ReleaseSeqKv(mut kv2, mut seq2)
 
 	// 3. Warm Radix Prefix Cache hit: 24/32 tokens served from cache, only 8-token suffix prefilled!
-	var seq3 SeqKVTable = llm.new_seq_kv(3)
-	matched := llm.radix_match_prefix(mut rcache, mut kv2, mut seq3, prompt)
+	var seq3 SeqKVTable = llm.NewSeqKv(3)
+	matched := llm.RadixMatchPrefix(mut rcache, mut kv2, mut seq3, prompt)
 	var suf []i64 = make([]i64, len(prompt) - matched)
 	i = 0
 	for i < len(prompt) - matched {
 		suf[i] = prompt[matched + i]
 		i++
 	}
-	logits_cached := llm.model_forward_prefill(gpu, m, mut kv2, mut seq3, suf, matched)
-	llm.release_seq_kv(mut kv2, mut seq3)
-	llm.radix_clear(mut rcache, mut kv2)
+	logits_cached := llm.ModelForwardPrefill(gpu, m, mut kv2, mut seq3, suf, matched)
+	llm.ReleaseSeqKv(mut kv2, mut seq3)
+	llm.RadixClear(mut rcache, mut kv2)
 
 	// Verify max drift < 1e-4 between token-by-token, batched prefill, and radix-cached prefill!
 	var max_diff_batch f32 = 0.0
 	var max_diff_radix f32 = 0.0
 	i = 0
-	for i < m.cfg.vocab_size {
+	for i < m.Cfg.VocabSize {
 		var d1 f32 = logits_tok[i] - logits_batch[i]
 		if d1 < 0.0 { d1 = -d1 }
 		if d1 > max_diff_batch { max_diff_batch = d1 }
@@ -601,8 +601,8 @@ func run_verify_infra(io IO, gpu GPU, clk Clock) i64 {
 		i++
 	}
 	_ = io.println("INFRA_VERIFY backend=" + gpu.backend_name() + " tok_ms=" + i64_to_str(dt_tok) + " batch_ms=" + i64_to_str(dt_batch))
-	_ = io.println("INFRA_VERIFY prefill_max_diff=" + f64_to_str(f64(max_diff_batch)) + " radix_matched=" + i64_to_str(matched) + "/32 radix_max_diff=" + f64_to_str(f64(max_diff_radix)) + " free_kv=" + i64_to_str(llm.kv_free_blocks(kv2)) + "/32")
-	if max_diff_batch > 0.0001 || max_diff_radix > 0.0001 || matched != 24 || llm.kv_free_blocks(kv2) != 32 {
+	_ = io.println("INFRA_VERIFY prefill_max_diff=" + f64_to_str(f64(max_diff_batch)) + " radix_matched=" + i64_to_str(matched) + "/32 radix_max_diff=" + f64_to_str(f64(max_diff_radix)) + " free_kv=" + i64_to_str(llm.KvFreeBlocks(kv2)) + "/32")
+	if max_diff_batch > 0.0001 || max_diff_radix > 0.0001 || matched != 24 || llm.KvFreeBlocks(kv2) != 32 {
 		_ = io.println("ERROR: prefill or radix cache verification failed!")
 		return 1
 	}
@@ -655,13 +655,13 @@ func run_verify_metal_qlora(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	// 2. Zero-copy POSIX `mmap` Safetensors verification on real trained checkpoint
 	var mmap_ok i64 = 0
 	var mmap_bytes i64 = 0
-	mm, ok_mm := llm.safetensors_open_mmap(dir, "aion_shakespeare.safetensors")
+	mm, ok_mm := llm.SafetensorsOpenMmap(dir, "aion_shakespeare.safetensors")
 	if ok_mm {
-		mmap_bytes = len(mm.mapped)
-		w_mm, _, ok_w := llm.safetensors_mmap_load_f32(gpu, mm, "model.norm.weight")
-		sf_ref, ok_sf := llm.safetensors_open(dir, "aion_shakespeare.safetensors")
+		mmap_bytes = len(mm.Mapped)
+		w_mm, _, ok_w := llm.SafeTensorsMMapLoadF32(gpu, mm, "model.norm.weight")
+		sf_ref, ok_sf := llm.SafetensorsOpen(dir, "aion_shakespeare.safetensors")
 		if ok_w && ok_sf {
-			w_ref, _, ok_r := llm.safetensors_load_f32(dir, gpu, sf_ref, "model.norm.weight")
+			w_ref, _, ok_r := llm.SafetensorsLoadF32(dir, gpu, sf_ref, "model.norm.weight")
 			if ok_r && len(w_mm) == len(w_ref) && len(w_mm) > 0 {
 				var all_eq i64 = 1
 				i = 0
@@ -681,8 +681,8 @@ func run_verify_metal_qlora(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 		base_f32[i] = f32((i * 29 + 5) % 31 - 15) * 0.03
 		i++
 	}
-	q8_head := llm.quantize_f32_to_q8_0(base_f32, 64, 128)
-	var qt QLoRATrainer = llm.new_qlora_trainer(q8_head, 4, 8.0, 0.05, 2026)
+	q8_head := llm.QuantizeF32ToQ80(base_f32, 64, 128)
+	var qt QLoRATrainer = llm.NewQLoRATrainer(q8_head, 4, 8.0, 0.05, 2026)
 
 	var h_batch []f32 = make([]f32, 4 * 128)
 	var targets []i64 = make([]i64, 4)
@@ -701,14 +701,14 @@ func run_verify_metal_qlora(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	var loss_last f32 = 0.0
 	var step i64 = 0
 	for step < 25 {
-		lv, _ := llm.qlora_train_step(gpu, mut qt, h_batch, targets, 4, 0.05)
+		lv, _ := llm.QloraTrainStep(gpu, mut qt, h_batch, targets, 4, 0.05)
 		if step == 0 { loss_first = lv }
 		loss_last = lv
 		step++
 	}
 
 	_ = io.println("METAL_QLORA backend=" + gpu.backend_name() + " gpu_avail=" + i64_to_str(gpu.is_available()) + " sgemm_10x_ms=" + i64_to_str(dt_gpu) + " sgemm_max_diff=" + f64_to_str(f64(max_sgemm_diff)))
-	_ = io.println("METAL_QLORA mmap_ok=" + i64_to_str(mmap_ok) + " mmap_bytes=" + i64_to_str(mmap_bytes) + " q8_bytes=" + i64_to_str(len(q8_head.raw_w)) + " (vs f32=" + i64_to_str(64 * 128 * 4) + ")")
+	_ = io.println("METAL_QLORA mmap_ok=" + i64_to_str(mmap_ok) + " mmap_bytes=" + i64_to_str(mmap_bytes) + " q8_bytes=" + i64_to_str(len(q8_head.RawW)) + " (vs f32=" + i64_to_str(64 * 128 * 4) + ")")
 	_ = io.println("METAL_QLORA qlora_loss=" + f64_to_str(f64(loss_first)) + " -> " + f64_to_str(f64(loss_last)))
 
 	if max_sgemm_diff > 0.001 || mmap_ok != 1 || loss_last >= loss_first * 0.25 {
@@ -733,28 +733,28 @@ func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	}
 	rel := io.args_get(3)
 	t0 := clk.now_ms()
-	m, p2id, id2p, ok := llm.load_gguf_auto_mmap(dir, rel)
+	m, p2id, id2p, ok := llm.LoadGgufAutoMmap(dir, rel)
 	if !ok {
 		_ = io.println("error: failed to auto-load GGUF " + rel)
 		return 1
 	}
 	dt_load := clk.now_ms() - t0
-	cfg := m.cfg
+	cfg := m.Cfg
 	_ = io.println("GGUF_AUTO_LOADED file=" + rel + " backend=" + gpu.backend_name() +
-		" layers=" + i64_to_str(cfg.n_layers) + " dim=" + i64_to_str(cfg.hidden_size) +
-		" heads=" + i64_to_str(cfg.n_heads) + "/" + i64_to_str(cfg.n_kv_heads) +
-		" vocab=" + i64_to_str(cfg.vocab_size) + " load_ms=" + i64_to_str(dt_load))
+		" layers=" + i64_to_str(cfg.NLayers) + " dim=" + i64_to_str(cfg.HiddenSize) +
+		" heads=" + i64_to_str(cfg.NHeads) + "/" + i64_to_str(cfg.NKvHeads) +
+		" vocab=" + i64_to_str(cfg.VocabSize) + " load_ms=" + i64_to_str(dt_load))
 
-	var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 16, 48)
-	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(16)
+	var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 16, 48)
+	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(16)
 
 	sys_p := "You are Aion, a concise AI assistant running natively in zero-GC compiled code with formal verification."
 	t_cold := clk.now_ms()
-	toks1 := llm.build_qwen3_chat_tokens(p2id, sys_p, "What is 6 multiplied by 7? Answer briefly.")
-	var s1 SeqKVTable = llm.new_seq_kv(1)
-	m1 := llm.radix_match_prefix(mut rcache, mut kv, mut s1, toks1)
-	var logits1 []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut s1, toks1[m1 : len(toks1)], m1)
-	_ = llm.radix_insert_prefix(mut rcache, mut kv, s1, toks1)
+	toks1 := llm.BuildQwen3ChatTokens(p2id, sys_p, "What is 6 multiplied by 7? Answer briefly.")
+	var s1 SeqKVTable = llm.NewSeqKv(1)
+	m1 := llm.RadixMatchPrefix(mut rcache, mut kv, mut s1, toks1)
+	var logits1 []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut s1, toks1[m1 : len(toks1)], m1)
+	_ = llm.RadixInsertPrefix(mut rcache, mut kv, s1, toks1)
 	dt_cold_prefill := clk.now_ms() - t_cold
 
 	// Decode up to 24 tokens greedily
@@ -762,21 +762,21 @@ func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 	var pos1 i64 = len(toks1)
 	var step i64 = 0
 	t_dec := clk.now_ms()
-	for step < 20 && pos1 < cfg.max_seq_len {
-		nxt := llm.argmax_logits(logits1)
+	for step < 20 && pos1 < cfg.MaxSeqLen {
+		nxt := llm.ArgmaxLogits(logits1)
 		if nxt == llm.QWEN3_TOK_IM_END {
 			break
 		}
 		push(mut gen1, nxt)
 		if step + 1 < 20 {
-			logits1 = llm.model_forward_token(gpu, m, mut kv, mut s1, nxt, pos1)
+			logits1 = llm.ModelForwardToken(gpu, m, mut kv, mut s1, nxt, pos1)
 			pos1++
 		}
 		step++
 	}
 	dt_dec := clk.now_ms() - t_dec
-	llm.release_seq_kv(mut kv, mut s1)
-	ans1 := llm.qwen_decode_tokens(id2p, gen1)
+	llm.ReleaseSeqKv(mut kv, mut s1)
+	ans1 := llm.QwenDecodeTokens(id2p, gen1)
 	_ = io.println("BENCH_COLD prompt_toks=" + i64_to_str(len(toks1)) + " cached=" + i64_to_str(m1) +
 		" prefill_ms=" + i64_to_str(dt_cold_prefill) + " decode_toks=" + i64_to_str(len(gen1)) +
 		" decode_ms=" + i64_to_str(dt_dec))
@@ -784,48 +784,48 @@ func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 
 	// Warm turn 2: shares identical system prompt -> RadixPrefixCache skips cached pages!
 	t_warm := clk.now_ms()
-	toks2 := llm.build_qwen3_chat_tokens(p2id, sys_p, "Name the capital of Japan in one word.")
-	var s2 SeqKVTable = llm.new_seq_kv(2)
-	m2 := llm.radix_match_prefix(mut rcache, mut kv, mut s2, toks2)
-	var logits2 []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut s2, toks2[m2 : len(toks2)], m2)
-	_ = llm.radix_insert_prefix(mut rcache, mut kv, s2, toks2)
+	toks2 := llm.BuildQwen3ChatTokens(p2id, sys_p, "Name the capital of Japan in one word.")
+	var s2 SeqKVTable = llm.NewSeqKv(2)
+	m2 := llm.RadixMatchPrefix(mut rcache, mut kv, mut s2, toks2)
+	var logits2 []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut s2, toks2[m2 : len(toks2)], m2)
+	_ = llm.RadixInsertPrefix(mut rcache, mut kv, s2, toks2)
 	dt_warm_prefill := clk.now_ms() - t_warm
 
 	var gen2 []i64 = make([]i64, 0)
 	var pos2 i64 = len(toks2)
 	step = 0
-	for step < 12 && pos2 < cfg.max_seq_len {
-		nxt := llm.argmax_logits(logits2)
+	for step < 12 && pos2 < cfg.MaxSeqLen {
+		nxt := llm.ArgmaxLogits(logits2)
 		if nxt == llm.QWEN3_TOK_IM_END {
 			break
 		}
 		push(mut gen2, nxt)
 		if step + 1 < 12 {
-			logits2 = llm.model_forward_token(gpu, m, mut kv, mut s2, nxt, pos2)
+			logits2 = llm.ModelForwardToken(gpu, m, mut kv, mut s2, nxt, pos2)
 			pos2++
 		}
 		step++
 	}
-	llm.release_seq_kv(mut kv, mut s2)
-	ans2 := llm.qwen_decode_tokens(id2p, gen2)
+	llm.ReleaseSeqKv(mut kv, mut s2)
+	ans2 := llm.QwenDecodeTokens(id2p, gen2)
 	_ = io.println("BENCH_WARM prompt_toks=" + i64_to_str(len(toks2)) + " cached=" + i64_to_str(m2) +
 		" prefill_ms=" + i64_to_str(dt_warm_prefill) + " reply=" + ans2)
 
 	// Constrained JSON decoding on real Qwen3-0.6B!
 	t_json := clk.now_ms()
-	json_out := llm.qwen3_generate_json_verdict(
+	json_out := llm.Qwen3GenerateJSONVerdict(
 		gpu, m, p2id, id2p, mut kv, mut rcache,
 		"Did Aion pass all 285 SMT proofs?",
 		"Verification report confirms 285/285 SMT proofs passed with 0 unknowns and 0 memory leaks.",
 		64,
 	)
 	dt_json := clk.now_ms() - t_json
-	_, jerr := json.parse(json_out)
-	_ = io.println("BENCH_JSON valid=" + i64_to_str(jerr.code) + " ms=" + i64_to_str(dt_json) + " output=" + json_out)
+	_, jerr := json.Parse(json_out)
+	_ = io.println("BENCH_JSON valid=" + i64_to_str(jerr.Code) + " ms=" + i64_to_str(dt_json) + " output=" + json_out)
 
-	llm.radix_clear(mut rcache, mut kv)
-	_ = io.println("BENCH_KV_CONSERVED free_kv=" + i64_to_str(llm.kv_free_blocks(kv)) + "/48")
-	if m2 <= 0 || jerr.code != 0 || llm.kv_free_blocks(kv) != 48 {
+	llm.RadixClear(mut rcache, mut kv)
+	_ = io.println("BENCH_KV_CONSERVED free_kv=" + i64_to_str(llm.KvFreeBlocks(kv)) + "/48")
+	if m2 <= 0 || jerr.Code != 0 || llm.KvFreeBlocks(kv) != 48 {
 		_ = io.println("ERROR: bench-gguf verification failed!")
 		return 1
 	}
@@ -844,16 +844,16 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 	port := str_to_i64(io.args_get(4))
 
 	t0 := clk.now_ms()
-	m, p2id, id2p, ok := llm.load_gguf_auto_mmap(dir, rel)
+	m, p2id, id2p, ok := llm.LoadGgufAutoMmap(dir, rel)
 	if !ok {
 		_ = io.println("error: failed to auto-load GGUF " + rel)
 		return 1
 	}
 	dt_load := clk.now_ms() - t0
-	cfg := m.cfg
-	model_hash := llm.qwen_model_commitment(m)
-	var kv PagedKVCache = llm.new_paged_kv_cache(cfg.n_layers, cfg.n_kv_heads, cfg.head_dim, 16, 64)
-	var rcache RadixPrefixCache = llm.new_radix_prefix_cache(16)
+	cfg := m.Cfg
+	model_hash := llm.QwenModelCommitment(m)
+	var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 16, 64)
+	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(16)
 
 	lfd := net.listen(port)
 	if lfd < 0 {
@@ -861,7 +861,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 		return 1
 	}
 	bound := net.port(lfd)
-	_ = io.println("[aion-serve] READY model=" + rel + " (" + i64_to_str(cfg.n_layers) + "L dim=" + i64_to_str(cfg.hidden_size) + " vocab=" + i64_to_str(cfg.vocab_size) + ") load_ms=" + i64_to_str(dt_load))
+	_ = io.println("[aion-serve] READY model=" + rel + " (" + i64_to_str(cfg.NLayers) + "L dim=" + i64_to_str(cfg.HiddenSize) + " vocab=" + i64_to_str(cfg.VocabSize) + ") load_ms=" + i64_to_str(dt_load))
 	_ = io.println("[aion-serve] Aion Studio Web UI & OpenAI API: http://127.0.0.1:" + i64_to_str(bound) + "/")
 
 	var req_count i64 = 0
@@ -884,62 +884,62 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 				if method == "OPTIONS" {
 					resp = http_json_response(200, "{}")
 				} else if method == "GET" && (path == "/" || path == "/index.html") {
-					resp = http_html_response(llm.studio_ui_html(rel, cfg.n_layers, cfg.hidden_size, cfg.n_heads, cfg.n_kv_heads, cfg.vocab_size, gpu.backend_name(), model_hash))
+					resp = http_html_response(llm.StudioUIHTML(rel, cfg.NLayers, cfg.HiddenSize, cfg.NHeads, cfg.NKvHeads, cfg.VocabSize, gpu.backend_name(), model_hash))
 				} else if method == "GET" && path == "/health" {
 					jb := "{\"status\":\"ok\",\"model\":\"" + rel + "\",\"backend\":\"" + gpu.backend_name() +
-						"\",\"layers\":" + i64_to_str(cfg.n_layers) +
+						"\",\"layers\":" + i64_to_str(cfg.NLayers) +
 						",\"requests\":" + i64_to_str(req_count) +
-						",\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) +
-						",\"radix_cached_blocks\":" + i64_to_str(rcache.live_blocks) +
-						",\"radix_hit_tokens\":" + i64_to_str(rcache.total_hits) + "}"
+						",\"free_kv_blocks\":" + i64_to_str(llm.KvFreeBlocks(kv)) +
+						",\"radix_cached_blocks\":" + i64_to_str(rcache.LiveBlocks) +
+						",\"radix_hit_tokens\":" + i64_to_str(rcache.TotalHits) + "}"
 					resp = http_json_response(200, jb)
 				} else if method == "GET" && path == "/v1/models" {
 					jb := "{\"object\":\"list\",\"data\":[{\"id\":\"" + rel + "\",\"object\":\"model\",\"owned_by\":\"aion\"}]}"
 					resp = http_json_response(200, jb)
 				} else if method == "POST" && path == "/v1/cache/clear" {
-					llm.radix_clear(mut rcache, mut kv)
-					resp = http_json_response(200, "{\"cleared\":true,\"free_kv_blocks\":" + i64_to_str(llm.kv_free_blocks(kv)) + "}")
+					llm.RadixClear(mut rcache, mut kv)
+					resp = http_json_response(200, "{\"cleared\":true,\"free_kv_blocks\":" + i64_to_str(llm.KvFreeBlocks(kv)) + "}")
 				} else if method == "POST" && path == "/v1/verifiable/judge" {
 					var oq str = "Did Aion.land ship the Verifiable AI Judge & Prediction Market v1?"
 					var orub str = ""
 					var oev str = "Official release notes confirmed and launched Aion.land Verifiable AI Judge v1."
 					var ocheat i64 = 0
 					var olayer i64 = 14
-					jv, jerr := json.parse(body)
-					if jerr.code == 0 && jv.is_object() {
-						qv, okq := jv.get("question")
+					jv, jerr := json.Parse(body)
+					if jerr.Code == 0 && jv.IsObject() {
+						qv, okq := jv.Get("question")
 						if okq {
-							qs, okqs := qv.as_str()
+							qs, okqs := qv.AsStr()
 							if okqs && len(qs) > 0 { oq = qs }
 						}
-						rv, okr := jv.get("rubric")
+						rv, okr := jv.Get("rubric")
 						if okr {
-							rs, okrs := rv.as_str()
+							rs, okrs := rv.AsStr()
 							if okrs { orub = rs }
 						}
-						ev, oke := jv.get("evidence")
+						ev, oke := jv.Get("evidence")
 						if oke {
-							es, okes := ev.as_str()
+							es, okes := ev.AsStr()
 							if okes && len(es) > 0 { oev = es }
 						}
-						cv, okc := jv.get("cheat")
+						cv, okc := jv.Get("cheat")
 						if okc {
-							ci, okci := cv.as_i64()
+							ci, okci := cv.AsI64()
 							if okci { ocheat = ci }
 						}
-						lv, okl := jv.get("tamper_layer")
+						lv, okl := jv.Get("tamper_layer")
 						if okl {
-							li, okli := lv.as_i64()
+							li, okli := lv.AsI64()
 							if okli { olayer = li }
 						}
 					}
 					prev_det := gpu.set_deterministic(1)
-					res := llm.run_qwen3_verifiable_judge_cached(
+					res := llm.RunQwen3VerifiableJudgeCached(
 						gpu, m, p2id, model_hash, mut kv, mut rcache,
 						"studio-mkt", oq, orub, oev, ocheat, olayer, 100000,
 					)
 					_ = gpu.set_deterministic(prev_det)
-					resp = http_json_response(200, llm.judge_result_to_json(res))
+					resp = http_json_response(200, llm.JudgeResultToJSON(res))
 				} else if method == "POST" && (path == "/v1/chat/completions" || path == "/v1/completions") {
 					var sys_s str = "You are Aion, a concise, helpful AI assistant."
 					var usr_s str = "Hello!"
@@ -948,30 +948,30 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 					var max_toks i64 = 48
 					var want_stream bool = false
 					var want_json bool = false
-					jv, jerr := json.parse(body)
-					if jerr.code == 0 && jv.is_object() {
-						sv, oks := jv.get("system")
+					jv, jerr := json.Parse(body)
+					if jerr.Code == 0 && jv.IsObject() {
+						sv, oks := jv.Get("system")
 						if oks {
-							ss, okss := sv.as_str()
+							ss, okss := sv.AsStr()
 							if okss && len(ss) > 0 { sys_s = ss }
 						}
-						pv, okp := jv.get("prompt")
+						pv, okp := jv.Get("prompt")
 						if okp {
-							ps, okps := pv.as_str()
+							ps, okps := pv.AsStr()
 							if okps && len(ps) > 0 { usr_s = ps }
 						}
 						// Support standard OpenAI multi-turn `messages: [{role, content}, ...]` array
-						mv, okm := jv.get("messages")
-						if okm && mv.is_array() {
+						mv, okm := jv.Get("messages")
+						if okm && mv.IsArray() {
 							var mi i64 = 0
-							for mi < mv.count() {
-								ev, oke := mv.at(mi)
-								if oke && ev.is_object() {
-									rv, okr := ev.get("role")
-									cv, okc := ev.get("content")
+							for mi < mv.Count() {
+								ev, oke := mv.At(mi)
+								if oke && ev.IsObject() {
+									rv, okr := ev.Get("role")
+									cv, okc := ev.Get("content")
 									if okr && okc {
-										rs, _ := rv.as_str()
-										cs, _ := cv.as_str()
+										rs, _ := rv.AsStr()
+										cs, _ := cv.AsStr()
 										if rs == "system" {
 											sys_s = cs
 										} else if (rs == "user" || rs == "assistant") && len(cs) > 0 {
@@ -984,26 +984,26 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 								mi++
 							}
 						}
-						mtv, okmt := jv.get("max_tokens")
+						mtv, okmt := jv.Get("max_tokens")
 						if okmt {
-							mti, okmti := mtv.as_i64()
+							mti, okmti := mtv.AsI64()
 							if okmti && mti > 0 && mti <= 256 { max_toks = mti }
 						}
-						stv, okst := jv.get("stream")
+						stv, okst := jv.Get("stream")
 						if okst {
-							sb, oksb := stv.as_bool()
+							sb, oksb := stv.AsBool()
 							if oksb { want_stream = sb }
 						}
-						jmv, okjm := jv.get("json_mode")
+						jmv, okjm := jv.Get("json_mode")
 						if okjm {
-							jf, okjf := jmv.as_bool()
+							jf, okjf := jmv.AsBool()
 							if okjf { want_json = jf }
 						}
-						rfv, okrf := jv.get("response_format")
-						if okrf && rfv.is_object() {
-							rtv, okrt := rfv.get("type")
+						rfv, okrf := jv.Get("response_format")
+						if okrf && rfv.IsObject() {
+							rtv, okrt := rfv.Get("type")
 							if okrt {
-								rts, okrts := rtv.as_str()
+								rts, okrts := rtv.AsStr()
 								if okrts && rts == "json_object" { want_json = true }
 							}
 						}
@@ -1018,19 +1018,19 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						if len(hist_roles) > 8 {
 							start_t = len(hist_roles) - 8
 						}
-						toks = llm.build_qwen3_multiturn_tokens(p2id, sys_s, hist_roles[start_t : len(hist_roles)], hist_contents[start_t : len(hist_contents)])
+						toks = llm.BuildQwen3MultiturnTokens(p2id, sys_s, hist_roles[start_t : len(hist_roles)], hist_contents[start_t : len(hist_contents)])
 					} else {
-						toks = llm.build_qwen3_chat_tokens(p2id, sys_s, usr_s)
+						toks = llm.BuildQwen3ChatTokens(p2id, sys_s, usr_s)
 					}
 					need_pages := (len(toks) + max_toks + 15) / 16 + 2
-					if llm.kv_free_blocks(kv) < need_pages {
-						_ = llm.radix_evict_lru(mut rcache, mut kv, need_pages - llm.kv_free_blocks(kv))
+					if llm.KvFreeBlocks(kv) < need_pages {
+						_ = llm.RadixEvictLru(mut rcache, mut kv, need_pages - llm.KvFreeBlocks(kv))
 					}
 
-					var seq SeqKVTable = llm.new_seq_kv(req_count)
-					matched := llm.radix_match_prefix(mut rcache, mut kv, mut seq, toks)
-					var logits []f32 = llm.model_forward_prefill(gpu, m, mut kv, mut seq, toks[matched : len(toks)], matched)
-					_ = llm.radix_insert_prefix(mut rcache, mut kv, seq, toks)
+					var seq SeqKVTable = llm.NewSeqKv(req_count)
+					matched := llm.RadixMatchPrefix(mut rcache, mut kv, mut seq, toks)
+					var logits []f32 = llm.ModelForwardPrefill(gpu, m, mut kv, mut seq, toks[matched : len(toks)], matched)
+					_ = llm.RadixInsertPrefix(mut rcache, mut kv, seq, toks)
 
 					ts := clk.now_ms()
 					if want_stream {
@@ -1038,43 +1038,43 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						_ = net.write(cfd, "data: {\"id\":\"aion-" + i64_to_str(req_count) + "\",\"cached_prefix_tokens\":" + i64_to_str(matched) + ",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}]}\n\n")
 						streamed = true
 					}
-					var fsm GrammarFSM = llm.new_json_object_fsm(6)
+					var fsm GrammarFSM = llm.NewJSONObjectFsm(6)
 					var out_ids []i64 = make([]i64, 0)
 					var cur_pos i64 = len(toks)
 					var step i64 = 0
-					for step < max_toks && cur_pos < cfg.max_seq_len {
+					for step < max_toks && cur_pos < cfg.MaxSeqLen {
 						var nxt i64 = 0
 						if want_json {
-							tid, nf, ok_c := llm.qwen3_sample_constrained_json(logits, fsm, p2id, id2p)
+							tid, nf, ok_c := llm.Qwen3SampleConstrainedJSON(logits, fsm, p2id, id2p)
 							if !ok_c { break }
 							nxt = tid
 							fsm = nf
 						} else {
-							nxt = llm.argmax_logits(logits)
+							nxt = llm.ArgmaxLogits(logits)
 							if nxt == llm.QWEN3_TOK_IM_END { break }
 						}
 						push(mut out_ids, nxt)
 						if want_stream {
 							var piece_s str = ""
 							if nxt >= 0 && nxt < len(id2p) {
-								piece_s = sse_json_esc(llm.qwen_decode_piece(id2p[nxt]))
+								piece_s = sse_json_esc(llm.QwenDecodePiece(id2p[nxt]))
 							}
 							chunk := "data: {\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"chat.completion.chunk\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + piece_s + "\"},\"finish_reason\":null}]}\n\n"
 							_ = net.write(cfd, chunk)
 						}
-						if want_json && llm.fsm_is_complete(fsm) { break }
-						if step + 1 < max_toks && cur_pos < cfg.max_seq_len {
-							logits = llm.model_forward_token(gpu, m, mut kv, mut seq, nxt, cur_pos)
+						if want_json && llm.FsmIsComplete(fsm) { break }
+						if step + 1 < max_toks && cur_pos < cfg.MaxSeqLen {
+							logits = llm.ModelForwardToken(gpu, m, mut kv, mut seq, nxt, cur_pos)
 							cur_pos++
 						}
 						step++
 					}
-					llm.release_seq_kv(mut kv, mut seq)
+					llm.ReleaseSeqKv(mut kv, mut seq)
 
 					if want_stream {
 						_ = net.write(cfd, "data: [DONE]\n\n")
 					} else {
-						txt := sse_json_esc(llm.qwen_decode_tokens(id2p, out_ids))
+						txt := sse_json_esc(llm.QwenDecodeTokens(id2p, out_ids))
 						jb := "{\"id\":\"aion-" + i64_to_str(req_count) + "\",\"object\":\"chat.completion\",\"created\":" + i64_to_str(ts) + ",\"model\":\"" + rel + "\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"" + txt + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" + i64_to_str(len(toks)) + ",\"cached_prefix_tokens\":" + i64_to_str(matched) + ",\"completion_tokens\":" + i64_to_str(len(out_ids)) + "}}"
 						resp = http_json_response(200, jb)
 					}
@@ -1091,7 +1091,7 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 			_ = net.close(cfd)
 		}
 	}
-	llm.radix_clear(mut rcache, mut kv)
+	llm.RadixClear(mut rcache, mut kv)
 	_ = net.close(lfd)
 	return 0
 }

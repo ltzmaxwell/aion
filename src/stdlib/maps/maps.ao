@@ -1,8 +1,8 @@
 package maps
 
 // Certified zero-GC `std/maps`: monomorphized generic deterministic Map[K, V]
-// operations (`clone`, `keys`, `values`, `copy_into`, `delete_func`, `equal_by`,
-// `has_all`) with sorted-key determinism and 0 Perceus RC leaks.
+// operations (`Clone`, `Keys`, `Values`, `CopyInto`, `DeleteFunc`, `EqualBy`,
+// `HasAll`) with sorted-key determinism and 0 Perceus RC leaks.
 
 func count_nonneg(n i64) i64
     requires n >= 0
@@ -12,11 +12,11 @@ func count_nonneg(n i64) i64
     return n
 }
 
-func keys[K, V](m Map[K, V]) []K {
+func Keys[K, V](m Map[K, V]) []K {
     return map_keys(m)
 }
 
-func values[K, V](m Map[K, V]) []V {
+func Values[K, V](m Map[K, V]) []V {
     ks := map_keys(m)
     var out []V = make([]V, 0)
     var i i64 = 0
@@ -27,7 +27,7 @@ func values[K, V](m Map[K, V]) []V {
     return out
 }
 
-func clone[K, V](m Map[K, V]) Map[K, V] {
+func Clone[K, V](m Map[K, V]) Map[K, V] {
     var out = make(Map[K, V])
     ks := map_keys(m)
     var i i64 = 0
@@ -39,7 +39,7 @@ func clone[K, V](m Map[K, V]) Map[K, V] {
     return out
 }
 
-func copy_into[K, V](mut dst Map[K, V], src Map[K, V]) {
+func CopyInto[K, V](mut dst Map[K, V], src Map[K, V]) {
     ks := map_keys(src)
     var i i64 = 0
     for i < len(ks) {
@@ -49,7 +49,7 @@ func copy_into[K, V](mut dst Map[K, V], src Map[K, V]) {
     }
 }
 
-func delete_func[K, V](mut m Map[K, V], del func(K, V) bool) i64 {
+func DeleteFunc[K, V](mut m Map[K, V], del func(K, V) bool) i64 {
     ks := map_keys(m)
     var removed i64 = 0
     var i i64 = 0
@@ -65,7 +65,7 @@ func delete_func[K, V](mut m Map[K, V], del func(K, V) bool) i64 {
     return removed
 }
 
-func equal_by[K, V](a Map[K, V], b Map[K, V], eq func(V, V) bool) bool {
+func EqualBy[K, V](a Map[K, V], b Map[K, V], eq func(V, V) bool) bool {
     if len(a) != len(b) {
         return false
     }
@@ -84,7 +84,7 @@ func equal_by[K, V](a Map[K, V], b Map[K, V], eq func(V, V) bool) bool {
     return true
 }
 
-func has_all[K, V](m Map[K, V], ks []K) bool {
+func HasAll[K, V](m Map[K, V], ks []K) bool {
     var i i64 = 0
     for i < len(ks) {
         if map_has(m, ks[i]) == 0 {

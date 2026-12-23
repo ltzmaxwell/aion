@@ -29,11 +29,11 @@
 <span class="kw">import</span> <span class="st">&quot;std/crypto&quot;</span>
 
 <span class="kw">func</span> main() <span class="ty">i64</span> {</pre></td></tr><tr><td class="docs"><p>Derive an Ed25519 public key and Bech32 <code>aion1...</code> address from a 32-byte (64 hex char) seed.</p></td><td class="code"><pre>    seed := <span class="st">&quot;9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60&quot;</span>
-    pub := crypto.derive_pubkey(seed)
-    addr := crypto.pubkey_to_addr(pub)</pre></td></tr><tr><td class="docs"><p>Sign a transaction message and verify both valid and tampered payloads.</p></td><td class="code"><pre>    msg := <span class="st">&quot;send:alice-&gt;bob:250&quot;</span>
-    sig := crypto.sign_msg(seed, msg)
-    valid := crypto.verify_sig(pub, msg, sig)
-    tampered := crypto.verify_sig(pub, <span class="st">&quot;send:alice-&gt;bob:999&quot;</span>, sig)</pre></td></tr><tr><td class="docs"><p>Round-trip decode the Bech32 address back into its HRP and 20-byte payload.</p></td><td class="code"><pre>    hrp, raw, _ := crypto.bech32_decode(addr)
+    pub := crypto.DerivePubkey(seed)
+    addr := crypto.PubkeyToAddr(pub)</pre></td></tr><tr><td class="docs"><p>Sign a transaction message and verify both valid and tampered payloads.</p></td><td class="code"><pre>    msg := <span class="st">&quot;send:alice-&gt;bob:250&quot;</span>
+    sig := crypto.SignMsg(seed, msg)
+    valid := crypto.VerifySig(pub, msg, sig)
+    tampered := crypto.VerifySig(pub, <span class="st">&quot;send:alice-&gt;bob:999&quot;</span>, sig)</pre></td></tr><tr><td class="docs"><p>Round-trip decode the Bech32 address back into its HRP and 20-byte payload.</p></td><td class="code"><pre>    hrp, raw, _ := crypto.Bech32Decode(addr)
 
     print_str(<span class="st">&quot;addr=&quot;</span> + addr + <span class="st">&quot; hrp=&quot;</span> + hrp + <span class="st">&quot; bytes=&quot;</span> + i64_to_str(len(raw)) + <span class="st">&quot;\n&quot;</span>)
     print_str(<span class="st">&quot;valid=&quot;</span> + i64_to_str(valid) + <span class="st">&quot; tampered=&quot;</span> + i64_to_str(tampered) + <span class="st">&quot;\n&quot;</span>)
@@ -57,7 +57,7 @@ valid=1 tampered=0</pre></div>
   </footer>
 </div>
 <script>
-const RAW_CODE = "// Certified `std/crypto` provides zero-dependency RFC 8032 Ed25519\n// signatures and BIP-173 Bech32 `aion1...` addresses \u2014 the exact\n// cryptographic foundation used by TM2 and `aion.land`.\npackage main\n\nimport \"std/crypto\"\n\nfunc main() i64 {\n    // Derive an Ed25519 public key and Bech32 `aion1...` address\n    // from a 32-byte (64 hex char) seed.\n    seed := \"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\"\n    pub := crypto.derive_pubkey(seed)\n    addr := crypto.pubkey_to_addr(pub)\n\n    // Sign a transaction message and verify both valid and tampered payloads.\n    msg := \"send:alice->bob:250\"\n    sig := crypto.sign_msg(seed, msg)\n    valid := crypto.verify_sig(pub, msg, sig)\n    tampered := crypto.verify_sig(pub, \"send:alice->bob:999\", sig)\n\n    // Round-trip decode the Bech32 address back into its HRP and 20-byte payload.\n    hrp, raw, _ := crypto.bech32_decode(addr)\n\n    print_str(\"addr=\" + addr + \" hrp=\" + hrp + \" bytes=\" + i64_to_str(len(raw)) + \"\\n\")\n    print_str(\"valid=\" + i64_to_str(valid) + \" tampered=\" + i64_to_str(tampered) + \"\\n\")\n    return 0\n}\n";
+const RAW_CODE = "// Certified `std/crypto` provides zero-dependency RFC 8032 Ed25519\n// signatures and BIP-173 Bech32 `aion1...` addresses \u2014 the exact\n// cryptographic foundation used by TM2 and `aion.land`.\npackage main\n\nimport \"std/crypto\"\n\nfunc main() i64 {\n    // Derive an Ed25519 public key and Bech32 `aion1...` address\n    // from a 32-byte (64 hex char) seed.\n    seed := \"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\"\n    pub := crypto.DerivePubkey(seed)\n    addr := crypto.PubkeyToAddr(pub)\n\n    // Sign a transaction message and verify both valid and tampered payloads.\n    msg := \"send:alice->bob:250\"\n    sig := crypto.SignMsg(seed, msg)\n    valid := crypto.VerifySig(pub, msg, sig)\n    tampered := crypto.VerifySig(pub, \"send:alice->bob:999\", sig)\n\n    // Round-trip decode the Bech32 address back into its HRP and 20-byte payload.\n    hrp, raw, _ := crypto.Bech32Decode(addr)\n\n    print_str(\"addr=\" + addr + \" hrp=\" + hrp + \" bytes=\" + i64_to_str(len(raw)) + \"\\n\")\n    print_str(\"valid=\" + i64_to_str(valid) + \" tampered=\" + i64_to_str(tampered) + \"\\n\")\n    return 0\n}\n";
 document.getElementById("copy-btn").addEventListener("click", function() {
   navigator.clipboard.writeText(RAW_CODE);
   this.textContent = "Copied!";

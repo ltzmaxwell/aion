@@ -12,8 +12,8 @@ package nn
 func grad_norm(grads GradStore) f32 {
 	var ss f32 = 0.0
 	var i i64 = 0
-	for i < len(grads.items) {
-		g := grads.items[i].data
+	for i < len(grads.Items) {
+		g := grads.Items[i].Data
 		var j i64 = 0
 		for j < len(g) {
 			v := g[j]
@@ -35,21 +35,21 @@ type MomentBuf struct {
 
 // PyTorch-exact AdamW optimizer state for all parameters in a `ParamStore`.
 type AdamW struct {
-	step         i64         // Optimization step count (starts at 0, incremented before bias correction)
-	lr           f32         // Peak learning rate
-	min_lr       f32         // Minimum learning rate at the end of cosine decay
-	weight_decay f32         // Decoupled weight decay applied when `param.no_decay == 0`
-	beta1        f32         // 1st moment decay (standard: 0.9)
-	beta2        f32         // 2nd moment decay (standard: 0.999)
-	eps          f32         // Numerical stability constant (standard: 1e-8)
-	grad_clip    f32         // Max allowed global L2 gradient norm (<= 0 disables clipping)
-	warmup_steps i64         // Linear LR warmup steps
-	total_steps  i64         // Total training steps for cosine decay
-	moments      []MomentBuf // Aligned 1-to-1 with `ParamStore.items`
+	Step         i64         // Optimization step count (starts at 0, incremented before bias correction)
+	Lr           f32         // Peak learning rate
+	MinLr       f32         // Minimum learning rate at the end of cosine decay
+	WeightDecay f32         // Decoupled weight decay applied when `param.NoDecay == 0`
+	Beta1        f32         // 1st moment decay (standard: 0.9)
+	Beta2        f32         // 2nd moment decay (standard: 0.999)
+	Eps          f32         // Numerical stability constant (standard: 1e-8)
+	GradClip    f32         // Max allowed global L2 gradient norm (<= 0 disables clipping)
+	WarmupSteps i64         // Linear LR warmup steps
+	TotalSteps  i64         // Total training steps for cosine decay
+	Moments      []MomentBuf // Aligned 1-to-1 with `ParamStore.Items`
 }
 
 // Allocates zero-initialized AdamW moment buffers matching every parameter in `ps`.
-func new_adamw(
+func NewAdamW(
 	ps ParamStore,
 	lr f32,
 	min_lr f32,
@@ -60,35 +60,35 @@ func new_adamw(
 ) AdamW {
 	var moms []MomentBuf = make([]MomentBuf, 0)
 	var i i64 = 0
-	for i < len(ps.items) {
-		n := len(ps.items[i].data)
+	for i < len(ps.Items) {
+		n := len(ps.Items[i].Data)
 		push(mut moms, MomentBuf{m: make([]f32, n), v: make([]f32, n)})
 		i++
 	}
 	return AdamW{
-		step:         0,
-		lr:           lr,
-		min_lr:       min_lr,
-		weight_decay: weight_decay,
-		beta1:        0.9,
-		beta2:        0.999,
-		eps:          0.00000001,
-		grad_clip:    grad_clip,
-		warmup_steps: warmup_steps,
-		total_steps:  total_steps,
-		moments:      moms,
+		Step:         0,
+		Lr:           lr,
+		MinLr:       min_lr,
+		WeightDecay: weight_decay,
+		Beta1:        0.9,
+		Beta2:        0.999,
+		Eps:          0.00000001,
+		GradClip:    grad_clip,
+		WarmupSteps: warmup_steps,
+		TotalSteps:  total_steps,
+		Moments:      moms,
 	}
 }
 
-// Computes learning rate at `step` using linear warmup followed by cosine decay down to `min_lr`.
-func cosine_lr(opt AdamW, step i64) f32 {
-	if opt.warmup_steps > 0 && step < opt.warmup_steps {
-		return opt.lr * f32(step + 1) / f32(opt.warmup_steps)
+// Computes learning rate at `Step` using linear warmup followed by cosine decay down to `MinLr`.
+func CosineLr(opt AdamW, step i64) f32 {
+	if opt.WarmupSteps > 0 && step < opt.WarmupSteps {
+		return opt.Lr * f32(step + 1) / f32(opt.WarmupSteps)
 	}
-	if opt.total_steps <= opt.warmup_steps {
-		return opt.lr
+	if opt.TotalSteps <= opt.WarmupSteps {
+		return opt.Lr
 	}
-	var prog f32 = f32(step - opt.warmup_steps) / f32(opt.total_steps - opt.warmup_steps)
+	var prog f32 = f32(step - opt.WarmupSteps) / f32(opt.TotalSteps - opt.WarmupSteps)
 	if prog < 0.0 {
 		prog = 0.0
 	}
@@ -96,54 +96,54 @@ func cosine_lr(opt AdamW, step i64) f32 {
 		prog = 1.0
 	}
 	pi := f32(3.1415926535)
-	return opt.min_lr + 0.5 * (1.0 + cos(pi * prog)) * (opt.lr - opt.min_lr)
+	return opt.MinLr + 0.5 * (1.0 + cos(pi * prog)) * (opt.Lr - opt.MinLr)
 }
 
 // Stops the program unless `grads` has one gradient of the right length for every parameter in `ps`.
 func nn_check_grads(op str, ps ParamStore, grads GradStore) {
-	if len(ps.items) != len(grads.items) {
-		assert(false, op + ": " + i64_to_str(len(ps.items)) + " parameters but " + i64_to_str(len(grads.items)) + " gradients")
+	if len(ps.Items) != len(grads.Items) {
+		assert(false, op + ": " + i64_to_str(len(ps.Items)) + " parameters but " + i64_to_str(len(grads.Items)) + " gradients")
 	}
 	var i i64 = 0
-	for i < len(ps.items) && i < len(grads.items) {
-		p := ps.items[i]
-		if len(p.data) != len(grads.items[i].data) {
-			assert(false, op + ": shape mismatch: parameter " + p.name + " is " + nn_shape(p.rows, p.cols) + ", its gradient has " + i64_to_str(len(grads.items[i].data)) + " values")
+	for i < len(ps.Items) && i < len(grads.Items) {
+		p := ps.Items[i]
+		if len(p.Data) != len(grads.Items[i].Data) {
+			assert(false, op + ": shape mismatch: parameter " + p.Name + " is " + nn_shape(p.Rows, p.Cols) + ", its gradient has " + i64_to_str(len(grads.Items[i].Data)) + " values")
 		}
 		i++
 	}
 }
 
-// Executes one fused vectorized AdamW update across all parameters in `ps` using `gpu.adamw_step`.
-// Automatically applies global L2 gradient clipping and respects `ParamEntry.no_decay`.
+// Executes one fused vectorized AdamW update across all parameters in `ps` using `gpu.AdamWStep`.
+// Automatically applies global L2 gradient clipping and respects `ParamEntry.NoDecay`.
 // Returns the pre-clip global gradient norm.
-func adamw_step(gpu GPU, mut opt AdamW, mut ps ParamStore, grads GradStore, lr f32) f32 {
+func AdamWStep(gpu GPU, mut opt AdamW, mut ps ParamStore, grads GradStore, lr f32) f32 {
 	nn_check_grads("adamw_step", ps, grads)
-	if len(opt.moments) != len(ps.items) {
-		assert(false, "adamw_step: " + i64_to_str(len(ps.items)) + " parameters but " + i64_to_str(len(opt.moments)) + " optimizer states")
+	if len(opt.Moments) != len(ps.Items) {
+		assert(false, "adamw_step: " + i64_to_str(len(ps.Items)) + " parameters but " + i64_to_str(len(opt.Moments)) + " optimizer states")
 	}
-	if opt.step < 0 {
-		opt.step = 0
+	if opt.Step < 0 {
+		opt.Step = 0
 	}
-	opt.step = nn_next_step(opt.step)
+	opt.Step = NnNextStep(opt.Step)
 	gnorm := grad_norm(grads)
 	var clip_scale f32 = 1.0
-	if opt.grad_clip > 0.0 && gnorm > opt.grad_clip {
-		clip_scale = opt.grad_clip / gnorm
+	if opt.GradClip > 0.0 && gnorm > opt.GradClip {
+		clip_scale = opt.GradClip / gnorm
 	}
-	bc1 := 1.0 - pow(opt.beta1, f32(opt.step))
-	bc2 := 1.0 - pow(opt.beta2, f32(opt.step))
+	bc1 := 1.0 - pow(opt.Beta1, f32(opt.Step))
+	bc2 := 1.0 - pow(opt.Beta2, f32(opt.Step))
 
 	var i i64 = 0
-	for i < len(ps.items) && i < len(grads.items) && i < len(opt.moments) {
-		p := ps.items[i]
-		m_entry := opt.moments[i]
-		g := grads.items[i].data
-		var wd f32 = opt.weight_decay
-		if p.no_decay == 1 {
+	for i < len(ps.Items) && i < len(grads.Items) && i < len(opt.Moments) {
+		p := ps.Items[i]
+		m_entry := opt.Moments[i]
+		g := grads.Items[i].Data
+		var wd f32 = opt.WeightDecay
+		if p.NoDecay == 1 {
 			wd = 0.0
 		}
-		_ = gpu.adamw_step(p.data, m_entry.m, m_entry.v, g, lr, wd, opt.beta1, opt.beta2, opt.eps, bc1, bc2, clip_scale)
+		_ = gpu.adamw_step(p.Data, m_entry.m, m_entry.v, g, lr, wd, opt.Beta1, opt.Beta2, opt.Eps, bc1, bc2, clip_scale)
 		i++
 	}
 	return gnorm
@@ -152,7 +152,7 @@ func adamw_step(gpu GPU, mut opt AdamW, mut ps ParamStore, grads GradStore, lr f
 // ---- 3. Simple SGD Optimizer (Useful for Small MLPs & Unit Tests) ----
 
 // Executes one plain Stochastic Gradient Descent step (`w -= lr * g`) with optional global L2 clipping.
-func sgd_step(mut ps ParamStore, grads GradStore, lr f32, grad_clip f32) f32 {
+func SgdStep(mut ps ParamStore, grads GradStore, lr f32, grad_clip f32) f32 {
 	nn_check_grads("sgd_step", ps, grads)
 	gnorm := grad_norm(grads)
 	var clip_scale f32 = 1.0
@@ -160,17 +160,17 @@ func sgd_step(mut ps ParamStore, grads GradStore, lr f32, grad_clip f32) f32 {
 		clip_scale = grad_clip / gnorm
 	}
 	var i i64 = 0
-	for i < len(ps.items) && i < len(grads.items) {
-		var entry ParamEntry = ps.items[i]
-		g := grads.items[i].data
-		with mut w := entry.data {
+	for i < len(ps.Items) && i < len(grads.Items) {
+		var entry ParamEntry = ps.Items[i]
+		g := grads.Items[i].Data
+		with mut w := entry.Data {
 			var j i64 = 0
 			for j < len(w) && j < len(g) {
 				w[j] = w[j] - lr * g[j] * clip_scale
 				j++
 			}
 		}
-		with mut items := ps.items {
+		with mut items := ps.Items {
 			items[i] = entry
 		}
 		i++
@@ -195,11 +195,11 @@ func nn_append_u64_le(mut buf []u8, v i64) {
 }
 
 // Returns a deterministic SHA-256 hex digest over all parameter weights in `ps` (for reproducibility verification).
-func params_sha256(ps ParamStore) str {
+func ParamsSha256(ps ParamStore) str {
 	var buf []u8 = make([]u8, 0)
 	var i i64 = 0
-	for i < len(ps.items) {
-		w := ps.items[i].data
+	for i < len(ps.Items) {
+		w := ps.Items[i].Data
 		var j i64 = 0
 		for j < len(w) {
 			nn_append_u32_le(mut buf, f32_to_bits(w[j]))
@@ -211,30 +211,30 @@ func params_sha256(ps ParamStore) str {
 }
 
 // Exports ALL parameters in `ps` to a standard HuggingFace `.safetensors` F32 file (loadable by Aion & PyTorch!).
-func params_save_safetensors(dir Dir, rel_path str, ps ParamStore) bool {
+func ParamsSaveSafetensors(dir Dir, rel_path str, ps ParamStore) bool {
 	var hdr str = "{"
 	var payload []u8 = make([]u8, 0)
 	var cur_off i64 = 0
 	var i i64 = 0
-	for i < len(ps.items) {
-		p := ps.items[i]
+	for i < len(ps.Items) {
+		p := ps.Items[i]
 		start := cur_off
 		var j i64 = 0
-		for j < len(p.data) {
-			nn_append_u32_le(mut payload, f32_to_bits(p.data[j]))
+		for j < len(p.Data) {
+			nn_append_u32_le(mut payload, f32_to_bits(p.Data[j]))
 			j++
 		}
-		cur_off = cur_off + len(p.data) * 4
+		cur_off = cur_off + len(p.Data) * 4
 		if i > 0 {
 			hdr = hdr + ","
 		}
 		var shape_s str = ""
-		if p.rows == 1 && p.no_decay == 1 {
-			shape_s = "[" + i64_to_str(p.cols) + "]"
+		if p.Rows == 1 && p.NoDecay == 1 {
+			shape_s = "[" + i64_to_str(p.Cols) + "]"
 		} else {
-			shape_s = "[" + i64_to_str(p.rows) + "," + i64_to_str(p.cols) + "]"
+			shape_s = "[" + i64_to_str(p.Rows) + "," + i64_to_str(p.Cols) + "]"
 		}
-		hdr = hdr + "\"" + p.name + "\":{\"dtype\":\"F32\",\"shape\":" + shape_s +
+		hdr = hdr + "\"" + p.Name + "\":{\"dtype\":\"F32\",\"shape\":" + shape_s +
 			",\"data_offsets\":[" + i64_to_str(start) + "," + i64_to_str(cur_off) + "]}"
 		i++
 	}
@@ -259,7 +259,7 @@ func params_save_safetensors(dir Dir, rel_path str, ps ParamStore) bool {
 
 // Proven guard validating that a gradient-accumulation micro-step count is strictly positive
 // and computing the effective global batch size `micro_batch * accum_steps`.
-func nn_effective_batch(micro_batch i64, accum_steps i64) i64
+func NnEffectiveBatch(micro_batch i64, accum_steps i64) i64
 	requires micro_batch > 0 && accum_steps > 0
 	ensures  result >= 1 && result == micro_batch * accum_steps
 {
@@ -267,61 +267,61 @@ func nn_effective_batch(micro_batch i64, accum_steps i64) i64
 }
 
 // Allocates a zero-filled `GradStore` matching every parameter shape in `ps`,
-// ready to accumulate gradients across multiple micro-batches before calling `adamw_step`.
-func new_zero_grads(ps ParamStore) GradStore {
+// ready to accumulate gradients across multiple micro-batches before calling `AdamWStep`.
+func NewZeroGrads(ps ParamStore) GradStore {
 	var items []GradBuf = make([]GradBuf, 0)
 	var i i64 = 0
-	for i < len(ps.items) {
-		n := len(ps.items[i].data)
-		push(mut items, GradBuf{data: make([]f32, n), has_grad: 0})
+	for i < len(ps.Items) {
+		n := len(ps.Items[i].Data)
+		push(mut items, GradBuf{Data: make([]f32, n), HasGrad: 0})
 		i++
 	}
-	return GradStore{items: items}
+	return GradStore{Items: items}
 }
 
 // Adds all gradient elements from `g` into accumulator `acc` in-place (`acc += g`).
-// Call once per micro-batch, then divide by `accum_steps` via `grads_scale` before `adamw_step`.
-func grads_accumulate(mut acc GradStore, g GradStore) {
-	if len(acc.items) != len(g.items) {
-		assert(false, "grads_accumulate: " + i64_to_str(len(acc.items)) + " gradients and " + i64_to_str(len(g.items)) + " gradients do not match")
+// Call once per micro-batch, then divide by `accum_steps` via `GradsScale` before `AdamWStep`.
+func GradsAccumulate(mut acc GradStore, g GradStore) {
+	if len(acc.Items) != len(g.Items) {
+		assert(false, "grads_accumulate: " + i64_to_str(len(acc.Items)) + " gradients and " + i64_to_str(len(g.Items)) + " gradients do not match")
 	}
 	var i i64 = 0
-	for i < len(acc.items) && i < len(g.items) {
-		var entry GradBuf = acc.items[i]
-		src := g.items[i].data
-		if len(src) != len(entry.data) {
-			assert(false, "grads_accumulate: shape mismatch: gradient " + i64_to_str(i) + " has " + i64_to_str(len(entry.data)) + " and " + i64_to_str(len(src)) + " values")
+	for i < len(acc.Items) && i < len(g.Items) {
+		var entry GradBuf = acc.Items[i]
+		src := g.Items[i].Data
+		if len(src) != len(entry.Data) {
+			assert(false, "grads_accumulate: shape mismatch: gradient " + i64_to_str(i) + " has " + i64_to_str(len(entry.Data)) + " and " + i64_to_str(len(src)) + " values")
 		}
-		with mut dst := entry.data {
+		with mut dst := entry.Data {
 			var j i64 = 0
 			for j < len(dst) && j < len(src) {
 				dst[j] = dst[j] + src[j]
 				j++
 			}
 		}
-		if g.items[i].has_grad == 1 {
-			entry.has_grad = 1
+		if g.Items[i].HasGrad == 1 {
+			entry.HasGrad = 1
 		}
-		with mut items := acc.items {
+		with mut items := acc.Items {
 			items[i] = entry
 		}
 		i++
 	}
 }
 
-// Multiplies every accumulated gradient in `acc` by `scale` (e.g. `1.0 / f32(accum_steps)`).
-func grads_scale(mut acc GradStore, scale f32) {
+// Multiplies every accumulated gradient in `acc` by `Scale` (e.g. `1.0 / f32(accum_steps)`).
+func GradsScale(mut acc GradStore, scale f32) {
 	var i i64 = 0
-	for i < len(acc.items) {
-		var entry GradBuf = acc.items[i]
-		with mut dst := entry.data {
+	for i < len(acc.Items) {
+		var entry GradBuf = acc.Items[i]
+		with mut dst := entry.Data {
 			var j i64 = 0
 			for j < len(dst) {
 				dst[j] = dst[j] * scale
 				j++
 			}
 		}
-		with mut items := acc.items {
+		with mut items := acc.Items {
 			items[i] = entry
 		}
 		i++
@@ -334,7 +334,7 @@ func grads_scale(mut acc GradStore, scale f32) {
 
 // Proven byte-size calculator for one checkpoint parameter block:
 // 8-byte element count + 3 arrays (weight, AdamW `m`, AdamW `v`) x 4 bytes/f32 = 8 + 12*numel.
-func nn_ckpt_param_bytes(numel i64) i64
+func NnCkptParamBytes(numel i64) i64
 	requires numel >= 0
 	ensures  result >= 8 && result == 8 + 12 * numel
 {
@@ -376,7 +376,7 @@ func nn_read_u64_le(buf []u8, off i64) i64 {
 
 // Encodes full training state (`ps` weights + `opt` step & AdamW `m`/`v` + `rng_state`)
 // into a self-contained deterministic binary buffer with magic header `AIONCKP1`.
-func checkpoint_encode_bytes(ps ParamStore, opt AdamW, rng_state i64) []u8 {
+func CheckpointEncodeBytes(ps ParamStore, opt AdamW, rng_state i64) []u8 {
 	var out []u8 = make([]u8, 0)
 	// 8-byte magic: "AIONCKP1"
 	magic := str_to_bytes("AIONCKP1")
@@ -386,16 +386,16 @@ func checkpoint_encode_bytes(ps ParamStore, opt AdamW, rng_state i64) []u8 {
 		mi++
 	}
 	// Header metadata: step, rng_state, n_params (3 x 8 = 24 bytes)
-	nn_append_u64_le(mut out, opt.step)
+	nn_append_u64_le(mut out, opt.Step)
 	nn_append_u64_le(mut out, rng_state)
-	n_params := len(ps.items)
+	n_params := len(ps.Items)
 	nn_append_u64_le(mut out, n_params)
 
 	var i i64 = 0
-	for i < n_params && i < len(opt.moments) {
-		w := ps.items[i].data
-		m := opt.moments[i].m
-		v := opt.moments[i].v
+	for i < n_params && i < len(opt.Moments) {
+		w := ps.Items[i].Data
+		m := opt.Moments[i].m
+		v := opt.Moments[i].v
 		n := len(w)
 		nn_append_u64_le(mut out, n)
 		var j i64 = 0
@@ -420,7 +420,7 @@ func checkpoint_encode_bytes(ps ParamStore, opt AdamW, rng_state i64) []u8 {
 
 // Restores full training state (`ps` weights, `opt` step & AdamW `m`/`v`) from an `AIONCKP1`
 // binary buffer. Returns `(restored_rng_state, ok)`.
-func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, bool) {
+func CheckpointDecodeBytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, bool) {
 	total := len(raw)
 	if total < 32 {
 		return 0, false
@@ -437,7 +437,7 @@ func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, b
 	step := nn_read_u64_le(raw, 8)
 	rng_state := nn_read_u64_le(raw, 16)
 	n_params := nn_read_u64_le(raw, 24)
-	if n_params != len(ps.items) || n_params != len(opt.moments) {
+	if n_params != len(ps.Items) || n_params != len(opt.Moments) {
 		return 0, false
 	}
 
@@ -454,10 +454,10 @@ func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, b
 		if n < 0 {
 			return 0, false
 		}
-		if n != len(ps.items[i].data) {
+		if n != len(ps.Items[i].Data) {
 			return 0, false
 		}
-		need := nn_ckpt_param_bytes(n)
+		need := NnCkptParamBytes(n)
 		if need < 0 {
 			return 0, false
 		}
@@ -466,8 +466,8 @@ func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, b
 		}
 		off = off + 8
 
-		var p_entry ParamEntry = ps.items[i]
-		with mut wd := p_entry.data {
+		var p_entry ParamEntry = ps.Items[i]
+		with mut wd := p_entry.Data {
 			var j i64 = 0
 			for j < n {
 				wd[j] = f32_from_bits(nn_read_u32_le(raw, off))
@@ -475,11 +475,11 @@ func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, b
 				j++
 			}
 		}
-		with mut pitems := ps.items {
+		with mut pitems := ps.Items {
 			pitems[i] = p_entry
 		}
 
-		var m_entry MomentBuf = opt.moments[i]
+		var m_entry MomentBuf = opt.Moments[i]
 		with mut md := m_entry.m {
 			var j i64 = 0
 			for j < n {
@@ -496,27 +496,27 @@ func checkpoint_decode_bytes(raw []u8, mut ps ParamStore, mut opt AdamW) (i64, b
 				j++
 			}
 		}
-		with mut moms := opt.moments {
+		with mut moms := opt.Moments {
 			moms[i] = m_entry
 		}
 		i++
 	}
-	opt.step = step
+	opt.Step = step
 	return rng_state, true
 }
 
 // Writes a full resumable training checkpoint (`AIONCKP1`: weights + AdamW state + RNG) to disk.
-func checkpoint_save(dir Dir, rel_path str, ps ParamStore, opt AdamW, rng_state i64) bool {
-	buf := checkpoint_encode_bytes(ps, opt, rng_state)
+func CheckpointSave(dir Dir, rel_path str, ps ParamStore, opt AdamW, rng_state i64) bool {
+	buf := CheckpointEncodeBytes(ps, opt, rng_state)
 	return dir.write_bytes(rel_path, buf) == 0
 }
 
 // Loads a full resumable training checkpoint (`AIONCKP1`) from disk into `ps` and `opt`.
 // Returns `(restored_rng_state, ok)`.
-func checkpoint_load(dir Dir, rel_path str, mut ps ParamStore, mut opt AdamW) (i64, bool) {
+func CheckpointLoad(dir Dir, rel_path str, mut ps ParamStore, mut opt AdamW) (i64, bool) {
 	raw := dir.read_bytes(rel_path)
 	if len(raw) < 32 {
 		return 0, false
 	}
-	return checkpoint_decode_bytes(raw, mut ps, mut opt)
+	return CheckpointDecodeBytes(raw, mut ps, mut opt)
 }

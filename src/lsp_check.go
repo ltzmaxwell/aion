@@ -20,7 +20,18 @@ func lowerUnit(f *File) *Diagnostic {
 	if f != nil && f.DeriveDiag != nil {
 		return f.DeriveDiag
 	}
+	apartFromOuterNames(f)
+	markOwnPackage(f)
 	if d := injectPrelude(f); d != nil {
+		return d
+	}
+	if d := checkTypesApartFromPackages(f); d != nil {
+		return d
+	}
+	if d := checkPrivateUses(f); d != nil {
+		return d
+	}
+	if d := checkMethodHomes(f); d != nil {
 		return d
 	}
 	if d := resolveConsts(f); d != nil {

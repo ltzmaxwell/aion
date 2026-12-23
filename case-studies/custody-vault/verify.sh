@@ -70,17 +70,17 @@ import json, subprocess, sys
 
 aionc, src_path, dst_path = sys.argv[1], sys.argv[2], sys.argv[3]
 src = open(src_path).read()
-# Strip loop invariants from count_funded_accounts to simulate an unannotated AI draft.
+# Strip loop invariants from CountFundedAccounts to simulate an unannotated AI draft.
 target = """    for i < n
         invariant i >= 0 && i <= n
         invariant count >= 0 && count <= i
     {"""
 replacement = """    for i < n {"""
-assert target in src, "expected loop invariants in count_funded_accounts"
+assert target in src, "expected loop invariants in CountFundedAccounts"
 open(dst_path, "w").write(src.replace(target, replacement, 1))
 
 p = subprocess.run(
-    [aionc, "prove-assist", "--fn", "count_funded_accounts", "--json", dst_path],
+    [aionc, "prove-assist", "--fn", "CountFundedAccounts", "--json", dst_path],
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
 )
 if p.returncode != 0:
@@ -208,7 +208,7 @@ else:
     print(f"  PASS exported {len(smt_files)} .smt2 files (stock z3 not on PATH)")
 
 lean_text = open(lean_path).read()
-for want in ("def clamp_withdrawal", "theorem clamp_withdrawal_spec", "def net_after_fee", "theorem net_after_fee_spec", "theorem InstitutionalPolicy_fee_spec"):
+for want in ("def clamp_withdrawal", "theorem clamp_withdrawal_spec", "def NetAfterFee", "theorem NetAfterFee_spec", "theorem InstitutionalPolicy_fee_spec"):
     assert want in lean_text, f"Lean export missing {want}"
 manifest_path = os.path.splitext(lean_path)[0] + ".lean-manifest.json"
 manifest = json.load(open(manifest_path))

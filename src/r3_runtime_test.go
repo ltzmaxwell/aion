@@ -618,8 +618,8 @@ func TestR3T14SameCInAnyFolder(t *testing.T) {
 	gen := func(root string, abs bool) string {
 		for name, text := range map[string]string{
 			"aion.mod":     "module demo\naion 1.0\n",
-			"main.ao":      "package main\nimport \"demo/core\"\nfunc main() i64 { xs := make([]i64, 2) return core.pick(xs, 5) }\n",
-			"core/core.ao": "package core\nfunc at(xs []i64, i i64) i64 { return xs[i] }\nfunc pick(xs []i64, i i64) i64 { f := func() i64 { return at(xs, i) } return f() }\n",
+			"main.ao":      "package main\nimport \"demo/core\"\nfunc main() i64 { xs := make([]i64, 2) return core.Pick(xs, 5) }\n",
+			"core/core.ao": "package core\nfunc at(xs []i64, i i64) i64 { return xs[i] }\nfunc Pick(xs []i64, i i64) i64 { f := func() i64 { return at(xs, i) } return f() }\n",
 		} {
 			p := filepath.Join(root, name)
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

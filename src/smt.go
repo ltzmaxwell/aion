@@ -78,8 +78,8 @@ func smtLin(L lin) string {
 	return "(+ " + strings.Join(terms, " ") + ")"
 }
 
-func smtCons(c cons) string {
-	lhs := smtLinExpanded(c.L)
+func (w *smtText) cons(c cons) string {
+	lhs := w.add(w.lin(c.L))
 	switch c.op {
 	case ">=":
 		return fmt.Sprintf("(>= %s 0)", lhs)
@@ -114,8 +114,10 @@ func collectVarsFromCons(bx box, facts []cons, target cons) []string {
 	return out
 }
 
-func buildSMTQuery(bx box, facts []cons, target cons) string {
+// buildSMTQuery returns ok=false when the question is too large to write out.
+func buildSMTQuery(bx box, facts []cons, target cons) (query string, ok bool) {
 	var b strings.Builder
+	w := &smtText{}
 	if hasAnyNIA(bx, facts, target) {
 		b.WriteString("(set-logic QF_NIA)\n")
 	} else {
@@ -133,7 +135,7 @@ func buildSMTQuery(bx box, facts []cons, target cons) string {
 	sort.Strings(bxKeys)
 	for _, v := range bxKeys {
 		iv := bx[v]
-		sv := smtExpandVar(v)
+		sv := w.expandVar(v)
 		if !iv.loInf {
 			fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
 		}
@@ -143,13 +145,13 @@ func buildSMTQuery(bx box, facts []cons, target cons) string {
 	}
 	// Relational facts
 	for _, f := range facts {
-		fmt.Fprintf(&b, "(assert %s)\n", smtCons(f))
+		fmt.Fprintf(&b, "(assert %s)\n", w.cons(f))
 	}
 	// Negated goal: unsat => proven, sat => counterexample
-	fmt.Fprintf(&b, "(assert (not %s))\n", smtCons(target))
+	fmt.Fprintf(&b, "(assert (not %s))\n", w.cons(target))
 	b.WriteString("(check-sat)\n")
 	b.WriteString("(get-model)\n")
-	return b.String()
+	return b.String(), !w.tooLarge
 }
 
 // Each stage is limited by work done, so a busy machine gives the same answer as an idle one.
@@ -195,7 +197,11 @@ func checkWithZ3(ctx context.Context, bx box, facts []cons, target cons) (proven
 	if z3 == "" {
 		return false, false, nil, false, nil
 	}
-	answer, out, err := askZ3(ctx, z3, buildSMTQuery(bx, facts, target))
+	query, ok := buildSMTQuery(bx, facts, target)
+	if !ok {
+		return false, false, nil, false, nil
+	}
+	answer, out, err := askZ3(ctx, z3, query)
 	switch answer {
 	case "unsat":
 		return true, false, nil, true, nil
@@ -341,8 +347,12 @@ func emitSMT(f *File) (string, error) {
 	return b.String(), nil
 }
 
+// clauseNotTranslated is a free boolean: the answer stays "sat", so nothing is claimed.
+const clauseNotTranslated = "; this clause has no translation\n(declare-const |clause not translated| Bool)\n(assert (not |clause not translated|))\n"
+
 func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[string]lin) string {
 	var b strings.Builder
+	w := &smtText{}
 	seen := map[string]bool{}
 	for v := range rp.bx {
 		if at, ok := lookupNIAAtom(v); ok {
@@ -376,7 +386,7 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 	sort.Strings(bxKeys)
 	for _, v := range bxKeys {
 		iv := rp.bx[v]
-		sv := smtExpandVar(v)
+		sv := w.expandVar(v)
 		if !iv.loInf {
 			fmt.Fprintf(&b, "(assert (>= %s %s))\n", sv, smtInt(iv.lo))
 		}
@@ -385,56 +395,66 @@ func collectSMTVarsAndAsserts(fn *FnDecl, rp retPath, ensuresExpr Expr, env map[
 		}
 	}
 	for _, f := range rp.facts {
-		fmt.Fprintf(&b, "(assert %s)\n", smtCons(f))
+		fmt.Fprintf(&b, "(assert %s)\n", w.cons(f))
 	}
 	if cs, ok := constraints(ensuresExpr, env); ok && len(cs) > 0 {
 		if len(cs) == 1 {
-			fmt.Fprintf(&b, "(assert (not %s))\n", smtCons(cs[0]))
+			fmt.Fprintf(&b, "(assert (not %s))\n", w.cons(cs[0]))
 		} else {
 			parts := make([]string, len(cs))
 			for i, c := range cs {
-				parts[i] = smtCons(c)
+				parts[i] = w.cons(c)
 			}
 			fmt.Fprintf(&b, "(assert (not (and %s)))\n", strings.Join(parts, " "))
 		}
 	} else {
-		goal, ok := smtGoal(ensuresExpr, env)
-		if !ok {
-			// A free boolean keeps the answer "sat": nothing is claimed about this clause.
-			b.WriteString("; this clause has no translation\n(declare-const |clause not translated| Bool)\n")
-			goal = "|clause not translated|"
+		goal, ok := w.goal(ensuresExpr, env)
+		if ok {
+			fmt.Fprintf(&b, "(assert (not %s))\n", goal)
+		} else {
+			b.WriteString(clauseNotTranslated)
 		}
-		fmt.Fprintf(&b, "(assert (not %s))\n", goal)
+	}
+	if w.tooLarge {
+		return clauseNotTranslated
 	}
 	return b.String()
 }
 
 func smtBoolContract(e Expr, env map[string]lin) string {
+	w := &smtText{}
+	if s := w.boolContract(e, env); !w.tooLarge {
+		return s
+	}
+	return "(too large to show)"
+}
+
+func (w *smtText) boolContract(e Expr, env map[string]lin) string {
 	if b, ok := e.(*BinaryExpr); ok {
 		if b.Op == "&&" {
-			return fmt.Sprintf("(and %s %s)", smtBoolContract(b.Left, env), smtBoolContract(b.Right, env))
+			return fmt.Sprintf("(and %s %s)", w.boolContract(b.Left, env), w.boolContract(b.Right, env))
 		}
 		if b.Op == "||" {
-			return fmt.Sprintf("(or %s %s)", smtBoolContract(b.Left, env), smtBoolContract(b.Right, env))
+			return fmt.Sprintf("(or %s %s)", w.boolContract(b.Left, env), w.boolContract(b.Right, env))
 		}
 	}
 	if u, ok := e.(*UnaryExpr); ok && u.Op == "!" {
-		return fmt.Sprintf("(not %s)", smtBoolContract(u.X, env))
+		return fmt.Sprintf("(not %s)", w.boolContract(u.X, env))
 	}
 	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
 		if len(cs) == 1 {
-			return smtCons(cs[0])
+			return w.cons(cs[0])
 		}
 		parts := make([]string, len(cs))
 		for i, c := range cs {
-			parts[i] = smtCons(c)
+			parts[i] = w.cons(c)
 		}
 		return "(and " + strings.Join(parts, " ") + ")"
 	}
 	return smtExprFromAST(e)
 }
 
-// smtGoalVars collects the variables that smtGoal writes for e.
+// smtGoalVars collects the variables that goal writes for e.
 func smtGoalVars(e Expr, env map[string]lin, out map[string]bool) {
 	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
 		for _, c := range cs {
@@ -451,12 +471,12 @@ func smtGoalVars(e Expr, env map[string]lin, out map[string]bool) {
 	}
 }
 
-// smtGoal translates a clause exactly, or reports that it cannot.
-func smtGoal(e Expr, env map[string]lin) (string, bool) {
+// goal translates a clause exactly, or reports that it cannot.
+func (w *smtText) goal(e Expr, env map[string]lin) (string, bool) {
 	if cs, ok := constraints(e, env); ok && len(cs) > 0 {
 		parts := make([]string, len(cs))
 		for i, c := range cs {
-			parts[i] = smtCons(c)
+			parts[i] = w.cons(c)
 		}
 		if len(parts) == 1 {
 			return parts[0], true
@@ -466,7 +486,7 @@ func smtGoal(e Expr, env map[string]lin) (string, bool) {
 	switch x := e.(type) {
 	case *UnaryExpr:
 		if x.Op == "!" {
-			g, ok := smtGoal(x.X, env)
+			g, ok := w.goal(x.X, env)
 			return "(not " + g + ")", ok
 		}
 	case *BinaryExpr:
@@ -474,8 +494,8 @@ func smtGoal(e Expr, env map[string]lin) (string, bool) {
 		if op == "" {
 			return "", false
 		}
-		l, okL := smtGoal(x.Left, env)
-		r, okR := smtGoal(x.Right, env)
+		l, okL := w.goal(x.Left, env)
+		r, okR := w.goal(x.Right, env)
 		return fmt.Sprintf("(%s %s %s)", op, l, r), okL && okR
 	}
 	return "", false

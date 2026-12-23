@@ -3,103 +3,103 @@ package http
 func test_request_response_and_chunked() {
     var req_hdrs = make(Map[str, str])
     map_set(mut req_hdrs, "X-Trace", "m69")
-    wire := build_request("POST", "aion.land", "/api/tx?mode=sync", req_hdrs, "{\"ok\":1}")
-    req := parse_request(wire)
-    assert(req.method == "POST", "method")
-    assert(req.path == "/api/tx", "path")
-    assert(map_get(req.query, "mode") == "sync", "query")
-    assert(map_get(req.headers, "X-Trace") == "m69", "header")
-    assert(req.body == "{\"ok\":1}", "body")
+    wire := BuildRequest("POST", "aion.land", "/api/tx?mode=sync", req_hdrs, "{\"ok\":1}")
+    req := ParseRequest(wire)
+    assert(req.Method == "POST", "method")
+    assert(req.Path == "/api/tx", "path")
+    assert(map_get(req.Query, "mode") == "sync", "query")
+    assert(map_get(req.Headers, "X-Trace") == "m69", "header")
+    assert(req.Body == "{\"ok\":1}", "body")
 
     // Chunked transfer roundtrip
-    chunked := encode_chunked("hello chunked aion http!", 7)
-    dec, ok := decode_chunked(chunked)
+    chunked := EncodeChunked("hello chunked aion http!", 7)
+    dec, ok := DecodeChunked(chunked)
     assert(ok && dec == "hello chunked aion http!", "chunked roundtrip")
 
     var resp_hdrs = make(Map[str, str])
     map_set(mut resp_hdrs, "Transfer-Encoding", "chunked")
-    resp_wire := build_response(200, resp_hdrs, chunked)
-    resp := parse_response(resp_wire)
-    assert(resp.status == 200 && resp.reason == "OK", "status + reason")
-    assert(resp.body == "hello chunked aion http!", "response auto-decoded chunked")
-    assert(valid_status_code(resp.status) && !valid_status_code(99), "valid_status_code")
+    resp_wire := BuildResponse(200, resp_hdrs, chunked)
+    resp := ParseResponse(resp_wire)
+    assert(resp.Status == 200 && resp.Reason == "OK", "status + reason")
+    assert(resp.Body == "hello chunked aion http!", "response auto-decoded chunked")
+    assert(valid_status_code(resp.Status) && !valid_status_code(99), "valid_status_code")
 }
 
 func test_router_jsonrpc_and_live_server() {
-    var r Router = router_new()
-    router_handle(mut r, "GET", "/status", func(req Request) Response {
-        return jsonrpc_ok("1", "{\"height\":42,\"chain\":\"aion-1\"}")
+    var r Router = RouterNew()
+    RouterHandle(mut r, "GET", "/status", func(req Request) Response {
+        return JsonrpcOK("1", "{\"height\":42,\"chain\":\"aion-1\"}")
     })
-    router_handle(mut r, "POST", "/broadcast", func(req Request) Response {
-        return jsonrpc_ok("2", "{\"echo\":" + req.body + "}")
+    RouterHandle(mut r, "POST", "/broadcast", func(req Request) Response {
+        return JsonrpcOK("2", "{\"echo\":" + req.Body + "}")
     })
 
     // Router + JSON-RPC 2.0 dispatch checks
-    var req1 Request = parse_request(build_request("GET", "127.0.0.1", "/status", make(Map[str, str]), ""))
-    p1 := router_dispatch(r, req1)
-    assert(p1.status == 200, "GET /status 200")
-    assert(p1.body == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"height\":42,\"chain\":\"aion-1\"}}", "status jsonrpc body")
+    var req1 Request = ParseRequest(BuildRequest("GET", "127.0.0.1", "/status", make(Map[str, str]), ""))
+    p1 := RouterDispatch(r, req1)
+    assert(p1.Status == 200, "GET /status 200")
+    assert(p1.Body == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"height\":42,\"chain\":\"aion-1\"}}", "status jsonrpc body")
 
-    var req2 Request = parse_request(build_request("POST", "127.0.0.1", "/broadcast", make(Map[str, str]), "{\"tx\":99}"))
-    p2 := router_dispatch(r, req2)
-    assert(p2.status == 200 && p2.body == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"echo\":{\"tx\":99}}}", "POST /broadcast body")
+    var req2 Request = ParseRequest(BuildRequest("POST", "127.0.0.1", "/broadcast", make(Map[str, str]), "{\"tx\":99}"))
+    p2 := RouterDispatch(r, req2)
+    assert(p2.Status == 200 && p2.Body == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"echo\":{\"tx\":99}}}", "POST /broadcast body")
 
-    var req3 Request = parse_request(build_request("GET", "127.0.0.1", "/nope", make(Map[str, str]), ""))
-    p3 := router_dispatch(r, req3)
-    assert(p3.status == 404, "unknown path 404")
+    var req3 Request = ParseRequest(BuildRequest("GET", "127.0.0.1", "/nope", make(Map[str, str]), ""))
+    p3 := RouterDispatch(r, req3)
+    assert(p3.Status == 404, "unknown path 404")
 
-    err_resp := jsonrpc_err("3", -32601, "method not found")
-    assert(err_resp.status == 200 && str_find(err_resp.body, "-32601") >= 0, "jsonrpc_err")
+    err_resp := JsonrpcErr("3", -32601, "method not found")
+    assert(err_resp.Status == 200 && str_find(err_resp.Body, "-32601") >= 0, "jsonrpc_err")
 }
 
 func test_router_params_prefix_and_keepalive() {
-    var r Router = router_new()
-    router_handle(mut r, "GET", "/users/:uid/posts/:pid", func(req Request) Response {
-        return text_response(200, route_param(req, "uid") + ":" + route_param(req, "pid"))
+    var r Router = RouterNew()
+    RouterHandle(mut r, "GET", "/users/:uid/posts/:pid", func(req Request) Response {
+        return TextResponse(200, RouteParam(req, "uid") + ":" + RouteParam(req, "pid"))
     })
-    router_handle_prefix(mut r, "GET", "/static/", func(req Request) Response {
-        return text_response(200, "asset:" + req.path)
+    RouterHandlePrefix(mut r, "GET", "/static/", func(req Request) Response {
+        return TextResponse(200, "asset:" + req.Path)
     })
 
-    var q1 Request = parse_request(build_request("GET", "localhost", "/users/alice/posts/99", make(Map[str, str]), ""))
-    p1 := router_dispatch(r, q1)
-    assert(p1.status == 200 && p1.body == "alice:99", "param route: " + p1.body)
+    var q1 Request = ParseRequest(BuildRequest("GET", "localhost", "/users/alice/posts/99", make(Map[str, str]), ""))
+    p1 := RouterDispatch(r, q1)
+    assert(p1.Status == 200 && p1.Body == "alice:99", "param route: " + p1.Body)
 
-    var q2 Request = parse_request(build_request("GET", "localhost", "/static/js/app.js", make(Map[str, str]), ""))
-    p2 := router_dispatch(r, q2)
-    assert(p2.status == 200 && p2.body == "asset:/static/js/app.js", "prefix route")
+    var q2 Request = ParseRequest(BuildRequest("GET", "localhost", "/static/js/app.js", make(Map[str, str]), ""))
+    p2 := RouterDispatch(r, q2)
+    assert(p2.Status == 200 && p2.Body == "asset:/static/js/app.js", "prefix route")
 
     var ka_raw str = "GET /static/x HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"
-    var q_ka Request = parse_request(ka_raw)
-    assert(should_keep_alive(q_ka), "HTTP/1.1 keep-alive honored")
+    var q_ka Request = ParseRequest(ka_raw)
+    assert(ShouldKeepAlive(q_ka), "HTTP/1.1 keep-alive honored")
     var ch = make(Map[str, str])
     map_set(mut ch, "Connection", "close")
-    var q3 Request = parse_request(build_request("GET", "localhost", "/static/x", ch, ""))
-    assert(!should_keep_alive(q3), "Connection: close honored")
+    var q3 Request = ParseRequest(BuildRequest("GET", "localhost", "/static/x", ch, ""))
+    assert(!ShouldKeepAlive(q3), "Connection: close honored")
 }
 
 func test_status_text_table() {
-    assert(status_text(201) == "201 Created" && status_text(302) == "302 Found", "2xx and 3xx")
-    assert(status_text(403) == "403 Forbidden" && status_text(503) == "503 Service Unavailable", "4xx and 5xx")
-    assert(status_text(299) == "299 Unknown", "an unregistered code keeps its number")
-    assert(status_text(0) == "500 Internal Server Error" && status_text(1000) == "500 Internal Server Error", "not a status")
+    assert(StatusText(201) == "201 Created" && StatusText(302) == "302 Found", "2xx and 3xx")
+    assert(StatusText(403) == "403 Forbidden" && StatusText(503) == "503 Service Unavailable", "4xx and 5xx")
+    assert(StatusText(299) == "299 Unknown", "an unregistered code keeps its number")
+    assert(StatusText(0) == "500 Internal Server Error" && StatusText(1000) == "500 Internal Server Error", "not a status")
     var none = make(Map[str, str])
-    assert(str_find(build_response(201, none, "x"), "HTTP/1.1 201 Created\r\n") == 0, "status line")
+    assert(str_find(BuildResponse(201, none, "x"), "HTTP/1.1 201 Created\r\n") == 0, "status line")
 }
 
 func request_status(raw str) i64 {
-    _, st := parse_request_checked(raw)
+    _, st := ParseRequestChecked(raw)
     return st
 }
 
 func test_request_body_is_exactly_its_length() {
     post := "POST /len HTTP/1.1\r\nHost: a\r\n"
-    r1, s1 := parse_request_checked(post + "content-length: 2\r\n\r\nhiGET /admin HTTP/1.1\r\n\r\n")
-    assert(s1 == 0 && r1.body == "hi", "the next request is not part of the body")
-    r2 := parse_request(post + "Content-Length: 2\r\n\r\nhiGET /admin HTTP/1.1\r\n\r\n")
-    assert(r2.body == "hi" && r2.path == "/len", "parse_request too")
-    r3, s3 := parse_request_checked(post + "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\nrest")
-    assert(s3 == 0 && r3.body == "hi", "chunked request")
+    r1, s1 := ParseRequestChecked(post + "content-length: 2\r\n\r\nhiGET /admin HTTP/1.1\r\n\r\n")
+    assert(s1 == 0 && r1.Body == "hi", "the next request is not part of the body")
+    r2 := ParseRequest(post + "Content-Length: 2\r\n\r\nhiGET /admin HTTP/1.1\r\n\r\n")
+    assert(r2.Body == "hi" && r2.Path == "/len", "parse_request too")
+    r3, s3 := ParseRequestChecked(post + "Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\nrest")
+    assert(s3 == 0 && r3.Body == "hi", "chunked request")
     assert(request_status(post + "Content-Length: 5\r\n\r\nhi") == 400, "cut-off body")
     assert(request_status(post + "Content-Length: 5\r\nContent-Length: 2\r\n\r\nhi") == 400, "two lengths")
     assert(request_status(post + "Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n") == 400, "length and chunked")
@@ -114,17 +114,17 @@ func test_request_body_is_exactly_its_length() {
 
 func test_framer_handles_split_and_pipelined_input() {
     wire := "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPOST /b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nde\r\n1\r\nf\r\n0\r\nT: v\r\n\r\n"
-    var f HttpFramer = request_framer(100)
+    var f HttpFramer = RequestFramer(100)
     var got str = ""
     var i i64 = 0
     for i < len(wire) {
-        f.feed_str(str_slice(wire, i, i + 1))
-        r := f.advance(false)
+        f.FeedStr(str_slice(wire, i, i + 1))
+        r := f.Advance(false)
         assert(r == 0 || r == 1, "no error")
         if r == 1 {
-            q := f.request()
-            got = got + q.path + "=" + q.body + ";"
-            f.next()
+            q := f.Request()
+            got = got + q.Path + "=" + q.Body + ";"
+            f.Next()
         }
         i++
     }
@@ -132,8 +132,8 @@ func test_framer_handles_split_and_pipelined_input() {
 }
 
 func response_fails(raw str) bool {
-    _, ok := parse_response_checked(raw, false)
-    return !ok && parse_response(raw).status == 0
+    _, ok := ParseResponseChecked(raw, false)
+    return !ok && ParseResponse(raw).Status == 0
 }
 
 func test_hostile_responses_are_errors() {
@@ -148,29 +148,29 @@ func test_hostile_responses_are_errors() {
     assert(response_fails(te + "3\r\nabc\r\n"), "no last chunk")
     assert(response_fails(ok + "Content-Length: 100\r\n\r\nabc"), "short body")
     assert(response_fails("HTTP/1.1 20x OK\r\n\r\n") && response_fails("hello\r\n\r\n"), "status line")
-    r := parse_response(ok + "transfer-encoding: Chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")
-    assert(r.status == 200 && r.body == "abc", "header names ignore case")
-    c := parse_response("HTTP/1.1 100 Continue\r\n\r\n" + ok + "\r\nrest")
-    assert(c.status == 200 && c.body == "rest", "interim response skipped")
-    h, hok := parse_response_checked(ok + "Content-Length: 9\r\n\r\n", true)
-    assert(hok && h.body == "", "answer to HEAD has no body")
+    r := ParseResponse(ok + "transfer-encoding: Chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")
+    assert(r.Status == 200 && r.Body == "abc", "header names ignore case")
+    c := ParseResponse("HTTP/1.1 100 Continue\r\n\r\n" + ok + "\r\nrest")
+    assert(c.Status == 200 && c.Body == "rest", "interim response skipped")
+    h, hok := ParseResponseChecked(ok + "Content-Length: 9\r\n\r\n", true)
+    assert(hok && h.Body == "", "answer to HEAD has no body")
 }
 
 func test_headers_cannot_inject_lines() {
     var h = make(Map[str, str])
     map_set(mut h, "X-A", "1\r\nX-Evil: 1")
     map_set(mut h, "Bad Name\r\nX", "1")
-    w := build_request("GET", "h", "/", h, "")
+    w := BuildRequest("GET", "h", "/", h, "")
     assert(str_find(w, "X-A: 1  X-Evil: 1\r\n") > 0 && str_find(w, "Bad Name") < 0, "value kept on one line, bad name left out")
-    assert(build_request("GET", "h", "/x HTTP/1.1\r\nX-Evil: 1\r\nA:", h, "") == "", "target with a line break")
-    assert(build_request("GET", "h\r\nX: 1", "/", h, "") == "" && build_request("G T", "h", "/", h, "") == "", "host, method")
-    assert(str_find(build_response(200, h, ""), "\r\nX-Evil") < 0, "response")
+    assert(BuildRequest("GET", "h", "/x HTTP/1.1\r\nX-Evil: 1\r\nA:", h, "") == "", "target with a line break")
+    assert(BuildRequest("GET", "h\r\nX: 1", "/", h, "") == "" && BuildRequest("G T", "h", "/", h, "") == "", "host, method")
+    assert(str_find(BuildResponse(200, h, ""), "\r\nX-Evil") < 0, "response")
     var q = make(Map[str, str])
     map_set(mut q, "content-length", "0")
-    assert(str_find(build_response(200, q, ""), "Content-Length") < 0, "no second length header")
-    assert(header(q, "Content-Length") == "0" && !has_header(q, "Content"), "header lookup")
-    e := jsonrpc_err("1", -1, "bad \"x\"\n")
-    assert(str_find(e.body, "\"bad \\\"x\\\"\\u000a\"") > 0, "message is escaped: " + e.body)
+    assert(str_find(BuildResponse(200, q, ""), "Content-Length") < 0, "no second length header")
+    assert(Header(q, "Content-Length") == "0" && !HasHeader(q, "Content"), "header lookup")
+    e := JsonrpcErr("1", -1, "bad \"x\"\n")
+    assert(str_find(e.Body, "\"bad \\\"x\\\"\\u000a\"") > 0, "message is escaped: " + e.Body)
 }
 
 // split_everywhere reads raw in two parts, cut at every place, and returns the status when all
@@ -179,13 +179,13 @@ func split_everywhere(raw str, is_response bool) i64 {
     var want i64 = -2
     var cut i64 = 0
     for cut < len(raw) {
-        var f HttpFramer = request_framer(100)
+        var f HttpFramer = RequestFramer(100)
         f.is_response = is_response
-        f.feed_str(str_slice(raw, 0, cut))
-        var r i64 = f.advance(false)
+        f.FeedStr(str_slice(raw, 0, cut))
+        var r i64 = f.Advance(false)
         if r == 0 {
-            f.feed_str(str_slice(raw, cut, len(raw)))
-            r = f.advance(true)
+            f.FeedStr(str_slice(raw, cut, len(raw)))
+            r = f.Advance(true)
         }
         if want == -2 {
             want = r
@@ -226,18 +226,18 @@ func test_chunk_lines() {
 
 func test_repeated_headers() {
     get := "GET / HTTP/1.1\r\nHost: a\r\n"
-    r, st := parse_request_checked(get + "Connection: close\r\nconnection: Upgrade\r\nX-A: 1\r\nx-a: 2\r\nCookie: a=1\r\nCookie: b=2\r\n\r\n")
-    assert(st == 0 && header(r.headers, "Connection") == "close, Upgrade" && header(r.headers, "X-A") == "1, 2", "joined")
-    assert(!should_keep_alive(r) && header(r.headers, "Cookie") == "a=1; b=2", "both lines count")
+    r, st := ParseRequestChecked(get + "Connection: close\r\nconnection: Upgrade\r\nX-A: 1\r\nx-a: 2\r\nCookie: a=1\r\nCookie: b=2\r\n\r\n")
+    assert(st == 0 && Header(r.Headers, "Connection") == "close, Upgrade" && Header(r.Headers, "X-A") == "1, 2", "joined")
+    assert(!ShouldKeepAlive(r) && Header(r.Headers, "Cookie") == "a=1; b=2", "both lines count")
     assert(request_status(get + "host: b\r\n\r\n") == 400 && request_status(get + "Host: a\r\n\r\n") == 400, "two hosts")
     assert(request_status(get + "Authorization: x\r\nAuthorization: y\r\n\r\n") == 400, "two authorizations")
     assert(request_status(get + "Content-Length: 1\r\ncontent-length: 1\r\n\r\nx") == 0, "the same length twice")
-    assert(header(parse_headers(get + "HOST: b\r\nX: 1\r\nx: 2\r\n\r\n"), "host") == "a", "parse_headers keeps the first")
-    resp := parse_response("HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT\r\nset-cookie: b=2\r\nContent-Length: 0\r\n\r\n")
-    assert(len(resp.set_cookies) == 2 && resp.set_cookies[1] == "b=2" && header(resp.headers, "Set-Cookie") == "b=2", "cookies stay apart")
-    wire := response_wire(r, resp, false)
-    again := parse_response(wire)
-    assert(len(again.set_cookies) == 2 && again.status == 200, "both cookies are sent: " + wire)
+    assert(Header(ParseHeaders(get + "HOST: b\r\nX: 1\r\nx: 2\r\n\r\n"), "host") == "a", "parse_headers keeps the first")
+    resp := ParseResponse("HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Expires=Wed, 01 Jan 2031 00:00:00 GMT\r\nset-cookie: b=2\r\nContent-Length: 0\r\n\r\n")
+    assert(len(resp.SetCookies) == 2 && resp.SetCookies[1] == "b=2" && Header(resp.Headers, "Set-Cookie") == "b=2", "cookies stay apart")
+    wire := ResponseWire(r, resp, false)
+    again := ParseResponse(wire)
+    assert(len(again.SetCookies) == 2 && again.Status == 200, "both cookies are sent: " + wire)
 }
 
 func test_host_header_of_an_ipv6_server() {

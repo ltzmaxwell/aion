@@ -472,7 +472,7 @@ func TestImportedFilePreadIndexLowersBoundsCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	libSrc := `package lib
-func read_first(path str) i64 {
+func ReadFirst(path str) i64 {
     fd := file_open(path, 0)
     if fd < 0 { return -1 }
     chunk := file_pread(fd, 0, 4)
@@ -487,7 +487,7 @@ func read_first(path str) i64 {
 	mainSrc := `package main
 import "./lib"
 func main() i64 {
-    return lib.read_first("/nonexistent_aion_test_path")
+    return lib.ReadFirst("/nonexistent_aion_test_path")
 }
 `
 	mainPath := filepath.Join(dir, "main.ao")

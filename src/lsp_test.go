@@ -151,8 +151,8 @@ func TestLSPFullGoExperienceOnRealRepo(t *testing.T) {
 		},
 	})
 
-	// 1. Cross-package Go-to-Definition: `avl.set` -> `src/stdlib/avl/avl.ao`
-	posAvlSet := findPosInText(t, storeText, "avl.set")
+	// 1. Cross-package Go-to-Definition: `avl.Set` -> `src/stdlib/avl/avl.ao`
+	posAvlSet := findPosInText(t, storeText, "avl.Set")
 	posAvlSet.Character += 4 // on `set`
 	var links []LSPLocationLink
 	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
@@ -160,7 +160,7 @@ func TestLSPFullGoExperienceOnRealRepo(t *testing.T) {
 		"position":     posAvlSet,
 	}), &links)
 	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/src/stdlib/avl/avl.ao") {
-		t.Fatalf("expected avl.set to jump to src/stdlib/avl/avl.ao, got %+v", links)
+		t.Fatalf("expected avl.Set to jump to src/stdlib/avl/avl.ao, got %+v", links)
 	}
 
 	// 2. Imported type in generic Ref[AvlNode] -> jumps to AvlNode in src/stdlib/avl/avl.ao!
@@ -253,14 +253,14 @@ func TestLSPFullGoExperienceOnRealRepo(t *testing.T) {
 		t.Fatalf("expected new_machine in incomingCalls of new_store, got %+v", incoming)
 	}
 
-	// 8. Hover on `avl.set` shows signature + package avl
+	// 8. Hover on `avl.Set` shows signature + package avl
 	var hov *LSPHover
 	_ = json.Unmarshal(h.call("textDocument/hover", map[string]any{
 		"textDocument": map[string]any{"uri": storeURI},
 		"position":     posAvlSet,
 	}), &hov)
 	if hov == nil || !strings.Contains(hov.Contents.Value, "func set(") || !strings.Contains(hov.Contents.Value, "package `avl`") {
-		t.Fatalf("unexpected hover on avl.set: %+v", hov)
+		t.Fatalf("unexpected hover on avl.Set: %+v", hov)
 	}
 
 	// 9. Document Symbols & Workspace Symbols
@@ -426,14 +426,14 @@ func TestLSPRealPackageLLM(t *testing.T) {
 		},
 	})
 
-	posCall := findPosInText(t, text, "build_verifiable_demo_model(")
+	posCall := findPosInText(t, text, "BuildVerifiableDemoModel(")
 	var links []LSPLocationLink
 	_ = json.Unmarshal(h.call("textDocument/definition", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"position":     posCall,
 	}), &links)
 	if len(links) == 0 || !strings.HasSuffix(links[0].TargetURI, "/packages/llm/verifiable.ao") {
-		t.Fatalf("expected build_verifiable_demo_model to jump to packages/llm/verifiable.ao, got %+v", links)
+		t.Fatalf("expected BuildVerifiableDemoModel to jump to packages/llm/verifiable.ao, got %+v", links)
 	}
 }
 

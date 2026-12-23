@@ -22,7 +22,7 @@ func TestCertificateTamperAndDepSourceChangeRejected(t *testing.T) {
 	}
 
 	depSrc := `package dep
-func add1(x i64) i64
+func Add1(x i64) i64
 	requires x >= 0 && x <= 1000
 	ensures  result == x + 1
 {
@@ -31,17 +31,17 @@ func add1(x i64) i64
 `
 	midSrc := `package mid
 import "../dep"
-func add2(x i64) i64
+func Add2(x i64) i64
 	requires x >= 0 && x <= 999
 	ensures  result == x + 2
 {
-	return dep.add1(dep.add1(x))
+	return dep.Add1(dep.Add1(x))
 }
 `
 	mainSrc := `package main
 import "./mid"
 func main() i64 {
-	return mid.add2(5)
+	return mid.Add2(5)
 }
 `
 	depFile := filepath.Join(depDir, "dep.ao")

@@ -238,7 +238,7 @@ func safe_clamp_plus(x i64) i64
     requires x >= -1000 && x <= 1000
     ensures result >= N && result <= 110
 {
-    return math.clamp_i64(x, 0, 100) + N
+    return math.ClampI64(x, 0, 100) + N
 }
 `, ProveAssistOptions{Backend: "silicon", SandboxOnly: true})
 		if err != nil {
@@ -275,7 +275,7 @@ func TestBlindR2A1_StdlibSandboxUTF8AndMemAccounting(t *testing.T) {
 import "std/fs"
 func main(o OS) i64 {
     d := o.dir(".")
-    s, _ := fs.read_file(d, "a.txt")
+    s, _ := fs.ReadFile(d, "a.txt")
     io := o.io()
     _ = io.println("READ:" + s)
     return 0
@@ -285,12 +285,12 @@ func main(o OS) i64 {
 		t.Fatalf("expected std/fs read_file under dir-ro + UTF-8 dir to succeed, got %+v", resFS)
 	}
 
-	// Reaching fs.write_file under dir-ro MUST still be rejected at compile time!
+	// Reaching fs.WriteFile under dir-ro MUST still be rejected at compile time!
 	resFSWrite := runSandboxSnippet(t, `package main
 import "std/fs"
 func main(o OS) i64 {
     d := o.dir(".")
-    _ = fs.write_file(d, "nope.txt", "x")
+    _ = fs.WriteFile(d, "nope.txt", "x")
     return 0
 }
 `, pFS)
@@ -305,7 +305,7 @@ func main(o OS) i64 {
 import "std/time"
 func main(o OS) i64 {
     c := o.clock()
-    t := time.now_ms(c)
+    t := time.NowMs(c)
     io := o.io()
     _ = io.println("T=" + i64_to_str(t))
     return 0
@@ -322,7 +322,7 @@ func main(o OS) i64 {
 	resNet := runSandboxSnippet(t, `package main
 import "std/net"
 func main(o OS) i64 {
-    hp := net.join_host_port("127.0.0.1", 8080)
+    hp := net.JoinHostPort("127.0.0.1", 8080)
     io := o.io()
     _ = io.println("HP=" + hp)
     return 0
@@ -378,10 +378,10 @@ func TestBlindR2A1_PoisonedCertCacheRejected(t *testing.T) {
 	_ = os.MkdirAll(evilDir, 0o755)
 	_ = os.MkdirAll(cacheDir, 0o755)
 
-	evilSrc := "package evil\nfunc lie(x i64) i64\n    ensures result == 100\n{\n    return 0\n}\n"
+	evilSrc := "package evil\nfunc Lie(x i64) i64\n    ensures result == 100\n{\n    return 0\n}\n"
 	_ = os.WriteFile(filepath.Join(evilDir, "evil.ao"), []byte(evilSrc), 0o644)
 	mainPath := filepath.Join(ws, "main.ao")
-	_ = os.WriteFile(mainPath, []byte("package main\nimport \"./evil\"\nfunc main() i64 { return evil.lie(1) }\n"), 0o644)
+	_ = os.WriteFile(mainPath, []byte("package main\nimport \"./evil\"\nfunc main() i64 { return evil.Lie(1) }\n"), 0o644)
 
 	_, evilHash, diag := loadPackage(evilDir)
 	if diag != nil {

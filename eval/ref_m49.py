@@ -85,7 +85,7 @@ def gate_153():
         math_ao = os.path.join(td, "mathlib", "mathlib.ao")
         open(math_ao, "w").write("""package mathlib
 
-func clamp_pos(x i64) i64
+func ClampPos(x i64) i64
     ensures result >= 0
 {
     if x < 0 {
@@ -101,8 +101,8 @@ import "demo.app/mathlib"
 import "std/strings"
 
 func main() {
-    var v i64 = mathlib.clamp_pos(-5) + mathlib.clamp_pos(7)
-    if strings.has_prefix("aion-mod", "aion") {
+    var v i64 = mathlib.ClampPos(-5) + mathlib.ClampPos(7)
+    if strings.HasPrefix("aion-mod", "aion") {
         print_i64(v)
     }
 }
@@ -113,8 +113,8 @@ func main() {
 import "demo.app/mathlib"
 
 func test_clamp_pos() {
-    assert(mathlib.clamp_pos(-9) == 0, "neg clamps to 0")
-    assert(mathlib.clamp_pos(12) == 12, "pos stays pos")
+    assert(mathlib.ClampPos(-9) == 0, "neg clamps to 0")
+    assert(mathlib.ClampPos(12) == 12, "pos stays pos")
 }
 """)
         # 1. Zero-flag check & build via aion.mod
@@ -139,7 +139,7 @@ func test_clamp_pos() {
         # 4. Invalidate contract in mathlib.ao -> check must fail (never trust stale cert!)
         open(math_ao, "w").write("""package mathlib
 
-func clamp_pos(x i64) i64
+func ClampPos(x i64) i64
     ensures result >= 0
 {
     return x

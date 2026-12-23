@@ -56,10 +56,10 @@ func TestLSPLargeFileKeepsErrors(t *testing.T) {
 // An edit that breaks or repairs another open file must be shown there.
 func TestLSPRechecksOpenFilesThatUseTheEditedOne(t *testing.T) {
 	dir := writeTree(t, map[string]string{
-		"shop/a.ao":      "package shop\nfunc price() i64 {\n    var n i64 = base()\n    return n + 1\n}\n",
-		"shop/b.ao":      "package shop\nfunc base() i64 { return 41 }\n",
-		"shop/b_test.ao": "package shop\nfunc test_base() {\n    var n i64 = base()\n    assert(n == 41)\n}\n",
-		"main.ao":        "package main\nimport \"./shop\"\nfunc main() i64 {\n    var n i64 = shop.base()\n    return n - 41\n}\n",
+		"shop/a.ao":      "package shop\nfunc price() i64 {\n    var n i64 = Base()\n    return n + 1\n}\n",
+		"shop/b.ao":      "package shop\nfunc Base() i64 { return 41 }\n",
+		"shop/b_test.ao": "package shop\nfunc test_base() {\n    var n i64 = Base()\n    assert(n == 41)\n}\n",
+		"main.ao":        "package main\nimport \"./shop\"\nfunc main() i64 {\n    var n i64 = shop.Base()\n    return n - 41\n}\n",
 	})
 	read := func(name string) string {
 		raw, err := os.ReadFile(filepath.Join(dir, name))
@@ -91,7 +91,7 @@ func TestLSPRechecksOpenFilesThatUseTheEditedOne(t *testing.T) {
 		}
 	}
 	// Other programs change files too.
-	if err := os.WriteFile(b, []byte("package shop\nfunc base() str { return \"41\" }\n"), 0o644); err != nil {
+	if err := os.WriteFile(b, []byte("package shop\nfunc Base() str { return \"41\" }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	h.notify("workspace/didChangeWatchedFiles", map[string]any{"changes": []map[string]any{{"uri": pathToURI(b), "type": 2}}})

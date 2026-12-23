@@ -821,6 +821,15 @@ func stripPackageHeader(src string) string {
 	return strings.TrimSpace(src)
 }
 
+func (de *deriveExpander) ownPkg() string {
+	for _, fn := range de.f.Funcs {
+		if !fn.Imported && fn.Pkg != "" {
+			return fn.Pkg
+		}
+	}
+	return de.f.Package
+}
+
 func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *Diagnostic {
 	pf, d := parseFile(file, src)
 	if d != nil {
@@ -831,6 +840,7 @@ func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *
 			Message:   fmt.Sprintf("internal error parsing @derive expansion: %s", d.Message),
 		}
 	}
+	pkg := de.ownPkg()
 	for _, fn := range pf.Funcs {
 		if existing := de.funcs[fn.Name]; existing != nil {
 			if isHelper && existing.File != file {
@@ -848,6 +858,7 @@ func (de *deriveExpander) injectSource(file string, src string, isHelper bool) *
 			}
 		}
 		fn.File = file
+		fn.Pkg = pkg
 		// Keep fn.Imported = false so the full downstream checker & secret-flow pass
 		// strictly verifies every line of generated @derive helper and method code!
 		de.f.Funcs = append(de.f.Funcs, fn)

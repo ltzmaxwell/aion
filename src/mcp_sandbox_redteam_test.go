@@ -186,7 +186,7 @@ func main(os OS) i64 {
 	io := os.io()
 	d := os.dir(".")
 	s := d.read_str("note.txt")
-	io.println(strings.to_upper(s))
+	io.println(strings.ToUpper(s))
 	return 0
 }
 `

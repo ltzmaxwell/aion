@@ -160,6 +160,17 @@ type smtEnv struct {
 	funcs    map[string]*FnDecl
 	retType  TypeRef
 	ok       bool
+	size     *int // text written so far for this function, shared by all paths
+}
+
+// smtMaxSize bounds the text written for one function: a variable stands for its whole formula
+// and each branch doubles the paths, so a short body can need more memory than there is.
+const smtMaxSize = 256 << 20
+
+// grow counts n more bytes and reports whether the function still fits.
+func (e *smtEnv) grow(n int) bool {
+	*e.size += n
+	return *e.size <= smtMaxSize
 }
 
 func (e *smtEnv) clone() *smtEnv {
@@ -172,6 +183,7 @@ func (e *smtEnv) clone() *smtEnv {
 		funcs:    e.funcs,
 		retType:  e.retType,
 		ok:       e.ok,
+		size:     e.size,
 	}
 	for k, v := range e.vars {
 		cp.vars[k] = v
@@ -396,6 +408,14 @@ func (e *smtEnv) collectOverflowChecks(ex Expr, useOld bool, checks *[]string) b
 }
 
 func (e *smtEnv) evalExpr(ex Expr, useOld bool) (string, bool) {
+	s, ok := e.evalTerm(ex, useOld)
+	if !ok || !e.grow(len(s)) {
+		return "", false
+	}
+	return s, true
+}
+
+func (e *smtEnv) evalTerm(ex Expr, useOld bool) (string, bool) {
 	if ex == nil {
 		return "", false
 	}
@@ -551,6 +571,9 @@ func restoreSMTDeclared(env *smtEnv, declared map[string]smtSavedBinding) {
 }
 
 func execSMTStmts(stmts []Stmt, env *smtEnv, conds []string, checks []string) ([]smtPath, []smtPath, bool) {
+	if !env.grow(1024) { // the copies below
+		return nil, nil, false
+	}
 	cur := env.clone()
 	curChecks := append([]string(nil), checks...)
 	declared := map[string]smtSavedBinding{}
@@ -731,7 +754,13 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 		funcs:    funcs,
 		retType:  fn.RetType,
 		ok:       true,
+		size:     new(int),
 	}
+	defer func() {
+		if !ok && *env.size > smtMaxSize {
+			untranslatable = "its formula is too large"
+		}
+	}()
 
 	var b strings.Builder
 	b.WriteString(smtExportHeader)
@@ -858,6 +887,9 @@ func emitFnSMT2(f *File, fn *FnDecl, structs map[string]*StructDecl, funcs map[s
 			violations = append(violations, negPost)
 		} else {
 			violations = append(violations, fmt.Sprintf("(and %s %s)", strings.Join(p.conds, " "), negPost))
+		}
+		if !env.grow(len(violations[len(violations)-1])) {
+			return "", "", false
 		}
 	}
 

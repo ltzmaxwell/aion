@@ -1351,3 +1351,33 @@ func one(x i64) i64 ensures result == x { return x }
 		}
 	}
 }
+
+// Each line makes the formula four times larger: the export must stop with a reason, not use
+// up the memory (nightly run of 2026-12-22, seed group 5002340).
+func TestSMTExportStopsAtTooLargeFormula(t *testing.T) {
+	prog := func(step string, n int) string {
+		return "func f(a i64) i64\n    requires a >= 0 && a <= 1\n    ensures result <= 1\n{\n    var x i64 = a\n" +
+			strings.Repeat(step, n) + "    return x\n}\nfunc main() i64 { return f(1) }\n"
+	}
+	grow, branch := "    x = x * x + x - x\n", "    if a == 0 {\n        x = 0\n    }\n"
+	for _, c := range []struct {
+		name, src string
+		large     bool
+	}{
+		{"few lines", prog(grow, 4), false},
+		{"many lines", prog(grow, 13), true},
+		{"few branches", prog(branch, 4), false},
+		{"many branches", prog(branch, 20), true},
+		{"checks repeated on many paths", prog(strings.Repeat("    x = a + 1\n", 250)+strings.Repeat(branch, 14), 1), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := exportSMT2Dir(r3File(t, c.src), t.TempDir())
+			if large := err != nil && strings.Contains(err.Error(), "too large"); large != c.large {
+				t.Fatalf("too large = %v, want %v (%v)", large, c.large, err)
+			}
+			if !c.large && len(res.Files) != 1 {
+				t.Fatalf("exported %v, want one file", res.Files)
+			}
+		})
+	}
+}

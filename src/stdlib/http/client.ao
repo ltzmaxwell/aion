@@ -2,25 +2,25 @@ package http
 
 // M69 `std/http` v2: structured Request/Response types, RFC 9112 chunked
 // transfer codec, HTTP/1.1 wire request/response builders, and capability-gated
-// HTTP/1.1 client (`get`/`post`/`do_request`) over an explicit `Net` ticket.
+// HTTP/1.1 client (`Get`/`Post`/`DoRequest`) over an explicit `Net` ticket.
 // Self-contained (zero imports) to preserve Gate 76 standalone certification.
 
 type Request struct {
-    method  str
-    target  str
-    path    str
-    query   Map[str, str]
-    headers Map[str, str]
-    body    str
+    Method  str
+    Target  str
+    Path    str
+    Query   Map[str, str]
+    Headers Map[str, str]
+    Body    str
 }
 
 type Response struct {
-    status  i64
-    reason  str
-    headers Map[str, str]
-    body    str
+    Status  i64
+    Reason  str
+    Headers Map[str, str]
+    Body    str
     // Every Set-Cookie value, in order; headers holds only the last one.
-    set_cookies []str
+    SetCookies []str
 }
 
 func valid_status_code(code i64) bool
@@ -32,21 +32,21 @@ func valid_status_code(code i64) bool
     return false
 }
 
-// parse_request reads the first request in raw. Use parse_request_checked to learn whether it was
+// ParseRequest reads the first request in raw. Use ParseRequestChecked to learn whether it was
 // complete: on malformed or cut-off input this returns the parts it found, with an empty body.
-func parse_request(raw str) Request {
-    req, bad := parse_request_checked(raw)
+func ParseRequest(raw str) Request {
+    req, bad := ParseRequestChecked(raw)
     if bad == 0 {
         return req
     }
-    tgt := parse_target(raw)
+    tgt := ParseTarget(raw)
     return Request{
-        method: parse_method(raw),
-        target: tgt,
-        path: parse_path(tgt),
-        query: parse_query(tgt),
-        headers: parse_headers(raw),
-        body: "",
+        Method: ParseMethod(raw),
+        Target: tgt,
+        Path: ParsePath(tgt),
+        Query: ParseQuery(tgt),
+        Headers: ParseHeaders(raw),
+        Body: "",
     }
 }
 
@@ -125,8 +125,8 @@ func hex_encode_i64(v i64) str {
     return bytes_to_str(out)
 }
 
-// encode_chunked encodes body using RFC 9112 chunked transfer coding.
-func encode_chunked(body str, chunk_size i64) str {
+// EncodeChunked encodes body using RFC 9112 chunked transfer coding.
+func EncodeChunked(body str, chunk_size i64) str {
     var cs i64 = chunk_size
     if cs <= 0 {
         cs = 1024
@@ -161,20 +161,20 @@ func concat(parts []str) str {
     return bytes_to_str(out)
 }
 
-// decode_chunked decodes a complete RFC 9112 chunked body of at most MAX_RESPONSE_BODY bytes.
-func decode_chunked(raw str) (str, bool) {
-    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, false)
+// DecodeChunked decodes a complete RFC 9112 chunked body of at most MAX_RESPONSE_BODY bytes.
+func DecodeChunked(raw str) (str, bool) {
+    var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, false)
     f.stage = STAGE_CHUNKED
-    f.feed_str(raw)
-    if f.advance(true) != 1 {
+    f.FeedStr(raw)
+    if f.Advance(true) != 1 {
         return "", false
     }
     return bytes_to_str(f.body), true
 }
 
-// parse_response returns a Response with status 0 when raw is malformed, cut off or too large.
-func parse_response(raw str) Response {
-    resp, _ := parse_response_checked(raw, false)
+// ParseResponse returns a Response with status 0 when raw is malformed, cut off or too large.
+func ParseResponse(raw str) Response {
+    resp, _ := ParseResponseChecked(raw, false)
     return resp
 }
 
@@ -211,9 +211,9 @@ func header_lines(headers Map[str, str]) str {
     return concat(parts)
 }
 
-// build_request returns "" when the method, host or target could not be sent as given
+// BuildRequest returns "" when the method, host or target could not be sent as given
 // (blanks or control bytes in them would change the request).
-func build_request(method str, host str, target str, headers Map[str, str], body str) str {
+func BuildRequest(method str, host str, target str, headers Map[str, str], body str) str {
     var tgt str = target
     if len(tgt) == 0 {
         tgt = "/"
@@ -222,25 +222,25 @@ func build_request(method str, host str, target str, headers Map[str, str], body
         return ""
     }
     var out str = method + " " + tgt + " HTTP/1.1\r\n"
-    if !has_header(headers, "Host") {
+    if !HasHeader(headers, "Host") {
         out = out + "Host: " + host + "\r\n"
     }
-    if !has_header(headers, "Connection") {
+    if !HasHeader(headers, "Connection") {
         out = out + "Connection: close\r\n"
     }
     expects_body := method == "POST" || method == "PUT" || method == "PATCH"
-    if (len(body) > 0 || expects_body) && !has_header(headers, "Content-Length") && !has_header(headers, "Transfer-Encoding") {
+    if (len(body) > 0 || expects_body) && !HasHeader(headers, "Content-Length") && !HasHeader(headers, "Transfer-Encoding") {
         out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
     }
     return out + header_lines(headers) + "\r\n" + body
 }
 
-func build_response(status i64, headers Map[str, str], body str) str {
-    var out str = "HTTP/1.1 " + status_text(status) + "\r\n"
-    if !has_header(headers, "Content-Length") && !has_header(headers, "Transfer-Encoding") && status != 204 && status >= 200 {
+func BuildResponse(status i64, headers Map[str, str], body str) str {
+    var out str = "HTTP/1.1 " + StatusText(status) + "\r\n"
+    if !HasHeader(headers, "Content-Length") && !HasHeader(headers, "Transfer-Encoding") && status != 204 && status >= 200 {
         out = out + "Content-Length: " + i64_to_str(len(body)) + "\r\n"
     }
-    if !has_header(headers, "Connection") {
+    if !HasHeader(headers, "Connection") {
         out = out + "Connection: close\r\n"
     }
     return out + header_lines(headers) + "\r\n" + body
@@ -256,10 +256,10 @@ func host_value(host str, port i64) str {
     return host + ":" + i64_to_str(port)
 }
 
-// do_request returns ok only for a complete response: a malformed, cut-off or oversized
-// (MAX_RESPONSE_BODY) one, or a request that build_request refuses, gives false.
-func do_request(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
-    wire := build_request(method, host_value(host, port), target, headers, body)
+// DoRequest returns ok only for a complete response: a malformed, cut-off or oversized
+// (MAX_RESPONSE_BODY) one, or a request that BuildRequest refuses, gives false.
+func DoRequest(n Net, host str, port i64, method str, target str, headers Map[str, str], body str) (Response, bool) {
+    wire := BuildRequest(method, host_value(host, port), target, headers, body)
     if len(wire) == 0 {
         return Response{}, false
     }
@@ -271,25 +271,25 @@ func do_request(n Net, host str, port i64, method str, target str, headers Map[s
         _ = n.close(fd)
         return Response{}, false
     }
-    var f HttpFramer = response_framer(MAX_RESPONSE_BODY, method == "HEAD")
+    var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, method == "HEAD")
     var r i64 = read_message(n, fd, mut f)
     for r == 1 && !is_final(parse_status_code(f.head)) {
-        f.next()
+        f.Next()
         r = read_message(n, fd, mut f)
     }
     _ = n.close(fd)
     if r != 1 {
         return Response{}, false
     }
-    return f.response(), true
+    return f.Response(), true
 }
 
-func get(n Net, host str, port i64, target str) (Response, bool) {
-    return do_request(n, host, port, "GET", target, make(Map[str, str]), "")
+func Get(n Net, host str, port i64, target str) (Response, bool) {
+    return DoRequest(n, host, port, "GET", target, make(Map[str, str]), "")
 }
 
-func post(n Net, host str, port i64, target str, content_type str, body str) (Response, bool) {
+func Post(n Net, host str, port i64, target str, content_type str, body str) (Response, bool) {
     var h = make(Map[str, str])
     map_set(mut h, "Content-Type", content_type)
-    return do_request(n, host, port, "POST", target, h, body)
+    return DoRequest(n, host, port, "POST", target, h, body)
 }

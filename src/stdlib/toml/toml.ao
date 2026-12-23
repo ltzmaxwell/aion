@@ -48,7 +48,7 @@ type TomlDoc struct {
     kinds Map[str, i64]
 }
 
-func doc_new() TomlDoc {
+func DocNew() TomlDoc {
     return TomlDoc{
         strs: make(Map[str, str]),
         ints: make(Map[str, i64]),
@@ -602,9 +602,9 @@ func line_of(src str, pos i64) i64 {
     return line
 }
 
-// parse decodes a TOML document into `TomlDoc`, returning `(doc, "")` on success. After an error
+// Parse decodes a TOML document into `TomlDoc`, returning `(doc, "")` on success. After an error
 // the document holds only what came before it.
-func parse(src str) (TomlDoc, str) {
+func Parse(src str) (TomlDoc, str) {
     var p TomlParser = TomlParser{
         src: src,
         strs: make(Map[str, str]),
@@ -621,56 +621,56 @@ func parse(src str) (TomlDoc, str) {
     return TomlDoc{strs: p.strs, ints: p.ints, bools: p.bools, lists: p.lists, kinds: p.kinds}, err
 }
 
-func has_key(doc TomlDoc, key str) bool {
+func HasKey(doc TomlDoc, key str) bool {
     return map_has(doc.kinds, key) == 1
 }
 
-func get_str(doc TomlDoc, key str) (str, bool) {
+func GetStr(doc TomlDoc, key str) (str, bool) {
     if map_get(doc.kinds, key) != KIND_STR {
         return "", false
     }
     return map_get(doc.strs, key), true
 }
 
-func get_str_or(doc TomlDoc, key str, fallback str) str {
-    v, ok := get_str(doc, key)
+func GetStrOr(doc TomlDoc, key str, fallback str) str {
+    v, ok := GetStr(doc, key)
     if !ok {
         return fallback
     }
     return v
 }
 
-func get_i64(doc TomlDoc, key str) (i64, bool) {
+func GetI64(doc TomlDoc, key str) (i64, bool) {
     if map_get(doc.kinds, key) != KIND_INT {
         return 0, false
     }
     return map_get(doc.ints, key), true
 }
 
-func get_i64_or(doc TomlDoc, key str, fallback i64) i64 {
-    v, ok := get_i64(doc, key)
+func GetI64Or(doc TomlDoc, key str, fallback i64) i64 {
+    v, ok := GetI64(doc, key)
     if !ok {
         return fallback
     }
     return v
 }
 
-func get_bool(doc TomlDoc, key str) (bool, bool) {
+func GetBool(doc TomlDoc, key str) (bool, bool) {
     if map_get(doc.kinds, key) != KIND_BOOL {
         return false, false
     }
     return map_get(doc.bools, key) == 1, true
 }
 
-func get_bool_or(doc TomlDoc, key str, fallback bool) bool {
-    v, ok := get_bool(doc, key)
+func GetBoolOr(doc TomlDoc, key str, fallback bool) bool {
+    v, ok := GetBool(doc, key)
     if !ok {
         return fallback
     }
     return v
 }
 
-func get_str_list(doc TomlDoc, key str) ([]str, bool) {
+func GetStrList(doc TomlDoc, key str) ([]str, bool) {
     if map_get(doc.kinds, key) != KIND_LIST {
         return make([]str, 0), false
     }

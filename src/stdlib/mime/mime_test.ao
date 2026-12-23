@@ -3,37 +3,37 @@ package mime
 import "std/errors"
 
 func test_mime_ext_and_media_type() {
-    assert(type_by_ext(".json") == "application/json", "ext json")
-    assert(type_by_ext(".HTML") == "text/html; charset=utf-8", "ext HTML case-insensitive")
-    assert(type_by_ext(".bin") == "application/octet-stream", "ext fallback")
+    assert(TypeByExt(".json") == "application/json", "ext json")
+    assert(TypeByExt(".HTML") == "text/html; charset=utf-8", "ext HTML case-insensitive")
+    assert(TypeByExt(".bin") == "application/octet-stream", "ext fallback")
 
-    mt, err := parse_media_type("Text/HTML; Charset=\"utf-8\"; boundary=abc")
-    assert(errors.is_ok(err), "parse ok")
-    assert(mt.kind == "text/html", "lowercased kind")
-    assert(map_get(mt.params, "charset") == "utf-8", "unquoted param")
-    assert(map_get(mt.params, "boundary") == "abc", "plain param")
-    assert(format_media_type(mt) == "text/html; boundary=abc; charset=utf-8", "sorted format")
+    mt, err := ParseMediaType("Text/HTML; Charset=\"utf-8\"; boundary=abc")
+    assert(errors.IsOK(err), "parse ok")
+    assert(mt.Kind == "text/html", "lowercased kind")
+    assert(map_get(mt.Params, "charset") == "utf-8", "unquoted param")
+    assert(map_get(mt.Params, "boundary") == "abc", "plain param")
+    assert(FormatMediaType(mt) == "text/html; boundary=abc; charset=utf-8", "sorted format")
 
-    _, bad := parse_media_type("invalid")
-    assert(errors.is_code(bad, errors.ERR_INVALID), "invalid rejected")
+    _, bad := ParseMediaType("invalid")
+    assert(errors.IsCode(bad, errors.ERR_INVALID), "invalid rejected")
 }
 
 func test_mime_quoted_values() {
-    mt, err := parse_media_type("multipart/form-data; boundary=\"a;b=c\"; name=\"say \\\"hi\\\"\"; p=\"C:\\dir\"")
-    assert(errors.is_ok(err), "a ';' inside quotes does not end the value")
-    assert(map_get(mt.params, "boundary") == "a;b=c", "boundary")
-    assert(map_get(mt.params, "name") == "say \"hi\"", "escaped quotes")
-    assert(map_get(mt.params, "p") == "C:\\dir", "a backslash before a letter stays")
+    mt, err := ParseMediaType("multipart/form-data; boundary=\"a;b=c\"; name=\"say \\\"hi\\\"\"; p=\"C:\\dir\"")
+    assert(errors.IsOK(err), "a ';' inside quotes does not end the value")
+    assert(map_get(mt.Params, "boundary") == "a;b=c", "boundary")
+    assert(map_get(mt.Params, "name") == "say \"hi\"", "escaped quotes")
+    assert(map_get(mt.Params, "p") == "C:\\dir", "a backslash before a letter stays")
 
-    again, err2 := parse_media_type(format_media_type(mt))
-    assert(errors.is_ok(err2), "formatted text parses")
-    assert(map_get(again.params, "boundary") == "a;b=c", "boundary survives a round trip")
-    assert(map_get(again.params, "name") == "say \"hi\"", "quotes survive a round trip")
+    again, err2 := ParseMediaType(FormatMediaType(mt))
+    assert(errors.IsOK(err2), "formatted text parses")
+    assert(map_get(again.Params, "boundary") == "a;b=c", "boundary survives a round trip")
+    assert(map_get(again.Params, "name") == "say \"hi\"", "quotes survive a round trip")
 
-    _, open := parse_media_type("text/plain; a=\"x;y")
-    assert(errors.is_err(open), "quote never closed")
-    _, after := parse_media_type("text/plain; a=\"x\"y")
-    assert(errors.is_err(after), "text after the closing quote")
-    empty, err3 := parse_media_type("text/plain; a=\"\";; b=2;")
-    assert(errors.is_ok(err3) && map_get(empty.params, "a") == "" && map_get(empty.params, "b") == "2", "empty value and empty parts")
+    _, open := ParseMediaType("text/plain; a=\"x;y")
+    assert(errors.IsErr(open), "quote never closed")
+    _, after := ParseMediaType("text/plain; a=\"x\"y")
+    assert(errors.IsErr(after), "text after the closing quote")
+    empty, err3 := ParseMediaType("text/plain; a=\"\";; b=2;")
+    assert(errors.IsOK(err3) && map_get(empty.Params, "a") == "" && map_get(empty.Params, "b") == "2", "empty value and empty parts")
 }

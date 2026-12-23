@@ -2,17 +2,17 @@ package hex
 
 func test_hex_roundtrip() {
     var raw []u8 = str_to_bytes("Aion!")
-    enc := encode(raw)
+    enc := Encode(raw)
     assert(enc == "41696f6e21", "hex encode")
-    assert(len(enc) == encoded_len(len(raw)), "encoded_len")
+    assert(len(enc) == EncodedLen(len(raw)), "encoded_len")
 
-    dec, ok := decode("41696F6E21")
+    dec, ok := Decode("41696F6E21")
     assert(ok, "hex decode uppercase")
-    assert(len(dec) == decoded_len(10), "decoded_len")
+    assert(len(dec) == DecodedLen(10), "decoded_len")
     assert(bytes_to_str(dec) == "Aion!", "hex roundtrip")
 
-    _, bad1 := decode("abc")
+    _, bad1 := Decode("abc")
     assert(!bad1, "odd length fails")
-    _, bad2 := decode("zz")
+    _, bad2 := Decode("zz")
     assert(!bad2, "invalid char fails")
 }

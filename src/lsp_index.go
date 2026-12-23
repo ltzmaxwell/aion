@@ -513,6 +513,21 @@ func pkgKeyForDoc(doc *LSPDoc) (key, pkgName string) {
 	return dir, pkgName
 }
 
+// testsPackage tells whether doc is a test file of the package kept in directory dir.
+func (ws *LSPWorkspace) testsPackage(doc *LSPDoc, dir string) bool {
+	if !strings.HasSuffix(filepath.Base(doc.Path), "_test.ao") || filepath.Dir(doc.Path) != dir {
+		return false
+	}
+	_, own := pkgKeyForDoc(doc)
+	for _, o := range ws.docs {
+		if filepath.Dir(o.Path) == dir && !strings.HasSuffix(filepath.Base(o.Path), "_test.ao") {
+			_, name := pkgKeyForDoc(o)
+			return name == own
+		}
+	}
+	return false
+}
+
 func (d *LSPDoc) effectiveAST() *File {
 	if d == nil {
 		return nil
@@ -2109,7 +2124,7 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			if local != nil && (a.pkg.ImportsByName[lhs] != nil || a.pkg.lookupEnum(lhs) != nil) {
 				return TypeRef{} // the package or the local: not for the editor to guess
 			}
-			// 1. Imported package call: `avl.set(...)`
+			// 1. Imported package call: `avl.Set(...)`
 			if dep, ok := a.pkg.ImportsByName[lhs]; ok {
 				a.addOcc(SymOcc{Span: ex.Span, SymID: "import:" + dep.Dir, Name: lhs, Resolved: true})
 				if fn, ok2 := dep.Funcs[rhs]; ok2 {

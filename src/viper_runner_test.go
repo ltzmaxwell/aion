@@ -424,7 +424,7 @@ func TestViperCrossPackageDepCertConsumption(t *testing.T) {
 
 	libSrc := `package libmath
 
-func clamp_pos(x i64) i64
+func ClampPos(x i64) i64
 	requires x >= -100 && x <= 100
 	ensures result >= 0 && result <= 100
 {
@@ -470,7 +470,7 @@ func use_clamp(v i64) i64
 	requires v >= -50 && v <= 50
 	ensures result >= 0 && result <= 100
 {
-	return libmath.clamp_pos(v)
+	return libmath.ClampPos(v)
 }
 `
 	appPath := filepath.Join(appDir, "main.ao")
@@ -487,10 +487,10 @@ func use_clamp(v i64) i64
 		t.Fatalf("emitViper(app): %v", err)
 	}
 	// Certified imported function must appear as a bodiless method stub with its contract!
-	if !strings.Contains(emitted.Source, "method fn_libmath_clamp_pos(") {
-		t.Fatalf("expected bodiless certified stub for libmath.clamp_pos:\n%s", emitted.Source)
+	if !strings.Contains(emitted.Source, "method fn_libmath_ClampPos(") {
+		t.Fatalf("expected bodiless certified stub for libmath.ClampPos:\n%s", emitted.Source)
 	}
-	if strings.Contains(emitted.Source, "fn_libmath_clamp_pos(x: Int) returns (res0: Int)\n  requires inI64(x)\n  requires ((((x) >= (-100))) && (((x) <= (100))))\n  ensures inI64(res0)\n  ensures ((((res0) >= (0))) && (((res0) <= (100))))\n{") {
+	if strings.Contains(emitted.Source, "fn_libmath_ClampPos(x: Int) returns (res0: Int)\n  requires inI64(x)\n  requires ((((x) >= (-100))) && (((x) <= (100))))\n  ensures inI64(res0)\n  ensures ((((res0) >= (0))) && (((res0) <= (100))))\n{") {
 		t.Fatalf("imported certified dependency body should not be re-emitted")
 	}
 }

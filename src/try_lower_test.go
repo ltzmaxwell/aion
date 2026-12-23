@@ -172,7 +172,7 @@ func opt_chain(a Option[i64], b Option[i64]) Option[i64] {
 }
 
 func interop_std_result(n i64) Result[i64, str] {
-    v := result.ok[i64, str](n)?
+    v := result.OK[i64, str](n)?
     return Result[i64, str].Ok(v * 2)
 }
 

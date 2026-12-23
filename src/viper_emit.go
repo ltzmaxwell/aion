@@ -2231,8 +2231,8 @@ func (g *vipergen) valueTypeBoundsClauses(t TypeRef, expr string) []string {
 
 // fnParamNeedsLenBound reports whether `fn` may compute `len(pName)` or pass `pName`
 // to a callee/builtin that may need `inI64(|pName|)`. Functions that only store `pName`
-// in a struct or only `push` onto a slice without calling `len(pName)` (e.g., `errors.err`,
-// `utf8.append_rune`) do not require `inI64(|pName|)`.
+// in a struct or only `push` onto a slice without calling `len(pName)` (e.g., `errors.Err`,
+// `utf8.AppendRune`) do not require `inI64(|pName|)`.
 func fnParamNeedsLenBound(fn *FnDecl, pName string) bool {
 	return fnParamNeedsLenBoundVisited(fn, pName, map[string]bool{})
 }

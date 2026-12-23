@@ -72,7 +72,7 @@ func b3FullViper() *ViperInfo {
 
 const b3LieLib = `package lib
 
-func inc(x i64) i64
+func Inc(x i64) i64
     requires x >= 0 && x < 100
     ensures result == x + 2
 {
@@ -85,7 +85,7 @@ const b3LieMain = `package main
 import "../lib"
 
 func main() i64 {
-    return lib.inc(1)
+    return lib.Inc(1)
 }
 `
 
@@ -100,7 +100,7 @@ func TestB3Trust_UnsignedForgedDepCertRefused(t *testing.T) {
 		t.Fatal(d.Message)
 	}
 	ens := f.Funcs[0].Contracts[1]
-	forged := buildCertFull(hash, "lib", nil, []Obligation{{Fn: "inc", Kind: "ensures", Line: ens.Span.Line, Col: ens.Span.Col,
+	forged := buildCertFull(hash, "lib", nil, []Obligation{{Fn: "Inc", Kind: "ensures", Line: ens.Span.Line, Col: ens.Span.Col,
 		Claim: "result == x + 2", Status: "proven", Solver: "builtin"}}, nil, nil)
 	forgedPath := b3WriteCert(t, filepath.Join(dir, "forged.cert.json"), forged)
 
@@ -142,7 +142,7 @@ func TestB3Trust_UnsignedForgedDepCertRefused(t *testing.T) {
 
 const b3GoodLib = `package good
 
-func inc(x i64) i64
+func Inc(x i64) i64
     requires x >= 0 && x < 100
     ensures result == x + 1
 {
@@ -155,7 +155,7 @@ const b3GoodMain = `package main
 import "../good"
 
 func main() i64 {
-    return good.inc(1)
+    return good.Inc(1)
 }
 `
 
@@ -225,7 +225,7 @@ func all_pos(xs []i64) bool
     return true
 }
 
-func make_span(a i64) Span
+func MakeSpan(a i64) Span
     requires a >= 0
 {
     return Span{lo: 0, hi: a}
@@ -237,7 +237,7 @@ const b3KindsMain = `package main
 import "../kinds"
 
 func main() i64 {
-    s := kinds.make_span(1)
+    s := kinds.MakeSpan(1)
     return 0
 }
 `
@@ -277,7 +277,7 @@ func TestB3Trust_DepCertCoversEveryContractKind(t *testing.T) {
 		{"lemma", "twice", "lemma"},
 		{"preserves", "keep", "preserves"},
 		{"spec_ensures", "all_pos", "ensures"},
-		{"struct_invariant", "make_span", "struct_invariant"},
+		{"struct_invariant", "MakeSpan", "struct_invariant"},
 	} {
 		d, err := try(drop.name, func(o Obligation) bool { return o.Fn != drop.fn || o.Kind != drop.kind })
 		if err != nil || d == nil || d.ErrorCode != "E304_CERT_INVALID" {

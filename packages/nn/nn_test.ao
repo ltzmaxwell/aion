@@ -3,26 +3,26 @@ package nn
 // Pure unit tests for `packages/nn` (verified under `--strict-caps` with 0 Perceus RC leaks).
 
 func test_param_store_and_geometry() {
-	assert(nn_idx_2d(2, 3, 4, 5) == 13)
-	assert(nn_numel(4, 5) == 20)
-	assert(nn_next_step(0) == 1)
+	assert(NnIdx2d(2, 3, 4, 5) == 13)
+	assert(NnNumel(4, 5) == 20)
+	assert(NnNextStep(0) == 1)
 
-	var ps ParamStore = new_param_store()
-	p0, r1 := add_param_normal(mut ps, "w0", 4, 3, 0, 0.2, 42)
-	p1 := add_param_const(mut ps, "b0", 1, 4, 1, 0.0)
+	var ps ParamStore = NewParamStore()
+	p0, r1 := AddParamNormal(mut ps, "w0", 4, 3, 0, 0.2, 42)
+	p1 := AddParamConst(mut ps, "b0", 1, 4, 1, 0.0)
 	assert(p0 == 0 && p1 == 1)
-	assert(param_count(ps) == 16)
+	assert(ParamCount(ps) == 16)
 	assert(r1 != 42)
 
 	// Deterministic SHA-256 fingerprint check
-	var ps2 ParamStore = new_param_store()
-	_, _ = add_param_normal(mut ps2, "w0", 4, 3, 0, 0.2, 42)
-	_ = add_param_const(mut ps2, "b0", 1, 4, 1, 0.0)
-	assert(params_sha256(ps) == params_sha256(ps2))
+	var ps2 ParamStore = NewParamStore()
+	_, _ = AddParamNormal(mut ps2, "w0", 4, 3, 0, 0.2, 42)
+	_ = AddParamConst(mut ps2, "b0", 1, 4, 1, 0.0)
+	assert(ParamsSha256(ps) == ParamsSha256(ps2))
 }
 
 func test_rope_adjoint_and_tape_forward_ops() {
-	var tape Tape = new_tape()
+	var tape Tape = NewTape()
 	var a_d []f32 = make([]f32, 4)
 	a_d[0] = -1.0
 	a_d[1] = 0.5
@@ -34,23 +34,23 @@ func test_rope_adjoint_and_tape_forward_ops() {
 	b_d[2] = 4.0
 	b_d[3] = 5.0
 
-	a := const_tensor(mut tape, 2, 2, a_d)
-	b := const_tensor(mut tape, 2, 2, b_d)
-	s := add(mut tape, a, b)
-	r := relu(mut tape, s)
-	m := mul(mut tape, r, scale(mut tape, b, 0.5))
-	loss := mse_loss(mut tape, m, b_d)
-	assert(tape_scalar(tape, loss) > 0.0)
+	a := ConstTensor(mut tape, 2, 2, a_d)
+	b := ConstTensor(mut tape, 2, 2, b_d)
+	s := Add(mut tape, a, b)
+	r := Relu(mut tape, s)
+	m := Mul(mut tape, r, Scale(mut tape, b, 0.5))
+	loss := MseLoss(mut tape, m, b_d)
+	assert(TapeScalar(tape, loss) > 0.0)
 
-	// Verify RoPE inverse identity: rope(-1, rope(+1, x)) == x
+	// Verify RoPE inverse identity: Rope(-1, Rope(+1, x)) == x
 	var x []f32 = make([]f32, 16)
 	var i i64 = 0
 	for i < 16 {
 		x[i] = f32(i + 1) * 0.1
 		i++
 	}
-	rot := nn_rope_apply(x, 1, 2, 2, 4, 10000.0, 1.0)
-	inv := nn_rope_apply(rot, 1, 2, 2, 4, 10000.0, -1.0)
+	rot := NnRopeApply(x, 1, 2, 2, 4, 10000.0, 1.0)
+	inv := NnRopeApply(rot, 1, 2, 2, 4, 10000.0, -1.0)
 	i = 0
 	for i < 16 {
 		var diff f32 = inv[i] - x[i]
@@ -63,66 +63,66 @@ func test_rope_adjoint_and_tape_forward_ops() {
 }
 
 func test_cosine_lr_schedule() {
-	var ps ParamStore = new_param_store()
-	_ = add_param_const(mut ps, "g", 1, 4, 1, 1.0)
-	opt := new_adamw(ps, 0.01, 0.001, 0.01, 1.0, 10, 100)
-	lr0 := cosine_lr(opt, 0)
-	lr9 := cosine_lr(opt, 9)
-	lr99 := cosine_lr(opt, 99)
+	var ps ParamStore = NewParamStore()
+	_ = AddParamConst(mut ps, "g", 1, 4, 1, 1.0)
+	opt := NewAdamW(ps, 0.01, 0.001, 0.01, 1.0, 10, 100)
+	lr0 := CosineLr(opt, 0)
+	lr9 := CosineLr(opt, 9)
+	lr99 := CosineLr(opt, 99)
 	assert(lr0 > 0.0005 && lr0 < 0.0015)
 	assert(lr9 > 0.0099 && lr9 < 0.0101)
 	assert(lr99 >= 0.0009 && lr99 < 0.0012)
 }
 
 func test_grad_accumulation_and_checkpoint_resume() {
-	assert(nn_effective_batch(4, 8) == 32)
-	assert(nn_ckpt_param_bytes(10) == 128)
+	assert(NnEffectiveBatch(4, 8) == 32)
+	assert(NnCkptParamBytes(10) == 128)
 
 	// Build two identical tiny models: one runs 4 steps uninterrupted, one pauses after 2 steps and resumes!
-	var ps1 ParamStore = new_param_store()
-	p1, _ := add_param_normal(mut ps1, "w", 2, 2, 0, 0.5, 101)
-	var opt1 AdamW = new_adamw(ps1, 0.05, 0.01, 0.0, 1.0, 0, 4)
+	var ps1 ParamStore = NewParamStore()
+	p1, _ := AddParamNormal(mut ps1, "w", 2, 2, 0, 0.5, 101)
+	var opt1 AdamW = NewAdamW(ps1, 0.05, 0.01, 0.0, 1.0, 0, 4)
 
-	var ps2 ParamStore = new_param_store()
-	p2, _ := add_param_normal(mut ps2, "w", 2, 2, 0, 0.5, 101)
-	var opt2 AdamW = new_adamw(ps2, 0.05, 0.01, 0.0, 1.0, 0, 4)
+	var ps2 ParamStore = NewParamStore()
+	p2, _ := AddParamNormal(mut ps2, "w", 2, 2, 0, 0.5, 101)
+	var opt2 AdamW = NewAdamW(ps2, 0.05, 0.01, 0.0, 1.0, 0, 4)
 
 	// Verify gradient accumulation matches averaged micro-batch gradients
-	var g_a GradStore = new_zero_grads(ps1)
-	var g_b GradStore = new_zero_grads(ps1)
-	var g_acc GradStore = new_zero_grads(ps1)
-	var e_a GradBuf = g_a.items[p1]
-	with mut da := e_a.data {
+	var g_a GradStore = NewZeroGrads(ps1)
+	var g_b GradStore = NewZeroGrads(ps1)
+	var g_acc GradStore = NewZeroGrads(ps1)
+	var e_a GradBuf = g_a.Items[p1]
+	with mut da := e_a.Data {
 		da[0] = 2.0
 		da[1] = -4.0
 		da[2] = 6.0
 		da[3] = 8.0
 	}
-	e_a.has_grad = 1
-	with mut gia := g_a.items { gia[p1] = e_a }
+	e_a.HasGrad = 1
+	with mut gia := g_a.Items { gia[p1] = e_a }
 
-	var e_b GradBuf = g_b.items[p1]
-	with mut db := e_b.data {
+	var e_b GradBuf = g_b.Items[p1]
+	with mut db := e_b.Data {
 		db[0] = 4.0
 		db[1] = 2.0
 		db[2] = -2.0
 		db[3] = 0.0
 	}
-	e_b.has_grad = 1
-	with mut gib := g_b.items { gib[p1] = e_b }
+	e_b.HasGrad = 1
+	with mut gib := g_b.Items { gib[p1] = e_b }
 
-	grads_accumulate(mut g_acc, g_a)
-	grads_accumulate(mut g_acc, g_b)
-	grads_scale(mut g_acc, 0.5)
-	assert(g_acc.items[p1].data[0] > 2.99 && g_acc.items[p1].data[0] < 3.01)
-	assert(g_acc.items[p1].data[1] > -1.01 && g_acc.items[p1].data[1] < -0.99)
-	assert(g_acc.items[p1].data[2] > 1.99 && g_acc.items[p1].data[2] < 2.01)
-	assert(g_acc.items[p1].data[3] > 3.99 && g_acc.items[p1].data[3] < 4.01)
+	GradsAccumulate(mut g_acc, g_a)
+	GradsAccumulate(mut g_acc, g_b)
+	GradsScale(mut g_acc, 0.5)
+	assert(g_acc.Items[p1].Data[0] > 2.99 && g_acc.Items[p1].Data[0] < 3.01)
+	assert(g_acc.Items[p1].Data[1] > -1.01 && g_acc.Items[p1].Data[1] < -0.99)
+	assert(g_acc.Items[p1].Data[2] > 1.99 && g_acc.Items[p1].Data[2] < 2.01)
+	assert(g_acc.Items[p1].Data[3] > 3.99 && g_acc.Items[p1].Data[3] < 4.01)
 
 	// Mutate ps1 + opt1 state, encode checkpoint, decode into fresh ps2 + opt2 -> bit-exact match!
-	_ = sgd_step(mut ps1, g_acc, 0.1, 0.0)
-	opt1.step = 7
-	var m1 MomentBuf = opt1.moments[p1]
+	_ = SgdStep(mut ps1, g_acc, 0.1, 0.0)
+	opt1.Step = 7
+	var m1 MomentBuf = opt1.Moments[p1]
 	with mut md := m1.m {
 		md[0] = 0.125
 		md[3] = -0.5
@@ -131,16 +131,16 @@ func test_grad_accumulation_and_checkpoint_resume() {
 		vd[1] = 0.25
 		vd[2] = 0.75
 	}
-	with mut moms := opt1.moments {
+	with mut moms := opt1.Moments {
 		moms[p1] = m1
 	}
 
-	raw := checkpoint_encode_bytes(ps1, opt1, 987654)
-	restored_rng, ok := checkpoint_decode_bytes(raw, mut ps2, mut opt2)
+	raw := CheckpointEncodeBytes(ps1, opt1, 987654)
+	restored_rng, ok := CheckpointDecodeBytes(raw, mut ps2, mut opt2)
 	assert(ok)
 	assert(restored_rng == 987654)
-	assert(opt2.step == 7)
-	assert(params_sha256(ps1) == params_sha256(ps2))
-	assert(opt2.moments[p2].m[0] == 0.125 && opt2.moments[p2].m[3] == -0.5)
-	assert(opt2.moments[p2].v[1] == 0.25 && opt2.moments[p2].v[2] == 0.75)
+	assert(opt2.Step == 7)
+	assert(ParamsSha256(ps1) == ParamsSha256(ps2))
+	assert(opt2.Moments[p2].m[0] == 0.125 && opt2.Moments[p2].m[3] == -0.5)
+	assert(opt2.Moments[p2].v[1] == 0.25 && opt2.Moments[p2].v[2] == 0.75)
 }

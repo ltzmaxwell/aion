@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,10 +15,25 @@ type Parser struct {
 	toks                   []Token
 	pos                    int
 	imports                map[string]bool
+	hiding                 []string // locals in scope that hide an imported package
 	noStructLit            bool
 	allowFuncTypeContracts bool
 	depth                  int
 	pending                []Stmt // temporaries the current statement needs declared before it
+}
+
+// bind puts a local name in scope; reset `hiding` to its old length to end the scope.
+func (p *Parser) bind(name string) {
+	if p.imports[name] {
+		p.hiding = append(p.hiding, name)
+	}
+}
+
+func (p *Parser) endScope(n int) { p.hiding = p.hiding[:n] }
+
+// isPackage tells whether name means an imported package here.
+func (p *Parser) isPackage(name string) bool {
+	return p.imports[name] && !slices.Contains(p.hiding, name)
 }
 
 func (p *Parser) enterDepth(sp Span) *Diagnostic {
@@ -533,7 +549,10 @@ func (p *Parser) parseStruct() (*StructDecl, *Diagnostic) {
 		if _, err := p.expectKind(TokRParen, ")"); err != nil {
 			return nil, err
 		}
+		scope := len(p.hiding)
+		p.bind(bTok.Text)
 		ie, err := p.parseCondExpr()
+		p.endScope(scope)
 		if err != nil {
 			return nil, err
 		}
@@ -616,6 +635,10 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			return nil, err
 		}
 		m := IfaceMethod{Name: mName.Text, Params: params, Span: mName.Span}
+		scope := len(p.hiding)
+		for _, pm := range params {
+			p.bind(pm.Name)
+		}
 		// Optional return type(s) on same line before next method or '}'
 		if p.peek().Kind == TokArrow {
 			p.next()
@@ -654,6 +677,7 @@ func (p *Parser) parseInterface() (*InterfaceDecl, *Diagnostic) {
 			}
 			m.Contracts = append(m.Contracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
 		}
+		p.endScope(scope)
 		id.Methods = append(id.Methods, m)
 		if p.peek().Kind == TokSemi {
 			p.next()
@@ -838,6 +862,13 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	rpTok, err := p.expectKind(TokRParen, ")")
 	if err != nil {
 		return nil, err
+	}
+	defer p.endScope(len(p.hiding))
+	if fn.Recv != nil {
+		p.bind(fn.Recv.Name)
+	}
+	for _, pm := range fn.Params {
+		p.bind(pm.Name)
 	}
 
 	if p.peek().Kind == TokArrow {
@@ -1049,6 +1080,10 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		}
 		var fnContracts []Contract
 		if p.allowFuncTypeContracts {
+			defer p.endScope(len(p.hiding))
+			for _, nm := range fnParamNames {
+				p.bind(nm)
+			}
 			for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
 				ckw := p.next()
 				cexpr, err := p.parseCondExpr()
@@ -1098,7 +1133,10 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			if _, err := p.expectKind(TokRParen, ")"); err != nil {
 				return TypeRef{}, err
 			}
+			scope := len(p.hiding)
+			p.bind(bTok.Text)
 			ie, err := p.parseCondExpr()
+			p.endScope(scope)
 			if err != nil {
 				return TypeRef{}, err
 			}
@@ -1165,6 +1203,18 @@ func (p *Parser) appendStmt(list []Stmt) ([]Stmt, *Diagnostic) {
 	st, err := p.parseStmt()
 	if err != nil {
 		return nil, err
+	}
+	switch s := st.(type) {
+	case *VarDeclStmt:
+		p.bind(s.Name)
+	case *MultiVarDeclStmt:
+		for _, nm := range s.Names {
+			p.bind(nm)
+		}
+	case *ConstDeclStmt:
+		for _, cd := range s.Decls {
+			p.bind(cd.Name)
+		}
 	}
 	return append(append(list, p.pending...), st), nil
 }
@@ -1260,6 +1310,7 @@ func (p *Parser) parseBlock() ([]Stmt, *Diagnostic) {
 	if _, err := p.expectKind(TokLBrace, "{"); err != nil {
 		return nil, err
 	}
+	defer p.endScope(len(p.hiding))
 	var stmts []Stmt
 	for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF {
 		var err *Diagnostic
@@ -1550,6 +1601,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 						return nil, err
 					}
 					var body []Stmt
+					scope := len(p.hiding)
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
 						var err *Diagnostic
@@ -1557,6 +1609,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 							return nil, err
 						}
 					}
+					p.endScope(scope)
 					cases = append(cases, SwitchCase{Values: vals, Body: body, Span: csp})
 				} else if p.peek().Kind == TokIdent && p.peek().Text == "default" {
 					p.next()
@@ -1564,6 +1617,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 						return nil, err
 					}
 					var body []Stmt
+					scope := len(p.hiding)
 					for p.peek().Kind != TokRBrace && p.peek().Kind != TokEOF &&
 						!(p.peek().Kind == TokIdent && (p.peek().Text == "case" || p.peek().Text == "default")) {
 						var err *Diagnostic
@@ -1571,6 +1625,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 							return nil, err
 						}
 					}
+					p.endScope(scope)
 					cases = append(cases, SwitchCase{Default: true, Body: body, Span: csp})
 				} else {
 					return nil, p.fail(p.peek().Span, "E001_PARSE_ERROR", fmt.Sprintf("expected 'case' or 'default' in switch, got %q", p.peek().Text))
@@ -1636,6 +1691,8 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				if _, err := p.expectKind(TokFatArrow, "=>"); err != nil {
 					return nil, err
 				}
+				scope := len(p.hiding)
+				p.bind(arm.Binding)
 				if p.peek().Kind == TokLBrace {
 					body, err := p.parseBlock()
 					if err != nil {
@@ -1647,6 +1704,7 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 						return nil, err
 					}
 				}
+				p.endScope(scope)
 				if p.peek().Kind == TokComma {
 					p.next()
 				}
@@ -1718,7 +1776,10 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
+				scope := len(p.hiding)
+				p.bind(vname.Text)
 				body, err := p.parseBlock()
+				p.endScope(scope)
 				if err != nil {
 					return nil, err
 				}
@@ -2143,6 +2204,10 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 					return nil, err
 				}
 			}
+			scope := len(p.hiding)
+			for _, pm := range params {
+				p.bind(pm.Name)
+			}
 			var litContracts []Contract
 			for p.peek().Kind == TokIdent && (p.peek().Text == "requires" || p.peek().Text == "ensures") {
 				ckw := p.next()
@@ -2153,6 +2218,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				litContracts = append(litContracts, Contract{Kind: ckw.Text, Expr: cexpr, Span: ckw.Span})
 			}
 			body, err := p.parseBlock()
+			p.endScope(scope)
 			if err != nil {
 				return nil, err
 			}
@@ -2197,6 +2263,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 				q.VarType = &vt
 			}
+			defer p.endScope(len(p.hiding))
+			p.bind(q.KeyVar)
+			p.bind(q.ValVar)
 			if p.peek().Kind == TokIdent && p.peek().Text == "where" {
 				p.next()
 				w, err := p.parseCondExpr()
@@ -2248,7 +2317,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
-			if id, ok := expr.(*IdentExpr); ok && p.imports[id.Name] {
+			if id, ok := expr.(*IdentExpr); ok && p.isPackage(id.Name) {
 				expr = &IdentExpr{Name: id.Name + "." + fld.Text, Span: id.Span, MemberSpan: fld.Span}
 			} else {
 				expr = &FieldExpr{X: expr, Field: fld.Text, Span: expr.exprSpan(), FieldSpan: fld.Span}

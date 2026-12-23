@@ -45,7 +45,7 @@ func quote_policy_fee(p TransferPolicy, amount i64) i64
     return p.fee(amount)
 }
 
-func quote_retail_fee(bps i64, amount i64) i64
+func QuoteRetailFee(bps i64, amount i64) i64
     requires bps >= 0 && bps <= 250
     requires amount > 0 && amount <= 100000000
     ensures result >= 0 && result <= amount
@@ -54,7 +54,7 @@ func quote_retail_fee(bps i64, amount i64) i64
     return quote_policy_fee(p, amount)
 }
 
-func quote_institutional_fee(flat_fee i64, amount i64) i64
+func QuoteInstitutionalFee(flat_fee i64, amount i64) i64
     requires flat_fee >= 0 && flat_fee <= 500
     requires amount > 0 && amount <= 100000000
     ensures result >= 0 && result <= amount
@@ -64,7 +64,7 @@ func quote_institutional_fee(flat_fee i64, amount i64) i64
 }
 
 // Higher-order closure contract verified via Viper __closure_refines_*.
-func apply_fee_rule(f func(amt i64) i64 requires amt > 0 && amt <= 100000000 ensures result >= 0 && result <= amt, amount i64) i64
+func ApplyFeeRule(f func(amt i64) i64 requires amt > 0 && amt <= 100000000 ensures result >= 0 && result <= amt, amount i64) i64
     requires amount > 0 && amount <= 100000000
     ensures result >= 0 && result <= amount
 {
@@ -86,7 +86,7 @@ func clamp_withdrawal(requested i64, daily_limit i64) i64
     return requested
 }
 
-func net_after_fee(amount i64, fee_val i64) i64
+func NetAfterFee(amount i64, fee_val i64) i64
     requires amount > 0 && amount <= 100000000
     requires fee_val >= 0 && fee_val <= amount
     ensures result >= 0 && result <= amount

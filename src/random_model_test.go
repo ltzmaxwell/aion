@@ -562,6 +562,51 @@ func (e *menv) find(name string) *mval {
 	panic("no variable " + name)
 }
 
+// captured is what a closure sees of env: its own copy of each variable that it only reads,
+// and the variable itself if it changes it (SPEC §5.7).
+func captured(lit *mexpr, env *menv) *menv {
+	reads, writes := map[string]bool{}, map[string]bool{}
+	change := func(e *mexpr) {
+		for e.op == "field" || e.op == "index" {
+			e = e.a[0]
+		}
+		if e.op == "var" {
+			writes[e.s] = true
+		}
+	}
+	look := func(e *mexpr) {
+		if e.op == "var" {
+			reads[e.s] = true
+		}
+		for i, a := range e.a {
+			if a.mut || e.op == "method" && i == 0 && e.fn != nil && e.fn.recv.mut {
+				change(a)
+			}
+		}
+	}
+	eachStmt(lit.body, func(s *mstmt) {
+		switch s.op {
+		case "set":
+			change(s.e[0])
+		case "multiset":
+			for _, nm := range s.ss {
+				writes[nm] = true
+			}
+		}
+		for _, e := range s.e {
+			eachExpr(e, look)
+		}
+	})
+	home, seen := env, map[string]bool{}
+	for v := env; v != nil; v = v.up {
+		if reads[v.name] && !writes[v.name] && !seen[v.name] {
+			home = home.with(v.name, mcopy(*v.v))
+		}
+		seen[v.name] = true
+	}
+	return home
+}
+
 type mframe struct {
 	late []func()
 	res  []mval
@@ -909,7 +954,7 @@ func (m *machine) eval(e *mexpr, env *menv, fr *mframe) mval {
 	case "box":
 		return &mboxed{e.a[0].t, m.eval(e.a[0], env, fr)}
 	case "func":
-		return &mclosure{fn: e, home: env}
+		return &mclosure{fn: e, home: captured(e, env)}
 	case "apply":
 		v := m.eval(e.a[0], env, fr)
 		c := (*env.find(e.s)).(*mclosure)

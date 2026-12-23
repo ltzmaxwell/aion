@@ -424,6 +424,105 @@ func f(a i64) i64 {
 }
 > f(2) = 23
 
+== closure-copies-before-later-change
+: copied when the closure is created
+func ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n }
+func bump(mut v i64) i64 {
+    v = v + 1
+    return v * 100
+}
+func f(a i64) i64 {
+    var v i64 = a % 10
+    x := ap(func(y i64) i64 { return v }, ap(func(y i64) i64 {
+        v = v + 5
+        return v * 10
+    }, 0))
+    return x * 1000 + ap(func(y i64) i64 { return v }, bump(mut v))
+}
+> f(1) = 61706
+
+== with-name-in-lent-closure
+type S struct { n i64 }
+func ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n }
+func bump(mut v i64) i64 {
+    v = v + 1
+    return v * 100
+}
+func f(a i64) i64 {
+    var s S = S{n: a % 10}
+    with mut w := s.n {
+        w = ap(func(y i64) i64 { return w }, bump(mut w))
+    }
+    return s.n
+}
+> f(1) = 201
+
+== with-name-in-lent-closure-method
+type S struct { n i64 }
+func (s S) ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n + s.n }
+func bump(mut v i64) i64 {
+    v = v + 1
+    return v * 100
+}
+func f(a i64) i64 {
+    k := S{n: 5000}
+    var s S = S{n: a % 10}
+    with mut w := s.n {
+        w = k.ap(func(y i64) i64 { return w }, bump(mut w))
+    }
+    return s.n
+}
+> f(1) = 5201
+
+== with-name-in-lent-closure-receiver-from-field
+type S struct { n i64 }
+type K struct { z i64 }
+type H struct { k K }
+func (k K) ap(q scoped func(i64) i64, n i64) i64 { return q(0) + n + k.z }
+func bump(mut v i64) i64 {
+    v = v + 1
+    return v * 100
+}
+func f(a i64) i64 {
+    h := H{k: K{z: 5000}}
+    var s S = S{n: a % 10}
+    with k := h.k {
+        with mut w := s.n {
+            w = k.ap(func(y i64) i64 { return w }, bump(mut w))
+        }
+    }
+    return s.n
+}
+> f(1) = 5201
+
+== closure-copies-the-ref-not-the-object
+: the copy points to the same object
+type S struct { n i64 }
+func f(a i64) i64 {
+    var r Ref[S] = new(S{n: a % 10})
+    g := func(y i64) i64 { return r.n }
+    r.n = 7
+    seen := g(0)
+    r = new(S{n: 9})
+    return seen * 100 + g(0) * 10 + r.n
+}
+> f(1) = 779
+
+== with-name-in-kept-closure
+func ap(q func(i64) i64, n i64) i64 { return q(0) + n }
+func bump(mut v i64) i64 {
+    v = v + 1
+    return v
+}
+func main() i64 {
+    var xs []i64 = make([]i64, 1)
+    with mut w := xs[0] {
+        w = ap(func(y i64) i64 { return w }, bump(mut w))
+    }
+    return 0
+}
+> refused E105_SCOPED_ESCAPE
+
 == closure-mut-param-refused
 : A closure's own parameters cannot be `mut` or `move`
 func main() i64 {

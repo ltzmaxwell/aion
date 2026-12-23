@@ -190,7 +190,7 @@ func qsort_ints(mut xs []i64, lo i64, hi i64, depth i64) i64
     return 0
 }
 
-func ints(mut xs []i64) i64 {
+func Ints(mut xs []i64) i64 {
     n := len(xs)
     if n <= 1 || n >= 9223372036854775807 {
         return 0
@@ -198,7 +198,7 @@ func ints(mut xs []i64) i64 {
     return qsort_ints(mut xs, 0, n - 1, split_limit(n))
 }
 
-func ints_are_sorted(xs []i64) bool {
+func IntsAreSorted(xs []i64) bool {
     var i i64 = 1
     for i < len(xs)
         invariant i >= 1
@@ -211,7 +211,7 @@ func ints_are_sorted(xs []i64) bool {
     return true
 }
 
-func search_ints(xs []i64, target i64) i64 {
+func SearchInts(xs []i64, target i64) i64 {
     var lo i64 = 0
     var hi i64 = len(xs)
     for lo < hi
@@ -366,7 +366,7 @@ func qsort_strings(mut xs []str, lo i64, hi i64, depth i64) i64
     return 0
 }
 
-func strings(mut xs []str) i64 {
+func Strings(mut xs []str) i64 {
     n := len(xs)
     if n <= 1 || n >= 9223372036854775807 {
         return 0
@@ -374,7 +374,7 @@ func strings(mut xs []str) i64 {
     return qsort_strings(mut xs, 0, n - 1, split_limit(n))
 }
 
-func strings_are_sorted(xs []str) bool {
+func StringsAreSorted(xs []str) bool {
     var i i64 = 1
     for i < len(xs)
         invariant i >= 1

@@ -43,7 +43,7 @@ func read_bits(buf []u8, pos i64) (u64, i64)
     return u64(0), -1
 }
 
-func append_uvarint(mut buf []u8, v i64) i64
+func AppendUvarint(mut buf []u8, v i64) i64
     requires v >= 0
     ensures result == len(buf)
 {
@@ -51,7 +51,7 @@ func append_uvarint(mut buf []u8, v i64) i64
     return len(buf)
 }
 
-func read_uvarint(buf []u8, pos i64) (i64, i64)
+func ReadUvarint(buf []u8, pos i64) (i64, i64)
     ensures r0 >= 0
 {
     u, next := read_bits(buf, pos)
@@ -62,8 +62,8 @@ func read_uvarint(buf []u8, pos i64) (i64, i64)
     return v, next
 }
 
-// zigzag_encode maps 0, -1, 1, -2, ... to 0, 1, 2, 3, ...; append_varint covers the full i64 range.
-func zigzag_encode(v i64) i64
+// ZigzagEncode maps 0, -1, 1, -2, ... to 0, 1, 2, 3, ...; AppendVarint covers the full i64 range.
+func ZigzagEncode(v i64) i64
     requires v >= -4611686018427387904 && v <= 4611686018427387903
     ensures result >= 0
     ensures v < 0 || result == 2 * v
@@ -75,7 +75,7 @@ func zigzag_encode(v i64) i64
     return 2 * (-1 - v) + 1
 }
 
-func zigzag_decode(u i64) i64
+func ZigzagDecode(u i64) i64
     requires u >= 0
 {
     if (u & 1) == 0 {
@@ -84,7 +84,7 @@ func zigzag_decode(u i64) i64
     return -((u >> 1) + 1)
 }
 
-func append_varint(mut buf []u8, v i64) i64 {
+func AppendVarint(mut buf []u8, v i64) i64 {
     var z u64 = u64(v) << 1
     if v < 0 {
         z = z ^ u64(-1)
@@ -93,7 +93,7 @@ func append_varint(mut buf []u8, v i64) i64 {
     return len(buf)
 }
 
-func read_varint(buf []u8, pos i64) (i64, i64)
+func ReadVarint(buf []u8, pos i64) (i64, i64)
 {
     u, next := read_bits(buf, pos)
     half := i64(u >> 1)
@@ -105,31 +105,31 @@ func read_varint(buf []u8, pos i64) (i64, i64)
 
 // Amino-style wire encoding: tag = (field_num * 8) + wire_type
 // wire_type 0 = varint, wire_type 2 = length-delimited bytes/string
-func append_uvarint_field(mut buf []u8, field_num, val i64) i64
+func AppendUvarintField(mut buf []u8, field_num, val i64) i64
     requires field_num > 0 && field_num <= 1152921504606846975
     requires val >= 0
 {
-    append_uvarint(mut buf, field_num * 8)
-    return append_uvarint(mut buf, val)
+    AppendUvarint(mut buf, field_num * 8)
+    return AppendUvarint(mut buf, val)
 }
 
-func read_uvarint_field(buf []u8, pos i64) (i64, i64, i64)
+func ReadUvarintField(buf []u8, pos i64) (i64, i64, i64)
 {
-    tag, p1 := read_uvarint(buf, pos)
+    tag, p1 := ReadUvarint(buf, pos)
     if p1 < 0 || (tag & 7) != 0 {
         return 0, 0, -1
     }
-    val, p2 := read_uvarint(buf, p1)
+    val, p2 := ReadUvarint(buf, p1)
     if p2 < 0 {
         return 0, 0, -1
     }
     return tag >> 3, val, p2
 }
 
-func append_str_field(mut buf []u8, field_num i64, s str) i64
+func AppendStrField(mut buf []u8, field_num i64, s str) i64
     requires field_num > 0 && field_num <= 1152921504606846975
 {
-    append_uvarint(mut buf, field_num * 8 + 2)
+    AppendUvarint(mut buf, field_num * 8 + 2)
     bs := str_to_bytes(s)
     append_bits(mut buf, u64(len(bs)))
     var i i64 = 0
@@ -142,12 +142,12 @@ func append_str_field(mut buf []u8, field_num i64, s str) i64
     return len(buf)
 }
 
-func read_str_field(buf []u8, pos i64) (i64, str, i64) {
-    tag, p1 := read_uvarint(buf, pos)
+func ReadStrField(buf []u8, pos i64) (i64, str, i64) {
+    tag, p1 := ReadUvarint(buf, pos)
     if p1 < 0 || (tag & 7) != 2 {
         return 0, "", -1
     }
-    slen, p2 := read_uvarint(buf, p1)
+    slen, p2 := ReadUvarint(buf, p1)
     if p2 < 0 || p2 > len(buf) || slen > len(buf) - p2 {
         return 0, "", -1
     }

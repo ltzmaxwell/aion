@@ -18,7 +18,7 @@ type AuditEntry struct {
     return 1 + chain_len(head.prev)
 }
 
-func append_entry(seq i64, amount i64, digest str, sink prev Ref[AuditEntry]) Ref[AuditEntry]
+func AppendEntry(seq i64, amount i64, digest str, sink prev Ref[AuditEntry]) Ref[AuditEntry]
     requires seq >= 0
     requires amount > 0 && amount <= 1000000000
     ensures !is_nil(result)
@@ -29,7 +29,7 @@ func append_entry(seq i64, amount i64, digest str, sink prev Ref[AuditEntry]) Re
     return new(AuditEntry{seq: seq, amount: amount, digest: digest, prev: prev})
 }
 
-func head_seq(head Ref[AuditEntry]) i64
+func HeadSeq(head Ref[AuditEntry]) i64
     requires !is_nil(head)
     ensures result == head.seq
 {
@@ -44,7 +44,7 @@ func head_seq(head Ref[AuditEntry]) i64
     return s
 }
 
-func head_amount(head Ref[AuditEntry]) i64
+func HeadAmount(head Ref[AuditEntry]) i64
     requires !is_nil(head)
     ensures result == head.amount
 {
@@ -59,7 +59,7 @@ func head_amount(head Ref[AuditEntry]) i64
     return a
 }
 
-func entry_digest(prev_digest str, seq i64, amount i64) str
+func EntryDigest(prev_digest str, seq i64, amount i64) str
     requires seq >= 0 && amount > 0
     ensures len(result) == 64
 {

@@ -23,7 +23,7 @@ func TestRunnerCallsTheMainOfAProgram(t *testing.T) {
 		{"calls another function", map[string]string{"p.ao": prog, "p_test.ao": "func test_a() { assert(twice(3) == 6) }\n"}, ""},
 		{"no main to call", map[string]string{"p.ao": noMain, "p_test.ao": "func test_a() { assert(twice(2) == 4 && main() == 4) }\n"}, "main"},
 		{"scripts side by side", map[string]string{"a.ao": script, "b.ao": script, "p_test.ao": "func helper() i64 { return 2 }\nfunc test_a() { assert(helper() == 2) }\n"}, ""},
-		{"tests another package", map[string]string{"q.ao": "package q\n\nfunc one() i64 { return 1 }\n", "p_test.ao": "import \"../q\"\nfunc one() i64 { return 2 }\nfunc test_a() { assert(q.one() == 1 && one() == 2) }\n"}, ""},
+		{"tests another package", map[string]string{"q.ao": "package q\n\nfunc One() i64 { return 1 }\n", "p_test.ao": "import \"../q\"\nfunc one() i64 { return 2 }\nfunc test_a() { assert(q.One() == 1 && one() == 2) }\n"}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

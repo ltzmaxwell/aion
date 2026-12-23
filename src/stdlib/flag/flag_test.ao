@@ -3,10 +3,10 @@ package flag
 import "std/errors"
 
 func test_parse_flags_and_positionals() {
-    var fs = new_flag_set("aion-http")
-    fs.define_str("host", "127.0.0.1", "bind host")
-    fs.define_int("port", 8080, "bind port")
-    fs.define_bool("verbose", false, "verbose logging")
+    var fs = NewFlagSet("aion-http")
+    fs.DefineStr("host", "127.0.0.1", "bind host")
+    fs.DefineInt("port", 8080, "bind port")
+    fs.DefineBool("verbose", false, "verbose logging")
 
     var argv []str = make([]str, 0)
     push(mut argv, "--host=0.0.0.0")
@@ -17,26 +17,26 @@ func test_parse_flags_and_positionals() {
     push(mut argv, "--not-a-flag")
     push(mut argv, "file.ao")
 
-    err := fs.parse(argv)
-    assert(errors.is_ok(err), "parse ok")
-    assert(fs.get_str("host") == "0.0.0.0", "host flag")
-    assert(fs.get_int("port") == 9090, "port flag")
-    assert(fs.get_bool("verbose"), "verbose flag")
+    err := fs.Parse(argv)
+    assert(errors.IsOK(err), "parse ok")
+    assert(fs.GetStr("host") == "0.0.0.0", "host flag")
+    assert(fs.GetInt("port") == 9090, "port flag")
+    assert(fs.GetBool("verbose"), "verbose flag")
 
-    pos := fs.args()
+    pos := fs.Args()
     assert(len(pos) == 2 && pos[0] == "--not-a-flag" && pos[1] == "file.ao", "positional args after --")
 
     var bad []str = make([]str, 0)
     push(mut bad, "--nope")
-    berr := fs.parse(bad)
-    assert(errors.is_code(berr, errors.ERR_INVALID), "unknown flag rejected")
+    berr := fs.Parse(bad)
+    assert(errors.IsCode(berr, errors.ERR_INVALID), "unknown flag rejected")
 
     var bad_int []str = make([]str, 0)
     push(mut bad_int, "--port=abc")
-    ierr := fs.parse(bad_int)
-    assert(errors.is_code(ierr, errors.ERR_INVALID), "invalid int rejected")
+    ierr := fs.Parse(bad_int)
+    assert(errors.IsCode(ierr, errors.ERR_INVALID), "invalid int rejected")
 
-    u := fs.usage_text()
+    u := fs.UsageText()
     assert(str_find(u, "--port i64") >= 0, "usage_text")
 }
 

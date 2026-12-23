@@ -1,7 +1,7 @@
 package llm
 
 // In-Process LoRA + GRPO Reverse-Mode Post-Training Engine (M76)
-// Shares the EXACT same `model_forward_hidden` + `PagedKVCache` + `GPU` precision recipe
+// Shares the EXACT same `ModelForwardHidden` + `PagedKVCache` + `GPU` precision recipe
 // as inference (zero train/infer drift!), with QF_NIA proven adapter layout bounds,
 // deterministic SHA-256 weight commitments, and 0 Perceus RC leaks.
 
@@ -29,14 +29,14 @@ func grpo_next_step(step i64) i64
 	return step + 1
 }
 
-// Low-Rank Adaptation (LoRA) side-branch attached to the model's final output head (`lm_head`).
+// Low-Rank Adaptation (LoRA) side-branch attached to the model's final output head (`LmHead`).
 // Instead of updating all millions of base weights during RLVR post-training, LoRA freezes the base
 // model and learns two tiny low-rank matrices A [rank, d_in] and B [d_out, rank]:
 //   total_logits = base_logits + (alpha / rank) * (B @ (A @ xf))
 // Because B is initialized to all zeros, step 0 matches the base model with 0.000000 drift!
 type LoRAHeadAdapter struct {
-	d_in   i64   // Hidden vector width entering the LM head (`cfg.hidden_size`)
-	d_out  i64   // Output vocabulary size (`cfg.vocab_size`)
+	d_in   i64   // Hidden vector width entering the LM head (`cfg.HiddenSize`)
+	d_out  i64   // Output vocabulary size (`cfg.VocabSize`)
 	rank   i64   // Bottleneck rank (e.g. 8) — much smaller than d_in / d_out for fast updates
 	scale  f32   // Constant multiplier `alpha / rank` controlling adapter step magnitude
 	step   i64   // Monotonic AdamW optimization step counter (starts at 0)
@@ -49,7 +49,7 @@ type LoRAHeadAdapter struct {
 }
 
 // Deterministic LoRA initialization (small deterministic Kaiming-like A, zero B so initial delta == 0).
-func new_lora_head_adapter(d_in i64, d_out i64, rank i64, alpha f32, seed i64) LoRAHeadAdapter
+func NewLoRAHeadAdapter(d_in i64, d_out i64, rank i64, alpha f32, seed i64) LoRAHeadAdapter
 	requires d_in > 0 && d_out > 0 && rank > 0
 {
 	na := rank * d_in
@@ -63,7 +63,7 @@ func new_lora_head_adapter(d_in i64, d_out i64, rank i64, alpha f32, seed i64) L
 	init_scale := rsqrt(f32(d_in)) * 0.25
 	var i i64 = 0
 	for i < na {
-		u := det_rng_f32(mut rng) * 2.0 - 1.0
+		u := DetRngF32(mut rng) * 2.0 - 1.0
 		aw[i] = u * init_scale
 		i++
 	}
@@ -84,12 +84,12 @@ func new_lora_head_adapter(d_in i64, d_out i64, rank i64, alpha f32, seed i64) L
 }
 
 // Forward with LoRA adapter: returns (total_logits, base_logits, hidden_u = A @ xf).
-func lora_head_forward(gpu GPU, m TransformerModel, lora LoRAHeadAdapter, xf []f32) ([]f32, []f32, []f32) {
+func LoraHeadForward(gpu GPU, m TransformerModel, lora LoRAHeadAdapter, xf []f32) ([]f32, []f32, []f32) {
 	var base []f32 = make([]f32, 0)
-	if m.cfg.tie_word_emb == 1 {
-		base = linear_forward(gpu, m.tok_emb, xf, 1)
+	if m.Cfg.TieWordEmb == 1 {
+		base = linear_forward(gpu, m.TokEmb, xf, 1)
 	} else {
-		base = linear_forward(gpu, m.lm_head, xf, 1)
+		base = linear_forward(gpu, m.LmHead, xf, 1)
 	}
 	// u = A @ xf  ([rank])
 	u := gpu.sgemm_nt(1, lora.rank, lora.d_in, xf, lora.a_w)
@@ -105,7 +105,7 @@ func lora_head_forward(gpu GPU, m TransformerModel, lora LoRAHeadAdapter, xf []f
 }
 
 // Stable softmax + log_prob of target token.
-func softmax_and_logprob(logits []f32, target_tok i64) ([]f32, f32) {
+func SoftmaxAndLogprob(logits []f32, target_tok i64) ([]f32, f32) {
 	n := len(logits)
 	var probs []f32 = make([]f32, n)
 	if n <= 0 {
@@ -143,7 +143,7 @@ func softmax_and_logprob(logits []f32, target_tok i64) ([]f32, f32) {
 // Single GRPO + KL reverse-mode LoRA step across a group of G sampled actions from shared hidden state `xf`.
 // Minimizes: -(1/G) * sum_g [ A_g * log p(a_g | xf) ] + kl_beta * KL(p || p_ref)
 // Updates LoRA (A, B) in-place with deterministic AdamW. Returns mean policy log-prob of positive-advantage actions.
-func lora_grpo_update(
+func LoraGrpoUpdate(
 	gpu GPU,
 	m TransformerModel,
 	mut lora LoRAHeadAdapter,
@@ -157,9 +157,9 @@ func lora_grpo_update(
 	if G <= 0 || len(advantages) != G || lora.d_in <= 0 || lora.d_out <= 0 || lora.rank <= 0 {
 		return 0.0
 	}
-	total_logits, base_logits, u := lora_head_forward(gpu, m, lora, xf)
-	probs, _ := softmax_and_logprob(total_logits, 0)
-	ref_probs, _ := softmax_and_logprob(base_logits, 0)
+	total_logits, base_logits, u := LoraHeadForward(gpu, m, lora, xf)
+	probs, _ := SoftmaxAndLogprob(total_logits, 0)
+	ref_probs, _ := SoftmaxAndLogprob(base_logits, 0)
 
 	// Accumulate exact analytic gradient dL/dz over all G rollouts + KL penalty
 	var dz []f32 = make([]f32, lora.d_out)
@@ -173,7 +173,7 @@ func lora_grpo_update(
 		adv := advantages[g]
 		if act >= 0 && act < lora.d_out {
 			if adv > 0.0 {
-				_, lp := softmax_and_logprob(total_logits, act)
+				_, lp := SoftmaxAndLogprob(total_logits, act)
 				pos_lp_sum = pos_lp_sum + lp
 				pos_cnt = pos_cnt + 1
 			}
@@ -289,7 +289,7 @@ func lora_grpo_update(
 }
 
 // Cryptographic SHA-256 commitment over all LoRA adapter weights (for bit-exact training replay checks!).
-func lora_weights_sha256(lora LoRAHeadAdapter) str {
+func LoraWeightsSha256(lora LoRAHeadAdapter) str {
 	var buf []u8 = make([]u8, 0)
 	var i i64 = 0
 	for i < len(lora.a_w) {

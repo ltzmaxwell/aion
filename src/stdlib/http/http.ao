@@ -2,7 +2,7 @@ package http
 
 // Certified std/http: zero-GC HTTP/1.1 request parser & wire response builder.
 
-func parse_method(raw str) str {
+func ParseMethod(raw str) str {
     sp := str_find(raw, " ")
     if sp <= 0 {
         return ""
@@ -10,7 +10,7 @@ func parse_method(raw str) str {
     return str_slice(raw, 0, sp)
 }
 
-func parse_target(raw str) str {
+func ParseTarget(raw str) str {
     sp1 := str_find(raw, " ")
     if sp1 < 0 {
         return "/"
@@ -23,7 +23,7 @@ func parse_target(raw str) str {
     return str_slice(rest, 0, sp2)
 }
 
-func parse_path(target str) str {
+func ParsePath(target str) str {
     q := str_find(target, "?")
     if q < 0 {
         return target
@@ -31,7 +31,7 @@ func parse_path(target str) str {
     return str_slice(target, 0, q)
 }
 
-func parse_query(target str) Map[str, str] {
+func ParseQuery(target str) Map[str, str] {
     var out = make(Map[str, str])
     q := str_find(target, "?")
     if q < 0 {
@@ -55,9 +55,9 @@ func parse_query(target str) Map[str, str] {
     return out
 }
 
-// parse_headers returns the headers with names as sent; look them up with header(), which ignores case.
+// ParseHeaders returns the headers with names as sent; look them up with header(), which ignores case.
 // Repeated names are joined with commas; of a single-value header such as Host the first stays.
-func parse_headers(raw str) Map[str, str] {
+func ParseHeaders(raw str) Map[str, str] {
     var out = make(Map[str, str])
     var start i64 = str_find(raw, "\r\n") + 2
     if start < 2 {
@@ -75,19 +75,19 @@ func parse_headers(raw str) Map[str, str] {
         start = eol + 2
         col := str_find(line, ":")
         if col > 0 {
-            _ = add_header(mut out, str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))))
+            _ = AddHeader(mut out, str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))))
         }
     }
     return out
 }
 
-// parse_body returns the bytes after the head, without any that follow the Content-Length.
-func parse_body(raw str) str {
+// ParseBody returns the bytes after the head, without any that follow the Content-Length.
+func ParseBody(raw str) str {
     sep := str_find(raw, "\r\n\r\n")
     if sep < 0 {
         return ""
     }
-    n := parse_length(header(parse_headers(raw), "Content-Length"))
+    n := parse_length(Header(ParseHeaders(raw), "Content-Length"))
     if n >= 0 && n < len(raw) - sep - 4 {
         return str_slice(raw, sep + 4, sep + 4 + n)
     }
@@ -227,9 +227,9 @@ func reason_phrase(code i64) str {
     return ""
 }
 
-// status_text returns "<code> <phrase>". An unregistered code keeps its number; a number outside
+// StatusText returns "<code> <phrase>". An unregistered code keeps its number; a number outside
 // 100..599 is not a status, so it becomes a 500.
-func status_text(code i64) str {
+func StatusText(code i64) str {
     phrase := reason_phrase(code)
     if len(phrase) > 0 {
         return i64_to_str(code) + " " + phrase
@@ -240,8 +240,8 @@ func status_text(code i64) str {
     return "500 Internal Server Error"
 }
 
-func response(status i64, content_type str, body str) str {
-    return "HTTP/1.1 " + status_text(status) +
+func NewResponse(status i64, content_type str, body str) str {
+    return "HTTP/1.1 " + StatusText(status) +
         "\r\nContent-Type: " + header_text(content_type) +
         "\r\nContent-Length: " + i64_to_str(len(body)) +
         "\r\nConnection: close\r\n\r\n" + body

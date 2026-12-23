@@ -14,11 +14,11 @@ func clamp_deadline(parent_has i64, parent_dl i64, child_dl i64) i64
     return child_dl
 }
 
-func ctx_with_deadline_clock(deadline_ms i64) Context {
-    return ctx_with_deadline(deadline_ms)
+func CtxWithDeadlineClock(deadline_ms i64) Context {
+    return CtxWithDeadline(deadline_ms)
 }
 
-func ctx_with_timeout_clock(clk Clock, timeout_ms i64) Context {
+func CtxWithTimeoutClock(clk Clock, timeout_ms i64) Context {
     var t i64 = timeout_ms
     if t < 0 {
         t = 0
@@ -27,10 +27,10 @@ func ctx_with_timeout_clock(clk Clock, timeout_ms i64) Context {
     if now < 0 {
         now = 0
     }
-    return ctx_with_deadline(sat_add_ms(now, t))
+    return CtxWithDeadline(sat_add_ms(now, t))
 }
 
-func ctx_remaining_clock(ctx Context, clk Clock) i64 {
+func CtxRemainingClock(ctx Context, clk Clock) i64 {
     st := mutex_get(ctx.mu)
     if st.canceled == 1 {
         return 0
@@ -46,7 +46,7 @@ func ctx_remaining_clock(ctx Context, clk Clock) i64 {
     return remaining_ms_calc(now, dl)
 }
 
-func ctx_is_done_clock(ctx Context, clk Clock) bool {
+func CtxIsDoneClock(ctx Context, clk Clock) bool {
     st := mutex_get(ctx.mu)
     if st.canceled == 1 {
         return true
@@ -54,58 +54,58 @@ func ctx_is_done_clock(ctx Context, clk Clock) bool {
     if st.has_deadline == 1 {
         now := clk.now_ms()
         if now >= st.deadline_ms {
-            _ = ctx_cancel(ctx, "context deadline exceeded")
+            _ = CtxCancel(ctx, "context deadline exceeded")
             return true
         }
     }
     return false
 }
 
-func ctx_err_clock(ctx Context, clk Clock) str {
-    if ctx_is_done_clock(ctx, clk) {
+func CtxErrClock(ctx Context, clk Clock) str {
+    if CtxIsDoneClock(ctx, clk) {
         st := mutex_get(ctx.mu)
         return st.err
     }
     return ""
 }
 
-func ctx_wait_clock(ctx Context, clk Clock, max_wait_ms i64) bool {
-    if ctx_is_done_clock(ctx, clk) {
+func CtxWaitClock(ctx Context, clk Clock, max_wait_ms i64) bool {
+    if CtxIsDoneClock(ctx, clk) {
         return true
     }
-    rem := ctx_remaining_clock(ctx, clk)
+    rem := CtxRemainingClock(ctx, clk)
     var wait_ms i64 = max_wait_ms
     if rem >= 0 && (wait_ms < 0 || rem < wait_ms) {
         wait_ms = rem
     }
     _, _ = chan_recv_timeout(ctx.done, wait_ms)
-    return ctx_is_done_clock(ctx, clk)
+    return CtxIsDoneClock(ctx, clk)
 }
 
 // --- Parent -> Child Cancellation Tree ---
 
 type ChildContext struct {
-    parent Context
-    child Context
+    Parent Context
+    Child Context
 }
 
-func ctx_with_child(parent Context) ChildContext {
+func CtxWithChild(parent Context) ChildContext {
     pst := mutex_get(parent.mu)
-    var child Context = ctx_background()
+    var child Context = CtxBackground()
     if pst.has_deadline == 1 {
-        child = ctx_with_deadline(pst.deadline_ms)
+        child = CtxWithDeadline(pst.deadline_ms)
     }
     if pst.canceled == 1 {
         if len(pst.err) <= 9223372036854775807 {
-            _ = ctx_cancel(child, pst.err)
+            _ = CtxCancel(child, pst.err)
         } else {
-            _ = ctx_cancel(child, "context canceled")
+            _ = CtxCancel(child, "context canceled")
         }
     }
-    return ChildContext{parent: parent, child: child}
+    return ChildContext{Parent: parent, Child: child}
 }
 
-func ctx_with_child_timeout(parent Context, clk Clock, timeout_ms i64) ChildContext {
+func CtxWithChildTimeout(parent Context, clk Clock, timeout_ms i64) ChildContext {
     var t i64 = timeout_ms
     if t < 0 {
         t = 0
@@ -121,37 +121,37 @@ func ctx_with_child_timeout(parent Context, clk Clock, timeout_ms i64) ChildCont
         pdl = 0
     }
     var eff_dl i64 = clamp_deadline(pst.has_deadline, pdl, child_dl)
-    var child Context = ctx_with_deadline(eff_dl)
+    var child Context = CtxWithDeadline(eff_dl)
     if pst.canceled == 1 {
         if len(pst.err) <= 9223372036854775807 {
-            _ = ctx_cancel(child, pst.err)
+            _ = CtxCancel(child, pst.err)
         } else {
-            _ = ctx_cancel(child, "context canceled")
+            _ = CtxCancel(child, "context canceled")
         }
     }
-    return ChildContext{parent: parent, child: child}
+    return ChildContext{Parent: parent, Child: child}
 }
 
-func ctx_child_cancel(cc ChildContext, reason str) bool {
-    return ctx_cancel(cc.child, reason)
+func CtxChildCancel(cc ChildContext, reason str) bool {
+    return CtxCancel(cc.Child, reason)
 }
 
-func ctx_child_is_done(cc ChildContext, clk Clock) bool {
-    if ctx_is_done_clock(cc.parent, clk) {
-        perr := ctx_err_clock(cc.parent, clk)
+func CtxChildIsDone(cc ChildContext, clk Clock) bool {
+    if CtxIsDoneClock(cc.Parent, clk) {
+        perr := CtxErrClock(cc.Parent, clk)
         if len(perr) <= 9223372036854775807 {
-            _ = ctx_cancel(cc.child, perr)
+            _ = CtxCancel(cc.Child, perr)
         } else {
-            _ = ctx_cancel(cc.child, "context canceled")
+            _ = CtxCancel(cc.Child, "context canceled")
         }
         return true
     }
-    return ctx_is_done_clock(cc.child, clk)
+    return CtxIsDoneClock(cc.Child, clk)
 }
 
-func ctx_child_err(cc ChildContext, clk Clock) str {
-    if ctx_child_is_done(cc, clk) {
-        st := mutex_get(cc.child.mu)
+func CtxChildErr(cc ChildContext, clk Clock) str {
+    if CtxChildIsDone(cc, clk) {
+        st := mutex_get(cc.Child.mu)
         return st.err
     }
     return ""

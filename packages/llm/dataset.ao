@@ -8,7 +8,7 @@ package llm
 // compact little-endian `uint32` token shards (`AIONTOK1`):
 //   - Header (24 bytes):
 //       [0..8)   magic `"AIONTOK1"`
-//       [8..16)  vocab_size (u64 LE)
+//       [8..16)  VocabSize (u64 LE)
 //       [16..24) n_tokens   (u64 LE)
 //   - Body (`n_tokens * 4` bytes):
 //       token IDs packed as little-endian `u32` integers
@@ -19,16 +19,16 @@ package llm
 // ---- SMT-Proven Shard Geometry & Batch Indexing Invariants ----
 
 // Proven byte-size theorem for an `AIONTOK1` token shard: 24-byte header + 4 bytes/token.
-func shard_byte_size(n_tokens i64) i64
+func ShardByteSize(n_tokens i64) i64
 	requires n_tokens >= 0
 	ensures  result >= 24 && result == 24 + n_tokens * 4
 {
 	return 24 + n_tokens * 4
 }
 
-// Proven count of valid non-overlapping `(input, target)` sequence windows of length `seq_len`
-// available in a shard of `n_tokens` tokens (each window needs `seq_len + 1` tokens).
-func shard_num_windows(n_tokens i64, seq_len i64) i64
+// Proven count of valid non-overlapping `(input, target)` sequence windows of length `SeqLen`
+// available in a shard of `n_tokens` tokens (each window needs `SeqLen + 1` tokens).
+func ShardNumWindows(n_tokens i64, seq_len i64) i64
 	requires n_tokens >= 0 && seq_len > 0
 	ensures  result >= 0
 {
@@ -38,7 +38,7 @@ func shard_num_windows(n_tokens i64, seq_len i64) i64
 	return (n_tokens - 1) / seq_len
 }
 
-// Proven token-index bounds theorem for sampling a sequence starting at `start` of length `seq_len`:
+// Proven token-index bounds theorem for sampling a sequence starting at `start` of length `SeqLen`:
 // guarantees both `start + t` (input) and `start + t + 1` (next-token target) are `< n_tokens`.
 func shard_sample_offset(start i64, t i64, seq_len i64, n_tokens i64) i64
 	requires start >= 0 && t >= 0 && t < seq_len && seq_len > 0 && start + seq_len < n_tokens
@@ -48,7 +48,7 @@ func shard_sample_offset(start i64, t i64, seq_len i64, n_tokens i64) i64
 }
 
 // Proven 90/10 train/validation split boundary: guarantees `0 <= split <= n_tokens`.
-func shard_train_split(n_tokens i64, train_pct i64) i64
+func ShardTrainSplit(n_tokens i64, train_pct i64) i64
 	requires n_tokens >= 0 && train_pct >= 0 && train_pct <= 100
 	ensures  result >= 0 && result <= n_tokens
 {
@@ -66,24 +66,24 @@ func shard_train_split(n_tokens i64, train_pct i64) i64
 
 // In-memory representation of a pre-tokenized dataset shard.
 type TokenShard struct {
-	vocab_size i64   // Tokenizer vocabulary size recorded in the shard header
-	tokens     []i64 // Flat sequence of integer token IDs `[0 .. vocab_size)`
+	VocabSize i64   // Tokenizer vocabulary size recorded in the shard header
+	Tokens     []i64 // Flat sequence of integer token IDs `[0 .. VocabSize)`
 }
 
-// Deterministic mini-batch iterator over a contiguous slice `[range_lo, range_hi)` of a `TokenShard`.
+// Deterministic mini-batch iterator over a contiguous slice `[RangeLo, RangeHi)` of a `TokenShard`.
 type TokenDataLoader struct {
-	tokens   []i64 // Underlying token stream
-	range_lo i64   // Inclusive start offset in `tokens` (0 for train split, `split_idx` for val split)
-	range_hi i64   // Exclusive end offset in `tokens`
-	batch    i64   // Sequences per mini-batch (B)
-	seq_len  i64   // Tokens per sequence (T)
-	rng      i64   // Deterministic SplitMix64 RNG state (advances cleanly on every `dataloader_next_batch`)
-	cursor   i64   // Sequential cursor used when `shuffle == 0` (deterministic validation passes)
-	shuffle  i64   // 1 = random window sampling via `rng`; 0 = deterministic sequential scan
+	Tokens   []i64 // Underlying token stream
+	RangeLo i64   // Inclusive start offset in `Tokens` (0 for train split, `split_idx` for val split)
+	RangeHi i64   // Exclusive end offset in `Tokens`
+	Batch    i64   // Sequences per mini-batch (B)
+	SeqLen  i64   // Tokens per sequence (T)
+	Rng      i64   // Deterministic SplitMix64 RNG state (advances cleanly on every `DataloaderNextBatch`)
+	Cursor   i64   // Sequential cursor used when `shuffle == 0` (deterministic validation passes)
+	Shuffle  i64   // 1 = random window sampling via `Rng`; 0 = deterministic sequential scan
 }
 
-// Encodes `vocab_size` and `tokens` into an `AIONTOK1` binary buffer (24 + 4*len(tokens) bytes).
-func token_shard_encode_bytes(vocab_size i64, tokens []i64) []u8 {
+// Encodes `VocabSize` and `Tokens` into an `AIONTOK1` binary buffer (24 + 4*len(tokens) bytes).
+func TokenShardEncodeBytes(vocab_size i64, tokens []i64) []u8 {
 	n := len(tokens)
 	var out []u8 = make([]u8, 0)
 	magic := str_to_bytes("AIONTOK1")
@@ -103,29 +103,29 @@ func token_shard_encode_bytes(vocab_size i64, tokens []i64) []u8 {
 }
 
 // Decodes an `AIONTOK1` binary buffer into a validated `TokenShard`.
-func token_shard_decode_bytes(raw []u8) (TokenShard, bool) {
+func TokenShardDecodeBytes(raw []u8) (TokenShard, bool) {
 	if len(raw) < 24 {
-		return TokenShard{vocab_size: 0, tokens: make([]i64, 0)}, false
+		return TokenShard{VocabSize: 0, Tokens: make([]i64, 0)}, false
 	}
 	magic := str_to_bytes("AIONTOK1")
 	var mi i64 = 0
 	for mi < 8 {
 		if raw[mi] != magic[mi] {
-			return TokenShard{vocab_size: 0, tokens: make([]i64, 0)}, false
+			return TokenShard{VocabSize: 0, Tokens: make([]i64, 0)}, false
 		}
 		mi++
 	}
 	vocab_size := st_read_u64_le(raw, 8)
 	n_tokens := st_read_u64_le(raw, 16)
 	if vocab_size <= 0 {
-		return TokenShard{vocab_size: 0, tokens: make([]i64, 0)}, false
+		return TokenShard{VocabSize: 0, Tokens: make([]i64, 0)}, false
 	}
 	if n_tokens < 0 {
-		return TokenShard{vocab_size: 0, tokens: make([]i64, 0)}, false
+		return TokenShard{VocabSize: 0, Tokens: make([]i64, 0)}, false
 	}
-	need := shard_byte_size(n_tokens)
+	need := ShardByteSize(n_tokens)
 	if len(raw) < need {
-		return TokenShard{vocab_size: 0, tokens: make([]i64, 0)}, false
+		return TokenShard{VocabSize: 0, Tokens: make([]i64, 0)}, false
 	}
 	var toks []i64 = make([]i64, n_tokens)
 	var i i64 = 0
@@ -137,23 +137,23 @@ func token_shard_decode_bytes(raw []u8) (TokenShard, bool) {
 		toks[i] = tid
 		i++
 	}
-	return TokenShard{vocab_size: vocab_size, tokens: toks}, true
+	return TokenShard{VocabSize: vocab_size, Tokens: toks}, true
 }
 
 // Writes a pre-tokenized dataset shard (`AIONTOK1`) to disk via the capability-sandboxed `Dir`.
-func save_token_shard(dir Dir, rel_path str, vocab_size i64, tokens []i64) bool {
-	return dir.write_bytes(rel_path, token_shard_encode_bytes(vocab_size, tokens)) == 0
+func SaveTokenShard(dir Dir, rel_path str, vocab_size i64, tokens []i64) bool {
+	return dir.write_bytes(rel_path, TokenShardEncodeBytes(vocab_size, tokens)) == 0
 }
 
 // Loads a pre-tokenized dataset shard (`AIONTOK1`) from disk.
-func load_token_shard(dir Dir, rel_path str) (TokenShard, bool) {
+func LoadTokenShard(dir Dir, rel_path str) (TokenShard, bool) {
 	raw := dir.read_bytes(rel_path)
-	return token_shard_decode_bytes(raw)
+	return TokenShardDecodeBytes(raw)
 }
 
-// Creates a `TokenDataLoader` over `tokens[range_lo..range_hi)` with batch size `batch`,
-// context length `seq_len`, RNG `seed`, and `shuffle` flag (`1` for training, `0` for sequential val).
-func new_token_dataloader(tokens []i64, range_lo i64, range_hi i64, batch i64, seq_len i64, seed i64, shuffle i64) TokenDataLoader {
+// Creates a `TokenDataLoader` over `tokens[RangeLo..RangeHi)` with batch size `Batch`,
+// context length `SeqLen`, RNG `Seed`, and `Shuffle` flag (`1` for training, `0` for sequential val).
+func NewTokenDataLoader(tokens []i64, range_lo i64, range_hi i64, batch i64, seq_len i64, seed i64, shuffle i64) TokenDataLoader {
 	var lo i64 = range_lo
 	var hi i64 = range_hi
 	if lo < 0 {
@@ -166,49 +166,49 @@ func new_token_dataloader(tokens []i64, range_lo i64, range_hi i64, batch i64, s
 		hi = lo
 	}
 	return TokenDataLoader{
-		tokens:   tokens,
-		range_lo: lo,
-		range_hi: hi,
-		batch:    batch,
-		seq_len:  seq_len,
-		rng:      seed,
-		cursor:   lo,
-		shuffle:  shuffle,
+		Tokens:   tokens,
+		RangeLo: lo,
+		RangeHi: hi,
+		Batch:    batch,
+		SeqLen:  seq_len,
+		Rng:      seed,
+		Cursor:   lo,
+		Shuffle:  shuffle,
 	}
 }
 
 // Samples the next `(inputs [B*T], targets [B*T])` next-token prediction mini-batch from `dl`,
 // advancing `dl.rng` (when `shuffle == 1`) or `dl.cursor` (when `shuffle == 0`).
-func dataloader_next_batch(mut dl TokenDataLoader) ([]i64, []i64) {
-	M := dl.batch * dl.seq_len
+func DataloaderNextBatch(mut dl TokenDataLoader) ([]i64, []i64) {
+	M := dl.Batch * dl.SeqLen
 	var inp []i64 = make([]i64, M)
 	var tgt []i64 = make([]i64, M)
-	n_tok := len(dl.tokens)
-	if dl.batch <= 0 || dl.seq_len <= 0 || dl.range_hi - dl.range_lo <= dl.seq_len + 1 || n_tok <= dl.seq_len + 1 {
+	n_tok := len(dl.Tokens)
+	if dl.Batch <= 0 || dl.SeqLen <= 0 || dl.RangeHi - dl.RangeLo <= dl.SeqLen + 1 || n_tok <= dl.SeqLen + 1 {
 		return inp, tgt
 	}
-	span := dl.range_hi - dl.range_lo - dl.seq_len - 1
+	span := dl.RangeHi - dl.RangeLo - dl.SeqLen - 1
 	var b i64 = 0
-	for b < dl.batch {
-		var start i64 = dl.range_lo
-		if dl.shuffle == 1 {
-			r, ns := train_rng_step(dl.rng)
-			dl.rng = ns
-			start = dl.range_lo + (r % span)
+	for b < dl.Batch {
+		var start i64 = dl.RangeLo
+		if dl.Shuffle == 1 {
+			r, ns := TrainRngStep(dl.Rng)
+			dl.Rng = ns
+			start = dl.RangeLo + (r % span)
 		} else {
-			start = dl.cursor
-			if start + dl.seq_len >= dl.range_hi {
-				start = dl.range_lo
+			start = dl.Cursor
+			if start + dl.SeqLen >= dl.RangeHi {
+				start = dl.RangeLo
 			}
-			dl.cursor = start + dl.seq_len
+			dl.Cursor = start + dl.SeqLen
 		}
-		if start >= 0 && start + dl.seq_len < n_tok {
+		if start >= 0 && start + dl.SeqLen < n_tok {
 			var t i64 = 0
-			for t < dl.seq_len {
-				pos := shard_sample_offset(start, t, dl.seq_len, n_tok)
-				idx := b * dl.seq_len + t
-				inp[idx] = dl.tokens[pos]
-				tgt[idx] = dl.tokens[pos + 1]
+			for t < dl.SeqLen {
+				pos := shard_sample_offset(start, t, dl.SeqLen, n_tok)
+				idx := b * dl.SeqLen + t
+				inp[idx] = dl.Tokens[pos]
+				tgt[idx] = dl.Tokens[pos + 1]
 				t++
 			}
 		}

@@ -477,23 +477,23 @@ extern "C" func set_a(mut a A, v i64)
 }
 
 func TestStructRulesInImportedPackage(t *testing.T) {
-	const head = "package q\ntype T struct { n i64 } invariant (t) t.n >= 0\n"
-	const proven = head + `func half(t T) T {
+	const head = "package q\ntype T struct { N i64 } invariant (t) t.N >= 0\n"
+	const proven = head + `func Half(t T) T {
     var r T = t
-    r.n = r.n / 2
+    r.N = r.N / 2
     return r
 }
 `
-	const unproven = head + `func sub(t T, k i64) T {
+	const unproven = head + `func Sub(t T, k i64) T {
     var r T = t
-    r.n = r.n - k
+    r.N = r.N - k
     return r
 }
 `
 	for _, tc := range []struct{ name, pkg, expr, want string }{
-		{"proven body", proven, "q.half(T{n: 6}).n - 3", ""},
-		{"broken in the importer", proven, "q.half(T{n: str_to_i64(\"-5\")}).n * 0", "struct invariant of"},
-		{"unproven body", unproven, "q.sub(T{n: 3}, 5).n * 0", "E305_CERT_UNPROVEN"},
+		{"proven body", proven, "q.Half(T{N: 6}).N - 3", ""},
+		{"broken in the importer", proven, "q.Half(T{N: str_to_i64(\"-5\")}).N * 0", "struct invariant of"},
+		{"unproven body", unproven, "q.Sub(T{N: 3}, 5).N * 0", "E305_CERT_UNPROVEN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"aion.mod": "module m\n", "q/q.ao": tc.pkg,

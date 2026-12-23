@@ -5,11 +5,11 @@ package fmt
 // and `Display` structural interface (zero imports, 0 Perceus RC leaks).
 
 type Display interface {
-    to_str() str
+    ToStr() str
 }
 
-func display(d Display) str {
-    return d.to_str()
+func DisplayText(d Display) str {
+    return d.ToStr()
 }
 
 func pad_left_byte(s str, width i64, pad_ch u8) str {
@@ -167,9 +167,9 @@ func round_up_at(d []u8, keep i64) bool {
     return keep > 0 && (i64(d[keep - 1]) & 1) == 1
 }
 
-// format_f64_prec writes v with `prec` decimals, correctly rounded from its exact value;
+// FormatF64Prec writes v with `prec` decimals, correctly rounded from its exact value;
 // a negative prec gives the shortest form.
-func format_f64_prec(v f64, prec i64) str {
+func FormatF64Prec(v f64, prec i64) str {
     if f64_is_nan(v) {
         return "NaN"
     }
@@ -372,9 +372,9 @@ func format_verb(verb i64, raw str, prec i64) (str, bool) {
     if verb == 102 { // 'f'
         x, fok := text_to_f64(raw)
         if prec < 0 {
-            return format_f64_prec(x, 6), fok
+            return FormatF64Prec(x, 6), fok
         }
-        return format_f64_prec(x, prec), fok
+        return FormatF64Prec(x, prec), fok
     }
     if verb != 100 && verb != 120 && verb != 88 && verb != 111 && verb != 98 {
         return raw, true
@@ -395,11 +395,11 @@ func format_verb(verb i64, raw str, prec i64) (str, bool) {
     return i64_to_str(v), ok
 }
 
-// sprintf_spec supports full Go-style format specifiers:
+// SprintfSpec supports full Go-style format specifiers:
 // %s, %v, %q, %d, %x, %X, %o, %b, %f, %.Nf, %0Wd, %Wd, %-Ws, %%.
 // Mistakes show in the text, as in Go: %!(MISSING), %!(BADWIDTH), %!(BADPREC), and %!d(text)
 // for an argument that is not a number or does not fit.
-func sprintf_spec(tmpl str, args []str) str {
+func SprintfSpec(tmpl str, args []str) str {
     var out []u8 = make([]u8, 0)
     var n i64 = len(tmpl)
     var nargs i64 = len(args)

@@ -19,7 +19,7 @@ func tile_offset[const TILE i64](block_id i64, tid i64, n_blocks i64) i64
 
 // Single-source elementwise SwiGLU activation kernel: out[i] = (gate[i] / (1 + exp(-gate[i]))) * up[i]
 @kernel
-func swiglu_kernel(gate []f32, up []f32, mut out []f32, n i64)
+func SwigluKernel(gate []f32, up []f32, mut out []f32, n i64)
 	requires n >= 0 && n <= len(gate) && n <= len(up) && n <= len(out)
 {
 	var i i64 = 0
@@ -35,7 +35,7 @@ func swiglu_kernel(gate []f32, up []f32, mut out []f32, n i64)
 
 // Single-source scaled residual-add kernel: y[i] = x[i] + delta[i] * scale
 @kernel
-func residual_add_kernel(x []f32, delta []f32, mut y []f32, scale f32, n i64)
+func ResidualAddKernel(x []f32, delta []f32, mut y []f32, scale f32, n i64)
 	requires n >= 0 && n <= len(x) && n <= len(delta) && n <= len(y)
 {
 	var i i64 = 0
@@ -49,7 +49,7 @@ func residual_add_kernel(x []f32, delta []f32, mut y []f32, scale f32, n i64)
 
 // Single-source RMSNorm scale kernel: out[i] = x[i] * inv_rms * weight[i]
 @kernel
-func rms_scale_kernel(x []f32, weight []f32, mut out []f32, inv_rms f32, n i64)
+func RmsScaleKernel(x []f32, weight []f32, mut out []f32, inv_rms f32, n i64)
 	requires n >= 0 && n <= len(x) && n <= len(weight) && n <= len(out)
 {
 	var i i64 = 0
@@ -62,7 +62,7 @@ func rms_scale_kernel(x []f32, weight []f32, mut out []f32, inv_rms f32, n i64)
 }
 
 // Exercises compile-time const-generic instantiation tile_offset[64] & tile_offset[128].
-func verified_tile_dispatch_index(bid i64, tid i64, n_blocks i64) i64
+func VerifiedTileDispatchIndex(bid i64, tid i64, n_blocks i64) i64
 	requires bid >= 0 && bid < n_blocks && tid >= 0 && tid < 64 && n_blocks > 0
 	ensures  result >= 0 && result < n_blocks * 64
 {

@@ -57,7 +57,7 @@ func rl_compute_aion_reward(compile_ok i64, caps_ok i64, proven i64, total_obs i
 }
 
 // Parse an `aionc check --emit-cert` JSON certificate and grade an LLM-generated Aion program.
-func grade_aion_cert_json(cert_json str, caps_ok bool, tests_passed i64, tests_total i64, leaks i64) AionGrade {
+func GradeAionCertJSON(cert_json str, caps_ok bool, tests_passed i64, tests_total i64, leaks i64) AionGrade {
 	var cok i64 = 0
 	var caps_i i64 = 0
 	if caps_ok {
@@ -65,19 +65,19 @@ func grade_aion_cert_json(cert_json str, caps_ok bool, tests_passed i64, tests_t
 	}
 	var prov i64 = 0
 	var tot i64 = 0
-	jv, err := json.parse(cert_json)
-	if err.code == 0 && jv.is_object() {
+	jv, err := json.Parse(cert_json)
+	if err.Code == 0 && jv.IsObject() {
 		cok = 1
-		obs_v, ok_o := jv.get("obligations")
-		if ok_o && obs_v.is_array() {
-			tot = obs_v.count()
+		obs_v, ok_o := jv.Get("obligations")
+		if ok_o && obs_v.IsArray() {
+			tot = obs_v.Count()
 			var i i64 = 0
 			for i < tot {
-				item, ok_i := obs_v.at(i)
-				if ok_i && item.is_object() {
-					sv, ok_s := item.get("status")
+				item, ok_i := obs_v.At(i)
+				if ok_i && item.IsObject() {
+					sv, ok_s := item.Get("status")
 					if ok_s {
-						st, _ := sv.as_str()
+						st, _ := sv.AsStr()
 						if st == "proven" {
 							prov = prov + 1
 						}
@@ -117,7 +117,7 @@ func grade_aion_cert_json(cert_json str, caps_ok bool, tests_passed i64, tests_t
 }
 
 // Compute GRPO group-relative advantages (in fixed-point or f32) across G rollouts!
-func grpo_group_advantages(rewards_milli []i64) []f32 {
+func GrpoGroupAdvantages(rewards_milli []i64) []f32 {
 	n := len(rewards_milli)
 	var adv []f32 = make([]f32, n)
 	if n <= 1 {

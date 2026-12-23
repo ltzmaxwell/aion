@@ -345,19 +345,19 @@ func b3_bytes_to_hex(data []u8) str {
     return bytes_to_str(out)
 }
 
-func blake3_sum(data []u8) []u8 {
+func Blake3Sum(data []u8) []u8 {
     return b3_hash_core(data, b3_iv(), 0, 32)
 }
 
-func blake3_sum_hex(data []u8) str {
-    return b3_bytes_to_hex(blake3_sum(data))
+func Blake3SumHex(data []u8) str {
+    return b3_bytes_to_hex(Blake3Sum(data))
 }
 
-func blake3_xof(data []u8, out_len i64) []u8 {
+func Blake3Xof(data []u8, out_len i64) []u8 {
     return b3_hash_core(data, b3_iv(), 0, out_len)
 }
 
-func blake3_keyed(key []u8, data []u8) ([]u8, bool) {
+func Blake3Keyed(key []u8, data []u8) ([]u8, bool) {
     if !b3_key_len_ok(len(key)) {
         return make([]u8, 0), false
     }
@@ -365,7 +365,7 @@ func blake3_keyed(key []u8, data []u8) ([]u8, bool) {
     return b3_hash_core(data, kw, B3_FLAG_KEYED_HASH, 32), true
 }
 
-func blake3_derive_key(context str, material []u8) []u8 {
+func Blake3DeriveKey(context str, material []u8) []u8 {
     var ctx_key []u8 = b3_hash_core(str_to_bytes(context), b3_iv(), B3_FLAG_DERIVE_CTX, 32)
     var kw []i64 = b3_words_from_bytes(ctx_key, 8)
     return b3_hash_core(material, kw, B3_FLAG_DERIVE_MAT, 32)

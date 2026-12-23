@@ -1641,12 +1641,13 @@ func qualify(dep *File, pkg string) {
 		}
 	}}
 	for _, sd := range dep.Structs {
-		for _, inv := range sd.Invariants {
-			r.push()
-			r.declare(&inv.Binder)
-			r.expr(inv.Expr)
-			r.pop()
-		}
+		r.structDecl(sd)
+	}
+	for _, ed := range dep.Enums {
+		r.enumDecl(ed)
+	}
+	for _, id := range dep.Interfaces {
+		r.ifaceDecl(id)
 	}
 	result := "result" // what `ensures` calls the returned value
 	for _, fn := range dep.Funcs {

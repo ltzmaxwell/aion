@@ -48,7 +48,7 @@ printf 'package main
 import "std/strings"
 func main(os OS) i64 {
     io := os.io()
-    io.println(strings.to_upper("hello from zero-docker sandbox"))
+    io.println(strings.ToUpper("hello from zero-docker sandbox"))
     return 0
 }
 ' | ./bin/aionc sandbox --json -

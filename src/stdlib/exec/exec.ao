@@ -7,16 +7,16 @@ import "std/errors"
 // (never invokes `/bin/sh` -> zero shell injection, 0 Perceus RC leaks).
 
 type Command struct {
-    prog str
-    argv []str
-    stdin_data str
-    has_stdin bool
+    Prog str
+    Argv []str
+    StdinData str
+    HasStdin bool
 }
 
 type CmdResult struct {
-    exit_code i64
-    stdout str
-    stderr str
+    ExitCode i64
+    Stdout str
+    Stderr str
 }
 
 func is_valid_prog(prog str) bool
@@ -35,82 +35,82 @@ func is_valid_prog(prog str) bool
     return true
 }
 
-func cmd(prog str) Command {
+func Cmd(prog str) Command {
     return Command{
-        prog: prog,
-        argv: make([]str, 0),
-        stdin_data: "",
-        has_stdin: false,
+        Prog: prog,
+        Argv: make([]str, 0),
+        StdinData: "",
+        HasStdin: false,
     }
 }
 
-func (c mut Command) arg(a str) {
-    var xs []str = c.argv
+func (c mut Command) Arg(a str) {
+    var xs []str = c.Argv
     push(mut xs, a)
-    c.argv = xs
+    c.Argv = xs
 }
 
-func (c mut Command) args(more []str) {
-    var xs []str = c.argv
+func (c mut Command) Args(more []str) {
+    var xs []str = c.Argv
     var i i64 = 0
     for i < len(more) {
         push(mut xs, more[i])
         i++
     }
-    c.argv = xs
+    c.Argv = xs
 }
 
-func (c mut Command) stdin(data str) {
-    c.stdin_data = data
-    c.has_stdin = true
+func (c mut Command) Stdin(data str) {
+    c.StdinData = data
+    c.HasStdin = true
 }
 
 func parse_capture_result(raw []str, prog str) (CmdResult, Error) {
     if len(raw) < 3 {
-        return CmdResult{exit_code: -1, stdout: "", stderr: ""}, errors.err("exec internal failure: " + prog)
+        return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Err("exec internal failure: " + prog)
     }
     var code i64 = str_to_i64(raw[0])
     var out str = raw[1]
     var err_s str = raw[2]
     if code < 0 {
-        return CmdResult{exit_code: code, stdout: out, stderr: err_s}, errors.err("exec failed (" + prog + "): " + err_s)
+        return CmdResult{ExitCode: code, Stdout: out, Stderr: err_s}, errors.Err("exec failed (" + prog + "): " + err_s)
     }
-    return CmdResult{exit_code: code, stdout: out, stderr: err_s}, errors.ok()
+    return CmdResult{ExitCode: code, Stdout: out, Stderr: err_s}, errors.OK()
 }
 
-func (c Command) run(ex Exec) (CmdResult, Error) {
-    if !is_valid_prog(c.prog) {
-        return CmdResult{exit_code: -1, stdout: "", stderr: ""}, errors.invalid("invalid command program")
+func (c Command) Run(ex Exec) (CmdResult, Error) {
+    if !is_valid_prog(c.Prog) {
+        return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Invalid("invalid command program")
     }
     var raw []str = make([]str, 0)
-    if c.has_stdin {
-        raw = ex.run_capture_in(c.prog, c.argv, c.stdin_data)
+    if c.HasStdin {
+        raw = ex.run_capture_in(c.Prog, c.Argv, c.StdinData)
     } else {
-        raw = ex.run_capture(c.prog, c.argv)
+        raw = ex.run_capture(c.Prog, c.Argv)
     }
-    return parse_capture_result(raw, c.prog)
+    return parse_capture_result(raw, c.Prog)
 }
 
-func (c Command) run_in(ex Exec, dir Dir) (CmdResult, Error) {
-    if !is_valid_prog(c.prog) {
-        return CmdResult{exit_code: -1, stdout: "", stderr: ""}, errors.invalid("invalid command program")
+func (c Command) RunIn(ex Exec, dir Dir) (CmdResult, Error) {
+    if !is_valid_prog(c.Prog) {
+        return CmdResult{ExitCode: -1, Stdout: "", Stderr: ""}, errors.Invalid("invalid command program")
     }
-    raw := ex.run_capture_dir(c.prog, c.argv, dir)
-    return parse_capture_result(raw, c.prog)
+    raw := ex.run_capture_dir(c.Prog, c.Argv, dir)
+    return parse_capture_result(raw, c.Prog)
 }
 
-func run_output(ex Exec, prog str, argv []str) (str, Error) {
-    var c Command = cmd(prog)
-    c.args(argv)
-    if len(c.prog) > 9223372036854775807 {
-        return "", errors.invalid("invalid command program")
+func RunOutput(ex Exec, prog str, argv []str) (str, Error) {
+    var c Command = Cmd(prog)
+    c.Args(argv)
+    if len(c.Prog) > 9223372036854775807 {
+        return "", errors.Invalid("invalid command program")
     }
-    res, err := c.run(ex)
-    if errors.is_err(err) {
+    res, err := c.Run(ex)
+    if errors.IsErr(err) {
         return "", err
     }
-    if res.exit_code != 0 {
-        return res.stdout, errors.err("command exited with code " + i64_to_str(res.exit_code) + ": " + res.stderr)
+    if res.ExitCode != 0 {
+        return res.Stdout, errors.Err("command exited with code " + i64_to_str(res.ExitCode) + ": " + res.Stderr)
     }
-    return res.stdout, errors.ok()
+    return res.Stdout, errors.OK()
 }

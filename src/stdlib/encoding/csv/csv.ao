@@ -7,7 +7,7 @@ import "std/errors"
 // delimiters (0 Perceus RC leaks).
 
 type Row struct {
-    fields []str
+    Fields []str
 }
 
 func valid_delim(d u8) bool
@@ -27,9 +27,9 @@ func valid_delim(d u8) bool
     return true
 }
 
-func parse_all_delim(raw str, delim u8) ([]Row, Error) {
+func ParseAllDelim(raw str, delim u8) ([]Row, Error) {
     if !valid_delim(delim) {
-        return make([]Row, 0), errors.invalid("invalid CSV delimiter")
+        return make([]Row, 0), errors.Invalid("invalid CSV delimiter")
     }
     var rows []Row = make([]Row, 0)
     var n i64 = len(raw)
@@ -69,12 +69,12 @@ func parse_all_delim(raw str, delim u8) ([]Row, Error) {
                     }
                 }
                 if !closed {
-                    return rows, errors.invalid("unterminated quoted CSV field")
+                    return rows, errors.Invalid("unterminated quoted CSV field")
                 }
                 if i < n {
                     var nxt i64 = str_byte(raw, i)
                     if nxt != d_i64 && nxt != 10 && nxt != 13 {
-                        return rows, errors.invalid("extraneous characters after closing quote")
+                        return rows, errors.Invalid("extraneous characters after closing quote")
                     }
                 }
             } else {
@@ -85,7 +85,7 @@ func parse_all_delim(raw str, delim u8) ([]Row, Error) {
                         break
                     }
                     if b == 34 {
-                        return rows, errors.invalid("bare quote in unquoted CSV field")
+                        return rows, errors.Invalid("bare quote in unquoted CSV field")
                     }
                     push(mut field, u8(b))
                     i++
@@ -113,13 +113,13 @@ func parse_all_delim(raw str, delim u8) ([]Row, Error) {
             }
             break
         }
-        push(mut rows, Row{fields: fields})
+        push(mut rows, Row{Fields: fields})
     }
-    return rows, errors.ok()
+    return rows, errors.OK()
 }
 
-func parse_all(raw str) ([]Row, Error) {
-    return parse_all_delim(raw, u8(44))
+func ParseAll(raw str) ([]Row, Error) {
+    return ParseAllDelim(raw, u8(44))
 }
 
 func field_needs_quotes(s str, delim u8) bool {
@@ -164,11 +164,11 @@ func append_str(mut out []u8, s str) {
     }
 }
 
-func write_all_delim(rows []Row, delim u8) str {
+func WriteAllDelim(rows []Row, delim u8) str {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     for i < len(rows) {
-        fs := rows[i].fields
+        fs := rows[i].Fields
         var j i64 = 0
         for j < len(fs) {
             if j > 0 {
@@ -183,6 +183,6 @@ func write_all_delim(rows []Row, delim u8) str {
     return bytes_to_str(out)
 }
 
-func write_all(rows []Row) str {
-    return write_all_delim(rows, u8(44))
+func WriteAll(rows []Row) str {
+    return WriteAllDelim(rows, u8(44))
 }

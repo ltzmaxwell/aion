@@ -3,94 +3,94 @@ package collections
 import "std/result"
 
 func test_deque_ring_buffer() {
-    var dq = deque_new[i64]()
-    assert(dq.is_empty(), "empty deque")
-    dq.push_back(20)
-    dq.push_back(30)
-    dq.push_front(10)
-    dq.push_front(5)
-    dq.push_back(40) // triggers grow
-    assert(dq.count() == 5, "deque count 5")
-    assert(result.unwrap_or(dq.peek_front(), -1) == 5, "peek_front")
-    assert(result.unwrap_or(dq.peek_back(), -1) == 40, "peek_back")
+    var dq = DequeNew[i64]()
+    assert(dq.IsEmpty(), "empty deque")
+    dq.PushBack(20)
+    dq.PushBack(30)
+    dq.PushFront(10)
+    dq.PushFront(5)
+    dq.PushBack(40) // triggers grow
+    assert(dq.Count() == 5, "deque count 5")
+    assert(result.UnwrapOr(dq.PeekFront(), -1) == 5, "peek_front")
+    assert(result.UnwrapOr(dq.PeekBack(), -1) == 40, "peek_back")
 
-    xs := dq.to_slice()
+    xs := dq.ToSlice()
     assert(len(xs) == 5 && xs[0] == 5 && xs[1] == 10 && xs[2] == 20 && xs[3] == 30 && xs[4] == 40, "deque order")
 
-    assert(result.unwrap_or(dq.pop_front(), -1) == 5, "pop_front 5")
-    assert(result.unwrap_or(dq.pop_back(), -1) == 40, "pop_back 40")
-    assert(dq.count() == 3, "deque count 3")
-    dq.clear()
-    assert(dq.is_empty() && result.is_none(dq.pop_front()), "cleared")
+    assert(result.UnwrapOr(dq.PopFront(), -1) == 5, "pop_front 5")
+    assert(result.UnwrapOr(dq.PopBack(), -1) == 40, "pop_back 40")
+    assert(dq.Count() == 3, "deque count 3")
+    dq.Clear()
+    assert(dq.IsEmpty() && result.IsNone(dq.PopFront()), "cleared")
 }
 
 func test_heap_priority_queue() {
-    var mh = heap_new[i64](func(a i64, b i64) bool { return a < b })
-    mh.push_item(42)
-    mh.push_item(7)
-    mh.push_item(99)
-    mh.push_item(3)
-    mh.push_item(19)
-    assert(mh.count() == 5, "heap count 5")
-    assert(result.unwrap_or(mh.peek(), -1) == 3, "min peek 3")
+    var mh = HeapNew[i64](func(a i64, b i64) bool { return a < b })
+    mh.PushItem(42)
+    mh.PushItem(7)
+    mh.PushItem(99)
+    mh.PushItem(3)
+    mh.PushItem(19)
+    assert(mh.Count() == 5, "heap count 5")
+    assert(result.UnwrapOr(mh.Peek(), -1) == 3, "min peek 3")
 
-    assert(result.unwrap_or(mh.pop_item(), -1) == 3, "pop 3")
-    assert(result.unwrap_or(mh.pop_item(), -1) == 7, "pop 7")
-    assert(result.unwrap_or(mh.pop_item(), -1) == 19, "pop 19")
-    assert(result.unwrap_or(mh.pop_item(), -1) == 42, "pop 42")
-    assert(result.unwrap_or(mh.pop_item(), -1) == 99, "pop 99")
-    assert(mh.is_empty() && result.is_none(mh.pop_item()), "heap empty")
+    assert(result.UnwrapOr(mh.PopItem(), -1) == 3, "pop 3")
+    assert(result.UnwrapOr(mh.PopItem(), -1) == 7, "pop 7")
+    assert(result.UnwrapOr(mh.PopItem(), -1) == 19, "pop 19")
+    assert(result.UnwrapOr(mh.PopItem(), -1) == 42, "pop 42")
+    assert(result.UnwrapOr(mh.PopItem(), -1) == 99, "pop 99")
+    assert(mh.IsEmpty() && result.IsNone(mh.PopItem()), "heap empty")
 }
 
 func test_ordered_set() {
-    var a = set_new[str]()
-    a.add("charlie")
-    a.add("alice")
-    a.add("bob")
-    a.add("alice") // duplicate ignored
-    assert(a.count() == 3 && a.has("bob") && !a.has("dave"), "set basics")
-    vs := a.values()
+    var a = SetNew[str]()
+    a.Add("charlie")
+    a.Add("alice")
+    a.Add("bob")
+    a.Add("alice") // duplicate ignored
+    assert(a.Count() == 3 && a.Has("bob") && !a.Has("dave"), "set basics")
+    vs := a.Values()
     assert(vs[0] == "alice" && vs[1] == "bob" && vs[2] == "charlie", "deterministic sorted order")
 
-    var b = set_new[str]()
-    b.add("bob")
-    b.add("dave")
+    var b = SetNew[str]()
+    b.Add("bob")
+    b.Add("dave")
 
-    u := set_union(a, b)
-    inter := set_intersect(a, b)
-    diff := set_diff(a, b)
-    assert(u.count() == 4 && inter.count() == 1 && inter.has("bob") && diff.count() == 2, "set algebra")
-    assert(set_is_subset(inter, a) && set_is_subset(inter, b), "subset")
-    a.remove("charlie")
-    assert(a.count() == 2 && !a.has("charlie"), "remove")
+    u := SetUnion(a, b)
+    inter := SetIntersect(a, b)
+    diff := SetDiff(a, b)
+    assert(u.Count() == 4 && inter.Count() == 1 && inter.Has("bob") && diff.Count() == 2, "set algebra")
+    assert(SetIsSubset(inter, a) && SetIsSubset(inter, b), "subset")
+    a.Remove("charlie")
+    assert(a.Count() == 2 && !a.Has("charlie"), "remove")
 }
 
 // Both types used to copy all they hold on each write, which made this test take minutes.
 func test_large_deque_and_heap() {
-    var d = deque_new[i64]()
-    var h = heap_new[i64](func(a i64, b i64) bool { return a < b })
+    var d = DequeNew[i64]()
+    var h = HeapNew[i64](func(a i64, b i64) bool { return a < b })
     var i i64 = 0
     for i < 100000 {
         if i % 3 == 0 {
-            d.push_front(i)
+            d.PushFront(i)
         } else {
-            d.push_back(i)
+            d.PushBack(i)
         }
-        h.push_item((i * 7919) % 100003)
+        h.PushItem((i * 7919) % 100003)
         i++
     }
-    assert(d.count() == 100000 && h.count() == 100000, "counts")
+    assert(d.Count() == 100000 && h.Count() == 100000, "counts")
     var last i64 = -1
     var sum i64 = 0
-    for !h.is_empty() {
-        match h.pop_item() {
+    for !h.IsEmpty() {
+        match h.PopItem() {
             Option.Some(v) => {
                 assert(v >= last, "heap order")
                 last = v
             }
             Option.None => {}
         }
-        match d.pop_front() {
+        match d.PopFront() {
             Option.Some(v) => { sum = sum + v }
             Option.None => {}
         }
@@ -99,16 +99,16 @@ func test_large_deque_and_heap() {
 }
 
 func test_heap_reuse_after_pop() {
-    var h = heap_new[str](func(a str, b str) bool { return str_cmp(a, b) < 0 })
-    h.push_item("b")
-    h.push_item("a")
-    h.push_item("c")
-    _ = h.pop_item()
-    h.push_item("0")
-    assert(h.count() == 3, "count after reuse")
+    var h = HeapNew[str](func(a str, b str) bool { return str_cmp(a, b) < 0 })
+    h.PushItem("b")
+    h.PushItem("a")
+    h.PushItem("c")
+    _ = h.PopItem()
+    h.PushItem("0")
+    assert(h.Count() == 3, "count after reuse")
     var got str = ""
-    for !h.is_empty() {
-        match h.pop_item() {
+    for !h.IsEmpty() {
+        match h.PopItem() {
             Option.Some(v) => { got = got + v }
             Option.None => {}
         }

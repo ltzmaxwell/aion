@@ -143,7 +143,7 @@ func main() i64 {
     var cm1 i64 = 0
     k = 0
     while k < iters {
-        cm1 = cm1 + simd.index_byte(buf, u8(34))
+        cm1 = cm1 + simd.IndexByte(buf, u8(34))
         k = k + 1
     }
     dt_sm_idx := time_ms() - t0
@@ -163,7 +163,7 @@ func main() i64 {
     var cm2 i64 = 0
     k = 0
     while k < iters {
-        cm2 = cm2 + simd.find_json_special(s, 0)
+        cm2 = cm2 + simd.FindJSONSpecial(s, 0)
         k = k + 1
     }
     dt_sm_json := time_ms() - t0
@@ -183,7 +183,7 @@ func main() i64 {
     var cm3 i64 = 0
     k = 0
     while k < iters {
-        cm3 = cm3 + simd.count_byte(buf, u8(65))
+        cm3 = cm3 + simd.CountByte(buf, u8(65))
         k = k + 1
     }
     dt_sm_cnt := time_ms() - t0
@@ -198,17 +198,17 @@ func main() i64 {
         k = k + 1
     }
     dt_sc_xor := time_ms() - t0
-    sum_sc_xor := simd.sum_bytes(dst)
+    sum_sc_xor := simd.SumBytes(dst)
 
     t0 = time_ms()
     var cm4 i64 = 0
     k = 0
     while k < iters {
-        cm4 = cm4 + simd.xor_bytes(mut dst, buf, b2)
+        cm4 = cm4 + simd.XorBytes(mut dst, buf, b2)
         k = k + 1
     }
     dt_sm_xor := time_ms() - t0
-    sum_sm_xor := simd.sum_bytes(dst)
+    sum_sm_xor := simd.SumBytes(dst)
     assert(cs4 == cm4 && sum_sc_xor == sum_sm_xor, "xor_bytes parity")
 
     // 5. dot_f32
@@ -225,7 +225,7 @@ func main() i64 {
     var cm5 f32 = f32(0.0)
     k = 0
     while k < iters {
-        cm5 = cm5 + simd.dot_f32(fa, fb)
+        cm5 = cm5 + simd.DotF32(fa, fb)
         k = k + 1
     }
     dt_sm_dot := time_ms() - t0

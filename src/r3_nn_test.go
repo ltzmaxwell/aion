@@ -34,16 +34,16 @@ func TestNNGradients(t *testing.T) {
 // A shape that does not fit stops the program with both shapes in the message.
 func TestNNShapeErrors(t *testing.T) {
 	cases := []struct{ name, stmt, want string }{
-		{"add swapped", `_ = nn.add(mut t, c(mut t, 2, 3), c(mut t, 3, 2))`, "add: shape mismatch: a is [2, 3], b is [3, 2]"},
-		{"add fewer rows", `_ = nn.add(mut t, c(mut t, 1, 2), c(mut t, 2, 2))`, "a is [1, 2], b is [2, 2]"},
-		{"mul", `_ = nn.mul(mut t, c(mut t, 4, 1), c(mut t, 2, 2))`, "mul: shape mismatch: a is [4, 1], b is [2, 2]"},
-		{"linear", `_ = nn.linear_op(mut t, gpu, c(mut t, 2, 2), c(mut t, 2, 5))`, "x is [2, 2], W is [2, 5]"},
-		{"long gamma", `_ = nn.rms_norm_op(mut t, c(mut t, 1, 2), c(mut t, 1, 5), 0.001)`, "gamma is [1, 5]"},
-		{"bias", `_ = nn.bias_add(mut t, c(mut t, 2, 4), c(mut t, 2, 4))`, "bias_add: shape mismatch: b is [2, 4]"},
-		{"long target", `_ = nn.mse_loss(mut t, c(mut t, 1, 2), full(9))`, "pred is [1, 2], target has 9 values"},
-		{"few labels", `_ = nn.cross_entropy(mut t, c(mut t, 3, 2), make([]i64, 2))`, "target_ids is [2, 1]"},
-		{"attention", `_ = nn.causal_attn(mut t, gpu, c(mut t, 2, 8), c(mut t, 2, 4), c(mut t, 2, 2), 1, 2, 4, 2, 2)`, "v is [2, 2]"},
-		{"data", `_ = nn.const_tensor(mut t, 2, 2, full(3))`, "data has shape [2, 2] but 3 values"},
+		{"add swapped", `_ = nn.Add(mut t, c(mut t, 2, 3), c(mut t, 3, 2))`, "add: shape mismatch: a is [2, 3], b is [3, 2]"},
+		{"add fewer rows", `_ = nn.Add(mut t, c(mut t, 1, 2), c(mut t, 2, 2))`, "a is [1, 2], b is [2, 2]"},
+		{"mul", `_ = nn.Mul(mut t, c(mut t, 4, 1), c(mut t, 2, 2))`, "mul: shape mismatch: a is [4, 1], b is [2, 2]"},
+		{"linear", `_ = nn.LinearOp(mut t, gpu, c(mut t, 2, 2), c(mut t, 2, 5))`, "x is [2, 2], W is [2, 5]"},
+		{"long gamma", `_ = nn.RmsNormOp(mut t, c(mut t, 1, 2), c(mut t, 1, 5), 0.001)`, "gamma is [1, 5]"},
+		{"bias", `_ = nn.BiasAdd(mut t, c(mut t, 2, 4), c(mut t, 2, 4))`, "bias_add: shape mismatch: b is [2, 4]"},
+		{"long target", `_ = nn.MseLoss(mut t, c(mut t, 1, 2), full(9))`, "pred is [1, 2], target has 9 values"},
+		{"few labels", `_ = nn.CrossEntropy(mut t, c(mut t, 3, 2), make([]i64, 2))`, "target_ids is [2, 1]"},
+		{"attention", `_ = nn.CausalAttn(mut t, gpu, c(mut t, 2, 8), c(mut t, 2, 4), c(mut t, 2, 2), 1, 2, 4, 2, 2)`, "v is [2, 2]"},
+		{"data", `_ = nn.ConstTensor(mut t, 2, 2, full(3))`, "data has shape [2, 2] but 3 values"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -52,11 +52,11 @@ func TestNNShapeErrors(t *testing.T) {
 			dir := writeTree(t, map[string]string{"m.ao": `package main
 import "` + nnPackages(t) + `/nn"
 func full(n i64) []f32 { return make([]f32, n) }
-func c(mut t Tape, r i64, k i64) i64 { return nn.const_tensor(mut t, r, k, full(r * k)) }
+func c(mut t Tape, r i64, k i64) i64 { return nn.ConstTensor(mut t, r, k, full(r * k)) }
 func main(os OS) {
 	gpu := os.gpu()
 	_ = gpu.is_available()
-	var t Tape = nn.new_tape()
+	var t Tape = nn.NewTape()
 	` + tc.stmt + `
 	io := os.io()
 	io.println("no error")
@@ -83,15 +83,15 @@ func raw(gpu GPU, nh i64, nkv i64) i64 {
 }
 func main(os OS) {
 	gpu := os.gpu()
-	var t Tape = nn.new_tape()
+	var t Tape = nn.NewTape()
 	` + call + `
 }
 `
 	}
 	cases := []struct{ name, call, want string }{
-		{"contract", `q := nn.const_tensor(mut t, 2, 6, z(12))
-	k := nn.const_tensor(mut t, 2, 4, z(8))
-	_ = nn.causal_attn(mut t, gpu, q, k, k, 1, 2, 3, 2, 2)`, "E301_CONTRACT_VIOLATION"},
+		{"contract", `q := nn.ConstTensor(mut t, 2, 6, z(12))
+	k := nn.ConstTensor(mut t, 2, 4, z(8))
+	_ = nn.CausalAttn(mut t, gpu, q, k, k, 1, 2, 3, 2, 2)`, "E301_CONTRACT_VIOLATION"},
 		{"runtime", `_ = raw(gpu, 3, 2)
 	_ = t`, "n_heads"},
 		{"valid", `_ = raw(gpu, 4, 2)

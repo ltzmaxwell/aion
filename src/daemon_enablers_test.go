@@ -283,7 +283,7 @@ replace ext/mathlib => ./vendor/mathlib
 		}
 	}
 	if err := os.WriteFile(filepath.Join(mathDir, "mathlib.ao"), []byte(`package mathlib
-func add_pos(a i64, b i64) i64
+func AddPos(a i64, b i64) i64
 	requires a >= 0 && b >= 0
 	ensures result == a + b
 {
@@ -294,11 +294,11 @@ func add_pos(a i64, b i64) i64
 	}
 	if err := os.WriteFile(filepath.Join(consDir, "consensus.ao"), []byte(`package consensus
 import "ext/mathlib"
-func next_round(r i64) i64
+func NextRound(r i64) i64
 	requires r >= 0
 	ensures result == r + 1
 {
-	return mathlib.add_pos(r, 1)
+	return mathlib.AddPos(r, 1)
 }
 `), 0o644); err != nil {
 		t.Fatal(err)
@@ -307,7 +307,7 @@ func next_round(r i64) i64
 	if err := os.WriteFile(mainPath, []byte(`package main
 import "example.com/tm2node/pkg/consensus"
 func main() i64 {
-	r := consensus.next_round(41)
+	r := consensus.NextRound(41)
 	assert(r == 42)
 	print_str("MOD_DAG_OK\n")
 	return 0
@@ -362,10 +362,10 @@ func TestCircularImportDetected(t *testing.T) {
 	dirB := filepath.Join(ws, "b")
 	_ = os.MkdirAll(dirA, 0o755)
 	_ = os.MkdirAll(dirB, 0o755)
-	_ = os.WriteFile(filepath.Join(dirA, "a.ao"), []byte("package a\nimport \"example.com/cyc/b\"\nfunc fa() i64 { return b.fb() }\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(dirB, "b.ao"), []byte("package b\nimport \"example.com/cyc/a\"\nfunc fb() i64 { return a.fa() }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dirA, "a.ao"), []byte("package a\nimport \"example.com/cyc/b\"\nfunc Fa() i64 { return b.Fb() }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dirB, "b.ao"), []byte("package b\nimport \"example.com/cyc/a\"\nfunc Fb() i64 { return a.Fa() }\n"), 0o644)
 	mainPath := filepath.Join(ws, "main.ao")
-	_ = os.WriteFile(mainPath, []byte("package main\nimport \"example.com/cyc/a\"\nfunc main() i64 { return a.fa() }\n"), 0o644)
+	_ = os.WriteFile(mainPath, []byte("package main\nimport \"example.com/cyc/a\"\nfunc main() i64 { return a.Fa() }\n"), 0o644)
 
 	_, clean, d, err := autoProveDepsWithCache(mainPath, nil, "")
 	defer clean()

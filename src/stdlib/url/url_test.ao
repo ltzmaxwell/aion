@@ -3,54 +3,54 @@ package url
 import "std/errors"
 
 func test_parse_and_format_url() {
-    u, err := parse("HTTPS://alice:pw@aion.land:8443/r/demo/hello%20world?b=2&a=hello+aion#sec1")
-    assert(errors.is_ok(err), "parse ok")
-    assert(u.scheme == "https", "scheme lowercased")
-    assert(u.user == "alice:pw", "user")
-    assert(u.host == "aion.land", "host")
-    assert(u.port == "8443", "port")
-    assert(u.host_port() == "aion.land:8443", "host_port")
-    assert(u.path == "/r/demo/hello world", "path unescaped")
-    assert(u.raw_query == "b=2&a=hello+aion", "raw_query")
-    assert(u.fragment == "sec1", "fragment")
-    assert(u.to_str() == "https://alice:pw@aion.land:8443/r/demo/hello%20world?b=2&a=hello+aion#sec1", "to_str roundtrip")
+    u, err := Parse("HTTPS://alice:pw@aion.land:8443/r/demo/hello%20world?b=2&a=hello+aion#sec1")
+    assert(errors.IsOK(err), "parse ok")
+    assert(u.Scheme == "https", "scheme lowercased")
+    assert(u.User == "alice:pw", "user")
+    assert(u.Host == "aion.land", "host")
+    assert(u.Port == "8443", "port")
+    assert(u.HostPort() == "aion.land:8443", "host_port")
+    assert(u.Path == "/r/demo/hello world", "path unescaped")
+    assert(u.RawQuery == "b=2&a=hello+aion", "raw_query")
+    assert(u.Fragment == "sec1", "fragment")
+    assert(u.ToStr() == "https://alice:pw@aion.land:8443/r/demo/hello%20world?b=2&a=hello+aion#sec1", "to_str roundtrip")
 
-    u6, err6 := parse("http://[::1]:8080/health")
-    assert(errors.is_ok(err6), "ipv6 parse ok")
-    assert(u6.host == "::1" && u6.port == "8080", "ipv6 host & port")
-    assert(u6.host_port() == "[::1]:8080", "ipv6 host_port")
+    u6, err6 := Parse("http://[::1]:8080/health")
+    assert(errors.IsOK(err6), "ipv6 parse ok")
+    assert(u6.Host == "::1" && u6.Port == "8080", "ipv6 host & port")
+    assert(u6.HostPort() == "[::1]:8080", "ipv6 host_port")
 }
 
 func test_query_escape_and_sorted_encode() {
-    assert(query_escape("a b&c=d") == "a+b%26c%3Dd", "query_escape")
-    dec, err := query_unescape("a+b%26c%3Dd")
-    assert(errors.is_ok(err) && dec == "a b&c=d", "query_unescape")
+    assert(QueryEscape("a b&c=d") == "a+b%26c%3Dd", "query_escape")
+    dec, err := QueryUnescape("a+b%26c%3Dd")
+    assert(errors.IsOK(err) && dec == "a b&c=d", "query_unescape")
 
-    _, bad := query_unescape("bad%ZZ")
-    assert(errors.is_code(bad, errors.ERR_INVALID), "invalid escape rejected")
+    _, bad := QueryUnescape("bad%ZZ")
+    assert(errors.IsCode(bad, errors.ERR_INVALID), "invalid escape rejected")
 
-    m, qerr := parse_query("z=last&a=hello+world&m=1%2F2")
-    assert(errors.is_ok(qerr), "parse_query ok")
+    m, qerr := ParseQuery("z=last&a=hello+world&m=1%2F2")
+    assert(errors.IsOK(qerr), "parse_query ok")
     assert(map_get(m, "a") == "hello world", "decoded a")
     assert(map_get(m, "m") == "1/2", "decoded m")
     assert(map_get(m, "z") == "last", "decoded z")
-    assert(encode_query(m) == "a=hello+world&m=1%2F2&z=last", "deterministic sorted query")
+    assert(EncodeQuery(m) == "a=hello+world&m=1%2F2&z=last", "deterministic sorted query")
 }
 
 func host_of(raw str) str {
-    u, err := parse(raw)
-    if errors.is_err(err) {
+    u, err := Parse(raw)
+    if errors.IsErr(err) {
         return "error"
     }
-    return u.host
+    return u.Host
 }
 
 func printed(raw str) str {
-    u, err := parse(raw)
-    if errors.is_err(err) {
+    u, err := Parse(raw)
+    if errors.IsErr(err) {
         return "error"
     }
-    return u.to_str()
+    return u.ToStr()
 }
 
 func test_the_host_is_never_misread() {
@@ -68,21 +68,21 @@ func test_printing_keeps_the_parts() {
     assert(printed("/%2Fevil.com/x") == "/%2Fevil.com/x", "an escaped slash stays escaped")
     assert(printed("http://h/a%2Fb/c%3Fd") == "http://h/a%2Fb/c%3Fd", "escaped delimiters")
     assert(printed("x%3Ay/z") == "x%3Ay/z", "escaped colon")
-    var u URL = URL{path: "//evil.com/x"}
-    assert(u.to_str() == "/%2Fevil.com/x", "a path never turns into a host")
-    u = URL{path: "a:b/c:d"}
-    assert(u.to_str() == "a%3Ab/c:d", "nor into a scheme")
-    u = URL{scheme: "http", host: "h", path: "x", raw_query: "a#b\r\n", user: "u@v"}
-    assert(u.to_str() == "http://u%40v@h/x?a%23b%0D%0A", "hand-made parts are escaped")
-    v, _ := parse("http://h/a%2Fb")
+    var u URL = URL{Path: "//evil.com/x"}
+    assert(u.ToStr() == "/%2Fevil.com/x", "a path never turns into a host")
+    u = URL{Path: "a:b/c:d"}
+    assert(u.ToStr() == "a%3Ab/c:d", "nor into a scheme")
+    u = URL{Scheme: "http", Host: "h", Path: "x", RawQuery: "a#b\r\n", User: "u@v"}
+    assert(u.ToStr() == "http://u%40v@h/x?a%23b%0D%0A", "hand-made parts are escaped")
+    v, _ := Parse("http://h/a%2Fb")
     var w URL = v
-    w.path = "/new"
-    assert(w.to_str() == "http://h/new", "a changed path wins over the parsed text")
+    w.Path = "/new"
+    assert(w.ToStr() == "http://h/new", "a changed path wins over the parsed text")
 }
 
 func test_query_edge_cases() {
-    m, err := parse_query("&a&b=&=c&d=1=2&&a=3&")
-    assert(errors.is_ok(err) && len(map_keys(m)) == 4, "empty pairs skipped")
+    m, err := ParseQuery("&a&b=&=c&d=1=2&&a=3&")
+    assert(errors.IsOK(err) && len(map_keys(m)) == 4, "empty pairs skipped")
     assert(map_get(m, "a") == "3" && map_get(m, "b") == "" && map_get(m, "") == "c" && map_get(m, "d") == "1=2", "values")
 }
 
@@ -90,6 +90,6 @@ func test_ipv6_host_keeps_its_brackets() {
     assert(printed("http://[::1]/path") == "http://[::1]/path" && printed("http://u@[2001:db8::7]") == "http://u@[2001:db8::7]", "no port")
     assert(printed("http://[::1]:/path") == "http://[::1]/path" && printed("http://[::1]:80/path") == "http://[::1]:80/path", "port")
     assert(host_of(printed("http://[fe80::1%25en0]/x")) == "fe80::1%25en0", "zone")
-    u, err := parse("http://[::1]/path")
-    assert(errors.is_ok(err) && u.host == "::1" && u.host_port() == "[::1]", "host_port")
+    u, err := Parse("http://[::1]/path")
+    assert(errors.IsOK(err) && u.Host == "::1" && u.HostPort() == "[::1]", "host_port")
 }

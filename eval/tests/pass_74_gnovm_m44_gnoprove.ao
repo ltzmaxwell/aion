@@ -65,7 +65,7 @@ func main() i64 {
     // 3. Full End-to-End 4-Validator tm2 BFT2 + aion.land Deploy-Time Proof Gate
     chain_id := "aion-land-m44"
     s_alice := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    addr_alice := crypto.pubkey_to_addr(ed25519_pubkey(s_alice))
+    addr_alice := crypto.PubkeyToAddr(ed25519_pubkey(s_alice))
 
     v1 := "1111111111111111111111111111111111111111111111111111111111111111"
     v2 := "2222222222222222222222222222222222222222222222222222222222222222"
@@ -119,7 +119,7 @@ func main() i64 {
     cval, cok := tm2.iavl_get(app.store, ckey)
     steps, pok := tm2.iavl_prove(app.store, ckey)
     var merkle_cert_ok i64 = 0
-    if cok == 1 && pok == 1 && cval == cert.cert_hash && avl.verify_proof(rh, ckey, cval, steps) == 1 {
+    if cok == 1 && pok == 1 && cval == cert.cert_hash && avl.VerifyProof(rh, ckey, cval, steps) == 1 {
         merkle_cert_ok = 1
     }
 

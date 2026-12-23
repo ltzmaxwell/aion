@@ -4,8 +4,8 @@ package simd
 // Zero `unsafe`, zero GC, 100% statically proven SIMD & scalar bounds elision.
 // Lowers to ARM64 NEON, x86_64 SSE2, or portable C11 fallback.
 
-// index_byte returns the index of the first occurrence of target in buf, or -1 if absent.
-func index_byte(buf []u8, target u8) i64
+// IndexByte returns the index of the first occurrence of target in buf, or -1 if absent.
+func IndexByte(buf []u8, target u8) i64
     ensures result >= -1
     ensures result < len(buf)
 {
@@ -39,8 +39,8 @@ func index_byte(buf []u8, target u8) i64
     return -1
 }
 
-// index_byte_str returns the byte offset of the first occurrence of target in s, or -1 if absent.
-func index_byte_str(s str, target u8) i64
+// IndexByteStr returns the byte offset of the first occurrence of target in s, or -1 if absent.
+func IndexByteStr(s str, target u8) i64
     ensures result >= -1
     ensures result < len(s)
 {
@@ -74,8 +74,8 @@ func index_byte_str(s str, target u8) i64
     return -1
 }
 
-// count_byte counts how many elements of buf equal target.
-func count_byte(buf []u8, target u8) i64
+// CountByte counts how many elements of buf equal target.
+func CountByte(buf []u8, target u8) i64
     ensures result >= 0
     ensures result <= len(buf)
 {
@@ -109,8 +109,8 @@ func count_byte(buf []u8, target u8) i64
     return total
 }
 
-// count_byte_str counts how many bytes of s equal target.
-func count_byte_str(s str, target u8) i64
+// CountByteStr counts how many bytes of s equal target.
+func CountByteStr(s str, target u8) i64
     ensures result >= 0
     ensures result <= len(s)
 {
@@ -144,8 +144,8 @@ func count_byte_str(s str, target u8) i64
     return total
 }
 
-// is_ascii reports whether every byte in buf is strictly less than 128 (MSB clear).
-func is_ascii(buf []u8) bool {
+// IsASCII reports whether every byte in buf is strictly less than 128 (MSB clear).
+func IsASCII(buf []u8) bool {
     n := len(buf)
     var i i64 = 0
     while n - i >= 32
@@ -170,9 +170,9 @@ func is_ascii(buf []u8) bool {
     return true
 }
 
-// find_json_special scans s from start and returns the first byte index that is
+// FindJSONSpecial scans s from start and returns the first byte index that is
 // '"' (34), '\\' (92), or a control byte (< 32), or len(s) if none is found.
-func find_json_special(s str, start i64) i64
+func FindJSONSpecial(s str, start i64) i64
     requires start >= 0
     requires start <= len(s)
     ensures result >= start
@@ -214,8 +214,8 @@ func find_json_special(s str, start i64) i64
     return n
 }
 
-// sum_bytes returns the exact sum of all bytes in buf.
-func sum_bytes(buf []u8) i64
+// SumBytes returns the exact sum of all bytes in buf.
+func SumBytes(buf []u8) i64
     requires len(buf) <= 10000000000000000
     ensures result >= 0
 {
@@ -244,8 +244,8 @@ func sum_bytes(buf []u8) i64
     return total
 }
 
-// xor_bytes computes dst[k] = a[k] ^ b[k] for all k in [0, len(dst)).
-func xor_bytes(mut dst []u8, a []u8, b []u8) i64
+// XorBytes computes dst[k] = a[k] ^ b[k] for all k in [0, len(dst)).
+func XorBytes(mut dst []u8, a []u8, b []u8) i64
     requires len(dst) == len(a)
     requires len(dst) == len(b)
     ensures result == len(dst)
@@ -273,8 +273,8 @@ func xor_bytes(mut dst []u8, a []u8, b []u8) i64
     return n
 }
 
-// dot_f32 computes the inner product of equal-length f32 slices using dual FMA accumulators.
-func dot_f32(a []f32, b []f32) f32
+// DotF32 computes the inner product of equal-length f32 slices using dual FMA accumulators.
+func DotF32(a []f32, b []f32) f32
     requires len(a) == len(b)
 {
     n := len(a)
@@ -314,8 +314,8 @@ func dot_f32(a []f32, b []f32) f32
     return sum
 }
 
-// dot_i8 computes the signed int8 dot product over raw byte slices (two's-complement lanes).
-func dot_i8(a []u8, b []u8) i64
+// DotI8 computes the signed int8 dot product over raw byte slices (two's-complement lanes).
+func DotI8(a []u8, b []u8) i64
     requires len(a) == len(b)
     requires len(a) <= 100000000000000
 {
@@ -356,8 +356,8 @@ func dot_i8(a []u8, b []u8) i64
     return total
 }
 
-// add_i32 computes dst[k] = a[k] + b[k] (wrapping 32-bit lane arithmetic) using i32x4 SIMD.
-func add_i32(mut dst []i32, a []i32, b []i32) i64
+// AddI32 computes dst[k] = a[k] + b[k] (wrapping 32-bit lane arithmetic) using i32x4 SIMD.
+func AddI32(mut dst []i32, a []i32, b []i32) i64
     requires len(dst) == len(a)
     requires len(dst) == len(b)
     ensures result == len(dst)

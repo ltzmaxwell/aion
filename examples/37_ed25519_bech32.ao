@@ -9,17 +9,17 @@ func main() i64 {
     // Derive an Ed25519 public key and Bech32 `aion1...` address
     // from a 32-byte (64 hex char) seed.
     seed := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-    pub := crypto.derive_pubkey(seed)
-    addr := crypto.pubkey_to_addr(pub)
+    pub := crypto.DerivePubkey(seed)
+    addr := crypto.PubkeyToAddr(pub)
 
     // Sign a transaction message and verify both valid and tampered payloads.
     msg := "send:alice->bob:250"
-    sig := crypto.sign_msg(seed, msg)
-    valid := crypto.verify_sig(pub, msg, sig)
-    tampered := crypto.verify_sig(pub, "send:alice->bob:999", sig)
+    sig := crypto.SignMsg(seed, msg)
+    valid := crypto.VerifySig(pub, msg, sig)
+    tampered := crypto.VerifySig(pub, "send:alice->bob:999", sig)
 
     // Round-trip decode the Bech32 address back into its HRP and 20-byte payload.
-    hrp, raw, _ := crypto.bech32_decode(addr)
+    hrp, raw, _ := crypto.Bech32Decode(addr)
 
     print_str("addr=" + addr + " hrp=" + hrp + " bytes=" + i64_to_str(len(raw)) + "\n")
     print_str("valid=" + i64_to_str(valid) + " tampered=" + i64_to_str(tampered) + "\n")

@@ -6,13 +6,13 @@ import "std/errors"
 // 0 allocations leaked, 100% formally certified bounds).
 
 type IpAddr struct {
-    is_v6 bool
-    octs  []u8
+    IsV6 bool
+    Octs  []u8
 }
 
 type Cidr struct {
-    network    IpAddr
-    prefix_len i64
+    Network    IpAddr
+    PrefixLen i64
 }
 
 func valid_cidr_prefix(is_v6 bool, p i64) bool
@@ -59,45 +59,45 @@ func ip_hex_digit(v i64) u8
     return u8(87 + v)
 }
 
-func parse_ipv4(s str) (IpAddr, Error) {
+func ParseIpv4(s str) (IpAddr, Error) {
     var octs []u8 = make([]u8, 4)
     var n i64 = len(s)
     var pos i64 = 0
     var part i64 = 0
     for part < 4 {
         if pos >= n {
-            return IpAddr{}, errors.invalid("short ipv4: " + s)
+            return IpAddr{}, errors.Invalid("short ipv4: " + s)
         }
         var start i64 = pos
         var val i64 = 0
         for pos < n && str_byte(s, pos) != 46 {
             var b i64 = str_byte(s, pos)
             if b < 48 || b > 57 {
-                return IpAddr{}, errors.invalid("invalid ipv4 digit: " + s)
+                return IpAddr{}, errors.Invalid("invalid ipv4 digit: " + s)
             }
             val = val * 10 + (b - 48)
             if val > 255 {
-                return IpAddr{}, errors.invalid("ipv4 octet overflow: " + s)
+                return IpAddr{}, errors.Invalid("ipv4 octet overflow: " + s)
             }
             pos++
         }
         var dlen i64 = pos - start
         if dlen == 0 || (dlen > 1 && str_byte(s, start) == 48) {
-            return IpAddr{}, errors.invalid("invalid ipv4 octet: " + s)
+            return IpAddr{}, errors.Invalid("invalid ipv4 octet: " + s)
         }
         octs[part] = u8(val)
         part++
         if part < 4 {
             if pos >= n || str_byte(s, pos) != 46 {
-                return IpAddr{}, errors.invalid("expected '.' in ipv4: " + s)
+                return IpAddr{}, errors.Invalid("expected '.' in ipv4: " + s)
             }
             pos++
         }
     }
     if pos != n {
-        return IpAddr{}, errors.invalid("trailing chars in ipv4: " + s)
+        return IpAddr{}, errors.Invalid("trailing chars in ipv4: " + s)
     }
-    return IpAddr{is_v6: false, octs: octs}, errors.ok()
+    return IpAddr{IsV6: false, Octs: octs}, errors.OK()
 }
 
 func parse_hextet(s str, start i64, end i64) (i64, bool) {
@@ -118,10 +118,10 @@ func parse_hextet(s str, start i64, end i64) (i64, bool) {
     return val, true
 }
 
-func parse_ipv6(s str) (IpAddr, Error) {
+func ParseIpv6(s str) (IpAddr, Error) {
     var n i64 = len(s)
     if n < 2 {
-        return IpAddr{}, errors.invalid("short ipv6: " + s)
+        return IpAddr{}, errors.Invalid("short ipv6: " + s)
     }
     var left []i64 = make([]i64, 0)
     var right []i64 = make([]i64, 0)
@@ -129,7 +129,7 @@ func parse_ipv6(s str) (IpAddr, Error) {
     var pos i64 = 0
     if str_byte(s, 0) == 58 {
         if str_byte(s, 1) != 58 {
-            return IpAddr{}, errors.invalid("leading single colon in ipv6: " + s)
+            return IpAddr{}, errors.Invalid("leading single colon in ipv6: " + s)
         }
         saw_dbl = true
         pos = 2
@@ -145,12 +145,12 @@ func parse_ipv6(s str) (IpAddr, Error) {
         }
         // The last 32 bits may be written as an IPv4 address: ::ffff:1.2.3.4.
         if dotted {
-            v4, verr := parse_ipv4(str_slice(s, start, pos))
-            if errors.is_err(verr) || pos != n {
-                return IpAddr{}, errors.invalid("invalid ipv4 part in ipv6: " + s)
+            v4, verr := ParseIpv4(str_slice(s, start, pos))
+            if errors.IsErr(verr) || pos != n {
+                return IpAddr{}, errors.Invalid("invalid ipv4 part in ipv6: " + s)
             }
-            hi := i64(v4.octs[0]) * 256 + i64(v4.octs[1])
-            lo := i64(v4.octs[2]) * 256 + i64(v4.octs[3])
+            hi := i64(v4.Octs[0]) * 256 + i64(v4.Octs[1])
+            lo := i64(v4.Octs[2]) * 256 + i64(v4.Octs[3])
             if saw_dbl {
                 push(mut right, hi)
                 push(mut right, lo)
@@ -162,7 +162,7 @@ func parse_ipv6(s str) (IpAddr, Error) {
         }
         hv, ok := parse_hextet(s, start, pos)
         if !ok {
-            return IpAddr{}, errors.invalid("invalid ipv6 hextet: " + s)
+            return IpAddr{}, errors.Invalid("invalid ipv6 hextet: " + s)
         }
         if saw_dbl {
             push(mut right, hv)
@@ -175,25 +175,25 @@ func parse_ipv6(s str) (IpAddr, Error) {
         // str_byte(s, pos) == ':'
         if pos + 1 < n && str_byte(s, pos + 1) == 58 {
             if saw_dbl {
-                return IpAddr{}, errors.invalid("multiple '::' in ipv6: " + s)
+                return IpAddr{}, errors.Invalid("multiple '::' in ipv6: " + s)
             }
             saw_dbl = true
             pos = pos + 2
         } else {
             pos++
             if pos == n {
-                return IpAddr{}, errors.invalid("trailing single colon in ipv6: " + s)
+                return IpAddr{}, errors.Invalid("trailing single colon in ipv6: " + s)
             }
         }
     }
     var total i64 = len(left) + len(right)
     if saw_dbl {
         if total > 7 {
-            return IpAddr{}, errors.invalid("too many ipv6 groups: " + s)
+            return IpAddr{}, errors.Invalid("too many ipv6 groups: " + s)
         }
     } else {
         if total != 8 {
-            return IpAddr{}, errors.invalid("expected 8 ipv6 groups: " + s)
+            return IpAddr{}, errors.Invalid("expected 8 ipv6 groups: " + s)
         }
     }
     var groups []i64 = make([]i64, 8)
@@ -216,14 +216,14 @@ func parse_ipv6(s str) (IpAddr, Error) {
         octs[g * 2 + 1] = u8(gv & 255)
         g++
     }
-    return IpAddr{is_v6: true, octs: octs}, errors.ok()
+    return IpAddr{IsV6: true, Octs: octs}, errors.OK()
 }
 
-func parse_ip(s str) (IpAddr, Error) {
+func ParseIP(s str) (IpAddr, Error) {
     if str_find(s, ":") >= 0 {
-        return parse_ipv6(s)
+        return ParseIpv6(s)
     }
-    return parse_ipv4(s)
+    return ParseIpv4(s)
 }
 
 func fmt_u16_hex(v i64) str {
@@ -245,23 +245,23 @@ func fmt_u16_hex(v i64) str {
     return bytes_to_str(out)
 }
 
-func format_ip(ip IpAddr) str {
-    if !ip.is_v6 {
-        if len(ip.octs) < 4 {
+func FormatIP(ip IpAddr) str {
+    if !ip.IsV6 {
+        if len(ip.Octs) < 4 {
             return "0.0.0.0"
         }
-        return i64_to_str(i64(ip.octs[0])) + "." +
-            i64_to_str(i64(ip.octs[1])) + "." +
-            i64_to_str(i64(ip.octs[2])) + "." +
-            i64_to_str(i64(ip.octs[3]))
+        return i64_to_str(i64(ip.Octs[0])) + "." +
+            i64_to_str(i64(ip.Octs[1])) + "." +
+            i64_to_str(i64(ip.Octs[2])) + "." +
+            i64_to_str(i64(ip.Octs[3]))
     }
-    if len(ip.octs) < 16 {
+    if len(ip.Octs) < 16 {
         return "::"
     }
     var groups []i64 = make([]i64, 8)
     var g i64 = 0
     for g < 8 {
-        groups[g] = (i64(ip.octs[g * 2]) << 8) | i64(ip.octs[g * 2 + 1])
+        groups[g] = (i64(ip.Octs[g * 2]) << 8) | i64(ip.Octs[g * 2 + 1])
         g++
     }
     // Find longest run of zeros (len >= 2) for RFC 5952 '::' compression
@@ -305,30 +305,30 @@ func format_ip(ip IpAddr) str {
     return out
 }
 
-func ip_is_loopback(ip IpAddr) bool {
-    if !ip.is_v6 {
-        return len(ip.octs) == 4 && i64(ip.octs[0]) == 127
+func IPIsLoopback(ip IpAddr) bool {
+    if !ip.IsV6 {
+        return len(ip.Octs) == 4 && i64(ip.Octs[0]) == 127
     }
-    if len(ip.octs) != 16 {
+    if len(ip.Octs) != 16 {
         return false
     }
     var i i64 = 0
     for i < 15 {
-        if i64(ip.octs[i]) != 0 {
+        if i64(ip.Octs[i]) != 0 {
             return false
         }
         i++
     }
-    return i64(ip.octs[15]) == 1
+    return i64(ip.Octs[15]) == 1
 }
 
-func ip_is_private(ip IpAddr) bool {
-    if !ip.is_v6 {
-        if len(ip.octs) != 4 {
+func IPIsPrivate(ip IpAddr) bool {
+    if !ip.IsV6 {
+        if len(ip.Octs) != 4 {
             return false
         }
-        var a i64 = i64(ip.octs[0])
-        var b i64 = i64(ip.octs[1])
+        var a i64 = i64(ip.Octs[0])
+        var b i64 = i64(ip.Octs[1])
         if a == 10 {
             return true
         }
@@ -340,22 +340,22 @@ func ip_is_private(ip IpAddr) bool {
         }
         return false
     }
-    if len(ip.octs) != 16 {
+    if len(ip.Octs) != 16 {
         return false
     }
     // RFC 4193 fc00::/7
-    return (i64(ip.octs[0]) & 254) == 252
+    return (i64(ip.Octs[0]) & 254) == 252
 }
 
-func parse_cidr(s str) (Cidr, Error) {
+func ParseCidr(s str) (Cidr, Error) {
     var slash i64 = str_find(s, "/")
     if slash <= 0 || slash + 1 >= len(s) {
-        return Cidr{}, errors.invalid("invalid cidr: " + s)
+        return Cidr{}, errors.Invalid("invalid cidr: " + s)
     }
     ip_str := str_slice(s, 0, slash)
     p_str := str_slice(s, slash + 1, len(s))
-    ip, err := parse_ip(ip_str)
-    if errors.is_err(err) {
+    ip, err := ParseIP(ip_str)
+    if errors.IsErr(err) {
         return Cidr{}, err
     }
     var plen i64 = 0
@@ -363,33 +363,33 @@ func parse_cidr(s str) (Cidr, Error) {
     for i < len(p_str) {
         var b i64 = str_byte(p_str, i)
         if b < 48 || b > 57 {
-            return Cidr{}, errors.invalid("invalid cidr prefix: " + s)
+            return Cidr{}, errors.Invalid("invalid cidr prefix: " + s)
         }
         plen = plen * 10 + (b - 48)
         if plen > 128 {
-            return Cidr{}, errors.invalid("cidr prefix overflow: " + s)
+            return Cidr{}, errors.Invalid("cidr prefix overflow: " + s)
         }
         i++
     }
-    if !valid_cidr_prefix(ip.is_v6, plen) {
-        return Cidr{}, errors.invalid("cidr prefix out of range: " + s)
+    if !valid_cidr_prefix(ip.IsV6, plen) {
+        return Cidr{}, errors.Invalid("cidr prefix out of range: " + s)
     }
-    return Cidr{network: ip, prefix_len: plen}, errors.ok()
+    return Cidr{Network: ip, PrefixLen: plen}, errors.OK()
 }
 
-func cidr_contains(c Cidr, ip IpAddr) bool {
-    if c.network.is_v6 != ip.is_v6 {
+func CidrContains(c Cidr, ip IpAddr) bool {
+    if c.Network.IsV6 != ip.IsV6 {
         return false
     }
-    var nbytes i64 = len(c.network.octs)
-    if len(ip.octs) != nbytes {
+    var nbytes i64 = len(c.Network.Octs)
+    if len(ip.Octs) != nbytes {
         return false
     }
-    var full_bytes i64 = c.prefix_len / 8
-    var rem_bits i64 = c.prefix_len % 8
+    var full_bytes i64 = c.PrefixLen / 8
+    var rem_bits i64 = c.PrefixLen % 8
     var i i64 = 0
     for i < full_bytes && i < nbytes {
-        if c.network.octs[i] != ip.octs[i] {
+        if c.Network.Octs[i] != ip.Octs[i] {
             return false
         }
         i++
@@ -397,7 +397,7 @@ func cidr_contains(c Cidr, ip IpAddr) bool {
     if rem_bits > 0 && full_bytes < nbytes {
         var shift i64 = 8 - rem_bits
         var mask i64 = (255 << shift) & 255
-        if (i64(c.network.octs[full_bytes]) & mask) != (i64(ip.octs[full_bytes]) & mask) {
+        if (i64(c.Network.Octs[full_bytes]) & mask) != (i64(ip.Octs[full_bytes]) & mask) {
             return false
         }
     }
