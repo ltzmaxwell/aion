@@ -59,15 +59,27 @@ func (a lin) String() string {
 	return strings.Join(parts, " + ")
 }
 
+// substLin replaces the variables in L by sub, which it leaves unchanged.
 func substLin(L lin, sub map[string]lin) (lin, bool) {
+	return substLinSeen(L, sub, map[string]lin{})
+}
+
+// substLinSeen rewrites each atom once: seen holds the ones already done.
+func substLinSeen(L lin, sub, seen map[string]lin) (lin, bool) {
 	r := linConst(L.k)
 	for v, a := range L.c {
 		sv, ok := sub[v]
 		if !ok {
+			sv, ok = seen[v]
+		}
+		if !ok {
 			if at, isNIA := lookupNIAAtom(v); isNIA {
-				sl, ok1 := substLin(at.Left, sub)
-				sr, ok2 := substLin(at.Right, sub)
-				if !ok1 || !ok2 {
+				sl, ok1 := substLinSeen(at.Left, sub, seen)
+				if !ok1 {
+					return lin{}, false // before the right side: a failure is not in seen
+				}
+				sr, ok2 := substLinSeen(at.Right, sub, seen)
+				if !ok2 {
 					return lin{}, false
 				}
 				switch at.Kind {
@@ -113,6 +125,7 @@ func substLin(L lin, sub map[string]lin) (lin, bool) {
 					return lin{}, false
 				}
 				ok = true
+				seen[v] = sv
 			}
 		}
 		if !ok {

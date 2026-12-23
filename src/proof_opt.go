@@ -497,60 +497,27 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 }
 
 func bigLinRange(L lin, bb map[string]bigIval, varTypes map[string]string) (lo, hi *big.Int, loInf, hiInf bool) {
-	return bigLinRangeDepth(L, bb, varTypes, 0)
+	r := bigRanger{bb: bb, varTypes: varTypes, known: map[varAtDepth]bigIval{}}
+	return r.lin(L, 0)
 }
 
-func bigLinRangeDepth(L lin, bb map[string]bigIval, varTypes map[string]string, depth int) (lo, hi *big.Int, loInf, hiInf bool) {
+type varAtDepth struct {
+	name  string
+	depth int
+}
+
+// bigRanger works out the range of each variable once per depth.
+type bigRanger struct {
+	bb       map[string]bigIval
+	varTypes map[string]string
+	known    map[varAtDepth]bigIval
+}
+
+func (r *bigRanger) lin(L lin, depth int) (lo, hi *big.Int, loInf, hiInf bool) {
 	lo = big.NewInt(L.k)
 	hi = big.NewInt(L.k)
 	for v, a := range L.c {
-		iv, ok := bb[v]
-		if !ok {
-			iv = bigIval{loInf: true, hiInf: true}
-			if strings.HasPrefix(v, "len(") {
-				iv.intersect(bigZero, bigMaxI64)
-			} else if ty, ok2 := varTypes[v]; ok2 {
-				if tlo, thi, _, ok3 := intTypeBigBounds(ty); ok3 {
-					iv.intersect(tlo, thi)
-				}
-			}
-		}
-		if depth < 4 {
-			if at, isNIA := lookupNIAAtom(v); isNIA {
-				llo, lhi, lli, lhiInf := bigLinRangeDepth(at.Left, bb, varTypes, depth+1)
-				rlo, rhi, rli, rhiInf := bigLinRangeDepth(at.Right, bb, varTypes, depth+1)
-				switch at.Kind {
-				case "mul":
-					if !lli && !lhiInf && !rli && !rhiInf {
-						p1 := new(big.Int).Mul(llo, rlo)
-						p2 := new(big.Int).Mul(llo, rhi)
-						p3 := new(big.Int).Mul(lhi, rlo)
-						p4 := new(big.Int).Mul(lhi, rhi)
-						mlo, mhi := p1, p1
-						for _, p := range []*big.Int{p2, p3, p4} {
-							if p.Cmp(mlo) < 0 {
-								mlo = p
-							}
-							if p.Cmp(mhi) > 0 {
-								mhi = p
-							}
-						}
-						iv.intersect(mlo, mhi)
-					}
-				case "div":
-					if !lli && !lhiInf && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
-						dlo := new(big.Int).Quo(llo, rhi)
-						dhi := new(big.Int).Quo(lhi, rlo)
-						iv.intersect(dlo, dhi)
-					}
-				case "mod":
-					if !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
-						mhi := new(big.Int).Sub(rhi, big.NewInt(1))
-						iv.intersect(bigZero, mhi)
-					}
-				}
-			}
-		}
+		iv := r.variable(v, depth)
 		vl, vh, vli, vhi := iv.lo, iv.hi, iv.loInf, iv.hiInf
 		if a < 0 {
 			vl, vh, vli, vhi = vh, vl, vhi, vli
@@ -568,6 +535,62 @@ func bigLinRangeDepth(L lin, bb map[string]bigIval, varTypes map[string]string, 
 		}
 	}
 	return
+}
+
+func (r *bigRanger) variable(v string, depth int) bigIval {
+	key := varAtDepth{v, depth}
+	if iv, ok := r.known[key]; ok {
+		return iv
+	}
+	iv, ok := r.bb[v]
+	if !ok {
+		iv = bigIval{loInf: true, hiInf: true}
+		if strings.HasPrefix(v, "len(") {
+			iv.intersect(bigZero, bigMaxI64)
+		} else if ty, ok2 := r.varTypes[v]; ok2 {
+			if tlo, thi, _, ok3 := intTypeBigBounds(ty); ok3 {
+				iv.intersect(tlo, thi)
+			}
+		}
+	}
+	if depth < 4 {
+		if at, isNIA := lookupNIAAtom(v); isNIA {
+			llo, lhi, lli, lhiInf := r.lin(at.Left, depth+1)
+			rlo, rhi, rli, rhiInf := r.lin(at.Right, depth+1)
+			switch at.Kind {
+			case "mul":
+				if !lli && !lhiInf && !rli && !rhiInf {
+					p1 := new(big.Int).Mul(llo, rlo)
+					p2 := new(big.Int).Mul(llo, rhi)
+					p3 := new(big.Int).Mul(lhi, rlo)
+					p4 := new(big.Int).Mul(lhi, rhi)
+					mlo, mhi := p1, p1
+					for _, p := range []*big.Int{p2, p3, p4} {
+						if p.Cmp(mlo) < 0 {
+							mlo = p
+						}
+						if p.Cmp(mhi) > 0 {
+							mhi = p
+						}
+					}
+					iv.intersect(mlo, mhi)
+				}
+			case "div":
+				if !lli && !lhiInf && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
+					dlo := new(big.Int).Quo(llo, rhi)
+					dhi := new(big.Int).Quo(lhi, rlo)
+					iv.intersect(dlo, dhi)
+				}
+			case "mod":
+				if !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
+					mhi := new(big.Int).Sub(rhi, big.NewInt(1))
+					iv.intersect(bigZero, mhi)
+				}
+			}
+		}
+	}
+	r.known[key] = iv
+	return iv
 }
 
 // checkArithNoOverflow proves that (a op b) over mathematical integers Z
