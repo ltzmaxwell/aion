@@ -170,7 +170,7 @@ func checkPrivateUses(f *File) *Diagnostic {
 		if imported && !isPublic(name) {
 			types[name] = pkg
 		} else if imported {
-			typeNames = append(typeNames, name)
+			typeNames = append(typeNames, writtenTypeName(name, pkg))
 		}
 	}
 	for _, d := range f.Structs {
@@ -244,9 +244,9 @@ func fileOr(file string, f *File) string {
 // checkTypesApartFromPackages refuses a type named like a package in use: `box.F` would mean
 // both a method and a function.
 func checkTypesApartFromPackages(f *File) *Diagnostic {
-	pkgs, at := map[string]bool{}, map[string]Span{}
+	pkgs := map[string]bool{}
 	for _, imp := range f.Imports {
-		pkgs[imp.Name], at[imp.Name] = true, imp.Span
+		pkgs[imp.Name] = true
 	}
 	eachType(f, func(imported bool, _, pkg, _ string, _ Span) {
 		if imported {
@@ -260,20 +260,10 @@ func checkTypesApartFromPackages(f *File) *Diagnostic {
 	}
 	var clash *Diagnostic
 	eachType(f, func(imported bool, name, pkg, file string, sp Span) {
-		if !pkgs[name] || clash != nil {
-			return
-		}
-		if !imported {
+		if !imported && pkgs[name] && clash == nil {
 			clash = diagAt(fileOr(file, f), sp, "E312_TYPE_NAME_CLASH", fmt.Sprintf("type %q has the name of a package this program uses", name))
 			clash.SuggestedEdit = "rename the type"
-			return
 		}
-		sp, direct := at[pkg]
-		if !direct {
-			sp = at[name]
-		}
-		clash = diagAt(f.Path, sp, "E312_TYPE_NAME_CLASH", fmt.Sprintf("package %q has a type %q, so it cannot be used together with the package %q", pkg, name, name))
-		clash.SuggestedEdit = "rename the type or the package"
 	})
 	return clash
 }
@@ -384,7 +374,7 @@ func (u *privateUses) typeName(name string, sp Span) {
 		ok = ok && p != name
 	}
 	if ok && u.err == nil {
-		u.err = privateName(u.file, sp, "type", name, "", pkg, u.typeNames)
+		u.err = withNearName(privateName(u.file, sp, "type", plainTypeName(name), "", pkg, nil), writtenTypeName(name, pkg), u.typeNames)
 	}
 }
 

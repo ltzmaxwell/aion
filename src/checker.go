@@ -3801,6 +3801,14 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 						Message:   fmt.Sprintf("enum %q has no variant %q", ed.Name, arm.Variant),
 					}
 				}
+				if arm.EnumName != "" && arm.EnumName != ed.Name && arm.EnumName != sourceType(ed.Name) {
+					return &Diagnostic{
+						ErrorCode: "E200_TYPE_ERROR",
+						File:      c.file,
+						Span:      arm.EnumSpan,
+						Message:   fmt.Sprintf("case of %q in a match on %q", arm.EnumName, ed.Name),
+					}
+				}
 				if covered[arm.Variant] {
 					if err := c.typeErr(arm.Span, "variant %s.%s is matched twice", ed.Name, arm.Variant); err != nil {
 						return err

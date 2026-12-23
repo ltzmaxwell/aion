@@ -110,7 +110,7 @@ func escape_mode(s str, is_query bool) str {
     return bytes_to_str(out)
 }
 
-func unescape_mode(s str, is_query bool) (str, Error) {
+func unescape_mode(s str, is_query bool) (str, errors.Error) {
     var out []u8 = make([]u8, 0)
     var i i64 = 0
     var n i64 = len(s)
@@ -144,7 +144,7 @@ func QueryEscape(s str) str {
     return escape_mode(s, true)
 }
 
-func QueryUnescape(s str) (str, Error) {
+func QueryUnescape(s str) (str, errors.Error) {
     return unescape_mode(s, true)
 }
 
@@ -152,12 +152,12 @@ func PathEscape(s str) str {
     return escape_mode(s, false)
 }
 
-func PathUnescape(s str) (str, Error) {
+func PathUnescape(s str) (str, errors.Error) {
     return unescape_mode(s, false)
 }
 
 // ParseQuery decodes "k=v&..."; when a key is repeated, the last value stays.
-func ParseQuery(raw str) (Map[str, str], Error) {
+func ParseQuery(raw str) (Map[str, str], errors.Error) {
     var out = make(Map[str, str])
     var i i64 = 0
     for i < len(raw)
@@ -290,7 +290,7 @@ func check_port(s str) bool {
 }
 
 // parse_authority reads [user@]host[:port]. The last '@' ends the user, as in browsers and Go.
-func parse_authority(auth str) (str, str, str, Error) {
+func parse_authority(auth str) (str, str, str, errors.Error) {
     var at i64 = len(auth) - 1
     for at >= 0 && str_byte(auth, at) != 64 {
         at = at - 1
@@ -356,7 +356,7 @@ func SplitHostPort(hostport str) (str, str) {
 
 // Parse splits a URL into its parts. Control bytes, a malformed host and a port that is not a
 // number up to 65535 are errors.
-func Parse(raw str) (URL, Error) {
+func Parse(raw str) (URL, errors.Error) {
     if has_control(raw) {
         return URL{}, errors.Invalid("control character in URL")
     }

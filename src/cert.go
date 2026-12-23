@@ -360,7 +360,7 @@ func importedUses(f *File) (out []string) {
 	use := func(e Expr) {
 		if c, ok := e.(*CallExpr); ok && imported[c.Callee] {
 			imported[c.Callee] = false
-			out = append(out, c.Callee)
+			out = append(out, sourceNames(c.Callee))
 		}
 	}
 	for _, fn := range f.Funcs {
@@ -434,6 +434,7 @@ func certForWithTier2(u *Unit, obs []Obligation, gpInfo *GnoproveInfo, vpInfo *V
 	if trust != nil {
 		trust.Unconfirmed = unconfirmed
 	}
+	obs, trust, gpInfo, vpInfo = withSourceNames(obs), withSourceNames(trust), withSourceNames(gpInfo), withSourceNames(vpInfo)
 	pi := computeProverInfoWithTier2(obs, gpInfo, vpInfo)
 	c := buildCertFull(u.FileHash, pkg, u.Deps, obs, trust, pi)
 	markProvedHere(c) // every caller passes obligations this process proved

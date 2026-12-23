@@ -2599,7 +2599,7 @@ func (g *cgen) emitFn(out *bytes.Buffer, fn *FnDecl) {
 	g.emitLineDirective(&buf, fnFile, fn.Span.Line)
 	fmt.Fprintf(&buf, "static %s {\n", g.sig(fn, cFuncName(fn.Name)))
 	if g.traceActive {
-		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(fn.Name), cStrLit(g.traceFile(fnFile)), fn.Span.Line)
+		fmt.Fprintf(&buf, "    aion_trace_push(%s, %s, %dLL);\n", cStrLit(sourceNames(fn.Name)), cStrLit(g.traceFile(fnFile)), fn.Span.Line)
 	}
 	g.prologue(&buf, fn, needsCallGuard)
 	g.declareDefers(&buf)

@@ -24,11 +24,11 @@ func main(o OS) i64 {
     sock_dir := o.dir(o.temp_dir())
     ul0, uerr := net.UnixListen(net_cap, sock_dir, "aion_m79_unix.sock")
     if errors.IsOK(uerr) {
-        var ul Ref[UnixListener] = ul0
+        var ul Ref[net.UnixListener] = ul0
         srv_tid := sp.run(func() i64 {
             c0, aerr := ul.AcceptTimeout(1000)
             if errors.IsOK(aerr) {
-                var c Ref[Conn] = c0
+                var c Ref[net.Conn] = c0
                 rr := c.ReadRaw(64)
                 if errors.IsOK(rr.Err) {
                     _ = c.WriteRaw(rr.Data)
@@ -39,7 +39,7 @@ func main(o OS) i64 {
         })
         cli0, cerr := net.UnixConnect(net_cap, sock_dir, "aion_m79_unix.sock")
         if errors.IsOK(cerr) {
-            var cli Ref[Conn] = cli0
+            var cli Ref[net.Conn] = cli0
             _ = cli.SetTimeout(1000)
             _ = cli.WriteRaw(str_to_bytes("unix-ping-79"))
             rr := cli.ReadRaw(64)
@@ -54,17 +54,17 @@ func main(o OS) i64 {
     // UDP bind check
     u1, ub1 := net.UDPBind(net_cap, 0)
     if errors.IsOK(ub1) {
-        var us Ref[UdpSocket] = u1
+        var us Ref[net.UdpSocket] = u1
         assert(us.Port() > 0, "udp ephemeral port")
         _ = us.Close()
     }
 
     // 2. std/http v2.5: :param + prefix routes
     var r = http.RouterNew()
-    http.RouterHandle(mut r, "GET", "/items/:id", func(req Request) Response {
+    http.RouterHandle(mut r, "GET", "/items/:id", func(req http.Request) http.Response {
         return http.TextResponse(200, "item=" + http.RouteParam(req, "id"))
     })
-    http.RouterHandlePrefix(mut r, "GET", "/v1/", func(req Request) Response {
+    http.RouterHandlePrefix(mut r, "GET", "/v1/", func(req http.Request) http.Response {
         return http.TextResponse(200, "v1:" + req.Path)
     })
     req := http.ParseRequest(http.BuildRequest("GET", "localhost", "/items/79", make(Map[str, str]), ""))
@@ -98,8 +98,8 @@ func main(o OS) i64 {
 
     // 5. std/testing v2: TestCtx + bench + for_all
     var tc = testing.NewCtx("m79")
-    tc.Subtest("prop", func(s0 TestCtx) TestCtx {
-        var s TestCtx = s0
+    tc.Subtest("prop", func(s0 testing.TestCtx) testing.TestCtx {
+        var s testing.TestCtx = s0
         pr := testing.ForAll(u64(79), 100, func(v u64) bool {
             return (v ^ v) == u64(0)
         })

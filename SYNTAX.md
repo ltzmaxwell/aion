@@ -54,7 +54,7 @@ func main(os OS) i64 {
 
 - Every `.ao` file declares `package <name>`, optional `import "<path>"` statements, and top-level `const`, `type ... struct`, `enum` / `type ... enum`, `type ... interface`, `func` / methods, and `extern "C" func` declarations (no mutable globals, no macros).
 - A multi-file package is all non-test `*.ao` files in a directory sharing `package <dir_name>`.
-- Functions/constants from an imported package are qualified (`pkg.fn(...)`, `pkg.CONST`); imported struct/enum/interface types are written unqualified (`Error`, `Request`).
+- Everything from an imported package is written with the package name: `pkg.Fn(...)`, `pkg.Const`, and types too: `http.Request`, `[]http.Request`, `http.Request{...}`, `pkg.Mode.Fast(2)`.
 - Project modules use `aion.mod` (`module`, `aion`, `certs auto|manual`, `caps strict`, `replace <prefix> => <path>`).
 
 ---

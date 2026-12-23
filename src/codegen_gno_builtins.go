@@ -12,7 +12,7 @@ import (
 func gnoPanicMsg(k CheckKind, args ...any) string {
 	msg := strings.ReplaceAll(checkKindMsg(k), "%lld", "%d")
 	if len(args) > 0 {
-		return fmt.Sprintf(msg, args...)
+		return sourceNames(fmt.Sprintf(msg, args...))
 	}
 	msg = strings.ReplaceAll(msg, "%d", "?")
 	if i := strings.Index(msg, " at line "); i > 0 {

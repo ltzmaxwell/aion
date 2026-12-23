@@ -121,7 +121,7 @@ func parse_bool_strict(s str) (bool, bool) {
     return false, false
 }
 
-func (fs mut FlagSet) Parse(args []str) Error {
+func (fs mut FlagSet) Parse(args []str) errors.Error {
     fs.pos_args = make([]str, 0)
     var i i64 = 0
     var n i64 = len(args)

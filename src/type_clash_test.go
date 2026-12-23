@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Adding an import must not silently replace another package's type.
-func TestTypeNameClashRefused(t *testing.T) {
+// Two libraries may have a type of one name, and neither replaces the other.
+func TestTypeNameClashAllowed(t *testing.T) {
 	dir := t.TempDir()
 	write := func(rel, src string) string {
 		p := filepath.Join(dir, rel)
@@ -31,7 +31,7 @@ func TestTypeNameClashRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d == nil || d.ErrorCode != "E312_TYPE_NAME_CLASH" {
-		t.Fatalf("got %v, want E312_TYPE_NAME_CLASH", d)
+	if d != nil {
+		t.Fatal(d)
 	}
 }

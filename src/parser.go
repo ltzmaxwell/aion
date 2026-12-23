@@ -765,15 +765,14 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	}
 	fn.NameSpan = nameTok.Span
 	if fn.Recv != nil {
+		fn.Name = methodName(fn.Recv.Type, nameTok.Text)
 		if fn.Recv.Type.Name == "Ref" {
-			fn.Name = "Ref_" + fn.Recv.Type.DType + "." + nameTok.Text
 			if len(fn.Recv.Type.Inner) == 1 {
 				for _, ta := range fn.Recv.Type.Inner[0].TypeArgs {
 					fn.TypeParams = append(fn.TypeParams, ta.Name)
 				}
 			}
 		} else {
-			fn.Name = fn.Recv.Type.Name + "." + nameTok.Text
 			for _, ta := range fn.Recv.Type.TypeArgs {
 				fn.TypeParams = append(fn.TypeParams, ta.Name)
 			}
@@ -968,6 +967,46 @@ func (p *Parser) parseFn() (*FnDecl, *Diagnostic) {
 	return fn, nil
 }
 
+// methodName is what the method m of a receiver type is called.
+func methodName(recv TypeRef, m string) string {
+	if recv.Name == "Ref" {
+		return "Ref_" + recv.DType + "." + m
+	}
+	return recv.Name + "." + m
+}
+
+// innerKey is the DType of t, made from its inner types.
+func innerKey(t TypeRef) string {
+	switch {
+	case t.Name == "Map" && len(t.Inner) == 2:
+		k, v := t.Inner[0], t.Inner[1]
+		if (v.Name == "Ref" || v.Name == "Slice") && v.DType != "" {
+			return k.Name + ":" + v.Name + ":" + v.DType
+		}
+		return k.Name + ":" + v.Name
+	case len(t.Inner) != 1:
+		return t.DType
+	case t.Name == "Ref":
+		return t.Inner[0].Name
+	}
+	return containerElemKey(*t.Inner[0])
+}
+
+// makeCallee is the function that `make(t, …)` calls.
+func makeCallee(t TypeRef) string {
+	switch {
+	case t.Name == "Map" && (t.DType == "str:i64" || t.DType == "str:str"):
+		return "make_map_" + strings.ReplaceAll(t.DType, ":", "_")
+	case t.Name == "Map":
+		return "make_map:" + t.DType
+	case t.Name == "Chan":
+		return "make_chan:" + t.DType
+	case t.Name == "Mutex":
+		return "make_mutex:" + t.DType
+	}
+	return "make_slice_" + t.DType
+}
+
 func containerElemKey(t TypeRef) string {
 	switch t.Name {
 	case "Ref":
@@ -992,6 +1031,21 @@ func containerElemKey(t TypeRef) string {
 		}
 	}
 	return t.Name
+}
+
+// needPackage refuses the type `pkg.name` when pkg does not mean an imported package here.
+func (p *Parser) needPackage(pkg Token, name string) *Diagnostic {
+	if p.isPackage(pkg.Text) {
+		return nil
+	}
+	if p.imports[pkg.Text] {
+		d := p.fail(pkg.Span, "E200_TYPE_ERROR", fmt.Sprintf("%q is a variable here, so `%s.%s` is not a type", pkg.Text, pkg.Text, name))
+		d.SuggestedEdit = "give the variable another name"
+		return d
+	}
+	d := p.fail(pkg.Span, "E200_TYPE_ERROR", fmt.Sprintf("package %q is not imported in this file", pkg.Text))
+	d.SuggestedEdit = "add an import of the package that has the type " + name
+	return d
 }
 
 func (p *Parser) parseType() (TypeRef, *Diagnostic) {
@@ -1033,7 +1087,7 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 			isGenericStart := p.peekAt(1).Kind == TokLBracket && p.peekAt(2).Kind != TokRBracket
 			pName := fmt.Sprintf("arg%d", len(fnParams))
 			if p.peek().Kind == TokIdent && p.peek().Text != "scoped" && p.peek().Text != "func" &&
-				p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && !isGenericStart {
+				p.peekAt(1).Kind != TokComma && p.peekAt(1).Kind != TokRParen && p.peekAt(1).Kind != TokDot && !isGenericStart {
 				pName = p.next().Text
 				if p.peek().Kind == TokColon {
 					p.next()
@@ -1096,6 +1150,17 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		return TypeRef{Name: "Func", Scoped: scoped, FnParams: fnParams, FnParamNames: fnParamNames, FnRet: fnRet, FnContracts: fnContracts, Span: t.Span}, nil
 	}
 	ref := TypeRef{Name: t.Text, Span: t.Span}
+	if p.peek().Kind == TokDot {
+		p.next()
+		name, err := p.expectIdent()
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if err := p.needPackage(t, name.Text); err != nil {
+			return TypeRef{}, err
+		}
+		ref.Name, ref.MemberSpan = t.Text+"."+name.Text, name.Span
+	}
 	if t.Text == "Ref" && p.peek().Kind == TokLBracket {
 		p.next()
 		inner, err := p.parseType()
@@ -1160,15 +1225,8 @@ func (p *Parser) parseType() (TypeRef, *Diagnostic) {
 		if _, err := p.expectKind(TokRBracket, "]"); err != nil {
 			return TypeRef{}, err
 		}
-		vkey := vt.Name
-		if vt.Name == "Ref" && vt.DType != "" {
-			vkey = "Ref:" + vt.DType
-		} else if vt.Name == "Slice" && vt.DType != "" {
-			vkey = "Slice:" + vt.DType
-		}
-		ref.DType = kt.Name + ":" + vkey
-		ktCopy, vtCopy := kt, vt
-		ref.Inner = []*TypeRef{&ktCopy, &vtCopy}
+		ref.Inner = []*TypeRef{&kt, &vt}
+		ref.DType = innerKey(ref)
 		return ref, nil
 	}
 	if p.peek().Kind == TokLBracket && p.peekAt(1).Kind != TokRBracket {
@@ -1658,6 +1716,15 @@ func (p *Parser) parseStmt() (Stmt, *Diagnostic) {
 				} else {
 					vName := vTok.Text
 					arm.VariantSpan = vTok.Span
+					// `pkg.E.V`, `pkg.E[T].V`: only after a type can a dot or a bracket follow.
+					if p.peek().Kind == TokDot && p.peekAt(1).Kind == TokIdent && (p.peekAt(2).Kind == TokDot || p.peekAt(2).Kind == TokLBracket) {
+						p.next()
+						if err := p.needPackage(vTok, p.peek().Text); err != nil {
+							return nil, err
+						}
+						arm.EnumMemberSpan = p.peek().Span
+						vName += "." + p.next().Text
+					}
 					if p.peek().Kind == TokLBracket {
 						if targs, ok := p.tryParseTypeArgs(); ok && p.peek().Kind == TokDot {
 							arm.EnumTypeArgs = targs
@@ -2366,20 +2433,7 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				}
 				tyCopy := ty
 				makeType = &tyCopy
-				switch ty.Name {
-				case "Map":
-					if ty.DType == "str:i64" || ty.DType == "str:str" {
-						callee = "make_map_" + strings.ReplaceAll(ty.DType, ":", "_")
-					} else {
-						callee = "make_map:" + ty.DType
-					}
-				case "Chan":
-					callee = "make_chan:" + ty.DType
-				case "Mutex":
-					callee = "make_mutex:" + ty.DType
-				default:
-					callee = "make_slice_" + ty.DType
-				}
+				callee = makeCallee(ty)
 				if p.peek().Kind == TokComma {
 					p.next()
 				}

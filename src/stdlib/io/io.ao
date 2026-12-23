@@ -10,12 +10,12 @@ const DEFAULT_CHUNK_SIZE = 4096
 
 type ReadResult struct {
     Data []u8
-    Err Error
+    Err errors.Error
 }
 
 type WriteResult struct {
     N i64
-    Err Error
+    Err errors.Error
 }
 
 type Reader interface {
@@ -27,7 +27,7 @@ type Writer interface {
 }
 
 type Closer interface {
-    Close() Error
+    Close() errors.Error
 }
 
 func ClampReadLen(avail i64, max_bytes i64) i64
@@ -190,7 +190,7 @@ func (t mut TeeReader) Read(max_bytes i64) ReadResult {
 }
 
 // ReadAll reads from r until EOF and returns the accumulated bytes.
-func ReadAll(r Reader) ([]u8, Error) {
+func ReadAll(r Reader) ([]u8, errors.Error) {
     var out []u8 = make([]u8, 0)
     for true {
         res := r.Read(DEFAULT_CHUNK_SIZE)
@@ -215,7 +215,7 @@ func ReadAll(r Reader) ([]u8, Error) {
 }
 
 // Copy copies from src to dst until EOF and returns total bytes written.
-func Copy(dst Writer, src Reader) (i64, Error) {
+func Copy(dst Writer, src Reader) (i64, errors.Error) {
     var written i64 = 0
     for true {
         res := src.Read(DEFAULT_CHUNK_SIZE)
@@ -247,7 +247,7 @@ func Copy(dst Writer, src Reader) (i64, Error) {
 }
 
 // CopyN copies at most n bytes from src to dst.
-func CopyN(dst Writer, src Reader, n i64) (i64, Error) {
+func CopyN(dst Writer, src Reader, n i64) (i64, errors.Error) {
     if n <= 0 {
         return 0, errors.OK()
     }
@@ -256,7 +256,7 @@ func CopyN(dst Writer, src Reader, n i64) (i64, Error) {
 }
 
 // WriteString writes the bytes of s to w.
-func WriteString(w Writer, s str) (i64, Error) {
+func WriteString(w Writer, s str) (i64, errors.Error) {
     wr := w.Write(str_to_bytes(s))
     return wr.N, wr.Err
 }

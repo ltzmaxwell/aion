@@ -1121,7 +1121,7 @@ func (p *prover) structParamInvEnv(prm Param, sd *StructDecl, binder string) map
 		if isIntType(fld.Type.Name) || fld.Type.Name == "bool" {
 			invEnv[binder+"."+fld.Name] = linVar(prm.Name + "." + fld.Name)
 		}
-		if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+		if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || plainTypeName(fld.Type.Name) == "Tensor" {
 			invEnv["len("+binder+"."+fld.Name+")"] = linVar("len(" + prm.Name + "." + fld.Name + ")")
 		}
 	}
@@ -1604,7 +1604,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 		if scalarType(prm.Type.Name) {
 			env[prm.Name] = linVar(prm.Name)
 		}
-		if prm.Type.Name == "Slice" || prm.Type.Name == "str" || prm.Type.Name == "Map" || prm.Type.Name == "Tensor" {
+		if prm.Type.Name == "Slice" || prm.Type.Name == "str" || prm.Type.Name == "Map" || plainTypeName(prm.Type.Name) == "Tensor" {
 			k := "len(" + prm.Name + ")"
 			env[k] = linVar(k)
 		}
@@ -1614,7 +1614,7 @@ func (p *prover) paramEnv(fn *FnDecl) map[string]lin {
 					k := prm.Name + "." + fld.Name
 					env[k] = linVar(k)
 				}
-				if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || fld.Type.Name == "Tensor" {
+				if fld.Type.Name == "Slice" || fld.Type.Name == "str" || fld.Type.Name == "Map" || plainTypeName(fld.Type.Name) == "Tensor" {
 					k := "len(" + prm.Name + "." + fld.Name + ")"
 					env[k] = linVar(k)
 				}

@@ -434,5 +434,5 @@ func enclosing(e Expr, isRef func(Expr) bool) []Expr {
 }
 
 func structRuleMsg(sd *StructDecl, fn string, line int) string {
-	return fmt.Sprintf(checkKindMsg(CheckStructRule), strings.ReplaceAll(sd.Name, "\"", ""), fn, line)
+	return sourceNames(fmt.Sprintf(checkKindMsg(CheckStructRule), strings.ReplaceAll(sd.Name, "\"", ""), fn, line))
 }

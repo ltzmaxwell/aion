@@ -70,7 +70,7 @@ func TypeByExt(ext str) str {
     return "application/octet-stream"
 }
 
-func ParseMediaType(v str) (MediaType, Error) {
+func ParseMediaType(v str) (MediaType, errors.Error) {
     var semi i64 = str_find(v, ";")
     var base str = v
     var rest str = ""

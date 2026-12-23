@@ -168,12 +168,12 @@ func ShuffleRng[T](mut r Rng, mut xs []T) {
     }
 }
 
-func ChoiceRng[T](mut r Rng, xs []T) Option[T] {
+func ChoiceRng[T](mut r Rng, xs []T) result.Option[T] {
     var n i64 = len(xs)
     if n == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
-    return Option[T].Some(xs[r.IntN(n)])
+    return result.Option[T].Some(xs[r.IntN(n)])
 }
 
 // --- Capability-Gated Helpers (`Rand` & `OS` CSPRNG tickets) ---
@@ -252,10 +252,10 @@ func Shuffle[T](r Rand, mut xs []T) {
     }
 }
 
-func Choice[T](r Rand, xs []T) Option[T] {
+func Choice[T](r Rand, xs []T) result.Option[T] {
     var n i64 = len(xs)
     if n == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
-    return Option[T].Some(xs[r.range(0, n)])
+    return result.Option[T].Some(xs[r.range(0, n)])
 }

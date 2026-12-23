@@ -96,7 +96,7 @@ func skip_blank_line(s str) str {
 }
 
 // DecodeBlock finds and decodes the first PEM block in `raw`, returning (block, rest, err).
-func DecodeBlock(raw str) (PemBlock, str, Error) {
+func DecodeBlock(raw str) (PemBlock, str, errors.Error) {
     var begin_marker str = "-----BEGIN "
     var bidx i64 = str_find(raw, begin_marker)
     if bidx < 0 {
@@ -174,7 +174,7 @@ func DecodeBlock(raw str) (PemBlock, str, Error) {
     return PemBlock{Kind: kind, Headers: hdrs, Data: dec}, tail, errors.OK()
 }
 
-func DecodeAll(raw str) ([]PemBlock, Error) {
+func DecodeAll(raw str) ([]PemBlock, errors.Error) {
     var out []PemBlock = make([]PemBlock, 0)
     var rem str = raw
     for len(rem) <= 9223372036854775807 {

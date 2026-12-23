@@ -13,9 +13,9 @@ import "../../packages/llm"
 // run_stage1_worker serves the second half of a 2-node distributed Transformer pipeline:
 // it receives the hex-encoded hidden state from Node 0 over `Net`, runs layers [2, 4) +
 // final logits deterministically, and sends back the predicted token and layer/logits hashes.
-func run_stage1_worker(gpu GPU, net Net, clk Clock, m TransformerModel, lfd i64) i64 {
-	var kv PagedKVCache = llm.NewPagedKVCache(m.Cfg.NLayers, m.Cfg.NKvHeads, m.Cfg.HeadDim, 8, 8)
-	var seq SeqKVTable = llm.NewSeqKv(1)
+func run_stage1_worker(gpu GPU, net Net, clk Clock, m llm.TransformerModel, lfd i64) i64 {
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(m.Cfg.NLayers, m.Cfg.NKvHeads, m.Cfg.HeadDim, 8, 8)
+	var seq llm.SeqKVTable = llm.NewSeqKv(1)
 	var running i64 = 1
 	for running == 1 {
 		cfd := net.accept_timeout(lfd, 2000)
@@ -79,20 +79,20 @@ func main(os OS) i64 {
 	worker_b_seed := "2222222222222222222222222222222222222222222222222222222222222222"
 
 	// --- 1. Local Bit-Exact Parity (model_forward_token == forward_with_receipt) ---
-	var kv_ref PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
-	var seq_ref SeqKVTable = llm.NewSeqKv(1)
+	var kv_ref llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
+	var seq_ref llm.SeqKVTable = llm.NewSeqKv(1)
 	logits_ref := llm.ModelForwardToken(gpu, m, mut kv_ref, mut seq_ref, 5, 0)
 
-	var kv_a PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
-	var seq_a SeqKVTable = llm.NewSeqKv(2)
+	var kv_a llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
+	var seq_a llm.SeqKVTable = llm.NewSeqKv(2)
 	logits_a, receipt_a := llm.ForwardWithReceipt(gpu, m, mut kv_a, mut seq_a, 5, 0, model_hash, prompt_hash, worker_a_seed)
 
 	assert(llm.HashF32Bits(logits_ref) == llm.HashF32Bits(logits_a))
 	assert(llm.VerifyInferenceReceipt(receipt_a))
 
 	// Run a second independent local pass -> identical trace_root & token
-	var kv_a2 PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
-	var seq_a2 SeqKVTable = llm.NewSeqKv(3)
+	var kv_a2 llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
+	var seq_a2 llm.SeqKVTable = llm.NewSeqKv(3)
 	_, receipt_a2 := llm.ForwardWithReceipt(gpu, m, mut kv_a2, mut seq_a2, 5, 0, model_hash, prompt_hash, worker_a_seed)
 	assert(receipt_a.TraceRoot == receipt_a2.TraceRoot)
 	assert(receipt_a.OutToken == receipt_a2.OutToken)
@@ -106,8 +106,8 @@ func main(os OS) i64 {
 	})
 
 	// Node 0 runs embedding + layers [0, 2), encodes exact IEEE-754 bits, streams to Node 1
-	var kv_n0 PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
-	var seq_n0 SeqKVTable = llm.NewSeqKv(4)
+	var kv_n0 llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
+	var seq_n0 llm.SeqKVTable = llm.NewSeqKv(4)
 	h0 := llm.ModelEmbedToken(m, 5, 0)
 	eh := llm.HashF32Bits(h0)
 	h_mid, s0_hashes := llm.ModelForwardLayerRange(gpu, m, 0, 2, mut kv_n0, mut seq_n0, h0, 0)
@@ -186,17 +186,17 @@ func main(os OS) i64 {
 
 	// --- 3. Zero-ZK 1-Layer Fraud Proof (Catch a Cheating Worker in O(log2(L)) steps) ---
 	// Dishonest Worker B perturbs a single weight in layer 2 (simulating cheap/corrupted execution)
-	var m_cheat TransformerModel = llm.BuildVerifiableDemoModel(4, 2026)
-	var bad_l2 LayerWeights = m_cheat.Layers[2]
+	var m_cheat llm.TransformerModel = llm.BuildVerifiableDemoModel(4, 2026)
+	var bad_l2 llm.LayerWeights = m_cheat.Layers[2]
 	var bad_w []f32 = bad_l2.Wo.F32W
 	bad_w[0] = bad_w[0] + 0.05
 	bad_l2.Wo = llm.MakeLinearF32(bad_l2.Wo.Rows, bad_l2.Wo.Cols, bad_w)
-	var bad_layers []LayerWeights = m_cheat.Layers
+	var bad_layers []llm.LayerWeights = m_cheat.Layers
 	bad_layers[2] = bad_l2
 	m_cheat.Layers = bad_layers
 
-	var kv_b PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
-	var seq_b SeqKVTable = llm.NewSeqKv(5)
+	var kv_b llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
+	var seq_b llm.SeqKVTable = llm.NewSeqKv(5)
 	_, receipt_b := llm.ForwardWithReceipt(gpu, m_cheat, mut kv_b, mut seq_b, 5, 0, model_hash, prompt_hash, worker_b_seed)
 	assert(llm.VerifyInferenceReceipt(receipt_b))
 	assert(receipt_a.TraceRoot != receipt_b.TraceRoot)
@@ -208,8 +208,8 @@ func main(os OS) i64 {
 
 	// Adjudicator verifies `h_mid` against the agreed committed hash (layer_hashes[disputed_layer - 1])
 	// and committed KV prefix hash, then re-executes ONLY layer 2!
-	var kv_adj PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
-	var seq_adj SeqKVTable = llm.NewSeqKv(6)
+	var kv_adj llm.PagedKVCache = llm.NewPagedKVCache(4, 2, 4, 8, 8)
+	var seq_adj llm.SeqKVTable = llm.NewSeqKv(6)
 	var expected_in_hash str = receipt_a.EmbedHash
 	if disputed_layer > 0 {
 		expected_in_hash = receipt_a.LayerHashes[disputed_layer - 1]

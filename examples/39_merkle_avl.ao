@@ -7,7 +7,7 @@ package main
 import "std/avl"
 
 func main() i64 {
-    var root Ref[AvlNode] = nil
+    var root Ref[avl.AvlNode] = nil
     root = avl.Set(root, "r/bank/alice", "1000")
     root = avl.Set(root, "r/bank/bob", "450")
     root = avl.Set(root, "r/bank/carol", "250")

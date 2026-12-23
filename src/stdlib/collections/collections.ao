@@ -114,39 +114,39 @@ func (d mut Deque[T]) PushFront(v T) {
     d.size = d.size + 1
 }
 
-func (d Deque[T]) PeekFront() Option[T] {
+func (d Deque[T]) PeekFront() result.Option[T] {
     if d.size == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
-    return Option[T].Some(d.buf[d.head])
+    return result.Option[T].Some(d.buf[d.head])
 }
 
-func (d Deque[T]) PeekBack() Option[T] {
+func (d Deque[T]) PeekBack() result.Option[T] {
     if d.size == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
     var idx i64 = ring_wrap(d.head + d.size - 1, len(d.buf))
-    return Option[T].Some(d.buf[idx])
+    return result.Option[T].Some(d.buf[idx])
 }
 
-func (d mut Deque[T]) PopFront() Option[T] {
+func (d mut Deque[T]) PopFront() result.Option[T] {
     if d.size == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
     var v T = d.buf[d.head]
     d.head = ring_wrap(d.head + 1, len(d.buf))
     d.size = d.size - 1
-    return Option[T].Some(v)
+    return result.Option[T].Some(v)
 }
 
-func (d mut Deque[T]) PopBack() Option[T] {
+func (d mut Deque[T]) PopBack() result.Option[T] {
     if d.size == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
     var idx i64 = ring_wrap(d.head + d.size - 1, len(d.buf))
     var v T = d.buf[idx]
     d.size = d.size - 1
-    return Option[T].Some(v)
+    return result.Option[T].Some(v)
 }
 
 func (d Deque[T]) ToSlice() []T {
@@ -190,11 +190,11 @@ func (h Heap[T]) IsEmpty() bool {
     return h.size == 0
 }
 
-func (h Heap[T]) Peek() Option[T] {
+func (h Heap[T]) Peek() result.Option[T] {
     if h.size == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
-    return Option[T].Some(h.items[0])
+    return result.Option[T].Some(h.items[0])
 }
 
 func sift_up[T](mut xs []T, start i64, less func(T, T) bool) {
@@ -245,9 +245,9 @@ func (h mut Heap[T]) PushItem(v T) {
     sift_up[T](mut h.items, n, cmp)
 }
 
-func (h mut Heap[T]) PopItem() Option[T] {
+func (h mut Heap[T]) PopItem() result.Option[T] {
     if h.size == 0 {
-        return Option[T].None
+        return result.Option[T].None
     }
     var n i64 = h.size - 1
     var top T = h.items[0]
@@ -266,7 +266,7 @@ func (h mut Heap[T]) PopItem() Option[T] {
         }
         h.items = kept
     }
-    return Option[T].Some(top)
+    return result.Option[T].Some(top)
 }
 
 // --- Set[K]: Deterministic Ordered Generic Set ---

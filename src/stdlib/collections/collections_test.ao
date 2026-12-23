@@ -84,15 +84,15 @@ func test_large_deque_and_heap() {
     var sum i64 = 0
     for !h.IsEmpty() {
         match h.PopItem() {
-            Option.Some(v) => {
+            result.Option.Some(v) => {
                 assert(v >= last, "heap order")
                 last = v
             }
-            Option.None => {}
+            result.Option.None => {}
         }
         match d.PopFront() {
-            Option.Some(v) => { sum = sum + v }
-            Option.None => {}
+            result.Option.Some(v) => { sum = sum + v }
+            result.Option.None => {}
         }
     }
     assert(sum == 4999950000, "every element comes out once")
@@ -109,8 +109,8 @@ func test_heap_reuse_after_pop() {
     var got str = ""
     for !h.IsEmpty() {
         match h.PopItem() {
-            Option.Some(v) => { got = got + v }
-            Option.None => {}
+            result.Option.Some(v) => { got = got + v }
+            result.Option.None => {}
         }
     }
     assert(got == "0bc", got)

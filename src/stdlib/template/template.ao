@@ -153,7 +153,7 @@ func section_visible(stack []Section) bool {
     return stack[len(stack) - 1].visible
 }
 
-func Render(tmpl str, vars Map[str, str], escape_html bool) (str, Error) {
+func Render(tmpl str, vars Map[str, str], escape_html bool) (str, errors.Error) {
     var out []u8 = make([]u8, 0)
     var stack []Section = make([]Section, 0)
     var pos i64 = 0
@@ -246,10 +246,10 @@ func Render(tmpl str, vars Map[str, str], escape_html bool) (str, Error) {
     return bytes_to_str(out), errors.OK()
 }
 
-func RenderText(tmpl str, vars Map[str, str]) (str, Error) {
+func RenderText(tmpl str, vars Map[str, str]) (str, errors.Error) {
     return Render(tmpl, vars, false)
 }
 
-func RenderHTML(tmpl str, vars Map[str, str]) (str, Error) {
+func RenderHTML(tmpl str, vars Map[str, str]) (str, errors.Error) {
     return Render(tmpl, vars, true)
 }

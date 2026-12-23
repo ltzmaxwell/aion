@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ func uniqueLocalNames(f *File) {
 	for _, imp := range f.Imports {
 		taken[imp.Name] = true
 	}
-	renameLocals(f, own, nil, taken)
+	renameLocals(f, own, nil, taken, nil)
 }
 
 // apartFromOuterNames does the same once the imports are merged: a local `box` with
@@ -45,8 +46,14 @@ func apartFromOuterNames(f *File) {
 			own[fn.Name] = true
 		}
 	}
+	types := map[string]bool{}
+	var long []string
 	for _, nm := range typeNames(f) {
-		outer[nm] = true
+		types[nm] = true
+		if strings.Contains(nm, ".") {
+			long = append(long, longTypeName(nm))
+		}
+		outer[head(nm)], outer[nm[strings.IndexByte(nm, '.')+1:]] = true, true
 	}
 	for _, cd := range f.Consts {
 		outer[head(cd.Name)] = true
@@ -61,13 +68,17 @@ func apartFromOuterNames(f *File) {
 	for nm := range outer {
 		taken[nm] = true
 	}
-	renameLocals(f, own, outer, taken)
+	renameLocals(f, own, outer, taken, types, long...)
 }
 
-func renameLocals(f *File, own, outer, taken map[string]bool) {
+// renameLocals renames each local that hides another name, and those called as in always.
+func renameLocals(f *File, own, outer, taken, types map[string]bool, always ...string) {
 	var done []*nameResolver
 	each := func(visit func(*nameResolver)) {
-		r := &nameResolver{own: own, outer: outer, taken: taken, count: map[string]int{}, scopes: []map[string]*localName{{}}}
+		r := &nameResolver{own: own, outer: outer, taken: taken, types: types, bare: map[string]bool{}, count: map[string]int{}, scopes: []map[string]*localName{{}}}
+		for _, nm := range always {
+			r.bare[nm] = true
+		}
 		visit(r)
 		for _, b := range r.all {
 			taken[b.name] = true
@@ -117,8 +128,13 @@ var internalNames sync.Map
 
 var internalWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*` + shadowMark + `[0-9]+\b`)
 
+var longTypeWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*` + typeMark + `[A-Za-z0-9_]*`)
+
 // sourceNames restores the names the user wrote in a message.
 func sourceNames(s string) string {
+	if strings.Contains(s, typeMark) {
+		s = longTypeWord.ReplaceAllStringFunc(s, sourceTypes)
+	}
 	if !strings.Contains(s, shadowMark) {
 		return s
 	}
@@ -130,6 +146,38 @@ func sourceNames(s string) string {
 	})
 }
 
+// withSourceNames is a copy of v with sourceNames applied to every text in it.
+func withSourceNames[T any](v T) (out T) {
+	copySourceNames(reflect.ValueOf(&out).Elem(), reflect.ValueOf(&v).Elem())
+	return out
+}
+
+func copySourceNames(to, from reflect.Value) {
+	to.Set(from)
+	switch from.Kind() {
+	case reflect.String:
+		to.SetString(sourceNames(from.String()))
+	case reflect.Pointer:
+		if !from.IsNil() {
+			to.Set(reflect.New(from.Type().Elem()))
+			copySourceNames(to.Elem(), from.Elem())
+		}
+	case reflect.Slice:
+		if !from.IsNil() {
+			to.Set(reflect.MakeSlice(from.Type(), from.Len(), from.Len()))
+			for i := 0; i < from.Len(); i++ {
+				copySourceNames(to.Index(i), from.Index(i))
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < from.NumField(); i++ {
+			if from.Type().Field(i).IsExported() {
+				copySourceNames(to.Field(i), from.Field(i))
+			}
+		}
+	}
+}
+
 type localName struct {
 	name   string
 	hides  bool
@@ -139,12 +187,15 @@ type localName struct {
 }
 
 type nameResolver struct {
-	own    map[string]bool
-	outer  map[string]bool // packages and types
-	scopes []map[string]*localName
-	all    []*localName
-	taken  map[string]bool // names no internal name may reuse
-	count  map[string]int
+	results bool // `result` in an `ensures` is the returned value, not a package
+	own     map[string]bool
+	outer   map[string]bool // packages and types
+	scopes  []map[string]*localName
+	all     []*localName
+	taken   map[string]bool // names no internal name may reuse
+	types   map[string]bool // `pkg.T` of the imported types
+	bare    map[string]bool // each T of a `pkg.T.v` seen: no local may keep that name, see settleTypes
+	count   map[string]int
 
 	// When set, these see each outer name read, each one assigned, and each call.
 	visit  func(*string)
@@ -210,7 +261,12 @@ func (r *nameResolver) use(p *string) {
 	if b := r.find(head); b != nil {
 		b.refs = append(b.refs, p)
 		b.member = b.member || head != *p
-	} else if r.visit != nil {
+		return
+	}
+	if parts := strings.SplitN(*p, ".", 3); len(parts) > 1 && r.types[parts[0]+"."+parts[1]] {
+		r.bare[parts[1]] = true
+	}
+	if r.visit != nil {
 		r.visit(p)
 	}
 }
@@ -225,7 +281,7 @@ func (r *nameResolver) store(p *string) {
 
 func (r *nameResolver) apply() {
 	for _, b := range r.all {
-		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name))) && !(b.member && r.outer[b.name]) {
+		if !b.hides && !(b.called && (r.own[b.name] || isBuiltinName(b.name))) && !(b.member && r.outer[b.name]) && !r.bare[b.name] {
 			continue
 		}
 		fresh := r.fresh(b.name)
@@ -249,7 +305,12 @@ func (r *nameResolver) fresh(nm string) string {
 
 func (r *nameResolver) contracts(cs []Contract) {
 	for _, c := range cs {
+		r.push()
+		if result := "result"; r.results && c.Kind == "ensures" {
+			r.declare(&result)
+		}
 		r.expr(c.Expr)
+		r.pop()
 	}
 }
 

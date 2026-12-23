@@ -58,7 +58,7 @@ func Exists(d Dir, rel str) bool {
     return d.exists(rel) != 0
 }
 
-func ReadFile(d Dir, rel str) (str, Error) {
+func ReadFile(d Dir, rel str) (str, errors.Error) {
     if !is_safe_rel_path(rel) {
         return "", errors.Permission("unsafe relative path: " + rel)
     }
@@ -68,7 +68,7 @@ func ReadFile(d Dir, rel str) (str, Error) {
     return d.read_str(rel), errors.OK()
 }
 
-func ReadBytes(d Dir, rel str) ([]u8, Error) {
+func ReadBytes(d Dir, rel str) ([]u8, errors.Error) {
     if !is_safe_rel_path(rel) {
         return make([]u8, 0), errors.Permission("unsafe relative path: " + rel)
     }
@@ -78,7 +78,7 @@ func ReadBytes(d Dir, rel str) ([]u8, Error) {
     return d.read_bytes(rel), errors.OK()
 }
 
-func WriteFile(d Dir, rel str, content str) Error {
+func WriteFile(d Dir, rel str, content str) errors.Error {
     if !is_safe_rel_path(rel) {
         return errors.Permission("unsafe relative path: " + rel)
     }
@@ -89,7 +89,7 @@ func WriteFile(d Dir, rel str, content str) Error {
     return errors.OK()
 }
 
-func WriteBytes(d Dir, rel str, data []u8) Error {
+func WriteBytes(d Dir, rel str, data []u8) errors.Error {
     if !is_safe_rel_path(rel) {
         return errors.Permission("unsafe relative path: " + rel)
     }
@@ -107,7 +107,7 @@ type FileInfo struct {
     MtimeMs i64
 }
 
-func Stat(d Dir, rel str) (FileInfo, Error) {
+func Stat(d Dir, rel str) (FileInfo, errors.Error) {
     if !is_safe_rel_path(rel) {
         return FileInfo{}, errors.Permission("unsafe relative path: " + rel)
     }
@@ -125,7 +125,7 @@ func Stat(d Dir, rel str) (FileInfo, Error) {
     }, errors.OK()
 }
 
-func MkdirAll(d Dir, rel str) Error {
+func MkdirAll(d Dir, rel str) errors.Error {
     if !is_safe_rel_path(rel) {
         return errors.Permission("unsafe relative path: " + rel)
     }
@@ -135,7 +135,7 @@ func MkdirAll(d Dir, rel str) Error {
     return errors.OK()
 }
 
-func Remove(d Dir, rel str) Error {
+func Remove(d Dir, rel str) errors.Error {
     if !is_safe_rel_path(rel) {
         return errors.Permission("unsafe relative path: " + rel)
     }
@@ -145,7 +145,7 @@ func Remove(d Dir, rel str) Error {
     return errors.OK()
 }
 
-func Rename(d Dir, old_rel str, new_rel str) Error {
+func Rename(d Dir, old_rel str, new_rel str) errors.Error {
     if !is_safe_rel_path(old_rel) || !is_safe_rel_path(new_rel) {
         return errors.Permission("unsafe relative path in rename")
     }
@@ -155,7 +155,7 @@ func Rename(d Dir, old_rel str, new_rel str) Error {
     return errors.OK()
 }
 
-func WriteAtomic(d Dir, rel str, data []u8) Error {
+func WriteAtomic(d Dir, rel str, data []u8) errors.Error {
     if !is_safe_rel_path(rel) {
         return errors.Permission("unsafe relative path: " + rel)
     }
@@ -169,7 +169,7 @@ func ReadDir(d Dir) []str {
     return d.list()
 }
 
-func ReadDirAt(d Dir, rel str) ([]str, Error) {
+func ReadDirAt(d Dir, rel str) ([]str, errors.Error) {
     if rel == "." || rel == "" {
         return d.list(), errors.OK()
     }
@@ -179,7 +179,7 @@ func ReadDirAt(d Dir, rel str) ([]str, Error) {
     return d.list_dir(rel), errors.OK()
 }
 
-func Sub(d Dir, rel str) (Dir, Error) {
+func Sub(d Dir, rel str) (Dir, errors.Error) {
     if !is_safe_rel_path(rel) {
         return d, errors.Permission("unsafe sub-dir path: " + rel)
     }

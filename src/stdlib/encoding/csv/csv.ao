@@ -27,7 +27,7 @@ func valid_delim(d u8) bool
     return true
 }
 
-func ParseAllDelim(raw str, delim u8) ([]Row, Error) {
+func ParseAllDelim(raw str, delim u8) ([]Row, errors.Error) {
     if !valid_delim(delim) {
         return make([]Row, 0), errors.Invalid("invalid CSV delimiter")
     }
@@ -118,7 +118,7 @@ func ParseAllDelim(raw str, delim u8) ([]Row, Error) {
     return rows, errors.OK()
 }
 
-func ParseAll(raw str) ([]Row, Error) {
+func ParseAll(raw str) ([]Row, errors.Error) {
     return ParseAllDelim(raw, u8(44))
 }
 

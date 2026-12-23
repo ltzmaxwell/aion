@@ -850,19 +850,7 @@ func (m *monomorphizer) rewriteExpr(e Expr, env map[string]TypeRef, vars map[str
 		if ex.MakeType != nil {
 			mt := m.rewriteType(*ex.MakeType, env)
 			ex.MakeType = &mt
-			if mt.Name == "Map" {
-				if mt.DType == "str:i64" || mt.DType == "str:str" {
-					ex.Callee = "make_map_" + strings.ReplaceAll(mt.DType, ":", "_")
-				} else {
-					ex.Callee = "make_map:" + mt.DType
-				}
-			} else if mt.Name == "Chan" {
-				ex.Callee = "make_chan:" + mt.DType
-			} else if mt.Name == "Mutex" {
-				ex.Callee = "make_mutex:" + mt.DType
-			} else if mt.Name == "Slice" {
-				ex.Callee = "make_slice_" + mt.DType
-			}
+			ex.Callee = makeCallee(mt)
 		}
 		// 2. Rewrite arguments first so their concrete types are known for inference
 		for i := range ex.Args {

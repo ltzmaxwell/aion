@@ -343,7 +343,10 @@ A value that depends on `@secret` data must not reach output, a public variable 
   - Module-prefixed paths resolve via `aion.mod` `replace <prefix> => <path>`; the part below a `std/`, `replace` or module prefix may not contain `.` or `..` segments (`E307_PKG_INVALID`).
   - Code of a fetched module (in the package cache) resolves imports only inside its own snapshot or to locked packages: absolute imports, paths leaving the snapshot (also via symlinks) and its own `replace` directives are refused or ignored.
   - Cyclic imports are rejected with `E307_PKG_CYCLE`.
-- **Name visibility:** Functions and constants from an imported package are called with the package qualifier (`pkg.Fn(...)`, `pkg.Const`); imported struct/enum/interface type names are referenced unqualified (`X509Cert`, `TlsSession`, `Error`). Two packages in one program that define the same type name, or a type named like a package in use, are rejected (`E312_TYPE_NAME_CLASH`), also when the type is private. Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
+- **Names of another package:** Functions, constants and types of an imported package are written with the package name: `pkg.Fn(...)`, `pkg.Const`, `pkg.Type`, `pkg.Type{...}`, `pkg.Enum.Case`. The last word of the import path is the package name. A type of another package without it is rejected (`E318_TYPE_NEEDS_PACKAGE`).
+  - Two packages in one program may define types with the same name; they are different types. A package cannot give its own type the name of a package it uses (`E312_TYPE_NAME_CLASH`).
+  - Messages and certificates call a type of another package `pkg.Type`. In generated C, Viper, Lean and Gno text it is `Type_in_pkg`, with a number added when that name is taken.
+  - Two different package directories with the same name in one program, imported directly or not, are rejected (`E307_PKG_INVALID`).
 - **Public and private names:** A name that starts with a capital letter `A`-`Z` is public; any other name is private to its package (`E316_PRIVATE_NAME`). The rule covers functions, methods, fields, types, constants and interface methods.
   - Another package cannot read, write, borrow (`with`) or set a private field in `T{...}`. A literal without field names sets every field, so it is refused when one is private.
   - `T{}` and `make([]T, n)` work from any package; private fields are then zero. A type that holds a capability ticket has no zero value (`E107_CAPABILITY_FORGE`).
@@ -415,7 +418,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E308_INVARIANT_UNPROVEN` | Prover | Loop `invariant` fails entry or inductive step *(shared `E308_*` prefix)* |
 | `E308_CERT_VACUOUS` | Certs | Certificate has fewer proven obligations than `--min-obligations` *(shared `E308_*` prefix)* |
 | `E309_LOCK_MISMATCH` | Modules | `aion.lock` commit/tree/source/cert hash mismatch, symlink escape, or invalid module/git reference |
-| `E312_TYPE_NAME_CLASH` | Packages | Two packages in one program define the same type name, or a type has the name of a package in use |
+| `E312_TYPE_NAME_CLASH` | Packages | A type has the name of a package its own package uses |
 | `E310_GNOPROVE_*` | Bridge | External `gnoprove` invocation/verification failure |
 | `E311_VIPER_*` | Viper Tier-2 | Native Viper IVL & Lean 4 verification error (`UNAVAILABLE`, `LOWER_FAILED`, `DROPPED`, `STRICT_AI`, `VACUOUS`, `FAILED`, `LEAN_MANIFEST`, `LEAN_FAILED`, `IO`) |
 | `E314_NOPANIC_UNPROVEN` | Prover | A `nopanic` function holds an operation that is not proven safe; the message names it and what to add |
@@ -423,6 +426,7 @@ A value that depends on `@secret` data must not reach output, a public variable 
 | `E313_TEST_FAILED` | Test runner | A test failed, did not finish, or has parameters or a return value |
 | `E316_PRIVATE_NAME` | Packages | A name that does not start with a capital letter is used outside its package |
 | `E317_FOREIGN_METHOD` | Packages | A method is declared on a type of another package |
+| `E318_TYPE_NEEDS_PACKAGE` | Packages | A type of another package is written without its package: `Config` instead of `netlib.Config` |
 | `E400`–`E406_PORT_*` | Tooling *(exp)* | `port-eval` mismatch, leak, or a tolerance that is not a finite number >= 0 |
 
 ---

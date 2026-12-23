@@ -504,7 +504,7 @@ func TlsServerConfigChain(cert_der []u8, cert_chain [][]u8, ed25519_seed str, ci
     }
 }
 
-func TLSClientStart(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsClientState, []u8, Error) {
+func TLSClientStart(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsClientState, []u8, errors.Error) {
     if len(cfg.TrustedRootPub) != 32 {
         return TlsClientState{}, make([]u8, 0), errors.Permission("TLS client requires 32-byte trusted_root_pub trust anchor")
     }
@@ -524,7 +524,7 @@ func TLSClientStart(cfg TlsClientConfig, random32 []u8, x25519_seed []u8) (TlsCl
     return TlsClientState{cfg: cfg, x25519_priv: priv, transcript: ch}, rec, errors.OK()
 }
 
-func TLSServerProcessClientHello(cfg TlsServerConfig, ch_record []u8, random32 []u8, x25519_seed []u8) (TlsServerState, []u8, Error) {
+func TLSServerProcessClientHello(cfg TlsServerConfig, ch_record []u8, random32 []u8, x25519_seed []u8) (TlsServerState, []u8, errors.Error) {
     rtype, ch_msg, _, ok_r := tls_decode_record(ch_record, 0)
     if !ok_r || rtype != REC_HANDSHAKE {
         return TlsServerState{}, make([]u8, 0), errors.Invalid("expected ClientHello handshake record")
@@ -642,7 +642,7 @@ func TLSServerProcessClientHello(cfg TlsServerConfig, ch_record []u8, random32 [
     }, flight, errors.OK()
 }
 
-func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) (TlsSession, []u8, Error) {
+func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) (TlsSession, []u8, errors.Error) {
     // Defense-in-depth fail-closed trust anchor & SNI check (even if TlsClientState was built manually)
     if len(st.cfg.TrustedRootPub) != 32 {
         return TlsSession{}, make([]u8, 0), errors.Permission("TLS client requires 32-byte trusted_root_pub trust anchor")
@@ -727,7 +727,7 @@ func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) 
     if !ok_cd || len(cert_ders) == 0 {
         return TlsSession{}, make([]u8, 0), errors.Invalid("malformed Certificate message")
     }
-    var parsed_chain []X509Cert = make([]X509Cert, 0)
+    var parsed_chain []crypto.X509Cert = make([]crypto.X509Cert, 0)
     var ci i64 = 0
     for ci < len(cert_ders) {
         c_parsed, ok_xp := crypto.X509ParseCert(cert_ders[ci])
@@ -740,7 +740,7 @@ func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) 
     if !crypto.X509VerifyChain(parsed_chain, st.cfg.TrustedRootPub, now_unix, st.cfg.InsecureSkipTime) {
         return TlsSession{}, make([]u8, 0), errors.Permission("X.509 certificate chain verification failed")
     }
-    var cert X509Cert = parsed_chain[0]
+    var cert crypto.X509Cert = parsed_chain[0]
     if !crypto.X509VerifyHostname(cert, st.cfg.ServerName) {
         return TlsSession{}, make([]u8, 0), errors.Permission("X.509 certificate hostname mismatch: " + st.cfg.ServerName)
     }
@@ -815,7 +815,7 @@ func TLSClientProcessServerFlight(st TlsClientState, flight []u8, now_unix i64) 
     return sess, c_fin_rec, errors.OK()
 }
 
-func TLSServerFinish(st TlsServerState, client_fin_rec []u8) (TlsSession, Error) {
+func TLSServerFinish(st TlsServerState, client_fin_rec []u8) (TlsSession, errors.Error) {
     inner_t, pt, ok_dec := tls_open_record(st.cipher_suite, st.c_hs_key, st.c_hs_iv, st.c_hs_seq, client_fin_rec)
     if !ok_dec || inner_t != REC_HANDSHAKE {
         return TlsSession{}, errors.Permission("Client Finished AEAD decryption failed")
@@ -846,7 +846,7 @@ func TLSServerFinish(st TlsServerState, client_fin_rec []u8) (TlsSession, Error)
 
 // --- Encrypted Application Data & CloseNotify on TlsSession ---
 
-func (s mut TlsSession) SealAppData(plaintext []u8) ([]u8, Error) {
+func (s mut TlsSession) SealAppData(plaintext []u8) ([]u8, errors.Error) {
     if s.closed {
         return make([]u8, 0), errors.Closed()
     }
@@ -858,7 +858,7 @@ func (s mut TlsSession) SealAppData(plaintext []u8) ([]u8, Error) {
     return rec, errors.OK()
 }
 
-func (s mut TlsSession) OpenAppData(record []u8) ([]u8, Error) {
+func (s mut TlsSession) OpenAppData(record []u8) ([]u8, errors.Error) {
     if s.closed {
         return make([]u8, 0), errors.Closed()
     }
@@ -877,7 +877,7 @@ func (s mut TlsSession) OpenAppData(record []u8) ([]u8, Error) {
     return pt, errors.OK()
 }
 
-func (s mut TlsSession) CloseNotify() ([]u8, Error) {
+func (s mut TlsSession) CloseNotify() ([]u8, errors.Error) {
     if s.closed {
         return make([]u8, 0), errors.OK()
     }

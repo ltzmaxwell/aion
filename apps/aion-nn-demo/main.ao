@@ -58,10 +58,10 @@ func fmt_f32_6(v f32) str {
 // XOR truth table for 200 AdamW steps using only `packages/nn` autograd.
 func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	io.println("=== Demo 1: 2-Layer Nonlinear MLP Solving XOR (Pure Aion `packages/nn`) ===")
-	var ps ParamStore = nn.NewParamStore()
+	var ps nn.ParamStore = nn.NewParamStore()
 	fc1, r1 := nn.NewLinear(mut ps, "fc1", 2, 16, 1, 0.7, 101)
 	fc2, _ := nn.NewLinear(mut ps, "fc2", 16, 1, 1, 0.5, r1)
-	var opt AdamW = nn.NewAdamW(ps, 0.05, 0.01, 0.0, 1.0, 0, 200)
+	var opt nn.AdamW = nn.NewAdamW(ps, 0.05, 0.01, 0.0, 1.0, 0, 200)
 
 	// XOR truth table: (0,0)->0, (0,1)->1, (1,0)->1, (1,1)->0
 	var xs []f32 = make([]f32, 8)
@@ -85,7 +85,7 @@ func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	var step i64 = 0
 	for step < 200 {
 		// Forward pass ONLY — Tape records every op automatically!
-		var tape Tape = nn.NewTape()
+		var tape nn.Tape = nn.NewTape()
 		x := nn.ConstTensor(mut tape, 4, 2, xs)
 		h := nn.Silu(mut tape, nn.LinearFwd(mut tape, gpu, ps, fc1, x))
 		pred := nn.LinearFwd(mut tape, gpu, ps, fc2, h)
@@ -105,7 +105,7 @@ func run_xor_demo(io IO, clk Clock, gpu GPU) {
 	dt := clk.now_ms() - t0
 
 	// Final forward predictions
-	var eval_tape Tape = nn.NewTape()
+	var eval_tape nn.Tape = nn.NewTape()
 	ex := nn.ConstTensor(mut eval_tape, 4, 2, xs)
 	eh := nn.Silu(mut eval_tape, nn.LinearFwd(mut eval_tape, gpu, ps, fc1, ex))
 	ep := nn.LinearFwd(mut eval_tape, gpu, ps, fc2, eh)
@@ -127,17 +127,17 @@ func run_xor_demo(io IO, clk Clock, gpu GPU) {
 // MiniLLM holds the layer handles of a complete multi-layer Transformer built on `packages/nn`.
 // All actual f32 parameter tensors live inside a single `ParamStore`.
 type MiniLLM struct {
-	tok_emb    Embedding          // input token lookup table: [vocab_size, dim]
-	layers     []TransformerBlock // stack of L decoder blocks (RMSNorm + RoPE GQA + SwiGLU)
-	final_norm RMSNorm            // final RMSNorm before predicting output token logits
-	lm_head    Linear             // output projection turning hidden state into vocab logits [vocab_size, dim]
+	tok_emb    nn.Embedding          // input token lookup table: [vocab_size, dim]
+	layers     []nn.TransformerBlock // stack of L decoder blocks (RMSNorm + RoPE GQA + SwiGLU)
+	final_norm nn.RMSNorm            // final RMSNorm before predicting output token logits
+	lm_head    nn.Linear             // output projection turning hidden state into vocab logits [vocab_size, dim]
 	vocab_size i64                // number of unique tokens in the vocabulary
 }
 
 // build_mini_llm allocates and initializes every layer of a `MiniLLM` inside `ps`,
 // scaling residual-branch output projections by `1 / sqrt(2 * n_layers)` for stable deep training.
 func build_mini_llm(
-	mut ps ParamStore,
+	mut ps nn.ParamStore,
 	vocab i64,
 	dim i64,
 	inter i64,
@@ -157,7 +157,7 @@ func build_mini_llm(
 	tok_emb, r1 := nn.NewEmbedding(mut ps, "model.embed_tokens", vocab, dim, base_std, rng)
 	rng = r1
 
-	var layers []TransformerBlock = make([]TransformerBlock, 0)
+	var layers []nn.TransformerBlock = make([]nn.TransformerBlock, 0)
 	var l i64 = 0
 	for l < n_layers {
 		blk, nr := nn.NewTransformerBlock(mut ps, l, dim, inter, n_heads, n_kv_heads, head_dim, 0.00001, 10000.0, base_std, resid_std, rng)
@@ -171,7 +171,7 @@ func build_mini_llm(
 }
 
 // Entire Transformer forward pass — literally 10 lines matching the Left -> Right flow!
-func mini_llm_forward(mut tape Tape, gpu GPU, ps ParamStore, m MiniLLM, input_ids []i64, batch i64, seq_len i64) i64 {
+func mini_llm_forward(mut tape nn.Tape, gpu GPU, ps nn.ParamStore, m MiniLLM, input_ids []i64, batch i64, seq_len i64) i64 {
 	var x i64 = nn.EmbeddingFwd(mut tape, ps, m.tok_emb, input_ids)
 	var l i64 = 0
 	for l < len(m.layers) {
@@ -190,13 +190,13 @@ func mini_llm_forward(mut tape Tape, gpu GPU, ps ParamStore, m MiniLLM, input_id
 // and prints step losses, gradient norms, final logits, and weight SHA-256 so
 // `eval/verify_nn_parity.py` can check bit-level parity against PyTorch autograd.
 func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
-	var ps ParamStore = nn.NewParamStore()
+	var ps nn.ParamStore = nn.NewParamStore()
 	m := build_mini_llm(mut ps, 16, 16, 32, 2, 4, 2, 4, 4242)
 	ok := nn.ParamsSaveSafetensors(dir, prefix + "_init.safetensors", ps)
 	if !ok {
 		io.println("NN_PARITY_ERR: failed to save init safetensors")
 	} else {
-		var opt AdamW = nn.NewAdamW(ps, 0.01, 0.01, 0.01, 1.0, 0, 5)
+		var opt nn.AdamW = nn.NewAdamW(ps, 0.01, 0.01, 0.01, 1.0, 0, 5)
 		batch := i64(2)
 		seq_len := i64(8)
 		M := batch * seq_len
@@ -211,7 +211,7 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
 
 		var step i64 = 0
 		for step < 5 {
-			var tape Tape = nn.NewTape()
+			var tape nn.Tape = nn.NewTape()
 			logits := mini_llm_forward(mut tape, gpu, ps, m, inp, batch, seq_len)
 			loss := nn.CrossEntropy(mut tape, logits, tgt)
 			grads := nn.Backward(gpu, tape, ps, loss)
@@ -220,7 +220,7 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, prefix str) {
 			step++
 		}
 
-		var etape Tape = nn.NewTape()
+		var etape nn.Tape = nn.NewTape()
 		flogits := mini_llm_forward(mut etape, gpu, ps, m, inp, batch, seq_len)
 		fv := nn.TapeValues(etape, flogits)
 		base := (seq_len - 1) * 16
@@ -268,9 +268,9 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 		}
 
 		// Build 4-layer Transformer (dim=128, heads=4, SwiGLU=384) via `packages/nn`!
-		var ps ParamStore = nn.NewParamStore()
+		var ps nn.ParamStore = nn.NewParamStore()
 		model := build_mini_llm(mut ps, vocab, 128, 384, 4, 4, 4, 32, 2026)
-		var opt AdamW = nn.NewAdamW(ps, 0.003, 0.0003, 0.01, 1.0, n_steps / 10, n_steps)
+		var opt nn.AdamW = nn.NewAdamW(ps, 0.003, 0.0003, 0.01, 1.0, n_steps / 10, n_steps)
 
 		batch := i64(4)
 		seq_len := i64(64)
@@ -308,7 +308,7 @@ func run_llm_demo(io IO, clk Clock, dir Dir, gpu GPU, data_path str, n_steps i64
 
 			// PyTorch-like training step: Forward -> Loss -> Backward -> AdamW!
 			lr := nn.CosineLr(opt, step)
-			var tape Tape = nn.NewTape()
+			var tape nn.Tape = nn.NewTape()
 			logits := mini_llm_forward(mut tape, gpu, ps, model, inp, batch, seq_len)
 			loss := nn.CrossEntropy(mut tape, logits, tgt)
 			grads := nn.Backward(gpu, tape, ps, loss)

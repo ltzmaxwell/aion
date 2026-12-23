@@ -139,7 +139,7 @@ func sample_batch_range(tokens []i64, range_lo i64, range_hi i64, batch i64, seq
 }
 
 // Evaluates average Cross-Entropy loss over `n_batches` fixed batches from the held-out validation split.
-func eval_val_loss(gpu GPU, tm TrainableTransformer, tokens []i64, val_lo i64, val_hi i64, batch i64, seq_len i64, n_batches i64) f32 {
+func eval_val_loss(gpu GPU, tm llm.TrainableTransformer, tokens []i64, val_lo i64, val_hi i64, batch i64, seq_len i64, n_batches i64) f32 {
 	if val_hi - val_lo <= seq_len + 2 || n_batches <= 0 {
 		return 0.0
 	}
@@ -160,7 +160,7 @@ func eval_val_loss(gpu GPU, tm TrainableTransformer, tokens []i64, val_lo i64, v
 // and prints parity metrics consumed by `eval/verify_m77_train_parity.py`.
 func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 	// Small 2-layer GQA/MHA Transformer: exact numerical parity vs PyTorch autograd
-	cfg := ModelConfig{
+	cfg := llm.ModelConfig{
 		VocabSize:   16,
 		HiddenSize:  16,
 		InterSize:   32,
@@ -177,7 +177,7 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 		ResidScale:  1.0,
 		TieWordEmb: 0,
 	}
-	var tm TrainableTransformer = llm.NewTrainableTransformer(cfg, 4242)
+	var tm llm.TrainableTransformer = llm.NewTrainableTransformer(cfg, 4242)
 	ok_save := llm.SaveTrainedSafetensors(dir, out_prefix + "_init.safetensors", tm)
 	if !ok_save {
 		io.println("PARITY_ERR: failed to save init safetensors")
@@ -194,7 +194,7 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 			i++
 		}
 
-		tc := TrainConfig{
+		tc := llm.TrainConfig{
 			Lr:           0.01,
 			MinLr:       0.01,
 			WeightDecay: 0.01,
@@ -216,8 +216,8 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 		// Verify zero-drift forward logits between TrainableTransformer and M72 PagedKVCache TransformerModel
 		fc := llm.TrainForward(gpu, tm, inp, batch, seq_len)
 		inf_m := llm.TrainableToInferenceModel(tm)
-		var kv PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 8, 8)
-		var seq SeqKVTable = llm.NewSeqKv(1)
+		var kv llm.PagedKVCache = llm.NewPagedKVCache(cfg.NLayers, cfg.NKvHeads, cfg.HeadDim, 8, 8)
+		var seq llm.SeqKVTable = llm.NewSeqKv(1)
 		var last_logits []f32 = make([]f32, cfg.VocabSize)
 		var pos i64 = 0
 		for pos < seq_len {
@@ -248,7 +248,7 @@ func run_parity_mode(io IO, dir Dir, gpu GPU, out_prefix str) {
 
 // save_model_meta writes sidecar `<meta_path>.cfg` (hyperparameters) and `<meta_path>.vocab`
 // (character lookup table) alongside the `.safetensors` checkpoint for later inference.
-func save_model_meta(dir Dir, meta_path str, cfg ModelConfig, vocab []u8) bool {
+func save_model_meta(dir Dir, meta_path str, cfg llm.ModelConfig, vocab []u8) bool {
 	meta := "vocab_size=" + i64_to_str(cfg.VocabSize) + "\n" +
 		"hidden_size=" + i64_to_str(cfg.HiddenSize) + "\n" +
 		"inter_size=" + i64_to_str(cfg.InterSize) + "\n" +
@@ -303,14 +303,14 @@ func parse_cfg_field(lines []str, key str, def_val i64) i64 {
 }
 
 // load_model_meta reloads the saved `ModelConfig` and `CharTokenizer` from `<meta_path>.cfg` and `.vocab`.
-func load_model_meta(dir Dir, meta_path str) (ModelConfig, CharTokenizer, bool) {
+func load_model_meta(dir Dir, meta_path str) (llm.ModelConfig, llm.CharTokenizer, bool) {
 	cfg_bytes := dir.read_bytes(meta_path + ".cfg")
 	vocab_bytes := dir.read_bytes(meta_path + ".vocab")
 	if len(cfg_bytes) == 0 || len(vocab_bytes) == 0 {
-		return ModelConfig{}, CharTokenizer{}, false
+		return llm.ModelConfig{}, llm.CharTokenizer{}, false
 	}
 	lines := split_lines(bytes_to_str(cfg_bytes))
-	cfg := ModelConfig{
+	cfg := llm.ModelConfig{
 		VocabSize:   parse_cfg_field(lines, "vocab_size", 64),
 		HiddenSize:  parse_cfg_field(lines, "hidden_size", 128),
 		InterSize:   parse_cfg_field(lines, "inter_size", 384),
@@ -396,8 +396,8 @@ func run_train_mode(
 
 	// 1. Load tokens either from a pre-tokenized AIONTOK1 binary shard or by tokenizing raw text
 	var use_bpe bool = (bpe_vocab >= 258)
-	var tok CharTokenizer = llm.BuildCharTokenizer(" ")
-	var bpe_tok BPETokenizer = llm.NewByteBPETokenizer(make([]str, 0))
+	var tok llm.CharTokenizer = llm.BuildCharTokenizer(" ")
+	var bpe_tok llm.BPETokenizer = llm.NewByteBPETokenizer(make([]str, 0))
 	var tokens []i64 = make([]i64, 0)
 	var vocab_sz i64 = 0
 	var tok_label str = "char"
@@ -462,7 +462,7 @@ func run_train_mode(
 		if seq_len * 2 > max_ctx {
 			max_ctx = seq_len * 2
 		}
-		cfg := ModelConfig{
+		cfg := llm.ModelConfig{
 			VocabSize:   vocab_sz,
 			HiddenSize:  hidden_size,
 			InterSize:   inter_size,
@@ -481,8 +481,8 @@ func run_train_mode(
 		}
 
 		// 4. Allocate and deterministically initialize all layer weights & AdamW optimizer buffers
-		var tm TrainableTransformer = llm.NewTrainableTransformer(cfg, seed)
-		var dl TokenDataLoader = llm.NewTokenDataLoader(tokens, 0, split_idx, batch, seq_len, seed + 9999, 1)
+		var tm llm.TrainableTransformer = llm.NewTrainableTransformer(cfg, seed)
+		var dl llm.TokenDataLoader = llm.NewTokenDataLoader(tokens, 0, split_idx, batch, seq_len, seed + 9999, 1)
 		var start_step i64 = 0
 		if len(resume_ckpt) > 0 {
 			r_rng, ok_res := llm.LoadTrainCheckpoint(dir, resume_ckpt, mut tm)
@@ -505,7 +505,7 @@ func run_train_mode(
 		io.println("")
 
 		base_lr := f32(lr_milli) / 1000.0
-		tc := TrainConfig{
+		tc := llm.TrainConfig{
 			Lr:           base_lr,
 			MinLr:       base_lr * 0.1,
 			WeightDecay: 0.01,
@@ -608,7 +608,7 @@ func run_train_mode(
 		}
 
 		// 7. Reload weights from disk into our M72 PagedKVCache inference engine and generate text!
-		var inf_m TransformerModel = llm.TrainableToInferenceModel(tm)
+		var inf_m llm.TransformerModel = llm.TrainableToInferenceModel(tm)
 		reloaded_m, ok_reload := llm.LoadQwenLlamaSafetensors(dir, gpu, save_base + ".safetensors", cfg)
 		if ok_reload {
 			inf_m = reloaded_m

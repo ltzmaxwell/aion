@@ -243,7 +243,7 @@ func hex_value(b i64) i64 {
 }
 
 // parse_escape reads the part after a backslash that stands for one byte.
-func (c mut Compiler) parse_escape() (i64, Error) {
+func (c mut Compiler) parse_escape() (i64, errors.Error) {
     b := c.peek(0)
     if b < 0 {
         return 0, errors.Invalid("trailing backslash")
@@ -282,7 +282,7 @@ func (c mut Compiler) parse_escape() (i64, Error) {
     return b, errors.OK()
 }
 
-func (c mut Compiler) class_byte() (i64, Error) {
+func (c mut Compiler) class_byte() (i64, errors.Error) {
     b := c.peek(0)
     c.pos = c.pos + 1
     if b == 92 {
@@ -308,7 +308,7 @@ func (c Compiler) class_name_end() i64 {
     return -1
 }
 
-func (c mut Compiler) parse_class() (i64, Error) {
+func (c mut Compiler) parse_class() (i64, errors.Error) {
     c.pos = c.pos + 1
     var negated bool = false
     if c.peek(0) == 94 {
@@ -373,7 +373,7 @@ func (c mut Compiler) parse_class() (i64, Error) {
     return 0, errors.Invalid("unclosed character class '['")
 }
 
-func (c mut Compiler) parse_atom() (i64, Error) {
+func (c mut Compiler) parse_atom() (i64, errors.Error) {
     b := c.peek(0)
     if b == 40 { // '('
         c.pos = c.pos + 1
@@ -491,7 +491,7 @@ func (c mut Compiler) parse_repeat_bounds() (i64, i64, bool) {
     return lo, hi, true
 }
 
-func (c mut Compiler) parse_factor() (i64, Error) {
+func (c mut Compiler) parse_factor() (i64, errors.Error) {
     base, err := c.parse_atom()
     if errors.IsErr(err) {
         return 0, err
@@ -540,7 +540,7 @@ func (c mut Compiler) parse_factor() (i64, Error) {
     return cur, errors.OK()
 }
 
-func (c mut Compiler) parse_concat() (i64, Error) {
+func (c mut Compiler) parse_concat() (i64, errors.Error) {
     var kids []i64 = make([]i64, 0)
     for c.pos < c.n && c.peek(0) != 124 && c.peek(0) != 41 {
         f, err := c.parse_factor()
@@ -552,7 +552,7 @@ func (c mut Compiler) parse_concat() (i64, Error) {
     return c.add_node(NODE_CAT, 0, kids), errors.OK()
 }
 
-func (c mut Compiler) parse_alt() (i64, Error) {
+func (c mut Compiler) parse_alt() (i64, errors.Error) {
     var kids []i64 = make([]i64, 0)
     for true {
         f, err := c.parse_concat()
@@ -640,7 +640,7 @@ func gen(nodes []RegexpNode, id i64, next i64, mut prog []Inst, mut visits []i64
 
 // Compile rejects patterns with more than 200 nested groups, repeat counts over 200, or more
 // than 100,000 instructions once repeats are written out.
-func Compile(pattern str) (Regexp, Error) {
+func Compile(pattern str) (Regexp, errors.Error) {
     var c Compiler = Compiler{
         pat: pattern,
         n: len(pattern),
@@ -889,7 +889,7 @@ func (re Regexp) Split(text str) []str {
     return out
 }
 
-func MatchStr(pattern str, text str) (bool, Error) {
+func MatchStr(pattern str, text str) (bool, errors.Error) {
     re, err := Compile(pattern)
     if errors.IsErr(err) {
         return false, err

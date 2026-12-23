@@ -243,7 +243,7 @@ func (p mut Parser) parse_hex4() (i64, bool) {
     return acc, true
 }
 
-func (p mut Parser) parse_string() (str, Error) {
+func (p mut Parser) parse_string() (str, errors.Error) {
     if p.pos >= p.n || str_byte(p.src, p.pos) != 34 {
         return "", errors.Invalid("expected '\"'")
     }
@@ -320,7 +320,7 @@ func (p mut Parser) parse_string() (str, Error) {
     return "", errors.Invalid("unterminated string")
 }
 
-func (p mut Parser) parse_number() (JsonVal, Error) {
+func (p mut Parser) parse_number() (JsonVal, errors.Error) {
     var start i64 = p.pos
     var is_float bool = false
     if p.pos < p.n && str_byte(p.src, p.pos) == 45 {
@@ -386,7 +386,7 @@ func (p mut Parser) parse_number() (JsonVal, Error) {
     return JsonVal{Kind: KIND_NUMBER, num: fv, iv: 0, has_int: false}, errors.OK()
 }
 
-func (p mut Parser) parse_value() (JsonVal, Error) {
+func (p mut Parser) parse_value() (JsonVal, errors.Error) {
     p.skip_ws()
     if p.pos >= p.n {
         return NullVal(), errors.Invalid("unexpected end of JSON")
@@ -432,7 +432,7 @@ func (p mut Parser) parse_value() (JsonVal, Error) {
     return NullVal(), errors.Invalid("unexpected character in JSON")
 }
 
-func (p mut Parser) parse_array() (JsonVal, Error) {
+func (p mut Parser) parse_array() (JsonVal, errors.Error) {
     if !depth_ok(p.depth + 1) {
         return NullVal(), errors.Overflow("JSON nesting depth exceeded")
     }
@@ -473,7 +473,7 @@ func (p mut Parser) parse_array() (JsonVal, Error) {
     return ArrayVal(items), errors.OK()
 }
 
-func (p mut Parser) parse_object() (JsonVal, Error) {
+func (p mut Parser) parse_object() (JsonVal, errors.Error) {
     if !depth_ok(p.depth + 1) {
         return NullVal(), errors.Overflow("JSON nesting depth exceeded")
     }
@@ -526,7 +526,7 @@ func (p mut Parser) parse_object() (JsonVal, Error) {
     return ObjectVal(m), errors.OK()
 }
 
-func Parse(raw str) (JsonVal, Error) {
+func Parse(raw str) (JsonVal, errors.Error) {
     var p = new(Parser{src: raw, n: len(raw), pos: 0, depth: 0})
     v, err := p.parse_value()
     if errors.IsErr(err) {

@@ -185,8 +185,8 @@ func main(os OS) i64 {
 		" model_hash=" + str_slice(model_hash, 0, 20) + "...")
 
 	// Persistent PagedKVCache + RadixPrefixCache (reuses shared system-prompt KV pages across markets!)
-	var kv PagedKVCache = llm.NewPagedKVCache(m.Cfg.NLayers, m.Cfg.NKvHeads, m.Cfg.HeadDim, 16, 48)
-	var rcache RadixPrefixCache = llm.NewRadixPrefixCache(16)
+	var kv llm.PagedKVCache = llm.NewPagedKVCache(m.Cfg.NLayers, m.Cfg.NKvHeads, m.Cfg.HeadDim, 16, 48)
+	var rcache llm.RadixPrefixCache = llm.NewRadixPrefixCache(16)
 
 	if bench_mode == 1 {
 		// Market 1 (cold cache) + Market 1 replay (warm RadixPrefixCache + cheat duel -> MUST be bit-exact same root!)

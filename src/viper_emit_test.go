@@ -320,7 +320,7 @@ import "../mathx"
 func clamp01(x i64) i64
 	ensures result >= 0 && result <= 1
 {
-	return mathx.Clamp(x, Pair{Lo: 0, Hi: 1})
+	return mathx.Clamp(x, mathx.Pair{Lo: 0, Hi: 1})
 }
 `
 	_ = os.WriteFile(filepath.Join(depDir, "mathx.ao"), []byte(depSrc), 0o644)
@@ -354,11 +354,11 @@ func clamp01(x i64) i64
 	}
 	// Must include imported Pair ADT + bodiless certified contract stub for mathx.Clamp!
 	wants := []string{
-		"adt T_Pair {",
-		"method fn_mathx_Clamp(x: Int, p: T_Pair) returns (res0: Int)",
-		"requires ((p.T_Pair_f_Lo) <= (p.T_Pair_f_Hi))",
-		"ensures ((((res0) >= (p.T_Pair_f_Lo))) && (((res0) <= (p.T_Pair_f_Hi))))",
-		"fn_mathx_Clamp(x, T_Pair_mk(0, 1))",
+		"adt T_Pair_in_mathx {",
+		"method fn_mathx_Clamp(x: Int, p: T_Pair_in_mathx) returns (res0: Int)",
+		"requires ((p.T_Pair_in_mathx_f_Lo) <= (p.T_Pair_in_mathx_f_Hi))",
+		"ensures ((((res0) >= (p.T_Pair_in_mathx_f_Lo))) && (((res0) <= (p.T_Pair_in_mathx_f_Hi))))",
+		"fn_mathx_Clamp(x, T_Pair_in_mathx_mk(0, 1))",
 	}
 	for _, w := range wants {
 		if !strings.Contains(res.Source, w) {

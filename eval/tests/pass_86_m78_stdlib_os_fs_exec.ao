@@ -43,7 +43,7 @@ func main(o OS) i64 {
     // Streaming File implementing io.{Reader,Writer,Closer} + seek + fsync
     wf0, cerr := fs.Create(root, "sub/stream.txt")
     assert(errors.IsOK(cerr), "fs.Create")
-    var wf Ref[File] = wf0
+    var wf Ref[fs.File] = wf0
     var wr = wf.Write(str_to_bytes("hello world"))
     assert(errors.IsOK(wr.Err) && wr.N == 11, "file write")
     assert(errors.IsOK(wf.Fsync()), "file fsync")
@@ -51,7 +51,7 @@ func main(o OS) i64 {
 
     rf0, oerr := fs.Open(root, "sub/stream.txt")
     assert(errors.IsOK(oerr), "fs.Open")
-    var rf Ref[File] = rf0
+    var rf Ref[fs.File] = rf0
     new_pos, serr := rf.Seek(6, fs.SEEK_START)
     assert(errors.IsOK(serr) && new_pos == 6, "file seek")
     cur_pos, perr := rf.Pos()
@@ -63,7 +63,7 @@ func main(o OS) i64 {
     // Verify File satisfies std/io.Reader via io.ReadAll!
     rf20, oerr2 := fs.Open(root, "sub/stream.txt")
     assert(errors.IsOK(oerr2), "fs.Open 2")
-    var rf2 Ref[File] = rf20
+    var rf2 Ref[fs.File] = rf20
     all_bytes, aerr := io.ReadAll(mut rf2)
     assert(errors.IsOK(aerr) && bytes_to_str(all_bytes) == "hello world", "io.ReadAll on File")
     assert(errors.IsOK(rf2.Close()), "file close 2")

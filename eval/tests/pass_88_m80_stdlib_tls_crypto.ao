@@ -42,13 +42,13 @@ func main(o OS) i64 {
     ssess0, e4 := tls.TLSServerFinish(sst, cfin)
     assert(errors.IsOK(e4), "tls_server_finish")
 
-    var csess TlsSession = csess0
-    var ssess TlsSession = ssess0
+    var csess tls.TlsSession = csess0
+    var ssess tls.TlsSession = ssess0
     assert(csess.CipherSuite == tls.TLS_AES_128_GCM_SHA256, "negotiated TLS_AES_128_GCM_SHA256")
 
     // Encrypted HTTPS over TLS 1.3 with std/http router
     var router = http.RouterNew()
-    http.RouterHandle(mut router, "GET", "/v1/vault/:name", func(req Request) Response {
+    http.RouterHandle(mut router, "GET", "/v1/vault/:name", func(req http.Request) http.Response {
         return http.JSONResponse(200, "{\"vault\":\"" + http.RouteParam(req, "name") + "\",\"tls\":\"1.3\"}")
     })
 

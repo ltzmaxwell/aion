@@ -753,7 +753,7 @@ func seen(t TestCtx) { _ = aion_test_ctx_seen(t.name) }
 
 	ctxDir, _ := filepath.Abs(resolveImportDir(filepath.Dir(f.Path), "std/testing"))
 	for _, fn := range f.Funcs {
-		if fn.Recv == nil || fn.Recv.Type.Name != "TestCtx" || fn.Recv.Name != "t" || fn.File == "" {
+		if fn.Recv == nil || plainTypeName(fn.Recv.Type.Name) != "TestCtx" || fn.Recv.Name != "t" || fn.File == "" {
 			continue
 		}
 		if dir, _ := filepath.Abs(filepath.Dir(fn.File)); dir != ctxDir && !(fn.Imported && filepath.Base(dir) == "testing") {
