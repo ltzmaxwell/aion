@@ -1,0 +1,80 @@
+package cap
+
+// M86 Testable Capability Model — IOCap, SystemIO, and Send-safe capturing FakeIO.
+
+type IOCap interface {
+    Print(s str)
+    Println(s str)
+}
+
+// --- SystemIO (production wrapper around non-forgeable OS IO ticket) ---
+
+type SystemIO struct {
+    io IO
+}
+
+func SystemIONew(io IO) SystemIO {
+    return SystemIO{io: io}
+}
+
+func (s SystemIO) Print(msg str) {
+    io := s.io
+    _ = io.print(msg)
+}
+
+func (s SystemIO) Println(msg str) {
+    io := s.io
+    _ = io.println(msg)
+}
+
+// --- FakeIO (deterministic, Send-safe stdout capture for unit tests) ---
+
+type fakeIOState struct {
+    raw   str
+    lines []str
+}
+
+type FakeIO struct {
+    st Mutex[fakeIOState]
+}
+
+func FakeIONew() FakeIO {
+    return FakeIO{
+        st: make(Mutex[fakeIOState], fakeIOState{
+            raw:   "",
+            lines: make([]str, 0),
+        }),
+    }
+}
+
+func (f FakeIO) Print(msg str) {
+    with mut s := f.st {
+        s.raw = s.raw + msg
+    }
+}
+
+func (f FakeIO) Println(msg str) {
+    with mut s := f.st {
+        s.raw = s.raw + msg + "\n"
+        var ls []str = s.lines
+        push(mut ls, msg)
+        s.lines = ls
+    }
+}
+
+func (f FakeIO) Output() str {
+    s := mutex_get(f.st)
+    return s.raw
+}
+
+func (f FakeIO) Lines() []str {
+    s := mutex_get(f.st)
+    return s.lines
+}
+
+func (f FakeIO) Clear() {
+    with mut s := f.st {
+        s.raw = ""
+        s.lines = make([]str, 0)
+    }
+}

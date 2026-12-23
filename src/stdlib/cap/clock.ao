@@ -1,0 +1,369 @@
+package cap
+
+import "std/context"
+
+// M86 Testable Capability Model — ClockCap, SystemClock, and deterministic FakeClock.
+// Both SystemClock and FakeClock satisfy ClockCap and are 100% Viper-verified
+// via Liskov behavioral subtyping (`__iface_refines_ClockCap_*`).
+// Note: interfaces are `!Send`; pass concrete `SystemClock` / `FakeClock` across threads.
+
+type ClockCap interface {
+    NowMs() i64
+        ensures result >= 0
+    SleepMs(ms i64)
+        requires ms >= 0
+}
+
+func sat_add_i64(a i64, b i64) i64
+    requires a >= 0 && b >= 0
+    ensures result >= 0
+{
+    if b > 9223372036854775807 - a {
+        return 9223372036854775807
+    }
+    return a + b
+}
+
+func clamp_nonneg(x i64) i64
+    nopanic
+    ensures result >= 0
+{
+    if x < 0 {
+        return 0
+    }
+    return x
+}
+
+// --- SystemClock (production wrapper around non-forgeable OS Clock ticket) ---
+
+type SystemClock struct {
+    clk Clock
+}
+
+func SystemClockNew(clk Clock) SystemClock {
+    return SystemClock{clk: clk}
+}
+
+func (c SystemClock) NowMs() i64
+    ensures result >= 0
+{
+    clk := c.clk
+    return clamp_nonneg(clk.now_ms())
+}
+
+func (c SystemClock) SleepMs(ms i64)
+    requires ms >= 0
+{
+    clk := c.clk
+    _ = clk.sleep_ms(ms)
+}
+
+// --- FakeClock (deterministic, Send-safe virtual clock with waiter wakeup) ---
+
+type clockWaiter struct {
+    id      i64
+    wake_at i64
+    ch      Chan[i64]
+}
+
+type fakeClockState struct {
+    now_ms         i64
+    sleep_count    i64
+    total_slept_ms i64
+    next_waiter_id i64
+    manual         bool
+    waiters        []clockWaiter
+}
+
+type FakeClock struct {
+    st Mutex[fakeClockState]
+}
+
+// FakeClockNew creates an auto-advancing FakeClock (ideal for single-threaded unit tests):
+// `SleepMs(ms)`, `WaitUntil`, and `WaitCtx` advance virtual time without blocking forever.
+func FakeClockNew(start_ms i64) FakeClock {
+    return FakeClock{
+        st: make(Mutex[fakeClockState], fakeClockState{
+            now_ms:         clamp_nonneg(start_ms),
+            sleep_count:    0,
+            total_slept_ms: 0,
+            next_waiter_id: 1,
+            manual:         false,
+            waiters:        make([]clockWaiter, 0),
+        }),
+    }
+}
+
+// FakeClockManual creates a manual FakeClock (ideal for concurrent multi-thread tests):
+// `SleepMs(ms)` registers a waiter at `now + ms` and blocks until another thread calls `Advance`/`Set`,
+// so parallel workers sleeping 100ms do not erroneously add up to 200ms.
+func FakeClockManual(start_ms i64) FakeClock {
+    return FakeClock{
+        st: make(Mutex[fakeClockState], fakeClockState{
+            now_ms:         clamp_nonneg(start_ms),
+            sleep_count:    0,
+            total_slept_ms: 0,
+            next_waiter_id: 1,
+            manual:         true,
+            waiters:        make([]clockWaiter, 0),
+        }),
+    }
+}
+
+func close_channels(chs []Chan[i64]) {
+    var i i64 = 0
+    for i < len(chs)
+        invariant i >= 0 && i <= len(chs)
+    {
+        _ = chan_close(chs[i])
+        i++
+    }
+}
+
+func (c FakeClock) NowMs() i64
+    ensures result >= 0
+{
+    s := mutex_get(c.st)
+    return clamp_nonneg(s.now_ms)
+}
+
+func (c FakeClock) SleepMs(ms i64)
+    requires ms >= 0
+{
+    var wait_ch Chan[i64] = make(Chan[i64], 1)
+    var need_wait bool = false
+    var to_wake []Chan[i64] = make([]Chan[i64], 0)
+    with mut s := c.st {
+        var cur i64 = clamp_nonneg(s.now_ms)
+        var target i64 = sat_add_i64(cur, ms)
+        s.sleep_count = sat_add_i64(clamp_nonneg(s.sleep_count), 1)
+        s.total_slept_ms = sat_add_i64(clamp_nonneg(s.total_slept_ms), ms)
+        if s.manual {
+            if ms > 0 {
+                var wid i64 = clamp_nonneg(s.next_waiter_id)
+                s.next_waiter_id = sat_add_i64(wid, 1)
+                var ws []clockWaiter = s.waiters
+                push(mut ws, clockWaiter{id: wid, wake_at: target, ch: wait_ch})
+                s.waiters = ws
+                need_wait = true
+            }
+        } else {
+            s.now_ms = target
+            var ws []clockWaiter = s.waiters
+            var kept []clockWaiter = make([]clockWaiter, 0)
+            var i i64 = 0
+            for i < len(ws)
+                invariant i >= 0 && i <= len(ws)
+            {
+                if ws[i].wake_at <= target {
+                    push(mut to_wake, ws[i].ch)
+                } else {
+                    push(mut kept, ws[i])
+                }
+                i++
+            }
+            s.waiters = kept
+        }
+    }
+    close_channels(to_wake)
+    if need_wait {
+        _, _ = chan_recv(wait_ch)
+    }
+}
+
+// Advance moves the virtual clock forward by `dt_ms` (clamped >= 0) and wakes all due waiters.
+func (c FakeClock) Advance(dt_ms i64) i64
+    ensures result >= 0
+{
+    var dt i64 = clamp_nonneg(dt_ms)
+    var new_now i64 = 0
+    var to_wake []Chan[i64] = make([]Chan[i64], 0)
+    with mut s := c.st {
+        var cur i64 = clamp_nonneg(s.now_ms)
+        new_now = sat_add_i64(cur, dt)
+        s.now_ms = new_now
+        var ws []clockWaiter = s.waiters
+        var kept []clockWaiter = make([]clockWaiter, 0)
+        var i i64 = 0
+        for i < len(ws)
+            invariant i >= 0 && i <= len(ws)
+        {
+            if ws[i].wake_at <= new_now {
+                push(mut to_wake, ws[i].ch)
+            } else {
+                push(mut kept, ws[i])
+            }
+            i++
+        }
+        s.waiters = kept
+    }
+    close_channels(to_wake)
+    return clamp_nonneg(new_now)
+}
+
+// Set moves the virtual clock to `target_ms` (clamped >= 0) and wakes all due waiters.
+func (c FakeClock) Set(target_ms i64) i64
+    ensures result >= 0
+{
+    var t i64 = clamp_nonneg(target_ms)
+    var to_wake []Chan[i64] = make([]Chan[i64], 0)
+    with mut s := c.st {
+        s.now_ms = t
+        var ws []clockWaiter = s.waiters
+        var kept []clockWaiter = make([]clockWaiter, 0)
+        var i i64 = 0
+        for i < len(ws)
+            invariant i >= 0 && i <= len(ws)
+        {
+            if ws[i].wake_at <= t {
+                push(mut to_wake, ws[i].ch)
+            } else {
+                push(mut kept, ws[i])
+            }
+            i++
+        }
+        s.waiters = kept
+    }
+    close_channels(to_wake)
+    return t
+}
+
+// WaitUntil blocks until the virtual clock reaches at least `target_ms` (in manual mode),
+// or advances virtual time directly to `target_ms` (in auto-advance mode).
+func (c FakeClock) WaitUntil(target_ms i64) {
+    var t i64 = clamp_nonneg(target_ms)
+    var wait_ch Chan[i64] = make(Chan[i64], 1)
+    var need_wait bool = false
+    var to_wake []Chan[i64] = make([]Chan[i64], 0)
+    with mut s := c.st {
+        var cur i64 = clamp_nonneg(s.now_ms)
+        if cur < t {
+            if s.manual {
+                var wid i64 = clamp_nonneg(s.next_waiter_id)
+                s.next_waiter_id = sat_add_i64(wid, 1)
+                var ws []clockWaiter = s.waiters
+                push(mut ws, clockWaiter{id: wid, wake_at: t, ch: wait_ch})
+                s.waiters = ws
+                need_wait = true
+            } else {
+                s.now_ms = t
+                var ws []clockWaiter = s.waiters
+                var kept []clockWaiter = make([]clockWaiter, 0)
+                var i i64 = 0
+                for i < len(ws)
+                    invariant i >= 0 && i <= len(ws)
+                {
+                    if ws[i].wake_at <= t {
+                        push(mut to_wake, ws[i].ch)
+                    } else {
+                        push(mut kept, ws[i])
+                    }
+                    i++
+                }
+                s.waiters = kept
+            }
+        }
+    }
+    close_channels(to_wake)
+    if need_wait {
+        _, _ = chan_recv(wait_ch)
+    }
+}
+
+func (c FakeClock) remove_waiter(wid i64) {
+    with mut s := c.st {
+        var ws []clockWaiter = s.waiters
+        var kept []clockWaiter = make([]clockWaiter, 0)
+        var i i64 = 0
+        for i < len(ws)
+            invariant i >= 0 && i <= len(ws)
+        {
+            if ws[i].id != wid {
+                push(mut kept, ws[i])
+            }
+            i++
+        }
+        s.waiters = kept
+    }
+}
+
+// WaitCtx blocks until either `ctx` is canceled/expired OR the virtual clock advances by `timeout_ms`.
+// In auto-advance mode (`FakeClockNew`), advances virtual time by `wait_dur` immediately.
+// In manual mode (`FakeClockManual`), cleans up its waiter on cancellation so `waiters` never leaks.
+// Returns true if `ctx` is done (canceled or deadline reached), false if `timeout_ms` elapsed first.
+func (c FakeClock) WaitCtx(ctx context.Context, timeout_ms i64) bool {
+    var now i64 = c.NowMs()
+    if context.CtxIsDoneAt(ctx, now) {
+        return true
+    }
+    var t i64 = clamp_nonneg(timeout_ms)
+    var rem i64 = context.CtxRemainingAt(ctx, now)
+    var wait_dur i64 = t
+    if rem >= 0 && rem < wait_dur {
+        wait_dur = rem
+    }
+    if wait_dur == 0 {
+        return context.CtxIsDoneAt(ctx, c.NowMs())
+    }
+    var timer_ch Chan[i64] = make(Chan[i64], 1)
+    var target i64 = sat_add_i64(now, wait_dur)
+    var wid i64 = 0
+    var need_select bool = false
+    var to_wake []Chan[i64] = make([]Chan[i64], 0)
+    with mut s := c.st {
+        var cur i64 = clamp_nonneg(s.now_ms)
+        if cur < target {
+            if s.manual {
+                wid = clamp_nonneg(s.next_waiter_id)
+                s.next_waiter_id = sat_add_i64(wid, 1)
+                var ws []clockWaiter = s.waiters
+                push(mut ws, clockWaiter{id: wid, wake_at: target, ch: timer_ch})
+                s.waiters = ws
+                need_select = true
+            } else {
+                s.now_ms = target
+                var ws []clockWaiter = s.waiters
+                var kept []clockWaiter = make([]clockWaiter, 0)
+                var i i64 = 0
+                for i < len(ws)
+                    invariant i >= 0 && i <= len(ws)
+                {
+                    if ws[i].wake_at <= target {
+                        push(mut to_wake, ws[i].ch)
+                    } else {
+                        push(mut kept, ws[i])
+                    }
+                    i++
+                }
+                s.waiters = kept
+            }
+        }
+    }
+    close_channels(to_wake)
+    if need_select {
+        _ = chan_select(-1, context.CtxDone(ctx), timer_ch)
+        c.remove_waiter(wid)
+    }
+    return context.CtxIsDoneAt(ctx, c.NowMs())
+}
+
+func (c FakeClock) SleepCount() i64
+    ensures result >= 0
+{
+    s := mutex_get(c.st)
+    return clamp_nonneg(s.sleep_count)
+}
+
+func (c FakeClock) TotalSleptMs() i64
+    ensures result >= 0
+{
+    s := mutex_get(c.st)
+    return clamp_nonneg(s.total_slept_ms)
+}
+
+func (c FakeClock) PendingWaiters() i64
+    ensures result >= 0
+{
+    s := mutex_get(c.st)
+    return len(s.waiters)
+}

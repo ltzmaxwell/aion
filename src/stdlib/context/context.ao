@@ -1,7 +1,8 @@
 package context
 
-// Cooperative cancellation & deadline Context for TM2 reactors and RPC handlers.
-// Zero background threads: `CtxDone(c)` plugs directly into `chan_select(ctx_remaining_ms(c), CtxDone(c), ...)`.
+// Cooperative cancellation & deadline Context with a single-locked-table active cancellation tree.
+// Zero background threads, zero RC cycles, atomic create-vs-cancel, and instant parent->child wakeups.
+// `CtxDone(c)` plugs directly into `chan_select(CtxRemaining(c), CtxDone(c), ...)`.
 
 // Verified deadline remaining-time calculation (overflow-free, non-negative).
 func remaining_ms_calc(now_ms i64, deadline_ms i64) i64
@@ -17,40 +18,6 @@ func remaining_ms_calc(now_ms i64, deadline_ms i64) i64
     return deadline_ms - now_ms
 }
 
-type CtxState struct {
-    canceled i64
-    err str
-    has_deadline i64
-    deadline_ms i64
-}
-
-type Context struct {
-    mu Mutex[CtxState]
-    done Chan[i64]
-}
-
-func CtxBackground() Context {
-    return Context{
-        mu: make(Mutex[CtxState], CtxState{canceled: 0, err: "", has_deadline: 0, deadline_ms: 0}),
-        done: make(Chan[i64], 1),
-    }
-}
-
-func CtxWithCancel() Context {
-    return CtxBackground()
-}
-
-func CtxWithDeadline(deadline_ms i64) Context {
-    var dl i64 = deadline_ms
-    if dl < 0 {
-        dl = 0
-    }
-    return Context{
-        mu: make(Mutex[CtxState], CtxState{canceled: 0, err: "", has_deadline: 1, deadline_ms: dl}),
-        done: make(Chan[i64], 1),
-    }
-}
-
 func sat_add_ms(now i64, t i64) i64
     requires now >= 0 && t >= 0
     ensures result >= 0
@@ -59,6 +26,78 @@ func sat_add_ms(now i64, t i64) i64
         return 9223372036854775807
     }
     return now + t
+}
+
+func id_in_list(xs []i64, target i64) bool {
+    var i i64 = 0
+    for i < len(xs)
+        invariant i >= 0 && i <= len(xs)
+    {
+        if xs[i] == target {
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+type CtxNode struct {
+    id           i64
+    parent_id    i64
+    canceled     i64
+    err          str
+    has_deadline i64
+    deadline_ms  i64
+    done         Chan[i64]
+}
+
+type CtxTree struct {
+    next_id i64
+    nodes   []CtxNode
+}
+
+type Context struct {
+    tree Mutex[CtxTree]
+    id   i64
+    done Chan[i64]
+}
+
+func make_root_ctx(has_dl i64, dl_ms i64, canceled i64, err_msg str) Context {
+    var dl i64 = dl_ms
+    if dl < 0 {
+        dl = 0
+    }
+    var done Chan[i64] = make(Chan[i64], 1)
+    if canceled != 0 {
+        _ = chan_close(done)
+    }
+    var nodes []CtxNode = make([]CtxNode, 0)
+    push(mut nodes, CtxNode{
+        id:           1,
+        parent_id:    0,
+        canceled:     canceled,
+        err:          err_msg,
+        has_deadline: has_dl,
+        deadline_ms:  dl,
+        done:         done,
+    })
+    return Context{
+        tree: make(Mutex[CtxTree], CtxTree{next_id: 2, nodes: nodes}),
+        id:   1,
+        done: done,
+    }
+}
+
+func CtxBackground() Context {
+    return make_root_ctx(0, 0, 0, "")
+}
+
+func CtxWithCancel() Context {
+    return CtxBackground()
+}
+
+func CtxWithDeadline(deadline_ms i64) Context {
+    return make_root_ctx(1, deadline_ms, 0, "")
 }
 
 func CtxWithTimeout(timeout_ms i64) Context {
@@ -73,70 +112,178 @@ func CtxWithTimeout(timeout_ms i64) Context {
     return CtxWithDeadline(sat_add_ms(now, t))
 }
 
+func find_node(nodes []CtxNode, id i64) (CtxNode, bool) {
+    var i i64 = 0
+    for i < len(nodes)
+        invariant i >= 0 && i <= len(nodes)
+    {
+        if nodes[i].id == id {
+            return nodes[i], true
+        }
+        i++
+    }
+    return CtxNode{
+        id:           0,
+        parent_id:    0,
+        canceled:     1,
+        err:          "context canceled",
+        has_deadline: 0,
+        deadline_ms:  0,
+        done:         make(Chan[i64], 1),
+    }, false
+}
+
+// CtxCancel marks `ctx` and all of its active descendants canceled under one lock,
+// then closes every newly-canceled node's `done` channel outside the lock.
 func CtxCancel(ctx Context, reason str) bool {
     var msg str = reason
     if len(msg) == 0 {
         msg = "context canceled"
     }
-    var changed bool = false
-    with mut st := ctx.mu {
-        if st.canceled == 0 {
-            st.canceled = 1
-            st.err = msg
-            changed = true
+    var root_changed bool = false
+    var to_close []Chan[i64] = make([]Chan[i64], 0)
+    var target_id i64 = ctx.id
+    with mut tr := ctx.tree {
+        var nodes []CtxNode = tr.nodes
+        var marked []i64 = make([]i64, 0)
+        var i i64 = 0
+        for i < len(nodes)
+            invariant i >= 0 && i <= len(nodes)
+        {
+            var nd CtxNode = nodes[i]
+            if nd.id == target_id || id_in_list(marked, nd.parent_id) {
+                push(mut marked, nd.id)
+                if nd.canceled == 0 {
+                    nd.canceled = 1
+                    nd.err = msg
+                    nodes[i] = nd
+                    push(mut to_close, nd.done)
+                    if nd.id == target_id {
+                        root_changed = true
+                    }
+                }
+            }
+            i++
         }
+        tr.nodes = nodes
     }
-    if changed {
-        _ = chan_close(ctx.done)
+    var k i64 = 0
+    for k < len(to_close)
+        invariant k >= 0 && k <= len(to_close)
+    {
+        _ = chan_close(to_close[k])
+        k++
     }
-    return changed
+    return root_changed
+}
+
+// ctx_release cancels `ctx`'s subtree and prunes all of its nodes from the shared table,
+// so long-lived root contexts never accumulate dead short-lived child entries.
+func ctx_release(ctx Context, reason str) {
+    var msg str = reason
+    if len(msg) == 0 {
+        msg = "context canceled"
+    }
+    var to_close []Chan[i64] = make([]Chan[i64], 0)
+    var target_id i64 = ctx.id
+    with mut tr := ctx.tree {
+        var nodes []CtxNode = tr.nodes
+        var marked []i64 = make([]i64, 0)
+        var kept []CtxNode = make([]CtxNode, 0)
+        var i i64 = 0
+        for i < len(nodes)
+            invariant i >= 0 && i <= len(nodes)
+        {
+            var nd CtxNode = nodes[i]
+            if nd.id == target_id || id_in_list(marked, nd.parent_id) {
+                push(mut marked, nd.id)
+                if nd.canceled == 0 {
+                    push(mut to_close, nd.done)
+                }
+            } else {
+                push(mut kept, nd)
+            }
+            i++
+        }
+        tr.nodes = kept
+    }
+    var k i64 = 0
+    for k < len(to_close)
+        invariant k >= 0 && k <= len(to_close)
+    {
+        _ = chan_close(to_close[k])
+        k++
+    }
+}
+
+// CtxNodeCount returns the number of live entries currently held in `ctx`'s cancellation table.
+func CtxNodeCount(ctx Context) i64
+    ensures result >= 0
+{
+    tr := mutex_get(ctx.tree)
+    return len(tr.nodes)
 }
 
 func CtxDone(ctx Context) Chan[i64] {
     return ctx.done
 }
 
-// CtxRemaining returns milliseconds until deadline (-1 if no deadline, 0 if expired/canceled).
-func CtxRemaining(ctx Context) i64 {
-    st := mutex_get(ctx.mu)
-    if st.canceled == 1 {
+func ctx_remaining_at(ctx Context, now_ms i64) i64 {
+    tr := mutex_get(ctx.tree)
+    nd, ok := find_node(tr.nodes, ctx.id)
+    if !ok || nd.canceled != 0 {
         return 0
     }
-    if st.has_deadline == 0 {
+    if nd.has_deadline == 0 {
         return -1
     }
-    now := time_ms()
-    dl := st.deadline_ms
+    var now i64 = now_ms
     if now < 0 {
-        return 0
+        now = 0
     }
+    var dl i64 = nd.deadline_ms
     if dl < 0 {
         return 0
     }
     return remaining_ms_calc(now, dl)
 }
 
-func CtxIsDone(ctx Context) bool {
-    st := mutex_get(ctx.mu)
-    if st.canceled == 1 {
+func ctx_is_done_at(ctx Context, now_ms i64) bool {
+    tr := mutex_get(ctx.tree)
+    nd, ok := find_node(tr.nodes, ctx.id)
+    if !ok || nd.canceled != 0 {
         return true
     }
-    if st.has_deadline == 1 {
-        now := time_ms()
-        if now >= st.deadline_ms {
-            _ = CtxCancel(ctx, "context deadline exceeded")
-            return true
-        }
+    if nd.has_deadline != 0 && now_ms >= nd.deadline_ms {
+        _ = CtxCancel(ctx, "context deadline exceeded")
+        return true
     }
     return false
 }
 
-func CtxErr(ctx Context) str {
-    if CtxIsDone(ctx) {
-        st := mutex_get(ctx.mu)
-        return st.err
+func ctx_err_at(ctx Context, now_ms i64) str {
+    if !ctx_is_done_at(ctx, now_ms) {
+        return ""
     }
-    return ""
+    tr := mutex_get(ctx.tree)
+    nd, ok := find_node(tr.nodes, ctx.id)
+    if !ok {
+        return "context canceled"
+    }
+    return nd.err
+}
+
+// CtxRemaining returns milliseconds until deadline (-1 if no deadline, 0 if expired/canceled).
+func CtxRemaining(ctx Context) i64 {
+    return ctx_remaining_at(ctx, time_ms())
+}
+
+func CtxIsDone(ctx Context) bool {
+    return ctx_is_done_at(ctx, time_ms())
+}
+
+func CtxErr(ctx Context) str {
+    return ctx_err_at(ctx, time_ms())
 }
 
 // CtxWait blocks until `ctx` is canceled or its deadline expires (or `max_wait_ms` elapses).
