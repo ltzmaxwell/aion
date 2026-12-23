@@ -363,6 +363,11 @@ func constraints(e Expr, env map[string]lin) ([]cons, bool) {
 	return nil, false
 }
 
+// sameValue reports whether a and b are written the same, for the prover and for the checker.
+func sameValue(a, b lin) bool {
+	return linEqual(a, b) && proofcheck.Same(numOf(a), numOf(b))
+}
+
 // cmpConstraints encodes `a op c`; what the separate checker reads differently is unknown.
 func cmpConstraints(op string, a, c lin) ([]cons, bool) {
 	cs, ok := compared(op, a, c)

@@ -15,6 +15,7 @@ import (
 // The program must still stop where it should: the separate checker refuses the proof. With the
 // checker's answer ignored the same bug does remove the check, so the case is a real one.
 func TestCheckerCatchesALyingProver(t *testing.T) {
+	refused := regexp.MustCompile(`separate checker\): [1-9]`)
 	if testing.Short() {
 		t.Skip("builds compilers")
 	}
@@ -60,13 +61,16 @@ func main() {
   var m Map[str, Pos] = make(Map[str, Pos])
   print_i64(f(m, make_slice_i64(1)))
 }`, "out of bounds"},
-		{"a sum that wraps", "prover.go", "return a.safeAdd(b)\n", "return a.add(b), true\n",
+		{"value: a sum that wraps", "prover.go", "return a.safeAdd(b)\n", "return a.add(b), true\n",
 			`func f(x i64) i64 requires x >= -1 && x <= -1 { y := (x + 9223372036854775807) + 1 return y + 1 }
 func main() { print_i64(f(-1)) }`, "integer overflow"},
 		{"a wrong shift", "prover_eval.go", "return is(linConst(a.k >> uint(s)))", "return is(linConst(a.k >> uint(s+1)))",
 			`func at(xs []i64) i64 requires len(xs) == 2 { return xs[4 >> 1] }
 func main() { print_i64(at(make_slice_i64(2))) }`, "out of bounds"},
-		{"a comparison read wrongly", "prover.go", "dn, ok := safeSubLin(c, a)", "dn, ok := safeSubLin(c.add(linConst(-1)), a)",
+		{"value: different values taken for one", "prover.go", "return linEqual(a, b)", "return !linEqual(a, b)",
+			`func at(xs []i64, up bool) i64 requires len(xs) == 1 { var i i64 = 1 if up { i = 0 } return xs[i] }
+func main() { print_i64(at(make_slice_i64(1), false)) }`, "out of bounds"},
+		{"value: a comparison read wrongly", "prover.go", "dn, ok := safeSubLin(c, a)", "dn, ok := safeSubLin(c.add(linConst(-1)), a)",
 			`func at(xs []i64, i i64) i64 { if i >= 0 && i <= len(xs) { return xs[i] } return 7 }
 func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 	} {
@@ -82,13 +86,12 @@ func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
 			if out := run(lie); !strings.Contains(out, c.stop) {
 				t.Errorf("the check is gone: %s", out)
 			}
-			if out, _ := exec.Command(lie, "check", "--report", prog).CombinedOutput(); !strings.Contains(string(out), "separate checker): ") || strings.Contains(string(out), "separate checker): 0") {
-				if !strings.HasPrefix(c.name, "a sum") && !strings.HasPrefix(c.name, "a comparison") { // there nothing is proven at all
-					t.Errorf("the report does not say that a proof was refused:\n%s", out)
-				}
+			// A refused value is unknown, so there is no proof left to refuse.
+			if out, _ := exec.Command(lie, "check", "--report", prog).CombinedOutput(); !strings.HasPrefix(c.name, "value: ") && !refused.Match(out) {
+				t.Errorf("the report does not say that a proof was refused:\n%s", out)
 			}
-			trust := [2]string{"if proven && confirmed && !p.shaken {\x00!proofcheck.Result(x.Op, numOf(a), numOf(b), numOf(res))\x00!proofcheck.Compares(op, numOf(a), numOf(c), numOf(cs[0].L), cs[0].op)",
-				"if proven {\x00false\x00false"}
+			trust := [2]string{"if proven && confirmed && !p.shaken {\x00!proofcheck.Result(x.Op, numOf(a), numOf(b), numOf(res))\x00 && proofcheck.Same(numOf(a), numOf(b))\x00!proofcheck.Compares(op, numOf(a), numOf(c), numOf(cs[0].L), cs[0].op)",
+				"if proven {\x00false\x00\x00false"}
 			both := map[string][2]string{c.file: {c.old, c.new}, "prover.go": trust}
 			if c.file == "prover.go" {
 				both = map[string][2]string{c.file: {c.old + "\x00" + trust[0], c.new + "\x00" + trust[1]}}

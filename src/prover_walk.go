@@ -685,7 +685,7 @@ func (p *prover) join(orig pstate, live []pstate) bool {
 	for _, k := range keys {
 		same := true
 		for _, s := range live[1:] {
-			same = same && linEqual(s.env[k], live[0].env[k])
+			same = same && sameValue(s.env[k], live[0].env[k])
 		}
 		if !same {
 			mod = append(mod, k)

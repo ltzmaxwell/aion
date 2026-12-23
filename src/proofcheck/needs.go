@@ -87,33 +87,34 @@ func Result(op string, a, b, is Num) bool {
 			return false
 		}
 		if one := okB && y.IsInt64() && y.Int64() == 1; one && op == "/" {
-			return is.is(a)
+			return Same(is, a)
 		} else if one {
-			return is.is(Int(0))
+			return Same(is, Int(0))
 		}
 		fixed = okA && okB
 	}
 	switch {
 	case op == "+":
-		return is.is(a.Plus(b))
+		return Same(is, a.Plus(b))
 	case op == "-":
-		return is.is(a.Minus(b))
+		return Same(is, a.Minus(b))
 	case op == "*":
-		return is.is(a.Times(b))
+		return Same(is, a.Times(b))
 	case op == "/" && fixed:
-		return is.is(Big(new(big.Int).Quo(x, y)))
+		return Same(is, Big(new(big.Int).Quo(x, y)))
 	case op == "%" && fixed:
-		return is.is(Big(new(big.Int).Rem(x, y)))
+		return Same(is, Big(new(big.Int).Rem(x, y)))
 	case op == "/":
-		return is.is(Quo(a, b))
+		return Same(is, Quo(a, b))
 	case op == "%":
-		return is.is(Rem(a, b))
+		return Same(is, Rem(a, b))
 	}
 	return false
 }
 
-// is also holds for two numbers too large to work with: no step about either is ever confirmed.
-func (a Num) is(b Num) bool { return a.bad && b.bad || same(a, b) }
+// Same reports whether a and b are the same number. It also holds for two numbers too large to
+// work with: no step about either is ever confirmed.
+func Same(a, b Num) bool { return a.bad && b.bad || same(a, b) }
 
 // Compares reports that `a op b` says "n rel 0", with rel one of ">=", "==" and "!=".
 func Compares(op string, a, b, n Num, rel string) bool {
@@ -121,13 +122,13 @@ func Compares(op string, a, b, n Num, rel string) bool {
 	case "<", "<=":
 		op, a, b = map[string]string{"<": ">", "<=": ">="}[op], b, a
 	case "==", "!=":
-		return rel == op && (n.is(a.Minus(b)) || n.is(b.Minus(a)))
+		return rel == op && (Same(n, a.Minus(b)) || Same(n, b.Minus(a)))
 	}
 	switch op {
 	case ">":
-		return rel == ">=" && n.is(a.Minus(b).Minus(Int(1)))
+		return rel == ">=" && Same(n, a.Minus(b).Minus(Int(1)))
 	case ">=":
-		return rel == ">=" && n.is(a.Minus(b))
+		return rel == ">=" && Same(n, a.Minus(b))
 	}
 	return false
 }
