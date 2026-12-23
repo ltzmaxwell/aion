@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -290,6 +291,17 @@ func killViperProcessGroup(pid int) {
 	_ = syscall.Kill(pid, syscall.SIGTERM)
 }
 
+func forceKillViperProcessGroup(pid int) {
+	if pid > 0 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+}
+
+func isViperServerProcess(pid int) bool {
+	out, err := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	return err == nil && strings.Contains(string(out), "ViperServerRunner")
+}
+
 func viperProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
@@ -308,6 +320,11 @@ func tryLockFile(f *os.File) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// shareLockFile takes a lock on f that others may share; tryLockFile fails while anyone has it.
+func shareLockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 }
 
 // ensurePrivateDir creates dir 0700, or makes an existing one 0700, and refuses one owned by

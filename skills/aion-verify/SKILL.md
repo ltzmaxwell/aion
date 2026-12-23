@@ -168,6 +168,6 @@ aionc mod verify --viper ./main.ao
 | `E306_DEP_CERT_MISSING` / `E306_CERT_SIGNATURE_INVALID` | Missing `--dep-cert` for contracted dependency or invalid Ed25519 signature. |
 | `E306_GHOST_INTERFERENCE` | `ghost` state/block/lemma leaks into runtime values, control flow, or effects. Keep ghost strictly proof-only. |
 | `E308_INVARIANT_UNPROVEN` | Loop `invariant` fails entry or inductive step (or at `break`/`continue`). Fix initialization, loop step, or invariant. |
-| `E311_VIPER_*` | Tier-2 Viper/Lean failure (`FAILED`, `VACUOUS`, `STRICT_AI`, `DROPPED`, `UNAVAILABLE`). Run `aionc viper-doctor` if `UNAVAILABLE`; if *"the two provers disagree"*, add missing callee `ensures` or loop `invariant`. |
+| `E311_VIPER_*` | Tier-2 Viper/Lean failure (`FAILED`, `VACUOUS`, `STRICT_AI`, `DROPPED`, `CRASHED`, `UNAVAILABLE`). Run `aionc viper-doctor` if `UNAVAILABLE`; run the check again if `CRASHED`; if *"the two provers disagree"*, add missing callee `ensures` or loop `invariant`. |
 | `E314_NOPANIC_UNPROVEN` | Operation inside `nopanic` function is not proven safe. Add bounds/overflow `requires`, loop `invariant`, or `nopanic` on callees. |
 | `E315_DECREASES_FALSE` | `decreases` does not strictly shrink or drops below `0`. Fix loop step or termination expression. |
