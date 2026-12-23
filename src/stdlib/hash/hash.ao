@@ -5,11 +5,11 @@ package hash
 // with proven bounds and 0 Perceus RC leaks.
 
 const (
-    CRC32_IEEE       = 0xEDB88320
+    CRC32_IEEE = 0xEDB88320
     CRC32_CASTAGNOLI = 0x82F63B78
-    ADLER32_MOD      = 65521
-    FNV32_OFFSET     = 0x811C9DC5
-    FNV32_PRIME      = 0x01000193
+    ADLER32_MOD = 65521
+    FNV32_OFFSET = 0x811C9DC5
+    FNV32_PRIME = 0x01000193
 )
 
 type Hash32 interface {
@@ -58,7 +58,7 @@ func crc_byte_step(crc u64, b u8, poly u64) u64 {
 // --- CRC-32 (IEEE & Castagnoli) ---
 
 type Crc32 struct {
-    poly  u64
+    poly u64
     state u64
 }
 
@@ -94,12 +94,18 @@ func (c mut Crc32) Reset() i64 {
 
 func Crc32Ieee(data []u8) u32 {
     var h = NewCrc32Ieee()
+    if is_nil(h) {
+        return u32(0)
+    }
     _ = h.Write(data)
     return h.Sum32()
 }
 
 func Crc32Castagnoli(data []u8) u32 {
     var h = NewCrc32Castagnoli()
+    if is_nil(h) {
+        return u32(0)
+    }
     _ = h.Write(data)
     return h.Sum32()
 }
@@ -117,16 +123,12 @@ func NewAdler32() Ref[Adler32] {
 
 func (a mut Adler32) Write(data []u8) i64 {
     var n i64 = len(data)
-    var s1 i64 = a.s1
-    var s2 i64 = a.s2
-    if s1 < 0 {
-        s1 = 0
-    }
-    if s2 < 0 {
-        s2 = 0
-    }
+    var s1 i64 = adler_mod(a.s1)
+    var s2 i64 = adler_mod(a.s2)
     var i i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && s1 >= 0 && s1 < 65521 && s2 >= 0 && s2 < 65521
+    {
         var b i64 = i64(data[i])
         s1 = adler_mod(s1 + b)
         s2 = adler_mod(s2 + s1)
@@ -149,6 +151,9 @@ func (a mut Adler32) Reset() i64 {
 
 func Adler32Checksum(data []u8) u32 {
     var h = NewAdler32()
+    if is_nil(h) {
+        return u32(0)
+    }
     _ = h.Write(data)
     return h.Sum32()
 }
@@ -187,6 +192,9 @@ func (f mut Fnv32a) Reset() i64 {
 
 func Fnv1a32(data []u8) u32 {
     var h = NewFnv32a()
+    if is_nil(h) {
+        return u32(0)
+    }
     _ = h.Write(data)
     return h.Sum32()
 }
@@ -234,6 +242,9 @@ func (f mut Fnv64a) Reset() i64 {
 
 func Fnv1a64(data []u8) u64 {
     var h = NewFnv64a()
+    if is_nil(h) {
+        return u64(0)
+    }
     _ = h.Write(data)
     return h.Sum64()
 }

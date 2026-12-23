@@ -43,8 +43,8 @@ func slice_bounds_ok(lo i64, hi i64, n i64) bool
 }
 
 type TomlDoc struct {
-    strs  Map[str, str]
-    ints  Map[str, i64]
+    strs Map[str, str]
+    ints Map[str, i64]
     bools Map[str, i64]
     lists Map[str, str]
     kinds Map[str, i64]
@@ -61,22 +61,33 @@ func DocNew() TomlDoc {
 }
 
 type TomlParser struct {
-    src    str
-    pos    i64
-    strs   Map[str, str]
-    ints   Map[str, i64]
-    bools  Map[str, i64]
-    lists  Map[str, str]
-    kinds  Map[str, i64]
+    src str
+    pos i64
+    strs Map[str, str]
+    ints Map[str, i64]
+    bools Map[str, i64]
+    lists Map[str, str]
+    kinds Map[str, i64]
     tables Map[str, i64]
 }
 
 // peek returns the byte at pos+off, or -1 past the end.
 func (p TomlParser) peek(off i64) i64 {
-    if p.pos + off < len(p.src) {
-        return str_byte(p.src, p.pos + off)
+    if p.pos < 0 || off < 0 || p.pos >= len(p.src) || off >= len(p.src) - p.pos {
+        return -1
     }
-    return -1
+    return str_byte(p.src, p.pos + off)
+}
+
+func (p mut TomlParser) adv(n i64) {
+    if p.pos < 0 {
+        p.pos = 0
+    }
+    if n > 0 && p.pos <= len(p.src) - n {
+        p.pos = p.pos + n
+    } else {
+        p.pos = len(p.src)
+    }
 }
 
 func (p TomlParser) slice(lo i64, hi i64) str {
@@ -92,7 +103,7 @@ func (p TomlParser) at_newline() bool {
 
 func (p mut TomlParser) skip_blanks() {
     for p.peek(0) == 32 || p.peek(0) == 9 {
-        p.pos = p.pos + 1
+        p.adv(1)
     }
 }
 
@@ -104,7 +115,7 @@ func (p mut TomlParser) skip_line_end() bool {
             if is_control(p.peek(0)) {
                 return false
             }
-            p.pos = p.pos + 1
+            p.adv(1)
         }
     }
     if p.pos >= len(p.src) {
@@ -119,9 +130,9 @@ func (p mut TomlParser) skip_line_end() bool {
 
 func (p mut TomlParser) skip_newline() {
     if p.peek(0) == 13 {
-        p.pos = p.pos + 1
+        p.adv(1)
     }
-    p.pos = p.pos + 1
+    p.adv(1)
 }
 
 func is_control(b i64) bool {
@@ -132,7 +143,9 @@ func is_bare_key_byte(b i64) bool {
     return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
 }
 
-func hex_digit(b i64) i64 {
+func hex_digit(b i64) i64
+    ensures result >= -1 && result <= 15
+{
     if b >= 48 && b <= 57 {
         return b - 48
     }
@@ -171,7 +184,7 @@ func push_rune(mut out []u8, r i64) bool {
 // read_escape reads the part after a backslash and appends what it stands for.
 func (p mut TomlParser) read_escape(mut out []u8) bool {
     b := p.peek(0)
-    p.pos = p.pos + 1
+    p.adv(1)
     var digits i64 = 0
     var c i64 = b
     if b == 98 {
@@ -193,13 +206,18 @@ func (p mut TomlParser) read_escape(mut out []u8) bool {
     }
     if digits > 0 {
         c = 0
-        for digits > 0 {
+        for digits > 0
+            invariant c >= 0 && c <= 0x10FFFFFF
+        {
             d := hex_digit(p.peek(0))
             if d < 0 {
                 return false
             }
+            if c > 0x10FFFF {
+                return false
+            }
             c = c * 16 + d
-            p.pos = p.pos + 1
+            p.adv(1)
             digits = digits - 1
         }
     }
@@ -223,10 +241,10 @@ func (p mut TomlParser) skip_folded() bool {
 func (p mut TomlParser) read_string() (str, bool) {
     q := p.peek(0)
     var multi bool = false
-    p.pos = p.pos + 1
+    p.adv(1)
     if p.peek(0) == q && p.peek(1) == q {
         multi = true
-        p.pos = p.pos + 2
+        p.adv(2)
         if p.at_newline() {
             p.skip_newline()
         }
@@ -236,23 +254,23 @@ func (p mut TomlParser) read_string() (str, bool) {
         b := p.peek(0)
         if b == q {
             if !multi {
-                p.pos = p.pos + 1
+                p.adv(1)
                 return bytes_to_str(out), true
             }
             // One or two quotes may stand just before the closing three.
             if p.peek(1) == q && p.peek(2) == q && p.peek(3) != q {
-                p.pos = p.pos + 3
+                p.adv(3)
                 return bytes_to_str(out), true
             }
             if p.peek(1) == q && p.peek(2) == q && p.peek(3) == q && p.peek(4) == q && p.peek(5) == q {
                 return "", false
             }
             push(mut out, u8(b))
-            p.pos = p.pos + 1
+            p.adv(1)
             continue
         }
         if b == 92 && q == 34 {
-            p.pos = p.pos + 1
+            p.adv(1)
             nxt := p.peek(0)
             if multi && (nxt == 32 || nxt == 9 || nxt == 13 || nxt == 10) {
                 if !p.skip_folded() {
@@ -272,7 +290,7 @@ func (p mut TomlParser) read_string() (str, bool) {
             return "", false
         }
         push(mut out, u8(b))
-        p.pos = p.pos + 1
+        p.adv(1)
     }
     return "", false
 }
@@ -323,7 +341,7 @@ func (p mut TomlParser) read_key() (str, str, bool) {
         } else {
             start := p.pos
             for is_bare_key_byte(p.peek(0)) {
-                p.pos = p.pos + 1
+                p.adv(1)
             }
             part = p.slice(start, p.pos)
             if len(part) == 0 {
@@ -341,7 +359,7 @@ func (p mut TomlParser) read_key() (str, str, bool) {
         if p.peek(0) != 46 {
             return key, parent, true
         }
-        p.pos = p.pos + 1
+        p.adv(1)
     }
     return "", "", false
 }
@@ -351,13 +369,17 @@ func (p mut TomlParser) read_key() (str, str, bool) {
 func (p mut TomlParser) claim_tables(base str, path str, how i64) bool {
     var i i64 = len(base)
     var in_quotes bool = false
-    for i <= len(path) {
+    for i <= len(path)
+        invariant i >= 0
+    {
         var b i64 = 46
         if i < len(path) {
             b = str_byte(path, i)
         }
         if b == 92 && in_quotes {
-            i++
+            if i < len(path) {
+                i++
+            }
         } else if b == 34 {
             in_quotes = !in_quotes
         } else if b == 46 && !in_quotes && i > len(base) {
@@ -374,6 +396,9 @@ func (p mut TomlParser) claim_tables(base str, path str, how i64) bool {
                 map_set(mut p.tables, t, how)
             }
         }
+        if i >= len(path) {
+            break
+        }
         i++
     }
     return true
@@ -381,7 +406,7 @@ func (p mut TomlParser) claim_tables(base str, path str, how i64) bool {
 
 // read_header reads the rest of a [table] line and returns the table name.
 func (p mut TomlParser) read_header() (str, str) {
-    p.pos = p.pos + 1
+    p.adv(1)
     if p.peek(0) == 91 {
         return "", "arrays of tables ([[...]]) are not supported"
     }
@@ -389,7 +414,7 @@ func (p mut TomlParser) read_header() (str, str) {
     if !ok || p.peek(0) != 93 {
         return "", "invalid table header"
     }
-    p.pos = p.pos + 1
+    p.adv(1)
     if len(parent) > 0 && !p.claim_tables("", parent, TABLE_IMPLIED) {
         return "", "a parent of table " + key + " is already a value"
     }
@@ -415,10 +440,12 @@ func parse_toml_int(s str) (i64, bool) {
     }
     // Count downwards, because the smallest i64 has no positive counterpart.
     var acc i64 = 0
-    for i < n {
+    for i < n
+        invariant i >= 0 && acc <= 0
+    {
         b := str_byte(s, i)
         if b == 95 {
-            if str_byte(s, i - 1) == 95 || i + 1 >= n {
+            if i <= 0 || str_byte(s, i - 1) == 95 || i + 1 >= n {
                 return 0, false
             }
             i++
@@ -458,11 +485,11 @@ func (p mut TomlParser) skip_array_space() bool {
 // read_str_array reads an array of strings; each item is stored as "<length>:<bytes>".
 func (p mut TomlParser) read_str_array() (str, bool) {
     var enc []u8 = make([]u8, 0)
-    p.pos = p.pos + 1
+    p.adv(1)
     for p.skip_array_space() {
         b := p.peek(0)
         if b == 93 {
-            p.pos = p.pos + 1
+            p.adv(1)
             return bytes_to_str(enc), true
         }
         if b != 34 && b != 39 {
@@ -478,7 +505,7 @@ func (p mut TomlParser) read_str_array() (str, bool) {
             return "", false
         }
         if p.peek(0) == 44 {
-            p.pos = p.pos + 1
+            p.adv(1)
         } else if p.peek(0) != 93 {
             return "", false
         }
@@ -520,7 +547,7 @@ func (p mut TomlParser) read_value(key str) str {
     }
     start := p.pos
     for p.pos < len(p.src) && p.peek(0) > 32 && p.peek(0) != 35 {
-        p.pos = p.pos + 1
+        p.adv(1)
     }
     word := p.slice(start, p.pos)
     if word == "true" || word == "false" {
@@ -547,7 +574,7 @@ func (p mut TomlParser) read_pair(section str) str {
     if !ok || p.peek(0) != 61 {
         return "expected key = value"
     }
-    p.pos = p.pos + 1
+    p.adv(1)
     var key str = name
     var table str = parent
     var base str = ""
@@ -595,8 +622,10 @@ func (p mut TomlParser) run() str {
 func line_of(src str, pos i64) i64 {
     var line i64 = 1
     var i i64 = 0
-    for i < pos && i < len(src) {
-        if str_byte(src, i) == 10 {
+    for i < pos && i < len(src)
+        invariant i >= 0 && line >= 1 && line <= i + 1
+    {
+        if str_byte(src, i) == 10 && line < 9223372036854775807 {
             line++
         }
         i++
@@ -678,11 +707,26 @@ func GetStrList(doc TomlDoc, key str) ([]str, bool) {
     raw := map_get(doc.lists, key)
     var out []str = make([]str, 0)
     var i i64 = 0
-    for i < len(raw) {
+    for i < len(raw)
+        invariant i >= 0
+    {
         var n i64 = 0
-        for i < len(raw) && str_byte(raw, i) != 58 {
-            n = n * 10 + (str_byte(raw, i) - 48)
+        for i < len(raw) && str_byte(raw, i) != 58
+            invariant i >= 0 && n >= 0 && n <= len(raw)
+        {
+            b := str_byte(raw, i)
+            if b < 48 || b > 57 || n > 800000000000000000 {
+                return make([]str, 0), false
+            }
+            next_n := n * 10 + (b - 48)
+            if next_n > len(raw) {
+                return make([]str, 0), false
+            }
+            n = next_n
             i++
+        }
+        if i >= len(raw) || len(raw) - i - 1 < n {
+            return make([]str, 0), false
         }
         push(mut out, str_slice(raw, i + 1, i + 1 + n))
         i = i + 1 + n

@@ -1,0 +1,103 @@
+package main
+
+import "std/cap"
+import "std/context"
+import "std/errors"
+import "std/sync"
+
+// M88 end-to-end integration gate exercising the complete Big Sprint 1-5 stack:
+// - M83/M84: Prelude Result/Option/Unit, `?` / `??`, `@derive(Json, Debug)` + struct invariant
+// - M85: Single-buffer `@derive(Json)` + Perceus RC static elision
+// - M86: Contracted testable `std/cap` (`FakeClock`, `MemFS`), `std/context`, `std/sync` (`WithErrGroup`)
+// - M87: Zero-annotation countdown loop check elision
+// - M88: `aionc audit --strict-caps --require-proven --forbid-extern`
+
+@derive(Json, Debug)
+type JobSpec struct {
+    id i64
+    path str
+    weight i64
+} invariant (j) j.id > 0 && j.weight >= 1 && j.weight <= 1000
+
+func rev_weight_sum(xs []i64) i64
+    requires len(xs) <= 1000
+    ensures result >= 0
+{
+    var acc i64 = 0
+    var i i64 = len(xs) - 1
+    for i >= 0
+        invariant acc >= 0
+    {
+        v := xs[i]
+        if v >= 0 && v <= 1000 && acc <= 1000000 {
+            acc = acc + v
+        }
+        i = i - 1
+    }
+    return acc
+}
+
+func roundtrip_job(fs cap.FSCap, j JobSpec) Result[i64, errors.Error] {
+    encoded := j.to_json()
+    _ = cap.WriteStr(fs, j.path, encoded)?
+    raw := cap.ReadStr(fs, j.path)?
+    match JobSpec_from_json(raw) {
+        Ok(dec) => {
+            if dec.id != j.id || dec.weight != j.weight {
+                return Result[i64, errors.Error].Err(errors.Invalid("mismatch"))
+            }
+            return Result[i64, errors.Error].Ok(dec.weight)
+        }
+        Err(msg) => {
+            return Result[i64, errors.Error].Err(errors.Invalid(msg))
+        }
+    }
+}
+
+func run_pipeline(sp Spawn) Result[i64, errors.Error] {
+    clk := cap.FakeClockNew(1000)
+    mfs := cap.MemFSNew()
+    root := context.CtxWithCancel()
+
+    var weights []i64 = sync.WithErrGroup[i64](sp, root, func(g sync.ErrGroup[i64]) Result[Unit, errors.Error]{
+        sync.ErrGroupGo[i64](g, func(c context.Context) Result[i64, errors.Error]{
+            if context.CtxIsDoneAt(c, clk.NowMs()) {
+                return Result[i64, errors.Error].Err(errors.Timeout("canceled"))
+            }
+            j := JobSpec{id: 1, path: "jobs/a.json", weight: 25}
+            return roundtrip_job(mfs, j)
+        })?
+        sync.ErrGroupGo[i64](g, func(c context.Context) Result[i64, errors.Error]{
+            j := JobSpec{id: 2, path: "jobs/b.json", weight: 75}
+            return roundtrip_job(mfs, j)
+        })?
+        return Result[Unit, errors.Error].Ok(Unit{})
+    })?
+
+    var fallback Option[i64] = Option[i64].None
+    bonus := fallback ?? 10
+    if len(weights) > 1000 {
+        return Result[i64, errors.Error].Err(errors.Overflow("too many jobs"))
+    }
+    total := rev_weight_sum(weights)
+    if total > 1000000 {
+        return Result[i64, errors.Error].Err(errors.Overflow("sum"))
+    }
+    return Result[i64, errors.Error].Ok(total + bonus)
+}
+
+func main(o OS) i64 {
+    sp := o.spawn()
+    io := o.io()
+    match run_pipeline(sp) {
+        Ok(total) => {
+            assert(total == 110, "m88 pipeline total == 110")
+            _ = io.println("M88_PIPELINE_OK=" + i64_to_str(total))
+            return 0
+        }
+        Err(e) => {
+            _ = io.println("ERR: " + e.Msg)
+            return 1
+        }
+    }
+}
