@@ -420,6 +420,11 @@ func (r *nameResolver) expr(e Expr) {
 		r.expr(x.Right)
 	case *UnaryExpr:
 		r.expr(x.X)
+	case *TryExpr:
+		r.expr(x.X)
+	case *CoalesceExpr:
+		r.expr(x.Left)
+		r.expr(x.Right)
 	case *FieldExpr:
 		if id, ok := x.X.(*IdentExpr); ok {
 			if b := r.find(id.Name); b != nil {

@@ -524,6 +524,10 @@ func constRefs(e Expr, out []string) []string {
 		}
 	case *UnaryExpr:
 		out = constRefs(ex.X, out)
+	case *TryExpr:
+		out = constRefs(ex.X, out)
+	case *CoalesceExpr:
+		out = constRefs(ex.Right, constRefs(ex.Left, out))
 	case *BinaryExpr:
 		out = constRefs(ex.Right, constRefs(ex.Left, out))
 	case *CallExpr:
@@ -889,6 +893,13 @@ func (in *constInliner) expr(e Expr, env map[string]constVal, shadow map[string]
 		return ex
 	case *UnaryExpr:
 		ex.X = in.expr(ex.X, env, shadow)
+		return ex
+	case *TryExpr:
+		ex.X = in.expr(ex.X, env, shadow)
+		return ex
+	case *CoalesceExpr:
+		ex.Left = in.expr(ex.Left, env, shadow)
+		ex.Right = in.expr(ex.Right, env, shadow)
 		return ex
 	case *BinaryExpr:
 		ex.Left = in.expr(ex.Left, env, shadow)

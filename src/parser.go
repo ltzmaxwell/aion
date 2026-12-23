@@ -90,11 +90,43 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 			}
 			continue
 		}
+		var derives []string
+		var deriveSpan Span
+		if p.peek().Kind == TokAt && p.peekAt(1).Kind == TokIdent && p.peekAt(1).Text == "derive" {
+			deriveSpan = p.next().Span // '@'
+			p.next()                   // 'derive'
+			if _, err := p.expectKind(TokLParen, "("); err != nil {
+				return nil, err
+			}
+			for p.peek().Kind != TokRParen && p.peek().Kind != TokEOF {
+				dt, err := p.expectIdent()
+				if err != nil {
+					return nil, err
+				}
+				switch dt.Text {
+				case "Json", "Debug":
+					derives = append(derives, dt.Text)
+				default:
+					return nil, p.fail(dt.Span, "E001_PARSE_ERROR", fmt.Sprintf("unknown @derive target %q (supported: Json, Debug)", dt.Text))
+				}
+				if err := p.listSep(TokRParen); err != nil {
+					return nil, err
+				}
+			}
+			if _, err := p.expectKind(TokRParen, ")"); err != nil {
+				return nil, err
+			}
+			if len(derives) == 0 {
+				return nil, p.fail(deriveSpan, "E001_PARSE_ERROR", "@derive(...) requires at least one target (Json, Debug)")
+			}
+		}
 		if p.peek().Kind == TokIdent && p.peek().Text == "enum" {
 			ed, err := p.parseEnum()
 			if err != nil {
 				return nil, err
 			}
+			ed.Derives = derives
+			ed.DeriveSpan = deriveSpan
 			ed.Pkg = f.Package
 			ed.File = p.file
 			f.Enums = append(f.Enums, ed)
@@ -108,12 +140,17 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 				if err != nil {
 					return nil, err
 				}
+				ed.Derives = derives
+				ed.DeriveSpan = deriveSpan
 				ed.Pkg = f.Package
 				ed.File = p.file
 				f.Enums = append(f.Enums, ed)
 				continue
 			}
 			if kindKw == "interface" {
+				if len(derives) > 0 {
+					return nil, p.fail(deriveSpan, "E001_PARSE_ERROR", "@derive(...) is only supported on struct and enum declarations, not interfaces")
+				}
 				id, err := p.parseInterface()
 				if err != nil {
 					return nil, err
@@ -127,10 +164,15 @@ func parseFile(path, src string) (*File, *Diagnostic) {
 			if err != nil {
 				return nil, err
 			}
+			sd.Derives = derives
+			sd.DeriveSpan = deriveSpan
 			sd.Pkg = f.Package
 			sd.File = p.file
 			f.Structs = append(f.Structs, sd)
 			continue
+		}
+		if len(derives) > 0 {
+			return nil, p.fail(deriveSpan, "E001_PARSE_ERROR", "@derive(...) must appear directly before a struct or enum declaration")
 		}
 		fn, err := p.parseFn()
 		if err != nil {
@@ -1849,7 +1891,7 @@ func (p *Parser) parseImplies() (Expr, *Diagnostic) {
 		return nil, err
 	}
 	defer func() { p.depth-- }()
-	left, err := p.parseOr()
+	left, err := p.parseCoalesce()
 	if err != nil {
 		return nil, err
 	}
@@ -1861,6 +1903,27 @@ func (p *Parser) parseImplies() (Expr, *Diagnostic) {
 			return nil, err
 		}
 		return &BinaryExpr{Op: op.Text, Left: left, Right: right, Span: op.Span}, nil
+	}
+	return left, nil
+}
+
+func (p *Parser) parseCoalesce() (Expr, *Diagnostic) {
+	if err := p.enterDepth(p.peek().Span); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	left, err := p.parseOr()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek().Kind == TokQuestionQuestion {
+		op := p.next()
+		// Right-associative: `a ?? b ?? c` parses as `a ?? (b ?? c)`
+		right, err := p.parseCoalesce()
+		if err != nil {
+			return nil, err
+		}
+		return &CoalesceExpr{Left: left, Right: right, Span: op.Span}, nil
 	}
 	return left, nil
 }
@@ -2435,6 +2498,9 @@ func (p *Parser) parsePrimary() (Expr, *Diagnostic) {
 				return nil, err
 			}
 			expr = &IndexExpr{Base: baseName, BaseExpr: baseExpr, Index: idx, Rest: rest, Span: baseSpan}
+		case TokQuestion:
+			q := p.next()
+			expr = &TryExpr{X: expr, Span: q.Span}
 		case TokLBrace:
 			if p.noStructLit {
 				return expr, nil

@@ -1256,6 +1256,19 @@ func checkFileRaw(f *File, strictCaps bool) *Diagnostic {
 		if len(fn.TypeParams) > 0 {
 			continue
 		}
+		if fn.Recv != nil {
+			if ed := c.enums[fn.Recv.Type.Name]; ed != nil {
+				if dot := strings.LastIndexByte(fn.Name, '.'); dot > 0 {
+					mName := fn.Name[dot+1:]
+					for _, v := range ed.Variants {
+						if v.Name == mName {
+							c.inFile(fn.File)
+							return c.typeErr(fn.NameSpan, "method %q conflicts with variant %q of enum %q", fn.Name, v.Name, ed.Name)
+						}
+					}
+				}
+			}
+		}
 		c.funcs[fn.Name] = fn
 	}
 	for _, sd := range f.Structs {
@@ -1518,6 +1531,11 @@ func (c *Checker) reachableImportedFuncs(f *File) map[string]bool {
 			walkExpr(ex.Right)
 		case *UnaryExpr:
 			walkExpr(ex.X)
+		case *TryExpr:
+			walkExpr(ex.X)
+		case *CoalesceExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
 		case *IndexExpr:
 			if ex.BaseExpr != nil {
 				walkExpr(ex.BaseExpr)
@@ -1693,6 +1711,11 @@ func fnHasClosure(stmts []Stmt) bool {
 			walkExpr(ex.Right)
 		case *UnaryExpr:
 			walkExpr(ex.X)
+		case *TryExpr:
+			walkExpr(ex.X)
+		case *CoalesceExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
 		case *FieldExpr:
 			walkExpr(ex.X)
 		case *IndexExpr:
@@ -2092,6 +2115,11 @@ func (c *Checker) checkContractExprPurity(e Expr, where string, extraTypes map[s
 			walk(x.Right)
 		case *UnaryExpr:
 			walk(x.X)
+		case *TryExpr:
+			walk(x.X)
+		case *CoalesceExpr:
+			walk(x.Left)
+			walk(x.Right)
 		case *IndexExpr:
 			walk(x.BaseExpr)
 			walk(x.Index)
@@ -2226,6 +2254,11 @@ func (c *Checker) checkNoGhostInExpr(e Expr, where string) *Diagnostic {
 			}
 		case *UnaryExpr:
 			walk(x.X)
+		case *TryExpr:
+			walk(x.X)
+		case *CoalesceExpr:
+			walk(x.Left)
+			walk(x.Right)
 		case *BinaryExpr:
 			walk(x.Left)
 			walk(x.Right)
@@ -2862,6 +2895,11 @@ func (c *Checker) collectClosureCaptures(fl *FnLitExpr, outer map[string]*varInf
 			scanExpr(ex.Right)
 		case *UnaryExpr:
 			scanExpr(ex.X)
+		case *TryExpr:
+			scanExpr(ex.X)
+		case *CoalesceExpr:
+			scanExpr(ex.Left)
+			scanExpr(ex.Right)
 		case *FieldExpr:
 			scanExpr(ex.X)
 		case *IndexExpr:
@@ -3072,6 +3110,11 @@ func (c *Checker) checkDeferStmtValid(st Stmt) *Diagnostic {
 			checkIdent(ex.Name, ex.Span)
 		case *UnaryExpr:
 			walkExpr(ex.X)
+		case *TryExpr:
+			walkExpr(ex.X)
+		case *CoalesceExpr:
+			walkExpr(ex.Left)
+			walkExpr(ex.Right)
 		case *BinaryExpr:
 			walkExpr(ex.Left)
 			walkExpr(ex.Right)
@@ -4107,8 +4150,20 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 			return err
 		}
 		c.wholeCall, _ = s.Expr.(*CallExpr)
-		_, err := c.checkExpr(s.Expr)
-		return err
+		ty, err := c.checkExpr(s.Expr)
+		if err != nil {
+			return err
+		}
+		if !c.lenient && isBuiltinResult(c.enums[ty.Name]) {
+			return &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          s.Span,
+				Message:       fmt.Sprintf("unused Result value of type %q", formatTypeRefShort(ty)),
+				SuggestedEdit: "propagate with `?`, handle with `match`, or discard explicitly with `_ = ...`",
+			}
+		}
+		return nil
 	}
 	return nil
 }
@@ -4349,6 +4404,117 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{}, err
 		}
 		return c.unaryType(ex, ty)
+
+	case *TryExpr:
+		opTy, err := c.checkExpr(ex.X)
+		if err != nil {
+			return TypeRef{}, err
+		}
+		opEd := c.enums[opTy.Name]
+		if !isBuiltinResult(opEd) && !isBuiltinOption(opEd) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("`?` only applies to built-in `Result[T, E]` or `Option[T]`, got %s", formatTypeRefShort(opTy)),
+				SuggestedEdit: "return `Result[T, E]` or `Option[T]` to propagate with `?`",
+			}
+		}
+		if c.cur == nil || len(c.cur.RetTypes) > 0 || isVoid(c.cur.RetType) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       "`?` can only be used inside a function or closure returning `Result[T, E]` or `Option[T]`",
+				SuggestedEdit: "change the enclosing return type to `Result[T, E]` / `Option[T]` or handle with `match`",
+			}
+		}
+		retEd := c.enums[c.cur.RetType.Name]
+		if isBuiltinResult(opEd) {
+			if isBuiltinOption(retEd) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       "cannot use `?` on `Result[T, E]` inside a function returning `Option[U]`",
+					SuggestedEdit: "handle the `Result` with `match` or change the return type to `Result[U, E]`",
+				}
+			}
+			if !isBuiltinResult(retEd) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("cannot use `?` on `Result[T, E]` in function %q returning %s", c.cur.Name, formatTypeRefShort(c.cur.RetType)),
+					SuggestedEdit: "return `Result[U, E]` from the enclosing function or handle with `match`",
+				}
+			}
+			if !sameTypeRef(opEd.OriginArgs[1], retEd.OriginArgs[1]) {
+				return TypeRef{}, &Diagnostic{
+					ErrorCode:     "E200_TYPE_ERROR",
+					File:          c.file,
+					Span:          ex.Span,
+					Message:       fmt.Sprintf("`?` error type mismatch: expression has error type %s, enclosing function %q returns error type %s", formatTypeRefShort(opEd.OriginArgs[1]), c.cur.Name, formatTypeRefShort(retEd.OriginArgs[1])),
+					SuggestedEdit: "map the error explicitly with `match` before returning",
+				}
+			}
+			valTy := opEd.OriginArgs[0]
+			return capMarked(valTy, c.typeContainsCap(valTy, nil)), nil
+		}
+		// isBuiltinOption(opEd)
+		if isBuiltinResult(retEd) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       "cannot use `?` on `Option[T]` inside a function returning `Result[U, E]`",
+				SuggestedEdit: "convert the `Option` to `Result` explicitly with `match` or `??`",
+			}
+		}
+		if !isBuiltinOption(retEd) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("cannot use `?` on `Option[T]` in function %q returning %s", c.cur.Name, formatTypeRefShort(c.cur.RetType)),
+				SuggestedEdit: "return `Option[U]` from the enclosing function or provide a default with `??`",
+			}
+		}
+		valTy := opEd.OriginArgs[0]
+		return capMarked(valTy, c.typeContainsCap(valTy, nil)), nil
+
+	case *CoalesceExpr:
+		lTy, err := c.checkExpr(ex.Left)
+		if err != nil {
+			return TypeRef{}, err
+		}
+		lEd := c.enums[lTy.Name]
+		if isBuiltinResult(lEd) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       "`??` only works on `Option[T]`, not `Result[T, E]`",
+				SuggestedEdit: "propagate errors with `?`, handle with `match`, or use `unwrap_result_or`",
+			}
+		}
+		if !isBuiltinOption(lEd) {
+			return TypeRef{}, &Diagnostic{
+				ErrorCode:     "E200_TYPE_ERROR",
+				File:          c.file,
+				Span:          ex.Span,
+				Message:       fmt.Sprintf("`??` requires an `Option[T]` left-hand operand, got %s", formatTypeRefShort(lTy)),
+			}
+		}
+		valTy := lEd.OriginArgs[0]
+		rTy, err := c.checkExpr(ex.Right)
+		if err != nil {
+			return TypeRef{}, err
+		}
+		if err := c.checkStore(ex.Right, rTy, valTy, ex.Span, "`??` fallback"); err != nil {
+			return TypeRef{}, err
+		}
+		return capMarked(valTy, c.typeContainsCap(valTy, nil)), nil
 
 	case *FieldExpr:
 		if id, ok := ex.X.(*IdentExpr); ok {
@@ -5214,37 +5380,39 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 		}
 
 		if idx := strings.IndexByte(ex.Callee, '.'); idx > 0 {
-			if ed, ok := c.enums[ex.Callee[:idx]]; ok {
-				vName := ex.Callee[idx+1:]
-				for _, v := range ed.Variants {
-					if v.Name == vName {
-						if !v.HasType {
-							return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
-								Message: fmt.Sprintf("unit variant %s.%s takes no arguments", ed.Name, v.Name)}
-						}
-						if len(args) != 1 {
-							return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
-								Message: fmt.Sprintf("enum variant %s.%s expects 1 payload argument, got %d", ed.Name, v.Name, len(args))}
-						}
-						if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, fmt.Sprintf("enum payload %s.%s", ed.Name, v.Name)); err != nil {
-							return TypeRef{}, err
-						}
-						if !c.typeContainsCap(TypeRef{Name: ed.Name}, nil) {
-							if err := c.refuseCapClosure(argTypes[0], args[0].Span, fmt.Sprintf("payload of %s.%s, an enum without a capability", ed.Name, v.Name)); err != nil {
+			if _, isFn := c.funcs[ex.Callee]; !isFn {
+				if ed, ok := c.enums[ex.Callee[:idx]]; ok {
+					vName := ex.Callee[idx+1:]
+					for _, v := range ed.Variants {
+						if v.Name == vName {
+							if !v.HasType {
+								return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+									Message: fmt.Sprintf("unit variant %s.%s takes no arguments", ed.Name, v.Name)}
+							}
+							if len(args) != 1 {
+								return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+									Message: fmt.Sprintf("enum variant %s.%s expects 1 payload argument, got %d", ed.Name, v.Name, len(args))}
+							}
+							if err := c.checkNotScopedEscape(argTypes[0], args[0].Span, fmt.Sprintf("enum payload %s.%s", ed.Name, v.Name)); err != nil {
 								return TypeRef{}, err
 							}
+							if !c.typeContainsCap(TypeRef{Name: ed.Name}, nil) {
+								if err := c.refuseCapClosure(argTypes[0], args[0].Span, fmt.Sprintf("payload of %s.%s, an enum without a capability", ed.Name, v.Name)); err != nil {
+									return TypeRef{}, err
+								}
+							}
+							if err := c.checkStore(args[0].Expr, argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
+								return TypeRef{}, err
+							}
+							if err := c.checkAssignType(argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
+								return TypeRef{}, err
+							}
+							return TypeRef{Name: ed.Name, Span: ex.Span}, nil
 						}
-						if err := c.checkStore(args[0].Expr, argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
-							return TypeRef{}, err
-						}
-						if err := c.checkAssignType(argTypes[0], v.Type, args[0].Span, fmt.Sprintf("payload of %s.%s", ed.Name, v.Name)); err != nil {
-							return TypeRef{}, err
-						}
-						return TypeRef{Name: ed.Name, Span: ex.Span}, nil
 					}
+					return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
+						Message: fmt.Sprintf("enum %q has no variant %q", ed.Name, vName)}
 				}
-				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
-					Message: fmt.Sprintf("enum %q has no variant %q", ed.Name, vName)}
 			}
 		}
 		if fn, ok := c.funcs[ex.Callee]; ok {

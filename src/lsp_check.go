@@ -17,8 +17,14 @@ func lowerPackage(pkg *File) {
 // lowerUnit runs the steps between merging the imports and checkFile, in the
 // order that makes its input fit for the checker and the provers.
 func lowerUnit(f *File) *Diagnostic {
+	if f != nil && f.DeriveDiag != nil {
+		return f.DeriveDiag
+	}
 	apartFromOuterNames(f)
 	markOwnPackage(f)
+	if d := injectPrelude(f); d != nil {
+		return d
+	}
 	if d := checkTypesApartFromPackages(f); d != nil {
 		return d
 	}
@@ -31,10 +37,24 @@ func lowerUnit(f *File) *Diagnostic {
 	if d := resolveConsts(f); d != nil {
 		return d
 	}
+	if _, d := expandDerives(f, false); d != nil {
+		return d
+	}
 	if d := monomorphizeFile(f); d != nil {
 		return d
 	}
+	if added, d := expandDerives(f, true); d != nil {
+		return d
+	} else if added > 0 {
+		if d := monomorphizeFile(f); d != nil {
+			return d
+		}
+	}
+	if d := validateTryPositions(f); d != nil {
+		return d
+	}
 	orderEffects(f)
+	hoistTryAndCoalesce(f)
 	return nil
 }
 

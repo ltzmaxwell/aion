@@ -1841,6 +1841,11 @@ func (a *fileAnalyzer) walkExpr(e Expr) TypeRef {
 			return TypeRef{Name: "bool", Span: ex.Span}
 		}
 		return ty
+	case *TryExpr:
+		return a.walkExpr(ex.X)
+	case *CoalesceExpr:
+		a.walkExpr(ex.Left)
+		return a.walkExpr(ex.Right)
 
 	case *BinaryExpr:
 		lt := a.walkExpr(ex.Left)

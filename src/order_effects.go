@@ -294,6 +294,11 @@ func (o *orderer) parts(e Expr) []part {
 		add(&x.Right)
 	case *UnaryExpr:
 		add(&x.X)
+	case *TryExpr:
+		add(&x.X)
+	case *CoalesceExpr:
+		add(&x.Left)
+		// Right is lazy (only evaluated when Left is None); do not eagerly reorder across Left.
 	case *FieldExpr:
 		add(&x.X)
 	case *IndexExpr:

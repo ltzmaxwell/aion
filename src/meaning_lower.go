@@ -5,10 +5,30 @@ import (
 	"strings"
 )
 
-// checkAndLowerEx runs type/borrow/cap checking and then lowers shared meaning.
+// checkAndLowerEx runs type/borrow/cap checking, lowers `?`/`??` at a single point
+// with a second checker verification pass, and then lowers shared meaning.
 func checkAndLowerEx(f *File, strictCaps bool) *Diagnostic {
 	if d := checkFileRaw(f, strictCaps); d != nil {
 		return d
+	}
+	if fileHasTryOrCoalesce(f) {
+		if d := lowerTry(f); d != nil {
+			return d
+		}
+		// Order any multi-operand side effects that were previously deferred on the lazy RHS of `??`.
+		orderEffects(f)
+		if d := checkFileRaw(f, strictCaps); d != nil {
+			if d.ErrorCode != "E900_INTERNAL_ERROR" {
+				d = &Diagnostic{
+					ErrorCode:     "E900_INTERNAL_ERROR",
+					File:          d.File,
+					Span:          d.Span,
+					Message:       fmt.Sprintf("internal compiler error after lowerTry (%s): %s", d.ErrorCode, d.Message),
+					SuggestedEdit: d.SuggestedEdit,
+				}
+			}
+			return d
+		}
 	}
 	lowerMeaning(f)
 	return nil
@@ -1251,8 +1271,8 @@ func (l *meaningLowerer) resolveDirectFn(ex *CallExpr) *FnDecl {
 		recvName, methName := ex.Callee[:idx], ex.Callee[idx+1:]
 		if v, ok := l.lookup(recvName); ok {
 			ty := v.ty
-			if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") {
-				sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
+			if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:") {
+				sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
 				return l.cg.findIfaceMethod(sn, methName)
 			}
 		}
@@ -1641,8 +1661,8 @@ func (l *meaningLowerer) lowerCall(ex *CallExpr) string {
 					}
 				}
 			}
-			if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") {
-				sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:")
+			if strings.HasPrefix(ty, "struct:") || strings.HasPrefix(ty, "structptr:") || strings.HasPrefix(ty, "ref:") || strings.HasPrefix(ty, "enum:") {
+				sn := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(ty, "structptr:"), "struct:"), "ref:"), "enum:")
 				if mfn := l.cg.findIfaceMethod(sn, methName); mfn != nil {
 					fullArgTys := append([]string{ty}, argTys...)
 					l.lowerDirectCallChecks(ex, mfn, fullArgTys)
