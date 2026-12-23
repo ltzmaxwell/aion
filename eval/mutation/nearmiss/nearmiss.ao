@@ -109,3 +109,6 @@ type R2 struct { a i64 b i64 } invariant (r) r.a >= 1 || r.b >= 1 func F105(n i6
 type R3 struct { a i64 b i64 } invariant (r) r.a >= 1 || r.b >= 1 func F106(n i64, m i64) R3 requires n + m >= 0 { return R3{a: n, b: m} } // 0 of 1 may go
 type R4 struct { a i64 b i64 } invariant (r) r.a <= r.b func F107(n i64) R4 { return R4{a: n / 2, b: n} } // 1 of 2 may go
 type R5 struct { a i64 b i64 } invariant (r) r.a >= 1 && r.b >= 1 func F108(n i64) R5 requires n >= 1 { return R5{a: n, b: n - 1} } // 1 of 2 may go
+func F109(x i64, y i64) i64 requires y >= 0 { switch x { case 1, 10 / y: return 100 / y default: return 3 } } // 0 of 2 may go
+func F110(x i64, y i64) i64 { switch x { case 1, y + 9223372036854775800: return y + 9223372036854775800 default: return 3 } } // 0 of 2 may go
+func F111(y i64) i64 requires y >= 0 { switch { case y < 5, 10 / y > 0: return 100 / y default: return 3 } } // 0 of 2 may go

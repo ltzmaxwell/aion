@@ -600,7 +600,10 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 			continue
 		}
 		conds := make([]*condVal, len(sc.Values))
-		for k, v := range p.evalAll(sc.Values...) {
+		// first is what the body may rely on: a later value is not computed when the first matches.
+		var first pstate
+		for k, e := range sc.Values {
+			v := p.evalTop(e)
 			conds[k] = condOf(v)
 			if s.Expr != nil {
 				conds[k] = nil
@@ -610,9 +613,20 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 					}
 				}
 			}
+			if k == 0 {
+				first = p.save()
+				if len(sc.Values) > 1 {
+					p.unsure++ // no failure of a later value is certain
+				}
+			}
 		}
-		p.flush()
 		st := p.save()
+		if len(sc.Values) > 1 {
+			p.restore(first)
+			for _, e := range sc.Values[1:] {
+				p.forget(p.exprEffects(e))
+			}
+		}
 		known := len(conds) == 1 && conds[0] != nil
 		if known {
 			p.assume(conds[0], true)
