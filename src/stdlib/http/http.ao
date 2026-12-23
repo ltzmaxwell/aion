@@ -2,7 +2,9 @@ package http
 
 // Certified std/http: zero-GC HTTP/1.1 request parser & wire response builder.
 
-func ParseMethod(raw str) str {
+func ParseMethod(raw str) str
+    nopanic
+{
     sp := str_find(raw, " ")
     if sp <= 0 {
         return ""
@@ -10,7 +12,9 @@ func ParseMethod(raw str) str {
     return str_slice(raw, 0, sp)
 }
 
-func ParseTarget(raw str) str {
+func ParseTarget(raw str) str
+    nopanic
+{
     sp1 := str_find(raw, " ")
     if sp1 < 0 {
         return "/"
@@ -23,7 +27,9 @@ func ParseTarget(raw str) str {
     return str_slice(rest, 0, sp2)
 }
 
-func ParsePath(target str) str {
+func ParsePath(target str) str
+    nopanic
+{
     q := str_find(target, "?")
     if q < 0 {
         return target
@@ -31,39 +37,43 @@ func ParsePath(target str) str {
     return str_slice(target, 0, q)
 }
 
-func ParseQuery(target str) Map[str, str] {
+func ParseQuery(target str) Map[str, str]
+    nopanic
+{
     var out = make(Map[str, str])
-    q := str_find(target, "?")
-    if q < 0 {
+    var i i64 = str_find(target, "?")
+    if i < 0 {
         return out
     }
-    var start i64 = q + 1
-    var eq i64 = -1
-    var i i64 = start
-    for i <= len(target) {
-        if i < len(target) && str_byte(target, i) == 61 && eq < 0 {
-            eq = i
-        } else if i == len(target) || str_byte(target, i) == 38 {
-            if eq > start {
-                map_set(mut out, str_slice(target, start, eq), str_slice(target, eq + 1, i))
-            }
-            start = i + 1
-            eq = -1
-        }
+    for i < len(target) {
         i++
+        start := i
+        for i < len(target) && str_byte(target, i) != 38 {
+            i++
+        }
+        pair := str_slice(target, start, i)
+        eq := str_find(pair, "=")
+        if eq > 0 {
+            map_set(mut out, str_slice(pair, 0, eq), str_slice(pair, eq + 1, len(pair)))
+        }
     }
     return out
 }
 
 // ParseHeaders returns the headers with names as sent; look them up with header(), which ignores case.
 // Repeated names are joined with commas; of a single-value header such as Host the first stays.
-func ParseHeaders(raw str) Map[str, str] {
+func ParseHeaders(raw str) Map[str, str]
+    nopanic
+{
     var out = make(Map[str, str])
-    var start i64 = str_find(raw, "\r\n") + 2
-    if start < 2 {
+    var start i64 = str_find(raw, "\r\n")
+    if start < 0 || start > len(raw) - 2 {
         return out
     }
-    for start < len(raw) {
+    start = start + 2
+    for start < len(raw)
+        invariant start >= 0
+    {
         var eol i64 = start
         for eol < len(raw) && !(str_byte(raw, eol) == 13 && eol + 1 < len(raw) && str_byte(raw, eol + 1) == 10) {
             eol++
@@ -72,19 +82,24 @@ func ParseHeaders(raw str) Map[str, str] {
             break
         }
         line := str_slice(raw, start, eol)
-        start = eol + 2
         col := str_find(line, ":")
         if col > 0 {
             _ = AddHeader(mut out, str_slice(line, 0, col), trim_blanks(str_slice(line, col + 1, len(line))))
         }
+        if eol > len(raw) - 2 {
+            break
+        }
+        start = eol + 2
     }
     return out
 }
 
 // ParseBody returns the bytes after the head, without any that follow the Content-Length.
-func ParseBody(raw str) str {
+func ParseBody(raw str) str
+    nopanic
+{
     sep := str_find(raw, "\r\n\r\n")
-    if sep < 0 {
+    if sep < 0 || sep > len(raw) - 4 {
         return ""
     }
     n := parse_length(Header(ParseHeaders(raw), "Content-Length"))

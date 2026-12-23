@@ -1236,12 +1236,33 @@ func (p *prover) builtinCall(x *CallExpr, vals []symVal) symVal {
 	}
 	p.forget(p.effectsOf(func(s *effScan) { s.call(x) }))
 	v := p.unknownOf(ty)
+	switch {
+	case x.Callee == "str_find" && len(vals) == 2 && vals[0].hasLen:
+		p.found(v.num, vals[0].ln, vals[1])
+	case x.Callee == "str_byte":
+		p.bx.tighten(cons{v.num, ">="})
+		p.bx.tighten(cons{v.num.scale(-1).add(linConst(255)), ">="})
+	}
 	if c := p.nilCond(x); c != nil && v.hasNum {
 		is := condOf(v)
 		c.pos, c.neg, c.posOK, c.negOK = is.pos, is.neg, true, true
 		v.cond = c
 	}
 	return v
+}
+
+// found: at = str_find(s, sub) is -1 or a place in s, whose length is ln. Only an empty sub can be found at len(s).
+func (p *prover) found(at, ln lin, sub symVal) {
+	last := linConst(0)
+	if sub.hasLen && provesRel(p.bx, p.facts, cons{sub.ln.add(linConst(-1)), ">="}) {
+		last = linConst(-1)
+	}
+	p.bx.tighten(cons{at.add(linConst(1)), ">="})
+	if room, ok := ln.safeAdd(last); ok {
+		if room, ok = room.safeAdd(at.scale(-1)); ok {
+			addFact(p.bx, &p.facts, cons{room, ">="})
+		}
+	}
 }
 
 // oneLonger is the length after one more element. A length's linear form may hold a constant

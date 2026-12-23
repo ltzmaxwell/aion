@@ -51,7 +51,9 @@ func EOF() Error {
     return Error{Code: ERR_EOF, Msg: "EOF", Cause: ""}
 }
 
-func Invalid(message str) Error {
+func Invalid(message str) Error
+    nopanic
+{
     return Error{Code: ERR_INVALID, Msg: message, Cause: ""}
 }
 
@@ -71,7 +73,9 @@ func ShortWrite() Error {
     return Error{Code: ERR_SHORT_WRITE, Msg: "short write", Cause: ""}
 }
 
-func Overflow(message str) Error {
+func Overflow(message str) Error
+    nopanic
+{
     return Error{Code: ERR_OVERFLOW, Msg: message, Cause: ""}
 }
 
@@ -79,7 +83,9 @@ func Timeout(message str) Error {
     return Error{Code: ERR_TIMEOUT, Msg: message, Cause: ""}
 }
 
-func Wrap(e Error, ctx str) Error {
+func Wrap(e Error, ctx str) Error
+    nopanic
+{
     if e.Code == ERR_OK {
         return Error{Code: ERR_OK, Msg: "", Cause: ""}
     }

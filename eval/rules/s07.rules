@@ -295,6 +295,50 @@ func f(b i64) i64 {
 > f(2) = 5
 > f(0) stops "precondition failed"
 
+== nopanic-text-search
+: `str_find` gives `-1` or a place inside the text
+func g(s str) i64
+    nopanic
+{
+    i := str_find(s, "b")
+    if i < 0 { return -1 }
+    return str_byte(s, i)
+}
+func f(a i64) i64 {
+    if a == 0 { return g("ab") }
+    return g("")
+}
+> f(0) = 98
+> f(1) = -1
+
+== nopanic-text-byte
+: a byte read by `str_byte` is 0 to 255
+func g(s str) i64
+    nopanic
+    requires len(s) > 0
+    ensures result >= -48 && result <= 207
+{
+    return str_byte(s, 0) - 48
+}
+func f(a i64) i64 {
+    if a == 0 { return g("7") }
+    return g("é")
+}
+> f(0) = 7
+> f(1) = 147
+
+== nopanic-text-search-for-nothing
+: the empty text is found at 0, even in an empty text
+func g(s str, t str) i64
+    nopanic
+{
+    i := str_find(s, t)
+    if i < 0 { return -1 }
+    return str_byte(s, i)
+}
+func main() i64 { return g("ab", "b") }
+> refused E314_NOPANIC_UNPROVEN
+
 == decreases-false
 : it helps to show that the function always ends
 func g(n i64) i64 {

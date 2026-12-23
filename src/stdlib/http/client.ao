@@ -24,6 +24,7 @@ type Response struct {
 }
 
 func valid_status_code(code i64) bool
+    nopanic
     ensures !result || (code >= 100 && code <= 599)
 {
     if code >= 100 && code <= 599 {
@@ -34,7 +35,9 @@ func valid_status_code(code i64) bool
 
 // ParseRequest reads the first request in raw. Use ParseRequestChecked to learn whether it was
 // complete: on malformed or cut-off input this returns the parts it found, with an empty body.
-func ParseRequest(raw str) Request {
+func ParseRequest(raw str) Request
+    nopanic
+{
     req, bad := ParseRequestChecked(raw)
     if bad == 0 {
         return req
@@ -50,28 +53,28 @@ func ParseRequest(raw str) Request {
     }
 }
 
-func parse_status_code(raw str) i64 {
+func parse_status_code(raw str) i64
+    nopanic
+{
     sp1 := str_find(raw, " ")
-    if sp1 < 0 || sp1 + 4 > len(raw) {
+    if sp1 < 0 || sp1 > len(raw) - 4 {
         return 0
     }
-    var acc i64 = 0
-    var i i64 = 0
-    for i < 3 {
-        var b i64 = str_byte(raw, sp1 + 1 + i)
-        if b < 48 || b > 57 {
-            return 0
-        }
-        acc = acc * 10 + (b - 48)
-        i++
+    a := str_byte(raw, sp1 + 1) - 48
+    b := str_byte(raw, sp1 + 2) - 48
+    c := str_byte(raw, sp1 + 3) - 48
+    if a < 0 || a > 9 || b < 0 || b > 9 || c < 0 || c > 9 {
+        return 0
     }
     if sp1 + 4 < len(raw) && str_byte(raw, sp1 + 4) != 32 && str_byte(raw, sp1 + 4) != 13 {
         return 0
     }
-    return acc
+    return a * 100 + b * 10 + c
 }
 
-func parse_reason(raw str) str {
+func parse_reason(raw str) str
+    nopanic
+{
     nl := str_find(raw, "\r\n")
     var line str = raw
     if nl >= 0 {
@@ -90,6 +93,7 @@ func parse_reason(raw str) str {
 }
 
 func hex_nibble_http(b i64) i64
+    nopanic
     ensures result >= -1
     ensures result <= 15
 {
@@ -162,7 +166,9 @@ func concat(parts []str) str {
 }
 
 // DecodeChunked decodes a complete RFC 9112 chunked body of at most MAX_RESPONSE_BODY bytes.
-func DecodeChunked(raw str) (str, bool) {
+func DecodeChunked(raw str) (str, bool)
+    nopanic
+{
     var f HttpFramer = ResponseFramer(MAX_RESPONSE_BODY, false)
     f.stage = STAGE_CHUNKED
     f.FeedStr(raw)
@@ -173,7 +179,9 @@ func DecodeChunked(raw str) (str, bool) {
 }
 
 // ParseResponse returns a Response with status 0 when raw is malformed, cut off or too large.
-func ParseResponse(raw str) Response {
+func ParseResponse(raw str) Response
+    nopanic
+{
     resp, _ := ParseResponseChecked(raw, false)
     return resp
 }

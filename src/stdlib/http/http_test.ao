@@ -112,6 +112,18 @@ func test_request_body_is_exactly_its_length() {
     assert(request_status("GET /a b HTTP/1.1\r\n\r\n") == 400 && request_status("") == 400, "request line")
 }
 
+func test_a_negative_limit_refuses_every_body() {
+    var f HttpFramer = RequestFramer(-1)
+    f.FeedStr("POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n")
+    assert(f.Advance(true) == 413, "length 0")
+    var g HttpFramer = RequestFramer(-70000)
+    g.FeedStr("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n")
+    assert(g.Advance(true) == 413, "chunked")
+    var r HttpFramer = ResponseFramer(-1, false)
+    r.FeedStr("HTTP/1.0 200 OK\r\n\r\n")
+    assert(r.Advance(true) == 413, "until close")
+}
+
 func test_framer_handles_split_and_pipelined_input() {
     wire := "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcPOST /b HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2;x\r\nde\r\n1\r\nf\r\n0\r\nT: v\r\n\r\n"
     var f HttpFramer = RequestFramer(100)

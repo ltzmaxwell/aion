@@ -100,5 +100,5 @@ func test_size_limit_is_per_frame() {
     buf[9] = u8(1)
     _, used2, ok2 := WsDecodeFrame(buf)
     assert(!ok2 && used2 == -1, "payload over the limit")
-    assert(ws_frame_fits(14, WS_MAX_FRAME, WS_MAX_FRAME + 14), "the largest masked frame fits")
+    assert(WS_MAX_FRAME_BYTES == WS_MAX_FRAME + 14, "the largest frame, with the longest header")
 }

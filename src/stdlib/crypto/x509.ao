@@ -388,13 +388,13 @@ func x509_encode_extensions(dns_san str, include_bc bool, is_ca bool) []u8 {
     return der_encode_tlv(0xA3, der_encode_tlv(ASN1_SEQUENCE, items))
 }
 
-func X509IssueEd25519(issuer_seed_hex str, issuer_cn str, subject_pub_bytes []u8, subject_cn str, dns_san str, is_ca bool, not_before_unix i64, not_after_unix i64) []u8 {
+func X509IssueEd25519(@secret issuer_seed_hex str, issuer_cn str, subject_pub_bytes []u8, subject_cn str, dns_san str, is_ca bool, not_before_unix i64, not_after_unix i64) []u8 {
     ext_der := x509_encode_extensions(dns_san, true, is_ca)
-    return X509IssueWithExtensions(issuer_seed_hex, issuer_cn, subject_pub_bytes, subject_cn, ext_der, not_before_unix, not_after_unix)
+    return X509IssueWithExtensions(declassify(issuer_seed_hex), issuer_cn, subject_pub_bytes, subject_cn, ext_der, not_before_unix, not_after_unix)
 }
 
 // X509IssueWithExtensions takes the encoded [3] extensions field, or no bytes for none.
-func X509IssueWithExtensions(issuer_seed_hex str, issuer_cn str, subject_pub_bytes []u8, subject_cn str, ext_der []u8, not_before_unix i64, not_after_unix i64) []u8 {
+func X509IssueWithExtensions(@secret issuer_seed_hex str, issuer_cn str, subject_pub_bytes []u8, subject_cn str, ext_der []u8, not_before_unix i64, not_after_unix i64) []u8 {
     var alg_id []u8 = x509_ed25519_alg_id()
 
     // TBSCertificate
@@ -425,7 +425,7 @@ func X509IssueWithExtensions(issuer_seed_hex str, issuer_cn str, subject_pub_byt
     }
 
     var tbs_der []u8 = der_encode_tlv(ASN1_SEQUENCE, tbs_body)
-    var sig_hex str = SignMsg(issuer_seed_hex, bytes_to_str(tbs_der))
+    var sig_hex str = SignMsg(declassify(issuer_seed_hex), bytes_to_str(tbs_der))
     var sig_bytes []u8 = HexToBytes(sig_hex)
 
     var cert_body []u8 = make([]u8, 0)
@@ -435,10 +435,11 @@ func X509IssueWithExtensions(issuer_seed_hex str, issuer_cn str, subject_pub_byt
     return der_encode_tlv(ASN1_SEQUENCE, cert_body)
 }
 
-func X509SelfSignedEd25519(seed_hex str, common_name str, dns_san str, not_before_unix i64, not_after_unix i64) []u8 {
-    var pub_hex str = DerivePubkey(seed_hex)
+func X509SelfSignedEd25519(@secret seed_hex str, common_name str, dns_san str, not_before_unix i64, not_after_unix i64) []u8 {
+    seed_hex_raw := declassify(seed_hex)
+    var pub_hex str = DerivePubkey(seed_hex_raw)
     var pub_bytes []u8 = HexToBytes(pub_hex)
-    return X509IssueEd25519(seed_hex, common_name, pub_bytes, common_name, dns_san, false, not_before_unix, not_after_unix)
+    return X509IssueEd25519(seed_hex_raw, common_name, pub_bytes, common_name, dns_san, false, not_before_unix, not_after_unix)
 }
 
 // --- X.509 Certificate Parser & Verifier ---

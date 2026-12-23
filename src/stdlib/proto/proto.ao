@@ -23,41 +23,6 @@ func tag_encode(field_num i64, wire_type i64) i64
     return field_num * 8 + wire_type
 }
 
-// Verified fixed-width read guard (`fixed32` = 4 bytes, `fixed64` = 8 bytes).
-func fixed_slice_ok(pos i64, width i64, total i64) bool
-    nopanic
-    requires pos >= 0 && total >= 0 && width >= 0 && width <= 64
-    ensures !result || (pos <= total && width <= total - pos)
-    ensures result || pos > total || width > total - pos
-{
-    if pos > total {
-        return false
-    }
-    if width > total - pos {
-        return false
-    }
-    return true
-}
-
-// Verified length-delimited payload guard (overflow-free: `n <= total - pos`).
-func len_delim_ok(pos i64, n i64, total i64) bool
-    nopanic
-    requires pos >= 0 && total >= 0 && total <= MAX_WIRE_LEN
-    ensures !result || (n >= 0 && pos <= total && n <= total - pos)
-    ensures result || n < 0 || pos > total || n > total - pos
-{
-    if n < 0 {
-        return false
-    }
-    if pos > total {
-        return false
-    }
-    if n > total - pos {
-        return false
-    }
-    return true
-}
-
 func ZigzagEncode(v i64) i64 {
     var mask u64 = u64(0)
     if v < 0 {
@@ -66,7 +31,9 @@ func ZigzagEncode(v i64) i64 {
     return i64((u64(v) << u64(1)) ^ mask)
 }
 
-func ZigzagDecode(u i64) i64 {
+func ZigzagDecode(u i64) i64
+    nopanic
+{
     var ux u64 = u64(u)
     return i64((ux >> u64(1)) ^ u64(wrap_sub(0, i64(ux & u64(1)))))
 }
@@ -191,22 +158,30 @@ type ProtoReader struct {
     pos i64
 }
 
-func ReaderNew(data []u8) ProtoReader {
+func ReaderNew(data []u8) ProtoReader
+    nopanic
+{
     return ProtoReader{data: data, pos: 0}
 }
 
-func ReaderEOF(r ProtoReader) bool {
+func ReaderEOF(r ProtoReader) bool
+    nopanic
+{
     return r.pos >= len(r.data)
 }
 
-func ReaderRemaining(r ProtoReader) i64 {
+func ReaderRemaining(r ProtoReader) i64
+    nopanic
+{
     if r.pos < 0 || r.pos >= len(r.data) {
         return 0
     }
     return len(r.data) - r.pos
 }
 
-func ReadUvarint(mut r ProtoReader) (i64, bool) {
+func ReadUvarint(mut r ProtoReader) (i64, bool)
+    nopanic
+{
     if r.pos < 0 {
         return 0, false
     }
@@ -231,7 +206,9 @@ func ReadUvarint(mut r ProtoReader) (i64, bool) {
     return 0, false
 }
 
-func ReadTag(mut r ProtoReader) (i64, i64, bool) {
+func ReadTag(mut r ProtoReader) (i64, i64, bool)
+    nopanic
+{
     tag, ok := ReadUvarint(mut r)
     if !ok || tag < 8 {
         return 0, 0, false
@@ -244,7 +221,9 @@ func ReadTag(mut r ProtoReader) (i64, i64, bool) {
     return fnum, wtype, true
 }
 
-func ReadSint64(mut r ProtoReader) (i64, bool) {
+func ReadSint64(mut r ProtoReader) (i64, bool)
+    nopanic
+{
     u, ok := ReadUvarint(mut r)
     if !ok {
         return 0, false
@@ -252,7 +231,9 @@ func ReadSint64(mut r ProtoReader) (i64, bool) {
     return ZigzagDecode(u), true
 }
 
-func ReadBool(mut r ProtoReader) (bool, bool) {
+func ReadBool(mut r ProtoReader) (bool, bool)
+    nopanic
+{
     u, ok := ReadUvarint(mut r)
     if !ok {
         return false, false
@@ -260,13 +241,11 @@ func ReadBool(mut r ProtoReader) (bool, bool) {
     return u != 0, true
 }
 
-func ReadFixed32(mut r ProtoReader) (i64, bool) {
+func ReadFixed32(mut r ProtoReader) (i64, bool)
+    nopanic
+{
     p := r.pos
-    tot := len(r.data)
-    if p < 0 || tot < 0 {
-        return 0, false
-    }
-    if !fixed_slice_ok(p, 4, tot) {
+    if p < 0 || p > len(r.data) - 4 {
         return 0, false
     }
     v := i64(r.data[p]) | (i64(r.data[p + 1]) << 8) | (i64(r.data[p + 2]) << 16) | (i64(r.data[p + 3]) << 24)
@@ -274,13 +253,11 @@ func ReadFixed32(mut r ProtoReader) (i64, bool) {
     return v, true
 }
 
-func ReadFixed64(mut r ProtoReader) (i64, bool) {
+func ReadFixed64(mut r ProtoReader) (i64, bool)
+    nopanic
+{
     p := r.pos
-    tot := len(r.data)
-    if p < 0 || tot < 0 {
-        return 0, false
-    }
-    if !fixed_slice_ok(p, 8, tot) {
+    if p < 0 || p > len(r.data) - 8 {
         return 0, false
     }
     var acc u64 = u64(0)
@@ -293,17 +270,19 @@ func ReadFixed64(mut r ProtoReader) (i64, bool) {
     return i64(acc), true
 }
 
-func ReadBytes(mut r ProtoReader) ([]u8, bool) {
+func ReadBytes(mut r ProtoReader) ([]u8, bool)
+    nopanic
+{
     n, ok := ReadUvarint(mut r)
     if !ok {
         return make([]u8, 0), false
     }
     p := r.pos
     tot := len(r.data)
-    if p < 0 || tot < 0 || tot > MAX_WIRE_LEN {
+    if p < 0 || tot > MAX_WIRE_LEN {
         return make([]u8, 0), false
     }
-    if !len_delim_ok(p, n, tot) {
+    if n < 0 || p > tot || n > tot - p {
         return make([]u8, 0), false
     }
     var out []u8 = make([]u8, n)
@@ -316,7 +295,9 @@ func ReadBytes(mut r ProtoReader) ([]u8, bool) {
     return out, true
 }
 
-func ReadString(mut r ProtoReader) (str, bool) {
+func ReadString(mut r ProtoReader) (str, bool)
+    nopanic
+{
     bs, ok := ReadBytes(mut r)
     if !ok {
         return "", false
@@ -324,7 +305,9 @@ func ReadString(mut r ProtoReader) (str, bool) {
     return bytes_to_str(bs), true
 }
 
-func ReadPackedVarints(mut r ProtoReader) ([]i64, bool) {
+func ReadPackedVarints(mut r ProtoReader) ([]i64, bool)
+    nopanic
+{
     bs, ok := ReadBytes(mut r)
     if !ok || len(bs) > 9223372036854775807 {
         return make([]i64, 0), false
@@ -341,7 +324,9 @@ func ReadPackedVarints(mut r ProtoReader) ([]i64, bool) {
     return out, true
 }
 
-func SkipField(mut r ProtoReader, wire_type i64) bool {
+func SkipField(mut r ProtoReader, wire_type i64) bool
+    nopanic
+{
     switch wire_type {
     case WIRE_VARINT:
         _, ok := ReadUvarint(mut r)

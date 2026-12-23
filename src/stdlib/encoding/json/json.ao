@@ -31,11 +31,15 @@ type JsonVal struct {
 
 // --- Constructors ---
 
-func NullVal() JsonVal {
+func NullVal() JsonVal
+    nopanic
+{
     return JsonVal{Kind: KIND_NULL}
 }
 
-func BoolVal(b bool) JsonVal {
+func BoolVal(b bool) JsonVal
+    nopanic
+{
     return JsonVal{Kind: KIND_BOOL, b: b}
 }
 
@@ -47,15 +51,21 @@ func NumVal(v f64) JsonVal {
     return JsonVal{Kind: KIND_NUMBER, num: v, iv: 0, has_int: false}
 }
 
-func StrVal(s str) JsonVal {
+func StrVal(s str) JsonVal
+    nopanic
+{
     return JsonVal{Kind: KIND_STRING, s: s}
 }
 
-func ArrayVal(items []JsonVal) JsonVal {
+func ArrayVal(items []JsonVal) JsonVal
+    nopanic
+{
     return JsonVal{Kind: KIND_ARRAY, Arr: items}
 }
 
-func ObjectVal(m Map[str, JsonVal]) JsonVal {
+func ObjectVal(m Map[str, JsonVal]) JsonVal
+    nopanic
+{
     return JsonVal{Kind: KIND_OBJECT, Obj: m}
 }
 
@@ -70,16 +80,8 @@ func valid_kind(k i64) bool
     return false
 }
 
-func depth_ok(depth i64) bool
-    ensures !result || (depth >= 0 && depth <= 128)
-{
-    if depth >= 0 && depth <= MAX_DEPTH {
-        return true
-    }
-    return false
-}
-
 func hex_digit_val(b i64) i64
+    nopanic
     ensures result >= -1
     ensures result <= 15
 {
@@ -96,6 +98,7 @@ func hex_digit_val(b i64) i64
 }
 
 func is_ws(b i64) bool
+    nopanic
     ensures !result || b <= 32
 {
     if b == 32 {
@@ -115,31 +118,45 @@ func is_ws(b i64) bool
 
 // --- Accessors ---
 
-func (v JsonVal) IsNull() bool {
+func (v JsonVal) IsNull() bool
+    nopanic
+{
     return v.Kind == KIND_NULL
 }
 
-func (v JsonVal) IsBool() bool {
+func (v JsonVal) IsBool() bool
+    nopanic
+{
     return v.Kind == KIND_BOOL
 }
 
-func (v JsonVal) IsNumber() bool {
+func (v JsonVal) IsNumber() bool
+    nopanic
+{
     return v.Kind == KIND_NUMBER
 }
 
-func (v JsonVal) IsStr() bool {
+func (v JsonVal) IsStr() bool
+    nopanic
+{
     return v.Kind == KIND_STRING
 }
 
-func (v JsonVal) IsArray() bool {
+func (v JsonVal) IsArray() bool
+    nopanic
+{
     return v.Kind == KIND_ARRAY
 }
 
-func (v JsonVal) IsObject() bool {
+func (v JsonVal) IsObject() bool
+    nopanic
+{
     return v.Kind == KIND_OBJECT
 }
 
-func (v JsonVal) AsBool() (bool, bool) {
+func (v JsonVal) AsBool() (bool, bool)
+    nopanic
+{
     if v.Kind != KIND_BOOL {
         return false, false
     }
@@ -148,7 +165,9 @@ func (v JsonVal) AsBool() (bool, bool) {
 
 // AsI64 succeeds only when the number is exactly an i64. Beyond 2^53 a fraction or exponent
 // form may already have been rounded, so only plain integers are accepted there.
-func (v JsonVal) AsI64() (i64, bool) {
+func (v JsonVal) AsI64() (i64, bool)
+    nopanic
+{
     if v.Kind != KIND_NUMBER {
         return 0, false
     }
@@ -165,42 +184,54 @@ func (v JsonVal) AsI64() (i64, bool) {
 }
 
 // AsF64 fails for a number too large for f64 (it would read as infinity).
-func (v JsonVal) AsF64() (f64, bool) {
+func (v JsonVal) AsF64() (f64, bool)
+    nopanic
+{
     if v.Kind != KIND_NUMBER || f64_is_inf(v.num) {
         return 0.0, false
     }
     return v.num, true
 }
 
-func (v JsonVal) AsStr() (str, bool) {
+func (v JsonVal) AsStr() (str, bool)
+    nopanic
+{
     if v.Kind != KIND_STRING {
         return "", false
     }
     return v.s, true
 }
 
-func (v JsonVal) Has(key str) bool {
+func (v JsonVal) Has(key str) bool
+    nopanic
+{
     if v.Kind != KIND_OBJECT {
         return false
     }
     return map_has(v.Obj, key) == 1
 }
 
-func (v JsonVal) Get(key str) (JsonVal, bool) {
+func (v JsonVal) Get(key str) (JsonVal, bool)
+    nopanic
+{
     if v.Kind != KIND_OBJECT || map_has(v.Obj, key) == 0 {
         return NullVal(), false
     }
     return map_get(v.Obj, key), true
 }
 
-func (v JsonVal) At(idx i64) (JsonVal, bool) {
+func (v JsonVal) At(idx i64) (JsonVal, bool)
+    nopanic
+{
     if v.Kind != KIND_ARRAY || idx < 0 || idx >= len(v.Arr) {
         return NullVal(), false
     }
     return v.Arr[idx], true
 }
 
-func (v JsonVal) Count() i64 {
+func (v JsonVal) Count() i64
+    nopanic
+{
     if v.Kind == KIND_ARRAY {
         return len(v.Arr)
     }
@@ -213,44 +244,65 @@ func (v JsonVal) Count() i64 {
 // --- RFC 8259 Recursive-Descent Parser ---
 
 type Parser struct {
-    src   str
-    n     i64
-    pos   i64
-    depth i64
-}
+    src str
+    pos i64
+} invariant (p) p.pos >= 0 && p.pos <= len(p.src)
 
-func (p mut Parser) skip_ws() {
-    for p.pos < p.n && is_ws(str_byte(p.src, p.pos)) {
+func (p mut Parser) skip_ws()
+    nopanic
+{
+    for p.pos < len(p.src) && is_ws(str_byte(p.src, p.pos))
+        invariant p.pos >= 0 && p.pos <= len(p.src)
+    {
         p.pos = p.pos + 1
     }
 }
 
-func (p mut Parser) parse_hex4() (i64, bool) {
-    if p.pos + 4 > p.n {
-        return 0, false
+// digits_end returns the index of the first byte from `at` on that is not a digit.
+func digits_end(s str, at i64) i64
+    nopanic
+    requires at >= 0 && at <= len(s)
+    ensures result >= at && result <= len(s)
+{
+    var i i64 = at
+    for i < len(s) && str_byte(s, i) >= 48 && str_byte(s, i) <= 57
+        invariant i >= at && i <= len(s)
+    {
+        i++
     }
+    return i
+}
+
+// hex4_at reads four hex digits, or returns -1.
+func hex4_at(s str, at i64) i64
+    nopanic
+    requires at >= 0 && at <= len(s) - 4
+{
     var acc i64 = 0
     var i i64 = 0
     for i < 4 {
-        d := hex_digit_val(str_byte(p.src, p.pos + i))
+        d := hex_digit_val(str_byte(s, at + i))
         if d < 0 {
-            return 0, false
+            return -1
         }
         acc = (acc << 4) | d
         i++
     }
-    p.pos = p.pos + 4
-    return acc, true
+    return acc
 }
 
-func (p mut Parser) parse_string() Result[str, errors.Error] {
-    if p.pos >= p.n || str_byte(p.src, p.pos) != 34 {
+func (p mut Parser) parse_string() Result[str, errors.Error]
+    nopanic
+{
+    if p.pos >= len(p.src) || str_byte(p.src, p.pos) != 34 {
         return Result[str, errors.Error].Err(errors.Invalid("expected '\"'"))
     }
     p.pos = p.pos + 1
     start := p.pos
     // Fast path: unescaped string slices directly without building a []u8 buffer.
-    for p.pos < p.n {
+    for p.pos < len(p.src)
+        invariant p.pos >= 0 && p.pos <= len(p.src)
+    {
         var b i64 = str_byte(p.src, p.pos)
         if b == 34 {
             end := p.pos
@@ -266,7 +318,7 @@ func (p mut Parser) parse_string() Result[str, errors.Error] {
         }
         p.pos = p.pos + 1
     }
-    if p.pos >= p.n {
+    if p.pos >= len(p.src) {
         return Result[str, errors.Error].Err(errors.Invalid("unterminated string"))
     }
     var out []u8 = make([]u8, 0)
@@ -275,7 +327,9 @@ func (p mut Parser) parse_string() Result[str, errors.Error] {
         push(mut out, u8(str_byte(p.src, k)))
         k++
     }
-    for p.pos < p.n {
+    for p.pos < len(p.src)
+        invariant p.pos >= 0 && p.pos <= len(p.src)
+    {
         var b i64 = str_byte(p.src, p.pos)
         if b == 34 {
             p.pos = p.pos + 1
@@ -287,7 +341,7 @@ func (p mut Parser) parse_string() Result[str, errors.Error] {
         }
         if b == 92 {
             p.pos = p.pos + 1
-            if p.pos >= p.n {
+            if p.pos >= len(p.src) {
                 return Result[str, errors.Error].Err(errors.Invalid("unterminated string escape"))
             }
             var esc i64 = str_byte(p.src, p.pos)
@@ -309,26 +363,30 @@ func (p mut Parser) parse_string() Result[str, errors.Error] {
             } else if esc == 116 {
                 push(mut out, u8(9))
             } else if esc == 117 {
-                u1, ok1 := p.parse_hex4()
-                if !ok1 {
+                if p.pos > len(p.src) - 4 {
                     return Result[str, errors.Error].Err(errors.Invalid("invalid \\uXXXX escape"))
                 }
+                u1 := hex4_at(p.src, p.pos)
+                if u1 < 0 {
+                    return Result[str, errors.Error].Err(errors.Invalid("invalid \\uXXXX escape"))
+                }
+                p.pos = p.pos + 4
                 var cp i64 = u1
                 // Decode UTF-16 surrogate pair if present
                 if u1 >= 0xD800 && u1 <= 0xDBFF {
                     cp = utf8.RUNE_ERROR
-                    if p.pos + 2 <= p.n && str_byte(p.src, p.pos) == 92 && str_byte(p.src, p.pos + 1) == 117 {
-                        mark := p.pos
-                        p.pos = p.pos + 2
-                        u2, ok2 := p.parse_hex4()
-                        if !ok2 {
+                    if p.pos <= len(p.src) - 2 && str_byte(p.src, p.pos) == 92 && str_byte(p.src, p.pos + 1) == 117 {
+                        if p.pos > len(p.src) - 6 {
                             return Result[str, errors.Error].Err(errors.Invalid("invalid low surrogate \\uXXXX"))
                         }
+                        u2 := hex4_at(p.src, p.pos + 2)
+                        if u2 < 0 {
+                            return Result[str, errors.Error].Err(errors.Invalid("invalid low surrogate \\uXXXX"))
+                        }
+                        // Not the other half: the next round reads it as its own character.
                         if u2 >= 0xDC00 && u2 <= 0xDFFF {
-                            cp = 0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00)
-                        } else {
-                            // Not a pair: the second escape is its own character.
-                            p.pos = mark
+                            cp = 0x10000 + (u1 & 0x3FF) * 1024 + (u2 & 0x3FF)
+                            p.pos = p.pos + 6
                         }
                     }
                 } else if u1 >= 0xDC00 && u1 <= 0xDFFF {
@@ -346,53 +404,49 @@ func (p mut Parser) parse_string() Result[str, errors.Error] {
     return Result[str, errors.Error].Err(errors.Invalid("unterminated string"))
 }
 
-func (p mut Parser) parse_number() Result[JsonVal, errors.Error] {
+func (p mut Parser) parse_number() Result[JsonVal, errors.Error]
+    nopanic
+{
     var start i64 = p.pos
     var is_float bool = false
-    if p.pos < p.n && str_byte(p.src, p.pos) == 45 {
+    if p.pos < len(p.src) && str_byte(p.src, p.pos) == 45 {
         p.pos = p.pos + 1
     }
-    if p.pos >= p.n {
+    if p.pos >= len(p.src) {
         return Result[JsonVal, errors.Error].Err(errors.Invalid("incomplete number"))
     }
     var first i64 = str_byte(p.src, p.pos)
     if first == 48 {
         p.pos = p.pos + 1
         // RFC 8259 forbids leading zeros like 01
-        if p.pos < p.n {
+        if p.pos < len(p.src) {
             var nxt i64 = str_byte(p.src, p.pos)
             if nxt >= 48 && nxt <= 57 {
                 return Result[JsonVal, errors.Error].Err(errors.Invalid("leading zero in number"))
             }
         }
     } else if first >= 49 && first <= 57 {
-        for p.pos < p.n && str_byte(p.src, p.pos) >= 48 && str_byte(p.src, p.pos) <= 57 {
-            p.pos = p.pos + 1
-        }
+        p.pos = digits_end(p.src, p.pos)
     } else {
         return Result[JsonVal, errors.Error].Err(errors.Invalid("invalid number"))
     }
-    if p.pos < p.n && str_byte(p.src, p.pos) == 46 {
+    if p.pos < len(p.src) && str_byte(p.src, p.pos) == 46 {
         is_float = true
         p.pos = p.pos + 1
         var fstart i64 = p.pos
-        for p.pos < p.n && str_byte(p.src, p.pos) >= 48 && str_byte(p.src, p.pos) <= 57 {
-            p.pos = p.pos + 1
-        }
+        p.pos = digits_end(p.src, p.pos)
         if p.pos == fstart {
             return Result[JsonVal, errors.Error].Err(errors.Invalid("missing fractional digits"))
         }
     }
-    if p.pos < p.n && (str_byte(p.src, p.pos) == 101 || str_byte(p.src, p.pos) == 69) {
+    if p.pos < len(p.src) && (str_byte(p.src, p.pos) == 101 || str_byte(p.src, p.pos) == 69) {
         is_float = true
         p.pos = p.pos + 1
-        if p.pos < p.n && (str_byte(p.src, p.pos) == 43 || str_byte(p.src, p.pos) == 45) {
+        if p.pos < len(p.src) && (str_byte(p.src, p.pos) == 43 || str_byte(p.src, p.pos) == 45) {
             p.pos = p.pos + 1
         }
         var estart i64 = p.pos
-        for p.pos < p.n && str_byte(p.src, p.pos) >= 48 && str_byte(p.src, p.pos) <= 57 {
-            p.pos = p.pos + 1
-        }
+        p.pos = digits_end(p.src, p.pos)
         if p.pos == estart {
             return Result[JsonVal, errors.Error].Err(errors.Invalid("missing exponent digits"))
         }
@@ -412,28 +466,30 @@ func (p mut Parser) parse_number() Result[JsonVal, errors.Error] {
     return Result[JsonVal, errors.Error].Ok(JsonVal{Kind: KIND_NUMBER, num: fv, iv: 0, has_int: false})
 }
 
-func (p mut Parser) parse_value() Result[JsonVal, errors.Error] {
+func (p mut Parser) parse_value(depth i64) Result[JsonVal, errors.Error]
+    nopanic
+{
     p.skip_ws()
-    if p.pos >= p.n {
+    if p.pos >= len(p.src) {
         return Result[JsonVal, errors.Error].Err(errors.Invalid("unexpected end of JSON"))
     }
     var b i64 = str_byte(p.src, p.pos)
     if b == 110 {
-        if p.pos + 4 <= p.n && str_slice(p.src, p.pos, p.pos + 4) == "null" {
+        if p.pos <= len(p.src) - 4 && str_slice(p.src, p.pos, p.pos + 4) == "null" {
             p.pos = p.pos + 4
             return Result[JsonVal, errors.Error].Ok(NullVal())
         }
         return Result[JsonVal, errors.Error].Err(errors.Invalid("invalid literal"))
     }
     if b == 116 {
-        if p.pos + 4 <= p.n && str_slice(p.src, p.pos, p.pos + 4) == "true" {
+        if p.pos <= len(p.src) - 4 && str_slice(p.src, p.pos, p.pos + 4) == "true" {
             p.pos = p.pos + 4
             return Result[JsonVal, errors.Error].Ok(BoolVal(true))
         }
         return Result[JsonVal, errors.Error].Err(errors.Invalid("invalid literal"))
     }
     if b == 102 {
-        if p.pos + 5 <= p.n && str_slice(p.src, p.pos, p.pos + 5) == "false" {
+        if p.pos <= len(p.src) - 5 && str_slice(p.src, p.pos, p.pos + 5) == "false" {
             p.pos = p.pos + 5
             return Result[JsonVal, errors.Error].Ok(BoolVal(false))
         }
@@ -444,10 +500,12 @@ func (p mut Parser) parse_value() Result[JsonVal, errors.Error] {
         return Result[JsonVal, errors.Error].Ok(StrVal(s))
     }
     if b == 91 {
-        return p.parse_array()
+        p.pos = p.pos + 1
+        return p.parse_array(depth)
     }
     if b == 123 {
-        return p.parse_object()
+        p.pos = p.pos + 1
+        return p.parse_object(depth)
     }
     if b == 45 || (b >= 48 && b <= 57) {
         return p.parse_number()
@@ -455,116 +513,112 @@ func (p mut Parser) parse_value() Result[JsonVal, errors.Error] {
     return Result[JsonVal, errors.Error].Err(errors.Invalid("unexpected character in JSON"))
 }
 
-func (p mut Parser) parse_array() Result[JsonVal, errors.Error] {
-    if !depth_ok(p.depth + 1) {
+// parse_array starts just after the opening bracket.
+func (p mut Parser) parse_array(depth i64) Result[JsonVal, errors.Error]
+    nopanic
+{
+    if depth >= MAX_DEPTH {
         return Result[JsonVal, errors.Error].Err(errors.Overflow("JSON nesting depth exceeded"))
     }
-    p.depth = p.depth + 1
-    p.pos = p.pos + 1
     var items []JsonVal = make([]JsonVal, 0)
     p.skip_ws()
-    if p.pos < p.n && str_byte(p.src, p.pos) == 93 {
+    if p.pos < len(p.src) && str_byte(p.src, p.pos) == 93 {
         p.pos = p.pos + 1
-        p.depth = p.depth - 1
         return Result[JsonVal, errors.Error].Ok(ArrayVal(items))
     }
-    for true {
-        match p.parse_value() {
+    for true
+        invariant p.pos >= 0 && p.pos <= len(p.src)
+    {
+        match p.parse_value(depth + 1) {
             Ok(v) => { push(mut items, v) }
             Err(err) => {
-                p.depth = p.depth - 1
                 return Result[JsonVal, errors.Error].Err(err)
             }
         }
         p.skip_ws()
-        if p.pos >= p.n {
-            p.depth = p.depth - 1
+        if p.pos >= len(p.src) {
             return Result[JsonVal, errors.Error].Err(errors.Invalid("unterminated array"))
         }
         var sep i64 = str_byte(p.src, p.pos)
         if sep == 93 {
             p.pos = p.pos + 1
-            p.depth = p.depth - 1
             return Result[JsonVal, errors.Error].Ok(ArrayVal(items))
         }
         if sep != 44 {
-            p.depth = p.depth - 1
             return Result[JsonVal, errors.Error].Err(errors.Invalid("expected ',' or ']' in array"))
         }
         p.pos = p.pos + 1
     }
-    p.depth = p.depth - 1
     return Result[JsonVal, errors.Error].Ok(ArrayVal(items))
 }
 
-func (p mut Parser) parse_object() Result[JsonVal, errors.Error] {
-    if !depth_ok(p.depth + 1) {
+// parse_object starts just after the opening bracket.
+func (p mut Parser) parse_object(depth i64) Result[JsonVal, errors.Error]
+    nopanic
+{
+    if depth >= MAX_DEPTH {
         return Result[JsonVal, errors.Error].Err(errors.Overflow("JSON nesting depth exceeded"))
     }
-    p.depth = p.depth + 1
-    p.pos = p.pos + 1
     var m = make(Map[str, JsonVal])
     p.skip_ws()
-    if p.pos < p.n && str_byte(p.src, p.pos) == 125 {
+    if p.pos < len(p.src) && str_byte(p.src, p.pos) == 125 {
         p.pos = p.pos + 1
-        p.depth = p.depth - 1
         return Result[JsonVal, errors.Error].Ok(ObjectVal(m))
     }
-    for true {
+    for true
+        invariant p.pos >= 0 && p.pos <= len(p.src)
+    {
         p.skip_ws()
         var key str = ""
         match p.parse_string() {
             Ok(k) => { key = k }
             Err(kerr) => {
-                p.depth = p.depth - 1
                 return Result[JsonVal, errors.Error].Err(errors.Wrap(kerr, "object key"))
             }
         }
         p.skip_ws()
-        if p.pos >= p.n || str_byte(p.src, p.pos) != 58 {
-            p.depth = p.depth - 1
+        if p.pos >= len(p.src) || str_byte(p.src, p.pos) != 58 {
             return Result[JsonVal, errors.Error].Err(errors.Invalid("expected ':' after object key"))
         }
         p.pos = p.pos + 1
-        match p.parse_value() {
+        match p.parse_value(depth + 1) {
             Ok(val) => { map_set(mut m, key, val) }
             Err(verr) => {
-                p.depth = p.depth - 1
                 return Result[JsonVal, errors.Error].Err(verr)
             }
         }
         p.skip_ws()
-        if p.pos >= p.n {
-            p.depth = p.depth - 1
+        if p.pos >= len(p.src) {
             return Result[JsonVal, errors.Error].Err(errors.Invalid("unterminated object"))
         }
         var sep i64 = str_byte(p.src, p.pos)
         if sep == 125 {
             p.pos = p.pos + 1
-            p.depth = p.depth - 1
             return Result[JsonVal, errors.Error].Ok(ObjectVal(m))
         }
         if sep != 44 {
-            p.depth = p.depth - 1
             return Result[JsonVal, errors.Error].Err(errors.Invalid("expected ',' or '}' in object"))
         }
         p.pos = p.pos + 1
     }
-    p.depth = p.depth - 1
     return Result[JsonVal, errors.Error].Ok(ObjectVal(m))
 }
 
-func Parse(raw str) Result[JsonVal, errors.Error] {
-    var p = new(Parser{src: raw, n: len(raw), pos: 0, depth: 0})
-    v := p.parse_value()?
+func Parse(raw str) Result[JsonVal, errors.Error]
+    nopanic
+{
+    var p = Parser{src: raw, pos: 0}
+    v := p.parse_value(0)?
     p.skip_ws()
-    if p.pos != p.n {
+    if p.pos != len(p.src) {
         return Result[JsonVal, errors.Error].Err(errors.Invalid("trailing data after JSON value"))
     }
     return Result[JsonVal, errors.Error].Ok(v)
 }
 
-func Valid(raw str) bool {
+func Valid(raw str) bool
+    nopanic
+{
     match Parse(raw) {
         Ok(_) => { return true }
         Err(_) => { return false }

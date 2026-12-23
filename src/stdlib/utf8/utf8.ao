@@ -37,6 +37,7 @@ func RuneStart(b u8) bool
 }
 
 func ValidRune(r i64) bool
+    nopanic
     ensures !result || (r >= 0 && r <= 1114111)
 {
     if r < 0 || r > MAX_RUNE {
@@ -198,7 +199,9 @@ func DecodeLastRune(p []u8) (i64, i64) {
     return r, size
 }
 
-func AppendRune(mut dst []u8, r i64) i64 {
+func AppendRune(mut dst []u8, r i64) i64
+    nopanic
+{
     var cp i64 = r
     if !ValidRune(cp) {
         cp = RUNE_ERROR

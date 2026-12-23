@@ -282,6 +282,8 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | secret-result | yes | - | - | - | - | - | - |
 | secret-branch | yes | - | - | - | - | - | - |
 | secret-declassified | yes | - | yes | yes | refused | refused | yes |
+| secret-call-result | yes | - | - | - | - | - | - |
+| secret-call-plain-parameter | yes | - | - | - | - | - | - |
 | secret-shared | yes | - | - | - | - | - | - |
 | secret-to-c | yes | - | - | - | - | - | - |
 
@@ -315,6 +317,9 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | nopanic-division | yes | - | - | - | - | - | - |
 | nopanic-if | yes | - | part | part | yes | refused | refused |
 | nopanic-own-requires | yes | - | part | part | yes | refused | refused |
+| nopanic-text-search | yes | - | silent | silent | yes | refused | refused |
+| nopanic-text-byte | yes | - | silent | silent | yes | refused | refused |
+| nopanic-text-search-for-nothing | yes | - | - | - | - | - | - |
 | decreases-false | yes | - | - | - | - | - | - |
 | assert-stops | yes | - | yes | yes | yes | refused | refused |
 | assert-message | yes | - | yes | yes | yes | refused | refused |

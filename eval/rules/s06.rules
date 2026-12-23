@@ -120,6 +120,22 @@ func f(a i64) i64 {
 }
 > f(1) = 2
 
+== secret-call-result
+: a secret argument needs a `@secret` parameter, and all results of that call are secret in the caller
+func g(@secret k i64) (i64, bool) { return declassify(k), true }
+func h(@secret k i64) i64 {
+    a, _ := g(k)
+    return a
+}
+func main() i64 { return h(1) }
+> refused E109_SECRET_FLOW_LEAK
+
+== secret-call-plain-parameter
+func g(k i64) i64 { return 1 }
+func h(@secret k i64) i64 { return declassify(g(k)) }
+func main() i64 { return h(1) }
+> refused E109_SECRET_FLOW_LEAK
+
 == secret-shared
 : gets no `@secret` name
 type C struct { v i64 }
