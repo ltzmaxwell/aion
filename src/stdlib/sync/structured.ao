@@ -1,0 +1,290 @@
+package sync
+
+import "std/context"
+import "std/errors"
+
+// M86 Structured Concurrency: callback-scoped `WithScope`, typed `TaskHandle[T]`,
+// and fail-fast `WithErrGroup[T]` built on `Spawn` + `std/context` active cancellation.
+// Guarantees every spawned thread is joined exactly once before scope exit (0 orphan threads, 0 leaks).
+
+type TaskScopeState struct {
+    closed bool
+    tids   []i64
+}
+
+type TaskScope struct {
+    sp  Spawn
+    ctx context.Context
+    st  Mutex[TaskScopeState]
+}
+
+type TaskHandleState struct {
+    awaited bool
+}
+
+type TaskHandle[T] struct {
+    ch Chan[T]
+    st Mutex[TaskHandleState]
+}
+
+func (sc TaskScope) Ctx() context.Context {
+    return sc.ctx
+}
+
+func (sc TaskScope) IsClosed() bool {
+    s := mutex_get(sc.st)
+    return s.closed
+}
+
+// Await blocks until the spawned task produces its result.
+// Calling Await more than once returns an error instead of hanging.
+func (h TaskHandle[T]) Await() Result[T, errors.Error] {
+    var already bool = false
+    with mut s := h.st {
+        if s.awaited {
+            already = true
+        } else {
+            s.awaited = true
+        }
+    }
+    if already {
+        return Result[T, errors.Error].Err(errors.Invalid("task handle already awaited"))
+    }
+    val, ok := chan_recv(h.ch)
+    if !ok {
+        return Result[T, errors.Error].Err(errors.Err("task exited without sending a result"))
+    }
+    return Result[T, errors.Error].Ok(val)
+}
+
+// ScopeSpawn launches `fn` inside `sc`. Checks `closed`, spawns, and records the thread id
+// atomically under `sc.st` so a closed scope can never start an untracked or falsely-errored task.
+func ScopeSpawn[T](sc TaskScope, fn func(context.Context) T) Result[TaskHandle[T], errors.Error] {
+    var ch Chan[T] = make(Chan[T], 1)
+    var ctx context.Context = sc.ctx
+    var sp Spawn = sc.sp
+    var was_closed bool = false
+    with mut s := sc.st {
+        if s.closed {
+            was_closed = true
+        } else {
+            var tid i64 = sp.run(func() i64 {
+                var res T = fn(ctx)
+                _ = chan_send(ch, res)
+                return 0
+            })
+            var ts []i64 = s.tids
+            push(mut ts, tid)
+            s.tids = ts
+        }
+    }
+    if was_closed {
+        return Result[TaskHandle[T], errors.Error].Err(errors.Invalid("cannot spawn on closed TaskScope"))
+    }
+    return Result[TaskHandle[T], errors.Error].Ok(TaskHandle[T]{
+        ch: ch,
+        st: make(Mutex[TaskHandleState], TaskHandleState{awaited: false}),
+    })
+}
+
+func scope_close_and_join(sc TaskScope, cancel_first bool) {
+    var tids []i64 = make([]i64, 0)
+    with mut s := sc.st {
+        s.closed = true
+        tids = s.tids
+        s.tids = make([]i64, 0)
+    }
+    if cancel_first {
+        _ = context.CtxCancel(sc.ctx, "scope exit")
+    }
+    var sp Spawn = sc.sp
+    var i i64 = 0
+    for i < len(tids)
+        invariant i >= 0 && i <= len(tids)
+    {
+        _ = sp.join(tids[i])
+        i++
+    }
+}
+
+// WithScope runs `body` with a child cancellation Context and a structured `TaskScope`.
+// Before returning (including on early `?` error returns), `WithScope` closes spawning,
+// cancels the child Context, joins every spawned thread exactly once, and prunes the child Context.
+func WithScope[R](sp Spawn, parent context.Context, body func(TaskScope) R) R {
+    child := context.CtxDeriveCancel(parent)
+    sc := TaskScope{
+        sp:  sp,
+        ctx: child,
+        st:  make(Mutex[TaskScopeState], TaskScopeState{closed: false, tids: make([]i64, 0)}),
+    }
+    res := body(sc)
+    scope_close_and_join(sc, true)
+    context.CtxPrune(child, "scope exit")
+    return res
+}
+
+// WithScopeTimeout runs `body` with a deadline-enforced child Context clamped to `clk.now_ms() + timeout_ms`
+// (and any earlier parent deadline). A joined timer task wakes blocked workers on expiry and exits
+// immediately when the scope completes normally (zero leaked threads, zero leaks).
+func WithScopeTimeout[R](sp Spawn, clk Clock, parent context.Context, timeout_ms i64, body func(TaskScope) R) R {
+    var t i64 = timeout_ms
+    if t < 0 {
+        t = 0
+    }
+    var now i64 = clk.now_ms()
+    if now < 0 {
+        now = 0
+    }
+    var dl i64 = 9223372036854775807
+    if t <= 9223372036854775807 - now {
+        dl = now + t
+    }
+    child := context.CtxDeriveDeadline(parent, dl)
+    watcher_tid := sp.run(func() i64 {
+        _ = context.CtxWaitClock(child, clk, -1)
+        return 0
+    })
+    sc := TaskScope{
+        sp:  sp,
+        ctx: child,
+        st:  make(Mutex[TaskScopeState], TaskScopeState{closed: false, tids: make([]i64, 0)}),
+    }
+    res := body(sc)
+    scope_close_and_join(sc, true)
+    _ = sp.join(watcher_tid)
+    context.CtxPrune(child, "scope exit")
+    return res
+}
+
+// --- Fail-Fast ErrGroup[T] (fixed error type `errors.Error`) ---
+
+type ErrGroupErr struct {
+    has_err bool
+    err     errors.Error
+}
+
+type ErrGroup[T] struct {
+    sc     TaskScope
+    err_mu Mutex[ErrGroupErr]
+    slots  Mutex[[]Chan[Result[T, errors.Error]]]
+}
+
+func (g ErrGroup[T]) Ctx() context.Context {
+    return g.sc.ctx
+}
+
+// ErrGroupGo spawns a fallible task inside `g`.
+// Checks `closed`, spawns, and registers the thread id atomically under `g.sc.st`.
+// The first task returning `Err(e)` records `e` under lock BEFORE canceling the shared Context,
+// so the root-cause error always wins over downstream sibling cancellations.
+func ErrGroupGo[T](g ErrGroup[T], fn func(context.Context) Result[T, errors.Error]) Result[Unit, errors.Error] {
+    var ch Chan[Result[T, errors.Error]] = make(Chan[Result[T, errors.Error]], 1)
+    var ctx context.Context = g.sc.ctx
+    var err_mu Mutex[ErrGroupErr] = g.err_mu
+    var sp Spawn = g.sc.sp
+    var was_closed bool = false
+    with mut s := g.sc.st {
+        if s.closed {
+            was_closed = true
+        } else {
+            var tid i64 = sp.run(func() i64 {
+                r := fn(ctx)
+                match r {
+                    Ok(_) => {}
+                    Err(e) => {
+                        var should_cancel bool = false
+                        with mut es := err_mu {
+                            if !es.has_err {
+                                es.has_err = true
+                                es.err = e
+                                should_cancel = true
+                            }
+                        }
+                        if should_cancel {
+                            _ = context.CtxCancel(ctx, e.Msg)
+                        }
+                    }
+                }
+                _ = chan_send(ch, r)
+                return 0
+            })
+            var ts []i64 = s.tids
+            push(mut ts, tid)
+            s.tids = ts
+        }
+    }
+    if was_closed {
+        return Result[Unit, errors.Error].Err(errors.Invalid("cannot spawn on closed ErrGroup"))
+    }
+    with mut sl := g.slots {
+        var cur []Chan[Result[T, errors.Error]] = sl
+        push(mut cur, ch)
+        sl = cur
+    }
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func run_errgroup_in_scope[T](sc TaskScope, body func(ErrGroup[T]) Result[Unit, errors.Error]) Result[[]T, errors.Error] {
+    g := ErrGroup[T]{
+        sc:     sc,
+        err_mu: make(Mutex[ErrGroupErr], ErrGroupErr{has_err: false, err: errors.OK()}),
+        slots:  make(Mutex[[]Chan[Result[T, errors.Error]]], make([]Chan[Result[T, errors.Error]], 0)),
+    }
+    setup := body(g)
+    match setup {
+        Ok(_) => {}
+        Err(e) => {
+            scope_close_and_join(sc, true)
+            es0 := mutex_get(g.err_mu)
+            if es0.has_err {
+                return Result[[]T, errors.Error].Err(es0.err)
+            }
+            return Result[[]T, errors.Error].Err(e)
+        }
+    }
+    // Close spawning and wait for every worker to finish and release its RC captures.
+    scope_close_and_join(sc, false)
+    es := mutex_get(g.err_mu)
+    if es.has_err {
+        return Result[[]T, errors.Error].Err(es.err)
+    }
+    chs := mutex_get(g.slots)
+    var out []T = make([]T, 0)
+    var i i64 = 0
+    for i < len(chs)
+        invariant i >= 0 && i <= len(chs)
+    {
+        r, ok := chan_recv(chs[i])
+        if !ok {
+            return Result[[]T, errors.Error].Err(errors.Err("errgroup worker produced no result"))
+        }
+        match r {
+            Ok(v) => {
+                push(mut out, v)
+            }
+            Err(e) => {
+                return Result[[]T, errors.Error].Err(e)
+            }
+        }
+        i++
+    }
+    return Result[[]T, errors.Error].Ok(out)
+}
+
+// WithErrGroup executes a fail-fast structured task group.
+// All spawned tasks are joined before returning. Returns the first `Err(e)` on failure,
+// or `Ok([]T)` in deterministic submission order when all tasks succeed.
+func WithErrGroup[T](sp Spawn, parent context.Context, body func(ErrGroup[T]) Result[Unit, errors.Error]) Result[[]T, errors.Error] {
+    return WithScope[Result[[]T, errors.Error]](sp, parent, func(sc TaskScope) Result[[]T, errors.Error] {
+        return run_errgroup_in_scope[T](sc, body)
+    })
+}
+
+// WithErrGroupTimeout executes a fail-fast structured task group with an enforced deadline.
+// When `timeout_ms` (or an earlier parent deadline) expires, the group's Context is actively canceled,
+// waking blocked workers immediately so join never hangs.
+func WithErrGroupTimeout[T](sp Spawn, clk Clock, parent context.Context, timeout_ms i64, body func(ErrGroup[T]) Result[Unit, errors.Error]) Result[[]T, errors.Error] {
+    return WithScopeTimeout[Result[[]T, errors.Error]](sp, clk, parent, timeout_ms, func(sc TaskScope) Result[[]T, errors.Error] {
+        return run_errgroup_in_scope[T](sc, body)
+    })
+}
