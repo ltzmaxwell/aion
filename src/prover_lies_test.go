@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,6 +63,9 @@ func main() {
 		{"a sum that wraps", "prover.go", "return a.safeAdd(b)\n", "return a.add(b), true\n",
 			`func f(x i64) i64 requires x >= -1 && x <= -1 { y := (x + 9223372036854775807) + 1 return y + 1 }
 func main() { print_i64(f(-1)) }`, "integer overflow"},
+		{"a wrong shift", "prover_eval.go", "return is(linConst(a.k >> uint(s)))", "return is(linConst(a.k >> uint(s+1)))",
+			`func at(xs []i64) i64 requires len(xs) == 2 { return xs[4 >> 1] }
+func main() { print_i64(at(make_slice_i64(2))) }`, "out of bounds"},
 		{"a comparison read wrongly", "prover.go", "dn, ok := safeSubLin(c, a)", "dn, ok := safeSubLin(c.add(linConst(-1)), a)",
 			`func at(xs []i64, i i64) i64 { if i >= 0 && i <= len(xs) { return xs[i] } return 7 }
 func main() { print_i64(at(make_slice_i64(1), 1)) }`, "out of bounds"},
@@ -112,6 +117,29 @@ func main() { print_i64(f(1, 1, 1, 1)) }`,
 		if out, _ := exec.Command(bin, "run", prog).CombinedOutput(); strings.TrimSpace(string(out)) != "2" {
 			t.Errorf("got %s", out)
 		}
+	}
+}
+
+// The checks in nearmiss.ao that can really fail stay, and the others go.
+func TestNearMissesStay(t *testing.T) {
+	dir := filepath.Join("..", "eval", "mutation", "nearmiss")
+	src, err := os.ReadFile(filepath.Join(dir, "nearmiss.ao"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := func(re, text string) (a, b int) {
+		for _, m := range regexp.MustCompile(re).FindAllStringSubmatch(text, -1) {
+			x, _ := strconv.Atoi(m[1])
+			y, _ := strconv.Atoi(m[2])
+			a, b = a+x, b+y
+		}
+		return a, b
+	}
+	may, all := sum(`// (\d+) of (\d+) may go`, string(src))
+	out, _ := exec.Command(planted(t, nil), "check", "--report-elided", dir).CombinedOutput()
+	gone, seen := sum(`=(\d+)/(\d+)`, string(out))
+	if all-may < 100 || gone != may || seen != all {
+		t.Errorf("%d of %d checks removed, want %d of %d:\n%s", gone, seen, may, all, out)
 	}
 }
 

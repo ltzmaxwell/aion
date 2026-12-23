@@ -605,8 +605,8 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 			if s.Expr != nil {
 				conds[k] = nil
 				if subj.hasNum && v.hasNum && scalarType(subj.ty.Name) && scalarType(v.ty.Name) {
-					if d, ok := safeSubLin(subj.num, v.num); ok {
-						conds[k] = &condVal{pos: []cons{{d, "=="}}, neg: []cons{{d, "!="}}, posOK: true, negOK: true}
+					if eq, ok := cmpConstraints("==", subj.num, v.num); ok {
+						conds[k] = &condVal{pos: eq, neg: []cons{{eq[0].L, "!="}}, posOK: true, negOK: true}
 					}
 				}
 			}
@@ -731,8 +731,8 @@ func (p *prover) joinKey(k string, orig pstate, live []pstate, unmod []string, n
 		for i := 1; i >= 0; i-- {
 			// One side's value also describes the other when they are provably equal there.
 			s := live[i]
-			if d, ok := safeSubLin(live[1-i].env[k], s.env[k]); ok && len(s.facts) <= 160 {
-				if r, same := proveCore(s.bx, s.facts, cons{d, "=="}); !same || !confirms(cons{d, "=="}, r) {
+			if eq, ok := cmpConstraints("==", live[1-i].env[k], s.env[k]); ok && len(s.facts) <= 160 {
+				if r, same := proveCore(s.bx, s.facts, eq[0]); !same || !confirms(eq[0], r) {
 					continue
 				}
 				if i == 0 {

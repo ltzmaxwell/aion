@@ -77,7 +77,7 @@ func Divides(a, b Num, ty string, not0, edge Not0) bool {
 
 // Result reports that is stands for a op b, rounded toward zero as in the program.
 func Result(op string, a, b, is Num) bool {
-	x, y := big.NewInt(0), big.NewInt(0)
+	var x, y *big.Int
 	fixed := false
 	if op == "/" || op == "%" {
 		var okA, okB bool

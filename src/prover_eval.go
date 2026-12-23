@@ -1046,20 +1046,24 @@ func (p *prover) shiftRight(a lin, s int64, leftTy string) (lin, bool) {
 		return lin{}, false
 	}
 	p.rely(confirms(cons{a, ">="}, aNot))
+	is := func(v lin) (lin, bool) { // the checker must agree that v is a / 2^s
+		p.rely(proofcheck.Result("/", numOf(a), proofcheck.Big(new(big.Int).Lsh(big.NewInt(1), uint(s))), numOf(v)))
+		return v, true
+	}
 	if a.isConst() {
-		return linConst(a.k >> uint(s)), true
+		return is(linConst(a.k >> uint(s)))
 	}
 	if s == 0 {
-		return a, true
+		return is(a)
 	}
 	if s <= 30 {
-		return linVar(registerNIAAtom("div", a, linConst(int64(1)<<uint(s)))), true
+		return is(linVar(registerNIAAtom("div", a, linConst(int64(1)<<uint(s)))))
 	}
 	if leftTy != "u64" && !p.linFitsIntType(a, leftTy) {
 		return lin{}, false
 	}
-	if s == 63 && leftTy != "u64" {
-		return linConst(0), true
+	if s == 63 && leftTy != "u64" { // sure only for the prover: 2^63 does not fit the checker's step
+		return is(linConst(0))
 	}
 	v := p.freshOf(lenTy)
 	// v is a / 2^s. For s = 63 that number is too large to write down here, so nothing is confirmed.
