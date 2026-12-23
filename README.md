@@ -109,6 +109,10 @@ make fuzz
 ./bin/aionc mod verify ./myservice/main.ao
 ```
 
+**Using Aion with Coding Agents (`skills/` + MCP):**
+
+Point any coding agent (Antigravity, Claude Code, Codex, Cursor, etc.) at [`skills/`](skills/README.md) — shipping [`skills/aion/SKILL.md`](skills/aion/SKILL.md) (language, `mut`/CoW, capabilities, `aionc` workflow) and [`skills/aion-verify/SKILL.md`](skills/aion-verify/SKILL.md) (contracts, JSON counterexample self-repair, Tier-2 Viper, `ghost`/`lemma`, `.cert.json`, `--viper-mutate`) — and pair it with `aionc mcp-sandbox --dir-ro . --dev --print-config` for live zero-Docker verification.
+
 ### Try the Standout Features
 
 ```bash
@@ -212,6 +216,7 @@ make playground
 | [`docs/GUIDE.md`](docs/GUIDE.md) | **Learn Aion** — 9-chapter quick start (`Chapters 0–8`) for Go developers (also interactive via `make playground`) |
 | [`docs/MEMORY_MODEL.md`](docs/MEMORY_MODEL.md) | Stack/heap layout and Go vs. Rust vs. Aion memory management |
 | [`docs/SANDBOX.md`](docs/SANDBOX.md) · [`docs/SECURITY_THREAT_MODEL.md`](docs/SECURITY_THREAT_MODEL.md) | **Showcase B:** Zero-Docker AI Agent Sandbox, stdio MCP Server (`--print-config`), 3-layer security threat model, and red-team matrix (`make showcase-sandbox`) |
+| [`skills/`](skills/README.md) | **Native Agent Skills:** model-agnostic [`skills/aion/SKILL.md`](skills/aion/SKILL.md) and [`skills/aion-verify/SKILL.md`](skills/aion-verify/SKILL.md) so coding agents write, test, and prove Aion code out of the box |
 | [`docs/SHOWCASE_CUSTODY_GNOSIGHT.md`](docs/SHOWCASE_CUSTODY_GNOSIGHT.md) | **Showcase C:** Multi-package Custody Vault proof supply chain, Ed25519 offline verification, and `aionc cert export-gnosight` Radical-Honesty `aion/cert/v1` bridge into [`GnoSight`](https://github.com/ltzmaxwell/gnosight) (`make showcase-custody`) |
 | [`docs/RULE_TABLE.md`](docs/RULE_TABLE.md) | What each tool (compiled C, constants, built-in prover, Viper, Gno, SMT, Lean) answers for each rule of `SPEC.md` |
 | [`docs/PROOF_OPT.md`](docs/PROOF_OPT.md) | Proof-guided check elision (`--report-elided`) |
