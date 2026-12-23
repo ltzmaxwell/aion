@@ -15,6 +15,20 @@ func (s mut SliceSink) Write(data []u8) WriteResult {
     return WriteResult{N: len(data), Err: errors.OK()}
 }
 
+type DummyCloser struct {
+    closed bool
+}
+
+func (d mut DummyCloser) Close() Result[Unit, errors.Error] {
+    d.closed = true
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func close_via_iface(c Closer) Result[Unit, errors.Error] {
+    c.Close()?
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
 func test_string_reader_and_read_all() {
     var r = NewStringReader("hello aion")
     c1 := r.Read(5)
@@ -22,12 +36,19 @@ func test_string_reader_and_read_all() {
     assert(bytes_to_str(c1.Data) == "hello", "first chunk data")
     assert(r.Remaining() == 5, "remaining 5")
 
-    rest, err := ReadAll(r)
-    assert(errors.IsOK(err), "read_all ok")
-    assert(bytes_to_str(rest) == " aion", "read_all tail")
+    match ReadAll(r) {
+        Ok(rest) => { assert(bytes_to_str(rest) == " aion", "read_all tail") }
+        Err(_) => { assert(false, "read_all ok") }
+    }
 
     c_eof := r.Read(8)
     assert(errors.IsEOF(c_eof.Err), "eof after drain")
+
+    dc := new(DummyCloser{closed: false})
+    match close_via_iface(dc) {
+        Ok(_) => { assert(dc.closed, "closer interface closed") }
+        Err(_) => { assert(false, "closer interface ok") }
+    }
 }
 
 func test_limit_copy_multi_and_tee() {
@@ -42,21 +63,25 @@ func test_limit_copy_multi_and_tee() {
     push(mut ws, disc)
     mw := NewMultiWriter(ws)
 
-    n, err := CopyN(mw, src, 10)
-    assert(err.IsOK(), "copy_n ok")
-    assert(n == 10, "copy_n count")
+    match CopyN(mw, src, 10) {
+        Ok(n) => { assert(n == 10, "copy_n count") }
+        Err(_) => { assert(false, "copy_n ok") }
+    }
     assert(bytes_to_str(sink1.buf) == "0123456789", "sink1 contents")
     assert(bytes_to_str(sink2.buf) == "0123456789", "sink2 contents")
     assert(disc.Total == 10, "discard total")
 
     tee_sink := new(SliceSink{buf: make([]u8, 0)})
     tee := NewTeeReader(src, tee_sink)
-    tail, err2 := ReadAll(tee)
-    assert(err2.IsOK(), "tee read_all ok")
-    assert(bytes_to_str(tail) == "abcdef", "tee tail")
+    match ReadAll(tee) {
+        Ok(tail) => { assert(bytes_to_str(tail) == "abcdef", "tee tail") }
+        Err(_) => { assert(false, "tee read_all ok") }
+    }
     assert(bytes_to_str(tee_sink.buf) == "abcdef", "tee mirrored")
 
-    wn, werr := WriteString(sink1, "!")
-    assert(werr.IsOK() && wn == 1, "write_string ok")
+    match WriteString(sink1, "!") {
+        Ok(wn) => { assert(wn == 1, "write_string ok") }
+        Err(_) => { assert(false, "write_string ok") }
+    }
     assert(bytes_to_str(sink1.buf) == "0123456789!", "sink1 appended")
 }

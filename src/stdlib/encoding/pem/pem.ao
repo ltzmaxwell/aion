@@ -14,6 +14,11 @@ type PemBlock struct {
     Data []u8
 }
 
+type DecodedBlock struct {
+    Block PemBlock
+    Rest str
+}
+
 func NewBlock(kind str, data []u8) PemBlock {
     return PemBlock{Kind: kind, Headers: make(Map[str, str]), Data: data}
 }
@@ -95,33 +100,33 @@ func skip_blank_line(s str) str {
     return ""
 }
 
-// DecodeBlock finds and decodes the first PEM block in `raw`, returning (block, rest, err).
-func DecodeBlock(raw str) (PemBlock, str, errors.Error) {
+// DecodeBlock finds and decodes the first PEM block in `raw`.
+func DecodeBlock(raw str) Result[DecodedBlock, errors.Error] {
     var begin_marker str = "-----BEGIN "
     var bidx i64 = str_find(raw, begin_marker)
     if bidx < 0 {
-        return PemBlock{}, raw, errors.NotFound("no PEM BEGIN marker found")
+        return Result[DecodedBlock, errors.Error].Err(errors.NotFound("no PEM BEGIN marker found"))
     }
     var after_begin str = str_slice(raw, bidx + len(begin_marker), len(raw))
     var dash_end i64 = str_find(after_begin, "-----")
     if dash_end <= 0 {
-        return PemBlock{}, raw, errors.Invalid("malformed PEM BEGIN line")
+        return Result[DecodedBlock, errors.Error].Err(errors.Invalid("malformed PEM BEGIN line"))
     }
     var kind str = str_slice(after_begin, 0, dash_end)
     var rest str = str_slice(after_begin, dash_end + 5, len(after_begin))
     var nl0 i64 = str_find(rest, "\n")
     if nl0 < 0 {
-        return PemBlock{}, raw, errors.Invalid("unterminated PEM BEGIN line")
+        return Result[DecodedBlock, errors.Error].Err(errors.Invalid("unterminated PEM BEGIN line"))
     }
     if len(skip_blank_line(str_slice(rest, 0, nl0))) > 0 {
-        return PemBlock{}, raw, errors.Invalid("text after the PEM BEGIN marker")
+        return Result[DecodedBlock, errors.Error].Err(errors.Invalid("text after the PEM BEGIN marker"))
     }
     rest = str_slice(rest, nl0 + 1, len(rest))
 
     var end_marker str = "-----END " + kind + "-----"
     var eidx i64 = str_find(rest, end_marker)
     if eidx < 0 {
-        return PemBlock{}, raw, errors.Invalid("missing PEM END marker for " + kind)
+        return Result[DecodedBlock, errors.Error].Err(errors.Invalid("missing PEM END marker for " + kind))
     }
     var body str = str_slice(rest, 0, eidx)
     var tail str = skip_blank_line(str_slice(rest, eidx + len(end_marker), len(rest)))
@@ -165,28 +170,25 @@ func DecodeBlock(raw str) (PemBlock, str, errors.Error) {
         append_str(mut b64, line)
     }
     if len(b64) > 9223372036854775807 {
-        return PemBlock{}, raw, errors.Overflow("PEM base64 payload too large")
+        return Result[DecodedBlock, errors.Error].Err(errors.Overflow("PEM base64 payload too large"))
     }
     dec, ok := base64.Decode(bytes_to_str(b64))
     if !ok {
-        return PemBlock{}, raw, errors.Invalid("invalid base64 payload in PEM block")
+        return Result[DecodedBlock, errors.Error].Err(errors.Invalid("invalid base64 payload in PEM block"))
     }
-    return PemBlock{Kind: kind, Headers: hdrs, Data: dec}, tail, errors.OK()
+    return Result[DecodedBlock, errors.Error].Ok(DecodedBlock{Block: PemBlock{Kind: kind, Headers: hdrs, Data: dec}, Rest: tail})
 }
 
-func DecodeAll(raw str) ([]PemBlock, errors.Error) {
+func DecodeAll(raw str) Result[[]PemBlock, errors.Error] {
     var out []PemBlock = make([]PemBlock, 0)
     var rem str = raw
     for len(rem) <= 9223372036854775807 {
         if str_find(rem, "-----BEGIN ") < 0 {
             break
         }
-        blk, next, err := DecodeBlock(rem)
-        if errors.IsErr(err) {
-            return out, err
-        }
-        push(mut out, blk)
-        rem = next
+        db := DecodeBlock(rem)?
+        push(mut out, db.Block)
+        rem = db.Rest
     }
-    return out, errors.OK()
+    return Result[[]PemBlock, errors.Error].Ok(out)
 }

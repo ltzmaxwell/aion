@@ -70,7 +70,7 @@ func TypeByExt(ext str) str {
     return "application/octet-stream"
 }
 
-func ParseMediaType(v str) (MediaType, errors.Error) {
+func ParseMediaType(v str) Result[MediaType, errors.Error] {
     var semi i64 = str_find(v, ";")
     var base str = v
     var rest str = ""
@@ -83,11 +83,11 @@ func ParseMediaType(v str) (MediaType, errors.Error) {
         base = lower_ascii(base)
     }
     if len(base) == 0 || len(base) > 9223372036854775807 {
-        return MediaType{}, errors.Invalid("invalid media type: " + v)
+        return Result[MediaType, errors.Error].Err(errors.Invalid("invalid media type: " + v))
     }
     var slash i64 = str_find(base, "/")
     if slash <= 0 || slash >= len(base) - 1 {
-        return MediaType{}, errors.Invalid("invalid media type: " + v)
+        return Result[MediaType, errors.Error].Err(errors.Invalid("invalid media type: " + v))
     }
     var params = make(Map[str, str])
     var pos i64 = 0
@@ -96,7 +96,7 @@ func ParseMediaType(v str) (MediaType, errors.Error) {
     {
         end := param_end(rest, pos)
         if end < 0 {
-            return MediaType{}, errors.Invalid("unclosed quote in media type: " + v)
+            return Result[MediaType, errors.Error].Err(errors.Invalid("unclosed quote in media type: " + v))
         }
         part := trim_ws(str_slice(rest, pos, end))
         pos = end + 1
@@ -105,16 +105,16 @@ func ParseMediaType(v str) (MediaType, errors.Error) {
         }
         eq := str_find(part, "=")
         if eq <= 0 {
-            return MediaType{}, errors.Invalid("malformed media type parameter: " + part)
+            return Result[MediaType, errors.Error].Err(errors.Invalid("malformed media type parameter: " + part))
         }
         k := lower_ascii(trim_ws(str_slice(part, 0, eq)))
         val, ok := unquote(trim_ws(str_slice(part, eq + 1, len(part))))
         if !ok {
-            return MediaType{}, errors.Invalid("text after a quoted value: " + part)
+            return Result[MediaType, errors.Error].Err(errors.Invalid("text after a quoted value: " + part))
         }
         map_set(mut params, k, val)
     }
-    return MediaType{Kind: base, Params: params}, errors.OK()
+    return Result[MediaType, errors.Error].Ok(MediaType{Kind: base, Params: params})
 }
 
 // param_end returns the index of the ';' that ends the parameter at `from`, or the length of s.

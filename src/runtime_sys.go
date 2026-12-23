@@ -3,6 +3,7 @@ package main
 // Zero-GC Perceus RC runtime for AionStr and dynamic slices ([]u8, []i64, []f32, []str).
 const aionCSysRuntime = `
 static inline int aion_rc_dec_check(void* ptr) {
+    AION_STAT_INC(aion_stat_rc_decs);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
     if (--h->rc == 0) {
@@ -20,6 +21,7 @@ static inline int aion_rc_dec_check(void* ptr) {
 }
 
 static inline void aion_rc_free_header(void* ptr) {
+    AION_STAT_INC(aion_stat_rc_frees);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
     aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
     if (h->arena != NULL) {
@@ -105,8 +107,22 @@ static AionStr aion_str_slice(AionStr s, int64_t lo, int64_t hi) {
 static int64_t aion_str_find(AionStr s, AionStr sub) {
     if (sub.len == 0) return 0;
     if (sub.len > s.len) return -1;
-    for (int64_t i = 0; i <= s.len - sub.len; i++) {
-        if (memcmp(s.data + i, sub.data, (size_t)sub.len) == 0) return i;
+    unsigned char first = (unsigned char)sub.data[0];
+    if (sub.len == 1) {
+        const void* p = memchr(s.data, (int)first, (size_t)s.len);
+        return p != NULL ? (int64_t)((const char*)p - s.data) : -1;
+    }
+    const char* cur = s.data;
+    int64_t rem = s.len - sub.len + 1;
+    size_t tail = (size_t)(sub.len - 1);
+    while (rem > 0) {
+        const char* p = (const char*)memchr(cur, (int)first, (size_t)rem);
+        if (p == NULL) return -1;
+        if (memcmp(p + 1, sub.data + 1, tail) == 0) {
+            return (int64_t)(p - s.data);
+        }
+        rem -= (int64_t)(p - cur) + 1;
+        cur = p + 1;
     }
     return -1;
 }
@@ -196,8 +212,7 @@ static inline NAME NAME##_cow(NAME* sp) { \
     *sp = r; \
     return r; \
 } \
-static int64_t NAME##_push(NAME s, T val) { \
-    if (AION_UNLIKELY(s == NULL)) aion_fail(AION_MSG_PUSH_NIL_SLICE); \
+static AION_NOINLINE_COLD void NAME##_grow(NAME s) { \
     if (s->cap < 0) { \
         if (s->len > INT64_MAX / 2) aion_fail("slice growth overflow"); \
         int64_t new_cap = s->len > 0 ? s->len * 2 : 4; \
@@ -209,7 +224,7 @@ static int64_t NAME##_push(NAME s, T val) { \
         aion_mem_track_sub(-s->cap); \
         s->data = nd; \
         s->cap = new_cap; \
-    } else if (s->len >= s->cap) { \
+    } else { \
         int64_t old_cap = s->cap; \
         if (old_cap > INT64_MAX / 2) aion_fail("slice growth overflow"); \
         int64_t new_cap = old_cap > 0 ? old_cap * 2 : 4; \
@@ -219,6 +234,10 @@ static int64_t NAME##_push(NAME s, T val) { \
         s->data = (T*)aion_xrealloc(s->data, new_bytes); \
         s->cap = new_cap; \
     } \
+} \
+static inline int64_t NAME##_push(NAME s, T val) { \
+    if (AION_UNLIKELY(s == NULL)) aion_fail(AION_MSG_PUSH_NIL_SLICE); \
+    if (AION_UNLIKELY(s->cap < 0 || s->len >= s->cap)) NAME##_grow(s); \
     { T _e = val; (void)_e; INC_ELEM; } \
     s->data[s->len++] = val; \
     return s->len; \

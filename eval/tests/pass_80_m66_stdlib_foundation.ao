@@ -13,9 +13,10 @@ func main(os OS) i64 {
     // 1. std/errors + std/io + std/bytes composition
     var src = io.NewStringReader("Hello 世 😀!")
     var buf = bytes.NewBuffer(make([]u8, 0))
-    copied, err := io.Copy(buf, src)
-    assert(errors.IsOK(err), "io.Copy ok")
-    assert(copied == 15, "copied 15 UTF-8 bytes")
+    match io.Copy(buf, src) {
+        Ok(copied) => { assert(copied == 15, "copied 15 UTF-8 bytes") }
+        Err(_) => { assert(false, "io.Copy ok") }
+    }
 
     // 2. std/utf8 over std/bytes output
     raw := buf.Bytes()

@@ -1,0 +1,153 @@
+package main
+
+import "std/bufio"
+import "std/bytes"
+import "std/compress"
+import "std/encoding/csv"
+import "std/encoding/json"
+import "std/encoding/pem"
+import "std/errors"
+import "std/exec"
+import "std/flag"
+import "std/fs"
+import "std/io"
+import "std/mime"
+import "std/net"
+import "std/path"
+import "std/regexp"
+import "std/template"
+import "std/tls"
+import "std/toml"
+import "std/url"
+
+// M84 Integration Gate: exercises all 18 converged `Result[T, errors.Error]` stdlib packages
+// end-to-end under `--strict-caps` with idiomatic `?`, `defer`, `io.Closer`, and 0 RC leaks.
+
+func close_any(c io.Closer) Result[Unit, errors.Error] {
+    c.Close()?
+    return Result[Unit, errors.Error].Ok(Unit{})
+}
+
+func run_m84_pipeline(o OS) Result[str, errors.Error] {
+    ex := o.exec()
+
+    // 1. std/flag
+    var fs_flags = flag.NewFlagSet("m84")
+    fs_flags.DefineStr("env", "dev", "environment")
+    var argv []str = make([]str, 0)
+    push(mut argv, "--env=prod")
+    fs_flags.Parse(argv)?
+    assert(fs_flags.GetStr("env") == "prod", "flag parse")
+
+    // 2. std/fs + std/io + defer + io.Closer
+    root := o.dir("/tmp/aion_m84_gate")
+    fs.MkdirAll(root, "work")?
+    sub := fs.Sub(root, "work")?
+    fs.WriteFile(sub, "cfg.toml", "service = \"aion-m84\"\nport = 8443\n")?
+    toml_raw := fs.ReadFile(sub, "cfg.toml")?
+    doc := toml.Parse(toml_raw)?
+    svc := toml.GetStrOr(doc, "service", "")
+    port := toml.GetI64Or(doc, "port", 0)
+    assert(svc == "aion-m84" && port == 8443, "toml parse")
+
+    var wf = fs.Create(sub, "stream.txt")?
+    defer _ = wf.Close()
+    wn := io.WriteString(wf, "alpha\nbeta")?
+    assert(wn == 10, "io.WriteString")
+    wf.Fsync()?
+    close_any(wf)?
+
+    var rf = fs.Open(sub, "stream.txt")?
+    defer _ = rf.Close()
+    all_bytes := io.ReadAll(mut rf)?
+    assert(bytes_to_str(all_bytes) == "alpha\nbeta", "io.ReadAll")
+
+    // 3. std/bufio (including partial-data-before-EOF preservation!) + std/bytes
+    var br = bufio.NewReader(io.NewStringReader("line1\ntail"))
+    pk := br.Peek(5)?
+    assert(bytes_to_str(pk) == "line1", "bufio.Peek")
+    l1 := br.ReadString(u8(10))?
+    l2 := br.ReadString(u8(10))?
+    assert(l1 == "line1\n" && l2 == "tail", "bufio.ReadString preserves trailing data before EOF")
+    match br.ReadString(u8(10)) {
+        Ok(_) => { assert(false, "expected EOF after trailing data") }
+        Err(e) => { assert(errors.IsEOF(e), "EOF on subsequent ReadString") }
+    }
+    var buf = bytes.NewBuffer(make([]u8, 0))
+    buf.WriteByte(u8('A'))?
+    b0 := buf.ReadByte()?
+    assert(b0 == u8('A'), "bytes.ReadByte")
+
+    // 4. std/encoding/json + std/url + std/path + std/regexp + std/mime
+    jv := json.Parse("{\"url\":\"https://aion.land:8443/v1/items?tag=m84\"}")?
+    uv, _ := jv.Get("url")
+    raw_u, _ := uv.AsStr()
+    u := url.Parse(raw_u)?
+    qm := url.ParseQuery(u.RawQuery)?
+    assert(map_get(qm, "tag") == "m84", "url.ParseQuery")
+    hp := net.SplitHostPort(u.HostPort())?
+    assert(hp.Host == "aion.land" && hp.Port == 8443, "net.SplitHostPort HostPort struct")
+    ip := net.ParseIP("10.0.0.42")?
+    cidr := net.ParseCidr("10.0.0.0/24")?
+    assert(net.CidrContains(cidr, ip), "net.ParseCidr")
+
+    assert(path.Match("/v1/*", u.Path)?, "path.Match")
+    re := regexp.Compile("^m[0-9]+$")?
+    assert(re.Match(map_get(qm, "tag")), "regexp.Compile")
+    assert(regexp.MatchStr("aion-[a-z0-9]+", svc)?, "regexp.MatchStr")
+    mt := mime.ParseMediaType("application/json; charset=utf-8")?
+    assert(mt.Kind == "application/json", "mime.ParseMediaType")
+
+    // 5. std/encoding/csv + std/encoding/pem + std/template + std/compress
+    rows := csv.ParseAll("k,v\nm84,ok\n")?
+    assert(len(rows) == 2 && rows[1].Fields[1] == "ok", "csv.ParseAll")
+    pem_txt := pem.EncodeBlock(pem.NewBlock("M84", str_to_bytes("verified")))
+    db := pem.DecodeBlock(pem_txt)?
+    assert(db.Block.Kind == "M84" && bytes_to_str(db.Block.Data) == "verified", "pem.DecodeBlock DecodedBlock struct")
+    var tvars = make(Map[str, str])
+    map_set(mut tvars, "svc", svc)
+    rendered := template.RenderHTML("<b>{{svc}}</b>", tvars)?
+    assert(rendered == "<b>aion-m84</b>", "template.RenderHTML")
+
+    gz := compress.GzipCompress(str_to_bytes(rendered))
+    ungz := compress.GzipDecompress(gz)?
+    assert(bytes_to_str(ungz) == rendered, "compress.GzipDecompress")
+
+    // 5b. std/tls (Result-returning TLSClientStart + fail-closed error path)
+    var r32 []u8 = o.csprng_bytes(32)
+    var xseed []u8 = o.csprng_bytes(32)
+    var tcfg = tls.TlsClientConfig{ServerName: "aion.land", TrustedRootPub: r32}
+    cs := tls.TLSClientStart(tcfg, r32, xseed)?
+    assert(len(cs.Record) > 0, "tls.TLSClientStart ClientStartResult struct")
+    var bad_cfg = tls.TlsClientConfig{ServerName: "aion.land", TrustedRootPub: make([]u8, 0)}
+    match tls.TLSClientStart(bad_cfg, r32, xseed) {
+        Ok(_) => { assert(false, "expected fail-closed TLS error for empty root key") }
+        Err(te) => { assert(errors.IsErr(te), "tls fail-closed Err") }
+    }
+
+    // 6. std/exec
+    var args []str = make([]str, 0)
+    push(mut args, "-n")
+    push(mut args, "M84_OK")
+    out_s := exec.RunOutput(ex, "/bin/echo", args)?
+
+    // Cleanup temp files
+    fs.Remove(sub, "cfg.toml")?
+    fs.Remove(sub, "stream.txt")?
+    fs.Remove(root, "work")?
+    return Result[str, errors.Error].Ok(out_s + ":" + svc)
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    match run_m84_pipeline(o) {
+        Ok(msg) => {
+            _ = out.println(msg)
+            return 0
+        }
+        Err(e) => {
+            _ = out.println("M84_ERR:" + e.Error())
+            return 1
+        }
+    }
+}

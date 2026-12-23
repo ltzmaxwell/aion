@@ -59,45 +59,45 @@ func ip_hex_digit(v i64) u8
     return u8(87 + v)
 }
 
-func ParseIpv4(s str) (IpAddr, errors.Error) {
+func ParseIpv4(s str) Result[IpAddr, errors.Error] {
     var octs []u8 = make([]u8, 4)
     var n i64 = len(s)
     var pos i64 = 0
     var part i64 = 0
     for part < 4 {
         if pos >= n {
-            return IpAddr{}, errors.Invalid("short ipv4: " + s)
+            return Result[IpAddr, errors.Error].Err(errors.Invalid("short ipv4: " + s))
         }
         var start i64 = pos
         var val i64 = 0
         for pos < n && str_byte(s, pos) != 46 {
             var b i64 = str_byte(s, pos)
             if b < 48 || b > 57 {
-                return IpAddr{}, errors.Invalid("invalid ipv4 digit: " + s)
+                return Result[IpAddr, errors.Error].Err(errors.Invalid("invalid ipv4 digit: " + s))
             }
             val = val * 10 + (b - 48)
             if val > 255 {
-                return IpAddr{}, errors.Invalid("ipv4 octet overflow: " + s)
+                return Result[IpAddr, errors.Error].Err(errors.Invalid("ipv4 octet overflow: " + s))
             }
             pos++
         }
         var dlen i64 = pos - start
         if dlen == 0 || (dlen > 1 && str_byte(s, start) == 48) {
-            return IpAddr{}, errors.Invalid("invalid ipv4 octet: " + s)
+            return Result[IpAddr, errors.Error].Err(errors.Invalid("invalid ipv4 octet: " + s))
         }
         octs[part] = u8(val)
         part++
         if part < 4 {
             if pos >= n || str_byte(s, pos) != 46 {
-                return IpAddr{}, errors.Invalid("expected '.' in ipv4: " + s)
+                return Result[IpAddr, errors.Error].Err(errors.Invalid("expected '.' in ipv4: " + s))
             }
             pos++
         }
     }
     if pos != n {
-        return IpAddr{}, errors.Invalid("trailing chars in ipv4: " + s)
+        return Result[IpAddr, errors.Error].Err(errors.Invalid("trailing chars in ipv4: " + s))
     }
-    return IpAddr{IsV6: false, Octs: octs}, errors.OK()
+    return Result[IpAddr, errors.Error].Ok(IpAddr{IsV6: false, Octs: octs})
 }
 
 func parse_hextet(s str, start i64, end i64) (i64, bool) {
@@ -118,10 +118,10 @@ func parse_hextet(s str, start i64, end i64) (i64, bool) {
     return val, true
 }
 
-func ParseIpv6(s str) (IpAddr, errors.Error) {
+func ParseIpv6(s str) Result[IpAddr, errors.Error] {
     var n i64 = len(s)
     if n < 2 {
-        return IpAddr{}, errors.Invalid("short ipv6: " + s)
+        return Result[IpAddr, errors.Error].Err(errors.Invalid("short ipv6: " + s))
     }
     var left []i64 = make([]i64, 0)
     var right []i64 = make([]i64, 0)
@@ -129,7 +129,7 @@ func ParseIpv6(s str) (IpAddr, errors.Error) {
     var pos i64 = 0
     if str_byte(s, 0) == 58 {
         if str_byte(s, 1) != 58 {
-            return IpAddr{}, errors.Invalid("leading single colon in ipv6: " + s)
+            return Result[IpAddr, errors.Error].Err(errors.Invalid("leading single colon in ipv6: " + s))
         }
         saw_dbl = true
         pos = 2
@@ -145,24 +145,30 @@ func ParseIpv6(s str) (IpAddr, errors.Error) {
         }
         // The last 32 bits may be written as an IPv4 address: ::ffff:1.2.3.4.
         if dotted {
-            v4, verr := ParseIpv4(str_slice(s, start, pos))
-            if errors.IsErr(verr) || pos != n {
-                return IpAddr{}, errors.Invalid("invalid ipv4 part in ipv6: " + s)
+            if pos != n {
+                return Result[IpAddr, errors.Error].Err(errors.Invalid("invalid ipv4 part in ipv6: " + s))
             }
-            hi := i64(v4.Octs[0]) * 256 + i64(v4.Octs[1])
-            lo := i64(v4.Octs[2]) * 256 + i64(v4.Octs[3])
-            if saw_dbl {
-                push(mut right, hi)
-                push(mut right, lo)
-            } else {
-                push(mut left, hi)
-                push(mut left, lo)
+            match ParseIpv4(str_slice(s, start, pos)) {
+                Ok(v4) => {
+                    hi := i64(v4.Octs[0]) * 256 + i64(v4.Octs[1])
+                    lo := i64(v4.Octs[2]) * 256 + i64(v4.Octs[3])
+                    if saw_dbl {
+                        push(mut right, hi)
+                        push(mut right, lo)
+                    } else {
+                        push(mut left, hi)
+                        push(mut left, lo)
+                    }
+                }
+                Err(_) => {
+                    return Result[IpAddr, errors.Error].Err(errors.Invalid("invalid ipv4 part in ipv6: " + s))
+                }
             }
             break
         }
         hv, ok := parse_hextet(s, start, pos)
         if !ok {
-            return IpAddr{}, errors.Invalid("invalid ipv6 hextet: " + s)
+            return Result[IpAddr, errors.Error].Err(errors.Invalid("invalid ipv6 hextet: " + s))
         }
         if saw_dbl {
             push(mut right, hv)
@@ -175,25 +181,25 @@ func ParseIpv6(s str) (IpAddr, errors.Error) {
         // str_byte(s, pos) == ':'
         if pos + 1 < n && str_byte(s, pos + 1) == 58 {
             if saw_dbl {
-                return IpAddr{}, errors.Invalid("multiple '::' in ipv6: " + s)
+                return Result[IpAddr, errors.Error].Err(errors.Invalid("multiple '::' in ipv6: " + s))
             }
             saw_dbl = true
             pos = pos + 2
         } else {
             pos++
             if pos == n {
-                return IpAddr{}, errors.Invalid("trailing single colon in ipv6: " + s)
+                return Result[IpAddr, errors.Error].Err(errors.Invalid("trailing single colon in ipv6: " + s))
             }
         }
     }
     var total i64 = len(left) + len(right)
     if saw_dbl {
         if total > 7 {
-            return IpAddr{}, errors.Invalid("too many ipv6 groups: " + s)
+            return Result[IpAddr, errors.Error].Err(errors.Invalid("too many ipv6 groups: " + s))
         }
     } else {
         if total != 8 {
-            return IpAddr{}, errors.Invalid("expected 8 ipv6 groups: " + s)
+            return Result[IpAddr, errors.Error].Err(errors.Invalid("expected 8 ipv6 groups: " + s))
         }
     }
     var groups []i64 = make([]i64, 8)
@@ -216,10 +222,10 @@ func ParseIpv6(s str) (IpAddr, errors.Error) {
         octs[g * 2 + 1] = u8(gv & 255)
         g++
     }
-    return IpAddr{IsV6: true, Octs: octs}, errors.OK()
+    return Result[IpAddr, errors.Error].Ok(IpAddr{IsV6: true, Octs: octs})
 }
 
-func ParseIP(s str) (IpAddr, errors.Error) {
+func ParseIP(s str) Result[IpAddr, errors.Error] {
     if str_find(s, ":") >= 0 {
         return ParseIpv6(s)
     }
@@ -347,34 +353,31 @@ func IPIsPrivate(ip IpAddr) bool {
     return (i64(ip.Octs[0]) & 254) == 252
 }
 
-func ParseCidr(s str) (Cidr, errors.Error) {
+func ParseCidr(s str) Result[Cidr, errors.Error] {
     var slash i64 = str_find(s, "/")
     if slash <= 0 || slash + 1 >= len(s) {
-        return Cidr{}, errors.Invalid("invalid cidr: " + s)
+        return Result[Cidr, errors.Error].Err(errors.Invalid("invalid cidr: " + s))
     }
     ip_str := str_slice(s, 0, slash)
     p_str := str_slice(s, slash + 1, len(s))
-    ip, err := ParseIP(ip_str)
-    if errors.IsErr(err) {
-        return Cidr{}, err
-    }
+    ip := ParseIP(ip_str)?
     var plen i64 = 0
     var i i64 = 0
     for i < len(p_str) {
         var b i64 = str_byte(p_str, i)
         if b < 48 || b > 57 {
-            return Cidr{}, errors.Invalid("invalid cidr prefix: " + s)
+            return Result[Cidr, errors.Error].Err(errors.Invalid("invalid cidr prefix: " + s))
         }
         plen = plen * 10 + (b - 48)
         if plen > 128 {
-            return Cidr{}, errors.Invalid("cidr prefix overflow: " + s)
+            return Result[Cidr, errors.Error].Err(errors.Invalid("cidr prefix overflow: " + s))
         }
         i++
     }
     if !valid_cidr_prefix(ip.IsV6, plen) {
-        return Cidr{}, errors.Invalid("cidr prefix out of range: " + s)
+        return Result[Cidr, errors.Error].Err(errors.Invalid("cidr prefix out of range: " + s))
     }
-    return Cidr{Network: ip, PrefixLen: plen}, errors.OK()
+    return Result[Cidr, errors.Error].Ok(Cidr{Network: ip, PrefixLen: plen})
 }
 
 func CidrContains(c Cidr, ip IpAddr) bool {

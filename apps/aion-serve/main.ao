@@ -396,41 +396,45 @@ func run_openai_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 						var seed i64 = 42
 						var want_stream bool = false
 						var want_json bool = false
-						jv, jerr := json.Parse(body)
-						if jerr.Code == 0 && jv.IsObject() {
-							pv, okp := jv.Get("prompt")
-							if okp {
-								ps, okps := pv.AsStr()
-								if okps { prompt_s = ps }
-							}
-							mv, okm := jv.Get("max_tokens")
-							if okm {
-								mi, okmi := mv.AsI64()
-								if okmi && mi > 0 && mi <= 64 { max_toks = mi }
-							}
-							sv, oks := jv.Get("seed")
-							if oks {
-								si, oksi := sv.AsI64()
-								if oksi { seed = si }
-							}
-							stv, okst := jv.Get("stream")
-							if okst {
-								sb, oksb := stv.AsBool()
-								if oksb { want_stream = sb }
-							}
-							jmv, okjm := jv.Get("json_mode")
-							if okjm {
-								jb_flag, okjbf := jmv.AsBool()
-								if okjbf { want_json = jb_flag }
-							}
-							rfv, okrf := jv.Get("response_format")
-							if okrf && rfv.IsObject() {
-								rtv, okrt := rfv.Get("type")
-								if okrt {
-									rts, okrts := rtv.AsStr()
-									if okrts && rts == "json_object" { want_json = true }
+						match json.Parse(body) {
+							Ok(jv) => {
+								if jv.IsObject() {
+									pv, okp := jv.Get("prompt")
+									if okp {
+										ps, okps := pv.AsStr()
+										if okps { prompt_s = ps }
+									}
+									mv, okm := jv.Get("max_tokens")
+									if okm {
+										mi, okmi := mv.AsI64()
+										if okmi && mi > 0 && mi <= 64 { max_toks = mi }
+									}
+									sv, oks := jv.Get("seed")
+									if oks {
+										si, oksi := sv.AsI64()
+										if oksi { seed = si }
+									}
+									stv, okst := jv.Get("stream")
+									if okst {
+										sb, oksb := stv.AsBool()
+										if oksb { want_stream = sb }
+									}
+									jmv, okjm := jv.Get("json_mode")
+									if okjm {
+										jb_flag, okjbf := jmv.AsBool()
+										if okjbf { want_json = jb_flag }
+									}
+									rfv, okrf := jv.Get("response_format")
+									if okrf && rfv.IsObject() {
+										rtv, okrt := rfv.Get("type")
+										if okrt {
+											rts, okrts := rtv.AsStr()
+											if okrts && rts == "json_object" { want_json = true }
+										}
+									}
 								}
 							}
+							Err(_) => {}
 						}
 						pids := llm.BpeEncode(tok, prompt_s)
 						// Clamp token ids into model vocab
@@ -820,12 +824,16 @@ func run_bench_gguf(io IO, dir Dir, gpu GPU, clk Clock) i64 {
 		64,
 	)
 	dt_json := clk.now_ms() - t_json
-	_, jerr := json.Parse(json_out)
-	_ = io.println("BENCH_JSON valid=" + i64_to_str(jerr.Code) + " ms=" + i64_to_str(dt_json) + " output=" + json_out)
+	var jcode i64 = 0
+	match json.Parse(json_out) {
+		Ok(_) => { jcode = 0 }
+		Err(e) => { jcode = e.Code }
+	}
+	_ = io.println("BENCH_JSON valid=" + i64_to_str(jcode) + " ms=" + i64_to_str(dt_json) + " output=" + json_out)
 
 	llm.RadixClear(mut rcache, mut kv)
 	_ = io.println("BENCH_KV_CONSERVED free_kv=" + i64_to_str(llm.KvFreeBlocks(kv)) + "/48")
-	if m2 <= 0 || jerr.Code != 0 || llm.KvFreeBlocks(kv) != 48 {
+	if m2 <= 0 || jcode != 0 || llm.KvFreeBlocks(kv) != 48 {
 		_ = io.println("ERROR: bench-gguf verification failed!")
 		return 1
 	}
@@ -905,33 +913,37 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 					var oev str = "Official release notes confirmed and launched Aion.land Verifiable AI Judge v1."
 					var ocheat i64 = 0
 					var olayer i64 = 14
-					jv, jerr := json.Parse(body)
-					if jerr.Code == 0 && jv.IsObject() {
-						qv, okq := jv.Get("question")
-						if okq {
-							qs, okqs := qv.AsStr()
-							if okqs && len(qs) > 0 { oq = qs }
+					match json.Parse(body) {
+						Ok(jv) => {
+							if jv.IsObject() {
+								qv, okq := jv.Get("question")
+								if okq {
+									qs, okqs := qv.AsStr()
+									if okqs && len(qs) > 0 { oq = qs }
+								}
+								rv, okr := jv.Get("rubric")
+								if okr {
+									rs, okrs := rv.AsStr()
+									if okrs { orub = rs }
+								}
+								ev, oke := jv.Get("evidence")
+								if oke {
+									es, okes := ev.AsStr()
+									if okes && len(es) > 0 { oev = es }
+								}
+								cv, okc := jv.Get("cheat")
+								if okc {
+									ci, okci := cv.AsI64()
+									if okci { ocheat = ci }
+								}
+								lv, okl := jv.Get("tamper_layer")
+								if okl {
+									li, okli := lv.AsI64()
+									if okli { olayer = li }
+								}
+							}
 						}
-						rv, okr := jv.Get("rubric")
-						if okr {
-							rs, okrs := rv.AsStr()
-							if okrs { orub = rs }
-						}
-						ev, oke := jv.Get("evidence")
-						if oke {
-							es, okes := ev.AsStr()
-							if okes && len(es) > 0 { oev = es }
-						}
-						cv, okc := jv.Get("cheat")
-						if okc {
-							ci, okci := cv.AsI64()
-							if okci { ocheat = ci }
-						}
-						lv, okl := jv.Get("tamper_layer")
-						if okl {
-							li, okli := lv.AsI64()
-							if okli { olayer = li }
-						}
+						Err(_) => {}
 					}
 					prev_det := gpu.set_deterministic(1)
 					res := llm.RunQwen3VerifiableJudgeCached(
@@ -948,65 +960,69 @@ func run_gguf_chat_server(io IO, dir Dir, gpu GPU, net Net, clk Clock) i64 {
 					var max_toks i64 = 48
 					var want_stream bool = false
 					var want_json bool = false
-					jv, jerr := json.Parse(body)
-					if jerr.Code == 0 && jv.IsObject() {
-						sv, oks := jv.Get("system")
-						if oks {
-							ss, okss := sv.AsStr()
-							if okss && len(ss) > 0 { sys_s = ss }
-						}
-						pv, okp := jv.Get("prompt")
-						if okp {
-							ps, okps := pv.AsStr()
-							if okps && len(ps) > 0 { usr_s = ps }
-						}
-						// Support standard OpenAI multi-turn `messages: [{role, content}, ...]` array
-						mv, okm := jv.Get("messages")
-						if okm && mv.IsArray() {
-							var mi i64 = 0
-							for mi < mv.Count() {
-								ev, oke := mv.At(mi)
-								if oke && ev.IsObject() {
-									rv, okr := ev.Get("role")
-									cv, okc := ev.Get("content")
-									if okr && okc {
-										rs, _ := rv.AsStr()
-										cs, _ := cv.AsStr()
-										if rs == "system" {
-											sys_s = cs
-										} else if (rs == "user" || rs == "assistant") && len(cs) > 0 {
-											push(mut hist_roles, rs)
-											push(mut hist_contents, cs)
-											if rs == "user" { usr_s = cs }
+					match json.Parse(body) {
+						Ok(jv) => {
+							if jv.IsObject() {
+								sv, oks := jv.Get("system")
+								if oks {
+									ss, okss := sv.AsStr()
+									if okss && len(ss) > 0 { sys_s = ss }
+								}
+								pv, okp := jv.Get("prompt")
+								if okp {
+									ps, okps := pv.AsStr()
+									if okps && len(ps) > 0 { usr_s = ps }
+								}
+								// Support standard OpenAI multi-turn `messages: [{role, content}, ...]` array
+								mv, okm := jv.Get("messages")
+								if okm && mv.IsArray() {
+									var mi i64 = 0
+									for mi < mv.Count() {
+										ev, oke := mv.At(mi)
+										if oke && ev.IsObject() {
+											rv, okr := ev.Get("role")
+											cv, okc := ev.Get("content")
+											if okr && okc {
+												rs, _ := rv.AsStr()
+												cs, _ := cv.AsStr()
+												if rs == "system" {
+													sys_s = cs
+												} else if (rs == "user" || rs == "assistant") && len(cs) > 0 {
+													push(mut hist_roles, rs)
+													push(mut hist_contents, cs)
+													if rs == "user" { usr_s = cs }
+												}
+											}
 										}
+										mi++
 									}
 								}
-								mi++
+								mtv, okmt := jv.Get("max_tokens")
+								if okmt {
+									mti, okmti := mtv.AsI64()
+									if okmti && mti > 0 && mti <= 256 { max_toks = mti }
+								}
+								stv, okst := jv.Get("stream")
+								if okst {
+									sb, oksb := stv.AsBool()
+									if oksb { want_stream = sb }
+								}
+								jmv, okjm := jv.Get("json_mode")
+								if okjm {
+									jf, okjf := jmv.AsBool()
+									if okjf { want_json = jf }
+								}
+								rfv, okrf := jv.Get("response_format")
+								if okrf && rfv.IsObject() {
+									rtv, okrt := rfv.Get("type")
+									if okrt {
+										rts, okrts := rtv.AsStr()
+										if okrts && rts == "json_object" { want_json = true }
+									}
+								}
 							}
 						}
-						mtv, okmt := jv.Get("max_tokens")
-						if okmt {
-							mti, okmti := mtv.AsI64()
-							if okmti && mti > 0 && mti <= 256 { max_toks = mti }
-						}
-						stv, okst := jv.Get("stream")
-						if okst {
-							sb, oksb := stv.AsBool()
-							if oksb { want_stream = sb }
-						}
-						jmv, okjm := jv.Get("json_mode")
-						if okjm {
-							jf, okjf := jmv.AsBool()
-							if okjf { want_json = jf }
-						}
-						rfv, okrf := jv.Get("response_format")
-						if okrf && rfv.IsObject() {
-							rtv, okrt := rfv.Get("type")
-							if okrt {
-								rts, okrts := rtv.AsStr()
-								if okrts && rts == "json_object" { want_json = true }
-							}
-						}
+						Err(_) => {}
 					}
 					if want_json {
 						sys_s = sys_s + " Respond ONLY with a valid compact JSON object."

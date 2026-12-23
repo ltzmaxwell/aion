@@ -4,19 +4,28 @@ import "std/errors"
 
 func test_rfc4180_csv_roundtrip() {
     raw := "name,note,score\r\n\"Alice, A.\",\"says \"\"hi\"\"\nline2\",99\r\nBob,,42\r\n"
-    rows, err := ParseAll(raw)
-    assert(errors.IsOK(err), "parse_all ok")
-    assert(len(rows) == 3, "3 rows")
-    assert(len(rows[0].Fields) == 3 && rows[0].Fields[0] == "name", "header")
-    assert(rows[1].Fields[0] == "Alice, A.", "quoted comma")
-    assert(rows[1].Fields[1] == "says \"hi\"\nline2", "escaped quotes + newline")
-    assert(rows[1].Fields[2] == "99", "score 99")
-    assert(rows[2].Fields[0] == "Bob" && rows[2].Fields[1] == "" && rows[2].Fields[2] == "42", "empty field")
+    match ParseAll(raw) {
+        Ok(rows) => {
+            assert(len(rows) == 3, "3 rows")
+            assert(len(rows[0].Fields) == 3 && rows[0].Fields[0] == "name", "header")
+            assert(rows[1].Fields[0] == "Alice, A.", "quoted comma")
+            assert(rows[1].Fields[1] == "says \"hi\"\nline2", "escaped quotes + newline")
+            assert(rows[1].Fields[2] == "99", "score 99")
+            assert(rows[2].Fields[0] == "Bob" && rows[2].Fields[1] == "" && rows[2].Fields[2] == "42", "empty field")
 
-    written := WriteAll(rows)
-    rows2, err2 := ParseAll(written)
-    assert(errors.IsOK(err2) && len(rows2) == 3 && rows2[1].Fields[1] == "says \"hi\"\nline2", "write+parse roundtrip")
+            written := WriteAll(rows)
+            match ParseAll(written) {
+                Ok(rows2) => {
+                    assert(len(rows2) == 3 && rows2[1].Fields[1] == "says \"hi\"\nline2", "write+parse roundtrip")
+                }
+                Err(e) => { assert(false, "write+parse roundtrip: " + e.Msg) }
+            }
+        }
+        Err(e) => { assert(false, "parse_all ok: " + e.Msg) }
+    }
 
-    _, bad := ParseAll("\"unclosed,quote")
-    assert(errors.IsCode(bad, errors.ERR_INVALID), "unclosed quote rejected")
+    match ParseAll("\"unclosed,quote") {
+        Ok(_) => { assert(false, "unclosed quote rejected") }
+        Err(bad) => { assert(errors.IsCode(bad, errors.ERR_INVALID), "unclosed quote rejected") }
+    }
 }

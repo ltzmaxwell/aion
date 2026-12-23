@@ -198,6 +198,7 @@ type VarDeclStmt struct {
 	Ghost     bool // true for `ghost var`/`ghost let`/`ghost x :=` (erased in C)
 	Secret    bool // true for `@secret var`/`@secret let` (static non-interference / taint tracking)
 	OrderTemp bool // true for compiler-hoisted evaluation-order temporaries
+	MoveTemp  bool // true for compiler-generated single-use ownership transfer from an inner-scope temp
 	Name      string
 	Type      *TypeRef
 	Init      Expr
@@ -215,9 +216,10 @@ type ConstDeclStmt struct {
 func (s *ConstDeclStmt) stmtSpan() Span { return s.Span }
 
 type AssignStmt struct {
-	Name  string
-	Value Expr
-	Span  Span
+	Name     string
+	Value    Expr
+	MoveTemp bool // true for compiler-generated single-use ownership transfer from an inner-scope temp
+	Span     Span
 }
 
 func (s *AssignStmt) stmtSpan() Span { return s.Span }
@@ -422,9 +424,10 @@ type MatchArm struct {
 }
 
 type MatchStmt struct {
-	Expr Expr
-	Arms []MatchArm
-	Span Span
+	Expr            Expr
+	Arms            []MatchArm
+	TryContinuation bool // synthetic top-level `?`/`??` lowering: Arms[0] continues enclosing top-level scope, Arms[1] exits
+	Span            Span
 }
 
 func (s *MatchStmt) stmtSpan() Span { return s.Span }
