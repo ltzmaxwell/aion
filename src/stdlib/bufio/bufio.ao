@@ -208,6 +208,10 @@ func (b mut BufReader) ReadBytes(delim u8) Result[[]u8, errors.Error] {
                         if errors.IsEOF(ferr) && len(out) > 0 {
                             return Result[[]u8, errors.Error].Ok(out)
                         }
+                        if len(out) > 0 {
+                            b.buf = out
+                            b.r = 0
+                        }
                         return Result[[]u8, errors.Error].Err(ferr)
                     }
                 }
@@ -457,6 +461,17 @@ func (s mut Scanner) Scan() bool {
             s.done = true
             if !errors.IsEOF(err) {
                 s.err = err
+            }
+            if rd.Buffered() > 0 {
+                var rem []u8 = bytes.SliceRange(rd.buf, rd.r, len(rd.buf))
+                rd.buf = make([]u8, 0)
+                rd.r = 0
+                var end i64 = len(rem)
+                if end > 0 && rem[end - 1] == u8(13) {
+                    end = end - 1
+                }
+                s.tok = bytes.SliceRange(rem, 0, end)
+                return true
             }
             s.tok = make([]u8, 0)
             return false

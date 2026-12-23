@@ -16,6 +16,7 @@ import "std/net"
 import "std/path"
 import "std/regexp"
 import "std/template"
+import "std/tls"
 import "std/toml"
 import "std/url"
 
@@ -111,6 +112,18 @@ func run_m84_pipeline(o OS) Result[str, errors.Error] {
     gz := compress.GzipCompress(str_to_bytes(rendered))
     ungz := compress.GzipDecompress(gz)?
     assert(bytes_to_str(ungz) == rendered, "compress.GzipDecompress")
+
+    // 5b. std/tls (Result-returning TLSClientStart + fail-closed error path)
+    var r32 []u8 = o.csprng_bytes(32)
+    var xseed []u8 = o.csprng_bytes(32)
+    var tcfg = tls.TlsClientConfig{ServerName: "aion.land", TrustedRootPub: r32}
+    cs := tls.TLSClientStart(tcfg, r32, xseed)?
+    assert(len(cs.Record) > 0, "tls.TLSClientStart ClientStartResult struct")
+    var bad_cfg = tls.TlsClientConfig{ServerName: "aion.land", TrustedRootPub: make([]u8, 0)}
+    match tls.TLSClientStart(bad_cfg, r32, xseed) {
+        Ok(_) => { assert(false, "expected fail-closed TLS error for empty root key") }
+        Err(te) => { assert(errors.IsErr(te), "tls fail-closed Err") }
+    }
 
     // 6. std/exec
     var args []str = make([]str, 0)

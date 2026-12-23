@@ -21,6 +21,22 @@ func TestM84StdlibNoLegacyErrorReturns(t *testing.T) {
 	isBareErrorsError := func(tr TypeRef) bool {
 		return tr.Name == "errors.Error" || tr.Name == "Error"
 	}
+	var hasNestedIllegalError func(tr TypeRef) bool
+	hasNestedIllegalError = func(tr TypeRef) bool {
+		if isBareErrorsError(tr) {
+			return true
+		}
+		// Result[T, errors.Error] is the sanctioned carrier; inspect T recursively and forbid errors.Error inside Option/Slice/etc.
+		if tr.Name == "Result" && len(tr.TypeArgs) == 2 {
+			return hasNestedIllegalError(tr.TypeArgs[0])
+		}
+		for _, ta := range tr.TypeArgs {
+			if hasNestedIllegalError(ta) {
+				return true
+			}
+		}
+		return false
+	}
 
 	err := filepath.WalkDir(stdlibRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -50,14 +66,14 @@ func TestM84StdlibNoLegacyErrorReturns(t *testing.T) {
 		checkRet := func(owner string, ret TypeRef, rets []TypeRef) {
 			if len(rets) > 1 {
 				for _, rt := range rets {
-					if isBareErrorsError(rt) {
+					if hasNestedIllegalError(rt) {
 						t.Errorf("%s: %s returns legacy multi-value tuple with %s; must return Result[T, errors.Error]", relSlash, owner, rt.Name)
 					}
 				}
 				return
 			}
-			if isBareErrorsError(ret) {
-				t.Errorf("%s: %s returns bare %s; must return Result[Unit, errors.Error]", relSlash, owner, ret.Name)
+			if hasNestedIllegalError(ret) {
+				t.Errorf("%s: %s returns legacy error carrier %+v; must return Result[T, errors.Error]", relSlash, owner, ret)
 			}
 		}
 
@@ -178,8 +194,10 @@ func main(o OS) i64 {
 	}
 }
 
-// TestM84TryRefWithDeferUnderStrictCaps verifies that `var f = fs.Open(...)?; defer _ = f.Close()`
-// lowers flat at scopeDepth == 1 so `defer` works seamlessly with `?` under `--strict-caps`.
+// TestM84TryRefWithDeferUnderStrictCaps verifies that top-level `?` on non-zeroable types
+// (such as capability `Dir`, `Ref[fs.File]`, slices) preserves top-level scopeDepth == 1 so
+// `defer` can reference BOTH the `?` result itself (`sub`) and subsequent locals (`wf`, `log`,
+// closure-captured bindings) under `--strict-caps` with 0 leaks.
 func TestM84TryRefWithDeferUnderStrictCaps(t *testing.T) {
 	tmpDir := t.TempDir()
 	src := `package main
@@ -188,13 +206,26 @@ import "std/fs"
 import "std/io"
 
 func roundtrip(d Dir) Result[str, errors.Error] {
-    var wf = fs.Create(d, "defer_m84.txt")?
+    fs.MkdirAll(d, "sub")?
+    sub := fs.Sub(d, "sub")?
+    defer _ = fs.Remove(sub, "defer_tmp.txt")
+
+    var log []i64 = make([]i64, 0)
+    defer push(mut log, 42)
+
+    tag := "m84-defer-ok"
+    make_tag := func() str { return tag }
+    defer assert(len(tag) > 0, "closure-captured var stays in scope for defer")
+
+    fs.WriteFile(sub, "defer_tmp.txt", "ephemeral")?
+
+    var wf = fs.Create(sub, "defer_m84.txt")?
     defer _ = wf.Close()
-    _ = io.WriteString(wf, "m84-defer-ok")?
+    _ = io.WriteString(wf, make_tag())?
     wf.Fsync()?
     wf.Close()?
 
-    var rf = fs.Open(d, "defer_m84.txt")?
+    var rf = fs.Open(sub, "defer_m84.txt")?
     defer _ = rf.Close()
     raw := io.ReadAll(mut rf)?
     return Result[str, errors.Error].Ok(bytes_to_str(raw))
@@ -206,6 +237,13 @@ func main(o OS) i64 {
     match roundtrip(d) {
         Ok(s) => {
             assert(s == "m84-defer-ok", "defer roundtrip")
+            // Verify defer fs.Remove(sub, "defer_tmp.txt") actually executed on exit!
+            match fs.Sub(d, "sub") {
+                Ok(sub2) => {
+                    assert(!fs.Exists(sub2, "defer_tmp.txt"), "deferred fs.Remove ran")
+                }
+                Err(_) => { assert(false, "sub exists") }
+            }
             _ = out.println("DEFER_OK:" + s)
             return 0
         }
@@ -222,6 +260,78 @@ func main(o OS) i64 {
 	}
 	if !strings.Contains(out, "DEFER_OK:m84-defer-ok") {
 		t.Fatalf("expected DEFER_OK:m84-defer-ok, got: %q", out)
+	}
+}
+
+// TestM84TryCrossPackagePrivateStructFields verifies that `?` on a Result returning a
+// cross-package struct with private fields does NOT synthesize an illegal struct literal
+// referencing private fields (which would fail re-typecheck with E900_INTERNAL_ERROR).
+func TestM84TryCrossPackagePrivateStructFields(t *testing.T) {
+	dir := t.TempDir()
+	libDir := filepath.Join(dir, "privlib")
+	if err := os.MkdirAll(libDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	libSrc := `package privlib
+import "std/errors"
+
+type Handle struct {
+    id i64
+}
+
+func Open(v i64) Result[Handle, errors.Error] {
+    if v < 0 {
+        return Result[Handle, errors.Error].Err(errors.Invalid("negative id"))
+    }
+    return Result[Handle, errors.Error].Ok(Handle{id: v})
+}
+
+func (h Handle) ID() i64 {
+    return h.id
+}
+`
+	if err := os.WriteFile(filepath.Join(libDir, "privlib.ao"), []byte(libSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainSrc := `package main
+import "std/errors"
+import "./privlib"
+
+func run() Result[i64, errors.Error] {
+    h := privlib.Open(77)?
+    return Result[i64, errors.Error].Ok(h.ID())
+}
+
+func main(o OS) i64 {
+    out := o.io()
+    match run() {
+        Ok(v) => {
+            assert(v == 77, "cross-pkg private field struct through ?")
+            _ = out.println("PRIV_STRUCT_OK")
+            return 0
+        }
+        Err(_) => { return 1 }
+    }
+}
+`
+	mainPath := filepath.Join(dir, "main.ao")
+	if err := os.WriteFile(mainPath, []byte(mainSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	certs, cleanup, d, err := autoProveDeps(mainPath, nil)
+	if err != nil {
+		t.Fatalf("autoProveDeps: %v", err)
+	}
+	if d != nil {
+		t.Fatalf("unexpected diagnostic: %s: %s", d.ErrorCode, d.Message)
+	}
+	t.Cleanup(cleanup)
+	out, runErr, _, _ := compileAndRunConformance(t, mainPath, certs, true, false, "")
+	if runErr != nil {
+		t.Fatalf("compileAndRunConformance: %v\noutput:\n%s", runErr, out)
+	}
+	if !strings.Contains(out, "PRIV_STRUCT_OK") {
+		t.Fatalf("expected PRIV_STRUCT_OK, got: %q", out)
 	}
 }
 
@@ -332,5 +442,8 @@ func main(o OS) i64 {
 	_, diag := runM84Program(t, forgeSrc, true)
 	if diag == nil {
 		t.Fatalf("expected anti-forge error for Result[Dir, errors.Error].Ok(Dir{}), got nil")
+	}
+	if diag.ErrorCode != "E107_CAPABILITY_FORGE" {
+		t.Fatalf("expected E107_CAPABILITY_FORGE, got %s: %s", diag.ErrorCode, diag.Message)
 	}
 }

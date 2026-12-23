@@ -74,3 +74,40 @@ func test_scanner_lines_and_words() {
     assert(len(words) == 4, "4 words")
     assert(words[0] == "aion" && words[1] == "zero" && words[2] == "gc" && words[3] == "stdlib", "words match")
 }
+
+type failingReader struct {
+    chunk []u8
+    sent  bool
+}
+
+func (r mut failingReader) Read(max_bytes i64) io.ReadResult {
+    if !r.sent {
+        r.sent = true
+        return io.ReadResult{Data: r.chunk, Err: errors.OK()}
+    }
+    return io.ReadResult{Data: make([]u8, 0), Err: errors.Timeout("upstream timeout")}
+}
+
+func test_partial_bytes_preserved_on_non_eof_error() {
+    // BufReader.ReadString must restore already-read partial bytes into buffer on non-EOF error.
+    var r1 = new(failingReader{chunk: str_to_bytes("abc"), sent: false})
+    var br = NewReaderSize(r1, 16)
+    match br.ReadString(u8(10)) {
+        Ok(_) => { assert(false, "expected timeout error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_TIMEOUT), "timeout error preserved") }
+    }
+    assert(br.Buffered() == 3, "partial bytes restored into BufReader buffer")
+    var rr = br.Read(16)
+    assert(errors.IsOK(rr.Err) && bytes_to_str(rr.Data) == "abc", "subsequent Read recovers partial bytes")
+
+    // Scanner (SCAN_LINES) must yield partial trailing line AND record the non-EOF error.
+    var r2 = new(failingReader{chunk: str_to_bytes("partial"), sent: false})
+    var sc = NewScanner(r2)
+    assert(sc.Scan(), "scanner yields partial line before timeout")
+    assert(sc.Text() == "partial", "scanner partial line content matches")
+    assert(!sc.Scan(), "scanner stops after error")
+    match sc.ScanErr() {
+        Ok(_) => { assert(false, "scanner must report timeout error") }
+        Err(e) => { assert(errors.IsCode(e, errors.ERR_TIMEOUT), "scanner timeout error preserved") }
+    }
+}

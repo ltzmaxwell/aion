@@ -386,10 +386,26 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
         if bt == 0 {
             // Stored block
             br.align_byte()
-            b0 := br.read_aligned_byte()?
-            b1 := br.read_aligned_byte()?
-            b2 := br.read_aligned_byte()?
-            b3 := br.read_aligned_byte()?
+            var b0 u8 = u8(0)
+            var b1 u8 = u8(0)
+            var b2 u8 = u8(0)
+            var b3 u8 = u8(0)
+            match br.read_aligned_byte() {
+                Ok(v) => { b0 = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+            }
+            match br.read_aligned_byte() {
+                Ok(v) => { b1 = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+            }
+            match br.read_aligned_byte() {
+                Ok(v) => { b2 = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+            }
+            match br.read_aligned_byte() {
+                Ok(v) => { b3 = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated stored block header")) }
+            }
             var slen i64 = i64(b0) | (i64(b1) << 8)
             var nlen i64 = i64(b2) | (i64(b3) << 8)
             if (slen ^ nlen) != 0xFFFF {
@@ -408,9 +424,21 @@ func Inflate(mut br Ref[BitReader]) Result[[]u8, errors.Error] {
             decode_block_huff(mut br, litHt, distHt, mut out)?
         } else {
             // Dynamic Huffman (BTYPE == 2)
-            hlit_raw := br.read_bits(5)?
-            hdist_raw := br.read_bits(5)?
-            hclen_raw := br.read_bits(4)?
+            var hlit_raw i64 = 0
+            var hdist_raw i64 = 0
+            var hclen_raw i64 = 0
+            match br.read_bits(5) {
+                Ok(v) => { hlit_raw = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header")) }
+            }
+            match br.read_bits(5) {
+                Ok(v) => { hdist_raw = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header")) }
+            }
+            match br.read_bits(4) {
+                Ok(v) => { hclen_raw = v }
+                Err(_) => { return Result[[]u8, errors.Error].Err(errors.Invalid("truncated dynamic huffman header")) }
+            }
             var hlit i64 = hlit_raw + 257
             var hdist i64 = hdist_raw + 1
             var hclen i64 = hclen_raw + 4
