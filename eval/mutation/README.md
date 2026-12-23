@@ -46,7 +46,7 @@ nil for the error; drop `return`/`continue`/`break`; swap integer 0 and 1.
 | certs (`cert.go`, `loadUnitTrusted`, GnoSight export) | 110 (1 invalid) | 100 | 24 |
 | sandbox policy (`sandbox.go`, `caps.go`, checker cap rules) | 120 | 115 | 5 |
 | prover + check removal (`prover*.go`, `proof_opt.go`) | 43 (1 invalid) | 28 | 14 |
-| separate checker (`proofcheck/`) | 165, all (1 invalid) | 158 | 6 |
+| separate checker (`proofcheck/`) | 174, all (1 invalid) | 165 | 8 |
 
 The prover again with the judge, 979 different bugs in two samples:
 
@@ -95,7 +95,7 @@ counts kills by tests outside the regex (`TestRandRangeWide`,
 - `proof_opt.go:401` a Map type string never starts with `:`.
 - `proof_opt.go:1115` `collectUnsafeMutVarsWithClosures` has no callers (dead code).
 
-- `proofcheck/num.go:53,58,86` size limits off by one; `num.go:154,167` only refuse more.
+- `proofcheck/num.go:62,67,93` size limits off by one; `num.go:168,181` only refuse more; `num.go:39,102` speed only.
 
 ## Gaps left open (c)
 
