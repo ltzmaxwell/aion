@@ -59,7 +59,7 @@ type argSpec struct {
 	runs          bool
 }
 
-const sourceFlags = "--json --report --stats -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
+const sourceFlags = "--json --report --stats --rc-stats -v --verbose --atomic-rc --strict-caps --proof-opt --no-proof-opt " +
 	"--report-elided -g --debug --dev --release --no-cache --no-auto-certs --target=metal --gnoprove " +
 	"--viper --viper-opt --gnoprove-auto-fold --viper-auto-fold --gnoprove-auto-frame " +
 	"--gnoprove-local --viper-local --viper-daemon --no-viper-daemon --viper-docker " +
@@ -448,6 +448,8 @@ func main() {
 			reportElidedFlag = true
 		case "--stats":
 			showStatsFlag = true
+		case "--rc-stats":
+			rcStatsFlag = true
 		case "-g", "--debug":
 			debugInfoFlag = true
 		case "--dev":
