@@ -26,8 +26,15 @@ const deriveMaxJSONDepth = 64
 // Shared pure-Aion formatting helpers (injected once when any @derive(Debug) or @derive(Json) is used).
 const deriveFmtHelpersSrc = `package _derive
 
-func _aion_drv_quote(s str) str {
-    var out []u8 = make([]u8, 0)
+func _aion_drv_push_str(mut out []u8, s str) {
+    var i i64 = 0
+    while i < len(s) {
+        push(mut out, u8(str_byte(s, i)))
+        i = i + 1
+    }
+}
+
+func _aion_drv_push_quote(mut out []u8, s str) {
     push(mut out, u8(34))
     hex := "0123456789abcdef"
     var i i64 = 0
@@ -69,27 +76,62 @@ func _aion_drv_quote(s str) str {
         i = i + 1
     }
     push(mut out, u8(34))
+}
+
+func _aion_drv_quote(s str) str {
+    var out []u8 = make([]u8, 0)
+    _aion_drv_push_quote(mut out, s)
     return bytes_to_str(out)
 }
 
-func _aion_drv_u64_str(v u64) str {
+func _aion_drv_push_u64(mut out []u8, v u64) {
     if v == u64(0) {
-        return "0"
+        push(mut out, u8(48))
+        return
     }
-    var rev []u8 = make([]u8, 0)
+    start := len(out)
     var cur u64 = v
     while cur > u64(0) {
         d := cur % u64(10)
-        push(mut rev, u8(u64(48) + d))
+        push(mut out, u8(u64(48) + d))
         cur = cur / u64(10)
     }
-    var out []u8 = make([]u8, 0)
-    var i i64 = len(rev)
-    while i > 0 {
-        i = i - 1
-        push(mut out, rev[i])
+    var lo i64 = start
+    var hi i64 = len(out) - 1
+    while lo < hi {
+        tmp := out[lo]
+        out[lo] = out[hi]
+        out[hi] = tmp
+        lo = lo + 1
+        hi = hi - 1
     }
+}
+
+func _aion_drv_push_i64(mut out []u8, v i64) {
+    if v < 0 {
+        push(mut out, u8(45))
+        if v == -9223372036854775807 - 1 {
+            _aion_drv_push_u64(mut out, u64(9223372036854775808))
+            return
+        }
+        _aion_drv_push_u64(mut out, u64(-v))
+        return
+    }
+    _aion_drv_push_u64(mut out, u64(v))
+}
+
+func _aion_drv_u64_str(v u64) str {
+    var out []u8 = make([]u8, 0)
+    _aion_drv_push_u64(mut out, v)
     return bytes_to_str(out)
+}
+
+func _aion_drv_push_f64_json(mut out []u8, v f64) {
+    if f64_is_nan(v) || f64_is_inf(v) {
+        _aion_drv_push_str(mut out, "null")
+        return
+    }
+    _aion_drv_push_str(mut out, f64_to_str(v))
 }
 
 func _aion_drv_f64_json(v f64) str {
@@ -129,13 +171,52 @@ func _aion_json_hex_val(b i64) i64 {
     return -1
 }
 
+func _aion_json_match_key(s str, lo i64, hi i64, target str) bool {
+    if hi - lo != len(target) {
+        return false
+    }
+    var i i64 = 0
+    while i < len(target) {
+        if str_byte(s, lo + i) != str_byte(target, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
 func _aion_json_parse_str(s str, mut pos i64) Result[str, str] {
     pos = _aion_json_skip_ws(s, pos)
     if pos >= len(s) || str_byte(s, pos) != 34 {
         return Result[str, str].Err("expected json string")
     }
     pos = pos + 1
+    start := pos
+    // Fast path: unescaped string slices directly without building a []u8 buffer.
+    while pos < len(s) {
+        b := str_byte(s, pos)
+        if b == 34 {
+            end := pos
+            pos = pos + 1
+            return Result[str, str].Ok(str_slice(s, start, end))
+        }
+        if b < 32 {
+            return Result[str, str].Err("unescaped control character in json string")
+        }
+        if b == 92 {
+            break
+        }
+        pos = pos + 1
+    }
+    if pos >= len(s) {
+        return Result[str, str].Err("unterminated json string")
+    }
     var out []u8 = make([]u8, 0)
+    var k i64 = start
+    while k < pos {
+        push(mut out, u8(str_byte(s, k)))
+        k = k + 1
+    }
     while pos < len(s) {
         b := str_byte(s, pos)
         if b == 34 {
@@ -398,11 +479,11 @@ func _aion_json_parse_f64(s str, mut pos i64) Result[f64, str] {
 
 func _aion_json_parse_bool(s str, mut pos i64) Result[bool, str] {
     pos = _aion_json_skip_ws(s, pos)
-    if pos + 4 <= len(s) && str_slice(s, pos, pos + 4) == "true" {
+    if pos + 4 <= len(s) && str_byte(s, pos) == 116 && str_byte(s, pos + 1) == 114 && str_byte(s, pos + 2) == 117 && str_byte(s, pos + 3) == 101 {
         pos = pos + 4
         return Result[bool, str].Ok(true)
     }
-    if pos + 5 <= len(s) && str_slice(s, pos, pos + 5) == "false" {
+    if pos + 5 <= len(s) && str_byte(s, pos) == 102 && str_byte(s, pos + 1) == 97 && str_byte(s, pos + 2) == 108 && str_byte(s, pos + 3) == 115 && str_byte(s, pos + 4) == 101 {
         pos = pos + 5
         return Result[bool, str].Ok(false)
     }
@@ -411,7 +492,7 @@ func _aion_json_parse_bool(s str, mut pos i64) Result[bool, str] {
 
 func _aion_json_parse_null(s str, mut pos i64) Result[Unit, str] {
     pos = _aion_json_skip_ws(s, pos)
-    if pos + 4 <= len(s) && str_slice(s, pos, pos + 4) == "null" {
+    if pos + 4 <= len(s) && str_byte(s, pos) == 110 && str_byte(s, pos + 1) == 117 && str_byte(s, pos + 2) == 108 && str_byte(s, pos + 3) == 108 {
         pos = pos + 4
         return Result[Unit, str].Ok(Unit{})
     }
@@ -1051,23 +1132,21 @@ func (de *deriveExpander) expandEnumDebug(ed *EnumDecl, file string) *Diagnostic
 }
 
 func (de *deriveExpander) jsonEncodeStmts(valExpr string, ty TypeRef, outVar string, file string, sp Span, ownerName, fieldName string, indent string) (string, *Diagnostic) {
+	de.needFmt = true
 	switch ty.Name {
 	case "i8", "i16", "i32", "i64":
-		return fmt.Sprintf("%s%s = %s + i64_to_str(i64(%s))\n", indent, outVar, outVar, valExpr), nil
+		return fmt.Sprintf("%s_aion_drv_push_i64(mut %s, i64(%s))\n", indent, outVar, valExpr), nil
 	case "u8", "u16", "u32", "u64":
-		de.needFmt = true
-		return fmt.Sprintf("%s%s = %s + _aion_drv_u64_str(u64(%s))\n", indent, outVar, outVar, valExpr), nil
+		return fmt.Sprintf("%s_aion_drv_push_u64(mut %s, u64(%s))\n", indent, outVar, valExpr), nil
 	case "f32", "f64":
-		de.needFmt = true
-		return fmt.Sprintf("%s%s = %s + _aion_drv_f64_json(f64(%s))\n", indent, outVar, outVar, valExpr), nil
+		return fmt.Sprintf("%s_aion_drv_push_f64_json(mut %s, f64(%s))\n", indent, outVar, valExpr), nil
 	case "bool":
-		return fmt.Sprintf("%sif %s {\n%s    %s = %s + \"true\"\n%s} else {\n%s    %s = %s + \"false\"\n%s}\n",
-			indent, valExpr, indent, outVar, outVar, indent, indent, outVar, outVar, indent), nil
+		return fmt.Sprintf("%sif %s {\n%s    _aion_drv_push_str(mut %s, \"true\")\n%s} else {\n%s    _aion_drv_push_str(mut %s, \"false\")\n%s}\n",
+			indent, valExpr, indent, outVar, indent, indent, outVar, indent), nil
 	case "str":
-		de.needFmt = true
-		return fmt.Sprintf("%s%s = %s + _aion_drv_quote(%s)\n", indent, outVar, outVar, valExpr), nil
+		return fmt.Sprintf("%s_aion_drv_push_quote(mut %s, %s)\n", indent, outVar, valExpr), nil
 	case "Unit":
-		return fmt.Sprintf("%s%s = %s + \"{}\"\n", indent, outVar, outVar), nil
+		return fmt.Sprintf("%spush(mut %s, u8(123))\n%spush(mut %s, u8(125))\n", indent, outVar, indent, outVar), nil
 	}
 	if elem, ok := de.sliceElemType(ty); ok {
 		iv := de.fresh("ji")
@@ -1077,15 +1156,15 @@ func (de *deriveExpander) jsonEncodeStmts(valExpr string, ty TypeRef, outVar str
 			return "", err
 		}
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "%s%s = %s + \"[\"\n", indent, outVar, outVar)
+		fmt.Fprintf(&sb, "%spush(mut %s, u8(91))\n", indent, outVar)
 		fmt.Fprintf(&sb, "%svar %s i64 = 0\n", indent, iv)
 		fmt.Fprintf(&sb, "%swhile %s < len(%s) {\n", indent, iv, valExpr)
-		fmt.Fprintf(&sb, "%s    if %s > 0 {\n%s        %s = %s + \",\"\n%s    }\n", indent, iv, indent, outVar, outVar, indent)
+		fmt.Fprintf(&sb, "%s    if %s > 0 {\n%s        push(mut %s, u8(44))\n%s    }\n", indent, iv, indent, outVar, indent)
 		fmt.Fprintf(&sb, "%s    %s := %s[%s]\n", indent, ev, valExpr, iv)
 		sb.WriteString(elemCode)
 		fmt.Fprintf(&sb, "%s    %s = %s + 1\n", indent, iv, iv)
 		fmt.Fprintf(&sb, "%s}\n", indent)
-		fmt.Fprintf(&sb, "%s%s = %s + \"]\"\n", indent, outVar, outVar)
+		fmt.Fprintf(&sb, "%spush(mut %s, u8(93))\n", indent, outVar)
 		return sb.String(), nil
 	}
 	if elem, ok := de.unwrapOptionType(ty); ok {
@@ -1099,12 +1178,15 @@ func (de *deriveExpander) jsonEncodeStmts(valExpr string, ty TypeRef, outVar str
 		fmt.Fprintf(&sb, "%s    Some(%s) => {\n", indent, bv)
 		sb.WriteString(innerCode)
 		fmt.Fprintf(&sb, "%s    }\n", indent)
-		fmt.Fprintf(&sb, "%s    None => {\n%s        %s = %s + \"null\"\n%s    }\n", indent, indent, outVar, outVar, indent)
+		fmt.Fprintf(&sb, "%s    None => {\n%s        _aion_drv_push_str(mut %s, \"null\")\n%s    }\n", indent, indent, outVar, indent)
 		fmt.Fprintf(&sb, "%s}\n", indent)
 		return sb.String(), nil
 	}
+	if sd, ok := de.structs[ty.Name]; ok && hasDerive(sd.Derives, "Json") {
+		return fmt.Sprintf("%s_aion_json_write_%s(%s, mut %s)\n", indent, sd.Name, valExpr, outVar), nil
+	}
 	if de.typeHasJson(ty) {
-		return fmt.Sprintf("%s%s = %s + %s.to_json()\n", indent, outVar, outVar, valExpr), nil
+		return fmt.Sprintf("%s_aion_drv_push_str(mut %s, %s.to_json())\n", indent, outVar, valExpr), nil
 	}
 	return "", &Diagnostic{
 		ErrorCode:     "E200_TYPE_ERROR",
@@ -1414,6 +1496,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 		fromJsonName = sourceNames(sd.Name) + "_from_json"
 	}
 	posFnName := "_aion_json_from_pos_" + sd.Name
+	writeFnName := "_aion_json_write_" + sd.Name
 	if de.funcs[toJsonName] != nil {
 		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("@derive(Json) conflicts with existing method %q", toJsonName))
 	}
@@ -1422,6 +1505,9 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	}
 	if de.funcs[posFnName] != nil {
 		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("reserved @derive helper name %q cannot be redefined by user code", posFnName))
+	}
+	if de.funcs[writeFnName] != nil {
+		return diagAt(file, sd.DeriveSpan, "E200_TYPE_ERROR", fmt.Sprintf("reserved @derive helper name %q cannot be redefined by user code", writeFnName))
 	}
 	for _, fld := range sd.Fields {
 		if d := de.checkDeriveSecurity(file, fld.Span, "Json", sd.Name, fld.Type, fld.Name, fld.Secret, map[string]bool{}); d != nil {
@@ -1464,23 +1550,27 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	de.needFmt = true
 	de.needJson = true
 
-	// 1. Generate `func (self T) to_json() str`
+	// 1. Generate single-buffer `func _aion_json_write_T(self T, mut _out []u8)` and `func (self T) to_json() str`
 	var enc strings.Builder
-	fmt.Fprintf(&enc, "func (self %s) to_json() str {\n", sd.Name)
-	enc.WriteString("    var _out str = \"{\"\n")
+	fmt.Fprintf(&enc, "func %s(self %s, mut _out []u8) {\n", writeFnName, sd.Name)
+	enc.WriteString("    push(mut _out, u8(123))\n")
 	for i, fld := range sd.Fields {
 		if i > 0 {
-			enc.WriteString("    _out = _out + \",\"\n")
+			enc.WriteString("    push(mut _out, u8(44))\n")
 		}
-		fmt.Fprintf(&enc, "    _out = _out + %q\n", strconv.Quote(fld.Name)+":")
+		fmt.Fprintf(&enc, "    _aion_drv_push_str(mut _out, %q)\n", strconv.Quote(fld.Name)+":")
 		code, err := de.jsonEncodeStmts("self."+fld.Name, fld.Type, "_out", file, fld.Span, sd.Name, fld.Name, "    ")
 		if err != nil {
 			return err
 		}
 		enc.WriteString(code)
 	}
-	enc.WriteString("    _out = _out + \"}\"\n")
-	enc.WriteString("    return _out\n")
+	enc.WriteString("    push(mut _out, u8(125))\n")
+	enc.WriteString("}\n\n")
+	fmt.Fprintf(&enc, "func (self %s) to_json() str {\n", sd.Name)
+	enc.WriteString("    var _out []u8 = make([]u8, 0)\n")
+	fmt.Fprintf(&enc, "    %s(self, mut _out)\n", writeFnName)
+	enc.WriteString("    return bytes_to_str(_out)\n")
 	enc.WriteString("}\n")
 
 	// 2. Generate `func _aion_json_from_pos_T(s str, mut pos i64, mut depth i64) Result[T, str]`
@@ -1521,7 +1611,33 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("            }\n")
 	dec.WriteString("        }\n")
 	dec.WriteString("        _first = false\n")
-	dec.WriteString("        _key := _aion_json_parse_str(s, mut pos)?\n")
+	dec.WriteString("        var _key str = \"\"\n")
+	dec.WriteString("        var _klo i64 = -1\n")
+	dec.WriteString("        var _khi i64 = -1\n")
+	dec.WriteString("        if pos < len(s) && str_byte(s, pos) == 34 {\n")
+	dec.WriteString("            var _kp i64 = pos + 1\n")
+	dec.WriteString("            var _kplain bool = true\n")
+	dec.WriteString("            while _kp < len(s) {\n")
+	dec.WriteString("                _kb := str_byte(s, _kp)\n")
+	dec.WriteString("                if _kb == 34 {\n")
+	dec.WriteString("                    break\n")
+	dec.WriteString("                }\n")
+	dec.WriteString("                if _kb == 92 || _kb < 32 {\n")
+	dec.WriteString("                    _kplain = false\n")
+	dec.WriteString("                    break\n")
+	dec.WriteString("                }\n")
+	dec.WriteString("                _kp = _kp + 1\n")
+	dec.WriteString("            }\n")
+	dec.WriteString("            if _kplain && _kp < len(s) {\n")
+	dec.WriteString("                _klo = pos + 1\n")
+	dec.WriteString("                _khi = _kp\n")
+	dec.WriteString("                pos = _kp + 1\n")
+	dec.WriteString("            } else {\n")
+	dec.WriteString("                _key = _aion_json_parse_str(s, mut pos)?\n")
+	dec.WriteString("            }\n")
+	dec.WriteString("        } else {\n")
+	dec.WriteString("            _key = _aion_json_parse_str(s, mut pos)?\n")
+	dec.WriteString("        }\n")
 	dec.WriteString("        pos = _aion_json_skip_ws(s, pos)\n")
 	dec.WriteString("        if pos >= len(s) || str_byte(s, pos) != 58 {\n")
 	fmt.Fprintf(&dec, "            return %s.Err(\"expected ':' after json key\")\n", retTy)
@@ -1529,6 +1645,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 	dec.WriteString("        pos = _aion_json_skip_ws(s, pos + 1)\n")
 
 	if len(sd.Fields) == 0 {
+		dec.WriteString("        if _klo >= 0 {\n            _key = str_slice(s, _klo, _khi)\n        }\n")
 		fmt.Fprintf(&dec, "        return %s.Err(\"unknown json field: \" + _aion_json_short_key(_key))\n", retTy)
 	} else {
 		for i, fld := range sd.Fields {
@@ -1536,7 +1653,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 			if i > 0 {
 				kw = "} else if"
 			}
-			fmt.Fprintf(&dec, "        %s _key == %q {\n", kw, fld.Name)
+			fmt.Fprintf(&dec, "        %s (_klo >= 0 && _aion_json_match_key(s, _klo, _khi, %q)) || (_klo < 0 && _key == %q) {\n", kw, fld.Name, fld.Name)
 			fmt.Fprintf(&dec, "            if _seen_%s {\n", fld.Name)
 			fmt.Fprintf(&dec, "                return %s.Err(%q)\n", retTy, "duplicate json field: "+fld.Name)
 			dec.WriteString("            }\n")
@@ -1554,6 +1671,7 @@ func (de *deriveExpander) expandStructJson(sd *StructDecl, file string) *Diagnos
 			}
 		}
 		dec.WriteString("        } else {\n")
+		dec.WriteString("            if _klo >= 0 {\n                _key = str_slice(s, _klo, _khi)\n            }\n")
 		fmt.Fprintf(&dec, "            return %s.Err(\"unknown json field: \" + _aion_json_short_key(_key))\n", retTy)
 		dec.WriteString("        }\n")
 	}

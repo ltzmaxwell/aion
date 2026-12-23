@@ -231,8 +231,55 @@ func (g *cgen) takeOwnedTemp(name, ty string) bool {
 	return false
 }
 
+// stealInnerOwnedLocal transfers ownership of a compiler-generated single-use local
+// declared in the innermost scope directly to a destination binding/variable, removing it
+// from the innermost scope's ownedRC list so no rcInc+rcDec pair is emitted.
+func (g *cgen) stealInnerOwnedLocal(cName, ty string) bool {
+	if len(g.scopes) == 0 {
+		return false
+	}
+	sc := g.scopes[len(g.scopes)-1]
+	for i := len(sc.ownedRC) - 1; i >= 0; i-- {
+		if sc.ownedRC[i].name == cName && sc.ownedRC[i].ty == ty {
+			sc.ownedRC = append(sc.ownedRC[:i], sc.ownedRC[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// canMoveReturnLocal returns the C variable name of a plain owned local variable in an open
+// scope whose ownership can be transferred directly to the return value `_ret` (skipping
+// rcInc("_ret") and skipping rcDec(v.c) on this return path only).
+// Disabled when the function has any `defer` (a defer could read or mutate the local).
+func (g *cgen) canMoveReturnLocal(e Expr, wantTy string) (string, bool) {
+	if len(g.defers) > 0 || !g.isManagedRC(wantTy) {
+		return "", false
+	}
+	id, ok := e.(*IdentExpr)
+	if !ok {
+		return "", false
+	}
+	v := g.find(id.Name)
+	if v == nil || v.ghost || v.byRef || v.ptr || v.ty != wantTy {
+		return "", false
+	}
+	if g.paramVars[id.Name] == v {
+		return "", false
+	}
+	for i := len(g.scopes) - 1; i >= 0; i-- {
+		for _, rc := range g.scopes[i].ownedRC {
+			if rc.name == v.c && rc.ty == wantTy {
+				return v.c, true
+			}
+		}
+	}
+	return "", false
+}
+
 // isStableLocalRCArg returns true if expr is a plain local identifier of a value-semantic
-// RC type (slice/str/map) whose binding cannot be mutated by a read-only callee.
+// RC type (str/slice/map, or a non-shared struct/enum containing no Ref/Func/Iface/Chan/Mutex)
+// whose binding cannot be mutated by a read-only callee.
 func (g *cgen) isStableLocalRCArg(e Expr, pt string) bool {
 	id, ok := e.(*IdentExpr)
 	if !ok {
@@ -241,5 +288,11 @@ func (g *cgen) isStableLocalRCArg(e Expr, pt string) bool {
 	if v := g.find(id.Name); v == nil || v.byRef || v.ptr {
 		return false
 	}
-	return pt == "str" || strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:")
+	if pt == "str" || strings.HasPrefix(pt, "slice:") || strings.HasPrefix(pt, "map:") {
+		return true
+	}
+	if (strings.HasPrefix(pt, "struct:") || strings.HasPrefix(pt, "enum:")) && !g.tyIsShared(pt, nil) {
+		return true
+	}
+	return false
 }

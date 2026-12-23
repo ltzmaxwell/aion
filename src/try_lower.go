@@ -1227,7 +1227,7 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecr
 					EnumName: opEd.Name,
 					Variant:  "Ok",
 					Binding:  okBind,
-					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, MoveTemp: true, Span: tx.Span}},
 					Span:     tx.Span,
 				},
 				{
@@ -1253,7 +1253,7 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecr
 					EnumName: opEd.Name,
 					Variant:  "Some",
 					Binding:  okBind,
-					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, Span: tx.Span}},
+					Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: okBind, Span: tx.Span}, MoveTemp: true, Span: tx.Span}},
 					Span:     tx.Span,
 				},
 				{
@@ -1269,12 +1269,13 @@ func (lt *tryLowerer) buildTryFlat(tx *TryExpr, bindName string, mutable, isSecr
 		return nil
 	}
 	bind := &VarDeclStmt{
-		Name:    bindName,
-		Type:    explicitTy,
-		Mutable: mutable,
-		Secret:  isSecret,
-		Init:    &IdentExpr{Name: tmp, Span: tx.Span},
-		Span:    tx.Span,
+		Name:     bindName,
+		Type:     explicitTy,
+		Mutable:  mutable,
+		Secret:   isSecret,
+		MoveTemp: true,
+		Init:     &IdentExpr{Name: tmp, Span: tx.Span},
+		Span:     tx.Span,
 	}
 	return []Stmt{decl, ms, bind}
 }
@@ -1300,12 +1301,13 @@ func (lt *tryLowerer) buildTryMatch(tx *TryExpr, bindName string, mutable, isSec
 		tmpBind := lt.fresh("try_ok")
 		armBind = tmpBind
 		okBody = append(okBody, &VarDeclStmt{
-			Name:    bindName,
-			Type:    explicitTy,
-			Mutable: mutable,
-			Secret:  isSecret,
-			Init:    &IdentExpr{Name: tmpBind, Span: tx.Span},
-			Span:    tx.Span,
+			Name:     bindName,
+			Type:     explicitTy,
+			Mutable:  mutable,
+			Secret:   isSecret,
+			MoveTemp: true,
+			Init:     &IdentExpr{Name: tmpBind, Span: tx.Span},
+			Span:     tx.Span,
 		})
 	}
 	okBody = append(okBody, rest...)
@@ -1431,7 +1433,7 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 				EnumName: opEd.Name,
 				Variant:  "Some",
 				Binding:  cv,
-				Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: cv, Span: cx.Span}, Span: cx.Span}},
+				Body:     []Stmt{&AssignStmt{Name: tmp, Value: &IdentExpr{Name: cv, Span: cx.Span}, MoveTemp: true, Span: cx.Span}},
 				Span:     cx.Span,
 			},
 			{
@@ -1446,12 +1448,13 @@ func (lt *tryLowerer) buildCoalesceSafeZero(cx *CoalesceExpr, bindName string, m
 		return []Stmt{decl, ms}
 	}
 	bind := &VarDeclStmt{
-		Name:    bindName,
-		Type:    explicitTy,
-		Mutable: mutable,
-		Secret:  isSecret,
-		Init:    &IdentExpr{Name: tmp, Span: cx.Span},
-		Span:    cx.Span,
+		Name:     bindName,
+		Type:     explicitTy,
+		Mutable:  mutable,
+		Secret:   isSecret,
+		MoveTemp: true,
+		Init:     &IdentExpr{Name: tmp, Span: cx.Span},
+		Span:     cx.Span,
 	}
 	return []Stmt{decl, ms, bind}
 }
@@ -1530,12 +1533,13 @@ func (lt *tryLowerer) buildCoalesceSingleTail(cx *CoalesceExpr, bindName string,
 		uv := lt.fresh("coal_u")
 		armBind = uv
 		unwrapBody = append(unwrapBody, &VarDeclStmt{
-			Name:    bindName,
-			Type:    explicitTy,
-			Mutable: mutable,
-			Secret:  isSecret,
-			Init:    &IdentExpr{Name: uv, Span: cx.Span},
-			Span:    cx.Span,
+			Name:     bindName,
+			Type:     explicitTy,
+			Mutable:  mutable,
+			Secret:   isSecret,
+			MoveTemp: true,
+			Init:     &IdentExpr{Name: uv, Span: cx.Span},
+			Span:     cx.Span,
 		})
 	}
 	unwrapBody = append(unwrapBody, rest...)

@@ -46,6 +46,19 @@ static _Thread_local AionArenaChunk* aion_cur_arena = NULL;
 
 static int64_t aion_live_allocs = 0;
 static int64_t aion_live_bytes = 0;
+#ifdef AION_RC_STATS
+static int64_t aion_stat_rc_allocs = 0;
+static int64_t aion_stat_rc_frees = 0;
+static int64_t aion_stat_rc_incs = 0;
+static int64_t aion_stat_rc_decs = 0;
+#ifdef AION_SINGLE_THREADED
+#define AION_STAT_INC(v) ((v)++)
+#else
+#define AION_STAT_INC(v) __atomic_add_fetch(&(v), 1, __ATOMIC_RELAXED)
+#endif
+#else
+#define AION_STAT_INC(v) ((void)0)
+#endif
 // Spawned threads that have not released everything they own yet.
 static int64_t aion_threads_running = 0;
 
@@ -216,6 +229,7 @@ static inline void* aion_rc_alloc(int64_t bytes) {
 #else
     __atomic_add_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
 #endif
+    AION_STAT_INC(aion_stat_rc_allocs);
     return (void*)(h + 1);
 }
 
@@ -229,6 +243,7 @@ static inline int aion_rc_is_unique(void* ptr) {
 }
 
 static inline void aion_rc_inc(void* ptr) {
+    AION_STAT_INC(aion_stat_rc_incs);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
     h->rc++;
@@ -238,10 +253,12 @@ static inline void aion_rc_inc(void* ptr) {
 }
 
 static inline void aion_rc_dec(void* ptr) {
+    AION_STAT_INC(aion_stat_rc_decs);
     AionRcHeader* h = ((AionRcHeader*)ptr) - 1;
 #ifdef AION_SINGLE_THREADED
     if (--h->rc == 0) {
         aion_live_allocs--;
+        AION_STAT_INC(aion_stat_rc_frees);
         aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
         if (h->arena != NULL) aion_arena_chunk_release(h->arena);
         else free(h);
@@ -249,6 +266,7 @@ static inline void aion_rc_dec(void* ptr) {
 #else
     if (__atomic_sub_fetch(&h->rc, 1, __ATOMIC_ACQ_REL) == 0) {
         __atomic_sub_fetch(&aion_live_allocs, 1, __ATOMIC_RELAXED);
+        AION_STAT_INC(aion_stat_rc_frees);
         aion_mem_track_sub(h->size + (int64_t)sizeof(AionRcHeader));
         if (h->arena != NULL) aion_arena_chunk_release(h->arena);
         else free(h);
@@ -912,7 +930,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 		hintPath = f.Path
 	}
 	storeRoot := ""
-	if !noCacheFlag && !debugInfoFlag && (f == nil || f.Sandbox == nil) {
+	if !noCacheFlag && !debugInfoFlag && !rcStatsFlag && (f == nil || f.Sandbox == nil) {
 		storeRoot = resolveCacheRoot(hintPath)
 	}
 
@@ -1036,6 +1054,7 @@ func buildNativeCtx(ctx context.Context, f *File, outBin string, cSources []stri
 
 var forceAtomicRC bool
 var debugInfoFlag bool
+var rcStatsFlag bool
 var devBuildFlag bool
 var noCacheFlag bool
 var targetMetalFlag bool
@@ -1137,6 +1156,9 @@ func genCSplit(f *File) (string, string, error) {
 		head.WriteString("#define AION_SIM_MODE 1\n")
 	} else if !forceAtomicRC && !usesConcurrency(f, reach) && len(customChans) == 0 && len(customMutexes) == 0 {
 		head.WriteString("#define AION_SINGLE_THREADED 1\n")
+	}
+	if rcStatsFlag {
+		head.WriteString("#define AION_RC_STATS 1\n")
 	}
 	if g.sandbox != nil {
 		head.WriteString(g.sandbox.cDefines())
@@ -1335,6 +1357,12 @@ func genCSplit(f *File) (string, string, error) {
         fprintf(stderr, "aion leak detected: %%lld live allocs\n", (long long)aion_live_allocs);
         return 99;
     }
+#ifdef AION_RC_STATS
+    fprintf(stderr, "[aion rc-stats] allocs=%%lld frees=%%lld incs=%%lld decs=%%lld live=%%lld\n",
+        (long long)aion_stat_rc_allocs, (long long)aion_stat_rc_frees,
+        (long long)aion_stat_rc_incs, (long long)aion_stat_rc_decs,
+        (long long)aion_live_allocs);
+#endif
     return (int)code;
 }
 `, simInitCall, mainCall, simShutdownCall)
@@ -2172,6 +2200,10 @@ func (g *cgen) emitEnumHelpers(out *bytes.Buffer, ed *EnumDecl) {
 				fmt.Fprintf(out, "    %s;\n", g.rcInc("val", vt))
 			}
 			fmt.Fprintf(out, "    AionEnum_%s r = {0}; r.tag = %d; r.u.v_%s = val; return r;\n}\n", ed.Name, i, v.Name)
+			if g.isManagedRC(vt) {
+				fmt.Fprintf(out, "static inline AionEnum_%s aion_enum_%s_make_move_%s(%s val) {\n", ed.Name, ed.Name, v.Name, cType(vt))
+				fmt.Fprintf(out, "    AionEnum_%s r = {0}; r.tag = %d; r.u.v_%s = val; return r;\n}\n", ed.Name, i, v.Name)
+			}
 		}
 	}
 	fmt.Fprintf(out, "%s(AionSlice_%s, AionEnum_%s, ((AionEnum_%s){0}), aion_enum_%s_inc(_e), aion_enum_%s_dec(_e))\n\n", g.sliceMacro("slice:"+ed.Name), ed.Name, ed.Name, ed.Name, ed.Name, ed.Name)
@@ -2373,11 +2405,18 @@ func (g *cgen) prologue(buf *bytes.Buffer, fn *FnDecl, needsCallGuard bool) {
 }
 
 func (g *cgen) emitScopeCleanup(buf *bytes.Buffer, indent string, sc *cscope) {
+	g.emitScopeCleanupSkip(buf, indent, sc, "")
+}
+
+func (g *cgen) emitScopeCleanupSkip(buf *bytes.Buffer, indent string, sc *cscope, skipName string) {
 	for j := len(sc.cleanupLines) - 1; j >= 0; j-- {
 		fmt.Fprintf(buf, "%s%s\n", indent, sc.cleanupLines[j])
 	}
 	for j := len(sc.ownedRC) - 1; j >= 0; j-- {
 		rc := sc.ownedRC[j]
+		if skipName != "" && rc.name == skipName {
+			continue
+		}
 		fmt.Fprintf(buf, "%s%s;\n", indent, g.rcDec(rc.name, rc.ty))
 	}
 }
@@ -2749,7 +2788,8 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			}
 			fmt.Fprintf(buf, "%s%s %s = %s;\n", indent, cType(ty), v.c, cv)
 			if g.isManagedRC(ty) {
-				if !g.takeOwnedTemp(cv, ty) {
+				moved := g.takeOwnedTemp(cv, ty) || (s.MoveTemp && ty == t && g.stealInnerOwnedLocal(cv, ty))
+				if !moved {
 					fmt.Fprintf(buf, "%s%s;\n", indent, g.rcInc(v.c, ty))
 				}
 				sc := g.scopes[len(g.scopes)-1]
@@ -2851,7 +2891,12 @@ func (g *cgen) block(stmts []Stmt, indent, arena string, scoped bool) {
 			cv := g.coerce(c, t, assignTy)
 			g.flushPre(indent)
 			if g.isManagedRC(assignTy) {
-				fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(assignTy), cv, g.rcInc("_new", assignTy), g.rcDec(lhs, assignTy), lhs)
+				moved := g.takeOwnedTemp(cv, assignTy) || (s.MoveTemp && assignTy == t && cv != lhs && g.stealInnerOwnedLocal(cv, assignTy))
+				if moved {
+					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s = _new; }\n", indent, cType(assignTy), cv, g.rcDec(lhs, assignTy), lhs)
+				} else {
+					fmt.Fprintf(buf, "%s{ %s _new = %s; %s; %s; %s = _new; }\n", indent, cType(assignTy), cv, g.rcInc("_new", assignTy), g.rcDec(lhs, assignTy), lhs)
+				}
 			} else {
 				fmt.Fprintf(buf, "%s%s = %s;\n", indent, lhs, cv)
 			}
@@ -3298,8 +3343,11 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	fmt.Fprintf(buf, "%s{\n", indent)
 	g.push()
 	g.flushPre(indent + "    ")
+	mvOwned := g.takeOwnedTemp(sc, st)
 	fmt.Fprintf(buf, "%s    %s %s = %s;\n", indent, cType(st), mv, sc)
-	fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc(mv, st))
+	if !mvOwned {
+		fmt.Fprintf(buf, "%s    %s;\n", indent, g.rcInc(mv, st))
+	}
 	g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: mv, ty: st})
 	g.flushTemps(indent + "    ")
 
@@ -3331,7 +3379,9 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 			v := g.declare(arm.Binding, bt)
 			fmt.Fprintf(buf, "%s        %s %s = %s.u.v_%s;\n", indent, cType(bt), v.c, mv, vDecl.Name)
 			if g.isManagedRC(bt) {
-				fmt.Fprintf(buf, "%s        %s;\n", indent, g.rcInc(v.c, bt))
+				// Transfer ownership of the payload directly from compiler temp `mv` into `arm.Binding`;
+				// invalidating `mv.tag = -1` makes the outer `aion_enum_*_dec(mv)` a no-op.
+				fmt.Fprintf(buf, "%s        %s.tag = -1;\n", indent, mv)
 				g.scopes[len(g.scopes)-1].ownedRC = append(g.scopes[len(g.scopes)-1].ownedRC, rcTemp{name: v.c, ty: bt})
 			}
 		}
@@ -3354,16 +3404,16 @@ func (g *cgen) emitMatch(s *MatchStmt, indent, arena string) {
 	fmt.Fprintf(buf, "%s}\n", indent)
 }
 
-func (g *cgen) emitReturnUnwindAndEnsures(indent string, isMulti bool) {
+func (g *cgen) emitReturnUnwindAndEnsures(indent string, isMulti bool, skipRCName string) {
 	buf := g.buf
 	// Unwind nested scopes (releasing inner `with mut` Mutex/Ref locks and `region` arenas)
 	// BEFORE running function-exit defers, then unwind top-level function locals (scope 0) AFTER defers.
 	for i := len(g.scopes) - 1; i >= 1; i-- {
-		g.emitScopeCleanup(buf, indent, g.scopes[i])
+		g.emitScopeCleanupSkip(buf, indent, g.scopes[i], skipRCName)
 	}
 	g.emitDefers(indent)
 	if len(g.scopes) > 0 {
-		g.emitScopeCleanup(buf, indent, g.scopes[0])
+		g.emitScopeCleanupSkip(buf, indent, g.scopes[0], skipRCName)
 	}
 	g.exitRules(buf, indent)
 	savedScopes := g.scopes
@@ -3429,7 +3479,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 				fmt.Fprintf(buf, "%s    _ret.r%d = %s.r%d;\n", indent, i, mr, i)
 			}
 			g.flushTemps(indent + "    ")
-			g.emitReturnUnwindAndEnsures(indent+"    ", true)
+			g.emitReturnUnwindAndEnsures(indent+"    ", true, "")
 			if g.traceActive {
 				fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 			}
@@ -3453,15 +3503,53 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 			}
 		}
 		g.flushTemps(indent + "    ")
-		g.emitReturnUnwindAndEnsures(indent+"    ", true)
+		g.emitReturnUnwindAndEnsures(indent+"    ", true, "")
 		if g.traceActive {
 			fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 		}
 		fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
 		return
 	}
-	c, t := g.expr(s.Value)
 	retTy := g.valTy(g.fn.RetType)
+	// Fast path 1: `return x` moving an owned local variable directly into `_ret` (0 inc, 0 dec on this path).
+	if movedC, ok := g.canMoveReturnLocal(s.Value, retTy); ok {
+		fmt.Fprintf(buf, "%s{\n", indent)
+		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), movedC)
+		g.emitReturnUnwindAndEnsures(indent+"    ", false, movedC)
+		if g.traceActive {
+			fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
+		}
+		fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
+		return
+	}
+	// Fast path 2: `return Enum.Variant(x)` moving an owned local `x` straight into the returned enum.
+	if ce, ok := s.Value.(*CallExpr); ok && len(ce.Args) == 1 && strings.HasPrefix(retTy, "enum:") {
+		if idx := strings.LastIndexByte(ce.Callee, '.'); idx > 0 {
+			en := strings.TrimPrefix(retTy, "enum:")
+			if ce.Callee[:idx] == en {
+				if ed := g.enums[en]; ed != nil {
+					methName := ce.Callee[idx+1:]
+					for _, v := range ed.Variants {
+						if v.Name == methName && v.HasType {
+							pt := g.valTy(v.Type)
+							if movedC, ok2 := g.canMoveReturnLocal(ce.Args[0].Expr, pt); ok2 {
+								fmt.Fprintf(buf, "%s{\n", indent)
+								fmt.Fprintf(buf, "%s    %s _ret = aion_enum_%s_make_move_%s(%s);\n", indent, cType(retTy), ed.Name, v.Name, movedC)
+								g.emitReturnUnwindAndEnsures(indent+"    ", false, movedC)
+								if g.traceActive {
+									fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
+								}
+								fmt.Fprintf(buf, "%s    return _ret;\n%s}\n", indent, indent)
+								return
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	c, t := g.expr(s.Value)
 	cv := g.coerce(c, t, retTy)
 	fmt.Fprintf(buf, "%s{\n", indent)
 	g.flushPre(indent + "    ")
@@ -3474,7 +3562,7 @@ func (g *cgen) ret(s *ReturnStmt, indent, arena string) {
 		fmt.Fprintf(buf, "%s    %s _ret = %s;\n", indent, cType(retTy), cv)
 	}
 	g.flushTemps(indent + "    ")
-	g.emitReturnUnwindAndEnsures(indent+"    ", false)
+	g.emitReturnUnwindAndEnsures(indent+"    ", false, "")
 	if g.traceActive {
 		fmt.Fprintf(buf, "%s    aion_trace_pop();\n", indent)
 	}
@@ -4948,7 +5036,12 @@ func (g *cgen) call(ex *CallExpr) (string, string) {
 					vc, vt := argv(0)
 					pt := g.valTy(v.Type)
 					et := "enum:" + ed.Name
-					callExpr := fmt.Sprintf("aion_enum_%s_make_%s(%s)", ed.Name, v.Name, g.coerce(vc, vt, pt))
+					ac := g.coerce(vc, vt, pt)
+					makeFn := "make"
+					if g.isManagedRC(pt) && g.takeOwnedTemp(ac, pt) {
+						makeFn = "make_move"
+					}
+					callExpr := fmt.Sprintf("aion_enum_%s_%s_%s(%s)", ed.Name, makeFn, v.Name, ac)
 					return g.hoistTemp(callExpr, et), et
 				}
 			}

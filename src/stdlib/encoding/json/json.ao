@@ -248,7 +248,33 @@ func (p mut Parser) parse_string() (str, errors.Error) {
         return "", errors.Invalid("expected '\"'")
     }
     p.pos = p.pos + 1
+    start := p.pos
+    // Fast path: unescaped string slices directly without building a []u8 buffer.
+    for p.pos < p.n {
+        var b i64 = str_byte(p.src, p.pos)
+        if b == 34 {
+            end := p.pos
+            p.pos = p.pos + 1
+            return str_slice(p.src, start, end), errors.OK()
+        }
+        // RFC 8259 forbids unescaped control characters U+0000..U+001F
+        if b < 32 {
+            return "", errors.Invalid("unescaped control character in string")
+        }
+        if b == 92 {
+            break
+        }
+        p.pos = p.pos + 1
+    }
+    if p.pos >= p.n {
+        return "", errors.Invalid("unterminated string")
+    }
     var out []u8 = make([]u8, 0)
+    var k i64 = start
+    for k < p.pos {
+        push(mut out, u8(str_byte(p.src, k)))
+        k++
+    }
     for p.pos < p.n {
         var b i64 = str_byte(p.src, p.pos)
         if b == 34 {
