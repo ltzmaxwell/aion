@@ -7,6 +7,8 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+
+	"aionc/proofcheck"
 )
 
 var (
@@ -20,8 +22,11 @@ type elisionState uint8
 const (
 	elisionUnseen elisionState = iota
 	elisionProven
-	elisionUnsafe // sticky: any unproven path poisons this node
-)
+	elisionUnconfirmed // proven, but the separate checker did not confirm it: the check stays
+	elisionUnsafe      // not proven on some path
+) // from weakest to strongest: the greatest over all paths counts
+
+func (s elisionState) kept() bool { return s == elisionUnconfirmed || s == elisionUnsafe }
 
 type ProofElisionStats struct {
 	BoundsElided     int `json:"bounds_elided"`
@@ -41,6 +46,9 @@ type ProofElisionStats struct {
 	StructRulesKept   int `json:"struct_rules_kept,omitempty"`
 	SimdElided        int `json:"simd_elided,omitempty"`
 	SimdKept          int `json:"simd_kept,omitempty"`
+
+	// NotConfirmed of the kept ones were proven, but the separate checker did not confirm it.
+	NotConfirmed int `json:"not_confirmed,omitempty"`
 }
 
 func (s ProofElisionStats) TotalElided() int {
@@ -104,6 +112,9 @@ func formatElisionReport(stats ProofElisionStats, asJSON bool) string {
 	}
 	if n := stats.SimdElided + stats.SimdKept; n > 0 {
 		extra += fmt.Sprintf(" simd=%d/%d", stats.SimdElided, n)
+	}
+	if stats.NotConfirmed > 0 {
+		extra += fmt.Sprintf(" not_confirmed=%d", stats.NotConfirmed)
 	}
 	return fmt.Sprintf("proof_opt: bounds=%d/%d overflow=%d/%d divmod=%d/%d invariants=%d/%d%s (total_elided=%d)",
 		stats.BoundsElided, stats.BoundsElided+stats.BoundsKept,
@@ -369,10 +380,11 @@ func intTypeBigBounds(ty string) (lo, hi *big.Int, unsigned bool, ok bool) {
 type bigIval struct {
 	lo, hi       *big.Int
 	loInf, hiInf bool
+	loWhy, hiWhy *reason
 }
 
 func bigIvalFromIval(iv ival) bigIval {
-	out := bigIval{loInf: iv.loInf, hiInf: iv.hiInf}
+	out := bigIval{loInf: iv.loInf, hiInf: iv.hiInf, loWhy: iv.loWhy, hiWhy: iv.hiWhy}
 	if !iv.loInf {
 		out.lo = big.NewInt(iv.lo)
 	}
@@ -382,17 +394,29 @@ func bigIvalFromIval(iv ival) bigIval {
 	return out
 }
 
-func (iv *bigIval) intersect(lo, hi *big.Int) {
-	if lo != nil {
-		if iv.loInf || lo.Cmp(iv.lo) > 0 {
-			iv.lo = new(big.Int).Set(lo)
-			iv.loInf = false
-		}
+// intersect takes lo and hi where they are better, with the reasons why makes for them.
+func (iv *bigIval) intersect(lo, hi *big.Int, why func() (low, high *reason)) {
+	better := iv.loInf || lo.Cmp(iv.lo) > 0
+	betterHi := iv.hiInf || hi.Cmp(iv.hi) < 0
+	if !better && !betterHi {
+		return
 	}
-	if hi != nil {
-		if iv.hiInf || hi.Cmp(iv.hi) < 0 {
-			iv.hi = new(big.Int).Set(hi)
-			iv.hiInf = false
+	low, high := why()
+	if better {
+		iv.lo, iv.loInf, iv.loWhy = new(big.Int).Set(lo), false, low
+	}
+	if betterHi {
+		iv.hi, iv.hiInf, iv.hiWhy = new(big.Int).Set(hi), false, high
+	}
+}
+
+// intersectType narrows the range of v to that of its type; a length is never negative.
+func (iv *bigIval) intersectType(v string, varTypes map[string]string) {
+	if strings.HasPrefix(v, "len(") {
+		iv.intersect(bigZero, bigMaxI64, func() (*reason, *reason) { return typed(linVar(v), lenTy) })
+	} else if ty, ok := varTypes[v]; ok {
+		if tlo, thi, _, ok2 := intTypeBigBounds(ty); ok2 {
+			iv.intersect(tlo, thi, func() (*reason, *reason) { return typed(linVar(v), ty) })
 		}
 	}
 }
@@ -406,13 +430,7 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 			return iv
 		}
 		iv := bigIvalFromIval(bx.get(v))
-		if strings.HasPrefix(v, "len(") {
-			iv.intersect(bigZero, bigMaxI64)
-		} else if ty, ok := varTypes[v]; ok {
-			if tlo, thi, _, ok2 := intTypeBigBounds(ty); ok2 {
-				iv.intersect(tlo, thi)
-			}
-		}
+		iv.intersectType(v, varTypes)
 		bb[v] = iv
 		return iv
 	}
@@ -439,11 +457,13 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 					iv := ensure(v)
 					if !iv.loInf && excl.Cmp(iv.lo) == 0 {
 						iv.lo = new(big.Int).Add(iv.lo, big.NewInt(1))
+						iv.loWhy = offZero(iv.loWhy, f.L.why)
 						bb[v] = iv
 						changed = true
 					}
 					if !iv.hiInf && excl.Cmp(iv.hi) == 0 {
 						iv.hi = new(big.Int).Sub(iv.hi, big.NewInt(1))
+						iv.hiWhy = offZero(iv.hiWhy, f.L.why)
 						bb[v] = iv
 						changed = true
 					}
@@ -464,7 +484,8 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 						rest.c[u] = cu
 					}
 				}
-				_, rhi, _, rhiInf := bigLinRange(rest, bb, varTypes)
+				ranger := newBigRanger(bb, varTypes)
+				_, rhi, _, rhiInf := ranger.lin(rest, 0)
 				if rhiInf {
 					continue
 				}
@@ -474,6 +495,7 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 					// -v + rest >= 0 => v <= max(rest)
 					bound = new(big.Int).Set(rhi)
 					if iv.hiInf || bound.Cmp(iv.hi) < 0 {
+						iv.hiWhy = belowBig(linVar(v), bound, append(ranger.highest(rest, 0), one(f.L.why))...)
 						iv.hi = bound
 						iv.hiInf = false
 						bb[v] = iv
@@ -482,6 +504,7 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 				} else {
 					// v + rest >= 0 => v >= -max(rest)
 					if iv.loInf || bound.Cmp(iv.lo) > 0 {
+						iv.loWhy = aboveBig(linVar(v), bound, append(ranger.highest(rest, 0), one(f.L.why))...)
 						iv.lo = bound
 						iv.loInf = false
 						bb[v] = iv
@@ -498,8 +521,49 @@ func buildBigBox(bx box, facts []cons, varTypes map[string]string) map[string]bi
 }
 
 func bigLinRange(L lin, bb map[string]bigIval, varTypes map[string]string) (lo, hi *big.Int, loInf, hiInf bool) {
-	r := bigRanger{bb: bb, varTypes: varTypes, known: map[varAtDepth]bigIval{}}
-	return r.lin(L, 0)
+	return newBigRanger(bb, varTypes).lin(L, 0)
+}
+
+func newBigRanger(bb map[string]bigIval, varTypes map[string]string) *bigRanger {
+	return &bigRanger{bb: bb, varTypes: varTypes, known: map[varAtDepth]bigIval{}}
+}
+
+// lowest are the reasons why L is at least its least value, highest at most its greatest.
+func (r *bigRanger) lowest(L lin, depth int) []share  { return r.edge(L, depth, true) }
+func (r *bigRanger) highest(L lin, depth int) []share { return r.edge(L, depth, false) }
+
+func (r *bigRanger) edge(L lin, depth int, low bool) []share {
+	bx := box{}
+	for v := range L.c {
+		iv := r.variable(v, depth)
+		bx[v] = ival{loWhy: iv.loWhy, hiWhy: iv.hiWhy}
+	}
+	return bx.edge(L, low)
+}
+
+// side is L with its range, when it has one on both sides.
+func (r *bigRanger) side(L lin, depth int) (side, bool) {
+	lo, hi, loInf, hiInf := r.lin(L, depth)
+	if loInf || hiInf {
+		return side{}, false
+	}
+	return side{l: L, lo: lo, hi: hi, low: aboveBig(L, lo, r.lowest(L, depth)...), high: belowBig(L, hi, r.highest(L, depth)...)}, true
+}
+
+// corners are the least and the greatest product of two ranges.
+func corners(x, y side) (lo, hi *big.Int) {
+	for _, a := range []*big.Int{x.lo, x.hi} {
+		for _, b := range []*big.Int{y.lo, y.hi} {
+			p := new(big.Int).Mul(a, b)
+			if lo == nil || p.Cmp(lo) < 0 {
+				lo = p
+			}
+			if hi == nil || p.Cmp(hi) > 0 {
+				hi = p
+			}
+		}
+	}
+	return lo, hi
 }
 
 type varAtDepth struct {
@@ -546,46 +610,46 @@ func (r *bigRanger) variable(v string, depth int) bigIval {
 	iv, ok := r.bb[v]
 	if !ok {
 		iv = bigIval{loInf: true, hiInf: true}
-		if strings.HasPrefix(v, "len(") {
-			iv.intersect(bigZero, bigMaxI64)
-		} else if ty, ok2 := r.varTypes[v]; ok2 {
-			if tlo, thi, _, ok3 := intTypeBigBounds(ty); ok3 {
-				iv.intersect(tlo, thi)
-			}
-		}
+		iv.intersectType(v, r.varTypes)
 	}
 	if depth < 4 {
 		if at, isNIA := lookupNIAAtom(v); isNIA {
-			llo, lhi, lli, lhiInf := r.lin(at.Left, depth+1)
+			llo, _, lli, lhiInf := r.lin(at.Left, depth+1)
 			rlo, rhi, rli, rhiInf := r.lin(at.Right, depth+1)
+			// a >= 0 and 1 <= b <= rhi: what a division needs.
+			divides := !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0
+			whole := func() quotient {
+				return divide(at.Left, at.Right, above(at.Left, 0, r.lowest(at.Left, depth+1)...), above(at.Right, 1, r.lowest(at.Right, depth+1)...))
+			}
 			switch at.Kind {
 			case "mul":
 				if !lli && !lhiInf && !rli && !rhiInf {
-					p1 := new(big.Int).Mul(llo, rlo)
-					p2 := new(big.Int).Mul(llo, rhi)
-					p3 := new(big.Int).Mul(lhi, rlo)
-					p4 := new(big.Int).Mul(lhi, rhi)
-					mlo, mhi := p1, p1
-					for _, p := range []*big.Int{p2, p3, p4} {
-						if p.Cmp(mlo) < 0 {
-							mlo = p
-						}
-						if p.Cmp(mhi) > 0 {
-							mhi = p
-						}
-					}
-					iv.intersect(mlo, mhi)
+					x, _ := r.side(at.Left, depth+1)
+					y, _ := r.side(at.Right, depth+1)
+					mlo, mhi := corners(x, y)
+					iv.intersect(mlo, mhi, func() (*reason, *reason) {
+						return productEdge(x, y, mlo, false), productEdge(x, y, mhi, true)
+					})
 				}
 			case "div":
-				if !lli && !lhiInf && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
-					dlo := new(big.Int).Quo(llo, rhi)
-					dhi := new(big.Int).Quo(lhi, rlo)
-					iv.intersect(dlo, dhi)
+				if x, ok := r.side(at.Left, depth+1); ok && divides {
+					y, _ := r.side(at.Right, depth+1)
+					dlo := new(big.Int).Quo(x.lo, y.hi)
+					dhi := new(big.Int).Quo(x.hi, y.lo)
+					iv.intersect(dlo, dhi, func() (*reason, *reason) {
+						q := whole()
+						more := new(big.Int).Add(dhi, big.NewInt(1))
+						return q.atLeast(func() proofcheck.Num { return proofcheck.Big(dlo) }, one(x.low), share{many: dlo, why: y.high}),
+							q.atMost(func() proofcheck.Num { return proofcheck.Big(dhi) }, one(x.high), share{many: more, why: y.low})
+					})
 				}
 			case "mod":
-				if !lli && !rli && !rhiInf && llo.Sign() >= 0 && rlo.Cmp(big.NewInt(1)) >= 0 && rlo.Cmp(rhi) <= 0 && rhi.Sign() > 0 {
+				if divides {
 					mhi := new(big.Int).Sub(rhi, big.NewInt(1))
-					iv.intersect(bigZero, mhi)
+					iv.intersect(bigZero, mhi, func() (*reason, *reason) {
+						q := whole()
+						return q.rem, belowBig(linVar(v), mhi, append(r.highest(at.Right, depth+1), one(q.under))...)
+					})
 				}
 			}
 		}
@@ -596,12 +660,35 @@ func (r *bigRanger) variable(v string, depth int) bigIval {
 
 // checkArithNoOverflow proves that (a op b) over mathematical integers Z
 // always stays strictly within [min(ty), max(ty)].
-func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op string, a, b lin, ty string) bool {
+func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op string, a, b lin, ty string) (proven, confirmed bool) {
+	low, high, ok := arithFits(bx, facts, varTypes, op, a, b, ty)
+	return ok, ok && proofcheck.Fits(op, numOf(a), numOf(b), ty, low.get(), high.get())
+}
+
+// arithFits gives the reasons why the result is at least min(ty) and at most max(ty).
+func arithFits(bx box, facts []cons, varTypes map[string]string, op string, a, b lin, ty string) (low, high *reason, ok bool) {
 	tlo, thi, _, ok := intTypeBigBounds(ty)
 	if !ok {
-		return false
+		return nil, nil, false
 	}
 	bb := buildBigBox(bx, facts, varTypes)
+	r := newBigRanger(bb, varTypes)
+	result := func() proofcheck.Num {
+		switch x, y := numOf(a), numOf(b); op {
+		case "+":
+			return x.Plus(y)
+		case "-":
+			return x.Minus(y)
+		default:
+			return x.Times(y)
+		}
+	}
+	over := func(parts ...share) *reason { // result >= tlo
+		return sumAs(func() proofcheck.Num { return result().Minus(proofcheck.Big(tlo)) }, big.NewInt(1), parts...)
+	}
+	under := func(parts ...share) *reason { // result <= thi
+		return sumAs(func() proofcheck.Num { return proofcheck.Big(thi).Minus(result()) }, big.NewInt(1), parts...)
+	}
 	var rlo, rhi *big.Int
 	var rloInf, rhiInf bool
 	var linRes lin
@@ -612,10 +699,11 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 		sum, okAdd := a.safeAdd(b)
 		if okAdd {
 			linRes, hasLinRes = sum, true
-			rlo, rhi, rloInf, rhiInf = bigLinRange(sum, bb, varTypes)
+			rlo, rhi, rloInf, rhiInf = r.lin(sum, 0)
+			low, high = over(r.lowest(sum, 0)...), under(r.highest(sum, 0)...)
 		} else {
-			alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
-			blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+			alo, ahi, ali, ahiInf := r.lin(a, 0)
+			blo, bhi, bli, bhiInf := r.lin(b, 0)
 			rloInf = ali || bli
 			rhiInf = ahiInf || bhiInf
 			if !rloInf {
@@ -624,18 +712,20 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 			if !rhiInf {
 				rhi = new(big.Int).Add(ahi, bhi)
 			}
+			low, high = over(append(r.lowest(a, 0), r.lowest(b, 0)...)...), under(append(r.highest(a, 0), r.highest(b, 0)...)...)
 		}
 	case "-":
 		negB, okNeg := b.safeScale(-1)
 		if okNeg {
 			if diff, okSub := a.safeAdd(negB); okSub {
 				linRes, hasLinRes = diff, true
-				rlo, rhi, rloInf, rhiInf = bigLinRange(diff, bb, varTypes)
+				rlo, rhi, rloInf, rhiInf = r.lin(diff, 0)
+				low, high = over(r.lowest(diff, 0)...), under(r.highest(diff, 0)...)
 				break
 			}
 		}
-		alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
-		blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+		alo, ahi, ali, ahiInf := r.lin(a, 0)
+		blo, bhi, bli, bhiInf := r.lin(b, 0)
 		rloInf = ali || bhiInf
 		rhiInf = ahiInf || bli
 		if !rloInf {
@@ -644,34 +734,26 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 		if !rhiInf {
 			rhi = new(big.Int).Sub(ahi, blo)
 		}
+		low, high = over(append(r.lowest(a, 0), r.highest(b, 0)...)...), under(append(r.highest(a, 0), r.lowest(b, 0)...)...)
 	case "*":
-		alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
-		blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+		alo, ahi, ali, ahiInf := r.lin(a, 0)
+		blo, bhi, bli, bhiInf := r.lin(b, 0)
 		if ali || ahiInf || bli || bhiInf {
 			// Check constant zero fast path (0 * x == 0).
 			if (!ali && !ahiInf && alo.Sign() == 0 && ahi.Sign() == 0) ||
 				(!bli && !bhiInf && blo.Sign() == 0 && bhi.Sign() == 0) {
 				rlo, rhi = bigZero, bigZero
 			} else {
-				return false
+				return nil, nil, false
 			}
 		} else {
-			p1 := new(big.Int).Mul(alo, blo)
-			p2 := new(big.Int).Mul(alo, bhi)
-			p3 := new(big.Int).Mul(ahi, blo)
-			p4 := new(big.Int).Mul(ahi, bhi)
-			rlo, rhi = p1, p1
-			for _, p := range []*big.Int{p2, p3, p4} {
-				if p.Cmp(rlo) < 0 {
-					rlo = p
-				}
-				if p.Cmp(rhi) > 0 {
-					rhi = p
-				}
-			}
+			x, _ := r.side(a, 0)
+			y, _ := r.side(b, 0)
+			rlo, rhi = corners(x, y)
+			low, high = over(one(productEdge(x, y, rlo, false))), under(one(productEdge(x, y, rhi, true)))
 		}
 	default:
-		return false
+		return nil, nil, false
 	}
 	loOK := !rloInf && rlo.Cmp(tlo) >= 0
 	hiOK := !rhiInf && rhi.Cmp(thi) <= 0
@@ -709,12 +791,12 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 			} else {
 				ck.Sub(ck, big.NewInt(fL.k))
 			}
-			slo, shi, sloInf, shiInf := bigLinRange(comb, bb, varTypes)
+			slo, shi, sloInf, shiInf := r.lin(comb, 0)
 			if sign > 0 && !hiOK && !shiInf && new(big.Int).Add(shi, ck).Cmp(thi) <= 0 {
-				hiOK = true
+				hiOK, high = true, under(append(r.highest(comb, 0), one(fL.why))...)
 			}
 			if sign < 0 && !loOK && !sloInf && new(big.Int).Add(slo, ck).Cmp(tlo) >= 0 {
-				loOK = true
+				loOK, low = true, over(append(r.lowest(comb, 0), one(fL.why))...)
 			}
 		}
 		for _, f := range facts {
@@ -726,6 +808,7 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 			}
 			if f.op == "==" && sharesVar(linRes.c, f.L.c) {
 				if negF, okN := f.L.safeScale(-1); okN {
+					negF.why = f.L.why.other()
 					tryShift(negF, 1)
 					tryShift(negF, -1)
 				}
@@ -741,97 +824,122 @@ func checkArithNoOverflow(bx box, facts []cons, varTypes map[string]string, op s
 			iv := tbx.get(v)
 			if !biv.loInf && biv.lo.IsInt64() {
 				if iv.loInf || biv.lo.Int64() > iv.lo {
-					iv.lo, iv.loInf = biv.lo.Int64(), false
+					iv.lo, iv.loInf, iv.loWhy = biv.lo.Int64(), false, biv.loWhy
 				}
 			}
 			if !biv.hiInf && biv.hi.IsInt64() {
 				if iv.hiInf || biv.hi.Int64() < iv.hi {
-					iv.hi, iv.hiInf = biv.hi.Int64(), false
+					iv.hi, iv.hiInf, iv.hiWhy = biv.hi.Int64(), false, biv.hiWhy
 				}
 			}
 			tbx[v] = iv
 		}
 		if !loOK && tlo.IsInt64() {
-			if d, ok := safeSubLin(linRes, linConst(tlo.Int64())); ok && provesRel(tbx, facts, cons{d, ">="}) {
-				loOK = true
+			if d, ok := safeSubLin(linRes, linConst(tlo.Int64())); ok {
+				low, loOK = prove(tbx, facts, cons{d, ">="})
 			}
 		}
 		if !hiOK && thi.IsInt64() {
-			if d, ok := safeSubLin(linConst(thi.Int64()), linRes); ok && provesRel(tbx, facts, cons{d, ">="}) {
-				hiOK = true
+			if d, ok := safeSubLin(linConst(thi.Int64()), linRes); ok {
+				high, hiOK = prove(tbx, facts, cons{d, ">="})
 			}
 		}
 	}
-	return loOK && hiOK
+	return low, high, loOK && hiOK
 }
 
 // checkUnaryNegSafe proves `-a` cannot overflow signed integer type `ty` (i.e., a >= min(ty)+1).
-func checkUnaryNegSafe(bx box, facts []cons, varTypes map[string]string, a lin, ty string) bool {
+func checkUnaryNegSafe(bx box, facts []cons, varTypes map[string]string, a lin, ty string) (proven, confirmed bool) {
 	tlo, thi, unsigned, ok := intTypeBigBounds(ty)
 	if !ok || unsigned {
-		return false
+		return false, false
 	}
-	bb := buildBigBox(bx, facts, varTypes)
-	alo, ahi, ali, ahiInf := bigLinRange(a, bb, varTypes)
-	if ali || ahiInf {
-		return false
+	r := newBigRanger(buildBigBox(bx, facts, varTypes), varTypes)
+	x, ok := r.side(a, 0)
+	if !ok || new(big.Int).Neg(x.hi).Cmp(tlo) < 0 || new(big.Int).Neg(x.lo).Cmp(thi) > 0 {
+		return false, false
 	}
-	nlo := new(big.Int).Neg(ahi)
-	nhi := new(big.Int).Neg(alo)
-	return nlo.Cmp(tlo) >= 0 && nhi.Cmp(thi) <= 0
+	low, high := belowBig(a, new(big.Int).Neg(tlo), one(x.high)), aboveBig(a, new(big.Int).Neg(thi), one(x.low))
+	return true, proofcheck.Fits("-", proofcheck.Int(0), numOf(a), ty, low.get(), high.get())
 }
 
 // checkDivModSafe proves `a / b` or `a % b` cannot divide by zero or trap on MIN / -1.
-func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin, ty string) bool {
+func checkDivModSafe(bx box, facts []cons, varTypes map[string]string, a, b lin, ty string) (proven, confirmed bool) {
+	not0, edge, ok := divSafe(bx, facts, varTypes, a, b, ty)
+	return ok, ok && proofcheck.Divides(numOf(a), numOf(b), ty, not0.apart(), edge.apart())
+}
+
+// divSafe gives the reasons why b is not 0 and, for a signed type, why b is not -1 or a not the least value.
+func divSafe(bx box, facts []cons, varTypes map[string]string, a, b lin, ty string) (not0, edge *reason, ok bool) {
 	tlo, _, unsigned, ok := intTypeBigBounds(ty)
 	if !ok {
-		return false
+		return nil, nil, false
 	}
 	// First prove b != 0.
-	nonZero := provesRel(bx, facts, cons{b, "!="})
-	bb := buildBigBox(bx, facts, varTypes)
-	blo, bhi, bli, bhiInf := bigLinRange(b, bb, varTypes)
+	not0, nonZero := prove(bx, facts, cons{b, "!="})
+	r := newBigRanger(buildBigBox(bx, facts, varTypes), varTypes)
+	blo, bhi, bli, bhiInf := r.lin(b, 0)
 	if !nonZero {
-		if (!bli && blo.Sign() > 0) || (!bhiInf && bhi.Sign() < 0) {
-			nonZero = true
+		switch {
+		case !bli && blo.Sign() > 0:
+			not0 = outside(b, above(b, 1, r.lowest(b, 0)...))
+		case !bhiInf && bhi.Sign() < 0:
+			not0 = outside(b, below(b, -1, r.highest(b, 0)...))
+		default:
+			return nil, nil, false
 		}
 	}
-	if !nonZero {
-		return false
-	}
 	if unsigned {
-		return true
+		return not0, nil, true
 	}
 	// For signed types, also prove !(a == MIN && b == -1).
 	// Sufficient conditions: b >= 1, OR b <= -2, OR a >= MIN + 1.
-	if !bli && blo.Cmp(big.NewInt(1)) >= 0 {
-		return true
+	bPlus1, okB := b.safeAdd(linConst(1))
+	if okB && !bli && blo.Cmp(big.NewInt(1)) >= 0 {
+		return not0, outside(bPlus1, above(b, 0, r.lowest(b, 0)...)), true
 	}
-	if !bhiInf && bhi.Cmp(big.NewInt(-2)) <= 0 {
-		return true
+	if okB && !bhiInf && bhi.Cmp(big.NewInt(-2)) <= 0 {
+		return not0, outside(bPlus1, below(b, -2, r.highest(b, 0)...)), true
 	}
-	alo, _, ali, _ := bigLinRange(a, bb, varTypes)
+	alo, _, ali, _ := r.lin(a, 0)
 	if !ali && alo.Cmp(tlo) > 0 {
-		return true
+		least := new(big.Int).Add(tlo, big.NewInt(1))
+		return not0, &reason{not0: func() proofcheck.Not0 {
+			return proofcheck.Outside(numOf(a).Minus(proofcheck.Big(tlo)), aboveBig(a, least, r.lowest(a, 0)...).get())
+		}}, true
 	}
-	if bMinus1, ok := b.safeAdd(linConst(-1)); ok && provesRel(bx, facts, cons{bMinus1, ">="}) {
-		return true
+	if bMinus1, ok := b.safeAdd(linConst(-1)); ok && okB {
+		if why, ok := prove(bx, facts, cons{bMinus1, ">="}); ok {
+			return not0, outside(bPlus1, sum(b, one(why))), true
+		}
 	}
-	if bPlus1, ok := b.safeAdd(linConst(1)); ok && provesRel(bx, facts, cons{bPlus1, "!="}) {
-		return true
+	if okB {
+		if why, ok := prove(bx, facts, cons{bPlus1, "!="}); ok {
+			return not0, why, true
+		}
 	}
-	return false
+	return nil, nil, false
+}
+
+// counter is a variable that a loop only moves one way: its value at entry, the edge that this
+// value keeps, and the reason why it does.
+type counter struct {
+	edge  int64
+	start lin
+	why   *reason
 }
 
 type inferredRelUpper struct {
 	varKey  string
 	target  lin   // immutable entry linear expression for loop-invariant target
 	minDiff int64 // target - var >= minDiff
+	start   lin
+	why     *reason
 }
 
 type inferredLoopFacts struct {
-	low  map[string]int64   // var >= c (strictly monotonically non-decreasing)
-	high map[string]int64   // var <= c (strictly monotonically non-increasing)
+	low  map[string]counter // var >= c (strictly monotonically non-decreasing)
+	high map[string]counter // var <= c (strictly monotonically non-increasing)
 	rel  []inferredRelUpper // target - var >= minDiff (monotonically non-increasing var, unmodified target)
 }
 
@@ -841,8 +949,8 @@ type inferredLoopFacts struct {
 //     when `v` only executes checked `v = v - k` (k >= 0) and `target` is unmodified in the loop.
 func (p *prover) inferCountingLoopFacts(s *WhileStmt, eff *effects) inferredLoopFacts {
 	out := inferredLoopFacts{
-		low:  map[string]int64{},
-		high: map[string]int64{},
+		low:  map[string]counter{},
+		high: map[string]counter{},
 	}
 	assigned := map[string]bool{}
 	collectAssigned(s.Body, assigned)
@@ -888,14 +996,14 @@ func (p *prover) inferCountingLoopFacts(s *WhileStmt, eff *effects) inferredLoop
 		if isInc {
 			lo, _, loInf, _ := p.bx.rng(l)
 			if !loInf {
-				out.low[v.key] = lo
+				out.low[v.key] = counter{lo, l, above(l, lo, p.bx.lowest(l)...)}
 			}
 			continue
 		}
 		// Monotonically decreasing checked counter: v = v - k (k >= 0).
 		_, hi, _, hiInf := p.bx.rng(l)
 		if !hiInf {
-			out.high[v.key] = hi
+			out.high[v.key] = counter{hi, l, below(l, hi, p.bx.highest(l)...)}
 		}
 		// Also infer symbolic relational upper bounds `target - v >= minDiff` against
 		// any loop-invariant local integer or sequence length `len(xs)` untouched by `eff`.
@@ -925,6 +1033,8 @@ func (p *prover) inferCountingLoopFacts(s *WhileStmt, eff *effects) inferredLoop
 					varKey:  v.key,
 					target:  tl,
 					minDiff: minDiff,
+					start:   l,
+					why:     above(diff, minDiff, p.bx.lowest(diff)...),
 				})
 			}
 		}

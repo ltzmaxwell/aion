@@ -348,14 +348,19 @@ func (p *prover) stopBuiltin(x *CallExpr, vals []symVal) {
 		ok := len(vals) > 0 && p.always(condOf(vals[0]), true)
 		p.stopUnless(ok, x, "may fail", "add a guard or a `requires` that makes the condition true")
 	case x.Callee == "str_byte" && len(vals) == 2:
-		p.stopUnless(p.checkIndex(vals[0], vals[1]), x, "may be out of range", addGuard)
+		inside, _ := p.checkIndex(vals[0], vals[1])
+		p.stopUnless(inside, x, "may be out of range", addGuard)
 	case strings.HasPrefix(x.Callee, "make_slice_") && len(vals) == 1:
 		n := vals[0]
 		ok := n.hasNum && isIntType(n.ty.Name) && provesRel(p.bx, p.facts, cons{n.num, ">="})
 		p.stopUnless(ok, x, "may get a negative size", addGuard)
 	case isSimdBuiltin(x.Callee):
 		if w, isMem := simdLoadStoreWidth(x.Callee); isMem {
-			p.stopUnless(len(vals) >= 2 && p.checkSimdRange(vals[0], vals[1], w), x, "may be out of range", addGuard)
+			inside := false
+			if len(vals) >= 2 {
+				inside, _ = p.checkSimdRange(vals[0], vals[1], w)
+			}
+			p.stopUnless(inside, x, "may be out of range", addGuard)
 		}
 	case !calmBuiltin(x.Callee):
 		p.notModelled(x.Span, fmt.Sprintf("`%s` can stop the program", x.Callee), "call it outside the `nopanic` function and pass in the result")
@@ -581,7 +586,7 @@ func (p *prover) needUnproven(e Expr, fn *FnDecl, vals []symVal, pre map[string]
 			}
 		}
 	}
-	if !p.clauseArithSafe(e, pre, look, p.bx, p.facts) {
+	if !p.clauseArithOK(e, pre, look, p.bx, p.facts) {
 		return "may overflow while it is tested"
 	}
 	return p.clauseStops(e, held, look)

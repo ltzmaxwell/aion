@@ -189,6 +189,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | if-inside-returns | yes | - | part | yes | yes | yes | refused |
 | switch-without-value | yes | - | yes | yes | yes | refused | refused |
 | switch-value-once | yes | - | yes | yes | refused | refused | refused |
+| switch-values-in-order | yes | - | part | yes | yes | refused | refused |
+| switch-conditions-in-order | yes | - | part | yes | yes | refused | refused |
+| switch-compares-values | yes | - | yes | yes | yes | refused | refused |
+| switch-compares-unsigned | yes | - | silent | yes | yes | refused | refused |
 | break-leaves-switch | yes | - | silent | silent | yes | refused | refused |
 | continue-inside-switch | yes | - | silent | silent | yes | refused | refused |
 | break-inside-match | yes | - | silent | silent | yes | refused | refused |

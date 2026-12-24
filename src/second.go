@@ -181,10 +181,11 @@ func confirm(f *File, obs []Obligation, v *ViperInfo) ([]Obligation, []Unconfirm
 	return out, open
 }
 
-// removedChecks is what `check --report` says of the run-time checks removed on the built-in
-// prover's word. The certificate does not list them: they depend on how the program is built.
+// removedChecks is what `check --report` says of the run-time checks that the built-in prover
+// proves away. Kept are those whose proof the separate checker did not confirm. The certificate does not list them: they depend on how the program is built.
 type removedChecks struct {
 	Removed     int            `json:"removed"`
+	Kept        int            `json:"proven_but_kept"`
 	Confirmed   int            `json:"confirmed"`
 	ConfirmedBy string         `json:"confirmed_by,omitempty"`
 	Unconfirmed map[string]int `json:"unconfirmed_fns,omitempty"`
@@ -207,6 +208,7 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 	m := f.Meaning
 	ruleNodes := map[any]int{}
 	if m != nil {
+		r.Kept = m.notConfirmed()
 		for k, chk := range m.RuleLink {
 			if chk != nil && chk.State == elisionProven {
 				ruleNodes[k.node]++
@@ -297,10 +299,10 @@ func removedByBuiltin(f *File, obs []Obligation, v *ViperInfo) removedChecks {
 }
 
 func (r removedChecks) lines() []string {
-	if r.Removed == 0 {
+	if r.Removed+r.Kept == 0 {
 		return nil
 	}
-	s := fmt.Sprintf("  run-time checks removed on the built-in prover's word: %d, confirmed by a second prover: %d", r.Removed, r.Confirmed)
+	s := fmt.Sprintf("  run-time checks removed: %d, proven but kept (not confirmed by the separate checker): %d, confirmed by a second prover: %d", r.Removed, r.Kept, r.Confirmed)
 	if r.Confirmed == r.Removed || r.Confirmed == 0 {
 		return []string{s}
 	}

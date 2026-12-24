@@ -1110,7 +1110,7 @@ func genCSplit(f *File) (string, string, error) {
 		return "", "", err
 	}
 	if f.Elisions != nil {
-		f.Elisions.Stats = ProofElisionStats{}
+		f.Elisions.Stats = ProofElisionStats{NotConfirmed: m.notConfirmed()}
 	}
 	g := &cgen{
 		structs:  make(map[string]*StructDecl),
@@ -4171,77 +4171,82 @@ func (g *cgen) exprText(e Expr) (string, string) {
 		case "&&", "||":
 			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, lt), ex.Op, g.val(rc, rt, rt)), "bool"
 		default:
-			ty := unify(lt, rt)
-			if ty == "flit" {
-				ty = "f64"
-			}
-			if isIntType(lt) && isFloatTy(rt) {
-				return g.cmpIntFloat(ex.Left, lc, lt, ex.Op, rc), "bool"
-			}
-			if isFloatTy(lt) && isIntType(rt) {
-				return g.cmpIntFloat(ex.Right, rc, rt, flipCmp(ex.Op), lc), "bool"
-			}
-			// Exact mathematical comparison when mixing u64 with any signed/narrow int or literal:
-			// never cast uint64_t down to signed int64_t (which wraps u64 >= 2^63 negative!).
-			if lt == "u64" || rt == "u64" {
-				if lt == "u64" && rt == "u64" {
-					return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, ex.Op, rc), "bool"
-				}
-				if lt == "u64" && isIntType(rt) {
-					if lit, ok := ex.Right.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
-						return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%dULL))", lc, ex.Op, lit.Val), "bool"
-					}
-					if rt == "u8" || rt == "u16" || rt == "u32" {
-						return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, ex.Op, rc), "bool"
-					}
-					uTmp := g.hoistTemp(g.val(lc, lt, "u64"), "u64")
-					sTmp := g.hoistTemp(g.val(rc, rt, "i64"), "i64")
-					switch ex.Op {
-					case "==":
-						return fmt.Sprintf("((%s) >= 0 && (%s) == (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
-					case "!=":
-						return fmt.Sprintf("((%s) < 0 || (%s) != (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
-					case "<":
-						return fmt.Sprintf("((%s) > 0 && (%s) < (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
-					case "<=":
-						return fmt.Sprintf("((%s) >= 0 && (%s) <= (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
-					case ">":
-						return fmt.Sprintf("((%s) < 0 || (%s) > (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
-					case ">=":
-						return fmt.Sprintf("((%s) <= 0 || (%s) >= (uint64_t)(%s))", sTmp, uTmp, sTmp), "bool"
-					}
-				}
-				if rt == "u64" && isIntType(lt) {
-					if lit, ok := ex.Left.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
-						return fmt.Sprintf("((uint64_t)(%dULL) %s (uint64_t)(%s))", lit.Val, ex.Op, rc), "bool"
-					}
-					if lt == "u8" || lt == "u16" || lt == "u32" {
-						return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, ex.Op, rc), "bool"
-					}
-					sTmp := g.hoistTemp(g.val(lc, lt, "i64"), "i64")
-					uTmp := g.hoistTemp(g.val(rc, rt, "u64"), "u64")
-					switch ex.Op {
-					case "==":
-						return fmt.Sprintf("((%s) >= 0 && (uint64_t)(%s) == (%s))", sTmp, sTmp, uTmp), "bool"
-					case "!=":
-						return fmt.Sprintf("((%s) < 0 || (uint64_t)(%s) != (%s))", sTmp, sTmp, uTmp), "bool"
-					case "<":
-						return fmt.Sprintf("((%s) < 0 || (uint64_t)(%s) < (%s))", sTmp, sTmp, uTmp), "bool"
-					case "<=":
-						return fmt.Sprintf("((%s) <= 0 || (uint64_t)(%s) <= (%s))", sTmp, sTmp, uTmp), "bool"
-					case ">":
-						return fmt.Sprintf("((%s) > 0 && (uint64_t)(%s) > (%s))", sTmp, sTmp, uTmp), "bool"
-					case ">=":
-						return fmt.Sprintf("((%s) >= 0 && (uint64_t)(%s) >= (%s))", sTmp, sTmp, uTmp), "bool"
-					}
-				}
-			}
-			return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), ex.Op, g.val(rc, rt, ty)), "bool"
+			return g.compare(ex.Op, ex.Left, lc, lt, ex.Right, rc, rt), "bool"
 		}
 	case *CallExpr:
 		return g.call(ex)
 	}
 	return "0", "i64"
+}
+
+// compare is `left op right` for two values that are not text; lc and rc are their C text.
+func (g *cgen) compare(op string, left Expr, lc, lt string, right Expr, rc, rt string) string {
+	ty := unify(lt, rt)
+	if ty == "flit" {
+		ty = "f64"
+	}
+	if isIntType(lt) && isFloatTy(rt) {
+		return g.cmpIntFloat(left, lc, lt, op, rc)
+	}
+	if isFloatTy(lt) && isIntType(rt) {
+		return g.cmpIntFloat(right, rc, rt, flipCmp(op), lc)
+	}
+	// Exact mathematical comparison when mixing u64 with any signed/narrow int or literal:
+	// never cast uint64_t down to signed int64_t (which wraps u64 >= 2^63 negative!).
+	if lt == "u64" || rt == "u64" {
+		if lt == "u64" && rt == "u64" {
+			return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, op, rc)
+		}
+		if lt == "u64" && isIntType(rt) {
+			if lit, ok := right.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+				return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%dULL))", lc, op, lit.Val)
+			}
+			if rt == "u8" || rt == "u16" || rt == "u32" {
+				return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, op, rc)
+			}
+			uTmp := g.hoistTemp(g.val(lc, lt, "u64"), "u64")
+			sTmp := g.hoistTemp(g.val(rc, rt, "i64"), "i64")
+			switch op {
+			case "==":
+				return fmt.Sprintf("((%s) >= 0 && (%s) == (uint64_t)(%s))", sTmp, uTmp, sTmp)
+			case "!=":
+				return fmt.Sprintf("((%s) < 0 || (%s) != (uint64_t)(%s))", sTmp, uTmp, sTmp)
+			case "<":
+				return fmt.Sprintf("((%s) > 0 && (%s) < (uint64_t)(%s))", sTmp, uTmp, sTmp)
+			case "<=":
+				return fmt.Sprintf("((%s) >= 0 && (%s) <= (uint64_t)(%s))", sTmp, uTmp, sTmp)
+			case ">":
+				return fmt.Sprintf("((%s) < 0 || (%s) > (uint64_t)(%s))", sTmp, uTmp, sTmp)
+			case ">=":
+				return fmt.Sprintf("((%s) <= 0 || (%s) >= (uint64_t)(%s))", sTmp, uTmp, sTmp)
+			}
+		}
+		if rt == "u64" && isIntType(lt) {
+			if lit, ok := left.(*IntLitExpr); ok && !lit.Unsigned && lit.Val >= 0 {
+				return fmt.Sprintf("((uint64_t)(%dULL) %s (uint64_t)(%s))", lit.Val, op, rc)
+			}
+			if lt == "u8" || lt == "u16" || lt == "u32" {
+				return fmt.Sprintf("((uint64_t)(%s) %s (uint64_t)(%s))", lc, op, rc)
+			}
+			sTmp := g.hoistTemp(g.val(lc, lt, "i64"), "i64")
+			uTmp := g.hoistTemp(g.val(rc, rt, "u64"), "u64")
+			switch op {
+			case "==":
+				return fmt.Sprintf("((%s) >= 0 && (uint64_t)(%s) == (%s))", sTmp, sTmp, uTmp)
+			case "!=":
+				return fmt.Sprintf("((%s) < 0 || (uint64_t)(%s) != (%s))", sTmp, sTmp, uTmp)
+			case "<":
+				return fmt.Sprintf("((%s) < 0 || (uint64_t)(%s) < (%s))", sTmp, sTmp, uTmp)
+			case "<=":
+				return fmt.Sprintf("((%s) <= 0 || (uint64_t)(%s) <= (%s))", sTmp, sTmp, uTmp)
+			case ">":
+				return fmt.Sprintf("((%s) > 0 && (uint64_t)(%s) > (%s))", sTmp, sTmp, uTmp)
+			case ">=":
+				return fmt.Sprintf("((%s) >= 0 && (uint64_t)(%s) >= (%s))", sTmp, sTmp, uTmp)
+			}
+		}
+	}
+	return fmt.Sprintf("(%s %s %s)", g.val(lc, lt, ty), op, g.val(rc, rt, ty))
 }
 
 // cmpIntFloat compares an integer with a float by their exact values.

@@ -1066,6 +1066,8 @@ func (g *cgen) emitClosure(out *bytes.Buffer, fl *FnLitExpr, cid int) {
 	}
 }
 
+func isNumTy(ty string) bool { return isIntType(ty) || isFloatTy(ty) }
+
 func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 	buf := g.buf
 	g.tempSeq++
@@ -1112,6 +1114,8 @@ func (g *cgen) emitSwitch(s *SwitchStmt, indent, arena string) {
 					return g.val(vc, vt, vt)
 				} else if swTy == "str" {
 					return fmt.Sprintf("aion_str_eq_s(%s, %s) != 0", swVar, vc)
+				} else if isNumTy(swTy) && isNumTy(vt) && swTy != vt {
+					return g.compare("==", s.Expr, swVar, swTy, v, vc, vt)
 				}
 				return fmt.Sprintf("%s == %s", swVar, g.val(vc, vt, swTy))
 			})+")")

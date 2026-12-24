@@ -124,3 +124,29 @@ func bad_gqa(n_q i64, n_kv i64) i64
 		t.Fatalf("expected concrete counterexample for missing divisibility")
 	}
 }
+
+// x >= y and z >= w say (x-y)*(z-w) >= 0, not that it is at least the product of the
+// smallest differences the ranges alone allow, (-10)*(-10).
+func TestNIAProductOfNegativeLowerBounds(t *testing.T) {
+	src := func(least string) string {
+		return `package main
+
+func pick(x i64, y i64, z i64, w i64) i64
+	requires x >= 0 && x <= 10 && y >= 0 && y <= 10
+	requires z >= 0 && z <= 10 && w >= 0 && w <= 10
+	requires x >= y && z >= w
+	ensures result >= ` + least + `
+{
+	return (x - y) * (z - w)
+}
+`
+	}
+	if _, d, _ := parseCheckProve(t, src("0")); d != nil {
+		t.Errorf("result >= 0 is true but refused: %v", d)
+	}
+	for _, least := range []string{"1", "100"} {
+		if _, d, _ := parseCheckProve(t, src(least)); d == nil || d.ErrorCode != "E302_POSTCONDITION_UNPROVEN" {
+			t.Errorf("result >= %s is false but not refused: %v", least, d)
+		}
+	}
+}

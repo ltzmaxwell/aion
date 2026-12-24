@@ -21,6 +21,7 @@ To compare old and new behaviour, keep the old compiler beside the new one and r
 | `xs[next(mut i)] += 1` | `next` ran twice | once |
 | `defer f(i)` in a loop | ran once | once per pass, last first; all read `i` as it is at the end |
 | `n == 9007199254740992.0`, `n` an `i64` | `n` was rounded first | exact |
+| `switch x { case y: }`, `x` an `i8`, `y` an `i64` | `y` was cut to an `i8` first: 256 matched 0 | exact, as `x == y` |
 | `P{lo: 9, hi: 2}` against `invariant (p) p.lo <= p.hi` | nothing happened | refused, or the program stops: `struct invariant of P failed` |
 | your own function named like a built-in | the built-in could run instead | calling it is refused |
 | `emit-gno` runtime stops (recursion depth, loop invariants, aliased `Ref`, nil `Ref`/interface, struct-rule exact math) | skipped or 64-bit/Go panics | enforced with the same shared check table and 128-bit struct-rule math as C |
@@ -96,6 +97,7 @@ Some helper functions that were never documented are gone, mainly in `regexp`, `
 ## Commands
 
 - An unknown option or an extra file ends with exit code 2. Arguments for your program go after `--`: `aionc run a.ao -- foo`.
+- `check --report` now prints how many run-time checks were removed, with a new count: "proven but kept (not confirmed by the separate checker)". The line is left out when both are 0. Before, it needed `--report-elided`. In the JSON report the count is `proven_but_kept`.
 - `emit-gno` refuses what Gno does not have. A `main` that uses such built-ins is left out, with a comment.
 - `emit-metal`, `emit-cuda`, `emit-mlir`: only loops whose passes are shown to be independent.
 - `sim`: an old seed may give another schedule.

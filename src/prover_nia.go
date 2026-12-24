@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"math/big"
 	"sort"
 	"sync"
 )
@@ -170,7 +171,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 			return
 		}
 		seenFact[key] = true
-		addFact(nbx, &nfacts, c)
+		learn(nbx, &nfacts, c)
 	}
 
 	// Track synthesized product atoms for div*divisor links too.
@@ -182,13 +183,51 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 		}
 	}
 
-	provesPos := func(L lin) bool {
+	// notNeg proves L >= 0 and positive L >= 1, each with the reason.
+	notNeg := func(L lin) (*reason, bool) { return proveCore(nbx, nfacts, cons{L, ">="}) }
+	positive := func(L lin) (*reason, bool) {
 		m1, ok := L.safeAdd(linConst(-1))
-		return ok && provesRelCore(nbx, nfacts, cons{m1, ">="})
+		if !ok {
+			return nil, false
+		}
+		return notNeg(m1)
 	}
-	addSafe := func(L lin, ok bool, op string) {
+	addSafe := func(L lin, ok bool, why *reason) {
 		if ok {
-			addUnique(cons{L, op})
+			L.why = why
+			addUnique(cons{L, ">="})
+		}
+	}
+	addEqual := func(L lin, ok bool, why *reason) {
+		if ok {
+			L.why = why
+			addUnique(cons{L, "=="})
+		}
+	}
+
+	// stride: big - small is B*diff, so diff >= 1 gives small + B <= big, and diff >= 0 gives small <= big.
+	stride := func(B lin, bNot *reason, small, big, diff lin) {
+		gap, okG := safeSubLin(big, small)
+		if why, ok := positive(diff); ok {
+			if okG {
+				l, okS := safeSubLin(gap, B)
+				addSafe(l, okS, product(bNot, why))
+			}
+		} else if why, ok := notNeg(diff); ok {
+			addSafe(gap, okG, product(bNot, why))
+		}
+	}
+	// cancel goes the other way for B >= 1: B*diff >= 1 gives diff >= 1, and B*diff >= 0 gives diff >= 0.
+	cancel := func(B lin, bPos *reason, small, big, diff lin) {
+		gap, okG := safeSubLin(big, small)
+		if !okG {
+			return
+		}
+		if why, ok := positive(gap); ok {
+			l, okD := diff.safeAdd(linConst(-1))
+			addSafe(l, okD, withoutFactor(l, B, bPos, one(why)))
+		} else if why, ok := notNeg(gap); ok {
+			addSafe(diff, true, withoutFactor(diff, B, bPos, one(why), one(bPos)))
 		}
 	}
 
@@ -201,52 +240,54 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 			case "mul":
 				loA, hiA, loAInf, hiAInf := nbx.rng(at.Left)
 				loB, hiB, loBInf, hiBInf := nbx.rng(at.Right)
-				aNonNeg := (!loAInf && loA >= 0) || provesRelCore(nbx, nfacts, cons{at.Left, ">="})
-				bNonNeg := (!loBInf && loB >= 0) || provesRelCore(nbx, nfacts, cons{at.Right, ">="})
-				aPos := (!loAInf && loA >= 1) || provesPos(at.Left)
-				bPos := (!loBInf && loB >= 1) || provesPos(at.Right)
+				aNot, aNonNeg := notNeg(at.Left)
+				bNot, bNonNeg := notNeg(at.Right)
 				if aNonNeg && bNonNeg {
-					addUnique(cons{vAt, ">="})
-					if !loAInf && !loBInf {
-						if p, ok := safeMul64(loA, loB); ok && p > 0 {
+					aPos, aIsPos := positive(at.Left)
+					bPos, bIsPos := positive(at.Right)
+					aLow, aHigh := above(at.Left, loA, nbx.lowest(at.Left)...), below(at.Left, hiA, nbx.highest(at.Left)...)
+					bLow, bHigh := above(at.Right, loB, nbx.lowest(at.Right)...), below(at.Right, hiB, nbx.highest(at.Right)...)
+					addSafe(vAt, true, product(aNot, bNot))
+					if !loAInf && !loBInf && loA > 0 && loB > 0 { // A >= 0 may come from a fact while loA < 0
+						if p, ok := safeMul64(loA, loB); ok {
 							if np, okN := safeMul64(p, -1); okN {
 								l, okA := vAt.safeAdd(linConst(np))
-								addSafe(l, okA, ">=")
+								addSafe(l, okA, sum(l, one(product(aLow, bLow)), times(loA, bLow), times(loB, aLow)))
 							}
 						}
 					}
 					if !hiAInf && !hiBInf {
 						if p, ok := safeMul64(hiA, hiB); ok {
 							l, okS := safeSubLin(linConst(p), vAt)
-							addSafe(l, okS, ">=")
+							addSafe(l, okS, sum(l, one(product(aHigh, bNot)), times(hiA, bHigh)))
 						}
 					}
-					if aPos && bPos {
+					if aIsPos && bIsPos {
 						l, okA := vAt.safeAdd(linConst(-1))
-						addSafe(l, okA, ">=")
+						addSafe(l, okA, sum(l, one(product(aPos, bPos)), one(aPos), one(bPos)))
 					}
-					if bPos {
+					if bIsPos {
 						// A >= 0, B >= 1 => A*B >= A
 						l, okS := safeSubLin(vAt, at.Left)
-						addSafe(l, okS, ">=")
+						addSafe(l, okS, product(aNot, bPos))
 						if !loBInf && loB > 1 {
 							if negLoB, okN := safeMul64(loB, -1); okN {
 								if sc, ok := at.Left.safeScale(negLoB); ok {
 									l2, okA := vAt.safeAdd(sc)
-									addSafe(l2, okA, ">=")
+									addSafe(l2, okA, product(aNot, bLow))
 								}
 							}
 						}
 					}
-					if aPos {
+					if aIsPos {
 						// A >= 1, B >= 0 => A*B >= B
 						l, okS := safeSubLin(vAt, at.Right)
-						addSafe(l, okS, ">=")
+						addSafe(l, okS, product(aPos, bNot))
 						if !loAInf && loA > 1 {
 							if negLoA, okN := safeMul64(loA, -1); okN {
 								if sc, ok := at.Right.safeScale(negLoA); ok {
 									l2, okA := vAt.safeAdd(sc)
-									addSafe(l2, okA, ">=")
+									addSafe(l2, okA, product(aLow, bNot))
 								}
 							}
 						}
@@ -255,69 +296,73 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						// A >= 0, B <= hiB => A*B <= hiB*A
 						if sc, ok := at.Left.safeScale(hiB); ok {
 							l2, okS := safeSubLin(sc, vAt)
-							addSafe(l2, okS, ">=")
+							addSafe(l2, okS, product(aNot, bHigh))
 						}
 					}
 					if !hiAInf && hiA >= 0 {
 						// B >= 0, A <= hiA => A*B <= hiA*B
 						if sc, ok := at.Right.safeScale(hiA); ok {
 							l2, okS := safeSubLin(sc, vAt)
-							addSafe(l2, okS, ">=")
+							addSafe(l2, okS, product(aHigh, bNot))
 						}
 					}
 				}
 				// Constant-shift decomposition: if A == A0 + K and B == B, relate if A0*B exists
 			case "mod":
 				// Sound Euclidean bounds ONLY when A >= 0 and B >= 1.
-				aNonNeg := provesRelCore(nbx, nfacts, cons{at.Left, ">="})
-				bPos := provesPos(at.Right)
-				if aNonNeg && bPos {
-					addUnique(cons{vAt, ">="})
+				aNot, aNonNeg := notNeg(at.Left)
+				bPos, bIsPos := positive(at.Right)
+				if aNonNeg && bIsPos {
+					q := divide(at.Left, at.Right, aNot, bPos)
+					addSafe(vAt, true, q.rem)
 					if bm1, ok1 := at.Right.safeAdd(linConst(-1)); ok1 {
 						l, ok2 := safeSubLin(bm1, vAt)
-						addSafe(l, ok2, ">=") // mod(A,B) <= B - 1
+						addSafe(l, ok2, q.under) // mod(A,B) <= B - 1
 					}
 					l2, ok3 := safeSubLin(at.Left, vAt)
-					addSafe(l2, ok3, ">=") // mod(A,B) <= A
+					addSafe(l2, ok3, sum(l2, one(q.most), one(product(q.divisor(), q.quo)))) // mod(A,B) <= A
 				}
 			case "div":
-				aNonNeg := provesRelCore(nbx, nfacts, cons{at.Left, ">="})
-				bPos := provesPos(at.Right)
-				if aNonNeg && bPos {
-					addUnique(cons{vAt, ">="}) // div(A,B) >= 0
+				aNot, aNonNeg := notNeg(at.Left)
+				bPos, bIsPos := positive(at.Right)
+				if aNonNeg && bIsPos {
+					q := divide(at.Left, at.Right, aNot, bPos)
+					addSafe(vAt, true, q.quo) // div(A,B) >= 0
 					l0, ok0 := safeSubLin(at.Left, vAt)
-					addSafe(l0, ok0, ">=") // div(A,B) <= A
-					if diffAB, okD := safeSubLin(at.Left, at.Right); okD && provesRelCore(nbx, nfacts, cons{diffAB, ">="}) {
-						l1, ok1 := vAt.safeAdd(linConst(-1))
-						addSafe(l1, ok1, ">=") // A >= B > 0 => A/B >= 1
+					addSafe(l0, ok0, sum(l0, one(q.most), one(q.rem), one(product(bPos, q.quo)))) // div(A,B) <= A
+					if diffAB, okD := safeSubLin(at.Left, at.Right); okD {
+						if more, ok := notNeg(diffAB); ok {
+							l1, ok1 := vAt.safeAdd(linConst(-1))
+							addSafe(l1, ok1, q.atLeast(asNum(linConst(1)), one(more))) // A >= B > 0 => A/B >= 1
+						}
 					}
 					if at.Right.isConst() && at.Right.k > 0 {
 						K := at.Right.k
 						if kq, ok := vAt.safeScale(K); ok {
 							// K * div(A,K) <= A <= K * div(A,K) + (K - 1)
 							l1, ok1 := safeSubLin(at.Left, kq)
-							addSafe(l1, ok1, ">=")
+							addSafe(l1, ok1, sum(l1, one(q.most), one(q.rem)))
 							if kqKm1, okK := kq.safeAdd(linConst(K - 1)); okK {
 								l2, ok2 := safeSubLin(kqKm1, at.Left)
-								addSafe(l2, ok2, ">=")
+								addSafe(l2, ok2, sum(l2, one(q.less), one(q.under)))
 							}
 							// Link with mod(A,K) if present
 							mName := niaName("mod", at.Left.String(), at.Right.String())
 							if _, hasMod := lookupNIAAtom(mName); hasMod {
 								if kqm, okM := kq.safeAdd(linVar(mName)); okM {
 									l3, ok3 := safeSubLin(kqm, at.Left)
-									addSafe(l3, ok3, "==")
+									addEqual(l3, ok3, equal(q.less, q.most))
 								}
 							}
 						}
 						loA, hiA, loAInf, hiAInf := nbx.rng(at.Left)
 						if !loAInf && loA >= 0 {
 							l1, ok1 := vAt.safeAdd(linConst(-(loA / K)))
-							addSafe(l1, ok1, ">=")
+							addSafe(l1, ok1, q.atLeast(asNum(linConst(loA/K)), nbx.lowest(at.Left)...))
 						}
 						if !hiAInf && hiA >= 0 {
 							l2, ok2 := safeSubLin(linConst(hiA/K), vAt)
-							addSafe(l2, ok2, ">=")
+							addSafe(l2, ok2, q.atMost(asNum(linConst(hiA/K)), nbx.highest(at.Left)...))
 						}
 						// Scaled constant division theorem over Z:
 						// If A = sum(c_i * x_i) + k0 >= 0 with every c_i > 0 and x_i >= 0, and K > 0:
@@ -328,11 +373,18 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						//     so div(A, K) >= sum((c_i / K) * x_i) + k0 / K.
 						if len(at.Left.c) >= 1 {
 							allPosNonNeg := true
+							var rounded, dropped []share // what rounding every c_i up or down leaves
 							for v, coeff := range at.Left.c {
-								if coeff <= 0 || !provesRelCore(nbx, nfacts, cons{linVar(v), ">="}) {
+								var why *reason
+								if coeff > 0 {
+									why, allPosNonNeg = notNeg(linVar(v))
+								}
+								if coeff <= 0 || !allPosNonNeg {
 									allPosNonNeg = false
 									break
 								}
+								rounded = append(rounded, times(K-1-(coeff-1)%K, why))
+								dropped = append(dropped, times(coeff%K, why))
 							}
 							if allPosNonNeg {
 								ub := lin{c: make(map[string]int64, len(at.Left.c))}
@@ -343,7 +395,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 									ub.k = at.Left.k / K
 								}
 								lUb, okUb := safeSubLin(ub, vAt)
-								addSafe(lUb, okUb, ">=")
+								addSafe(lUb, okUb, q.atMost(asNum(ub), rounded...))
 								if at.Left.k >= 0 {
 									lb := lin{c: map[string]int64{}, k: at.Left.k / K}
 									hasVar := false
@@ -355,7 +407,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 									}
 									if hasVar {
 										lLb, okLb := safeSubLin(vAt, lb)
-										addSafe(lLb, okLb, ">=")
+										addSafe(lLb, okLb, q.atLeast(asNum(lb), dropped...))
 									}
 								}
 							}
@@ -372,29 +424,27 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 								if !okM || mulAt.Kind != "mul" {
 									continue
 								}
-								aNN := provesRelCore(nbx, nfacts, cons{mulAt.Left, ">="})
-								bNN := provesRelCore(nbx, nfacts, cons{mulAt.Right, ">="})
-								if !aNN || !bNN {
+								aNN, okA := notNeg(mulAt.Left)
+								bNN, okB := notNeg(mulAt.Right)
+								if !okA || !okB {
 									continue
 								}
-								_, hiML, _, hiMLInf := nbx.rng(mulAt.Left)
-								_, hiMR, _, hiMRInf := nbx.rng(mulAt.Right)
-								if !hiMRInf && hiMR >= 0 {
-									if hiMR == 0 {
-										addUnique(cons{vAt, "=="})
-									} else if sc, ok := mulAt.Left.safeScale((hiMR-1)/K + 1); ok {
+								// One factor is at most hi, so the quotient is at most ceil(hi/K) times the other.
+								atMost := func(other, small lin, otherNot *reason) {
+									_, hi, _, hiInf := nbx.rng(small)
+									if hiInf || hi < 0 {
+										return
+									}
+									rest := product(otherNot, below(small, hi, nbx.highest(small)...))
+									if hi == 0 {
+										addEqual(vAt, true, equal(q.quo, q.atMost(asNum(linConst(0)), one(rest))))
+									} else if sc, ok := other.safeScale((hi-1)/K + 1); ok {
 										lSc, okSc := safeSubLin(sc, vAt)
-										addSafe(lSc, okSc, ">=")
+										addSafe(lSc, okSc, q.atMost(asNum(sc), one(rest), times(K-1-(hi-1)%K, otherNot)))
 									}
 								}
-								if !hiMLInf && hiML >= 0 {
-									if hiML == 0 {
-										addUnique(cons{vAt, "=="})
-									} else if sc, ok := mulAt.Right.safeScale((hiML-1)/K + 1); ok {
-										lSc, okSc := safeSubLin(sc, vAt)
-										addSafe(lSc, okSc, ">=")
-									}
-								}
+								atMost(mulAt.Left, mulAt.Right, aNN)
+								atMost(mulAt.Right, mulAt.Left, bNN)
 							}
 						}
 					} else {
@@ -409,11 +459,11 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						}
 						// P <= A and P + B - 1 >= A
 						lPa, okPa := safeSubLin(at.Left, pVar)
-						addSafe(lPa, okPa, ">=")
+						addSafe(lPa, okPa, sum(lPa, one(q.most), one(q.rem)))
 						if pb, ok1 := pVar.safeAdd(at.Right); ok1 {
 							if pbm1, ok2 := pb.safeAdd(linConst(-1)); ok2 {
 								l2, ok3 := safeSubLin(pbm1, at.Left)
-								addSafe(l2, ok3, ">=")
+								addSafe(l2, ok3, sum(l2, one(q.less), one(q.under)))
 							}
 						}
 						mName := niaName("mod", at.Left.String(), at.Right.String())
@@ -422,12 +472,12 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 							// div(A,B)*B + mod(A,B) == A
 							if pm, ok1 := pVar.safeAdd(mVar); ok1 {
 								lEq, ok2 := safeSubLin(pm, at.Left)
-								addSafe(lEq, ok2, "==")
+								addEqual(lEq, ok2, equal(q.less, q.most))
 							}
 							// If mod(A,B) == 0 is known, assert P == A directly so equality propagation fires!
-							if provesRelCore(nbx, nfacts, cons{mVar, "=="}) {
+							if zero, ok := proveCore(nbx, nfacts, cons{mVar, "=="}); ok {
 								lEq2, okEq2 := safeSubLin(pVar, at.Left)
-								addSafe(lEq2, okEq2, "==")
+								addEqual(lEq2, okEq2, equal(sum(lEq2, one(q.less), one(zero.other())), sumAs(minus(lEq2), big.NewInt(1), one(q.most), one(q.rem))))
 							}
 						}
 					}
@@ -464,7 +514,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						delete(sub.c, negV)
 						if sc, okS := linVar(posV).safeScale(cNeg); okS {
 							if res, okA := sub.safeAdd(sc); okA {
-								addUnique(cons{res, ">="})
+								addSafe(res, true, sum(res, one(g.L.why), one(either(cNeg > 0, f.L.why))))
 							}
 						}
 					}
@@ -473,7 +523,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						delete(sub.c, posV)
 						if sc, okS := linVar(negV).safeScale(cPos); okS {
 							if res, okA := sub.safeAdd(sc); okA {
-								addUnique(cons{res, ">="})
+								addSafe(res, true, sum(res, one(g.L.why), one(either(cPos < 0, f.L.why))))
 							}
 						}
 					}
@@ -506,7 +556,7 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						continue
 					}
 					B := f1
-					bNonNeg := provesRelCore(nbx, nfacts, cons{B, ">="})
+					bNot, bNonNeg := notNeg(B)
 					if !bNonNeg {
 						continue
 					}
@@ -517,56 +567,24 @@ func augmentNIA(bx box, facts []cons, target cons) (box, []cons) {
 						if kb, ok := B.safeScale(diff21.k); ok {
 							if v21, okV := safeSubLin(v2, v1); okV {
 								lEq, okEq := safeSubLin(v21, kb)
-								addSafe(lEq, okEq, "==")
+								addEqual(lEq, okEq, equal(sum(lEq), sumAs(minus(lEq), big.NewInt(1))))
 							}
 						}
 						continue
 					}
 					// Stride bound: a2 - a1 >= 1 && B >= 0 => P2 - P1 - B >= 0 (i.e. P1 + B <= P2)
+					bPos, bIsPos := positive(B)
 					if ok21 {
-						if provesPos(diff21) {
-							if v21, okV := safeSubLin(v2, v1); okV {
-								lS, okS := safeSubLin(v21, B)
-								addSafe(lS, okS, ">=")
-							}
-						} else if provesRelCore(nbx, nfacts, cons{diff21, ">="}) {
-							lS, okS := safeSubLin(v2, v1)
-							addSafe(lS, okS, ">=")
-						}
+						stride(B, bNot, v1, v2, diff21)
 					}
 					if ok12 {
-						if provesPos(diff12) {
-							if v12, okV := safeSubLin(v1, v2); okV {
-								lS, okS := safeSubLin(v12, B)
-								addSafe(lS, okS, ">=")
-							}
-						} else if provesRelCore(nbx, nfacts, cons{diff12, ">="}) {
-							lS, okS := safeSubLin(v1, v2)
-							addSafe(lS, okS, ">=")
-						}
+						stride(B, bNot, v2, v1, diff12)
 					}
-					// Positive common-factor cancellation: B >= 1 && P2 - P1 >= 1 => a2 - a1 >= 1
-					if provesPos(B) {
-						if ok21 {
-							if v21, okV := safeSubLin(v2, v1); okV {
-								if provesPos(v21) {
-									lD, okD := diff21.safeAdd(linConst(-1))
-									addSafe(lD, okD, ">=")
-								} else if provesRelCore(nbx, nfacts, cons{v21, ">="}) {
-									addUnique(cons{diff21, ">="})
-								}
-							}
-						}
-						if ok12 {
-							if v12, okV := safeSubLin(v1, v2); okV {
-								if provesPos(v12) {
-									lD, okD := diff12.safeAdd(linConst(-1))
-									addSafe(lD, okD, ">=")
-								} else if provesRelCore(nbx, nfacts, cons{v12, ">="}) {
-									addUnique(cons{diff12, ">="})
-								}
-							}
-						}
+					if bIsPos && ok21 {
+						cancel(B, bPos, v1, v2, diff21)
+					}
+					if bIsPos && ok12 {
+						cancel(B, bPos, v2, v1, diff12)
 					}
 				}
 			}

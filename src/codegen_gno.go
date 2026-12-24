@@ -1209,6 +1209,23 @@ func (g *gnogen) emitMutBuiltinStmt(buf *bytes.Buffer, cx *CallExpr, ind string)
 
 // openBreak starts a loop or switch. A `match` becomes a Go switch, which would catch a
 // `break` inside its arms, so a body with such a break gets a label.
+// mixedCases reports a case value that may change when it is converted to ty, the subject's type.
+func (g *gnogen) mixedCases(s *SwitchStmt, ty string) bool {
+	for _, c := range s.Cases {
+		for _, v := range c.Values {
+			kind := g.exprValKind(v)
+			if !isNumTy(ty) || !isNumTy(kind) || kind == ty || isFloatTy(ty) && kind == "flit" {
+				continue
+			}
+			if lit, ok := v.(*IntLitExpr); ok && !lit.Unsigned && (isIntType(ty) && intLitFitsType(lit.Val, ty) || f64Holds(v, kind) && ty == "f64") {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (g *gnogen) openBreak(buf *bytes.Buffer, ind string, body []Stmt) {
 	label := ""
 	if breaksInMatch(body, false) {
@@ -1579,9 +1596,18 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 			}
 			g.openBreak(buf, ind, bodies)
 			var swTy TypeRef
+			var tag *IdentExpr
 			if s.Expr != nil {
 				swTy = g.exprType(s.Expr)
-				fmt.Fprintf(buf, "%sswitch %s {\n", ind, g.expr(s.Expr))
+				if g.mixedCases(s, swTy.Name) {
+					// Go converts a case value to the type of the subject; == does not.
+					g.tmpSeq++
+					tag = &IdentExpr{Name: fmt.Sprintf("_sw%d", g.tmpSeq), Span: s.Span}
+					fmt.Fprintf(buf, "%sswitch %s := %s(%s); {\n", ind, tag.Name, g.gnoType(swTy, false), g.expr(s.Expr))
+					g.varTypes[tag.Name] = swTy
+				} else {
+					fmt.Fprintf(buf, "%sswitch %s {\n", ind, g.expr(s.Expr))
+				}
 			} else {
 				fmt.Fprintf(buf, "%sswitch {\n", ind)
 			}
@@ -1591,7 +1617,9 @@ func (g *gnogen) block(buf *bytes.Buffer, stmts []Stmt, ind string) {
 				} else {
 					var vs []string
 					for _, v := range c.Values {
-						if s.Expr != nil && swTy.Name != "" {
+						if tag != nil {
+							vs = append(vs, g.expr(&BinaryExpr{Op: "==", Left: tag, Right: v, Span: v.exprSpan()}))
+						} else if s.Expr != nil && swTy.Name != "" {
 							vs = append(vs, g.coerceExpr(v, swTy))
 						} else {
 							vs = append(vs, g.expr(v))

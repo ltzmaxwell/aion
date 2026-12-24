@@ -25,7 +25,7 @@ type jumpCtx struct {
 // beginFn resets the walker to fn's entry point.
 func (p *prover) beginFn(fn *FnDecl) {
 	p.fn = fn
-	p.ghostVars = collectFnGhostVars(fn)
+	p.ghostVars, p.shaken = collectFnGhostVars(fn), false
 	p.pstate = pstate{}
 	p.bx, p.facts = p.requiresState(fn)
 	p.env = p.paramEnv(fn)
@@ -140,10 +140,11 @@ func (p *prover) walkStmt(st Stmt) bool {
 	case *IndexAssignStmt:
 		base := &IdentExpr{Name: s.Base}
 		vals := p.evalAll(append(append([]Expr{base, s.Index}, s.Rest...), s.Value)...)
-		inside := len(s.Rest) == 0 && p.checkIndex(vals[0], vals[1])
+		inside, sure := false, false
 		if len(s.Rest) == 0 {
+			inside, sure = p.checkIndex(vals[0], vals[1])
 			if im := p.meaning.Indexes[s]; im != nil {
-				p.markCheck(im.Check, inside)
+				p.markCheck(im.Check, inside, sure)
 			}
 		}
 		if p.np != nil && !inside {
@@ -599,19 +600,33 @@ func (p *prover) walkSwitch(s *SwitchStmt) bool {
 			continue
 		}
 		conds := make([]*condVal, len(sc.Values))
-		for k, v := range p.evalAll(sc.Values...) {
+		// first is what the body may rely on: a later value is not computed when the first matches.
+		var first pstate
+		for k, e := range sc.Values {
+			v := p.evalTop(e)
 			conds[k] = condOf(v)
 			if s.Expr != nil {
 				conds[k] = nil
 				if subj.hasNum && v.hasNum && scalarType(subj.ty.Name) && scalarType(v.ty.Name) {
-					if d, ok := safeSubLin(subj.num, v.num); ok {
-						conds[k] = &condVal{pos: []cons{{d, "=="}}, neg: []cons{{d, "!="}}, posOK: true, negOK: true}
+					if eq, ok := cmpConstraints("==", subj.num, v.num); ok {
+						conds[k] = &condVal{pos: eq, neg: []cons{{eq[0].L, "!="}}, posOK: true, negOK: true}
 					}
 				}
 			}
+			if k == 0 {
+				first = p.save()
+				if len(sc.Values) > 1 {
+					p.unsure++ // no failure of a later value is certain
+				}
+			}
 		}
-		p.flush()
 		st := p.save()
+		if len(sc.Values) > 1 {
+			p.restore(first)
+			for _, e := range sc.Values[1:] {
+				p.forget(p.exprEffects(e))
+			}
+		}
 		known := len(conds) == 1 && conds[0] != nil
 		if known {
 			p.assume(conds[0], true)
@@ -684,7 +699,7 @@ func (p *prover) join(orig pstate, live []pstate) bool {
 	for _, k := range keys {
 		same := true
 		for _, s := range live[1:] {
-			same = same && linEqual(s.env[k], live[0].env[k])
+			same = same && sameValue(s.env[k], live[0].env[k])
 		}
 		if !same {
 			mod = append(mod, k)
@@ -730,8 +745,10 @@ func (p *prover) joinKey(k string, orig pstate, live []pstate, unmod []string, n
 		for i := 1; i >= 0; i-- {
 			// One side's value also describes the other when they are provably equal there.
 			s := live[i]
-			if d, ok := safeSubLin(live[1-i].env[k], s.env[k]); ok && len(s.facts) <= 160 &&
-				provesRelCore(s.bx, s.facts, cons{d, "=="}) {
+			if eq, ok := cmpConstraints("==", live[1-i].env[k], s.env[k]); ok && len(s.facts) <= 160 {
+				if r, same := proveCore(s.bx, s.facts, eq[0]); !same || !confirms(eq[0], r) {
+					continue
+				}
 				if i == 0 {
 					return b
 				}
@@ -755,10 +772,29 @@ func (p *prover) joinKey(k string, orig pstate, live []pstate, unmod []string, n
 		}
 		iv.loInf, iv.hiInf = iv.loInf || li, iv.hiInf || hinf
 	}
+	var low, high []way
+	for _, s := range live {
+		v := s.env[k]
+		low = append(low, way{v, above(v, iv.lo, s.bx.lowest(v)...)})
+		high = append(high, way{v, below(v, iv.hi, s.bx.highest(v)...)})
+	}
+	iv.loWhy, iv.hiWhy = joinedEdges(atom, iv, low, high)
 	for v := range atom.c {
 		p.bx[v] = meet(p.bx.get(v), iv)
 	}
 	return atom
+}
+
+// joinedEdges are the reasons for atom >= iv.lo and atom <= iv.hi.
+func joinedEdges(atom lin, iv ival, low, high []way) (*reason, *reason) {
+	var lo, hi *reason
+	if d, ok := safeSubLin(atom, linConst(iv.lo)); ok && !iv.loInf {
+		lo = joined(d, atom, low...)
+	}
+	if d, ok := safeSubLin(linConst(iv.hi), atom); ok && !iv.hiInf {
+		hi = joined(d, atom, high...)
+	}
+	return lo, hi
 }
 
 // joinBounds states what both branches agree on about atom, which is lt in one and le in the other.
@@ -773,71 +809,86 @@ func (p *prover) joinBounds(atom lin, then, els pstate, lt, le, origVal lin, has
 	}
 	small := len(tf) <= 160 && len(ef) <= 160
 	// both reports whether a >= 0 holds in the first branch and b >= 0 in the second.
-	both := func(a, b lin) bool {
-		return small && provesRelCore(tbx, tf, cons{a, ">="}) && provesRelCore(ebx, ef, cons{b, ">="})
+	both := func(a, b lin) (inThen, inElse *reason, ok bool) {
+		if !small {
+			return nil, nil, false
+		}
+		if inThen, ok = proveCore(tbx, tf, cons{a, ">="}); ok {
+			inElse, ok = proveCore(ebx, ef, cons{b, ">="})
+		}
+		return inThen, inElse, ok
 	}
-	// bounds of a value that is a in the first branch and b in the second
-	span := func(a, b lin) ival {
+	// bounds of a value that is a in the first branch and b in the second, with each branch's reasons
+	span := func(a, b lin) (iv ival, low1, low2, high1, high2 *reason) {
 		lo1, hi1, li1, hinf1 := tbx.rng(a)
 		lo2, hi2, li2, hinf2 := ebx.rng(b)
+		low1, low2 = above(a, lo1, tbx.lowest(a)...), above(b, lo2, ebx.lowest(b)...)
+		high1, high2 = below(a, hi1, tbx.highest(a)...), below(b, hi2, ebx.highest(b)...)
 		if small {
 			// Where the interval alone is weak, try the other branch's bound, then 1 and 0.
-			low := func(bx box, facts []cons, l lin, lo int64, inf bool, other int64, otherInf bool) (int64, bool) {
+			low := func(bx box, facts []cons, l lin, lo int64, inf bool, other int64, otherInf bool, why *reason) (int64, bool, *reason) {
 				for i, c := range []int64{other, 1, 0} {
 					if (i == 0 && otherInf) || (!inf && lo >= c) {
 						continue
 					}
-					if d, ok := safeSubLin(l, linConst(c)); ok && provesRelCore(bx, facts, cons{d, ">="}) {
-						return c, false
+					if d, ok := safeSubLin(l, linConst(c)); ok {
+						if r, ok := proveCore(bx, facts, cons{d, ">="}); ok {
+							return c, false, r
+						}
 					}
 				}
-				return lo, inf
+				return lo, inf, why
 			}
-			lo1, li1 = low(tbx, tf, a, lo1, li1, lo2, li2)
-			lo2, li2 = low(ebx, ef, b, lo2, li2, lo1, li1)
-			high := func(bx box, facts []cons, l lin, hi int64, inf bool, other int64, otherInf bool) (int64, bool) {
+			lo1, li1, low1 = low(tbx, tf, a, lo1, li1, lo2, li2, low1)
+			lo2, li2, low2 = low(ebx, ef, b, lo2, li2, lo1, li1, low2)
+			high := func(bx box, facts []cons, l lin, hi int64, inf bool, other int64, otherInf bool, why *reason) (int64, bool, *reason) {
 				for i, c := range []int64{other, -1, 0} {
 					if (i == 0 && otherInf) || (!inf && hi <= c) {
 						continue
 					}
-					if d, ok := safeSubLin(linConst(c), l); ok && provesRelCore(bx, facts, cons{d, ">="}) {
-						return c, false
+					if d, ok := safeSubLin(linConst(c), l); ok {
+						if r, ok := proveCore(bx, facts, cons{d, ">="}); ok {
+							return c, false, r
+						}
 					}
 				}
-				return hi, inf
+				return hi, inf, why
 			}
-			hi1, hinf1 = high(tbx, tf, a, hi1, hinf1, hi2, hinf2)
-			hi2, hinf2 = high(ebx, ef, b, hi2, hinf2, hi1, hinf1)
+			hi1, hinf1, high1 = high(tbx, tf, a, hi1, hinf1, hi2, hinf2, high1)
+			hi2, hinf2, high2 = high(ebx, ef, b, hi2, hinf2, hi1, hinf1, high2)
 		}
-		iv := ival{lo: lo1, hi: hi1, loInf: li1 || li2, hiInf: hinf1 || hinf2}
+		iv = ival{lo: lo1, hi: hi1, loInf: li1 || li2, hiInf: hinf1 || hinf2}
 		if lo2 < iv.lo {
 			iv.lo = lo2
 		}
 		if hi2 > iv.hi {
 			iv.hi = hi2
 		}
-		return iv
+		return iv, above(a, iv.lo, one(low1)), above(b, iv.lo, one(low2)), below(a, iv.hi, one(high1)), below(b, iv.hi, one(high2))
 	}
-	add := func(a, b lin, k int64) { // a - b + k >= 0
+	add := func(a, b lin, k int64, inThen, inElse *reason) { // a - b + k >= 0
 		if d, ok := safeSubLin(a, b); ok {
 			if d, ok = d.safeAdd(linConst(k)); ok && !p.bx.proves(cons{d, ">="}) && len(p.facts) < 128 {
-				addFact(p.bx, &p.facts, cons{d, ">="})
+				d.why = joined(d, atom, way{lt, inThen}, way{le, inElse})
+				learn(p.bx, &p.facts, cons{d, ">="})
 			}
 		}
 	}
 	for v := range atom.c {
-		p.bx[v] = meet(p.bx.get(v), span(lt, le))
+		iv, low1, low2, high1, high2 := span(lt, le)
+		iv.loWhy, iv.hiWhy = joinedEdges(atom, iv, []way{{lt, low1}, {le, low2}}, []way{{lt, high1}, {le, high2}})
+		p.bx[v] = meet(p.bx.get(v), iv)
 	}
 	if hasOrig {
 		dt, ok1 := safeSubLin(lt, origVal)
 		de, ok2 := safeSubLin(le, origVal)
 		if ok1 && ok2 && len(p.facts) < 128 && small {
-			iv := span(dt, de)
+			iv, low1, low2, high1, high2 := span(dt, de)
 			if n, ok := safeMul64(iv.lo, -1); ok && !iv.loInf {
-				add(atom, origVal, n)
+				add(atom, origVal, n, low1, low2)
 			}
 			if !iv.hiInf {
-				add(origVal, atom, iv.hi)
+				add(origVal, atom, iv.hi, high1, high2)
 			}
 		}
 	}
@@ -861,19 +912,25 @@ func (p *prover) joinBounds(atom lin, then, els pstate, lt, le, origVal lin, has
 			}
 			a, ok1 = a.safeScale(sign)
 			b, ok2 = b.safeScale(sign)
-			if !ok1 || !ok2 || !both(a, b) {
+			if !ok1 || !ok2 {
+				continue
+			}
+			inThen, inElse, holds := both(a, b)
+			if !holds {
 				continue
 			}
 			k := int64(0)
 			a1, ok1 := a.safeAdd(linConst(-1))
 			b1, ok2 := b.safeAdd(linConst(-1))
-			if ok1 && ok2 && both(a1, b1) {
-				k = -1
+			if ok1 && ok2 {
+				if r1, r2, holds := both(a1, b1); holds {
+					k, inThen, inElse = -1, r1, r2
+				}
 			}
 			if sign == 1 {
-				add(u, atom, k)
+				add(u, atom, k, inThen, inElse)
 			} else {
-				add(atom, u, k)
+				add(atom, u, k, inThen, inElse)
 			}
 		}
 	}
@@ -889,8 +946,10 @@ const (
 )
 
 // judgeInv checks one invariant at the current point; depth selects the loop's own scope.
+// p.doubts is 0 afterwards only when the checker confirms every proof it rests on.
 func (p *prover) judgeInv(inv Contract, depth int) (status, formula, failing string) {
 	defer func() { p.stopInvariant(inv, status, depth) }()
+	p.doubts = 0
 	if p.isTier2Invariant(inv.Expr) {
 		return invSpec, pendingShown, ""
 	}
@@ -900,7 +959,7 @@ func (p *prover) judgeInv(inv Contract, depth int) (status, formula, failing str
 		return invOutside, pendingShown, ""
 	}
 	for i, c := range cs {
-		if !provesRel(p.bx, p.facts, c) {
+		if r, ok := prove(p.bx, p.facts, c); !p.sure(ok, ok && confirms(c, r)) {
 			return invUnproven, joinCons(cs[:i+1]), joinCons(cs[i : i+1])
 		}
 	}
@@ -946,12 +1005,16 @@ func (p *prover) checkJump(j *jumpCtx, held []bool, what string) {
 		status, _, failing := p.judgeInv(inv, j.depth)
 		p.invFailure(inv, status, failing, "before "+what)
 		held[i] = held[i] && (status == invProven || status == invMayTrap)
-		if status != invProven {
-			if pair, ok := p.meaning.InvLink[invKey{stmt: j.stmt, idx: i}]; ok {
-				p.markCheck(pair[0], false)
-				p.markCheck(pair[1], false)
-			}
-		}
+		p.rely(!held[i] || p.doubts == 0) // the program does not test it here
+		p.markInvariant(j.stmt, i, status == invProven)
+	}
+}
+
+// markInvariant records the verdict of the judgeInv just before on both checks of invariant i.
+func (p *prover) markInvariant(s *WhileStmt, i int, proven bool) {
+	if pair, ok := p.meaning.InvLink[invKey{stmt: s, idx: i}]; ok {
+		p.markCheck(pair[0], proven, p.doubts == 0)
+		p.markCheck(pair[1], proven, p.doubts == 0)
 	}
 }
 
@@ -992,32 +1055,39 @@ func (p *prover) assumeInvs(s *WhileStmt, holds func(int) bool) {
 	}
 }
 
+// assumeCounters adds what the loop keeps true of its counters, whatever their value is now.
 func (p *prover) assumeCounters(inferred inferredLoopFacts) {
-	keys := make([]string, 0, len(inferred.low))
-	for k := range inferred.low {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if d, ok := safeSubLin(p.load(k, p.placeType(k)), linConst(inferred.low[k])); ok {
-			addFact(p.bx, &p.facts, cons{d, ">="})
+	keep := func(d, now lin, start lin, why *reason) {
+		if !p.bx.proves(cons{d, ">="}) {
+			d.why = joined(d, now, way{start, why})
+			learn(p.bx, &p.facts, cons{d, ">="})
 		}
 	}
-	hkeys := make([]string, 0, len(inferred.high))
-	for k := range inferred.high {
-		hkeys = append(hkeys, k)
+	sorted := func(m map[string]counter) []string {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return keys
 	}
-	sort.Strings(hkeys)
-	for _, k := range hkeys {
-		if d, ok := safeSubLin(linConst(inferred.high[k]), p.load(k, p.placeType(k))); ok {
-			addFact(p.bx, &p.facts, cons{d, ">="})
+	for _, k := range sorted(inferred.low) {
+		c, now := inferred.low[k], p.load(k, p.placeType(k))
+		if d, ok := safeSubLin(now, linConst(c.edge)); ok {
+			keep(d, now, c.start, c.why)
+		}
+	}
+	for _, k := range sorted(inferred.high) {
+		c, now := inferred.high[k], p.load(k, p.placeType(k))
+		if d, ok := safeSubLin(linConst(c.edge), now); ok {
+			keep(d, now, c.start, c.why)
 		}
 	}
 	for _, r := range inferred.rel {
-		vl := p.load(r.varKey, p.placeType(r.varKey))
-		if d1, ok1 := safeSubLin(r.target, vl); ok1 {
+		now := p.load(r.varKey, p.placeType(r.varKey))
+		if d1, ok1 := safeSubLin(r.target, now); ok1 {
 			if d2, ok2 := safeSubLin(d1, linConst(r.minDiff)); ok2 {
-				addFact(p.bx, &p.facts, cons{d2, ">="})
+				keep(d2, now, r.start, r.why)
 			}
 		}
 	}
@@ -1034,12 +1104,7 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		if p.diag != nil {
 			return true
 		}
-		if status != invProven {
-			if pair, ok := p.meaning.InvLink[invKey{stmt: s, idx: i}]; ok {
-				p.markCheck(pair[0], false)
-				p.markCheck(pair[1], false)
-			}
-		}
+		p.markInvariant(s, i, status == invProven)
 		p.invObligation("invariant_base", inv, status, formula)
 	}
 	// 2. Any iteration: forget what the loop changes, then rely on the checked invariants.
@@ -1076,6 +1141,7 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 	p.endLoop(j)
 	for i, inv := range s.Invariants {
 		status, formula := invProven, "verified on all jump paths"
+		p.doubts = 0
 		if p.isTier2Invariant(inv.Expr) {
 			status, formula = invSpec, pendingShown
 		} else if !ended {
@@ -1089,10 +1155,7 @@ func (p *prover) walkLoop(s *WhileStmt) bool {
 		if status == invProven && !(j.atBreak[i] && j.atNext[i]) {
 			status, formula = invUnproven, "not proved on every break/continue path"
 		}
-		if pair, ok := p.meaning.InvLink[invKey{stmt: s, idx: i}]; ok {
-			p.markCheck(pair[0], status == invProven)
-			p.markCheck(pair[1], status == invProven)
-		}
+		p.markInvariant(s, i, status == invProven)
 		p.invObligation("invariant_step", inv, status, formula)
 	}
 	// 3. The loop is left when the condition fails, or through a break.
