@@ -35,6 +35,8 @@ type viperDaemonState struct {
 	Confinement    string `json:"confinement"`
 	ScratchDir     string `json:"scratch_dir"`
 	StartedAt      string `json:"started_at"`
+
+	inUse *os.File // the open state file, share-locked while a job of this process runs
 }
 
 func viperDaemonStatePath() string {
@@ -42,10 +44,14 @@ func viperDaemonStatePath() string {
 }
 
 func loadViperDaemonState() (*viperDaemonState, bool) {
+	return readViperDaemonState(viperDaemonStatePath())
+}
+
+func readViperDaemonState(path string) (*viperDaemonState, bool) {
 	if ensurePrivateDir(viperSolverDir()) != nil {
 		return nil, false
 	}
-	raw, err := os.ReadFile(viperDaemonStatePath())
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false
 	}
@@ -126,6 +132,7 @@ func pickFreeLoopbackPort() (int, error) {
 }
 
 // ensureViperDaemonRunning connects to an existing healthy local ViperServer daemon or lazily starts one.
+// The caller holds the server until it calls leaveViperDaemon.
 func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 	javaBin, jarPath, z3Bin, ok := viperHasNativeSilicon(cfg)
 	if !ok {
@@ -143,13 +150,15 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 		return nil, err
 	}
 	defer unlock()
+	stopRetiredViperDaemons()
 
 	if st, exists := loadViperDaemonState(); exists {
 		if st.JarPath == jarPath && st.JavaBin == javaBin && st.Z3Path == z3Bin && st.BoogiePath == boogieBin && st.ProfileVersion == viperDaemonProfileVersion && isViperDaemonHealthy(st) {
+			st.hold()
 			return st, nil
 		}
-		// Stale or mismatched daemon — stop cleanly before restarting.
-		stopLockedViperDaemon(st)
+		// Stale or mismatched daemon: other checks may still use it.
+		retireLockedViperDaemon(st)
 	}
 
 	port, err := pickFreeLoopbackPort()
@@ -217,6 +226,7 @@ func ensureViperDaemonRunning(cfg ViperConfig) (*viperDaemonState, error) {
 		if isViperDaemonHealthy(st) {
 			b, _ := json.MarshalIndent(st, "", "  ")
 			_ = os.WriteFile(viperDaemonStatePath(), b, 0o600)
+			st.hold()
 			return st, nil
 		}
 		if !viperProcessAlive(pid) {
@@ -238,24 +248,104 @@ func stopViperDaemon() error {
 	if st, ok := loadViperDaemonState(); ok {
 		stopLockedViperDaemon(st)
 	}
+	stopRetiredViperDaemons()
 	return nil
 }
 
-// dropViperDaemon stops the server a check used and lost, unless another check has replaced it.
-func dropViperDaemon(used *viperDaemonState) {
+// hold marks the server as in use; the caller has the daemon lock. The mark goes with the process.
+func (st *viperDaemonState) hold() {
+	if f, err := os.Open(viperDaemonStatePath()); err == nil {
+		_ = shareLockFile(f)
+		st.inUse = f
+	}
+}
+
+// leaveViperDaemon ends a job's use of the server. A broken server is retired: its state file is
+// renamed, so new jobs get a new server, and it is stopped once no other job holds it.
+func leaveViperDaemon(st *viperDaemonState, broken bool) {
+	if st.inUse != nil {
+		_ = st.inUse.Close()
+	}
+	current := func() bool {
+		cur, ok := loadViperDaemonState()
+		return ok && cur.PID == st.PID && cur.StartedAt == st.StartedAt
+	}
+	if !broken && current() {
+		return
+	}
 	defer lockViperDaemon()()
-	if st, ok := loadViperDaemonState(); ok && used != nil && st.PID == used.PID && !isViperDaemonHealthy(st) {
+	if broken && current() {
+		retireLockedViperDaemon(st)
+	}
+	stopRetiredViperDaemons()
+}
+
+func retireLockedViperDaemon(st *viperDaemonState) {
+	retired := filepath.Join(viperSolverDir(), fmt.Sprintf("%s%d.json", viperRetiredPrefix, st.PID))
+	if os.Rename(viperDaemonStatePath(), retired) != nil {
 		stopLockedViperDaemon(st)
+	}
+	stopRetiredViperDaemons()
+}
+
+// viperDaemonAnswers tells a slow proof from a server that hangs: the latter answers no request at all.
+func viperDaemonAnswers(st *viperDaemonState) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/", st.Port))
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	return err == nil
+}
+
+const viperRetiredPrefix = "daemon-retired-"
+
+// stopRetiredViperDaemons stops the retired servers that no job uses; the caller has the daemon lock.
+func stopRetiredViperDaemons() {
+	entries, _ := os.ReadDir(viperSolverDir())
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), viperRetiredPrefix) {
+			continue
+		}
+		path := filepath.Join(viperSolverDir(), e.Name())
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		free, _ := tryLockFile(f)
+		_ = f.Close()
+		if !free {
+			continue
+		}
+		if st, ok := readViperDaemonState(path); ok {
+			endViperDaemon(st)
+		}
+		_ = os.Remove(path)
 	}
 }
 
 func stopLockedViperDaemon(st *viperDaemonState) {
+	endViperDaemon(st)
+	_ = os.Remove(viperDaemonStatePath())
+}
+
+func endViperDaemon(st *viperDaemonState) {
 	// Attempt graceful HTTP shutdown first
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	_, _ = client.Get(fmt.Sprintf("http://127.0.0.1:%d/exit", st.Port))
 	time.Sleep(150 * time.Millisecond)
 	killViperProcessGroup(st.PID)
-	_ = os.Remove(viperDaemonStatePath())
+	// A server out of memory can ignore the request to end. After a reboot the PID in an old state
+	// file may belong to another program: never force that one.
+	for i := 0; viperProcessAlive(st.PID); i++ {
+		if i == 20 {
+			if isViperServerProcess(st.PID) {
+				forceKillViperProcessGroup(st.PID)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // runViperDaemonCLI implements `aionc viper-daemon [start|stop|status]`.
@@ -271,6 +361,7 @@ func runViperDaemonCLI(args []string, cfg ViperConfig) int {
 			fmt.Fprintf(os.Stderr, "viper-daemon start failed: %v\n", err)
 			return 1
 		}
+		leaveViperDaemon(st, false)
 		fmt.Printf("ViperServer daemon running on http://127.0.0.1:%d (pid=%d, confinement=%s)\n", st.Port, st.PID, st.Confinement)
 		return 0
 	case "stop":
@@ -299,6 +390,8 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	if err != nil {
 		return "", "", 127, err
 	}
+	broken := false
+	defer func() { leaveViperDaemon(st, broken) }()
 	// ViperServer has no authentication; under mcp-sandbox only a Seatbelt-confined server is used.
 	if cfg.RequireConfinement && st.Confinement != "macos-seatbelt+pgid" {
 		return "", "", 127, fmt.Errorf("ViperServer daemon runs without OS confinement (%s)", st.Confinement)
@@ -315,7 +408,15 @@ func execViperViaDaemon(vprPath, backend string, cfg ViperConfig) (string, strin
 	defer os.Remove(stagedPath)
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", st.Port)
-	return queryViperServerHTTPCtx(cfg.runCtx(), baseURL, stagedPath, backend, st.Z3Path, st.BoogiePath, cfg.WantCounterexample)
+	stdout, stderr, code, err := queryViperServerHTTPCtx(cfg.runCtx(), baseURL, stagedPath, backend, st.Z3Path, st.BoogiePath, cfg.WantCounterexample)
+	// Its memory may be full, or it may never answer again: the next job must not go there.
+	switch cfg.runCtx().Err() {
+	case nil:
+		broken = err != nil || viperAnswerCrashed(stdout, stderr, code)
+	case context.DeadlineExceeded:
+		broken = !viperDaemonAnswers(st)
+	}
+	return stdout, stderr, code, err
 }
 
 // queryViperServerHTTP executes one verification job against ViperServer 3.x HTTP API
@@ -570,6 +671,11 @@ func parseViperServerEventStream(raw, vprBase, backend string) (string, string, 
 		for _, eb := range entityErrs {
 			extractErrorsFromMsgBody(eb)
 		}
+	}
+
+	// Out of memory on one function outweighs the overall result.
+	if strings.Contains(raw, "OutOfMemoryError") && !strings.Contains(strings.Join(errLines, "\n"), "OutOfMemoryError") {
+		errLines = append(errLines, fmt.Sprintf("  [%d] Verification failed: java.lang.OutOfMemoryError", len(errLines)))
 	}
 
 	if overallSeen && overallSuccess && len(errLines) == 0 {

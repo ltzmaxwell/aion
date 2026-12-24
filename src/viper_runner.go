@@ -659,9 +659,7 @@ func execViperBackendReal(vprPath, backend string, cfg ViperConfig) (string, str
 			if err := cfg.runCtx().Err(); err != nil {
 				return "", "", 1, fmt.Errorf("viper %s cancelled: %w", backend, err)
 			}
-			// Try once more, with a new server when this one is gone, then use a one-shot run.
-			used, _ := loadViperDaemonState()
-			dropViperDaemon(used)
+			// Try once more on a new server, then use a one-shot run.
 			if out2, errS2, code2, derr2 := execViperViaDaemon(vprPath, backend, cfg); derr2 == nil {
 				return out2, errS2, code2, nil
 			}
@@ -907,19 +905,49 @@ func viperExec(path, backend string, cfg ViperConfig) (string, string, int, erro
 	return viperExecFn(path, backend, cfg)
 }
 
-var reViperCrash = regexp.MustCompile(`None\.get|\b(?:java|scala)\.[\w.$]*(?:Exception|Error)\b|(?m)^\s*\[0\] Verification failed: `)
+var reViperCrash = regexp.MustCompile(`None\.get|\b(?:java|scala)\.[\w.$]*(?:Exception|Error)\b|(?m)^\s*\[0\] Verification failed: |OutOfMemoryError`)
+
+// viperAnswerCrashed reports whether Viper itself broke, so its answer says nothing about the program.
+func viperAnswerCrashed(stdout, stderr string, code int) bool {
+	return !viperBackendSucceeded(stdout, stderr, code) && reViperCrash.MatchString(stdout+"\n"+stderr)
+}
 
 // runViperBackend runs the solver and retries once when Viper itself crashed, which it does at random
 // on a busy machine. crashed means the last run says nothing about the program.
 func runViperBackend(path, backend string, cfg ViperConfig) (stdout, stderr string, code int, crashed bool, err error) {
 	for try := 0; try < 2; try++ {
 		stdout, stderr, code, err = viperExec(path, backend, cfg)
-		crashed = err == nil && !viperBackendSucceeded(stdout, stderr, code) && reViperCrash.MatchString(stdout+"\n"+stderr)
+		// A run that is out of memory often also times out: it is still a crash.
+		crashed = viperAnswerCrashed(stdout, stderr, code) &&
+			(err == nil || strings.Contains(stdout+stderr, "OutOfMemoryError"))
+		if crashed {
+			err = nil
+		}
 		if !crashed {
 			break
 		}
 	}
 	return
+}
+
+// viperCrashDiag reports a check that ended without a verdict: not proven, and not a failed proof.
+func viperCrashDiag(f *File, backend, out string) *Diagnostic {
+	why := ""
+	for _, ln := range strings.Split(out, "\n") {
+		if reViperCrash.MatchString(ln) {
+			why = strings.TrimSpace(ln)
+			break
+		}
+	}
+	return &Diagnostic{ErrorCode: "E311_VIPER_CRASHED", File: f.Path, Span: Span{Line: 1, Col: 1},
+		Message: fmt.Sprintf("viper (%s) gave no verdict: the solver crashed twice; run the check again (%s)", backend, why)}
+}
+
+func viperFailVerdict(d *Diagnostic) string {
+	if d.ErrorCode == "E311_VIPER_CRASHED" {
+		return "crashed"
+	}
+	return "failed"
 }
 
 func viperCacheKey(vprSrc, backend string, cfg ViperConfig) string {
@@ -1136,7 +1164,7 @@ func runViperFns(f *File, cfg ViperConfig) ([]Obligation, *ViperInfo, *ViperEmit
 			}
 			subObs, subInfo, _, subDiag := runViperBatch(f, subCfg, leanInfo)
 			if subDiag != nil {
-				aggInfo.Verdict = "failed"
+				aggInfo.Verdict = viperFailVerdict(subDiag)
 				if subInfo != nil {
 					aggInfo.Diagnostics = subInfo.Diagnostics
 				}
@@ -1234,12 +1262,15 @@ func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obli
 		elapsed := time.Since(t0).Milliseconds()
 		isCached := subInfo != nil && len(subInfo.CachedFns) > 0
 		if subDiag != nil {
-			info.Verdict = "failed"
-			info.Timings = append(info.Timings, ViperMethodTiming{Func: fnName, DurationMs: elapsed, Cached: isCached, Status: "failed"})
+			status := viperFailVerdict(subDiag)
+			if info.Verdict != "failed" {
+				info.Verdict = status
+			}
+			info.Timings = append(info.Timings, ViperMethodTiming{Func: fnName, DurationMs: elapsed, Cached: isCached, Status: status})
 			if subInfo != nil {
 				allDiags = append(allDiags, subInfo.Diagnostics...)
 			}
-			if firstErrDiag == nil {
+			if firstErrDiag == nil || viperFailVerdict(firstErrDiag) == "crashed" && status == "failed" {
 				firstErrDiag = subDiag
 			}
 			continue
@@ -1270,7 +1301,7 @@ func runViperIsolated(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obli
 	info.CachedFns = sortedFnNames(cachedSet)
 	info.Covered = len(info.VerifiedFns)
 	info.Diagnostics = allDiags
-	if cfg.SarifOut != "" {
+	if cfg.SarifOut != "" && info.Verdict != "crashed" { // an empty list would read as "all fine"
 		_ = os.WriteFile(cfg.SarifOut, BuildViperSARIF(allDiags, f.Path), 0o644)
 	}
 	if firstErrDiag != nil {
@@ -1451,7 +1482,7 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 		return nil, info, emitted, &Diagnostic{ErrorCode: "E311_VIPER_IO", File: f.Path, Span: Span{Line: 1, Col: 1}, Message: err.Error()}
 	}
 
-	stdout, stderr, exitCode, _, runErr := runViperBackend(vprPath, backend, cfg)
+	stdout, stderr, exitCode, crashed, runErr := runViperBackend(vprPath, backend, cfg)
 	if runErr != nil && exitCode == 127 {
 		info.Available = false
 		info.Verdict = "unavailable"
@@ -1460,6 +1491,15 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 			File:      f.Path,
 			Span:      Span{Line: 1, Col: 1},
 			Message:   runErr.Error(),
+		}
+	}
+
+	if crashed {
+		// Real failures listed beside a crash still count, but not when memory ran out.
+		out := stdout + "\n" + stderr
+		if strings.Contains(out, "OutOfMemoryError") || !viperProofFailed(sm.ParseSiliconCarbonErrors(out, f.Path)) {
+			info.Verdict = "crashed"
+			return nil, info, emitted, viperCrashDiag(f, backend, out)
 		}
 	}
 
@@ -1545,7 +1585,8 @@ func runViperBatch(f *File, cfg ViperConfig, leanInfo *ViperLeanInfo) ([]Obligat
 			vacCfg.WantCounterexample = false
 			pOut, pErr, pCode, crashed, pRunErr := runViperBackend(probePath, backend, vacCfg)
 			if crashed {
-				pRunErr = fmt.Errorf("the solver crashed twice; run the check again")
+				info.Verdict = "crashed"
+				return nil, info, emitted, viperCrashDiag(f, backend, pOut+"\n"+pErr)
 			}
 			if pRunErr != nil {
 				return nil, info, emitted, probeFailed(pRunErr)

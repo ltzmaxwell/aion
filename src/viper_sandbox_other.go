@@ -62,10 +62,16 @@ func killViperProcessGroup(pid int) {
 	}
 }
 
+func forceKillViperProcessGroup(pid int) { killViperProcessGroup(pid) }
+
+func isViperServerProcess(pid int) bool { return false }
+
 func viperProcessAlive(pid int) bool {
 	return false
 }
 
 func tryLockFile(f *os.File) (bool, error) { return true, nil }
+
+func shareLockFile(f *os.File) error { return nil }
 
 func ensurePrivateDir(dir string) error { return os.MkdirAll(dir, 0o700) }

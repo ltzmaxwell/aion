@@ -1327,7 +1327,7 @@ func TestR3ViperCrashIsRetriedAndReported(t *testing.T) {
 	if n, d := run(1); d != nil || n != 2 {
 		t.Fatalf("one crash: %d runs, %+v", n, d)
 	}
-	if _, d := run(9); d == nil || d.ErrorCode != "E311_VIPER_FAILED" || !strings.Contains(d.Message, "crashed") {
+	if _, d := run(9); d == nil || d.ErrorCode != "E311_VIPER_CRASHED" || !strings.Contains(d.Message, "crashed") {
 		t.Fatalf("repeated crash: %+v", d)
 	}
 }
