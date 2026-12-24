@@ -92,6 +92,10 @@ One row for each small program of [`eval/rules/`](../eval/rules/README.md), one 
 | simd-load-bounds | yes | - | part | part | refused | refused | refused |
 | simd-load-str-bounds | yes | - | part | part | refused | refused | refused |
 | simd-store-bounds | yes | - | part | part | refused | refused | refused |
+| weak-gone | yes | - | silent | refused | refused | refused | refused |
+| weak-parent-no-leak | yes | - | - | - | - | - | - |
+| weak-not-in-contract | yes | - | - | - | - | - | - |
+| weak-not-send | yes | - | - | - | - | - | - |
 | idmap-identity | yes | - | part | refused | refused | refused | refused |
 | idmap-no-ops | yes | - | - | - | - | - | - |
 
