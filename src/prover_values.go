@@ -398,6 +398,9 @@ func (p *prover) follows(u valueUse) bool {
 		}
 	}
 	cs, ok := p.clauseFacts(u.claim, u.from, env(u.from))
+	if ok {
+		cs, ok = constraints(u.claim, env(u.from)) // all of it: a nil test left out would go unproven
+	}
 	for _, c := range cs {
 		ok = ok && provesRel(bx, facts, c)
 	}

@@ -258,7 +258,7 @@ func X25519KeypairFromSeed(@secret seed []u8) (@secret []u8, []u8, bool) {
 }
 
 // X25519GenerateKeypair generates an ephemeral (priv, pub) 32-byte keypair via the OS capability CSPRNG.
-func X25519GenerateKeypair(os OS) ([]u8, []u8) {
+func X25519GenerateKeypair(os OS) (@secret []u8, []u8) {
     priv := os.csprng_bytes(32)
     pub, _ := X25519Pubkey(priv)
     return priv, pub

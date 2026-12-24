@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -813,7 +814,7 @@ func main() i64 {
 // Names that only the compiler uses do not appear in messages.
 func TestMessagesNameWhatWasWritten(t *testing.T) {
 	refusals(t, "package main\nfunc p(v i64) { print_i64(v) }\n", "\nfunc main() i64 { return 0 }\n", [][2]string{
-		{"func b(@secret k i64) {\n xs := []i64{k, 2}\n for _, x := range xs { p(x) } }", `"the number of the pass"`},
+		{"func b(@secret k i64) {\n xs := []i64{k, 2}\n for range xs { p(1) } }", "implicit secret control flow cannot call \"p\""},
 		{"func c(@secret k i64) {\n var t = [][]i64{{1}}\n t[0][0] = k }", `non-secret slice "t[0]"`},
 	})
 }
@@ -886,6 +887,116 @@ func main() i64 {
 		{"func f(@secret k str) (@secret str, bool) { return k, k == \"a\" }", "E109"},
 		{"func f(@secret k str) (bool, @secret str) {\n    if k == \"a\" { return true, k }\n    return false, k\n}", "E109"},
 		{"type K interface { Key() @secret str }", "E001"},
+		{"func f(@secret xs []i64) i64 {\n    @secret var t = 0\n    for i, x := range xs { t = t + i * x }\n    for range xs { t = t + 1 }\n    return declassify(t)\n}", ""},
+		{"func f(@secret xs []i64) i64 {\n    var n = 0\n    for range xs { n = n + 1 }\n    return n\n}", "E109"},
+		{"func f(@secret xs []i64) i64 {\n    for i := range xs { return i }\n    return 0\n}", "E109"},
+		{"func f(@secret xs []i64) { for i := range xs { print_i64(i) } }", "E109"},
 		{"func f(@secret k str) { g := one }", "E109"},
+	})
+}
+
+// A nil test in the condition of a promise is part of the condition: without it nothing is promised.
+func TestNilTestInAPromiseCondition(t *testing.T) {
+	for _, c := range []string{
+		"ensures r1 && is_nil(r0) ==> r2 >= 0 && r2 < 3",
+		"ensures !(r1 && is_nil(r0)) || r2 >= 0 && r2 < 3",
+		"ensures (r1 && is_nil(r0)) == (r2 >= 0 && r2 < 3)",
+		"ensures r1 && r0 == nil ==> r2 >= 0 && r2 < 3",
+		"ensures r1 ==> is_nil(r0) ==> r2 >= 0 && r2 < 3",
+	} {
+		dir := writeTree(t, map[string]string{"a.ao": "package main\ntype N struct { v i64 }\nfunc idx(n i64) (Ref[N], bool, i64)\n    " + c + "\n{ return new(N{v: 1}), true, n }\nfunc main() i64 {\n    var xs = make([]i64, 3)\n    a, ok, k := idx(1000000)\n    if ok { xs[k] = 5 }\n    return xs[0]\n}\n"})
+		if out, errOut, code := runAionc(t, dir, "run", "a.ao"); code == 0 || !strings.Contains(out+errOut, "index 1000000, len 3") {
+			t.Errorf("%s: got exit %d: %s%s", c, code, out, errOut)
+		}
+	}
+	runsWith(t, `package main
+type N struct { v i64 }
+func idx(n i64) (Ref[N], bool, i64)
+    ensures r1 ==> !is_nil(r0) && r2 >= 0 && r2 < 3
+{ return new(N{v: 1}), n >= 0 && n < 3, n }
+func at(xs []i64, n i64) i64
+    requires len(xs) == 3
+{
+    a, ok, k := idx(n)
+    if ok { return xs[k] }
+    return -1
+}
+func main() i64 {
+    print_i64(at([]i64{4, 5, 6}, 2))
+    print_i64(at([]i64{4, 5, 6}, 7))
+    return 0
+}
+`, "6-1")
+}
+
+// A nil test that only the function asks for is listed as hidden by the interface.
+func TestHiddenNilTestIsListed(t *testing.T) {
+	for asks, want := range map[string]int{"n > 0 && !is_nil(r)": 1, "n > 0": 0} {
+		c, errOut := checkValues(t, `package main
+type N struct { v i64 }
+type A interface { F(r Ref[N], n i64) i64
+    requires n > 0 }
+type K struct { z i64 }
+func (k K) F(r Ref[N], n i64) i64
+    requires `+asks+`
+{ return n }
+func f() i64 ensures result == 1 {
+    var a A = K{z: 1}
+    _ = a.F(nil, 1)
+    return 1
+}
+func main() i64 { return 0 }
+`)
+		if errOut != "" || len(c.Trust.Hidden) != want || slices.Contains(c.Trust.Proven, "f") != (want == 0) {
+			t.Errorf("requires %s: hidden %v, proven %v %s", asks, c.Trust.Hidden, c.Trust.Proven, errOut)
+		}
+	}
+}
+
+// Where a closure is only lent, a function that may keep it is refused, however it gets there.
+func TestKeeperIsNotALender(t *testing.T) {
+	const lends = "func(scoped func(i64) i64, Ref[Rk]) i64"
+	const keeps = "func(func(i64) i64, Ref[Rk]) i64"
+	pre := `package main
+type Rk struct { fs []func(i64) i64 }
+type F struct { h ` + lends + ` }
+type M interface { Ap(f scoped func(i64) i64) i64 }
+type Ms interface { Ap(f []` + lends + `) i64 }
+type K struct { r Ref[Rk] }
+func (k K) Ap(f func(i64) i64) i64 { return keep(f, k.r) }
+type Ks struct { z i64 }
+func (k Ks) Ap(f []` + keeps + `) i64 { return 0 }
+func keep(f func(i64) i64, a Ref[Rk]) i64 {
+    var r = a
+    with mut w := r { push(mut w.fs, f) }
+    return 0
+}
+func ok(f scoped func(i64) i64, a Ref[Rk]) i64 { return f(1) }
+func id[T](x T) T { return x }
+func call(h ` + lends + `, a Ref[Rk]) { h(func(i i64) i64 { return i }, a) }
+func add(mut fs []` + keeps + `) { push(mut fs, keep) }
+func take(h ` + keeps + `, a Ref[Rk]) { h(func(i i64) i64 { return i }, a) }
+func main() i64 {
+    a := new(Rk{fs: make([]func(i64) i64, 0)})
+    var n = 0
+    `
+	refusals(t, pre, "\n    return 0\n}\n", [][2]string{
+		{"call(ok, a)\n take(keep, a)", ""},
+		{"take(ok, a)", ""}, // a lender keeps nothing, so it may stand for a keeper
+		{"var fs = []" + lends + "{ok}\n fs[0](func(i i64) i64 {\n n = n + i\n return n }, a)", ""},
+		{"var m = make(Map[i64, " + lends + "])\n map_set(mut m, 1, ok)\n h := map_get(m, 1)\n h(func(i i64) i64 {\n n = n + i\n return n }, a)", ""},
+		{"call(keep, a)", "it may keep the closure, which is only lent here"},
+		{"call(id(keep), a)", "cannot assign " + keeps + " to " + lends},
+		{"f := F{h: keep}", "cannot assign"},
+		{"fs := []" + lends + "{keep}", "cannot assign"},
+		{"gs := []" + keeps + "{keep}\n var fs []" + lends + " = gs", "cannot assign []" + keeps + " to []" + lends},
+		{"var fs = []" + lends + "{ok}\n add(mut fs)", "so the argument must be too"},
+		{"var m = make(Map[i64, " + lends + "])\n map_set(mut m, 1, keep)", "map_set value: cannot assign"},
+		{"var m = make(Map[i64, " + keeps + "])\n map_set(mut m, 1, keep)\n call(map_get(m, 1), a)", "cannot assign"},
+		{"var m = make(Map[i64, []" + keeps + "])\n x := map_get(m, 1)\n call(x[0], a)", "cannot assign"},
+		{"c := make(Chan[" + lends + "], 1)\n chan_send(c, keep)", "chan_send value: cannot assign"},
+		{"c := make(Mutex[" + lends + "], ok)\n mutex_set(c, keep)", "mutex_set value: cannot assign"},
+		{"var q M = K{r: a}", "does not match interface"},
+		{"var q Ms = Ks{z: 1}", "does not match interface"},
 	})
 }

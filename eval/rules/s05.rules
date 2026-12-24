@@ -620,6 +620,22 @@ func main() i64 {
 }
 > refused E105_SCOPED_ESCAPE
 
+== keeper-is-not-a-lender
+: Where a function type marks a parameter `scoped`, only a function that marks it too fits
+func keep(f func(i64) i64) func(i64) i64 { return f }
+func call(h func(scoped func(i64) i64) func(i64) i64) i64 { return 0 }
+func main() i64 { return call(keep) }
+> refused E200_TYPE_ERROR "it may keep the closure"
+
+== lender-for-a-keeper
+: The other way round is fine
+func ap(g scoped func(i64) i64, x i64) i64 { return g(x) }
+func call(h func(func(i64) i64, i64) i64, x i64) i64 { return h(func(y i64) i64 { return y * 2 }, x) }
+func f(x i64) i64 {
+    return call(ap, x)
+}
+> f(4) = 8
+
 == with-name-cannot-leave
 func keep(g func(i64) i64) func(i64) i64 { return g }
 func main() i64 {

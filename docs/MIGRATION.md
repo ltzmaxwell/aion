@@ -44,6 +44,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | `unknown type`, `duplicate function`, `expects 1 argument(s), got 2` | real mistakes that `check` used to miss |
 | `main takes nothing or one OS value ...` | `func main()`, `func main(os OS)`, with no result or `i64` |
 | `closure parameter "x" cannot be mut` | return the new value instead |
+| `cannot assign func(func(…)) to func(scoped func(…))` | mark the parameter of the given function `scoped`, or do not keep the closure |
 | `"xs" is moved in a loop` (`E101`) | move it once, or pass it without `move` |
 | `E109_SECRET_FLOW_LEAK` | a struct with a `@secret` field needs `declassify(...)` before C code gets it; a shared object cannot have both a public and a `@secret` name |
 | `E301`: `struct invariant of P is always false` | fix the value; if `P{}` or `make([]P, n)` breaks the rule, build real values instead |
@@ -80,7 +81,7 @@ A struct rule may be broken between two field writes. It is tested when the valu
 | Package | Change |
 | :--- | :--- |
 | `avl` | **root hashes differ**; stored roots and proofs must be made again. The Merkle case study too |
-| `crypto` | the shared key of `X25519Dh` and the private key of `X25519KeypairFromSeed` are always `@secret`; the public key and the `bool` are not |
+| `crypto` | the shared key of `X25519Dh` and the private keys of `X25519KeypairFromSeed` and `X25519GenerateKeypair` are always `@secret`; the public key and the `bool` are not |
 | `crypto` (X.509) | host names match the SAN list only, not the CN; limits in CA certificates are enforced |
 | `http` | bad or unclear messages are refused, a second `Host` gets a 400, other repeated headers are joined (`1, 2`), cookies are in `Response.set_cookies`, 201, 302, 403 and others are no longer sent as 500 |
 | `url` | a wrong port or host is an error; `host_port()` gives `[::1]` with brackets; `URL` has a new field `raw_path` |

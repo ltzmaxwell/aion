@@ -226,6 +226,7 @@ Each `Ref[T]` header stores `borrow_state` (`0` = unlocked, `-1` = exclusive mut
 - A closure may change a part of an outer `var` (`s.a.b = v`, `m[0][j] = v`, `with mut w := s.f`); the whole variable is then shared.
 - A closure's own parameters cannot be `mut` or `move`: a function value takes its arguments by value.
 - `scoped func(...)` parameters accept stack-allocated callbacks that may capture mutable local variables by reference without heap allocation. A `scoped func` value CANNOT escape via `return`, assignment to a non-scoped variable/field, slice/map/enum/struct construction, or non-scoped call (`E105_SCOPED_ESCAPE`).
+- Where a function type marks a parameter `scoped`, only a function that marks it too fits; one that may keep the closure is refused (`E200_TYPE_ERROR`). The other way round is fine. This also holds for functions inside slices, maps, channels and locks.
 
 ### §5.8 Thread Safety (`!Send`) & Checked Concurrency Handles
 - `Ref[T]`, `Weak[T]`, interfaces (which may wrap `Ref[T]`), `scoped func`, closures capturing mutable locals by reference or capturing `!Send` bindings, and any `struct`/`enum`/`[]T`/`Map` transitively containing them are **`!Send`**.
@@ -262,7 +263,7 @@ When `--strict-caps` is passed (or `aion.mod` specifies `caps strict`, or inside
 Functions marked `pure func` (or `@pure`) are checked transitively (`checkPureTransitive`) and MUST NOT accept capability types (directly or inside structs), call any non-pure builtin (including `Chan`/`Mutex` builtins), call `extern "C"`, invoke capability or interface methods, or call indirect function values (`E106_IMPURE_EFFECT`).
 
 ### §6.4 `@secret` values
-A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves.
+A value that depends on `@secret` data must not reach output, a public variable or field, a result, or a branch that others can observe (`E109_SECRET_FLOW_LEAK`). Only `declassify(...)`, `sha256_hex`, `ed25519_sign` and `ed25519_pubkey` end this, and only the built-ins themselves. The length of a secret slice is secret too, and so is the index of a `range` loop over it.
 - **Calls:** a secret argument needs a `@secret` parameter, and all results of that call are secret in the caller, so a key made from a key stays one. `std/crypto` takes its keys this way.
 - **Marked results:** `func F(@secret k str) (@secret str, bool)` says it for each result: a marked one is always secret in the caller, an unmarked one never is, and the body is checked for that. Methods of an interface cannot be marked.
 - **Shared objects:** a public `Ref`, `Mutex` or `Chan` gets no `@secret` name, also not through a container, a literal or a call that takes it and returns its kind of object.

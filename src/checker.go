@@ -254,7 +254,7 @@ func (c *Checker) mapIndexType(ex *IndexExpr, m TypeRef) (TypeRef, *Diagnostic) 
 		return TypeRef{}, err
 	}
 	key, _, _ := strings.Cut(m.DType, ":")
-	return c.mapValType(m.DType, ex.Span), c.checkStore(ex.Index, ty, TypeRef{Name: key}, ex.Span, "map key")
+	return c.elemType(m, ex.Span), c.checkStore(ex.Index, ty, TypeRef{Name: key}, ex.Span, "map key")
 }
 
 func (c *Checker) nullable(t TypeRef) bool {
@@ -383,13 +383,60 @@ func (c *Checker) checkStore(e Expr, got, want TypeRef, sp Span, where string) *
 
 // elemType is the element type of a container, keeping function signatures when they are known.
 func (c *Checker) elemType(t TypeRef, sp Span) TypeRef {
-	if n := len(t.Inner); n > 0 && t.Inner[n-1] != nil && t.Inner[n-1].Name == "Func" {
-		return *t.Inner[n-1]
+	var in *TypeRef
+	if n := len(t.Inner); n > 0 {
+		in = t.Inner[n-1]
+	}
+	if in != nil && in.Name == "Func" {
+		return *in
 	}
 	if t.Name == "Map" {
-		return c.mapValType(t.DType, sp)
+		return withElems(c.mapValType(t.DType, sp), in)
 	}
-	return c.elemTypeFromKey(t.DType, sp)
+	return withElems(c.elemTypeFromKey(t.DType, sp), in)
+}
+
+// withElems is container type t with the function signatures that written, the same type in full, has.
+func withElems(t TypeRef, written *TypeRef) TypeRef {
+	if written != nil && written.Name == t.Name && holdsFunc(*written) {
+		t.Inner = written.Inner
+	}
+	return t
+}
+
+// holdsFunc reports whether t is a container with functions at any depth.
+func holdsFunc(t TypeRef) bool {
+	for _, in := range t.Inner {
+		if in != nil && (in.Name == "Func" || holdsFunc(*in)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameElemFuncs reports whether functions held by a container of type got may be used as want says.
+// A handle is shared, so whatever is put in through one name comes out of the other.
+func sameElemFuncs(got, want TypeRef) bool {
+	if got.Name != want.Name || len(got.Inner) != len(want.Inner) {
+		return true
+	}
+	fits := func(x, y TypeRef) bool {
+		if x.Name == "Func" && y.Name == "Func" {
+			return funcSigMatches(x, y)
+		}
+		return sameElemFuncs(x, y)
+	}
+	for i, g := range got.Inner {
+		w := want.Inner[i]
+		if g == nil || w == nil {
+			continue
+		}
+		shared := got.Name == "Chan" || got.Name == "Mutex" || got.Name == "Ref"
+		if !fits(*g, *w) || shared && !fits(*w, *g) {
+			return false
+		}
+	}
+	return true
 }
 
 // capArgs lists the argument words of capability methods that take any; see builtinSig.
@@ -925,10 +972,10 @@ func (c *Checker) inferExprTypeBestEffort(e Expr, localTypes map[string]TypeRef)
 		}
 		if ok {
 			if baseTy.Name == "Slice" {
-				return c.elemTypeFromKey(baseTy.DType, ex.Span), true
+				return c.elemType(baseTy, ex.Span), true
 			}
 			if baseTy.Name == "Map" {
-				return c.mapValType(baseTy.DType, ex.Span), true
+				return c.elemType(baseTy, ex.Span), true
 			}
 		}
 	case *CallExpr:
@@ -1044,7 +1091,7 @@ func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
 					} else if ce.Callee == "chan_recv" || ce.Callee == "chan_try_recv" || ce.Callee == "chan_recv_timeout" {
 						if len(ce.Args) >= 1 {
 							if chTy, ok2 := c.inferExprTypeBestEffort(ce.Args[0].Expr, localTypes); ok2 && chTy.Name == "Chan" {
-								rets = []TypeRef{c.elemTypeFromKey(chTy.DType, ce.Span), {Name: "bool"}}
+								rets = []TypeRef{c.elemType(chTy, ce.Span), {Name: "bool"}}
 							}
 						}
 					}
@@ -1057,7 +1104,7 @@ func (c *Checker) collectLocalTypesBestEffort(fn *FnDecl) map[string]TypeRef {
 			case *WithStmt:
 				if tty, ok := c.inferExprTypeBestEffort(s.Target, localTypes); ok {
 					if tty.Name == "Mutex" && tty.DType != "" {
-						localTypes[s.Name] = c.elemTypeFromKey(tty.DType, s.Span)
+						localTypes[s.Name] = c.elemType(tty, s.Span)
 					} else if tty.Name == "Ref" && tty.DType != "" {
 						localTypes[s.Name] = TypeRef{Name: tty.DType, Span: s.Span}
 					} else {
@@ -2470,7 +2517,7 @@ func (c *Checker) findMethod(structName, methName string) *FnDecl {
 }
 
 func typeRefExactEqual(a, b TypeRef) bool {
-	if a.Name != b.Name || a.DType != b.DType {
+	if a.Name != b.Name || a.DType != b.DType || !sameElemFuncs(a, b) || !sameElemFuncs(b, a) {
 		return false
 	}
 	if a.Name == "Func" {
@@ -2492,7 +2539,8 @@ func typeRefExactEqual(a, b TypeRef) bool {
 	return true
 }
 
-// funcSigMatches compares the parameter and result types of two function types.
+// funcSigMatches reports whether a function value of type a may stand where b is expected.
+// Where b lends a closure (`scoped`), a must not keep it.
 func funcSigMatches(a, b TypeRef) bool {
 	if a.DType == "?" || b.DType == "?" {
 		return true
@@ -2504,10 +2552,11 @@ func funcSigMatches(a, b TypeRef) bool {
 		if isVoid(x) || isVoid(y) {
 			return isVoid(x) && isVoid(y)
 		}
-		return x.Name == y.Name && (x.Name == "Func" && funcSigMatches(x, y) || x.Name != "Func" && x.DType == y.DType)
+		return x.Name == y.Name && (x.Name == "Func" && funcSigMatches(x, y) || x.Name != "Func" && x.DType == y.DType && sameElemFuncs(x, y))
 	}
 	for i := range a.FnParams {
-		if !same(a.FnParams[i], b.FnParams[i]) {
+		// b's arguments go into a's parameters
+		if !same(b.FnParams[i], a.FnParams[i]) || b.FnParams[i].Scoped && !a.FnParams[i].Scoped {
 			return false
 		}
 	}
@@ -2518,7 +2567,7 @@ func funcSigMatches(a, b TypeRef) bool {
 	if b.FnRet != nil {
 		br = *b.FnRet
 	}
-	return same(ar, br)
+	return same(ar, br) && !(ar.Scoped && !br.Scoped)
 }
 
 func formatTypeRefShort(t TypeRef) string {
@@ -2528,6 +2577,10 @@ func formatTypeRefShort(t TypeRef) string {
 	if t.Name == "Func" && t.DType != "?" {
 		var ps []string
 		for _, p := range t.FnParams {
+			if p.Scoped {
+				ps = append(ps, "scoped "+formatTypeRefShort(p))
+				continue
+			}
 			ps = append(ps, formatTypeRefShort(p))
 		}
 		out := "func(" + strings.Join(ps, ", ") + ")"
@@ -2535,6 +2588,16 @@ func formatTypeRefShort(t TypeRef) string {
 			out += " " + formatTypeRefShort(*t.FnRet)
 		}
 		return out
+	}
+	if holdsFunc(t) { // the short key says only "Func"
+		var in []string
+		for _, x := range t.Inner {
+			in = append(in, formatTypeRefShort(*x))
+		}
+		if t.Name == "Slice" {
+			return "[]" + in[0]
+		}
+		return t.Name + "[" + strings.Join(in, ", ") + "]"
 	}
 	if t.DType != "" {
 		switch t.Name {
@@ -2582,6 +2645,9 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 			SuggestedEdit: hint,
 		}
 	}
+	if !sameElemFuncs(got, want) {
+		return mismatch("make the functions inside agree, `scoped` marks included")
+	}
 	switch want.Name {
 	case "Chan", "Mutex":
 		if got.Name != want.Name || (want.DType != "" && got.DType != "" && got.DType != want.DType) {
@@ -2597,6 +2663,11 @@ func (c *Checker) checkAssignType(got, want TypeRef, sp Span, where string) *Dia
 		}
 	case "str", "Func", "IdMap", weakCell:
 		if got.Name != want.Name || (want.Name == "Func" && !funcSigMatches(got, want)) {
+			if got.Name == "Func" && want.Name == "Func" && funcSigMatches(want, got) {
+				d := mismatch("mark the parameter `scoped` too")
+				d.Message += " (it may keep the closure, which is only lent here)"
+				return d
+			}
 			return mismatch("")
 		}
 	case "bool":
@@ -2845,11 +2916,11 @@ func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []Ty
 		}
 	case "chan_send", "chan_try_send", "mutex_set":
 		if len(argTypes) == 2 && (argTypes[0].Name == "Chan" || argTypes[0].Name == "Mutex") {
-			return c.checkAssignType(argTypes[1], c.elemTypeFromKey(argTypes[0].DType, args[1].Span), args[1].Span, callee+" value")
+			return c.checkAssignType(argTypes[1], c.elemType(argTypes[0], args[1].Span), args[1].Span, callee+" value")
 		}
 	case "push", "append":
 		if len(argTypes) == 2 && argTypes[0].Name == "Slice" {
-			return c.checkAssignType(argTypes[1], c.elemTypeFromKey(argTypes[0].DType, args[1].Span), args[1].Span, callee+" element")
+			return c.checkAssignType(argTypes[1], c.elemType(argTypes[0], args[1].Span), args[1].Span, callee+" element")
 		}
 	case "map_set", "map_get", "map_has", "map_del":
 		if len(argTypes) >= 2 && argTypes[0].Name == "Map" {
@@ -2858,7 +2929,7 @@ func (c *Checker) checkBuiltinSlots(callee string, args []CallArg, argTypes []Ty
 				return err
 			}
 			if callee == "map_set" && len(argTypes) == 3 {
-				return c.checkAssignType(argTypes[2], c.mapValType(argTypes[0].DType, args[2].Span), args[2].Span, "map_set value")
+				return c.checkAssignType(argTypes[2], c.elemType(argTypes[0], args[2].Span), args[2].Span, "map_set value")
 			}
 		}
 	}
@@ -2984,7 +3055,7 @@ func (c *Checker) builtinMultiRetTypes(ce *CallExpr) ([]TypeRef, bool) {
 	case "chan_recv", "chan_try_recv", "chan_recv_timeout":
 		if len(ce.Args) >= 1 {
 			if chTy, err := c.checkExpr(ce.Args[0].Expr); err == nil && chTy.Name == "Chan" {
-				return []TypeRef{c.elemTypeFromKey(chTy.DType, ce.Span), {Name: "bool", Span: ce.Span}}, true
+				return []TypeRef{c.elemType(chTy, ce.Span), {Name: "bool", Span: ce.Span}}, true
 			}
 		}
 	}
@@ -4254,7 +4325,7 @@ func (c *Checker) checkStmt(st Stmt) *Diagnostic {
 		isMutex := targetTy.Name == "Mutex"
 		boundTy := targetTy
 		if isMutex {
-			boundTy = c.elemTypeFromKey(targetTy.DType, s.Span)
+			boundTy = c.elemType(targetTy, s.Span)
 		}
 		root := ""
 		if rid := rootIdent(s.Target); rid != nil {
@@ -5779,6 +5850,11 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			if vi.ty.DType == "?" {
+				for i, at := range argTypes {
+					if err := c.checkNotScopedEscape(TypeRef{Scoped: at.Scoped}, args[i].Span, "a function value of unknown type"); err != nil {
+						return TypeRef{}, err
+					}
+				}
 				return TypeRef{Name: "i64", Span: ex.Span}, nil
 			}
 			for i, at := range argTypes {
@@ -5883,10 +5959,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				}
 			}
 			sl := TypeRef{Name: "Slice", DType: elemKey, Span: ex.Span}
-			if elemKey == "Func" && ex.MakeType != nil {
-				sl.Inner = ex.MakeType.Inner
-			}
-			return sl, nil
+			return withElems(sl, ex.MakeType), nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_map:") {
 			mapKey := strings.TrimPrefix(ex.Callee, "make_map:")
@@ -5900,7 +5973,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					SuggestedEdit: "store capability tickets in explicit struct fields or function parameters rather than Map values",
 				}
 			}
-			return TypeRef{Name: "Map", DType: mapKey, Span: ex.Span}, nil
+			return withElems(TypeRef{Name: "Map", DType: mapKey, Span: ex.Span}, ex.MakeType), nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_chan:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_chan:")
@@ -5922,7 +5995,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			if err := c.checkSendType(elemTy, ex.Span, "Chan["+elemKey+"]"); err != nil {
 				return TypeRef{}, err
 			}
-			return TypeRef{Name: "Chan", DType: elemKey, Span: ex.Span}, nil
+			return withElems(TypeRef{Name: "Chan", DType: elemKey, Span: ex.Span}, ex.MakeType), nil
 		}
 		if strings.HasPrefix(ex.Callee, "make_mutex:") {
 			elemKey := strings.TrimPrefix(ex.Callee, "make_mutex:")
@@ -5952,7 +6025,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 					return TypeRef{}, err
 				}
 			}
-			return TypeRef{Name: "Mutex", DType: elemKey, Span: ex.Span}, nil
+			return withElems(TypeRef{Name: "Mutex", DType: elemKey, Span: ex.Span}, ex.MakeType), nil
 		}
 		if c.strictCaps && isAmbientImpureBuiltin(ex.Callee) {
 			ticket := capTicketForBuiltin(ex.Callee)
@@ -6066,13 +6139,13 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: fmt.Sprintf("%s expects (Chan[T])", ex.Callee)}
 			}
-			return c.elemTypeFromKey(argTypes[0].DType, ex.Span), nil
+			return c.elemType(argTypes[0], ex.Span), nil
 		case "chan_recv_timeout":
 			if len(argTypes) != 2 || argTypes[0].Name != "Chan" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: "chan_recv_timeout expects (Chan[T], timeout_ms i64)"}
 			}
-			return c.elemTypeFromKey(argTypes[0].DType, ex.Span), nil
+			return c.elemType(argTypes[0], ex.Span), nil
 		case "chan_len":
 			if len(argTypes) != 1 || argTypes[0].Name != "Chan" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
@@ -6107,7 +6180,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
 					Message: "mutex_get expects (Mutex[T])"}
 			}
-			return c.elemTypeFromKey(argTypes[0].DType, ex.Span), nil
+			return c.elemType(argTypes[0], ex.Span), nil
 		case "mutex_set":
 			if len(argTypes) != 2 || argTypes[0].Name != "Mutex" {
 				return TypeRef{}, &Diagnostic{ErrorCode: "E200_TYPE_ERROR", File: c.file, Span: ex.Span,
@@ -6162,7 +6235,7 @@ func (c *Checker) checkExprInner(e Expr) (TypeRef, *Diagnostic) {
 			return TypeRef{Name: "i64", Span: ex.Span}, nil
 		case "map_get":
 			if len(argTypes) >= 1 && argTypes[0].Name == "Map" {
-				return c.mapValType(argTypes[0].DType, ex.Span), nil
+				return c.elemType(argTypes[0], ex.Span), nil
 			}
 			if len(argTypes) >= 1 && argTypes[0].Name == "" {
 				return TypeRef{}, nil // map of unknown type (e.g. from an unresolved callee)
@@ -6361,7 +6434,7 @@ func (c *Checker) checkMutArg(arg CallArg, got TypeRef, p Param, isRecv bool) *D
 			Message:       fmt.Sprintf("`mut` parameter %q needs a variable, field or element, not a temporary value", p.Name),
 			SuggestedEdit: "store the value in a `var` first and pass that"}
 	}
-	if typeRefExactEqual(got, p.Type) || got.Name == "Func" && p.Type.Name == "Func" && funcSigMatches(got, p.Type) ||
+	if typeRefExactEqual(got, p.Type) || got.Name == "Func" && p.Type.Name == "Func" && funcSigMatches(got, p.Type) && funcSigMatches(p.Type, got) ||
 		isRecv && got.Name == "Ref" && got.DType == p.Type.Name {
 		return nil
 	}

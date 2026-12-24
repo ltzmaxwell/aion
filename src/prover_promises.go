@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -42,11 +44,19 @@ func (p *prover) splitPromise(e Expr, look typeLookup, env map[string]lin) {
 		}
 		return negConstraints(e, env)
 	}
+	// A condition must be read in full: a nil test left out of it would make it hold too often.
+	asks := func(e Expr, truth bool) ([]cons, bool) {
+		cs, ok := says(e, truth)
+		if ok && truth {
+			cs, ok = constraints(e, env)
+		}
+		return cs, ok
+	}
 	// left and right are read as "if left came out as a, right came out as b", and the other way round.
 	link := func(l Expr, a bool, r Expr, b bool) {
 		add := func(l Expr, a bool, r Expr, b bool) {
 			for _, either := range allParts(l, !a) { // one of them is enough for l to come out as a
-				when, ok := says(either, a)
+				when, ok := asks(either, a)
 				if !ok || len(when) == 0 {
 					continue
 				}
@@ -93,6 +103,35 @@ func allParts(e Expr, truth bool) []Expr {
 	return []Expr{e}
 }
 
+// inSight reports whether the range of c, or one fact by itself, shows c. It is asked for every
+// waiting promise after every test, so it must stay cheap.
+func (p *prover) inSight(c cons) bool {
+	if p.bx.proves(c) {
+		return true
+	}
+	at := func(l lin, plus int64) bool { // l + plus >= 0
+		l, ok := l.safeAdd(linConst(plus))
+		return ok && slices.ContainsFunc(p.facts, func(f cons) bool {
+			if f.op != ">=" || !maps.Equal(f.L.c, l.c) {
+				return false
+			}
+			minus, ok1 := f.L.safeScale(-1)
+			more, ok2 := l.safeAdd(minus)
+			return ok1 && ok2 && p.bx.proves(cons{more, ">="})
+		})
+	}
+	if c.op == ">=" {
+		return at(c.L, 0)
+	}
+	neg, ok := c.L.safeScale(-1)
+	if c.op == "==" {
+		return ok && at(c.L, 0) && at(neg, 0)
+	}
+	return ok && (at(c.L, -1) || at(neg, -1)) || slices.ContainsFunc(p.facts, func(f cons) bool {
+		return f.op == c.op && maps.Equal(f.L.c, c.L.c) && f.L.k == c.L.k
+	})
+}
+
 // settlePromises uses the promises whose condition is now known to hold.
 func (p *prover) settlePromises() {
 	for again := true; again; {
@@ -101,8 +140,9 @@ func (p *prover) settlePromises() {
 		for _, o := range p.promised {
 			holds := true
 			for _, c := range o.when {
-				_, ok := proveSure(p.bx, p.facts, c)
-				holds = holds && ok
+				if holds = holds && p.inSight(c); holds {
+					_, holds = proveSure(p.bx, p.facts, c)
+				}
 			}
 			if holds {
 				p.addNew(o.then)

@@ -697,9 +697,16 @@ func (sf *secretFlow) call(x *CallExpr, pc bool) *Diagnostic {
 }
 
 func (sf *secretFlow) stmts(ss []Stmt, pc bool) *Diagnostic {
-	for _, st := range ss {
+	for i, st := range ss {
 		if d := sf.stmt(st, pc); d != nil {
 			return d
+		}
+		// The hidden counter of a `range` over a secret slice, declared just before, is secret too.
+		if i > 0 {
+			n, _ := ss[i-1].(*VarDeclStmt)
+			if count, _ := st.(*VarDeclStmt); count != nil && n != nil && n.RangeOf && sf.vars[n.Name] {
+				sf.vars[count.Name] = true
+			}
 		}
 	}
 	return nil
@@ -921,7 +928,7 @@ func (sf *secretFlow) stmt(st Stmt, pc bool) *Diagnostic {
 		return sf.scoped(func() *Diagnostic {
 			ty := sf.typeOf(s.Target)
 			if ty.Name == "Mutex" && ty.DType != "" {
-				ty = sf.c.elemTypeFromKey(ty.DType, s.Span)
+				ty = sf.c.elemType(ty, s.Span)
 			}
 			sf.declare(s.Name, ty, sf.secret(s.Target))
 			return sf.stmts(s.Body, pc)
