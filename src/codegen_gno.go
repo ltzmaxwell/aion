@@ -46,9 +46,7 @@ func emitGnoWithOptions(f *File, opts GnoEmitOptions) (string, error) {
 func emitGnoWithSourceMap(f *File, opts GnoEmitOptions) (*GnoEmitResult, error) {
 	res, missing, err := emitGnoOnce(f, opts, "")
 	if err != nil && missing != "" && opts.Complete && len(opts.OnlyFns) == 0 {
-		if noMain, _, e := emitGnoOnce(f, opts, missing); e == nil {
-			return noMain, nil
-		}
+		res, _, err = emitGnoOnce(f, opts, missing) // an error here is about more than main
 	}
 	return res, err
 }
@@ -2175,6 +2173,91 @@ func (g *gnogen) exprParenRight(e Expr, parentOp string) string {
 	return g.expr(e)
 }
 
+// hideNilTest: the rules that emitFn writes for a prover say that no slice, map or Ref is nil, though
+// a caller without a contract may pass nil. So a prover gets no answer to a comparison, except for a
+// parameter that the function's own `requires` says is not nil.
+func (g *gnogen) hideNilTest(e Expr) bool {
+	if !g.opts.ForVerify {
+		return false
+	}
+	if x, _, ok := nilTest(e); ok && g.saidNotNil(x) {
+		return false
+	}
+	if g.inSpec || g.curFn != nil && g.curFn.Attr == "pure" {
+		g.failf("this contract compares with nil, and --gnoprove takes every slice, map and Ref as not nil: write `requires !is_nil(p)` for a parameter p, or use --viper")
+	}
+	g.needBuiltins["nil_test"] = true
+	return true
+}
+
+func (g *gnogen) saidNotNil(e Expr) bool {
+	id, ok := e.(*IdentExpr)
+	return ok && g.curFn != nil && notNilNames(g.curFn)[id.Name]
+}
+
+func isNew(e Expr) bool {
+	c, ok := e.(*CallExpr)
+	return ok && c.Callee == "new"
+}
+
+// notNilNames are the parameters that a `requires` says are not nil, and the locals made by `new`,
+// if no other value has that name.
+func notNilNames(fn *FnDecl) map[string]bool {
+	out := map[string]bool{}
+	for _, ct := range fn.Contracts {
+		if ct.Kind == "requires" {
+			for _, c := range conjuncts(ct.Expr) {
+				out[notNilName(c)] = true
+			}
+		}
+	}
+	params := map[string]bool{}
+	for _, p := range fn.Params {
+		params[p.Name] = p.Mode != ModeMut
+	}
+	own := map[string]int{}
+	r := &nameResolver{scopes: []map[string]*localName{{}}}
+	r.stmts(fn.Body)
+	for _, local := range r.all {
+		own[*local.refs[0]]++
+	}
+	for name := range out {
+		if !params[name] || own[name] > 0 {
+			delete(out, name)
+		}
+	}
+	visitStmts(fn.Body, func(Expr) {}, func(st Stmt) {
+		if v, ok := st.(*VarDeclStmt); ok && !v.Mutable && v.Init != nil && isNew(v.Init) && own[v.Name] == 1 {
+			if _, isParam := params[v.Name]; !isParam {
+				out[v.Name] = true
+			}
+		}
+	})
+	return out
+}
+
+// checkNotNilArgs refuses a call that only the prover's own rules could show to pass no nil.
+func (g *gnogen) checkNotNilArgs(callee *FnDecl, ex *CallExpr) {
+	if !g.opts.ForVerify || callee == nil {
+		return
+	}
+	need := notNilNames(callee)
+	for i, a := range ex.Args {
+		if i >= len(callee.Params) || !need[callee.Params[i].Name] || g.saidNotNil(a.Expr) || isNew(a.Expr) {
+			continue
+		}
+		g.failf("--gnoprove cannot check that argument %d of %s is not nil: pass `new(...)` or a parameter that `requires !is_nil(...)`, or use --viper", i+1, callee.Name)
+	}
+}
+
+func (g *gnogen) mayBeNil(e Expr) bool {
+	switch t := g.exprType(e); t.Name {
+	case "nil", "Ref", "Slice", "Map":
+		return true
+	}
+	return false
+}
+
 func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 	if ex.Op == "==>" {
 		if g.inSpec {
@@ -2189,6 +2272,9 @@ func (g *gnogen) emitBinary(ex *BinaryExpr) string {
 			return fmt.Sprintf("%s ==> %s", l, r)
 		}
 		return fmt.Sprintf("(!(%s) || (%s))", g.cond(ex.Left), g.cond(ex.Right))
+	}
+	if (ex.Op == "==" || ex.Op == "!=") && (g.mayBeNil(ex.Left) || g.mayBeNil(ex.Right)) && g.hideNilTest(ex) {
+		return "_aion_nil_test()"
 	}
 	if g.inSpec {
 		return fmt.Sprintf("%s %s %s", g.exprParen(ex.Left, ex.Op), ex.Op, g.exprParenRight(ex.Right, ex.Op))
@@ -2510,6 +2596,9 @@ func (g *gnogen) call(ex *CallExpr) string {
 		}
 	case "is_nil":
 		if len(ex.Args) == 1 {
+			if g.hideNilTest(ex) {
+				return "_aion_nil_test()"
+			}
 			return fmt.Sprintf("(%s == nil)", g.expr(ex.Args[0].Expr))
 		}
 	case "new":
@@ -2616,6 +2705,7 @@ func (g *gnogen) call(ex *CallExpr) string {
 	}
 
 	callee := g.funcs[ex.Callee]
+	g.checkNotNilArgs(callee, ex)
 	cm := g.meaning.Calls[ex]
 	if callee != nil && callee.Recv != nil && len(ex.Args) > 0 {
 		recvExpr := g.passRecvArg(ex.Args[0].Expr, callee.Params[0].Type)

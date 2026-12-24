@@ -79,6 +79,9 @@ var gnoBuiltinSrc = map[string]string{
 	return int64(s[i])
 }
 `, gnoPanicMsg(CheckStrBounds)),
+	"nil_test": `// @ nopanic
+func _aion_nil_test() bool { return true }
+`,
 	"str_to_bytes": `func _aion_str_to_bytes(s string) []uint8 { return []uint8(s) }
 `,
 	"bytes_to_str": `func _aion_bytes_to_str(b []uint8) string { return string(b) }

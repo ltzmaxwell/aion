@@ -379,3 +379,32 @@ func un[T any](b box[T]) T { return b.v }
 func mk() box[S] { return box[S]{v: S{N: 5}} }
 `, "345")
 }
+
+// The rules written for gnoprove say that no slice, map or Ref is nil; only a `requires` may use that.
+func TestGnoproveAssumesNoNil(t *testing.T) {
+	if findGnoproveBinary("") == "" {
+		t.Skip("no gnoprove here")
+	}
+	const head = "package main\ntype L struct { n i64 }\nfunc main() i64 { return 0 }\n" +
+		"func one(l Ref[L]) i64 requires !is_nil(l) ensures result == l.n { return l.n }\n"
+	for _, c := range []struct {
+		src  string
+		want bool
+	}{
+		{"func f(xs []i64) i64 ensures result == 1 { ys := xs if ys == nil { return 2 } return 1 }", false},
+		{"func f(xs Map[i64, i64]) i64 ensures result == 1 { if xs == nil { return 2 } return 1 }", false},
+		{"func f(l Ref[L]) i64 ensures result == 1 { if is_nil(l) { return 2 } return 1 }", false},
+		{"func f(l Ref[L]) i64 ensures result == 1 { var z Ref[L] = nil if l == z { return 2 } return 1 }", false},
+		{"func f(xs []i64) []i64 ensures result != nil { return xs }", false},
+		{"func f(l Ref[L]) i64 ensures result == 1 { x := one(l) return 1 }", false},
+		{"func f(l Ref[L], m Ref[L]) i64 requires !is_nil(l) ensures result == 1 { if true { l := m if l == nil { return 2 } } return 1 }", false},
+		{"func f(l Ref[L]) i64 ensures result >= 0 { if l == nil { return 0 } if l.n > 0 { return l.n } return 1 }", true},
+		{"func f(l Ref[L]) i64 requires !is_nil(l) ensures result == l.n { if is_nil(l) { return 0 } return one(l) }", true},
+		{"func f() i64 ensures result == 4 { l := new(L{n: 4}) return one(l) }", true},
+	} {
+		dir := writeTree(t, map[string]string{"a.ao": head + c.src + "\n"})
+		if out, errs, code := runAionc(t, dir, "check", "--gnoprove", "a.ao"); (code == 0) != c.want {
+			t.Errorf("accepted: %v, want %v: %s\n%s%s", code == 0, c.want, c.src, out, errs)
+		}
+	}
+}
